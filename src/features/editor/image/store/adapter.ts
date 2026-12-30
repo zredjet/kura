@@ -29,6 +29,7 @@ import { isIndexed8UnsupportedTool, isMultiFrameUnsupportedTool, useToolStore } 
 import { cancelCrop, selectTool } from './cropAndTools';
 import { cancelFreeTransform } from './freeTransform';
 import { flushFreeTransformPreview } from './freeTransformHelpers';
+import { cancelActiveGuideDrag } from './guides';
 import {
   cancelLayerBlend,
   cancelLayerTransformDrag,
@@ -1151,6 +1152,7 @@ function createImageAdapter(
       if (useImageStore.getState().activeSnapLines.length > 0) {
         useImageStore.setState({ activeSnapLines: [] });
       }
+      cancelActiveGuideDrag();
       // 未完了のアクティブドラッグのみ破棄する（既に pointerup 済みの finishingRetouch は FIFO 保留ゲートで順序確定させる。R2-M1）
       if (img.activeRetouch !== null) {
         cancelRetouchStream();
@@ -1221,6 +1223,7 @@ function createImageAdapter(
     },
     dispose(closing) {
       unsubEditor();
+      cancelActiveGuideDrag();
       nextCompareSeq();
       nextNodeMaskSeq();
       nextOutputHistSeq();

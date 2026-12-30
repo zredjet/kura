@@ -79,6 +79,10 @@ export function GuidesSnapPopover({ disabled }: { disabled: boolean }) {
 
   useEffect(() => {
     if (!open) return;
+    const firstControl = popRef.current?.querySelector<HTMLElement>(
+      'input:not(:disabled), [role="switch"]:not(:disabled), button:not(:disabled)',
+    );
+    firstControl?.focus({ preventScroll: true });
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (!target) return;
@@ -267,6 +271,7 @@ export function GuidesSnapPopover({ disabled }: { disabled: boolean }) {
                 <Segmented
                   label={t.guides.layerBoxLabel}
                   value={snapLayerBox}
+                  disabled={!snapEnabled}
                   options={[
                     { value: 'body', label: t.guides.layerBoxes.body },
                     { value: 'visual', label: t.guides.layerBoxes.visual },

@@ -299,6 +299,9 @@ export function selectTool(tool: EditorTool): void {
   if (useImageStore.getState().activeSnapLines.length > 0) {
     useImageStore.setState({ activeSnapLines: [] });
   }
+  if (useImageStore.getState().selectedGuideId !== null) {
+    useImageStore.setState({ selectedGuideId: null });
+  }
   if (tool === 'freeTransform') {
     startFreeTransform('free');
     return;

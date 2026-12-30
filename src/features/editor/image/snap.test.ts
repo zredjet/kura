@@ -1,15 +1,20 @@
 import { describe, expect, it } from 'vitest';
 
 import type { EditLayerSummaryDto, EditLayerTreeDto } from '../../../ipc/edit';
+import type { EditorDoc } from '../editorStore';
+import { dragTransformResize, TRANSFORM_HANDLES } from './layerTransform';
 import {
   collectLayerSnapRects,
   collectSnapCandidates,
   computeRulerTicks,
   formatGuideCoord,
+  isGridDisplayable,
+  snapCreateBox,
   snapPoint,
   snapRect,
   snapResizeRect,
   type SnapTargets,
+  snapUniformScaleHandle,
 } from './snap';
 
 const ALL_TARGETS: SnapTargets = {
@@ -301,7 +306,7 @@ describe('snapRect / snapPoint / snapResizeRect', () => {
       candidates,
       thresholdImagePx: 8,
     });
-    expect(r3).toEqual({ dx: 0, dy: 0, lines: [] });
+    expect(r3).toEqual({ dx: 0, dy: 0, snappedX: false, snappedY: false, lines: [] });
   });
 
   it('ズーム倍率に応じたしきい値（snapThresholdPx / zoom）で判定する', () => {
@@ -534,5 +539,304 @@ describe('computeRulerTicks / formatGuideCoord', () => {
     expect(formatGuideCoord(-12, 'px', 400)).toBe('−12 px');
     expect(formatGuideCoord(200, 'percent', 400)).toBe('50%');
     expect(formatGuideCoord(101, 'percent', 400)).toBe('25.3%');
+  });
+
+  it('高ズーム時の % 定規は 0.1% / 0.01% の小数目盛りラベルを丸め潰さず生成する', () => {
+    const hiZoomTicks = computeRulerTicks({
+      offset: 0,
+      zoom: 100,
+      startScreen: 0,
+      endScreen: 400,
+      unit: 'percent',
+      imageDim: 1000,
+    });
+    const majors = hiZoomTicks.filter((tk) => tk.kind === 'major').map((tk) => tk.label);
+    expect(majors).toContain('0%');
+    expect(majors).toContain('0.1%');
+    expect(majors).toContain('0.2%');
+
+    const ultraTicks = computeRulerTicks({
+      offset: 0,
+      zoom: 1000,
+      startScreen: 0,
+      endScreen: 400,
+      unit: 'percent',
+      imageDim: 1000,
+    });
+    const ultraMajors = ultraTicks.filter((tk) => tk.kind === 'major').map((tk) => tk.label);
+    expect(ultraMajors).toContain('0%');
+    expect(ultraMajors).toContain('0.01%');
+    expect(ultraMajors).toContain('0.02%');
+  });
+
+  it('isGridDisplayable は最小画面ピッチ（4px）と軸上限（400本）で描画・スナップ可否を一致させる', () => {
+    expect(isGridDisplayable(16, 1, 800, 600)).toBe(true);
+    expect(isGridDisplayable(16, 0.25, 800, 600)).toBe(true); // 4px
+    expect(isGridDisplayable(16, 0.2, 800, 600)).toBe(false); // 3.2px < 4px
+    expect(isGridDisplayable(4, 1, 2000, 600)).toBe(false); // 500本 > 400本
+    expect(isGridDisplayable(0, 1, 800, 600)).toBe(false);
+  });
+});
+
+describe('tri-review 回帰：Codex H3 縦横比固定リサイズ・M3 下流幾何・M8 O(N)・Shift 作成/自由変形', () => {
+  it('Codex H3：縦横比固定 snapResizeRect は全 8 ハンドル×fromCenter×極端アスペクト比で崩壊・閾値超過ジャンプしない', () => {
+    const cases = [
+      {
+        name: '(100,0,1000,10) @ 50% (threshold=16)',
+        startRect: { x: 100, y: 0, w: 1000, h: 10 },
+        threshold: 16,
+        guides: [
+          { id: 'gx0', axis: 'x' as const, pos: 100 },
+          { id: 'gx1', axis: 'x' as const, pos: 150 },
+          { id: 'gx2', axis: 'x' as const, pos: 1110 },
+          { id: 'gy0', axis: 'y' as const, pos: 0 },
+          { id: 'gy1', axis: 'y' as const, pos: 15 },
+        ],
+        drags: [
+          { dx: 0, dy: 0 },
+          { dx: -990, dy: 0 },
+          { dx: -950, dy: 0 },
+          { dx: 8, dy: 2 },
+        ],
+      },
+      {
+        name: '(100,0,100,50) @ 10% (threshold=80)',
+        startRect: { x: 100, y: 0, w: 100, h: 50 },
+        threshold: 80,
+        guides: [
+          { id: 'gx0', axis: 'x' as const, pos: 150 },
+          { id: 'gx1', axis: 'x' as const, pos: 200 },
+          { id: 'gx2', axis: 'x' as const, pos: 220 },
+          { id: 'gy0', axis: 'y' as const, pos: 50 },
+        ],
+        drags: [
+          { dx: 95, dy: 0 },
+          { dx: 45, dy: 20 },
+          { dx: -5, dy: -5 },
+        ],
+      },
+      {
+        name: '(100,100,1000,10) @ 100% with guide y=115',
+        startRect: { x: 100, y: 100, w: 1000, h: 10 },
+        threshold: 8,
+        guides: [{ id: 'gy', axis: 'y' as const, pos: 115 }],
+        drags: [
+          { dx: 0, dy: 0 },
+          { dx: 5, dy: 0 },
+          { dx: -5, dy: 1 },
+        ],
+      },
+    ];
+
+    for (const c of cases) {
+      const candidates = collectSnapCandidates({
+        fullWidth: 2000,
+        fullHeight: 2000,
+        guides: c.guides,
+        guidesVisible: true,
+        snapTargets: { ...NONE_TARGETS, guides: true },
+      });
+      for (const handle of TRANSFORM_HANDLES) {
+        const hasW = handle.includes('w');
+        const hasE = handle.includes('e');
+        const hasN = handle.includes('n');
+        const hasS = handle.includes('s');
+        for (const fromCenter of [false, true]) {
+          for (const d of c.drags) {
+            const raw = dragTransformResize(c.startRect, handle, d.dx, d.dy, true, fromCenter);
+            const res = snapResizeRect({
+              startRect: c.startRect,
+              handle,
+              dx: d.dx,
+              dy: d.dy,
+              lockAspect: true,
+              fromCenter,
+              candidates,
+              thresholdImagePx: c.threshold,
+            });
+            // 最小寸法（w>=1, h>=1）を常に満たす
+            expect(res.rect.w).toBeGreaterThanOrEqual(1);
+            expect(res.rect.h).toBeGreaterThanOrEqual(1);
+
+            // ハンドル変位が閾値を超えない
+            const rawX = hasW ? raw.x : raw.x + raw.w;
+            const rawY = hasN ? raw.y : raw.y + raw.h;
+            const resX = hasW ? res.rect.x : res.rect.x + res.rect.w;
+            const resY = hasN ? res.rect.y : res.rect.y + res.rect.h;
+            const disp = Math.hypot(hasW || hasE ? resX - rawX : 0, hasN || hasS ? resY - rawY : 0);
+            expect(disp).toBeLessThanOrEqual(c.threshold + 1e-3);
+
+            // 描画されるスナップ線はすべて最終確定矩形のドラッグ辺と 0px 一致する
+            for (const line of res.lines) {
+              if (line.axis === 'x') {
+                expect(Math.abs(resX - line.pos)).toBeLessThanOrEqual(1e-3);
+              } else {
+                expect(Math.abs(resY - line.pos)).toBeLessThanOrEqual(1e-3);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 明示的ケース：(100,100,1000,10) @ 100%・SE ハンドル・y=115 ガイド → +500px ジャンプを必ず却下
+    const extremeCand = collectSnapCandidates({
+      fullWidth: 2000,
+      fullHeight: 2000,
+      guides: [{ id: 'gy', axis: 'y', pos: 115 }],
+      guidesVisible: true,
+      snapTargets: { ...NONE_TARGETS, guides: true },
+    });
+    const rejected = snapResizeRect({
+      startRect: { x: 100, y: 100, w: 1000, h: 10 },
+      handle: 'se',
+      dx: 0,
+      dy: 0,
+      lockAspect: true,
+      fromCenter: false,
+      candidates: extremeCand,
+      thresholdImagePx: 8,
+    });
+    expect(rejected.rect).toEqual({ x: 100, y: 100, w: 1000, h: 10 });
+    expect(rejected.lines).toHaveLength(0);
+  });
+
+  it('snapCreateBox（Shift 正方形）と snapUniformScaleHandle は制約適用後の実辺とスナップ線を 0px 一致させる', () => {
+    const candidates = collectSnapCandidates({
+      fullWidth: 800,
+      fullHeight: 600,
+      guides: [
+        { id: 'gx', axis: 'x', pos: 250 },
+        { id: 'gy', axis: 'y', pos: 200 },
+      ],
+      guidesVisible: true,
+      snapTargets: { ...NONE_TARGETS, guides: true },
+    });
+
+    // start (100, 100) → raw (247, 198) + Shift（正方形 rawSide=147 → rawEdge=(247, 247)）：
+    // Y=200 は正方形の辺 247 から 47px 離れているため絶対に吸着・誤線描画しない。
+    // X=250 は +3px（対角変位 3√2 ≈ 4.24 <= 8）なので正方形 150x150（右端 250, 下端 250）へスナップし X 線のみ出す。
+    const sq = snapCreateBox({
+      startX: 100,
+      startY: 100,
+      rawX: 247,
+      rawY: 198,
+      shift: true,
+      alt: false,
+      candidates,
+      thresholdImagePx: 8,
+    });
+    expect(sq.box).toEqual({ x: 100, y: 100, w: 150, h: 150 });
+    expect(sq.lines).toHaveLength(1);
+    expect(sq.lines[0]).toMatchObject({ axis: 'x', pos: 250 });
+
+    // snapUniformScaleHandle：scale <= 0 や極端ジャンプを却下し、有効な等倍候補のみ採用する
+    const uRej = snapUniformScaleHandle({
+      anchor: [100, 100],
+      startHandle: [1100, 110],
+      rawHandle: [1100, 110],
+      minScale: 0.2,
+      candidates: collectSnapCandidates({
+        fullWidth: 2000,
+        fullHeight: 2000,
+        guides: [{ id: 'gy', axis: 'y', pos: 115 }],
+        guidesVisible: true,
+        snapTargets: { ...NONE_TARGETS, guides: true },
+      }),
+      thresholdImagePx: 8,
+    });
+    expect(uRej.scale).toBeNull();
+    expect(uRej.handlePos).toEqual([1100, 110]);
+
+    const uOk = snapUniformScaleHandle({
+      anchor: [100, 100],
+      startHandle: [200, 200],
+      rawHandle: [247, 247],
+      minScale: 0.02,
+      candidates,
+      thresholdImagePx: 8,
+    });
+    expect(uOk.scale).toBeCloseTo(1.5, 6);
+    expect(uOk.handlePos[0]).toBeCloseTo(250, 6);
+    expect(uOk.handlePos[1]).toBeCloseTo(250, 6);
+  });
+
+  it('文書レベル下流幾何（image.crop）の上流レイヤーおよび resizeNode ありレイヤーを除外し、1,000 レイヤーを O(N) で処理する', () => {
+    const upstream = makeLayer(10, {
+      indexInChain: 0,
+      offset: { x: 10, y: 10 },
+      width: 50,
+      height: 50,
+    });
+    const cropOp = makeLayer(20, {
+      kind: 'adjustment',
+      indexInChain: 1,
+      opNode: 20,
+      opName: 'image.crop',
+    });
+    const downstream = makeLayer(30, {
+      indexInChain: 2,
+      offset: { x: 200, y: 100 },
+      width: 80,
+      height: 60,
+    });
+    const resizedSelf = makeLayer(40, {
+      indexInChain: 3,
+      offset: { x: 300, y: 100 },
+      width: 90,
+      height: 70,
+      resizeNode: 41,
+    });
+    const tree = makeTree([upstream, cropOp, downstream, resizedSelf]);
+    const docEnabled: EditorDoc = {
+      order: [10, 20, 30, 40],
+      nodes: {
+        10: { id: 10, op: 'layer.blend', v: 1, enabled: true, inputs: [], params: {}, log: null },
+        20: { id: 20, op: 'image.crop', v: 1, enabled: true, inputs: [], params: {}, log: null },
+        30: { id: 30, op: 'layer.blend', v: 1, enabled: true, inputs: [], params: {}, log: null },
+        40: { id: 40, op: 'layer.blend', v: 1, enabled: true, inputs: [], params: {}, log: null },
+      },
+      outputs: [],
+    };
+    const rects = collectLayerSnapRects(tree, null, 'body', docEnabled);
+    // upstream(10) は crop 上流のため除外、cropOp(20) は調整レイヤーのため除外、resizedSelf(40) は resizeNode ありで除外 → downstream(30) のみ残る
+    expect(rects).toEqual([{ x: 200, y: 100, w: 80, h: 60 }]);
+
+    // crop が無効（enabled: false）なら upstream(10) も復活する
+    const docDisabled: EditorDoc = {
+      ...docEnabled,
+      nodes: {
+        ...docEnabled.nodes,
+        20: { ...docEnabled.nodes[20]!, enabled: false },
+      },
+    };
+    const rectsDisabled = collectLayerSnapRects(tree, null, 'body', docDisabled);
+    expect(rectsDisabled).toEqual([
+      { x: 10, y: 10, w: 50, h: 50 },
+      { x: 200, y: 100, w: 80, h: 60 },
+    ]);
+
+    // 1,000 レイヤー（深いネスト含む）の O(N) 性能検証
+    const many: EditLayerSummaryDto[] = [];
+    for (let i = 1; i <= 1000; i++) {
+      const parent = i > 1 && i % 5 === 0 ? i - 1 : null;
+      many.push(
+        makeLayer(i, {
+          kind: i % 5 === 4 ? 'isolatedGroup' : 'pixel',
+          parent,
+          chain: parent !== null ? { type: 'group', node: parent } : { type: 'root' },
+          indexInChain: i,
+          offset: { x: (i % 50) * 10, y: Math.floor(i / 50) * 10 },
+          width: 40,
+          height: 30,
+        }),
+      );
+    }
+    const bigTree = makeTree(many, 4000, 4000);
+    const t0 = performance.now();
+    const bigRects = collectLayerSnapRects(bigTree, 4, 'body');
+    const elapsed = performance.now() - t0;
+    expect(bigRects.length).toBeGreaterThan(990);
+    expect(elapsed).toBeLessThan(100);
   });
 });

@@ -26,7 +26,7 @@
  * | esc | 比較中 →（ポップオーバーは各部品）→ 作成中パス／グラデ／変形・遠近ドラッグ 1 段ロールバック → 描画・修正・ゆがみストリーミング中止 → WB・切り抜き・自由変形・ワープ・遠近の補正 → L4 編集面 → 選択範囲解除 → 閉じる |
  */
 
-import { isReplayed } from '../../../lib/keys';
+import { isKeyControl, isReplayed } from '../../../lib/keys';
 import type { EditorKindKeys } from '../editorKeys';
 import { useEditorStore } from '../editorStore';
 import { isParamDragging } from '../paramSend';
@@ -39,6 +39,7 @@ import {
   activateVectorShapeTool,
   addPixelLayer,
   applySelectionErase,
+  cancelActiveGuideDrag,
   cancelCrop,
   cancelFreeTransform,
   cancelFreeTransformDrag,
@@ -61,6 +62,7 @@ import {
   cancelTextEdit,
   cancelWhiteBalancePick,
   canUseEraser,
+  clearActiveSnapLines,
   clearNodeMaskOverlay,
   clearSelection,
   closeFloatingEditor,
@@ -70,6 +72,7 @@ import {
   confirmCrop,
   confirmFreeTransform,
   confirmPerspective,
+  deleteActiveGuideOrSelection,
   deleteSelectedPenAnchor,
   duplicateSelectedLayer,
   editorActualSize,
@@ -78,6 +81,7 @@ import {
   groupSelectedLayers,
   invertSelection,
   isDraggingSelectionDraft,
+  isGuideDragging,
   isMultiFrameImage,
   moveSelectedLayerInChain,
   nudgeCropRect,
@@ -330,6 +334,10 @@ function preDown(e: KeyboardEvent): boolean {
   }
   if (!e.metaKey && !e.ctrlKey && !e.altKey) {
     if (e.key === 'Escape') {
+      // M27-1：ガイド作成／移動ドラッグ中は最優先でロールバック中止（エディタ終了や他モード解除へ漏らさない）
+      if (cancelActiveGuideDrag()) {
+        return true;
+      }
       // design.md §6：比較中 → ML 推論中止 → 作成中パス／グラデ／ドラッグ → 文字編集 → 描画 → WB スポイトの順で解除
       if (s.compare && s.compare.source !== 'wbPick') {
         stopCompare();
@@ -360,6 +368,7 @@ function preDown(e: KeyboardEvent): boolean {
       }
       if (s.textDragBox) {
         setTextDragBox(null);
+        clearActiveSnapLines();
         return true;
       }
       if (s.textEdit && cancelTextEdit()) {
@@ -418,6 +427,32 @@ function preDown(e: KeyboardEvent): boolean {
       }
       return false;
     }
+    if (e.key === 'Backspace' || e.key === 'Delete') {
+      // M27-1：ガイドドラッグ中・ガイド選択中はレイヤー削除や選択範囲消去より先にガイドのみを削除する
+      if (isGuideDragging() && deleteActiveGuideOrSelection()) {
+        return true;
+      }
+      const onGuideTarget =
+        e.target instanceof HTMLElement && e.target.closest('[data-guide-id]') !== null;
+      const canDeleteSelectedGuide =
+        s.selectedGuideId !== null &&
+        s.selectionDraft === null &&
+        s.penCreateDraft === null &&
+        s.crop === null &&
+        s.freeTransform === null &&
+        s.perspective === null &&
+        s.textEdit === null &&
+        s.maskPaintMode === null &&
+        s.whiteBalancePick === null &&
+        s.compare === null &&
+        useToolStore.getState().guidesVisible &&
+        useToolStore.getState().tool === 'move' &&
+        !isInSidePanel(e.target) &&
+        (onGuideTarget || !isKeyControl(e.target));
+      if (canDeleteSelectedGuide && deleteActiveGuideOrSelection()) {
+        return true;
+      }
+    }
     if (s.selectionDraft?.kind === 'polygon') {
       if (e.key === 'Backspace' || e.key === 'Delete') {
         popSelectionPolygonPoint();
@@ -457,6 +492,7 @@ function preDown(e: KeyboardEvent): boolean {
     s.gradientDraft !== null ||
     s.whiteBalancePick ||
     s.transformDraft !== null ||
+    isGuideDragging() ||
     isDraggingSelectionDraft(s.selectionDraft)
   ) {
     return false;
@@ -586,6 +622,7 @@ function down(e: KeyboardEvent, key: string): boolean | null {
       s.shapeCreateDraft !== null ||
       s.shapeHandleDraft !== null ||
       s.penHandleDraft !== null ||
+      isGuideDragging() ||
       isDraggingSelectionDraft(s.selectionDraft)
     ) {
       return true;

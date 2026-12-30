@@ -116,6 +116,7 @@ export function selectLayer(id: number | null, options: { openAdjust?: boolean }
     return;
   }
   if (shouldCommitTextEdit && !imageLifecycle().commitTextEdit()) return;
+  if (s.selectedGuideId !== null) useImageStore.setState({ selectedGuideId: null });
   imageLifecycle().strokeCancel();
   imageLifecycle().cancelGradientDrag();
   imageLifecycle().cancelRetouchStream();

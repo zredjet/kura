@@ -598,6 +598,8 @@ export interface ImageEditorState {
   stageToast: StageToastState | null;
   /** セッションローカルのガイド線一覧（開く・閉じるで初期化。M27-1）。 */
   guides: EditorGuide[];
+  /** 選択中のガイド線 ID（セッションローカル。`Delete`/`Backspace` 優先削除用。M27-1）。 */
+  selectedGuideId: string | null;
   /** ドラッグ中のライブスナップ補助線（ポインタ離し／中止／ツール切替で即消去。M27-1）。 */
   activeSnapLines: SnapGuideLine[];
 }
@@ -656,6 +658,7 @@ export function initialState(pixelArt: boolean): ImageEditorState {
     mlBusy: null,
     stageToast: null,
     guides: [],
+    selectedGuideId: null,
     activeSnapLines: [],
   };
 }

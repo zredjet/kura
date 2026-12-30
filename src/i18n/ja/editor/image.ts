@@ -899,7 +899,7 @@ export const editorImage = {
     },
     unitToggleLabel: (nextUnit: string) => `定規の単位を ${nextUnit} に切り替え`,
     snap: 'スナップ',
-    snapBypassHint: 'ドラッグ中に ⌘ / ⌃ で一時解除',
+    snapBypassHint: 'ドラッグ中に ⌃（移動・図形・文字は ⌘ も可）で一時解除',
     snapTargetsLabel: 'スナップ対象',
     targets: {
       edges: '端',

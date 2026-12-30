@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ja } from '../../../i18n/ja';
 import {
+  closeEdit,
   type EditImageView,
   type EditLayerSummaryDto,
   type EditLayerTreeDto,
@@ -16,9 +17,10 @@ import {
   viewEdit,
 } from '../../../ipc/edit';
 import type { ItemSummaryDto } from '../../../ipc/items';
-import { handleEditorKey } from '../editorKeys';
+import { Editor } from '../Editor';
+import { handleEditorKey, useEditorKeys } from '../editorKeys';
 import { openEditor } from '../editorKinds';
-import { closeEditor } from '../editorStore';
+import { closeEditor, useEditorStore } from '../editorStore';
 import { EditorCanvas } from './EditorCanvas';
 import { FreeTransformOverlay } from './FreeTransformOverlay';
 import { GuidesOverlay } from './GuidesOverlay';
@@ -28,6 +30,7 @@ import {
   clearActiveSnapLines,
   clearGuides,
   editorController,
+  resolveActiveSnapContext,
   selectLayer,
   selectTool,
   setActiveSnapLines,
@@ -283,6 +286,11 @@ afterEach(async () => {
   useToolStore.setState({ ...DEFAULT_TOOLS, snapTargets: { ...DEFAULT_TOOLS.snapTargets } });
 });
 
+function EditorKeysHost({ children }: { children?: React.ReactNode }) {
+  useEditorKeys(true);
+  return <>{children}</>;
+}
+
 describe('M27-1：定規・ガイド・スナップ UI と操作', () => {
   it('定規の表示切替（⌘R）・単位切替（px ⇔ %）・カーソル追従が動作する', async () => {
     await openEditorWith([makeLayer(10)]);
@@ -370,7 +378,11 @@ describe('M27-1：定規・ガイド・スナップ UI と操作', () => {
     const idX = addGuide('x', 220);
     const idY = addGuide('y', 180);
 
-    const { container } = render(<GuidesOverlay />);
+    const { container } = render(
+      <EditorKeysHost>
+        <GuidesOverlay />
+      </EditorKeysHost>,
+    );
     const layer = container.querySelector<HTMLDivElement>('[data-guides-overlay="true"]')!;
     attachBoxRect(layer);
 
@@ -632,5 +644,449 @@ describe('M27-1：4 オーバーレイのスナップ統合・修飾キー一時
     expect(useImageStore.getState().activeSnapLines).toHaveLength(0);
     fireEvent.pointerCancel(window, { pointerId: 2 });
     expect(useImageStore.getState().activeSnapLines).toHaveLength(0);
+  });
+});
+
+describe('M27-1：tri-review 指摘回帰テスト（High 1–5 ＆ Medium 6–9）', () => {
+  it('Fix 1：useEditorKeys 統合 — ガイドドラッグ中の Esc でエディタを閉じず、Space で手のひらにならず、Delete でレイヤー／選択消去に誤爆しない', async () => {
+    await openEditorWith([makeLayer(10), makeLayer(11, { offset: { x: 250, y: 120 } })]);
+    selectTool('move');
+    selectLayer(11);
+    // 有効な選択範囲が存在する状態も同時に作る
+    act(() => {
+      useImageStore.setState({
+        selection: {
+          active: true,
+          provisional: false,
+          gen: 1,
+          level: 0,
+          fullWidth: 800,
+          fullHeight: 600,
+          width: 800,
+          height: 600,
+          tile: 256,
+          bounds: { x: 0, y: 0, w: 200, h: 200 },
+          tiles: [],
+          empty: false,
+          refine: { morph: 0, feather: null, invert: false },
+          canUndo: false,
+          canRedo: false,
+          unifiedCanUndo: false,
+          unifiedCanRedo: false,
+        },
+      });
+    });
+    useToolStore.getState().setRulersVisible(true);
+    const idX = addGuide('x', 220);
+    const idY = addGuide('y', 180);
+
+    const { container } = render(
+      <EditorKeysHost>
+        <RulersOverlay pointer={null} />
+        <GuidesOverlay />
+      </EditorKeysHost>,
+    );
+    const rulerLayer = container.querySelector<HTMLDivElement>('[data-rulers-overlay="true"]')!;
+    const guideLayer = container.querySelector<HTMLDivElement>('[data-guides-overlay="true"]')!;
+    attachBoxRect(rulerLayer);
+    attachBoxRect(guideLayer);
+
+    // 1a. 定規からの作成ドラッグ中に Escape → ドラッグ中止のみ、エディタは閉じない（closeEdit 非呼出）
+    const topRuler = container.querySelector<HTMLDivElement>('[data-ruler="top"]')!;
+    vi.mocked(closeEdit).mockClear();
+    fireEvent.pointerDown(topRuler, { button: 0, pointerId: 1, clientX: 200, clientY: 10 });
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 200, clientY: 297 });
+    expect(useImageStore.getState().activeSnapLines.length).toBeGreaterThan(0);
+    // ドラッグ中の Space で一時手のひらに切り替わらない
+    fireEvent.keyDown(window, { key: ' ', code: 'Space' });
+    expect(useImageStore.getState().temporary).toBeNull();
+    // Escape で作成中止のみ（エディタ phase は open のまま）
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(useEditorStore.getState().phase).toBe('open');
+    expect(closeEdit).not.toHaveBeenCalled();
+    expect(useImageStore.getState().guides).toHaveLength(2);
+    expect(useImageStore.getState().activeSnapLines).toHaveLength(0);
+
+    // 1b. 既存ガイドドラッグ中に Escape → 元の位置 220 へロールバック、エディタは閉じない
+    const gX = container.querySelector<HTMLButtonElement>(`[data-guide-id="${idX}"]`)!;
+    fireEvent.pointerDown(gX, { button: 0, pointerId: 2, clientX: 220, clientY: 150 });
+    fireEvent.pointerMove(window, { pointerId: 2, clientX: 350, clientY: 150 });
+    expect(useImageStore.getState().guides.find((g) => g.id === idX)?.pos).toBe(350);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(useEditorStore.getState().phase).toBe('open');
+    expect(closeEdit).not.toHaveBeenCalled();
+    expect(useImageStore.getState().guides.find((g) => g.id === idX)?.pos).toBe(220);
+
+    // 1c. 既存ガイドドラッグ中に Delete → ガイドのみ削除し、removeSelectedLayer / applySelectionErase（stepEdit）を一切呼ばない
+    vi.mocked(stepEdit).mockClear();
+    fireEvent.pointerDown(gX, { button: 0, pointerId: 3, clientX: 220, clientY: 150 });
+    fireEvent.pointerMove(window, { pointerId: 3, clientX: 320, clientY: 150 });
+    fireEvent.keyDown(window, { key: 'Delete' });
+    expect(useImageStore.getState().guides.find((g) => g.id === idX)).toBeUndefined();
+    expect(useImageStore.getState().guides).toHaveLength(1);
+    expect(stepEdit).not.toHaveBeenCalled();
+
+    // 1d. ガイドを単純クリック（3px 未満のブレ）して選択し、その後 Backspace → 選択ガイドのみ削除、stepEdit 非呼出
+    const gY = container.querySelector<HTMLButtonElement>(`[data-guide-id="${idY}"]`)!;
+    fireEvent.pointerDown(gY, { button: 0, pointerId: 4, clientX: 150, clientY: 182 });
+    fireEvent.pointerMove(window, { pointerId: 4, clientX: 151, clientY: 183 }); // 1.4px < 3px
+    fireEvent.pointerUp(window, { pointerId: 4, clientX: 151, clientY: 183 });
+    expect(useImageStore.getState().guides.find((g) => g.id === idY)?.pos).toBe(180);
+    expect(useImageStore.getState().selectedGuideId).toBe(idY);
+
+    fireEvent.keyDown(window, { key: 'Backspace' });
+    expect(useImageStore.getState().guides).toHaveLength(0);
+    expect(useImageStore.getState().selectedGuideId).toBeNull();
+    expect(stepEdit).not.toHaveBeenCalled();
+  });
+
+  it('Fix 3 & 4：定規 ON で stage / toolRail に data-rulers-visible が付き insets 更新、guidesLayer は TransformOverlay より下・中ボタンパン透過', async () => {
+    await openEditorWith([makeLayer(10, { offset: { x: 100, y: 100 }, width: 100, height: 80 })]);
+    selectTool('move');
+    selectLayer(10);
+    const idX = addGuide('x', 200);
+    const ctrl = editorController()!;
+    const insetsSpy = vi.spyOn(ctrl, 'setInsets');
+    const panSpy = vi.spyOn(ctrl, 'panBy');
+
+    const { container } = render(<Editor />);
+    const stage = container.querySelector<HTMLElement>('[data-editor-stage]')!;
+    const rail = container.querySelector<HTMLElement>('[data-editor-rail]')!;
+    const canvasBefore = container.querySelector('canvas');
+    expect(stage.dataset.rulersVisible).toBeUndefined();
+    expect(rail.dataset.rulersVisible).toBeUndefined();
+
+    // 定規 ON → stage & rail の両方に data-rulers-visible="true" が付き、canvas 再マウント無しで setInsets が更新される
+    insetsSpy.mockClear();
+    act(() => {
+      useToolStore.getState().setRulersVisible(true);
+    });
+    expect(stage.dataset.rulersVisible).toBe('true');
+    expect(rail.dataset.rulersVisible).toBe('true');
+    expect(container.querySelector('canvas')).toBe(canvasBefore);
+    expect(insetsSpy).toHaveBeenCalled();
+    const lastInsets = insetsSpy.mock.calls.at(-1)![0];
+    expect(lastInsets.top).toBeGreaterThanOrEqual(64 + RULER_SIZE);
+    expect(lastInsets.left).toBeGreaterThanOrEqual(24 + RULER_SIZE);
+
+    // Fix 4：DOM 順序で guidesLayer が TransformOverlay より前、snapLinesOverlay は別 SVG
+    act(() => {
+      setActiveSnapLines([{ axis: 'x', pos: 200, from: 0, to: 600, source: 'guide' }]);
+    });
+    const guidesLayer = container.querySelector<HTMLElement>('[data-guides-overlay="true"]')!;
+    const transformLayer = container.querySelector<HTMLElement>('[role="group"][aria-label]')!;
+    const snapLinesLayer = container.querySelector<SVGSVGElement>(
+      '[data-snap-lines-overlay="true"]',
+    )!;
+    expect(
+      guidesLayer.compareDocumentPosition(transformLayer) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(snapLinesLayer).toBeTruthy();
+
+    // 中ボタン（button === 1）をガイド上でドラッグしてもガイドは動かずキャンバスパンになる
+    const gX = container.querySelector<HTMLButtonElement>(`[data-guide-id="${idX}"]`)!;
+    fireEvent.pointerDown(gX, { button: 1, pointerId: 50, clientX: 200, clientY: 150 });
+    fireEvent.pointerMove(window, { pointerId: 50, clientX: 240, clientY: 170 });
+    fireEvent.pointerUp(window, { pointerId: 50, clientX: 240, clientY: 170 });
+    expect(panSpy).toHaveBeenCalledWith(40, 20);
+    expect(useImageStore.getState().guides.find((g) => g.id === idX)?.pos).toBe(200);
+  });
+
+  it('Fix 5 & 6：FreeTransformOverlay は ⌃ でスナップ解除・⌘ で遠近変形を分離し、Shift 隅ドラッグと図形 Shift 作成のスナップ線を 0px 一致させる', async () => {
+    const layer = makeLayer(10, { offset: { x: 100, y: 100 }, width: 100, height: 100 });
+    await openEditorWith([layer]);
+    selectLayer(10);
+    addGuide('x', 250);
+    addGuide('y', 180);
+
+    act(() => {
+      expect(startFreeTransform('free')).toBe(true);
+    });
+    const { container, unmount } = render(<FreeTransformOverlay />);
+    const overlay = container.querySelector<HTMLDivElement>(
+      '[data-free-transform-overlay="free"]',
+    )!;
+    const br = container.querySelector<HTMLElement>('[data-ft-handle="br"]')!;
+    attachBoxRect(overlay);
+
+    // 1. ⌃（ctrlKey）でスナップ解除 → 遠近変形にならず、生の位置 247 のまま＆スナップ線なし（テスト後キャンセルして元の 100x100 へ戻す）
+    fireEvent.pointerDown(br, { button: 0, pointerId: 1, clientX: 200, clientY: 200 });
+    fireEvent.pointerMove(overlay, {
+      pointerId: 1,
+      clientX: 247,
+      clientY: 247,
+      ctrlKey: true,
+    });
+    const ftCtrl = useImageStore.getState().freeTransform!;
+    expect(ftCtrl.liveBadge).not.toBe(t.transform.badgePerspective);
+    expect(Math.round(ftCtrl.boxRect.x + ftCtrl.corners[2][0] * ftCtrl.boxRect.w)).toBe(247);
+    expect(useImageStore.getState().activeSnapLines).toHaveLength(0);
+    fireEvent.pointerCancel(overlay, { pointerId: 1 });
+
+    // 2. ⌘（metaKey）で 1 隅の遠近変形が発動し、スナップしない
+    fireEvent.pointerDown(br, { button: 0, pointerId: 2, clientX: 200, clientY: 200 });
+    fireEvent.pointerMove(overlay, {
+      pointerId: 2,
+      clientX: 250,
+      clientY: 260,
+      metaKey: true,
+    });
+    expect(useImageStore.getState().freeTransform!.liveBadge).toBe(t.transform.badgePerspective);
+    expect(useImageStore.getState().activeSnapLines).toHaveLength(0);
+    fireEvent.pointerCancel(overlay, { pointerId: 2 });
+
+    // 3. Shift 縦横比固定の隅ドラッグ（開始 100x100, br=(200,200) → raw (247, 178)）：
+    //    |sx-1|=0.47 > |sy-1|=0.22 のため実辺は (247, 247) → X=250 へ吸着し (250, 250)、Y=180 の誤スナップ線は出さない
+    fireEvent.pointerDown(br, { button: 0, pointerId: 3, clientX: 200, clientY: 200 });
+    fireEvent.pointerMove(overlay, {
+      pointerId: 3,
+      clientX: 247,
+      clientY: 178,
+      shiftKey: true,
+    });
+    const ftShift = useImageStore.getState().freeTransform!;
+    const finalBrX = ftShift.boxRect.x + ftShift.corners[2][0] * ftShift.boxRect.w;
+    const finalBrY = ftShift.boxRect.y + ftShift.corners[2][1] * ftShift.boxRect.h;
+    expect(finalBrX).toBeCloseTo(250, 4);
+    expect(finalBrY).toBeCloseTo(250, 4);
+    const lines = useImageStore.getState().activeSnapLines;
+    expect(lines.length).toBeGreaterThanOrEqual(1);
+    for (const ln of lines) {
+      if (ln.axis === 'x') expect(Math.abs(finalBrX - ln.pos)).toBeLessThanOrEqual(1e-3);
+      else expect(Math.abs(finalBrY - ln.pos)).toBeLessThanOrEqual(1e-3);
+    }
+    fireEvent.pointerUp(overlay, { pointerId: 3, clientX: 247, clientY: 178, shiftKey: true });
+    unmount();
+
+    // 4. EditorCanvas 図形 Shift 正方形作成：Y=180 への誤スナップ線が出ず、X=250 に一致した 150x150 が作成される
+    await closeEditor();
+    await openEditorWith([layer]);
+    selectTool('shapeRect');
+    addGuide('x', 250);
+    addGuide('y', 180);
+    const canvasView = render(<EditorCanvas />);
+    const host = canvasView.container.querySelector<HTMLElement>('[data-cursor]')!;
+    const canvas = canvasView.container.querySelector<HTMLCanvasElement>('canvas')!;
+    attachBoxRect(host);
+    attachBoxRect(canvas);
+    vi.mocked(stepEdit).mockClear();
+    fireEvent.pointerDown(canvas, { button: 0, pointerId: 10, clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(canvas, {
+      pointerId: 10,
+      clientX: 247,
+      clientY: 178,
+      shiftKey: true,
+    });
+    expect(useImageStore.getState().activeSnapLines).toEqual([
+      expect.objectContaining({ axis: 'x', pos: 250 }),
+    ]);
+    fireEvent.pointerUp(canvas, {
+      pointerId: 10,
+      clientX: 247,
+      clientY: 178,
+      shiftKey: true,
+    });
+    await waitFor(() => {
+      const addStep = vi
+        .mocked(stepEdit)
+        .mock.calls.flatMap((c) => c[1] as EditStepDto[])
+        .find((s) => s.type === 'addShapeLayer');
+      expect(addStep?.type === 'addShapeLayer' && addStep.params).toMatchObject({
+        shape: { kind: 'rect', width: 150, height: 150 },
+      });
+    });
+  });
+
+  it('Fix 7 & 8：ジェスチャー解除トラップ（textDragBox Esc・TextInlineOverlay Esc・Transform blur/lostcapture・Guides ツール切替ロールバック・Rulers セッション切替・2% ズーム）', async () => {
+    const layer = makeLayer(10, { offset: { x: 100, y: 100 }, width: 100, height: 80 });
+    await openEditorWith([layer]);
+
+    // 7a. textDragBox ドラッグ中の Escape で activeSnapLines が消え、後続 move/up でも再生成・新規編集しない
+    selectTool('text');
+    addGuide('x', 260);
+    const canvasView = render(
+      <EditorKeysHost>
+        <EditorCanvas />
+      </EditorKeysHost>,
+    );
+    const host = canvasView.container.querySelector<HTMLElement>('[data-cursor]')!;
+    const canvas = canvasView.container.querySelector<HTMLCanvasElement>('canvas')!;
+    attachBoxRect(host);
+    attachBoxRect(canvas);
+    fireEvent.pointerDown(canvas, { button: 0, pointerId: 1, clientX: 120, clientY: 120 });
+    fireEvent.pointerMove(canvas, { pointerId: 1, clientX: 257, clientY: 180 });
+    expect(useImageStore.getState().textDragBox).not.toBeNull();
+    expect(useImageStore.getState().activeSnapLines.length).toBeGreaterThan(0);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(useImageStore.getState().textDragBox).toBeNull();
+    expect(useImageStore.getState().activeSnapLines).toHaveLength(0);
+    fireEvent.pointerMove(canvas, { pointerId: 1, clientX: 265, clientY: 190 });
+    fireEvent.pointerUp(canvas, { pointerId: 1, clientX: 265, clientY: 190 });
+    expect(useImageStore.getState().textDragBox).toBeNull();
+    expect(useImageStore.getState().textEdit).toBeNull();
+    canvasView.unmount();
+
+    // 7b. TransformOverlay：blur / lostpointercapture でドラッグ中止・スナップ線クリア
+    selectTool('move');
+    selectLayer(10);
+    const trView = render(<TransformOverlay />);
+    const overlay = trView.container.querySelector<HTMLDivElement>('[role="group"]')!;
+    const box = overlay.querySelector<HTMLDivElement>('[data-handle="move"]')!;
+    attachBoxRect(overlay);
+    attachBoxRect(box);
+    fireEvent.pointerDown(box, { button: 0, pointerId: 2, clientX: 120, clientY: 120 });
+    fireEvent.pointerMove(box, { pointerId: 2, clientX: 276, clientY: 120 });
+    expect(useImageStore.getState().activeSnapLines.length).toBeGreaterThan(0);
+    fireEvent.blur(window);
+    expect(useImageStore.getState().transformDraft).toBeNull();
+    expect(useImageStore.getState().activeSnapLines).toHaveLength(0);
+
+    fireEvent.pointerDown(box, { button: 0, pointerId: 3, clientX: 120, clientY: 120 });
+    fireEvent.pointerMove(box, { pointerId: 3, clientX: 276, clientY: 120 });
+    expect(useImageStore.getState().activeSnapLines.length).toBeGreaterThan(0);
+    fireEvent.lostPointerCapture(box, { pointerId: 3 });
+    expect(useImageStore.getState().transformDraft).toBeNull();
+    expect(useImageStore.getState().activeSnapLines).toHaveLength(0);
+    trView.unmount();
+
+    // 7c. GuidesOverlay：ドラッグ途中で他ツールへ切り替えると開始位置へロールバックする
+    clearGuides();
+    const gid = addGuide('x', 220);
+    const gView = render(<GuidesOverlay />);
+    const gLayer = gView.container.querySelector<HTMLDivElement>('[data-guides-overlay="true"]')!;
+    attachBoxRect(gLayer);
+    const gBtn = gView.container.querySelector<HTMLButtonElement>(`[data-guide-id="${gid}"]`)!;
+    fireEvent.pointerDown(gBtn, { button: 0, pointerId: 4, clientX: 220, clientY: 150 });
+    fireEvent.pointerMove(window, { pointerId: 4, clientX: 330, clientY: 150 });
+    expect(useImageStore.getState().guides.find((g) => g.id === gid)?.pos).toBe(330);
+    act(() => {
+      selectTool('hand');
+    });
+    expect(useImageStore.getState().guides.find((g) => g.id === gid)?.pos).toBe(220);
+    gView.unmount();
+
+    // 7d. RulersOverlay：作成ドラッグ中にツール切替または別セッションへ置換しても誤コミットしない
+    selectTool('move');
+    useToolStore.getState().setRulersVisible(true);
+    clearGuides();
+    const rView = render(<RulersOverlay pointer={null} />);
+    const rLayer = rView.container.querySelector<HTMLDivElement>('[data-rulers-overlay="true"]')!;
+    attachBoxRect(rLayer);
+    const topRuler = rView.container.querySelector<HTMLDivElement>('[data-ruler="top"]')!;
+    fireEvent.pointerDown(topRuler, { button: 0, pointerId: 5, clientX: 200, clientY: 10 });
+    fireEvent.pointerMove(window, { pointerId: 5, clientX: 200, clientY: 200 });
+    act(() => {
+      selectTool('hand');
+    });
+    fireEvent.pointerUp(window, { pointerId: 5, clientX: 200, clientY: 200 });
+    expect(useImageStore.getState().guides).toHaveLength(0);
+    rView.unmount();
+
+    // 7e & 8c. TextInlineOverlay：Esc 後続 move/up を無視＆2% ズームで 0.05 クランプせず実ズームで計算する
+    const textParams = parseTextRenderParams({
+      text: 'テスト',
+      layout: 'box',
+      writingMode: 'horizontal',
+      boxExtent: 200,
+    });
+    const textNode: EditNodeDto = {
+      id: 31,
+      op: 'text.render',
+      v: 1,
+      enabled: true,
+      inputs: [],
+      params: serializeTextRenderParams(textParams),
+      log: null,
+    };
+    const textLayer = makeLayer(12, {
+      kind: 'text',
+      textNode: 31,
+      offset: { x: 100, y: 100 },
+      width: 200,
+      height: 60,
+    });
+    const { ctrl } = await openEditorWith([textLayer], [textNode], 4000, 3000);
+    Object.defineProperty(ctrl, 'transform', {
+      configurable: true,
+      get: () => ({ zoom: 0.02, ox: 0, oy: 0 }),
+    });
+    act(() => {
+      expect(startInlineTextEditForLayer(12)).toBe(true);
+    });
+    const tView = render(
+      <EditorKeysHost>
+        <TextInlineOverlay />
+      </EditorKeysHost>,
+    );
+    const handle = tView.container.querySelector<HTMLButtonElement>(
+      '[data-text-box-handle="true"]',
+    )!;
+    // 2% ズーム（1 screen px = 50 image px）：+2px ドラッグで 200 + 100 = 300（0.05 クランプなら 240 になっていた）
+    useToolStore.getState().setSnapEnabled(false);
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 6, clientX: 6, clientY: 3 });
+    fireEvent.pointerMove(window, { pointerId: 6, clientX: 8, clientY: 3 });
+    expect(useImageStore.getState().textEdit?.params.boxExtent).toBe(300);
+    // Esc でロールバックした後の move / up は完全に無視される
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(useImageStore.getState().textEdit?.params.boxExtent).toBe(200);
+    fireEvent.pointerMove(window, { pointerId: 6, clientX: 12, clientY: 3 });
+    fireEvent.pointerUp(window, { pointerId: 6, clientX: 12, clientY: 3 });
+    expect(useImageStore.getState().textEdit?.params.boxExtent).toBe(200);
+    tView.unmount();
+  });
+
+  it('Fix 9：微小クリック（<3px）の非ジャンプ・非表示グリッドの非スナップ・ポップオーバー無効化＆フォーカス管理', async () => {
+    const layer = makeLayer(10, { offset: { x: 100, y: 100 }, width: 100, height: 80 });
+    const { ctrl } = await openEditorWith([layer]);
+    selectTool('move');
+    selectLayer(10);
+    addGuide('x', 105); // 開始位置 100 の 5px 隣にガイド
+
+    // 9a. TransformOverlay：2px 微小ブレクリックでガイド 105 に飛ばず、Undo stepEdit も送らない
+    const trView = render(<TransformOverlay />);
+    const overlay = trView.container.querySelector<HTMLDivElement>('[role="group"]')!;
+    const box = overlay.querySelector<HTMLDivElement>('[data-handle="move"]')!;
+    attachBoxRect(overlay);
+    attachBoxRect(box);
+    vi.mocked(stepEdit).mockClear();
+    fireEvent.pointerDown(box, { button: 0, pointerId: 1, clientX: 120, clientY: 120 });
+    fireEvent.pointerMove(box, { pointerId: 1, clientX: 122, clientY: 120 }); // 2px < 3px
+    expect(useImageStore.getState().activeSnapLines).toHaveLength(0);
+    fireEvent.pointerUp(box, { pointerId: 1, clientX: 122, clientY: 120 });
+    expect(
+      vi
+        .mocked(stepEdit)
+        .mock.calls.flatMap((c) => c[1] as EditStepDto[])
+        .some((s) => s.type === 'setLayerTransform' && s.commitMode === 'step'),
+    ).toBe(false);
+    trView.unmount();
+
+    // 9b. 非表示グリッド（gridSize=16 × zoom=0.1 = 1.6px < 4px）：GuidesOverlay も 0 本＆スナップ候補 grid=null
+    useToolStore.getState().setGridVisible(true);
+    useToolStore.getState().setGridSize(16);
+    Object.defineProperty(ctrl, 'transform', {
+      configurable: true,
+      get: () => ({ zoom: 0.1, ox: 0, oy: 0 }),
+    });
+    const gView = render(<GuidesOverlay />);
+    expect(gView.container.querySelectorAll('[data-grid-line="true"]')).toHaveLength(0);
+    const snapCtx = resolveActiveSnapContext({ bypass: false, zoom: 0.1 });
+    expect(snapCtx?.candidates.grid).toBeNull();
+    gView.unmount();
+
+    // 9c. GuidesSnapPopover：開いたらダイアログ内へフォーカス移動、snapEnabled OFF で Segmented 無効、Esc でトリガーへフォーカス復帰
+    const popView = render(<ImageTools />);
+    const trigger = screen.getByRole('button', { name: t.guides.buttonLabel });
+    fireEvent.click(trigger);
+    const dialog = screen.getByRole('dialog', { name: t.guides.popoverTitle });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    // スナップを OFF にするとレイヤー基準 Segmented も disabled になる
+    fireEvent.click(within(dialog).getByRole('switch', { name: t.guides.snap }));
+    expect(within(dialog).getByRole('button', { name: t.guides.layerBoxes.body })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: t.guides.layerBoxes.visual })).toBeDisabled();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: t.guides.popoverTitle })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    popView.unmount();
   });
 });

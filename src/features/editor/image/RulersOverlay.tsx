@@ -7,18 +7,18 @@ import {
 } from 'react';
 
 import { ja } from '../../../i18n/ja';
-import { isImeKey } from '../../../lib/ime';
-import styles from './Overlays.module.css';
 import { useEditorStore } from '../editorStore';
 import {
   addGuide,
   clearActiveSnapLines,
   editorController,
   isSnapBypassed,
+  registerGuideDrag,
   resolveActiveSnapContext,
   setActiveSnapLines,
   useImageStore,
 } from './imageStore';
+import styles from './Overlays.module.css';
 import { computeRulerTicks, formatGuideCoord, type SnapAxis, snapPoint } from './snap';
 import { useToolStore } from './toolStore';
 import { screenToImage } from './viewMath';
@@ -47,9 +47,11 @@ interface GuideCreateDraft {
  */
 export function RulersOverlay({ pointer }: { pointer: { x: number; y: number } | null }) {
   const openId = useEditorStore((s) => s.openId);
+  const phase = useEditorStore((s) => s.phase);
   const rulersVisible = useToolStore((s) => s.rulersVisible);
   const guidesVisible = useToolStore((s) => s.guidesVisible);
   const rulerUnit = useToolStore((s) => s.rulerUnit);
+  const tool = useToolStore((s) => s.tool);
   const view = useImageStore((s) => s.view);
   const guides = useImageStore((s) => s.guides);
   const compare = useImageStore((s) => s.compare);
@@ -64,19 +66,16 @@ export function RulersOverlay({ pointer }: { pointer: { x: number; y: number } |
     [openId, rulersVisible],
   );
 
-  const dragDisabled = !rulersVisible || mlBusy || compare !== null;
+  const dragDisabled = !rulersVisible || phase !== 'open' || mlBusy || compare !== null;
 
+  // セッション切替・フェーズ遷移・ツール切替・無効化時は作成中ドラッグを即座に破棄し、別セッションへの誤コミットを防ぐ
   useEffect(() => {
-    if (dragDisabled) {
-      dragCancelRef.current?.();
-      clearActiveSnapLines();
-    }
-  }, [dragDisabled]);
+    dragCancelRef.current?.();
+  }, [openId, phase, tool, dragDisabled]);
 
   useEffect(
     () => () => {
       dragCancelRef.current?.();
-      clearActiveSnapLines();
     },
     [],
   );
@@ -117,6 +116,17 @@ export function RulersOverlay({ pointer }: { pointer: { x: number; y: number } |
     e.stopPropagation();
     dragCancelRef.current?.();
     const pointerId = e.pointerId;
+    const startOpenId = useEditorStore.getState().openId;
+    const startTool = useToolStore.getState().tool;
+
+    const isSessionStale = (): boolean => {
+      const es = useEditorStore.getState();
+      return (
+        es.openId !== startOpenId ||
+        es.phase !== 'open' ||
+        useToolStore.getState().tool !== startTool
+      );
+    };
 
     const compute = (ev: {
       clientX: number;
@@ -164,12 +174,15 @@ export function RulersOverlay({ pointer }: { pointer: { x: number; y: number } |
     let latest = compute(e);
     setDraft(latest);
 
+    let unregisterKeyHook: (() => void) | null = null;
+
     const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
       window.removeEventListener('blur', onCancel);
-      window.removeEventListener('keydown', onKeyDown, true);
+      unregisterKeyHook?.();
+      unregisterKeyHook = null;
       dragCancelRef.current = null;
     };
 
@@ -181,12 +194,20 @@ export function RulersOverlay({ pointer }: { pointer: { x: number; y: number } |
 
     const onMove = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return;
+      if (isSessionStale()) {
+        cancelDrag();
+        return;
+      }
       latest = compute(ev);
       setDraft(latest);
     };
 
     const onUp = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return;
+      if (isSessionStale()) {
+        cancelDrag();
+        return;
+      }
       latest = compute(ev);
       cleanup();
       setDraft(null);
@@ -204,20 +225,11 @@ export function RulersOverlay({ pointer }: { pointer: { x: number; y: number } |
       cancelDrag();
     };
 
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (isImeKey(ev)) return;
-      if (ev.key === 'Escape') {
-        ev.preventDefault();
-        ev.stopPropagation();
-        cancelDrag();
-      }
-    };
-
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
     window.addEventListener('blur', onCancel);
-    window.addEventListener('keydown', onKeyDown, true);
+    unregisterKeyHook = registerGuideDrag({ cancel: cancelDrag });
     dragCancelRef.current = cancelDrag;
   };
 
@@ -251,7 +263,7 @@ export function RulersOverlay({ pointer }: { pointer: { x: number; y: number } |
       </button>
 
       <div
-        role="presentation"
+        role="group"
         className={styles.rulerTop}
         data-ruler="top"
         data-disabled={dragDisabled ? 'true' : undefined}
@@ -307,7 +319,7 @@ export function RulersOverlay({ pointer }: { pointer: { x: number; y: number } |
       </div>
 
       <div
-        role="presentation"
+        role="group"
         className={styles.rulerLeft}
         data-ruler="left"
         data-disabled={dragDisabled ? 'true' : undefined}

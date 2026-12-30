@@ -15,6 +15,7 @@ import {
   isSnapBypassed,
   previewLayerTransformDrag,
   resolveActiveSnapContext,
+  selectGuide,
   setActiveSnapLines,
   setEditorPointer,
   startInlineTextEditForLayer,
@@ -28,11 +29,14 @@ import {
   TRANSFORM_HANDLES,
   type TransformHandle,
 } from './layerTransform';
-import { snapRect, snapResizeRect } from './snap';
+import { collectSnapLinesForRect, snapRect, snapResizeRect } from './snap';
 import { useToolStore } from './toolStore';
 import { type Rect, screenToImage, toScreen } from './viewMath';
 
 const t = ja.editor;
+
+/** 移動ドラッグ開始前の微小ブレ（クリック時の誤吸着・不要 Undo 生成）を抑える最小移動距離（CSS px）。 */
+const MOVE_DRAG_THRESHOLD_PX = 3;
 
 type GrabKind = 'move' | TransformHandle;
 
@@ -47,6 +51,9 @@ interface Grab {
   effectsPad: [number, number, number, number] | null;
   startX: number;
   startY: number;
+  startClientX: number;
+  startClientY: number;
+  moved: boolean;
   lastRect: Rect;
   lastDelta: { x: number; y: number };
 }
@@ -86,7 +93,13 @@ export function TransformOverlay() {
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const grabRef = useRef<Grab | null>(null);
   const panRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
+  const blurCleanupRef = useRef<(() => void) | null>(null);
   const layerRef = useRef<HTMLDivElement>(null);
+
+  const detachBlur = () => {
+    blurCleanupRef.current?.();
+    blurCleanupRef.current = null;
+  };
 
   const multiFrame = isMultiFrameImage(view, source);
   const shownTool = temporary ?? tool;
@@ -102,8 +115,9 @@ export function TransformOverlay() {
 
   // Escape・ツール切替等でストア側の transformDraft が消されたら、後続 pointerup での誤確定を防ぐため grab も即破棄
   useEffect(() => {
-    if (transformDraft === null) {
+    if (transformDraft === null && grabRef.current !== null) {
       grabRef.current = null;
+      detachBlur();
       clearActiveSnapLines();
     }
   }, [transformDraft]);
@@ -112,6 +126,7 @@ export function TransformOverlay() {
   useEffect(() => {
     if (!visible && grabRef.current !== null) {
       grabRef.current = null;
+      detachBlur();
       cancelLayerTransformDrag();
       clearActiveSnapLines();
     }
@@ -122,8 +137,10 @@ export function TransformOverlay() {
       if (grabRef.current !== null) {
         grabRef.current = null;
         cancelLayerTransformDrag();
+        clearActiveSnapLines();
       }
-      clearActiveSnapLines();
+      panRef.current = null;
+      detachBlur();
     },
     [],
   );
@@ -212,6 +229,7 @@ export function TransformOverlay() {
       return;
     }
     if (e.button !== 0 || !interactive || !target.layer || !baseRect) return;
+    selectGuide(null);
     // macOS WebKit：右パネル残留フォーカスを舞台へ戻す
     layerRef.current?.closest<HTMLElement>('[data-editor-stage]')?.focus({ preventScroll: true });
     const el = e.target instanceof HTMLElement ? e.target : null;
@@ -233,10 +251,25 @@ export function TransformOverlay() {
       effectsPad: target.layer.effectsPad ? [...target.layer.effectsPad] : null,
       startX: p.x,
       startY: p.y,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      moved: false,
       lastRect: startRect,
       lastDelta: { x: 0, y: 0 },
     };
     beginLayerTransformDrag(target.layer.id, kind === 'move' ? 'move' : 'resize', startRect);
+    detachBlur();
+    const onBlur = () => {
+      panRef.current = null;
+      if (grabRef.current !== null) {
+        grabRef.current = null;
+        detachBlur();
+        cancelLayerTransformDrag();
+        clearActiveSnapLines();
+      }
+    };
+    window.addEventListener('blur', onBlur);
+    blurCleanupRef.current = () => window.removeEventListener('blur', onBlur);
   };
 
   const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
@@ -252,7 +285,16 @@ export function TransformOverlay() {
     if (!g || g.pointerId !== e.pointerId) return;
     if (useImageStore.getState().transformDraft === null) {
       grabRef.current = null;
+      detachBlur();
       return;
+    }
+    if (!g.moved) {
+      if (
+        Math.hypot(e.clientX - g.startClientX, e.clientY - g.startClientY) < MOVE_DRAG_THRESHOLD_PX
+      ) {
+        return;
+      }
+      g.moved = true;
     }
     const p = localImage(e);
     const dx = p.x - g.startX;
@@ -282,7 +324,12 @@ export function TransformOverlay() {
         const sy = Math.round(moved.rect.y + res.dy);
         nextRect = { ...moved.rect, x: sx, y: sy };
         nextDelta = { x: sx - g.startRect.x, y: sy - g.startRect.y };
-        setActiveSnapLines(res.lines);
+        setActiveSnapLines(
+          collectSnapLinesForRect(nextRect, snapCtx.candidates, {
+            x: res.snappedX,
+            y: res.snappedY,
+          }),
+        );
       } else {
         nextRect = moved.rect;
         nextDelta = moved.delta;
@@ -335,6 +382,7 @@ export function TransformOverlay() {
     const g = grabRef.current;
     if (!g || g.pointerId !== e.pointerId) return;
     grabRef.current = null;
+    detachBlur();
     clearActiveSnapLines();
     if (useImageStore.getState().transformDraft === null) return;
     if (canceled) {
@@ -342,10 +390,11 @@ export function TransformOverlay() {
       return;
     }
     const changed =
-      g.lastRect.x !== g.startRect.x ||
-      g.lastRect.y !== g.startRect.y ||
-      g.lastRect.w !== g.startRect.w ||
-      g.lastRect.h !== g.startRect.h;
+      g.moved &&
+      (g.lastRect.x !== g.startRect.x ||
+        g.lastRect.y !== g.startRect.y ||
+        g.lastRect.w !== g.startRect.w ||
+        g.lastRect.h !== g.startRect.h);
     if (!changed) {
       commitLayerTransformDrag(null);
       return;
@@ -377,6 +426,7 @@ export function TransformOverlay() {
         onPointerMove={interactive ? onPointerMove : undefined}
         onPointerUp={interactive ? (e) => finish(e, false) : undefined}
         onPointerCancel={interactive ? (e) => finish(e, true) : undefined}
+        onLostPointerCapture={interactive ? (e) => finish(e, true) : undefined}
         onPointerLeave={() => {
           if (grabRef.current === null && panRef.current === null) setEditorPointer(null);
         }}

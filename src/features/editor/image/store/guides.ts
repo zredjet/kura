@@ -1,13 +1,15 @@
 /**
- * セッションローカルのガイド線・ライブスナップ補助線操作（M27-1）。
+ * セッションローカルのガイド線・ライブスナップ補助線・ガイドドラッグ制御（M27-1）。
  *
- * - `store/state.ts` と純粋スナップ計算 `../snap.ts`・永続設定 `../toolStore.ts` のみに依存する
- *   末端ドメインモジュール（循環 import ゼロ）。
+ * - `store/state.ts`・`store/runtime.ts`・`../../editorStore`・純粋スナップ計算 `../snap.ts`・
+ *   永続設定 `../toolStore.ts` のみに依存する末端ドメインモジュール（循環 import ゼロ）。
  */
 
+import { useEditorStore } from '../../editorStore';
 import {
   collectSnapCandidates,
   type EditorGuide,
+  isGridDisplayable,
   type SnapAxis,
   type SnapCandidateSet,
   type SnapGrid,
@@ -16,15 +18,77 @@ import {
 } from '../snap';
 import { useToolStore } from '../toolStore';
 
+import { live } from './runtime';
 import { useImageStore } from './state';
 
 export type { EditorGuide, SnapAxis, SnapGuideLine };
 
+/** ドラッグ中のガイド作成／移動に対する Escape（ロールバック）・Delete（削除）フック。 */
+export interface ActiveGuideDragHooks {
+  cancel: () => void;
+  remove?: () => void;
+}
+
 let nextGuideSeq = 1;
+let activeGuideDrag: ActiveGuideDragHooks | null = null;
 
 /** ドラッグ中にスナップを一時解除する修飾キー（⌘ または ⌃）が押されているか。 */
 export function isSnapBypassed(e: { ctrlKey: boolean; metaKey: boolean }): boolean {
   return e.ctrlKey || e.metaKey;
+}
+
+/** 進行中のガイド作成／移動ドラッグのフックを登録し、解除関数を返す。 */
+export function registerGuideDrag(hooks: ActiveGuideDragHooks): () => void {
+  activeGuideDrag = hooks;
+  return () => {
+    if (activeGuideDrag === hooks) {
+      activeGuideDrag = null;
+    }
+  };
+}
+
+/** ガイド作成または既存ガイド移動ドラッグが進行中か。 */
+export function isGuideDragging(): boolean {
+  return activeGuideDrag !== null;
+}
+
+/** 進行中のガイドドラッグをロールバック中止する（処理したら true）。 */
+export function cancelActiveGuideDrag(): boolean {
+  const hooks = activeGuideDrag;
+  if (!hooks) return false;
+  activeGuideDrag = null;
+  hooks.cancel();
+  return true;
+}
+
+/**
+ * ガイドドラッグ中ならドラッグ対象ガイドを削除（新規作成中なら作成中止）し、
+ * 非ドラッグ中で `selectedGuideId` が有効なら選択中ガイドのみを削除する（処理したら true）。
+ */
+export function deleteActiveGuideOrSelection(): boolean {
+  const hooks = activeGuideDrag;
+  if (hooks) {
+    activeGuideDrag = null;
+    if (hooks.remove) hooks.remove();
+    else hooks.cancel();
+    return true;
+  }
+  const selId = useImageStore.getState().selectedGuideId;
+  if (selId === null) return false;
+  const exists = useImageStore.getState().guides.some((g) => g.id === selId);
+  if (!exists) {
+    useImageStore.setState({ selectedGuideId: null });
+    return false;
+  }
+  removeGuide(selId);
+  return true;
+}
+
+/** 選択中ガイド ID を更新する（`null` で解除）。 */
+export function selectGuide(id: string | null): void {
+  if (useImageStore.getState().selectedGuideId !== id) {
+    useImageStore.setState({ selectedGuideId: id });
+  }
 }
 
 /** 新しいガイド線を追加し、採番した ID を返す。 */
@@ -50,19 +114,24 @@ export function moveGuide(id: string, pos: number): void {
   if (changed) useImageStore.setState({ guides: next });
 }
 
-/** 指定 ID のガイド線を削除する。 */
+/** 指定 ID のガイド線を削除する（選択中なら選択も解除）。 */
 export function removeGuide(id: string): void {
-  const prev = useImageStore.getState().guides;
-  const next = prev.filter((g) => g.id !== id);
-  if (next.length !== prev.length) {
-    useImageStore.setState({ guides: next });
+  const st = useImageStore.getState();
+  const next = st.guides.filter((g) => g.id !== id);
+  const clearSel = st.selectedGuideId === id;
+  if (next.length !== st.guides.length || clearSel) {
+    useImageStore.setState({
+      guides: next,
+      selectedGuideId: clearSel ? null : st.selectedGuideId,
+    });
   }
 }
 
 /** すべてのガイド線を消去する。 */
 export function clearGuides(): void {
-  if (useImageStore.getState().guides.length > 0) {
-    useImageStore.setState({ guides: [] });
+  const st = useImageStore.getState();
+  if (st.guides.length > 0 || st.selectedGuideId !== null) {
+    useImageStore.setState({ guides: [], selectedGuideId: null });
   }
 }
 
@@ -105,6 +174,8 @@ export function resolveActiveSnapContext(options: {
   excludeLayerId?: number | null;
   excludeGuideId?: string | null;
   targetsOverride?: Partial<SnapTargets>;
+  stageW?: number;
+  stageH?: number;
 }): { candidates: SnapCandidateSet; thresholdImagePx: number } | null {
   if (options.bypass) return null;
   const tools = useToolStore.getState();
@@ -122,9 +193,13 @@ export function resolveActiveSnapContext(options: {
     options.excludeGuideId != null
       ? img.guides.filter((g) => g.id !== options.excludeGuideId)
       : img.guides;
-  const grid: SnapGrid | null = tools.gridVisible
-    ? { stepX: tools.gridSize, stepY: tools.gridSize }
-    : null;
+  const ctrlStage = live()?.controller.stageSize;
+  const stageW = options.stageW ?? ctrlStage?.w ?? 0;
+  const stageH = options.stageH ?? ctrlStage?.h ?? 0;
+  const grid: SnapGrid | null =
+    tools.gridVisible && isGridDisplayable(tools.gridSize, safeZoom, stageW, stageH)
+      ? { stepX: tools.gridSize, stepY: tools.gridSize }
+      : null;
   const candidates = collectSnapCandidates({
     fullWidth,
     fullHeight,
@@ -132,6 +207,7 @@ export function resolveActiveSnapContext(options: {
     guidesVisible: tools.guidesVisible,
     grid,
     layers: img.view?.layers ?? null,
+    doc: useEditorStore.getState().doc,
     excludeLayerId: options.excludeLayerId ?? null,
     snapTargets,
     snapLayerBox: tools.snapLayerBox,

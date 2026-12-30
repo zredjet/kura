@@ -9,26 +9,35 @@ import {
 
 import { ja } from '../../../i18n/ja';
 import { isImeKey } from '../../../lib/ime';
-import styles from './Overlays.module.css';
 import { useEditorStore } from '../editorStore';
 import {
   clearActiveSnapLines,
   editorController,
   isSnapBypassed,
   moveGuide,
+  registerGuideDrag,
   removeGuide,
   resolveActiveSnapContext,
+  selectGuide,
   setActiveSnapLines,
   useImageStore,
 } from './imageStore';
+import styles from './Overlays.module.css';
 import { RULER_SIZE } from './RulersOverlay';
-import { type EditorGuide, formatGuideCoord, snapPoint } from './snap';
+import {
+  type EditorGuide,
+  formatGuideCoord,
+  isGridDisplayable,
+  MAX_GRID_LINES_PER_AXIS,
+  snapPoint,
+} from './snap';
 import { useToolStore } from './toolStore';
 import { screenToImage, toScreen } from './viewMath';
 
 const t = ja.editor;
 
-const MAX_GRID_LINES_PER_AXIS = 400;
+/** ガイドのクリック選択と移動ドラッグを区別する最小移動距離（CSS px）。 */
+const GUIDE_DRAG_THRESHOLD_PX = 3;
 
 interface GuideDragState {
   id: string;
@@ -43,13 +52,17 @@ interface GuideDragState {
 /**
  * ガイド線・キャンバスグリッド・ライブスナップ補助線オーバーレイ（M27-1）。
  *
- * - グリッド（`gridVisible`）とライブスナップ補助線（`activeSnapLines`）は常に `pointer-events: none`。
- * - ユーザーガイド線は `guidesVisible` かつ `guides.length > 0` のとき描画し、移動ツール中かつ他モード非競合時のみ
- *   ポインタ／キーボード操作（ドラッグ移動・定規へ戻して削除・`Delete`/`Backspace` 削除・矢印微調整）を受け付ける。
+ * - `.guidesLayer`（グリッド＋ガイド当たり判定）は `z-index: 1` に置き、`.transformLayer`（`z-index: 2`）の
+ *   リサイズハンドルと枠が重なった際に常にハンドル側が優先してヒットする。
+ * - `activeSnapLines` は独立した `pointer-events: none` の `.snapLinesLayer`（`z-index: 4`）へ描き、
+ *   変形ハンドルの上でも吸着線を視認できる。
+ * - ガイドドラッグ中の `Escape` ロールバック・`Delete`/`Backspace` 削除は `registerGuideDrag` 経由で
+ *   `imageKeys.preDown()` に一元化する。
  */
 export function GuidesOverlay() {
   const openId = useEditorStore((s) => s.openId);
   const guides = useImageStore((s) => s.guides);
+  const selectedGuideId = useImageStore((s) => s.selectedGuideId);
   const activeSnapLines = useImageStore((s) => s.activeSnapLines);
   const view = useImageStore((s) => s.view);
   const compare = useImageStore((s) => s.compare);
@@ -72,7 +85,8 @@ export function GuidesOverlay() {
 
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const layerRef = useRef<HTMLDivElement>(null);
-  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const dragCancelRef = useRef<(() => void) | null>(null);
+  const panCleanupRef = useRef<(() => void) | null>(null);
   const [drag, setDrag] = useState<GuideDragState | null>(null);
 
   const shownTool = temporary ?? tool;
@@ -99,20 +113,21 @@ export function GuidesOverlay() {
     [openId, anyVisible],
   );
 
+  // ドラッグ中に操作不能状態へ遷移したら必ず開始位置へロールバックし、選択も解除する（他オーバーレイのスナップ線は消さない）
   useEffect(() => {
-    if (!canInteractGuides && dragCleanupRef.current) {
-      dragCleanupRef.current();
-      dragCleanupRef.current = null;
-      setDrag(null);
-      clearActiveSnapLines();
+    if (!canInteractGuides) {
+      dragCancelRef.current?.();
+      if (useImageStore.getState().selectedGuideId !== null) {
+        selectGuide(null);
+      }
     }
   }, [canInteractGuides]);
 
   useEffect(
     () => () => {
-      dragCleanupRef.current?.();
-      dragCleanupRef.current = null;
-      clearActiveSnapLines();
+      dragCancelRef.current?.();
+      panCleanupRef.current?.();
+      panCleanupRef.current = null;
     },
     [],
   );
@@ -124,12 +139,17 @@ export function GuidesOverlay() {
   const tr = controller.transform;
   const fullWidth = view?.fullWidth ?? controller.imageModel?.w ?? 0;
   const fullHeight = view?.fullHeight ?? controller.imageModel?.h ?? 0;
+  const stageW = controller.stageSize.w;
+  const stageH = controller.stageSize.h;
 
   const gridLines: { x1: number; y1: number; x2: number; y2: number }[] = [];
-  if (hasGrid && fullWidth > 0 && fullHeight > 0 && gridSize > 0 && gridSize * tr.zoom >= 4) {
+  if (
+    hasGrid &&
+    fullWidth > 0 &&
+    fullHeight > 0 &&
+    isGridDisplayable(gridSize, tr.zoom, stageW, stageH)
+  ) {
     const imgBox = toScreen(tr, { x: 0, y: 0, w: fullWidth, h: fullHeight });
-    const stageW = controller.stageSize.w;
-    const stageH = controller.stageSize.h;
     const visX0 = stageW > 0 ? Math.max(0, Math.floor((0 - tr.ox) / tr.zoom)) : 0;
     const visX1 =
       stageW > 0 ? Math.min(fullWidth, Math.ceil((stageW - tr.ox) / tr.zoom)) : fullWidth;
@@ -154,16 +174,62 @@ export function GuidesOverlay() {
     }
   }
 
+  const startMiddlePan = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    panCleanupRef.current?.();
+    const pointerId = e.pointerId;
+    let lastX = e.clientX;
+    let lastY = e.clientY;
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      const ctrl = editorController();
+      if (ctrl) ctrl.panBy(ev.clientX - lastX, ev.clientY - lastY);
+      lastX = ev.clientX;
+      lastY = ev.clientY;
+    };
+    const stop = (ev: Event) => {
+      if ('pointerId' in ev && (ev as PointerEvent).pointerId !== pointerId) return;
+      cleanupPan();
+    };
+    const cleanupPan = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', stop);
+      window.removeEventListener('pointercancel', stop);
+      window.removeEventListener('blur', stop);
+      panCleanupRef.current = null;
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', stop);
+    window.addEventListener('pointercancel', stop);
+    window.addEventListener('blur', stop);
+    panCleanupRef.current = cleanupPan;
+  };
+
   const startGuideDrag = (e: ReactPointerEvent<HTMLButtonElement>, guide: EditorGuide) => {
+    // 中ボタンはガイド上でもキャンバスパンを妨げない
+    if (e.button === 1) {
+      e.preventDefault();
+      e.stopPropagation();
+      startMiddlePan(e);
+      return;
+    }
     if (e.button !== 0 || !canInteractGuides) return;
     const hostEl = layerRef.current;
     if (!hostEl) return;
     e.preventDefault();
     e.stopPropagation();
-    dragCleanupRef.current?.();
+    e.currentTarget.focus({ preventScroll: true });
+    selectGuide(guide.id);
+    dragCancelRef.current?.();
+
     const pointerId = e.pointerId;
     const initialPos = guide.pos;
+    const startClientX = e.clientX;
+    const startClientY = e.clientY;
+    const hostRect = hostEl.getBoundingClientRect();
+    const startImg = screenToImage(tr, e.clientX - hostRect.left, e.clientY - hostRect.top);
+    const grabOffsetImg = initialPos - (guide.axis === 'x' ? startImg.x : startImg.y);
     const removeThreshold = rulersVisible ? RULER_SIZE : 4;
+    let moved = false;
 
     const compute = (ev: {
       clientX: number;
@@ -178,7 +244,7 @@ export function GuidesOverlay() {
       const sy = ev.clientY - rect.top;
       const overRuler = guide.axis === 'y' ? sy < removeThreshold : sx < removeThreshold;
       const imgPt = screenToImage(tNow, sx, sy);
-      const rawPos = guide.axis === 'x' ? imgPt.x : imgPt.y;
+      const rawPos = (guide.axis === 'x' ? imgPt.x : imgPt.y) + grabOffsetImg;
 
       if (overRuler) {
         clearActiveSnapLines();
@@ -200,8 +266,8 @@ export function GuidesOverlay() {
       });
       if (snapCtx) {
         const res = snapPoint({
-          x: imgPt.x,
-          y: imgPt.y,
+          x: guide.axis === 'x' ? rawPos : imgPt.x,
+          y: guide.axis === 'y' ? rawPos : imgPt.y,
           candidates: snapCtx.candidates,
           thresholdImagePx: snapCtx.thresholdImagePx,
           axes: guide.axis === 'x' ? { x: true, y: false } : { x: false, y: true },
@@ -232,73 +298,82 @@ export function GuidesOverlay() {
       };
     };
 
-    let latest = compute(e);
-    setDrag(latest);
+    let unregisterKeyHook: (() => void) | null = null;
 
     const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
       window.removeEventListener('blur', onCancel);
-      window.removeEventListener('keydown', onKeyDown, true);
-      dragCleanupRef.current = null;
+      unregisterKeyHook?.();
+      unregisterKeyHook = null;
+      dragCancelRef.current = null;
+    };
+
+    const cancelDrag = () => {
+      cleanup();
+      setDrag(null);
+      clearActiveSnapLines();
+      if (moved) {
+        moveGuide(guide.id, initialPos);
+      }
+    };
+
+    const removeDrag = () => {
+      cleanup();
+      setDrag(null);
+      clearActiveSnapLines();
+      removeGuide(guide.id);
     };
 
     const onMove = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return;
-      latest = compute(ev);
-      setDrag(latest);
-      if (!latest.overRuler) {
-        moveGuide(guide.id, latest.currentPos);
+      if (!moved) {
+        if (
+          Math.hypot(ev.clientX - startClientX, ev.clientY - startClientY) < GUIDE_DRAG_THRESHOLD_PX
+        ) {
+          return;
+        }
+        moved = true;
+      }
+      const next = compute(ev);
+      setDrag(next);
+      if (!next.overRuler) {
+        moveGuide(guide.id, next.currentPos);
       }
     };
 
     const onUp = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return;
-      latest = compute(ev);
+      if (!moved) {
+        // 3px 未満のクリックは選択・フォーカスのみ行い、移動も削除も行わない
+        cleanup();
+        setDrag(null);
+        clearActiveSnapLines();
+        return;
+      }
+      const next = compute(ev);
       cleanup();
       setDrag(null);
       clearActiveSnapLines();
-      if (latest.overRuler) {
+      if (next.overRuler) {
         removeGuide(guide.id);
       } else {
-        moveGuide(guide.id, latest.currentPos);
+        moveGuide(guide.id, next.currentPos);
       }
     };
 
     const onCancel = (ev: Event) => {
       if ('pointerId' in ev && (ev as PointerEvent).pointerId !== pointerId) return;
-      cleanup();
-      setDrag(null);
-      clearActiveSnapLines();
-      moveGuide(guide.id, initialPos);
-    };
-
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (isImeKey(ev)) return;
-      if (ev.key === 'Delete' || ev.key === 'Backspace') {
-        ev.preventDefault();
-        ev.stopPropagation();
-        cleanup();
-        setDrag(null);
-        clearActiveSnapLines();
-        removeGuide(guide.id);
-      } else if (ev.key === 'Escape') {
-        ev.preventDefault();
-        ev.stopPropagation();
-        cleanup();
-        setDrag(null);
-        clearActiveSnapLines();
-        moveGuide(guide.id, initialPos);
-      }
+      cancelDrag();
     };
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
     window.addEventListener('blur', onCancel);
-    window.addEventListener('keydown', onKeyDown, true);
-    dragCleanupRef.current = cleanup;
+    unregisterKeyHook = registerGuideDrag({ cancel: cancelDrag, remove: removeDrag });
+    dragCancelRef.current = cancelDrag;
   };
 
   const onGuideKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>, guide: EditorGuide) => {
@@ -330,97 +405,108 @@ export function GuidesOverlay() {
     : null;
 
   return (
-    <div ref={layerRef} className={styles.guidesLayer} data-guides-overlay="true">
-      {(gridLines.length > 0 || hasSnapLines) && (
-        <svg className={styles.guidesSvg} aria-hidden="true">
-          {gridLines.map((ln, idx) => (
-            <line
-              key={`g-${idx}`}
-              className={styles.gridLine}
-              data-grid-line="true"
-              x1={ln.x1}
-              y1={ln.y1}
-              x2={ln.x2}
-              y2={ln.y2}
-            />
-          ))}
-          {hasSnapLines &&
-            activeSnapLines.map((ln, idx) => {
-              const dashed = ln.source === 'grid' || ln.source === 'guide';
-              if (ln.axis === 'x') {
-                const sx = tr.ox + ln.pos * tr.zoom;
-                const y1 = tr.oy + ln.from * tr.zoom;
-                const y2 = tr.oy + ln.to * tr.zoom;
-                return (
-                  <line
-                    key={`s-${idx}`}
-                    className={dashed ? styles.snapLineDashed : styles.snapLine}
-                    data-snap-line={ln.source}
-                    data-snap-axis="x"
-                    x1={sx}
-                    y1={y1}
-                    x2={sx}
-                    y2={y2}
-                  />
-                );
-              }
-              const sy = tr.oy + ln.pos * tr.zoom;
-              const x1 = tr.ox + ln.from * tr.zoom;
-              const x2 = tr.ox + ln.to * tr.zoom;
+    <>
+      <div ref={layerRef} className={styles.guidesLayer} data-guides-overlay="true">
+        {gridLines.length > 0 && (
+          <svg className={styles.guidesSvg} aria-hidden="true">
+            {gridLines.map((ln, idx) => (
+              <line
+                key={`g-${idx}`}
+                className={styles.gridLine}
+                data-grid-line="true"
+                x1={ln.x1}
+                y1={ln.y1}
+                x2={ln.x2}
+                y2={ln.y2}
+              />
+            ))}
+          </svg>
+        )}
+
+        {hasGuides &&
+          guides.map((g) => {
+            const isDragging = drag?.id === g.id;
+            const isRemoving = isDragging && drag.overRuler;
+            const isSelected = selectedGuideId === g.id;
+            const posPx = g.axis === 'x' ? tr.ox + g.pos * tr.zoom : tr.oy + g.pos * tr.zoom;
+            const coordText = formatGuideCoord(
+              g.pos,
+              rulerUnit,
+              g.axis === 'x' ? fullWidth : fullHeight,
+            );
+            const ariaLabel =
+              g.axis === 'x'
+                ? t.guides.verticalGuideLabel(coordText)
+                : t.guides.horizontalGuideLabel(coordText);
+            return (
+              <button
+                key={g.id}
+                type="button"
+                className={g.axis === 'x' ? styles.guideHitX : styles.guideHitY}
+                data-guide-id={g.id}
+                data-guide-axis={g.axis}
+                data-interactive={canInteractGuides ? 'true' : undefined}
+                data-selected={isSelected ? 'true' : undefined}
+                data-dragging={isDragging ? 'true' : undefined}
+                data-removing={isRemoving ? 'true' : undefined}
+                data-key-owner="true"
+                tabIndex={canInteractGuides ? 0 : -1}
+                aria-label={ariaLabel}
+                style={g.axis === 'x' ? { left: posPx } : { top: posPx }}
+                onFocus={() => {
+                  if (canInteractGuides) selectGuide(g.id);
+                }}
+                onPointerDown={(e) => startGuideDrag(e, g)}
+                onKeyDown={(e) => onGuideKeyDown(e, g)}
+              >
+                <span
+                  className={g.axis === 'x' ? styles.guideLineX : styles.guideLineY}
+                  aria-hidden="true"
+                />
+              </button>
+            );
+          })}
+      </div>
+
+      {hasSnapLines && (
+        <svg className={styles.snapLinesLayer} data-snap-lines-overlay="true" aria-hidden="true">
+          {activeSnapLines.map((ln, idx) => {
+            const dashed = ln.source === 'grid' || ln.source === 'guide';
+            if (ln.axis === 'x') {
+              const sx = tr.ox + ln.pos * tr.zoom;
+              const y1 = tr.oy + ln.from * tr.zoom;
+              const y2 = tr.oy + ln.to * tr.zoom;
               return (
                 <line
                   key={`s-${idx}`}
                   className={dashed ? styles.snapLineDashed : styles.snapLine}
                   data-snap-line={ln.source}
-                  data-snap-axis="y"
-                  x1={x1}
-                  y1={sy}
-                  x2={x2}
-                  y2={sy}
+                  data-snap-axis="x"
+                  x1={sx}
+                  y1={y1}
+                  x2={sx}
+                  y2={y2}
                 />
               );
-            })}
+            }
+            const sy = tr.oy + ln.pos * tr.zoom;
+            const x1 = tr.ox + ln.from * tr.zoom;
+            const x2 = tr.ox + ln.to * tr.zoom;
+            return (
+              <line
+                key={`s-${idx}`}
+                className={dashed ? styles.snapLineDashed : styles.snapLine}
+                data-snap-line={ln.source}
+                data-snap-axis="y"
+                x1={x1}
+                y1={sy}
+                x2={x2}
+                y2={sy}
+              />
+            );
+          })}
         </svg>
       )}
-
-      {hasGuides &&
-        guides.map((g) => {
-          const isDragging = drag?.id === g.id;
-          const isRemoving = isDragging && drag.overRuler;
-          const posPx = g.axis === 'x' ? tr.ox + g.pos * tr.zoom : tr.oy + g.pos * tr.zoom;
-          const coordText = formatGuideCoord(
-            g.pos,
-            rulerUnit,
-            g.axis === 'x' ? fullWidth : fullHeight,
-          );
-          const ariaLabel =
-            g.axis === 'x'
-              ? t.guides.verticalGuideLabel(coordText)
-              : t.guides.horizontalGuideLabel(coordText);
-          return (
-            <button
-              key={g.id}
-              type="button"
-              className={g.axis === 'x' ? styles.guideHitX : styles.guideHitY}
-              data-guide-id={g.id}
-              data-guide-axis={g.axis}
-              data-interactive={canInteractGuides ? 'true' : undefined}
-              data-dragging={isDragging ? 'true' : undefined}
-              data-removing={isRemoving ? 'true' : undefined}
-              data-key-owner="true"
-              tabIndex={canInteractGuides ? 0 : -1}
-              aria-label={ariaLabel}
-              style={g.axis === 'x' ? { left: posPx } : { top: posPx }}
-              onPointerDown={(e) => startGuideDrag(e, g)}
-              onKeyDown={(e) => onGuideKeyDown(e, g)}
-            >
-              <span
-                className={g.axis === 'x' ? styles.guideLineX : styles.guideLineY}
-                aria-hidden="true"
-              />
-            </button>
-          );
-        })}
 
       {drag && dragBadgeText && (
         <span
@@ -435,6 +521,6 @@ export function GuidesOverlay() {
           {dragBadgeText}
         </span>
       )}
-    </div>
+    </>
   );
 }

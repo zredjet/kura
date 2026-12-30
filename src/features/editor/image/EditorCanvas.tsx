@@ -23,7 +23,7 @@ import { FreeTransformOverlay } from './FreeTransformOverlay';
 import { GradientOverlay } from './GradientOverlay';
 import { GuidesOverlay } from './GuidesOverlay';
 import { PerspectiveOverlay } from './PerspectiveOverlay';
-import { RulersOverlay } from './RulersOverlay';
+import { RULER_SIZE, RulersOverlay } from './RulersOverlay';
 import { findLayer } from './layerTransform';
 import { insertTargetAboveLayer, layerDisplayName } from './layerTree';
 import {
@@ -69,6 +69,7 @@ import {
   retouchStreamStart,
   runSelectionWand,
   sampleAt,
+  selectGuide,
   setActiveSnapLines,
   setEditorPointer,
   setRetouchSource,
@@ -100,7 +101,7 @@ import {
   shapeToolToKind,
   snapAngle45,
 } from './shapeParams';
-import { snapPoint } from './snap';
+import { snapCreateBox, snapPoint } from './snap';
 import { TextInlineOverlay } from './TextInlineOverlay';
 import { TransformOverlay } from './TransformOverlay';
 import {
@@ -121,15 +122,19 @@ const FIT_GAP = 12;
 /** 上部・下のカプセルが測れないときの量。 */
 const DEFAULT_INSETS: Insets = { top: 64, right: 24, bottom: 96, left: 24 };
 
-/** 上部（`data-editor-top`）・左ツールレール（`data-editor-rail`）・下のカプセル（`data-editor-capsule`）を除いた余白。 */
-function measureInsets(host: HTMLElement): Insets {
+/** 上部（`data-editor-top`）・左ツールレール（`data-editor-rail`）・下のカプセル（`data-editor-capsule`）・定規（`rulersVisible`）を除いた余白。 */
+function measureInsets(host: HTMLElement, rulersVisible: boolean): Insets {
   const stage = host.parentElement;
   const box = host.getBoundingClientRect();
   const top = stage?.querySelector('[data-editor-top]')?.getBoundingClientRect();
   const capsule = stage?.querySelector('[data-editor-capsule]')?.getBoundingClientRect();
   const rail = stage?.querySelector('[data-editor-rail]')?.getBoundingClientRect();
+  const rulerPad = rulersVisible ? RULER_SIZE : 0;
   return {
-    top: top && top.height > 0 ? Math.max(0, top.bottom - box.top + FIT_GAP) : DEFAULT_INSETS.top,
+    top:
+      top && top.height > 0
+        ? Math.max(rulerPad + FIT_GAP, top.bottom - box.top + FIT_GAP)
+        : DEFAULT_INSETS.top + rulerPad,
     right: DEFAULT_INSETS.right,
     bottom:
       capsule && capsule.height > 0
@@ -137,8 +142,8 @@ function measureInsets(host: HTMLElement): Insets {
         : DEFAULT_INSETS.bottom,
     left:
       rail && rail.width > 0
-        ? Math.max(DEFAULT_INSETS.left, rail.right - box.left + FIT_GAP)
-        : DEFAULT_INSETS.left,
+        ? Math.max(DEFAULT_INSETS.left + rulerPad, rail.right - box.left + FIT_GAP)
+        : DEFAULT_INSETS.left + rulerPad,
   };
 }
 
@@ -306,6 +311,7 @@ export function EditorCanvas() {
   const perspective = useImageStore((s) => s.perspective);
   const tool = useToolStore((s) => s.tool);
   const eraserMode = useToolStore((s) => s.eraserMode);
+  const rulersVisible = useToolStore((s) => s.rulersVisible);
   const pan = useRef<{ x: number; y: number; id: number } | null>(null);
   const selDrag = useRef<{ pointerId: number } | null>(null);
   const gradDrag = useRef<{ pointerId: number } | null>(null);
@@ -398,7 +404,7 @@ export function EditorCanvas() {
     controller.attach({ canvas, checker: checkerRef.current });
     const measure = () => {
       const r = host.getBoundingClientRect();
-      controller.setInsets(measureInsets(host));
+      controller.setInsets(measureInsets(host, useToolStore.getState().rulersVisible));
       controller.resize(r.width, r.height, dpr());
     };
     measure();
@@ -467,6 +473,14 @@ export function EditorCanvas() {
       controller.detach(canvas);
     };
   }, [openId, phase, colorSpace]);
+
+  // 定規の表示切替時は <canvas> を再マウントせずフィット余白（insets）のみ即時更新する
+  useLayoutEffect(() => {
+    const controller = editorController();
+    const host = hostRef.current;
+    if (!controller || !host) return;
+    controller.setInsets(measureInsets(host, rulersVisible));
+  }, [openId, phase, rulersVisible]);
 
   // ホイール（動かす・⌃で拡大縮小）とピンチ。ページの拡大・戻るの身ぶりを止めるため passive にしない
   useEffect(() => {
@@ -576,6 +590,7 @@ export function EditorCanvas() {
       return;
     }
     if (e.button !== 0 || comparePanOnly) return;
+    selectGuide(null);
     if (imgState.freeTransform !== null || imgState.perspective !== null) return;
     // インライン文字編集中に枠外キャンバスをクリックしたら確定して終了する（誤って新規ボックスを連続生成しない）
     if (imgState.textEdit !== null) {
@@ -1003,6 +1018,12 @@ export function EditorCanvas() {
     }
     if (textPress.current && textPress.current.pointerId === e.pointerId) {
       const tp = textPress.current;
+      if (tp.dragged && useImageStore.getState().textDragBox === null) {
+        textPress.current = null;
+        detachStreamBlur();
+        clearActiveSnapLines();
+        return;
+      }
       const dist = Math.hypot(e.clientX - tp.startScreenX, e.clientY - tp.startScreenY);
       if (!tp.dragged && dist >= 4) {
         tp.dragged = true;
@@ -1071,21 +1092,37 @@ export function EditorCanvas() {
           let curX = pt[0];
           let curY = pt[1];
           if (snapCtx) {
-            const res = snapPoint({
-              x: pt[0],
-              y: pt[1],
-              candidates: snapCtx.candidates,
-              thresholdImagePx: snapCtx.thresholdImagePx,
-              spanRect: {
-                x: Math.min(sc.startImgX, pt[0]),
-                y: Math.min(sc.startImgY, pt[1]),
-                w: Math.abs(pt[0] - sc.startImgX),
-                h: Math.abs(pt[1] - sc.startImgY),
-              },
-            });
-            curX = res.x;
-            curY = res.y;
-            setActiveSnapLines(res.lines);
+            if (kind === 'line' || kind === 'arrow') {
+              const res = snapPoint({
+                x: pt[0],
+                y: pt[1],
+                candidates: snapCtx.candidates,
+                thresholdImagePx: snapCtx.thresholdImagePx,
+                spanRect: {
+                  x: Math.min(sc.startImgX, pt[0]),
+                  y: Math.min(sc.startImgY, pt[1]),
+                  w: Math.abs(pt[0] - sc.startImgX),
+                  h: Math.abs(pt[1] - sc.startImgY),
+                },
+              });
+              curX = res.x;
+              curY = res.y;
+              setActiveSnapLines(res.lines);
+            } else {
+              const res = snapCreateBox({
+                startX: sc.startImgX,
+                startY: sc.startImgY,
+                rawX: pt[0],
+                rawY: pt[1],
+                shift: e.shiftKey,
+                alt: e.altKey,
+                candidates: snapCtx.candidates,
+                thresholdImagePx: snapCtx.thresholdImagePx,
+              });
+              curX = res.curX;
+              curY = res.curY;
+              setActiveSnapLines(res.lines);
+            }
           } else {
             clearActiveSnapLines();
           }
@@ -1273,9 +1310,10 @@ export function EditorCanvas() {
       const tp = textPress.current;
       textPress.current = null;
       detachStreamBlur();
+      const activeTextBox = useImageStore.getState().textDragBox;
       setTextDragBox(null);
       clearActiveSnapLines();
-      if (canceled) return;
+      if (canceled || (tp.dragged && activeTextBox === null)) return;
       const zoomNow = editorController()?.transform.zoom ?? 1;
       if (tp.dragged) {
         const rawPt = imageFloatOf(e) ?? [tp.startImgX, tp.startImgY];
@@ -1350,17 +1388,17 @@ export function EditorCanvas() {
             bypass: isSnapBypassed(e),
             zoom: editorController()?.transform.zoom ?? 1,
           });
-      const snappedEnd = snapCtx
-        ? snapPoint({
-            x: rawPt[0],
-            y: rawPt[1],
-            candidates: snapCtx.candidates,
-            thresholdImagePx: snapCtx.thresholdImagePx,
-          })
-        : null;
-      const pt: [number, number] = snappedEnd ? [snappedEnd.x, snappedEnd.y] : rawPt;
       const tools = useToolStore.getState();
       if (kind === 'line' || kind === 'arrow') {
+        const snappedEnd = snapCtx
+          ? snapPoint({
+              x: rawPt[0],
+              y: rawPt[1],
+              candidates: snapCtx.candidates,
+              thresholdImagePx: snapCtx.thresholdImagePx,
+            })
+          : null;
+        const pt: [number, number] = snappedEnd ? [snappedEnd.x, snappedEnd.y] : rawPt;
         const end = e.shiftKey
           ? snapAngle45(sc.startImgX, sc.startImgY, pt[0], pt[1])
           : { x: pt[0], y: pt[1] };
@@ -1393,14 +1431,18 @@ export function EditorCanvas() {
           anchor,
         );
       } else {
-        const box = computeCreateBox(
-          sc.startImgX,
-          sc.startImgY,
-          pt[0],
-          pt[1],
-          e.shiftKey,
-          e.altKey,
-        );
+        const box = snapCtx
+          ? snapCreateBox({
+              startX: sc.startImgX,
+              startY: sc.startImgY,
+              rawX: rawPt[0],
+              rawY: rawPt[1],
+              shift: e.shiftKey,
+              alt: e.altKey,
+              candidates: snapCtx.candidates,
+              thresholdImagePx: snapCtx.thresholdImagePx,
+            }).box
+          : computeCreateBox(sc.startImgX, sc.startImgY, rawPt[0], rawPt[1], e.shiftKey, e.altKey);
         const anchor = { x: box.x, y: box.y };
         let shapeSpec: ShapeKindParam;
         if (kind === 'rect') {
@@ -1718,6 +1760,7 @@ export function EditorCanvas() {
         </div>
       )}
       <SelectionOverlay />
+      <GuidesOverlay />
       <TransformOverlay />
       <TextInlineOverlay />
       <ShapeOverlay />
@@ -1725,7 +1768,6 @@ export function EditorCanvas() {
       <GradientOverlay />
       <BrushCursorOverlay pointer={cursorPos} panning={panning} />
       <RotateGuideOverlay />
-      <GuidesOverlay />
       <RulersOverlay pointer={cursorPos} />
       {hasAnyBanner && (
         <div

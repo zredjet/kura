@@ -14,6 +14,7 @@ import {
   isSnapBypassed,
   previewLayerShape,
   resolveActiveSnapContext,
+  selectGuide,
   setActiveSnapLines,
   setEditorPointer,
   setShapeHandleDraft,
@@ -43,7 +44,13 @@ import {
   snapAngle45,
   starInnerHandleLocal,
 } from './shapeParams';
-import { snapPoint, snapRect, snapResizeRect } from './snap';
+import {
+  collectSnapLinesForPoint,
+  collectSnapLinesForRect,
+  snapPoint,
+  snapRect,
+  snapResizeRect,
+} from './snap';
 import { isShapeTool, useToolStore } from './toolStore';
 import { type Rect, screenToImage, toScreen } from './viewMath';
 
@@ -201,7 +208,7 @@ export function ShapeOverlay() {
   };
 
   useEffect(() => {
-    if (shapeHandleDraft === null) {
+    if (shapeHandleDraft === null && grabRef.current !== null) {
       grabRef.current = null;
       detachBlur();
       clearActiveSnapLines();
@@ -223,8 +230,8 @@ export function ShapeOverlay() {
         grabRef.current = null;
         detachBlur();
         cancelShapeHandleDrag();
+        clearActiveSnapLines();
       }
-      clearActiveSnapLines();
     },
     [],
   );
@@ -440,6 +447,7 @@ export function ShapeOverlay() {
 
   const startHandleDrag = (e: PointerEvent<Element>, kind: ShapeHandleKind) => {
     if (e.button !== 0) return;
+    selectGuide(null);
     e.preventDefault();
     e.stopPropagation();
     layerRef.current?.closest<HTMLElement>('[data-editor-stage]')?.focus({ preventScroll: true });
@@ -544,7 +552,17 @@ export function ShapeOverlay() {
           thresholdImagePx: snapCtx.thresholdImagePx,
         });
         nextDelta = { x: Math.round(rawDx + res.dx), y: Math.round(rawDy + res.dy) };
-        setActiveSnapLines(res.lines);
+        const finalRect: Rect = {
+          ...baseMoveRect,
+          x: baseMoveRect.x + (nextDelta.x - rawDx),
+          y: baseMoveRect.y + (nextDelta.y - rawDy),
+        };
+        setActiveSnapLines(
+          collectSnapLinesForRect(finalRect, snapCtx.candidates, {
+            x: res.snappedX,
+            y: res.snappedY,
+          }),
+        );
       } else {
         nextDelta = { x: rawDx, y: rawDy };
         clearActiveSnapLines();
@@ -567,6 +585,8 @@ export function ShapeOverlay() {
     } else if ((g.kind === 'p1' || g.kind === 'p2') && isLineShapeKind(nextParams.shape)) {
       let targetCanvasX = p.x;
       let targetCanvasY = p.y;
+      let snappedX = false;
+      let snappedY = false;
       if (!e.shiftKey && snapCtx) {
         const res = snapPoint({
           x: p.x,
@@ -576,7 +596,8 @@ export function ShapeOverlay() {
         });
         targetCanvasX = res.x;
         targetCanvasY = res.y;
-        setActiveSnapLines(res.lines);
+        snappedX = res.snappedX;
+        snappedY = res.snappedY;
       } else {
         clearActiveSnapLines();
       }
@@ -588,12 +609,32 @@ export function ShapeOverlay() {
           : { x: targetLocalX, y: targetLocalY };
         nextParams.shape.x1 = clampCoord(snapped.x);
         nextParams.shape.y1 = clampCoord(snapped.y);
+        if (!e.shiftKey && snapCtx) {
+          setActiveSnapLines(
+            collectSnapLinesForPoint(
+              g.startAnchor.x + nextParams.shape.x1,
+              g.startAnchor.y + nextParams.shape.y1,
+              snapCtx.candidates,
+              { x: snappedX, y: snappedY },
+            ),
+          );
+        }
       } else {
         const snapped = e.shiftKey
           ? snapAngle45(nextParams.shape.x1, nextParams.shape.y1, targetLocalX, targetLocalY)
           : { x: targetLocalX, y: targetLocalY };
         nextParams.shape.x2 = clampCoord(snapped.x);
         nextParams.shape.y2 = clampCoord(snapped.y);
+        if (!e.shiftKey && snapCtx) {
+          setActiveSnapLines(
+            collectSnapLinesForPoint(
+              g.startAnchor.x + nextParams.shape.x2,
+              g.startAnchor.y + nextParams.shape.y2,
+              snapCtx.candidates,
+              { x: snappedX, y: snappedY },
+            ),
+          );
+        }
       }
     } else if (isBoxShapeKind(nextParams.shape)) {
       const handle = g.kind as TransformHandle;

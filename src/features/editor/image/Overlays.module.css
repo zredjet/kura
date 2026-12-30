@@ -933,8 +933,18 @@
 .guidesLayer {
   position: absolute;
   inset: 0;
-  z-index: 4;
+  z-index: 1;
   overflow: hidden;
+  pointer-events: none;
+}
+
+.snapLinesLayer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 4;
+  overflow: visible;
   pointer-events: none;
 }
 
@@ -1021,12 +1031,28 @@
 }
 
 .guideHitX:hover .guideLineX,
+.guideHitX[data-selected='true'] .guideLineX,
 .guideHitX:focus-visible .guideLineX,
 .guideHitX[data-dragging='true'] .guideLineX,
 .guideHitY:hover .guideLineY,
+.guideHitY[data-selected='true'] .guideLineY,
 .guideHitY:focus-visible .guideLineY,
 .guideHitY[data-dragging='true'] .guideLineY {
   background: var(--accent);
+}
+
+.guideHitX:focus-visible .guideLineX,
+.guideHitX[data-selected='true'] .guideLineX {
+  width: 2px;
+  left: 3.5px;
+  box-shadow: var(--focus-ring);
+}
+
+.guideHitY:focus-visible .guideLineY,
+.guideHitY[data-selected='true'] .guideLineY {
+  height: 2px;
+  top: 3.5px;
+  box-shadow: var(--focus-ring);
 }
 
 .guideHitX[data-removing='true'] .guideLineX,
