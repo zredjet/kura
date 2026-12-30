@@ -29,8 +29,20 @@ import {
   useEditorStore,
 } from '../editorStore';
 import { AudioCapsule } from './AudioCapsule';
-import { AUDIO_ADAPTER, autoTrimSilence, setAudioIoForTest, useAudioStore } from './audioStore';
+import { AudioTopTools } from './AudioParts';
+import {
+  AUDIO_ADAPTER,
+  addEqNode,
+  autoTrimSilence,
+  sendEqBands,
+  setAudioDragging,
+  setAudioFace,
+  setAudioIoForTest,
+  togglePlay,
+  useAudioStore,
+} from './audioStore';
 import { selectAudioTool, selectionToLoop, selectionToTrim } from './audioTools';
+import { SPECTRUM_POINTER } from './spectrumPointer';
 import { audioView, fakeFetch } from './testAudioView';
 
 vi.mock('../../../ipc/edit', async (importOriginal) => ({
@@ -475,6 +487,134 @@ describe('音声エディタの 1 クリック無音自動トリム', () => {
       expect(seen).toContain(a.autoTrimAllSilent);
     } finally {
       unsub();
+    }
+  });
+
+  it('走査中は AudioTopTools・Transport・setAudioFace・SPECTRUM_POINTER・EQ 操作をすべてブロックし eqLocal/eqBand を汚さない', async () => {
+    await openAudioEditor();
+    // テスト用に EQ ノードを doc に置いた状態を作る
+    act(() => {
+      const s = useEditorStore.getState();
+      useEditorStore.setState({
+        doc: {
+          ...s.doc,
+          order: [1],
+          nodes: {
+            1: {
+              id: 1,
+              op: 'audio.eq',
+              v: 1,
+              enabled: true,
+              inputs: [],
+              params: {
+                bands: [
+                  {
+                    type: 'bell',
+                    freq: 1000,
+                    gainDb: 0,
+                    q: 1,
+                    slope: 12,
+                    channel: 'all',
+                    enabled: true,
+                  },
+                ],
+                phase: 'minimum',
+                gainDb: 0,
+              },
+              log: null,
+            },
+          },
+        },
+        selected: 1,
+      });
+      // EQ 選択による自動スペクトル切替から波形面へ戻した状態で無音自動トリムを開始する
+      setAudioFace('wave');
+    });
+    expect(useAudioStore.getState().face).toBe('wave');
+
+    render(
+      <>
+        <AudioTopTools />
+        <AudioCapsule />
+      </>,
+    );
+
+    let resolveScan!: (v: EditAudioAutoTrimSilenceOutcomeDto) => void;
+    vi.mocked(autoTrimAudioSilenceEdit).mockReturnValueOnce(
+      new Promise<EditAudioAutoTrimSilenceOutcomeDto>((resolve) => {
+        resolveScan = resolve;
+      }),
+    );
+
+    let promise!: Promise<EditAudioAutoTrimSilenceOutcomeDto | null>;
+    act(() => {
+      promise = autoTrimSilence();
+    });
+    await waitFor(() => {
+      expect(autoTrimAudioSilenceEdit).toHaveBeenCalledTimes(1);
+    });
+
+    // AudioTopTools の面切替ボタンと Transport の再生系ボタンが無効化されている
+    const spectrumBtn = screen.getByRole('button', { name: a.faceNames.spectrum });
+    expect(spectrumBtn).toBeDisabled();
+    const playBtn = screen.getByRole('button', { name: a.play });
+    expect(playBtn).toBeDisabled();
+    const toStartBtn = screen.getByRole('button', { name: a.toStart });
+    expect(toStartBtn).toBeDisabled();
+
+    // プログラムからの面切替・再生・SPECTRUM_POINTER・sendEqBands・addEqNode がすべてブロックされ eqLocal/eqBand を汚さない
+    vi.mocked(stepEdit).mockClear();
+    setAudioFace('spectrum');
+    expect(useAudioStore.getState().face).toBe('wave');
+
+    togglePlay();
+    expect(useAudioStore.getState().play.status).toBe('idle');
+
+    const dummyBands = [
+      {
+        type: 'bell' as const,
+        freq: 2000,
+        gainDb: 3,
+        q: 1,
+        slope: 12 as const,
+        channel: 'all' as const,
+        enabled: true,
+      },
+    ];
+    expect(sendEqBands(1, dummyBands, 'set')).toBeNull();
+    addEqNode(dummyBands);
+    expect(SPECTRUM_POINTER.down({ altKey: false }, 100, 100)).toBe(false);
+    SPECTRUM_POINTER.move({ altKey: false }, 120, 90);
+    SPECTRUM_POINTER.up(null, 120, 90, false);
+    SPECTRUM_POINTER.doubleClick(100, 100);
+    expect(SPECTRUM_POINTER.wheel(-100, 100, 100)).toBe(false);
+    expect(SPECTRUM_POINTER.contextMenu(100, 100, 100, 100)).toBe(false);
+
+    expect(useAudioStore.getState().eqLocal).toBeNull();
+    expect(useAudioStore.getState().eqBand).toBeNull();
+    expect(stepEdit).not.toHaveBeenCalled();
+
+    // 完了後に解除される
+    await act(async () => {
+      resolveScan({
+        type: 'noChange',
+        status: makeStatus(),
+        notices: [],
+      });
+      await promise;
+    });
+    expect(spectrumBtn).toBeEnabled();
+    expect(playBtn).toBeEnabled();
+
+    // ドラッグ中（rt.dragging）は autoTrimSilence を開始しない
+    vi.mocked(autoTrimAudioSilenceEdit).mockClear();
+    setAudioDragging(true);
+    try {
+      expect(await autoTrimSilence()).toBeNull();
+      expect(autoTrimAudioSilenceEdit).not.toHaveBeenCalled();
+      expect(useEditorStore.getState().mlBusy).toBe(false);
+    } finally {
+      setAudioDragging(false);
     }
   });
 });

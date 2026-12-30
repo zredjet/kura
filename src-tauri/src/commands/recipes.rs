@@ -155,6 +155,7 @@ fn runtime_of(session: &LibrarySession) -> Result<Arc<EngineRuntime>, AppError> 
 }
 
 /// エディタの頭の文書を読んで、選んだものを作る（`f` に渡す）。
+/// 見本編集でバインディング解決された未編集パラメータは元の見本リテラルへ復元される（ADR-200）。
 fn with_editor_pick<T>(
     session: &LibrarySession,
     editor_session: &str,
@@ -164,7 +165,7 @@ fn with_editor_pick<T>(
     f: impl FnOnce(EditorPick<'_>) -> Result<T, AppError>,
 ) -> Result<T, AppError> {
     let env = EditorEnv::of(session)?;
-    let graph = editor::head_graph(&env, editor_session)?;
+    let graph = editor::head_graph_for_recipe(&env, editor_session, &bindings)?;
     f(EditorPick {
         graph: &graph,
         keep,

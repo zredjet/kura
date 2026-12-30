@@ -665,6 +665,7 @@ export function useSpectrumEdit(): { node: number | null; sidechain: boolean } {
  * 面の編集先をそのノードの `sidechain` にする（アナライザはそのノードの入力。動き・直線位相・外して聞く・ソロはない）。
  */
 export function editSidechain(node: number): void {
+  if (isAudioEditBusy()) return;
   if (useEditorStore.getState().doc.nodes[node]?.op !== 'audio.compress') return;
   if (live()?.dragging) return;
   sealEq();
@@ -677,9 +678,15 @@ export function editSidechain(node: number): void {
 
 /** サイドチェーンを直すのをやめる（面はスペクトルのまま、見るイコライザに戻る）。 */
 export function endSidechainEdit(): void {
+  if (isAudioEditBusy()) return;
   if (useAudioStore.getState().sidechainEdit === null || live()?.dragging) return;
   sealEq();
   useAudioStore.setState({ sidechainEdit: null, eqBand: null, eqLocal: null });
+}
+
+/** 音声エディタ全体の排他処理中か（無音自動トリム走査中・ML 処理中）。 */
+export function isAudioEditBusy(): boolean {
+  return useEditorStore.getState().mlBusy || useAudioStore.getState().autoTrimBusy;
 }
 
 /**
@@ -687,6 +694,7 @@ export function endSidechainEdit(): void {
  * 面でも切り詰め・フェード・ループは波形に戻して行う）。
  */
 export function setAudioFace(face: AudioFace): void {
+  if (isAudioEditBusy()) return;
   const s = useAudioStore.getState();
   if (s.face === face) return;
   // ドラッグの途中は替えない（面を替えると押した要素が消えて離す手が来ず、ドラッグの印・仮の値が残る）
@@ -791,6 +799,7 @@ export function sendEqBands(
   gesture: ParamGesture['kind'],
   mergeKey: string | null = null,
 ): number | null {
+  if (isAudioEditBusy()) return null;
   if (gesture === 'nudge' && mergeKey !== eqMergeKey) sealEq();
   if (gesture === 'nudge') eqMergeKey = mergeKey;
   const g: ParamGesture =
@@ -802,6 +811,8 @@ export function sendEqBands(
           ? { kind: 'cancel' }
           : { kind: 'seal' };
   const ticket = sendParam(node, bandsParam(node), g);
+  // 実セッションが開いているのに sendParam が拒否された場合は eqLocal を汚さない
+  if (ticket === null && live() !== null) return null;
   if (gesture === 'cancel') {
     useAudioStore.setState({ eqLocal: null });
   } else if (gesture !== 'seal') {
@@ -842,6 +853,7 @@ export function setEqHover(band: number | null): void {
  * 末尾に、バンドの列 `bands` で 1 手で足し、足したノードを選ぶ。
  */
 export function addEqNode(bands: EqBand[]): void {
+  if (isAudioEditBusy()) return;
   const rt = live();
   if (!rt) return;
   const order = useEditorStore.getState().doc.order;
@@ -851,10 +863,11 @@ export function addEqNode(bands: EqBand[]): void {
   const desc = opSpec('audio.eq');
   if (!desc) return;
   const params = eqJson({ bands, phase: 'minimum', gainDb: 0 }) as Record<string, never>;
-  rt.ctx.push(
+  const pushed = rt.ctx.push(
     addSteps(at, desc.id, desc.version, params).map((step) => ({ step })),
     { selectCreated: true },
   );
+  if (!pushed) return;
   useAudioStore.setState({ eqLocal: null, eqBand: 0 });
 }
 
@@ -1986,6 +1999,7 @@ export function stopPlayback(): void {
 
 /** Space：鳴らす・止める（選択があれば選択だけ。カーソルが終わりにあれば頭から）。 */
 export function togglePlay(): void {
+  if (isAudioEditBusy()) return;
   const rt = openedAudio();
   if (!rt) return;
   if (rt.player.playing) {
@@ -2004,6 +2018,7 @@ export function togglePlay(): void {
 
 /** L：ループを試聴する・止める（ループ点がなければ知らせる）。 */
 export function toggleLoopAudition(): void {
+  if (isAudioEditBusy()) return;
   const rt = openedAudio();
   if (!rt) return;
   if (rt.player.playing && rt.player.looping) {
@@ -2022,6 +2037,7 @@ export function toggleLoopAudition(): void {
 
 /** 先頭へ（鳴らしていれば頭から鳴らし直す）。 */
 export function playheadToStart(): void {
+  if (isAudioEditBusy()) return;
   const rt = live();
   if (!rt) return;
   const s = useAudioStore.getState();
@@ -2032,6 +2048,7 @@ export function playheadToStart(): void {
 
 /** B：聞き比べの元・編集後を替える（鳴らしていれば、同じ位置で替える）。 */
 export function toggleAB(): void {
+  if (isAudioEditBusy()) return;
   const rt = openedAudio();
   if (!rt) return;
   const s = useAudioStore.getState();
@@ -2222,7 +2239,7 @@ export async function autoTrimSilence(
   options: EditAudioAutoTrimSilenceRequestDto | null = null,
 ): Promise<EditAudioAutoTrimSilenceOutcomeDto | null> {
   const rt = openedAudio();
-  if (!rt) return null;
+  if (!rt || rt.dragging) return null;
   const audioState = useAudioStore.getState();
   if (audioState.autoTrimBusy) return null;
   const edState = useEditorStore.getState();
@@ -2242,11 +2259,14 @@ export async function autoTrimSilence(
   // 切り詰め枠が開いていれば排他ゲートを立てる前にキャンセルステップを送っておく
   if (audioState.trim) cancelTrim();
   stopPlayback();
+  if (live() !== rt) return null;
 
-  const seq = ++rt.autoTrimSeq;
-  useAudioStore.setState({ autoTrimBusy: true });
-  rt.ctx.setMlBusy(true);
+  let seq = 0;
   try {
+    seq = ++rt.autoTrimSeq;
+    useAudioStore.setState({ autoTrimBusy: true });
+    rt.ctx.setMlBusy(true);
+
     await whenEditorSettled();
     if (live() !== rt || rt.autoTrimSeq !== seq) return null;
     const session = rt.ctx.session();
@@ -2287,7 +2307,7 @@ export async function autoTrimSilence(
     notify(t.autoTrimFailed(isIpcError(error) ? error.message : String(error)));
     return null;
   } finally {
-    if (live() === rt && rt.autoTrimSeq === seq) {
+    if (seq !== 0 && live() === rt && rt.autoTrimSeq === seq) {
       if (useAudioStore.getState().autoTrimBusy) {
         useAudioStore.setState({ autoTrimBusy: false });
       }
