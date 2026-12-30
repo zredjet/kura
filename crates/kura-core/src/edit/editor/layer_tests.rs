@@ -4991,3 +4991,147 @@ fn m27_2_ungroup_restores_group_attrs_onto_sole_default_child() {
     discard_draft(&env.env(), bg_id).unwrap();
     assert_consistent(&env.lib);
 }
+
+#[test]
+fn m27_2_ungroup_skips_restore_for_selection_transform_and_locked_child() {
+    let env = LayerEnv::new();
+    let bg_id = add_png_item(
+        &env.lib,
+        &solid_rgba8_png(64, 48, [255, 255, 255, 255], None),
+        64,
+        48,
+    );
+    let opened = env.open(bg_id);
+    let sid = opened.session.clone();
+
+    // 1. ロックされた単一子（Normal / 1.0 / visible = true）を Multiply 分離グループで包んで解除しても、
+    //    ロック済み子の合成モード・不透明度・可視状態は変更しない
+    let gid_locked = env
+        .ok_step(
+            &sid,
+            vec![Step::AddGroupLayer {
+                target: ChainTarget::Root,
+                at: None,
+                pass_through: false,
+                name: Some("locked_wrap".into()),
+            }],
+        )
+        .created[0];
+    let locked_child = env
+        .ok_step(
+            &sid,
+            vec![Step::AddPixelLayer {
+                target: ChainTarget::Group(gid_locked),
+                at: None,
+                name: Some("locked_child".into()),
+            }],
+        )
+        .created[0];
+    env.ok_step(
+        &sid,
+        vec![
+            Step::SetLayerMeta {
+                layer: locked_child,
+                name: None,
+                locked: Some(true),
+            },
+            Step::SetLayerBlend {
+                layer: gid_locked,
+                mode: Some(LayerMode::Blend(LayerBlendMode::Multiply)),
+                opacity: Some(0.4),
+                commit_mode: HandleMode::Commit(CommitMode::Step),
+            },
+        ],
+    );
+    let ug_locked = env.ok_step(&sid, vec![Step::UngroupLayer { layer: gid_locked }]);
+    let child_after = find_layer(
+        image_view(&ug_locked).layers.as_ref().unwrap(),
+        locked_child,
+    );
+    assert_eq!(child_after.mode, LayerMode::Blend(LayerBlendMode::Normal));
+    assert!((child_after.opacity - 1.0).abs() < 1e-6);
+    assert!(child_after.visible);
+    assert!(child_after.locked);
+
+    // 2. SelectionTransform（composite = "mix"）を単独子に持つ Multiply 分離グループの解除が
+    //    Blend::infer 違反を起こさず成功し、SelectionTransform の mix / Normal / 1.0 を保つ
+    let gid_st = env
+        .ok_step(
+            &sid,
+            vec![Step::AddGroupLayer {
+                target: ChainTarget::Root,
+                at: None,
+                pass_through: false,
+                name: Some("st_wrap".into()),
+            }],
+        )
+        .created[0];
+    env.ok_step(
+        &sid,
+        vec![Step::SetLayerBlend {
+            layer: gid_st,
+            mode: Some(LayerMode::Blend(LayerBlendMode::Multiply)),
+            opacity: Some(0.5),
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+    );
+    let mut g = editor_of(&env.env(), &sid)
+        .unwrap()
+        .lock_state()
+        .as_ref()
+        .unwrap()
+        .session
+        .head()
+        .to_graph();
+    let g_node = g.nodes.iter().find(|n| n.id == gid_st).unwrap().clone();
+    let g0_port = g_node.inputs[1];
+    let st_id = NodeId(g.next_id);
+    g.next_id += 1;
+    g.nodes.push(kura_engine::doc::Node {
+        id: st_id,
+        op: "layer.blend".into(),
+        v: 2,
+        params: json!({
+            "mode": "normal",
+            "opacity": 1.0,
+            "offset": { "x": 0, "y": 0 },
+            "composite": "mix"
+        }),
+        inputs: vec![g0_port, g0_port],
+        seed: u64::from(st_id.0),
+        enabled: true,
+        meta: Some(kura_engine::doc::NodeMeta {
+            name: None,
+            locked: false,
+            role: Some(kura_engine::doc::LayerRole::SelectionTransform),
+        }),
+    });
+    if let Some(gn) = g.nodes.iter_mut().find(|n| n.id == gid_st) {
+        gn.inputs[1] = PortRef::Node { id: st_id };
+    }
+    g.sort_dfs().unwrap();
+    env.ok_step(
+        &sid,
+        vec![Step::Commit {
+            edit: Edit::Replace { graph: g },
+            mode: CommitMode::Step,
+        }],
+    );
+    env.ok_step(&sid, vec![Step::UngroupLayer { layer: gid_st }]);
+    let after_g = editor_of(&env.env(), &sid)
+        .unwrap()
+        .lock_state()
+        .as_ref()
+        .unwrap()
+        .session
+        .head()
+        .to_graph();
+    let st_node = after_g.nodes.iter().find(|n| n.id == st_id).unwrap();
+    assert_eq!(st_node.params["mode"], json!("normal"));
+    assert_eq!(st_node.params["opacity"].as_f64(), Some(1.0));
+    assert_eq!(st_node.params["composite"], json!("mix"));
+
+    close(&env.engine, &sid);
+    discard_draft(&env.env(), bg_id).unwrap();
+    assert_consistent(&env.lib);
+}

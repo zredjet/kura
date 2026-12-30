@@ -1549,6 +1549,161 @@ describe('M25 段 6：図形 7 種・ベクターペン（P）・L4 図形／効
     });
     await waitFor(() => expect(useImageStore.getState().selectedLayerId).toBe(88));
     expect(useImageStore.getState().floatingEditor).toBeNull();
+
+    // 8. 先行 req #1（commitTextEdit 等）の created / superseded が、キュー待ち req #2（wrapMaskedLayerForEffects）の
+    //    wrapInFlight や 'effects' タブ遷移を奪ったり消去したりしないこと
+    const maskedText = makeLayer(90, {
+      kind: 'text',
+      name: '見出し',
+      hasMask: true,
+      maskNode: 91,
+      textNode: 92,
+      textOrigin: [0, 0],
+    });
+    const textNode: EditNodeDto = {
+      id: 92,
+      op: 'text.render',
+      v: 1,
+      enabled: true,
+      inputs: [],
+      log: null,
+      params: {
+        text: 'Hello',
+        faceIndex: 0,
+        fallbackFaceIndices: [],
+        fontSize: 24,
+        writingMode: 'horizontal',
+        layout: 'point',
+        boxExtent: null,
+        align: 'start',
+        lineHeight: 1.2,
+        letterSpacing: 0,
+        underline: false,
+        strikethrough: false,
+        variations: [],
+        fill: { kind: 'solid', color: [255, 255, 255, 255] },
+        stroke: null,
+      },
+    };
+    const wrappedTextGroup = makeLayer(95, {
+      kind: 'isolatedGroup',
+      name: '見出し（効果）',
+      parent: null,
+      chain: { type: 'root' },
+      indexInChain: 0,
+    });
+    const wrappedTextChild = makeLayer(90, {
+      kind: 'text',
+      name: '見出し',
+      parent: 95,
+      chain: { type: 'group', node: 95 },
+      indexInChain: 0,
+      hasMask: true,
+      maskNode: 91,
+      textNode: 92,
+      textOrigin: [0, 0],
+    });
+    await openWith([maskedText], [textNode]);
+    const newTextParams = {
+      text: 'New',
+      faceIndex: 0,
+      fallbackFaceIndices: [],
+      fontSize: 24,
+      writingMode: 'horizontal' as const,
+      layout: 'point' as const,
+      boxExtent: null,
+      align: 'start' as const,
+      lineHeight: 1.2,
+      letterSpacing: 0,
+      underline: false,
+      strikethrough: false,
+      variations: [],
+      fill: {
+        kind: 'solid' as const,
+        color: [255, 255, 255, 255] as [number, number, number, number],
+      },
+      stroke: null,
+    };
+    act(() => {
+      useImageStore.setState({
+        floatingEditor: { layerId: 90, tab: 'effects' },
+        textEdit: {
+          isNew: true,
+          layerId: null,
+          anchor: { x: 10, y: 10 },
+          insertTarget: { type: 'root' },
+          insertAt: null,
+          params: newTextParams,
+          fontItemIds: [1],
+          fontSlots: [1],
+          fontChanged: false,
+          initialParams: { ...newTextParams, text: '' },
+          initialFontItemIds: [1],
+          initialFontSlots: [1],
+          boxDragSnapshot: null,
+        },
+      });
+    });
+    vi.mocked(stepEdit).mockClear();
+    let releaseReq1!: () => void;
+    const req1Gate = new Promise<void>((resolve) => {
+      releaseReq1 = resolve;
+    });
+    vi.mocked(stepEdit).mockImplementation(async (_session, steps) => {
+      if (steps.some((s) => s.type === 'addTextLayer')) {
+        await req1Gate;
+        const addedText = makeLayer(93, {
+          kind: 'text',
+          name: 'New',
+          textNode: 94,
+          textOrigin: [0, 0],
+        });
+        return {
+          status: makeStatus({ rev: 2, head: 2, dirty: true, canUndo: true }),
+          doc: { base: 1, order: [], nodes: [], outputs: [] },
+          created: [93],
+          rejected: null,
+          notices: [],
+          view: { type: 'shown', view: makeView(makeTree([maskedText, addedText]), { rev: 2 }) },
+          selection: null,
+        };
+      }
+      if (steps.some((s) => s.type === 'wrapMaskedLayerForEffects')) {
+        return {
+          status: makeStatus({ rev: 3, head: 3, dirty: true, canUndo: true }),
+          doc: { base: 1, order: [], nodes: [], outputs: [] },
+          created: [95],
+          rejected: null,
+          notices: [],
+          view: {
+            type: 'shown',
+            view: makeView(makeTree([wrappedTextGroup, wrappedTextChild]), { rev: 3 }),
+          },
+          selection: null,
+        };
+      }
+      return {
+        status: makeStatus({ rev: 1, head: 1 }),
+        doc: { base: 1, order: [], nodes: [], outputs: [] },
+        created: [],
+        rejected: null,
+        notices: [],
+        view: { type: 'shown', view: makeView(makeTree([maskedText])) },
+        selection: null,
+      };
+    });
+
+    view.rerender(<ImageEffectsPane layer={maskedText} />);
+    const wrapTextBtn = screen.getByRole('button', { name: t.effects.wrapMaskedSilhouetteBtn });
+    fireEvent.click(wrapTextBtn);
+    // req #1 実行中でも req #2 は二重送信されない
+    fireEvent.click(wrapTextBtn);
+    releaseReq1();
+    await waitFor(() => {
+      expect(useImageStore.getState().selectedLayerId).toBe(95);
+      expect(useImageStore.getState().floatingEditor).toEqual({ layerId: 95, tab: 'effects' });
+    });
+    expect(sentSteps().filter((s) => s.type === 'wrapMaskedLayerForEffects')).toHaveLength(1);
   });
 
   it('ImageLayersPanel：fx バッジ（有効／無効薄表示）・.addBar ［fx］ボタン対応／非対応・調整は［調整｜マスク］厳守・図形サムネクリックで図形タブ', async () => {

@@ -492,14 +492,20 @@ pub(in crate::edit::editor) fn compute_ml_input_key(
     *h.finalize().as_bytes()
 }
 
-/// マスク枝の部分木が下地画素を参照する操作（`mask.wand` / `mask.color_range`）を含むか検査する（M27-2）。
-/// 下地鎖 `prev` 側へは進入せず、マスク自身の部分木のみを走査する。
+/// マスク枝の部分木が下地画素を参照する操作（`mask.wand` / `mask.color_range`）または下地 `prev` ポートを直接読むか検査する（M27-2）。
+/// `mask.shape` は寸法参照のみのため葉として扱い、下地鎖 `prev` 側へは進入せずマスク自身の部分木のみを走査する。
 pub(in crate::edit::editor) fn mask_port_reads_prev_pixels(
     g: &Graph,
     prev: PortRef,
     mask_port: Option<PortRef>,
 ) -> bool {
-    let Some(PortRef::Node { id: start_id }) = mask_port else {
+    let Some(mask_root) = mask_port else {
+        return false;
+    };
+    if mask_root == prev {
+        return true;
+    }
+    let PortRef::Node { id: start_id } = mask_root else {
         return false;
     };
     let by_id: BTreeMap<NodeId, &Node> = g.nodes.iter().map(|n| (n.id, n)).collect();
@@ -515,17 +521,44 @@ pub(in crate::edit::editor) fn mask_port_reads_prev_pixels(
         if matches!(n.op.as_str(), "mask.wand" | "mask.color_range") {
             return true;
         }
-        if n.op == "layer.blend" {
+        if matches!(n.op.as_str(), "layer.blend" | "mask.shape") {
             continue;
         }
         for &p in &n.inputs {
             if p == prev {
-                continue;
+                return true;
             }
             if let PortRef::Node { id: dep } = p {
                 stack.push(dep);
             }
         }
+    }
+    false
+}
+
+/// `port` が `layer_id` のいずれかの祖先 `IsolatedGroup` の透明下地 `group_blank`（`g0`）そのものを指すか（M27-2）。
+pub(in crate::edit::editor) fn is_enclosing_isolated_group_blank(
+    parsed: &ParsedTree,
+    layer_id: NodeId,
+    port: PortRef,
+) -> bool {
+    let PortRef::Node { id: port_id } = port else {
+        return false;
+    };
+    let mut cur = parsed.layer(layer_id).and_then(|l| l.parent);
+    let mut hops = 0usize;
+    while let Some(pid) = cur {
+        hops += 1;
+        if hops > parsed.layers.len() + 1 {
+            break;
+        }
+        let Some(parent) = parsed.layer(pid) else {
+            break;
+        };
+        if parent.kind == LayerKind::IsolatedGroup && parent.group_blank == Some(port_id) {
+            return true;
+        }
+        cur = parent.parent;
     }
     false
 }
@@ -567,12 +600,11 @@ pub(in crate::edit::editor) fn layer_ml_input_spec(
     if layer.selection_transform {
         return None;
     }
-    let effective_prev = resolve_effective_ml_prev(parsed, layer);
-    let prev_dims =
-        resolve_port_image_dims_and_fmt(g, plan, shapes, inputs, limits, effective_prev)
-            .map(|(w, h, _)| (w, h))?;
     match layer.kind {
         LayerKind::Image | LayerKind::Pixel | LayerKind::IsolatedGroup => {
+            let prev_dims =
+                resolve_port_image_dims_and_fmt(g, plan, shapes, inputs, limits, layer.prev)
+                    .map(|(w, h, _)| (w, h))?;
             let port = layer.content_tail?;
             let offset = layer.body_offset().ok()?;
             Some((port, offset, prev_dims))
@@ -580,7 +612,13 @@ pub(in crate::edit::editor) fn layer_ml_input_spec(
         LayerKind::Adjustment
         | LayerKind::PassThroughGroup
         | LayerKind::Text
-        | LayerKind::Shape => Some((effective_prev, IPoint { x: 0, y: 0 }, prev_dims)),
+        | LayerKind::Shape => {
+            let effective_prev = resolve_effective_ml_prev(parsed, layer);
+            let prev_dims =
+                resolve_port_image_dims_and_fmt(g, plan, shapes, inputs, limits, effective_prev)
+                    .map(|(w, h, _)| (w, h))?;
+            Some((effective_prev, IPoint { x: 0, y: 0 }, prev_dims))
+        }
     }
 }
 

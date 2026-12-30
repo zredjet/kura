@@ -644,8 +644,9 @@ pub(in crate::edit::editor) fn wrap_masked_layer_for_effects(
     if st.audio.is_some() {
         return Err(invalid("音声のエディタではレイヤー操作を使えません"));
     }
-    let out_shape = st
-        .plan
+    let head = st.session.head().clone();
+    let (head_plan, head_shapes) = head_plan_for(editor, st, &head)?;
+    let out_shape = head_plan
         .output_shapes()
         .into_iter()
         .find(|(id, _)| *id == st.output)
@@ -654,9 +655,6 @@ pub(in crate::edit::editor) fn wrap_masked_layer_for_effects(
     if !matches!(out_shape, Shape::Image { .. }) {
         return Err(invalid("レイヤー操作は 1 枚の画像にだけ使えます"));
     }
-
-    let head = st.session.head().clone();
-    let (head_plan, head_shapes) = head_plan_for(editor, st, &head)?;
     let head_inputs = st.fingerprinted_inputs_for(&head);
     let limits = editor.runtime.preview(|e| e.limits().clone());
 
@@ -1265,6 +1263,8 @@ pub(in crate::edit::editor) fn ungroup_layer(
     let restore_group_attrs = if group.kind == LayerKind::IsolatedGroup && child_ids.len() == 1 {
         parsed.layer(child_ids[0]).and_then(|child| {
             if !child.standalone
+                && !child.selection_transform
+                && !child.locked
                 && child.mode == LayerMode::Blend(LayerBlendMode::Normal)
                 && (child.opacity - 1.0).abs() < 1e-12
                 && child.visible
@@ -1335,9 +1335,11 @@ pub(in crate::edit::editor) fn ungroup_layer(
         && child_node.op == "layer.blend"
     {
         let bp = parse_blend_params(child_node)?;
-        child_node.v = 2;
-        child_node.params = blend_params_json(g_mode, g_opacity, bp.offset, bp.composite)?;
-        child_node.enabled = g_visible;
+        if bp.composite != LayerComposite::Mix {
+            child_node.v = 2;
+            child_node.params = blend_params_json(g_mode, g_opacity, bp.offset, bp.composite)?;
+            child_node.enabled = g_visible;
+        }
     }
 
     commit_graph_replace(editor, st, g, effective_child_ids)

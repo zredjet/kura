@@ -35,8 +35,9 @@ use super::histogram::{admit_err, compile_port_plan, plan_inputs};
 use super::layers::LayerKind;
 use super::layers::ops::splice_after_root_preamble;
 use super::layers::tree::{
-    SingleMlMaskRoot, compute_ml_input_key, inspect_single_ml_mask_root, layer_ml_input_spec,
-    parse_graph, prune_unreachable, resolve_port_image_dims_and_fmt,
+    SingleMlMaskRoot, compute_ml_input_key, inspect_single_ml_mask_root,
+    is_enclosing_isolated_group_blank, layer_ml_input_spec, parse_graph, prune_unreachable,
+    resolve_port_image_dims_and_fmt,
 };
 use super::selection::{
     self, SelectionCombineMode, SelectionSummary, apply_fixed_mask_selection,
@@ -1926,6 +1927,21 @@ pub fn ml_regenerate_mask(
                 invalid_err("対象レイヤーの入力を解決できません").problem(),
             ));
         };
+        if matches!(
+            layer.kind,
+            LayerKind::Adjustment
+                | LayerKind::PassThroughGroup
+                | LayerKind::Text
+                | LayerKind::Shape
+        ) && is_enclosing_isolated_group_blank(&parsed, layer_id, in_port)
+        {
+            return Ok(MlStepOutcome::Failed(
+                invalid_err(
+                    "親の分離グループが移動・変形されているため、下地画像を参照できずマスクを作り直せません",
+                )
+                .problem(),
+            ));
+        }
         let Some(fp) = fps.port(in_port) else {
             return Ok(MlStepOutcome::Failed(
                 EditorError::Failed("対象レイヤーの指紋がありません".into()).problem(),

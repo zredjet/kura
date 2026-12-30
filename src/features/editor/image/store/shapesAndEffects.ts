@@ -755,12 +755,16 @@ export function wrapMaskedLayerForEffects(layerId: number): boolean {
   cancelLayerEffectsPreview();
   sealLayerEffects();
   img.wrapInFlight = { layerId: layer.id, reqSeq: null };
-  img.openFloatingOnCreated = 'effects';
-  const ok = img.ctx.push([{ step: { type: 'wrapMaskedLayerForEffects', layer: layer.id } }], {
-    selectCreated: true,
-  });
+  const ok = img.ctx.push(
+    [
+      {
+        step: { type: 'wrapMaskedLayerForEffects', layer: layer.id },
+        tag: { kind: 'wrapMaskedForEffects', layerId: layer.id, tab: 'effects' },
+      },
+    ],
+    { selectCreated: true },
+  );
   if (!ok) {
-    img.openFloatingOnCreated = null;
     img.wrapInFlight = null;
   }
   return ok;

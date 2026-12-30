@@ -3640,3 +3640,103 @@ fn m27_2_wrap_masked_text_layer_preserves_freshness_and_regenerates() {
     discard_draft(&env.env(), bg_id).unwrap();
     assert_consistent(&env.lib);
 }
+
+#[test]
+fn m27_2_regenerate_mask_refuses_moved_group_around_wrapped_text() {
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+    let (bg_id, _) = env.add_solid_rgb_png(64, 64, [100, 150, 200], "bg");
+    let (font_id, _) = env.add_blob_item(
+        &preset_bytes(FontPreset::Standard),
+        "ttf",
+        MediaKind::Font,
+        "latin",
+    );
+    let opened = env.open_img(bg_id);
+    let sid = opened.session.clone();
+
+    let _ = ml_select(
+        &env.env(),
+        &sid,
+        MlGenerator::Foreground,
+        SelectionCombineMode::Replace,
+        &full_ivp(),
+    )
+    .unwrap();
+    let text_lid = step(
+        &env.env(),
+        &sid,
+        vec![Step::AddTextLayer {
+            font_item_id: font_id,
+            fallback_font_item_ids: Vec::new(),
+            params: serde_json::to_value(TextRenderParams {
+                text: "A".into(),
+                font_size: 20.0,
+                ..TextRenderParams::default()
+            })
+            .unwrap(),
+            anchor: IPoint { x: 8, y: 8 },
+            target: ChainTarget::Root,
+            at: None,
+            name: Some("文字".into()),
+        }],
+        &full_vp(),
+    )
+    .unwrap()
+    .created[0];
+    let _ = step(
+        &env.env(),
+        &sid,
+        vec![Step::AddLayerMask {
+            layer: text_lid,
+            init: LayerMaskInit::FromSelection,
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let gid = step(
+        &env.env(),
+        &sid,
+        vec![Step::WrapMaskedLayerForEffects { layer: text_lid }],
+        &full_vp(),
+    )
+    .unwrap()
+    .created[0];
+
+    // 親分離グループを移動して恒等条件を崩すと、in_port が透明 g0 へ落ちるため ML 推論前に拒否する
+    let moved = step(
+        &env.env(),
+        &sid,
+        vec![Step::SetLayerTransform {
+            layer: gid,
+            offset: None,
+            delta: Some(IPoint { x: 4, y: 2 }),
+            resize: None,
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    assert_eq!(moved.rejected, None);
+
+    let calls_before = env.provider.calls.load(Ordering::SeqCst);
+    let regen = ml_regenerate_mask(&env.env(), &sid, text_lid, &full_vp()).unwrap();
+    assert_eq!(
+        env.provider.calls.load(Ordering::SeqCst),
+        calls_before,
+        "透明 g0 に対して ML ワーカーを呼んではならない"
+    );
+    match regen {
+        MlStepOutcome::Failed(p) => {
+            assert!(
+                p.message.contains("親の分離グループ"),
+                "unexpected message: {}",
+                p.message
+            );
+        }
+        other => panic!("expected Failed on moved wrapped text regenerate, got {other:?}"),
+    }
+
+    close(&env.engine, &sid);
+    discard_draft(&env.env(), bg_id).unwrap();
+    assert_consistent(&env.lib);
+}
