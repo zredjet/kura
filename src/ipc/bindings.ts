@@ -3726,6 +3726,8 @@ export type JobKindDto = "import" | "thumbnail" | "proxy" | "download" | "captur
 /**  ジョブの進捗（イベント `job://progress`）。 */
 export type JobProgress = {
 	id: number,
+	/**  この進捗イベントを発行したライブラリセッションの単調増加 ID。 */
+	sessionId: number,
 	kind: JobKindDto,
 	state: JobStateDto,
 	progress: number | null,
@@ -3853,6 +3855,8 @@ export type LibraryInfoDto = {
 	path: string,
 	itemCount: number,
 	integrity: IntegrityDto | null,
+	/**  開いているライブラリセッションの単調増加 ID（同一パスの開き直し・切替直後の遅着イベント識別用）。 */
+	sessionId: number,
 };
 
 /**

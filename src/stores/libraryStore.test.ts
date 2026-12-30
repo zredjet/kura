@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { useBatchJobsStore } from '../features/recipes/batchJobsStore';
 import {
   createLibrary,
   libraryInfo,
@@ -12,6 +13,7 @@ import { useDownloadsStore } from './downloadsStore';
 import { useJobsStore } from './jobsStore';
 import { useLibraryStore } from './libraryStore';
 import { useSettingsStore } from './settingsStore';
+import { useSidebarStore } from './sidebarStore';
 import { receiveUpgrade, useUpgradeStore } from './upgradeStore';
 
 const order: string[] = [];
@@ -29,12 +31,13 @@ vi.mock('../ipc/library', () => ({
   libraryInfo: vi.fn(),
 }));
 
-const info = { name: 'L', path: '/L.kuralib', itemCount: 3, integrity: null };
+const info = { name: 'L', path: '/L.kuralib', itemCount: 3, integrity: null, sessionId: 1 };
 
 beforeEach(() => {
   useLibraryStore.setState({
     status: 'loading',
     info: null,
+    sessionSeq: 0,
     missingPath: null,
     restoreError: null,
   });
@@ -126,12 +129,13 @@ describe('ライブラリを開く', () => {
     expect(useLibraryStore.getState()).toMatchObject({ status: 'open', restoreError: null });
   });
 
-  it('別ライブラリを開いたら jobsStore・downloadsStore の状態もリセットする', async () => {
-    useLibraryStore.setState({ status: 'open', info });
+  it('別ライブラリを開いたら jobsStore・downloadsStore・batchJobsStore・sidebarStore もリセットし sessionSeq を進める', async () => {
+    useLibraryStore.setState({ status: 'open', info, sessionSeq: 1 });
     useJobsStore.setState({
       imports: {
         1: {
           id: 1,
+          sessionId: 1,
           kind: 'import',
           state: 'running',
           progress: 0.4,
@@ -142,11 +146,106 @@ describe('ライブラリを開く', () => {
       dismissed: { 1: true },
     });
     useDownloadsStore.setState({ jobs: [], loaded: true });
-    vi.mocked(openLibrary).mockResolvedValueOnce({ ...info, path: '/other.kuralib' });
+    useBatchJobsStore.setState({
+      jobs: { 5: { id: 5, state: 'running', progress: 0.5, message: null, result: null } },
+      dismissed: { 5: true },
+    });
+    useSidebarStore.setState({
+      counts: { all: 3, recent: 0, unsorted: 0, untagged: 0, trash: 0, captures: 0 },
+    });
+    vi.mocked(openLibrary).mockResolvedValueOnce({
+      ...info,
+      path: '/other.kuralib',
+      sessionId: 2,
+    });
     await useLibraryStore.getState().open('/other.kuralib');
+    expect(useLibraryStore.getState().sessionSeq).toBe(2);
     expect(useJobsStore.getState().imports).toEqual({});
     expect(useJobsStore.getState().dismissed).toEqual({});
     expect(useDownloadsStore.getState()).toMatchObject({ jobs: [], loaded: false });
+    expect(useBatchJobsStore.getState()).toMatchObject({ jobs: {}, dismissed: {} });
+    expect(useSidebarStore.getState().counts).toBeNull();
+  });
+
+  it('新規作成（create）や切替失敗で前のライブラリが閉じた場合も全ジョブ・サイドバー状態をリセットする', async () => {
+    const seed = () => {
+      useJobsStore.setState({
+        imports: {
+          2: {
+            id: 2,
+            sessionId: 1,
+            kind: 'import',
+            state: 'running',
+            progress: 0.2,
+            message: null,
+            resultJson: null,
+          },
+        },
+      });
+      useDownloadsStore.setState({ jobs: [], loaded: true });
+      useBatchJobsStore.setState({
+        jobs: { 7: { id: 7, state: 'running', progress: 0.1, message: null, result: null } },
+      });
+      useSidebarStore.setState({
+        counts: { all: 9, recent: 0, unsorted: 0, untagged: 0, trash: 0, captures: 0 },
+      });
+    };
+
+    // 1. create() でリセット & sessionSeq 増加
+    useLibraryStore.setState({ status: 'open', info, sessionSeq: 1 });
+    seed();
+    vi.mocked(createLibrary).mockResolvedValueOnce({
+      ...info,
+      path: '/new.kuralib',
+      itemCount: 0,
+      sessionId: 2,
+    });
+    await useLibraryStore.getState().create('/new.kuralib');
+    expect(useLibraryStore.getState().sessionSeq).toBe(2);
+    expect(useJobsStore.getState().imports).toEqual({});
+    expect(useDownloadsStore.getState().loaded).toBe(false);
+    expect(useBatchJobsStore.getState().jobs).toEqual({});
+    expect(useSidebarStore.getState().counts).toBeNull();
+
+    // 2. followFailedSwitch()（前のライブラリも閉じて status='none' へ）でも全ストアがリセットされる
+    seed();
+    vi.mocked(openLibrary).mockRejectedValueOnce(
+      new IpcError({ code: 'LibraryTooNew', message: '新しい版' }),
+    );
+    vi.mocked(libraryInfo).mockRejectedValueOnce(
+      new IpcError({ code: 'NotFound', message: '閉じている' }),
+    );
+    await expect(useLibraryStore.getState().open('/bad.kuralib')).rejects.toMatchObject({
+      code: 'LibraryTooNew',
+    });
+    expect(useLibraryStore.getState().status).toBe('none');
+    expect(useJobsStore.getState().imports).toEqual({});
+    expect(useDownloadsStore.getState().loaded).toBe(false);
+    expect(useBatchJobsStore.getState().jobs).toEqual({});
+    expect(useSidebarStore.getState().counts).toBeNull();
+  });
+
+  it('refresh() が open(B) と競合しても前のライブラリの応答・別パスの応答で上書きしない', async () => {
+    const infoA = { ...info, path: '/A.kuralib', itemCount: 10, sessionId: 1 };
+    const infoB = { ...info, path: '/B.kuralib', itemCount: 2, sessionId: 2 };
+    useLibraryStore.setState({ status: 'open', info: infoA, sessionSeq: 1 });
+
+    // ケース 1: refresh() が進行中に open(B) が完了 → 遅れて返った A の応答を捨てる
+    let resolveRefreshA: (dto: typeof infoA) => void = () => undefined;
+    vi.mocked(libraryInfo).mockImplementationOnce(
+      () => new Promise((resolve) => (resolveRefreshA = resolve)),
+    );
+    const refreshing = useLibraryStore.getState().refresh();
+    vi.mocked(openLibrary).mockResolvedValueOnce(infoB);
+    await useLibraryStore.getState().open('/B.kuralib');
+    resolveRefreshA({ ...infoA, itemCount: 99 });
+    await refreshing;
+    expect(useLibraryStore.getState().info).toEqual(infoB);
+
+    // ケース 2: libraryInfo() が現在のパス／sessionId と違う別ライブラリの応答を返しても捨てる
+    vi.mocked(libraryInfo).mockResolvedValueOnce({ ...infoA, itemCount: 77 });
+    await useLibraryStore.getState().refresh();
+    expect(useLibraryStore.getState().info).toEqual(infoB);
   });
 
   /** 開く IPC の中で「新しい版にし始めた」が届き、表示が出たことにする。 */

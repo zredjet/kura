@@ -86,7 +86,13 @@ describe('SettingsSheet', () => {
 
   it('ライブラリ：容量に、サムネイル・波形・アニメのキャッシュを別の行で出す（数えている間はそう出す）', async () => {
     useLibraryStore.setState({
-      info: { name: 'Kura', path: '/Users/me/Kura.kuralib', itemCount: 3, integrity: null },
+      info: {
+        name: 'Kura',
+        path: '/Users/me/Kura.kuralib',
+        itemCount: 3,
+        integrity: null,
+        sessionId: 1,
+      },
     });
     useSettingsStore.setState({ open: true, tab: 'library' });
     let finish: () => void = () => undefined;
@@ -119,7 +125,13 @@ describe('SettingsSheet', () => {
 
   it('キャッシュを数えられなければ —', async () => {
     useLibraryStore.setState({
-      info: { name: 'Kura', path: '/Users/me/Kura.kuralib', itemCount: 3, integrity: null },
+      info: {
+        name: 'Kura',
+        path: '/Users/me/Kura.kuralib',
+        itemCount: 3,
+        integrity: null,
+        sessionId: 1,
+      },
     });
     useSettingsStore.setState({ open: true, tab: 'library' });
     vi.mocked(libraryCacheUsage).mockRejectedValueOnce(new Error('読めません'));

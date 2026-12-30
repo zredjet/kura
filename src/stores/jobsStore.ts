@@ -129,6 +129,9 @@ function saveFromDto(row: EditPendingSaveDto): Omit<SaveJob, 'shown'> {
 /** 読み込み・読み直しの世代（ライブラリを替えたあとに届いた前のライブラリの結果を捨てる）。 */
 let loadEpoch = 0;
 let savesEpoch = 0;
+/** ジョブ ID ごとのライブイベント受信連番（進行中 load() が最新の完了イベントを古い DB 行で上書きしないため）。 */
+let importEventSeq = 0;
+const importEventSeqById = new Map<number, number>();
 /** 保存カプセル表示遅延タイマー（ライブラリ切り替え・完了時に必ず解除する）。 */
 const saveTimers = new Map<number, ReturnType<typeof setTimeout>>();
 
@@ -208,6 +211,7 @@ export const useJobsStore = create<JobsState>((set, get) => ({
     if (event.kind !== 'import' && event.kind !== 'export') {
       return;
     }
+    importEventSeqById.set(event.id, ++importEventSeq);
     set((state) => {
       const previous = state.imports[event.id];
       const next: JobProgress = {
@@ -223,14 +227,31 @@ export const useJobsStore = create<JobsState>((set, get) => ({
   dismiss: (id) => set((state) => ({ dismissed: { ...state.dismissed, [id]: true } })),
   load: async () => {
     const epoch = ++loadEpoch;
+    const seenAtStart = new Map(importEventSeqById);
     try {
       const jobs = await listJobs({
         kinds: ['import', 'export'],
         states: ['queued', 'running', 'paused'],
       });
       if (epoch !== loadEpoch) return;
-      const apply = get().apply;
-      jobs.forEach((job) => apply(progressFromJob(job)));
+      set((state) => {
+        let changed = false;
+        const imports = { ...state.imports };
+        for (const job of jobs) {
+          // listJobs の待機中にライブイベントが届いたジョブは古い DB スナップショットで上書きしない（done → running の逆戻り防止）
+          if (importEventSeqById.get(job.id) !== seenAtStart.get(job.id)) continue;
+          const ev = progressFromJob(job);
+          const previous = imports[ev.id];
+          imports[ev.id] = {
+            ...ev,
+            progress: ev.progress ?? previous?.progress ?? null,
+            message: ev.message ?? previous?.message ?? null,
+            resultJson: ev.resultJson ?? previous?.resultJson ?? null,
+          };
+          changed = true;
+        }
+        return changed ? { imports } : state;
+      });
     } catch (error) {
       if (epoch !== loadEpoch) return;
       console.warn('ジョブを読めませんでした', error);
@@ -239,6 +260,7 @@ export const useJobsStore = create<JobsState>((set, get) => ({
   resetForLibrary: () => {
     loadEpoch++;
     savesEpoch++;
+    importEventSeqById.clear();
     clearAllSaveTimers();
     reloadList.cancel();
     refreshThumbs.cancel();
@@ -331,6 +353,11 @@ export function startJobEvents(): () => void {
   let stopped = false;
   onJobProgress((event) => {
     if (stopped) return;
+    // 前のライブラリセッションからの遅着イベントや未オープン時のイベントを破棄する
+    const lib = useLibraryStore.getState();
+    if (lib.status !== 'open' || lib.info?.sessionId !== event.sessionId) {
+      return;
+    }
     useJobsStore.getState().apply(event);
     useDownloadsStore.getState().apply(event);
     reactToJob(event);

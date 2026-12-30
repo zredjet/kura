@@ -1,6 +1,7 @@
 //! アプリの状態（開いているライブラリとアプリ全体の設定）。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use kura_core::capture::LoginBrowser;
@@ -23,9 +24,17 @@ pub enum LibraryTarget<'a> {
     Create(&'a Path),
 }
 
+#[derive(Clone)]
+struct ActiveSession {
+    id: u64,
+    session: Arc<LibrarySession>,
+}
+
 /// Tauri の状態として持つもの。
 pub struct AppState {
-    session: RwLock<Option<Arc<LibrarySession>>>,
+    session: RwLock<Option<ActiveSession>>,
+    /// セッションを開くたびに単調増加する ID（1 始まり。切替直後の遅着イベント識別用）。
+    next_session_id: AtomicU64,
     config_path: PathBuf,
     config: Mutex<AppConfig>,
     /// フロントが起動時に作る再生可否の表（ライブラリを開き直したら渡し直す）。
@@ -51,6 +60,7 @@ impl AppState {
         kura_core::tools::set_overrides(config.tools.clone());
         Self {
             session: RwLock::new(None),
+            next_session_id: AtomicU64::new(1),
             config_path,
             config: Mutex::new(config),
             support: RwLock::new(None),
@@ -92,16 +102,30 @@ impl AppState {
 
     /// 開いているライブラリ。なければ NotFound。
     pub fn session(&self) -> Result<Arc<LibrarySession>, AppError> {
+        self.session_with_id().map(|(_, session)| session)
+    }
+
+    /// 開いているライブラリとセッション ID。なければ NotFound。
+    pub fn session_with_id(&self) -> Result<(u64, Arc<LibrarySession>), AppError> {
         self.session
             .read()
             .map_err(|_| AppError::internal("状態を読めません"))?
-            .clone()
+            .as_ref()
+            .map(|entry| (entry.id, entry.session.clone()))
             .ok_or_else(|| AppError::new(AppErrorCode::NotFound, "ライブラリが開かれていません"))
     }
 
     /// 開いているライブラリ（なければ None）。
     pub fn current(&self) -> Option<Arc<LibrarySession>> {
-        self.session.read().ok().and_then(|s| s.clone())
+        self.current_with_id().map(|(_, session)| session)
+    }
+
+    /// 開いているライブラリとセッション ID（なければ None）。
+    pub fn current_with_id(&self) -> Option<(u64, Arc<LibrarySession>)> {
+        self.session
+            .read()
+            .ok()
+            .and_then(|s| s.as_ref().map(|entry| (entry.id, entry.session.clone())))
     }
 
     /// 前回開いたライブラリ。
@@ -115,43 +139,51 @@ impl AppState {
     pub fn replace_session(
         &self,
         target: LibraryTarget<'_>,
-        sink: EventSink,
+        make_sink: impl FnOnce(u64) -> EventSink,
         services: Services,
         remember: bool,
-    ) -> Result<Arc<LibrarySession>, AppError> {
+    ) -> Result<(u64, Arc<LibrarySession>), AppError> {
         let _opening = self.opening();
-        self.replace_session_locked(target, sink, services, remember)
+        self.replace_session_locked(target, make_sink, services, remember)
     }
 
     /// [`AppState::replace_session`] の、鍵（[`AppState::opening`]）を持っている呼び手のためのもの。
     pub fn replace_session_locked(
         &self,
         target: LibraryTarget<'_>,
-        sink: EventSink,
+        make_sink: impl FnOnce(u64) -> EventSink,
         services: Services,
         remember: bool,
-    ) -> Result<Arc<LibrarySession>, AppError> {
-        let session = match target {
+    ) -> Result<(u64, Arc<LibrarySession>), AppError> {
+        let (session_id, session) = match target {
             LibraryTarget::Open(path) => {
                 // 閉じる前に取る（取れなければ、前のライブラリを閉じずに断る）
                 let lock = self.lock_before_switching(path)?;
                 self.close();
-                match lock {
+                let session_id = self.next_session_id.fetch_add(1, Ordering::Relaxed);
+                let sink = make_sink(session_id);
+                let session = match lock {
                     Some(lock) => LibrarySession::open_locked(lock, sink, services)?,
                     None => LibrarySession::open(path, sink, services)?,
-                }
+                };
+                (session_id, session)
             }
             // 作るのはまだない場所なので、ほかのアプリが開いていることはない（作るのに失敗すれば前のライブラリは閉じている。
             // フロントは初回の画面に戻って理由を出す）
             LibraryTarget::Create(path) => {
                 self.close();
-                LibrarySession::create(path, sink, services)?
+                let session_id = self.next_session_id.fetch_add(1, Ordering::Relaxed);
+                let sink = make_sink(session_id);
+                (session_id, LibrarySession::create(path, sink, services)?)
             }
         };
         let session = Arc::new(session);
         let root = session.library().layout().root().to_path_buf();
         if let Ok(mut slot) = self.session.write() {
-            *slot = Some(session.clone());
+            *slot = Some(ActiveSession {
+                id: session_id,
+                session: session.clone(),
+            });
         }
         if remember {
             self.remember(&root);
@@ -161,7 +193,7 @@ impl AppState {
         {
             tracing::warn!(%err, "再生可否の表をライブラリに渡せませんでした");
         }
-        Ok(session)
+        Ok((session_id, session))
     }
 
     /// 再生可否の表を受け取り、開いているライブラリにも渡す。
@@ -270,7 +302,7 @@ impl AppState {
     pub fn close(&self) {
         let previous = self.session.write().ok().and_then(|mut s| s.take());
         if let Some(previous) = previous {
-            previous.close();
+            previous.session.close();
         }
     }
 
@@ -295,10 +327,10 @@ pub fn upgrade_notify(app: tauri::AppHandle) -> Arc<UpgradeNotifyFn> {
     })
 }
 
-/// 進捗イベントの送り先を作る。
-pub fn event_sink(app: tauri::AppHandle) -> EventSink {
+/// 進捗イベントの送り先を作る（セッション ID を付与して切替直後の遅着イベントを識別する）。
+pub fn event_sink(app: tauri::AppHandle, session_id: u64) -> EventSink {
     Arc::new(move |event| {
-        let payload = crate::dto::JobProgress::from(event);
+        let payload = crate::dto::JobProgress::from_event(event, session_id);
         if let Err(err) = tauri_specta::Event::emit(&payload, &app) {
             tracing::warn!(%err, "進捗イベントを送れませんでした");
         }
@@ -387,10 +419,10 @@ mod tests {
                 .map(|_| {
                     s.spawn(|| {
                         barrier.wait();
-                        let session = state
+                        let (_, session) = state
                             .replace_session(
                                 LibraryTarget::Open(&root),
-                                Arc::new(|_| {}),
+                                |_| Arc::new(|_| {}),
                                 services(),
                                 false,
                             )
@@ -416,10 +448,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let factory = Arc::new(Counting::default());
         let state = AppState::with_engine(dir.path().join("app.json"), factory.clone());
-        let session = state
+        let (_, session) = state
             .replace_session(
                 LibraryTarget::Create(&dir.path().join("L")),
-                Arc::new(|_| {}),
+                |_| Arc::new(|_| {}),
                 Services::new(Arc::new(NoBackend)).with_engine(factory.clone()),
                 false,
             )
@@ -449,15 +481,19 @@ mod tests {
         let state =
             AppState::with_engine(dir.path().join("app.json"), Arc::new(Counting::default()));
         let services = || Services::new(Arc::new(NoBackend));
-        let open = |target| state.replace_session(target, Arc::new(|_| {}), services(), true);
-        let first = open(LibraryTarget::Create(&a)).unwrap();
+        let open = |target| state.replace_session(target, |_| Arc::new(|_| {}), services(), true);
+        let (first_id, first) = open(LibraryTarget::Create(&a)).unwrap();
         first.wait_ready();
 
         // ほかのアプリの代わりに、同じプロセスで B を開いておく
         let other = kura_core::library::Library::open(&b).unwrap();
         let err = open(LibraryTarget::Open(&b)).err().unwrap();
         assert_eq!(err.code, AppErrorCode::LibraryInUse);
-        let current = state.session().unwrap();
+        let (current_id, current) = state.session_with_id().unwrap();
+        assert_eq!(
+            current_id, first_id,
+            "切り替わっていなければセッション ID もそのまま"
+        );
         assert!(Arc::ptr_eq(&current, &first), "今のライブラリが残る");
         assert_eq!(current.info().unwrap().item_count, 0, "DB も開いたまま");
         assert_eq!(state.last_library().as_deref(), Some(a.as_path()));
@@ -465,12 +501,20 @@ mod tests {
         // 同じライブラリを別の書き方（シンボリックリンク）で開き直すのは、自分のロックに当たらない
         let link = dir.path().join("link.kuralib");
         std::os::unix::fs::symlink(&a, &link).unwrap();
-        let reopened = open(LibraryTarget::Open(&link)).unwrap();
+        let (reopened_id, reopened) = open(LibraryTarget::Open(&link)).unwrap();
+        assert!(
+            reopened_id > first_id,
+            "同じライブラリの開き直しでもセッション ID は単調増加する"
+        );
         assert!(!Arc::ptr_eq(&reopened, &first));
         reopened.wait_ready();
 
         drop(other);
-        let switched = open(LibraryTarget::Open(&b)).unwrap();
+        let (switched_id, switched) = open(LibraryTarget::Open(&b)).unwrap();
+        assert!(
+            switched_id > reopened_id,
+            "別ライブラリ切替でもセッション ID は単調増加する"
+        );
         switched.wait_ready();
         assert_eq!(state.last_library().as_deref(), Some(b.as_path()));
         // 前のライブラリ（A）は閉じてロックが外れている（Arc を握っていても）

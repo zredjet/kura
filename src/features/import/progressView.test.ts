@@ -8,6 +8,7 @@ import { progressView, saveProgressView } from './progressView';
 function job(over: Partial<JobProgress>): JobProgress {
   return {
     id: 1,
+    sessionId: 1,
     kind: 'import',
     state: 'running',
     progress: 0.3,

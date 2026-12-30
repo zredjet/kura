@@ -17,7 +17,13 @@ vi.mock('../../ipc/dialogs', () => ({
 vi.mock('../../ipc/library', () => ({ checkLocation: vi.fn() }));
 vi.mock('../../stores/noticeStore', () => ({ notify: vi.fn() }));
 
-const info = { name: 'A', path: '/A.kuralib', itemCount: 1, integrity: null } as never;
+const info = {
+  name: 'A',
+  path: '/A.kuralib',
+  itemCount: 1,
+  integrity: null,
+  sessionId: 1,
+} as never;
 const tooNew = new IpcError({
   code: 'LibraryTooNew',
   message: '新しい版の Kura で作られたライブラリです',

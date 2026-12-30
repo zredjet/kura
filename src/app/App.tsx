@@ -48,6 +48,7 @@ import { Theater } from '../features/player/Theater';
 import { useDownloadsStore } from '../stores/downloadsStore';
 import { onAnyJob, startJobEvents, useJobsStore } from '../stores/jobsStore';
 import { useLibraryStore } from '../stores/libraryStore';
+import { useSidebarStore } from '../stores/sidebarStore';
 import { useViewStore } from '../stores/viewStore';
 import { AppShell } from './AppShell';
 import styles from './App.module.css';
@@ -106,23 +107,20 @@ function LibraryScreen() {
   const recipe = useViewStore((s) => s.recipe);
   const sidebarVisible = useViewStore((s) => s.sidebar);
   // ライブラリを替えたら再生をやめ、画像エディタを閉じる（Rust もライブラリを閉じる前にエディタを閉じる）
+  const sessionSeq = useLibraryStore((s) => s.sessionSeq);
   const libraryPath = useLibraryStore((s) => s.info?.path);
-  useEffect(() => closePlayer, [libraryPath]);
-  // ライブラリを開いた・替えたら前のライブラリのジョブ・保存・ダウンロードを捨てて読み直す
-  // （一時停止した保存や終わっていない取り込み・書き出し・ダウンロードはアプリを開き直しても残っている）
+  useEffect(() => closePlayer, [sessionSeq, libraryPath]);
+  // ライブラリを開いた・替えた・同一パスを開き直したら、ジョブ・保存・ダウンロード・サイドバー・一括を読み直す
+  // （リセット自体は libraryStore.ts の resetForLibrary() が切り替え確定直前に 1 回だけ行うため、切替直後の新イベントを消さない）
   useEffect(() => {
-    useJobsStore.getState().resetForLibrary();
-    useDownloadsStore.getState().resetForLibrary();
-    if (libraryPath) {
-      void useJobsStore.getState().load();
-      void useJobsStore.getState().reloadSaves();
-      void useDownloadsStore.getState().load();
-    }
-  }, [libraryPath]);
-  // 終わっていない一括を読む（一時停止した一括もアプリを開き直して残る）
+    if (!libraryPath) return;
+    void useJobsStore.getState().load();
+    void useJobsStore.getState().readSaves();
+    void useDownloadsStore.getState().load();
+    void useSidebarStore.getState().load();
+    void useBatchJobsStore.getState().load();
+  }, [sessionSeq, libraryPath]);
   useEffect(() => {
-    useBatchJobsStore.getState().clear();
-    if (libraryPath) void useBatchJobsStore.getState().load();
     // 前のライブラリのレシピ・一括のシートは閉じる
     closeApply();
     closeMerge();
@@ -140,7 +138,7 @@ function LibraryScreen() {
       void useProjectStore.getState().load();
       void useLicenseStore.getState().load();
     }
-  }, [libraryPath]);
+  }, [sessionSeq, libraryPath]);
   // 照らし直しが終わったら、プロジェクトの件数・見つからない印・照らした時刻を読み直す（使っている素材の一覧も）
   useEffect(
     () =>
@@ -157,7 +155,7 @@ function LibraryScreen() {
       }),
     [],
   );
-  useEffect(() => () => void closeEditor(), [libraryPath]);
+  useEffect(() => () => void closeEditor(), [sessionSeq, libraryPath]);
 
   return (
     <>

@@ -43,6 +43,7 @@ function job(
 function event(id: number, patch: Partial<JobProgress>): JobProgress {
   return {
     id,
+    sessionId: 1,
     kind: 'download',
     state: 'running',
     progress: null,
@@ -184,5 +185,75 @@ describe('useDownloadsStore.resetForLibrary と世代ガード', () => {
     await vi.advanceTimersByTimeAsync(250);
     expect(listDownloads).toHaveBeenCalledTimes(2);
     expect(useDownloadsStore.getState().jobs.map((j) => j.id)).toEqual([1, 2]);
+  });
+
+  it('250ms ごとの連続イベントが来ても進行中の listDownloads() を飢餓させず反映し、終了後に 1 回だけ追従再読込する', async () => {
+    let resolveFirst: (jobs: DownloadJobDto[]) => void = () => undefined;
+    let resolveSecond: (jobs: DownloadJobDto[]) => void = () => undefined;
+    vi.mocked(listDownloads)
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveFirst = resolve)))
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveSecond = resolve)));
+
+    const loading = useDownloadsStore.getState().load();
+    // 1 回目の listDownloads が遅いあいだに未知ジョブ（99, 100）のイベントが何度も届き 250ms タイマーが繰り返し発火する
+    useDownloadsStore.getState().apply(event(99, { state: 'queued' }));
+    await vi.advanceTimersByTimeAsync(250);
+    useDownloadsStore.getState().apply(event(100, { state: 'queued' }));
+    await vi.advanceTimersByTimeAsync(250);
+    // 同時多重発行は起きず 1 本目の完了を待つ
+    expect(listDownloads).toHaveBeenCalledTimes(1);
+
+    // 1 本目が返ると飢餓せず即座に状態へ反映され、追従の 2 本目が 1 回だけ走る
+    resolveFirst([job(10, 'running')]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(useDownloadsStore.getState()).toMatchObject({
+      jobs: [expect.objectContaining({ id: 10, state: 'running' })],
+      loaded: true,
+    });
+    expect(listDownloads).toHaveBeenCalledTimes(2);
+
+    resolveSecond([job(100, 'queued'), job(99, 'queued'), job(10, 'running')]);
+    await loading;
+    expect(useDownloadsStore.getState().jobs.map((j) => j.id)).toEqual([100, 99, 10]);
+  });
+
+  it('後続の load() が失敗しても先に成功した一覧・loaded を壊さない', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.mocked(listDownloads).mockResolvedValueOnce([job(1, 'done')]);
+    await useDownloadsStore.getState().load();
+    expect(useDownloadsStore.getState().jobs.map((j) => j.id)).toEqual([1]);
+
+    vi.mocked(listDownloads).mockRejectedValueOnce(new Error('一時失敗'));
+    await useDownloadsStore.getState().load();
+    expect(useDownloadsStore.getState()).toMatchObject({
+      jobs: [expect.objectContaining({ id: 1, state: 'done' })],
+      loaded: true,
+    });
+    warn.mockRestore();
+  });
+
+  it('進行中の load() の間に届いたライブ done イベントを古いスナップショットで巻き戻さない', async () => {
+    let resolveList: (jobs: DownloadJobDto[]) => void = () => undefined;
+    vi.mocked(listDownloads).mockImplementationOnce(
+      () => new Promise((resolve) => (resolveList = resolve)),
+    );
+    const loading = useDownloadsStore.getState().load();
+
+    // listDownloads 待機中に job 1 の進捗→完了イベントが届く
+    useDownloadsStore.getState().apply(event(1, { state: 'running', progress: 0.8 }));
+    useDownloadsStore
+      .getState()
+      .apply(event(1, { state: 'done', progress: null, resultJson: '{"title":"完了タイトル"}' }));
+
+    // listDownloads が古い running 行を返してもライブイベントを重ねて保持する
+    resolveList([job(1, 'running')]);
+    await loading;
+    expect(useDownloadsStore.getState().jobs[0]).toMatchObject({
+      id: 1,
+      state: 'done',
+      progress: 0.8,
+      title: '完了タイトル',
+    });
   });
 });

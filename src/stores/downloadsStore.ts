@@ -98,9 +98,41 @@ interface DownloadsState {
 }
 
 let reloadTimer: ReturnType<typeof setTimeout> | null = null;
-/** ライブラリ切り替え・読み込みの世代（前のライブラリの遅延読み直し・応答を捨てる）。 */
+/** ライブラリ切り替えの世代（前のライブラリの遅延読み直し・応答を捨てる）。 */
 let libraryEpoch = 0;
-let loadEpoch = 0;
+/** 現在の世代で進行中の listDownloads()（同時多重発行による飢餓を防ぐ）。 */
+let inFlightLoad: Promise<void> | null = null;
+/** 進行中の load() の間に再度 load() が求められた（完了後にもう 1 回だけ読む）。 */
+let pendingReload = false;
+/** 進行中の load() の間に届いたライブイベント（スナップショット反映時に上書き巻き戻しを防ぐ）。 */
+let liveEventSeq = 0;
+const recentLiveEvents: Array<{ seq: number; event: JobProgress }> = [];
+
+/** `startSeq` より後に届いたライブイベントを取得済み一覧へ重ねる。 */
+function reconcileWithLiveEvents(
+  jobs: readonly DownloadJobDto[],
+  startSeq: number,
+): DownloadJobDto[] {
+  const newer = recentLiveEvents.filter((entry) => entry.seq > startSeq);
+  if (newer.length === 0) {
+    return [...jobs];
+  }
+  const byId = new Map<number, JobProgress[]>();
+  for (const { event } of newer) {
+    const list = byId.get(event.id);
+    if (list) list.push(event);
+    else byId.set(event.id, [event]);
+  }
+  return jobs.map((dto) => {
+    const events = byId.get(dto.id);
+    if (!events) return dto;
+    let merged = dto;
+    for (const ev of events) {
+      merged = mergeEvent(merged, ev);
+    }
+    return merged;
+  });
+}
 
 /** 少し待ってから読み直す（続けて来たイベントは 1 回にまとめる）。 */
 function scheduleReload(): void {
@@ -120,25 +152,51 @@ function scheduleReload(): void {
 export const useDownloadsStore = create<DownloadsState>((set, get) => ({
   jobs: [],
   loaded: false,
-  load: async () => {
-    const epoch = ++loadEpoch;
-    try {
-      const jobs = await listDownloads();
-      if (epoch !== loadEpoch) {
-        return;
-      }
-      set({ jobs, loaded: true });
-    } catch (error) {
-      if (epoch !== loadEpoch) {
-        return;
-      }
-      console.warn('ダウンロードの一覧を読めませんでした', error);
+  load: () => {
+    if (inFlightLoad) {
+      pendingReload = true;
+      return inFlightLoad;
     }
+    const mine = libraryEpoch;
+    const task = (async () => {
+      try {
+        do {
+          pendingReload = false;
+          const startSeq = liveEventSeq;
+          // 前周以前のイベントを整理
+          while (recentLiveEvents.length > 0 && recentLiveEvents[0]!.seq <= startSeq) {
+            recentLiveEvents.shift();
+          }
+          try {
+            const jobs = await listDownloads();
+            if (mine !== libraryEpoch) {
+              return;
+            }
+            set({ jobs: reconcileWithLiveEvents(jobs, startSeq), loaded: true });
+          } catch (error) {
+            if (mine !== libraryEpoch) {
+              return;
+            }
+            console.warn('ダウンロードの一覧を読めませんでした', error);
+          }
+        } while (pendingReload && mine === libraryEpoch);
+      } finally {
+        if (mine === libraryEpoch) {
+          inFlightLoad = null;
+          recentLiveEvents.length = 0;
+        }
+      }
+    })();
+    inFlightLoad = task;
+    return task;
   },
   apply: (event) => {
     // ダウンロードとキャプチャの一覧（docs/design.md §3.1）
     if (event.kind !== 'download' && event.kind !== 'capture') {
       return;
+    }
+    if (inFlightLoad !== null) {
+      recentLiveEvents.push({ seq: ++liveEventSeq, event });
     }
     const jobs = get().jobs;
     const index = jobs.findIndex((j) => j.id === event.id);
@@ -157,7 +215,9 @@ export const useDownloadsStore = create<DownloadsState>((set, get) => ({
   },
   resetForLibrary: () => {
     libraryEpoch += 1;
-    loadEpoch += 1;
+    inFlightLoad = null;
+    pendingReload = false;
+    recentLiveEvents.length = 0;
     if (reloadTimer !== null) {
       clearTimeout(reloadTimer);
       reloadTimer = null;

@@ -14,7 +14,13 @@ vi.mock('../../ipc/jobs', () => ({
   cancelJob: vi.fn(async () => null),
 }));
 vi.mock('../../ipc/library', () => ({
-  libraryInfo: vi.fn(async () => ({ name: 'L', path: '/L', itemCount: 3, integrity: null })),
+  libraryInfo: vi.fn(async () => ({
+    name: 'L',
+    path: '/L',
+    itemCount: 3,
+    integrity: null,
+    sessionId: 1,
+  })),
 }));
 
 function show(job: Partial<JobProgress>) {
@@ -22,6 +28,7 @@ function show(job: Partial<JobProgress>) {
     imports: {
       9: {
         id: 9,
+        sessionId: 1,
         kind: 'import',
         state: 'running',
         progress: 0.3,
@@ -80,6 +87,7 @@ describe('ImportProgress：保存のジョブ', () => {
   }
   const edit = (over: Partial<JobProgress>): JobProgress => ({
     id: 21,
+    sessionId: 1,
     kind: 'edit',
     state: 'running',
     progress: null,

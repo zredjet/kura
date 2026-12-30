@@ -41,15 +41,19 @@ pub struct LibraryInfoDto {
     pub path: String,
     pub item_count: u64,
     pub integrity: Option<IntegrityDto>,
+    /// 開いているライブラリセッションの単調増加 ID（同一パスの開き直し・切替直後の遅着イベント識別用）。
+    pub session_id: u64,
 }
 
-impl From<LibraryInfo> for LibraryInfoDto {
-    fn from(info: LibraryInfo) -> Self {
+impl LibraryInfoDto {
+    /// セッション ID を付けて概要 DTO を組み立てる。
+    pub fn from_info(info: LibraryInfo, session_id: u64) -> Self {
         Self {
             name: info.name,
             path: info.path.to_string_lossy().into_owned(),
             item_count: info.item_count,
             integrity: info.integrity.map(Into::into),
+            session_id,
         }
     }
 }
@@ -614,6 +618,8 @@ impl From<JobFilterDto> for JobFilter {
 #[tauri_specta(event_name = "job://progress")]
 pub struct JobProgress {
     pub id: i64,
+    /// この進捗イベントを発行したライブラリセッションの単調増加 ID。
+    pub session_id: u64,
     pub kind: JobKindDto,
     pub state: JobStateDto,
     pub progress: Option<f64>,
@@ -621,10 +627,12 @@ pub struct JobProgress {
     pub result_json: Option<String>,
 }
 
-impl From<JobEvent> for JobProgress {
-    fn from(e: JobEvent) -> Self {
+impl JobProgress {
+    /// セッション ID を付けて進捗イベント DTO を組み立てる。
+    pub fn from_event(e: JobEvent, session_id: u64) -> Self {
         Self {
             id: e.id,
+            session_id,
             kind: e.kind.into(),
             state: e.state.into(),
             progress: e.progress,
@@ -1657,15 +1665,19 @@ mod tests {
 
     #[test]
     fn progress_serializes_in_camel_case() {
-        let event = JobProgress::from(JobEvent {
-            id: 3,
-            kind: JobKind::Import,
-            state: JobState::Running,
-            progress: Some(0.5),
-            message: Some("1 / 2 項目".into()),
-            result_json: None,
-        });
+        let event = JobProgress::from_event(
+            JobEvent {
+                id: 3,
+                kind: JobKind::Import,
+                state: JobState::Running,
+                progress: Some(0.5),
+                message: Some("1 / 2 項目".into()),
+                result_json: None,
+            },
+            7,
+        );
         let json = serde_json::to_value(event).unwrap();
+        assert_eq!(json["sessionId"], 7);
         assert_eq!(json["kind"], "import");
         assert_eq!(json["state"], "running");
         assert_eq!(json["resultJson"], serde_json::Value::Null);
