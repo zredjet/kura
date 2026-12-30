@@ -1,5 +1,6 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
+import { Button } from '../../../components/Button/Button';
 import { MediaImage, type MediaSource } from '../../../components/MediaImage/MediaImage';
 import { openMenuBelow } from '../../../components/Menu/menuStore';
 import { RatingInput } from '../../../components/RatingInput/RatingInput';
@@ -13,6 +14,8 @@ import { formatCount } from '../../../lib/format';
 import { getCached, getCachedUnit } from '../../../stores/itemCache';
 import { useViewStore } from '../../../stores/viewStore';
 import { CreditSection } from '../../credits/CreditSection';
+import { useFontCompareStore } from '../../fontCompare/fontCompareStore';
+import { inspectFontSelection, probeHasTwoFonts } from '../../fontCompare/fontMetadata';
 import { TagChips } from '../../tags/TagChips';
 import { TagField } from '../../tags/TagField';
 import { splitTags } from '../../tags/splitTags';
@@ -54,6 +57,33 @@ export function MultiInspector({ entries }: { entries: number[] }) {
     const ids = await expandEntries(entries);
     return { ids, info: await selectionInfo(ids) };
   });
+  const syncCanCompare = useMemo(
+    () => !trash && inspectFontSelection(entries).canCompareSelection,
+    [trash, entries],
+  );
+  const [probedCompare, setProbedCompare] = useState<{ key: string; value: boolean } | null>(null);
+  useEffect(() => {
+    if (trash || syncCanCompare) {
+      return;
+    }
+    const signal = { cancelled: false };
+    void probeHasTwoFonts(entries, signal)
+      .then((value) => {
+        if (!signal.cancelled) {
+          setProbedCompare({ key, value });
+        }
+      })
+      .catch(() => {
+        if (!signal.cancelled) {
+          setProbedCompare({ key, value: false });
+        }
+      });
+    return () => {
+      signal.cancelled = true;
+    };
+  }, [key, entries, trash, syncCanCompare]);
+  const canCompareFonts =
+    !trash && (syncCanCompare || (probedCompare?.key === key && probedCompare.value));
   const { full, partial } = useMemo(
     () => (data ? splitTags(data.info.tags, data.info.count) : { full: [], partial: [] }),
     [data],
@@ -93,6 +123,14 @@ export function MultiInspector({ entries }: { entries: number[] }) {
           />
         )}
         {data && data.info.rating === null && <p className={styles.sub}>{t.mixed}</p>}
+        {!trash && canCompareFonts && (
+          <Button
+            size="sm"
+            onClick={() => void useFontCompareStore.getState().openCompare(entries)}
+          >
+            {ja.fontCompare.entryLabel}
+          </Button>
+        )}
       </div>
 
       {data && (

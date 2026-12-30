@@ -30,6 +30,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { requestCloseEditor } from '../editor/editorSave';
 import { useEditorStore } from '../editor/editorStore';
 import { usePlayerStore } from '../player/playerStore';
+import { useFontCompareStore } from '../fontCompare/fontCompareStore';
 import { useTriageStore } from '../triage/triageStore';
 import popStyles from './LibrarySwitcher.module.css';
 import styles from './Sidebar.module.css';
@@ -244,6 +245,9 @@ export function LibrarySwitcher() {
         if (s.phase !== 'closed') close(false);
       }),
       useTriageStore.subscribe((s) => {
+        if (s.open) close(false);
+      }),
+      useFontCompareStore.subscribe((s) => {
         if (s.open) close(false);
       }),
       usePlayerStore.subscribe((s) => {

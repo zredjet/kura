@@ -42,18 +42,18 @@ function isTyping(target: EventTarget | null): boolean {
   );
 }
 
-/** シート（ダイアログ）・メニュー・ポップオーバー・シアター・画像エディタ・トリアージが開いているか。 */
+/** シート（ダイアログ）・メニュー・ポップオーバー・シアター・画像エディタ・トリアージ・フォント比較が開いているか。 */
 function isBlocked(): boolean {
   return (
     document.querySelector(
-      '[data-sheet], [role="menu"], [data-theater], [data-editor], [data-triage], [data-popover]',
+      '[data-sheet], [role="menu"], [data-theater], [data-editor], [data-triage], [data-font-compare], [data-popover]',
     ) !== null
   );
 }
 
 /**
  * ライブラリのキー操作を受け付けるか（取り込みのシート・ライブラリ切替中・入力欄・ダイアログ・メニュー・
- * ポップオーバー・シアター・画像エディタ・トリアージの上では受け付けない）。クイックルックを開いている間は、
+ * ポップオーバー・シアター・画像エディタ・トリアージ・フォント比較の上では受け付けない）。クイックルックを開いている間は、
  * スライダー（シークバー・音量）の上でも、その部品が使うキー（矢印・Home・End）のほかは受ける（Space で閉じる・
  * esc・シークのキー。ADR-230）。
  */

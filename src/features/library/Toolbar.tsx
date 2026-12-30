@@ -39,6 +39,8 @@ interface ToolbarProps {
   onSortMenu: (anchor: HTMLElement) => void;
   /** 未整理トリアージ（仕分けモード）を開く（null なら出さない）。 */
   onStartTriage?: (() => void) | null;
+  /** フォント比較ビューを開く（null なら出さない）。 */
+  onCompareFonts?: (() => void) | null;
   /** 表示形式（⌘1〜⌘3）。 */
   layout: LayoutMode;
   onLayout: (layout: LayoutMode) => void;
@@ -67,6 +69,7 @@ export function Toolbar({
   sortLabel,
   onSortMenu,
   onStartTriage = null,
+  onCompareFonts = null,
   layout,
   onLayout,
   viewMenu = null,
@@ -166,6 +169,17 @@ export function Toolbar({
         <Button size="sm" onClick={onEmptyTrash}>
           {ja.library.emptyTrash}
         </Button>
+      )}
+      {onCompareFonts && (
+        <button
+          type="button"
+          className={styles.pillButton}
+          aria-label={ja.fontCompare.toolbarButtonTitle}
+          title={ja.fontCompare.toolbarButtonTitle}
+          onClick={onCompareFonts}
+        >
+          {ja.fontCompare.entryLabel}
+        </button>
       )}
       {onStartTriage && (
         <button

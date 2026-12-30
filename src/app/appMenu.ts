@@ -31,6 +31,7 @@ import {
 import { selectAllEntries } from '../features/library/useLibraryKeys';
 import { createPlaylistInteractive } from '../features/playlists/playlistActions';
 import { createNew, openOther } from '../features/sidebar/LibrarySwitcher';
+import { useFontCompareStore } from '../features/fontCompare/fontCompareStore';
 import { useTriageStore } from '../features/triage/triageStore';
 import { ja } from '../i18n/ja';
 import type { AssetChoiceDto } from '../ipc/asset';
@@ -661,8 +662,11 @@ export function replayKey(spec: KeySpec, target: Element | null = document.activ
 
 /** メニューの項目を押したときの処理。 */
 export function runMenuAction(action: MenuAction): void {
-  const triageOpen =
-    typeof document !== 'undefined' && document.querySelector('[data-triage]') !== null;
+  const overlayOpen =
+    typeof document !== 'undefined' &&
+    document.querySelector('[data-triage], [data-font-compare]') !== null;
+  const fontCompareOpen =
+    typeof document !== 'undefined' && document.querySelector('[data-font-compare]') !== null;
   if (action.kind === 'selectAll') {
     selectAllCommand();
   } else if (action.kind === 'history') {
@@ -670,13 +674,17 @@ export function runMenuAction(action: MenuAction): void {
   } else if (action.kind === 'key') {
     replayKey(action.spec);
   } else if (action.kind === 'pixelArt') {
-    if (!triageOpen) {
+    if (!overlayOpen) {
       applyPixelArtToSelection(action.choice);
     }
   } else if (action.id === 'newPlaylist') {
-    void createPlaylistInteractive();
+    if (!fontCompareOpen) {
+      void createPlaylistInteractive();
+    }
   } else if (action.id === 'collapseUnits') {
-    useViewStore.getState().toggleCollapseUnits();
+    if (!fontCompareOpen) {
+      useViewStore.getState().toggleCollapseUnits();
+    }
   } else if (action.id === 'settings') {
     // 設定のシートは LibraryScreen の中にある。初回の画面で開いた印を立てると、見えないまま残って次に開いた
     // ライブラリでいきなり出る（M11 の確かめ F1）
@@ -1025,8 +1033,13 @@ export async function installAppMenu(): Promise<void> {
     });
     // 選んでいるものの概要が届いた・設定を変えて取り直したとき
     useItemCacheVersion.subscribe(schedulePixelArt);
-    // トリアージの開閉に合わせてドット絵サブメニューを有効／無効へ再同期する
+    // トリアージ・フォント比較の開閉に合わせてドット絵サブメニューを有効／無効へ再同期する
     useTriageStore.subscribe((now, before) => {
+      if (now.open !== before.open) {
+        schedulePixelArt();
+      }
+    });
+    useFontCompareStore.subscribe((now, before) => {
       if (now.open !== before.open) {
         schedulePixelArt();
       }
