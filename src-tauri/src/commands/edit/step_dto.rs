@@ -526,6 +526,10 @@ pub enum EditStepDto {
     RemoveLayerEffects {
         layer: u32,
     },
+    /// マスク付きレイヤーを 1 手で分離グループへ包み、既存 `layer.effects`・合成モード・不透明度・可視状態を外殻へ移す（M27-2）。
+    WrapMaskedLayerForEffects {
+        layer: u32,
+    },
 }
 
 impl TryFrom<EditStepDto> for Step {
@@ -922,6 +926,9 @@ impl TryFrom<EditStepDto> for Step {
                 commit_mode: commit_mode.into(),
             },
             EditStepDto::RemoveLayerEffects { layer } => Self::RemoveLayerEffects {
+                layer: NodeId(layer),
+            },
+            EditStepDto::WrapMaskedLayerForEffects { layer } => Self::WrapMaskedLayerForEffects {
                 layer: NodeId(layer),
             },
         };

@@ -577,6 +577,10 @@ impl Editor {
                     layers::ops::remove_layer_effects(self, st, layer),
                     TrackKind::None,
                 ),
+                Step::WrapMaskedLayerForEffects { layer } => (
+                    layers::ops::wrap_masked_layer_for_effects(self, st, layer),
+                    TrackKind::None,
+                ),
                 other => {
                     let kind = match &other {
                         Step::Undo => TrackKind::DirectUndo,
@@ -1083,7 +1087,8 @@ fn apply_one_step(e: &Engine, st: &mut State, step: Step) -> Result<Option<NodeI
         | Step::UpdateShapeLayer { .. }
         | Step::ConvertShapeToPath { .. }
         | Step::SetLayerEffects { .. }
-        | Step::RemoveLayerEffects { .. } => {
+        | Step::RemoveLayerEffects { .. }
+        | Step::WrapMaskedLayerForEffects { .. } => {
             Err(EngineError::Internal("この手はプール外で処理します".into()))
         }
     }

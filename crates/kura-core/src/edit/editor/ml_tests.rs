@@ -3362,3 +3362,119 @@ fn e94_cross_env_os_independent_1bit_determinism_without_vision() {
     assert_eq!(thread_pngs[0], thread_pngs[1], "1T == 3T PNG bytes");
     assert_eq!(thread_pngs[0], thread_pngs[2], "1T == 16T PNG bytes");
 }
+
+#[test]
+fn m27_2_wrap_masked_ml_layer_preserves_provenance_and_freshness() {
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+    let (bg_id, _) = env.add_solid_rgba_png(80, 60, [0, 0, 0, 0], "bg");
+    let (fg_id, _) = env.add_solid_rgba_png(80, 60, [200, 50, 50, 255], "fg");
+    let opened = env.open_img(bg_id);
+    let sid = opened.session.clone();
+
+    let add_out = step(
+        &env.env(),
+        &sid,
+        vec![Step::AddImageLayer {
+            item_id: fg_id,
+            target: ChainTarget::Root,
+            at: None,
+            name: Some("被写体".into()),
+            offset: Some(IPoint { x: 6, y: 4 }),
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    assert_eq!(add_out.rejected, None);
+    let lid = add_out.created[0];
+
+    let ml_out =
+        match ml_remove_background(&env.env(), &sid, MlRemoveBgTarget::Layer(lid), &full_vp())
+            .unwrap()
+        {
+            MlStepOutcome::Applied(r) => r,
+            other => panic!("expected Applied, got {other:?}"),
+        };
+    let pre_tree = image_view_of(&ml_out).layers.as_ref().unwrap();
+    let pre_layer = pre_tree.layers.iter().find(|l| l.id == lid).unwrap();
+    assert_eq!(
+        pre_layer.ml_mask_generator.as_deref(),
+        Some("vision.foreground/1")
+    );
+    assert!(!pre_layer.ml_mask_stale);
+
+    // 1. 効果付きでラップしても内側 ML マスク由来・鮮度（non-stale）が維持される
+    let fx_params = json!({
+        "stroke": {
+            "enabled": true,
+            "width": 3,
+            "position": "outside",
+            "color": [20, 40, 220, 255],
+            "opacity": 100
+        },
+        "dropShadow": {
+            "enabled": true,
+            "color": [0, 0, 0, 255],
+            "opacity": 70,
+            "offsetX": 3,
+            "offsetY": 4,
+            "blur": 4,
+            "spread": 0
+        },
+        "outerGlow": null,
+        "innerGlow": null
+    });
+    let _ = step(
+        &env.env(),
+        &sid,
+        vec![Step::SetLayerEffects {
+            layer: lid,
+            params: fx_params,
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+
+    let wrap_out = step(
+        &env.env(),
+        &sid,
+        vec![Step::WrapMaskedLayerForEffects { layer: lid }],
+        &full_vp(),
+    )
+    .unwrap();
+    assert_eq!(wrap_out.rejected, None);
+    let gid = wrap_out.created[0];
+    let post_tree = image_view_of(&wrap_out).layers.as_ref().unwrap();
+    let inner = post_tree.layers.iter().find(|l| l.id == lid).unwrap();
+    let group = post_tree.layers.iter().find(|l| l.id == gid).unwrap();
+    assert_eq!(group.kind, LayerKind::IsolatedGroup);
+    assert_eq!(inner.parent, Some(gid));
+    assert_eq!(
+        inner.ml_mask_generator.as_deref(),
+        Some("vision.foreground/1")
+    );
+    assert!(
+        !inner.ml_mask_stale,
+        "effects_pad を外殻へ移設しても本体 input_key が不変のため fresh を維持すること"
+    );
+
+    // 2. Undo でも由来・鮮度がそのまま戻る
+    let undo_out = step(&env.env(), &sid, vec![Step::Undo], &full_vp()).unwrap();
+    let undo_layer = image_view_of(&undo_out)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.id == lid)
+        .unwrap();
+    assert_eq!(
+        undo_layer.ml_mask_generator.as_deref(),
+        Some("vision.foreground/1")
+    );
+    assert!(!undo_layer.ml_mask_stale);
+
+    close(&env.engine, &sid);
+    discard_draft(&env.env(), bg_id).unwrap();
+    assert_consistent(&env.lib);
+}

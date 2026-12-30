@@ -15,12 +15,12 @@ use kura_engine::{Digest, EngineError, Value};
 use serde_json::Value as Json;
 
 use super::super::tree::{LayerUnit, extract_unit, parse_graph, prune_unreachable};
-use super::super::{ChainTarget, LayerKind};
+use super::super::{ChainTarget, LayerKind, LayerMode};
 use super::graph::{
     alloc_node_id, attach_unit, blank_params_json, blend_params_json, canvas_blank_spec,
     check_target_depth, collapse_clipped_base_if_empty, commit_graph_replace, detach_unit,
     ensure_clipped_base, invalid, neutral_input_port, promote_standalone_to_blend, push_node,
-    set_blend_composite, validate_target_for_insert,
+    rewire_entry_ports, set_blend_composite, validate_target_for_insert,
 };
 use super::transform::{
     apply_offset_delta_to_group_children, ensure_downstream_identity_for_insert,
@@ -597,6 +597,246 @@ fn append_copy_suffix(name: &str) -> String {
     } else {
         clamp_meta_name(name)
     }
+}
+
+fn default_layer_base_name(kind: LayerKind) -> &'static str {
+    match kind {
+        LayerKind::Pixel => "画素レイヤー",
+        LayerKind::Image => "画像レイヤー",
+        LayerKind::Text => "文字レイヤー",
+        LayerKind::Shape => "図形レイヤー",
+        LayerKind::Adjustment => "調整レイヤー",
+        LayerKind::IsolatedGroup | LayerKind::PassThroughGroup => "グループ",
+    }
+}
+
+fn append_effects_group_suffix(base: &str) -> String {
+    const SUFFIX: &str = "（効果）";
+    let cleaned = clamp_meta_name(base);
+    let max_prefix = MAX_NODE_META_NAME_CHARS.saturating_sub(SUFFIX.chars().count());
+    let mut prefix: String = cleaned.chars().take(max_prefix).collect();
+    while !prefix.is_empty()
+        && prefix.len() + SUFFIX.len() > kura_engine::doc::MAX_NODE_META_NAME_BYTES
+    {
+        prefix.pop();
+    }
+    let candidate = format!("{prefix}{SUFFIX}");
+    if candidate.len() <= kura_engine::doc::MAX_NODE_META_NAME_BYTES {
+        candidate
+    } else {
+        cleaned
+    }
+}
+
+/// `Step::WrapMaskedLayerForEffects`：マスク付きレイヤーを 1 Undo 手で分離グループへ包み、
+/// 合成モード・不透明度・可視状態および既存の排他 `layer.effects`（`effects_pad` 補償込み）を外殻へ移す（M27-2）。
+pub(in crate::edit::editor) fn wrap_masked_layer_for_effects(
+    editor: &Editor,
+    st: &mut State,
+    layer_id: NodeId,
+) -> Result<Vec<NodeId>, EditorError> {
+    let (w, h, fmt) = canvas_blank_spec(st)?;
+    let mut g = st.session.head().to_graph();
+    let parsed = parse_graph(&g, st.output)
+        .ok_or_else(|| invalid("この文書のレイヤー構造を解析できません"))?;
+    let layer = parsed
+        .layer(layer_id)
+        .ok_or_else(|| EditorError::NotFound(format!("レイヤー {}", layer_id.0)))?
+        .clone();
+
+    if parsed.is_effectively_locked(layer_id) {
+        return Err(invalid("ロックされたレイヤーは分離グループで包めません"));
+    }
+    if layer.selection_transform {
+        return Err(invalid("選択部分の変形は分離グループで包めません"));
+    }
+    if layer.kind == LayerKind::Adjustment {
+        return Err(invalid(
+            "調整レイヤーは切り抜きシルエット効果の対象にできません",
+        ));
+    }
+    if matches!(
+        layer.kind,
+        LayerKind::IsolatedGroup | LayerKind::PassThroughGroup
+    ) {
+        return Err(invalid(
+            "グループレイヤーはすでにグループ単位で効果を扱えます",
+        ));
+    }
+    if layer.standalone {
+        return Err(invalid(
+            "単独操作ノードは切り抜きシルエット効果の対象にできません",
+        ));
+    }
+    if layer.clipped {
+        return Err(invalid(
+            "クリッピング中のレイヤーは分離グループで包めません（先にクリッピングを解除してください）",
+        ));
+    }
+    if layer.clipped_base {
+        return Err(invalid(
+            "クリッピングの基底レイヤーは分離グループで包めません（先にクリップ子を解除してください）",
+        ));
+    }
+    if layer.mask_port.is_none() {
+        return Err(invalid(
+            "マスクのないレイヤーには通常の効果をそのまま使えます",
+        ));
+    }
+    if let ChainTarget::Group(parent_id) = layer.chain
+        && let Some(parent) = parsed.layer(parent_id)
+        && parent.kind == LayerKind::IsolatedGroup
+        && parsed
+            .chain(ChainTarget::Group(parent_id))
+            .is_some_and(|ch| ch.items.len() == 1)
+    {
+        return Err(invalid("すでに分離グループで包まれています"));
+    }
+
+    check_target_depth(&parsed, layer.chain, parsed.subtree_height(layer_id) + 1)?;
+
+    let outer_mode = match layer.mode {
+        LayerMode::Blend(m) => m,
+        LayerMode::PassThrough => {
+            return Err(invalid(
+                "通過モードのレイヤーは切り抜きシルエット効果の対象にできません",
+            ));
+        }
+    };
+    let inner_body_offset = layer.body_offset()?;
+    if !coord_ok(inner_body_offset.x) || !coord_ok(inner_body_offset.y) {
+        return Err(invalid("オフセット座標が範囲外です"));
+    }
+
+    let fx_info = if let Some(fx_id) = layer.effects_node {
+        let fx_in0 = g
+            .nodes
+            .iter()
+            .find(|n| n.id == fx_id)
+            .and_then(|n| n.inputs.first().copied())
+            .ok_or_else(|| EditorError::Failed("レイヤー効果ノードの入力 0 がありません".into()))?;
+        let pad = layer.effects_pad.unwrap_or([0, 0, 0, 0]);
+        let ox = i64::from(pad[0])
+            .checked_neg()
+            .filter(|&v| coord_ok(v))
+            .ok_or_else(|| invalid("効果オフセット X が範囲外です"))?;
+        let oy = i64::from(pad[1])
+            .checked_neg()
+            .filter(|&v| coord_ok(v))
+            .ok_or_else(|| invalid("効果オフセット Y が範囲外です"))?;
+        Some((fx_id, fx_in0, IPoint { x: ox, y: oy }))
+    } else {
+        None
+    };
+
+    let base_name = layer
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default_layer_base_name(layer.kind));
+    let group_name = append_effects_group_suffix(base_name);
+
+    // 1. 対象レイヤーを親鎖から切り離し（内部共有参照の検証もここで完了）
+    let (inner_unit, parent_chain, insert_idx) = detach_unit(&mut g, st.output, layer_id)?;
+
+    // 2. 外殻の分離グループ用透明下地 `image.blank` を作成し、内側レイヤーの入口を接続
+    let g0 = push_node(
+        &mut g,
+        "image.blank",
+        1,
+        Vec::new(),
+        blank_params_json(w, h, fmt),
+        None,
+    )?;
+    rewire_entry_ports(&mut g, &inner_unit.entry_ports, PortRef::Node { id: g0 })?;
+
+    // 3. 既存 `layer.effects` があれば内側レイヤーから外殻分離グループへ移設し、offset を 0 ドリフト補償
+    let (group_top, group_offset) = if let Some((fx_id, fx_in0, outer_offset)) = fx_info {
+        let inner = g
+            .nodes
+            .iter_mut()
+            .find(|n| n.id == layer_id)
+            .ok_or_else(|| EditorError::NotFound(format!("レイヤー {}", layer_id.0)))?;
+        inner.v = 2;
+        inner.enabled = true;
+        inner.inputs[1] = fx_in0;
+        inner.params = blend_params_json(
+            LayerBlendMode::Normal,
+            1.0,
+            inner_body_offset,
+            LayerComposite::Over,
+        )?;
+        let fx = g
+            .nodes
+            .iter_mut()
+            .find(|n| n.id == fx_id)
+            .ok_or_else(|| EditorError::Failed("レイヤー効果ノードが見つかりません".into()))?;
+        fx.inputs[0] = PortRef::Node { id: layer_id };
+        (PortRef::Node { id: fx_id }, outer_offset)
+    } else {
+        let inner = g
+            .nodes
+            .iter_mut()
+            .find(|n| n.id == layer_id)
+            .ok_or_else(|| EditorError::NotFound(format!("レイヤー {}", layer_id.0)))?;
+        inner.v = 2;
+        inner.enabled = true;
+        inner.params = blend_params_json(
+            LayerBlendMode::Normal,
+            1.0,
+            inner_body_offset,
+            LayerComposite::Over,
+        )?;
+        (PortRef::Node { id: layer_id }, IPoint { x: 0, y: 0 })
+    };
+
+    // 4. 外側 `IsolatedGroup` を作成し、元の合成モード・不透明度・可視状態を引き継ぐ
+    let dummy_prev = neutral_input_port(&g);
+    let gid = push_node(
+        &mut g,
+        "layer.blend",
+        2,
+        vec![dummy_prev, group_top],
+        blend_params_json(
+            outer_mode,
+            layer.opacity,
+            group_offset,
+            LayerComposite::Over,
+        )?,
+        Some(NodeMeta {
+            name: Some(group_name),
+            locked: false,
+            role: Some(LayerRole::IsolatedGroup),
+        }),
+    )?;
+    if !layer.visible
+        && let Some(gn) = g.nodes.iter_mut().find(|n| n.id == gid)
+    {
+        gn.enabled = false;
+    }
+
+    let mut group_nodes = inner_unit.nodes;
+    group_nodes.insert(g0);
+    group_nodes.insert(gid);
+    if let Some((fx_id, _, _)) = fx_info {
+        group_nodes.insert(fx_id);
+    }
+    let group_unit = LayerUnit {
+        rep: gid,
+        prev: dummy_prev,
+        nodes: group_nodes,
+        entry_ports: vec![(gid, 0)],
+    };
+    attach_unit(
+        &mut g,
+        st.output,
+        parent_chain,
+        Some(insert_idx),
+        &group_unit,
+    )?;
+
+    commit_graph_replace(editor, st, g, vec![gid])
 }
 
 /// `Step::MoveLayer`：同一鎖内の並べ替えおよび階層跨ぎ移動（循環・深さ 64 超・不正クリッピングは拒否）。

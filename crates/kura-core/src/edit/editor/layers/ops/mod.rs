@@ -25,6 +25,7 @@ pub(in crate::edit::editor) use perspective_liquify::{apply_perspective, liquify
 pub(in crate::edit::editor) use structure::{
     add_adjustment_layer, add_group_layer, add_image_layer, add_pixel_layer, duplicate_layer,
     group_layers, move_layer, remove_layer, set_layer_clipped, ungroup_layer,
+    wrap_masked_layer_for_effects,
 };
 pub(in crate::edit::editor) use transform::set_layer_transform;
 pub(in crate::edit::editor) use vector_text::{
