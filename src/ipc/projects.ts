@@ -6,9 +6,16 @@ import {
   type ExportPresetDto,
   type ItemProjectDto,
   type ProjectDto,
+  type ProjectSyncApplyQueuedDto,
+  type ProjectSyncApplyRequestDto,
+  type ProjectSyncApplySummaryDto,
+  type ProjectSyncApplyTargetDto,
   type ProjectSyncLinkDto,
   type ProjectSyncLinkStatusDto,
   type ProjectSyncStatusDto,
+  type ProjectSyncTargetDetailDto,
+  type ProjectSyncTargetOutcomeDto,
+  type ProjectSyncTargetPolicyDto,
   type ProjectUnownedMatchDto,
   type ProjectUnusedReportDto,
   type ScanCoverageDto,
@@ -28,9 +35,16 @@ export type {
   ExportPresetDto,
   ItemProjectDto,
   ProjectDto,
+  ProjectSyncApplyQueuedDto,
+  ProjectSyncApplyRequestDto,
+  ProjectSyncApplySummaryDto,
+  ProjectSyncApplyTargetDto,
   ProjectSyncLinkDto,
   ProjectSyncLinkStatusDto,
   ProjectSyncStatusDto,
+  ProjectSyncTargetDetailDto,
+  ProjectSyncTargetOutcomeDto,
+  ProjectSyncTargetPolicyDto,
   ProjectUnownedMatchDto,
   ProjectUnusedReportDto,
   ScanCoverageDto,
@@ -125,6 +139,23 @@ export function projectSyncUnlink(
   sessionId: number | null = null,
 ): Promise<boolean> {
   return unwrap(commands.projectSyncUnlink(projectId, relPath, sessionId));
+}
+
+/** 所有済み同期リンクに対して原子的再同期ジョブ（`JobKind::Project`）を積む（M31b）。 */
+export function projectSyncApply(
+  request: ProjectSyncApplyRequestDto,
+  sessionId: number | null = null,
+): Promise<ProjectSyncApplyQueuedDto> {
+  return unwrap(commands.projectSyncApply(request, sessionId));
+}
+
+/** 完了・中断したプロジェクト再同期ジョブの構造化サマリーを取得する（M31b）。 */
+export function projectSyncLastResult(
+  projectId: number,
+  jobId: number,
+  sessionId: number | null = null,
+): Promise<ProjectSyncApplySummaryDto | null> {
+  return unwrap(commands.projectSyncLastResult(projectId, jobId, sessionId));
 }
 
 /** プロジェクト内の未使用素材参照スキャンをオンデマンド実行する（読み取り専用・有界・中断可能。M31a）。 */

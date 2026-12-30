@@ -322,9 +322,9 @@ impl JobHandler for ExportHandler {
         }
         state.files.clear();
         state.folders.clear();
-        // プロジェクトの中へ書き出したら照らし直す（使った記録を付ける。M15 段 2）
+        // プロジェクトの中へ書き出したら照らし直す（使った記録を付ける。M15 段 2・M31b SyncApply 待機中も落とさない）
         if options.project.is_some()
-            && let Err(err) = ctx.ensure_queued(JobKind::Project, "{}")
+            && let Err(err) = crate::project::queue_scan_from_ctx(ctx)
         {
             ctx.log(&format!(
                 "プロジェクトの照らし直しを積めませんでした ({err})"
@@ -522,21 +522,21 @@ impl UnitCx for ExportUnit<'_> {
     }
 }
 
-/// アイテムの行（書き出しに使う列）。
-pub(super) struct ItemRow {
-    pub(super) hash: [u8; 32],
-    pub(super) ext: String,
-    pub(super) kind: MediaKind,
-    pub(super) original_name: String,
-    pub(super) title: String,
-    pub(super) width: Option<i64>,
-    pub(super) height: Option<i64>,
+/// アイテムの行（書き出し・再同期に使う列）。
+pub(crate) struct ItemRow {
+    pub(crate) hash: [u8; 32],
+    pub(crate) ext: String,
+    pub(crate) kind: MediaKind,
+    pub(crate) original_name: String,
+    pub(crate) title: String,
+    pub(crate) width: Option<i64>,
+    pub(crate) height: Option<i64>,
     /// 主なコーデック（codec_info。m4a の可逆を見分ける）。
-    pub(super) codec: Option<String>,
-    pub(super) trashed: bool,
+    pub(crate) codec: Option<String>,
+    pub(crate) trashed: bool,
 }
 
-pub(super) fn item_row(library: &Library, item_id: i64) -> Result<ItemRow> {
+pub(crate) fn item_row(library: &Library, item_id: i64) -> Result<ItemRow> {
     type Row = (
         Vec<u8>,
         String,
@@ -603,6 +603,56 @@ struct PlaceCx<'a> {
     dir: &'a Path,
     dir_c: &'a Path,
     temp_name: &'a str,
+    /// 書き出し先が登録済みプロジェクト配下であればそのプロジェクト（再同期インテント競合検知用。M31b）。
+    target_project: Option<&'a crate::project::Project>,
+}
+
+/// 登録済みプロジェクト配下の候補パスに未解決の `project_sync_intents` が残っていないか確認する。
+/// 進行中・復旧待ちの再同期対象へ書き出しが衝突するのを防ぐ（M31b）。
+fn ensure_no_pending_sync_intent(
+    cx: &PlaceCx<'_>,
+    candidate: &str,
+    actual: Option<&str>,
+) -> Result<()> {
+    let Some(project) = cx.target_project else {
+        return Ok(());
+    };
+    let root = Path::new(&project.root);
+    let rel_cand = crate::project::relative_within(root, &cx.dir_c.join(candidate));
+    let rel_actual = actual
+        .filter(|a| *a != candidate)
+        .and_then(|a| crate::project::relative_within(root, &cx.dir_c.join(a)));
+    if rel_cand.is_none() && rel_actual.is_none() {
+        return Ok(());
+    }
+    let pid = project.id;
+    let c1 = rel_cand.clone();
+    let c2 = rel_actual.clone();
+    let conflict_rel: Option<String> = cx.library.db().read(move |conn| {
+        let mut stmt = conn.prepare_cached(
+            "SELECT rel_path
+               FROM project_sync_intents
+              WHERE project_id = ?1
+                AND (rel_path = ?2 OR rel_path = ?3)
+              LIMIT 1",
+        )?;
+        Ok(stmt
+            .query_row(
+                rusqlite::params![
+                    pid,
+                    c1.as_deref().unwrap_or(""),
+                    c2.as_deref().unwrap_or("")
+                ],
+                |r| r.get(0),
+            )
+            .optional()?)
+    })?;
+    if let Some(rel) = conflict_rel {
+        return Err(CoreError::Conflict(format!(
+            "このパスはプロジェクト再同期が進行中または復旧待ちのため書き出せません: {rel}"
+        )));
+    }
+    Ok(())
 }
 
 /// Kura が書いたファイルの記録。
@@ -784,10 +834,14 @@ fn place_recorded(cx: &PlaceCx<'_>, src: &Path, name: &str) -> Result<Placed> {
     let placed = (|| {
         for n in 1..=MAX_TRIES {
             let candidate = numbered_file(name, n);
+            ensure_no_pending_sync_intent(cx, &candidate, None)?;
             let dst = cx.dir.join(&candidate);
             match std::fs::symlink_metadata(&dst) {
                 Ok(meta) if meta.is_file() => {
                     let actual = actual_name(cx.dir, &candidate);
+                    if actual != candidate {
+                        ensure_no_pending_sync_intent(cx, &candidate, Some(&actual))?;
+                    }
                     let real = cx.dir.join(&actual);
                     let record = match key_of(cx.dir_c, &actual) {
                         Some(key) => record_of(cx.library, &key)?,
@@ -938,6 +992,7 @@ impl ExportHandler {
             dir,
             dir_c,
             temp_name: &temp,
+            target_project: one.target_project,
         };
         match plan(
             row.kind,
@@ -1081,13 +1136,34 @@ impl ExportHandler {
 
 /// 形式を変えて描く（保存の準備の段に、元＋頭の文書を出力の形式だけ変えて渡す。版を足さず、アンカーも作らない。
 /// staging に書いた出力を返し、落とすと消える）。エンジンがなければ Unsupported。`interactive` なら予算を対話の枠で
-/// 待たずに確保し、足りなければ断る（ドラッグアウト）。書き出しのジョブは一括の枠で待つ。
+/// 待たずに確保し、足りなければ断る（ドラッグアウト）。書き出し・再同期のジョブは一括の枠で待つ。
 pub(super) fn render_converted(
     engine: Option<&Arc<EngineServices>>,
     unit: &dyn UnitCx,
     item_id: i64,
     row: &ItemRow,
     format: &str,
+    interactive: bool,
+) -> Result<Flow<crate::edit::save::Written>> {
+    render_converted_with_options(
+        engine,
+        unit,
+        item_id,
+        row,
+        format,
+        &serde_json::json!({}),
+        interactive,
+    )
+}
+
+/// 変換オプション付きで形式を変えて描く（M31b 再同期と書き出しで共有。`MemoryBudget` の管理下で実行する）。
+pub(crate) fn render_converted_with_options(
+    engine: Option<&Arc<EngineServices>>,
+    unit: &dyn UnitCx,
+    item_id: i64,
+    row: &ItemRow,
+    format: &str,
+    options: &serde_json::Value,
     interactive: bool,
 ) -> Result<Flow<crate::edit::save::Written>> {
     let engine = engine.cloned().ok_or_else(|| {
@@ -1106,7 +1182,11 @@ pub(super) fn render_converted(
     if let Some(out) = graph.outputs.first_mut() {
         out.format = kura_engine::doc::FormatChoice::To {
             format: format.to_string(),
-            options: serde_json::json!({}),
+            options: if options.is_object() {
+                options.clone()
+            } else {
+                serde_json::json!({})
+            },
         };
     }
     Saver::new(engine).prepare_graph(
@@ -1127,7 +1207,7 @@ pub(super) fn render_converted(
 }
 
 /// 形式を変えた出力の中身を `item_outputs` に記録する（照らし直しが一致させる。今と同じ中身なら書かない）。
-pub(super) fn record_output(
+pub(crate) fn record_output(
     library: &Library,
     item_id: i64,
     row: &ItemRow,

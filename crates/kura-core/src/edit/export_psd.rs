@@ -1459,6 +1459,8 @@ pub(crate) struct StagedPsd {
     path: PathBuf,
     hash: [u8; 32],
     size: u64,
+    /// 描画元として読み取った現行版（`items.hash`）のハッシュ。
+    source_hash: [u8; 32],
 }
 
 impl StagedPsd {
@@ -1472,6 +1474,10 @@ impl StagedPsd {
 
     pub(crate) fn out_size(&self) -> u64 {
         self.size
+    }
+
+    pub(crate) fn source_hash(&self) -> [u8; 32] {
+        self.source_hash
     }
 }
 
@@ -1616,6 +1622,7 @@ pub(crate) fn export_item_to_psd_staged(
                 path: stage_path,
                 hash,
                 size: written.size_bytes,
+                source_hash: head.hash,
             }))
         }
         Err(e) if matches!(e.root(), EngineError::Canceled) => {

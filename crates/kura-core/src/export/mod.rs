@@ -16,6 +16,7 @@ pub mod png_sequence;
 pub use dragout::{DragEntry, DragOutcome, DragOuts, DragSession};
 pub use formats::{ExportOptions, ExportPreset, FormatTarget, Plan};
 pub use job::{ExportHandler, ExportInput, ExportResult, ExportedFile, start_export};
+pub(crate) use job::{item_row, render_converted_with_options};
 pub use png_sequence::{
     MAX_SEQUENCE_FRAMES, PngSequenceMode, PngSequenceRequest, PngSequenceResult, SequenceItem,
     SequenceScope, SequenceSidecar, SidecarFrame, SidecarTag, TagFrameOrder, export_loaded_item,

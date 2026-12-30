@@ -1,5 +1,5 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { type ReactNode, useEffect, useId, useRef } from 'react';
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react';
 
 import { Button } from '../../components/Button/Button';
 import { Dialog } from '../../components/Dialog/Dialog';
@@ -9,6 +9,8 @@ import { WarningIcon } from '../../components/icons/WarningIcon';
 import { ja } from '../../i18n/ja';
 import { revealPath } from '../../ipc/library';
 import type {
+  ProjectSyncApplySummaryDto,
+  ProjectSyncApplyTargetDto,
   ProjectSyncLinkStatusDto,
   ProjectSyncStatusDto,
   ProjectUnownedMatchDto,
@@ -17,13 +19,17 @@ import type {
 } from '../../ipc/projects';
 import { dateTimeLabel } from '../../lib/dates';
 import { formatBytes, formatCount } from '../../lib/format';
+import { onAnyJob } from '../../stores/jobsStore';
 import { useLibraryStore } from '../../stores/libraryStore';
 import { notify } from '../../stores/noticeStore';
 import styles from './ProjectSyncSheet.module.css';
 import { useProjectStore } from './projectStore';
 import {
   closeProjectSyncSheet,
+  formatSyncSummaryBreakdown,
+  MAX_SYNC_TARGETS,
   type ProjectSyncTab,
+  type SyncJobProgressState,
   useProjectSyncStore,
 } from './projectSyncStore';
 
@@ -34,6 +40,32 @@ const VIRTUAL_MAX_HEIGHT = 320;
 const VIRTUAL_LINK_ESTIMATE = 84;
 const VIRTUAL_COMPACT_ESTIMATE = 64;
 const VIRTUAL_WARNING_ESTIMATE = 78;
+const MAX_CONFIRM_PATHS = 50;
+
+interface ConfirmScope {
+  projectId: number;
+  sessionSeq: number;
+  sessionId: number | null;
+}
+
+function captureConfirmScope(projectId: number): ConfirmScope {
+  const lib = useLibraryStore.getState();
+  return {
+    projectId,
+    sessionSeq: lib.sessionSeq,
+    sessionId: lib.info?.sessionId ?? null,
+  };
+}
+
+function isSameConfirmScope(scope: ConfirmScope): boolean {
+  const currentProjectId = useProjectSyncStore.getState().projectId;
+  const lib = useLibraryStore.getState();
+  return (
+    currentProjectId === scope.projectId &&
+    lib.sessionSeq === scope.sessionSeq &&
+    (lib.info?.sessionId ?? null) === scope.sessionId
+  );
+}
 
 function isValidProjectRelPath(relPath: string): boolean {
   if (!relPath || relPath.startsWith('/') || relPath.endsWith('/')) return false;
@@ -136,13 +168,46 @@ function VirtualRowList<T>({
 }
 
 /**
- * プロジェクトの同期状況・未使用素材シート（M31a。読み取り専用）。
- * 同期リンクのドリフト確認・明示採用／リンク解除（DB のみ）と、オンデマンド未使用素材スキャンを提供する。
+ * プロジェクトの同期状況・未使用素材シート（M31a / M31b）。
+ * 所有済み同期リンクの差分確認・原子的 1 クリック再同期・明示採用／リンク解除と、
+ * オンデマンド未使用素材参照スキャンを提供する。
  */
 export function ProjectSyncSheet() {
   const projectId = useProjectSyncStore((s) => s.projectId);
   if (projectId === null) return null;
   return <SheetContent key={projectId} projectId={projectId} />;
+}
+
+interface BatchConfirmState {
+  scope: ConfirmScope;
+  links: ProjectSyncLinkStatusDto[];
+  totalOutdated: number;
+}
+
+interface ConflictConfirmState {
+  scope: ConfirmScope;
+  link: ProjectSyncLinkStatusDto;
+}
+
+function buildExpectedHashTarget(link: ProjectSyncLinkStatusDto): ProjectSyncApplyTargetDto | null {
+  if (link.diskHash === null) return null;
+  return {
+    relPath: link.relPath,
+    expectedLinkId: link.id,
+    expectedItemId: link.itemId,
+    expectedLinkUpdatedAt: link.updatedAt,
+    policy: { kind: 'expectedHash', expectedDiskHash: link.diskHash },
+  };
+}
+
+function buildCreateMissingTarget(link: ProjectSyncLinkStatusDto): ProjectSyncApplyTargetDto {
+  return {
+    relPath: link.relPath,
+    expectedLinkId: link.id,
+    expectedItemId: link.itemId,
+    expectedLinkUpdatedAt: link.updatedAt,
+    policy: { kind: 'createMissing' },
+  };
 }
 
 function SheetContent({ projectId }: { projectId: number }) {
@@ -154,6 +219,10 @@ function SheetContent({ projectId }: { projectId: number }) {
   const syncStatus = useProjectSyncStore((s) => s.syncStatus);
   const syncLoading = useProjectSyncStore((s) => s.syncLoading);
   const syncError = useProjectSyncStore((s) => s.syncError);
+  const syncApplying = useProjectSyncStore((s) => s.syncApplying);
+  const syncPaused = useProjectSyncStore((s) => s.syncPaused);
+  const syncJobProgress = useProjectSyncStore((s) => s.syncJobProgress);
+  const lastSyncSummary = useProjectSyncStore((s) => s.lastSyncSummary);
   const unusedReport = useProjectSyncStore((s) => s.unusedReport);
   const unusedLoading = useProjectSyncStore((s) => s.unusedLoading);
   const unusedError = useProjectSyncStore((s) => s.unusedError);
@@ -161,11 +230,31 @@ function SheetContent({ projectId }: { projectId: number }) {
   const refreshSyncStatus = useProjectSyncStore((s) => s.refreshSyncStatus);
   const adopt = useProjectSyncStore((s) => s.adopt);
   const unlink = useProjectSyncStore((s) => s.unlink);
+  const applySync = useProjectSyncStore((s) => s.applySync);
+  const resumeSyncJob = useProjectSyncStore((s) => s.resumeSyncJob);
+  const cancelSyncJob = useProjectSyncStore((s) => s.cancelSyncJob);
+  const handleProjectJobEvent = useProjectSyncStore((s) => s.handleProjectJobEvent);
+  const dismissSyncSummary = useProjectSyncStore((s) => s.dismissSyncSummary);
   const runUnusedScan = useProjectSyncStore((s) => s.runUnusedScan);
+
+  const [batchConfirm, setBatchConfirm] = useState<BatchConfirmState | null>(null);
+  const [conflictConfirm, setConflictConfirm] = useState<ConflictConfirmState | null>(null);
 
   const projectName = project?.name ?? ja.library.projectTitle;
   const projectRoot = syncStatus?.projectRoot ?? project?.root ?? '';
-  const mutationBusy = busyPath !== null;
+  const mutationBusy = busyPath !== null || syncApplying;
+
+  const outdatedLinks = useMemo(
+    () =>
+      syncStatus?.links.filter(
+        (l) =>
+          !l.itemTrashed &&
+          l.diskHash !== null &&
+          (l.state === 'outdatedCopy' || l.state === 'outdatedConvert'),
+      ) ?? [],
+    [syncStatus],
+  );
+  const outdatedCount = outdatedLinks.length;
 
   useEffect(() => {
     if (bodyRef.current) {
@@ -173,96 +262,311 @@ function SheetContent({ projectId }: { projectId: number }) {
     }
   }, [tab]);
 
+  useEffect(() => {
+    return onAnyJob((event) => {
+      handleProjectJobEvent(event);
+    });
+  }, [handleProjectJobEvent]);
+
+  const restoreFocusToSheet = () => {
+    queueMicrotask(() => {
+      const sheetBody = bodyRef.current;
+      if (!sheetBody) return;
+      const active = document.activeElement;
+      if (
+        !active ||
+        active === document.body ||
+        !sheetBody.closest('[role="dialog"]')?.contains(active)
+      ) {
+        sheetBody.focus();
+      }
+    });
+  };
+
   const tabOptions: readonly { value: ProjectSyncTab; label: string }[] = [
     { value: 'sync', label: t.tabSync },
     { value: 'unused', label: t.tabUnused },
   ];
 
   const handleAdopt = async (item: ProjectUnownedMatchDto) => {
-    if (useProjectSyncStore.getState().busyPath !== null) return;
+    if (item.isImportSource) return;
+    const st = useProjectSyncStore.getState();
+    if (st.busyPath !== null || st.syncApplying) return;
     // 確認ダイアログ表示中のプロジェクト切替・ライブラリ切替を検知できるよう事前に控えを取る
-    const startProjectId = useProjectSyncStore.getState().projectId;
-    const startLib = useLibraryStore.getState();
-    const startSessionSeq = startLib.sessionSeq;
-    const startSessionId = startLib.info?.sessionId ?? null;
+    const scope = captureConfirmScope(projectId);
     const ok = await askConfirm({
       title: t.adoptConfirmTitle,
       message: t.adoptConfirmMessage(item.relPath, item.itemTitle),
       confirm: t.adoptConfirmButton,
     });
-    if (!ok) return;
-    const currentProjectId = useProjectSyncStore.getState().projectId;
-    const currentLib = useLibraryStore.getState();
-    if (
-      currentProjectId !== startProjectId ||
-      currentLib.sessionSeq !== startSessionSeq ||
-      (currentLib.info?.sessionId ?? null) !== startSessionId
-    ) {
-      return;
-    }
+    if (!ok || !isSameConfirmScope(scope)) return;
     await adopt(item.relPath, item.itemId);
   };
 
+  const openBatchConfirm = () => {
+    if (outdatedCount === 0 || mutationBusy || syncLoading || syncStatus?.rootMissing) return;
+    setBatchConfirm({
+      scope: captureConfirmScope(projectId),
+      links: outdatedLinks.slice(0, MAX_SYNC_TARGETS),
+      totalOutdated: outdatedLinks.length,
+    });
+  };
+
+  const confirmBatchResync = () => {
+    if (!batchConfirm) return;
+    const { scope, links } = batchConfirm;
+    setBatchConfirm(null);
+    if (!isSameConfirmScope(scope)) return;
+    const targets = links
+      .map(buildExpectedHashTarget)
+      .filter((item): item is ProjectSyncApplyTargetDto => item !== null);
+    if (targets.length === 0) return;
+    void applySync(targets);
+    restoreFocusToSheet();
+  };
+
+  const handleSingleResync = (link: ProjectSyncLinkStatusDto) => {
+    if (mutationBusy || syncStatus?.rootMissing || link.itemTrashed) return;
+    const target = buildExpectedHashTarget(link);
+    if (!target) return;
+    void applySync([target]);
+  };
+
+  const openConflictConfirm = (link: ProjectSyncLinkStatusDto) => {
+    if (mutationBusy || syncStatus?.rootMissing || link.itemTrashed) return;
+    if (link.state === 'externalConflict' && link.diskHash === null) return;
+    setConflictConfirm({
+      scope: captureConfirmScope(projectId),
+      link,
+    });
+  };
+
+  const confirmConflictOverwrite = () => {
+    if (!conflictConfirm) return;
+    const { scope, link } = conflictConfirm;
+    setConflictConfirm(null);
+    if (!isSameConfirmScope(scope)) return;
+    const target =
+      link.state === 'missingOnDisk'
+        ? buildCreateMissingTarget(link)
+        : buildExpectedHashTarget(link);
+    if (!target) return;
+    void applySync([target]);
+    restoreFocusToSheet();
+  };
+
   return (
-    <Dialog size="lg" labelledBy={titleId} onClose={closeProjectSyncSheet}>
-      <div className={styles.head}>
-        <div className={styles.headTop}>
-          <div className={styles.titleGroup}>
-            <h2 id={titleId} className={styles.title}>
-              {t.title(projectName)}
-            </h2>
-            {projectRoot && <p className={styles.sub}>{projectRoot}</p>}
+    <>
+      <Dialog size="lg" labelledBy={titleId} onClose={closeProjectSyncSheet}>
+        <div className={styles.head}>
+          <div className={styles.headTop}>
+            <div className={styles.titleGroup}>
+              <h2 id={titleId} className={styles.title}>
+                {t.title(projectName)}
+              </h2>
+              {projectRoot && <p className={styles.sub}>{projectRoot}</p>}
+            </div>
+          </div>
+          <div className={styles.tabs}>
+            <Segmented label={t.tabLabel} value={tab} options={tabOptions} onChange={setTab} />
+            {tab === 'sync' ? (
+              <div className={styles.toolbarActions}>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={
+                    outdatedCount === 0 ||
+                    Boolean(syncStatus?.rootMissing) ||
+                    syncLoading ||
+                    mutationBusy
+                  }
+                  onClick={openBatchConfirm}
+                >
+                  {t.batchResyncButton(formatCount(outdatedCount))}
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={syncLoading || busyPath !== null || (syncApplying && !syncPaused)}
+                  onClick={() => void refreshSyncStatus()}
+                >
+                  {syncLoading ? t.refreshing : t.refresh}
+                </Button>
+              </div>
+            ) : (
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={unusedLoading}
+                onClick={() => void runUnusedScan()}
+              >
+                {unusedLoading
+                  ? t.unused.scanning
+                  : unusedReport
+                    ? t.unused.rescanButton
+                    : t.unused.scanButton}
+              </Button>
+            )}
           </div>
         </div>
-        <div className={styles.tabs}>
-          <Segmented label={t.tabLabel} value={tab} options={tabOptions} onChange={setTab} />
+
+        <div ref={bodyRef} tabIndex={-1} className={styles.body}>
           {tab === 'sync' ? (
-            <Button
-              size="sm"
-              disabled={syncLoading || mutationBusy}
-              onClick={() => void refreshSyncStatus()}
-            >
-              {syncLoading ? t.refreshing : t.refresh}
-            </Button>
+            <SyncStatusTab
+              status={syncStatus}
+              loading={syncLoading}
+              error={syncError}
+              mutationBusy={mutationBusy}
+              syncApplying={syncApplying}
+              syncPaused={syncPaused}
+              syncJobProgress={syncJobProgress}
+              lastSyncSummary={lastSyncSummary}
+              onResumeSync={() => void resumeSyncJob()}
+              onCancelSync={() => void cancelSyncJob()}
+              onDismissSummary={dismissSyncSummary}
+              onResyncOne={handleSingleResync}
+              onRequestOverwrite={openConflictConfirm}
+              onAdopt={(item) => void handleAdopt(item)}
+              onUnlink={(relPath) => void unlink(relPath)}
+            />
           ) : (
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={unusedLoading}
-              onClick={() => void runUnusedScan()}
-            >
-              {unusedLoading
-                ? t.unused.scanning
-                : unusedReport
-                  ? t.unused.rescanButton
-                  : t.unused.scanButton}
-            </Button>
+            <UnusedScanTab
+              report={unusedReport}
+              loading={unusedLoading}
+              error={unusedError}
+              projectRoot={projectRoot}
+            />
           )}
         </div>
-      </div>
 
-      <div ref={bodyRef} className={styles.body}>
-        {tab === 'sync' ? (
-          <SyncStatusTab
-            status={syncStatus}
-            loading={syncLoading}
-            error={syncError}
-            mutationBusy={mutationBusy}
-            onAdopt={(item) => void handleAdopt(item)}
-            onUnlink={(relPath) => void unlink(relPath)}
-          />
-        ) : (
-          <UnusedScanTab
-            report={unusedReport}
-            loading={unusedLoading}
-            error={unusedError}
-            projectRoot={projectRoot}
-          />
+        <div className={styles.actions}>
+          <Button onClick={closeProjectSyncSheet}>{t.close}</Button>
+        </div>
+      </Dialog>
+
+      {batchConfirm !== null && (
+        <BatchResyncDialog
+          paths={batchConfirm.links.map((l) => l.relPath)}
+          totalOutdated={batchConfirm.totalOutdated}
+          onCancel={() => setBatchConfirm(null)}
+          onConfirm={confirmBatchResync}
+        />
+      )}
+
+      {conflictConfirm !== null && (
+        <ConflictOverwriteDialog
+          link={conflictConfirm.link}
+          onCancel={() => setConflictConfirm(null)}
+          onConfirm={confirmConflictOverwrite}
+        />
+      )}
+    </>
+  );
+}
+
+function BatchResyncDialog({
+  paths,
+  totalOutdated,
+  onCancel,
+  onConfirm,
+}: {
+  paths: readonly string[];
+  totalOutdated: number;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const titleId = useId();
+  const shown = paths.slice(0, MAX_CONFIRM_PATHS);
+  const hiddenCount = paths.length - shown.length;
+  const remainingAfterLimit = Math.max(0, totalOutdated - paths.length);
+
+  return (
+    <Dialog size="md" labelledBy={titleId} onClose={onCancel}>
+      <div className={styles.confirmContent}>
+        <h2 id={titleId} className={styles.confirmTitle}>
+          {t.batchConfirmTitle}
+        </h2>
+        <p className={styles.confirmBody}>{t.batchConfirmBody(formatCount(paths.length))}</p>
+        {remainingAfterLimit > 0 && (
+          <div className={styles.alert} role="status">
+            <span className={styles.alertIcon} aria-hidden="true">
+              <WarningIcon size={16} strokeWidth={2} />
+            </span>
+            <div className={styles.alertBody}>
+              <span className={styles.alertTitle}>
+                {t.batchConfirmTruncated(
+                  formatCount(MAX_SYNC_TARGETS),
+                  formatCount(remainingAfterLimit),
+                )}
+              </span>
+            </div>
+          </div>
         )}
+        <p className={styles.confirmSafety}>{t.batchConfirmSafety}</p>
+        <ul className={styles.confirmPathList}>
+          {shown.map((relPath) => (
+            <li key={relPath} className={styles.confirmPathItem}>
+              {relPath}
+            </li>
+          ))}
+          {hiddenCount > 0 && (
+            <li className={styles.confirmPathMore}>
+              {t.batchConfirmMore(formatCount(hiddenCount))}
+            </li>
+          )}
+        </ul>
       </div>
-
       <div className={styles.actions}>
-        <Button onClick={closeProjectSyncSheet}>{t.close}</Button>
+        <Button onClick={onCancel}>{t.cancel}</Button>
+        <Button variant="primary" onClick={onConfirm}>
+          {t.batchConfirmButton(formatCount(paths.length))}
+        </Button>
+      </div>
+    </Dialog>
+  );
+}
+
+function ConflictOverwriteDialog({
+  link,
+  onCancel,
+  onConfirm,
+}: {
+  link: ProjectSyncLinkStatusDto;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const titleId = useId();
+  const isMissing = link.state === 'missingOnDisk';
+
+  return (
+    <Dialog size="md" labelledBy={titleId} onClose={onCancel}>
+      <div className={styles.confirmContent}>
+        <div className={styles.alert} data-severity={isMissing ? 'warn' : 'danger'} role="alert">
+          <span className={styles.alertIcon} aria-hidden="true">
+            <WarningIcon size={16} strokeWidth={2} />
+          </span>
+          <div className={styles.alertBody}>
+            <h2 id={titleId} className={styles.confirmTitle}>
+              {isMissing ? t.missingConfirmTitle : t.conflictConfirmTitle}
+            </h2>
+            <p className={styles.confirmBody}>
+              {isMissing
+                ? t.missingConfirmBody(link.relPath, link.itemTitle)
+                : t.conflictConfirmBody(link.relPath, link.itemTitle)}
+            </p>
+            {!isMissing && link.sourceChanged && (
+              <p className={styles.confirmBody}>{t.conflictConfirmSourceChanged}</p>
+            )}
+          </div>
+        </div>
+        <p className={styles.confirmSafety}>
+          {isMissing ? t.missingConfirmSafety : t.conflictConfirmSafety}
+        </p>
+      </div>
+      <div className={styles.actions}>
+        <Button onClick={onCancel}>{t.cancel}</Button>
+        <Button variant="primary" onClick={onConfirm}>
+          {isMissing ? t.missingConfirmButton : t.conflictConfirmButton}
+        </Button>
       </div>
     </Dialog>
   );
@@ -273,6 +577,15 @@ function SyncStatusTab({
   loading,
   error,
   mutationBusy,
+  syncApplying,
+  syncPaused,
+  syncJobProgress,
+  lastSyncSummary,
+  onResumeSync,
+  onCancelSync,
+  onDismissSummary,
+  onResyncOne,
+  onRequestOverwrite,
   onAdopt,
   onUnlink,
 }: {
@@ -280,6 +593,15 @@ function SyncStatusTab({
   loading: boolean;
   error: string | null;
   mutationBusy: boolean;
+  syncApplying: boolean;
+  syncPaused: boolean;
+  syncJobProgress: SyncJobProgressState | null;
+  lastSyncSummary: ProjectSyncApplySummaryDto | null;
+  onResumeSync: () => void;
+  onCancelSync: () => void;
+  onDismissSummary: () => void;
+  onResyncOne: (link: ProjectSyncLinkStatusDto) => void;
+  onRequestOverwrite: (link: ProjectSyncLinkStatusDto) => void;
   onAdopt: (item: ProjectUnownedMatchDto) => void;
   onUnlink: (relPath: string) => void;
 }) {
@@ -344,8 +666,102 @@ function SyncStatusTab({
     },
   ];
 
+  const notableDetails =
+    lastSyncSummary?.details.filter(
+      (d) => d.outcome !== 'applied' && d.outcome !== 'alreadyUpToDate',
+    ) ?? [];
+  const summarySeverity =
+    lastSyncSummary && (lastSyncSummary.failed > 0 || lastSyncSummary.state === 'failed')
+      ? 'danger'
+      : lastSyncSummary &&
+          (lastSyncSummary.skippedConflict > 0 ||
+            lastSyncSummary.skippedMissing > 0 ||
+            lastSyncSummary.skippedUnowned > 0 ||
+            lastSyncSummary.skippedOriginalSource > 0 ||
+            lastSyncSummary.state === 'canceled')
+        ? 'warn'
+        : 'ok';
+
   return (
     <>
+      {syncApplying && syncPaused && (
+        <div className={styles.pausedBanner} role="status" aria-live="polite">
+          <div className={styles.pausedHead}>
+            <div className={styles.alertBody}>
+              <span className={styles.alertTitle}>
+                {syncJobProgress?.message ?? t.resyncPaused}
+              </span>
+              <span className={styles.alertDetail}>{t.resyncPausedHint}</span>
+            </div>
+            <div className={styles.pausedActions}>
+              <Button size="sm" variant="primary" onClick={onResumeSync}>
+                {t.resyncResume}
+              </Button>
+              <Button size="sm" onClick={onCancelSync}>
+                {t.resyncCancel}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {syncApplying && !syncPaused && (
+        <div className={styles.progressBanner} role="status" aria-live="polite">
+          <div className={styles.progressHead}>
+            <span className={styles.progressText}>
+              {syncJobProgress?.message ?? t.resyncRunning}
+            </span>
+            {syncJobProgress?.progress !== null && syncJobProgress !== null && (
+              <span className={styles.progressPct}>
+                {Math.round(Math.max(0, Math.min(1, syncJobProgress.progress)) * 100)}%
+              </span>
+            )}
+          </div>
+          {syncJobProgress?.progress !== null && syncJobProgress !== null && (
+            <div className={styles.progressTrack} aria-hidden="true">
+              <div
+                className={styles.progressFill}
+                style={{
+                  width: `${Math.round(Math.max(0, Math.min(1, syncJobProgress.progress)) * 100)}%`,
+                }}
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {lastSyncSummary !== null && !syncApplying && (
+        <div className={styles.resultBanner} data-severity={summarySeverity} role="status">
+          <div className={styles.resultHead}>
+            <div className={styles.alertBody}>
+              <span className={styles.alertTitle}>{t.resyncResultHeading}</span>
+              <span className={styles.resultSummary}>
+                {formatSyncSummaryBreakdown(lastSyncSummary)}
+              </span>
+              {lastSyncSummary.message && lastSyncSummary.state === 'failed' && (
+                <span className={styles.alertDetail}>{lastSyncSummary.message}</span>
+              )}
+            </div>
+            <Button size="sm" onClick={onDismissSummary}>
+              {t.dismissSummary}
+            </Button>
+          </div>
+          {notableDetails.length > 0 && (
+            <ul className={styles.resultDetailList}>
+              {notableDetails.map((d) => (
+                <li key={d.relPath} className={styles.resultDetailRow}>
+                  <span className={styles.ownerBadge}>
+                    {t.outcomeLabels[d.outcome] ?? d.outcome}
+                  </span>
+                  <span className={styles.relPath}>{d.relPath}</span>
+                  {d.reason && <span className={styles.alertDetail}>{d.reason}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
       {status.rootMissing && (
         <div className={styles.alert} data-severity="danger" role="alert">
           <span className={styles.alertIcon} aria-hidden="true">
@@ -385,6 +801,8 @@ function SyncStatusTab({
                 projectRoot={status.projectRoot}
                 rootMissing={status.rootMissing}
                 mutationBusy={mutationBusy}
+                onResync={() => onResyncOne(link)}
+                onRequestOverwrite={() => onRequestOverwrite(link)}
                 onUnlink={() => onUnlink(link.relPath)}
               />
             )}
@@ -409,12 +827,20 @@ function SyncStatusTab({
             renderItem={(match) => (
               <div className={styles.row}>
                 <div className={styles.rowMain}>
+                  {match.isImportSource && (
+                    <div className={styles.rowTop}>
+                      <span className={styles.importSourceBadge}>{t.importSourceBadge}</span>
+                    </div>
+                  )}
                   <span className={styles.relPath}>{match.relPath}</span>
                   <div className={styles.rowMeta}>
                     <span>{match.itemTitle}</span>
                     <span>{t.matchedKinds[match.matched] ?? match.matched}</span>
                     <span>{formatBytes(match.sizeBytes)}</span>
                   </div>
+                  {match.isImportSource && (
+                    <span className={styles.rowNote}>{t.importSourceProtectedHint}</span>
+                  )}
                 </div>
                 <div className={styles.rowActions}>
                   <Button
@@ -427,7 +853,8 @@ function SyncStatusTab({
                   <Button
                     size="sm"
                     variant="primary"
-                    disabled={status.rootMissing || mutationBusy}
+                    disabled={status.rootMissing || mutationBusy || match.isImportSource}
+                    title={match.isImportSource ? t.importSourceProtectedHint : undefined}
                     onClick={() => onAdopt(match)}
                   >
                     {t.adopt}
@@ -439,7 +866,7 @@ function SyncStatusTab({
         )}
       </section>
 
-      <p className={styles.footerNote}>{t.readOnlyFooter}</p>
+      <p className={styles.footerNote}>{t.safetyFooter}</p>
     </>
   );
 }
@@ -449,15 +876,27 @@ function OwnedLinkRow({
   projectRoot,
   rootMissing,
   mutationBusy,
+  onResync,
+  onRequestOverwrite,
   onUnlink,
 }: {
   link: ProjectSyncLinkStatusDto;
   projectRoot: string;
   rootMissing: boolean;
   mutationBusy: boolean;
+  onResync: () => void;
+  onRequestOverwrite: () => void;
   onUnlink: () => void;
 }) {
   const canReveal = Boolean(projectRoot) && !rootMissing && link.state !== 'missingOnDisk';
+  const isOutdated = link.state === 'outdatedCopy' || link.state === 'outdatedConvert';
+  const isConflictOrMissing = link.state === 'externalConflict' || link.state === 'missingOnDisk';
+  const syncDisabled =
+    rootMissing ||
+    mutationBusy ||
+    link.itemTrashed ||
+    (link.state !== 'missingOnDisk' && link.diskHash === null);
+
   return (
     <div className={styles.row}>
       <div className={styles.rowMain}>
@@ -480,6 +919,27 @@ function OwnedLinkRow({
         )}
       </div>
       <div className={styles.rowActions}>
+        {isOutdated && (
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={syncDisabled}
+            title={link.itemTrashed ? t.trashedCannotSync : undefined}
+            onClick={onResync}
+          >
+            {t.resync}
+          </Button>
+        )}
+        {isConflictOrMissing && (
+          <Button
+            size="sm"
+            disabled={syncDisabled}
+            title={link.itemTrashed ? t.trashedCannotSync : undefined}
+            onClick={onRequestOverwrite}
+          >
+            {link.state === 'missingOnDisk' ? t.recreateResync : t.overwriteResync}
+          </Button>
+        )}
         <Button
           size="sm"
           disabled={!canReveal}

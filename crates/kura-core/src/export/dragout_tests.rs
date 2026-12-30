@@ -37,7 +37,7 @@ impl Env {
         });
         let handlers: Vec<(JobKind, Arc<dyn JobHandler>)> = vec![(
             JobKind::Project,
-            Arc::new(crate::project::scan::ProjectHandler) as Arc<dyn JobHandler>,
+            Arc::new(crate::project::scan::ProjectHandler::default()) as Arc<dyn JobHandler>,
         )];
         let jobs = Arc::new(JobManager::new(library.clone(), handlers, sink).unwrap());
         jobs.start().unwrap();

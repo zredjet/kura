@@ -549,6 +549,24 @@ export const commands = {
 	projectSyncAdopt: (projectId: number, relPath: string, itemId: number, sessionId: number | null) => typedError<ProjectSyncLinkDto, AppError>(__TAURI_INVOKE("project_sync_adopt", { projectId, relPath, itemId, sessionId })),
 	/**  同期所有権リンクを DB から解除する（プロジェクト内のファイルには触れない。M31a）。 */
 	projectSyncUnlink: (projectId: number, relPath: string, sessionId: number | null) => typedError<boolean, AppError>(__TAURI_INVOKE("project_sync_unlink", { projectId, relPath, sessionId })),
+	/**  所有済み同期リンクに対して原子的再同期ジョブ（`JobKind::Project`）を積む（M31b）。 */
+	projectSyncApply: (request: ProjectSyncApplyRequestDto, sessionId: number | null) => typedError<ProjectSyncApplyQueuedDto, AppError>(__TAURI_INVOKE("project_sync_apply", { request, sessionId })),
+	/**  完了・中断したプロジェクト再同期ジョブの構造化サマリーを取得する（M31b）。 */
+	projectSyncLastResult: (projectId: number, jobId: number, sessionId: number | null) => typedError<{
+	jobId: number,
+	projectId: number,
+	state: JobStateDto,
+	total: number,
+	applied: number,
+	alreadyUpToDate: number,
+	skippedConflict: number,
+	skippedMissing: number,
+	skippedUnowned: number,
+	skippedOriginalSource: number,
+	failed: number,
+	message: string | null,
+	details: ProjectSyncTargetDetailDto[],
+} | null, AppError>(__TAURI_INVOKE("project_sync_last_result", { projectId, jobId, sessionId })),
 	/**  プロジェクト内の未使用素材参照スキャンをオンデマンド実行する（読み取り専用・有界・中断可能。M31a）。 */
 	projectUnusedScan: (projectId: number, sessionId: number | null, scanToken: number | null) => typedError<ProjectUnusedReportDto, AppError>(__TAURI_INVOKE("project_unused_scan", { projectId, sessionId, scanToken })),
 	/**  実行中の未使用素材参照スキャンへ即座に中断フラグを立てる（`session_id` ＋任意 `scan_token` でスコープ隔離。M31a）。 */
@@ -4845,6 +4863,44 @@ export type ProjectDto = {
 	updatedAt: number,
 };
 
+/**  再同期ジョブのキュー登録結果（M31b）。 */
+export type ProjectSyncApplyQueuedDto = {
+	jobId: number,
+	targetCount: number,
+};
+
+/**  プロジェクト原子的再同期の開始要求（M31b）。 */
+export type ProjectSyncApplyRequestDto = {
+	projectId: number,
+	targets: ProjectSyncApplyTargetDto[],
+};
+
+/**  再同期ジョブの完了・中断サマリー（M31b）。 */
+export type ProjectSyncApplySummaryDto = {
+	jobId: number,
+	projectId: number,
+	state: JobStateDto,
+	total: number,
+	applied: number,
+	alreadyUpToDate: number,
+	skippedConflict: number,
+	skippedMissing: number,
+	skippedUnowned: number,
+	skippedOriginalSource: number,
+	failed: number,
+	message: string | null,
+	details: ProjectSyncTargetDetailDto[],
+};
+
+/**  再同期対象 1 件の指定（M31b。リンク世代＋書き込みポリシーを固定）。 */
+export type ProjectSyncApplyTargetDto = {
+	relPath: string,
+	expectedLinkId: number,
+	expectedItemId: number,
+	expectedLinkUpdatedAt: number,
+	policy: ProjectSyncTargetPolicyDto,
+};
+
 /**  採用・作成された永続同期リンク 1 件。 */
 export type ProjectSyncLinkDto = {
 	id: number,
@@ -4874,6 +4930,7 @@ export type ProjectSyncLinkStatusDto = {
 	ownership: SyncOwnershipDto,
 	state: SyncDriftStateDto,
 	sourceChanged: boolean,
+	diskHash: string | null,
 	destExt: string,
 	convertSettingsJson: string | null,
 	missingSince: number | null,
@@ -4891,6 +4948,19 @@ export type ProjectSyncStatusDto = {
 	unownedMatches: ProjectUnownedMatchDto[],
 };
 
+/**  対象 1 件の再同期詳細（M31b）。 */
+export type ProjectSyncTargetDetailDto = {
+	relPath: string,
+	outcome: ProjectSyncTargetOutcomeDto,
+	reason: string | null,
+};
+
+/**  対象 1 件の再同期結果ステータス（M31b）。 */
+export type ProjectSyncTargetOutcomeDto = "applied" | "alreadyUpToDate" | "skippedConflict" | "skippedMissing" | "skippedUnowned" | "skippedOriginalSource" | "failed";
+
+/**  再同期対象 1 件の書き込みポリシー（M31b）。 */
+export type ProjectSyncTargetPolicyDto = { kind: "expectedHash"; expectedDiskHash: string } | { kind: "createMissing" };
+
 /**  未管理のハッシュ一致候補 1 件（厳密に読み取り専用）。 */
 export type ProjectUnownedMatchDto = {
 	relPath: string,
@@ -4899,6 +4969,7 @@ export type ProjectUnownedMatchDto = {
 	itemExt: string,
 	matched: string,
 	sizeBytes: number,
+	isImportSource: boolean,
 };
 
 /**  未使用素材参照スキャンの結果。 */
