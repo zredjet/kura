@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ja } from '../../../i18n/ja';
 import { modelOrbitUrl } from '../../../ipc/media';
 import { notifyLibraryReset } from '../../../stores/libraryReset';
+import { useThemeStore } from '../../../stores/themeStore';
 import {
   KMSH_HEADER_BYTES,
   KMSH_SUBMESH_BYTES,
@@ -15,7 +16,7 @@ import { ModelViewer } from './ModelViewer';
 const HASH = '01'.repeat(32);
 const HASH_B = '02'.repeat(32);
 
-function makeKmshBuffer(): ArrayBuffer {
+function makeKmshBuffer(opts: { alphaMode?: number } = {}): ArrayBuffer {
   const vOffset = KMSH_HEADER_BYTES + KMSH_SUBMESH_BYTES + KMSH_TEXTURE_BYTES;
   const vBytes = 3 * KMSH_VERTEX_BYTES;
   const iOffset = vOffset + vBytes;
@@ -47,7 +48,7 @@ function makeKmshBuffer(): ArrayBuffer {
   dv.setFloat32(sm + 32, 0.2, true);
   dv.setFloat32(sm + 36, 0.8, true);
   dv.setFloat32(sm + 40, 0.5, true);
-  dv.setUint32(sm + 44, 0, true);
+  dv.setUint32(sm + 44, opts.alphaMode ?? 0, true);
   dv.setUint32(sm + 48, 0, true);
   dv.setInt32(sm + 52, 0, true);
 
@@ -57,9 +58,19 @@ function makeKmshBuffer(): ArrayBuffer {
   dv.setUint32(tx + 8, tOffset, true);
   dv.setUint32(tx + 12, tBytes, true);
 
-  new Float32Array(buf, vOffset, 24).set([
-    0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 0, 1,
-  ]);
+  const verts = [
+    [0, 0, 0, 0, 0, 1, 0, 0],
+    [1, 0, 0, 0, 0, 1, 1, 0],
+    [0, 1, 0, 0, 0, 1, 0, 1],
+  ];
+  for (let i = 0; i < verts.length; i += 1) {
+    const off = vOffset + i * KMSH_VERTEX_BYTES;
+    const v = verts[i]!;
+    for (let k = 0; k < 8; k += 1) {
+      dv.setFloat32(off + k * 4, v[k]!, true);
+    }
+    u8.set([255, 255, 255, 255], off + 32);
+  }
   new Uint32Array(buf, iOffset, 3).set([0, 1, 2]);
   u8.fill(200, tOffset, total);
   return buf;
@@ -96,6 +107,7 @@ function createMockGl() {
     DEPTH_TEST: 0x0b71,
     LEQUAL: 0x0203,
     BLEND: 0x0be2,
+    ONE: 1,
     SRC_ALPHA: 0x0302,
     ONE_MINUS_SRC_ALPHA: 0x0303,
     CULL_FACE: 0x0b44,
@@ -114,7 +126,7 @@ function createMockGl() {
     getProgramParameter: vi.fn(() => true),
     getProgramInfoLog: vi.fn(() => ''),
     deleteProgram: vi.fn(),
-    getUniformLocation: vi.fn(() => ({})),
+    getUniformLocation: vi.fn((_p: unknown, name: string) => ({ name })),
     createTexture: vi.fn(() => ({})),
     bindTexture: vi.fn(),
     pixelStorei: vi.fn(),
@@ -122,6 +134,10 @@ function createMockGl() {
     texParameteri: vi.fn(),
     generateMipmap: vi.fn(),
     deleteTexture: vi.fn(),
+    createSampler: vi.fn(() => ({})),
+    bindSampler: vi.fn(),
+    samplerParameteri: vi.fn(),
+    deleteSampler: vi.fn(),
     createVertexArray: vi.fn(() => ({})),
     bindVertexArray: vi.fn(),
     deleteVertexArray: vi.fn(),
@@ -133,6 +149,7 @@ function createMockGl() {
     vertexAttribPointer: vi.fn(),
     viewport: vi.fn(),
     clearColor: vi.fn(),
+    colorMask: vi.fn(),
     clear: vi.fn(),
     enable: vi.fn(),
     disable: vi.fn(),
@@ -156,14 +173,18 @@ function createMockGl() {
 
 describe('ModelViewer', () => {
   let mockGl: ReturnType<typeof createMockGl> | null;
+  let getContextSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
     vi.clearAllMocks();
+    useThemeStore.setState({ canvasBg: 'checker-dark', resolved: 'dark', themeRevision: 1 });
     mockGl = createMockGl();
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation((kind: string) => {
-      if (kind === 'webgl2') return mockGl as unknown as WebGL2RenderingContext;
-      return null;
-    });
+    getContextSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, 'getContext')
+      .mockImplementation((kind: string) => {
+        if (kind === 'webgl2') return mockGl as unknown as WebGL2RenderingContext;
+        return null;
+      });
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => new Response(makeKmshBuffer(), { status: 200 })),
@@ -171,57 +192,206 @@ describe('ModelViewer', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
-  it('WebGL2 で生 Uint8Array を texImage2D へ転送し、blob:/data: URL を作らず、操作と破棄が正しく動く', async () => {
+  it('WebGL2 で premultipliedAlpha・36B COLOR_0・WebGLSampler・可変線色・破棄が正しく動く', async () => {
     const { container, unmount, rerender } = render(<ModelViewer hash={HASH} title="Cube" />);
 
     await waitFor(() => {
       expect(container.querySelector('[data-mode="webgl"]')).not.toBeNull();
     });
 
-    // texImage2D に生 Uint8Array が渡されている
+    expect(getContextSpy).toHaveBeenCalledWith(
+      'webgl2',
+      expect.objectContaining({ alpha: true, premultipliedAlpha: true }),
+    );
     expect(mockGl!.texImage2D).toHaveBeenCalledTimes(1);
     const texArg = mockGl!.texImage2D.mock.calls[0]![8];
     expect(texArg).toBeInstanceOf(Uint8Array);
     expect(container.innerHTML).not.toMatch(/blob:|data:/);
 
-    // プリセット・ワイヤーフレーム・ドラッグ回転・リセット
+    // 36 B ストライドの頂点カラー属性（location 3, UNSIGNED_BYTE normalized, offset 32）
+    expect(mockGl!.vertexAttribPointer).toHaveBeenCalledWith(
+      3,
+      4,
+      mockGl!.UNSIGNED_BYTE,
+      true,
+      36,
+      32,
+    );
+    expect(mockGl!.createSampler).toHaveBeenCalledTimes(1);
+    expect(mockGl!.bindSampler).toHaveBeenCalled();
+
+    // clear 前に depthMask(true) と colorMask(true,true,true,true) が呼ばれる
+    const clearOrder = mockGl!.clear.mock.invocationCallOrder[0]!;
+    expect(mockGl!.depthMask.mock.invocationCallOrder[0]!).toBeLessThan(clearOrder);
+    expect(mockGl!.colorMask).toHaveBeenCalledWith(true, true, true, true);
+    expect(mockGl!.colorMask.mock.invocationCallOrder[0]!).toBeLessThan(clearOrder);
+
+    // A11y: role="region"（ランドマーク）＋内側の操作面 role="application"（role="img" ではない）
+    expect(screen.getByRole('region', { name: ja.asset.modelViewerLabel('Cube') })).toBeTruthy();
+    const stage = screen.getByRole('application', { name: ja.asset.modelViewerLabel('Cube') });
+    expect(screen.queryByRole('img', { name: ja.asset.modelViewerLabel('Cube') })).toBeNull();
+
+    // 背景切替でワイヤーフレーム色が明色→暗色へ追従
+    const wireCalls = () =>
+      mockGl!.uniform4f.mock.calls.filter(
+        (c) => (c[0] as { name?: string })?.name === 'uWireColor',
+      );
+    const darkR = wireCalls().at(-1)![1];
+    act(() => {
+      useThemeStore.setState({ canvasBg: 'white', resolved: 'light', themeRevision: 2 });
+    });
+    await waitFor(() => {
+      expect(wireCalls().at(-1)![1]).not.toBe(darkR);
+    });
+    expect(darkR).toBeGreaterThan(0.5);
+    expect(wireCalls().at(-1)![1]).toBeLessThan(0.3);
+
+    // ワイヤーフレーム・矢印キー・ドラッグ・リセット
     fireEvent.click(screen.getByRole('button', { name: ja.asset.modelPresetFront }));
     fireEvent.click(screen.getByRole('button', { name: ja.asset.modelWireframe }));
+    expect(mockGl!.blendFunc).toHaveBeenCalledWith(mockGl!.ONE, mockGl!.ONE_MINUS_SRC_ALPHA);
     expect(mockGl!.drawElements).toHaveBeenCalledWith(mockGl!.LINES, 6, mockGl!.UNSIGNED_INT, 0);
+    fireEvent.keyDown(stage, { key: 'ArrowLeft' });
     fireEvent.click(screen.getByRole('button', { name: ja.asset.modelReset }));
 
-    const stage = screen.getByRole('img', { name: ja.asset.modelViewerLabel('Cube') });
-    fireEvent.pointerDown(stage, { button: 0, pointerId: 1, clientX: 100, clientY: 100 });
-    fireEvent.pointerMove(stage, { pointerId: 1, clientX: 140, clientY: 80 });
-    fireEvent.pointerUp(stage, { pointerId: 1 });
+    // wheel deltaY === 0（横スクロール）は無視
+    const wheelZero = new WheelEvent('wheel', { deltaY: 0, deltaX: 40, cancelable: true });
+    stage.dispatchEvent(wheelZero);
+    expect(wheelZero.defaultPrevented).toBe(false);
 
-    // ハッシュ変更時に旧 GPU 資源を全破棄する
+    // ハッシュ変更時に旧 GPU 資源（sampler 含む）を全破棄する
     rerender(<ModelViewer hash={HASH_B} title="Cube B" />);
     await waitFor(() => {
       expect(mockGl!.deleteProgram).toHaveBeenCalledTimes(1);
     });
     expect(mockGl!.deleteBuffer).toHaveBeenCalled();
     expect(mockGl!.deleteTexture).toHaveBeenCalled();
+    expect(mockGl!.deleteSampler).toHaveBeenCalledTimes(1);
     expect(mockGl!.deleteVertexArray).toHaveBeenCalled();
 
-    // onLibraryReset でも即座に GPU 資源を全破棄する
+    // onLibraryReset でも即座に全破棄する
     await waitFor(() => {
       expect(mockGl!.texImage2D).toHaveBeenCalledTimes(2);
     });
     act(() => notifyLibraryReset());
     expect(mockGl!.deleteProgram).toHaveBeenCalledTimes(2);
+    expect(mockGl!.deleteSampler).toHaveBeenCalledTimes(2);
 
     unmount();
   });
 
-  it('WebGL2 が利用できない場合は自動で Option A ソフトウェア描画へ切り替わる', async () => {
-    mockGl = null;
-    render(<ModelViewer hash={HASH} title="Fallback" />);
+  it('BLEND サブメッシュ描画時に premultiplied blendFunc と depthMask(true) 復元を行う', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(makeKmshBuffer({ alphaMode: 2 }), { status: 200 })),
+    );
+    const { container } = render(<ModelViewer hash={HASH} title="Glass" />);
+    await waitFor(() => {
+      expect(container.querySelector('[data-mode="webgl"]')).not.toBeNull();
+    });
+    expect(mockGl!.blendFunc).toHaveBeenCalledWith(mockGl!.ONE, mockGl!.ONE_MINUS_SRC_ALPHA);
+    expect(mockGl!.depthMask).toHaveBeenLastCalledWith(true);
+  });
 
+  it('HiDPI で 2048px を超える場合は均一倍率で縦横比を保持する', async () => {
+    Object.defineProperty(window, 'devicePixelRatio', { value: 2, configurable: true });
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      width: 2400,
+      height: 1200,
+      top: 0,
+      left: 0,
+      bottom: 1200,
+      right: 2400,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    const { container } = render(<ModelViewer hash={HASH} title="Wide" />);
+    await waitFor(() => {
+      expect(container.querySelector('[data-mode="webgl"]')).not.toBeNull();
+    });
+    const canvas = screen.getByTestId('model-webgl-canvas') as HTMLCanvasElement;
+    expect(canvas.width).toBe(2048);
+    expect(canvas.height).toBe(1024);
+  });
+
+  it('fetch 中に webglcontextlost が起きても webgl 状態へ戻らない', async () => {
+    let resolveFetch!: (r: Response) => void;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        () =>
+          new Promise<Response>((r) => {
+            resolveFetch = r;
+          }),
+      ),
+    );
+    const { container } = render(<ModelViewer hash={HASH} title="RaceLost" />);
+    await waitFor(() => {
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+    const canvas = screen.getByTestId('model-webgl-canvas');
+    act(() => {
+      canvas.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('model-software-badge')).toBeInTheDocument();
+    });
+    await act(async () => {
+      resolveFetch(new Response(makeKmshBuffer(), { status: 200 }));
+    });
+    expect(container.querySelector('[data-mode="software"]')).not.toBeNull();
+    expect(mockGl!.deleteProgram).toHaveBeenCalledTimes(1);
+  });
+
+  it('415 および unsupported prop では /orbit へ進まず終端の非対応状態を表示する', async () => {
+    const { rerender } = render(
+      <ModelViewer hash={HASH} title="Draco" unsupported={['KHR_draco_mesh_compression']} />,
+    );
+    expect(screen.getByTestId('model-unsupported-view')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: ja.asset.modelPresetFront })).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(null, { status: 415 })),
+    );
+    rerender(<ModelViewer hash={HASH_B} title="Skinned" />);
+    await waitFor(() => {
+      expect(screen.getByTestId('model-unsupported-view')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('model-orbit-image')).toBeNull();
+    expect(screen.queryByRole('button', { name: ja.asset.modelReset })).toBeNull();
+  });
+
+  it('503 Busy は短い有界バックオフで最大 2 回再試行してからソフトウェア描画へ切り替える', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(null, { status: 503 })),
+    );
+    render(<ModelViewer hash={HASH} title="Busy" />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('model-software-badge')).toBeInTheDocument();
+    });
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(screen.getByTestId('model-software-badge')).toHaveAttribute(
+      'title',
+      ja.asset.modelFallbackReasons.busy,
+    );
+  });
+
+  it('WebGL2 が利用できない場合は自動でソフトウェア描画へ切り替わり、hash 切替で WebGL2 へ復帰できる', async () => {
+    mockGl = null;
+    const { container, rerender } = render(<ModelViewer hash={HASH} title="Fallback" />);
     await waitFor(() => {
       expect(screen.getByTestId('model-software-badge')).toBeInTheDocument();
     });
@@ -234,15 +404,21 @@ describe('ModelViewer', () => {
       modelOrbitUrl(HASH, 30, 20, 384),
     );
     expect(fetch).not.toHaveBeenCalled();
+
+    // canvas が常時マウントされているため hash 切替で webgl_unavailable に固着しない
+    mockGl = createMockGl();
+    rerender(<ModelViewer hash={HASH_B} title="Recovered" />);
+    await waitFor(() => {
+      expect(container.querySelector('[data-mode="webgl"]')).not.toBeNull();
+    });
   });
 
-  it('サーバーが 413 を返した場合は自動で Option A ソフトウェア描画へ切り替わり、先読みで角度変更する', async () => {
+  it('Option A で高速ドラッグ pointerUp の最終角度要求・遅延プリロード遮断・失敗時再試行が正しく動く', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => new Response(null, { status: 413 })),
     );
     render(<ModelViewer hash={HASH} title="Huge" />);
-
     await waitFor(() => {
       expect(screen.getByTestId('model-software-badge')).toBeInTheDocument();
     });
@@ -251,40 +427,32 @@ describe('ModelViewer', () => {
       ja.asset.modelFallbackReasons.payload_too_large,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: ja.asset.modelPresetSide }));
-    const preload = screen.getByTestId('model-orbit-preload');
-    expect(preload).toHaveAttribute('src', modelOrbitUrl(HASH, 90, 0, 384));
-    // ロード完了前は前のフレームを表示したまま
-    expect(screen.getByTestId('model-orbit-image')).toHaveAttribute(
+    const stage = screen.getByRole('application', { name: ja.asset.modelViewerLabel('Huge') });
+    fireEvent.pointerDown(stage, { button: 0, pointerId: 1, clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(stage, { pointerId: 1, clientX: 200, clientY: 100 });
+    fireEvent.pointerUp(stage, { pointerId: 1 });
+    // dx=+100 → yaw = 30 - 45 = -15
+    expect(screen.getByTestId('model-orbit-preload')).toHaveAttribute(
       'src',
-      modelOrbitUrl(HASH, 30, 20, 384),
+      modelOrbitUrl(HASH, -15, 20, 384),
     );
-    fireEvent.load(preload);
+
+    // 新しいプリセットへ切替 → 古い preload は破棄・置換され新 URL の onLoad のみ反映
+    fireEvent.click(screen.getByRole('button', { name: ja.asset.modelPresetSide }));
+    const sidePreload = screen.getByTestId('model-orbit-preload');
+    expect(sidePreload).toHaveAttribute('src', modelOrbitUrl(HASH, 90, 0, 384));
+    fireEvent.error(sidePreload);
+    expect(screen.getByTestId('model-orbit-error')).toBeInTheDocument();
+
+    // 再試行ボタンで再読込し、成功時にエラーが解除される
+    fireEvent.click(screen.getByRole('button', { name: ja.asset.modelRetry }));
+    const retryPreload = screen.getByTestId('model-orbit-preload');
+    expect(retryPreload).toHaveAttribute('src', modelOrbitUrl(HASH, 90, 0, 384));
+    fireEvent.load(retryPreload);
+    expect(screen.queryByTestId('model-orbit-error')).toBeNull();
     expect(screen.getByTestId('model-orbit-image')).toHaveAttribute(
       'src',
       modelOrbitUrl(HASH, 90, 0, 384),
     );
-  });
-
-  it('webglcontextlost 発生時に GPU 資源を破棄して Option A ソフトウェア描画へ切り替わる', async () => {
-    const { container } = render(<ModelViewer hash={HASH} title="Lost" />);
-
-    await waitFor(() => {
-      expect(container.querySelector('[data-mode="webgl"]')).not.toBeNull();
-    });
-    const canvas = screen.getByTestId('model-webgl-canvas');
-    const event = new Event('webglcontextlost', { cancelable: true });
-    act(() => {
-      canvas.dispatchEvent(event);
-    });
-    expect(event.defaultPrevented).toBe(true);
-    await waitFor(() => {
-      expect(screen.getByTestId('model-software-badge')).toBeInTheDocument();
-    });
-    expect(screen.getByTestId('model-software-badge')).toHaveAttribute(
-      'title',
-      ja.asset.modelFallbackReasons.context_lost,
-    );
-    expect(mockGl!.deleteProgram).toHaveBeenCalledTimes(1);
   });
 });

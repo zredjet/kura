@@ -1,11 +1,12 @@
 /**
  * 依存なしのカスタム WebGL2 3D レンダラ（M29-3。Three.js 不使用、CSP `blob:`/`data:` 完全排除）。
  *
- * - 透過背景（`alpha: true`）で描画し、Kura の `data-canvas-bg` 7 種背景・ライト/ダークにそのまま追従。
+ * - 透過背景（`alpha: true, premultipliedAlpha: true`）で描画し、Kura の `data-canvas-bg` 7 種背景・ライト/ダークに追従。
  * - `gl.texImage2D` に生 `Uint8Array` RGBA8 を直接転送し、`upload()` 完了後は JS 側のバッファ参照を一切保持しない。
- * - `dispose()` で全 `WebGLBuffer`・`WebGLTexture`・`WebGLVertexArrayObject`・`WebGLProgram` を確実に破棄する。
+ * - `dispose()` で全 `WebGLBuffer`・`WebGLTexture`・`WebGLSampler`・`WebGLVertexArrayObject`・`WebGLProgram` を破棄する。
  */
 
+import type { CanvasBg, ResolvedTheme } from '../../../stores/themeStore';
 import {
   type AlphaModeCode,
   KMSH_VERTEX_BYTES,
@@ -18,6 +19,26 @@ export interface CameraState {
   pitchDeg: number;
   distance: number;
   wireframe: boolean;
+}
+
+export type RgbaTuple = [number, number, number, number];
+
+const DEFAULT_WIRE_COLOR: RgbaTuple = [0.95, 0.96, 0.98, 0.85];
+
+/** キャンバス背景と解決済みテーマに応じた高コントラストなワイヤーフレーム線色を返す。 */
+export function wireColorForBackground(canvasBg: CanvasBg, resolved: ResolvedTheme): RgbaTuple {
+  switch (canvasBg) {
+    case 'white':
+    case 'light-gray':
+    case 'checker-light':
+      return [0.12, 0.14, 0.18, 0.85];
+    case 'gray':
+      return resolved === 'light' ? [0.1, 0.12, 0.16, 0.85] : [0.96, 0.97, 0.99, 0.85];
+    case 'dark':
+    case 'black':
+    case 'checker-dark':
+      return [0.95, 0.96, 0.98, 0.85];
+  }
 }
 
 interface GpuSubmesh {
@@ -34,7 +55,9 @@ interface GpuSubmesh {
   alphaMode: AlphaModeCode;
   doubleSided: boolean;
   unlit: boolean;
+  flatNormals: boolean;
   textureIndex: number;
+  samplerKey: string | null;
   emissiveFactor: [number, number, number];
   center: [number, number, number];
 }
@@ -48,10 +71,12 @@ interface Uniforms {
   uAlphaCutoff: WebGLUniformLocation | null;
   uAlphaMode: WebGLUniformLocation | null;
   uUnlit: WebGLUniformLocation | null;
+  uFlatNormals: WebGLUniformLocation | null;
   uHasTexture: WebGLUniformLocation | null;
   uTexture: WebGLUniformLocation | null;
   uEmissive: WebGLUniformLocation | null;
   uWireMode: WebGLUniformLocation | null;
+  uWireColor: WebGLUniformLocation | null;
 }
 
 const VERT_SOURCE = `#version 300 es
@@ -60,6 +85,7 @@ precision highp float;
 layout(location = 0) in vec3 aPosition;
 layout(location = 1) in vec3 aNormal;
 layout(location = 2) in vec2 aUv;
+layout(location = 3) in vec4 aColor;
 
 uniform mat4 uMvp;
 uniform mat3 uNormalMat;
@@ -67,11 +93,13 @@ uniform mat3 uNormalMat;
 out vec3 vWorldPos;
 out vec3 vWorldNormal;
 out vec2 vUv;
+out vec4 vColor;
 
 void main() {
   vWorldPos = aPosition;
-  vWorldNormal = normalize(uNormalMat * aNormal);
+  vWorldNormal = uNormalMat * aNormal;
   vUv = aUv;
+  vColor = aColor;
   gl_Position = uMvp * vec4(aPosition, 1.0);
 }
 `;
@@ -82,6 +110,7 @@ precision highp float;
 in vec3 vWorldPos;
 in vec3 vWorldNormal;
 in vec2 vUv;
+in vec4 vColor;
 
 uniform vec3 uCameraPos;
 uniform vec4 uBaseColor;
@@ -89,10 +118,12 @@ uniform vec2 uMetallicRoughness;
 uniform float uAlphaCutoff;
 uniform int uAlphaMode;
 uniform int uUnlit;
+uniform int uFlatNormals;
 uniform int uHasTexture;
 uniform sampler2D uTexture;
 uniform vec3 uEmissive;
 uniform int uWireMode;
+uniform vec4 uWireColor;
 
 out vec4 fragColor;
 
@@ -106,11 +137,11 @@ vec3 linearToSrgb(vec3 c) {
 
 void main() {
   if (uWireMode == 1) {
-    fragColor = vec4(0.95, 0.96, 0.98, 0.85);
+    fragColor = vec4(uWireColor.rgb * uWireColor.a, uWireColor.a);
     return;
   }
 
-  vec4 albedo = uBaseColor;
+  vec4 albedo = uBaseColor * vColor;
   if (uHasTexture == 1) {
     vec4 tex = texture(uTexture, vUv);
     albedo.rgb *= srgbToLinear(tex.rgb);
@@ -123,11 +154,20 @@ void main() {
   float outAlpha = uAlphaMode == 2 ? clamp(albedo.a, 0.0, 1.0) : 1.0;
 
   if (uUnlit == 1) {
-    fragColor = vec4(linearToSrgb(albedo.rgb + uEmissive), outAlpha);
+    vec3 unlitSrgb = linearToSrgb(albedo.rgb + uEmissive);
+    fragColor = vec4(unlitSrgb * outAlpha, outAlpha);
     return;
   }
 
-  vec3 N = normalize(vWorldNormal);
+  vec3 N;
+  if (uFlatNormals == 1) {
+    vec3 fc = cross(dFdx(vWorldPos), dFdy(vWorldPos));
+    float fcLen = length(fc);
+    N = fcLen > 1e-12 ? fc / fcLen : vec3(0.0, 0.0, 1.0);
+  } else {
+    float nLen = length(vWorldNormal);
+    N = nLen > 1e-6 ? vWorldNormal / nLen : vec3(0.0, 1.0, 0.0);
+  }
   if (!gl_FrontFacing) {
     N = -N;
   }
@@ -157,7 +197,8 @@ void main() {
     vec3(0.85, 0.88, 0.96) * rimDiff * 0.35 +
     uEmissive;
 
-  fragColor = vec4(linearToSrgb(color), outAlpha);
+  vec3 outSrgb = linearToSrgb(color);
+  fragColor = vec4(outSrgb * outAlpha, outAlpha);
 }
 `;
 
@@ -170,6 +211,10 @@ function glWrap(gl: WebGL2RenderingContext, mode: WrapModeCode): number {
     default:
       return gl.REPEAT;
   }
+}
+
+function samplerCacheKey(wrapS: WrapModeCode, wrapT: WrapModeCode, nearest: boolean): string {
+  return `${wrapS}:${wrapT}:${nearest ? 1 : 0}`;
 }
 
 function compileShader(gl: WebGL2RenderingContext, type: number, source: string): WebGLShader {
@@ -331,6 +376,7 @@ export class WebGLModelRenderer {
   private readonly onContextLost: (event: Event) => void;
   private submeshes: GpuSubmesh[] = [];
   private textures: WebGLTexture[] = [];
+  private samplers = new Map<string, WebGLSampler>();
   private disposed = false;
 
   constructor(canvas: HTMLCanvasElement, onLost: () => void) {
@@ -339,6 +385,7 @@ export class WebGLModelRenderer {
       antialias: true,
       preserveDrawingBuffer: false,
       depth: true,
+      premultipliedAlpha: true,
     });
     if (!gl) {
       throw new Error('WebGL2 を取得できませんでした');
@@ -355,10 +402,12 @@ export class WebGLModelRenderer {
       uAlphaCutoff: gl.getUniformLocation(this.program, 'uAlphaCutoff'),
       uAlphaMode: gl.getUniformLocation(this.program, 'uAlphaMode'),
       uUnlit: gl.getUniformLocation(this.program, 'uUnlit'),
+      uFlatNormals: gl.getUniformLocation(this.program, 'uFlatNormals'),
       uHasTexture: gl.getUniformLocation(this.program, 'uHasTexture'),
       uTexture: gl.getUniformLocation(this.program, 'uTexture'),
       uEmissive: gl.getUniformLocation(this.program, 'uEmissive'),
       uWireMode: gl.getUniformLocation(this.program, 'uWireMode'),
+      uWireColor: gl.getUniformLocation(this.program, 'uWireColor'),
     };
     this.onContextLost = (event: Event) => {
       event.preventDefault();
@@ -377,18 +426,11 @@ export class WebGLModelRenderer {
     const { gl } = this;
     this.clearResources();
 
-    // テクスチャを先に作成し、生 RGBA8 Uint8Array をそのまま texImage2D へ渡す
-    const textureWrap = new Map<
-      number,
-      { wrapS: WrapModeCode; wrapT: WrapModeCode; nearest: boolean }
-    >();
+    // いずれかのサブメッシュが linear 補間を使うテクスチャのみ mipmap を生成する
+    const usesLinear = new Array<boolean>(pack.textures.length).fill(false);
     for (const sm of pack.submeshes) {
-      if (sm.textureIndex >= 0 && !textureWrap.has(sm.textureIndex)) {
-        textureWrap.set(sm.textureIndex, {
-          wrapS: sm.wrapS,
-          wrapT: sm.wrapT,
-          nearest: sm.nearestFilter,
-        });
+      if (sm.textureIndex >= 0 && !sm.nearestFilter) {
+        usesLinear[sm.textureIndex] = true;
       }
     }
 
@@ -413,23 +455,42 @@ export class WebGLModelRenderer {
         gl.UNSIGNED_BYTE,
         texData.pixels,
       );
-      const prefs = textureWrap.get(i);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, glWrap(gl, prefs?.wrapS ?? 0));
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, glWrap(gl, prefs?.wrapT ?? 0));
-      if (prefs?.nearest) {
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-      } else {
+      if (usesLinear[i]) {
         gl.generateMipmap(gl.TEXTURE_2D);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      } else {
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
       }
       this.textures.push(tex);
     }
     gl.bindTexture(gl.TEXTURE_2D, null);
 
-    // サブメッシュごとの VAO / VBO / IBO を作成
+    // サブメッシュごとの VAO / VBO / IBO と (wrapS, wrapT, nearest) 別 WebGLSampler を作成
     for (const sm of pack.submeshes) {
+      let samplerKey: string | null = null;
+      if (sm.textureIndex >= 0 && this.textures[sm.textureIndex]) {
+        samplerKey = samplerCacheKey(sm.wrapS, sm.wrapT, sm.nearestFilter);
+        if (!this.samplers.has(samplerKey)) {
+          const sampler = gl.createSampler();
+          if (!sampler) {
+            this.clearResources();
+            throw new Error('WebGL サンプラーを作成できませんでした');
+          }
+          gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_S, glWrap(gl, sm.wrapS));
+          gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_T, glWrap(gl, sm.wrapT));
+          if (sm.nearestFilter) {
+            gl.samplerParameteri(sampler, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+            gl.samplerParameteri(sampler, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+          } else {
+            gl.samplerParameteri(sampler, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+            gl.samplerParameteri(sampler, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+          }
+          this.samplers.set(samplerKey, sampler);
+        }
+      }
+
       const vao = gl.createVertexArray();
       const vbo = gl.createBuffer();
       const ibo = gl.createBuffer();
@@ -442,7 +503,7 @@ export class WebGLModelRenderer {
       }
       gl.bindVertexArray(vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-      gl.bufferData(gl.ARRAY_BUFFER, sm.vertices, gl.STATIC_DRAW);
+      gl.bufferData(gl.ARRAY_BUFFER, sm.vertexData, gl.STATIC_DRAW);
 
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 3, gl.FLOAT, false, KMSH_VERTEX_BYTES, 0);
@@ -450,6 +511,8 @@ export class WebGLModelRenderer {
       gl.vertexAttribPointer(1, 3, gl.FLOAT, false, KMSH_VERTEX_BYTES, 12);
       gl.enableVertexAttribArray(2);
       gl.vertexAttribPointer(2, 2, gl.FLOAT, false, KMSH_VERTEX_BYTES, 24);
+      gl.enableVertexAttribArray(3);
+      gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, KMSH_VERTEX_BYTES, 32);
 
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, sm.indices, gl.STATIC_DRAW);
@@ -480,19 +543,23 @@ export class WebGLModelRenderer {
         alphaMode: sm.alphaMode,
         doubleSided: sm.doubleSided,
         unlit: sm.unlit,
+        flatNormals: sm.flatNormals,
         textureIndex: sm.textureIndex,
+        samplerKey,
         emissiveFactor: sm.emissiveFactor,
         center: sm.center,
       });
     }
   }
 
-  render(camera: CameraState): void {
+  render(camera: CameraState, wireColor: RgbaTuple = DEFAULT_WIRE_COLOR): void {
     if (this.disposed) return;
     const { gl, canvas, uniforms } = this;
     const width = Math.max(1, canvas.width);
     const height = Math.max(1, canvas.height);
     gl.viewport(0, 0, width, height);
+    gl.depthMask(true);
+    gl.colorMask(true, true, true, true);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST);
@@ -509,6 +576,7 @@ export class WebGLModelRenderer {
     gl.uniformMatrix3fv(uniforms.uNormalMat, false, IDENTITY_MAT3);
     gl.uniform3f(uniforms.uCameraPos, cameraPos[0], cameraPos[1], cameraPos[2]);
     gl.uniform1i(uniforms.uTexture, 0);
+    gl.uniform4f(uniforms.uWireColor, wireColor[0], wireColor[1], wireColor[2], wireColor[3]);
 
     const opaque: GpuSubmesh[] = [];
     const blended: GpuSubmesh[] = [];
@@ -530,21 +598,35 @@ export class WebGLModelRenderer {
       return db - da;
     });
 
-    gl.disable(gl.BLEND);
+    if (camera.wireframe) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    } else {
+      gl.disable(gl.BLEND);
+    }
     gl.depthMask(true);
-    for (const sm of opaque) {
-      this.drawSubmesh(sm, camera.wireframe);
+    try {
+      for (const sm of opaque) {
+        this.drawSubmesh(sm, camera.wireframe);
+      }
+    } finally {
+      if (camera.wireframe) {
+        gl.disable(gl.BLEND);
+      }
     }
 
     if (blended.length > 0) {
       gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       gl.depthMask(false);
-      for (const sm of blended) {
-        this.drawSubmesh(sm, camera.wireframe);
+      try {
+        for (const sm of blended) {
+          this.drawSubmesh(sm, camera.wireframe);
+        }
+      } finally {
+        gl.depthMask(true);
+        gl.disable(gl.BLEND);
       }
-      gl.depthMask(true);
-      gl.disable(gl.BLEND);
     }
   }
 
@@ -579,6 +661,7 @@ export class WebGLModelRenderer {
     gl.uniform1f(uniforms.uAlphaCutoff, sm.alphaCutoff);
     gl.uniform1i(uniforms.uAlphaMode, sm.alphaMode);
     gl.uniform1i(uniforms.uUnlit, sm.unlit ? 1 : 0);
+    gl.uniform1i(uniforms.uFlatNormals, sm.flatNormals ? 1 : 0);
     gl.uniform3f(
       uniforms.uEmissive,
       sm.emissiveFactor[0],
@@ -586,15 +669,19 @@ export class WebGLModelRenderer {
       sm.emissiveFactor[2],
     );
     const tex = sm.textureIndex >= 0 ? this.textures[sm.textureIndex] : undefined;
-    if (tex) {
+    const sampler = sm.samplerKey ? this.samplers.get(sm.samplerKey) : undefined;
+    if (tex && sampler) {
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.bindSampler(0, sampler);
       gl.uniform1i(uniforms.uHasTexture, 1);
     } else {
+      gl.bindSampler(0, null);
       gl.uniform1i(uniforms.uHasTexture, 0);
     }
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, sm.ibo);
     gl.drawElements(gl.TRIANGLES, sm.indexCount, gl.UNSIGNED_INT, 0);
+    gl.bindSampler(0, null);
     gl.bindVertexArray(null);
   }
 
@@ -607,6 +694,10 @@ export class WebGLModelRenderer {
       gl.deleteVertexArray(sm.vao);
     }
     this.submeshes = [];
+    for (const sampler of this.samplers.values()) {
+      gl.deleteSampler(sampler);
+    }
+    this.samplers.clear();
     for (const tex of this.textures) {
       gl.deleteTexture(tex);
     }

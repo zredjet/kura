@@ -184,6 +184,15 @@ fn evaluate_interactive(
     if info.triangles > limits.max_triangles {
         return (false, Some("too_many_triangles".into()));
     }
+    let geom_payload = (super::KMSH_HEADER_BYTES as u64)
+        .saturating_add(
+            info.vertices
+                .saturating_mul(super::KMSH_VERTEX_BYTES as u64),
+        )
+        .saturating_add(info.triangles.saturating_mul(12));
+    if geom_payload > limits.max_payload_bytes {
+        return (false, Some("payload_too_large".into()));
+    }
     if used_images > limits.max_textures {
         return (false, Some("too_many_textures".into()));
     }
@@ -227,6 +236,15 @@ fn collect_attribute_flags(root: &Root) -> Result<(bool, bool, bool), EngineErro
 /// glb の JSON 塊から詳細情報（ジオメトリ統計・メッシュ/材質/アニメーション一覧・対話可否）を抽出する。
 pub fn inspect_glb_details(
     bytes: &[u8],
+    limits: &ModelLimits,
+) -> Result<ModelDetails, EngineError> {
+    inspect_glb_details_with_source_len(bytes, bytes.len() as u64, limits)
+}
+
+/// JSON 塊だけを読み込んだときに、元のファイルサイズ `source_len` を用いて詳細情報を抽出する。
+pub fn inspect_glb_details_with_source_len(
+    bytes: &[u8],
+    source_len: u64,
     limits: &ModelLimits,
 ) -> Result<ModelDetails, EngineError> {
     let glb = gltf::parse(bytes, limits)?;
@@ -289,10 +307,8 @@ pub fn inspect_glb_details(
             alpha_mode,
             double_sided: m.double_sided,
             has_base_color_texture: pbr.and_then(|p| p.base_color_texture.as_ref()).is_some(),
-            has_normal_texture: m.normal_texture.is_some(),
-            has_metallic_roughness_texture: pbr
-                .and_then(|p| p.metallic_roughness_texture.as_ref())
-                .is_some(),
+            has_normal_texture: m.normal_texture,
+            has_metallic_roughness_texture: pbr.is_some_and(|p| p.metallic_roughness_texture),
         });
     }
 
@@ -300,21 +316,26 @@ pub fn inspect_glb_details(
     let mut animation_list = Vec::with_capacity(root.animations.len().min(MAX_DETAIL_LIST));
     for a in root.animations.iter().take(MAX_DETAIL_LIST) {
         animation_list.push(AnimationDetail {
-            name: a.name.as_deref().map(str::to_string),
-            channels: count_u32(a.channels.len()),
-            samplers: count_u32(a.samplers.len()),
+            name: a.name.clone(),
+            channels: a.channels,
+            samplers: a.samplers,
         });
     }
 
     let (bounds_min, bounds_max) = match info.bounds {
-        Some(b) => (
-            Some([b.min[0] as f32, b.min[1] as f32, b.min[2] as f32]),
-            Some([b.max[0] as f32, b.max[1] as f32, b.max[2] as f32]),
-        ),
+        Some(b) => {
+            let lo = [b.min[0] as f32, b.min[1] as f32, b.min[2] as f32];
+            let hi = [b.max[0] as f32, b.max[1] as f32, b.max[2] as f32];
+            if lo.iter().all(|c| c.is_finite()) && hi.iter().all(|c| c.is_finite()) {
+                (Some(lo), Some(hi))
+            } else {
+                (None, None)
+            }
+        }
         None => (None, None),
     };
     let (interactive_eligible, fallback_reason) = evaluate_interactive(
-        bytes.len() as u64,
+        source_len,
         &info,
         referenced_base_color_images(root),
         &INTERACTIVE_MODEL_LIMITS,

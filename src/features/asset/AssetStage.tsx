@@ -355,6 +355,7 @@ export function useAssetStage(
           hash={asset.hash}
           title={options?.title ?? asset.hash}
           size="inspector"
+          unsupported={asset.model?.unsupported}
         />
       </div>
     );

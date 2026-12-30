@@ -30,8 +30,22 @@ fn u32_at(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 
-/// glb を読む（入れ物と JSON。BIN は場所だけ）。
-pub(crate) fn parse<'a>(bytes: &'a [u8], limits: &ModelLimits) -> Result<Glb<'a>, EngineError> {
+/// glb の見出しと JSON の塊だけを検査し、`serde_json` を呼ぶ前に必要な確保の見積もり（`json_heap`）を返す。
+pub fn estimate_glb_json_heap(bytes: &[u8], limits: &ModelLimits) -> Result<u64, EngineError> {
+    let (json, _) = split_chunks(bytes, limits)?;
+    let counts = check_json(
+        json,
+        MAX_JSON_DEPTH,
+        limits.max_json_objects,
+        limits.max_json_values,
+    )?;
+    Ok(counts.heap_bytes(json.len() as u64))
+}
+
+fn split_chunks<'a>(
+    bytes: &'a [u8],
+    limits: &ModelLimits,
+) -> Result<(&'a [u8], Option<&'a [u8]>), EngineError> {
     if bytes.len() as u64 > limits.max_file_bytes {
         return Err(EngineError::Limit(format!(
             "glb が大きすぎます（{} バイト）",
@@ -91,6 +105,12 @@ pub(crate) fn parse<'a>(bytes: &'a [u8], limits: &ModelLimits) -> Result<Glb<'a>
             json.len()
         )));
     }
+    Ok((json, bin))
+}
+
+/// glb を読む（入れ物と JSON。BIN は場所だけ）。
+pub(crate) fn parse<'a>(bytes: &'a [u8], limits: &ModelLimits) -> Result<Glb<'a>, EngineError> {
+    let (json, bin) = split_chunks(bytes, limits)?;
     let counts = check_json(
         json,
         MAX_JSON_DEPTH,
@@ -568,18 +588,267 @@ pub(crate) struct NodeDef {
     pub scale: Option<[f64; 3]>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
+/// 表示専用フィールドを寛容に読む（型違い・null・配列・オブジェクトはエラーにせず None に落とす）。
+fn opt_short_128<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    struct V;
+    impl<'de> Visitor<'de> for V {
+        type Value = Option<String>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("任意の文字列")
+        }
+        fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            Ok(Some(head(v, 128).to_string()))
+        }
+        fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+            Ok(Some(head(&v, 128).to_string()))
+        }
+        fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            d.deserialize_any(self)
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(None)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            Ok(None)
+        }
+    }
+    d.deserialize_any(V)
+}
+
+/// 表示専用の浮動小数を寛容に読む（型違い・非有限値は None）。
+fn opt_f64<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    struct V;
+    impl<'de> Visitor<'de> for V {
+        type Value = Option<f64>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("任意の数値")
+        }
+        fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
+            Ok(v.is_finite().then_some(v))
+        }
+        fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+            Ok(Some(v as f64))
+        }
+        fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+            Ok(Some(v as f64))
+        }
+        fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            d.deserialize_any(self)
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(None)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            Ok(None)
+        }
+    }
+    d.deserialize_any(V)
+}
+
+/// 表示専用のテクスチャ参照有無を寛容に読む（オブジェクトなら true、ほかは中身を飛ばして false）。
+fn opt_tex_present<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    struct V;
+    impl<'de> Visitor<'de> for V {
+        type Value = bool;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("任意のテクスチャ参照")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            Ok(true)
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(false)
+        }
+        fn visit_bool<E: de::Error>(self, _: bool) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_i64<E: de::Error>(self, _: i64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_u64<E: de::Error>(self, _: u64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_f64<E: de::Error>(self, _: f64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_str<E: de::Error>(self, _: &str) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_none<E: de::Error>(self) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_unit<E: de::Error>(self) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<bool, D::Error> {
+            d.deserialize_any(self)
+        }
+    }
+    d.deserialize_any(V)
+}
+
+/// 配列要素数だけを寛容に数える（配列以外は 0）。
+fn opt_seq_len<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    struct V;
+    impl<'de> Visitor<'de> for V {
+        type Value = u32;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("任意の配列")
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<u32, A::Error> {
+            let mut n = 0u32;
+            while seq.next_element::<IgnoredAny>()?.is_some() {
+                n = n.saturating_add(1);
+            }
+            Ok(n)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<u32, A::Error> {
+            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            Ok(0)
+        }
+        fn visit_bool<E: de::Error>(self, _: bool) -> Result<u32, E> {
+            Ok(0)
+        }
+        fn visit_i64<E: de::Error>(self, _: i64) -> Result<u32, E> {
+            Ok(0)
+        }
+        fn visit_u64<E: de::Error>(self, _: u64) -> Result<u32, E> {
+            Ok(0)
+        }
+        fn visit_f64<E: de::Error>(self, _: f64) -> Result<u32, E> {
+            Ok(0)
+        }
+        fn visit_str<E: de::Error>(self, _: &str) -> Result<u32, E> {
+            Ok(0)
+        }
+        fn visit_none<E: de::Error>(self) -> Result<u32, E> {
+            Ok(0)
+        }
+        fn visit_unit<E: de::Error>(self) -> Result<u32, E> {
+            Ok(0)
+        }
+        fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<u32, D::Error> {
+            d.deserialize_any(self)
+        }
+    }
+    d.deserialize_any(V)
+}
+
+#[derive(Debug, Default)]
 pub(crate) struct AnimationDef {
-    pub name: Option<Short<128>>,
-    pub channels: Vec<IgnoredAny>,
-    pub samplers: Vec<IgnoredAny>,
+    pub name: Option<String>,
+    pub channels: u32,
+    pub samplers: u32,
+}
+
+impl<'de> Deserialize<'de> for AnimationDef {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct LenWrap(u32);
+        impl<'de> Deserialize<'de> for LenWrap {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                opt_seq_len(d).map(LenWrap)
+            }
+        }
+        struct NameWrap(Option<String>);
+        impl<'de> Deserialize<'de> for NameWrap {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                opt_short_128(d).map(NameWrap)
+            }
+        }
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = AnimationDef;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("任意のアニメーション定義")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<AnimationDef, A::Error> {
+                let mut out = AnimationDef::default();
+                while let Some(key) = map.next_key::<Short<16>>()? {
+                    match &*key {
+                        "name" => out.name = map.next_value::<NameWrap>()?.0,
+                        "channels" => out.channels = map.next_value::<LenWrap>()?.0,
+                        "samplers" => out.samplers = map.next_value::<LenWrap>()?.0,
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(out)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<AnimationDef, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(AnimationDef::default())
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<AnimationDef, E> {
+                Ok(AnimationDef::default())
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<AnimationDef, E> {
+                Ok(AnimationDef::default())
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<AnimationDef, E> {
+                Ok(AnimationDef::default())
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<AnimationDef, E> {
+                Ok(AnimationDef::default())
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<AnimationDef, E> {
+                Ok(AnimationDef::default())
+            }
+            fn visit_none<E: de::Error>(self) -> Result<AnimationDef, E> {
+                Ok(AnimationDef::default())
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<AnimationDef, E> {
+                Ok(AnimationDef::default())
+            }
+            fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<AnimationDef, D::Error> {
+                d.deserialize_any(self)
+            }
+        }
+        d.deserialize_any(V)
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct MeshDef {
-    pub name: Option<Short<128>>,
+    #[serde(deserialize_with = "opt_short_128")]
+    pub name: Option<String>,
     pub primitives: Vec<PrimitiveDef>,
 }
 
@@ -629,9 +898,11 @@ pub(crate) struct BufferDef {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct MaterialDef {
-    pub name: Option<Short<128>>,
+    #[serde(deserialize_with = "opt_short_128")]
+    pub name: Option<String>,
     pub pbr_metallic_roughness: Option<PbrDef>,
-    pub normal_texture: Option<TextureInfoDef>,
+    #[serde(deserialize_with = "opt_tex_present")]
+    pub normal_texture: bool,
     pub alpha_mode: Option<Short<16>>,
     pub alpha_cutoff: Option<f64>,
     pub double_sided: bool,
@@ -644,9 +915,12 @@ pub(crate) struct MaterialDef {
 pub(crate) struct PbrDef {
     pub base_color_factor: Option<[f64; 4]>,
     pub base_color_texture: Option<TextureInfoDef>,
+    #[serde(deserialize_with = "opt_f64")]
     pub metallic_factor: Option<f64>,
+    #[serde(deserialize_with = "opt_f64")]
     pub roughness_factor: Option<f64>,
-    pub metallic_roughness_texture: Option<TextureInfoDef>,
+    #[serde(deserialize_with = "opt_tex_present")]
+    pub metallic_roughness_texture: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]

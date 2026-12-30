@@ -34,12 +34,22 @@ function boundsText(
   min: readonly (number | null)[] | null,
   max: readonly (number | null)[] | null,
 ): string {
-  if (!min || !max || min.length < 3 || max.length < 3) {
+  if (
+    !min ||
+    !max ||
+    min.length < 3 ||
+    max.length < 3 ||
+    min.some((v) => typeof v !== 'number' || !Number.isFinite(v)) ||
+    max.some((v) => typeof v !== 'number' || !Number.isFinite(v))
+  ) {
     return t.none;
   }
-  const dx = Math.abs((max[0] ?? 0) - (min[0] ?? 0));
-  const dy = Math.abs((max[1] ?? 0) - (min[1] ?? 0));
-  const dz = Math.abs((max[2] ?? 0) - (min[2] ?? 0));
+  const dx = Math.abs((max[0] as number) - (min[0] as number));
+  const dy = Math.abs((max[1] as number) - (min[1] as number));
+  const dz = Math.abs((max[2] as number) - (min[2] as number));
+  if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dz)) {
+    return t.none;
+  }
   return t.modelDetailsBoundsValue(formatNum(dx), formatNum(dy), formatNum(dz));
 }
 
@@ -161,7 +171,9 @@ function DetailsContent({ details }: { details: ModelDetailsDto }) {
         <p className={styles.note}>
           {details.interactiveEligible
             ? t.modelDetailsInteractiveOk
-            : t.modelDetailsInteractiveFallback(fallbackText)}
+            : details.fallbackReason === 'unsupported'
+              ? t.modelDetailsInteractiveUnsupported(fallbackText)
+              : t.modelDetailsInteractiveFallback(fallbackText)}
         </p>
       </div>
 

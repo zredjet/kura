@@ -8,25 +8,31 @@
 //!   拡張機能・対話可否をオンデマンドで返す（DB マイグレーション不要）。
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Arc;
 
-use kura_engine::budget::{Class, Lease};
+use kura_engine::budget::{Class, Lease, MemoryBudget};
 use kura_engine::codec::Encoder;
 use kura_engine::codec::png::PngCodec;
 /// 3D モデルの詳細型（`src-tauri` は `kura-engine` を直接引かずここから使う）。
 pub use kura_engine::model::{AnimationDetail, MaterialDetail, MeshDetail, ModelDetails};
 
+use kura_engine::EngineError;
 use kura_engine::model::{
-    INTERACTIVE_MODEL_LIMITS, ModelLimits, RenderOptions, ViewDir,
-    build_interactive_mesh_pack_monitored, inspect_glb_details, load_scene, read_info, render,
+    INTERACTIVE_MODEL_LIMITS, KMSH_HEADER_BYTES, KMSH_VERTEX_BYTES, ModelLimits, RenderOptions,
+    ViewDir, build_interactive_mesh_pack_monitored, estimate_glb_json_heap,
+    inspect_glb_details_with_source_len, load_scene, read_info, render,
 };
-use kura_engine::{EngineError, NoMonitor};
 
 use crate::edit::EngineServices;
 use crate::library::Layout;
 use crate::serve::{ModelSource, model_source};
+
+/// glb の見出し（12 バイト）と最初の塊の見出し（8 バイト）。
+const GLB_HEAD: usize = 20;
+/// glb の JSON の塊の種類（"JSON"）。
+const CHUNK_JSON: u32 = 0x4E4F_534A;
 
 /// `KMSH` バイナリパックの形式版（HTTP ヘッダ `X-Kura-Mesh-Version`）。
 pub const MESH_VERSION: u32 = kura_engine::model::KMSH_VERSION;
@@ -122,25 +128,111 @@ fn grow_lease(
     }
 }
 
-fn read_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, ModelServeError> {
-    let file = File::open(path).map_err(|err| {
+struct GlbHead {
+    file: File,
+    head: [u8; GLB_HEAD],
+    json_len: u64,
+    is_json_chunk: bool,
+    source_len: u64,
+}
+
+fn open_glb_head(
+    path: &Path,
+    max_file_bytes: u64,
+    max_json_bytes: u64,
+) -> Result<GlbHead, ModelServeError> {
+    let mut file = File::open(path).map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             ModelServeError::NotFound(path.display().to_string())
         } else {
             ModelServeError::Failed(err.to_string())
         }
     })?;
-    let len = file
+    let source_len = file
         .metadata()
         .map_err(|e| ModelServeError::Failed(e.to_string()))?
         .len();
-    if len > max_bytes {
+    if source_len > max_file_bytes {
         return Err(ModelServeError::TooLarge(format!(
-            "ファイルが上限を超えています（{len} / {max_bytes} バイト）"
+            "ファイルが上限を超えています（{source_len} / {max_file_bytes} バイト）"
         )));
     }
+    let mut head = [0u8; GLB_HEAD];
+    file.read_exact(&mut head)
+        .map_err(|_| ModelServeError::Failed("glb の見出しが短すぎます".into()))?;
+    let word = |at: usize| u32::from_le_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+    let is_json_chunk = word(16) == CHUNK_JSON;
+    let json_len = if is_json_chunk {
+        let len = u64::from(word(12));
+        if len > max_json_bytes {
+            return Err(ModelServeError::TooLarge(format!(
+                "glb の JSON が大きすぎます（{len} / {max_json_bytes} バイト）"
+            )));
+        }
+        let total = (GLB_HEAD as u64).saturating_add(len);
+        if total > source_len {
+            return Err(ModelServeError::Failed(
+                "JSON の塊がファイルを超えます".into(),
+            ));
+        }
+        len
+    } else {
+        0
+    };
+    Ok(GlbHead {
+        file,
+        head,
+        json_len,
+        is_json_chunk,
+        source_len,
+    })
+}
+
+/// 見出しと JSON の塊だけを読み（BIN は読まない）、`estimate_glb_json_heap` で見積もった確保量を
+/// `serde_json` 実行前に `MemoryBudget` へ計上する。
+fn read_json_chunk_leased(
+    glb: &mut GlbHead,
+    budget: &Arc<MemoryBudget>,
+    limits: &ModelLimits,
+) -> Result<(Vec<u8>, Lease), ModelServeError> {
+    let total = (GLB_HEAD as u64).saturating_add(glb.json_len);
+    let mut lease = acquire_initial(budget, total)?;
+    if !glb.is_json_chunk {
+        let bytes = glb.head.to_vec();
+        let json_heap = estimate_glb_json_heap(&bytes, limits).map_err(map_engine_err)?;
+        grow_lease(&mut lease, budget, total.saturating_add(json_heap))?;
+        return Ok((bytes, lease));
+    }
+    let total_usize = usize::try_from(total)
+        .map_err(|_| ModelServeError::Failed("JSON の塊がファイルを超えます".into()))?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(total_usize)
+        .map_err(|_| ModelServeError::TooLarge("glb の JSON を読む領域を確保できません".into()))?;
+    bytes.extend_from_slice(&glb.head);
+    (&mut glb.file)
+        .take(glb.json_len)
+        .read_to_end(&mut bytes)
+        .map_err(|e| ModelServeError::Failed(e.to_string()))?;
+    if bytes.len() != total_usize {
+        return Err(ModelServeError::Failed(
+            "JSON の塊が途中で切れています".into(),
+        ));
+    }
+    let total_u32 = u32::try_from(total)
+        .map_err(|_| ModelServeError::Failed("glb の JSON が大きすぎます".into()))?;
+    bytes[8..12].copy_from_slice(&total_u32.to_le_bytes());
+    let json_heap = estimate_glb_json_heap(&bytes, limits).map_err(map_engine_err)?;
+    grow_lease(&mut lease, budget, total.saturating_add(json_heap))?;
+    Ok((bytes, lease))
+}
+
+/// すでに開いているハンドルを先頭へ巻き戻し、`max_bytes`（=`source_len`）まで読む（TOCTOU で予算外読込を防ぐ）。
+fn read_full_from_open(file: &mut File, max_bytes: u64) -> Result<Vec<u8>, ModelServeError> {
+    file.seek(SeekFrom::Start(0))
+        .map_err(|e| ModelServeError::Failed(e.to_string()))?;
     let mut buf = Vec::new();
-    buf.try_reserve_exact(usize::try_from(len).unwrap_or(0))
+    buf.try_reserve_exact(usize::try_from(max_bytes).unwrap_or(0))
         .map_err(|_| ModelServeError::TooLarge("ファイルを読み込む領域を確保できません".into()))?;
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut buf)
@@ -154,16 +246,6 @@ fn read_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, ModelServeError>
     Ok(buf)
 }
 
-fn file_len(path: &Path) -> Result<u64, ModelServeError> {
-    std::fs::metadata(path).map(|m| m.len()).map_err(|err| {
-        if err.kind() == std::io::ErrorKind::NotFound {
-            ModelServeError::NotFound(path.display().to_string())
-        } else {
-            ModelServeError::Failed(err.to_string())
-        }
-    })
-}
-
 fn lookup_glb(layout: &Layout, hash: &str) -> Result<std::path::PathBuf, ModelServeError> {
     match model_source(layout, hash) {
         ModelSource::Missing => Err(ModelServeError::NotFound(hash.to_string())),
@@ -175,6 +257,7 @@ fn lookup_glb(layout: &Layout, hash: &str) -> Result<std::path::PathBuf, ModelSe
 }
 
 /// オンデマンドで `.glb` の詳細情報（メッシュ・材質・アニメーション・拡張機能・対話可否）を読む。
+/// 見出しと JSON の塊だけを読み（BIN は読まない）、実ファイルサイズ `source_len` で対話上限を判定する。
 pub fn inspect_details(
     engine: &EngineServices,
     layout: &Layout,
@@ -188,21 +271,15 @@ pub fn inspect_details(
     }
     let path = lookup_glb(layout, hash)?;
     let limits = ModelLimits::default();
-    let len = file_len(&path)?;
-    if len > limits.max_file_bytes {
-        return Err(ModelServeError::TooLarge(format!(
-            "ファイルが上限を超えています（{len} / {} バイト）",
-            limits.max_file_bytes
-        )));
-    }
+    let mut glb = open_glb_head(&path, limits.max_file_bytes, limits.max_json_bytes)?;
     let runtime = engine
         .runtime()
         .map_err(|e| ModelServeError::Unavailable(e.to_string()))?;
-    let budget = runtime.budget();
-    let _lease = acquire_initial(budget, len.saturating_add(4 << 20))?;
-    let bytes = read_bounded(&path, limits.max_file_bytes)?;
-    let details = inspect_glb_details(&bytes, &limits).map_err(map_engine_err)?;
-    drop(bytes);
+    let (json_bytes, lease) = read_json_chunk_leased(&mut glb, runtime.budget(), &limits)?;
+    let details = inspect_glb_details_with_source_len(&json_bytes, glb.source_len, &limits)
+        .map_err(map_engine_err)?;
+    drop(json_bytes);
+    drop(lease);
     Ok(details)
 }
 
@@ -214,22 +291,20 @@ pub fn serve_mesh(
 ) -> Result<Vec<u8>, ModelServeError> {
     let path = lookup_glb(layout, hash)?;
     let interactive = INTERACTIVE_MODEL_LIMITS;
-    let len = file_len(&path)?;
-    if len > interactive.max_source_bytes {
-        return Err(ModelServeError::TooLarge(format!(
-            "対話表示のファイル上限を超えています（{len} / {} バイト）",
-            interactive.max_source_bytes
-        )));
-    }
+    let model_limits = interactive.to_model_limits();
+    let mut glb = open_glb_head(
+        &path,
+        interactive.max_source_bytes,
+        model_limits.max_json_bytes,
+    )?;
     let runtime = engine
         .runtime()
         .map_err(|e| ModelServeError::Unavailable(e.to_string()))?;
     let budget = runtime.budget();
-    let mut lease = acquire_initial(budget, len.saturating_add(2 << 20))?;
-    let bytes = read_bounded(&path, interactive.max_source_bytes)?;
+    let (json_bytes, mut lease) = read_json_chunk_leased(&mut glb, budget, &model_limits)?;
 
-    let model_limits = interactive.to_model_limits();
-    let info = read_info(&bytes, &model_limits).map_err(map_engine_err)?;
+    let info = read_info(&json_bytes, &model_limits).map_err(map_engine_err)?;
+    drop(json_bytes);
     if !info.unsupported.is_empty() {
         return Err(ModelServeError::Unsupported(format!(
             "描けない 3D モデルです（{}）",
@@ -254,21 +329,21 @@ pub fn serve_mesh(
         ));
     }
 
-    let tex_est = if info.images == 0 {
-        0
+    let geom_payload = (KMSH_HEADER_BYTES as u64)
+        .saturating_add(info.vertices.saturating_mul(KMSH_VERTEX_BYTES as u64))
+        .saturating_add(info.triangles.saturating_mul(12));
+    let payload_est = if info.images == 0 {
+        geom_payload
     } else {
-        interactive.max_total_texture_bytes.saturating_add(16 << 20)
+        interactive.max_payload_bytes
     };
-    let geom_est = info
-        .vertices
-        .saturating_mul(128)
-        .saturating_add(info.triangles.saturating_mul(52));
-    let need = len
-        .saturating_add(info.json_heap)
-        .saturating_add(geom_est)
-        .saturating_add(tex_est);
+    let need = glb
+        .source_len
+        .saturating_add(info.estimate_load_bytes(&model_limits))
+        .saturating_add(payload_est);
     grow_lease(&mut lease, budget, need)?;
 
+    let bytes = read_full_from_open(&mut glb.file, glb.source_len)?;
     let cancel = engine.closing();
     let pack = runtime
         .preview(|_| build_interactive_mesh_pack_monitored(&bytes, &interactive, cancel))
@@ -289,13 +364,7 @@ pub fn serve_orbit(
 ) -> Result<Vec<u8>, ModelServeError> {
     let path = lookup_glb(layout, hash)?;
     let limits = ModelLimits::default();
-    let len = file_len(&path)?;
-    if len > limits.max_file_bytes {
-        return Err(ModelServeError::TooLarge(format!(
-            "ファイルが上限を超えています（{len} / {} バイト）",
-            limits.max_file_bytes
-        )));
-    }
+    let mut glb = open_glb_head(&path, limits.max_file_bytes, limits.max_json_bytes)?;
     let yaw = yaw_deg.clamp(ORBIT_MIN_YAW, ORBIT_MAX_YAW);
     let pitch = pitch_deg.clamp(ORBIT_MIN_PITCH, ORBIT_MAX_PITCH);
     let size = width.clamp(ORBIT_MIN_DIM, ORBIT_MAX_DIM);
@@ -305,10 +374,10 @@ pub fn serve_orbit(
         .runtime()
         .map_err(|e| ModelServeError::Unavailable(e.to_string()))?;
     let budget = runtime.budget();
-    let mut lease = acquire_initial(budget, len.saturating_add(2 << 20))?;
-    let bytes = read_bounded(&path, limits.max_file_bytes)?;
+    let (json_bytes, mut lease) = read_json_chunk_leased(&mut glb, budget, &limits)?;
 
-    let info = read_info(&bytes, &limits).map_err(map_engine_err)?;
+    let info = read_info(&json_bytes, &limits).map_err(map_engine_err)?;
+    drop(json_bytes);
     if !info.unsupported.is_empty() {
         return Err(ModelServeError::Unsupported(format!(
             "描けない 3D モデルです（{}）",
@@ -323,30 +392,23 @@ pub fn serve_orbit(
             pitch_deg: pitch,
         },
     };
-    let tex_est = if info.images == 0 {
-        0
-    } else {
-        // ソフトウェア描画のテクスチャ展開上限を安全に見積もる
-        u64::from(info.images)
-            .min(limits.max_textures)
-            .saturating_mul(
-                u64::from(limits.max_texture_dim).saturating_mul(u64::from(limits.max_texture_dim))
-                    * 4,
-            )
-            .saturating_add(16 << 20)
-    };
     let render_buf = u64::from(size)
         .saturating_mul(u64::from(size))
         .saturating_mul(u64::from(samples) * u64::from(samples))
-        .saturating_mul(20);
-    let need = len
-        .saturating_add(info.json_heap)
-        .saturating_add(info.vertices.saturating_mul(96))
-        .saturating_add(info.triangles.saturating_mul(40))
-        .saturating_add(tex_est)
+        .saturating_mul(20)
+        .saturating_add(
+            u64::from(size)
+                .saturating_mul(u64::from(size))
+                .saturating_mul(8),
+        );
+    let need = glb
+        .source_len
+        .saturating_add(info.estimate_load_bytes(&limits))
         .saturating_add(render_buf);
+    // BIN を読む前に予算を確保し、巨大ファイルで予算超過なら即 413/503 で拒否する
     grow_lease(&mut lease, budget, need)?;
 
+    let bytes = read_full_from_open(&mut glb.file, glb.source_len)?;
     let cancel = engine.closing();
     let png = runtime
         .preview(|_| -> Result<Vec<u8>, EngineError> {
@@ -359,7 +421,7 @@ pub fn serve_orbit(
                 "png",
                 &serde_json::json!({ "compression": "fast" }),
                 &mut out,
-                &NoMonitor,
+                cancel,
             )?;
             Ok(out)
         })
@@ -384,14 +446,16 @@ mod tests {
 
     const HASH_GLB: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const HASH_PNG: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    const HASH_TEX: &str = "1122334455667788112233445566778811223344556677881122334455667788";
+    const HASH_SPARSE: &str = "9988776655443322998877665544332299887766554433229988776655443322";
 
-    struct Factory;
+    struct Factory(u64);
 
     impl EngineFactory for Factory {
         fn runtime_config(&self) -> RuntimeConfig {
             RuntimeConfig {
                 cores: Some(2),
-                budget: Some(128 << 20),
+                budget: Some(self.0),
                 ..RuntimeConfig::default()
             }
         }
@@ -407,11 +471,11 @@ mod tests {
         std::fs::write(&path, bytes).unwrap();
     }
 
-    fn cube_glb() -> Vec<u8> {
+    fn sample(name: &str) -> Vec<u8> {
         sample_glbs()
             .unwrap()
             .into_iter()
-            .find(|(n, _)| *n == "cube")
+            .find(|(n, _)| *n == name)
             .unwrap()
             .1
     }
@@ -420,9 +484,9 @@ mod tests {
     fn serves_mesh_orbit_details_and_error_statuses() {
         let dir = tempfile::tempdir().unwrap();
         let layout = Layout::new(dir.path());
-        let engine = EngineServices::new(Arc::new(Factory), layout.staging_dir());
+        let engine = EngineServices::new(Arc::new(Factory(128 << 20)), layout.staging_dir());
 
-        write_blob(&layout, HASH_GLB, "glb", &cube_glb());
+        write_blob(&layout, HASH_GLB, "glb", &sample("cube"));
         write_blob(&layout, HASH_PNG, "png", b"not-a-glb");
 
         // 404 & 415
@@ -492,5 +556,63 @@ mod tests {
                 .status(),
             503
         );
+    }
+
+    #[test]
+    fn inspect_details_reads_only_json_and_orbit_rejects_huge_bin_before_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path());
+        // 予算 128 MiB に対して実ファイル 200 MiB（スパース）の glb
+        let mut cube = sample("cube");
+        let sparse_len: u64 = 200 << 20;
+        cube[8..12].copy_from_slice(&(sparse_len as u32).to_le_bytes());
+        let h = parse_hex32(HASH_SPARSE).unwrap();
+        let path = layout.content_path(&h, "glb");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let f = std::fs::File::create(&path).unwrap();
+        std::io::Write::write_all(&mut &f, &cube).unwrap();
+        f.set_len(sparse_len).unwrap();
+
+        let small_engine = EngineServices::new(Arc::new(Factory(128 << 20)), layout.staging_dir());
+        // inspect_details は BIN を読まず JSON だけで成功し、実サイズ 200 MiB を source_too_large と判定する
+        let details = inspect_details(&small_engine, &layout, HASH_SPARSE, "glb").unwrap();
+        assert_eq!(details.vertices, 24);
+        assert!(!details.interactive_eligible);
+        assert_eq!(details.fallback_reason.as_deref(), Some("source_too_large"));
+
+        // serve_orbit は BIN 読込前に予算超過（413）で拒否する
+        assert_eq!(
+            serve_orbit(&small_engine, &layout, HASH_SPARSE, 0, 0, 128)
+                .unwrap_err()
+                .status(),
+            413
+        );
+    }
+
+    #[test]
+    fn textured_glb_reserves_estimate_load_bytes_in_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path());
+        write_blob(&layout, HASH_TEX, "glb", &sample("textured_quad"));
+
+        // 128 MiB 予算では estimate_load_bytes（max_texture_pixels * 16 = 256 MiB 含む）で 413 拒否
+        let tight = EngineServices::new(Arc::new(Factory(128 << 20)), layout.staging_dir());
+        assert_eq!(
+            serve_mesh(&tight, &layout, HASH_TEX).unwrap_err().status(),
+            413
+        );
+        assert_eq!(
+            serve_orbit(&tight, &layout, HASH_TEX, 0, 0, 128)
+                .unwrap_err()
+                .status(),
+            413
+        );
+
+        // 512 MiB 予算なら正常に KMSH v1 と PNG を返す
+        let ample = EngineServices::new(Arc::new(Factory(512 << 20)), layout.staging_dir());
+        let pack = serve_mesh(&ample, &layout, HASH_TEX).unwrap();
+        assert_eq!(&pack[..4], KMSH_MAGIC);
+        let png = serve_orbit(&ample, &layout, HASH_TEX, 15, 10, 128).unwrap();
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
     }
 }

@@ -128,4 +128,25 @@ describe('ModelDetailsSection', () => {
     expect(screen.queryByText('StaleMesh')).toBeNull();
     expect(screen.getByText('SecondMesh')).toBeInTheDocument();
   });
+
+  it('境界に null を含む場合は — を表示し、unsupported 時はソフトウェア描画と誤記しない', async () => {
+    vi.mocked(getModelDetails).mockResolvedValueOnce(
+      sampleDetails({
+        boundsMin: [null, 0, 0],
+        boundsMax: [1, 1, 1],
+        interactiveEligible: false,
+        fallbackReason: 'unsupported',
+      }),
+    );
+    render(<ModelDetailsSection itemId={77} />);
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          ja.asset.modelDetailsInteractiveUnsupported(ja.asset.modelFallbackReasons.unsupported!),
+        ),
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByText(ja.asset.none)).toBeInTheDocument();
+    expect(screen.queryByText(/ソフトウェア描画/)).toBeNull();
+  });
 });

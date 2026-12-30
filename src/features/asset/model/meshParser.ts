@@ -9,17 +9,19 @@ export const KMSH_HEADER_BYTES = 32;
 export const KMSH_SUBMESH_BYTES = 80;
 export const KMSH_TEXTURE_BYTES = 16;
 export const KMSH_VERTEX_FLOATS = 8;
-export const KMSH_VERTEX_BYTES = KMSH_VERTEX_FLOATS * 4;
+export const KMSH_VERTEX_BYTES = 36;
 
 export const KMSH_FLAG_DOUBLE_SIDED = 1;
 export const KMSH_FLAG_UNLIT = 2;
 export const KMSH_FLAG_NEAREST = 4;
+export const KMSH_FLAG_FLAT_NORMALS = 8;
 
 export type AlphaModeCode = 0 | 1 | 2;
 export type WrapModeCode = 0 | 1 | 2;
 
 export interface ParsedSubmesh {
-  vertices: Float32Array;
+  /** 36 bytes/頂点のインターリーブ生バイト列（pos3 + normal3 + uv2 + color4 u8）。 */
+  vertexData: Uint8Array;
   vertexCount: number;
   indices: Uint32Array;
   indexCount: number;
@@ -31,6 +33,7 @@ export interface ParsedSubmesh {
   doubleSided: boolean;
   unlit: boolean;
   nearestFilter: boolean;
+  flatNormals: boolean;
   textureIndex: number;
   wrapS: WrapModeCode;
   wrapT: WrapModeCode;
@@ -183,7 +186,7 @@ export function parseMeshPack(buffer: ArrayBuffer): ParsedMeshPack {
     assertRange(totalLen, vertexOffset, vertexBytes, `サブメッシュ ${i} 頂点データ`);
     assertRange(totalLen, indexOffset, indexBytes, `サブメッシュ ${i} 索引データ`);
 
-    const vertices = new Float32Array(buffer, vertexOffset, vertexCount * KMSH_VERTEX_FLOATS);
+    const vertexData = new Uint8Array(buffer, vertexOffset, vertexBytes);
     const indices = new Uint32Array(buffer, indexOffset, indexCount);
     for (let k = 0; k < indexCount; k += 1) {
       const idx = indices[k] ?? 0;
@@ -220,13 +223,33 @@ export function parseMeshPack(buffer: ArrayBuffer): ParsedMeshPack {
     let cx = 0;
     let cy = 0;
     let cz = 0;
-    if (vertexCount > 0) {
-      for (let v = 0; v < vertexCount; v += 1) {
-        const off = v * KMSH_VERTEX_FLOATS;
-        cx += vertices[off] ?? 0;
-        cy += vertices[off + 1] ?? 0;
-        cz += vertices[off + 2] ?? 0;
+    for (let v = 0; v < vertexCount; v += 1) {
+      const vOff = vertexOffset + v * KMSH_VERTEX_BYTES;
+      const px = view.getFloat32(vOff, true);
+      const py = view.getFloat32(vOff + 4, true);
+      const pz = view.getFloat32(vOff + 8, true);
+      const nx = view.getFloat32(vOff + 12, true);
+      const ny = view.getFloat32(vOff + 16, true);
+      const nz = view.getFloat32(vOff + 20, true);
+      const u = view.getFloat32(vOff + 24, true);
+      const vCoord = view.getFloat32(vOff + 28, true);
+      if (
+        !Number.isFinite(px) ||
+        !Number.isFinite(py) ||
+        !Number.isFinite(pz) ||
+        !Number.isFinite(nx) ||
+        !Number.isFinite(ny) ||
+        !Number.isFinite(nz) ||
+        !Number.isFinite(u) ||
+        !Number.isFinite(vCoord)
+      ) {
+        throw new MeshParseError(`サブメッシュ ${i} の頂点 ${v} に非有限値が含まれています`);
       }
+      cx += px;
+      cy += py;
+      cz += pz;
+    }
+    if (vertexCount > 0) {
       cx /= vertexCount;
       cy /= vertexCount;
       cz /= vertexCount;
@@ -235,7 +258,7 @@ export function parseMeshPack(buffer: ArrayBuffer): ParsedMeshPack {
     sumVertices += vertexCount;
     sumIndices += indexCount;
     submeshes.push({
-      vertices,
+      vertexData,
       vertexCount,
       indices,
       indexCount,
@@ -247,6 +270,7 @@ export function parseMeshPack(buffer: ArrayBuffer): ParsedMeshPack {
       doubleSided: (flags & KMSH_FLAG_DOUBLE_SIDED) !== 0,
       unlit: (flags & KMSH_FLAG_UNLIT) !== 0,
       nearestFilter: (flags & KMSH_FLAG_NEAREST) !== 0,
+      flatNormals: (flags & KMSH_FLAG_FLAT_NORMALS) !== 0,
       textureIndex,
       wrapS,
       wrapT,

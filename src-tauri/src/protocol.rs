@@ -100,6 +100,7 @@ pub fn respond(
     let served = session.as_ref().map(|s| Served {
         layout: s.library().layout(),
         engine: s.engine(),
+        db: Some(s.library().db()),
     });
     let response = reply(served.as_ref(), request, origin, head);
     tracing::debug!(
@@ -120,10 +121,11 @@ pub fn respond(
     response
 }
 
-/// 開いているライブラリのうち、kura:// が使うもの（ファイルの置き場所と、試聴の PCM を読むエンジン）。
+/// 開いているライブラリのうち、kura:// が使うもの（ファイルの置き場所・エンジン・DB）。
 struct Served<'a> {
     layout: &'a Layout,
     engine: Option<&'a Arc<EngineServices>>,
+    db: Option<&'a kura_core::db::Db>,
 }
 
 /// ライブラリ（開いていなければ None で 503）から答え、main への応答のヘッダを付ける。
@@ -494,6 +496,14 @@ fn wave_response(
     bytes_response(body, "image/png", cache_control, head)
 }
 
+fn ensure_registered_model(served: &Served<'_>, hash: &str) -> bool {
+    let Some(db) = served.db else {
+        return false;
+    };
+    db.read(|conn| Ok(kura_core::serve::is_registered_model_hash(conn, hash)))
+        .unwrap_or(false)
+}
+
 /// 3D モデルの対話表示バイナリパック（`/model/{hash}/mesh`：`KMSH` v1）。上限超過は 413。
 fn model_mesh_response(
     served: &Served<'_>,
@@ -501,6 +511,9 @@ fn model_mesh_response(
     cache_control: Option<&str>,
     head: bool,
 ) -> Response<Vec<u8>> {
+    if !ensure_registered_model(served, hash) {
+        return empty(StatusCode::NOT_FOUND);
+    }
     let Some(engine) = served.engine else {
         return empty(StatusCode::SERVICE_UNAVAILABLE);
     };
@@ -530,6 +543,9 @@ fn model_orbit_response(
     cache_control: Option<&str>,
     head: bool,
 ) -> Response<Vec<u8>> {
+    if !ensure_registered_model(served, hash) {
+        return empty(StatusCode::NOT_FOUND);
+    }
     let Some(engine) = served.engine else {
         return empty(StatusCode::SERVICE_UNAVAILABLE);
     };
@@ -803,7 +819,7 @@ mod tests {
         );
         assert_eq!(
             header_of(r, "access-control-expose-headers").as_deref(),
-            Some("Content-Range, Accept-Ranges, Content-Length"),
+            Some("Content-Range, Accept-Ranges, Content-Length, X-Kura-Mesh-Version"),
             "{what}"
         );
         assert_eq!(
@@ -893,6 +909,7 @@ mod tests {
         let served = Served {
             layout: &layout,
             engine: None,
+            db: None,
         };
         let r = answer(
             Some(&served),
@@ -959,6 +976,7 @@ mod tests {
             let served = layout.map(|layout| Served {
                 layout,
                 engine: None,
+                db: None,
             });
             let r = reply(served.as_ref(), &req, &origin, false);
             assert_eq!(r.status(), status, "{what}");
@@ -973,6 +991,7 @@ mod tests {
         let served = Served {
             layout: &layout,
             engine: None,
+            db: None,
         };
         let r = reply(Some(&served), &request("GET", &file, &[]), &origin, false);
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -1033,10 +1052,12 @@ mod tests {
         let with = Served {
             layout: &layout,
             engine: Some(&engine),
+            db: None,
         };
         let without = Served {
             layout: &layout,
             engine: None,
+            db: None,
         };
         let audio = place_wav(&layout);
         let get = |served: &Served<'_>, path: String| {
@@ -1137,10 +1158,12 @@ mod tests {
         let with = Served {
             layout: &layout,
             engine: Some(&engine),
+            db: None,
         };
         let without = Served {
             layout: &layout,
             engine: None,
+            db: None,
         };
         let get = |served: &Served<'_>, path: String| {
             reply(Some(served), &request("GET", &path, &[]), &origin, false)
@@ -1287,6 +1310,7 @@ mod tests {
         let with = Served {
             layout: session.library().layout(),
             engine: session.engine(),
+            db: Some(session.library().db()),
         };
         let get = |served: &Served<'_>, path: String| {
             reply(Some(served), &request("GET", &path, &[]), &origin, false)
@@ -1325,6 +1349,7 @@ mod tests {
         let without = Served {
             layout: session.library().layout(),
             engine: None,
+            db: Some(session.library().db()),
         };
         for (what, served, path, status) in [
             (
@@ -1471,6 +1496,7 @@ mod tests {
         let with = Served {
             layout: session.library().layout(),
             engine: session.engine(),
+            db: Some(session.library().db()),
         };
         let get = |served: &Served<'_>, path: String| {
             reply(Some(served), &request("GET", &path, &[]), &origin, false)
@@ -1564,6 +1590,7 @@ mod tests {
         let no_engine = Served {
             layout: session.library().layout(),
             engine: None,
+            db: Some(session.library().db()),
         };
         assert_eq!(
             get(&no_engine, format!("/edit/{s}/spec/{key}/sum/0/0")).status(),
@@ -1580,6 +1607,7 @@ mod tests {
         let without = Served {
             layout: session.library().layout(),
             engine: None,
+            db: Some(session.library().db()),
         };
         for (what, served, path, status) in [
             (
@@ -1734,6 +1762,7 @@ mod tests {
         let served = Served {
             layout: &layout,
             engine: None,
+            db: None,
         };
         for origin in [
             release(),
@@ -1880,10 +1909,12 @@ mod tests {
         let with = Served {
             layout: session.library().layout(),
             engine: session.engine(),
+            db: Some(session.library().db()),
         };
         let without = Served {
             layout: session.library().layout(),
             engine: None,
+            db: Some(session.library().db()),
         };
         let get = |served: &Served<'_>, path: String| {
             reply(Some(served), &request("GET", &path, &[]), &origin, false)
@@ -2096,20 +2127,28 @@ mod tests {
 
     #[test]
     fn serves_model_mesh_and_orbit_with_limits_and_origin_gates() {
-        let (_dir, layout) = library();
+        let dir = tempfile::tempdir().unwrap();
+        let services = kura_core::library::Services::new(Arc::new(kura_core::media::NoBackend))
+            .with_engine(Arc::new(Factory));
+        let session = kura_core::library::LibrarySession::create(
+            &dir.path().join("L"),
+            Arc::new(|_| {}),
+            services,
+        )
+        .unwrap();
+        let layout = session.library().layout();
+        let db = session.library().db();
         let origin = release();
-        let engine = Arc::new(kura_core::edit::EngineServices::new(
-            Arc::new(Factory),
-            layout.staging_dir(),
-        ));
         let with = Served {
-            layout: &layout,
-            engine: Some(&engine),
+            layout,
+            engine: session.engine(),
+            db: Some(db),
         };
 
         let cube_hash = "1111111111111111111111111111111111111111111111111111111111111111";
         let big_hash = "2222222222222222222222222222222222222222222222222222222222222222";
         let missing_hash = "3333333333333333333333333333333333333333333333333333333333333333";
+        let orphan_hash = "4444444444444444444444444444444444444444444444444444444444444444";
 
         let cube_bytes = kura_engine::model::sample_glbs()
             .unwrap()
@@ -2121,6 +2160,19 @@ mod tests {
             layout.content_path(&kura_core::library::parse_hex32(cube_hash).unwrap(), "glb");
         std::fs::create_dir_all(cube_path.parent().unwrap()).unwrap();
         std::fs::write(&cube_path, &cube_bytes).unwrap();
+
+        // 非 glb ファイル（DB 上は model 登録して 415 経路を検証）
+        let mp4_path = layout.content_path(&kura_core::library::parse_hex32(HASH).unwrap(), "mp4");
+        std::fs::create_dir_all(mp4_path.parent().unwrap()).unwrap();
+        std::fs::write(&mp4_path, b"0123456789").unwrap();
+
+        // 未登録・孤立 glb ファイル（ディスクにあっても DB 未登録なら 404）
+        let orphan_path = layout.content_path(
+            &kura_core::library::parse_hex32(orphan_hash).unwrap(),
+            "glb",
+        );
+        std::fs::create_dir_all(orphan_path.parent().unwrap()).unwrap();
+        std::fs::write(&orphan_path, &cube_bytes).unwrap();
 
         // 250,000 超の頂点数を宣言する軽量 glb（413 を確認。メモリ確保しない）
         let over_json = serde_json::json!({
@@ -2138,6 +2190,21 @@ mod tests {
             layout.content_path(&kura_core::library::parse_hex32(big_hash).unwrap(), "glb");
         std::fs::create_dir_all(big_path.parent().unwrap()).unwrap();
         std::fs::write(&big_path, &over_bytes).unwrap();
+
+        // DB に model アイテムとして登録（orphan_hash は登録しない）
+        let insert_sql = format!(
+            "INSERT INTO items (hash, ext, kind, size_bytes, title, original_name, imported_at, updated_at) VALUES
+               (X'{cube_hash}', 'glb', 'model', {}, 'cube', 'cube.glb', 1, 1),
+               (X'{big_hash}', 'glb', 'model', {}, 'big', 'big.glb', 1, 1),
+               (X'{HASH}', 'mp4', 'model', 10, 'bad', 'bad.mp4', 1, 1);",
+            cube_bytes.len(),
+            over_bytes.len(),
+        );
+        db.write(move |conn| {
+            conn.execute_batch(&insert_sql)?;
+            Ok(())
+        })
+        .unwrap();
 
         // 外部 Origin は gate() で 403
         let bad_origin = gate(
@@ -2190,7 +2257,7 @@ mod tests {
             Some(mesh_ok.body().len().to_string())
         );
 
-        // 413（上限超過）・404（未存在）・415（glb 以外）
+        // 413（上限超過）・404（未存在・孤立未登録）・415（glb 以外）
         assert_eq!(
             reply(
                 Some(&with),
@@ -2205,6 +2272,26 @@ mod tests {
             reply(
                 Some(&with),
                 &request("GET", &format!("/model/{missing_hash}/mesh"), &[]),
+                &origin,
+                false
+            )
+            .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            reply(
+                Some(&with),
+                &request("GET", &format!("/model/{orphan_hash}/mesh"), &[]),
+                &origin,
+                false
+            )
+            .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            reply(
+                Some(&with),
+                &request("GET", &format!("/model/{orphan_hash}/orbit"), &[]),
                 &origin,
                 false
             )
@@ -2240,5 +2327,6 @@ mod tests {
         );
         assert_eq!(&orbit_ok.body()[..8], b"\x89PNG\r\n\x1a\n");
         assert_decorated(&orbit_ok, &origin, "model orbit 200");
+        session.close();
     }
 }

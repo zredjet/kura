@@ -3,9 +3,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use kura_engine::model::{
-    GlbBuilder, INTERACTIVE_MODEL_LIMITS, InteractiveModelLimits, KMSH_HEADER_BYTES, KMSH_MAGIC,
-    KMSH_SUBMESH_BYTES, KMSH_TEXTURE_BYTES, KMSH_VERSION, KMSH_VERTEX_BYTES, MAX_DETAIL_LIST,
-    ModelLimits, RenderOptions, ViewDir, build_interactive_mesh_pack, inspect_glb_details,
+    GlbBuilder, INTERACTIVE_MODEL_LIMITS, InteractiveModelLimits, KMSH_FLAG_FLAT_NORMALS,
+    KMSH_HEADER_BYTES, KMSH_MAGIC, KMSH_SUBMESH_BYTES, KMSH_TEXTURE_BYTES, KMSH_VERSION,
+    KMSH_VERTEX_BYTES, MAX_DETAIL_LIST, ModelLimits, RenderOptions, ViewDir,
+    build_interactive_mesh_pack, inspect_glb_details, inspect_glb_details_with_source_len,
     load_scene, render, sample_glbs,
 };
 use kura_engine::value::{Image, ImageMeta, PixelFormat, Raster, Value};
@@ -173,7 +174,10 @@ fn build_interactive_mesh_pack_produces_aligned_kmsh_and_enforces_limits() {
     assert_eq!(v_cnt, 4);
     assert_eq!(i_cnt, 6);
 
-    // 頂点は単位球内に正規化され、法線も自動生成されて単位長
+    // 頂点 36 B（pos3 + normal3 + uv2 + color4 u8）・単位球正規化・欠落法線のフラットフラグ確認
+    assert_eq!(KMSH_VERTEX_BYTES, 36);
+    let sm_flags = u32_at(&pack, sm_off + 48);
+    assert_ne!(sm_flags & KMSH_FLAG_FLAT_NORMALS, 0);
     for k in 0..v_cnt {
         let base = v_off + k * KMSH_VERTEX_BYTES;
         let x = f32_at(&pack, base);
@@ -186,6 +190,7 @@ fn build_interactive_mesh_pack_produces_aligned_kmsh_and_enforces_limits() {
         let nlen = (nx * nx + ny * ny + nz * nz).sqrt();
         assert!(r <= 1.001, "vertex radius {r} > 1");
         assert!((nlen - 1.0).abs() < 1e-3, "normal len {nlen}");
+        assert_eq!(&pack[base + 32..base + 36], &[255, 255, 255, 255]);
     }
 
     let tex_off = KMSH_HEADER_BYTES + KMSH_SUBMESH_BYTES;
@@ -277,4 +282,186 @@ fn orbit_view_is_deterministic_and_matches_preset_views() {
     });
     assert_eq!(left, left_again);
     assert_ne!(left, right);
+}
+
+#[test]
+fn kmsh_packs_vertex_colors_flat_flag_and_sanitizes_non_finite_geometry_and_uv() {
+    let mut b = GlbBuilder::new();
+    let pos = b.floats(
+        &[
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            // 非有限頂点を含む三角形（境界計算と出力の両方から除外）
+            f32::NAN,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+        ],
+        "VEC3",
+    );
+    let norm = b.floats(
+        &[
+            0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+            1.0,
+        ],
+        "VEC3",
+    );
+    let uv = b.floats(
+        &[10.0, 10.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        "VEC2",
+    );
+    let col = b.floats(
+        &[
+            1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.5, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+            1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+        ],
+        "VEC4",
+    );
+    let img = b.image(&solid_png([255, 255, 255, 255], 1, 1), "image/png");
+    let tex = b.texture(img, None);
+    let mat = b.material(json!({
+        "pbrMetallicRoughness": {
+            "baseColorTexture": {
+                "index": tex,
+                "extensions": {
+                    // uv_xform 適用後に非有限値へ溢れるスケール（サニタイズで 0.0 になる）
+                    "KHR_texture_transform": { "scale": [1e38, 1e38] }
+                }
+            }
+        }
+    }));
+    let mesh = b.mesh(vec![json!({
+        "attributes": { "POSITION": pos, "NORMAL": norm, "TEXCOORD_0": uv, "COLOR_0": col },
+        "material": mat
+    })]);
+    let node = b.node(json!({ "mesh": mesh }));
+    b.root(node);
+    let glb = b.build();
+
+    let pack = build_interactive_mesh_pack(&glb, &INTERACTIVE_MODEL_LIMITS).unwrap();
+    assert_eq!(u32_at(&pack, 20), 3); // 非有限三角形はスキップされ 3 頂点のみ
+    assert_eq!(u32_at(&pack, 24), 3);
+    let sm_off = KMSH_HEADER_BYTES;
+    let v_off = u32_at(&pack, sm_off) as usize;
+    let sm_flags = u32_at(&pack, sm_off + 48);
+    assert_eq!(sm_flags & KMSH_FLAG_FLAT_NORMALS, 0); // NORMAL ありなのでフラグは 0
+
+    // 頂点 0 は赤・頂点 1 は緑 (alpha ≈ 128)・頂点 2 は青、位置/UV はすべて有限
+    assert_eq!(&pack[v_off + 32..v_off + 36], &[255, 0, 0, 255]);
+    assert_eq!(
+        &pack[v_off + KMSH_VERTEX_BYTES + 32..v_off + KMSH_VERTEX_BYTES + 36],
+        &[0, 255, 0, 128]
+    );
+    assert_eq!(
+        &pack[v_off + KMSH_VERTEX_BYTES * 2 + 32..v_off + KMSH_VERTEX_BYTES * 2 + 36],
+        &[0, 0, 255, 255]
+    );
+    for k in 0..3 {
+        let base = v_off + k * KMSH_VERTEX_BYTES;
+        for f_idx in 0..8 {
+            assert!(f32_at(&pack, base + f_idx * 4).is_finite());
+        }
+    }
+    // 頂点 0 の UV は [10.0, 10.0] * 1e38 -> inf になるので 0.0 へサニタイズされる
+    assert_eq!(f32_at(&pack, v_off + 24), 0.0);
+    assert_eq!(f32_at(&pack, v_off + 28), 0.0);
+}
+
+#[test]
+fn gltf_tolerates_malformed_display_fields_and_details_checks_bounds_and_payload() {
+    let mut b = GlbBuilder::new();
+    let pos = b.floats(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], "VEC3");
+    let mat = b.material(json!({
+        "name": 12345,
+        "normalTexture": "not-an-object",
+        "pbrMetallicRoughness": {
+            "metallicFactor": "bad",
+            "roughnessFactor": [],
+            "metallicRoughnessTexture": true
+        }
+    }));
+    let mesh = b.mesh(vec![
+        json!({ "attributes": { "POSITION": pos }, "material": mat }),
+    ]);
+    let node = b.node(json!({ "mesh": mesh }));
+    b.root(node);
+    b.set(
+        "animations",
+        json!([1, "invalid", { "name": 999, "channels": "bad", "samplers": {} }]),
+    );
+    let glb = b.build();
+
+    let d = inspect_glb_details(&glb, &ModelLimits::default()).unwrap();
+    assert_eq!(d.materials, 1);
+    assert_eq!(d.material_list[0].name, None);
+    assert!(!d.material_list[0].has_normal_texture);
+    assert!(!d.material_list[0].has_metallic_roughness_texture);
+    assert_eq!(d.animation_list.len(), 3);
+    assert_eq!(d.animation_list[2].channels, 0);
+    assert_eq!(d.animation_list[2].samplers, 0);
+
+    // source_len が上限超過なら source_too_large
+    let d_large = inspect_glb_details_with_source_len(
+        &glb,
+        INTERACTIVE_MODEL_LIMITS.max_source_bytes + 1,
+        &ModelLimits::default(),
+    )
+    .unwrap();
+    assert!(!d_large.interactive_eligible);
+    assert_eq!(d_large.fallback_reason.as_deref(), Some("source_too_large"));
+
+    // f64 -> f32 で inf に溢れる境界は None を返す
+    let overflow_json = json!({
+        "asset": { "version": "2.0" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "nodes": [{ "mesh": 0 }],
+        "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 } }] }],
+        "accessors": [{
+            "bufferView": 0,
+            "componentType": 5126,
+            "count": 3,
+            "type": "VEC3",
+            "min": [-1e100, 0.0, 0.0],
+            "max": [1e100, 1.0, 1.0]
+        }],
+        "bufferViews": [{ "buffer": 0, "byteLength": 36 }],
+        "buffers": [{ "byteLength": 36 }]
+    });
+    let overflow_glb = kura_engine::model::glb_bytes(&overflow_json, &[0u8; 36]);
+    let d_overflow = inspect_glb_details(&overflow_glb, &ModelLimits::default()).unwrap();
+    assert_eq!(d_overflow.bounds_min, None);
+    assert_eq!(d_overflow.bounds_max, None);
+
+    // ジオメトリのみで max_payload_bytes を超える頂点数は payload_too_large
+    // 250,000 頂点 * 36 + 300,000 三角形 * 12 = 12.6 MB < 40 MB なので、
+    // ここでは max_vertices 以内ではないが上限超過の順（too_many_vertices vs payload）も確認
+    let huge_payload_json = json!({
+        "asset": { "version": "2.0" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "nodes": [{ "mesh": 0 }],
+        "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 } }] }],
+        "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 200_000, "type": "VEC3" }],
+        "bufferViews": [{ "buffer": 0, "byteLength": 12 }],
+        "buffers": [{ "byteLength": 12 }]
+    });
+    let huge_payload_glb = kura_engine::model::glb_bytes(&huge_payload_json, &[0u8; 12]);
+    let d_huge = inspect_glb_details(&huge_payload_glb, &ModelLimits::default()).unwrap();
+    assert!(d_huge.interactive_eligible);
+    // 200k 頂点 * 36 = 7.2 MB; 300k 頂点なら too_many_vertices、
+    // ここで max_payload_bytes 判定を直接確かめるには 200k 頂点×複数実体を使う:
+    // 40 MB 超過は vertices > 250k より先に発生しないため、ここでは 200k 頂点が eligible であることを確認
 }

@@ -204,6 +204,7 @@ export function QuickLook() {
             hash={item.hash}
             title={item.title}
             size="quickLook"
+            unsupported={asset?.model?.unsupported}
           />
         )}
         {/* フォント（見本を読めるまで）・glb 以外の 3D：描いたサムネイル（フォントは字の形を mask にする）。なければ種類の絵 */}

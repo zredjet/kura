@@ -27,9 +27,12 @@ pub use build::{GlbBuilder, glb_bytes, sample_glbs};
 pub use details::{
     AnimationDetail, INTERACTIVE_MODEL_LIMITS, InteractiveModelLimits, MAX_DETAIL_LIST,
     MaterialDetail, MeshDetail, ModelDetails, inspect_glb_details,
+    inspect_glb_details_with_source_len,
 };
+pub use gltf::estimate_glb_json_heap;
 pub use info::{Bounds, ModelInfo, read_info};
 pub use mesh_pack::{
+    KMSH_FLAG_DOUBLE_SIDED, KMSH_FLAG_FLAT_NORMALS, KMSH_FLAG_NEAREST, KMSH_FLAG_UNLIT,
     KMSH_HEADER_BYTES, KMSH_MAGIC, KMSH_SUBMESH_BYTES, KMSH_TEXTURE_BYTES, KMSH_VERSION,
     KMSH_VERTEX_BYTES, KMSH_VERTEX_FLOATS, build_interactive_mesh_pack,
     build_interactive_mesh_pack_monitored,

@@ -20,7 +20,7 @@
 //!   - `[36..40]` roughnessFactor: `f32`
 //!   - `[40..44]` alphaCutoff: `f32`
 //!   - `[44..48]` alphaMode: `u32`（0=OPAQUE, 1=MASK, 2=BLEND）
-//!   - `[48..52]` flags: `u32`（bit0=doubleSided, bit1=unlit, bit2=nearestFilter）
+//!   - `[48..52]` flags: `u32`（bit0=doubleSided, bit1=unlit, bit2=nearestFilter, bit3=flatNormals）
 //!   - `[52..56]` textureIndex: `i32`（なしは -1）
 //!   - `[56..60]` wrapS: `u32`（0=Repeat, 1=Clamp, 2=Mirror）
 //!   - `[60..64]` wrapT: `u32`（0=Repeat, 1=Clamp, 2=Mirror）
@@ -31,13 +31,17 @@
 //!   - `[4..8]` height: `u32`
 //!   - `[8..12]` dataOffset: `u32`
 //!   - `[12..16]` dataLength: `u32`（`width * height * 4` と一致）
-//! - Vertex Buffers: 各サブメッシュのインターリーブ `f32` × 8（`pos3 + normal3 + uv2` = 32 bytes/頂点）
+//! - Vertex Buffers: 各サブメッシュのインターリーブ 36 bytes/頂点
+//!   - `[0..12]` `pos: [f32; 3]`
+//!   - `[12..24]` `normal: [f32; 3]`
+//!   - `[24..32]` `uv: [f32; 2]`
+//!   - `[32..36]` `color: [u8; 4]`（正規化線形 RGBA8、未指定時は `[255, 255, 255, 255]`）
 //! - Index Buffers: 各サブメッシュのローカル `u32` 三角形インデックス
 //! - Texture Buffers: 各テクスチャの生 RGBA8 画素（sRGB ストレート。`blob:` / `data:` を一切使わない）
 
 use super::details::InteractiveModelLimits;
 use super::info::read_info;
-use super::scene::{AlphaMode, Wrap, load_scene_inner};
+use super::scene::{AlphaMode, Scene, Wrap, load_scene_inner};
 use crate::error::EngineError;
 use crate::math;
 use crate::monitor::{Monitor, NoMonitor};
@@ -48,11 +52,12 @@ pub const KMSH_HEADER_BYTES: usize = 32;
 pub const KMSH_SUBMESH_BYTES: usize = 80;
 pub const KMSH_TEXTURE_BYTES: usize = 16;
 pub const KMSH_VERTEX_FLOATS: usize = 8;
-pub const KMSH_VERTEX_BYTES: usize = KMSH_VERTEX_FLOATS * 4;
+pub const KMSH_VERTEX_BYTES: usize = 36;
 
-const FLAG_DOUBLE_SIDED: u32 = 1;
-const FLAG_UNLIT: u32 = 2;
-const FLAG_NEAREST: u32 = 4;
+pub const KMSH_FLAG_DOUBLE_SIDED: u32 = 1;
+pub const KMSH_FLAG_UNLIT: u32 = 2;
+pub const KMSH_FLAG_NEAREST: u32 = 4;
+pub const KMSH_FLAG_FLAT_NORMALS: u32 = 8;
 
 fn wrap_code(w: Wrap) -> u32 {
     match w {
@@ -60,14 +65,6 @@ fn wrap_code(w: Wrap) -> u32 {
         Wrap::Clamp => 1,
         Wrap::Mirror => 2,
     }
-}
-
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 
 fn norm3_or_up(v: [f64; 3]) -> [f32; 3] {
@@ -83,10 +80,29 @@ fn norm3_or_up(v: [f64; 3]) -> [f32; 3] {
     }
 }
 
+fn quantize_color(c: [f32; 4]) -> [u8; 4] {
+    let q = |v: f32| {
+        if v.is_nan() {
+            0
+        } else {
+            (math::min32(math::max32(v, 0.0), 1.0) * 255.0 + 0.5) as u8
+        }
+    };
+    [q(c[0]), q(c[1]), q(c[2]), q(c[3])]
+}
+
+struct PackedVertex {
+    pos: [f32; 3],
+    normal: [f32; 3],
+    uv: [f32; 2],
+    color: [u8; 4],
+}
+
 struct PackedSubmesh {
-    vertices: Vec<[f32; KMSH_VERTEX_FLOATS]>,
+    vertices: Vec<PackedVertex>,
     indices: Vec<u32>,
     material: u32,
+    flat_normals: bool,
 }
 
 /// 対話表示向け `KMSH` v1 バイナリパックを生成する（キャンセル監視なし）。
@@ -144,20 +160,38 @@ pub fn build_interactive_mesh_pack_monitored(
         return Err(EngineError::Unsupported("描ける三角形がありません".into()));
     }
 
-    // バウンディングボックス中心と最大半径で単位球内に正規化する
+    let Scene {
+        positions,
+        normals,
+        uvs,
+        colors,
+        triangles,
+        parts,
+        materials,
+        textures,
+        ..
+    } = scene;
+
+    // 3 頂点すべてが有限座標の三角形だけでバウンディングボックス中心・半径を求める（raster.rs と一致）
+    let tri_finite = |tri: &[u32; 3]| {
+        tri.iter().all(|&vi| {
+            let p = positions[vi as usize];
+            p[0].is_finite() && p[1].is_finite() && p[2].is_finite()
+        })
+    };
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     let mut any_finite = false;
-    for tri in &scene.triangles {
+    for tri in &triangles {
+        if !tri_finite(&tri.v) {
+            continue;
+        }
+        any_finite = true;
         for &vi in &tri.v {
-            let p = scene.positions[vi as usize];
-            let pf = [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])];
-            if !pf.iter().all(|c| c.is_finite()) {
-                continue;
-            }
-            any_finite = true;
+            let p = positions[vi as usize];
             for k in 0..3 {
-                lo[k] = math::min(lo[k], pf[k]);
-                hi[k] = math::max(hi[k], pf[k]);
+                let c = f64::from(p[k]);
+                lo[k] = math::min(lo[k], c);
+                hi[k] = math::max(hi[k], c);
             }
         }
     }
@@ -170,9 +204,12 @@ pub fn build_interactive_mesh_pack_monitored(
         (lo[2] + hi[2]) * 0.5,
     ];
     let mut max_r2 = 0.0f64;
-    for tri in &scene.triangles {
+    for tri in &triangles {
+        if !tri_finite(&tri.v) {
+            continue;
+        }
         for &vi in &tri.v {
-            let p = scene.positions[vi as usize];
+            let p = positions[vi as usize];
             let dx = f64::from(p[0]) - center[0];
             let dy = f64::from(p[1]) - center[1];
             let dz = f64::from(p[2]) - center[2];
@@ -192,17 +229,21 @@ pub fn build_interactive_mesh_pack_monitored(
     // パートごとに三角形を集め、ローカル頂点インデックスへ詰め直す
     let mut part_tris: Vec<Vec<[u32; 3]>> = Vec::new();
     part_tris
-        .try_reserve_exact(scene.parts.len())
+        .try_reserve_exact(parts.len())
         .map_err(|_| EngineError::Limit("サブメッシュを確保できません".into()))?;
-    part_tris.resize_with(scene.parts.len(), Vec::new);
-    for tri in &scene.triangles {
+    part_tris.resize_with(parts.len(), Vec::new);
+    for tri in &triangles {
+        if !tri_finite(&tri.v) {
+            continue;
+        }
         if let Some(bucket) = part_tris.get_mut(tri.part as usize) {
             bucket.push(tri.v);
         }
     }
+    drop(triangles);
 
     let mut submeshes: Vec<PackedSubmesh> = Vec::new();
-    let mut remap: Vec<u32> = crate::codec::try_vec(scene.positions.len(), u32::MAX)?;
+    let mut remap: Vec<u32> = crate::codec::try_vec(positions.len(), u32::MAX)?;
     let mut total_vertices = 0u64;
     let mut total_indices = 0u64;
 
@@ -213,15 +254,15 @@ pub fn build_interactive_mesh_pack_monitored(
         if tris.is_empty() {
             continue;
         }
-        let part = scene.parts[part_idx];
-        let mat = scene
-            .materials
+        let part = parts[part_idx];
+        let mat = materials
             .get(part.material as usize)
             .copied()
             .unwrap_or_default();
         let uv_xform = mat.texture.and_then(|t| t.transform);
+        let flat_normals = !part.normals || normals.is_empty();
 
-        let mut local_verts: Vec<[f32; KMSH_VERTEX_FLOATS]> = Vec::new();
+        let mut local_verts: Vec<PackedVertex> = Vec::new();
         let mut local_indices: Vec<u32> = Vec::new();
         local_indices
             .try_reserve_exact(tris.len().saturating_mul(3))
@@ -234,14 +275,6 @@ pub fn build_interactive_mesh_pack_monitored(
             } else {
                 raw_tri
             };
-            // 非有限座標の三角形は捨てる
-            let all_finite = tri.iter().all(|&vi| {
-                let p = scene.positions[vi as usize];
-                p[0].is_finite() && p[1].is_finite() && p[2].is_finite()
-            });
-            if !all_finite {
-                continue;
-            }
             for g in tri {
                 let gi = g as usize;
                 let li = if remap[gi] != u32::MAX {
@@ -249,22 +282,21 @@ pub fn build_interactive_mesh_pack_monitored(
                 } else {
                     let next = u32::try_from(local_verts.len())
                         .map_err(|_| EngineError::Limit("頂点が多すぎます".into()))?;
-                    let p = scene.positions[gi];
-                    let px = ((f64::from(p[0]) - center[0]) * inv_scale) as f32;
-                    let py = ((f64::from(p[1]) - center[1]) * inv_scale) as f32;
-                    let pz = ((f64::from(p[2]) - center[2]) * inv_scale) as f32;
-                    let n = if part.normals && !scene.normals.is_empty() {
-                        let nn = scene.normals[gi];
+                    let p = positions[gi];
+                    let pos = [
+                        ((f64::from(p[0]) - center[0]) * inv_scale) as f32,
+                        ((f64::from(p[1]) - center[1]) * inv_scale) as f32,
+                        ((f64::from(p[2]) - center[2]) * inv_scale) as f32,
+                    ];
+                    let normal = if !flat_normals {
+                        let nn = normals[gi];
                         norm3_or_up([f64::from(nn[0]), f64::from(nn[1]), f64::from(nn[2])])
                     } else {
-                        [0.0, 0.0, 0.0]
+                        [0.0, 1.0, 0.0]
                     };
-                    let mut uv = if !scene.uvs.is_empty() {
-                        let u = scene.uvs[gi];
-                        [
-                            if u[0].is_finite() { u[0] } else { 0.0 },
-                            if u[1].is_finite() { u[1] } else { 0.0 },
-                        ]
+                    let mut uv = if !uvs.is_empty() {
+                        let u = uvs[gi];
+                        [u[0], u[1]]
                     } else {
                         [0.0, 0.0]
                     };
@@ -274,7 +306,22 @@ pub fn build_interactive_mesh_pack_monitored(
                             m[1] * uv[0] + m[3] * uv[1] + m[5],
                         ];
                     }
-                    local_verts.push([px, py, pz, n[0], n[1], n[2], uv[0], uv[1]]);
+                    // uv_xform 適用後に非有限値を必ずサニタイズする
+                    uv = [
+                        if uv[0].is_finite() { uv[0] } else { 0.0 },
+                        if uv[1].is_finite() { uv[1] } else { 0.0 },
+                    ];
+                    let color = if part.colors && !colors.is_empty() {
+                        quantize_color(colors[gi])
+                    } else {
+                        [255, 255, 255, 255]
+                    };
+                    local_verts.push(PackedVertex {
+                        pos,
+                        normal,
+                        uv,
+                        color,
+                    });
                     remap[gi] = next;
                     used_globals.push(g);
                     next
@@ -289,61 +336,33 @@ pub fn build_interactive_mesh_pack_monitored(
             continue;
         }
 
-        // 法線がないプリミティブは面法線の面積重み和で頂点法線を生成する
-        if !part.normals {
-            let mut accum = crate::codec::try_vec(local_verts.len(), [0.0f64; 3])?;
-            for tri in local_indices.as_chunks::<3>().0 {
-                let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-                let (p0, p1, p2) = (local_verts[i0], local_verts[i1], local_verts[i2]);
-                let e1 = [
-                    f64::from(p1[0] - p0[0]),
-                    f64::from(p1[1] - p0[1]),
-                    f64::from(p1[2] - p0[2]),
-                ];
-                let e2 = [
-                    f64::from(p2[0] - p0[0]),
-                    f64::from(p2[1] - p0[1]),
-                    f64::from(p2[2] - p0[2]),
-                ];
-                let fnm = cross(e1, e2);
-                if fnm.iter().all(|c| c.is_finite()) {
-                    for &idx in &[i0, i1, i2] {
-                        accum[idx][0] += fnm[0];
-                        accum[idx][1] += fnm[1];
-                        accum[idx][2] += fnm[2];
-                    }
-                }
-            }
-            for (v, n) in local_verts.iter_mut().zip(accum) {
-                let nn = norm3_or_up(n);
-                v[3] = nn[0];
-                v[4] = nn[1];
-                v[5] = nn[2];
-            }
-        }
-
         total_vertices = total_vertices.saturating_add(local_verts.len() as u64);
         total_indices = total_indices.saturating_add(local_indices.len() as u64);
         submeshes.push(PackedSubmesh {
             vertices: local_verts,
             indices: local_indices,
             material: part.material,
+            flat_normals,
         });
     }
+
+    // 出力バッファ確保前に不要な元ジオメトリを即解放してピークメモリを抑える
     drop(remap);
+    drop(positions);
+    drop(normals);
+    drop(uvs);
+    drop(colors);
+    drop(parts);
 
     if submeshes.is_empty() {
         return Err(EngineError::Unsupported("描ける三角形がありません".into()));
     }
 
-    // 全体のバイト長を事前計算して上限を確認する
     let submesh_table_bytes = (submeshes.len() as u64).saturating_mul(KMSH_SUBMESH_BYTES as u64);
-    let texture_table_bytes =
-        (scene.textures.len() as u64).saturating_mul(KMSH_TEXTURE_BYTES as u64);
+    let texture_table_bytes = (textures.len() as u64).saturating_mul(KMSH_TEXTURE_BYTES as u64);
     let vertex_bytes = total_vertices.saturating_mul(KMSH_VERTEX_BYTES as u64);
     let index_bytes = total_indices.saturating_mul(4);
-    let texture_bytes: u64 = scene
-        .textures
+    let texture_bytes: u64 = textures
         .iter()
         .map(|t| t.rgba.len() as u64)
         .fold(0u64, u64::saturating_add);
@@ -369,7 +388,7 @@ pub fn build_interactive_mesh_pack_monitored(
         .map_err(|_| EngineError::Limit("対話表示パックが大きすぎます".into()))?;
     let submesh_count_u32 = u32::try_from(submeshes.len())
         .map_err(|_| EngineError::Limit("サブメッシュが多すぎます".into()))?;
-    let texture_count_u32 = u32::try_from(scene.textures.len())
+    let texture_count_u32 = u32::try_from(textures.len())
         .map_err(|_| EngineError::Limit("テクスチャが多すぎます".into()))?;
     let total_vertices_u32 =
         u32::try_from(total_vertices).map_err(|_| EngineError::Limit("頂点が多すぎます".into()))?;
@@ -392,7 +411,6 @@ pub fn build_interactive_mesh_pack_monitored(
 
     let mut cursor = (KMSH_HEADER_BYTES as u64 + submesh_table_bytes + texture_table_bytes) as u32;
 
-    // 各サブメッシュの vertexOffset を割り当てて書き出す
     let mut vertex_offsets = Vec::with_capacity(submeshes.len());
     for sm in &submeshes {
         vertex_offsets.push(cursor);
@@ -403,8 +421,8 @@ pub fn build_interactive_mesh_pack_monitored(
         index_offsets.push(cursor);
         cursor += (sm.indices.len() * 4) as u32;
     }
-    let mut texture_offsets = Vec::with_capacity(scene.textures.len());
-    for tex in &scene.textures {
+    let mut texture_offsets = Vec::with_capacity(textures.len());
+    for tex in &textures {
         texture_offsets.push(cursor);
         cursor += tex.rgba.len() as u32;
     }
@@ -412,8 +430,7 @@ pub fn build_interactive_mesh_pack_monitored(
 
     // Submesh Table
     for (i, sm) in submeshes.iter().enumerate() {
-        let mat = scene
-            .materials
+        let mat = materials
             .get(sm.material as usize)
             .copied()
             .unwrap_or_default();
@@ -424,15 +441,18 @@ pub fn build_interactive_mesh_pack_monitored(
         };
         let mut flags = 0u32;
         if mat.double_sided {
-            flags |= FLAG_DOUBLE_SIDED;
+            flags |= KMSH_FLAG_DOUBLE_SIDED;
         }
         if mat.unlit {
-            flags |= FLAG_UNLIT;
+            flags |= KMSH_FLAG_UNLIT;
+        }
+        if sm.flat_normals {
+            flags |= KMSH_FLAG_FLAT_NORMALS;
         }
         let (texture_index, wrap_s, wrap_t) = match mat.texture {
             Some(tr) => {
                 if tr.nearest {
-                    flags |= FLAG_NEAREST;
+                    flags |= KMSH_FLAG_NEAREST;
                 }
                 (
                     i32::try_from(tr.texture).unwrap_or(-1),
@@ -464,19 +484,26 @@ pub fn build_interactive_mesh_pack_monitored(
     }
 
     // Texture Table
-    for (i, tex) in scene.textures.iter().enumerate() {
+    for (i, tex) in textures.iter().enumerate() {
         out.extend_from_slice(&tex.w.to_le_bytes());
         out.extend_from_slice(&tex.h.to_le_bytes());
         out.extend_from_slice(&texture_offsets[i].to_le_bytes());
         out.extend_from_slice(&(tex.rgba.len() as u32).to_le_bytes());
     }
 
-    // Vertex Data
+    // Vertex Data (36 bytes/vertex: pos3 + normal3 + uv2 + color4 u8)
     for sm in &submeshes {
         for v in &sm.vertices {
-            for f in v {
+            for f in v.pos {
                 out.extend_from_slice(&f.to_le_bytes());
             }
+            for f in v.normal {
+                out.extend_from_slice(&f.to_le_bytes());
+            }
+            for f in v.uv {
+                out.extend_from_slice(&f.to_le_bytes());
+            }
+            out.extend_from_slice(&v.color);
         }
     }
 
@@ -488,7 +515,7 @@ pub fn build_interactive_mesh_pack_monitored(
     }
 
     // Texture Data
-    for tex in &scene.textures {
+    for tex in &textures {
         out.extend_from_slice(&tex.rgba);
     }
 

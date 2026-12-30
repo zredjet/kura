@@ -591,6 +591,20 @@ pub enum ModelSource {
     Found(PathBuf),
 }
 
+/// `/model/{hash}/mesh`・`/model/{hash}/orbit` で配信してよいハッシュか（アクティブライブラリの DB に
+/// `kind = 'model'` として登録済みのものだけ許可し、ディスク上の未登録・孤立ファイルは 404 で断る）。
+pub fn is_registered_model_hash(conn: &rusqlite::Connection, hash: &str) -> bool {
+    let Some(bytes) = crate::library::parse_hex32(hash) else {
+        return false;
+    };
+    conn.query_row(
+        "SELECT 1 FROM items WHERE hash = ?1 AND kind = 'model' LIMIT 1",
+        [&bytes[..]],
+        |_| Ok(()),
+    )
+    .is_ok()
+}
+
 /// `/model/{hash}/…` の元ファイルを探す（存在しないなら `Missing`、`.glb` 以外なら `NotGlb`）。
 pub fn model_source(layout: &Layout, hash: &str) -> ModelSource {
     let Some(path) = find_content(layout, hash) else {

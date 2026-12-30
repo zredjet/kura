@@ -571,9 +571,10 @@ export const jaLibrary = {
     modelAutoRotate: '自動回転',
     modelLoading: '3D モデルを読み込んでいます…',
     modelOrbitError: '3D プレビューを表示できませんでした',
+    modelRetry: '再試行',
     modelSoftwareBadge: 'ソフトウェア描画',
     modelFallbackReasons: {
-      unsupported: '未対応の拡張機能またはスキンのためソフトウェア描画で表示します',
+      unsupported: '未対応の拡張機能またはスキンのため 3D プレビューを表示できません',
       source_too_large:
         'ファイルサイズが対話表示の上限を超えているためソフトウェア描画で表示します',
       too_many_vertices: '頂点数が対話表示の上限を超えているためソフトウェア描画で表示します',
@@ -584,6 +585,7 @@ export const jaLibrary = {
         'メッシュデータが対話表示の上限を超えているためソフトウェア描画で表示します',
       webgl_unavailable: 'WebGL2 を利用できないためソフトウェア描画で表示します',
       context_lost: 'GPU コンテキストが失われたためソフトウェア描画へ切り替えました',
+      busy: '処理が混雑しているためソフトウェア描画で表示します',
       fetch_failed: '対話メッシュを取得できなかったためソフトウェア描画で表示します',
     } as Record<string, string>,
     modelFallbackDefault: 'ソフトウェア描画で表示しています',
@@ -625,8 +627,10 @@ export const jaLibrary = {
     modelDetailsSkins: 'スキン',
     modelDetailsExtensions: '使用拡張',
     modelDetailsTruncated: (shown: string, total: string) => `先頭 ${shown} / 全 ${total} 件を表示`,
-    modelDetailsInteractiveOk: 'WebGL2 対話表示に対応',
+    modelDetailsInteractiveOk:
+      'WebGL2 対話表示に対応（テクスチャ展開後の上限超過時はソフトウェア描画へ自動切替）',
     modelDetailsInteractiveFallback: (reason: string) => `ソフトウェア描画（${reason}）`,
+    modelDetailsInteractiveUnsupported: (reason: string) => `非対応（${reason}）`,
     // アニメのプレビュー
     play: '再生',
     pause: '一時停止',
