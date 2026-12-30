@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 
+import { Button } from '../../../components/Button/Button';
 import { MediaImage, type MediaSource } from '../../../components/MediaImage/MediaImage';
 import { openMenuBelow } from '../../../components/Menu/menuStore';
 import { RatingInput } from '../../../components/RatingInput/RatingInput';
@@ -7,12 +8,14 @@ import { CloseIcon } from '../../../components/icons/CloseIcon';
 import { FolderIcon } from '../../../components/icons/FolderIcon';
 import { MoreIcon } from '../../../components/icons/MoreIcon';
 import { ja } from '../../../i18n/ja';
-import { isUnitEntry, selectionInfo, unitIdOf } from '../../../ipc/items';
+import { getItems, isUnitEntry, selectionInfo, unitIdOf } from '../../../ipc/items';
 import { tagLabel } from '../../../ipc/tags';
 import { formatCount } from '../../../lib/format';
 import { getCached, getCachedUnit } from '../../../stores/itemCache';
 import { useViewStore } from '../../../stores/viewStore';
 import { CreditSection } from '../../credits/CreditSection';
+import { useFontCompareStore } from '../../fontCompare/fontCompareStore';
+import { inspectFontSelection } from '../../fontCompare/fontMetadata';
 import { TagChips } from '../../tags/TagChips';
 import { TagField } from '../../tags/TagField';
 import { splitTags } from '../../tags/splitTags';
@@ -52,8 +55,28 @@ export function MultiInspector({ entries }: { entries: number[] }) {
   const trash = useViewStore((s) => s.view.kind === 'trash');
   const data = useLoaded(`multi-${key}`, async () => {
     const ids = await expandEntries(entries);
-    return { ids, info: await selectionInfo(ids) };
+    const info = await selectionInfo(ids);
+    const uncached = ids.filter((id) => getCached(id) === undefined);
+    const fetched = new Map<number, string>();
+    if (uncached.length > 0) {
+      try {
+        for (let i = 0; i < uncached.length; i += 200) {
+          const rows = await getItems(uncached.slice(i, i + 200));
+          for (const row of rows) {
+            fetched.set(row.id, row.kind);
+          }
+        }
+      } catch {
+        // 未キャッシュ項目の種別照会に失敗してもインスペクタ本体は継続表示する
+      }
+    }
+    const fontIds = ids.filter((id) => (getCached(id)?.kind ?? fetched.get(id)) === 'font');
+    return { ids, info, fontIds };
   });
+  const fontIds = useMemo(
+    () => (data ? data.fontIds : inspectFontSelection(entries).cachedFontIds),
+    [data, entries],
+  );
   const { full, partial } = useMemo(
     () => (data ? splitTags(data.info.tags, data.info.count) : { full: [], partial: [] }),
     [data],
@@ -93,6 +116,14 @@ export function MultiInspector({ entries }: { entries: number[] }) {
           />
         )}
         {data && data.info.rating === null && <p className={styles.sub}>{t.mixed}</p>}
+        {!trash && fontIds.length >= 2 && (
+          <Button
+            size="sm"
+            onClick={() => void useFontCompareStore.getState().openCompare(fontIds)}
+          >
+            {ja.fontCompare.entryLabel}
+          </Button>
+        )}
       </div>
 
       {data && (

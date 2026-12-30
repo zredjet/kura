@@ -7,6 +7,8 @@ import { canEdit, openEditor } from '../editor/editorKinds';
 import { playSelection } from '../player/playSelection';
 import { pickPlaylistFor } from '../playlists/playlistActions';
 import { openCreditsSheet } from '../credits/creditsSheetStore';
+import { useFontCompareStore } from '../fontCompare/fontCompareStore';
+import { inspectFontSelection } from '../fontCompare/fontMetadata';
 import { exportEntries } from './exportActions';
 import { pixelArtMenu } from './pixelArtMenu';
 import { applyRecipeSubmenu, mergeSubmenu } from '../recipes/recipeMenus';
@@ -80,6 +82,12 @@ export function itemMenu(entries: readonly number[]): MenuEntry[] {
       label: ja.itemMenu.openUnit,
       shortcut: '↩',
       onSelect: () => state.openUnit(unitIdOf(only)),
+    });
+  }
+  if (entries.length >= 2 && inspectFontSelection(entries).canCompareSelection) {
+    out.push({
+      label: ja.fontCompare.entryLabel,
+      onSelect: () => void useFontCompareStore.getState().openCompare(entries),
     });
   }
   out.push('separator');

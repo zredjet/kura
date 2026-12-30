@@ -4,20 +4,23 @@ import { type MenuEntry, openMenuBelow } from '../../components/Menu/menuStore';
 import { CheckIcon } from '../../components/icons/CheckIcon';
 import { ja } from '../../i18n/ja';
 import type { ItemSort, SortKey } from '../../ipc/items';
+import { isUnitEntry } from '../../ipc/items';
 import { dateTimeLabel } from '../../lib/dates';
 import { formatCount } from '../../lib/format';
-import { getCachedUnit, useItemCacheVersion } from '../../stores/itemCache';
+import { getCached, getCachedUnit, useItemCacheVersion } from '../../stores/itemCache';
 import { useLibraryStore } from '../../stores/libraryStore';
 import { useSearchStore } from '../../stores/searchStore';
 import { useSidebarStore } from '../../stores/sidebarStore';
 import { useViewStore } from '../../stores/viewStore';
 import { useSfxOnSelect } from '../asset/useSfxOnSelect';
+import { useFontCompareStore } from '../fontCompare/fontCompareStore';
+import { inspectFontSelection } from '../fontCompare/fontMetadata';
 import { ImportProgress } from '../import/ImportProgress';
 import { MiniPlayer, useMiniPlayerVisible } from '../player/MiniPlayer';
 import { pickAndImport } from '../import/useFileDrop';
 import { projectMenu, renameProjectWithPrompt } from '../projects/projectActions';
 import { useProjectStore } from '../projects/projectStore';
-import { joinClauses } from '../search/clauses';
+import { joinClauses, singleKind } from '../search/clauses';
 import { useTriageStore, type TriagePreset } from '../triage/triageStore';
 import { emptyTrashWithConfirm } from './actions';
 import { FilterBar } from './FilterBar';
@@ -86,6 +89,7 @@ export function LibraryView() {
   const toggleCollapseUnits = useViewStore((s) => s.toggleCollapseUnits);
   const layout = useViewStore((s) => s.layout);
   const setLayout = useViewStore((s) => s.setLayout);
+  const selection = useViewStore((s) => s.selection);
   useItemCacheVersion((s) => s.version);
   useLibraryKeys();
   useSfxOnSelect();
@@ -138,6 +142,42 @@ export function LibraryView() {
     void useTriageStore.getState().openTriage(preset, ids);
   };
 
+  const fontSelection = inspectFontSelection(selection.ids);
+  const isFontFilter = singleKind(filter) === 'font';
+  const hasViewItems = (list?.ids.length ?? 0) > 0;
+  let allCachedFonts = false;
+  if (list && list.ids.length > 0 && !isFontFilter) {
+    let sawFont = false;
+    let mixed = false;
+    const limit = Math.min(list.ids.length, 50);
+    for (let i = 0; i < limit; i += 1) {
+      const id = list.ids[i];
+      if (id === undefined || isUnitEntry(id)) {
+        mixed = true;
+        break;
+      }
+      const item = getCached(id);
+      if (!item) continue;
+      if (item.kind !== 'font') {
+        mixed = true;
+        break;
+      }
+      sawFont = true;
+    }
+    allCachedFonts = sawFont && !mixed;
+  }
+  const canCompareFonts =
+    view.kind !== 'trash' &&
+    (fontSelection.canCompareSelection || (isFontFilter && hasViewItems) || allCachedFonts);
+  const compareFonts = () => {
+    const target = fontSelection.canCompareSelection
+      ? selection.ids
+      : list
+        ? Array.from(list.ids)
+        : [];
+    void useFontCompareStore.getState().openCompare(target);
+  };
+
   return (
     <>
       <Toolbar
@@ -168,6 +208,7 @@ export function LibraryView() {
         sortLabel={sortable ? ja.sort.keys[sort.key] : null}
         onSortMenu={sortMenu}
         onStartTriage={view.kind !== 'trash' ? startTriage : null}
+        onCompareFonts={canCompareFonts ? compareFonts : null}
         layout={layout}
         onLayout={setLayout}
         viewMenu={

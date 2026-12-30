@@ -829,6 +829,21 @@ describe('取り消す・やり直す（M12。エディタの中だけエディ�
     expect(applyPixelArtToSelection).toHaveBeenCalledWith('yes');
   });
 
+  it('フォント比較ビュー表示中は背景選択へのピクセルアート切替を抑止する（M29-1）', () => {
+    vi.mocked(applyPixelArtToSelection).mockClear();
+    const compare = document.createElement('div');
+    compare.setAttribute('data-font-compare', 'true');
+    document.body.append(compare);
+    try {
+      runMenuAction({ kind: 'pixelArt', choice: 'yes' });
+      expect(applyPixelArtToSelection).not.toHaveBeenCalled();
+    } finally {
+      compare.remove();
+    }
+    runMenuAction({ kind: 'pixelArt', choice: 'yes' });
+    expect(applyPixelArtToSelection).toHaveBeenCalledWith('yes');
+  });
+
   it('ファイルメニューに「別のライブラリを開く…」「新しいライブラリを作る…」を置き、実行で切替ハンドラを呼ぶ（M28-2）', () => {
     vi.mocked(openOther).mockClear();
     vi.mocked(createNew).mockClear();

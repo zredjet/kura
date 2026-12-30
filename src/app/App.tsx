@@ -46,6 +46,7 @@ import { Welcome } from '../features/welcome/Welcome';
 import { closePlayer, loadPlayerPrefs, watchFullscreen } from '../features/player/playerActions';
 import { reportPlaybackSupport } from '../features/player/support';
 import { Theater } from '../features/player/Theater';
+import { FontCompareOverlay } from '../features/fontCompare/FontCompareOverlay';
 import { TriageOverlay } from '../features/triage/TriageOverlay';
 import { useDownloadsStore } from '../stores/downloadsStore';
 import { onAnyJob, startJobEvents, useJobsStore } from '../stores/jobsStore';
@@ -180,6 +181,7 @@ function LibraryScreen() {
       <Theater />
       <Editor />
       <TriageOverlay />
+      <FontCompareOverlay />
       <ImportSheet />
       <ApplySheet />
       <MergeSheet />
