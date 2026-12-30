@@ -14,6 +14,7 @@ vi.mock('../../ipc/asset', () => ({
   setAssetSettings: vi.fn(async () => 1),
   retryAnalysis: vi.fn(async () => 1),
   getAsset: vi.fn(),
+  getModelDetails: vi.fn(() => new Promise(() => undefined)),
 }));
 vi.mock('../../stores/itemCache', () => ({ invalidateItems: vi.fn() }));
 vi.mock('../../stores/revisionStore', () => ({ bumpRevision: vi.fn() }));

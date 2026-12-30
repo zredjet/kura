@@ -21,6 +21,7 @@
 //!   エンジンの版のときだけ正規の形から読み、最良の候補を返す（[`grid_estimate_from`]）。自動では当てない。
 
 pub mod anim;
+pub mod model;
 pub mod pcm;
 pub mod wave;
 

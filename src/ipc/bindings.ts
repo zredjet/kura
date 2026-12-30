@@ -99,6 +99,11 @@ export const commands = {
 	/**  アニメの帯の情報。帯がまだなければ、その場で作って `anim/ab/<hash>-1.png` に書く（長くても 0.4 秒ほど。ジョブにしない）。 */
 	itemAnimGet: (itemId: number) => typedError<AnimDto, AppError>(__TAURI_INVOKE("item_anim_get", { itemId })),
 	/**
+	 *  3D モデル（glb）のメッシュ・材質・アニメーション・拡張機能の詳細をオンデマンドで取得する。
+	 *  `session_id` 指定時は現在のライブラリセッションと一致しなければ `Conflict`。
+	 */
+	itemModelDetailsGet: (itemId: number, sessionId: number | null) => typedError<ModelDetailsDto, AppError>(__TAURI_INVOKE("item_model_details_get", { itemId, sessionId })),
+	/**
 	 *  エディタを開く（前のエディタは閉じる）。`fromDraft` が真で下書きがあれば、下書きの文書と土台で開く。
 	 *  `flattenLayers` が真なら PSD / 1 コマ Aseprite をレイヤー展開せず合成済み 1 枚画像として開く（M22 段 3）。画像と音声。
 	 */
@@ -4134,6 +4139,65 @@ export type MetaAccess =
 "map" | 
 /**  操作が自分で書く（格子・ループ点を設定する操作）。 */
 "write";
+
+/**  アニメーションの詳細（最大 128 件）。 */
+export type ModelAnimationDetailDto = {
+	name: string | null,
+	channels: number,
+	samplers: number,
+};
+
+/**  3D モデル（glb）のオンデマンド詳細情報（DB マイグレーション不要）。 */
+export type ModelDetailsDto = {
+	vertices: number,
+	triangles: number,
+	meshes: number,
+	primitives: number,
+	materials: number,
+	textures: number,
+	images: number,
+	nodes: number,
+	animations: number,
+	skins: number,
+	boundsMin: [(number | null), (number | null), (number | null)] | null,
+	boundsMax: [(number | null), (number | null), (number | null)] | null,
+	hasNormals: boolean,
+	hasUvs: boolean,
+	hasVertexColors: boolean,
+	meshList: ModelMeshDetailDto[],
+	meshesTruncated: boolean,
+	materialList: ModelMaterialDetailDto[],
+	materialsTruncated: boolean,
+	animationList: ModelAnimationDetailDto[],
+	animationsTruncated: boolean,
+	extensionsUsed: string[],
+	extensionsRequired: string[],
+	unsupported: string[],
+	interactiveEligible: boolean,
+	fallbackReason: string | null,
+};
+
+/**  材質の詳細（最大 128 件）。 */
+export type ModelMaterialDetailDto = {
+	name: string | null,
+	baseColorFactor: [(number | null), (number | null), (number | null), (number | null)],
+	metallicFactor: number | null,
+	roughnessFactor: number | null,
+	emissiveFactor: [(number | null), (number | null), (number | null)],
+	alphaMode: string,
+	doubleSided: boolean,
+	hasBaseColorTexture: boolean,
+	hasNormalTexture: boolean,
+	hasMetallicRoughnessTexture: boolean,
+};
+
+/**  メッシュの詳細（最大 128 件）。 */
+export type ModelMeshDetailDto = {
+	name: string | null,
+	primitives: number,
+	vertices: number,
+	triangles: number,
+};
 
 /**  名前の規則（テンプレートの語は {名前}・{元の名前}・{番号}・{ユニット}・{幅}・{高さ}。null は元のファイル名）。 */
 export type NameRuleDto = {

@@ -64,6 +64,8 @@ pub(crate) struct TexRef {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Material {
     pub base: [f32; 4],
+    pub metallic_factor: f32,
+    pub roughness_factor: f32,
     pub texture: Option<TexRef>,
     /// 読む UV の組（TEXCOORD_n）。
     pub uv_set: u32,
@@ -78,6 +80,8 @@ impl Default for Material {
     fn default() -> Self {
         Self {
             base: [1.0; 4],
+            metallic_factor: 1.0,
+            roughness_factor: 1.0,
             texture: None,
             uv_set: 0,
             alpha: AlphaMode::Opaque,
@@ -169,6 +173,8 @@ fn material(
         .and_then(|p| p.base_color_factor)
         .unwrap_or([1.0; 4])
         .map(clamp01);
+    let metallic_factor = clamp01(pbr.and_then(|p| p.metallic_factor).unwrap_or(1.0));
+    let roughness_factor = clamp01(pbr.and_then(|p| p.roughness_factor).unwrap_or(1.0));
     let alpha = match def.alpha_mode.as_deref() {
         Some("MASK") => AlphaMode::Mask(clamp01(def.alpha_cutoff.unwrap_or(0.5))),
         Some("BLEND") => AlphaMode::Blend,
@@ -218,6 +224,8 @@ fn material(
     let emissive = def.emissive_factor.unwrap_or([0.0; 3]).map(clamp01);
     Material {
         base,
+        metallic_factor,
+        roughness_factor,
         texture,
         uv_set,
         alpha,
@@ -392,6 +400,16 @@ pub fn load_scene(
     limits: &ModelLimits,
     mon: &dyn Monitor,
 ) -> Result<Scene, EngineError> {
+    load_scene_inner(bytes, limits, None, mon)
+}
+
+/// 対話表示パック向け：`max_total_texture_bytes` が `Some` のとき、テクスチャの枚数・総バイト上限超過を警告で飛ばさず `Limit` で返す。
+pub(crate) fn load_scene_inner(
+    bytes: &[u8],
+    limits: &ModelLimits,
+    max_total_texture_bytes: Option<u64>,
+    mon: &dyn Monitor,
+) -> Result<Scene, EngineError> {
     let glb = gltf::parse(bytes, limits)?;
     let root = &glb.root;
     let info = info_of(root, limits)?;
@@ -419,7 +437,12 @@ pub fn load_scene(
     let mut slots: Vec<Option<Option<u32>>> = crate::codec::try_vec(root.images.len(), None)?;
     let mut warnings = Vec::new();
     let mut textures: Vec<Texture> = Vec::new();
+    let mut texture_bytes_total = 0u64;
+    let texture_limit_err: std::cell::RefCell<Option<EngineError>> = std::cell::RefCell::new(None);
     let mut slot_of = |texture: u32| -> Option<u32> {
+        if texture_limit_err.borrow().is_some() {
+            return None;
+        }
         let tex = root.textures.get(texture as usize)?;
         let image = tex
             .extensions
@@ -438,8 +461,22 @@ pub fn load_scene(
         };
         let slot = match made {
             Ok(t) => {
+                if let Some(cap) = max_total_texture_bytes {
+                    let next_total = texture_bytes_total.saturating_add(t.rgba.len() as u64);
+                    if next_total > cap {
+                        *texture_limit_err.borrow_mut() = Some(EngineError::Limit(format!(
+                            "テクスチャの総容量が大きすぎます（{next_total} バイト）"
+                        )));
+                        return None;
+                    }
+                    texture_bytes_total = next_total;
+                }
                 textures.push(t);
                 Some(textures.len() as u32 - 1)
+            }
+            Err(e @ EngineError::Limit(_)) if max_total_texture_bytes.is_some() => {
+                *texture_limit_err.borrow_mut() = Some(e);
+                None
             }
             Err(e) => {
                 warnings.push(format!("テクスチャ（画像 {image}）を読めません: {e}"));
@@ -457,7 +494,11 @@ pub fn load_scene(
         if mon.canceled() {
             return Err(EngineError::Canceled);
         }
-        materials.push(material(m, root, &mut slot_of));
+        let mat = material(m, root, &mut slot_of);
+        if let Some(err) = texture_limit_err.borrow_mut().take() {
+            return Err(err);
+        }
+        materials.push(mat);
     }
     // 材質のないプリミティブの既定の材質は末尾に置く
     materials.push(Material::default());

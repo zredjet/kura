@@ -14,6 +14,8 @@ import {
   editTileUrl,
   fileUrl,
   hasThumb,
+  modelMeshUrl,
+  modelOrbitUrl,
   pcmUrl,
   peaksUrl,
   playUrl,
@@ -42,6 +44,22 @@ describe('URL', () => {
   it('グリッドの実波形は形の版 1（immutable。?r= を付けない）', () => {
     const hash = 'ab'.repeat(32);
     expect(waveUrl(hash)).toBe(`kura://localhost/wave/${hash}/1`);
+  });
+
+  it('3D モデルのメッシュパックとソフトウェア回転 URL（M29-3）', () => {
+    const hash = '01'.repeat(32);
+    expect(modelMeshUrl(hash)).toBe(`kura://localhost/model/${hash}/mesh`);
+    expect(modelOrbitUrl(hash, -45.4, 12.6, 384)).toBe(
+      `kura://localhost/model/${hash}/orbit?yaw=-45&pitch=13&w=384`,
+    );
+    expect(modelOrbitUrl(hash, 999, -999, 50)).toBe(
+      `kura://localhost/model/${hash}/orbit?yaw=180&pitch=-85&w=128`,
+    );
+    expect(modelOrbitUrl(hash, -999, 999, 9999)).toBe(
+      `kura://localhost/model/${hash}/orbit?yaw=-180&pitch=85&w=768`,
+    );
+    expect(() => modelMeshUrl('bad')).toThrow(RangeError);
+    expect(() => modelOrbitUrl('BAD', 0, 0)).toThrow(RangeError);
   });
 
   it.each([

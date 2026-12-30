@@ -36,6 +36,8 @@ pub enum ViewDir {
     ThreeQuarter,
     /// 正面（+Z の側）から、上を +Y にして見る（テスト・正面の図）。
     Front,
+    /// 任意の軌道角（度）。`yaw_deg` は [-180, 180]、`pitch_deg` は [-85, 85] に丸める。
+    Orbit { yaw_deg: i32, pitch_deg: i32 },
 }
 
 /// 描き方。
@@ -102,6 +104,20 @@ fn basis(view: ViewDir) -> [[f64; 3]; 3] {
             let (az, el) = (
                 AZIMUTH_DEG * std::f64::consts::PI / 180.0,
                 ELEVATION_DEG * std::f64::consts::PI / 180.0,
+            );
+            let z = [
+                math::sin(az) * math::cos(el),
+                math::sin(el),
+                math::cos(az) * math::cos(el),
+            ];
+            let x = normalize3([z[2], 0.0, -z[0]]);
+            let y = cross(z, x);
+            [x, y, z]
+        }
+        ViewDir::Orbit { yaw_deg, pitch_deg } => {
+            let (az, el) = (
+                f64::from(yaw_deg.clamp(-180, 180)) * std::f64::consts::PI / 180.0,
+                f64::from(pitch_deg.clamp(-85, 85)) * std::f64::consts::PI / 180.0,
             );
             let z = [
                 math::sin(az) * math::cos(el),

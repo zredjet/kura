@@ -16,6 +16,7 @@ import {
   stripSource,
 } from './AnimPlayer';
 import styles from './Asset.module.css';
+import { ModelViewer } from './model/ModelViewer';
 import type { AssetData } from './useAssetData';
 
 const t = ja.asset;
@@ -329,7 +330,7 @@ export function QuickLookAnim({
 export function useAssetStage(
   data: AssetData,
   loader?: FontLoader,
-  options?: { canExport?: boolean },
+  options?: { canExport?: boolean; title?: string },
 ): ReactNode | null {
   const { asset, anim } = data;
   const family = useFontFace(asset?.kind === 'font' ? asset.hash : null, loader);
@@ -345,6 +346,18 @@ export function useAssetStage(
   }
   if (asset.kind === 'image' && anim.status === 'ready') {
     return <AnimStage asset={asset} anim={anim.anim} canExport={options?.canExport ?? true} />;
+  }
+  if (asset.kind === 'model' && asset.ext.toLowerCase() === 'glb') {
+    return (
+      <div className={styles.stage}>
+        <ModelViewer
+          key={`${asset.itemId}:${asset.hash}`}
+          hash={asset.hash}
+          title={options?.title ?? asset.hash}
+          size="inspector"
+        />
+      </div>
+    );
   }
   return null;
 }

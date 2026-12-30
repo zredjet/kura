@@ -141,6 +141,7 @@ const LARGEST_DEF: usize = {
         std::mem::size_of::<TextureDef>(),
         std::mem::size_of::<ImageDef>(),
         std::mem::size_of::<SamplerDef>(),
+        std::mem::size_of::<AnimationDef>(),
     ];
     let mut max = 0;
     let mut i = 0;
@@ -535,7 +536,7 @@ pub(crate) struct Root {
     pub textures: Vec<TextureDef>,
     pub images: Vec<ImageDef>,
     pub samplers: Vec<SamplerDef>,
-    pub animations: Vec<IgnoredAny>,
+    pub animations: Vec<AnimationDef>,
     pub skins: Vec<IgnoredAny>,
     pub extensions_used: Names,
     pub extensions_required: Names,
@@ -569,7 +570,16 @@ pub(crate) struct NodeDef {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
+pub(crate) struct AnimationDef {
+    pub name: Option<Short<128>>,
+    pub channels: Vec<IgnoredAny>,
+    pub samplers: Vec<IgnoredAny>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 pub(crate) struct MeshDef {
+    pub name: Option<Short<128>>,
     pub primitives: Vec<PrimitiveDef>,
 }
 
@@ -619,7 +629,9 @@ pub(crate) struct BufferDef {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct MaterialDef {
+    pub name: Option<Short<128>>,
     pub pbr_metallic_roughness: Option<PbrDef>,
+    pub normal_texture: Option<TextureInfoDef>,
     pub alpha_mode: Option<Short<16>>,
     pub alpha_cutoff: Option<f64>,
     pub double_sided: bool,
@@ -632,6 +644,9 @@ pub(crate) struct MaterialDef {
 pub(crate) struct PbrDef {
     pub base_color_factor: Option<[f64; 4]>,
     pub base_color_texture: Option<TextureInfoDef>,
+    pub metallic_factor: Option<f64>,
+    pub roughness_factor: Option<f64>,
+    pub metallic_roughness_texture: Option<TextureInfoDef>,
 }
 
 #[derive(Debug, Default, Deserialize)]

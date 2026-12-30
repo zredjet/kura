@@ -70,6 +70,14 @@ pub enum Route {
         hash: String,
         version: u32,
     },
+    /// 3D モデルの対話表示バイナリパック（M29-3：`KMSH` v1）。上限超過は 413。
+    ModelMesh {
+        hash: String,
+    },
+    /// 3D モデルのソフトウェア回転描画 PNG（M29-3：Option A フォールバック）。クエリは `yaw`・`pitch`・`w`。
+    ModelOrbit {
+        hash: String,
+    },
     /// エディタの表示のタイル（M12）：セッション・文書の番号・段（0〜3）・フレーム・タイルの位置（1 辺 256、フレームの画像の
     /// 座標）。`png` なら PNG、ほかは行を詰めた RGBA8。(セッション, rev, 段, フレーム, タイル) の中身は変わらない。
     Edit {
@@ -217,6 +225,7 @@ impl Route {
             | Self::EditPcm { .. }
             | Self::EditInputPcm { .. }
             | Self::EditAuditionPcm { .. } => Some("no-store"),
+            Self::ModelMesh { .. } | Self::ModelOrbit { .. } => Some("private, max-age=300"),
             Self::File { .. } | Self::Play { .. } => None,
         }
     }
@@ -256,6 +265,8 @@ pub fn parse_route(path: &str) -> Option<Route> {
             let version = u32::try_from(parse_decimal(version)?).ok()?;
             (version >= 1).then_some(Route::Wave { hash, version })
         }
+        ("model", Some("mesh")) => Some(Route::ModelMesh { hash }),
+        ("model", Some("orbit")) => Some(Route::ModelOrbit { hash }),
         _ => None,
     }
 }
@@ -517,6 +528,8 @@ pub fn resolve(layout: &Layout, route: &Route) -> Option<PathBuf> {
         Route::Anim { .. }
         | Route::Pcm { .. }
         | Route::Wave { .. }
+        | Route::ModelMesh { .. }
+        | Route::ModelOrbit { .. }
         | Route::Edit { .. }
         | Route::EditCompare { .. }
         | Route::EditSelection { .. }
@@ -568,6 +581,76 @@ pub fn pcm_source(layout: &Layout, hash: &str) -> Option<PcmSource> {
         format: format_id(&ext)?,
         path,
     })
+}
+
+/// `/model/{hash}/mesh`・`/model/{hash}/orbit` の元ファイル探索結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelSource {
+    Missing,
+    NotGlb,
+    Found(PathBuf),
+}
+
+/// `/model/{hash}/…` の元ファイルを探す（存在しないなら `Missing`、`.glb` 以外なら `NotGlb`）。
+pub fn model_source(layout: &Layout, hash: &str) -> ModelSource {
+    let Some(path) = find_content(layout, hash) else {
+        return ModelSource::Missing;
+    };
+    let is_glb = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("glb"));
+    if is_glb {
+        ModelSource::Found(path)
+    } else {
+        ModelSource::NotGlb
+    }
+}
+
+/// `/model/{hash}/orbit` のクエリ（`yaw`・`pitch`・`w`）を量子化・クランプして返す。
+pub fn parse_orbit_query(query: Option<&str>) -> (i32, i32, u32) {
+    let mut yaw = crate::asset::model::ORBIT_DEFAULT_YAW;
+    let mut pitch = crate::asset::model::ORBIT_DEFAULT_PITCH;
+    let mut width = crate::asset::model::ORBIT_DEFAULT_DIM;
+    if let Some(q) = query {
+        for pair in q.split('&') {
+            let Some((k, v)) = pair.split_once('=') else {
+                continue;
+            };
+            match k {
+                "yaw" => {
+                    if let Ok(n) = v.parse::<f64>()
+                        && n.is_finite()
+                    {
+                        yaw = (n.round() as i32).clamp(
+                            crate::asset::model::ORBIT_MIN_YAW,
+                            crate::asset::model::ORBIT_MAX_YAW,
+                        );
+                    }
+                }
+                "pitch" => {
+                    if let Ok(n) = v.parse::<f64>()
+                        && n.is_finite()
+                    {
+                        pitch = (n.round() as i32).clamp(
+                            crate::asset::model::ORBIT_MIN_PITCH,
+                            crate::asset::model::ORBIT_MAX_PITCH,
+                        );
+                    }
+                }
+                "w" => {
+                    if let Ok(n) = v.parse::<u32>() {
+                        width = n.clamp(
+                            crate::asset::model::ORBIT_MIN_DIM,
+                            crate::asset::model::ORBIT_MAX_DIM,
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    (yaw, pitch, width)
 }
 
 /// `files/ab/cd/<hash>.<ext>` を探す（拡張子は URL に含めないので、フォルダの中から探す）。
@@ -681,6 +764,39 @@ mod tests {
     }
 
     #[test]
+    fn parses_model_routes_and_orbit_query() {
+        assert_eq!(
+            parse_route(&format!("/model/{HASH}/mesh")),
+            Some(Route::ModelMesh { hash: HASH.into() })
+        );
+        assert_eq!(
+            parse_route(&format!("/model/{HASH}/orbit")),
+            Some(Route::ModelOrbit { hash: HASH.into() })
+        );
+        assert_eq!(parse_route(&format!("/model/{HASH}/other")), None);
+        assert_eq!(parse_route(&format!("/model/{HASH}")), None);
+        assert_eq!(parse_route("/model/badhash/mesh"), None);
+
+        assert_eq!(parse_orbit_query(None), (30, 20, 512));
+        assert_eq!(
+            parse_orbit_query(Some("yaw=-45.4&pitch=12.6&w=384")),
+            (-45, 13, 384)
+        );
+        assert_eq!(
+            parse_orbit_query(Some("yaw=999&pitch=-999&w=50")),
+            (180, -85, 128)
+        );
+        assert_eq!(
+            parse_orbit_query(Some("yaw=-999&pitch=999&w=9999")),
+            (-180, 85, 768)
+        );
+        assert_eq!(
+            parse_orbit_query(Some("yaw=NaN&pitch=abc&w=xyz")),
+            (30, 20, 512)
+        );
+    }
+
+    #[test]
     fn parses_peaks_pcm_anim_routes() {
         assert_eq!(
             parse_route(&format!("/peaks/{HASH}")),
@@ -764,6 +880,8 @@ mod tests {
             (format!("/peaks/{HASH}"), immutable),
             (format!("/anim/{HASH}/1"), immutable),
             (format!("/wave/{HASH}/1"), immutable),
+            (format!("/model/{HASH}/mesh"), Some("private, max-age=300")),
+            (format!("/model/{HASH}/orbit"), Some("private, max-age=300")),
             (format!("/pcm/{HASH}/0-1"), Some("no-store")),
             (format!("/file/{HASH}"), None),
             (format!("/play/{HASH}"), None),
