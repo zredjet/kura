@@ -2874,22 +2874,48 @@ fn project_sync_intents_0022_adds_table_index_and_keeps_everything_else() {
     .unwrap();
     let link_id = conn.last_insert_rowid();
 
+    // 'staging' は new_expected_dest_hash / new_source_hash NULL 可、'committing' は非 NULL 必須、不正 phase は CHECK 拒否
     conn.execute(
         "INSERT INTO project_sync_intents
-         (project_id, link_id, rel_path, item_id, prev_expected_dest_hash, new_expected_dest_hash, new_source_hash, temp_name, created_at)
-         VALUES (?1, ?2, 'sprites/hero.png', ?3, ?4, ?5, ?5, '.kura-sync-1.part', 10)",
-        rusqlite::params![proj_id, link_id, item_id, h1, h2],
+         (project_id, link_id, rel_path, expected_root, item_id, phase, job_id, prev_expected_dest_hash, new_expected_dest_hash, new_source_hash, temp_name, created_at)
+         VALUES (?1, ?2, 'sprites/hero.png', '/tmp/m31b-game', ?3, 'staging', 77, ?4, NULL, NULL, '.kura-sync-1.part', 10)",
+        rusqlite::params![proj_id, link_id, item_id, h1],
     )
     .unwrap();
+    // UNIQUE(project_id, rel_path) 重複拒否
     assert!(
         conn.execute(
             "INSERT INTO project_sync_intents
-             (project_id, link_id, rel_path, item_id, prev_expected_dest_hash, new_expected_dest_hash, new_source_hash, temp_name, created_at)
-             VALUES (?1, ?2, 'sprites/hero.png', ?3, ?4, ?5, ?5, '.kura-sync-2.part', 11)",
+             (project_id, link_id, rel_path, expected_root, item_id, phase, job_id, prev_expected_dest_hash, new_expected_dest_hash, new_source_hash, temp_name, created_at)
+             VALUES (?1, ?2, 'sprites/hero.png', '/tmp/m31b-game', ?3, 'committing', 77, ?4, ?5, ?5, '.kura-sync-2.part', 11)",
             rusqlite::params![proj_id, link_id, item_id, h1, h2],
         )
         .is_err()
     );
+    // 'committing' に遷移するとき NULL ハッシュは CHECK 制約で拒否
+    assert!(
+        conn.execute(
+            "UPDATE project_sync_intents SET phase = 'committing' WHERE project_id = ?1 AND rel_path = 'sprites/hero.png'",
+            [proj_id],
+        )
+        .is_err()
+    );
+    // 不正な phase 値は CHECK 制約で拒否
+    assert!(
+        conn.execute(
+            "UPDATE project_sync_intents SET phase = 'invalid' WHERE project_id = ?1 AND rel_path = 'sprites/hero.png'",
+            [proj_id],
+        )
+        .is_err()
+    );
+    // 正しい 'committing' 遷移は成功する
+    conn.execute(
+        "UPDATE project_sync_intents
+            SET phase = 'committing', new_expected_dest_hash = ?2, new_source_hash = ?2
+          WHERE project_id = ?1 AND rel_path = 'sprites/hero.png'",
+        rusqlite::params![proj_id, h2],
+    )
+    .unwrap();
     conn.execute("DELETE FROM project_sync_links WHERE id = ?1", [link_id])
         .unwrap();
     assert_eq!(

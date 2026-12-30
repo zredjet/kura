@@ -194,6 +194,17 @@ impl JobContext {
         self.inner.ensure_queued(kind, input_json)
     }
 
+    /// `should_skip(tx)` が偽のときだけ `kind` のジョブを積む（同一 `JobKind` 上で複数ペイロード種別を識別する重複抑止用）。
+    pub fn ensure_queued_unless(
+        &self,
+        kind: JobKind,
+        input_json: &str,
+        should_skip: impl FnOnce(&rusqlite::Connection) -> Result<bool> + Send + 'static,
+    ) -> Result<Option<JobId>> {
+        self.inner
+            .ensure_queued_unless(kind, input_json, should_skip)
+    }
+
     /// ジョブのログ（`logs/job-<id>.log`）に 1 行書く。
     pub fn log(&self, line: &str) {
         let Ok(mut file) = self.log.lock() else {
@@ -231,14 +242,24 @@ impl Inner {
     /// `kind` のジョブが待ち行列になければ積んで、スケジューラを起こす。積んだら ID を返す。登録されていない種類は積まない
     /// （誰も動かさない行を残さない）。一時停止を守る種類（[`JobKind::keeps_pause`]）は、一時停止中のものがあれば積まない。
     fn ensure_queued(&self, kind: JobKind, input_json: &str) -> Result<Option<JobId>> {
+        self.ensure_queued_unless(kind, input_json, move |tx| {
+            Ok(store::has_state(tx, kind, JobState::Queued)?
+                || (kind.keeps_pause() && store::has_state(tx, kind, JobState::Paused)?))
+        })
+    }
+
+    fn ensure_queued_unless(
+        &self,
+        kind: JobKind,
+        input_json: &str,
+        should_skip: impl FnOnce(&rusqlite::Connection) -> Result<bool> + Send + 'static,
+    ) -> Result<Option<JobId>> {
         if !self.handlers.contains_key(&kind) {
             return Ok(None);
         }
         let input = input_json.to_string();
         let id = self.library.db().write(move |tx| {
-            if store::has_state(tx, kind, JobState::Queued)?
-                || (kind.keeps_pause() && store::has_state(tx, kind, JobState::Paused)?)
-            {
+            if should_skip(tx)? {
                 return Ok(None);
             }
             store::insert(tx, kind, &input, now_ms()).map(Some)
@@ -440,6 +461,17 @@ impl JobManager {
     /// `kind` のジョブが待ち行列になければ積む。積んだら ID を返す。
     pub fn ensure_queued(&self, kind: JobKind, input_json: &str) -> Result<Option<JobId>> {
         self.inner.ensure_queued(kind, input_json)
+    }
+
+    /// `should_skip(tx)` が偽のときだけ `kind` のジョブを積む（`JobKind::Project` の `Scan` 重複判定など）。
+    pub fn ensure_queued_unless(
+        &self,
+        kind: JobKind,
+        input_json: &str,
+        should_skip: impl FnOnce(&rusqlite::Connection) -> Result<bool> + Send + 'static,
+    ) -> Result<Option<JobId>> {
+        self.inner
+            .ensure_queued_unless(kind, input_json, should_skip)
     }
 
     /// 1 件読む。

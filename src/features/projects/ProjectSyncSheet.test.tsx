@@ -16,7 +16,7 @@ import {
   type ProjectSyncStatusDto,
   type ProjectUnusedReportDto,
 } from '../../ipc/projects';
-import type { JobProgress } from '../../ipc/jobs';
+import { cancelJob, type JobProgress, resumeJob } from '../../ipc/jobs';
 import { onAnyJob } from '../../stores/jobsStore';
 import { notifyLibraryReset } from '../../stores/libraryReset';
 import { useLibraryStore } from '../../stores/libraryStore';
@@ -36,6 +36,12 @@ vi.mock('../../components/Overlay/overlayStore', async (importOriginal) => ({
 vi.mock('../../ipc/library', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../ipc/library')>()),
   revealPath: vi.fn(async () => null),
+}));
+
+vi.mock('../../ipc/jobs', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../ipc/jobs')>()),
+  resumeJob: vi.fn(async () => null),
+  cancelJob: vi.fn(async () => null),
 }));
 
 const jobListeners = new Set<(event: JobProgress) => void>();
@@ -69,6 +75,11 @@ vi.mock('../../ipc/projects', async (importOriginal) => ({
 
 const t = ja.projectSync;
 
+const HASH_HERO = '1'.repeat(64);
+const HASH_ENEMY = '2'.repeat(64);
+const HASH_BOSS = '3'.repeat(64);
+const HASH_TILE_EXT = '4'.repeat(64);
+
 function sampleStatus(patch: Partial<ProjectSyncStatusDto> = {}): ProjectSyncStatusDto {
   return {
     projectId: 7,
@@ -95,6 +106,7 @@ function sampleStatus(patch: Partial<ProjectSyncStatusDto> = {}): ProjectSyncSta
         ownership: 'export',
         state: 'upToDate',
         sourceChanged: false,
+        diskHash: HASH_HERO,
         destExt: 'png',
         convertSettingsJson: null,
         missingSince: null,
@@ -112,6 +124,7 @@ function sampleStatus(patch: Partial<ProjectSyncStatusDto> = {}): ProjectSyncSta
         ownership: 'adopted',
         state: 'outdatedCopy',
         sourceChanged: true,
+        diskHash: HASH_ENEMY,
         destExt: 'png',
         convertSettingsJson: null,
         missingSince: null,
@@ -129,6 +142,7 @@ function sampleStatus(patch: Partial<ProjectSyncStatusDto> = {}): ProjectSyncSta
         ownership: 'export',
         state: 'outdatedConvert',
         sourceChanged: true,
+        diskHash: HASH_BOSS,
         destExt: 'webp',
         convertSettingsJson: '{"format":"webp","options":{}}',
         missingSince: null,
@@ -146,6 +160,7 @@ function sampleStatus(patch: Partial<ProjectSyncStatusDto> = {}): ProjectSyncSta
         ownership: 'export',
         state: 'externalConflict',
         sourceChanged: true,
+        diskHash: HASH_TILE_EXT,
         destExt: 'png',
         convertSettingsJson: null,
         missingSince: null,
@@ -163,6 +178,7 @@ function sampleStatus(patch: Partial<ProjectSyncStatusDto> = {}): ProjectSyncSta
         ownership: 'export',
         state: 'missingOnDisk',
         sourceChanged: false,
+        diskHash: null,
         destExt: 'png',
         convertSettingsJson: null,
         missingSince: 1_700_000_000_000,
@@ -180,6 +196,7 @@ function sampleStatus(patch: Partial<ProjectSyncStatusDto> = {}): ProjectSyncSta
         ownership: 'export',
         state: 'unreadable',
         sourceChanged: false,
+        diskHash: null,
         destExt: 'png',
         convertSettingsJson: null,
         missingSince: null,
@@ -195,6 +212,7 @@ function sampleStatus(patch: Partial<ProjectSyncStatusDto> = {}): ProjectSyncSta
         itemExt: 'png',
         matched: 'current',
         sizeBytes: 4096,
+        isImportSource: false,
       },
     ],
     ...patch,
@@ -321,6 +339,7 @@ beforeEach(() => {
     skippedConflict: 0,
     skippedMissing: 0,
     skippedUnowned: 0,
+    skippedOriginalSource: 0,
     failed: 0,
     message: '1 件を再同期しました',
     details: [{ relPath: 'sprites/enemy.png', outcome: 'applied', reason: null }],
@@ -500,6 +519,7 @@ describe('ProjectSyncSheet', () => {
       ownership: 'export' as const,
       state: 'upToDate' as const,
       sourceChanged: false,
+      diskHash: HASH_HERO,
       destExt: 'png',
       convertSettingsJson: null,
       missingSince: null,
@@ -718,6 +738,7 @@ describe('ProjectSyncSheet', () => {
       skippedConflict: 1,
       skippedMissing: 0,
       skippedUnowned: 0,
+      skippedOriginalSource: 0,
       failed: 0,
       message: '1 件を再同期しました（競合スキップ 1）',
       details: [
@@ -756,13 +777,30 @@ describe('ProjectSyncSheet', () => {
         {
           projectId: 7,
           targets: [
-            { relPath: 'sprites/enemy.png', allowConflictOverwrite: false },
-            { relPath: 'sprites/boss.webp', allowConflictOverwrite: false },
+            {
+              relPath: 'sprites/enemy.png',
+              expectedLinkId: 2,
+              expectedItemId: 11,
+              expectedLinkUpdatedAt: 100,
+              policy: { kind: 'expectedHash', expectedDiskHash: HASH_ENEMY },
+            },
+            {
+              relPath: 'sprites/boss.webp',
+              expectedLinkId: 3,
+              expectedItemId: 12,
+              expectedLinkUpdatedAt: 100,
+              policy: { kind: 'expectedHash', expectedDiskHash: HASH_BOSS },
+            },
           ],
         },
         42,
       ),
     );
+    // 確定後にトリガーボタンが無効化されてもフォーカスが document.body へ落ちずシート内へ戻る
+    await waitFor(() => {
+      const outerDialog = screen.getByRole('dialog');
+      expect(outerDialog.contains(document.activeElement)).toBe(true);
+    });
 
     // 実行中進捗バナー表示＆別セッションのイベントは無視
     act(() => {
@@ -816,7 +854,7 @@ describe('ProjectSyncSheet', () => {
     );
   });
 
-  it('行ごとの単発再同期および ExternalConflict / MissingOnDisk の警告確認（allowConflictOverwrite: true）を送信する', async () => {
+  it('行ごとの単発再同期および ExternalConflict (ExpectedHash) / MissingOnDisk (CreateMissing) の警告確認を送信する', async () => {
     const base = sampleStatus();
     // MissingOnDisk の非ゴミ箱アイテムを用意して再作成ボタンが押せる状態にする
     const links = base.links.map((l) =>
@@ -828,7 +866,7 @@ describe('ProjectSyncSheet', () => {
     render(<ProjectSyncSheet />);
     await screen.findByText('sprites/enemy.png');
 
-    // 1. OutdatedCopy 行の 1 クリック「再同期」
+    // 1. OutdatedCopy 行の 1 クリック「再同期」（ExpectedHash + リンク世代固定）
     const resyncButtons = screen.getAllByRole('button', { name: t.resync });
     expect(resyncButtons.length).toBe(2); // enemy (OutdatedCopy) と boss (OutdatedConvert)
     fireEvent.click(resyncButtons[0]!);
@@ -836,7 +874,15 @@ describe('ProjectSyncSheet', () => {
       expect(projectSyncApply).toHaveBeenCalledWith(
         {
           projectId: 7,
-          targets: [{ relPath: 'sprites/enemy.png', allowConflictOverwrite: false }],
+          targets: [
+            {
+              relPath: 'sprites/enemy.png',
+              expectedLinkId: 2,
+              expectedItemId: 11,
+              expectedLinkUpdatedAt: 100,
+              policy: { kind: 'expectedHash', expectedDiskHash: HASH_ENEMY },
+            },
+          ],
         },
         42,
       ),
@@ -855,7 +901,7 @@ describe('ProjectSyncSheet', () => {
     });
     await waitFor(() => expect(useProjectSyncStore.getState().syncApplying).toBe(false));
 
-    // 2. ExternalConflict 行の「上書き再同期…」→ 警告ダイアログ確認 → allowConflictOverwrite: true
+    // 2. ExternalConflict 行の「上書き再同期…」→ 警告ダイアログ確認 → ExpectedHash(確認時点の diskHash)
     vi.mocked(projectSyncApply).mockResolvedValueOnce({ jobId: 502, targetCount: 1 });
     fireEvent.click(screen.getByRole('button', { name: t.overwriteResync }));
     expect(await screen.findByText(t.conflictConfirmTitle)).toBeInTheDocument();
@@ -865,7 +911,15 @@ describe('ProjectSyncSheet', () => {
       expect(projectSyncApply).toHaveBeenCalledWith(
         {
           projectId: 7,
-          targets: [{ relPath: 'sprites/tile.png', allowConflictOverwrite: true }],
+          targets: [
+            {
+              relPath: 'sprites/tile.png',
+              expectedLinkId: 4,
+              expectedItemId: 13,
+              expectedLinkUpdatedAt: 100,
+              policy: { kind: 'expectedHash', expectedDiskHash: HASH_TILE_EXT },
+            },
+          ],
         },
         42,
       ),
@@ -883,7 +937,7 @@ describe('ProjectSyncSheet', () => {
     });
     await waitFor(() => expect(useProjectSyncStore.getState().syncApplying).toBe(false));
 
-    // 3. MissingOnDisk 行の「再作成…」→ 警告ダイアログでキャンセルすると送信されない、確定すると allowConflictOverwrite: true
+    // 3. MissingOnDisk 行の「再作成…」→ 警告ダイアログでキャンセルすると送信されない、確定すると CreateMissing
     vi.mocked(projectSyncApply).mockResolvedValueOnce({ jobId: 503, targetCount: 1 });
     const callsBeforeMissing = vi.mocked(projectSyncApply).mock.calls.length;
     // 再読込された sampleStatus() では gone.png が itemTrashed: true なので再作成は無効
@@ -908,7 +962,15 @@ describe('ProjectSyncSheet', () => {
       expect(projectSyncApply).toHaveBeenCalledWith(
         {
           projectId: 7,
-          targets: [{ relPath: 'sprites/gone.png', allowConflictOverwrite: true }],
+          targets: [
+            {
+              relPath: 'sprites/gone.png',
+              expectedLinkId: 5,
+              expectedItemId: 14,
+              expectedLinkUpdatedAt: 200,
+              policy: { kind: 'createMissing' },
+            },
+          ],
         },
         42,
       ),
@@ -941,9 +1003,15 @@ describe('ProjectSyncSheet', () => {
           resolveApply = r;
         }),
     );
-    const applyPromise = useProjectSyncStore
-      .getState()
-      .applySync([{ relPath: 'sprites/enemy.png', allowConflictOverwrite: false }]);
+    const applyPromise = useProjectSyncStore.getState().applySync([
+      {
+        relPath: 'sprites/enemy.png',
+        expectedLinkId: 2,
+        expectedItemId: 11,
+        expectedLinkUpdatedAt: 100,
+        policy: { kind: 'expectedHash', expectedDiskHash: HASH_ENEMY },
+      },
+    ]);
     expect(useProjectSyncStore.getState().syncApplying).toBe(true);
 
     act(() => {
@@ -956,5 +1024,181 @@ describe('ProjectSyncSheet', () => {
     resolveApply({ jobId: 999, targetCount: 1 });
     expect(await applyPromise).toBe(false);
     expect(useProjectSyncStore.getState().activeSyncJobId).toBeNull();
+  });
+
+  it('入れ子確認ダイアログの Escape は内側だけを閉じ、外側シートを維持する', async () => {
+    openProjectSyncSheet(7);
+    render(<ProjectSyncSheet />);
+    await screen.findByText('sprites/enemy.png');
+
+    fireEvent.click(screen.getByRole('button', { name: t.batchResyncButton('2') }));
+    expect(await screen.findByText(t.batchConfirmTitle)).toBeInTheDocument();
+    expect(screen.getAllByRole('dialog')).toHaveLength(2);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByText(t.batchConfirmTitle)).toBeNull());
+    // 外側シートはまだ開いている
+    expect(useProjectSyncStore.getState().projectId).toBe(7);
+    expect(screen.getByText(t.title('My Godot Game'))).toBeInTheDocument();
+  });
+
+  it('進行中の SyncApply はシートを閉じて同じプロジェクトを開き直しても再接続し、paused 状態で固着せず再開・中止できる', async () => {
+    vi.mocked(projectSyncApply).mockResolvedValueOnce({ jobId: 801, targetCount: 1 });
+    vi.mocked(projectSyncLastResult).mockResolvedValue(null);
+
+    openProjectSyncSheet(7);
+    render(<ProjectSyncSheet />);
+    await screen.findByText('sprites/enemy.png');
+
+    // 単発再同期を開始して進行中にする
+    fireEvent.click(screen.getAllByRole('button', { name: t.resync })[0]!);
+    await waitFor(() => expect(useProjectSyncStore.getState().activeSyncJobId).toBe(801));
+    act(() => {
+      emitJobEvent({
+        id: 801,
+        kind: 'project',
+        state: 'running',
+        progress: 0.4,
+        message: '再同期中: 2 / 5 件',
+        resultJson: null,
+        sessionId: 42,
+      });
+    });
+    expect(await screen.findByText('再同期中: 2 / 5 件')).toBeInTheDocument();
+
+    // シートを閉じて同じプロジェクトを開き直す → 進行中ジョブへ自動再接続される
+    act(() => {
+      closeProjectSyncSheet();
+    });
+    expect(useProjectSyncStore.getState().projectId).toBeNull();
+
+    act(() => {
+      openProjectSyncSheet(7);
+    });
+    expect(useProjectSyncStore.getState().activeSyncJobId).toBe(801);
+    expect(useProjectSyncStore.getState().syncApplying).toBe(true);
+    expect(await screen.findByText('再同期中: 2 / 5 件')).toBeInTheDocument();
+
+    // paused イベントが来たらロック固着せず一時停止バナーと「再開」「中止」ボタンを表示
+    act(() => {
+      emitJobEvent({
+        id: 801,
+        kind: 'project',
+        state: 'paused',
+        progress: 0.4,
+        message: null,
+        resultJson: null,
+        sessionId: 42,
+      });
+    });
+    expect(await screen.findByText(t.resyncPaused)).toBeInTheDocument();
+    expect(screen.getByText(t.resyncPausedHint)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: t.resyncResume }));
+    await waitFor(() => expect(resumeJob).toHaveBeenCalledWith(801));
+
+    // 再び paused にして「中止」を押すと cancelJob が呼ばれる
+    act(() => {
+      emitJobEvent({
+        id: 801,
+        kind: 'project',
+        state: 'paused',
+        progress: 0.4,
+        message: null,
+        resultJson: null,
+        sessionId: 42,
+      });
+    });
+    fireEvent.click(await screen.findByRole('button', { name: t.resyncCancel }));
+    await waitFor(() => expect(cancelJob).toHaveBeenCalledWith(801));
+
+    // onLibraryReset が起きたらセッション記憶も完全に破棄される
+    act(() => {
+      notifyLibraryReset();
+      openProjectSyncSheet(7);
+    });
+    expect(useProjectSyncStore.getState().activeSyncJobId).toBeNull();
+    expect(useProjectSyncStore.getState().syncApplying).toBe(false);
+  });
+
+  it('4,096 件を超える一括再同期では先頭 4,096 件へ明示スライスして送信する', async () => {
+    const total = 4100;
+    const manyOutdated = Array.from({ length: total }, (_, idx) => ({
+      id: idx + 1,
+      projectId: 7,
+      relPath: `sprites/out_${String(idx).padStart(4, '0')}.png`,
+      itemId: 1000 + idx,
+      itemTitle: `Out ${idx}`,
+      itemExt: 'png',
+      itemTrashed: false,
+      ownership: 'export' as const,
+      state: 'outdatedCopy' as const,
+      sourceChanged: true,
+      diskHash: HASH_ENEMY,
+      destExt: 'png',
+      convertSettingsJson: null,
+      missingSince: null,
+      createdAt: 100,
+      updatedAt: 100,
+    }));
+    vi.mocked(projectSyncStatus).mockResolvedValueOnce(
+      sampleStatus({
+        summary: {
+          upToDate: 0,
+          outdatedCopy: total,
+          outdatedConvert: 0,
+          externalConflict: 0,
+          missingOnDisk: 0,
+          unreadable: 0,
+          unownedMatches: 0,
+        },
+        links: manyOutdated,
+        unownedMatches: [],
+      }),
+    );
+
+    openProjectSyncSheet(7);
+    render(<ProjectSyncSheet />);
+    await screen.findByText('sprites/out_0000.png');
+
+    fireEvent.click(screen.getByRole('button', { name: t.batchResyncButton('4,100') }));
+    expect(await screen.findByText(t.batchConfirmTruncated('4,096', '4'))).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: t.batchConfirmButton('4,096') }));
+    await waitFor(() => expect(projectSyncApply).toHaveBeenCalledTimes(1));
+    const sentReq = vi.mocked(projectSyncApply).mock.calls[0]![0];
+    expect(sentReq.targets).toHaveLength(4096);
+    expect(sentReq.targets[0]!.relPath).toBe('sprites/out_0000.png');
+    expect(sentReq.targets[4095]!.relPath).toBe('sprites/out_4095.png');
+  });
+
+  it('取り込み元ファイル（isImportSource: true）には保護ラベルを表示し「同期対象に採用」を無効化する', async () => {
+    vi.mocked(projectSyncStatus).mockResolvedValueOnce(
+      sampleStatus({
+        unownedMatches: [
+          {
+            relPath: 'sprites/original_import.png',
+            itemId: 21,
+            itemTitle: 'Original Source',
+            itemExt: 'png',
+            matched: 'original',
+            sizeBytes: 2048,
+            isImportSource: true,
+          },
+        ],
+      }),
+    );
+
+    openProjectSyncSheet(7);
+    render(<ProjectSyncSheet />);
+    expect(await screen.findByText('sprites/original_import.png')).toBeInTheDocument();
+    expect(screen.getByText(t.importSourceBadge)).toBeInTheDocument();
+    expect(screen.getByText(t.importSourceProtectedHint)).toBeInTheDocument();
+
+    const adoptBtn = screen.getByRole('button', { name: t.adopt });
+    expect(adoptBtn).toBeDisabled();
+    fireEvent.click(adoptBtn);
+    expect(askConfirm).not.toHaveBeenCalled();
+    expect(projectSyncAdopt).not.toHaveBeenCalled();
   });
 });

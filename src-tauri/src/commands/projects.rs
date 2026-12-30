@@ -10,7 +10,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use kura_core::jobs::{JobKind, JobState};
 use kura_core::project::sync_apply::{
     ProjectJobInput, SyncApplyQueued, SyncApplyResult, SyncApplyTarget, SyncTargetDetail,
-    SyncTargetOutcome, parse_project_job_input, queue_sync_apply,
+    SyncTargetOutcome, SyncTargetPolicy, parse_project_job_input, queue_sync_apply,
 };
 use kura_core::project::sync_status::{
     ProjectSyncStatus, SyncDriftState, SyncLink, SyncLinkStatus, SyncOwnership, SyncSummary,
@@ -447,6 +447,7 @@ pub struct ProjectSyncLinkStatusDto {
     pub ownership: SyncOwnershipDto,
     pub state: SyncDriftStateDto,
     pub source_changed: bool,
+    pub disk_hash: Option<String>,
     pub dest_ext: String,
     pub convert_settings_json: Option<String>,
     pub missing_since: Option<i64>,
@@ -467,6 +468,7 @@ impl From<SyncLinkStatus> for ProjectSyncLinkStatusDto {
             ownership: l.ownership.into(),
             state: l.state.into(),
             source_changed: l.source_changed,
+            disk_hash: l.disk_hash,
             dest_ext: l.dest_ext,
             convert_settings_json: l.convert_settings_json,
             missing_since: l.missing_since,
@@ -486,6 +488,7 @@ pub struct ProjectUnownedMatchDto {
     pub item_ext: String,
     pub matched: String,
     pub size_bytes: i64,
+    pub is_import_source: bool,
 }
 
 impl From<UnownedMatch> for ProjectUnownedMatchDto {
@@ -497,24 +500,52 @@ impl From<UnownedMatch> for ProjectUnownedMatchDto {
             item_ext: u.item_ext,
             matched: u.matched,
             size_bytes: u.size_bytes,
+            is_import_source: u.is_import_source,
         }
     }
 }
 
-/// 再同期対象 1 件の指定（M31b）。
+/// 再同期対象 1 件の書き込みポリシー（M31b）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ProjectSyncTargetPolicyDto {
+    ExpectedHash {
+        #[serde(rename = "expectedDiskHash")]
+        expected_disk_hash: String,
+    },
+    CreateMissing,
+}
+
+impl From<ProjectSyncTargetPolicyDto> for SyncTargetPolicy {
+    fn from(p: ProjectSyncTargetPolicyDto) -> Self {
+        match p {
+            ProjectSyncTargetPolicyDto::ExpectedHash { expected_disk_hash } => {
+                Self::ExpectedHash { expected_disk_hash }
+            }
+            ProjectSyncTargetPolicyDto::CreateMissing => Self::CreateMissing,
+        }
+    }
+}
+
+/// 再同期対象 1 件の指定（M31b。リンク世代＋書き込みポリシーを固定）。
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectSyncApplyTargetDto {
     pub rel_path: String,
-    #[serde(default)]
-    pub allow_conflict_overwrite: bool,
+    pub expected_link_id: i64,
+    pub expected_item_id: i64,
+    pub expected_link_updated_at: i64,
+    pub policy: ProjectSyncTargetPolicyDto,
 }
 
 impl From<ProjectSyncApplyTargetDto> for SyncApplyTarget {
     fn from(t: ProjectSyncApplyTargetDto) -> Self {
         Self {
             rel_path: t.rel_path,
-            allow_conflict_overwrite: t.allow_conflict_overwrite,
+            expected_link_id: t.expected_link_id,
+            expected_item_id: t.expected_item_id,
+            expected_link_updated_at: t.expected_link_updated_at,
+            policy: t.policy.into(),
         }
     }
 }
@@ -553,6 +584,7 @@ pub enum ProjectSyncTargetOutcomeDto {
     SkippedConflict,
     SkippedMissing,
     SkippedUnowned,
+    SkippedOriginalSource,
     Failed,
 }
 
@@ -564,6 +596,7 @@ impl From<SyncTargetOutcome> for ProjectSyncTargetOutcomeDto {
             SyncTargetOutcome::SkippedConflict => Self::SkippedConflict,
             SyncTargetOutcome::SkippedMissing => Self::SkippedMissing,
             SyncTargetOutcome::SkippedUnowned => Self::SkippedUnowned,
+            SyncTargetOutcome::SkippedOriginalSource => Self::SkippedOriginalSource,
             SyncTargetOutcome::Failed => Self::Failed,
         }
     }
@@ -601,6 +634,7 @@ pub struct ProjectSyncApplySummaryDto {
     pub skipped_conflict: u32,
     pub skipped_missing: u32,
     pub skipped_unowned: u32,
+    pub skipped_original_source: u32,
     pub failed: u32,
     pub message: Option<String>,
     pub details: Vec<ProjectSyncTargetDetailDto>,
@@ -1050,6 +1084,7 @@ fn exec_sync_last_result(
                 skipped_conflict: parsed.skipped_conflict,
                 skipped_missing: parsed.skipped_missing,
                 skipped_unowned: parsed.skipped_unowned,
+                skipped_original_source: parsed.skipped_original_source,
                 failed: parsed.failed,
                 message: record.message,
                 details: parsed.details.into_iter().map(Into::into).collect(),
@@ -1067,6 +1102,7 @@ fn exec_sync_last_result(
                 skipped_conflict: 0,
                 skipped_missing: 0,
                 skipped_unowned: 0,
+                skipped_original_source: 0,
                 failed: total,
                 message: record.message,
                 details: Vec::new(),
@@ -1347,7 +1383,7 @@ mod tests {
             .unwrap();
 
         let s_ok = session_for(&state, Some(id_a)).unwrap();
-        exec_sync_adopt(&s_ok, project_id, "sprites/hero.png", item_id).unwrap();
+        let adopted = exec_sync_adopt(&s_ok, project_id, "sprites/hero.png", item_id).unwrap();
 
         // 未管理ターゲットは即座に Conflict で拒否されディスク無傷
         let err_unowned = exec_sync_apply(
@@ -1356,7 +1392,10 @@ mod tests {
                 project_id,
                 targets: vec![ProjectSyncApplyTargetDto {
                     rel_path: "sprites/unowned.png".into(),
-                    allow_conflict_overwrite: true,
+                    expected_link_id: 9999,
+                    expected_item_id: item_id,
+                    expected_link_updated_at: 1,
+                    policy: ProjectSyncTargetPolicyDto::CreateMissing,
                 }],
             },
         )
@@ -1383,13 +1422,26 @@ mod tests {
             })
             .unwrap();
 
+        let status = exec_sync_status(&s_ok, project_id).unwrap();
+        let hero_link = status
+            .links
+            .iter()
+            .find(|l| l.rel_path == "sprites/hero.png")
+            .unwrap();
+        let disk_hash = hero_link.disk_hash.clone().unwrap();
+
         let queued = exec_sync_apply(
             &s_ok,
             ProjectSyncApplyRequestDto {
                 project_id,
                 targets: vec![ProjectSyncApplyTargetDto {
                     rel_path: "sprites/hero.png".into(),
-                    allow_conflict_overwrite: false,
+                    expected_link_id: adopted.id,
+                    expected_item_id: adopted.item_id,
+                    expected_link_updated_at: hero_link.updated_at,
+                    policy: ProjectSyncTargetPolicyDto::ExpectedHash {
+                        expected_disk_hash: disk_hash,
+                    },
                 }],
             },
         )

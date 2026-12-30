@@ -169,6 +169,8 @@ pub struct SyncLinkStatus {
     pub state: SyncDriftState,
     /// `items.hash != source_hash_at_sync`（Kura 側の元アイテムが同期時点から変化したか）。
     pub source_changed: bool,
+    /// ディスク上の実ファイルを読み取れた場合の BLAKE3 ハッシュ（小文字 16 進 64 桁）。消失／読取不可時は `None`。
+    pub disk_hash: Option<String>,
     pub dest_ext: String,
     pub convert_settings_json: Option<String>,
     pub missing_since: Option<i64>,
@@ -185,6 +187,8 @@ pub struct UnownedMatch {
     pub item_ext: String,
     pub matched: String,
     pub size_bytes: i64,
+    /// ライブラリ内いずれかのアイテムの `items.original_path`（取り込み元実体）と一致する保護対象ファイルか。
+    pub is_import_source: bool,
 }
 
 /// プロジェクト同期状況の件数サマリー。
@@ -401,6 +405,141 @@ pub(crate) fn parse_hash32(bytes: Vec<u8>, label: &str) -> Result<[u8; 32]> {
         .map_err(|_| CoreError::Invalid(format!("{label} のハッシュが 32 バイトではありません")))
 }
 
+/// ライブラリ内の全アイテムが記録している非空 `items.original_path` 一覧を読み込む（取り込み元保護用）。
+pub(crate) fn load_original_paths(conn: &Connection) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT original_path
+           FROM items
+          WHERE original_path IS NOT NULL AND original_path != ''",
+    )?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+fn clean_abs_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(seg) => out.push(seg),
+        }
+    }
+    out
+}
+
+/// プロジェクト配下の対象ファイルが、ライブラリ内いずれかのアイテムの取り込み元（`items.original_path`）と
+/// パス（正規化・macOS 大文字小文字差含む）または `(dev, ino)` エイリアス（ハードリンク・シンボリックリンク経由）で
+/// 一致するかを判定する保護ガード（`CLAUDE.md` 元ファイル絶対保護）。
+pub(crate) struct ImportSourceGuard {
+    exact_paths: HashSet<PathBuf>,
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    lower_paths: HashSet<String>,
+    dev_inos: HashSet<(u64, u64)>,
+}
+
+impl ImportSourceGuard {
+    fn insert_path(&mut self, path: PathBuf) {
+        let cleaned = clean_abs_path(&path);
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if let Some(s) = cleaned.to_str() {
+            self.lower_paths.insert(s.to_lowercase());
+        }
+        self.exact_paths.insert(cleaned);
+    }
+
+    fn contains_path(&self, path: &Path) -> bool {
+        let cleaned = clean_abs_path(path);
+        if self.exact_paths.contains(&cleaned) {
+            return true;
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if let Some(s) = cleaned.to_str()
+            && self.lower_paths.contains(&s.to_lowercase())
+        {
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn build(original_paths: &[String], is_canceled: &dyn Fn() -> bool) -> Result<Self> {
+        let mut guard = Self {
+            exact_paths: HashSet::with_capacity(original_paths.len()),
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            lower_paths: HashSet::with_capacity(original_paths.len()),
+            dev_inos: HashSet::with_capacity(original_paths.len()),
+        };
+        let mut parent_canon_cache: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
+
+        for (idx, raw) in original_paths.iter().enumerate() {
+            if idx % 256 == 0 && is_canceled() {
+                return Err(CoreError::Canceled);
+            }
+            if raw.is_empty() {
+                continue;
+            }
+            let p = Path::new(raw);
+            guard.insert_path(p.to_path_buf());
+
+            // ファイル消失時でも /var ↔ /private/var や親シンボリックリンク越しの一致を検知するため親を正規化
+            if let (Some(parent), Some(name)) = (p.parent(), p.file_name()) {
+                let canon_parent = parent_canon_cache
+                    .entry(parent.to_path_buf())
+                    .or_insert_with(|| std::fs::canonicalize(parent).ok());
+                if let Some(cp) = canon_parent {
+                    guard.insert_path(cp.join(name));
+                }
+            }
+            // シンボリックリンク解決先・ハードリンクを含めた実体 (dev, ino) を収集
+            if let Ok(meta) = std::fs::metadata(p) {
+                guard.dev_inos.insert((meta.dev(), meta.ino()));
+                if let Ok(canon) = std::fs::canonicalize(p) {
+                    guard.insert_path(canon);
+                }
+            }
+            if let Ok(smeta) = std::fs::symlink_metadata(p) {
+                guard.dev_inos.insert((smeta.dev(), smeta.ino()));
+            }
+        }
+        Ok(guard)
+    }
+
+    pub(crate) fn matches_target(
+        &self,
+        root: &Path,
+        rel_path: &str,
+        target_dev_ino: Option<(u64, u64)>,
+    ) -> bool {
+        if let Some(id) = target_dev_ino
+            && self.dev_inos.contains(&id)
+        {
+            return true;
+        }
+        let abs = rel_path
+            .split('/')
+            .fold(root.to_path_buf(), |p, seg| p.join(seg));
+        if self.contains_path(&abs) {
+            return true;
+        }
+        if let (Some(parent), Some(name)) = (abs.parent(), abs.file_name())
+            && let Ok(canon_parent) = std::fs::canonicalize(parent)
+            && self.contains_path(&canon_parent.join(name))
+        {
+            return true;
+        }
+        false
+    }
+}
+
 /// プロジェクト行が `(id, root, created_at)` のすべてで同一か確かめる（`project/scan.rs::alive` と統一）。
 pub(crate) fn project_alive(
     conn: &Connection,
@@ -556,6 +695,7 @@ struct SyncSnapshot {
     project_created_at: i64,
     links: Vec<LoadedLink>,
     unowned_matches: Vec<UnownedMatch>,
+    original_paths: Vec<String>,
 }
 
 fn load_sync_snapshot(conn: &Connection, project_id: i64) -> Result<SyncSnapshot> {
@@ -649,6 +789,7 @@ fn load_sync_snapshot(conn: &Connection, project_id: i64) -> Result<SyncSnapshot
             item_ext: r.get(3)?,
             matched: r.get(4)?,
             size_bytes: r.get(5)?,
+            is_import_source: false,
         })
     })?;
     let mut unowned_matches = Vec::new();
@@ -658,6 +799,7 @@ fn load_sync_snapshot(conn: &Connection, project_id: i64) -> Result<SyncSnapshot
             unowned_matches.push(entry);
         }
     }
+    let original_paths = load_original_paths(conn)?;
 
     Ok(SyncSnapshot {
         project_id: project.id,
@@ -665,6 +807,7 @@ fn load_sync_snapshot(conn: &Connection, project_id: i64) -> Result<SyncSnapshot
         project_created_at: project.created_at,
         links,
         unowned_matches,
+        original_paths,
     })
 }
 
@@ -689,6 +832,7 @@ fn evaluate_snapshot(
     }
     let root = Path::new(&snapshot.project_root);
     let root_ok = probe_project_root(root)?;
+    let import_guard = ImportSourceGuard::build(&snapshot.original_paths, is_canceled)?;
     let mut summary = SyncSummary {
         unowned_matches: u32::try_from(snapshot.unowned_matches.len()).unwrap_or(u32::MAX),
         ..SyncSummary::default()
@@ -705,6 +849,7 @@ fn evaluate_snapshot(
         let orig_updated_at = link.updated_at;
         let mut missing_since = orig_missing_since;
         let mut updated_at = orig_updated_at;
+        let mut disk_hash_hex: Option<String> = None;
 
         let state = if !root_ok {
             // プロジェクトのルート自体が欠落している間は既存の missing_since を汚さず MissingOnDisk として報告する
@@ -735,6 +880,7 @@ fn evaluate_snapshot(
                     match hash_opened_file(&mut file, is_canceled) {
                         Ok(None) => return Err(CoreError::Canceled),
                         Ok(Some(disk_hash)) => {
+                            disk_hash_hex = Some(crate::library::hex(&disk_hash));
                             if let Some(prev) = missing_since {
                                 tombstones.push(TombstoneUpdate {
                                     id: link.id,
@@ -794,12 +940,29 @@ fn evaluate_snapshot(
             ownership: link.ownership,
             state,
             source_changed,
+            disk_hash: disk_hash_hex,
             dest_ext: link.dest_ext,
             convert_settings_json: link.convert_settings_json,
             missing_since,
             created_at: link.created_at,
             updated_at,
         });
+    }
+
+    let mut unowned_matches = snapshot.unowned_matches;
+    for entry in &mut unowned_matches {
+        if is_canceled() {
+            return Err(CoreError::Canceled);
+        }
+        let target_dev_ino = if root_ok {
+            match open_regular_nofollow(root, &entry.rel_path) {
+                OpenRegular::Opened(file, _) => file.metadata().ok().map(|m| (m.dev(), m.ino())),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        entry.is_import_source = import_guard.matches_target(root, &entry.rel_path, target_dev_ino);
     }
 
     // 墓石反映直前にルート存在を再確認（走査中に外付けボリュームが外れた場合は墓石を破棄する）
@@ -816,7 +979,7 @@ fn evaluate_snapshot(
             root_missing,
             summary,
             links: evaluated,
-            unowned_matches: snapshot.unowned_matches,
+            unowned_matches,
         },
         tombstones,
         snapshot.project_created_at,
@@ -939,7 +1102,7 @@ fn convert_settings_for_format(format: &str) -> Result<String> {
     Ok(serde_json::to_string(&settings)?)
 }
 
-fn hash_adopted_target(root: &Path, rel_path: &str) -> Result<[u8; 32]> {
+fn hash_adopted_target(root: &Path, rel_path: &str) -> Result<([u8; 32], (u64, u64))> {
     validate_rel_path(rel_path)?;
     if !probe_project_root(root)? {
         return Err(CoreError::NotFound(format!(
@@ -948,10 +1111,14 @@ fn hash_adopted_target(root: &Path, rel_path: &str) -> Result<[u8; 32]> {
         )));
     }
     match open_regular_nofollow(root, rel_path) {
-        OpenRegular::Opened(mut file, _) => match hash_opened_file(&mut file, &|| false)? {
-            Some(hash) => Ok(hash),
-            None => Err(CoreError::Canceled),
-        },
+        OpenRegular::Opened(mut file, _) => {
+            let meta = file.metadata()?;
+            let dev_ino = (meta.dev(), meta.ino());
+            match hash_opened_file(&mut file, &|| false)? {
+                Some(hash) => Ok((hash, dev_ino)),
+                None => Err(CoreError::Canceled),
+            }
+        }
         OpenRegular::Missing => Err(CoreError::NotFound(format!(
             "採用対象のファイルが見つかりません: {rel_path}"
         ))),
@@ -1036,12 +1203,21 @@ fn write_adopted_link(
     rel_path: &str,
     item_id: i64,
     expected_dest_hash: [u8; 32],
+    target_dev_ino: (u64, u64),
     now: i64,
 ) -> Result<SyncLink> {
     if !project_alive(conn, project_id, expected_root, expected_created_at)? {
         return Err(CoreError::Conflict(
             "プロジェクトの場所が変更されたか削除されたため採用を中止しました".into(),
         ));
+    }
+    // 取り込み元保護（CLAUDE.md 絶対規約）：書き込みトランザクション内でも最新の original_path と照合する
+    let orig_paths = load_original_paths(conn)?;
+    let guard = ImportSourceGuard::build(&orig_paths, &|| false)?;
+    if guard.matches_target(Path::new(expected_root), rel_path, Some(target_dev_ino)) {
+        return Err(CoreError::Conflict(format!(
+            "取り込み元ファイルは同期対象に採用できません（元ファイル保護）: {rel_path}"
+        )));
     }
     let item_row: Option<(String, String, Vec<u8>, bool)> = conn
         .prepare_cached("SELECT title, ext, hash, trashed_at IS NOT NULL FROM items WHERE id = ?1")?
@@ -1133,7 +1309,8 @@ pub fn adopt_sync_link_at(
 ) -> Result<SyncLink> {
     validate_rel_path(rel_path)?;
     let project = get_project(conn, project_id)?;
-    let expected_dest_hash = hash_adopted_target(Path::new(&project.root), rel_path)?;
+    let (expected_dest_hash, target_dev_ino) =
+        hash_adopted_target(Path::new(&project.root), rel_path)?;
     write_adopted_link(
         conn,
         project_id,
@@ -1142,6 +1319,7 @@ pub fn adopt_sync_link_at(
         rel_path,
         item_id,
         expected_dest_hash,
+        target_dev_ino,
         now,
     )
 }
@@ -1154,8 +1332,16 @@ pub fn adopt_sync_link_db(
     item_id: i64,
 ) -> Result<SyncLink> {
     validate_rel_path(rel_path)?;
-    let project = db.read(move |conn| get_project(conn, project_id))?;
-    let expected_dest_hash = hash_adopted_target(Path::new(&project.root), rel_path)?;
+    let (project, orig_paths) =
+        db.read(move |conn| Ok((get_project(conn, project_id)?, load_original_paths(conn)?)))?;
+    let (expected_dest_hash, target_dev_ino) =
+        hash_adopted_target(Path::new(&project.root), rel_path)?;
+    let guard = ImportSourceGuard::build(&orig_paths, &|| false)?;
+    if guard.matches_target(Path::new(&project.root), rel_path, Some(target_dev_ino)) {
+        return Err(CoreError::Conflict(format!(
+            "取り込み元ファイルは同期対象に採用できません（元ファイル保護）: {rel_path}"
+        )));
+    }
     let rel_owned = rel_path.to_string();
     let expected_root = project.root;
     let expected_created_at = project.created_at;
@@ -1169,15 +1355,29 @@ pub fn adopt_sync_link_db(
             &rel_owned,
             item_id,
             expected_dest_hash,
+            target_dev_ino,
             now,
         )
     })
 }
 
 /// 同期リンクを DB から解除する（プロジェクト内のファイルには一切触れない）。削除できたら `true`。
+/// 進行中または未復旧の再同期インテント（`project_sync_intents`）が存在するパスは `Conflict` で拒否する。
 pub fn unlink_sync_link(conn: &Connection, project_id: i64, rel_path: &str) -> Result<bool> {
     validate_rel_path(rel_path)?;
     get_project(conn, project_id)?;
+    let has_intent: bool = conn
+        .prepare_cached(
+            "SELECT 1 FROM project_sync_intents WHERE project_id = ?1 AND rel_path = ?2 LIMIT 1",
+        )?
+        .query_row(params![project_id, rel_path], |_| Ok(()))
+        .optional()?
+        .is_some();
+    if has_intent {
+        return Err(CoreError::Conflict(format!(
+            "このパスの再同期が進行中または復旧待ちのためリンクを解除できません: {rel_path}"
+        )));
+    }
     let n = conn
         .prepare_cached("DELETE FROM project_sync_links WHERE project_id = ?1 AND rel_path = ?2")?
         .execute(params![project_id, rel_path])?;
@@ -1553,6 +1753,7 @@ mod tests {
                 "Assets/Hero.png",
                 item_1,
                 h1_v2,
+                (0, 0),
                 301
             ),
             Err(CoreError::Conflict(_))

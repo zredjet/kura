@@ -562,6 +562,7 @@ export const commands = {
 	skippedConflict: number,
 	skippedMissing: number,
 	skippedUnowned: number,
+	skippedOriginalSource: number,
 	failed: number,
 	message: string | null,
 	details: ProjectSyncTargetDetailDto[],
@@ -4885,15 +4886,19 @@ export type ProjectSyncApplySummaryDto = {
 	skippedConflict: number,
 	skippedMissing: number,
 	skippedUnowned: number,
+	skippedOriginalSource: number,
 	failed: number,
 	message: string | null,
 	details: ProjectSyncTargetDetailDto[],
 };
 
-/**  再同期対象 1 件の指定（M31b）。 */
+/**  再同期対象 1 件の指定（M31b。リンク世代＋書き込みポリシーを固定）。 */
 export type ProjectSyncApplyTargetDto = {
 	relPath: string,
-	allowConflictOverwrite?: boolean,
+	expectedLinkId: number,
+	expectedItemId: number,
+	expectedLinkUpdatedAt: number,
+	policy: ProjectSyncTargetPolicyDto,
 };
 
 /**  採用・作成された永続同期リンク 1 件。 */
@@ -4925,6 +4930,7 @@ export type ProjectSyncLinkStatusDto = {
 	ownership: SyncOwnershipDto,
 	state: SyncDriftStateDto,
 	sourceChanged: boolean,
+	diskHash: string | null,
 	destExt: string,
 	convertSettingsJson: string | null,
 	missingSince: number | null,
@@ -4950,7 +4956,10 @@ export type ProjectSyncTargetDetailDto = {
 };
 
 /**  対象 1 件の再同期結果ステータス（M31b）。 */
-export type ProjectSyncTargetOutcomeDto = "applied" | "alreadyUpToDate" | "skippedConflict" | "skippedMissing" | "skippedUnowned" | "failed";
+export type ProjectSyncTargetOutcomeDto = "applied" | "alreadyUpToDate" | "skippedConflict" | "skippedMissing" | "skippedUnowned" | "skippedOriginalSource" | "failed";
+
+/**  再同期対象 1 件の書き込みポリシー（M31b）。 */
+export type ProjectSyncTargetPolicyDto = { kind: "expectedHash"; expectedDiskHash: string } | { kind: "createMissing" };
 
 /**  未管理のハッシュ一致候補 1 件（厳密に読み取り専用）。 */
 export type ProjectUnownedMatchDto = {
@@ -4960,6 +4969,7 @@ export type ProjectUnownedMatchDto = {
 	itemExt: string,
 	matched: string,
 	sizeBytes: number,
+	isImportSource: boolean,
 };
 
 /**  未使用素材参照スキャンの結果。 */

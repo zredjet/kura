@@ -170,6 +170,9 @@ export const jaWorkflows = {
     unownedHeading: '未管理の一致（読み取り専用）',
     unownedHint: 'ハッシュ一致のみ（取り込み元保護のため自動上書き対象外）',
     unownedEmpty: '未管理の一致ファイルはありません',
+    importSourceBadge: '取り込み元（保護対象）',
+    importSourceProtectedHint:
+      'ライブラリの取り込み元ファイルのため保護対象となり、同期対象には採用できません',
     adopt: '同期対象に採用',
     adoptConfirmTitle: '同期対象に採用しますか？',
     adoptConfirmMessage: (path: string, title: string) =>
@@ -196,28 +199,37 @@ export const jaWorkflows = {
       `所有済みリンクのうち更新がある ${count} 件を原子的に再同期します。`,
     batchConfirmSafety:
       '.meta / .import / .uid サイドカーは変更せず、未管理の一致ファイルや外部変更の競合・消失ファイルは対象から除外します。',
+    batchConfirmTruncated: (limit: string, remaining: string) =>
+      `一度に再同期できる上限は ${limit} 件のため、先頭 ${limit} 件を同期します（残り ${remaining} 件は完了後に再実行してください）。`,
     batchConfirmMore: (count: string) => `ほか ${count} 件`,
     batchConfirmButton: (count: string) => `${count} 件を再同期`,
     conflictConfirmTitle: '外部変更されたファイルを上書き再同期しますか？',
     conflictConfirmBody: (path: string, title: string) =>
       `「${path}」はディスク上で外部変更されています。Kura のアイテム「${title}」の最新内容で原子的に上書きすると、ディスク上の外部変更は失われます。`,
     conflictConfirmSourceChanged: 'Kura 側の元アイテムも同期時点から更新されています。',
-    conflictConfirmSafety: '.meta / .import / .uid サイドカーファイルは変更しません。',
+    conflictConfirmSafety:
+      '確認時点からディスク上のファイルがさらに変更された場合は上書きせず安全に中止します。.meta / .import / .uid サイドカーファイルは変更しません。',
     conflictConfirmButton: '上書き再同期する',
     missingConfirmTitle: '消失したファイルを再作成しますか？',
     missingConfirmBody: (path: string, title: string) =>
       `「${path}」はディスク上に見つかりません。Kura のアイテム「${title}」から元の相対パスへファイルを原子的に再作成します。`,
     missingConfirmSafety:
-      '欠落した親フォルダはプロジェクト内に限り再作成し、.meta / .import / .uid サイドカーは変更しません。',
+      '実行時に同名ファイルが既に存在する場合は上書きせず安全に中止します。欠落した親フォルダはプロジェクト内に限り再作成し、.meta / .import / .uid サイドカーは変更しません。',
     missingConfirmButton: '再作成する',
     resyncQueued: '再同期ジョブを待機しています…',
     resyncRunning: '再同期を実行しています…',
+    resyncPaused: '再同期ジョブは一時停止中です',
+    resyncPausedHint: '再開すると続きから再同期します。不要な場合は中止できます。',
+    resyncResume: '再開',
+    resyncCancel: '中止',
+    unknownError: '不明なエラー',
     resyncResultHeading: '再同期の結果',
     resyncResultApplied: (n: string) => `適用 ${n} 件`,
     resyncResultUpToDate: (n: string) => `最新 ${n} 件`,
     resyncResultSkippedConflict: (n: string) => `競合スキップ ${n} 件`,
     resyncResultSkippedMissing: (n: string) => `消失スキップ ${n} 件`,
     resyncResultSkippedUnowned: (n: string) => `未管理スキップ ${n} 件`,
+    resyncResultSkippedOriginalSource: (n: string) => `取り込み元保護スキップ ${n} 件`,
     resyncResultFailed: (n: string) => `失敗 ${n} 件`,
     resyncDoneToast: (summary: string) => `再同期を完了しました（${summary}）`,
     resyncCanceledToast: 'プロジェクトの再同期を中止しました',
@@ -228,6 +240,7 @@ export const jaWorkflows = {
       skippedConflict: '競合スキップ',
       skippedMissing: '消失スキップ',
       skippedUnowned: '未管理スキップ',
+      skippedOriginalSource: '取り込み元保護',
       failed: '失敗',
     } as Record<string, string>,
     unused: {

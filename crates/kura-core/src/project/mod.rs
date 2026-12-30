@@ -447,9 +447,32 @@ pub fn containing<'a>(projects: &'a [Project], dest: &Path) -> Option<&'a Projec
     projects.iter().find(|p| within(Path::new(&p.root), &dest))
 }
 
-/// 照らし直しのジョブを積む（登録したプロジェクト全部を照らす。待っているものがあれば積まない）。
+/// `JobKind::Project` の待機行に `Scan` ペイロードが存在するか判定する（`SyncApply` の待機行とは独立に重複抑止する）。
+pub(crate) fn has_queued_scan(conn: &Connection) -> Result<bool> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT input_json FROM jobs WHERE state = 'queued' AND kind = 'project'",
+    )?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    for row in rows {
+        let raw = row?;
+        if matches!(
+            sync_apply::parse_project_job_input(&raw),
+            Ok(sync_apply::ProjectJobInput::Scan)
+        ) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// 照らし直しのジョブを積む（登録したプロジェクト全部を照らす。`Scan` が待っていれば積まず、`SyncApply` 待機中なら積む）。
 pub fn queue_scan(jobs: &JobManager) -> Result<Option<JobId>> {
-    jobs.ensure_queued(JobKind::Project, "{}")
+    jobs.ensure_queued_unless(JobKind::Project, "{}", has_queued_scan)
+}
+
+/// ジョブ実行文脈から照らし直しジョブを積む（書き出し完了後用。`SyncApply` 待機中でも `Scan` を落とさない）。
+pub(crate) fn queue_scan_from_ctx(ctx: &crate::jobs::JobContext) -> Result<Option<JobId>> {
+    ctx.ensure_queued_unless(JobKind::Project, "{}", has_queued_scan)
 }
 
 /// ライブラリを開いたとき：登録したプロジェクトがあれば照らし直しを積む（段 2 の決定 2。読みの接続の外で積む）。

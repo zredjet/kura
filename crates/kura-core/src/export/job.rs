@@ -322,9 +322,9 @@ impl JobHandler for ExportHandler {
         }
         state.files.clear();
         state.folders.clear();
-        // プロジェクトの中へ書き出したら照らし直す（使った記録を付ける。M15 段 2）
+        // プロジェクトの中へ書き出したら照らし直す（使った記録を付ける。M15 段 2・M31b SyncApply 待機中も落とさない）
         if options.project.is_some()
-            && let Err(err) = ctx.ensure_queued(JobKind::Project, "{}")
+            && let Err(err) = crate::project::queue_scan_from_ctx(ctx)
         {
             ctx.log(&format!(
                 "プロジェクトの照らし直しを積めませんでした ({err})"
