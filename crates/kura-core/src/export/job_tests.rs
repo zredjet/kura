@@ -905,3 +905,67 @@ fn export_same_path_never_steals_user_replaced_or_unowned_case_or_overwrites_ado
         "same==true（実書込なし）で既存の adopted 所有権を export へ上書きしてはいけない"
     );
 }
+
+#[test]
+fn export_rejects_project_path_with_pending_sync_intent() {
+    use crate::export::names::NameStyle;
+
+    let env = Env::with_engine();
+    let item = env.item("hero.png", "png", b"hero-v1");
+
+    let game = env.dest("game-intent-conflict");
+    std::fs::write(game.join("project.godot"), b"").unwrap();
+    let art_dir = game.join("art");
+    std::fs::create_dir_all(&art_dir).unwrap();
+
+    let (project_id, project_root) = {
+        let existing = env.library.db().read(crate::project::list).unwrap();
+        let (root, engine) =
+            crate::project::prepare_root(&game, env.library.layout().root(), &existing, None)
+                .unwrap();
+        let root_clone = root.clone();
+        let pid = env
+            .library
+            .db()
+            .write(move |tx| crate::project::add(tx, &root_clone, engine, None, 1))
+            .unwrap();
+        (pid, root)
+    };
+
+    // 初回書き出しで art/hero.png と project_sync_links を作る
+    let (state, r1) = env.run_with(&art_dir, vec![item], rule(None, NameStyle::Keep, false));
+    assert_eq!(state, JobState::Done);
+    assert_eq!(r1.exported, 1);
+
+    // アイテムを v2 へ更新し、art/hero.png に進行中（staging）の project_sync_intents 行を仕込む
+    rewrite(&env, item, b"hero-v2");
+    env.library
+        .db()
+        .write(move |tx| {
+            let (link_id, prev_hash): (i64, Vec<u8>) = tx.query_row(
+                "SELECT id, expected_dest_hash FROM project_sync_links WHERE project_id = ?1 AND rel_path = 'art/hero.png'",
+                [project_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            tx.execute(
+                "INSERT INTO project_sync_intents
+                   (project_id, link_id, rel_path, expected_root, item_id, phase, job_id,
+                    prev_expected_dest_hash, new_expected_dest_hash, new_source_hash, temp_name, created_at)
+                 VALUES (?1, ?2, 'art/hero.png', ?3, ?4, 'staging', NULL, ?5, NULL, NULL, '.kura-sync-active.part', 100)",
+                rusqlite::params![project_id, link_id, project_root, item, prev_hash],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // 同じプロジェクト配下への書き出しは未解決インテントと競合するため安全に拒否（失敗扱い・ディスク無傷）
+    let (state2, r2) = env.run_with(&art_dir, vec![item], rule(None, NameStyle::Keep, false));
+    assert_eq!(state2, JobState::Done);
+    assert_eq!(r2.exported, 0);
+    assert_eq!(r2.failed, 1);
+    assert_eq!(std::fs::read(art_dir.join("hero.png")).unwrap(), b"hero-v1");
+    assert!(
+        !art_dir.join("hero 2.png").exists(),
+        "未解決インテント競合時は重複ファイルを作らず安全に拒否する"
+    );
+}

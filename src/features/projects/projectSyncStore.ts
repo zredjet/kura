@@ -230,6 +230,20 @@ export const useProjectSyncStore = create<ProjectSyncState>((set, get) => {
       return;
     }
     if (summary === null) {
+      // ジョブが DB 上で消滅（NotFound / 別プロジェクト等）していれば追跡を解除して操作ロックから復帰する
+      if (activeSyncJobsByProject.get(projectId)?.jobId === entry.jobId) {
+        activeSyncJobsByProject.delete(projectId);
+      }
+      if (get().activeSyncJobId === entry.jobId) {
+        activeMutationToken = null;
+        set({
+          activeSyncJobId: null,
+          syncApplying: false,
+          syncPaused: false,
+          syncJobProgress: null,
+        });
+      }
+      await get().refreshSyncStatus();
       return;
     }
     if (isTerminalState(summary.state)) {
@@ -262,6 +276,18 @@ export const useProjectSyncStore = create<ProjectSyncState>((set, get) => {
       };
       set({
         syncPaused: true,
+        syncJobProgress: entry.progress,
+      });
+    } else if (summary.state === 'running' || summary.state === 'queued') {
+      entry.state = summary.state;
+      if (summary.message) {
+        entry.progress = {
+          progress: entry.progress.progress,
+          message: summary.message,
+        };
+      }
+      set({
+        syncPaused: false,
         syncJobProgress: entry.progress,
       });
     }
@@ -569,30 +595,41 @@ export const useProjectSyncStore = create<ProjectSyncState>((set, get) => {
           return;
         }
         const entry = activeSyncJobsByProject.get(projectId);
-        if (entry && entry.jobId === activeSyncJobId) {
+        if (entry && entry.jobId === activeSyncJobId && entry.state === 'paused') {
           entry.state = 'queued';
           entry.progress = {
             progress: entry.progress.progress,
             message: ja.projectSync.resyncQueued,
           };
         }
-        set((s) => ({
-          syncPaused: false,
-          syncJobProgress: {
-            progress: s.syncJobProgress?.progress ?? null,
-            message: ja.projectSync.resyncQueued,
-          },
-        }));
+        set((s) =>
+          s.syncPaused && s.activeSyncJobId === activeSyncJobId
+            ? {
+                syncPaused: false,
+                syncJobProgress: {
+                  progress: s.syncJobProgress?.progress ?? null,
+                  message: ja.projectSync.resyncQueued,
+                },
+              }
+            : s,
+        );
       } catch (error) {
+        if (!isSameSession(sessionSeq, sessionId)) {
+          return;
+        }
         notify(ja.common.failed(messageOf(error)));
       }
     },
     cancelSyncJob: async () => {
       const { activeSyncJobId } = get();
       if (activeSyncJobId === null) return;
+      const { sessionSeq, sessionId } = captureSession();
       try {
         await cancelJob(activeSyncJobId);
       } catch (error) {
+        if (!isSameSession(sessionSeq, sessionId)) {
+          return;
+        }
         notify(ja.common.failed(messageOf(error)));
       }
     },

@@ -1090,8 +1090,13 @@ fn exec_sync_last_result(
                 details: parsed.details.into_iter().map(Into::into).collect(),
             }))
         }
-        None if record.state == JobState::Failed => {
+        None => {
             let total = u32::try_from(input.targets.len()).unwrap_or(u32::MAX);
+            let failed = if record.state == JobState::Failed {
+                total
+            } else {
+                0
+            };
             Ok(Some(ProjectSyncApplySummaryDto {
                 job_id,
                 project_id,
@@ -1103,12 +1108,11 @@ fn exec_sync_last_result(
                 skipped_missing: 0,
                 skipped_unowned: 0,
                 skipped_original_source: 0,
-                failed: total,
+                failed,
                 message: record.message,
                 details: Vec::new(),
             }))
         }
-        None => Ok(None),
     }
 }
 
@@ -1494,6 +1498,131 @@ mod tests {
         assert_eq!(
             session_for(&state, Some(id_a)).err().unwrap().code,
             AppErrorCode::Conflict
+        );
+        state.close();
+    }
+
+    #[test]
+    fn sync_last_result_synthesizes_zero_summary_for_queued_paused_and_canceled_without_result_json()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(dir.path().join("app.json"));
+        let (id_a, session_a) = state
+            .replace_session(
+                LibraryTarget::Create(&dir.path().join("lib-queued-summary")),
+                |_| Arc::new(|_| {}),
+                Services::new(Arc::new(NoBackend)),
+                false,
+            )
+            .unwrap();
+        session_a.wait_ready();
+
+        let game = dir.path().join("godot-game");
+        std::fs::create_dir_all(game.join("sprites")).unwrap();
+        std::fs::write(game.join("project.godot"), b"[application]\n").unwrap();
+        std::fs::write(game.join("sprites/hero.png"), b"hero-v1").unwrap();
+        let game_c = std::fs::canonicalize(&game).unwrap();
+        let game_c_str = game_c.to_str().unwrap().to_string();
+        let h_v1 = kura_core::import::hash_file(&game.join("sprites/hero.png")).unwrap();
+        let hex_v1 = kura_core::library::hex(&h_v1);
+        let game_for_tx = game_c_str.clone();
+        let hex_for_tx = hex_v1.clone();
+        let (project_id, item_id) = session_a
+            .library()
+            .db()
+            .write(move |tx| {
+                let pid = project::add(tx, &game_for_tx, Engine::Godot, None, 1)?;
+                tx.execute(
+                    &format!(
+                        "INSERT INTO items (hash, ext, kind, size_bytes, title, original_name, imported_at, updated_at)
+                         VALUES (X'{hex_for_tx}', 'png', 'image', 7, 'Hero', 'hero.png', 1, 1)"
+                    ),
+                    [],
+                )?;
+                Ok((pid, tx.last_insert_rowid()))
+            })
+            .unwrap();
+        let s_ok = session_for(&state, Some(id_a)).unwrap();
+        let adopted = exec_sync_adopt(&s_ok, project_id, "sprites/hero.png", item_id).unwrap();
+
+        let input_json = serde_json::to_string(&ProjectJobInput::SyncApply(
+            kura_core::project::sync_apply::SyncApplyInput {
+                project_id,
+                expected_root: game_c_str,
+                expected_created_at: 1,
+                targets: vec![SyncApplyTarget {
+                    rel_path: "sprites/hero.png".into(),
+                    expected_link_id: adopted.id,
+                    expected_item_id: item_id,
+                    expected_link_updated_at: adopted.updated_at,
+                    policy: kura_core::project::sync_apply::SyncTargetPolicy::ExpectedHash {
+                        expected_disk_hash: hex_v1,
+                    },
+                }],
+            },
+        ))
+        .unwrap();
+
+        // result_json IS NULL の queued / paused / canceled / failed 各状態を直接 DB 行で再現
+        let insert_job = |state_str: &str, msg: Option<&str>| -> i64 {
+            let ij = input_json.clone();
+            let st = state_str.to_string();
+            let m = msg.map(str::to_string);
+            session_a
+                .library()
+                .db()
+                .write(move |tx| {
+                    tx.execute(
+                        "INSERT INTO jobs (kind, state, priority, input_json, result_json, message, created_at)
+                         VALUES ('project', ?1, 100, ?2, NULL, ?3, 10)",
+                        (st, ij, m),
+                    )?;
+                    Ok(tx.last_insert_rowid())
+                })
+                .unwrap()
+        };
+
+        let j_queued = insert_job("queued", None);
+        let s_queued = exec_sync_last_result(&s_ok, project_id, j_queued)
+            .unwrap()
+            .unwrap();
+        assert_eq!(s_queued.state, JobStateDto::Queued);
+        assert_eq!(s_queued.total, 1);
+        assert_eq!(s_queued.applied, 0);
+        assert_eq!(s_queued.failed, 0);
+
+        let j_paused = insert_job("paused", Some("一時停止中"));
+        let s_paused = exec_sync_last_result(&s_ok, project_id, j_paused)
+            .unwrap()
+            .unwrap();
+        assert_eq!(s_paused.state, JobStateDto::Paused);
+        assert_eq!(s_paused.total, 1);
+        assert_eq!(s_paused.applied, 0);
+        assert_eq!(s_paused.failed, 0);
+        assert_eq!(s_paused.message.as_deref(), Some("一時停止中"));
+
+        let j_canceled = insert_job("canceled", None);
+        let s_canceled = exec_sync_last_result(&s_ok, project_id, j_canceled)
+            .unwrap()
+            .unwrap();
+        assert_eq!(s_canceled.state, JobStateDto::Canceled);
+        assert_eq!(s_canceled.total, 1);
+        assert_eq!(s_canceled.applied, 0);
+        assert_eq!(s_canceled.failed, 0);
+
+        let j_failed = insert_job("failed", Some("boom"));
+        let s_failed = exec_sync_last_result(&s_ok, project_id, j_failed)
+            .unwrap()
+            .unwrap();
+        assert_eq!(s_failed.state, JobStateDto::Failed);
+        assert_eq!(s_failed.total, 1);
+        assert_eq!(s_failed.failed, 1);
+
+        // 存在しない job_id のみ None
+        assert!(
+            exec_sync_last_result(&s_ok, project_id, 999_999)
+                .unwrap()
+                .is_none()
         );
         state.close();
     }

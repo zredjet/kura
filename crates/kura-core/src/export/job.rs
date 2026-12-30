@@ -603,6 +603,56 @@ struct PlaceCx<'a> {
     dir: &'a Path,
     dir_c: &'a Path,
     temp_name: &'a str,
+    /// 書き出し先が登録済みプロジェクト配下であればそのプロジェクト（再同期インテント競合検知用。M31b）。
+    target_project: Option<&'a crate::project::Project>,
+}
+
+/// 登録済みプロジェクト配下の候補パスに未解決の `project_sync_intents` が残っていないか確認する。
+/// 進行中・復旧待ちの再同期対象へ書き出しが衝突するのを防ぐ（M31b）。
+fn ensure_no_pending_sync_intent(
+    cx: &PlaceCx<'_>,
+    candidate: &str,
+    actual: Option<&str>,
+) -> Result<()> {
+    let Some(project) = cx.target_project else {
+        return Ok(());
+    };
+    let root = Path::new(&project.root);
+    let rel_cand = crate::project::relative_within(root, &cx.dir_c.join(candidate));
+    let rel_actual = actual
+        .filter(|a| *a != candidate)
+        .and_then(|a| crate::project::relative_within(root, &cx.dir_c.join(a)));
+    if rel_cand.is_none() && rel_actual.is_none() {
+        return Ok(());
+    }
+    let pid = project.id;
+    let c1 = rel_cand.clone();
+    let c2 = rel_actual.clone();
+    let conflict_rel: Option<String> = cx.library.db().read(move |conn| {
+        let mut stmt = conn.prepare_cached(
+            "SELECT rel_path
+               FROM project_sync_intents
+              WHERE project_id = ?1
+                AND (rel_path = ?2 OR rel_path = ?3)
+              LIMIT 1",
+        )?;
+        Ok(stmt
+            .query_row(
+                rusqlite::params![
+                    pid,
+                    c1.as_deref().unwrap_or(""),
+                    c2.as_deref().unwrap_or("")
+                ],
+                |r| r.get(0),
+            )
+            .optional()?)
+    })?;
+    if let Some(rel) = conflict_rel {
+        return Err(CoreError::Conflict(format!(
+            "このパスはプロジェクト再同期が進行中または復旧待ちのため書き出せません: {rel}"
+        )));
+    }
+    Ok(())
 }
 
 /// Kura が書いたファイルの記録。
@@ -784,10 +834,14 @@ fn place_recorded(cx: &PlaceCx<'_>, src: &Path, name: &str) -> Result<Placed> {
     let placed = (|| {
         for n in 1..=MAX_TRIES {
             let candidate = numbered_file(name, n);
+            ensure_no_pending_sync_intent(cx, &candidate, None)?;
             let dst = cx.dir.join(&candidate);
             match std::fs::symlink_metadata(&dst) {
                 Ok(meta) if meta.is_file() => {
                     let actual = actual_name(cx.dir, &candidate);
+                    if actual != candidate {
+                        ensure_no_pending_sync_intent(cx, &candidate, Some(&actual))?;
+                    }
                     let real = cx.dir.join(&actual);
                     let record = match key_of(cx.dir_c, &actual) {
                         Some(key) => record_of(cx.library, &key)?,
@@ -938,6 +992,7 @@ impl ExportHandler {
             dir,
             dir_c,
             temp_name: &temp,
+            target_project: one.target_project,
         };
         match plan(
             row.kind,

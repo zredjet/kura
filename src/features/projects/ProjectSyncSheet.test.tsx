@@ -20,6 +20,7 @@ import { cancelJob, type JobProgress, resumeJob } from '../../ipc/jobs';
 import { onAnyJob } from '../../stores/jobsStore';
 import { notifyLibraryReset } from '../../stores/libraryReset';
 import { useLibraryStore } from '../../stores/libraryStore';
+import { useNoticeStore } from '../../stores/noticeStore';
 import { ProjectSyncSheet } from './ProjectSyncSheet';
 import { useProjectStore } from './projectStore';
 import {
@@ -1043,8 +1044,22 @@ describe('ProjectSyncSheet', () => {
   });
 
   it('進行中の SyncApply はシートを閉じて同じプロジェクトを開き直しても再接続し、paused 状態で固着せず再開・中止できる', async () => {
-    vi.mocked(projectSyncApply).mockResolvedValueOnce({ jobId: 801, targetCount: 1 });
-    vi.mocked(projectSyncLastResult).mockResolvedValue(null);
+    vi.mocked(projectSyncApply).mockResolvedValueOnce({ jobId: 801, targetCount: 5 });
+    vi.mocked(projectSyncLastResult).mockResolvedValue({
+      jobId: 801,
+      projectId: 7,
+      state: 'running',
+      total: 5,
+      applied: 2,
+      alreadyUpToDate: 0,
+      skippedConflict: 0,
+      skippedMissing: 0,
+      skippedUnowned: 0,
+      skippedOriginalSource: 0,
+      failed: 0,
+      message: '再同期中: 2 / 5 件',
+      details: [],
+    });
 
     openProjectSyncSheet(7);
     render(<ProjectSyncSheet />);
@@ -1200,5 +1215,123 @@ describe('ProjectSyncSheet', () => {
     fireEvent.click(adoptBtn);
     expect(askConfirm).not.toHaveBeenCalled();
     expect(projectSyncAdopt).not.toHaveBeenCalled();
+  });
+
+  it('再接続時にジョブ消滅（summary === null）または queued 中のキャンセル／一時停止でも固着せず復帰する', async () => {
+    // 1. ジョブ消滅（NotFound → summary === null）で追跡解除・syncApplying: false へ復帰
+    vi.mocked(projectSyncApply).mockResolvedValueOnce({ jobId: 901, targetCount: 1 });
+    vi.mocked(projectSyncLastResult).mockResolvedValueOnce(null);
+
+    openProjectSyncSheet(7);
+    render(<ProjectSyncSheet />);
+    await screen.findByText('sprites/enemy.png');
+
+    fireEvent.click(screen.getAllByRole('button', { name: t.resync })[0]!);
+    await waitFor(() => expect(useProjectSyncStore.getState().activeSyncJobId).toBe(901));
+
+    act(() => {
+      closeProjectSyncSheet();
+    });
+    act(() => {
+      openProjectSyncSheet(7);
+    });
+    await waitFor(() => expect(projectSyncLastResult).toHaveBeenCalledWith(7, 901, 42));
+    await waitFor(() => expect(useProjectSyncStore.getState().syncApplying).toBe(false));
+    expect(useProjectSyncStore.getState().activeSyncJobId).toBeNull();
+
+    // 2. queued 中にキャンセルされたジョブ（ゼロ件 canceled サマリー）の再接続でロック解除
+    vi.mocked(projectSyncApply).mockResolvedValueOnce({ jobId: 902, targetCount: 1 });
+    vi.mocked(projectSyncLastResult).mockResolvedValueOnce({
+      jobId: 902,
+      projectId: 7,
+      state: 'canceled',
+      total: 1,
+      applied: 0,
+      alreadyUpToDate: 0,
+      skippedConflict: 0,
+      skippedMissing: 0,
+      skippedUnowned: 0,
+      skippedOriginalSource: 0,
+      failed: 0,
+      message: null,
+      details: [],
+    });
+    fireEvent.click(screen.getAllByRole('button', { name: t.resync })[0]!);
+    await waitFor(() => expect(useProjectSyncStore.getState().activeSyncJobId).toBe(902));
+    act(() => {
+      closeProjectSyncSheet();
+    });
+    act(() => {
+      openProjectSyncSheet(7);
+    });
+    await waitFor(() => expect(useProjectSyncStore.getState().syncApplying).toBe(false));
+    expect(useProjectSyncStore.getState().activeSyncJobId).toBeNull();
+
+    // 3. resumeSyncJob 待機中に既に running イベントが届いていた場合は queued へ巻き戻さない
+    vi.mocked(projectSyncApply).mockResolvedValueOnce({ jobId: 903, targetCount: 1 });
+    let resolveResume!: () => void;
+    vi.mocked(resumeJob).mockImplementationOnce(
+      () =>
+        new Promise<null>((r) => {
+          resolveResume = () => r(null);
+        }),
+    );
+    fireEvent.click(screen.getAllByRole('button', { name: t.resync })[0]!);
+    await waitFor(() => expect(useProjectSyncStore.getState().activeSyncJobId).toBe(903));
+    act(() => {
+      emitJobEvent({
+        id: 903,
+        kind: 'project',
+        state: 'paused',
+        progress: 0.2,
+        message: null,
+        resultJson: null,
+        sessionId: 42,
+      });
+    });
+    expect(useProjectSyncStore.getState().syncPaused).toBe(true);
+
+    const resumePromise = useProjectSyncStore.getState().resumeSyncJob();
+    // await 中に running イベントが先行到着
+    act(() => {
+      emitJobEvent({
+        id: 903,
+        kind: 'project',
+        state: 'running',
+        progress: 0.6,
+        message: '再同期中: 3 / 5 件',
+        resultJson: null,
+        sessionId: 42,
+      });
+    });
+    await act(async () => {
+      resolveResume();
+      await resumePromise;
+    });
+    expect(useProjectSyncStore.getState().syncPaused).toBe(false);
+    expect(useProjectSyncStore.getState().syncJobProgress?.message).toBe('再同期中: 3 / 5 件');
+
+    // 4. cancelSyncJob 失敗時でも別セッションへ切り替わっていれば古いセッションのエラーを通知しない
+    useNoticeStore.getState().clear();
+    let rejectCancel!: (err: Error) => void;
+    vi.mocked(cancelJob).mockImplementationOnce(
+      () =>
+        new Promise<null>((_r, reject) => {
+          rejectCancel = reject;
+        }),
+    );
+    const cancelPromise = useProjectSyncStore.getState().cancelSyncJob();
+    act(() => {
+      useLibraryStore.setState((s) => ({
+        ...s,
+        sessionSeq: s.sessionSeq + 1,
+        info: s.info ? { ...s.info, sessionId: 99 } : null,
+      }));
+    });
+    await act(async () => {
+      rejectCancel(new Error('stale session cancel error'));
+      await cancelPromise;
+    });
+    expect(useNoticeStore.getState().message).toBeNull();
   });
 });

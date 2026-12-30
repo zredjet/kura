@@ -14,20 +14,22 @@
 //!   キュー待機中の解除・再採用による古い許可の流用を防ぐ。
 //! - 出力拡張子は常に `dest_ext` と一致させ、拡張子の変更や `.meta` / `.import` / `.uid` サイドカーへの
 //!   接触・改名・削除を一切行わない。
-//! - `/` から `openat(O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` で 1 段ずつプロジェクトルートを固定し、
-//!   親ディレクトリも 1 セグメントずつ `O_DIRECTORY | O_NOFOLLOW` で走査したうえで、
+//! - プロジェクトルートは macOS/iOS ではカーネル原子的な `O_NOFOLLOW_ANY`、Linux では `/` から
+//!   `openat(O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` で 1 段ずつ走査して全祖先＋末尾の
+//!   シンボリックリンクを拒否しつつ fd をピン留めし、親ディレクトリも 1 セグメントずつ
+//!   `O_DIRECTORY | O_NOFOLLOW` で走査したうえで、
 //!   一時ファイル作成前に `'staging'` インテントを永続化 → `0o600` で `.kura-sync-*.part` を作成 →
 //!   書込・権限引き継ぎ（`fchmod`）・`sync_all()` → `'committing'` 遷移 → 直前再検証 → 原子置換／非置換作成 →
 //!   `fsync(parent_fd)` → 単一トランザクションで `project_sync_links` / `project_files` / `export_files` /
 //!   `item_outputs` 更新・インテント削除・ジョブカーソル永続化を完結させる。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -35,7 +37,8 @@ use serde::{Deserialize, Serialize};
 
 use super::get as get_project;
 use super::sync_status::{
-    ImportSourceGuard, SyncConvertSettings, SyncOwnership, ext_of_rel_path, load_original_paths,
+    BatchImportSourceGuard, ImportSourcePathIndex, SyncConvertSettings, SyncOwnership,
+    candidates_match_target, ext_of_rel_path, load_alias_candidates, load_items_watermark,
     parse_hash32, project_alive, validate_rel_path,
 };
 use crate::db::Db;
@@ -300,13 +303,13 @@ fn ext_matches_dest(produced_ext: &str, dest_ext: &str) -> bool {
 /// 追加クレート依存ゼロで検証済みの macOS/iOS および Linux (x86_64/aarch64/arm) で安全に動作する。
 mod dirfd {
     use std::ffi::{CString, OsStr, c_char, c_int, c_uint};
-    use std::fs::File;
+    use std::fs::{DirBuilder, File};
     use std::io;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
     use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::MetadataExt;
-    use std::path::{Component, Path};
-    use std::sync::Mutex;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    use std::path::{Component, Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     #[cfg(not(any(
         target_os = "macos",
@@ -401,7 +404,6 @@ mod dirfd {
         fn mkdirat(dirfd: c_int, path: *const c_char, mode: consts::ModeT) -> c_int;
         fn fchmod(fd: c_int, mode: consts::ModeT) -> c_int;
         fn fsync(fd: c_int) -> c_int;
-        fn umask(cmask: consts::ModeT) -> consts::ModeT;
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         fn renameatx_np(
             fromfd: c_int,
@@ -412,7 +414,7 @@ mod dirfd {
         ) -> c_int;
     }
 
-    static UMASK_PROBE_LOCK: Mutex<()> = Mutex::new(());
+    static UMASK_PROBE_SEQ: AtomicU64 = AtomicU64::new(1);
 
     fn retry_eintr(mut op: impl FnMut() -> c_int) -> io::Result<c_int> {
         loop {
@@ -472,10 +474,65 @@ mod dirfd {
         Ok((OwnedFd::from(file), meta))
     }
 
-    /// 現在のプロセスの umask を取得して `0o644 & ~umask` を返す。
-    /// Linux では `/proc/self/status` をロックレス読み取りし、macOS 等では権限を狭める方向（`0o077`）の
-    /// 一時マスクで安全に取得する（並行スレッドへ緩い権限を漏らさない）。
-    pub fn default_create_mode() -> u32 {
+    /// プロセス全体のグローバル `umask` を一切変更せず、アプリ管理の一時領域（`probe_base`）内に
+    /// `0o700` の一時プライベートディレクトリを作って `openat(..., O_CREAT | O_EXCL, 0o644)` → `fstat` → 即削除
+    /// することで、他スレッドへ一切影響を与えずに live `umask` を反映した新規ファイル権限を取得する。
+    fn probe_create_mode_via_private_dir(probe_base: &Path) -> io::Result<u32> {
+        std::fs::create_dir_all(probe_base)?;
+        let seq = UMASK_PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir_name = format!(".kura-umask-{}-{seq}", std::process::id());
+        let probe_dir = probe_base.join(&dir_name);
+
+        DirBuilder::new().mode(0o700).create(&probe_dir)?;
+        struct ProbeDirGuard(PathBuf);
+        impl Drop for ProbeDirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir(&self.0);
+            }
+        }
+        let _dir_guard = ProbeDirGuard(probe_dir.clone());
+
+        let c_dir = CString::new(probe_dir.as_os_str().as_bytes()).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "一時プローブディレクトリに NUL が含まれています",
+            )
+        })?;
+        let dir_raw = retry_eintr(|| unsafe {
+            open(
+                c_dir.as_ptr(),
+                consts::O_RDONLY | consts::O_DIRECTORY | consts::O_NOFOLLOW | consts::O_CLOEXEC,
+            )
+        })?;
+        let dir_fd = unsafe { OwnedFd::from_raw_fd(dir_raw) };
+
+        let c_file = cstring_seg("p")?;
+        let file_flags = consts::O_WRONLY
+            | consts::O_CREAT
+            | consts::O_EXCL
+            | consts::O_NOFOLLOW
+            | consts::O_CLOEXEC;
+        let file_raw = retry_eintr(|| unsafe {
+            openat(
+                dir_fd.as_raw_fd(),
+                c_file.as_ptr(),
+                file_flags,
+                0o644 as c_uint,
+            )
+        })?;
+        let file = File::from(unsafe { OwnedFd::from_raw_fd(file_raw) });
+        let mode_res = file.metadata().map(|m| m.mode() & 0o644);
+        drop(file);
+        let _ = retry_eintr(|| unsafe { unlinkat(dir_fd.as_raw_fd(), c_file.as_ptr(), 0) });
+        drop(dir_fd);
+        mode_res
+    }
+
+    /// 現在のプロセスの live `umask` を反映した新規作成権限（`0o644 & ~umask`）を返す。
+    /// - Linux: `/proc/self/status` の `Umask:` をロックレス読み取り（失敗時はプライベート `0o700` ディレクトリ計測）。
+    /// - macOS/iOS: グローバル `umask()` を一切呼ばず、アプリ管理領域 `probe_base` 内の `0o700` 一時ディレクトリで
+    ///   `0o644` の 0 バイトファイルを排他作成→`fstat`→即削除する（プロセス全体への競合ゼロ）。
+    pub fn default_create_mode(probe_base: &Path) -> u32 {
         #[cfg(target_os = "linux")]
         if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
             for line in status.lines() {
@@ -486,13 +543,16 @@ mod dirfd {
                 }
             }
         }
-        let _guard = UMASK_PROBE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let old = unsafe {
-            let prev = umask(0o077 as consts::ModeT);
-            umask(prev);
-            prev
-        };
-        0o644 & !(u32::from(old) & 0o777)
+        match probe_create_mode_via_private_dir(probe_base) {
+            Ok(mode) => mode,
+            Err(err) => {
+                tracing::warn!(
+                    %err,
+                    "live umask の計測に失敗したため安全な既定権限 0o600 にフォールバックします"
+                );
+                0o600
+            }
+        }
     }
 
     /// 開いているファイル記述子の権限ビット（`mode & 0o777`）を設定する。
@@ -905,7 +965,14 @@ mod dirfd {
         match retry_eintr(|| unsafe { unlinkat(pfd, c_temp.as_ptr(), 0) }) {
             Ok(_) => Ok(()),
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Ok(()),
+            Err(err) => {
+                tracing::warn!(
+                    temp_name,
+                    %err,
+                    "非置換作成（linkat）後の一時ファイル削除（unlinkat）に失敗しました（次回復旧で掃除されます）"
+                );
+                Ok(())
+            }
         }
     }
 
@@ -1041,58 +1108,58 @@ pub fn queue_sync_apply(
         }
     }
 
-    let (project, orig_paths) =
-        db.read(move |conn| Ok((get_project(conn, project_id)?, load_original_paths(conn)?)))?;
+    let project = db.read(move |conn| get_project(conn, project_id))?;
     let expected_root = project.root.clone();
     let expected_created_at = project.created_at;
 
-    // 段階 ② 取り込み元保護（パス一致 ＋ ピン留め dirfd 経由の (dev, ino) エイリアス照合）
-    let import_guard = ImportSourceGuard::build(&orig_paths, &|| false)?;
+    // 段階 ② 取り込み元保護の準備（ロック外で対象ファイルの (dev, ino) とサイズだけをピン留め dirfd 経由で収集）
     let root_path = Path::new(&expected_root);
     let pinned_root_fd = match open_pinned_root(root_path) {
         PinnedRoot::Opened(fd, _) => Some(fd),
         _ => None,
     };
-    let mut target_dev_inos: Vec<(String, Option<(u64, u64)>)> = Vec::with_capacity(targets.len());
-    for target in &targets {
-        let dev_ino = if let Some(ref rfd) = pinned_root_fd
-            && let Ok((segs, fname)) = split_rel_path(&target.rel_path)
-            && let ParentOpen::Opened(parent) = open_parent_dir_nofollow(rfd, &segs, false)
-            && let TargetOpen::Opened(_f, meta) = open_target_nofollow(&parent, fname)
-        {
-            Some((meta.dev(), meta.ino()))
-        } else {
-            None
-        };
-        if import_guard.matches_target(root_path, &target.rel_path, dev_ino) {
-            return Err(CoreError::Conflict(format!(
-                "取り込み元ファイルは再同期で上書きできません（元ファイル保護）: {}",
-                target.rel_path
-            )));
-        }
-        target_dev_inos.push((target.rel_path.clone(), dev_ino));
-    }
-
-    struct QueueCheckSpec {
+    struct ProbedTarget {
         rel_path: String,
         expected_link_id: i64,
         expected_item_id: i64,
         expected_link_updated_at: i64,
         dev_ino: Option<(u64, u64)>,
+        size_bytes: Option<i64>,
     }
+    let mut probed: Vec<ProbedTarget> = Vec::with_capacity(targets.len());
+    let mut distinct_sizes = Vec::new();
+    let mut seen_sizes = HashSet::new();
+    let mut distinct_item_ids = Vec::new();
+    let mut seen_item_ids = HashSet::new();
+    for target in &targets {
+        let disk_info = if let Some(ref rfd) = pinned_root_fd
+            && let Ok((segs, fname)) = split_rel_path(&target.rel_path)
+            && let ParentOpen::Opened(parent) = open_parent_dir_nofollow(rfd, &segs, false)
+            && let TargetOpen::Opened(_f, meta) = open_target_nofollow(&parent, fname)
+        {
+            let sz = i64::try_from(meta.len()).unwrap_or(i64::MAX);
+            if seen_sizes.insert(sz) {
+                distinct_sizes.push(sz);
+            }
+            Some(((meta.dev(), meta.ino()), sz))
+        } else {
+            None
+        };
+        if seen_item_ids.insert(target.expected_item_id) {
+            distinct_item_ids.push(target.expected_item_id);
+        }
+        probed.push(ProbedTarget {
+            rel_path: target.rel_path.clone(),
+            expected_link_id: target.expected_link_id,
+            expected_item_id: target.expected_item_id,
+            expected_link_updated_at: target.expected_link_updated_at,
+            dev_ino: disk_info.map(|(di, _)| di),
+            size_bytes: disk_info.map(|(_, sz)| sz),
+        });
+    }
+    drop(pinned_root_fd);
 
     let target_count = u32::try_from(targets.len()).unwrap_or(u32::MAX);
-    let check_specs: Vec<QueueCheckSpec> = targets
-        .iter()
-        .zip(target_dev_inos)
-        .map(|(t, (_, dev_ino))| QueueCheckSpec {
-            rel_path: t.rel_path.clone(),
-            expected_link_id: t.expected_link_id,
-            expected_item_id: t.expected_item_id,
-            expected_link_updated_at: t.expected_link_updated_at,
-            dev_ino,
-        })
-        .collect();
     let input = ProjectJobInput::SyncApply(SyncApplyInput {
         project_id: project.id,
         expected_root: expected_root.clone(),
@@ -1101,61 +1168,146 @@ pub fn queue_sync_apply(
     });
     let input_json = serde_json::to_string(&input)?;
 
-    let job_id = jobs.enqueue_with(JobKind::Project, input_json, move |tx| {
-        if !project_alive(tx, project_id, &expected_root, expected_created_at)? {
-            return Err(CoreError::Conflict(
-                "プロジェクトの場所が変更されたか削除されたため再同期を中止しました".into(),
-            ));
-        }
-        let tx_orig_paths = load_original_paths(tx)?;
-        let tx_guard = ImportSourceGuard::build(&tx_orig_paths, &|| false)?;
-        let tx_root = Path::new(&expected_root);
-        let mut stmt = tx.prepare_cached(
-            "SELECT id, item_id, ownership, updated_at
-               FROM project_sync_links
-              WHERE project_id = ?1 AND rel_path = ?2",
-        )?;
-        for spec in &check_specs {
-            let rel_path = &spec.rel_path;
-            if tx_guard.matches_target(tx_root, rel_path, spec.dev_ino) {
+    // ロック外で純文字列照合＋サイズ/ID 絞り込み候補の stat を実行し、
+    // enqueue_with 書込トランザクション内は FS syscall を一切呼ばずウォーターマーク＋純 SQL のみで検証する。
+    const MAX_ENQUEUE_ATTEMPTS: usize = 3;
+    let mut stat_cache = HashMap::new();
+    for attempt in 0..MAX_ENQUEUE_ATTEMPTS {
+        let root_for_read = expected_root.clone();
+        let sizes_for_read = distinct_sizes.clone();
+        let ids_for_read = distinct_item_ids.clone();
+        let (pre_watermark, path_idx, candidates) = db.read(move |conn| {
+            let wm = load_items_watermark(conn)?;
+            let idx = ImportSourcePathIndex::load_for_root(conn, Path::new(&root_for_read))?;
+            let cands = load_alias_candidates(conn, &sizes_for_read, &ids_for_read)?;
+            Ok((wm, idx, cands))
+        })?;
+
+        for spec in &probed {
+            if path_idx.matches_rel(&spec.rel_path) {
                 return Err(CoreError::Conflict(format!(
-                    "取り込み元ファイルは再同期で上書きできません（元ファイル保護）: {rel_path}"
+                    "取り込み元ファイルは再同期で上書きできません（元ファイル保護）: {}",
+                    spec.rel_path
                 )));
             }
-            let row: Option<(i64, i64, String, i64)> = stmt
-                .query_row(params![project_id, rel_path], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-                })
-                .optional()?;
-            let Some((link_id, item_id, ownership, updated_at)) = row else {
+            if !candidates.is_empty()
+                && (spec.dev_ino.is_some() || spec.size_bytes.is_none())
+                && candidates_match_target(
+                    &candidates,
+                    root_path,
+                    &spec.rel_path,
+                    spec.dev_ino,
+                    &mut stat_cache,
+                    &|| false,
+                )?
+            {
                 return Err(CoreError::Conflict(format!(
-                    "未管理のファイルは再同期できません（先に同期対象へ採用してください）: {rel_path}"
+                    "取り込み元ファイルは再同期で上書きできません（元ファイル保護）: {}",
+                    spec.rel_path
                 )));
-            };
-            match SyncOwnership::parse(&ownership) {
-                Ok(SyncOwnership::Export | SyncOwnership::Adopted) => {}
-                Err(_) => {
+            }
+        }
+
+        let checked_candidates: HashSet<String> = candidates.into_iter().collect();
+        let needs_retry = Arc::new(AtomicBool::new(false));
+        let needs_retry_tx = needs_retry.clone();
+        let tx_root = expected_root.clone();
+        let tx_sizes = distinct_sizes.clone();
+        let tx_item_ids = distinct_item_ids.clone();
+        let tx_specs: Vec<(String, i64, i64, i64)> = probed
+            .iter()
+            .map(|p| {
+                (
+                    p.rel_path.clone(),
+                    p.expected_link_id,
+                    p.expected_item_id,
+                    p.expected_link_updated_at,
+                )
+            })
+            .collect();
+
+        let enqueue_res = jobs.enqueue_with(JobKind::Project, input_json.clone(), move |tx| {
+            if !project_alive(tx, project_id, &tx_root, expected_created_at)? {
+                return Err(CoreError::Conflict(
+                    "プロジェクトの場所が変更されたか削除されたため再同期を中止しました".into(),
+                ));
+            }
+            // 書込トランザクション内は FS syscall ゼロ：ウォーターマーク一致を確認し、変化時のみ純 SQL で再確認
+            let now_wm = load_items_watermark(tx)?;
+            if now_wm != pre_watermark {
+                let tx_path_idx = ImportSourcePathIndex::load_for_root(tx, Path::new(&tx_root))?;
+                for (rel_path, _, _, _) in &tx_specs {
+                    if tx_path_idx.matches_rel(rel_path) {
+                        return Err(CoreError::Conflict(format!(
+                            "取り込み元ファイルは再同期で上書きできません（元ファイル保護）: {rel_path}"
+                        )));
+                    }
+                }
+                let latest_cands = load_alias_candidates(tx, &tx_sizes, &tx_item_ids)?;
+                if latest_cands
+                    .iter()
+                    .any(|cand| !checked_candidates.contains(cand))
+                {
+                    needs_retry_tx.store(true, Ordering::Release);
+                    return Err(CoreError::Conflict(
+                        "取り込み元の確認中にライブラリが更新されました。もう一度お試しください"
+                            .into(),
+                    ));
+                }
+            }
+            let mut stmt = tx.prepare_cached(
+                "SELECT id, item_id, ownership, updated_at
+                   FROM project_sync_links
+                  WHERE project_id = ?1 AND rel_path = ?2",
+            )?;
+            for (rel_path, exp_link_id, exp_item_id, exp_updated_at) in &tx_specs {
+                let row: Option<(i64, i64, String, i64)> = stmt
+                    .query_row(params![project_id, rel_path], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                    })
+                    .optional()?;
+                let Some((link_id, item_id, ownership, updated_at)) = row else {
                     return Err(CoreError::Conflict(format!(
                         "未管理のファイルは再同期できません（先に同期対象へ採用してください）: {rel_path}"
                     )));
+                };
+                match SyncOwnership::parse(&ownership) {
+                    Ok(SyncOwnership::Export | SyncOwnership::Adopted) => {}
+                    Err(_) => {
+                        return Err(CoreError::Conflict(format!(
+                            "未管理のファイルは再同期できません（先に同期対象へ採用してください）: {rel_path}"
+                        )));
+                    }
+                }
+                if link_id != *exp_link_id
+                    || item_id != *exp_item_id
+                    || updated_at != *exp_updated_at
+                {
+                    return Err(CoreError::Conflict(format!(
+                        "同期リンクの状態が変化したため再同期を中止しました。同期状況を再確認してください: {rel_path}"
+                    )));
                 }
             }
-            if link_id != spec.expected_link_id
-                || item_id != spec.expected_item_id
-                || updated_at != spec.expected_link_updated_at
-            {
-                return Err(CoreError::Conflict(format!(
-                    "同期リンクの状態が変化したため再同期を中止しました。同期状況を再確認してください: {rel_path}"
-                )));
-            }
-        }
-        Ok(())
-    })?;
+            Ok(())
+        });
 
-    Ok(SyncApplyQueued {
-        job_id,
-        target_count,
-    })
+        match enqueue_res {
+            Ok(job_id) => {
+                return Ok(SyncApplyQueued {
+                    job_id,
+                    target_count,
+                });
+            }
+            Err(_) if needs_retry.load(Ordering::Acquire) && attempt + 1 < MAX_ENQUEUE_ATTEMPTS => {
+                continue;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+
+    Err(CoreError::Conflict(
+        "取り込み元の確認中にライブラリが更新されました。もう一度お試しください".into(),
+    ))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2153,114 +2305,215 @@ impl TargetStat {
 
 type DiskProbe = Option<([u8; 32], TargetStat)>;
 
+#[cfg(test)]
+type AfterPrepareHook = Box<dyn Fn(&Path, &str) + Send + Sync>;
+
+#[cfg(test)]
+static AFTER_PREPARE_HOOKS: std::sync::LazyLock<
+    std::sync::Mutex<HashMap<std::path::PathBuf, AfterPrepareHook>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+#[cfg(test)]
+fn invoke_after_prepare_hook(root: &Path, rel: &str) {
+    let hook = AFTER_PREPARE_HOOKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(root);
+    if let Some(f) = hook {
+        f(root, rel);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn probe_disk_state_for_apply(
     ctx: &JobContext,
-    root: &Path,
+    db: &Db,
     parent: &ParentDir<'_>,
     file_name: &str,
     link: &LiveLink,
     expected_disk_hash: Option<[u8; 32]>,
-    import_guard: &ImportSourceGuard,
-) -> std::result::Result<Flow<DiskProbe>, SyncTargetDetail> {
+    batch_guard: &mut BatchImportSourceGuard,
+) -> Result<std::result::Result<Flow<DiskProbe>, SyncTargetDetail>> {
     let rel = &link.rel_path;
     match open_target_nofollow(parent, file_name) {
-        TargetOpen::SymlinkRejected => Err(detail(
+        TargetOpen::SymlinkRejected => Ok(Err(detail(
             rel,
             SyncTargetOutcome::Failed,
             Some("シンボリックリンクは上書きできません（SymlinkRejected）".into()),
-        )),
-        TargetOpen::DirectoryRejected => Err(detail(
+        ))),
+        TargetOpen::DirectoryRejected => Ok(Err(detail(
             rel,
             SyncTargetOutcome::Failed,
             Some("ディレクトリは上書きできません".into()),
-        )),
-        TargetOpen::NonRegularRejected => Err(detail(
+        ))),
+        TargetOpen::NonRegularRejected => Ok(Err(detail(
             rel,
             SyncTargetOutcome::Failed,
             Some("通常ファイル以外は上書きできません".into()),
-        )),
-        TargetOpen::Unreadable(err) => Err(detail(
+        ))),
+        TargetOpen::Unreadable(err) => Ok(Err(detail(
             rel,
             SyncTargetOutcome::Failed,
             Some(format!("対象ファイルを読めません: {err}")),
-        )),
+        ))),
         TargetOpen::Missing => match expected_disk_hash {
-            Some(_) => Err(detail(
+            Some(_) => Ok(Err(detail(
                 rel,
                 SyncTargetOutcome::SkippedMissing,
                 Some("ディスク上にファイルが見つからないためスキップしました".into()),
-            )),
+            ))),
             None => {
-                if import_guard.matches_target(root, rel, None) {
-                    Err(detail(
+                if batch_guard.matches_target(db, rel, link.item_id, None, None, false)? {
+                    Ok(Err(detail(
                         rel,
                         SyncTargetOutcome::SkippedOriginalSource,
                         Some(
                             "取り込み元パスと一致するため再作成できません（元ファイル保護）".into(),
                         ),
-                    ))
+                    )))
                 } else {
-                    Ok(Flow::Go(None))
+                    Ok(Ok(Flow::Go(None)))
                 }
             }
         },
         TargetOpen::Opened(mut file, meta) => {
             let stat = TargetStat::from_meta(&meta);
-            if import_guard.matches_target(root, rel, Some((stat.dev, stat.ino))) {
-                return Err(detail(
+            if batch_guard.matches_target(
+                db,
+                rel,
+                link.item_id,
+                Some(((stat.dev, stat.ino), stat.size)),
+                None,
+                false,
+            )? {
+                return Ok(Err(detail(
                     rel,
                     SyncTargetOutcome::SkippedOriginalSource,
                     Some("取り込み元ファイルは再同期で上書きできません（元ファイル保護）".into()),
-                ));
+                )));
             }
             let Some(expected_hash) = expected_disk_hash else {
                 // CreateMissing ポリシーでは既存ファイルを絶対に上書きしない
-                return Err(detail(
+                return Ok(Err(detail(
                     rel,
                     SyncTargetOutcome::SkippedConflict,
                     Some(
                         "再作成対象パスにファイルが既に存在するため上書きせずスキップしました"
                             .into(),
                     ),
-                ));
+                )));
             };
             let halt = || target_halted(ctx);
             let disk_hash = match hash_file_bounded(&mut file, None, &halt) {
                 Ok(HashRead::Hashed(h)) => h,
-                Ok(HashRead::Canceled) => return Ok(Flow::Stop(halt_end(ctx))),
+                Ok(HashRead::Canceled) => return Ok(Ok(Flow::Stop(halt_end(ctx)))),
                 Ok(HashRead::LimitExceeded) => unreachable!("unbounded hash"),
                 Err(err) => {
-                    return Err(detail(
+                    return Ok(Err(detail(
                         rel,
                         SyncTargetOutcome::Failed,
                         Some(format!("対象ファイルのハッシュ検証に失敗しました: {err}")),
-                    ));
+                    )));
                 }
             };
             if disk_hash != expected_hash {
-                return Err(detail(
+                return Ok(Err(detail(
                     rel,
                     SyncTargetOutcome::SkippedConflict,
                     Some(
                         "ディスク上のファイルが確認時点から変更されているためスキップしました"
                             .into(),
                     ),
-                ));
+                )));
             }
-            Ok(Flow::Go(Some((disk_hash, stat))))
+            Ok(Ok(Flow::Go(Some((disk_hash, stat)))))
         }
     }
 }
 
-fn check_fresh_import_source(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PromoteOutcome {
+    Promoted,
+    LinkChanged,
+    ProjectGone,
+}
+
+/// `'staging'` インテントを `'committing'` へ昇格する。
+/// `project_alive == false` やリンク変更時は同じトランザクション内で `delete_intent` を実行し
+/// `Ok(PromoteOutcome::...)` で**コミット**してから、呼び出し側でエラー／スキップを返す
+/// （`Err(...)` をクロージャ内で返すと `delete_intent` までロールバックされるのを防ぐ）。
+#[allow(clippy::too_many_arguments)]
+fn promote_staging_intent_to_committing(
     db: &Db,
-    root: &Path,
-    rel: &str,
-    dev_ino: Option<(u64, u64)>,
-) -> Result<bool> {
-    let orig_paths = db.read(load_original_paths)?;
-    let guard = ImportSourceGuard::build(&orig_paths, &|| false)?;
-    Ok(guard.matches_target(root, rel, dev_ino))
+    intent_id: i64,
+    project_id: i64,
+    expected_root: &str,
+    expected_created_at: i64,
+    link_id: i64,
+    rel_path: &str,
+    item_id: i64,
+    ownership: SyncOwnership,
+    prev_expected_dest_hash: [u8; 32],
+    expected_updated_at: i64,
+    written_hash: [u8; 32],
+    actual_source_hash: [u8; 32],
+) -> Result<PromoteOutcome> {
+    let exp_root_u = expected_root.to_string();
+    let rel_u = rel_path.to_string();
+    db.write(move |tx| {
+        if !project_alive(tx, project_id, &exp_root_u, expected_created_at)? {
+            delete_intent(tx, intent_id)?;
+            return Ok(PromoteOutcome::ProjectGone);
+        }
+        let still_owned: Option<i64> = tx
+            .prepare_cached(
+                "SELECT id
+                   FROM project_sync_links
+                  WHERE id = ?1
+                    AND project_id = ?2
+                    AND rel_path = ?3
+                    AND item_id = ?4
+                    AND ownership = ?5
+                    AND expected_dest_hash = ?6
+                    AND updated_at = ?7",
+            )?
+            .query_row(
+                params![
+                    link_id,
+                    project_id,
+                    &rel_u,
+                    item_id,
+                    ownership.as_str(),
+                    &prev_expected_dest_hash[..],
+                    expected_updated_at
+                ],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if still_owned.is_none() {
+            delete_intent(tx, intent_id)?;
+            return Ok(PromoteOutcome::LinkChanged);
+        }
+        let n = tx
+            .prepare_cached(
+                "UPDATE project_sync_intents
+                    SET phase = 'committing',
+                        new_expected_dest_hash = ?2,
+                        new_source_hash = ?3
+                  WHERE id = ?1 AND phase = 'staging'",
+            )?
+            .execute(params![
+                intent_id,
+                &written_hash[..],
+                &actual_source_hash[..]
+            ])?;
+        if n > 0 {
+            Ok(PromoteOutcome::Promoted)
+        } else {
+            delete_intent(tx, intent_id)?;
+            Ok(PromoteOutcome::LinkChanged)
+        }
+    })
 }
 
 fn preview_applied_checkpoint(
@@ -2285,6 +2538,7 @@ fn apply_one_target(
     input: &SyncApplyInput,
     target: &SyncApplyTarget,
     state: &SyncApplyResult,
+    batch_guard: &mut BatchImportSourceGuard,
 ) -> Result<Flow<(SyncTargetDetail, bool)>> {
     let rel = &target.rel_path;
     let (parent_segs, file_name) = match split_rel_path(rel) {
@@ -2313,17 +2567,14 @@ fn apply_one_target(
         ));
     }
 
-    // 1. 所有済みリンク・世代・アイテム・取り込み元パスを DB から再読み込み
+    // 1. 所有済みリンク・世代・アイテムを DB から再読み込み
     let db = ctx.library().db();
     let pid = input.project_id;
     let exp_root = input.expected_root.clone();
     let exp_created = input.expected_created_at;
     let rel_owned = rel.clone();
-    let (maybe_link, orig_paths) = db.read(move |conn| {
-        let link = load_live_owned_link(conn, pid, &exp_root, exp_created, &rel_owned)?;
-        let origs = load_original_paths(conn)?;
-        Ok((link, origs))
-    })?;
+    let maybe_link =
+        db.read(move |conn| load_live_owned_link(conn, pid, &exp_root, exp_created, &rel_owned))?;
     let Some(link) = maybe_link else {
         return Ok(Flow::Go((
             detail(
@@ -2372,8 +2623,7 @@ fn apply_one_target(
         )));
     }
 
-    let import_guard = ImportSourceGuard::build(&orig_paths, &|| target_halted(ctx))?;
-    if import_guard.matches_target(root_path, rel, None) {
+    if batch_guard.matches_target(db, rel, link.item_id, None, None, false)? {
         return Ok(Flow::Go((
             detail(
                 rel,
@@ -2439,13 +2689,13 @@ fn apply_one_target(
     let pre_disk: DiskProbe = match &parent_opt {
         Some(parent) => match probe_disk_state_for_apply(
             ctx,
-            root_path,
+            db,
             parent,
             file_name,
             &link,
             expected_disk_hash,
-            &import_guard,
-        ) {
+            batch_guard,
+        )? {
             Ok(Flow::Go(v)) => v,
             Ok(Flow::Stop(end)) => return Ok(Flow::Stop(end)),
             Err(skip_or_fail) => return Ok(Flow::Go((skip_or_fail, false))),
@@ -2504,14 +2754,115 @@ fn apply_one_target(
         return Ok(Flow::Stop(halt_end(ctx)));
     }
 
+    #[cfg(test)]
+    invoke_after_prepare_hook(root_path, rel);
+
     let expected_new_hash = payload.expected_hash();
     let actual_source_hash = payload.source_hash();
 
-    // 変換後の中身がすでにディスクと完全一致していれば、ディスク書込を省いて DB のみ更新する（mtime 保護）
+    // 変換後の中身がすでにディスクと完全一致していれば、ディスク書込を省いて DB のみ更新する（mtime 保護）。
+    // ただし変換中に外部変更・消失・シンボリックリンク差し替え・ルート変更・並行取り込みが起きていないか直前再検証する。
     if let Some((disk_hash, stat)) = pre_disk
         && disk_hash == expected_new_hash
     {
         drop(payload);
+        if !verify_root_identity(root_path, root_id) {
+            return Err(CoreError::Conflict(
+                "再同期中にプロジェクトルートが変更されたか切断されました".into(),
+            ));
+        }
+        let Some(parent) = parent_opt.as_ref() else {
+            return Ok(Flow::Go((
+                detail(
+                    rel,
+                    SyncTargetOutcome::SkippedMissing,
+                    Some("変換中に親ディレクトリが消失したためスキップしました".into()),
+                ),
+                false,
+            )));
+        };
+        let now_disk = match open_target_nofollow(parent, file_name) {
+            TargetOpen::Opened(_f, now_meta) => {
+                if !stat.matches_identity(&now_meta) {
+                    return Ok(Flow::Go((
+                        detail(
+                            rel,
+                            SyncTargetOutcome::SkippedConflict,
+                            Some("変換中に対象ファイルが外部変更されたためスキップしました".into()),
+                        ),
+                        false,
+                    )));
+                }
+                ((now_meta.dev(), now_meta.ino()), now_meta.len())
+            }
+            TargetOpen::Missing => {
+                return Ok(Flow::Go((
+                    detail(
+                        rel,
+                        SyncTargetOutcome::SkippedMissing,
+                        Some("変換中に対象ファイルが消失したためスキップしました".into()),
+                    ),
+                    false,
+                )));
+            }
+            TargetOpen::SymlinkRejected => {
+                return Ok(Flow::Go((
+                    detail(
+                        rel,
+                        SyncTargetOutcome::Failed,
+                        Some("シンボリックリンクは上書きできません（SymlinkRejected）".into()),
+                    ),
+                    false,
+                )));
+            }
+            TargetOpen::DirectoryRejected => {
+                return Ok(Flow::Go((
+                    detail(
+                        rel,
+                        SyncTargetOutcome::Failed,
+                        Some("ディレクトリは上書きできません".into()),
+                    ),
+                    false,
+                )));
+            }
+            TargetOpen::NonRegularRejected => {
+                return Ok(Flow::Go((
+                    detail(
+                        rel,
+                        SyncTargetOutcome::Failed,
+                        Some("通常ファイル以外は上書きできません".into()),
+                    ),
+                    false,
+                )));
+            }
+            TargetOpen::Unreadable(err) => {
+                return Ok(Flow::Go((
+                    detail(
+                        rel,
+                        SyncTargetOutcome::Failed,
+                        Some(format!("変換後に対象ファイルを読めませんでした: {err}")),
+                    ),
+                    false,
+                )));
+            }
+        };
+        if batch_guard.matches_target(
+            db,
+            rel,
+            link.item_id,
+            Some(now_disk),
+            Some(stat.size),
+            true,
+        )? {
+            return Ok(Flow::Go((
+                detail(
+                    rel,
+                    SyncTargetOutcome::SkippedOriginalSource,
+                    Some("取り込み元ファイルは再同期で上書きできません（元ファイル保護）".into()),
+                ),
+                false,
+            )));
+        }
         let (cp_json, cp_prog, cp_msg) = preview_applied_checkpoint(state, rel)?;
         let size = i64::try_from(stat.size).unwrap_or(i64::MAX);
         let mtime = stat.mtime_ns;
@@ -2763,7 +3114,7 @@ fn apply_one_target(
     // 既存ファイルの権限（mode & 0o777）または新規作成権限（0o644 & ~umask）を fchmod で設定してから sync_all
     let target_mode = match pre_disk {
         Some((_, stat)) => stat.mode,
-        None => default_create_mode(),
+        None => default_create_mode(&ctx.library().layout().staging_dir()),
     };
     if let Err(err) = fchmod_file(&temp_file, target_mode).and_then(|()| temp_file.sync_all()) {
         drop(temp_file);
@@ -2798,66 +3149,34 @@ fn apply_one_target(
     };
 
     // 8. インテントを 'staging' → 'committing' へ昇格（new_expected_dest_hash / new_source_hash を永続化）
-    let exp_root_u = input.expected_root.clone();
-    let rel_u = link.rel_path.clone();
-    let promoted = db.write(move |tx| {
-        if !project_alive(tx, pid, &exp_root_u, exp_created)? {
-            delete_intent(tx, intent_id)?;
+    let promoted = promote_staging_intent_to_committing(
+        db,
+        intent_id,
+        pid,
+        &input.expected_root,
+        exp_created,
+        lid,
+        &link.rel_path,
+        item_id,
+        ownership,
+        prev_h,
+        exp_upd,
+        written_hash,
+        actual_source_hash,
+    );
+
+    match promoted {
+        Ok(PromoteOutcome::Promoted) => {}
+        Ok(PromoteOutcome::ProjectGone) => {
+            drop(temp_file);
+            drop(temp_guard);
             return Err(CoreError::Conflict(
                 "プロジェクトの場所が変更されたか削除されたため再同期を中止しました".into(),
             ));
         }
-        let still_owned: Option<i64> = tx
-            .prepare_cached(
-                "SELECT id
-                   FROM project_sync_links
-                  WHERE id = ?1
-                    AND project_id = ?2
-                    AND rel_path = ?3
-                    AND item_id = ?4
-                    AND ownership = ?5
-                    AND expected_dest_hash = ?6
-                    AND updated_at = ?7",
-            )?
-            .query_row(
-                params![
-                    lid,
-                    pid,
-                    &rel_u,
-                    item_id,
-                    ownership.as_str(),
-                    &prev_h[..],
-                    exp_upd
-                ],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if still_owned.is_none() {
-            delete_intent(tx, intent_id)?;
-            return Ok(false);
-        }
-        let n = tx
-            .prepare_cached(
-                "UPDATE project_sync_intents
-                    SET phase = 'committing',
-                        new_expected_dest_hash = ?2,
-                        new_source_hash = ?3
-                  WHERE id = ?1 AND phase = 'staging'",
-            )?
-            .execute(params![
-                intent_id,
-                &written_hash[..],
-                &actual_source_hash[..]
-            ])?;
-        Ok(n > 0)
-    });
-
-    match promoted {
-        Ok(true) => {}
-        Ok(false) => {
+        Ok(PromoteOutcome::LinkChanged) => {
             drop(temp_file);
             drop(temp_guard);
-            let _ = db.write(move |tx| delete_intent(tx, intent_id));
             return Ok(Flow::Go((
                 detail(
                     rel,
@@ -2870,6 +3189,7 @@ fn apply_one_target(
         Err(err) => {
             drop(temp_file);
             drop(temp_guard);
+            let _ = db.write(move |tx| delete_intent(tx, intent_id));
             return Err(err);
         }
     }
@@ -2903,7 +3223,7 @@ fn apply_one_target(
         }
     }
 
-    let final_target_dev_ino = match (&pre_disk, open_target_nofollow(&parent, file_name)) {
+    let final_target_disk = match (&pre_disk, open_target_nofollow(&parent, file_name)) {
         (Some((_, pre_stat)), TargetOpen::Opened(_f, now_meta)) => {
             if !pre_stat.matches_identity(&now_meta) {
                 drop(temp_file);
@@ -2918,7 +3238,7 @@ fn apply_one_target(
                     false,
                 )));
             }
-            Some((now_meta.dev(), now_meta.ino()))
+            Some(((now_meta.dev(), now_meta.ino()), now_meta.len()))
         }
         (Some(_), TargetOpen::Missing) => {
             drop(temp_file);
@@ -3003,8 +3323,15 @@ fn apply_one_target(
         }
     };
 
-    // 段階 ③ 取り込み元保護の直前再照合（キュー待機〜変換中の並行取り込みにも対応）
-    if check_fresh_import_source(db, root_path, rel, final_target_dev_ino)? {
+    // 段階 ③ 取り込み元保護の直前再照合（バッチ再利用ガード＋絞り込み候補のみ fresh stat）
+    if batch_guard.matches_target(
+        db,
+        rel,
+        link.item_id,
+        final_target_disk,
+        pre_disk.map(|(_, s)| s.size),
+        true,
+    )? {
         drop(temp_file);
         drop(temp_guard);
         let _ = db.write(move |tx| delete_intent(tx, intent_id));
@@ -3203,6 +3530,8 @@ pub(crate) fn run_sync_apply(
         PinnedRoot::Io(err) => return Err(CoreError::Io(err)),
     };
 
+    let mut batch_guard = BatchImportSourceGuard::load(db, Path::new(&input.expected_root))?;
+
     let mut state: SyncApplyResult = match ctx.partial() {
         Some(json) => serde_json::from_str(json).unwrap_or_else(|_| SyncApplyResult {
             project_id: input.project_id,
@@ -3244,7 +3573,16 @@ pub(crate) fn run_sync_apply(
         }
 
         let target = &input.targets[cursor];
-        let step = apply_one_target(ctx, engine, &root_fd, root_id, &input, target, &state);
+        let step = apply_one_target(
+            ctx,
+            engine,
+            &root_fd,
+            root_id,
+            &input,
+            target,
+            &state,
+            &mut batch_guard,
+        );
         match step {
             Err(err) => {
                 // 途中エラー時も適用済みの件数・詳細を失わないようベストエフォートで永続化する
@@ -4946,10 +5284,34 @@ mod tests {
             & 0o777;
         assert_eq!(m_600, 0o600, "既存 0o600 権限が保持される");
         assert_eq!(m_755, 0o755, "既存 0o755 権限が保持される");
+        let staging = env.library.layout().staging_dir();
+        let expected_mode = default_create_mode(&staging);
         assert_eq!(
-            m_new,
-            default_create_mode(),
-            "CreateMissing は 0o644 & ~umask で作成される"
+            m_new, expected_mode,
+            "CreateMissing はグローバル umask を変更せず計測した 0o644 & ~umask で作成される"
+        );
+        // 複数スレッド並列呼び出しでも一貫した権限を返し、.kura-umask-* 残骸を残さない
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let s = staging.clone();
+                std::thread::spawn(move || default_create_mode(&s))
+            })
+            .collect();
+        for h in handles {
+            assert_eq!(h.join().unwrap(), expected_mode);
+        }
+        let leftovers: Vec<_> = std::fs::read_dir(&staging)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with(".kura-umask-"))
+            })
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "umask プローブ一時ディレクトリが残っていないこと: {leftovers:?}"
         );
     }
 
@@ -4982,6 +5344,314 @@ mod tests {
         assert!(
             !root.join("Assets").exists(),
             "prepare_payload 失敗時に空ディレクトリが作成されてはならない"
+        );
+    }
+
+    #[test]
+    fn promote_staging_intent_commits_delete_when_project_relocated() {
+        let env = SyncEnv::new(false);
+        let (pid, root, created) = env.make_project("godot_reloc");
+        let moved_raw = env.dir.path().join("godot_reloc_moved");
+        std::fs::create_dir_all(&moved_raw).unwrap();
+        let moved_root = std::fs::canonicalize(&moved_raw).unwrap();
+
+        let (item_id, h_v1) = env.insert_item("Hero", "png", b"v1");
+        let h_v2 = env.update_item(item_id, "png", b"v2");
+        let (link_id, updated_at) = env.link(
+            pid,
+            &root,
+            created,
+            "sprites/hero.png",
+            item_id,
+            h_v1,
+            "png",
+            None,
+            h_v1,
+        );
+
+        let root_str = root.to_str().unwrap().to_string();
+        let intent_id = env
+            .library
+            .db()
+            .write(move |tx| {
+                tx.execute(
+                    "INSERT INTO project_sync_intents
+                       (project_id, link_id, rel_path, expected_root, item_id, phase, job_id,
+                        prev_expected_dest_hash, new_expected_dest_hash, new_source_hash, temp_name, created_at)
+                     VALUES (?1, ?2, 'sprites/hero.png', ?3, ?4, 'staging', NULL, ?5, NULL, NULL, '.kura-sync-reloc.part', 100)",
+                    params![pid, link_id, root_str, item_id, &h_v1[..]],
+                )?;
+                Ok(tx.last_insert_rowid())
+            })
+            .unwrap();
+
+        // プロジェクトを移動して project_alive == false にする（ON DELETE CASCADE は起きない）
+        let moved_str = moved_root.to_str().unwrap().to_string();
+        env.library
+            .db()
+            .write(move |tx| relocate_project(tx, pid, &moved_str, Engine::Godot, 200))
+            .unwrap();
+
+        let outcome = promote_staging_intent_to_committing(
+            env.library.db(),
+            intent_id,
+            pid,
+            root.to_str().unwrap(),
+            created,
+            link_id,
+            "sprites/hero.png",
+            item_id,
+            SyncOwnership::Export,
+            h_v1,
+            updated_at,
+            h_v2,
+            h_v2,
+        )
+        .unwrap();
+        assert_eq!(outcome, PromoteOutcome::ProjectGone);
+
+        // delete_intent がロールバックされず確実にコミットされていること
+        let remaining: i64 = env
+            .library
+            .db()
+            .read(|c| {
+                Ok(
+                    c.query_row("SELECT COUNT(*) FROM project_sync_intents", [], |r| {
+                        r.get(0)
+                    })?,
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            remaining, 0,
+            "ProjectGone 時に staging インテントの削除がロールバックされずコミットされる"
+        );
+    }
+
+    #[test]
+    fn noop_fast_path_rechecks_disk_identity_before_committing_db() {
+        let env = SyncEnv::new(false);
+        let (pid, root, created) = env.make_project("godot_noop");
+        let (item_id, h_v1) = env.insert_item("Hero", "png", b"hero-v1");
+        let h_v2 = env.update_item(item_id, "png", b"hero-v2-same-body");
+        // ディスク上は既に v2 と同内容だがリンクの expected_dest_hash は v1 のまま →
+        // ExpectedHash(h_v2) で no-op 高速パス（disk_hash == expected_new_hash）へ入る
+        write_rel(&root, "sprites/hero.png", b"hero-v2-same-body");
+        env.link(
+            pid,
+            &root,
+            created,
+            "sprites/hero.png",
+            item_id,
+            h_v1,
+            "png",
+            None,
+            h_v1,
+        );
+
+        // prepare_payload 完了直後に外部編集が割り込んだケースを決定的に再現
+        AFTER_PREPARE_HOOKS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                root.clone(),
+                Box::new(|r, rel| {
+                    std::fs::write(r.join(rel), b"external-edit-during-prepare-long-body").unwrap();
+                }),
+            );
+
+        let res = env.run_apply(
+            pid,
+            vec![env.target_expected(pid, "sprites/hero.png", &h_v2)],
+        );
+        assert_eq!(res.applied, 0, "no-op 直前再検証で外部変更を検知: {res:?}");
+        assert_eq!(res.skipped_conflict, 1, "{res:?}");
+        assert_eq!(res.details[0].outcome, SyncTargetOutcome::SkippedConflict);
+
+        // ディスクは上書きされず、DB の expected_dest_hash も v1 のまま保護される
+        assert_eq!(
+            std::fs::read(root.join("sprites/hero.png")).unwrap(),
+            b"external-edit-during-prepare-long-body"
+        );
+        let stored_hash: Vec<u8> = env
+            .library
+            .db()
+            .read(move |c| {
+                Ok(c.query_row(
+                    "SELECT expected_dest_hash FROM project_sync_links WHERE project_id = ?1 AND rel_path = 'sprites/hero.png'",
+                    [pid],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(stored_hash, h_v1);
+    }
+
+    #[test]
+    fn import_source_guard_scales_to_100k_items_with_bounded_stats_and_catches_aliases() {
+        use crate::project::sync_status::{import_guard_stat_calls, reset_import_guard_stat_calls};
+
+        let env = SyncEnv::new(false);
+        let (pid, root, created) = env.make_project("godot_100k");
+
+        // 10 万件のダミー original_path（到達不能パス・別サイズ）を一括挿入
+        let bulk_start = std::time::Instant::now();
+        env.library
+            .db()
+            .write(|tx| {
+                let mut stmt = tx.prepare(
+                    "INSERT INTO items (hash, ext, kind, size_bytes, title, original_name, original_path, imported_at, updated_at)
+                     VALUES (?1, 'png', 'image', ?2, 'Bulk', 'b.png', ?3, 1, 1)",
+                )?;
+                let mut hash = [0u8; 32];
+                for i in 0u32..100_000 {
+                    hash[..4].copy_from_slice(&i.to_le_bytes());
+                    hash[4] = 0xAA;
+                    // 対象ファイル（サイズ 17..35 バイト）と衝突しない大きなサイズを割り当てる
+                    let sz = 10_000_000i64 + i64::from(i);
+                    let path = format!("/nonexistent_nas_100k/bucket_{}/item_{i}.png", i / 1000);
+                    stmt.execute(params![&hash[..], sz, path])?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert!(
+            bulk_start.elapsed() < Duration::from_secs(30),
+            "100k テスト投入が妥当時間で完了"
+        );
+
+        // 実ファイル：
+        // (1) 直接パス一致の取り込み元（23 バイト）
+        write_rel(&root, "sprites/direct_src.png", b"direct-source-body-0001");
+        let (direct_item, direct_h) = env.insert_item_with_orig(
+            "DirectSrc",
+            "png",
+            b"direct-source-body-0001",
+            Some(&root.join("sprites/direct_src.png")),
+        );
+        // (2) ハードリンク別名（25 バイト：別フォルダの original_path と同一 inode）
+        let external_dir = env.dir.path().join("external_art_100k");
+        std::fs::create_dir_all(&external_dir).unwrap();
+        let hard_orig = std::fs::canonicalize(&external_dir)
+            .unwrap()
+            .join("hard_orig.png");
+        std::fs::write(&hard_orig, b"hardlink-source-body-0002").unwrap();
+        std::fs::create_dir_all(root.join("sprites")).unwrap();
+        std::fs::hard_link(&hard_orig, root.join("sprites/hard_alias.png")).unwrap();
+        let (hard_item, hard_h) = env.insert_item_with_orig(
+            "HardSrc",
+            "png",
+            b"hardlink-source-body-0002",
+            Some(&hard_orig),
+        );
+        // (3) 通常の書き出し済みファイル（19 バイト：取り込み元ではない）
+        write_rel(&root, "sprites/safe_copy.png", b"safe-export-body-v1");
+        let (safe_item, safe_h1) = env.insert_item("Safe", "png", b"safe-export-body-v1");
+        env.link(
+            pid,
+            &root,
+            created,
+            "sprites/safe_copy.png",
+            safe_item,
+            safe_h1,
+            "png",
+            None,
+            safe_h1,
+        );
+        env.update_item(safe_item, "png", b"safe-export-body-v2");
+
+        // project_files に unowned 候補（直接・ハードリンク・通常）を登録
+        write_rel(&root, "sprites/unowned_ok.png", b"unowned-non-source-3");
+        let (unowned_item, unowned_h) =
+            env.insert_item("UnownedOk", "png", b"unowned-non-source-3");
+        env.library
+            .db()
+            .write(move |tx| {
+                for (path, hash, sz, iid) in [
+                    ("sprites/direct_src.png", direct_h, 23i64, direct_item),
+                    ("sprites/hard_alias.png", hard_h, 25i64, hard_item),
+                    ("sprites/unowned_ok.png", unowned_h, 20i64, unowned_item),
+                ] {
+                    tx.execute(
+                        "INSERT INTO project_files (project_id, path, hash, size_bytes, mtime_ns, item_id, matched, seen_at)
+                         VALUES (?1, ?2, ?3, ?4, 1, ?5, 'current', 100)",
+                        params![pid, path, &hash[..], sz, iid],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+
+        // 1. project_sync_status_db：10 万件あっても stat は候補数行のみ・直接＆ハードリンク双方を検知
+        reset_import_guard_stat_calls();
+        let t0 = std::time::Instant::now();
+        let status = project_sync_status_db(env.library.db(), pid).unwrap();
+        let status_elapsed = t0.elapsed();
+        let status_stats = import_guard_stat_calls();
+        assert!(
+            status_stats <= 4,
+            "10 万件あっても stat は絞り込み候補の数行のみ（実測: {status_stats}）"
+        );
+        assert!(
+            status_elapsed < Duration::from_secs(5),
+            "10 万件ライブラリの project_sync_status が高速に完了（{status_elapsed:?}）"
+        );
+        let is_src = |rel: &str| {
+            status
+                .unowned_matches
+                .iter()
+                .find(|u| u.rel_path == rel)
+                .unwrap()
+                .is_import_source
+        };
+        assert!(is_src("sprites/direct_src.png"));
+        assert!(is_src("sprites/hard_alias.png"));
+        assert!(!is_src("sprites/unowned_ok.png"));
+
+        // 2. adopt_sync_link_db：直接一致は 0 stat で即拒否、ハードリンク別名は数 stat で拒否
+        reset_import_guard_stat_calls();
+        assert!(matches!(
+            adopt_sync_link_db(env.library.db(), pid, "sprites/direct_src.png", direct_item),
+            Err(CoreError::Conflict(_))
+        ));
+        assert_eq!(
+            import_guard_stat_calls(),
+            0,
+            "直接パス一致は純文字列照合のみで FS stat ゼロで拒否"
+        );
+
+        reset_import_guard_stat_calls();
+        assert!(matches!(
+            adopt_sync_link_db(env.library.db(), pid, "sprites/hard_alias.png", hard_item),
+            Err(CoreError::Conflict(_))
+        ));
+        assert!(
+            import_guard_stat_calls() <= 2,
+            "ハードリンク別名もサイズ絞り込み候補のみ stat（実測: {}）",
+            import_guard_stat_calls()
+        );
+
+        // 3. queue_sync_apply + run_sync_apply：10 万件ライブラリでも高速かつ stat 最小で再同期完了
+        reset_import_guard_stat_calls();
+        let t1 = std::time::Instant::now();
+        let res = env.run_apply(
+            pid,
+            vec![env.target_expected(pid, "sprites/safe_copy.png", &safe_h1)],
+        );
+        let apply_elapsed = t1.elapsed();
+        assert_eq!(res.applied, 1, "{res:?}");
+        assert!(
+            import_guard_stat_calls() <= 4,
+            "10 万件ライブラリの再同期でも stat は最小限（実測: {}）",
+            import_guard_stat_calls()
+        );
+        assert!(
+            apply_elapsed < Duration::from_secs(5),
+            "10 万件ライブラリの再同期が高速に完了（{apply_elapsed:?}）"
+        );
+        assert_eq!(
+            std::fs::read(root.join("sprites/safe_copy.png")).unwrap(),
+            b"safe-export-body-v2"
         );
     }
 }
