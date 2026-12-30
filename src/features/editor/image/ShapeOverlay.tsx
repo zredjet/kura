@@ -222,10 +222,10 @@ export function ShapeOverlay() {
             />
           </svg>
           <span
-            className={styles.transformBadge}
+            className={styles.ftLiveBadge}
             style={{
               left: Math.round((p1.x + p2.x) / 2),
-              top: Math.round(Math.min(p1.y, p2.y) - 24),
+              top: Math.round(Math.max(36, Math.min(p1.y, p2.y) - 12)),
             }}
           >
             {formatCount(len)} px
@@ -320,8 +320,11 @@ export function ShapeOverlay() {
           )}
         </svg>
         <span
-          className={styles.transformBadge}
-          style={{ left: Math.round(box.x), top: Math.round(box.y - 24) }}
+          className={styles.ftLiveBadge}
+          style={{
+            left: Math.round(box.x + box.w / 2),
+            top: Math.round(Math.max(36, box.y - 12)),
+          }}
         >
           {formatCount(boxImg.w)} × {formatCount(boxImg.h)}
         </span>
