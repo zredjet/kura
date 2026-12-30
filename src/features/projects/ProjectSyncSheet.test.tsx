@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { askConfirm } from '../../components/Overlay/overlayStore';
 import { ja } from '../../i18n/ja';
@@ -8,6 +8,7 @@ import {
   projectSyncAdopt,
   projectSyncStatus,
   projectSyncUnlink,
+  projectUnusedCancel,
   projectUnusedScan,
   type ProjectSyncStatusDto,
   type ProjectUnusedReportDto,
@@ -16,7 +17,11 @@ import { notifyLibraryReset } from '../../stores/libraryReset';
 import { useLibraryStore } from '../../stores/libraryStore';
 import { ProjectSyncSheet } from './ProjectSyncSheet';
 import { useProjectStore } from './projectStore';
-import { openProjectSyncSheet, useProjectSyncStore } from './projectSyncStore';
+import {
+  closeProjectSyncSheet,
+  openProjectSyncSheet,
+  useProjectSyncStore,
+} from './projectSyncStore';
 
 vi.mock('../../components/Overlay/overlayStore', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../components/Overlay/overlayStore')>()),
@@ -34,11 +39,12 @@ vi.mock('../../ipc/projects', async (importOriginal) => ({
   projectSyncAdopt: vi.fn(),
   projectSyncUnlink: vi.fn(),
   projectUnusedScan: vi.fn(),
+  projectUnusedCancel: vi.fn(),
 }));
 
 const t = ja.projectSync;
 
-function sampleStatus(): ProjectSyncStatusDto {
+function sampleStatus(patch: Partial<ProjectSyncStatusDto> = {}): ProjectSyncStatusDto {
   return {
     projectId: 7,
     projectRoot: '/Users/me/godot-game',
@@ -49,6 +55,7 @@ function sampleStatus(): ProjectSyncStatusDto {
       outdatedConvert: 1,
       externalConflict: 1,
       missingOnDisk: 1,
+      unreadable: 1,
       unownedMatches: 1,
     },
     links: [
@@ -137,6 +144,23 @@ function sampleStatus(): ProjectSyncStatusDto {
         createdAt: 100,
         updatedAt: 200,
       },
+      {
+        id: 6,
+        projectId: 7,
+        relPath: 'sprites/locked.png',
+        itemId: 15,
+        itemTitle: 'Locked',
+        itemExt: 'png',
+        itemTrashed: false,
+        ownership: 'export',
+        state: 'unreadable',
+        sourceChanged: false,
+        destExt: 'png',
+        convertSettingsJson: null,
+        missingSince: null,
+        createdAt: 100,
+        updatedAt: 200,
+      },
     ],
     unownedMatches: [
       {
@@ -148,6 +172,7 @@ function sampleStatus(): ProjectSyncStatusDto {
         sizeBytes: 4096,
       },
     ],
+    ...patch,
   };
 }
 
@@ -167,6 +192,7 @@ function sampleUnusedReport(patch: Partial<ProjectUnusedReportDto> = {}): Projec
         sizeBytes: 2048,
       },
     ],
+    unresolvedAssets: [],
     dynamicRoots: [
       {
         relPath: 'addons/plugin/logo.png',
@@ -189,6 +215,7 @@ function sampleUnusedReport(patch: Partial<ProjectUnusedReportDto> = {}): Projec
       scannedFiles: 14,
       unreadableFiles: 0,
       skippedLargeFiles: 0,
+      unscannedReferences: 0,
       truncated: false,
       complete: true,
     },
@@ -224,6 +251,18 @@ beforeEach(() => {
         createdAt: 1,
         updatedAt: 1,
       },
+      {
+        id: 8,
+        name: 'Other Unity Game',
+        root: '/Users/me/unity-game',
+        engine: 'unity',
+        missing: false,
+        scannedAt: 100,
+        files: 3,
+        items: 2,
+        createdAt: 2,
+        updatedAt: 2,
+      },
     ],
     target: null,
     renaming: null,
@@ -246,10 +285,33 @@ beforeEach(() => {
   });
   vi.mocked(projectSyncUnlink).mockResolvedValue(true);
   vi.mocked(projectUnusedScan).mockResolvedValue(sampleUnusedReport());
+  vi.mocked(projectUnusedCancel).mockResolvedValue(null);
 });
 
 describe('ProjectSyncSheet', () => {
-  it('全ドリフト種別・未管理一致・明示採用・リンク解除・M31b 案内を表示し sessionId を渡す', async () => {
+  // jsdom は大きさを測れないので、@tanstack/react-virtual が可視行を描けるよう大きさを与える
+  const origHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
+  const origWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth');
+  beforeAll(() => {
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+      configurable: true,
+      value: 320,
+    });
+    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+      configurable: true,
+      value: 680,
+    });
+  });
+  afterAll(() => {
+    if (origHeight) {
+      Object.defineProperty(HTMLElement.prototype, 'offsetHeight', origHeight);
+    }
+    if (origWidth) {
+      Object.defineProperty(HTMLElement.prototype, 'offsetWidth', origWidth);
+    }
+  });
+
+  it('全ドリフト種別（Unreadable 含む）・未管理一致・明示採用・リンク解除・M31b 案内を表示し sessionId を渡す', async () => {
     openProjectSyncSheet(7);
     render(<ProjectSyncSheet />);
 
@@ -258,12 +320,13 @@ describe('ProjectSyncSheet', () => {
     // 開いただけでは未使用素材スキャンを自動起動しない（NFR-18）
     expect(projectUnusedScan).not.toHaveBeenCalled();
 
-    // 6 種のサマリーピル・所有権バッジ・注記・フッター案内
+    // 7 種のサマリーピル（Unreadable 含む）・所有権バッジ・注記・フッター案内
     expect(screen.getAllByText(t.summary.upToDate).length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText(t.summary.outdatedCopy).length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText(t.summary.outdatedConvert).length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText(t.summary.externalConflict).length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText(t.summary.missingOnDisk).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText(t.summary.unreadable).length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText(t.summary.unownedMatches).length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText(t.ownership.export).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(t.ownership.adopted)).toBeInTheDocument();
@@ -290,7 +353,7 @@ describe('ProjectSyncSheet', () => {
     await waitFor(() => expect(projectSyncUnlink).toHaveBeenCalledWith(7, 'sprites/hero.png', 42));
   });
 
-  it('未使用素材タブはオンデマンド実行し、未参照候補（削除ボタンなし）・動的領域・警告・不完全網羅・Unity バイナリ中断を表示する', async () => {
+  it('未使用素材タブはエンジン別見出し・判定不能バケット・unscannedReferences・Unity バイナリ中断を表示する', async () => {
     openProjectSyncSheet(7);
     render(<ProjectSyncSheet />);
     await screen.findByText(t.title('My Godot Game'));
@@ -300,13 +363,15 @@ describe('ProjectSyncSheet', () => {
     expect(projectUnusedScan).not.toHaveBeenCalled();
     expect(screen.getByText(t.unused.idleHint)).toBeInTheDocument();
 
-    // 明示ボタン押下で初めてスキャン実行（不完全網羅 + 候補 + 動的領域 + 警告）
+    // Godot スキャン：Godot 向け見出し（「アドオン・動的領域（addons）」）＋不完全網羅（unscannedReferences 含む）
     vi.mocked(projectUnusedScan).mockResolvedValueOnce(
       sampleUnusedReport({
+        engine: 'godot',
         coverage: {
           scannedFiles: 14,
           unreadableFiles: 2,
           skippedLargeFiles: 1,
+          unscannedReferences: 3,
           truncated: true,
           complete: false,
         },
@@ -316,11 +381,46 @@ describe('ProjectSyncSheet', () => {
     await waitFor(() => expect(projectUnusedScan).toHaveBeenCalledWith(7, 42));
 
     expect(await screen.findByText(t.unused.incompleteTitle)).toBeInTheDocument();
-    expect(screen.getByText(t.unused.incompleteDetail('2', '1', true))).toBeInTheDocument();
+    expect(screen.getByText(t.unused.incompleteDetail('2', '1', '3', true))).toBeInTheDocument();
+    expect(screen.getByText(`${t.unused.dynamicRootsHeadingGodot}（1）`)).toBeInTheDocument();
     expect(screen.getByText('sprites/orphan.png')).toBeInTheDocument();
     expect(screen.getByText('addons/plugin/logo.png')).toBeInTheDocument();
     expect(screen.getByText('scripts/loader.gd:12')).toBeInTheDocument();
     // 削除ボタンは一切存在しない（読み取り専用）
+    expect(screen.queryByRole('button', { name: /削除/ })).toBeNull();
+
+    // Unity Force Text スキャン：Unity 向け見出し＋unresolvedAssets（.meta 欠落）バケット表示
+    vi.mocked(projectUnusedScan).mockResolvedValueOnce(
+      sampleUnusedReport({
+        engine: 'unity',
+        serializationMode: 2,
+        unresolvedAssets: [
+          {
+            relPath: 'Assets/Sprites/no_meta.png',
+            itemId: null,
+            itemTitle: null,
+            sizeBytes: 512,
+            reason: 'missing_meta',
+          },
+        ],
+        dynamicRoots: [
+          {
+            relPath: 'Assets/Resources/ui.png',
+            itemId: null,
+            itemTitle: null,
+            sizeBytes: 256,
+            reason: 'Resources',
+          },
+        ],
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: t.unused.rescanButton }));
+    expect(
+      await screen.findByText(`${t.unused.dynamicRootsHeadingUnity}（1）`),
+    ).toBeInTheDocument();
+    expect(screen.getByText(`${t.unused.unresolvedHeading}（1）`)).toBeInTheDocument();
+    expect(screen.getByText('Assets/Sprites/no_meta.png')).toBeInTheDocument();
+    expect(screen.getByText(t.unused.unresolvedReasons.missing_meta!)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /削除/ })).toBeNull();
 
     // Unity バイナリシリアライズ中断バナーの表示
@@ -331,6 +431,7 @@ describe('ProjectSyncSheet', () => {
         serializationMode: 1,
         statusReason: 'Force Binary のため中止',
         unreferencedCandidates: [],
+        unresolvedAssets: [],
         dynamicRoots: [],
         dynamicLoadWarnings: [],
       }),
@@ -338,10 +439,151 @@ describe('ProjectSyncSheet', () => {
     fireEvent.click(screen.getByRole('button', { name: t.unused.rescanButton }));
     expect(await screen.findByText(t.unused.abortedBinaryTitle)).toBeInTheDocument();
     expect(screen.getByText(t.unused.abortedBinaryMode(1))).toBeInTheDocument();
-    expect(screen.queryByText('sprites/orphan.png')).toBeNull();
+    expect(screen.queryByText('Assets/Sprites/no_meta.png')).toBeNull();
   });
 
-  it('ライブラリ切替（onLibraryReset / sessionSeq 変更）で進行中の同期・未使用スキャン応答を破棄して閉じる', async () => {
+  it('大量行でも @tanstack/react-virtual により仮想スクロールされ全件 DOM 展開しない', async () => {
+    const manyLinks = Array.from({ length: 80 }, (_, idx) => ({
+      id: idx + 1,
+      projectId: 7,
+      relPath: `sprites/link_${String(idx).padStart(3, '0')}.png`,
+      itemId: 100 + idx,
+      itemTitle: `Link ${idx}`,
+      itemExt: 'png',
+      itemTrashed: false,
+      ownership: 'export' as const,
+      state: 'upToDate' as const,
+      sourceChanged: false,
+      destExt: 'png',
+      convertSettingsJson: null,
+      missingSince: null,
+      createdAt: 100,
+      updatedAt: 100,
+    }));
+    vi.mocked(projectSyncStatus).mockResolvedValueOnce(
+      sampleStatus({
+        summary: {
+          upToDate: 80,
+          outdatedCopy: 0,
+          outdatedConvert: 0,
+          externalConflict: 0,
+          missingOnDisk: 0,
+          unreadable: 0,
+          unownedMatches: 0,
+        },
+        links: manyLinks,
+        unownedMatches: [],
+      }),
+    );
+
+    openProjectSyncSheet(7);
+    render(<ProjectSyncSheet />);
+
+    expect(await screen.findByText('sprites/link_000.png')).toBeInTheDocument();
+    const listBox = screen.getByLabelText(t.linksHeading);
+    const renderedItems = listBox.querySelectorAll('li[data-index]');
+    // 80 件中、可視領域＋overscan のみ DOM に存在し全件展開されない
+    expect(renderedItems.length).toBeGreaterThan(0);
+    expect(renderedItems.length).toBeLessThan(40);
+    expect(screen.queryByText('sprites/link_079.png')).toBeNull();
+  });
+
+  it('変更操作（unlink）進行中は再確認・全行の unlink/adopt を無効化し二重送信を防ぎ、失敗時も finally で解除する', async () => {
+    let rejectUnlink!: (err: Error) => void;
+    vi.mocked(projectSyncUnlink).mockImplementationOnce(
+      () =>
+        new Promise<boolean>((_resolve, reject) => {
+          rejectUnlink = reject;
+        }),
+    );
+
+    openProjectSyncSheet(7);
+    render(<ProjectSyncSheet />);
+    await screen.findByText('sprites/hero.png');
+
+    const unlinkButtons = screen.getAllByRole('button', { name: t.unlink });
+    const adoptButton = screen.getByRole('button', { name: t.adopt });
+    const refreshButton = screen.getByRole('button', { name: t.refresh });
+
+    fireEvent.click(unlinkButtons[0]!);
+
+    // 進行中：再確認ボタンおよび全行の unlink / adopt がすべて無効化される
+    await waitFor(() => expect(refreshButton).toBeDisabled());
+    for (const btn of screen.getAllByRole('button', { name: t.unlink })) {
+      expect(btn).toBeDisabled();
+    }
+    expect(adoptButton).toBeDisabled();
+
+    // 進行中にストア経由で二重 unlink しても IPC は 1 回しか呼ばれない
+    const secondResult = await useProjectSyncStore.getState().unlink('sprites/enemy.png');
+    expect(secondResult).toBe(false);
+    expect(projectSyncUnlink).toHaveBeenCalledTimes(1);
+
+    // 失敗で終了しても finally で必ず busyPath が解除されボタンが復帰する
+    await act(async () => {
+      rejectUnlink(new Error('network error'));
+    });
+    await waitFor(() => expect(useProjectSyncStore.getState().busyPath).toBeNull());
+    expect(refreshButton).not.toBeDisabled();
+    expect(adoptButton).not.toBeDisabled();
+  });
+
+  it('adopt 確認ダイアログ表示中にプロジェクトやライブラリが切り替わったら確定後でも adopt IPC を送らない', async () => {
+    let resolveConfirm!: (ok: boolean) => void;
+    vi.mocked(askConfirm).mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveConfirm = resolve;
+        }),
+    );
+
+    openProjectSyncSheet(7);
+    render(<ProjectSyncSheet />);
+    await screen.findByText('sprites/imported.png');
+
+    // 確認ダイアログを開く
+    fireEvent.click(screen.getByRole('button', { name: t.adopt }));
+    await waitFor(() => expect(askConfirm).toHaveBeenCalledTimes(1));
+
+    // 確認待ちの間に別プロジェクト（ID: 8）へ切替
+    act(() => {
+      openProjectSyncSheet(8);
+    });
+
+    // 利用者が「採用」を押してもプロジェクト ID が変わったため送信されない
+    await act(async () => {
+      resolveConfirm(true);
+    });
+    expect(projectSyncAdopt).not.toHaveBeenCalled();
+
+    // 同様に確認待ち中のライブラリ切替（sessionSeq 増加）でも送信されない
+    vi.mocked(projectSyncStatus).mockResolvedValueOnce(sampleStatus({ projectId: 8 }));
+    let resolveConfirm2!: (ok: boolean) => void;
+    vi.mocked(askConfirm).mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveConfirm2 = resolve;
+        }),
+    );
+    openProjectSyncSheet(8);
+    await screen.findByText('sprites/imported.png');
+    fireEvent.click(screen.getByRole('button', { name: t.adopt }));
+    await waitFor(() => expect(askConfirm).toHaveBeenCalledTimes(2));
+
+    act(() => {
+      useLibraryStore.setState((s) => ({
+        ...s,
+        sessionSeq: s.sessionSeq + 1,
+        info: s.info ? { ...s.info, sessionId: 99 } : null,
+      }));
+    });
+    await act(async () => {
+      resolveConfirm2(true);
+    });
+    expect(projectSyncAdopt).not.toHaveBeenCalled();
+  });
+
+  it('シート閉鎖・プロジェクト切替・ライブラリ切替で進行中の未使用スキャンへ projectUnusedCancel を送り遅延応答を破棄する', async () => {
     let resolveStatus!: (v: ProjectSyncStatusDto) => void;
     vi.mocked(projectSyncStatus).mockImplementationOnce(
       () =>
@@ -362,7 +604,7 @@ describe('ProjectSyncSheet', () => {
     expect(useProjectSyncStore.getState().syncLoading).toBe(true);
     expect(useProjectSyncStore.getState().unusedLoading).toBe(true);
 
-    // ライブラリ切替（sessionSeq 増加 + onLibraryReset 発火）
+    // 1. ライブラリ切替（onLibraryReset）で即 projectUnusedCancel が呼ばれる
     act(() => {
       useLibraryStore.setState((s) => ({
         ...s,
@@ -371,6 +613,7 @@ describe('ProjectSyncSheet', () => {
       }));
       notifyLibraryReset();
     });
+    expect(projectUnusedCancel).toHaveBeenCalledTimes(1);
 
     // 遅延して旧ライブラリの応答が返ってもすべて破棄され、状態が汚染されない
     resolveStatus(sampleStatus());
@@ -383,5 +626,19 @@ describe('ProjectSyncSheet', () => {
     expect(st.unusedReport).toBeNull();
     expect(st.syncLoading).toBe(false);
     expect(st.unusedLoading).toBe(false);
+
+    // 2. シート閉鎖でも進行中の未使用スキャンへ projectUnusedCancel を送る
+    vi.mocked(projectUnusedScan).mockImplementationOnce(() => new Promise(() => {}));
+    openProjectSyncSheet(7);
+    void useProjectSyncStore.getState().runUnusedScan();
+    closeProjectSyncSheet();
+    expect(projectUnusedCancel).toHaveBeenCalledTimes(2);
+
+    // 3. プロジェクト切替でも進行中の未使用スキャンへ projectUnusedCancel を送る
+    vi.mocked(projectUnusedScan).mockImplementationOnce(() => new Promise(() => {}));
+    openProjectSyncSheet(7);
+    void useProjectSyncStore.getState().runUnusedScan();
+    openProjectSyncSheet(8);
+    expect(projectUnusedCancel).toHaveBeenCalledTimes(3);
   });
 });

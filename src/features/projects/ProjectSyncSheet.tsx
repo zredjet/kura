@@ -1,4 +1,5 @@
-import { useId } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import { type ReactNode, useId, useRef } from 'react';
 
 import { Button } from '../../components/Button/Button';
 import { Dialog } from '../../components/Dialog/Dialog';
@@ -16,6 +17,7 @@ import type {
 } from '../../ipc/projects';
 import { dateTimeLabel } from '../../lib/dates';
 import { formatBytes, formatCount } from '../../lib/format';
+import { useLibraryStore } from '../../stores/libraryStore';
 import { notify } from '../../stores/noticeStore';
 import styles from './ProjectSyncSheet.module.css';
 import { useProjectStore } from './projectStore';
@@ -27,12 +29,25 @@ import {
 
 const t = ja.projectSync;
 
+const VIRTUAL_ROW_GAP = 8;
+const VIRTUAL_MAX_HEIGHT = 320;
+const VIRTUAL_LINK_ESTIMATE = 84;
+const VIRTUAL_COMPACT_ESTIMATE = 64;
+const VIRTUAL_WARNING_ESTIMATE = 78;
+
+function isValidProjectRelPath(relPath: string): boolean {
+  if (!relPath || relPath.startsWith('/') || relPath.endsWith('/')) return false;
+  if (relPath.includes('\\') || relPath.includes('\0')) return false;
+  return relPath.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..');
+}
+
 function joinProjectPath(root: string, relPath: string): string {
   const base = root.endsWith('/') ? root.slice(0, -1) : root;
   return `${base}/${relPath}`;
 }
 
 function revealProjectFile(root: string, relPath: string): void {
+  if (!root || !isValidProjectRelPath(relPath)) return;
   revealPath(joinProjectPath(root, relPath)).catch((error: unknown) => {
     notify(ja.common.failed(error instanceof Error ? error.message : String(error)));
   });
@@ -40,6 +55,71 @@ function revealProjectFile(root: string, relPath: string): void {
 
 function stateLabel(state: SyncDriftStateDto): string {
   return t.summary[state];
+}
+
+/** プロジェクト同期・未使用一覧向けの仮想スクロールリスト（@tanstack/react-virtual）。 */
+function VirtualRowList<T>({
+  items,
+  estimateSize,
+  getItemKey,
+  renderItem,
+  ariaLabel,
+}: {
+  items: readonly T[];
+  estimateSize: number;
+  getItemKey: (item: T, index: number) => string | number;
+  renderItem: (item: T, index: number) => ReactNode;
+  ariaLabel: string;
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  // React Compiler は使っていないので、メモ化できない API の警告は当てはまらない
+  // eslint-disable-next-line react-hooks/incompatible-library
+  const virtualizer = useVirtualizer({
+    count: items.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => estimateSize,
+    getItemKey: (index) => {
+      const item = items[index];
+      return item === undefined ? index : getItemKey(item, index);
+    },
+    measureElement: (el) => {
+      const height = el.getBoundingClientRect().height;
+      return height > 0 ? height : estimateSize;
+    },
+    overscan: 8,
+    gap: VIRTUAL_ROW_GAP,
+    initialRect: { width: 680, height: VIRTUAL_MAX_HEIGHT },
+  });
+
+  const totalHeight = virtualizer.getTotalSize();
+  const boxHeight = Math.min(Math.max(totalHeight, estimateSize), VIRTUAL_MAX_HEIGHT);
+
+  return (
+    <div
+      ref={scrollRef}
+      className={styles.virtualScroll}
+      style={{ height: boxHeight }}
+      aria-label={ariaLabel}
+    >
+      <ul className={styles.virtualList} style={{ height: totalHeight }}>
+        {virtualizer.getVirtualItems().map((vItem) => {
+          const item = items[vItem.index];
+          if (item === undefined) return null;
+          return (
+            <li
+              key={vItem.key}
+              data-index={vItem.index}
+              ref={virtualizer.measureElement}
+              className={styles.virtualItem}
+              style={{ transform: `translateY(${vItem.start}px)` }}
+            >
+              {renderItem(item, vItem.index)}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
 }
 
 /**
@@ -71,6 +151,7 @@ function SheetContent({ projectId }: { projectId: number }) {
 
   const projectName = project?.name ?? ja.library.projectTitle;
   const projectRoot = syncStatus?.projectRoot ?? project?.root ?? '';
+  const mutationBusy = busyPath !== null;
 
   const tabOptions: readonly { value: ProjectSyncTab; label: string }[] = [
     { value: 'sync', label: t.tabSync },
@@ -78,12 +159,27 @@ function SheetContent({ projectId }: { projectId: number }) {
   ];
 
   const handleAdopt = async (item: ProjectUnownedMatchDto) => {
+    if (useProjectSyncStore.getState().busyPath !== null) return;
+    // 確認ダイアログ表示中のプロジェクト切替・ライブラリ切替を検知できるよう事前に控えを取る
+    const startProjectId = useProjectSyncStore.getState().projectId;
+    const startLib = useLibraryStore.getState();
+    const startSessionSeq = startLib.sessionSeq;
+    const startSessionId = startLib.info?.sessionId ?? null;
     const ok = await askConfirm({
       title: t.adoptConfirmTitle,
       message: t.adoptConfirmMessage(item.relPath, item.itemTitle),
       confirm: t.adoptConfirmButton,
     });
     if (!ok) return;
+    const currentProjectId = useProjectSyncStore.getState().projectId;
+    const currentLib = useLibraryStore.getState();
+    if (
+      currentProjectId !== startProjectId ||
+      currentLib.sessionSeq !== startSessionSeq ||
+      (currentLib.info?.sessionId ?? null) !== startSessionId
+    ) {
+      return;
+    }
     await adopt(item.relPath, item.itemId);
   };
 
@@ -101,7 +197,11 @@ function SheetContent({ projectId }: { projectId: number }) {
         <div className={styles.tabs}>
           <Segmented label={t.tabLabel} value={tab} options={tabOptions} onChange={setTab} />
           {tab === 'sync' ? (
-            <Button size="sm" disabled={syncLoading} onClick={() => void refreshSyncStatus()}>
+            <Button
+              size="sm"
+              disabled={syncLoading || mutationBusy}
+              onClick={() => void refreshSyncStatus()}
+            >
               {syncLoading ? t.refreshing : t.refresh}
             </Button>
           ) : (
@@ -127,7 +227,7 @@ function SheetContent({ projectId }: { projectId: number }) {
             status={syncStatus}
             loading={syncLoading}
             error={syncError}
-            busyPath={busyPath}
+            mutationBusy={mutationBusy}
             onAdopt={(item) => void handleAdopt(item)}
             onUnlink={(relPath) => void unlink(relPath)}
           />
@@ -152,14 +252,14 @@ function SyncStatusTab({
   status,
   loading,
   error,
-  busyPath,
+  mutationBusy,
   onAdopt,
   onUnlink,
 }: {
   status: ProjectSyncStatusDto | null;
   loading: boolean;
   error: string | null;
-  busyPath: string | null;
+  mutationBusy: boolean;
   onAdopt: (item: ProjectUnownedMatchDto) => void;
   onUnlink: (relPath: string) => void;
 }) {
@@ -212,6 +312,12 @@ function SyncStatusTab({
       tone: summary.missingOnDisk > 0 ? 'danger' : undefined,
     },
     {
+      key: 'unreadable',
+      label: t.summary.unreadable,
+      count: summary.unreadable,
+      tone: summary.unreadable > 0 ? 'warn' : undefined,
+    },
+    {
       key: 'unownedMatches',
       label: t.summary.unownedMatches,
       count: summary.unownedMatches,
@@ -247,18 +353,21 @@ function SyncStatusTab({
         {status.links.length === 0 ? (
           <div className={styles.empty}>{t.linksEmpty}</div>
         ) : (
-          <ul className={styles.list}>
-            {status.links.map((link) => (
+          <VirtualRowList
+            items={status.links}
+            estimateSize={VIRTUAL_LINK_ESTIMATE}
+            getItemKey={(link) => link.id}
+            ariaLabel={t.linksHeading}
+            renderItem={(link) => (
               <OwnedLinkRow
-                key={link.id}
                 link={link}
                 projectRoot={status.projectRoot}
                 rootMissing={status.rootMissing}
-                busy={busyPath === link.relPath}
+                mutationBusy={mutationBusy}
                 onUnlink={() => onUnlink(link.relPath)}
               />
-            ))}
-          </ul>
+            )}
+          />
         )}
       </section>
 
@@ -270,9 +379,13 @@ function SyncStatusTab({
         {status.unownedMatches.length === 0 ? (
           <div className={styles.empty}>{t.unownedEmpty}</div>
         ) : (
-          <ul className={styles.list}>
-            {status.unownedMatches.map((match) => (
-              <li key={match.relPath} className={styles.row}>
+          <VirtualRowList
+            items={status.unownedMatches}
+            estimateSize={VIRTUAL_COMPACT_ESTIMATE}
+            getItemKey={(match) => match.relPath}
+            ariaLabel={t.unownedHeading}
+            renderItem={(match) => (
+              <div className={styles.row}>
                 <div className={styles.rowMain}>
                   <span className={styles.relPath}>{match.relPath}</span>
                   <div className={styles.rowMeta}>
@@ -284,7 +397,7 @@ function SyncStatusTab({
                 <div className={styles.rowActions}>
                   <Button
                     size="sm"
-                    disabled={status.rootMissing}
+                    disabled={status.rootMissing || !status.projectRoot}
                     onClick={() => revealProjectFile(status.projectRoot, match.relPath)}
                   >
                     {t.reveal}
@@ -292,15 +405,15 @@ function SyncStatusTab({
                   <Button
                     size="sm"
                     variant="primary"
-                    disabled={status.rootMissing || busyPath !== null}
+                    disabled={status.rootMissing || mutationBusy}
                     onClick={() => onAdopt(match)}
                   >
                     {t.adopt}
                   </Button>
                 </div>
-              </li>
-            ))}
-          </ul>
+              </div>
+            )}
+          />
         )}
       </section>
 
@@ -313,18 +426,18 @@ function OwnedLinkRow({
   link,
   projectRoot,
   rootMissing,
-  busy,
+  mutationBusy,
   onUnlink,
 }: {
   link: ProjectSyncLinkStatusDto;
   projectRoot: string;
   rootMissing: boolean;
-  busy: boolean;
+  mutationBusy: boolean;
   onUnlink: () => void;
 }) {
-  const canReveal = !rootMissing && link.state !== 'missingOnDisk';
+  const canReveal = Boolean(projectRoot) && !rootMissing && link.state !== 'missingOnDisk';
   return (
-    <li className={styles.row}>
+    <div className={styles.row}>
       <div className={styles.rowMain}>
         <div className={styles.rowTop}>
           <span className={styles.badge} data-state={link.state}>
@@ -352,11 +465,11 @@ function OwnedLinkRow({
         >
           {t.reveal}
         </Button>
-        <Button size="sm" disabled={busy} onClick={onUnlink}>
+        <Button size="sm" disabled={mutationBusy} onClick={onUnlink}>
           {t.unlink}
         </Button>
       </div>
-    </li>
+    </div>
   );
 }
 
@@ -431,6 +544,9 @@ function UnusedScanTab({
     );
   }
 
+  const dynamicRootsHeading =
+    report.engine === 'unity' ? u.dynamicRootsHeadingUnity : u.dynamicRootsHeadingGodot;
+
   return (
     <>
       <div className={styles.actionRow}>
@@ -450,6 +566,7 @@ function UnusedScanTab({
               {u.incompleteDetail(
                 formatCount(report.coverage.unreadableFiles),
                 formatCount(report.coverage.skippedLargeFiles),
+                formatCount(report.coverage.unscannedReferences),
                 report.coverage.truncated,
               )}
             </span>
@@ -467,9 +584,13 @@ function UnusedScanTab({
         {report.unreferencedCandidates.length === 0 ? (
           <div className={styles.empty}>{u.unreferencedEmpty}</div>
         ) : (
-          <ul className={styles.list}>
-            {report.unreferencedCandidates.map((cand) => (
-              <li key={cand.relPath} className={styles.row}>
+          <VirtualRowList
+            items={report.unreferencedCandidates}
+            estimateSize={VIRTUAL_COMPACT_ESTIMATE}
+            getItemKey={(cand) => cand.relPath}
+            ariaLabel={u.unreferencedHeading}
+            renderItem={(cand) => (
+              <div className={styles.row}>
                 <div className={styles.rowMain}>
                   <span className={styles.relPath}>{cand.relPath}</span>
                   <div className={styles.rowMeta}>
@@ -478,28 +599,78 @@ function UnusedScanTab({
                   </div>
                 </div>
                 <div className={styles.rowActions}>
-                  <Button size="sm" onClick={() => revealProjectFile(root, cand.relPath)}>
+                  <Button
+                    size="sm"
+                    disabled={!root}
+                    onClick={() => revealProjectFile(root, cand.relPath)}
+                  >
                     {t.reveal}
                   </Button>
                 </div>
-              </li>
-            ))}
-          </ul>
+              </div>
+            )}
+          />
         )}
       </section>
+
+      {report.unresolvedAssets.length > 0 && (
+        <section className={styles.section}>
+          <div className={styles.sectionHeader}>
+            <h3 className={styles.sectionTitle}>
+              {u.unresolvedHeading}（{formatCount(report.unresolvedAssets.length)}）
+            </h3>
+          </div>
+          <p className={styles.sectionHint}>{u.unresolvedHint}</p>
+          <VirtualRowList
+            items={report.unresolvedAssets}
+            estimateSize={VIRTUAL_LINK_ESTIMATE}
+            getItemKey={(asset) => asset.relPath}
+            ariaLabel={u.unresolvedHeading}
+            renderItem={(asset) => (
+              <div className={styles.row}>
+                <div className={styles.rowMain}>
+                  <div className={styles.rowTop}>
+                    <span className={styles.ownerBadge}>
+                      {u.unresolvedReasons[asset.reason] ?? asset.reason}
+                    </span>
+                  </div>
+                  <span className={styles.relPath}>{asset.relPath}</span>
+                  <div className={styles.rowMeta}>
+                    <span>{asset.itemTitle ?? u.unlinkedItem}</span>
+                    <span>{formatBytes(asset.sizeBytes)}</span>
+                  </div>
+                </div>
+                <div className={styles.rowActions}>
+                  <Button
+                    size="sm"
+                    disabled={!root}
+                    onClick={() => revealProjectFile(root, asset.relPath)}
+                  >
+                    {t.reveal}
+                  </Button>
+                </div>
+              </div>
+            )}
+          />
+        </section>
+      )}
 
       <section className={styles.section}>
         <div className={styles.sectionHeader}>
           <h3 className={styles.sectionTitle}>
-            {u.dynamicRootsHeading}（{formatCount(report.dynamicRoots.length)}）
+            {dynamicRootsHeading}（{formatCount(report.dynamicRoots.length)}）
           </h3>
         </div>
         {report.dynamicRoots.length === 0 ? (
           <div className={styles.empty}>{u.dynamicRootsEmpty}</div>
         ) : (
-          <ul className={styles.list}>
-            {report.dynamicRoots.map((asset) => (
-              <li key={asset.relPath} className={styles.row}>
+          <VirtualRowList
+            items={report.dynamicRoots}
+            estimateSize={VIRTUAL_LINK_ESTIMATE}
+            getItemKey={(asset) => asset.relPath}
+            ariaLabel={dynamicRootsHeading}
+            renderItem={(asset) => (
+              <div className={styles.row}>
                 <div className={styles.rowMain}>
                   <div className={styles.rowTop}>
                     <span className={styles.ownerBadge}>{asset.reason}</span>
@@ -511,13 +682,17 @@ function UnusedScanTab({
                   </div>
                 </div>
                 <div className={styles.rowActions}>
-                  <Button size="sm" onClick={() => revealProjectFile(root, asset.relPath)}>
+                  <Button
+                    size="sm"
+                    disabled={!root}
+                    onClick={() => revealProjectFile(root, asset.relPath)}
+                  >
                     {t.reveal}
                   </Button>
                 </div>
-              </li>
-            ))}
-          </ul>
+              </div>
+            )}
+          />
         )}
       </section>
 
@@ -533,9 +708,13 @@ function UnusedScanTab({
         {report.dynamicLoadWarnings.length === 0 ? (
           <div className={styles.empty}>{u.dynamicWarningsEmpty}</div>
         ) : (
-          <ul className={styles.list}>
-            {report.dynamicLoadWarnings.map((warn, idx) => (
-              <li key={`${warn.relPath}:${warn.line}:${idx}`} className={styles.row}>
+          <VirtualRowList
+            items={report.dynamicLoadWarnings}
+            estimateSize={VIRTUAL_WARNING_ESTIMATE}
+            getItemKey={(warn, idx) => `${warn.relPath}:${warn.line}:${idx}`}
+            ariaLabel={u.dynamicWarningsHeading}
+            renderItem={(warn) => (
+              <div className={styles.row}>
                 <div className={styles.rowMain}>
                   <div className={styles.rowTop}>
                     <span className={styles.ownerBadge}>{warn.kind}</span>
@@ -545,9 +724,9 @@ function UnusedScanTab({
                   </div>
                   <code className={styles.snippet}>{warn.snippet}</code>
                 </div>
-              </li>
-            ))}
-          </ul>
+              </div>
+            )}
+          />
         )}
       </section>
     </>

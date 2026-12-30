@@ -549,8 +549,10 @@ export const commands = {
 	projectSyncAdopt: (projectId: number, relPath: string, itemId: number, sessionId: number | null) => typedError<ProjectSyncLinkDto, AppError>(__TAURI_INVOKE("project_sync_adopt", { projectId, relPath, itemId, sessionId })),
 	/**  同期所有権リンクを DB から解除する（プロジェクト内のファイルには触れない。M31a）。 */
 	projectSyncUnlink: (projectId: number, relPath: string, sessionId: number | null) => typedError<boolean, AppError>(__TAURI_INVOKE("project_sync_unlink", { projectId, relPath, sessionId })),
-	/**  プロジェクト内の未使用素材参照スキャンをオンデマンド実行する（読み取り専用・有界。M31a）。 */
+	/**  プロジェクト内の未使用素材参照スキャンをオンデマンド実行する（読み取り専用・有界・中断可能。M31a）。 */
 	projectUnusedScan: (projectId: number, sessionId: number | null) => typedError<ProjectUnusedReportDto, AppError>(__TAURI_INVOKE("project_unused_scan", { projectId, sessionId })),
+	/**  実行中の未使用素材参照スキャンへ即座に中断フラグを立てる（シート終了・プロジェクト切替・ライブラリ切替用。M31a）。 */
+	projectUnusedCancel: () => typedError<null, AppError>(__TAURI_INVOKE("project_unused_cancel")),
 	/**  レシピの一覧（並びの順）。 */
 	recipesList: () => typedError<RecipeSummaryDto[], AppError>(__TAURI_INVOKE("recipes_list")),
 	/**  1 件のレシピ。 */
@@ -4817,6 +4819,7 @@ export type ProjectUnusedReportDto = {
 	serializationMode: number | null,
 	statusReason: string | null,
 	unreferencedCandidates: UnusedCandidateDto[],
+	unresolvedAssets: UnresolvedAssetDto[],
 	dynamicRoots: DynamicRootAssetDto[],
 	dynamicLoadWarnings: DynamicLoadWarningDto[],
 	dynamicLoadWarningsTruncated: boolean,
@@ -4989,6 +4992,7 @@ export type ScanCoverageDto = {
 	scannedFiles: number,
 	unreadableFiles: number,
 	skippedLargeFiles: number,
+	unscannedReferences: number,
 	truncated: boolean,
 	complete: boolean,
 };
@@ -5203,7 +5207,7 @@ export type SupportEntryDto = {
 };
 
 /**  同期リンクのドリフト状態。 */
-export type SyncDriftStateDto = "upToDate" | "outdatedCopy" | "outdatedConvert" | "externalConflict" | "missingOnDisk";
+export type SyncDriftStateDto = "upToDate" | "outdatedCopy" | "outdatedConvert" | "externalConflict" | "missingOnDisk" | "unreadable";
 
 /**  同期リンクの所有権種別。 */
 export type SyncOwnershipDto = "export" | "adopted";
@@ -5215,6 +5219,7 @@ export type SyncSummaryDto = {
 	outdatedConvert: number,
 	externalConflict: number,
 	missingOnDisk: number,
+	unreadable: number,
 	unownedMatches: number,
 };
 
@@ -5426,6 +5431,15 @@ export type UnitSummaryDto = {
 	origin: string,
 	createdAt: number,
 	lastPlayedAt: number | null,
+};
+
+/**  `.meta` 欠落・破損等により参照判定できない素材 1 件。 */
+export type UnresolvedAssetDto = {
+	relPath: string,
+	itemId: number | null,
+	itemTitle: string | null,
+	sizeBytes: number,
+	reason: string,
 };
 
 /**  未参照候補の素材 1 件。 */

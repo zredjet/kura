@@ -5,6 +5,7 @@ import {
   projectSyncAdopt,
   projectSyncStatus,
   projectSyncUnlink,
+  projectUnusedCancel,
   projectUnusedScan,
   type ProjectSyncStatusDto,
   type ProjectUnusedReportDto,
@@ -35,7 +36,12 @@ interface ProjectSyncState {
   reset: () => void;
 }
 
+/** 読み取り確認用シーケンス（変更操作用と分離し、互いの競合・ボタン固着を防ぐ）。 */
 let syncReqSeq = 0;
+/** 変更操作（adopt / unlink）の直列化シーケンスと実行中トークン。 */
+let mutationSeq = 0;
+let activeMutationToken: number | null = null;
+/** オンデマンド未使用素材スキャン用シーケンス。 */
 let unusedReqSeq = 0;
 
 function messageOf(error: unknown): string {
@@ -52,7 +58,13 @@ function isSameSession(expectedSeq: number, expectedSessionId: number | null): b
   return sessionSeq === expectedSeq && (info?.sessionId ?? null) === expectedSessionId;
 }
 
-/** プロジェクト同期状況・未使用素材シートの状態（M31a。全非同期応答を sessionId / sessionSeq / reqSeq で防護）。 */
+function cancelRunningUnusedScan(wasLoading: boolean): void {
+  if (wasLoading) {
+    void projectUnusedCancel().catch(() => undefined);
+  }
+}
+
+/** プロジェクト同期状況・未使用素材シートの状態（M31a。全非同期応答を sessionId / sessionSeq / 系統別 reqSeq で防護）。 */
 export const useProjectSyncStore = create<ProjectSyncState>((set, get) => ({
   projectId: null,
   tab: 'sync',
@@ -64,10 +76,14 @@ export const useProjectSyncStore = create<ProjectSyncState>((set, get) => ({
   unusedError: null,
   busyPath: null,
   open: (projectId, tab = 'sync') => {
-    const prevProjectId = get().projectId;
-    if (prevProjectId !== projectId) {
+    const prev = get();
+    if (prev.projectId !== projectId) {
+      const wasUnusedLoading = prev.unusedLoading;
       syncReqSeq += 1;
+      mutationSeq += 1;
+      activeMutationToken = null;
       unusedReqSeq += 1;
+      cancelRunningUnusedScan(wasUnusedLoading);
       set({
         projectId,
         tab,
@@ -82,11 +98,17 @@ export const useProjectSyncStore = create<ProjectSyncState>((set, get) => ({
     } else {
       set({ projectId, tab });
     }
-    void get().refreshSyncStatus();
+    if (get().busyPath === null) {
+      void get().refreshSyncStatus();
+    }
   },
   close: () => {
+    const wasUnusedLoading = get().unusedLoading;
     syncReqSeq += 1;
+    mutationSeq += 1;
+    activeMutationToken = null;
     unusedReqSeq += 1;
+    cancelRunningUnusedScan(wasUnusedLoading);
     set({
       projectId: null,
       tab: 'sync',
@@ -101,8 +123,8 @@ export const useProjectSyncStore = create<ProjectSyncState>((set, get) => ({
   },
   setTab: (tab) => set({ tab }),
   refreshSyncStatus: async () => {
-    const projectId = get().projectId;
-    if (projectId === null) return;
+    const { projectId, busyPath } = get();
+    if (projectId === null || busyPath !== null) return;
     const { sessionSeq, sessionId } = captureSession();
     const req = ++syncReqSeq;
     set({ syncLoading: true, syncError: null });
@@ -128,68 +150,83 @@ export const useProjectSyncStore = create<ProjectSyncState>((set, get) => ({
     }
   },
   adopt: async (relPath, itemId) => {
-    const projectId = get().projectId;
-    if (projectId === null) return false;
+    const { projectId, busyPath } = get();
+    if (projectId === null || busyPath !== null) return false;
     const { sessionSeq, sessionId } = captureSession();
-    const req = ++syncReqSeq;
-    set({ busyPath: relPath });
+    const token = ++mutationSeq;
+    activeMutationToken = token;
+    // 先行する読み取り確認が古いスナップショットを書き戻さないよう無効化する
+    syncReqSeq += 1;
+    set({ busyPath: relPath, syncLoading: false });
     try {
       await projectSyncAdopt(projectId, relPath, itemId, sessionId);
       if (
         !isSameSession(sessionSeq, sessionId) ||
         get().projectId !== projectId ||
-        syncReqSeq !== req
+        activeMutationToken !== token
       ) {
         return false;
       }
-      set({ busyPath: null });
       notify(ja.projectSync.adopted(relPath));
-      await get().refreshSyncStatus();
-      return true;
     } catch (error) {
       if (
         !isSameSession(sessionSeq, sessionId) ||
         get().projectId !== projectId ||
-        syncReqSeq !== req
+        activeMutationToken !== token
       ) {
         return false;
       }
-      set({ busyPath: null });
       notify(ja.common.failed(messageOf(error)));
       return false;
+    } finally {
+      if (activeMutationToken === token) {
+        activeMutationToken = null;
+        set({ busyPath: null });
+      }
     }
+    if (isSameSession(sessionSeq, sessionId) && get().projectId === projectId) {
+      await get().refreshSyncStatus();
+    }
+    return true;
   },
   unlink: async (relPath) => {
-    const projectId = get().projectId;
-    if (projectId === null) return false;
+    const { projectId, busyPath } = get();
+    if (projectId === null || busyPath !== null) return false;
     const { sessionSeq, sessionId } = captureSession();
-    const req = ++syncReqSeq;
-    set({ busyPath: relPath });
+    const token = ++mutationSeq;
+    activeMutationToken = token;
+    syncReqSeq += 1;
+    set({ busyPath: relPath, syncLoading: false });
     try {
       await projectSyncUnlink(projectId, relPath, sessionId);
       if (
         !isSameSession(sessionSeq, sessionId) ||
         get().projectId !== projectId ||
-        syncReqSeq !== req
+        activeMutationToken !== token
       ) {
         return false;
       }
-      set({ busyPath: null });
       notify(ja.projectSync.unlinked(relPath));
-      await get().refreshSyncStatus();
-      return true;
     } catch (error) {
       if (
         !isSameSession(sessionSeq, sessionId) ||
         get().projectId !== projectId ||
-        syncReqSeq !== req
+        activeMutationToken !== token
       ) {
         return false;
       }
-      set({ busyPath: null });
       notify(ja.common.failed(messageOf(error)));
       return false;
+    } finally {
+      if (activeMutationToken === token) {
+        activeMutationToken = null;
+        set({ busyPath: null });
+      }
     }
+    if (isSameSession(sessionSeq, sessionId) && get().projectId === projectId) {
+      await get().refreshSyncStatus();
+    }
+    return true;
   },
   runUnusedScan: async () => {
     const projectId = get().projectId;
@@ -219,8 +256,12 @@ export const useProjectSyncStore = create<ProjectSyncState>((set, get) => ({
     }
   },
   reset: () => {
+    const wasUnusedLoading = get().unusedLoading;
     syncReqSeq += 1;
+    mutationSeq += 1;
+    activeMutationToken = null;
     unusedReqSeq += 1;
+    cancelRunningUnusedScan(wasUnusedLoading);
     set({
       projectId: null,
       tab: 'sync',

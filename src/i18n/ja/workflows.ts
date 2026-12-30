@@ -151,6 +151,7 @@ export const jaWorkflows = {
       outdatedConvert: '更新あり（変換）',
       externalConflict: '外部変更の競合',
       missingOnDisk: 'ファイル消失',
+      unreadable: '読み取り不可',
       unownedMatches: '未管理の一致（読み取り専用）',
     },
     ownership: {
@@ -195,13 +196,26 @@ export const jaWorkflows = {
         `検出された m_SerializationMode: ${mode}（Force Text = 2 のみ対応）`,
       unsupportedEngineTitle: '未使用素材スキャン非対応のプロジェクトです',
       incompleteTitle: '一部のファイルを読み切れなかったため、結果が不完全です',
-      incompleteDetail: (unreadable: string, large: string, truncated: boolean) =>
-        `読込不可 ${unreadable} 件・上限超過スキップ ${large} 件${truncated ? '・件数／容量上限で打ち切り' : ''}`,
+      incompleteDetail: (
+        unreadable: string,
+        large: string,
+        unscanned: string,
+        truncated: boolean,
+      ) =>
+        `読込不可 ${unreadable} 件・上限超過スキップ ${large} 件・未解析参照 ${unscanned} 件${truncated ? '・件数／容量上限で打ち切り' : ''}`,
       unreferencedHeading: '未参照候補',
       unreferencedDisclaimer:
         '静的参照スキャンに基づく候補です。スクリプトからの動的ロード等で参照されている場合があるため、Kura から削除は行いません。Finder で内容を確認してください。',
       unreferencedEmpty: '未参照候補はありませんでした',
-      dynamicRootsHeading: '動的ロード領域（Resources / StreamingAssets）',
+      unresolvedHeading: '判定不能な素材（.meta 欠落・破損）',
+      unresolvedHint:
+        '.meta ファイルが見つからないか GUID を読めなかったため、未参照候補には含めず分離しています。',
+      unresolvedReasons: {
+        missing_meta: '.meta ファイルが見つかりません',
+        invalid_meta: '.meta ファイルを読めないか GUID がありません',
+      } as Record<string, string>,
+      dynamicRootsHeadingUnity: '動的ロード領域（Resources / StreamingAssets）',
+      dynamicRootsHeadingGodot: 'アドオン・動的領域（addons）',
       dynamicRootsEmpty: '動的ロード領域に該当する素材はありません',
       dynamicWarningsHeading: '動的ロード呼び出し警告',
       dynamicWarningsEmpty: '動的ロード呼び出しは検出されませんでした',

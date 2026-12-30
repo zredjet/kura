@@ -3,15 +3,16 @@
 //! `kura_core::project`。
 
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use kura_core::project::sync_status::{
     ProjectSyncStatus, SyncDriftState, SyncLink, SyncLinkStatus, SyncOwnership, SyncSummary,
-    UnownedMatch, adopt_sync_link_db, project_sync_status_db, unlink_sync_link,
+    UnownedMatch, adopt_sync_link_db, project_sync_status_db_cancellable, unlink_sync_link,
 };
 use kura_core::project::unused::{
-    DynamicLoadWarning, DynamicRootAsset, ProjectUnusedReport, ScanCoverage, UnusedCandidate,
-    UnusedScanStatus, scan_project_unused_db,
+    DynamicLoadWarning, DynamicRootAsset, ProjectUnusedReport, ScanCoverage, UnresolvedAsset,
+    UnusedCandidate, UnusedScanStatus, scan_project_unused_db_cancellable,
 };
 use kura_core::project::{self, Engine, ItemUse, Project};
 
@@ -343,6 +344,7 @@ pub enum SyncDriftStateDto {
     OutdatedConvert,
     ExternalConflict,
     MissingOnDisk,
+    Unreadable,
 }
 
 impl From<SyncDriftState> for SyncDriftStateDto {
@@ -353,6 +355,7 @@ impl From<SyncDriftState> for SyncDriftStateDto {
             SyncDriftState::OutdatedConvert => Self::OutdatedConvert,
             SyncDriftState::ExternalConflict => Self::ExternalConflict,
             SyncDriftState::MissingOnDisk => Self::MissingOnDisk,
+            SyncDriftState::Unreadable => Self::Unreadable,
         }
     }
 }
@@ -366,6 +369,7 @@ pub struct SyncSummaryDto {
     pub outdated_convert: u32,
     pub external_conflict: u32,
     pub missing_on_disk: u32,
+    pub unreadable: u32,
     pub unowned_matches: u32,
 }
 
@@ -377,6 +381,7 @@ impl From<SyncSummary> for SyncSummaryDto {
             outdated_convert: s.outdated_convert,
             external_conflict: s.external_conflict,
             missing_on_disk: s.missing_on_disk,
+            unreadable: s.unreadable,
             unowned_matches: s.unowned_matches,
         }
     }
@@ -542,6 +547,7 @@ pub struct ScanCoverageDto {
     pub scanned_files: u64,
     pub unreadable_files: u64,
     pub skipped_large_files: u64,
+    pub unscanned_references: u64,
     pub truncated: bool,
     pub complete: bool,
 }
@@ -552,6 +558,7 @@ impl From<ScanCoverage> for ScanCoverageDto {
             scanned_files: c.scanned_files,
             unreadable_files: c.unreadable_files,
             skipped_large_files: c.skipped_large_files,
+            unscanned_references: c.unscanned_references,
             truncated: c.truncated,
             complete: c.complete,
         }
@@ -575,6 +582,29 @@ impl From<UnusedCandidate> for UnusedCandidateDto {
             item_id: c.item_id,
             item_title: c.item_title,
             size_bytes: c.size_bytes,
+        }
+    }
+}
+
+/// `.meta` 欠落・破損等により参照判定できない素材 1 件。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UnresolvedAssetDto {
+    pub rel_path: String,
+    pub item_id: Option<i64>,
+    pub item_title: Option<String>,
+    pub size_bytes: u64,
+    pub reason: String,
+}
+
+impl From<UnresolvedAsset> for UnresolvedAssetDto {
+    fn from(a: UnresolvedAsset) -> Self {
+        Self {
+            rel_path: a.rel_path,
+            item_id: a.item_id,
+            item_title: a.item_title,
+            size_bytes: a.size_bytes,
+            reason: a.reason,
         }
     }
 }
@@ -634,6 +664,7 @@ pub struct ProjectUnusedReportDto {
     pub serialization_mode: Option<i32>,
     pub status_reason: Option<String>,
     pub unreferenced_candidates: Vec<UnusedCandidateDto>,
+    pub unresolved_assets: Vec<UnresolvedAssetDto>,
     pub dynamic_roots: Vec<DynamicRootAssetDto>,
     pub dynamic_load_warnings: Vec<DynamicLoadWarningDto>,
     pub dynamic_load_warnings_truncated: bool,
@@ -654,6 +685,7 @@ impl From<ProjectUnusedReport> for ProjectUnusedReportDto {
                 .into_iter()
                 .map(Into::into)
                 .collect(),
+            unresolved_assets: r.unresolved_assets.into_iter().map(Into::into).collect(),
             dynamic_roots: r.dynamic_roots.into_iter().map(Into::into).collect(),
             dynamic_load_warnings: r
                 .dynamic_load_warnings
@@ -666,6 +698,123 @@ impl From<ProjectUnusedReport> for ProjectUnusedReportDto {
     }
 }
 
+/// 進行中のオンデマンド未使用素材スキャンの中断レジストリ。
+/// 新規スキャン開始または `project_unused_cancel` 呼出で前回のスキャンへ即座に中断フラグを立てる。
+#[derive(Default)]
+struct UnusedScanRegistry {
+    active: Option<(u64, Arc<AtomicBool>)>,
+}
+
+impl UnusedScanRegistry {
+    fn begin(&mut self, seq: u64) -> Arc<AtomicBool> {
+        if let Some((_, prev)) = self.active.take() {
+            prev.store(true, Ordering::Release);
+        }
+        let flag = Arc::new(AtomicBool::new(false));
+        self.active = Some((seq, flag.clone()));
+        flag
+    }
+
+    fn cancel_active(&mut self) {
+        if let Some((_, flag)) = &self.active {
+            flag.store(true, Ordering::Release);
+        }
+    }
+
+    fn finish(&mut self, seq: u64) {
+        if self.active.as_ref().is_some_and(|(id, _)| *id == seq) {
+            self.active = None;
+        }
+    }
+}
+
+static UNUSED_SCAN_SEQ: AtomicU64 = AtomicU64::new(1);
+static UNUSED_SCANS: LazyLock<Mutex<UnusedScanRegistry>> =
+    LazyLock::new(|| Mutex::new(UnusedScanRegistry::default()));
+
+struct UnusedScanGuard {
+    seq: u64,
+    flag: Arc<AtomicBool>,
+}
+
+impl UnusedScanGuard {
+    fn start() -> Self {
+        let seq = UNUSED_SCAN_SEQ.fetch_add(1, Ordering::Relaxed);
+        let flag = UNUSED_SCANS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .begin(seq);
+        Self { seq, flag }
+    }
+}
+
+impl Drop for UnusedScanGuard {
+    fn drop(&mut self) {
+        UNUSED_SCANS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .finish(self.seq);
+    }
+}
+
+/// 本番 IPC と単体テストで共有する `project_sync_status` 実処理。
+fn exec_sync_status(
+    session: &kura_core::library::LibrarySession,
+    project_id: i64,
+) -> Result<ProjectSyncStatusDto, AppError> {
+    let closing = session.closing_flag();
+    let is_canceled = move || closing.load(Ordering::Acquire);
+    Ok(
+        project_sync_status_db_cancellable(session.library().db(), project_id, &is_canceled)?
+            .into(),
+    )
+}
+
+/// 本番 IPC と単体テストで共有する `project_sync_adopt` 実処理。
+fn exec_sync_adopt(
+    session: &kura_core::library::LibrarySession,
+    project_id: i64,
+    rel_path: &str,
+    item_id: i64,
+) -> Result<ProjectSyncLinkDto, AppError> {
+    Ok(adopt_sync_link_db(session.library().db(), project_id, rel_path, item_id)?.into())
+}
+
+/// 本番 IPC と単体テストで共有する `project_sync_unlink` 実処理。
+fn exec_sync_unlink(
+    session: &kura_core::library::LibrarySession,
+    project_id: i64,
+    rel_path: String,
+) -> Result<bool, AppError> {
+    Ok(session
+        .library()
+        .db()
+        .write(move |tx| unlink_sync_link(tx, project_id, &rel_path))?)
+}
+
+/// 本番 IPC と単体テストで共有する `project_unused_scan` 実処理（セッション終了＋要求中断フラグを実接続）。
+fn exec_unused_scan(
+    session: &kura_core::library::LibrarySession,
+    project_id: i64,
+    guard: UnusedScanGuard,
+) -> Result<ProjectUnusedReportDto, AppError> {
+    let closing = session.closing_flag();
+    let req_cancel = guard.flag.clone();
+    let is_canceled = move || req_cancel.load(Ordering::Acquire) || closing.load(Ordering::Acquire);
+    let report =
+        scan_project_unused_db_cancellable(session.library().db(), project_id, &is_canceled)?;
+    drop(guard);
+    Ok(report.into())
+}
+
+/// 本番 IPC と単体テストで共有する `project_unused_cancel` 実処理。
+fn exec_unused_cancel() {
+    UNUSED_SCANS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .cancel_active();
+}
+
 /// プロジェクトの同期所有権とドリフト状態を読み取り専用で評価する（M31a）。
 #[tauri::command]
 #[specta::specta]
@@ -675,7 +824,7 @@ pub async fn project_sync_status(
     session_id: Option<u64>,
 ) -> Result<ProjectSyncStatusDto, AppError> {
     let session = session_for(&state, session_id)?;
-    blocking(move || Ok(project_sync_status_db(session.library().db(), project_id)?.into())).await
+    blocking(move || exec_sync_status(&session, project_id)).await
 }
 
 /// 未管理の一致ファイルを同期所有権（`ownership = 'adopted'`）へ DB のみで明示採用する（M31a）。
@@ -689,10 +838,7 @@ pub async fn project_sync_adopt(
     session_id: Option<u64>,
 ) -> Result<ProjectSyncLinkDto, AppError> {
     let session = session_for(&state, session_id)?;
-    blocking(move || {
-        Ok(adopt_sync_link_db(session.library().db(), project_id, &rel_path, item_id)?.into())
-    })
-    .await
+    blocking(move || exec_sync_adopt(&session, project_id, &rel_path, item_id)).await
 }
 
 /// 同期所有権リンクを DB から解除する（プロジェクト内のファイルには触れない。M31a）。
@@ -705,16 +851,10 @@ pub async fn project_sync_unlink(
     session_id: Option<u64>,
 ) -> Result<bool, AppError> {
     let session = session_for(&state, session_id)?;
-    blocking(move || {
-        Ok(session
-            .library()
-            .db()
-            .write(move |tx| unlink_sync_link(tx, project_id, &rel_path))?)
-    })
-    .await
+    blocking(move || exec_sync_unlink(&session, project_id, rel_path)).await
 }
 
-/// プロジェクト内の未使用素材参照スキャンをオンデマンド実行する（読み取り専用・有界。M31a）。
+/// プロジェクト内の未使用素材参照スキャンをオンデマンド実行する（読み取り専用・有界・中断可能。M31a）。
 #[tauri::command]
 #[specta::specta]
 pub async fn project_unused_scan(
@@ -723,11 +863,16 @@ pub async fn project_unused_scan(
     session_id: Option<u64>,
 ) -> Result<ProjectUnusedReportDto, AppError> {
     let session = session_for(&state, session_id)?;
-    blocking(move || {
-        let cancel = AtomicBool::new(false);
-        Ok(scan_project_unused_db(session.library().db(), project_id, &cancel)?.into())
-    })
-    .await
+    let guard = UnusedScanGuard::start();
+    blocking(move || exec_unused_scan(&session, project_id, guard)).await
+}
+
+/// 実行中の未使用素材参照スキャンへ即座に中断フラグを立てる（シート終了・プロジェクト切替・ライブラリ切替用。M31a）。
+#[tauri::command]
+#[specta::specta]
+pub async fn project_unused_cancel() -> Result<(), AppError> {
+    exec_unused_cancel();
+    Ok(())
 }
 
 #[cfg(test)]
@@ -739,52 +884,8 @@ mod tests {
     use kura_core::media::NoBackend;
     use std::sync::Arc;
 
-    fn run_status(
-        state: &AppState,
-        project_id: i64,
-        session_id: Option<u64>,
-    ) -> Result<ProjectSyncStatusDto, AppError> {
-        let session = session_for(state, session_id)?;
-        Ok(project_sync_status_db(session.library().db(), project_id)?.into())
-    }
-
-    fn run_adopt(
-        state: &AppState,
-        project_id: i64,
-        rel_path: &str,
-        item_id: i64,
-        session_id: Option<u64>,
-    ) -> Result<ProjectSyncLinkDto, AppError> {
-        let session = session_for(state, session_id)?;
-        Ok(adopt_sync_link_db(session.library().db(), project_id, rel_path, item_id)?.into())
-    }
-
-    fn run_unlink(
-        state: &AppState,
-        project_id: i64,
-        rel_path: &str,
-        session_id: Option<u64>,
-    ) -> Result<bool, AppError> {
-        let session = session_for(state, session_id)?;
-        let rel = rel_path.to_string();
-        Ok(session
-            .library()
-            .db()
-            .write(move |tx| unlink_sync_link(tx, project_id, &rel))?)
-    }
-
-    fn run_unused(
-        state: &AppState,
-        project_id: i64,
-        session_id: Option<u64>,
-    ) -> Result<ProjectUnusedReportDto, AppError> {
-        let session = session_for(state, session_id)?;
-        let cancel = AtomicBool::new(false);
-        Ok(scan_project_unused_db(session.library().db(), project_id, &cancel)?.into())
-    }
-
     #[test]
-    fn sync_and_unused_commands_round_trip_and_reject_mismatched_session_id() {
+    fn sync_and_unused_commands_round_trip_cancel_and_reject_mismatched_session_id() {
         let dir = tempfile::tempdir().unwrap();
         let state = AppState::new(dir.path().join("app.json"));
         let (id_a, session_a) = state
@@ -821,23 +922,43 @@ mod tests {
             })
             .unwrap();
 
-        // 一致する session_id で 4 コマンドすべて正常往復
-        let adopted =
-            run_adopt(&state, project_id, "sprites/hero.png", item_id, Some(id_a)).unwrap();
+        // 共有本番ハンドラで 4 コマンドすべて正常往復
+        let s_ok = session_for(&state, Some(id_a)).unwrap();
+        let adopted = exec_sync_adopt(&s_ok, project_id, "sprites/hero.png", item_id).unwrap();
         assert_eq!(adopted.ownership, SyncOwnershipDto::Adopted);
         assert_eq!(adopted.rel_path, "sprites/hero.png");
 
-        let status = run_status(&state, project_id, Some(id_a)).unwrap();
+        let status = exec_sync_status(&s_ok, project_id).unwrap();
         assert_eq!(status.summary.up_to_date, 1);
         assert_eq!(status.links.len(), 1);
 
-        let unused = run_unused(&state, project_id, Some(id_a)).unwrap();
+        let unused = exec_unused_scan(&s_ok, project_id, UnusedScanGuard::start()).unwrap();
         assert_eq!(unused.status, UnusedScanStatusDto::Completed);
         assert_eq!(unused.unreferenced_candidates.len(), 1);
 
-        assert!(run_unlink(&state, project_id, "sprites/hero.png", Some(id_a)).unwrap());
+        // レジストリ中断（exec_unused_cancel）が実行中トークンへ即伝搬し、exec_unused_scan が即 Canceled で戻る
+        let canceled_guard = UnusedScanGuard::start();
+        exec_unused_cancel();
+        assert!(canceled_guard.flag.load(Ordering::Acquire));
+        assert_eq!(
+            exec_unused_scan(&s_ok, project_id, canceled_guard)
+                .unwrap_err()
+                .code,
+            AppErrorCode::Conflict
+        );
 
-        // ライブラリ切替後は旧 session_id を 4 コマンドすべて Conflict で拒否する
+        // 新規スキャン開始が前回スキャンのトークンを自動中断することを確認
+        let guard1 = UnusedScanGuard::start();
+        let guard2 = UnusedScanGuard::start();
+        assert!(guard1.flag.load(Ordering::Acquire));
+        assert!(!guard2.flag.load(Ordering::Acquire));
+        drop(guard2);
+        drop(guard1);
+
+        assert!(exec_sync_unlink(&s_ok, project_id, "sprites/hero.png".into()).unwrap());
+
+        // セッション切替（旧セッション close）後は旧 session_id を Conflict で拒否し、
+        // 旧セッションの closing_flag 経由でも共有本番ハンドラが即中断する
         let (id_b, _) = state
             .replace_session(
                 LibraryTarget::Create(&dir.path().join("lib-b")),
@@ -847,24 +968,19 @@ mod tests {
             )
             .unwrap();
         assert_ne!(id_a, id_b);
+        assert!(session_a.closing_flag().load(Ordering::Acquire));
         assert_eq!(
-            run_status(&state, project_id, Some(id_a)).unwrap_err().code,
+            exec_sync_status(&session_a, project_id).unwrap_err().code,
             AppErrorCode::Conflict
         );
         assert_eq!(
-            run_adopt(&state, project_id, "sprites/hero.png", item_id, Some(id_a))
+            exec_unused_scan(&session_a, project_id, UnusedScanGuard::start())
                 .unwrap_err()
                 .code,
             AppErrorCode::Conflict
         );
         assert_eq!(
-            run_unlink(&state, project_id, "sprites/hero.png", Some(id_a))
-                .unwrap_err()
-                .code,
-            AppErrorCode::Conflict
-        );
-        assert_eq!(
-            run_unused(&state, project_id, Some(id_a)).unwrap_err().code,
+            session_for(&state, Some(id_a)).err().unwrap().code,
             AppErrorCode::Conflict
         );
         state.close();

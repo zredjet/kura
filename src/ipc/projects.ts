@@ -15,6 +15,7 @@ import {
   type SyncDriftStateDto,
   type SyncOwnershipDto,
   type SyncSummaryDto,
+  type UnresolvedAssetDto,
   type UnusedCandidateDto,
   type UnusedScanStatusDto,
 } from './bindings';
@@ -36,6 +37,7 @@ export type {
   SyncDriftStateDto,
   SyncOwnershipDto,
   SyncSummaryDto,
+  UnresolvedAssetDto,
   UnusedCandidateDto,
   UnusedScanStatusDto,
 };
@@ -125,10 +127,15 @@ export function projectSyncUnlink(
   return unwrap(commands.projectSyncUnlink(projectId, relPath, sessionId));
 }
 
-/** プロジェクト内の未使用素材参照スキャンをオンデマンド実行する（読み取り専用・有界。M31a）。 */
+/** プロジェクト内の未使用素材参照スキャンをオンデマンド実行する（読み取り専用・有界・中断可能。M31a）。 */
 export function projectUnusedScan(
   projectId: number,
   sessionId: number | null = null,
 ): Promise<ProjectUnusedReportDto> {
   return unwrap(commands.projectUnusedScan(projectId, sessionId));
+}
+
+/** 実行中の未使用素材参照スキャンへ即座に中断フラグを立てる（M31a）。 */
+export function projectUnusedCancel(): Promise<null> {
+  return unwrap(commands.projectUnusedCancel());
 }

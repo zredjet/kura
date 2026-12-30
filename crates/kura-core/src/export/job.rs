@@ -703,9 +703,12 @@ fn actual_name(dir: &Path, name: &str) -> String {
 struct Placed {
     name: String,
     replaced: bool,
-    /// Kura が新規作成・置換、または既存の Kura 書き出し記録どおりの一致として所有権を持つか。
-    /// 未管理の既存ファイル（`export_files` 記録なしで同一ハッシュ）は取り込み元保護のため `false`。
+    /// Kura が新規作成・置換、または既存の Kura 書き出し記録（item_id・hash・size・mtime_ns）と完全一致する
+    /// 所有ファイルか。未管理の既存ファイルや利用者置換済みファイルは取り込み元保護のため `false`。
     owned_by_export: bool,
+    /// ディスクへ実際にファイルを書き込んだ（新規作成または置換）か。
+    /// `same == true`（書込なし）のときは `false` となり、既存の `'adopted'` 所有権を `'export'` へ上書きしない。
+    wrote_file: bool,
     /// 大文字小文字を直したときの旧ファイル名。
     old_name: Option<String>,
 }
@@ -743,6 +746,8 @@ fn record_sync_link_if_in_project(
         .and_then(|old| crate::project::relative_within(root, &dir_c.join(old)));
     let input = crate::project::sync_status::ExportLinkInput {
         project_id: project.id,
+        expected_root: project.root.clone(),
+        expected_created_at: project.created_at,
         rel_path,
         old_rel_path,
         item_id: info.item_id,
@@ -750,6 +755,7 @@ fn record_sync_link_if_in_project(
         dest_ext: info.dest_ext.to_ascii_lowercase(),
         convert_settings_json: info.convert_settings_json,
         source_hash_at_sync: info.source_hash_at_sync,
+        preserve_adopted: !placed.wrote_file,
     };
     library.db().write(move |tx| {
         crate::project::sync_status::upsert_export_sync_link(tx, &input, now_ms())?;
@@ -797,20 +803,30 @@ fn place_recorded(cx: &PlaceCx<'_>, src: &Path, name: &str) -> Result<Placed> {
                     let same =
                         meta.len() == cx.size && hash_file(&real).is_ok_and(|h| h == cx.hash);
                     if same {
-                        let owned = record.as_ref().is_some_and(|r| r.item_id == cx.item_id);
-                        let old_name = if actual != candidate {
-                            std::fs::rename(&real, &dst)?;
-                            if record.is_some() {
+                        // Kura の書き出し記録と item_id・hash・size・mtime_ns まで完全一致する場合だけ所有とみなす
+                        let owned = record.as_ref().is_some_and(|r| {
+                            r.item_id == cx.item_id
+                                && r.hash.as_slice() == cx.hash.as_slice()
+                                && u64::try_from(r.size).ok() == Some(meta.len())
+                                && r.mtime_ns == mtime_ns(&meta)
+                        });
+                        // 未所有・利用者置換済みファイルは大文字小文字リネームもしない（元ファイル保護）
+                        let (final_name, old_name) = if actual != candidate {
+                            if owned {
+                                std::fs::rename(&real, &dst)?;
                                 write_record(cx, &candidate, Some(&actual))?;
+                                (candidate, Some(actual))
+                            } else {
+                                (actual, None)
                             }
-                            Some(actual)
                         } else {
-                            None
+                            (candidate, None)
                         };
                         return Ok(Placed {
-                            name: candidate,
+                            name: final_name,
                             replaced: true,
                             owned_by_export: owned,
+                            wrote_file: false,
                             old_name,
                         });
                     }
@@ -836,6 +852,7 @@ fn place_recorded(cx: &PlaceCx<'_>, src: &Path, name: &str) -> Result<Placed> {
                             name: candidate,
                             replaced: true,
                             owned_by_export: true,
+                            wrote_file: true,
                             old_name,
                         });
                     }
@@ -854,6 +871,7 @@ fn place_recorded(cx: &PlaceCx<'_>, src: &Path, name: &str) -> Result<Placed> {
                         name: candidate,
                         replaced: false,
                         owned_by_export: true,
+                        wrote_file: true,
                         old_name: None,
                     });
                 }
@@ -870,6 +888,7 @@ fn place_recorded(cx: &PlaceCx<'_>, src: &Path, name: &str) -> Result<Placed> {
                         name: candidate,
                         replaced: false,
                         owned_by_export: true,
+                        wrote_file: true,
                         old_name: None,
                     });
                 }

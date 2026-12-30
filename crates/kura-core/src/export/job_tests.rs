@@ -796,3 +796,111 @@ fn exporting_into_registered_project_auto_records_sync_links_for_copy_and_conver
             .any(|u| u.rel_path == "art/existing.png" && u.item_id == pre_existing_item)
     );
 }
+
+#[test]
+fn export_same_path_never_steals_user_replaced_or_unowned_case_or_overwrites_adopted_ownership() {
+    use crate::export::names::NameStyle;
+    use crate::project::sync_status::{SyncOwnership, adopt_sync_link, project_sync_status};
+
+    let env = Env::with_engine();
+    let item_replaced = env.item("Hero.png", "png", b"v1-body");
+    let item_adopted = env.item("adopted.png", "png", b"adopted-body");
+
+    let game = env.dest("game-protect");
+    std::fs::write(game.join("project.godot"), b"").unwrap();
+    let art_dir = game.join("art");
+    std::fs::create_dir_all(&art_dir).unwrap();
+
+    let project = {
+        let existing = env.library.db().read(crate::project::list).unwrap();
+        let (root, engine) =
+            crate::project::prepare_root(&game, env.library.layout().root(), &existing, None)
+                .unwrap();
+        env.library
+            .db()
+            .write(move |tx| crate::project::add(tx, &root, engine, None, 1))
+            .unwrap()
+    };
+
+    // 1. Kura から Hero.png (v1) を書き出し → リンク解除後に利用者が v2 へ外部置換し Kura 側も v2 へ更新 → 再書き出し
+    //    `same == true` でも export_files.hash が v1（不一致）なので所有権を奪わず、case-only リネームもしない！
+    let (state, _) = env.run_with(
+        &art_dir,
+        vec![item_replaced],
+        rule(None, NameStyle::Keep, false),
+    );
+    assert_eq!(state, JobState::Done);
+    env.library
+        .db()
+        .write(move |tx| {
+            crate::project::sync_status::unlink_sync_link(tx, project, "art/Hero.png")?;
+            Ok(())
+        })
+        .unwrap();
+    std::fs::write(art_dir.join("Hero.png"), b"v2-user-body").unwrap();
+    rewrite(&env, item_replaced, b"v2-user-body");
+
+    let (state, _) = env.run_with(
+        &art_dir,
+        vec![item_replaced],
+        rule(None, NameStyle::Snake, false),
+    );
+    assert_eq!(state, JobState::Done);
+    let st = env
+        .library
+        .db()
+        .read(move |c| project_sync_status(c, project))
+        .unwrap();
+    assert!(
+        !st.links
+            .iter()
+            .any(|l| l.rel_path.eq_ignore_ascii_case("art/hero.png")),
+        "利用者が独自置換したファイルへ same==true で ownership='export' を付与してはいけない"
+    );
+    if case_insensitive(&art_dir) {
+        assert!(
+            names_in(&art_dir).contains(&"Hero.png".to_string()),
+            "未所有ファイルの大文字小文字リネームをしてはいけない"
+        );
+    }
+
+    // 2. 明示採用済み（ownership='adopted'）かつ export_files 記録一致ファイルへ同内容再書き出し（same==true）しても
+    //    ownership='adopted' が 'export' へ上書きされない
+    let (state, _) = env.run_with(
+        &art_dir,
+        vec![item_adopted],
+        rule(None, NameStyle::Keep, false),
+    );
+    assert_eq!(state, JobState::Done);
+    env.library
+        .db()
+        .write(move |tx| {
+            crate::project::sync_status::unlink_sync_link(tx, project, "art/adopted.png")?;
+            adopt_sync_link(tx, project, "art/adopted.png", item_adopted)?;
+            Ok(())
+        })
+        .unwrap();
+
+    let (state, r) = env.run_with(
+        &art_dir,
+        vec![item_adopted],
+        rule(None, NameStyle::Keep, false),
+    );
+    assert_eq!(state, JobState::Done);
+    assert_eq!(r.replaced, 1);
+    let st2 = env
+        .library
+        .db()
+        .read(move |c| project_sync_status(c, project))
+        .unwrap();
+    let link = st2
+        .links
+        .iter()
+        .find(|l| l.rel_path == "art/adopted.png")
+        .unwrap();
+    assert_eq!(
+        link.ownership,
+        SyncOwnership::Adopted,
+        "same==true（実書込なし）で既存の adopted 所有権を export へ上書きしてはいけない"
+    );
+}
