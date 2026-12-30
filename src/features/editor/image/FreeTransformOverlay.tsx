@@ -11,6 +11,7 @@ import {
   dragFreeTransformHandle,
   FREE_ALL_HANDLES,
   type FreeHandleId,
+  MIN_PIXEL_SPAN,
   pointInQuad,
   type Quad,
   quadCenter,
@@ -26,15 +27,38 @@ import {
 import {
   beginFreeTransformDrag,
   cancelFreeTransformDrag,
+  clearActiveSnapLines,
   editorController,
   endFreeTransformDrag,
+  isSnapBypassed,
+  resolveActiveSnapContext,
+  selectGuide,
+  setActiveSnapLines,
   setEditorPointer,
   updateFreeTransformCorners,
   updateFreeTransformPivot,
   updateWarpPoint,
   useImageStore,
 } from './imageStore';
-import { screenToImage } from './viewMath';
+import {
+  collectSnapLinesForPoint,
+  collectSnapLinesForRect,
+  snapPoint,
+  snapRect,
+  snapUniformScaleHandle,
+} from './snap';
+import { type Rect, screenToImage } from './viewMath';
+
+const OPP_FREE_HANDLE: Record<FreeHandleId, FreeHandleId> = {
+  tl: 'br',
+  tr: 'bl',
+  br: 'tl',
+  bl: 'tr',
+  t: 'b',
+  b: 't',
+  l: 'r',
+  r: 'l',
+};
 
 const t = ja.editor;
 
@@ -58,6 +82,20 @@ interface ActiveDrag {
 function formatSigned(n: number): string {
   const r = Math.round(n);
   return r < 0 ? `−${formatCount(Math.abs(r))}` : formatCount(r);
+}
+
+function quadAabb(cq: Quad): Rect {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const [x, y] of cq) {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  return { x: minX, y: minY, w: Math.max(0, maxX - minX), h: Math.max(0, maxY - minY) };
 }
 
 function formatDeg(deg: number): string {
@@ -102,6 +140,7 @@ export function FreeTransformOverlay() {
       detachBlur();
       dragRef.current = null;
       panRef.current = null;
+      clearActiveSnapLines();
       cancelFreeTransformDrag();
     };
     window.addEventListener('blur', onWindowBlur);
@@ -119,7 +158,10 @@ export function FreeTransformOverlay() {
   // 進行中ドラッグ中に外部から中断／アンマウントされたら参照と blur 監視を掃除する
   useEffect(() => {
     if (!active || !hasDragSnapshot) {
-      dragRef.current = null;
+      if (dragRef.current !== null) {
+        dragRef.current = null;
+        clearActiveSnapLines();
+      }
       if (!active) panRef.current = null;
       if (panRef.current === null) {
         blurCleanupRef.current?.();
@@ -130,7 +172,10 @@ export function FreeTransformOverlay() {
 
   useEffect(() => {
     return () => {
-      dragRef.current = null;
+      if (dragRef.current !== null) {
+        dragRef.current = null;
+        clearActiveSnapLines();
+      }
       panRef.current = null;
       blurCleanupRef.current?.();
       blurCleanupRef.current = null;
@@ -214,6 +259,7 @@ export function FreeTransformOverlay() {
       return;
     }
     if (e.button !== 0) return;
+    selectGuide(null);
     // macOS WebKit：右パネル／L4 編集面残留フォーカスを舞台へ戻し矢印微調整を有効化
     layerRef.current?.closest<HTMLElement>('[data-editor-stage]')?.focus({ preventScroll: true });
 
@@ -272,11 +318,17 @@ export function FreeTransformOverlay() {
       return;
     }
 
-    const meta = e.metaKey || e.ctrlKey;
+    // ⌘ は遠近変形／シアー専用、⌃ は自由変形ハンドルのスナップ一時解除専用として衝突を解消する
+    const meta = e.metaKey;
     const shift = e.shiftKey;
     const alt = e.altKey;
+    const excludeLayerId =
+      curFt.target.kind === 'layer' && curFt.target.paintTarget.type === 'layer'
+        ? curFt.target.paintTarget.node
+        : null;
 
     if (active.drag.kind === 'warpPoint') {
+      clearActiveSnapLines();
       const u = (ptr[0] - curFt.refRect.x) / Math.max(1e-9, curFt.refRect.w);
       const v = (ptr[1] - curFt.refRect.y) / Math.max(1e-9, curFt.refRect.h);
       const badge = t.transform.badgeMove(formatSigned(ptr[0]), formatSigned(ptr[1]));
@@ -288,6 +340,7 @@ export function FreeTransformOverlay() {
       let px = ptr[0];
       let py = ptr[1];
       if (shift) {
+        clearActiveSnapLines();
         // ⇧ で重心・4 隅・4 辺中点へ吸着
         const candidates: Vec2[] = [
           quadCenter(active.startCanvasQuad),
@@ -301,6 +354,25 @@ export function FreeTransformOverlay() {
             break;
           }
         }
+      } else {
+        const snapCtx = resolveActiveSnapContext({
+          bypass: isSnapBypassed(e),
+          zoom: ctrl?.transform.zoom ?? 1,
+          excludeLayerId,
+        });
+        if (snapCtx) {
+          const res = snapPoint({
+            x: px,
+            y: py,
+            candidates: snapCtx.candidates,
+            thresholdImagePx: snapCtx.thresholdImagePx,
+          });
+          px = res.x;
+          py = res.y;
+          setActiveSnapLines(res.lines);
+        } else {
+          clearActiveSnapLines();
+        }
       }
       updateFreeTransformPivot([px, py], t.transform.badgeMove(formatSigned(px), formatSigned(py)));
       return;
@@ -309,9 +381,37 @@ export function FreeTransformOverlay() {
     if (active.drag.kind === 'move') {
       let dx = ptr[0] - active.startPointerCanvas[0];
       let dy = ptr[1] - active.startPointerCanvas[1];
+      let axes = { x: true, y: true };
       if (shift) {
-        if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
-        else dx = 0;
+        if (Math.abs(dx) >= Math.abs(dy)) {
+          dy = 0;
+          axes = { x: true, y: false };
+        } else {
+          dx = 0;
+          axes = { x: false, y: true };
+        }
+      }
+      const rawCq = translateCanvasQuad(active.startCanvasQuad, dx, dy);
+      const snapCtx = resolveActiveSnapContext({
+        bypass: isSnapBypassed(e),
+        zoom: ctrl?.transform.zoom ?? 1,
+        excludeLayerId,
+      });
+      let snappedX = false;
+      let snappedY = false;
+      if (snapCtx) {
+        const res = snapRect({
+          rect: quadAabb(rawCq),
+          candidates: snapCtx.candidates,
+          thresholdImagePx: snapCtx.thresholdImagePx,
+          axes,
+        });
+        dx += res.dx;
+        dy += res.dy;
+        snappedX = res.snappedX;
+        snappedY = res.snappedY;
+      } else {
+        clearActiveSnapLines();
       }
       const nextCq = translateCanvasQuad(active.startCanvasQuad, dx, dy);
       const candQuad = canvasToQuad(nextCq, curFt.boxRect);
@@ -323,6 +423,14 @@ export function FreeTransformOverlay() {
         true,
       );
       const actualCq = quadToCanvas(clamped, curFt.boxRect);
+      if (snapCtx) {
+        setActiveSnapLines(
+          collectSnapLinesForRect(quadAabb(actualCq), snapCtx.candidates, {
+            x: snappedX,
+            y: snappedY,
+          }),
+        );
+      }
       const adx = actualCq[0][0] - active.startCanvasQuad[0][0];
       const ady = actualCq[0][1] - active.startCanvasQuad[0][1];
       const dec = decomposeCanvasQuad(actualCq);
@@ -334,6 +442,7 @@ export function FreeTransformOverlay() {
     }
 
     if (active.drag.kind === 'rotate') {
+      clearActiveSnapLines();
       const curAngle = Math.atan2(
         ptr[1] - active.startPivotCanvas[1],
         ptr[0] - active.startPivotCanvas[0],
@@ -363,11 +472,86 @@ export function FreeTransformOverlay() {
 
     if (active.drag.kind === 'handle') {
       const h = active.drag.handle;
+      let effectivePtr: Vec2 = ptr;
+      const startDec = decomposeCanvasQuad(active.startCanvasQuad);
+      const axisAligned =
+        Math.abs(startDec.angleDeg) < 0.01 &&
+        Math.abs(startDec.skewXDeg) < 0.01 &&
+        Math.abs(active.startSkewYDeg) < 0.01;
+      const snapCtx =
+        !meta && axisAligned
+          ? resolveActiveSnapContext({
+              bypass: e.ctrlKey,
+              zoom: ctrl?.transform.zoom ?? 1,
+              excludeLayerId,
+            })
+          : null;
+      const isHorizontal = h === 'l' || h === 'r';
+      const isVertical = h === 't' || h === 'b';
+      let snappedAxes: { x: boolean; y: boolean } = { x: false, y: false };
+      if (snapCtx) {
+        const startHandle = quadHandleCanvasPos(active.startCanvasQuad, h);
+        if (shift && !isHorizontal && !isVertical) {
+          const rawCq = dragFreeTransformHandle({
+            handle: h,
+            startCanvasQuad: active.startCanvasQuad,
+            pivotCanvas: active.startPivotCanvas,
+            pointerCanvas: ptr,
+            startPointerCanvas: active.startPointerCanvas,
+            shift: true,
+            alt,
+            meta: false,
+          });
+          const rawHandle = quadHandleCanvasPos(rawCq, h);
+          const anchor = alt
+            ? active.startPivotCanvas
+            : quadHandleCanvasPos(active.startCanvasQuad, OPP_FREE_HANDLE[h]);
+          const minScale = Math.max(
+            MIN_PIXEL_SPAN / Math.max(1e-6, startDec.w),
+            MIN_PIXEL_SPAN / Math.max(1e-6, startDec.h),
+          );
+          const uniformSnap = snapUniformScaleHandle({
+            anchor,
+            startHandle,
+            rawHandle,
+            minScale,
+            candidates: snapCtx.candidates,
+            thresholdImagePx: snapCtx.thresholdImagePx,
+          });
+          if (uniformSnap.scale !== null) {
+            effectivePtr = [
+              active.startPointerCanvas[0] + (uniformSnap.handlePos[0] - startHandle[0]),
+              active.startPointerCanvas[1] + (uniformSnap.handlePos[1] - startHandle[1]),
+            ];
+            snappedAxes = { x: true, y: true };
+          }
+        } else {
+          const candX = startHandle[0] + (ptr[0] - active.startPointerCanvas[0]);
+          const candY = startHandle[1] + (ptr[1] - active.startPointerCanvas[1]);
+          const axes = isHorizontal
+            ? { x: true, y: false }
+            : isVertical
+              ? { x: false, y: true }
+              : { x: true, y: true };
+          const res = snapPoint({
+            x: candX,
+            y: candY,
+            candidates: snapCtx.candidates,
+            thresholdImagePx: snapCtx.thresholdImagePx,
+            axes,
+            spanRect: quadAabb(active.startCanvasQuad),
+          });
+          effectivePtr = [ptr[0] + res.dx, ptr[1] + res.dy];
+          snappedAxes = { x: res.snappedX, y: res.snappedY };
+        }
+      } else {
+        clearActiveSnapLines();
+      }
       const nextCq = dragFreeTransformHandle({
         handle: h,
         startCanvasQuad: active.startCanvasQuad,
         pivotCanvas: active.startPivotCanvas,
-        pointerCanvas: ptr,
+        pointerCanvas: effectivePtr,
         startPointerCanvas: active.startPointerCanvas,
         shift,
         alt,
@@ -382,6 +566,22 @@ export function FreeTransformOverlay() {
         true,
       );
       const clampedCq = quadToCanvas(clampedQuad, curFt.boxRect);
+      if (snapCtx) {
+        if (snappedAxes.x || snappedAxes.y) {
+          const finalHandle = quadHandleCanvasPos(clampedCq, h);
+          setActiveSnapLines(
+            collectSnapLinesForPoint(
+              finalHandle[0],
+              finalHandle[1],
+              snapCtx.candidates,
+              snappedAxes,
+              quadAabb(clampedCq),
+            ),
+          );
+        } else {
+          clearActiveSnapLines();
+        }
+      }
       const dec = decomposeCanvasQuad(clampedCq);
       let badge: string;
       let nextSkewYDeg: number = active.startSkewYDeg;
@@ -425,6 +625,7 @@ export function FreeTransformOverlay() {
     if (!active || active.pointerId !== e.pointerId) return;
     dragRef.current = null;
     if (panRef.current === null) detachBlur();
+    clearActiveSnapLines();
     endFreeTransformDrag();
   };
 
@@ -438,6 +639,7 @@ export function FreeTransformOverlay() {
     if (!active || active.pointerId !== e.pointerId) return;
     dragRef.current = null;
     if (panRef.current === null) detachBlur();
+    clearActiveSnapLines();
     cancelFreeTransformDrag();
   };
 

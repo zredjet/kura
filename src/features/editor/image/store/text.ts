@@ -159,7 +159,11 @@ export function hitTestTextLayer(x: number, y: number): EditLayerSummaryDto | nu
 
 /** `T` ツールでボックス文字をドラッグ作成中の仮矩形を更新する。 */
 export function setTextDragBox(box: TextDragBoxState | null): void {
-  useImageStore.setState({ textDragBox: box });
+  if (box === null && useImageStore.getState().activeSnapLines.length > 0) {
+    useImageStore.setState({ textDragBox: null, activeSnapLines: [] });
+  } else {
+    useImageStore.setState({ textDragBox: box });
+  }
 }
 
 /** 新規インライン文字編集セッションを開始する（クリック＝`point`、4px 以上ドラッグ＝`box`）。 */
@@ -438,6 +442,9 @@ export function previewTextBoxDrag(nextExtent: number): void {
  */
 export function commitTextBoxDrag(): void {
   const cur = useImageStore.getState().textEdit;
+  if (useImageStore.getState().activeSnapLines.length > 0) {
+    useImageStore.setState({ activeSnapLines: [] });
+  }
   if (!cur?.boxDragSnapshot) return;
   useImageStore.setState({
     textEdit: { ...cur, boxDragSnapshot: null },
@@ -454,7 +461,7 @@ export function cancelTextBoxDrag(): boolean {
     params: { ...cur.params, boxExtent: prevExtent },
     boxDragSnapshot: null,
   };
-  useImageStore.setState({ textEdit: restored });
+  useImageStore.setState({ textEdit: restored, activeSnapLines: [] });
   if (!restored.isNew && restored.layerId !== null) {
     dispatchInlineTextPreview(restored);
   }
@@ -546,7 +553,7 @@ export function cancelTextEdit(): boolean {
     return false;
   }
   textEditSessionToken++;
-  useImageStore.setState({ textEdit: null, textDragBox: null });
+  useImageStore.setState({ textEdit: null, textDragBox: null, activeSnapLines: [] });
   if (img && !cur.isNew) {
     clearTextPreviewRuntime(img, true);
     img.ctx.syncPending();

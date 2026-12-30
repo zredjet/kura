@@ -7,10 +7,15 @@ import { useEditorStore } from '../editorStore';
 import {
   cancelLayerShapePreview,
   cancelShapeHandleDrag,
+  clearActiveSnapLines,
   commitLayerShape,
   editorController,
   isMultiFrameImage,
+  isSnapBypassed,
   previewLayerShape,
+  resolveActiveSnapContext,
+  selectGuide,
+  setActiveSnapLines,
   setEditorPointer,
   setShapeHandleDraft,
   useImageStore,
@@ -39,7 +44,15 @@ import {
   snapAngle45,
   starInnerHandleLocal,
 } from './shapeParams';
+import {
+  collectSnapLinesForPoint,
+  collectSnapLinesForRect,
+  snapPoint,
+  snapRect,
+  snapResizeRect,
+} from './snap';
 import { isShapeTool, useToolStore } from './toolStore';
+import { RULER_SIZE } from './RulersOverlay';
 import { type Rect, screenToImage, toScreen } from './viewMath';
 
 const t = ja.editor;
@@ -64,23 +77,25 @@ export function computePreviewBadgePosition(
   bottomY: number,
   stageWidth: number,
   stageHeight: number,
+  rulersVisible = false,
 ): { left: number; top: number; below: boolean } {
+  const rulerOffset = rulersVisible ? RULER_SIZE : 0;
+  const topClearance = BADGE_TOP_CLEARANCE + rulerOffset;
+  const belowMinTop = BADGE_BELOW_MIN_TOP + rulerOffset;
   const margin = stageWidth > 0 ? Math.min(BADGE_EDGE_MARGIN, stageWidth / 2) : BADGE_EDGE_MARGIN;
   const clampedLeft =
     stageWidth > 0
       ? Math.min(stageWidth - margin, Math.max(margin, anchorX))
       : Math.max(margin, anchorX);
   const aboveTop = topY - BADGE_GAP;
-  if (aboveTop < BADGE_TOP_CLEARANCE) {
-    const rawBelow = Math.max(BADGE_BELOW_MIN_TOP, bottomY + BADGE_GAP);
+  if (aboveTop < topClearance) {
+    const rawBelow = Math.max(belowMinTop, bottomY + BADGE_GAP);
     const clampedBelow =
-      stageHeight > 0
-        ? Math.min(Math.max(BADGE_BELOW_MIN_TOP, stageHeight - 32), rawBelow)
-        : rawBelow;
+      stageHeight > 0 ? Math.min(Math.max(belowMinTop, stageHeight - 32), rawBelow) : rawBelow;
     return { left: Math.round(clampedLeft), top: Math.round(clampedBelow), below: true };
   }
   const clampedAbove =
-    stageHeight > 0 ? Math.min(Math.max(BADGE_TOP_CLEARANCE, stageHeight - 8), aboveTop) : aboveTop;
+    stageHeight > 0 ? Math.min(Math.max(topClearance, stageHeight - 8), aboveTop) : aboveTop;
   return { left: Math.round(clampedLeft), top: Math.round(clampedAbove), below: false };
 }
 
@@ -165,6 +180,7 @@ export function ShapeOverlay() {
   const maskPaintMode = useImageStore((s) => s.maskPaintMode);
   const textEdit = useImageStore((s) => s.textEdit);
   const tool = useToolStore((s) => s.tool);
+  const rulersVisible = useToolStore((s) => s.rulersVisible);
   const shapeCornerRadius = useToolStore((s) => s.shapeCornerRadius);
   const shapePolygonSides = useToolStore((s) => s.shapePolygonSides);
   const shapeStarPoints = useToolStore((s) => s.shapeStarPoints);
@@ -196,9 +212,10 @@ export function ShapeOverlay() {
   };
 
   useEffect(() => {
-    if (shapeHandleDraft === null) {
+    if (shapeHandleDraft === null && grabRef.current !== null) {
       grabRef.current = null;
       detachBlur();
+      clearActiveSnapLines();
     }
   }, [shapeHandleDraft]);
 
@@ -207,6 +224,7 @@ export function ShapeOverlay() {
       grabRef.current = null;
       detachBlur();
       cancelShapeHandleDrag();
+      clearActiveSnapLines();
     }
   }, [visible]);
 
@@ -216,6 +234,7 @@ export function ShapeOverlay() {
         grabRef.current = null;
         detachBlur();
         cancelShapeHandleDrag();
+        clearActiveSnapLines();
       }
     },
     [],
@@ -255,6 +274,7 @@ export function ShapeOverlay() {
         Math.max(p1.y, p2.y),
         stageW,
         stageH,
+        rulersVisible,
       );
       return (
         <div
@@ -303,6 +323,7 @@ export function ShapeOverlay() {
       box.y + box.h,
       stageW,
       stageH,
+      rulersVisible,
     );
     return (
       <div
@@ -432,6 +453,7 @@ export function ShapeOverlay() {
 
   const startHandleDrag = (e: PointerEvent<Element>, kind: ShapeHandleKind) => {
     if (e.button !== 0) return;
+    selectGuide(null);
     e.preventDefault();
     e.stopPropagation();
     layerRef.current?.closest<HTMLElement>('[data-editor-stage]')?.focus({ preventScroll: true });
@@ -474,6 +496,7 @@ export function ShapeOverlay() {
         grabRef.current = null;
         detachBlur();
         cancelShapeHandleDrag();
+        clearActiveSnapLines();
       }
     };
     window.addEventListener('blur', onBlur);
@@ -497,14 +520,66 @@ export function ShapeOverlay() {
     const dy = p.y - g.startY;
     const nextParams = cloneShapeRenderParams(g.startParams);
     let nextDelta = { x: 0, y: 0 };
+    const snapCtx = resolveActiveSnapContext({
+      bypass: isSnapBypassed(e),
+      zoom: tr.zoom,
+      excludeLayerId: g.layerId,
+    });
 
     if (g.kind === 'move') {
-      nextDelta = { x: Math.round(dx), y: Math.round(dy) };
+      const rawDx = Math.round(dx);
+      const rawDy = Math.round(dy);
+      if (snapCtx) {
+        let baseMoveRect: Rect;
+        if (isBoxShapeKind(g.startParams.shape)) {
+          baseMoveRect = {
+            x: g.startBox.x + rawDx,
+            y: g.startBox.y + rawDy,
+            w: g.startBox.w,
+            h: g.startBox.h,
+          };
+        } else if (isLineShapeKind(g.startParams.shape)) {
+          const x1 = g.startAnchor.x + g.startParams.shape.x1 + rawDx;
+          const y1 = g.startAnchor.y + g.startParams.shape.y1 + rawDy;
+          const x2 = g.startAnchor.x + g.startParams.shape.x2 + rawDx;
+          const y2 = g.startAnchor.y + g.startParams.shape.y2 + rawDy;
+          baseMoveRect = {
+            x: Math.min(x1, x2),
+            y: Math.min(y1, y2),
+            w: Math.abs(x2 - x1),
+            h: Math.abs(y2 - y1),
+          };
+        } else {
+          baseMoveRect = { x: g.startAnchor.x + rawDx, y: g.startAnchor.y + rawDy, w: 0, h: 0 };
+        }
+        const res = snapRect({
+          rect: baseMoveRect,
+          candidates: snapCtx.candidates,
+          thresholdImagePx: snapCtx.thresholdImagePx,
+        });
+        nextDelta = { x: Math.round(rawDx + res.dx), y: Math.round(rawDy + res.dy) };
+        const finalRect: Rect = {
+          ...baseMoveRect,
+          x: baseMoveRect.x + (nextDelta.x - rawDx),
+          y: baseMoveRect.y + (nextDelta.y - rawDy),
+        };
+        setActiveSnapLines(
+          collectSnapLinesForRect(finalRect, snapCtx.candidates, {
+            x: res.snappedX,
+            y: res.snappedY,
+          }),
+        );
+      } else {
+        nextDelta = { x: rawDx, y: rawDy };
+        clearActiveSnapLines();
+      }
     } else if (g.kind === 'radius' && nextParams.shape.kind === 'roundedRect') {
+      clearActiveSnapLines();
       const localX = p.x - g.startAnchor.x;
       const maxR = Math.floor(Math.min(nextParams.shape.width, nextParams.shape.height) / 2);
       nextParams.shape.radius = Math.min(maxR, Math.max(0, Math.round(localX)));
     } else if (g.kind === 'innerRatio' && nextParams.shape.kind === 'star') {
+      clearActiveSnapLines();
       const cx = nextParams.shape.width * 0.5;
       const cy = nextParams.shape.height * 0.5;
       const nx = cx > 0 ? (p.x - g.startAnchor.x - cx) / cx : 0;
@@ -514,24 +589,79 @@ export function ShapeOverlay() {
         Math.round(Math.min(SHAPE_STAR_RATIO_MAX, Math.max(SHAPE_STAR_RATIO_MIN, rawRatio)) * 100) /
         100;
     } else if ((g.kind === 'p1' || g.kind === 'p2') && isLineShapeKind(nextParams.shape)) {
-      const targetLocalX = p.x - g.startAnchor.x;
-      const targetLocalY = p.y - g.startAnchor.y;
+      let targetCanvasX = p.x;
+      let targetCanvasY = p.y;
+      let snappedX = false;
+      let snappedY = false;
+      if (!e.shiftKey && snapCtx) {
+        const res = snapPoint({
+          x: p.x,
+          y: p.y,
+          candidates: snapCtx.candidates,
+          thresholdImagePx: snapCtx.thresholdImagePx,
+        });
+        targetCanvasX = res.x;
+        targetCanvasY = res.y;
+        snappedX = res.snappedX;
+        snappedY = res.snappedY;
+      } else {
+        clearActiveSnapLines();
+      }
+      const targetLocalX = targetCanvasX - g.startAnchor.x;
+      const targetLocalY = targetCanvasY - g.startAnchor.y;
       if (g.kind === 'p1') {
         const snapped = e.shiftKey
           ? snapAngle45(nextParams.shape.x2, nextParams.shape.y2, targetLocalX, targetLocalY)
           : { x: targetLocalX, y: targetLocalY };
         nextParams.shape.x1 = clampCoord(snapped.x);
         nextParams.shape.y1 = clampCoord(snapped.y);
+        if (!e.shiftKey && snapCtx) {
+          setActiveSnapLines(
+            collectSnapLinesForPoint(
+              g.startAnchor.x + nextParams.shape.x1,
+              g.startAnchor.y + nextParams.shape.y1,
+              snapCtx.candidates,
+              { x: snappedX, y: snappedY },
+            ),
+          );
+        }
       } else {
         const snapped = e.shiftKey
           ? snapAngle45(nextParams.shape.x1, nextParams.shape.y1, targetLocalX, targetLocalY)
           : { x: targetLocalX, y: targetLocalY };
         nextParams.shape.x2 = clampCoord(snapped.x);
         nextParams.shape.y2 = clampCoord(snapped.y);
+        if (!e.shiftKey && snapCtx) {
+          setActiveSnapLines(
+            collectSnapLinesForPoint(
+              g.startAnchor.x + nextParams.shape.x2,
+              g.startAnchor.y + nextParams.shape.y2,
+              snapCtx.candidates,
+              { x: snappedX, y: snappedY },
+            ),
+          );
+        }
       }
     } else if (isBoxShapeKind(nextParams.shape)) {
       const handle = g.kind as TransformHandle;
-      const nextRect = dragTransformResize(g.startBox, handle, dx, dy, e.shiftKey, e.altKey);
+      let nextRect: Rect;
+      if (snapCtx) {
+        const res = snapResizeRect({
+          startRect: g.startBox,
+          handle,
+          dx,
+          dy,
+          lockAspect: e.shiftKey,
+          fromCenter: e.altKey,
+          candidates: snapCtx.candidates,
+          thresholdImagePx: snapCtx.thresholdImagePx,
+        });
+        nextRect = res.rect;
+        setActiveSnapLines(res.lines);
+      } else {
+        nextRect = dragTransformResize(g.startBox, handle, dx, dy, e.shiftKey, e.altKey);
+        clearActiveSnapLines();
+      }
       nextDelta = {
         x: Math.round(nextRect.x - g.startBox.x),
         y: Math.round(nextRect.y - g.startBox.y),
@@ -560,6 +690,7 @@ export function ShapeOverlay() {
     if (!g || g.pointerId !== e.pointerId) return;
     grabRef.current = null;
     detachBlur();
+    clearActiveSnapLines();
     if (useImageStore.getState().shapeHandleDraft === null) return;
     if (cancelled) {
       cancelShapeHandleDrag();

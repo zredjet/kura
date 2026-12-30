@@ -717,6 +717,8 @@ describe('M22 段 5：TransformOverlay ドラッグ・単一スロット合流�
     });
     const tree = makeTree([imgLayer, ptGroup, ptChildA, ptChildB]);
     await openLayeredEditor(tree);
+    // M27-1 スナップ既定 ON：純粋な拡大縮小・PassThroughGroup 移動量を検証するため一時 OFF
+    useToolStore.getState().setSnapEnabled(false);
     selectTool('move');
     selectLayer(11);
     const ctrl = editorController()!;
@@ -827,6 +829,29 @@ describe('M22 段 5：TransformOverlay ドラッグ・単一スロット合流�
         type: 'setLayerTransform',
         layer: 30,
         delta: { x: 12, y: -5 },
+        commitMode: 'step',
+      },
+    ]);
+
+    // 4. M27-1 既定スナップ ON 時の対検証：PassThroughGroup 移動（開始 x=10, +12 → 22）が兄弟 imgLayer（x=20）へ吸着し delta.x=10 を送る
+    useToolStore.getState().setSnapEnabled(true);
+    vi.mocked(stepEdit).mockReset().mockResolvedValue(makeStepResult(tree));
+    fireEvent.pointerDown(ptBox, {
+      button: 0,
+      pointerId: 13,
+      clientX: sx(30),
+      clientY: sy(30),
+    });
+    fireEvent.pointerMove(ptBox, { pointerId: 13, clientX: sx(42), clientY: sy(25) });
+    fireEvent.pointerUp(ptBox, { pointerId: 13, clientX: sx(42), clientY: sy(25) });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(vi.mocked(stepEdit).mock.calls.at(-1)![1]).toEqual([
+      {
+        type: 'setLayerTransform',
+        layer: 30,
+        delta: { x: 10, y: -5 },
         commitMode: 'step',
       },
     ]);
@@ -1770,6 +1795,8 @@ describe('M22 段 5：AddImageLayerSheet ピッカー・検索・確定・シー
     // TransformOverlay ドラッグ：+10px 右・+5px 下 → 本体 (70, 45) → blend.offset = (50, 30)
     await closeEditor();
     await openLayeredEditor(tree);
+    // M27-1 スナップ既定 ON：effectsPad 座標変換の純粋移動量を検証するため一時 OFF
+    useToolStore.getState().setSnapEnabled(false);
     selectTool('move');
     vi.mocked(stepEdit)
       .mockReset()
@@ -1816,6 +1843,31 @@ describe('M22 段 5：AddImageLayerSheet ピッカー・検索・確定・シー
       type: 'setLayerTransform',
       layer: 31,
       offset: { x: 50, y: 30 },
+      commitMode: 'step',
+    });
+
+    // 1b. M27-1 既定スナップ ON 時の対検証：本体上端 y=45（キャンバス中央 50 から 5px）が y=50 へ吸着し blend.offset.y=35（50 - padT 15）を送る
+    useToolStore.getState().setSnapEnabled(true);
+    vi.mocked(stepEdit)
+      .mockReset()
+      .mockResolvedValue(makeStepResult(tree, {}, { rev: 3 }, { rev: 3 }));
+    fireEvent.pointerDown(box, { button: 0, pointerId: 2, clientX: sx(80), clientY: sy(60) });
+    fireEvent.pointerMove(box, { pointerId: 2, clientX: sx(90), clientY: sy(65) });
+    fireEvent.pointerUp(box, { pointerId: 2, clientX: sx(90), clientY: sy(65) });
+    await waitFor(() => {
+      const steps = vi.mocked(stepEdit).mock.calls.flatMap((c) => c[1] as EditStepDto[]);
+      expect(steps.some((s) => s.type === 'setLayerTransform' && s.commitMode === 'step')).toBe(
+        true,
+      );
+    });
+    const snappedCommit = vi
+      .mocked(stepEdit)
+      .mock.calls.flatMap((c) => c[1] as EditStepDto[])
+      .find((s) => s.type === 'setLayerTransform' && s.commitMode === 'step');
+    expect(snappedCommit).toEqual({
+      type: 'setLayerTransform',
+      layer: 31,
+      offset: { x: 50, y: 35 },
       commitMode: 'step',
     });
 

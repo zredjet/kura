@@ -151,6 +151,10 @@
   gap: var(--space-3);
 }
 
+.stage[data-rulers-visible='true'] .top {
+  top: calc(var(--h-wave-ruler) + var(--space-3));
+}
+
 .round {
   display: flex;
   flex: none;
@@ -476,6 +480,10 @@
 
 .coords:empty {
   display: none;
+}
+
+.stage[data-rulers-visible='true'] .coords {
+  left: calc(var(--h-wave-ruler) + var(--space-4));
 }
 
 .reduced {

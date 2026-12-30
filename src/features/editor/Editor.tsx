@@ -30,6 +30,7 @@ import {
   toggleEditorInfo,
   useEditorStore,
 } from './editorStore';
+import { useToolStore } from './image/toolStore';
 
 const t = ja.editor;
 
@@ -43,6 +44,7 @@ export function Editor() {
   const phase = useEditorStore((s) => s.phase);
   const openId = useEditorStore((s) => s.openId);
   const kind = useEditorStore((s) => s.kind);
+  const rulersVisible = useToolStore((s) => s.rulersVisible);
   const stageRef = useRef<HTMLElement>(null);
   useEditorKeys(phase !== 'closed');
   // 開いたらフォーカスをエディタに移す（下のライブラリを Tab でたどらない。閉じたら開く前の所へ戻す）
@@ -64,6 +66,7 @@ export function Editor() {
         ref={stageRef}
         className={styles.stage}
         data-editor-stage=""
+        data-rulers-visible={kind === 'image' && rulersVisible ? 'true' : undefined}
         aria-label={kind === 'audio' ? t.audio.wave : t.canvas}
         tabIndex={-1}
       >

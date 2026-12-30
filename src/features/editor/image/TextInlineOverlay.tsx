@@ -15,11 +15,15 @@ import {
   beginTextBoxDrag,
   cancelTextBoxDrag,
   cancelTextEdit,
+  clearActiveSnapLines,
   commitTextBoxDrag,
   commitTextEdit,
   editorController,
   isMultiFrameImage,
+  isSnapBypassed,
   previewTextBoxDrag,
+  resolveActiveSnapContext,
+  setActiveSnapLines,
   updateInlineTextParams,
   useImageStore,
 } from './imageStore';
@@ -30,7 +34,13 @@ import {
   layerBodyDims,
   layerBodyOffset,
 } from './layerTransform';
-import { DEFAULT_TEXT_BOX_EXTENT, primaryFillColor } from './textParams';
+import { collectSnapLinesForPoint, snapPoint } from './snap';
+import {
+  DEFAULT_TEXT_BOX_EXTENT,
+  primaryFillColor,
+  TEXT_BOX_EXTENT_MAX,
+  TEXT_BOX_EXTENT_MIN,
+} from './textParams';
 import { type Rect, toScreen } from './viewMath';
 
 const t = ja.editor;
@@ -100,19 +110,25 @@ export function TextInlineOverlay() {
     }
   }, [sessionKey, suppressed]);
 
-  // アンマウントおよび非アクティブ化（suppressed 遷移等）時にボックスドラッグリスナとスナップショットを安全解除
+  // アンマウントおよび非アクティブ化（suppressed 遷移等）時に進行中のボックスドラッグのみ安全解除（他オーバーレイのスナップ線は消さない）
   useEffect(() => {
-    if (!active) {
-      handleCleanupRef.current?.();
+    if (!active && handleCleanupRef.current !== null) {
+      handleCleanupRef.current();
       handleCleanupRef.current = null;
       cancelTextBoxDrag();
     }
-    return () => {
-      handleCleanupRef.current?.();
-      handleCleanupRef.current = null;
-      cancelTextBoxDrag();
-    };
   }, [active]);
+
+  useEffect(
+    () => () => {
+      if (handleCleanupRef.current !== null) {
+        handleCleanupRef.current();
+        handleCleanupRef.current = null;
+        cancelTextBoxDrag();
+      }
+    },
+    [],
+  );
 
   if (!active) return null;
   const controller = editorController();
@@ -239,7 +255,13 @@ export function TextInlineOverlay() {
     const isVert = params.writingMode === 'vertical';
     const startClient = isVert ? e.clientY : e.clientX;
     const origExtent = params.boxExtent ?? DEFAULT_TEXT_BOX_EXTENT;
-    const startZoom = Math.max(0.05, controller.transform.zoom);
+    const rawZoom = controller.transform.zoom;
+    const startZoom = Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : 1;
+    const startOriginX = canvasRect.x;
+    const startOriginY = canvasRect.y;
+    const startBoxW = canvasRect.w;
+    const startBoxH = canvasRect.h;
+    const excludeLayerId = textEdit.layerId;
     beginTextBoxDrag();
 
     const cleanup = () => {
@@ -248,15 +270,97 @@ export function TextInlineOverlay() {
       window.removeEventListener('pointercancel', onCancel);
       window.removeEventListener('blur', onCancel);
       handleCleanupRef.current = null;
+      clearActiveSnapLines();
     };
     const onMove = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return;
+      if (!useImageStore.getState().textEdit?.boxDragSnapshot) {
+        cleanup();
+        return;
+      }
       const curClient = isVert ? ev.clientY : ev.clientX;
       const delta = (curClient - startClient) / startZoom;
-      previewTextBoxDrag(origExtent + delta);
+      let nextExtent = origExtent + delta;
+      const snapCtx = resolveActiveSnapContext({
+        bypass: isSnapBypassed(ev),
+        zoom: startZoom,
+        excludeLayerId,
+      });
+      if (snapCtx) {
+        if (isVert) {
+          const rawBottom = startOriginY + nextExtent;
+          const res = snapPoint({
+            x: startOriginX + startBoxW / 2,
+            y: rawBottom,
+            candidates: snapCtx.candidates,
+            thresholdImagePx: snapCtx.thresholdImagePx,
+            axes: { x: false, y: true },
+            spanRect: {
+              x: startOriginX,
+              y: startOriginY,
+              w: startBoxW,
+              h: Math.max(1, nextExtent),
+            },
+          });
+          nextExtent += res.dy;
+          const clamped = Math.min(
+            TEXT_BOX_EXTENT_MAX,
+            Math.max(TEXT_BOX_EXTENT_MIN, Math.round(nextExtent)),
+          );
+          setActiveSnapLines(
+            res.snappedY
+              ? collectSnapLinesForPoint(
+                  startOriginX + startBoxW / 2,
+                  startOriginY + clamped,
+                  snapCtx.candidates,
+                  { x: false, y: true },
+                  { x: startOriginX, y: startOriginY, w: startBoxW, h: clamped },
+                )
+              : [],
+          );
+        } else {
+          const rawRight = startOriginX + nextExtent;
+          const res = snapPoint({
+            x: rawRight,
+            y: startOriginY + startBoxH / 2,
+            candidates: snapCtx.candidates,
+            thresholdImagePx: snapCtx.thresholdImagePx,
+            axes: { x: true, y: false },
+            spanRect: {
+              x: startOriginX,
+              y: startOriginY,
+              w: Math.max(1, nextExtent),
+              h: startBoxH,
+            },
+          });
+          nextExtent += res.dx;
+          const clamped = Math.min(
+            TEXT_BOX_EXTENT_MAX,
+            Math.max(TEXT_BOX_EXTENT_MIN, Math.round(nextExtent)),
+          );
+          setActiveSnapLines(
+            res.snappedX
+              ? collectSnapLinesForPoint(
+                  startOriginX + clamped,
+                  startOriginY + startBoxH / 2,
+                  snapCtx.candidates,
+                  { x: true, y: false },
+                  { x: startOriginX, y: startOriginY, w: clamped, h: startBoxH },
+                )
+              : [],
+          );
+        }
+      } else {
+        clearActiveSnapLines();
+      }
+      previewTextBoxDrag(nextExtent);
     };
     const onUp = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return;
+      if (!useImageStore.getState().textEdit?.boxDragSnapshot) {
+        cleanup();
+        return;
+      }
       cleanup();
       commitTextBoxDrag();
     };

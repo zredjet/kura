@@ -200,6 +200,7 @@ export function ImageToolRail() {
   const temporary = useImageStore((s) => s.temporary);
   const mlBusy = useImageStore((s) => s.mlBusy !== null);
   const tool = useToolStore((s) => s.tool);
+  const rulersVisible = useToolStore((s) => s.rulersVisible);
   const selectionGroups = useToolStore((s) => s.selectionGroups);
   const toolGroups = useToolStore((s) => s.toolGroups);
 
@@ -468,6 +469,7 @@ export function ImageToolRail() {
       <nav
         className={styles.toolRail}
         data-editor-rail=""
+        data-rulers-visible={rulersVisible ? 'true' : undefined}
         aria-label={t.tools}
         onPointerDown={(e) => {
           if (e.button === 0) syncStageFocus(e.currentTarget);

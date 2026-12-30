@@ -63,7 +63,7 @@ export const WARP_PRESETS: readonly WarpPresetId[] = [
 const IDENTITY_EPS = 1e-12;
 const MIN_EDGE_LEN_SQ_UI = 1e-6;
 const MIN_CROSS_UI = 1e-5;
-const MIN_PIXEL_SPAN = 2.0;
+export const MIN_PIXEL_SPAN = 2.0;
 
 /** 自由変形が恒等か（Rust `ops::image::transform::is_identity` 互換）。 */
 export function isIdentityQuad(corners: Quad): boolean {

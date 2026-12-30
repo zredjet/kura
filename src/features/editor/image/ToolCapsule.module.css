@@ -318,6 +318,10 @@
   gap: var(--space-0-5);
 }
 
+.toolRail[data-rulers-visible='true'] {
+  left: calc(var(--h-wave-ruler) + var(--space-3));
+}
+
 .railTool {
   position: relative;
   display: flex;
