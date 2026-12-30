@@ -79,7 +79,10 @@
 
 .textButton:focus-visible,
 .roundButton:focus-visible,
-.stepButton:focus-visible {
+.stepButton:focus-visible,
+.scrubber:focus-visible,
+.customFpsInput:focus-visible,
+.exportSeqButton:focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);
 }
@@ -209,12 +212,30 @@
   background-size: var(--canvas-bg-size);
 }
 
-/* アニメの操作の行（高さ 28px）：再生／一時停止・「3 / 8」・コマ送り・タグ */
+/* アニメの操作パネル（M29-2）：再生・コマ送り・フレーム位置・タグ・スクラバー・速度・FPS・連番書き出し */
 .controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+  width: 100%;
+}
+
+.controlsCompact {
   display: flex;
   align-items: center;
   gap: var(--space-1-5);
   height: var(--h-chip);
+}
+
+.fillControls {
+  width: min(560px, 100%);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--stroke-2);
+  background: var(--glass-capsule);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
 }
 
 .roundButton {
@@ -255,9 +276,93 @@
   font-variant-numeric: tabular-nums;
 }
 
+.frameDuration {
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
 .tagSelect {
   margin-left: auto;
-  max-width: 50%;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.scrubberRow {
+  display: flex;
+  flex: 1 0 100%;
+  align-items: center;
+  width: 100%;
+}
+
+.scrubber {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.tagSummary {
+  flex: 1 0 100%;
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.timingRow {
+  display: flex;
+  flex: 1 0 100%;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+}
+
+.timingSelect {
+  flex: none;
+}
+
+.customFpsInput {
+  width: 56px;
+  height: var(--h-chip);
+  padding: 0 var(--space-1-5);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--stroke-3);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.exportSeqButton {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: var(--h-chip);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--fill-2);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.exportSeqButton:hover {
+  background: var(--fill-3);
+  color: var(--text-primary);
+}
+
+.exportAction {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.exportAction button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
 }
 
 /* ===== フォントの見本 ===== */

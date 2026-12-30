@@ -75,6 +75,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::export::export_start,
             commands::export::export_formats,
             commands::export::export_preview,
+            commands::export::export_png_sequence,
             commands::import::import_preview,
             commands::import::import_start,
             commands::items::items_get,

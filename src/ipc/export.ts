@@ -8,7 +8,12 @@ import {
   type FormatTargetDto,
   type NameRuleDto,
   type NameStyleDto,
+  type PngSequenceExportRequestDto,
+  type PngSequenceExportResultDto,
+  type PngSequenceModeDto,
   type PreviewNameDto,
+  type SequenceScopeDto,
+  type TagFrameOrderDto,
 } from './bindings';
 import { unwrap } from './result';
 
@@ -21,7 +26,12 @@ export type {
   FormatTargetDto,
   NameRuleDto,
   NameStyleDto,
+  PngSequenceExportRequestDto,
+  PngSequenceExportResultDto,
+  PngSequenceModeDto,
   PreviewNameDto,
+  SequenceScopeDto,
+  TagFrameOrderDto,
 };
 
 /**
@@ -65,4 +75,15 @@ export function parseExportResult(json: string | null): ExportResultDto | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * アニメーション画像または格子設定済みスプライトシートを連番 PNG（＋任意 JSON サイドカー）として書き出す。
+ * `sessionId` 指定時はライブラリ切替後の誤実行を `Conflict` で拒否する。
+ */
+export function exportPngSequence(
+  request: PngSequenceExportRequestDto,
+  sessionId: number | null = null,
+): Promise<PngSequenceExportResultDto> {
+  return unwrap(commands.exportPngSequence(sessionId, request));
 }

@@ -1,12 +1,21 @@
-import { render, renderHook, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ja } from '../../i18n/ja';
+import { type AnimDto, setAssetSettings } from '../../ipc/asset';
 import { fileUrl } from '../../ipc/media';
+import { useLibraryStore } from '../../stores/libraryStore';
+import { bumpRevision } from '../../stores/revisionStore';
+import { useViewStore } from '../../stores/viewStore';
+import { usePngSequenceStore } from '../export/pngSequenceStore';
+import { handleLibraryKey } from '../library/useLibraryKeys';
+import type { AnimClock } from './AnimPlayer';
 import {
+  AnimStage,
   type FontLoader,
   FontSpecimen,
+  QuickLookAnim,
   specimenFamily,
   useAssetStage,
   useFontFace,
@@ -15,6 +24,12 @@ import { imageAsset } from './testAssets';
 import type { AssetData } from './useAssetData';
 
 vi.mock('../player/playerActions', () => ({ playerController: vi.fn() }));
+vi.mock('../../ipc/asset', () => ({
+  setAssetSettings: vi.fn(async () => 1),
+}));
+vi.mock('../../stores/revisionStore', () => ({
+  bumpRevision: vi.fn(),
+}));
 
 function loader(ok = true) {
   const release = vi.fn();
@@ -92,5 +107,151 @@ describe('インスペクタのプレビューを置き換えるもの', () => {
     expect(result.current).toBeNull();
     const still: AssetData = { asset: imageAsset(), anim: { status: 'tooLarge' }, reload: vi.fn() };
     expect(renderHook(() => useAssetStage(still, f.loader)).result.current).toBeNull();
+  });
+
+  describe('M29-2: anim_tag 永続化同期と連番 PNG ダイアログ起動', () => {
+    const TAG_ANIM: AnimDto = {
+      hash: 'ab'.repeat(32),
+      version: 1,
+      rev: 0,
+      canvasW: 16,
+      canvasH: 16,
+      cols: 4,
+      frameCount: 4,
+      durations: [100, 100, 100, 100],
+      tags: [{ name: 'walk', from: 0, to: 3, direction: 'forward', repeat: 0 }],
+    };
+
+    beforeEach(() => {
+      vi.clearAllMocks();
+      usePngSequenceStore.setState({ itemId: null, initialTag: null });
+      useLibraryStore.setState({
+        status: 'open',
+        sessionSeq: 5,
+        info: {
+          sessionId: 42,
+          path: '/tmp/L.kuralib',
+          name: 'L',
+          itemCount: 1,
+          integrity: null,
+        },
+      });
+    });
+
+    it('AnimStage / QuickLookAnim でタグを選ぶと sessionId 付きで anim_tag を永続化し bumpRevision で同期する', async () => {
+      const load = vi.fn(async () => ({}) as CanvasImageSource);
+      const draw = vi.fn();
+      const { unmount } = render(
+        <QuickLookAnim
+          asset={imageAsset({ itemId: 7 })}
+          anim={TAG_ANIM}
+          canExport
+          load={load}
+          draw={draw}
+          reducedMotion
+        />,
+      );
+      const select = screen.getByRole('combobox', { name: ja.asset.tag });
+      fireEvent.change(select, { target: { value: 'walk' } });
+      expect(setAssetSettings).toHaveBeenCalledWith([7], { animTag: 'walk' }, 42);
+      await waitFor(() => expect(bumpRevision).toHaveBeenCalledTimes(1));
+
+      // 連番 PNG ボタンから現在のタグ付きでダイアログを開く
+      fireEvent.click(screen.getByRole('button', { name: ja.asset.exportSequence }));
+      expect(usePngSequenceStore.getState()).toEqual({
+        itemId: 7,
+        initialTag: 'walk',
+        openedSessionSeq: 5,
+      });
+      unmount();
+
+      // AnimStage で「すべてのコマ」に戻すと空文字を送信してクリアする
+      render(
+        <AnimStage
+          asset={imageAsset({ itemId: 7, settings: { ...imageAsset().settings, animTag: 'walk' } })}
+          anim={TAG_ANIM}
+        />,
+      );
+      fireEvent.change(screen.getByRole('combobox', { name: ja.asset.tag }), {
+        target: { value: '' },
+      });
+      expect(setAssetSettings).toHaveBeenLastCalledWith([7], { animTag: '' }, 42);
+    });
+
+    it('QuickLookAnim（registerQuickLookKeys）はクイックルック中のグローバル , / . で一時停止してアクティブタグ内をコマ送りする', async () => {
+      let now = 1000;
+      const cbs = new Map<number, () => void>();
+      let nextId = 1;
+      const clock: AnimClock = {
+        now: () => now,
+        request: (cb) => {
+          const id = nextId++;
+          cbs.set(id, cb);
+          return id;
+        },
+        cancel: (id) => {
+          cbs.delete(id);
+        },
+      };
+      const anim: AnimDto = {
+        ...TAG_ANIM,
+        frameCount: 6,
+        durations: [100, 100, 100, 100, 100, 100],
+        tags: [{ name: 'run', from: 2, to: 4, direction: 'forward', repeat: 0 }],
+      };
+      useViewStore.setState({ quickLook: true });
+      const { unmount } = render(
+        <QuickLookAnim
+          asset={imageAsset({ itemId: 9, settings: { ...imageAsset().settings, animTag: 'run' } })}
+          anim={anim}
+          registerQuickLookKeys
+          clock={clock}
+          draw={vi.fn()}
+          load={vi.fn(async () => ({}) as CanvasImageSource)}
+          reducedMotion={false}
+        />,
+      );
+      await waitFor(() => expect(cbs.size).toBe(1));
+      act(() => {
+        now += 0;
+        const run = [...cbs.values()];
+        cbs.clear();
+        run.forEach((cb) => cb());
+      });
+      // run タグ（3–5 コマ目）の先頭：3 / 6
+      expect(screen.getByText('3 / 6')).toBeInTheDocument();
+
+      // グローバル `.` で一時停止して 4 / 6 へ
+      act(() => {
+        expect(
+          handleLibraryKey(
+            new KeyboardEvent('keydown', { key: '.', code: 'Period', cancelable: true }),
+          ),
+        ).toBe(true);
+      });
+      expect(cbs.size).toBe(0);
+      expect(screen.getByText('4 / 6')).toBeInTheDocument();
+
+      // グローバル `,` で 3 / 6 へ、もう一度 `,` でタグ末尾の 5 / 6 へ折り返す
+      act(() => {
+        expect(
+          handleLibraryKey(
+            new KeyboardEvent('keydown', { key: ',', code: 'Comma', cancelable: true }),
+          ),
+        ).toBe(true);
+      });
+      expect(screen.getByText('3 / 6')).toBeInTheDocument();
+      act(() => {
+        expect(
+          handleLibraryKey(
+            new KeyboardEvent('keydown', { key: ',', code: 'Comma', cancelable: true }),
+          ),
+        ).toBe(true);
+      });
+      expect(screen.getByText('5 / 6')).toBeInTheDocument();
+
+      unmount();
+      useViewStore.setState({ quickLook: false });
+    });
   });
 });

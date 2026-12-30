@@ -75,6 +75,11 @@ export const commands = {
 	 *  フォルダ（名前は `フォルダ/名前`）で、先頭の 50 件と件数（M15 段 6 の検証の直し）。
 	 */
 	exportPreview: (entries: number[], options: ExportOptionsDto) => typedError<ExportPreviewDto, AppError>(__TAURI_INVOKE("export_preview", { entries, options })),
+	/**
+	 *  アニメーション画像または格子設定済みスプライトシートを連番 PNG（＋任意 JSON サイドカー）として書き出す。
+	 *  `session_id` が現在のライブラリセッションと一致しない場合は `Conflict` を返す。
+	 */
+	exportPngSequence: (sessionId: number | null, request: PngSequenceExportRequestDto) => typedError<PngSequenceExportResultDto, AppError>(__TAURI_INVOKE("export_png_sequence", { sessionId, request })),
 	/**  取り込み前の確認（種類別件数・合計サイズ・重複の見込み・フォルダの概要）。 */
 	importPreview: (paths: string[]) => typedError<ImportPreviewDto, AppError>(__TAURI_INVOKE("import_preview", { paths })),
 	/**  取り込みジョブを積み、ジョブの ID を返す。進捗は `job://progress` で届く。 */
@@ -88,9 +93,9 @@ export const commands = {
 	/**
 	 *  素材の設定を変える（右クリックの複数の選択にも使う。画像の欄は画像だけ、試聴のループは音声だけに付け、ほかは飛ばす）。
 	 *  変えた数を返す。格子が合わない画像・長さ（解析の読み取りで分かっていれば）を超える試聴のループ・始め ≥ 終わりがあれば、
-	 *  どれも変えずに `Invalid`。
+	 *  どれも変えずに `Invalid`。`session_id` 指定時は現在のライブラリセッションと一致しなければ `Conflict`。
 	 */
-	itemAssetSettingsSet: (ids: number[], patch: AssetSettingsPatchDto) => typedError<number, AppError>(__TAURI_INVOKE("item_asset_settings_set", { ids, patch })),
+	itemAssetSettingsSet: (ids: number[], patch: AssetSettingsPatchDto, sessionId: number | null) => typedError<number, AppError>(__TAURI_INVOKE("item_asset_settings_set", { ids, patch, sessionId })),
 	/**  アニメの帯の情報。帯がまだなければ、その場で作って `anim/ab/<hash>-1.png` に書く（長くても 0.4 秒ほど。ジョブにしない）。 */
 	itemAnimGet: (itemId: number) => typedError<AnimDto, AppError>(__TAURI_INVOKE("item_anim_get", { itemId })),
 	/**
@@ -4571,6 +4576,30 @@ export type PlaylistSummaryDto = {
 	itemCount: number,
 };
 
+/**  連番 PNG 書き出しリクエスト。 */
+export type PngSequenceExportRequestDto = {
+	itemId: number,
+	destDir: string,
+	prefix: string,
+	digits: number,
+	createSubfolder: boolean,
+	overwrite: boolean,
+	writeJsonSidecar: boolean,
+	mode: PngSequenceModeDto,
+};
+
+/**  連番 PNG 書き出しの結果。 */
+export type PngSequenceExportResultDto = {
+	outputDir: string,
+	writtenFiles: string[],
+	frameCount: number,
+	skippedEmptyCount: number,
+	sidecarPath: string | null,
+};
+
+/**  連番 PNG 書き出しの入力モード。 */
+export type PngSequenceModeDto = { type: "animated"; scope: SequenceScopeDto; tagOrder?: TagFrameOrderDto } | { type: "grid"; skipEmptyCells?: boolean };
+
 /**  ノードの入力の参照。 */
 export type PortRef = 
 /**  文書の入力。 */
@@ -4814,6 +4843,9 @@ export type SelectionInfoDto = {
 	folders: FolderCountDto[],
 };
 
+/**  アニメ連番書き出しの対象範囲。 */
+export type SequenceScopeDto = { type: "allFrames" } | { type: "tag"; name: string } | { type: "allTags" };
+
 /**  素材の設定の欄。 */
 export type SettingKey = "grid" | "pivot" | "loop" | "frameMs";
 
@@ -5035,6 +5067,9 @@ export type TagDetailDto = {
 	parents: TagRefDto[],
 	children: TagRefDto[],
 };
+
+/**  タグの再生方向の扱い。 */
+export type TagFrameOrderDto = "expandDirection" | "sourceOrder";
 
 /**  タグの一覧の 1 行（タグの一覧の画面）。 */
 export type TagListEntryDto = {

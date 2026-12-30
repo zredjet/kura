@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 
 import { Button } from '../../components/Button/Button';
 import { Segmented } from '../../components/Segmented/Segmented';
+import { ExportIcon } from '../../components/icons/ExportIcon';
 import { RepeatIcon } from '../../components/icons/RepeatIcon';
 import { WarningIcon } from '../../components/icons/WarningIcon';
 import { ja } from '../../i18n/ja';
@@ -17,6 +18,7 @@ import { planAudition } from '../../lib/asset/audition';
 import { invalidateItems } from '../../stores/itemCache';
 import { notify } from '../../stores/noticeStore';
 import { bumpRevision } from '../../stores/revisionStore';
+import { openPngSequenceDialog } from '../export/pngSequenceStore';
 import styles from './Asset.module.css';
 import { audioRuntime } from './audioRuntime';
 import { AuditionLoopSheet } from './AuditionLoopSheet';
@@ -354,10 +356,12 @@ export function AssetSection({
   data,
   item,
   audition = true,
+  canExport = true,
 }: {
   data: AssetData;
   item: ItemSummaryDto;
   audition?: boolean;
+  canExport?: boolean;
 }) {
   const headingId = useId();
   const { asset, reload } = data;
@@ -380,6 +384,17 @@ export function AssetSection({
         {asset.kind === 'font' && <FontRows asset={asset} />}
         {asset.kind === 'model' && <ModelRows asset={asset} />}
       </dl>
+      {asset.kind === 'image' && asset.effective.animated && canExport && (
+        <div className={styles.exportAction}>
+          <Button
+            size="sm"
+            onClick={() => openPngSequenceDialog(asset.itemId, asset.settings.animTag)}
+          >
+            <ExportIcon size={13} />
+            {t.exportSequence}
+          </Button>
+        </div>
+      )}
       {unsupported && (
         <p className={`${styles.note} ${styles.warning}`}>
           <WarningIcon size={12} />

@@ -32,6 +32,8 @@ import { CreditsSheet } from '../features/credits/CreditsSheet';
 import { closeCreditsSheet } from '../features/credits/creditsSheetStore';
 import { ExportSheet } from '../features/export/ExportSheet';
 import { closeExportSheet } from '../features/export/exportSheetStore';
+import { PngSequenceExportDialog } from '../features/export/PngSequenceExportDialog';
+import { closePngSequenceDialog } from '../features/export/pngSequenceStore';
 import { PresetSheet } from '../features/projects/PresetSheet';
 import { closePresetSheet } from '../features/projects/presetSheetStore';
 import { useProjectStore } from '../features/projects/projectStore';
@@ -138,6 +140,7 @@ function LibraryScreen() {
     closePresetSheet();
     closeCreditsSheet();
     closeExportSheet();
+    closePngSequenceDialog();
     if (libraryPath) {
       void useProjectStore.getState().load();
       void useLicenseStore.getState().load();
@@ -187,6 +190,7 @@ function LibraryScreen() {
       <MergeSheet />
       <BatchResultSheet />
       <ExportSheet />
+      <PngSequenceExportDialog />
       <PresetSheet />
       <CreditsSheet />
       <DropOverlay />

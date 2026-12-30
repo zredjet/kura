@@ -1,8 +1,13 @@
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 
 import { ja } from '../../i18n/ja';
-import type { AnimDto, AssetDto } from '../../ipc/asset';
+import { type AnimDto, type AssetDto, setAssetSettings } from '../../ipc/asset';
 import { fileUrl } from '../../ipc/media';
+import { isIpcError } from '../../ipc/result';
+import { useLibraryStore } from '../../stores/libraryStore';
+import { notify } from '../../stores/noticeStore';
+import { bumpRevision } from '../../stores/revisionStore';
+import { openPngSequenceDialog } from '../export/pngSequenceStore';
 import {
   type AnimControlsProps,
   AnimPlayer,
@@ -105,8 +110,49 @@ export function FontSpecimen({
   );
 }
 
+/**
+ * 選択した Aseprite タグを `asset_settings.anim_tag` へ永続化し、他ペイン（インスペクタ⇔クイックルック）へ
+ * 同期するフック。`sessionId` 付き書き込みと `sessionSeq` ガードでライブラリ切替時の誤書込を防ぐ。
+ */
+function usePersistAnimTag(itemId: number): (tagName: string | null) => void {
+  const writeSeq = useRef(0);
+  return useCallback(
+    (tagName: string | null) => {
+      const turn = ++writeSeq.current;
+      const { sessionSeq, info } = useLibraryStore.getState();
+      const sessionId = info?.sessionId ?? null;
+      setAssetSettings([itemId], { animTag: tagName ?? '' }, sessionId).then(
+        () => {
+          if (useLibraryStore.getState().sessionSeq !== sessionSeq) return;
+          if (writeSeq.current !== turn) return;
+          bumpRevision();
+        },
+        (error: unknown) => {
+          if (useLibraryStore.getState().sessionSeq !== sessionSeq) return;
+          if (isIpcError(error, 'Conflict')) return;
+          if (writeSeq.current !== turn) return;
+          notify(ja.common.failed(error instanceof Error ? error.message : String(error)));
+        },
+      );
+    },
+    [itemId],
+  );
+}
+
 /** アニメのプレビュー（インスペクタの 220px の枠と、その下の操作の行）。 */
-export function AnimStage({ asset, anim }: { asset: AssetDto; anim: AnimDto }) {
+export function AnimStage({
+  asset,
+  anim,
+  canExport = true,
+}: {
+  asset: AssetDto;
+  anim: AnimDto;
+  canExport?: boolean;
+}) {
+  const onTagChange = usePersistAnimTag(asset.itemId);
+  const onExportSequence = canExport
+    ? (activeTag: string | null) => openPngSequenceDialog(asset.itemId, activeTag)
+    : undefined;
   return (
     <div className={styles.stage}>
       <AnimPlayer
@@ -115,6 +161,8 @@ export function AnimStage({ asset, anim }: { asset: AssetDto; anim: AnimDto }) {
         pixelArt={asset.effective.pixelArt}
         alpha={asset.facts?.image.alpha ?? null}
         initialTag={asset.settings.animTag}
+        onTagChange={onTagChange}
+        onExportSequence={onExportSequence}
       />
     </div>
   );
@@ -128,8 +176,20 @@ export function QuickLookAnim({
   asset,
   anim,
   controls,
+  registerQuickLookKeys = false,
+  canExport = false,
   ...hooks
-}: { asset: AssetDto; anim: AnimDto; controls?: AnimControlsProps } & AnimPlayerHooks) {
+}: {
+  asset: AssetDto;
+  anim: AnimDto;
+  controls?: AnimControlsProps;
+  registerQuickLookKeys?: boolean;
+  canExport?: boolean;
+} & AnimPlayerHooks) {
+  const onTagChange = usePersistAnimTag(asset.itemId);
+  const onExportSequence = canExport
+    ? (activeTag: string | null) => openPngSequenceDialog(asset.itemId, activeTag)
+    : undefined;
   return (
     <div className={styles.fillStage}>
       <AnimPlayer
@@ -137,6 +197,9 @@ export function QuickLookAnim({
         pixelArt={asset.effective.pixelArt}
         alpha={asset.facts?.image.alpha ?? null}
         initialTag={asset.settings.animTag}
+        onTagChange={onTagChange}
+        onExportSequence={onExportSequence}
+        registerQuickLookKeys={registerQuickLookKeys}
         frameHeight="fill"
         controls={controls}
         {...hooks}
@@ -149,7 +212,11 @@ export function QuickLookAnim({
  * インスペクタのプレビューを置き換えるもの（アニメ・フォントの見本）。置き換えないときは null（今のプレビューの枠の
  * まま。帯を作れない・フォントを読めないときもサムネイルに戻る）。
  */
-export function useAssetStage(data: AssetData, loader?: FontLoader): ReactNode | null {
+export function useAssetStage(
+  data: AssetData,
+  loader?: FontLoader,
+  options?: { canExport?: boolean },
+): ReactNode | null {
   const { asset, anim } = data;
   const family = useFontFace(asset?.kind === 'font' ? asset.hash : null, loader);
   if (!asset) {
@@ -163,7 +230,7 @@ export function useAssetStage(data: AssetData, loader?: FontLoader): ReactNode |
     );
   }
   if (asset.kind === 'image' && anim.status === 'ready') {
-    return <AnimStage asset={asset} anim={anim.anim} />;
+    return <AnimStage asset={asset} anim={anim.anim} canExport={options?.canExport ?? true} />;
   }
   return null;
 }

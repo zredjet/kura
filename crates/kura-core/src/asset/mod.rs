@@ -1422,6 +1422,25 @@ mod tests {
         assert_eq!(s.pixel_scale, Some(64));
         assert_eq!(s.pivot, Some(Pivot { x: 7.5, y: -1.0 }));
         assert_eq!(s.anim_tag.as_deref(), Some("走る"));
+        // anim_tag の上書きとクリア（全自動に戻すと行が消える）
+        let change_tag = SettingsPatch {
+            anim_tag: Some(Change::Set("待機".into())),
+            ..SettingsPatch::default()
+        };
+        assert_eq!(set_settings(&conn, &[1], &change_tag, 2).unwrap(), 1);
+        assert_eq!(
+            get(&conn, 1).unwrap().settings.anim_tag.as_deref(),
+            Some("待機")
+        );
+        let clear_all = SettingsPatch {
+            pixel_scale: Some(Change::Clear),
+            pivot: Some(Change::Clear),
+            anim_tag: Some(Change::Clear),
+            ..SettingsPatch::default()
+        };
+        assert_eq!(set_settings(&conn, &[1], &clear_all, 3).unwrap(), 1);
+        assert_eq!(get(&conn, 1).unwrap().settings.anim_tag, None);
+        assert_eq!(settings_rows(&conn), 0);
     }
 
     /// 格子の推定の結果の正規の形（`best` は（格子、列、行、中身のあるセル）。None は候補なし＝空が決まらない）。

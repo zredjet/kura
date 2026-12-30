@@ -359,6 +359,131 @@ describe('AnimPlayer（canvas のアニメのプレビュー）', () => {
     expect(r.last()?.src).toEqual(cells[0]);
     act(() => c.advance(100));
     expect(r.last()?.src).toEqual(cells[1]);
-    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.queryByRole('combobox', { name: t.tag })).toBeNull();
+  });
+
+  describe('M29-2: タグ情報表示・速度／FPS リベース・スクラバー・`,` / `.` コマ送り', () => {
+    it('タグの範囲（1 始まり）・向き・合計時間を選択肢とサマリーに表示し、存在しない永続タグは「すべてのコマ」へ安全にフォールバックする', async () => {
+      const c = fakeClock();
+      const onTagChange = vi.fn();
+      const { rerender } = player({
+        clock: c.clock,
+        draw: recorder().draw,
+        initialTag: 'deleted_tag',
+        onTagChange,
+      });
+      await waitFor(() => expect(c.pending()).toBe(1));
+      const select = screen.getByRole('combobox', { name: t.tag });
+      // 存在しないタグはエラーを出さず「すべてのコマ」にフォールバック
+      expect(select).toHaveValue('');
+      expect(screen.queryByTestId('anim-tag-summary')).toBeNull();
+
+      // 選択肢に範囲・向き・合計時間が含まれる
+      expect(
+        screen.getByRole('option', { name: 'walk（1–4 · 順方向 · 400 ms）' }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('option', { name: 'bounce（5–8 · 往復 · 600 ms）' }),
+      ).toBeInTheDocument();
+
+      // タグ選択で onTagChange が呼ばれ、サマリーが表示される
+      fireEvent.change(select, { target: { value: 'bounce' } });
+      expect(onTagChange).toHaveBeenCalledWith('bounce');
+      expect(screen.getByTestId('anim-tag-summary')).toHaveTextContent('5–8 · 往復 · 600 ms');
+
+      // 外部（クイックルック⇔インスペクタ同期）から initialTag が変わったら追従する
+      rerender(
+        <AnimPlayer
+          source={stripSource(ANIM)}
+          pixelArt={false}
+          alpha={null}
+          initialTag="walk"
+          onTagChange={onTagChange}
+          load={load}
+          clock={c.clock}
+          draw={recorder().draw}
+          reducedMotion={false}
+          dpr={1}
+        />,
+      );
+      expect(select).toHaveValue('walk');
+      expect(screen.getByTestId('anim-tag-summary')).toHaveTextContent('1–4 · 順方向 · 400 ms');
+    });
+
+    it('再生中に速度倍率（0.25×〜2×）や固定 FPS を切り替えてもリベースにより再生位置がジャンプせず、巨大デルタもクランプする', async () => {
+      const c = fakeClock();
+      const r = recorder();
+      player({ clock: c.clock, draw: r.draw });
+      await waitFor(() => expect(c.pending()).toBe(1));
+      // 150ms 進む → 2 コマ目（step 1）のちょうど 50%
+      act(() => c.advance(0));
+      act(() => c.advance(150));
+      expect(screen.getByText('2 / 8')).toBeInTheDocument();
+
+      // 再生中のまま 2×（1 コマ 50ms）へ変更 → step 1 の 50%（残り 25ms）を保つ
+      const speedSelect = screen.getByRole('combobox', { name: t.speed });
+      fireEvent.change(speedSelect, { target: { value: '2' } });
+      act(() => c.advance(20));
+      expect(screen.getByText('2 / 8')).toBeInTheDocument();
+      // さらに 10ms（合計 30ms > 25ms）で初めて 3 コマ目へ進む
+      act(() => c.advance(10));
+      expect(screen.getByText('3 / 8')).toBeInTheDocument();
+
+      // 固定 FPS（12 fps ≒ 83.3ms、2× なので 1 コマ ≒ 41.67ms）へ切り替えても 3 コマ目のまま
+      const fpsSelect = screen.getByRole('combobox', { name: t.fps });
+      fireEvent.change(fpsSelect, { target: { value: '12' } });
+      expect(screen.getByText('3 / 8')).toBeInTheDocument();
+      expect(screen.getByText('83 ms')).toBeInTheDocument();
+
+      // カスタム FPS 入力（24 fps → 42 ms）も反映される
+      fireEvent.change(fpsSelect, { target: { value: 'custom' } });
+      const customInput = screen.getByRole('spinbutton', { name: t.fpsCustomInput });
+      fireEvent.change(customInput, { target: { value: '24' } });
+      expect(screen.getByText('42 ms')).toBeInTheDocument();
+
+      // 1×・元データへ戻してタブ非表示復帰相当の 60,000ms を与えても 500ms クランプ（5 コマ進み）に収まる
+      fireEvent.change(speedSelect, { target: { value: '1' } });
+      fireEvent.change(fpsSelect, { target: { value: 'source' } });
+      // スクラバーで先頭（step 0）へ合わせてから再生再開
+      fireEvent.change(screen.getByRole('slider', { name: t.frameScrubber }), {
+        target: { value: '0' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: t.play }));
+      act(() => c.advance(60_000));
+      // 60,000ms のままなら 60000 % 800 = 0 で 1 / 8 になるが、500ms クランプにより 6 / 8（step 5）になる
+      expect(screen.getByText('6 / 8')).toBeInTheDocument();
+    });
+
+    it('スクラバーで一時停止して任意のフレームへ移動でき、`,` / `.` でアクティブタグ内を 1 コマ送りできる', async () => {
+      const c = fakeClock();
+      const r = recorder();
+      const onExportSequence = vi.fn();
+      player({
+        clock: c.clock,
+        draw: r.draw,
+        initialTag: 'bounce',
+        onExportSequence,
+      });
+      await waitFor(() => expect(c.pending()).toBe(1));
+      act(() => c.advance(0));
+      const slider = screen.getByRole('slider', { name: t.frameScrubber });
+      // bounce（5..8 pingPong）の 1 周は 6 ステップ（0..5）
+      expect(slider).toHaveAttribute('max', '5');
+      // step 3（8 コマ目）へスクラブすると一時停止してそのコマを描く
+      fireEvent.change(slider, { target: { value: '3' } });
+      expect(c.pending()).toBe(0);
+      expect(screen.getByText('8 / 8')).toBeInTheDocument();
+      expect(r.last()?.src).toEqual(cell(7));
+
+      // `.` で次のステップ（折り返しの 7 コマ目）へ、`,` で 8 コマ目へ戻る
+      fireEvent.keyDown(slider, { key: '.' });
+      expect(screen.getByText('7 / 8')).toBeInTheDocument();
+      fireEvent.keyDown(slider, { key: ',' });
+      expect(screen.getByText('8 / 8')).toBeInTheDocument();
+
+      // 連番 PNG 書き出しボタンは現在のアクティブタグを渡す
+      fireEvent.click(screen.getByRole('button', { name: t.exportSequence }));
+      expect(onExportSequence).toHaveBeenCalledWith('bounce');
+    });
   });
 });

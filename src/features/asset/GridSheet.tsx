@@ -301,6 +301,7 @@ export function GridSheet({
                 source={gridSource(url, checked.cells, frameMs)}
                 pixelArt={asset.effective.pixelArt}
                 alpha={asset.facts?.image.alpha ?? null}
+                compact
                 frameHeight={PREVIEW_HEIGHT - CONTROLS_HEIGHT}
                 draw={draw}
                 load={load}

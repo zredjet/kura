@@ -127,7 +127,13 @@ export function QuickLook() {
 
       <div className={styles.stage} data-canvas-stage={item?.kind === 'image' ? 'true' : undefined}>
         {asset && anim && (
-          <QuickLookAnim key={`${anim.hash}:${anim.rev}`} asset={asset} anim={anim} />
+          <QuickLookAnim
+            key={`${anim.hash}:${anim.rev}`}
+            asset={asset}
+            anim={anim}
+            registerQuickLookKeys
+            canExport={!trashView}
+          />
         )}
         {item?.kind === 'image' && !anim && (
           // 元のファイル（ブラウザで表示できない形式は大きいサムネイル）。透過は市松模様、ドット絵は整数倍。

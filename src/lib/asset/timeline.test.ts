@@ -5,14 +5,19 @@ import gridText from '../../../crates/kura-engine/tests/vectors/sprite/grid-cell
 import {
   type AnimTag,
   type Direction,
+  MAX_ANIM_DELTA_MS,
   MAX_FRAMES,
   cellsOnAxis,
+  clampAnimDelta,
   effectiveDuration,
   frameAt,
   gridCells,
+  rebaseElapsed,
   sequence,
   startOfStep,
+  stepDurationMs,
   stripCell,
+  summarizeTag,
   track,
 } from './timeline';
 
@@ -121,6 +126,43 @@ describe('コマの長さと時間軸', () => {
     expect(startOfStep(tr, -1)).toBe(250);
     expect(startOfStep(track([]), 3)).toBe(0);
     expect(frameAt(tr, startOfStep(tr, 3)).step).toBe(3);
+  });
+
+  it('速度倍率・固定 FPS のトラック計算と滑らかな時間リベース（M29-2）', () => {
+    // 1× → 2× でステップ内経過率（50%）を保ったままリベースされる
+    const t1 = track([100, 200, 100, 100]);
+    const t2 = track([100, 200, 100, 100], undefined, { speed: 2 });
+    expect(t2.period).toBe(250);
+    // step 1（[100, 300)）のちょうど半分（elapsed = 200ms）
+    const rebasedFast = rebaseElapsed(t1, 200, t2);
+    // 2× では step 1 が [50, 150) なので半分は 100ms
+    expect(rebasedFast).toBeCloseTo(100, 6);
+    expect(frameAt(t2, rebasedFast)).toEqual({ frame: 1, step: 1 });
+
+    // 元データ → 固定 12 FPS へ切り替えてもステップ内経過率を維持
+    const tFps = track([100, 200, 100, 100], undefined, { fixedFps: 12 });
+    expect(stepDurationMs(200, { fixedFps: 12 })).toBeCloseTo(1000 / 12, 6);
+    const rebasedFps = rebaseElapsed(t1, 200, tFps);
+    expect(rebasedFps).toBeCloseTo((1000 / 12) * 1.5, 6);
+    expect(frameAt(tFps, rebasedFps)).toEqual({ frame: 1, step: 1 });
+
+    // 巨大な rAF デルタはクランプされ、負や NaN は 0 になる
+    expect(clampAnimDelta(60_000)).toBe(MAX_ANIM_DELTA_MS);
+    expect(clampAnimDelta(120)).toBe(120);
+    expect(clampAnimDelta(-10)).toBe(0);
+    expect(clampAnimDelta(Number.NaN)).toBe(0);
+  });
+
+  it('タグの要約（1 始まり範囲・方向・1 周合計時間）を正しく計算する', () => {
+    const s = summarizeTag([100, 50, 0, 200, 100], tag('pingPong', 1, 3));
+    // frames 1..=3（1 始まり 2–4）、steps=[1,2,3,2]、durations=[50,100,200,100] -> 450ms
+    expect(s).toEqual({
+      fromFrame: 2,
+      toFrame: 4,
+      stepCount: 4,
+      direction: 'pingPong',
+      durationMs: 450,
+    });
   });
 });
 

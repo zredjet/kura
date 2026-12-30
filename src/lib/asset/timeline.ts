@@ -22,6 +22,36 @@ export const ZERO_DURATION_MS = 100;
 /** コマの数の上限（kura-engine の `Limits::max_frames`）。 */
 export const MAX_FRAMES = 4096;
 
+/** 再生速度プリセット。 */
+export const SPEED_OPTIONS = [0.25, 0.5, 0.75, 1, 1.5, 2] as const;
+
+/** 固定 FPS プリセット。 */
+export const FPS_PRESETS = [6, 12, 24, 30, 60] as const;
+
+/** カスタム FPS の許容範囲。 */
+export const MIN_CUSTOM_FPS = 1;
+export const MAX_CUSTOM_FPS = 120;
+
+/** バックグラウンド復帰時などの巨大な rAF 経過時間クランプ上限（ms）。 */
+export const MAX_ANIM_DELTA_MS = 500;
+
+/** トラック生成のタイミング上書き。 */
+export interface TrackOptions {
+  /** 再生速度倍率（正の有限数。省けば 1）。 */
+  speed?: number;
+  /** 固定 FPS 上書き（null / 省略は元データのコマ時間を使用）。 */
+  fixedFps?: number | null;
+}
+
+/** タグの要約情報（1 始まりの範囲・ステップ数・向き・1 周合計時間）。 */
+export interface TagSummary {
+  fromFrame: number;
+  toFrame: number;
+  stepCount: number;
+  direction: Direction;
+  durationMs: number;
+}
+
 /**
  * 1 周分のコマの番号の列。ピンポンは端を重ねない（1..4 なら 1 2 3 4 3 2 → 1 …）。
  * タグの範囲はコマの数で切り、逆向きの範囲は入れ替える。範囲がコマの外なら先頭のコマだけ。
@@ -51,6 +81,26 @@ export function effectiveDuration(ms: number): number {
   return Number.isFinite(ms) && ms > 0 ? ms : ZERO_DURATION_MS;
 }
 
+/** 固定 FPS と再生速度を反映した 1 ステップの実効時間（ms）。 */
+export function stepDurationMs(rawDurationMs: number, options?: TrackOptions): number {
+  const fixedFps = options?.fixedFps;
+  const base =
+    fixedFps !== null && fixedFps !== undefined && Number.isFinite(fixedFps) && fixedFps > 0
+      ? 1000 / fixedFps
+      : effectiveDuration(rawDurationMs);
+  const speed =
+    options?.speed !== undefined && Number.isFinite(options.speed) && options.speed > 0
+      ? options.speed
+      : 1;
+  return base / speed;
+}
+
+/** rAF の 1 ティック経過時間を安全にクランプする（タブ非表示復帰時の巨大ジャンプ防止）。 */
+export function clampAnimDelta(rawDeltaMs: number, maxDeltaMs = MAX_ANIM_DELTA_MS): number {
+  if (!Number.isFinite(rawDeltaMs) || rawDeltaMs <= 0) return 0;
+  return Math.min(rawDeltaMs, maxDeltaMs);
+}
+
 export interface Track {
   /** 再生するコマの番号の列（1 周分）。 */
   steps: number[];
@@ -60,16 +110,64 @@ export interface Track {
   period: number;
 }
 
-/** コマごとの表示時間とタグから、1 周分の時刻の表を作る。 */
-export function track(durations: readonly number[], tag?: AnimTag): Track {
+/** コマごとの表示時間とタグ（および任意の速度・固定 FPS）から、1 周分の時刻の表を作る。 */
+export function track(durations: readonly number[], tag?: AnimTag, options?: TrackOptions): Track {
   const steps = sequence(durations.length, tag);
   const starts: number[] = [];
   let t = 0;
   for (const f of steps) {
     starts.push(t);
-    t += effectiveDuration(durations[f] ?? 0);
+    t += stepDurationMs(durations[f] ?? 0, options);
   }
   return { steps, starts, period: t };
+}
+
+/** トラック内の `step` 番目のステップの長さ（ms）。 */
+export function stepDurationAt(tr: Track, step: number): number {
+  if (step < 0 || step >= tr.starts.length) return 0;
+  const start = tr.starts[step] ?? 0;
+  const end = tr.starts[step + 1] ?? tr.period;
+  return Math.max(0, end - start);
+}
+
+/**
+ * 速度倍率や固定 FPS を切り替えたときに、現在のステップ内経過率（fraction）を保ったまま
+ * 新しいトラック上の経過時間へリベースする（再生位置が前後にジャンプしない）。
+ */
+export function rebaseElapsed(oldTrack: Track, oldElapsedMs: number, newTrack: Track): number {
+  if (
+    oldTrack.steps.length === 0 ||
+    newTrack.steps.length === 0 ||
+    !(oldTrack.period > 0) ||
+    !(newTrack.period > 0) ||
+    !Number.isFinite(oldElapsedMs)
+  ) {
+    return 0;
+  }
+  const wrapped = ((oldElapsedMs % oldTrack.period) + oldTrack.period) % oldTrack.period;
+  const { step } = frameAt(oldTrack, wrapped);
+  const oldStart = oldTrack.starts[step] ?? 0;
+  const oldDur = stepDurationAt(oldTrack, step);
+  const frac = oldDur > 0 ? Math.min(1, Math.max(0, (wrapped - oldStart) / oldDur)) : 0;
+  const targetStep = Math.min(step, newTrack.steps.length - 1);
+  const newStart = newTrack.starts[targetStep] ?? 0;
+  const newDur = stepDurationAt(newTrack, targetStep);
+  return newStart + frac * newDur;
+}
+
+/** タグの表示用サマリー（1 始まり範囲・方向・1 周合計時間）。 */
+export function summarizeTag(durations: readonly number[], tag: AnimTag): TagSummary {
+  const count = durations.length;
+  const lo = count > 0 ? Math.max(0, Math.min(tag.from, tag.to, count - 1)) : 0;
+  const hi = count > 0 ? Math.min(count - 1, Math.max(tag.from, tag.to)) : 0;
+  const tr = track(durations, tag);
+  return {
+    fromFrame: count > 0 ? lo + 1 : 0,
+    toFrame: count > 0 ? hi + 1 : 0,
+    stepCount: tr.steps.length,
+    direction: tag.direction,
+    durationMs: Math.round(tr.period),
+  };
 }
 
 /** 経過時間 `elapsedMs` に出すコマの番号と、列の中の位置（周期で回る。負の時間は前の周）。 */

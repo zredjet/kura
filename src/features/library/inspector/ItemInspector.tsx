@@ -63,7 +63,8 @@ export function ItemInspector({
   const tagIds = useMemo(() => new Set(detail?.tags.map((tag) => tag.id) ?? []), [detail]);
   // 素材の欄（M11）：アニメ・フォントの見本はプレビューの枠を置き換える
   const assetData = useAssetData(id);
-  const assetStage = useAssetStage(assetData);
+  const canExport = editable && detail !== null && detail.trashedAt === null;
+  const assetStage = useAssetStage(assetData, undefined, { canExport });
 
   if (!detail) {
     return null;
@@ -115,7 +116,7 @@ export function ItemInspector({
         )}
       </div>
 
-      <AssetSection data={assetData} item={item} audition={audition} />
+      <AssetSection data={assetData} item={item} audition={audition} canExport={canExport} />
 
       {!trashed && (
         <CreditSection
