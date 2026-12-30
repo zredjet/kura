@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 
 /** 設定画面のタブ。 */
-export type SettingsTab = 'general' | 'library' | 'downloads' | 'licenses';
+export type SettingsTab = 'general' | 'library' | 'downloads' | 'models' | 'licenses';
 
 interface SettingsState {
   open: boolean;

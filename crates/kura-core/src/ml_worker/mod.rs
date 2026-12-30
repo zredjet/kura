@@ -50,7 +50,7 @@ const SELF_DEADLINE_EXIT: i32 = 75;
 /// 要求 JSON ヘッダを読み取るまでの初期確保上限（16 MiB）。
 const REQUEST_ALLOWANCE: u64 = 16 << 20;
 
-/// M26 第 1 弾の ML マスク生成器識別子。
+/// ML マスク／修復生成器の識別子（M26 Vision + M32b Core ML）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MlGenerator {
     /// Apple Vision `VNGenerateForegroundInstanceMaskRequest`（被写体・背景削除）。
@@ -59,14 +59,31 @@ pub enum MlGenerator {
     /// Apple Vision `VNGeneratePersonSegmentationRequest`（人物選択）。
     #[serde(rename = "vision.person/1")]
     Person,
+    /// Core ML LaMa 修復（`LaMa512.mlpackage`、M32b-2）。
+    #[serde(rename = "coreml.lama/1")]
+    Lama,
+    /// Core ML SAM 2.1 クリック選択（`apple/coreml-sam2.1-tiny`、M32b-3）。
+    #[serde(rename = "coreml.sam2/1")]
+    Sam2,
+    /// Core ML BiRefNet 高品質切り抜き（`Thuul/birefnet-lite-coreml`、M32b-4）。
+    #[serde(rename = "coreml.birefnet/1")]
+    BiRefNet,
 }
 
 impl MlGenerator {
+    /// 仕様・台帳上の固定識別子文字列（[`Self::as_str`] と同値）。
+    pub const fn id(self) -> &'static str {
+        self.as_str()
+    }
+
     /// 仕様・台帳上の固定識別子文字列。
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Foreground => "vision.foreground/1",
             Self::Person => "vision.person/1",
+            Self::Lama => "coreml.lama/1",
+            Self::Sam2 => "coreml.sam2/1",
+            Self::BiRefNet => "coreml.birefnet/1",
         }
     }
 
@@ -75,8 +92,31 @@ impl MlGenerator {
         match s {
             "vision.foreground/1" => Some(Self::Foreground),
             "vision.person/1" => Some(Self::Person),
+            "coreml.lama/1" => Some(Self::Lama),
+            "coreml.sam2/1" => Some(Self::Sam2),
+            "coreml.birefnet/1" => Some(Self::BiRefNet),
             _ => None,
         }
+    }
+
+    /// Core ML 外部モデルを使う生成器か。
+    pub const fn is_coreml(self) -> bool {
+        matches!(self, Self::Lama | Self::Sam2 | Self::BiRefNet)
+    }
+
+    /// 必要な Core ML モデル ID（Apple Vision は `None`）。
+    pub const fn requires_model_id(self) -> Option<crate::ml_models::MlModelId> {
+        match self {
+            Self::Foreground | Self::Person => None,
+            Self::Lama => Some(crate::ml_models::MlModelId::Lama),
+            Self::Sam2 => Some(crate::ml_models::MlModelId::Sam2),
+            Self::BiRefNet => Some(crate::ml_models::MlModelId::BiRefNet),
+        }
+    }
+
+    /// 現行ビルドで推論ランナーが実装済みか（M32b-1 時点では Vision 2 種のみ、Core ML は M32b-2..4 で有効化）。
+    pub const fn is_implemented(self) -> bool {
+        matches!(self, Self::Foreground | Self::Person)
     }
 }
 
@@ -229,6 +269,12 @@ pub enum MlWorkerError {
 
 /// 親側（`kura-core` エディタ・テスト）が ML マスク生成を依頼する OS 非依存トレイト。
 pub trait MlMaskProvider: Send + Sync {
+    /// 指定生成器をこのプロバイダが実行できるか（既定では [`MlGenerator::is_implemented`]）。
+    /// バッチ・エディタがデコードやワーカー起動の前に未実装生成器を早期スキップするために使う。
+    fn supports(&self, generator: MlGenerator) -> bool {
+        generator.is_implemented()
+    }
+
     /// 要求に従い、等倍の決定的 `Gray8` マスク PNG を生成する。
     fn generate_mask(
         &self,
@@ -342,14 +388,26 @@ mod tests {
 
     #[test]
     fn generator_round_trips() {
-        assert_eq!(
-            MlGenerator::parse(MlGenerator::Foreground.as_str()),
-            Some(MlGenerator::Foreground)
-        );
-        assert_eq!(
-            MlGenerator::parse(MlGenerator::Person.as_str()),
-            Some(MlGenerator::Person)
-        );
+        use crate::ml_models::MlModelId;
+
+        for (generator, expected_coreml, expected_model, expected_impl) in [
+            (MlGenerator::Foreground, false, None, true),
+            (MlGenerator::Person, false, None, true),
+            (MlGenerator::Lama, true, Some(MlModelId::Lama), false),
+            (MlGenerator::Sam2, true, Some(MlModelId::Sam2), false),
+            (
+                MlGenerator::BiRefNet,
+                true,
+                Some(MlModelId::BiRefNet),
+                false,
+            ),
+        ] {
+            assert_eq!(generator.id(), generator.as_str());
+            assert_eq!(MlGenerator::parse(generator.as_str()), Some(generator));
+            assert_eq!(generator.is_coreml(), expected_coreml);
+            assert_eq!(generator.requires_model_id(), expected_model);
+            assert_eq!(generator.is_implemented(), expected_impl);
+        }
         assert_eq!(MlGenerator::parse("unknown/1"), None);
     }
 }

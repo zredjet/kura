@@ -19,6 +19,7 @@ pub mod items;
 pub mod jobs;
 pub mod library;
 pub mod media;
+pub mod ml_models;
 pub mod ml_worker;
 pub mod near_dup;
 pub mod playback;

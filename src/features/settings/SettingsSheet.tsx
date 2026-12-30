@@ -40,6 +40,7 @@ import { usePlayerStore } from '../player/playerStore';
 import { createNew, openOther } from '../sidebar/LibrarySwitcher';
 import { CacheUsage } from './CacheUsage';
 import { integritySummary } from './integrity';
+import { ModelsTab } from './ModelsTab';
 import styles from './Settings.module.css';
 
 const t = ja.settings;
@@ -68,6 +69,7 @@ export function SettingsSheet() {
     { value: 'general', label: t.tabs.general },
     { value: 'library', label: t.tabs.library },
     { value: 'downloads', label: t.tabs.downloads },
+    { value: 'models', label: t.tabs.models },
     { value: 'licenses', label: t.tabs.licenses },
   ];
   return (
@@ -82,6 +84,7 @@ export function SettingsSheet() {
         {tab === 'general' && <GeneralTab />}
         {tab === 'library' && <LibraryTab key={libraryKey} libraryKey={libraryKey} />}
         {tab === 'downloads' && <DownloadsTab />}
+        {tab === 'models' && <ModelsTab />}
         {tab === 'licenses' && <LicensesTab />}
       </div>
       <div className={styles.actions}>

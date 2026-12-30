@@ -64,6 +64,11 @@ pub trait EngineFactory: Send + Sync {
     fn ml_mask_provider(&self) -> Option<Arc<dyn crate::ml_worker::MlMaskProvider>> {
         None
     }
+    /// Core ML モデル管理主体（M32b-1。`src-tauri` は `<app_support>/models` を指す `MlModelManager`）。
+    /// 既定は `None`（OS 非依存テスト・既定ファクトリ用）。
+    fn ml_model_manager(&self) -> Option<Arc<crate::ml_models::MlModelManager>> {
+        None
+    }
 }
 
 /// 水平線検出の提案結果（`image.rotate` の時計回り正の補正角［度］と信頼度 `0.0..=1.0`）。
@@ -133,6 +138,8 @@ pub struct EngineServices {
     horizon: OnceLock<Option<Arc<dyn HorizonDetector>>>,
     /// ML マスク生成プロバイダ（ファクトリから遅延取得。M26 段 3）。
     ml_provider: OnceLock<Option<Arc<dyn crate::ml_worker::MlMaskProvider>>>,
+    /// Core ML モデル管理主体（ファクトリから遅延取得。M32b-1）。
+    ml_models: OnceLock<Option<Arc<crate::ml_models::MlModelManager>>>,
     /// アプリ全体で ML 推論の実行枠（同時 1 本）を優先度付きで調停するキュー（M32a）。
     ml_arbiter: Arc<MlArbiter>,
     /// テストの割り込み（保存の流れの途中の段。保存のジョブの割り込みと同じもの。M13 段 3 の検証の直し）。
@@ -195,6 +202,7 @@ impl EngineServices {
             closing: CancelFlag::default(),
             horizon: OnceLock::new(),
             ml_provider: OnceLock::new(),
+            ml_models: OnceLock::new(),
             ml_arbiter: Arc::new(MlArbiter::new()),
             #[cfg(test)]
             hook: Mutex::new(None),
@@ -212,6 +220,13 @@ impl EngineServices {
     pub fn ml_mask_provider(&self) -> Option<Arc<dyn crate::ml_worker::MlMaskProvider>> {
         self.ml_provider
             .get_or_init(|| self.factory.ml_mask_provider())
+            .clone()
+    }
+
+    /// Core ML モデル管理主体（環境が提供していなければ `None`。M32b-1）。
+    pub fn ml_models(&self) -> Option<Arc<crate::ml_models::MlModelManager>> {
+        self.ml_models
+            .get_or_init(|| self.factory.ml_model_manager())
             .clone()
     }
 

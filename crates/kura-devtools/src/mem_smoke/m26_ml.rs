@@ -1110,6 +1110,10 @@ pub(super) fn photo_24mp_m26_ml_subject_stays_within_budget() {
             input_path: in_raw.to_string_lossy().into_owned(),
             output_path: out_png.to_string_lossy().into_owned(),
             deadline_ms: 30_000,
+            output_kind: kura_core::ml_worker::wire::MlOutputKind::MaskGray8,
+            model_dir: None,
+            mask_path: None,
+            embedding_dir: None,
         };
         let mut req_bytes = Vec::new();
         kura_core::ml_worker::wire::write_request(&mut req_bytes, &req).unwrap();

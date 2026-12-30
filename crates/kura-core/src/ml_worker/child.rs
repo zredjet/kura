@@ -19,7 +19,8 @@ use kura_engine::value::{Image, ImageMeta, PixelFormat, Raster, Value};
 
 use super::resize::resize_gray8_bilinear;
 use super::wire::{
-    self, MAX_DIM, MAX_PIXELS, ReplyHead, ReplyStatus, RequestError, RequestHead, WireErrorCode,
+    self, MAX_DIM, MAX_PIXELS, MlOutputKind, ReplyHead, ReplyStatus, RequestError, RequestHead,
+    WireErrorCode,
 };
 use super::{MEMORY_LIMIT, MlBackend, MlBackendError, MlGenerator, alloc_limit_bytes};
 use crate::codec_ext::svg_worker::AllocMeter;
@@ -70,6 +71,8 @@ pub fn serve_request(
                 os_version: meta.os_version,
                 compute_device: meta.compute_device,
                 elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                output_kind: req.output_kind,
+                bbox: None,
                 error_code: None,
                 message: None,
             },
@@ -85,6 +88,8 @@ pub fn serve_request(
                 os_version: meta.os_version,
                 compute_device: meta.compute_device,
                 elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                output_kind: req.output_kind,
+                bbox: None,
                 error_code: None,
                 message: None,
             },
@@ -127,6 +132,18 @@ fn execute(
             format!("未対応の ML 生成器です: {}", req.generator),
         )
     })?;
+    if !generator.is_implemented() {
+        return Err((
+            WireErrorCode::Unsupported,
+            format!("ML 生成器 {} はこのビルドでは未実装です", req.generator),
+        ));
+    }
+    if req.output_kind != MlOutputKind::MaskGray8 {
+        return Err((
+            WireErrorCode::Unsupported,
+            format!("出力種別 {:?} はこのビルドでは未対応です", req.output_kind),
+        ));
+    }
     if !req.params.is_object() {
         return Err((
             WireErrorCode::Invalid,
@@ -164,6 +181,15 @@ fn execute(
     }
     validate_input_path(input_path, expected_input_bytes)?;
     validate_output_parent(output_path)?;
+    if let Some(model_dir) = req.model_dir.as_deref() {
+        validate_optional_dir(Path::new(model_dir), "モデルディレクトリ")?;
+    }
+    if let Some(mask_path) = req.mask_path.as_deref() {
+        validate_optional_file(Path::new(mask_path), "補助マスクファイル")?;
+    }
+    if let Some(embedding_dir) = req.embedding_dir.as_deref() {
+        validate_optional_dir(Path::new(embedding_dir), "埋め込みディレクトリ")?;
+    }
 
     // 入力読込の前に AllocMeter 上限を `max(input_bytes + w*h, w*h*3) + 64 MiB` へ引き上げる
     if let Some(m) = meter {
@@ -361,6 +387,42 @@ fn validate_output_parent(output_path: &Path) -> Result<(), (WireErrorCode, Stri
     Ok(())
 }
 
+fn validate_optional_dir(path: &Path, label: &str) -> Result<(), (WireErrorCode, String)> {
+    if !path.is_absolute() {
+        return Err((
+            WireErrorCode::Invalid,
+            format!("{label}は絶対パスである必要があります"),
+        ));
+    }
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| (WireErrorCode::Io, format!("{label}を確認できません: {e}")))?;
+    if !meta.file_type().is_dir() {
+        return Err((
+            WireErrorCode::Invalid,
+            format!("{label}が通常ディレクトリではありません（シンボリックリンク不可）"),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_optional_file(path: &Path, label: &str) -> Result<(), (WireErrorCode, String)> {
+    if !path.is_absolute() {
+        return Err((
+            WireErrorCode::Invalid,
+            format!("{label}は絶対パスである必要があります"),
+        ));
+    }
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| (WireErrorCode::Io, format!("{label}を確認できません: {e}")))?;
+    if !meta.file_type().is_file() {
+        return Err((
+            WireErrorCode::Invalid,
+            format!("{label}が通常ファイルではありません（シンボリックリンク不可）"),
+        ));
+    }
+    Ok(())
+}
+
 fn map_backend_error(e: MlBackendError) -> (WireErrorCode, String) {
     match e {
         MlBackendError::Unsupported(m) => (WireErrorCode::Unsupported, m),
@@ -448,6 +510,10 @@ mod tests {
             input_path: in_path.to_string_lossy().into_owned(),
             output_path: out_path.to_string_lossy().into_owned(),
             deadline_ms: 5_000,
+            output_kind: MlOutputKind::MaskGray8,
+            model_dir: None,
+            mask_path: None,
+            embedding_dir: None,
         };
         let mut req_bytes = Vec::new();
         wire::write_request(&mut req_bytes, &req).unwrap();

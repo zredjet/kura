@@ -1861,22 +1861,28 @@ impl BatchHandler {
             return Ok(Flow::Go(out));
         }
 
-        // 未キャッシュのスロットに対して生成器・プロバイダを事前検証する
-        for &idx in &missed {
-            let slot = &recipe.ml_inputs[idx];
-            if MlGenerator::parse(&slot.generator).is_none() {
-                return Err(Skip::skipped(
-                    "Unsupported",
-                    format!("この環境は ML 生成器 {} に対応していません", slot.generator),
-                ));
-            }
-        }
+        // 未キャッシュのスロットに対してプロバイダおよび生成器の実装有無をデコード・ワーカー起動前に事前検証する
         let Some(provider) = self.engine.ml_mask_provider() else {
             return Err(Skip::skipped(
                 "Unavailable",
                 "この環境では機械学習のマスク生成に対応していません".into(),
             ));
         };
+        for &idx in &missed {
+            let slot = &recipe.ml_inputs[idx];
+            let Some(gen_id) = MlGenerator::parse(&slot.generator) else {
+                return Err(Skip::skipped(
+                    "Unsupported",
+                    format!("この環境は ML 生成器 {} に対応していません", slot.generator),
+                ));
+            };
+            if !provider.supports(gen_id) {
+                return Err(Skip::skipped(
+                    "Unsupported",
+                    format!("この環境は ML 生成器 {} に対応していません", slot.generator),
+                ));
+            }
+        }
 
         let est = runtime
             .bulk(|e| e.estimate(&head_plan, &est_spec, None))
@@ -2071,8 +2077,13 @@ impl BatchHandler {
                     return Err(Skip::skipped(
                         "NotApplicable",
                         match generator {
-                            MlGenerator::Foreground => "被写体が見つかりませんでした".into(),
+                            MlGenerator::Foreground | MlGenerator::BiRefNet => {
+                                "被写体が見つかりませんでした".into()
+                            }
                             MlGenerator::Person => "人物が見つかりませんでした".into(),
+                            MlGenerator::Lama | MlGenerator::Sam2 => {
+                                "対象が見つかりませんでした".into()
+                            }
                         },
                     ));
                 }

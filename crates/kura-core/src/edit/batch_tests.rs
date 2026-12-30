@@ -6974,3 +6974,68 @@ fn ml_batch_with_bindings_on_edited_head_with_fixed_input_saves() {
     assert!(calls.load(Ordering::SeqCst) >= 1);
     assert_consistent(&env.lib);
 }
+
+/// M32b-1 回帰：未実装の Core ML 生成器（`coreml.birefnet/1`）を使うレシピは、
+/// デコードやワーカー（`MlMaskProvider::generate_mask`）を起動せずに早期 `Unsupported` でスキップされること
+/// （Gemini M6 / Codex M8 / Claude M7）。
+#[test]
+fn ml_batch_unimplemented_birefnet_skips_early_without_invoking_worker() {
+    let (provider, calls) = FakeBatchMlProvider::fixed_box();
+    let env = BatchEnv::with_ml(Arc::new(provider), Hooks::default(), None);
+    let mut g = Graph::new_single();
+    let slot_digest = kura_engine::recipe::ml_slot_digest("subject_mask");
+    g.inputs.push(kura_engine::doc::InputSlot {
+        id: InputId(1),
+        role: kura_engine::doc::InputRole::Fixed { hash: slot_digest },
+        decode: DecodeOptions::default(),
+    });
+    g.nodes.push(kura_engine::doc::Node {
+        id: NodeId(1),
+        op: "mask.erase".into(),
+        v: 1,
+        params: json!({ "opacity": 1.0 }),
+        inputs: vec![
+            kura_engine::doc::PortRef::Input { id: InputId(0) },
+            kura_engine::doc::PortRef::Input { id: InputId(1) },
+        ],
+        seed: 0,
+        enabled: true,
+        meta: None,
+    });
+    g.next_id = 2;
+    g.outputs[0].from = kura_engine::doc::PortRef::Node { id: NodeId(1) };
+    let recipe = kura_engine::recipe::Recipe {
+        name: "BiRefNet 切り抜き（未実装）".into(),
+        description: String::new(),
+        kind: kura_engine::recipe::RecipeKind::Each,
+        graph: g,
+        bindings: Vec::new(),
+        ml_inputs: vec![kura_engine::recipe::MlInputSlot {
+            slot: "subject_mask".into(),
+            generator: "coreml.birefnet/1".into(),
+            params_json: json!({}),
+            decode: DecodeOptions::default(),
+        }],
+        pre_steps: Vec::new(),
+    };
+    let rec_id = env
+        .lib
+        .db()
+        .write(move |tx| recipes::insert(tx, &recipe, 1))
+        .unwrap();
+    let (item, _) = env.png(901);
+
+    let job = env.run(rec_id, &[item], BatchMode::Overwrite);
+    assert_done(&job);
+    let rows = env.rows(job.id);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, item);
+    assert_eq!(rows[0].1, "skipped");
+    assert_eq!(rows[0].2.as_deref(), Some("Unsupported"));
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "未実装生成器ではワーカーを 1 回も起動してはならない"
+    );
+    assert_consistent(&env.lib);
+}

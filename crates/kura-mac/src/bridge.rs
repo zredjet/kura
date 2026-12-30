@@ -17,10 +17,12 @@
 //!   越えると abort）。panic したら中止とみなす。
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
 use std::ptr::NonNull;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use kura_engine::Monitor;
 use kura_engine::codec::platform::BackendError;
@@ -29,6 +31,8 @@ use crate::abi::{ABI, AacSettingsC, AudioInfoC, ImageFrameC, ImageInfoC, rust_la
 
 /// `kura_cancel_fn`。
 type CancelFn = extern "C" fn(*mut c_void) -> bool;
+/// `kura_progress_fn`。
+type ProgressFn = extern "C" fn(*mut c_void, i64, i64);
 
 unsafe extern "C" {
     fn kura_ffi_abi() -> u32;
@@ -170,6 +174,24 @@ unsafe extern "C" {
     ) -> i32;
     fn kura_ml_mask_close(handle: *mut c_void);
     fn kura_ml_env_info(os_buf: *mut u8, os_cap: i64, dev_buf: *mut u8, dev_cap: i64) -> i32;
+
+    fn kura_ml_compile_model(
+        src_mlpackage: *const c_char,
+        dst_mlmodelc: *const c_char,
+        err: *mut u8,
+        err_cap: i64,
+    ) -> i32;
+    fn kura_ml_download_file(
+        url: *const c_char,
+        dest_path: *const c_char,
+        max_bytes: i64,
+        progress: Option<ProgressFn>,
+        progress_ctx: *mut c_void,
+        cancel: Option<CancelFn>,
+        cancel_ctx: *mut c_void,
+        err: *mut u8,
+        err_cap: i64,
+    ) -> i32;
 }
 
 /// エラーの文言を受け取る領域の大きさ。
@@ -784,6 +806,107 @@ pub(crate) fn ml_env_info() -> (String, String) {
         .map(|c| c.to_string_lossy().into_owned())
         .unwrap_or_else(|_| "Apple Vision".into());
     (os, dev)
+}
+
+/// Core ML `.mlpackage` を `.mlmodelc` へコンパイルして `dst_mlmodelc` へ配置する（`kura_ml_compile_model`）。
+pub(crate) fn ml_compile_model(
+    src_mlpackage: &Path,
+    dst_mlmodelc: &Path,
+) -> Result<(), BackendError> {
+    if let Err(msg) = check_abi() {
+        return Err(BackendError::Invalid(msg));
+    }
+    let src_c = path_to_cstring(src_mlpackage, "コンパイル元パス")?;
+    let dst_c = path_to_cstring(dst_mlmodelc, "コンパイル先パス")?;
+    let mut err = ErrBuf::new();
+    // SAFETY: `src_c`・`dst_c` は NUL 終端 UTF-8 文字列、`err` は `err.cap()` バイト書き込み可能。
+    let status =
+        unsafe { kura_ml_compile_model(src_c.as_ptr(), dst_c.as_ptr(), err.ptr(), err.cap()) };
+    err.check(status)
+}
+
+/// `AtomicBool` ベースの中止確認トランポリン（パニックは中止扱いで握りつぶし FFI 越境を防ぐ）。
+extern "C" fn cancel_atomic_trampoline(ctx: *mut c_void) -> bool {
+    if ctx.is_null() {
+        return false;
+    }
+    // SAFETY: `ctx` は `ml_download_file` がスタック上で渡した `&AtomicBool` で、呼び出し中のみ生存し `Sync`。
+    let flag: &AtomicBool = unsafe { &*ctx.cast_const().cast::<AtomicBool>() };
+    catch_unwind(AssertUnwindSafe(|| flag.load(Ordering::Acquire))).unwrap_or(true)
+}
+
+struct ProgressCtx<'a> {
+    cb: &'a mut (dyn FnMut(u64, u64) + Send),
+    last_received: u64,
+}
+
+/// 進捗コールバックのトランポリン（Swift の直列 `OperationQueue` からのみ呼ばれる）。
+extern "C" fn progress_trampoline(ctx: *mut c_void, received: i64, total: i64) {
+    if ctx.is_null() {
+        return;
+    }
+    // SAFETY: `ctx` は `ml_download_file` がスタック上で渡した `&mut ProgressCtx`（内部閉包は `Send`）で、
+    // Swift の `URLSession` 直列委譲キュー（`maxConcurrentOperationCount = 1`）から順次のみ呼ばれ、
+    // Swift 側は最終進捗完了およびキュー停止同期を終えてから `kura_ml_download_file` を返却する。
+    let state: &mut ProgressCtx<'_> = unsafe { &mut *ctx.cast::<ProgressCtx<'_>>() };
+    let got = u64::try_from(received).unwrap_or(0);
+    let tot = u64::try_from(total).unwrap_or(0);
+    state.last_received = got;
+    let _ = catch_unwind(AssertUnwindSafe(|| (state.cb)(got, tot)));
+}
+
+/// HTTPS URL から `dest` へストリーミング取得する（`kura_ml_download_file`）。
+pub(crate) fn ml_download_file(
+    url: &str,
+    dest: &Path,
+    max_bytes: u64,
+    on_progress: &mut (dyn FnMut(u64, u64) + Send),
+    cancel: &AtomicBool,
+) -> Result<u64, BackendError> {
+    if let Err(msg) = check_abi() {
+        return Err(BackendError::Invalid(msg));
+    }
+    let url_c = CString::new(url)
+        .map_err(|_| BackendError::Invalid("URL に NUL 文字が含まれています".into()))?;
+    let dest_c = path_to_cstring(dest, "保存先パス")?;
+    let max_i64 = i64::try_from(max_bytes)
+        .map_err(|_| BackendError::Limit("ダウンロード上限が大きすぎます".into()))?;
+
+    let mut progress_state = ProgressCtx {
+        cb: on_progress,
+        last_received: 0,
+    };
+    let progress_ctx = std::ptr::from_mut(&mut progress_state).cast::<c_void>();
+    let cancel_ctx = std::ptr::from_ref(cancel).cast_mut().cast::<c_void>();
+    let mut err = ErrBuf::new();
+    // SAFETY: `url_c`・`dest_c` は NUL 終端、`progress_ctx`・`cancel_ctx` は同期 FFI 呼び出し中のみ生存、
+    // `err` は `err.cap()` バイト書き込み可能。
+    let status = unsafe {
+        kura_ml_download_file(
+            url_c.as_ptr(),
+            dest_c.as_ptr(),
+            max_i64,
+            Some(progress_trampoline),
+            progress_ctx,
+            Some(cancel_atomic_trampoline),
+            cancel_ctx,
+            err.ptr(),
+            err.cap(),
+        )
+    };
+    err.check(status)?;
+    let written = std::fs::symlink_metadata(dest)
+        .map(|m| m.len())
+        .unwrap_or(progress_state.last_received);
+    Ok(written)
+}
+
+fn path_to_cstring(path: &Path, label: &str) -> Result<CString, BackendError> {
+    let s = path
+        .to_str()
+        .ok_or_else(|| BackendError::Invalid(format!("{label}が UTF-8 で表せません")))?;
+    CString::new(s)
+        .map_err(|_| BackendError::Invalid(format!("{label}に NUL 文字が含まれています")))
 }
 
 #[cfg(test)]

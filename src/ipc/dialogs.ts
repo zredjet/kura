@@ -114,6 +114,11 @@ export function pickProjectFolder(title: string): Promise<string | null> {
   return open({ title, directory: true, multiple: false });
 }
 
+/** ローカルの Core ML モデル（`.mlpackage` / `.mlmodelc` を含むフォルダ）を選ぶ。キャンセルなら null（M32b-1）。 */
+export function pickModelFolder(title: string): Promise<string | null> {
+  return open({ title, directory: true, multiple: false });
+}
+
 /** クレジットの一覧の保存先を選ぶ（`defaultPath` はプロジェクトのフォルダの CREDITS.md など）。キャンセルなら null。 */
 export function pickCreditsPath(
   title: string,

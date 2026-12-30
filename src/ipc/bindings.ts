@@ -680,6 +680,22 @@ export const commands = {
 	fontsImportSystem: (path: string) => typedError<ImportedFontDto, AppError>(__TAURI_INVOKE("fonts_import_system", { path })),
 	/**  開いているライブラリ内のフォントアイテム一覧と文字レイヤー対応可否を返す（M25 段 4・段 5）。 */
 	fontsListLibrary: () => typedError<LibraryFontDto[], AppError>(__TAURI_INVOKE("fonts_list_library")),
+	/**  ビルトイン Vision と全 Core ML モデルの一覧・導入状態・合計容量を返す。 */
+	mlModelsList: () => typedError<MlModelsSnapshotDto, AppError>(__TAURI_INVOKE("ml_models_list")),
+	/**
+	 *  指定 Core ML モデルのダウンロードをバックグラウンドスレッドで開始し、割り当てた `runId` を返す。
+	 *  進捗と完了／中止／失敗は同一 `runId` 付きで `ml-model-progress` イベントへ通知する。
+	 */
+	mlModelsDownload: (modelId: string) => typedError<number, AppError>(__TAURI_INVOKE("ml_models_download", { modelId })),
+	/**  進行中の Core ML モデル操作へ中止フラグを立てる。実際に進行中の操作があれば `true`。 */
+	mlModelsCancel: (modelId: string) => typedError<boolean, AppError>(__TAURI_INVOKE("ml_models_cancel", { modelId })),
+	/**
+	 *  オフラインのローカルフォルダから Core ML モデルを厳密 SHA-256 検証・導入して更新後のモデル情報を返す。
+	 *  進行中・終端の状態は `ml-model-progress` イベントへも通知し、タブ再オープン時の固着を防ぐ。
+	 */
+	mlModelsImportLocal: (modelId: string, path: string) => typedError<MlModelEntryDto, AppError>(__TAURI_INVOKE("ml_models_import_local", { modelId, path })),
+	/**  導入済み Core ML モデルを削除する（ダウンロード中・推論中は `Busy` を返す）。 */
+	mlModelsDelete: (modelId: string) => typedError<null, AppError>(__TAURI_INVOKE("ml_models_delete", { modelId })),
 };
 
 /** Events */
@@ -689,6 +705,7 @@ export const events = {
 	dragoutEnded: makeEvent<DragOutEnded>("dragout://ended"),
 	jobProgress: makeEvent<JobProgress>("job://progress"),
 	libraryUpgrade: makeEvent<LibraryUpgradeEvent>("library://upgrade"),
+	mlModelProgress: makeEvent<MlModelProgressEvent>("ml-model-progress"),
 };
 
 /* Constants */
@@ -1196,6 +1213,13 @@ export type BoundExampleDto = {
 	itemId: number,
 	/**  読んだ値と書いた値（`recipe::bound_json` の形の JSON の文字列）。 */
 	boundJson: string,
+};
+
+/**  ビルトイン Apple Vision の状態（OS 標準・追加ダウンロード不要）。 */
+export type BuiltinVisionStatusDto = {
+	available: boolean,
+	displayName: string,
+	summary: string,
 };
 
 /**  URL に一致したキャプチャのルール。 */
@@ -4263,6 +4287,58 @@ export type MlInputSlot_Serialize = {
 	paramsJson: JsonValue,
 	/**  実体化後の `InputSlot` に保持するデコード設定。 */
 	decode: DecodeOptions_Serialize,
+};
+
+/**  モデル操作種別（進捗・終端イベントおよび直近エラーの分類に使用し、オフライン操作から再ダウンロードを起動させない）。 */
+export type MlModelActionKindDto = "download" | "import" | "delete";
+
+/**  1 つの Core ML モデルのメタデータと現在状態。 */
+export type MlModelEntryDto = {
+	id: string,
+	displayName: string,
+	summary: string,
+	license: string,
+	licenseNotice: string | null,
+	upstreamRepo: string,
+	commitSha: string,
+	downloadBytes: number,
+	estimatedDiskBytes: number,
+	status: MlModelStatusDto,
+	lastError: MlModelErrorDto | null,
+};
+
+/**  直近失敗の記録（タブ再オープン時も取りこぼさず復元する）。 */
+export type MlModelErrorDto = {
+	runId: number,
+	action: MlModelActionKindDto,
+	message: string,
+};
+
+/**  Core ML モデルのダウンロード／ローカル読込／削除の進捗・終端イベント（イベント名 `ml-model-progress`）。 */
+export type MlModelProgressEvent = {
+	runId: number,
+	action: MlModelActionKindDto,
+	modelId: string,
+	phase: MlModelProgressPhaseDto,
+	bytesDownloaded: number,
+	totalBytes: number,
+	currentFile: string | null,
+	message: string | null,
+};
+
+/**  `ml-model-progress` イベントの段階。 */
+export type MlModelProgressPhaseDto = "downloading" | "verifying" | "compiling" | "completed" | "canceled" | "failed";
+
+/**  Core ML モデルの導入状態。 */
+export type MlModelStatusDto = { state: "notInstalled" } | { state: "downloading"; runId: number; bytesDownloaded: number; totalBytes: number; currentFile: string } | { state: "verifying"; runId: number; bytesDownloaded: number; totalBytes: number; currentFile: string } | { state: "compiling"; runId: number; step: string } | { state: "ready"; sizeBytes: number; manifestDigest: string; installedAt: number; source: string } | { state: "corrupt"; reason: string };
+
+/**  設定画面「AIモデル」タブへ返す一覧スナップショット。 */
+export type MlModelsSnapshotDto = {
+	vision: BuiltinVisionStatusDto,
+	models: MlModelEntryDto[],
+	totalInstalledBytes: number,
+	modelsDir: string,
+	modelsDirExists: boolean,
 };
 
 /**  アニメーションの詳細（最大 128 件）。 */

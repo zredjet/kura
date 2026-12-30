@@ -16,9 +16,9 @@ use kura_engine::value::{Image, ImageMeta, PixelFormat, Raster, Value};
 use kura_engine::{Limits, NoMonitor};
 
 use super::wire::{
-    MAX_DIM, MAX_HEAD, MAX_PIXELS, PROTOCOL_VERSION, REPLY_MAGIC, REQUEST_MAGIC, ReplyError,
-    ReplyHead, ReplyReader, ReplyStatus, RequestError, RequestHead, WireErrorCode, read_request,
-    write_reply, write_request,
+    MAX_DIM, MAX_HEAD, MAX_PIXELS, MlOutputKind, PROTOCOL_VERSION, REPLY_MAGIC, REQUEST_MAGIC,
+    ReplyError, ReplyHead, ReplyReader, ReplyStatus, RequestError, RequestHead, WireErrorCode,
+    read_request, write_reply, write_request,
 };
 use super::{
     MlBackend, MlBackendError, MlBackendMeta, MlColorSpace, MlGenerator, RawMask,
@@ -26,9 +26,9 @@ use super::{
 };
 
 /// ファズで使う固定の期待ビルド印。
-const FUZZ_STAMP: &str = r#"{"protocol":1,"core":"0.3.0","engine":"0.3.0","profile":"fuzz"}"#;
+const FUZZ_STAMP: &str = r#"{"protocol":2,"core":"0.3.0","engine":"0.3.0","profile":"fuzz"}"#;
 /// 別ビルド検出の照合に使う異スタンプ。
-const OTHER_STAMP: &str = r#"{"protocol":1,"core":"9.9.9","engine":"9.9.9","profile":"other"}"#;
+const OTHER_STAMP: &str = r#"{"protocol":2,"core":"9.9.9","engine":"9.9.9","profile":"other"}"#;
 
 /// ファズ用の最小メモリ内バックエンド（ディスク非依存・無パニック）。
 struct FuzzBackend;
@@ -145,11 +145,13 @@ fn fuzz_structured_heads(body: &[u8]) {
         1 => OTHER_STAMP.to_string(),
         _ => String::new(),
     };
-    let generator = match b(2) % 4 {
+    let generator = match b(2) % 6 {
         0 => "vision.foreground/1".to_string(),
         1 => "vision.person/1".to_string(),
-        2 => "unknown.model/9".to_string(),
-        _ => String::new(),
+        2 => "coreml.lama/1".to_string(),
+        3 => "coreml.sam2/1".to_string(),
+        4 => "coreml.birefnet/1".to_string(),
+        _ => "unknown.model/9".to_string(),
     };
     let params = match b(3) % 4 {
         0 => serde_json::json!({}),
@@ -183,6 +185,26 @@ fn fuzz_structured_heads(body: &[u8]) {
             "relative/output.png".into()
         },
         deadline_ms: u64::from(b(11)) * 1_000,
+        output_kind: match b(10) >> 4 {
+            0 => MlOutputKind::MaskGray8,
+            1 => MlOutputKind::PatchRgba8,
+            _ => MlOutputKind::Embedding,
+        },
+        model_dir: if b(10) & 4 != 0 {
+            Some("/nonexistent/kura-ml-fuzz/model".into())
+        } else {
+            None
+        },
+        mask_path: if b(10) & 8 != 0 {
+            Some("/nonexistent/kura-ml-fuzz/mask.raw".into())
+        } else {
+            None
+        },
+        embedding_dir: if b(11) & 1 != 0 {
+            Some("/nonexistent/kura-ml-fuzz/emb".into())
+        } else {
+            None
+        },
     };
 
     let mut req_buf = Vec::new();
@@ -220,6 +242,16 @@ fn fuzz_structured_heads(body: &[u8]) {
         os_version: "macOS 26.2".into(),
         compute_device: "Apple Vision".into(),
         elapsed_ms: u64::from(b(15)),
+        output_kind: match b(14) % 3 {
+            0 => MlOutputKind::MaskGray8,
+            1 => MlOutputKind::PatchRgba8,
+            _ => MlOutputKind::Embedding,
+        },
+        bbox: if b(14) & 8 != 0 {
+            Some([1, 2, 32, 24])
+        } else {
+            None
+        },
         error_code,
         message: if status == ReplyStatus::Error {
             Some("error".into())
@@ -381,6 +413,9 @@ fn serve_hermetic(raw: &[u8], chunk_size: usize) {
     if let Ok(ref mut head) = req {
         head.input_path = "fuzz-hermetic/input.raw".into();
         head.output_path = "fuzz-hermetic/output.png".into();
+        head.model_dir = None;
+        head.mask_path = None;
+        head.embedding_dir = None;
     }
     let mut out = Vec::new();
     let res = child::serve_request(&FuzzBackend, FUZZ_STAMP, req, None, true, &mut out);
@@ -503,6 +538,9 @@ fn fuzz_alloc_and_mixed(body: &[u8]) {
         match s {
             "vision.foreground/1" => assert_eq!(parsed, Some(MlGenerator::Foreground)),
             "vision.person/1" => assert_eq!(parsed, Some(MlGenerator::Person)),
+            "coreml.lama/1" => assert_eq!(parsed, Some(MlGenerator::Lama)),
+            "coreml.sam2/1" => assert_eq!(parsed, Some(MlGenerator::Sam2)),
+            "coreml.birefnet/1" => assert_eq!(parsed, Some(MlGenerator::BiRefNet)),
             _ => assert_eq!(parsed, None),
         }
     }
@@ -551,6 +589,10 @@ pub fn ml_wire_seeds() -> Vec<Vec<u8>> {
         input_path: "/nonexistent/in.raw".into(),
         output_path: "/nonexistent/out.png".into(),
         deadline_ms: 30_000,
+        output_kind: MlOutputKind::MaskGray8,
+        model_dir: None,
+        mask_path: None,
+        embedding_dir: None,
     };
     let mut req_frame = Vec::new();
     if write_request(&mut req_frame, &req).is_ok() {
@@ -573,6 +615,8 @@ pub fn ml_wire_seeds() -> Vec<Vec<u8>> {
         os_version: "macOS 26.2".into(),
         compute_device: "Apple Vision".into(),
         elapsed_ms: 15,
+        output_kind: MlOutputKind::MaskGray8,
+        bbox: None,
         error_code: None,
         message: None,
     };

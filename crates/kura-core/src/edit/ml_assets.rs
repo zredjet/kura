@@ -195,17 +195,77 @@ pub fn lookup_cached(
     )
 }
 
-/// 実ファイルの存在・BLAKE3 ダイジェスト・`Gray8` PNG 形式・（指定時は）寸法 `(w, h)` を検証する。
-fn validate_mask_file(
+/// ML 固定素材 PNG に期待する画素形式（M32b-1）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MlAssetFormat {
+    /// マスク素材（Vision・SAM 2.1・BiRefNet）。
+    Gray8,
+    /// 修復パッチ素材（LaMa、M32b-2）。
+    Rgba8,
+}
+
+impl MlAssetFormat {
+    /// 生成器識別子に対応する既定の固定素材フォーマット。
+    pub fn for_generator(generator: &str) -> Self {
+        match generator {
+            "coreml.lama/1" => Self::Rgba8,
+            _ => Self::Gray8,
+        }
+    }
+
+    const fn pixel_format(self) -> kura_engine::value::PixelFormat {
+        match self {
+            Self::Gray8 => kura_engine::value::PixelFormat::Gray8,
+            Self::Rgba8 => kura_engine::value::PixelFormat::Rgba8,
+        }
+    }
+}
+
+/// 登録時に 1 回だけ PNG バイト列を完全復号し、期待画素形式（`Gray8` / `Rgba8`）と整合することを検証する。
+fn validate_png_bytes_for_registration(
+    png_bytes: &[u8],
+    expected_format: MlAssetFormat,
+) -> Result<()> {
+    let (value, _) = kura_engine::codec::CodecSet::pinned()
+        .decode(
+            &mut std::io::Cursor::new(png_bytes),
+            "png",
+            &kura_engine::doc::DecodeOptions::default(),
+            &kura_engine::Limits::default(),
+            &kura_engine::NoMonitor,
+        )
+        .map_err(|e| CoreError::Invalid(format!("不正な ML 固定素材 PNG は登録できません: {e}")))?;
+    match value {
+        kura_engine::Value::Image(img) if img.px.format() == expected_format.pixel_format() => {
+            Ok(())
+        }
+        kura_engine::Value::Image(img) => Err(CoreError::Invalid(format!(
+            "ML 固定素材 PNG の画素形式が一致しません（期待 {:?}、実測 {:?}）",
+            expected_format.pixel_format(),
+            img.px.format()
+        ))),
+        _ => Err(CoreError::Invalid(
+            "ML 固定素材 PNG が画像として復号できません".into(),
+        )),
+    }
+}
+
+/// 実ファイルの存在・ストリーミング BLAKE3 ダイジェスト・ヘッダのみの PNG 形状検査（`shape_path`）で
+/// 画素形式（`Gray8` / `Rgba8`）と（指定時は）寸法 `(w, h)` を検証する。
+///
+/// 64MP 級の全画素復号を `ingest_guard()` 内・`MemoryBudget` 外で繰り返さないよう、全復号は
+/// [`register_png`] 登録時の 1 回のみとし、キャッシュヒット時はヘッダ形状検査＋BLAKE3 照合で軽量検証する。
+pub(crate) fn validate_asset_file(
     path: &Path,
     expected_hash: &[u8; 32],
     expected_dims: Option<(u32, u32)>,
+    expected_format: MlAssetFormat,
 ) -> std::result::Result<(), &'static str> {
     if !path.is_file() {
         return Err("file_missing");
     }
-    let bytes = std::fs::read(path).map_err(|_| "read_failed")?;
-    if *blake3::hash(&bytes).as_bytes() != *expected_hash {
+    let actual_hash = crate::import::place::hash_file(path).map_err(|_| "read_failed")?;
+    if actual_hash != *expected_hash {
         return Err("hash_mismatch");
     }
     let shape_ok = kura_engine::codec::CodecSet::pinned()
@@ -219,8 +279,11 @@ fn validate_mask_file(
             kura_engine::Shape::Image {
                 w: kura_engine::Dim::Exact(w),
                 h: kura_engine::Dim::Exact(h),
-                fmt: kura_engine::value::PixelFormat::Gray8,
-            } => expected_dims.is_none_or(|(ew, eh)| w == u64::from(ew) && h == u64::from(eh)),
+                fmt,
+            } => {
+                fmt == expected_format.pixel_format()
+                    && expected_dims.is_none_or(|(ew, eh)| w == u64::from(ew) && h == u64::from(eh))
+            }
             _ => false,
         });
     if !shape_ok {
@@ -284,9 +347,10 @@ fn invalidate_corrupt_asset(
     Ok(())
 }
 
-/// [`lookup_cached`] に加え、実ファイルの BLAKE3 ダイジェスト・`Gray8` 形式・（指定時は）寸法 `(w, h)` を常に検証する。
+/// [`lookup_cached`] に加え、実ファイルの BLAKE3 ダイジェスト・期待画素形式（`Gray8` / `Rgba8`）・
+/// （指定時は）寸法 `(w, h)` を常に検証する。
 /// 欠落・破損・形式/寸法不一致を検知した場合は共有 `ingest_guard` を解放後に排他 `invalidate_corrupt_asset` で
-/// 古いキャッシュ行と孤児ブロブ・破損ファイルを回収し、`Ok(None)` を返して再推論へフォールバックさせる（M32a）。
+/// 古いキャッシュ行と孤児ブロブ・破損ファイルを回収し、`Ok(None)` を返して再推論へフォールバックさせる（M32a・M32b-1）。
 pub fn lookup_cached_verified(
     library: &Library,
     input_digest: &[u8; 32],
@@ -294,6 +358,27 @@ pub fn lookup_cached_verified(
     params_json: &str,
     input_key: &[u8; 32],
     expected_dims: Option<(u32, u32)>,
+) -> Result<Option<MlAssetHit>> {
+    lookup_cached_verified_format(
+        library,
+        input_digest,
+        generator,
+        params_json,
+        input_key,
+        expected_dims,
+        MlAssetFormat::for_generator(generator),
+    )
+}
+
+/// 画素形式を明示指定して検証付きキャッシュ照合を行う（M32b-1）。
+pub fn lookup_cached_verified_format(
+    library: &Library,
+    input_digest: &[u8; 32],
+    generator: &str,
+    params_json: &str,
+    input_key: &[u8; 32],
+    expected_dims: Option<(u32, u32)>,
+    expected_format: MlAssetFormat,
 ) -> Result<Option<MlAssetHit>> {
     let ingest = library.ingest_guard();
     let Some(record) = library
@@ -305,7 +390,7 @@ pub fn lookup_cached_verified(
     // Pin-before-validate: `ingest_guard` 保持中にピンを立ててから実ファイル整合性を検証する
     let pin = library.pin_blob(record.hash);
     let path = library.layout().content_path(&record.hash, &record.ext);
-    if let Err(reason) = validate_mask_file(&path, &record.hash, expected_dims) {
+    if let Err(reason) = validate_asset_file(&path, &record.hash, expected_dims, expected_format) {
         drop(pin);
         drop(ingest);
         invalidate_corrupt_asset(library, record.id, record.hash, record.ext, reason)?;
@@ -400,7 +485,12 @@ pub fn lookup_cached_by_input_key(
     };
     let pin = library.pin_blob(record.hash);
     let path = library.layout().content_path(&record.hash, &record.ext);
-    if let Err(reason) = validate_mask_file(&path, &record.hash, expected_dims) {
+    if let Err(reason) = validate_asset_file(
+        &path,
+        &record.hash,
+        expected_dims,
+        MlAssetFormat::for_generator(&record.generator),
+    ) {
         drop(pin);
         drop(ingest);
         invalidate_corrupt_asset(library, record.id, record.hash, record.ext, reason)?;
@@ -430,6 +520,10 @@ pub fn register_png(
             "空の ML マスク PNG は登録できません".into(),
         ));
     }
+    let expected_format = MlAssetFormat::for_generator(meta.generator);
+    // 登録時に 1 回だけ完全 PNG 復号＋画素形式検証を行い、不正な素材を台帳へ入れない
+    validate_png_bytes_for_registration(png_bytes, expected_format)?;
+
     let size_i64 = i64::try_from(png_bytes.len())
         .map_err(|_| CoreError::Invalid("ML マスク PNG の大きさが上限を超えています".into()))?;
     let hash = *blake3::hash(png_bytes).as_bytes();
@@ -458,37 +552,49 @@ pub fn register_png(
     };
 
     // 2. ingest_guard 取得 → Pin-before-commit（単方向ロック順: ingest_guard → BlobPin → Db::write）
-    let ingest = library.ingest_guard();
-    let mut pin = library.pin_blob(hash);
     let db = library.db();
+    let mut ingest = library.ingest_guard();
+    let mut pin = library.pin_blob(hash);
 
-    // 3. 既に同一キャッシュキーが登録済みで実ファイルも健全ならファイルを置かずに再利用
+    // 3. 既に同一キャッシュキーが登録済みなら検証：健全なら再利用、形式不一致／破損なら無効化してから登録へ進む
     if let Some(existing) =
         db.read(|c| find_by_key(c, &meta.input_digest, meta.generator, meta.params_json))?
-        && validate_mask_file(
-            &library.layout().content_path(&existing.hash, &existing.ext),
-            &existing.hash,
-            None,
-        )
-        .is_ok()
     {
-        if existing.hash != hash {
-            pin = library.pin_blob(existing.hash);
+        let existing_path = library.layout().content_path(&existing.hash, &existing.ext);
+        match validate_asset_file(&existing_path, &existing.hash, None, expected_format) {
+            Ok(()) => {
+                if existing.hash != hash {
+                    pin = library.pin_blob(existing.hash);
+                }
+                let asset_id = existing.id;
+                let key = meta.input_key;
+                db.write(move |tx| {
+                    tx.prepare_cached(
+                        "INSERT OR IGNORE INTO edit_ml_asset_keys (asset_id, input_key) VALUES (?1, ?2)",
+                    )?
+                    .execute(params![asset_id, &key[..]])?;
+                    Ok(())
+                })?;
+                return Ok(MlAssetHit {
+                    record: existing,
+                    pin,
+                    cached: true,
+                });
+            }
+            Err(reason) => {
+                drop(pin);
+                drop(ingest);
+                invalidate_corrupt_asset(
+                    library,
+                    existing.id,
+                    existing.hash,
+                    existing.ext,
+                    reason,
+                )?;
+                ingest = library.ingest_guard();
+                pin = library.pin_blob(hash);
+            }
         }
-        let asset_id = existing.id;
-        let key = meta.input_key;
-        db.write(move |tx| {
-            tx.prepare_cached(
-                "INSERT OR IGNORE INTO edit_ml_asset_keys (asset_id, input_key) VALUES (?1, ?2)",
-            )?
-            .execute(params![asset_id, &key[..]])?;
-            Ok(())
-        })?;
-        return Ok(MlAssetHit {
-            record: existing,
-            pin,
-            cached: true,
-        });
     }
 
     // 4. 既存同内容ブロブの拡張子を尊重（`items_blob_mismatch` 回避）し、配置前に 'place' を予告
@@ -1142,12 +1248,34 @@ mod tests {
         assert_eq!(keys_left, 0, "ON DELETE CASCADE で子表も 0 件");
     }
 
+    fn make_test_png(
+        fmt: kura_engine::value::PixelFormat,
+        w: u32,
+        h: u32,
+        bytes: &[u8],
+    ) -> Vec<u8> {
+        let px = kura_engine::value::Raster::from_rows(w, h, fmt, None, bytes).unwrap();
+        let val = kura_engine::Value::Image(Arc::new(kura_engine::value::Image {
+            px,
+            meta: kura_engine::value::ImageMeta::default(),
+        }));
+        kura_engine::codec::CodecSet::pinned()
+            .encode_bytes(&val, "png", &serde_json::json!({}), &kura_engine::NoMonitor)
+            .unwrap()
+            .0
+    }
+
     /// E91: 2 スレッドから同一 `(input_digest, generator, params_json)` を同時登録しても
     /// UNIQUE 競合や CAS ファイル誤削除を起こさず、両方の `input_key` が新鮮保持される。
     #[test]
     fn concurrent_two_thread_registration_is_safe_and_preserves_both_keys() {
         let (_dir, lib) = test_lib();
-        let png = Arc::new(b"\x89PNG\r\n\x1a\nconcurrent-mask-data".to_vec());
+        let png = Arc::new(make_test_png(
+            kura_engine::value::PixelFormat::Gray8,
+            2,
+            2,
+            &[10, 200, 200, 10],
+        ));
         let digest = [0x42u8; 32];
         let key1 = [0x01u8; 32];
         let key2 = [0x02u8; 32];
@@ -1253,8 +1381,18 @@ mod tests {
 
         // 複数反復してスレッド起床順を揺らしても常に missing == orphan == unreferenced == 0
         for round in 0u8..8 {
-            let png_a = Arc::new([&b"\x89PNG\r\n\x1a\nrace-a-"[..], &[round]].concat());
-            let png_b = Arc::new([&b"\x89PNG\r\n\x1a\nrace-b-"[..], &[round]].concat());
+            let png_a = Arc::new(make_test_png(
+                kura_engine::value::PixelFormat::Gray8,
+                2,
+                2,
+                &[round, 255, 255, round],
+            ));
+            let png_b = Arc::new(make_test_png(
+                kura_engine::value::PixelFormat::Gray8,
+                2,
+                2,
+                &[255 - round, 128, 128, 255 - round],
+            ));
             let digest_shared = [0x90u8.wrapping_add(round); 32];
             let digest_other = [0xC0u8.wrapping_add(round); 32];
             let barrier = Arc::new(Barrier::new(3));
@@ -1405,15 +1543,17 @@ mod tests {
 
         let (_dir, lib) = test_lib();
         // 行 1（最初から未参照・未ピン）と行 2（Tx1 時点では edit_job_blobs が参照）を用意する
+        let png1 = make_test_png(kura_engine::value::PixelFormat::Gray8, 2, 2, &[1, 2, 3, 4]);
+        let png2 = make_test_png(kura_engine::value::PixelFormat::Gray8, 2, 2, &[5, 6, 7, 8]);
         let hit1 = register_png(
             &lib,
-            b"\x89PNG\r\n\x1a\nsweep-race-1",
+            &png1,
             &meta("vision.foreground/1", "{}", [0x71u8; 32], [0x81u8; 32]),
         )
         .unwrap();
         let hit2 = register_png(
             &lib,
-            b"\x89PNG\r\n\x1a\nsweep-race-2",
+            &png2,
             &meta("vision.foreground/1", "{}", [0x72u8; 32], [0x82u8; 32]),
         )
         .unwrap();
@@ -1458,5 +1598,132 @@ mod tests {
             (rep.missing_files, rep.orphan_files, rep.unreferenced_blobs),
             (0, 0, 0)
         );
+    }
+
+    /// M32b-1：`register_png` が登録時に 1 回だけ完全復号＋形式検証を行い、不正・形式不一致バイトを拒否すること、
+    /// 既存の形式不一致キャッシュ行を再利用せず無効化して置換すること、およびキャッシュヒット時の軽量 `shape_path`
+    /// ＋BLAKE3 検証が改ざん・形式不一致・寸法不一致を検知して自己修復すること（Gemini M5 / Codex M6・M7 / Claude M8）。
+    #[test]
+    fn validate_asset_file_distinguishes_gray8_and_rgba8_and_heals_mismatches() {
+        let (_dir, lib) = test_lib();
+        let gray_png = make_test_png(
+            kura_engine::value::PixelFormat::Gray8,
+            4,
+            3,
+            &[255u8; 4 * 3],
+        );
+        let rgba_png = make_test_png(
+            kura_engine::value::PixelFormat::Rgba8,
+            4,
+            3,
+            &[200u8; 4 * 3 * 4],
+        );
+
+        // 1. 正常登録（Rgba8 for LaMa / Gray8 for Vision）
+        let hit_rgba = register_png(
+            &lib,
+            &rgba_png,
+            &meta("coreml.lama/1", "{}", [0x31; 32], [0x41; 32]),
+        )
+        .unwrap();
+        let ok_rgba = lookup_cached_verified(
+            &lib,
+            &[0x31; 32],
+            "coreml.lama/1",
+            "{}",
+            &[0x41; 32],
+            Some((4, 3)),
+        )
+        .unwrap();
+        assert!(ok_rgba.is_some());
+        drop(ok_rgba);
+        drop(hit_rgba);
+
+        // 2. register_png は形式不一致・破損 PNG の新規登録を即座に拒否する
+        assert!(
+            register_png(
+                &lib,
+                &gray_png,
+                &meta("coreml.lama/1", "{}", [0x32; 32], [0x42; 32]),
+            )
+            .is_err(),
+            "Gray8 を coreml.lama/1（Rgba8 期待）へ登録できてはならない"
+        );
+        assert!(
+            register_png(
+                &lib,
+                &rgba_png,
+                &meta("vision.foreground/1", "{}", [0x33; 32], [0x43; 32]),
+            )
+            .is_err(),
+            "Rgba8 を vision.foreground/1（Gray8 期待）へ登録できてはならない"
+        );
+        assert!(
+            register_png(
+                &lib,
+                b"\x89PNG\r\n\x1a\nnot-a-valid-png-body",
+                &meta("coreml.birefnet/1", "{}", [0x34; 32], [0x44; 32]),
+            )
+            .is_err(),
+            "破損 PNG は登録時に拒否されるべき"
+        );
+
+        // 3. 既存 DB 行が形式不一致（Gray8 が coreml.lama/1 キーに入っている異常状態）でも、
+        //    register_png が古い不正行を再利用せず無効化してから正規 Rgba8 を新規登録すること（Codex M6 / Claude L9）
+        let gray_hash = *blake3::hash(&gray_png).as_bytes();
+        let gray_path = lib.layout().content_path(&gray_hash, "png");
+        std::fs::create_dir_all(gray_path.parent().unwrap()).unwrap();
+        std::fs::write(&gray_path, &gray_png).unwrap();
+        let gray_len = gray_png.len() as u64;
+        let bad_digest = [0x55u8; 32];
+        lib.db()
+            .write(move |tx| {
+                let blob_id = ledger::register(tx, &gray_hash, "png", gray_len, now_ms())?;
+                tx.execute(
+                    "INSERT INTO edit_ml_assets
+                       (blob_id, generator, params_json, input_digest, os_version, compute_device, created_at)
+                     VALUES (?1, 'coreml.lama/1', '{}', ?2, 'os', 'dev', ?3)",
+                    params![blob_id, &bad_digest[..], now_ms()],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let replaced = register_png(
+            &lib,
+            &rgba_png,
+            &meta("coreml.lama/1", "{}", bad_digest, [0x66; 32]),
+        )
+        .unwrap();
+        assert!(!replaced.cached, "形式不一致の既存行を再利用してはならない");
+        assert_eq!(replaced.record.hash, *blake3::hash(&rgba_png).as_bytes());
+        drop(replaced);
+
+        // 4. ディスク上ファイルが破損した場合、lookup_cached_verified が BLAKE3 照合で検知し自己修復する
+        let hit_valid = register_png(
+            &lib,
+            &gray_png,
+            &meta("vision.foreground/1", "{}", [0x77; 32], [0x88; 32]),
+        )
+        .unwrap();
+        let valid_path = lib
+            .layout()
+            .content_path(&hit_valid.record.hash, &hit_valid.record.ext);
+        drop(hit_valid);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&valid_path, std::fs::Permissions::from_mode(0o644));
+        }
+        std::fs::write(&valid_path, b"corrupted-on-disk").unwrap();
+        let healed = lookup_cached_verified(
+            &lib,
+            &[0x77; 32],
+            "vision.foreground/1",
+            "{}",
+            &[0x88; 32],
+            Some((4, 3)),
+        )
+        .unwrap();
+        assert!(healed.is_none(), "ディスク破損は BLAKE3 で無効化されるべき");
     }
 }
