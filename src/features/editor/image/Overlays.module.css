@@ -330,6 +330,10 @@
   right: calc(var(--w-inspector) + var(--space-6));
 }
 
+.stageBannerStack[data-rulers-visible='true'] {
+  top: calc(var(--h-wave-ruler) + var(--space-3) + var(--h-toolbar) + var(--space-2-5));
+}
+
 .progressPill {
   display: inline-flex;
   align-items: center;

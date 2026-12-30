@@ -445,6 +445,8 @@ function preDown(e: KeyboardEvent): boolean {
         s.maskPaintMode === null &&
         s.whiteBalancePick === null &&
         s.compare === null &&
+        s.temporary === null &&
+        s.transformDraft === null &&
         useToolStore.getState().guidesVisible &&
         useToolStore.getState().tool === 'move' &&
         !isInSidePanel(e.target) &&

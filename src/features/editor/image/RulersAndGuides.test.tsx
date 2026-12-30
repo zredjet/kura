@@ -39,7 +39,7 @@ import {
   useImageStore,
 } from './imageStore';
 import { RULER_SIZE, RulersOverlay } from './RulersOverlay';
-import { ShapeOverlay } from './ShapeOverlay';
+import { computePreviewBadgePosition, ShapeOverlay } from './ShapeOverlay';
 import { parseShapeRenderParams, serializeShapeRenderParams } from './shapeParams';
 import { TextInlineOverlay } from './TextInlineOverlay';
 import { parseTextRenderParams, serializeTextRenderParams } from './textParams';
@@ -768,6 +768,25 @@ describe('M27-1：tri-review 指摘回帰テスト（High 1–5 ＆ Medium 6–9
     const lastInsets = insetsSpy.mock.calls.at(-1)![0];
     expect(lastInsets.top).toBeGreaterThanOrEqual(64 + RULER_SIZE);
     expect(lastInsets.left).toBeGreaterThanOrEqual(24 + RULER_SIZE);
+
+    // バナー表示中も data-rulers-visible="true" が .stageBannerStack へ伝播し、図形バッジ上端クリアランスも 20px 増加する
+    act(() => {
+      useImageStore.setState({
+        compare: { mode: 'original', node: null, source: 'key', opName: null },
+      });
+    });
+    const bannerEl = container.querySelector<HTMLElement>('[role="status"]')?.parentElement;
+    expect(bannerEl?.dataset.rulersVisible).toBe('true');
+    act(() => {
+      useImageStore.setState({ compare: null });
+    });
+    const badgeNoRuler = computePreviewBadgePosition(200, 90, 140, 800, 600, false);
+    const badgeWithRuler = computePreviewBadgePosition(200, 90, 140, 800, 600, true);
+    expect(badgeNoRuler.below).toBe(false);
+    expect(badgeWithRuler.below).toBe(true);
+    expect(computePreviewBadgePosition(200, 10, 20, 800, 600, true).top).toBe(
+      computePreviewBadgePosition(200, 10, 20, 800, 600, false).top + RULER_SIZE,
+    );
 
     // Fix 4：DOM 順序で guidesLayer が TransformOverlay より前、snapLinesOverlay は別 SVG
     act(() => {

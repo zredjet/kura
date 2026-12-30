@@ -1774,6 +1774,7 @@ export function EditorCanvas() {
           ref={bannerStackRef}
           className={styles.stageBannerStack}
           data-floating-open={floatingOpen ? 'true' : undefined}
+          data-rulers-visible={rulersVisible ? 'true' : undefined}
         >
           {mlBusy && (
             <div

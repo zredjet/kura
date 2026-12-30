@@ -482,6 +482,10 @@
   display: none;
 }
 
+.stage[data-rulers-visible='true'] .coords {
+  left: calc(var(--h-wave-ruler) + var(--space-4));
+}
+
 .reduced {
   color: var(--text-tertiary);
 }

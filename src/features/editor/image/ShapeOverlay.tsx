@@ -52,6 +52,7 @@ import {
   snapResizeRect,
 } from './snap';
 import { isShapeTool, useToolStore } from './toolStore';
+import { RULER_SIZE } from './RulersOverlay';
 import { type Rect, screenToImage, toScreen } from './viewMath';
 
 const t = ja.editor;
@@ -76,23 +77,25 @@ export function computePreviewBadgePosition(
   bottomY: number,
   stageWidth: number,
   stageHeight: number,
+  rulersVisible = false,
 ): { left: number; top: number; below: boolean } {
+  const rulerOffset = rulersVisible ? RULER_SIZE : 0;
+  const topClearance = BADGE_TOP_CLEARANCE + rulerOffset;
+  const belowMinTop = BADGE_BELOW_MIN_TOP + rulerOffset;
   const margin = stageWidth > 0 ? Math.min(BADGE_EDGE_MARGIN, stageWidth / 2) : BADGE_EDGE_MARGIN;
   const clampedLeft =
     stageWidth > 0
       ? Math.min(stageWidth - margin, Math.max(margin, anchorX))
       : Math.max(margin, anchorX);
   const aboveTop = topY - BADGE_GAP;
-  if (aboveTop < BADGE_TOP_CLEARANCE) {
-    const rawBelow = Math.max(BADGE_BELOW_MIN_TOP, bottomY + BADGE_GAP);
+  if (aboveTop < topClearance) {
+    const rawBelow = Math.max(belowMinTop, bottomY + BADGE_GAP);
     const clampedBelow =
-      stageHeight > 0
-        ? Math.min(Math.max(BADGE_BELOW_MIN_TOP, stageHeight - 32), rawBelow)
-        : rawBelow;
+      stageHeight > 0 ? Math.min(Math.max(belowMinTop, stageHeight - 32), rawBelow) : rawBelow;
     return { left: Math.round(clampedLeft), top: Math.round(clampedBelow), below: true };
   }
   const clampedAbove =
-    stageHeight > 0 ? Math.min(Math.max(BADGE_TOP_CLEARANCE, stageHeight - 8), aboveTop) : aboveTop;
+    stageHeight > 0 ? Math.min(Math.max(topClearance, stageHeight - 8), aboveTop) : aboveTop;
   return { left: Math.round(clampedLeft), top: Math.round(clampedAbove), below: false };
 }
 
@@ -177,6 +180,7 @@ export function ShapeOverlay() {
   const maskPaintMode = useImageStore((s) => s.maskPaintMode);
   const textEdit = useImageStore((s) => s.textEdit);
   const tool = useToolStore((s) => s.tool);
+  const rulersVisible = useToolStore((s) => s.rulersVisible);
   const shapeCornerRadius = useToolStore((s) => s.shapeCornerRadius);
   const shapePolygonSides = useToolStore((s) => s.shapePolygonSides);
   const shapeStarPoints = useToolStore((s) => s.shapeStarPoints);
@@ -270,6 +274,7 @@ export function ShapeOverlay() {
         Math.max(p1.y, p2.y),
         stageW,
         stageH,
+        rulersVisible,
       );
       return (
         <div
@@ -318,6 +323,7 @@ export function ShapeOverlay() {
       box.y + box.h,
       stageW,
       stageH,
+      rulersVisible,
     );
     return (
       <div

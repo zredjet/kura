@@ -7,6 +7,7 @@ import {
 } from 'react';
 
 import { ja } from '../../../i18n/ja';
+import { isTextEntry } from '../../../lib/keys';
 import { useEditorStore } from '../editorStore';
 import {
   addGuide,
@@ -114,6 +115,14 @@ export function RulersOverlay({ pointer }: { pointer: { x: number; y: number } |
     if (!hostEl) return;
     e.preventDefault();
     e.stopPropagation();
+    // 右パネル等の文字入力欄にフォーカスが残っていると Escape が isTextEntry で素通りするため外す
+    if (
+      typeof document !== 'undefined' &&
+      document.activeElement instanceof HTMLElement &&
+      isTextEntry(document.activeElement)
+    ) {
+      document.activeElement.blur();
+    }
     dragCancelRef.current?.();
     const pointerId = e.pointerId;
     const startOpenId = useEditorStore.getState().openId;
@@ -121,10 +130,15 @@ export function RulersOverlay({ pointer }: { pointer: { x: number; y: number } |
 
     const isSessionStale = (): boolean => {
       const es = useEditorStore.getState();
+      const img = useImageStore.getState();
+      const tools = useToolStore.getState();
       return (
         es.openId !== startOpenId ||
         es.phase !== 'open' ||
-        useToolStore.getState().tool !== startTool
+        tools.tool !== startTool ||
+        !tools.rulersVisible ||
+        img.mlBusy !== null ||
+        img.compare !== null
       );
     };
 
