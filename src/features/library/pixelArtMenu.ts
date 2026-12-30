@@ -87,8 +87,11 @@ export function pixelArtMenu(entries: readonly number[]): MenuSubmenu | null {
   };
 }
 
-/** メニューバーの対象：一覧で選んでいるもの（ゴミ箱では使わない。右クリックのメニューにも出ないので）。 */
+/** メニューバーの対象：一覧で選んでいるもの（ゴミ箱・トリアージ表示中は使わない）。 */
 function selectionTarget(): PixelArtTarget | null {
+  if (typeof document !== 'undefined' && document.querySelector('[data-triage]') !== null) {
+    return null;
+  }
   const { view, selection } = useViewStore.getState();
   return view.kind === 'trash' ? null : pixelArtTarget(selection.ids);
 }

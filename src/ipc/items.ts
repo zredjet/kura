@@ -187,8 +187,12 @@ export function selectionInfo(ids: number[]): Promise<SelectionInfoDto> {
 }
 
 /** タイトル（1 件のとき）・評価・メモを変える。メモの空文字は消す。 */
-export function updateItems(ids: number[], patch: ItemPatchDto): Promise<null> {
-  return unwrap(commands.itemsUpdate(ids, patch));
+export function updateItems(
+  ids: number[],
+  patch: ItemPatchDto,
+  sessionId: number | null = null,
+): Promise<null> {
+  return unwrap(commands.itemsUpdate(ids, patch, sessionId));
 }
 
 /** 一覧の ID（ユニットのタイルを含む）を、アイテムの ID とユニットの ID に分ける。 */
@@ -212,19 +216,20 @@ export function splitEntries(entries: readonly number[]): { itemIds: number[]; u
 export function updateEntries(
   entries: readonly number[],
   patch: EntryPatchDto,
+  sessionId: number | null = null,
 ): Promise<EntriesUpdatedDto> {
   const { itemIds, unitIds } = splitEntries(entries);
-  return unwrap(commands.entriesUpdate(itemIds, unitIds, patch));
+  return unwrap(commands.entriesUpdate(itemIds, unitIds, patch, sessionId));
 }
 
 /** ゴミ箱に入れる。入れた件数を返す。 */
-export function trashItems(ids: number[]): Promise<number> {
-  return unwrap(commands.itemsTrash(ids));
+export function trashItems(ids: number[], sessionId: number | null = null): Promise<number> {
+  return unwrap(commands.itemsTrash(ids, sessionId));
 }
 
 /** ゴミ箱から戻す。戻した件数を返す。 */
-export function restoreItems(ids: number[]): Promise<number> {
-  return unwrap(commands.itemsRestore(ids));
+export function restoreItems(ids: number[], sessionId: number | null = null): Promise<number> {
+  return unwrap(commands.itemsRestore(ids, sessionId));
 }
 
 /** ゴミ箱を空にする（実ファイルも消える）。 */

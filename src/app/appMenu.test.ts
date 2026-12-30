@@ -808,4 +808,19 @@ describe('取り消す・やり直す（M12。エディタの中だけエディ�
     expect(undo.setEnabled).toHaveBeenLastCalledWith(false);
     expect(redo.setEnabled).toHaveBeenLastCalledWith(true);
   });
+
+  it('トリアージ表示中は背景選択へのピクセルアート切替を抑止する（M28-1）', () => {
+    vi.mocked(applyPixelArtToSelection).mockClear();
+    const triage = document.createElement('div');
+    triage.setAttribute('data-triage', 'true');
+    document.body.append(triage);
+    try {
+      runMenuAction({ kind: 'pixelArt', choice: 'yes' });
+      expect(applyPixelArtToSelection).not.toHaveBeenCalled();
+    } finally {
+      triage.remove();
+    }
+    runMenuAction({ kind: 'pixelArt', choice: 'yes' });
+    expect(applyPixelArtToSelection).toHaveBeenCalledWith('yes');
+  });
 });

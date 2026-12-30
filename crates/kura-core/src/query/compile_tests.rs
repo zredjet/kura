@@ -1432,3 +1432,43 @@ fn unit_smart_rules_judge_credits_by_any_member() {
         );
     }
 }
+
+/// 混在 set ユニットで `folder!=none` が `-folder:none` と一致する（playlists.md §4.2）。
+#[test]
+fn unit_smart_rules_folder_ne_none_matches_not_folder_none() {
+    use crate::playlist::UnitMatch;
+    use crate::playlist::generate::to_unit_cond;
+    use crate::playlist::smart::{UnitFacts, unit_matches};
+    let conn = library();
+    let facts = |members: Vec<i64>| UnitFacts {
+        member_tags: vec![Default::default(); members.len()],
+        members,
+        ..UnitFacts::default()
+    };
+    let cond_has = to_unit_cond(&conn, &parse("folder:none").unwrap().expr, &ctx()).unwrap();
+    let cond_not = to_unit_cond(&conn, &parse("-folder:none").unwrap().expr, &ctx()).unwrap();
+    let cond_ne = to_unit_cond(&conn, &parse("folder!=none").unwrap().expr, &ctx()).unwrap();
+    assert_eq!(cond_ne, cond_not);
+    for (members, has_expected) in [
+        (vec![1, 4], true),  // 混在（1 は所属・4 は未所属）
+        (vec![1, 6], false), // 全員フォルダ所属（library() の item_folders は 1, 6, 7）
+        (vec![4, 5], true),  // 全員フォルダ未所属
+    ] {
+        let f = facts(members.clone());
+        assert_eq!(
+            unit_matches(&cond_has, &f, UnitMatch::Any, &ctx()),
+            has_expected,
+            "folder:none {members:?}"
+        );
+        assert_eq!(
+            unit_matches(&cond_ne, &f, UnitMatch::Any, &ctx()),
+            !has_expected,
+            "folder!=none {members:?}"
+        );
+        assert_eq!(
+            unit_matches(&cond_not, &f, UnitMatch::Any, &ctx()),
+            !has_expected,
+            "-folder:none {members:?}"
+        );
+    }
+}

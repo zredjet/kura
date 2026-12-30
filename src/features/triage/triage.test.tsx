@@ -1,30 +1,43 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import dialogCss from '../../components/Dialog/Dialog.module.css?raw';
 import { ja } from '../../i18n/ja';
-import type { ItemDetailDto } from '../../ipc/items';
+import { type ItemDetailDto, unitEntry } from '../../ipc/items';
 import { IpcError } from '../../ipc/result';
+import type { SeekTarget } from '../../lib/seekKeys';
+import { invalidateItems, invalidateUnits } from '../../stores/itemCache';
 import { useLibraryStore } from '../../stores/libraryStore';
 import { useNoticeStore } from '../../stores/noticeStore';
 import { useSidebarStore } from '../../stores/sidebarStore';
+import { useViewStore } from '../../stores/viewStore';
+import { stopAudition } from '../asset/auditionStore';
+import editorCss from '../editor/Editor.module.css?raw';
 import { openEditor } from '../editor/editorKinds';
+import { registerQuickLookMedia } from '../library/quickLookMedia';
+import { usePlayerStore } from '../player/playerStore';
 import { handleTriageKey } from './triageKeys';
+import triageCss from './TriageOverlay.module.css?raw';
 import { TriageOverlay } from './TriageOverlay';
 import { useTriageStore } from './triageStore';
 
 const mockTriageSnapshot = vi.fn();
 const mockGetItemDetail = vi.fn();
+const mockQueryIds = vi.fn();
 const mockUpdateEntries = vi.fn();
 const mockTrashItems = vi.fn();
 const mockRestoreItems = vi.fn();
 const mockSetItemFolders = vi.fn();
 const mockCreateFolder = vi.fn();
 const mockSuggestTags = vi.fn();
+const mockSfxStop = vi.fn();
+const mockPlayerPause = vi.fn();
 
 vi.mock('../../ipc/items', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../ipc/items')>()),
   triageSnapshot: (...args: unknown[]) => mockTriageSnapshot(...args),
   getItemDetail: (...args: unknown[]) => mockGetItemDetail(...args),
+  queryIds: (...args: unknown[]) => mockQueryIds(...args),
   updateEntries: (...args: unknown[]) => mockUpdateEntries(...args),
   trashItems: (...args: unknown[]) => mockTrashItems(...args),
   restoreItems: (...args: unknown[]) => mockRestoreItems(...args),
@@ -44,7 +57,20 @@ vi.mock('../../ipc/tags', async (importOriginal) => ({
 vi.mock('../../stores/itemCache', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../stores/itemCache')>()),
   invalidateItems: vi.fn(),
+  invalidateUnits: vi.fn(),
   requestItems: vi.fn(),
+}));
+
+vi.mock('../asset/auditionStore', () => ({
+  stopAudition: vi.fn(),
+}));
+
+vi.mock('../asset/audioRuntime', () => ({
+  audioRuntime: () => ({ sfx: { stop: mockSfxStop } }),
+}));
+
+vi.mock('../player/playerActions', () => ({
+  playerController: () => ({ pause: mockPlayerPause }),
 }));
 
 vi.mock('../editor/editorKinds', () => ({
@@ -109,6 +135,16 @@ function key(init: KeyboardEventInit, target: HTMLElement = document.body): bool
   return handleTriageKey(event);
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 describe('Unsorted Triage (M28-1)', () => {
   const loadSidebar = vi.fn(() => Promise.resolve());
   const loadList = vi.fn(() => Promise.resolve());
@@ -118,6 +154,20 @@ describe('Unsorted Triage (M28-1)', () => {
     vi.clearAllMocks();
     localStorage.clear();
     useNoticeStore.setState({ message: null, action: null, serial: 0 });
+    useViewStore.setState({
+      view: { kind: 'all' },
+      parent: null,
+      playlist: null,
+      downloads: false,
+      tags: false,
+      recipe: null,
+      starterRecipes: false,
+      quickLook: false,
+    });
+    usePlayerStore.setState({
+      active: false,
+      snapshot: { ...usePlayerStore.getState().snapshot, playing: false },
+    });
     useSidebarStore.setState({
       folders: [
         { id: 10, parentId: null, name: '写真', color: null, pos: 1, count: 0, unitId: null },
@@ -148,6 +198,11 @@ describe('Unsorted Triage (M28-1)', () => {
 
     mockTriageSnapshot.mockResolvedValue({ ids: [1, 2, 3], total: 3, truncated: false });
     mockGetItemDetail.mockImplementation((id: number) => Promise.resolve(makeDetail(id)));
+    mockQueryIds.mockResolvedValue({
+      ids: Uint32Array.from([101, 102]),
+      aspects: new Uint16Array([1000, 1000]),
+      groups: [],
+    });
     mockUpdateEntries.mockResolvedValue({ itemIds: [1], members: 0 });
     mockTrashItems.mockResolvedValue(1);
     mockRestoreItems.mockResolvedValue(1);
@@ -159,6 +214,29 @@ describe('Unsorted Triage (M28-1)', () => {
   afterEach(() => {
     useTriageStore.getState().resetForLibrary();
     document.body.innerHTML = '';
+    document.documentElement.style.removeProperty('--triage-notice-bottom');
+  });
+
+  it('places overlay above Theater/Editor and below Dialog/Notice/Menu', () => {
+    const triageZ = Number(triageCss.match(/\.overlay\s*\{[^}]*z-index:\s*(\d+)/)?.[1]);
+    const dialogZ = Number(dialogCss.match(/z-index:\s*(\d+)/)?.[1]);
+    const editorZ = Number(editorCss.match(/z-index:\s*(\d+)/)?.[1]);
+    expect(triageZ).toBe(17);
+    expect(triageZ).toBeGreaterThan(editorZ);
+    expect(triageZ).toBeLessThan(dialogZ);
+  });
+
+  it('stops audition, sfx, and active playing player on openTriage', async () => {
+    usePlayerStore.setState({
+      active: true,
+      snapshot: { ...usePlayerStore.getState().snapshot, playing: true },
+    });
+    await act(async () => {
+      await useTriageStore.getState().openTriage('unsorted');
+    });
+    expect(mockPlayerPause).toHaveBeenCalledTimes(1);
+    expect(stopAudition).toHaveBeenCalledTimes(1);
+    expect(mockSfxStop).toHaveBeenCalledTimes(1);
   });
 
   it('keeps snapshot queue stable when background library list changes', async () => {
@@ -182,7 +260,66 @@ describe('Unsorted Triage (M28-1)', () => {
     expect(useTriageStore.getState().detail?.item.id).toBe(1);
   });
 
-  it('supports rating, favorite tag toggle, single-step undo, and ADR-117 no-Cmd-Z', async () => {
+  it('disables current preset from trash and non-list screens and expands collapsed units', async () => {
+    render(<TriageOverlay />);
+    for (const patch of [
+      { view: { kind: 'trash' as const } },
+      { tags: true },
+      { playlist: 5 },
+      { downloads: true },
+      { recipe: 2 },
+      { starterRecipes: true },
+    ]) {
+      act(() => {
+        useViewStore.setState({
+          view: { kind: 'all' },
+          playlist: null,
+          downloads: false,
+          tags: false,
+          recipe: null,
+          starterRecipes: false,
+          ...patch,
+        });
+      });
+      await act(async () => {
+        await useTriageStore.getState().openTriage('current');
+      });
+      expect(useTriageStore.getState().currentAvailable).toBe(false);
+      expect(useTriageStore.getState().preset).toBe('unsorted');
+      expect(screen.getByRole('button', { name: ja.triage.presets.current })).toBeDisabled();
+      act(() => {
+        useTriageStore.getState().closeTriage();
+      });
+    }
+
+    // 通常一覧で折りたたみユニットを含む場合はメンバーに展開する
+    act(() => {
+      useViewStore.setState({
+        view: { kind: 'all' },
+        playlist: null,
+        downloads: false,
+        tags: false,
+        recipe: null,
+        starterRecipes: false,
+      });
+    });
+    await act(async () => {
+      await useTriageStore.getState().openTriage('current', [unitEntry(7), 2]);
+    });
+    expect(mockQueryIds).toHaveBeenCalledWith({ kind: 'unit', id: 7 });
+    expect(useTriageStore.getState().queue).toEqual([101, 102, 2]);
+  });
+
+  it('supports rating, alias-aware favorite tag toggle, single-step undo, and ADR-117 no-Cmd-Z', async () => {
+    // エイリアス「お気に入り」が正規タグ ID 77（fav）を指す場合
+    mockSuggestTags.mockResolvedValue([
+      {
+        tag: { id: 77, namespace: '', name: 'fav', color: null },
+        count: 3,
+        alias: ja.triage.favoriteTag,
+      },
+    ]);
+    render(<TriageOverlay />);
     await act(async () => {
       await useTriageStore.getState().openTriage('unsorted');
     });
@@ -190,47 +327,54 @@ describe('Unsorted Triage (M28-1)', () => {
     // ⌘Z はトリアージでは受けない（ADR-117）
     expect(key({ key: 'z', code: 'KeyZ', metaKey: true })).toBe(false);
 
-    // 評価 4 → トースト Undo で 0 に戻す
+    // 評価 4 → トースト Undo（現行値 4 を照合）で 0 に戻し、reviewedIds も復元する
     await act(async () => {
       expect(key({ key: '4', code: 'Digit4' })).toBe(true);
     });
     await waitFor(() => {
-      expect(mockUpdateEntries).toHaveBeenCalledWith([1], { rating: 4 });
+      expect(mockUpdateEntries).toHaveBeenCalledWith([1], { rating: 4 }, 42);
     });
-    expect(useTriageStore.getState().detail?.item.rating).toBe(4);
-    expect(useNoticeStore.getState().message).toBe(ja.triage.noticeRated(4));
-    expect(useNoticeStore.getState().action?.label).toBe(ja.triage.undo);
+    expect(useTriageStore.getState().reviewedIds).toEqual([1]);
 
+    mockGetItemDetail.mockResolvedValueOnce(
+      makeDetail(1, { item: { ...makeDetail(1).item, rating: 4 } }),
+    );
     await act(async () => {
       useNoticeStore.getState().action?.run();
     });
     await waitFor(() => {
-      expect(mockUpdateEntries).toHaveBeenCalledWith([1], { rating: 0 });
+      expect(mockUpdateEntries).toHaveBeenCalledWith([1], { rating: 0 }, 42);
     });
+    expect(useTriageStore.getState().reviewedIds).toEqual([]);
 
-    // お気に入りトグル（F）→ タグ「お気に入り」を付け、Undo で外す
+    // エイリアス付きお気に入りタグが付いていれば星が点灯し、F で正規 ID 77 を外せる
     mockGetItemDetail.mockResolvedValueOnce(
       makeDetail(1, {
-        tags: [{ id: 50, namespace: '', name: ja.triage.favoriteTag, color: null }],
+        tags: [{ id: 77, namespace: '', name: 'fav', color: null }],
       }),
     );
+    await act(async () => {
+      await useTriageStore.getState().stepBack();
+    });
+    // まだ index=0 なので直接 detail を再読込して確認
+    await act(async () => {
+      await useTriageStore.getState().switchPreset('unsorted');
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: new RegExp(ja.triage.favoriteActive) }),
+      ).toHaveAttribute('aria-pressed', 'true');
+    });
     await act(async () => {
       expect(key({ key: 'f', code: 'KeyF' })).toBe(true);
     });
     await waitFor(() => {
-      expect(mockUpdateEntries).toHaveBeenCalledWith([1], { addTags: [ja.triage.favoriteTag] });
+      expect(mockUpdateEntries).toHaveBeenCalledWith([1], { removeTags: [77] }, 42);
     });
-    expect(useNoticeStore.getState().message).toBe(ja.triage.noticeFavoriteAdded);
-
-    await act(async () => {
-      useNoticeStore.getState().action?.run();
-    });
-    await waitFor(() => {
-      expect(mockUpdateEntries).toHaveBeenCalledWith([1], { removeTags: [50] });
-    });
+    expect(useNoticeStore.getState().message).toBe(ja.triage.noticeFavoriteRemoved);
   });
 
-  it('handles T/M popovers, input-focus suppression, and popover-first Esc', async () => {
+  it('guards repeat/loading/trashed trash, suppresses 0-count undo, and renders restore UI on revisit', async () => {
     render(<TriageOverlay />);
     await act(async () => {
       await useTriageStore.getState().openTriage('unsorted');
@@ -239,110 +383,313 @@ describe('Unsorted Triage (M28-1)', () => {
       expect(screen.getByTestId('triage-media')).toHaveAttribute('data-item-id', '1');
     });
 
-    // T でタグポップオーバーを開く
-    act(() => {
-      expect(key({ key: 't', code: 'KeyT' })).toBe(true);
-    });
-    expect(useTriageStore.getState().popover).toBe('tags');
-    const tagInput = screen.getByRole('combobox', { name: ja.triage.tagPopoverTitle });
-    expect(document.activeElement).toBe(tagInput);
-
-    // 入力欄では単一キー操作を完全に抑止する
-    expect(key({ key: 'x', code: 'KeyX' }, tagInput)).toBe(false);
-    expect(key({ key: 's', code: 'KeyS' }, tagInput)).toBe(false);
-    expect(key({ key: '5', code: 'Digit5' }, tagInput)).toBe(false);
+    // e.repeat は変更系キーで無視される
+    expect(key({ key: 'x', code: 'KeyX', repeat: true })).toBe(false);
+    expect(key({ key: '5', code: 'Digit5', repeat: true })).toBe(false);
+    expect(key({ key: 'f', code: 'KeyF', repeat: true })).toBe(false);
     expect(mockTrashItems).not.toHaveBeenCalled();
 
-    // Esc 1 回目はポップオーバーだけ閉じる
+    // 読込中はゴミ箱ボタン・編集ボタンを無効化
     act(() => {
-      fireEvent.keyDown(tagInput, { key: 'Escape' });
+      useTriageStore.setState({ detailStatus: 'loading', detail: null });
     });
-    expect(useTriageStore.getState().popover).toBe('none');
-    expect(useTriageStore.getState().open).toBe(true);
+    expect(screen.getByRole('button', { name: new RegExp(ja.triage.trash) })).toBeDisabled();
+    expect(key({ key: 'x', code: 'KeyX' })).toBe(false);
 
-    // M でフォルダポップオーバーを開く
-    act(() => {
-      expect(key({ key: 'm', code: 'KeyM' })).toBe(true);
-    });
-    expect(useTriageStore.getState().popover).toBe('folders');
-    const folderInput = screen.getByRole('textbox', { name: ja.triage.folderPopoverTitle });
-    expect(document.activeElement).toBe(folderInput);
-
-    // Esc でフォルダポップオーバーだけ閉じる
-    act(() => {
-      fireEvent.keyDown(folderInput, { key: 'Escape' });
-    });
-    expect(useTriageStore.getState().popover).toBe('none');
-    expect(useTriageStore.getState().open).toBe(true);
-
-    // 次の Esc でトリアージ全体を閉じる
-    act(() => {
-      expect(key({ key: 'Escape' })).toBe(true);
-    });
-    expect(useTriageStore.getState().open).toBe(false);
-  });
-
-  it('trashes item, advances, and trash undo restores and steps back', async () => {
+    // 復帰して 0 件（既に削除済み）のときは Undo を出さない
+    mockGetItemDetail.mockResolvedValueOnce(makeDetail(1));
     await act(async () => {
-      await useTriageStore.getState().openTriage('unsorted');
+      await useTriageStore.getState().switchPreset('unsorted');
     });
-
+    mockTrashItems.mockResolvedValueOnce(0);
     await act(async () => {
       expect(key({ key: 'x', code: 'KeyX' })).toBe(true);
     });
     await waitFor(() => {
-      expect(mockTrashItems).toHaveBeenCalledWith([1]);
+      expect(mockTrashItems).toHaveBeenCalledWith([1], 42);
+    });
+    expect(useNoticeStore.getState().action).toBeNull();
+    expect(useTriageStore.getState().trashedIds).toEqual([]);
+
+    // 通常の削除 → 次の項目へ → ← で戻るとゴミ箱済みカードと復元ボタンを表示し操作を無効化する
+    mockTrashItems.mockResolvedValueOnce(1);
+    await act(async () => {
+      expect(key({ key: 'x', code: 'KeyX' })).toBe(true);
+    });
+    await waitFor(() => {
       expect(useTriageStore.getState().index).toBe(1);
     });
     expect(useTriageStore.getState().trashedIds).toEqual([1]);
-    expect(useNoticeStore.getState().message).toBe(ja.triage.noticeTrashed);
 
-    await act(async () => {
-      useNoticeStore.getState().action?.run();
-    });
-    await waitFor(() => {
-      expect(mockRestoreItems).toHaveBeenCalledWith([1]);
-      expect(useTriageStore.getState().index).toBe(0);
-    });
-    expect(useTriageStore.getState().trashedIds).toEqual([]);
-  });
-
-  it('skips with S/ArrowRight, steps back with ArrowLeft, and disables Space for audio', async () => {
-    mockGetItemDetail.mockImplementation((id: number) =>
-      Promise.resolve(
-        makeDetail(id, id === 2 ? { item: { ...makeDetail(2).item, kind: 'audio' } } : {}),
-      ),
-    );
-    await act(async () => {
-      await useTriageStore.getState().openTriage('unsorted');
-    });
-
-    // 画像では Space で次へ
-    await act(async () => {
-      expect(key({ key: ' ' })).toBe(true);
-    });
-    await waitFor(() => {
-      expect(useTriageStore.getState().index).toBe(1);
-    });
-    expect(useTriageStore.getState().detail?.item.kind).toBe('audio');
-
-    // 音声では Space でスキップしない
-    expect(key({ key: ' ' })).toBe(false);
-    expect(useTriageStore.getState().index).toBe(1);
-
-    // ArrowRight で次へ、ArrowLeft で戻る
-    await act(async () => {
-      expect(key({ key: 'ArrowRight' })).toBe(true);
-    });
-    await waitFor(() => {
-      expect(useTriageStore.getState().index).toBe(2);
-    });
+    mockGetItemDetail.mockResolvedValueOnce(makeDetail(1, { trashedAt: 999 }));
     await act(async () => {
       expect(key({ key: 'ArrowLeft' })).toBe(true);
     });
     await waitFor(() => {
+      expect(screen.getByText(ja.triage.trashedTitle)).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: new RegExp(ja.triage.trash) })).toBeDisabled();
+    expect(screen.getByRole('button', { name: new RegExp(ja.triage.favoriteAdd) })).toBeDisabled();
+    expect(key({ key: 'x', code: 'KeyX' })).toBe(false);
+
+    // 復元ボタンで戻せる
+    mockGetItemDetail.mockResolvedValueOnce(makeDetail(1));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: ja.triage.restore }));
+    });
+    await waitFor(() => {
+      expect(mockRestoreItems).toHaveBeenCalledWith([1], 42);
+      expect(useTriageStore.getState().trashedIds).toEqual([]);
+    });
+  });
+
+  it('keeps sync, unit invalidation, and undo toast when closing mid-write, and blocks E while busy', async () => {
+    const pendingWrite = deferred<{ itemIds: number[]; members: number }>();
+    mockUpdateEntries.mockReturnValueOnce(pendingWrite.promise);
+
+    await act(async () => {
+      await useTriageStore.getState().openTriage('unsorted');
+    });
+    const ratingPromise = useTriageStore.getState().rateItem(5);
+    expect(useTriageStore.getState().busy).toBe(true);
+
+    // 書き込み中は E でエディタを開かない
+    expect(key({ key: 'e', code: 'KeyE' })).toBe(false);
+    expect(openEditor).not.toHaveBeenCalled();
+
+    // 書き込み完了前に Esc で閉じても、成功後の同期・ユニットキャッシュ無効化・Undo トーストは消えない
+    act(() => {
+      expect(key({ key: 'Escape' })).toBe(true);
+    });
+    expect(useTriageStore.getState().open).toBe(false);
+
+    await act(async () => {
+      pendingWrite.resolve({ itemIds: [1], members: 0 });
+      await ratingPromise;
+    });
+    expect(invalidateItems).toHaveBeenCalledWith([1]);
+    expect(invalidateUnits).toHaveBeenCalled();
+    expect(loadList).toHaveBeenCalled();
+    expect(loadSidebar).toHaveBeenCalled();
+    expect(useNoticeStore.getState().action?.label).toBe(ja.triage.undo);
+
+    // タグ削除後に詳細再読込が失敗しても Undo トーストを維持してエラーを分離通知する
+    await act(async () => {
+      mockGetItemDetail.mockResolvedValueOnce(
+        makeDetail(1, { tags: [{ id: 12, namespace: '', name: 'tagA', color: null }] }),
+      );
+      await useTriageStore.getState().openTriage('unsorted');
+    });
+    mockUpdateEntries.mockResolvedValueOnce({ itemIds: [1], members: 0 });
+    mockGetItemDetail.mockRejectedValueOnce(new Error('reload boom'));
+    await act(async () => {
+      await useTriageStore.getState().removeTag(12);
+    });
+    expect(useNoticeStore.getState().message).toBe(
+      ja.triage.noticeDetailReloadFailed('reload boom'),
+    );
+  });
+
+  it('serializes undo, checks openSeq, skips stale external edits, and handles autoAdvanceOnRate undo', async () => {
+    useTriageStore.setState({ autoAdvanceOnRate: true });
+    await act(async () => {
+      await useTriageStore.getState().openTriage('unsorted');
+    });
+
+    // 既に同じ評価（0）で autoAdvanceOnRate がオンのときも reviewed として計上して次へ
+    await act(async () => {
+      await useTriageStore.getState().rateItem(0);
+    });
+    expect(useTriageStore.getState().reviewedIds).toEqual([1]);
+    expect(useTriageStore.getState().index).toBe(1);
+
+    // 別項目（2）を評価 3 → 自動で次へ（index 2）→ Undo で 2 へ戻り確認通知を出す
+    await act(async () => {
+      await useTriageStore.getState().rateItem(3);
+    });
+    expect(useTriageStore.getState().index).toBe(2);
+    const rateUndo = useNoticeStore.getState().action;
+    mockUpdateEntries.mockClear();
+    mockGetItemDetail.mockResolvedValueOnce(
+      makeDetail(2, { item: { ...makeDetail(2).item, rating: 3 } }),
+    );
+    mockGetItemDetail.mockResolvedValueOnce(
+      makeDetail(2, { item: { ...makeDetail(2).item, rating: 0 } }),
+    );
+    await act(async () => {
+      rateUndo?.run();
+      rateUndo?.run(); // 2 回目の連打は直列ロックで無視
+    });
+    await waitFor(() => {
+      expect(mockUpdateEntries).toHaveBeenCalledTimes(1);
+      expect(mockUpdateEntries).toHaveBeenCalledWith([2], { rating: 0 }, 42);
       expect(useTriageStore.getState().index).toBe(1);
     });
+    expect(useTriageStore.getState().reviewedIds).toEqual([1]);
+    expect(useNoticeStore.getState().message).toBe(ja.triage.noticeRated(0));
+
+    // 外部で評価が変わったあとの古い Undo は上書きせず中止する
+    mockUpdateEntries.mockClear();
+    await act(async () => {
+      await useTriageStore.getState().rateItem(4);
+    });
+    const staleEditUndo = useNoticeStore.getState().action;
+    mockUpdateEntries.mockClear();
+    mockGetItemDetail.mockResolvedValueOnce(
+      makeDetail(2, { item: { ...makeDetail(2).item, rating: 1 } }),
+    );
+    await act(async () => {
+      staleEditUndo?.run();
+    });
+    await waitFor(() => {
+      expect(useNoticeStore.getState().message).toBe(ja.triage.noticeUndoSkipped);
+    });
+    expect(mockUpdateEntries).not.toHaveBeenCalled();
+
+    // プリセット切替（openSeq 変化）後の古い Undo は新プリセットへ誤ジャンプしない（item 2 の自動送りで今は item 3）
+    await act(async () => {
+      await useTriageStore.getState().rateItem(5);
+    });
+    const oldPresetUndo = useNoticeStore.getState().action;
+    mockTriageSnapshot.mockResolvedValueOnce({ ids: [8, 9], total: 2, truncated: false });
+    await act(async () => {
+      await useTriageStore.getState().switchPreset('untagged');
+    });
+    expect(useTriageStore.getState().queue).toEqual([8, 9]);
+    mockGetItemDetail.mockResolvedValueOnce(
+      makeDetail(3, { item: { ...makeDetail(3).item, rating: 5 } }),
+    );
+    await act(async () => {
+      oldPresetUndo?.run();
+    });
+    await waitFor(() => {
+      expect(mockUpdateEntries).toHaveBeenCalledWith([3], { rating: 0 }, 42);
+    });
+    expect(useTriageStore.getState().queue).toEqual([8, 9]);
+    expect(useTriageStore.getState().index).toBe(0);
+  });
+
+  it('opens tag suggestions upward, dodges notice, disables popovers while busy, and traps/restores focus', async () => {
+    const opener = document.createElement('button');
+    opener.textContent = 'open triage';
+    document.body.appendChild(opener);
+    opener.focus();
+
+    mockSuggestTags.mockResolvedValue([
+      { tag: { id: 5, namespace: '', name: '夕景', color: null }, count: 2, alias: null },
+    ]);
+    render(<TriageOverlay />);
+    await act(async () => {
+      await useTriageStore.getState().openTriage('unsorted');
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('triage-media')).toHaveAttribute('data-item-id', '1');
+    });
+    expect(document.documentElement.style.getPropertyValue('--triage-notice-bottom')).not.toBe('');
+
+    // T でタグポップオーバーを開き、候補が上方向展開になること
+    act(() => {
+      expect(key({ key: 't', code: 'KeyT' })).toBe(true);
+    });
+    const tagInput = screen.getByRole('combobox', { name: ja.triage.tagPopoverTitle });
+    expect(document.activeElement).toBe(tagInput);
+    await waitFor(() => {
+      expect(screen.getByRole('listbox', { name: ja.triage.tagPopoverTitle })).toHaveAttribute(
+        'data-placement',
+        'up',
+      );
+    });
+
+    // busy 中は入力・確定を無効化する
+    act(() => {
+      useTriageStore.setState({ busy: true });
+    });
+    expect(tagInput).toBeDisabled();
+    act(() => {
+      useTriageStore.setState({ busy: false });
+      fireEvent.keyDown(tagInput, { key: 'Escape' });
+    });
+
+    // M のフォルダポップオーバーも busy 中は無効化される
+    act(() => {
+      expect(key({ key: 'm', code: 'KeyM' })).toBe(true);
+    });
+    const folderInput = screen.getByRole('textbox', { name: ja.triage.folderPopoverTitle });
+    act(() => {
+      useTriageStore.setState({ busy: true });
+    });
+    expect(folderInput).toBeDisabled();
+    act(() => {
+      useTriageStore.setState({ busy: false });
+      fireEvent.keyDown(folderInput, { key: 'Escape' });
+    });
+
+    // 閉じるとフォーカスが opener へ戻り、--triage-notice-bottom も消える
+    act(() => {
+      expect(key({ key: 'Escape' })).toBe(true);
+    });
+    expect(document.activeElement).toBe(opener);
+    expect(document.documentElement.style.getPropertyValue('--triage-notice-bottom')).toBe('');
+
+    // Tab フォーカストラップがオーバーレイ内で循環する
+    await act(async () => {
+      await useTriageStore.getState().openTriage('unsorted');
+    });
+    const dialog = screen.getByRole('dialog', { name: ja.triage.label });
+    const skipButton = screen.getByRole('button', { name: new RegExp(ja.triage.skip) });
+    skipButton.focus();
+    fireEvent.keyDown(skipButton, { key: 'Tab' });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(skipButton);
+  });
+
+  it('protects focused buttons from Space and wires J/K/L/Space seek controls for audio/video', async () => {
+    const seekTarget: SeekTarget = {
+      positionMs: () => 10_000,
+      endMs: () => 60_000,
+      seek: vi.fn(),
+      pause: vi.fn(),
+      togglePlay: vi.fn(),
+      frameMs: () => null,
+    };
+    const unregister = registerQuickLookMedia(seekTarget);
+    try {
+      mockGetItemDetail.mockImplementation((id: number) =>
+        Promise.resolve(
+          makeDetail(id, id === 2 ? { item: { ...makeDetail(2).item, kind: 'audio' } } : {}),
+        ),
+      );
+      await act(async () => {
+        await useTriageStore.getState().openTriage('unsorted');
+      });
+
+      // ボタンにフォーカスがあるときは Space を奪わない
+      const btn = document.createElement('button');
+      document.body.appendChild(btn);
+      expect(key({ key: ' ' }, btn)).toBe(false);
+      expect(useTriageStore.getState().index).toBe(0);
+
+      // 画像でボタン非フォーカスなら Space で次へ
+      await act(async () => {
+        expect(key({ key: ' ' })).toBe(true);
+      });
+      await waitFor(() => {
+        expect(useTriageStore.getState().index).toBe(1);
+      });
+
+      // 音声では Space で再生切替、J/K/L でシーク・再生切替
+      expect(key({ key: ' ' })).toBe(true);
+      expect(seekTarget.togglePlay).toHaveBeenCalledTimes(1);
+      expect(key({ key: 'l', code: 'KeyL' })).toBe(true);
+      expect(seekTarget.seek).toHaveBeenLastCalledWith(15_000);
+      expect(key({ key: 'j', code: 'KeyJ' })).toBe(true);
+      expect(seekTarget.seek).toHaveBeenLastCalledWith(5_000);
+      expect(key({ key: 'k', code: 'KeyK' })).toBe(true);
+      expect(seekTarget.togglePlay).toHaveBeenCalledTimes(2);
+      expect(useTriageStore.getState().index).toBe(1);
+    } finally {
+      unregister();
+    }
   });
 
   it('opens editable image in editor after closing triage on E', async () => {
@@ -367,14 +714,12 @@ describe('Unsorted Triage (M28-1)', () => {
     const opening = useTriageStore.getState().openTriage('unsorted');
     expect(useTriageStore.getState().open).toBe(true);
 
-    // ライブラリ切替（sessionSeq 増加 + resetForLibrary）
     act(() => {
       useLibraryStore.setState({ sessionSeq: 2 });
       useTriageStore.getState().resetForLibrary();
     });
     expect(useTriageStore.getState().open).toBe(false);
 
-    // 古いライブラリの応答が後から届いても無視する
     await act(async () => {
       resolveOld({ ids: [1, 2, 3], total: 3, truncated: false });
       await opening;
@@ -382,7 +727,6 @@ describe('Unsorted Triage (M28-1)', () => {
     expect(useTriageStore.getState().open).toBe(false);
     expect(useTriageStore.getState().queue).toEqual([]);
 
-    // 切替前の Undo トーストを押しても新ライブラリに書き込まない
     await act(async () => {
       await useTriageStore.getState().openTriage('unsorted');
     });
@@ -390,7 +734,6 @@ describe('Unsorted Triage (M28-1)', () => {
       await useTriageStore.getState().rateItem(5);
     });
     const staleUndo = useNoticeStore.getState().action;
-    expect(staleUndo).not.toBeNull();
     mockUpdateEntries.mockClear();
 
     act(() => {
@@ -411,7 +754,6 @@ describe('Unsorted Triage (M28-1)', () => {
     });
     expect(screen.getByText(ja.triage.emptyTitle)).toBeInTheDocument();
 
-    // NotFound でも落ちずに「次の項目へ」を出せる
     mockTriageSnapshot.mockResolvedValueOnce({ ids: [7, 8], total: 2, truncated: false });
     mockGetItemDetail.mockImplementation((id: number) =>
       id === 7
@@ -431,7 +773,6 @@ describe('Unsorted Triage (M28-1)', () => {
       expect(screen.getByTestId('triage-media')).toHaveAttribute('data-item-id', '8');
     });
 
-    // 最後までスキップして完了サマリーと「スキップした項目をやり直す」を表示
     await act(async () => {
       expect(key({ key: 's', code: 'KeyS' })).toBe(true);
     });

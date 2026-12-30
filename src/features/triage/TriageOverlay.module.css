@@ -1,9 +1,9 @@
-/* 未整理トリアージ（M28-1）：Notice（z-index: 30）を上に残しつつ Theater・Editor・Dialog を覆う層 */
+/* 未整理トリアージ（M28-1）：Theater（15）・Editor（16）より上、Dialog（20）・Notice（30）・Menu（40）より下に置く */
 
 .overlay {
   position: fixed;
   inset: 0;
-  z-index: 25;
+  z-index: 17;
   display: flex;
   flex-direction: column;
   background: var(--bg-theater);
@@ -15,9 +15,10 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: var(--space-3);
-  height: 52px;
-  padding: 0 var(--space-3) 0 calc(var(--space-6) * 4);
+  flex-wrap: wrap;
+  gap: var(--space-1-5) var(--space-3);
+  min-height: 52px;
+  padding: var(--space-2) var(--space-3) var(--space-2) calc(var(--space-6) * 4);
   border-bottom: 1px solid var(--stroke-1);
 }
 
@@ -29,14 +30,24 @@
 }
 
 .presets {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--space-0-5);
   padding: 3px;
   border-radius: var(--radius-pill);
   background: var(--fill-1);
   border: 1px solid var(--stroke-2);
+}
+
+.headerEnd {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-left: auto;
 }
 
 .presetButton {
@@ -67,7 +78,6 @@
 }
 
 .position {
-  margin-right: auto;
   font-size: var(--text-sm);
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;

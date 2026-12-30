@@ -17,11 +17,13 @@ const t = ja.triage;
 /** タグを付ける・外すインラインポップオーバー（`T` で開き、入力欄へ自動フォーカス）。 */
 export function TriageTagPopover({
   detail,
+  busy = false,
   onAdd,
   onRemove,
   onClose,
 }: {
   detail: ItemDetailDto;
+  busy?: boolean;
   onAdd: (name: string) => void;
   onRemove: (tagId: number) => void;
   onClose: () => void;
@@ -45,12 +47,21 @@ export function TriageTagPopover({
           <CloseIcon size={12} strokeWidth={2.4} />
         </button>
       </div>
-      <TagChips tags={detail.tags} onRemove={(tag) => onRemove(tag.id)} />
+      <TagChips
+        tags={detail.tags}
+        onRemove={(tag) => {
+          if (!busy) {
+            onRemove(tag.id);
+          }
+        }}
+      />
       <TagField
         placeholder={t.tagPlaceholder}
         label={t.tagPopoverTitle}
         exclude={tagIds}
         focusOnMount
+        placement="up"
+        disabled={busy}
         onCancel={onClose}
         onAdd={(name) => onAdd(name)}
       />
@@ -61,11 +72,13 @@ export function TriageTagPopover({
 /** フォルダを付け外し・新規作成するインラインポップオーバー（`M` で開き、検索欄へ自動フォーカス）。 */
 export function TriageFolderPopover({
   detail,
+  busy = false,
   onToggle,
   onCreate,
   onClose,
 }: {
   detail: ItemDetailDto;
+  busy?: boolean;
   onToggle: (folderId: number, currentlyIn: boolean, folderName: string) => void;
   onCreate: (name: string) => void;
   onClose: () => void;
@@ -84,6 +97,9 @@ export function TriageFolderPopover({
   const clampedActive = options.length > 0 ? Math.min(active, options.length - 1) : -1;
 
   const choose = (index: number) => {
+    if (busy) {
+      return;
+    }
     const option = options[index];
     if (!option) {
       return;
@@ -106,13 +122,15 @@ export function TriageFolderPopover({
       onClose();
     } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      if (options.length > 0) {
+      if (!busy && options.length > 0) {
         const step = e.key === 'ArrowDown' ? 1 : -1;
         setActive((i) => (i + step + options.length) % options.length);
       }
     } else if (e.key === 'Enter' && clampedActive >= 0) {
       e.preventDefault();
-      choose(clampedActive);
+      if (!busy) {
+        choose(clampedActive);
+      }
     }
   };
 
@@ -139,6 +157,7 @@ export function TriageFolderPopover({
         type="text"
         className={styles.popoverInput}
         value={query}
+        disabled={busy}
         placeholder={t.folderPlaceholder}
         aria-label={t.folderPopoverTitle}
         onChange={(e) => {
@@ -160,6 +179,7 @@ export function TriageFolderPopover({
                   type="button"
                   className={styles.folderOption}
                   data-active={i === clampedActive || undefined}
+                  disabled={busy}
                   onMouseEnter={() => setActive(i)}
                   onClick={() => choose(i)}
                 >

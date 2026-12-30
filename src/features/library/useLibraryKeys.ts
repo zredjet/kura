@@ -65,7 +65,7 @@ function acceptsKeys(target: EventTarget | null, key?: string): boolean {
 }
 
 /** ライブラリの一覧画面が表示されているか（プレイリスト・ダウンロード・タグ・レシピ・スターター集は除外）。 */
-function isLibraryListVisible(view: ReturnType<typeof useViewStore.getState>): boolean {
+export function isLibraryListVisible(view: ReturnType<typeof useViewStore.getState>): boolean {
   return (
     view.playlist === null &&
     !view.downloads &&

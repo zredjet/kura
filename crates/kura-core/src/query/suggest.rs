@@ -240,21 +240,36 @@ fn values(
                 .map(|n| folders::path_of(&tree, n.id).join("/"))
                 .collect();
             paths.sort();
-            let mut items: Vec<(String, String, Option<i64>)> = Vec::with_capacity(paths.len() + 1);
-            items.push(("なし".to_string(), format!("{prefix}なし"), None));
+            let mut items: Vec<(String, String, Option<String>, Option<i64>)> =
+                Vec::with_capacity(paths.len() + 1);
+            items.push((
+                "なし".to_string(),
+                format!("{prefix}なし"),
+                Some("フォルダ未所属".to_string()),
+                None,
+            ));
             for p in paths {
                 let insert_value = if p == "なし" || p.eq_ignore_ascii_case("none") {
                     format!("\"{}\"", p.replace('"', ""))
                 } else {
                     quote_if_needed(&p)
                 };
-                items.push((p, format!("{prefix}{insert_value}"), None));
+                items.push((p, format!("{prefix}{insert_value}"), None, None));
             }
             let mut seen_inserts = Vec::new();
             return Ok(items
                 .into_iter()
-                .filter(|(label, _, _)| lower.is_empty() || label.to_lowercase().contains(&lower))
-                .filter(|(_, insert, _)| {
+                .filter(|(label, _, detail, _)| {
+                    if lower.is_empty() {
+                        return true;
+                    }
+                    if detail.is_some() {
+                        label.to_lowercase().contains(&lower) || "none".starts_with(&lower)
+                    } else {
+                        label.to_lowercase().contains(&lower)
+                    }
+                })
+                .filter(|(_, insert, _, _)| {
                     let is_new = !seen_inserts.contains(insert);
                     if is_new {
                         seen_inserts.push(insert.clone());
@@ -262,8 +277,9 @@ fn values(
                     is_new
                 })
                 .take(limit)
-                .map(|(label, insert, count)| {
+                .map(|(label, insert, detail, count)| {
                     let mut s = Suggestion::new(SuggestionKind::Value, insert, prefix, label);
+                    s.detail = detail;
                     s.count = count;
                     s
                 })
@@ -416,16 +432,30 @@ mod tests {
             "INSERT INTO folders (id, parent_id, name, pos, created_at) VALUES (3, NULL, 'なし', 2, 0), (4, NULL, 'none', 3, 0);",
         )
         .unwrap();
+        let nashi = suggest(&conn, "フォルダ:な", 8).unwrap();
         assert_eq!(
-            inserts(&conn, "フォルダ:な"),
+            nashi
+                .iter()
+                .map(|s| (s.kind, s.insert.as_str(), s.detail.as_deref()))
+                .collect::<Vec<_>>(),
             vec![
-                (SuggestionKind::Value, "フォルダ:なし".to_string()),
-                (SuggestionKind::Value, "フォルダ:\"なし\"".to_string()),
+                (
+                    SuggestionKind::Value,
+                    "フォルダ:なし",
+                    Some("フォルダ未所属")
+                ),
+                (SuggestionKind::Value, "フォルダ:\"なし\"", None),
             ]
         );
+        let no = suggest(&conn, "folder:no", 8).unwrap();
         assert_eq!(
-            inserts(&conn, "folder:no"),
-            vec![(SuggestionKind::Value, "folder:\"none\"".to_string())]
+            no.iter()
+                .map(|s| (s.kind, s.insert.as_str(), s.detail.as_deref()))
+                .collect::<Vec<_>>(),
+            vec![
+                (SuggestionKind::Value, "folder:なし", Some("フォルダ未所属")),
+                (SuggestionKind::Value, "folder:\"none\"", None),
+            ]
         );
         assert_eq!(
             inserts(&conn, "-ユニット:鎌"),

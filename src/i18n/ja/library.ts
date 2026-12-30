@@ -765,6 +765,10 @@ export const jaLibrary = {
     emptyHint: '対象を切り替えるか、このまま閉じてライブラリに戻れます。',
     missingTitle: 'このアイテムは見つかりませんでした',
     missingHint: 'すでに削除されたか、別の操作で移動された可能性があります。',
+    trashedTitle: 'このアイテムはゴミ箱に入っています',
+    trashedHint: '元に戻すと、評価やタグ・フォルダの仕分けを続けられます。',
+    restore: '元に戻す',
+    currentDisabledTitle: '通常の一覧を表示しているときだけ使えます',
     errorTitle: 'アイテムを読み込めませんでした',
     skipToNext: '次の項目へ',
     doneTitle: '仕分けが完了しました',
@@ -806,5 +810,8 @@ export const jaLibrary = {
     noticeFolderRemoved: (name: string) => `フォルダ「${name}」から外しました`,
     noticeTrashed: 'ゴミ箱に入れました',
     noticeRestored: 'ゴミ箱から戻しました',
+    noticeUndoSkipped: 'この項目はすでに別の操作で変更されたため、取り消しを中止しました',
+    noticeDetailReloadFailed: (reason: string) =>
+      `変更は保存しましたが、最新の状態を読み込めませんでした：${reason}`,
   },
 } as const;

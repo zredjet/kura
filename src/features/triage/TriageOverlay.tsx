@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef } from 'react';
 
 import { Button } from '../../components/Button/Button';
 import { CloseIcon } from '../../components/icons/CloseIcon';
@@ -16,13 +16,17 @@ import { handleTriageKey } from './triageKeys';
 import { TriageMedia } from './TriageMedia';
 import styles from './TriageOverlay.module.css';
 import { TriageFolderPopover, TriageTagPopover } from './TriagePopovers';
-import { TRIAGE_PRESETS, useTriageStore } from './triageStore';
+import { findFavoriteTag, TRIAGE_PRESETS, useTriageStore } from './triageStore';
 
 const t = ja.triage;
+
+const FOCUSABLE =
+  'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
 /**
  * 未整理アイテムを 1 件ずつキーボード中心で仕分ける全画面オーバーレイ（M28-1）。
  * - 開始時にスナップショットした `queue` を固定し、裏の一覧再読込で並べ替えない。
+ * - `z-index: 17`（Theater 15 / Editor 16 の上、Dialog 20 / Notice 30 / Menu 40 の下）。
  * - `data-triage="true"` により裏のライブラリキー（`useLibraryKeys`）を完全に遮断する。
  * - ADR-117 に従い、⌘Z の複数手履歴は持たず、直前 1 操作のトースト「元に戻す」と `←` 戻りだけを持つ。
  */
@@ -32,6 +36,8 @@ export function TriageOverlay() {
   const phase = useTriageStore((s) => s.phase);
   const error = useTriageStore((s) => s.error);
   const queue = useTriageStore((s) => s.queue);
+  const currentAvailable = useTriageStore((s) => s.currentAvailable);
+  const favoriteTagId = useTriageStore((s) => s.favoriteTagId);
   const total = useTriageStore((s) => s.total);
   const truncated = useTriageStore((s) => s.truncated);
   const index = useTriageStore((s) => s.index);
@@ -58,17 +64,79 @@ export function TriageOverlay() {
   const toggleFolder = useTriageStore((s) => s.toggleFolder);
   const createAndAssignFolder = useTriageStore((s) => s.createAndAssignFolder);
   const trashCurrent = useTriageStore((s) => s.trashCurrent);
+  const restoreCurrent = useTriageStore((s) => s.restoreCurrent);
   const openCurrentInEditor = useTriageStore((s) => s.openCurrentInEditor);
 
   const titleId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
+  const footerRef = useRef<HTMLElement>(null);
+  const popoverAnchorRef = useRef<HTMLDivElement>(null);
   const prevPopoverRef = useRef(popover);
+  const wasOpenRef = useRef(false);
+  const openerRef = useRef<HTMLElement | null>(null);
+
+  // 開いた時点のフォーカス元を記憶し、閉じたら返す（Dialog.tsx と同じ流儀）
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      openerRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      rootRef.current?.focus({ preventScroll: true });
+    } else if (!open && wasOpenRef.current) {
+      const opener = openerRef.current;
+      openerRef.current = null;
+      if (opener && opener.isConnected) {
+        opener.focus();
+      }
+    }
+    wasOpenRef.current = open;
+  }, [open]);
+
+  useEffect(() => {
+    return () => {
+      if (wasOpenRef.current) {
+        const opener = openerRef.current;
+        openerRef.current = null;
+        if (opener && opener.isConnected) {
+          opener.focus();
+        }
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) {
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
+      // 上位ダイアログ・メニュー・エディタが開いているときはフォーカスもキーもそちらへ委ねる
+      const overlaid =
+        document.querySelector('[data-sheet], [role="menu"], [data-editor]') !== null;
+      if (!overlaid && e.key === 'Tab') {
+        const root = rootRef.current;
+        if (root) {
+          const items = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE));
+          const first = items[0];
+          const last = items[items.length - 1];
+          if (first && last) {
+            const active = document.activeElement;
+            if (!root.contains(active)) {
+              e.preventDefault();
+              (e.shiftKey ? last : first).focus();
+              return;
+            }
+            if (e.shiftKey && (active === first || active === root)) {
+              e.preventDefault();
+              last.focus();
+              return;
+            }
+            if (!e.shiftKey && active === last) {
+              e.preventDefault();
+              first.focus();
+              return;
+            }
+          }
+        }
+      }
       if (handleTriageKey(e)) {
         e.preventDefault();
         e.stopPropagation();
@@ -78,24 +146,72 @@ export function TriageOverlay() {
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [open]);
 
-  // 開いたとき・ポップオーバーを閉じたときにルートへフォーカスを戻し、キー操作を継続できるようにする
+  // ポップオーバーを閉じたときにルートへフォーカスを戻し、キー操作を継続できるようにする
   useEffect(() => {
     if (
       open &&
-      (prevPopoverRef.current !== 'none' || !document.activeElement?.closest('[data-triage]'))
+      popover === 'none' &&
+      (prevPopoverRef.current !== 'none' ||
+        (!document.activeElement?.closest('[data-triage]') &&
+          !document.querySelector('[data-sheet], [role="menu"], [data-editor]')))
     ) {
       rootRef.current?.focus({ preventScroll: true });
     }
     prevPopoverRef.current = popover;
   }, [open, popover]);
 
+  // トースト（Notice）が下部アクションバー・ポップオーバー入力欄に被らないよう上へ退避させる
+  useLayoutEffect(() => {
+    if (!open) {
+      document.documentElement.style.removeProperty('--triage-notice-bottom');
+      return;
+    }
+    const syncDodge = () => {
+      const anchor = popover !== 'none' ? popoverAnchorRef.current : footerRef.current;
+      if (!anchor) {
+        if (popover !== 'none') {
+          document.documentElement.style.setProperty('--triage-notice-bottom', '320px');
+        } else {
+          document.documentElement.style.removeProperty('--triage-notice-bottom');
+        }
+        return;
+      }
+      const rect = anchor.getBoundingClientRect();
+      if (rect.height <= 0) {
+        document.documentElement.style.setProperty(
+          '--triage-notice-bottom',
+          popover !== 'none' ? '320px' : '112px',
+        );
+        return;
+      }
+      const minDodge = popover !== 'none' ? 240 : 96;
+      const offset = Math.max(minDodge, Math.ceil(window.innerHeight - rect.top + 12));
+      document.documentElement.style.setProperty('--triage-notice-bottom', `${offset}px`);
+    };
+    syncDodge();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncDodge) : null;
+    if (popoverAnchorRef.current) {
+      ro?.observe(popoverAnchorRef.current);
+    }
+    if (footerRef.current) {
+      ro?.observe(footerRef.current);
+    }
+    window.addEventListener('resize', syncDodge);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', syncDodge);
+      document.documentElement.style.removeProperty('--triage-notice-bottom');
+    };
+  }, [open, popover, phase]);
+
   if (!open) {
     return null;
   }
 
-  const isFavorite =
-    detail?.tags.some((tag) => tag.namespace === '' && tag.name === t.favoriteTag) ?? false;
-  const editable = Boolean(detail && detail.trashedAt === null && canEdit(detail.item));
+  const isTrashed = detailStatus === 'ready' && detail !== null && detail.trashedAt !== null;
+  const canMutate = detailStatus === 'ready' && detail !== null && detail.trashedAt === null;
+  const isFavorite = findFavoriteTag(detail, favoriteTagId) !== null;
+  const editable = Boolean(canMutate && detail && canEdit(detail.item));
   const positionText =
     queue.length > 0 && phase === 'ready'
       ? truncated
@@ -119,33 +235,43 @@ export function TriageOverlay() {
           {t.label}
         </h2>
         <div className={styles.presets} role="group" aria-label={t.presetsLabel}>
-          {TRIAGE_PRESETS.map((p) => (
-            <button
-              key={p}
-              type="button"
-              className={styles.presetButton}
-              aria-pressed={preset === p}
-              disabled={busy}
-              onClick={() => void switchPreset(p)}
-            >
-              {t.presets[p]}
-            </button>
-          ))}
+          {TRIAGE_PRESETS.map((p) => {
+            const disabled = busy || (p === 'current' && !currentAvailable);
+            return (
+              <button
+                key={p}
+                type="button"
+                className={styles.presetButton}
+                aria-pressed={preset === p}
+                disabled={disabled}
+                title={p === 'current' && !currentAvailable ? t.currentDisabledTitle : undefined}
+                onClick={() => void switchPreset(p)}
+              >
+                {t.presets[p]}
+              </button>
+            );
+          })}
         </div>
-        <span className={styles.position}>{positionText}</span>
-        <label className={styles.autoAdvance}>
-          <input type="checkbox" checked={autoAdvanceOnRate} onChange={() => toggleAutoAdvance()} />
-          <span>{t.autoAdvance}</span>
-        </label>
-        <button
-          type="button"
-          className={styles.closeButton}
-          aria-label={t.close}
-          title={`${t.close}（Esc）`}
-          onClick={closeTriage}
-        >
-          <CloseIcon size={16} strokeWidth={2.2} />
-        </button>
+        <div className={styles.headerEnd}>
+          <span className={styles.position}>{positionText}</span>
+          <label className={styles.autoAdvance}>
+            <input
+              type="checkbox"
+              checked={autoAdvanceOnRate}
+              onChange={() => toggleAutoAdvance()}
+            />
+            <span>{t.autoAdvance}</span>
+          </label>
+          <button
+            type="button"
+            className={styles.closeButton}
+            aria-label={t.close}
+            title={`${t.close}（Esc）`}
+            onClick={closeTriage}
+          >
+            <CloseIcon size={16} strokeWidth={2.2} />
+          </button>
+        </div>
       </header>
 
       <div className={styles.body}>
@@ -241,7 +367,26 @@ export function TriageOverlay() {
                   </div>
                 </div>
               )}
-              {detailStatus === 'ready' && detail && <TriageMedia item={detail.item} />}
+              {isTrashed && (
+                <div className={styles.card}>
+                  <h3 className={styles.cardTitle}>{t.trashedTitle}</h3>
+                  <p className={styles.cardHint}>{t.trashedHint}</p>
+                  <div className={styles.cardActions}>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => void restoreCurrent()}
+                    >
+                      {t.restore}
+                    </Button>
+                    <Button size="sm" disabled={busy} onClick={() => void skipAndNext()}>
+                      {t.skipToNext}
+                    </Button>
+                  </div>
+                </div>
+              )}
+              {canMutate && detail && <TriageMedia item={detail.item} />}
             </div>
 
             {detailStatus === 'ready' && detail && (
@@ -252,7 +397,14 @@ export function TriageOverlay() {
                 </div>
                 <div className={styles.metaChips}>
                   {detail.tags.length > 0 ? (
-                    <TagChips tags={detail.tags} onRemove={(tag) => void removeTag(tag.id)} />
+                    <TagChips
+                      tags={detail.tags}
+                      onRemove={(tag) => {
+                        if (canMutate && !busy) {
+                          void removeTag(tag.id);
+                        }
+                      }}
+                    />
                   ) : (
                     <span className={styles.metaEmpty}>{t.noTags}</span>
                   )}
@@ -272,10 +424,11 @@ export function TriageOverlay() {
               </div>
             )}
 
-            {popover === 'tags' && detail && (
-              <div className={styles.popoverAnchor}>
+            {popover === 'tags' && canMutate && detail && (
+              <div ref={popoverAnchorRef} className={styles.popoverAnchor}>
                 <TriageTagPopover
                   detail={detail}
+                  busy={busy}
                   onAdd={(name) => void addTag(name)}
                   onRemove={(tagId) => void removeTag(tagId)}
                   onClose={() => setPopover('none')}
@@ -283,10 +436,11 @@ export function TriageOverlay() {
               </div>
             )}
 
-            {popover === 'folders' && detail && (
-              <div className={styles.popoverAnchor}>
+            {popover === 'folders' && canMutate && detail && (
+              <div ref={popoverAnchorRef} className={styles.popoverAnchor}>
                 <TriageFolderPopover
                   detail={detail}
+                  busy={busy}
                   onToggle={(folderId, currentlyIn, folderName) =>
                     void toggleFolder(folderId, currentlyIn, folderName)
                   }
@@ -300,13 +454,14 @@ export function TriageOverlay() {
       </div>
 
       {phase === 'ready' && (
-        <footer className={styles.footer}>
+        <footer ref={footerRef} className={styles.footer}>
           <div className={styles.actionBar}>
             <div className={styles.ratingBox}>
               <RatingInput
                 value={detail?.item.rating ?? 0}
                 label={t.ratingGroup}
                 starLabel={ja.inspector.setRating}
+                disabled={!canMutate || busy}
                 onChange={(rating) => void rateItem(rating)}
               />
               <kbd className={styles.kbd}>0–5</kbd>
@@ -319,7 +474,7 @@ export function TriageOverlay() {
               className={styles.actionButton}
               aria-pressed={isFavorite}
               title={isFavorite ? t.favoriteActiveTitle : t.favoriteTitle}
-              disabled={!detail || busy}
+              disabled={!canMutate || busy}
               onClick={() => void toggleFavorite()}
             >
               <StarIcon size={14} strokeWidth={1.8} filled={isFavorite} />
@@ -331,7 +486,7 @@ export function TriageOverlay() {
               type="button"
               className={styles.actionButton}
               aria-expanded={popover === 'tags'}
-              disabled={!detail || busy}
+              disabled={!canMutate || busy}
               onClick={() => setPopover(popover === 'tags' ? 'none' : 'tags')}
             >
               <TagIcon size={14} strokeWidth={1.8} />
@@ -343,7 +498,7 @@ export function TriageOverlay() {
               type="button"
               className={styles.actionButton}
               aria-expanded={popover === 'folders'}
-              disabled={!detail || busy}
+              disabled={!canMutate || busy}
               onClick={() => setPopover(popover === 'folders' ? 'none' : 'folders')}
             >
               <FolderIcon size={14} strokeWidth={1.8} />
@@ -355,7 +510,7 @@ export function TriageOverlay() {
               <button
                 type="button"
                 className={styles.actionButton}
-                disabled={busy}
+                disabled={!canMutate || busy}
                 onClick={openCurrentInEditor}
               >
                 <span>{t.edit}</span>
@@ -366,7 +521,7 @@ export function TriageOverlay() {
             <button
               type="button"
               className={`${styles.actionButton} ${styles.dangerButton}`}
-              disabled={busy}
+              disabled={!canMutate || busy}
               onClick={() => void trashCurrent()}
             >
               <TrashIcon size={14} strokeWidth={1.8} />

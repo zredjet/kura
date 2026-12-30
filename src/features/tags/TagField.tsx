@@ -23,6 +23,10 @@ interface TagFieldProps {
   focusOnMount?: boolean;
   /** Esc で閉じるコールバック（指定時は入力内容があっても即座に呼び出す）。 */
   onCancel?: () => void;
+  /** 候補リストを開く向き（トリアージ下端では上向きに開く）。 */
+  placement?: 'down' | 'up';
+  /** 書き込み中の入力・確定を抑止する。 */
+  disabled?: boolean;
 }
 
 /**
@@ -38,6 +42,8 @@ export function TagField({
   focusKey,
   focusOnMount = false,
   onCancel,
+  placement = 'down',
+  disabled = false,
 }: TagFieldProps) {
   const listId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -74,6 +80,9 @@ export function TagField({
   }, [text, open, exclude]);
 
   const commit = (name: string, tag: TagRefDto | null) => {
+    if (disabled) {
+      return;
+    }
     setText('');
     setActive(-1);
     if (name.trim()) {
@@ -100,6 +109,9 @@ export function TagField({
       }
     } else if (e.key === 'Enter' || e.key === ',' || e.key === '、') {
       e.preventDefault();
+      if (disabled) {
+        return;
+      }
       const chosen = suggestions[active];
       if (chosen) {
         commit(tagLabel(chosen.tag), chosen.tag);
@@ -132,8 +144,9 @@ export function TagField({
         aria-expanded={open && options > 0}
         aria-controls={listId}
         aria-autocomplete="list"
-        aria-activedescendant={open ? activeId : undefined}
+        aria-activedescendant={open && !disabled ? activeId : undefined}
         data-focus-key={focusKey}
+        disabled={disabled}
         onChange={(e) => {
           setText(e.target.value);
           setOpen(true);
@@ -142,8 +155,18 @@ export function TagField({
         onBlur={() => setOpen(false)}
         onKeyDown={onKeyDown}
       />
-      {open && options > 0 && (
-        <ul id={listId} role="listbox" aria-label={label} className={styles.suggestions}>
+      {open && !disabled && options > 0 && (
+        <ul
+          id={listId}
+          role="listbox"
+          aria-label={label}
+          data-placement={placement}
+          className={
+            placement === 'up'
+              ? `${styles.suggestions} ${styles.suggestionsUp}`
+              : styles.suggestions
+          }
+        >
           {suggestions.map((s, i) => (
             <li
               key={s.tag.id}

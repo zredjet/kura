@@ -167,14 +167,16 @@ pub async fn library_counts(state: State<'_, AppState>) -> Result<LibraryCountsD
 }
 
 /// タイトル（1 件のとき）・評価・メモを変える。
+/// `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
 #[tauri::command]
 #[specta::specta]
 pub async fn items_update(
     state: State<'_, AppState>,
     ids: Vec<i64>,
     patch: ItemPatchDto,
+    session_id: Option<u64>,
 ) -> Result<(), AppError> {
-    let session = state.session()?;
+    let session = session_for(&state, session_id)?;
     let patch: ItemPatch = patch.into();
     blocking(move || {
         let now = now_ms();
@@ -187,6 +189,7 @@ pub async fn items_update(
 }
 
 /// アイテムとユニットに評価・メモ・タグをまとめて付け外しする（ユニットはメンバー全員にも）。
+/// `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
 #[tauri::command]
 #[specta::specta]
 pub async fn entries_update(
@@ -194,8 +197,9 @@ pub async fn entries_update(
     item_ids: Vec<i64>,
     unit_ids: Vec<i64>,
     patch: EntryPatchDto,
+    session_id: Option<u64>,
 ) -> Result<EntriesUpdatedDto, AppError> {
-    let session = state.session()?;
+    let session = session_for(&state, session_id)?;
     let patch: EntryPatch = patch.into();
     blocking(move || {
         let now = now_ms();
@@ -209,10 +213,15 @@ pub async fn entries_update(
 }
 
 /// ゴミ箱に入れる。入れた件数を返す。
+/// `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
 #[tauri::command]
 #[specta::specta]
-pub async fn items_trash(state: State<'_, AppState>, ids: Vec<i64>) -> Result<u32, AppError> {
-    let session = state.session()?;
+pub async fn items_trash(
+    state: State<'_, AppState>,
+    ids: Vec<i64>,
+    session_id: Option<u64>,
+) -> Result<u32, AppError> {
+    let session = session_for(&state, session_id)?;
     blocking(move || {
         let now = now_ms();
         let n = session
@@ -225,10 +234,15 @@ pub async fn items_trash(state: State<'_, AppState>, ids: Vec<i64>) -> Result<u3
 }
 
 /// ゴミ箱から戻す。戻した件数を返す。
+/// `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
 #[tauri::command]
 #[specta::specta]
-pub async fn items_restore(state: State<'_, AppState>, ids: Vec<i64>) -> Result<u32, AppError> {
-    let session = state.session()?;
+pub async fn items_restore(
+    state: State<'_, AppState>,
+    ids: Vec<i64>,
+    session_id: Option<u64>,
+) -> Result<u32, AppError> {
+    let session = session_for(&state, session_id)?;
     blocking(move || {
         let now = now_ms();
         let n = session
@@ -276,8 +290,8 @@ pub async fn items_selection_info(
     .await
 }
 
-/// トリアージのスナップショットの `session_id` を検証して返す（テストしやすいよう分離）。
-fn session_matching(
+/// トリアージのスナップショットや変更コマンドで `session_id` を検証して返す（テストしやすいよう分離）。
+pub(crate) fn session_matching(
     state: &AppState,
     session_id: u64,
 ) -> Result<std::sync::Arc<kura_core::library::LibrarySession>, AppError> {
@@ -285,10 +299,21 @@ fn session_matching(
     if current_id != session_id {
         return Err(AppError::new(
             AppErrorCode::Conflict,
-            "ライブラリが切り替わったためトリアージの一覧を取得できませんでした",
+            "ライブラリが切り替わったため操作を実行できませんでした",
         ));
     }
     Ok(session)
+}
+
+/// `session_id` が指定されていれば現在のセッションと一致するか検証する（`None` は後方互換で現在のセッションを返す）。
+pub(crate) fn session_for(
+    state: &AppState,
+    session_id: Option<u64>,
+) -> Result<std::sync::Arc<kura_core::library::LibrarySession>, AppError> {
+    match session_id {
+        Some(id) => session_matching(state, id),
+        None => state.session(),
+    }
 }
 
 #[cfg(test)]
@@ -316,8 +341,14 @@ mod tests {
             )
             .unwrap();
         assert!(session_matching(&state, id_a).is_ok());
+        assert!(session_for(&state, None).is_ok());
+        assert!(session_for(&state, Some(id_a)).is_ok());
         assert_eq!(
             session_matching(&state, id_a + 1).err().unwrap().code,
+            AppErrorCode::Conflict
+        );
+        assert_eq!(
+            session_for(&state, Some(id_a + 1)).err().unwrap().code,
             AppErrorCode::Conflict
         );
 
@@ -334,6 +365,11 @@ mod tests {
             session_matching(&state, id_a).err().unwrap().code,
             AppErrorCode::Conflict
         );
+        assert_eq!(
+            session_for(&state, Some(id_a)).err().unwrap().code,
+            AppErrorCode::Conflict
+        );
         assert!(session_matching(&state, id_b).is_ok());
+        assert!(session_for(&state, Some(id_b)).is_ok());
     }
 }

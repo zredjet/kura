@@ -31,6 +31,8 @@ export const CAPTURE_FILTER = '取得元:capture';
 
 /** 行のボタンに付ける印（↑↓ でたどるため）。 */
 export const ROW_ATTR = 'data-sidebar-row';
+/** 移動するだけで即起動しないアクション行の印（Enter / Space で起動）。 */
+export const ACTION_ATTR = 'data-sidebar-action';
 
 type LibraryKind = 'all' | 'recent' | 'unsorted' | 'untagged' | 'random' | 'trash';
 
@@ -92,7 +94,9 @@ export function Sidebar() {
       if (next) {
         e.preventDefault();
         next.focus();
-        next.click();
+        if (!next.hasAttribute(ACTION_ATTR)) {
+          next.click();
+        }
       }
     }
     // サイドバーにいるあいだは、グリッドの 1 文字のキー操作（T・F・1〜5 など）に渡さない
@@ -154,7 +158,7 @@ export function Sidebar() {
                     <button
                       type="button"
                       className={styles.row}
-                      {...{ [ROW_ATTR]: '' }}
+                      {...{ [ROW_ATTR]: '', [ACTION_ATTR]: 'true' }}
                       onClick={(e) => {
                         e.currentTarget.focus();
                         void useTriageStore.getState().openTriage('unsorted');

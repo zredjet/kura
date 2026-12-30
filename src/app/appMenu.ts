@@ -652,6 +652,8 @@ export function replayKey(spec: KeySpec, target: Element | null = document.activ
 
 /** メニューの項目を押したときの処理。 */
 export function runMenuAction(action: MenuAction): void {
+  const triageOpen =
+    typeof document !== 'undefined' && document.querySelector('[data-triage]') !== null;
   if (action.kind === 'selectAll') {
     selectAllCommand();
   } else if (action.kind === 'history') {
@@ -659,7 +661,9 @@ export function runMenuAction(action: MenuAction): void {
   } else if (action.kind === 'key') {
     replayKey(action.spec);
   } else if (action.kind === 'pixelArt') {
-    applyPixelArtToSelection(action.choice);
+    if (!triageOpen) {
+      applyPixelArtToSelection(action.choice);
+    }
   } else if (action.id === 'newPlaylist') {
     void createPlaylistInteractive();
   } else if (action.id === 'collapseUnits') {

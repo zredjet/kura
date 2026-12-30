@@ -5,6 +5,7 @@ use kura_core::time::now_ms;
 use tauri::State;
 
 use super::blocking;
+use super::items::session_for;
 use crate::dto::{FolderNodeDto, FolderPatchDto};
 use crate::error::AppError;
 use crate::state::AppState;
@@ -41,14 +42,16 @@ pub async fn folders_tree(
 }
 
 /// フォルダを作る（`parent_id` がなければいちばん上）。作ったフォルダの ID を返す。
+/// `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
 #[tauri::command]
 #[specta::specta]
 pub async fn folder_create(
     state: State<'_, AppState>,
     parent_id: Option<i64>,
     name: String,
+    session_id: Option<u64>,
 ) -> Result<i64, AppError> {
-    let session = state.session()?;
+    let session = session_for(&state, session_id)?;
     blocking(move || {
         let now = now_ms();
         Ok(session
@@ -113,6 +116,7 @@ pub async fn folder_delete(state: State<'_, AppState>, id: i64) -> Result<u32, A
 }
 
 /// アイテムを `add` のフォルダに入れ、`remove` のフォルダから外す。
+/// `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
 #[tauri::command]
 #[specta::specta]
 pub async fn items_set_folders(
@@ -120,8 +124,9 @@ pub async fn items_set_folders(
     item_ids: Vec<i64>,
     add: Vec<i64>,
     remove: Vec<i64>,
+    session_id: Option<u64>,
 ) -> Result<(), AppError> {
-    let session = state.session()?;
+    let session = session_for(&state, session_id)?;
     blocking(move || {
         Ok(session
             .library()
@@ -129,4 +134,42 @@ pub async fn items_set_folders(
             .write(move |tx| folders::set_items(tx, &item_ids, &add, &remove))?)
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::AppErrorCode;
+    use crate::state::LibraryTarget;
+    use kura_core::library::Services;
+    use kura_core::media::NoBackend;
+    use std::sync::Arc;
+
+    #[test]
+    fn folder_mutations_reject_mismatched_session_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(dir.path().join("app.json"));
+        let (id_a, _) = state
+            .replace_session(
+                LibraryTarget::Create(&dir.path().join("lib-a")),
+                |_| Arc::new(|_| {}),
+                Services::new(Arc::new(NoBackend)),
+                false,
+            )
+            .unwrap();
+        let (id_b, _) = state
+            .replace_session(
+                LibraryTarget::Create(&dir.path().join("lib-b")),
+                |_| Arc::new(|_| {}),
+                Services::new(Arc::new(NoBackend)),
+                false,
+            )
+            .unwrap();
+        assert_eq!(
+            session_for(&state, Some(id_a)).err().unwrap().code,
+            AppErrorCode::Conflict
+        );
+        assert!(session_for(&state, Some(id_b)).is_ok());
+        assert!(session_for(&state, None).is_ok());
+    }
 }

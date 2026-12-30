@@ -1,7 +1,9 @@
 import { isImeKey } from '../../lib/ime';
 import { controlOwnsKey, isTextEntry } from '../../lib/keys';
+import { applySeekAction, seekKeyAction } from '../../lib/seekKeys';
 import { hasDuration } from '../../ipc/kinds';
 import { canEdit } from '../editor/editorKinds';
+import { quickLookSeekTarget } from '../library/quickLookMedia';
 import { useTriageStore } from './triageStore';
 
 /** 上位ダイアログ・メニュー・エディタがトリアージの上に開いているか。 */
@@ -55,28 +57,50 @@ export function handleTriageKey(e: KeyboardEvent): boolean {
     return false;
   }
 
+  const readyItem = state.detailStatus === 'ready' && state.detail !== null ? state.detail : null;
+  const activeItem = readyItem && readyItem.trashedAt === null ? readyItem : null;
+
+  // 動画・音声の再生操作（J/K/L/,/./⇧,/⇧.）を QuickLookControls と連動させる（ADR-230）
+  if (activeItem && hasDuration(activeItem.item.kind)) {
+    const action = seekKeyAction(e);
+    const target = action !== null ? quickLookSeekTarget() : null;
+    if (action !== null && target !== null) {
+      applySeekAction(action, target);
+      return true;
+    }
+  }
+
   if (/^[0-5]$/.test(key)) {
+    if (e.repeat || !activeItem || state.busy) {
+      return false;
+    }
     void state.rateItem(Number(key));
     return true;
   }
 
   switch (key) {
     case 'f':
+      if (e.repeat || !activeItem || state.busy) {
+        return false;
+      }
       void state.toggleFavorite();
       return true;
     case 't':
-      if (state.detail && !state.busy) {
+      if (activeItem && !state.busy) {
         state.setPopover('tags');
         return true;
       }
       return false;
     case 'm':
-      if (state.detail && !state.busy) {
+      if (activeItem && !state.busy) {
         state.setPopover('folders');
         return true;
       }
       return false;
     case 'x':
+      if (e.repeat || !activeItem || state.busy) {
+        return false;
+      }
       void state.trashCurrent();
       return true;
     case 's':
@@ -87,16 +111,31 @@ export function handleTriageKey(e: KeyboardEvent): boolean {
       void state.stepBack();
       return true;
     case ' ': {
-      // 音声・動画は誤ってスキップしないよう Space での送りを無効にする
-      const kind = state.detail?.item.kind;
-      if (kind && !hasDuration(kind)) {
-        void state.skipAndNext();
-        return true;
+      // フォーカス中のボタンでは Space 本来のクリック動作を優先する
+      if (
+        e.target instanceof HTMLButtonElement ||
+        (e.target instanceof Element && e.target.closest('button') !== null)
+      ) {
+        return false;
       }
-      return false;
+      const kind = activeItem?.item.kind;
+      if (!kind) {
+        return false;
+      }
+      // 音声・動画はスキップせず再生／一時停止に切り替える
+      if (hasDuration(kind)) {
+        const target = quickLookSeekTarget();
+        if (target) {
+          target.togglePlay();
+          return true;
+        }
+        return false;
+      }
+      void state.skipAndNext();
+      return true;
     }
     case 'e':
-      if (state.detail && state.detail.trashedAt === null && canEdit(state.detail.item)) {
+      if (activeItem && !state.busy && canEdit(activeItem.item)) {
         state.openCurrentInEditor();
         return true;
       }

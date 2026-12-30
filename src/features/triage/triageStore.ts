@@ -13,15 +13,21 @@ import {
   updateEntries,
 } from '../../ipc/items';
 import { isIpcError } from '../../ipc/result';
-import { tagLabel } from '../../ipc/tags';
-import { invalidateItems, requestItems } from '../../stores/itemCache';
+import { suggestTags, tagLabel, type TagRefDto } from '../../ipc/tags';
+import { invalidateItems, invalidateUnits, requestItems } from '../../stores/itemCache';
 import { onLibraryReset } from '../../stores/libraryReset';
 import { useLibraryStore } from '../../stores/libraryStore';
 import { notify } from '../../stores/noticeStore';
 import { bumpRevision } from '../../stores/revisionStore';
 import { useSidebarStore } from '../../stores/sidebarStore';
 import { useViewStore } from '../../stores/viewStore';
+import { audioRuntime } from '../asset/audioRuntime';
+import { stopAudition } from '../asset/auditionStore';
 import { canEdit, openEditor } from '../editor/editorKinds';
+import { expandEntries } from '../library/actions';
+import { isLibraryListVisible } from '../library/useLibraryKeys';
+import { playerController } from '../player/playerActions';
+import { usePlayerStore } from '../player/playerStore';
 
 /** トリアージ（未整理の仕分け）の対象プリセット（M28-1）。 */
 export type TriagePreset = TriageScopeDto | 'current';
@@ -80,6 +86,76 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** ゴミ箱以外の通常ライブラリ一覧画面が表示されているか（「現在の表示」プリセットの有効条件）。 */
+export function canUseCurrentPreset(): boolean {
+  const view = useViewStore.getState();
+  return isLibraryListVisible(view) && view.view.kind !== 'trash';
+}
+
+/** お気に入りタグ（エイリアス経由で解決した正規 ID を含む）が項目に付いていれば返す。 */
+export function findFavoriteTag(
+  detail: ItemDetailDto | null,
+  favoriteTagId: number | null,
+): TagRefDto | null {
+  if (!detail) {
+    return null;
+  }
+  if (favoriteTagId !== null) {
+    const byId = detail.tags.find((tag) => tag.id === favoriteTagId);
+    if (byId) {
+      return byId;
+    }
+  }
+  const favName = ja.triage.favoriteTag;
+  return detail.tags.find((tag) => tag.namespace === '' && tag.name === favName) ?? null;
+}
+
+async function resolveFavoriteTagId(): Promise<number | null> {
+  const favName = ja.triage.favoriteTag;
+  try {
+    const found = await suggestTags(favName, 8);
+    const match = found.find(
+      (entry) =>
+        entry.alias === favName || (entry.tag.namespace === '' && entry.tag.name === favName),
+    );
+    return match ? match.tag.id : null;
+  } catch {
+    return null;
+  }
+}
+
+interface PriorProgress {
+  wasReviewed: boolean;
+  wasSkipped: boolean;
+  wasTrashed: boolean;
+}
+
+function captureProgress(state: TriageState, itemId: number): PriorProgress {
+  return {
+    wasReviewed: state.reviewedIds.includes(itemId),
+    wasSkipped: state.skippedIds.includes(itemId),
+    wasTrashed: state.trashedIds.includes(itemId),
+  };
+}
+
+function restoreProgress(
+  state: TriageState,
+  itemId: number,
+  prior: PriorProgress,
+): Pick<TriageState, 'reviewedIds' | 'skippedIds' | 'trashedIds'> {
+  return {
+    reviewedIds: prior.wasReviewed
+      ? withId(state.reviewedIds, itemId)
+      : withoutId(state.reviewedIds, itemId),
+    skippedIds: prior.wasSkipped
+      ? withId(state.skippedIds, itemId)
+      : withoutId(state.skippedIds, itemId),
+    trashedIds: prior.wasTrashed
+      ? withId(state.trashedIds, itemId)
+      : withoutId(state.trashedIds, itemId),
+  };
+}
+
 interface TriageState {
   open: boolean;
   preset: TriagePreset;
@@ -87,8 +163,14 @@ interface TriageState {
   error: string | null;
   /** 開始時に固定したスナップショット（裏の一覧の再読込で並べ替えない）。 */
   queue: number[];
-  /** 「現在の表示」を選んだときに使う開始時点のアイテム ID 列。 */
-  currentQueue: number[];
+  /** 「現在の表示」の開始時点の元エントリ列（折りたたみユニット展開前）。 */
+  currentSourceIds: number[];
+  /** 展開済みの「現在の表示」キュー。 */
+  currentQueue: number[] | null;
+  /** ゴミ箱以外の通常ライブラリ一覧から開いたか。 */
+  currentAvailable: boolean;
+  /** 「お気に入り」またはそのエイリアスから解決した正規タグ ID。 */
+  favoriteTagId: number | null;
   total: number;
   truncated: boolean;
   index: number;
@@ -107,6 +189,8 @@ interface TriageState {
   detailSeq: number;
   /** 開始時点のライブラリ連番（切替後の遅延応答・古いトースト取り消しを抑止）。 */
   sessionSeq: number;
+  /** 開始時点の Rust 側セッション ID（クロスライブラリ書き込み防御）。 */
+  sessionId: number | null;
 
   openTriage: (preset?: TriagePreset, currentIds?: readonly number[]) => Promise<void>;
   switchPreset: (preset: TriagePreset) => Promise<void>;
@@ -124,6 +208,7 @@ interface TriageState {
   toggleFolder: (folderId: number, currentlyIn: boolean, folderName: string) => Promise<void>;
   createAndAssignFolder: (name: string) => Promise<void>;
   trashCurrent: () => Promise<void>;
+  restoreCurrent: () => Promise<void>;
   openCurrentInEditor: () => void;
 }
 
@@ -133,7 +218,10 @@ const INITIAL_STATE = {
   phase: 'idle' as TriagePhase,
   error: null as string | null,
   queue: [] as number[],
-  currentQueue: [] as number[],
+  currentSourceIds: [] as number[],
+  currentQueue: null as number[] | null,
+  currentAvailable: false,
+  favoriteTagId: null as number | null,
   total: 0,
   truncated: false,
   index: 0,
@@ -148,7 +236,11 @@ const INITIAL_STATE = {
   openSeq: 0,
   detailSeq: 0,
   sessionSeq: 0,
+  sessionId: null as number | null,
 };
+
+/** トリアージ外から押されたトースト Undo も含めて同時実行を防ぐ直列ロック。 */
+let undoInFlight = false;
 
 /** ライブラリ切替・プリセット変更・終了を経ていない有効なセッションか。 */
 function isActive(
@@ -165,64 +257,126 @@ function isActive(
   );
 }
 
-/** 変更後のメタデータ・サイドバー件数を静かに更新する（`queue` は一切変更しない）。 */
-function syncAfterMutation(itemId: number): void {
+/** 変更後のメタデータ・ユニット概要キャッシュ・サイドバー件数を静かに更新する（`queue` は変えない）。 */
+function syncAfterMutation(itemId: number, closedAfterWrite: boolean): void {
   invalidateItems([itemId]);
+  invalidateUnits();
   bumpRevision();
   void useSidebarStore.getState().load();
-  void useLibraryStore.getState().refresh();
+  if (closedAfterWrite) {
+    void useLibraryStore.getState().loadList();
+  } else {
+    void useLibraryStore.getState().refresh();
+  }
+}
+
+/** 操作可能な通常アイテム（読込完了・ゴミ箱外）か。 */
+function readyActiveDetail(state: TriageState): ItemDetailDto | null {
+  if (
+    !state.open ||
+    state.phase !== 'ready' ||
+    state.busy ||
+    state.detailStatus !== 'ready' ||
+    !state.detail ||
+    state.detail.trashedAt !== null
+  ) {
+    return null;
+  }
+  return state.detail;
+}
+
+interface UndoOptions {
+  sessionSeq: number;
+  openSeq: number;
+  itemId: number;
+  prior: PriorProgress;
+  matchesExpected: (current: ItemDetailDto) => boolean;
+  revert: () => Promise<void>;
+  restoredMessage?: string;
+  revealInQueue?: boolean;
 }
 
 /**
  * 取り消し（ADR-117：直前 1 操作だけの知らせ「元に戻す」）の共通処理。
- * ライブラリ切替後の古いトーストは何もしない。
+ * - `undoInFlight` と `busy` で直列化する。
+ * - 実行前に最新詳細を取得し、別操作で上書きされていたら中止する。
+ * - ライブラリ切替後の古いトーストは何もしない。
  */
-async function runUndo(
-  get: () => TriageState,
-  capturedSessionSeq: number,
-  itemId: number,
-  revert: () => Promise<void>,
-  restoredMessage?: string,
-  revealInQueue = false,
-): Promise<void> {
-  if (useLibraryStore.getState().sessionSeq !== capturedSessionSeq) {
+async function runUndo(get: () => TriageState, opts: UndoOptions): Promise<void> {
+  if (undoInFlight || useLibraryStore.getState().sessionSeq !== opts.sessionSeq) {
     return;
   }
+  const before = get();
+  const lockedOverlay =
+    before.open && before.sessionSeq === opts.sessionSeq && before.openSeq === opts.openSeq;
+  if (lockedOverlay && before.busy) {
+    return;
+  }
+  undoInFlight = true;
+  if (lockedOverlay) {
+    useTriageStore.setState({ busy: true });
+  }
+  const releaseBusyIfSame = () => {
+    const cur = get();
+    if (
+      lockedOverlay &&
+      cur.open &&
+      cur.sessionSeq === opts.sessionSeq &&
+      cur.openSeq === opts.openSeq
+    ) {
+      useTriageStore.setState({ busy: false });
+    }
+  };
   try {
-    await revert();
-    if (useLibraryStore.getState().sessionSeq !== capturedSessionSeq) {
+    const current = await getItemDetail(opts.itemId);
+    if (useLibraryStore.getState().sessionSeq !== opts.sessionSeq) {
+      releaseBusyIfSame();
       return;
     }
-    syncAfterMutation(itemId);
-    if (restoredMessage) {
-      notify(restoredMessage);
+    if (!opts.matchesExpected(current)) {
+      releaseBusyIfSame();
+      notify(ja.triage.noticeUndoSkipped);
+      return;
+    }
+    await opts.revert();
+    if (useLibraryStore.getState().sessionSeq !== opts.sessionSeq) {
+      releaseBusyIfSame();
+      return;
+    }
+    releaseBusyIfSame();
+    syncAfterMutation(opts.itemId, !get().open);
+    if (opts.restoredMessage) {
+      notify(opts.restoredMessage);
     }
     const state = get();
-    if (!state.open) {
-      void useLibraryStore.getState().loadList();
+    if (!state.open || state.sessionSeq !== opts.sessionSeq || state.openSeq !== opts.openSeq) {
       return;
     }
-    if (state.sessionSeq !== capturedSessionSeq) {
-      return;
-    }
-    const queueIndex = state.queue.indexOf(itemId);
-    if (revealInQueue && queueIndex >= 0) {
+    const progress = restoreProgress(state, opts.itemId, opts.prior);
+    const queueIndex = state.queue.indexOf(opts.itemId);
+    if (opts.revealInQueue && queueIndex >= 0) {
       useTriageStore.setState({
-        trashedIds: withoutId(state.trashedIds, itemId),
+        ...progress,
         index: queueIndex,
         phase: 'ready',
         popover: 'none',
         dirty: true,
       });
-      await loadDetailAt(get, queueIndex, state.openSeq, capturedSessionSeq);
+      await loadDetailAt(get, queueIndex, opts.openSeq, opts.sessionSeq);
       return;
     }
-    if (state.queue[state.index] === itemId && state.phase === 'ready') {
-      await loadDetailAt(get, state.index, state.openSeq, capturedSessionSeq);
+    useTriageStore.setState({ ...progress, dirty: true });
+    if (state.queue[state.index] === opts.itemId && state.phase === 'ready') {
+      await loadDetailAt(get, state.index, opts.openSeq, opts.sessionSeq);
     }
   } catch (error) {
-    console.warn('操作を元に戻せませんでした', error);
-    notify(ja.common.failed(messageOf(error)));
+    releaseBusyIfSame();
+    if (useLibraryStore.getState().sessionSeq === opts.sessionSeq) {
+      console.warn('操作を元に戻せませんでした', error);
+      notify(ja.common.failed(messageOf(error)));
+    }
+  } finally {
+    undoInFlight = false;
   }
 }
 
@@ -281,7 +435,47 @@ async function loadPresetQueue(
   sessionSeq: number,
 ): Promise<void> {
   if (preset === 'current') {
-    const queue = get().currentQueue;
+    const state = get();
+    if (!state.currentAvailable) {
+      if (isActive(get, openSeq, sessionSeq)) {
+        useTriageStore.setState({
+          queue: [],
+          total: 0,
+          truncated: false,
+          index: 0,
+          phase: 'done',
+          detail: null,
+          detailStatus: 'idle',
+        });
+      }
+      return;
+    }
+    let queue = state.currentQueue;
+    if (queue === null) {
+      try {
+        const expanded = state.currentSourceIds.some(isUnitEntry)
+          ? await expandEntries(state.currentSourceIds)
+          : state.currentSourceIds;
+        if (!isActive(get, openSeq, sessionSeq)) {
+          return;
+        }
+        queue = uniqueItemIds(expanded);
+        useTriageStore.setState({ currentQueue: queue });
+      } catch (error) {
+        if (!isActive(get, openSeq, sessionSeq)) {
+          return;
+        }
+        console.warn('ユニットを展開できませんでした', error);
+        useTriageStore.setState({
+          phase: 'error',
+          error: messageOf(error),
+          queue: [],
+          total: 0,
+          truncated: false,
+        });
+        return;
+      }
+    }
     if (!isActive(get, openSeq, sessionSeq)) {
       return;
     }
@@ -308,8 +502,8 @@ async function loadPresetQueue(
     return;
   }
 
-  const sessionId = useLibraryStore.getState().info?.sessionId;
-  if (sessionId === undefined) {
+  const sessionId = get().sessionId;
+  if (sessionId === null) {
     if (isActive(get, openSeq, sessionSeq)) {
       useTriageStore.setState({ phase: 'error', error: ja.triage.errorTitle });
     }
@@ -360,28 +554,51 @@ export const useTriageStore = create<TriageState>((set, get) => ({
   ...INITIAL_STATE,
   autoAdvanceOnRate: loadAutoAdvance(),
 
-  openTriage: async (preset = 'unsorted', currentIds) => {
+  openTriage: async (requestedPreset = 'unsorted', currentIds) => {
     useViewStore.getState().setQuickLook(false);
-    const sessionSeq = useLibraryStore.getState().sessionSeq;
-    const sourceIds = currentIds ?? Array.from(useLibraryStore.getState().list?.ids ?? []);
-    const currentQueue = uniqueItemIds(sourceIds);
+    // 背景の再生系（MiniPlayer・ループ試聴・効果音）を停止してから開く
+    const player = usePlayerStore.getState();
+    if (player.active && player.snapshot.playing) {
+      playerController().pause();
+    }
+    stopAudition();
+    audioRuntime().sfx.stop();
+
+    const lib = useLibraryStore.getState();
+    const sessionSeq = lib.sessionSeq;
+    const sessionId = lib.info?.sessionId ?? null;
+    const currentAvailable = canUseCurrentPreset();
+    const preset: TriagePreset =
+      requestedPreset === 'current' && !currentAvailable ? 'unsorted' : requestedPreset;
+    const currentSourceIds = currentAvailable ? Array.from(currentIds ?? lib.list?.ids ?? []) : [];
     const openSeq = get().openSeq + 1;
     set({
       ...INITIAL_STATE,
       open: true,
       preset,
       phase: 'loading',
-      currentQueue,
+      currentSourceIds,
+      currentQueue: currentAvailable ? null : [],
+      currentAvailable,
       openSeq,
       sessionSeq,
+      sessionId,
       autoAdvanceOnRate: get().autoAdvanceOnRate,
     });
-    await loadPresetQueue(get, preset, openSeq, sessionSeq);
+    const favPromise = resolveFavoriteTagId().then((id) => {
+      if (isActive(get, openSeq, sessionSeq) && id !== null) {
+        set({ favoriteTagId: id });
+      }
+    });
+    await Promise.all([favPromise, loadPresetQueue(get, preset, openSeq, sessionSeq)]);
   },
 
   switchPreset: async (preset) => {
     const state = get();
     if (!state.open || state.busy) {
+      return;
+    }
+    if (preset === 'current' && !state.currentAvailable) {
       return;
     }
     const openSeq = state.openSeq + 1;
@@ -424,6 +641,7 @@ export const useTriageStore = create<TriageState>((set, get) => ({
 
   resetForLibrary: () => {
     const state = get();
+    undoInFlight = false;
     set({
       ...INITIAL_STATE,
       openSeq: state.openSeq + 1,
@@ -504,25 +722,64 @@ export const useTriageStore = create<TriageState>((set, get) => ({
 
   rateItem: async (rating) => {
     const state = get();
-    if (!state.open || state.phase !== 'ready' || state.busy || !state.detail) {
+    const detail = readyActiveDetail(state);
+    if (!detail) {
       return;
     }
-    const itemId = state.detail.item.id;
-    const prevRating = state.detail.item.rating;
+    const itemId = detail.item.id;
+    const prevRating = detail.item.rating;
+    const { openSeq, sessionSeq, sessionId, autoAdvanceOnRate } = state;
     if (rating === prevRating) {
-      if (state.autoAdvanceOnRate) {
-        await get().skipAndNext();
+      if (autoAdvanceOnRate) {
+        const cur = get();
+        const itemIndex = cur.queue.indexOf(itemId);
+        const nextIndex = (itemIndex >= 0 ? itemIndex : cur.index) + 1;
+        const reviewedIds = withId(cur.reviewedIds, itemId);
+        const skippedIds = withoutId(cur.skippedIds, itemId);
+        if (nextIndex >= cur.queue.length) {
+          set({
+            reviewedIds,
+            skippedIds,
+            index: cur.queue.length,
+            phase: 'done',
+            popover: 'none',
+          });
+        } else {
+          set({ reviewedIds, skippedIds, index: nextIndex, popover: 'none' });
+          await loadDetailAt(get, nextIndex, openSeq, sessionSeq);
+        }
       }
       return;
     }
-    const { openSeq, sessionSeq, autoAdvanceOnRate } = state;
+    const prior = captureProgress(state, itemId);
     set({ busy: true });
     try {
-      await updateEntries([itemId], { rating });
-      if (!isActive(get, openSeq, sessionSeq)) {
+      await updateEntries([itemId], { rating }, sessionId);
+      if (useLibraryStore.getState().sessionSeq !== sessionSeq) {
         return;
       }
-      syncAfterMutation(itemId);
+      const active = isActive(get, openSeq, sessionSeq);
+      syncAfterMutation(itemId, !get().open);
+      notify(ja.triage.noticeRated(rating), {
+        label: ja.triage.undo,
+        run: () => {
+          void runUndo(get, {
+            sessionSeq,
+            openSeq,
+            itemId,
+            prior,
+            matchesExpected: (cur) => cur.item.rating === rating,
+            revert: async () => {
+              await updateEntries([itemId], { rating: prevRating }, sessionId);
+            },
+            restoredMessage: autoAdvanceOnRate ? ja.triage.noticeRated(prevRating) : undefined,
+            revealInQueue: autoAdvanceOnRate,
+          });
+        },
+      });
+      if (!active) {
+        return;
+      }
       const cur = get();
       const reviewedIds = withId(cur.reviewedIds, itemId);
       const skippedIds = withoutId(cur.skippedIds, itemId);
@@ -537,18 +794,12 @@ export const useTriageStore = create<TriageState>((set, get) => ({
         skippedIds,
         detail: updatedDetail,
       });
-      notify(ja.triage.noticeRated(rating), {
-        label: ja.triage.undo,
-        run: () => {
-          void runUndo(get, sessionSeq, itemId, async () => {
-            await updateEntries([itemId], { rating: prevRating });
-          });
-        },
-      });
       if (autoAdvanceOnRate && isActive(get, openSeq, sessionSeq)) {
-        const nextIndex = get().index + 1;
-        if (nextIndex >= get().queue.length) {
-          set({ index: get().queue.length, phase: 'done', popover: 'none' });
+        const after = get();
+        const itemIndex = after.queue.indexOf(itemId);
+        const nextIndex = (itemIndex >= 0 ? itemIndex : after.index) + 1;
+        if (nextIndex >= after.queue.length) {
+          set({ index: after.queue.length, phase: 'done', popover: 'none' });
         } else {
           set({ index: nextIndex, popover: 'none' });
           await loadDetailAt(get, nextIndex, openSeq, sessionSeq);
@@ -558,21 +809,23 @@ export const useTriageStore = create<TriageState>((set, get) => ({
       if (isActive(get, openSeq, sessionSeq)) {
         set({ busy: false });
         notify(ja.common.failed(messageOf(error)));
+      } else if (useLibraryStore.getState().sessionSeq === sessionSeq) {
+        notify(ja.common.failed(messageOf(error)));
       }
     }
   },
 
   toggleFavorite: async () => {
     const state = get();
-    if (!state.open || state.phase !== 'ready' || state.busy || !state.detail) {
+    const detail = readyActiveDetail(state);
+    if (!detail) {
       return;
     }
-    const favName = ja.triage.favoriteTag;
-    const existing = state.detail.tags.find((tag) => tag.namespace === '' && tag.name === favName);
+    const existing = findFavoriteTag(detail, state.favoriteTagId);
     if (existing) {
       await get().removeTag(existing.id);
     } else {
-      await mutateAddTag(set, get, favName, true);
+      await mutateAddTag(set, get, ja.triage.favoriteTag, true);
     }
   },
 
@@ -586,190 +839,233 @@ export const useTriageStore = create<TriageState>((set, get) => ({
 
   removeTag: async (tagId) => {
     const state = get();
-    if (!state.open || state.phase !== 'ready' || state.busy || !state.detail) {
+    const detail = readyActiveDetail(state);
+    if (!detail) {
       return;
     }
-    const itemId = state.detail.item.id;
-    const target = state.detail.tags.find((tag) => tag.id === tagId);
+    const itemId = detail.item.id;
+    const target = detail.tags.find((tag) => tag.id === tagId);
     if (!target) {
       return;
     }
     const label = tagLabel(target);
-    const isFav = target.namespace === '' && target.name === ja.triage.favoriteTag;
-    const { openSeq, sessionSeq } = state;
+    const favTag = findFavoriteTag(detail, state.favoriteTagId);
+    const isFav = favTag?.id === target.id;
+    const { openSeq, sessionSeq, sessionId } = state;
+    const prior = captureProgress(state, itemId);
     set({ busy: true });
     try {
-      await updateEntries([itemId], { removeTags: [tagId] });
-      if (!isActive(get, openSeq, sessionSeq)) {
-        return;
-      }
-      syncAfterMutation(itemId);
-      const nextDetail = await getItemDetail(itemId);
-      if (!isActive(get, openSeq, sessionSeq)) {
-        return;
-      }
-      const cur = get();
-      set({
-        busy: false,
-        dirty: true,
-        detail: nextDetail,
-        detailStatus: 'ready',
-        reviewedIds: withId(cur.reviewedIds, itemId),
-        skippedIds: withoutId(cur.skippedIds, itemId),
-      });
-      notify(isFav ? ja.triage.noticeFavoriteRemoved : ja.triage.noticeTagRemoved(label), {
-        label: ja.triage.undo,
-        run: () => {
-          void runUndo(get, sessionSeq, itemId, async () => {
-            await updateEntries([itemId], { addTags: [label] });
-          });
-        },
-      });
+      await updateEntries([itemId], { removeTags: [tagId] }, sessionId);
     } catch (error) {
       if (isActive(get, openSeq, sessionSeq)) {
         set({ busy: false });
+      }
+      if (useLibraryStore.getState().sessionSeq === sessionSeq) {
         notify(ja.common.failed(messageOf(error)));
       }
+      return;
     }
+    if (useLibraryStore.getState().sessionSeq !== sessionSeq) {
+      return;
+    }
+    const activeAfterWrite = isActive(get, openSeq, sessionSeq);
+    syncAfterMutation(itemId, !get().open);
+    notify(isFav ? ja.triage.noticeFavoriteRemoved : ja.triage.noticeTagRemoved(label), {
+      label: ja.triage.undo,
+      run: () => {
+        void runUndo(get, {
+          sessionSeq,
+          openSeq,
+          itemId,
+          prior,
+          matchesExpected: (cur) => !cur.tags.some((tag) => tag.id === tagId),
+          revert: async () => {
+            await updateEntries([itemId], { addTags: [label] }, sessionId);
+          },
+        });
+      },
+    });
+    if (!activeAfterWrite) {
+      return;
+    }
+    await reloadAfterWrite(set, get, itemId, openSeq, sessionSeq);
   },
 
   toggleFolder: async (folderId, currentlyIn, folderName) => {
     const state = get();
-    if (!state.open || state.phase !== 'ready' || state.busy || !state.detail) {
+    const detail = readyActiveDetail(state);
+    if (!detail) {
       return;
     }
-    const itemId = state.detail.item.id;
-    const { openSeq, sessionSeq } = state;
+    const itemId = detail.item.id;
+    const { openSeq, sessionSeq, sessionId } = state;
+    const prior = captureProgress(state, itemId);
     set({ busy: true });
     try {
-      await setItemFolders([itemId], currentlyIn ? [] : [folderId], currentlyIn ? [folderId] : []);
-      if (!isActive(get, openSeq, sessionSeq)) {
-        return;
-      }
-      syncAfterMutation(itemId);
-      const nextDetail = await getItemDetail(itemId);
-      if (!isActive(get, openSeq, sessionSeq)) {
-        return;
-      }
-      const cur = get();
-      set({
-        busy: false,
-        dirty: true,
-        detail: nextDetail,
-        detailStatus: 'ready',
-        reviewedIds: withId(cur.reviewedIds, itemId),
-        skippedIds: withoutId(cur.skippedIds, itemId),
-      });
-      notify(
-        currentlyIn
-          ? ja.triage.noticeFolderRemoved(folderName)
-          : ja.triage.noticeFolderAdded(folderName),
-        {
-          label: ja.triage.undo,
-          run: () => {
-            void runUndo(get, sessionSeq, itemId, async () => {
-              await setItemFolders(
-                [itemId],
-                currentlyIn ? [folderId] : [],
-                currentlyIn ? [] : [folderId],
-              );
-            });
-          },
-        },
+      await setItemFolders(
+        [itemId],
+        currentlyIn ? [] : [folderId],
+        currentlyIn ? [folderId] : [],
+        sessionId,
       );
     } catch (error) {
       if (isActive(get, openSeq, sessionSeq)) {
         set({ busy: false });
+      }
+      if (useLibraryStore.getState().sessionSeq === sessionSeq) {
         notify(ja.common.failed(messageOf(error)));
       }
+      return;
     }
+    if (useLibraryStore.getState().sessionSeq !== sessionSeq) {
+      return;
+    }
+    const activeAfterWrite = isActive(get, openSeq, sessionSeq);
+    syncAfterMutation(itemId, !get().open);
+    notify(
+      currentlyIn
+        ? ja.triage.noticeFolderRemoved(folderName)
+        : ja.triage.noticeFolderAdded(folderName),
+      {
+        label: ja.triage.undo,
+        run: () => {
+          void runUndo(get, {
+            sessionSeq,
+            openSeq,
+            itemId,
+            prior,
+            matchesExpected: (cur) =>
+              currentlyIn
+                ? !cur.folders.some((f) => f.id === folderId)
+                : cur.folders.some((f) => f.id === folderId),
+            revert: async () => {
+              await setItemFolders(
+                [itemId],
+                currentlyIn ? [folderId] : [],
+                currentlyIn ? [] : [folderId],
+                sessionId,
+              );
+            },
+          });
+        },
+      },
+    );
+    if (!activeAfterWrite) {
+      return;
+    }
+    await reloadAfterWrite(set, get, itemId, openSeq, sessionSeq);
   },
 
   createAndAssignFolder: async (name) => {
     const trimmed = name.trim();
     const state = get();
-    if (!trimmed || !state.open || state.phase !== 'ready' || state.busy || !state.detail) {
+    const detail = readyActiveDetail(state);
+    if (!trimmed || !detail) {
       return;
     }
-    const itemId = state.detail.item.id;
-    const { openSeq, sessionSeq } = state;
+    const itemId = detail.item.id;
+    const { openSeq, sessionSeq, sessionId } = state;
+    const prior = captureProgress(state, itemId);
     set({ busy: true });
+    let folderId: number;
     try {
-      const folderId = await createFolder(null, trimmed);
-      if (!isActive(get, openSeq, sessionSeq)) {
+      folderId = await createFolder(null, trimmed, sessionId);
+      if (useLibraryStore.getState().sessionSeq !== sessionSeq) {
         return;
       }
-      await setItemFolders([itemId], [folderId], []);
-      if (!isActive(get, openSeq, sessionSeq)) {
-        return;
-      }
-      syncAfterMutation(itemId);
-      const nextDetail = await getItemDetail(itemId);
-      if (!isActive(get, openSeq, sessionSeq)) {
-        return;
-      }
-      const cur = get();
-      set({
-        busy: false,
-        dirty: true,
-        detail: nextDetail,
-        detailStatus: 'ready',
-        reviewedIds: withId(cur.reviewedIds, itemId),
-        skippedIds: withoutId(cur.skippedIds, itemId),
-      });
-      notify(ja.triage.noticeFolderAdded(trimmed), {
-        label: ja.triage.undo,
-        run: () => {
-          void runUndo(get, sessionSeq, itemId, async () => {
-            await setItemFolders([itemId], [], [folderId]);
-          });
-        },
-      });
+      await setItemFolders([itemId], [folderId], [], sessionId);
     } catch (error) {
       if (isActive(get, openSeq, sessionSeq)) {
         set({ busy: false });
+      }
+      if (useLibraryStore.getState().sessionSeq === sessionSeq) {
+        void useSidebarStore.getState().load();
         notify(ja.common.failed(messageOf(error)));
       }
+      return;
     }
+    if (useLibraryStore.getState().sessionSeq !== sessionSeq) {
+      return;
+    }
+    const activeAfterWrite = isActive(get, openSeq, sessionSeq);
+    syncAfterMutation(itemId, !get().open);
+    notify(ja.triage.noticeFolderAdded(trimmed), {
+      label: ja.triage.undo,
+      run: () => {
+        void runUndo(get, {
+          sessionSeq,
+          openSeq,
+          itemId,
+          prior,
+          matchesExpected: (cur) => cur.folders.some((f) => f.id === folderId),
+          revert: async () => {
+            await setItemFolders([itemId], [], [folderId], sessionId);
+          },
+        });
+      },
+    });
+    if (!activeAfterWrite) {
+      return;
+    }
+    await reloadAfterWrite(set, get, itemId, openSeq, sessionSeq);
   },
 
   trashCurrent: async () => {
     const state = get();
-    if (!state.open || state.phase !== 'ready' || state.busy) {
+    const detail = readyActiveDetail(state);
+    if (!detail) {
       return;
     }
     const itemId = state.queue[state.index];
-    if (itemId === undefined) {
+    if (itemId === undefined || detail.item.id !== itemId) {
       return;
     }
-    const { openSeq, sessionSeq } = state;
+    const { openSeq, sessionSeq, sessionId } = state;
+    const prior = captureProgress(state, itemId);
     set({ busy: true, popover: 'none' });
     try {
-      await trashItems([itemId]);
-      if (!isActive(get, openSeq, sessionSeq)) {
+      const count = await trashItems([itemId], sessionId);
+      if (useLibraryStore.getState().sessionSeq !== sessionSeq) {
         return;
       }
-      syncAfterMutation(itemId);
+      const active = isActive(get, openSeq, sessionSeq);
+      syncAfterMutation(itemId, !get().open);
+      if (count !== 1) {
+        if (active) {
+          set({ busy: false, dirty: true });
+          const cur = get();
+          if (cur.queue[cur.index] === itemId && cur.phase === 'ready') {
+            await loadDetailAt(get, cur.index, openSeq, sessionSeq);
+          }
+        }
+        return;
+      }
+      notify(ja.triage.noticeTrashed, {
+        label: ja.triage.undo,
+        run: () => {
+          void runUndo(get, {
+            sessionSeq,
+            openSeq,
+            itemId,
+            prior,
+            matchesExpected: (cur) => cur.trashedAt !== null,
+            revert: async () => {
+              await restoreItems([itemId], sessionId);
+            },
+            restoredMessage: ja.triage.noticeRestored,
+            revealInQueue: true,
+          });
+        },
+      });
+      if (!active) {
+        return;
+      }
       const cur = get();
       const trashedIds = withId(cur.trashedIds, itemId);
       const reviewedIds = withoutId(cur.reviewedIds, itemId);
       const skippedIds = withoutId(cur.skippedIds, itemId);
-      const nextIndex = cur.index + 1;
-      notify(ja.triage.noticeTrashed, {
-        label: ja.triage.undo,
-        run: () => {
-          void runUndo(
-            get,
-            sessionSeq,
-            itemId,
-            async () => {
-              await restoreItems([itemId]);
-            },
-            ja.triage.noticeRestored,
-            true,
-          );
-        },
-      });
+      const itemIndex = cur.queue.indexOf(itemId);
+      const nextIndex = (itemIndex >= 0 ? itemIndex : cur.index) + 1;
       if (nextIndex >= cur.queue.length) {
         set({
           busy: false,
@@ -796,6 +1092,53 @@ export const useTriageStore = create<TriageState>((set, get) => ({
     } catch (error) {
       if (isActive(get, openSeq, sessionSeq)) {
         set({ busy: false });
+      }
+      if (useLibraryStore.getState().sessionSeq === sessionSeq) {
+        notify(ja.common.failed(messageOf(error)));
+      }
+    }
+  },
+
+  restoreCurrent: async () => {
+    const state = get();
+    if (
+      !state.open ||
+      state.phase !== 'ready' ||
+      state.busy ||
+      state.detailStatus !== 'ready' ||
+      !state.detail ||
+      state.detail.trashedAt === null
+    ) {
+      return;
+    }
+    const itemId = state.detail.item.id;
+    const { openSeq, sessionSeq, sessionId } = state;
+    set({ busy: true });
+    try {
+      await restoreItems([itemId], sessionId);
+      if (useLibraryStore.getState().sessionSeq !== sessionSeq) {
+        return;
+      }
+      const active = isActive(get, openSeq, sessionSeq);
+      syncAfterMutation(itemId, !get().open);
+      notify(ja.triage.noticeRestored);
+      if (!active) {
+        return;
+      }
+      const cur = get();
+      set({
+        busy: false,
+        dirty: true,
+        trashedIds: withoutId(cur.trashedIds, itemId),
+      });
+      if (cur.queue[cur.index] === itemId && cur.phase === 'ready') {
+        await loadDetailAt(get, cur.index, openSeq, sessionSeq);
+      }
+    } catch (error) {
+      if (isActive(get, openSeq, sessionSeq)) {
+        set({ busy: false });
+      }
+      if (useLibraryStore.getState().sessionSeq === sessionSeq) {
         notify(ja.common.failed(messageOf(error)));
       }
     }
@@ -803,43 +1146,28 @@ export const useTriageStore = create<TriageState>((set, get) => ({
 
   openCurrentInEditor: () => {
     const state = get();
-    if (!state.open || state.phase !== 'ready' || !state.detail) {
+    const detail = readyActiveDetail(state);
+    if (!detail || !canEdit(detail.item)) {
       return;
     }
-    if (state.detail.trashedAt !== null || !canEdit(state.detail.item)) {
-      return;
-    }
-    const item = state.detail.item;
+    const item = detail.item;
     get().closeTriage();
     void openEditor(item);
   },
 }));
 
-async function mutateAddTag(
+async function reloadAfterWrite(
   set: (partial: Partial<TriageState>) => void,
   get: () => TriageState,
-  tagName: string,
-  isFavorite: boolean,
+  itemId: number,
+  openSeq: number,
+  sessionSeq: number,
 ): Promise<void> {
-  const state = get();
-  if (!state.open || state.phase !== 'ready' || state.busy || !state.detail) {
-    return;
-  }
-  const itemId = state.detail.item.id;
-  const prevTagIds = new Set(state.detail.tags.map((tag) => tag.id));
-  const { openSeq, sessionSeq } = state;
-  set({ busy: true });
   try {
-    await updateEntries([itemId], { addTags: [tagName] });
-    if (!isActive(get, openSeq, sessionSeq)) {
-      return;
-    }
-    syncAfterMutation(itemId);
     const nextDetail = await getItemDetail(itemId);
     if (!isActive(get, openSeq, sessionSeq)) {
       return;
     }
-    const added = nextDetail.tags.find((tag) => !prevTagIds.has(tag.id));
     const cur = get();
     set({
       busy: false,
@@ -849,24 +1177,111 @@ async function mutateAddTag(
       reviewedIds: withId(cur.reviewedIds, itemId),
       skippedIds: withoutId(cur.skippedIds, itemId),
     });
-    if (added) {
-      const addedId = added.id;
-      const addedLabel = tagLabel(added);
-      notify(isFavorite ? ja.triage.noticeFavoriteAdded : ja.triage.noticeTagAdded(addedLabel), {
-        label: ja.triage.undo,
-        run: () => {
-          void runUndo(get, sessionSeq, itemId, async () => {
-            await updateEntries([itemId], { removeTags: [addedId] });
-          });
-        },
-      });
+  } catch (error) {
+    if (!isActive(get, openSeq, sessionSeq)) {
+      return;
     }
+    const cur = get();
+    set({
+      busy: false,
+      dirty: true,
+      detailStatus: isIpcError(error, 'NotFound') ? 'missing' : 'error',
+      error: isIpcError(error, 'NotFound') ? null : messageOf(error),
+      reviewedIds: withId(cur.reviewedIds, itemId),
+      skippedIds: withoutId(cur.skippedIds, itemId),
+    });
+    notify(ja.triage.noticeDetailReloadFailed(messageOf(error)));
+  }
+}
+
+async function mutateAddTag(
+  set: (partial: Partial<TriageState>) => void,
+  get: () => TriageState,
+  tagName: string,
+  isFavorite: boolean,
+): Promise<void> {
+  const state = get();
+  const detail = readyActiveDetail(state);
+  if (!detail) {
+    return;
+  }
+  const itemId = detail.item.id;
+  const prevTagIds = new Set(detail.tags.map((tag) => tag.id));
+  const { openSeq, sessionSeq, sessionId } = state;
+  const prior = captureProgress(state, itemId);
+  set({ busy: true });
+  try {
+    await updateEntries([itemId], { addTags: [tagName] }, sessionId);
   } catch (error) {
     if (isActive(get, openSeq, sessionSeq)) {
       set({ busy: false });
+    }
+    if (useLibraryStore.getState().sessionSeq === sessionSeq) {
       notify(ja.common.failed(messageOf(error)));
     }
+    return;
   }
+  if (useLibraryStore.getState().sessionSeq !== sessionSeq) {
+    return;
+  }
+  const activeAfterWrite = isActive(get, openSeq, sessionSeq);
+  syncAfterMutation(itemId, !get().open);
+  let nextDetail: ItemDetailDto;
+  try {
+    nextDetail = await getItemDetail(itemId);
+  } catch (error) {
+    if (activeAfterWrite && isActive(get, openSeq, sessionSeq)) {
+      const cur = get();
+      set({
+        busy: false,
+        dirty: true,
+        detailStatus: isIpcError(error, 'NotFound') ? 'missing' : 'error',
+        error: isIpcError(error, 'NotFound') ? null : messageOf(error),
+        reviewedIds: withId(cur.reviewedIds, itemId),
+        skippedIds: withoutId(cur.skippedIds, itemId),
+      });
+    }
+    if (useLibraryStore.getState().sessionSeq === sessionSeq) {
+      notify(ja.triage.noticeDetailReloadFailed(messageOf(error)));
+    }
+    return;
+  }
+  if (useLibraryStore.getState().sessionSeq !== sessionSeq) {
+    return;
+  }
+  const added = nextDetail.tags.find((tag) => !prevTagIds.has(tag.id));
+  if (added) {
+    const addedId = added.id;
+    const addedLabel = tagLabel(added);
+    notify(isFavorite ? ja.triage.noticeFavoriteAdded : ja.triage.noticeTagAdded(addedLabel), {
+      label: ja.triage.undo,
+      run: () => {
+        void runUndo(get, {
+          sessionSeq,
+          openSeq,
+          itemId,
+          prior,
+          matchesExpected: (cur) => cur.tags.some((tag) => tag.id === addedId),
+          revert: async () => {
+            await updateEntries([itemId], { removeTags: [addedId] }, sessionId);
+          },
+        });
+      },
+    });
+  }
+  if (!isActive(get, openSeq, sessionSeq)) {
+    return;
+  }
+  const cur = get();
+  set({
+    busy: false,
+    dirty: true,
+    detail: nextDetail,
+    detailStatus: 'ready',
+    favoriteTagId: isFavorite && added ? added.id : cur.favoriteTagId,
+    reviewedIds: withId(cur.reviewedIds, itemId),
+    skippedIds: withoutId(cur.skippedIds, itemId),
+  });
 }
 
 onLibraryReset(() => {

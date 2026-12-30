@@ -121,7 +121,8 @@ pub enum PlayedSpec {
 }
 
 /// フォルダの指定。`Path` はいちばん上からのパス、`None` はどのフォルダにも入っていないもの（`フォルダ:なし` / `folder:none`）。
-/// 既存の `rule_json`（文字列配列）との互換を保つため、`None` は `"none"`、`Path` は配列で読み書きする。
+/// `SmartRule.clauses` はクエリ文字列を保存するため、保存済みの未引用 `フォルダ:なし` / `folder:none` も未所属解釈になる（`ユニット:なし` / `ライセンス:なし` と同じ）。
+/// AST の JSON 表現では `None` を `"none"`、`Path` を文字列配列で読み書きする。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FolderSpec {
     /// どのフォルダにも入っていない（`フォルダ:なし` / `folder:none`）。

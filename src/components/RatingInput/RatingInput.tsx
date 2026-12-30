@@ -7,10 +7,17 @@ interface RatingInputProps {
   onChange: (rating: number) => void;
   label: string;
   starLabel: (n: number) => string;
+  disabled?: boolean;
 }
 
 /** 5 つの星（Main.dc.html のインスペクタ）。いまの評価と同じ星を押すと評価を消す。 */
-export function RatingInput({ value, onChange, label, starLabel }: RatingInputProps) {
+export function RatingInput({
+  value,
+  onChange,
+  label,
+  starLabel,
+  disabled = false,
+}: RatingInputProps) {
   return (
     <div role="group" aria-label={label} className={styles.stars} data-mixed={value === null}>
       {[1, 2, 3, 4, 5].map((n) => {
@@ -21,6 +28,7 @@ export function RatingInput({ value, onChange, label, starLabel }: RatingInputPr
             type="button"
             className={styles.star}
             data-on={on}
+            disabled={disabled}
             aria-label={starLabel(n)}
             aria-pressed={value === n}
             onClick={() => onChange(value === n ? 0 : n)}

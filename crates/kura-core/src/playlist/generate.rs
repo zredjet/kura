@@ -279,7 +279,19 @@ pub fn to_unit_cond(conn: &Connection, expr: &Expr, ctx: &QueryContext) -> Resul
             | FieldCond::Note { .. }
             | FieldCond::Unit { .. } => UnitCond::Field(field.clone()),
             FieldCond::Folder { op, value } => match value {
-                FolderSpec::None => UnitCond::AnyMember(matching_items(conn, expr, ctx)?),
+                FolderSpec::None => {
+                    if *op == Op::Ne {
+                        let positive = Expr::Field(FieldCond::Folder {
+                            op: Op::Has,
+                            value: FolderSpec::None,
+                        });
+                        UnitCond::Not(Box::new(UnitCond::AnyMember(matching_items(
+                            conn, &positive, ctx,
+                        )?)))
+                    } else {
+                        UnitCond::AnyMember(matching_items(conn, expr, ctx)?)
+                    }
+                }
                 FolderSpec::Path(path) => {
                     let folders: HashSet<i64> = resolver
                         .folders(path, *op != Op::Eq)?

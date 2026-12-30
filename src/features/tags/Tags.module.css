@@ -137,6 +137,13 @@
   backdrop-filter: var(--glass-blur-strong);
 }
 
+.suggestionsUp {
+  top: auto;
+  bottom: calc(100% + var(--space-1));
+  max-height: 220px;
+  overflow-y: auto;
+}
+
 .suggestion {
   display: flex;
   align-items: center;
