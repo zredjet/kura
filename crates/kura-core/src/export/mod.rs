@@ -11,10 +11,16 @@ pub mod dragout;
 pub mod formats;
 mod job;
 pub mod names;
+pub mod png_sequence;
 
 pub use dragout::{DragEntry, DragOutcome, DragOuts, DragSession};
 pub use formats::{ExportOptions, ExportPreset, FormatTarget, Plan};
 pub use job::{ExportHandler, ExportInput, ExportResult, ExportedFile, start_export};
+pub use png_sequence::{
+    MAX_SEQUENCE_FRAMES, PngSequenceMode, PngSequenceRequest, PngSequenceResult, SequenceItem,
+    SequenceScope, SequenceSidecar, SidecarFrame, SidecarTag, TagFrameOrder, export_loaded_item,
+    export_png_sequence, load_item as load_png_sequence_item,
+};
 
 #[cfg(test)]
 mod job_tests;

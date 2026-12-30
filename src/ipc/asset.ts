@@ -46,12 +46,16 @@ export function getAsset(itemId: number): Promise<AssetDto> {
 }
 
 /**
- * 素材の設定を変える（素材の欄・格子のシート・試聴のループのシート・右クリックの「ドット絵として表示 ▸」から。画像の欄は
- * 画像だけ、試聴のループ（`loopRange`）は音声だけに付く。変えた数を返す。格子が合わない・試聴のループが始め ≥ 終わりか
- * 長さを超えるときは `Invalid` で何も変えない）。
+ * 素材の設定を変える（素材の欄・格子のシート・試聴のループのシート・アニメのタグ選択・右クリックの「ドット絵として表示 ▸」から。
+ * 画像の欄は画像だけ、試聴のループ（`loopRange`）は音声だけに付く。変えた数を返す。格子が合わない・試聴のループが始め ≥ 終わりか
+ * 長さを超えるときは `Invalid` で何も変えない）。`sessionId` 指定時は別ライブラリへの誤書込を `Conflict` で拒否する。
  */
-export function setAssetSettings(ids: number[], patch: AssetSettingsPatchDto): Promise<number> {
-  return unwrap(commands.itemAssetSettingsSet(ids, patch));
+export function setAssetSettings(
+  ids: number[],
+  patch: AssetSettingsPatchDto,
+  sessionId: number | null = null,
+): Promise<number> {
+  return unwrap(commands.itemAssetSettingsSet(ids, patch, sessionId));
 }
 
 /** アニメの帯の情報（その場で帯を作る。大きすぎれば `TooLarge`、混んでいれば `Busy`）。 */

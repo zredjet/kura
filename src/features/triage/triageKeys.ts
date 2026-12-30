@@ -3,7 +3,7 @@ import { controlOwnsKey, isReplayed, isTextEntry } from '../../lib/keys';
 import { applySeekAction, seekKeyAction } from '../../lib/seekKeys';
 import { hasDuration } from '../../ipc/kinds';
 import { canEdit } from '../editor/editorKinds';
-import { quickLookSeekTarget } from '../library/quickLookMedia';
+import { quickLookAnimTarget, quickLookSeekTarget } from '../library/quickLookMedia';
 import { useTriageStore } from './triageStore';
 
 /** 上位ダイアログ・メニュー・エディタ・フォント比較がトリアージの上に開いているか。 */
@@ -74,6 +74,16 @@ export function handleTriageKey(e: KeyboardEvent): boolean {
     if (action !== null && target !== null) {
       applySeekAction(action, target);
       return true;
+    }
+  }
+  // アニメ画像・Aseprite・格子スプライト表示中の , / . による 1 コマ送り（M29-2）
+  if (activeItem && activeItem.item.kind === 'image') {
+    const action = seekKeyAction(e);
+    if (action?.kind === 'frame') {
+      const animTarget = quickLookAnimTarget();
+      if (animTarget !== null && animTarget.step(action.dir)) {
+        return true;
+      }
     }
   }
 

@@ -25,6 +25,31 @@ export function quickLookSeekTarget(): SeekTarget | null {
   return current;
 }
 
+/** クイックルックのアニメ（Aseprite・GIF・APNG・WebP・格子スプライト）のコマ送り当て先（M29-2）。 */
+export interface QuickLookAnimTarget {
+  /** 再生中なら一時停止し、アクティブなタグの範囲内で 1 コマ前後へ進める。1 コマ以下で動かさなかったら false。 */
+  step(delta: 1 | -1): boolean;
+  /** 再生／一時停止を切り替える。 */
+  togglePlay(): void;
+}
+
+let currentAnim: QuickLookAnimTarget | null = null;
+
+/** クイックルックのアニメの当て先を登録する。戻り値で外す。 */
+export function registerQuickLookAnim(target: QuickLookAnimTarget): () => void {
+  currentAnim = target;
+  return () => {
+    if (currentAnim === target) {
+      currentAnim = null;
+    }
+  };
+}
+
+/** 今のクイックルックのアニメ（なければ null）。 */
+export function quickLookAnimTarget(): QuickLookAnimTarget | null {
+  return currentAnim;
+}
+
 /** 鳴らす（自動再生を断られても何もしない）。 */
 export function playMedia(el: HTMLMediaElement): void {
   try {

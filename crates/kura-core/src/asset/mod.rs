@@ -856,7 +856,8 @@ pub fn set_settings(
     patch.validate()?;
     let mut target = conn.prepare_cached(&target_sql())?;
     // 先にすべてを確かめてから書く（呼び手のトランザクションの中なので、途中で断っても戻るが、書く前に断る）
-    let mut writes: Vec<(i64, AssetSettings)> = Vec::new();
+    // 未知バージョンの `grid_json` は、`patch.grid` が未指定（None）なら生文字列のまま保持する。
+    let mut writes: Vec<(i64, AssetSettings, Option<String>)> = Vec::new();
     for id in ids.iter().copied().collect::<BTreeSet<i64>>() {
         let found = target
             .query_row(params![id, READ_ID], |row| {
@@ -865,15 +866,21 @@ pub fn set_settings(
                     u32_of(row.get(1)?).zip(u32_of(row.get(2)?)),
                     read_frames(row.get(3)?, row.get::<_, Option<Vec<u8>>>(4)?.as_deref()),
                     settings_from_row(row, 5)?,
+                    row.get::<_, Option<String>>(8)?,
                 ))
             })
             .optional()?;
-        let Some((kind, size, frames, current)) = found else {
+        let Some((kind, size, frames, current, raw_grid_json)) = found else {
             continue;
         };
         let patch = patch.for_kind(kind);
         let next = patch.apply_to(&current);
-        if next == current {
+        let next_grid_json = if patch.grid.is_some() {
+            next.grid.as_ref().map(grid_to_json).transpose()?
+        } else {
+            raw_grid_json.clone()
+        };
+        if next == current && next_grid_json == raw_grid_json {
             continue;
         }
         if let (Some(grid), Some(Change::Set(_))) = (&next.grid, &patch.grid) {
@@ -888,7 +895,7 @@ pub fn set_settings(
                 "アイテム {id}：試聴のループの終わり（{end}）が長さ（{frames} フレーム）を超えています"
             )));
         }
-        writes.push((id, next));
+        writes.push((id, next, next_grid_json));
     }
     let mut delete = conn.prepare_cached("DELETE FROM asset_settings WHERE item_id = ?1")?;
     let mut upsert = conn.prepare_cached(
@@ -901,12 +908,11 @@ pub fn set_settings(
            loop_start = excluded.loop_start, loop_end = excluded.loop_end, anim_tag = excluded.anim_tag,
            updated_at = excluded.updated_at",
     )?;
-    for (id, next) in &writes {
-        if next.is_empty() {
+    for (id, next, grid_json) in &writes {
+        if next.is_empty() && grid_json.is_none() {
             delete.execute([id])?;
             continue;
         }
-        let grid_json = next.grid.as_ref().map(grid_to_json).transpose()?;
         let span = |v: Option<u64>| v.and_then(|v| i64::try_from(v).ok());
         upsert.execute(params![
             id,
@@ -1422,6 +1428,25 @@ mod tests {
         assert_eq!(s.pixel_scale, Some(64));
         assert_eq!(s.pivot, Some(Pivot { x: 7.5, y: -1.0 }));
         assert_eq!(s.anim_tag.as_deref(), Some("走る"));
+        // anim_tag の上書きとクリア（全自動に戻すと行が消える）
+        let change_tag = SettingsPatch {
+            anim_tag: Some(Change::Set("待機".into())),
+            ..SettingsPatch::default()
+        };
+        assert_eq!(set_settings(&conn, &[1], &change_tag, 2).unwrap(), 1);
+        assert_eq!(
+            get(&conn, 1).unwrap().settings.anim_tag.as_deref(),
+            Some("待機")
+        );
+        let clear_all = SettingsPatch {
+            pixel_scale: Some(Change::Clear),
+            pivot: Some(Change::Clear),
+            anim_tag: Some(Change::Clear),
+            ..SettingsPatch::default()
+        };
+        assert_eq!(set_settings(&conn, &[1], &clear_all, 3).unwrap(), 1);
+        assert_eq!(get(&conn, 1).unwrap().settings.anim_tag, None);
+        assert_eq!(settings_rows(&conn), 0);
     }
 
     /// 格子の推定の結果の正規の形（`best` は（格子、列、行、中身のあるセル）。None は候補なし＝空が決まらない）。
@@ -1788,5 +1813,57 @@ mod tests {
             .replace("?2", &format!("'{READ_ID}'"));
         let plan = query_plan(&conn, &sql);
         assert!(!plan.contains("SCAN"), "{plan}");
+    }
+
+    /// `anim_tag` だけを更新・解除しても、未知バージョンの `grid_json` は NULL で消されない。
+    #[test]
+    fn anim_tag_update_preserves_unknown_version_grid_json() {
+        let conn = test_conn();
+        item(&conn, 1, "image", Some((64, 64)), None);
+        let future_grid = r#"{"v":99,"cellW":32,"cellH":32,"extra":true}"#;
+        conn.execute(
+            "INSERT INTO asset_settings (item_id, grid_json, updated_at) VALUES (1, ?1, 1)",
+            [future_grid],
+        )
+        .unwrap();
+
+        let set_tag = SettingsPatch {
+            anim_tag: Some(Change::Set("walk".into())),
+            ..SettingsPatch::default()
+        };
+        assert_eq!(set_settings(&conn, &[1], &set_tag, 2).unwrap(), 1);
+        let (raw_grid, tag): (Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT grid_json, anim_tag FROM asset_settings WHERE item_id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(raw_grid.as_deref(), Some(future_grid));
+        assert_eq!(tag.as_deref(), Some("walk"));
+
+        // `anim_tag` をクリアしても未知バージョン `grid_json` が残っているため行は消えず保持される
+        let clear_tag = SettingsPatch {
+            anim_tag: Some(Change::Clear),
+            ..SettingsPatch::default()
+        };
+        assert_eq!(set_settings(&conn, &[1], &clear_tag, 3).unwrap(), 1);
+        let (raw_grid, tag): (Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT grid_json, anim_tag FROM asset_settings WHERE item_id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(raw_grid.as_deref(), Some(future_grid));
+        assert_eq!(tag, None);
+
+        // 明示的に `grid: Clear` を渡せば削除される
+        let clear_grid = SettingsPatch {
+            grid: Some(Change::Clear),
+            ..SettingsPatch::default()
+        };
+        assert_eq!(set_settings(&conn, &[1], &clear_grid, 4).unwrap(), 1);
+        assert_eq!(settings_rows(&conn), 0);
     }
 }

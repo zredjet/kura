@@ -15,7 +15,7 @@ import { toggleAuditionKey } from '../asset/auditionStore';
 import { canEdit, openEditor } from '../editor/editorKinds';
 import { playSelection } from '../player/playSelection';
 import { pickPlaylistFor } from '../playlists/playlistActions';
-import { quickLookSeekTarget } from './quickLookMedia';
+import { quickLookAnimTarget, quickLookSeekTarget } from './quickLookMedia';
 import {
   dissolveUnits,
   groupEntries,
@@ -198,13 +198,22 @@ export function handleLibraryKey(e: KeyboardEvent): boolean {
   }
 
   // クイックルックの動画・音声のシーク（, . で 1 コマ、⇧, ⇧. で 1 秒、J・L で 5 秒、K で再生／一時停止。L の試聴より
-  // 先。メニューが送った L は試聴のまま。ADR-230）
+  // 先。メニューが送った L は試聴のまま。ADR-230）。
+  // アニメ画像・Aseprite・格子スプライト表示中は , / . で一時停止＋前後 1 コマ送り（M29-2）。
   if (view.quickLook) {
     const action = seekKeyAction(e);
-    const target = action !== null ? quickLookSeekTarget() : null;
-    if (action !== null && target !== null) {
-      applySeekAction(action, target);
-      return true;
+    if (action !== null) {
+      const target = quickLookSeekTarget();
+      if (target !== null) {
+        applySeekAction(action, target);
+        return true;
+      }
+      if (action.kind === 'frame') {
+        const animTarget = quickLookAnimTarget();
+        if (animTarget !== null && animTarget.step(action.dir)) {
+          return true;
+        }
+      }
     }
   }
 

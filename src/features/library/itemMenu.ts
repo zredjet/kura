@@ -7,6 +7,7 @@ import { canEdit, openEditor } from '../editor/editorKinds';
 import { playSelection } from '../player/playSelection';
 import { pickPlaylistFor } from '../playlists/playlistActions';
 import { openCreditsSheet } from '../credits/creditsSheetStore';
+import { openPngSequenceDialog } from '../export/pngSequenceStore';
 import { useFontCompareStore } from '../fontCompare/fontCompareStore';
 import { inspectFontSelection } from '../fontCompare/fontMetadata';
 import { exportEntries } from './exportActions';
@@ -162,6 +163,15 @@ export function itemMenu(entries: readonly number[]): MenuEntry[] {
     shortcut: '⌘⇧E',
     onSelect: () => void exportEntries(entries),
   });
+  if (only !== undefined && items.length === 1) {
+    const single = getCached(only);
+    if (single && single.kind === 'image' && single.animated) {
+      out.push({
+        label: ja.itemMenu.exportPngSequence,
+        onSelect: () => openPngSequenceDialog(single.id),
+      });
+    }
+  }
   out.push({
     label: ja.credit.creditsList,
     onSelect: () =>

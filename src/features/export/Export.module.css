@@ -204,3 +204,22 @@
   flex-shrink: 0;
   gap: var(--space-1-5);
 }
+
+/* 連番 PNG 書き出しダイアログのプレビュー（M29-2） */
+.seqPreview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.seqPreviewSub {
+  color: var(--text-tertiary);
+}
+
+.seqPreviewLine {
+  color: var(--text-secondary);
+}

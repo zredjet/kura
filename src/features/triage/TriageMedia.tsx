@@ -37,7 +37,12 @@ export function TriageMedia({ item }: { item: ItemSummaryDto }) {
     <div className={styles.mediaWrap}>
       <div className={styles.mediaStage}>
         {asset && anim && (
-          <QuickLookAnim key={`${anim.hash}:${anim.rev}`} asset={asset} anim={anim} />
+          <QuickLookAnim
+            key={`${anim.hash}:${anim.rev}`}
+            asset={asset}
+            anim={anim}
+            registerQuickLookKeys
+          />
         )}
         {item.kind === 'image' && !anim && (
           <MediaImage

@@ -5,14 +5,19 @@ import gridText from '../../../crates/kura-engine/tests/vectors/sprite/grid-cell
 import {
   type AnimTag,
   type Direction,
+  MAX_ANIM_DELTA_MS,
   MAX_FRAMES,
   cellsOnAxis,
+  clampAnimDelta,
   effectiveDuration,
   frameAt,
   gridCells,
+  rebaseElapsed,
   sequence,
   startOfStep,
+  stepDurationMs,
   stripCell,
+  summarizeTag,
   track,
 } from './timeline';
 
@@ -58,16 +63,25 @@ describe('アニメのコマの並び', () => {
     expect(sequence(6, tag('pingPongReverse'))).toEqual([4, 3, 2, 1, 2, 3]);
   });
 
-  it('1 コマ・2 コマのピンポン', () => {
+  it('1 コマ・2 コマのピンポン（Rust expand_tag_frames と共有ベクタ）', () => {
     expect(sequence(6, tag('pingPong', 2, 2))).toEqual([2]);
     expect(sequence(6, tag('pingPong', 2, 3))).toEqual([2, 3]);
+    expect(sequence(6, tag('pingPongReverse', 2, 2))).toEqual([2]);
     expect(sequence(6, tag('pingPongReverse', 2, 3))).toEqual([3, 2]);
   });
 
-  it('タグの範囲はコマの数で切る・逆向きの範囲・範囲の外は先頭のコマ', () => {
+  it('タグの範囲は [0, frameCount - 1] へクランプ（summarizeTag・pngSequencePreview・Rust と一致）', () => {
     expect(sequence(3, tag('forward', 1, 9))).toEqual([1, 2]);
+    expect(sequence(3, tag('forward', 9, 1))).toEqual([1, 2]);
     expect(sequence(6, tag('forward', 4, 1))).toEqual([1, 2, 3, 4]);
-    expect(sequence(3, tag('forward', 7, 9))).toEqual([0]);
+    expect(sequence(3, tag('forward', 7, 9))).toEqual([2]);
+    expect(summarizeTag([100, 100, 100], tag('forward', 7, 9))).toEqual({
+      fromFrame: 3,
+      toFrame: 3,
+      stepCount: 1,
+      direction: 'forward',
+      durationMs: 100,
+    });
     expect(sequence(0)).toEqual([]);
     expect(sequence(0, tag('pingPong'))).toEqual([]);
   });
@@ -121,6 +135,55 @@ describe('コマの長さと時間軸', () => {
     expect(startOfStep(tr, -1)).toBe(250);
     expect(startOfStep(track([]), 3)).toBe(0);
     expect(frameAt(tr, startOfStep(tr, 3)).step).toBe(3);
+  });
+
+  it('速度倍率・固定 FPS のトラック計算と滑らかな時間リベース（M29-2）', () => {
+    // 1× → 2× でステップ内経過率（50%）を保ったままリベースされる
+    const t1 = track([100, 200, 100, 100]);
+    const t2 = track([100, 200, 100, 100], undefined, { speed: 2 });
+    expect(t2.period).toBe(250);
+    // step 1（[100, 300)）のちょうど半分（elapsed = 200ms）
+    const rebasedFast = rebaseElapsed(t1, 200, t2);
+    // 2× では step 1 が [50, 150) なので半分は 100ms
+    expect(rebasedFast).toBeCloseTo(100, 6);
+    expect(frameAt(t2, rebasedFast)).toEqual({ frame: 1, step: 1 });
+
+    // 元データ → 固定 12 FPS へ切り替えてもステップ内経過率を維持
+    const tFps = track([100, 200, 100, 100], undefined, { fixedFps: 12 });
+    expect(stepDurationMs(200, { fixedFps: 12 })).toBeCloseTo(1000 / 12, 6);
+    const rebasedFps = rebaseElapsed(t1, 200, tFps);
+    expect(rebasedFps).toBeCloseTo((1000 / 12) * 1.5, 6);
+    expect(frameAt(tFps, rebasedFps)).toEqual({ frame: 1, step: 1 });
+
+    // 巨大な rAF デルタはクランプされ、負や NaN は 0 になる
+    expect(clampAnimDelta(60_000)).toBe(MAX_ANIM_DELTA_MS);
+    expect(clampAnimDelta(120)).toBe(120);
+    expect(clampAnimDelta(-10)).toBe(0);
+    expect(clampAnimDelta(Number.NaN)).toBe(0);
+  });
+
+  it('12 FPS 3 コマ境界（83.33333333333333ms）で丸め誤差による前コマ逆戻りが起きない（M29-2 回帰）', () => {
+    const tr12 = track([100, 100, 100], undefined, { fixedFps: 12 });
+    const step1Start = startOfStep(tr12, 1);
+    const step2Start = startOfStep(tr12, 2);
+    expect(frameAt(tr12, step1Start)).toEqual({ frame: 1, step: 1 });
+    expect(frameAt(tr12, step2Start)).toEqual({ frame: 2, step: 2 });
+    // 同じトラック／速度変更へリベースしても step 1 のまま逆戻りしない
+    const tr24 = track([100, 100, 100], undefined, { fixedFps: 24 });
+    const rebased = rebaseElapsed(tr12, step1Start, tr24);
+    expect(frameAt(tr24, rebased)).toEqual({ frame: 1, step: 1 });
+  });
+
+  it('タグの要約（1 始まり範囲・方向・1 周合計時間）を正しく計算する', () => {
+    const s = summarizeTag([100, 50, 0, 200, 100], tag('pingPong', 1, 3));
+    // frames 1..=3（1 始まり 2–4）、steps=[1,2,3,2]、durations=[50,100,200,100] -> 450ms
+    expect(s).toEqual({
+      fromFrame: 2,
+      toFrame: 4,
+      stepCount: 4,
+      direction: 'pingPong',
+      durationMs: 450,
+    });
   });
 });
 

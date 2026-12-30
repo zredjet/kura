@@ -73,6 +73,57 @@ export const jaWorkflows = {
       `プロジェクト「${name}」の中です。持ち出しの設定を入れました（終わったら照らし直します）`,
     start: '書き出す',
   },
+  /** 連番 PNG 書き出しダイアログ（M29-2）。 */
+  pngSequence: {
+    title: '連番 PNG 書き出し',
+    pickTitle: '連番 PNG の書き出し先フォルダを選ぶ',
+    loading: '素材の情報を読み込んでいます…',
+    loadFailed: (reason: string) => `素材の情報を読み込めませんでした：${reason}`,
+    modeAnimated: (frames: string) => `アニメーション（${frames} コマ）`,
+    modeAnimatedUnknown: 'アニメーション',
+    modeGrid: (w: string, h: string, cells: string) =>
+      `スプライトシート格子（${w} × ${h} · ${cells} セル）`,
+    animTagsUnavailable:
+      'プレビュー帯の上限などによりタグ一覧を取得できなかったため、全フレーム書き出しになります',
+    dest: '書き出し先',
+    choose: '選ぶ…',
+    noDest: 'まだ選んでいません',
+    createSubfolder: 'サブフォルダを作成',
+    prefix: 'ファイル名の接頭辞',
+    prefixPlaceholder: '例：hero',
+    digits: '連番の桁数',
+    digitsValue: (n: number) => `${n} 桁`,
+    scope: '書き出す範囲',
+    scopeAllFrames: 'すべてのフレーム',
+    scopeAllTags: 'すべてのタグ',
+    scopeTag: (name: string) => `タグ：${name}`,
+    tagOrder: 'タグの再生方向',
+    tagOrderExpand: 'タグ再生順を展開',
+    tagOrderSource: '元フレーム順',
+    skipEmptyCells: '完全透明セルを除外',
+    writeJsonSidecar: 'JSON メタデータも同時書き出し',
+    collision: '同名ファイルがあるとき',
+    collisionAbort: '既存ファイルがあれば中止',
+    collisionOverwrite: '上書き',
+    preview: '出力ファイルのプレビュー',
+    previewRange: (first: string, last: string, count: string) =>
+      `${first} 〜 ${last}（${count} ファイル）`,
+    previewSingle: (only: string) => `${only}（1 ファイル）`,
+    previewRangeMax: (first: string, last: string, maxCount: string) =>
+      `${first} 〜 ${last}（最大 ${maxCount} 枚・完全透明セルは書き出し時に除外）`,
+    previewSingleMax: (only: string) => `${only}（最大 1 枚・完全透明セルは書き出し時に除外）`,
+    previewUnknownCount: (first: string) => `${first} 〜（枚数は書き出し時に確定）`,
+    previewSidecar: (file: string) => `＋ ${file}`,
+    previewSubfolder: (dir: string) => `${dir}/`,
+    previewEmpty: '書き出せるフレームがありません',
+    previewCapExceeded: (count: string, max: string) =>
+      `フレーム数（${count}）が上限（${max}）を超えています`,
+    exporting: '書き出し中…',
+    start: '書き出す',
+    done: (count: string) => `${count} 枚の連番 PNG を書き出しました`,
+    doneWithSkipped: (count: string, skipped: string) =>
+      `${count} 枚の連番 PNG を書き出しました（空セル ${skipped} 件を除外）`,
+  },
   /** 持ち出しの設定のシート（M15 段 6）。 */
   presetSheet: {
     title: (name: string) => `「${name}」の持ち出しの設定`,

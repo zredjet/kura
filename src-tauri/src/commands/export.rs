@@ -5,8 +5,9 @@ use std::path::PathBuf;
 
 use kura_core::export::names::{NameRule, NameStyle};
 use kura_core::export::{
-    ExportInput, ExportOptions, ExportPreset, FormatTarget, PreviewName, preview_entries,
-    start_export,
+    ExportInput, ExportOptions, ExportPreset, FormatTarget, PngSequenceMode, PngSequenceRequest,
+    PngSequenceResult, PreviewName, SequenceScope, TagFrameOrder, export_loaded_item,
+    load_png_sequence_item, preview_entries, start_export,
 };
 use kura_core::import::MediaKind;
 use serde::{Deserialize, Serialize};
@@ -345,4 +346,246 @@ pub async fn export_start(
         )?)
     })
     .await
+}
+
+// ===== 連番 PNG 書き出し（M29-2）=====
+
+/// アニメ連番書き出しの対象範囲。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum SequenceScopeDto {
+    AllFrames,
+    Tag { name: String },
+    AllTags,
+}
+
+impl From<SequenceScopeDto> for SequenceScope {
+    fn from(s: SequenceScopeDto) -> Self {
+        match s {
+            SequenceScopeDto::AllFrames => Self::AllFrames,
+            SequenceScopeDto::Tag { name } => Self::Tag { name },
+            SequenceScopeDto::AllTags => Self::AllTags,
+        }
+    }
+}
+
+/// タグの再生方向の扱い。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum TagFrameOrderDto {
+    #[default]
+    ExpandDirection,
+    SourceOrder,
+}
+
+impl From<TagFrameOrderDto> for TagFrameOrder {
+    fn from(o: TagFrameOrderDto) -> Self {
+        match o {
+            TagFrameOrderDto::ExpandDirection => Self::ExpandDirection,
+            TagFrameOrderDto::SourceOrder => Self::SourceOrder,
+        }
+    }
+}
+
+/// 連番 PNG 書き出しの入力モード。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum PngSequenceModeDto {
+    Animated {
+        scope: SequenceScopeDto,
+        #[serde(default)]
+        tag_order: TagFrameOrderDto,
+    },
+    Grid {
+        #[serde(default)]
+        skip_empty_cells: bool,
+    },
+}
+
+impl From<PngSequenceModeDto> for PngSequenceMode {
+    fn from(m: PngSequenceModeDto) -> Self {
+        match m {
+            PngSequenceModeDto::Animated { scope, tag_order } => Self::Animated {
+                scope: scope.into(),
+                tag_order: tag_order.into(),
+            },
+            PngSequenceModeDto::Grid { skip_empty_cells } => Self::Grid { skip_empty_cells },
+        }
+    }
+}
+
+/// 連番 PNG 書き出しリクエスト。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PngSequenceExportRequestDto {
+    pub item_id: i64,
+    pub dest_dir: String,
+    pub prefix: String,
+    pub digits: u8,
+    pub create_subfolder: bool,
+    pub overwrite: bool,
+    pub write_json_sidecar: bool,
+    pub mode: PngSequenceModeDto,
+}
+
+impl From<PngSequenceExportRequestDto> for PngSequenceRequest {
+    fn from(r: PngSequenceExportRequestDto) -> Self {
+        Self {
+            item_id: r.item_id,
+            dest_dir: PathBuf::from(r.dest_dir),
+            prefix: r.prefix,
+            digits: r.digits,
+            create_subfolder: r.create_subfolder,
+            overwrite: r.overwrite,
+            write_json_sidecar: r.write_json_sidecar,
+            mode: r.mode.into(),
+        }
+    }
+}
+
+/// 連番 PNG 書き出しの結果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PngSequenceExportResultDto {
+    pub output_dir: String,
+    pub written_files: Vec<String>,
+    pub frame_count: u32,
+    pub skipped_empty_count: u32,
+    pub sidecar_path: Option<String>,
+}
+
+impl From<PngSequenceResult> for PngSequenceExportResultDto {
+    fn from(r: PngSequenceResult) -> Self {
+        Self {
+            output_dir: r.output_dir.to_string_lossy().into_owned(),
+            written_files: r.written_files,
+            frame_count: r.frame_count,
+            skipped_empty_count: r.skipped_empty_count,
+            sidecar_path: r.sidecar_path.map(|p| p.to_string_lossy().into_owned()),
+        }
+    }
+}
+
+fn run_export_png_sequence(
+    session: &kura_core::library::LibrarySession,
+    req: &PngSequenceRequest,
+) -> Result<PngSequenceExportResultDto, AppError> {
+    let engine = session
+        .engine()
+        .cloned()
+        .ok_or_else(|| AppError::internal("このライブラリではエンジンを使えません"))?;
+    let item = session
+        .library()
+        .db()
+        .read(|conn| load_png_sequence_item(conn, req.item_id))?;
+    Ok(export_loaded_item(session.library().layout(), &engine, &item, req)?.into())
+}
+
+/// セッション検証付きの連番 PNG 書き出し本体（テストからも直接呼べるよう分離）。
+#[cfg(test)]
+fn export_png_sequence_sync(
+    state: &AppState,
+    session_id: Option<u64>,
+    request: PngSequenceExportRequestDto,
+) -> Result<PngSequenceExportResultDto, AppError> {
+    let session = super::items::session_for(state, session_id)?;
+    let req: PngSequenceRequest = request.into();
+    run_export_png_sequence(&session, &req)
+}
+
+/// アニメーション画像または格子設定済みスプライトシートを連番 PNG（＋任意 JSON サイドカー）として書き出す。
+/// `session_id` が現在のライブラリセッションと一致しない場合は `Conflict` を返す。
+#[tauri::command]
+#[specta::specta]
+pub async fn export_png_sequence(
+    state: State<'_, AppState>,
+    session_id: Option<u64>,
+    request: PngSequenceExportRequestDto,
+) -> Result<PngSequenceExportResultDto, AppError> {
+    let session = super::items::session_for(&state, session_id)?;
+    let req: PngSequenceRequest = request.into();
+    blocking(move || run_export_png_sequence(&session, &req)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use kura_core::edit::{CodecSet, EngineFactory, RuntimeConfig};
+    use kura_core::library::Services;
+    use kura_core::media::NoBackend;
+
+    use super::*;
+    use crate::state::LibraryTarget;
+
+    struct PinnedFactory;
+    impl EngineFactory for PinnedFactory {
+        fn runtime_config(&self) -> RuntimeConfig {
+            RuntimeConfig {
+                cores: Some(2),
+                budget: Some(64 << 20),
+                ..RuntimeConfig::default()
+            }
+        }
+        fn codecs(&self, _work_dir: &Path) -> CodecSet {
+            CodecSet::pinned()
+        }
+    }
+
+    #[test]
+    fn export_png_sequence_rejects_mismatched_session_id_with_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let factory = Arc::new(PinnedFactory);
+        let state = AppState::with_engine(dir.path().join("app.json"), factory.clone());
+        let services = || Services::new(Arc::new(NoBackend)).with_engine(factory.clone());
+        let (id_a, _) = state
+            .replace_session(
+                LibraryTarget::Create(&dir.path().join("lib-a")),
+                |_| Arc::new(|_| {}),
+                services(),
+                false,
+            )
+            .unwrap();
+        let (id_b, _) = state
+            .replace_session(
+                LibraryTarget::Create(&dir.path().join("lib-b")),
+                |_| Arc::new(|_| {}),
+                services(),
+                false,
+            )
+            .unwrap();
+        assert_ne!(id_a, id_b);
+
+        let dest = dir.path().join("out");
+        std::fs::create_dir(&dest).unwrap();
+        let req = PngSequenceExportRequestDto {
+            item_id: 1,
+            dest_dir: dest.to_string_lossy().into_owned(),
+            prefix: "hero".into(),
+            digits: 4,
+            create_subfolder: false,
+            overwrite: false,
+            write_json_sidecar: false,
+            mode: PngSequenceModeDto::Animated {
+                scope: SequenceScopeDto::AllFrames,
+                tag_order: TagFrameOrderDto::ExpandDirection,
+            },
+        };
+        let err = export_png_sequence_sync(&state, Some(id_a), req.clone())
+            .err()
+            .unwrap();
+        assert_eq!(err.code, AppErrorCode::Conflict);
+
+        // 一致する session_id は通過し、アイテム未存在で NotFound に進む
+        let err = export_png_sequence_sync(&state, Some(id_b), req)
+            .err()
+            .unwrap();
+        assert_eq!(err.code, AppErrorCode::NotFound);
+        state.close();
+    }
 }

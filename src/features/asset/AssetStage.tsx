@@ -1,8 +1,14 @@
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 
 import { ja } from '../../i18n/ja';
-import type { AnimDto, AssetDto } from '../../ipc/asset';
+import { type AnimDto, type AssetDto, setAssetSettings } from '../../ipc/asset';
 import { fileUrl } from '../../ipc/media';
+import { isIpcError } from '../../ipc/result';
+import { onLibraryReset } from '../../stores/libraryReset';
+import { useLibraryStore } from '../../stores/libraryStore';
+import { notify } from '../../stores/noticeStore';
+import { bumpRevision } from '../../stores/revisionStore';
+import { openPngSequenceDialog } from '../export/pngSequenceStore';
 import {
   type AnimControlsProps,
   AnimPlayer,
@@ -105,16 +111,169 @@ export function FontSpecimen({
   );
 }
 
+interface AnimTagWriteEntry {
+  tagName: string | null;
+  sessionId: number | null;
+  onSettled: () => void;
+  onSuccess: () => void;
+  onRollback: () => void;
+}
+
+interface AnimTagWriteQueue {
+  inFlight: boolean;
+  pending: AnimTagWriteEntry | null;
+  /** キューがアイドルへ戻る際に漏れなく解放する全待機コールバック（2 ペイン同時合流時の saving 固着防止）。 */
+  settledListeners: Array<() => void>;
+}
+
+/** `(sessionSeq, itemId)` ごとに `anim_tag` 永続化を直列化し、進行中の連続変更を最新 1 件へ合流させる。 */
+const animTagQueues = new Map<string, AnimTagWriteQueue>();
+
+function flushSettled(queue: AnimTagWriteQueue): void {
+  const listeners = queue.settledListeners.splice(0);
+  for (const fn of listeners) {
+    fn();
+  }
+}
+
+onLibraryReset(() => {
+  for (const queue of animTagQueues.values()) {
+    flushSettled(queue);
+  }
+  animTagQueues.clear();
+});
+
+function enqueueAnimTagWrite(sessionSeq: number, itemId: number, entry: AnimTagWriteEntry): void {
+  const key = `${sessionSeq}:${itemId}`;
+  let queue = animTagQueues.get(key);
+  if (!queue) {
+    queue = { inFlight: false, pending: null, settledListeners: [] };
+    animTagQueues.set(key, queue);
+  }
+  queue.settledListeners.push(entry.onSettled);
+  if (queue.inFlight) {
+    queue.pending = entry;
+    return;
+  }
+
+  const run = (current: AnimTagWriteEntry) => {
+    queue.inFlight = true;
+    setAssetSettings([itemId], { animTag: current.tagName ?? '' }, current.sessionId).then(
+      () => {
+        if (useLibraryStore.getState().sessionSeq !== sessionSeq) {
+          animTagQueues.delete(key);
+          flushSettled(queue);
+          return;
+        }
+        const next = queue.pending;
+        if (next) {
+          queue.pending = null;
+          run(next);
+          return;
+        }
+        animTagQueues.delete(key);
+        flushSettled(queue);
+        current.onSuccess();
+      },
+      (error: unknown) => {
+        if (useLibraryStore.getState().sessionSeq !== sessionSeq) {
+          animTagQueues.delete(key);
+          flushSettled(queue);
+          return;
+        }
+        const next = queue.pending;
+        if (next) {
+          // 既に新しい選択が積まれているので失敗した古い要求のロールバックは行わず次を確定する
+          queue.pending = null;
+          run(next);
+          return;
+        }
+        animTagQueues.delete(key);
+        flushSettled(queue);
+        if (!isIpcError(error, 'Conflict')) {
+          notify(ja.common.failed(error instanceof Error ? error.message : String(error)));
+        }
+        current.onRollback();
+      },
+    );
+  };
+
+  run(entry);
+}
+
+/**
+ * 選択した Aseprite タグを `asset_settings.anim_tag` へ直列永続化し、他ペイン（インスペクタ⇔クイックルック）へ
+ * 同期するフック。進行中の連続変更は最新値 1 件へ合流し、保存失敗時は永続化済みタグへロールバックする。
+ */
+function usePersistAnimTag(itemId: number): {
+  onTagChange: (tagName: string | null) => void;
+  saving: boolean;
+  syncVersion: number;
+} {
+  const [savingItemId, setSavingItemId] = useState<number | null>(null);
+  const [syncVersion, setSyncVersion] = useState(0);
+  const activeItemRef = useRef<number | null>(itemId);
+  useEffect(() => {
+    activeItemRef.current = itemId;
+    return () => {
+      activeItemRef.current = null;
+    };
+  }, [itemId]);
+
+  const onTagChange = useCallback(
+    (tagName: string | null) => {
+      const { sessionSeq, info } = useLibraryStore.getState();
+      const sessionId = info?.sessionId ?? null;
+      setSavingItemId(itemId);
+      enqueueAnimTagWrite(sessionSeq, itemId, {
+        tagName,
+        sessionId,
+        onSettled: () => {
+          setSavingItemId((prev) => (prev === itemId ? null : prev));
+        },
+        onSuccess: () => {
+          // sessionSeq 一致確認済みなので、遷移／アンマウント後も他ペイン同期のため必ず bumpRevision する
+          bumpRevision();
+        },
+        onRollback: () => {
+          if (activeItemRef.current === itemId) {
+            setSyncVersion((v) => v + 1);
+          }
+        },
+      });
+    },
+    [itemId],
+  );
+
+  return { onTagChange, saving: savingItemId === itemId, syncVersion };
+}
+
 /** アニメのプレビュー（インスペクタの 220px の枠と、その下の操作の行）。 */
-export function AnimStage({ asset, anim }: { asset: AssetDto; anim: AnimDto }) {
+export function AnimStage({
+  asset,
+  anim,
+  canExport = true,
+}: {
+  asset: AssetDto;
+  anim: AnimDto;
+  canExport?: boolean;
+}) {
+  const { onTagChange, saving, syncVersion } = usePersistAnimTag(asset.itemId);
+  const onExportSequence = canExport
+    ? (activeTag: string | null) => openPngSequenceDialog(asset.itemId, activeTag)
+    : undefined;
   return (
     <div className={styles.stage}>
       <AnimPlayer
-        key={`${anim.hash}:${anim.rev}`}
+        key={`${asset.itemId}:${anim.hash}:${anim.rev}`}
         source={stripSource(anim)}
         pixelArt={asset.effective.pixelArt}
         alpha={asset.facts?.image.alpha ?? null}
         initialTag={asset.settings.animTag}
+        syncVersion={syncVersion}
+        ignoreExternalTagSync={saving}
+        onTagChange={onTagChange}
+        onExportSequence={onExportSequence}
       />
     </div>
   );
@@ -128,15 +287,33 @@ export function QuickLookAnim({
   asset,
   anim,
   controls,
+  registerQuickLookKeys = false,
+  canExport = false,
   ...hooks
-}: { asset: AssetDto; anim: AnimDto; controls?: AnimControlsProps } & AnimPlayerHooks) {
+}: {
+  asset: AssetDto;
+  anim: AnimDto;
+  controls?: AnimControlsProps;
+  registerQuickLookKeys?: boolean;
+  canExport?: boolean;
+} & AnimPlayerHooks) {
+  const { onTagChange, saving, syncVersion } = usePersistAnimTag(asset.itemId);
+  const onExportSequence = canExport
+    ? (activeTag: string | null) => openPngSequenceDialog(asset.itemId, activeTag)
+    : undefined;
   return (
     <div className={styles.fillStage}>
       <AnimPlayer
+        key={`${asset.itemId}:${anim.hash}:${anim.rev}`}
         source={stripSource(anim)}
         pixelArt={asset.effective.pixelArt}
         alpha={asset.facts?.image.alpha ?? null}
         initialTag={asset.settings.animTag}
+        syncVersion={syncVersion}
+        ignoreExternalTagSync={saving}
+        onTagChange={onTagChange}
+        onExportSequence={onExportSequence}
+        registerQuickLookKeys={registerQuickLookKeys}
         frameHeight="fill"
         controls={controls}
         {...hooks}
@@ -149,7 +326,11 @@ export function QuickLookAnim({
  * インスペクタのプレビューを置き換えるもの（アニメ・フォントの見本）。置き換えないときは null（今のプレビューの枠の
  * まま。帯を作れない・フォントを読めないときもサムネイルに戻る）。
  */
-export function useAssetStage(data: AssetData, loader?: FontLoader): ReactNode | null {
+export function useAssetStage(
+  data: AssetData,
+  loader?: FontLoader,
+  options?: { canExport?: boolean },
+): ReactNode | null {
   const { asset, anim } = data;
   const family = useFontFace(asset?.kind === 'font' ? asset.hash : null, loader);
   if (!asset) {
@@ -163,7 +344,7 @@ export function useAssetStage(data: AssetData, loader?: FontLoader): ReactNode |
     );
   }
   if (asset.kind === 'image' && anim.status === 'ready') {
-    return <AnimStage asset={asset} anim={anim.anim} />;
+    return <AnimStage asset={asset} anim={anim.anim} canExport={options?.canExport ?? true} />;
   }
   return null;
 }

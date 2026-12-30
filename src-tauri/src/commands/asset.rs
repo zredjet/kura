@@ -469,15 +469,16 @@ pub async fn item_asset_get(
 
 /// 素材の設定を変える（右クリックの複数の選択にも使う。画像の欄は画像だけ、試聴のループは音声だけに付け、ほかは飛ばす）。
 /// 変えた数を返す。格子が合わない画像・長さ（解析の読み取りで分かっていれば）を超える試聴のループ・始め ≥ 終わりがあれば、
-/// どれも変えずに `Invalid`。
+/// どれも変えずに `Invalid`。`session_id` 指定時は現在のライブラリセッションと一致しなければ `Conflict`。
 #[tauri::command]
 #[specta::specta]
 pub async fn item_asset_settings_set(
     state: State<'_, AppState>,
     ids: Vec<i64>,
     patch: AssetSettingsPatchDto,
+    session_id: Option<u64>,
 ) -> Result<u32, AppError> {
-    let session = state.session()?;
+    let session = super::items::session_for(&state, session_id)?;
     let patch = SettingsPatch::from(patch);
     patch.validate()?;
     blocking(move || {
@@ -698,5 +699,81 @@ mod tests {
         ] {
             assert_eq!(AppError::from(err).code, code);
         }
+    }
+
+    #[test]
+    fn anim_tag_settings_round_trip_and_session_id_mismatch_rejected() {
+        use crate::state::LibraryTarget;
+        use kura_core::library::Services;
+        use kura_core::media::NoBackend;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(dir.path().join("app.json"));
+        let (id_a, session_a) = state
+            .replace_session(
+                LibraryTarget::Create(&dir.path().join("lib-a")),
+                |_| Arc::new(|_| {}),
+                Services::new(Arc::new(NoBackend)),
+                false,
+            )
+            .unwrap();
+        session_a
+            .library()
+            .db()
+            .write(|tx| {
+                tx.execute(
+                    "INSERT INTO items (id, hash, ext, kind, size_bytes, width, height, title, original_name, imported_at, updated_at)
+                     VALUES (1, zeroblob(32), 'aseprite', 'image', 10, 16, 16, 'Hero', 'hero.aseprite', 1, 1)",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        // 一致する session_id で anim_tag の保存・クリアが往復する
+        let sess = super::super::items::session_for(&state, Some(id_a)).unwrap();
+        let set_patch: SettingsPatch =
+            serde_json::from_str::<AssetSettingsPatchDto>(r#"{"animTag":"walk"}"#)
+                .unwrap()
+                .into();
+        set_patch.validate().unwrap();
+        let changed = sess
+            .library()
+            .db()
+            .write(move |tx| asset::set_settings(tx, &[1], &set_patch, 100))
+            .unwrap();
+        assert_eq!(changed, 1);
+        let got = sess.library().db().read(|c| asset::get(c, 1)).unwrap();
+        assert_eq!(got.settings.anim_tag.as_deref(), Some("walk"));
+
+        let clear_patch: SettingsPatch =
+            serde_json::from_str::<AssetSettingsPatchDto>(r#"{"animTag":""}"#)
+                .unwrap()
+                .into();
+        let cleared = sess
+            .library()
+            .db()
+            .write(move |tx| asset::set_settings(tx, &[1], &clear_patch, 200))
+            .unwrap();
+        assert_eq!(cleared, 1);
+        let got = sess.library().db().read(|c| asset::get(c, 1)).unwrap();
+        assert_eq!(got.settings.anim_tag, None);
+
+        // ライブラリ切替後は旧 session_id を Conflict で拒否する
+        let (id_b, _) = state
+            .replace_session(
+                LibraryTarget::Create(&dir.path().join("lib-b")),
+                |_| Arc::new(|_| {}),
+                Services::new(Arc::new(NoBackend)),
+                false,
+            )
+            .unwrap();
+        assert_ne!(id_a, id_b);
+        let err = super::super::items::session_for(&state, Some(id_a))
+            .err()
+            .unwrap();
+        assert_eq!(err.code, AppErrorCode::Conflict);
+        state.close();
     }
 }

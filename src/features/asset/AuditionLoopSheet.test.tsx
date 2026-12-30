@@ -109,9 +109,13 @@ describe('試聴のループのシート', () => {
     expect(screen.getByText(ja.editor.audio.samples('441,000'))).toBeInTheDocument();
     expect(screen.getByText(ja.editor.audio.samples('3,550,050'))).toBeInTheDocument();
     fireEvent.click(save());
-    expect(setAssetSettings).toHaveBeenCalledWith([2], {
-      loopRange: { set: { start: 441_000, end: 3_550_050 } },
-    });
+    expect(setAssetSettings).toHaveBeenCalledWith(
+      [2],
+      {
+        loopRange: { set: { start: 441_000, end: 3_550_050 } },
+      },
+      null,
+    );
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(onSaved).toHaveBeenCalled();
   });
@@ -144,9 +148,13 @@ describe('試聴のループのシート', () => {
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.getByText(ja.editor.audio.samples('4,410,030'))).toBeInTheDocument();
     fireEvent.click(save());
-    expect(setAssetSettings).toHaveBeenCalledWith([2], {
-      loopRange: { set: { start: 0, end: length } },
-    });
+    expect(setAssetSettings).toHaveBeenCalledWith(
+      [2],
+      {
+        loopRange: { set: { start: 0, end: length } },
+      },
+      null,
+    );
   });
 
   it('切り下がって見える長さを打っても長さになり、違う時刻は今どおり（長くても短くても）そのまま読む', async () => {
@@ -193,7 +201,7 @@ describe('試聴のループのシート', () => {
     expect(screen.getByLabelText(t.auditionLoopEnd)).toHaveValue('0:02.000');
     fireEvent.click(choice(t.auditionLoopFile));
     fireEvent.click(save());
-    expect(setAssetSettings).toHaveBeenCalledWith([2], { loopRange: 'clear' });
+    expect(setAssetSettings).toHaveBeenCalledWith([2], { loopRange: 'clear' }, null);
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(onSaved).toHaveBeenCalled();
   });

@@ -1,8 +1,18 @@
-import { type HTMLAttributes, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type HTMLAttributes,
+  type KeyboardEvent as ReactKeyboardEvent,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
 import { Select } from '../../components/Select/Select';
 import { ChevronLeftIcon } from '../../components/icons/ChevronLeftIcon';
 import { ChevronRightIcon } from '../../components/icons/ChevronRightIcon';
+import { ExportIcon } from '../../components/icons/ExportIcon';
 import { PauseIcon } from '../../components/icons/PauseIcon';
 import { PlayIcon } from '../../components/icons/PlayIcon';
 import { ja } from '../../i18n/ja';
@@ -12,13 +22,26 @@ import { type AlphaKind, checkerFor, pixelFit } from '../../lib/asset/pixel';
 import {
   type AnimTag,
   type Cell,
+  clampAnimDelta,
+  effectiveDuration,
+  FPS_PRESETS,
   frameAt,
+  MAX_CUSTOM_FPS,
+  MIN_CUSTOM_FPS,
+  rebaseElapsed,
+  SPEED_OPTIONS,
   startOfStep,
   stripCell,
+  summarizeTag,
   track,
+  wrapTime,
 } from '../../lib/asset/timeline';
 import { formatCount } from '../../lib/format';
+import { isImeKey } from '../../lib/ime';
+import { controlOwnsKey, isTextEntry } from '../../lib/keys';
+import { registerQuickLookAnim } from '../library/quickLookMedia';
 import styles from './Asset.module.css';
+import { secondsText } from './describe';
 
 const t = ja.asset;
 
@@ -28,6 +51,9 @@ const FALLBACK_WIDTH = 272;
 const FRAME_HEIGHT = 220;
 /** 枠を広げる（クイックルック）ときに、高さを測れないときの高さ。 */
 const FALLBACK_FILL_HEIGHT = 480;
+
+/** FPS セレクタのモード。 */
+type FpsMode = 'source' | 'preset' | 'custom';
 
 /** 回すコマの元（帯の PNG か、格子を切る元の画像）。 */
 export interface AnimSource {
@@ -138,6 +164,22 @@ export function displaySize(
   return { width: w * s, height: h * s, smoothing: true };
 }
 
+/** タグの 1 周合計時間を ms または 秒で読みやすく表記する。 */
+export function formatTagDuration(ms: number): string {
+  const rounded = Math.max(0, Math.round(ms));
+  return rounded < 1000
+    ? t.tagDurationMs(formatCount(rounded))
+    : t.tagDurationSec(secondsText(rounded));
+}
+
+function parseCustomFps(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+(?:\.\d+)?$/.test(trimmed)) return null;
+  const n = Number(trimmed);
+  if (!Number.isFinite(n) || n < MIN_CUSTOM_FPS || n > MAX_CUSTOM_FPS) return null;
+  return n;
+}
+
 /** 操作の行に足す属性（シアター：位置の class と、シアターの操作と一緒に隠す・出すための data-chrome・ポインタの出入り）。 */
 export type AnimControlsProps = HTMLAttributes<HTMLDivElement> & { 'data-chrome'?: string };
 
@@ -153,8 +195,20 @@ interface AnimPlayerProps {
   pixelArt: boolean;
   /** 解析の透過（二値・半透明なら市松模様を敷く）。 */
   alpha: AlphaKind | null;
-  /** 初めに選ぶタグ（素材の設定の animTag）。 */
+  /** 初めに選ぶタグ（素材の設定の animTag）。外部更新にも追従する。 */
   initialTag?: string | null;
+  /** 永続化失敗時のロールバックなど、同一 `initialTag` でも強制再同期したいときに増やす版番号。 */
+  syncVersion?: number;
+  /** タグ永続化が進行中の間、古い外部 `initialTag` で楽観表示を上書きしないためのガード。 */
+  ignoreExternalTagSync?: boolean;
+  /** タグ選択が変わったときの永続化コールバック（null は「すべてのコマ」）。 */
+  onTagChange?: (tagName: string | null) => void;
+  /** 連番 PNG 書き出しダイアログを開くコールバック（現在のアクティブタグを渡す）。 */
+  onExportSequence?: (activeTag: string | null) => void;
+  /** クイックルック／トリアージでグローバルの `,` / `.` コマ送りを登録するか。 */
+  registerQuickLookKeys?: boolean;
+  /** 最小構成の操作行だけを出す（格子のシートの小さなプレビュー用）。 */
+  compact?: boolean;
   /** 枠の高さ（CSS px）。'fill' は親いっぱいに広げて測る（クイックルック・シアター）。 */
   frameHeight?: number | 'fill';
   /** 操作の行に足す属性（シアター）。 */
@@ -168,16 +222,22 @@ interface AnimPlayerProps {
 }
 
 /**
- * アニメのプレビュー（design.md §3.1）：canvas の drawImage でコマを描く（隣のコマがにじまない）。経過時間から
- * `frameAt` でコマを決め、タイマーの刻みに頼らない。ピンポンは端を重ねず、タグの繰り返しの回数とファイルのループの
- * 回数を使わずに回し続ける。「視差効果を減らす」では自動で再生しない（先頭のコマと再生ボタン）。
- * 枠の下に 28px の行：再生／一時停止、「3 / 8」、一時停止中はコマ送り、タグがあればタグの選択（保存しない）。
+ * アニメのプレビュー（design.md §3.1・M29-2）：canvas の drawImage でコマを描く（隣のコマがにじまない）。
+ * 経過時間のアキュムレータから `frameAt` でコマを決め、速度倍率（0.25×〜2×）・固定 FPS 上書きの変更時は
+ * 現在ステップの経過率を保ったまま時間軸をリベースする。フレームスクラバー、タグ情報（範囲・向き・合計時間）の
+ * 表示と永続化、`,` / `.` による一時停止＋1 コマ送りに対応する。
  */
 export function AnimPlayer({
   source,
   pixelArt,
   alpha,
   initialTag = null,
+  syncVersion = 0,
+  ignoreExternalTagSync = false,
+  onTagChange,
+  onExportSequence,
+  registerQuickLookKeys = false,
+  compact = false,
   frameHeight = FRAME_HEIGHT,
   controls,
   clock = realClock,
@@ -199,14 +259,61 @@ export function AnimPlayer({
   const [tagName, setTagName] = useState<string | null>(() =>
     source.tags.some((tag) => tag.name === initialTag) ? initialTag : null,
   );
+  const [speed, setSpeed] = useState<number>(1);
+  const [fpsMode, setFpsMode] = useState<FpsMode>('source');
+  const [presetFps, setPresetFps] = useState<number>(12);
+  /** 確定済みのカスタム FPS（編集中の一時的な不正入力では維持される）。 */
+  const [customFps, setCustomFps] = useState<number>(12);
+  const [customFpsText, setCustomFpsText] = useState<string>('12');
   const [playing, setPlaying] = useState(!reducedMotion);
   const [step, setStep] = useState(0);
-  /** 経過時間の基準：止めたときの経過（base）と、回し始めた時刻（startedAt）。 */
-  const timeRef = useRef({ base: 0, startedAt: 0 });
+  /** 経過時間のアキュムレータ：現在のトラック上経過時間（elapsed）と前回更新時刻（lastNow）。 */
+  const clockRef = useRef({ elapsed: 0, lastNow: clock.now() });
 
-  const tag = source.tags.find((x) => x.name === tagName);
-  const tr = useMemo(() => track(source.durations, tag), [source.durations, tag]);
+  const tagNameRef = useRef(tagName);
+  useLayoutEffect(() => {
+    tagNameRef.current = tagName;
+  });
+
+  // 外部（クイックルック⇔インスペクタ間同期・保存失敗ロールバック）で initialTag / syncVersion が変わったら追従する。
+  // 既に同じタグを表示中（自ペインの保存確定など）の場合は再生位置をコマ 0 へ戻さない。
+  const prevSync = useRef({ initialTag, syncVersion });
+  useEffect(() => {
+    if (ignoreExternalTagSync) return;
+    if (
+      prevSync.current.initialTag === initialTag &&
+      prevSync.current.syncVersion === syncVersion
+    ) {
+      return;
+    }
+    prevSync.current = { initialTag, syncVersion };
+    const resolved =
+      initialTag !== null && source.tags.some((x) => x.name === initialTag) ? initialTag : null;
+    const currentResolved =
+      tagNameRef.current !== null && source.tags.some((x) => x.name === tagNameRef.current)
+        ? tagNameRef.current
+        : null;
+    if (resolved === currentResolved) {
+      return;
+    }
+    setTagName(resolved);
+    clockRef.current = { elapsed: 0, lastNow: clock.now() };
+    setStep(0);
+  }, [initialTag, syncVersion, ignoreExternalTagSync, source.tags, clock]);
+
+  // 永続化されていたタグがファイルに存在しなくなった場合は安全に「すべてのコマ」へフォールバックする
+  const tag = tagName !== null ? source.tags.find((x) => x.name === tagName) : undefined;
+  const effectiveTagName = tag?.name ?? null;
+
+  const fixedFps: number | null =
+    fpsMode === 'source' ? null : fpsMode === 'preset' ? presetFps : customFps;
+
+  const tr = useMemo(
+    () => track(source.durations, tag, { speed, fixedFps }),
+    [source.durations, tag, speed, fixedFps],
+  );
   const moving = playing && tr.steps.length > 1;
+  const clampedStep = tr.steps.length > 0 ? Math.min(step, tr.steps.length - 1) : 0;
 
   const loadRef = useRef(load);
   useEffect(() => {
@@ -253,7 +360,7 @@ export function AnimPlayer({
     [ready, draw, source, size.smoothing],
   );
 
-  // 回している間：描く時刻ごとに経過時間からコマを決め、変わったときだけ描く
+  // 回している間：rAF の経過時間（バックグラウンド復帰などの巨大値はクランプ）を積算してコマを決める
   useEffect(() => {
     if (!ready || !moving) {
       return;
@@ -262,8 +369,15 @@ export function AnimPlayer({
     let lastFrame = -1;
     let lastStep = -1;
     const tick = () => {
-      const time = timeRef.current;
-      const { frame, step: s } = frameAt(tr, time.base + (clock.now() - time.startedAt));
+      const now = clock.now();
+      const dt = clampAnimDelta(now - clockRef.current.lastNow);
+      clockRef.current.lastNow = now;
+      if (tr.period > 0) {
+        clockRef.current.elapsed = wrapTime(clockRef.current.elapsed + dt, tr.period);
+      } else {
+        clockRef.current.elapsed = 0;
+      }
+      const { frame, step: s } = frameAt(tr, clockRef.current.elapsed);
       if (frame !== lastFrame) {
         lastFrame = frame;
         paint(frame);
@@ -280,41 +394,142 @@ export function AnimPlayer({
   }, [ready, moving, tr, paint, clock, size.width, size.height]);
 
   // 止めている間：選んでいる位置のコマ（大きさが変わったら描き直す）
-  const shownFrame = tr.steps[step] ?? tr.steps[0] ?? 0;
+  const shownFrame = tr.steps[clampedStep] ?? tr.steps[0] ?? 0;
   useEffect(() => {
     if (ready && !moving) {
       paint(shownFrame);
     }
   }, [ready, moving, shownFrame, paint, size.width, size.height]);
 
-  // 回し始めの基準（初めの 1 回）
+  // 時計インスタンスが変わったときの初期化
   useEffect(() => {
-    timeRef.current = { base: 0, startedAt: clock.now() };
+    clockRef.current = { elapsed: 0, lastNow: clock.now() };
   }, [clock]);
 
-  const togglePlay = () => {
-    const time = timeRef.current;
-    const now = clock.now();
-    if (moving) {
-      time.base += now - time.startedAt;
-      setStep(frameAt(tr, time.base).step);
+  const liveRef = useRef({ tr, moving, step: clampedStep, clock });
+  useLayoutEffect(() => {
+    liveRef.current = { tr, moving, step: clampedStep, clock };
+  });
+
+  const togglePlay = useCallback(() => {
+    const live = liveRef.current;
+    const now = live.clock.now();
+    if (live.moving) {
+      const dt = clampAnimDelta(now - clockRef.current.lastNow);
+      const nextElapsed = clockRef.current.elapsed + dt;
+      clockRef.current = { elapsed: nextElapsed, lastNow: now };
+      setStep(frameAt(live.tr, nextElapsed).step);
       setPlaying(false);
     } else {
-      time.startedAt = now;
+      clockRef.current.lastNow = now;
       setPlaying(true);
     }
-  };
-  const go = (delta: number) => {
-    const n = tr.steps.length;
-    if (n === 0) return;
-    const next = (((step + delta) % n) + n) % n;
-    timeRef.current.base = startOfStep(tr, next);
+  }, []);
+
+  const stepBy = useCallback((delta: number): boolean => {
+    const live = liveRef.current;
+    const n = live.tr.steps.length;
+    if (n < 2) return false;
+    const now = live.clock.now();
+    let curStep = live.step;
+    if (live.moving) {
+      const dt = clampAnimDelta(now - clockRef.current.lastNow);
+      curStep = frameAt(live.tr, clockRef.current.elapsed + dt).step;
+    }
+    const next = (((curStep + delta) % n) + n) % n;
+    clockRef.current = { elapsed: startOfStep(live.tr, next), lastNow: now };
+    setPlaying(false);
     setStep(next);
+    return true;
+  }, []);
+
+  const scrubTo = useCallback((nextStep: number) => {
+    const live = liveRef.current;
+    const n = live.tr.steps.length;
+    if (n === 0) return;
+    const target = Math.max(0, Math.min(n - 1, Math.trunc(nextStep)));
+    clockRef.current = { elapsed: startOfStep(live.tr, target), lastNow: live.clock.now() };
+    setPlaying(false);
+    setStep(target);
+  }, []);
+
+  // クイックルック／トリアージでグローバル `,` / `.` コマ送りを受け取る
+  useEffect(() => {
+    if (!registerQuickLookKeys) return;
+    return registerQuickLookAnim({
+      step: (dir) => stepBy(dir),
+      togglePlay,
+    });
+  }, [registerQuickLookKeys, stepBy, togglePlay]);
+
+  const applyTimingRebase = (nextSpeed: number, nextFixedFps: number | null) => {
+    const now = clock.now();
+    const dt = moving ? clampAnimDelta(now - clockRef.current.lastNow) : 0;
+    const currentElapsed = clockRef.current.elapsed + dt;
+    const nextTrack = track(source.durations, tag, { speed: nextSpeed, fixedFps: nextFixedFps });
+    const rebased = rebaseElapsed(tr, currentElapsed, nextTrack);
+    clockRef.current = { elapsed: rebased, lastNow: now };
+    setStep(frameAt(nextTrack, rebased).step);
   };
+
+  const changeSpeed = (value: string) => {
+    const nextSpeed = Number(value);
+    if (!Number.isFinite(nextSpeed) || nextSpeed <= 0) return;
+    applyTimingRebase(nextSpeed, fixedFps);
+    setSpeed(nextSpeed);
+  };
+
+  const changeFpsSelect = (value: string) => {
+    if (value === 'source') {
+      applyTimingRebase(speed, null);
+      setFpsMode('source');
+      return;
+    }
+    if (value === 'custom') {
+      applyTimingRebase(speed, customFps);
+      setCustomFpsText(String(customFps));
+      setFpsMode('custom');
+      return;
+    }
+    const fps = Number(value);
+    if (!Number.isFinite(fps) || fps <= 0) return;
+    applyTimingRebase(speed, fps);
+    setPresetFps(fps);
+    setFpsMode('preset');
+  };
+
+  const changeCustomFps = (raw: string) => {
+    setCustomFpsText(raw);
+    const parsed = parseCustomFps(raw);
+    if (parsed !== null) {
+      applyTimingRebase(speed, parsed);
+      setCustomFps(parsed);
+    }
+  };
+
+  const commitCustomFpsOnBlur = () => {
+    if (parseCustomFps(customFpsText) === null) {
+      setCustomFpsText(String(customFps));
+    }
+  };
+
   const chooseTag = (name: string) => {
-    setTagName(name === '' ? null : name);
-    timeRef.current = { base: 0, startedAt: clock.now() };
+    const next = name === '' ? null : name;
+    setTagName(next);
+    clockRef.current = { elapsed: 0, lastNow: clock.now() };
     setStep(0);
+    onTagChange?.(next);
+  };
+
+  const handleControlsKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    controls?.onKeyDown?.(e);
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    if (isImeKey(e.nativeEvent) || isTextEntry(e.target) || controlOwnsKey(e.target, e.key)) return;
+    if (e.key === ',' || e.key === '.') {
+      if (stepBy(e.key === ',' ? -1 : 1)) {
+        e.preventDefault();
+      }
+    }
   };
 
   // MediaImage と同じ規則（アニメは画像だけ）。枠を測るまでは表示の大きさが分からないので敷かない
@@ -323,10 +538,53 @@ export function AnimPlayer({
     alpha,
     box.measured ? { w: size.width, h: size.height } : null,
   );
-  const tagOptions = [
-    { value: '', label: t.allFrames },
-    ...source.tags.map((x) => ({ value: x.name, label: x.name })),
-  ];
+
+  const tagOptions = useMemo(
+    () => [
+      { value: '', label: t.allFrames },
+      ...source.tags.map((x) => {
+        const s = summarizeTag(source.durations, x);
+        const range = t.tagRange(formatCount(s.fromFrame), formatCount(s.toFrame));
+        const dir = t.tagDirections[s.direction] ?? s.direction;
+        const dur = formatTagDuration(s.durationMs);
+        return { value: x.name, label: t.tagOptionLabel(x.name, range, dir, dur) };
+      }),
+    ],
+    [source.tags, source.durations],
+  );
+
+  const activeTagSummary = useMemo(() => {
+    if (!tag) return null;
+    const s = summarizeTag(source.durations, tag);
+    return t.tagSummaryText(
+      t.tagRange(formatCount(s.fromFrame), formatCount(s.toFrame)),
+      t.tagDirections[s.direction] ?? s.direction,
+      formatTagDuration(s.durationMs),
+    );
+  }, [tag, source.durations]);
+
+  const speedOptions = useMemo(
+    () => SPEED_OPTIONS.map((v) => ({ value: String(v), label: t.speedMultiplier(String(v)) })),
+    [],
+  );
+
+  const fpsOptions = useMemo(
+    () => [
+      { value: 'source', label: t.fpsSource },
+      ...FPS_PRESETS.map((v) => ({ value: String(v), label: t.fpsPreset(String(v)) })),
+      { value: 'custom', label: t.fpsCustom },
+    ],
+    [],
+  );
+
+  const fpsSelectValue =
+    fpsMode === 'source' ? 'source' : fpsMode === 'custom' ? 'custom' : String(presetFps);
+
+  const rawFrameMs = effectiveDuration(source.durations[shownFrame] ?? 0);
+  const displayedFrameMs = Math.round(fixedFps !== null ? 1000 / fixedFps : rawFrameMs);
+  const framePosText = t.framePosition(formatCount(shownFrame + 1), formatCount(source.frameCount));
+  const frameDurationText = t.frameDurationMs(formatCount(displayedFrameMs));
+
   return (
     <>
       <div
@@ -349,8 +607,17 @@ export function AnimPlayer({
         )}
       </div>
       <div
+        role="toolbar"
+        aria-label={t.anim}
         {...controls}
-        className={[styles.controls, controls?.className].filter(Boolean).join(' ')}
+        onKeyDown={handleControlsKeyDown}
+        className={[
+          compact ? styles.controlsCompact : styles.controls,
+          fill && !controls?.className ? styles.fillControls : '',
+          controls?.className,
+        ]
+          .filter(Boolean)
+          .join(' ')}
       >
         <button
           type="button"
@@ -367,7 +634,7 @@ export function AnimPlayer({
               type="button"
               className={styles.stepButton}
               aria-label={t.previousFrame}
-              onClick={() => go(-1)}
+              onClick={() => stepBy(-1)}
             >
               <ChevronLeftIcon size={12} strokeWidth={2} />
             </button>
@@ -375,23 +642,98 @@ export function AnimPlayer({
               type="button"
               className={styles.stepButton}
               aria-label={t.nextFrame}
-              onClick={() => go(1)}
+              onClick={() => stepBy(1)}
             >
               <ChevronRightIcon size={12} strokeWidth={2} />
             </button>
           </>
         )}
         <span className={styles.position} aria-live="off">
-          {t.framePosition(formatCount(shownFrame + 1), formatCount(source.frameCount))}
+          {framePosText}
         </span>
-        {source.tags.length > 0 && (
+        {!compact && (
+          <span className={styles.frameDuration} aria-live="off">
+            {frameDurationText}
+          </span>
+        )}
+        {!compact && source.tags.length > 0 && (
           <Select
             className={styles.tagSelect}
             aria-label={t.tag}
-            value={tagName ?? ''}
+            value={effectiveTagName ?? ''}
             options={tagOptions}
             onChange={chooseTag}
           />
+        )}
+
+        {!compact && tr.steps.length > 1 && (
+          <div className={styles.scrubberRow}>
+            <input
+              type="range"
+              className={styles.scrubber}
+              min={0}
+              max={tr.steps.length - 1}
+              step={1}
+              value={clampedStep}
+              aria-label={t.frameScrubber}
+              aria-valuetext={t.frameScrubberValue(framePosText, frameDurationText)}
+              onChange={(e) => scrubTo(Number(e.target.value))}
+            />
+          </div>
+        )}
+
+        {!compact && activeTagSummary && (
+          <p className={styles.tagSummary} data-testid="anim-tag-summary">
+            {activeTagSummary}
+          </p>
+        )}
+
+        {!compact && (tr.steps.length > 1 || onExportSequence) && (
+          <div className={styles.timingRow}>
+            {tr.steps.length > 1 && (
+              <>
+                <Select
+                  className={styles.timingSelect}
+                  aria-label={t.speed}
+                  value={String(speed)}
+                  options={speedOptions}
+                  onChange={changeSpeed}
+                />
+                <Select
+                  className={styles.timingSelect}
+                  aria-label={t.fps}
+                  value={fpsSelectValue}
+                  options={fpsOptions}
+                  onChange={changeFpsSelect}
+                />
+                {fpsMode === 'custom' && (
+                  <input
+                    type="number"
+                    className={styles.customFpsInput}
+                    min={MIN_CUSTOM_FPS}
+                    max={MAX_CUSTOM_FPS}
+                    step="any"
+                    value={customFpsText}
+                    aria-label={t.fpsCustomInput}
+                    onChange={(e) => changeCustomFps(e.target.value)}
+                    onBlur={commitCustomFpsOnBlur}
+                  />
+                )}
+              </>
+            )}
+            {onExportSequence && (
+              <button
+                type="button"
+                className={styles.exportSeqButton}
+                aria-label={t.exportSequence}
+                title={t.exportSequence}
+                onClick={() => onExportSequence(effectiveTagName)}
+              >
+                <ExportIcon size={12} />
+                <span>{t.exportSequenceShort}</span>
+              </button>
+            )}
+          </div>
         )}
       </div>
     </>

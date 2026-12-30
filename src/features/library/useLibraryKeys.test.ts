@@ -13,7 +13,7 @@ import { openEditor } from '../editor/editorKinds';
 import { exportEntries } from './exportActions';
 import { markReplayed } from '../../lib/keys';
 import type { SeekTarget } from '../../lib/seekKeys';
-import { registerQuickLookMedia } from './quickLookMedia';
+import { registerQuickLookAnim, registerQuickLookMedia } from './quickLookMedia';
 
 vi.mock('../asset/auditionStore', () => ({ toggleAuditionKey: vi.fn(() => true) }));
 vi.mock('./exportActions', () => ({ exportEntries: vi.fn(async () => undefined) }));
@@ -318,6 +318,31 @@ describe('handleLibraryKey（クイックルックのシーク）', () => {
     expect(on({ key: 'Escape' })).toBe(true);
     expect(useViewStore.getState().quickLook).toBe(false);
     range.remove();
+  });
+
+  it('クイックルックでアニメ画像を表示中は , / . がアニメの 1 コマ送りへ届き、1 コマ時は消費せず、動画・音声のシークは壊さない（M29-2）', () => {
+    unregister?.();
+    const animStep = vi.fn(() => true);
+    const unregisterAnim = registerQuickLookAnim({ step: animStep, togglePlay: vi.fn() });
+
+    expect(press({ key: ',', code: 'Comma' })).toBe(true);
+    expect(animStep).toHaveBeenLastCalledWith(-1);
+    expect(press({ key: '.', code: 'Period' })).toBe(true);
+    expect(animStep).toHaveBeenLastCalledWith(1);
+
+    // 1 コマタグ等で step が false を返したらイベントを消費しない
+    animStep.mockReturnValueOnce(false);
+    expect(press({ key: '.', code: 'Period' })).toBe(false);
+
+    // 動画・音声のターゲットが優先される（既存挙動を維持）
+    const unregMedia = registerQuickLookMedia(target);
+    expect(press({ key: '.', code: 'Period' })).toBe(true);
+    expect(target.pause).toHaveBeenCalledTimes(1);
+    expect(target.seek).toHaveBeenCalledTimes(1);
+    expect(animStep).toHaveBeenCalledTimes(3);
+
+    unregMedia();
+    unregisterAnim();
   });
 });
 
