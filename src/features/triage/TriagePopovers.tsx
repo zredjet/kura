@@ -157,10 +157,14 @@ export function TriageFolderPopover({
         type="text"
         className={styles.popoverInput}
         value={query}
-        disabled={busy}
+        readOnly={busy}
+        aria-disabled={busy || undefined}
         placeholder={t.folderPlaceholder}
         aria-label={t.folderPopoverTitle}
         onChange={(e) => {
+          if (busy) {
+            return;
+          }
           setQuery(e.target.value);
           setActive(0);
         }}

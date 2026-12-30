@@ -5,6 +5,7 @@ import dialogCss from '../../components/Dialog/Dialog.module.css?raw';
 import { ja } from '../../i18n/ja';
 import { type ItemDetailDto, unitEntry } from '../../ipc/items';
 import { IpcError } from '../../ipc/result';
+import { markReplayed } from '../../lib/keys';
 import type { SeekTarget } from '../../lib/seekKeys';
 import { invalidateItems, invalidateUnits } from '../../stores/itemCache';
 import { useLibraryStore } from '../../stores/libraryStore';
@@ -30,6 +31,7 @@ const mockRestoreItems = vi.fn();
 const mockSetItemFolders = vi.fn();
 const mockCreateFolder = vi.fn();
 const mockSuggestTags = vi.fn();
+const mockResolveTag = vi.fn();
 const mockSfxStop = vi.fn();
 const mockPlayerPause = vi.fn();
 
@@ -52,6 +54,7 @@ vi.mock('../../ipc/folders', async (importOriginal) => ({
 vi.mock('../../ipc/tags', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../ipc/tags')>()),
   suggestTags: (...args: unknown[]) => mockSuggestTags(...args),
+  resolveTag: (...args: unknown[]) => mockResolveTag(...args),
 }));
 
 vi.mock('../../stores/itemCache', async (importOriginal) => ({
@@ -209,6 +212,7 @@ describe('Unsorted Triage (M28-1)', () => {
     mockSetItemFolders.mockResolvedValue(null);
     mockCreateFolder.mockResolvedValue(99);
     mockSuggestTags.mockResolvedValue([]);
+    mockResolveTag.mockResolvedValue(null);
   });
 
   afterEach(() => {
@@ -311,18 +315,13 @@ describe('Unsorted Triage (M28-1)', () => {
   });
 
   it('supports rating, alias-aware favorite tag toggle, single-step undo, and ADR-117 no-Cmd-Z', async () => {
-    // エイリアス「お気に入り」が正規タグ ID 77（fav）を指す場合
-    mockSuggestTags.mockResolvedValue([
-      {
-        tag: { id: 77, namespace: '', name: 'fav', color: null },
-        count: 3,
-        alias: ja.triage.favoriteTag,
-      },
-    ]);
+    // tag_resolve がエイリアス「お気に入り」→ 正規タグ ID 77（fav）を返す場合
+    mockResolveTag.mockResolvedValue(77);
     render(<TriageOverlay />);
     await act(async () => {
       await useTriageStore.getState().openTriage('unsorted');
     });
+    expect(mockResolveTag).toHaveBeenCalledWith(ja.triage.favoriteTag, 42);
 
     // ⌘Z はトリアージでは受けない（ADR-117）
     expect(key({ key: 'z', code: 'KeyZ', metaKey: true })).toBe(false);
@@ -473,12 +472,15 @@ describe('Unsorted Triage (M28-1)', () => {
     expect(loadSidebar).toHaveBeenCalled();
     expect(useNoticeStore.getState().action?.label).toBe(ja.triage.undo);
 
-    // タグ削除後に詳細再読込が失敗しても Undo トーストを維持してエラーを分離通知する
+    // タグ削除後に詳細再読込が失敗しても Undo トーストを維持してエラーを分離通知し、popover も閉じる
     await act(async () => {
       mockGetItemDetail.mockResolvedValueOnce(
         makeDetail(1, { tags: [{ id: 12, namespace: '', name: 'tagA', color: null }] }),
       );
       await useTriageStore.getState().openTriage('unsorted');
+    });
+    act(() => {
+      useTriageStore.getState().setPopover('tags');
     });
     mockUpdateEntries.mockResolvedValueOnce({ itemIds: [1], members: 0 });
     mockGetItemDetail.mockRejectedValueOnce(new Error('reload boom'));
@@ -488,6 +490,24 @@ describe('Unsorted Triage (M28-1)', () => {
     expect(useNoticeStore.getState().message).toBe(
       ja.triage.noticeDetailReloadFailed('reload boom'),
     );
+    expect(useTriageStore.getState().popover).toBe('none');
+
+    // タグ追加後に trashedAt !== null になっていた場合も popover を閉じる
+    await act(async () => {
+      mockGetItemDetail.mockResolvedValueOnce(makeDetail(1));
+      await useTriageStore.getState().openTriage('unsorted');
+    });
+    act(() => {
+      useTriageStore.getState().setPopover('tags');
+    });
+    mockUpdateEntries.mockResolvedValueOnce({ itemIds: [1], members: 0 });
+    mockGetItemDetail.mockResolvedValueOnce(makeDetail(1, { trashedAt: 1234 }));
+    await act(async () => {
+      await useTriageStore.getState().addTag('trashTag');
+    });
+    expect(useTriageStore.getState().popover).toBe('none');
+    expect(key({ key: 'Escape' })).toBe(true);
+    expect(useTriageStore.getState().open).toBe(false);
   });
 
   it('serializes undo, checks openSeq, skips stale external edits, and handles autoAdvanceOnRate undo', async () => {
@@ -567,6 +587,36 @@ describe('Unsorted Triage (M28-1)', () => {
     });
     expect(useTriageStore.getState().queue).toEqual([8, 9]);
     expect(useTriageStore.getState().index).toBe(0);
+    expect(useTriageStore.getState().dirty).toBe(true);
+
+    // 閉じて再オープンし、同じ項目（3）が表示中なら openSeq 変化後でも詳細を再読込する
+    mockTriageSnapshot.mockResolvedValueOnce({ ids: [3, 4], total: 2, truncated: false });
+    await act(async () => {
+      await useTriageStore.getState().openTriage('unsorted');
+    });
+    await act(async () => {
+      await useTriageStore.getState().rateItem(4);
+    });
+    const sameItemUndo = useNoticeStore.getState().action;
+    mockTriageSnapshot.mockResolvedValueOnce({ ids: [3], total: 1, truncated: false });
+    await act(async () => {
+      useTriageStore.getState().closeTriage();
+      await useTriageStore.getState().openTriage('unsorted');
+    });
+    mockGetItemDetail.mockClear();
+    mockGetItemDetail.mockResolvedValueOnce(
+      makeDetail(3, { item: { ...makeDetail(3).item, rating: 4 } }),
+    );
+    mockGetItemDetail.mockResolvedValueOnce(
+      makeDetail(3, { item: { ...makeDetail(3).item, rating: 0 } }),
+    );
+    await act(async () => {
+      sameItemUndo?.run();
+    });
+    await waitFor(() => {
+      expect(useTriageStore.getState().dirty).toBe(true);
+      expect(useTriageStore.getState().detail?.item.rating).toBe(0);
+    });
   });
 
   it('opens tag suggestions upward, dodges notice, disables popovers while busy, and traps/restores focus', async () => {
@@ -600,17 +650,52 @@ describe('Unsorted Triage (M28-1)', () => {
       );
     });
 
-    // busy 中は入力・確定を無効化する
+    // busy 中は readOnly + aria-disabled でフォーカスを保持し、候補は非表示（aria-expanded="false"）
     act(() => {
       useTriageStore.setState({ busy: true });
     });
-    expect(tagInput).toBeDisabled();
+    expect(tagInput).not.toBeDisabled();
+    expect(tagInput).toHaveAttribute('readonly');
+    expect(tagInput).toHaveAttribute('aria-disabled', 'true');
+    expect(tagInput).toHaveAttribute('aria-expanded', 'false');
+    expect(document.activeElement).toBe(tagInput);
     act(() => {
       useTriageStore.setState({ busy: false });
+    });
+    // 連続入力：1 件目・2 件目をキーボードから続けて確定できる（"お気に入り" なら favoriteTagId も同期）
+    mockGetItemDetail.mockResolvedValueOnce(
+      makeDetail(1, {
+        tags: [{ id: 88, namespace: '', name: ja.triage.favoriteTag, color: null }],
+      }),
+    );
+    await act(async () => {
+      fireEvent.change(tagInput, { target: { value: ja.triage.favoriteTag } });
+      fireEvent.keyDown(tagInput, { key: 'Enter' });
+    });
+    await waitFor(() => {
+      expect(useTriageStore.getState().favoriteTagId).toBe(88);
+    });
+    expect(document.activeElement).toBe(tagInput);
+    mockGetItemDetail.mockResolvedValueOnce(
+      makeDetail(1, {
+        tags: [
+          { id: 88, namespace: '', name: ja.triage.favoriteTag, color: null },
+          { id: 89, namespace: '', name: 'tag2', color: null },
+        ],
+      }),
+    );
+    await act(async () => {
+      fireEvent.change(tagInput, { target: { value: 'tag2' } });
+      fireEvent.keyDown(tagInput, { key: 'Enter' });
+    });
+    await waitFor(() => {
+      expect(mockUpdateEntries).toHaveBeenCalledWith([1], { addTags: ['tag2'] }, 42);
+    });
+    act(() => {
       fireEvent.keyDown(tagInput, { key: 'Escape' });
     });
 
-    // M のフォルダポップオーバーも busy 中は無効化される
+    // M のフォルダポップオーバーも busy 中は readOnly でフォーカスを維持し連続入力できる
     act(() => {
       expect(key({ key: 'm', code: 'KeyM' })).toBe(true);
     });
@@ -618,7 +703,10 @@ describe('Unsorted Triage (M28-1)', () => {
     act(() => {
       useTriageStore.setState({ busy: true });
     });
-    expect(folderInput).toBeDisabled();
+    expect(folderInput).not.toBeDisabled();
+    expect(folderInput).toHaveAttribute('readonly');
+    expect(folderInput).toHaveAttribute('aria-disabled', 'true');
+    expect(document.activeElement).toBe(folderInput);
     act(() => {
       useTriageStore.setState({ busy: false });
       fireEvent.keyDown(folderInput, { key: 'Escape' });
@@ -668,6 +756,26 @@ describe('Unsorted Triage (M28-1)', () => {
       document.body.appendChild(btn);
       expect(key({ key: ' ' }, btn)).toBe(false);
       expect(useTriageStore.getState().index).toBe(0);
+
+      // メニュー再送キー（isReplayed）は F / Space とも無視する
+      const replayedFav = new KeyboardEvent('keydown', {
+        key: 'f',
+        code: 'KeyF',
+        cancelable: true,
+      });
+      markReplayed(replayedFav);
+      expect(handleTriageKey(replayedFav)).toBe(false);
+      const replayedSpace = new KeyboardEvent('keydown', { key: ' ', cancelable: true });
+      markReplayed(replayedSpace);
+      expect(handleTriageKey(replayedSpace)).toBe(false);
+      expect(mockUpdateEntries).not.toHaveBeenCalled();
+
+      // popover === 'none' でテキスト入力中（TimeJump 等）の Escape はトリアージを閉じない
+      const timeInput = document.createElement('input');
+      document.body.appendChild(timeInput);
+      expect(key({ key: 'Escape' }, timeInput)).toBe(false);
+      expect(useTriageStore.getState().open).toBe(true);
+      timeInput.remove();
 
       // 画像でボタン非フォーカスなら Space で次へ
       await act(async () => {

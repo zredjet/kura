@@ -357,6 +357,11 @@ export const commands = {
 	itemsSetFolders: (itemIds: number[], add: number[], remove: number[], sessionId: number | null) => typedError<null, AppError>(__TAURI_INVOKE("items_set_folders", { itemIds, add, remove, sessionId })),
 	/**  入力に合うタグの候補（前方一致 → 部分一致、使われている数の多い順）。 */
 	tagsSuggest: (prefix: string, limit: number) => typedError<TagSuggestionDto[], AppError>(__TAURI_INVOKE("tags_suggest", { prefix, limit })),
+	/**
+	 *  入力した名前のタグを別名 → 正式名の順で読み取り専用解決する（見つからなければ `None`）。
+	 *  `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
+	 */
+	tagResolve: (name: string, sessionId: number | null) => typedError<number | null, AppError>(__TAURI_INVOKE("tag_resolve", { name, sessionId })),
 	/**  すべてのタグと、付いている数（タグの一覧の画面）。 */
 	tagsList: () => typedError<TagListEntryDto[], AppError>(__TAURI_INVOKE("tags_list")),
 	/**  タグの編集画面の内容（別名・親・子を含む）。 */

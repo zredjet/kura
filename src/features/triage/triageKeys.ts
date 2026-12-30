@@ -1,5 +1,5 @@
 import { isImeKey } from '../../lib/ime';
-import { controlOwnsKey, isTextEntry } from '../../lib/keys';
+import { controlOwnsKey, isReplayed, isTextEntry } from '../../lib/keys';
 import { applySeekAction, seekKeyAction } from '../../lib/seekKeys';
 import { hasDuration } from '../../ipc/kinds';
 import { canEdit } from '../editor/editorKinds';
@@ -17,17 +17,21 @@ function isOverlaidByModal(): boolean {
  */
 export function handleTriageKey(e: KeyboardEvent): boolean {
   const state = useTriageStore.getState();
-  if (!state.open || e.defaultPrevented || isImeKey(e) || isOverlaidByModal()) {
+  if (!state.open || e.defaultPrevented || isImeKey(e) || isReplayed(e) || isOverlaidByModal()) {
     return false;
   }
 
-  // Esc はポップオーバーが開いていればそれだけ閉じ、なければトリアージを閉じる
+  // Esc はポップオーバーが開いていればそれだけ閉じる。
+  // ポップオーバー外のテキスト入力中（TimeJump 等）は入力側のキャンセルを優先して横取りしない。
   if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey) {
     if (state.popover !== 'none') {
       state.setPopover('none');
-    } else {
-      state.closeTriage();
+      return true;
     }
+    if (isTextEntry(e.target)) {
+      return false;
+    }
+    state.closeTriage();
     return true;
   }
 

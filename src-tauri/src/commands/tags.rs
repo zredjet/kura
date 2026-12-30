@@ -4,6 +4,7 @@ use kura_core::tags::{self, TagPatch};
 use tauri::State;
 
 use super::blocking;
+use super::items::session_for;
 use crate::dto::{TagDetailDto, TagListEntryDto, TagPatchDto, TagSuggestionDto};
 use crate::error::AppError;
 use crate::state::AppState;
@@ -26,6 +27,25 @@ pub async fn tags_suggest(
             .into_iter()
             .map(Into::into)
             .collect())
+    })
+    .await
+}
+
+/// 入力した名前のタグを別名 → 正式名の順で読み取り専用解決する（見つからなければ `None`）。
+/// `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
+#[tauri::command]
+#[specta::specta]
+pub async fn tag_resolve(
+    state: State<'_, AppState>,
+    name: String,
+    session_id: Option<u64>,
+) -> Result<Option<i64>, AppError> {
+    let session = session_for(&state, session_id)?;
+    blocking(move || {
+        Ok(session
+            .library()
+            .db()
+            .read(|conn| tags::resolve_tag_id(conn, &name))?)
     })
     .await
 }

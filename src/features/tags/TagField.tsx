@@ -102,6 +102,9 @@ export function TagField({
     }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
+      if (disabled) {
+        return;
+      }
       setOpen(true);
       if (options > 0) {
         const step = e.key === 'ArrowDown' ? 1 : -1;
@@ -141,13 +144,17 @@ export function TagField({
         placeholder={placeholder}
         aria-label={label}
         role="combobox"
-        aria-expanded={open && options > 0}
+        aria-expanded={open && !disabled && options > 0}
         aria-controls={listId}
         aria-autocomplete="list"
         aria-activedescendant={open && !disabled ? activeId : undefined}
         data-focus-key={focusKey}
-        disabled={disabled}
+        readOnly={disabled}
+        aria-disabled={disabled || undefined}
         onChange={(e) => {
+          if (disabled) {
+            return;
+          }
           setText(e.target.value);
           setOpen(true);
         }}

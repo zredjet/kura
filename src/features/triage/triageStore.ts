@@ -13,7 +13,7 @@ import {
   updateEntries,
 } from '../../ipc/items';
 import { isIpcError } from '../../ipc/result';
-import { suggestTags, tagLabel, type TagRefDto } from '../../ipc/tags';
+import { resolveTag, tagLabel, type TagRefDto } from '../../ipc/tags';
 import { invalidateItems, invalidateUnits, requestItems } from '../../stores/itemCache';
 import { onLibraryReset } from '../../stores/libraryReset';
 import { useLibraryStore } from '../../stores/libraryStore';
@@ -110,15 +110,9 @@ export function findFavoriteTag(
   return detail.tags.find((tag) => tag.namespace === '' && tag.name === favName) ?? null;
 }
 
-async function resolveFavoriteTagId(): Promise<number | null> {
-  const favName = ja.triage.favoriteTag;
+async function resolveFavoriteTagId(sessionId: number | null): Promise<number | null> {
   try {
-    const found = await suggestTags(favName, 8);
-    const match = found.find(
-      (entry) =>
-        entry.alias === favName || (entry.tag.namespace === '' && entry.tag.name === favName),
-    );
-    return match ? match.tag.id : null;
+    return await resolveTag(ja.triage.favoriteTag, sessionId);
   } catch {
     return null;
   }
@@ -239,8 +233,9 @@ const INITIAL_STATE = {
   sessionId: null as number | null,
 };
 
-/** トリアージ外から押されたトースト Undo も含めて同時実行を防ぐ直列ロック。 */
-let undoInFlight = false;
+/** トリアージ外から押されたトースト Undo も含めて同時実行を防ぐ単調トークンロック。 */
+let nextUndoToken = 0;
+let activeUndoToken: number | null = null;
 
 /** ライブラリ切替・プリセット変更・終了を経ていない有効なセッションか。 */
 function isActive(
@@ -303,7 +298,7 @@ interface UndoOptions {
  * - ライブラリ切替後の古いトーストは何もしない。
  */
 async function runUndo(get: () => TriageState, opts: UndoOptions): Promise<void> {
-  if (undoInFlight || useLibraryStore.getState().sessionSeq !== opts.sessionSeq) {
+  if (activeUndoToken !== null || useLibraryStore.getState().sessionSeq !== opts.sessionSeq) {
     return;
   }
   const before = get();
@@ -312,7 +307,8 @@ async function runUndo(get: () => TriageState, opts: UndoOptions): Promise<void>
   if (lockedOverlay && before.busy) {
     return;
   }
-  undoInFlight = true;
+  const myToken = ++nextUndoToken;
+  activeUndoToken = myToken;
   if (lockedOverlay) {
     useTriageStore.setState({ busy: true });
   }
@@ -349,7 +345,14 @@ async function runUndo(get: () => TriageState, opts: UndoOptions): Promise<void>
       notify(opts.restoredMessage);
     }
     const state = get();
-    if (!state.open || state.sessionSeq !== opts.sessionSeq || state.openSeq !== opts.openSeq) {
+    if (!state.open || state.sessionSeq !== opts.sessionSeq) {
+      return;
+    }
+    if (state.openSeq !== opts.openSeq) {
+      useTriageStore.setState({ dirty: true });
+      if (state.queue[state.index] === opts.itemId && state.phase === 'ready') {
+        await loadDetailAt(get, state.index, state.openSeq, opts.sessionSeq);
+      }
       return;
     }
     const progress = restoreProgress(state, opts.itemId, opts.prior);
@@ -376,7 +379,9 @@ async function runUndo(get: () => TriageState, opts: UndoOptions): Promise<void>
       notify(ja.common.failed(messageOf(error)));
     }
   } finally {
-    undoInFlight = false;
+    if (activeUndoToken === myToken) {
+      activeUndoToken = null;
+    }
   }
 }
 
@@ -585,7 +590,7 @@ export const useTriageStore = create<TriageState>((set, get) => ({
       sessionId,
       autoAdvanceOnRate: get().autoAdvanceOnRate,
     });
-    const favPromise = resolveFavoriteTagId().then((id) => {
+    const favPromise = resolveFavoriteTagId(sessionId).then((id) => {
       if (isActive(get, openSeq, sessionSeq) && id !== null) {
         set({ favoriteTagId: id });
       }
@@ -641,7 +646,7 @@ export const useTriageStore = create<TriageState>((set, get) => ({
 
   resetForLibrary: () => {
     const state = get();
-    undoInFlight = false;
+    activeUndoToken = null;
     set({
       ...INITIAL_STATE,
       openSeq: state.openSeq + 1,
@@ -1174,6 +1179,7 @@ async function reloadAfterWrite(
       dirty: true,
       detail: nextDetail,
       detailStatus: 'ready',
+      popover: nextDetail.trashedAt !== null ? 'none' : cur.popover,
       reviewedIds: withId(cur.reviewedIds, itemId),
       skippedIds: withoutId(cur.skippedIds, itemId),
     });
@@ -1185,6 +1191,7 @@ async function reloadAfterWrite(
     set({
       busy: false,
       dirty: true,
+      popover: 'none',
       detailStatus: isIpcError(error, 'NotFound') ? 'missing' : 'error',
       error: isIpcError(error, 'NotFound') ? null : messageOf(error),
       reviewedIds: withId(cur.reviewedIds, itemId),
@@ -1235,6 +1242,7 @@ async function mutateAddTag(
       set({
         busy: false,
         dirty: true,
+        popover: 'none',
         detailStatus: isIpcError(error, 'NotFound') ? 'missing' : 'error',
         error: isIpcError(error, 'NotFound') ? null : messageOf(error),
         reviewedIds: withId(cur.reviewedIds, itemId),
@@ -1272,13 +1280,23 @@ async function mutateAddTag(
   if (!isActive(get, openSeq, sessionSeq)) {
     return;
   }
+  let nextFavoriteTagId = get().favoriteTagId;
+  if (isFavorite && added) {
+    nextFavoriteTagId = added.id;
+  } else if (tagName === ja.triage.favoriteTag) {
+    nextFavoriteTagId = added?.id ?? (await resolveFavoriteTagId(sessionId)) ?? nextFavoriteTagId;
+    if (!isActive(get, openSeq, sessionSeq)) {
+      return;
+    }
+  }
   const cur = get();
   set({
     busy: false,
     dirty: true,
     detail: nextDetail,
     detailStatus: 'ready',
-    favoriteTagId: isFavorite && added ? added.id : cur.favoriteTagId,
+    popover: nextDetail.trashedAt !== null ? 'none' : cur.popover,
+    favoriteTagId: nextFavoriteTagId,
     reviewedIds: withId(cur.reviewedIds, itemId),
     skippedIds: withoutId(cur.skippedIds, itemId),
   });

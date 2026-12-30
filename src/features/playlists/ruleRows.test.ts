@@ -59,6 +59,18 @@ describe('ルールの行と検索の文字列', () => {
     ]) {
       expect(fromClause(raw), raw).toEqual({ field: 'query', text: raw });
     }
+
+    // 複合クエリ・|・空引用・全角引用符は単一フォルダ行に破壊しない
+    for (const raw of [
+      'フォルダ:なし 評価>=4',
+      'folder:none 種類:動画',
+      'フォルダ:なし | タグ数:0',
+      'folder:"a" | folder:"b"',
+      'フォルダ:""',
+      'フォルダ:”なし”',
+    ]) {
+      expect(fromClause(raw), raw).toEqual({ field: 'query', text: raw });
+    }
   });
 
   it('種類の行は再生できる種類（画像・動画・音楽）だけで、並びは種類の表の順', () => {

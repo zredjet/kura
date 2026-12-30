@@ -30,6 +30,7 @@ import {
 } from '../features/library/pixelArtMenu';
 import { selectAllEntries } from '../features/library/useLibraryKeys';
 import { createPlaylistInteractive } from '../features/playlists/playlistActions';
+import { useTriageStore } from '../features/triage/triageStore';
 import { ja } from '../i18n/ja';
 import type { AssetChoiceDto } from '../ipc/asset';
 import { isTextEntry, markReplayed } from '../lib/keys';
@@ -1012,6 +1013,12 @@ export async function installAppMenu(): Promise<void> {
     });
     // 選んでいるものの概要が届いた・設定を変えて取り直したとき
     useItemCacheVersion.subscribe(schedulePixelArt);
+    // トリアージの開閉に合わせてドット絵サブメニューを有効／無効へ再同期する
+    useTriageStore.subscribe((now, before) => {
+      if (now.open !== before.open) {
+        schedulePixelArt();
+      }
+    });
   } catch (error) {
     console.warn('メニューを設定できませんでした', error);
   }

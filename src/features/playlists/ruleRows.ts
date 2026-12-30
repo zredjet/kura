@@ -178,13 +178,17 @@ export function fromClause(clause: string): RuleRow {
   if ((m = text.match(/^追加:(\d+)日(以内|以上前)$/))) {
     return { field: 'added', op: m[2] === '以内' ? 'within' : 'before', days: Number(m[1]) };
   }
-  if ((m = text.match(/^(-?)(?:フォルダ|folder):(.+)$/i))) {
-    const raw = m[2] ?? '';
-    const quoted = raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2;
-    if (!quoted && isReservedNoneFolder(raw)) {
+  if ((m = text.match(/^(-?)(?:フォルダ|folder):(?:"([^"]+)"|([^\s()|"（）｜“”＂]+))$/i))) {
+    const quotedValue = m[2];
+    const unquotedValue = m[3];
+    if (unquotedValue !== undefined && isReservedNoneFolder(unquotedValue)) {
       return { field: 'query', text };
     }
-    return { field: 'folder', op: m[1] ? 'out' : 'in', path: unquote(raw) };
+    return {
+      field: 'folder',
+      op: m[1] ? 'out' : 'in',
+      path: quotedValue ?? unquotedValue ?? '',
+    };
   }
   if ((m = text.match(/^(-?)名前:(.+)$/))) {
     return { field: 'name', op: m[1] ? 'not' : 'has', text: unquote(m[2] ?? '') };
