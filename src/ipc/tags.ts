@@ -20,6 +20,11 @@ export function suggestTags(prefix: string, limit = 8): Promise<TagSuggestionDto
   return unwrap(commands.tagsSuggest(prefix, limit));
 }
 
+/** 入力した名前のタグを別名 → 正式名の順で読み取り専用解決する（見つからなければ null）。 */
+export function resolveTag(name: string, sessionId: number | null = null): Promise<number | null> {
+  return unwrap(commands.tagResolve(name, sessionId));
+}
+
 /** タグの編集画面の内容。 */
 export function tagDetail(id: number): Promise<TagDetailDto> {
   return unwrap(commands.tagDetail(id));

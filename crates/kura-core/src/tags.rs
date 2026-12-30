@@ -65,6 +65,17 @@ pub fn parse_tag(input: &str) -> Option<TagName> {
     })
 }
 
+/// 入力した名前のタグを、別名 → 正式名の順（`ensure_tag` と同じ規則）で読み取り専用解決する。
+pub fn resolve_tag_id(conn: &Connection, raw: &str) -> Result<Option<i64>> {
+    let Some(tag) = parse_tag(raw) else {
+        return Ok(None);
+    };
+    if let Some(id) = alias_target(conn, &tag.display())? {
+        return Ok(Some(id));
+    }
+    find(conn, &tag.namespace, &tag.name)
+}
+
 /// タグの ID を返す（別名なら正式タグ。なければ作る）。
 pub fn ensure_tag(conn: &Connection, tag: &TagName, now: i64) -> Result<i64> {
     if let Some(id) = alias_target(conn, &tag.display())? {
@@ -920,5 +931,74 @@ mod tests {
             merge(&conn, from, into),
             Err(CoreError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn resolve_tag_id_follows_alias_then_canonical_without_limit() {
+        let conn = test_conn();
+        assert_eq!(resolve_tag_id(&conn, "   ").unwrap(), None);
+        assert_eq!(resolve_tag_id(&conn, "お気に入り").unwrap(), None);
+
+        // 名前空間付きタグ「状態:お気に入り」に別名「お気に入り」を持つ場合
+        let namespaced = ensure_tag(
+            &conn,
+            &TagName {
+                namespace: "状態".into(),
+                name: "お気に入り".into(),
+            },
+            0,
+        )
+        .unwrap();
+        update(
+            &conn,
+            namespaced,
+            &TagPatch {
+                aliases: Some(vec!["お気に入り".into()]),
+                ..TagPatch::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_tag_id(&conn, "お気に入り").unwrap(),
+            Some(namespaced)
+        );
+        assert_eq!(
+            resolve_tag_id(&conn, "状態:お気に入り").unwrap(),
+            Some(namespaced)
+        );
+
+        // 別名「お気に入り」を持つ低使用数のタグが、高件数「お気に入り1..10」に埋もれても解決できる
+        let conn2 = test_conn();
+        for i in 1..=10 {
+            let tid = ensure_tag(&conn2, &TagName::plain(format!("お気に入り{i}")), 0).unwrap();
+            let item_id = i as i64;
+            conn2
+                .execute(
+                    "INSERT INTO items (id, hash, ext, kind, size_bytes, title, original_name, source_site, imported_at, updated_at)
+                     VALUES (?1, ?2, 'png', 'image', 1, 't', 't', 'local', 0, 0)",
+                    params![item_id, vec![i as u8; 32]],
+                )
+                .unwrap();
+            conn2
+                .execute(
+                    "INSERT INTO item_tags (tag_id, item_id, source) VALUES (?1, ?2, 'user')",
+                    params![tid, item_id],
+                )
+                .unwrap();
+        }
+        let fav = ensure_tag(&conn2, &TagName::plain("fav"), 0).unwrap();
+        update(
+            &conn2,
+            fav,
+            &TagPatch {
+                aliases: Some(vec!["お気に入り".into()]),
+                ..TagPatch::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(resolve_tag_id(&conn2, "お気に入り").unwrap(), Some(fav));
+        // 新規作成は行わず読み取り専用のまま
+        assert_eq!(resolve_tag_id(&conn2, "存在しない").unwrap(), None);
+        assert_eq!(find(&conn2, "", "存在しない").unwrap(), None);
     }
 }

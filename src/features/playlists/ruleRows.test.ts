@@ -37,6 +37,42 @@ describe('ルールの行と検索の文字列', () => {
     expect(toClause(newRow('folder'))).toBe('');
   });
 
+  it('実フォルダ「なし」「none」を強制引用し、未引用は検索式行に残す（M28-1）', () => {
+    expect(toClause({ field: 'folder', op: 'in', path: 'なし' })).toBe('フォルダ:"なし"');
+    expect(toClause({ field: 'folder', op: 'out', path: 'なし' })).toBe('-フォルダ:"なし"');
+    expect(toClause({ field: 'folder', op: 'in', path: 'none' })).toBe('フォルダ:"none"');
+    expect(toClause({ field: 'folder', op: 'out', path: 'NONE' })).toBe('-フォルダ:"NONE"');
+
+    // 引用符付きは実フォルダ行として往復復元される
+    expect(fromClause('フォルダ:"なし"')).toEqual({ field: 'folder', op: 'in', path: 'なし' });
+    expect(fromClause('-フォルダ:"なし"')).toEqual({ field: 'folder', op: 'out', path: 'なし' });
+    expect(fromClause('folder:"none"')).toEqual({ field: 'folder', op: 'in', path: 'none' });
+    expect(fromClause('-folder:"NONE"')).toEqual({ field: 'folder', op: 'out', path: 'NONE' });
+
+    // 未引用の なし / none は FolderSpec::None のため検索式行へフォールスルーする
+    for (const raw of [
+      'フォルダ:なし',
+      '-フォルダ:なし',
+      'folder:none',
+      'folder:NONE',
+      '-folder:none',
+    ]) {
+      expect(fromClause(raw), raw).toEqual({ field: 'query', text: raw });
+    }
+
+    // 複合クエリ・|・空引用・全角引用符は単一フォルダ行に破壊しない
+    for (const raw of [
+      'フォルダ:なし 評価>=4',
+      'folder:none 種類:動画',
+      'フォルダ:なし | タグ数:0',
+      'folder:"a" | folder:"b"',
+      'フォルダ:""',
+      'フォルダ:”なし”',
+    ]) {
+      expect(fromClause(raw), raw).toEqual({ field: 'query', text: raw });
+    }
+  });
+
   it('種類の行は再生できる種類（画像・動画・音楽）だけで、並びは種類の表の順', () => {
     expect(toClause(newRow('kind'))).toBe('種類:画像,動画,音楽');
     // 前の版で保存した並びも行に戻る

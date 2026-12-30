@@ -9,8 +9,12 @@ export function foldersTree(withCounts = false): Promise<FolderNodeDto[]> {
 }
 
 /** フォルダを作る（`parentId` が null ならいちばん上）。作ったフォルダの ID を返す。 */
-export function createFolder(parentId: number | null, name: string): Promise<number> {
-  return unwrap(commands.folderCreate(parentId, name));
+export function createFolder(
+  parentId: number | null,
+  name: string,
+  sessionId: number | null = null,
+): Promise<number> {
+  return unwrap(commands.folderCreate(parentId, name, sessionId));
 }
 
 /** 名前・色を変える（色の空文字は色を外す）。 */
@@ -33,6 +37,11 @@ export function deleteFolder(id: number): Promise<number> {
 }
 
 /** アイテムを `add` のフォルダに入れ、`remove` のフォルダから外す。 */
-export function setItemFolders(itemIds: number[], add: number[], remove: number[]): Promise<null> {
-  return unwrap(commands.itemsSetFolders(itemIds, add, remove));
+export function setItemFolders(
+  itemIds: number[],
+  add: number[],
+  remove: number[],
+  sessionId: number | null = null,
+): Promise<null> {
+  return unwrap(commands.itemsSetFolders(itemIds, add, remove, sessionId));
 }

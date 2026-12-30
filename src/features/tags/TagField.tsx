@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useEffect, useId, useState } from 'react';
+import { type KeyboardEvent, useEffect, useId, useRef, useState } from 'react';
 
 import { ja } from '../../i18n/ja';
 import { suggestTags, tagLabel, type TagRefDto, type TagSuggestionDto } from '../../ipc/tags';
@@ -19,6 +19,14 @@ interface TagFieldProps {
   existingOnly?: boolean;
   /** T キーでここに移るための印。 */
   focusKey?: string;
+  /** マウント直後に入力欄へフォーカスを移す（トリアージのポップオーバー用）。 */
+  focusOnMount?: boolean;
+  /** Esc で閉じるコールバック（指定時は入力内容があっても即座に呼び出す）。 */
+  onCancel?: () => void;
+  /** 候補リストを開く向き（トリアージ下端では上向きに開く）。 */
+  placement?: 'down' | 'up';
+  /** 書き込み中の入力・確定を抑止する。 */
+  disabled?: boolean;
 }
 
 /**
@@ -32,12 +40,23 @@ export function TagField({
   exclude,
   existingOnly = false,
   focusKey,
+  focusOnMount = false,
+  onCancel,
+  placement = 'down',
+  disabled = false,
 }: TagFieldProps) {
   const listId = useId();
+  const inputRef = useRef<HTMLInputElement>(null);
   const [text, setText] = useState('');
   const [open, setOpen] = useState(false);
   const [suggestions, setSuggestions] = useState<TagSuggestionDto[]>([]);
   const [active, setActive] = useState(-1);
+
+  useEffect(() => {
+    if (focusOnMount) {
+      inputRef.current?.focus();
+    }
+  }, [focusOnMount]);
 
   useEffect(() => {
     if (!open) {
@@ -61,6 +80,9 @@ export function TagField({
   }, [text, open, exclude]);
 
   const commit = (name: string, tag: TagRefDto | null) => {
+    if (disabled) {
+      return;
+    }
     setText('');
     setActive(-1);
     if (name.trim()) {
@@ -80,6 +102,9 @@ export function TagField({
     }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
+      if (disabled) {
+        return;
+      }
       setOpen(true);
       if (options > 0) {
         const step = e.key === 'ArrowDown' ? 1 : -1;
@@ -87,6 +112,9 @@ export function TagField({
       }
     } else if (e.key === 'Enter' || e.key === ',' || e.key === '、') {
       e.preventDefault();
+      if (disabled) {
+        return;
+      }
       const chosen = suggestions[active];
       if (chosen) {
         commit(tagLabel(chosen.tag), chosen.tag);
@@ -94,7 +122,10 @@ export function TagField({
         commit(typed, null);
       }
     } else if (e.key === 'Escape') {
-      if (text) {
+      if (onCancel) {
+        e.preventDefault();
+        onCancel();
+      } else if (text) {
         e.preventDefault();
         setText('');
       } else {
@@ -107,17 +138,23 @@ export function TagField({
   return (
     <div className={styles.field}>
       <input
+        ref={inputRef}
         className={styles.input}
         value={text}
         placeholder={placeholder}
         aria-label={label}
         role="combobox"
-        aria-expanded={open && options > 0}
+        aria-expanded={open && !disabled && options > 0}
         aria-controls={listId}
         aria-autocomplete="list"
-        aria-activedescendant={open ? activeId : undefined}
+        aria-activedescendant={open && !disabled ? activeId : undefined}
         data-focus-key={focusKey}
+        readOnly={disabled}
+        aria-disabled={disabled || undefined}
         onChange={(e) => {
+          if (disabled) {
+            return;
+          }
           setText(e.target.value);
           setOpen(true);
         }}
@@ -125,8 +162,18 @@ export function TagField({
         onBlur={() => setOpen(false)}
         onKeyDown={onKeyDown}
       />
-      {open && options > 0 && (
-        <ul id={listId} role="listbox" aria-label={label} className={styles.suggestions}>
+      {open && !disabled && options > 0 && (
+        <ul
+          id={listId}
+          role="listbox"
+          aria-label={label}
+          data-placement={placement}
+          className={
+            placement === 'up'
+              ? `${styles.suggestions} ${styles.suggestionsUp}`
+              : styles.suggestions
+          }
+        >
           {suggestions.map((s, i) => (
             <li
               key={s.tag.id}

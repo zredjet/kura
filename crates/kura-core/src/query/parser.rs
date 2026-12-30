@@ -361,7 +361,8 @@ fn term(word: &str, span: Span, quoted: Option<(String, Span)>) -> Result<Node, 
                 format!("「{}」の値を入力してください", def.label),
             ));
         }
-        let cond = build(def, op, &value).map_err(|message| error(value_span, message))?;
+        let cond = build(def, op, &value, quoted.is_some())
+            .map_err(|message| error(value_span, message))?;
         return Ok(Node {
             expr: Expr::Field(cond),
             span: full_span,

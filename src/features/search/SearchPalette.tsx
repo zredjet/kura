@@ -446,10 +446,9 @@ function PaletteBody() {
                       {s.prefix && <span className={styles.chipPrefix}>{s.prefix}</span>}
                       {s.label}
                     </span>
-                    {/* 保存済みの検索は条件、比較だけのフィールド（ラウドネスなど）は書き方の例 */}
-                    {(s.kind === 'saved' || s.kind === 'field') && s.detail && (
-                      <span className={styles.optionQuery}>{s.detail}</span>
-                    )}
+                    {/* 保存済みの検索は条件、比較だけのフィールド（ラウドネスなど）は書き方の例、値（フォルダ未所属など）は補足 */}
+                    {(s.kind === 'saved' || s.kind === 'field' || s.kind === 'value') &&
+                      s.detail && <span className={styles.optionQuery}>{s.detail}</span>}
                   </span>
                   {s.kind === 'saved' ? (
                     <span className={styles.optionMeta}>{t.smartFolder}</span>

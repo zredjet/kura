@@ -16,6 +16,7 @@ import { formatCount } from '../../lib/format';
 import { selectActiveCount, useDownloadsStore } from '../../stores/downloadsStore';
 import { useSidebarStore } from '../../stores/sidebarStore';
 import { useViewStore } from '../../stores/viewStore';
+import { useTriageStore } from '../triage/triageStore';
 import { FolderTree } from './FolderTree';
 import { LibrarySwitcher } from './LibrarySwitcher';
 import { SidebarFooter } from './SidebarFooter';
@@ -30,6 +31,8 @@ export const CAPTURE_FILTER = '取得元:capture';
 
 /** 行のボタンに付ける印（↑↓ でたどるため）。 */
 export const ROW_ATTR = 'data-sidebar-row';
+/** 移動するだけで即起動しないアクション行の印（Enter / Space で起動）。 */
+export const ACTION_ATTR = 'data-sidebar-action';
 
 type LibraryKind = 'all' | 'recent' | 'unsorted' | 'untagged' | 'random' | 'trash';
 
@@ -91,7 +94,9 @@ export function Sidebar() {
       if (next) {
         e.preventDefault();
         next.focus();
-        next.click();
+        if (!next.hasAttribute(ACTION_ATTR)) {
+          next.click();
+        }
       }
     }
     // サイドバーにいるあいだは、グリッドの 1 文字のキー操作（T・F・1〜5 など）に渡さない
@@ -132,23 +137,39 @@ export function Sidebar() {
                   <span className={styles.rowLabel}>{row.label}</span>
                   {count !== null && <span className={styles.count}>{formatCount(count)}</span>}
                 </button>
-                {/* タグの一覧（「タグなし」の下） */}
+                {/* タグの一覧（「タグなし」の下）と未整理の仕分けモード */}
                 {row.kind === 'untagged' && (
-                  <button
-                    type="button"
-                    className={styles.row}
-                    aria-current={tagsOpen ? 'page' : undefined}
-                    {...{ [ROW_ATTR]: '' }}
-                    onClick={(e) => {
-                      e.currentTarget.focus();
-                      useViewStore.getState().openTags();
-                    }}
-                  >
-                    <span className={styles.rowIcon}>
-                      <TagIcon size={16} strokeWidth={1.8} />
-                    </span>
-                    <span className={styles.rowLabel}>{ja.sidebar.tags}</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className={styles.row}
+                      aria-current={tagsOpen ? 'page' : undefined}
+                      {...{ [ROW_ATTR]: '' }}
+                      onClick={(e) => {
+                        e.currentTarget.focus();
+                        useViewStore.getState().openTags();
+                      }}
+                    >
+                      <span className={styles.rowIcon}>
+                        <TagIcon size={16} strokeWidth={1.8} />
+                      </span>
+                      <span className={styles.rowLabel}>{ja.sidebar.tags}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.row}
+                      {...{ [ROW_ATTR]: '', [ACTION_ATTR]: 'true' }}
+                      onClick={(e) => {
+                        e.currentTarget.focus();
+                        void useTriageStore.getState().openTriage('unsorted');
+                      }}
+                    >
+                      <span className={styles.rowIcon}>
+                        <UnsortedIcon size={16} strokeWidth={1.8} />
+                      </span>
+                      <span className={styles.rowLabel}>{ja.triage.sidebarEntry}</span>
+                    </button>
+                  </>
                 )}
               </Fragment>
             );

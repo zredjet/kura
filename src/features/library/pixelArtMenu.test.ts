@@ -7,6 +7,7 @@ import { type ItemSummaryDto, unitEntry } from '../../ipc/items';
 import { getCached, invalidateItems, invalidateUnits } from '../../stores/itemCache';
 import { notify } from '../../stores/noticeStore';
 import { useViewStore } from '../../stores/viewStore';
+import { useTriageStore } from '../triage/triageStore';
 import { itemMenu } from './itemMenu';
 import { applyPixelArtToSelection, pixelArtMenu, pixelArtMenuState } from './pixelArtMenu';
 import { EMPTY_SELECTION } from './selection';
@@ -154,6 +155,12 @@ describe('メニューバーの「項目 › ドット絵として表示 ▸」'
     select([1]);
     useViewStore.setState({ view: { kind: 'trash' } });
     expect(pixelArtMenuState()).toEqual({ enabled: false, current: null });
+    useViewStore.setState({ view: { kind: 'all' }, selection: { ids: [1], anchor: 1, focus: 1 } });
+    // トリアージ表示中は無効、閉じたら再同期で再び有効になる
+    useTriageStore.setState({ open: true });
+    expect(pixelArtMenuState()).toEqual({ enabled: false, current: null });
+    useTriageStore.setState({ open: false });
+    expect(pixelArtMenuState()).toEqual({ enabled: true, current: 'auto' });
   });
 
   it('選んでいる画像（複数）に右クリックと同じく当て、読み直す', async () => {

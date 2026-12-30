@@ -5,6 +5,7 @@ import { isUnitEntry } from '../../ipc/items';
 import { getCached, invalidateItems, invalidateUnits } from '../../stores/itemCache';
 import { bumpRevision } from '../../stores/revisionStore';
 import { useViewStore } from '../../stores/viewStore';
+import { useTriageStore } from '../triage/triageStore';
 import { attempt } from './actions';
 
 /** 選択肢の並び（design.md §3.1：自動・はい・いいえ）。右クリックとメニューバーで同じ。 */
@@ -87,8 +88,14 @@ export function pixelArtMenu(entries: readonly number[]): MenuSubmenu | null {
   };
 }
 
-/** メニューバーの対象：一覧で選んでいるもの（ゴミ箱では使わない。右クリックのメニューにも出ないので）。 */
+/** メニューバーの対象：一覧で選んでいるもの（ゴミ箱・トリアージ表示中は使わない）。 */
 function selectionTarget(): PixelArtTarget | null {
+  if (
+    useTriageStore.getState().open ||
+    (typeof document !== 'undefined' && document.querySelector('[data-triage]') !== null)
+  ) {
+    return null;
+  }
   const { view, selection } = useViewStore.getState();
   return view.kind === 'trash' ? null : pixelArtTarget(selection.ids);
 }

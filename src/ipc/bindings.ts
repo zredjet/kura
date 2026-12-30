@@ -230,16 +230,33 @@ export const commands = {
 	editDraftDiscard: (itemId: number) => typedError<boolean, AppError>(__TAURI_INVOKE("edit_draft_discard", { itemId })),
 	/**  サイドバーの「ライブラリ」の件数。 */
 	libraryCounts: () => typedError<LibraryCountsDto, AppError>(__TAURI_INVOKE("library_counts")),
+	/**
+	 *  トリアージ（未整理の仕分け）のキューを原子的にスナップショット取得する（M28-1）。
+	 *  `session_id` が現在のライブラリセッションと一致しない場合は `Conflict` を返す。
+	 */
+	triageSnapshot: (sessionId: number, scope: TriageScopeDto, limit: number | null) => typedError<TriageSnapshotDto, AppError>(__TAURI_INVOKE("triage_snapshot", { sessionId, scope, limit })),
 	/**  複数選択のインスペクタに出す集計（評価・メモ・タグ・フォルダ）。 */
 	itemsSelectionInfo: (ids: number[]) => typedError<SelectionInfoDto, AppError>(__TAURI_INVOKE("items_selection_info", { ids })),
-	/**  タイトル（1 件のとき）・評価・メモを変える。 */
-	itemsUpdate: (ids: number[], patch: ItemPatchDto) => typedError<null, AppError>(__TAURI_INVOKE("items_update", { ids, patch })),
-	/**  アイテムとユニットに評価・メモ・タグをまとめて付け外しする（ユニットはメンバー全員にも）。 */
-	entriesUpdate: (itemIds: number[], unitIds: number[], patch: EntryPatchDto) => typedError<EntriesUpdatedDto, AppError>(__TAURI_INVOKE("entries_update", { itemIds, unitIds, patch })),
-	/**  ゴミ箱に入れる。入れた件数を返す。 */
-	itemsTrash: (ids: number[]) => typedError<number, AppError>(__TAURI_INVOKE("items_trash", { ids })),
-	/**  ゴミ箱から戻す。戻した件数を返す。 */
-	itemsRestore: (ids: number[]) => typedError<number, AppError>(__TAURI_INVOKE("items_restore", { ids })),
+	/**
+	 *  タイトル（1 件のとき）・評価・メモを変える。
+	 *  `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
+	 */
+	itemsUpdate: (ids: number[], patch: ItemPatchDto, sessionId: number | null) => typedError<null, AppError>(__TAURI_INVOKE("items_update", { ids, patch, sessionId })),
+	/**
+	 *  アイテムとユニットに評価・メモ・タグをまとめて付け外しする（ユニットはメンバー全員にも）。
+	 *  `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
+	 */
+	entriesUpdate: (itemIds: number[], unitIds: number[], patch: EntryPatchDto, sessionId: number | null) => typedError<EntriesUpdatedDto, AppError>(__TAURI_INVOKE("entries_update", { itemIds, unitIds, patch, sessionId })),
+	/**
+	 *  ゴミ箱に入れる。入れた件数を返す。
+	 *  `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
+	 */
+	itemsTrash: (ids: number[], sessionId: number | null) => typedError<number, AppError>(__TAURI_INVOKE("items_trash", { ids, sessionId })),
+	/**
+	 *  ゴミ箱から戻す。戻した件数を返す。
+	 *  `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
+	 */
+	itemsRestore: (ids: number[], sessionId: number | null) => typedError<number, AppError>(__TAURI_INVOKE("items_restore", { ids, sessionId })),
 	/**  ゴミ箱を空にする（実ファイルも消す。確認はフロントで行う）。 */
 	trashEmpty: () => typedError<TrashEmptiedDto, AppError>(__TAURI_INVOKE("trash_empty")),
 	/**  ジョブを新しい順に一覧する。 */
@@ -322,18 +339,29 @@ export const commands = {
 	browserSnapshot: () => typedError<SnapshotResultDto, AppError>(__TAURI_INVOKE("browser_snapshot")),
 	/**  すべての仮想フォルダ（木はフロントで組み立てる）。`with_counts` なら件数も数える。 */
 	foldersTree: (withCounts: boolean | null) => typedError<FolderNodeDto[], AppError>(__TAURI_INVOKE("folders_tree", { withCounts })),
-	/**  フォルダを作る（`parent_id` がなければいちばん上）。作ったフォルダの ID を返す。 */
-	folderCreate: (parentId: number | null, name: string) => typedError<number, AppError>(__TAURI_INVOKE("folder_create", { parentId, name })),
+	/**
+	 *  フォルダを作る（`parent_id` がなければいちばん上）。作ったフォルダの ID を返す。
+	 *  `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
+	 */
+	folderCreate: (parentId: number | null, name: string, sessionId: number | null) => typedError<number, AppError>(__TAURI_INVOKE("folder_create", { parentId, name, sessionId })),
 	/**  名前・色を変える。 */
 	folderUpdate: (id: number, patch: FolderPatchDto) => typedError<null, AppError>(__TAURI_INVOKE("folder_update", { id, patch })),
 	/**  フォルダを `parent_id` の下の `before_id` の前（なければ最後）へ移す。 */
 	folderMove: (id: number, parentId: number | null, beforeId: number | null) => typedError<null, AppError>(__TAURI_INVOKE("folder_move", { id, parentId, beforeId })),
 	/**  フォルダと中のフォルダを消す（アイテムは残る）。消したフォルダの数を返す。 */
 	folderDelete: (id: number) => typedError<number, AppError>(__TAURI_INVOKE("folder_delete", { id })),
-	/**  アイテムを `add` のフォルダに入れ、`remove` のフォルダから外す。 */
-	itemsSetFolders: (itemIds: number[], add: number[], remove: number[]) => typedError<null, AppError>(__TAURI_INVOKE("items_set_folders", { itemIds, add, remove })),
+	/**
+	 *  アイテムを `add` のフォルダに入れ、`remove` のフォルダから外す。
+	 *  `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
+	 */
+	itemsSetFolders: (itemIds: number[], add: number[], remove: number[], sessionId: number | null) => typedError<null, AppError>(__TAURI_INVOKE("items_set_folders", { itemIds, add, remove, sessionId })),
 	/**  入力に合うタグの候補（前方一致 → 部分一致、使われている数の多い順）。 */
 	tagsSuggest: (prefix: string, limit: number) => typedError<TagSuggestionDto[], AppError>(__TAURI_INVOKE("tags_suggest", { prefix, limit })),
+	/**
+	 *  入力した名前のタグを別名 → 正式名の順で読み取り専用解決する（見つからなければ `None`）。
+	 *  `session_id` が指定された場合は現在のライブラリセッションと一致しなければ `Conflict` を返す。
+	 */
+	tagResolve: (name: string, sessionId: number | null) => typedError<number | null, AppError>(__TAURI_INVOKE("tag_resolve", { name, sessionId })),
 	/**  すべてのタグと、付いている数（タグの一覧の画面）。 */
 	tagsList: () => typedError<TagListEntryDto[], AppError>(__TAURI_INVOKE("tags_list")),
 	/**  タグの編集画面の内容（別名・親・子を含む）。 */
@@ -5050,6 +5078,16 @@ export type TrashEmptiedDto = {
 	items: number,
 	bytes: number,
 	failed: number,
+};
+
+/**  トリアージ（未整理の仕分け）の絞り込みプリセット（M28-1）。 */
+export type TriageScopeDto = "unsorted" | "untagged" | "unrated" | "unfoldered";
+
+/**  トリアージのキューのスナップショット結果（M28-1）。 */
+export type TriageSnapshotDto = {
+	ids: number[],
+	total: number,
+	truncated: boolean,
 };
 
 /**  引数の単位。 */

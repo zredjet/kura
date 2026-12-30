@@ -33,6 +33,11 @@ function quote(value: string): string {
   return /[\s()|"]/.test(value) ? `"${value.replace(/"/g, '')}"` : value;
 }
 
+/** `フォルダ:なし` / `folder:none` の予約語と衝突する実フォルダ名か。 */
+function isReservedNoneFolder(value: string): boolean {
+  return value === 'なし' || /^none$/i.test(value);
+}
+
 /** タグ（「名前空間:名前」なら名前の部分だけを囲む）。 */
 function quoteTag(tag: string): string {
   const at = tag.indexOf(':');
@@ -108,10 +113,14 @@ export function toClause(row: RuleRow): string {
         : `(再生:${row.days}日以上前 | 再生:未)`;
     case 'added':
       return `追加:${row.days}日${row.op === 'within' ? '以内' : '以上前'}`;
-    case 'folder':
-      return row.path.trim()
-        ? `${row.op === 'out' ? '-' : ''}フォルダ:${quote(row.path.trim())}`
-        : '';
+    case 'folder': {
+      const path = row.path.trim();
+      if (!path) {
+        return '';
+      }
+      const encoded = isReservedNoneFolder(path) ? `"${path}"` : quote(path);
+      return `${row.op === 'out' ? '-' : ''}フォルダ:${encoded}`;
+    }
     case 'name':
       return row.text.trim() ? `${row.op === 'not' ? '-' : ''}名前:${quote(row.text.trim())}` : '';
     case 'query':
@@ -169,8 +178,17 @@ export function fromClause(clause: string): RuleRow {
   if ((m = text.match(/^追加:(\d+)日(以内|以上前)$/))) {
     return { field: 'added', op: m[2] === '以内' ? 'within' : 'before', days: Number(m[1]) };
   }
-  if ((m = text.match(/^(-?)フォルダ:(.+)$/))) {
-    return { field: 'folder', op: m[1] ? 'out' : 'in', path: unquote(m[2] ?? '') };
+  if ((m = text.match(/^(-?)(?:フォルダ|folder):(?:"([^"]+)"|([^\s()|"（）｜“”＂]+))$/i))) {
+    const quotedValue = m[2];
+    const unquotedValue = m[3];
+    if (unquotedValue !== undefined && isReservedNoneFolder(unquotedValue)) {
+      return { field: 'query', text };
+    }
+    return {
+      field: 'folder',
+      op: m[1] ? 'out' : 'in',
+      path: quotedValue ?? unquotedValue ?? '',
+    };
   }
   if ((m = text.match(/^(-?)名前:(.+)$/))) {
     return { field: 'name', op: m[1] ? 'not' : 'has', text: unquote(m[2] ?? '') };

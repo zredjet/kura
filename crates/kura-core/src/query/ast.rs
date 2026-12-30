@@ -120,6 +120,66 @@ pub enum PlayedSpec {
     Date(DateSpec),
 }
 
+/// フォルダの指定。`Path` はいちばん上からのパス、`None` はどのフォルダにも入っていないもの（`フォルダ:なし` / `folder:none`）。
+/// `SmartRule.clauses` はクエリ文字列を保存するため、保存済みの未引用 `フォルダ:なし` / `folder:none` も未所属解釈になる（`ユニット:なし` / `ライセンス:なし` と同じ）。
+/// AST の JSON 表現では `None` を `"none"`、`Path` を文字列配列で読み書きする。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FolderSpec {
+    /// どのフォルダにも入っていない（`フォルダ:なし` / `folder:none`）。
+    None,
+    /// フォルダのパス（いちばん上から）。`has` は子孫を含む、`eq` はそのフォルダだけ。
+    Path(Vec<String>),
+}
+
+impl Serialize for FolderSpec {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            Self::None => serializer.serialize_str("none"),
+            Self::Path(path) => path.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for FolderSpec {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        use serde::de::{Error, SeqAccess, Visitor};
+        struct FolderSpecVisitor;
+        impl<'de> Visitor<'de> for FolderSpecVisitor {
+            type Value = FolderSpec;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("\"none\" またはフォルダのパスの配列")
+            }
+            fn visit_str<E>(self, v: &str) -> std::result::Result<Self::Value, E>
+            where
+                E: Error,
+            {
+                if v.eq_ignore_ascii_case("none") {
+                    Ok(FolderSpec::None)
+                } else {
+                    Err(E::custom(format!("不明なフォルダの指定です: {v}")))
+                }
+            }
+            fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let mut path = Vec::new();
+                while let Some(part) = seq.next_element::<String>()? {
+                    path.push(part);
+                }
+                Ok(FolderSpec::Path(path))
+            }
+        }
+        deserializer.deserialize_any(FolderSpecVisitor)
+    }
+}
+
 /// ユニットの指定。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -232,10 +292,10 @@ pub enum FieldCond {
         op: Op,
         value: i64,
     },
-    /// フォルダのパス（いちばん上から）。`has` は子孫を含む、`eq` はそのフォルダだけ。
+    /// フォルダのパス（いちばん上から）または未所属（`FolderSpec::None`）。`has` は子孫を含む、`eq` はそのフォルダだけ。
     Folder {
         op: Op,
-        value: Vec<String>,
+        value: FolderSpec,
     },
     Unit {
         op: Op,

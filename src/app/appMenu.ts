@@ -30,6 +30,7 @@ import {
 } from '../features/library/pixelArtMenu';
 import { selectAllEntries } from '../features/library/useLibraryKeys';
 import { createPlaylistInteractive } from '../features/playlists/playlistActions';
+import { useTriageStore } from '../features/triage/triageStore';
 import { ja } from '../i18n/ja';
 import type { AssetChoiceDto } from '../ipc/asset';
 import { isTextEntry, markReplayed } from '../lib/keys';
@@ -652,6 +653,8 @@ export function replayKey(spec: KeySpec, target: Element | null = document.activ
 
 /** メニューの項目を押したときの処理。 */
 export function runMenuAction(action: MenuAction): void {
+  const triageOpen =
+    typeof document !== 'undefined' && document.querySelector('[data-triage]') !== null;
   if (action.kind === 'selectAll') {
     selectAllCommand();
   } else if (action.kind === 'history') {
@@ -659,7 +662,9 @@ export function runMenuAction(action: MenuAction): void {
   } else if (action.kind === 'key') {
     replayKey(action.spec);
   } else if (action.kind === 'pixelArt') {
-    applyPixelArtToSelection(action.choice);
+    if (!triageOpen) {
+      applyPixelArtToSelection(action.choice);
+    }
   } else if (action.id === 'newPlaylist') {
     void createPlaylistInteractive();
   } else if (action.id === 'collapseUnits') {
@@ -1008,6 +1013,12 @@ export async function installAppMenu(): Promise<void> {
     });
     // 選んでいるものの概要が届いた・設定を変えて取り直したとき
     useItemCacheVersion.subscribe(schedulePixelArt);
+    // トリアージの開閉に合わせてドット絵サブメニューを有効／無効へ再同期する
+    useTriageStore.subscribe((now, before) => {
+      if (now.open !== before.open) {
+        schedulePixelArt();
+      }
+    });
   } catch (error) {
     console.warn('メニューを設定できませんでした', error);
   }

@@ -2,10 +2,12 @@ import { useEffect } from 'react';
 
 import { useViewStore } from '../../stores/viewStore';
 
-/** シート・メニュー・シアター・画像エディタが開いているか（そのあいだは画面を替えない）。 */
+/** シート・メニュー・シアター・画像エディタ・トリアージが開いているか（そのあいだは画面を替えない）。 */
 function isBlocked(): boolean {
   return (
-    document.querySelector('[data-sheet], [role="menu"], [data-theater], [data-editor]') !== null
+    document.querySelector(
+      '[data-sheet], [role="menu"], [data-theater], [data-editor], [data-triage]',
+    ) !== null
   );
 }
 
