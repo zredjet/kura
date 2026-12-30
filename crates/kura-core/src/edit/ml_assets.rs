@@ -185,6 +185,27 @@ pub fn lookup_cached(
     params_json: &str,
     input_key: &[u8; 32],
 ) -> Result<Option<MlAssetHit>> {
+    lookup_cached_verified(
+        library,
+        input_digest,
+        generator,
+        params_json,
+        input_key,
+        None,
+    )
+}
+
+/// [`lookup_cached`] に加え、実ファイルの BLAKE3 ダイジェスト・`Gray8` 形式・（指定時は）寸法 `(w, h)` を検証する。
+/// 欠落・破損・形式/寸法不一致を検知した場合は古いキャッシュ行（`edit_ml_assets`）を無効化して `Ok(None)` を返し、
+/// 呼び出し側の再推論へフォールバックさせる（M32a）。
+pub fn lookup_cached_verified(
+    library: &Library,
+    input_digest: &[u8; 32],
+    generator: &str,
+    params_json: &str,
+    input_key: &[u8; 32],
+    expected_dims: Option<(u32, u32)>,
+) -> Result<Option<MlAssetHit>> {
     let _ingest = library.ingest_guard();
     let Some(record) = library
         .db()
@@ -192,15 +213,61 @@ pub fn lookup_cached(
     else {
         return Ok(None);
     };
-    if !library
-        .layout()
-        .content_path(&record.hash, &record.ext)
-        .is_file()
-    {
-        return Ok(None);
+    let path = library.layout().content_path(&record.hash, &record.ext);
+    let invalidate = |reason: &str| -> Result<Option<MlAssetHit>> {
+        tracing::warn!(
+            asset_id = record.id,
+            reason,
+            "破損・不一致の ML キャッシュ行を無効化します"
+        );
+        let asset_id = record.id;
+        library.db().write(move |tx| {
+            tx.prepare_cached("DELETE FROM edit_ml_assets WHERE id = ?1")?
+                .execute([asset_id])?;
+            gc::mark_ml_assets(tx)?;
+            Ok(())
+        })?;
+        Ok(None)
+    };
+    if !path.is_file() {
+        return invalidate("file_missing");
     }
-    // Pin-before-release: `ingest_guard` 保持中にピンを立ててから子表へ追記する
+    // Pin-before-validate: `ingest_guard` 保持中にピンを立ててから実ファイル整合性を検証する
     let pin = library.pin_blob(record.hash);
+    if let Some(dims) = expected_dims {
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(_) => {
+                drop(pin);
+                return invalidate("read_failed");
+            }
+        };
+        if *blake3::hash(&bytes).as_bytes() != record.hash {
+            drop(pin);
+            return invalidate("hash_mismatch");
+        }
+        let shape_ok = kura_engine::codec::CodecSet::pinned()
+            .shape_path(
+                &path,
+                "png",
+                &kura_engine::doc::DecodeOptions::default(),
+                &kura_engine::Limits::default(),
+            )
+            .is_ok_and(|(shape, _)| {
+                matches!(
+                    shape,
+                    kura_engine::Shape::Image {
+                        w: kura_engine::Dim::Exact(w),
+                        h: kura_engine::Dim::Exact(h),
+                        fmt: kura_engine::value::PixelFormat::Gray8,
+                    } if w == u64::from(dims.0) && h == u64::from(dims.1)
+                )
+            });
+        if !shape_ok {
+            drop(pin);
+            return invalidate("shape_or_format_mismatch");
+        }
+    }
     let asset_id = record.id;
     let key = *input_key;
     library.db().write(move |tx| {

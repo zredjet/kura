@@ -97,6 +97,7 @@ describe('RecipeView（M32a バッジと見本編集制限）', () => {
     render(<RecipeView id={22} />);
     await screen.findByText('無音トリム正規化');
     expect(screen.getByText(ja.recipes.preStepSilenceBadge)).toBeInTheDocument();
+    expect(screen.getByText(new RegExp(ja.recipes.kindAudio))).toBeInTheDocument();
     expect(screen.getByRole('button', { name: ja.recipes.editWithSample })).toBeEnabled();
   });
 });

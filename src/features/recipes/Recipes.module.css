@@ -167,7 +167,7 @@
   border: 1px solid var(--stroke-2);
   background: var(--fill-2);
   font-size: var(--text-xs);
-  font-weight: var(--weight-medium);
+  font-weight: var(--weight-semibold);
   color: var(--text-primary);
 }
 

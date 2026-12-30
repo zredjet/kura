@@ -373,11 +373,12 @@ impl Engine {
             return Err(BindError::Kind);
         }
         self.check_recipe(recipe).map_err(BindError::Recipe)?;
-        let (effective_base, aux_map, all_shapes) =
+        let (effective_recipe, aux_map, all_shapes) =
             prepare_materialized_inputs(base, recipe, inputs, materialized_ml, pre_results)?;
-        let g = doc::compose_with_inputs(&effective_base, &recipe.graph, &aux_map)
+        let g = doc::compose_with_inputs(base, &effective_recipe.graph, &aux_map)
             .map_err(BindError::Recipe)?;
-        self.resolve_bindings(g, effective_base.next_id, recipe, &all_shapes, facts)
+        self.check_composed_ml_space(base, recipe, &g, &all_shapes, materialized_ml)?;
+        self.resolve_bindings(g, base.next_id, &effective_recipe, &all_shapes, facts)
     }
 
     /// レシピを `base` の背骨単位添字 `at`（`0..=backbone.len()`）へ差し込み、結び付けを解決する（M21 段 3）。
@@ -423,13 +424,50 @@ impl Engine {
             return Err(BindError::Kind);
         }
         self.check_recipe(recipe).map_err(BindError::Recipe)?;
-        let (effective_base, aux_map, all_shapes) =
+        let (effective_recipe, aux_map, all_shapes) =
             prepare_materialized_inputs(base, recipe, inputs, materialized_ml, pre_results)?;
         let (g, inserted) =
-            doc::compose_at_with_inputs(&effective_base, &recipe.graph, at, output, &aux_map)
+            doc::compose_at_with_inputs(base, &effective_recipe.graph, at, output, &aux_map)
                 .map_err(BindError::Recipe)?;
-        let inst = self.resolve_bindings(g, effective_base.next_id, recipe, &all_shapes, facts)?;
+        self.check_composed_ml_space(base, recipe, &g, &all_shapes, materialized_ml)?;
+        let inst = self.resolve_bindings(g, base.next_id, &effective_recipe, &all_shapes, facts)?;
         Ok((inst, inserted))
+    }
+
+    /// 合成後の文書で、ML スロット使用位置から主入力までの `SpaceMap` が恒等であることを検査する（M32a）。
+    fn check_composed_ml_space(
+        &self,
+        base: &Graph,
+        recipe: &Recipe,
+        g: &Graph,
+        all_shapes: &BTreeMap<InputId, Shape>,
+        materialized_ml: &[MaterializedMl],
+    ) -> Result<(), BindError> {
+        if recipe.ml_inputs.is_empty() || all_shapes.is_empty() {
+            return Ok(());
+        }
+        let mut ml_ids = BTreeSet::new();
+        for m in materialized_ml {
+            for slot in &g.inputs {
+                if matches!(slot.role, InputRole::Fixed { hash } if hash == m.hash) {
+                    ml_ids.insert(slot.id);
+                }
+            }
+        }
+        if let Ok(plan) = self.compile(g, all_shapes) {
+            let mut space_issues = Issues::none();
+            super::check_ml_space_identity_with_plan(
+                g,
+                &ml_ids,
+                &plan,
+                Some(base.next_id),
+                &mut space_issues,
+            );
+            if space_issues.has_errors() {
+                return Err(BindError::Recipe(EngineError::Invalid(space_issues)));
+            }
+        }
+        Ok(())
     }
 
     /// 継ぎ足し済みの文書 `g` に含まれるレシピノード（`offset` だけ ID をずらしたもの）の結び付けを解決する。
@@ -692,8 +730,14 @@ fn moved(
     }
 }
 
-/// 実体化済みの記号 ML スロットと事前解析結果（`AudioTrim`）を検証し、合成前 `base`・補助入力表・
-/// 割り当て後 `InputId` の形マップを作る（M32a）。
+/// 実体化済みの記号 ML スロットと事前解析結果（`AudioTrim`）を検証し、
+/// `audio.trim` を先頭へ合成した一時レシピ・補助入力表・割り当て後 `InputId` の形マップを作る（M32a）。
+///
+/// `audio.trim` を `base` 側ではなく一時 `effective_recipe` 先頭へ合成することで：
+/// - `audio.trim` の `NodeId` が `base.next_id` 以上になり、`moved()` が `TimeMap::Segments` を検知して
+///   `SettingKey::Loop` に対する `BindError::Moved` 保護が確実に働く。
+/// - `instantiate_at_with_inputs` でも `[audio.trim, ...recipe.graph]` が指定位置 `at` へ正しい順で挿入され、
+///   `inserted` に `audio.trim` の ID も含まれる。
 #[allow(clippy::type_complexity)]
 fn prepare_materialized_inputs(
     base: &Graph,
@@ -703,7 +747,7 @@ fn prepare_materialized_inputs(
     pre_results: &[MaterializedPreStep],
 ) -> Result<
     (
-        Graph,
+        Recipe,
         BTreeMap<InputId, (InputRole, DecodeOptions)>,
         BTreeMap<InputId, Shape>,
     ),
@@ -779,7 +823,7 @@ fn prepare_materialized_inputs(
         }
     }
 
-    let mut effective_base = base.clone();
+    let mut effective_recipe = recipe.clone();
     if !pre_results.is_empty() {
         let has_silence = recipe
             .pre_steps
@@ -812,15 +856,24 @@ fn prepare_materialized_inputs(
                             0,
                         )
                         .map_err(BindError::Recipe)?;
-                    effective_base =
-                        doc::compose(&effective_base, &trim_graph).map_err(BindError::Recipe)?;
+                    let trim_offset = trim_graph.next_id;
+                    effective_recipe.graph = doc::compose(&trim_graph, &effective_recipe.graph)
+                        .map_err(BindError::Recipe)?;
+                    for b in &mut effective_recipe.bindings {
+                        b.node = NodeId(
+                            b.node
+                                .0
+                                .checked_add(trim_offset)
+                                .ok_or_else(|| bad("ノードの ID を使い切りました".into()))?,
+                        );
+                    }
                     trim_applied = true;
                 }
             }
         }
     }
 
-    Ok((effective_base, aux_map, all_shapes))
+    Ok((effective_recipe, aux_map, all_shapes))
 }
 
 /// 値を JSON にする。

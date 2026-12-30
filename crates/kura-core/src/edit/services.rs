@@ -545,11 +545,6 @@ impl MlArbiter {
             armed: true,
         };
         loop {
-            if mon.canceled() {
-                drop(st);
-                drop(waiter);
-                return Err(crate::ml_worker::MlWorkerError::Canceled);
-            }
             let ready = !st.active
                 && match priority {
                     MlPriority::Interactive => st.interactive.front() == Some(&ticket),
@@ -574,7 +569,13 @@ impl MlArbiter {
                 .cv
                 .wait_timeout(st, Duration::from_millis(25))
                 .unwrap_or_else(|e| e.into_inner());
-            st = next_st;
+            // `mon.canceled()` の呼び出し・パニック時に mutex を保持しない（自己デッドロック防止）
+            drop(next_st);
+            if mon.canceled() {
+                drop(waiter);
+                return Err(crate::ml_worker::MlWorkerError::Canceled);
+            }
+            st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         }
     }
 }
@@ -821,5 +822,33 @@ mod tests {
         t_inter.join().unwrap();
         t_bulk.join().unwrap();
         assert_eq!(*order.lock().unwrap(), vec!["interactive", "bulk"]);
+    }
+
+    /// M32a tri-review #9：待機中の `mon.canceled()` が panic しても mutex を握っていないため自己デッドロックしない。
+    #[test]
+    fn ml_arbiter_canceled_panic_does_not_deadlock() {
+        use kura_engine::NoMonitor;
+
+        struct PanicMon;
+        impl Monitor for PanicMon {
+            fn canceled(&self) -> bool {
+                panic!("boom in canceled");
+            }
+        }
+
+        let (_, services) = services();
+        let arbiter = services.ml_arbiter();
+        let holder = arbiter.acquire(MlPriority::Bulk, &NoMonitor).unwrap();
+
+        let a = arbiter.clone();
+        let panicked = std::thread::spawn(move || {
+            let _ = a.acquire(MlPriority::Bulk, &PanicMon);
+        })
+        .join();
+        assert!(panicked.is_err());
+
+        drop(holder);
+        let next = arbiter.acquire(MlPriority::Interactive, &NoMonitor);
+        assert!(next.is_ok(), "panic 後に再取得できること");
     }
 }

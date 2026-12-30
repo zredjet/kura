@@ -3201,3 +3201,236 @@ fn compose_with_inputs_allocates_collision_free_ids_and_precheck_shapes_match() 
         .unwrap();
     assert_eq!(untouched.graph.nodes[0].op, "audio.normalize");
 }
+
+/// M32a tri-review #6：ML スロット使用位置より前に非恒等 SpaceMap（image.flip 等）がある場合は拒否し、
+/// 後段に幾何変換がある場合は受理する。
+#[test]
+fn ml_slot_rejects_non_identity_space_before_consumer_and_allows_after() {
+    let engine = Engine::new().unwrap();
+    let slot_digest = kura_engine::recipe::ml_slot_digest("subject_mask");
+
+    let build = |flip_before: bool| {
+        let mut g = Graph::new_single();
+        g.inputs.push(InputSlot {
+            id: InputId(1),
+            role: InputRole::Fixed { hash: slot_digest },
+            decode: DecodeOptions::default(),
+        });
+        if flip_before {
+            g.nodes.push(kura_engine::doc::Node {
+                id: NodeId(1),
+                op: "image.flip".into(),
+                v: 1,
+                params: json!({ "axis": "horizontal" }),
+                inputs: vec![PortRef::Input { id: InputId(0) }],
+                seed: 0,
+                enabled: true,
+                meta: None,
+            });
+            g.nodes.push(kura_engine::doc::Node {
+                id: NodeId(2),
+                op: "mask.erase".into(),
+                v: 1,
+                params: json!({ "opacity": 1.0 }),
+                inputs: vec![
+                    PortRef::Node { id: NodeId(1) },
+                    PortRef::Input { id: InputId(1) },
+                ],
+                seed: 0,
+                enabled: true,
+                meta: None,
+            });
+            g.outputs[0].from = PortRef::Node { id: NodeId(2) };
+            g.next_id = 3;
+        } else {
+            g.nodes.push(kura_engine::doc::Node {
+                id: NodeId(1),
+                op: "mask.erase".into(),
+                v: 1,
+                params: json!({ "opacity": 1.0 }),
+                inputs: vec![
+                    PortRef::Input { id: InputId(0) },
+                    PortRef::Input { id: InputId(1) },
+                ],
+                seed: 0,
+                enabled: true,
+                meta: None,
+            });
+            g.nodes.push(kura_engine::doc::Node {
+                id: NodeId(2),
+                op: "image.flip".into(),
+                v: 1,
+                params: json!({ "axis": "horizontal" }),
+                inputs: vec![PortRef::Node { id: NodeId(1) }],
+                seed: 0,
+                enabled: true,
+                meta: None,
+            });
+            g.outputs[0].from = PortRef::Node { id: NodeId(2) };
+            g.next_id = 3;
+        }
+        Recipe {
+            name: "ML 空間検査".into(),
+            description: String::new(),
+            kind: RecipeKind::Each,
+            graph: g,
+            bindings: Vec::new(),
+            ml_inputs: vec![MlInputSlot {
+                slot: "subject_mask".into(),
+                generator: "vision.foreground/1".into(),
+                params_json: json!({}),
+                decode: DecodeOptions::default(),
+            }],
+            pre_steps: Vec::new(),
+        }
+    };
+
+    assert!(
+        engine.check_recipe(&build(true)).is_err(),
+        "ML マスク前段の image.flip は拒否されること"
+    );
+    assert!(
+        engine.check_recipe(&build(false)).is_ok(),
+        "ML マスク後段の image.flip は受理されること"
+    );
+}
+
+/// M32a tri-review #7：`AudioTrimSilence` が一時レシピ先頭へ合成されるため：
+/// - `SettingKey::Loop` は `BindError::Moved` で保護される
+/// - `TimeAnchor::Start` / `End` はトリム後の長さで解決される
+/// - `instantiate_at_with_inputs`（at = 0 および中間位置）で `audio.trim` がレシピ操作より前に配置され `inserted` に含まれる
+#[test]
+fn audio_trim_silence_protects_loop_resolves_post_trim_time_and_preserves_insert_order() {
+    let engine = Engine::new().unwrap();
+    let audio_shape = Shape::Audio {
+        rate: 48_000,
+        channels: 2,
+        frames: Dim::Exact(48_000),
+    };
+    let trim = [MaterializedPreStep::AudioTrim {
+        start: 4_800,
+        end: 43_200,
+    }];
+
+    // 1. SettingKey::Loop → BindError::Moved
+    let mut loop_g = Graph::new_single();
+    loop_g
+        .push_linear(
+            "audio.set_loop",
+            1,
+            json!({ "loop": { "start": 0, "end": 1000 } }),
+            0,
+        )
+        .unwrap();
+    let loop_recipe = Recipe {
+        name: "無音トリム＋ループ".into(),
+        description: String::new(),
+        kind: RecipeKind::Each,
+        graph: loop_g,
+        bindings: vec![bind(1, "loop", None, setting(SettingKey::Loop))],
+        ml_inputs: Vec::new(),
+        pre_steps: vec![PreAnalysisStep::AudioTrimSilence {
+            threshold_db: -60.0,
+            min_silence_ms: 100,
+            pad_ms: 10,
+        }],
+    };
+    let facts = Facts {
+        loop_range: Some(kura_engine::ops::audio::set_loop::FrameRange {
+            start: 1000,
+            end: 20_000,
+        }),
+        ..Facts::default()
+    };
+    let err = engine
+        .instantiate_with_inputs(
+            &Graph::new_single(),
+            &loop_recipe,
+            &BTreeMap::from([(InputId(0), audio_shape)]),
+            &facts,
+            &[],
+            &trim,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, BindError::Moved { .. }),
+        "expected BindError::Moved, got {err:?}"
+    );
+
+    // 2. TimeAnchor::End はトリム後長（38_400 フレーム）を基準に解決される
+    let mut trim2_g = Graph::new_single();
+    trim2_g
+        .push_linear("audio.trim", 1, json!({ "start": 0, "end": 38_400 }), 0)
+        .unwrap();
+    let trim2_recipe = Recipe {
+        name: "無音トリム＋再トリム".into(),
+        description: String::new(),
+        kind: RecipeKind::Each,
+        graph: trim2_g,
+        bindings: vec![
+            bind(1, "start", None, time(100, TimeAnchor::Start)),
+            bind(1, "end", None, time(100, TimeAnchor::End)),
+        ],
+        ml_inputs: Vec::new(),
+        pre_steps: vec![PreAnalysisStep::AudioTrimSilence {
+            threshold_db: -60.0,
+            min_silence_ms: 100,
+            pad_ms: 10,
+        }],
+    };
+    let inst = engine
+        .instantiate_with_inputs(
+            &Graph::new_single(),
+            &trim2_recipe,
+            &BTreeMap::from([(InputId(0), audio_shape)]),
+            &Facts::default(),
+            &[],
+            &trim,
+        )
+        .unwrap();
+    let trim2 = inst
+        .graph
+        .nodes
+        .iter()
+        .filter(|n| n.op == "audio.trim")
+        .nth(1)
+        .unwrap();
+    assert_eq!(trim2.params["start"], json!(4_800));
+    assert_eq!(trim2.params["end"], json!(33_600)); // 38_400 - 4_800
+
+    // 3. instantiate_at_with_inputs（at = 0 および中間位置 at = 1）
+    let mut base = Graph::new_single();
+    base.push_linear("audio.gain", 1, json!({ "db": -3.0 }), 0)
+        .unwrap();
+    base.push_linear("audio.gain", 1, json!({ "db": 1.0 }), 0)
+        .unwrap();
+    let audio_r = audio_trim_recipe();
+    for at in [0usize, 1usize] {
+        let (res, inserted) = engine
+            .instantiate_at_with_inputs(
+                &base,
+                &audio_r,
+                at,
+                kura_engine::doc::ComposeOutput::KeepBase,
+                &BTreeMap::from([(InputId(0), audio_shape)]),
+                &Facts::default(),
+                &[],
+                &trim,
+            )
+            .unwrap();
+        let ops: Vec<&str> = res.graph.nodes.iter().map(|n| n.op.as_str()).collect();
+        let trim_pos = ops.iter().position(|&o| o == "audio.trim").unwrap();
+        let norm_pos = ops.iter().position(|&o| o == "audio.normalize").unwrap();
+        assert!(
+            trim_pos < norm_pos,
+            "at={at}: audio.trim must precede audio.normalize, got {ops:?}"
+        );
+        assert_eq!(
+            inserted.len(),
+            audio_r.graph.nodes.len() + 1,
+            "at={at}: inserted must include audio.trim plus all recipe nodes, got {inserted:?}"
+        );
+        let trim_id = res.graph.nodes[trim_pos].id;
+        assert!(inserted.contains(&trim_id));
+    }
+}

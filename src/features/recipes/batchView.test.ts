@@ -13,6 +13,8 @@ function result(over: Partial<BatchResultDto> = {}): BatchResultDto {
     state: 'running',
     action: { type: 'overwrite' },
     recipe: 'ドット絵 4 倍',
+    mlInputs: [],
+    preSteps: [],
     includeDrafts: false,
     total: 10,
     groups: [

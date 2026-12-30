@@ -41,13 +41,17 @@ pub enum BatchAction {
 }
 
 /// 一括のジョブの結果（[`result`]）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BatchResult {
     pub job: JobId,
     pub state: JobState,
     pub action: BatchAction,
     /// 当てたレシピの名前（積んだときの写し。元に戻す一括は None）。
     pub recipe: Option<String>,
+    /// 積んだときのレシピの記号 ML 入力スロット（やり直し確認シート用。M32a）。
+    pub ml_inputs: Vec<kura_engine::recipe::MlInputSlot>,
+    /// 積んだときのレシピの事前解析ステップ（やり直し確認シート用。M32a）。
+    pub pre_steps: Vec<kura_engine::recipe::PreAnalysisStep>,
     pub include_drafts: bool,
     /// 対象の行の数。
     pub total: i64,
@@ -187,6 +191,16 @@ pub fn result(db: &Db, job: JobId) -> Result<BatchResult> {
             state,
             action: action.clone(),
             recipe: input.recipe.as_ref().map(|r| r.name.clone()),
+            ml_inputs: input
+                .recipe
+                .as_ref()
+                .map(|r| r.ml_inputs.clone())
+                .unwrap_or_default(),
+            pre_steps: input
+                .recipe
+                .as_ref()
+                .map(|r| r.pre_steps.clone())
+                .unwrap_or_default(),
             include_drafts: input.include_drafts,
             total,
             groups,

@@ -626,7 +626,7 @@ export const commands = {
 	 */
 	batchStart: (request: BatchRequestDto) => typedError<number, AppError>(__TAURI_INVOKE("batch_start", { request })),
 	/**  一括の結果（向き・レシピ・状態と理由ごとの群・作ったアイテム・元に戻せるか）。 */
-	batchResult: (job: number) => typedError<BatchResultDto, AppError>(__TAURI_INVOKE("batch_result", { job })),
+	batchResult: (job: number) => typedError<BatchResultDto_Serialize, AppError>(__TAURI_INVOKE("batch_result", { job })),
 	/**  一括の行（行の順。`state`・`code` があればそれだけ。`offset` から `limit` 件、limit は 1〜1,000）。 */
 	batchRows: (job: number, rowState: string | null, code: string | null, offset: number, limit: number) => typedError<BatchRowDto[], AppError>(__TAURI_INVOKE("batch_rows", { job, rowState, code, offset, limit })),
 	/**
@@ -1091,12 +1091,43 @@ export type BatchRequestDto = {
 };
 
 /**  一括の結果（結果のシート）。 */
-export type BatchResultDto = {
+export type BatchResultDto = BatchResultDto_Serialize | BatchResultDto_Deserialize;
+
+/**  一括の結果（結果のシート）。 */
+export type BatchResultDto_Deserialize = {
 	job: number,
 	state: JobStateDto,
 	action: BatchActionDto,
 	/**  当てたレシピの名前（元に戻す一括は null）。 */
 	recipe: string | null,
+	/**  積んだときのレシピの記号 ML 入力スロット（やり直し確認シート用。M32a）。 */
+	mlInputs: MlInputSlot_Deserialize[],
+	/**  積んだときのレシピの事前解析ステップ（やり直し確認シート用。M32a）。 */
+	preSteps: PreAnalysisStep[],
+	includeDrafts: boolean,
+	total: number,
+	groups: BatchGroupDto[],
+	/**  別名で作ったアイテム。 */
+	created: number[],
+	/**  この一括を元に戻す一括（古い順）。 */
+	undoneBy: number[],
+	/**  元に戻せる件数（0 なら［元に戻す…］を押せない）。 */
+	undoAvailable: number,
+	/**  ジョブの警告（N → 1 で色空間の違う絵を sRGB とみなした、など）。 */
+	warnings: string[],
+};
+
+/**  一括の結果（結果のシート）。 */
+export type BatchResultDto_Serialize = {
+	job: number,
+	state: JobStateDto,
+	action: BatchActionDto,
+	/**  当てたレシピの名前（元に戻す一括は null）。 */
+	recipe: string | null,
+	/**  積んだときのレシピの記号 ML 入力スロット（やり直し確認シート用。M32a）。 */
+	mlInputs: MlInputSlot_Serialize[],
+	/**  積んだときのレシピの事前解析ステップ（やり直し確認シート用。M32a）。 */
+	preSteps: PreAnalysisStep[],
 	includeDrafts: boolean,
 	total: number,
 	groups: BatchGroupDto[],

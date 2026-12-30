@@ -41,9 +41,20 @@ export interface RecipeNodeLike {
   enabled?: boolean;
 }
 
-/** 操作の列から、画像のレシピか音声のレシピか。 */
-export function recipeMedia(ops: readonly string[]): RecipeMedia {
-  return ops.some((op) => op.startsWith('audio.')) ? 'audio' : 'image';
+const AUDIO_FORMATS = new Set(['wav', 'flac', 'ogg', 'mp3', 'aac', 'm4a', 'aiff']);
+
+/** 操作の列（と任意の事前解析ステップ・出力形式）から、画像のレシピか音声のレシピか。 */
+export function recipeMedia(
+  ops: readonly string[],
+  meta?: {
+    preSteps?: readonly { type: string }[];
+    format?: string | null;
+  },
+): RecipeMedia {
+  if (ops.some((op) => op.startsWith('audio.'))) return 'audio';
+  if (meta?.preSteps?.some((p) => p.type === 'audioTrimSilence')) return 'audio';
+  if (meta?.format && AUDIO_FORMATS.has(meta.format)) return 'audio';
+  return 'image';
 }
 
 /** 記号 ML 生成器識別子の表示バッジ文言（M32a）。 */

@@ -26,6 +26,7 @@ pub use thumb::{
     LAYER_THUMB_LONG_EDGE, LayerThumbInfo, LayerThumbOutcome, PUBLISHED_LAYER_THUMB_LRU,
     PUBLISHED_LAYER_THUMB_MAX_BYTES, layer_thumb,
 };
+pub(in crate::edit) use tree::compute_ml_input_key;
 
 /// グループ・クリッピングの入れ子深さ上限（docs/editing.md §22.3・§22.4）。
 pub const MAX_LAYER_DEPTH: u8 = 64;

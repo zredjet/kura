@@ -136,19 +136,19 @@ pub(super) fn while_decoding_at<T>(
 }
 
 /// 複数入力（主入力＋固定の素材。M20 段 7）の 1 入力分の仕様。
-pub(super) struct MultiInputSpec {
-    pub(super) id: InputId,
-    pub(super) original: PathBuf,
-    pub(super) format: String,
-    pub(super) opts: DecodeOptions,
+pub(crate) struct MultiInputSpec {
+    pub(crate) id: InputId,
+    pub(crate) original: PathBuf,
+    pub(crate) format: String,
+    pub(crate) opts: DecodeOptions,
     /// 既存の記録（作り直し・GC 照合は常に Some。保存は既存アンカーがあるときだけ Some）。
-    pub(super) recorded: Option<RecordedInput>,
+    pub(crate) recorded: Option<RecordedInput>,
     /// 既存のアンカー（あれば）。
-    pub(super) anchor: Option<Anchor>,
+    pub(crate) anchor: Option<Anchor>,
 }
 
 /// 形を読み終えた 1 入力分の読み方。
-pub(super) enum PlannedReading {
+pub(crate) enum PlannedReading {
     Anchor {
         anchor: Anchor,
         path: PathBuf,
@@ -180,7 +180,7 @@ impl PlannedReading {
         }
     }
 
-    pub(super) fn source<'s>(&'s self, codecs: &'s CodecSet) -> Source<'s> {
+    pub(crate) fn source<'s>(&'s self, codecs: &'s CodecSet) -> Source<'s> {
         match self {
             Self::Anchor { .. } => Source::Decoder {
                 decoder: &anchor::AnchorDecoder,
@@ -194,7 +194,7 @@ impl PlannedReading {
         }
     }
 
-    pub(super) fn path<'p>(&'p self, original: &'p Path) -> &'p Path {
+    pub(crate) fn path<'p>(&'p self, original: &'p Path) -> &'p Path {
         match self {
             Self::Anchor { path, .. } => path,
             Self::Recorded { .. } | Self::Any { .. } => original,
@@ -207,14 +207,14 @@ impl PlannedReading {
 }
 
 /// 複数入力の 1 入力分の読み結果。
-pub(super) struct DecodedMultiInput {
-    pub(super) value: Value,
-    pub(super) decoded: DecodeStamp,
+pub(crate) struct DecodedMultiInput {
+    pub(crate) value: Value,
+    pub(crate) decoded: DecodeStamp,
     pub(super) anchor: AnchorUse,
 }
 
 /// 複数入力の読みの結果。
-pub(super) enum MultiRead<P> {
+pub(crate) enum MultiRead<P> {
     Read {
         inputs: Vec<DecodedMultiInput>,
         prep: P,
@@ -224,7 +224,7 @@ pub(super) enum MultiRead<P> {
 }
 
 impl<P> MultiRead<P> {
-    pub(super) fn or_mismatch(self) -> Result<(Vec<DecodedMultiInput>, P)> {
+    pub(crate) fn or_mismatch(self) -> Result<(Vec<DecodedMultiInput>, P)> {
         match self {
             Self::Read { inputs, prep } => Ok((inputs, prep)),
             Self::Unavailable(why) | Self::Mismatch(why) => Err(CoreError::Mismatch(why)),
@@ -330,7 +330,7 @@ fn resolve_recorded_decoder(
 /// 複数入力（主入力＋固定素材）を 3 段で読む：(1) 全入力の形を読む（アンカー見出し不可時は記録デコーダへフォールバック）、
 /// (2) 全入力の形で計画・予算確保（`plan_fn`）、(3) 全入力の値を読む（アンカー本文不可時は記録デコーダへフォールバック）。
 #[allow(clippy::too_many_arguments)]
-pub(super) fn read_multi_inputs<P>(
+pub(crate) fn read_multi_inputs<P>(
     ctx: &dyn UnitCx,
     runtime: &EngineRuntime,
     codecs: &CodecSet,

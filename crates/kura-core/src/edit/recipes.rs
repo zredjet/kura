@@ -387,32 +387,70 @@ pub struct EditorPick<'a> {
     pub pre_steps: Vec<PreAnalysisStep>,
 }
 
-/// 固定素材ハッシュが `edit_ml_assets` に由来行を持つ場合、最新の対応生成器識別子を返す。
-fn lookup_ml_generator(conn: &Connection, hash: &[u8; 32]) -> Result<Option<String>> {
-    let found: Option<String> = conn
-        .prepare_cached(
-            "SELECT a.generator
-               FROM blobs b
-               JOIN edit_ml_assets a ON a.blob_id = b.id
-              WHERE b.hash = ?1
-              ORDER BY a.created_at DESC, a.id DESC
-              LIMIT 1",
-        )?
-        .query_row([&hash[..]], |r| r.get(0))
-        .optional()?;
-    Ok(found.filter(|g| SUPPORTED_ML_GENERATORS.contains(&g.as_str())))
+/// 固定素材ハッシュが `edit_ml_assets` に由来行を持つ場合、対応生成器と `params_json` を返す。
+/// - 同一ハッシュが複数生成器から登録されている場合（曖昧な帰属）はエラーで拒否する。
+/// - `params_json` が画像固有の配置パラメータ（`canvas` / `offset` など非空オブジェクト）を含む場合は再現不能のため拒否する。
+fn lookup_ml_asset_meta(
+    conn: &Connection,
+    hash: &[u8; 32],
+) -> Result<Option<(String, serde_json::Value)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT a.generator, a.params_json
+           FROM blobs b
+           JOIN edit_ml_assets a ON a.blob_id = b.id
+          WHERE b.hash = ?1
+          ORDER BY a.generator, a.params_json",
+    )?;
+    let rows: Vec<(String, String)> = stmt
+        .query_map([&hash[..]], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let supported: Vec<(String, String)> = rows
+        .into_iter()
+        .filter(|(g, _)| SUPPORTED_ML_GENERATORS.contains(&g.as_str()))
+        .collect();
+    if supported.is_empty() {
+        return Ok(None);
+    }
+    let generators: std::collections::BTreeSet<&str> =
+        supported.iter().map(|(g, _)| g.as_str()).collect();
+    if generators.len() > 1 {
+        return Err(CoreError::Invalid(format!(
+            "このマスク画像は複数の ML 生成器（{}）で共有されており、レシピへ一意に保存できません",
+            generators.into_iter().collect::<Vec<_>>().join(" / ")
+        )));
+    }
+    let (generator, params_raw) = &supported[0];
+    // 同一生成器で異なる params_json が混在する場合も曖昧なので拒否
+    if supported.iter().any(|(_, p)| p != params_raw) {
+        return Err(CoreError::Invalid(
+            "このマスク画像は異なる生成パラメータで共有されており、レシピへ一意に保存できません"
+                .into(),
+        ));
+    }
+    let params_json: serde_json::Value = serde_json::from_str(params_raw)
+        .map_err(|e| CoreError::Invalid(format!("ML 生成パラメータを読めません: {e}")))?;
+    if let Some(obj) = params_json.as_object()
+        && !obj.is_empty()
+    {
+        return Err(CoreError::Invalid(
+            "画像固有の配置パラメータ（オフセットや固定キャンバス寸法）を持つ ML マスクはレシピに保存できません"
+                .into(),
+        ));
+    }
+    Ok(Some((generator.clone(), params_json)))
 }
 
 /// `ml_remove_background` が生成する `image.blank(color=[0,0,0,0]) + layer.blend(blank, src, mask_chain)` パターンを、
-/// 任意の画像寸法で劣化なく動作する `mask_chain → mask.refine(invert:true) → mask.erase(src, mask, opacity)` へ書き換える。
+/// 任意の画像寸法で劣化なく動作する `mask_chain → mask.refine(invert:true) → mask.erase(src, mask, opacity=1.0)` へ書き換える。
+/// 数学的等価性が保証される有効かつ `opacity == 1.0` のノードのみ受理し、`opacity < 1.0` や無効ノードは拒否する。
 /// 戻り値は書き換え後の `(graph, keep)`。
 fn rewrite_ml_background_cutouts(
     graph: &Graph,
     keep: &[NodeId],
     ml_input_ids: &std::collections::BTreeSet<InputId>,
-) -> (Graph, Vec<NodeId>) {
+) -> Result<(Graph, Vec<NodeId>)> {
     if ml_input_ids.is_empty() {
-        return (graph.clone(), keep.to_vec());
+        return Ok((graph.clone(), keep.to_vec()));
     }
     let mut g = graph.clone();
     let mut next_keep = keep.to_vec();
@@ -504,6 +542,18 @@ fn rewrite_ml_background_cutouts(
             .get("opacity")
             .and_then(|v| v.as_f64())
             .unwrap_or(1.0);
+        if !node.enabled {
+            return Err(CoreError::Invalid(
+                "無効化された背景削除レイヤーはレシピに保存できません（有効にするかチェックを外してください）"
+                    .into(),
+            ));
+        }
+        if (opacity - 1.0).abs() > f64::EPSILON {
+            return Err(CoreError::Invalid(
+                "不透明度が 100% 未満の背景削除レイヤーはレシピに保存できません（100% にするかチェックを外してください）"
+                    .into(),
+            ));
+        }
         let invert_node = Node {
             id: invert_id,
             op: "mask.refine".into(),
@@ -518,16 +568,16 @@ fn rewrite_ml_background_cutouts(
             id: erase_id,
             op: "mask.erase".into(),
             v: 1,
-            params: json!({ "opacity": opacity }),
+            params: json!({ "opacity": 1.0 }),
             inputs: vec![node.inputs[1], PortRef::Node { id: invert_id }],
             seed: node.seed,
-            enabled: node.enabled,
+            enabled: true,
             meta: None,
         };
         replacements.push((node.id, erase_id, vec![invert_node, erase_node]));
     }
     if replacements.is_empty() {
-        return (graph.clone(), keep.to_vec());
+        return Ok((graph.clone(), keep.to_vec()));
     }
     let mut port_remap = std::collections::BTreeMap::new();
     let mut old_ids = std::collections::BTreeSet::new();
@@ -565,7 +615,7 @@ fn rewrite_ml_background_cutouts(
             next_keep.push(n.id);
         }
     }
-    (g, next_keep)
+    Ok((g, next_keep))
 }
 
 type MlReplacementList = (
@@ -583,7 +633,7 @@ fn extract_ml_replacements(db: &Db, graph: &Graph) -> Result<MlReplacementList> 
             let InputRole::Fixed { hash } = slot.role else {
                 continue;
             };
-            let Some(generator) = lookup_ml_generator(c, &hash.0)? else {
+            let Some((generator, params_json)) = lookup_ml_asset_meta(c, &hash.0)? else {
                 continue;
             };
             let base = match generator.as_str() {
@@ -602,7 +652,7 @@ fn extract_ml_replacements(db: &Db, graph: &Graph) -> Result<MlReplacementList> 
                 MlInputSlot {
                     slot: name,
                     generator,
-                    params_json: json!({}),
+                    params_json,
                     decode: slot.decode.clone(),
                 },
             ));
@@ -623,7 +673,7 @@ fn from_editor(
 ) -> Result<Recipe> {
     let (ml_replacements, ml_ids) = extract_ml_replacements(db, pick.graph)?;
     let (rewritten_graph, rewritten_keep) =
-        rewrite_ml_background_cutouts(pick.graph, pick.keep, &ml_ids);
+        rewrite_ml_background_cutouts(pick.graph, pick.keep, &ml_ids)?;
     let recipe = Recipe::from_doc_with_extensions(
         name,
         description,
@@ -1453,5 +1503,228 @@ mod tests {
         let plain_json: serde_json::Value = serde_json::from_slice(&plain_bytes).unwrap();
         assert_eq!(plain_json["schema"], json!(1));
         assert!(plain_json.get("preSteps").is_none());
+    }
+
+    /// M32a tri-review #5・#6：背景削除書き換えは `enabled == true && opacity == 1.0` 限定、
+    /// 画像固有 `params_json`・複数生成器ハッシュ衝突は明示エラーで拒否する。
+    #[test]
+    fn ml_extraction_rejects_partial_opacity_disabled_params_and_ambiguous_generators() {
+        use kura_engine::doc::{FormatChoice, InputSlot};
+
+        use crate::edit::ml_assets::{NewMlAsset, register_png};
+
+        let env = Env::new();
+        let rt = runtime(&env);
+        let mask_png = {
+            use kura_engine::NoMonitor;
+            use kura_engine::codec::CodecSet;
+            use kura_engine::value::{Image, ImageMeta, PixelFormat, Raster, Value};
+            use std::sync::Arc;
+
+            let px = Raster::from_rows(1, 1, PixelFormat::Gray8, None, &[255]).unwrap();
+            let val = Value::Image(Arc::new(Image {
+                px,
+                meta: ImageMeta::default(),
+            }));
+            CodecSet::pinned()
+                .encode_bytes(&val, "png", &json!({}), &NoMonitor)
+                .unwrap()
+                .0
+        };
+        let hit = register_png(
+            &env.lib,
+            &mask_png,
+            &NewMlAsset {
+                generator: "vision.foreground/1",
+                params_json: "{}",
+                input_digest: [0x31; 32],
+                input_key: [0x32; 32],
+                os_version: "macOS 26",
+                compute_device: "Apple Vision",
+            },
+        )
+        .unwrap();
+        let mask_hash = kura_engine::Digest(hit.record.hash);
+        drop(hit);
+
+        let build_cutout = |opacity: f64, enabled: bool| {
+            let mut g = Graph::new_single();
+            g.inputs.push(InputSlot {
+                id: InputId(1),
+                role: InputRole::Fixed { hash: mask_hash },
+                decode: kura_engine::doc::DecodeOptions::default(),
+            });
+            g.nodes.push(Node {
+                id: NodeId(1),
+                op: "image.blank".into(),
+                v: 1,
+                params: json!({ "width": 64, "height": 64, "color": [0, 0, 0, 0] }),
+                inputs: Vec::new(),
+                seed: 0,
+                enabled: true,
+                meta: None,
+            });
+            g.nodes.push(Node {
+                id: NodeId(2),
+                op: "layer.blend".into(),
+                v: 1,
+                params: json!({ "mode": "normal", "composite": "over", "opacity": opacity, "offset": { "x": 0, "y": 0 } }),
+                inputs: vec![
+                    PortRef::Node { id: NodeId(1) },
+                    PortRef::Input { id: InputId(0) },
+                    PortRef::Input { id: InputId(1) },
+                ],
+                seed: 0,
+                enabled,
+                meta: None,
+            });
+            g.next_id = 3;
+            g.outputs[0].from = PortRef::Node { id: NodeId(2) };
+            g.outputs[0].format = FormatChoice::To {
+                format: "png".into(),
+                options: json!({}),
+            };
+            g
+        };
+
+        // 1. opacity < 1.0 は拒否
+        let g_half = build_cutout(0.5, true);
+        assert!(
+            create_from_editor(
+                env.lib.db(),
+                &rt,
+                "半透明",
+                "",
+                EditorPick {
+                    graph: &g_half,
+                    keep: &[NodeId(1), NodeId(2)],
+                    with_format: true,
+                    bindings: Vec::new(),
+                    pre_steps: Vec::new(),
+                },
+            )
+            .is_err()
+        );
+
+        // 2. enabled == false は拒否
+        let g_off = build_cutout(1.0, false);
+        assert!(
+            create_from_editor(
+                env.lib.db(),
+                &rt,
+                "無効",
+                "",
+                EditorPick {
+                    graph: &g_off,
+                    keep: &[NodeId(1), NodeId(2)],
+                    with_format: true,
+                    bindings: Vec::new(),
+                    pre_steps: Vec::new(),
+                },
+            )
+            .is_err()
+        );
+
+        // 3. 同一 PNG ハッシュを別生成器（vision.person/1）でも登録 → 曖昧なので拒否
+        let _hit2 = register_png(
+            &env.lib,
+            &mask_png,
+            &NewMlAsset {
+                generator: "vision.person/1",
+                params_json: "{}",
+                input_digest: [0x33; 32],
+                input_key: [0x34; 32],
+                os_version: "macOS 26",
+                compute_device: "Apple Vision",
+            },
+        )
+        .unwrap();
+        let g_ok = build_cutout(1.0, true);
+        assert!(
+            create_from_editor(
+                env.lib.db(),
+                &rt,
+                "曖昧生成器",
+                "",
+                EditorPick {
+                    graph: &g_ok,
+                    keep: &[NodeId(1), NodeId(2)],
+                    with_format: true,
+                    bindings: Vec::new(),
+                    pre_steps: Vec::new(),
+                },
+            )
+            .is_err()
+        );
+
+        // 4. 非空 params_json を持つ ML アセットは画像固有パラメータとして拒否
+        let mask_png2 = {
+            use kura_engine::NoMonitor;
+            use kura_engine::codec::CodecSet;
+            use kura_engine::value::{Image, ImageMeta, PixelFormat, Raster, Value};
+            use std::sync::Arc;
+
+            let px = Raster::from_rows(1, 1, PixelFormat::Gray8, None, &[200]).unwrap();
+            let val = Value::Image(Arc::new(Image {
+                px,
+                meta: ImageMeta::default(),
+            }));
+            CodecSet::pinned()
+                .encode_bytes(&val, "png", &json!({}), &NoMonitor)
+                .unwrap()
+                .0
+        };
+        let hit3 = register_png(
+            &env.lib,
+            &mask_png2,
+            &NewMlAsset {
+                generator: "vision.foreground/1",
+                params_json: r#"{"offset":[12,34]}"#,
+                input_digest: [0x35; 32],
+                input_key: [0x36; 32],
+                os_version: "macOS 26",
+                compute_device: "Apple Vision",
+            },
+        )
+        .unwrap();
+        let mask_hash3 = kura_engine::Digest(hit3.record.hash);
+        drop(hit3);
+        let mut g_param = Graph::new_single();
+        g_param.inputs.push(InputSlot {
+            id: InputId(1),
+            role: InputRole::Fixed { hash: mask_hash3 },
+            decode: kura_engine::doc::DecodeOptions::default(),
+        });
+        g_param.nodes.push(Node {
+            id: NodeId(1),
+            op: "mask.erase".into(),
+            v: 1,
+            params: json!({ "opacity": 1.0 }),
+            inputs: vec![
+                PortRef::Input { id: InputId(0) },
+                PortRef::Input { id: InputId(1) },
+            ],
+            seed: 0,
+            enabled: true,
+            meta: None,
+        });
+        g_param.next_id = 2;
+        g_param.outputs[0].from = PortRef::Node { id: NodeId(1) };
+        assert!(
+            create_from_editor(
+                env.lib.db(),
+                &rt,
+                "固有引数",
+                "",
+                EditorPick {
+                    graph: &g_param,
+                    keep: &[NodeId(1)],
+                    with_format: true,
+                    bindings: Vec::new(),
+                    pre_steps: Vec::new(),
+                },
+            )
+            .is_err()
+        );
     }
 }

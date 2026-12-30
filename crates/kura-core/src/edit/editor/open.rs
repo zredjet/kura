@@ -489,7 +489,14 @@ fn resolve_sample_bindings(
     use kura_engine::recipe::{BindError, Binding, Recipe};
 
     let base_single = Graph::new_single();
-    match engine.instantiate(&base_single, recipe, shapes, facts) {
+    let instantiate = |r: &Recipe| {
+        if r.has_pre_steps() && !r.has_ml_inputs() {
+            engine.instantiate_with_inputs(&base_single, r, shapes, facts, &[], &[])
+        } else {
+            engine.instantiate(&base_single, r, shapes, facts)
+        }
+    };
+    match instantiate(recipe) {
         Ok(inst) => {
             let records = build_bound_records(composed, &inst.bound);
             return (inst.graph, records);
@@ -528,19 +535,13 @@ fn resolve_sample_bindings(
         }
         let mut with_group = accepted.clone();
         with_group.extend(mine.iter().cloned());
-        if engine
-            .instantiate(&base_single, &probe(with_group), shapes, facts)
-            .is_ok()
-        {
+        if instantiate(&probe(with_group)).is_ok() {
             accepted.extend(mine);
         } else if mine.len() > 1 {
             for b in mine {
                 let mut with_one = accepted.clone();
                 with_one.push(b.clone());
-                if engine
-                    .instantiate(&base_single, &probe(with_one), shapes, facts)
-                    .is_ok()
-                {
+                if instantiate(&probe(with_one)).is_ok() {
                     accepted.push(b);
                 }
             }
@@ -549,7 +550,7 @@ fn resolve_sample_bindings(
     if accepted.is_empty() {
         return (composed.clone(), Vec::new());
     }
-    match engine.instantiate(&base_single, &probe(accepted), shapes, facts) {
+    match instantiate(&probe(accepted)) {
         Ok(inst) => {
             let records = build_bound_records(composed, &inst.bound);
             (inst.graph, records)

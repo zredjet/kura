@@ -2564,6 +2564,53 @@ fn recipe_sample_ignores_saved_edits_and_refuses_merge_and_pending() {
         1,
         "pre_steps が見本編集へ引き継がれる"
     );
+
+    // M32a tri-review #8：pre_steps ＋ 時間結び付け（10 ms）のレシピを 96 kHz 見本で開くと 960 フレームに解決される。
+    let mut trim_g = kura_engine::doc::Graph::new_single();
+    trim_g
+        .push_linear("audio.trim", 1, json!({ "start": 480, "end": null }), 0)
+        .unwrap();
+    let trim_recipe = kura_engine::recipe::Recipe {
+        name: "無音トリム＋10ms開始".into(),
+        description: String::new(),
+        kind: kura_engine::recipe::RecipeKind::Each,
+        graph: trim_g,
+        bindings: vec![kura_engine::recipe::Binding {
+            node: NodeId(1),
+            param: "start".into(),
+            part: None,
+            from: kura_engine::recipe::Source::Time {
+                ms: 10,
+                anchor: kura_engine::recipe::TimeAnchor::Start,
+            },
+        }],
+        ml_inputs: Vec::new(),
+        pre_steps: vec![kura_engine::recipe::PreAnalysisStep::AudioTrimSilence {
+            threshold_db: -60.0,
+            min_silence_ms: 100,
+            pad_ms: 10,
+        }],
+    };
+    let trim_id = env
+        .lib
+        .db()
+        .write(move |tx| crate::edit::recipes::insert(tx, &trim_recipe, 10))
+        .unwrap();
+    let wav96 = add_wav(&env.lib, 96_000, 96_000);
+    let opened96 = open_recipe(&env.env(), &req(wav96), trim_id).unwrap();
+    let trim_node = opened96
+        .outcome
+        .doc
+        .nodes
+        .iter()
+        .find(|n| n.op == "audio.trim")
+        .unwrap();
+    assert_eq!(
+        trim_node.params["start"],
+        json!(960),
+        "96 kHz 見本で 10 ms = 960 フレームへ解決されること"
+    );
+    close(&env.engine, &opened96.session);
 }
 
 /// M19 段 5：［自動］（`Step::AutoAdjust`）が `adjust.levels` / `adjust.white_balance` の入力 0 を等倍で解析して
@@ -4453,6 +4500,27 @@ fn m19_stage7_apply_preset_mid_insert_bindings_and_guards() {
         "レシピ見本モードでは ApplyPreset を拒否すること"
     );
     close(&env.engine, &sample_opened.session);
+
+    // M32a tri-review #11：apply_preset は schema: 2（ml_inputs / pre_steps 付き）レシピを明示エラーで拒否する
+    let v2_ml = crate::edit::starter_recipes::import_starter(
+        env.lib.db(),
+        &env.engine.runtime().unwrap().clone(),
+        "subject-cutout-trim-png",
+    )
+    .unwrap();
+    let opened_v2 = env.open(id);
+    let v2_rej = env.step(
+        &opened_v2.session,
+        vec![Step::ApplyPreset {
+            recipe_id: v2_ml.id,
+            at: 0,
+        }],
+    );
+    assert!(
+        v2_rej.rejected.is_some(),
+        "ML 入力付き v2 レシピはプリセット適用を拒否すること"
+    );
+    close(&env.engine, &opened_v2.session);
 }
 
 /// M19 段 7 修正（Major 2）：`detect_horizon` の極小画像（`7×7`）・細長バナー（`4000×12`）・`trim_alpha` 後 `< 8px` は

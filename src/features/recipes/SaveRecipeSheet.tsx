@@ -173,12 +173,9 @@ export function SaveRecipeSheet({
   );
   const isLayerExcluded = useMemo(
     () => (it: (typeof saveItems)[number]) => {
+      if (hasFixedInput(it.memberIds)) return true;
       if (isMlLayerUnit(it.memberIds)) return false;
-      return (
-        hasFixedInput(it.memberIds) ||
-        it.primaryOp === 'image.blank' ||
-        it.primaryOp === 'layer.blend'
-      );
+      return it.primaryOp === 'image.blank' || it.primaryOp === 'layer.blend';
     },
     [hasFixedInput, isMlLayerUnit],
   );
@@ -234,9 +231,12 @@ export function SaveRecipeSheet({
     return { rate: n?.inRate ?? sourceRate, length: n?.inFrames ?? null };
   };
   const isAudioDoc = sourceRate !== null;
-  const [audioTrimSilence, setAudioTrimSilence] = useState(
-    () => recipe?.preSteps?.some((p) => p.type === 'audioTrimSilence') ?? false,
+  const existingSilenceStep = useMemo(
+    () => recipe?.preSteps?.find((p) => p.type === 'audioTrimSilence') ?? null,
+    [recipe?.preSteps],
   );
+  const effectiveSilenceStep = existingSilenceStep ?? DEFAULT_AUDIO_TRIM_PRE_STEP;
+  const [audioTrimSilence, setAudioTrimSilence] = useState(() => existingSilenceStep !== null);
   const keptMlGenerators = useMemo(() => {
     const out: string[] = [];
     const seen = new Set<string>();
@@ -292,7 +292,7 @@ export function SaveRecipeSheet({
 
   const submit = async () => {
     if (busy || !session) return;
-    const preSteps = isAudioDoc && audioTrimSilence ? [DEFAULT_AUDIO_TRIM_PRE_STEP] : [];
+    const preSteps = isAudioDoc && audioTrimSilence ? [effectiveSilenceStep] : [];
     const hasAudioPreOnly = preSteps.length > 0 && withFormat && format !== null;
     if (keep.length === 0 && !hasAudioPreOnly) {
       setError(t.noOps);
@@ -308,8 +308,10 @@ export function SaveRecipeSheet({
       setError(t.secondsInvalid(invalid));
       return;
     }
+    const capturedSession = session;
+    const capturedRev = useEditorStore.getState().status?.rev ?? null;
     const pick = {
-      session,
+      session: capturedSession,
       keep: doc.order.filter((id) => keep.includes(id)),
       withFormat: withFormat && format !== null,
       bindings,
@@ -320,19 +322,35 @@ export function SaveRecipeSheet({
     try {
       if (recipe) {
         await replaceRecipe(recipe.id, pick);
+        const cur = useEditorStore.getState();
+        if (cur.session !== capturedSession || (cur.status?.rev ?? null) !== capturedRev) {
+          void useRecipeStore.getState().load();
+          return;
+        }
         notify(ja.recipes.replaced(recipe.name));
       } else {
         await createRecipe(trimmed, description, pick);
+        const cur = useEditorStore.getState();
+        if (cur.session !== capturedSession || (cur.status?.rev ?? null) !== capturedRev) {
+          void useRecipeStore.getState().load();
+          return;
+        }
         notify(ja.recipes.saved(trimmed));
       }
       void useRecipeStore.getState().load();
-      recipeSaved(closeAfter, {
-        bindings,
-        withFormat: pick.withFormat,
-        preSteps: pick.preSteps,
-        format,
-      });
+      recipeSaved(
+        closeAfter,
+        {
+          bindings,
+          withFormat: pick.withFormat,
+          preSteps: pick.preSteps,
+          format,
+        },
+        capturedSession,
+      );
     } catch (e) {
+      const cur = useEditorStore.getState();
+      if (cur.session !== capturedSession || (cur.status?.rev ?? null) !== capturedRev) return;
       setError(e instanceof Error ? e.message : String(e));
       setBusy(false);
     }
@@ -428,7 +446,9 @@ export function SaveRecipeSheet({
                 checked={audioTrimSilence}
                 onChange={(e) => setAudioTrimSilence(e.target.checked)}
               />
-              <span className={styles.checkName}>{t.audioTrimSilence}</span>
+              <span className={styles.checkName}>
+                {t.audioTrimSilence(effectiveSilenceStep.thresholdDb, effectiveSilenceStep.padMs)}
+              </span>
               <span className={styles.checkSummary}>{t.audioTrimSilenceHint}</span>
             </label>
           )}

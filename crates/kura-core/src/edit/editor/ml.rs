@@ -654,13 +654,14 @@ where
         return Ok(ResolvedMask::Superseded);
     }
 
-    // 1. キャッシュ照合（ingest_guard → BlobPin → Db::write。State 錠は非保持）
-    if let Some(hit) = ml_assets::lookup_cached(
+    // 1. キャッシュ照合（ingest_guard → BlobPin → Db::write。State 錠・Arbiter・ML 予算は非保持。実ファイル整合性も検証）
+    if let Some(hit) = ml_assets::lookup_cached_verified(
         &editor.library,
         &prepared.input_digest,
         generator.as_str(),
         &prepared.params_json,
         &prepared.input_key,
+        Some((prepared.canvas_w, prepared.canvas_h)),
     )? {
         if mon.canceled() {
             drop(hit.pin);
@@ -710,12 +711,23 @@ where
         })));
     }
 
-    // 2. キャッシュミス：働き手提供元と親側 NFR-17 ピーク枠を確保してから起動する
+    // 2. キャッシュミス：統一ロック順（MlArbiter → MemoryBudget）で取得し、AB-BA デッドロックを防ぐ（M32a）。
     let Some(provider) = provider else {
         return Err(EditorError::Unavailable(
             "この環境では機械学習のマスク生成に対応していません".into(),
         ));
     };
+    let ml_slot = match arbiter.acquire(MlPriority::Interactive, mon) {
+        Ok(guard) => guard,
+        Err(MlWorkerError::Canceled) => return Ok(ResolvedMask::Canceled),
+        Err(err) => return Err(worker_err_to_editor(err)),
+    };
+    if mon.canceled() {
+        return Ok(ResolvedMask::Canceled);
+    }
+    if !pre_register_check()? {
+        return Ok(ResolvedMask::Superseded);
+    }
     let needs_embed = prepared.body_offset != IPoint { x: 0, y: 0 }
         || prepared.target_w != prepared.canvas_w
         || prepared.target_h != prepared.canvas_h;
@@ -759,19 +771,10 @@ where
         rgba_premultiplied,
         staging_dir: editor.library.layout().staging_dir(),
     };
-    // アプリ全体の優先調停キュー（Editor = Interactive が待機中 Batch より先に枠を得る。M32a）。
-    let _ml_slot = match arbiter.acquire(MlPriority::Interactive, mon) {
-        Ok(guard) => guard,
-        Err(MlWorkerError::Canceled) => return Ok(ResolvedMask::Canceled),
-        Err(err) => return Err(worker_err_to_editor(err)),
-    };
-    if mon.canceled() {
-        return Ok(ResolvedMask::Canceled);
-    }
-    if !pre_register_check()? {
-        return Ok(ResolvedMask::Superseded);
-    }
-    let generated = match provider.generate_mask(req, mon) {
+    let generated_res = provider.generate_mask(req, mon);
+    // 推論完了直後に Arbiter 枠を解放し、埋込・復号・台帳登録を跨いで排他枠を保持しない
+    drop(ml_slot);
+    let generated = match generated_res {
         Ok(MlMaskOutcome::Generated(g)) => g,
         Ok(MlMaskOutcome::Empty) => return Ok(ResolvedMask::Empty),
         Err(MlWorkerError::Canceled) => return Ok(ResolvedMask::Canceled),

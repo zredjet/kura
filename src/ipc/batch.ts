@@ -11,7 +11,7 @@ import {
   type BatchPrecheckDto,
   type BatchPrecheckProgress,
   type BatchRequestDto,
-  type BatchResultDto,
+  type BatchResultDto_Serialize,
   type BatchRowDto,
   type BoundExampleDto,
   commands,
@@ -30,6 +30,8 @@ import {
 } from './bindings';
 import { unwrap } from './result';
 
+export type BatchResultDto = BatchResultDto_Serialize;
+
 export type {
   Anchor,
   BatchActionDto,
@@ -38,7 +40,6 @@ export type {
   BatchPrecheckDto,
   BatchPrecheckProgress,
   BatchRequestDto,
-  BatchResultDto,
   BatchRowDto,
   BoundExampleDto,
   DiskEstimateDto,

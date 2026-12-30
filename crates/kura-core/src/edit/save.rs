@@ -975,6 +975,7 @@ mod revert;
 mod stream;
 mod unit;
 
+pub(crate) use read::{MultiInputSpec, MultiRead, read_multi_inputs};
 pub(crate) use retire::{After, Promote, commit_retired, link_inputs, promote_recorded};
 pub use revert::Verdict;
 pub(crate) use revert::{Reverted, verify_version};

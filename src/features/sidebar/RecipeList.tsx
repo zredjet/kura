@@ -28,7 +28,7 @@ export function recipeMenu(recipe: RecipeSummaryDto, rename: () => void): MenuEn
   return [
     {
       label: t.editWithSample,
-      disabled: recipe.kind !== 'each',
+      disabled: recipe.kind !== 'each' || recipe.mlInputs.length > 0,
       onSelect: () => void editRecipeWithSample(recipe.id),
     },
     'separator',

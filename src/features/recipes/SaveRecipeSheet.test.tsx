@@ -178,7 +178,7 @@ describe('SaveRecipeSheet（M32a ML・無音自動トリム）', () => {
 
     render(<SaveRecipeSheet closeAfter={null} />);
     const checkbox = screen.getByRole('checkbox', {
-      name: new RegExp(ja.saveRecipe.audioTrimSilence),
+      name: new RegExp(ja.saveRecipe.audioTrimSilence().replace(/[()]/g, '\\$&')),
     });
     fireEvent.click(checkbox);
     const nameInput = screen.getByLabelText(ja.saveRecipe.name);
@@ -198,5 +198,277 @@ describe('SaveRecipeSheet（M32a ML・無音自動トリム）', () => {
       );
     });
     expect(replaceRecipe).not.toHaveBeenCalled();
+  });
+
+  it('見本編集で既存のカスタム preSteps 値をラベルに表示し保存時も保持する', async () => {
+    const customStep = {
+      type: 'audioTrimSilence' as const,
+      thresholdDb: -48,
+      minSilenceMs: 250,
+      padMs: 35,
+    };
+    useEditorStore.setState({
+      phase: 'open',
+      session: 'sess-sample-audio',
+      kind: 'audio',
+      source: {
+        kind: 'audio',
+        width: 0,
+        height: 0,
+        frames: null,
+        format: 'wav',
+        audio: {
+          rate: 48_000,
+          channels: 2,
+          frames: 48_000,
+          bits: 32,
+          float: true,
+          loop: null,
+          decoder: 'wav-kura-dec/1',
+          lazy: true,
+        },
+      },
+      doc: {
+        order: [],
+        nodes: {},
+        outputs: [
+          {
+            id: 0,
+            from: { from: 'input', id: 0 },
+            format: { type: 'to', format: 'ogg', options: { quality: 5 } },
+            expand: { type: 'one' },
+          },
+        ],
+      },
+      recipe: {
+        id: 7,
+        name: 'カスタム無音',
+        description: '',
+        bindings: [],
+        withFormat: true,
+        preSteps: [customStep],
+        savedFormat: 'ogg',
+        savedHead: 1,
+      },
+      pendingSteps: false,
+      layersUnfolded: false,
+    });
+
+    render(<SaveRecipeSheet closeAfter={null} />);
+    const checkbox = screen.getByRole('checkbox', {
+      name: new RegExp(ja.saveRecipe.audioTrimSilence(-48, 35).replace(/[()]/g, '\\$&')),
+    });
+    expect(checkbox).toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: ja.saveRecipe.save }));
+
+    await waitFor(() => {
+      expect(replaceRecipe).toHaveBeenCalledWith(
+        7,
+        expect.objectContaining({
+          session: 'sess-sample-audio',
+          preSteps: [customStep],
+        }),
+      );
+    });
+  });
+
+  it('ML ユニットでも非 ML の fixedLayerIds メンバを含む場合は既定で除外する', () => {
+    const fixedNode: EditNodeDto = {
+      id: 1,
+      op: 'layer.blend',
+      v: 1,
+      enabled: true,
+      inputs: [
+        { from: 'input', id: 0 },
+        { from: 'input', id: 1 },
+      ],
+      params: { mode: 'normal', composite: 'over', opacity: 1, offset: { x: 0, y: 0 } },
+      log: null,
+    } as unknown as EditNodeDto;
+    const mlNode: EditNodeDto = {
+      id: 2,
+      op: 'mask.erase',
+      v: 1,
+      enabled: true,
+      inputs: [
+        { from: 'node', id: 1 },
+        { from: 'input', id: 2 },
+      ],
+      params: { opacity: 1 },
+      log: null,
+    } as unknown as EditNodeDto;
+    useEditorStore.setState({
+      phase: 'open',
+      session: 'sess-mixed',
+      kind: 'image',
+      source: { kind: 'image', width: 64, height: 64, frames: null, format: 'rgba8', audio: null },
+      doc: {
+        order: [1, 2],
+        nodes: { 1: fixedNode, 2: mlNode },
+        outputs: [
+          {
+            id: 0,
+            from: { from: 'node', id: 2 },
+            format: { type: 'to', format: 'png', options: {} },
+            expand: { type: 'one' },
+          },
+        ],
+      },
+      recipe: null,
+      pendingSteps: false,
+      layersUnfolded: false,
+    });
+    useImageStore.setState({
+      view: {
+        rev: 1,
+        level: 0,
+        fullWidth: 64,
+        fullHeight: 64,
+        frames: [],
+        format: 'rgba8',
+        colorSpace: 'srgb',
+        unmanagedColorProfile: null,
+        fallback: null,
+        nodes: [],
+        layers: {
+          layers: [
+            {
+              id: 1,
+              name: '固定画像',
+              kind: 'image',
+              visible: true,
+              opacity: 1,
+              mode: 'normal',
+              composite: 'over',
+              offset: { x: 0, y: 0 },
+              locked: false,
+              effectivelyLocked: false,
+              parentId: null,
+              depth: 0,
+              hasMask: false,
+              maskRef: null,
+              mlMaskGenerator: null,
+              fixedInput: 1,
+              effectsCount: 0,
+              text: null,
+              shape: null,
+              adjustOp: null,
+              blendClipped: false,
+              hasSelection: false,
+              isolated: false,
+              expanded: true,
+              childCount: 0,
+            },
+            {
+              id: 2,
+              name: 'ML 消し',
+              kind: 'image',
+              visible: true,
+              opacity: 1,
+              mode: 'normal',
+              composite: 'over',
+              offset: { x: 0, y: 0 },
+              locked: false,
+              effectivelyLocked: false,
+              parentId: null,
+              depth: 0,
+              hasMask: true,
+              maskRef: { node: 2, port: 1 },
+              mlMaskGenerator: 'vision.foreground/1',
+              fixedInput: null,
+              effectsCount: 0,
+              text: null,
+              shape: null,
+              adjustOp: null,
+              blendClipped: false,
+              hasSelection: false,
+              isolated: false,
+              expanded: true,
+              childCount: 0,
+            },
+          ],
+          canvas: { width: 64, height: 64 },
+        },
+      } as unknown as NonNullable<ReturnType<typeof useImageStore.getState>['view']>,
+    });
+
+    render(<SaveRecipeSheet closeAfter={null} />);
+    const checkboxes = screen.getAllByRole('checkbox');
+    // fixedInput: 1 のレイヤーは既定でチェックオフ
+    expect(checkboxes[0]).not.toBeChecked();
+  });
+
+  it('非同期保存完了時にセッションが切り替わっていれば旧セッション完了副作用を適用しない', async () => {
+    let resolveCreate!: (id: number) => void;
+    vi.mocked(createRecipe).mockImplementationOnce(
+      () => new Promise<number>((resolve) => (resolveCreate = resolve)),
+    );
+    const flip: EditNodeDto = {
+      id: 1,
+      op: 'image.flip',
+      v: 1,
+      enabled: true,
+      inputs: [{ from: 'input', id: 0 }],
+      params: { axis: 'horizontal' },
+      log: null,
+    } as unknown as EditNodeDto;
+    useEditorStore.setState({
+      phase: 'open',
+      session: 'sess-old',
+      status: {
+        rev: 1,
+        head: 1,
+        provisional: false,
+        canUndo: true,
+        canRedo: false,
+        dirty: true,
+        saving: 0,
+        needsReopen: false,
+      },
+      kind: 'image',
+      source: { kind: 'image', width: 64, height: 64, frames: null, format: 'rgba8', audio: null },
+      doc: {
+        order: [1],
+        nodes: { 1: flip },
+        outputs: [
+          {
+            id: 0,
+            from: { from: 'node', id: 1 },
+            format: { type: 'keep' },
+            expand: { type: 'one' },
+          },
+        ],
+      },
+      recipe: null,
+      sheet: { kind: 'saveRecipe', closeAfter: null },
+      pendingSteps: false,
+      layersUnfolded: false,
+    });
+
+    render(<SaveRecipeSheet closeAfter={null} />);
+    fireEvent.change(screen.getByLabelText(ja.saveRecipe.name), { target: { value: '反転' } });
+    fireEvent.click(screen.getByRole('button', { name: ja.saveRecipe.save }));
+    expect(createRecipe).toHaveBeenCalledTimes(1);
+
+    // 完了前に別セッションへ切り替える
+    useEditorStore.setState({
+      session: 'sess-new',
+      sheet: { kind: 'saveRecipe', closeAfter: null },
+      status: {
+        rev: 5,
+        head: 5,
+        provisional: false,
+        canUndo: true,
+        canRedo: false,
+        dirty: true,
+        saving: 0,
+        needsReopen: false,
+      },
+    });
+    resolveCreate(202);
+    await Promise.resolve();
+    await Promise.resolve();
+    // 新セッションのシートを旧セッションの完了で勝手に閉じない
+    expect(useEditorStore.getState().sheet).toEqual({ kind: 'saveRecipe', closeAfter: null });
   });
 });

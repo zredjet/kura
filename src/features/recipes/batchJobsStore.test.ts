@@ -48,6 +48,8 @@ const emptyResult: BatchResultDto = {
   state: 'running',
   action: { type: 'overwrite' },
   recipe: 'R',
+  mlInputs: [],
+  preSteps: [],
   includeDrafts: false,
   total: 0,
   groups: [],

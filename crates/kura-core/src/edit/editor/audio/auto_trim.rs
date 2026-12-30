@@ -175,6 +175,9 @@ fn shift_span(span: (u64, u64), start: u64, new_frames: u64) -> Option<(u64, u64
 
 /// 一括加工などの非対話経路向けに、`audio.silence` v1 を有界な窓（[`MEASURE_WINDOW_CHUNKS`] チャンク）で
 /// 流し走査して [`TrimDecision`] を返す（M32a。`Class::Bulk` 予算・`read_through`・`mon` 中断対応）。
+///
+/// 呼び出し元は事前に入力の常駐分 lease を保持せず、`resident_bytes` で渡すこと（単一の原子的確保で
+/// `est.peak + resident_bytes` を予約し、ネストした予算確保によるデッドロックを防ぐ）。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn scan_silence_bulk(
     runtime: &crate::edit::EngineRuntime,
@@ -191,6 +194,7 @@ pub(crate) fn scan_silence_bulk(
     threshold_db: f64,
     min_ms: u32,
     pad_ms: u32,
+    resident_bytes: u64,
     mon: &dyn Monitor,
 ) -> std::result::Result<TrimDecision, EngineError> {
     if total_frames == 0 {
@@ -213,12 +217,18 @@ pub(crate) fn scan_silence_bulk(
         let next = pos.saturating_add(window_frames).min(total_frames);
         let spans = Spans::one(pos, next);
         let spec = EstimateSpec::new(0)
-            .all_inputs(plan, Source::Lazy { resident: 0 })
+            .all_inputs(
+                plan,
+                Source::Lazy {
+                    resident: resident_bytes,
+                },
+            )
             .area(output, Area::samples(spans.clone()));
         let est = runtime.bulk(|e| e.estimate(plan, &spec, None))?;
+        let need = est.peak.max(resident_bytes);
         let _lease = runtime
             .budget()
-            .acquire(est.peak, kura_engine::budget::Class::Bulk, mon)?;
+            .acquire(need, kura_engine::budget::Class::Bulk, mon)?;
         let mut feed = SilenceFanFeed {
             fan: &mut fan,
             meta: &mut meta,

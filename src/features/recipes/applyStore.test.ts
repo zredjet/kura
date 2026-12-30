@@ -23,7 +23,7 @@ vi.mock('../../ipc/batch', () => ({
   cancelPrecheck: vi.fn(async () => null),
   onPrecheckProgress: vi.fn(async () => () => undefined),
   startBatch: vi.fn(async () => 42),
-  batchResult: vi.fn(async () => ({ recipe: '写しのレシピ' })),
+  batchResult: vi.fn(async () => ({ recipe: '写しのレシピ', mlInputs: [], preSteps: [] })),
 }));
 vi.mock('../../ipc/recipes', () => ({
   getRecipe: vi.fn(async (id: number) => ({
@@ -186,5 +186,42 @@ describe('applyStore', () => {
     await flush();
     expect(useApplyStore.getState().includeDrafts).toBe(true);
     expect(useApplyStore.getState().draftCount).toBe(1);
+  });
+
+  it('やり直し（source.type === job）でも batchResult の mlInputs / preSteps を維持する', async () => {
+    const batchMod = await import('../../ipc/batch');
+    const mlSlot = {
+      slot: 'subject_mask',
+      generator: 'vision.foreground/1',
+      paramsJson: {},
+      decode: {},
+    };
+    const preStep = {
+      type: 'audioTrimSilence' as const,
+      thresholdDb: -55,
+      minSilenceMs: 120,
+      padMs: 15,
+    };
+    vi.mocked(batchMod.batchResult).mockResolvedValueOnce({
+      job: 77,
+      state: 'done',
+      action: { type: 'overwrite' },
+      recipe: 'ML やり直し',
+      mlInputs: [mlSlot],
+      preSteps: [preStep],
+      includeDrafts: false,
+      total: 1,
+      groups: [],
+      created: [],
+      undoneBy: [],
+      undoAvailable: 0,
+      warnings: [],
+    });
+    vi.mocked(precheckBatch).mockResolvedValueOnce(precheck({ apply: [1], skips: [] }));
+    await openApply({ type: 'job', job: 77 }, [1], { retry: true });
+    const s = useApplyStore.getState();
+    expect(s.recipeName).toBe('ML やり直し');
+    expect(s.mlInputs).toEqual([mlSlot]);
+    expect(s.preSteps).toEqual([preStep]);
   });
 });

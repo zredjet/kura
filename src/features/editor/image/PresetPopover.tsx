@@ -23,7 +23,9 @@ export function isImagePresetRecipe(r: RecipeSummaryDto): boolean {
     r.kind === 'each' &&
     r.nodes > 0 &&
     r.ops.length > 0 &&
-    r.ops.every((op) => !op.startsWith('audio.'))
+    r.ops.every((op) => !op.startsWith('audio.')) &&
+    r.mlInputs.length === 0 &&
+    r.preSteps.length === 0
   );
 }
 

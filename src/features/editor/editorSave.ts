@@ -631,8 +631,10 @@ export function recipeSaved(
         : never
       : never;
   },
+  expectedSession?: string,
 ): void {
   const s = useEditorStore.getState();
+  if (expectedSession !== undefined && s.session !== expectedSession) return;
   useEditorStore.setState({
     sheet: null,
     // 保存した結び付け・形式・事前解析の選びを覚える（次に開く保存のシートはここから始める）

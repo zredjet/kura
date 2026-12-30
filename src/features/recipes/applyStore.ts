@@ -227,8 +227,8 @@ export async function openApply(
           })
         : batchResult(source.job).then((r) => ({
             name: r.recipe ?? ja.batch.unnamed,
-            mlInputs: [] as MlInputSlot[],
-            preSteps: [] as PreAnalysisStep[],
+            mlInputs: r.mlInputs,
+            preSteps: r.preSteps,
           })),
       expandEntries(entries),
     ]);

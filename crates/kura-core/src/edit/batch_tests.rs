@@ -74,6 +74,7 @@ type Row = (i64, String, Option<String>, Option<i64>, Option<i64>);
 struct Counting {
     files: AtomicUsize,
     barriers: AtomicUsize,
+    fail_barrier: AtomicBool,
     /// コミットするたびの、それまでの区切りの同期の回数。
     at_commit: Mutex<Vec<usize>>,
 }
@@ -86,6 +87,9 @@ impl Durability for Counting {
 
     fn barrier(&self, _file: &std::fs::File) -> std::io::Result<()> {
         self.barriers.fetch_add(1, Ordering::SeqCst);
+        if self.fail_barrier.load(Ordering::SeqCst) {
+            return Err(std::io::Error::other("injected barrier failure"));
+        }
         Ok(())
     }
 }
@@ -5603,7 +5607,7 @@ fn ml_batch_cache_reuse_row_scoped_pins_and_precheck() {
     let leftover_pins: i64 = count(&env.lib, "SELECT count(*) FROM edit_job_blobs");
     assert_eq!(leftover_pins, 0);
 
-    // Row 0 コミットが行 1 のピンを消さないことを直接検証
+    // 本番ヘルパ release_batch_row_blobs が兄弟行 (row_ord=1) と単発保存 (-1) と edit_ml_assets キャッシュを保全すること
     let (blob_id,): (i64,) = env
         .lib
         .db()
@@ -5614,31 +5618,53 @@ fn ml_batch_cache_reuse_row_scoped_pins_and_precheck() {
             .map_err(Into::into)
         })
         .unwrap();
+    let ml_assets_before: i64 = count(&env.lib, "SELECT count(*) FROM edit_ml_assets");
     env.lib
         .db()
         .write(move |tx| {
             tx.execute(
-                "INSERT INTO edit_job_blobs (job_id, row_ord, blob_id) VALUES (?1, 0, ?2), (?1, 1, ?2)",
+                "INSERT INTO edit_job_blobs (job_id, row_ord, blob_id) VALUES (?1, -1, ?2), (?1, 0, ?2), (?1, 1, ?2)",
                 params![job.id, blob_id],
-            )?;
-            tx.execute(
-                "DELETE FROM edit_job_blobs WHERE job_id = ?1 AND row_ord = 0",
-                params![job.id],
             )?;
             Ok(())
         })
         .unwrap();
-    let still_pinned: Vec<i64> = env
+    super::batch::release_batch_row_blobs(&env.lib, job.id, 0, Vec::new());
+    let remaining_ords: Vec<i64> = env
         .lib
         .db()
         .read(|c| {
-            let mut stmt = c.prepare("SELECT row_ord FROM edit_job_blobs WHERE job_id = ?1")?;
+            let mut stmt =
+                c.prepare("SELECT row_ord FROM edit_job_blobs WHERE job_id = ?1 ORDER BY row_ord")?;
             Ok(stmt
                 .query_map([job.id], |r| r.get(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?)
         })
         .unwrap();
-    assert_eq!(still_pinned, vec![1]);
+    assert_eq!(remaining_ords, vec![-1, 1]);
+    assert_eq!(
+        count(&env.lib, "SELECT count(*) FROM edit_ml_assets"),
+        ml_assets_before,
+        "release_batch_row_blobs は一時停止・再試行に備えて edit_ml_assets を消さないこと"
+    );
+    // canceled_while_idle が row_ord >= 0 の残骸を清掃しつつ -1 ピンを保全すること
+    let handler = super::batch::BatchHandler::new(env.engine.clone());
+    env.lib
+        .db()
+        .write(move |tx| handler.canceled_while_idle(tx, job.id, "{}"))
+        .unwrap();
+    let after_cancel_ords: Vec<i64> = env
+        .lib
+        .db()
+        .read(|c| {
+            let mut stmt =
+                c.prepare("SELECT row_ord FROM edit_job_blobs WHERE job_id = ?1 ORDER BY row_ord")?;
+            Ok(stmt
+                .query_map([job.id], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .unwrap();
+    assert_eq!(after_cancel_ords, vec![-1]);
     env.lib
         .db()
         .write(move |tx| {
@@ -5856,4 +5882,589 @@ fn audio_trim_silence_batch_trims_passthrough_all_silent_and_streams_large_wav()
 
     assert_consistent(&env.lib);
     assert_consistent(&tight.lib);
+}
+
+/// M32a tri-review #1・#2：
+/// - 予算不足（Batch 推論要求 > 予算全体）がハングせずエラーで失敗すること
+/// - Batch ML 待機/実行中に Editor の Interactive ML が並行実行されてデッドロックしないこと
+#[test]
+fn ml_batch_budget_overflow_fails_promptly_and_no_deadlock_with_editor() {
+    use super::starter_recipes;
+
+    // 1. 極小予算（1024 B）ではハングせず失敗で抜けること
+    let (provider, _) = FakeBatchMlProvider::fixed_box();
+    let tiny = BatchEnv::with_ml(Arc::new(provider), Hooks::default(), Some(1024));
+    let (item, _) = tiny.png(301);
+    let rt = tiny.engine.runtime().unwrap().clone();
+    let rec =
+        starter_recipes::import_starter(tiny.lib.db(), &rt, "subject-cutout-trim-png").unwrap();
+    let job = tiny.run(rec.id, &[item], BatchMode::Overwrite);
+    assert_done(&job);
+    assert_eq!(
+        env_row_state(&tiny, job.id, item),
+        "failed",
+        "予算超過はハングせず failed になること"
+    );
+
+    // 2. Batch が Arbiter を保持していないタイミングで Editor が Interactive 優先で完了し、
+    //    予算圧迫下でも AB-BA デッドロックしないこと（Batch の generate_mask が Arbiter 解放を同期確認）
+    let (batch_provider, _calls) = FakeBatchMlProvider::fixed_box();
+    let env = BatchEnv::with_ml(Arc::new(batch_provider), Hooks::default(), Some(4 << 20));
+    let (img_a, _) = env.png(302);
+    let (img_b, _) = env.png(303);
+    let rt_env = env.engine.runtime().unwrap().clone();
+    let rec_env =
+        starter_recipes::import_starter(env.lib.db(), &rt_env, "subject-cutout-trim-png").unwrap();
+    let arbiter = env.engine.ml_arbiter();
+    let held_bulk = arbiter
+        .acquire(super::services::MlPriority::Bulk, &NoMonitor)
+        .unwrap();
+    let budget_clone = rt_env.budget().clone();
+    let rec_id = rec_env.id;
+    let jobs_clone = env.jobs.clone();
+    let lib_clone = env.lib.clone();
+    let engine_clone = env.engine.clone();
+    let batch_thread = std::thread::spawn(move || {
+        start_batch(
+            lib_clone.db(),
+            &jobs_clone,
+            &engine_clone,
+            &BatchRequest {
+                source: RecipeSource::Recipe(rec_id),
+                items: vec![img_a, img_b],
+                mode: BatchMode::Overwrite,
+                include_drafts: false,
+            },
+        )
+        .unwrap()
+    });
+    std::thread::sleep(Duration::from_millis(80));
+    // Batch が Arbiter 待機中に MemoryBudget を一切握っていないことを検証（全量 4 MiB を即確保可能）
+    let whole_budget = budget_clone
+        .try_acquire(4 << 20, kura_engine::budget::Class::Interactive)
+        .expect("Batch は Arbiter 待機中に MemoryBudget を保持していないこと");
+    drop(whole_budget);
+    drop(held_bulk);
+    let jid = batch_thread.join().unwrap();
+    assert!(env.jobs.wait_idle(WAIT));
+    let j = env.jobs.get(jid).unwrap();
+    assert_done(&j);
+    assert_consistent(&env.lib);
+}
+
+fn env_row_state(env: &BatchEnv, job_id: i64, item_id: i64) -> String {
+    env.rows(job_id)
+        .into_iter()
+        .find(|r| r.0 == item_id)
+        .map(|r| r.1)
+        .unwrap()
+}
+
+/// M32a tri-review #3：`commit_group` の barrier 失敗・クラッシュ再開（`decoding = 1` ＋ 残骸 `edit_job_blobs`）でも
+/// 行スコープピン（`row_ord >= 0`）が漏れなく解放され、単発保存 `-1` ピンと `edit_ml_assets` キャッシュが残ること。
+#[test]
+fn ml_batch_barrier_failure_and_crash_resume_release_pins_without_leaks() {
+    use super::starter_recipes;
+
+    let (provider, _) = FakeBatchMlProvider::fixed_box();
+    let env = BatchEnv::with_ml(Arc::new(provider), Hooks::default(), None);
+    let (item_a, _) = env.png(311);
+    let (item_b, _) = env.png(312);
+    let rt = env.engine.runtime().unwrap().clone();
+    let rec =
+        starter_recipes::import_starter(env.lib.db(), &rt, "subject-cutout-trim-png").unwrap();
+
+    // 1. 本番 commit_group で barrier 失敗を起こす → GroupPins::drop で残全行の edit_job_blobs が解放される
+    env.durability.fail_barrier.store(true, Ordering::SeqCst);
+    let failed_job = env.run(rec.id, &[item_a, item_b], BatchMode::Overwrite);
+    env.durability.fail_barrier.store(false, Ordering::SeqCst);
+    assert_eq!(failed_job.state, JobState::Failed);
+    assert_eq!(
+        count(
+            &env.lib,
+            "SELECT count(*) FROM edit_job_blobs WHERE row_ord >= 0"
+        ),
+        0,
+        "barrier 失敗後に row_ord >= 0 のピンが残っていないこと"
+    );
+    assert!(
+        count(&env.lib, "SELECT count(*) FROM edit_ml_assets") >= 1,
+        "キャッシュは保持されること"
+    );
+
+    // 2. クラッシュ後の再開（decoding = 1 ＋ 残骸 row_ord >= 0）で清掃＆Crashed 化され、正常行は完了すること
+    let stopped = BatchEnv::build_with_runtime(
+        None,
+        None,
+        false,
+        Hooks::default(),
+        None,
+        Some(1),
+        Some(Arc::new(FakeBatchMlProvider::fixed_box().0)),
+    );
+    let (s_a, _) = stopped.png(313);
+    let (s_b, _) = stopped.png(314);
+    let s_rt = stopped.engine.runtime().unwrap().clone();
+    let s_rec = starter_recipes::import_starter(stopped.lib.db(), &s_rt, "subject-cutout-trim-png")
+        .unwrap();
+    let crash_job_id = start_batch(
+        stopped.lib.db(),
+        &stopped.jobs,
+        &stopped.engine,
+        &BatchRequest {
+            source: RecipeSource::Recipe(s_rec.id),
+            items: vec![s_a, s_b],
+            mode: BatchMode::Overwrite,
+            include_drafts: false,
+        },
+    )
+    .unwrap();
+    let (orig_blob,): (i64,) = stopped
+        .lib
+        .db()
+        .read(|c| {
+            c.query_row("SELECT id FROM blobs LIMIT 1", [], |r| Ok((r.get(0)?,)))
+                .map_err(Into::into)
+        })
+        .unwrap();
+    stopped
+        .lib
+        .db()
+        .write(move |tx| {
+            tx.execute(
+                "UPDATE batch_items SET decoding = 1 WHERE job_id = ?1 AND ord = 0",
+                [crash_job_id],
+            )?;
+            tx.execute(
+                "INSERT INTO edit_job_blobs (job_id, row_ord, blob_id) VALUES (?1, 0, ?2)",
+                params![crash_job_id, orig_blob],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let _ = stopped.jobs.start();
+    assert!(stopped.jobs.wait_idle(WAIT));
+    let resumed = stopped.jobs.get(crash_job_id).unwrap();
+    assert_done(&resumed);
+    assert_eq!(env_row_state(&stopped, crash_job_id, s_a), "failed");
+    assert_eq!(env_row_state(&stopped, crash_job_id, s_b), "saved");
+    assert_eq!(
+        count(
+            &stopped.lib,
+            "SELECT count(*) FROM edit_job_blobs WHERE row_ord >= 0"
+        ),
+        0,
+        "再開後にクラッシュ残骸 edit_job_blobs が清掃されていること"
+    );
+    assert_consistent(&env.lib);
+    assert_consistent(&stopped.lib);
+}
+
+/// M32a tri-review #4：
+/// - Batch ML 適用後（トリムなし）のアイテムを Editor で開くと `ml_mask_stale == false` であること
+/// - 破損したキャッシュ PNG は `lookup_cached_verified` で無効化され再推論に回ること
+#[test]
+fn ml_batch_matches_editor_input_key_and_invalidates_corrupt_cache() {
+    let (provider, calls) = FakeBatchMlProvider::fixed_box();
+    let env = BatchEnv::with_ml(Arc::new(provider), Hooks::default(), None);
+    let (item_a, png_a) = env.png(321);
+    let (item_b, _) = add_item(
+        &env.lib,
+        &{
+            let mut out = Vec::with_capacity(png_a.len() + 16);
+            let split = png_a.len() - 12;
+            out.extend_from_slice(&png_a[..split]);
+            let data = b"c\0x";
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            out.extend_from_slice(b"tEXt");
+            out.extend_from_slice(data);
+            let mut crc = 0xffff_ffffu32;
+            for &b in &out[out.len() - 4 - data.len()..] {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    crc = if crc & 1 != 0 {
+                        (crc >> 1) ^ 0xedb8_8320
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            out.extend_from_slice(&(!crc).to_be_bytes());
+            out.extend_from_slice(&png_a[split..]);
+            out
+        },
+        "png",
+        "複製",
+    );
+
+    // トリムなしの ML 背景切り抜きレシピ（image.blank + layer.blend → mask.refine + mask.erase）
+    let mut g = Graph::new_single();
+    let slot_digest = kura_engine::recipe::ml_slot_digest("subject_mask");
+    g.inputs.push(kura_engine::doc::InputSlot {
+        id: InputId(1),
+        role: kura_engine::doc::InputRole::Fixed { hash: slot_digest },
+        decode: DecodeOptions::default(),
+    });
+    g.nodes.push(kura_engine::doc::Node {
+        id: NodeId(1),
+        op: "mask.erase".into(),
+        v: 1,
+        params: json!({ "opacity": 1.0 }),
+        inputs: vec![
+            kura_engine::doc::PortRef::Input { id: InputId(0) },
+            kura_engine::doc::PortRef::Input { id: InputId(1) },
+        ],
+        seed: 0,
+        enabled: true,
+        meta: None,
+    });
+    g.next_id = 2;
+    g.outputs[0].from = kura_engine::doc::PortRef::Node { id: NodeId(1) };
+    let recipe = kura_engine::recipe::Recipe {
+        name: "ML 消し".into(),
+        description: String::new(),
+        kind: kura_engine::recipe::RecipeKind::Each,
+        graph: g,
+        bindings: Vec::new(),
+        ml_inputs: vec![kura_engine::recipe::MlInputSlot {
+            slot: "subject_mask".into(),
+            generator: "vision.foreground/1".into(),
+            params_json: json!({}),
+            decode: DecodeOptions::default(),
+        }],
+        pre_steps: Vec::new(),
+    };
+    let rec_id = env
+        .lib
+        .db()
+        .write(move |tx| recipes::insert(tx, &recipe, 1))
+        .unwrap();
+
+    let job1 = env.run(rec_id, &[item_a], BatchMode::Overwrite);
+    assert_done(&job1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // Editor で開いて ml_mask_stale == Some(false) を確認（Batch と Editor の input_key 一致）
+    let eenv = super::editor::EditorEnv {
+        library: &env.lib,
+        jobs: &env.jobs,
+        engine: &env.engine,
+    };
+    let opened = super::editor::open(
+        &eenv,
+        &super::editor::OpenRequest {
+            item_id: item_a,
+            viewport: super::editor::Viewport::whole(),
+            from_draft: false,
+            flatten_layers: false,
+        },
+    )
+    .unwrap();
+    if let super::editor::ViewOutcome::Shown(super::editor::ViewInfo::Image(iv)) =
+        opened.outcome.view
+    {
+        let ml_layer = iv
+            .layers
+            .as_ref()
+            .and_then(|t| t.layers.iter().find(|l| l.ml_mask_generator.is_some()));
+        assert!(
+            ml_layer.is_some(),
+            "ML マスク由来レイヤーが認識されること: {:?}",
+            iv.layers
+        );
+        assert!(
+            !ml_layer.unwrap().ml_mask_stale,
+            "Batch の input_key が Editor と一致し ml_mask_stale が false であること"
+        );
+    }
+    super::editor::close(&env.engine, &opened.session);
+
+    // キャッシュ PNG 実ファイルを破損させ、同画素 item_b へ実行 → 無効化されて再推論される
+    let (mask_hash, mask_ext): (Vec<u8>, String) = env
+        .lib
+        .db()
+        .read(|c| {
+            c.query_row(
+                "SELECT b.hash, b.ext FROM edit_ml_assets a JOIN blobs b ON b.id = a.blob_id LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(Into::into)
+        })
+        .unwrap();
+    let h: [u8; 32] = mask_hash.try_into().unwrap();
+    let mask_path = env.lib.layout().content_path(&h, &mask_ext);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&mask_path, std::fs::Permissions::from_mode(0o644));
+    }
+    std::fs::write(&mask_path, b"corrupt-png-bytes").unwrap();
+
+    let job2 = env.run(rec_id, &[item_b], BatchMode::Overwrite);
+    assert_done(&job2);
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "破損キャッシュ PNG は無効化され再推論が走ること"
+    );
+}
+
+/// M32a tri-review #10：
+/// - 既存 Gray8 Fixed マスクを持つ編集済み RGBA 画像への ML レシピ precheck が NotApplicable にならず通る
+/// - 64MP 超画像は NotApplicable として拒否される
+/// - 上書き＋AudioTrimSilence＋loop_range 設定済み音声で Loss::Settings が警告される
+/// - AudioTrimSilence＋NoLength（MP3＋終わりからの秒）で両方の note が保持される
+#[test]
+fn ml_batch_precheck_existing_fixed_mask_over_64mp_and_audio_notes() {
+    use super::starter_recipes;
+
+    let env = BatchEnv::new();
+    let rt = env.engine.runtime().unwrap().clone();
+    let ml_rec =
+        starter_recipes::import_starter(env.lib.db(), &rt, "subject-cutout-trim-png").unwrap();
+
+    // 1. 既存 Gray8 Fixed マスクを持つ編集済み RGBA 画像
+    let (edited, _) = env.png(331);
+    let (ew, eh): (u32, u32) = env
+        .lib
+        .db()
+        .read(|c| {
+            c.query_row(
+                "SELECT width, height FROM items WHERE id = ?1",
+                [edited],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(Into::into)
+        })
+        .unwrap();
+    let gray_png = {
+        let px = kura_engine::value::Raster::from_rows(
+            ew,
+            eh,
+            PixelFormat::Gray8,
+            None,
+            &vec![255u8; (ew * eh) as usize],
+        )
+        .unwrap();
+        let val = Value::Image(Arc::new(kura_engine::value::Image {
+            px,
+            meta: kura_engine::value::ImageMeta::default(),
+        }));
+        CodecSet::pinned()
+            .encode_bytes(&val, "png", &json!({}), &NoMonitor)
+            .unwrap()
+            .0
+    };
+    let mask_hash = blake3::hash(&gray_png);
+    let mask_path = env.lib.layout().content_path(mask_hash.as_bytes(), "png");
+    if let Some(parent) = mask_path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(&mask_path, &gray_png).unwrap();
+    let mask_bytes = *mask_hash.as_bytes();
+    let gray_len = gray_png.len() as u64;
+    let (mask_blob_id, _) = env
+        .lib
+        .db()
+        .write(move |tx| {
+            let id = crate::library::ledger::register(tx, &mask_bytes, "png", gray_len, 0)?;
+            Ok((id, ()))
+        })
+        .unwrap();
+    let mut head_g = Graph::new_single();
+    head_g.inputs.push(kura_engine::doc::InputSlot {
+        id: InputId(1),
+        role: kura_engine::doc::InputRole::Fixed {
+            hash: Digest(*mask_hash.as_bytes()),
+        },
+        decode: DecodeOptions::default(),
+    });
+    head_g.nodes.push(kura_engine::doc::Node {
+        id: NodeId(1),
+        op: "mask.erase".into(),
+        v: 1,
+        params: json!({ "opacity": 1.0 }),
+        inputs: vec![
+            kura_engine::doc::PortRef::Input { id: InputId(0) },
+            kura_engine::doc::PortRef::Input { id: InputId(1) },
+        ],
+        seed: 0,
+        enabled: true,
+        meta: None,
+    });
+    head_g.next_id = 2;
+    head_g.outputs[0].from = kura_engine::doc::PortRef::Node { id: NodeId(1) };
+    // 頭バージョンとして直接保存（簡易登録）
+    env.lib
+        .db()
+        .write(move |tx| {
+            let parts = kura_engine::doc_parts::split(&head_g).unwrap();
+            let now = crate::time::now_ms();
+            let doc_id = super::store::put_doc(tx, &parts, now)?;
+            let rec_json = serde_json::json!({ "v": 1, "engine": kura_engine::VERSION }).to_string();
+            tx.execute(
+                "INSERT INTO item_versions (item_id, version, kind, doc_id, base_version, revert_to, output_hash, ext, size_bytes, record, file_blob_id, file_state, replaced_at, created_at)
+                 SELECT i.id, 0, 'original', NULL, NULL, NULL, b.hash, b.ext, i.size_bytes, ?3, i.blob_id, 'kept', ?2, ?2
+                   FROM items i JOIN blobs b ON b.id = i.blob_id WHERE i.id = ?1",
+                params![edited, now, rec_json],
+            )?;
+            tx.execute(
+                "INSERT INTO item_versions (item_id, version, kind, doc_id, base_version, revert_to, output_hash, ext, size_bytes, record, file_blob_id, file_state, replaced_at, created_at)
+                 SELECT i.id, 1, 'edit', ?2, 0, NULL, b.hash, b.ext, i.size_bytes, ?4, i.blob_id, 'hold', NULL, ?3
+                   FROM items i JOIN blobs b ON b.id = i.blob_id WHERE i.id = ?1",
+                params![edited, doc_id, now, rec_json],
+            )?;
+            tx.execute(
+                "INSERT INTO item_version_inputs (version_id, input, role, source_hash, value_digest, recorded, anchor_id)
+                 SELECT id, 1, 'fixed', ?2, ?2, '{}', NULL FROM item_versions WHERE item_id = ?1 AND version = 1",
+                params![edited, mask_bytes.as_slice()],
+            )?;
+            let _ = mask_blob_id;
+            Ok(())
+        })
+        .unwrap();
+    let p_fixed = precheck_of(
+        &env,
+        RecipeSource::Recipe(ml_rec.id),
+        &[edited],
+        BatchMode::Overwrite,
+        false,
+    );
+    assert_eq!(
+        p_fixed.apply,
+        vec![edited],
+        "既存 Gray8 Fixed マスクを持つ編集済み画像が NotApplicable にならないこと: {p_fixed:#?}"
+    );
+
+    // 2. 64MP 超（10_000 × 7_000 = 70MP）PNG ヘッダは NotApplicable
+    let huge_png = {
+        let crc32 = |data: &[u8]| -> u32 {
+            let mut crc = 0xffff_ffffu32;
+            for &b in data {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    crc = if crc & 1 != 0 {
+                        (crc >> 1) ^ 0xedb8_8320
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            !crc
+        };
+        let mut out = Vec::new();
+        out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        let mut ihdr = Vec::from(&b"IHDR"[..]);
+        ihdr.extend_from_slice(&10_000u32.to_be_bytes());
+        ihdr.extend_from_slice(&7_000u32.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA
+        out.extend_from_slice(&13u32.to_be_bytes());
+        out.extend_from_slice(&ihdr);
+        out.extend_from_slice(&crc32(&ihdr).to_be_bytes());
+        let idat_data = b"\x78\x9c\x03\x00\x00\x00\x00\x01";
+        let mut idat = Vec::from(&b"IDAT"[..]);
+        idat.extend_from_slice(idat_data);
+        out.extend_from_slice(&(idat_data.len() as u32).to_be_bytes());
+        out.extend_from_slice(&idat);
+        out.extend_from_slice(&crc32(&idat).to_be_bytes());
+        out.extend_from_slice(&0u32.to_be_bytes());
+        out.extend_from_slice(b"IEND");
+        out.extend_from_slice(&0xae42_6082u32.to_be_bytes());
+        out
+    };
+    let (huge_item, _) = add_item(&env.lib, &huge_png, "png", "巨大画像");
+    let p_huge = precheck_of(
+        &env,
+        RecipeSource::Recipe(ml_rec.id),
+        &[huge_item],
+        BatchMode::Overwrite,
+        false,
+    );
+    assert_eq!(
+        predicted(&p_huge)[&huge_item],
+        ("skipped".into(), Some("NotApplicable".into())),
+        "p_huge={p_huge:#?}"
+    );
+
+    // 3. 上書き＋AudioTrimSilence＋loop_range → Loss::Settings
+    let audio_rec =
+        starter_recipes::import_starter(env.lib.db(), &rt, "audio-trim-lufs14-ogg").unwrap();
+    let wav = noise_file(&CodecSet::pinned(), "wav", 2, 4_000, 332);
+    let (loop_audio, _) = add_audio(&env.lib, &wav, "wav", "ループ付き");
+    env.lib
+        .db()
+        .write(move |tx| {
+            crate::asset::set_settings(
+                tx,
+                &[loop_audio],
+                &crate::asset::SettingsPatch {
+                    loop_range: Some(crate::asset::Change::Set((100, 1000))),
+                    ..Default::default()
+                },
+                crate::time::now_ms(),
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let p_loop = precheck_of(
+        &env,
+        RecipeSource::Recipe(audio_rec.id),
+        &[loop_audio],
+        BatchMode::Overwrite,
+        false,
+    );
+    assert!(
+        p_loop.losses.iter().any(|l| l.loss == Loss::Settings),
+        "上書き＋AudioTrimSilence＋loop_range で Loss::Settings が出ること: {p_loop:#?}"
+    );
+
+    // 4. AudioTrimSilence ＋ NoLength（MP3 ＋ 終わりからの秒）で両方の note が保持されること
+    let (mp3_item, _) = add_audio(&env.lib, &fixture("mp3-lame.mp3"), "mp3", "MP3");
+    let mut mp3_g = Graph::new_single();
+    mp3_g
+        .push_linear("audio.trim", 1, json!({ "start": 0, "end": 1000 }), 0)
+        .unwrap();
+    mp3_g.outputs[0].format = FormatChoice::To {
+        format: "ogg".into(),
+        options: json!({}),
+    };
+    let mp3_recipe = kura_engine::recipe::Recipe {
+        name: "無音トリム＋終わりから".into(),
+        description: String::new(),
+        kind: kura_engine::recipe::RecipeKind::Each,
+        graph: mp3_g,
+        bindings: vec![Binding {
+            node: NodeId(1),
+            param: "end".into(),
+            part: None,
+            from: Source::Time {
+                ms: 250,
+                anchor: TimeAnchor::End,
+            },
+        }],
+        ml_inputs: Vec::new(),
+        pre_steps: vec![kura_engine::recipe::PreAnalysisStep::AudioTrimSilence {
+            threshold_db: -60.0,
+            min_silence_ms: 100,
+            pad_ms: 10,
+        }],
+    };
+    let mp3_rec_id = env
+        .lib
+        .db()
+        .write(move |tx| recipes::insert(tx, &mp3_recipe, 2))
+        .unwrap();
+    let p_mp3 = precheck_of(
+        &env,
+        RecipeSource::Recipe(mp3_rec_id),
+        &[mp3_item],
+        BatchMode::Overwrite,
+        false,
+    );
+    let codes: Vec<&str> = p_mp3.unchecked.iter().map(|g| g.code.as_str()).collect();
+    assert!(
+        codes.contains(&"AudioTrimSilence") && codes.contains(&"NoLength"),
+        "両方の note が保持されること: {codes:?}"
+    );
 }

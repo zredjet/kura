@@ -78,10 +78,13 @@ export function RecipeView({ id }: { id: number }) {
   if (!recipe) {
     return <div className={styles.view} aria-busy="true" />;
   }
-  const media = recipeMedia(recipe.graph.nodes.map((n) => n.op));
+  const format = outputFormat(recipe.graph.outputs);
+  const media = recipeMedia(
+    recipe.graph.nodes.map((n) => n.op),
+    { preSteps: recipe.preSteps, format },
+  );
   const kindLabel =
     recipe.kind === 'merge' ? t.kindMerge : media === 'audio' ? t.kindAudio : t.kindImage;
-  const format = outputFormat(recipe.graph.outputs);
   const saveDescription = () => {
     if (description === recipe.description) return;
     describeRecipe(recipe.id, description)

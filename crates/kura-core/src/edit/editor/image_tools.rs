@@ -1224,6 +1224,12 @@ pub(super) fn apply_preset_step(
             issues: Vec::new(),
         });
     }
+    if recipe.is_v2() {
+        return Err(EditorError::Invalid {
+            message: "ML 入力や事前解析ステップを含むレシピはプリセットとして足せません".into(),
+            issues: Vec::new(),
+        });
+    }
     if recipe.graph.nodes.is_empty() {
         return Err(EditorError::Invalid {
             message: "操作のないプリセットは足せません".into(),

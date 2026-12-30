@@ -725,7 +725,8 @@ export const jaWorkflows = {
     fixedLayersNote:
       '画像レイヤーや結合済みレイヤー（固定素材）はほかのアイテムへ汎用適用できないため、初めは外しています',
     mlIncludedBadge: 'ML ステップを含む（実行時に各画像へ自動推論）',
-    audioTrimSilence: '書き出し前に無音を自動トリム（-60 dBFS / 余白 10 ms）',
+    audioTrimSilence: (thresholdDb: number | null = -60, padMs = 10) =>
+      `書き出し前に無音を自動トリム（${thresholdDb ?? -60} dBFS / 余白 ${padMs} ms）`,
     audioTrimSilenceHint:
       '各音声をストリーミング解析し、前後の無音だけを自動で切り落としてから残りの操作を当てます',
     noOps: '含める操作を 1 つ以上選んでください',

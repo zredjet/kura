@@ -1100,10 +1100,121 @@ impl Engine {
         {
             bind::check_binding(registry, &recipe.graph, b, &mut issues);
         }
+        if !recipe.ml_inputs.is_empty() && !issues.has_errors() {
+            check_ml_space_identity(self, recipe, &mut issues);
+        }
         if issues.has_errors() {
             return Err(EngineError::Invalid(issues));
         }
         recipe.file_len()?;
         Ok(notes)
+    }
+}
+
+/// 記号 ML スロットが合流するすべてのノードについて、主入力からその非 ML 入力ポートまでの `SpaceMap` が
+/// 恒等であることを検証する（M32a。前段に幾何変換があると、バッチ推論マスクと座標系がずれるため拒否）。
+pub(crate) fn check_ml_space_identity(engine: &Engine, recipe: &Recipe, issues: &mut Issues) {
+    let ml_ids: BTreeSet<InputId> = recipe.ml_slot_map().keys().copied().collect();
+    if ml_ids.is_empty() {
+        return;
+    }
+    let dummy = Shape::Image {
+        w: crate::shape::Dim::Exact(64),
+        h: crate::shape::Dim::Exact(64),
+        fmt: PixelFormat::Rgba8,
+    };
+    let shapes = recipe.precheck_shapes(&dummy);
+    let Ok(plan) = engine.compile(&recipe.graph, &shapes) else {
+        return;
+    };
+    check_ml_space_identity_with_plan(&recipe.graph, &ml_ids, &plan, None, issues);
+}
+
+/// 任意のグラフ（`base` に合成後も含む）と計画上で、`ml_ids` を消費する合流ノードの主入力側鎖に
+/// 非恒等な `SpaceMap`（`offset` 以降のノード）が含まれていないか検証する。
+pub(crate) fn check_ml_space_identity_with_plan(
+    graph: &Graph,
+    ml_ids: &BTreeSet<InputId>,
+    plan: &crate::render::Plan,
+    min_node_id: Option<u32>,
+    issues: &mut Issues,
+) {
+    if ml_ids.is_empty() {
+        return;
+    }
+    let by_id: BTreeMap<NodeId, &Node> = graph.nodes.iter().map(|n| (n.id, n)).collect();
+    let primary_ids: BTreeSet<InputId> = graph
+        .inputs
+        .iter()
+        .filter(|s| s.role == InputRole::Primary)
+        .map(|s| s.id)
+        .collect();
+    let reaches = |start: PortRef, targets: &BTreeSet<InputId>| -> bool {
+        let mut stack = vec![start];
+        let mut seen = BTreeSet::new();
+        while let Some(port) = stack.pop() {
+            match port {
+                PortRef::Input { id } => {
+                    if targets.contains(&id) {
+                        return true;
+                    }
+                }
+                PortRef::Node { id } => {
+                    if seen.insert(id)
+                        && let Some(n) = by_id.get(&id)
+                    {
+                        for &inp in &n.inputs {
+                            stack.push(inp);
+                        }
+                    }
+                }
+            }
+        }
+        false
+    };
+    let all_ids: BTreeSet<NodeId> = graph.nodes.iter().map(|n| n.id).collect();
+    let maps = plan.nodes_maps(&all_ids);
+    let mut reported: BTreeSet<NodeId> = BTreeSet::new();
+    for node in &graph.nodes {
+        if min_node_id.is_some_and(|m| node.id.0 < m) {
+            continue;
+        }
+        let has_ml_branch = node.inputs.iter().any(|&p| reaches(p, ml_ids));
+        if !has_ml_branch {
+            continue;
+        }
+        for &inp in &node.inputs {
+            if reaches(inp, ml_ids) || !reaches(inp, &primary_ids) {
+                continue;
+            }
+            // 主入力からこの非 ML 入力ポートへ至る全ノードが SpaceMap::Identity であることを確認
+            let mut stack = vec![inp];
+            let mut seen = BTreeSet::new();
+            while let Some(port) = stack.pop() {
+                let PortRef::Node { id } = port else {
+                    continue;
+                };
+                if min_node_id.is_some_and(|m| id.0 < m) || !seen.insert(id) {
+                    continue;
+                }
+                if let Some((space, _)) = maps.get(&id)
+                    && *space != crate::mapping::SpaceMap::Identity
+                    && reported.insert(node.id)
+                {
+                    issues.push(
+                        Issue::error(
+                            IssueCode::BadGraph,
+                            "ML マスク入力より前に幾何変換（反転・切り抜き・リサイズ等）は置けません",
+                        )
+                        .at(node.id),
+                    );
+                }
+                if let Some(n) = by_id.get(&id) {
+                    for &up in &n.inputs {
+                        stack.push(up);
+                    }
+                }
+            }
+        }
     }
 }

@@ -41,23 +41,28 @@ use kura_engine::budget::Class;
 use kura_engine::codec::stream::{DecodeInfo, DecodeSink};
 use kura_engine::codec::{Tier, anchor};
 use kura_engine::doc::{DecodeOptions, FormatChoice, Graph, InputId, InputRole};
+use kura_engine::geom::IPoint;
 use kura_engine::ops::audio::set_loop::FrameRange;
 use kura_engine::ops::util::GridParam;
 use kura_engine::recipe::{
     BindError, Binding, Facts, MaterializedMl, MaterializedPreStep, MlInputSlot, PivotFact,
     PreAnalysisStep, Recipe, RecipeKind, bound_json,
 };
+use kura_engine::render::cache::Fingerprint;
+use kura_engine::render::estimate::EstimateSpec;
 use kura_engine::{Digest, Dim, EngineError, Monitor, Shape, Value};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::editor::audio::auto_trim::{self, TrimDecision};
+use super::editor::layers::compute_ml_input_key;
 use super::editor::ml::{image_to_premultiplied_rgba8, resolve_ml_color_space};
 use super::ml_assets::{self, MlAssetHit, NewMlAsset};
 use super::save::{
-    Base, Committed, Flow, GraphExtra, Mode, Record, Saver, StreamCx, StreamPasses, StreamWant,
-    UnitCx, UnitMonitor, Written, pending_edit_job, read_stream_input, work_keys,
+    Base, Committed, Flow, GraphExtra, Mode, MultiInputSpec, MultiRead, Record, Saver, StreamCx,
+    StreamPasses, StreamWant, UnitCx, UnitMonitor, Written, pending_edit_job, read_multi_inputs,
+    read_stream_input, work_keys,
 };
 use super::services::{Durability, MlPriority};
 use super::work_pcm::WorkKey;
@@ -68,6 +73,7 @@ use crate::db::Db;
 use crate::import::{MediaKind, format_id};
 use crate::jobs::{Control, JobContext, JobEnd, JobHandler, JobId, JobKind, JobManager};
 use crate::library::{BlobPin, Library, ledger};
+use crate::ml_worker::wire::{MAX_DIM, MAX_PIXELS};
 use crate::ml_worker::{MlGenerator, MlMaskOutcome, MlMaskRequest, MlWorkerError};
 use crate::text::nfc;
 use crate::time::now_ms;
@@ -454,7 +460,12 @@ pub fn pending_batch(conn: &Connection, item_id: i64) -> Result<Option<JobId>> {
 
 /// 終わっていない（と `since` 以後に失敗・中止した）一括のジョブの入力が指すレシピの文書の根（GC の部品の片付けが残す。
 /// `save::gc_roots` が足す）。
-type HeadImage = (Arc<kura_engine::value::Image>, [u8; 32]);
+type HeadImage = (
+    Arc<kura_engine::value::Image>,
+    [u8; 32],
+    [u8; 32],
+    kura_engine::budget::Lease,
+);
 type PreStepOutput = (Vec<MaterializedPreStep>, Vec<serde_json::Value>);
 
 pub(crate) fn roots_of_input(input_json: &str) -> Option<Digest> {
@@ -683,6 +694,8 @@ impl JobHandler for BatchHandler {
         let job = ctx.id();
         // 前の回が残した作業用の PCM は、この回で使い回すか、期限で消える
         drop(self.take_kept(job));
+        // 再開時（ワーカー未起動）に前回クラッシュ等で残った行スコープの edit_job_blobs 残骸を清掃する
+        cleanup_job_blobs(db, job);
         // 中止を書いたあとに落ちた（行は canceled、ジョブは running のまま開き直した）なら、残りを当てずに中止で終える
         let canceled: bool = db.read(|c| {
             Ok(c.prepare_cached(
@@ -768,6 +781,7 @@ impl JobHandler for BatchHandler {
             tracing::warn!(%err, "GC のジョブを積めませんでした");
         }
         let result = summary(db, job)?;
+        cleanup_job_blobs(db, job);
         let applied = count_of(&result, "saved") + count_of(&result, "unchanged");
         let message = format!("{applied} 件に当てました");
         ctx.log(&message);
@@ -786,6 +800,12 @@ impl JobHandler for BatchHandler {
     /// の行を canceled にし、一時停止・譲るで残した作業用の PCM を捨てる。
     fn canceled_while_idle(&self, tx: &Connection, job: JobId, _input_json: &str) -> Result<()> {
         cancel_rows(tx, job, now_ms())?;
+        if let Err(err) = tx
+            .prepare_cached("DELETE FROM edit_job_blobs WHERE job_id = ?1 AND row_ord >= 0")
+            .and_then(|mut s| s.execute([job]))
+        {
+            tracing::warn!(%err, job, "中止時の edit_job_blobs 清掃に失敗しました");
+        }
         for key in self.take_kept(job) {
             self.engine.work_pcm().discard(&key);
         }
@@ -796,7 +816,12 @@ impl JobHandler for BatchHandler {
 /// 中止で終える（残りの pending の行を canceled にする。中止を見たときに書いてあるが、そのあとの行もまとめる）。
 fn finish_canceled(db: &Db, job: i64) -> Result<JobEnd> {
     let now = now_ms();
-    db.write(move |tx| cancel_rows(tx, job, now))?;
+    db.write(move |tx| {
+        cancel_rows(tx, job, now)?;
+        tx.prepare_cached("DELETE FROM edit_job_blobs WHERE job_id = ?1 AND row_ord >= 0")?
+            .execute([job])?;
+        Ok(())
+    })?;
     let result = summary(db, job)?;
     Ok(JobEnd::Canceled {
         result_json: Some(result.to_string()),
@@ -1120,6 +1145,22 @@ impl BatchHandler {
             }
             yielding.store(true, Ordering::Release);
             drop(task_tx);
+            // 誤り終了時も、既に走り始めている働き手が送る Outcome::Ready を全件回収して行ピン漏れを防ぐ
+            if result.is_err() {
+                while in_flight > 0 {
+                    match out_rx.recv() {
+                        Ok(Outcome::Ready(t, w, pins)) => {
+                            in_flight = in_flight.saturating_sub(1);
+                            drop(w);
+                            release_batch_row_blobs(ctx.library(), job, t.ord, pins);
+                        }
+                        Ok(_) => {
+                            in_flight = in_flight.saturating_sub(1);
+                        }
+                        Err(_) => break,
+                    }
+                }
+            }
             result.map(|()| stop.unwrap_or(Stop::Finished))
         });
         if matches!(end, Ok(Stop::Paused | Stop::Yield))
@@ -1146,8 +1187,14 @@ impl BatchHandler {
     ) -> Result<Vec<Task>> {
         let db = ctx.library().db();
         let job = ctx.id();
+        let mut group_pins = GroupPins {
+            library: ctx.library(),
+            job,
+            rows: VecDeque::from(group),
+            armed: true,
+        };
         // 区切りの同期（書き終えた中身をドライブのキャッシュから流してから、それを指す行をコミットする）
-        if let Some((_, w, _)) = group.first() {
+        if let Some((_, w, _)) = group_pins.rows.front() {
             File::open(w.part())
                 .and_then(|f| durability.barrier(&f))
                 .map_err(|e| {
@@ -1159,7 +1206,7 @@ impl BatchHandler {
         let save_as = matches!(plan.mode, ModeInput::SaveAs { .. });
         let mut retry = Vec::new();
         let mut saved: Vec<MediaKind> = Vec::new();
-        for (task, written, pins) in group {
+        while let Some((task, written, pins)) = group_pins.rows.pop_front() {
             if ctx.control() == Control::Cancel {
                 drop(written);
                 release_batch_row_blobs(ctx.library(), job, task.ord, pins);
@@ -1220,6 +1267,7 @@ impl BatchHandler {
                     #[cfg(test)]
                     if self.crash_now(*commits).is_some() {
                         // テストの強制終了：後始末をせずに戻る
+                        group_pins.armed = false;
                         drop(pins);
                         return Err(e);
                     }
@@ -1234,6 +1282,7 @@ impl BatchHandler {
                 }
             }
         }
+        group_pins.armed = false;
         if !saved.is_empty() {
             queue_follow_ups(ctx, &saved);
         }
@@ -1518,7 +1567,8 @@ impl BatchHandler {
         Ok(Flow::Go((materialized_ml, pre_results, pre_record)))
     }
 
-    /// 記号 ML スロットを優先度キュー（`MlPriority::Bulk`）・`edit_ml_assets` キャッシュ・別プロセス働き手で実体化する。
+    /// 記号 ML スロットを「キャッシュ照合（Arbiter/予算なし）→ `MlArbiter(Bulk)` → 単一原子的 `MemoryBudget`」
+    /// の統一順序で実体化する（Editor との AB-BA デッドロック解消・保持区間短縮。M32a）。
     #[allow(clippy::too_many_arguments)]
     fn materialize_ml_inputs(
         &self,
@@ -1539,40 +1589,37 @@ impl BatchHandler {
         }
         let library = unit.ctx.library();
         let mon = UnitMonitor(unit);
-        let (img, input_digest) = match self.render_head_image(unit, runtime, item, head_doc)? {
-            Flow::Go(pair) => pair,
-            Flow::Stop(end) => return Ok(Flow::Stop(end)),
-        };
+        // 1. まず Arbiter / ML 予算を一切持たずに頭文書を描画し、寸法・色空間・Editor 共通 input_key を取得する。
+        let (img, input_digest, input_key, head_lease) =
+            match self.render_head_image(unit, runtime, item, head_doc, 0)? {
+                Flow::Go(quad) => quad,
+                Flow::Stop(end) => return Ok(Flow::Stop(end)),
+            };
         let w = img.px.width();
         let h = img.px.height();
-        if w == 0 || h == 0 || u64::from(w) > 16_384 || u64::from(h) > 16_384 {
+        let pixels = u64::from(w).saturating_mul(u64::from(h));
+        if w == 0 || h == 0 || w > MAX_DIM || h > MAX_DIM || pixels > MAX_PIXELS {
             return Err(Skip::skipped(
                 "NotApplicable",
                 format!("ML マスク処理の対応寸法外です（{w}×{h} px）"),
             ));
         }
         let color_space = resolve_ml_color_space(head_doc.working_color_space, &img);
-        let input_key = kura_engine::digest::hash_canonical(
-            "kura-ml-batch-key-v1",
-            &(Digest(input_digest), w, h),
-        )
-        .map_err(|e| failed(from_engine("ML 入力の指紋を計算できません", e)))?
-        .0;
-        let mut rgba_cache: Option<Vec<u8>> = None;
-        let mut out = Vec::with_capacity(recipe.ml_inputs.len());
+        // 入力画像と head_lease を即解放して、キャッシュ照合・Arbiter 待機中に MemoryBudget を一切保持しない。
+        drop(img);
+        drop(head_lease);
+
         let mask_shape = Shape::Image {
             w: Dim::Exact(w as u64),
             h: Dim::Exact(h as u64),
             fmt: kura_engine::value::PixelFormat::Gray8,
         };
+        let mut results: Vec<Option<MaterializedMl>> = vec![None; recipe.ml_inputs.len()];
+        let mut params_list: Vec<String> = Vec::with_capacity(recipe.ml_inputs.len());
+        let mut missed: Vec<usize> = Vec::new();
 
-        for slot in &recipe.ml_inputs {
-            // 優先調停キュー（Batch = Bulk）。Editor の対話要求が待機中なら譲り、cancel/pause で即離脱する。
-            let _ml_slot = match self.engine.ml_arbiter().acquire(MlPriority::Bulk, &mon) {
-                Ok(guard) => guard,
-                Err(MlWorkerError::Canceled) => return Ok(Flow::Stop(JobEnd::Paused)),
-                Err(err) => return Err(Skip::failed(&CoreError::Invalid(err.to_string()))),
-            };
+        // 2. キャッシュ照合（Arbiter/ML 予算なし。BLAKE3・Gray8・(w, h) 検証付きで破損キャッシュを無効化）
+        for (idx, slot) in recipe.ml_inputs.iter().enumerate() {
             let params_str = String::from_utf8(
                 kura_engine::digest::canonical_within(
                     &slot.params_json,
@@ -1581,28 +1628,34 @@ impl BatchHandler {
                 .map_err(|e| failed(from_engine("ML スロット引数を正規化できません", e)))?,
             )
             .map_err(|e| failed(CoreError::Invalid(e.to_string())))?;
-
-            // 1. edit_ml_assets キャッシュ再利用（同入力・生成器・引数ならワーカー起動 0 回）
-            if let Some(hit) = ml_assets::lookup_cached(
+            if let Some(hit) = ml_assets::lookup_cached_verified(
                 library,
                 &input_digest,
                 &slot.generator,
                 &params_str,
                 &input_key,
+                Some((w, h)),
             )
             .map_err(failed)?
             {
                 let hash = hit.record.hash;
                 row_pins.pin_hit(hit).map_err(failed)?;
-                out.push(MaterializedMl {
+                results[idx] = Some(MaterializedMl {
                     slot: slot.slot.clone(),
                     hash: Digest(hash),
                     shape: mask_shape,
                 });
-                continue;
+            } else {
+                missed.push(idx);
             }
+            params_list.push(params_str);
+        }
 
-            // 2. キャッシュミス：働き手で推論して edit_ml_assets + CAS へ永続登録し、行スコープピンを保持
+        // 3. キャッシュミスしたスロットのみ統一順「MlArbiter(Bulk) → 単一原子的 MemoryBudget」で推論
+        let extra_bytes = pixels.saturating_mul(4).saturating_add(pixels);
+        for idx in missed {
+            let slot = &recipe.ml_inputs[idx];
+            let params_str = &params_list[idx];
             let Some(generator) = MlGenerator::parse(&slot.generator) else {
                 return Err(Skip::skipped(
                     "Unsupported",
@@ -1615,26 +1668,47 @@ impl BatchHandler {
                     "この環境では機械学習のマスク生成に対応していません".into(),
                 ));
             };
-            let pixels = u64::from(w).saturating_mul(u64::from(h));
-            let peak_bytes = pixels.saturating_mul(4).saturating_add(pixels);
-            let _lease = match runtime.budget().acquire(peak_bytes, Class::Bulk, &mon) {
-                Ok(lease) => lease,
-                Err(e) if matches!(e.root(), EngineError::Canceled) => {
-                    return Ok(Flow::Stop(JobEnd::Paused));
-                }
-                Err(e) => return Err(failed(from_engine("ML 推論のメモリを確保できません", e))),
+            let ml_slot = match self.engine.ml_arbiter().acquire(MlPriority::Bulk, &mon) {
+                Ok(guard) => guard,
+                Err(MlWorkerError::Canceled) => return Ok(Flow::Stop(JobEnd::Paused)),
+                Err(err) => return Err(Skip::failed(&CoreError::Invalid(err.to_string()))),
             };
-            let rgba_premultiplied = match &rgba_cache {
-                Some(cached) => cached.clone(),
-                None => {
-                    let bytes = image_to_premultiplied_rgba8(&img)
-                        .map_err(|e| failed(CoreError::Invalid(e.to_string())))?;
-                    if recipe.ml_inputs.len() > 1 {
-                        rgba_cache = Some(bytes.clone());
-                    }
-                    bytes
-                }
-            };
+            // 待機中に別ワーカーや Editor が同じマスクをキャッシュ済みなら再推論を省く
+            if let Some(hit) = ml_assets::lookup_cached_verified(
+                library,
+                &input_digest,
+                &slot.generator,
+                params_str,
+                &input_key,
+                Some((w, h)),
+            )
+            .map_err(failed)?
+            {
+                drop(ml_slot);
+                let hash = hit.record.hash;
+                row_pins.pin_hit(hit).map_err(failed)?;
+                results[idx] = Some(MaterializedMl {
+                    slot: slot.slot.clone(),
+                    hash: Digest(hash),
+                    shape: mask_shape,
+                });
+                continue;
+            }
+            // 多入力デコード・描画中間領域・保持画像・RGBA・推論マスクを単一 lease で一括確保する
+            let (img, digest2, key2, lease) =
+                match self.render_head_image(unit, runtime, item, head_doc, extra_bytes)? {
+                    Flow::Go(quad) => quad,
+                    Flow::Stop(end) => return Ok(Flow::Stop(end)),
+                };
+            if img.px.width() != w || img.px.height() != h || digest2 != input_digest {
+                return Err(failed(CoreError::Conflict(
+                    "ML 推論中に頭画像の内容が変わりました".into(),
+                )));
+            }
+            let rgba_premultiplied = image_to_premultiplied_rgba8(&img)
+                .map_err(|e| failed(CoreError::Invalid(e.to_string())))?;
+            // 変換直後に保持画像を解放して実メモリピークを抑える（lease は推論完了まで維持）
+            drop(img);
             let req = MlMaskRequest {
                 generator,
                 color_space,
@@ -1643,7 +1717,10 @@ impl BatchHandler {
                 rgba_premultiplied,
                 staging_dir: library.layout().staging_dir(),
             };
-            let generated = match provider.generate_mask(req, &mon) {
+            let generated_res = provider.generate_mask(req, &mon);
+            // 推論完了直後に Arbiter 枠を解放し、登録・ピン処理へ跨がせない
+            drop(ml_slot);
+            let generated = match generated_res {
                 Ok(MlMaskOutcome::Generated(g)) => g,
                 Ok(MlMaskOutcome::Empty) => {
                     return Err(Skip::skipped(
@@ -1664,34 +1741,44 @@ impl BatchHandler {
                 &generated.png_bytes,
                 &NewMlAsset {
                     generator: generator.as_str(),
-                    params_json: &params_str,
-                    input_digest,
-                    input_key,
+                    params_json: params_str,
+                    input_digest: digest2,
+                    input_key: key2,
                     os_version: &generated.os_version,
                     compute_device: &generated.compute_device,
                 },
             )
             .map_err(failed)?;
+            drop(lease);
             let hash = hit.record.hash;
             row_pins.pin_hit(hit).map_err(failed)?;
-            out.push(MaterializedMl {
+            results[idx] = Some(MaterializedMl {
                 slot: slot.slot.clone(),
                 hash: Digest(hash),
                 shape: mask_shape,
             });
         }
-        drop(rgba_cache);
-        drop(img);
+
+        let mut out = Vec::with_capacity(results.len());
+        for item_res in results {
+            out.push(
+                item_res
+                    .ok_or_else(|| failed(CoreError::Invalid("ML 結果が欠けています".into())))?,
+            );
+        }
         Ok(Flow::Go(out))
     }
 
-    /// ML 推論入力のため、編集済みの頭文書 `head_doc` を等倍の静止画 `Arc<Image>` として描画する。
+    /// ML 推論入力のため、編集済みの頭文書 `head_doc` をアンカー準拠の複数入力読み（`save::read::read_multi_inputs`）
+    /// と単一の原子的 `MemoryBudget` 確保（`extra_bytes` を合算）で描画し、保持画像・`input_digest`・
+    /// Editor 共通 `input_key`・生存管理 `Lease` を返す（M32a）。
     fn render_head_image(
         &self,
         unit: &BatchUnit<'_>,
         runtime: &EngineRuntime,
         item: i64,
         head_doc: &Graph,
+        extra_bytes: u64,
     ) -> std::result::Result<Flow<HeadImage>, Skip> {
         let failed = |e: CoreError| Skip::failed(&e);
         let library = unit.ctx.library();
@@ -1703,12 +1790,44 @@ impl BatchHandler {
             .read(|c| versions::original(c, item))
             .map_err(failed)?
             .ok_or_else(|| Skip::skipped("Gone", "アイテムがありません".into()))?;
-        let mut values = BTreeMap::new();
-        let mut shapes = BTreeMap::new();
-        let mut _leases = Vec::new();
-        for slot in &head_doc.inputs {
-            let (hash, ext) = match slot.role {
-                InputRole::Primary => (original.hash, original.ext.clone()),
+        let primary_format = format_id(&original.ext).ok_or_else(|| {
+            Skip::skipped(
+                "NotApplicable",
+                format!("元の形式（{}）を読めません", original.ext),
+            )
+        })?;
+        let original_path = library.layout().content_path(&original.hash, &original.ext);
+        let mut sorted_slots = head_doc.inputs.clone();
+        sorted_slots.sort_by_key(|s| s.id);
+        let mut specs: Vec<MultiInputSpec> = Vec::with_capacity(sorted_slots.len());
+        let mut slot_hashes: Vec<(InputId, [u8; 32])> = Vec::with_capacity(sorted_slots.len());
+        for slot in &sorted_slots {
+            match slot.role {
+                InputRole::Primary => {
+                    let opt_digest = anchors::options_digest(&slot.decode).map_err(failed)?;
+                    let slot_anchor = db
+                        .read(|c| anchors::find(c, &original.hash, &opt_digest))
+                        .map_err(failed)?;
+                    let rec =
+                        slot_anchor
+                            .as_ref()
+                            .map(|a| kura_engine::codec::recorded::RecordedInput {
+                                source: Digest(original.hash),
+                                format: primary_format.to_string(),
+                                options: slot.decode.clone(),
+                                decoded: a.decoded.clone(),
+                                anchor: Some(Digest(a.hash)),
+                            });
+                    slot_hashes.push((slot.id, original.hash));
+                    specs.push(MultiInputSpec {
+                        id: slot.id,
+                        original: original_path.clone(),
+                        format: primary_format.to_string(),
+                        opts: slot.decode.clone(),
+                        recorded: rec,
+                        anchor: slot_anchor,
+                    });
+                }
                 InputRole::Fixed { hash } => {
                     let (_, ext, _) = db
                         .read(|c| ledger::blob_of(c, &hash.0))
@@ -1716,7 +1835,31 @@ impl BatchHandler {
                         .ok_or_else(|| {
                             failed(CoreError::NotFound("固定の素材が見つかりません".into()))
                         })?;
-                    (hash.0, ext)
+                    let fmt = format_id(&ext).ok_or_else(|| {
+                        Skip::skipped("NotApplicable", format!("固定の形式（{ext}）を読めません"))
+                    })?;
+                    let opt_digest = anchors::options_digest(&slot.decode).map_err(failed)?;
+                    let fixed_anchor = db
+                        .read(|c| anchors::find(c, &hash.0, &opt_digest))
+                        .map_err(failed)?;
+                    let rec = fixed_anchor.as_ref().map(|a| {
+                        kura_engine::codec::recorded::RecordedInput {
+                            source: hash,
+                            format: fmt.to_string(),
+                            options: slot.decode.clone(),
+                            decoded: a.decoded.clone(),
+                            anchor: Some(Digest(a.hash)),
+                        }
+                    });
+                    slot_hashes.push((slot.id, hash.0));
+                    specs.push(MultiInputSpec {
+                        id: slot.id,
+                        original: library.layout().content_path(&hash.0, &ext),
+                        format: fmt.to_string(),
+                        opts: slot.decode.clone(),
+                        recorded: rec,
+                        anchor: fixed_anchor,
+                    });
                 }
                 InputRole::Selection => {
                     return Err(Skip::skipped(
@@ -1724,68 +1867,102 @@ impl BatchHandler {
                         "選択入力には ML マスクを適用できません".into(),
                     ));
                 }
-            };
-            let format = format_id(&ext).ok_or_else(|| {
-                Skip::skipped("NotApplicable", format!("元の形式（{ext}）を読めません"))
-            })?;
-            let path = library.layout().content_path(&hash, &ext);
-            let read = match staged_shape(
-                &self.engine,
-                path.clone(),
-                format,
-                slot.decode.clone(),
-                &JobShape {
-                    unit,
-                    mon: UnitMonitor(unit),
-                    runtime,
-                },
-            ) {
-                Ok(Flow::Go(r)) => r,
-                Ok(Flow::Stop(end)) => return Ok(Flow::Stop(end)),
-                Err(e) => return Err(failed(e)),
-            };
-            let value_bytes = read.shape.value_bytes();
-            let lease = match runtime.budget().acquire(value_bytes, Class::Bulk, &mon) {
-                Ok(l) => l,
-                Err(e) if matches!(e.root(), EngineError::Canceled) => {
-                    return Ok(Flow::Stop(JobEnd::Paused));
-                }
-                Err(e) => return Err(failed(from_engine("画像を読むメモリを確保できません", e))),
-            };
-            if read.platform {
-                unit.mark(DECODING, 0.0, "元を読んでいます")
-                    .map_err(failed)?;
             }
-            let decoded =
-                runtime.bulk(|_| codecs.decode_path(&path, format, &slot.decode, &limits, &mon));
-            if read.platform {
-                unit.mark(DECODED, 0.0, "元を読みました").map_err(failed)?;
-            }
-            let (val, _) = match decoded {
-                Ok(pair) => pair,
-                Err(e) if matches!(e.root(), EngineError::Canceled) => {
-                    return Ok(Flow::Stop(JobEnd::Paused));
+        }
+        let mut warnings = Vec::new();
+        let read = match read_multi_inputs(
+            unit,
+            runtime,
+            &codecs,
+            library.layout(),
+            &limits,
+            &mon,
+            &specs,
+            "ML 入力画像を読めません",
+            true,
+            &mut warnings,
+            |planned, shapes| {
+                let plan = runtime
+                    .bulk(|e| e.compile(head_doc, shapes))
+                    .map_err(|issues| CoreError::Unfit(format!("文書を描けません：{issues}")))?;
+                let out_shape = plan
+                    .output_shapes()
+                    .first()
+                    .map(|(_, s)| *s)
+                    .ok_or_else(|| CoreError::Invalid("文書に出力がありません".into()))?;
+                let mut est_spec = EstimateSpec::new(0).digests(true);
+                let mut file_groups: BTreeMap<std::path::PathBuf, u64> = BTreeMap::new();
+                for (id, ms, how) in planned {
+                    let path = how.path(&ms.original);
+                    let next_g = file_groups.len() as u64;
+                    let group = *file_groups.entry(path.to_path_buf()).or_insert(next_g);
+                    let len = std::fs::metadata(path).map_or(0, |m| m.len());
+                    est_spec = est_spec
+                        .input(*id, how.source(&codecs))
+                        .input_len(*id, len)
+                        .input_file_group(*id, group);
                 }
-                Err(e) => return Err(failed(from_engine("元を読めません", e))),
-            };
-            let digest = val
-                .digest()
-                .map_err(|e| failed(from_engine("入力画像の指紋を計算できません", e)))?;
-            shapes.insert(slot.id, val.shape());
+                let est = runtime
+                    .bulk(|e| e.estimate(&plan, &est_spec, None))
+                    .map_err(|e| from_engine("ML 入力のメモリを見積もれません", e))?;
+                let out_bytes = out_shape.value_bytes();
+                let need = est.peak.max(out_bytes.saturating_add(extra_bytes));
+                let lease = runtime
+                    .budget()
+                    .acquire(need, Class::Bulk, &mon)
+                    .map_err(|e| {
+                        if matches!(e.root(), EngineError::Canceled) {
+                            CoreError::Canceled
+                        } else {
+                            from_engine("ML 入力のメモリを確保できません", e)
+                        }
+                    })?;
+                Ok(Flow::Go((plan, lease)))
+            },
+        ) {
+            Ok(Flow::Go(MultiRead::Read { inputs, prep })) => (inputs, prep),
+            Ok(Flow::Go(MultiRead::Unavailable(m) | MultiRead::Mismatch(m))) => {
+                return Err(failed(CoreError::Mismatch(m)));
+            }
+            Ok(Flow::Stop(end)) => return Ok(Flow::Stop(end)),
+            Err(CoreError::Canceled) => return Ok(Flow::Stop(JobEnd::Paused)),
+            Err(e @ CoreError::Unfit(_)) => {
+                return Err(Skip::skipped("NotApplicable", e.to_string()));
+            }
+            Err(e) => return Err(failed(e)),
+        };
+        let (decoded_inputs, (plan, lease)) = read;
+        let mut values = BTreeMap::new();
+        let mut fp_inputs = BTreeMap::new();
+        for ((id, src_hash), decoded) in slot_hashes.into_iter().zip(decoded_inputs) {
+            let source = Digest(src_hash);
+            let fp = Fingerprint::of_decoded(&decoded.decoded);
             values.insert(
-                slot.id,
+                id,
                 kura_engine::render::InputValue {
-                    value: val,
-                    source: digest,
+                    value: decoded.value.clone(),
+                    source,
                 },
             );
-            _leases.push(lease);
+            fp_inputs.insert(
+                id,
+                kura_engine::render::cache::FingerprintedInput {
+                    value: decoded.value,
+                    source,
+                    fingerprint: fp,
+                },
+            );
         }
-        let plan = runtime
-            .bulk(|e| e.compile(head_doc, &shapes))
-            .map_err(|issues| {
-                Skip::skipped("NotApplicable", format!("文書を描けません：{issues}"))
-            })?;
+        let Some(out_def) = head_doc.outputs.first() else {
+            return Err(failed(CoreError::Invalid("文書に出力がありません".into())));
+        };
+        let fps = runtime
+            .bulk(|e| e.fingerprints(&plan, &fp_inputs))
+            .map_err(|e| failed(from_engine("出力指紋を計算できません", e)))?;
+        let port_fp = fps
+            .port(out_def.from)
+            .ok_or_else(|| failed(CoreError::Invalid("出力ポートの指紋がありません".into())))?;
+        drop(fp_inputs);
         let rendered = match runtime.bulk(|e| e.render(&plan, &values, &mon)) {
             Ok(r) => r,
             Err(e) if matches!(e.root(), EngineError::Canceled) => {
@@ -1793,6 +1970,7 @@ impl BatchHandler {
             }
             Err(e) => return Err(failed(from_engine("ML 入力用の画像を描けません", e))),
         };
+        drop(values);
         let Some(out) = rendered.outputs.into_iter().next() else {
             return Err(failed(CoreError::Invalid("文書に出力がありません".into())));
         };
@@ -1806,7 +1984,12 @@ impl BatchHandler {
                 "ML マスク処理は 1 枚の静止画だけに適用できます".into(),
             ));
         };
-        Ok(Flow::Go((img, digest.0)))
+        let input_key = compute_ml_input_key(
+            port_fp,
+            IPoint { x: 0, y: 0 },
+            (u64::from(img.px.width()), u64::from(img.px.height())),
+        );
+        Ok(Flow::Go((img, digest.0, input_key, lease)))
     }
 
     /// 事前解析ステップ（`AudioTrimSilence`）を有界ストリーミング解析で実行する（60 分級でも全量 RAM 展開なし）。
@@ -1899,22 +2082,7 @@ impl BatchHandler {
                         Flow::Go(r) => r.or_mismatch().map_err(failed)?,
                         Flow::Stop(end) => return Ok(Flow::Stop(end)),
                     };
-                    let _resident =
-                        match runtime
-                            .budget()
-                            .acquire(stream_in.resident, Class::Bulk, &mon)
-                        {
-                            Ok(l) => l,
-                            Err(e) if matches!(e.root(), EngineError::Canceled) => {
-                                return Ok(Flow::Stop(JobEnd::Paused));
-                            }
-                            Err(e) => {
-                                return Err(failed(from_engine(
-                                    "無音解析のメモリを確保できません",
-                                    e,
-                                )));
-                            }
-                        };
+                    let resident_bytes = stream_in.resident;
                     let in_shape = stream_in.value.shape();
                     let Shape::Audio {
                         rate,
@@ -1985,6 +2153,7 @@ impl BatchHandler {
                         threshold_db,
                         min_silence_ms,
                         pad_ms,
+                        resident_bytes,
                         &mon,
                     ) {
                         Ok(d) => d,
@@ -1995,7 +2164,6 @@ impl BatchHandler {
                     };
                     drop(inputs);
                     drop(cache);
-                    drop(_resident);
                     drop(work);
                     match decision {
                         TrimDecision::AllSilent => {
@@ -2528,77 +2696,50 @@ impl Drop for RowPinGuard<'_> {
     }
 }
 
-/// 一括加工ジョブの特定行 `(job_id, row_ord)` の固定素材ピンを解放し、他表から参照されず未ピンとなった
-/// `edit_ml_assets` 行とブロブを安全に片付ける（他行 `row_ord != ord` のピンには一切触れない）。
-fn release_batch_row_blobs(library: &Library, job: JobId, ord: i64, pins: Vec<BlobPin>) {
-    if pins.is_empty() {
-        return;
-    }
-    let db = library.db();
-    let _gate = library.ingest_exclusive();
-    let hashes_res = db.read(|c| {
-        let mut stmt = c.prepare_cached(
-            "SELECT b.hash, b.ext FROM edit_job_blobs jb
-               JOIN blobs b ON b.id = jb.blob_id
-              WHERE jb.job_id = ?1 AND jb.row_ord = ?2",
-        )?;
-        let rows = stmt.query_map(params![job, ord], |r| {
-            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?))
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (hash, ext) = row?;
-            if let Ok(h) = <[u8; 32]>::try_from(hash.as_slice()) {
-                out.push((h, ext));
-            }
-        }
-        Ok(out)
-    });
-    let Ok(rows) = hashes_res else {
-        drop(pins);
-        return;
-    };
-    if rows.is_empty() {
-        drop(pins);
-        return;
-    }
-    let hashes: Vec<[u8; 32]> = rows.iter().map(|(h, _)| *h).collect();
-    // 自分の行ピンを先に外してから、他セッション・他行のピン状態スナップショットを採取する
-    drop(pins);
-    let pinned = library.pinned_blobs_snapshot();
-    let pending_ids = match db.write(move |tx| {
-        let now = now_ms();
-        let mut ids = Vec::with_capacity(rows.len());
-        for (hash, ext) in &rows {
-            ids.push(ledger::announce(
-                tx,
-                hash,
-                ext,
-                ledger::PendingKind::Delete,
-                Some(job),
-                now,
-            )?);
-        }
-        Ok(ids)
-    }) {
-        Ok(ids) => ids,
-        Err(_) => return,
-    };
-    let pending_clone = pending_ids.clone();
-    let released = match db.write(move |tx| {
-        tx.prepare_cached("DELETE FROM edit_job_blobs WHERE job_id = ?1 AND row_ord = ?2")?
-            .execute(params![job, ord])?;
-        super::ml_assets::delete_unreferenced_in_tx(tx, &hashes, &pinned)?;
-        ledger::release(tx, &hashes)
-    }) {
-        Ok(r) => r,
-        Err(_) => {
-            let _ = db.write(move |tx| ledger::clear_pending(tx, &pending_clone).map(|_| ()));
+/// `commit_group` 内の未処理行に対する RAII ピン解放ガード（`File::open`・`barrier`・`finish_row` 等の
+/// 早期 `?` 離脱時も残り全行の `edit_job_blobs` 行スコープピンを漏れなく解放する）。
+struct GroupPins<'a> {
+    library: &'a Library,
+    job: JobId,
+    rows: VecDeque<(Task, Box<Written>, Vec<BlobPin>)>,
+    armed: bool,
+}
+
+impl Drop for GroupPins<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
             return;
         }
-    };
-    if ledger::remove_files(library.layout(), &released) == 0 && !pending_ids.is_empty() {
-        let _ = db.write(move |tx| ledger::clear_pending(tx, &pending_ids).map(|_| ()));
+        while let Some((task, written, pins)) = self.rows.pop_front() {
+            drop(written);
+            release_batch_row_blobs(self.library, self.job, task.ord, pins);
+        }
+    }
+}
+
+/// 一括加工ジョブの行スコープ `edit_job_blobs`（`row_ord >= 0`）をジョブ境界（開始・完了・中止）で清掃する。
+/// `edit_ml_assets` キャッシュは削除せず残す（一時停止・再試行時の再推論回避。不要分は GC が回収する）。
+fn cleanup_job_blobs(db: &Db, job: JobId) {
+    if let Err(err) = db.write(move |tx| {
+        tx.prepare_cached("DELETE FROM edit_job_blobs WHERE job_id = ?1 AND row_ord >= 0")?
+            .execute([job])?;
+        Ok(())
+    }) {
+        tracing::warn!(%err, job, "edit_job_blobs のジョブ清掃に失敗しました");
+    }
+}
+
+/// 一括加工ジョブの特定行 `(job_id, row_ord)` の固定素材ピンを解放する（他行 `row_ord != ord` や
+/// 単発保存ジョブの `-1` ピンには触れず、`edit_ml_assets` キャッシュ行も一時停止・再試行のため残す）。
+pub(super) fn release_batch_row_blobs(library: &Library, job: JobId, ord: i64, pins: Vec<BlobPin>) {
+    let db = library.db();
+    drop(pins);
+    if let Err(err) = db.write(move |tx| {
+        tx.prepare_cached("DELETE FROM edit_job_blobs WHERE job_id = ?1 AND row_ord = ?2")?
+            .execute(params![job, ord])?;
+        Ok(())
+    }) {
+        tracing::warn!(%err, job, ord, "edit_job_blobs の行ピン解放に失敗しました");
     }
 }
 

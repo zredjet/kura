@@ -18,6 +18,8 @@ function result(over: Partial<BatchResultDto>): BatchResultDto {
     state: 'done',
     action: { type: 'overwrite' },
     recipe: 'r',
+    mlInputs: [],
+    preSteps: [],
     includeDrafts: false,
     total: 5,
     groups: [
