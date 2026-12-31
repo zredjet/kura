@@ -1,4 +1,4 @@
-//! glb の情報（JSON の塊だけから数える。BIN は読まない）。
+//! glb の情報（JSON のチャンクだけから数える。BIN は読まない）。
 
 use serde::Serialize;
 
@@ -16,7 +16,7 @@ const RENDERABLE_REQUIRED: [&str; 6] = [
     "KHR_materials_variants",
 ];
 
-/// 必須でも見た目だけにかかわる材質の拡張の頭（clearcoat・transmission など。基本色で描く）。
+/// 必須でも見た目だけにかかわる材質の拡張の先頭（clearcoat・transmission など。基本色で描く）。
 const MATERIAL_PREFIX: &str = "KHR_materials_";
 
 /// 範囲（世界の座標）。
@@ -37,7 +37,7 @@ impl Bounds {
     }
 }
 
-/// 3D モデルの情報（インスペクタの素材の欄に出す。決定の「既定」：頂点・三角形・大きさ・材質の数・未対応の拡張の印）。
+/// 3D モデルの情報（インスペクタの素材の欄に出す。決定の「既定」：頂点・三角形・大きさ・材質の数・未対応の拡張のフラグ）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelInfo {
@@ -54,13 +54,13 @@ pub struct ModelInfo {
     pub animations: u32,
     pub skins: u32,
     pub nodes: u32,
-    /// 範囲（POSITION の min・max の角をノードの変換で写した和）。数えられなければ None。
+    /// 範囲（POSITION の min・max の角をノードの変換で変換した和）。数えられなければ None。
     pub bounds: Option<Bounds>,
-    /// 作った道具（asset.generator）。
+    /// 作ったツール（asset.generator）。
     pub generator: Option<String>,
     pub extensions_used: Vec<String>,
     pub extensions_required: Vec<String>,
-    /// 描けない理由（必須の Draco・meshopt・知らない拡張の名前、`skin`）。空なら描ける。
+    /// 描けない理由（必須の Draco・meshopt・未知の拡張の名前、`skin`）。空なら描ける。
     pub unsupported: Vec<String>,
     /// JSON を読んで組み立てる確保の見積もり（バイト。オブジェクトと値の数から。`load_scene` も同じ JSON を読み直すので
     /// [`Self::estimate_load_bytes`] に入る）。ライブラリに残す情報ではないので、書き出さない。
@@ -70,7 +70,7 @@ pub struct ModelInfo {
 
 impl ModelInfo {
     /// `load_scene` が使うメモリの見積もり（glb のバイト列そのものは含めない。上の側に）。焼き込んだ頂点（位置・法線・UV・
-    /// 色で 48 バイト）と三角形（16 バイト）、読む途中の accessor の写しと索引（頂点 48・三角形 24 バイト）、テクスチャ
+    /// 色で 48 バイト）と三角形（16 バイト）、読む途中の accessor のコピーと索引（頂点 48・三角形 24 バイト）、テクスチャ
     /// （持つもの `max_textures` 枚 × `max_texture_dim`² × 4 と、読む途中の 1 枚 `max_texture_pixels` × 16）、JSON を
     /// 組み立てる分（[`Self::json_heap`]）。
     pub fn estimate_load_bytes(&self, limits: &super::ModelLimits) -> u64 {
@@ -94,7 +94,7 @@ impl ModelInfo {
     }
 }
 
-/// u64 を u32 に（超えたら上限で止める。数は上限で確かめてある）。
+/// u64 を u32 に（超えたら上限で止める。数は上限で確認してある）。
 fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
@@ -108,7 +108,7 @@ pub(crate) fn triangle_count(mode: u32, n: u64) -> u64 {
     }
 }
 
-/// glb の情報を読む（JSON の塊だけ）。
+/// glb の情報を読む（JSON のチャンクだけ）。
 pub fn read_info(bytes: &[u8], limits: &ModelLimits) -> Result<ModelInfo, EngineError> {
     let glb = gltf::parse(bytes, limits)?;
     let mut info = info_of(&glb.root, limits)?;
@@ -116,7 +116,7 @@ pub fn read_info(bytes: &[u8], limits: &ModelLimits) -> Result<ModelInfo, Engine
     Ok(info)
 }
 
-/// 情報を数える。描くプリミティブの実体（ノードの実体 × プリミティブ）が `max_parts` を超えたら、数える手間が大きすぎる
+/// 情報を数える。描くプリミティブの実体（ノードの実体 × プリミティブ）が `max_parts` を超えたら、数える計算コストが大きすぎる
 /// ので `Limit`（同じメッシュを指すノードが多いと、ノードとプリミティブの数の積になる）。
 pub(crate) fn info_of(root: &Root, limits: &ModelLimits) -> Result<ModelInfo, EngineError> {
     let mut info = ModelInfo {

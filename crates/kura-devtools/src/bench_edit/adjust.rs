@@ -1,17 +1,17 @@
 //! `bench edit` の画像調整・効果・回転・自動補正（M19 段 8。docs/editing.md §19.9・requirements.md NFR-11・NFR-16・NFR-27）：
 //!
 //! - NFR-11（24MP 写真の段 2 プレビュー、1500×1000。p95 ≤ 25 ms）：
-//!   1. 典型 6 操作鎖（`exposure → tone → curves → hsl → vibrance → vignette`）の先頭 `exposure` 変更：8bit は判定、16bit は記録。
+//!   1. 典型 6 操作チェーン（`exposure → tone → curves → hsl → vibrance → vignette`）の先頭 `exposure` 変更：8bit は判定、16bit は記録。
 //!   2. 16bit `levels`（`red`・`blue` 非恒等により 65,536 × 3 LUT を毎回再構築）：判定。
 //!   3. 効果：`gaussian_blur σ=50`（8bit）・`gaussian_blur σ=250`（8bit・16bit）：判定。
 //!   4. 回転：`image.rotate 12.5° crop lanczos3`・`expand lanczos3`：判定。
 //!   5. 自動補正：`exposure → auto_levels → tone` で `auto_levels.clip` 変更（解析キャッシュヒット）：判定。
-//!      同鎖で上流 `exposure.ev` 変更（`ScaledFullAnalysis` 等倍ヒストグラム再計算）：NFR-11 対象外（範囲外の記録）。
+//!      同チェーンで上流 `exposure.ev` 変更（`ScaledFullAnalysis` 等倍ヒストグラム再計算）：NFR-11 対象外（範囲外の記録）。
 //!
 //!   ※すべてのスイープは初期パラメータと一致せず、キャッシュヒットを 1 回も混ぜない。
 //! - NFR-27（24MP 等倍保存で増える時間。同じ回の空グラフ保存との差の中央値。ADR-259）：
 //!   - 判定：`gaussian_blur σ=50`（200 ms）・`gaussian_blur σ=250`（250 ms）・`image.rotate 12.5° crop lanczos3`（350 ms）（JPEG q90 出力）。
-//!   - 参考記録：典型 6 操作鎖（JPEG q90 出力）・`image.rotate 12.5° expand lanczos3`（透明角を保つため PNG fast 出力・PNG fast 基準との差）。
+//!   - 参考記録：典型 6 操作チェーン（JPEG q90 出力）・`image.rotate 12.5° expand lanczos3`（透明角を保つため PNG fast 出力・PNG fast 基準との差）。
 //!   - 各レコードの `extra` にクランプ前の符号付き差 `delta_signed_p50_ms` と純描画時間 `render_p50_ms`・符号化時間 `encode_p50_ms` を併記し、
 //!     ぼかし・crop による JPEG 符号化短縮との相殺内訳も可視化する。
 //! - NFR-16：判定スレッド数で主要プレビュー・保存ケースを別エンジン（1・一括・16 スレッド）と照合。
@@ -47,7 +47,7 @@ fn set(node: NodeId, key: &'static str, f: impl Fn(usize) -> J + Send + Sync + '
     })
 }
 
-/// 符号付き `f64` 標本列の最近順位法の中央値（50%）。空なら `0.0`。
+/// 符号付き `f64` サンプル列の最近順位法の中央値（50%）。空なら `0.0`。
 fn median_signed(mut xs: Vec<f64>) -> f64 {
     if xs.is_empty() {
         return 0.0;
@@ -57,7 +57,7 @@ fn median_signed(mut xs: Vec<f64>) -> f64 {
     xs[rank - 1]
 }
 
-/// 典型 6 操作鎖：`exposure → tone → curves → hsl → vibrance → vignette`（先頭の `exposure` ノード ID を返す）。
+/// 典型 6 操作チェーン：`exposure → tone → curves → hsl → vibrance → vignette`（先頭の `exposure` ノード ID を返す）。
 pub(crate) fn typical_chain_doc() -> Result<(Graph, NodeId), EngineError> {
     let mut g = Graph::new_single();
     let exp = g.push_linear("adjust.exposure", 1, json!({ "ev": 0.25 }), 0)?;
@@ -94,7 +94,7 @@ pub(crate) fn typical_chain_doc() -> Result<(Graph, NodeId), EngineError> {
     Ok((g, exp))
 }
 
-/// `exposure → auto_levels → tone` の鎖（`exposure` と `auto_levels` のノード ID を返す）。
+/// `exposure → auto_levels → tone` のチェーン（`exposure` と `auto_levels` のノード ID を返す）。
 fn auto_levels_chain_doc() -> Result<(Graph, NodeId, NodeId), EngineError> {
     let mut g = Graph::new_single();
     let exp = g.push_linear("adjust.exposure", 1, json!({ "ev": 0.2 }), 0)?;
@@ -127,7 +127,7 @@ fn to_rgb16(photo: &Value) -> Result<Value, String> {
 enum Mode {
     /// NFR-11 判定対象（判定スレッド数で合否を付ける）。
     Judged,
-    /// 参考記録（16bit 典型 6 操作鎖など）。
+    /// 参考記録（16bit 典型 6 操作チェーンなど）。
     Reference,
     /// 範囲外の記録（自動補正の上流変更）。
     OutOfScope,
@@ -198,7 +198,7 @@ fn preview_cases() -> Result<Vec<PreviewCase>, EngineError> {
     Ok(vec![
         PreviewCase {
             case: "photo-adjust-chain-8bit",
-            item: "典型 6 操作鎖（exposure→tone→curves→hsl→vibrance→vignette、8bit）の先頭露光",
+            item: "典型 6 操作チェーン（exposure→tone→curves→hsl→vibrance→vignette、8bit）の先頭露光",
             graph: chain8,
             use_16bit: false,
             node: exp8,
@@ -210,13 +210,13 @@ fn preview_cases() -> Result<Vec<PreviewCase>, EngineError> {
         },
         PreviewCase {
             case: "photo-adjust-chain-16bit",
-            item: "典型 6 操作鎖（exposure→tone→curves→hsl→vibrance→vignette、16bit）の先頭露光",
+            item: "典型 6 操作チェーン（exposure→tone→curves→hsl→vibrance→vignette、16bit）の先頭露光",
             graph: chain16,
             use_16bit: true,
             node: exp16,
             edit: set(exp16, "ev", |i| json!(0.26 + 0.01 * ((i % 200) as f64))),
             mode: Mode::Reference,
-            note: "16bit 典型 6 操作鎖（記録）",
+            note: "16bit 典型 6 操作チェーン（記録）",
             check_nfr16: false,
             expect_zero_analysis: false,
         },
@@ -312,7 +312,7 @@ fn preview_cases() -> Result<Vec<PreviewCase>, EngineError> {
         },
         PreviewCase {
             case: "photo-auto-levels-param",
-            item: "自動レベル（exposure→auto_levels→tone）の clip 変更（解析はキャッシュに当たる）",
+            item: "自動レベル（exposure→auto_levels→tone）の clip 変更（解析はキャッシュにヒットする）",
             graph: auto_p,
             use_16bit: false,
             node: auto_node,
@@ -320,7 +320,7 @@ fn preview_cases() -> Result<Vec<PreviewCase>, EngineError> {
                 json!(0.15 + 0.02 * ((i % 200) as f64))
             }),
             mode: Mode::Judged,
-            note: "等倍ヒストグラム解析はキャッシュに当たる",
+            note: "等倍ヒストグラム解析はキャッシュにヒットする",
             check_nfr16: true,
             expect_zero_analysis: true,
         },
@@ -508,7 +508,7 @@ fn save(ctx: &mut Ctx, timed: bool, check: bool) -> Result<(), String> {
         (
             "photo-save-typical-chain",
             "photo-save-typical-chain",
-            "24MP 等倍保存（JPEG q90）の増分：典型 6 操作鎖（参考）",
+            "24MP 等倍保存（JPEG q90）の増分：典型 6 操作チェーン（参考）",
             false,
             &g_chain,
         ),

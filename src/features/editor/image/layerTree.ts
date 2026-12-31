@@ -5,7 +5,7 @@
  * - 画面表示順は Photoshop / Pixelmator 標準の「上＝前面・下＝背面」。
  *   クリッピング子レイヤー（`chain.type === 'clip'`）は基底レイヤーの上（前面側）に `↳` 付きで並び、
  *   グループ子レイヤー（`chain.type === 'group'`）はグループ行の下にインデントして並ぶ。
- * - `Step::MoveLayer` の `at` は「対象レイヤーを切り離した後の挿入先鎖における 0 始まり添字（`0..=destLen`）」。
+ * - `Step::MoveLayer` の `at` は「対象レイヤーを切り離した後の挿入先チェーンにおける 0 始まり添字（`0..=destLen`）」。
  * - 入れ子深さ上限は `MAX_LAYER_DEPTH = 64`（`depth` は `0..=63`、`baseDepth + subtreeHeight < 64`）。
  */
 
@@ -125,14 +125,14 @@ export function maskedSilhouetteEffectsState(
   return { kind: 'eligible' };
 }
 
-/** 2 つの `EditChainTargetDto` が同じ鎖を指すか。 */
+/** 2 つの `EditChainTargetDto` が同じチェーンを指すか。 */
 export function sameChainTarget(a: EditChainTargetDto, b: EditChainTargetDto): boolean {
   if (a.type !== b.type) return false;
   if (a.type === 'root' || b.type === 'root') return true;
   return a.node === b.node;
 }
 
-/** 指定鎖に属するレイヤーを背面→前面（`indexInChain` 昇順）で返す。 */
+/** 指定チェーンに属するレイヤーを背面→前面（`indexInChain` 昇順）で返す。 */
 export function chainItemsOf(
   layers: EditLayerTreeDto,
   target: EditChainTargetDto,
@@ -205,7 +205,7 @@ export function layerMetaSummary(layer: EditLayerSummaryDto, doc: EditorDoc): st
 /** 画面描画用の 1 行（上＝前面 → 下＝背面、折りたたみ中の子孫を除外済み）。 */
 export interface VisibleLayerRow {
   layer: EditLayerSummaryDto;
-  /** 視覚インデント段数（グループ階層のみ加算、クリッピングは `↳` 印で示す）。 */
+  /** 視覚インデント段数（グループ階層のみ加算、クリッピングは `↳` マークで示す）。 */
   visualDepth: number;
   effectiveVisible: boolean;
   effectiveLocked: boolean;
@@ -301,7 +301,7 @@ export function buildVisibleLayerRows(
 }
 
 /**
- * 選択レイヤーの直上（同じ鎖の `indexInChain + 1`）を挿入先として返す。
+ * 選択レイヤーの直上（同じチェーンの `indexInChain + 1`）を挿入先として返す。
  * 「背景」行を明示選択中（`backgroundSelected && selectedId === null`）のレイヤー文書では背景直上（Root 先頭 `at: 0`）、
  * 未選択時は Root 末尾（`at: null`）。
  */
@@ -344,7 +344,7 @@ export function subtreeHasLocked(layers: EditLayerTreeDto, rootId: number): bool
   return false;
 }
 
-/** `ancestorId` が `nodeId` と同一またはその祖先（`parent` 鎖）か。 */
+/** `ancestorId` が `nodeId` と同一またはその祖先（`parent` チェーン）か。 */
 export function isAncestorOrSelf(
   layers: EditLayerTreeDto,
   ancestorId: number,
@@ -361,7 +361,7 @@ export function isAncestorOrSelf(
   return false;
 }
 
-/** 部分木の高さ（葉＝0、1 段子を持つグループ／クリップ基底＝1）。 */
+/** 部分木の高さ（リーフ＝0、1 段子を持つグループ／クリップ基底＝1）。 */
 export function subtreeHeight(layers: EditLayerTreeDto, rootId: number): number {
   const childrenByParent = new Map<number, number[]>();
   for (const l of layers.layers) {
@@ -386,7 +386,7 @@ export function subtreeHeight(layers: EditLayerTreeDto, rootId: number): number 
   return dfs(rootId);
 }
 
-/** 挿入先鎖に置かれる子の `depth`（Root＝0、Group/Clip＝親 depth + 1）。存在しなければ null。 */
+/** 挿入先チェーンに置かれる子の `depth`（Root＝0、Group/Clip＝親 depth + 1）。存在しなければ null。 */
 export function childDepthOf(layers: EditLayerTreeDto, target: EditChainTargetDto): number | null {
   if (target.type === 'root') return 0;
   const parent = findLayer(layers, target.node);
@@ -458,7 +458,7 @@ export function canToggleClip(
   return true;
 }
 
-/** 指定 ID 群を 1 手でグループ化できるか（Rust `group_layers` と 1:1 一致）。 */
+/** 指定 ID 群を 1 操作でグループ化できるか（Rust `group_layers` と 1:1 一致）。 */
 export function canGroupLayers(
   layers: EditLayerTreeDto | null | undefined,
   ids: readonly number[],
@@ -610,7 +610,7 @@ export function canMoveLayer(
 /** D&D ドロップ候補と視覚インジケータ。 */
 export interface LayerDropPlan {
   target: EditChainTargetDto;
-  /** 切り離し後の挿入先鎖 0 始まり添字（`Step::MoveLayer.at`）。 */
+  /** 切り離し後の挿入先チェーン 0 始まり添字（`Step::MoveLayer.at`）。 */
   at: number;
   indicator: {
     rowIndex: number;
@@ -664,7 +664,7 @@ export function computeLayerDropTarget(
     }
     const direct = tryPlan(over.chain, over.indexInChain + 1, 'before');
     if (direct) return direct;
-    // 最前面クリップ子の上端のみ視覚上「基底の直上（親鎖）」と一致するため、Clip に入れない対象を親鎖へ逃がせる
+    // 最前面クリップ子の上端のみ視覚上「基底の直上（親チェーン）」と一致するため、Clip に入れない対象を親チェーンへ逃がせる
     if (over.chain.type === 'clip') {
       const clipItems = chainItemsOf(layers, over.chain);
       if (over.indexInChain === clipItems.length - 1) {

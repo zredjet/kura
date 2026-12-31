@@ -3,11 +3,11 @@
 //! - NFR-11（合成 24MP 写真 `6000×4000` の段 2 プレビュー `1500×1000`、`p95 ≤ 25 ms`）：
 //!   1. `photo-text-box-horiz-40ch`：日英混在 40 字横書きボックス折り返し（グラデ塗り＋外側縁取り、`SetMultiParams` で `text.render`＋`layer.blend.offset` 同期）
 //!   2. `photo-text-vertical`：日英混在縦書き文字（`vertical`・`vrt2`/`vert`、`SetMultiParams` で `text.render`＋`layer.blend.offset` 同期）
-//!   3. `photo-text-layers10-top`：10 層レイヤー文書・最上段文字レイヤー（主＋補助フォントフォールバック）編集（下層背骨キャッシュピン保持 `misses <= 2`）
+//!   3. `photo-text-layers10-top`：10 層レイヤー文書・最上段文字レイヤー（主＋補助フォントフォールバック）編集（下層メインチェーンキャッシュピン保持 `misses <= 2`）
 //!   4. `photo-shape-grad-outside`：図形プリミティブ（大判グラデ塗り＋`outside` ストローク、`SetMultiParams` で `shape.render`＋`layer.blend.offset` 同期）
 //!   5. `photo-shape-bezier16-dash`：自由 3 次ベジェ複合パス（16 頂点・`evenOdd`＋破線ストローク、`SetMultiParams` で `shape.render`＋`layer.blend.offset` 同期）
 //!   6. `photo-effects-all4-sync`：レイヤー効果 4 種同時（境界線＋ドロップシャドウ＋外側光彩＋内側光彩、`SetMultiParams` で `layer.effects`＋`layer.blend.offset` `effects_pad` 同期、`misses <= 2`）
-//!   7. `photo-text-shape-effects-chain`：文字＋`layer.effects` 連結枝の編集 1 手（下層に図形＋効果レイヤーをキャッシュ保持、`misses <= 3`）
+//!   7. `photo-text-shape-effects-chain`：文字＋`layer.effects` 連結ブランチの編集 1 操作（下層に図形＋効果レイヤーをキャッシュ保持、`misses <= 3`）
 //! - NFR-16：全 7 ケースを判定スレッド数のエディタ経路 ⇔ 別エンジン・キャッシュなし一括経路（1・3・16 スレッド＋固定 PNG 1 バイト一致）で照合。
 
 use std::collections::BTreeMap;
@@ -49,7 +49,7 @@ use super::{Ctx, clock, load1};
 const MIB: f64 = (1u64 << 20) as f64;
 const SWEEP_CYCLE: usize = 79;
 
-/// `font_gen::FontPreset::Standard` に全文字収録されている日英混在 40 字（`.notdef` 0 件）。
+/// `font_gen::FontPreset::Standard` に全文字収録されている日英混在 40 文字（`.notdef` 0 件）。
 const HORIZ_40CH: &str = "日本語の文字組版と図形表現をKura 2026で見本描画する試作テスト！ABCD";
 
 /// `vrt2`/`vert` 対象約物（「」・（）ー）を含む日英混在縦書き文字列。
@@ -460,7 +460,7 @@ fn effects_all4_params(w: u32, step: usize) -> LayerEffectsParams {
     }
 }
 
-/// ケース 7 用：文字＋効果連結枝の固定効果パラメータ。
+/// ケース 7 用：文字＋効果連結ブランチの固定効果パラメータ。
 fn chain_text_effects_params(w: u32) -> LayerEffectsParams {
     let small = w < 1000;
     LayerEffectsParams {
@@ -580,8 +580,8 @@ fn build_cases(w: u32, h: u32) -> Result<Vec<TextShapesCase>, String> {
         }
         cases.push(TextShapesCase {
             case: "photo-text-box-horiz-40ch",
-            item: "24MP 横書き 40 字ボックス折り返し（グラデ＋縁取り）",
-            note: "日英混在 40 字ボックス・線形グラデ＋外側縁取り・SetMultiParams 同期",
+            item: "24MP 横書き 40 文字ボックス折り返し（グラデ＋縁取り）",
+            note: "日英混在 40 文字ボックス・線形グラデ＋外側縁取り・SetMultiParams 同期",
             graph: g,
             focus: text_node,
             extra_inputs: vec![(InputId(1), std_hash, font_std.clone())],
@@ -1039,7 +1039,7 @@ fn build_cases(w: u32, h: u32) -> Result<Vec<TextShapesCase>, String> {
             None,
         );
 
-        // 最上層：文字 → layer.effects → layer.blend（文字編集 1 手で効果まで連結再描画）
+        // 最上層：文字 → layer.effects → layer.blend（文字編集 1 操作で効果まで連結再描画）
         let top_anchor = IPoint {
             x: i64::from(w / 8),
             y: i64::from(h / 6),
@@ -1104,7 +1104,7 @@ fn build_cases(w: u32, h: u32) -> Result<Vec<TextShapesCase>, String> {
         }
         cases.push(TextShapesCase {
             case: "photo-text-shape-effects-chain",
-            item: "24MP 文字＋レイヤー効果連結枝（下層図形＋効果保持）",
+            item: "24MP 文字＋レイヤー効果連結ブランチ（下層図形＋効果保持）",
             note: "下層図形＋効果をキャッシュ保持し、文字→効果→合成の 3 ノード連結編集（misses <= 3）",
             graph: g,
             focus: top_text,

@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from './Icon';
 
-/** 重なったコマ（アニメの画像のタイルの印。design.md §4。動画の ▶ と見分ける）。 */
+/** 重なったコマ（アニメの画像のタイルのマーク。design.md §4。動画の ▶ と見分ける）。 */
 export function FramesIcon(props: IconProps) {
   return (
     <Icon {...props}>

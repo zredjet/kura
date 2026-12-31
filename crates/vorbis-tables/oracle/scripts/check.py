@@ -1,10 +1,10 @@
-"""組んだ照合用のエンコーダの確かめ（作業領域の verify.py を簡略にしたもの。README.md §7）。
+"""組んだ照合用のエンコーダの確認（作業領域の verify.py を簡略にしたもの。README.md §7）。
 
 使い方:
   python3 -I crates/vorbis-tables/oracle/scripts/check.py [--oracle DIR] [--ref DIR] [--inputs DIR]
       [--filter 正規表現] [--qs -1,0,5,10] [--no-san] [--jobs N] [--keep DIR]
 
-  --oracle DIR : 確かめる出力先（bin/oracle_enc がある所。既定は <リポジトリ>/target/vorbis-oracle）
+  --oracle DIR : 確認する出力先（bin/oracle_enc がある箇所。既定は <リポジトリ>/target/vorbis-oracle）
   --ref DIR    : 別の照合用のエンコーダ（bin/oracle_enc）。同じ入力で出力のパケットのファイルがバイト一致するか
                  （組み直したものが前のものと同じかを見る）
   --inputs DIR : 入力（planar の f32。名前は 種類_レート_チャンネル.f32）。既定は合成の入力（9 レート × 1・2・6・8 ch、
@@ -15,8 +15,8 @@
   --keep DIR   : oracle_enc の出力（名前_q.pkt）を DIR に残す
 
 各ケースで、oracle_enc（-O2）の出力と次がバイト一致するかを見る：oracle_enc_O0（あれば）、もう一度の oracle_enc、
-ダンプ（KURA_DUMP_LEVEL=2）を書きながら、malloc の中身を汚して（MallocPreScribble・MallocScribble）、oracle_enc_san
-（あれば。誤りの終了も数える）、--ref の oracle_enc。終了コード：すべて一致 0、違いあり 1。
+ダンプ（KURA_DUMP_LEVEL=2）を書きながら、malloc の内容を汚して（MallocPreScribble・MallocScribble）、oracle_enc_san
+（あれば。エラーの終了も数える）、--ref の oracle_enc。終了コード：すべて一致 0、違いあり 1。
 """
 
 import argparse

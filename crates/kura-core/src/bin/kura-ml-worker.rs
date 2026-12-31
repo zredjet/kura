@@ -1,8 +1,8 @@
-//! OS 非依存の ML テスト用働き手バイナリ（M26 段 2・E91）。
+//! OS 非依存の ML テスト用ワーカーバイナリ（M26 段 2・E91）。
 //!
 //! Linux CI・macOS 共通で `crates/kura-core/tests/ml_worker.rs` から本物の子プロセスとして起動し、
 //! 正常推論（前景等倍・人物半解像度→純整数双線形リサイズ）・未検出・実行中 `SIGKILL` 中止・
-//! タイムアウト・異常終了・破損応答・ビルド印不一致・`AllocMeter` 超過のすべてを検証する。
+//! タイムアウト・異常終了・破損応答・ビルド識別子の不一致・`AllocMeter` 超過のすべてを検証する。
 //! アプリ本番（`src-tauri`）および `kura-devtools` では `kura_mac::VisionMlBackend` を渡して動かす。
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -32,7 +32,7 @@ unsafe impl GlobalAlloc for MeteredSystem {
         if !self.meter.charge(layout.size()) {
             return std::ptr::null_mut();
         }
-        // SAFETY: 呼び手の約束（非ゼロ Layout）をそのまま渡す
+        // SAFETY: 呼び出し側の規約（非ゼロ Layout）をそのまま渡す
         let p = unsafe { System.alloc(layout) };
         if p.is_null() {
             self.meter.refund(layout.size());
@@ -62,7 +62,7 @@ unsafe impl GlobalAlloc for MeteredSystem {
         if !self.meter.charge(new_size) {
             return std::ptr::null_mut();
         }
-        // SAFETY: 呼び手の約束をそのまま渡す
+        // SAFETY: 呼び出し側の規約をそのまま渡す
         let p = unsafe { System.realloc(ptr, layout, new_size) };
         if p.is_null() {
             self.meter.refund(new_size);
@@ -244,7 +244,7 @@ impl MlBackend for SyntheticMlBackend {
                 }
             }
             MlGenerator::Lama | MlGenerator::Sam2 => Err(MlBackendError::Unsupported(format!(
-                "Core ML 生成器 {} はテスト働き手で未対応です",
+                "Core ML 生成器 {} はテストワーカーで未対応です",
                 generator.as_str()
             ))),
         }

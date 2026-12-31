@@ -24,7 +24,7 @@ pub(crate) fn canonical_f32_bits(v: f32) -> u32 {
     }
 }
 
-/// エンジン内で扱う 3D LUT データ（`Value::Lut(Arc<Lut3d>)` の中身）。
+/// エンジン内で扱う 3D LUT データ（`Value::Lut(Arc<Lut3d>)` の内容）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lut3d {
     /// 1 辺の格子点数（`2..=65`）。

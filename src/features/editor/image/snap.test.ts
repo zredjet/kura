@@ -86,7 +86,7 @@ function makeTree(layers: EditLayerSummaryDto[], w = 800, h = 600): EditLayerTre
 }
 
 describe('collectLayerSnapRects（Codex M5 厳格除外と body / visual 基準）', () => {
-  it('通常レイヤーの本体矩形と効果込み矩形（通常枝・ClippedBase 双方）を正確に計算する', () => {
+  it('通常レイヤーの本体矩形と効果込み矩形（通常ブランチ・ClippedBase 双方）を正確に計算する', () => {
     // 非 ClippedBase（effectsPad=[10, 8, 12, 14]）：offset=(40, 32), w=122, h=82 → body=(50, 40, 100, 60)
     const normalFx = makeLayer(1, {
       offset: { x: 40, y: 32 },
@@ -371,7 +371,7 @@ describe('snapRect / snapPoint / snapResizeRect', () => {
     expect(snapped.dx).toBe(2);
     expect(snapped.lines[0]?.source).toBe('guide');
 
-    // より近い候補（151 が距離 1px、148 にあるガイドは距離 2px）は距離優先で勝つ
+    // より近い候補（151 が距離 1px、148 にあるガイドは距離 2px）は距離優先で優先される
     const closerCandidates = collectSnapCandidates({
       fullWidth: 800,
       fullHeight: 600,

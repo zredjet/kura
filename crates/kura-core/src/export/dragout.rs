@@ -1,14 +1,14 @@
-//! ドラッグアウト（M15 段 5。ADR-202・207）：アプリの中のドラッグが窓の外へ出たら OS のドラッグに切り替え、渡すファイルを
-//! ライブラリの一時置き場（`staging/dragout/<回>/`）に作る。ファイルの URL で渡す（Godot 4 の macOS 版はファイルプロミスを
+//! ドラッグアウト（M15 段 5。ADR-202・207）：アプリの中のドラッグがウインドウの外へ出たら OS のドラッグに切り替え、渡すファイルを
+//! ライブラリの一時フォルダ（`staging/dragout/<回>/`）に作る。ファイルの URL で渡す（Godot 4 の macOS 版はファイルプロミスを
 //! 受けないため。ADR-202 (3)）。
 //!
 //! - 名前と形式は「持ち出し先のプロジェクト」の既定（[`target`]。選んでいなければ、登録が 1 つならそれ、なければ名前も形式も
-//!   そのまま）。書き出し（段 3）と同じ名前の規則・形式の変換（エンジンで描き、版を足さず、出力を `item_outputs` に記録する）。
+//!   そのまま）。書き出し（段 3）と同じ名前の規則・形式の変換（エンジンで描き、バージョンを足さず、出力を `item_outputs` に記録する）。
 //!   ユニットはユニット名のフォルダにする。同じ回の中で同じ名前は番号を付ける（落とす先の同じ名前は落とす先が扱う）。
-//! - ドラッグを始めたら裏で作り始め（写しを先、形式を変えるものを後に）、落とす先がデータを求めたら（AppKit の data provider。
+//! - ドラッグを始めたらバックグラウンドで作り始め（コピーを先、形式を変えるものを後に）、落とす先がデータを求めたら（AppKit の data provider。
 //!   メインスレッド）その項目ができるまで待つ（回の最初に求められてから [`WAIT_LIMIT`] まで。過ぎたら渡さない）。
-//! - 終わったら、1 つでも渡した回は [`SCAN_DELAY`] 後に登録したプロジェクトの照らし直しを積み（使った記録を付ける。段 5 の決定 2）、
-//!   [`KEEP_AFTER`] 後に一時置き場を消す（Finder は落としたあとに裏でコピーする。段 5 の決定 3）。何も渡さなかった回は作るのを
+//! - 終わったら、1 つでも渡した回は [`SCAN_DELAY`] 後に登録したプロジェクトの再照合を投入（使った記録を付ける。段 5 の決定 2）、
+//!   [`KEEP_AFTER`] 後に一時フォルダを消す（Finder は落としたあとにバックグラウンドでコピーする。段 5 の決定 3）。何も渡さなかった回は作るのを
 //!   やめてすぐ消す。ライブラリを閉じるときと開くとき（staging の掃除）にも消える。
 //! - ジョブにはしない（利用者がその場で待つ用意。CLAUDE.md の「長い処理はジョブ」の例外。ADR-207 (2)）。
 
@@ -32,25 +32,25 @@ use crate::library::upgrade::FreeSpaceFn;
 use crate::library::{Library, ThumbFormat, ThumbSize, hex};
 use crate::{CoreError, Result, settings};
 
-/// 一時置き場の中のドラッグアウトのフォルダ（`staging/dragout`）。
+/// 一時フォルダの中のドラッグアウトのフォルダ（`staging/dragout`）。
 pub const DRAGOUT_DIR: &str = "dragout";
 
-/// 持ち出し先のプロジェクトを覚える設定の鍵（値はプロジェクトの ID）。
+/// 持ち出し先のプロジェクトを保持する設定のキー（値はプロジェクトの ID）。
 pub const TARGET_KEY: &str = "project.dragout";
 
 /// 落とす先がデータを求めてから待つ長さ（回ごと。最初に求められたときから数える）。過ぎた項目は渡さない。
 pub const WAIT_LIMIT: Duration = Duration::from_secs(20);
 
-/// 渡した回の一時置き場を残す長さ（Finder は落としたあとに裏でコピーする）。
+/// 渡した回の一時フォルダを残す長さ（Finder は落としたあとにバックグラウンドでコピーする）。
 pub const KEEP_AFTER: Duration = Duration::from_secs(600);
 
-/// 渡した回の、照らし直しを積むまでの間（落とす先がコピーし終えるのを待つ）。
+/// 渡した回の、再照合を投入するまでの間（落とす先がコピーし終えるのを待つ）。
 pub const SCAN_DELAY: Duration = Duration::from_secs(2);
 
 /// 1 回のドラッグで作るファイルの上限（それより多ければ書き出しを使う）。
 pub const MAX_FILES: usize = 1000;
 
-/// 渡した回の照らし直しと片付けの時（試験が短くする）。
+/// 渡した回の再照合と片付けの時（試験が短くする）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Timing {
     keep: Duration,
@@ -163,15 +163,15 @@ struct SessionState {
     deadline: Option<Instant>,
     /// ドラッグが終わったか。
     ended: bool,
-    /// 片付けた（一時置き場を消した。もう渡さない）。
+    /// 片付けた（一時フォルダを消した。もう渡さない）。
     retired: bool,
     /// この時刻を過ぎたら片付ける。
     expires: Option<Instant>,
-    /// この時刻を過ぎたら照らし直しを積む。
+    /// この時刻を過ぎたら再照合を投入する。
     scan_at: Option<Instant>,
 }
 
-/// ドラッグが終わったときのまとめ（画面への知らせ）。
+/// ドラッグが終わったときのまとめ（画面への通知）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DragOutcome {
     /// 渡した項目の数。
@@ -182,7 +182,7 @@ pub struct DragOutcome {
     pub late: u64,
     /// 落とす先が求めたのに渡さなかった項目の数（作れなかった・待ちきれなかった）。
     pub missed: u64,
-    /// 渡したフォルダ（ユニット）の中で作れなかったファイルの数（できた分だけのフォルダを渡す。段 5 の検証の直し・利用者の決定）。
+    /// 渡したフォルダ（ユニット）の中で作れなかったファイルの数（できた範囲だけのフォルダを渡す。段 5 の検証後の修正・利用者の決定）。
     pub incomplete: u64,
 }
 
@@ -192,9 +192,9 @@ pub struct DragSession {
     dir: PathBuf,
     entries: Vec<DragEntry>,
     slots: Vec<Slot>,
-    /// 作る順（写しを先、形式を変えるものを後に）。
+    /// 作る順（コピーを先、形式を変えるものを後に）。
     order: Vec<usize>,
-    /// 飛ばしたアイテムの数（ゴミ箱の中・見つからない）。
+    /// スキップしたアイテムの数（ゴミ箱の中・見つからない）。
     skipped: u64,
     state: Mutex<SessionState>,
     cond: Condvar,
@@ -225,7 +225,7 @@ impl DragSession {
         self.id
     }
 
-    /// 一時置き場のこの回のフォルダ。
+    /// 一時フォルダのこの回のフォルダ。
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -235,7 +235,7 @@ impl DragSession {
         &self.entries
     }
 
-    /// 飛ばしたアイテムの数（ゴミ箱の中・見つからない）。
+    /// スキップしたアイテムの数（ゴミ箱の中・見つからない）。
     pub fn skipped(&self) -> u64 {
         self.skipped
     }
@@ -281,7 +281,7 @@ impl DragSession {
         }
     }
 
-    /// ドラッグが終わった（落ちた・やめた。AppKit の source が知らせる）。1 つでも渡した回は少し後に照らし直しを積み、
+    /// ドラッグが終わった（落ちた・やめた。AppKit の source が通知する）。1 つでも渡した回は少し後に再照合を投入し、
     /// [`KEEP_AFTER`] 後に片付ける。渡さなかった回は作るのをやめてすぐ片付ける。2 回目からは何もしない。
     pub fn end(&self) -> DragOutcome {
         let outcome = {
@@ -329,7 +329,7 @@ impl DragSession {
         outcome
     }
 
-    /// 片付けの係を起こす（印を立ててから。待つ前に見るので、起こし損ねない）。
+    /// 片付けスレッドを起動する（フラグを立ててから。待つ前に見るので、起動し損ねない）。
     fn wake_janitor(&self) {
         if let Some(inner) = self.owner.upgrade() {
             lock(&inner.reg).dirty = true;
@@ -349,12 +349,12 @@ impl DragSession {
         self.wake_janitor();
     }
 
-    /// 片付けた（もう渡さない。ドラッグの係が登録から外してよい）。
+    /// 片付けた（もう渡さない。ドラッグの管理側が登録から外してよい）。
     pub fn retired(&self) -> bool {
         lock(&self.state).retired
     }
 
-    /// 作るのをやめ、作り終えるのを待ってから一時置き場のこの回のフォルダを消す。
+    /// 作るのをやめ、作り終えるのを待ってから一時フォルダのこの回のフォルダを消す。
     fn retire(&self) {
         self.cancel.store(true, Ordering::SeqCst);
         {
@@ -374,7 +374,7 @@ impl DragSession {
             Ok(()) => {}
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => {
-                tracing::warn!(%err, dir = %self.dir.display(), "ドラッグアウトの一時置き場を消せませんでした（次に開くときに消します）");
+                tracing::warn!(%err, dir = %self.dir.display(), "ドラッグアウトの一時フォルダを消せませんでした（次に開くときに消します）");
             }
         }
     }
@@ -385,7 +385,7 @@ impl DragSession {
     }
 }
 
-/// 形式を変えて描く 1 件の場（ジョブの外。止めるのは回の中止だけ、印は書かない）。
+/// 形式を変えて描く 1 件の実行コンテキスト（ジョブの外。止めるのは回の中止だけ、フラグは書かない）。
 struct DragUnit<'a> {
     library: &'a Library,
     cancel: &'a AtomicBool,
@@ -411,7 +411,7 @@ impl UnitCx for DragUnit<'_> {
         tracing::info!("{line}");
     }
 
-    // OS のデコーダで読む前後の印は書かない（ジョブでないので、落ちても読み直さない）
+    // OS のデコーダで読む前後のフラグは書かない（ジョブでないので、落ちても読み直さない）
     fn mark(&self, _result_json: &str, _progress: f64, _message: &str) -> Result<()> {
         Ok(())
     }
@@ -425,7 +425,7 @@ impl UnitCx for DragUnit<'_> {
         None
     }
 
-    // 一時置き場の写しで、置いたあとで捨てるので同期しない
+    // 一時フォルダのコピーで、置いたあとで捨てるので同期しない
     fn sync_file(&self, _file: &std::fs::File) -> std::io::Result<()> {
         Ok(())
     }
@@ -435,7 +435,7 @@ impl UnitCx for DragUnit<'_> {
     }
 }
 
-/// 開いているライブラリのドラッグアウトの係（[`crate::library::LibrarySession::dragout`]）。
+/// 開いているライブラリのドラッグアウトの管理（[`crate::library::LibrarySession::dragout`]）。
 pub struct DragOuts {
     inner: Arc<Inner>,
 }
@@ -444,7 +444,7 @@ struct Inner {
     library: Arc<Library>,
     engine: Option<Arc<EngineServices>>,
     jobs: Arc<JobManager>,
-    /// ボリュームの空き（クローンできずに丸写しするときに確かめる。なければ確かめない）。
+    /// ボリュームの空き（クローンできずに丸コピーするときに確認する。なければ確認しない）。
     free_space: Option<Arc<FreeSpaceFn>>,
     reg: Mutex<Registry>,
     cond: Condvar,
@@ -456,7 +456,7 @@ struct Registry {
     next: u64,
     sessions: Vec<Arc<DragSession>>,
     closing: bool,
-    /// 回が終わった（片付けの係が見直す）。
+    /// 回が終わった（片付けスレッドが見直す）。
     dirty: bool,
     janitor: Option<JoinHandle<()>>,
 }
@@ -498,7 +498,7 @@ fn unique(used: &mut BTreeSet<String>, name: &str, dir: bool) -> String {
 }
 
 impl DragOuts {
-    /// 係を作る（裏の片付けの係は最初のドラッグで動かす）。
+    /// 管理用の値を作る（バックグラウンドの片付けスレッドは最初のドラッグで動かす）。
     pub fn new(
         library: Arc<Library>,
         engine: Option<Arc<EngineServices>>,
@@ -528,12 +528,12 @@ impl DragOuts {
         }
     }
 
-    /// 一時置き場のドラッグアウトのフォルダ。
+    /// 一時フォルダのドラッグアウトのフォルダ。
     pub fn root(&self) -> PathBuf {
         self.inner.library.layout().staging_dir().join(DRAGOUT_DIR)
     }
 
-    /// ドラッグを始める：選んだもの（一覧の ID。ユニットは `LIST_FLAG | unit_id`。選んだ順）の名前と形式を決め、裏で
+    /// ドラッグを始める：選んだもの（一覧の ID。ユニットは `LIST_FLAG | unit_id`。選んだ順）の名前と形式を決め、バックグラウンドで
     /// ファイルを作り始める。作るものがなければ Invalid。
     pub fn begin(&self, entries: &[i64]) -> Result<Arc<DragSession>> {
         let inner = &self.inner;
@@ -545,7 +545,7 @@ impl DragOuts {
             let options = options(c)?;
             Ok((options, resolve(c, entries)?))
         })?;
-        // 見つからないユニット（まとまりにならなかった入力）も飛ばしたものに数える
+        // 見つからないユニット（まとまりにならなかった入力）もスキップしたものに数える
         let unit_inputs: BTreeSet<i64> = entries
             .iter()
             .filter_map(|&e| {
@@ -556,7 +556,7 @@ impl DragOuts {
             .collect();
         let found_units = groups.iter().filter_map(|g| g.unit_id).count();
         options.check()?;
-        // 多すぎる選択は行を読む前に断る（ユニットのメンバーを含めた数。飛ばすものも数える）
+        // 多すぎる選択は行を読む前に拒否する（ユニットのメンバーを含めた数。スキップするものも数える）
         if groups.iter().map(|g| g.items.len()).sum::<usize>() > MAX_FILES {
             return Err(too_many());
         }
@@ -566,7 +566,7 @@ impl DragOuts {
             .as_ref()
             .map(|_| &writable_fn as &dyn Fn(&str) -> bool);
 
-        // まとまりごとに行を読み、ゴミ箱の中・見つからないものを飛ばす
+        // まとまりごとに行を読み、ゴミ箱の中・見つからないものをスキップする
         let mut skipped = unit_inputs.len().saturating_sub(found_units) as u64;
         let mut index = 0usize;
         let mut planned: Vec<(usize, Vec<Planned>)> = Vec::new();
@@ -698,7 +698,7 @@ impl DragOuts {
                 return Err(err);
             }
         };
-        // 写しを先に（すぐできる）、形式を変えるものを後に
+        // コピーを先に（すぐできる）、形式を変えるものを後に
         let mut order: Vec<usize> = (0..slots.len()).collect();
         order.sort_by_key(|&k| matches!(slots[k].plan, Plan::Convert { .. }));
 
@@ -727,7 +727,7 @@ impl DragOuts {
             owner: Arc::downgrade(inner),
             timing: inner.timing,
         });
-        // 閉じていないことを確かめ、片付けの係と作る係を動かしてから登録する（ロックの中で。閉じる側が作る係を待てるように）
+        // 閉じていないことを確認し、片付けスレッドと作成スレッドを動かしてから登録する（ロックの中で。閉じる側が作成スレッドを待てるように）
         let mut reg = lock(&inner.reg);
         let started: Result<()> = (|| {
             if reg.closing {
@@ -762,12 +762,12 @@ impl DragOuts {
         Ok(session)
     }
 
-    /// 閉じる：作るのをやめ、片付けの係を止め、一時置き場のドラッグアウトのフォルダを消す（何度呼んでもよい。2 回目からは
+    /// 閉じる：作るのをやめ、片付けスレッドを止め、一時フォルダのドラッグアウトのフォルダを消す（何度呼んでもよい。2 回目からは
     /// 何もしない）。
     pub fn close(&self) {
         let (sessions, janitor) = {
             let mut reg = lock(&self.inner.reg);
-            // 2 回目からは何もしない（閉じたあとに同じライブラリを開き直していれば、その一時置き場を消してしまう）
+            // 2 回目からは何もしない（閉じたあとに同じライブラリを開き直していれば、その一時フォルダを消してしまう）
             if reg.closing {
                 return;
             }
@@ -781,13 +781,13 @@ impl DragOuts {
         if let Some(janitor) = janitor
             && janitor.join().is_err()
         {
-            tracing::error!("ドラッグアウトの片付けの係が異常終了しました");
+            tracing::error!("ドラッグアウトの片付けスレッドが異常終了しました");
         }
         match std::fs::remove_dir_all(self.root()) {
             Ok(()) => {}
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => {
-                tracing::warn!(%err, "ドラッグアウトの一時置き場を消せませんでした（次に開くときに消します）");
+                tracing::warn!(%err, "ドラッグアウトの一時フォルダを消せませんでした（次に開くときに消します）");
             }
         }
     }
@@ -814,7 +814,7 @@ fn thumb_of(library: &Library, hash: &[u8; 32]) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// 裏でファイルを作る（写しはクローン、できなければ区切って写す。形式を変えるものはエンジンで描く）。やめたら残りは作らない。
+/// バックグラウンドでファイルを作る（コピーはクローン、できなければ区切ってコピーする。形式を変えるものはエンジンで描く）。やめたら残りは作らない。
 fn prepare(inner: &Inner, session: &DragSession) {
     for &k in &session.order {
         if session.cancel.load(Ordering::SeqCst) {
@@ -842,10 +842,10 @@ fn prepare(inner: &Inner, session: &DragSession) {
     }
 }
 
-/// 区切って写すときの 1 回の大きさ（この間ごとに中止を見る）。
+/// 区切ってコピーするときの 1 回の大きさ（この間ごとに中止を見る）。
 const COPY_CHUNK: usize = 8 << 20;
 
-/// `src` を `dst`（まだない）に写す。クローンできればクローン、できなければ空きを確かめてから区切って写し、回の中止で
+/// `src` を `dst`（まだない）にコピーする。クローンできればクローン、できなければ空きを確認してから区切ってコピーし、回の中止で
 /// やめる（大きなファイルでも、閉じる・やめるときに待たせない）。
 fn copy_into(inner: &Inner, session: &DragSession, src: &Path, dst: &Path) -> Result<()> {
     match reflink_copy::reflink(src, dst) {
@@ -909,7 +909,7 @@ fn make(inner: &Inner, session: &DragSession, k: usize, slot: &Slot) -> Result<(
                 cancel: &session.cancel,
                 tag: format!("dragout-{}-{k}", session.id),
             };
-            // 予算は対話の枠で待たずに確保し、足りなければ断る（利用者がその場で待つ用意。段 5 の検証の直し・利用者の決定）
+            // 予算は対話の枠で待たずに確保し、足りなければ拒否する（利用者がその場で待つ用意。段 5 の検証後の修正・利用者の決定）
             let (hash, size, ext) = if format == "psd" {
                 let staged = match crate::edit::export_psd::export_item_to_psd_staged(
                     inner.engine.as_ref(),
@@ -947,7 +947,7 @@ fn make(inner: &Inner, session: &DragSession, k: usize, slot: &Slot) -> Result<(
             };
             // 置いたら先に渡せるようにしてから記録する（記録の書き込みの列を、落とす先を待たせる時間に入れない）
             session.set(k, SlotState::Ready);
-            // 形式を変えた出力の中身を記録する（落とした先のプロジェクトの照らし直しが一致させる。書けなくてもファイルは渡す）
+            // 形式を変えた出力の内容を記録する（落とした先のプロジェクトの再照合が一致させる。書けなくてもファイルは渡す）
             if let Err(err) = record_output(library, slot.item_id, &row, hash, &ext, size) {
                 tracing::warn!(%err, item = slot.item_id, "ドラッグアウトの出力を記録できませんでした");
             }
@@ -956,7 +956,7 @@ fn make(inner: &Inner, session: &DragSession, k: usize, slot: &Slot) -> Result<(
     }
 }
 
-/// 片付けの係：終わった回の照らし直しを積み、時が来た回を片付ける。閉じるまで動く。
+/// 片付けスレッド：終わった回の再照合を投入し、時が来た回を片付ける。閉じるまで動く。
 fn janitor(weak: &Weak<Inner>) {
     loop {
         let Some(inner) = weak.upgrade() else {
@@ -1000,7 +1000,7 @@ fn janitor(weak: &Weak<Inner>) {
         if due_scan
             && let Err(err) = crate::project::queue_if_registered(inner.library.db(), &inner.jobs)
         {
-            tracing::warn!(%err, "ドラッグアウトのあとの照らし直しを積めませんでした");
+            tracing::warn!(%err, "ドラッグアウトのあとの再照合を投入できませんでした");
         }
         for session in expired {
             session.retire();

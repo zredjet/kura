@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from './Icon';
 
-/** 切り抜き（画像エディタの道具）。 */
+/** 切り抜き（画像エディタのツール）。 */
 export function CropIcon(props: IconProps) {
   return (
     <Icon {...props}>

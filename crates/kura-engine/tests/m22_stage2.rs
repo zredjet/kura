@@ -184,7 +184,7 @@ fn e73_clipping_coordinate_invariance_with_small_offset_base() {
             role: Some(LayerRole::Adjustment),
         }),
     );
-    // 親背骨合流：base_blend(Input(0), L2, normal, 1.0, (0, 0), over)
+    // 親メインチェーン合流：base_blend(Input(0), L2, normal, 1.0, (0, 0), over)
     let base_blend = push_node(
         &mut g,
         "layer.blend",
@@ -281,7 +281,7 @@ fn e73_clipping_coordinate_invariance_with_small_offset_base() {
 }
 
 /// E73-2：通過グループ（`PassThroughGroup`）と分離グループ（`IsolatedGroup`）の意味の差、および
-/// 4 種レイヤー混在 DAG の E18・E31・E32（1/3/16 スレッド決定性・段 0..=2）・E4 一致。
+/// 4 種レイヤー混在 DAG の E18・E31・E32（1/3/16 スレッド決定性・レベル 0..=2）・E4 一致。
 #[test]
 fn e73_pass_through_vs_isolated_group_and_multi_layer_invariants() {
     let engine = Engine::new().unwrap();
@@ -334,7 +334,7 @@ fn e73_pass_through_vs_isolated_group_and_multi_layer_invariants() {
                 role: Some(LayerRole::Image),
             }),
         );
-        // 子 2：画素レイヤー（筆描き）
+        // 子 2：画素レイヤー（ブラシ描画）
         let pb = push_node(
             &mut g,
             "image.blank",
@@ -454,7 +454,7 @@ fn e73_pass_through_vs_isolated_group_and_multi_layer_invariants() {
     let r_pass = engine.render(&p_pass, &raw_inputs, &NoMonitor).unwrap();
     let r_iso = engine.render(&p_iso, &raw_inputs, &NoMonitor).unwrap();
 
-    // 通過グループは背景全体へ露出 +0.8 が透過するため、スタンプ・筆跡の外の背景画素 (2, 2) も明るくなる。
+    // 通過グループは背景全体へ露出 +0.8 が透過するため、スタンプ・ストロークの外の背景画素 (2, 2) も明るくなる。
     // 一方、分離グループは透明下地内だけで露出が効くため、背景画素 (2, 2) は元と 1 ビット完全一致！
     assert_eq!(
         pixel_rgba8(&r_iso.outputs[0].value, 2, 2),
@@ -505,7 +505,7 @@ fn e73_pass_through_vs_isolated_group_and_multi_layer_invariants() {
         }
     }
 
-    // E31＋E4＋SetNodeMeta 0 タイル再描画＋SetMultiParams 1 手 Undo
+    // E31＋E4＋SetNodeMeta 0 タイル再描画＋SetMultiParams 1 回の Undo
     let mut sess = EditSession::open(
         &engine,
         &g_pass,
@@ -536,7 +536,7 @@ fn e73_pass_through_vs_isolated_group_and_multi_layer_invariants() {
     let d_meta = engine.delta(&p0, &fp_inputs, &p1, &fp_inputs).unwrap();
     assert_eq!(d_meta.outputs, vec![(OutputId(0), Area::Empty)]);
 
-    // 通過グループ配下 2 レイヤーの offset を SetMultiParams 1 手で同時平行移動
+    // 通過グループ配下 2 レイヤーの offset を SetMultiParams 1 操作で同時平行移動
     let c1_id = g_pass
         .nodes
         .iter()

@@ -1,37 +1,37 @@
-//! `audio.peaks` v1：波形の段（ビンごと・チャンネルごとの i16 の min・max）。
+//! `audio.peaks` v1：波形のレベル（ビンごと・チャンネルごとの i16 の min・max）。
 //!
-//! - 段は 1 ビンあたり 256・1,024・4,096・16,384・65,536 フレーム（`PEAK_BINS`）。引数 `finest`・`coarsest`（ビンの
-//!   フレーム数）で、その間の段だけを作る（既定は 5 段とも）。
-//! - 標本 → i16 は 16 ビットで書き出すときと同じ格子（`codec::pcm::quantize(x, 16)`：x·32768 を偶数への丸め、
+//! - レベルは 1 ビンあたり 256・1,024・4,096・16,384・65,536 フレーム（`PEAK_BINS`）。引数 `finest`・`coarsest`（ビンの
+//!   フレーム数）で、その間のレベルだけを作る（既定は 5 レベルとも）。
+//! - サンプル → i16 は 16 ビットで書き出すときと同じ格子（`codec::pcm::quantize(x, 16)`：x·32768 を偶数への丸め、
 //!   [−32768, 32767] で止める、NaN は 0、±∞ は端）。16 ビットの元を読んだ値はファイルの整数そのものに戻る。
 //! - 段 B のビン b は `[b·B, min((b+1)·B, frames))`。ビンの数は ⌈frames / B⌉（最後のビンは半端でもよい。長さ 0 なら 0 個）。
-//!   最も細かい段だけを標本から作り、上の段のビン i は下の段のビン 4i〜4i+3（あるものだけ）の min の min・max の max
-//!   （整数なので、並列の分け方・スレッド数・ターゲットによらない。⌈⌈n/a⌉/b⌉ = ⌈n/(ab)⌉ なので、半端なビンも標本から
-//!   直接求めた値と同じ）。ビンの中は f32 の min・max（NaN を除く）を取ってから両端だけ格子に写す（格子への写しは
-//!   単調なので、標本ごとに写したものと同じ。NaN があったビンは 0 も含める）。
-//! - 結果の正規の形はバイナリ `kura-peaks` 版 1（リトルエンディアン。M11 の kura:// で配る形）：
+//!   最も細かいレベルだけをサンプルから作り、上のレベルのビン i は下のレベルのビン 4i〜4i+3（あるものだけ）の min の min・max の max
+//!   （整数なので、並列の分け方・スレッド数・ターゲットによらない。⌈⌈n/a⌉/b⌉ = ⌈n/(ab)⌉ なので、半端なビンもサンプルから
+//!   直接求めた値と同じ）。ビンの中は f32 の min・max（NaN を除く）を取ってから両端だけ格子に写像する（格子へのコピーは
+//!   単調なので、サンプルごとにコピーしたものと同じ。NaN があったビンは 0 も含める）。
+//! - 結果の正規の形はバイナリ `kura-peaks` バージョン 1（リトルエンディアン。M11 の kura:// で配る形）：
 //!
 //!   ```text
 //!   0   [8]  magic "kurapeak"
-//!   8   u16  並びの版 = 1
-//!   10  u16  解析の版（audio.peaks の VERSION）
+//!   8   u16  並びのバージョン = 1
+//!   10  u16  解析のバージョン（audio.peaks の VERSION）
 //!   12  u16  チャンネル数 C
-//!   14  u8   段の数 L（1〜16）
+//!   14  u8   レベルの数 L（1〜16）
 //!   15  u8   値の型 = 1（i16 の min・max の組）
 //!   16  u32  サンプルレート
 //!   20  u32  0（予約）
 //!   24  u64  フレーム数 N
 //!   32  L × 24 バイト：{ u32 ビンのフレーム数 B, u32 0, u64 ビンの数（= ⌈N/B⌉）, u64 データの位置 }
-//!   …   各段のデータ：ビンの順 → チャンネルの順 → [min i16, max i16]（段の間は 8 バイト境界まで 0 で詰める）
+//!   …   各段のデータ：ビンの順 → チャンネルの順 → [min i16, max i16]（レベルの間は 8 バイト境界まで 0 で詰める）
 //!   ```
 //!
-//!   ビンが外側・チャンネルが内側なので、範囲 [a, b) のビンは段ごとに 1 つの連続したバイト列になる（Range で取れる）。
-//!   段の表に B と位置を書くので、一部の段だけを持つファイルも同じ並びで表せる。データの位置は先頭から
-//!   8 の倍数（最初の段は 32 + 24L、次の段は前の段の終わりを 8 の倍数に切り上げた位置）、ファイルは最後の段の
-//!   データで終わる。読む側（`from_canonical`）は外から来たバイト列として、magic・版・値の型・L・B が増えていくこと・
-//!   ビンの数・位置・詰め物が 0・長さがちょうど・min ≤ max を確かめる（確保の前に大きさを照らす）。
+//!   ビンが外側・チャンネルが内側なので、範囲 [a, b) のビンはレベルごとに 1 つの連続したバイト列になる（Range で取れる）。
+//!   レベルの表に B と位置を書くので、一部のレベルだけを持つファイルも同じ並びで表せる。データの位置は先頭から
+//!   8 の倍数（最初のレベルは 32 + 24L、次のレベルは前のレベルの終わりを 8 の倍数に切り上げた位置）、ファイルは最後のレベルの
+//!   データで終わる。読む側（`from_canonical`）は外から来たバイト列として、magic・バージョン・値の型・L・B が増えていくこと・
+//!   ビンの数・位置・詰め物が 0・長さがちょうど・min ≤ max を確認する（確保の前に大きさを照合する）。
 //! - 整数だけ（`Numeric::Exact`）。
-//! - 部分更新（M13 段 1）：どの段のビンもチャンク（65,536 フレーム）の中で閉じるので、変わったチャンクのビンだけを作り直せる
+//! - 部分更新（M13 段 1）：どのレベルのビンもチャンク（65,536 フレーム）の中で閉じるので、変わったチャンクのビンだけを作り直せる
 //!   （[`patch`]・流れに載せる [`Patcher`]）。結果は `compute` と同じ（整数だけ）。
 
 use std::collections::BTreeMap;
@@ -55,30 +55,30 @@ use crate::shape::{Shape, ValueKind};
 use crate::testgen::{InputGen, NonFiniteSample};
 use crate::value::{Audio, ChunkSet, Value};
 
-/// 段のビンのフレーム数（版 1 で凍結）。
+/// レベルのビンのフレーム数（バージョン 1 で凍結）。
 pub const PEAK_BINS: [u32; 5] = [256, 1_024, 4_096, 16_384, 65_536];
 
 const MAGIC: &[u8; 8] = b"kurapeak";
-/// 並びの版。
+/// 並びのバージョン。
 pub const FORMAT_VERSION: u16 = 1;
 /// 値の型：i16 の min・max の組。
 const VALUE_MIN_MAX_I16: u8 = 1;
 const HEADER_BYTES: u64 = 32;
 const LEVEL_ENTRY_BYTES: u64 = 24;
-/// 並びが表せる段の数の上限。
+/// 並びが表せるレベルの数の上限。
 pub const MAX_LEVELS: usize = 16;
-/// 並列の仕事の大きさ（フレーム）。音声のチャンクと同じで、どの段のビンの大きさでも割り切れる（並列の分け方だけで、
+/// 並列の処理の大きさ（フレーム）。音声のチャンクと同じで、どのレベルのビンの大きさでも割り切れる（並列の分け方だけで、
 /// 結果に効かない）。
 const JOB_FRAMES: usize = crate::value::AUDIO_CHUNK;
 const _: () = assert!(JOB_FRAMES.is_multiple_of(PEAK_BINS[PEAK_BINS.len() - 1] as usize));
 
-/// 引数（読むときに、段の大きさが `PEAK_BINS` のどれかで `finest ≤ coarsest` かを確かめる）。
+/// 引数（読むときに、レベルの大きさが `PEAK_BINS` のどれかで `finest ≤ coarsest` かを確認する）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "RawPeaksParams")]
 pub struct PeaksParams {
-    /// 最も細かい段のビンのフレーム数（256・1,024・4,096・16,384・65,536）。
+    /// 最も細かいレベルのビンのフレーム数（256・1,024・4,096・16,384・65,536）。
     pub finest: u32,
-    /// 最も粗い段のビンのフレーム数（同じ値のどれか。`finest` 以上）。
+    /// 最も粗いレベルのビンのフレーム数（同じ値のどれか。`finest` 以上）。
     pub coarsest: u32,
 }
 
@@ -91,7 +91,7 @@ impl Default for PeaksParams {
     }
 }
 
-/// 読むときの形（知らない項目を拒む）。
+/// 読むときの形（未知の項目を拒否する）。
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawPeaksParams {
@@ -105,7 +105,7 @@ impl TryFrom<RawPeaksParams> for PeaksParams {
     fn try_from(r: RawPeaksParams) -> Result<Self, String> {
         if !PEAK_BINS.contains(&r.finest) || !PEAK_BINS.contains(&r.coarsest) {
             return Err(format!(
-                "段のビンの大きさは {PEAK_BINS:?} のどれかです（{}・{}）",
+                "レベルのビンの大きさは {PEAK_BINS:?} のどれかです（{}・{}）",
                 r.finest, r.coarsest
             ));
         }
@@ -144,7 +144,7 @@ impl OpParams for PeaksParams {
 }
 
 impl PeaksParams {
-    /// 作る段のビンの大きさ（細かい順）。
+    /// 作るレベルのビンの大きさ（細かい順）。
     pub fn bins(&self) -> Vec<u32> {
         PEAK_BINS
             .iter()
@@ -169,18 +169,18 @@ pub struct Peaks {
     pub rate: u32,
     pub channels: u16,
     pub frames: u64,
-    /// 段（ビンの細かい順）。
+    /// レベル（ビンの細かい順）。
     pub levels: Vec<PeakLevel>,
 }
 
 impl Peaks {
-    /// 最も細かい段のビンを `finest` にした段（M13 段 2）：それより細かい段を落とす。上の段は下の段の min・max から作り、
-    /// 半端なビンも ⌈⌈n/a⌉/b⌉ = ⌈n/(ab)⌉ で同じなので、標本から `compute(finest)` したものと同じ（`coarsen_equals_compute`）。
-    /// `finest` の段がなければ `Internal`。長さが上限しか分からない音声を最も細かい段で流して解き、実際の長さの引数に合わせる。
+    /// 最も細かいレベルのビンを `finest` にしたレベル（M13 段 2）：それより細かいレベルを落とす。上のレベルは下のレベルの min・max から作り、
+    /// 半端なビンも ⌈⌈n/a⌉/b⌉ = ⌈n/(ab)⌉ で同じなので、サンプルから `compute(finest)` したものと同じ（`coarsen_equals_compute`）。
+    /// `finest` のレベルがなければ `Internal`。長さが上限しか分からない音声を最も細かいレベルでストリーミングで解き、実際の長さの引数に合わせる。
     pub fn coarsen(&self, finest: u32) -> Result<Peaks, EngineError> {
         if !self.levels.iter().any(|l| l.bin == finest) {
             return Err(EngineError::Internal(format!(
-                "波形の段に {finest} フレームのビンの段がありません"
+                "波形のレベルに {finest} フレームのビンのレベルがありません"
             )));
         }
         Ok(Peaks {
@@ -218,10 +218,10 @@ fn align8(n: u64) -> Option<u64> {
     n.checked_add(7).map(|v| v & !7)
 }
 
-/// 段ごとの（ビンの数, データの位置, データのバイト数）。
+/// レベルごとの（ビンの数, データの位置, データのバイト数）。
 type LevelLayout = (u64, u64, u64);
 
-/// 段ごとの並びと全体の大きさ（バイト）。あふれたら None。
+/// レベルごとの並びと全体の大きさ（バイト）。あふれたら None。
 fn layout(frames: u64, channels: u16, bins: &[u32]) -> Option<(Vec<LevelLayout>, u64)> {
     let mut out = Vec::with_capacity(bins.len());
     let mut at = HEADER_BYTES.checked_add(LEVEL_ENTRY_BYTES.checked_mul(bins.len() as u64)?)?;
@@ -254,9 +254,9 @@ impl AnalysisOutput for Peaks {
     const ENCODING: Encoding = Encoding::Binary;
 
     fn to_canonical(&self) -> Result<Vec<u8>, EngineError> {
-        let bad = |m: &str| EngineError::Internal(format!("波形の段が正しくありません：{m}"));
+        let bad = |m: &str| EngineError::Internal(format!("波形のレベルが正しくありません：{m}"));
         if self.levels.is_empty() || self.levels.len() > MAX_LEVELS || self.channels == 0 {
-            return Err(bad("段の数・チャンネル数"));
+            return Err(bad("レベルの数・チャンネル数"));
         }
         let bins: Vec<u32> = self.levels.iter().map(|l| l.bin).collect();
         if bins.contains(&0) || bins.windows(2).any(|w| w[0] >= w[1]) {
@@ -267,7 +267,7 @@ impl AnalysisOutput for Peaks {
         let total = usize::try_from(total).map_err(|_| bad("大きさ"))?;
         let mut out = Vec::new();
         out.try_reserve_exact(total)
-            .map_err(|_| EngineError::Limit("波形の段が大きすぎます".into()))?;
+            .map_err(|_| EngineError::Limit("波形のレベルが大きすぎます".into()))?;
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
         out.extend_from_slice(&PeaksAnalysis::VERSION.to_le_bytes());
@@ -291,7 +291,7 @@ impl AnalysisOutput for Peaks {
             {
                 return Err(bad("データの長さ"));
             }
-            // 段の間を 8 バイト境界まで 0 で詰める（位置は前の段の終わり以上）
+            // レベルの間を 8 バイト境界まで 0 で詰める（位置は前のレベルの終わり以上）
             let at = usize::try_from(*at).map_err(|_| bad("位置"))?;
             if at < out.len() {
                 return Err(bad("位置"));
@@ -333,10 +333,10 @@ impl AnalysisOutput for Peaks {
             return Err(decode_error("kura-peaks ではありません"));
         }
         if u16_at(8)? != FORMAT_VERSION {
-            return Err(decode_error("知らない並びの版です"));
+            return Err(decode_error("未知の並びのバージョンです"));
         }
         if u16_at(10)? != PeaksAnalysis::VERSION {
-            return Err(decode_error("解析の版が違います"));
+            return Err(decode_error("解析のバージョンが違います"));
         }
         let channels = u16_at(12)?;
         let levels = usize::from(*bytes.get(14).ok_or_else(|| decode_error("短すぎます"))?);
@@ -345,7 +345,7 @@ impl AnalysisOutput for Peaks {
         let reserved = u32_at(20)?;
         let frames = u64_at(24)?;
         if channels == 0 || levels == 0 || levels > MAX_LEVELS {
-            return Err(decode_error("チャンネル数・段の数が正しくありません"));
+            return Err(decode_error("チャンネル数・レベルの数が正しくありません"));
         }
         if kind != VALUE_MIN_MAX_I16 || reserved != 0 {
             return Err(decode_error("値の型・予約の欄が正しくありません"));
@@ -361,7 +361,7 @@ impl AnalysisOutput for Peaks {
                 u64_at(at + 16)?,
             );
             if b == 0 || zero != 0 || bins.last().is_some_and(|last| *last >= b) {
-                return Err(decode_error("段の表が正しくありません"));
+                return Err(decode_error("レベルの表が正しくありません"));
             }
             bins.push(b);
             entries.push((n, pos));
@@ -379,7 +379,7 @@ impl AnalysisOutput for Peaks {
             }
             let pos = usize::try_from(*pos).map_err(|_| decode_error("位置"))?;
             let len = usize::try_from(*len).map_err(|_| decode_error("長さ"))?;
-            // 段の間の詰め物は 0
+            // レベルの間の詰め物は 0
             if bytes
                 .get(cursor..pos)
                 .is_none_or(|pad| pad.iter().any(|b| *b != 0))
@@ -391,7 +391,7 @@ impl AnalysisOutput for Peaks {
                 .ok_or_else(|| decode_error("短すぎます"))?;
             let mut data = Vec::new();
             data.try_reserve_exact(len / 2)
-                .map_err(|_| EngineError::Limit("波形の段が大きすぎます".into()))?;
+                .map_err(|_| EngineError::Limit("波形のレベルが大きすぎます".into()))?;
             for pair in raw.as_chunks::<4>().0 {
                 let lo = i16::from_le_bytes([pair[0], pair[1]]);
                 let hi = i16::from_le_bytes([pair[2], pair[3]]);
@@ -413,12 +413,12 @@ impl AnalysisOutput for Peaks {
     }
 }
 
-/// 標本を 16 ビットの格子に写す（`codec::pcm::quantize(x, 16)`）。
+/// サンプルを 16 ビットの格子に写像する（`codec::pcm::quantize(x, 16)`）。
 pub fn to_i16(x: f32) -> i16 {
     i16::try_from(pcm::quantize(x, 16)).unwrap_or(0)
 }
 
-/// 標本の列の (min, max)（16 ビットの格子）。空なら None。
+/// サンプルの列の (min, max)（16 ビットの格子）。空なら None。
 fn min_max(xs: &[f32]) -> Option<(i16, i16)> {
     if xs.is_empty() {
         return None;
@@ -449,8 +449,8 @@ fn min_max(xs: &[f32]) -> Option<(i16, i16)> {
     Some((lo, hi))
 }
 
-/// チャンク 1 つ（全チャンネルの中身。長さはそろう）の最も細かい段のビン（ビンの順 → チャンネルの順 → [min, max]）。
-/// どの段のビンもチャンクの中で閉じる（`PEAK_BINS` は `AUDIO_CHUNK` の約数）ので、チャンクごとに作って並べれば全体の段になる。
+/// チャンク 1 つ（全チャンネルの内容。長さはそろう）の最も細かいレベルのビン（ビンの順 → チャンネルの順 → [min, max]）。
+/// どのレベルのビンもチャンクの中で閉じる（`PEAK_BINS` は `AUDIO_CHUNK` の約数）ので、チャンクごとに作って並べれば全体のレベルになる。
 fn chunk_finest<C: Deref<Target = [f32]>>(data: &[C], b0: usize) -> Result<Vec<i16>, EngineError> {
     let len = data.first().map_or(0, |d| d.len());
     if data.iter().any(|d| d.len() != len) {
@@ -473,13 +473,13 @@ fn chunk_finest<C: Deref<Target = [f32]>>(data: &[C], b0: usize) -> Result<Vec<i
     Ok(out)
 }
 
-/// 段のビン i（ビンの大きさ `bin`）が属するチャンクの番号。
+/// レベルのビン i（ビンの大きさ `bin`）が属するチャンクの番号。
 fn chunk_of(i: usize, bin: u32) -> usize {
     i.saturating_mul(bin as usize) / JOB_FRAMES
 }
 
-/// 下の段 `prev` から上の段（ビンの大きさ `bin`）を作る（下の段の ratio 個ずつの min の min・max の max）。`reuse` が
-/// あれば、`R` に属さないチャンクのビンは前の段（同じ大きさ・同じ位置）から写す（波形の部分更新）。
+/// 下の段 `prev` から上のレベル（ビンの大きさ `bin`）を作る（下のレベルの ratio 個ずつの min の min・max の max）。`reuse` が
+/// あれば、`R` に属さないチャンクのビンは前のレベル（同じ大きさ・同じ位置）からコピーする（波形の部分更新）。
 fn upper_level(
     prev: &PeakLevel,
     bin: u32,
@@ -496,7 +496,9 @@ fn upper_level(
     let n = bins_of(frames, bin);
     let n = usize::try_from(n).map_err(|_| EngineError::Limit("音声が長すぎます".into()))?;
     if ratio == 0 || n != prev_n.div_ceil(ratio) {
-        return Err(EngineError::Internal("波形の段の大きさが合いません".into()));
+        return Err(EngineError::Internal(
+            "波形のレベルの大きさが合いません".into(),
+        ));
     }
     let mut data = Vec::new();
     data.try_reserve_exact(n.saturating_mul(c).saturating_mul(2))
@@ -506,10 +508,9 @@ fn upper_level(
             && !r.contains(chunk_of(i, bin))
         {
             let at = i * c * 2;
-            let src = old
-                .data
-                .get(at..at + c * 2)
-                .ok_or_else(|| EngineError::Internal("前の波形の段のビンが足りません".into()))?;
+            let src = old.data.get(at..at + c * 2).ok_or_else(|| {
+                EngineError::Internal("前の波形のレベルのビンが足りません".into())
+            })?;
             data.extend_from_slice(src);
             continue;
         }
@@ -531,11 +532,11 @@ fn upper_level(
     Ok(PeakLevel { bin, data })
 }
 
-/// 波形の段を作る（引数の段だけ）。仕事はチャンクの番号ごと（全チャンネル。遅延の源では 1 回の読みが全チャンネルに効く）。
+/// 波形のレベルを作る（引数のレベルだけ）。処理はチャンクの番号ごと（全チャンネル。遅延のソースでは 1 回の読みが全チャンネルに効く）。
 pub fn compute(a: &Audio, p: &PeaksParams, cx: &AnalyzeCx<'_>) -> Result<Peaks, EngineError> {
     let bins = p.bins();
     let Some(&finest) = bins.first() else {
-        return Err(EngineError::Internal("波形の段がありません".into()));
+        return Err(EngineError::Internal("波形のレベルがありません".into()));
     };
     let channels = u16::try_from(a.channels())
         .map_err(|_| EngineError::Internal("チャンネルが多すぎます".into()))?;
@@ -543,14 +544,14 @@ pub fn compute(a: &Audio, p: &PeaksParams, cx: &AnalyzeCx<'_>) -> Result<Peaks, 
     let frames = a.frames();
     let b0 = finest as usize;
     let jobs = frames.div_ceil(JOB_FRAMES);
-    // 最も細かい段：チャンク（JOB_FRAMES フレーム。どのビンの大きさでも割り切れる）ごとに全チャンネル
+    // 最も細かいレベル：チャンク（JOB_FRAMES フレーム。どのビンの大きさでも割り切れる）ごとに全チャンネル
     let parts = cx.par_blocks(jobs, |j| {
         let data = (0..c)
             .map(|ch| a.chunk_data(ch, j))
             .collect::<Result<Vec<_>, EngineError>>()?;
         chunk_finest(&data, b0)
     })?;
-    // チャンク j の結果はビンの順 → チャンネルの順。チャンクの順に並べれば全体の段（仕事の境はビンの境）
+    // チャンク j の結果はビンの順 → チャンネルの順。チャンクの順に並べれば全体のレベル（処理の境はビンの境）
     let n0 = bins_of(frames as u64, finest);
     let n0 = usize::try_from(n0).map_err(|_| EngineError::Limit("音声が長すぎます".into()))?;
     let mut level0 = cx.reserve::<i16>(n0.saturating_mul(c).saturating_mul(2))?;
@@ -565,7 +566,7 @@ pub fn compute(a: &Audio, p: &PeaksParams, cx: &AnalyzeCx<'_>) -> Result<Peaks, 
         bin: finest,
         data: level0,
     }];
-    // 上の段：下の段の ratio（= 4）個ずつ
+    // 上のレベル：下のレベルの ratio（= 4）個ずつ
     for &bin in bins.iter().skip(1) {
         let Some(prev) = levels.last() else { break };
         let next = upper_level(prev, bin, frames as u64, c, None, cx.mon)?;
@@ -580,7 +581,7 @@ pub fn compute(a: &Audio, p: &PeaksParams, cx: &AnalyzeCx<'_>) -> Result<Peaks, 
 }
 
 /// 波形の部分更新で作り直すチャンク R（M13 段 1）：長さ `frames` の新しい値で、`changed` に掛かるチャンク。長さが変わったら
-/// （前の長さ `old_frames`）、新しい長さの最後のチャンクと、旧い長さの最後のチャンクの番号から先も入れる（保守的）。
+/// （前の長さ `old_frames`）、新しい長さの最後のチャンクと、以前の長さの最後のチャンクの番号から先も入れる（保守的）。
 pub fn patch_chunks(old_frames: u64, frames: u64, changed: &Spans) -> ChunkSet {
     let fr = usize::try_from(frames).unwrap_or(usize::MAX);
     let mut r = crate::render::audio::chunks_covering(&Area::samples(changed.clone()), fr);
@@ -596,8 +597,8 @@ pub fn patch_chunks(old_frames: u64, frames: u64, changed: &Spans) -> ChunkSet {
     r
 }
 
-/// 前の段 `old` と、R のチャンクの最も細かい段のビン（`fresh`）から、長さ `frames` の新しい値の段を組む。R に属さない
-/// チャンクのビンは前の段の同じ位置から写す（整数だけなので、`compute` と同じ）。
+/// 前の段 `old` と、R のチャンクの最も細かいレベルのビン（`fresh`）から、長さ `frames` の新しい値のレベルを組む。R に属さない
+/// チャンクのビンは前のレベルの同じ位置からコピーする（整数だけなので、`compute` と同じ）。
 fn assemble(
     old: &Peaks,
     p: &PeaksParams,
@@ -609,11 +610,11 @@ fn assemble(
     let bins = p.bins();
     if old.levels.iter().map(|l| l.bin).collect::<Vec<_>>() != bins {
         return Err(EngineError::Internal(
-            "前の波形の段が引数の段と違います".into(),
+            "前の波形のレベルが引数のレベルと違います".into(),
         ));
     }
     let Some(&finest) = bins.first() else {
-        return Err(EngineError::Internal("波形の段がありません".into()));
+        return Err(EngineError::Internal("波形のレベルがありません".into()));
     };
     let c = usize::from(old.channels);
     let b0 = finest as usize;
@@ -635,13 +636,13 @@ fn assemble(
             level0.extend_from_slice(part);
             continue;
         }
-        // R の外のチャンクは前と同じ長さ（R の作り方による）。前の段の同じビンを写す
+        // R の外のチャンクは前と同じ長さ（R の作り方による）。前のレベルの同じビンをコピーする
         let len = (fr - j * JOB_FRAMES).min(JOB_FRAMES);
         let (s, e) = (j * per, j * per + len.div_ceil(b0));
         let src = old0
             .data
             .get(s * c * 2..e * c * 2)
-            .ok_or_else(|| EngineError::Internal("前の波形の段のビンが足りません".into()))?;
+            .ok_or_else(|| EngineError::Internal("前の波形のレベルのビンが足りません".into()))?;
         level0.extend_from_slice(src);
     }
     if level0.len() != n0 * c * 2 {
@@ -664,9 +665,9 @@ fn assemble(
     })
 }
 
-/// 波形の段の部分更新（M13 段 1。docs/editing.md §11.4）：前の段 `old`（引数 `p`）から、長さ `frames` の新しい値の段を、
-/// 変わった区間 `changed`（保守的でよい）に掛かるチャンク R（[`patch_chunks`]）だけ標本から作り直して求める。`chunk(j)` は
-/// 新しい値のチャンク j の全チャンネルの中身（R のチャンクだけ呼ぶ）。結果は新しい値を `compute` したものと同じ（E40）。
+/// 波形のレベルの部分更新（M13 段 1。docs/editing.md §11.4）：前の段 `old`（引数 `p`）から、長さ `frames` の新しい値のレベルを、
+/// 変わった区間 `changed`（保守的でよい）に掛かるチャンク R（[`patch_chunks`]）だけサンプルから作り直して求める。`chunk(j)` は
+/// 新しい値のチャンク j の全チャンネルの内容（R のチャンクだけ呼ぶ）。結果は新しい値を `compute` したものと同じ（E40）。
 /// レート・チャンネルの数は前と同じであること。
 pub fn patch<C: Deref<Target = [f32]>>(
     old: &Peaks,
@@ -693,8 +694,8 @@ pub fn patch<C: Deref<Target = [f32]>>(
     assemble(old, p, frames, &r, &fresh, cx.mon)
 }
 
-/// 波形の段の部分更新を流れに載せるもの（`AudioSink`）：`Engine::stream_audio` に [`Patcher::spans`]（R のチャンクの区間）を
-/// 渡して流すと、R のチャンクのビンを作り、`finish` で段を組む（[`Patcher::into_peaks`] で取り出す）。表示の中のチャンクは
+/// 波形のレベルの部分更新を流れに載せるもの（`AudioSink`）：`Engine::stream_audio` に [`Patcher::spans`]（R のチャンクの区間）を
+/// 渡して流すと、R のチャンクのビンを作り、`finish` でレベルを組む（[`Patcher::into_peaks`] で取り出す）。表示の中のチャンクは
 /// 表示の値から渡してもよい（流れも区間も同じ値）。
 pub struct Patcher {
     old: Peaks,
@@ -706,7 +707,7 @@ pub struct Patcher {
 }
 
 impl Patcher {
-    /// 前の段 `old`（引数 `params`）から、長さ `frames` の新しい値の段を、変わった区間 `changed` だけ作り直す準備をする。
+    /// 前の段 `old`（引数 `params`）から、長さ `frames` の新しい値のレベルを、変わった区間 `changed` だけ作り直す準備をする。
     pub fn new(old: Peaks, params: PeaksParams, frames: u64, changed: &Spans) -> Self {
         let r = patch_chunks(old.frames, frames, changed);
         Self {
@@ -727,10 +728,10 @@ impl Patcher {
         )
     }
 
-    /// 組んだ段（`finish` のあと。まだなら `Internal`）。
+    /// 組んだレベル（`finish` のあと。まだなら `Internal`）。
     pub fn into_peaks(self) -> Result<Peaks, EngineError> {
         self.out
-            .ok_or_else(|| EngineError::Internal("波形の段をまだ組んでいません".into()))
+            .ok_or_else(|| EngineError::Internal("波形のレベルをまだ作っていません".into()))
     }
 }
 
@@ -741,7 +742,7 @@ impl AudioSink for Patcher {
             || info.frames != self.frames
         {
             return Err(EngineError::Internal(
-                "波形の部分更新の流れの形が前の段・新しい長さと違います".into(),
+                "波形の部分更新のストリームの形が前のレベル・新しい長さと違います".into(),
             ));
         }
         Ok(())
@@ -790,12 +791,12 @@ impl AudioSink for Patcher {
     }
 }
 
-/// 波形の段の部分更新を小分けに受けるもの（M13 段 4。エディタの波形の段）：[`Patcher`] と同じ規則（R のチャンクだけを
-/// 標本から作り、ほかは前の段から写す）で、前の段を `Arc` で共有したまま（写さずに）持ち、R のチャンクを何回にも分けて
-/// 受ける（表示の値のチャンクを [`PeaksPatch::feed_chunk`] で・流れの窓を [`PeaksPatch::partial`] で、混ぜてよい）。
-/// R をすべて受けたら [`PeaksPatch::assemble`] で段を組む（結果は新しい値を `compute` したものと同じ。E46）。
+/// 波形のレベルの部分更新を分割に受けるもの（M13 段 4。エディタの波形のレベル）：[`Patcher`] と同じ規則（R のチャンクだけを
+/// サンプルから作り、ほかは前のレベルからコピーする）で、前のレベルを `Arc` で共有したまま（コピーせずに）持ち、R のチャンクを何回にも分けて
+/// 受ける（表示の値のチャンクを [`PeaksPatch::feed_chunk`] で・ストリームの窓を [`PeaksPatch::partial`] で、混ぜてよい）。
+/// R をすべて受けたら [`PeaksPatch::assemble`] でレベルを組む（結果は新しい値を `compute` したものと同じ。E46）。
 pub struct PeaksPatch {
-    /// 前の段（None は前の段なし：R は全部）。
+    /// 前のレベル（None は前のレベルなし：R は全部）。
     old: Option<Arc<Peaks>>,
     params: PeaksParams,
     rate: u32,
@@ -806,8 +807,8 @@ pub struct PeaksPatch {
 }
 
 impl PeaksPatch {
-    /// 前の段 `old`（引数 `params`）から、長さ `frames` の新しい値の段を、変わった区間 `changed` に掛かるチャンク
-    /// （[`patch_chunks`]）だけ作り直す準備をする。レート・チャンネルの数は前の段と同じ。
+    /// 前の段 `old`（引数 `params`）から、長さ `frames` の新しい値のレベルを、変わった区間 `changed` に掛かるチャンク
+    /// （[`patch_chunks`]）だけ作り直す準備をする。レート・チャンネルの数は前のレベルと同じ。
     pub fn new(old: Arc<Peaks>, params: PeaksParams, frames: u64, changed: &Spans) -> Self {
         let r = patch_chunks(old.frames, frames, changed);
         Self {
@@ -821,7 +822,7 @@ impl PeaksPatch {
         }
     }
 
-    /// 前の段なし：レート `rate`・`channels` チャンネル・長さ `frames` の値の段を、すべてのチャンクから作る準備をする。
+    /// 前のレベルなし：レート `rate`・`channels` チャンネル・長さ `frames` の値のレベルを、すべてのチャンクから作る準備をする。
     pub fn fresh(params: PeaksParams, rate: u32, channels: u16, frames: u64) -> Self {
         let count = usize::try_from(frames.div_ceil(JOB_FRAMES as u64)).unwrap_or(usize::MAX);
         Self {
@@ -835,17 +836,17 @@ impl PeaksPatch {
         }
     }
 
-    /// 作る段の長さ（フレーム）。
+    /// 作るレベルの長さ（フレーム）。
     pub fn frames(&self) -> u64 {
         self.frames
     }
 
-    /// 作る段のレート。
+    /// 作るレベルのレート。
     pub fn rate(&self) -> u32 {
         self.rate
     }
 
-    /// 作る段のチャンネルの数。
+    /// 作るレベルのチャンネルの数。
     pub fn channels(&self) -> u16 {
         self.channels
     }
@@ -880,7 +881,7 @@ impl PeaksPatch {
             .fold(0, u64::saturating_add)
     }
 
-    /// チャンク `index` の全チャンネルの中身（チャンネルの順。長さはそのチャンクの長さ）を受ける。R の外は何もしない。
+    /// チャンク `index` の全チャンネルの内容（チャンネルの順。長さはそのチャンクの長さ）を受ける。R の外は何もしない。
     pub fn feed_chunk(&mut self, index: usize, planes: &[&[f32]]) -> Result<(), EngineError> {
         if !self.r.contains(index) {
             return Ok(());
@@ -899,13 +900,13 @@ impl PeaksPatch {
         Ok(())
     }
 
-    /// 流れで受ける口（`begin` で形を確かめ、`feed` の窓の R のチャンクを受け、`finish` は何もしない）。窓は R の一部でよい
+    /// 流れで受ける API（`begin` で形を確認し、`feed` の窓の R のチャンクを受け、`finish` は何もしない）。窓は R の一部でよい
     /// （何回にも分けて流してよい）。
     pub fn partial(&mut self) -> PeaksPatchSink<'_> {
         PeaksPatchSink { patch: self }
     }
 
-    /// 段を組む（R をすべて受けていなければ `Internal`）。
+    /// レベルを組む（R をすべて受けていなければ `Internal`）。
     pub fn assemble(&self, mon: &dyn Monitor) -> Result<Peaks, EngineError> {
         let missing = self.missing();
         if !missing.is_empty() {
@@ -939,7 +940,7 @@ impl PeaksPatch {
     }
 }
 
-/// [`PeaksPatch::partial`] の流れの口。
+/// [`PeaksPatch::partial`] の流れの API。
 pub struct PeaksPatchSink<'a> {
     patch: &'a mut PeaksPatch,
 }
@@ -952,7 +953,7 @@ impl AudioSink for PeaksPatchSink<'_> {
             || info.frames != p.frames
         {
             return Err(EngineError::Internal(
-                "波形の部分更新の流れの形が新しい値と違います".into(),
+                "波形の部分更新のストリームの形が新しい値と違います".into(),
             ));
         }
         Ok(())
@@ -988,9 +989,9 @@ impl AudioSink for PeaksPatchSink<'_> {
     }
 }
 
-/// 波形の段の流れ（M13 段 2。`Analysis::stream`）：チャンク（`JOB_FRAMES`）に揃ったところまでを `chunk_finest` で最も細かい段に
+/// 波形のレベルの流れ（M13 段 2。`Analysis::stream`）：チャンク（`JOB_FRAMES`）に揃ったところまでを `chunk_finest` で最も細かいレベルに
 /// 足し（揃ったチャンクは `par_blocks` でチャンクごと）、半端な残り（C 未満）だけを作業列に持つ。`finish` で最後の半端な
-/// チャンクを足し、上の段を `compute` と同じ `upper_level` で組む。結果は `compute` と同じ（整数だけ）。
+/// チャンクを足し、上のレベルを `compute` と同じ `upper_level` で組む。結果は `compute` と同じ（整数だけ）。
 struct PeaksStream {
     params: PeaksParams,
     rate: u32,
@@ -1009,7 +1010,7 @@ impl PeaksStream {
         self.params.bins().first().copied().unwrap_or(PEAK_BINS[0]) as usize
     }
 
-    /// 揃ったチャンクの列（チャンネルごとの同じ長さの区間。長さは C の倍数か、最後だけ短い）を最も細かい段に足す。
+    /// 揃ったチャンクの列（チャンネルごとの同じ長さの区間。長さは C の倍数か、最後だけ短い）を最も細かいレベルに足す。
     fn push_chunks(&mut self, planes: &[&[f32]], cx: &AnalyzeCx<'_>) -> Result<(), EngineError> {
         let n = planes.first().map_or(0, |p| p.len());
         let b0 = self.finest();
@@ -1116,7 +1117,7 @@ impl AudioStream for PeaksStream {
         }
         let bins = me.params.bins();
         let Some(&finest) = bins.first() else {
-            return Err(EngineError::Internal("波形の段がありません".into()));
+            return Err(EngineError::Internal("波形のレベルがありません".into()));
         };
         let c = usize::from(me.channels);
         let n0 = usize::try_from(bins_of(end.frames, finest))
@@ -1142,7 +1143,7 @@ impl AudioStream for PeaksStream {
     }
 }
 
-/// 波形の段。
+/// 波形のレベル。
 pub struct PeaksAnalysis;
 
 impl Analysis for PeaksAnalysis {
@@ -1153,7 +1154,7 @@ impl Analysis for PeaksAnalysis {
     type Params = PeaksParams;
     type Output = Peaks;
 
-    /// 流れ（M13 段 2）：長さの決まった形も、上限しか分からない形も流して解ける（`compute` と同じ）。
+    /// 流れ（M13 段 2）：長さの決まった形も、上限しか分からない形もストリーミングで解ける（`compute` と同じ）。
     fn stream(p: &PeaksParams, input: &Shape) -> Option<Box<dyn AudioStream>> {
         let Shape::Audio {
             rate,
@@ -1199,7 +1200,7 @@ impl Analysis for PeaksAnalysis {
     fn examples() -> Vec<AnalysisExample<PeaksParams>> {
         let all = PeaksParams::default();
         vec![
-            // どの段にも半端なビンがある（65,536 の段は 2 ビン）
+            // どのレベルにも半端なビンがある（65,536 のレベルは 2 ビン）
             AnalysisExample {
                 name: "noise-stereo-partial-bins",
                 params: all,
@@ -1223,7 +1224,7 @@ impl Analysis for PeaksAnalysis {
                     to_db: 6,
                 },
             },
-            // 粗い 3 段だけ
+            // 粗い 3 レベルだけ
             AnalysisExample {
                 name: "coarse-levels",
                 params: PeaksParams {
@@ -1238,7 +1239,7 @@ impl Analysis for PeaksAnalysis {
                     loop_range: None,
                 },
             },
-            // 1 段だけ
+            // 1 レベルだけ
             AnalysisExample {
                 name: "one-level",
                 params: PeaksParams {
@@ -1264,7 +1265,7 @@ impl Analysis for PeaksAnalysis {
                     seed: 93,
                 },
             },
-            // 長さ 0：どの段もビン 0 個
+            // 長さ 0：どのレベルもビン 0 個
             AnalysisExample {
                 name: "empty",
                 params: all,
@@ -1299,7 +1300,7 @@ impl Analysis for PeaksAnalysis {
                     ],
                 },
             },
-            // 音声のチャンク（65,536 フレーム。M13）の境を 2 つまたぐ長さ（どの段にも半端なビンがあり、最も粗い段は 3 ビン）
+            // 音声のチャンク（65,536 フレーム。M13）の境を 2 つまたぐ長さ（どのレベルにも半端なビンがあり、最も粗いレベルは 3 ビン）
             AnalysisExample {
                 name: "crosses-audio-chunks",
                 params: all,
@@ -1349,7 +1350,7 @@ mod tests {
         .unwrap()
     }
 
-    /// 段 B を標本から直接（標本ごとに格子へ写して）求めたもの。
+    /// 段 B をサンプルから直接（サンプルごとに格子へ写像して）求めたもの。
     fn direct(x: &[f32], bin: usize) -> Vec<(i16, i16)> {
         x.chunks(bin)
             .map(|c| {
@@ -1400,8 +1401,8 @@ mod tests {
         )
     }
 
-    /// M13 段 2：最も細かい段で作って細かい段を落とした段は、標本から `compute(finest)` したものと同じ（半端なビン・
-    /// NaN・±∞・長さ 0・どの段の組でも）。ない段で落とすと `Internal`。
+    /// M13 段 2：最も細かいレベルで作って細かいレベルを落としたレベルは、サンプルから `compute(finest)` したものと同じ（半端なビン・
+    /// NaN・±∞・長さ 0・どのレベルの組でも）。ないレベルで落とすと `Internal`。
     #[test]
     fn coarsen_equals_compute() {
         for (frames, channels, seed) in [
@@ -1445,7 +1446,7 @@ mod tests {
         }
     }
 
-    /// 下の段から作った段 = 標本から直接求めた段（すべての段・半端なビン・端の長さ・NaN・±∞・±1・格子の境）。
+    /// 下のレベルから作った段 = サンプルから直接求めたレベル（すべてのレベル・半端なビン・端の長さ・NaN・±∞・±1・格子の境）。
     #[test]
     fn levels_match_the_direct_computation() {
         for (frames, channels, seed) in [
@@ -1474,7 +1475,7 @@ mod tests {
                     assert_eq!(p.get(k, want.len() as u64, ch as u16), None);
                 }
             }
-            // 一部の段だけでも同じ値
+            // 一部のレベルだけでも同じ値
             let coarse = cx_run(
                 &a,
                 &PeaksParams {
@@ -1486,7 +1487,7 @@ mod tests {
         }
     }
 
-    /// 例の値を直接確かめる（ゴールデンに凍結する前に）：NaN・±∞ を置いた例は、標本ごとに格子へ写して求めた段と同じで、
+    /// 例の値を直接確認する（ゴールデンに凍結する前に）：NaN・±∞ を置いた例は、サンプルごとに格子へ写像して求めたレベルと同じで、
     /// NaN のあるビンは 0 を含み、NaN だけのビンは (0, 0)、±∞ は端。
     #[test]
     fn non_finite_example() {
@@ -1557,7 +1558,7 @@ mod tests {
         );
     }
 
-    /// 16 ビットの WAV に書いて読んだ値の段は、ファイルの整数の min・max と同じ。
+    /// 16 ビットの WAV に書いて読んだ値のレベルは、ファイルの整数の min・max と同じ。
     #[test]
     fn wav_16_bit_values_are_the_file_integers() {
         let a = noisy(5_000, 2, 21);
@@ -1594,7 +1595,7 @@ mod tests {
         }
     }
 
-    /// バイナリの並び：既知の小さな例のバイト列・往復・一部の段・凍結した大きさ。
+    /// バイナリの並び：既知の小さな例のバイト列・往復・一部のレベル・凍結した大きさ。
     #[test]
     fn the_binary_layout_is_frozen() {
         let a = audio(vec![vec![0.5, -0.25, 1.0], vec![-1.0, 0.0, f32::NAN]]);
@@ -1612,7 +1613,7 @@ mod tests {
         want.extend_from_slice(&44_100u32.to_le_bytes());
         want.extend_from_slice(&[0; 4]);
         want.extend_from_slice(&3u64.to_le_bytes());
-        // 段の表（32 + 48 = 80 から。データは 1 ビン × 2 ch × 4 = 8 バイト）
+        // レベルの表（32 + 48 = 80 から。データは 1 ビン × 2 ch × 4 = 8 バイト）
         for (bin, at) in [(256u32, 80u64), (1_024, 88)] {
             want.extend_from_slice(&bin.to_le_bytes());
             want.extend_from_slice(&[0; 4]);
@@ -1627,14 +1628,14 @@ mod tests {
         assert_eq!(bytes, want);
         assert_eq!(Peaks::from_canonical(&bytes).unwrap(), p);
         assert_eq!(encoded_len(3, 2, &[256, 1_024]), bytes.len() as u64);
-        // 詰め物：1 チャンネル・1 ビンは 4 バイトなので、次の段は 8 の倍数に切り上げる
+        // 詰め物：1 チャンネル・1 ビンは 4 バイトなので、次のレベルは 8 の倍数に切り上げる
         let mono = cx_run(&audio(vec![vec![0.1; 10]]), &PeaksParams::default());
         let bytes = mono.to_canonical().unwrap();
         assert_eq!(bytes.len() as u64, 32 + 24 * 5 + 8 * 4 + 4);
         assert_eq!(Peaks::from_canonical(&bytes).unwrap(), mono);
-        // 5 分 44.1 kHz ステレオの 5 段（ヘッダ込み）
+        // 5 分 44.1 kHz ステレオの 5 レベル（ヘッダ込み）
         assert_eq!(encoded_len(44_100 * 300, 2, &PEAK_BINS), 550_872);
-        // 4,096 以上の 3 段だけ
+        // 4,096 以上の 3 レベルだけ
         assert_eq!(encoded_len(44_100 * 300, 2, &PEAK_BINS[2..]), 34_024);
     }
 
@@ -1653,7 +1654,7 @@ mod tests {
                 }
                 1 => b.truncate(r.next_u32() as usize % b.len()),
                 2 => {
-                    // 見出し・段の表を書き換える
+                    // 見出し・レベルの表を書き換える
                     let at = r.next_u32() as usize % 152;
                     b[at] = r.next_u32() as u8;
                 }
@@ -1671,7 +1672,7 @@ mod tests {
         ] {
             assert!(Peaks::from_canonical(&bad).is_err());
         }
-        // フレーム数を巨大に（確保の前に長さで断る）
+        // フレーム数を巨大に（確保の前に長さで拒否する）
         let mut huge = good.clone();
         huge[24..32].copy_from_slice(&u64::MAX.to_le_bytes());
         assert!(Peaks::from_canonical(&huge).is_err());
@@ -1680,13 +1681,13 @@ mod tests {
         let at = 32 + 24 * 5;
         swapped[at..at + 4].copy_from_slice(&[0xff, 0x7f, 0x00, 0x80]);
         assert!(Peaks::from_canonical(&swapped).is_err());
-        // 段の表の順が逆
+        // レベルの表の順が逆
         let mut order = good.clone();
         order[32..36].copy_from_slice(&70_000u32.to_le_bytes());
         assert!(Peaks::from_canonical(&order).is_err());
     }
 
-    /// 引数：段は PEAK_BINS のどれか・finest ≤ coarsest。知らない項目は拒む。
+    /// 引数：レベルは PEAK_BINS のどれか・finest ≤ coarsest。未知の項目は拒否する。
     #[test]
     fn params_are_checked() {
         let ok = |v: serde_json::Value| serde_json::from_value::<PeaksParams>(v).is_ok();
@@ -1699,7 +1700,7 @@ mod tests {
     }
 
     /// E40（M13 段 1）：ランダムな値・変わった区間（保守的な大きめも）・長さの変化（縮める・伸ばす）・`finest`／`coarsest` の
-    /// 組で、`patch` が新しい値を `compute` したものと同じ。作り直すのは R のチャンクだけ（ほかのチャンクの中身は読まない）。
+    /// 組で、`patch` が新しい値を `compute` したものと同じ。作り直すのは R のチャンクだけ（ほかのチャンクの内容は読まない）。
     #[test]
     fn patch_equals_compute() {
         let c = JOB_FRAMES;
@@ -1791,7 +1792,7 @@ mod tests {
             checked += 1;
         }
         assert_eq!(checked, 40);
-        // 前の段の引数が違えば断る
+        // 前のレベルの引数が違えば拒否する
         let a = audio(vec![vec![0.5; 1_000]]);
         let before = cx_run(&a, &PeaksParams::default());
         let other = PeaksParams {

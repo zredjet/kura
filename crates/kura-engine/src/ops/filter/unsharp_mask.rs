@@ -1,6 +1,6 @@
 //! `filter.unsharp_mask` v1：アンシャープマスク（docs/editing.md §19.4）。
 //!
-//! 符号化された値 `v` とアルファ `α` から、ガウスぼかしと同じ分離ぼかし核（線形変換なし）で
+//! 符号化された値 `v` とアルファ `α` から、ガウスぼかしと同じ分離ぼかしカーネル（線形変換なし）で
 //! `B = blur(v·α)`・`Bα = blur(α)` を作り、`b = B / Bα`（`Bα = 0` なら `b = v`）との差 `diff = v − b` を
 //! チャンネルごとにしきい値（8 ビット尺度、16 ビットは 257 倍）と比べて `v′ = clamp(v + amount·diff)` にする。
 //! アルファは変えない。`amount = 0` は入力をそのまま返す。グレーはグレーのまま、`Indexed8` は `Rgba8` になる。
@@ -514,7 +514,7 @@ mod tests {
         assert_eq!(out_tiny.digest().unwrap(), noisy.digest().unwrap());
     }
 
-    /// 大半径（縦帯経路 r > 64）での穴あき・L 字の部分タイル範囲描画が、全体描画とビット一致する。
+    /// 大半径（縦帯経路 r > 64）での穴あき・L 文字の部分タイル範囲描画が、全体描画とビット一致する。
     #[test]
     fn large_radius_strip_region_matches_full_render() {
         use crate::render::region::Tiles;

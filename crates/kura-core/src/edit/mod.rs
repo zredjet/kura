@@ -1,5 +1,5 @@
-//! 編集（docs/editing.md）のうち、エンジン（kura-engine）を動かす側の部品。文書の部品（[`store`]）・版（[`versions`]）・
-//! アンカー（[`anchors`]）・保存のジョブ（[`save`]。上書き・別名・版に戻す。M12 の段 2）・下書き（[`drafts`]）・置き換えた版の
+//! 編集（docs/editing.md）のうち、エンジン（kura-engine）を動かす側の部品。文書の部品（[`store`]）・バージョン（[`versions`]）・
+//! アンカー（[`anchors`]）・保存のジョブ（[`save`]。上書き・別名・バージョンに戻す。M12 の段 2）・下書き（[`drafts`]）・置き換えたバージョンの
 //! ファイルと孤立した部品の片付け（[`gc`]。M12 の段 3）・エディタのセッション（[`editor`]。M12 の段 4）。一括のジョブは M14 で
 //! ここに足す。
 
@@ -58,8 +58,8 @@ pub fn fixed_format_id(ext: &str) -> Option<&'static str> {
     }
 }
 
-/// エンジンのエラーを kura-core のエラーにする（`what` は何をしようとしたか）。文書・部品の誤りは Invalid、上限は TooLarge、
-/// 扱えない形式は Unsupported、記録との食い違いは Mismatch、中止は Invalid（呼び手が先に中止を見分ける）。
+/// エンジンのエラーを kura-core のエラーにする（`what` は何をしようとしたか）。文書・部品のエラーは Invalid、上限は TooLarge、
+/// 扱えない形式は Unsupported、記録との食い違いは Mismatch、中止は Invalid（呼び出し側が先に中止を見分ける）。
 pub(crate) fn from_engine(what: &str, e: EngineError) -> CoreError {
     let message = format!("{what}：{e}");
     match e.root() {

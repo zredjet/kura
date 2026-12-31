@@ -11,7 +11,7 @@
 //!   `Edit::SetWorkingColorSpace` の Undo/Redo と `head_changed`
 //! - E68-6: `color.convert` v1 の全形式・`Frames`・`render_area`・`plan_level`、`default_working_color_space`、`fuzz_icc` 耐性
 //! - E68-7: `Engine::estimate` の作業色空間入力境界変換メモリ計上（キャッシュなし／未キャッシュ／キャッシュ済み／恒等近道）
-//! - E68-8: `NodeCache::unpin_after` での変換済み入力ピン維持（`focus == None` 段 0 パン・下流ノード `focus` ドラッグ）
+//! - E68-8: `NodeCache::unpin_after` での変換済み入力ピン維持（`focus == None` レベル 0 パン・下流ノード `focus` ドラッグ）
 //! - E68-9: `Gray` ICC 引き継ぎ RGB 画像と同一 3ch TRC RGB ICC 引き継ぎ `Gray` 画像の変換受理
 //! - E68-10: `para`（`funcType 3/4`）の解析的区間検証による負底拒否と `render` vs `render_cached` 警告一致
 
@@ -1227,11 +1227,11 @@ fn e68_8_converted_input_stays_pinned_after_unpin_for_pan_and_downstream_focus()
     let plan = engine.compile(&g, &shapes).unwrap();
     let fp_inputs = BTreeMap::from([(InputId(0), fp_input(adobe, 7))]);
 
-    // 容量 = 2.5 フレーム（段 0 の安全弁 cap = 1.25 フレーム → 変換済み入力 1 フレームが収まる）
+    // 容量 = 2.5 フレーム（レベル 0 の安全弁 cap = 1.25 フレーム → 変換済み入力 1 フレームが収まる）
     let mut cache = NodeCache::new(frame_bytes * 5 / 2);
     let small_rect = IRect::new(0, 0, 128, 128);
 
-    // 1. 段 0 パン（focus == None）：変換済み入力が unpin_after 後もピン維持される
+    // 1. レベル 0 パン（focus == None）：変換済み入力が unpin_after 後もピン維持される
     let v1 = engine
         .render_view(
             &plan,
@@ -1252,7 +1252,7 @@ fn e68_8_converted_input_stays_pinned_after_unpin_for_pan_and_downstream_focus()
         "focus == None でも変換済み入力が安全弁内でピン維持される"
     );
 
-    // 2. 下流ノード（NodeId(2)）への focus 付き段 0 部分表示でも変換済み入力がピン維持される
+    // 2. 下流ノード（NodeId(2)）への focus 付きレベル 0 部分表示でも変換済み入力がピン維持される
     let v2 = engine
         .render_view(
             &plan,
@@ -1270,7 +1270,7 @@ fn e68_8_converted_input_stays_pinned_after_unpin_for_pan_and_downstream_focus()
     assert_eq!(
         cache.pinned_bytes(),
         frame_bytes,
-        "下流ノード focus の段 0 部分表示でも変換済み入力がピン維持される"
+        "下流ノード focus のレベル 0 部分表示でも変換済み入力がピン維持される"
     );
 
     // 3. 別画像の全体描画でキャッシュ容量を圧迫しても、ピン済みの変換入力は追い出されない
@@ -1417,7 +1417,7 @@ fn e68_9_cross_format_gray_icc_on_rgb_and_rgb_icc_on_gray() {
 #[test]
 fn e68_10_analytic_para_validation_rejects_negative_base_and_keeps_cached_warnings_consistent() {
     let engine = Engine::new().unwrap();
-    // 11 点標本を全通過しつつ x = 2/255 ≈ 0.00784 >= d で a*x + b < 0 になる反例 para funcType 3
+    // 11 点サンプルを全通過しつつ x = 2/255 ≈ 0.00784 >= d で a*x + b < 0 になる反例 para funcType 3
     let bad_para3 = para_type3(2.2, 1.015, -0.015, 0.0, 0.005);
     let bad_para3_icc = Arc::new(build_icc(
         b"RGB ",
@@ -1457,7 +1457,7 @@ fn e68_10_analytic_para_validation_rejects_negative_base_and_keeps_cached_warnin
     );
     assert!(parse_profile(&bad_lin_icc).is_none());
 
-    // render と render_cached（初回・キャッシュ当たり 2 回目）で警告が完全一致すること
+    // render と render_cached（初回・キャッシュヒット 2 回目）で警告が完全一致すること
     let img = make_image(
         16,
         16,

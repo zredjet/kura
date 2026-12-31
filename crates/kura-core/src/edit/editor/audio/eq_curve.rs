@@ -1,6 +1,6 @@
 //! イコライザの曲線（M17 段 2。`edit_eq_curve`。docs/editing.md §18.3・§18.5）：引数とレートから、描かずに、対数の周波数の
 //! 格子のバンドごと・合成の利得（dB）と段の係数を返す。式は kura-engine（`ops::audio::eq::curve`）だけにあり、フロントは
-//! 返った点を描くだけ。セッションも描画の錠も待たない（ドラッグの間、点・曲線を毎回の描画で追うため）。
+//! 返った点を描くだけ。セッションも描画のロックも待たない（ドラッグの間、点・曲線を毎回の描画で追うため）。
 
 use kura_engine::Issue;
 use kura_engine::op::OpParams;
@@ -32,7 +32,7 @@ pub struct EqFir {
     pub taps: u32,
     /// 遅れ（フレーム。音の前の揺れ（前のリンギング）の最大の長さ。出力では補ってある）。
     pub delay_frames: u32,
-    /// 長さの上限に届いた（低い帯の形が目標から少しずれる）。
+    /// 長さの上限に届いた（低い帯域の形が目標から少しずれる）。
     pub capped: bool,
 }
 
@@ -54,7 +54,7 @@ fn invalid(message: impl Into<String>, issues: Vec<Issue>) -> EditorError {
 }
 
 /// 引数 `params`（`audio.eq` の引数の JSON）・レート・チャンネルの数で、`points` 点（2〜2,048）の曲線を求める。引数が読めない・
-/// 範囲の外・推論で断る（ナイキスト以上のローカットなど）なら `Invalid`。
+/// 範囲の外・推論で拒否する（ナイキスト以上のローカットなど）なら `Invalid`。
 pub fn eq_curve(
     params: &serde_json::Value,
     rate: u32,
@@ -77,7 +77,7 @@ pub fn eq_curve(
         .map(|k| LOW_HZ * kura_engine::math::pow(ratio, k as f64 / (n - 1) as f64))
         .collect();
     let c = curve(&p, rate, usize::from(channels), &freqs)
-        .map_err(|issues| invalid("イコライザの引数を当てられません", issues.0))?;
+        .map_err(|issues| invalid("イコライザの引数を適用できません", issues.0))?;
     Ok(EqCurve {
         freqs,
         total: c.total,

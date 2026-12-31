@@ -22,7 +22,7 @@ const order: string[] = [];
 
 vi.mock('../ipc/library', () => ({
   onLibraryUpgrade: vi.fn(async () => {
-    // 受け取りの登録は IPC を 1 往復する（待たずに開くと、最初の知らせを落とす）
+    // 受け取りの登録は IPC を 1 往復する（待たずに開くと、最初の通知を落とす）
     await new Promise((resolve) => setTimeout(resolve, 5));
     order.push('listen');
     return () => {};
@@ -51,7 +51,7 @@ beforeEach(() => {
 });
 
 describe('起動のときに前回のライブラリを開く', () => {
-  it('更新の知らせを受け取り始めてから開く', async () => {
+  it('更新の通知を受け取り始めてから開く', async () => {
     vi.mocked(restoreLibrary).mockImplementation(async () => {
       order.push('restore');
       return { info, lastPath: info.path };
@@ -63,7 +63,7 @@ describe('起動のときに前回のライブラリを開く', () => {
   });
 
   it('続けて呼ばれても（開発時の StrictMode の 2 回の effect）、開くのは 1 回だけ', async () => {
-    // 同じライブラリを 2 つ並べて開くと、新しい版にする前のバックアップがぶつかって両方失敗する（実測）
+    // 同じライブラリを 2 つ並べて開くと、新しいバージョンにする前のバックアップがぶつかって両方失敗する（実測）
     vi.mocked(restoreLibrary).mockResolvedValue({ info, lastPath: info.path });
     await Promise.all([useLibraryStore.getState().restore(), useLibraryStore.getState().restore()]);
     await useLibraryStore.getState().restore();
@@ -95,7 +95,7 @@ describe('起動のときに前回のライブラリを開く', () => {
     });
   });
 
-  it('開き終えたら「更新しています」を残さない（知らせが欠けても）', async () => {
+  it('開き終えたら「更新しています」を残さない（通知が欠けても）', async () => {
     vi.mocked(restoreLibrary).mockImplementation(async () => {
       receiveUpgrade({
         phase: 'started',
@@ -121,7 +121,7 @@ describe('ライブラリを開く', () => {
       restoreError: { path: '/old', error: { code: 'Db', message: 'x' } },
     });
     vi.mocked(openLibrary).mockRejectedValueOnce(
-      new IpcError({ code: 'LibraryTooNew', message: '新しい版' }),
+      new IpcError({ code: 'LibraryTooNew', message: '新しいバージョン' }),
     );
     await expect(useLibraryStore.getState().open('/new.kuralib')).rejects.toMatchObject({
       code: 'LibraryTooNew',
@@ -212,7 +212,7 @@ describe('ライブラリを開く', () => {
     // 2. followFailedSwitch()（前のライブラリも閉じて status='none' へ）でも全ストアがリセットされる
     seed();
     vi.mocked(openLibrary).mockRejectedValueOnce(
-      new IpcError({ code: 'LibraryTooNew', message: '新しい版' }),
+      new IpcError({ code: 'LibraryTooNew', message: '新しいバージョン' }),
     );
     vi.mocked(libraryInfo).mockRejectedValueOnce(
       new IpcError({ code: 'NotFound', message: '閉じている' }),
@@ -250,7 +250,7 @@ describe('ライブラリを開く', () => {
     expect(useLibraryStore.getState().info).toEqual(infoB);
   });
 
-  /** 開く IPC の中で「新しい版にし始めた」が届き、表示が出たことにする。 */
+  /** 開く IPC の中で「新しいバージョンにし始めた」が届き、表示が出たことにする。 */
   const startUpgrade = () => {
     receiveUpgrade({
       phase: 'started',
@@ -264,7 +264,7 @@ describe('ライブラリを開く', () => {
     useUpgradeStore.setState({ visible: true });
   };
 
-  it('開き終えたら・開けなくても「更新しています」を残さない（finished・failed の知らせが欠けても）', async () => {
+  it('開き終えたら・開けなくても「更新しています」を残さない（finished・failed の通知が欠けても）', async () => {
     useLibraryStore.setState({ status: 'none' });
     vi.mocked(openLibrary).mockImplementationOnce(async () => {
       startUpgrade();
@@ -284,8 +284,8 @@ describe('ライブラリを開く', () => {
     expect(useUpgradeStore.getState()).toMatchObject({ running: null, visible: false });
   });
 
-  it('起動のときより先に開いても（ほかの道から）、更新の知らせを受け取り始めてから開く', async () => {
-    // 受け取りの登録は一度だけ（upgradeStore の watching）なので、まだ登録していないモジュールで確かめる
+  it('起動のときより先に開いても（ほかの経路から）、更新の通知を受け取り始めてから開く', async () => {
+    // 受け取りの登録は一度だけ（upgradeStore の watching）なので、まだ登録していないモジュールで確認する
     vi.resetModules();
     const fresh = await import('./libraryStore');
     const ipc = await import('../ipc/library');
@@ -307,7 +307,10 @@ describe('開いているライブラリから別のライブラリを開く・�
   it('前のライブラリも閉じていれば、初回の画面に戻って理由と場所を出す（開くとき）', async () => {
     useLibraryStore.setState({ status: 'open', info, list });
     vi.mocked(openLibrary).mockRejectedValueOnce(
-      new IpcError({ code: 'LibraryTooNew', message: '新しい版の Kura で作られたライブラリです' }),
+      new IpcError({
+        code: 'LibraryTooNew',
+        message: '新しいバージョンの Kura で作られたライブラリです',
+      }),
     );
     vi.mocked(libraryInfo).mockRejectedValueOnce(closed);
     await expect(useLibraryStore.getState().open('/B.kuralib')).rejects.toMatchObject({
@@ -320,7 +323,10 @@ describe('開いているライブラリから別のライブラリを開く・�
       missingPath: null,
       restoreError: {
         path: '/B.kuralib',
-        error: { code: 'LibraryTooNew', message: '新しい版の Kura で作られたライブラリです' },
+        error: {
+          code: 'LibraryTooNew',
+          message: '新しいバージョンの Kura で作られたライブラリです',
+        },
       },
     });
   });
@@ -348,13 +354,13 @@ describe('開いているライブラリから別のライブラリを開く・�
     expect(useLibraryStore.getState()).toMatchObject({ status: 'open', info, restoreError: null });
   });
 
-  // M11 の確かめ F1：設定のシート（LibraryScreen の中）のライブラリのタブから切り替えに失敗すると、初回の画面では
-  // シートごと外れるのに開いた印が残り、次に開いたライブラリでいきなり設定のシートが出ていた
+  // M11 の確認 F1：設定のシート（LibraryScreen の中）のライブラリのタブから切り替えに失敗すると、初回の画面では
+  // シートごと外れるのに開いたマークが残り、次に開いたライブラリでいきなり設定のシートが出ていた
   it('初回の画面に戻ったら、設定のシートも閉じる', async () => {
     useLibraryStore.setState({ status: 'open', info, list });
     useSettingsStore.getState().show('library');
     vi.mocked(openLibrary).mockRejectedValueOnce(
-      new IpcError({ code: 'LibraryTooNew', message: '新しい版' }),
+      new IpcError({ code: 'LibraryTooNew', message: '新しいバージョン' }),
     );
     vi.mocked(libraryInfo).mockRejectedValueOnce(closed);
     await expect(useLibraryStore.getState().open('/B.kuralib')).rejects.toMatchObject({
@@ -373,11 +379,11 @@ describe('開いているライブラリから別のライブラリを開く・�
     expect(useSettingsStore.getState()).toMatchObject({ open: true, tab: 'library' });
   });
 
-  // M11 の確かめ F3：F6 の直しの 2 つの枝を守る
-  it('開いているかを確かめられなかった（NotFound 以外）ときは、開いたまま扱う（初回の画面に落とさない）', async () => {
+  // M11 の確認 F3：F6 の修正の 2 つのブランチを守る
+  it('開いているかを確認できなかった（NotFound 以外）ときは、開いたまま扱う（初回の画面に落とさない）', async () => {
     useLibraryStore.setState({ status: 'open', info, list });
     vi.mocked(openLibrary).mockRejectedValueOnce(
-      new IpcError({ code: 'LibraryTooNew', message: '新しい版' }),
+      new IpcError({ code: 'LibraryTooNew', message: '新しいバージョン' }),
     );
     vi.mocked(libraryInfo).mockRejectedValueOnce(
       new IpcError({ code: 'Db', message: 'database is locked' }),
@@ -393,7 +399,7 @@ describe('開いているライブラリから別のライブラリを開く・�
     });
   });
 
-  it('初回の画面から開けなかったときは画面が自分で理由を出す（状態を変えない・確かめない）', async () => {
+  it('初回の画面から開けなかったときは画面が自分で理由を出す（状態を変えない・確認しない）', async () => {
     useLibraryStore.setState({ status: 'none', info: null });
     vi.mocked(openLibrary).mockRejectedValueOnce(
       new IpcError({ code: 'NoSpace', message: '空きが足りません' }),
@@ -410,7 +416,7 @@ describe('開いているライブラリから別のライブラリを開く・�
     vi.mocked(createLibrary).mockRejectedValueOnce(
       new IpcError({ code: 'Io', message: '書き込めません' }),
     );
-    // 確かめても閉じている（初回の画面）と答える。呼べば restoreError が立つ
+    // 確認しても閉じている（初回の画面）と応答する。呼べば restoreError が立つ
     vi.mocked(libraryInfo).mockRejectedValue(closed);
     await expect(useLibraryStore.getState().create('/C.kuralib')).rejects.toMatchObject({
       code: 'Io',

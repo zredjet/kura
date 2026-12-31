@@ -4,16 +4,16 @@
  *
  * 試聴を始めるたびに、同じバッファ（/pcm から読んだ PCM）と同じ組み立て（本体を loop で回す・前奏のあとに本体を置く・
  * 継ぎ目の前後を続けて鳴らす。始める時刻はフレームの境、バッファの中の始まりは「フレーム ÷ レート」の秒）を
- * OfflineAudioContext で描き、期待の標本（PCM を計画の順につないだもの）と 1 標本ずつ照らす。
+ * OfflineAudioContext で描き、期待のサンプル（PCM を計画の順につないだもの）と 1 サンプルずつ照合する。
  * 結果は `bench_report('audition-seam', …)` でログに出す（完了条件「ループの試聴に継ぎ目がない」は mismatches = 0。違いは
- * 聞こえない差（`SEAM_TOLERANCE`）を超えたものだけを数え、1 標本ずつ一致しなかった数 `inexact` と差の最大 `maxDiff` も出す）。
+ * 聞こえない差（`SEAM_TOLERANCE`）を超えたものだけを数え、1 サンプルずつ一致しなかった数 `inexact` と差の最大 `maxDiff` も出す）。
  *
- * 本物の試聴との違い：OfflineAudioContext は 0 秒から描くので、始める時刻は 0 を起点にする（本物は文脈の今の時刻の
+ * 本物の試聴との違い：OfflineAudioContext は 0 秒から描くので、始める時刻は 0 を起点にする（本物はコンテキストの今の時刻の
  * 少し先のフレームの境）。前奏と本体が長くて描く長さが上限を超えるときは、前奏の終わりの手前から始める窓と、本体の
  * 継ぎ目の手前から始める窓に分ける。
  *
  * 音声エディタ（M13 の段 6）：エディタの置き方（チャンクの区間ごとのバッファを続けて置く・ループの折り返し）を同じく
- * 照らす（`runEditorSeamCheck`。`bench_report('edit-seam', …)`）。手のあとの交差フェードは、前後 20 ms の標本の跳びを
+ * 照合する（`runEditorSeamCheck`。`bench_report('edit-seam', …)`）。編集操作のあとの交差フェードは、前後 20 ms のサンプルの跳びを
  * T で切り替えたときと比べる（`runCrossfadeCheck`。`bench_report('edit-crossfade', …)`）。呼ぶのは `waveCheck.ts`。
  */
 
@@ -23,9 +23,9 @@ import type { AuditionPlan } from '../lib/asset/audition';
 import type { Pcm } from '../lib/asset/wav';
 import type { ScheduledAudition } from '../lib/assetAudio';
 
-/** 継ぎ目のあとに照らす長さ（秒）。 */
+/** 継ぎ目のあとに照合する長さ（秒）。 */
 const AFTER_SECONDS = 1;
-/** 1 つの窓で描く長さの上限（秒）。 */
+/** 1 つのウインドウで描く長さの上限（秒）。 */
 const MAX_WINDOW_SECONDS = 30;
 
 /** 窓の中の 1 つのバッファの置き方（pcm は読んだ順の番号）。 */
@@ -38,7 +38,7 @@ export interface WindowPart {
   offset: number;
 }
 
-/** 描いて照らす窓。 */
+/** 描いて照合する窓。 */
 export interface SeamWindow {
   parts: WindowPart[];
   /** 描く長さ（フレーム）。 */
@@ -69,7 +69,7 @@ function loopWindow(pcm: number, len: number, offset: number, after: number): Se
 }
 
 /**
- * 計画と読んだ PCM の長さから、照らす窓を作る。純粋な関数。
+ * 計画と読んだ PCM の長さから、照合する窓を作る。純粋な関数。
  * - 本体だけ：本物と同じ始まり（継ぎ目の 3 秒前）から、継ぎ目のあと 1 秒まで。
  * - 前奏つき：前奏の始まりから、本体の最初の継ぎ目のあと 1 秒まで（上限を超えれば、前奏の終わりの 1 秒前からの窓と、
  *   本体の継ぎ目の 1 秒前からの窓）。
@@ -126,7 +126,7 @@ export function seamWindows(
   return [junction, loopWindow(1, b, Math.max(0, b - after), after)];
 }
 
-/** 窓の期待の標本（チャンネルごと）。どのバッファも鳴っていない所は 0。 */
+/** 窓の期待のサンプル（チャンネルごと）。どのバッファも鳴っていない部分は 0。 */
 export function expectedSamples(
   window: SeamWindow,
   pcms: readonly Pcm[],
@@ -153,34 +153,34 @@ export function expectedSamples(
 
 /**
  * 聞こえない差として許す幅（2^-24 ≈ 6.0e-8。−144 dBFS）。書き出す整数の形式のいちばん細かい 24 ビットの 1 段（2^-23）より
- * 小さく、どの形式に書いても区別できない。WebKit の OfflineAudioContext は、始める時刻（秒）が標本の境に乗らないと標本の途中
- * から補間して鳴らすので、0 ちょうどの標本に 1e-14 ほどの残りが出る（0 でない標本は float32 に丸めると元に戻る）。区間を秒で
- * 置く限りこれは避けられないので、1 標本ずつの一致ではなくこの幅で判定し、一致しなかった数と差の最大は別に報告する
+ * 小さく、どの形式に書いても区別できない。WebKit の OfflineAudioContext は、始める時刻（秒）がサンプルの境に乗らないとサンプルの途中
+ * から補間して鳴らすので、0 ちょうどのサンプルに 1e-14 ほどの残りが出る（0 でないサンプルは float32 に丸めると元に戻る）。区間を秒で
+ * 置く限りこれは避けられないので、1 サンプルずつの一致ではなくこの幅で判定し、一致しなかった数と差の最大は別に報告する
  * （docs/architecture.md §13・ADR-179）。
  */
 export const SEAM_TOLERANCE = 2 ** -24;
 
-/** 照らした結果。 */
+/** 照合した結果。 */
 export interface Comparison {
   frames: number;
   /** 1 チャンネルでも許す幅（`SEAM_TOLERANCE`）を超えて違ったフレームの数（合格は 0）。 */
   mismatches: number;
-  /** 1 チャンネルでも 1 標本ずつは一致しなかったフレームの数（幅の内の差を含む。見張りのための数）。 */
+  /** 1 チャンネルでも 1 サンプルずつは一致しなかったフレームの数（幅の内の差を含む。監視のための数）。 */
   inexact: number;
-  /** 差の最大（NaN の食い違い・足りない標本は Infinity）。 */
+  /** 差の最大（NaN の食い違い・足りないサンプルは Infinity）。 */
   maxDiff: number;
   /** 許す幅を超えた最初の違い。 */
   first: { frame: number; channel: number; expected: number; got: number } | null;
 }
 
-/** 2 つの標本の差（どちらも NaN なら 0、片方だけなら Infinity）。 */
+/** 2 つのサンプルの差（どちらも NaN なら 0、片方だけなら Infinity）。 */
 function diff(a: number, b: number): number {
   if (Number.isNaN(a) || Number.isNaN(b)) return Number.isNaN(a) && Number.isNaN(b) ? 0 : Infinity;
   return Math.abs(a - b);
 }
 
 /**
- * 描いた標本と期待の標本を 1 標本ずつ照らす（足りないチャンネル・フレームは違いとして数える）。違いは許す幅で判定し、
+ * 描いたサンプルと期待のサンプルを 1 サンプルずつ照合する（足りないチャンネル・フレームは違いとして数える）。違いは許す幅で判定し、
  * 幅の内でも一致しなかったフレームは `inexact` に数える。
  */
 export function compareSamples(
@@ -213,7 +213,7 @@ export function compareSamples(
   return { frames, mismatches, inexact, maxDiff, first };
 }
 
-/** 窓を描く口（本物は OfflineAudioContext。テストでは偽物）。 */
+/** 窓を描く API（本物は OfflineAudioContext。テストではダミー）。 */
 export type RenderWindow = (
   window: SeamWindow,
   pcms: readonly Pcm[],
@@ -239,7 +239,7 @@ export const offlineRender: RenderWindow = async (window, pcms, rate, channels) 
   return Array.from({ length: channels }, (_, ch) => rendered.getChannelData(ch));
 };
 
-/** 自己点検の報告（bench_report の中身）。 */
+/** 自己点検の報告（bench_report の内容）。 */
 export interface SeamReport {
   hash: string;
   mode: AuditionPlan['mode'];
@@ -256,7 +256,7 @@ export interface SeamReport {
   ms: number;
 }
 
-/** 試聴 1 回分を照らす。 */
+/** 試聴 1 回分を照合する。 */
 export async function runSeamCheck(
   scheduled: ScheduledAudition,
   render: RenderWindow = offlineRender,
@@ -319,7 +319,7 @@ function send(value: unknown): void {
 
 // ===== 音声エディタの編集中の試聴（M13 の段 6。設計 §2.13 の 1・2） =====
 
-/** 区間の標本を PCM の形にする（`expectedSamples`・`offlineRender` に渡す）。 */
+/** 区間のサンプルを PCM の形にする（`expectedSamples`・`offlineRender` に渡す）。 */
 function asPcm(r: PlacedRecord): Pcm {
   const frames = r.end - r.start;
   return {
@@ -333,8 +333,8 @@ function asPcm(r: PlacedRecord): Pcm {
 }
 
 /**
- * エディタが置いた区間の列から、照らす窓を作る（純粋な関数）：先頭から、続けて置いたもの（次の区間がちょうど前の区間の
- * 終わりに置かれた）だけを、上限の長さまで。交差フェードで入れた区間（0→1）と、間の空いた所（遅らせて置いた）で切る。
+ * エディタが置いた区間の列から、照合する窓を作る（純粋な関数）：先頭から、続けて置いたもの（次の区間がちょうど前の区間の
+ * 終わりに置かれた）だけを、上限の長さまで。交差フェードで入れた区間（0→1）と、間の空いた部分（遅らせて置いた）で切る。
  * 継ぎ目が 1 つもなければ null。
  */
 export function editorSeamWindow(
@@ -381,8 +381,8 @@ export interface EditorSeamReport {
 
 /**
  * エディタの置き方（区間ごとのバッファを、前の区間の終わりのフレームに続けて置く。ループの折り返しも同じ）を
- * OfflineAudioContext で描き、PCM をつないだものと 1 標本ずつ照らす（違いは聞こえない差 `SEAM_TOLERANCE` で判定）。
- * 照らす窓がなければ null。
+ * OfflineAudioContext で描き、PCM をつないだものと 1 サンプルずつ照合する（違いは聞こえない差 `SEAM_TOLERANCE` で判定）。
+ * 照合する窓がなければ null。
  */
 export async function runEditorSeamCheck(
   records: readonly PlacedRecord[],
@@ -409,7 +409,7 @@ export async function runEditorSeamCheck(
   };
 }
 
-/** 区間 `[from, to)` の、隣り合う標本の差の最大（チャンネルのうち最大）。 */
+/** 区間 `[from, to)` の、隣り合うサンプルの差の最大（チャンネルのうち最大）。 */
 export function maxJump(samples: readonly Float32Array[], from: number, to: number): number {
   let max = 0;
   for (const plane of samples) {
@@ -423,7 +423,7 @@ export function maxJump(samples: readonly Float32Array[], from: number, to: numb
   return max;
 }
 
-/** 交差フェードの前後を描く口（`fade` が偽なら、T で切り替える）。描く長さ `frames`、窓の頭は文脈のフレーム `base`。 */
+/** 交差フェードの前後を描く API（`fade` が偽なら、T で切り替える）。描く長さ `frames`、窓の先頭はコンテキストのフレーム `base`。 */
 export type RenderCrossfade = (
   record: CrossfadeRecord,
   base: number,
@@ -432,7 +432,7 @@ export type RenderCrossfade = (
 ) => Promise<Float32Array[]>;
 
 /**
- * 窓の中で区間を鳴らし始める時刻（秒）と、バッファの中の始まり（秒）。窓の頭 `base` より前に置いた区間（T をまたいで
+ * 窓の中で区間を鳴らし始める時刻（秒）と、バッファの中の始まり（秒）。窓の先頭 `base` より前に置いた区間（T をまたいで
  * 鳴っていた古い音）は、窓の 0 秒から `base − abs` フレーム目を鳴らす（純粋な関数）。
  */
 export function crossfadePlacement(
@@ -459,10 +459,10 @@ export const offlineCrossfade: RenderCrossfade = async (record, base, frames, fa
     const gain = ctx.createGain();
     src.connect(gain);
     gain.connect(ctx.destination);
-    // 先に start（stop を先に呼ぶと InvalidStateError）。窓の頭より前に始まった区間はバッファの中をずらして鳴らす
+    // 先に start（stop を先に呼ぶと InvalidStateError）。窓の先頭より前に始まった区間はバッファの中をずらして鳴らす
     const { when, offset } = crossfadePlacement(r, base, rate);
     src.start(when, offset);
-    // 区間の利得（音量を合わせて聞く。M17 段 6）もエディタと同じに当てる
+    // 区間の利得（音量を合わせて聞く。M17 段 6）もエディタと同じに適用する
     const level = r.level;
     if (role === 'old') {
       if (fade) {
@@ -489,10 +489,10 @@ export const offlineCrossfade: RenderCrossfade = async (record, base, frames, fa
 /** 交差フェードの報告（bench_report('edit-crossfade', …)）。 */
 export interface CrossfadeReport {
   rate: number;
-  /** T の前後 20 ms の、隣り合う標本の差の最大（交差フェードあり・T で切り替えたとき）。 */
+  /** T の前後 20 ms の、隣り合うサンプルの差の最大（交差フェードあり・T で切り替えたとき）。 */
   withFade: number;
   hardCut: number;
-  /** 交差フェードのほうが跳びが小さい（同じ中身で、どちらもほとんど跳ばなければ良しとする）。 */
+  /** 交差フェードのほうが跳びが小さい（同じ内容で、どちらもほとんど跳ばなければ良しとする）。 */
   ok: boolean;
   ms: number;
 }

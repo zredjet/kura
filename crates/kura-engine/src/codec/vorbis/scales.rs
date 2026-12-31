@@ -8,7 +8,7 @@
 //!   f32 の積、f32 の差。**libm を呼ばない**。`todB_nn` は同じ（53）。
 //! - `toBARK`（78）：`13.1f*atan(.00074f*(n))+2.24f*atan((n)*(n)*1.85e-8f)+1e-4f*(n)`。マクロなので引数の型で演算の型が
 //!   変わる（psy.c:463–469 の `rate/(2*n)*i` は long → `.00074f*(long)` は float、`atan` は double の関数、`13.1f*double` は
-//!   double、`(n)*(n)` は long × long）。**呼ぶ側の式の型をそのまま写す**ため、Rust では引数の型ごとに関数を分けてよい。
+//!   double、`(n)*(n)` は long × long）。**呼ぶ側の式の型をそのままコピーする**ため、Rust では引数の型ごとに関数を分けてよい。
 //! - `toOC`（86）：`log(n)*1.442695f-5.965784f`（double）。`fromOC`（87）：`exp(((o)+5.965784f)*.693147f)`（double）。
 //!
 //! 超越関数は `crate::math`（`atan`・`ln`・`exp`）。
@@ -95,7 +95,7 @@ mod tests {
         assert!(todb(f32::MIN_POSITIVE) > -770.0);
     }
 
-    /// unitnorm は符号の ±1（0・NaN の符号も写す）。
+    /// unitnorm は符号の ±1（0・NaN の符号もコピーする）。
     #[test]
     fn unitnorm_keeps_only_the_sign() {
         assert_eq!(unitnorm(3.5), 1.0);

@@ -38,7 +38,7 @@ use crate::value::{PixelFormat, Raster, TILE, Value};
 /// 自己ガイドフィルタの平滑化正則化定数 ε（v1 に凍結）。
 pub const GUIDED_EPS: f64 = 0.02;
 
-/// ベース層シャドウ／ハイライト曲線の山の高さ（v1 に凍結。`< 1.0` なので `[0, 1]` で厳密単調増加）。
+/// ベース層シャドウ／ハイライト曲線のピークの高さ（v1 に凍結。`< 1.0` なので `[0, 1]` で厳密単調増加）。
 pub const LOCAL_SH_GAIN: f64 = 0.90;
 
 /// 局所トーンの引数。
@@ -107,7 +107,7 @@ impl OpParams for LocalToneParams {
     }
 }
 
-/// 半径（px）から整数箱半径 `r ∈ 1..=64` を求める（v1 に凍結）。
+/// 半径（px）から整数ボックス半径 `r ∈ 1..=64` を求める（v1 に凍結）。
 #[inline]
 pub fn box_radius(radius: f64) -> u32 {
     if !radius.is_finite() || radius <= 1.0 {
@@ -117,7 +117,7 @@ pub fn box_radius(radius: f64) -> u32 {
     }
 }
 
-/// ベース層輝度 `base ∈ [0, 1]` に局所シャドウ／ハイライト曲線を当てる（v1 に凍結）。
+/// ベース層輝度 `base ∈ [0, 1]` に局所シャドウ／ハイライト曲線を適用する（v1 に凍結）。
 /// `shadows, highlights ∈ [-100, 100]` に対し、`f(0) = 0`, `f(1) = 1`, `f'(b) ≥ 0.10 > 0`（厳密単調増加）。
 #[inline]
 pub fn tone_base(base: f64, shadows: f64, highlights: f64) -> f64 {
@@ -409,7 +409,7 @@ impl Op for LocalTone {
             }
         }
         // プレビュー縮小段（level 1..=3）では `filter::scale_positive` により `radius / 2^level` へ縮小される
-        // （例：`radius = 2.0` の段 3 は `0.25`）ため `> 0.0 && <= 64.0` を受理し、実計算の整数箱半径は `box_radius` で 1 以上へ丸める
+        // （例：`radius = 2.0` の段 3 は `0.25`）ため `> 0.0 && <= 64.0` を受理し、実計算の整数ボックス半径は `box_radius` で 1 以上へ丸める
         if !p.radius.is_finite() || p.radius <= 0.0 || p.radius > 64.0 {
             return Err(Issues::one(
                 Issue::error(

@@ -54,7 +54,7 @@ export interface ImageEffectsPaneProps {
 }
 
 /**
- * 案 L4 フローティング編集面「効果」タブの内側本体（M25 段 6）。
+ * 案 L4 フローティング編集パネル「効果」タブの内側本体（M25 段 6）。
  *
  * - 境界線（外側／中央／内側）・ドロップシャドウ・外側光彩・内側光彩の 4 効果を個別 ON/OFF とスライダーで
  *   ライブ仮更新（`setLayerEffects(preview → step)`、0px ドリフト補償）する。

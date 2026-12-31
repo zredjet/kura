@@ -1,26 +1,26 @@
 /**
- * 音声エディタの圧縮量の段のタイル（M18 段 5。docs/editing.md §18.8、Rust は
+ * 音声エディタの圧縮量のレベルのタイル（M18 段 5。docs/editing.md §18.8、Rust は
  * `crates/kura-core/src/edit/editor/audio/dynamics.rs`）。
  *
  * - タイルは `/edit/{session}/dyn/{key}/{bin}/{tile}`（immutable。`src/ipc/media.ts` の `editDynUrl`）。並びは
  *   リトルエンディアンで `"kdy1"`・u16 幅（1 列の値の数 = 2 × 系列 ＋ 2）・u16 0・u32 bin・u32 tile・u32 列の数（1〜1,024）・
  *   u32 0・u64 frames（ノードの出力の長さ）・列の数 × 幅 × i16。1 列は系列ごとの［最も低い値, 最も高い値］（0.01 dB）と、
- *   入力・出力のチャンネルの最大の |標本| の dBFS（0.01 dB。無音は −32768）。共有のベクタ
- *   （`crates/kura-core/tests/vectors/edit/dyn_tile.json`）で Rust と照らす。
- * - 手元の表（`DynTileCache`）は (鍵, bin, tile) → タイル。鍵はノードの出力のポートの指紋なので中身は変わらない。上限を
+ *   入力・出力のチャンネルの最大の |サンプル| の dBFS（0.01 dB。無音は −32768）。共有のベクタ
+ *   （`crates/kura-core/tests/vectors/edit/dyn_tile.json`）で Rust と照合する。
+ * - 手元の表（`DynTileCache`）は (キー, bin, tile) → タイル。キーはノードの出力のポートの指紋なので内容は変わらない。上限を
  *   超えたら長く使っていないものから捨てる。
- * - 段の割り当て（ADR-247）：系列がすべてチャンネル（L/R…）で、ノードの出力のチャンネルの数が段の数と同じなら、段ごとに
- *   そのチャンネルの系列を描く。M/S のとき・数が違うときは、どの段にもすべての系列の最も深い量を描き、札に添える。
+ * - レベルの割り当て（ADR-247）：系列がすべてチャンネル（L/R…）で、ノードの出力のチャンネルの数がレベルの数と同じなら、レベルごとに
+ *   そのチャンネルの系列を描く。M/S のとき・数が違うときは、どのレベルにもすべての系列の最も深い量を描き、ラベルに添える。
  * - 尺：曲の全体の最も深い量で 12・24・48 dB を選ぶ（`grScale`）。
  */
 
 import type { EditSeriesSlotDto, EditSourcePieceDto, EditSpecChannelDto } from '../../../ipc/edit';
 
-/** タイルの頭の長さ。 */
+/** タイルのヘッダの長さ。 */
 export const DYN_TILE_HEADER = 32;
 /** タイル 1 枚の列の数（Rust の `DYN_TILE_BINS`）。 */
 export const DYN_TILE_BINS = 1_024;
-/** 段のビン（Rust の `DYN_BINS`。細かい順）。 */
+/** レベルのビン（Rust の `DYN_BINS`。細かい順）。 */
 export const DYN_BINS: readonly number[] = [256, 1_024, 4_096, 16_384, 65_536];
 /** 無音の水準（Rust の `SILENT`）。 */
 export const DYN_SILENT = -32_768;
@@ -32,10 +32,10 @@ export type GrScale = (typeof GR_SCALES)[number];
 
 const MAGIC = [0x6b, 0x64, 0x79, 0x31]; // "kdy1"
 const SAFE = BigInt(Number.MAX_SAFE_INTEGER);
-/** 1 列の値の数の上限（系列 1,024 まで。外から来たバイト列の確かめ）。 */
+/** 1 列の値の数の上限（系列 1,024 まで。外から来たバイト列の確認）。 */
 const MAX_WIDTH = 2 * 1_024 + 2;
 
-/** 圧縮量の段のタイル 1 枚。 */
+/** 圧縮量のレベルのタイル 1 枚。 */
 export interface DynTile {
   /** 1 列の値の数（2 × 系列 ＋ 2）。 */
   width: number;
@@ -52,7 +52,7 @@ export interface DynTile {
 
 /**
  * タイルを読む。外から来たバイト列として、magic・予約の 0・幅・ビン・列の数・長さがちょうど・系列の低い値 ≤ 高い値・タイルが
- * 段の中にあることを確かめる。読めなければ null。
+ * レベルの中にあることを確認する。読めなければ null。
  */
 export function parseEditDynTile(buf: ArrayBuffer, maxBins = DYN_TILE_BINS): DynTile | null {
   if (buf.byteLength < DYN_TILE_HEADER) return null;
@@ -97,7 +97,7 @@ interface Entry {
   bytes: number;
 }
 
-/** 手元のタイルの表（(鍵, bin, tile) → タイル。長く使っていないものから捨てる）。 */
+/** 手元のタイルの表（(キー, bin, tile) → タイル。長く使っていないものから捨てる）。 */
 export class DynTileCache {
   private readonly entries = new Map<string, Entry>();
   private used = 0;
@@ -118,12 +118,12 @@ export class DynTileCache {
     return this.entries.size;
   }
 
-  /** 使った印を付けずに見る。 */
+  /** 使ったマークを付けずに見る。 */
   peek(key: string, bin: number, tile: number): DynTile | undefined {
     return this.entries.get(DynTileCache.id(key, bin, tile))?.tile;
   }
 
-  /** 使った印を付けて見る（後ろへ）。 */
+  /** 使ったマークを付けて見る（後ろへ）。 */
   get(key: string, bin: number, tile: number): DynTile | undefined {
     const k = DynTileCache.id(key, bin, tile);
     const e = this.entries.get(k);
@@ -133,7 +133,7 @@ export class DynTileCache {
     return e.tile;
   }
 
-  /** 置く（同じ鍵は替える）。上限を超えたら古いものから捨てる。 */
+  /** 置く（同じキーは替える）。上限を超えたら古いものから捨てる。 */
   put(key: string, data: DynTile): void {
     const k = DynTileCache.id(key, data.bin, data.tile);
     const old = this.entries.get(k);
@@ -157,7 +157,7 @@ export class DynTileCache {
   }
 }
 
-/** 出力のフレームをノードの出力のフレームに写す（写しの区分の外は null）。 */
+/** 出力のフレームをノードの出力のフレームに写像する（写像の区分の外は null）。 */
 export function outToNode(map: readonly EditSourcePieceDto[], frame: number): number | null {
   for (const p of map) {
     if (frame < p.outStart || frame >= p.outEnd) continue;
@@ -166,7 +166,7 @@ export function outToNode(map: readonly EditSourcePieceDto[], frame: number): nu
   return null;
 }
 
-/** 出力のフレームの区間 `[a, b)` をノードの出力のフレームの区間の列に写す（写しの区分ごと）。 */
+/** 出力のフレームの区間 `[a, b)` をノードの出力のフレームの区間の列に写像する（写像の区分ごと）。 */
 export function outSpanToNode(
   map: readonly EditSourcePieceDto[],
   a: number,
@@ -183,7 +183,7 @@ export function outSpanToNode(
   return out;
 }
 
-/** ノードの出力のフレームの区間 `[a, b)` に掛かる段 `bin` のタイルの番号の範囲 `[first, last)`（段の中に収める）。 */
+/** ノードの出力のフレームの区間 `[a, b)` に掛かる段 `bin` のタイルの番号の範囲 `[first, last)`（レベルの中に収める）。 */
 export function dynTileRange(a: number, b: number, bin: number, frames: number): [number, number] {
   if (!(frames > 0)) return [0, 0];
   const n = Math.ceil(Math.ceil(frames / bin) / DYN_TILE_BINS);
@@ -193,7 +193,7 @@ export function dynTileRange(a: number, b: number, bin: number, frames: number):
   return [first, last];
 }
 
-/** 試す段の順：選んだ段 → 粗い段 → 細かい段（手元にあるもので埋める）。 */
+/** 試すレベルの順：選んだレベル → 粗いレベル → 細かいレベル（手元にあるもので埋める）。 */
 export function dynBinOrder(chosen: number): number[] {
   const at = DYN_BINS.indexOf(chosen);
   if (at < 0) return [...DYN_BINS].reverse();
@@ -204,14 +204,14 @@ export function dynBinOrder(chosen: number): number[] {
 export interface DynSample {
   /** 系列ごとの［最も低い値, 最も高い値］（dB）。 */
   series: number[];
-  /** 入力・出力のチャンネルの最大の |標本| の dBFS（無音は −∞）。 */
+  /** 入力・出力のチャンネルの最大の |サンプル| の dBFS（無音は −∞）。 */
   input: number;
   output: number;
-  /** 読んだ段のビン。 */
+  /** 読んだレベルのビン。 */
   bin: number;
 }
 
-/** ノードの出力のフレーム `frame` の列を、細かい段から手元にあるもので読む（なければ null）。 */
+/** ノードの出力のフレーム `frame` の列を、細かいレベルから手元にあるもので読む（なければ null）。 */
 export function dynSampleAt(
   cache: DynTileCache,
   key: string,
@@ -239,7 +239,7 @@ export function dynSampleAt(
   return null;
 }
 
-/** 段の割り当て：段ごとに描く系列の番号と、札に添える言葉（チャンネルごとなら null）。 */
+/** レベルの割り当て：レベルごとに描く系列の番号と、ラベルに添える言葉（チャンネルごとなら null）。 */
 export interface GrLanes {
   lanes: number[][];
   merged: 'midSide' | 'channels' | null;
@@ -254,7 +254,7 @@ function seriesValue(sample: DynSample, i: number): number | null {
 }
 
 /**
- * ダイナミック EQ のバンド `band` のいま動いている利得（当てている利得 − 引数の利得。dB。M18 段 5）：スペクトルの面の
+ * ダイナミック EQ のバンド `band` のいま動いている利得（適用している利得 − 引数の利得。dB。M18 段 5）：スペクトルの面の
  * チャンネル（L・R は番号、M・S）に合う信号の系列があればその値、和や合わないときは、そのバンドの掛かる信号のうち最も
  * 大きく動いた値。系列がなければ null。
  */
@@ -282,8 +282,8 @@ export function bandMotion(
 }
 
 /**
- * 系列の並び `layout` を段（`lanes` 段）に割り当てる。系列がすべてチャンネルで、ノードの出力のチャンネルの数 `outChannels` が
- * 段の数と同じで、どの段にもそのチャンネルの系列があれば段ごと。そうでなければ、どの段にもすべての系列（最も深い量）。
+ * 系列の並び `layout` をレベル（`lanes` レベル）に割り当てる。系列がすべてチャンネルで、ノードの出力のチャンネルの数 `outChannels` が
+ * レベルの数と同じで、どのレベルにもそのチャンネルの系列があればレベルごと。そうでなければ、どのレベルにもすべての系列（最も深い量）。
  */
 export function grLanes(
   layout: readonly EditSeriesSlotDto[],
@@ -324,9 +324,9 @@ export interface GrColumnsInput {
   frames: number;
   /** 出力のフレーム → ノードの出力のフレーム。 */
   map: readonly EditSourcePieceDto[];
-  /** 試す段（`dynBinOrder`）。 */
+  /** 試すレベル（`dynBinOrder`）。 */
   bins: readonly number[];
-  /** 段ごとの系列の番号（`grLanes`）。 */
+  /** レベルごとの系列の番号（`grLanes`）。 */
   lanes: readonly (readonly number[])[];
   /** 描く区間（出力の小数のフレーム）と列の数。 */
   start: number;
@@ -334,7 +334,7 @@ export interface GrColumnsInput {
   columns: number;
 }
 
-/** 見えている範囲の最も深い所。 */
+/** 見えている範囲の最も深い箇所。 */
 export interface GrDeepest {
   column: number;
   lane: number;
@@ -345,8 +345,8 @@ export interface GrDeepest {
 }
 
 /**
- * 列ごと・段ごとの最も深い量（dB。0 以下）を `out`（列 → 段。長さは列 × 段）に、埋めたかを `has`（列ごと）に書く。写しの
- * 区分の外・手元にタイルのない列は埋めない。最も深い所を返す（深さ 0 だけなら null）。
+ * 列ごと・レベルごとの最も深い量（dB。0 以下）を `out`（列 → レベル。長さは列 × レベル）に、埋めたかを `has`（列ごと）に書く。コピーの
+ * 区分の外・手元にタイルのない列は埋めない。最も深い箇所を返す（深さ 0 だけなら null）。
  */
 export function fillGrColumns(
   input: GrColumnsInput,

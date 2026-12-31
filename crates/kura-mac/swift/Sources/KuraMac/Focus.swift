@@ -15,7 +15,7 @@ public func kuraKeepWebviewFocusOnFullscreen() {
                     return
                 }
                 window.makeFirstResponder(webview)
-                // ウィンドウの側（tao）も同じ知らせでウィンドウの形を戻し、そのときフォーカスを置き直すので、
+                // ウィンドウの側（tao）も同じ通知でウィンドウの形を戻し、そのときフォーカスを置き直すので、
                 // 少し待ってからもう一度渡す
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                     if window.firstResponder !== webview {
@@ -27,7 +27,7 @@ public func kuraKeepWebviewFocusOnFullscreen() {
     }
 }
 
-/// ビューの木の中の最初の WKWebView。
+/// ビューのツリーの中の最初の WKWebView。
 private func findWebView(_ view: NSView?) -> WKWebView? {
     guard let view else {
         return nil

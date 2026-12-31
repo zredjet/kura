@@ -6,7 +6,7 @@ import { create } from 'zustand';
  */
 export const useRevisionStore = create<{ revision: number }>(() => ({ revision: 0 }));
 
-/** データを変えたことを知らせる。 */
+/** データを変えたことを通知する。 */
 export function bumpRevision(): void {
   useRevisionStore.setState((s) => ({ revision: s.revision + 1 }));
 }

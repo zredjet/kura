@@ -16,7 +16,7 @@ fn folder_refs(folders: &[UnitFolderDto]) -> Vec<(i64, bool)> {
     folders.iter().map(|f| (f.folder_id, f.recursive)).collect()
 }
 
-/// 見えている分のユニットの要約（最大 200 件、渡した順）。
+/// 表示範囲のユニットの要約（最大 200 件、渡した順）。
 #[tauri::command]
 #[specta::specta]
 pub async fn units_get(

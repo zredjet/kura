@@ -1,18 +1,18 @@
 //! ファズの対象 `m20_args`（M20 段 8。`fuzz/` の cargo-fuzz と `tests/fuzz_smoke.rs` の `m20_args`）：
 //! M20 で新設した全 3 操作（0 入力 `image.blank` v1・2〜3 入力 `layer.blend` v1・1 入力 `color.convert` v1。
 //! docs/editing.md §20）の引数・形式組・任意マスク・ICC プロファイル・作業色空間（`None`/`Srgb`/`DisplayP3`）を
-//! 変異させて小サイズ（1〜24 px）画像に当てる。[`super::m19_args`] と同じ構成。
+//! 変異させて小サイズ（1〜24 px）画像に適用する。[`super::m19_args`] と同じ構成。
 //!
 //! 入力のバイト列は見出し（[`M20_ARGS_HEADER`] = 12 バイト。[`M20ArgsHead`]）と本文。
 //! 本文が `{` で始まれば引数の JSON そのもの、ほかは操作ごとの構造化記録から引数の JSON を組み立てる
-//! （凍結した範囲の中・両端・すぐ外・`NaN`・`1e999`・型の違い・項目の省き・知らない項目を含む）。
+//! （凍結した範囲の中・両端・すぐ外・`NaN`・`1e999`・型の違い・項目の省き・未知の項目を含む）。
 //!
-//! 確かめること（[`check_m20_text`]。見つけたい不具合は `Err(EngineError::Internal(_))`）：
-//! - 範囲の外・型の違い・知らない項目・知らない綴りは読み込みと compile で弾かれる（[`out_of_frozen_range`]）。
+//! 確認すること（[`check_m20_text`]。見つけたい不具合は `Err(EngineError::Internal(_))`）：
+//! - 範囲の外・型の違い・未知の項目・未知の綴りは読み込みと compile で弾かれる（[`out_of_frozen_range`]）。
 //! - 落ちない・`Internal` を返さない・出力の形が `plan.output_shapes()` の推論と一致する。
 //! - 2 回で同じ（決定的）：別のエンジンで描き直しても出力ダイジェストと警告が一致する。
 //! - 範囲の描画が全体と一致する（`apply == apply_region` かつ `fallbacks == 0`）。
-//! - キャッシュの道（冷えた・温まった `verify_hits`）がキャッシュなしとダイジェスト・警告で一致する。
+//! - キャッシュの経路（冷えた・温まった `verify_hits`）がキャッシュなしとダイジェスト・警告で一致する。
 //! - プレビュー段 1・段 2（`plan_level(1)`・`plan_level(2)`）の計画と描画が落ちずに終わる。
 
 use std::collections::BTreeMap;
@@ -86,7 +86,7 @@ impl M20Op {
         }
     }
 
-    /// 操作の今の版。
+    /// 操作の今のバージョン。
     pub fn version(self) -> u16 {
         match self {
             Self::Blank => Blank::VERSION,
@@ -96,10 +96,10 @@ impl M20Op {
     }
 }
 
-/// 見出し（[`M20_ARGS_HEADER`] バイト。足りない分は 0）。
+/// 見出し（[`M20_ARGS_HEADER`] バイト。不足分は 0）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct M20ArgsHead {
-    /// 対象の M20 操作番号（`M20Op::of` で写す）。
+    /// 対象の M20 操作番号（`M20Op::of` でコピーする）。
     pub op: u8,
     /// `base`（または単一入力）の画素形式番号（全 9 形式の剰余）。
     pub fmt_base: u8,
@@ -144,7 +144,7 @@ impl M20ArgsHead {
         ]
     }
 
-    /// 入力の先頭 [`M20_ARGS_HEADER`] バイトから見出しを読む（足りない分は 0）。
+    /// 入力の先頭 [`M20_ARGS_HEADER`] バイトから見出しを読む（不足分は 0）。
     pub fn read(data: &[u8]) -> Self {
         let g = |i: usize| data.get(i).copied().unwrap_or(0);
         Self {
@@ -726,7 +726,7 @@ fn bad_word(v: &serde_json::Value, key: &str, allowed: &[&str]) -> bool {
     !val.as_str().is_some_and(|s| allowed.contains(&s))
 }
 
-/// 引数が M20 の凍結した範囲の外・型違い・知らない項目ならその理由を返す。
+/// 引数が M20 の凍結した範囲の外・型違い・未知の項目ならその理由を返す。
 pub fn out_of_frozen_range(op: M20Op, v: &serde_json::Value, max_dim: u64) -> Option<String> {
     if !v.is_object() {
         return Some("not-object".into());
@@ -852,7 +852,7 @@ pub fn out_of_frozen_range(op: M20Op, v: &serde_json::Value, max_dim: u64) -> Op
 /// [`check_m20_text`] の結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum M20Outcome {
-    /// 読み込み・compile・上限検査が断った。
+    /// 読み込み・compile・上限検査が拒否した。
     Refused,
     /// 描画・決定性・`apply == apply_region`・キャッシュ一致・プレビュー段 1/2 の全検査を通過した。
     Rendered,
@@ -915,7 +915,7 @@ fn load_op_graph(
     let at = canon
         .windows(mark.len())
         .position(|w| w == mark.as_slice())
-        .ok_or_else(|| internal("文書の型に引数の印がありません".into()))?;
+        .ok_or_else(|| internal("文書の型に引数のフラグがありません".into()))?;
     let head = at + br#""params":"#.len();
     let mut raw = Vec::with_capacity(canon.len() + params.len());
     raw.extend_from_slice(&canon[..head]);
@@ -971,7 +971,7 @@ pub fn m20_args_case(data: &[u8]) -> Result<M20Outcome, EngineError> {
     check_m20_text(&engine, &limits, op, text.as_bytes(), &inputs, &head)
 }
 
-/// 引数の JSON テキストを 1 ノード文書に差し込み、検証・描画・決定性・範囲一致・キャッシュ一致・段 1/2 プレビューを照らす。
+/// 引数の JSON テキストを 1 ノード文書に差し込み、検証・描画・決定性・範囲一致・キャッシュ一致・段 1/2 プレビューを照合する。
 pub fn check_m20_text(
     engine: &Engine,
     limits: &Limits,
@@ -1087,7 +1087,7 @@ pub fn check_m20_text(
         )));
     }
 
-    // 指紋付き入力マップ（範囲・キャッシュ・プレビュー段で共用）
+    // 指紋付き入力マップ（範囲・キャッシュ・プレビューレベルで共用）
     let mut fp_in = BTreeMap::new();
     for (i, v) in inputs.iter().enumerate() {
         fp_in.insert(
@@ -1096,7 +1096,7 @@ pub fn check_m20_text(
         );
     }
 
-    // 2. キャッシュの道（冷えた・温まった verify_hits）がキャッシュなしとダイジェスト・警告で一致
+    // 2. キャッシュの経路（冷えた・温まった verify_hits）がキャッシュなしとダイジェスト・警告で一致
     let mut cache = NodeCache::new(4 << 20);
     for (label, verify_hits) in [("冷えた", false), ("温まった", true)] {
         let opts = RenderOptions {
@@ -1106,17 +1106,17 @@ pub fn check_m20_text(
         };
         let got = engine
             .render_cached(&plan, &fp_in, &mut cache, &opts, &NoMonitor)
-            .map_err(|e| internal(format!("キャッシュの道（{label}）が失敗しました: {e}")))?;
+            .map_err(|e| internal(format!("キャッシュの経路（{label}）が失敗しました: {e}")))?;
         let cd = got.outputs.first().and_then(|o| o.digest);
         if cd != Some(d1) {
             return Err(internal(format!(
-                "キャッシュの道（{label}）のダイジェストが一致しません"
+                "キャッシュの経路（{label}）のダイジェストが一致しません"
             )));
         }
         let wc: Vec<String> = got.warnings.iter().map(|w| format!("{w:?}")).collect();
         if wc != w1 {
             return Err(internal(format!(
-                "キャッシュの道（{label}）の警告が一致しません: {wc:?} vs {w1:?}"
+                "キャッシュの経路（{label}）の警告が一致しません: {wc:?} vs {w1:?}"
             )));
         }
     }
@@ -1198,7 +1198,7 @@ pub fn fuzz_m20_args(data: &[u8]) -> Result<(), String> {
     }
 }
 
-/// M20 全 3 操作の有効・境界・拒否ケースを網羅する種。
+/// M20 全 3 操作の有効・境界・拒否ケースを網羅するシード。
 pub fn m20_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
     let engine = Engine::new()?;
     let mut seeds = Vec::new();
@@ -1235,7 +1235,7 @@ pub fn m20_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
                 push_json(&mut seeds, head, &ex.params);
             }
         }
-        // 構造化バイナリ種
+        // 構造化バイナリシード
         push_raw(
             &mut seeds,
             M20ArgsHead {
@@ -1254,7 +1254,7 @@ pub fn m20_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
             },
             &[0x00, 0x10, 0x40, 0x05, 0x07, 0x80, 0x40, 0xFF],
         );
-        // 拒否種（知らない項目）
+        // 拒否種（未知の項目）
         push_json(
             &mut seeds,
             M20ArgsHead {

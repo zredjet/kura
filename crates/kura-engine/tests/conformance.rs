@@ -1,4 +1,4 @@
-//! 適合テスト（docs/editing.md §17 の E1・E8・E9・E24・E25）。登録したすべての操作に、何もしなくても当たる。
+//! 適合テスト（docs/editing.md §17 の E1・E8・E9・E24・E25）。登録したすべての操作に、何もしなくても該当する。
 
 // テストの補助関数は #[test] の外にあるので、テストと同じく unwrap などを許す（clippy.toml の allow-*-in-tests が届かない）
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -20,7 +20,7 @@ use kura_engine::{EngineError, IssueCode, NoMonitor};
 use serde_json::json;
 
 fn engine() -> Engine {
-    Engine::new().expect("登録表が作れること（同じ操作・版が 2 つない）")
+    Engine::new().expect("登録表が作れること（同じ操作・バージョンが 2 つない）")
 }
 
 fn each_example(mut f: impl FnMut(&Engine, &Arc<dyn DynOp>, &DynExample)) {
@@ -107,7 +107,7 @@ fn params_round_trip_and_match_the_schema() {
     });
 }
 
-/// E9：形の推論が実際の出力と合う（写し方の一致は実行器が確かめる）。E1：スレッド数を変えても同じダイジェスト。
+/// E9：形の推論が実際の出力と合う（写像方法の一致は実行器が確認する）。E1：スレッド数を変えても同じダイジェスト。
 #[test]
 fn inference_matches_and_threads_do_not_matter() {
     each_example(|engine, op, ex| {
@@ -142,7 +142,7 @@ fn inference_matches_and_threads_do_not_matter() {
     });
 }
 
-/// E24：操作の途中でも中止できる。入口の確認だけでなく、操作の中で中止を確かめていること。
+/// E24：操作の途中でも中止できる。入口の確認だけでなく、操作の中で中止を確認していること。
 #[test]
 fn cancel_works_inside_operations() {
     each_example(|engine, op, ex| {
@@ -153,7 +153,7 @@ fn cancel_works_inside_operations() {
         let calls = counter.calls();
         assert!(
             calls >= 2,
-            "{} {}: 操作の中で中止を確かめていません（{calls} 回）",
+            "{} {}: 操作の中で中止を確認していません（{calls} 回）",
             op.id(),
             ex.name
         );
@@ -181,7 +181,7 @@ fn cancel_works_inside_operations() {
     });
 }
 
-/// フレームの列に持ち上げられる操作は、各フレームに当てた結果と同じになる。メタデータも単体の画像と同じに写る。
+/// フレームの列に持ち上げられる操作は、各フレームに適用した結果と同じになる。メタデータも単体の画像と同じに写る。
 #[test]
 fn per_frame_lift_matches_single_frames() {
     each_example(|engine, op, ex| {
@@ -213,7 +213,7 @@ fn per_frame_lift_matches_single_frames() {
         assert_eq!(
             out.meta,
             single.meta,
-            "{} {}: メタデータの写しが違う",
+            "{} {}: メタデータの写像が違う",
             op.id(),
             ex.name
         );
@@ -224,7 +224,7 @@ fn per_frame_lift_matches_single_frames() {
     });
 }
 
-/// E8：未知の操作・新しすぎる版は読み込み（load）でも計画（compile）でもエラーになる。落ちない。
+/// E8：未知の操作・新しすぎるバージョンは読み込み（load）でも計画（compile）でもエラーになる。落ちない。
 #[test]
 fn unknown_ops_and_versions_are_rejected() {
     let engine = engine();
@@ -318,7 +318,7 @@ fn disabled_nodes_pass_through() {
     assert_eq!(out, input);
 }
 
-/// E25：上限を超える入力・出力は推論の段階で断る。
+/// E25：上限を超える入力・出力は推論の段階で拒否する。
 #[test]
 fn limits_are_checked_before_rendering() {
     let limits = kura_engine::Limits {
@@ -342,7 +342,7 @@ fn limits_are_checked_before_rendering() {
     assert_eq!(issues.0[0].code, IssueCode::TooLarge);
 }
 
-/// 描くときの入力の値は、計画の形と上限に照らしてから使う（ヘッダの形と実際の値が食い違う場合）。
+/// 描くときの入力の値は、計画の形と上限に照合してから使う（ヘッダの形と実際の値が食い違う場合）。
 #[test]
 fn render_checks_inputs_against_the_plan() {
     let engine = engine();
@@ -386,7 +386,7 @@ fn render_checks_inputs_against_the_plan() {
     assert!(engine.render(&plan, &with(small), &NoMonitor).is_ok());
 }
 
-/// 落としたメタデータの警告に、どのノードのものかが付く。写せないものは落とし、そのほかは運ぶ。
+/// 落としたメタデータの警告に、どのノードのものかが付く。コピーできないものは落とし、そのほかは運ぶ。
 #[test]
 fn warnings_and_carried_metadata() {
     let engine = engine();
@@ -478,7 +478,7 @@ fn warnings_and_carried_metadata() {
     assert_eq!(out.meta.tags, a.meta.tags);
 }
 
-/// すべての操作の引数が、どの層でも知らない項目を拒む（入れ子の点・矩形・比・格子・描画の動作も。文書の項目を黙って捨てない。ADR-143 (4)）。
+/// すべての操作の引数が、どの層でも知らない項目を拒否する（入れ子の点・矩形・比・格子・描画の動作も。文書の項目を通知なしに捨てない。ADR-143 (4)）。
 #[test]
 fn every_op_rejects_unknown_param_keys() {
     // 引数の JSON の中のすべてのオブジェクト（配列の中も、入れ子も）の場所
@@ -535,7 +535,7 @@ fn every_op_rejects_unknown_param_keys() {
     });
 }
 
-/// 中身の違うフレームの列でも、各フレームに当てた結果と同じになる。
+/// 内容の違うフレームの列でも、各フレームに適用した結果と同じになる。
 #[test]
 fn per_frame_lift_matches_on_distinct_frames() {
     each_example(|engine, op, ex| {
@@ -583,7 +583,7 @@ fn per_frame_lift_matches_on_distinct_frames() {
     });
 }
 
-/// トリムしたフレームの列には持ち上げられない（計画の段階で断る。推論で分からなかったときは実行で断る。ADR-143 (1)）。
+/// トリムしたフレームの列には持ち上げられない（計画の段階で拒否する。推論で分からなかったときは実行で拒否する。ADR-143 (1)）。
 #[test]
 fn lifting_refuses_trimmed_frames() {
     use kura_engine::geom::{IPoint, Size};

@@ -3,13 +3,13 @@
 //!
 //! - 正規化（`audio.normalize` v1）が申告して使う（`Measured::gain_to`）。カタログに出さず、kura-core は DB に置かない
 //!   （ブロックの列は曲の長さに比例して大きい）。操作の結果を左右するので、表に出す解析と同じく凍結する
-//!   （`goldens-analysis/audio.loudness_gating/`）。値を変えるなら版を上げ、正規化の版も上げて、旧版を両方 legacy に残す。
-//! - 正規の形は正規の JSON で、5 つの欄だけ：`integrated`・`samplePeak`・`truePeak`（`Real`。計れないは "nan"、
+//!   （`goldens-analysis/audio.loudness_gating/`）。値を変えるならバージョンを上げ、正規化のバージョンも上げて、旧バージョンを両方 legacy に残す。
+//! - 正規の形は正規の JSON で、5 つの欄だけ：`integrated`・`samplePeak`・`truePeak`（`Real`。計測できないは "nan"、
 //!   ゲートを通らない・無音は "-inf"）、`blocks`（`Real` の列）、`measurable`。`Measured` に欄を足しても、この形は変えない
-//!   （変えるなら版を上げる）。
+//!   （変えるならバージョンを上げる）。
 //! - 0 フレームの音声も受ける（ブロック 0 個。エラーにしない）。
-//! - 見積もりは、計れないレート（3,363 Hz 以下。`loudness::measurable_rate`）ではブロック 0 個として数える（実際の
-//!   結果と同じ。数えると、低いレートの長い音声で見積もりだけが上限を超え、正規化の計画を断ってしまう）。
+//! - 見積もりは、計測できないレート（3,363 Hz 以下。`loudness::measurable_rate`）ではブロック 0 個として数える（実際の
+//!   結果と同じ。数えると、低いレートの長い音声で見積もりだけが上限を超え、正規化の計画を拒否してしまう）。
 
 use serde::{Deserialize, Serialize};
 
@@ -67,7 +67,7 @@ impl AnalysisOutput for Measured {
 /// ゲーティングの計測（内部用）。
 pub struct LoudnessGating;
 
-/// 流れの計測（窓の核を包んだもの）。
+/// 流れの計測（窓のカーネルを包んだもの）。
 struct GatingStream(LoudnessScan);
 
 impl AudioStream for GatingStream {
@@ -91,7 +91,7 @@ impl AudioStream for GatingStream {
     }
 }
 
-/// `Real` 1 つの正規の JSON の長さの上限（指数表記を使わないので、最小の非正規化数で 300 字を超える）と区切り。
+/// `Real` 1 つの正規の JSON の長さの上限（指数表記を使わないので、最小の非正規化数で 300 文字を超える）と区切り。
 const REAL_BYTES: u64 = 340;
 
 impl Analysis for LoudnessGating {
@@ -103,7 +103,7 @@ impl Analysis for LoudnessGating {
     type Params = NoParams;
     type Output = Measured;
 
-    /// 流れ（M13 段 1・2）：窓の核（`LoudnessScan`）で流して解ける（`run` とビット単位で同じ）。長さが上限しか分からない形は
+    /// 流れ（M13 段 1・2）：窓のカーネル（`LoudnessScan`）でストリーミングで解ける（`run` とビット単位で同じ）。長さが上限しか分からない形は
     /// `LoudnessScan::open` で受ける。
     fn stream(_p: &NoParams, input: &Shape) -> Option<Box<dyn AudioStream>> {
         let Shape::Audio {
@@ -178,7 +178,7 @@ impl Analysis for LoudnessGating {
                     seed: 62,
                 },
             ),
-            // 3,363 Hz 以下：積分ラウドネスは計れない（NaN）
+            // 3,363 Hz 以下：積分ラウドネスは計測できない（NaN）
             ex(
                 "low-rate",
                 InputGen::Sine {
@@ -189,7 +189,7 @@ impl Analysis for LoudnessGating {
                     loop_range: None,
                 },
             ),
-            // NaN を含む：計れない（積分・ピークは NaN）。正規化は入力のまま `LoudnessUnmeasurable`
+            // NaN を含む：計測できない（積分・ピークは NaN）。正規化は入力のまま `LoudnessUnmeasurable`
             ex(
                 "nan-sample",
                 InputGen::NonFinite {
@@ -214,7 +214,7 @@ impl Analysis for LoudnessGating {
         ]
     }
 
-    /// 正規化の手前の手の実測（M17 段 3。`tests/stateful.rs` の `normalize_step_timings`、M4 Max・3 スレッド・48 kHz ステレオ
+    /// 正規化の手前の編集操作の実測（M17 段 3。`tests/stateful.rs` の `normalize_step_timings`、M4 Max・3 スレッド・48 kHz ステレオ
     /// で 12.2〜13.6 ns / フレーム（5 秒は 19.0））に少し余裕を足した値。
     fn solve_ns_per_frame(_p: &NoParams, _input: &Shape) -> f64 {
         12.5
@@ -229,8 +229,8 @@ impl Analysis for LoudnessGating {
         else {
             return Estimate::default();
         };
-        // 計れないレート（3,363 Hz 以下。`loudness::k_filter` と同じ境）ではブロックは 0 個で、結果は 5 つの欄だけ。
-        // 数えると、低いレートの長い音声で見積もりだけが上限を超え、計画で断ってしまう（段 6 では警告つきで描けた）
+        // 計測できないレート（3,363 Hz 以下。`loudness::k_filter` と同じ境）ではブロックは 0 個で、結果は 5 つの欄だけ。
+        // 数えると、低いレートの長い音声で見積もりだけが上限を超え、計画で拒否してしまう（段 6 では警告つきで描けた）
         let blocks = if measurable_rate(rate) {
             let s = (u64::from(rate) + 5) / 10;
             frames.max().checked_div(s).unwrap_or(0).saturating_sub(3)
@@ -253,7 +253,7 @@ mod tests {
     use super::*;
     use crate::monitor::NoMonitor;
 
-    /// NaN を含む入力と全部が無音の入力の例は、凍結する前に値を直接確かめる：NaN は計れず（積分・ピークは NaN）、
+    /// NaN を含む入力と全部が無音の入力の例は、凍結する前に値を直接確認する：NaN は計れず（積分・ピークは NaN）、
     /// 無音はブロックのパワーがすべて 0 で積分は −∞、ピークは 0。
     #[test]
     fn nan_and_silence_examples_have_the_described_values() {
@@ -334,9 +334,9 @@ mod tests {
         assert_eq!(m.loudness.integrated, f64::NEG_INFINITY);
     }
 
-    /// 見積もり：計れないレート（K 特性を作れない。`k_filter` と同じ境）ではブロック 0 個として数え、長さによらない。
-    /// 計れるレートではブロックの数に比例する（検証で、8 Hz・1,300 万フレームのモノラルの見積もりが 4.42 GB になり、
-    /// 正規化の計画が上限で断られた。実際の結果は 5 つの欄だけ）。
+    /// 見積もり：計測できないレート（K 特性を作れない。`k_filter` と同じ境）ではブロック 0 個として数え、長さによらない。
+    /// 計測できるレートではブロックの数に比例する（検証で、8 Hz・1,300 万フレームのモノラルの見積もりが 4.42 GB になり、
+    /// 正規化の計画が上限で拒否された。実際の結果は 5 つの欄だけ）。
     #[test]
     fn estimate_counts_no_blocks_when_the_rate_cannot_be_measured() {
         use crate::analysis::loudness::{k_filter, measurable_rate};
@@ -346,7 +346,7 @@ mod tests {
             channels: 1,
             frames: Dim::Exact(frames),
         };
-        // 境は k_filter と同じ（整数のレートでは 3,363 Hz 以下が計れない）
+        // 境は k_filter と同じ（整数のレートでは 3,363 Hz 以下が計測できない）
         for rate in [1u32, 8, 414, 3_000, 3_363, 3_364, 8_000, 48_000] {
             assert_eq!(measurable_rate(rate), k_filter(rate).is_ok(), "{rate}");
         }
@@ -360,13 +360,13 @@ mod tests {
         ] {
             let e = LoudnessGating::estimate(&NoParams {}, &audio(rate, frames));
             assert_eq!(e.bytes, fixed, "{rate} Hz・{frames} フレーム");
-            // 手間は計れなくても標本の数に比例する（トゥルーピーク・サンプルピークは計る）
+            // 計算コストは計測できなくてもサンプルの数に比例する（トゥルーピーク・サンプルピークは計測する）
             assert_eq!(e.cost, frames.saturating_mul(64), "{rate}");
         }
-        // 計れるレート：区間 ⌊(fs + 5)/10⌋ = 336 標本、ブロック ⌊n / 336⌋ − 3 個
+        // 計測できるレート：区間 ⌊(fs + 5)/10⌋ = 336 サンプル、ブロック ⌊n / 336⌋ − 3 個
         let e = LoudnessGating::estimate(&NoParams {}, &audio(3_364, 336 * 1_000));
         assert_eq!(e.bytes, 128 + 1_000 * REAL_BYTES);
-        // 計れないレートの見積もりも、実際の正規の形以上（長い音声で）
+        // 計測できないレートの見積もりも、実際の正規の形以上（長い音声で）
         let limits = crate::Limits::default();
         let cx = AnalyzeCx {
             mon: &NoMonitor,

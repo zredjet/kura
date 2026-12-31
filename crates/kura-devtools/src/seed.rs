@@ -4,10 +4,10 @@
 //! - 実ファイルとサムネイルは、少数のひな形 JPEG を APFS クローンで複製する（容量はほとんど増えない）。
 //! - タグ（2,000 個、1 件あたり 0〜5 個）と仮想フォルダ（60 個）も付ける（M4 の検索の計測用）。
 //! - 200 件ごとに 10 件の set ユニットを作る（M3 の「ユニットをまとめて表示」の計測用）。
-//! - `--analysis ready` なら、画像・音声に偽の事実（透過・色数・ドット絵・アニメ・ラウドネス・ループなど）を解析のジョブと
+//! - `--analysis ready` なら、画像・音声にダミーの事実（透過・色数・ドット絵・アニメ・ラウドネス・ループなど）を解析のジョブと
 //!   同じ書き込み（`kura_core::analysis::store::write`）で入れて解析済みにする（M11 の NFR-02・NFR-03・NFR-07 の計測用。
 //!   JPEG・HEIC は形式からの事実）。既定の `pending` は解析待ちのまま（画像・音声）。
-//! - `--analysis ready` の音声には、解析のジョブが書くのと同じ波形の段のファイル（`peaks/ab/<hash>.peaks`。`kura-peaks` 版 1）も
+//! - `--analysis ready` の音声には、解析のジョブが書くのと同じ波形のレベルのファイル（`peaks/ab/<hash>.peaks`。`kura-peaks` バージョン 1）も
 //!   置く（長さ・形の違う 8 つのひな形をクローンで。グリッドの実波形 `/wave` とインスペクタの波形が描ける。M13 段 5）。
 //! - `--audio <百分率>` で音楽の割合を変える（残りは画像 7・動画 2）。`--no-art` は音楽にジャケットを付けない（サムネイルの
 //!   ファイルなし・`thumb_state` は failed。グリッドは実波形か飾りの波形）。グリッドの実波形の NFR-02 の計測用：
@@ -48,7 +48,7 @@ const SHAPES: [(u32, u32); 8] = [
     (1131, 1600),
 ];
 
-/// ひな形の色（地・丸・下の帯）。Main.dc.html のタイルと同じ配色。
+/// ひな形の色（地・丸・下のバンド）。Main.dc.html のタイルと同じ配色。
 const PALETTES: [([u8; 3], [u8; 3], [u8; 3]); 6] = [
     ([0x2C, 0x4A, 0x63], [0xF2, 0xA6, 0x5A], [0x1B, 0x32, 0x47]),
     ([0x24, 0x1E, 0x33], [0x8E, 0x6B, 0xFF], [0x17, 0x12, 0x1F]),
@@ -66,7 +66,7 @@ const UNIT_EVERY: usize = 200;
 const UNIT_SIZE: usize = 10;
 /// 1 トランザクションで入れる件数（.claude/rules/database.md：大量挿入は 500 件程度ずつ）。
 const CHUNK: usize = 500;
-/// 波形の段のひな形の長さ（秒。短い効果音から 8 分の曲まで。44.1 kHz ステレオ）。
+/// 波形のレベルのひな形の長さ（秒。短い効果音から 8 分の曲まで。44.1 kHz ステレオ）。
 const PEAK_TEMPLATE_SECONDS: [u64; 8] = [4, 30, 95, 150, 200, 260, 340, 480];
 const PEAK_RATE: u32 = 44_100;
 
@@ -95,7 +95,7 @@ struct Seeded {
     tags: Vec<i64>,
 }
 
-/// `--items` 件のダミーライブラリを `--out` に作る（`--analysis ready` なら偽の事実と音声の波形の段を入れて解析済みにする。
+/// `--items` 件のダミーライブラリを `--out` に作る（`--analysis ready` ならダミーの事実と音声の波形のレベルを入れて解析済みにする。
 /// `--audio` は音楽の割合（百分率）、`--no-art` は音楽にジャケットを付けない）。
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut items = 100_000usize;
@@ -139,7 +139,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let layout = library.layout().clone();
     let template_dir = layout.staging_dir().join("seed-templates");
     let templates = make_templates(&template_dir)?;
-    // 解析済みにする音声の波形の段（解析のジョブが DB に書く前に置くもの）
+    // 解析済みにする音声の波形のレベル（解析のジョブが DB に書く前に置くもの）
     let peak_templates = if analyzed {
         make_peak_templates(&template_dir)?
     } else {
@@ -194,7 +194,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     write_plans(&library)?;
     if analyzed {
         let n = seed_facts(&library)?;
-        tracing::info!(n, "偽の事実を入れました");
+        tracing::info!(n, "ダミーの事実を入れました");
     }
     std::fs::remove_dir_all(&template_dir).map_err(|e| e.to_string())?;
     tracing::info!(
@@ -215,7 +215,7 @@ fn clone(src: &Path, dst: &Path) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", dst.display()))
 }
 
-/// 地・丸・下の帯の JPEG を書く。
+/// 地・丸・下のバンドの JPEG を書く。
 fn write_jpeg(path: &Path, w: u32, h: u32, palette: usize) -> Result<(), String> {
     let (bg, fg, band) = PALETTES[palette % PALETTES.len()];
     let (cx, cy) = (w as f32 * 0.62, h as f32 * 0.38);
@@ -243,7 +243,7 @@ fn write_jpeg(path: &Path, w: u32, h: u32, palette: usize) -> Result<(), String>
         .map_err(|e| e.to_string())
 }
 
-/// 波形の段のひな形を書く（[`PEAK_TEMPLATE_SECONDS`] の長さごとに 1 つ。段は解析と同じ引数 `peaks_params`）。
+/// 波形のレベルのひな形を書く（[`PEAK_TEMPLATE_SECONDS`] の長さごとに 1 つ。段は解析と同じ引数 `peaks_params`）。
 fn make_peak_templates(dir: &Path) -> Result<Vec<PathBuf>, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     PEAK_TEMPLATE_SECONDS
@@ -258,9 +258,9 @@ fn make_peak_templates(dir: &Path) -> Result<Vec<PathBuf>, String> {
         .collect()
 }
 
-/// `frames` フレーム（44.1 kHz ステレオ）の偽の波形の段（`kura-peaks` 版 1）。段は解析のジョブと同じ（`peaks_params`）で、
-/// 最も細かい段だけを乱数で作り（8〜23 の区間ごとの大きさ × 前後のフェード × ビンごとのゆらぎ）、上の段は 4 ビンずつの
-/// min の min・max の max（エンジンの決まりと同じ）。
+/// `frames` フレーム（44.1 kHz ステレオ）のダミーの波形のレベル（`kura-peaks` バージョン 1）。段は解析のジョブと同じ（`peaks_params`）で、
+/// 最も細かいレベルだけを乱数で作り（8〜23 の区間ごとの大きさ × 前後のフェード × ビンごとのゆらぎ）、上の段は 4 ビンずつの
+/// min の min・max の max（エンジンの規則と同じ）。
 fn fake_peaks(frames: u64, seed: u64) -> Result<Vec<u8>, String> {
     let params = peaks_params(frames);
     let bin_of = |key: &str| {
@@ -440,10 +440,10 @@ type PendingRow = (
     Option<i64>,
 );
 
-/// 解析を待つ画像・音声に偽の事実を入れて解析済みにする（解析のジョブと同じ書き込み。500 件ずつ）。入れた数を返す。
+/// 解析を待つ画像・音声にダミーの事実を入れて解析済みにする（解析のジョブと同じ書き込み。500 件ずつ）。入れた数を返す。
 /// 今の作り方の指紋（サムネイルの `thumbs.plan`・解析の `analysis.plan`）を置く。置かないと、初めて開いたときに M10 の
 /// 作り方と比べて png・heic などのサムネイルがすべて作り直しになり、計測（NFR-01・02・03・07）にジョブが混ざる。
-/// seed のサムネイルは今の作り方で作ったものとみなす（中身は JPEG のひな形）。
+/// seed のサムネイルは今の作り方で作ったものとみなす（内容は JPEG のひな形）。
 fn write_plans(library: &Library) -> Result<(), String> {
     let current = kura_engine::analysis::registry()
         .map_err(|e| e.to_string())
@@ -521,7 +521,7 @@ fn unit(rng: &mut ChaCha8Rng) -> f64 {
     f64::from(rng.next_u32()) / f64::from(u32::MAX)
 }
 
-/// 偽の画像の事実：透過は 6 割（半透明 2 割）、色数は 2 割が 256 色以下、倍率は 1 割が 2・3・4・8 倍、アニメは 5%。
+/// ダミーの画像の事実：透過は 6 割（半透明 2 割）、色数は 2 割が 256 色以下、倍率は 1 割が 2・3・4・8 倍、アニメは 5%。
 /// ドット絵は v1 の規則で決める。
 fn fake_image(rng: &mut ChaCha8Rng, format: &str, size: Option<(i64, i64)>) -> MediaFacts {
     let alpha = match rng.next_u32() % 10 {
@@ -593,7 +593,7 @@ fn fake_image(rng: &mut ChaCha8Rng, format: &str, size: Option<(i64, i64)>) -> M
     }
 }
 
-/// 偽の音声の事実：ラウドネスは 9 割が −35〜−6 LUFS（ほかは短すぎて計れない）、ループは 5%、深さは FLAC だけ。
+/// ダミーの音声の事実：ラウドネスは 9 割が −35〜−6 LUFS（ほかは短すぎて計測できない）、ループは 5%、深さは FLAC だけ。
 fn fake_audio(rng: &mut ChaCha8Rng, format: &str, duration_ms: Option<i64>) -> MediaFacts {
     let rate: i64 = if rng.next_u32().is_multiple_of(2) {
         44_100
@@ -640,7 +640,7 @@ fn fake_audio(rng: &mut ChaCha8Rng, format: &str, duration_ms: Option<i64>) -> M
     }
 }
 
-/// 種類と形式に合った偽の事実と、読み取りの記録の列。JPEG は読まずに形式から、HEIC は見出しでアルファがないと分かった写真
+/// 種類と形式に合ったダミーの事実と、読み取りの記録の列。JPEG は読まずに形式から、HEIC は見出しでアルファがないと分かった写真
 /// として形式から（解析のジョブと同じ。決定 5・15）。
 fn fake_facts(
     rng: &mut ChaCha8Rng,
@@ -958,7 +958,7 @@ mod tests {
         assert!(!layout.staging_dir().join("seed-templates").exists());
     }
 
-    /// `--analysis ready`：画像・音声に偽の事実を入れて解析済みにする（JPEG・HEIC は形式から。動画は not_needed のまま）。
+    /// `--analysis ready`：画像・音声にダミーの事実を入れて解析済みにする（JPEG・HEIC は形式から。動画は not_needed のまま）。
     #[test]
     fn seeds_fake_facts_when_asked() {
         let dir = tempfile::tempdir().unwrap();
@@ -1001,7 +1001,7 @@ mod tests {
     }
 
     /// グリッドの実波形の計測用（M13 段 5）：`--audio 100 --no-art --analysis ready` は、すべて音楽で、ジャケット・
-    /// サムネイルのファイルがなく（thumb_state は failed）、解析済みで、波形の段のファイルがある（`/wave` が読む段を読める）。
+    /// サムネイルのファイルがなく（thumb_state は failed）、解析済みで、波形のレベルのファイルがある（`/wave` が読む段を読める）。
     #[test]
     fn seeds_audio_without_art_and_with_peaks() {
         use kura_core::asset::wave::{BARS, read_level};
@@ -1044,14 +1044,14 @@ mod tests {
             let level = read_level(&layout.peaks_path(&hash_hex), BARS).unwrap();
             bins.insert(level.bin);
         }
-        // 短い効果音のひな形は細かい段、長い曲は最も粗い段を読む
+        // 短い効果音のひな形は細かいレベル、長い曲は最も粗いレベルを読む
         assert!(bins.len() > 1, "{bins:?}");
         assert!(bins.contains(&65_536), "{bins:?}");
         assert!(run(&["--audio".into(), "101".into()]).is_err());
         assert!(run(&["--audio".into(), "x".into()]).is_err());
     }
 
-    /// 偽の段は解析の引数どおりの段を持ち、上の段は下の段の 4 ビンずつの min・max（エンジンの読み手が受け付ける）。
+    /// ダミーの段は解析の引数どおりの段を持ち、上の段は下の段の 4 ビンずつの min・max（エンジンの読み取り側が受け付ける）。
     #[test]
     fn fake_peaks_follow_the_analysis_levels() {
         for (seconds, want) in [

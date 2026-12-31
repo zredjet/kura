@@ -1,6 +1,6 @@
 //! `adjust.posterize` v1：ポスタリゼーション（docs/editing.md §19.2）。n 段に量子化する整数の表の操作（`Numeric::Exact`）：
 //! `q = ⌊(2c(n − 1) + M) / 2M⌋`、`c′ = ⌊(2qM + (n − 1)) / 2(n − 1)⌋`（どちらも四捨五入。0 と M は動かない）。
-//! グレーはグレーのまま、Indexed8 はパレットの色に当てる。
+//! グレーはグレーのまま、Indexed8 はパレットの色に適用する。
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -73,7 +73,7 @@ impl Adjust for PosterizeParams {
     ) -> Result<Raster, EngineError> {
         let six = adjust::sixteen(src);
         let m = if six { 65_535 } else { 255 };
-        // 読み込みで 2〜255 を確かめてある（範囲の外の値で割らないよう、ここでも 2 以上にする）
+        // 読み込みで 2〜255 を確認してある（範囲の外の値で割らないよう、ここでも 2 以上にする）
         let n = self.levels.max(2);
         let luts = Luts::build(six, true, mon, |_, c| posterize(c, n, m))?;
         lut::apply(src, out_fmt, &luts, mon, pick)
@@ -133,7 +133,7 @@ impl Op for Posterize {
                     seed: 114,
                 }],
             },
-            // 1 枚の Indexed8 で複数のタイル（範囲の描画が、選ばないタイルを継いでからパレットを替える道を通る）
+            // 1 枚の Indexed8 で複数のタイル（範囲の描画が、選ばないタイルを継いでからパレットを替える経路を通る）
             Example {
                 name: "indexed-across-tiles",
                 params: PosterizeParams { levels: 5 },

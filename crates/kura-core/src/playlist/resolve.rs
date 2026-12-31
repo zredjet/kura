@@ -24,7 +24,7 @@ pub struct Snapshot {
     /// エントリ（並び順は `pos`）。
     pub entries: Vec<Entry>,
     pub units: HashMap<i64, UnitData>,
-    /// アイテムの情報とフォルダの木（unit::resolve_members と同じもの）。
+    /// アイテムの情報とフォルダのツリー（unit::resolve_members と同じもの）。
     pub members: MemberSnapshot,
 }
 
@@ -32,7 +32,7 @@ pub struct Snapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedEntry {
     pub entry_id: i64,
-    /// unit / folder エントリならその鍵。item エントリは None。
+    /// unit / folder エントリならそのキー。item エントリは None。
     pub unit_key: Option<UnitKey>,
     pub items: Vec<i64>,
 }
@@ -56,7 +56,7 @@ pub fn resolve(snap: &Snapshot) -> Vec<ResolvedEntry> {
         .collect()
 }
 
-/// 1 つのエントリの中身（§2.2・§3.2）。一覧に出す中身なので、再生しない種類（フォント・3D）も含む。
+/// 1 つのエントリの内容（§2.2・§3.2）。一覧に出す内容なので、再生しない種類（フォント・3D）も含む。
 pub fn expand(snap: &Snapshot, target: EntryTarget) -> (Option<UnitKey>, Vec<i64>) {
     match target {
         EntryTarget::Item(id) => {

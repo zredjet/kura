@@ -81,7 +81,7 @@ describe('onFullscreenChange', () => {
     expect(onFullscreenChange(opened, false)).toEqual(windowed);
   });
 
-  it('同じ状態の知らせは無視する', () => {
+  it('同じ状態の通知は無視する', () => {
     expect(onFullscreenChange(windowed, false)).toBe(windowed);
   });
 });

@@ -146,7 +146,7 @@ describe('verticalNeighbor', () => {
   });
   const widthsOf = (row: TileRow) => tileWidths(row, [], 630, 6);
 
-  it('上下の行の同じ横位置へ移り、見出しは飛ばす', () => {
+  it('上下の行の同じ横位置へ移り、見出しはスキップする', () => {
     // 3 列：0-3、3-5、（見出し）、5-7
     expect(verticalNeighbor(grid, 1, 1, widthsOf, 6)).toBe(4);
     // 下の行に 3 列目がなければ、いちばん近いもの

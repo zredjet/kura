@@ -99,7 +99,7 @@ function jsonEqual(a: JsonValue | undefined, b: JsonValue | undefined): boolean 
   return ka.every((k) => Object.prototype.hasOwnProperty.call(b, k) && jsonEqual(a[k], b[k]));
 }
 
-/** このノードが既定値から変化しており、1 手でリセット可能か。 */
+/** このノードが既定値から変化しており、1 操作でリセット可能か。 */
 function isNodeResettable(
   node: EditNodeDto,
   desc: OpDescriptor | null,
@@ -115,7 +115,7 @@ function isNodeResettable(
 type ParamSize = { w: number; h: number } | null;
 
 /**
- * 標本の引数を時間の欄にするためのノードごとのレートと長さ（音声。ノードの入力 0 のもの。分からなければ null で数の欄）。
+ * サンプルの引数を時間の欄にするためのノードごとのレートと長さ（音声。ノードの入力 0 のもの。分からなければ null で数の欄）。
  */
 export interface ParamTime {
   rate(node: number): number | null;
@@ -123,7 +123,7 @@ export interface ParamTime {
 }
 
 /**
- * 引数の欄の差し込み（種類のモジュールが渡す。核は画像・音声のストアを読まない）：
+ * 引数の欄の差し込み（種類のモジュールが渡す。カーネルは画像・音声のストアを読まない）：
  * - `eqBands` / `sidechain` / `hidden` / `note` / `header` / `headerAfter`：汎用 `ParamField` への差し込み
  * - `hasCustomBody` / `customBody`：画像の 6 種専用調整・回転部品のように本体全体を置き換える差し込み（M19 段 7）
  */
@@ -141,7 +141,7 @@ export interface ParamFieldOverrides {
 
 /**
  * 単一操作ノードの調整本体（リセット行・専用部品または汎用 `ParamField`・指摘・後ろ描画注記）。
- * `OpsPanel` のインライン展開と M22 案 L4 フローティング・ガラス編集面の両方から共有する。
+ * `OpsPanel` のインライン展開と M22 案 L4 フローティング・ガラス編集パネルの両方から共有する。
  */
 export function OpParamBody({
   node,
@@ -156,7 +156,7 @@ export function OpParamBody({
   footer,
 }: {
   node: EditNodeDto;
-  /** 後ろの描画検査（`hasLaterPaint`）に使う代表ノード ID（背骨合流ノード）。 */
+  /** 後ろの描画検査（`hasLaterPaint`）に使う代表ノード ID（メインチェーン合流ノード）。 */
   repId?: number;
   disabled?: boolean;
   /** ロック済みレイヤー（またはロック親グループ配下）の編集保護（M22 段 6 M1）。 */
@@ -171,7 +171,7 @@ export function OpParamBody({
   const doc = useEditorStore((s) => s.doc);
   const issues = useEditorStore((s) => s.issues);
   const warnings = useEditorStore((s) => s.warnings);
-  // 値を変えずに今の版へ移せる古い版（`audio.eq` v1 など）は今の版の欄で直す（触ると今の版に上がる）
+  // 値を変えずに今のバージョンへ移せる古いバージョン（`audio.eq` v1 など）は今のバージョンの欄で直す（触ると今のバージョンに上がる）
   const desc = editableSpec(node.op, node.v);
   const latest = opSpec(node.op);
   const params = paramsOf(node);

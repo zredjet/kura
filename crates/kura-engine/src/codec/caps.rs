@@ -6,9 +6,9 @@
 //!   何を足すかを決める）。この表は登録されたコーデックの `can_decode`・`writes_format`・`reproducible`・`caps`・
 //!   `options`・`env` から組むので、描画の中で OS やツールに問い合わせない。
 //! - 形式の表（`FORMATS`）の順に、表のすべての形式を返す（読めない・書けない形式は `read`・`write` が空）。表にない
-//!   内部の形式（アンカーなど）は出さない。旧版のデコーダは出さない（ふつうの読み取りでは選ばないため）。
+//!   内部の形式（アンカーなど）は出さない。旧バージョンのデコーダは出さない（ふつうの読み取りでは選ばないため）。
 //! - 値に合うかの細かい判断（チャンネルの数・レートの範囲）は、値の形が分かってから `CodecSet::encoder(format, shape)`
-//!   で行う。既定でない書き手を選んだときは `CodecSet::encode_bytes_with(WriteCap.codec, …)` で書く（その書き手が値の形を
+//!   で行う。既定でないライターを選んだときは `CodecSet::encode_bytes_with(WriteCap.codec, …)` で書く（そのライターが値の形を
 //!   書けなければ `Unsupported`）。
 
 use serde::Serialize;
@@ -19,7 +19,7 @@ use crate::op::ParamSchema;
 use crate::shape::{Dim, Fullness, Shape, ValueKind};
 use crate::value::PixelFormat;
 
-/// 読み手 1 つ（段の順に並べる。先頭がふつうの読み取りで最初に試すもの）。
+/// リーダー 1 つ（段の順に並べる。先頭がふつうの読み取りで最初に試すもの）。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadCap {
@@ -32,11 +32,11 @@ pub struct ReadCap {
     pub env: Option<CodecEnv>,
 }
 
-/// 書き手 1 つ（段の順に並べる。先頭が既定：`CodecSet::encoder` と同じ選び方）。
+/// ライター 1 つ（段の順に並べる。先頭が既定：`CodecSet::encoder` と同じ選び方）。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WriteCap {
-    /// エンコーダの識別子。既定でない書き手で書くときは、そのまま `CodecSet::encode_bytes_with` に渡す。
+    /// エンコーダの識別子。既定でないライターで書くときは、そのまま `CodecSet::encode_bytes_with` に渡す。
     pub codec: &'static str,
     pub tier: Tier,
     /// 同じ値・同じ設定なら同じバイト列を書くか（R2）。
@@ -61,11 +61,11 @@ pub struct FormatCaps {
     pub mime: &'static str,
     /// 読んだときの値の型（形式の表）。
     pub decodes_to: &'static [ValueKind],
-    /// 形式そのものが保存できるもの（形式の表）。実際に保存できるものは書き手ごとの `meta`。
+    /// 形式そのものが保存できるもの（形式の表）。実際に保存できるものはライターごとの `meta`。
     pub format_meta: MetaCaps,
-    /// 読み手（段の順）。空なら今の環境では読めない。
+    /// リーダー（段の順）。空なら今の環境では読めない。
     pub read: Vec<ReadCap>,
-    /// 書き手（段の順）。空なら今の環境では書けない。
+    /// ライター（段の順）。空なら今の環境では書けない。
     pub write: Vec<WriteCap>,
 }
 
@@ -80,13 +80,13 @@ impl FormatCaps {
         !self.write.is_empty()
     }
 
-    /// 最初に試す読み手が値を再現できるか（読めなければ `None`）。後ろの段（固定の段が断った変種を読む Platform など）は
-    /// 再現を約束しないことがある。実際にアンカーが要るかは、ファイルごとの読み取りの記録（`DecodeStamp.reproducible`）で決まる。
+    /// 最初に試すリーダーが値を再現できるか（読めなければ `None`）。後ろの段（固定の段が拒否した変種を読む Platform など）は
+    /// 再現を保証しないことがある。実際にアンカーが要るかは、ファイルごとの読み取りの記録（`DecodeStamp.reproducible`）で決まる。
     pub fn read_reproducible(&self) -> Option<bool> {
         self.read.first().map(|r| r.reproducible)
     }
 
-    /// 既定の書き手（段の順で最初のもの）。
+    /// 既定のライター（段の順で最初のもの）。
     pub fn default_writer(&self) -> Option<&WriteCap> {
         self.write.first()
     }
@@ -155,7 +155,7 @@ const PROBE_RATES: [u32; 10] = [
 ];
 /// 代表の音声のチャンネルの数（`probe_shapes`）。
 const PROBE_CHANNELS: [u16; 3] = [1, 2, 6];
-/// 代表の音声の長さ（`probe_shapes`）。空の音声を断るエンコーダもあるので 0 にしない。
+/// 代表の音声の長さ（`probe_shapes`）。空の音声を拒否するエンコーダもあるので 0 にしない。
 const PROBE_FRAMES: u64 = 4_096;
 
 /// 形式の表の値の種類ごとの代表の形（`Encoder::writes_format` の既定の実装が、どれかを `can_encode` が受け付けるかを見る）。
@@ -229,7 +229,7 @@ mod tests {
         }
     }
 
-    /// 固定の段だけの組：書けるのは決めた 8 つの形式、読み手・書き手の記録はコーデックの答えと食い違わない。
+    /// 固定の段だけの組：書けるのは決めた 8 つの形式、リーダー・ライターの記録はコーデックの結果と食い違わない。
     #[test]
     fn pinned_table_matches_registered_codecs() {
         let set = CodecSet::pinned();
@@ -285,7 +285,7 @@ mod tests {
         assert!(caps(&set, "mp3").readable());
     }
 
-    /// Platform のコーデックを足すと、固定の段の後ろに、再現を約束しない読み手・書き手として出る（環境の記録つき）。
+    /// Platform のコーデックを足すと、固定の段の後ろに、再現を保証しないリーダー・ライターとして出る（環境の記録つき）。
     #[test]
     fn platform_codecs_follow_the_pinned_tier() {
         let env = CodecEnv::new("macOS", "26.7 (25G229)").with("imageio", "2784.6.4");
@@ -319,7 +319,7 @@ mod tests {
             }]
         );
         assert_eq!(heic.read_reproducible(), Some(false));
-        // 固定の段が先、Platform は後ろ（CMYK の JPEG など、固定の段が断った変種だけが来る）
+        // 固定の段が先、Platform は後ろ（CMYK の JPEG など、固定の段が拒否した変種だけが来る）
         let jpeg = caps(&set, "jpeg");
         assert_eq!(
             jpeg.read.iter().map(|r| r.tier).collect::<Vec<_>>(),

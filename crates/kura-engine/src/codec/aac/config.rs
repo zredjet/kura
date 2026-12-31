@@ -1,4 +1,4 @@
-//! AudioSpecificConfig（ISO/IEC 14496-3 1.6.2.1）と ADTS の頭から、読める形（AAC-LC・1024 フレーム・配置 1〜7）を決める。
+//! AudioSpecificConfig（ISO/IEC 14496-3 1.6.2.1）と ADTS の先頭から、読める形（AAC-LC・1024 フレーム・配置 1〜7）を決める。
 
 use super::{decode_err, unsupported};
 use crate::error::EngineError;
@@ -26,7 +26,7 @@ impl Config {
             7 => 8,
             _ => {
                 return Err(unsupported(
-                    "PCE で決める配置（channel_configuration 0）か知らない配置です",
+                    "PCE で決める配置（channel_configuration 0）か未知の配置です",
                 ));
             }
         };
@@ -41,7 +41,7 @@ impl Config {
     }
 }
 
-/// MSB から読む小さな読み手（ASC 用）。
+/// MSB から読む小さなリーダー（ASC 用）。
 struct Rd<'a> {
     b: &'a [u8],
     at: usize,
@@ -95,7 +95,7 @@ pub(crate) fn parse_asc(asc: &[u8]) -> Result<Config, EngineError> {
     Config::new(rate, layout)
 }
 
-/// ADTS の頭から読む形（profile は object type − 1）。
+/// ADTS の先頭から読む形（profile は object type − 1）。
 pub(crate) fn from_adts(profile: u32, rate_index: u32, layout: u32) -> Result<Config, EngineError> {
     if profile != 1 {
         return Err(unsupported("AAC-LC でない ADTS は次の段で読みます"));

@@ -22,43 +22,43 @@ use super::output_dto::{EditStatusDto, EditStepResultDto};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EditAudioViewportDto {
-    /// 見えている区間（波形の段の作り直しを見えている所から進める。描く範囲には入れない）。
+    /// 見えている区間（波形のレベルの作り直しを見えている部分から進める。描く範囲には入れない）。
     pub visible: Option<EditSpanDto>,
     /// 描いて配ってほしい区間（4 つまで。先のものほど優先。`/edit/{session}/{rev}/pcm/…` で取る区間）。
     pub spans: Vec<EditSpanDto>,
-    /// 操作中（ドラッグの途中）：波形の段を直さない・裏の仕事をしない。
+    /// 操作中（ドラッグの途中）：波形のレベルを修正しない・バックグラウンド処理をしない。
     pub interacting: bool,
     /// 編集中のノード（キャッシュに固定する）。
     pub focus: Option<u32>,
-    /// 裏の仕事（波形の段の作り直し・ラウドネスの計り）を少し進める。
+    /// バックグラウンド処理（波形のレベルの作り直し・ラウドネスの計測）を少し進める。
     pub work: bool,
-    /// スペクトルの頼み（2 つまで：前と後。M17 段 4。省けば頼まない）。
+    /// スペクトルの要求（2 つまで：前と後。M17 段 4。省けば要求しない）。
     #[serde(default)]
     pub spec: Vec<EditSpecRequestDto>,
-    /// スペクトログラムの頼み（M17 段 8。見えている区間 `visible` を時間の縮小の段で作る。省けば頼まない）。
+    /// スペクトログラムの要求（M17 段 8。見えている区間 `visible` を時間の縮小のレベルで作る。省けば要求しない）。
     #[serde(default)]
     pub spectro: Option<EditSpectroRequestDto>,
-    /// 試聴の頼み（一時的に外して聞く。M17 段 6。省けば頼まない）。
+    /// 試聴の要求（一時的に外して聞く。M17 段 6。省けば要求しない）。
     #[serde(default)]
     pub audition: Option<EditAuditionRequestDto>,
-    /// 圧縮量の段の頼み（M18 段 5。ノードの表示だけの系列と入力・出力の水準。省けば頼まない）。
+    /// 圧縮量のレベルの要求（M18 段 5。ノードの表示だけの系列と入力・出力の水準。省けば要求しない）。
     #[serde(default)]
     pub dynamics: Option<EditDynamicsRequestDto>,
 }
 
-/// 圧縮量の段の頼み（M18 段 5）。
+/// 圧縮量のレベルの要求（M18 段 5）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EditDynamicsRequestDto {
-    /// ノード（出力の時間の写しの連鎖にあるもの。系列を出さないノードなら状態は null）。
+    /// ノード（出力の時間の写像の連鎖にあるもの。系列を出さないノードなら状態は null）。
     pub node: u32,
-    /// 面の幅（CSS の画素）。段は Rust が見えている区間とこの幅から選ぶ（1 画素に 1 列以上の最も粗い段）。
+    /// 面の幅（CSS の画素）。段は Rust が見えている区間とこの幅から選ぶ（1 画素に 1 列以上の最も粗いレベル）。
     pub width: u32,
-    /// 作り始める所（再生位置か、止まっていればカーソル。出力のフレーム）。null は見えている区間の頭から。
+    /// 作り始め位置（再生位置か、止まっていればカーソル。出力のフレーム）。null は見えている区間の先頭から。
     pub anchor: Option<u64>,
 }
 
-/// 試聴の頼み（M17 段 6）：ノード `bypass` を外した音を、区間 `spans`（再生の先読み。長い音声だけ使う）で描いて配る。文書は
+/// 試聴の要求（M17 段 6）：ノード `bypass` を外した音を、区間 `spans`（再生の先読み。長い音声だけ使う）で描いて配る。文書は
 /// 変えない。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -73,7 +73,7 @@ pub struct EditAuditionRequestDto {
 pub enum EditAuditionPhaseDto {
     /// 外した音を配れる（`auditionId` で取る）。
     Ready,
-    /// 外した音の流し解きを裏で進めている（その間の `auditionId` は `samplesId`：外していない音）。
+    /// 外した音のストリーミング求解をバックグラウンドで進めている（その間の `auditionId` は `samplesId`：外していない音）。
     Solving { progress: f64 },
     /// 外せない（文書にないノード・外すと出力の形が変わる・計画を作れない）。
     Unavailable,
@@ -86,9 +86,9 @@ pub struct EditAuditionDto {
     /// 外すノード。
     pub node: u32,
     pub phase: EditAuditionPhaseDto,
-    /// 試聴の値の有効な区間（`/edit/{session}/audition/{auditionId}/pcm/…` で取れる所）。
+    /// 試聴の値の有効な区間（`/edit/{session}/audition/{auditionId}/pcm/…` で取れる箇所）。
     pub valid: Vec<EditSpanDto>,
-    /// 外して聞く音のラウドネス（`edit_measure` の `audition` で頼む。`auditionId` で覚える）。
+    /// 外して聞く音のラウドネス（`edit_measure` の `audition` で要求する。`auditionId` で保持する）。
     pub loudness: EditLoudnessStateDto,
 }
 
@@ -112,7 +112,7 @@ impl From<kura_core::edit::editor::audio::audition::AuditionInfo> for EditAuditi
     }
 }
 
-/// 計る音の役（M17 段 6。音量を合わせて聞く）。
+/// 計測する音の役（M17 段 6。音量を合わせて聞く）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum EditMeasureTargetDto {
@@ -134,8 +134,8 @@ impl From<EditMeasureTargetDto> for kura_core::edit::editor::audio::measure::Mea
     }
 }
 
-/// スペクトルのチャンネル（M17 段 4）：番号（0 から）・M・S・和（各チャンネルのパワーの和）。中身のない変種も `{}` の形に
-/// する（内部のタグの単位の変種は知らない項目を拒まない）。
+/// スペクトルのチャンネル（M17 段 4）：番号（0 から）・M・S・和（各チャンネルのパワーの和）。内容のない変種も `{}` の形に
+/// する（内部のタグの単位の変種は知らない項目を拒否しない）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum EditSpecChannelDto {
@@ -195,11 +195,11 @@ impl From<kura_core::edit::editor::audio::spec::SpecSide> for EditSpecSideDto {
     }
 }
 
-/// スペクトルの頼み 1 つ（M17 段 4）。
+/// スペクトルの要求 1 つ（M17 段 4）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EditSpecRequestDto {
-    /// ノード（null は文書の出力で、向きは `output`。ノードは出力の時間の写しの連鎖にあるものだけ）。
+    /// ノード（null は文書の出力で、向きは `output`。ノードは出力の時間の写像の連鎖にあるものだけ）。
     pub node: Option<u32>,
     pub side: EditSpecSideDto,
     pub channel: EditSpecChannelDto,
@@ -226,17 +226,17 @@ impl From<EditSpectroChannelsDto> for kura_core::edit::editor::audio::spectro::S
     }
 }
 
-/// スペクトログラムの頼み（M17 段 8）。
+/// スペクトログラムの要求（M17 段 8）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EditSpectroRequestDto {
-    /// ノード（null は文書の出力で、向きは `output`。ノードは出力の時間の写しの連鎖にあるものだけ）。
+    /// ノード（null は文書の出力で、向きは `output`。ノードは出力の時間の写像の連鎖にあるものだけ）。
     pub node: Option<u32>,
     pub side: EditSpecSideDto,
     pub channels: EditSpectroChannelsDto,
-    /// 面の幅（CSS の画素）。段は Rust が見えている区間とこの幅から選ぶ（1 画素に 1 列以上の最も粗い段）。
+    /// 面の幅（CSS の画素）。段は Rust が見えている区間とこの幅から選ぶ（1 画素に 1 列以上の最も粗いレベル）。
     pub width: u32,
-    /// 作り始める所（再生位置か、止まっていればカーソル。出力のフレーム）。null は見えている区間の頭から。
+    /// 作り始め位置（再生位置か、止まっていればカーソル。出力のフレーム）。null は見えている区間の先頭から。
     pub anchor: Option<u64>,
 }
 
@@ -265,25 +265,25 @@ fn span((start, end): (u64, u64)) -> EditSpanDto {
     EditSpanDto { start, end }
 }
 
-/// 波形の段の状態（`/edit/{session}/{rev}/peaks/{bin}/{tile}` の `{rev}` は、この `rev`＝段の世代）。
+/// 波形のレベルの状態（`/edit/{session}/{rev}/peaks/{bin}/{tile}` の `{rev}` は、この `rev`＝レベルの世代）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EditPeaksInfoDto {
-    /// 公開した今の段の世代（`/edit/{s}/{rev}/peaks/…` に使う番号。なければ null）。文書の rev とは別の数で、セッションの
-    /// 中で公開のたびに増え、同じ番号のタイルの中身は変わらない（immutable）。直している途中（`pending`）は、前の文書の段か、
+    /// 公開した今のレベルの世代（`/edit/{s}/{rev}/peaks/…` に使う番号。なければ null）。文書の rev とは別の数で、セッションの
+    /// 中で公開のたびに増え、同じ番号のタイルの内容は変わらない（immutable）。修正している途中（`pending`）は、前の文書の段か、
     /// 開いたときの仮の段（ライブラリの解析の段）のことがある。
     pub rev: Option<u64>,
     /// その段のレート・チャンネル数・長さ。
     pub rate: u32,
     pub channels: u16,
     pub frames: u64,
-    /// その段が持つ段のビンのフレーム数（細かい順。ライブラリの粗い段だけを仮に出しているときはその段だけ）。
+    /// その段が持つレベルのビンのフレーム数（細かい順。ライブラリの粗いレベルだけを仮に出しているときはその段だけ）。
     pub bins: Vec<u32>,
     /// タイル 1 枚のビンの数（1,024）。
     pub tile_bins: u32,
     /// 前に返した世代の段から変わった区間（この区間に掛かるタイルを取り直す）。
     pub changed: EditSpansChangeDto,
-    /// 直している途中（古い段・仮の段を出している。手が止まったら `work: true` で頼み直す）。
+    /// 修正している途中（古い段・仮の段を出している。操作が止まったら `work: true` で再要求する）。
     pub pending: bool,
 }
 
@@ -302,7 +302,7 @@ impl From<PeaksInfo> for EditPeaksInfoDto {
     }
 }
 
-/// 元への写しの 1 区分（出力の `[outStart, outEnd)` は元の `inStart + round((out − outStart) × inRate / outRate)`）。
+/// 元への写像の 1 区分（出力の `[outStart, outEnd)` は元の `inStart + round((out − outStart) × inRate / outRate)`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EditSourcePieceDto {
@@ -325,7 +325,7 @@ impl From<SourcePiece> for EditSourcePieceDto {
     }
 }
 
-/// ノードの引数の位置を出力のフレームに写したもの。
+/// ノードの引数の位置を出力のフレームに写像したもの。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(
     tag = "type",
@@ -336,8 +336,8 @@ pub enum EditAudioMarksDto {
     /// 切り詰めの枠（このノードを外して入力を出しているときの位置）。
     Trim { start: u64, end: u64 },
     /// フェード。`inEnd`・`outStart` は三角の位置（フェードインの終わり・フェードアウトの始まり）。`inStart`・`outEnd` は
-    /// 曲線を引く見かけの始まり・終わり（フェードの区間の写しを延ばした位置。符号つきで、下流で頭・終わりを切られていれば
-    /// 出力の範囲の外）。どれも長さ 0・写せなければ null（`inStart`・`outEnd` が null なら曲線を描かない）。
+    /// 曲線を引く見かけの始まり・終わり（フェードの区間の写像を延ばした位置。符号つきで、下流で先頭・終わりを切られていれば
+    /// 出力の範囲の外）。どれも長さ 0・コピーできなければ null（`inStart`・`outEnd` が null なら曲線を描かない）。
     Fade {
         in_start: Option<i64>,
         in_end: Option<u64>,
@@ -346,7 +346,7 @@ pub enum EditAudioMarksDto {
     },
     /// ループの区間。
     Loop { start: u64, end: u64 },
-    /// 帯域編集ノードの入力座標から出力フレームへの写し（下流の `audio.trim` / `audio.resample` を反映）。
+    /// 帯域編集ノードの入力座標から出力フレームへのコピー（下流の `audio.trim` / `audio.resample` を反映）。
     BandEdit { map: Vec<EditSourcePieceDto> },
 }
 
@@ -380,11 +380,11 @@ pub struct EditAudioNodeDto {
     pub id: u32,
     pub op: String,
     pub enabled: bool,
-    /// 入力 0 のレートと長さ（引数の欄で時間と標本を変換する）・チャンネルの数（イコライザの曲線・チャンネルの選び方。M17 段 5）。
+    /// 入力 0 のレートと長さ（引数の欄で時間とサンプルを変換する）・チャンネルの数（イコライザの曲線・チャンネルの選び方。M17 段 5）。
     pub in_rate: u32,
     pub in_frames: u64,
     pub in_channels: u16,
-    /// ハンドルの位置（写せない・印のない操作は null）。
+    /// ハンドルの位置（コピーできない・フラグのない操作は null）。
     pub marks: Option<EditAudioMarksDto>,
 }
 
@@ -402,13 +402,13 @@ impl From<AudioNodeView> for EditAudioNodeDto {
     }
 }
 
-/// ラウドネスの値（`AssetAudioFactsDto` の同じ名前の欄と同じ意味。計れない値は null）。
+/// ラウドネスの値（`AssetAudioFactsDto` の同じ名前の欄と同じ意味。計測できない値は null）。
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EditLoudnessDto {
     /// 積分ラウドネス（LUFS）。
     pub loudness: Option<f64>,
-    /// 積分を計れなかった理由（`tooShort`・`silent`・`belowGate`・`lowRate`・`nonFinite`）。
+    /// 積分を計測できなかった理由（`tooShort`・`silent`・`belowGate`・`lowRate`・`nonFinite`）。
     pub loudness_reason: Option<String>,
     /// ラウドネスレンジ（LU）。
     pub loudness_range: Option<f64>,
@@ -430,7 +430,7 @@ impl From<LoudnessValues> for EditLoudnessDto {
     }
 }
 
-/// ラウドネスの状態（`samplesId` は計った出力の指紋。今の表示の `samplesId` と違えば古い）。
+/// ラウドネスの状態（`samplesId` は計測した出力の指紋。今の表示の `samplesId` と違えば古い）。
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(
     tag = "type",
@@ -438,9 +438,9 @@ impl From<LoudnessValues> for EditLoudnessDto {
     rename_all_fields = "camelCase"
 )]
 pub enum EditLoudnessStateDto {
-    /// まだ計っていない（`edit_measure` で頼む）。
+    /// まだ計測していない（`edit_measure` で要求する）。
     Idle,
-    /// 計っている（裏の仕事で進む）。
+    /// 計測している（バックグラウンド処理で進む）。
     Measuring {
         samples_id: String,
         progress: f64,
@@ -506,54 +506,54 @@ pub struct EditAudioViewDto {
     /// 前回の表示から変わった区間（出力のフレーム。この区間の PCM・波形を捨てる）。
     pub changed: EditSpansChangeDto,
     pub meta_changed: bool,
-    /// 公開した表示の値の有効な区間（PCM を取れる所）。
+    /// 公開した表示の値の有効な区間（PCM を取れる箇所）。
     pub valid: Vec<EditSpanDto>,
-    /// 波形の段の状態。
+    /// 波形のレベルの状態。
     pub peaks: EditPeaksInfoDto,
-    /// 出力のフレームを元のフレームへ写す区分（写せなければ null：聞き比べを出さない）。
+    /// 出力のフレームを元のフレームへ写像する区分（コピーできなければ null：聞き比べを出さない）。
     pub source_map: Option<Vec<EditSourcePieceDto>>,
     /// 出力につながるノード。
     pub nodes: Vec<EditAudioNodeDto>,
-    /// ラウドネスの状態（覚えているもの。`edit_measure` で頼む）。
+    /// ラウドネスの状態（保持しているもの。`edit_measure` で要求する）。
     pub loudness: EditLoudnessStateDto,
-    /// 裏の仕事が残っている（手が止まったら `work: true` で頼み直す）。
+    /// バックグラウンド処理が残っている（操作が止まったら `work: true` で再要求する）。
     pub work: bool,
-    /// この `work: true` の頼みでは、誤り・予算の断りのために裏の仕事が 1 チャンクも進まなかった（中止は含めない）。連鎖をやめて
-    /// 待ってから頼み直す。
+    /// この `work: true` の要求では、エラー・予算の拒否のためにバックグラウンド処理が 1 チャンクも進まなかった（中止は含めない）。連鎖をやめて
+    /// 待ってから再要求する。
     pub work_stalled: bool,
     pub warnings: Vec<Issue>,
     pub drawn_nodes: u64,
     /// 描くのにかかった時間（ミリ秒）。
     pub ms: f64,
-    /// 流し解きの進み（0〜1。M17 段 3）。null でなければ、頭の文書の流し解きを裏で進めていて、この表示（`rev`）は最後に
-    /// 公開した rev の計画で描いた頭より古いもの。フロントは古い表示として当て（手元の値・枠を戻さない）、`work: true` を
-    /// 頼み続ける（ドラッグ中も手が止まったら）。解き終えると新しい rev の表示になる。
+    /// ストリーミング求解の進み（0〜1。M17 段 3）。null でなければ、先頭の文書のストリーミング求解をバックグラウンドで進めていて、この表示（`rev`）は最後に
+    /// 公開した rev の計画で描いた先頭より古いもの。フロントは古い表示として当て（手元の値・枠を戻さない）、`work: true` を
+    /// 要求し続ける（ドラッグ中も操作が止まったら）。解き終えると新しい rev の表示になる。
     pub solving: Option<f64>,
-    /// 頼んだスペクトルのポートの状態（M17 段 4。`/edit/{session}/spec/{key}/{channel}/0/{chunk}` でタイルを取る）。
+    /// 要求したスペクトルのポートの状態（M17 段 4。`/edit/{session}/spec/{key}/{channel}/0/{chunk}` でタイルを取る）。
     pub spec: Vec<EditSpecPortDto>,
-    /// スペクトログラムの状態（M17 段 8。頼みがない・ポートを解けなければ null で、フロントは出力に戻す。
+    /// スペクトログラムの状態（M17 段 8。要求がない・ポートを解けなければ null で、フロントは出力に戻す。
     /// `/edit/{session}/spec/{key}/{channel}/{level}/{tile}` でタイルを取る）。
     pub spectro: Option<EditSpectroDto>,
-    /// 圧縮量の段の状態（M18 段 5。頼みがない・系列を出さないノード・流し解きの間（握る計画にノードがない）は null。
+    /// 圧縮量のレベルの状態（M18 段 5。要求がない・系列を出さないノード・ストリーミング求解の間（保持用の計画にノードがない）は null。
     /// `/edit/{session}/dyn/{key}/{bin}/{tile}` でタイルを取る）。
     pub dynamics: Option<EditDynamicsDto>,
-    /// 最後に頼んだスペクトルの区間の平均（向きごとに 1 つ）の状態（値は載せない。`ready` になったら `edit_spec_average` を
-    /// 頼み直すと覚えた値が返る。`idle` は出力が変わって予約を捨てたので、頼み直す）。
+    /// 最後に要求したスペクトルの区間の平均（向きごとに 1 つ）の状態（値は載せない。`ready` になったら `edit_spec_average` を
+    /// 再要求すると保持した値が返る。`idle` は出力が変わって予約を捨てたので、再要求する）。
     pub spec_average: Vec<EditSpecAverageStatusDto>,
     /// 鳴らす音の指紋（M17 段 6）。試聴の重ねがなければ `samplesId`。違えば、再生は
     /// `/edit/{session}/audition/{auditionId}/pcm/{a}-{b}`（デコーダ `kura-edit/1:{auditionId}`）を `audition.valid` の区間で取る。
     pub audition_id: String,
-    /// 試聴の情報（頼みに試聴があるときだけ）。
+    /// 試聴の情報（要求に試聴があるときだけ）。
     pub audition: Option<EditAuditionDto>,
-    /// 元のラウドネス（M17 段 6。`edit_measure` の `input` で頼む）。
+    /// 元のラウドネス（M17 段 6。`edit_measure` の `input` で要求する）。
     pub input_loudness: EditLoudnessStateDto,
 }
 
-/// スペクトルの区間の平均の頼み（M17 段 4）。
+/// スペクトルの区間の平均の要求（M17 段 4）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EditSpecAverageRequestDto {
-    /// ノード（null は文書の出力で、向きは `output`。ノードは出力の時間の写しの連鎖にあるものだけ）。
+    /// ノード（null は文書の出力で、向きは `output`。ノードは出力の時間の写像の連鎖にあるものだけ）。
     pub node: Option<u32>,
     pub side: EditSpecSideDto,
     pub channel: EditSpecChannelDto,
@@ -594,11 +594,11 @@ impl From<kura_core::edit::editor::audio::spec_average::SpecAverageRequest>
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum EditSpecAverageDto {
-    /// 予約した（裏の仕事で求める。フロントは `work: true` を頼み続ける）。
+    /// 予約した（バックグラウンド処理で求める。フロントは `work: true` を要求し続ける）。
     Measuring {
         progress: f64,
     },
-    /// 帯ごとの平均（パワーの領域）と最大（dB。−120 で止める）。`frames` が 0 なら空。
+    /// 帯域ごとの平均（パワーの領域）と最大（dB。−120 で止める）。`frames` が 0 なら空。
     Ready {
         frames: u64,
         mean: Vec<f32>,
@@ -634,12 +634,12 @@ pub enum EditSpecAveragePhaseDto {
     Failed { message: String },
 }
 
-/// 最後に頼んだ区間の状態。
+/// 最後に要求した区間の状態。
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EditSpecAverageStatusDto {
     pub request: EditSpecAverageRequestDto,
-    /// 求めているポートの鍵（スペクトルのポートの `key` と同じ）。
+    /// 求めているポートのキー（スペクトルのポートの `key` と同じ）。
     pub key: String,
     pub phase: EditSpecAveragePhaseDto,
 }
@@ -671,22 +671,22 @@ pub struct EditSpecPortDto {
     pub node: Option<u32>,
     pub side: EditSpecSideDto,
     pub channel: EditSpecChannelDto,
-    /// ポートの鍵（32 字の 16 進。URL に入れる）。
+    /// ポートのキー（32 文字の 16 進。URL に入れる）。
     pub key: String,
     /// ポートのレート・長さ（フレーム）。
     pub rate: u32,
     pub frames: u64,
-    /// 式 `kura-spec/1` の窓の大きさ・hop・帯の数。
+    /// 式 `kura-spec/1` のウインドウの大きさ・hop・帯域の数。
     pub n: u32,
     pub hop: u32,
     pub bands: u32,
-    /// 出力のフレーム → ポートのフレームの写しの区分（`in` がポート）。
+    /// 出力のフレーム → ポートのフレームの写像の区分（`in` がポート）。
     pub map: Vec<EditSourcePieceDto>,
-    /// 1 回の頼みで受け付けるチャンクの数（置き場に収まる数。超えた分は頼みの順で切り、`ready`・`pending` に入らない）。
+    /// 1 回の要求で受け付けるチャンクの数（ストアに収まる数。超過分は要求の順で切り、`ready`・`pending` に入らない）。
     pub max_chunks: u64,
-    /// 置き場にあるチャンクの番号の区間（半開）。
+    /// ストアにあるチャンクの番号の区間（半開）。
     pub ready: Vec<EditSpanDto>,
-    /// まだ作っていないチャンクがある（フロントは `work: true` を頼む）。
+    /// まだ作っていないチャンクがある（フロントは `work: true` を要求する）。
     pub pending: bool,
 }
 
@@ -718,27 +718,27 @@ pub struct EditSpectroDto {
     pub side: EditSpecSideDto,
     /// ポートのチャンネルの数。
     pub port_channels: u16,
-    /// 作るチャンネル（分けるなら各チャンネルの番号）。選べないチャンネルを頼むと空で、何も作らない（フロントが選び直す）。
+    /// 作るチャンネル（分けるなら各チャンネルの番号）。選べないチャンネルを要求すると空で、何も作らない（フロントが選び直す）。
     pub channels: Vec<EditSpecChannelDto>,
-    /// ポートの鍵（32 字の 16 進。URL に入れる）。
+    /// ポートのキー（32 文字の 16 進。URL に入れる）。
     pub key: String,
     /// ポートのレート・長さ（フレーム）。
     pub rate: u32,
     pub frames: u64,
-    /// 式 `kura-spec/1` の窓の大きさ・hop・帯の数。
+    /// 式 `kura-spec/1` のウインドウの大きさ・hop・帯域の数。
     pub n: u32,
     pub hop: u32,
     pub bands: u32,
-    /// 出力のフレーム → ポートのフレームの写しの区分（`in` がポート）。
+    /// 出力のフレーム → ポートのフレームの写像の区分（`in` がポート）。
     pub map: Vec<EditSourcePieceDto>,
-    /// 選んだ時間の縮小の段と、その 1 列の STFT のフレームの数 f（段のタイル 1 枚は f チャンク）。
+    /// 選んだ時間の縮小のレベルと、その 1 列の STFT のフレームの数 f（レベルのタイル 1 枚は f チャンク）。
     pub level: u8,
     pub per_column: u64,
-    /// 置き場にある段のタイルの番号の区間（半開。どのチャンネルもそろったもの）。
+    /// ストアにあるレベルのタイルの番号の区間（半開。どのチャンネルもそろったもの）。
     pub ready: Vec<EditSpanDto>,
-    /// まだ作っていないタイルがある（フロントは `work: true` を頼む）。
+    /// まだ作っていないタイルがある（フロントは `work: true` を要求する）。
     pub pending: bool,
-    /// 頼んだチャンクの数と、そのうちそろっている数（「作っています… n%」）。
+    /// 要求したチャンクの数と、そのうちそろっている数（「作っています… n%」）。
     pub wanted: u64,
     pub built: u64,
 }
@@ -802,13 +802,13 @@ impl From<kura_engine::op::SeriesSlot> for EditSeriesSlotDto {
     }
 }
 
-/// 圧縮量の段の状態（M18 段 5）。タイル（`kdy1`）の 1 列は、系列ごとの［最も低い値, 最も高い値］（0.01 dB）と、入力・出力の
-/// チャンネルの最大の |標本| の dBFS（0.01 dB。無音は −32768）。
+/// 圧縮量のレベルの状態（M18 段 5）。タイル（`kdy1`）の 1 列は、系列ごとの［最も低い値, 最も高い値］（0.01 dB）と、入力・出力の
+/// チャンネルの最大の |サンプル| の dBFS（0.01 dB。無音は −32768）。
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EditDynamicsDto {
     pub node: u32,
-    /// ノードの出力のポートの鍵（32 字の 16 進。URL に入れる）。
+    /// ノードの出力のポートのキー（32 文字の 16 進。URL に入れる）。
     pub key: String,
     /// ノードの出力のレート・長さ（フレーム）。
     pub rate: u32,
@@ -818,15 +818,15 @@ pub struct EditDynamicsDto {
     pub out_channels: u16,
     /// 系列の並び（系列 i が表すもの）。
     pub layout: Vec<EditSeriesSlotDto>,
-    /// 出力のフレーム → ノードの出力のフレームの写しの区分（`in` がノードの出力）。
+    /// 出力のフレーム → ノードの出力のフレームの写像の区分（`in` がノードの出力）。
     pub map: Vec<EditSourcePieceDto>,
-    /// 見えている区間のために選んだ段のビン（フレーム）。
+    /// 見えている区間のために選んだレベルのビン（フレーム）。
     pub bin: u32,
-    /// 置き場にある、選んだ段のタイルの番号の区間（半開）。
+    /// ストアにある、選んだレベルのタイルの番号の区間（半開）。
     pub ready: Vec<EditSpanDto>,
-    /// 置き場にある、ビン 256 のタイルの番号の区間（メーター。作り始める所とその次を作る）。
+    /// ストアにある、ビン 256 のタイルの番号の区間（メーター。作り始め位置とその次を作る）。
     pub fine: Vec<EditSpanDto>,
-    /// まだ作っていないタイルがある（曲の全体の粗い段を含む。フロントは `work: true` を頼む）。
+    /// まだ作っていないタイルがある（曲の全体の粗いレベルを含む。フロントは `work: true` を要求する）。
     pub pending: bool,
     /// 曲の全体のうち作ったチャンクの、系列の最も低い値・最も高い値（0.01 dB）。作っていなければ null。
     pub extent: Option<EditDbRangeDto>,
@@ -909,7 +909,7 @@ pub struct EditAudioSourceDto {
     pub rate: u32,
     pub channels: u16,
     pub frames: u64,
-    /// 元のファイルの標本のビット数（分かれば）と浮動小数か。
+    /// 元のファイルのサンプルのビット数（分かれば）と浮動小数か。
     pub bits: Option<u16>,
     pub float: bool,
     /// 元のループ点。
@@ -917,7 +917,7 @@ pub struct EditAudioSourceDto {
     pub loop_range: Option<EditSpanDto>,
     /// 値を読んだデコーダの識別子。
     pub decoder: String,
-    /// 遅延の源で開いた（全体を読んでいない）。
+    /// 遅延のソースで開いた（全体を読んでいない）。
     pub lazy: bool,
 }
 
@@ -959,7 +959,7 @@ pub struct EditAudioLengthsDto {
     pub after: EditAudioLengthDto,
 }
 
-/// イコライザ（`audio.eq` v2）の範囲と既定（M17 段 5・M18 段 4。フロントのスペクトルの面・バンドの表は手で写さずにこれを読む）。
+/// イコライザ（`audio.eq` v2）の範囲と既定（M17 段 5・M18 段 4。フロントのスペクトルの面・バンドの表は手動でコピーせずにこれを読む）。
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EditEqLimitsDto {
@@ -1042,7 +1042,7 @@ pub fn eq_limits() -> EditEqLimitsDto {
 /// ゼロ交差に寄せた位置。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 pub struct EditSnapDto {
-    /// 寄せた位置（見つからなければ頼んだ位置）。
+    /// 寄せた位置（見つからなければ要求した位置）。
     pub frame: u64,
     pub found: bool,
 }
@@ -1090,11 +1090,11 @@ pub struct EditEqFirDto {
     pub taps: u32,
     /// 遅れ（フレーム。音の前の揺れ（前のリンギング）の最大の長さ。出力では補ってある）。
     pub delay_frames: u32,
-    /// 長さの上限に届いた（低い帯の形が目標から少しずれる）。
+    /// 長さの上限に届いた（低い帯域の形が目標から少しずれる）。
     pub capped: bool,
 }
 
-/// イコライザの曲線の頼み（M17 段 2）。
+/// イコライザの曲線の要求（M17 段 2）。
 #[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EditEqCurveRequestDto {
@@ -1108,7 +1108,7 @@ pub struct EditEqCurveRequestDto {
     pub points: u32,
 }
 
-/// 音声エディタの無音自動トリムの頼み（M27 段 3）。
+/// 音声エディタの無音自動トリムの要求（M27 段 3）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EditAudioAutoTrimSilenceRequestDto {
@@ -1141,7 +1141,7 @@ impl From<EditAudioAutoTrimSilenceRequestDto> for AutoTrimSilenceParams {
     rename_all_fields = "camelCase"
 )]
 pub enum EditAudioAutoTrimSilenceOutcomeDto {
-    /// 前後の無音を `Dim::Exact` な `audio.trim` 1 手として確定した。
+    /// 前後の無音を `Dim::Exact` な `audio.trim` 1 操作として確定した。
     Applied {
         start: u64,
         end: u64,

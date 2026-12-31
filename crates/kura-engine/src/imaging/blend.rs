@@ -1,6 +1,6 @@
 //! Aseprite と同じ式のブレンド（RGBA8、ストレートのアルファ）。aseprite の読み取りと、段 5 の層の操作で使う。
 //!
-//! 式は Aseprite の `src/doc/blend_funcs.cpp`（MIT ライセンス）に合わせる。Rust への移植の asefile（MIT）とも照らす
+//! 式は Aseprite の `src/doc/blend_funcs.cpp`（MIT ライセンス）に合わせる。Rust への移植の asefile（MIT）とも照合する
 //! （tests/aseprite_ref.rs）。整数の式は `mul_un8`・`div_un8` の丸め、色の差の割り算は 0 への切り捨て。
 //! ソフトライトと色相・彩度・カラー・輝度は f64 の四則演算と `sqrt` だけで計算する（IEEE で一意。超越関数は使わない）。
 //!
@@ -55,7 +55,7 @@ impl BlendMode {
         Self::Divide,
     ];
 
-    /// aseprite のファイルの番号から。知らない番号は None。
+    /// aseprite のファイルの番号から。未知の番号は None。
     pub fn from_code(code: u16) -> Option<Self> {
         Self::ALL.get(usize::from(code)).copied()
     }
@@ -338,7 +338,7 @@ fn set_sat((r, g, b): (f64, f64, f64), s: f64) -> (f64, f64, f64) {
 mod tests {
     use super::*;
 
-    /// asefile のテストと同じ値（Aseprite の式の確かめ）。
+    /// asefile のテストと同じ値（Aseprite の式の確認）。
     #[test]
     fn known_values() {
         assert_eq!(

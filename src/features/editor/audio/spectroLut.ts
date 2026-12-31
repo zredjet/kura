@@ -1,11 +1,11 @@
 /**
  * スペクトログラムの色の表と塗り（M17 段 8。docs/design.md「スペクトログラム」、ADR-240）。
  *
- * - 色はトークン `--spectro-0`〜`--spectro-4` の 5 段（無彩色の明るさの段。アクセントを含めない）。段の間は直線で補う。
+ * - 色はトークン `--spectro-0`〜`--spectro-4` の 5 レベル（無彩色の明るさのレベル。アクセントを含めない）。レベルの間は直線で補う。
  * - 強さ（タイルの u8。dB = q/2 − 120）は、下限（−60・−90・−120 dB。既定 −90）を `--spectro-0`、0 dB を `--spectro-4` に
- *   直線で写す。下限より下は `--spectro-0`、0 dB を超えたら `--spectro-4`。傾きの補正はかけない。
- * - 塗るのはフロント：256 段の表（`buildSpectroLut`）を作り、タイル 1 枚を幅 = 列・高さ = 帯の画素にする（`paintSpecTile`。
- *   上の行が高い帯）。下限・色を替えても Rust のタイルは作り直さない。
+ *   直線でコピーする。下限より下は `--spectro-0`、0 dB を超えたら `--spectro-4`。傾きの補正はかけない。
+ * - 塗るのはフロント：256 レベルの表（`buildSpectroLut`）を作り、タイル 1 枚を幅 = 列・高さ = 帯域の画素にする（`paintSpecTile`。
+ *   上の行が高い帯域）。下限・色を替えても Rust のタイルは作り直さない。
  */
 
 import { type SpecTile, specDb } from './specTiles';
@@ -13,7 +13,7 @@ import { type SpecTile, specDb } from './specTiles';
 /** 色（0〜255 の R・G・B・A）。 */
 export type Rgba = readonly [number, number, number, number];
 
-/** 色の段のトークン（暗い順）。 */
+/** 色のレベルのトークン（暗い順）。 */
 export const SPECTRO_TOKENS = [
   '--spectro-0',
   '--spectro-1',
@@ -28,7 +28,7 @@ export type SpectroFloor = (typeof SPECTRO_FLOORS)[number];
 export const DEFAULT_SPECTRO_FLOOR: SpectroFloor = -90;
 
 /**
- * 色を読めないとき（テスト）の段：黒から白へ等しく分けた無彩色（トークンの値は写さない。色の正本はトークン）。
+ * 色を読めないとき（テスト）のレベル：黒から白へ等しく分けた無彩色（トークンの値はコピーしない。色の正本はトークン）。
  */
 export const DEFAULT_SPECTRO_STOPS: readonly Rgba[] = [0, 0.25, 0.5, 0.75, 1].map((v): Rgba => {
   const c = Math.round(255 * v);
@@ -44,7 +44,7 @@ export function spectroLevel(q: number, floor: number): number {
 }
 
 /**
- * 256 段の色の表（u8 の値 → 色。`Uint32Array` の 1 要素が ImageData の 1 画素のバイトの並びのまま）。段 `stops` は暗い順で
+ * 256 レベルの色の表（u8 の値 → 色。`Uint32Array` の 1 要素が ImageData の 1 画素のバイトの並びのまま）。段 `stops` は暗い順で
  * 2 つ以上。
  */
 export function buildSpectroLut(stops: readonly Rgba[], floor: number): Uint32Array {
@@ -65,7 +65,7 @@ export function buildSpectroLut(stops: readonly Rgba[], floor: number): Uint32Ar
   return new Uint32Array(bytes.buffer);
 }
 
-/** タイルを塗る：幅 = 列・高さ = 帯の RGBA（上の行が高い帯）。 */
+/** タイルを塗る：幅 = 列・高さ = 帯域の RGBA（上の行が高い帯域）。 */
 export function paintSpecTile(
   tile: Pick<SpecTile, 'frames' | 'bands' | 'data'>,
   lut: Uint32Array,

@@ -52,7 +52,7 @@ function formatName(format: string | null): string {
   return format ? (t.formats[format] ?? format.toUpperCase()) : '—';
 }
 
-/** 版の一覧を読む（読めなければ空）。 */
+/** バージョンの一覧を読む（読めなければ空）。 */
 function useVersions(): EditVersionDto[] | null {
   const [versions, setVersions] = useState<EditVersionDto[] | null>(null);
   useEffect(() => {
@@ -272,12 +272,12 @@ function SaveAsSheet() {
   );
 }
 
-/** 戻せる版があるか（版の一覧の頭が版 1 以降）。 */
+/** 戻せるバージョンがあるか（バージョンの一覧のヘッドがバージョン 1 以降）。 */
 export function canRevert(versions: readonly EditVersionDto[]): boolean {
   return versions.some((v) => v.version > 0);
 }
 
-/** 元に戻す・途中の版に戻すの確認。別名で作ったアイテムは Conflict になりうることを添える。 */
+/** 元に戻す・途中のバージョンに戻すの確認。別名で作ったアイテムは Conflict になりうることを添える。 */
 function RevertSheet({ to }: { to: number }) {
   const unsaved = useEditorStore((s) => hasUnsavedChanges(s));
   const versions = useVersions();
@@ -311,7 +311,7 @@ function RevertSheet({ to }: { to: number }) {
   );
 }
 
-/** 版の一覧の 1 行の文（日時・種類・形式・大きさ）。 */
+/** バージョンの一覧の 1 行の文（日時・種類・形式・大きさ）。 */
 export function versionLine(v: EditVersionDto, now: number = Date.now()): string {
   const kind =
     v.kind === 'revert' && v.revertTo !== null
@@ -332,7 +332,7 @@ export function versionLine(v: EditVersionDto, now: number = Date.now()): string
     .join(' · ');
 }
 
-/** 版の一覧（文字だけ）：日時・種類・形式・大きさ、照合が合わずに残した版の印。途中の版に戻せる。 */
+/** バージョンの一覧（文字だけ）：日時・種類・形式・大きさ、照合が合わずに残したバージョンのマーク。途中のバージョンに戻せる。 */
 function VersionsSheet() {
   const versions = useVersions();
   const titleId = useId();
@@ -416,9 +416,9 @@ function formatUnavailableBody(
 }
 
 /**
- * 保存が書けない形式で断られたとき（M13）：「MP3 では保存できません」と理由、書ける形式の選択（既定は代わりの既定。
- * 書けない形式は押せず、道具（ffmpeg）がないものはそう添える）、選んだ形式で失うもの（種類の部品）。［保存］で選んだ形式で
- * 積み直す。
+ * 保存が書けない形式で拒否されたとき（M13）：「MP3 では保存できません」と理由、書ける形式の選択（既定は代わりの既定。
+ * 書けない形式は押せず、ツール（ffmpeg）がないものはそう添える）、選んだ形式で失うもの（種類の部品）。［保存］で選んだ形式で
+ * 再投入する。
  */
 function FormatSheet({ sheet }: { sheet: Extract<EditorSheet, { kind: 'format' }> }) {
   const item = useEditorStore((s) => s.item);
@@ -535,9 +535,9 @@ function SheetOf({ sheet }: { sheet: EditorSheet }) {
 }
 
 /**
- * エディタの上に出すシート（下書き・前の保存・未保存で閉じる・警告・別名・元に戻す・版の一覧・失敗・形式を選ぶ）。エディタの層（z-index 16）の
+ * エディタの上に出すシート（下書き・前の保存・未保存で閉じる・警告・別名・元に戻す・バージョンの一覧・失敗・形式を選ぶ）。エディタの層（z-index 16）の
  * 中に描くと、ルートのシート（設定など）の下に隠れるので、body に出す（設定のシートからライブラリを切り替えるとき・
- * 設定を開いたまま窓を閉じるときも、未保存のシートがいちばん上に出る）。
+ * 設定を開いたままウインドウを閉じるときも、未保存のシートがいちばん上に出る）。
  */
 export function EditorSheets() {
   const sheet = useEditorStore((s) => s.sheet);

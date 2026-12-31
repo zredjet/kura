@@ -1,6 +1,6 @@
-//! EditSession（段 10。E33・E1・E8・E25）：素朴な参照の実装（文書を丸ごと写す `Vec<Graph>`）との照合と、まとめ方・仮の値・
-//! Rev・履歴の上限・構造の手・検証・共有・ノードの鍵の性質。下書きの形式は作らない（M12）代わりに、頭の文書から作り直すと
-//! 同じ文書・同じ鍵になることを確かめる。
+//! EditSession（段 10。E33・E1・E8・E25）：素朴な参照の実装（文書を丸ごとコピーする `Vec<Graph>`）との照合と、まとめ方・仮の値・
+//! Rev・履歴の上限・構造の編集操作・検証・共有・ノードのキーの性質。下書きの形式は作らない（M12）代わりに、ヘッドの文書から作り直すと
+//! 同じ文書・同じキーになることを確認する。
 
 // テストの補助関数は #[test] の外にあるので、テストと同じく unwrap などを許す（clippy.toml の allow-*-in-tests が届かない）
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -121,7 +121,7 @@ fn append(node: u32, items: Vec<J>) -> Edit {
     }
 }
 
-/// 誤りの種類（照合用）。
+/// エラーの種類（照合用）。
 fn kind(e: &EngineError) -> String {
     match e {
         EngineError::Invalid(_) => "invalid".into(),
@@ -137,7 +137,7 @@ fn invalid_code(e: &EngineError) -> Option<IssueCode> {
     }
 }
 
-/// 今の文書・確定した頭・番号・取り消しの可否・長さ・鍵の、セッションの中での約束。
+/// 今の文書・確定したヘッド・番号・取り消しの可否・長さ・キーの、セッションの中での規約。
 fn check_invariants(engine: &Engine, s: &EditSession) {
     let snaps = if s.is_provisional() {
         vec![s.current(), s.head()]
@@ -165,7 +165,7 @@ fn check_invariants(engine: &Engine, s: &EditSession) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 素朴な参照の実装（文書を丸ごと写す。まとめ方の規則は同じ）
+// 素朴な参照の実装（文書を丸ごとコピーする。まとめ方の規則は同じ）
 // ---------------------------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq)]
@@ -258,7 +258,7 @@ fn model_topo_dfs(g: &mut Graph) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// 背骨（出力 0 から入力 0 をたどって文書の入力または 0 入力の `image.blank` キャンバス下地に着く主鎖）。
+/// メインチェーン（出力 0 から入力 0 をたどって文書の入力または 0 入力の `image.blank` キャンバス下地に着く主チェーン）。
 fn model_backbone(g: &Graph) -> Result<(PortRef, Vec<NodeId>), EngineError> {
     let out = g.outputs.first().ok_or_else(|| model_bad("出力がない"))?;
     let mut at = out.from;
@@ -300,7 +300,7 @@ fn model_node(g: &mut Graph, id: NodeId) -> Result<&mut kura_engine::Node, Engin
         .ok_or_else(|| model_bad("ノードがない"))
 }
 
-/// 実装を消した古い版（`OpStatus::Migrated`）を現在版＋移行後引数へ昇格させる（`session/edit.rs::upgraded` と同じ規則）。
+/// 実装を消した古いバージョン（`OpStatus::Migrated`）を現在版＋移行後引数へ昇格させる（`session/edit.rs::upgraded` と同じ規則）。
 fn model_upgrade(engine: &Engine, n: &mut kura_engine::Node) -> Result<(), EngineError> {
     let reg = engine.registry();
     let Ok(OpStatus::Migrated { current }) = reg.status(&n.op, n.v) else {
@@ -331,7 +331,9 @@ fn model_backbone_unit(
     chain: &[NodeId],
     idx: usize,
 ) -> Result<ModelUnit, EngineError> {
-    let rep = *chain.get(idx).ok_or_else(|| model_bad("背骨添字"))?;
+    let rep = *chain
+        .get(idx)
+        .ok_or_else(|| model_bad("メインチェーン添字"))?;
     let prev = if idx == 0 {
         source
     } else {
@@ -364,7 +366,7 @@ fn model_backbone_unit(
         }
         if let PortRef::Node { id } = p {
             if backbone_set.contains(&id) {
-                return Err(model_bad("他背骨ノード跨ぎ"));
+                return Err(model_bad("他メインチェーンノード跨ぎ"));
             }
             if !by_id.contains_key(&id) {
                 return Err(model_bad("未知ノード"));
@@ -392,7 +394,7 @@ fn model_backbone_unit(
                     .iter()
                     .any(|p| matches!(*p, PortRef::Node { id } if private.contains(&id)))
             {
-                return Err(model_bad("共有枝"));
+                return Err(model_bad("共有ブランチ"));
             }
         }
         for o in &g.outputs {
@@ -444,7 +446,7 @@ fn model_check_exclusive(
     Ok(())
 }
 
-/// 手を素朴に当てる（文書を写して書き換え、全体を確かめる）。
+/// 編集操作を素朴に適用する（文書をコピーして書き換え、全体を確認する）。
 fn model_apply(
     engine: &Engine,
     head: &Graph,
@@ -506,7 +508,7 @@ fn model_apply(
                 enabled: true,
                 meta: None,
             };
-            // 先に形と値の長さを確かめる（model_upgrade が不正な深い値で走らないよう）
+            // 先に形と値の長さを確認する（model_upgrade が不正な深い値で走らないよう）
             let pre_bytes = g.to_canonical_json();
             let _ = pre_bytes;
             g.nodes.push(added_node.clone());
@@ -529,7 +531,7 @@ fn model_apply(
             let pos = chain
                 .iter()
                 .position(|id| *id == *node)
-                .ok_or_else(|| model_bad("背骨でない"))?;
+                .ok_or_else(|| model_bad("メインチェーンでない"))?;
             let unit = model_backbone_unit(&g, source, &chain, pos)?;
             if pos + 1 < chain.len() {
                 let succ_unit = model_backbone_unit(&g, source, &chain, pos + 1)?;
@@ -552,7 +554,7 @@ fn model_apply(
             let from_pos = chain
                 .iter()
                 .position(|id| *id == *node)
-                .ok_or_else(|| model_bad("背骨でない"))?;
+                .ok_or_else(|| model_bad("メインチェーンでない"))?;
             if *to >= chain.len() {
                 return Err(model_bad("位置"));
             }
@@ -1221,7 +1223,7 @@ impl Model {
 }
 
 // ---------------------------------------------------------------------------------------------
-// ランダムな手
+// ランダムな編集操作
 // ---------------------------------------------------------------------------------------------
 
 fn small_value(r: &mut ChaCha8Rng, depth: u32) -> J {
@@ -1229,7 +1231,7 @@ fn small_value(r: &mut ChaCha8Rng, depth: u32) -> J {
         0 => J::Null,
         1 => json!(below(r, 2) == 1),
         2 => json!(pick(r, &[1, 16, -3, 2])),
-        // 16.0 は正規の形で 16 になる（同じ鍵・同じ文書）
+        // 16.0 は正規の形で 16 になる（同じキー・同じ文書）
         3 => json!(pick(r, &[16.0, 0.5, -0.0, 1e300])),
         4 => json!(pick(r, &["a", "horizontal", "vertical", "\"nodes\":[]"])),
         5 | 6 => json!(below(r, 3)),
@@ -1292,9 +1294,9 @@ fn random_graph(r: &mut ChaCha8Rng) -> Graph {
     match below(r, 8) {
         // 線形の列でない文書（2 つ目のノードが入力 0 を直接読む）
         0 if g.nodes.len() >= 2 => g.nodes[1].inputs[0] = PortRef::Input { id: InputId(0) },
-        // 古いスキーマ（置き換えでは断る）
+        // 古いスキーマ（置き換えでは拒否する）
         1 => g.schema = SCHEMA - 1,
-        // 知らない操作（E8）
+        // 未対応の操作（E8）
         2 if !g.nodes.is_empty() => g.nodes[0].op = "test.unknown".into(),
         _ => {}
     }
@@ -1426,7 +1428,7 @@ fn random_edit(r: &mut ChaCha8Rng, g: &Graph, sticky: &mut Option<(NodeId, Strin
         17 => Edit::Replace {
             graph: random_graph(r),
         },
-        // M20 段 5：InsertSubgraph（レイヤー枝・ダイヤモンド・無効ケース）
+        // M20 段 5：InsertSubgraph（レイヤーブランチ・ダイヤモンド・無効ケース）
         21..=24 => {
             let base = g.outputs[0].from;
             let base_sg = match base {
@@ -1434,7 +1436,7 @@ fn random_edit(r: &mut ChaCha8Rng, g: &Graph, sticky: &mut Option<(NodeId, Strin
                 PortRef::Node { id } => SubgraphPort::Node { id },
             };
             match below(r, 6) {
-                // 新規レイヤー枝（blank -> blend）を出力 0 へつなぐ
+                // 新規レイヤーブランチ（blank -> blend）を出力 0 へつなぐ
                 0 | 1 => Edit::InsertSubgraph {
                     nodes: vec![
                         SubgraphNode {
@@ -1598,7 +1600,7 @@ fn random_edit(r: &mut ChaCha8Rng, g: &Graph, sticky: &mut Option<(NodeId, Strin
             };
             Edit::RewireNode { node, inputs }
         }
-        // M20 段 5・7：AddInput（任意で作業色空間昇格も 1 手で行う）
+        // M20 段 5・7：AddInput（任意で作業色空間昇格も 1 操作で行う）
         31 | 32 => match below(r, 4) {
             0 => Edit::AddInput {
                 role: InputRole::Primary,
@@ -1691,7 +1693,7 @@ fn random_edit(r: &mut ChaCha8Rng, g: &Graph, sticky: &mut Option<(NodeId, Strin
             }
             Edit::SetMultiParams { updates }
         }
-        // 何も変えない手
+        // 何も変えない編集操作
         _ => match g.nodes.first() {
             Some(first) => Edit::SetEnabled {
                 node: first.id,
@@ -1706,7 +1708,7 @@ fn random_edit(r: &mut ChaCha8Rng, g: &Graph, sticky: &mut Option<(NodeId, Strin
     }
 }
 
-/// 1 手ぶんの結果（照合と、同じ列を 2 回当てたときの照合に使う）。
+/// 1 手ぶんの結果（照合と、同じ列を 2 回適用したときの照合に使う）。
 #[derive(Debug, PartialEq)]
 struct StepTrace {
     /// 何をしたか（`commit:SetParam` など）。
@@ -1740,7 +1742,7 @@ fn edit_name(e: &Edit) -> &'static str {
     }
 }
 
-/// ランダムな列をセッションと参照の実装の両方に当て、各手のあとに照らす。各手の結果を返す。
+/// ランダムな列をセッションと参照の実装の両方に適用し、各手のあとに照合する。各手の結果を返す。
 fn run_sequence(seed: u64, steps: usize, max_steps: usize) -> Vec<StepTrace> {
     let engine = Engine::new().unwrap();
     let mut r = determinism::rng(seed);
@@ -1771,7 +1773,7 @@ fn run_sequence(seed: u64, steps: usize, max_steps: usize) -> Vec<StepTrace> {
         } else {
             CommitMode::Step
         };
-        // 矢印のキーの連打は数手つづける
+        // 矢印のキーの連打は数操作つづける
         let in_burst = burst_left > 0;
         let what = if in_burst {
             burst_left -= 1;
@@ -1782,7 +1784,7 @@ fn run_sequence(seed: u64, steps: usize, max_steps: usize) -> Vec<StepTrace> {
         let ctx = format!("seed {seed} step {step}");
         let mut label = String::new();
         let result = match what {
-            // 同じ引数を続けて変える（矢印のキー）。値は 1〜3 なので、前の値に戻ってまとめた手が消えることもある
+            // 同じ引数を続けて変える（矢印のキー）。値は 1〜3 なので、前の値に戻ってまとめた編集操作が消えることもある
             40..=49 => {
                 if !in_burst {
                     burst_left = 1 + below(&mut r, 5) as usize;
@@ -1883,7 +1885,7 @@ fn run_sequence(seed: u64, steps: usize, max_steps: usize) -> Vec<StepTrace> {
         assert_eq!(s.is_dirty(), m.head_rev() != m.saved, "{ctx}");
         assert_eq!(s.encoded_len(), m.current().encoded_len().unwrap(), "{ctx}");
         check_invariants(&engine, &s);
-        // 引ける番号は同じで、同じ文書（履歴の手は 10 手ごとに全部、ほかは前後 2 手）
+        // 引ける番号は同じで、同じ文書（履歴の編集操作は 10 編集操作ごとに全部、ほかは前後 2 操作）
         let mut revs: Vec<Rev> = m
             .entries
             .iter()
@@ -1917,7 +1919,7 @@ fn run_sequence(seed: u64, steps: usize, max_steps: usize) -> Vec<StepTrace> {
 // E33・E1：参照の実装との照合
 // ---------------------------------------------------------------------------------------------
 
-/// ランダムな列を種ごとに当て、手の種類と結果の組を数える。
+/// ランダムな列をシードごとに適用し、編集操作の種類と結果の組を数える。
 fn model_coverage(seeds: std::ops::Range<u64>, steps: usize) -> BTreeMap<String, usize> {
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     for seed in seeds {
@@ -1957,11 +1959,11 @@ fn model_coverage(seeds: std::ops::Range<u64>, steps: usize) -> BTreeMap<String,
 }
 
 /// ランダムな編集の列（足す・消す・動かす・引数・追記・有効と無効・出力・置き換え・仮の値・まとめ・区切り・取り消し・
-/// やり直し）で、セッションと素朴な参照の実装の文書・番号・取り消しの可否・結果が、どの手のあとでも同じ。
+/// やり直し）で、セッションと素朴な参照の実装の文書・番号・取り消しの可否・結果が、どの編集操作のあとでも同じ。
 #[test]
 fn matches_the_naive_model_on_random_sequences() {
     let seen = model_coverage(0..16, 220);
-    // どの手も、通る場合と断る場合を十分に回している（列の作り方が偏って照合が空回りしないように）
+    // どの編集操作も、通る場合と拒否する場合を十分に回している（列の作り方が偏って照合が空回りしないように）
     let at_least = |key: &str, n: usize| {
         assert!(seen.get(key).copied().unwrap_or(0) >= n, "{key}: {seen:#?}");
     };
@@ -2014,7 +2016,7 @@ fn matches_the_naive_model_on_long_random_sequences() {
     model_coverage(1_000..1_400, 300);
 }
 
-/// E1：同じ列を 2 回当てると、どの手のあとでも同じ番号・同じ鍵・同じ文書。
+/// E1：同じ列を 2 回適用すると、どの編集操作のあとでも同じ番号・同じキー・同じ文書。
 #[test]
 fn same_sequence_gives_same_revs_keys_and_documents() {
     for seed in [11u64, 12] {
@@ -2028,7 +2030,7 @@ fn same_sequence_gives_same_revs_keys_and_documents() {
 // まとめ方
 // ---------------------------------------------------------------------------------------------
 
-/// Merge：同じキー（ノードと引数の名前）の続く変更は 1 手。別のキー・Step・seal・undo・redo・Replace で区切る。
+/// Merge：同じキー（ノードと引数の名前）の続く変更は 1 操作。別のキー・Step・seal・undo・redo・Replace で区切る。
 #[test]
 fn merge_folds_one_key_and_breaks_on_others() {
     let engine = Engine::new().unwrap();
@@ -2040,29 +2042,29 @@ fn merge_folds_one_key_and_breaks_on_others() {
     assert!(!c1.merged && c2.merged && c3.merged);
     assert!(c1.rev < c2.rev && c2.rev < c3.rev);
     assert_eq!(s.history_len(), 2);
-    // まとめた手は新しい番号になり、古い番号は引けない
+    // まとめた編集操作は新しい番号になり、古い番号は引けない
     assert!(s.snapshot(c1.rev).is_none());
-    // 別のキー（同じノードの別の引数）は新しい手
+    // 別のキー（同じノードの別の引数）は新しい編集操作
     let other = s
         .commit(&engine, set_param(1, "x", json!(1)), CommitMode::Merge)
         .unwrap();
     assert!(!other.merged);
     assert_eq!(s.history_len(), 3);
-    // seal のあとは新しい手
+    // seal のあとは新しい編集操作
     s.seal();
     let after_seal = s
         .commit(&engine, set_param(1, "x", json!(2)), CommitMode::Merge)
         .unwrap();
     assert!(!after_seal.merged);
     assert_eq!(s.history_len(), 4);
-    // Step のあとは新しい手
+    // Step のあとは新しい編集操作
     s.commit(&engine, set_param(1, "x", json!(3)), CommitMode::Step)
         .unwrap();
     let after_step = s
         .commit(&engine, set_param(1, "x", json!(4)), CommitMode::Merge)
         .unwrap();
     assert!(!after_step.merged);
-    // undo・redo のあとは新しい手
+    // undo・redo のあとは新しい編集操作
     let before = s.history_len();
     s.undo();
     s.redo();
@@ -2106,9 +2108,9 @@ fn merge_folds_one_key_and_breaks_on_others() {
     assert!(!p1.merged && p2.merged);
 }
 
-/// 仮の値をノードの引数の手としてまとめる口（`merge_preview_as_params`。M13 段 4）：外したノードを引数ごと有効に戻す
-/// Replace の仮の値を Merge で確定すると、続く同じノードの SetParams の Merge がその手にまとまり、取り消し 1 回で外した
-/// 文書に戻る。口を使わない Replace は今までどおり区切る。
+/// 仮の値をノードの引数の編集操作としてまとめる API（`merge_preview_as_params`。M13 段 4）：外したノードを引数ごと有効に戻す
+/// Replace の仮の値を Merge で確定すると、続く同じノードの SetParams の Merge がその編集操作にまとまり、取り消し 1 回で外した
+/// 文書に戻る。API を使わない Replace は今までどおり区切る。
 #[test]
 fn a_provisional_replace_can_merge_as_params() {
     let engine = Engine::new().unwrap();
@@ -2156,7 +2158,7 @@ fn a_provisional_replace_can_merge_as_params() {
     assert!(!s.is_provisional());
 }
 
-/// まとめている手で値を元に戻すと、その手が消える（取り消すものがなくなる）。
+/// まとめている編集操作で値を元に戻すと、その編集操作が消える（取り消すものがなくなる）。
 #[test]
 fn returning_the_value_removes_the_step() {
     let engine = Engine::new().unwrap();
@@ -2190,7 +2192,7 @@ fn returning_the_value_removes_the_step() {
     assert!(!s.can_undo());
     assert_eq!(s.history_len(), 1);
     assert_eq!(snap_json(s.head()), json_of(&g));
-    // 消したあとの Merge は、土台の手にまとめず新しい手になる
+    // 消したあとの Merge は、土台の編集操作にまとめず新しい編集操作になる
     let again = s
         .commit(
             &engine,
@@ -2202,7 +2204,7 @@ fn returning_the_value_removes_the_step() {
     assert_eq!(s.history_len(), 2);
 }
 
-/// まとめられない手（足す・追記・有効と無効など）は、Merge を渡しても Step と同じ。
+/// まとめられない編集操作（足す・追記・有効と無効など）は、Merge を渡しても Step と同じ。
 #[test]
 fn unmergeable_edits_are_steps_even_with_merge() {
     let engine = Engine::new().unwrap();
@@ -2229,7 +2231,7 @@ fn unmergeable_edits_are_steps_even_with_merge() {
     assert_eq!(s.history_len(), 5);
 }
 
-/// 何も変えない commit は手を積まず、番号も変えない（16.0 と 16 のような書き方の違いも同じ中身）。
+/// 何も変えない commit は編集操作を追加せず、番号も変えない（16.0 と 16 のような書き方の違いも同じ内容）。
 #[test]
 fn noop_commits_do_not_add_steps() {
     let engine = Engine::new().unwrap();
@@ -2261,7 +2263,7 @@ fn noop_commits_do_not_add_steps() {
 // 仮の値と番号
 // ---------------------------------------------------------------------------------------------
 
-/// preview は履歴に入らず、次の preview で置き換わる。cancel で頭に戻る。commit は仮の値ではなく頭に当たる。
+/// preview は履歴に入らず、次の preview で置き換わる。cancel でヘッドに戻る。commit は仮の値ではなく先頭に該当する。
 /// undo で仮の値は捨てられる。commit_preview は仮の値の番号で確定する。
 #[test]
 fn previews_stay_out_of_history() {
@@ -2277,7 +2279,7 @@ fn previews_stay_out_of_history() {
     assert_eq!(s.head_rev(), head);
     assert_eq!(s.history_len(), 1);
     assert!(!s.can_undo());
-    // 次の preview は頭に当たり、前の仮の値を置き換える
+    // 次の preview は先頭にヒット、前の仮の値を置き換える
     let p2 = s
         .preview(
             &engine,
@@ -2287,12 +2289,12 @@ fn previews_stay_out_of_history() {
     assert!(p2 > p1);
     let doc = s.current().to_graph();
     assert_eq!(doc.nodes[1].params, json!({ "axis": "horizontal" }));
-    // cancel で頭に戻る
+    // cancel でヘッドに戻る
     assert_eq!(s.cancel_preview(), Some(head));
     assert_eq!(s.cancel_preview(), None);
     assert!(!s.is_provisional());
     assert_eq!(snap_json(s.current()), json_of(&g));
-    // commit は頭に当たり、仮の値を捨てる
+    // commit は先頭にヒット、仮の値を捨てる
     s.preview(&engine, set_param(2, "axis", json!("vertical")))
         .unwrap();
     let c = s
@@ -2345,7 +2347,7 @@ fn previews_stay_out_of_history() {
     assert_eq!(added.created, Some(NodeId(4)));
 }
 
-/// 番号は commit・preview で単調に増え、undo・redo は戻った先の手の番号を返す。捨てた仮の値は 4 つまで引ける。
+/// 番号は commit・preview で単調に増え、undo・redo は戻った先の編集操作の番号を返す。捨てた仮の値は 4 つまで引ける。
 #[test]
 fn revs_are_monotonic_and_undo_returns_the_target_rev() {
     let engine = Engine::new().unwrap();
@@ -2380,7 +2382,7 @@ fn revs_are_monotonic_and_undo_returns_the_target_rev() {
     }
     let doc = s.snapshot(previews[5]).unwrap().to_graph();
     assert_eq!(doc.nodes[0].params["x"], json!(15));
-    // 新しい commit で redo の枝を切ると、切った手の番号は引けない
+    // 新しい commit で redo のブランチを切ると、切った編集操作の番号は引けない
     s.undo();
     s.commit(&engine, set_param(1, "x", json!(99)), CommitMode::Step)
         .unwrap();
@@ -2388,7 +2390,7 @@ fn revs_are_monotonic_and_undo_returns_the_target_rev() {
     assert!(s.snapshot(r1).is_some());
 }
 
-/// 保存の印：戻って進めば、保存した頭と同じなので汚れていない。
+/// 保存のフラグ：戻って進めば、保存したヘッドと同じなので汚れていない。
 #[test]
 fn saved_mark_follows_the_head_rev() {
     let engine = Engine::new().unwrap();
@@ -2410,7 +2412,7 @@ fn saved_mark_follows_the_head_rev() {
 // 履歴の上限
 // ---------------------------------------------------------------------------------------------
 
-/// 手の数の上限：古い手から捨て、カーソルは土台より前にならない。
+/// 編集操作の数の上限：古い編集操作から捨て、カーソルは土台より前にならない。
 #[test]
 fn step_limit_drops_the_oldest_steps() {
     let engine = Engine::new().unwrap();
@@ -2436,7 +2438,7 @@ fn step_limit_drops_the_oldest_steps() {
     assert!(s.snapshot(revs[1]).is_none());
 }
 
-/// バイトの上限：大きな手（Replace）で効き、古い手から捨てる。数え方は手を積むたびに増え、捨てると減る。
+/// バイトの上限：大きな編集操作（Replace）で効き、古い編集操作から捨てる。数え方は編集操作を追加するたびに増え、捨てると減る。
 #[test]
 fn byte_limit_drops_the_oldest_steps() {
     let engine = Engine::new().unwrap();
@@ -2454,7 +2456,7 @@ fn byte_limit_drops_the_oldest_steps() {
     let start = s.history_bytes();
     assert_eq!(start, s.head().encoded_len() as u64);
     let mut last = start;
-    // 小さな手は少しずつ増える
+    // 小さな編集操作は少しずつ増える
     for i in 0..3 {
         s.commit(&engine, set_param(1, "x", json!(i)), CommitMode::Step)
             .unwrap();
@@ -2466,7 +2468,7 @@ fn byte_limit_drops_the_oldest_steps() {
             .unwrap();
         assert!(s.history_bytes() <= limits.max_bytes, "{i}");
     }
-    // 1 MiB の手は 2 つまでしか残らない（3 つ目を足すと 3 MiB を超える）
+    // 1 MiB の編集操作は 2 つまでしか残らない（3 つ目を足すと 3 MiB を超える）
     assert_eq!(s.history_len(), 2);
     assert!(s.can_undo());
     s.undo();
@@ -2477,7 +2479,7 @@ fn byte_limit_drops_the_oldest_steps() {
             .unwrap()
             .starts_with('d')
     );
-    // 1 手で上限を超えるなら、今の手だけが残る
+    // 1 操作で上限を超えるなら、今の編集操作だけが残る
     let tiny = HistoryLimits {
         max_steps: 1000,
         max_bytes: 1 << 20,
@@ -2489,7 +2491,7 @@ fn byte_limit_drops_the_oldest_steps() {
     assert!(!t.can_undo());
 }
 
-/// 追記の手のバイトは、足した要素と写した切れ目の分だけ（文書全体ではない）。
+/// 追記の編集操作のバイトは、足した要素と写像した切れ目の範囲だけ（文書全体ではない）。
 #[test]
 fn append_steps_count_only_what_they_add() {
     let engine = Engine::new().unwrap();
@@ -2505,12 +2507,12 @@ fn append_steps_count_only_what_they_add() {
         .unwrap();
     let added = s.history_bytes() - before;
     assert!(added >= item_len, "{added}");
-    // 切れ目の列（16 個）・写した最後の切れ目（41 個）・ノードの枠の分を足しても、文書（約 120 KB）よりずっと小さい
+    // 切れ目の列（16 個）・コピーした最後の切れ目（41 個）・ノードの枠の部分を足しても、文書（約 120 KB）よりずっと小さい
     assert!(added < 2_000, "{added}");
 }
 
 // ---------------------------------------------------------------------------------------------
-// 構造の手
+// 構造の編集操作
 // ---------------------------------------------------------------------------------------------
 
 /// 線形の列での足す・消す・動かす：つなぎ直しと出力の from が正しく、next_id を使い回さない。
@@ -2541,7 +2543,7 @@ fn structure_edits_rewire_linear_chains() {
         ]
     );
     assert_eq!(g.nodes[2].inputs, vec![PortRef::Node { id: NodeId(4) }]);
-    // 種を渡さなければ ID の値
+    // シードを渡さなければ ID の値
     assert_eq!(g.nodes[1].seed, 4);
     assert_eq!(g.next_id, 5);
     // 末尾に足すと出力 0 がつながる
@@ -2612,14 +2614,14 @@ fn structure_edits_rewire_linear_chains() {
     assert_eq!(g.next_id, 7);
 }
 
-/// 背骨に入力を持たない文書・背骨外のノード・参照されているノードの削除・循環を生む移動は断り、状態を変えない。
-/// 引数と有効・無効の手は、どの文書でも受け付ける（M20 段 5：枝のある文書でも背骨に対する 3 手は互換動作する）。
+/// メインチェーンに入力を持たない文書・メインチェーン外のノード・参照されているノードの削除・循環を生む移動は拒否し、状態を変えない。
+/// 引数と有効・無効の編集操作は、どの文書でも受け付ける（M20 段 5：ブランチのある文書でもメインチェーンに対する 3 操作は互換動作する）。
 #[test]
 fn structure_edits_refuse_nonlinear_documents_and_referenced_nodes() {
     let engine = Engine::new().unwrap();
-    // 0 入力の `image.blank` が背骨の根にある文書（M22 段 3 レイヤー展開文書）：
+    // 0 入力の `image.blank` がメインチェーンのルートにある文書（M22 段 3 レイヤー展開文書）：
     // `image.blank` 自体（NodeId(1)）は起点扱いなので RemoveNode / MoveNode は BadGraph で保護され、
-    // その上の背骨ノード（NodeId(2)）への AddNode / MoveNode / RemoveNode は動作する。
+    // その上のメインチェーンノード（NodeId(2)）への AddNode / MoveNode / RemoveNode は動作する。
     let mut g = Graph::new_single();
     g.nodes.push(kura_engine::Node {
         id: NodeId(1),
@@ -2654,7 +2656,7 @@ fn structure_edits_refuse_nonlinear_documents_and_referenced_nodes() {
         let err = s.commit(&engine, e.clone(), CommitMode::Step).unwrap_err();
         assert_eq!(invalid_code(&err), Some(IssueCode::BadGraph), "{e:?}");
     }
-    // `image.blank` 以外の 0 入力ノード（入力欠落した通常操作）が根にある文書は入力・キャンバス起点のどちらでもないため 3 手を断る
+    // `image.blank` 以外の 0 入力ノード（入力欠落した通常操作）がルートにある文書は入力・キャンバス起点のどちらでもないため 3 操作を拒否する
     let mut g_non_blank = g.clone();
     g_non_blank.nodes[0].op = "image.flip".into();
     g_non_blank.nodes[0].params = json!({ "axis": "horizontal" });
@@ -2696,7 +2698,7 @@ fn structure_edits_refuse_nonlinear_documents_and_referenced_nodes() {
     )
     .unwrap();
     assert_ne!(snap_json(s_nb.head()), before_nb);
-    // 背骨外（未到達・枝）のノードは RemoveNode / MoveNode で触れない
+    // メインチェーン外（未到達・ブランチ）のノードは RemoveNode / MoveNode で触れない
     let mut g_branch = sample();
     g_branch.nodes[1].inputs[0] = PortRef::Input { id: InputId(0) };
     let mut sb = open(&g_branch);
@@ -2802,7 +2804,7 @@ fn structure_edits_refuse_nonlinear_documents_and_referenced_nodes() {
 // 検証（E8・E25）
 // ---------------------------------------------------------------------------------------------
 
-/// 知らない操作・新しすぎる版（E8）、深すぎる入れ子・大きすぎる文書（E25）は断り、状態を変えない。
+/// 未対応の操作・新しすぎるバージョン（E8）、深すぎる入れ子・大きすぎる文書（E25）は拒否し、状態を変えない。
 /// 入れ子は保存・読み込みと同じ数え方（上限ちょうどは受け付ける）。
 #[test]
 fn validation_refuses_and_keeps_state() {
@@ -3088,7 +3090,7 @@ fn appends_share_nodes_and_diff_reports_them() {
         ]
     );
     assert!(d.order_changed && d.outputs_changed && !d.head_changed);
-    // 中身が同じなら、作り直したスナップショットでも Same
+    // 内容が同じなら、作り直したスナップショットでも Same
     let again = open(&s.head().to_graph());
     let d = again.head().diff(s.head());
     assert!(d.nodes.iter().all(|(_, c)| *c == NodeChange::Same));
@@ -3115,10 +3117,10 @@ fn undo_returns_the_same_shared_snapshot() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// ノードの鍵
+// ノードのキー
 // ---------------------------------------------------------------------------------------------
 
-/// 鍵が等しいことと、（操作・版・正規の引数・種・有効か）の正規の JSON が等しいことは同値。16.0 と 16 は同じ鍵。
+/// キーが等しいことと、（操作・バージョン・正規の引数・シード・有効か）の正規の JSON が等しいことは同値。16.0 と 16 は同じキー。
 #[test]
 fn node_keys_are_equal_iff_the_canonical_nodes_are() {
     let engine = Engine::new().unwrap();
@@ -3166,13 +3168,13 @@ fn node_keys_are_equal_iff_the_canonical_nodes_are() {
             assert_eq!(a.key == b.key, canon(na) == canon(nb), "{na:?} {nb:?}");
         }
     }
-    // 16.0 と 16、{"k":1.0} と {"k":1} は同じ鍵（操作ごとに 40 個、引数ごとに 4 個）
+    // 16.0 と 16、{"k":1.0} と {"k":1} は同じキー（操作ごとに 40 個、引数ごとに 4 個）
     assert_eq!(views[0].key, views[4].key);
     assert_eq!(views[40 + 16].key, views[40 + 20].key);
     assert_ne!(views[40 + 16].key, views[40 + 24].key);
 }
 
-/// 追記で作った連鎖・鍵は、保存して開き直した文書から全体で作ったものと同じ。
+/// 追記で作った連鎖・キーは、保存して開き直した文書から全体で作ったものと同じ。
 #[test]
 fn appended_chains_equal_chains_from_reopened_documents() {
     let engine = Engine::new().unwrap();
@@ -3205,8 +3207,8 @@ fn appended_chains_equal_chains_from_reopened_documents() {
     }
 }
 
-/// 下書きの形式の代わり：頭の文書（Graph・正規の JSON）と土台の版から作り直すと、同じ文書・同じ鍵。仮の値は入らない。
-/// 古いスキーマの文書は Engine::load で移す。新しすぎるスキーマ・壊れたバイト列は誤り（panic しない）。
+/// 下書きの形式の代わり：ヘッドの文書（Graph・正規の JSON）と土台のバージョンから作り直すと、同じ文書・同じキー。仮の値は入らない。
+/// 古いスキーマの文書は Engine::load で移す。新しすぎるスキーマ・壊れたバイト列はエラー（panic しない）。
 #[test]
 fn reopening_from_the_head_gives_the_same_document_and_keys() {
     let engine = Engine::new().unwrap();
@@ -3272,7 +3274,7 @@ fn reopening_from_the_head_gives_the_same_document_and_keys() {
     )
     .unwrap();
     assert_eq!(snap_json(old.head()), bytes);
-    // 今のスキーマでない Graph は open で断る（Engine::load で移してから）
+    // 今のスキーマでない Graph は open で拒否する（Engine::load で移してから）
     let mut g = head.clone();
     g.schema = SCHEMA - 1;
     assert!(EditSession::open(&engine, &g, base, HistoryLimits::default()).is_err());
@@ -3303,7 +3305,7 @@ fn reopening_from_the_head_gives_the_same_document_and_keys() {
 // 実行器とのつなぎ（段 10 では to_graph → compile）
 // ---------------------------------------------------------------------------------------------
 
-/// 筆の追記・引数の変更・足すのあとの頭を to_graph して compile・render すると、同じ文書を素直に組んで描いたものと同じ。
+/// ブラシの追記・引数の変更・足すのあとの先頭を to_graph して compile・render すると、同じ文書を素直に組んで描いたものと同じ。
 #[test]
 fn to_graph_compiles_and_renders_like_the_plain_document() {
     let engine = Engine::new().unwrap();
@@ -3376,7 +3378,7 @@ fn to_graph_compiles_and_renders_like_the_plain_document() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 移行する版（実装のない古い版）のノード
+// 移行するバージョン（実装のない古いバージョン）のノード
 // ---------------------------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3394,7 +3396,7 @@ impl OpParams for ItemsParams {
     }
 }
 
-/// 試験用の操作（v2 が今の版。v1 は実装がなく、引数をそのまま v2 へ移す。`bad` を含む要素は移せない）。
+/// 試験用の操作（v2 が今のバージョン。v1 は実装がなく、引数をそのまま v2 へ移す。`bad` を含む要素は移せない）。
 struct ItemsOp;
 
 impl Op for ItemsOp {
@@ -3440,9 +3442,9 @@ impl Op for ItemsOp {
     }
 }
 
-/// 実装のない古い版のノードも、`resolve` が使う実装の記述で追記の配列になる。引数の手（追記を含む）を確定すると、ノードは
-/// 今の版と移した正規の引数に上がり（結果は同じ。docs/editing.md §8.4。M18 段 4）、鍵は Registry::doc_node_key と同じ。
-/// 古い版を指して足したノードも今の版になる。今の版になったあとの追記は、追記の変更として出る。
+/// 実装のない古いバージョンのノードも、`resolve` が使う実装の記述で追記の配列になる。引数の編集操作（追記を含む）を確定すると、ノードは
+/// 今のバージョンと移した正規の引数に上がり（結果は同じ。docs/editing.md §8.4。M18 段 4）、キーは Registry::doc_node_key と同じ。
+/// 古いバージョンを指して足したノードも今のバージョンになる。今のバージョンになったあとの追記は、追記の変更として出る。
 #[test]
 fn migrated_nodes_use_the_resolved_schema() {
     let mut registry = kura_engine::ops::registry().unwrap();
@@ -3480,7 +3482,7 @@ fn migrated_nodes_use_the_resolved_schema() {
         s.head().node(NodeId(1)).unwrap().key,
         engine.registry().doc_node_key(&doc.nodes[0]).unwrap()
     );
-    // 今の版になったので、続く追記は追記の変更（移す確かめも通らない）
+    // 今のバージョンになったので、続く追記は追記の変更（移す確認も通らない）
     let old = s.head().clone();
     s.commit(&engine, append(vec![json!("bad")]), CommitMode::Step)
         .unwrap();
@@ -3494,7 +3496,7 @@ fn migrated_nodes_use_the_resolved_schema() {
             }
         )]
     );
-    // 古い版を指して足しても今の版
+    // 古いバージョンを指して足しても今のバージョン
     s.commit(
         &engine,
         Edit::AddNode {
@@ -3511,7 +3513,7 @@ fn migrated_nodes_use_the_resolved_schema() {
     let doc = s.head().to_graph();
     assert_eq!(doc.nodes[1].v, 2);
     assert_eq!(doc.nodes[1].params, json!({ "items": [5] }));
-    // 引数の手でない手（オン・オフ）は版を変えない
+    // 引数の編集操作でない編集操作（オン・オフ）はバージョンを変えない
     let mut g = Graph::new_single();
     g.push_linear("test.items", 1, json!({ "items": [1] }), 0)
         .unwrap();
@@ -3536,9 +3538,9 @@ fn sessions_and_snapshots_are_send_and_sync() {
     check::<Snapshot>();
 }
 
-/// M21 段 3（E33・E71）：マスク付き調整ダイヤモンド・`mask.fill`・`mask.erase`・非単位共有枝を混ぜた
+/// M21 段 3（E33・E71）：マスク付き調整ダイヤモンド・`mask.fill`・`mask.erase`・非単位共有ブランチを混ぜた
 /// ランダム編集列（`AddNode`/`RemoveNode`/`MoveNode`/`InsertSubgraph`/`RemoveSubgraph`/`Undo`/`Redo`/`Preview`）で、
-/// `EditSession` が素朴な参照モデル `Model` と 100% 一致することを確かめる。
+/// `EditSession` が素朴な参照モデル `Model` と 100% 一致することを確認する。
 #[test]
 fn m21_backbone_unit_random_sequences_match_model() {
     let engine = Engine::new().unwrap();
@@ -3624,7 +3626,7 @@ fn m21_backbone_unit_random_sequences_match_model() {
                         new_index: 3,
                     }),
                 }),
-                // mask.fill / mask.erase 単位（color_range 枝）
+                // mask.fill / mask.erase 単位（color_range ブランチ）
                 2 | 3 => {
                     let is_fill = chance(&mut r, 50);
                     Some(Edit::InsertSubgraph {
@@ -3663,7 +3665,7 @@ fn m21_backbone_unit_random_sequences_match_model() {
                         }),
                     })
                 }
-                // 意図的な非単位共有枝（古い背骨ノードを跨いで参照する layer.blend）
+                // 意図的な非単位共有ブランチ（古いメインチェーンノードを跨いで参照する layer.blend）
                 4 if backbone.len() >= 2 => {
                     let old_id = backbone[below(&mut r, (backbone.len() - 1) as u64) as usize];
                     Some(Edit::InsertSubgraph {
@@ -3691,7 +3693,7 @@ fn m21_backbone_unit_random_sequences_match_model() {
                         }),
                     })
                 }
-                // AddNode（背骨の任意位置へ挿入）
+                // AddNode（メインチェーンの任意位置へ挿入）
                 5 | 6 => Some(Edit::AddNode {
                     at: below(&mut r, backbone.len() as u64 + 1) as usize,
                     op: "adjust.invert".into(),
@@ -3700,7 +3702,7 @@ fn m21_backbone_unit_random_sequences_match_model() {
                     seed: None,
                     extra_inputs: Vec::new(),
                 }),
-                // RemoveNode（背骨上の単位または枝ノード）
+                // RemoveNode（メインチェーン上の単位またはブランチノード）
                 7 | 8 if !cur.nodes.is_empty() => {
                     let nid = if !backbone.is_empty() && chance(&mut r, 80) {
                         backbone[below(&mut r, backbone.len() as u64) as usize]
@@ -3709,7 +3711,7 @@ fn m21_backbone_unit_random_sequences_match_model() {
                     };
                     Some(Edit::RemoveNode { node: nid })
                 }
-                // MoveNode（背骨上の単位を別位置へ）
+                // MoveNode（メインチェーン上の単位を別位置へ）
                 9..=11 if !backbone.is_empty() => {
                     let nid = backbone[below(&mut r, backbone.len() as u64) as usize];
                     let to = below(&mut r, backbone.len() as u64) as usize;
@@ -3775,7 +3777,7 @@ fn m21_backbone_unit_random_sequences_match_model() {
 /// - `provisional.merge == None` 固定（別操作 `Merge` と誤合体しない）
 /// - `same_content(head)` で仮値消去＆`head_rev` 返却
 /// - `edit`／`check` 失敗時は前の仮値を無傷維持
-/// - `cancel_preview` 0 汚染取消・`commit_preview(Step)` 1 手 Undo
+/// - `cancel_preview` 0 汚染取消・`commit_preview(Step)` 1 回の Undo
 #[test]
 fn preview_continue_if_invariants() {
     let engine = Engine::new().unwrap();
@@ -3834,7 +3836,7 @@ fn preview_continue_if_invariants() {
     assert_eq!(s.rev(), r2);
     assert_eq!(snap_json(s.current()), before_json);
 
-    // 3. 連続 AppendItems → commit_preview(Step) で created / created_input 両方返却・1 手 Undo
+    // 3. 連続 AppendItems → commit_preview(Step) で created / created_input 両方返却・1 回の Undo
     let r3 = s
         .preview_continue(&engine, append(created_node.0, vec![json!({ "k": 2 })]))
         .unwrap();
@@ -3864,7 +3866,7 @@ fn preview_continue_if_invariants() {
     assert_eq!(r_back, h2);
     assert!(!s2.is_provisional());
 
-    // 5. provisional.merge は常に None 固定：先行 Merge 手があっても誤合体しない
+    // 5. provisional.merge は常に None 固定：先行 Merge 編集操作があっても誤合体しない
     let c1 = s2
         .commit(
             &engine,

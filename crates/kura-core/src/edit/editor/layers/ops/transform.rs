@@ -42,7 +42,7 @@ fn resolve_resize_filter(interp: LayerInterpolation, pixel_art: bool) -> ResizeF
     }
 }
 
-/// `Step::SetLayerTransform`：移動・軸平行拡大縮小・通過グループ一括平行移動（`Edit::SetMultiParams` 1 手）。
+/// `Step::SetLayerTransform`：移動・軸平行拡大縮小・通過グループ一括平行移動（`Edit::SetMultiParams` 1 操作）。
 pub(in crate::edit::editor) fn set_layer_transform(
     editor: &Editor,
     st: &mut State,
@@ -77,7 +77,7 @@ pub(in crate::edit::editor) fn set_layer_transform(
                 .ok_or_else(|| invalid("通過グループの移動量（delta）を指定してください"))?;
             if d == (IPoint { x: 0, y: 0 }) {
                 if matches!(mode, HandleMode::Preview) {
-                    // プレビュー中に (0, 0) へ戻ったら元の仮値を解除して頭に合わせる
+                    // プレビュー中に (0, 0) へ戻ったら元の仮値を解除して先頭に合わせる
                     st.paint_stream = None;
                     st.session.cancel_preview();
                     editor
@@ -152,7 +152,7 @@ pub(in crate::edit::editor) fn set_layer_transform(
             let filter_json = serde_json::to_value(filter)
                 .map_err(|e| EditorError::Failed(format!("filter を直列化できません: {e}")))?;
 
-            // 既に枝末尾に排他 image.resize があれば SetMultiParams 1 手で同時更新（ドラッグプレビュー・数値 Merge 高速化）
+            // 既にブランチ末尾に排他 image.resize があれば SetMultiParams 1 操作で同時更新（ドラッグプレビュー・数値 Merge 高速化）
             if let Some(rz_id) = layer.resize_node {
                 let updates = vec![
                     NodeParamUpdate {
@@ -185,7 +185,7 @@ pub(in crate::edit::editor) fn set_layer_transform(
                 );
             }
 
-            // まだ枝末尾（layer.effects 上流）に image.resize がない場合：
+            // まだブランチ末尾（layer.effects 上流）に image.resize がない場合：
             // 現在の本体実寸法と同じなら冗長な image.resize を入れず offset だけ更新する
             let (head_plan, head_shapes) = head_plan_for(editor, st, &head)?;
             let head_inputs = st.fingerprinted_inputs_for(&head);
@@ -193,7 +193,7 @@ pub(in crate::edit::editor) fn set_layer_transform(
             let content_tail = layer
                 .content_tail
                 .or(layer.branch_tail)
-                .ok_or_else(|| EditorError::Failed("レイヤーの枝出力がありません".into()))?;
+                .ok_or_else(|| EditorError::Failed("レイヤーのブランチ出力がありません".into()))?;
             let cur_dims = resolve_port_image_dims_and_fmt(
                 &g_head,
                 &head_plan,
@@ -218,11 +218,13 @@ pub(in crate::edit::editor) fn set_layer_transform(
                 );
             }
 
-            // 枝末尾（paint.actions がある場合はその下流・layer.effects がある場合はその上流）へ新規 image.resize を差し込み、同時に offset も更新（1 手）
+            // ブランチ末尾（paint.actions がある場合はその下流・layer.effects がある場合はその上流）へ新規 image.resize を差し込み、同時に offset も更新（1 操作）
             let (cons_node, cons_port) = layer
                 .content_consumer
                 .or(layer.branch_consumer)
-                .ok_or_else(|| EditorError::Failed("レイヤーの枝接続先がありません".into()))?;
+                .ok_or_else(|| {
+                    EditorError::Failed("レイヤーのブランチ接続先がありません".into())
+                })?;
             let mut g = g_head;
             let rz_params = serde_json::to_value(ResizeParams {
                 width: Length::Px(rz.width),
@@ -262,7 +264,7 @@ pub(in crate::edit::editor) fn set_layer_transform(
     }
 }
 
-/// 通過グループ配下の全画素／画像／分離グループ（およびクリッピング鎖・図形マスク）に対する
+/// 通過グループ配下の全画素／画像／分離グループ（およびクリッピングチェーン・図形マスク）に対する
 /// 一括平行移動 `NodeParamUpdate` 列を収集する（監査 M5）。
 /// 分離グループの内側の子は、分離グループ自身の `offset` 移動で一緒に動くため二重移動しない。
 fn collect_pass_through_translate_updates(
@@ -447,13 +449,13 @@ fn collect_pass_through_translate_updates(
                                 pt.x.checked_add(delta.x)
                                     .filter(|&v| coord_ok(v))
                                     .ok_or_else(|| {
-                                        invalid("マスク筆ストロークの X 座標が範囲外です")
+                                        invalid("マスクブラシストロークの X 座標が範囲外です")
                                     })?;
                             let ny =
                                 pt.y.checked_add(delta.y)
                                     .filter(|&v| coord_ok(v))
                                     .ok_or_else(|| {
-                                        invalid("マスク筆ストロークの Y 座標が範囲外です")
+                                        invalid("マスクブラシストロークの Y 座標が範囲外です")
                                     })?;
                             pts.push(IPoint { x: nx, y: ny });
                         }
@@ -532,7 +534,7 @@ pub(super) fn ensure_downstream_identity_for_insert(
         ChainTarget::Root => {
             let chain = parsed
                 .chain(ChainTarget::Root)
-                .ok_or_else(|| invalid("指定された挿入先の鎖が存在しません"))?;
+                .ok_or_else(|| invalid("指定された挿入先のチェーンが存在しません"))?;
             let idx = at.unwrap_or(chain.items.len());
             if idx > chain.items.len() {
                 return Err(invalid(format!(
@@ -555,7 +557,7 @@ pub(super) fn ensure_downstream_identity_for_insert(
         ChainTarget::Group(gid) => {
             let chain = parsed
                 .chain(ChainTarget::Group(gid))
-                .ok_or_else(|| invalid("指定された挿入先の鎖が存在しません"))?;
+                .ok_or_else(|| invalid("指定された挿入先のチェーンが存在しません"))?;
             let idx = at.unwrap_or(chain.items.len());
             if idx > chain.items.len() {
                 return Err(invalid(format!(

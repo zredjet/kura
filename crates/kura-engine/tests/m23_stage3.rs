@@ -1689,7 +1689,7 @@ fn e78_4_heal_poisson_seamless_spot_source_neumann_island_and_limits() {
         }
     }
     let isl_img = image_from_rows(64, 40, PixelFormat::Rgba8, &isl_rows);
-    // 島全体を覆うブラシで Source（緑パッチ）を当てると直接コピーされる（NaN / 黒化ゼロ）
+    // 島全体を覆うブラシで Source（緑パッチ）を適用すると直接コピーされる（NaN / 黒化ゼロ）
     let isl_copy = read_image_bytes(&render_actions(
         &engine,
         isl_img.clone(),
@@ -1812,7 +1812,7 @@ fn e78_4_heal_poisson_seamless_spot_source_neumann_island_and_limits() {
     );
 
     // 5c. C1 回帰 ②：64×64 切り抜きで上辺 14px 狭不透明ネック（値 200）のみ Dirichlet・他すべて透明 Neumann
-    //     （段 4 ストライド 16 でネックを跨ぎ飛ばして白飛びオーバーシュートしないこと）
+    //     （段 4 ストライド 16 でネックを跨ぎスキップして白飛びオーバーシュートしないこと）
     let mut neck_rows = vec![0u8; cw * ch * 4];
     for y in 0..ch {
         for x in 0..cw {
@@ -2624,7 +2624,7 @@ fn e78_5_multithread_recipe_e4_param_change_e31_and_preview_level2_e32() {
         "E32 段 2 downscale_changed 差分描画が完全段 2 と 1 ビット一致すること"
     );
 
-    // 取消 0 汚染 → 再度 2 チャンク積んで commit_preview(Step) 1 手確定＆created 引き継ぎ
+    // 取消 0 汚染 → 再度 2 チャンク追加して commit_preview(Step) 1 操作確定＆created 引き継ぎ
     assert!(session.cancel_preview().is_some());
     assert!(session.head().to_graph().nodes.is_empty());
 
@@ -2668,7 +2668,7 @@ fn e78_5_multithread_recipe_e4_param_change_e31_and_preview_level2_e32() {
 /// - `retouch-chunk-24mp-64px`（24MP 6000×4000 段 2・64px・16 点チャンク、目標 ≤ 25 ms）
 /// - `heal-spot-24mp-64px`（24MP 6000×4000・直径 64px スポット／ソース修復、目標 ≤ 40 ms）
 #[test]
-#[ignore = "測り（--release -- --ignored --nocapture）"]
+#[ignore = "計測（--release -- --ignored --nocapture）"]
 #[allow(clippy::disallowed_methods)]
 fn bench_retouch_nfr12() {
     use std::time::Instant;

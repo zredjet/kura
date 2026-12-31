@@ -64,7 +64,7 @@ const REFINE_POP_W = 284;
 
 const REFINE_POP_H = 252;
 
-/** 選択ブラシ（筆で選ぶ）の設定：足す／引く・形・大きさ。 */
+/** 選択ブラシ（ブラシで選ぶ）の設定：足す／引く・形・大きさ。 */
 export function SelectBrushGroup() {
   const mode = useToolStore((s) => s.selectBrushMode);
   const shape = useToolStore((s) => s.selectBrushShape);
@@ -156,7 +156,7 @@ export function SelectionCombineGroup() {
   );
 }
 
-/** 覆いの色調切替ボタン（半透明赤 `--mask-overlay` ⇔ 無彩色暗幕 `--mask-overlay-scrim`）。 */
+/** オーバーレイの色調切替ボタン（半透明赤 `--mask-overlay` ⇔ 無彩色暗幕 `--mask-overlay-scrim`）。 */
 export function MaskOverlayToneButton() {
   const tone = useImageStore((s) => s.maskOverlayTone);
   const toneLabel = tone === 'red' ? t.selection.overlayToneToScrim : t.selection.overlayToneToRed;
@@ -174,7 +174,7 @@ export function MaskOverlayToneButton() {
   );
 }
 
-/** 覆い表示（Q）トグルボタンと色調切替（半透明赤 `--mask-overlay` ⇔ 無彩色暗幕 `--mask-overlay-scrim`）。 */
+/** オーバーレイ表示（Q）トグルボタンと色調切替（半透明赤 `--mask-overlay` ⇔ 無彩色暗幕 `--mask-overlay-scrim`）。 */
 export function MaskOverlayToggle() {
   const on = useImageStore((s) => s.maskOverlay);
   return (
@@ -202,7 +202,7 @@ export function MaskOverlayToggle() {
   );
 }
 
-/** 選択アクション帯の［調整・効果 ▾］ポップオーバー（同サイズ 1 入力の調整・効果のみ）。 */
+/** 選択アクションバーの［調整・効果 ▾］ポップオーバー（同サイズ 1 入力の調整・効果のみ）。 */
 function SelectionAdjustPopover({ disabled = false }: { disabled?: boolean }) {
   const [open, setOpen] = useState(false);
   const [prevDisabled, setPrevDisabled] = useState(disabled);
@@ -333,7 +333,7 @@ function SelectionAdjustPopover({ disabled = false }: { disabled?: boolean }) {
   );
 }
 
-/** 選択アクション帯の［整える ▾］ポップオーバー（境界のぼかし 0..250・広げる／狭める -100..100 のライブプレビュー）。 */
+/** 選択アクションバーの［整える ▾］ポップオーバー（境界のぼかし 0..250・広げる／狭める -100..100 のライブプレビュー）。 */
 function SelectionRefinePopover({ disabled = false }: { disabled?: boolean }) {
   const refine = useImageStore((s) => s.selection?.refine);
   const [open, setOpen] = useState(false);
@@ -582,7 +582,7 @@ function SelectionRefinePopover({ disabled = false }: { disabled?: boolean }) {
   );
 }
 
-/** 案 2A 上段：選択範囲がある間だけ出すアクション帯（1280pt `nowrap`）。 */
+/** 案 2A 上段：選択範囲がある間だけ出すアクションバー（1280pt `nowrap`）。 */
 export function SelectionActionRow({ disabled = false }: { disabled?: boolean }) {
   const isRecipeMode = useEditorStore((s) => s.recipe !== null);
   const inpaintDisabled = disabled || isRecipeMode;

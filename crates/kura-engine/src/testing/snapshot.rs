@@ -1,5 +1,5 @@
-//! 文書のファズの、セッションの道の照合（段 10）：`EditSession` → `Engine::compile_snapshot` の計画が `compile` と同じか。
-//! 追記だけの配列を持つノードは、前半で開いて後半を追記し、差分の計画と差分の適用（`render_cached`）が全体と同じかも照らす。
+//! 文書のファズの、セッションの経路の照合（段 10）：`EditSession` → `Engine::compile_snapshot` の計画が `compile` と同じか。
+//! 追記だけの配列を持つノードは、前半で開いて後半を追記し、差分の計画と差分の適用（`render_cached`）が全体と同じかも照合する。
 
 use std::collections::BTreeMap;
 
@@ -12,7 +12,7 @@ use crate::render::{Engine, InputValue, Plan};
 use crate::session::{CommitMode, Edit, EditSession, HistoryLimits};
 use crate::testgen::InputGen;
 
-/// 計画の照らす中身（各ノードの推論・申告・鍵、出力の形、最後の使い手、手間）が同じか。違えば何が違うかの文言。
+/// 計画の照合する内容（各ノードの推論・申告・キー、出力の形、最後の利用側、計算コスト）が同じか。違えば何が違うかの文言。
 fn plan_difference(a: &Plan, b: &Plan) -> Option<String> {
     let ids = a.node_ids();
     if ids != b.node_ids() {
@@ -26,19 +26,19 @@ fn plan_difference(a: &Plan, b: &Plan) -> Option<String> {
             return Some(format!("ノード {} の申告", id.0));
         }
         if a.node_key(*id) != b.node_key(*id) {
-            return Some(format!("ノード {} の鍵", id.0));
+            return Some(format!("ノード {} のキー", id.0));
         }
         if a.released_after(i) != b.released_after(i) {
-            return Some(format!("ノード {} の最後の使い手", id.0));
+            return Some(format!("ノード {} の最後の利用側", id.0));
         }
     }
     if a.output_shapes() != b.output_shapes() || a.cost() != b.cost() {
-        return Some("出力の形か手間".into());
+        return Some("出力の形か計算コスト".into());
     }
     None
 }
 
-/// 差分の計画と全体の計画が同じか（作れたか・指摘・中身）。違えば `Internal`。
+/// 差分の計画と全体の計画が同じか（作れたか・指摘・内容）。違えば `Internal`。
 fn same_plans(
     what: &str,
     snap: &Result<Plan, Issues>,
@@ -53,12 +53,12 @@ fn same_plans(
     match why {
         None => Ok(()),
         Some(why) => Err(EngineError::Internal(format!(
-            "セッションの道の計画（{what}）が compile と違います：{why}"
+            "セッションの経路の計画（{what}）が compile と違います：{why}"
         ))),
     }
 }
 
-/// セッションの道の照合。開けない文書（形の誤りなど）は照らさない。
+/// セッションの経路の照合。開けない文書（形のエラーなど）は照合しない。
 pub(crate) fn check_snapshot(
     engine: &Engine,
     g: &Graph,
@@ -107,7 +107,7 @@ pub(crate) fn check_snapshot(
             let Ok(first) = engine.compile_snapshot(s.current(), &shapes, None) else {
                 continue;
             };
-            // 手間の大きな計画は描かない（1 回を速くする）
+            // 計算コストの大きな計画は描かない（1 回を速くする）
             if first.cost() > 1 << 22 {
                 continue;
             }
@@ -142,7 +142,7 @@ pub(crate) fn check_snapshot(
             let full = engine.compile(&s.current().to_graph(), &shapes);
             let next = engine.compile_snapshot(s.current(), &shapes, Some(&first));
             same_plans("追記", &next, &full)?;
-            // 移行した古い版（Migrated）への追記でノードの版が今の版へ上がった場合も、描画結果は元の文書 g と一致する
+            // 移行した古いバージョン（Migrated）への追記でノードのバージョンが今のバージョンへ上がった場合も、描画結果は元の文書 g と一致する
             let orig_full = engine.compile(g, &shapes);
             let (Ok(next), Ok(full), Ok(_)) = (next, orig_full, before) else {
                 continue;

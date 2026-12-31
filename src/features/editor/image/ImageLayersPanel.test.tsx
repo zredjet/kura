@@ -280,7 +280,7 @@ function makeLayerTree(layers: EditLayerSummaryDto[]): EditLayerTreeDto {
   };
 }
 
-/** テスト用の代表的な多層レイヤー木（基底画素＋クリップ調整＋マスク付き調整＋グループ＋子画像）。 */
+/** テスト用の代表的な多層レイヤーツリー（基底画素＋クリップ調整＋マスク付き調整＋グループ＋子画像）。 */
 function sampleLayerFixture(): { layers: EditLayerTreeDto; doc: EditorDoc } {
   const base = makeLayer(10, {
     kind: 'pixel',
@@ -421,7 +421,7 @@ describe('M22 段 6：layerTree 純粋関数', () => {
     expect(canToggleClip(layers, byId(30))).toBe(true);
     expect(canToggleClip(layers, byId(40))).toBe(false);
 
-    // canGroupLayers：同一鎖（30 と 40）は可、異鎖（30 と 50）は不可
+    // canGroupLayers：同一チェーン（30 と 40）は可、異チェーン（30 と 50）は不可
     expect(canGroupLayers(layers, [30, 40])).toBe(true);
     expect(canGroupLayers(layers, [30, 50])).toBe(false);
 
@@ -454,7 +454,7 @@ describe('M22 段 6：layerTree 純粋関数', () => {
     expect(canMergeDown(layers, byId(50), false)).toBe(false);
     expect(canMergeDown(layers, byId(20), false)).toBe(false);
     expect(canMergeDown(layers, byId(30), true)).toBe(false);
-    // canMergeLayers：同一鎖の画素・画像・独立グループ同士のみ可（調整・通過グループは不可）
+    // canMergeLayers：同一チェーンの画素・画像・独立グループ同士のみ可（調整・通過グループは不可）
     const mergeableTree = makeLayerTree([
       makeLayer(10, { kind: 'pixel', indexInChain: 0 }),
       makeLayer(11, { kind: 'image', indexInChain: 1 }),
@@ -477,7 +477,7 @@ describe('M22 段 6：layerTree 純粋関数', () => {
     expect(canMoveLayer(deepTree, 901, { type: 'group', node: 900 }, 0)).toBe(false);
   });
 
-  it('computeLayerDropTarget がグループ中央 into・同一鎖切り離し後 at・循環ブロックを計算する', () => {
+  it('computeLayerDropTarget がグループ中央 into・同一チェーン切り離し後 at・循環ブロックを計算する', () => {
     const { layers, doc } = sampleLayerFixture();
     const rows = buildVisibleLayerRows(layers, new Set(), doc);
     // rows: [0: 40(group), 1: 50(childImg), 2: 30(maskedAdj), 3: 20(clipAdj), 4: 10(base)]
@@ -548,7 +548,7 @@ describe('M22 段 6：layerTree 純粋関数', () => {
       at: 0,
       indicator: { rowIndex: idxBase, kind: 'before' },
     });
-    // ClippedBase(10) 上半分へ PassThroughGroup(30) は Clip 不可のため null（親鎖へワープしない）
+    // ClippedBase(10) 上半分へ PassThroughGroup(30) は Clip 不可のため null（親チェーンへワープしない）
     expect(computeLayerDropTarget(rows, tree, 30, idxBase, 0.2)).toBeNull();
     // Clip0(20) 自身を Base(10) 上半分へドラッグ → 既に Clip(10) index=0 のため noop (null) で上に飛び出さない
     expect(computeLayerDropTarget(rows, tree, 20, idxBase, 0.2)).toBeNull();
@@ -614,7 +614,7 @@ describe('M22 段 6：layerTree 純粋関数', () => {
   });
 });
 
-describe('M22 段 6：右パネル［レイヤー｜操作］・案 L4 フローティング編集面・レイヤー操作 UI', () => {
+describe('M22 段 6：右パネル［レイヤー｜操作］・案 L4 フローティング編集パネル・レイヤー操作 UI', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(layerThumbEdit).mockReset();
@@ -684,7 +684,7 @@ describe('M22 段 6：右パネル［レイヤー｜操作］・案 L4 フロー
     ).not.toBeInTheDocument();
   });
 
-  it('案 L4 フローティング編集面：調整＋マスクの WAI-ARIA タブ、ロック保護、× / Escape / ⌘I / ops タブ / 削除で自動クローズ、バナー退避属性', async () => {
+  it('案 L4 フローティング編集パネル：調整＋マスクの WAI-ARIA タブ、ロック保護、× / Escape / ⌘I / ops タブ / 削除で自動クローズ、バナー退避属性', async () => {
     const { layers } = await openSampleEditor({ layersUnfolded: true });
     render(
       <>
@@ -694,7 +694,7 @@ describe('M22 段 6：右パネル［レイヤー｜操作］・案 L4 フロー
       </>,
     );
 
-    // マスク付き調整レイヤー 30（「明るさ補正」）の編集ボタンをクリック → フローティング編集面が開く
+    // マスク付き調整レイヤー 30（「明るさ補正」）の編集ボタンをクリック → フローティング編集パネルが開く
     const editBtn = screen.getByRole('button', { name: t.layers.openEdit('明るさ補正') });
     fireEvent.click(editBtn);
     const floating = screen.getByLabelText(t.layers.floatingEditorLabel);
@@ -837,7 +837,7 @@ describe('M22 段 6：右パネル［レイヤー｜操作］・案 L4 フロー
     ).not.toBeInTheDocument();
     expect(within(select).getAllByRole('option')).toHaveLength(20);
 
-    // 合成モード変更で SetLayerBlend 1 手
+    // 合成モード変更で SetLayerBlend 1 操作
     fireEvent.change(select, { target: { value: 'screen' } });
     await waitFor(() =>
       expect(stepEdit).toHaveBeenCalledWith(
@@ -1627,7 +1627,7 @@ describe('M22 段 6：右パネル［レイヤー｜操作］・案 L4 フロー
     expect(check).toBeChecked();
   });
 
-  it('S-M2：調整レイヤー行クリックで案 L4 フローティング編集面が自動で開き、× で閉じた後の再クリックで再び開く', async () => {
+  it('S-M2：調整レイヤー行クリックで案 L4 フローティング編集パネルが自動で開き、× で閉じた後の再クリックで再び開く', async () => {
     await openSampleEditor({ layersUnfolded: true });
     render(
       <>
@@ -1636,10 +1636,10 @@ describe('M22 段 6：右パネル［レイヤー｜操作］・案 L4 フロー
       </>,
     );
 
-    // 初期選択はグループ 40 なので編集面は閉じている
+    // 初期選択はグループ 40 なので編集パネルは閉じている
     expect(screen.queryByLabelText(t.layers.floatingEditorLabel)).not.toBeInTheDocument();
 
-    // 調整レイヤー 30 の行をクリック → 自動で案 L4 編集面が開く
+    // 調整レイヤー 30 の行をクリック → 自動で案 L4 編集パネルが開く
     const row30Main = document.querySelector<HTMLButtonElement>(
       '[data-layer-item="30"] [data-layer-main]',
     )!;
@@ -1651,13 +1651,13 @@ describe('M22 段 6：右パネル［レイヤー｜操作］・案 L4 フロー
     fireEvent.click(screen.getByRole('button', { name: t.layers.closeFloatingEditor }));
     expect(screen.queryByLabelText(t.layers.floatingEditorLabel)).not.toBeInTheDocument();
 
-    // 同じ調整レイヤー 30 の行を再クリック → 再び案 L4 編集面が開く
+    // 同じ調整レイヤー 30 の行を再クリック → 再び案 L4 編集パネルが開く
     fireEvent.click(row30Main);
     expect(screen.getByLabelText(t.layers.floatingEditorLabel)).toBeInTheDocument();
     expect(useImageStore.getState().floatingEditor).toEqual({ layerId: 30, tab: 'adjust' });
   });
 
-  it('m1：LayerThumbnail は同一ノードの版進行中 Superseded で既存キャンバスを白紙化しない', async () => {
+  it('m1：LayerThumbnail は同一ノードのバージョン進行中 Superseded で既存キャンバスを白紙化しない', async () => {
     await openSampleEditor({ layersUnfolded: true });
     const clearRect = vi.fn();
     const getCtxSpy = vi

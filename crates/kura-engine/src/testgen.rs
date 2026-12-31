@@ -69,9 +69,9 @@ pub enum InputGen {
     Crop { base: Box<InputGen>, rect: IRect },
     /// 格子に並べたスプライトシート（Rgba8）。大きさは 横 `marginX + cols·cellW + (cols − 1)·gapX + padRight`・
     /// 縦 `marginY + rows·cellH + (rows − 1)·gapY + padBottom`。地は `background`（null は透明 [0,0,0,0]）。
-    /// セル（行ごとに左から番号を振る。`empty` の番号は描かない）の中身は、`full` ならセルいっぱい、そうでなければ
-    /// セルの縁の 1 画素を空けた矩形（幅 `max(⌊cellW/2⌋, 1)〜cellW − 2`・左端 1〜。セルの番号を流れにした ChaCha8 で
-    /// 決める。3 画素より小さいセルはいっぱい）。中身の色は画素の位置から決め（不透明。地の色と同じなら赤の 2 の位を
+    /// セル（行ごとに左から番号を振る。`empty` の番号は描かない）の内容は、`full` ならセルいっぱい、そうでなければ
+    /// セルの縁の 1 画素を空けた矩形（幅 `max(⌊cellW/2⌋, 1)〜cellW − 2`・左端 1〜。セルの番号をストリームにした ChaCha8 で
+    /// 決める。3 画素より小さいセルはいっぱい）。内容の色は画素の位置から決め（不透明。地の色と同じなら赤の 2 の位を
     /// 反転）、`full` でなければ矩形の縁を除く内側の 11 画素に 1 つほどを地のまま残す（穴）。
     SpriteSheet {
         cols: u32,
@@ -144,26 +144,26 @@ pub enum InputGen {
         clear: u32,
     },
     /// 画素を 1 つずつ書いた小さな画像（Rgba8）：`index`（行の順に w·h 個）は `colors`（ストレートの RGBA8）の番号。
-    /// 数が合わない・番号が範囲の外なら誤り。透明で RGB の違う画素など、ほかの作り方で作れない並びを書く。
+    /// 数が合わない・番号が範囲の外ならエラー。透明で RGB の違う画素など、ほかの作り方で作れない並びを書く。
     Pixels {
         w: u32,
         h: u32,
         colors: Vec<[u8; 4]>,
         index: Vec<u8>,
     },
-    /// 元の作り方の音声の、指定の位置の標本を NaN・±∞ にしたもの：`at` の（チャンネル, フレーム, 値）ごとに置き換える
-    /// （同じ位置は後のものが勝つ）。範囲の外の位置・音声でない元は誤り。レート・メタデータはそのまま。
+    /// 元の作り方の音声の、指定の位置のサンプルを NaN・±∞ にしたもの：`at` の（チャンネル, フレーム, 値）ごとに置き換える
+    /// （同じ位置は後のものが優先される）。範囲の外の位置・音声でない元はエラー。レート・メタデータはそのまま。
     NonFinite {
         base: Box<InputGen>,
         at: Vec<(u16, u64, NonFiniteSample)>,
     },
     /// 写真らしい合成の画像（Rgb8。ベンチの入力。整数だけで作る）：粗い格子（間隔 `max(16, ⌊長辺/6⌋)`）の色を双一次で
     /// 補間した大きな濃淡に、細かい格子（その 1/8。2 以上）の ±32 の揺らぎ、画素ごとの −6〜6 の雑音、縁のはっきりした
-    /// 12 個の円（色を −64〜64 ずらす）を足して 0〜255 に切る。格子の色と雑音は `splitmix64`、円は ChaCha8 で種から決める。
+    /// 12 個の円（色を −64〜64 ずらす）を足して 0〜255 に切る。格子の色と雑音は `splitmix64`、円は ChaCha8 でシードから決める。
     Photo { w: u32, h: u32, seed: u64 },
     /// ドット絵のスプライト（`fmt` は Rgba8 か Indexed8。色は 16 色のパレットで、0 番は透明）：各辺に透明な余白
-    /// （1〜max(1, ⌊辺/4⌋) 画素）を残した内側の楕円を、2〜4 画素の塊ごとに 1〜15 番の色で塗る（余白と塊の大きさは
-    /// ChaCha8、塊の色は `splitmix64` で種から決める）。Rgba8 はパレットの色（透明は [0,0,0,0]）。
+    /// （1〜max(1, ⌊辺/4⌋) 画素）を残した内側の楕円を、2〜4 画素のチャンクごとに 1〜15 番の色で塗る（余白とチャンクの大きさは
+    /// ChaCha8、チャンクの色は `splitmix64` でシードから決める）。Rgba8 はパレットの色（透明は [0,0,0,0]）。
     PixelSprite {
         w: u32,
         h: u32,
@@ -272,7 +272,7 @@ fn noise_raster(w: u32, h: u32, fmt: PixelFormat, seed: u64) -> Result<Raster, E
         palette,
         &crate::monitor::NoMonitor,
         |rect, out| {
-            // 行ごとの流れの中で x の位置へシークするので、タイルの分け方・並列によらず同じ中身になる
+            // 行ごとのストリームの中で x の位置へシークするので、タイルの分け方・並列によらず同じ内容になる
             let row_len = rect.w as usize * bpp;
             for (r, row) in out.chunks_exact_mut(row_len).enumerate() {
                 let mut rng = determinism::rng_stream(seed, rect.y as u64 + r as u64);
@@ -486,7 +486,7 @@ fn sprite_sheet(
     let w = u32::try_from(len(mx, cols, cw, gx, pr)).map_err(too_large)?;
     let h = u32::try_from(len(my, rows, ch, gy, pb)).map_err(too_large)?;
     let bg = background.unwrap_or([0, 0, 0, 0]);
-    // セルごとの中身の矩形（セルの中の座標）。描かないセルは None
+    // セルごとの内容の矩形（セルの中の座標）。描かないセルは None
     let rects: Vec<Option<(u32, u32, u32, u32)>> = (0..u64::from(cols) * u64::from(rows))
         .map(|n| {
             if empty.iter().any(|e| u64::from(*e) == n) {
@@ -1169,7 +1169,7 @@ mod tests {
     }
 
     /// ベンチの入力（写真・ドット絵）は凍結する：値のダイジェストが決めた値（どの機械・ubuntu の CI でも同じ）で、
-    /// スレッド数によらない。タイルの境（256）をまたぐ大きさで確かめる。
+    /// スレッド数によらない。タイルの境（256）をまたぐ大きさで確認する。
     #[test]
     fn bench_inputs_are_frozen() {
         let cases = [
@@ -1214,8 +1214,8 @@ mod tests {
         }
     }
 
-    /// 写真は Rgb8 で、濃淡・円の縁・雑音がある（どの行も同じ色ではない）。ドット絵は縁が透明で、中に不透明な塊がある。
-    /// Rgba8 と Indexed8 は同じ絵（Indexed8 のパレットの色を引くと Rgba8 になる）。ほかの形式は断る。
+    /// 写真は Rgb8 で、濃淡・円の縁・雑音がある（どの行も同じ色ではない）。ドット絵は縁が透明で、中に不透明なチャンクがある。
+    /// Rgba8 と Indexed8 は同じ画像（Indexed8 のパレットの色を引くと Rgba8 になる）。ほかの形式は拒否する。
     #[test]
     fn bench_inputs_have_the_described_shape() {
         let Value::Image(p) = (InputGen::Photo {
@@ -1378,7 +1378,7 @@ mod tests {
         );
     }
 
-    /// 画素を書いた画像：番号の色が行の順に並ぶ。数が合わない・番号が範囲の外は誤り。
+    /// 画素を書いた画像：番号の色が行の順に並ぶ。数が合わない・番号が範囲の外はエラー。
     #[test]
     fn pixels_are_written_as_given() {
         let g = InputGen::Pixels {
@@ -1415,8 +1415,8 @@ mod tests {
         }
     }
 
-    /// NaN・±∞ を置く：指定の位置だけが変わり（後のものが勝つ）、ほかの標本・レート・メタデータは元のまま。同じ記述なら
-    /// 同じ値（NaN は == で比べられないのでダイジェストで）。範囲の外・音声でない元は誤り。
+    /// NaN・±∞ を置く：指定の位置だけが変わり（後のものが優先される）、ほかのサンプル・レート・メタデータは元のまま。同じ記述なら
+    /// 同じ値（NaN は == で比べられないのでダイジェストで）。範囲の外・音声でない元はエラー。
     #[test]
     fn non_finite_samples_are_placed() {
         let base = InputGen::WithMeta {

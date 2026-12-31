@@ -1,15 +1,15 @@
 //! 試験用のダイナミクスの操作（M18 段 1。登録しない。docs/editing.md §18.8）：`test.dyn` v1 と、その状態の表の内部用の解析
 //! `test.dyn_state` v1。包絡線の部品（`audio::dynamics`）を状態の表に載せ、読み直す過去（先読み）・表示だけの系列（圧縮量）を、
-//! 実物の `audio.compress`（段 2）の前に確かめて測るためのもの。処理は `audio.compress` と同じ部品 `audio::dynamics::Machine`
+//! 実物の `audio.compress`（段 2）の前に確認して測るためのもの。処理は `audio.compress` と同じ部品 `audio::dynamics::Machine`
 //! で、引数を広く（格子・先読みのフレーム・入力に応じた release の定数・RMS の窓）取れる。
 //!
 //! - 組：M/S（2 チャンネルだけ）なら 2 チャンネルが 1 組で検出の信号は M・S、リンク（λ > 0）なら全チャンネルが 1 組、ほかは
 //!   チャンネルごと。
-//! - 検出の信号ごとに、食べた入力 x（M/S なら M・S）から s = サイドチェーンのフィルタ(x)（帰還型は s ← g₋₁·s）、
+//! - 検出の信号ごとに、消費した入力 x（M/S なら M・S）から s = サイドチェーンのフィルタ(x)（帰還型は s ← g₋₁·s）、
 //!   e = 検出(s)、組の e をリンクし、x_L = 曲線(dB(e))、y = 平滑(x_L)、g = 10^(−y/20)。dB と g は近似の log2・exp2 で、
-//!   e がニーの下端の倍率以下なら x_L = 0、y = 0 なら g = 1、release の尾は y < 1e-4 dB で 0（段 1 の実測で決めた形。
-//!   測った 4 つの形（毎標本 log10・pow／省く／近似／16 フレームの間引き）はコミット fc68d59 の `GainForm`）。
-//! - 出力 i（入力 i + L を食べたとき）= mix·(makeup·x(i)·g) + (1 − mix)·x(i)。x(i) は遅らせた入力で、読み直す過去
+//!   e がニーの下端の倍率以下なら x_L = 0、y = 0 なら g = 1、release の末尾は y < 1e-4 dB で 0（段 1 の実測で決めた形。
+//!   測った 4 つの形（毎サンプル log10・pow／省く／近似／16 フレームの間引き）はコミット fc68d59 の `GainForm`）。
+//! - 出力 i（入力 i + L を消費したとき）= mix·(makeup·x(i)·g) + (1 − mix)·x(i)。x(i) は遅らせた入力で、読み直す過去
 //!   （`Stateful::history` = L）から読む。M/S は M・S に掛けて L・R に戻す。系列 i = 0 − y（dB。検出の信号ごと）。
 //! - 状態は検出の信号ごとの (RMS の 2 乗平均, y, hold の残り, g₋₁, サイドチェーンの段の状態) で、表の解析の引数は状態に
 //!   効くもの（makeup・mix のほかすべて）。
@@ -48,7 +48,7 @@ pub const OP_ID: &str = "test.dyn";
 /// 表の解析の ID。
 pub const STATE_ID: &str = "test.dyn_state";
 
-/// 表を解いた回数（状態に効く引数の正規の JSON ごと）。測り（鎖の流し解きの数）とテストが使う。
+/// 表を解いた回数（状態に効く引数の正規の JSON ごと）。計測（チェーンのストリーミング求解の数）とテストが使う。
 static SOLVES: std::sync::Mutex<std::collections::BTreeMap<String, u64>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
@@ -124,7 +124,7 @@ pub struct DynStateParams {
     pub limit: bool,
     pub knee_db: f64,
     pub range_db: f64,
-    /// 帰還型（1 標本前の利得を検出の信号に掛ける）。
+    /// 帰還型（1 サンプル前の利得を検出の信号に掛ける）。
     pub feedback: bool,
     /// 表の格子（フレーム）。
     pub grid: u64,
@@ -312,7 +312,7 @@ impl DynParams {
 }
 
 impl DynParams {
-    /// `audio.compress` v1 の引数を写す（素朴な参照 [`reference`] で照らすため。M18 段 2）：RMS の窓・オプトの定数・リンク・
+    /// `audio.compress` v1 の引数をコピーする（素朴な参照 [`reference`] で照合するため。M18 段 2）：RMS の窓・オプトの定数・リンク・
     /// mix の割合・パンチの先読み 0・チャンネルが 2 でない M/S を、コンプの凍結した扱いのとおりに。hold は参照の切り捨て
     /// （⌊hold/1,000 × rate⌋）で数えるので、コンプの ⌊hold·rate/1,000⌋ と同じフレームになる値だけで使う。
     pub fn of_compress(
@@ -469,7 +469,7 @@ impl Analysis for DynState {
 pub struct TestDynOp;
 
 impl TestDynOp {
-    /// 核（表を申告して受け取る。何も変えない引数は `Identity`）。
+    /// カーネル（表を申告して受け取る。何も変えない引数は `Identity`）。
     fn kernel(
         p: &DynParams,
         input: &Value,
@@ -483,7 +483,7 @@ impl TestDynOp {
         if table.non_finite() {
             cx.warn(Issue::warning(
                 IssueCode::NonFiniteSamples,
-                "NaN・∞ の標本を 0 として検出し、その位置は元の値のまま出しました",
+                "NaN・∞ のサンプルを 0 として検出し、その位置は元の値のまま出しました",
             ));
         }
         let m = machine(
@@ -766,7 +766,7 @@ impl Op for TestDynOp {
                     ],
                 },
             ),
-            // 衝撃のあとの無音：release の尾が境（1e-4 dB）で 0 に落ち、次の衝撃でまた圧縮する（格子をまたいで）
+            // 衝撃のあとの無音：release の末尾が境（1e-4 dB）で 0 に落ち、次の衝撃でまた圧縮する（格子をまたいで）
             ex(
                 "release-tail-snaps",
                 DynParams {
@@ -796,8 +796,8 @@ impl Op for TestDynOp {
 /// 出力の平面と系列の平面の組（[`reference`] の戻り値）。
 pub type Planes2 = (Vec<Vec<f32>>, Vec<Vec<f32>>);
 
-/// 素朴な参照（テストの正）：全体を先頭から順に 1 標本ずつ流す。`audio::state`・`audio::dynamics` を使わない（サイドチェーン
-/// の段は `audio.eq` と同じ DF-I、係数は `sidechain_sections`）。有限でない入力は 0 として食べ、出力のその位置は元の値。
+/// 素朴な参照（テストの正）：全体を先頭から順に 1 サンプルずつ流す。`audio::state`・`audio::dynamics` を使わない（サイドチェーン
+/// の段は `audio.eq` と同じ DF-I、係数は `sidechain_sections`）。有限でない入力は 0 として処理し、出力のその位置は元の値。
 /// 戻り値は（出力の平面, 系列の平面（組 k の i 本目は k·w + i））。
 #[allow(clippy::too_many_lines)]
 pub fn reference(p: &DynParams, a: &Audio) -> Result<Planes2, EngineError> {
@@ -916,7 +916,7 @@ pub fn reference(p: &DynParams, a: &Audio) -> Result<Planes2, EngineError> {
                     }
                 };
             }
-            // M/S の組にはリンクを当てない（ADR-244）
+            // M/S の組にはリンクを適用しない（ADR-244）
             if p.link > 0.0 && w >= 2 && !ms {
                 let mut top = 0.0f64;
                 for v in &e {
@@ -1026,8 +1026,8 @@ mod tests {
         StatefulKernel::new(Arc::new(m), p.grid, Arc::new(t), a.clone()).unwrap()
     }
 
-    /// 全例（何も変えない例を除く）の核の出力と系列が、素朴な参照とビット一致（全体を 1 度に・7 フレームずつ逆順に）。
-    /// 圧縮が掛かっている（系列が 0 でない所がある）。
+    /// 全例（何も変えない例を除く）のカーネルの出力と系列が、素朴な参照とビット一致（全体を 1 度に・7 フレームずつ逆順に）。
+    /// 圧縮が掛かっている（系列が 0 でない部分がある）。
     #[test]
     fn examples_match_the_reference() {
         for ex in TestDynOp::examples() {
@@ -1052,7 +1052,7 @@ mod tests {
                 "{} 圧縮が掛かっていない",
                 ex.name
             );
-            // 7 フレームずつ逆順（覚えの使えない道）。長い例は格子とチャンクの境の前後 42 フレームずつ
+            // 7 フレームずつ逆順（キャッシュの使えない経路）。長い例は格子とチャンクの境の前後 42 フレームずつ
             let s = k.series_width();
             let lanes = a.channels() / k.lane_width();
             let mut back = vec![vec![f32::NAN; a.frames()]; lanes * s];
@@ -1098,8 +1098,8 @@ mod tests {
         }
     }
 
-    /// 同じ核で、続く区間を音（`render_lane`）と系列（`render_series`）で交互に描いても参照と同じ（2 つが続きの覚えを分け合う
-    /// 道。区間の長さは格子をまたぐ 997 フレーム）。
+    /// 同じカーネルで、続く区間を音（`render_lane`）と系列（`render_series`）で交互に描いても参照と同じ（2 つが続きのキャッシュを分け合う
+    /// 経路。区間の長さは格子をまたぐ 997 フレーム）。
     #[test]
     fn audio_and_series_share_the_memo() {
         for ex in TestDynOp::examples() {
@@ -1213,7 +1213,7 @@ mod tests {
         }
     }
 
-    /// 近似の対数の形は、正確な式（毎標本 `math` の log10・pow。参照の中で書き直す）と出力の差が小さい（1e-4 dB の近似）。
+    /// 近似の対数の形は、正確な式（毎サンプル `math` の log10・pow。参照の中で書き直す）と出力の差が小さい（1e-4 dB の近似）。
     #[test]
     fn the_approximate_form_is_close_to_the_exact_form() {
         let a = audio(
@@ -1234,7 +1234,7 @@ mod tests {
             ..DynParams::of(&DynStateParams::default())
         };
         let (got, ys) = reference(&p, &a).unwrap();
-        // 正確な式で同じ流れを書き直す（ピーク・独立・先読みなし・サイドチェーンなし）
+        // 正確な式で同じストリームを書き直す（ピーク・独立・先読みなし・サイドチェーンなし）
         let c = crate::audio::dynamics::Curve::new(p.threshold_db, p.ratio, p.knee_db, p.range_db);
         let s = crate::audio::dynamics::Smoother::new(
             p.attack_ms / 1_000.0,
@@ -1260,7 +1260,7 @@ mod tests {
         assert!(ys[0].iter().any(|y| *y < -1.0));
     }
 
-    /// M/S は 2 チャンネルだけ、サイドチェーンのバンドの誤りは推論で断る。何も変えない引数は申告しない。
+    /// M/S は 2 チャンネルだけ、サイドチェーンのバンドのエラーは推論で拒否する。何も変えない引数は申告しない。
     #[test]
     fn inference_refuses_bad_shapes() {
         let mono = Shape::Audio {

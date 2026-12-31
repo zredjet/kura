@@ -41,7 +41,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// 記述（表の頭書きに書く）。
+    /// 記述（表のヘッダに書く）。
     pub fn describe(self) -> &'static str {
         match self {
             Kind::Sine1k => "正弦 1 kHz、−6 dBFS",
@@ -61,13 +61,15 @@ impl Kind {
             Kind::Music => {
                 "キック・ベース・和音（倍音 10 本）・ハイハット（雑音の微分）の 120 BPM のループ、ピーク −3 dBFS"
             }
-            Kind::SfxClick => "クリック：2 ms の雑音の破裂と 3 kHz の響き（τ 8 ms）、0 標本目から",
+            Kind::SfxClick => {
+                "クリック：2 ms の雑音の破裂と 3 kHz の響き（τ 8 ms）、0 サンプル目から"
+            }
             Kind::SfxBlip => {
                 "ブリップ：奇数倍音の矩形に近い波 880 Hz → 1,320 Hz（60 ms で切り替え）、線形に消える"
             }
             Kind::SfxCoin => "コイン：B5（80 ms）→ E6（減衰）、倍音 3 本",
             Kind::SfxHit => {
-                "打撃：120 → 50 Hz に下がる低い音（τ 60 ms）と雑音（τ 20 ms）、0 標本目から"
+                "打撃：120 → 50 Hz に下がる低い音（τ 60 ms）と雑音（τ 20 ms）、0 サンプル目から"
             }
             Kind::SfxZap => "ザップ：4 kHz → 200 Hz の指数の下降、30 Hz の振幅の揺れ、減衰",
             Kind::SfxWhoosh => {
@@ -76,7 +78,7 @@ impl Kind {
         }
     }
 
-    /// 乱数の種に混ぜる名前（レート・チャンネルによらない）。
+    /// 乱数のシードに混ぜる名前（レート・チャンネルによらない）。
     fn key(self) -> &'static str {
         match self {
             Kind::Sine1k => "sine1k",
@@ -145,7 +147,7 @@ pub fn default_set() -> Vec<Spec> {
     v
 }
 
-/// 乱数の種（全体の種と種類の名前から。レート・チャンネルによらない）。
+/// 乱数のシード（全体のシードと種類の名前から。レート・チャンネルによらない）。
 fn seed_of(seed: u64, kind: Kind) -> u64 {
     use kura_engine::determinism::{fnv1a64, splitmix64};
     splitmix64(seed ^ fnv1a64(kind.key().as_bytes()))
@@ -165,7 +167,7 @@ fn gauss(rng: &mut ChaCha8Rng) -> f64 {
 
 /// 減衰する倍音の音（gen.py の `note` と同じ形：2 ms の立ち上がり、倍音 k は exp(−t·decay·(1 + 0.3k)) で減る）。
 fn note(f0: f64, len: usize, fs: f64, partials: &[f64], decay: f64, inharm: f64) -> Vec<f64> {
-    // （倍音の周波数, 振幅, 減衰の速さ）。20 kHz・ナイキストを超える倍音から先は使わない、振幅 0 は飛ばす
+    // （倍音の周波数, 振幅, 減衰の速さ）。20 kHz・ナイキストを超える倍音から先は使わない、振幅 0 はスキップする
     let mut parts = Vec::new();
     for (k, &a) in partials.iter().enumerate() {
         let k = (k + 1) as f64;
@@ -570,10 +572,10 @@ pub fn wav16(rate: u32, planes: &[Vec<i16>]) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    /// 同じ記述と種なら同じ値。種を変えると雑音の入る音だけ変わる。長さ・チャンネル・ピークが記述どおり。
+    /// 同じ記述とシードなら同じ値。シードを変えると雑音の入る音だけ変わる。長さ・チャンネル・ピークが記述どおり。
     #[test]
     fn deterministic_and_as_described() {
-        // デバッグのビルドで速く回すため、長い音は 0.5 秒に縮めて確かめる（作り方は長さによらない）
+        // デバッグのビルドで速く回すため、長い音は 0.5 秒に縮めて確認する（作り方は長さによらない）
         for s in default_set() {
             let s = Spec {
                 seconds: s.seconds.min(0.5),
@@ -601,7 +603,7 @@ mod tests {
                     | Kind::SfxWhoosh
             );
             assert_eq!(a != generate(&s, 2), noisy, "{}", s.name);
-            // 短い効果音は 0 標本目から鳴る（最初の 1 ms に音がある。風切りは Hann の包絡で立ち上がる）
+            // 短い効果音は 0 サンプル目から鳴る（最初の 1 ms に音がある。風切りは Hann の包絡で立ち上がる）
             if s.seconds < 1.0 && s.kind != Kind::SfxWhoosh {
                 let ms = (s.rate / 1000) as usize;
                 assert!(a[0][..ms].iter().any(|v| v.abs() > 100), "{}", s.name);
@@ -622,7 +624,7 @@ mod tests {
         assert_eq!(a[0][0], 0);
     }
 
-    /// WAV の頭と中身。
+    /// WAV の先頭と内容。
     #[test]
     fn wav_layout() {
         let w = wav16(48_000, &[vec![1, -2], vec![3, 4]]);

@@ -1,25 +1,25 @@
 //! 状態を運ぶ音声の操作の部品（M17 段 1。docs/editing.md §18.1・§18.2、ADR-231 (1)）。
 //!
-//! IIR・包絡線のように過去の全標本に依る操作は、そのままでは「どの区間も単独で描けて、切り方によらず同じ値」（§5.3・E18）
-//! の核に載らない。次の形で載せる。
+//! IIR・包絡線のように過去の全サンプルに依る操作は、そのままでは「どの区間も単独で描けて、切り方によらず同じ値」（§5.3・E18）
+//! のカーネルに載らない。次の形で載せる。
 //!
-//! - **正は先頭から順に流した値**（状態は f64、標本ごと）。処理は [`Stateful`]：組（状態を分け合うチャンネルの並び）ごとに
-//!   状態を運んで入力を食べ、出力を書く。出力 i は入力 i + after（先読み）を食べたときに出る。入力の外（終わりの後ろ）は 0。
-//! - **状態の表**（[`StateTable`]）：格子 G ごとの状態 S_kG（入力 [0, kG + after) を食べたあとの状態。k = 0..⌈n/G⌉）と、
-//!   有限でない標本があったか。操作が申告する内部用の解析の結果にする（`audio.normalize` が `audio.loudness_gating` を
-//!   申告するのと同じ形。§11.2）。正規の形は決めたバイナリ `kura-state` 版 1（[`StateTable::to_canonical`]）。表は
-//!   [`TableBuilder`] で頭から順に流して作る（`Analysis::run` も `Analysis::stream` も同じ実装）。
-//! - **表から区間を描く核**（[`StatefulKernel`]）：区間 [a, b) を、格子 ⌊a/G⌋·G の表の状態から入力を食べて進め、格子を
-//!   またぐたびに表の次の状態に読み替える（続けて流さない）。核の値は「表と入力」だけの関数になるので、区間の切り方・
-//!   スケジュールによらず、偽の表（E26）でも同じ。組ごとに「直前に描いた終わりと状態」を覚え（値に効かない覚え）、同じ格子の
-//!   区間の中なら続きから流す（E18 の 1・7 フレームずつの描画を現実的な時間にする）。覚えの錠は入力を読む間・計算の間は
+//! - **正は先頭から順に流した値**（状態は f64、サンプルごと）。処理は [`Stateful`]：組（状態を分け合うチャンネルの並び）ごとに
+//!   状態を運んで入力を消費し、出力を書く。出力 i は入力 i + after（先読み）を消費したときに出る。入力の外（終わりの後ろ）は 0。
+//! - **状態の表**（[`StateTable`]）：格子 G ごとの状態 S_kG（入力 [0, kG + after) を消費したあとの状態。k = 0..⌈n/G⌉）と、
+//!   有限でないサンプルがあったか。操作が申告する内部用の解析の結果にする（`audio.normalize` が `audio.loudness_gating` を
+//!   申告するのと同じ形。§11.2）。正規の形は決めたバイナリ `kura-state` バージョン 1（[`StateTable::to_canonical`]）。表は
+//!   [`TableBuilder`] で先頭から順に流して作る（`Analysis::run` も `Analysis::stream` も同じ実装）。
+//! - **表から区間を描くカーネル**（[`StatefulKernel`]）：区間 [a, b) を、格子 ⌊a/G⌋·G の表の状態から入力を消費して進め、格子を
+//!   またぐたびに表の次の状態に読み替える（続けて流さない）。カーネルの値は「表と入力」だけの関数になるので、区間の切り方・
+//!   スケジュールによらず、ダミーの表（E26）でも同じ。組ごとに「直前に描いた終わりと状態」をキャッシュ（値に効かないキャッシュ）、同じ格子の
+//!   区間の中なら続きから流す（E18 の 1・7 フレームずつの描画を現実的な時間にする）。キャッシュのロックは入力を読む間・計算の間は
 //!   持たない（取り出して、成功したときだけ書き戻す）。
-//! - 有限でない入力（NaN・±∞）は 0 として食べ、出力のその位置は元の値（ビット列のまま）を出す。表は有限でない標本が
-//!   あったかを持ち、操作は核を作るときに警告する（核は警告を返さないので、描いた区間によらない形にする）。
+//! - 有限でない入力（NaN・±∞）は 0 として処理し、出力のその位置は元の値（ビット列のまま）を出す。表は有限でないサンプルが
+//!   あったかを持ち、操作はカーネルを作るときに警告する（カーネルは警告を返さないので、描いた区間によらない形にする）。
 //! - 状態の NaN は 1 つのビット列（[`CANONICAL_NAN`]）に揃える（表に書くとき。流す側も揃えた状態から続ける）。入力は
-//!   有限に替えてから食べるので、状態が NaN になるのは不安定・桁あふれのときだけ。
-//! - 格子 G は表の正規の形の一部として凍結する値（実物の操作は [`STATE_GRID`]。変えるなら解析と操作の版を上げる）。
-//!   `AUDIO_CHUNK` の倍数であることに頼らない（試験の操作は格子を引数で選んで、揃わない格子を確かめる）。
+//!   有限に替えてから消費するので、状態が NaN になるのは不安定・桁あふれのときだけ。
+//! - 格子 G は表の正規の形の一部として凍結する値（実物の操作は [`STATE_GRID`]。変えるなら解析と操作のバージョンを上げる）。
+//!   `AUDIO_CHUNK` の倍数であることに頼らない（試験の操作は格子を引数で選んで、揃わない格子を確認する）。
 
 use std::sync::{Arc, Mutex};
 
@@ -32,33 +32,33 @@ use crate::error::EngineError;
 use crate::shape::{Dim, Shape};
 use crate::value::{AUDIO_CHUNK, Audio, Value};
 
-/// 実物の操作の状態の表の格子（フレーム。凍結）。`AUDIO_CHUNK` と同じ値にして、チャンクに揃った範囲の描画で核の助走を
+/// 実物の操作の状態の表の格子（フレーム。凍結）。`AUDIO_CHUNK` と同じ値にして、チャンクに揃った範囲の描画でカーネルの助走を
 /// 0 にする（docs/editing.md §18.9 の段 1 の決定）。値が同じことには頼らない。
 pub const STATE_GRID: u64 = 65_536;
 
 /// 状態の NaN を揃えるビット列（quiet NaN、符号なし）。
 pub const CANONICAL_NAN: u64 = 0x7FF8_0000_0000_0000;
 
-/// 組 1 つの状態の語の数の上限（表の読み手が断る大きさ）。先読みの列は状態に持たず、入力を読み直す（[`Stateful::history`]。
+/// 組 1 つの状態の語の数の上限（表のリーダーが拒否する大きさ）。先読みの列は状態に持たず、入力を読み直す（[`Stateful::history`]。
 /// M18 段 1）。
 pub const MAX_STATE_LEN: usize = 1 << 20;
 
-/// 正規の形の頭の印。
+/// 正規の形の先頭のマジックナンバー。
 const MAGIC: &[u8; 8] = b"KURASTAT";
-/// 正規の形の版。
+/// 正規の形のバージョン。
 const FORMAT_VERSION: u32 = 1;
-/// ヘッダの長さ（印 8・版 4・旗 4・格子 8・長さ 8・先読み 8・組の数 4・状態の語の数 4・格子の数 8）。
+/// ヘッダの長さ（マジックナンバー 8・バージョン 4・フラグ 4・格子 8・長さ 8・先読み 8・組の数 4・状態の語の数 4・格子の数 8）。
 pub const HEADER_BYTES: usize = 56;
-/// 旗：有限でない標本があった。
+/// フラグ：有限でないサンプルがあった。
 const FLAG_NON_FINITE: u32 = 1;
-/// 入力を読んで食べる区切り（フレーム。値に効かない）。M18 段 3 で 4,096 から 16,384 にした（リミッターの `run` は呼ぶたびに
-/// 先読みの 2 倍ほどの窓を数え直すので、先読み 20 ms・48 kHz の 5 分では 4,096 ずつだと手間が約 1.2 倍（1.38 秒と 1.14 秒）
+/// 入力を読んで消費する区切り（フレーム。値に効かない）。M18 段 3 で 4,096 から 16,384 にした（リミッターの `run` は呼ぶたびに
+/// 先読みの 2 倍ほどの窓を数え直すので、先読み 20 ms・48 kHz の 5 分では 4,096 ずつだと計算コストが約 1.2 倍（1.38 秒と 1.14 秒）
 /// だった）。`run` に渡す長さの上限で、操作の作業領域の見積もりにも使う。
 pub(crate) const BLOCK: usize = 16_384;
 
-/// 処理に渡す入力の窓（組のチャンネルの順の平面。M18 段 1）。どの平面も [pos − past, pos + m) の標本で、処理は後ろの m 個
-/// （[pos, pos + m)）を食べ、前の past 個（読み直した過去）は読むだけ。past は処理の [`Stateful::history`]。0 より前の位置と
-/// 有限でない標本は 0 にしてある。
+/// 処理に渡す入力の窓（組のチャンネルの順の平面。M18 段 1）。どの平面も [pos − past, pos + m) のサンプルで、処理は後ろの m 個
+/// （[pos, pos + m)）を消費し、前の past 個（読み直した過去）は読むだけ。past は処理の [`Stateful::history`]。0 より前の位置と
+/// 有限でないサンプルは 0 にしてある。
 #[derive(Clone, Copy)]
 pub struct Feed<'a> {
     planes: &'a [&'a [f32]],
@@ -80,12 +80,12 @@ impl<'a> Feed<'a> {
         })
     }
 
-    /// 食べる標本の数（m）。
+    /// 消費するサンプルの数（m）。
     pub fn len(&self) -> usize {
         self.len
     }
 
-    /// 食べる標本がないか。
+    /// 消費するサンプルがないか。
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
@@ -100,17 +100,17 @@ impl<'a> Feed<'a> {
         self.past
     }
 
-    /// 組のチャンネル `c` の食べる標本（[pos, pos + m)）。
+    /// 組のチャンネル `c` の消費するサンプル（[pos, pos + m)）。
     pub fn eaten(&self, c: usize) -> &'a [f32] {
         self.planes.get(c).map_or(&[], |p| &p[self.past..])
     }
 
-    /// 組のチャンネル `c` の過去を含む平面（[pos − past, pos + m)。添字 past + t が食べる標本 t、past + t − d が d 前の標本）。
+    /// 組のチャンネル `c` の過去を含む平面（[pos − past, pos + m)。添字 past + t が消費するサンプル t、past + t − d が d 前のサンプル）。
     pub fn with_past(&self, c: usize) -> &'a [f32] {
         self.planes.get(c).map_or(&[], |p| p)
     }
 
-    /// 組のチャンネル `c` の、食べる t 番目の標本より `d` 前の標本（窓の外（d が past + t より大きい・t が m 以上・c が幅以上）
+    /// 組のチャンネル `c` の、消費する t 番目のサンプルより `d` 前のサンプル（窓の外（d が past + t より大きい・t が m 以上・c が幅以上）
     /// は 0）。
     pub fn back(&self, c: usize, t: usize, d: usize) -> f32 {
         (self.past + t)
@@ -121,7 +121,7 @@ impl<'a> Feed<'a> {
     }
 }
 
-/// 処理が書く出力（M18 段 1）。`audio` は t 番目の入力を食べたときの出力（位置 pos + t − after）を組のチャンネルの順に、
+/// 処理が書く出力（M18 段 1）。`audio` は t 番目の入力を消費したときの出力（位置 pos + t − after）を組のチャンネルの順に、
 /// `series` は同じ位置の表示だけの系列（組の [`Stateful::series`] 本）を書く。どれも長さ m。None は書かない（表を作るときは
 /// どちらも None）。
 pub struct Outs<'o, 'p> {
@@ -149,12 +149,12 @@ pub trait Stateful: Send + Sync {
     fn lane_width(&self) -> usize;
     /// 組 1 つの状態の f64 の数（どの組も同じ。[`MAX_STATE_LEN`] 以下）。
     fn state_len(&self) -> usize;
-    /// 先読み（フレーム）。出力 i は入力 i + after を食べたときに出る。
+    /// 先読み（フレーム）。出力 i は入力 i + after を消費したときに出る。
     fn after(&self) -> u64;
-    /// 読み直す過去（フレーム。M18 段 1）：`run` が、食べる位置より前のこの長さの入力を読める（[`Feed`]）。遅らせた入力
-    /// （先読みの列）は状態に持たず、ここから読む。核は格子の頭 kG + after からこの長さ戻った kG + after − history 以降を
-    /// 読むので、`after` を超える分（lead = history − after）は届く範囲 `Aligned` の `lead` で申告する（M18 段 3 で
-    /// 「after 以下」の約束を外した。リミッターの箱の平均が出力より前の入力を読む。ADR-245）。既定 0。
+    /// 読み直す過去（フレーム。M18 段 1）：`run` が、消費する位置より前のこの長さの入力を読める（[`Feed`]）。遅らせた入力
+    /// （先読みの列）は状態に持たず、ここから読む。カーネルは格子の先頭 kG + after からこの長さ戻った kG + after − history 以降を
+    /// 読むので、`after` を超える部分（lead = history − after）は届く範囲 `Aligned` の `lead` で申告する（M18 段 3 で
+    /// 「after 以下」の規約を外した。リミッターのボックスの平均が出力より前の入力を読む。ADR-245）。既定 0。
     fn history(&self) -> u64 {
         0
     }
@@ -162,17 +162,17 @@ pub trait Stateful: Send + Sync {
     fn series(&self) -> usize {
         0
     }
-    /// 組 `lane` の初めの状態（入力を何も食べていない状態）を `st` に書く。
+    /// 組 `lane` の初めの状態（入力を何も消費していない状態）を `st` に書く。
     fn init(&self, lane: usize, st: &mut [f64]);
-    /// 組 `lane` の入力の窓（食べる標本は絶対位置 `pos` から m 個。[`Feed`]）を食べて状態 `st` を進め、`out` の書く先
-    /// （[`Outs`]）に t 番目の入力を食べたときの出力・系列（位置 pos + t − after）を書く。区切り方によらない（[p, q) と
-    /// [q, r) に分けて呼んでも、[p, r) を 1 度に呼んでも同じ状態・出力・系列）。状態の進み方は `out` に何を頼んだか（なし・
-    /// 音・系列・両方）によらない（表の作り手は何も書かせずに流し、核は音と系列で続きの覚えを分け合う。出力によって状態を
-    /// 変える処理は、この約束の外）。
+    /// 組 `lane` の入力の窓（消費するサンプルは絶対位置 `pos` から m 個。[`Feed`]）を消費して状態 `st` を進め、`out` の書く先
+    /// （[`Outs`]）に t 番目の入力を消費したときの出力・系列（位置 pos + t − after）を書く。区切り方によらない（[p, q) と
+    /// [q, r) に分けて呼んでも、[p, r) を 1 度に呼んでも同じ状態・出力・系列）。状態の進み方は `out` に何を要求したか（なし・
+    /// 音・系列・両方）によらない（表の生成側は何も書かせずにストリーミング、カーネルは音と系列で続きのキャッシュを分け合う。出力によって状態を
+    /// 変える処理は、この規約の外）。
     fn run(&self, lane: usize, st: &mut [f64], pos: u64, input: &Feed<'_>, out: &mut Outs<'_, '_>);
 }
 
-/// 組の数（チャンネルの数 ÷ 幅。幅が 0・割り切れない・状態が大きすぎる・過去が usize に収まらなければ内部の誤り）。
+/// 組の数（チャンネルの数 ÷ 幅。幅が 0・割り切れない・状態が大きすぎる・過去が usize に収まらなければ内部エラー）。
 fn lane_count(m: &dyn Stateful) -> Result<usize, EngineError> {
     let (c, w) = (m.channels(), m.lane_width());
     if w == 0
@@ -190,7 +190,7 @@ fn lane_count(m: &dyn Stateful) -> Result<usize, EngineError> {
     Ok(c / w)
 }
 
-/// 処理の過去の長さ（`lane_count` で確かめたあとに使う）。
+/// 処理の過去の長さ（`lane_count` で確認したあとに使う）。
 fn past_of(m: &dyn Stateful) -> usize {
     usize::try_from(m.history()).unwrap_or(0)
 }
@@ -209,7 +209,7 @@ pub fn grid_count(frames: u64, grid: u64) -> u64 {
     frames.div_ceil(grid.max(1))
 }
 
-/// 状態の表（docs/editing.md §18.1）：格子 G ごとの状態と、有限でない標本があったか。等しさは状態のビット列で比べる
+/// 状態の表（docs/editing.md §18.1）：格子 G ごとの状態と、有限でないサンプルがあったか。等しさは状態のビット列で比べる
 /// （NaN も同じビット列なら等しい）。
 #[derive(Debug, Clone)]
 pub struct StateTable {
@@ -271,7 +271,7 @@ impl StateTable {
         grid_count(self.frames, self.grid)
     }
 
-    /// 入力に有限でない標本（NaN・±∞）があったか。
+    /// 入力に有限でないサンプル（NaN・±∞）があったか。
     pub fn non_finite(&self) -> bool {
         self.non_finite
     }
@@ -293,7 +293,7 @@ impl StateTable {
             .ok_or_else(|| EngineError::Internal("状態の表が短すぎます".into()))
     }
 
-    /// 偽の値を作る（E26 の `Perturb::Typed`。テストの補助）：状態の語を `f` で書き換え、旗を `non_finite` にした表。
+    /// ダミーの値を作る（E26 の `Perturb::Typed`。テストの補助）：状態の語を `f` で書き換え、フラグを `non_finite` にした表。
     pub fn perturbed(&self, f: impl Fn(f64) -> f64, non_finite: bool) -> Self {
         let mut t = self.clone();
         for x in &mut t.states {
@@ -317,7 +317,7 @@ pub fn table_bytes(frames: u64, grid: u64, lanes: u64, state_len: u64) -> Option
 impl AnalysisOutput for StateTable {
     const ENCODING: Encoding = Encoding::Binary;
 
-    /// `kura-state` 版 1（リトルエンディアン）：印 `KURASTAT`・版 u32・旗 u32（1 = 有限でない標本があった）・格子 u64・
+    /// `kura-state` バージョン 1（リトルエンディアン）：マジックナンバー `KURASTAT`・バージョン u32・フラグ u32（1 = 有限でないサンプルがあった）・格子 u64・
     /// 長さ u64・先読み u64・組の数 u32・状態の語の数 u32・格子の数 u64、続けて格子 k・組 l の状態の f64（格子が外）。
     /// NaN は [`CANONICAL_NAN`] に揃える。
     fn to_canonical(&self) -> Result<Vec<u8>, EngineError> {
@@ -361,8 +361,8 @@ impl AnalysisOutput for StateTable {
         Ok(out)
     }
 
-    /// 外から来たバイト列として読む（壊れていれば `Decode`。panic しない）。印・版・知らない旗・格子 0・格子の数・長さの
-    /// 食い違い・揃っていない NaN（正規でない形）を断る。
+    /// 外から来たバイト列として読む（壊れていれば `Decode`。panic しない）。マジックナンバー・バージョン・未知のフラグ・格子 0・格子の数・長さの
+    /// 食い違い・揃っていない NaN（正規でない形）を拒否する。
     fn from_canonical(bytes: &[u8]) -> Result<Self, EngineError> {
         let bad = |m: &str| EngineError::Decode {
             codec: "kura-state".into(),
@@ -377,14 +377,14 @@ impl AnalysisOutput for StateTable {
             u64::from_le_bytes(b)
         };
         if &head[..8] != MAGIC {
-            return Err(bad("印が違います"));
+            return Err(bad("マジックナンバーが違います"));
         }
         if u32_at(8) != FORMAT_VERSION {
-            return Err(bad("版が違います"));
+            return Err(bad("バージョンが違います"));
         }
         let flags = u32_at(12);
         if flags & !FLAG_NON_FINITE != 0 {
-            return Err(bad("知らない旗があります"));
+            return Err(bad("未知のフラグがあります"));
         }
         let (grid, frames, after) = (u64_at(16), u64_at(24), u64_at(32));
         let (lanes, state_len, entries) = (u32_at(40), u32_at(44), u64_at(48));
@@ -430,24 +430,24 @@ struct LaneBuild {
     entries: Vec<f64>,
     /// 書いた格子の数。
     written: u64,
-    /// 組のチャンネルごとの、食べた所の直前の過去（長さ past。有限でない標本は 0。作業領域で表には入れない）。
+    /// 組のチャンネルごとの、消費した位置の直前の過去（長さ past。有限でないサンプルは 0。作業領域で表には入れない）。
     tail: Vec<Vec<f32>>,
 }
 
-/// 状態の表を頭から順に流して作る（`Analysis::run` と `Analysis::stream` が使う）。組は `par_blocks` で並べる。
+/// 状態の表を先頭から順に流して作る（`Analysis::run` と `Analysis::stream` が使う）。組は `par_blocks` で並べる。
 pub struct TableBuilder {
     machine: Arc<dyn Stateful>,
     grid: u64,
     /// 長さ（決まった形）か上限（上限の形）。
     frames: Dim,
-    /// 食べた入力の数。
+    /// 消費した入力の数。
     consumed: u64,
     non_finite: bool,
     lanes: Vec<Mutex<LaneBuild>>,
 }
 
 impl TableBuilder {
-    /// 作り手を作る（`frames` は入力の長さか上限。チャンネルの数は処理のもの）。
+    /// 生成側を作る（`frames` は入力の長さか上限。チャンネルの数は処理のもの）。
     pub fn new(machine: Arc<dyn Stateful>, grid: u64, frames: Dim) -> Result<Self, EngineError> {
         let lanes = lane_count(machine.as_ref())?;
         let grid = grid.max(1);
@@ -513,7 +513,7 @@ impl TableBuilder {
         b.finish_at(n, cx)
     }
 
-    /// フレーム `start` からの全チャンネルの標本を食べる（頭から順に、重ならず）。
+    /// フレーム `start` からの全チャンネルのサンプルを消費する（先頭から順に、重ならず）。
     pub fn feed(
         &mut self,
         start: u64,
@@ -527,7 +527,7 @@ impl TableBuilder {
             || planes.iter().any(|p| p.len() != m)
         {
             return Err(EngineError::Internal(
-                "状態の表の流れの窓が順でないか、形が違います".into(),
+                "状態の表のストリームの窓が順でないか、形が違います".into(),
             ));
         }
         let end = start
@@ -538,14 +538,14 @@ impl TableBuilder {
         let past = past_of(self.machine.as_ref());
         let flags = par_blocks(self.lanes.len(), cx.mon, |lane| {
             let chans = &planes[lane * w..(lane + 1) * w];
-            // 過去と、有限でない標本を 0 にした写しの窓は BLOCK ずつ（窓まるごとは写さない）
+            // 過去と、有限でないサンプルを 0 にしたコピーの窓は BLOCK ずつ（窓まるごとはコピーしない）
             let mut win: Vec<Vec<f32>> = (0..w)
                 .map(|_| crate::codec::try_vec(past + m.min(BLOCK), 0f32))
                 .collect::<Result<_, _>>()?;
             let mut bad = false;
-            let mut lb = self.lanes[lane]
-                .lock()
-                .map_err(|_| EngineError::Internal("状態の表の作りかけの錠が壊れました".into()))?;
+            let mut lb = self.lanes[lane].lock().map_err(|_| {
+                EngineError::Internal("状態の表の作りかけのロックが壊れました".into())
+            })?;
             let mut t = 0usize;
             while t < m {
                 let n = (m - t).min(BLOCK);
@@ -569,8 +569,8 @@ impl TableBuilder {
         Ok(())
     }
 
-    /// 組 `lane` で、絶対位置 `pos` から `n` 個の入力（`win[c][past..past + n]`。前の past 個はここで過去を入れる）を食べ、
-    /// 格子の境（kG + after）に来るたびに状態を書く。終わったら過去を食べた所の直前に進める。
+    /// 組 `lane` で、絶対位置 `pos` から `n` 個の入力（`win[c][past..past + n]`。前の past 個はここで過去を入れる）を消費し、
+    /// 格子の境（kG + after）に来るたびに状態を書く。終わったら過去を消費した位置の直前に進める。
     fn consume(
         &self,
         lane: usize,
@@ -626,7 +626,7 @@ impl TableBuilder {
         Ok(())
     }
 
-    /// 長さ `n` で終える：残りの格子の境まで 0 を食べて（先読みの流し切り）、表を組む。
+    /// 長さ `n` で終える：残りの格子の境まで 0 を消費して（先読みの流し切り）、表を組む。
     pub fn finish_at(self, n: u64, cx: &AnalyzeCx<'_>) -> Result<StateTable, EngineError> {
         cx.check()?;
         let ok = match self.frames {
@@ -635,7 +635,7 @@ impl TableBuilder {
         };
         if !ok || self.consumed != n {
             return Err(EngineError::Internal(format!(
-                "状態の表の流れの長さが違います（受けた {}・終わり {n}）",
+                "状態の表のストリームの長さが違います（受けた {}・終わり {n}）",
                 self.consumed
             )));
         }
@@ -643,12 +643,12 @@ impl TableBuilder {
         let after = self.machine.after();
         let lanes = self.lanes.len();
         let (w, past) = (self.machine.lane_width(), past_of(self.machine.as_ref()));
-        // 入力の中の境（kG + after < n）は流す間に書いてある。残りの境（先読みで入力の終わりより後ろ）まで 0 を食べて書く
-        // （過去は入力の終わりの標本から続く）
+        // 入力の中の境（kG + after < n）は流す間に書いてある。残りの境（先読みで入力の終わりより後ろ）まで 0 を消費して書く
+        // （過去は入力の終わりのサンプルから続く）
         let built = par_blocks(lanes, cx.mon, |lane| {
-            let mut lb = self.lanes[lane]
-                .lock()
-                .map_err(|_| EngineError::Internal("状態の表の作りかけの錠が壊れました".into()))?;
+            let mut lb = self.lanes[lane].lock().map_err(|_| {
+                EngineError::Internal("状態の表の作りかけのロックが壊れました".into())
+            })?;
             let mut win: Vec<Vec<f32>> = Vec::new();
             let mut pos = self.consumed;
             while lb.written < need {
@@ -707,7 +707,7 @@ impl TableBuilder {
     }
 }
 
-/// 流れの作り手（`Analysis::stream` の `AudioStream`）。
+/// 流れの生成側（`Analysis::stream` の `AudioStream`）。
 pub struct TableStream(pub TableBuilder);
 
 impl AudioStream for TableStream {
@@ -729,7 +729,7 @@ impl AudioStream for TableStream {
     }
 }
 
-/// 入力の形から流れの作り手を作る（音声でない・チャンネルの数が違えば None）。
+/// 入力の形から流れの生成側を作る（音声でない・チャンネルの数が違えば None）。
 pub fn table_stream(
     machine: Arc<dyn Stateful>,
     grid: u64,
@@ -749,7 +749,7 @@ pub fn table_stream(
         .map(|b| Box::new(TableStream(b)) as Box<dyn AudioStream>)
 }
 
-/// 表の見積もり（大きさは正規の形の長さ、手間はフレーム × チャンネル × `per_frame`）。
+/// 表の見積もり（大きさは正規の形の長さ、計算コストはフレーム × チャンネル × `per_frame`）。
 pub fn table_estimate(
     grid: u64,
     input: &Shape,
@@ -772,21 +772,21 @@ pub fn table_estimate(
     }
 }
 
-/// 核が描く先（出力の音・表示だけの系列・両方。M18 段 5 で両方を足した）。どれでも状態の進み方は同じなので、覚えは
+/// カーネルが描く先（出力の音・表示だけの系列・両方。M18 段 5 で両方を足した）。どれでも状態の進み方は同じなので、キャッシュは
 /// 分け合う。どちらも組のチャンネルの順か系列の順で、長さはそろえる。
 struct Dest<'d, 'a, 's> {
     audio: Option<&'d mut [&'a mut [f32]]>,
     series: Option<&'d mut [&'s mut [f32]]>,
 }
 
-/// 覚え：組の直前の描画が終わった位置と、そのときの状態（格子の区間 `interval` の中で流したもの）。
+/// キャッシュ：組の直前の描画が終わった位置と、そのときの状態（格子の区間 `interval` の中で流したもの）。
 struct Memo {
     interval: u64,
     end: u64,
     st: Vec<f64>,
 }
 
-/// 表から区間を描く核（docs/editing.md §18.1）。出力の長さ・チャンネル・レートは入力と同じ。
+/// 表から区間を描くカーネル（docs/editing.md §18.1）。出力の長さ・チャンネル・レートは入力と同じ。
 pub struct StatefulKernel {
     machine: Arc<dyn Stateful>,
     table: Arc<StateTable>,
@@ -795,8 +795,8 @@ pub struct StatefulKernel {
 }
 
 impl StatefulKernel {
-    /// 核を作る。表の形（格子・格子の数・組・状態の語・先読み・長さ）が、申告した格子 `grid`・処理・入力に合わなければ
-    /// `Internal`（申告と使い方の食い違い・偽の値の誤り。格子が違うと `Aligned` の申告の外を読むので断る）。
+    /// カーネルを作る。表の形（格子・格子の数・組・状態の語・先読み・長さ）が、申告した格子 `grid`・処理・入力に合わなければ
+    /// `Internal`（申告と使い方の食い違い・ダミーの値のエラー。格子が違うと `Aligned` の申告の外を読むので拒否する）。
     pub fn new(
         machine: Arc<dyn Stateful>,
         grid: u64,
@@ -829,7 +829,7 @@ impl StatefulKernel {
     }
 
     /// 組 `lane` の入力 [from, to)（絶対位置。終わりの後ろは 0）を、過去（[`Stateful::history`]。0 より前は 0）を読み直して
-    /// 食べ、`st` を進める。`out` があれば、その描く先（音・系列）の `[off..]` に食べた順に書く。
+    /// 食べ、`st` を進める。`out` があれば、その描く先（音・系列）の `[off..]` に消費した順に書く。
     fn eat(
         &self,
         lane: usize,
@@ -862,7 +862,7 @@ impl StatefulKernel {
             }
             let refs: Vec<&[f32]> = bufs.iter().map(|b| &b[..past + m]).collect();
             let feed = Feed::new(&refs, past)
-                .ok_or_else(|| EngineError::Internal("核の入力の窓の形が違います".into()))?;
+                .ok_or_else(|| EngineError::Internal("カーネルの入力の窓の形が違います".into()))?;
             match out.as_mut() {
                 Some((dest, off)) => {
                     let at = *off;
@@ -899,7 +899,7 @@ impl StatefulKernel {
         let slot = self
             .memo
             .get(lane)
-            .ok_or_else(|| EngineError::Internal(format!("核に組 {lane} はありません")))?;
+            .ok_or_else(|| EngineError::Internal(format!("カーネルに組 {lane} はありません")))?;
         let fits = |outs: &Option<&mut [&mut [f32]]>, width: usize| match outs {
             None => true,
             Some(o) => width != 0 && o.len() == width && o.iter().all(|x| x.len() == m),
@@ -918,9 +918,9 @@ impl StatefulKernel {
         let b = a
             .checked_add(m as u64)
             .filter(|b| *b <= self.table.frames())
-            .ok_or_else(|| EngineError::Internal("核の区間が長さを超えています".into()))?;
+            .ok_or_else(|| EngineError::Internal("カーネルの区間が長さを超えています".into()))?;
         let (g, after) = (self.table.grid(), self.table.after());
-        // 覚えを取り出す（錠は計算の間は持たない。壊れていれば覚えなし）
+        // キャッシュを取り出す（ロックは計算の間は持たない。壊れていればキャッシュなし）
         let mut memo = match slot.lock() {
             Ok(mut slot) => slot.take(),
             Err(_) => None,
@@ -931,7 +931,7 @@ impl StatefulKernel {
         while s < b {
             let k = s / g;
             let e = b.min(k.saturating_add(1).saturating_mul(g));
-            // 起点：同じ格子の区間の覚え（終わり ≤ s）か、表の格子 k の状態
+            // 起点：同じ格子の区間のキャッシュ（終わり ≤ s）か、表の格子 k の状態
             let from = match memo.take() {
                 Some(mm)
                     if mm.interval == k && mm.end <= s && mm.st.len() == self.table.state_len() =>
@@ -1003,7 +1003,7 @@ impl AudioKernel for StatefulKernel {
         let w = self.machine.lane_width();
         if ch >= self.input.channels() {
             return Err(EngineError::Internal(format!(
-                "核にチャンネル {ch} はありません"
+                "カーネルにチャンネル {ch} はありません"
             )));
         }
         let (lane, at) = (ch / w, ch % w);
@@ -1082,7 +1082,7 @@ impl AudioKernel for StatefulKernel {
         )
     }
 
-    /// 音と系列を 1 回の流しで描く（M18 段 5。覚えの続きを 1 度だけ流す）。
+    /// 音と系列を 1 回のストリーミングで描く（M18 段 5。キャッシュの続きを 1 度だけ流す）。
     fn render_lane_with_series(
         &self,
         lane: usize,
@@ -1106,8 +1106,8 @@ impl AudioKernel for StatefulKernel {
     }
 }
 
-/// 状態を運ぶ操作の作業領域（`Op::work_bytes`）：組ごとの覚え（`shared`）と、仕事ごとの読みの列（幅 × ([`BLOCK`] ＋ 過去
-/// `history`) × 4 × 2）・組のほかのチャンネルの出力（幅 × チャンク × 4）・核の描き手の分（`render_all_work` の幅倍）。
+/// 状態を運ぶ操作の作業領域（`Op::work_bytes`）：組ごとのキャッシュ（`shared`）と、処理ごとの読みの列（幅 × ([`BLOCK`] ＋ 過去
+/// `history`) × 4 × 2）・組のほかのチャンネルの出力（幅 × チャンク × 4）・カーネルの描画側の分（`render_all_work` の幅倍）。
 pub fn stateful_work(
     out: &Shape,
     width: u64,
@@ -1209,7 +1209,7 @@ mod tests {
     }
 
     /// 区間を切り方・順によらずに描いても、先頭から順に流した参照とビット一致（格子に 1・5・3·4,096・C・2C、先読み、リンク、
-    /// 1〜3 チャンネル）。順不同の区間は覚えが使えず、表から流し直す道を通る。
+    /// 1〜3 チャンネル）。順不同の区間はキャッシュが使えず、表から流し直す経路を通る。
     #[test]
     fn regions_in_any_order_match_the_reference() {
         let c = AUDIO_CHUNK as u64;
@@ -1246,7 +1246,7 @@ mod tests {
                 shuffled.swap(i, j);
             }
             assert_eq!(bits(&draw(&k, &shuffled)), want, "乱数の順 {grid}");
-            // 組を一度に描く口も同じ
+            // 組を一度に描く API も同じ
             let w = k.lane_width();
             for lane in 0..k.channels() / w {
                 let mut got = vec![vec![0f32; frames as usize]; w];
@@ -1266,8 +1266,8 @@ mod tests {
         }
     }
 
-    /// 核の値は「表と入力」だけの関数：偽の表（状態をずらしたもの）でも、描き方・順・覚えの有無によらず同じ値（E26 の偽の値で
-    /// 核の経路と apply の経路を照らせる）。
+    /// カーネルの値は「表と入力」だけの関数：ダミーの表（状態をずらしたもの）でも、描き方・順・キャッシュの有無によらず同じ値（E26 のダミーの値で
+    /// カーネルの経路と apply の経路を照合できる）。
     #[test]
     fn the_kernel_is_a_function_of_the_table() {
         let a = noise(8_000, 2, 30_001, 9);
@@ -1285,11 +1285,11 @@ mod tests {
         let mut back = ones.clone();
         back.reverse();
         assert_eq!(bits(&draw(&k, &back)), whole);
-        // 偽の表は参照と違う値になる（表を使っている）
+        // ダミーの表は参照と違う値になる（表を使っている）
         assert_ne!(whole, bits(&reference(&p, &a).unwrap()));
     }
 
-    /// 有限でない入力は 0 として食べ、出力のその位置は元のビット列のまま。表は旗を持つ。
+    /// 有限でない入力は 0 として処理し、出力のその位置は元のビット列のまま。表はフラグを持つ。
     #[test]
     fn non_finite_inputs_are_fed_as_zero_and_passed_through() {
         let a = noise(8_000, 2, 9_000, 4);
@@ -1394,7 +1394,7 @@ mod tests {
         assert_eq!(t.state(1, 0).unwrap()[0].to_bits(), CANONICAL_NAN);
         let bytes = t.to_canonical().unwrap();
         assert_eq!(StateTable::from_canonical(&bytes).unwrap(), t);
-        // 揃っていない NaN は正規の形でないので断る
+        // 揃っていない NaN は正規の形でないので拒否する
         let mut odd = bytes.clone();
         let at = HEADER_BYTES + 8;
         odd[at..at + 8].copy_from_slice(&0x7FF8_0000_0000_0042u64.to_le_bytes());
@@ -1408,8 +1408,8 @@ mod tests {
         assert_eq!(bits(&draw(&k, &ones)), whole);
     }
 
-    /// 正規の形の読み手は、壊れたバイト列（ChaCha8 で反転・切り詰め・差し込み・欄の書き換え）で panic せず、`Internal` を
-    /// 返さず、読めたものは書き直すと同じバイト列。形の誤り（印・版・旗・格子 0・格子の数・長さ）はそれぞれ断る。
+    /// 正規の形のリーダーは、壊れたバイト列（ChaCha8 で反転・切り詰め・差し込み・欄の書き換え）で panic せず、`Internal` を
+    /// 返さず、読めたものは書き直すと同じバイト列。形のエラー（マジックナンバー・バージョン・フラグ・格子 0・格子の数・長さ）はそれぞれ拒否する。
     #[test]
     fn the_reader_refuses_broken_tables() {
         let a = noise(8_000, 2, 10_000, 3);
@@ -1417,17 +1417,17 @@ mod tests {
         let good = table(&p, &a).to_canonical().unwrap();
         let set = |b: &mut Vec<u8>, at: usize, v: &[u8]| b[at..at + v.len()].copy_from_slice(v);
         let cases: Vec<(&str, Vec<u8>)> = vec![
-            ("印", {
+            ("マジックナンバー", {
                 let mut b = good.clone();
                 b[0] ^= 1;
                 b
             }),
-            ("版", {
+            ("バージョン", {
                 let mut b = good.clone();
                 set(&mut b, 8, &2u32.to_le_bytes());
                 b
             }),
-            ("旗", {
+            ("フラグ", {
                 let mut b = good.clone();
                 set(&mut b, 12, &2u32.to_le_bytes());
                 b
@@ -1479,7 +1479,7 @@ mod tests {
                 }
             }
             match crate::testing::catch_own_panic(|| StateTable::from_canonical(&b)) {
-                Err(at) => panic!("読み手が panic した：{at}"),
+                Err(at) => panic!("リーダーが panic した：{at}"),
                 Ok(Ok(t)) => assert_eq!(t.to_canonical().unwrap(), b),
                 Ok(Err(EngineError::Internal(m))) => panic!("Internal：{m}"),
                 Ok(Err(_)) => {}
@@ -1487,8 +1487,8 @@ mod tests {
         }
     }
 
-    /// 流れの作り手は、順でない窓・形の違う窓・長さを超える窓・終わりの長さの違いを `Internal` で断る。核は形の合わない表を
-    /// 断る。組の幅がチャンネルの数を割り切らない処理は作れない。
+    /// 流れの生成側は、順でない窓・形の違う窓・長さを超える窓・終わりの長さの違いを `Internal` で拒否する。カーネルは形の合わない表を
+    /// 拒否する。組の幅がチャンネルの数を割り切らない処理は作れない。
     #[test]
     fn shapes_are_checked() {
         let limits = crate::Limits::default();
@@ -1526,14 +1526,14 @@ mod tests {
             StatefulKernel::new(m(), 100, Arc::new(t.clone()), a),
             Err(EngineError::Internal(_))
         ));
-        // 申告した格子と表の格子が違えば断る（Aligned の申告の外を読まない）
+        // 申告した格子と表の格子が違えば拒否する（Aligned の申告の外を読まない）
         let a20 = noise(8_000, 2, 20, 1);
         assert!(StatefulKernel::new(m(), 100, Arc::new(t.clone()), a20.clone()).is_ok());
         assert!(matches!(
             StatefulKernel::new(m(), 50, Arc::new(t), a20.clone()),
             Err(EngineError::Internal(_))
         ));
-        // 範囲の外の組・チャンネル、そろっていない出力は誤り（panic しない）
+        // 範囲の外の組・チャンネル、そろっていない出力はエラー（panic しない）
         let p100 = params(0, false, 100);
         let k = kernel(&p100, &a20, table(&p100, &a20));
         let mut x = [0f32; 4];
@@ -1559,7 +1559,7 @@ mod tests {
             fn run(&self, _: usize, _: &mut [f64], _: u64, _: &Feed<'_>, _: &mut Outs<'_, '_>) {}
         }
         assert!(TableBuilder::new(Arc::new(Odd), 10, Dim::Exact(5)).is_err());
-        // 過去が先読みより長い処理も作れる（M18 段 3。核は格子の頭より前を読む）
+        // 過去が先読みより長い処理も作れる（M18 段 3。カーネルは格子の先頭より前を読む）
         struct Long;
         impl Stateful for Long {
             fn channels(&self) -> usize {
@@ -1581,7 +1581,7 @@ mod tests {
             fn run(&self, _: usize, _: &mut [f64], _: u64, _: &Feed<'_>, _: &mut Outs<'_, '_>) {}
         }
         assert!(TableBuilder::new(Arc::new(Long), 10, Dim::Exact(5)).is_ok());
-        // 系列を出さない処理の系列は断る
+        // 系列を出さない処理の系列は拒否する
         assert!(matches!(
             k.render_series(0, 0, &mut [&mut x[..]]),
             Err(EngineError::Unsupported(_))
@@ -1595,7 +1595,7 @@ mod tests {
         let f = Feed::new(&one, 1).unwrap();
         assert_eq!((f.len(), f.past(), f.width()), (3, 1, 1));
         assert!(f.eaten(1).is_empty() && f.with_past(1).is_empty());
-        // d 前の標本（窓の外は 0）
+        // d 前のサンプル（窓の外は 0）
         let q = [1f32, 2.0, 3.0, 4.0];
         let one = [&q[..]];
         let f = Feed::new(&one, 1).unwrap();
@@ -1607,9 +1607,9 @@ mod tests {
         assert_eq!(f.back(1, 0, 0), 0.0);
     }
 
-    /// 過去を読む処理：出力は食べた標本と h 前の標本の差（先読み d・過去 h。h > d は M18 段 3 から）。表から再開しても、
+    /// 過去を読む処理：出力は消費したサンプルと h 前のサンプルの差（先読み d・過去 h。h > d は M18 段 3 から）。表から再開しても、
     /// 区間を順不同・1・7 フレームずつ描いても、先頭から順に流した素朴な参照とビット一致（格子より長い過去・先読みより
-    /// 長い過去（格子の頭より前を読む）・C を割り切らない格子・入力の頭と終わりをまたぐ過去）。
+    /// 長い過去（格子の先頭より前を読む）・C を割り切らない格子・入力の先頭と終わりをまたぐ過去）。
     #[test]
     fn history_is_read_back_across_windows_and_grids() {
         struct Diff {
@@ -1671,7 +1671,7 @@ mod tests {
         ] {
             let a = noise(8_000, 2, frames, d ^ grid ^ (h << 7));
             let n = frames as usize;
-            // 参照：入力 q（q ≥ n は 0）を順に食べ、出力 q − d を書く
+            // 参照：入力 q（q ≥ n は 0）を順に消費し、出力 q − d を書く
             let mut want = vec![vec![0f32; n]; 2];
             for (ch, w) in want.iter_mut().enumerate() {
                 let mut x = vec![0f32; n];

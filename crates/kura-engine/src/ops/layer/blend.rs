@@ -2,7 +2,7 @@
 //! 合成する（M20 段 1 v1・M22 段 1 v2。docs/editing.md §20.1・§22.1・ADR-264）。
 //!
 //! - 入力：0 `base`（必須・`Image`）、1 `top`（必須・`Image`）、2 `mask`（任意・`Image` の `Gray8` / `Gray16`）。
-//! - 版移行：`v1` 実装は持たず `Op::migrate(1)` で `v2`（既定 `composite: "over"`）へ移す（v1 に `composite` や
+//! - バージョン移行：`v1` 実装は持たず `Op::migrate(1)` で `v2`（既定 `composite: "over"`）へ移す（v1 に `composite` や
 //!   非 `"normal"` の `mode` が混ざっていれば `Err` → `IssueCode::UnknownVersion`）。既存の `goldens/layer.blend/v1.jsonl`
 //!   （6 行）を 1 ビット完全一致で保ち、Aseprite 用の `imaging/blend.rs` とは完全に分離温存する。
 //! - 出力の大きさとメタデータは常に `base` 基準（`SpaceMap::Identity`・`TimeMap::Identity`）。
@@ -1164,7 +1164,7 @@ impl Op for Blend {
     }
 
     /// v1（M20）の正当な引数（`mode == "normal"` のみ・`composite` なし）を v2（既定 `composite: "over"`）へ移す。
-    /// v1 に存在しなかった `composite` や `"normal"` 以外の `mode` が混ざっていれば断る（`Registry::resolve` は `UnknownVersion`）。
+    /// v1 に存在しなかった `composite` や `"normal"` 以外の `mode` が混ざっていれば拒否する（`Registry::resolve` は `UnknownVersion`）。
     fn migrate(from: u16, raw: serde_json::Value) -> Result<serde_json::Value, String> {
         match from {
             1 => {
@@ -1182,7 +1182,7 @@ impl Op for Blend {
                 map.insert("composite".into(), json!("over"));
                 Ok(serde_json::Value::Object(map))
             }
-            _ => Err(format!("版 {from} からは移せません")),
+            _ => Err(format!("バージョン {from} からは移せません")),
         }
     }
 

@@ -58,7 +58,7 @@ function maskedExposureDoc(opacity = 1): EditorDoc {
   );
 }
 
-describe('backboneUnits（背骨単位の構造認識）', () => {
+describe('backboneUnits（メインチェーン単位の構造認識）', () => {
   it('標準のマスク付き調整ダイヤモンドを 1 単位に集約する', () => {
     const doc = maskedExposureDoc(0.75);
     const units = parseBackboneUnits(doc);
@@ -90,7 +90,7 @@ describe('backboneUnits（背骨単位の構造認識）', () => {
     expect(unitSummary(units[0]!, doc)).not.toContain('%');
   });
 
-  it('線形・マスク付き調整・mask.fill・mask.erase が混在しても背骨単位インデックスが Rust と一致する', () => {
+  it('線形・マスク付き調整・mask.fill・mask.erase が混在してもメインチェーン単位インデックスが Rust と一致する', () => {
     const doc = mkDoc(
       [
         mkNode(1, 'image.flip', [{ from: 'input', id: 0 }], { axis: 'horizontal' }),
@@ -223,7 +223,7 @@ describe('backboneUnits（背骨単位の構造認識）', () => {
     }
   });
 
-  it('共有参照されたマスク枝はプライベート単位として誤集約せず unclaimedNodeIds で取りこぼさない', () => {
+  it('共有参照されたマスクブランチはプライベート単位として誤集約せず unclaimedNodeIds で取りこぼさない', () => {
     const doc = mkDoc(
       [
         mkNode(1, 'mask.shape', [{ from: 'input', id: 0 }]),
@@ -310,7 +310,7 @@ describe('backboneUnits（背骨単位の構造認識）', () => {
       outFormat: 'rgb8',
       kind: 'grayToRgb',
     });
-    // selected が調整本体 (3) でも代表 (4) の outFormat を拾う
+    // selected が調整本体 (3) でも代表 (4) の outFormat を取得する
     expect(insertFormatAt(3, 'gray8', viewNodes, doc)).toBe('rgb8');
   });
 
@@ -329,7 +329,7 @@ describe('backboneUnits（背骨単位の構造認識）', () => {
     expect(rows[0]?.summary).toContain('60%');
   });
 
-  it('0 入力 image.blank 起点の展開済みレイヤー文書でも背骨単位列を正しく抽出する（M22 段 3）', () => {
+  it('0 入力 image.blank 起点の展開済みレイヤー文書でもメインチェーン単位列を正しく抽出する（M22 段 3）', () => {
     const doc = mkDoc(
       [
         mkNode(1, 'image.blank', [], { width: 20, height: 16, format: 'rgba8' }),
@@ -365,7 +365,7 @@ describe('backboneUnits（背骨単位の構造認識）', () => {
     );
 
     const units = parseBackboneUnits(doc);
-    // 0 入力 image.blank (id=1) は背骨起点のため units には積まれない
+    // 0 入力 image.blank (id=1) はメインチェーン起点のため units には投入されない
     expect(units.map((u) => [u.index, u.repId, u.kind, u.primaryId])).toEqual([
       [0, 2, 'plain', 2],
       [1, 6, 'maskedAdjust', 5],

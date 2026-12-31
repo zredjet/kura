@@ -7,7 +7,7 @@
 //! - 破線（奇数長複製・オフセット・負オフセット・不正破線／過剰繰り返し拒否）・先端／角／マイター
 //! - 0 長さ `line`/`arrow` 退化キャップ・短軸 `arrow` 比例クランプ・過剰ノード／過剰空サブパス拒否
 //! - 純粋変換 `shape_to_vector_path` 全 7 種 1 ビット完全一致・`shape_bounds`
-//! - `Preview::Scaled` 段 0〜3・1/3/16 スレッド決定性・`work_bytes`・E15 中止・24MP 段 2 予備実測
+//! - `Preview::Scaled` レベル 0〜3・1/3/16 スレッド決定性・`work_bytes`・E15 中止・24MP 段 2 予備実測
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -1147,7 +1147,7 @@ fn e87_6_shape_to_vector_path_matches_all_seven_primitives_bit_for_bit() {
     }
 }
 
-/// E87-7：`Preview::Scaled`（段 0〜3）・1/3/16 スレッド決定性・`work_bytes`・E15 中止・等倍 `Limits` 対称性。
+/// E87-7：`Preview::Scaled`（レベル 0〜3）・1/3/16 スレッド決定性・`work_bytes`・E15 中止・等倍 `Limits` 対称性。
 #[test]
 fn e87_7_preview_scaled_multithread_determinism_work_bytes_and_cancel() {
     let engine = Engine::new().unwrap();
@@ -1329,7 +1329,7 @@ fn e87_7_preview_scaled_multithread_determinism_work_bytes_and_cancel() {
 }
 
 /// E87-8（`#[ignore]`）：24MP（6000×4000）背景＋全面グラデーション角丸図形（外側ストローク付き）の
-/// 段 2（1500×1000）プレビュー 1 手を 3 スレッド（`--release`）で計測し、p95 ≤ 25 ms を確認する。
+/// 段 2（1500×1000）プレビュー 1 操作を 3 スレッド（`--release`）で計測し、p95 ≤ 25 ms を確認する。
 #[test]
 #[ignore]
 #[allow(clippy::disallowed_methods)]
@@ -1601,7 +1601,7 @@ fn e87_10_miter_dash_sharp_triangle_cap_not_clipped() {
         );
         let r = render_raster(&p);
         assert!(non_transparent_count(&r) > 500);
-        // 4 辺の最外周 1px（±1px AA 余白）に非透明画素が 1 つも当たっていない＝切り落とし 0
+        // 4 辺の最外周 1px（±1px AA 余白）に非透明画素が 1 つもヒットしていない＝切り落とし 0
         for x in 0..r.width() {
             assert_eq!(
                 pixel_at(&r, x, 0)[3],

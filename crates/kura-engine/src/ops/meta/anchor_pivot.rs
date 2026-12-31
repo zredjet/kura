@@ -2,8 +2,8 @@
 //!
 //! - ピボットは `(⌊w·ax/2⌋ + offset.x, ⌊h·ay/2⌋ + offset.y)`（w・h は画像、フレームの列はキャンバス。トリムしたフレームの列も
 //!   受ける。係数は左・上 0、中央 1、右・下 2）。例：16×16 の `bottom` は (8, 16)、15×9 の `center` は (7, 4)。
-//! - 点は `0..=w × 0..=h` の中であること（`meta.set_pivot` と同じ。外なら引数 `offset` の誤りで、黙って詰めない）。大きさの
-//!   決まらない入力は実行で確かめる。
+//! - 点は `0..=w × 0..=h` の中であること（`meta.set_pivot` と同じ。外なら引数 `offset` のエラーで、通知なしに詰めない）。大きさの
+//!   決まらない入力は実行で確認する。
 //! - 値・メタデータは、計算した点の `meta.set_pivot` と同じ（E51。実装も set_pivot を使う。ほかのメタデータは持ち越す）。
 
 use serde::{Deserialize, Serialize};
@@ -120,7 +120,7 @@ impl Op for AnchorPivot {
                 return Err(Issues::none());
             }
         };
-        // 大きさが決まらなければ実行で確かめる
+        // 大きさが決まらなければ実行で確認する
         if let Some(s) = exact_size(w, h)
             && pivot_for(p, u64::from(s.w), u64::from(s.h)).is_none()
         {
@@ -240,11 +240,11 @@ impl Op for AnchorPivot {
         base: Option<&Value>,
         cx: &mut ApplyCx<'_>,
     ) -> Option<Result<Applied, EngineError>> {
-        // 画素を読まないので、描くタイルを入力から共有した値に `apply` を当てる
+        // 画素を読まないので、描くタイルを入力から共有した値に `apply` を適用する
         Some(splice_value(inputs[0], tiles, base).and_then(|v| Self::apply(p, &[&v], cx)))
     }
 
-    // 段 10：プレビューの段。画素は描かず、ずれを段に縮めて、段の入力の大きさから点を求め直す（段の入力に収まるように、
+    // 段 10：プレビューのレベル。画素は描かず、ずれを段に縮めて、段の入力の大きさから点を求め直す（段の入力に収まるように、
     // ずれを詰める。docs/editing.md §12.7）
     fn preview(_p: &AnchorPivotParams) -> Preview {
         Preview::Skip

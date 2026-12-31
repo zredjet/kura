@@ -1,9 +1,9 @@
 //! `audio.fade` v1：始めのフェードインと終わりのフェードアウト（長さはフレーム）。
 //!
 //! 長さ N の音声のフレーム i の倍率 g(i)：フェードイン（長さ a）は i < a のとき c(i / a)、フェードアウト（長さ b）は
-//! i ≥ N − b のとき c((N − 1 − i) / b)、重なればその積、ほかは 1。最初と最後の標本は 0 になる。
+//! i ≥ N − b のとき c((N − 1 − i) / b)、重なればその積、ほかは 1。最初と最後のサンプルは 0 になる。
 //! 曲線 c(t) は `linear`（t）か `equalPower`（sin(πt/2)。`math::sin`）。t は f64 の割り算 1 回で求める。
-//! 標本は `(f64 × g) as f32`。長さ 0 のフェードは何も変えない（E17）。長さが音声より長いものは断る。
+//! サンプルは `(f64 × g) as f32`。長さ 0 のフェードは何も変えない（E17）。長さが音声より長いものは拒否する。
 
 use std::sync::Arc;
 
@@ -80,7 +80,7 @@ fn too_long() -> Issues {
     bad_param("fadeIn", "フェードが音声より長いです")
 }
 
-/// フェードの核。
+/// フェードのカーネル。
 struct FadeKernel {
     audio: Arc<Audio>,
     fade_in: u64,
@@ -172,7 +172,7 @@ impl Op for Fade {
         let Some((_, channels, frames)) = audio_shape(&inputs[0]) else {
             return Err(Issues::none());
         };
-        // 長さが分からないときは上限で確かめる（実際は実行で確かめる）
+        // 長さが分からないときは上限で確認する（実際は実行で確認する）
         let n = match frames {
             Dim::Exact(n) | Dim::AtMost(n) => n,
         };
@@ -219,7 +219,7 @@ impl Op for Fade {
         inputs: &[&Value],
         _cx: &mut ApplyCx<'_>,
     ) -> Option<Result<Box<dyn AudioKernel>, EngineError>> {
-        // 長さ 0・0 は apply と同じく何も変えない（同じ実体。長さの確かめは同じく先に行う）
+        // 長さ 0・0 は apply と同じく何も変えない（同じ実体。長さの確認は同じく先に行う）
         Some(kernel(p, inputs).map(|k| {
             if p.fade_in == 0 && p.fade_out == 0 {
                 Box::new(Identity(k.audio)) as Box<dyn AudioKernel>
@@ -308,7 +308,7 @@ impl Op for Fade {
         area
     }
 
-    // M13 段 1：長さだけが変わる手：フェードアウトの窓 [n − fo, n) が長さとともに動くので、新旧の窓の和と引数の変化
+    // M13 段 1：長さだけが変わる編集操作：フェードアウトの窓 [n − fo, n) が長さとともに動くので、新旧の窓の和と引数の変化
     fn audio_length_change(
         old: &FadeParams,
         new: &FadeParams,
@@ -364,7 +364,7 @@ mod tests {
                 a.to_planes().unwrap()[ch][2_000..6_000],
                 src.to_planes().unwrap()[ch][2_000..6_000]
             );
-            // フェードインの真ん中は半分
+            // フェードインの中央は半分
             let half = (f64::from(src.to_planes().unwrap()[ch][1_000]) * 0.5) as f32;
             assert_eq!(a.to_planes().unwrap()[ch][1_000], half);
         }

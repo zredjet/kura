@@ -8,8 +8,8 @@ const t = ja.libraryOpen.failure;
 export interface OpenFailure {
   title: string;
   /**
-   * 説明（Rust の `message`。何をすればよいかと、ライブラリがどの版にあるか（変えていない・前の版のまま・途中の版
-   * （スキーマ N）まで当てた・新しいライブラリを作る途中で止まった（開き直すと続きを当てる））まで書いてある）。
+   * 説明（Rust の `message`。何をすればよいかと、ライブラリがどのバージョンにあるか（変えていない・前のバージョンのまま・途中のバージョン
+   * （スキーマ N）まで適用した・新しいライブラリを作る途中で止まった（開き直すと続きを適用する））まで書いてある）。
    * ほかのアプリが開いているとき（`LibraryInUse`）は、決まった説明（`ja.libraryOpen.inUseDetail`）。
    */
   detail: string;
@@ -17,7 +17,7 @@ export interface OpenFailure {
 
 /**
  * 開けなかった理由を、code ごとの見出しと説明にする（docs/architecture.md §3：フロントは code で文言を選び、
- * message を説明に出す）。新しい版の Kura のライブラリ・空き容量・バックアップの失敗・当てる失敗・ほかのアプリが
+ * message を説明に出す）。新しいバージョンの Kura のライブラリ・空き容量・バックアップの失敗・適用する失敗・ほかのアプリが
  * 開いている（ライブラリのロック。M12）を見分ける。
  */
 export function openFailure(error: Pick<AppError, 'code' | 'message'>): OpenFailure {

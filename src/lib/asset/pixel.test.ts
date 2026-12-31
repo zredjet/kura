@@ -19,7 +19,7 @@ describe('市松模様', () => {
     expect(showChecker('partial')).toBe(true);
   });
 
-  it('表示の短い辺が 48px 未満の所（24px の行・44px の表紙）には敷かない', () => {
+  it('表示の短い辺が 48px 未満の箇所（24px の行・44px の表紙）には敷かない', () => {
     expect(CHECKER_MIN_PX).toBe(48);
     expect(showChecker('partial', 24)).toBe(false);
     expect(showChecker('partial', 44)).toBe(false);
@@ -71,7 +71,7 @@ describe('ドット絵の最近傍', () => {
     expect(renderingFor(true, { w: Number.NaN, h: 4 }, { w: 100, h: 100 }, 1)).toBe('auto');
   });
 
-  it('箱に収まる最大の整数倍（装置の画素で整数倍。DPR 2 なら 0.5px 刻み）', () => {
+  it('枠に収まる最大の整数倍（装置の画素で整数倍。DPR 2 なら 0.5px 刻み）', () => {
     // インスペクタのプレビュー（272 × 220）
     expect(pixelFit(32, 32, 272, 220)).toEqual({
       width: 192,
@@ -85,7 +85,7 @@ describe('ドット絵の最近傍', () => {
       scale: 13,
       integer: true,
     });
-    // 装置の画素で 544 × 440 の箱：5 × 3 は 108 倍（CSS では 270 × 162）
+    // 装置の画素で 544 × 440 の枠：5 × 3 は 108 倍（CSS では 270 × 162）
     expect(pixelFit(5, 3, 272, 220, 2)).toEqual({
       width: 270,
       height: 162,

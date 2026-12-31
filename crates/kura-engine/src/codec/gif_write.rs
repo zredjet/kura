@@ -1,4 +1,4 @@
-//! GIF の入れ物の書き手（M16 段 8。ADR-225）。`gif-kura-enc/1`（`codec::gif` の書き出し）と、試験のファイルの作り手
+//! GIF のコンテナのライター（M16 段 8。ADR-225）。`gif-kura-enc/1`（`codec::gif` の書き出し）と、試験のファイルの生成側
 //! （`testfiles` の `FileGen::Gif`）が使う。
 //!
 //! 書き方は前の gif クレート 0.14.2 の書き出しと同じ意味：GIF89a、論理画面（背景色の番号と縦横比は 0）と大域パレット
@@ -24,18 +24,18 @@ pub(crate) struct FrameOut<'a> {
     pub dispose: u8,
     /// 1/100 秒。
     pub delay: u16,
-    /// インターレースの印（`indices` はその順に並べてあること）。
+    /// インターレースのフラグ（`indices` はその順に並べてあること）。
     pub interlaced: bool,
     /// 番号（幅 × 高さ。インターレースなら行をその順に）。
     pub indices: &'a [u8],
 }
 
-/// 色の数の印（2^(印+1) 色の表）。
+/// 色の数のフラグ（2^(フラグ+1) 色の表）。
 fn table_flag(colors: usize) -> u8 {
     (colors.clamp(2, 255).next_power_of_two().trailing_zeros() - 1) as u8
 }
 
-/// 色の表（RGB）と、2 の冪に詰める 0 の色を書く。印を返す。
+/// 色の表（RGB）と、2 の冪に詰める 0 の色を書く。フラグを返す。
 fn color_table(out: &mut Vec<u8>, rgb: &[u8]) -> Result<u8, EngineError> {
     let colors = rgb.len() / 3;
     if colors > 256 {
@@ -54,7 +54,7 @@ pub(crate) struct GifOut {
 }
 
 impl GifOut {
-    /// 頭・論理画面・大域パレット・繰り返しを書く。
+    /// 先頭・論理画面・大域パレット・繰り返しを書く。
     pub(crate) fn new(
         width: u16,
         height: u16,

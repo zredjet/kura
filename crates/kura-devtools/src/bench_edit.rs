@@ -9,44 +9,44 @@
 //! - 判定の条件（ADR-154 (1)(c)）：プレビューのプールを `--preview-threads`（既定 3）、一括のプールを `--bulk-threads`
 //!   （既定 3）にして判定する。`--threads` に並べた数でも回し、記録する（判定はしない）。プールと予算は kura-core の
 //!   `EngineRuntime`（アプリと同じ構成）。コーデックはアプリと同じ組（`crate::app_codecs`）。
-//! - 「エンジンの中」（NFR-11・12）：編集を受けてから、プレビューの値と変わったタイルの一覧ができるまで（セッションの手・
-//!   差分の計画・段の計画・予算の確保・表示の経路（`Engine::render_view`：前回の表示から変わったタイルだけを描き直す）。
+//! - 「エンジンの中」（NFR-11・12）：編集を受けてから、プレビューの値と変わったタイルの一覧ができるまで（セッションの編集操作・
+//!   差分の計画・レベルの計画・予算の確保・表示の経路（`Engine::render_view`：前回の表示から変わったタイルだけを描き直す）。
 //!   ダイジェスト・エンコード・IPC・WebKit を含めない）。
 //! - 回数：NFR-11・12 は慣らし 10 回のあと 30 回（p50・p95。最近順位法）、NFR-13 は慣らし 2 回のあと 10 回・NFR-14 は
 //!   慣らし 1 回のあと通し 3 回・NFR-15 は慣らし 1 回のあと 5 回（中央値・最大）。`--quick` は極小の大きさで 2 回ずつ
 //!   （煙のテスト。debug でも回る）。`--runs` で全体を繰り返し、表・Markdown は回をまたいだ幅を出す。回の前後とケース
 //!   ごとにロードアベレージ（`sysctl -n vm.loadavg`）を記録する。
 //! - NFR-16：NFR-11・12・13・14・15 の判定の条件の最後の文書・結果を、別のエンジン・キャッシュなしの一括の経路（1・一括の数・
-//!   16 スレッド）で作り直し、値のダイジェストと書き出しのバイト列が同じかを照らす。
-//! - NFR-17：自分を子プロセスとして `/usr/bin/time -l` で起こし（`--child mem:<ケース>`）、peak memory footprint から基準
-//!   （実行の場を作るだけの子。保存はアプリのコーデックの組も作る子）を引いた量を予算・見積もりと比べる。小さい予算では
+//!   16 スレッド）で作り直し、値のダイジェストと書き出しのバイト列が同じかを照合する。
+//! - NFR-17：自分を子プロセスとして `/usr/bin/time -l` で起動し（`--child mem:<ケース>`）、peak memory footprint から基準
+//!   （実行コンテキストを作るだけの子。保存はアプリのコーデックセットも作る子）を引いた量を予算・見積もりと比べる。小さい予算では
 //!   落ちずに Limit になること。
-//! - 写真のプレビュー（NFR-11 の 24MP）は縮小の段の計画（`Engine::plan_level`）で描き、段 2 で判定して段 1 も記録する
-//!   （ケースの名前に `-level1`）。段の計画にできなければ等倍で描いて記録だけにする。実写真は `--photo` で渡す（なければ
+//! - 写真のプレビュー（NFR-11 の 24MP）は縮小のレベルの計画（`Engine::plan_level`）で描き、段 2 で判定して段 1 も記録する
+//!   （ケースの名前に `-level1`）。レベルの計画にできなければ等倍で描いて記録だけにする。実写真は `--photo` で渡す（なければ
 //!   合成）。
 //! - 音声のエディタ（NFR-11 の記録。M13 段 4C の F15。[`audio`]）：kura-core の `edit::editor` で n 分の WAV を開き、gain・
-//!   フェードインの終わり・trim の終わり・ループ点の 1 手の往復（手 → 表示の区間の値）の p50／p95、開く時間、全体に効く手の
-//!   あとに波形の段・ラウドネスが裏の仕事で揃うまでの時間を記録する（末尾にレート変換を足した gain の手は範囲外の記録）。長さは `--audio-minutes`（1〜180 分。なければ NFR-11 の音声と同じ
+//!   フェードインの終わり・trim の終わり・ループ点の 1 操作の往復（編集操作 → 表示の区間の値）の p50／p95、開く時間、全体に効く編集操作の
+//!   あとに波形のレベル・ラウドネスがバックグラウンド処理で揃うまでの時間を記録する（末尾にレート変換を足した gain の編集操作は範囲外の記録）。長さは `--audio-minutes`（1〜180 分。なければ NFR-11 の音声と同じ
 //!   5 分。`--quick` は 2 秒）。入力は一時の場所の新しいライブラリにアプリの取り込みのジョブで入れる。
-//! - ダイナミクス（M18 段 6。[`dynamics`]）：NFR-11 の短い音声のコンプ・リミッター・ダイナミック EQ の手、NFR-23 の長い音声
-//!   （5 分・60 分）の手から流し解きを終えるまで、NFR-24 の 60 分の FLAC の保存の差、NFR-25 の圧縮量の段（メーター・曲の全体・
-//!   区切り）。`--only 23`・`24`・`25` で選ぶ（NFR-26 の画面の分は自己点検 `edit-dynamics` で測る）。
-//! - 画像の調整・効果・回転・自動補正（M19 段 8。[`adjust`]）：NFR-11 の 24MP 段 2 プレビュー（典型 6 操作鎖・16 ビット 65,536 × 3 LUT・
+//! - ダイナミクス（M18 段 6。[`dynamics`]）：NFR-11 の短い音声のコンプ・リミッター・ダイナミック EQ の編集操作、NFR-23 の長い音声
+//!   （5 分・60 分）の編集操作からストリーミング求解を終えるまで、NFR-24 の 60 分の FLAC の保存の差、NFR-25 の圧縮量のレベル（メーター・曲の全体・
+//!   区切り）。`--only 23`・`24`・`25` で選ぶ（NFR-26 の画面の部分は自己点検 `edit-dynamics` で測る）。
+//! - 画像の調整・効果・回転・自動補正（M19 段 8。[`adjust`]）：NFR-11 の 24MP 段 2 プレビュー（典型 6 操作チェーン・16 ビット 65,536 × 3 LUT・
 //!   ぼかし σ = 50/250・任意角度回転 `crop`/`expand`・自動補正引数変更、上流変更は範囲外の記録）と、NFR-27 の 24MP 等倍保存増分
 //!   （JPEG q90 基準との差の中央値：`blur σ=50`・`blur σ=250`・`rotate 12.5° crop Lanczos3`、参考 2 件）。`--only 27` で選ぶ。
-//! - 枝分かれ多レイヤー・固定素材・色管理（M20 段 8。[`layers`]）：NFR-11 の 24MP 段 2 プレビュー（10 レイヤー最上段・
+//! - 分岐多レイヤー・固定素材・色管理（M20 段 8。[`layers`]）：NFR-11 の 24MP 段 2 プレビュー（10 レイヤー最上段・
 //!   Display P3 作業色空間 10 レイヤー最上段・中段編集・20 レイヤー最上段）と、NFR-28 の 24MP 等倍保存増分（10 レイヤー・
 //!   Display P3 10 レイヤー・20 レイヤー）。`--only 28` で選ぶ。
-//! - 選択範囲とマスク（M21 段 7。[`masks`]）：NFR-11 の 24MP 段 2 プレビュー（選択の手 7 種＋整え、マスク付き調整・マスク整え・
-//!   上流背骨ドラッグ）と NFR-16 決定性照合・参考保存記録。`--group masks` で絞れる。
+//! - 選択範囲とマスク（M21 段 7。[`masks`]）：NFR-11 の 24MP 段 2 プレビュー（選択の編集操作 7 種＋整え、マスク付き調整・マスク整え・
+//!   上流メインチェーンドラッグ）と NFR-16 決定性照合・参考保存記録。`--group masks` で絞れる。
 //! - 変形 4 操作（M24 段 7。[`transform`]）：NFR-11 の 24MP 段 2 プレビュー（自由変形単一＆10 層最上段 `SetMultiParams`、
 //!   遠近の補正 `sliders`/`quad`、ワープ `3×3`/`8×8`、ゆがみ 64px 16 点チャンク追記 `push`/`twirlCw`/`reconstruct`）と
 //!   NFR-16 決定性照合。`--group transform` で絞れる。
-//! - 文字・図形・レイヤー効果（M25 段 7。[`text_shapes`]）：NFR-11 の 24MP 段 2 プレビュー（横書き 40 字ボックス・縦書き
+//! - 文字・図形・レイヤー効果（M25 段 7。[`text_shapes`]）：NFR-11 の 24MP 段 2 プレビュー（横書き 40 文字ボックス・縦書き
 //!   `vrt2`/`vert`・10 層最上段文字・大判角丸グラデ＋`outside` ストローク・16 頂点 3 次ベジェ複合パス破線・4 効果同時
-//!   `effects_pad` 同期・文字＋効果連結枝）と NFR-16 決定性照合。`--group text_shapes` で絞れる。
+//!   `effects_pad` 同期・文字＋効果連結ブランチ）と NFR-16 決定性照合。`--group text_shapes` で絞れる。
 //! - 機械学習マスク編集（M26 段 5。[`ml`]）：NFR-11 の 24MP 段 2 プレビュー（ML 固定 `Gray8` マスク＋非破壊背景削除の整え・
-//!   筆修正・被写体移動・差し替え背景調整・被写体カーブ調整・10 層最上段編集）と NFR-16 決定性照合。`--group ml` で絞れる。
+//!   ブラシ修正・被写体移動・差し替え背景調整・被写体カーブ調整・10 層最上段編集）と NFR-16 決定性照合。`--group ml` で絞れる。
 //! - 出力：表（標準出力に 1 行ずつ）、`--json`（環境・回・レコード）、`--markdown`（architecture.md §13 の M9 の表の形）。
 
 pub(crate) mod adjust;
@@ -196,7 +196,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
                         })
                         .ok_or_else(|| {
                             format!(
-                                "--only は 11〜17・20〜25・27〜28 です（19・21 の画面の分と 26 は画面で測る）: {list}"
+                                "--only は 11〜17・20〜25・27〜28 です（19・21 の画面の項目と 26 は画面で測る）: {list}"
                             )
                         })?;
                     o.only.insert(nfr);
@@ -245,7 +245,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
                 }
                 o.audio_minutes = Some(m);
             }
-            other => return Err(format!("知らない引数です: {other}。{USAGE}")),
+            other => return Err(format!("未知の引数です: {other}。{USAGE}")),
         }
     }
     if o.preview_threads == 0 || o.bulk_threads == 0 {
@@ -282,19 +282,19 @@ pub(crate) struct Sizes {
     pub mem_strokes: usize,
     pub limit_save_budget: u64,
     pub limit_editor_budget: u64,
-    /// イコライザ（M17 段 9）：手ごとに正で描く短い音声の長さ（秒。8 段の境 約 18.6 秒の内）。
+    /// イコライザ（M17 段 9）：編集操作ごとに正で描く短い音声の長さ（秒。8 段の境 約 18.6 秒の内）。
     pub eq_short_secs: u64,
-    /// 手間の大きい音声の長さ（秒。quick の 8 kHz でも境の外になる長さ）と NFR-20 の目標のケース。
+    /// 計算コストの大きい音声の長さ（秒。quick の 8 kHz でも境の外になる長さ）と NFR-20 の目標のケース。
     pub eq_long: Vec<(u64, &'static str)>,
     /// 長い音声で引数を変えて解き終えるまでを測る回数。
     pub eq_rounds: usize,
     /// 保存（NFR-22）の長さ（秒）と回数。
     pub eq_save_secs: u64,
     pub eq_save_n: usize,
-    /// ダイナミクス（M18 段 6）：`--quick` のときの、手ごとに正で描く短い音声の長さ（秒。NFR-11 に含める）。`--quick` で
-    /// ないときは使わず、ケースごとに手の中で解く境の近くの長さ（`dynamics::short_secs`）で測る。
+    /// ダイナミクス（M18 段 6）：`--quick` のときの、編集操作ごとに正で描く短い音声の長さ（秒。NFR-11 に含める）。`--quick` で
+    /// ないときは使わず、ケースごとに編集操作の中で解く境の近くの長さ（`dynamics::short_secs`）で測る。
     pub dyn_short_secs: u64,
-    /// 手間の大きい音声の長さ（秒）と、目標のケースの長さの札（`5min`・`60min`。NFR-23・25）。
+    /// 計算コストの大きい音声の長さ（秒）と、目標のケースの長さのラベル（`5min`・`60min`。NFR-23・25）。
     pub dyn_long: Vec<(u64, &'static str)>,
     /// 長い音声で引数を変えて解き終えるまでを測る回数（NFR-23）。
     pub dyn_rounds: usize,
@@ -313,7 +313,7 @@ impl Sizes {
                 photo: (120, 80),
                 canvas: 128,
                 priors: vec![0, 20],
-                // 64px は範囲外の記録の道（NFR-12 は 32px まで）を通すため
+                // 64px は範囲外の記録の経路（NFR-12 は 32px まで）を通すため
                 stroke_sizes: vec![1, 8, 64],
                 nearest_sides: vec![32],
                 nearest_strokes: vec![8],
@@ -407,9 +407,9 @@ pub(crate) struct Ctx {
     pub sizes: Sizes,
     pub run: usize,
     pub records: Vec<Record>,
-    /// アプリと同じコーデックの組。
+    /// アプリと同じコーデックセット。
     pub codecs: CodecSet,
-    /// 書き出しのバイト列の照合に使う固定の組（NFR-16）。
+    /// 書き出しのバイト列の照合に使う固定のセット（NFR-16）。
     pub pinned: CodecSet,
     pub tmp: PathBuf,
     synthetic: Option<Photo>,
@@ -443,7 +443,7 @@ impl Ctx {
             .unwrap_or_else(|| default_total(kura_mac::physical_memory()))
     }
 
-    /// プレビュー・一括のプールをどちらも `threads` にした実行の場。
+    /// プレビュー・一括のプールをどちらも `threads` にした実行コンテキスト。
     pub fn runtime(&self, threads: usize) -> Result<EngineRuntime, String> {
         runtime(threads, threads, self.opts.budget)
     }
@@ -510,7 +510,7 @@ impl Ctx {
         audio::write_wav(&src.join("long.wav"), rate, frames)?;
         let lib = root.join("bench.kuralib");
         let item = audio::prepare_library(&lib, &src)?;
-        // 取り込んだら元の WAV は要らない（ライブラリが写しを持つ）
+        // 取り込んだら元の WAV は要らない（ライブラリがコピーを持つ）
         let _ = std::fs::remove_dir_all(&src);
         emit(&format!(
             "音声のエディタ：{frames} フレームの WAV を書いて取り込んだ（{:.1} 秒）",
@@ -537,7 +537,7 @@ impl Ctx {
     }
 }
 
-/// プレビュー・一括のプールと予算の実行の場（予算は `budget`、なければ物理メモリからの既定）。
+/// プレビュー・一括のプールと予算の実行コンテキスト（予算は `budget`、なければ物理メモリからの既定）。
 pub(crate) fn runtime(
     preview: usize,
     bulk: usize,
@@ -616,7 +616,7 @@ fn env_json(opts: &Opts, budget: u64) -> J {
     })
 }
 
-/// `--photo` を読む（形式は拡張子から。アプリと同じコーデックの組）。
+/// `--photo` を読む（形式は拡張子から。アプリと同じコーデックセット）。
 fn load_photo(codecs: &CodecSet, path: &Path) -> Result<Photo, String> {
     let ext = path
         .extension()
@@ -666,7 +666,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let tmp = std::env::temp_dir().join(format!("kura-bench-edit-{}-{seq}", std::process::id()));
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
     let result = run_all(opts, &tmp);
-    // 一時のファイルは測り終えたら消す（失敗しても結果は返す）
+    // 一時のファイルは計測し終えたら消す（失敗しても結果は返す）
     let _ = std::fs::remove_dir_all(&tmp);
     result
 }
@@ -745,7 +745,7 @@ fn run_all(opts: Opts, tmp: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// 全体を 1 回。NFR-16 は、照らす相手（11〜15）のケースを回しながら記録する（16 だけを選んだときは時間を記録しない）。
+/// 全体を 1 回。NFR-16 は、照合する相手（11〜15）のケースを回しながら記録する（16 だけを選んだときは時間を記録しない）。
 fn run_once(ctx: &mut Ctx) -> Result<(), String> {
     let check = ctx.wants(16);
     if ctx.wants_group("editor") && (ctx.wants(11) || check) {
@@ -772,7 +772,7 @@ fn run_once(ctx: &mut Ctx) -> Result<(), String> {
     if ctx.wants_group("audio") && ctx.wants(11) {
         audio::bench(ctx)?;
     }
-    // イコライザ（M17 段 9）：短い音声の手（NFR-11）・長い音声の手（NFR-20）・スペクトルの記録（NFR-21）・保存（NFR-22）
+    // イコライザ（M17 段 9）：短い音声の編集操作（NFR-11）・長い音声の編集操作（NFR-20）・スペクトルの記録（NFR-21）・保存（NFR-22）
     if ctx.wants_group("eq") && (ctx.wants(11) || ctx.wants(20) || ctx.wants(21) || ctx.wants(22)) {
         eq::bench(ctx)?;
     }

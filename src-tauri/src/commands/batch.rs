@@ -1,9 +1,9 @@
 //! 一括加工（M14 段 5。docs/editing.md §14.2、docs/architecture.md「一括加工」、ADR-190・193・194・195）：事前チェック（と中止）・
-//! 一括を積む・結果・1 件ずつの行・［元に戻す…］。一時停止・再開・中止はジョブの口（`job_*`）。ロジックは
+//! 一括を投入する・結果・1 件ずつの行・［元に戻す…］。一時停止・再開・中止はジョブの API（`job_*`）。ロジックは
 //! `kura_core::edit::batch`。
 //!
-//! 事前チェックはジョブにしない（利用者がその場で待つ確かめ。ADR-195）：spawn_blocking で動かし、進みはイベント
-//! `batch://precheck`（呼び手の決めた `token` で見分ける。100 ms ごとと最後）、シートを閉じたら `batch_precheck_cancel` で止める
+//! 事前チェックはジョブにしない（利用者がその場で待つ確認し。ADR-195）：spawn_blocking で動かし、進捗はイベント
+//! `batch://precheck`（呼び出し側の決めた `token` で見分ける。100 ms ごとと最後）、シートを閉じたら `batch_precheck_cancel` で止める
 //! （止めた事前チェックは kura-core の `Canceled`、IPC の code は `Conflict` を返す。エディタを開く途中の中止と同じ）。
 
 use std::collections::{BTreeMap, VecDeque};
@@ -36,11 +36,11 @@ use crate::state::AppState;
 /// 事前チェックの進みを送る間隔。
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 
-/// 覚えておく先に届いた中止の数（始まらなかった token が積もらないように古いものから捨てる）。
+/// 保持しておく先に届いた中止の数（始まらなかった token が積もらないように古いものから捨てる）。
 const EARLY_CANCELS: usize = 64;
 
-/// 動いている事前チェックの中止の印（`token` ごと）と、始まる前に届いた中止（Tauri の async のコマンドはタスクごとに動くので、
-/// `batch_precheck` が印を入れる前に `batch_precheck_cancel` が届きうる）。
+/// 動いている事前チェックの中止のフラグ（`token` ごと）と、始まる前に届いた中止（Tauri の async のコマンドはタスクごとに動くので、
+/// `batch_precheck` がフラグを入れる前に `batch_precheck_cancel` が届きうる）。
 #[derive(Default)]
 struct Prechecks {
     running: BTreeMap<String, Arc<AtomicBool>>,
@@ -65,7 +65,7 @@ impl Prechecks {
         Ok(flag)
     }
 
-    /// 事前チェック `token` を止める（まだ始まっていなければ覚えておく）。
+    /// 事前チェック `token` を止める（まだ始まっていなければ保持しておく）。
     fn cancel(&mut self, token: &str) {
         match self.running.get(token) {
             Some(flag) => flag.store(true, Ordering::Release),
@@ -88,7 +88,7 @@ impl Prechecks {
 
 static PRECHECKS: LazyLock<Mutex<Prechecks>> = LazyLock::new(|| Mutex::new(Prechecks::default()));
 
-/// 当てるレシピの出どころ。
+/// 適用するレシピの出どころ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Type)]
 #[serde(
     rename_all = "camelCase",
@@ -98,7 +98,7 @@ static PRECHECKS: LazyLock<Mutex<Prechecks>> = LazyLock::new(|| Mutex::new(Prech
 pub enum RecipeSourceDto {
     /// レシピの表のレシピ。
     Recipe { id: i64 },
-    /// 一括のジョブを積んだときのレシピの写し（結果のシートの［やり直す］）。
+    /// 一括のジョブを投入時のレシピのコピー（結果のシートの［やり直す］）。
     Job { job: i64 },
 }
 
@@ -117,12 +117,12 @@ pub enum BatchModeDto {
     },
 }
 
-/// 一括の頼み（事前チェックと積むで同じ）。
+/// 一括の要求（事前チェックと投入するで同じ）。
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BatchRequestDto {
     pub source: RecipeSourceDto,
-    /// 当てるアイテム（選んだ順）。
+    /// 適用するアイテム（選んだ順）。
     pub items: Vec<i64>,
     pub mode: BatchModeDto,
     /// 上書きで、保存していない下書きのあるアイテムも含める（初めは外す）。
@@ -146,7 +146,7 @@ impl From<BatchRequestDto> for BatchRequest {
     }
 }
 
-/// N → 1（スプライトシート）の頼み。
+/// N → 1（スプライトシート）の要求。
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct MergeRequestDto {
@@ -200,7 +200,7 @@ impl From<SheetInfo> for SheetInfoDto {
 #[serde(rename_all = "camelCase")]
 #[tauri_specta(event_name = "batch://precheck")]
 pub struct BatchPrecheckProgress {
-    /// `batch_precheck` に渡した印。
+    /// `batch_precheck` に渡したフラグ。
     pub token: String,
     pub done: u64,
     pub total: u64,
@@ -210,7 +210,7 @@ pub struct BatchPrecheckProgress {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PrecheckGroupDto {
-    /// `skipped`・`failed`（当てるときの行の状態）。確かめられなかったものは `pending`。
+    /// `skipped`・`failed`（適用するときの行の状態）。確認できなかったものは `pending`。
     pub state: String,
     pub code: String,
     pub message: String,
@@ -409,18 +409,18 @@ impl From<BoundExample> for BoundExampleDto {
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BatchPrecheckDto {
-    /// 確かめた件数（ライブラリにあるもの）。
+    /// 確認した件数（ライブラリにあるもの）。
     pub total: u64,
     /// ライブラリにないアイテム（一括は行を入れない）。
     pub missing: Vec<i64>,
-    /// 当てる見込み（確かめきれなかったものを含む）。
+    /// 適用する見込み（確認しきれなかったものを含む）。
     pub apply: Vec<i64>,
     pub skips: Vec<PrecheckGroupDto>,
-    /// 当てる側に数えたが確かめきれなかったもの（Busy：形を読めなかった。NoLength：終わりからの秒の長さは当てるときに決まる）。
+    /// 適用する件数に含めたが確認しきれなかったもの（Busy：形を読めなかった。NoLength：終わりからの秒の長さは適用するときに決まる）。
     pub unchecked: Vec<PrecheckGroupDto>,
     pub outputs: Vec<OutputGroupDto>,
     pub losses: Vec<LossGroupDto>,
-    /// 編集済みで、今の中身に続けて当てるもの。
+    /// 編集済みで、今の内容に続けて適用するもの。
     pub composed: Vec<i64>,
     pub disk: DiskEstimateDto,
     pub memory_peak: u64,
@@ -508,22 +508,22 @@ pub struct BatchResultDto {
     pub job: i64,
     pub state: JobStateDto,
     pub action: BatchActionDto,
-    /// 当てたレシピの名前（元に戻す一括は null）。
+    /// 適用したレシピの名前（元に戻す一括は null）。
     pub recipe: Option<String>,
-    /// 積んだときのレシピの記号 ML 入力スロット（やり直し確認シート用。M32a）。
+    /// 投入時のレシピの記号 ML 入力スロット（やり直し確認シート用。M32a）。
     pub ml_inputs: Vec<kura_engine::recipe::MlInputSlot>,
-    /// 積んだときのレシピの事前解析ステップ（やり直し確認シート用。M32a）。
+    /// 投入時のレシピの事前解析ステップ（やり直し確認シート用。M32a）。
     pub pre_steps: Vec<kura_engine::recipe::PreAnalysisStep>,
     pub include_drafts: bool,
     pub total: i64,
     pub groups: Vec<BatchGroupDto>,
     /// 別名で作ったアイテム。
     pub created: Vec<i64>,
-    /// この一括を元に戻す一括（古い順）。
+    /// この一括処理を元に戻す一括（古い順）。
     pub undone_by: Vec<i64>,
     /// 元に戻せる件数（0 なら［元に戻す…］を押せない）。
     pub undo_available: i64,
-    /// ジョブの警告（N → 1 で色空間の違う絵を sRGB とみなした、など）。
+    /// ジョブの警告（N → 1 で色空間の違う画像を sRGB とみなした、など）。
     pub warnings: Vec<String>,
 }
 
@@ -584,7 +584,7 @@ impl From<BatchRow> for BatchRowDto {
     }
 }
 
-/// このライブラリのエンジンの部品（エンジンを使わないライブラリなら断る）。
+/// このライブラリのエンジンの部品（エンジンを使わないライブラリなら拒否する）。
 fn engine_of(session: &LibrarySession) -> Result<Arc<EngineServices>, AppError> {
     session.engine().cloned().ok_or_else(|| {
         AppError::new(
@@ -594,8 +594,8 @@ fn engine_of(session: &LibrarySession) -> Result<Arc<EngineServices>, AppError> 
     })
 }
 
-/// 事前チェックを動かす（`token` の中止の印を登録し、spawn_blocking の中で `run` を呼び、進みを `batch://precheck` で送る。
-/// 送るかを決めて送るまで錠を持つ：働き手が並べて呼ぶので、送る順を done の順にそろえる。最後の 1 件は必ず送る）。
+/// 事前チェックを動かす（`token` の中止のフラグを登録し、spawn_blocking の中で `run` を呼び、進みを `batch://precheck` で送る。
+/// 送るかを決めて送るまでロックを持つ：ワーカーが並べて呼ぶので、送る順を done の順にそろえる。最後の 1 件は必ず送る）。
 async fn run_precheck<F>(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
@@ -610,7 +610,7 @@ where
     let session = state.session()?;
     let canceled = PRECHECKS
         .lock()
-        .map_err(|_| AppError::internal("事前チェックの錠が壊れました"))?
+        .map_err(|_| AppError::internal("事前チェックのロックが壊れました"))?
         .begin(&token)?;
     let key = token.clone();
     let result = blocking(move || {
@@ -652,7 +652,7 @@ where
     result
 }
 
-/// 事前チェック（描かずに、当てられるか・出力の形・失うもの・見積もり・飛ばす理由）。進みは `batch://precheck`（`token`）。
+/// 事前チェック（描かずに、適用できるか・出力の形・失うもの・見積もり・スキップする理由）。進捗は `batch://precheck`（`token`）。
 /// `batch_precheck_cancel` で止めると code `Conflict`（kura-core の Canceled）。同じ `token` の事前チェックが動いていれば Busy。
 #[tauri::command]
 #[specta::specta]
@@ -669,8 +669,8 @@ pub async fn batch_precheck(
     .await
 }
 
-/// N → 1（スプライトシート）の事前チェック（元ごとの飛ばす理由と、シートの大きさ・セル・メモリ・ディスクの見込み `sheet`）。
-/// 進み・中止は `batch_precheck` と同じ（`batch://precheck`・`batch_precheck_cancel`）。
+/// N → 1（スプライトシート）の事前チェック（元ごとのスキップする理由と、シートの大きさ・セル・メモリ・ディスクの見込み `sheet`）。
+/// 進捗・中止は `batch_precheck` と同じ（`batch://precheck`・`batch_precheck_cancel`）。
 #[tauri::command]
 #[specta::specta]
 pub async fn merge_precheck(
@@ -686,7 +686,7 @@ pub async fn merge_precheck(
     .await
 }
 
-/// N → 1（スプライトシート）の一括を積む（ジョブの ID を返す）。名前が空・どれもライブラリにないなら Invalid。結果・
+/// N → 1（スプライトシート）の一括を投入する（ジョブの ID を返す）。名前が空・どれもライブラリにないなら Invalid。結果・
 /// ［元に戻す…］は `batch_result`・`batch_undo`（作ったアイテムは結果の `created`）。
 #[tauri::command]
 #[specta::specta]
@@ -698,7 +698,7 @@ pub async fn merge_start(
     blocking(move || Ok(batch::start_merge(session.jobs(), &request.into())?)).await
 }
 
-/// 事前チェック `token` を止める（まだ始まっていなければ覚えておき、始まったらすぐ code `Conflict` で返す）。
+/// 事前チェック `token` を止める（まだ始まっていなければ保持しておき、始まったらすぐ code `Conflict` で返す）。
 #[tauri::command]
 #[specta::specta]
 pub async fn batch_precheck_cancel(token: String) -> Result<(), AppError> {
@@ -708,8 +708,8 @@ pub async fn batch_precheck_cancel(token: String) -> Result<(), AppError> {
     Ok(())
 }
 
-/// 一括のジョブを積む（ジョブの ID を返す）。レシピが読んだあとに変わったら Conflict、当てられないレシピ・対象がない・
-/// 別名の名前の型が空なら Invalid、写しの文書が片付けられていれば NotFound。
+/// 一括のジョブを投入する（ジョブの ID を返す）。レシピが読んだあとに変わったら Conflict、適用できないレシピ・対象がない・
+/// 別名の名前の型が空なら Invalid、コピーの文書が片付けられていれば NotFound。
 #[tauri::command]
 #[specta::specta]
 pub async fn batch_start(
@@ -768,7 +768,7 @@ pub async fn batch_rows(
     .await
 }
 
-/// 一括 `job` の［元に戻す…］を積む（ジョブの ID を返す）。元の一括が終わっていない・戻す一括が動いていれば Busy、戻す一括を
+/// 一括 `job` の［元に戻す…］を投入する（ジョブの ID を返す）。元の一括が終わっていない・戻す一括が動いていれば Busy、戻す一括を
 /// 戻す・戻すものがなければ Invalid。
 #[tauri::command]
 #[specta::specta]
@@ -790,8 +790,8 @@ pub async fn batch_undo(state: State<'_, AppState>, job: i64) -> Result<i64, App
 mod tests {
     use super::*;
 
-    /// 始まる前に届いた中止は覚えておき、始まったらすぐ Canceled（code Conflict）。動いている間の中止は印を立てる。同じ
-    /// token は Busy、終われば同じ token で始め直せる。覚える中止は古いものから捨てる。
+    /// 始まる前に届いた中止は保持しておき、始まったらすぐ Canceled（code Conflict）。動いている間の中止はフラグを立てる。同じ
+    /// token は Busy、終われば同じ token で始め直せる。保持する中止は古いものから捨てる。
     #[test]
     fn prechecks_remember_early_cancels() {
         let mut p = Prechecks::default();

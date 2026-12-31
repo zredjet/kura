@@ -77,7 +77,7 @@ export interface ImageShapePaneProps {
 }
 
 /**
- * 案 L4 フローティング編集面「図形」タブの内側本体（M25 段 6）。
+ * 案 L4 フローティング編集パネル「図形」タブの内側本体（M25 段 6）。
  *
  * - 7 種プリミティブおよび 3 次ベジェパス（`kind === 'path'`）の全幾何・塗り・線設定を非破壊編集する。
  * - 全 `<ColorPicker>` を `inline`（`.textColorBlock` 縦積み）とし、全スライダーで `TextRangeSlider` を共通利用。

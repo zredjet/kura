@@ -70,7 +70,7 @@ impl LoginBrowser {
         }
     }
 
-    /// Chrome のプロセス ID（前面のアプリかどうかを確かめるのに使う）。
+    /// Chrome のプロセス ID（前面のアプリかどうかを確認するのに使う）。
     pub fn pid(&self) -> u32 {
         self.child.id()
     }

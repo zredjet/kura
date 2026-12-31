@@ -341,7 +341,7 @@ describe('NearDupOverlay（M30）', () => {
           itemId: 103,
           blobId: 3,
           hash: 'cc'.repeat(32),
-          title: 'クレジット無し版',
+          title: 'クレジット無しバージョン',
           credit: null,
         },
       ],
@@ -384,7 +384,7 @@ describe('NearDupOverlay（M30）', () => {
     const creditGroup = screen.getByRole('radiogroup', { name: ja.nearDup.cleanupCreditTitle });
     const creditRadios = creditGroup.querySelectorAll<HTMLInputElement>('input[type="radio"]');
     expect(creditRadios).toHaveLength(2);
-    expect(creditGroup.textContent).not.toContain('クレジット無し版');
+    expect(creditGroup.textContent).not.toContain('クレジット無しバージョン');
 
     // バックグラウンドで groups が変わってもダイアログ表示中のスナップショットは固定される
     act(() => {
@@ -493,7 +493,7 @@ describe('NearDupOverlay（M30）', () => {
     expect(useNearDupStore.getState().groups.map((g) => g.groupKey)).toEqual(['phash:10,11']);
   });
 
-  it('閉鎖後に完了した変更操作もキャッシュ無効化と裏の一覧更新を実行する', async () => {
+  it('閉鎖後に完了した変更操作もキャッシュ無効化とバックグラウンドの一覧更新を実行する', async () => {
     const unitDef = deferred<number>();
     mockCreateSetUnit.mockImplementationOnce(() => unitDef.promise);
 

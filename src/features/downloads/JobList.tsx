@@ -29,7 +29,7 @@ const TABS: { value: DownloadTab; label: string }[] = [
   { value: 'failed', label: t.tabFailed },
 ];
 
-/** 表紙：取り込んだあとはライブラリのサムネイル、それまではダウンロードの印。 */
+/** 表紙：取り込んだあとはライブラリのサムネイル、それまではダウンロードのマーク。 */
 function Thumb({ job }: { job: DownloadJobDto }) {
   useItemCacheVersion((s) => s.version);
   const [first] = job.itemIds;

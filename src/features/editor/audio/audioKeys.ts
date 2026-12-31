@@ -7,17 +7,17 @@
  * | L | ループを試聴（もう一度で止める） |
  * | B | 聞き比べの元・編集後（すべての面） |
  * | E | スペクトログラム面で帯域選択（消しゴム）を切り替え |
- * | I・O | 今の道具の始め・終わりを再生位置（鳴っていなければカーソル）に |
+ * | I・O | 今のツールの始め・終わりを再生位置（鳴っていなければカーソル）に |
  * | ← → | カーソルを 1 秒（⇧で 10 秒） |
  * | Home・End | カーソルを先頭・末尾へ |
  * | S・T・F・R | 選択・切り詰め・フェード・ループ |
  * | ↵ | 切り詰めを確定 |
- * | esc | フェード・ループのドラッグ中ならやめる → 切り詰めをやめる → 選択を外す →（核が）閉じる |
+ * | esc | フェード・ループのドラッグ中ならやめる → 切り詰めをやめる → 選択を外す →（カーネルが）閉じる |
  * | ⌘A | すべてを選択（編集メニューの項目も `selectAll` を通る） |
  * | ⌘0・⌘+・⌘− | 全体を表示・拡大・縮小（表示メニューの項目もこのキー。スペクトルの面のときは何もしない） |
  * | ⌘1・⌘2 | 表示を波形・スペクトルに（M17 段 5。表示メニューの項目もこのキー） |
  *
- * ↑↓・⌫・⌘Z・⌘S・⌘I は核のまま。メニューが押したことにした文字のキー・Space（ライブラリ向けの T・F・L・Space の
+ * ↑↓・⌫・⌘Z・⌘S・⌘I はカーネルのまま。メニューが押したことにした文字のキー・Space（ライブラリ向けの T・F・L・Space の
  * 項目）は受けない。
  */
 
@@ -65,7 +65,7 @@ function meta(e: KeyboardEvent, key: string): boolean {
     setAudioFace('spectrogram');
     return true;
   }
-  // スペクトルの面では波形の拡大の窓を動かさない（押しても何もしない。スペクトログラムは波形と同じ窓で動く）
+  // スペクトルの面では波形の拡大の範囲を動かさない（押しても何もしない。スペクトログラムは波形と同じ窓で動く）
   const spectrum = useAudioStore.getState().face === 'spectrum';
   if (key === '0') {
     if (!spectrum) audioFit();
@@ -89,14 +89,14 @@ function meta(e: KeyboardEvent, key: string): boolean {
 function down(e: KeyboardEvent, key: string): boolean | null {
   if (useEditorStore.getState().mlBusy || useAudioStore.getState().autoTrimBusy) return true;
   // メニューが押したことにした文字のキー・Space（「タグを追加（T）」「クイックルック（Space）」など、ライブラリ向けの
-  // 項目）は道具・再生に回さない（画像のエディタと同じく何も起きない。ライブラリのキーは [data-editor] で止まる）
+  // 項目）はツール・再生に回さない（画像のエディタと同じく何も起きない。ライブラリのキーは [data-editor] で止まる）
   if (key.length === 1 && isReplayed(e)) return false;
   const s = useAudioStore.getState();
   if (key === 'Enter' && s.trim) {
     confirmTrim();
     return true;
   }
-  // スペクトルの面・バンドの表の行のキー（⌥ で細かく、を核へ回す前に取る。M17 段 5）
+  // スペクトルの面・バンドの表の行のキー（⌥ で細かく、をカーネルへ回す前に取る。M17 段 5）
   const spectrum = spectrumKey(e, key);
   if (spectrum !== null) return spectrum;
   if (e.altKey) return null;
@@ -147,7 +147,7 @@ function down(e: KeyboardEvent, key: string): boolean | null {
 
 /**
  * esc：伝達の曲線・スペクトルの面の点・フェード・ループのドラッグ中ならやめる（仮の値を捨てる）→ 切り詰めをやめる →
- * 選択を外す（どれもなければ核が閉じる）。
+ * 選択を外す（どれもなければカーネルが閉じる）。
  */
 function escape(): boolean {
   if (useEditorStore.getState().mlBusy || useAudioStore.getState().autoTrimBusy) return true;

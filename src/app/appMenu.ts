@@ -69,7 +69,7 @@ export type MenuAction =
   | { kind: 'history'; redo: boolean }
   | { kind: 'key'; spec: KeySpec }
   | { kind: 'command'; id: MenuCommandId }
-  /** 項目 › ドット絵として表示 ▸：一覧で選んでいる画像に当てる（キーがないので、キーを押したことにはしない）。 */
+  /** 項目 › ドット絵として表示 ▸：一覧で選んでいる画像に適用する（キーがないので、キーを押したことにはしない）。 */
   | { kind: 'pixelArt'; choice: AssetChoiceDto };
 
 export type RunMenuAction = (action: MenuAction) => void;
@@ -87,7 +87,7 @@ export interface PixelArtState {
   current: AssetChoiceDto | null;
 }
 
-/** 「ドット絵として表示 ▸」の中身の型（選択肢は自動・はい・いいえのチェック項目）。 */
+/** 「ドット絵として表示 ▸」の内容の型（選択肢は自動・はい・いいえのチェック項目）。 */
 export type PixelArtOptions = Omit<SubmenuOptions, 'items'> & {
   id: string;
   items: CheckMenuItemOptions[];
@@ -129,7 +129,7 @@ function keyItem(run: RunMenuAction, text: string, spec: KeySpec, hint?: string)
 
 const META = { meta: true } as const;
 
-/** 表示メニューの、状態を持つ項目の中身（ID は読み込み直しても前のメニューの片付けと重ならないよう毎回変える）。 */
+/** 表示メニューの、状態を持つ項目の内容（ID は読み込み直しても前のメニューの片付けと重ならないよう毎回変える）。 */
 export function viewItemOptions(
   run: RunMenuAction,
   state: { layout: LayoutMode; collapseUnits: boolean; sidebar: boolean },
@@ -216,7 +216,7 @@ export function saveItemOptions(run: RunMenuAction): {
   };
 }
 
-/** 表示メニューの中身（ライブラリ）。 */
+/** 表示メニューの内容（ライブラリ）。 */
 export function libraryViewItems(run: RunMenuAction, view: ViewItems): MenuItems {
   const t = ja.appMenu;
   return [
@@ -236,11 +236,11 @@ export function libraryViewItems(run: RunMenuAction, view: ViewItems): MenuItems
   ];
 }
 
-/** エディタの表示メニューの中身。 */
+/** エディタの表示メニューの内容。 */
 type EditorViewItems = (MenuItemOptions | PredefinedMenuItemOptions)[];
 
 /**
- * 表示メニューの中身（エディタを開いている間。種類ごと。M12・M13）。どれもそのキーを押したことにする（エディタのキーの
+ * 表示メニューの内容（エディタを開いている間。種類ごと。M12・M13）。どれもそのキーを押したことにする（エディタのキーの
  * 処理が受ける）。ライブラリの表示形式（⌘1〜⌘3）・サムネイルの大きさ（⌘+・⌘−）と重なるので、開いている間は差し替える。
  *
  * - 画像：⌘0 全体を表示・⌘1 実際のサイズ（100%）・⌘+ 拡大・⌘− 縮小・⌘I 情報。
@@ -275,7 +275,7 @@ const EDITOR_VIEW_ITEMS: Readonly<Record<EditorKind, (run: RunMenuAction) => Edi
   },
 };
 
-/** 表示メニューの中身（その種類のエディタを開いている間）。 */
+/** 表示メニューの内容（その種類のエディタを開いている間）。 */
 export function editorViewItemOptions(run: RunMenuAction, kind: EditorKind): EditorViewItems {
   return EDITOR_VIEW_ITEMS[kind](run);
 }
@@ -304,7 +304,7 @@ export function audioFaceItemOptions(
 }
 
 /**
- * 音声エディタの表示メニューの、面で替わる部品（切り替えのチェックと、時間の窓のある面（波形・スペクトログラム）のときだけ
+ * 音声エディタの表示メニューの、面で替わる部品（切り替えのチェックと、時間のウインドウのある面（波形・スペクトログラム）のときだけ
  * 押せる全体・拡大・縮小）。
  */
 export interface AudioFaceMenuItems {
@@ -313,7 +313,7 @@ export interface AudioFaceMenuItems {
 }
 
 /**
- * 面の切り替えのチェックと、時間の窓のある面のときだけ押せる項目を今の面に合わせる関数（`force` は押したあと：自分で反転
+ * 面の切り替えのチェックと、時間のウインドウのある面のときだけ押せる項目を今の面に合わせる関数（`force` は押したあと：自分で反転
  * するので）。
  */
 export function audioFaceSyncer(
@@ -332,8 +332,8 @@ export function audioFaceSyncer(
 }
 
 /**
- * 項目メニューの「ドット絵として表示 ▸ 自動・はい・いいえ」の中身（design.md §3.1・§6。M11）。右クリックの同じ項目と同じく、
- * 一覧で選んでいる画像に当てる。画像を選んでいなければ ▸ ごと無効。ID は読み込み直しても前のメニューの片付けと
+ * 項目メニューの「ドット絵として表示 ▸ 自動・はい・いいえ」の内容（design.md §3.1・§6。M11）。右クリックの同じ項目と同じく、
+ * 一覧で選んでいる画像に適用する。画像を選んでいなければ ▸ ごと無効。ID は読み込み直しても前のメニューの片付けと
  * 重ならないよう毎回変える。
  */
 export function pixelArtItemOptions(
@@ -354,7 +354,7 @@ export function pixelArtItemOptions(
   };
 }
 
-/** ファイルメニューの中身（ライブラリ：⇧⌘N 新規フォルダを含む）。 */
+/** ファイルメニューの内容（ライブラリ：⇧⌘N 新規フォルダを含む）。 */
 export function libraryFileItems(run: RunMenuAction, save: SaveItems): MenuItems {
   const t = ja.appMenu;
   return [
@@ -375,7 +375,7 @@ export function libraryFileItems(run: RunMenuAction, save: SaveItems): MenuItems
 }
 
 /**
- * ファイルメニューの中身（1 枚画像エディタ開中。M22 段 6）：
+ * ファイルメニューの内容（1 枚画像エディタ開中。M22 段 6）：
  * ⇧⌘N は「レイヤー › 新規画素レイヤー」へ動的切替するため「新しいフォルダ」を外して重複アクセラレータを防ぐ。
  */
 export function imageEditorFileItems(run: RunMenuAction, save: SaveItems): MenuItems {
@@ -396,7 +396,7 @@ export function imageEditorFileItems(run: RunMenuAction, save: SaveItems): MenuI
   ];
 }
 
-/** 項目メニューの中身（ライブラリ）。 */
+/** 項目メニューの内容（ライブラリ）。 */
 export function libraryItemsMenuItems(
   run: RunMenuAction,
   pixelArt: SubmenuOptions | Submenu,
@@ -430,7 +430,7 @@ export function libraryItemsMenuItems(
 }
 
 /**
- * レイヤーメニューの中身（1 枚画像エディタ開中。M22 段 6・M24 段 5）：
+ * レイヤーメニューの内容（1 枚画像エディタ開中。M22 段 6・M24 段 5）：
  * ライブラリの ⇧⌘N・⌘G・⇧⌘G 競合を解消し、レイヤー操作・自由変形（⌘T）の 6 種をネイティブメニューバーへ切り替える。
  */
 export function imageLayerMenuItems(run: RunMenuAction): MenuItems {
@@ -469,11 +469,11 @@ export function isImageLayerMenuActive(
 }
 
 /**
- * メニューバーの中身。Tauri の既定のメニューと同じ項目を日本語で並べ、Kura の操作を足す（design.md §6）。
+ * メニューバーの内容。Tauri の既定のメニューと同じ項目を日本語で並べ、Kura の操作を足す（design.md §6）。
  * - 「すべてを選択」は既定の項目（`selectAll:`）をやめて自前の項目にする（ADR-76）。「取り消す」「やり直す」も自前
  *   （M12。`historyItemOptions`）。
  * - Kura の操作は、そのキーを押したことにする（`run` の `key`）。キーの処理と同じ場所で、同じ条件で動く。
- * - 表示・ファイル・項目（レイヤー）メニューは、エディタを開いている間だけ中身を差し替える。
+ * - 表示・ファイル・項目（レイヤー）メニューは、エディタを開いている間だけ内容を差し替える。
  */
 export function appMenuItems(
   run: RunMenuAction,
@@ -517,7 +517,7 @@ export function appMenuItems(
         { item: 'Cut', text: t.cut },
         { item: 'Copy', text: t.copy },
         { item: 'Paste', text: t.paste },
-        // ID は付けない（読み込み直したときに前のメニューの片付けで受け口が消されないように）
+        // ID は付けない（読み込み直したときに前のメニューの片付けでハンドラーが消されないように）
         {
           text: t.selectAll,
           accelerator: 'CmdOrCtrl+A',
@@ -566,7 +566,7 @@ export function selectAllText(target: Element | null): boolean {
 }
 
 /**
- * 文字を編集する所（文字を打つ入力欄・テキストエリア・contenteditable）か。チェックボックス・スライダー・選択は含めない
+ * 文字を編集する箇所（文字を打つ入力欄・テキストエリア・contenteditable）か。チェックボックス・スライダー・選択は含めない
  * （⌘Z はエディタへ。判定は画像エディタのキーと共有：`src/lib/keys.ts`）。
  */
 export function isTextTarget(target: Element | null): boolean {
@@ -596,7 +596,7 @@ export interface HistoryState {
 
 /**
  * 「取り消す」「やり直す」を押せるか：エディタの外・入力欄の中は押せる（文字の取り消し）。エディタの中は、取り消せる・
- * やり直せる手があるときだけ（Rust の `status.canUndo`・`canRedo`、および画像エディタでは選択範囲履歴の
+ * やり直せる編集操作があるときだけ（Rust の `status.canUndo`・`canRedo`、および画像エディタでは選択範囲履歴の
  * `selection.unifiedCanUndo` / `canUndo` も含む：M21 段 5）。
  */
 export function historyMenuState(target: Element | null = document.activeElement): HistoryState {
@@ -656,7 +656,7 @@ export function replayKey(spec: KeySpec, target: Element | null = document.activ
     bubbles: true,
     cancelable: true,
   });
-  // 離したキーは来ないので、押している間だけの道具（エディタの Space・⌥）には使わせない
+  // 離したキーは来ないので、押している間だけのツール（エディタの Space・⌥）には使わせない
   markReplayed(event);
   el.dispatchEvent(event);
 }
@@ -688,8 +688,8 @@ export function runMenuAction(action: MenuAction): void {
       useViewStore.getState().toggleCollapseUnits();
     }
   } else if (action.id === 'settings') {
-    // 設定のシートは LibraryScreen の中にある。初回の画面で開いた印を立てると、見えないまま残って次に開いた
-    // ライブラリでいきなり出る（M11 の確かめ F1）
+    // 設定のシートは LibraryScreen の中にある。初回の画面で開いたマークを立てると、見えないまま残って次に開いた
+    // ライブラリでいきなり出る（M11 の確認 F1）
     if (useLibraryStore.getState().status === 'open') {
       useSettingsStore.getState().show();
     }
@@ -744,7 +744,7 @@ export function pixelArtSyncer(
 /** 出し入れする項目の実体。 */
 type MenuObject = Submenu | MenuItem | PredefinedMenuItem | CheckMenuItem;
 
-/** 項目の中身（オプション）を、Submenu に出し入れできる項目の実体にする（実体はそのまま）。 */
+/** 項目の内容（オプション）を、Submenu に出し入れできる項目の実体にする（実体はそのまま）。 */
 async function toMenuObjects(items: MenuItems): Promise<MenuObject[]> {
   const out: MenuObject[] = [];
   for (const item of items) {
@@ -843,7 +843,7 @@ export async function installAppMenu(): Promise<void> {
       const objects = await toMenuObjects(editorViewItemOptions(run, kind));
       if (kind === 'audio') {
         // 面の切り替え（チェック項目の実体）を先頭に足し、全体・拡大・縮小（先頭の 3 つ）を面に合わせて押せなくする
-        // （スペクトルの面には時間の窓がない）
+        // （スペクトルの面には時間のウインドウがない）
         const face = useAudioStore.getState().face;
         const faceOptions = audioFaceItemOptions(
           (action) => {

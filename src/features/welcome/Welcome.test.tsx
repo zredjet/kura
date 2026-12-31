@@ -95,7 +95,7 @@ describe('Welcome', () => {
 describe('Welcome（ライブラリを開けなかったとき。M11）', () => {
   it('前回のライブラリを開けなかった理由を、見出し・説明・場所で出す（見つからないとは言わない）', async () => {
     const message =
-      'ディスクの空き容量が足りないため、ライブラリを新しい版にできません。あと約 120 MB の空きを作ってから開き直してください（ライブラリは変えていません）';
+      'ディスクの空き容量が足りないため、ライブラリを新しいバージョンにできません。あと約 120 MB の空きを作ってから開き直してください（ライブラリは変えていません）';
     useLibraryStore.setState({
       restoreError: { path: '/Users/me/Pictures/L.kuralib', error: { code: 'NoSpace', message } },
     });
@@ -107,7 +107,7 @@ describe('Welcome（ライブラリを開けなかったとき。M11）', () => 
     expect(screen.queryByText(/前回のライブラリが見つかりません/)).toBeNull();
   });
 
-  it('既存のライブラリを開いて、新しい版の Kura のものだったら理由を出す', async () => {
+  it('既存のライブラリを開いて、新しいバージョンの Kura のものだったら理由を出す', async () => {
     vi.mocked(checkLocation).mockResolvedValue({
       path: DEFAULT,
       status: 'existingLibrary',
@@ -116,7 +116,7 @@ describe('Welcome（ライブラリを開けなかったとき。M11）', () => 
     vi.mocked(openLibrary).mockRejectedValue(
       new IpcError({
         code: 'LibraryTooNew',
-        message: 'このライブラリは新しい版の Kura で作られています（スキーマ 12）',
+        message: 'このライブラリは新しいバージョンの Kura で作られています（スキーマ 12）',
       }),
     );
     render(<Welcome />);

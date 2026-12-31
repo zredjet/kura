@@ -1,18 +1,18 @@
-//! 長い音声の 1 手（M13 段 1。docs/editing.md §17 の E41）：60 分・48 kHz ステレオの合成の源（LRU 64 MiB）で、
-//! trim → fade → normalize → gain → set_loop の文書に 1 手（ゲインの引数）を当て、見えている 10 秒 ＋ 試聴の 6 秒の区間を
+//! 長い音声の 1 操作（M13 段 1。docs/editing.md §17 の E41）：60 分・48 kHz ステレオの合成のソース（LRU 64 MiB）で、
+//! trim → fade → normalize → gain → set_loop の文書に 1 操作（ゲインの引数）を適用し、見えている 10 秒 ＋ 試聴の 6 秒の区間を
 //! `render_view` で描く。
 //!
 //! 1. `estimate(spec.area)` のピーク ≤ N（LRU の上限 ＋ 64 MiB）。
 //! 2. `AreaStats.drawn_chunks` が、区間のチャンクの数 × ノードの数を超えない。
-//! 3. 源が作ったチャンクの数（normalize の最初の流し解きを除く）が区間の分だけ。
-//! 4. 出力の常駐のバイト（`resident_bytes`）が区間の分以下。
+//! 3. ソースが作ったチャンクの数（normalize の最初のストリーミング求解を除く）が区間の範囲だけ。
+//! 4. 出力の常駐のバイト（`resident_bytes`）が区間のサイズ以下。
 //!
 //! 60 分は重い（最初の表示で normalize の計測を全体に流すので、デバッグのビルドで数十秒）ので通常のテストでは回さない：
-//! `cargo test --release -p kura-engine --test suite long_audio:: -- --ignored`。通常のテストでは同じ確かめを 6 分の音声で回す。
+//! `cargo test --release -p kura-engine --test suite long_audio:: -- --ignored`。通常のテストでは同じ確認を 6 分の音声で回す。
 //!
-//! 長い音声の保存（M13 段 3。E44）：60 分・48 kHz ステレオの合成の源（LRU 64 MiB）の trim → fade → normalize → gain を、
-//! `Engine::output_stream` から WAV・FLAC・ogg q5 に流して書く（書き先は数えるだけ）。(1) `estimate(spec.stream)` のピーク ≤
-//! N_save（LRU ＋ 128 MiB）、(2) 源が作ったチャンク ≤ (パスの数 ＋ 流し解き) × 全体、(3) 受け手に渡る窓は 16 チャンクまで
+//! 長い音声の保存（M13 段 3。E44）：60 分・48 kHz ステレオの合成のソース（LRU 64 MiB）の trim → fade → normalize → gain を、
+//! `Engine::output_stream` から WAV・FLAC・ogg q5 にストリーミングで書く（書き先は数えるだけ）。(1) `estimate(spec.stream)` のピーク ≤
+//! N_save（LRU ＋ 128 MiB）、(2) ソースが作ったチャンク ≤ (パスの数 ＋ ストリーミング求解) × 全体、(3) 受け手に渡る窓は 16 チャンクまで
 //! （出力を組まない）。通常のテストは 2 分（Ogg Vorbis は 30 秒）、60 分・3 時間は `#[ignore]`。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -85,12 +85,12 @@ pub struct StepReport {
     pub resident: u64,
 }
 
-/// 長さ `seconds` 秒の音声で 1 手を描いて、E41 の 4 つを確かめる。
+/// 長さ `seconds` 秒の音声で 1 操作を描いて、E41 の 4 つを確認する。
 fn one_step(seconds: u64) -> StepReport {
     one_step_of(seconds, Engine::new().unwrap(), document)
 }
 
-/// trim → fade → test.iir1（状態を運ぶ試験の操作。M17 段 1）→ gain → set_loop。手（gain の引数）は状態を運ぶ操作の
+/// trim → fade → test.iir1（状態を運ぶ試験の操作。M17 段 1）→ gain → set_loop。編集操作（gain の引数）は状態を運ぶ操作の
 /// 下流なので、表は解き直さない。
 fn stateful_document(frames: u64, db: f64) -> Graph {
     let mut g = Graph::new_single();
@@ -128,7 +128,7 @@ fn stateful_document(frames: u64, db: f64) -> Graph {
     g
 }
 
-/// [`one_step`] の、エンジンと文書を選ぶ版。
+/// [`one_step`] の、エンジンと文書を選ぶバージョン。
 fn one_step_of(seconds: u64, engine: Engine, document: fn(u64, f64) -> Graph) -> StepReport {
     let frames = seconds * RATE;
     let src = Arc::new(SyntheticSource::new(RATE as u32, 2, frames, 7, LRU));
@@ -164,10 +164,10 @@ fn one_step_of(seconds: u64, engine: Engine, document: fn(u64, f64) -> Graph) ->
         .unwrap();
     assert_eq!(
         first.area.presolved, 1,
-        "最初の表示で計測・状態の表を流して解く"
+        "最初の表示で計測・状態の表をストリーミングで解く"
     );
     let source_reads_first = src.stats().reads;
-    // 1 手：ゲインの引数
+    // 1 操作：ゲインの引数
     let next = engine.compile(&document(frames, -5.0), &shapes).unwrap();
     let spec = EstimateSpec::new(16)
         .all_inputs(&next, Source::Held)
@@ -207,18 +207,18 @@ fn one_step_of(seconds: u64, engine: Engine, document: fn(u64, f64) -> Graph) ->
     let n = LRU + 64 * MIB;
     // (1) 見積もりのピーク ≤ N
     assert!(report.estimate_peak <= n, "{report:?}");
-    // (2) 描いたチャンク ≤ 区間のチャンク × ノードの数（流し解きは起きない）
+    // (2) 描いたチャンク ≤ 区間のチャンク × ノードの数（ストリーミング求解は起きない）
     assert_eq!(got.area.presolved, 0, "{report:?}");
     assert!(report.drawn_chunks <= area_chunks * 5, "{report:?}");
-    // (3) 源が作ったチャンク ≤ 区間の分（trim のずれで、区間ごとに 1 チャンク多く掛かりうる。同じ番号を同時に読もうと
+    // (3) ソースが作ったチャンク ≤ 区間のチャンク数（trim のずれで、区間ごとに 1 チャンク多く掛かりうる。同じ番号を同時に読もうと
     // したら、先に読み始めたものを待つので二度作らない）
     assert!(report.source_reads_step <= area_chunks + 2, "{report:?}");
-    // (4) 出力の常駐のバイト ≤ 区間のチャンクの分
+    // (4) 出力の常駐のバイト ≤ 区間のチャンクのサイズ
     assert!(
         report.resident <= area_chunks * 2 * AUDIO_CHUNK as u64 * 4,
         "{report:?}"
     );
-    // 全体を描いていない（源のチャンクの総数より、手で作った数がずっと少ない）
+    // 全体を描いていない（ソースのチャンクの総数より、手動で作った数がずっと少ない）
     assert!(
         report.source_reads_step * 4 < frames.div_ceil(AUDIO_CHUNK as u64),
         "{report:?}"
@@ -227,7 +227,7 @@ fn one_step_of(seconds: u64, engine: Engine, document: fn(u64, f64) -> Graph) ->
     report
 }
 
-/// E41 の確かめを、通常のテストで回せる長さ（6 分）で。
+/// E41 の確認を、通常のテストで回せる長さ（6 分）で。
 #[test]
 fn one_step_on_six_minutes_stays_small() {
     one_step(6 * 60);
@@ -241,8 +241,8 @@ fn one_step_on_sixty_minutes_stays_small() {
     eprintln!("60 分：{r:?}");
 }
 
-/// E41（M17 段 1）：状態を運ぶ操作（表を流して解き、表から区間を描く核）の入った文書でも、6 分の音声の 1 手（下流の gain）は
-/// 見えている区間と試聴の区間の分だけを描き、源から読み、表を解き直さない。
+/// E41（M17 段 1）：状態を運ぶ操作（表をストリーミングで解き、表から区間を描くカーネル）の入った文書でも、6 分の音声の 1 操作（下流の gain）は
+/// 見えている区間と試聴の区間の範囲だけを描き、ソースから読み、表を解き直さない。
 #[test]
 fn stateful_step_on_six_minutes_stays_small() {
     one_step_of(
@@ -272,7 +272,7 @@ fn three_hours_step() {
     eprintln!("3 時間：{r:?}");
 }
 
-// ---- M13 段 3（E44）：長い音声の保存を流して書く ----
+// ---- M13 段 3（E44）：長い音声の保存をストリーミングで書く ----
 
 /// 書いたバイト数だけを数える書き先（シークを受ける。FLAC は最後に STREAMINFO へ戻る）。
 #[derive(Default)]
@@ -407,8 +407,8 @@ fn save_document(frames: u64) -> Graph {
     g
 }
 
-/// trim → fade → test.iir1（状態を運ぶ試験の操作）→ normalize → gain（M17 段 1 の E44 の文書。normalize の計測の流し解きの
-/// 中で状態の表を解くので、流し解きは入れ子で 2 回）。
+/// trim → fade → test.iir1（状態を運ぶ試験の操作）→ normalize → gain（M17 段 1 の E44 の文書。normalize の計測のストリーミング求解の
+/// 中で状態の表を解くので、ストリーミング求解は入れ子で 2 回）。
 fn stateful_save_document(frames: u64) -> Graph {
     let mut g = Graph::new_single();
     g.push_linear(
@@ -445,12 +445,12 @@ fn stateful_save_document(frames: u64) -> Graph {
     g
 }
 
-/// 長さ `seconds` 秒の合成の源（LRU 64 MiB）の文書を `formats` に流して書き、E44 の 3 つを確かめる。
+/// 長さ `seconds` 秒の合成のソース（LRU 64 MiB）の文書を `formats` にストリーミングで書き、E44 の 3 つを確認する。
 fn save_streams(seconds: u64, formats: &[(&'static str, serde_json::Value)]) -> Vec<SaveReport> {
     save_streams_of(seconds, formats, Engine::new().unwrap(), save_document, 1)
 }
 
-/// [`save_streams`] の、エンジン・文書・流し解きの数（入れ子を含めて、源を全体で読む回数）を選ぶ版。
+/// [`save_streams`] の、エンジン・文書・ストリーミング求解の数（入れ子を含めて、ソースを全体で読む回数）を選ぶバージョン。
 fn save_streams_of(
     seconds: u64,
     formats: &[(&'static str, serde_json::Value)],
@@ -529,9 +529,9 @@ fn save_streams_of(
             secs: started.elapsed().as_secs_f64(),
         };
         assert_eq!(sink.len, se.bytes, "{report:?}");
-        // (1) 見積もりのピーク ≤ N_save（源の LRU ＋ 128 MiB）
+        // (1) 見積もりのピーク ≤ N_save（ソースの LRU ＋ 128 MiB）
         assert!(report.estimate_peak <= LRU + 128 * MIB, "{report:?}");
-        // (2) 源が作ったチャンク ≤ (パスの数 ＋ 流し解きの数) × 全体。流し解きは入れ子でも表・計測ごとに全体を 1 回ずつ読む
+        // (2) ソースが作ったチャンク ≤ (パスの数 ＋ ストリーミング求解の数) × 全体。ストリーミング求解は入れ子でも表・計測ごとに全体を 1 回ずつ読む
         // （M17 段 1：入れ子の数だけ増える）。窓ごとに trim のずれで 1 チャンク多く掛かりうる
         let windows_per_pass = frames.div_ceil(16 * AUDIO_CHUNK as u64);
         let bound = (u64::from(report.passes) + presolves) * (input_chunks + windows_per_pass + 1);
@@ -543,15 +543,15 @@ fn save_streams_of(
     out
 }
 
-/// E44 の確かめを、通常のテストで回せる長さ（2 分。WAV・FLAC。Ogg Vorbis はデバッグのビルドで重いので 30 秒）で。
+/// E44 の確認を、通常のテストで回せる長さ（2 分。WAV・FLAC。Ogg Vorbis はデバッグのビルドで重いので 30 秒）で。
 #[test]
 fn two_minute_save_streams() {
     save_streams(2 * 60, &[("wav", json!({})), ("flac", json!({}))]);
     save_streams(30, &[("ogg", json!({ "quality": 5 }))]);
 }
 
-/// E44（M17 段 1）：状態を運ぶ操作と、その出力を計る normalize の入った文書（流し解きが入れ子で 2 回）を、2 分（Ogg Vorbis は
-/// 30 秒）で流して書く。
+/// E44（M17 段 1）：状態を運ぶ操作と、その出力を計測する normalize の入った文書（ストリーミング求解が入れ子で 2 回）を、2 分（Ogg Vorbis は
+/// 30 秒）でストリーミングで書く。
 #[test]
 fn stateful_two_minute_save_streams() {
     let engine = || kura_engine::testing::stateful::engine().unwrap();
@@ -590,7 +590,7 @@ fn stateful_sixty_minute_save_streams() {
     }
 }
 
-/// E44：60 分・48 kHz ステレオを WAV・FLAC・ogg q5 に流して書く（`--release -- --ignored`）。
+/// E44：60 分・48 kHz ステレオを WAV・FLAC・ogg q5 にストリーミングで書く（`--release -- --ignored`）。
 #[test]
 #[ignore = "重い（--release -- --ignored で回す）"]
 fn sixty_minute_save_streams() {

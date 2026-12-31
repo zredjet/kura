@@ -14,7 +14,7 @@ const GRID = { cellW: 16, cellH: 16, offsetX: 0, offsetY: 0, gapX: 0, gapY: 0, c
 describe('格子のシート', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('入力を読む（空のコマの数はすべて、空のコマの長さは自動 = 0。数でないものは断る）', () => {
+  it('入力を読む（空のコマの数はすべて、空のコマの長さは自動 = 0。数でないものは拒否する）', () => {
     const form = formOf(imageAsset());
     expect(form).toMatchObject({ cellW: '16', cellH: '16', offsetX: '0', count: '', frameMs: '' });
     expect(parseGridForm(form)).toEqual({ grid: GRID, frameMs: 0 });
@@ -28,7 +28,7 @@ describe('格子のシート', () => {
     expect(parseGridForm({ ...form, frameMs: '1.5' })).toBeNull();
   });
 
-  it('セルが 1 つもできない・コマの数がセルより多い格子を断る（エンジンと同じ数え方）', () => {
+  it('セルが 1 つもできない・コマの数がセルより多い格子を拒否する（エンジンと同じ数え方）', () => {
     expect(checkGrid(GRID, 64, 32).cells).toHaveLength(8);
     expect(checkGrid({ ...GRID, count: 3 }, 64, 32).cells).toHaveLength(3);
     expect(checkGrid({ ...GRID, cellW: 65 }, 64, 32).error).toBe(t.gridNoCells);
@@ -72,7 +72,7 @@ describe('格子のシート', () => {
 
   it('推定があれば「推定を使う（14 × 14）」で入力欄を埋めるだけ（保存しない）。保存で推定の格子を送る', async () => {
     const onClose = vi.fn();
-    // 64 × 32 に 14 × 14・ずれ 1・間隔 2 で 4 × 2 = 8 セル、中身のあるセル 6（末尾の 2 つが空）
+    // 64 × 32 に 14 × 14・ずれ 1・間隔 2 で 4 × 2 = 8 セル、内容のあるセル 6（末尾の 2 つが空）
     const estimate = { cellW: 14, cellH: 14, offsetX: 1, offsetY: 1, gapX: 2, gapY: 2, count: 6 };
     const asset = imageAsset({
       width: 64,
@@ -117,7 +117,7 @@ describe('格子のシート', () => {
     await waitFor(() => expect(onClose).toHaveBeenCalled());
   });
 
-  it('推定がなければ「推定を使う」を出さない。すべてのセルに中身がある推定は使うコマの数を空（すべて）にする', () => {
+  it('推定がなければ「推定を使う」を出さない。すべてのセルに内容がある推定は使うコマの数を空（すべて）にする', () => {
     render(
       <GridSheet
         asset={imageAsset({ width: 64, height: 32 })}

@@ -1,7 +1,7 @@
 //! `color.convert` v1：画像・フレームの列を指定した標準色空間（sRGB / Display P3 / Adobe RGB / ProPhoto RGB）へ
 //! 明示的に変換し、出力の `ImageMeta.icc` を更新する（M20 段 6。docs/editing.md §20.6）。
 //!
-//! - 入力境界の作業色空間変換（`imaging::color`）と完全に同一の凍結行列＋TRC 核を共有する。
+//! - 入力境界の作業色空間変換（`imaging::color`）と完全に同一の凍結行列＋TRC カーネルを共有する。
 //! - アルファは変換せずそのまま保ち、`Indexed8` はパレットの色を変換して `Indexed8` のまま保つ。
 //! - CLUT・CMYK・破損などの変換不能 ICC は画素・ICC を変えずに通し、`ColorSpaceAssumed` 警告を 1 回出す。
 

@@ -47,14 +47,14 @@ impl OpParams for GainParams {
 /// 音量。
 pub struct Gain;
 
-/// 音量の核：標本ごとに `(f64 × 倍率) as f32`（1 標本ごとに独立した計算）。`audio.normalize` も使う。
+/// 音量のカーネル：サンプルごとに `(f64 × 倍率) as f32`（1 サンプルごとに独立した計算）。`audio.normalize` も使う。
 pub struct GainKernel {
     audio: Arc<Audio>,
     factor: f64,
 }
 
 impl GainKernel {
-    /// `db` だけ音量を変える核（倍率は `math::db_to_gain`）。
+    /// `db` だけ音量を変えるカーネル（倍率は `math::db_to_gain`）。
     pub fn new(audio: Arc<Audio>, db: f64) -> Self {
         Self {
             audio,
@@ -62,7 +62,7 @@ impl GainKernel {
         }
     }
 
-    /// 倍率 `factor` を掛ける核（`audio.compress` の曲線が平らなときの mix·G + (1 − mix)。M18 段 2）。
+    /// 倍率 `factor` を掛けるカーネル（`audio.compress` の曲線が平らなときの mix·G + (1 − mix)。M18 段 2）。
     pub fn with_factor(audio: Arc<Audio>, factor: f64) -> Self {
         Self { audio, factor }
     }
@@ -214,7 +214,7 @@ impl Op for Gain {
         Reach::SameTime
     }
 
-    // M13 段 1：長さだけが変わる手（倍率は位置によらない）
+    // M13 段 1：長さだけが変わる編集操作（倍率は位置によらない）
     fn audio_length_change(
         old: &GainParams,
         new: &GainParams,

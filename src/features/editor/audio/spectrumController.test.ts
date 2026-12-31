@@ -39,7 +39,7 @@ function port(over: Partial<EditSpecPortDto>): EditSpecPortDto {
   };
 }
 
-/** u8 を値に（dB = q/2 − 120）。帯 0 だけ見る。 */
+/** u8 を値に（dB = q/2 − 120）。帯域 0 だけ見る。 */
 function tile(chunk: number, value: (frame: number) => number): ArrayBuffer {
   return specTileBytes({
     rate: RATE,
@@ -82,7 +82,7 @@ function setup(
 }
 
 describe('スペクトルの面の制御', () => {
-  it('頼みの spec は [後, 前]（ノードがなければ出力だけ）。区間は止まっていればカーソルと選択の始めのチャンク、再生中は再生の区間', () => {
+  it('要求の spec は [後, 前]（ノードがなければ出力だけ）。区間は止まっていればカーソルと選択の始めのチャンク、再生中は再生の区間', () => {
     const { c } = setup();
     c.applyView(audioView({ rate: RATE, frames: FRAMES }));
     c.setStill({ cursor: 70_000, selection: { start: 140_000, end: 150_000 } });
@@ -108,7 +108,7 @@ describe('スペクトルの面の制御', () => {
     expect(c.specRequests()[0]?.spans).toEqual([{ start: 0, end: 131_072 }]);
   });
 
-  it('止まっているとき：置き場にあるカーソルのチャンクのタイルを取り、その列の値を出す。404 は頼み直す', async () => {
+  it('止まっているとき：ストアにあるカーソルのチャンクのタイルを取り、その列の値を出す。404 は再要求する', async () => {
     const { c, io, clock, scenes, onStale } = setup();
     c.setStill({ cursor: 65_536 + 128 * 10, selection: null });
     c.applyView(
@@ -128,7 +128,7 @@ describe('スペクトルの面の制御', () => {
     clock.flushFrames();
     const post = scenes[scenes.length - 1]?.post;
     expect(post?.[0]).toBe(200 / 2 - 120);
-    // 置き場から消えていた
+    // ストアから消えていた
     c.setStill({ cursor: 10, selection: null });
     c.applyView(
       audioView({ rate: RATE, frames: FRAMES, spec: [port({ ready: [{ start: 0, end: 1 }] })] }),
@@ -145,7 +145,7 @@ describe('スペクトルの面の制御', () => {
     c.setPlaying(true);
     c.tickPlaying();
     const url0 = editSpecUrl(SESSION, KEY_POST, { type: 'sum' }, 0, 0);
-    // フレーム 3 だけ大きい（遅れて 0 → 5 へ飛んだら、間の 3 を拾う）
+    // フレーム 3 だけ大きい（遅れて 0 → 5 へ飛んだら、間の 3 を取得する）
     io.resolve(
       url0,
       tile(0, (j) => (j === 3 ? 220 : 100)),
@@ -172,7 +172,7 @@ describe('スペクトルの面の制御', () => {
     expect(scenes[scenes.length - 1]?.hold?.[0]).toBe(-70);
   });
 
-  it('選択の平均：前・後を 1 回ずつ頼み、ready の値を出す。同じ頼みは繰り返さず、鍵が替われば頼み直す。計っている間は仕事を起こす', async () => {
+  it('選択の平均：前・後を 1 回ずつ要求し、ready の値を出す。同じ要求は繰り返さず、キーが替われば再要求する。計測している間は処理を起こす', async () => {
     const calls: EditSpecAverageRequestDto[] = [];
     const replies: ((r: EditSpecAverageDto) => void)[] = [];
     const { c, clock, scenes, onWork } = setup({
@@ -204,7 +204,7 @@ describe('スペクトルの面の制御', () => {
     clock.flushFrames();
     expect(scenes[scenes.length - 1]?.pre?.[0]).toBe(-40);
     expect(scenes[scenes.length - 1]?.dimPost).toBe(true);
-    // 同じ表示が来ても頼み直さない。表示の specAverage が ready になったら頼み直す
+    // 同じ表示が来ても再要求しない。表示の specAverage が ready になったら再要求する
     c.applyView(view);
     expect(calls).toHaveLength(2);
     c.applyView({
@@ -224,7 +224,7 @@ describe('スペクトルの面の制御', () => {
     expect(scenes[scenes.length - 1]?.post?.[0]).toBe(-30);
     expect(scenes[scenes.length - 1]?.hold?.[0]).toBe(-27);
     expect(onWork).toHaveBeenLastCalledWith(false);
-    // 後の鍵が替わった（引数を変えた）：後だけ頼み直す
+    // 後のキーが替わった（引数を変えた）：後だけ再要求する
     c.applyView({
       ...view,
       spec: [
@@ -276,7 +276,7 @@ describe('スペクトルの面の制御', () => {
     expect(scenes[scenes.length - 1]?.dimPost).toBe(false);
   });
 
-  it('出力のフレームをポートのフレームへ写す（区分の比で。末尾ちょうどは最後のフレーム、外は null）', () => {
+  it('出力のフレームをポートのフレームへ写像する（区分の比で。末尾ちょうどは最後のフレーム、外は null）', () => {
     const p = port({
       map: [{ outStart: 100, outEnd: 1_100, inStart: 5_000, inRate: 8_000, outRate: 16_000 }],
     });
@@ -288,7 +288,7 @@ describe('スペクトルの面の制御', () => {
   });
 });
 
-describe('見直しで見つかった穴（M17 段 5）', () => {
+describe('レビューで見つかった穴（M17 段 5）', () => {
   it('404 のタイルは次の表示の結果で取り直す（止まっていても）。ほかの失敗は間を空けて取り直す', async () => {
     const { c, io, clock, onStale } = setup();
     c.setStill({ cursor: 10, selection: null });
@@ -313,7 +313,7 @@ describe('見直しで見つかった穴（M17 段 5）', () => {
     expect(io.pending()).toEqual([url]);
   });
 
-  it('平均を計っている間だけ仕事を起こし、選択を外した・頼みが失敗したらやめる', async () => {
+  it('平均を計測している間だけ処理を起こし、選択を外した・要求が失敗したらやめる', async () => {
     const replies: { resolve: (r: EditSpecAverageDto) => void; reject: (e: unknown) => void }[] =
       [];
     const { c, onWork } = setup({
@@ -372,7 +372,7 @@ describe('見直しで見つかった穴（M17 段 5）', () => {
     expect(scenes[scenes.length - 1]?.hold?.[0]).not.toBe(-10);
   });
 
-  it('ドラッグの間は後の鍵が替わっても平均を頼み直さず、離したら 1 回頼む。前の鍵の応えは新しい組に入れない', async () => {
+  it('ドラッグの間は後のキーが替わっても平均を再要求せず、離したら 1 回要求する。前のキーの応答は新しい組に入れない', async () => {
     const calls: EditSpecAverageRequestDto[] = [];
     const replies: ((r: EditSpecAverageDto) => void)[] = [];
     const { c, clock, scenes } = setup({
@@ -402,7 +402,7 @@ describe('見直しで見つかった穴（M17 段 5）', () => {
     c.setInteracting(false);
     expect(calls).toHaveLength(3);
     expect(calls[2]?.side).toBe('output');
-    // 前の鍵の後の応え（calls[1]）が遅れて届いても出さない
+    // 前のキーの後の応答（calls[1]）が遅れて届いても出さない
     const ready = (v: number): EditSpecAverageDto => ({
       type: 'ready',
       frames: 60,
@@ -422,7 +422,7 @@ describe('見直しで見つかった穴（M17 段 5）', () => {
 });
 
 describe('イコライザの重ね（M17 段 5）', () => {
-  it('点を周波数と ±dB で置き、当たり（点・選んだ点の Q の印）を返す。ドラッグ中は「前 ＋ 曲線」で後を描く', async () => {
+  it('点を周波数と ±dB で置き、ヒット（点・選んだ点の Q のマーカー）を返す。ドラッグ中は「前 ＋ 曲線」で後を描く', async () => {
     const { c, clock, io, scenes } = setup();
     c.setInsets({ top: 0, left: 0, right: 0, bottom: 0 });
     c.setTarget(3);

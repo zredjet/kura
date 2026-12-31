@@ -1,22 +1,22 @@
 //! メモリの予算（docs/editing.md §12。NFR-17・E25）：エディタ（対話）と一括で 1 つの予算を分け合う、バイトの重みの
 //! セマフォ。macOS では大きな確保も失敗しないので（1000 GiB の `try_reserve` が通る）、確保の失敗では予算を守れない。
-//! 描く前の見積もりでここから確保し、足りなければ断る。
+//! 描く前の見積もりでここから確保し、足りなければ拒否する。
 //!
-//! - 予算の全体を超える要求は、待たずに `Limit`（描く前に断る。操作は 1 つも動かない）。
+//! - 予算の全体を超える要求は、待たずに `Limit`（描く前に拒否する。操作は 1 つも動かない）。
 //! - 対話（[`Class::Interactive`]）は待たない：今すぐ確保できなければ [`MemoryBudget::try_acquire`] は `None`、
-//!   [`MemoryBudget::acquire`] は `Limit`（呼び手がキャッシュを追い出してから確保し直す。UI を止めない）。
-//! - 一括（[`Class::Bulk`]）は確保できるまで待つ（中止を見る）。先に待っている一括（下の駐車したものを除く）を追い越さない
+//!   [`MemoryBudget::acquire`] は `Limit`（呼び出し側がキャッシュを追い出してから確保し直す。UI を止めない）。
+//! - 一括（[`Class::Bulk`]）は確保できるまで待つ（中止を見る）。先に待っている一括（下の待機したものを除く）を追い越さない
 //!   （来た順）。対話は待っている一括を追い越してよい。
-//! - エディタを開いている間は [`MemoryBudget::set_reserved`] で取り置く（既定は [`default_reserved`]：min(1 GiB, 予算/2)）。
-//!   一括が使えるのは「予算 − max(取り置き, 対話の使用量)」まで。
-//! - 駐車：「予算 − max(取り置き, 持ち続ける対話)」を超える一括の要求は、エディタが取り置きか持ち続ける確保を下げる（閉じる）
+//! - エディタを開いている間は [`MemoryBudget::set_reserved`] で確保しておく（既定は [`default_reserved`]：min(1 GiB, 予算/2)）。
+//!   一括が使えるのは「予算 − max(予約枠, 対話の使用量)」まで。
+//! - 待機：「予算 − max(予約枠, 持ち続ける対話)」を超える一括の要求は、エディタが予約枠か持ち続ける確保を下げる（閉じる）
 //!   まで通りえないので、待ちの列に残したまま先頭の判定から外し、後ろの収まる一括（エディタを開いたままの保存など）を
-//!   塞がない（[`Usage::parked`]）。持ち続ける対話は、手の合間も持つ対話の確保（エディタのキャッシュの確保が
-//!   [`Lease::set_standing`] で申告する。入力と固定した値で取り置きを超えうる）で、描く間だけ伸ばす分は入れない。下がれば、
+//!   塞がない（[`Usage::parked`]）。持ち続ける対話は、操作の合間も持つ対話の確保（エディタのキャッシュの確保が
+//!   [`Lease::set_standing`] で申告する。入力と固定した値で予約枠を超えうる）で、描く間だけの増加量は入れない。下がれば、
 //!   来た順の位置のまま先頭の判定に戻る。
-//! - OS を知らない（物理メモリの量は呼び手が渡す）。時刻を値に使わない（待つときに中止を見回る間隔だけ）。
+//! - OS を知らない（物理メモリの量は呼び出し側が渡す）。時刻を値に使わない（待つときに中止を見回る間隔だけ）。
 //! - 予算の確保（待つことがある）はスレッドプールの外（ジョブのスレッド・プレビューの輪のスレッド）で行う。プールの
-//!   ワーカーの中で待つと、ほかの描画のワーカーを塞いで遅くなる（kura-core の EngineRuntime が確かめる）。
+//!   ワーカーの中で待つと、ほかの描画のワーカーを塞いで遅くなる（kura-core の EngineRuntime が確認する）。
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -28,7 +28,7 @@ use crate::shape::Shape;
 
 const GIB: u64 = 1 << 30;
 
-/// 一括が待っている間に中止を見回る間隔。値には効かない（Monitor には中止を知らせる口がないので、見回って気づく）。
+/// 一括が待っている間に中止を見回る間隔。値には効かない（Monitor には中止を通知する API がないので、見回って気づく）。
 const POLL: Duration = Duration::from_millis(2);
 
 /// 予算の全体の既定：min(物理メモリ/4, 4 GiB)。物理メモリが分からなければ（`None`・0）2 GiB。
@@ -39,12 +39,12 @@ pub fn default_total(physical: Option<u64>) -> u64 {
     }
 }
 
-/// エディタを開いている間の取り置きの既定：min(1 GiB, 予算/2)。
+/// エディタを開いている間の予約枠の既定：min(1 GiB, 予算/2)。
 pub fn default_reserved(total: u64) -> u64 {
     (total / 2).min(GIB)
 }
 
-/// 形の値の中身のバイト数（[`Shape::value_bytes`] と同じ。`Limits::check` と同じ式で、寸法は上限で数え、あふれは
+/// 形の値の内容のバイト数（[`Shape::value_bytes`] と同じ。`Limits::check` と同じ式で、寸法は上限で数え、あふれは
 /// `u64::MAX` に飽和する）。予算の見積もりと、コーデックの作業領域の既定に使う。
 pub fn value_bytes(shape: &Shape) -> u64 {
     shape.value_bytes()
@@ -53,13 +53,13 @@ pub fn value_bytes(shape: &Shape) -> u64 {
 /// 誰の確保か。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Class {
-    /// エディタ（プレビュー・筆・スポイト）。待たない。取り置きの中なら一括に邪魔されない。
+    /// エディタ（プレビュー・ブラシ・スポイト）。待たない。予約枠の中なら一括に邪魔されない。
     Interactive,
     /// 一括加工・保存などのジョブ。確保できるまで待つ（中止できる）。
     Bulk,
 }
 
-/// 使用量の写し（ジョブの表示に「予算を待っている」理由を出すのに使う）。
+/// 使用量のコピー（ジョブの表示に「予算を待っている」理由を出すのに使う）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Usage {
     /// 予算の全体。
@@ -68,14 +68,14 @@ pub struct Usage {
     pub interactive: u64,
     /// 一括が使っている量。
     pub bulk: u64,
-    /// 取り置き（一括が使えない分）。
+    /// 予約枠（一括処理が使えない量）。
     pub reserved: u64,
-    /// 対話のうち、手の合間も持ち続ける分（エディタのキャッシュの確保。[`Lease::set_standing`]）。駐車の条件に入る。
+    /// 対話のうち、操作の合間も保持量（エディタのキャッシュの確保。[`Lease::set_standing`]）。待機の条件に入る。
     pub standing: u64,
-    /// 待っている一括の要求の数（駐車したものを含む）。
+    /// 待っている一括の要求の数（待機したものを含む）。
     pub waiting: usize,
-    /// 待っているうち、今の取り置きと持ち続ける対話のもとでは通りえない（予算 − max(取り置き, 持ち続ける対話) を超える）
-    /// ので駐車している数。エディタが取り置きか持ち続ける確保を下げる（閉じる）まで通らない。
+    /// 待っているうち、今の予約枠と持ち続ける対話のもとでは通りえない（予算 − max(予約枠, 持ち続ける対話) を超える）
+    /// ので待機している数。エディタが予約枠か持ち続ける確保を下げる（閉じる）まで通らない。
     pub parked: usize,
 }
 
@@ -84,7 +84,7 @@ struct State {
     interactive: u64,
     bulk: u64,
     reserved: u64,
-    /// 対話のうち、手の合間も持ち続ける分の合計（確保ごとの [`Lease::set_standing`] の和。対話の使用量以下）。
+    /// 対話のうち、操作の合間も保持量の合計（確保ごとの [`Lease::set_standing`] の和。対話の使用量以下）。
     standing: u64,
     /// 待っている一括の要求（番号 → バイト）。番号の順（来た順）に通す。
     waiting: BTreeMap<u64, u64>,
@@ -96,15 +96,15 @@ impl State {
         self.interactive.saturating_add(self.bulk)
     }
 
-    /// 今の取り置きと持ち続ける対話のもとでは通りえない一括の要求か（予算 − max(取り置き, 持ち続ける対話) を超える）。
-    /// 駐車した要求は先頭の判定から外し、後ろの収まる一括を塞がない。どちらかが下がれば駐車でなくなり、来た順の位置（番号）
+    /// 今の予約枠と持ち続ける対話のもとでは通りえない一括の要求か（予算 − max(予約枠, 持ち続ける対話) を超える）。
+    /// 待機した要求は先頭の判定から外し、後ろの収まる一括を塞がない。どちらかが下がれば待機でなくなり、来た順の位置（番号）
     /// のまま先頭の判定に戻る。描く間だけ伸ばす対話（`admit_cached` のピーク・プレビューの確保）は見ない（すぐ返るので、
-    /// それで駐車させると大きな一括が追い越され続ける）。
+    /// それで待機させると大きな一括が追い越され続ける）。
     fn parked(&self, total: u64, bytes: u64) -> bool {
         bytes > total.saturating_sub(self.reserved.max(self.standing))
     }
 
-    /// 待ちの列の先頭：駐車していない待ちのうち、いちばん古い番号。
+    /// 待ちの列の先頭：待機していない待ちのうち、いちばん古い番号。
     fn head(&self, total: u64) -> Option<u64> {
         self.waiting
             .iter()
@@ -120,7 +120,7 @@ impl State {
     }
 }
 
-/// メモリの予算（バイト）。`Arc` で共有し、確保した分は [`Lease`] が落とすときに返す。
+/// メモリの予算（バイト）。`Arc` で共有し、確保した部分は [`Lease`] が落とすときに返す。
 pub struct MemoryBudget {
     total: u64,
     state: Mutex<State>,
@@ -133,7 +133,7 @@ fn poisoned<T>(_: PoisonError<T>) -> EngineError {
 
 fn lock_broken() -> EngineError {
     EngineError::Internal(
-        "メモリの予算の鍵が壊れています（鍵を持ったまま止まったスレッドがあります）".into(),
+        "メモリの予算のキーが壊れています（キーを持ったまま止まったスレッドがあります）".into(),
     )
 }
 
@@ -158,7 +158,7 @@ impl MemoryBudget {
         self.total
     }
 
-    /// 今の使用量の写し。
+    /// 今の使用量のコピー。
     pub fn usage(&self) -> Result<Usage, EngineError> {
         let s = self.lock()?;
         Ok(Usage {
@@ -181,7 +181,7 @@ impl MemoryBudget {
         Ok(self.lock()?.used())
     }
 
-    /// 取り置きを `bytes` にする（エディタを開く・閉じるとき。全体を超える分は全体に切り詰める）。下げると、待っている
+    /// 予約枠を `bytes` にする（エディタを開く・閉じるとき。全体を超える部分は全体に切り詰める）。下げると、待っている
     /// 一括が通りうる。
     pub fn set_reserved(&self, bytes: u64) -> Result<(), EngineError> {
         let mut s = self.lock()?;
@@ -190,7 +190,7 @@ impl MemoryBudget {
         Ok(())
     }
 
-    /// 待たずに確保する。今すぐ確保できなければ `None`（一括は、先に待っている一括（駐車したものを除く）がいても
+    /// 待たずに確保する。今すぐ確保できなければ `None`（一括は、先に待っている一括（待機したものを除く）がいても
     /// `None`）。予算の全体を超える量は `Limit`。
     pub fn try_acquire(
         self: &Arc<Self>,
@@ -208,9 +208,9 @@ impl MemoryBudget {
         Ok(Some(self.lease(bytes, class)))
     }
 
-    /// 確保する。一括は確保できるまで待ち（来た順。今の取り置きと持ち続ける対話のもとで通りえない要求は駐車して、後ろを
+    /// 確保する。一括は確保できるまで待ち（来た順。今の予約枠と持ち続ける対話のもとで通りえない要求は待機して、後ろを
     /// 塞がない）、
-    /// 待っている間に `mon` が中止を頼めば `Canceled`（使用量は変えない）。
+    /// 待っている間に `mon` が中止を要求すれば `Canceled`（使用量は変えない）。
     /// 対話は待たない：今すぐ確保できなければ `Limit`。予算の全体を超える量は、どちらも待たずに `Limit`。
     pub fn acquire(
         self: &Arc<Self>,
@@ -256,7 +256,7 @@ impl MemoryBudget {
             s = match self.cv.wait_timeout(s, POLL) {
                 Ok((guard, _)) => guard,
                 Err(e) => {
-                    // 毒された鍵でも、待ちの列から外してから返す（後ろの一括を塞がない）
+                    // 毒されたキーでも、待ちの列から外してから返す（後ろの一括を塞がない）
                     let (mut guard, _) = e.into_inner();
                     guard.waiting.remove(&ticket);
                     self.cv.notify_all();
@@ -279,12 +279,12 @@ impl MemoryBudget {
         }
     }
 
-    /// 今すぐ通せるか（待たない確保・伸ばすときの判断）。一括は、先に待っている一括（駐車したものを除く）を追い越さない。
+    /// 今すぐ通せるか（待たない確保・伸ばすときの判断）。一括は、先に待っている一括（待機したものを除く）を追い越さない。
     fn admits(&self, s: &State, class: Class, bytes: u64) -> bool {
         (class == Class::Interactive || s.head(self.total).is_none()) && self.fits(s, class, bytes)
     }
 
-    /// 量として収まるか：全体で予算以内。一括はさらに「予算 − max(取り置き, 対話の使用量)」以内。
+    /// 量として収まるか：全体で予算以内。一括はさらに「予算 − max(予約枠, 対話の使用量)」以内。
     fn fits(&self, s: &State, class: Class, bytes: u64) -> bool {
         if s.used().saturating_add(bytes) > self.total {
             return false;
@@ -299,12 +299,12 @@ impl MemoryBudget {
     }
 }
 
-/// 確保した分。落とすと予算に返す。
+/// 確保した量。落とすと予算に返す。
 pub struct Lease {
     budget: Arc<MemoryBudget>,
     bytes: u64,
     class: Class,
-    /// このうち、手の合間も持ち続ける分（[`Lease::set_standing`]。`bytes` 以下）。
+    /// このうち、操作の合間も保持量（[`Lease::set_standing`]。`bytes` 以下）。
     standing: u64,
 }
 
@@ -319,15 +319,15 @@ impl Lease {
         self.class
     }
 
-    /// 手の合間も持ち続ける分（[`Lease::set_standing`]）。
+    /// 操作の合間も保持量（[`Lease::set_standing`]）。
     pub fn standing(&self) -> u64 {
         self.standing
     }
 
-    /// この確保のうち、手の合間も持ち続ける分を `bytes`（今の確保まで）にする。対話の確保だけ（エディタのキャッシュの確保
+    /// この確保のうち、操作の合間も保持量を `bytes`（今の確保まで）にする。対話の確保だけ（エディタのキャッシュの確保
     /// [`crate::render::estimate::CacheLease`] が、描いたあとの `settle` で確保の全体を申告する）。持ち続ける対話は一括の
-    /// 駐車の条件に入る（「予算 − max(取り置き, 持ち続ける対話)」を超える一括は駐車し、後ろの収まる一括を塞がない）。
-    /// 描く間だけ伸ばす分は申告しない（すぐ返るので、それで駐車させると大きな一括が追い越され続ける）。一括の確保は
+    /// 待機の条件に入る（「予算 − max(予約枠, 持ち続ける対話)」を超える一括は待機し、後ろの収まる一括を塞がない）。
+    /// 描く間だけの増加量は申告しない（すぐ返るので、それで待機させると大きな一括が追い越され続ける）。一括の確保は
     /// `Internal`。
     pub fn set_standing(&mut self, bytes: u64) -> Result<(), EngineError> {
         if self.class != Class::Interactive {
@@ -342,12 +342,12 @@ impl Lease {
             .saturating_sub(self.standing)
             .saturating_add(bytes);
         self.standing = bytes;
-        // 駐車が変わりうる（下がれば駐車でなくなり、上がれば後ろの一括が先頭になりうる）
+        // 待機が変わりうる（下がれば待機でなくなり、上がれば後ろの一括が先頭になりうる）
         self.budget.cv.notify_all();
         Ok(())
     }
 
-    /// `bytes` まで減らして、差を返す（今より大きければ何もしない）。持ち続ける分も `bytes` までにする。
+    /// `bytes` まで減らして、差を返す（今より大きければ何もしない）。保持量も `bytes` までにする。
     pub fn shrink_to(&mut self, bytes: u64) -> Result<(), EngineError> {
         if bytes >= self.bytes {
             return Ok(());
@@ -364,7 +364,7 @@ impl Lease {
         Ok(())
     }
 
-    /// 待たずに `bytes` まで増やす。今すぐ増やせなければ false で、確保はそのまま（一括は、駐車していない待ちの一括がいれば
+    /// 待たずに `bytes` まで増やす。今すぐ増やせなければ false で、確保はそのまま（一括は、待機していない待ちの一括がいれば
     /// 増やさない）。予算の全体を超える量は `Limit`。今以下なら何もせず true。
     pub fn try_grow_to(&mut self, bytes: u64) -> Result<bool, EngineError> {
         if bytes <= self.bytes {
@@ -386,7 +386,7 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        // 鍵が毒されていても返す（返さないと、ほかの確保がずっと通らない）
+        // キーが毒されていても返す（返さないと、ほかの確保がずっと通らない）
         let mut s = self
             .budget
             .state
@@ -419,7 +419,7 @@ mod tests {
     use crate::shape::Dim;
     use crate::value::PixelFormat;
 
-    /// 待っている一括の数が `n` になるまで待つ（スレッドが列に入ったのを確かめてから次へ進む）。
+    /// 待っている一括の数が `n` になるまで待つ（スレッドが列に入ったのを確認してから次へ進む）。
     fn wait_for_waiting(b: &MemoryBudget, n: usize) {
         while b.usage().unwrap().waiting != n {
             std::thread::yield_now();
@@ -545,7 +545,7 @@ mod tests {
         assert!(matches!(r, Err(EngineError::Canceled)));
         assert_eq!(b.used().unwrap(), 100);
         assert_eq!(b.usage().unwrap().waiting, 0);
-        // 先に中止を頼まれていれば、収まっても確保しない
+        // 先に中止を要求されていれば、収まっても確保しない
         let b = MemoryBudget::new(100);
         let flag = CancelFlag::default();
         flag.cancel();
@@ -600,23 +600,23 @@ mod tests {
         assert_eq!(b.used().unwrap(), 0);
     }
 
-    /// 取り置きの間は、一括の上限が「予算 − max(取り置き, 対話の使用量)」に下がり、超える一括は取り置きが外れるまで待つ。
+    /// 予約枠の間は、一括の上限が「予算 − max(予約枠, 対話の使用量)」に下がり、超える一括は予約枠が外れるまで待つ。
     #[test]
     fn reservation_lowers_the_bulk_cap() {
         let b = MemoryBudget::new(100);
         b.set_reserved(40).unwrap();
         assert!(b.try_acquire(61, Class::Bulk).unwrap().is_none());
         let bulk = b.try_acquire(60, Class::Bulk).unwrap().unwrap();
-        // 取り置きの中なら、対話は一括に邪魔されない
+        // 予約枠の中なら、対話は一括に邪魔されない
         let i = b.try_acquire(40, Class::Interactive).unwrap().unwrap();
         drop(i);
-        // 対話が取り置きより多く使っていれば、そちらが一括の上限を決める
+        // 対話が予約枠より多く使っていれば、そちらが一括の上限を決める
         drop(bulk);
         let i = b.try_acquire(70, Class::Interactive).unwrap().unwrap();
         assert!(b.try_acquire(31, Class::Bulk).unwrap().is_none());
         let small = b.try_acquire(30, Class::Bulk).unwrap().unwrap();
         drop((i, small));
-        // 予算 − 取り置きを超える一括は Limit ではなく待ち、取り置きを外すと通る
+        // 予算 − 予約枠を超える一括は Limit ではなく待ち、予約枠を外すと通る
         #[allow(clippy::disallowed_methods)]
         std::thread::scope(|sc| {
             let h = sc.spawn(|| b.acquire(90, Class::Bulk, &NoMonitor).map(|l| l.bytes()));
@@ -624,13 +624,13 @@ mod tests {
             b.set_reserved(0).unwrap();
             assert_eq!(h.join().unwrap().unwrap(), 90);
         });
-        // 取り置きは全体に切り詰める
+        // 予約枠は全体に切り詰める
         b.set_reserved(1_000).unwrap();
         assert_eq!(b.usage().unwrap().reserved, 100);
     }
 
-    /// 今の取り置きのもとでは通りえない一括（予算 − 取り置きを超えるもの）は先頭の判定から外れ（駐車）、後ろの収まる一括を
-    /// 塞がない（エディタを開いたままの保存が、大きな書き出しの後ろで止まらない）。取り置きが下がると来た順の位置に戻り、
+    /// 今の予約枠のもとでは通りえない一括（予算 − 予約枠を超えるもの）は先頭の判定から外れ（待機）、後ろの収まる一括を
+    /// 塞がない（エディタを開いたままの保存が、大きな書き出しの後ろで止まらない）。予約枠が下がると来た順の位置に戻り、
     /// 後から来た一括より先に通る。
     #[test]
     fn requests_over_the_reservation_park_and_do_not_block() {
@@ -648,20 +648,20 @@ mod tests {
             });
             wait_for_waiting(&b, 1);
             let parked = b.usage().unwrap().parked;
-            // 収まる一括は、駐車した 70 を待たずに通る
+            // 収まる一括は、待機した 70 を待たずに通る
             let passed = b.try_acquire(10, Class::Bulk).unwrap();
             if passed.is_none() {
                 big.cancel();
                 return (parked, false, h70.join().unwrap());
             }
-            // 待つ確保も通る（塞がれていたら、約 1 秒で中止して見張る）
+            // 待つ確保も通る（塞がれていたら、約 1 秒で中止して監視する）
             let Ok(queued) = b.acquire(10, Class::Bulk, &CancelAfter::new(500)) else {
                 big.cancel();
                 return (parked, false, h70.join().unwrap());
             };
             assert_eq!(b.usage().unwrap().bulk, 20);
             drop((passed, queued));
-            // 50 を持つ一括がいる間に取り置きを外すと、70 は先頭に戻る：後から来た 40 は、今すぐ収まっても 70 を追い越さない
+            // 50 を持つ一括がいる間に予約枠を外すと、70 は先頭に戻る：後から来た 40 は、今すぐ収まっても 70 を追い越さない
             let hold = b.try_acquire(50, Class::Bulk).unwrap().unwrap();
             b.set_reserved(0).unwrap();
             assert_eq!(b.usage().unwrap().parked, 0);
@@ -679,12 +679,12 @@ mod tests {
             assert!(overtook.is_none(), "先頭の 70 を追い越さない");
             (parked, true, r70)
         });
-        assert!(passed, "駐車した要求（70）が、収まる一括（10）を塞いだ");
+        assert!(passed, "待機した要求（70）が、収まる一括（10）を塞いだ");
         assert_eq!(parked, 1);
         assert_eq!(r70.unwrap(), 70);
         assert_eq!(*order.lock().unwrap(), vec!["bulk-70", "bulk-40"]);
         assert_eq!(b.used().unwrap(), 0);
-        // 駐車していても中止できる（待ちの列から外れる）
+        // 待機していても中止できる（待ちの列から外れる）
         b.set_reserved(40).unwrap();
         let flag = CancelFlag::default();
         #[allow(clippy::disallowed_methods)]
@@ -699,8 +699,8 @@ mod tests {
         assert_eq!((u.waiting, u.parked, u.bulk), (0, 0, 0));
     }
 
-    /// 段 10 の確認（予算の駐車）：持ち続ける対話（エディタのキャッシュの確保）が取り置きを超えていれば、「予算 − 持ち続ける
-    /// 対話」を超える一括も駐車し、後ろの収まる一括を塞がない。描く間だけの対話（申告しない分）では駐車しない：その間は
+    /// 段 10 の確認（予算の待機）：持ち続ける対話（エディタのキャッシュの確保）が予約枠を超えていれば、「予算 − 持ち続ける
+    /// 対話」を超える一括も待機し、後ろの収まる一括を塞がない。描く間だけの対話（申告しない確保）では待機しない：その間は
     /// 来た順に待つ（すぐ返るので、大きな一括を追い越し続けない）。申告を下げれば来た順の位置に戻り、対話を返せば通る。
     #[test]
     fn standing_interactive_over_the_reservation_parks() {
@@ -711,7 +711,7 @@ mod tests {
         let big = CancelFlag::default();
         #[allow(clippy::disallowed_methods)]
         let (before, after, passed, queued, back, r55) = std::thread::scope(|sc| {
-            // 55：予算 − 取り置き（60）以下、予算 − max(取り置き, 対話)（50）を超える
+            // 55：予算 − 予約枠（60）以下、予算 − max(予約枠, 対話)（50）を超える
             let h55 = sc.spawn(|| b.acquire(55, Class::Bulk, &big).map(|l| l.bytes()));
             wait_for_waiting(&b, 1);
             let u = b.usage().unwrap();
@@ -720,7 +720,7 @@ mod tests {
                 u.standing,
                 b.try_acquire(10, Class::Bulk).unwrap().is_some(),
             );
-            // 50 を持ち続けると申告すると、55 は駐車し、10 は待たない確保でも待つ確保でも通る
+            // 50 を持ち続けると申告すると、55 は待機し、10 は待たない確保でも待つ確保でも通る
             cache.set_standing(50).unwrap();
             let u = b.usage().unwrap();
             let after = (u.parked, u.standing);
@@ -743,16 +743,16 @@ mod tests {
             }
             (before, after, passed, queued, back, h55.join().unwrap())
         });
-        assert_eq!(before, (0, 0, false), "描く間だけの対話では駐車しない");
+        assert_eq!(before, (0, 0, false), "描く間だけの対話では待機しない");
         assert_eq!(after, (1, 50));
-        assert_eq!(passed, Some(10), "待たない確保が、駐車しない 55 に塞がれた");
-        assert_eq!(queued, Some(10), "待つ確保が、駐車しない 55 に塞がれた");
+        assert_eq!(passed, Some(10), "待たない確保が、待機しない 55 に塞がれた");
+        assert_eq!(queued, Some(10), "待つ確保が、待機しない 55 に塞がれた");
         assert_eq!(back, (0, false), "申告を下げたら 55 は先頭に戻る");
         assert_eq!(r55.unwrap(), 55);
         assert_eq!(b.used().unwrap(), 0);
     }
 
-    /// 持ち続ける分は確保の中に収まり、縮めれば下がり、落とせば消える。一括の確保は申告できない。
+    /// 保持量は確保の中に収まり、縮めれば下がり、落とせば消える。一括の確保は申告できない。
     #[test]
     fn standing_follows_the_lease() {
         let b = MemoryBudget::new(100);
@@ -762,7 +762,7 @@ mod tests {
         let mut other = b.try_acquire(20, Class::Interactive).unwrap().unwrap();
         other.set_standing(20).unwrap();
         assert_eq!(b.usage().unwrap().standing, 50);
-        // 伸ばしても申告は変わらない（描く間だけの分）
+        // 伸ばしても申告は変わらない（描く間だけの確保）
         assert!(l.try_grow_to(60).unwrap());
         assert_eq!(b.usage().unwrap().standing, 50);
         l.shrink_to(10).unwrap();
@@ -801,7 +801,7 @@ mod tests {
         assert!(l.try_grow_to(100).unwrap());
         drop(l);
         assert_eq!(b.used().unwrap(), 0);
-        // 一括の grow も取り置きを守る
+        // 一括の grow も予約枠を守る
         b.set_reserved(40).unwrap();
         let mut bulk = b.try_acquire(50, Class::Bulk).unwrap().unwrap();
         assert!(!bulk.try_grow_to(61).unwrap());
@@ -809,14 +809,14 @@ mod tests {
         assert_eq!(bulk.class(), Class::Bulk);
     }
 
-    /// 鍵が毒されたら Internal。毒されていても Lease は落とせる（返す）。
+    /// キーが毒されたら Internal。毒されていても Lease は落とせる（返す）。
     #[test]
     fn a_poisoned_lock_is_internal() {
         let b = MemoryBudget::new(100);
         let l = b.acquire(10, Class::Bulk, &NoMonitor).unwrap();
         let _ = catch_unwind(AssertUnwindSafe(|| {
             let _g = b.state.lock();
-            panic!("鍵を持ったまま止まる");
+            panic!("キーを持ったまま止まる");
         }));
         assert!(matches!(
             b.try_acquire(1, Class::Bulk),

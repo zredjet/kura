@@ -1,13 +1,13 @@
-//! ゴールデン（docs/editing.md §8.5）。操作の版ごとに、例の引数・入力の作り方・出力のダイジェストを凍結する。
+//! ゴールデン（docs/editing.md §8.5）。操作のバージョンごとに、例の引数・入力の作り方・出力のダイジェストを凍結する。
 //!
-//! - ファイルは `goldens/<操作>/v<版>.jsonl`。1 行に 1 つ、正規の JSON で
+//! - ファイルは `goldens/<操作>/v<バージョン>.jsonl`。1 行に 1 つ、正規の JSON で
 //!   `{"digest","inputs","name","params","rules","target"}`。`target` は整数だけの操作なら `*`、浮動小数を使う操作は `aarch64-macos` など。
-//!   `rules` は描いたときの全体の規則の版（1 のときは書かない）。規則の版を上げたら、今の規則の行を足し、古い規則の行も照らし続ける。
-//! - **追記だけ**。既存の行を書き換えてはいけない（CI の scripts/check-goldens-append-only.sh でも確かめる）。
-//! - 例の引数と入力の作り方も凍結するので、実装を消して移行した版（E7）や旧版（E6）の行も、
-//!   今の登録表で解決（そのまま／移行）して描き、凍結した値と照らす。解決できない版のファイルは失敗にする。
+//!   `rules` は描いたときの全体の規則のバージョン（1 のときは書かない）。規則のバージョンを上げたら、今の規則の行を足し、古い規則の行も照合し続ける。
+//! - **追記だけ**。既存の行を書き換えてはいけない（CI の scripts/check-goldens-append-only.sh でも確認する）。
+//! - 例の引数と入力の作り方も凍結するので、実装を消して移行したバージョン（E7）や旧バージョン（E6）の行も、
+//!   今の登録表で解決（そのまま／移行）して描き、凍結した値と照合する。解決できないバージョンのファイルは失敗にする。
 //! - 足りない行は `KURA_BLESS=1 cargo test -p kura-engine --test golden` で足せる（既存の行は変えない）。
-//! - 浮動小数の操作の行は、主なターゲット（aarch64-macos）にだけ必須。ほかのターゲットでは、あれば照らす。
+//! - 浮動小数の操作の行は、主なターゲット（aarch64-macos）にだけ必須。ほかのターゲットでは、あれば照合する。
 
 // テストの補助関数は #[test] の外にあるので、テストと同じく unwrap などを許す（clippy.toml の allow-*-in-tests が届かない）
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -56,7 +56,7 @@ fn is_rules_v1(r: &u32) -> bool {
     *r == 1
 }
 
-/// 凍結した (操作, 版) → 行。
+/// 凍結した (操作, バージョン) → 行。
 fn read_all() -> BTreeMap<(String, u16), Vec<Line>> {
     let mut out = BTreeMap::new();
     let Ok(ops) = std::fs::read_dir(root()) else {
@@ -73,18 +73,21 @@ fn read_all() -> BTreeMap<(String, u16), Vec<Line>> {
         for file in std::fs::read_dir(&op_dir).unwrap() {
             let path = file.unwrap().path();
             let name = path.file_name().unwrap().to_string_lossy().to_string();
-            // ファイル名は v<版>.jsonl ちょうど（v01 や大文字などの別名で、同じ版が 2 つにならないように）
+            // ファイル名は v<バージョン>.jsonl ちょうど（v01 や大文字などの別名で、同じバージョンが 2 つにならないように）
             let v: u16 = name
                 .strip_prefix('v')
                 .and_then(|s| s.strip_suffix(".jsonl"))
                 .and_then(|s| s.parse().ok())
                 .filter(|v: &u16| format!("v{v}.jsonl") == name)
                 .unwrap_or_else(|| {
-                    panic!("ゴールデンのファイル名は v<版>.jsonl: {}", path.display())
+                    panic!(
+                        "ゴールデンのファイル名は v<バージョン>.jsonl: {}",
+                        path.display()
+                    )
                 });
             assert!(
                 out.insert((op.clone(), v), read_lines(&path)).is_none(),
-                "同じ版のゴールデンのファイルが 2 つあります: {}",
+                "同じバージョンのゴールデンのファイルが 2 つあります: {}",
                 path.display()
             );
         }
@@ -144,7 +147,7 @@ fn goldens_match_and_are_complete() {
     let frozen = read_all();
     let mut failures = String::new();
 
-    // 1. 凍結した行をすべて、今の登録表で解決して描き、照らす（旧版・移行した版を含む）
+    // 1. 凍結した行をすべて、今の登録表で解決して描き、照合する（旧バージョン・移行したバージョンを含む）
     for ((op, v), lines) in &frozen {
         let mut seen: BTreeMap<(&str, &str, u32), ()> = BTreeMap::new();
         let mut by_name: BTreeMap<&str, &Line> = BTreeMap::new();
@@ -182,20 +185,20 @@ fn goldens_match_and_are_complete() {
                 Ok(d) => {
                     let _ = writeln!(
                         failures,
-                        "{op} v{v} {}（{}）：凍結した値 {} と違う結果 {d}。結果を変えるなら操作の版を上げて旧版を legacy に残す。全体の規則を変えたなら RULES を上げ、古い規則の写し方を残す（docs/editing.md §8.4）",
+                        "{op} v{v} {}（{}）：凍結した値 {} と違う結果 {d}。結果を変えるなら操作のバージョンを上げて旧バージョンを legacy に残す。全体の規則を変えたなら RULES を上げ、古い規則のコピー方法を残す（docs/editing.md §8.4）",
                         line.name, line.target, line.digest
                     );
                 }
                 Err(e) => {
                     let _ = writeln!(
                         failures,
-                        "{op} v{v} {}：今の登録表で描けません（版を消した？移行がない？）: {e}",
+                        "{op} v{v} {}：今の登録表で描けません（バージョンを消した？移行がない？）: {e}",
                         line.name
                     );
                 }
             }
         }
-        // 実装のある版なら、数値の申告と行のターゲットが合っていること、凍結した例がまだあること
+        // 実装のあるバージョンなら、数値の申告と行のターゲットが合っていること、凍結した例がまだあること
         if let Some(imp) = engine
             .registry()
             .all()
@@ -212,7 +215,7 @@ fn goldens_match_and_are_complete() {
                     );
                 }
             }
-            // 数値の性質は引数で変わりうる（最近傍のリサイズは整数だけ）ので、行ごとにその引数で確かめる
+            // 数値の性質は引数で変わりうる（最近傍のリサイズは整数だけ）ので、行ごとにその引数で確認する
             for line in lines {
                 let numeric = imp.numeric(&line.params).unwrap();
                 if (line.target == "*") != (numeric == Numeric::Exact) {
@@ -226,7 +229,7 @@ fn goldens_match_and_are_complete() {
         }
     }
 
-    // 2. 実装のある版の例は、今の規則ですべて凍結されていること（引数・入力が変わっていないこと）
+    // 2. 実装のあるバージョンの例は、今の規則ですべて凍結されていること（引数・入力が変わっていないこと）
     let mut appends: Vec<(PathBuf, String)> = Vec::new();
     for imp in engine.registry().all() {
         let (op, v) = (imp.id(), imp.version());
@@ -276,7 +279,7 @@ fn goldens_match_and_are_complete() {
         appends.push((path, text));
     }
     // ほかに食い違いがあるときは、どのファイルにも追記しない（食い違いを、追記で上書きしたように見せない）。
-    // 全部の操作を照らし終えてから決める
+    // 全部の操作を照合し終えてから決める
     if bless && failures.is_empty() {
         for (path, text) in &appends {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();

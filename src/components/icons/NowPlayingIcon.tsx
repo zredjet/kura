@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from './Icon';
 
-/** 再生中の印（Player.dc.html のキューの行。色は使う側の color）。 */
+/** 再生中のマーク（Player.dc.html のキューの行。色は使う側の color）。 */
 export function NowPlayingIcon(props: IconProps) {
   return (
     <Icon {...props} filled>

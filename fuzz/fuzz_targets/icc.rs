@@ -1,5 +1,5 @@
 #![no_main]
-//! ICC プロファイル読み取り・分類（M19 段 6。`imaging::icc`）に任意のバイト列を流し、
+//! ICC プロファイル読み取り・分類（M19 段 6。`imaging::icc`）に任意のバイト列をストリーミング、
 //! panic・分類の不整合・説明文の長さ上限超えを見つける。
 
 use libfuzzer_sys::fuzz_target;

@@ -77,7 +77,7 @@ const channel = (index: number): EditSeriesSlotDto => ({
 });
 
 describe('圧縮量のタイルを読む（Rust と共有のベクタ）', () => {
-  it('段とタイルの大きさ・無音は Rust と同じ', () => {
+  it('レベルとタイルの大きさ・無音は Rust と同じ', () => {
     expect(dynamicsRs).toContain(`pub const DYN_TILE_BINS: u32 = 1_024;`);
     expect(dynamicsRs).toContain(`pub const DYN_TILE_HEADER: usize = ${DYN_TILE_HEADER};`);
     expect(dynamicsRs).toContain('pub const SILENT: i16 = i16::MIN;');
@@ -170,7 +170,7 @@ describe('手元のタイルの表', () => {
     expect(cache.size).toBe(0);
   });
 
-  it('列を読む・重ねを埋めると使った印が付く（読んでいるタイルを追い出さない）', () => {
+  it('列を読む・重ねを埋めると使ったマークが付く（読んでいるタイルを追い出さない）', () => {
     const frames = 65_536 * 1024 * 3;
     const tile = (t: number) => grTile(65_536, t, frames, () => -100);
     const one = tile(0).data.byteLength + 64;
@@ -206,8 +206,8 @@ describe('手元のタイルの表', () => {
   });
 });
 
-describe('写しと段', () => {
-  it('出力のフレームをノードのフレームに写す', () => {
+describe('コピーとレベル', () => {
+  it('出力のフレームをノードのフレームに写像する', () => {
     const map: EditSourcePieceDto[] = [
       { outStart: 0, outEnd: 100, inStart: 1_000, inRate: 48_000, outRate: 48_000 },
       { outStart: 100, outEnd: 200, inStart: 0, inRate: 96_000, outRate: 48_000 },
@@ -221,7 +221,7 @@ describe('写しと段', () => {
     ]);
   });
 
-  it('タイルの範囲と試す段の順', () => {
+  it('タイルの範囲と試すレベルの順', () => {
     expect(dynTileRange(0, 300_000, 256, 1_000_000)).toEqual([0, 2]);
     expect(dynTileRange(0, 2_000_000, 256, 1_000_000)).toEqual([0, 4]);
     expect(dynTileRange(0, 10, 256, 0)).toEqual([0, 0]);
@@ -241,12 +241,12 @@ describe('写しと段', () => {
   });
 });
 
-describe('段の割り当て（ADR-247）', () => {
-  it('L/R で数が同じなら段ごと', () => {
+describe('レベルの割り当て（ADR-247）', () => {
+  it('L/R で数が同じならレベルごと', () => {
     expect(grLanes([channel(0), channel(1)], 2, 2)).toEqual({ lanes: [[0], [1]], merged: null });
   });
 
-  it('M/S は、どの段にも深いほう', () => {
+  it('M/S は、どのレベルにも深いほう', () => {
     const ms: EditSeriesSlotDto[] = [
       { band: null, signal: { type: 'mid' }, active: true },
       { band: null, signal: { type: 'side' }, active: true },
@@ -260,7 +260,7 @@ describe('段の割り当て（ADR-247）', () => {
     });
   });
 
-  it('数が違えば、どの段にもすべての系列', () => {
+  it('数が違えば、どのレベルにもすべての系列', () => {
     expect(grLanes([channel(0), channel(1)], 2, 1)).toEqual({
       lanes: [[0, 1]],
       merged: 'channels',
@@ -275,7 +275,7 @@ describe('段の割り当て（ADR-247）', () => {
 describe('重ねの列を埋める', () => {
   const frames = 65_536 * 8;
 
-  it('列ごとの最も深い量と、見えている範囲の最も深い所', () => {
+  it('列ごとの最も深い量と、見えている範囲の最も深い箇所', () => {
     const cache = new DynTileCache();
     // ビン 4,096 の列 i の圧縮量は −(i mod 100) × 0.1 dB
     cache.put(
@@ -308,7 +308,7 @@ describe('重ねの列を埋める', () => {
     expect(deepest?.frame).toBe(4_096 * 7.5);
   });
 
-  it('選んだ段がなければ粗い段、それもなければ細かい段で埋める', () => {
+  it('選んだレベルがなければ粗いレベル、それもなければ細かいレベルで埋める', () => {
     const cache = new DynTileCache();
     cache.put(
       'k',
@@ -341,7 +341,7 @@ describe('重ねの列を埋める', () => {
     expect([...out]).toEqual([-1, -1, -1, -1]);
   });
 
-  it('タイルのない列・写しの外の列は埋めない（深さ 0 だけなら最も深い所はない）', () => {
+  it('タイルのない列・コピーの外の列は埋めない（深さ 0 だけなら最も深い箇所はない）', () => {
     const cache = new DynTileCache();
     cache.put(
       'k',
@@ -384,7 +384,7 @@ describe('重ねの列を埋める', () => {
     expect([...has]).toEqual([0, 0, 0, 0]);
   });
 
-  it('段ごとに系列を分ける・深いほうを描く', () => {
+  it('レベルごとに系列を分ける・深いほうを描く', () => {
     const cache = new DynTileCache();
     const data = new Int16Array(8 * 6);
     for (let i = 0; i < 8; i++) data.set([-200, 0, -500, 0, -600, -900], i * 6);

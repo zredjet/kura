@@ -1,6 +1,6 @@
-//! 順方向の MDCT（`lib/mdct.c`。`MDCT_INTEGERIZED` でない float の版）。
+//! 順方向の MDCT（`lib/mdct.c`。`MDCT_INTEGERIZED` でない float のバージョン）。
 //!
-//! # 移す C（SSE でない枝だけ）
+//! # 移す C（SSE でないブランチだけ）
 //!
 //! | 関数 | 行 | 備考 |
 //! |---|---|---|
@@ -13,16 +13,16 @@
 //! | `mdct_butterflies` | 1105–1135 | `stages = log2n - 5` |
 //! | `mdct_bitreverse` | 1155–1274（#else 1228–1272） | |
 //! | `mdct_forward` | 1799–1869（`#else` の側） | 作業領域 `w` は n 個。`out[i] = (w[0]*T[0]+w[1]*T[1])*scale` の順で掛ける |
-//! | `mdct_backward` | 1276–1280・1537–1627（`#else` の側） | デコーダ（M16 段 2。ADR-217）。C の呼び手（mapping0.c:1572）は入力と出力に同じ配列を渡すので、同じ配列の上で C と同じ順に読み書きする（[`mdct_backward`]） |
+//! | `mdct_backward` | 1276–1280・1537–1627（`#else` の側） | デコーダ（M16 段 2。ADR-217）。C の呼び出し側（mapping0.c:1572）は入力と出力に同じ配列を渡すので、同じ配列の上で C と同じ順に読み書きする（[`mdct_backward`]） |
 //!
 //! - `MULT_NORM(x)`・`FLOAT_CONV(x)` は何もしない（mdct.h:48–49）。`HALVE(x)` は `x*.5f`。
 //! - 式の中の演算の順・どれを先に掛けるかを変えない（例：1824 行 `r1*T[1] + r0*T[0]`）。FMA にしない。
 //! - envelope.c は入力と出力に同じ配列を渡す（`mdct_forward(&ve->mdct, vec, vec)`）。C は入力をすべて作業領域に読んでから
-//!   出力に書くので、Rust では入力を写してから呼ぶか、`in`・`out` を分けて同じ値を作る。
+//!   出力に書くので、Rust では入力をコピーしてから呼ぶか、`in`・`out` を分けて同じ値を作る。
 //!
 //! # 移さないもの
 //!
-//! SSE の枝と `mdct_butterfly_first_backward`・`mdct_butterflies_backward`（93–403・667–799・
+//! SSE のブランチと `mdct_butterfly_first_backward`・`mdct_butterflies_backward`（93–403・667–799・
 //! 1082–1103）、`mdct_clear`。
 //!
 //! # 型の対応
@@ -34,7 +34,7 @@
 //! - C のポインタ（`x1`・`x2`・`T`・`w0`・`w1`）は同じ配列の添字にした。`do { … } while(x2>=x)` は回る数を数えた `for` に
 //!   した（同じ順で同じ要素を読み書きする）。
 //! - 長さ・表が `mdct_init` の作った形でない（C では範囲の外の読み書き）ときは、何もしない（panic しない）。
-//!   エンコーダの中では `_vds_shared_init` が確かめた大きさ（2 の累乗、64〜8192）と envelope の 128 だけで呼ぶ。
+//!   エンコーダの中では `_vds_shared_init` が確認した大きさ（2 の累乗、64〜8192）と envelope の 128 だけで呼ぶ。
 //!
 //! ライセンス：aoTuV b6.03・libvorbis・libogg の C を移したもの（Copyright (c) 2003-2021 Aoyumi、Copyright (c) 2002-2020
 //! Xiph.org Foundation）。BSD-3-Clause で、条件と免責は同じディレクトリの `LICENSE`（ADR-149）。
@@ -127,10 +127,10 @@ pub(crate) fn mdct_init(n: i32) -> MdctLookup {
     }
 }
 
-/// 蝶の段（[`mdct_butterflies`] の `mdct_butterfly_first` と `mdct_butterfly_generic`）が組ごとに読む `T` の写し。段 `i`
+/// 蝶の段（[`mdct_butterflies`] の `mdct_butterfly_first` と `mdct_butterfly_generic`）が組ごとに読む `T` のコピー。段 `i`
 /// （0 が first）は `trigint = 4 << i` で、`n/2 >> i` 個の点を 16 個ずつの組 `k` に分け（`2^i` 個の区切りで同じ `T`）、組の
 /// 中の 4 組（C の順で `j` = 0〜3、組の中の位置 `a = 6 − 2j`）は `T[(4k + j)·trigint]`・`T[(4k + j)·trigint + 1]` を読む。
-/// 写しは組ごとに `[T0(a=0), T0(a=2), T0(a=4), T0(a=6), T1(a=0), T1(a=2), T1(a=4), T1(a=6)]`（値はそのまま）。
+/// コピーは組ごとに `[T0(a=0), T0(a=2), T0(a=4), T0(a=6), T1(a=0), T1(a=2), T1(a=4), T1(a=6)]`（値はそのまま）。
 fn butterfly_trig(t: &[f32], n2: usize, log2n: i32) -> Vec<Vec<[f32; 8]>> {
     // C：stages = log2n − 5 から、first は --stages > 0 のとき、generic は i = 1 から --stages > 0 の間
     let count = (log2n - 6).max(0) as usize;
@@ -348,7 +348,7 @@ fn mdct_butterflies(init: &MdctLookup, x: &mut [f32], points: i32) {
         return;
     };
     for (i, t) in init.bfly.iter().enumerate() {
-        // 呼び手は n/2 を渡すので区切りは 64 個以上（0 で区切らない）
+        // 呼び出し側は n/2 を渡すので区切りは 64 個以上（0 で区切らない）
         let Some(block) = points.checked_shr(i as u32).filter(|b| *b > 0) else {
             return;
         };
@@ -417,8 +417,8 @@ pub(crate) fn mdct_forward(init: &MdctLookup, input: &[f32], out: &mut [f32]) {
     mdct_forward_with(init, input, out, &mut w);
 }
 
-/// [`mdct_forward`] の作業領域（C の `alloca` の `w`。n 個）を呼ぶ側が持つ版（envelope が 64 標本ごとに呼ぶので）。
-/// 作業領域の中身は読まない（すべて書いてから読む）。
+/// [`mdct_forward`] の作業領域（C の `alloca` の `w`。n 個）を呼ぶ側が持つバージョン（envelope が 64 サンプルごとに呼ぶので）。
+/// 作業領域の内容は読まない（すべて書いてから読む）。
 pub(crate) fn mdct_forward_with(init: &MdctLookup, input: &[f32], out: &mut [f32], w: &mut [f32]) {
     if !lookup_is_valid(init) {
         return;
@@ -495,7 +495,7 @@ pub(crate) fn mdct_forward_with(init: &MdctLookup, input: &[f32], out: &mut [f32
 }
 
 /// `mdct_backward`（mdct.c:1276–1280・1537–1627 の SSE でない経路）。入力（前半 `n/2` 個）と出力（`n` 個）は同じ配列
-/// （C の呼び手 `mapping0_inverse` の `mdct_backward(b->transform[vb->W][0],pcm,pcm)`）。長さが足りないときは何もしない。
+/// （C の呼び出し側 `mapping0_inverse` の `mdct_backward(b->transform[vb->W][0],pcm,pcm)`）。長さが足りないときは何もしない。
 ///
 /// C の 6 つのループは、どれも読む範囲と書く範囲が重ならない（下の各ループの注）ので、範囲を分けて借り、C と同じ式で
 /// 同じ要素を求める（読む値はどれも、そのループより前に書いたもの）。
@@ -512,7 +512,7 @@ pub(crate) fn mdct_backward(init: &MdctLookup, x: &mut [f32]) {
     let t = &init.trig;
 
     // rotate：C の 2 つのループは、どちらも前半を 8 個の組で終わりから読み（1 つ目は iX = n2−7−8k の奇数番、2 つ目は
-    // iX = n2−8−8k の偶数番。同じ k で同じ組）、後半に書く（1 つ目は [n2, n2+n4) を終わりから、2 つ目は [n2+n4, n) を頭から。
+    // iX = n2−8−8k の偶数番。同じ k で同じ組）、後半に書く（1 つ目は [n2, n2+n4) を終わりから、2 つ目は [n2+n4, n) を先頭から。
     // T は 1 つ目が n4 から上へ、2 つ目が n4 から下へ）。前半は書かないので、1 回のループにまとめても値は同じ
     {
         let (lo, hi) = x.split_at_mut(n2);
@@ -532,7 +532,7 @@ pub(crate) fn mdct_backward(init: &MdctLookup, x: &mut [f32]) {
                     .zip(t2.as_chunks::<4>().0.iter().rev()),
             )
         {
-            // iX = 組の頭 + 1：C の 4 つの式 `oX[0] = -iX[2]·T[3] − iX[0]·T[2]`・`oX[1] = iX[0]·T[3] − iX[2]·T[2]`・
+            // iX = 組の先頭 + 1：C の 4 つの式 `oX[0] = -iX[2]·T[3] − iX[0]·T[2]`・`oX[1] = iX[0]·T[3] − iX[2]·T[2]`・
             // `oX[2] = -iX[6]·T[1] − iX[4]·T[0]`・`oX[3] = iX[4]·T[1] − iX[6]·T[0]` を、どれも `p·q − r·s` の形に並べる
             let p = [-c[3], c[1], -c[7], c[5]];
             let q = [t1[3], t1[3], t1[1], t1[1]];
@@ -541,7 +541,7 @@ pub(crate) fn mdct_backward(init: &MdctLookup, x: &mut [f32]) {
             for l in 0..4 {
                 o1[l] = p[l] * q[l] - r[l] * s[l];
             }
-            // iX = 組の頭：`oX[0] = iX[4]·T[3] + iX[6]·T[2]`・`oX[1] = iX[4]·T[2] − iX[6]·T[3]`・
+            // iX = 組の先頭：`oX[0] = iX[4]·T[3] + iX[6]·T[2]`・`oX[1] = iX[4]·T[2] − iX[6]·T[3]`・
             // `oX[2] = iX[0]·T[1] + iX[2]·T[0]`・`oX[3] = iX[0]·T[0] − iX[2]·T[1]`（左の積と右の積を先に求め、偶数番は和、
             // 奇数番は差）
             let m1 = [c[4] * t2[3], c[4] * t2[2], c[0] * t2[1], c[0] * t2[0]];
@@ -556,8 +556,8 @@ pub(crate) fn mdct_backward(init: &MdctLookup, x: &mut [f32]) {
     let (lo, hi) = x.split_at_mut(n2);
     let (ha, hb) = hi.split_at_mut(n4);
 
-    // roatate + window：前半を 8 個ずつ頭から読み（T は n2 から 8 個ずつ）、oX1 は [n2, n2+n4) を終わりから、oX2 は
-    // [n2+n4, n) を頭から 4 個ずつ書く（iX と oX1 が出会うまで n/16 回）
+    // roatate + window：前半を 8 個ずつ先頭から読み（T は n2 から 8 個ずつ）、oX1 は [n2, n2+n4) を終わりから、oX2 は
+    // [n2+n4, n) を先頭から 4 個ずつ書く（iX と oX1 が出会うまで n/16 回）
     for (((s, t), o1), o2) in lo
         .as_chunks::<8>()
         .0
@@ -577,7 +577,7 @@ pub(crate) fn mdct_backward(init: &MdctLookup, x: &mut [f32]) {
         *o2 = b;
     }
 
-    // iX = [n2, n2+n4) を終わりから読み、oX1 = [0, n4) に同じ位置で写し（`oX1[j] = iX[j]`）、oX2 = [n4, n2) に頭から
+    // iX = [n2, n2+n4) を終わりから読み、oX1 = [0, n4) に同じ位置でコピー（`oX1[j] = iX[j]`）、oX2 = [n4, n2) に先頭から
     // 符号を変えて逆の順に書く（`oX2[0] = -oX1[3]` …。`oX2[m] = -iX[n4−1−m]`）
     let (l1, l2) = lo.split_at_mut(n4);
     l1.copy_from_slice(ha);
@@ -590,7 +590,7 @@ pub(crate) fn mdct_backward(init: &MdctLookup, x: &mut [f32]) {
         *o = [-s[3], -s[2], -s[1], -s[0]];
     }
 
-    // iX = [n2+n4, n) を頭から読み、oX1 = [n2, n2+n4) に終わりから書く（`oX1[0] = iX[3]` …。逆の順の写し）
+    // iX = [n2+n4, n) を先頭から読み、oX1 = [n2, n2+n4) に終わりから書く（`oX1[0] = iX[3]` …。逆の順のコピー）
     for (o, s) in ha
         .as_chunks_mut::<4>()
         .0
@@ -607,7 +607,7 @@ mod tests {
     use super::*;
 
     /// 書き直す前の形（C のポインタをそのまま同じ配列の添字にし、`do { … } while` を数えたループにしたもの。M3・M16 段 2 の
-    /// 照合を通った実装）。速い形が同じビットを出すことを [`fast_forms_match_the_index_forms`] が照らす。
+    /// 照合を通った実装）。速い形が同じビットを出すことを [`fast_forms_match_the_index_forms`] が照合する。
     mod index_form {
         use super::super::{C_PI1_8, C_PI2_8, C_PI3_8, MdctLookup, lookup_is_valid};
 
@@ -945,7 +945,7 @@ mod tests {
         }
 
         /// `mdct_backward`（mdct.c:1276–1280・1537–1627 の SSE でない経路）。入力（前半 `n/2` 個）と出力（`n` 個）は同じ配列
-        /// （C の呼び手 `mapping0_inverse` の `mdct_backward(b->transform[vb->W][0],pcm,pcm)`）。長さが足りないときは何もしない。
+        /// （C の呼び出し側 `mapping0_inverse` の `mdct_backward(b->transform[vb->W][0],pcm,pcm)`）。長さが足りないときは何もしない。
         pub(super) fn mdct_backward(init: &MdctLookup, x: &mut [f32]) {
             if !lookup_is_valid(init) {
                 return;
@@ -1073,7 +1073,7 @@ mod tests {
             }
             _ => f32::from_bits((rng.next_u32() & 0x83ff_ffff) | 0x3c00_0000),
         };
-        // NaN のビット（符号・ペイロード）は約束の外（読み手が `0x7fc00000` にそろえる。LLVM も NaN のビットを保たない）
+        // NaN のビット（符号・ペイロード）は規約の外（リーダーが `0x7fc00000` にそろえる。LLVM も NaN のビットを保たない）
         let bits = |v: &[f32]| {
             v.iter()
                 .map(|f| if f.is_nan() { 0x7fc0_0000 } else { f.to_bits() })

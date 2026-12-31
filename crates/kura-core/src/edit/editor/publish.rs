@@ -59,7 +59,7 @@ impl Editor {
         });
     }
 
-    /// 波形の段を世代 `generation` で公開する（今のものは直前になる。世代は公開のたびに新しい番号）。
+    /// 波形のレベルを世代 `generation` で公開する（今のものは直前になる。世代は公開のたびに新しい番号）。
     pub(super) fn publish_peaks(
         &self,
         generation: u64,
@@ -70,7 +70,7 @@ impl Editor {
         p.peaks_now = Some((generation, peaks));
     }
 
-    /// 公開した今か直前の波形の段のうち、段の世代（表示の情報の `peaks.rev`）が同じもの（配信用。なければ None）。
+    /// 公開した今か直前の波形のレベルのうち、レベルの世代（表示の情報の `peaks.rev`）が同じもの（配信用。なければ None）。
     pub fn published_peaks(
         &self,
         generation: u64,
@@ -262,7 +262,7 @@ impl Editor {
         settle(st);
     }
 
-    /// 公開した今か直前の選択範囲マスクのうち `(generation, level)` が一致する値（配信用。描画の錠を待たない）。
+    /// 公開した今か直前の選択範囲マスクのうち `(generation, level)` が一致する値（配信用。描画のロックを待たない）。
     pub fn published_selection_value(&self, generation: u64, level: u8) -> Option<PartialValue> {
         let p = self.lock_published();
         [p.selection_now.as_ref(), p.selection_before.as_ref()]
@@ -272,7 +272,7 @@ impl Editor {
             .map(|s| s.value.clone())
     }
 
-    /// 確定済みマスク枝プレビューを公開 LRU へ追加する（段 6 用。同一 `(node, level)` は置換し、件数・32 MiB 上限で古いものから追い出す）。
+    /// 確定済みマスクブランチプレビューを公開 LRU へ追加する（段 6 用。同一 `(node, level)` は置換し、件数・32 MiB 上限で古いものから追い出す）。
     pub(super) fn publish_mask(&self, st: &mut State, item: selection::PublishedMask) {
         let new_exact = item.value.exact().cloned();
         let mut evicted: Vec<PartialValue> = Vec::new();
@@ -315,7 +315,7 @@ impl Editor {
         settle(st);
     }
 
-    /// 公開した確定済みマスク枝プレビューのうち `(key, level)` が一致する値（配信用。描画の錠を待たない）。
+    /// 公開した確定済みマスクブランチプレビューのうち `(key, level)` が一致する値（配信用。描画のロックを待たない）。
     pub fn published_mask_value(&self, key: &str, level: u8) -> Option<PartialValue> {
         let p = self.lock_published();
         p.masks
@@ -369,7 +369,7 @@ impl Editor {
         settle(st);
     }
 
-    /// 公開したレイヤーサムネイルのうち `(key, level)` が一致する値（配信用。描画の錠を待たない）。
+    /// 公開したレイヤーサムネイルのうち `(key, level)` が一致する値（配信用。描画のロックを待たない）。
     pub fn published_layer_thumb_value(&self, key: &str, level: u8) -> Option<PartialValue> {
         let p = self.lock_published();
         p.layer_thumbs

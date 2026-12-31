@@ -1,4 +1,4 @@
-//! ハフマンの符号表（`aac_tables` の符号と長さから、10 ビットの根と下の表の 2 段の引き表を作る）。
+//! ハフマンの符号表（`aac_tables` の符号と長さから、10 ビットのルートと下の表の 2 段の引き表を作る）。
 
 use std::sync::OnceLock;
 
@@ -6,11 +6,11 @@ use super::bits::Bits;
 use super::decode_err;
 use crate::error::EngineError;
 
-/// 根の表のビット。
+/// ルートの表のビット。
 const ROOT: u32 = 10;
 
-/// 2 段の引き表。項目は、葉なら `記号 << 8 | 添え << 5 | 長さ`（添えは記号ごとの 0〜7 の値。スペクトルの表では符号の
-/// ビットの数）、下の表なら `1 << 31 | 下の表の頭 << 5 | 下の表のビット`。
+/// 2 段の引き表。項目は、リーフなら `記号 << 8 | 添え << 5 | 長さ`（添えは記号ごとの 0〜7 の値。スペクトルの表では符号の
+/// ビットの数）、下の表なら `1 << 31 | 下の表の先頭 << 5 | 下の表のビット`。
 pub(crate) struct Vlc {
     table: Vec<u32>,
 }
@@ -25,7 +25,7 @@ impl Vlc {
             ((sym as u32) << 8) | (x << 5) | len
         };
         let mut table = vec![0u32; 1 << ROOT];
-        // 根に収まる符号
+        // ルートに収まる符号
         for (sym, (&code, &len)) in codes.iter().zip(lens).enumerate() {
             let len = u32::from(len);
             if len <= ROOT {
@@ -35,7 +35,7 @@ impl Vlc {
                 }
             }
         }
-        // 長い符号：根の頭ごとに下の表
+        // 長い符号：ルートの先頭ごとに下の表
         let mut prefixes: Vec<u32> = codes
             .iter()
             .zip(lens)
@@ -70,7 +70,7 @@ impl Vlc {
         Self { table }
     }
 
-    /// 64 ビットの窓（上位に詰めたもの）の頭の符号語の（記号, 長さ, 添え）。正しい符号語でなければ None。
+    /// 64 ビットの窓（上位に詰めたもの）の先頭の符号語の（記号, 長さ, 添え）。正しい符号語でなければ None。
     #[inline]
     pub fn lookup(&self, w: u64) -> Option<(u32, u32, u32)> {
         let e = self.table[(w >> (64 - ROOT)) as usize];

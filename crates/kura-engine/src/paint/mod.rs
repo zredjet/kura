@@ -1,29 +1,29 @@
-//! 描画の道具（docs/editing.md §10）：ペン・消しゴム・塗りつぶしの動作の型と当て方、スポイト（問い合わせ）。
+//! 描画のツール（docs/editing.md §10）：ペン・消しゴム・塗りつぶしの動作の型と適用方法、スポイト（問い合わせ）。
 //!
 //! 動作は `paint.actions` の引数に追記だけで溜まる。各動作は「今の画素」と「動作」だけで決まるので、
-//! 前の出力に新しい動作だけを当てても、全体を当て直しても同じ結果になる（E21）。
+//! 前の出力に新しい動作だけを適用しても、全体を再適用しても同じ結果になる（E21）。
 //!
-//! - ペン（置き換え）：筆の画素に色を置く。ペン（重ねる）：色を `imaging::composite::over` で 1 回だけ重ねる
+//! - ペン（置き換え）：ブラシの画素に色を置く。ペン（重ねる）：色を `imaging::composite::over` で 1 回だけ重ねる
 //!   （アルファのない形式は、アルファ付きにして重ねてから戻す。下が不透明なので結果も不透明）。
 //! - 消しゴム：アルファを 0 にする（色はそのまま）。Indexed8 はパレットの透明な色（アルファ 0 の最初の色）の番号にする。
 //! - 塗りつぶし：`fill::fill_mask` の画素に色を置く（置き換え）。
 //! - 色の引数：Indexed8 は番号（`{"index": n}`。重ねる・許容差は使えない）、ほかは RGBA8（`{"rgba": [...]}`。
-//!   グレーの形式は灰色、置き換えでアルファのない形式は不透明な色だけ）。形式が分かる推論の段階で確かめる。
+//!   グレーの形式は灰色、置き換えでアルファのない形式は不透明な色だけ）。形式が分かる推論の段階で確認する。
 //! - 座標はキャンバスの座標。トリムしたフレームでは、フレームの外の画素は描かない。
 
 /// 凍結 64×64 Void-and-Cluster ブルーノイズ表（M23 段 2。docs/editing.md §23.3）。
 pub mod blue_noise;
 pub mod fill;
-/// グラデーションの道具（線形・円形・角度＋ブルーノイズ RPDF ディザ。M23 段 2。docs/editing.md §23.3）。
+/// グラデーションのツール（線形・円形・角度＋ブルーノイズ RPDF ディザ。M23 段 2。docs/editing.md §23.3）。
 pub mod gradient;
 /// 修復ブラシ（動的深さ V-cycle 純 `f64` 四則 Poisson Seamless Cloning。M23 段 3。docs/editing.md §23.4）。
 pub mod heal;
 pub mod list;
 pub mod mask;
 pub mod points;
-/// 下の画素を読む修正の道具 6 種（M23 段 3。docs/editing.md §23.4）。
+/// 下の画素を読む修正ツール 6 種（M23 段 3。docs/editing.md §23.4）。
 pub mod retouch;
-/// 柔らかい筆・柔らかい消しゴムの純整数規則（M23 段 1。docs/editing.md §23.2）。
+/// 柔らかいブラシ・柔らかい消しゴムの純整数規則（M23 段 1。docs/editing.md §23.2）。
 pub mod soft_brush;
 pub mod stroke;
 
@@ -56,7 +56,7 @@ pub use soft_brush::{
 };
 pub use stroke::{Brush, BrushShape};
 
-/// 道具。
+/// ツール。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Tool {
@@ -108,15 +108,15 @@ pub enum PaintAction {
         contiguous: bool,
         frame: u32,
     },
-    /// 柔らかい筆・柔らかい消しゴム（`paint.actions` v2。M23 段 1。docs/editing.md §23.2）。
+    /// 柔らかいブラシ・柔らかい消しゴム（`paint.actions` v2。M23 段 1。docs/editing.md §23.2）。
     SoftStroke {
-        /// 道具の種別（柔らかい筆または柔らかい消しゴム）。
+        /// ツールの種別（柔らかいブラシまたは柔らかい消しゴム）。
         tool: SoftTool,
-        /// 筆の色（消しゴムは null）。
+        /// ブラシの色（消しゴムは null）。
         color: Option<PaintColor>,
         /// 合成モード（消しゴム時は `Normal` のみ）。
         blend: SoftBlendMode,
-        /// 柔らかい筆の形・大きさ・硬さ・間隔。
+        /// 柔らかいブラシの形・大きさ・硬さ・間隔。
         brush: SoftBrush,
         /// 流量（1..=100 %）。
         flow: u8,
@@ -147,11 +147,11 @@ pub enum PaintAction {
         /// フレームの番号（画像は 0）。
         frame: u32,
     },
-    /// 下の画素を読む修正の道具 6 種（`paint.actions` v2。M23 段 3。docs/editing.md §23.4）。
+    /// 下の画素を読む修正ツール 6 種（`paint.actions` v2。M23 段 3。docs/editing.md §23.4）。
     Retouch {
-        /// 修正の道具の種類と固有引数（指先・コピースタンプ・修復・覆い焼き／焼き込み・スポンジ・ぼかし／シャープ）。
+        /// 修正ツールの種類と固有引数（指先・コピースタンプ・修復・覆い焼き／焼き込み・スポンジ・ぼかし／シャープ）。
         kind: RetouchKind,
-        /// 柔らかい筆の形・大きさ・硬さ・間隔。
+        /// 柔らかいブラシの形・大きさ・硬さ・間隔。
         brush: SoftBrush,
         /// 固定小数点（`1/256 px`）の点列。
         points: FixedPointList,
@@ -195,12 +195,12 @@ impl PaintAction {
         }
     }
 
-    /// 手間の見積もり。`w`・`h` は描く画像（フレームの列はキャンバス）の大きさの上限。
-    /// - ストローク：道の点の数の上限 × 筆の画素の数 ＋ 画素の集合の大きさ（外接矩形と画像の重なり ÷ 64 語）＋ タイルの数。
-    /// - 塗りつぶし：画像の画素の数（同じ色の画素を画像全体で照らす）。
-    /// - 柔らかい筆：ダブ総数 × `max((size + 2)^2, 64)` ＋ 外接面積 ÷ 4 ＋ タイル数。
+    /// 計算コストの見積もり。`w`・`h` は描く画像（フレームの列はキャンバス）の大きさの上限。
+    /// - ストローク：経路の点の数の上限 × ブラシの画素の数 ＋ 画素の集合の大きさ（外接矩形と画像の重なり ÷ 64 語）＋ タイルの数。
+    /// - 塗りつぶし：画像の画素の数（同じ色の画素を画像全体で照合する）。
+    /// - 柔らかいブラシ：ダブ総数 × `max((size + 2)^2, 64)` ＋ 外接面積 ÷ 4 ＋ タイル数。
     /// - グラデーション：画像の画素の数。
-    /// - 修正：指先・コピースタンプ・覆い焼き／焼き込み・スポンジは柔らかい筆と同じ、ぼかし／シャープはその 2 倍、修復は柔らかい筆の手間 ＋ 外接面積 × 64。
+    /// - 修正：指先・コピースタンプ・覆い焼き／焼き込み・スポンジは柔らかいブラシと同じ、ぼかし／シャープはその 2 倍、修復は柔らかいブラシの計算コスト ＋ 外接面積 × 64。
     pub fn work(&self, w: u64, h: u64) -> u64 {
         match self {
             Self::Stroke { brush, points, .. } => {
@@ -231,14 +231,14 @@ impl PaintAction {
         }
     }
 
-    /// 動作 1 つを当てる間の作業領域の見積もり（値を除く。`w`・`h` は描く画像（フレームの列はキャンバス）の大きさの上限）。
-    /// - ストローク：画素の集合（外接矩形と画像の重なり。上限の画像全体で数える）＋ 筆の形の画素の列 ＋ 点の写し。
+    /// 動作 1 つを適用する間の作業領域の見積もり（値を除く。`w`・`h` は描く画像（フレームの列はキャンバス）の大きさの上限）。
+    /// - ストローク：画素の集合（外接矩形と画像の重なり。上限の画像全体で数える）＋ ブラシの形の画素の列 ＋ 点のコピー。
     /// - 塗りつぶし：[`fill::fill_work`]（集合と、連結なら区間の待ち行列の上限）。
-    /// - 柔らかい筆：[`soft_brush::soft_stroke_work_bytes`]（疎 `u16` 累積タイル上限＋点列バイト）。
+    /// - 柔らかいブラシ：[`soft_brush::soft_stroke_work_bytes`]（疎 `u16` 累積タイル上限＋点列バイト）。
     /// - グラデーション：[`gradient::gradient_work_bytes`]（タイル管理配列＋512×512 以上の大画像時の 512 KiB ストップ LUT）。
     /// - 修正：[`retouch::retouch_work_bytes`]（`Heal` は `bbox_area * 64`、他はダブスナップショット上限＋点列バイト）。
     pub fn work_bytes(&self, w: u64, h: u64) -> u64 {
-        // 筆の形・点は (i64, i64) と IPoint（どちらも 16 バイト）
+        // ブラシの形・点は (i64, i64) と IPoint（どちらも 16 バイト）
         const POINT: u64 = 16;
         match self {
             Self::Stroke { brush, points, .. } => mask::mask_bytes(w, h)
@@ -258,7 +258,7 @@ impl PaintAction {
         }
     }
 
-    /// 形式に対して正しい動作か（推論の段階で確かめる）。誤りなら (引数の名前, 理由)。
+    /// 形式に対して正しい動作か（推論の段階で確認する）。エラーなら (引数の名前, 理由)。
     pub fn check(&self, fmt: PixelFormat) -> Result<(), String> {
         let indexed = fmt == PixelFormat::Indexed8;
         let color_ok = |c: &PaintColor, blend: Blend| -> Result<(), String> {
@@ -291,7 +291,7 @@ impl PaintAction {
                 ..
             } => {
                 if brush.size == 0 {
-                    return Err("筆の大きさは 1 以上にします".into());
+                    return Err("ブラシの大きさは 1 以上にします".into());
                 }
                 if points.0.is_empty() {
                     return Err("ストロークに点がありません".into());
@@ -431,7 +431,7 @@ fn apply_ink(fmt: PixelFormat, dst: &mut [u8], ink: &Ink) -> Result<(), EngineEr
             PixelFormat::Rgba16 => dst[6..8].fill(0),
             _ => {
                 return Err(EngineError::Internal(
-                    "アルファのない形式に消しゴムを当てようとしました".into(),
+                    "アルファのない形式に消しゴムを適用しようとしました".into(),
                 ));
             }
         },
@@ -506,7 +506,7 @@ fn paint_mask(
     Ok(())
 }
 
-/// 動作 1 つを画素に当てる。`offset` はフレームのキャンバスの中の位置。
+/// 動作 1 つを画素に適用する。`offset` はフレームのキャンバスの中の位置。
 fn apply_one(
     px: &mut Raster,
     offset: IPoint,
@@ -621,7 +621,7 @@ fn apply_one(
     }
 }
 
-/// 動作の列を値（画像かフレームの列）に順に当てる。
+/// 動作の列を値（画像かフレームの列）に順に適用する。
 pub fn apply_actions<'a>(
     v: &Value,
     actions: impl IntoIterator<Item = &'a PaintAction>,
@@ -630,7 +630,7 @@ pub fn apply_actions<'a>(
     apply_actions_from(v, actions, 0, mon)
 }
 
-/// 実行でしか分からない誤り（パレットの番号・透明な色・フレームの数）に、何番目の動作かを付ける（文言の頭に「動作 i：」）。
+/// 実行でしか分からないエラー（パレットの番号・透明な色・フレームの数）に、何番目の動作かを付ける（文言の先頭に「動作 i：」）。
 fn at_action(i: usize, e: EngineError) -> EngineError {
     match e {
         EngineError::Invalid(mut issues) => {
@@ -644,7 +644,7 @@ fn at_action(i: usize, e: EngineError) -> EngineError {
     }
 }
 
-/// 動作の列を当てる。`first` は最初の動作の番号（差分の適用で、引数の中の番号を誤りに付けるため）。
+/// 動作の列を適用する。`first` は最初の動作の番号（差分の適用で、引数の中の番号をエラーに付けるため）。
 pub fn apply_actions_from<'a>(
     v: &Value,
     actions: impl IntoIterator<Item = &'a PaintAction>,
@@ -700,7 +700,7 @@ fn frame_error(frame: u32, count: usize) -> EngineError {
     ))
 }
 
-/// スポイトで拾った色。
+/// スポイトで取得した色。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sample {

@@ -1,6 +1,6 @@
-//! 前の PNG の読み手と書き手（png クレート 0.18.1。M16 段 6・7 で自作の `png_read`・`png_write` に替える前の `png.rs` の
-//! 読み取りと書き出しをそのまま写したもの）。試験だけで使う照合の相手（`png-rs-dec/1`・`/2` の識別子のまま読み手を替えた
-//! ので、前に読めた PNG を同じ値で読むかを照らす。書き手は大きさ・速さを比べ、同じ値に読めるかを照らす）。png クレートは
+//! 前の PNG のリーダーとライター（png クレート 0.18.1。M16 段 6・7 で自作の `png_read`・`png_write` に替える前の `png.rs` の
+//! 読み取りと書き出しをそのままコピーしたもの）。試験だけで使う照合の相手（`png-rs-dec/1`・`/2` の識別子のままリーダーを替えた
+//! ので、前に読めた PNG を同じ値で読むかを照合する。ライターは大きさ・速さを比べ、同じ値に読めるかを照合する）。png クレートは
 //! 段 7 から dev 依存。
 
 #![allow(dead_code)]
@@ -18,13 +18,13 @@ use crate::monitor::Monitor;
 use crate::shape::{Dim, Fullness, Shape};
 use crate::value::{Frames, Image, ImageMeta, Palette, PixelFormat, Raster, Value};
 
-/// PNG の読み書き（読み取りは今の版）。
+/// PNG の読み書き（読み取りは今のバージョン）。
 pub struct OldPng;
 
-/// PNG の読み取りの旧版（`png-rs-dec/1`）。作り直しで記録の識別子から選ぶときだけ使う。
+/// PNG の読み取りの旧バージョン（`png-rs-dec/1`）。作り直しで記録の識別子から選ぶときだけ使う。
 pub struct OldPngV1;
 
-/// 読み取りの約束の版（読む値が変わる変更は上げ、旧版を残す。§9.1）。
+/// 読み取りの規約のバージョン（読む値が変わる変更は上げ、旧バージョンを残す。§9.1）。
 const DEC_ID: &str = "png-rs-dec/2";
 const DEC_ID_V1: &str = "png-rs-dec/1";
 
@@ -60,7 +60,7 @@ fn target_format(
     })
 }
 
-/// png の読み手を作る。png クレートの上限（`Limits.bytes`）は、行の作業領域とメタデータのチャンク（ICC の展開を含む）に使われるので、
+/// png のリーダーを作る。png クレートの上限（`Limits.bytes`）は、行の作業領域とメタデータのチャンク（ICC の展開を含む）に使われるので、
 /// 画素の上限ではなくメタデータの上限を渡す。形だけ読むときは ICC とテキストを読まない（展開もしない）。
 fn reader<'a>(
     src: &'a mut dyn ReadSeek,
@@ -77,7 +77,7 @@ fn reader<'a>(
     dec.read_info().map_err(err)
 }
 
-/// fcTL の中身。
+/// fcTL の内容。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Fctl {
     w: u32,
@@ -118,7 +118,7 @@ fn skip(src: &mut dyn ReadSeek, n: u64) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// チャンクの並びを前から順に読む。acTL・fcTL・eXIf だけ中身を読み、ほかは読み捨てる（CRC は見ない）。
+/// チャンクの並びを前から順に読む。acTL・fcTL・eXIf だけ内容を読み、ほかは読み捨てる（CRC は見ない）。
 /// 読み終えたら位置は不定（呼ぶ側が巻き戻す）。
 fn scan(src: &mut dyn ReadSeek, limits: &Limits) -> Result<Scan, EngineError> {
     src.rewind()?;
@@ -206,14 +206,14 @@ fn scan(src: &mut dyn ReadSeek, limits: &Limits) -> Result<Scan, EngineError> {
     Ok(s)
 }
 
-/// 読み方の計画（形と中身の両方がこれに従う）。
+/// 読み方の計画（形と内容の両方がこれに従う）。
 struct Plan {
     w: u32,
     h: u32,
     /// フレームの列にするなら、そのフレーム（アニメの順）。
     frames: Option<Vec<Fctl>>,
     plays: u32,
-    /// 値の画素の形式（向きを当てる前後で同じ）。
+    /// 値の画素の形式（向きを適用する前後で同じ）。
     fmt: PixelFormat,
     /// フレームを重ねるときに、パレットの番号のまま重ねるか（Indexed8 の APNG）。消す色の番号。
     clear_index: u8,
@@ -481,7 +481,7 @@ fn read_rows<R: std::io::BufRead + std::io::Seek>(
     Ok(())
 }
 
-/// 1 枚の画像を読む。インターレースでなければ行ごとに組む（作業領域は 1 行と 1 タイル行。値の大きさの写しを持たない）。
+/// 1 枚の画像を読む。インターレースでなければ行ごとに組む（作業領域は 1 行と 1 タイル行。値の大きさのコピーを持たない）。
 fn read_still<R: std::io::BufRead + std::io::Seek>(
     r: &mut png::Reader<R>,
     mon: &dyn Monitor,
@@ -571,7 +571,7 @@ fn read_animation<R: std::io::BufRead + std::io::Seek>(
     let mut out = Vec::new();
     let mut wide = Vec::new();
     for (k, f) in frames.iter().enumerate() {
-        // 既定の画像がアニメの最初のフレームなら、読み手はもうその画素の前にいる。ほかは次のフレームへ進む
+        // 既定の画像がアニメの最初のフレームなら、リーダーはもうその画素の前にいる。ほかは次のフレームへ進む
         // （既定の画像がアニメの外なら、その画素は読み捨てられる）
         if k > 0 || !s.default_is_frame {
             let fc = r.next_frame_info().map_err(err)?;
@@ -604,7 +604,7 @@ fn read_animation<R: std::io::BufRead + std::io::Seek>(
                 if f.blend == 0 {
                     dst.copy_from_slice(src);
                 } else if indexed {
-                    // 計画で、半透明の色を OVER で重ねないことを確かめてある
+                    // 計画で、半透明の色を OVER で重ねないことを確認してある
                     if alpha_of(src[0]) == 255 {
                         dst.copy_from_slice(src);
                     }
@@ -697,7 +697,7 @@ impl Decoder for OldPngV1 {
     }
 }
 
-/// 1 行を値の形式へ写す（ビットの詰め、ビッグエンディアン → リトルエンディアン、tRNS → アルファ）。
+/// 1 行を値の形式へ変換する（ビットの詰め、ビッグエンディアン → リトルエンディアン、tRNS → アルファ）。
 fn unpack_row(
     row: &[u8],
     dst: &mut [u8],
@@ -804,8 +804,8 @@ fn read_meta(info: &png::Info<'_>) -> ImageMeta {
     meta
 }
 
-/// 前の PNG の書き手（png クレート 0.18.1。M16 段 7 で自作の `png_write` に替える前の `png.rs` の書き出しをそのまま写したもの）。
-/// 試験だけで使う照合の相手（大きさ・速さを比べ、読み直した値が同じかを照らす）。
+/// 前の PNG のライター（png クレート 0.18.1。M16 段 7 で自作の `png_write` に替える前の `png.rs` の書き出しをそのままコピーしたもの）。
+/// 試験だけで使う照合の相手（大きさ・速さを比べ、読み直した値が同じかを照合する）。
 pub struct OldPngEnc;
 
 impl OldPngEnc {
@@ -932,7 +932,7 @@ impl OldPngEnc {
     }
 }
 
-/// 表示時間（ms）を fcTL の分数（秒）にする（前の書き手と同じ）。
+/// 表示時間（ms）を fcTL の分数（秒）にする（前のライターと同じ）。
 fn delay_fraction(ms: u32) -> (u16, u16) {
     if let Ok(n) = u16::try_from(ms) {
         (n, 1000)

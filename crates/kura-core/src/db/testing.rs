@@ -1,4 +1,4 @@
-//! テストの道具：0006 までのすべての表を埋める準備と、中身・索引・トリガ・FTS のスナップショット。
+//! テストのツール：0006 までのすべての表を埋める準備と、内容・索引・トリガ・FTS のスナップショット。
 
 use std::collections::BTreeMap;
 
@@ -15,7 +15,7 @@ pub(crate) fn one<T: rusqlite::types::FromSql>(conn: &Connection, sql: &str) -> 
 }
 
 /// 0006 までの DB に、items を参照するすべての子と、それ以外のすべての表の行を入れる
-/// （表を足したらここにも行を足す。`fixture_fills_every_table` が見張る）。
+/// （表を足したらここにも行を足す。`fixture_fills_every_table` が監視する）。
 pub(crate) fn fill_v6(conn: &Connection) {
     let sql = format!(
         "INSERT INTO items (id, hash, ext, kind, mime, size_bytes, width, height, duration_ms, codec_info, title,
@@ -59,8 +59,8 @@ pub(crate) fn fill_v6(conn: &Connection) {
     conn.execute_batch(&sql).unwrap();
 }
 
-/// 0010 までの版で足した表（0009 の media_facts・analysis_results・asset_settings）に行を入れる。`fill_v6` のあとに、
-/// 版 9 以降の DB に使う（0011 を当てる前の行が残ることを確かめるのにも使う）。
+/// 0010 までのバージョンで足した表（0009 の media_facts・analysis_results・asset_settings）に行を入れる。`fill_v6` のあとに、
+/// バージョン 9 以降の DB に使う（0011 を適用する前の行が残ることを確認するのにも使う）。
 pub(crate) fn fill_v10(conn: &Connection) {
     conn.execute_batch(
         "INSERT INTO media_facts (blob_id, state, decoder, reproducible, facts_v, alpha, colors, has_loop, loudness, analyzed_at)
@@ -74,10 +74,10 @@ pub(crate) fn fill_v10(conn: &Connection) {
     .unwrap();
 }
 
-/// 0011 までの版で足した表（[`fill_v10`] の表と、0011 の版・文書の部品・アンカー・来歴・下書き・予告、版 11 で入れられるように
-/// なった保存・GC のジョブ）に行を入れる。`fill_v6` のあとに、版 11 以降の DB に使う（0012 を当てる前の行が残ることを確かめる
-/// のにも使う）。0011 の行はアイテム 4（ゴミ箱を空にする試験で残るもの）に付け、版とアンカーはアイテム 4 の台帳の行を指す
-/// （出力が今と同じ中身の「版だけ足した」形）。
+/// 0011 までのバージョンで足した表（[`fill_v10`] の表と、0011 のバージョン・文書の部品・アンカー・来歴・下書き・予告、バージョン 11 で入れられるように
+/// なった保存・GC のジョブ）に行を入れる。`fill_v6` のあとに、バージョン 11 以降の DB に使う（0012 を適用する前の行が残ることを確認する
+/// のにも使う）。0011 の行はアイテム 4（ゴミ箱を空にする試験で残るもの）に付け、バージョンとアンカーはアイテム 4 の台帳の行を指す
+/// （出力が今と同じ内容の「バージョンだけ足した」形）。
 pub(crate) fn fill_v11(conn: &Connection) {
     fill_v10(conn);
     let sql = "INSERT INTO jobs (id, kind, state, priority, input_json, created_at, finished_at)
@@ -111,7 +111,7 @@ pub(crate) fn fill_v11(conn: &Connection) {
     conn.execute_batch(&sql).unwrap();
 }
 
-/// 版 12 で足した表（[`fill_v11`] の表と、0012 のレシピ・一括の対象）にも行を入れる。`fill_v6` のあとに、版 12 以降の DB に使う。
+/// バージョン 12 で足した表（[`fill_v11`] の表と、0012 のレシピ・一括の対象）にも行を入れる。`fill_v6` のあとに、バージョン 12 以降の DB に使う。
 pub(crate) fn fill_v12(conn: &Connection) {
     fill_v11(conn);
     conn.execute_batch(
@@ -125,7 +125,7 @@ pub(crate) fn fill_v12(conn: &Connection) {
     .unwrap();
 }
 
-/// 版 14 までの表（[`fill_v12`] の表と、0013 の N → 1 の来歴、0014 の自作のライセンスとクレジット）に行を入れる。`fill_v6` の
+/// バージョン 14 までの表（[`fill_v12`] の表と、0013 の N → 1 の来歴、0014 の自作のライセンスとクレジット）に行を入れる。`fill_v6` の
 /// あとに使う。
 pub(crate) fn fill_v14(conn: &Connection) {
     fill_v12(conn);
@@ -141,9 +141,9 @@ pub(crate) fn fill_v14(conn: &Connection) {
     .unwrap();
 }
 
-/// 最新の版で足した表（[`fill_v14`] の表と、0015 のプロジェクト・見たファイル・持ち出した出力、0016 の書き出したファイル、
+/// 最新のバージョンで足した表（[`fill_v14`] の表と、0015 のプロジェクト・見たファイル・持ち出した出力、0016 の書き出したファイル、
 /// 0018 の固定素材の下書き・保存ジョブの参照）にも行を入れる。`fill_v6` のあとに使う（表を足したらここにも行を足す。
-/// `fixture_fills_every_table_at_the_latest_version` が見張る）。
+/// `fixture_fills_every_table_at_the_latest_version` が監視する）。
 pub(crate) fn fill_latest(conn: &Connection) {
     fill_v14(conn);
     conn.execute_batch(
@@ -186,7 +186,7 @@ fn names(conn: &Connection, sql: &str) -> Vec<String> {
         .unwrap()
 }
 
-/// 表ごとの列（前の版の列だけで比べるのに使う）。
+/// 表ごとの列（前のバージョンの列だけで比べるのに使う）。
 pub(crate) fn columns(conn: &Connection) -> BTreeMap<String, Vec<String>> {
     names(
         conn,

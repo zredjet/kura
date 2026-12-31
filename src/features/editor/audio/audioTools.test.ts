@@ -1,5 +1,5 @@
 /**
- * 音声エディタの道具とハンドルの手（M13 の段 6）を偽の IPC で試す。
+ * 音声エディタのツールとハンドルの編集操作（M13 の段 6）をダミーの IPC で試す。
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -136,12 +136,12 @@ async function open(v: EditAudioView = view(), nodes: EditNodeDto[] = []): Promi
   vi.mocked(stepEdit).mockClear();
 }
 
-/** 送った手（呼んだ順につないだもの）。 */
+/** 送った編集操作（呼んだ順につないだもの）。 */
 function sentSteps(): EditStepDto[] {
   return vi.mocked(stepEdit).mock.calls.flatMap((c) => c[1]);
 }
 
-/** esc を押す（エディタのキーの口に通す。処理したら true）。 */
+/** esc を押す（エディタのキーの関数に通す。処理したら true）。 */
 function pressEscape(): boolean {
   const e = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
   document.body.dispatchEvent(e);
@@ -174,7 +174,7 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-describe('切り詰めの道具', () => {
+describe('切り詰めのツール', () => {
   it('切り詰めがなければ全体の枠を出し、↵ で末尾に足す（全体のままなら何も足さない）', async () => {
     await open();
     selectAudioTool('trim');
@@ -231,7 +231,7 @@ describe('切り詰めの道具', () => {
     ]);
   });
 
-  it('仮に外した表示でも写せない（印が null）なら、枠を出さずに知らせ、その操作を選んで仮の値を捨てる', async () => {
+  it('仮に外した表示でも写像できない（マークが null）なら、枠を出さずに通知、その操作を選んで仮の値を捨てる', async () => {
     const trimNode = {
       id: 5,
       op: 'audio.trim',
@@ -262,8 +262,8 @@ describe('切り詰めの道具', () => {
     ]);
   });
 
-  it('外す前の印では写せなくても（後ろに end: null の切り詰め）、外した表示の印で枠を出して直せる', async () => {
-    // [trim A {1000, 2000}, trim B {100, null}]：A が有効なとき、B の写しでは A の印が範囲の外
+  it('外す前のマークでは写像できなくても（後ろに end: null の切り詰め）、外した表示のマークで枠を出して修正できる', async () => {
+    // [trim A {1000, 2000}, trim B {100, null}]：A が有効なとき、B のコピーでは A のマークが範囲の外
     const a = {
       id: 1,
       op: 'audio.trim',
@@ -291,7 +291,7 @@ describe('切り詰めの道具', () => {
       [node(1, 'audio.trim'), node(2, 'audio.trim')],
     );
     useEditorStore.setState({ selected: 1 });
-    // A を仮に外した表示：B は [100, 20000) で、A の印は 900..1900
+    // A を仮に外した表示：B は [100, 20000) で、A のマークは 900..1900
     vi.mocked(stepEdit).mockImplementationOnce(async () => ({
       ...result(
         view({
@@ -330,7 +330,7 @@ describe('切り詰めの道具', () => {
     ]);
   });
 
-  it('切り詰めの枠を出している間は、ループの旗をつかめない（表示の座標が切り詰めを外したものなので）', async () => {
+  it('切り詰めの枠を出している間は、ループのマーカーをつかめない（表示の座標が切り詰めを外したものなので）', async () => {
     await open(view({ loop: { start: 3000, end: 5000 } }));
     selectAudioTool('trim');
     expect(useAudioStore.getState().trim).not.toBeNull();
@@ -343,7 +343,7 @@ describe('切り詰めの道具', () => {
     expect(AUDIO_POINTER.cursor(xOf(5000), 5)).toBeUndefined();
   });
 
-  it('ほかの道具を選んだらやめる（仮の値を捨てる）', async () => {
+  it('ほかのツールを選んだらやめる（仮の値を捨てる）', async () => {
     const trimNode = {
       id: 5,
       op: 'audio.trim',
@@ -380,7 +380,7 @@ describe('フェード・ループのドラッグ', () => {
     ]);
   });
 
-  it('ループの旗を離したら、ゼロ交差に寄せた値を preview → commitPreview で送る', async () => {
+  it('ループのマーカーを離したら、ゼロ交差に寄せた値を preview → commitPreview で送る', async () => {
     vi.mocked(snapEdit).mockResolvedValue({ frame: 1490, found: true });
     await open(view({ loop: { start: 1000, end: 4000 } }));
     selectAudioTool('loop');
@@ -404,7 +404,7 @@ describe('フェード・ループのドラッグ', () => {
     ]);
   });
 
-  it('スペクトルの面の細い帯ではループの旗をつかめない（選択とカーソルだけ。M17 段 5）', async () => {
+  it('スペクトルの面の細い帯域ではループのマーカーをつかめない（選択とカーソルだけ。M17 段 5）', async () => {
     await open(view({ loop: { start: 1000, end: 4000 } }));
     setAudioFace('spectrum');
     AUDIO_POINTER.down({ shiftKey: false }, xOf(1000), 5);
@@ -415,7 +415,7 @@ describe('フェード・ループのドラッグ', () => {
     expect(sentSteps().some((s) => s.type === 'handle')).toBe(false);
   });
 
-  it('ループを試聴しながら旗のドラッグを esc でやめたら、試聴も文書のループ点に戻す', async () => {
+  it('ループを試聴しながらマーカーのドラッグを esc でやめたら、試聴も文書のループ点に戻す', async () => {
     const loop = { start: 1000, end: 4000 };
     await open(view({ loop }));
     // 仮の値は仮の結果、やめたら文書の値
@@ -478,7 +478,7 @@ describe('フェード・ループのドラッグ', () => {
     expect(sentSteps()).toEqual([]);
   });
 
-  it('未保存の変更があってループの旗をドラッグ中に esc：シートを出さずにやめ、試聴も文書のループ点に戻す', async () => {
+  it('未保存の変更があってループのマーカーをドラッグ中に esc：シートを出さずにやめ、試聴も文書のループ点に戻す', async () => {
     const loop = { start: 1000, end: 4000 };
     const dirty = (v: EditAudioView, provisional: boolean): EditStepResultDto => {
       const r = result(v);
@@ -514,7 +514,7 @@ describe('フェード・ループのドラッグ', () => {
     expect(player?.loop).toEqual(loop);
   });
 
-  it('旗を離してから吸着の応えが届くまでは取り消しを止め、届いたら確定してから取り消せる', async () => {
+  it('マーカーを離してから吸着の応答が届くまでは取り消しを止め、届いたら確定してから取り消せる', async () => {
     let answer: (v: { frame: number; found: boolean }) => void = () => undefined;
     vi.mocked(snapEdit).mockImplementation(
       () =>
@@ -548,7 +548,7 @@ describe('フェード・ループのドラッグ', () => {
     ]);
   });
 
-  it('吸着の応えを待つ間に次のドラッグを始めたら、前の値で確定し、遅れて届いた応えは捨てる', async () => {
+  it('吸着の応答を待つ間に次のドラッグを始めたら、前の値で確定し、遅れて届いた応答は捨てる', async () => {
     let answer: (v: { frame: number; found: boolean }) => void = () => undefined;
     vi.mocked(snapEdit).mockImplementation(
       () =>
@@ -564,7 +564,7 @@ describe('フェード・ループのドラッグ', () => {
     vi.mocked(stepEdit).mockClear();
     AUDIO_POINTER.up({ shiftKey: false }, xOf(6000), 5, false);
     const late = answer;
-    // 次のドラッグ（始めの旗）
+    // 次のドラッグ（始めのマーカー）
     expect(AUDIO_POINTER.down({ shiftKey: false }, xOf(1000), 5)).toBe(true);
     await flush();
     expect(sentSteps()).toEqual([
@@ -581,7 +581,7 @@ describe('フェード・ループのドラッグ', () => {
     vi.mocked(stepEdit).mockClear();
     late({ frame: 5990, found: true });
     await flush();
-    // 前の応えでは上書きも確定もしない
+    // 前の応答では上書きも確定もしない
     expect(useAudioStore.getState().local?.loop).toEqual({ start: 2000, end: 6000 });
     expect(sentSteps().filter((q) => q.type === 'commitPreview')).toEqual([]);
   });
@@ -647,7 +647,7 @@ describe('選択', () => {
     ]);
   });
 
-  it('I／O：今の道具の始め・終わりをカーソルにする', async () => {
+  it('I／O：今のツールの始め・終わりをカーソルにする', async () => {
     await open();
     setCursor(500);
     setInOut('in');

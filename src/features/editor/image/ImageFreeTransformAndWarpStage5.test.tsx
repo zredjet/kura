@@ -498,7 +498,7 @@ describe('M24 段 5：左ツールレール 12 枠組化・空括弧ゼロ・複
     expect(tfBtn.getAttribute('title')).not.toMatch(/（\s*）|\(\s*\)|（・/);
   });
 
-  it('複数フレーム時は枠 1 全項目無効、枠 3（切り抜き・遠近）は組無効にせず遠近のみ無効＋crop フォールバック、1 コマ Indexed8 では全変形道具が有効', async () => {
+  it('複数フレーム時は枠 1 全項目無効、枠 3（切り抜き・遠近）は組無効にせず遠近のみ無効＋crop フォールバック、1 コマ Indexed8 では全変形ツールが有効', async () => {
     // 1) 複数フレーム（直前に perspective を記憶していても crop へフォールバック）
     useToolStore.setState({
       toolGroups: { ...DEFAULT_TOOLS.toolGroups, cropPerspective: 'perspective' },
@@ -520,7 +520,7 @@ describe('M24 段 5：左ツールレール 12 枠組化・空括弧ゼロ・複
     expect(within(tfMenu).getByRole('menuitemradio', { name: /ゆがみ/ })).toBeDisabled();
     fireEvent.keyDown(window, { key: 'Escape' });
 
-    // 枠 3 は有効のまま、表示道具は切り抜き（C）へフォールバック
+    // 枠 3 は有効のまま、表示ツールは切り抜き（C）へフォールバック
     const cpBtn = rail.querySelector<HTMLButtonElement>('[data-tool-group="cropPerspective"]')!;
     expect(cpBtn).not.toBeDisabled();
     expect(cpBtn.getAttribute('aria-label')).toContain(t.toolNames.crop);
@@ -551,7 +551,7 @@ describe('M24 段 5：左ツールレール 12 枠組化・空括弧ゼロ・複
     }
   });
 
-  it('V / Y / C / ⇧C / ⌘T ショートカットおよび確定モード道具の起動時非復元（parseSettings）が仕様通り動く', async () => {
+  it('V / Y / C / ⇧C / ⌘T ショートカットおよび確定モードツールの起動時非復元（parseSettings）が仕様通り動く', async () => {
     expect(parseSettings(JSON.stringify({ tool: 'freeTransform' })).tool).toBe(DEFAULT_TOOLS.tool);
     expect(parseSettings(JSON.stringify({ tool: 'warp' })).tool).toBe(DEFAULT_TOOLS.tool);
     expect(parseSettings(JSON.stringify({ tool: 'perspective' })).tool).toBe(DEFAULT_TOOLS.tool);
@@ -698,7 +698,7 @@ describe('M24 段 5：3:2 非正方形回転ゼロ歪み・凸性クランプ・
     expect(ft.corners).toEqual(savedCorners);
     expect(ft.filter).toBe('bilinear');
 
-    // 未変更のまま Enter 確定 → 0 手（stepEdit 呼ばれない）
+    // 未変更のまま Enter 確定 → 0 操作（stepEdit 呼ばれない）
     vi.mocked(stepEdit).mockClear();
     act(() => {
       confirmFreeTransform();
@@ -898,7 +898,7 @@ describe('M24 段 5：FreeTransformOverlay・ToolSettings・TransformDetailPopov
     ).angleDeg;
     expect(Math.abs(rotDeg % 15)).toBeLessThan(1e-6);
 
-    // Enter で 1 手確定（先に直前プレビューを settle させてから確定ステップ単独を確認）
+    // Enter で 1 操作確定（先に直前プレビューを settle させてから確定ステップ単独を確認）
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
@@ -994,12 +994,12 @@ describe('M24 段 5：ワープ制御格子ドラッグ・プリセット・格�
 
 // ===== 5. 選択範囲の変形 UI（選択画素変形・選択マスク変形・ノードマスク変形） =====
 
-describe('M24 段 5：選択アクション帯［変形］・［整える ▾］→［選択範囲を変形］・ノードマスク変形', () => {
-  it('選択アクション帯［変形］で TransformSelectedPixels 起動・上段帯抑止・ワープタブ無効・確定まで通る', async () => {
+describe('M24 段 5：選択アクションバー［変形］・［整える ▾］→［選択範囲を変形］・ノードマスク変形', () => {
+  it('選択アクションバー［変形］で TransformSelectedPixels 起動・上段帯抑止・ワープタブ無効・確定まで通る', async () => {
     await openTestEditor(makeTree([makeLayer(10)]), { selection: makeSelection() });
     render(<ToolSettings />);
 
-    // 選択アクション帯に［変形］がある
+    // 選択アクションバーに［変形］がある
     const actionBar = screen.getByRole('group', { name: t.selection.actionsLabel });
     const tfBtn = within(actionBar).getByRole('button', { name: t.selection.applyTransform });
     fireEvent.click(tfBtn);
@@ -1007,7 +1007,7 @@ describe('M24 段 5：選択アクション帯［変形］・［整える ▾］
     const ft = useImageStore.getState().freeTransform!;
     expect(ft.target.kind).toBe('selectionPixels');
     expect(ft.boxRect).toEqual({ x: 100, y: 80, w: 200, h: 150 });
-    // 確定モード中は上段選択アクション帯を抑止して二重表示を防ぐ
+    // 確定モード中は上段選択アクションバーを抑止して二重表示を防ぐ
     expect(screen.queryByRole('group', { name: t.selection.actionsLabel })).toBeNull();
     // ワープタブは選択画素変形では無効（ツールチップ付き）
     const warpTab = screen.getByRole('tab', { name: t.transform.modeWarp });
@@ -1349,7 +1349,7 @@ describe('M24 段 5：Round-1 二重監査の回帰保証', () => {
     const layers = makeTree([makeLayer(10), makeLayer(11, { indexInChain: 1 })]);
     await openTestEditor(layers);
 
-    // ① 先行要求飛行中に freeTransformPreview(gen=1) を積んで即 Esc → 旧 gen=1 の sent() が後続セッションを汚染しない
+    // ① 先行要求飛行中に freeTransformPreview(gen=1) を投入して即 Esc → 旧 gen=1 の sent() が後続セッションを汚染しない
     let resolveSlow!: (v: EditStepResultDto) => void;
     let stepCall = 0;
     vi.mocked(stepEdit).mockImplementation(() => {
@@ -1366,11 +1366,11 @@ describe('M24 段 5：Round-1 二重監査の回帰保証', () => {
     act(() => {
       startFreeTransform('free');
       updateFreeTransformField({ angleDeg: 5 }); // req 1: 飛行中
-      cancelFreeTransform(); // gen=2, cancelPreview を RequestQueue.steps に積む
-      // まだ req 1 が飛行中の状態で Session 2（gen=3）を開始し 10° プレビューを積んだ直後に即 Esc（gen=4）
+      cancelFreeTransform(); // gen=2, cancelPreview を RequestQueue.steps に投入する
+      // まだ req 1 が飛行中の状態で Session 2（gen=3）を開始し 10° プレビューを投入した直後に即 Esc（gen=4）
       startFreeTransform('free');
       updateFreeTransformField({ angleDeg: 10 }); // gen=3 が RequestQueue.steps に滞留（sent 未発火）
-      cancelFreeTransform(); // gen=4, cancelPreview を後ろに積む
+      cancelFreeTransform(); // gen=4, cancelPreview を後ろに投入する
       // まだ req 1 飛行中のまま Session 3（gen=5）を未変更のまま開始
       startFreeTransform('free');
     });

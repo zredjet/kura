@@ -16,7 +16,7 @@
 //! - `luma_var`：`32×32` に縮小した `[0.0, 1.0]` 正規化輝度の分散（`f32`、単色は `0.0`）。
 //! - `flags`：`FLAG_LOW_VAR`（`luma_var < LOW_VAR_THRESHOLD && alpha_var < LOW_VAR_THRESHOLD`）・
 //!   `FLAG_HAS_ALPHA`（いずれかの画素で `alpha < 255`）・
-//!   `FLAG_TINY`（`source_w <= 16 || source_h <= 16`）・`FLAG_ANIMATED`（呼び出し元指定のマルチフレーム印）。
+//!   `FLAG_TINY`（`source_w <= 16 || source_h <= 16`）・`FLAG_ANIMATED`（呼び出し元指定のマルチフレームフラグ）。
 
 use std::sync::OnceLock;
 
@@ -25,7 +25,7 @@ use crate::imaging::pixels::read_rgba;
 use crate::math::cos;
 use crate::value::{PixelFormat, Raster};
 
-/// 知覚ハッシュ計算アルゴリズムの版。出力仕様を変えたら上げる。
+/// 知覚ハッシュ計算アルゴリズムのバージョン。出力仕様を変えたら上げる。
 pub const PERCEPTUAL_HASH_ALGO_VER: u32 = 1;
 
 /// 低分散（単色・ほぼ単色）画像フラグ。

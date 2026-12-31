@@ -61,14 +61,14 @@ export function reactToJob(event: JobProgress): void {
   } else if (event.kind === 'thumbnail') {
     refreshThumbs();
   } else if (event.kind === 'analyze') {
-    // 透過・ドット絵・アニメ・ループの印（市松模様・最近傍・タイルの印）が届く
+    // 透過・ドット絵・アニメ・ループのマーク（市松模様・最近傍・タイルのマーク）が届く
     refreshAnalysis();
   }
 }
 
 /**
  * 終わっていない保存のジョブ（`kind = 'edit'`。グリッドの下のカプセルと、前の保存のシートが読む。ADR-189）。
- * 終わったら表から消す（カプセルに完了の状態は出さない。知らせはエディタの保存の流れ）。
+ * 終わったら表から消す（カプセルに完了の状態は出さない。通知はエディタの保存の流れ）。
  */
 export interface SaveJob {
   id: number;
@@ -88,7 +88,7 @@ export interface SaveJob {
 /**
  * 保存のジョブのイベントのあとの進捗。一時停止のイベントは止めた時点の値を保つ（イベントの値は DB のもので、保存のジョブは進捗を DB
  * に書かないので、古い行だけが持つ古い値。一覧で知ったばかりで前の値がなければそれを使う）。再開（一時停止から待ちへ）は初めから
- * 書き直すので進捗も頭から。
+ * 書き直すので進捗も先頭から。
  */
 export function nextSaveProgress(
   previous: { state: JobProgress['state']; progress: number | null },
@@ -155,7 +155,7 @@ interface JobsState {
   dismissed: Record<number, true>;
   /** 終わっていない保存のジョブ（ID ごと）。 */
   saves: Record<number, SaveJob>;
-  /** 終わったと分かった保存のジョブ（積む応え・一覧の応えより先に終わりが届いても、動いていることにしない）。 */
+  /** 終わったと分かった保存のジョブ（投入する応答・一覧の応答より先に終わりが届いても、動いていることにしない）。 */
   endedSaves: Record<number, true>;
   /** 進捗イベントを反映する。 */
   apply: (event: JobProgress) => void;
@@ -165,11 +165,11 @@ interface JobsState {
   load: () => Promise<void>;
   /** ライブラリを切り替えたときに、前のライブラリのジョブ・予約・進行中の読み込み結果を捨てる。 */
   resetForLibrary: () => void;
-  /** 保存のジョブを表に載せる（積んだ・一覧で知った。知っている・終わったジョブなら何もしない）。 */
+  /** 保存のジョブを表に載せる（投入した・一覧で知った。知っている・終わったジョブなら何もしない）。 */
   trackSave: (job: Omit<SaveJob, 'shown'>) => void;
   /**
-   * 終わっていない保存のジョブを Rust に聞いて表に合わせる（エディタを開いたとき・開かずに止めたとき・Rust が Busy で断ったとき）。
-   * 頼む前から知っていて一覧にないジョブは終わった（イベントを取りこぼした）ものとして消す。知っているジョブの状態はイベントの
+   * 終わっていない保存のジョブを Rust に聞いて表に合わせる（エディタを開いたとき・開かずに止めたとき・Rust が Busy で拒否したとき）。
+   * 要求する前から知っていて一覧にないジョブは終わった（イベントを取りこぼした）ものとして消す。知っているジョブの状態はイベントの
    * ほうが新しいので替えない。今のライブラリの一覧を読めたら真。
    */
   readSaves: () => Promise<boolean>;
@@ -347,7 +347,7 @@ export function selectCurrentImport(state: JobsState): JobProgress | null {
   return candidates[0] ?? null;
 }
 
-/** 進捗イベントをほかの画面へ回す先（画像エディタの保存のジョブ。jobsStore から画面を読み込まないための口）。 */
+/** 進捗イベントをほかの画面へ回す先（画像エディタの保存のジョブ。jobsStore から画面を読み込まないための関数）。 */
 const jobListeners = new Set<(event: JobProgress) => void>();
 
 /** 進捗イベントを受ける（戻り値で外す）。 */

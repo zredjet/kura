@@ -164,7 +164,7 @@ mod tests {
         let det = MacHorizonDetector;
         // 元の画像を +7.0° / -7.0° 傾けた 2 枚それぞれについて、
         // 提案角は元の傾きを打ち消す逆符号（-7.0° ± 1.5° / +7.0° ± 1.5°）で、
-        // 提案角を image.rotate へ当てた結果を再検出すると |残留角| < 1.5° になることを実機検証する。
+        // 提案角を image.rotate へ適用した結果を再検出すると |残留角| < 1.5° になることを実機検証する。
         for tilt in [7.0_f64, -7.0_f64] {
             let (tilted_val, tilted_rgba, tw, th) = rotate_image(&base_val, tilt);
             let got = det

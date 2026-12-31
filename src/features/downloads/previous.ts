@@ -9,7 +9,7 @@ const t = ja.downloads.previous;
 export function previousMessage(previous: PreviousDownloadDto, now: number = Date.now()): string {
   const { title, items, inLibrary } = previous;
   if (items === 0) {
-    // 取得済みとして飛ばしただけのジョブ（いつ取得したかはわからない）
+    // 取得済みとしてスキップしただけのジョブ（いつ取得したかはわからない）
     const head = title ? t.skippedOnly(title) : t.skippedOnlyUntitled;
     return `${head}\n${t.explain}`;
   }

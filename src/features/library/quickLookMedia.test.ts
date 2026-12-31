@@ -7,7 +7,7 @@ import {
   registerQuickLookMedia,
 } from './quickLookMedia';
 
-/** 止まっている・鳴っているを手で決められる要素。 */
+/** 止まっている・鳴っているを編集操作で決められる要素。 */
 function media(over: { paused: boolean; autoplay?: boolean; played?: number }) {
   const el = document.createElement('audio');
   el.autoplay = over.autoplay ?? false;
@@ -50,7 +50,7 @@ describe('ドラッグの止め方（ADR-230）', () => {
   });
 });
 
-describe('シークのキーの当て先', () => {
+describe('シークのキーの操作対象', () => {
   it('登録した間だけ取り出せ、外すと消える（あとから登録したものは消さない）', () => {
     const a = {
       positionMs: () => 0,

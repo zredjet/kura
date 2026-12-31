@@ -1,7 +1,7 @@
-//! Platform の音声の受け口：backend（AudioToolbox の ExtAudioFile。メモリから）が出した PCM をチャンクごとに受け取り、
+//! Platform の音声のインターフェース：backend（AudioToolbox の ExtAudioFile。メモリから）が出した PCM をチャンクごとに受け取り、
 //! 値にする。
 //!
-//! 約束（adapter の側。識別子の版に入る）：
+//! 規約（adapter の側。識別子のバージョンに入る）：
 //! - backend は planar の f32 を kura の並び（WAV の並び。[`super::default_channel_mask`] を `ClientChannelLayout` に
 //!   渡す）で書く。長さは backend が priming・remainder を切ったあとの長さ（`FileLengthFrames`）を形（`Exact`）にし、
 //!   実際に読めた数が違えば壊れたファイル（`Decode`。1 フレーム余分に読んで、長すぎるものも見つける）。
@@ -10,8 +10,8 @@
 //! - タグ・ループ点は OS に任せず、固定の段のパーサーで読む（m4a は MP4 の iTunes のタグ、Ogg・Opus は Vorbis コメント
 //!   （OpusTags）と LOOPSTART・LOOPLENGTH。位置は出力のレート）。読めなければタグなし（PCM は backend が読めたので失敗に
 //!   しない）。`AudioMeta.source` は backend の申告、なければ非可逆の扱い（16 ビットの整数・出力のレート）。
-//! - 流して読む（M13 段 2）：入力のバイト列は今どおりメモリに持ち（backend の口はメモリから）、塊ごとの `read` をそのまま
-//!   `DecodeOut` に渡す（値は持たない）。backend の口（kura-mac）は変えない。
+//! - ストリーミングで読む（M13 段 2）：入力のバイト列は今どおりメモリに持ち（backend の API はメモリから）、チャンクごとの `read` をそのまま
+//!   `DecodeOut` に渡す（値は持たない）。backend の API（kura-mac）は変えない。
 
 use std::sync::Arc;
 
@@ -33,7 +33,7 @@ pub const CHUNK_FRAMES: usize = 65_536;
 /// backend が切ったエンコーダの遅延・詰め物（記録と調べ物のため。adapter は使わない）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Priming {
-    /// 切っていない（ADTS など、入れ物に情報がない。固定の段と同じく切らない）。
+    /// 切っていない（ADTS など、コンテナに情報がない。固定の段と同じく切らない）。
     None,
     /// 切った（m4a の iTunSMPB・Ogg Opus の pre-skip など）。`start` は先頭、`end` は末尾で切ったフレームの数。
     Trimmed { start: u64, end: u64 },
@@ -53,19 +53,19 @@ pub struct AudioInfo {
     pub source: Option<AudioSource>,
 }
 
-/// 音声の backend（kura-mac の AudioToolbox・テストの偽物）。
+/// 音声の backend（kura-mac の AudioToolbox・テストのダミー）。
 pub trait AudioBackend: Send + Sync {
     /// 開いたもの。`Drop` で 1 度だけ閉じる。
     type Handle: AudioHandle;
     /// コーデックの識別子（例 `audiotoolbox-dec/1`）。
     fn id(&self) -> &'static str;
-    /// この形式を扱うか（`m4a`・`aac`・`ogg`・`opus`、固定の段が断った `wav`・`aiff` の変種など）。
+    /// この形式を扱うか（`m4a`・`aac`・`ogg`・`opus`、固定の段が拒否した `wav`・`aiff` の変種など）。
     fn can_decode(&self, format: &str) -> bool;
-    /// 環境の記録（OS・AudioToolbox の版）。
+    /// 環境の記録（OS・AudioToolbox のバージョン）。
     fn env(&self) -> Option<CodecEnv> {
         None
     }
-    /// 入力のバイト列を開いて形を読む。中身のコーデックが扱わないもの（AudioToolbox の Ogg Vorbis など）は `Unsupported`。
+    /// 入力のバイト列を開いて形を読む。内容のコーデックが扱わないもの（AudioToolbox の Ogg Vorbis など）は `Unsupported`。
     fn open(&self, bytes: Arc<Vec<u8>>, format: &str) -> Result<Self::Handle, BackendError>;
 }
 
@@ -78,7 +78,7 @@ pub trait AudioHandle {
     fn read(&mut self, planes: &mut [&mut [f32]]) -> Result<usize, BackendError>;
 }
 
-/// 音声の backend を `Decoder` にする adapter（`Tier::Platform`・再現を約束しない）。
+/// 音声の backend を `Decoder` にする adapter（`Tier::Platform`・再現を保証しない）。
 pub struct PlatformAudioDecoder<B> {
     backend: B,
 }
@@ -182,7 +182,7 @@ impl<B: AudioBackend> Decoder for PlatformAudioDecoder<B> {
         true
     }
 
-    /// 入力のバイト列（長さ `len`）と塊（65,536 フレーム）の作業列 × 2 と、backend の作業領域（8 MiB を見込む）。
+    /// 入力のバイト列（長さ `len`）とチャンク（65,536 フレーム）の作業列 × 2 と、backend の作業領域（8 MiB を見込む）。
     fn stream_work_bytes(&self, _format: &str, shape: &Shape, len: u64) -> u64 {
         let Shape::Audio { channels, .. } = shape else {
             return 0;
@@ -211,7 +211,7 @@ impl<B: AudioBackend> Decoder for PlatformAudioDecoder<B> {
 }
 
 impl<B: AudioBackend> PlatformAudioDecoder<B> {
-    /// 塊ごとに読んで `out` に渡す（`decode`・`decode_stream` が通る）。
+    /// チャンクごとに読んで `out` に渡す（`decode`・`decode_stream` が通る）。
     fn decode_into(
         &self,
         src: &mut dyn ReadSeek,
@@ -236,7 +236,7 @@ impl<B: AudioBackend> PlatformAudioDecoder<B> {
             frames: Dim::Exact(info.frames),
             expect: info.frames,
         })?;
-        // 塊ごとに作業列へ読んでから組み手に足す（持つ量は値と塊の分だけ）
+        // チャンクごとに作業列へ読んでから組み立て側に足す（持つ量は値とチャンクの範囲だけ）
         let mut planes: Vec<Vec<f32>> = Vec::new();
         planes
             .try_reserve_exact(usize::from(info.channels))
@@ -246,7 +246,7 @@ impl<B: AudioBackend> PlatformAudioDecoder<B> {
         }
         let short = |got: usize| EngineError::Decode {
             codec: id.to_string(),
-            message: format!("ヘッダと中身の大きさが合いません（{frames} フレームのはずが {got}）"),
+            message: format!("ヘッダと内容の大きさが合いません（{frames} フレームのはずが {got}）"),
         };
         let mut off = 0usize;
         while off < frames {
@@ -271,7 +271,7 @@ impl<B: AudioBackend> PlatformAudioDecoder<B> {
             off += got;
             mon.progress(off as u64, frames as u64);
         }
-        // 形より長い中身も壊れたファイル（1 フレームだけ余分に読んで確かめる）
+        // 形より長い内容も壊れたファイル（1 フレームだけ余分に読んで確認する）
         let mut extra: Vec<Vec<f32>> = vec![vec![0.0]; usize::from(info.channels)];
         let mut views: Vec<&mut [f32]> = extra.iter_mut().map(|p| p.as_mut_slice()).collect();
         let more = h
@@ -280,7 +280,7 @@ impl<B: AudioBackend> PlatformAudioDecoder<B> {
         if more > 0 {
             return Err(EngineError::Decode {
                 codec: id.to_string(),
-                message: format!("ヘッダと中身の大きさが合いません（{frames} フレームより長い）"),
+                message: format!("ヘッダと内容の大きさが合いません（{frames} フレームより長い）"),
             });
         }
         drop(h);
@@ -295,8 +295,8 @@ impl<B: AudioBackend> PlatformAudioDecoder<B> {
     }
 }
 
-/// 入れ物のタグ・ループ点を固定の段のパーサーで読む（m4a は自作の MP4 の読み口、ogg・opus は自作の Ogg の読み口。ほかの形式は
-/// タグなし。M16 段 10 で symphonia の読み口から替えた。docs/editing.md §9.2）。読めなければタグなし（中止だけは返す）。
+/// コンテナのタグ・ループ点を固定の段のパーサーで読む（m4a は自作の MP4 のリーダー、ogg・opus は自作の Ogg のリーダー。ほかの形式は
+/// タグなし。M16 段 10 で symphonia のリーダーから替えた。docs/editing.md §9.2）。読めなければタグなし（中止だけは返す）。
 fn container_meta(
     id: &'static str,
     bytes: &[u8],
@@ -426,7 +426,7 @@ mod tests {
         assert_eq!(a.meta.source.map(|s| s.bits), Some(24));
     }
 
-    /// 形と中身の照合：短い・長い中身は壊れたファイル。backend が求めた数より多く書いたら内部の誤り。
+    /// 形と内容の照合：短い・長い内容は壊れたファイル。backend が求めた数より多く書いたら内部エラー。
     #[test]
     fn length_must_match_the_header() {
         let data = planes(2, 1_000);
@@ -513,7 +513,7 @@ mod tests {
         ));
     }
 
-    /// タグ・ループ点は固定の段のパーサーで入れ物から読む（Ogg Opus の OpusTags）。読めない入れ物はタグなしで失敗にしない。
+    /// タグ・ループ点は固定の段のパーサーでコンテナから読む（Ogg Opus の OpusTags）。読めないコンテナはタグなしで失敗にしない。
     #[test]
     fn tags_come_from_the_container() {
         let opus = std::fs::read(concat!(
@@ -565,14 +565,14 @@ mod tests {
         .unwrap()
     }
 
-    /// M16 段 10：入れ物のタグは自作の読み口で読む。Ogg は最初の BOS の組の Vorbis・Opus・FLAC の最初の論理ストリームの
-    /// コメント（Vorbis・Opus は 2 つ目のパケット、FLAC は頭のパケットの VORBIS_COMMENT。前の symphonia は最後に読んだ
-    /// コメント（多重化なら後の論理ストリームの、FLAC なら PICTURE のあとは空）を使っていた）。頭だけを読むので、あとの
-    /// ページが壊れていてもタグを読む。m4a は中身を問わず音声のトラックがあればタグを読む。
+    /// M16 段 10：コンテナのタグは自作のリーダーで読む。Ogg は最初の BOS の組の Vorbis・Opus・FLAC の最初の論理ストリームの
+    /// コメント（Vorbis・Opus は 2 つ目のパケット、FLAC は先頭のパケットの VORBIS_COMMENT。前の symphonia は最後に読んだ
+    /// コメント（多重化なら後の論理ストリームの、FLAC なら PICTURE のあとは空）を使っていた）。先頭だけを読むので、あとの
+    /// ページが壊れていてもタグを読む。m4a は内容を問わず音声のトラックがあればタグを読む。
     #[test]
     fn container_tags_are_read_by_the_own_readers() {
         use crate::codec::ogg::tests::page;
-        // Ogg の FLAC：STREAMINFO・PICTURE・VORBIS_COMMENT（最後の箱）
+        // Ogg の FLAC：STREAMINFO・PICTURE・VORBIS_COMMENT（最後のボックス）
         let mut head = b"\x7fFLAC\x01\x00\x00\x02fLaC".to_vec();
         head.extend_from_slice(&[0, 0, 0, 34]);
         head.extend_from_slice(&[0; 34]);
@@ -607,14 +607,14 @@ mod tests {
                 .map(String::as_str),
             Some("first")
         );
-        // 頭のあとが壊れていても（ページの頭でないものが続く）タグは読む
+        // 先頭のあとが壊れていても（ページの先頭でないものが続く）タグは読む
         let mut tail = muxed.clone();
         tail.extend_from_slice(b"garbage that is not a page");
         assert_eq!(
             meta_of(&tail, "opus").tags.get("title").map(String::as_str),
             Some("first")
         );
-        // コメントが途中で切れていればタグなし（誤りにしない）
+        // コメントが途中で切れていればタグなし（エラーにしない）
         let mut cut = b"OpusTags".to_vec();
         cut.extend_from_slice(&comment_list(&["TITLE=first"])[..12]);
         let mut broken = page(1, 0, 0x02, 0, &[&opus_head]);
@@ -641,7 +641,7 @@ mod tests {
                 .is_empty()
         );
         assert!(meta_of(&[], "ogg").tags.is_empty());
-        // m4a：ALAC のトラックのタグ（AAC など、ほかの中身でも同じ道）
+        // m4a：ALAC のトラックのタグ（AAC など、ほかの内容でも同じ経路）
         let alac = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/fixtures/alac-tags.m4a"

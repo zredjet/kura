@@ -5,7 +5,7 @@
   kdump.py show a.kdmp --block N --tag TAG [--ch C]   値を出す（f32 は値とビット列）
   kdump.py diff a.kdmp b.kdmp [--max N] [--nan-equal]
                                             先頭から記録を順に比べ、最初に違う記録と要素を出す
-                                            （先頭の KDMP の違いは知らせるだけで続ける）。
+                                            （先頭の KDMP の違いは通知するだけで続ける）。
                                             --nan-equal：f32 の NaN はビット列が違っても同じとみなす
                                             （x86_64 の既定の NaN は符号ビットが立つ。README §8）
 終了コード（diff）：一致 0、違いあり 1。

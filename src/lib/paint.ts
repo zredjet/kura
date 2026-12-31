@@ -2,17 +2,17 @@
  * 描画の規則（エンジンの `crates/kura-engine/src/paint` と同じ。docs/editing.md §10）。
  *
  * エディタで描いている最中の仮の表示に使い、確定したらエンジンの描画結果に置き換える。
- * 両者が同じになることを、エンジンが凍結した共有のベクタ（`crates/kura-engine/tests/vectors/paint/`）で確かめる。
+ * 両者が同じになることを、エンジンが凍結した共有のベクタ（`crates/kura-engine/tests/vectors/paint/`）で確認する。
  * どれも整数だけで計算する（32 ビットを超える値があるので、ビット演算ではなく四則演算で書く）。
  */
 
 /** 画素の整数座標 [x, y]。 */
 export type Point = readonly [number, number];
 
-/** 筆の形。 */
+/** ブラシの形。 */
 export type BrushShape = 'square' | 'circle';
 
-/** 筆（大きさは 1〜255）。 */
+/** ブラシ（大きさは 1〜255）。 */
 export interface Brush {
   shape: BrushShape;
   size: number;
@@ -212,7 +212,7 @@ function isL(p: Point, c: Point, n: Point): boolean {
   );
 }
 
-/** 点の列をつないだ道（同じ点が続いたら 1 つ。ピクセルパーフェクトなら L 字の角を除く）。 */
+/** 点の列をつないだ軌跡（同じ点が続いたら 1 つ。ピクセルパーフェクトなら L 文字の角を除く）。 */
 export function path(points: readonly Point[], pixelPerfect: boolean): Point[] {
   const raw: Point[] = [];
   const first = points[0];
@@ -240,7 +240,7 @@ export function path(points: readonly Point[], pixelPerfect: boolean): Point[] {
   return out;
 }
 
-/** 筆の形の画素（点からのずれ。行の順）。 */
+/** ブラシの形の画素（点からのずれ。行の順）。 */
 export function footprint(brush: Brush): Point[] {
   const s = Math.max(1, brush.size);
   const o = Math.floor((s - 1) / 2);
@@ -298,12 +298,12 @@ export function over8(dst: readonly number[], src: readonly number[]): number[] 
   return out;
 }
 
-// ===== M23 段 1：柔らかい筆・柔らかい消しゴム（純整数・エンジンと 1 ビット完全一致） =====
+// ===== M23 段 1：柔らかいブラシ・柔らかい消しゴム（純整数・エンジンと 1 ビット完全一致） =====
 
-/** 柔らかい筆の道具種別。 */
+/** 柔らかいブラシのツール種別。 */
 export type SoftTool = 'brush' | 'eraser';
 
-/** 柔らかい筆・グラデーション・コピースタンプで共有する純整数 15 合成モード（docs/editing.md §23.2）。 */
+/** 柔らかいブラシ・グラデーション・コピースタンプで共有する純整数 15 合成モード（docs/editing.md §23.2）。 */
 export type SoftBlendMode =
   | 'normal'
   | 'darken'
@@ -340,7 +340,7 @@ export const SOFT_BLEND_MODES: readonly SoftBlendMode[] = [
   'divide',
 ];
 
-/** 柔らかい筆の設定（`size: 1..=512`, `hardness: 0..=100`, `spacing: 1..=500`）。 */
+/** 柔らかいブラシの設定（`size: 1..=512`, `hardness: 0..=100`, `spacing: 1..=500`）。 */
 export interface SoftBrush {
   shape: BrushShape;
   size: number;
@@ -458,12 +458,12 @@ export function stabilizePulledString(
   return out;
 }
 
-/** 柔らかい筆のダブ間隔 `step`（単位 `1/256 px`、最小 `64`）。エンジンの `dab_step` と同一。 */
+/** 柔らかいブラシのダブ間隔 `step`（単位 `1/256 px`、最小 `64`）。エンジンの `dab_step` と同一。 */
 export function softBrushStep(brush: SoftBrush): number {
   return Math.max(64, Math.floor((brush.size * 256 * brush.spacing) / 100));
 }
 
-/** 柔らかい筆の内側核半径 `rIn`・外縁半径 `rOut`・遷移幅 `span`（単位 `1/256 px`）。 */
+/** 柔らかいブラシの内側核半径 `rIn`・外縁半径 `rOut`・遷移幅 `span`（単位 `1/256 px`）。 */
 export function softBrushRadii(brush: SoftBrush): { rIn: number; rOut: number; span: number } {
   const r = brush.size * 128;
   const rOut = r + 128;
@@ -642,7 +642,7 @@ export function compositeOverInt8(
 const SOFT_TILE = 256;
 
 /**
- * 柔らかい筆・柔らかい消しゴム 1 ストロークを RGBA8 画素バッファへ破壊的に適用する
+ * 柔らかいブラシ・柔らかい消しゴム 1 ストロークを RGBA8 画素バッファへ破壊的に適用する
  * （エンジンの `apply_soft_stroke` と 1 ビット完全一致。docs/editing.md §23.2）。
  */
 export function applySoftStrokeRgba8(

@@ -1,6 +1,6 @@
-//! プレビューの段のテスト・ファズの補助（段 10。E32）：等倍の計画から段 1〜3 の計画を作って描き、段の計画が作れること
-//! （作れなければ段 0 に落ちること）、等倍で描けるなら段でも描けること、キャッシュの道と範囲の描画で同じ値になること、
-//! 継ぎ目までが等倍の計画と同じ指紋であることを照らす。
+//! プレビューのレベルのテスト・ファズの補助（段 10。E32）：等倍の計画から段 1〜3 の計画を作って描き、レベルの計画が作れること
+//! （作れなければレベル 0 に落ちること）、等倍で描けるならレベルでも描けること、キャッシュの経路と範囲の描画で同じ値になること、
+//! 継ぎ目までが等倍の計画と同じ指紋であることを照合する。
 //!
 //! テスト用の補助だが本番のビルドにも入る（`pub mod testing`）ので、ここでも panic しない。
 
@@ -16,14 +16,14 @@ use crate::render::region::Area;
 use crate::render::{Engine, Plan};
 use crate::value::Value;
 
-/// 段の計画の照合の数（テストが、どの道も通ったかを数える）。
+/// レベルの計画の照合の数（テストが、どの経路も通ったかを数える）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LevelCounts {
     /// 段 1〜3 で描いた数。
     pub drawn: u64,
     /// 段 1〜3 の計画を作ったが、描けなかった数（等倍でも描けなかったもの）。
     pub failed: u64,
-    /// 段 0 に落ちた数（理由ごと）。
+    /// レベル 0 に落ちた数（理由ごと）。
     pub fallbacks: BTreeMap<&'static str, u64>,
 }
 
@@ -38,7 +38,7 @@ impl LevelCounts {
     }
 }
 
-/// 段 0 に落ちた理由の名前（数えるため）。
+/// レベル 0 に落ちた理由の名前（数えるため）。
 pub fn fallback_kind(f: &LevelFallback) -> &'static str {
     match f {
         LevelFallback::NotImage(_) => "not-image",
@@ -52,11 +52,11 @@ fn internal(m: String) -> EngineError {
     EngineError::Internal(m)
 }
 
-/// 等倍の計画 `plan`（入力 `inputs`）から段 1〜3 の計画を作って描き、次を確かめる（破れは `Internal`）：
-/// - 計画が作れる。落ちなければ段は k、落ちたら段 0 の計画。継ぎ目までのノードは等倍の計画と同じ指紋。
+/// 等倍の計画 `plan`（入力 `inputs`）から段 1〜3 の計画を作って描き、次を確認する（破れは `Internal`）：
+/// - 計画が作れる。落ちなければレベルは k、落ちたらレベル 0 の計画。継ぎ目までのノードは等倍の計画と同じ指紋。
 /// - 等倍で描けたなら（`full_ok`）、段 k でも描ける（段 k の推論が通ったなら、実行でも通る）。
-/// - 冷えたキャッシュ・温まったキャッシュ（当たりを描き直して照らす）で同じ値、範囲の描画（全体と、`seed` で選んだ範囲）の
-///   有効なタイルも同じ値。段の値はダイジェストを取らない描画でだけ描ける。
+/// - 冷えたキャッシュ・温まったキャッシュ（ヒットを描き直して照合する）で同じ値、範囲の描画（全体と、`seed` で選んだ範囲）の
+///   有効なタイルも同じ値。レベルの値はダイジェストを取らない描画でだけ描ける。
 pub fn check_levels(
     engine: &Engine,
     plan: &Plan,
@@ -71,7 +71,7 @@ pub fn check_levels(
         if let Some(f) = &lp.fallback {
             if lp.plan.level() != 0 {
                 return Err(internal(format!(
-                    "段 {level} の計画が段 0 に落ちた（{f:?}）のに、段が {} です",
+                    "段 {level} の計画がレベル 0 に落ちた（{f:?}）のに、レベルが {} です",
                     lp.plan.level()
                 )));
             }
@@ -80,7 +80,7 @@ pub fn check_levels(
         }
         if lp.plan.level() != level {
             return Err(internal(format!(
-                "段 {level} の計画の段が {} です",
+                "段 {level} の計画のレベルが {} です",
                 lp.plan.level()
             )));
         }

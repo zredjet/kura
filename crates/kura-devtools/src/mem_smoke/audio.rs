@@ -1,4 +1,4 @@
-//! M13 / M17 / M18 音声（60 分の 1 手・解析・保存・エディタ）のメモリ煙テスト。
+//! M13 / M17 / M18 音声（60 分の 1 操作・解析・保存・エディタ）のメモリ煙テスト。
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -14,11 +14,11 @@ use serde_json::json;
 
 use super::harness::*;
 
-// ---- M13 段 1：60 分の音声の 1 手（合成の源） ----
+// ---- M13 段 1：60 分の音声の 1 操作（合成のソース） ----
 
 /// 子プロセスに渡す音声のケース。
 pub(super) const AUDIO_CASE: &str = "audio-60min-step";
-/// 音声の長さ（秒）と源の LRU の上限。
+/// 音声の長さ（秒）とソースの LRU の上限。
 pub(super) const AUDIO_SECONDS: u64 = 60 * 60;
 pub(super) const AUDIO_RATE: u64 = 48_000;
 pub(super) const AUDIO_LRU: u64 = 64 * MIB;
@@ -58,9 +58,9 @@ pub(super) fn audio_document(frames: u64, db: f64) -> Graph {
     g
 }
 
-/// 音声の 1 手の通し：60 分・48 kHz ステレオの合成の源（LRU 64 MiB）を遅延の入力にして、見えている 10 秒 ＋ 試聴の 6 秒を
-/// 表示し（最初の表示で normalize の計測を流して解く）、ゲインの引数の 1 手を表示する。返すのは（最初の表示の見積もりの
-/// ピーク, 1 手の見積もりのピーク, 1 手で源が作ったチャンクの数）。
+/// 音声の 1 操作の通し：60 分・48 kHz ステレオの合成のソース（LRU 64 MiB）を遅延の入力にして、見えている 10 秒 ＋ 試聴の 6 秒を
+/// 表示し（最初の表示で normalize の計測をストリーミングで解く）、ゲインの引数の 1 操作を表示する。返すのは（最初の表示の見積もりの
+/// ピーク, 1 操作の見積もりのピーク, 1 操作でソースが作ったチャンクの数）。
 pub(super) fn audio_flow() -> (u64, u64, u64) {
     use kura_engine::render::cache::{Fingerprint, FingerprintedInput, NodeCache};
     use kura_engine::render::estimate::CacheProbe;
@@ -150,7 +150,7 @@ pub(super) fn audio_flow() -> (u64, u64, u64) {
     (first_est.peak, step_est.peak, reads)
 }
 
-/// 子プロセス（音声の 1 手）：`base` は何も作らない、`run` は通しを回す。
+/// 子プロセス（音声の 1 操作）：`base` は何も作らない、`run` は通しを回す。
 pub(super) fn audio_child() {
     let Ok(spec) = std::env::var(CASE_ENV) else {
         return;
@@ -168,14 +168,14 @@ pub(super) fn audio_child() {
     pool.install(audio_flow);
 }
 
-// ---- M13 段 2：60 分の音声の解析（流して解く） ----
+// ---- M13 段 2：60 分の音声の解析（ストリーミングで解く） ----
 
 /// 子プロセスに渡す解析のケース。
 pub(super) const ANALYZE_CASE: &str = "audio-60min-analyze";
-/// 解析の N（流して解くので長さによらない数十 MB。窓 2 つ（16 MiB）・結果・ダイジェスト・読みの塊に余裕を見る）。
+/// 解析の N（ストリーミングで解くので長さによらない数十 MB。窓 2 つ（16 MiB）・結果・ダイジェスト・読みのチャンクに余裕を見る）。
 pub(super) const ANALYZE_N: u64 = 96 * MIB;
 
-/// 60 分・48 kHz ステレオの 16 ビットの WAV を `path` に書く（標本は位置から決める雑音と正弦。値は丸ごと作らない）。
+/// 60 分・48 kHz ステレオの 16 ビットの WAV を `path` に書く（サンプルは位置から決める雑音と正弦。値は丸ごと作らない）。
 pub(super) fn write_long_wav(path: &Path) {
     use std::io::Write;
     let frames = AUDIO_SECONDS * AUDIO_RATE;
@@ -218,7 +218,7 @@ pub(super) fn write_long_wav(path: &Path) {
 
 /// 子プロセスに渡す入力の形式（解析のケース）。
 pub(super) const FORMAT_ENV: &str = "KURA_MEM_SMOKE_FORMAT";
-/// 埋め込みの画像を持つ音声の解析のケース（M13 段 2 の検証の直し）。
+/// 埋め込みの画像を持つ音声の解析のケース（M13 段 2 の検証後の修正）。
 pub(super) const HELD_CASES: [&str; 2] = ["audio-flac-pictures-analyze", "audio-m4a-covr-analyze"];
 
 /// 解析のジョブと同じ段で形を読む（段の順に試し、読めた段を返す）。
@@ -241,7 +241,7 @@ pub(super) fn staged_shape(
         .unwrap()
 }
 
-/// 解析のジョブの見積もり（実際に読む段の `stage_stream_work_bytes` で数えた `estimate_stream` と、その段で形を読む分の
+/// 解析のジョブの見積もり（実際に読む段の `stage_stream_work_bytes` で数えた `estimate_stream` と、その段で形の読み取りに必要な量の
 /// 大きい方。`Run::solve_stream` と同じ）。
 pub(super) fn analyze_estimate(path: &Path, format: &str) -> u64 {
     let codecs = CodecSet::pinned();
@@ -259,7 +259,7 @@ pub(super) fn analyze_estimate(path: &Path, format: &str) -> u64 {
     .max(stage.shape_bytes)
 }
 
-/// 解析の通し：ファイルを解析のジョブと同じ段で流して読み、同じ要求（`stream_requests`）を扇に流して解く。返すのは結果の
+/// 解析の通し：ファイルを解析のジョブと同じ段でストリーミングで読み、同じ要求（`stream_requests`）をファンアウトにストリーミングで解く。返すのは結果の
 /// 数。
 pub(super) fn analyze_flow(path: &Path, format: &str) -> usize {
     let engine = Engine::new().unwrap();
@@ -344,7 +344,7 @@ pub(super) fn analyze_peak(name: &str, path: &Path, format: &str) -> Option<(u64
     Some((peak.saturating_sub(base), base, log))
 }
 
-/// M13 段 2（D12）：60 分・48 kHz ステレオの 16 ビットの WAV を流して解析する子プロセスのピークから基準を引いた量が、
+/// M13 段 2（D12）：60 分・48 kHz ステレオの 16 ビットの WAV をストリーミングで解析する子プロセスのピークから基準を引いた量が、
 /// N（96 MiB）以下で、解析のジョブの見積もり（`estimate_stream`）× 1.25 ＋ 4 MiB 以下。値（1.38 GB）を持たない。
 /// 重い（691 MB のファイルを書く）ので、ふだんは回さない：
 /// `cargo test --release -p kura-devtools mem_smoke::tests::audio_60min_analyze -- --ignored --nocapture`。
@@ -461,11 +461,11 @@ pub(super) fn m4a_with_covr(size: usize) -> Vec<u8> {
     f
 }
 
-/// M13 段 2 の検証の直し：大きな画像を埋め込んだ FLAC（15 MiB の PICTURE が 3 つ）と m4a（30 MiB の covr）を流して
-/// 解析する子プロセスのピークから基準を引いた量が、解析のジョブの見積もり × 1.25 ＋ 4 MiB 以下（読み手が持ち続ける画像を
-/// 数える。前の見積もりは中身によらない定数で、FLAC は 9.4 MiB に対して山 46.5 MiB だった）。M16 段 1 の自作の FLAC の
-/// 読み手は PICTURE を読み飛ばすので、FLAC の見積もりは画像を数えず、実測も画像の分を持たないことをこの上限で確かめる。
-/// m4a も M16 段 4 から自作の MP4 の読み口（AAC）で読み、covr を読み飛ばすので同じ（前の symphonia の読み口は covr を持った）。
+/// M13 段 2 の検証後の修正：大きな画像を埋め込んだ FLAC（15 MiB の PICTURE が 3 つ）と m4a（30 MiB の covr）を流して
+/// 解析する子プロセスのピークから基準を引いた量が、解析のジョブの見積もり × 1.25 ＋ 4 MiB 以下（読み取り側が持ち続ける画像を
+/// 数える。前の見積もりは内容によらない定数で、FLAC は 9.4 MiB に対してピーク 46.5 MiB だった）。M16 段 1 の自作の FLAC の
+/// 読み取り側は PICTURE を読み飛ばすので、FLAC の見積もりは画像を数えず、実測も画像の部分を持たないことをこの上限で確認する。
+/// m4a も M16 段 4 から自作の MP4 のリーダー（AAC）で読み、covr を読み飛ばすので同じ（前の symphonia のリーダーは covr を持った）。
 pub(super) fn held_pictures_analyze_within_estimate() {
     let dir = tempfile::tempdir().unwrap();
     for (name, format, bytes) in [
@@ -475,7 +475,7 @@ pub(super) fn held_pictures_analyze_within_estimate() {
         let path = dir.path().join(format!("{name}.{format}"));
         std::fs::write(&path, &bytes).unwrap();
         let est = analyze_estimate(&path, format);
-        // どちらの見積もりも画像を数えない（自作の読み手は画像を持たない）
+        // どちらの見積もりも画像を数えない（自作の読み取り側は画像を持たない）
         assert!(est < (bytes.len() as u64), "{name}: 見積もり {est}");
         let Some((used, base, _)) = analyze_peak(name, &path, format) else {
             eprintln!("/usr/bin/time -l が使えないので、{name} のメモリの煙のテストを見送ります");
@@ -520,8 +520,8 @@ pub(super) fn peak_of(test: &str, spec: &str) -> Option<u64> {
     Some(footprint)
 }
 
-/// M13 段 1（E41 の実測）：60 分の音声の 1 手の子プロセスのピーク（流し解きを含む最初の表示 ＋ 1 手）から基準を引いた量が、
-/// N（源の LRU の上限 ＋ 64 MiB）以下で、見積もり（範囲の描画の見積もりのピーク ＋ キャッシュが数える源の LRU）× 1.25 ＋
+/// M13 段 1（E41 の実測）：60 分の音声の 1 操作の子プロセスのピーク（ストリーミング求解を含む最初の表示 ＋ 1 操作）から基準を引いた量が、
+/// N（ソースの LRU の上限 ＋ 64 MiB）以下で、見積もり（範囲の描画の見積もりのピーク ＋ キャッシュが数えるソースの LRU）× 1.25 ＋
 /// 4 MiB 以下。重い（デバッグのビルドで数十秒を 2 回）ので、ふだんは回さない：
 /// `cargo test --release -p kura-devtools mem_smoke::tests::audio_60min_step -- --ignored --nocapture`。
 pub(super) fn audio_60min_step_stays_within_n() {
@@ -542,7 +542,7 @@ pub(super) fn audio_60min_step_stays_within_n() {
     let n = AUDIO_LRU + 64 * MIB;
     let est = first_est.max(step_est);
     eprintln!(
-        "{AUDIO_CASE}: 通し {:.1} MiB（N {:.1}・見積もり 最初の表示 {:.1}／1 手 {:.1} ＋ 源の LRU {:.1}）・1 手で源が作った\
+        "{AUDIO_CASE}: 通し {:.1} MiB（N {:.1}・見積もり 最初の表示 {:.1}／1 操作 {:.1} ＋ ソースの LRU {:.1}）・1 操作でソースが作った\
          チャンク {reads}・基準 {:.1} MiB",
         mib(used),
         mib(n),
@@ -559,12 +559,12 @@ pub(super) fn audio_60min_step_stays_within_n() {
     );
 }
 
-// ---- M13 段 3：60 分の音声の保存（流して書く） ----
+// ---- M13 段 3：60 分の音声の保存（ストリーミングで書く） ----
 
 /// 子プロセスに渡す保存のケース。
 pub(super) const SAVE_CASE: &str = "audio-60min-save";
-/// 保存の N（源の LRU の上限 ＋ 128 MiB。窓・エンコーダの流れの作業領域・ダイジェスト・流し解きの結果）。音声のチャンク
-/// （1 チャンネル 256 KiB）を libmalloc が抱える分は、アプリと同じ設定（`MallocSpaceEfficient`。[`time_l`]）で返るので数えない
+/// 保存の N（ソースの LRU の上限 ＋ 128 MiB。窓・エンコーダのストリームの作業領域・ダイジェスト・ストリーミング求解の結果）。音声のチャンク
+/// （1 チャンネル 256 KiB）を libmalloc が抱える部分は、アプリと同じ設定（`MallocSpaceEfficient`。[`time_l`]）で返るので数えない
 /// （M13 段 7。設定なしでは FLAC 163・ogg 196・WAV 158 MiB、ありでは 25.5・34.5・25.4 MiB。ADR-183）。
 pub(super) const SAVE_N: u64 = AUDIO_LRU + 128 * MIB;
 
@@ -582,8 +582,8 @@ pub(super) fn save_graph(frames: u64, eq: Option<&str>) -> Graph {
     }
 }
 
-/// 保存の見積もり（60 分の合成の源を遅延の入力に、trim → fade → （イコライザ）→ normalize → gain → set_loop を `format` に
-/// 流して書く）。
+/// 保存の見積もり（60 分の合成のソースを遅延の入力に、trim → fade → （イコライザ）→ normalize → gain → set_loop を `format` に
+/// ストリーミングで書く）。
 pub(super) fn save_estimate(format: &str, opts: &serde_json::Value, eq: Option<&str>) -> u64 {
     let frames = AUDIO_SECONDS * AUDIO_RATE;
     let engine = Engine::new().unwrap();
@@ -619,7 +619,7 @@ pub(super) fn save_estimate(format: &str, opts: &serde_json::Value, eq: Option<&
     engine.estimate(&plan, &spec, None).unwrap().peak
 }
 
-/// 保存の通し：60 分・48 kHz ステレオの合成の源（LRU 64 MiB）を遅延の入力にして、計画の出力を `format` に流して書く
+/// 保存の通し：60 分・48 kHz ステレオの合成のソース（LRU 64 MiB）を遅延の入力にして、計画の出力を `format` にストリーミングで書く
 /// （書き先は一時のファイル）。返すのは書いたバイト数。
 pub(super) fn save_flow(
     format: &str,
@@ -701,7 +701,7 @@ pub(super) fn save_child() {
     );
 }
 
-/// 保存の子プロセスを基準と通しの 2 回起こし、ピークの差を N と見積もりに照らして、外れたら `failed` に足す。
+/// 保存の子プロセスを基準と通しの 2 回起動し、ピークの差を N と見積もりに照合して、外れたら `failed` に足す。
 /// `/usr/bin/time -l` が使えなければ false。
 pub(super) fn check_save(
     dir: &Path,
@@ -773,8 +773,8 @@ pub(super) fn check_save(
     true
 }
 
-/// M13 段 3（E7）：60 分・48 kHz ステレオの合成の源を FLAC・ogg q5 に流して書く子プロセスのピークから基準を引いた量が、
-/// N（源の LRU ＋ 128 MiB）以下で、保存の見積もり（`EstimateSpec::stream`）× 1.25 ＋ 4 MiB 以下。値（1.38 GB）も書いた
+/// M13 段 3（E7）：60 分・48 kHz ステレオの合成のソースを FLAC・ogg q5 にストリーミングで書く子プロセスのピークから基準を引いた量が、
+/// N（ソースの LRU ＋ 128 MiB）以下で、保存の見積もり（`EstimateSpec::stream`）× 1.25 ＋ 4 MiB 以下。値（1.38 GB）も書いた
 /// バイト列も持たない。重いので、ふだんは回さない：
 /// `cargo test --release -p kura-devtools mem_smoke::tests::audio_60min_save -- --ignored --nocapture`。
 pub(super) fn audio_60min_save_stays_within_n() {
@@ -788,8 +788,8 @@ pub(super) fn audio_60min_save_stays_within_n() {
     assert!(failed.is_empty(), "{failed:?}");
 }
 
-/// M17 段 9（NFR-22 の通しのメモリ）：60 分・48 kHz ステレオの合成の源を、正規化の前に 8 段のイコライザ（最小位相・直線位相）を
-/// 挟んで FLAC に流して書く子プロセスのピークから基準を引いた量が、N（源の LRU ＋ 128 MiB）以下で、保存の見積もり × 1.25 ＋
+/// M17 段 9（NFR-22 の通しのメモリ）：60 分・48 kHz ステレオの合成のソースを、正規化の前に 8 段のイコライザ（最小位相・直線位相）を
+/// 挟んで FLAC にストリーミングで書く子プロセスのピークから基準を引いた量が、N（ソースの LRU ＋ 128 MiB）以下で、保存の見積もり × 1.25 ＋
 /// 4 MiB 以下。最小位相は状態の表（区切りの状態）を、直線位相は FFT の作業列と H を持つ。重いので、ふだんは回さない：
 /// `cargo test --release -p kura-devtools mem_smoke::tests::audio_60min_eq_save -- --ignored --nocapture`。
 pub(super) fn audio_60min_eq_save_stays_within_n() {
@@ -803,7 +803,7 @@ pub(super) fn audio_60min_eq_save_stays_within_n() {
     assert!(failed.is_empty(), "{failed:?}");
 }
 
-// ---- M34b：60 分のシームレスループクロスフェード保存（流して書く） ----
+// ---- M34b：60 分のシームレスループクロスフェード保存（ストリーミングで書く） ----
 
 pub(super) const LOOP_XFADE_CASE: &str = "audio-60min-loop-crossfade";
 pub(super) const LOOP_XFADE_DONE_MARK: &str = "audio-60min-loop-crossfade:verified";
@@ -1139,40 +1139,40 @@ pub(super) fn audio_60min_loop_crossfade_save_stays_within_n() {
     );
 }
 
-// ---- M13 段 4C（F15）：60 分の音声のエディタの 1 手（kura-core のエディタの道） ----
+// ---- M13 段 4C（F15）：60 分の音声のエディタの 1 操作（kura-core のエディタの経路） ----
 
 /// 子プロセスに渡すエディタのケース。
 pub(super) const EDITOR_CASE: &str = "audio-editor-60min";
-/// 同じ通しのあとに、8 段の最小位相のイコライザを足して流し解き、アナライザのタイル（48 チャンク）とスペクトログラムの全体を
-/// 頼み切るケース（M17 段 9）。
+/// 同じ通しのあとに、8 段の最小位相のイコライザを足してストリーミング求解、アナライザのタイル（48 チャンク）とスペクトログラムの全体を
+/// 要求切るケース（M17 段 9）。
 pub(super) const EDITOR_EQ_CASE: &str = "audio-editor-60min-eq";
-/// 同じ通しのあとに、コンプ（クリーン）を足して流し解き、圧縮量の段を曲の全体を見る表示で頼み切る（重ねとメーター。
+/// 同じ通しのあとに、コンプ（クリーン）を足してストリーミング求解、圧縮量のレベルを曲の全体を見る表示で要求切る（重ねとメーター。
 /// M18 段 6）ケース。
 pub(super) const EDITOR_DYN_CASE: &str = "audio-editor-60min-dyn";
 /// 子プロセスに渡すアイテムの ID（`FILE_ENV` はライブラリの場所）。
 pub(super) const ITEM_ENV: &str = "KURA_MEM_SMOKE_ITEM";
-/// 子プロセスが結果の JSON の行の頭に付ける印。
+/// 子プロセスが結果の JSON の行の先頭に付けるフラグ。
 pub(super) const RESULT_MARK: &str = "KURA_MEM_SMOKE_RESULT ";
-/// エディタの N：保存の N（源の LRU の上限 ＋ 128 MiB：窓・作業領域・流し解きの結果。裏の仕事は保存と
-/// 同じく出力を窓ごとに流す）に、エディタが持ち続ける分の上限 70 MiB（design-stage46.md §1.7：区間の表示 24 MiB × 2 ＋
+/// エディタの N：保存の N（ソースの LRU の上限 ＋ 128 MiB：窓・作業領域・ストリーミング求解の結果。バックグラウンド処理は保存と
+/// 同じく出力を窓ごとに流す）に、エディタが保持量の上限 70 MiB（design-stage46.md §1.7：区間の表示 24 MiB × 2 ＋
 /// 波形の段 3 つ）を足したもの。
 pub(super) const EDITOR_N: u64 = SAVE_N + 70 * MIB;
-/// 持ち続ける分（`CacheLease::extra`）の上限（A18 と同じ）。
+/// 保持量（`CacheLease::extra`）の上限（A18 と同じ）。
 pub(super) const EDITOR_EXTRA: u64 = 70 * MIB;
-/// 圧縮量の段を出しているときに extra に足す分：ダイナミクスの置き場（`DynStore` の LRU 8 MiB。M18 段 6）。
+/// 圧縮量のレベルを出しているときに extra に足す分：ダイナミクスのストア（`DynStore` の LRU 8 MiB。M18 段 6）。
 pub(super) const DYN_STORE: u64 = kura_core::edit::editor::audio::dynamics::DYN_STORE_BYTES;
-/// スペクトル・スペクトログラムを出しているときに extra に足す分：アナライザとスペクトログラムが分け合う置き場
+/// スペクトル・スペクトログラムを出しているときに extra に足す分：アナライザとスペクトログラムが分け合うストア
 /// （`SpecStore` の LRU。M17 段 9 の利用者の決定で、上限は 70 ＋ 16 ＝ 86 MiB、N も同じだけ足す。ADR-241）。
 pub(super) const SPEC_STORE: u64 = kura_core::edit::editor::audio::spec::SPEC_STORE_BYTES;
-/// 子が種類ごとに当てる手の数。
+/// 子が種類ごとに適用する編集操作の数。
 pub(super) const EDITOR_STEPS: usize = 8;
 
-/// 子プロセス（音声のエディタ）：`base` はライブラリを開いて実行の場とコーデックの組を作るだけ。`run` は 60 分の WAV を
-/// 区間（48 チャンク）の表示で開き、文書（trim → fade → gain → set_loop）を作って裏の仕事（波形の段・ラウドネス）を
-/// 済ませ、フェードインの終わり・trim の終わり・ループ点・gain の手を種類ごとに当て、gain のあとの裏の仕事を済ませて
-/// 閉じる。エディタの数（キャッシュ・持ち続ける分・確保の見積もりのピークの最大）を 1 行の JSON で標準出力に書く。
+/// 子プロセス（音声のエディタ）：`base` はライブラリを開いて実行コンテキストとコーデックセットを作るだけ。`run` は 60 分の WAV を
+/// 区間（48 チャンク）の表示で開き、文書（trim → fade → gain → set_loop）を作ってバックグラウンド処理（波形のレベル・ラウドネス）を
+/// 済ませ、フェードインの終わり・trim の終わり・ループ点・gain の編集操作を種類ごとに適用し、gain のあとのバックグラウンド処理を済ませて
+/// 閉じる。エディタの数（キャッシュ・保持量・確保の見積もりのピークの最大）を 1 行の JSON で標準出力に書く。
 /// [`EDITOR_EQ_CASE`] では、閉じる前にイコライザ・アナライザ・スペクトログラムを足す（[`EDITOR_EQ_CASE`] の説明）。
-/// [`EDITOR_DYN_CASE`] では、閉じる前にコンプを足して圧縮量の段を頼み切る（[`EDITOR_DYN_CASE`] の説明）。
+/// [`EDITOR_DYN_CASE`] では、閉じる前にコンプを足して圧縮量のレベルを要求切る（[`EDITOR_DYN_CASE`] の説明）。
 pub(super) fn editor_child() {
     use crate::bench_edit::audio::{self, AudioEditor, Kind};
     let Ok(spec) = std::env::var(CASE_ENV) else {
@@ -1205,12 +1205,12 @@ pub(super) fn editor_child() {
         return;
     }
     let frames = AUDIO_SECONDS * AUDIO_RATE;
-    // 見立てのための数：確保器の目印で、エディタを開いてからの生きている確保（解放した分を引いた総量）の山を段ごとに数える
+    // 見立てのための数：確保器の目印で、エディタを開いてからの生きている確保（解放した部分を引いた総量）のピークを段ごとに数える
     // （確保器が抱える解放済みの領域は入らない。判定には使わない）
     let meter = crate::ALLOC.meter();
     meter.start(u64::MAX);
     let mut heap = Vec::new();
-    // 持ち続ける分（extra）も段ごとに：段の終わりの値と、そこまでの最大
+    // 保持量（extra）も段ごとに：段の終わりの値と、そこまでの最大
     let mut extras: Vec<(String, u64, u64)> = Vec::new();
     let mut phase = |name: &str, ed: &crate::bench_edit::audio::AudioEditor<'_>| {
         heap.push((name.to_string(), meter.peak()));
@@ -1244,7 +1244,7 @@ pub(super) fn editor_child() {
             .unwrap();
         assert!(
             info.solving.is_some(),
-            "60 分のイコライザが裏の仕事になりません"
+            "60 分のイコライザがバックグラウンド処理になりません"
         );
         let (slices, _) = ed.solve().unwrap();
         let solve_ms = t.elapsed().as_secs_f64() * 1e3;
@@ -1270,7 +1270,7 @@ pub(super) fn editor_child() {
             .unwrap();
         assert!(
             info.solving.is_some(),
-            "60 分のコンプが裏の仕事になりません"
+            "60 分のコンプがバックグラウンド処理になりません"
         );
         let (slices, _) = ed.solve().unwrap();
         let solve_ms = t.elapsed().as_secs_f64() * 1e3;
@@ -1317,10 +1317,10 @@ pub(super) fn editor_child() {
 }
 
 /// M13 段 4C（F15）：60 分・48 kHz ステレオの 16 ビットの WAV をアプリの取り込みのジョブで新しいライブラリに入れ、子プロセスで
-/// kura-core のエディタを通して開いて手を当てる（`editor_child`）。ピークから基準（ライブラリ・実行の場・コーデックの組を作る
-/// だけの子）を引いた量が、N（[`EDITOR_N`]）以下で、エディタの見積もり（キャッシュが持つ量（入力の源の LRU の上限を含む）の
-/// 最大 ＋ 描く前に確保した見積もりのピークの最大 ＋ 持ち続ける分（`extra`）の最大）× 1.25 ＋ 4 MiB
-/// 以下。持ち続ける分は 70 MiB 以下、閉じたら予算と作業用のファイルが戻る。重い
+/// kura-core のエディタを通して開いて編集操作を適用する（`editor_child`）。ピークから基準（ライブラリ・実行コンテキスト・コーデックセットを作る
+/// だけの子）を引いた量が、N（[`EDITOR_N`]）以下で、エディタの見積もり（キャッシュが持つ量（入力のソースの LRU の上限を含む）の
+/// 最大 ＋ 描く前に確保した見積もりのピークの最大 ＋ 保持量（`extra`）の最大）× 1.25 ＋ 4 MiB
+/// 以下。保持量は 70 MiB 以下、閉じたら予算と作業用のファイルが戻る。重い
 /// （691 MB のファイルを書いて取り込む）ので、ふだんは回さない：
 /// `cargo test --release -p kura-devtools mem_smoke::tests::audio_editor_60min -- --ignored --nocapture`。
 pub(super) fn audio_editor_60min_stays_within_n() {
@@ -1328,23 +1328,23 @@ pub(super) fn audio_editor_60min_stays_within_n() {
 }
 
 /// M17 段 9（NFR-17 の続き）：[`audio_editor_60min_stays_within_n`] の通しのあとに、8 段の最小位相のイコライザを足して
-/// 流し解き、アナライザのタイル（48 チャンク）とスペクトログラムの全体（幅 1,200 px・分ける）を頼み切る。判定は同じ
-/// （N・見積もり × 1.25 ＋ 4 MiB・閉じたら戻る）で、N と持ち続ける分の上限にはスペクトルの置き場の 16 MiB を足す
-/// （[`SPEC_STORE`]。持ち続ける分は 86 MiB 以下）。重いので、ふだんは回さない：
+/// ストリーミング求解、アナライザのタイル（48 チャンク）とスペクトログラムの全体（幅 1,200 px・分ける）を要求切る。判定は同じ
+/// （N・見積もり × 1.25 ＋ 4 MiB・閉じたら戻る）で、N と保持量の上限にはスペクトルのストアの 16 MiB を足す
+/// （[`SPEC_STORE`]。保持量は 86 MiB 以下）。重いので、ふだんは回さない：
 /// `cargo test --release -p kura-devtools mem_smoke::tests::audio_editor_60min_eq -- --ignored --nocapture`。
 pub(super) fn audio_editor_60min_eq_stays_within_n() {
     editor_60min(EDITOR_EQ_CASE);
 }
 
-/// M18 段 6（NFR-17 の続き）：[`audio_editor_60min_stays_within_n`] の通しのあとに、コンプ（クリーン）を足して流し解き、
-/// 圧縮量の段（重ねとメーター）を曲の全体を見る表示（幅 1,200 px）で頼み切る。判定は同じで、N と持ち続ける分の上限には
-/// ダイナミクスの置き場の 8 MiB を足す（[`DYN_STORE`]。持ち続ける分は 78 MiB 以下）。重いので、ふだんは回さない：
+/// M18 段 6（NFR-17 の続き）：[`audio_editor_60min_stays_within_n`] の通しのあとに、コンプ（クリーン）を足してストリーミング求解、
+/// 圧縮量のレベル（重ねとメーター）を曲の全体を見る表示（幅 1,200 px）で要求切る。判定は同じで、N と保持量の上限には
+/// ダイナミクスのストアの 8 MiB を足す（[`DYN_STORE`]。保持量は 78 MiB 以下）。重いので、ふだんは回さない：
 /// `cargo test --release -p kura-devtools mem_smoke::tests::audio_editor_60min_dyn -- --ignored --nocapture`。
 pub(super) fn audio_editor_60min_dyn_stays_within_n() {
     editor_60min(EDITOR_DYN_CASE);
 }
 
-/// エディタの煙のテストの本体（ケース `case` の子を基準と通しの 2 回起こして照らす）。
+/// エディタの煙のテストの本体（ケース `case` の子を基準と通しの 2 回起動して照合する）。
 pub(super) fn editor_60min(case: &str) {
     use crate::bench_edit::audio;
     let dir = tempfile::tempdir().unwrap();
@@ -1359,7 +1359,7 @@ pub(super) fn editor_60min(case: &str) {
     .unwrap();
     let lib = dir.path().join("editor.kuralib");
     let item = audio::prepare_library(&lib, &src).unwrap();
-    // ライブラリが写しを持つので、元の WAV は消す
+    // ライブラリがコピーを持つので、元の WAV は消す
     std::fs::remove_dir_all(&src).unwrap();
     eprintln!(
         "{case}: WAV を書いて取り込んだ（{:.1} 秒）",
@@ -1411,7 +1411,7 @@ pub(super) fn editor_60min(case: &str) {
         field("admitted_peak_bytes"),
     );
     let est = cache + extra + admitted;
-    // スペクトル・スペクトログラムを出すケースは、置き場の分だけ上限を足す
+    // スペクトル・スペクトログラムを出すケースは、ストアの範囲だけ上限を足す
     let store = match case {
         EDITOR_EQ_CASE => SPEC_STORE,
         EDITOR_DYN_CASE => DYN_STORE,
@@ -1419,9 +1419,9 @@ pub(super) fn editor_60min(case: &str) {
     };
     let (n, extra_cap) = (EDITOR_N + store, EDITOR_EXTRA + store);
     eprintln!(
-        "{case}: 通し {:.1} MiB（N {:.1}・見積もり {:.1} ＝ キャッシュ {:.1}（入力の源の LRU {:.1} を含む）＋ 確保の見積もりの\
-         ピーク {:.1} ＋ 持ち続ける分 {:.1}。見積もり × 1.25 ＋ 4 MiB を {:+.1} MiB）・基準 {:.1} MiB・開く {:.1} ms・\
-         裏の仕事 {:.0} ms（文書を作ったあと）／{:.0} ms（gain のあと）・予算 {:.0} MiB・子 {:.1} 秒",
+        "{case}: 通し {:.1} MiB（N {:.1}・見積もり {:.1} ＝ キャッシュ {:.1}（入力のソースの LRU {:.1} を含む）＋ 確保の見積もりの\
+         ピーク {:.1} ＋ 保持量 {:.1}。見積もり × 1.25 ＋ 4 MiB を {:+.1} MiB）・基準 {:.1} MiB・開く {:.1} ms・\
+         バックグラウンド処理 {:.0} ms（文書を作ったあと）／{:.0} ms（gain のあと）・予算 {:.0} MiB・子 {:.1} 秒",
         mib(used),
         mib(n),
         mib(est),
@@ -1437,7 +1437,7 @@ pub(super) fn editor_60min(case: &str) {
         mib(field("budget")),
         got["seconds"].as_f64().unwrap_or(0.0),
     );
-    // 見立て：生きている確保の山（段ごと）。通しとの差は、確保器が抱える解放済みの領域・スタックなど
+    // 見立て：生きている確保のピーク（段ごと）。通しとの差は、確保器が抱える解放済みの領域・スタックなど
     let heap: Vec<(String, u64)> = got["heap_peaks"]
         .as_array()
         .map(|a| {
@@ -1450,12 +1450,12 @@ pub(super) fn editor_60min(case: &str) {
         eprintln!("{case}: イコライザ・スペクトル {}", got["eq"]);
     }
     if !got["dynamics"].is_null() {
-        eprintln!("{case}: コンプ・圧縮量の段 {}", got["dynamics"]);
+        eprintln!("{case}: コンプ・圧縮量のレベル {}", got["dynamics"]);
     }
-    // 見立て：持ち続ける分（段の終わり・そこまでの最大。MiB）
+    // 見立て：保持量（段の終わり・そこまでの最大。MiB）
     if let Some(a) = got["extra_by_phase"].as_array() {
         eprintln!(
-            "{case}: 持ち続ける分（段の終わり／そこまでの最大） {}",
+            "{case}: 保持量（段の終わり／そこまでの最大） {}",
             a.iter()
                 .filter_map(|p| Some(format!(
                     "{} {:.1}／{:.1}",
@@ -1469,7 +1469,7 @@ pub(super) fn editor_60min(case: &str) {
     }
     let heap_max = heap.iter().map(|(_, b)| *b).max().unwrap_or(0);
     eprintln!(
-        "{case}: 生きている確保の山 {:.1} MiB（{}）・通しとの差 {:.1} MiB",
+        "{case}: 生きている確保のピーク {:.1} MiB（{}）・通しとの差 {:.1} MiB",
         mib(heap_max),
         heap.iter()
             .map(|(n, b)| format!("{n} {:.1}", mib(*b)))
@@ -1487,10 +1487,7 @@ pub(super) fn editor_60min(case: &str) {
         ));
     }
     if extra > extra_cap {
-        failed.push(format!(
-            "持ち続ける分 {extra} バイト > {:.0} MiB",
-            mib(extra_cap)
-        ));
+        failed.push(format!("保持量 {extra} バイト > {:.0} MiB", mib(extra_cap)));
     }
     if got["restored"] != true || got["work_files"] != 0 {
         failed.push(format!(

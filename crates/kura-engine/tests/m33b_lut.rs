@@ -788,7 +788,7 @@ fn h3_source_icc_precedence_all_cs_warnings_extended_domain_and_gray_icc_replace
         )
         .unwrap();
 
-    // 同じ変換済み sRGB 画像へ working LUT を当てた結果と 1 ビット完全一致すること
+    // 同じ変換済み sRGB 画像へ working LUT を適用した結果と 1 ビット完全一致すること
     let mut only_conv = Graph::new_single();
     only_conv.working_color_space = Some(WorkingColorSpace::DisplayP3);
     only_conv
@@ -1186,7 +1186,7 @@ fn h5_bom_inline_comments_at_clamp_shape_monitored_and_title_bytes() {
 fn m1_export_prunes_disabled_branches_inherits_primary_icc_and_explains_fixed_root() {
     let engine = Engine::new().unwrap();
 
-    // 非表示テキスト／ピクセル枝＋有効 adjust.exposure は書き出し可
+    // 非表示テキスト／ピクセルブランチ＋有効 adjust.exposure は書き出し可
     let mut g = Graph::new_single();
     g.nodes.push(kura_engine::doc::Node {
         id: NodeId(0),
@@ -1262,7 +1262,7 @@ fn m1_export_prunes_disabled_branches_inherits_primary_icc_and_explains_fixed_ro
     .unwrap();
     assert_ne!(cube_p3, cube_srgb);
 
-    // 根が固定素材のみで主入力のないグラフは input.missing＋分かりやすい理由を返す
+    // ルートが固定素材のみで主入力のないグラフは input.missing＋分かりやすい理由を返す
     let mut fixed_root = Graph::new_single();
     fixed_root.inputs = vec![kura_engine::doc::InputSlot {
         id: InputId(0),

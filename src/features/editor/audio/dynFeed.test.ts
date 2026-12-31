@@ -19,7 +19,7 @@ function feedOf(io = fakeFetch()) {
   return { feed, io, onChange, onStale };
 }
 
-/** 取りに行ったタイル（段・番号）。 */
+/** 取りに行ったタイル（レベル・番号）。 */
 function asked(calls: readonly string[]): [number, number][] {
   return calls.map((u) => {
     const m = /\/dyn\/[0-9a-f]+\/(\d+)\/(\d+)$/.exec(u);
@@ -27,7 +27,7 @@ function asked(calls: readonly string[]): [number, number][] {
   });
 }
 
-describe('圧縮量の段の取得（DynamicsFeed。M18 段 6）', () => {
+describe('圧縮量のレベルの取得（DynamicsFeed。M18 段 6）', () => {
   it('同時に取るのは 4 枚まで。1 枚届く・失敗するたびに次を取り、失敗したものは取り直さない', async () => {
     const { feed, io, onStale } = feedOf();
     const frames = PER * 8;
@@ -38,7 +38,7 @@ describe('圧縮量の段の取得（DynamicsFeed。M18 段 6）', () => {
       [256, 2],
       [256, 3],
     ]);
-    // 状態を受け直しても、取っている分は重ねて取らない
+    // 状態を受け直しても、取っている部分は重ねて取らない
     feed.pump();
     expect(io.calls).toHaveLength(4);
     io.resolve(
@@ -48,12 +48,12 @@ describe('圧縮量の段の取得（DynamicsFeed。M18 段 6）', () => {
     await settle();
     expect(asked(io.calls).at(-1)).toEqual([256, 4]);
     expect(feed.cache.peek(KEY, 256, 0)).toBeDefined();
-    // 404 でない失敗：取り直さず、表示も頼み直さない
+    // 404 でない失敗：取り直さず、表示も再要求しない
     io.reject(editDynUrl(S, KEY, 256, 1), new Error('boom'));
     await settle();
     expect(asked(io.calls).at(-1)).toEqual([256, 5]);
     expect(onStale).not.toHaveBeenCalled();
-    // 段・番号の合わないタイルは入れない
+    // レベル・番号の合わないタイルは入れない
     io.resolve(
       editDynUrl(S, KEY, 256, 2),
       dynTileBytes(256, 7, frames, 2, () => -100),
@@ -66,7 +66,7 @@ describe('圧縮量の段の取得（DynamicsFeed。M18 段 6）', () => {
     expect(asked(io.calls).filter(([, t]) => t === 1 || t === 2)).toHaveLength(2);
   });
 
-  it('置き場から追い出されていた（404）なら表示を頼み直す。鍵が替わったあとの前の鍵の 404 では頼まない', async () => {
+  it('ストアから追い出されていた（404）なら表示を再要求する。キーが替わったあとの前のキーの 404 では要求しない', async () => {
     const { feed, io, onStale } = feedOf();
     const frames = PER * 2;
     feed.apply(dynamicsInfo({ bin: 256, frames, fine: [{ start: 0, end: 2 }], map: [] }));
@@ -79,7 +79,7 @@ describe('圧縮量の段の取得（DynamicsFeed。M18 段 6）', () => {
     expect(onStale).toHaveBeenCalledTimes(1);
   });
 
-  it('恒等でない写し：見ている区間（出力のフレーム）をノードのフレームに写して、その区間のタイルを取る', () => {
+  it('恒等でないコピー：見ている区間（出力のフレーム）をノードのフレームに写像して、その区間のタイルを取る', () => {
     const { feed, io } = feedOf();
     const frames = PER * 8;
     // 出力の [0, 100k) はそのまま、[100k, 500k) はノードの 1.2M から 2 倍のレート（下流でレートを下げた）
@@ -96,7 +96,7 @@ describe('圧縮量の段の取得（DynamicsFeed。M18 段 6）', () => {
       [256, 0],
       [256, 4],
     ]);
-    // 写しの外の区間は取らない
+    // コピーの外の区間は取らない
     feed.pump({ start: 600_000, span: 50_000 });
     expect(io.calls).toHaveLength(2);
     // ready の外のタイルは取らない
@@ -109,7 +109,7 @@ describe('圧縮量の段の取得（DynamicsFeed。M18 段 6）', () => {
     ]);
   });
 
-  it('作り始める所は、写したノードのフレームでタイル 1 枚をまたいだときだけ替える', () => {
+  it('作り始め位置は、コピーしたノードのフレームでタイル 1 枚をまたいだときだけ替える', () => {
     const { feed } = feedOf();
     expect(feed.setAnchor(0)).toBe(true);
     feed.apply(

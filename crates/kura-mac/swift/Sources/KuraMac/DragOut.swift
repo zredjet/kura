@@ -41,7 +41,7 @@ private final class KuraDragProvider: NSObject, NSPasteboardItemDataProvider {
             return
         }
         // Kura 自身の窓はドラッグのあいだ落とす先から外している（kuraUnregisterDropTargets）ので、ここで求めるのはほかの
-        // アプリ。渡さずに返すと、その項目はこの回のあいだ二度と求められない（約束を使い切る）
+        // アプリ。渡さずに返すと、その項目はこの回のあいだ二度と求められない（規約を使い切る）
         if wait(session, index) {
             item.setString(url.absoluteString, forType: .fileURL)
         }
@@ -80,7 +80,7 @@ private func kuraUnregisterDropTargets() -> [KuraDropTarget] {
 private final class KuraDragSource: NSObject, NSDraggingSource {
     let session: UInt64
     let ended: KuraDragEnded
-    /// 求められるまで項目の data provider を持っておく（落としたあとに求める先があっても答えられるように）。
+    /// 求められるまで項目の data provider を持っておく（落としたあとに求める先があっても応答できるように）。
     let providers: [KuraDragProvider]
     /// ドラッグを始めた WebView（終わったらボタンを離したことを渡す）。
     weak var view: NSView?
@@ -103,7 +103,7 @@ private final class KuraDragSource: NSObject, NSDraggingSource {
         context == .outsideApplication ? .copy : []
     }
 
-    // ⌥・⌘ で移動やリンクにしない（元はライブラリの一時置き場の写し）
+    // ⌥・⌘ で移動やリンクにしない（元はライブラリの一時フォルダのコピー）
     func ignoreModifierKeys(for session: NSDraggingSession) -> Bool {
         true
     }
@@ -142,7 +142,7 @@ private final class KuraDragSource: NSObject, NSDraggingSource {
     }
 }
 
-/// 動いている・終わったばかりのドラッグの元（終わってから 15 分は持つ。一時置き場を消す 10 分より長く）。
+/// 動いている・終わったばかりのドラッグの元（終わってから 15 分は持つ。一時フォルダを消す 10 分より長く）。
 private var kuraDragSources: [KuraDragSource] = []
 
 /// ドラッグの見た目の 1 辺（pt）。
@@ -162,7 +162,7 @@ private func kuraDragImage(_ file: KuraDragFile) -> NSImage {
     return NSWorkspace.shared.icon(for: UTType(filenameExtension: ext) ?? .data)
 }
 
-/// 画像を 1 辺の箱に収める枠（縦横比を保つ）。
+/// 画像を 1 辺のボックスに収める枠（縦横比を保つ）。
 private func kuraFit(_ size: NSSize, at center: NSPoint) -> NSRect {
     let scale = min(kuraDragImageSide / max(size.width, 1), kuraDragImageSide / max(size.height, 1))
     let w = max(size.width * scale, 1)

@@ -1,8 +1,8 @@
 //! M21 段 3 受け入れテスト（docs/editing.md §21.4・§17 E71）：
-//! - 背骨単位 `BackboneUnit` による `AddNode`/`RemoveNode`/`MoveNode` の一般化（マスク付き調整・`mask.fill`・`mask.erase`・独立レイヤー枝）
-//! - 非単位の共有分岐点（複数レイヤー共有・古い背骨ポート跨ぎ・`outputs[1]`・孤立ノード参照）に対する無汚染 `BadGraph` 拒否
-//! - `doc::compose_at` の枝分かれ・マスク付き文書への途中挿入一般化（線形・DAG レシピ、`KeepBase`・`FollowRecipe`）
-//! - `Recipe::from_doc` の未到達孤立ノード自動剪定（0 入力 `image.blank`・外された合流枝・未使用 `Fixed` 入力）と残存 0 入力拒否
+//! - メインチェーン単位 `BackboneUnit` による `AddNode`/`RemoveNode`/`MoveNode` の一般化（マスク付き調整・`mask.fill`・`mask.erase`・独立レイヤーブランチ）
+//! - 非単位の共有分岐点（複数レイヤー共有・古いメインチェーンポート跨ぎ・`outputs[1]`・孤立ノード参照）に対する無汚染 `BadGraph` 拒否
+//! - `doc::compose_at` の分岐・マスク付き文書への途中挿入一般化（線形・DAG レシピ、`KeepBase`・`FollowRecipe`）
+//! - `Recipe::from_doc` の未到達孤立ノード自動剪定（0 入力 `image.blank`・外された合流ブランチ・未使用 `Fixed` 入力）と残存 0 入力拒否
 //! - `recipe/bind.rs`（`Engine::instantiate`・`Engine::instantiate_at`）の DAG 並べ替え・途中挿入後の `NodeId` 結び付けと E4 一致
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -205,8 +205,8 @@ fn masked_adjust_recipe(ev: f64, output_fmt: FormatChoice) -> Graph {
 
 /// E71-1：`BackboneUnit` による `AddNode`/`RemoveNode`/`MoveNode` の一般化。
 /// マスク付き調整ダイヤモンド（複数 `prev` 参照を持つ `mask.combine(mask.shape, mask.color_range)` 枝含む）・
-/// `mask.fill`（`mask.wand` 枝）・`mask.erase`（0 入力 `image.blank → mask.paint` 枝）に対して、
-/// 全 `entry_ports` の一括張り替え・プライベート枝一括回収・`Arc` 共有・1 手 Undo/Redo・描画一致を確かめる。
+/// `mask.fill`（`mask.wand` ブランチ）・`mask.erase`（0 入力 `image.blank → mask.paint` ブランチ）に対して、
+/// 全 `entry_ports` の一括張り替え・プライベート枝一括回収・`Arc` 共有・1 回の Undo/Redo・描画一致を確認する。
 #[test]
 fn e71_backbone_unit_add_remove_move_on_masked_diamonds_and_fill_erase() {
     let engine = engine();
@@ -356,7 +356,7 @@ fn e71_backbone_unit_add_remove_move_on_masked_diamonds_and_fill_erase() {
     let d2_wand = NodeId(d2_fill.0 - 2);
     let d2_refine = NodeId(d2_fill.0 - 1);
 
-    // 3. mask.erase 単位 D3（0 入力 image.blank → mask.paint 枝）
+    // 3. mask.erase 単位 D3（0 入力 image.blank → mask.paint ブランチ）
     let d3_erase = sess
         .commit(
             &engine,
@@ -403,7 +403,7 @@ fn e71_backbone_unit_add_remove_move_on_masked_diamonds_and_fill_erase() {
     let d3_blank = NodeId(d3_erase.0 - 2);
     let d3_paint = NodeId(d3_erase.0 - 1);
 
-    // 背骨 = [exp, d1_blend, d2_fill, d3_erase]
+    // メインチェーン = [exp, d1_blend, d2_fill, d3_erase]
     let base_snap = sess.head().clone();
     let base_json = base_snap.to_canonical_json().unwrap();
     let base_digest = render_digest(&engine, &base_snap.to_graph(), &plain_in);
@@ -443,12 +443,12 @@ fn e71_backbone_unit_add_remove_move_on_masked_diamonds_and_fill_erase() {
         render_cached_digest(&engine, &sess, &fin_in),
         render_digest(&engine, &sess.head().to_graph(), &plain_in)
     );
-    // 1 手 Undo で元へ
+    // 1 回の Undo で元へ
     sess.undo().unwrap();
     assert_eq!(sess.head().to_canonical_json().unwrap(), base_json);
 
     // B. MoveNode で 2 つの連続多ノード BackboneUnit（D1 と D2）を入れ替え：
-    //    背骨 [exp, d1_blend, d2_fill, d3_erase] → d2_fill を index 1 へ移動 → [exp, d2_fill, d1_blend, d3_erase]
+    //    メインチェーン [exp, d1_blend, d2_fill, d3_erase] → d2_fill を index 1 へ移動 → [exp, d2_fill, d1_blend, d3_erase]
     sess.commit(
         &engine,
         Edit::MoveNode {
@@ -512,7 +512,7 @@ fn e71_backbone_unit_add_remove_move_on_masked_diamonds_and_fill_erase() {
         render_digest(&engine, &sess.head().to_graph(), &plain_in)
     );
 
-    // D. MoveNode で D3（mask.erase）を先頭 index 0 へ移動 → 0 入力枝（d3_blank, d3_paint）も一緒に先頭へ
+    // D. MoveNode で D3（mask.erase）を先頭 index 0 へ移動 → 0 入力ブランチ（d3_blank, d3_paint）も一緒に先頭へ
     sess.commit(
         &engine,
         Edit::MoveNode {
@@ -564,7 +564,7 @@ fn e71_backbone_unit_add_remove_move_on_masked_diamonds_and_fill_erase() {
         render_digest(&engine, &sess.head().to_graph(), &plain_in)
     );
 
-    // F. RemoveNode { node: d1_blend } → D1 本体＋プライベート枝 5 ノードが 1 手で一括回収され、D2 の全 entry_ports が Input(0) へ
+    // F. RemoveNode { node: d1_blend } → D1 本体＋プライベートブランチ 5 ノードが 1 操作で一括回収され、D2 の全 entry_ports が Input(0) へ
     let before_rm_d1 = sess.head().clone();
     sess.commit(
         &engine,
@@ -576,7 +576,7 @@ fn e71_backbone_unit_add_remove_move_on_masked_diamonds_and_fill_erase() {
     for gone in [d1_blend, d1_tone, d1_shape, d1_cr, d1_combine, d1_refine] {
         assert!(
             !after_ids.contains(&gone),
-            "D1 のプライベート枝 {gone:?} も一括回収されること"
+            "D1 のプライベートブランチ {gone:?} も一括回収されること"
         );
     }
     assert_eq!(
@@ -591,7 +591,7 @@ fn e71_backbone_unit_add_remove_move_on_masked_diamonds_and_fill_erase() {
         render_cached_digest(&engine, &sess, &fin_in),
         render_digest(&engine, &sess.head().to_graph(), &plain_in)
     );
-    // 1 手 Undo で全 6 ノードが Arc 共有のまま復元
+    // 1 回の Undo で全 6 ノードが Arc 共有のまま復元
     sess.undo().unwrap();
     assert_eq!(
         sess.head().to_canonical_json().unwrap(),
@@ -619,8 +619,8 @@ fn e71_backbone_unit_add_remove_move_on_masked_diamonds_and_fill_erase() {
         render_digest(&engine, &sess.head().to_graph(), &plain_in)
     );
 
-    // H. 背骨 idx > 0 に InputRole::Fixed 枝（layer.blend(prev, adjust(Input(1)), mask.shape(prev))）がある
-    //    BackboneUnit で AddNode・MoveNode・RemoveNode が Input(1) を壊さず動作することを確かめる
+    // H. メインチェーン idx > 0 に InputRole::Fixed ブランチ（layer.blend(prev, adjust(Input(1)), mask.shape(prev))）がある
+    //    BackboneUnit で AddNode・MoveNode・RemoveNode が Input(1) を壊さず動作することを確認する
     let fixed_img = make_image(48, 40, PixelFormat::Rgba8, 77);
     let fixed_hash = Digest([0x77; 32]);
     let mut g_fx = Graph::new_single();
@@ -727,7 +727,7 @@ fn e71_backbone_unit_add_remove_move_on_masked_diamonds_and_fill_erase() {
     assert_eq!(
         s_fx.head().node(fx_top).unwrap().inputs,
         &[PortRef::Input { id: InputId(1) }],
-        "Fixed 入力を読む枝ノードは AddNode 後も Input(1) を維持する"
+        "Fixed 入力を読むブランチノードは AddNode 後も Input(1) を維持する"
     );
     assert_eq!(
         s_fx.head().node(fx_mask).unwrap().inputs,
@@ -755,7 +755,7 @@ fn e71_backbone_unit_add_remove_move_on_masked_diamonds_and_fill_erase() {
     assert_eq!(
         s_fx.head().node(fx_top).unwrap().inputs,
         &[PortRef::Input { id: InputId(1) }],
-        "Fixed 入力を読む枝ノードは MoveNode 後も Input(1) を維持する"
+        "Fixed 入力を読むブランチノードは MoveNode 後も Input(1) を維持する"
     );
     assert_eq!(
         s_fx.head().node(fx_mask).unwrap().inputs,
@@ -791,7 +791,7 @@ fn e71_backbone_unit_add_remove_move_on_masked_diamonds_and_fill_erase() {
     );
 }
 
-/// E71-2：非単位の共有分岐点・古い背骨ポート跨ぎ・共有枝・複数出力・孤立参照はすべて
+/// E71-2：非単位の共有分岐点・古いメインチェーンポート跨ぎ・共有ブランチ・複数出力・孤立参照はすべて
 /// `IssueCode::BadGraph` で無汚染拒否されること。
 #[test]
 fn e71_non_unit_shared_branch_points_refused_without_corrupting_state() {
@@ -805,7 +805,7 @@ fn e71_non_unit_shared_branch_points_refused_without_corrupting_state() {
     // tone1(exp) + blend1(exp, tone1)
     let tone1 = NodeId(2);
     let blend1 = NodeId(3);
-    // tone2(exp)（古い背骨 exp を跨いで参照！）+ blend2(blend1, tone2)
+    // tone2(exp)（古いメインチェーン exp を跨いで参照！）+ blend2(blend1, tone2)
     let tone2 = NodeId(4);
     let blend2 = NodeId(5);
     g1.nodes.push(Node {
@@ -862,7 +862,7 @@ fn e71_non_unit_shared_branch_points_refused_without_corrupting_state() {
         Edit::RemoveNode { node: exp },
         Edit::MoveNode { node: exp, to: 1 },
         Edit::MoveNode { node: exp, to: 2 },
-        // blend2 は古い背骨 exp を跨いでいるため非 BackboneUnit
+        // blend2 は古いメインチェーン exp を跨いでいるため非 BackboneUnit
         Edit::RemoveNode { node: blend2 },
         Edit::MoveNode {
             node: blend2,
@@ -896,7 +896,7 @@ fn e71_non_unit_shared_branch_points_refused_without_corrupting_state() {
         );
     }
 
-    // Case 2：共有枝（shared_mask を blend_a と blend_b が共有）と、非単位ダイヤモンド（prev を複数参照しつつ枝を共有）
+    // Case 2：共有ブランチ（shared_mask を blend_a と blend_b が共有）と、非単位ダイヤモンド（prev を複数参照しつつブランチを共有）
     let mut g2 = Graph::new_single();
     let exp2 = g2
         .push_linear("adjust.exposure", 1, json!({ "ev": 0.1 }), 1)
@@ -986,7 +986,7 @@ fn e71_non_unit_shared_branch_points_refused_without_corrupting_state() {
         assert_eq!(s2.head().to_canonical_json().unwrap(), saved2);
     }
 
-    // Case 3：背骨 i = 1（prev = exp）で枝が先頭 Input(0) を直接読む（境界 B_0 跨ぎ）
+    // Case 3：メインチェーン i = 1（prev = exp）でブランチが先頭 Input(0) を直接読む（境界 B_0 跨ぎ）
     let mut g3 = Graph::new_single();
     let exp3 = g3
         .push_linear("adjust.exposure", 1, json!({ "ev": 0.1 }), 1)
@@ -1039,7 +1039,7 @@ fn e71_non_unit_shared_branch_points_refused_without_corrupting_state() {
         assert_eq!(invalid_code(&err), Some(IssueCode::BadGraph), "{bad:?}");
     }
 
-    // Case 4：孤立ノードがプライベート枝を参照 / 2 つ目の出力が背骨ノードを参照
+    // Case 4：孤立ノードがプライベートブランチを参照 / 2 つ目の出力がメインチェーンノードを参照
     let mut g4 = Graph::new_single();
     let exp4 = g4
         .push_linear("adjust.exposure", 1, json!({ "ev": 0.2 }), 1)
@@ -1101,7 +1101,7 @@ fn e71_non_unit_shared_branch_points_refused_without_corrupting_state() {
     }
 }
 
-/// E71-3：`doc::compose_at` による枝分かれ・マスク付き調整文書への途中挿入（先頭・中間・末尾・DAG レシピ・非単位拒否）。
+/// E71-3：`doc::compose_at` による分岐・マスク付き調整文書への途中挿入（先頭・中間・末尾・DAG レシピ・非単位拒否）。
 #[test]
 fn e71_compose_at_mid_inserts_dag_recipes_into_masked_documents() {
     let engine = engine();
@@ -1115,7 +1115,7 @@ fn e71_compose_at_mid_inserts_dag_recipes_into_masked_documents() {
     )]);
 
     // base = [exp] → [D1: blend(exp, tone(exp), refine(shape(exp)))] → [D2: mask.erase(D1, shape2(D1))]
-    // 背骨長 = 3（ノード総数 = 7）
+    // メインチェーン長 = 3（ノード総数 = 7）
     let mut base = Graph::new_single();
     let exp = base
         .push_linear("adjust.exposure", 1, json!({ "ev": 0.2 }), 1)
@@ -1202,7 +1202,7 @@ fn e71_compose_at_mid_inserts_dag_recipes_into_masked_documents() {
         },
     );
 
-    // at = 0, 1, 2, 3（背骨長 3 の全境界）で途中・末尾挿入が通り、KeepBase は png を保つ
+    // at = 0, 1, 2, 3（メインチェーン長 3 の全境界）で途中・末尾挿入が通り、KeepBase は png を保つ
     let mut digests = Vec::new();
     for at in 0..=3 {
         let (composed, ids) =
@@ -1255,11 +1255,11 @@ fn e71_compose_at_mid_inserts_dag_recipes_into_masked_documents() {
             options: json!({}),
         }
     );
-    // at = 4（背骨長 3 を超過）は BadGraph
+    // at = 4（メインチェーン長 3 を超過）は BadGraph
     let err_oob = doc::compose_at(&base, &dag_recipe, 4, ComposeOutput::KeepBase).unwrap_err();
     assert_eq!(invalid_code(&err_oob), Some(IssueCode::BadGraph));
 
-    // 0 入力 image.blank が根の文書でも doc::compose（末尾継ぎ足し）は従来どおり通る
+    // 0 入力 image.blank がルートの文書でも doc::compose（末尾への連結）は従来どおり通る
     let mut blank_root = Graph::new_single();
     blank_root.nodes.push(Node {
         id: NodeId(1),
@@ -1279,7 +1279,7 @@ fn e71_compose_at_mid_inserts_dag_recipes_into_masked_documents() {
     assert_eq!(digests.len(), 4);
 }
 
-/// E71-4：`Recipe::from_doc` の未到達孤立ノード自動剪定（0 入力 `image.blank`・外された合流枝・未使用 `Fixed` 入力）と
+/// E71-4：`Recipe::from_doc` の未到達孤立ノード自動剪定（0 入力 `image.blank`・外された合流ブランチ・未使用 `Fixed` 入力）と
 /// 残存参照されている 0 入力ノード／`Fixed` 入力／剪定ノード結び付けの拒否。
 #[test]
 fn e71_recipe_from_doc_prunes_unreachable_orphans_and_unused_fixed_inputs() {
@@ -1470,7 +1470,7 @@ fn e71_recipe_from_doc_prunes_unreachable_orphans_and_unused_fixed_inputs() {
         render_digest(&engine, &Graph::new_single(), &plain_in)
     );
 
-    // 2. 合流ノード（d2_blend・d3_blend）だけ外して枝ノードは keep=true のままにしても、未到達枝と未使用 Fixed 入力が自動剪定される
+    // 2. 合流ノード（d2_blend・d3_blend）だけ外してブランチノードは keep=true のままにしても、未到達ブランチと未使用 Fixed 入力が自動剪定される
     let drop_merges_only = |n: &Node| n.id != d2_blend && n.id != d3_blend;
     let r2 = Recipe::from_doc(
         "合流だけ外し".into(),
@@ -1573,7 +1573,7 @@ fn e71_recipe_from_doc_prunes_unreachable_orphans_and_unused_fixed_inputs() {
 }
 
 /// E71-5：`recipe/bind.rs`（`Engine::instantiate`・`Engine::instantiate_at`）の DAG 並べ替え・途中挿入後の
-/// `NodeId` 結び付け解決、非 DFS 順の並列結び付け枝、`Moved` 検査、および E4（エディタ vs 一括）一致。
+/// `NodeId` 結び付け解決、非 DFS 順の並列結び付けブランチ、`Moved` 検査、および E4（エディタ vs 一括）一致。
 #[test]
 fn e71_instantiate_and_instantiate_at_bind_dag_recipes_correctly() {
     let engine = engine();
@@ -1791,7 +1791,7 @@ fn e71_instantiate_and_instantiate_at_bind_dag_recipes_correctly() {
     let bk_digest = render_digest(&engine, &loaded, &plain_in);
     assert_eq!(ed_digest, bk_digest);
 
-    // 2. 非 DFS 順の 2 並列結び付け枝を持つ DAG レシピ（DFS 再整列で順序が入れ替わっても未解決兄弟で落ちない）
+    // 2. 非 DFS 順の 2 並列結び付けブランチを持つ DAG レシピ（DFS 再整列で順序が入れ替わっても未解決兄弟で落ちない）
     let mut twin_g = Graph::new_single();
     twin_g.nodes = vec![
         Node {
@@ -1973,7 +1973,7 @@ fn e71_instantiate_and_instantiate_at_bind_dag_recipes_correctly() {
         other => panic!("Moved のはず: {other:?}"),
     }
 
-    // 4. base の後半だけに Fixed 入力がある場合でも、手前の背骨添字 at = 1 では
+    // 4. base の後半だけに Fixed 入力がある場合でも、手前のメインチェーン添字 at = 1 では
     //    doc::backbone_prefix と Engine::instantiate_at が Primary のみの shapes で安全に解決できる
     let mut base_with_later_fixed = base.clone();
     base_with_later_fixed.inputs.push(InputSlot {

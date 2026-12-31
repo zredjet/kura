@@ -1,9 +1,9 @@
 //! 範囲と範囲の描画の受け入れテスト（段 10。docs/editing.md §12.5・§17 の E18・E23・E24、ADR-154 (4)・(6)）。
 //!
 //! - reach_is_sound：申告した依存（Reach）の外の入力を壊しても範囲の中は同じ。加えて、範囲の描画を持つ操作は、依存の外を
-//!   無効なタイルにした入力で描いても無効なタイルを読まない（読めば誤りになる形なので、申告が小さすぎれば必ず見つかる）。
+//!   無効なタイルにした入力で描いても無効なタイルを読まない（読めばエラーになる形なので、申告が小さすぎれば必ず見つかる）。
 //! - region_equals_full_crop：選んだタイルは全体を描いたものと同じで、選ばないタイルは前の値と共有する（1・3・16 スレッド）。
-//! - render_area_matches_full：ランダムな鎖で、範囲の描画が全体の描画と同じ（依存の外を読んで全体に落ちることもない）。
+//! - render_area_matches_full：ランダムなチェーンで、範囲の描画が全体の描画と同じ（依存の外を読んで全体に落ちることもない）。
 //! - spoit_via_region・cancel_in_region_and_patch・understated_reach_never_leaks。
 
 // テストの補助関数は #[test] の外にあるので、テストと同じく unwrap などを許す（clippy.toml の allow-*-in-tests が届かない）
@@ -622,7 +622,7 @@ fn reach_is_sound() {
                     multi_port_checked += 1;
                 }
             }
-            // 2. 範囲の描画は、全入力ポートの逆写しの外（無効なタイル）をどれも読まない
+            // 2. 範囲の描画は、全入力ポートの逆写像の外（無効なタイル）をどれも読まない
             if op.region() && all_local {
                 let tiles = tiles_in(&full, &out_area, TILE);
                 let expanded_tiles = tiles_area(&full, &tiles).expand(&full.shape());
@@ -836,7 +836,7 @@ fn compile(engine: &Engine, g: &Graph, input: &Value) -> Option<Plan> {
     (plan.cost() <= 1 << 22).then_some(plan)
 }
 
-/// E18・E1：ランダムな鎖（2〜5 ノード）のランダムな範囲で、範囲の描画の有効なタイルが全体の描画と同じ。
+/// E18・E1：ランダムなチェーン（2〜5 ノード）のランダムな範囲で、範囲の描画の有効なタイルが全体の描画と同じ。
 /// 範囲の描画が依存の外を読んで全体に落ちることもない。全体に依る操作を挟んでも同じ。
 #[test]
 fn render_area_matches_full() {
@@ -891,7 +891,7 @@ fn render_area_matches_full() {
     );
 }
 
-/// E18・E64：ランダムな枝分かれ DAG（`image.blank`・`layer.blend`・ダイヤモンド共有・任意 `mask`）で、
+/// E18・E64：ランダムな分岐 DAG（`image.blank`・`layer.blend`・ダイヤモンド共有・任意 `mask`）で、
 /// `render_area` の有効なタイルが `render` とビット一致し、`fallbacks == 0` であること。
 #[test]
 fn render_area_matches_full_on_branching_dags() {
@@ -952,8 +952,8 @@ fn render_area_matches_full_on_branching_dags() {
 }
 
 /// 遠い座標の要求（段 10 の検証）：i64 の端に近い・負の大きな座標の `AreaRequest`・`ViewRequest`・`SpoitAt` で、
-/// 座標の足し算があふれない（debug のビルドで止まらない）。画像の中は全体の描画と同じで、外は拾わない。遠い矩形が混ざって
-/// 外接矩形に畳まれても（矩形が 64 を超える）、画像の中で頼んだタイルは描く。反転（Affine）と convert（Same）の鎖で。
+/// 座標の足し算があふれない（debug のビルドで止まらない）。画像の中は全体の描画と同じで、外は取得しない。遠い矩形が混ざって
+/// 外接矩形に畳まれても（矩形が 64 を超える）、画像の中で要求したタイルは描く。反転（Affine）と convert（Same）のチェーンで。
 #[test]
 fn far_requests_are_clipped_to_the_canvas() {
     let engine = engine();
@@ -1067,9 +1067,9 @@ fn far_requests_are_clipped_to_the_canvas() {
     }
 }
 
-/// 量子化した音声の出力（段 10 の検証）：範囲の描画・表示の経路も `render`・`render_cached` と同じく出力の量子化を当てる
+/// 量子化した音声の出力（段 10 の検証）：範囲の描画・表示の経路も `render`・`render_cached` と同じく出力の量子化を適用する
 /// （由来 Exact の値を量子化前のまま返さない）。ノードあり・なし（入力をそのまま量子化）、TPDF・ディザなし、キャッシュの
-/// 上限 0・1 GiB（2 回目は量子化の指紋で当たる）。
+/// 上限 0・1 GiB（2 回目は量子化の指紋で該当する）。
 #[test]
 fn quantized_outputs_match_render() {
     let engine = engine();
@@ -1153,7 +1153,7 @@ fn quantized_outputs_match_render() {
     }
 }
 
-/// E18 の続き：全体に依る操作（trim・Indexed8 への convert・塗りつぶし）を挟むと、その上流は全体で描く（逆写しが
+/// E18 の続き：全体に依る操作（trim・Indexed8 への convert・塗りつぶし）を挟むと、その上流は全体で描く（逆写像が
 /// 全体に落ちる）。下流の局所の操作は範囲だけを描く。
 #[test]
 fn global_ops_pull_the_whole_input() {
@@ -1205,7 +1205,7 @@ fn global_ops_pull_the_whole_input() {
             )
             .unwrap();
         check_region(&got.value, &full.outputs[0].value, &area).unwrap();
-        // 全体に依る操作とその上流の flip は全体。最後の flip は範囲だけ（trim は出力の大きさが中身で決まるので、
+        // 全体に依る操作とその上流の flip は全体。最後の flip は範囲だけ（trim は出力の大きさが内容で決まるので、
         // 下流も全体。後からの絞り込みは後の段）
         let (region, whole) = if op == "image.trim_alpha" {
             (0, 3)
@@ -1221,7 +1221,7 @@ fn global_ops_pull_the_whole_input() {
     }
 }
 
-/// E23：ランダムな点で 1×1 の範囲を描いて拾った色・番号は、全体を描いて paint::sample で拾ったものと同じ。
+/// E23：ランダムな点で 1×1 の範囲を描いて取得した色・番号は、全体を描いて paint::sample で取得したものと同じ。
 #[test]
 fn spoit_via_region() {
     let engine = engine();
@@ -1275,7 +1275,7 @@ fn spoit_via_region() {
 }
 
 /// E24：範囲の描画・継ぎはぎの途中で中止すると Canceled になり、キャッシュに部分の値も途中の値も残らない
-/// （そのあと当たりを照らす描画がキャッシュなしと同じ）。
+/// （そのあとヒットを照合する描画がキャッシュなしと同じ）。
 #[test]
 fn cancel_in_region_and_patch() {
     let engine = engine();
@@ -1328,7 +1328,7 @@ fn cancel_in_region_and_patch() {
                 }
                 Err(e) => panic!("{k}: {e}"),
             }
-            // 残った項目は、どれも等倍で全体を描いたもの（照らしても違わない）
+            // 残った項目は、どれも等倍で全体を描いたもの（照合しても違わない）
             let verify = RenderOptions {
                 digests: true,
                 verify_hits: true,
@@ -1503,7 +1503,7 @@ impl Op for UnderShiftRegion {
     }
 }
 
-/// 由来 Exact だけを使う約束と無効なタイルの見張り（docs/editing.md §12.3・§12.5）：依存をわざと小さく申告する操作が
+/// 由来 Exact だけを使う規約と無効なタイルの監視（docs/editing.md §12.3・§12.5）：依存をわざと小さく申告する操作が
 /// あっても、範囲の描画は無効なタイルを読んだことを見つけて全体で描き直す。継ぎはぎの値（前の値を使う）は古いタイルを
 /// 残しうるが、キャッシュ・スポイト・解析には漏れず、`render_cached`・スポイト・解析は `render` と同じ。
 #[test]

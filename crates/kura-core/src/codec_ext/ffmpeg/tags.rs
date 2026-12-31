@@ -2,11 +2,11 @@
 //!
 //! 規則は固定の段の読み取り（kura-engine の `codec/common.rs` の `KNOWN_TAGS`・`comment_name`・`meta_from_tags`、WAV の
 //! INFO、AIFF の NAME・AUTH）と同じにする。kura-engine はその表を公開していないので、ここに同じ表を持つ（公開されたら
-//! 置き換える）。ffmpeg は読むときに名前を一般の名前に直すので、その分を戻してから照らす：
+//! 置き換える）。ffmpeg は読むときに名前を一般の名前に変換するので、その部分を戻してから照合する：
 //!
 //! - Vorbis コメント（Ogg の Opus・FLAC・Speex）：ffmpeg は ALBUMARTIST → `album_artist`、TRACKNUMBER → `track`、
-//!   DISCNUMBER → `disc`、DESCRIPTION → `comment` に直す（ほかの名前は元の大文字小文字のまま）。前の 3 つは元の名前に戻し、
-//!   知らない名前は `vorbis:<大文字の名前>` で運ぶ（Vorbis コメントとして書ける名前だけ）。同じ名前の複数の値は、ffmpeg が
+//!   DISCNUMBER → `disc`、DESCRIPTION → `comment` に変換する（ほかの名前は元の大文字小文字のまま）。前の 3 つは元の名前に戻し、
+//!   未知の名前は `vorbis:<大文字の名前>` で運ぶ（Vorbis コメントとして書ける名前だけ）。同じ名前の複数の値は、ffmpeg が
 //!   `;` でつないで 1 つにする（固定の段は最初の値だけ。ここは ffmpeg が渡したまま）。
 //! - WAV の INFO：ffmpeg は ISFT を `encoder` にする（固定の段は `software`）。AIFF の AUTH は `author`（固定の段は
 //!   `artist`）。
@@ -34,17 +34,17 @@ const KNOWN: [(&str, &str, &[&str]); 7] = [
     ("copyright", "COPYRIGHT", &[]),
 ];
 
-/// ffmpeg が Vorbis コメントの名前を直したものを元に戻す（`ff_vorbiscomment_metadata_conv` の逆）。
+/// ffmpeg が Vorbis コメントの名前を修正したものを元に戻す（`ff_vorbiscomment_metadata_conv` の逆）。
 const VORBIS_BACK: [(&str, &str); 3] = [
     ("album_artist", "ALBUMARTIST"),
     ("track", "TRACKNUMBER"),
     ("disc", "DISCNUMBER"),
 ];
 
-/// どの入れ物のタグか（名前の扱いが違う）。
+/// どのコンテナのタグか（名前の扱いが違う）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TagStyle {
-    /// Vorbis コメント（Ogg）。知らない名前も `vorbis:<KEY>` で運ぶ。
+    /// Vorbis コメント（Ogg）。未知の名前も `vorbis:<KEY>` で運ぶ。
     Vorbis,
     /// WAV の INFO（ffmpeg の `encoder` は固定の段の `software`）。
     Wav,
@@ -95,7 +95,7 @@ fn name_of(key: &str, style: TagStyle) -> Option<Name> {
         .then(|| Name::Tag(format!("vorbis:{upper}")))
 }
 
-/// タグの列（ファイルの順）をメタデータにする。`frames` は音声の長さ（ループ点の確かめ）。
+/// タグの列（ファイルの順）をメタデータにする。`frames` は音声の長さ（ループ点の確認）。
 pub fn meta_from_tags(
     raw: &[(String, String)],
     frames: u64,

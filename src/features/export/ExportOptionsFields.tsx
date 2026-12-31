@@ -57,8 +57,8 @@ const PREVIEW_DELAY_MS = 300;
 /**
  * 名前の規則（テンプレート・書き方・ASCII）と形式（画像・音声）と JSON の欄（書き出しのシートと持ち出しの設定で共有。M15
  * 段 6）。値は打つたびに渡し（すぐ書き出し・保存しても打った値が入る。変換中は確定してから）、見本は少し待ってから作り直す。
- * `entries` があれば下に名前の見本（書き出しのジョブと同じ並び・番号・ユニットのフォルダ。先頭の数件と件数。形式を変える
- * ものは印）を出し、テンプレートが読めなければ理由を出す。
+ * `entries` があれば下に名前のプレビュー（書き出しのジョブと同じ並び・番号・ユニットのフォルダ。先頭の数件と件数。形式を変える
+ * ものはマーク）を出し、テンプレートが読めなければ理由を出す。
  */
 export function ExportOptionsFields({
   value,
@@ -71,9 +71,9 @@ export function ExportOptionsFields({
   value: ExportPresetDto;
   onChange: (value: ExportPresetDto) => void;
   formats: ExportFormatsDto | null;
-  /** 名前の見本に使う一覧の ID（ユニットは印付き。空なら見本を出さない）。 */
+  /** 名前のプレビューに使う一覧の ID（ユニットはマーク付き。空なら見本を出さない）。 */
   entries: readonly number[];
-  /** 書き出す件数が分かったら知らせる（見本と同じ数え方）。 */
+  /** 書き出す件数が分かったら通知する（見本と同じ数え方）。 */
   onTotal?: (total: number) => void;
   /** JSON を添えるかの欄を出すか。 */
   manifest?: boolean;

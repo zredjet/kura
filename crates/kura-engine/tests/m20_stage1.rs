@@ -7,8 +7,8 @@
 //! - `PortSpec.optional`：末尾連続のみの登録表検証、任意マスク省略／接続、`Gray8`/`Gray16` 以外拒否。
 //! - `layer.blend` v1：出力形式昇格表（不透明 `base` 維持）、独立 `u128` 参照式とのビット完全一致、不透明黒 `Tile::Zero`
 //!   の非短絡、任意オフセット（最大 4 タイル重なり）での `base` タイル `Arc` ゼロコピー共有短絡、メタデータ引き継ぎ。
-//! - 多入力ノードの `!node.enabled` パススルー：`top`/`mask` 枝を繋いだ `layer.blend(enabled = false)` を
-//!   `render` / `render_cached` / `render_area` / `estimate` の全経路で正しく描き、`render_area` で未使用枝を飛ばすこと。
+//! - 多入力ノードの `!node.enabled` パススルー：`top`/`mask` ブランチを繋いだ `layer.blend(enabled = false)` を
+//!   `render` / `render_cached` / `render_area` / `estimate` の全経路で正しく描き、`render_area` で未使用枝をスキップすること。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -392,7 +392,7 @@ fn image_blank_validation_disabled_rejection_and_space_chain() {
     assert_eq!(plan0.space_chain(OutputId(0)), None);
     assert_eq!(plan0.time_chain(OutputId(0)), None);
 
-    // 枝側に image.blank を置き、背骨（入力 0）を layer.blend の port 0 に繋いだ文書では背骨の space_chain が取れる
+    // ブランチ側に image.blank を置き、メインチェーン（入力 0）を layer.blend の port 0 に繋いだ文書ではメインチェーンの space_chain が取れる
     let mut dag = Graph::new_single();
     dag.nodes.push(Node {
         id: NodeId(1),
@@ -878,7 +878,7 @@ fn layer_blend_tile_zero_copy_short_circuit_and_metadata() {
     }
 }
 
-/// E63-7：多入力ノードの `!node.enabled` パススルー：`top` 枝と `mask` 枝を持つ `layer.blend(enabled = false)` を
+/// E63-7：多入力ノードの `!node.enabled` パススルー：`top` ブランチと `mask` ブランチを持つ `layer.blend(enabled = false)` を
 /// `render`・`render_cached`・`render_area`・`estimate` で正しく描き、`render_area` で未使用枝を評価しないこと。
 #[test]
 fn disabled_layer_blend_skips_side_branches_across_all_executors() {
@@ -900,7 +900,7 @@ fn disabled_layer_blend_skips_side_branches_across_all_executors() {
             decode: DecodeOptions::default(),
         }],
         nodes: vec![
-            // 背骨上流の操作（入力 0 の変換）
+            // メインチェーン上流の操作（入力 0 の変換）
             Node {
                 id: NodeId(1),
                 op: "image.flip".into(),
@@ -911,7 +911,7 @@ fn disabled_layer_blend_skips_side_branches_across_all_executors() {
                 enabled: true,
                 meta: None,
             },
-            // top 枝（image.blank → image.flip）
+            // top ブランチ（image.blank → image.flip）
             Node {
                 id: NodeId(2),
                 op: "image.blank".into(),
@@ -932,7 +932,7 @@ fn disabled_layer_blend_skips_side_branches_across_all_executors() {
                 enabled: true,
                 meta: None,
             },
-            // mask 枝（image.blank）
+            // mask ブランチ（image.blank）
             Node {
                 id: NodeId(4),
                 op: "image.blank".into(),
@@ -970,7 +970,7 @@ fn disabled_layer_blend_skips_side_branches_across_all_executors() {
         working_color_space: None,
     };
 
-    // 期待値：背骨の Node(1) だけ
+    // 期待値：メインチェーンの Node(1) だけ
     let mut g_want = Graph::new_single();
     g_want
         .push_linear("image.flip", 1, json!({ "axis": "horizontal" }), 0)
@@ -1011,7 +1011,7 @@ fn disabled_layer_blend_skips_side_branches_across_all_executors() {
         .unwrap();
     assert_eq!(r_warm.outputs[0].digest, Some(want.outputs[0].digest));
 
-    // 3. render_area（部分矩形・全体）：top/mask 枝（Node 2, 3, 4）を飛ばしても Internal エラーにならず一致
+    // 3. render_area（部分矩形・全体）：top/mask ブランチ（Node 2, 3, 4）をスキップしても Internal エラーにならず一致
     let mut area_cache = NodeCache::new(1 << 30);
     let rect = IRect::new(10, 20, 64, 48);
     let r_area = engine
@@ -1029,7 +1029,7 @@ fn disabled_layer_blend_skips_side_branches_across_all_executors() {
         .unwrap();
     assert!(
         r_area.stats.skipped >= 3,
-        "未使用の top・mask 枝（3 ノード）が飛ばされること: {:?}",
+        "未使用の top・mask ブランチ（3 ノード）がスキップされること: {:?}",
         r_area.stats
     );
     let mut got_buf = vec![0u8; 64 * 48 * 3];

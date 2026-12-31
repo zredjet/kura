@@ -255,7 +255,7 @@ function job(over: Partial<JobDto> = {}): JobDto {
 
 const flush = () => act(() => new Promise((r) => setTimeout(r, 0)));
 
-/** 保存を積んだ結果（ジョブ 9、頭 2 を保存している）。 */
+/** 保存を投入した結果（ジョブ 9、先頭 2 を保存している）。 */
 function started() {
   return {
     job: 9,
@@ -266,7 +266,7 @@ function started() {
   };
 }
 
-/** 音声の保存を積んだ結果（`edit_save` の保存の前後の長さ。[フレーム, レート]）。 */
+/** 音声の保存を投入した結果（`edit_save` の保存の前後の長さ。[フレーム, レート]）。 */
 function savingLengths(before: [number, number], after: [number, number]) {
   vi.mocked(saveEdit).mockResolvedValue({
     ...started(),
@@ -298,7 +298,7 @@ function event(
   };
 }
 
-/** Rust が保存の終わりを見たあとの取り直し（保存の印が付き、知らせ「保存しました」）。 */
+/** Rust が保存の終わりを見たあとの取り直し（保存のマークが付き、知らせ「保存しました」）。 */
 function savedRefresh(notices = ['保存しました']) {
   vi.mocked(viewEdit).mockResolvedValue(
     result({
@@ -331,7 +331,7 @@ function audioItem(over: Partial<ItemSummaryDto> = {}): ItemSummaryDto {
 }
 
 /**
- * 音声のアイテムを未保存で開く。核の保存の流れ（保存を積む・形式のシート・大きさの確かめ）だけを見るので、表示は画像の
+ * 音声のアイテムを未保存で開く。カーネルの保存の流れ（保存を投入する・形式のシート・大きさの確認）だけを見るので、表示は画像の
  * アダプタで受け、種類だけを音声にする（音声の表示の流れは `audio/audioStore.test.ts`）。
  */
 async function openAudioDirty(over: Partial<ItemSummaryDto> = {}, originalFormat?: string) {
@@ -404,13 +404,13 @@ afterEach(async () => {
 });
 
 describe('保存（上書き）', () => {
-  it('保存のジョブを積み、進捗を持ち、終わったら取り直して保存の印（Rust の「保存しました」）', async () => {
+  it('保存のジョブを投入し、進捗を持ち、終わったら取り直して保存のマーク（Rust の「保存しました」）', async () => {
     await openDirty();
     requestSave();
     await flush();
     expect(saveEdit).toHaveBeenCalledWith('aa01', { type: 'overwrite' }, null);
     expect(useEditorStore.getState().save).toMatchObject({ job: 9, mode: 'overwrite', rev: 2 });
-    // 保存している頭のままなら、閉じても保存は続くので「未保存」ではない
+    // 保存しているヘッドのままなら、閉じても保存は続くので「未保存」ではない
     act(() => onEditorJob(event('running', { progress: 0.5 })));
     expect(useEditorStore.getState().save?.progress).toBe(0.5);
 
@@ -423,7 +423,7 @@ describe('保存（上書き）', () => {
     expect(useNoticeStore.getState().message).toBe('保存しました');
   });
 
-  it('中身が変わらなければ「版だけを足しました」', async () => {
+  it('内容が変わらなければ「バージョンだけを追加しました」', async () => {
     await openDirty();
     requestSave();
     await flush();
@@ -433,20 +433,20 @@ describe('保存（上書き）', () => {
     expect(useNoticeStore.getState().message).toBe(t.unchanged);
   });
 
-  it('ほかのジョブのイベントは見ない。保存が待っている間に積むと Busy の知らせ', async () => {
+  it('ほかのジョブのイベントは見ない。保存が待っている間に投入すると Busy の知らせ', async () => {
     await openDirty();
     requestSave();
     await flush();
     act(() => onEditorJob({ ...event('done'), id: 10 }));
     act(() => onEditorJob({ ...event('done'), kind: 'import' }));
     expect(useEditorStore.getState().save?.job).toBe(9);
-    // ボタンのほかに ⌘S を押しても、2 本目は積まない
+    // ボタンのほかに ⌘S を押しても、2 本目は投入しない
     requestSave();
     expect(saveEdit).toHaveBeenCalledTimes(1);
     expect(useNoticeStore.getState().message).toBe(t.saveBusy);
   });
 
-  it('Rust が保存を断ったら（Busy）知らせだけ、ほかはシート', async () => {
+  it('Rust が保存を拒否したら（Busy）知らせだけ、ほかはシート', async () => {
     await openDirty();
     vi.mocked(saveEdit).mockRejectedValueOnce(
       new IpcError({ code: 'Busy', message: '待っています' }),
@@ -457,7 +457,7 @@ describe('保存（上書き）', () => {
     expect(useEditorStore.getState().sheet).toBeNull();
 
     vi.mocked(saveEdit).mockRejectedValueOnce(
-      new IpcError({ code: 'Conflict', message: '版に戻したので開き直してください' }),
+      new IpcError({ code: 'Conflict', message: 'バージョンに戻したので開き直してください' }),
     );
     requestSave();
     await flush();
@@ -482,11 +482,11 @@ describe('保存（上書き）', () => {
     expect(useEditorStore.getState().sheet).toBeNull();
   });
 
-  it('保存の間に手を足して閉じようとし、ジョブが失敗したら、失敗のシートに替え、閉じるのを待つ呼び手に false を返す', async () => {
+  it('保存の間に編集操作を足して閉じようとし、ジョブが失敗したら、失敗のシートに替え、閉じるのを待つ呼び出し側に false を返す', async () => {
     await openDirty();
     requestSave();
     await flush();
-    // 保存を積んだあとに手を足した（保存の rev より先の頭）：閉じると未保存のシート
+    // 保存を投入したあとに編集操作を足した（保存の rev より先の先頭）：閉じると未保存のシート
     const status = useEditorStore.getState().status;
     if (!status) throw new Error('状態がない');
     useEditorStore.setState({ status: { ...status, head: status.head + 1 } });
@@ -522,13 +522,13 @@ describe('保存（上書き）', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(t.saveFailures.TooLarge ?? '');
     act(() =>
       useEditorStore.setState({
-        sheet: { kind: 'saveFailed', mode: 'revert', code: 'Conflict', message: '同じ中身' },
+        sheet: { kind: 'saveFailed', mode: 'revert', code: 'Conflict', message: '同じ内容' },
       }),
     );
     expect(screen.getByRole('alert')).toHaveTextContent(t.revertConflictHint);
   });
 
-  it('警告があるときだけ確認のシートに警告を並べ、「保存」で積む', async () => {
+  it('警告があるときだけ確認のシートに警告を並べ、「保存」で投入する', async () => {
     await openDirty();
     act(() =>
       useEditorStore.setState({
@@ -555,7 +555,7 @@ describe('保存（上書き）', () => {
     expect(saveEdit).toHaveBeenCalledWith('aa01', { type: 'overwrite' }, null);
   });
 
-  it('最初の段から進まなければ「エディタを閉じると進みます」を出し、状態を取り直す（駐車ならキャッシュを空にする）', async () => {
+  it('最初の段から進まなければ「エディタを閉じると進みます」を出し、状態を取り直す（待機ならキャッシュを空にする）', async () => {
     await openDirty();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     requestSave();
@@ -586,7 +586,7 @@ describe('書けない形式（FormatUnavailable）', () => {
     ).toBeNull();
   });
 
-  it('保存が断られたら書ける形式を読んで選ぶシートを出し、［保存］で選んだ形式を渡して積む（画像は PNG が既定）', async () => {
+  it('保存が拒否されたら書ける形式を読んで選ぶシートを出し、［保存］で選んだ形式を渡して投入する（画像は PNG が既定）', async () => {
     await openDirty();
     // 出力の形式を WebP にしてあるが、この環境では書けない
     act(() =>
@@ -644,7 +644,7 @@ describe('書けない形式（FormatUnavailable）', () => {
     expect(useEditorStore.getState().save).toMatchObject({ job: 9, mode: 'overwrite' });
   });
 
-  it('音声：MP3 は ffmpeg が要る印で、既定は Ogg Vorbis。選んだ形式で失うものを出し、別名で保存も同じ向きで積み直す', async () => {
+  it('音声：MP3 は ffmpeg が要るマークで、既定は Ogg Vorbis。選んだ形式で失うものを出し、別名で保存も同じ向きで再投入する', async () => {
     await openAudioDirty({ ext: 'mp3' });
     vi.mocked(saveEdit).mockRejectedValueOnce(formatUnavailable());
     vi.mocked(listEditFormats).mockResolvedValue({
@@ -688,30 +688,30 @@ describe('書けない形式（FormatUnavailable）', () => {
       { type: 'to', format: 'ogg' },
     );
 
-    // 別名で保存が断られたら、同じ名前の別名で積み直す
+    // 別名で保存が拒否されたら、同じ名前の別名で再投入する
     act(() => {
       useJobsStore.getState().apply(event('done'));
       useEditorStore.setState({ save: null, status: status() });
     });
     vi.mocked(saveEdit).mockRejectedValueOnce(formatUnavailable());
-    act(() => submitSaveAs('写し'));
+    act(() => submitSaveAs('コピー'));
     await flush();
     expect(useEditorStore.getState().sheet).toMatchObject({
       kind: 'format',
-      mode: { type: 'saveAs', title: '写し', stem: '写し' },
+      mode: { type: 'saveAs', title: 'コピー', stem: 'コピー' },
     });
     fireEvent.click(screen.getByRole('button', { name: t.save }));
     await flush();
     expect(saveEdit).toHaveBeenLastCalledWith(
       'aa01',
-      { type: 'saveAs', title: '写し', stem: '写し' },
+      { type: 'saveAs', title: 'コピー', stem: 'コピー' },
       { type: 'to', format: 'ogg' },
     );
-    expect(useEditorStore.getState().save).toMatchObject({ mode: 'saveAs', title: '写し' });
+    expect(useEditorStore.getState().save).toMatchObject({ mode: 'saveAs', title: 'コピー' });
   });
 
   it('MP3 に書けない理由が形（96 kHz・3 チャンネル以上など）なら、ffmpeg の案内を出さずに形の理由を言う', async () => {
-    // ffmpeg はある（MP3 の書き手は組にある）が、今の出力の形が MP3 で書けない
+    // ffmpeg はある（MP3 のライターは組にある）が、今の出力の形が MP3 で書けない
     await openAudioDirty({ ext: 'mp3' });
     vi.mocked(saveEdit).mockRejectedValueOnce(formatUnavailable());
     vi.mocked(listEditFormats).mockResolvedValue({
@@ -782,7 +782,7 @@ describe('書けない形式（FormatUnavailable）', () => {
     expect(useEditorStore.getState().phase).toBe('closed');
   });
 
-  it('「元と同じ」の保存が断られたら、Rust の解いた形式（元の MP3）を出す（今の拡張子の WAV ではない）', async () => {
+  it('「元と同じ」の保存が拒否されたら、Rust の解いた形式（元の MP3）を出す（今の拡張子の WAV ではない）', async () => {
     // MP3 の元を WAV で保存したあと（今の拡張子は wav）、出力を「元と同じ」に戻して保存する
     await openAudioDirty({ ext: 'wav' }, 'mp3');
     vi.mocked(saveEdit).mockRejectedValueOnce(formatUnavailable());
@@ -817,7 +817,7 @@ describe('書けない形式（FormatUnavailable）', () => {
     );
   });
 
-  it('⌘S の応え待ちに閉じる要求が来たら、形式を選ぶシートが閉じる要求を引き継ぐ：［保存］なら保存し終えてから閉じ、［キャンセル］なら閉じない', async () => {
+  it('⌘S の応答待ちに閉じる要求が来たら、形式を選ぶシートが閉じる要求を引き継ぐ：［保存］なら保存し終えてから閉じ、［キャンセル］なら閉じない', async () => {
     await openAudioDirty({ ext: 'mp3' });
     vi.mocked(listEditFormats).mockResolvedValue({
       formats: AUDIO_ROWS,
@@ -862,7 +862,7 @@ describe('書けない形式（FormatUnavailable）', () => {
     expect(closed).toBe(true);
     expect(useEditorStore.getState().phase).toBe('closed');
 
-    // ［キャンセル］：閉じるのを待つ呼び手に false を返す
+    // ［キャンセル］：閉じるのを待つ呼び出し側に false を返す
     await openAudioDirty({ ext: 'mp3' });
     closed = null;
     pendingSave();
@@ -881,7 +881,7 @@ describe('書けない形式（FormatUnavailable）', () => {
     expect(useEditorStore.getState().sheet).toBeNull();
   });
 
-  it('⌘S の応え待ちに閉じる要求が来て保存が断られたら（保存できませんでした）、閉じるのを待つ呼び手に false を返す', async () => {
+  it('⌘S の応答待ちに閉じる要求が来て保存が拒否されたら（保存できませんでした）、閉じるのを待つ呼び出し側に false を返す', async () => {
     await openAudioDirty({ ext: 'mp3' });
     let reject: (error: unknown) => void = () => undefined;
     vi.mocked(saveEdit).mockImplementationOnce(
@@ -898,7 +898,9 @@ describe('書けない形式（FormatUnavailable）', () => {
     });
     expect(useEditorStore.getState().sheet).toMatchObject({ kind: 'unsaved' });
     await act(async () =>
-      reject(new IpcError({ code: 'Conflict', message: '版に戻したので開き直してください' })),
+      reject(
+        new IpcError({ code: 'Conflict', message: 'バージョンに戻したので開き直してください' }),
+      ),
     );
     await flush();
     expect(useEditorStore.getState().sheet).toMatchObject({ kind: 'saveFailed', code: 'Conflict' });
@@ -986,7 +988,7 @@ describe('出力の形式の行：この環境で書けない形式（M13 段 7�
     expect(screen.queryByText(t.formatUnavailableBody('MP3'))).toBeNull();
   });
 
-  describe('手のあと（出力の形が変わる）', () => {
+  describe('編集操作のあと（出力の形が変わる）', () => {
     /** 開いたときの一覧（ffmpeg はあるが、今の形は MP3 に書けない。`mp3` が書けるかだけが変わる）。 */
     const rowsWith = (mp3: boolean) => ({
       formats: AUDIO_ROWS.map((r) =>
@@ -1058,7 +1060,7 @@ describe('出力の形式の行：この環境で書けない形式（M13 段 7�
       expect(mp3Option('WebP')).toBeEnabled();
     });
 
-    it('連打：最新の頼みの応えだけを使い、古い応えは後から届いても捨てる', async () => {
+    it('連打：最新の要求の応答だけを使い、古い応答は後から届いても捨てる', async () => {
       answerWith(false);
       await openAudioDirty({ ext: 'wav' });
       const answers: ((mp3: boolean) => void)[] = [];
@@ -1068,16 +1070,16 @@ describe('出力の形式の行：この環境で書けない形式（M13 段 7�
       await hand();
       await hand();
       expect(answers).toHaveLength(2);
-      // 新しい頼みの応えが先に届く
+      // 新しい要求の応答が先に届く
       answers[1]?.(true);
       await flush();
       expect(mp3Row()).toBe(true);
-      // 古い頼みの応えが後から届いても使わない
+      // 古い要求の応答が後から届いても使わない
       answers[0]?.(false);
       await flush();
       expect(mp3Row()).toBe(true);
 
-      // 古い頼みの応えが先に届いても使わない（新しい応えを待つ）
+      // 古い要求の応答が先に届いても使わない（新しい応答を待つ）
       await hand();
       await hand();
       answers[2]?.(false);
@@ -1088,7 +1090,7 @@ describe('出力の形式の行：この環境で書けない形式（M13 段 7�
       expect(mp3Row()).toBe(false);
     });
 
-    it('応えを待っても手を止めない：読み直しの応えが届く前に次の手を送る', async () => {
+    it('応答を待っても操作を止めない：読み直しの応答が届く前に次の編集操作を送る', async () => {
       answerWith(false);
       await openAudioDirty({ ext: 'wav' });
       vi.mocked(listEditFormats).mockImplementation(() => new Promise(() => undefined));
@@ -1114,7 +1116,7 @@ describe('出力の形式の行：この環境で書けない形式（M13 段 7�
       expect(mp3Row()).toBe(true);
     });
 
-    it('続けて手を送っている間は読まず、最後の結果のあとに読む（手と競らない）', async () => {
+    it('続けて編集操作を送っている間は読まず、最後の結果のあとに読む（編集操作と競らない）', async () => {
       answerWith(false);
       await openAudioDirty({ ext: 'wav' });
       const release: (() => void)[] = [];
@@ -1129,7 +1131,7 @@ describe('出力の形式の行：この環境で書けない形式（M13 段 7�
         pushEditorSteps([{ type: 'undo' }]);
       });
       await flush();
-      // 1 つ目の結果：ためた手が残っているので読まない
+      // 1 つ目の結果：ためた編集操作が残っているので読まない
       release[0]?.();
       await flush();
       expect(listEditFormats).toHaveBeenCalledTimes(1);
@@ -1141,7 +1143,7 @@ describe('出力の形式の行：この環境で書けない形式（M13 段 7�
       expect(mp3Row()).toBe(true);
     });
 
-    it('最後の手が届かなかったら、確かめ直すために読む', async () => {
+    it('最後の編集操作が届かなかったら、再確認するために読む', async () => {
       answerWith(false);
       await openAudioDirty({ ext: 'wav' });
       vi.mocked(stepEdit).mockRejectedValueOnce(new IpcError({ code: 'Internal', message: 'x' }));
@@ -1154,7 +1156,7 @@ describe('出力の形式の行：この環境で書けない形式（M13 段 7�
       expect(mp3Row()).toBe(true);
     });
 
-    it('読めなければ今の行のまま。同じ中身なら行を差し替えない（再描画しない）', async () => {
+    it('読めなければ今の行のまま。同じ内容なら行を差し替えない（再描画しない）', async () => {
       answerWith(false);
       await openAudioDirty({ ext: 'wav' });
       const rows = useEditorStore.getState().writableFormats;
@@ -1169,7 +1171,7 @@ describe('出力の形式の行：この環境で書けない形式（M13 段 7�
       expect(useEditorStore.getState().writableFormats).toBe(rows);
     });
 
-    it('エディタが替わったあとに届いた応えは使わない', async () => {
+    it('エディタが替わったあとに届いた応答は使わない', async () => {
       answerWith(false);
       await openAudioDirty({ ext: 'wav' });
       let answer: (v: Awaited<ReturnType<typeof listEditFormats>>) => void = () => undefined;
@@ -1205,7 +1207,7 @@ describe('出力の形式の行：この環境で書けない形式（M13 段 7�
 });
 
 describe('別名で保存', () => {
-  it('名前のシートで積み、同じ中身のアイテムがあれば（existing）それを示してそこへ移れる', async () => {
+  it('名前のシートで投入し、同じ内容のアイテムがあれば（existing）それを示してそこへ移れる', async () => {
     await openDirty();
     render(<EditorSheets />);
     act(() => openSaveAs());
@@ -1314,8 +1316,8 @@ describe('未保存で閉じる', () => {
 
 describe('シートを出している間の閉じる要求', () => {
   /**
-   * 窓を閉じる・ライブラリを切り替える・‹ の閉じる要求を順に送り、どれも false で、シート（同じもの）とエディタが残る
-   * ことを確かめる。
+   * ウインドウを閉じる・ライブラリを切り替える・‹ の閉じる要求を順に送り、どれも false で、シート（同じもの）とエディタが残る
+   * ことを確認する。
    */
   async function expectRefused(): Promise<void> {
     const before = useEditorStore.getState().sheet;
@@ -1333,7 +1335,7 @@ describe('シートを出している間の閉じる要求', () => {
     expect(closeEdit).not.toHaveBeenCalled();
   }
 
-  it('未保存のシート：閉じる要求を受けず、前の呼び手を待たせたまま。［保存］でもとの要求どおり保存し終えてから閉じる', async () => {
+  it('未保存のシート：閉じる要求を受けず、前の呼び出し側を待たせたまま。［保存］でもとの要求どおり保存し終えてから閉じる', async () => {
     await openDirty();
     render(<EditorSheets />);
     let closed: boolean | null = null;
@@ -1445,7 +1447,7 @@ describe('シートを出している間の閉じる要求', () => {
     await openDirty();
     render(<EditorSheets />);
     vi.mocked(saveEdit).mockRejectedValueOnce(
-      new IpcError({ code: 'Conflict', message: '版に戻したので開き直してください' }),
+      new IpcError({ code: 'Conflict', message: 'バージョンに戻したので開き直してください' }),
     );
     requestSave();
     await flush();
@@ -1467,7 +1469,7 @@ describe('シートを出している間の閉じる要求', () => {
     await expectRefused();
   });
 
-  it('保存していない変更がなくても、元に戻す・版の一覧・版に戻すのシートの間は閉じない', async () => {
+  it('保存していない変更がなくても、元に戻す・バージョンの一覧・バージョンに戻すのシートの間は閉じない', async () => {
     vi.mocked(openEdit).mockResolvedValue(opened({}, { status: status({ dirty: false }) }));
     await act(() => openEditor(item()));
     await flush();
@@ -1487,7 +1489,7 @@ describe('シートを出している間の閉じる要求', () => {
 });
 
 describe('保存していない変更がないとき', () => {
-  it('⌘S・ファイル › 保存は積まない（元の形式に書けなければ形式を変えて積む）', async () => {
+  it('⌘S・ファイル › 保存は投入しない（元の形式に書けなければ形式を変えて投入する）', async () => {
     vi.mocked(openEdit).mockResolvedValue(opened({}, { status: status({ dirty: false }) }));
     await act(() => openEditor(item()));
     await flush();
@@ -1506,8 +1508,8 @@ describe('保存していない変更がないとき', () => {
   });
 });
 
-describe('応えの来ていない手', () => {
-  it('送った・ためた手も未保存に数え、聞かずに閉じない（ためた手を捨てない）', async () => {
+describe('応答の来ていない編集操作', () => {
+  it('送った・ためた編集操作も未保存に数え、聞かずに閉じない（ためた編集操作を捨てない）', async () => {
     vi.mocked(openEdit).mockResolvedValue(opened({}, { status: status({ dirty: false }) }));
     await act(() => openEditor(item()));
     await flush();
@@ -1527,7 +1529,7 @@ describe('応えの来ていない手', () => {
     expect(stepEdit).toHaveBeenCalledTimes(1);
   });
 
-  it('保存は、応えの来ていない手の結果を待ってから積む', async () => {
+  it('保存は、応答の来ていない編集操作の結果を待ってから投入する', async () => {
     await openDirty();
     let answer: ((r: EditStepResultDto) => void) | null = null;
     vi.mocked(stepEdit).mockImplementationOnce(
@@ -1552,10 +1554,10 @@ describe('応えの来ていない手', () => {
 });
 
 describe('閉じる流れの順番', () => {
-  it('［保存しない］は下書きを捨て終えてから閉じたことにする（窓を壊す・ライブラリを替える前に）', async () => {
+  it('［保存しない］は下書きを捨て終えてから閉じたことにする（ウインドウを壊す・ライブラリを替える前に）', async () => {
     await openDirty();
     const order: string[] = [];
-    // edit_close の応えは遅れて届く（そのあとに下書きを捨てる）
+    // edit_close の応答は遅れて届く（そのあとに下書きを捨てる）
     vi.mocked(closeEdit).mockImplementation(async () => {
       order.push('close');
       await new Promise((r) => setTimeout(r, 0));
@@ -1573,7 +1575,7 @@ describe('閉じる流れの順番', () => {
     expect(order).toEqual(['close', 'discard', 'settled']);
   });
 
-  it('［保存］のあと、保存の間に描いた分があれば閉じずにもう一度聞く', async () => {
+  it('［保存］のあと、保存の間に描いた部分があれば閉じずにもう一度聞く', async () => {
     await openDirty();
     let closed: boolean | null = null;
     act(() => {
@@ -1582,7 +1584,7 @@ describe('閉じる流れの順番', () => {
     act(() => answerUnsaved('save'));
     await flush();
     expect(saveEdit).toHaveBeenCalledTimes(1);
-    // 保存したのは頭 2。保存の間に頭 3 まで進んだ
+    // 保存したのは先頭 2。保存の間に先頭 3 まで進んだ
     vi.mocked(viewEdit).mockResolvedValue(
       result({
         status: status({ rev: 3, head: 3, dirty: true, saving: null }),
@@ -1603,7 +1605,7 @@ describe('閉じる流れの順番', () => {
 });
 
 describe('閉じたあとに終わる保存', () => {
-  it('保存の途中で閉じても、終わったら一覧を読み直して知らせる。失敗も知らせる', async () => {
+  it('保存の途中で閉じても、終わったら一覧を読み直して通知する。失敗も通知する', async () => {
     vi.mocked(saveEdit).mockResolvedValue({
       ...started(),
       job: 21,
@@ -1612,7 +1614,7 @@ describe('閉じたあとに終わる保存', () => {
     await openDirty();
     requestSave();
     await flush();
-    // 今の頭を保存している途中なので聞かずに閉じる（保存は続く）
+    // 今のヘッドを保存している途中なので聞かずに閉じる（保存は続く）
     await act(() => requestCloseEditor());
     expect(useEditorStore.getState().phase).toBe('closed');
     act(() =>
@@ -1639,7 +1641,7 @@ describe('閉じたあとに終わる保存', () => {
 });
 
 describe('保存の一時停止・再開・中止', () => {
-  /** 上書きの保存を積み、途中まで進める。 */
+  /** 上書きの保存を投入し、途中まで進める。 */
   async function saving(progress = 0.42) {
     await openDirty();
     requestSave();
@@ -1647,7 +1649,7 @@ describe('保存の一時停止・再開・中止', () => {
     act(() => onEditorJob(event('running', { progress })));
   }
 
-  it('積んだ保存はカプセルが読む表にも載る（名前・向き）', async () => {
+  it('投入した保存はカプセルが読む表にも載る（名前・向き）', async () => {
     await saving();
     expect(useJobsStore.getState().saves[9]).toMatchObject({
       itemId: 7,
@@ -1665,7 +1667,7 @@ describe('保存の一時停止・再開・中止', () => {
     expect(useJobsStore.getState().saves[9]).toMatchObject({ mode: 'saveAs', newTitle: '夕方' });
   });
 
-  it('一時停止：進捗はそのまま（イベントが進捗を持たなくても）。再開は頭から', async () => {
+  it('一時停止：進捗はそのまま（イベントが進捗を持たなくても）。再開は先頭から', async () => {
     await saving();
     act(() => onEditorJob(event('paused')));
     expect(useEditorStore.getState().save).toMatchObject({ state: 'paused', progress: 0.42 });
@@ -1684,7 +1686,7 @@ describe('保存の一時停止・再開・中止', () => {
     expect(useJobsStore.getState().saves[9]).toMatchObject({ state: 'paused', progress: 0.7 });
   });
 
-  it('一時停止の間は「エディタを閉じると進みます」を出さない。再開したら見張り直す', async () => {
+  it('一時停止の間は「エディタを閉じると進みます」を出さない。再開したら再監視する', async () => {
     await openDirty();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     requestSave();
@@ -1702,7 +1704,7 @@ describe('保存の一時停止・再開・中止', () => {
     expect(useEditorStore.getState().save?.slow).toBe(false);
   });
 
-  it('一時停止の間の ⌘S・別名で保存…は積まず、再開か中止を促す', async () => {
+  it('一時停止の間の ⌘S・別名で保存…は投入せず、再開か中止を促す', async () => {
     await saving();
     act(() => onEditorJob(event('paused')));
     vi.mocked(saveEdit).mockClear();
@@ -1716,7 +1718,7 @@ describe('保存の一時停止・再開・中止', () => {
     expect(useNoticeStore.getState().message).toBe(t.saveBusyPaused);
   });
 
-  it('今の頭の上書きを一時停止したまま閉じても聞かない。閉じたあともカプセルに残り、再開して終われば知らせる', async () => {
+  it('今のヘッドの上書きを一時停止したまま閉じても聞かない。閉じたあともカプセルに残り、再開して終われば通知する', async () => {
     await saving();
     act(() => onEditorJob(event('paused')));
     await act(() => requestCloseEditor());
@@ -1733,7 +1735,7 @@ describe('保存の一時停止・再開・中止', () => {
     expect(useNoticeStore.getState().message).toBe(t.savedClosed('hero'));
   });
 
-  it('保存のあとに描いた分があれば閉じるときに聞く。一時停止の間の［保存］は断り、閉じない', async () => {
+  it('保存のあとに描いた部分があれば閉じるときに聞く。一時停止の間の［保存］は拒否し、閉じない', async () => {
     await saving();
     act(() => onEditorJob(event('paused')));
     const s = useEditorStore.getState();
@@ -1752,7 +1754,7 @@ describe('保存の一時停止・再開・中止', () => {
     expect(useEditorStore.getState().phase).toBe('open');
   });
 
-  it('閉じる前の保存を一時停止したら、閉じるのをやめる（呼び手に false。再開して終わっても閉じない）', async () => {
+  it('閉じる前の保存を一時停止したら、閉じるのをやめる（呼び出し側に false。再開して終わっても閉じない）', async () => {
     await openDirty();
     let closed: boolean | null = null;
     act(() => {
@@ -1774,7 +1776,7 @@ describe('保存の一時停止・再開・中止', () => {
     expect(useEditorStore.getState().save).toBeNull();
   });
 
-  it('中止：失敗のシートを出さず、保存していない変更のまま次の保存を積める', async () => {
+  it('中止：失敗のシートを出さず、保存していない変更のまま次の保存を投入できる', async () => {
     await saving();
     act(() => onEditorJob(event('paused')));
     vi.mocked(viewEdit).mockClear();
@@ -1807,7 +1809,7 @@ describe('保存の一時停止・再開・中止', () => {
     expect(useEditorStore.getState().save?.job).toBe(10);
   });
 
-  it('閉じたあとに中止した保存は何も知らせない（カプセルが消える）', async () => {
+  it('閉じたあとに中止した保存は何も通知しない（カプセルが消える）', async () => {
     await saving();
     act(() => onEditorJob(event('paused')));
     await act(() => requestCloseEditor());
@@ -1818,7 +1820,7 @@ describe('保存の一時停止・再開・中止', () => {
     expect(useNoticeStore.getState().message).toBeNull();
   });
 
-  it('Rust が Busy で断ったら（画面の知らない保存がある）、読み直してカプセルの表に載せる', async () => {
+  it('Rust が Busy で拒否したら（画面の知らない保存がある）、読み直してカプセルの表に載せる', async () => {
     await openDirty();
     vi.mocked(saveEdit).mockRejectedValueOnce(new IpcError({ code: 'Busy', message: '待って' }));
     vi.mocked(listPendingSaves).mockResolvedValueOnce([
@@ -1839,7 +1841,7 @@ describe('保存の一時停止・再開・中止', () => {
     expect(useJobsStore.getState().saves[40]).toMatchObject({ state: 'paused' });
   });
 
-  it('アプリを開き直したあとの保存（DB から読んだもの）も、再開して終われば一覧を読み直して知らせる', async () => {
+  it('アプリを開き直したあとの保存（DB から読んだもの）も、再開して終われば一覧を読み直して通知する', async () => {
     vi.mocked(listPendingSaves).mockResolvedValueOnce([
       {
         job: 50,
@@ -1862,7 +1864,7 @@ describe('保存の一時停止・再開・中止', () => {
     expect(useNoticeStore.getState().message).toBe(t.savedClosed('long-60min'));
   });
 
-  it('前のライブラリのジョブの覚えが残っていても、今のライブラリの同じ番号の保存が終われば知らせて読み直す', async () => {
+  it('前のライブラリのジョブのキャッシュが残っていても、今のライブラリの同じ番号の保存が終われば通知して読み直す', async () => {
     const row = (itemId: number, itemTitle: string): EditPendingSaveDto => ({
       job: 120,
       itemId,
@@ -1874,10 +1876,10 @@ describe('保存の一時停止・再開・中止', () => {
     });
     try {
       library.path = '/A.kuralib';
-      vi.mocked(listPendingSaves).mockResolvedValueOnce([row(7, 'A の絵')]);
+      vi.mocked(listPendingSaves).mockResolvedValueOnce([row(7, 'A の画像')]);
       await act(() => useJobsStore.getState().reloadSaves());
       library.path = '/B.kuralib';
-      vi.mocked(listPendingSaves).mockResolvedValueOnce([row(8, 'B の絵')]);
+      vi.mocked(listPendingSaves).mockResolvedValueOnce([row(8, 'B の画像')]);
       await act(() => useJobsStore.getState().reloadSaves());
       act(() => onEditorJob({ ...event('queued'), id: 120 }));
       act(() =>
@@ -1888,15 +1890,15 @@ describe('保存の一時停止・再開・中止', () => {
       );
       await flush();
       expect(invalidateItems).toHaveBeenCalledWith([8]);
-      expect(useNoticeStore.getState().message).toBe(t.savedClosed('B の絵'));
+      expect(useNoticeStore.getState().message).toBe(t.savedClosed('B の画像'));
 
-      // 失敗も同じ。戻ったライブラリの同じ番号も今のライブラリのものとして知らせる
+      // 失敗も同じ。戻ったライブラリの同じ番号も今のライブラリのものとして通知する
       library.path = '/A.kuralib';
-      vi.mocked(listPendingSaves).mockResolvedValueOnce([row(7, 'A の絵')]);
+      vi.mocked(listPendingSaves).mockResolvedValueOnce([row(7, 'A の画像')]);
       await act(() => useJobsStore.getState().reloadSaves());
       act(() => onEditorJob({ ...event('failed', { message: '書けません' }), id: 120 }));
       await flush();
-      expect(useNoticeStore.getState().message).toBe(t.saveFailedClosed('A の絵', '書けません'));
+      expect(useNoticeStore.getState().message).toBe(t.saveFailedClosed('A の画像', '書けません'));
     } finally {
       library.path = '/L.kuralib';
     }
@@ -1920,7 +1922,7 @@ describe('保存の一時停止・再開・中止', () => {
   });
 });
 
-describe('素材の設定の知らせ（M12 の決定 11）', () => {
+describe('素材の設定の通知（M12 の決定 11）', () => {
   const asset = (settings: Partial<AssetDto['settings']>) =>
     ({
       settings: {
@@ -1936,7 +1938,7 @@ describe('素材の設定の知らせ（M12 の決定 11）', () => {
       },
     }) as AssetDto;
 
-  it('上書きで大きさが変わり、格子などの素材の設定があれば、新しい大きさに合うか確かめるよう知らせる', async () => {
+  it('上書きで大きさが変わり、格子などの素材の設定があれば、新しい大きさに合うか確認するよう通知する', async () => {
     await openDirty();
     requestSave();
     await flush();
@@ -1956,7 +1958,7 @@ describe('素材の設定の知らせ（M12 の決定 11）', () => {
     expect(useEditorStore.getState().item?.width).toBe(32);
   });
 
-  it('大きさが同じ・素材の設定がなければ知らせない', async () => {
+  it('大きさが同じ・素材の設定がなければ通知しない', async () => {
     await openDirty();
     requestSave();
     await flush();
@@ -1982,7 +1984,7 @@ describe('素材の設定の知らせ（M12 の決定 11）', () => {
     expect(useNoticeStore.getState().message).toBe('保存しました');
   });
 
-  it('M24 段 4：出力寸法が同じでも spaceReset=true（ワープ・ゆがみ・keep 変形）なら格子／ピボット設定の確認を知らせる', async () => {
+  it('M24 段 4：出力寸法が同じでも spaceReset=true（ワープ・ゆがみ・keep 変形）なら格子／ピボット設定の確認を通知する', async () => {
     await openDirty();
     vi.mocked(saveEdit).mockResolvedValueOnce({
       ...started(),
@@ -2005,7 +2007,7 @@ describe('素材の設定の知らせ（M12 の決定 11）', () => {
     expect(useNoticeStore.getState().message).toBe(t.assetSettingsCheckTransform);
   });
 
-  it('音声：上書きで長さが変わり、試聴のループがあれば、新しい長さに合うか確かめるよう知らせる（格子などは見ない）', async () => {
+  it('音声：上書きで長さが変わり、試聴のループがあれば、新しい長さに合うか確認するよう通知する（格子などは見ない）', async () => {
     await openAudioDirty();
     savingLengths([96_000, 48_000], [72_000, 48_000]);
     requestSave();
@@ -2024,7 +2026,7 @@ describe('素材の設定の知らせ（M12 の決定 11）', () => {
     expect(useNoticeStore.getState().message).toBe(t.audio.assetSettingsCheckAudio);
     expect(useEditorStore.getState().item?.durationMs).toBe(1500);
 
-    // 長さが変わっても、試聴のループがなければ知らせない（格子・ピボットは音声に効かない）
+    // 長さが変わっても、試聴のループがなければ通知しない（格子・ピボットは音声に効かない）
     act(() => useEditorStore.setState({ status: status({ dirty: true }) }));
     savingLengths([72_000, 48_000], [48_000, 48_000]);
     requestSave();
@@ -2078,19 +2080,19 @@ describe('素材の設定の知らせ（M12 の決定 11）', () => {
       await flush();
     }
 
-    it('レート変換：480,000@48k → 441,000@44.1k（どちらも 10000 ms）でも知らせる', async () => {
+    it('レート変換：480,000@48k → 441,000@44.1k（どちらも 10000 ms）でも通知する', async () => {
       await overwrite([480_000, 48_000], [441_000, 44_100], 10_000);
       expect(getAsset).toHaveBeenCalledWith(7);
       expect(useNoticeStore.getState().message).toBe(t.audio.assetSettingsCheckAudio);
     });
 
-    it('1 ms 未満の切り詰め：96,000 → 95,990（どちらも 2000 ms）でも知らせる', async () => {
+    it('1 ms 未満の切り詰め：96,000 → 95,990（どちらも 2000 ms）でも通知する', async () => {
       await overwrite([96_000, 48_000], [95_990, 48_000], 2000);
       expect(getAsset).toHaveBeenCalledWith(7);
       expect(useNoticeStore.getState().message).toBe(t.audio.assetSettingsCheckAudio);
     });
 
-    it('フレームが同じでレートだけ変わっても知らせる', async () => {
+    it('フレームが同じでレートだけ変わっても通知する', async () => {
       await overwrite([96_000, 48_000], [96_000, 44_100], 2000);
       expect(useNoticeStore.getState().message).toBe(t.audio.assetSettingsCheckAudio);
     });
@@ -2101,7 +2103,7 @@ describe('素材の設定の知らせ（M12 の決定 11）', () => {
       expect(useNoticeStore.getState().message).toBe('保存しました');
     });
 
-    it('前後の長さが分からなければ（文書を描けない）、ms では比べず知らせない', async () => {
+    it('前後の長さが分からなければ（文書を描けない）、ms では比べず通知しない', async () => {
       await openAudioDirty({ durationMs: 2000 });
       requestSave();
       await flush();
@@ -2115,7 +2117,7 @@ describe('素材の設定の知らせ（M12 の決定 11）', () => {
       expect(getAsset).not.toHaveBeenCalled();
     });
 
-    it('版に戻す：ms が同じでもフレームが変われば、開き直したあとに知らせる', async () => {
+    it('バージョンに戻す：ms が同じでもフレームが変われば、開き直したあとに通知する', async () => {
       await openAudioDirty({ durationMs: 2000 });
       savingLengths([95_990, 48_000], [96_000, 48_000]);
       act(() => confirmRevert(0));
@@ -2143,7 +2145,7 @@ describe('素材の設定の知らせ（M12 の決定 11）', () => {
       expect(useNoticeStore.getState().message).toBe(t.audio.assetSettingsCheckAudio);
     });
 
-    it('版に戻す：フレームとレートが同じなら知らせない', async () => {
+    it('バージョンに戻す：フレームとレートが同じなら通知しない', async () => {
       await openAudioDirty({ durationMs: 2000 });
       savingLengths([96_000, 48_000], [96_000, 48_000]);
       act(() => confirmRevert(0));
@@ -2170,7 +2172,7 @@ describe('素材の設定の知らせ（M12 の決定 11）', () => {
       expect(useNoticeStore.getState().message).toBe(t.reverted);
     });
 
-    it('閉じたあとの保存：ms が同じでもフレームが変われば知らせる', async () => {
+    it('閉じたあとの保存：ms が同じでもフレームが変われば通知する', async () => {
       await openAudioDirty({ durationMs: 10_000 });
       savingLengths([480_000, 48_000], [441_000, 44_100]);
       requestSave();
@@ -2186,7 +2188,7 @@ describe('素材の設定の知らせ（M12 の決定 11）', () => {
       expect(useNoticeStore.getState().message).toBe(t.audio.assetSettingsCheckAudio);
     });
 
-    it('閉じたあとの保存：フレームとレートが同じなら知らせない', async () => {
+    it('閉じたあとの保存：フレームとレートが同じなら通知しない', async () => {
       await openAudioDirty({ durationMs: 2000 });
       savingLengths([96_000, 48_000], [96_000, 48_000]);
       requestSave();
@@ -2203,7 +2205,7 @@ describe('素材の設定の知らせ（M12 の決定 11）', () => {
   });
 });
 
-describe('窓を閉じる見張り', () => {
+describe('ウインドウを閉じる監視', () => {
   function fakeWindow() {
     let handler: ((e: { preventDefault: () => void }) => void) | null = null;
     const unlisten = vi.fn();
@@ -2218,7 +2220,7 @@ describe('窓を閉じる見張り', () => {
     return { win, unlisten, request: () => handler?.({ preventDefault: vi.fn() }) };
   }
 
-  it('未保存の間だけ閉じる操作を受け、［保存しない］は下書きを捨ててから窓を壊す', async () => {
+  it('未保存の間だけ閉じる操作を受け、［保存しない］は下書きを捨ててからウインドウを壊す', async () => {
     vi.mocked(isTauri).mockReturnValue(true);
     const { win, unlisten, request } = fakeWindow();
     const stop = watchWindowClose();
@@ -2250,7 +2252,7 @@ describe('窓を閉じる見張り', () => {
     }
   });
 
-  it('［キャンセル］なら窓を閉じず、未保存でなくなったら受け口を外す', async () => {
+  it('［キャンセル］ならウインドウを閉じず、未保存でなくなったらハンドラーを外す', async () => {
     vi.mocked(isTauri).mockReturnValue(true);
     const { win, unlisten, request } = fakeWindow();
     const stop = watchWindowClose();
@@ -2271,7 +2273,7 @@ describe('窓を閉じる見張り', () => {
   });
 });
 
-describe('窓を閉じる見張り（シート）', () => {
+describe('ウインドウを閉じる監視（シート）', () => {
   it('保存していない変更がなくても、シートを出している間は閉じる操作を受けて止め、窓を残す', async () => {
     vi.mocked(isTauri).mockReturnValue(true);
     let handler: ((e: { preventDefault: () => void }) => void) | null = null;
@@ -2300,7 +2302,7 @@ describe('窓を閉じる見張り（シート）', () => {
       expect(win.destroy).not.toHaveBeenCalled();
       expect(useEditorStore.getState().sheet).toEqual({ kind: 'versions' });
       expect(useEditorStore.getState().phase).toBe('open');
-      // シートを閉じたら受け口を外す（未保存でなければ窓はそのまま閉じられる）
+      // シートを閉じたらハンドラーを外す（未保存でなければ窓はそのまま閉じられる）
       act(() => dismissSheet());
       expect(unlisten).toHaveBeenCalledTimes(1);
     } finally {
@@ -2372,7 +2374,7 @@ describe('前の保存が終わっていないアイテムを開く（シート�
     };
   }
 
-  /** 前の保存が待っているアイテムを開く（Rust は断り、一覧にその保存がある）。 */
+  /** 前の保存が待っているアイテムを開く（Rust は拒否し、一覧にその保存がある）。 */
   async function openHeld(row: EditPendingSaveDto | null = pending()) {
     vi.mocked(listPendingSaves).mockResolvedValue(row ? [row] : []);
     vi.mocked(openEdit).mockReset();
@@ -2423,7 +2425,7 @@ describe('前の保存が終わっていないアイテムを開く（シート�
     expect(useEditorStore.getState().phase).toBe('waiting');
   });
 
-  it('シートの間は手を受けない：手・取り消し・保存のどの口からも Rust に届かない', async () => {
+  it('シートの間は編集操作を受けない：編集操作・取り消し・保存のどの関数からも Rust に届かない', async () => {
     await openHeld();
     vi.mocked(stepEdit).mockClear();
     vi.mocked(saveEdit).mockClear();
@@ -2447,7 +2449,7 @@ describe('前の保存が終わっていないアイテムを開く（シート�
     expect(useNoticeStore.getState().message).toBeNull();
   });
 
-  it('閉じる要求は受けない（ADR-181）。窓を閉じる操作も止めて窓を残す', async () => {
+  it('閉じる要求は受けない（ADR-181）。ウインドウを閉じる操作も止めて窓を残す', async () => {
     vi.mocked(isTauri).mockReturnValue(true);
     let handler: ((e: { preventDefault: () => void }) => void) | null = null;
     const win = {
@@ -2503,7 +2505,7 @@ describe('前の保存が終わっていないアイテムを開く（シート�
     }
   });
 
-  it('閉じたあとに終わっても開き直さない（知らせは出す）', async () => {
+  it('閉じたあとに終わっても開き直さない（通知は出す）', async () => {
     await openHeld();
     await act(() => closeEditor());
     saveEnded();
@@ -2544,7 +2546,7 @@ describe('前の保存が終わっていないアイテムを開く（シート�
     expect(discardEditDraft).not.toHaveBeenCalled();
   });
 
-  it('失敗で終わっても開き直す（失敗は知らせる）', async () => {
+  it('失敗で終わっても開き直す（失敗は通知する）', async () => {
     await openHeld();
     saveEnded({ exists: true, fresh: true, updatedAt: 1000 });
     act(() => onEditorJob(event('failed', { message: '書けません' })));
@@ -2554,7 +2556,7 @@ describe('前の保存が終わっていないアイテムを開く（シート�
     expect(useNoticeStore.getState().message).toBe(t.saveFailedClosed('hero', '書けません'));
   });
 
-  it('中止すると開き直し（知らせない）、下書きから開ける', async () => {
+  it('中止すると開き直し（通知しない）、下書きから開ける', async () => {
     await openHeld();
     render(<EditorSheets />);
     saveEnded({ exists: true, fresh: true, updatedAt: 1000 });
@@ -2589,7 +2591,7 @@ describe('前の保存が終わっていないアイテムを開く（シート�
     expect(resumeJob).toHaveBeenCalledWith(60);
   });
 
-  it('Busy の失敗のカードのやり直しでも出る（開くたびに Rust が確かめる）', async () => {
+  it('Busy の失敗のカードのやり直しでも出る（開くたびに Rust が確認する）', async () => {
     vi.mocked(listPendingSaves).mockResolvedValue([pending()]);
     vi.mocked(openEdit).mockReset();
     vi.mocked(openEdit).mockRejectedValueOnce(
@@ -2616,9 +2618,9 @@ describe('前の保存が終わっていないアイテムを開く（シート�
     expect(useEditorStore.getState().sheet).toEqual({ kind: 'pendingSave' });
   });
 
-  it('断られたあとに聞くともう終わっていれば、すぐ開き直す', async () => {
+  it('拒否されたあとに聞くともう終わっていれば、すぐ開き直す', async () => {
     await openHeld(null);
-    // 2 回目の開くも Rust が断った（この順は起きないはずの形）：繰り返さず、［閉じる］だけのシートで止まる
+    // 2 回目の開くも Rust が拒否した（この順は起きないはずの形）：繰り返さず、［閉じる］だけのシートで止まる
     expect(openEdit).toHaveBeenCalledTimes(2);
     expect(useEditorStore.getState().phase).toBe('waiting');
     await flush();
@@ -2638,7 +2640,7 @@ describe('前の保存が終わっていないアイテムを開く（シート�
     expect(useEditorStore.getState().phase).toBe('open');
   });
 
-  it('同じエディタで積んだ保存は今のまま：閉じずに編集を続けられ、シートを出さない', async () => {
+  it('同じエディタで投入した保存は今のまま：閉じずに編集を続けられ、シートを出さない', async () => {
     await openDirty();
     requestSave();
     await flush();
@@ -2652,7 +2654,7 @@ describe('前の保存が終わっていないアイテムを開く（シート�
   });
 });
 
-describe('版の一覧・元に戻す', () => {
+describe('バージョンの一覧・元に戻す', () => {
   const versions: EditVersionDto[] = [
     {
       version: 0,
@@ -2695,7 +2697,7 @@ describe('版の一覧・元に戻す', () => {
     },
   ];
 
-  it('文字だけの一覧（今・照合が合わずに残した版の印）から途中の版に戻す', async () => {
+  it('文字だけの一覧（今・照合が合わずに残したバージョンのマーク）から途中のバージョンに戻す', async () => {
     await openDirty();
     vi.mocked(listEditVersions).mockResolvedValue(versions);
     render(<EditorSheets />);
@@ -2703,8 +2705,8 @@ describe('版の一覧・元に戻す', () => {
     await flush();
     expect(screen.getByText(t.versionName('2'))).toHaveTextContent(t.versionCurrent);
     expect(screen.getByText(t.versionName('1'))).toHaveTextContent(t.versionKept);
-    expect(screen.getByText(/版 0 に戻した · PNG · 64 × 32 · 2/)).toBeInTheDocument();
-    // 今の版には戻すボタンがない
+    expect(screen.getByText(/バージョン 0 に戻した · PNG · 64 × 32 · 2/)).toBeInTheDocument();
+    // 今のバージョンには戻すボタンがない
     expect(screen.getAllByRole('button', { name: t.versionRestore })).toHaveLength(2);
     fireEvent.click(screen.getAllByRole('button', { name: t.versionRestore })[0] as HTMLElement);
     await flush();
@@ -2742,7 +2744,7 @@ describe('版の一覧・元に戻す', () => {
     expect(useNoticeStore.getState().message).toBe(t.reverted);
   });
 
-  it('まだ保存していなければ戻す版がない', async () => {
+  it('まだ保存していなければ戻すバージョンがない', async () => {
     await openDirty();
     vi.mocked(listEditVersions).mockResolvedValue([]);
     render(<EditorSheets />);

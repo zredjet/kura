@@ -172,7 +172,7 @@ describe('M34a EQ マッチ UI', () => {
     expect(audioStore.useAudioStore.getState().eqMatchDialog).toEqual({ node: 1 });
   });
 
-  it('EqMatchDialog がライブラリ音声・外部ファイルを選択して computeEqMatch を呼び、適用で 1 Undo 手（applyEqMatch）を送る', async () => {
+  it('EqMatchDialog がライブラリ音声・外部ファイルを選択して computeEqMatch を呼び、適用で 1 Undo 単位（applyEqMatch）を送る', async () => {
     const openedSpy = vi.spyOn(audioStore, 'openedAudio').mockReturnValue({
       ctx: { session: () => 'sess-1', push: vi.fn(() => true), send: vi.fn() },
     } as unknown as ReturnType<typeof audioStore.openedAudio>);
@@ -320,7 +320,7 @@ describe('M34a EQ マッチ UI', () => {
     failApplySpy.mockRestore();
   });
 
-  it('無効な audio.eq への適用でも 1 Undo 手の applyEqMatch ステップが送られる', async () => {
+  it('無効な audio.eq への適用でも 1 Undo 単位の applyEqMatch ステップが送られる', async () => {
     const pushMock = vi.fn(() => true);
     const adapter = audioStore.AUDIO_ADAPTER.create(
       { id: 1, title: 'target.wav' } as unknown as ItemSummaryDto,

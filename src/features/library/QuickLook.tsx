@@ -32,7 +32,7 @@ const t = ja.quickLook;
 
 /**
  * クイックルック（design.md §3.1：黒地の全画面、上に名前と「3 / 128」、左右に移動、esc で閉じる）。画像エディタを開いて
- * いる間は描かない（クイックルックの層はエディタより上なので、隠さないとエディタが下に隠れる）。開いている印は残すので、
+ * いる間は描かない（クイックルックの層はエディタより上なので、隠さないとエディタが下に隠れる）。開いているマークは残すので、
  * エディタを閉じるとクイックルックに戻る。動画・音声は WebKit の標準の操作を使わず、下に自前のカプセルを置く（ADR-230）。
  */
 export function QuickLook() {
@@ -50,7 +50,7 @@ export function QuickLook() {
 
   const index = selectedId !== null && ids ? ids.indexOf(selectedId) : -1;
   const item = selectedId !== null ? getCached(selectedId) : undefined;
-  // 素材（M11）：アニメは帯を canvas で回し、音声は波形と再生の位置を出す
+  // 素材（M11）：アニメはバーを canvas で回し、音声は波形と再生の位置を出す
   const assetData = useAssetData(open && item && item.kind !== 'video' ? item.id : null);
   const asset = assetData.asset?.itemId === item?.id ? assetData.asset : null;
   const anim = asset && assetData.anim.status === 'ready' ? assetData.anim.anim : null;
@@ -74,7 +74,7 @@ export function QuickLook() {
   if (!open || selectedId === null || !ids || index < 0) {
     return null;
   }
-  // ユニットのタイルは飛ばして、前後のアイテムへ
+  // ユニットのタイルはスキップして、前後のアイテムへ
   const neighbor = (delta: number): number | undefined => {
     for (let i = index + delta; i >= 0 && i < ids.length; i += delta) {
       const id = ids[i];
@@ -150,7 +150,7 @@ export function QuickLook() {
         )}
         {item?.kind === 'image' && !anim && (
           // 元のファイル（ブラウザで表示できない形式は大きいサムネイル）。透過は市松模様、ドット絵は整数倍。
-          // アニメは帯を待つ間・作れないときも先頭のコマ（WebKit が <img> で回さないように大きいサムネイル）
+          // アニメはバーを待つ間・作れないときも先頭のコマ（WebKit が <img> で回さないように大きいサムネイル）
           <MediaImage
             key={item.id}
             source={item}
@@ -207,7 +207,7 @@ export function QuickLook() {
             unsupported={asset?.model?.unsupported}
           />
         )}
-        {/* フォント（見本を読めるまで）・glb 以外の 3D：描いたサムネイル（フォントは字の形を mask にする）。なければ種類の絵 */}
+        {/* フォント（見本を読めるまで）・glb 以外の 3D：描いたサムネイル（フォントは文字の形を mask にする）。なければ種類の画像 */}
         {item &&
           !isPlayable(item.kind) &&
           !(item.kind === 'font' && specimen) &&

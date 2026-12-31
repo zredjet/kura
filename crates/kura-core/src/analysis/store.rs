@@ -2,17 +2,17 @@
 //!
 //! - 取り出し：`analysis_state = 'pending'` を新しい順に（`idx_items_analysis_pending`）。優先のものは ID で引く。
 //! - 書き込み（[`write`]）：1 つのトランザクションで、`UPDATE items … WHERE id = ? AND hash = ? AND analysis_state = 'pending'`
-//!   が 1 行変えたときだけ結果と事実を書く（読んだあとに中身が変わった・利用者が戻したものに古い結果を書かない）。台帳の行
-//!   （`blob_id`）は書くトランザクションの中でハッシュから引く（前に引いた値を使い回さない）。結果の鍵は台帳の行 × 解析 ID
-//!   （版と正規の引数は列。defaults 9）。
+//!   が 1 行変えたときだけ結果と事実を書く（読んだあとに内容が変わった・利用者が戻したものに古い結果を書かない）。台帳の行
+//!   （`blob_id`）は書くトランザクションの中でハッシュから引く（前に引いた値を使い回さない）。結果のキーは台帳の行 × 解析 ID
+//!   （バージョンと正規の引数は列。defaults 9）。
 //! - 計画の指紋（[`sync_plan`]。起動のスレッド）とデコーダの指紋（[`sync_decoders`]。ジョブのスレッド）が変わったら、
 //!   影響のあるものだけ pending に戻す。どちらも一度きりの全件の走査（EXPLAIN のテストに例外として書く）。
-//! - 計画の指紋のうち投影の版・ドット絵の規則だけが変わったら、作り直しの印（settings の `analysis.reproject`）を置く。
-//!   ジョブは印があるときだけ投影の古い行を走査して作り直し（[`stale_facts`]。これも一度きりの全件の走査）、終えたら消す。
+//! - 計画の指紋のうち投影のバージョン・ドット絵の規則だけが変わったら、作り直しのフラグ（settings の `analysis.reproject`）を置く。
+//!   ジョブはフラグがあるときだけ投影の古い行を走査して作り直し（[`stale_facts`]。これも一度きりの全件の走査）、終えたら消す。
 //!   ふだんの起動・ジョブは事実の表を走査しない。
-//! - 処理中の印（[`set_inflight`]・[`take_inflight`]。settings の `analysis.inflight`）：OS のデコーダ（Platform の段）を通りうる
-//!   形式（コーデックの組にその形式の Platform のデコーダがあるもの。固定の段が先に読む形式も）を読む前に付け、書いたら消す。
-//!   次に動いたときに残っていれば、そのアイテムで落ちたとみなして failed（`crashed`）にする（critic 8・M11 の確かめ C1）。
+//! - 処理中のフラグ（[`set_inflight`]・[`take_inflight`]。settings の `analysis.inflight`）：OS のデコーダ（Platform の段）を通りうる
+//!   形式（コーデックセットにその形式の Platform のデコーダがあるもの。固定の段が先に読む形式も）を読む前に付け、書いたら消す。
+//!   次に動いたときに残っていれば、そのアイテムで落ちたとみなして failed（`crashed`）にする（critic 8・M11 の確認 C1）。
 
 use std::collections::BTreeMap;
 
@@ -27,32 +27,32 @@ use crate::Result;
 use crate::import::MediaKind;
 use crate::settings;
 
-/// 処理中の印を置く settings のキー。
+/// 処理中のフラグを置く settings のキー。
 pub const INFLIGHT_KEY: &str = "analysis.inflight";
-/// 投影の作り直しの印（計画の指紋の投影の版・ドット絵の規則が変わった）を置く settings のキー。
+/// 投影の作り直しのフラグ（計画の指紋の投影のバージョン・ドット絵の規則が変わった）を置く settings のキー。
 pub const REPROJECT_KEY: &str = "analysis.reproject";
-/// 一度きりの解き直しの印を置く settings のキー（M13 段 2。`{"v":1}`。[`retry_once`]）。
+/// 一度きりの解き直しのフラグを置く settings のキー（M13 段 2。`{"v":1}`。[`retry_once`]）。
 pub const RETRY_KEY: &str = "analysis.retry";
-/// 一度きりの解き直しの版。上げると、置いた版より新しい版の UPDATE を一度だけ当てる（v1：前の版で `too_large` になった
-/// 音声。音声は流して解くようになり、長さの上限が `Limits` だけになった）。
+/// 一度きりの解き直しのバージョン。上げると、置いたバージョンより新しいバージョンの UPDATE を一度だけ適用する（v1：前のバージョンで `too_large` になった
+/// 音声。音声はストリーミングで解くようになり、長さの上限が `Limits` だけになった）。
 pub const RETRY_V: u32 = 1;
 
-/// 一度きりの解き直しの印。
+/// 一度きりの解き直しのフラグ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct RetryMark {
     v: u32,
 }
 
 /// 解析の失敗の理由（事実の行の `error_code`。[`Write::Failed`]）。フロントは bindings の定数 `ANALYSIS_ERROR_CODES`
-/// （[`error_code::ALL`]）を読み、理由ごとの文言と照らす。理由を足したら `ALL` にも足す。
+/// （[`error_code::ALL`]）を読み、理由ごとの文言と照合する。理由を足したら `ALL` にも足す。
 pub mod error_code {
     /// 読めない形式・コーデックがない。
     pub const UNSUPPORTED: &str = "unsupported";
     /// 大きすぎる（見積もりが 1 件の上限を超える・エンジンの上限）。
     pub const TOO_LARGE: &str = "too_large";
-    /// 中身を読めない（壊れている・食い違う）。
+    /// 内容を読めない（壊れている・食い違う）。
     pub const DECODE: &str = "decode";
-    /// OS のデコーダを通りうる形式を読んでいる途中で落ちた（次に動いたときに処理中の印で見つける。固定の段が読んでいても）。
+    /// OS のデコーダを通りうる形式を読んでいる途中で落ちた（次に動いたときに処理中のフラグで見つける。固定の段が読んでいても）。
     pub const CRASHED: &str = "crashed";
     /// すべての理由（この順で bindings に出す）。
     pub const ALL: [&str; 4] = [UNSUPPORTED, TOO_LARGE, DECODE, CRASHED];
@@ -64,7 +64,7 @@ pub struct Pending {
     pub id: i64,
     pub hash: [u8; 32],
     pub ext: String,
-    /// 種類（DB の CHECK が外れていて知らない値なら None。解析せずに failed にする）。
+    /// 種類（DB の CHECK が外れていて未知の値なら None。解析せずに failed にする）。
     pub kind: Option<MediaKind>,
 }
 
@@ -126,12 +126,12 @@ pub struct StoredResult {
     pub params: String,
     /// `json` か `binary`。
     pub encoding: String,
-    /// 正規の形。ファイルに置くもの（波形の段）は None。
+    /// 正規の形。ファイルに置くもの（波形のレベル）は None。
     pub output: Option<Vec<u8>>,
     pub output_len: i64,
 }
 
-/// 中身（ハッシュ）の結果の行（解析 ID の順）。
+/// 内容（ハッシュ）の結果の行（解析 ID の順）。
 pub fn stored_results(conn: &Connection, hash: &[u8; 32]) -> Result<Vec<StoredResult>> {
     let mut stmt = conn.prepare_cached(
         "SELECT r.analysis, r.version, r.params, r.encoding, r.output, r.output_len
@@ -151,7 +151,7 @@ pub fn stored_results(conn: &Connection, hash: &[u8; 32]) -> Result<Vec<StoredRe
     Ok(rows.collect::<std::result::Result<_, _>>()?)
 }
 
-/// 中身（ハッシュ）の事実の行の、読んだデコーダの識別子（読み取りの記録の `decoder`）。行がない・読まずに作った（形式から）
+/// 内容（ハッシュ）の事実の行の、読んだデコーダの識別子（読み取りの記録の `decoder`）。行がない・読まずに作った（形式から）
 /// ものは None。
 pub fn read_decoder(conn: &Connection, hash: &[u8; 32]) -> Result<Option<String>> {
     let mut stmt = conn.prepare_cached(
@@ -172,7 +172,7 @@ pub struct NewResult {
     pub params: String,
     /// `json` か `binary`。
     pub encoding: &'static str,
-    /// 正規の形。ファイルに置くもの（波形の段）は None。
+    /// 正規の形。ファイルに置くもの（波形のレベル）は None。
     pub output: Option<Vec<u8>>,
     pub output_len: u64,
     /// `kura-analysis-v1`。
@@ -189,7 +189,7 @@ pub struct ReadStamp {
     pub env: Option<String>,
 }
 
-/// 1 件の書き込みの中身。
+/// 1 件の書き込みの内容。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Write {
     /// 解析した（か、結果の表から読まずに作った）。`results` を書き、`keep` があれば、そこにない解析の行を消す。
@@ -200,7 +200,7 @@ pub enum Write {
         facts: Box<MediaFacts>,
         stamp: Option<ReadStamp>,
     },
-    /// 解析できなかった（`unsupported`・`too_large`・`decode`・`crashed`）。指紋が変わるか利用者が頼むまで解き直さない。
+    /// 解析できなかった（`unsupported`・`too_large`・`decode`・`crashed`）。指紋が変わるか利用者が要求するまで解き直さない。
     Failed {
         code: &'static str,
         stamp: Option<ReadStamp>,
@@ -222,7 +222,7 @@ pub struct ItemWrite {
 pub struct Written {
     /// 状態を変えて書いたもの。
     pub written: u64,
-    /// 中身が変わった・待っていなかったので書かなかったもの。
+    /// 内容が変わった・待っていなかったので書かなかったもの。
     pub skipped: u64,
 }
 
@@ -230,7 +230,7 @@ fn bool_int(b: Option<bool>) -> Option<i64> {
     b.map(i64::from)
 }
 
-/// 結果と事実を 1 つのトランザクションの中で書く（呼び手が `Db::write` の中で呼ぶ）。
+/// 結果と事実を 1 つのトランザクションの中で書く（呼び出し側が `Db::write` の中で呼ぶ）。
 pub fn write(tx: &Connection, items: &[ItemWrite], now: i64) -> Result<Written> {
     let mut state = tx.prepare_cached(
         "UPDATE items SET analysis_state = ?3
@@ -402,8 +402,8 @@ pub struct StaleFacts {
     pub results: BTreeMap<String, Vec<u8>>,
 }
 
-/// 投影の版かドット絵の規則が古い事実の行を、台帳の行の順に `after` の次から `limit` 件。古い行がなければ事実の表の
-/// 終わりまで読むので、作り直しの印（[`reproject_due`]）があるときだけ呼ぶ（一度きりの全件の走査）。
+/// 投影のバージョンかドット絵の規則が古い事実の行を、台帳の行の順に `after` の次から `limit` 件。古い行がなければ事実の表の
+/// 終わりまで読むので、作り直しのフラグ（[`reproject_due`]）があるときだけ呼ぶ（一度きりの全件の走査）。
 pub fn stale_facts(conn: &Connection, after: i64, limit: usize) -> Result<Vec<StaleFacts>> {
     let mut stmt = conn.prepare_cached(
         "SELECT f.blob_id, b.ext FROM media_facts f JOIN blobs b ON b.id = f.blob_id
@@ -439,12 +439,12 @@ pub fn stale_facts(conn: &Connection, after: i64, limit: usize) -> Result<Vec<St
     Ok(out)
 }
 
-/// 投影の作り直しの印があるか（計画の指紋の投影の版・ドット絵の規則が変わり、まだ作り直し終えていない）。
+/// 投影の作り直しのフラグがあるか（計画の指紋の投影のバージョン・ドット絵の規則が変わり、まだ作り直し終えていない）。
 pub fn reproject_due(conn: &Connection) -> Result<bool> {
     Ok(settings::get::<bool>(conn, REPROJECT_KEY)?.unwrap_or(false))
 }
 
-/// 投影の作り直しの印を消す（古い行を作り直し終えた）。
+/// 投影の作り直しのフラグを消す（古い行を作り直し終えた）。
 pub fn clear_reproject(tx: &Connection) -> Result<()> {
     let mut stmt = tx.prepare_cached("DELETE FROM settings WHERE key = ?1")?;
     stmt.execute([REPROJECT_KEY])?;
@@ -496,17 +496,17 @@ pub fn write_projection(tx: &Connection, blob_id: i64, f: &MediaFacts, now: i64)
 pub struct PlanSync {
     /// pending に戻した数。
     pub reset: usize,
-    /// 解析のジョブを積むか（待っているものか、投影の作り直しの印がある）。
+    /// 解析のジョブを投入するか（待っているものか、投影の作り直しのフラグがある）。
     pub todo: bool,
 }
 
-/// 起動のスレッドで、整合性チェックのあとに呼ぶ：前に置いた計画の指紋と比べ、解析の版・計画が変わった種類の ready・failed を
+/// 起動のスレッドで、整合性チェックのあとに呼ぶ：前に置いた計画の指紋と比べ、解析のバージョン・計画が変わった種類の ready・failed を
 /// pending に戻し、扱い（形式から・見出しで決める）が変わった形式の ready・failed も戻して（決定 15）、今の指紋を置く。
-/// 投影（投影の版・ドット絵の規則）だけの変更は戻さず、作り直しの印を置く（ジョブが結果の表から作り直して印を消す）。
+/// 投影（投影のバージョン・ドット絵の規則）だけの変更は戻さず、作り直しのフラグを置く（ジョブが結果の表から作り直してフラグを消す）。
 ///
 /// 種類・形式で戻す UPDATE は items の全件の走査になる（指紋が変わったときだけの一度きり。10 万件で約 70 ms。
 /// テスト `sync_plan_reset_is_a_one_time_full_scan` に例外として書く）。ふだん（指紋が同じ）は、待っているものの有無を
-/// 部分索引で、印を settings の主キーで見るだけで、事実の表は読まない。
+/// 部分索引で、フラグを settings の主キーで見るだけで、事実の表は読まない。
 pub fn sync_plan(tx: &Connection, current: &PlanFingerprint) -> Result<PlanSync> {
     let stored: Option<PlanFingerprint> = settings::get(tx, PLAN_KEY)?;
     let mut reset = 0;
@@ -553,10 +553,10 @@ pub fn sync_plan(tx: &Connection, current: &PlanFingerprint) -> Result<PlanSync>
     })
 }
 
-/// 一度きりの解き直し（`sync_plan` の中。起動のスレッド）：置いた版（なければ 0）が [`RETRY_V`] より小さければ、版ごとの
-/// UPDATE を当てて今の版を置く。戻した数を返す。マイグレーションにしないのは、DB の版を上げる流れ（空きの確かめ・
-/// バックアップ・更新の表示）が重いのと、解析の再開の印をもともと settings で持っている（`analysis.plan`・
-/// `analysis.decoders`）ため。計画の版（`PLAN_V`）も上げない（画像まで解き直すことになる）。
+/// 一度きりの解き直し（`sync_plan` の中。起動のスレッド）：置いたバージョン（なければ 0）が [`RETRY_V`] より小さければ、バージョンごとの
+/// UPDATE を適用して今のバージョンを置く。戻した数を返す。マイグレーションにしないのは、DB のバージョンを上げる流れ（空きの確認・
+/// バックアップ・更新の表示）が重いのと、解析の再開のフラグをもともと settings で持っている（`analysis.plan`・
+/// `analysis.decoders`）ため。計画のバージョン（`PLAN_V`）も上げない（画像まで解き直すことになる）。
 ///
 /// v1 の UPDATE は事実の表の全件の走査になる（一度きり。`sync_decoders` と同じ例外。テスト
 /// `sync_plan_reset_is_a_one_time_full_scan`）。ふだんは settings の主キーを見るだけ。
@@ -567,7 +567,7 @@ pub fn retry_once(tx: &Connection) -> Result<usize> {
     }
     let mut reset = 0;
     if from < 1 {
-        // v1：前の版で too_large になった音声（画像は今も値を持って解くので戻さない）
+        // v1：前のバージョンで too_large になった音声（画像は今も値を持って解くので戻さない）
         let mut stmt = tx.prepare_cached(
             "UPDATE items SET analysis_state = 'pending'
               WHERE kind = 'audio' AND analysis_state = 'failed' AND hash IN (
@@ -578,17 +578,20 @@ pub fn retry_once(tx: &Connection) -> Result<usize> {
     }
     settings::set(tx, RETRY_KEY, &RetryMark { v: RETRY_V })?;
     if reset > 0 {
-        tracing::info!(reset, "前の版で大きすぎた音声を一度だけ解き直します");
+        tracing::info!(
+            reset,
+            "前のバージョンで大きすぎた音声を一度だけ解き直します"
+        );
     }
     Ok(reset)
 }
 
-/// 解析のジョブがコーデックの組を作ったときに呼ぶ：前に置いたデコーダの指紋と比べ、今の組にないデコーダで読んだものと、
+/// 解析のジョブがコーデックセットを作ったときに呼ぶ：前に置いたデコーダの指紋と比べ、今の組にないデコーダで読んだものと、
 /// 並びが変わった形式で失敗していたもの・読まずに形式から書いたもの（`decoder` が NULL。見出しでアルファがないと分かった・
 /// 見出しを読めなかった HEIC・HEIF。決定 15）を pending に戻し、今の指紋を置く。最初（前の指紋がない）は戻さない。
 ///
 /// 戻す UPDATE は事実の表の全件の走査になる（デコーダが変わったときだけの一度きり。`sync_plan` と同じ例外）。
-/// 中身から items を引くのは、写しの `items.blob_id` でなく正本の hash で台帳を通る（一度きりの書き込みなので、写しの
+/// 内容から items を引くのは、コピーの `items.blob_id` でなく正本の hash で台帳を通る（一度きりの書き込みなので、コピーの
 /// 食い違いに左右されないほうを選ぶ。検索・表示の読み取りは `blob_id` で引く。.claude/rules/database.md）。
 pub fn sync_decoders(tx: &Connection, current: &DecoderFingerprint) -> Result<usize> {
     let stored: Option<DecoderFingerprint> = settings::get(tx, DECODERS_KEY)?;
@@ -632,9 +635,9 @@ pub fn sync_decoders(tx: &Connection, current: &DecoderFingerprint) -> Result<us
 }
 
 /// 起動のスレッド：固定の段のデコーダだけの指紋 `current`（`DecoderFingerprint::of(&CodecSet::pinned())`）を置いた指紋と比べ、
-/// 違えば置き換える。解析のジョブを積むべきか（前の指紋と違った。前の指紋がなければ、解析のジョブが全体の指紋を置いたことが
-/// あるとき）を返す。全体の指紋（Platform・External の段を含む）は組を作らないと分からないので、起動の道では作らず、積んだ
-/// ジョブが `sync_decoders` で比べて、並びの変わった形式を読み直す（固定の段の読み手を替えた更新のあと、取り込みも保存も
+/// 違えば置き換える。解析のジョブを投入するべきか（前の指紋と違った。前の指紋がなければ、解析のジョブが全体の指紋を置いたことが
+/// あるとき）を返す。全体の指紋（Platform・External の段を含む）は組を作らないと分からないので、起動の経路では作らず、投入した
+/// ジョブが `sync_decoders` で比べて、並びの変わった形式を読み直す（固定の段の読み取り側を替えた更新のあと、取り込みも保存も
 /// しなくても読み直すように。M16 段 5）。settings を主キーで引くだけで、items は走査しない。
 pub fn sync_pinned(tx: &Connection, current: &DecoderFingerprint) -> Result<bool> {
     let stored: Option<DecoderFingerprint> = settings::get(tx, PINNED_KEY)?;
@@ -661,28 +664,28 @@ fn put_canonical(tx: &Connection, key: &str, json: &str) -> Result<()> {
     Ok(())
 }
 
-/// 処理中の印（OS のデコーダを通りうる形式を読んでいるアイテム）。
+/// 処理中のフラグ（OS のデコーダを通りうる形式を読んでいるアイテム）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Inflight {
     pub id: i64,
-    /// 中身のハッシュ（16 進）。
+    /// 内容のハッシュ（16 進）。
     pub hash: String,
 }
 
-/// 処理中の印を付ける（読む前。この書き込みをコミットしてから読む）。
+/// 処理中のフラグを付ける（読む前。この書き込みをコミットしてから読む）。
 pub fn set_inflight(tx: &Connection, mark: &Inflight) -> Result<()> {
     settings::set(tx, INFLIGHT_KEY, mark)
 }
 
-/// 処理中の印を消す（書いたあと）。
+/// 処理中のフラグを消す（書いたあと）。
 pub fn clear_inflight(tx: &Connection) -> Result<()> {
     let mut stmt = tx.prepare_cached("DELETE FROM settings WHERE key = ?1")?;
     stmt.execute([INFLIGHT_KEY])?;
     Ok(())
 }
 
-/// 残っていた処理中の印を取り出して消す（前の実行がその読み取りの途中で落ちた）。
+/// 残っていた処理中のフラグを取り出して消す（前の実行がその読み取りの途中で落ちた）。
 pub fn take_inflight(tx: &Connection) -> Result<Option<Inflight>> {
     let mark: Option<Inflight> = settings::get(tx, INFLIGHT_KEY)?;
     clear_inflight(tx)?;
@@ -778,13 +781,13 @@ mod tests {
         conn.query_row(sql, [], |r| r.get(0)).unwrap()
     }
 
-    /// 書き込みはハッシュと pending を条件にする：読んだあとに中身が変わったら（M12 の保存の形）書かない。
+    /// 書き込みはハッシュと pending を条件にする：読んだあとに内容が変わったら（M12 の保存の形）書かない。
     #[test]
     fn analysis_write_is_guarded_by_hash_and_state() {
         let conn = test_conn();
         add(&conn, 1, "image", "png", 1);
         add(&conn, 2, "image", "png", 2);
-        // 読んだあとに中身が変わった（ハッシュ・拡張子・大きさを 1 つの UPDATE で変え、pending に戻す）
+        // 読んだあとに内容が変わった（ハッシュ・拡張子・大きさを 1 つの UPDATE で変え、pending に戻す）
         conn.execute(
             "UPDATE items SET hash = ?1, size_bytes = 11, analysis_state = 'pending' WHERE id = 1",
             [vec![9u8; 32]],
@@ -809,7 +812,7 @@ mod tests {
         assert_eq!(
             state(&conn, 1),
             "pending",
-            "古い中身の結果を新しい中身に書かない"
+            "古い内容の結果を新しい内容に書かない"
         );
         assert_eq!(state(&conn, 2), "ready");
         assert_eq!(count(&conn, "SELECT count(*) FROM analysis_results"), 1);
@@ -827,7 +830,7 @@ mod tests {
             "台帳の行は書くトランザクションの中でハッシュから引く"
         );
 
-        // 待っていないもの（利用者が戻した・ほかの書き手が書いた）にも書かない
+        // 待っていないもの（利用者が戻した・ほかの書き込み側が書いた）にも書かない
         let again = write(&conn, &[ready(2, 2, vec![result("image.colors", 1)])], 6).unwrap();
         assert_eq!(
             again,
@@ -930,7 +933,7 @@ mod tests {
         assert_eq!(count(&conn, "SELECT count(*) FROM media_facts"), 2);
     }
 
-    /// 計画の版が上がった種類だけ戻し、デコーダが変わったらそのデコーダで読んだものと、その形式で失敗していたものだけ戻す。
+    /// 計画のバージョンが上がった種類だけ戻し、デコーダが変わったらそのデコーダで読んだものと、その形式で失敗していたものだけ戻す。
     #[test]
     fn plan_changes_reset_only_what_they_affect() {
         let conn = test_conn();
@@ -1003,7 +1006,7 @@ mod tests {
             }
         );
 
-        // (b) 音声の解析の版が上がった：音声だけ pending
+        // (b) 音声の解析のバージョンが上がった：音声だけ pending
         let mut older = current.clone();
         older
             .kinds
@@ -1057,8 +1060,8 @@ mod tests {
         assert_eq!(sync_decoders(&conn, &now).unwrap(), 0);
     }
 
-    /// 起動の固定の段の指紋（M16 段 5）：置いた指紋と同じなら積まない。違えば置き換えて積む。前の指紋がなければ、解析のジョブが
-    /// 全体の指紋を置いたことがあるときだけ積む（新しいライブラリは置くだけ）。items は走査しない。
+    /// 起動の固定の段の指紋（M16 段 5）：置いた指紋と同じなら投入しない。違えば置き換えて投入する。前の指紋がなければ、解析のジョブが
+    /// 全体の指紋を置いたことがあるときだけ投入する（新しいライブラリは置くだけ）。items は走査しない。
     #[test]
     fn pinned_decoders_are_compared_on_open() {
         let conn = test_conn();
@@ -1072,7 +1075,7 @@ mod tests {
         settings::set(&conn, PINNED_KEY, &older).unwrap();
         assert!(sync_pinned(&conn, &current).unwrap(), "替わった");
         assert!(!sync_pinned(&conn, &current).unwrap(), "置き換えた");
-        // 前の指紋がなく、解析のジョブが全体の指紋を置いたことがある（この版より前のアプリで解析した）
+        // 前の指紋がなく、解析のジョブが全体の指紋を置いたことがある（このバージョンより前のアプリで解析した）
         settings::remove(&conn, PINNED_KEY).unwrap();
         settings::set(&conn, DECODERS_KEY, &older).unwrap();
         assert!(sync_pinned(&conn, &current).unwrap());
@@ -1172,8 +1175,8 @@ mod tests {
         );
     }
 
-    /// 投影の古い行を探す走査は、計画の指紋の投影の版・ドット絵の規則が変わったときだけ（一度きり）。ふだんの起動では
-    /// 事実の表を走査せず、待っているものがなければジョブを積まない（D3）。
+    /// 投影の古い行を探す走査は、計画の指紋の投影のバージョン・ドット絵の規則が変わったときだけ（一度きり）。ふだんの起動では
+    /// 事実の表を走査せず、待っているものがなければジョブを投入しない（D3）。
     #[test]
     fn stale_projections_are_looked_for_only_when_the_projection_changes() {
         let conn = test_conn();
@@ -1191,7 +1194,7 @@ mod tests {
                 todo: false
             }
         );
-        // 投影の版が変わった：読み直さずに作り直すので pending には戻さず、ジョブを積む
+        // 投影のバージョンが変わった：読み直さずに作り直すので pending には戻さず、ジョブを投入する
         let mut older = current.clone();
         older.facts_v -= 1;
         put_canonical(&conn, PLAN_KEY, &older.to_canonical().unwrap()).unwrap();
@@ -1201,7 +1204,7 @@ mod tests {
         };
         assert_eq!(sync_plan(&conn, &current).unwrap(), synced);
         assert_eq!(state(&conn, 1), "ready");
-        // 作り直し終えるまでは、次の起動でもジョブを積む
+        // 作り直し終えるまでは、次の起動でもジョブを投入する
         assert_eq!(sync_plan(&conn, &current).unwrap(), synced);
     }
 
@@ -1234,7 +1237,7 @@ mod tests {
             "SELECT f.decoder FROM blobs b JOIN media_facts f ON f.blob_id = b.id WHERE b.hash = x'00'",
         );
         assert!(!plan.contains("SCAN"), "{plan}");
-        // ふだんの起動（sync_plan）は、待っているものを部分索引で、作り直しの印を settings の主キーで見るだけ
+        // ふだんの起動（sync_plan）は、待っているものを部分索引で、作り直しのフラグを settings の主キーで見るだけ
         let plan = query_plan(
             &conn,
             "SELECT EXISTS (SELECT 1 FROM items WHERE analysis_state = 'pending')",
@@ -1255,7 +1258,7 @@ mod tests {
     /// 例外：指紋が変わったときに種類やデコーダで pending に戻す UPDATE は、items（と事実の表）の全件の走査になる。
     /// 指紋が変わったときだけの一度きり（起動のスレッド・ジョブのスレッド。10 万件で約 70 ms）なので許す
     /// （.claude/rules/database.md）。投影の古い行を探す `stale_facts` も、古い行がなければ事実の表の終わりまで読む
-    /// （台帳の行の順に主キーの範囲で読み、残りの条件で絞る）。作り直しの印があるとき（投影の版・ドット絵の規則が変わった
+    /// （台帳の行の順に主キーの範囲で読み、残りの条件で絞る）。作り直しのフラグがあるとき（投影のバージョン・ドット絵の規則が変わった
     /// とき）だけの一度きりなので許す。
     #[test]
     fn sync_plan_reset_is_a_one_time_full_scan() {
@@ -1284,7 +1287,7 @@ mod tests {
                         AND b.ext IN (SELECT value FROM json_each('[]'))))",
         );
         assert!(plan.contains("SCAN"), "{plan}");
-        // 一度きりの解き直し（M13 段 2。retry_once の v1）も、印の版が上がったときだけの一度きり
+        // 一度きりの解き直し（M13 段 2。retry_once の v1）も、フラグのバージョンが上がったときだけの一度きり
         let plan = query_plan(
             &conn,
             "UPDATE items SET analysis_state = 'pending'
@@ -1307,7 +1310,7 @@ mod tests {
         );
     }
 
-    /// M13 段 2：前の版で too_large になった音声は、印（`analysis.retry`）がなければ一度だけ戻し、版を置いたら戻さない。
+    /// M13 段 2：前のバージョンで too_large になった音声は、フラグ（`analysis.retry`）がなければ一度だけ戻し、バージョンを置いたら戻さない。
     /// 画像の too_large・音声のほかの失敗は戻さない。`sync_plan` が呼び、戻した数を `reset` に足して `todo` を立てる。
     #[test]
     fn too_large_audio_is_retried_once() {
@@ -1334,7 +1337,7 @@ mod tests {
         .unwrap();
         let states = |c: &Connection| (state(c, 1), state(c, 2), state(c, 3), state(c, 4));
         let fp = PlanFingerprint::current(&registry().unwrap()).unwrap();
-        // 計画の指紋を先に置いて、計画の変化で戻すものをなくす（印だけを見る）
+        // 計画の指紋を先に置いて、計画の変化で戻すものをなくす（フラグだけを見る）
         put_canonical(&conn, PLAN_KEY, &fp.to_canonical().unwrap()).unwrap();
         let sync = sync_plan(&conn, &fp).unwrap();
         assert_eq!(sync.reset, 1);
@@ -1350,14 +1353,14 @@ mod tests {
         );
         let mark: Option<RetryMark> = settings::get(&conn, RETRY_KEY).unwrap();
         assert_eq!(mark, Some(RetryMark { v: RETRY_V }));
-        // もう一度失敗しても、版を置いたあとは戻さない
+        // もう一度失敗しても、バージョンを置いたあとは戻さない
         write(&conn, &[failed(1, 1, error_code::TOO_LARGE)], 2).unwrap();
         assert_eq!(retry_once(&conn).unwrap(), 0);
         assert_eq!(sync_plan(&conn, &fp).unwrap().reset, 0);
         assert_eq!(state(&conn, 1), "failed");
     }
 
-    /// 処理中の印は置いて取り出すと消える。失敗を戻すのは failed だけ。
+    /// 処理中のフラグは置いて取り出すと消える。失敗を戻すのは failed だけ。
     #[test]
     fn inflight_marks_and_retry() {
         let conn = test_conn();

@@ -8,7 +8,7 @@ use crate::error::{CoreError, Result};
 use crate::import::{MediaKind, format_id};
 use crate::project::Engine;
 
-/// 「変えない」でそのまま写す形式（ゲームエンジン（Godot・Unity）が読める固定の表。段 3 の検証の直し・利用者の決定）。
+/// 「変えない」でそのままコピーする形式（ゲームエンジン（Godot・Unity）が読める固定の表。段 3 の検証後の修正・利用者の決定）。
 pub const PLAYABLE_KEEP_IMAGE: [&str; 3] = ["png", "jpeg", "webp"];
 pub const PLAYABLE_KEEP_AUDIO: [&str; 3] = ["wav", "ogg", "mp3"];
 /// 表にない画像を変える先。
@@ -21,11 +21,11 @@ pub const PLAYABLE_LOSSY_AUDIO: [&str; 2] = ["ogg", "wav"];
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum FormatTarget {
-    /// どの形式もそのまま写す（M9 の書き出し）。
+    /// どの形式もそのままコピーする（M9 の書き出し）。
     #[default]
     Original,
     /// 変えない。ただしゲームエンジンが読める表（画像 PNG・JPEG・WebP、音声 WAV・Ogg Vorbis・MP3）にない形式は、画像は PNG、
-    /// 音声は可逆なら WAV・非可逆なら Ogg Vorbis に変えて書く（段 3 の決定 2 と検証の直し）。
+    /// 音声は可逆なら WAV・非可逆なら Ogg Vorbis に変えて書く（段 3 の決定 2 と検証後の修正）。
     Playable,
     /// この形式で書く（形式の表の ID。`png`・`webp`・`ogg` など）。
     To { format: String },
@@ -34,9 +34,9 @@ pub enum FormatTarget {
 /// 1 件の書き方。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Plan {
-    /// 今のファイルをそのまま写す。
+    /// 今のファイルをそのままコピーする。
     Copy,
-    /// 元＋頭の文書から、この形式でエンジンで描いて書く。
+    /// 元＋先頭の文書から、この形式でエンジンで描いて書く。
     Convert { format: String },
 }
 
@@ -97,11 +97,11 @@ pub fn plan(
     }
 }
 
-/// 画像・音声の形式の指定を確かめる（`To` の形式が形式の表にあり、その種類のもの）。
+/// 画像・音声の形式の指定を確認する（`To` の形式が形式の表にあり、その種類のもの）。
 pub fn check_target(target: &FormatTarget, kind: MediaKind) -> Result<()> {
     if let FormatTarget::To { format } = target {
         let desc = kura_engine::codec::formats::format_by_id(format)
-            .ok_or_else(|| CoreError::Invalid(format!("知らない形式です：{format}")))?;
+            .ok_or_else(|| CoreError::Invalid(format!("未知の形式です：{format}")))?;
         if MediaKind::from(desc.item_kind) != kind {
             return Err(CoreError::Invalid(format!(
                 "{format} は{}の形式ではありません",
@@ -129,7 +129,7 @@ pub struct ExportOptions {
     /// `kura-export.json` を添える（登録したプロジェクトの中へは既定で添えない。段 3 の決定 4）。
     #[serde(default = "yes")]
     pub manifest: bool,
-    /// 登録したプロジェクトの中へ書き出す（書き出し先がその中であることを確かめ、終わったら照らし直しを積む）。
+    /// 登録したプロジェクトの中へ書き出す（書き出し先がその中であることを確認し、終わったら再照合を投入する）。
     pub project: Option<i64>,
 }
 
@@ -146,7 +146,7 @@ impl Default for ExportOptions {
 }
 
 impl ExportOptions {
-    /// 名前のテンプレートと形式を確かめる。
+    /// 名前のテンプレートと形式を確認する。
     pub fn check(&self) -> Result<()> {
         if let Some(t) = &self.name.template {
             super::names::check_template(t)?;
@@ -181,7 +181,7 @@ impl Default for ExportPreset {
 }
 
 impl ExportPreset {
-    /// エンジンごとの既定：Godot は snake_case（Godot の書き方の決まり）、Unity は PascalCase、ほかはそのまま。形式はどれも
+    /// エンジンごとの既定：Godot は snake_case（Godot の書き方の規則）、Unity は PascalCase、ほかはそのまま。形式はどれも
     /// 「変えない（書けない形式は変える）」、JSON は添えない、ASCII にはしない。
     pub fn for_engine(engine: Engine) -> Self {
         let style = match engine {
@@ -241,7 +241,7 @@ mod tests {
         let to = |f: &str| FormatTarget::To { format: f.into() };
         let convert = |f: &str| Plan::Convert { format: f.into() };
         let pl = FormatTarget::Playable;
-        // そのまま（M9）はいつも写す
+        // そのまま（M9）はいつもコピーする
         assert_eq!(
             plan(
                 MediaKind::Image,
@@ -252,7 +252,7 @@ mod tests {
             ),
             Plan::Copy
         );
-        // 変えない：エンジンが読める表の形式は写し、ほかは変える（Kura が書けても GIF・m4a・FLAC・AIFF は変える）
+        // 変えない：エンジンが読める表の形式はコピーし、ほかは変える（Kura が書けても GIF・m4a・FLAC・AIFF は変える）
         for ext in ["png", "jpg", "jpeg", "webp"] {
             assert_eq!(
                 plan(MediaKind::Image, ext, None, &pl, Some(w)),
@@ -300,7 +300,7 @@ mod tests {
             plan(MediaKind::Audio, "opus", None, &pl, Some(only_wav)),
             convert("wav")
         );
-        // 選んだ形式：同じ形式なら写す（jpg と jpeg は同じ）
+        // 選んだ形式：同じ形式ならコピーする（jpg と jpeg は同じ）
         assert_eq!(
             plan(MediaKind::Image, "jpg", None, &to("jpeg"), Some(w)),
             Plan::Copy
@@ -313,7 +313,7 @@ mod tests {
             plan(MediaKind::Audio, "wav", None, &to("ogg"), Some(w)),
             convert("ogg")
         );
-        // 動画・フォント・3D はいつも写す。エンジンの部品がなくても表で決める（変える 1 件は書くときに失敗する）
+        // 動画・フォント・3D はいつもコピーする。エンジンの部品がなくても表で決める（変える 1 件は書くときに失敗する）
         for kind in [MediaKind::Video, MediaKind::Font, MediaKind::Model] {
             assert_eq!(plan(kind, "mp4", None, &to("png"), Some(w)), Plan::Copy);
         }

@@ -4,7 +4,7 @@
 //! 1. 4 ターゲット（平坦文書 `BackboneTail`・調整＋通過グループ直下のレイヤー背景 `Background`［`consumers >= 2`］・
 //!    オフセット付き画素レイヤー `Layer(Pixel)`・オフセット＋リサイズ付き画像レイヤー `Layer(Image)`）での
 //!    `Step::PaintStream` → `CancelPreview`（0 汚染）→ `Step::PaintStream` → `CommitPreview(Step)`（`drawn_nodes == 0` 確定・
-//!    1 手 Undo/Redo・統合 Undo/Redo・E21 1 ビット一致）および `root_input` 厳密分離・`root_has_alpha` 判定・描画後再リサイズ整合。
+//!    1 回の Undo/Redo・統合 Undo/Redo・E21 1 ビット一致）および `root_input` 厳密分離・`root_has_alpha` 判定・描画後再リサイズ整合。
 //! 2. 中間チャンク `Superseded` 後の後続チャンクにおける `ChangedTiles` 和集合の非欠落検証（背景＆レイヤー）。
 //! 3. ロック（自身・祖先）／非表示（自身・祖先）／調整・グループ／下流幾何（背景初回・既存双方・レイヤー）／
 //!    拡大縮小済み分離グループ内・途中不正チャンクに対する安全拒否と 0 汚染保証。
@@ -127,7 +127,7 @@ impl PaintEnv {
         let out = self.step(session, steps);
         assert_eq!(
             out.rejected, None,
-            "予期せず手が断られました: {:?}",
+            "予期せず編集操作が拒否されました: {:?}",
             out.rejected
         );
         out
@@ -181,7 +181,7 @@ fn add_item(lib: &Library, ext: &str, mime: &str, bytes: &[u8], w: i64, h: i64) 
             tx.execute(
                 "INSERT INTO items (hash, ext, kind, mime, size_bytes, width, height, title, original_name, original_path,
                                     source_site, imported_at, updated_at, thumb_state, proxy_state, analysis_state)
-                 VALUES (?1, ?2, 'image', ?3, ?4, ?5, ?6, '絵', '絵', '/src/絵', 'local', 1, 1,
+                 VALUES (?1, ?2, 'image', ?3, ?4, ?5, ?6, '絵', '絵', '/src/画像', 'local', 1, 1,
                          'ready', 'not_needed', 'ready')",
                 params![&hash[..], ext_owned, mime_owned, size, w, h],
             )?;
@@ -372,9 +372,9 @@ fn current_graph(env: &EditorEnv<'_>, session: &str) -> Graph {
     guard.as_ref().unwrap().session.current().to_graph()
 }
 
-/// 1. 4 ターゲット（平坦背骨・調整＋通過グループ直下の背景・画素レイヤー・画像レイヤー）の
+/// 1. 4 ターゲット（平坦メインチェーン・調整＋通過グループ直下の背景・画素レイヤー・画像レイヤー）の
 ///    `PaintStream` → `CancelPreview`（0 汚染）→ `PaintStream` → `CommitPreview(Step)`（`drawn_nodes == 0` 確定・
-///    1 手 Undo/Redo・統合 Undo/Redo・E21 一致）、`root_input` 厳密分離・`root_has_alpha`・画像レイヤー描画後再リサイズ整合。
+///    1 回の Undo/Redo・統合 Undo/Redo・E21 一致）、`root_input` 厳密分離・`root_has_alpha`・画像レイヤー描画後再リサイズ整合。
 #[test]
 fn e79_1_paint_stream_lifecycle_four_targets_and_e21_parity() {
     let env = PaintEnv::new();
@@ -424,7 +424,7 @@ fn e79_1_paint_stream_lifecycle_four_targets_and_e21_parity() {
     assert!(head_graph(&env.env(), s_flat).nodes.is_empty());
     assert_eq!(env.render_full_rgba(s_flat, 64, 64), init_pixels);
 
-    // 3 チャンクストリーム → CommitPreview(Step) は drawn_nodes == 0（0 ms 確定）＋ 1 手 Undo/Redo
+    // 3 チャンクストリーム → CommitPreview(Step) は drawn_nodes == 0（0 ms 確定）＋ 1 回の Undo/Redo
     env.ok_step(
         s_flat,
         vec![Step::PaintStream {
@@ -468,7 +468,7 @@ fn e79_1_paint_stream_lifecycle_four_targets_and_e21_parity() {
     let streamed_flat_pixels = env.render_full_rgba(s_flat, 64, 64);
     assert_ne!(streamed_flat_pixels, init_pixels);
 
-    // 統合 Undo / Redo 1 手で戻る・やり直せる
+    // 統合 Undo / Redo 1 操作で戻る・やり直せる
     let u1 = env.ok_step(s_flat, vec![Step::UnifiedUndo]);
     assert!(!u1.status.dirty);
     assert_eq!(env.render_full_rgba(s_flat, 64, 64), init_pixels);
@@ -494,7 +494,7 @@ fn e79_1_paint_stream_lifecycle_four_targets_and_e21_parity() {
         "BackboneTail 3 チャンク PaintStream と単発 Step::Paint が 1 ビット完全一致すること"
     );
 
-    // 平坦文書＋マスク付き調整（背骨末尾に layer.blend）での BackboneTail vs Background の経路分離確認
+    // 平坦文書＋マスク付き調整（メインチェーン末尾に layer.blend）での BackboneTail vs Background の経路分離確認
     let _ = selection_op(
         &env.env(),
         s_ref,
@@ -537,7 +537,7 @@ fn e79_1_paint_stream_lifecycle_four_targets_and_e21_parity() {
     assert_eq!(
         g_sep.outputs[0].from,
         PortRef::Node { id: tail_node },
-        "BackboneTail はマスク付き調整より後ろの背骨末尾へ積まれること"
+        "BackboneTail はマスク付き調整より後ろのメインチェーン末尾へ投入されること"
     );
     assert_ne!(tail_node, adj_blend);
     close(&env.engine, s_ref);
@@ -578,7 +578,7 @@ fn e79_1_paint_stream_lifecycle_four_targets_and_e21_parity() {
     assert_eq!(
         before_tree.root_input,
         PortRef::Input { id: InputId(0) },
-        "描画前の root_input は真の根 Input(0)"
+        "描画前の root_input は真のルート Input(0)"
     );
     assert_eq!(before_tree.root_paint_node, None);
     assert!(before_tree.root_has_alpha);
@@ -606,7 +606,7 @@ fn e79_1_paint_stream_lifecycle_four_targets_and_e21_parity() {
     assert_eq!(
         prov_tree.root_input,
         PortRef::Input { id: InputId(0) },
-        "root_paint_node 挿入中も root_input は真の根 Input(0) のまま不変"
+        "root_paint_node 挿入中も root_input は真のルート Input(0) のまま不変"
     );
     let prov_root_paint = prov_tree
         .root_paint_node
@@ -672,7 +672,7 @@ fn e79_1_paint_stream_lifecycle_four_targets_and_e21_parity() {
         "背景描画が上層の調整レイヤーを通って合成されていること: {brightened:?}"
     );
 
-    // 1 手 Undo で root_paint_node 挿入前の状態へ完全復帰・Redo で再適用
+    // 1 回の Undo で root_paint_node 挿入前の状態へ完全復帰・Redo で再適用
     let bg_undo = env.ok_step(s_bg, vec![Step::Undo]);
     assert_eq!(layer_tree(&bg_undo).root_paint_node, None);
     assert_eq!(env.render_full_rgba(s_bg, 64, 64), bg_init_pixels);
@@ -682,7 +682,7 @@ fn e79_1_paint_stream_lifecycle_four_targets_and_e21_parity() {
     close(&env.engine, s_bg);
     discard_draft(&env.env(), bg_rgba_id).unwrap();
 
-    // 不透明 RGB8 背景：root_has_alpha == false、柔らかい筆は通るが柔らかい消しゴムは拒否
+    // 不透明 RGB8 背景：root_has_alpha == false、柔らかいブラシは通るが柔らかい消しゴムは拒否
     let open_rgb = env.open(bg_rgb_id);
     let s_rgb = &open_rgb.session;
     let rgb_v = env.ok_step(s_rgb, Vec::new());
@@ -752,7 +752,7 @@ fn e79_1_paint_stream_lifecycle_four_targets_and_e21_parity() {
     env.ok_step(s_px, vec![Step::CancelPreview]);
     assert_eq!(env.render_full_rgba(s_px, 64, 64), px_init);
 
-    // 2 チャンクストリーム → CommitPreview(Step)（drawn_nodes == 0、delta 非シフト、1 手 Undo）
+    // 2 チャンクストリーム → CommitPreview(Step)（drawn_nodes == 0、delta 非シフト、1 回の Undo）
     env.ok_step(
         s_px,
         vec![Step::PaintStream {
@@ -870,7 +870,7 @@ fn e79_1_paint_stream_lifecycle_four_targets_and_e21_parity() {
     assert_eq!(l_after.fixed_input, Some(fixed_in));
     let p1_id = l_after
         .paint_node
-        .expect("画像レイヤーの枝末尾に paint_node が立つこと");
+        .expect("画像レイヤーのブランチ末尾に paint_node が立つこと");
     let g_img = head_graph(&env.env(), s_img);
     let p1_node = g_img.nodes.iter().find(|n| n.id == p1_id).unwrap();
     assert_eq!(
@@ -881,7 +881,7 @@ fn e79_1_paint_stream_lifecycle_four_targets_and_e21_parity() {
     assert_eq!(env.sample_rgba(s_img, 20, 22), [250, 220, 0, 255]);
     assert_eq!(env.sample_rgba(s_img, 32, 22), [250, 220, 0, 255]);
 
-    // 画像レイヤー描画後の再リサイズ（40×40 → 20×20）：p1_id 下流に新規 image.resize(rz2) が積まれること
+    // 画像レイヤー描画後の再リサイズ（40×40 → 20×20）：p1_id 下流に新規 image.resize(rz2) が投入されること
     let rz2_out = env.ok_step(
         s_img,
         vec![Step::SetLayerTransform {
@@ -907,12 +907,12 @@ fn e79_1_paint_stream_lifecycle_four_targets_and_e21_parity() {
     assert_eq!(
         rz2_node.inputs,
         vec![PortRef::Node { id: p1_id }],
-        "新規 image.resize は既存 paint.actions の下流へ積まれること"
+        "新規 image.resize は既存 paint.actions の下流へ投入されること"
     );
     // ローカル (10, 10) @ 40×40 → (5, 5) @ 20×20 → キャンバス (15, 17) に黄が縮小移動していること
     assert_eq!(env.sample_rgba(s_img, 15, 17), [250, 220, 0, 255]);
 
-    // 再リサイズ後にさらに描画すると rz2 の下流へ新規 paint.actions(p2) が積まれること
+    // 再リサイズ後にさらに描画すると rz2 の下流へ新規 paint.actions(p2) が投入されること
     let p2_out = env.ok_step(
         s_img,
         vec![Step::Paint {
@@ -1397,7 +1397,7 @@ fn e79_3_paint_rejections_locked_hidden_kind_geometry_and_resized_group() {
         .is_some(),
         "下流 image.crop ありでは Layer 描画も拒否"
     );
-    // crop を外して背景へ描画したあと、再度 crop を積むと既存 root_paint_node への追記も拒否されること
+    // crop を外して背景へ描画したあと、再度 crop を投入すると既存 root_paint_node への追記も拒否されること
     env.ok_step(
         s,
         vec![Step::Commit {
@@ -1837,7 +1837,7 @@ fn e79_6_disabled_root_paint_node_preserves_layer_tree_merge_down_rejects_paint_
     assert_eq!(
         d_tree.layers.len(),
         1,
-        "偽の standalone 調整行がレイヤー一覧に出現しないこと: {:?}",
+        "ダミーの standalone 調整行がレイヤー一覧に出現しないこと: {:?}",
         d_tree.layers
     );
     assert_eq!(d_tree.layers[0].id, px_id);
@@ -2022,10 +2022,10 @@ fn e79_7_unified_undo_redo_cancels_active_paint_stream_without_leakage() {
     assert_eq!(
         env.sample_rgba(s, 12, 36),
         [20, 30, 40, 255],
-        "青の仮筆跡が破棄されていること"
+        "青の仮ストロークが破棄されていること"
     );
 
-    // UnifiedRedo 途中の仮筆跡も破棄されること
+    // UnifiedRedo 途中の仮ストロークも破棄されること
     let p_yellow = env.ok_step(
         s,
         vec![Step::PaintStream {
@@ -2142,7 +2142,7 @@ fn e79_8_active_paint_stream_isolates_unrelated_previews_and_background_commit_r
         vec![root_p],
         "Background 初回 PaintStream の CommitPreview でも StepOutcome.created に作成 ID が返ること"
     );
-    // スライダー仮値（ev: 2.0）は呑み込まれず ev: 0.0 のまま、2 チャンクの筆跡だけが確定していること
+    // スライダー仮値（ev: 2.0）は呑み込まれず ev: 0.0 のまま、2 チャンクのストロークだけが確定していること
     let g_after_bg = head_graph(&env.env(), s);
     let op_ev = g_after_bg
         .nodes

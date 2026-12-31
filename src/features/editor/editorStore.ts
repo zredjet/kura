@@ -1,20 +1,20 @@
 /**
- * エディタの核の状態と操作（M12 の段 5。M13 の段 6a で画像の部分を `image/imageStore.ts` へ分けた。docs/editing.md
+ * エディタのカーネルの状態と操作（M12 の段 5。M13 の段 6a で画像の部分を `image/imageStore.ts` へ分けた。docs/editing.md
  * §12.8・§12.12、design.md §3.1「画像エディタ」）。
  *
- * - 核が持つのは種類によらないもの：セッション・文書・状態・保存・シート・選んだ操作・指摘・結果が確定した手の番号
- *   （`acked`）・応えの来ていない手（`pendingSteps`）・種類（`kind`）。表示（タイル・波形・ズーム・道具）は種類ごとの
- *   `EditorAdapter` が持ち、核はその口だけを呼ぶ。画面に出すものは Zustand に置き、要求は `RequestQueue`（1 つだけ出す）。
+ * - カーネルが持つのは種類によらないもの：セッション・文書・状態・保存・シート・選んだ操作・指摘・結果が確定した編集操作の番号
+ *   （`acked`）・応答の来ていない編集操作（`pendingSteps`）・種類（`kind`）。表示（タイル・波形・ズーム・ツール）は種類ごとの
+ *   `EditorAdapter` が持ち、カーネルはその関数だけを呼ぶ。画面に出すものは Zustand に置き、要求は `RequestQueue`（1 つだけ出す）。
  *   開くたびにアダプタを作り、閉じたら捨てる（`dispose`）。
  * - 開く（`openEditorAs`）：前のエディタは閉じる。下書きがあれば下書きのシート（段 5b）。同じアイテムの前の保存が終わって
- *   いなければ Rust が断るので、開かずに `waiting` で止める（ADR-189）。種類からアダプタを選ぶ口は
+ *   いなければ Rust が拒否するので、開かずに `waiting` で止める（ADR-189）。種類からアダプタを選ぶ関数は
  *   `editorKinds.ts` の `openEditor`。閉じる（`closeEditor`）：必ず `edit_close` を呼ぶ（開いている途中でセッションがまだ
  *   なければ、Rust の開く途中を `edit_cancel_open` で止める）。未保存で閉じるときのシート・保存の流れは `editorSave.ts`。
  *   ライブラリを切り替える・閉じるときも閉じる（App）。
- * - 右パネル（段 5b）：選んだ操作・操作の並びの手（有効・並べ替え・消す・足す）・引数の手（送り方は `paramSend.ts`）・
- *   出力の形式。引数の欄は、送った手の番号（`sendParam` の戻り値）と、結果が確定した番号（`acked`）を比べて手元の値を
+ * - 右パネル（段 5b）：選んだ操作・操作の並びの編集操作（有効・並べ替え・消す・足す）・引数の編集操作（送り方は `paramSend.ts`）・
+ *   出力の形式。引数の欄は、送った編集操作の番号（`sendParam` の戻り値）と、結果が確定した番号（`acked`）を比べて手元の値を
  *   やめる。
- * - 応えの来ていない文書の手（送った・ためた手）があれば `pendingSteps`（未保存に数える。閉じる・保存する前に待つ）。
+ * - 応答の来ていない文書の編集操作（送った・ためた編集操作）があれば `pendingSteps`（未保存に数える。閉じる・保存する前に待つ）。
  */
 
 import { create } from 'zustand';
@@ -127,9 +127,9 @@ export type EditorSheet =
       kind: 'reopenFlattened';
     }
   | {
-      /** 保存が FormatUnavailable で断られた：書ける形式を選んで、同じ向きで積み直す（M13）。 */
+      /** 保存が FormatUnavailable で拒否された：書ける形式を選んで、同じ向きで再投入する（M13）。 */
       kind: 'format';
-      /** 断られた保存の向き（上書き・別名。別名は名前つき）。 */
+      /** 拒否された保存の向き（上書き・別名。別名は名前つき）。 */
       mode: EditSaveModeDto;
       /** 閉じる前の保存なら、保存が終わってから閉じる。 */
       closeAfter: AfterClose | null;
@@ -145,17 +145,17 @@ export type EditorSheet =
 type JobStateDto = JobProgress['state'];
 
 /**
- * アイテムの大きさ（上書き・版に戻すで変わったかを見る）。画像は幅と高さ、音声はフレームとレート（ms の長さは丸めるので、
+ * アイテムの大きさ（上書き・バージョンに戻すで変わったかを見る）。画像は幅と高さ、音声はフレームとレート（ms の長さは丸めるので、
  * レート変換や 1 ms 未満の切り詰めで前後が同じになる。素材の設定の区間はフレームで持つ）。
  */
 export type ItemSize =
   { kind: 'image'; w: number; h: number } | { kind: 'audio'; frames: number; rate: number };
 
-/** 動いている保存のジョブ（ボタンの中の進捗・終わったときの知らせ）。 */
+/** 動いている保存のジョブ（ボタンの中の進捗・終わったときの通知）。 */
 export interface EditorSave {
   job: number;
   mode: SaveMode;
-  /** 積んだときの確定した頭（この頭のままなら、閉じても保存は続く）。 */
+  /** 投入時の確定したヘッド（このヘッドのままなら、閉じても保存は続く）。 */
   rev: number;
   state: JobStateDto;
   progress: number | null;
@@ -163,14 +163,14 @@ export interface EditorSave {
   slow: boolean;
   /** 別名で保存の名前。 */
   title: string | null;
-  /** 積んだときのアイテム（今）の大きさ（素材の設定が新しい大きさに合うかを知らせる）。 */
+  /** 投入時のアイテム（今）の大きさ（素材の設定が新しい大きさに合うかを通知する）。 */
   before: ItemSize | null;
   /**
-   * 積んだときに分かる保存のあとの大きさ（音声。`edit_save` の `lengths`）。null なら、終わってからアイテムの概要で見る
+   * 投入時に分かる保存のあとの大きさ（音声。`edit_save` の `lengths`）。null なら、終わってからアイテムの概要で見る
    * （画像）。
    */
   after: ItemSize | null;
-  /** 画像の上書き・版に戻すで、出力寸法が変わらない非可逆変形（`SpaceMap::Reset`）により素材設定の確認が必要か（M24 段 4）。 */
+  /** 画像の上書き・バージョンに戻すで、出力寸法が変わらない非可逆変形（`SpaceMap::Reset`）により素材設定の確認が必要か（M24 段 4）。 */
   spaceReset?: boolean;
 }
 
@@ -183,7 +183,7 @@ export interface EditorFailure {
 
 import type { PreAnalysisStep } from '../../ipc/recipes';
 
-/** レシピの見本のモード（M14 段 7。見本の元にレシピを継ぎ足して開いた。アイテムには保存しない）。 */
+/** レシピの見本のモード（M14 段 7。見本の元にレシピを末尾に連結して開いた。アイテムには保存しない）。 */
 export interface EditorRecipe {
   id: number;
   name: string;
@@ -194,7 +194,7 @@ export interface EditorRecipe {
   withFormat: boolean;
   /** レシピの事前解析ステップ（無音自動トリムなど。M32a）。 */
   preSteps: PreAnalysisStep[];
-  /** レシピに保存した頭の rev（開いたとき・レシピを保存したとき）。違えば保存していない変更がある。 */
+  /** レシピに保存したヘッドの rev（開いたとき・レシピを保存したとき）。違えば保存していない変更がある。 */
   savedHead: number | null;
   /** 開いたとき・レシピを保存したときの文書の出力の形式（「元と同じ」は null。見本で形式を変えたかを見る）。 */
   savedFormat: string | null;
@@ -238,14 +238,14 @@ export interface EditorState {
   selectedBy: 'pointer' | 'key' | 'created';
   sheet: EditorSheet | null;
   save: EditorSave | null;
-  /** 断られた手の指摘（引数の欄の下に出す）。 */
+  /** 拒否された編集操作の指摘（引数の欄の下に出す）。 */
   issues: Issue[];
-  /** 応えの来ていない文書の手（送った・ためた手）がある（未保存に数える）。 */
+  /** 応答の来ていない文書の編集操作（送った・ためた編集操作）がある（未保存に数える）。 */
   pendingSteps: boolean;
-  /** 結果が確定した手の番号（断られた・失敗した・仮でない結果が届いた。引数の欄が手元の値をやめる）。 */
+  /** 結果が確定した編集操作の番号（拒否された・失敗した・仮でない結果が届いた。引数の欄が手元の値をやめる）。 */
   acked: number;
   /**
-   * この環境で今の出力の形を書けるか（Rust の `edit_formats` の行。開いたとき・設定のシートを閉じたとき・手を含む確定の結果の
+   * この環境で今の出力の形を書けるか（Rust の `edit_formats` の行。開いたとき・設定のシートを閉じたとき・編集操作を含む確定の結果の
    * あと・形式を選ぶシートを出すときに読む）。読めていなければ null で、出力の行は形式の表だけで組む。
    */
   writableFormats: EditWritableFormatDto[] | null;
@@ -299,7 +299,7 @@ function closedState(panel: EditorPanel, openId: number): EditorState {
 
 export const useEditorStore = create<EditorState>(() => closedState('ops', 0));
 
-// ===== 種類ごとの口 =====
+// ===== 種類ごとの関数 =====
 
 /** 表示が出たときに添えるもの。 */
 export interface EditorViewInfo {
@@ -314,25 +314,25 @@ export interface EditorViewInfo {
 }
 
 /**
- * 種類ごとの違い（画像・音声。開くたびに作り、閉じたら捨てる）。核は文書・状態・保存を持ち、表示はアダプタが持つ。
+ * 種類ごとの違い（画像・音声。開くたびに作り、閉じたら捨てる）。カーネルは文書・状態・保存を持ち、表示はアダプタが持つ。
  *
- * 呼ぶ順：作る（`EditorAdapterFactory`）→ `begin`（開き始め。応えの前）→ `initialViewport`（開く要求）→ `opened`
- * （セッションが届いた）→ 結果ごとに `onRejected`（断られた手があれば）→ `applyView`（表示が出た）か `onFailed`（表示
- * できなかった）→ `settle`（必ず最後。文書の差分を当てたあと）。要求そのものが通らなければ `onFailed` だけ。閉じる・
- * 開き直すと `dispose`。`Tag` は手に付ける印（画像は仮の筆）。
+ * 呼ぶ順：作る（`EditorAdapterFactory`）→ `begin`（開き始め。応答の前）→ `initialViewport`（開く要求）→ `opened`
+ * （セッションが届いた）→ 結果ごとに `onRejected`（拒否された編集操作があれば）→ `applyView`（表示が出た）か `onFailed`（表示
+ * できなかった）→ `settle`（必ず最後。文書の差分を適用したあと）。要求そのものが通らなければ `onFailed` だけ。閉じる・
+ * 開き直すと `dispose`。`Tag` は編集操作に付けるマーク（画像は仮のストローク）。
  */
 export interface EditorAdapter<Tag = unknown> {
-  /** 開き始め（核の状態を「開いている途中」にしたあと。仮の表示を置く）。 */
+  /** 開き始め（カーネルの状態を「開いている途中」にしたあと。仮の表示を置く）。 */
   begin?(): void;
-  /** 開く要求に添える表示の要求（窓の大きさから見積もる）。 */
+  /** 開く要求に添える表示の要求（ウインドウの大きさから見積もる）。 */
   initialViewport(): EditViewportDto;
   /** 開いた（セッション・元の大きさ）。 */
   opened(opened: EditOpenedDto): void;
-  /** 今の表示の要求（手・表示の要求に添える）。 */
+  /** 今の表示の要求（編集操作・表示の要求に添える）。 */
   viewport(): EditViewportDto;
-  /** 要求を送った（仮の筆に通し番号を付ける）。 */
+  /** 要求を送った（仮のストロークに通し番号を付ける）。 */
   sent?(req: SentRequest<Tag>): void;
-  /** 手が断られた（`index` は要求の中の手の位置）。 */
+  /** 編集操作が拒否された（`index` は要求の中の編集操作の位置）。 */
   onRejected(seq: number, index: number): void;
   /** 表示が出た。 */
   applyView(view: EditViewDto, info: EditorViewInfo): void;
@@ -343,11 +343,11 @@ export interface EditorAdapter<Tag = unknown> {
   ): void;
   /** 表示できなかった・要求が通らなかった。 */
   onFailed(seq: number): void;
-  /** 表示が新しい要求に取って代わられた（当てた手は残る）。 */
+  /** 表示が新しい要求に取って代わられた（適用した編集操作は残る）。 */
   onSuperseded?(seq: number): void;
-  /** 結果を受け終えた（`doc` は差分を当てたあとの文書）。 */
+  /** 結果を受け終えた（`doc` は差分を適用したあとの文書）。 */
   settle(doc: EditorDoc): void;
-  /** 手を送る前（切り抜きの途中ならやめる）。`EditorAdapterContext.send` では呼ばない。 */
+  /** 編集操作を送る前（切り抜きの途中ならやめる）。`EditorAdapterContext.send` では呼ばない。 */
   beforeSteps?(): void;
   /**
    * 終了待機中ストリーム（`finishingRetouch`）や保留 FIFO 排出中に届いた後続ステップ群を到着順 FIFO へ保留する。
@@ -370,7 +370,7 @@ export interface EditorAdapter<Tag = unknown> {
   dispose(closing: boolean): void;
 }
 
-/** 手を送る際のオプション（作成ノード選択・保留ゲート素通り）。 */
+/** 編集操作を送る際のオプション（作成ノード選択・保留ゲート素通り）。 */
 export interface StepSendOptions {
   selectCreated?: boolean;
   selectCreatedOp?: string | null;
@@ -378,28 +378,28 @@ export interface StepSendOptions {
   bypassGate?: boolean;
 }
 
-/** アダプタから核を呼ぶ口（開いたエディタ 1 つ分。閉じた・開き直したあとは何もしない）。 */
+/** アダプタからカーネルを呼ぶ API（開いたエディタ 1 つ分。閉じた・開き直したあとは何もしない）。 */
 export interface EditorAdapterContext<Tag = unknown> {
   /** このエディタが今のものか。 */
   current(): boolean;
   /** セッション（開くまで・閉じたあとは null）。 */
   session(): string | null;
-  /** 表示を頼む（前に送ったものと同じなら送らない。`force` なら同じでも送る：裏の仕事を進める頼み直し）。 */
+  /** 表示を要求する（前に送ったものと同じなら送らない。`force` なら同じでも送る：バックグラウンド処理を進める再要求）。 */
   requestView(viewport: EditViewportDto, force?: boolean): void;
-  /** 手を送る（先に `beforeSteps`）。送れなければ false。`selectCreated` なら足したノードを選ぶ（`selectCreatedOp` 指定時は該当操作ノード優先）。 */
+  /** 編集操作を送る（先に `beforeSteps`）。送れなければ false。`selectCreated` なら足したノードを選ぶ（`selectCreatedOp` 指定時は該当操作ノード優先）。 */
   push(
     steps: QueuedStep<Tag>[],
     options?: { selectCreated?: boolean; selectCreatedOp?: string | null },
   ): boolean;
-  /** 手を送る（`beforeSteps` を呼ばない。切り抜きの仮の値を出す・捨てるとき）。送れなければ false。 */
+  /** 編集操作を送る（`beforeSteps` を呼ばない。切り抜きの仮の値を出す・捨てるとき）。送れなければ false。 */
   send(steps: QueuedStep<Tag>[], options?: StepSendOptions): boolean;
-  /** `RequestQueue` に積まれた手の通し番号（保留中バッチ下界を含む。`acked` と比較して楽観表示を解除する）。 */
+  /** `RequestQueue` に投入された編集操作の通し番号（保留中バッチ下界を含む。`acked` と比較して楽観表示を解除する）。 */
   pushedCount(): number;
   /** アダプタ側の保留状態変化に合わせて `pendingSteps` を即時再同期する（`finishingRetouch` 遷移用）。 */
   syncPending(): void;
-  /** 機械学習の推論実行状態を核ストアへ同期する（保存・ショートカット・右パネルの競合抑止用。M26 段 4）。 */
+  /** 機械学習の推論実行状態をカーネルストアへ同期する（保存・ショートカット・右パネルの競合抑止用。M26 段 4）。 */
   setMlBusy(busy: boolean): void;
-  /** キュー外 IPC（`edit_ml_remove_background` / `edit_ml_regenerate_mask`）が返した確定ステップ結果を核ストア・アダプタへ一括反映する。 */
+  /** キュー外 IPC（`edit_ml_remove_background` / `edit_ml_regenerate_mask`）が返した確定ステップ結果をカーネルストア・アダプタへ一括反映する。 */
   applyExternalResult(
     result: EditStepResultDto,
     viewport: EditViewportDto,
@@ -415,7 +415,7 @@ export interface EditorAdapterFactory<Tag = unknown> {
 
 // ===== 純粋な関数 =====
 
-/** 文書の差分を当てる（`base` が null なら全体。変わっていなければ同じものを返す）。 */
+/** 文書の差分を適用する（`base` が null なら全体。変わっていなければ同じものを返す）。 */
 export function applyDocDelta(doc: EditorDoc, delta: EditDocDeltaDto): EditorDoc {
   const sameOrder =
     delta.order.length === doc.order.length && delta.order.every((id, i) => doc.order[i] === id);
@@ -431,8 +431,8 @@ export function applyDocDelta(doc: EditorDoc, delta: EditDocDeltaDto): EditorDoc
 }
 
 /**
- * 保存していない変更があるか（閉じるときに確かめる）。応えの来ていない文書の手（送った・ためた手）も数える。保存のジョブが
- * 今の頭を保存している途中なら、閉じても保存は続くので含めない（一時停止中も、閉じたあとにカプセルから再開できるので含めない）。
+ * 保存していない変更があるか（閉じるときに確認する）。応答の来ていない文書の編集操作（送った・ためた編集操作）も数える。保存のジョブが
+ * 今のヘッドを保存している途中なら、閉じても保存は続くので含めない（一時停止中も、閉じたあとにカプセルから再開できるので含めない）。
  */
 export function hasUnsavedChanges(
   s: Pick<EditorState, 'status' | 'save'> & {
@@ -442,7 +442,7 @@ export function hasUnsavedChanges(
 ): boolean {
   if (s.pendingSteps) return true;
   const st = s.status;
-  // レシピの見本：レシピに保存した頭から変わっていれば未保存（アイテムの保存とは関係しない）
+  // レシピの見本：レシピに保存した先頭から変わっていれば未保存（アイテムの保存とは関係しない）
   if (s.recipe) return !!st && st.head !== s.recipe.savedHead;
   if (!st?.dirty) return false;
   const save = s.save;
@@ -467,7 +467,7 @@ export function originalFormatOf(
 }
 
 /**
- * 保存（上書き）できるか：開いていて、保存の途中でなく（一時停止中を含む）、保存していない変更がある（応えの来ていない手も）か、
+ * 保存（上書き）できるか：開いていて、保存の途中でなく（一時停止中を含む）、保存していない変更がある（応答の来ていない編集操作も）か、
  * 元の形式に書けず形式を変えて保存するとき（ボタン・⌘S・ファイル › 保存）。
  */
 export function canSaveEditor(
@@ -483,7 +483,7 @@ export function canSaveEditor(
   return formats.effectiveFormat(outputChoice(s.doc.outputs), originalFormatOf(s)).forced;
 }
 
-/** 文書を変える手か（まとめを閉じる・仮の値の手・ストリーミング仮描画は文書を変えない）。 */
+/** 文書を変える編集操作か（まとめを閉じる・仮の値の編集操作・ストリーミング仮描画は文書を変えない）。 */
 export function isDocStep(step: EditStepDto): boolean {
   if (
     step.type === 'seal' ||
@@ -509,7 +509,7 @@ export function isDocStep(step: EditStepDto): boolean {
   return true;
 }
 
-/** 失敗の中身（IPC の誤りは code つき）。 */
+/** 失敗の内容（IPC のエラーは code つき）。 */
 export function failureOf(kind: EditorFailure['kind'], error: unknown): EditorFailure {
   if (error instanceof IpcError) return { kind, code: error.code, message: error.message };
   return { kind, code: null, message: error instanceof Error ? error.message : String(error) };
@@ -529,17 +529,17 @@ interface Runtime {
   adapter: EditorAdapter;
   queue: RequestQueue | null;
   returnFocus: HTMLElement | null;
-  /** 続けて `superseded` になった数（頼み直しを繰り返さない）。 */
+  /** 続けて `superseded` になった数（再要求を繰り返さない）。 */
   superseded: number;
   /** 次に足したノードを選ぶ（「操作を追加」・切り抜きの確定・選択適用）。 */
   selectCreated: boolean;
   /** `selectCreated` 時に優先して選ぶ操作 ID（マスク付き調整では `layer.blend` ではなく調整本体を選ぶ）。 */
   selectCreatedOp: string | null;
-  /** 書ける形式の頼みの番号（最新の頼みの応えだけを使う）。 */
+  /** 書ける形式の要求の番号（最新の要求の応答だけを使う）。 */
   formatsAsked: number;
 }
 
-/** 結果を受けたあとに呼ぶもの（保存の流れ。`hadSteps` は手を含む要求の結果か）。 */
+/** 結果を受けたあとに呼ぶもの（保存の流れ。`hadSteps` は編集操作を含む要求の結果か）。 */
 type ResultHook = (result: EditStepResultDto, hadSteps: boolean) => void;
 const resultHooks = new Set<ResultHook>();
 
@@ -551,22 +551,22 @@ export function onEditorResult(hook: ResultHook): () => void {
   };
 }
 
-/** `superseded` のあとに表示を頼み直す回数の上限（続けて取って代わられたら、次の操作を待つ）。 */
+/** `superseded` のあとに表示を再要求する回数の上限（続けて取って代わられたら、次の操作を待つ）。 */
 const SUPERSEDED_RETRIES = 2;
 
 let runtime: Runtime | null = null;
 let openToken = 0;
 /**
- * 応えの来ていない開く途中の中止（`edit_cancel_open`）。次の `edit_open` はこれを待ってから送る（中止が遅れて届くと、同じ
+ * 応答の来ていない開く途中の中止（`edit_cancel_open`）。次の `edit_open` はこれを待ってから送る（中止が遅れて届くと、同じ
  * アイテムを開き直した新しい開く途中を止めてしまうため）。
  */
 let pendingCancel: Promise<void> | null = null;
-/** 最後に開いた種類の口（開き直すときに使う）。 */
+/** 最後に開いた種類の関数（開き直すときに使う）。 */
 let lastFactory: EditorAdapterFactory | null = null;
 /** 最後に開いたレシピの見本のレシピ（開き直すときに同じモードで開く）。 */
 let lastRecipe: number | null = null;
 
-/** 書ける形式の行が同じか（変わるのは書けるかと道具だけ。同じなら行を差し替えず、手のたびに描き直さない）。 */
+/** 書ける形式の行が同じか（変わるのは書けるかとツールだけ。同じなら行を差し替えず、編集操作のたびに描き直さない）。 */
 function sameWritable(
   a: readonly EditWritableFormatDto[] | null,
   b: readonly EditWritableFormatDto[],
@@ -586,9 +586,9 @@ function sameWritable(
 }
 
 /**
- * この環境で今の出力の形を書けるか（`edit_formats`）を読む（最新の頼みの応えだけを、そのエディタが今のものなら置く。読めな
- * ければ今の値のまま：開いたときは null で、出力の行は形式の表だけ）。呼び手は待たない。開く・閉じるの流れを止めないよう、
- * 誤りはここで飲む。
+ * この環境で今の出力の形を書けるか（`edit_formats`）を読む（最新の要求の応答だけを、そのエディタが今のものなら置く。読めな
+ * ければ今の値のまま：開いたときは null で、出力の行は形式の表だけ）。呼び出し側は待たない。開く・閉じるの流れを止めないよう、
+ * エラーはここで飲む。
  */
 async function readWritableFormats(rt: Runtime): Promise<void> {
   const session = rt.session;
@@ -601,7 +601,7 @@ async function readWritableFormats(rt: Runtime): Promise<void> {
       useEditorStore.setState({ writableFormats: list.formats });
     }
   } catch {
-    // 読めない：形式の表だけで組む（保存のときに断られたら、形式を選ぶシートが読み直す）
+    // 読めない：形式の表だけで組む（保存のときに拒否されたら、形式を選ぶシートが読み直す）
   }
 }
 
@@ -644,7 +644,7 @@ function disposeRuntime(
   );
 }
 
-/** 開く途中のエディタを止める（応えまで `pendingCancel` に置く）。 */
+/** 開く途中のエディタを止める（応答まで `pendingCancel` に置く）。 */
 function cancelOpening(itemId: number): Promise<void> {
   const canceling = cancelOpenEdit(itemId).then(
     () => undefined,
@@ -657,7 +657,7 @@ function cancelOpening(itemId: number): Promise<void> {
   return canceling;
 }
 
-/** アダプタから核を呼ぶ口を作る（`rt` が今のものでなければ何もしない）。 */
+/** アダプタからカーネルを呼ぶ API を作る（`rt` が今のものでなければ何もしない）。 */
 function contextFor<Tag>(holder: { rt: Runtime | null }): EditorAdapterContext<Tag> {
   const live = (): Runtime | null => {
     const rt = holder.rt;
@@ -750,7 +750,7 @@ export function applyEditorExternalResult(
   }
 }
 
-/** エディタを開く（種類の口 `factory` で。前のエディタは閉じる）。 */
+/** エディタを開く（種類の関数 `factory` で。前のエディタは閉じる）。 */
 export async function openEditorAs<Tag>(
   factory: EditorAdapterFactory<Tag>,
   item: ItemSummaryDto,
@@ -860,7 +860,7 @@ export async function openEditorAs<Tag>(
       psdExport: null,
     });
     applyResult(rt, opened.result, 0, viewport, false, null);
-    // 開いたあとの実際の大きさ・倍率で頼み直す（見積もりと同じなら送らない）
+    // 開いたあとの実際の大きさ・倍率で再要求する（見積もりと同じなら送らない）
     rt.queue.view(adapter.viewport());
     // この環境で書ける形式（右パネルの出力の行が、書けない形式を押せなくする）
     void readWritableFormats(rt);
@@ -868,7 +868,7 @@ export async function openEditorAs<Tag>(
     // 閉じた・替えたあとの失敗（開く途中の中止で返った Conflict を含む）は出さない
     if (runtime !== rt) return;
     if (isIpcError(error, 'SavePending')) {
-      // 前の保存が終わっていない：開かずにシートで止める（セッションがないので手は届かない。終わったら editorSave が開き直す）
+      // 前の保存が終わっていない：開かずにシートで止める（セッションがないので編集操作は届かない。終わったら editorSave が開き直す）
       useEditorStore.setState({ phase: 'waiting', sheet: { kind: 'pendingSave' } });
       return;
     }
@@ -876,7 +876,7 @@ export async function openEditorAs<Tag>(
   }
 }
 
-/** 同じ種類の口で開き直す（版に戻したあと・下書きから開く・合成済み 1 枚画像として開き直す。開いたことがなければ何もしない）。 */
+/** 同じ種類の関数で開き直す（バージョンに戻したあと・下書きから開く・合成済み 1 枚画像として開き直す。開いたことがなければ何もしない）。 */
 export function reopenEditorWith(
   item: ItemSummaryDto,
   options: { fromDraft?: boolean; flattenLayers?: boolean } = {},
@@ -901,8 +901,8 @@ export function reopenEditor(): void {
 }
 
 /**
- * エディタを閉じる（必ず `edit_close` を呼ぶ。開いている途中なら `edit_cancel_open` で開く途中を止める。未保存かは確かめない：
- * 確かめるのは `requestCloseEditor`）。`discardDraft` なら閉じ終えてから下書きを捨てる（「保存しない」）。
+ * エディタを閉じる（必ず `edit_close` を呼ぶ。開いている途中なら `edit_cancel_open` で開く途中を止める。未保存かは確認しない：
+ * 確認するのは `requestCloseEditor`）。`discardDraft` なら閉じ終えてから下書きを捨てる（「保存しない」）。
  */
 export function closeEditor(options: { discardDraft?: boolean } = {}): Promise<void> {
   const rt = runtime;
@@ -925,14 +925,14 @@ function pushedTicket(rt: Runtime): number {
   return (rt.queue?.pushedCount ?? 0) + (rt.adapter.deferredPushCount?.() ?? 0);
 }
 
-/** 応えの来ていない文書の手があるか（ストアに合わせる）。 */
+/** 応答の来ていない文書の編集操作があるか（ストアに合わせる）。 */
 function pendingOf(rt: Runtime): boolean {
   return (
     (rt.queue?.holds(isDocStep) ?? false) || (rt.adapter.hasDeferredSteps?.(isDocStep) ?? false)
   );
 }
 
-/** 手と表示の結果を受ける（`hadSteps` は手を含む要求の結果か、`upto` はその要求に入れた手の番号の上限）。 */
+/** 編集操作と表示の結果を受ける（`hadSteps` は編集操作を含む要求の結果か、`upto` はその要求に入れた編集操作の番号の上限）。 */
 function applyResult(
   rt: Runtime,
   result: EditStepResultDto,
@@ -952,7 +952,7 @@ function applyResult(
     rt.selectCreated = false;
     rt.selectCreatedOp = null;
   }
-  // 断られた・仮でない結果が届いたら、その要求までの手の結果は確定（引数の欄は手元の値をやめて文書の値を出す）
+  // 拒否された・仮でない結果が届いたら、その要求までの編集操作の結果は確定（引数の欄は手元の値をやめて文書の値を出す）
   if (
     hadSteps &&
     upto !== null &&
@@ -966,7 +966,7 @@ function applyResult(
     rt.adapter.onRejected(seq, result.rejected.index);
     notify(result.rejected.problem.message);
   }
-  // 指摘は手を送るたびに替える（表示だけの要求では消さない）
+  // 指摘は編集操作を送るたびに替える（表示だけの要求では消さない）
   if (hadSteps) patch.issues = result.rejected?.problem.issues ?? [];
   // 選んだ操作：足したノードを選ぶ・消えたら外す
   let selected = s.selected;
@@ -1008,7 +1008,7 @@ function applyResult(
     if (s.failure?.kind !== 'open') patch.failure = null;
   } else if (outcome.type === 'superseded') {
     rt.adapter.onSuperseded?.(seq);
-    // 当てた手は残る。新しい要求の結果を待つ（出していなければ表示を頼み直す）
+    // 適用した編集操作は残る。新しい要求の結果を待つ（出していなければ表示を再要求する）
     rt.superseded++;
     if (rt.superseded <= SUPERSEDED_RETRIES) rt.queue?.view(rt.adapter.viewport(), true);
   } else {
@@ -1017,12 +1017,12 @@ function applyResult(
   }
   rt.adapter.applySelection?.(result.selection, { seq, hadSteps });
   rt.adapter.settle(doc);
-  // onRejected / settle 内で sendStreamFinish や保留 FIFO が新規投入した手を取りこぼさないよう、ここで再計算する（R3-M2）
+  // onRejected / settle 内で sendStreamFinish や保留 FIFO が新規投入した編集操作を取りこぼさないよう、ここで再計算する（R3-M2）
   patch.pendingSteps = pendingOf(rt);
   useEditorStore.setState(patch);
   for (const hook of resultHooks) hook(result, hadSteps);
-  // 手で出力の形（レート・チャンネル数・大きさ）が変わると、書ける形式も変わる。確定の結果だけを見る（Rust は確定した頭で
-  // 答える）。続けて手を送っている間は読まない（最後の結果のあとに読む。手と錠を競らない）
+  // 編集操作で出力の形（レート・チャンネル数・大きさ）が変わると、書ける形式も変わる。確定の結果だけを見る（Rust は確定したヘッドで
+  // 応答する）。続けて編集操作を送っている間は読まない（最後の結果のあとに読む。編集操作とロックを競らない）
   if (hadSteps && !result.status.provisional && !pendingOf(rt)) void readWritableFormats(rt);
 }
 
@@ -1032,14 +1032,14 @@ function requestFailed(rt: Runtime, req: SentRequest<unknown>, error: unknown): 
   useEditorStore.setState({
     failure: failureOf('request', error),
     pendingSteps: pendingOf(rt),
-    // 届かなかった手の結果も確定（引数の欄は文書の値に戻す）
+    // 届かなかった編集操作の結果も確定（引数の欄は文書の値に戻す）
     ...(req.steps.length > 0 && req.upto > s.acked ? { acked: req.upto } : {}),
   });
-  // 手の結果のあとに読まずにいた分（続けて手を送っていた）を、最後の手が届かなかったときに読む
+  // 編集操作の結果のあとに読まずにいた分（続けて編集操作を送っていた）を、最後の編集操作が届かなかったときに読む
   if (req.steps.length > 0 && !pendingOf(rt)) void readWritableFormats(rt);
 }
 
-/** 手をためて送り、応えの来ていない文書の手があるかをストアに合わせる。 */
+/** 編集操作をためて送り、応答の来ていない文書の編集操作があるかをストアに合わせる。 */
 function queueSteps(
   rt: Runtime,
   steps: QueuedStep<unknown>[],
@@ -1064,7 +1064,7 @@ function queueSteps(
   }
 }
 
-/** 手を送る（開いていなければ false）。先にアダプタの片付け（切り抜きの途中なら、切り抜きをやめて仮の値を捨てる）。 */
+/** 編集操作を送る（開いていなければ false）。先にアダプタの片付け（切り抜きの途中なら、切り抜きをやめて仮の値を捨てる）。 */
 function pushSteps(steps: QueuedStep<unknown>[], options: StepSendOptions = {}): boolean {
   const rt = runtime;
   const s = useEditorStore.getState();
@@ -1074,7 +1074,7 @@ function pushSteps(steps: QueuedStep<unknown>[], options: StepSendOptions = {}):
   return true;
 }
 
-/** 手を送る（右パネル・保存の流れから。`selectCreated` なら足したノードを選ぶ）。開いていなければ false。 */
+/** 編集操作を送る（右パネル・保存の流れから。`selectCreated` なら足したノードを選ぶ）。開いていなければ false。 */
 export function pushEditorSteps(
   steps: EditStepDto[],
   options: { selectCreated?: boolean } = {},
@@ -1088,7 +1088,7 @@ export function pushEditorSteps(
   );
 }
 
-/** 状態を取り直す（保存のジョブのイベントのあと。同じビューポートでも頼む）。 */
+/** 状態を取り直す（保存のジョブのイベントのあと。同じビューポートでも要求する）。 */
 export function refreshEditorView(): void {
   const rt = runtime;
   rt?.queue?.view(rt.adapter.viewport(), true);
@@ -1099,12 +1099,12 @@ export function editorSession(): string | null {
   return runtime?.session ?? null;
 }
 
-/** 応えの来ていない手（送った・ためた手）の結果が届くのを待つ（閉じたら解ける。保存を積む前に）。 */
+/** 応答の来ていない編集操作（送った・ためた編集操作）の結果が届くのを待つ（閉じたら解ける。保存を投入前に）。 */
 export function whenEditorSettled(): Promise<void> {
   return runtime?.queue?.settled() ?? Promise.resolve();
 }
 
-/** 保存を積んだ結果の状態・文書の差分を当てる（出力の形式を変える手を確定したときの文書）。 */
+/** 保存を投入した結果の状態・文書の差分を適用する（出力の形式を変える編集操作を確定したときの文書）。 */
 export function applyEditorStatus(status: EditStatusDto, delta: EditDocDeltaDto | null): void {
   const s = useEditorStore.getState();
   useEditorStore.setState({
@@ -1116,7 +1116,7 @@ export function applyEditorStatus(status: EditStatusDto, delta: EditDocDeltaDto 
 // ===== 取り消し =====
 
 /**
- * 取り消す（⌘Z。描いている途中は何もしない。切り抜きの途中なら切り抜きをやめてから。取り消せる手がなければ Rust が
+ * 取り消す（⌘Z。描いている途中は何もしない。切り抜きの途中なら切り抜きをやめてから。取り消せる編集操作がなければ Rust が
  * 何もしない）。
  */
 export function editorUndo(): void {
@@ -1145,7 +1145,7 @@ export function selectNode(id: number | null, by: 'pointer' | 'key' = 'pointer')
   if (next !== s.selected) useEditorStore.setState({ selected: next, selectedBy: by });
 }
 
-/** 上・下の操作を選ぶ（↑↓。背骨単位ベースで移動し、選んでいなければ ↓ は先頭、↑ は末尾）。 */
+/** 上・下の操作を選ぶ（↑↓。メインチェーン単位ベースで移動し、選んでいなければ ↓ は先頭、↑ は末尾）。 */
 export function selectAdjacent(delta: number): void {
   const { doc, selected } = useEditorStore.getState();
   const units = parseBackboneUnits(doc);
@@ -1162,7 +1162,7 @@ export function setNodeEnabled(id: number, enabled: boolean): void {
   pushSteps(enableSteps(id, enabled).map((step) => ({ step })));
 }
 
-/** 操作を消す（背骨単位代表ノードを渡しプライベート枝ごと 1 手回収。選んでいたら次・前の単位を選ぶ）。 */
+/** 操作を消す（メインチェーン単位代表ノードを渡しプライベートブランチごと 1 手回収。選んでいたら次・前の単位を選ぶ）。 */
 export function removeNode(id: number): void {
   const { doc, selected, mlBusy, lutBusy } = useEditorStore.getState();
   if (mlBusy || lutBusy || !doc.order.includes(id)) return;
@@ -1186,7 +1186,7 @@ export function removeSelected(): void {
   if (id !== null) removeNode(id);
 }
 
-/** 操作を前・後ろへ動かす（背骨単位代表・背骨インデックス基準）。 */
+/** 操作を前・後ろへ動かす（メインチェーン単位代表・メインチェーンインデックス基準）。 */
 export function moveNode(id: number, delta: number): void {
   const doc = useEditorStore.getState().doc;
   const units = parseBackboneUnits(doc);
@@ -1197,7 +1197,7 @@ export function moveNode(id: number, delta: number): void {
   if (steps.length > 0) pushSteps(steps.map((step) => ({ step })));
 }
 
-/** 操作を指定背骨位置 `to` へ 1 手で動かす（ドラッグ並べ替え用。M7・M21 段 6）。 */
+/** 操作を指定メインチェーン位置 `to` へ 1 操作で動かす（ドラッグ並べ替え用。M7・M21 段 6）。 */
 export function moveNodeTo(id: number, to: number): void {
   const doc = useEditorStore.getState().doc;
   const units = parseBackboneUnits(doc);
@@ -1208,7 +1208,7 @@ export function moveNodeTo(id: number, to: number): void {
   if (steps.length > 0) pushSteps(steps.map((step) => ({ step })));
 }
 
-/** 操作の引数を既定値へ 1 手で戻す（M19 段 7）。 */
+/** 操作の引数を既定値へ 1 操作で戻す（M19 段 7）。 */
 export function resetNodeParams(id: number): boolean {
   const s = useEditorStore.getState();
   const node = s.doc.nodes[id];
@@ -1218,7 +1218,7 @@ export function resetNodeParams(id: number): boolean {
   return pushSteps(resetNodeSteps(id, defaultParams(desc, null)).map((step) => ({ step })));
 }
 
-/** プリセット（レシピ）を選んだ背骨単位の直後（未選択は末尾）へ 1 手で挿入する（M19 段 7・M21 段 6）。 */
+/** プリセット（レシピ）を選んだメインチェーン単位の直後（未選択は末尾）へ 1 操作で挿入する（M19 段 7・M21 段 6）。 */
 export function applyPreset(recipeId: number): boolean {
   const s = useEditorStore.getState();
   if (s.recipe) return false;
@@ -1227,7 +1227,7 @@ export function applyPreset(recipeId: number): boolean {
   return pushEditorSteps(applyPresetSteps(recipeId, at), { selectCreated: true });
 }
 
-/** ホワイトバランスのグレー点スポイト（1 手で色温度・色かぶりを設定。M19 段 7）。 */
+/** ホワイトバランスのグレー点スポイト（1 操作で色温度・色かぶりを設定。M19 段 7）。 */
 export function applyWhiteBalancePick(
   node: number,
   frame: number,
@@ -1245,7 +1245,7 @@ export function moveSelected(delta: number): void {
 }
 
 /**
- * 操作を足す（選んだ背骨単位の直後、選んでいなければ末尾。足したら選ぶ）。引数の既定値はアダプタが決める（画像は末尾に足す
+ * 操作を足す（選んだメインチェーン単位の直後、選んでいなければ末尾。足したら選ぶ）。引数の既定値はアダプタが決める（画像は末尾に足す
  * ときだけ今の出力の大きさを既定にする）。
  */
 export function addOp(id: string): void {
@@ -1265,7 +1265,7 @@ export function addOp(id: string): void {
 }
 
 /**
- * 引数の欄の操作を送る（送り方は `paramSend.ts`）。送った手の番号を返す（`acked` がこれ以上になったら結果が確定。
+ * 引数の欄の操作を送る（送り方は `paramSend.ts`）。送った編集操作の番号を返す（`acked` がこれ以上になったら結果が確定。
  * 送れなければ null）。
  */
 export function sendParam(node: number, key: string, gesture: ParamGesture): number | null {
@@ -1274,7 +1274,7 @@ export function sendParam(node: number, key: string, gesture: ParamGesture): num
 }
 
 /**
- * 引数のいくつかを同時に替える（`values` は替える引数だけ。今の引数に重ねて全体を送る。M18 段 5）。送った手の番号を返す。
+ * 引数のいくつかを同時に替える（`values` は替える引数だけ。今の引数に重ねて全体を送る。M18 段 5）。送った編集操作の番号を返す。
  */
 export function sendParams(
   node: number,
@@ -1298,7 +1298,7 @@ export function sendParams(
 
 /**
  * レベル補正・ホワイトバランスの［自動］ボタン（M19 段 5）：対象ノードの入力を等倍で解析して
- * 通常の `SetParams`（取り消し 1 手）として書き込む。`RequestQueue` を通すので保存待機・切り抜き解除と整合する。
+ * 通常の `SetParams`（取り消し 1 操作）として書き込む。`RequestQueue` を通すので保存待機・切り抜き解除と整合する。
  */
 export function autoAdjustNode(node: number): boolean {
   return pushEditorSteps([{ type: 'autoAdjust', node }]);

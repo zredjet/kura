@@ -1,7 +1,7 @@
 //! 再生可否の表と、プロキシが要るかの判定（docs/architecture.md §8）。DB にも ffmpeg にも触らない純粋関数。
 //!
-//! フロントが起動時に `canPlayType` で「入れ物 × コーデック」の表を作って渡す。ffprobe で読んだ
-//! 映像・音声のコーデックをこの表と照らし、元のまま再生できるか、mp4 への入れ替え（remux）で足りるか、
+//! フロントが起動時に `canPlayType` で「コンテナ × コーデック」の表を作って渡す。ffprobe で読んだ
+//! 映像・音声のコーデックをこの表と照合し、元のまま再生できるか、mp4 への入れ替え（remux）で足りるか、
 //! 変換（映像は VideoToolbox、音声は AAC）が要るかを決める。
 
 use std::collections::BTreeSet;
@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// 入れ物（拡張子から決める）。
+/// コンテナ（拡張子から決める）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Container {
@@ -22,7 +22,7 @@ pub enum Container {
     Wav,
     Aiff,
     Aac,
-    /// mkv・avi・wmv など、WebKit が読めない入れ物。
+    /// mkv・avi・wmv など、WebKit が読めないコンテナ。
     Other,
 }
 
@@ -53,7 +53,7 @@ pub struct SupportEntry {
     pub playable: bool,
 }
 
-/// 再生できる「入れ物 × コーデック」の集合。
+/// 再生できる「コンテナ × コーデック」の集合。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlaybackSupport {
     playable: BTreeSet<(Container, String)>,
@@ -288,7 +288,7 @@ mod tests {
                 ProxyPlan::NotNeeded,
             ),
             ("flac", streams(None, Some("flac")), ProxyPlan::NotNeeded),
-            // mkv は入れ物だけ替える（remux）
+            // mkv はコンテナだけ替える（remux）
             ("mkv", streams(Some("h264"), Some("aac")), make(Copy, Copy)),
             ("mkv", streams(Some("hevc"), Some("opus")), make(Copy, Copy)),
             // 読めないコーデックだけ変換

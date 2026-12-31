@@ -1,8 +1,8 @@
-//! メタデータの写し方（docs/editing.md §6）。
+//! メタデータの写像方法（docs/editing.md §6）。
 //!
-//! 操作は「座標をどう写すか」（`SpaceMap`）と「時刻をどう写すか」（`TimeMap`）を申告するだけでよい。
-//! 格子・ピボット・スライス・ループ点・マーカーは、ここでまとめて写す。範囲からはみ出したものは警告を出して落とす。
-//! 整数の計算はすべてあふれを確かめ、あふれたものは「範囲の外」として落とす（落ちない。docs/editing.md §13）。
+//! 操作は「座標をどうコピーするか」（`SpaceMap`）と「時刻をどうコピーするか」（`TimeMap`）を申告するだけでよい。
+//! 格子・ピボット・スライス・ループ点・マーカーは、ここでまとめてコピーする。範囲からはみ出したものは警告を出して落とす。
+//! 整数の計算はすべてあふれを確認し、あふれたものは「範囲の外」として落とす（落ちない。docs/editing.md §13）。
 
 use serde::{Deserialize, Serialize};
 
@@ -94,7 +94,7 @@ impl IntAffine {
         }
     }
 
-    /// 点を写す。あふれたら None（範囲の外として扱う）。
+    /// 点をコピーする。あふれたら None（範囲の外として扱う）。
     pub fn point(&self, p: IPoint) -> Option<IPoint> {
         let x = self
             .a
@@ -109,7 +109,7 @@ impl IntAffine {
         Some(IPoint { x, y })
     }
 
-    /// 平行移動を除いた部分でベクトルを写す。あふれたら None。
+    /// 平行移動を除いた部分でベクトルをコピーする。あふれたら None。
     pub fn vector(&self, x: i64, y: i64) -> Option<(i64, i64)> {
         let vx = self.a.checked_mul(x)?.checked_add(self.b.checked_mul(y)?)?;
         let vy = self.d.checked_mul(x)?.checked_add(self.e.checked_mul(y)?)?;
@@ -122,7 +122,7 @@ impl IntAffine {
             || (self.a == 0 && self.e == 0 && self.b != 0 && self.d != 0)
     }
 
-    /// 逆の写像（段 10。範囲の逆写しに使う）。軸に沿った単位の写像（平行移動・反転・90° の回転。係数が 0 か ±1）だけで、
+    /// 逆の写像（段 10。範囲の逆写像に使う）。軸に沿った単位の写像（平行移動・反転・90° の回転。係数が 0 か ±1）だけで、
     /// ほかの写像やあふれるときは None。
     pub fn inverse(&self) -> Option<Self> {
         let unit = |v: i64| (-1..=1).contains(&v);
@@ -142,7 +142,7 @@ impl IntAffine {
         Some(Self { a, b, c, d, e, f })
     }
 
-    /// 矩形（画素の集合 `[x, x+w) × [y, y+h)`）を写した矩形。角を写して並べ直すので、軸に沿った写像では正確。
+    /// 矩形（画素の集合 `[x, x+w) × [y, y+h)`）を写像した矩形。角をコピーして並べ直すので、軸に沿った写像では正確。
     /// 空の矩形・あふれるときは None。
     pub fn map_rect(&self, r: IRect) -> Option<IRect> {
         if r.w == 0 || r.h == 0 {
@@ -157,7 +157,7 @@ impl IntAffine {
     }
 }
 
-/// 座標の写し方。
+/// 座標の写像方。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "type")]
 pub enum SpaceMap {
@@ -173,7 +173,7 @@ pub enum SpaceMap {
     Reset,
 }
 
-/// 音声の区間の写し方の 1 区間：`[src_start, src_end)` を `dst_start` から並べる。
+/// 音声の区間の写像方の 1 区間：`[src_start, src_end)` を `dst_start` から並べる。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Seg {
@@ -182,7 +182,7 @@ pub struct Seg {
     pub dst_start: u64,
 }
 
-/// 時刻の写し方。
+/// 時刻の写像方法。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "type")]
 pub enum TimeMap {
@@ -207,8 +207,8 @@ fn dropped(what: &str) -> Issue {
     )
 }
 
-/// 文書の全体の規則の版 `rules` の写し方で、画像のメタデータを写す（§8.4）。規則の版を上げたら、古い版の写し方も残して、
-/// ここで版ごとに選ぶ。実行器と、メタデータを自分で書く操作（`MetaAccess::Write`）の両方がこれを使う。
+/// 文書の全体の規則のバージョン `rules` の写像方法で、画像のメタデータをコピーする（§8.4）。規則のバージョンを上げたら、古いバージョンの写像方法も残して、
+/// ここでバージョンごとに選ぶ。実行器と、メタデータを自分で書く操作（`MetaAccess::Write`）の両方がこれを使う。
 pub fn map_image_meta_for(
     rules: u32,
     meta: &ImageMeta,
@@ -217,14 +217,14 @@ pub fn map_image_meta_for(
 ) -> Result<(ImageMeta, Vec<Issue>), EngineError> {
     match rules {
         1 => Ok(map_image_meta(meta, input, map)),
-        // 文書の形の確かめで知らない版は断っているので、ここには来ない
+        // 文書の形の確認で未対応のバージョンは拒否しているので、ここには来ない
         other => Err(EngineError::Internal(format!(
-            "規則の版 {other} の写し方がありません"
+            "規則のバージョン {other} の写像方法がありません"
         ))),
     }
 }
 
-/// 文書の全体の規則の版 `rules` の写し方で、音声のメタデータを写す。
+/// 文書の全体の規則のバージョン `rules` の写像方法で、音声のメタデータをコピーする。
 pub fn map_audio_meta_for(
     rules: u32,
     meta: &AudioMeta,
@@ -234,12 +234,12 @@ pub fn map_audio_meta_for(
     match rules {
         1 => Ok(map_audio_meta(meta, map, out_frames)),
         other => Err(EngineError::Internal(format!(
-            "規則の版 {other} の写し方がありません"
+            "規則のバージョン {other} の写像方法がありません"
         ))),
     }
 }
 
-/// 規則 1 の画像のメタデータの写し方。`input` は入力の大きさ。返すのは写したものと警告。
+/// 規則 1 の画像のメタデータの写像方法。`input` は入力の大きさ。返すのはコピーしたものと警告。
 pub fn map_image_meta(meta: &ImageMeta, input: Size, map: &SpaceMap) -> (ImageMeta, Vec<Issue>) {
     let mut out = meta.clone();
     let mut warnings = Vec::new();
@@ -320,14 +320,14 @@ pub fn map_image_meta(meta: &ImageMeta, input: Size, map: &SpaceMap) -> (ImageMe
         if out.grid.is_none() {
             warnings.push(Issue::warning(
                 IssueCode::MetadataDropped,
-                "格子が写せなかったので消しました",
+                "格子が写像できなかったので消しました",
             ));
         }
     }
     (out, warnings)
 }
 
-/// 格子を写す。軸に沿った整数の写像か、割り切れる倍率のときだけ写せる。写せなければ None。
+/// 格子をコピーする。軸に沿った整数の写像か、割り切れる倍率のときだけコピーできる。写像できなければ None。
 pub fn map_grid(g: &Grid, input: Size, map: &SpaceMap) -> Option<Grid> {
     if g.cell_w == 0 || g.cell_h == 0 {
         return None;
@@ -396,7 +396,7 @@ fn map_grid_affine(g: &Grid, input: Size, m: &IntAffine, out: Size) -> Option<Gr
         pt(ox, oy)?,
         pt(ox + (nx - 1) * px + cw, oy + (ny - 1) * py + ch)?,
     )?;
-    // 間隔のベクトルの、写した先での横・縦の成分
+    // 間隔のベクトルの、写像した先での横・縦の成分
     let vx = m.vector(i64::try_from(px).ok()?, 0)?;
     let vy = m.vector(0, i64::try_from(py).ok()?)?;
     let period_x = i128::from(vx.0).abs().max(i128::from(vy.0).abs());
@@ -438,7 +438,7 @@ fn fit_grid(x: i128, y: i128, g: Grid, out: Size) -> Option<Grid> {
 }
 
 impl TimeMap {
-    /// 位置（フレーム）を写す。区間の外・あふれるときは None。
+    /// 位置（フレーム）をコピーする。区間の外・あふれるときは None。
     pub fn pos(&self, pos: u64) -> Option<u64> {
         match self {
             Self::Identity => Some(pos),
@@ -454,7 +454,7 @@ impl TimeMap {
         }
     }
 
-    /// 区間の終わり（含まない位置）を写す。`Segments` では区間の終わりちょうども写す。
+    /// 区間の終わり（含まない位置）をコピーする。`Segments` では区間の終わりちょうどもコピーする。
     pub fn pos_end(&self, end: u64) -> Option<u64> {
         match self {
             Self::Segments { segs } => segs
@@ -465,8 +465,8 @@ impl TimeMap {
         }
     }
 
-    /// 写した先の位置 `pos`（フレーム）を、写す前の位置へ戻す（M13 段 4。エディタのハンドル）。`Segments` は `pos` を含む
-    /// 写した先の区間から戻し、`Rate { from, to }` は `round_half_even(pos × from / to)`（[`TimeMap::pos`] と同じ丸め。
+    /// 写像した先の位置 `pos`（フレーム）を、写像する前の位置へ戻す（M13 段 4。エディタのハンドル）。`Segments` は `pos` を含む
+    /// 写像した先の区間から戻し、`Rate { from, to }` は `round_half_even(pos × from / to)`（[`TimeMap::pos`] と同じ丸め。
     /// 往復は from/(2·to) + 1/2 フレームまでずれうる）。区間の外・`Unknown`・`Reset`・あふれは None。
     pub fn back(&self, pos: u64) -> Option<u64> {
         match self {
@@ -486,7 +486,7 @@ impl TimeMap {
         }
     }
 
-    /// 写した先の区間の終わり（含まない位置）を戻す。`Segments` では写した先の区間の終わりちょうども戻す
+    /// 写像した先の区間の終わり（含まない位置）を戻す。`Segments` では写像した先の区間の終わりちょうども戻す
     /// （[`TimeMap::pos_end`] の逆）。
     pub fn back_end(&self, end: u64) -> Option<u64> {
         match self {
@@ -502,7 +502,7 @@ impl TimeMap {
     }
 }
 
-/// 規則 1 の音声のメタデータの写し方。`out_frames` は出力の長さ（これより後ろに出たものは詰めるか落とす）。返すのは写したものと警告。
+/// 規則 1 の音声のメタデータの写像方法。`out_frames` は出力の長さ（これより後ろに出たものは詰めるか落とす）。返すのはコピーしたものと警告。
 pub fn map_audio_meta(meta: &AudioMeta, map: &TimeMap, out_frames: u64) -> (AudioMeta, Vec<Issue>) {
     let mut out = meta.clone();
     let mut warnings = Vec::new();
@@ -518,7 +518,7 @@ pub fn map_audio_meta(meta: &AudioMeta, map: &TimeMap, out_frames: u64) -> (Audi
         return (out, warnings);
     }
 
-    // ループ区間：区間の写しで重なった部分を写し、出力の長さで詰める
+    // ループ区間：区間の写像で重なった部分をコピーし、出力の長さで詰める
     out.loop_range = None;
     if let Some(l) = meta.loop_range {
         let mapped = match map {
@@ -578,7 +578,7 @@ mod tests {
     use super::*;
     use crate::value::Marker;
 
-    /// 逆の写像は、写してから戻すと元の点・矩形になる（平行移動・反転・回転）。倍率や斜めの写像は None。
+    /// 逆の写像は、コピーしてから戻すと元の点・矩形になる（平行移動・反転・回転）。倍率や斜めの写像は None。
     #[test]
     fn inverse_and_map_rect_round_trip() {
         let maps = [

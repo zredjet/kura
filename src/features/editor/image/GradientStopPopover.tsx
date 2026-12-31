@@ -52,7 +52,7 @@ function parseHex6(hex: string): [number, number, number] | null {
   return [parseInt(s.slice(0, 2), 16), parseInt(s.slice(2, 4), 16), parseInt(s.slice(4, 6), 16)];
 }
 
-/** グラデーション帯の CSS `linear-gradient(...)` を組む（Display P3 補間空間対応）。 */
+/** グラデーションバーの CSS `linear-gradient(...)` を組む（Display P3 補間空間対応）。 */
 export function gradientCssBar(
   stops: readonly GradientStop[],
   colorSpace: EditColorSpaceDto,
@@ -96,9 +96,9 @@ function clampAboveAnchor(anchor: DOMRect, w: number, h: number): { left: number
 }
 
 /**
- * グラデーションのミニ帯ボタンとストップ編集ポップオーバー（M23 段 5）。
+ * グラデーションのミニバーボタンとストップ編集ポップオーバー（M23 段 5）。
  *
- * - 帯ボタンクリック／キーボード追加（`2..=32` 点）、ピン横ドラッグ移動、削除（2 点未満不可）、
+ * - バーボタンクリック／キーボード追加（`2..=32` 点）、ピン横ドラッグ移動、削除（2 点未満不可）、
  *   反転、3 種プリセット（前景色→透明／前景色→白黒／虹）を備える。
  * - 各ストップに安定 `id` を振ることで、ピン横ドラッグや色／不透明度 `oninput` 中に
  *   DOM が再構築されて操作が途切れる事故を完全に防ぎ、`pointercancel`／`blur`／閉鎖／アンマウント時に

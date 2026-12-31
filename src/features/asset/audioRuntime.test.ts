@@ -27,8 +27,8 @@ function fakeRuntime() {
   return { runtime, pool, audition, sfx, state };
 }
 
-// critic 23：試聴の文脈は元のレートごとに 1 つを使い回し、使い終えたら閉じる
-describe('使い終えた文脈を閉じる', () => {
+// critic 23：試聴のコンテキストは元のレートごとに 1 つを使い回し、使い終えたら閉じる
+describe('使い終えたコンテキストを閉じる', () => {
   let fake: ReturnType<typeof fakeRuntime>;
 
   beforeEach(() => {
@@ -64,7 +64,7 @@ describe('使い終えた文脈を閉じる', () => {
   });
 
   // M13：エディタが鳴らしている間は、試聴・効果音を使い終えても閉じない
-  it('holdAudio の印がある間は閉じず、外してから 15 秒で閉じる（2 回外しても数え違えない）', () => {
+  it('holdAudio のマークがある間は閉じず、外してから 15 秒で閉じる（2 回外しても数え違えない）', () => {
     const release = holdAudio();
     touchAudio();
     vi.advanceTimersByTime(IDLE_CLOSE_MS * 3);

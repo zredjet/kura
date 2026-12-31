@@ -4,13 +4,13 @@
 //!
 //! | 関数 | ファイル:行 | 備考 |
 //! |---|---|---|
-//! | `_vds_shared_init` | block.c:181–303 | encode の枝（`encp = 1`）：`modebits = ov_ilog(modes-1)`、MDCT の look 2 つ、`window[k] = ov_ilog(blocksizes[k]) - 7`、FFT の look 2 つ（`drft_init(blocksizes[k])`）、`fullbooks`（全冊 `vorbis_book_init_encode`）、psy の look（`_vp_psy_init(psy_param[i], psy_g_param, blocksizes[blockflag]/2, rate)`）、`pcm_storage = blocksizes[1]`、`lW = W = 0`、`centerW = blocksizes[1]/2`、`pcm_current = centerW`、floor・residue の look。`halfrate_flag` は 0 |
+//! | `_vds_shared_init` | block.c:181–303 | encode のブランチ（`encp = 1`）：`modebits = ov_ilog(modes-1)`、MDCT の look 2 つ、`window[k] = ov_ilog(blocksizes[k]) - 7`、FFT の look 2 つ（`drft_init(blocksizes[k])`）、`fullbooks`（全冊 `vorbis_book_init_encode`）、psy の look（`_vp_psy_init(psy_param[i], psy_g_param, blocksizes[blockflag]/2, rate)`）、`pcm_storage = blocksizes[1]`、`lW = W = 0`、`centerW = blocksizes[1]/2`、`pcm_current = centerW`、floor・residue の look。`halfrate_flag` は 0 |
 //! | `vorbis_analysis_init` | block.c:306–330 | 上と `psy_g_look`、envelope の look（envelope.rs）、`sequence = 3`。aoTuV の mblock・tblock・lownoise_compand_level・impadnum（314–317。すべて 0）は dsp の外の `mapping0::AotuvState::new`（並列の書き出しは dsp を共有して読むため）。`vorbis_bitrate_init` は VBR では何もしない |
 //! | `vorbis_block_init` | block.c:84–107 | `ampmax = -9999`。packetblob は VBR では `opb` の 1 つだけ |
 //! | `vorbis_analysis_buffer` | block.c:412–437 | `pcm_current + vals >= pcm_storage` なら `pcm_storage = pcm_current + vals*2` に広げる（値は変わらないが、`_preextrapolate_helper` の作業長には効かない） |
-//! | `_preextrapolate_helper` | block.c:439–485 | `preextrapolate = 1`。`pcm_current - centerW > 32` なら、チャンネルごとに `pcm[0..pcm_current]` を逆順にした work で `vorbis_lpc_from_data(work, lpc, pcm_current - centerW, 16)`、`vorbis_lpc_predict(lpc, work + pcm_current - centerW - 16, 16, work + pcm_current - centerW, centerW)`（prime と data は同じ配列の重なる場所。lpc.rs は prime を先に写す）、逆順に戻す。**作業長は `pcm_current`（そのときまでに渡した量）**：一度に渡す形では全体 |
+//! | `_preextrapolate_helper` | block.c:439–485 | `preextrapolate = 1`。`pcm_current - centerW > 32` なら、チャンネルごとに `pcm[0..pcm_current]` を逆順にした work で `vorbis_lpc_from_data(work, lpc, pcm_current - centerW, 16)`、`vorbis_lpc_predict(lpc, work + pcm_current - centerW - 16, 16, work + pcm_current - centerW, centerW)`（prime と data は同じ配列の重なる場所。lpc.rs は prime を先にコピーする）、逆順に戻す。**作業長は `pcm_current`（そのときまでに渡した量）**：一度に渡す形では全体 |
 //! | `vorbis_analysis_wrote` | block.c:490–561 | **前増幅（495–503）は移さない**。`vals <= 0`：まだなら `_preextrapolate_helper`、`blocksizes[1]*3` 広げて `eofflag = pcm_current`、チャンネルごとに `eofflag > 64` なら `n = min(eofflag, blocksizes[1])` 個の末尾から 32 次の LPC で `pcm_current - eofflag` 個を外挿、でなければ 0。`vals > 0`：`pcm_current += vals`、`pcm_current - centerW > blocksizes[1]` で初めて `_preextrapolate_helper` |
-//! | `vorbis_analysis_blockout` | block.c:565–820 | `_ve_envelope_search` で nW（−1 で eof でなければ 0 を返す＝まだ）、`centerNext`、`blockbound` の確認、blocktype（長い窓：前後のどちらかが短ければ transition、両方長ければ long。短い窓：`_ve_envelope_mark` で impulse か padding）、`sequence`・`granulepos`・`pcmend`、**ampmax**（`if(vbi->ampmax > g->ampmax) g->ampmax = vbi->ampmax; g->ampmax = _vp_ampmax_decay(g->ampmax, v); vbi->ampmax = g->ampmax`。657–659。前のブロックの mapping0 が残した値を引き継ぐスカラーの再帰）、PCM を写す（`pcm[beginW .. beginW + pcmend]`。697 の `#else`）、eof の判定（712–718）、`movementW` だけずらす（envelope も。794–795 の `#else`）、lW・W・centerW、**granulepos**（803–814：eof の近くでは詰め物を数えない） |
+//! | `vorbis_analysis_blockout` | block.c:565–820 | `_ve_envelope_search` で nW（−1 で eof でなければ 0 を返す＝まだ）、`centerNext`、`blockbound` の確認、blocktype（長い窓：前後のどちらかが短ければ transition、両方長ければ long。短い窓：`_ve_envelope_mark` で impulse か padding）、`sequence`・`granulepos`・`pcmend`、**ampmax**（`if(vbi->ampmax > g->ampmax) g->ampmax = vbi->ampmax; g->ampmax = _vp_ampmax_decay(g->ampmax, v); vbi->ampmax = g->ampmax`。657–659。前のブロックの mapping0 が残した値を引き継ぐスカラーの再帰）、PCM をコピーする（`pcm[beginW .. beginW + pcmend]`。697 の `#else`）、eof の判定（712–718）、`movementW` だけずらす（envelope も。794–795 の `#else`）、lW・W・centerW、**granulepos**（803–814：eof の近くでは詰め物を数えない） |
 //! | `vorbis_analysis` | analysis.c:29–63 | blob を空にして `mapping0_forward`、パケット（`e_o_s = vb->eofflag`、`granulepos = vb->granulepos`、`packetno = vb->sequence`） |
 //! | `vorbis_bitrate_addblock`・`flushpacket` | bitrate.c:73–96・229–252 | VBR（`managed == 0`）では「今のブロックのパケットをそのまま出す」だけ。`vorbis_analysis` の戻りをそのまま使えばよい（移さない） |
 //!
@@ -23,7 +23,7 @@
 //! # 移さないもの
 //!
 //! デコーダ（`vorbis_synthesis_*`）、`_vorbis_block_alloc`・`_vorbis_block_ripcord`（`Vec` で持つ）、`vorbis_dsp_clear`・
-//! `vorbis_block_clear`、SSE の枝（666–695・731–792）、ビットレートの管理、ヘッダの保管（`header*`）。
+//! `vorbis_block_clear`、SSE のブランチ（666–695・731–792）、ビットレートの管理、ヘッダの保管（`header*`）。
 //!
 //! # 型の対応
 //!
@@ -32,7 +32,7 @@
 //!   `sample_count` は持たない。aoTuV の欄（85–92：`lownoise_compand_level`・`mblock`・`tblock`・`lW_block_mode`・`lW_no`・
 //!   `impadnum`）は書く状態なので `mapping0::AotuvState` に分けた）。
 //! - `vorbis_block`（codec.h:88–120）と `vorbis_block_internal`（codec_internal.h:30–39）→ `VorbisBlock`（`pcm` はこの
-//!   ブロックの写し、`opb` はパケット、`ampmax`・`blocktype` は internal の欄。`pcmdelay`・packetblob の残り・localstore は持たない）。
+//!   ブロックのコピー、`opb` はパケット、`ampmax`・`blocktype` は internal の欄。`pcmdelay`・packetblob の残り・localstore は持たない）。
 //! - `ogg_packet` → `codec::ogg::OggPacket`。
 //!
 //! # 移植の補足
@@ -41,31 +41,31 @@
 //!   渡すと O(N²)）。ここでは動かさずに、C の `pcm[i][k]` を `pcm[i][pcm_base + k]` として読む（`pcm_base` は C がずらした
 //!   量の和）。`pcm_current`・`centerW`・`eofflag`・`granulepos` は C と同じ値（C の座標）で持つので、比較・割り算はすべて
 //!   C と同じ。C の memmove の後ろの残り（古い値）は読まれない（`pcm_current` より後ろは読む前に書く）。
-//! - `pcm` の大きさは要る分だけ（C の `pcm_storage = pcm_current + vals*2` は数として持ち、`wrote` の確かめにだけ使う）。
+//! - `pcm` の大きさは要る範囲だけ（C の `pcm_storage = pcm_current + vals*2` は数として持ち、`wrote` の確認にだけ使う）。
 //!   C の `int` の欄（`pcm_current` など）があふれる長さは `EngineError::Limit`（C では未定義の動き）。`pcm_storage` は
 //!   `vals*2` が `int` に収まらないとき `i32::MAX` に止める（C では未定義。値には効かない）。
 //! - `_vds_shared_init` は dsp の部分（[`vds_dsp_init`]：MDCT・窓・FFT・pcm・位置）と、codebook・psy・floor・residue の
 //!   look（[`vds_backend_init`]）に分けた（順は C と違うが、互いに読まないので結果は同じ）。
 //! - C の `vorbis_analysis_init` などの「失敗で 1 を返す」は `EngineError::Internal`。
 //! - 照合（このファイルのテスト）は一度に渡す形。分けて渡す形（`oracle_enc --chunk`）も段 7 の移植のときに一時の試験で
-//!   6 通り（チャンク 300〜5,000）のブロックの列と PCM0 が一致することを確かめた（`chunked_feeding_is_safe` は panic しない
+//!   6 通り（チャンク 300〜5,000）のブロックの列と PCM0 が一致することを確認した（`chunked_feeding_is_safe` は panic しない
 //!   ことだけを見る）。
 //! - ブロックの列の照合は mapping0 の手前まで（BLCK・PCM0・PCMW・MDCT・LFFT・AMPL）。`vbi->ampmax` の再帰（AMPG）を含む
 //!   全体は stream_tests.rs の照合（パケットのビット一致）が見る。
 //!
 //! # 結合で足したもの（並列の書き出しのため。値は C と同じ）
 //!
-//! - `vorbis_analysis_blockout` を、計画（[`vorbis_analysis_plan`]：PCM の写しと ampmax を除いた部分。envelope・窓の長短・
-//!   グラニュール・ずらしは C の順のまま）・ampmax（[`blockout_ampmax`]：657–659）・PCM の写しに分けた。書き出しは計画を
+//! - `vorbis_analysis_blockout` を、計画（[`vorbis_analysis_plan`]：PCM のコピーと ampmax を除いた部分。envelope・窓の長短・
+//!   グラニュール・ずらしは C の順のまま）・ampmax（[`blockout_ampmax`]：657–659）・PCM のコピーに分けた。書き出しは計画を
 //!   全ブロックについて先に作り、PCM は計画の `start`（`pcm` を動かさないので絶対の位置）から [`block_pcm`] で読む。
 //!   C の形の `vorbis_analysis_blockout`・`vorbis_analysis`・`vorbis_block_init`・`VorbisBlock` はテストの基準として残した
 //!   （`#[cfg(test)]`。`vorbis_analysis` は aoTuV の状態 `mapping0::AotuvState` も受け取る。並列の書き出しと同じパケットになる
-//!   ことを encoder.rs のテストが確かめる）。
+//!   ことを encoder.rs のテストが確認する）。
 //! - `_preextrapolate_helper` の自己相関（入力の全体 × 17 個のずれ）は、チャンネル × ずれごとに `par_blocks`（各ずれの和は
 //!   C と同じ順）。逆順の work は作らず pcm を後ろから読む。
-//! - 中止（[`Monitor`]）：`vorbis_analysis_wrote` は前の外挿の自己相関の `par_blocks` と、各和の [`CANCEL_SAMPLES`] 標本ごとに、
-//!   `vorbis_analysis_plan` は envelope の探索（`ve_envelope_search`）の数千歩ごとに確かめ、頼まれていれば `Canceled` を返す
-//!   （確かめるだけで値は変わらない。中止した dsp の状態は捨てる）。入力を一度に渡すので、最初の計画は入力の全体の
+//! - 中止（[`Monitor`]）：`vorbis_analysis_wrote` は前の外挿の自己相関の `par_blocks` と、各和の [`CANCEL_SAMPLES`] サンプルごとに、
+//!   `vorbis_analysis_plan` は envelope の探索（`ve_envelope_search`）の数千歩ごとに確認し、要求されていれば `Canceled` を返す
+//!   （確認するだけで値は変わらない。中止した dsp の状態は捨てる）。入力を一度に渡すので、最初の計画は入力の全体の
 //!   envelope を 1 回で求める（長い入力では秒の単位）。
 //!
 //! ライセンス：aoTuV b6.03・libvorbis・libogg の C を移したもの（Copyright (c) 2003-2021 Aoyumi、Copyright (c) 2002-2020
@@ -129,8 +129,8 @@ pub(crate) struct VorbisDspState {
     pub pcm: Vec<Vec<f32>>,
     /// C の `pcm` の先頭の位置（blockout が C で memmove した量の和。kura の追加）。
     pub pcm_base: usize,
-    /// `pcm[ch]` の 0 番が指す絶対の位置（流して書く形が前を落とした量。一度に渡す形では 0。kura の追加。M13 段 3）。
-    /// 絶対の位置 x の標本は `pcm[ch][x - pcm_origin]`。
+    /// `pcm[ch]` の 0 番が指す絶対の位置（ストリーミングで書く形が前を落とした量。一度に渡す形では 0。kura の追加。M13 段 3）。
+    /// 絶対の位置 x のサンプルは `pcm[ch][x - pcm_origin]`。
     pub pcm_origin: usize,
     pub pcm_storage: i32,
     pub pcm_current: i32,
@@ -159,8 +159,8 @@ impl VorbisDspState {
         })
     }
 
-    /// 絶対の位置 `abs` より前の pcm を落とす（流して書く形で、読み終えた区間を手放す。M13 段 3）。値は変わらない
-    /// （落とした所はもう読まない呼び方でだけ使う）。
+    /// 絶対の位置 `abs` より前の pcm を落とす（ストリーミングで書く形で、読み終えた区間を手放す。M13 段 3）。値は変わらない
+    /// （落とした位置はもう読まない呼び方でだけ使う）。
     pub(crate) fn trim_before(&mut self, abs: usize) {
         if abs <= self.pcm_origin {
             return;
@@ -201,12 +201,12 @@ fn bs_at(bs: &[i64; 2], w: i64) -> i64 {
     bs[usize::from(w != 0)]
 }
 
-/// C の `int` の欄に入れる（あふれは C では未定義：長すぎる入力として断る）。
+/// C の `int` の欄に入れる（あふれは C では未定義：長すぎる入力として拒否する）。
 fn to_int(x: i64) -> Result<i32, EngineError> {
     i32::try_from(x).map_err(|_| EngineError::Limit("Ogg Vorbis：入力が長すぎます".into()))
 }
 
-/// `_vds_shared_init` の dsp の部分（block.c:187–219・262–279）：大きさの確かめ、modebits、MDCT・窓・FFT の look、pcm、位置。
+/// `_vds_shared_init` の dsp の部分（block.c:187–219・262–279）：大きさの確認、modebits、MDCT・窓・FFT の look、pcm、位置。
 fn vds_dsp_init(vi: VorbisInfo) -> Result<VorbisDspState, EngineError> {
     let ci = &vi.codec_setup;
     let bs = ci.blocksizes;
@@ -305,7 +305,7 @@ fn vds_backend_init(v: &mut VorbisDspState) -> Result<(), EngineError> {
         || ci.residue_param.len() < residues
     {
         return Err(EngineError::Internal(
-            "vorbis_analysis_init：psy・floor・residue の数と中身が食い違う".into(),
+            "vorbis_analysis_init：psy・floor・residue の数と内容が食い違う".into(),
         ));
     }
 
@@ -352,7 +352,7 @@ fn vds_backend_init(v: &mut VorbisDspState) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// `_vds_shared_init`（block.c:181–303。encode の枝）。
+/// `_vds_shared_init`（block.c:181–303。encode のブランチ）。
 fn vds_shared_init(vi: VorbisInfo) -> Result<VorbisDspState, EngineError> {
     let mut v = vds_dsp_init(vi)?;
     vds_backend_init(&mut v)?;
@@ -424,7 +424,7 @@ pub(crate) fn vorbis_analysis_buffer(
     Ok(start)
 }
 
-/// 前の外挿の自己相関の和で中止を確かめる間隔（標本の数。和は区切っても同じ順に足すので値は変わらない）。
+/// 前の外挿の自己相関の和で中止を確認する間隔（サンプルの数。和は区切っても同じ順に足すので値は変わらない）。
 pub(crate) const CANCEL_SAMPLES: usize = 1 << 17;
 
 /// `_preextrapolate_helper`（block.c:439–485）の LPC の次数。
@@ -432,11 +432,11 @@ pub(crate) const PRE_ORDER: usize = 16;
 
 /// `_preextrapolate_helper`（block.c:439–485）。
 ///
-/// C は pcm を逆順に写した work（`pcm_current` 個）で 16 次の LPC を作る。自己相関（17 個のずれ × 入力の全体）が
+/// C は pcm を逆順にコピーした work（`pcm_current` 個）で 16 次の LPC を作る。自己相関（17 個のずれ × 入力の全体）が
 /// 重いので、チャンネル × ずれごとに `par_blocks` で並列に求める（各ずれの和は C と同じ `i` の昇順。逆順の work は
-/// 作らず、pcm を後ろから読む）。値は C と同じ（スレッド数によらない）。中止は `par_blocks` の仕事ごとと、各和の
-/// [`CANCEL_SAMPLES`] 標本ごとに確かめる。自己相関（[`preextrapolate_aut`]）と当てる部分（[`preextrapolate_apply`]）に
-/// 分けた（流して書く形は、自己相関を後ろ向きの回で求めて当てる。M13 段 3）。
+/// 作らず、pcm を後ろから読む）。値は C と同じ（スレッド数によらない）。中止は `par_blocks` の処理ごとと、各和の
+/// [`CANCEL_SAMPLES`] サンプルごとに確認する。自己相関（[`preextrapolate_aut`]）と適用する部分（[`preextrapolate_apply`]）に
+/// 分けた（ストリーミングで書く形は、自己相関を後ろ向きの回で求めて適用する。M13 段 3）。
 fn preextrapolate_helper(v: &mut VorbisDspState, mon: &dyn Monitor) -> Result<(), EngineError> {
     v.preextrapolate = 1;
 
@@ -488,9 +488,9 @@ fn preextrapolate_aut(v: &VorbisDspState, mon: &dyn Monitor) -> Result<Vec<f64>,
     })
 }
 
-/// `_preextrapolate_helper` の後半：自己相関 `aut`（チャンネルごとに 17 個）から LPC を作り、入力の頭の 16 標本
-/// （`pcm[centerW..centerW+16]`）を後ろへ読んだものを prime に `pcm[0..centerW]` を予測で書く。入力は 33 標本以上あること
-/// （C の `pcm_current - centerW > 32`。呼び手が確かめる）。`preextrapolate` の旗は変えない。
+/// `_preextrapolate_helper` の後半：自己相関 `aut`（チャンネルごとに 17 個）から LPC を作り、入力の先頭の 16 サンプル
+/// （`pcm[centerW..centerW+16]`）を後ろへ読んだものを prime に `pcm[0..centerW]` を予測で書く。入力は 33 サンプル以上あること
+/// （C の `pcm_current - centerW > 32`。呼び出し側が確認する）。`preextrapolate` のフラグは変えない。
 pub(crate) fn preextrapolate_apply(v: &mut VorbisDspState, aut: &[f64]) -> Result<(), EngineError> {
     const ORDER: usize = PRE_ORDER;
     let center_w = v.center_w as usize;
@@ -510,13 +510,13 @@ pub(crate) fn preextrapolate_apply(v: &mut VorbisDspState, aut: &[f64]) -> Resul
         lpc_from_autocorrelation(&aut[c * (ORDER + 1)..(c + 1) * (ORDER + 1)], &mut lpc);
 
         // run the predictor filter：prime は work[n-order..n] = pcm[cur-1-(n-order)..] を後ろへ読んだもの
-        // （cur - 1 - (n - order + t) = centerW + order - 1 - t。入力の頭の order 標本だけで決まる）
+        // （cur - 1 - (n - order + t) = centerW + order - 1 - t。入力の先頭の order サンプルだけで決まる）
         let prime: Vec<f32> = (0..ORDER).map(|t| p[center_w + ORDER - 1 - t]).collect();
         let mut tail = vec![0.0_f32; center_w];
         vorbis_lpc_predict(&lpc, Some(&prime), ORDER as i32, &mut tail, center_w as i64);
 
         // for(j=0;j<v->pcm_current;j++) v->pcm[i][v->pcm_current-j-1]=work[j];
-        // （work[0..n] は pcm を逆に写しただけなので、書き戻して変わるのは pcm[0..centerW] だけ：
+        // （work[0..n] は pcm を逆にコピーしただけなので、書き戻して変わるのは pcm[0..centerW] だけ：
         // cur - (n + k) - 1 = centerW - 1 - k）
         for (k, w) in tail.iter().enumerate() {
             p[center_w - 1 - k] = *w;
@@ -525,16 +525,16 @@ pub(crate) fn preextrapolate_apply(v: &mut VorbisDspState, aut: &[f64]) -> Resul
     Ok(())
 }
 
-/// 前の外挿の自己相関を、入力を後ろから 1 標本ずつ足して求めるもの（流して書く形の後ろ向きの回。M13 段 3）。和の順は
-/// [`preextrapolate_aut`] と同じ（ずれ j ごとに、標本の位置 m の降順に data[m]·data[m+j] を f64 で足す）なので、ビット
+/// 前の外挿の自己相関を、入力を後ろから 1 サンプルずつ足して求めるもの（ストリーミングで書く形の後ろ向きの回。M13 段 3）。和の順は
+/// [`preextrapolate_aut`] と同じ（ずれ j ごとに、サンプルの位置 m の降順に data[m]·data[m+j] を f64 で足す）なので、ビット
 /// 単位で同じ。1 チャンネル分。
 #[derive(Debug, Clone)]
 pub(crate) struct PreLpc {
     /// ずれ 0〜16 の和。
     sums: [f64; PRE_ORDER + 1],
-    /// 直前に足した（時間では後ろの）16 標本。`recent[j - 1]` が data[m + j]。
+    /// 直前に足した（時間では後ろの）16 サンプル。`recent[j - 1]` が data[m + j]。
     recent: [f64; PRE_ORDER],
-    /// 足した標本の数。
+    /// 足したサンプルの数。
     seen: u64,
 }
 
@@ -549,7 +549,7 @@ impl Default for PreLpc {
 }
 
 impl PreLpc {
-    /// 標本の列 `xs`（時間の順。この前に足した標本の直前）を、`map`（符号化する値にする式）を当てて後ろから足す。
+    /// サンプルの列 `xs`（時間の順。この前に足したサンプルの直前）を、`map`（符号化する値にする式）を適用して後ろから足す。
     pub fn feed_back(&mut self, xs: &[f32], map: impl Fn(f32) -> f32) {
         for &x in xs.iter().rev() {
             let x = f64::from(map(x));
@@ -573,7 +573,7 @@ impl PreLpc {
 }
 
 /// `vorbis_analysis_wrote`（block.c:490–561。前増幅を除く）：`vals` 個を書いた（0 以下は終わり）。前の外挿の中で `mon` の
-/// 中止を確かめる（冒頭）。
+/// 中止を確認する（冒頭）。
 pub(crate) fn vorbis_analysis_wrote(
     v: &mut VorbisDspState,
     vals: i32,
@@ -599,9 +599,9 @@ pub(crate) fn vorbis_analysis_wrote(
         v.eofflag = v.pcm_current;
         v.pcm_current = to_int(i64::from(v.pcm_current) + i64::from(extra))?;
 
-        // C の pcm の位置は前を memmove で詰めたもの。一度に渡す形ではここで pcm_base = 0 なので、eofflag は入力の頭からの
-        // 位置そのもの。流して書く形（M13 段 3）は計画を進めながら渡すので、同じ値になるよう絶対の位置
-        // （pcm_base + eofflag）で数え、絶対の位置の標本を読む（C の一度に渡す形の LPC と同じ入力）
+        // C の pcm の位置は前を memmove で詰めたもの。一度に渡す形ではここで pcm_base = 0 なので、eofflag は入力の先頭からの
+        // 位置そのもの。ストリーミングで書く形（M13 段 3）は計画を進めながら渡すので、同じ値になるよう絶対の位置
+        // （pcm_base + eofflag）で数え、絶対の位置のサンプルを読む（C の一度に渡す形の LPC と同じ入力）
         let base = v.rel(v.pcm_base)?;
         let eof_abs = v.pcm_base + v.eofflag as usize;
         let eof = v.rel(eof_abs)?;
@@ -647,7 +647,7 @@ pub(crate) fn vorbis_analysis_wrote(
         }
 
         v.pcm_current += vals;
-        // pcm は buffer が求めた分だけ確保している（C は pcm_storage まで確保する）。それを越えて wrote されたら、
+        // pcm は buffer が求めた範囲だけ確保している（C は pcm_storage まで確保する）。それを越えて wrote されたら、
         // C の未初期化の領域の代わりに 0 で広げる（buffer に書いたあとで wrote する正しい使い方では起きない）。
         let need = v.rel(v.pcm_base)? + v.pcm_current as usize;
         for p in &mut v.pcm {
@@ -664,8 +664,8 @@ pub(crate) fn vorbis_analysis_wrote(
     Ok(())
 }
 
-/// 流して書く形の `vorbis_analysis_wrote(vals > 0)`（M13 段 3）：`vals` 個を書いた。前の外挿は呼ばない（流して書く形は
-/// 入力の全体の自己相関を後ろ向きの回で求め、最初の窓を書いたあとで [`preextrapolate_apply`] で当てる）。
+/// ストリーミングで書く形の `vorbis_analysis_wrote(vals > 0)`（M13 段 3）：`vals` 個を書いた。前の外挿は呼ばない（ストリーミングで書く形は
+/// 入力の全体の自己相関を後ろ向きの回で求め、最初の窓を書いたあとで [`preextrapolate_apply`] で適用する）。
 pub(crate) fn vorbis_analysis_wrote_streaming(
     v: &mut VorbisDspState,
     vals: i32,
@@ -688,7 +688,7 @@ pub(crate) fn vorbis_analysis_wrote_streaming(
     Ok(())
 }
 
-/// ブロックの計画：`vorbis_analysis_blockout` が `vorbis_block` に書く欄のうち、PCM の写しと ampmax を除いたもの
+/// ブロックの計画：`vorbis_analysis_blockout` が `vorbis_block` に書く欄のうち、PCM のコピーと ampmax を除いたもの
 /// （kura の追加。並列の書き出しは、先に全ブロックの計画を直列に作り、PCM は `start` から読む）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct BlockPlan {
@@ -707,9 +707,9 @@ pub(crate) struct BlockPlan {
     pub start: usize,
 }
 
-/// `vorbis_analysis_blockout`（block.c:565–820）のうち PCM の写しと ampmax（657–659）を除いたもの：次のブロックの計画
+/// `vorbis_analysis_blockout`（block.c:565–820）のうち PCM のコピーと ampmax（657–659）を除いたもの：次のブロックの計画
 /// （まだ切り出せなければ None）。envelope の探索・窓の長短・グラニュール・ずらしは C と同じ順に行う。envelope の探索の
-/// 中で `mon` の中止を確かめる（冒頭）。
+/// 中で `mon` の中止を確認する（冒頭）。
 pub(crate) fn vorbis_analysis_plan(
     v: &mut VorbisDspState,
     mon: &dyn Monitor,
@@ -769,7 +769,7 @@ pub(crate) fn vorbis_analysis_plan(
     v.sequence += 1;
     let pcmend = bs_at(&bs, v.w);
 
-    // copy the vectors（vb->pcm[i] = pcmdelay[i] + beginW。pcmdelay は pcm の先頭 pcmend + beginW 個の写し）
+    // copy the vectors（vb->pcm[i] = pcmdelay[i] + beginW。pcmdelay は pcm の先頭 pcmend + beginW 個のコピー）
     let start = usize::try_from(begin_w)
         .ok()
         .and_then(|b| b.checked_add(v.pcm_base))
@@ -848,8 +848,8 @@ pub(crate) fn blockout_ampmax(g_ampmax: &mut f32, vbi_ampmax: f32, vi: &VorbisIn
 }
 
 /// `vorbis_analysis_blockout`（block.c:565–820）：次のブロックを `vb` に切り出せたら true（[`vorbis_analysis_plan`]・
-/// [`blockout_ampmax`]・PCM の写し。C と同じ値）。直列の C の形（テストの基準。並列の書き出しと同じパケットになることを
-/// encoder.rs のテストが確かめる）。
+/// [`blockout_ampmax`]・PCM のコピー。C と同じ値）。直列の C の形（テストの基準。並列の書き出しと同じパケットになることを
+/// encoder.rs のテストが確認する）。
 #[cfg(test)]
 pub(crate) fn vorbis_analysis_blockout(
     v: &mut VorbisDspState,
@@ -887,7 +887,7 @@ pub(crate) fn vorbis_analysis_blockout(
     Ok(true)
 }
 
-/// 計画 `p` のブロックの PCM の写し（チャンネルごとに `pcmend` 個。mapping0 の段 1 がその場で書き換える）。
+/// 計画 `p` のブロックの PCM のコピー（チャンネルごとに `pcmend` 個。mapping0 の段 1 がその場で書き換える）。
 pub(crate) fn block_pcm(v: &VorbisDspState, p: &BlockPlan) -> Result<Vec<Vec<f32>>, EngineError> {
     let start = v.rel(p.start)?;
     v.pcm
@@ -1418,7 +1418,7 @@ mod tests {
         let ci = &mut vi.codec_setup;
         ci.blocksizes = bs;
         ci.modes = 2;
-        // 44.1 kHz の q5 の psy_global（照合用の設定の値を写したもの）
+        // 44.1 kHz の q5 の psy_global（照合用の設定の値をコピーしたもの）
         ci.psy_g_param.preecho_thresh = [
             f32::from_bits(0x411f_ffff),
             9.0,
@@ -1512,7 +1512,7 @@ mod tests {
         }
     }
 
-    /// 1 回目の前の外挿は入力の全体に依存し、ブロックの PCM は入力の値そのもの（ずらしても同じ位置の値）を写す。
+    /// 1 回目の前の外挿は入力の全体に依存し、ブロックの PCM は入力の値そのもの（ずらしても同じ位置の値）をコピーする。
     #[test]
     fn block_pcm_is_the_input_at_the_right_place() {
         let frames = 20_000;
@@ -1520,7 +1520,7 @@ mod tests {
         let bs = [256_i64, 2048];
         let got = run(test_info(44_100, 1, bs), &planes);
         // ブロック k の中心は（C の座標で）centerW。入力の位置 = granulepos（最初は 0）からの増えで追える：
-        // ブロックの左端の入力の位置 = 中心 - pcmend/2 - centerW（centerW = bs1/2 は外挿の分）
+        // ブロックの左端の入力の位置 = 中心 - pcmend/2 - centerW（centerW = bs1/2 は外挿の区間）
         let mut center = 0_i64; // 入力の位置で数えた中心（最初のブロックの中心は入力の 0）
         for (k, b) in got.iter().enumerate() {
             let left = center - i64::from(b.pcmend) / 2;
@@ -1577,7 +1577,7 @@ mod tests {
         );
     }
 
-    /// 設定の誤りは Err（C の `return 1`）・wrote の数の誤り・初期化の値。
+    /// 設定のエラーは Err（C の `return 1`）・wrote の数のエラー・初期化の値。
     #[test]
     fn init_checks_and_initial_state() {
         let mut vi = test_info(44_100, 2, [256, 2048]);

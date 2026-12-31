@@ -1,10 +1,10 @@
 //! M13 段 1 の音声のチャンクの受け入れテスト（E36。docs/editing.md §17）。
 //!
 //! - 作り方（互換の `Audio::new`・`AudioBuilder`・`Audio::from_chunks`）と長さ（0・1・C−1・C・C+1・2C+37）と NaN で、
-//!   `kura-pcm-v1` のダイジェスト（式は凍結。標本を 1 つずつ足したものと同じ）と等しさが変わらない。
-//! - 無効なチャンクのある値（範囲の描画の値）はダイジェストを断る。
-//! - 音声の源（WAV・AIFF・アンカー。全ての符号化・1〜8 チャンネル・フィクスチャ）を、ランダムな順のチャンクで読んだ値が
-//!   `decode` と同じ。源の値のダイジェストが読み取りの記録の `value_digest` と同じ。LRU が上限を超えない。
+//!   `kura-pcm-v1` のダイジェスト（式は凍結。サンプルを 1 つずつ足したものと同じ）と等しさが変わらない。
+//! - 無効なチャンクのある値（範囲の描画の値）はダイジェストを拒否する。
+//! - 音声のソース（WAV・AIFF・アンカー。全ての符号化・1〜8 チャンネル・フィクスチャ）を、ランダムな順のチャンクで読んだ値が
+//!   `decode` と同じ。ソースの値のダイジェストが読み取りの記録の `value_digest` と同じ。LRU が上限を超えない。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -24,7 +24,7 @@ use rand_chacha::rand_core::Rng;
 
 const C: usize = AUDIO_CHUNK;
 
-/// チャンネルごとの決まった中身（チャンクの境の前後に NaN・±0・∞ を置く）。
+/// チャンネルごとの決まった内容（チャンクの境の前後に NaN・±0・∞ を置く）。
 fn planes(channels: usize, frames: usize) -> Vec<Vec<f32>> {
     (0..channels)
         .map(|c| {
@@ -41,7 +41,7 @@ fn planes(channels: usize, frames: usize) -> Vec<Vec<f32>> {
         .collect()
 }
 
-/// 式どおりに標本を 1 つずつ足したダイジェスト（docs/editing.md §8.6）。
+/// 式どおりにサンプルを 1 つずつ足したダイジェスト（docs/editing.md §8.6）。
 fn formula(rate: u32, planes: &[Vec<f32>], meta: &AudioMeta) -> kura_engine::Digest {
     let mut h = Hasher::new("kura-pcm-v1");
     h.u32(rate)
@@ -57,7 +57,7 @@ fn formula(rate: u32, planes: &[Vec<f32>], meta: &AudioMeta) -> kura_engine::Dig
     h.finish()
 }
 
-/// 同じ中身を、作り方を変えて組む：互換の口・組み手（いろいろな刻み）・チャンクの表。
+/// 同じ内容を、作り方を変えて組む：互換の API・組み立て側（いろいろな刻み）・チャンクの表。
 fn variants(rate: u32, planes: &[Vec<f32>], meta: &AudioMeta) -> Vec<(&'static str, Audio)> {
     let frames = planes[0].len();
     let compat = Audio::new(
@@ -86,7 +86,7 @@ fn variants(rate: u32, planes: &[Vec<f32>], meta: &AudioMeta) -> Vec<(&'static s
         }
         out.push((name, b.finish(meta.clone()).unwrap()));
     }
-    // 見込みを外した組み手（小さすぎる・大きすぎる）とインターリーブ
+    // 見込みを外した組み立て側（小さすぎる・大きすぎる）とインターリーブ
     let mut inter = Vec::with_capacity(frames * planes.len());
     for f in 0..frames {
         for p in planes {
@@ -115,7 +115,7 @@ fn variants(rate: u32, planes: &[Vec<f32>], meta: &AudioMeta) -> Vec<(&'static s
     out
 }
 
-/// E36：作り方と長さ（チャンクの境の前後）と NaN によらず、ダイジェストは式どおりで、値は等しく、読む口は同じ中身を返す。
+/// E36：作り方と長さ（チャンクの境の前後）と NaN によらず、ダイジェストは式どおりで、値は等しく、読む API は同じ内容を返す。
 #[test]
 fn chunked_values_keep_the_digest_and_equality() {
     let meta = AudioMeta {
@@ -143,7 +143,7 @@ fn chunked_values_keep_the_digest_and_equality() {
                 want,
                 "{what}"
             );
-            // 中身（NaN の符号化まで）が同じ
+            // 内容（NaN の符号化まで）が同じ
             let got = a.to_planes().unwrap();
             for (g, w) in got.iter().zip(&ps) {
                 assert!(
@@ -151,12 +151,12 @@ fn chunked_values_keep_the_digest_and_equality() {
                     "{what}"
                 );
             }
-            // 共有していない実体の比べは f32 の比べ（NaN ≠ NaN）なので、NaN を含まない長さだけ照らす
+            // 共有していない実体の比べは f32 の比べ（NaN ≠ NaN）なので、NaN を含まない長さだけ照合する
             if !ps.iter().flatten().any(|v| v.is_nan()) {
                 assert_eq!(a, first, "{what}");
             }
         }
-        // 等しさ：NaN を有限の値に替えた中身で、どの作り方も等しく、1 標本でも違えば等しくない
+        // 等しさ：NaN を有限の値に替えた内容で、どの作り方も等しく、1 サンプルでも違えば等しくない
         let clean: Vec<Vec<f32>> = ps
             .iter()
             .map(|p| {
@@ -177,7 +177,7 @@ fn chunked_values_keep_the_digest_and_equality() {
     }
 }
 
-/// 無効なチャンクのある値（範囲の描画で作った値）はダイジェストを断り、全部を有効に戻せば同じダイジェストになる。
+/// 無効なチャンクのある値（範囲の描画で作った値）はダイジェストを拒否し、全部を有効に戻せば同じダイジェストになる。
 #[test]
 fn partial_values_refuse_the_digest() {
     let ps = planes(2, 2 * C + 37);
@@ -284,7 +284,7 @@ fn refine_reports_only_unshared_chunks() {
             &Area::span(2 * C as u64, n as u64)
         ),
         OutputChange::Samples(Spans::new()),
-        "頭の 3 チャンクを共有して縮めた値は、何も報告しない（尻は値の長さで分かる）"
+        "先頭の 3 チャンクを共有して縮めた値は、何も報告しない（尻は値の長さで分かる）"
     );
     let mono = Value::Audio(Arc::new(
         Audio::new(
@@ -297,7 +297,7 @@ fn refine_reports_only_unshared_chunks() {
     assert_eq!(refine(&va, &mono, &Area::All), OutputChange::All);
 }
 
-/// バイト列を読む開き方（呼ぶたびに新しい読み口）。
+/// バイト列を読む開き方（呼ぶたびに新しいリーダー）。
 fn opener_of(bytes: Vec<u8>) -> Opener {
     let bytes = Arc::new(bytes);
     Arc::new(move || -> Result<Box<dyn ReadSeek + Send>, EngineError> {
@@ -321,8 +321,8 @@ fn audio_of(v: &Value) -> &Arc<Audio> {
     }
 }
 
-/// 源として開いた値を、ランダムな順のチャンクで読んで `decode` と照らす。ダイジェストは読み取りの記録と同じ。
-/// 開くときに全体を読まない（源が読んだチャンクの数は 0）ことも確かめる。
+/// ソースとして開いた値を、ランダムな順のチャンクで読んで `decode` と照合する。ダイジェストは読み取りの記録と同じ。
+/// 開くときに全体を読まない（ソースが読んだチャンクの数は 0）ことも確認する。
 fn check_source(what: &str, bytes: Vec<u8>, format: &str, seed: u64) -> Arc<Audio> {
     let set = CodecSet::pinned();
     let (decoded, stamp) = set
@@ -343,7 +343,7 @@ fn check_source(what: &str, bytes: Vec<u8>, format: &str, seed: u64) -> Arc<Audi
             4 << 20,
         )
         .unwrap_or_else(|e| panic!("{what}: {e}"))
-        .unwrap_or_else(|| panic!("{what}: 源として開けない"));
+        .unwrap_or_else(|| panic!("{what}: ソースとして開けない"));
     let (want, got) = (audio_of(&decoded), audio_of(&opened.value));
     assert_eq!(
         (got.rate(), got.channels(), got.frames()),
@@ -385,7 +385,7 @@ fn check_source(what: &str, bytes: Vec<u8>, format: &str, seed: u64) -> Arc<Audi
 
 /// E36：WAV（PCM の 8・16・24・32 ビット、浮動小数の 32・64 ビット、拡張形式、大きさの分からない data、メタデータ）と
 /// AIFF（8・16・24・32 ビット・fl32）と、他のツールで作ったフィクスチャを、1〜8 チャンネル・チャンクの境をまたぐ長さで
-/// 源として開くと、ランダムな順のチャンクで読んだ値が `decode` と同じで、ダイジェストも読み取りの記録と同じ。
+/// ソースとして開くと、ランダムな順のチャンクで読んだ値が `decode` と同じで、ダイジェストも読み取りの記録と同じ。
 #[test]
 fn pcm_sources_read_the_decoded_values() {
     let mut seed = 0u64;
@@ -425,7 +425,7 @@ fn pcm_sources_read_the_decoded_values() {
             );
         }
     }
-    // 他の作り手（FileGen）の WAV でチャンクの境をまたぐもの（作るのが遅いので 1 つだけ）
+    // 他の生成側（FileGen）の WAV でチャンクの境をまたぐもの（作るのが遅いので 1 つだけ）
     let long = FileGen::Wav {
         tag: 1,
         bits: 24,
@@ -494,7 +494,7 @@ fn pcm_sources_read_the_decoded_values() {
     ] {
         check_source(name, fixture(name), format, next());
     }
-    // 源として開けない形式は None（呼び手は作業用のファイルへ回す）
+    // ソースとして開けない形式は None（呼び出し側は作業用のファイルへ回す）
     let flac = CodecSet::pinned()
         .encode_bytes(&base(2), "flac", &serde_json::json!({}), &NoMonitor)
         .unwrap()
@@ -513,7 +513,7 @@ fn pcm_sources_read_the_decoded_values() {
     );
 }
 
-/// AIFF-C のファイルを手で組む（FVER・COMM（圧縮 `kind`・`numSampleFrames` は `frames`）・SSND）。
+/// AIFF-C のファイルを手動で組み立てる（FVER・COMM（圧縮 `kind`・`numSampleFrames` は `frames`）・SSND）。
 fn aifc_bytes(kind: &[u8; 4], channels: u16, bits: u16, frames: u32, data: &[u8]) -> Vec<u8> {
     let mut comm = Vec::new();
     comm.extend_from_slice(&channels.to_be_bytes());
@@ -542,15 +542,15 @@ fn aifc_bytes(kind: &[u8; 4], channels: u16, bits: u16, frames: u32, data: &[u8]
     out
 }
 
-/// 検証の直し（M13 段 1。E36 の「AIFF のすべての符号化」）：AIFF-C の圧縮 `sowt`（16・8 ビット）・`raw `・`twos`（12 ビットは
-/// 2 バイトの入れ物）・`NONE`（20 ビットは 3 バイトの入れ物）・`in24`・`in32`・`fl32`/`FL32`・`fl64`/`FL64` を手で組み、
-/// 源として開いた値が `decode` と同じで、どちらも別に求めた標本の値（入れ物の幅で割る `int_to_f32` の式・f64 → f32 の丸め）と
-/// ビット単位で同じ。長さはチャンクの境をまたぐ（C+37）。`ulaw`・`alaw` は decode が `Unsupported` で、源は開かない（None）。
+/// 検証後の修正（M13 段 1。E36 の「AIFF のすべての符号化」）：AIFF-C の圧縮 `sowt`（16・8 ビット）・`raw `・`twos`（12 ビットは
+/// 2 バイトのコンテナ）・`NONE`（20 ビットは 3 バイトのコンテナ）・`in24`・`in32`・`fl32`/`FL32`・`fl64`/`FL64` を手動で組み立て、
+/// ソースとして開いた値が `decode` と同じで、どちらも別に求めたサンプルの値（コンテナの幅で割る `int_to_f32` の式・f64 → f32 の丸め）と
+/// ビット単位で同じ。長さはチャンクの境をまたぐ（C+37）。`ulaw`・`alaw` は decode が `Unsupported` で、ソースは開かない（None）。
 #[test]
 fn aiff_c_encodings_read_known_values() {
     let frames = C + 37;
     let mut r = kura_engine::determinism::rng(36);
-    // 標本 i（チャンネルを並べた順）の（バイト列, 値）。チャンクの境の前後に端の値を置く
+    // サンプル i（チャンネルを並べた順）の（バイト列, 値）。チャンクの境の前後に端の値を置く
     type Sample = Box<dyn Fn(usize, u32) -> (Vec<u8>, f32)>;
     let edge = |i: usize, ch: usize| {
         let f = i / ch;
@@ -593,7 +593,7 @@ fn aiff_c_encodings_read_known_values() {
             b"twos",
             12,
             Box::new(|_, u| {
-                // 12 ビットは 2 バイトの入れ物に左詰め
+                // 12 ビットは 2 バイトのコンテナに左詰め
                 let v = ((u as i16) >> 4) << 4;
                 (v.to_be_bytes().to_vec(), f32::from(v) / 32_768.0)
             }),
@@ -603,7 +603,7 @@ fn aiff_c_encodings_read_known_values() {
             b"NONE",
             20,
             Box::new(|_, u| {
-                let v = ((u as i32) >> 12) << 4; // 20 ビットを 3 バイトの入れ物に左詰め（24 ビットの整数）
+                let v = ((u as i32) >> 12) << 4; // 20 ビットを 3 バイトのコンテナに左詰め（24 ビットの整数）
                 let b = v.to_be_bytes();
                 (vec![b[1], b[2], b[3]], v as f32 / 8_388_608.0)
             }),
@@ -715,7 +715,7 @@ fn aiff_c_encodings_read_known_values() {
             }
         }
     }
-    // 読まない圧縮：decode は Unsupported、源は開かない
+    // 読まない圧縮：decode は Unsupported、ソースは開かない
     for kind in [b"ulaw", b"alaw"] {
         let bytes = aifc_bytes(kind, 1, 16, 100, &[0u8; 100]);
         let set = CodecSet::pinned();
@@ -740,7 +740,7 @@ fn aiff_c_encodings_read_known_values() {
     }
 }
 
-/// E36：音声のアンカー（その場で書いたもの・凍結したフィクスチャ）を源として開くと、ヘッダのメタデータの値になり、
+/// E36：音声のアンカー（その場で書いたもの・凍結したフィクスチャ）をソースとして開くと、ヘッダのメタデータの値になり、
 /// ダイジェストはヘッダに記録した元の読み取りの `value_digest` と同じ。画像のアンカーは None。
 #[test]
 fn anchor_sources_read_the_recorded_value() {
@@ -808,7 +808,7 @@ fn anchor_sources_read_the_recorded_value() {
     );
 }
 
-/// `ChunkLru::get_or_load` の読み手の終わり方（[`race`] の閉包）。
+/// `ChunkLru::get_or_load` のリーダーの終わり方（[`race`] の閉包）。
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum FirstLoad {
     Ok,
@@ -816,7 +816,7 @@ enum FirstLoad {
     Panic,
 }
 
-/// [`race`] の読み手：呼ばれた数・同時に読んでいる数の最大を数え、少し待ってから返す（1 回目だけ `first` の終わり方）。
+/// [`race`] のリーダー：呼ばれた数・同時に読んでいる数の最大を数え、少し待ってから返す（1 回目だけ `first` の終わり方）。
 struct Loader {
     first: FirstLoad,
     calls: std::sync::atomic::AtomicUsize,
@@ -839,7 +839,7 @@ impl Loader {
         let k = self.calls.fetch_add(1, SeqCst);
         let now = self.inflight.fetch_add(1, SeqCst) + 1;
         self.max_inflight.fetch_max(now, SeqCst);
-        // ほかの仕事が同じ番号を読みに来て待つ間（読みの重なり）を作る
+        // ほかの処理が同じ番号を読みに来て待つ間（読みの重なり）を作る
         std::thread::sleep(std::time::Duration::from_millis(30));
         self.inflight.fetch_sub(1, SeqCst);
         match (k, self.first) {
@@ -850,8 +850,8 @@ impl Loader {
     }
 }
 
-/// `threads` 個のスレッドが同時に `lru.get_or_load(7, …)` を呼んだ結果（Ok は（1 つ目の標本, 当たり）、Err は文言、panic は
-/// "panic"）。どの呼び手も 20 秒以内に戻らなければ失敗にする（待つ側が永久に待たないこと）。
+/// `threads` 個のスレッドが同時に `lru.get_or_load(7, …)` を呼んだ結果（Ok は（1 つ目のサンプル, ヒット）、Err は文言、panic は
+/// "panic"）。どの呼び出し側も 20 秒以内に戻らなければ失敗にする（待つ側が永久に待たないこと）。
 #[allow(clippy::disallowed_methods)] // 並列の読みを試すので std::thread を使う（描画の外のテスト）
 fn race(
     lru: &Arc<ChunkLru>,
@@ -878,12 +878,12 @@ fn race(
     (0..threads)
         .map(|i| {
             rx.recv_timeout(std::time::Duration::from_secs(20))
-                .unwrap_or_else(|_| panic!("{i} 番目の呼び手が戻らない（待ちが解けない）"))
+                .unwrap_or_else(|_| panic!("{i} 番目の呼び出し側が戻らない（待ちが解けない）"))
         })
         .collect()
 }
 
-/// 検証の直し（M13 段 1）：`ChunkLru::get_or_load` は、同じ番号を同時に読もうとしたら 1 回だけ読み、ほかは待って同じ値を
+/// 検証後の修正（M13 段 1）：`ChunkLru::get_or_load` は、同じ番号を同時に読もうとしたら 1 回だけ読み、ほかは待って同じ値を
 /// 使う。読みが Err・panic で終わっても待つ側を起こし（永久に待たない）、次の 1 つが読み直す。上限を超えるチャンク（LRU に
 /// 入らない）は待つ側が自分で読むが、同じ番号を同時に 2 つは読まない。
 #[test]
@@ -891,7 +891,7 @@ fn chunk_lru_loads_once_and_wakes_waiters() {
     use std::sync::atomic::Ordering::SeqCst;
     let threads = 16;
     let big = 2 * 4 * 1_000;
-    // 成功：読みは 1 回、全員が同じ値、当たりは 1 回目のほかの全員
+    // 成功：読みは 1 回、全員が同じ値、ヒットは 1 回目のほかの全員
     let lru = Arc::new(ChunkLru::new(4 * big));
     let loader = Arc::new(Loader::new(FirstLoad::Ok));
     let got = race(&lru, &loader, threads);
@@ -904,14 +904,14 @@ fn chunk_lru_loads_once_and_wakes_waiters() {
         got.iter().filter(|g| matches!(g, Ok((_, false)))).count(),
         1
     );
-    // 成功のあとは当たる（読まない）
+    // 成功のあとはヒットする（読まない）
     let again = race(&lru, &loader, 4);
     assert!(
         again.iter().all(|g| matches!(g, Ok((0.0, true)))),
         "{again:?}"
     );
     assert_eq!(loader.calls.load(SeqCst), 1);
-    // 1 回目が Err・panic：その呼び手だけが失敗し、待っていた側の 1 つが読み直して、残りはそれに当たる
+    // 1 回目が Err・panic：その呼び出し側だけが失敗し、待っていた側の 1 つが読み直して、残りはそれにヒットする
     for first in [FirstLoad::Err, FirstLoad::Panic] {
         let lru = Arc::new(ChunkLru::new(4 * big));
         let loader = Arc::new(Loader::new(first));
@@ -940,8 +940,8 @@ fn chunk_lru_loads_once_and_wakes_waiters() {
     assert_eq!(lru.resident(), 0);
 }
 
-/// E36：源の LRU は上限を超えない（1 つで上限を超えるものは入れない）。ファイルの源は、開くときに読まず、同じチャンクは
-/// LRU に当たり、上限の小さい源でも値は同じ（読み直すだけ）。値の源（`MemorySource`）は実体を写さずに返す。
+/// E36：ソースの LRU は上限を超えない（1 つで上限を超えるものは入れない）。ファイルのソースは、開くときに読まず、同じチャンクは
+/// LRU にヒット、上限の小さいソースでも値は同じ（読み直すだけ）。値のソース（`MemorySource`）は実体をコピーせずに返す。
 #[test]
 fn source_lru_stays_within_its_capacity() {
     let chunk = |n: usize, v: f32| vec![Arc::new(vec![v; n]), Arc::new(vec![v; n])];
@@ -960,7 +960,7 @@ fn source_lru_stays_within_its_capacity() {
     lru.insert(99, chunk(10_000, 1.0));
     assert!(lru.get(99).is_none(), "上限を超える 1 つは入れない");
 
-    // ファイルの源：f32 の WAV（ステレオ・4 チャンクと少し）
+    // ファイルのソース：f32 の WAV（ステレオ・4 チャンクと少し）
     let frames = 4 * C + 3;
     let noise = InputGen::AudioNoise {
         rate: 48_000,
@@ -1003,7 +1003,7 @@ fn source_lru_stays_within_its_capacity() {
         .unwrap();
     let lazy = audio_of(&opened.value).as_ref().clone();
     let Chunk::Source(r) = lazy.chunk(0, 0).unwrap() else {
-        panic!("源の参照ではありません")
+        panic!("ソースの参照ではありません")
     };
     let src = r.src.clone();
     assert_eq!(src.stats().reads, 0, "開くときに読まない");
@@ -1021,10 +1021,10 @@ fn source_lru_stays_within_its_capacity() {
     let s = src.stats();
     assert!(s.hits > 0 && s.reads >= 5, "{s:?}");
     assert_eq!(Value::Audio(Arc::new(lazy.clone())), decoded);
-    // 遅延の値の予算の数え：源 1 つにつき LRU の上限を 1 回（値のチャンクの数によらない）
+    // 遅延の値の予算の数え：ソース 1 つにつき LRU の上限を 1 回（値のチャンクの数によらない）
     assert_eq!(lazy.resident_bytes(), 0);
 
-    // 値の源
+    // 値のソース
     let base = audio_of(&decoded).clone();
     let mem = Arc::new(MemorySource::new(base.clone()).unwrap());
     let lazy = Audio::from_source(mem.clone(), base.meta.clone()).unwrap();
@@ -1032,14 +1032,14 @@ fn source_lru_stays_within_its_capacity() {
         panic!()
     };
     let got = mem.read_chunk(2).unwrap();
-    assert!(Arc::ptr_eq(&got[1], want), "値の源は実体を写さない");
+    assert!(Arc::ptr_eq(&got[1], want), "値のソースは実体をコピーしない");
     assert_eq!(lazy, *base);
     assert!(lazy.same_chunk(&lazy.with_meta(AudioMeta::default()), 0, 0));
     assert!(!lazy.same_chunk(&base, 0, 0));
     assert!(MemorySource::new(Arc::new(base.keep_only(&ChunkSet::empty(5)))).is_err());
 }
 
-/// 読みを数える安い源（チャンク `k` のチャンネル `ch` は `k + ch / 10` の定数。LRU は全体が収まらないファイルの源と同じ `for_channels`）。
+/// 読みを数える安いソース（チャンク `k` のチャンネル `ch` は `k + ch / 10` の定数。LRU は全体が収まらないファイルのソースと同じ `for_channels`）。
 struct CheapSource {
     channels: usize,
     frames: u64,
@@ -1072,7 +1072,7 @@ impl AudioSource for CheapSource {
     }
 }
 
-/// 流れの窓を集める受け手。
+/// ストリームの窓を集める受け手。
 struct Collect(Vec<Vec<f32>>);
 
 impl kura_engine::audio::stream::AudioSink for Collect {
@@ -1096,10 +1096,10 @@ impl kura_engine::audio::stream::AudioSink for Collect {
     }
 }
 
-/// M13 段 7：流して読む読み（`read_through`）は源の LRU の主の段を変えない。手の読みで入れた見えている区間のチャンクは、
-/// 計画の出力（gain）を全体に流したあとも同じ順で残り（核の読みは `par_blocks` の仕事のスレッドで、読み方を引き継ぐ）、
-/// どのチャンクも 1 回だけ読む（チャンネルごとの読みを流しの段がまとめる）。流した標本は手の読みで流したものとビット単位で
-/// 同じ。手の読みで流すと、見えている区間は追い出される（直す前の形）。
+/// M13 段 7：ストリーミングで読む読み（`read_through`）はソースの LRU の主の段を変えない。編集操作の読みで入れた見えている区間のチャンクは、
+/// 計画の出力（gain）を全体に流したあとも同じ順で残り（カーネルの読みは `par_blocks` の処理のスレッドで、読み方を引き継ぐ）、
+/// どのチャンクも 1 回だけ読む（チャンネルごとの読みをストリーミング用の領域がまとめる）。流したサンプルは編集操作の読みで流したものとビット単位で
+/// 同じ。編集操作の読みで流すと、見えている区間は追い出される（修正する前の形）。
 #[test]
 fn read_through_streams_leave_the_kept_chunks_alone() {
     use kura_engine::audio::source::{ReadMode, read_mode};
@@ -1110,7 +1110,7 @@ fn read_through_streams_leave_the_kept_chunks_alone() {
     let (channels, chunks) = (2usize, 65u64);
     let frames = (chunks - 1) * C as u64 + 123;
     let one = channels as u64 * C as u64 * 4;
-    // 流しの段は 18 チャンク（窓 16 ＋ 2）、主の段は 54 チャンク（全体の 65 より小さい）
+    // ストリーミング用の領域は 18 チャンク（窓 16 ＋ 2）、主の段は 54 チャンク（全体の 65 より小さい）
     let cap = 72 * one;
     let engine = Engine::new().unwrap();
     let mut g = Graph::new_single();
@@ -1129,7 +1129,7 @@ fn read_through_streams_leave_the_kept_chunks_alone() {
         });
         assert_eq!(src.lru.stream_capacity(), 18 * one);
         let a = Audio::from_source(src.clone(), AudioMeta::default()).unwrap();
-        // 手の読み：見えている区間（チャンク 2..6）
+        // 編集操作の読み：見えている区間（チャンク 2..6）
         for k in 2..6 {
             for ch in 0..channels {
                 a.chunk_data(ch, k).unwrap();
@@ -1173,7 +1173,7 @@ fn read_through_streams_leave_the_kept_chunks_alone() {
         (src, kept, sink.0)
     };
     let (src, kept, through) = run(ReadMode::Through);
-    assert_eq!(src.lru.kept(), kept, "主の段の中身も順も同じ");
+    assert_eq!(src.lru.kept(), kept, "主領域の内容も順も同じ");
     assert_eq!(
         src.loads.load(std::sync::atomic::Ordering::SeqCst),
         chunks,
@@ -1183,7 +1183,7 @@ fn read_through_streams_leave_the_kept_chunks_alone() {
     let (src, _, keep) = run(ReadMode::Keep);
     assert!(
         !src.lru.kept().contains(&2),
-        "手の読みで流すと見えている区間を追い出す"
+        "編集操作の読みで流すと見えている区間を追い出す"
     );
     assert_eq!(src.lru.streamed(), 0);
     assert_eq!(through.len(), channels);

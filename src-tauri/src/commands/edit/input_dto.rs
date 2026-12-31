@@ -402,7 +402,7 @@ impl From<EditLayerInterpolationDto> for LayerInterpolation {
     }
 }
 
-/// レイヤー鎖の指定先（親背骨・グループ子鎖・クリッピング子鎖。M22 段 2）。
+/// レイヤーチェーンの指定先（親メインチェーン・グループ子チェーン・クリッピング子チェーン。M22 段 2）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum EditChainTargetDto {
@@ -512,7 +512,7 @@ pub enum EditHandleDto {
     Loop { range: Option<EditSpanDto> },
 }
 
-/// ハンドルの手の当て方（`preview` はドラッグの途中、`step`・`merge` は確定）。
+/// ハンドルの編集操作の適用方法（`preview` はドラッグの途中、`step`・`merge` は確定）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum EditHandleModeDto {
@@ -548,11 +548,11 @@ impl From<EditHandleModeDto> for HandleMode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum EditSaveModeDto {
-    /// 上書き（アイテム ID を保ったまま版を足す）。
+    /// 上書き（アイテム ID を保ったままバージョンを足す）。
     Overwrite,
     /// 別名で保存（新しいアイテム。`stem` は元のファイル名の語幹、拡張子は出力の形式で決まる）。
     SaveAs { title: String, stem: String },
-    /// 版 `to` に戻す（0 が元）。終わったら `status.needsReopen` が真になるので開き直す。
+    /// バージョン `to` に戻す（0 が元）。終わったら `status.needsReopen` が真になるので開き直す。
     Revert { to: i64 },
 }
 

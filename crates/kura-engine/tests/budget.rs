@@ -1,9 +1,9 @@
 //! メモリの見積もりと予算（docs/editing.md §12、§17 の E25、NFR-17）。
 //!
 //! 見積もり（`Engine::estimate`）が、描いて得た値で数えた生きている値以上であること、操作の作業領域（持ち上げたノードは
-//! フレームの形）と読み書きの作業領域を数えること、キャッシュに当たる分を引くこと。予算の照らし（`Engine::admit`・
-//! `Engine::admit_cached`）が、全体を超える計画を描く前に断り（操作は 1 つも動かない）、一括は待ち（中止できる）、エディタは
-//! 待たずにキャッシュを追い出して確かめ直すこと。
+//! フレームの形）と読み書きの作業領域を数えること、キャッシュにヒットする部分を引くこと。予算の照合（`Engine::admit`・
+//! `Engine::admit_cached`）が、全体を超える計画を描く前に拒否（操作は 1 つも動かない）、一括は待ち（中止できる）、エディタは
+//! 待たずにキャッシュを追い出して再確認すること。
 
 // テストの補助関数は #[test] の外にあるので、テストと同じく unwrap などを許す（clippy.toml の allow-*-in-tests が届かない）
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -37,8 +37,8 @@ use serde_json::json;
 
 const MIB: u64 = 1 << 20;
 
-/// 見積もりの網のエンジン：今の登録表に、試験の状態を運ぶ操作（`test.iir1`）と状態の表の解析を足したもの（M17 段 1。
-/// 状態の表の流し解き・核の作業領域も見積もりの約束に掛ける）。
+/// 見積もりのテスト群のエンジン：今の登録表に、試験の状態を運ぶ操作（`test.iir1`）と状態の表の解析を足したもの（M17 段 1。
+/// 状態の表のストリーミング求解・カーネルの作業領域も見積もりの規約に掛ける）。
 fn engine() -> Engine {
     kura_engine::testing::stateful::engine().unwrap()
 }
@@ -143,7 +143,7 @@ fn actual_peak(
 
 /// 描いた値で数えた、描き始めと各ノードを描いている間（そのノードの出力を含む）に生きている値のバイト数（共有した実体は
 /// 1 度だけ）。値は、すべてのノードを出力にした文書を描いて得る（値は出力の数に依らない）。落とす時点は `plan`（元の文書の
-/// 計画）の最後の使い手の表。入力は `count_inputs` のときだけ数える（数えないときも、入力と共有する実体は入力の分として引く）。
+/// 計画）の最後の利用側の表。入力は `count_inputs` のときだけ数える（数えないときも、入力と共有する実体は入力の使用量として引く）。
 fn actual_live(
     engine: &Engine,
     g: &Graph,
@@ -205,7 +205,7 @@ fn assert_nodes_cover(est: &MemoryEstimate, actual: &[u64], what: &str) {
     }
 }
 
-/// 推論で上限と照らす Indexed8 への作業領域の式（ops/image/convert.rs の `infer_work`。段 4 から凍結）。
+/// 推論で上限と照合する Indexed8 への作業領域の式（ops/image/convert.rs の `infer_work`。段 4 から凍結）。
 fn convert_infer_formula(input: &Shape) -> u64 {
     let (frame_px, frames) = match input {
         Shape::Image { w, h, .. } => (w.max() * h.max(), 1),
@@ -217,7 +217,7 @@ fn convert_infer_formula(input: &Shape) -> u64 {
 
 /// 31（NFR-17）：登録されたすべての操作の例で、見積もりの描く間のピークが、描いて得た値で数えた生きている値（入力 ＋ 出力。
 /// 共有は 1 度だけ）以上。作業領域は操作の申告（持ち上げたノードはフレームの形で、並列の数を掛けたもの）と申告した解析の
-/// 結果。Indexed8 への convert の作業領域は推論の式以上。入力を呼び手が持つ（Held）ときは入力を数えない。
+/// 結果。Indexed8 への convert の作業領域は推論の式以上。入力を呼び出し側が持つ（Held）ときは入力を数えない。
 #[test]
 fn estimate_bounds_every_example() {
     let engine = engine();
@@ -318,7 +318,7 @@ fn estimate_bounds_every_example() {
                     convert_infer_formula(&in_shapes[0])
                 );
             }
-            // 呼び手が持つ入力は数えない（入力と共有する実体も入力の分）
+            // 呼び出し側が持つ入力は数えない（入力と共有する実体も入力の使用量）
             let held = engine
                 .estimate(
                     &plan,
@@ -345,7 +345,7 @@ fn estimate_bounds_every_example() {
     assert!(lifted > 0 && with_work > 0 && with_needs > 0 && indexed > 0);
 }
 
-/// 31：鎖・枝分かれ・外したノード・使われないノード・持ち上げ・量子化した出力でも、見積もりは生きている値以上。外した
+/// 31：チェーン・分岐・外したノード・使われないノード・持ち上げ・量子化した出力でも、見積もりは生きている値以上。外した
 /// ノードは入力 0 と同じ実体として数え直さない。
 #[test]
 fn estimate_bounds_chains() {
@@ -383,7 +383,7 @@ fn estimate_bounds_chains() {
     };
     let cases: Vec<(&str, InputGen, Graph)> = vec![
         (
-            "鎖（外したノードと枝分かれの出力つき）",
+            "チェーン（外したノードと分岐の出力つき）",
             photo.clone(),
             graph(
                 vec![
@@ -396,7 +396,7 @@ fn estimate_bounds_chains() {
             ),
         ),
         (
-            "枝分かれと使われないノード",
+            "分岐と使われないノード",
             photo.clone(),
             graph(
                 vec![
@@ -485,7 +485,7 @@ impl OpParams for NoParams {
 }
 
 /// `test.frame_work`：フレームに持ち上げる操作。値はそのまま返し、作業領域に入力と出力の形の値の大きさを申告する
-/// （1 つだけ持つ分 ＝ 入力、仕事ごとの分 ＝ 出力）。持ち上げたノードの申告がフレームの形で求められるかの確かめ。
+/// （1 つだけ持つ量 ＝ 入力、処理ごとの量 ＝ 出力）。持ち上げたノードの申告がフレームの形で求められるかの確認。
 struct FrameWork;
 
 impl Op for FrameWork {
@@ -527,7 +527,7 @@ impl Op for FrameWork {
 }
 
 /// 31：持ち上げたノードの作業領域は、フレームの画像の形（入力も出力も 1 フレーム）で求めて、並列の数を掛ける（フレームは
-/// 順に当てるので 1 フレーム分）。持ち上げないノード（画像 1 枚）は、そのままの形。出力は、入力とタイルを共有していても
+/// 順に適用するので 1 フレーム分）。持ち上げないノード（画像 1 枚）は、そのままの形。出力は、入力とタイルを共有していても
 /// 新しい値として数える（多めに見積もる側）。
 #[test]
 fn lifted_nodes_declare_work_per_frame() {
@@ -599,8 +599,8 @@ fn disabled_nodes_share_the_input() {
     assert_eq!(est.render, actual_peak(&engine, &g, &plan, &inputs, false));
 }
 
-/// 読む・書くの作業領域：読む段は「読み終えた入力 ＋ 読んでいる値 ＋ max(デコーダの作業領域, ダイジェストの帯)」、書く段は
-/// 「入力 ＋ 出力 ＋ 書いたバイト列（値の 1 倍）＋ エンコーダの作業領域」。形式で選ぶ口と、決まったコーデックで読み書きする口は同じ。
+/// 読む・書くの作業領域：読む段は「読み終えた入力 ＋ 読んでいる値 ＋ max(デコーダの作業領域, ダイジェストのバンド)」、書く段は
+/// 「入力 ＋ 出力 ＋ 書いたバイト列（値の 1 倍）＋ エンコーダの作業領域」。形式で選ぶ API と、決まったコーデックで読み書きする API は同じ。
 #[test]
 fn reading_and_writing_are_counted() {
     let engine = engine();
@@ -642,10 +642,10 @@ fn reading_and_writing_are_counted() {
     assert!(encode_work > 0);
     assert_eq!(est.retained, v + out.value_bytes());
     assert_eq!(est.encode, est.retained + out.value_bytes() + encode_work);
-    // 読む段の作業領域は描く・書く間も、描く段で返した分は書く間も残るとみなす（持ち越し）
+    // 読む段の作業領域は描く・書く間も、描く段で返した部分は書く間も残るとみなす（持ち越し）
     assert_eq!(est.carried_decode, decode_work.max(v.min(4 * MIB)));
     assert_eq!(est.carried_render, est.render - est.retained);
-    assert!(est.carried_render > 0, "ダイジェストの帯");
+    assert!(est.carried_render > 0, "ダイジェストのバンド");
     assert_eq!(
         est.peak,
         est.decode
@@ -814,15 +814,15 @@ fn file_lengths_reach_the_decoder_estimate() {
         codecs.decode_file_work_bytes("jpeg", &image, len),
         codecs.decode_work_bytes("jpeg", &image)
     );
-    // 読まない入力（メモリにある値・呼び手が持つ値）には長さは効かない
+    // 読まない入力（メモリにある値・呼び出し側が持つ値）には長さは効かない
     let held = EstimateSpec::new(1)
         .input(InputId(0), Source::Held)
         .input_len(InputId(0), len);
     assert_eq!(engine.estimate(&plan, &held, None).unwrap().decode, 0);
 }
 
-/// キャッシュに当たるノード（`render_cached` が描かないもの）は、値も作業領域も数えない。外れたノードは数える。量子化した
-/// 出力も、当たれば数えない。
+/// キャッシュにヒットするノード（`render_cached` が描かないもの）は、値も作業領域も数えない。外れたノードは数える。量子化した
+/// 出力も、ヒットすれば数えない。
 #[test]
 fn cache_hits_are_not_counted() {
     let engine = engine();
@@ -890,7 +890,7 @@ fn cache_hits_are_not_counted() {
             .all(|n| n.hit && n.value == 0 && n.work == 0)
     );
     assert_eq!((warm.render, warm.retained), (0, 0));
-    // 最後のノードだけを変える：前の 2 つは当たり、最後は外れ
+    // 最後のノードだけを変える：前の 2 つはヒット、最後は外れ
     let changed = engine.compile(&chain(200), &shapes_of(&inputs)).unwrap();
     let est = engine
         .estimate(
@@ -911,7 +911,7 @@ fn cache_hits_are_not_counted() {
     );
     assert!(last.work > 0, "平滑なリサイズは作業領域を申告する");
     assert_eq!(est.render, last.value + last.work);
-    // 量子化した出力：描いたあとは当たる
+    // 量子化した出力：描いたあとはヒットする
     let audio = inputs_of(
         InputGen::Sine {
             rate: 8_000,
@@ -969,7 +969,7 @@ fn cache_hits_are_not_counted() {
         )
         .unwrap();
     assert_eq!((warm.render, warm.retained), (0, 0));
-    // 別のエンジンの計画でキャッシュを引くのは内部の誤り
+    // 別のエンジンの計画でキャッシュを引くのは内部エラー
     let other = Engine::new().unwrap();
     assert!(matches!(
         other.estimate(
@@ -1010,7 +1010,7 @@ fn resize_plan(engine: &Engine, inputs: &BTreeMap<InputId, InputValue>) -> Plan 
 }
 
 /// 32（E25）：見積もりが予算の全体を超える計画は、どちらのクラスでも見積もりの段階で Limit になり、何も確保せず、操作は
-/// 1 つも動かない（中止の確かめの数え上げが 0 回）。足りる予算なら描けて、数え上げも働く。エディタの確保でも、全体を超える
+/// 1 つも動かない（中止の確認の数え上げが 0 回）。足りる予算なら描けて、数え上げも働く。エディタの確保でも、全体を超える
 /// 計画はキャッシュも確保も変えずに Limit。
 #[test]
 fn over_budget_plans_fail_before_rendering() {
@@ -1027,7 +1027,7 @@ fn over_budget_plans_fail_before_rendering() {
         assert_eq!(mon.calls(), 0, "{class:?}: 操作が動いた");
         assert_eq!(small.used().unwrap(), 0);
     }
-    // ちょうど足りる予算なら描ける（中止の確かめが呼ばれる）。描き終えて落とすと返る
+    // ちょうど足りる予算なら描ける（中止の確認が呼ばれる）。描き終えて落とすと返る
     let enough = MemoryBudget::new(est.peak);
     let mon = CancelAfter::new(0);
     let r = admit_and_render(&engine, &plan, &spec, &inputs, &enough, Class::Bulk, &mon).unwrap();
@@ -1035,7 +1035,7 @@ fn over_budget_plans_fail_before_rendering() {
     let want = engine.render(&plan, &inputs, &NoMonitor).unwrap();
     assert_eq!(r.outputs[0].digest, want.outputs[0].digest);
     assert_eq!(enough.used().unwrap(), 0);
-    // エディタ：全体を超える計画は、キャッシュの中身・上限と確保を変えずに Limit
+    // エディタ：全体を超える計画は、キャッシュの内容・上限と確保を変えずに Limit
     let fins = fingerprinted(&inputs);
     let held_spec = EstimateSpec::new(3).all_inputs(&plan, Source::Held);
     let held_est = engine.estimate(&plan, &held_spec, None).unwrap();
@@ -1081,7 +1081,7 @@ impl Editor {
         }
     }
 
-    /// 1 MiB の値を 2 つ作る 2 段の鎖（`op` は image.flip か image.rotate90）。
+    /// 1 MiB の値を 2 つ作る 2 段のチェーン（`op` は image.flip か image.rotate90）。
     fn plan(&self, op: &str, params: [serde_json::Value; 2]) -> Plan {
         let [a, b] = params;
         let g = graph(
@@ -1095,7 +1095,7 @@ impl Editor {
         EstimateSpec::new(3).all_inputs(plan, Source::Held)
     }
 
-    /// キャッシュの項目の数・上限・大きさと、キャッシュの分の確保。
+    /// キャッシュの項目の数・上限・大きさと、キャッシュの使用量の確保。
     fn state(&self) -> (usize, u64, u64, u64) {
         (
             self.cache.len(),
@@ -1111,11 +1111,11 @@ impl Editor {
             .admit_cached(plan, &spec, &self.fins, &mut self.cache, &mut self.held)
     }
 
-    /// 確保してから描き、キャッシュなしの正と同じことを確かめて、確保を戻す。
+    /// 確保してから描き、キャッシュなしの正と同じことを確認して、確保を戻す。
     fn render(&mut self, plan: &Plan, focus: Option<NodeId>) -> MemoryEstimate {
         let standing = self.budget.usage().unwrap().standing;
         let est = self.admit(plan).unwrap();
-        // 描く間に伸ばした分は、持ち続ける対話（一括の駐車の条件）に入れない
+        // 描く間に伸ばした部分は、持ち続ける対話（一括の待機の条件）に入れない
         assert!(self.budget.usage().unwrap().standing <= standing);
         let r = self
             .engine
@@ -1140,7 +1140,7 @@ impl Editor {
             self.held.bytes(),
             self.cache.capacity().max(self.cache.bytes())
         );
-        // 戻した確保は、手の合間も持ち続ける対話
+        // 戻した確保は、操作の合間も持ち続ける対話
         assert_eq!(self.budget.usage().unwrap().standing, self.held.bytes());
         est
     }
@@ -1158,7 +1158,7 @@ fn rotations() -> [serde_json::Value; 2] {
 }
 
 /// E25：エディタは待たない。一括が予算の残りを使っていて足りなければ、キャッシュの固定していないものを古い順に追い出して
-/// （キャッシュの分の確保も縮めて）もう一度確かめ、通れば描く。値はキャッシュなしと同じ。描いたあとは確保を戻し、一括が
+/// （キャッシュの使用量の確保も縮めて）もう一度確認、通れば描く。値はキャッシュなしと同じ。描いたあとは確保を戻し、一括が
 /// 返せば上限も望む量に戻る。
 #[test]
 fn interactive_evicts_the_cache_and_passes() {
@@ -1219,7 +1219,7 @@ fn interactive_fails_when_pinned_values_fill_the_budget() {
 }
 
 /// E25（§12.10）：固定していないものを追い出しても足りずに Limit になるとき、追い出した値は戻らないが、キャッシュの上限と
-/// 確保は元に戻す（Limit のあとに settle を呼ばなくても、次の描画が下がった上限で値を覚えられなくならない）。予算の使用量も
+/// 確保は元に戻す（Limit のあとに settle を呼ばなくても、次の描画が下がった上限で値を保持できなくならない）。予算の使用量も
 /// 変えない。一括が返せば、同じ計画が通る。
 #[test]
 fn interactive_limit_after_eviction_restores_the_capacity_and_lease() {
@@ -1263,8 +1263,8 @@ fn interactive_limit_after_eviction_restores_the_capacity_and_lease() {
         "上限と確保は元に戻す"
     );
     assert_eq!(ed.budget.usage().unwrap(), used);
-    // 上限が戻っているので、settle を挟まずに次の描画で値を覚えられる（一括がまだ持っているので、上限は 4 − ピーク 2 ＝
-    // 2 MiB まで下がり、外の値 1 MiB と値 1 つ。上限が 0.5 MiB のまま残ると、1 つも覚えられない）
+    // 上限が戻っているので、settle を挟まずに次の描画で値を保持できる（一括がまだ持っているので、上限は 4 − ピーク 2 ＝
+    // 2 MiB まで下がり、外の値 1 MiB と値 1 つ。上限が 0.5 MiB のまま残ると、1 つも保持できない）
     ed.render(&a, None);
     assert_eq!(ed.cache.len(), 1);
     drop(bulk);
@@ -1349,7 +1349,7 @@ fn cancel_while_waiting_for_the_budget() {
     assert_eq!((usage.bulk, usage.waiting), (2 * MIB, 0));
 }
 
-/// キャッシュの分の確保：開くときに予算が空いていなければ、空いている分まで上限を下げる。入力だけで予算に収まらなければ
+/// キャッシュの使用量の確保：開くときに予算が空いていなければ、空き容量まで上限を下げる。入力だけで予算に収まらなければ
 /// 開けない（Limit）。
 #[test]
 fn cache_lease_takes_what_is_free() {
@@ -1375,8 +1375,8 @@ fn cache_lease_takes_what_is_free() {
     ));
 }
 
-/// 段 10 の確認（予算の駐車）：エディタのキャッシュの確保（`CacheLease`。開いている間ずっと持つ対話）が入力で取り置きを
-/// 超えて居続けるとき（対話 64・取り置き 50・予算 100）、「予算 − 居続ける対話」を超える一括（45）は駐車し、後ろの収まる
+/// 段 10 の確認（予算の待機）：エディタのキャッシュの確保（`CacheLease`。開いている間ずっと持つ対話）が入力で予約枠を
+/// 超えて居続けるとき（対話 64・予約枠 50・予算 100）、「予算 − 居続ける対話」を超える一括（45）は待機し、後ろの収まる
 /// 一括（エディタを開いたままの保存 1）を、待たない確保でも待つ確保でも塞がない。エディタを閉じると 45 は通る。
 #[test]
 fn an_editor_lease_over_the_reservation_does_not_block_a_save() {
@@ -1384,7 +1384,7 @@ fn an_editor_lease_over_the_reservation_does_not_block_a_save() {
     let reserved = default_reserved(budget.total());
     assert_eq!(reserved, 50 * MIB);
     budget.set_reserved(reserved).unwrap();
-    // 入力 64 MiB（4096² の Rgba8）を外の値として数え、キャッシュの上限は取り置きの量で開く
+    // 入力 64 MiB（4096² の Rgba8）を外の値として数え、キャッシュの上限は予約枠の量で開く
     let input = InputGen::Noise {
         w: 4096,
         h: 4096,
@@ -1402,7 +1402,7 @@ fn an_editor_lease_over_the_reservation_does_not_block_a_save() {
     let big = CancelFlag::default();
     #[allow(clippy::disallowed_methods)]
     let (parked, try_save, save, r45) = std::thread::scope(|sc| {
-        // 45：予算 − 取り置き（50）以下だが、予算 − 居続ける対話（36）を超える
+        // 45：予算 − 予約枠（50）以下だが、予算 − 居続ける対話（36）を超える
         let h45 = sc.spawn(|| {
             budget
                 .acquire(45 * MIB, Class::Bulk, &big)
@@ -1414,7 +1414,7 @@ fn an_editor_lease_over_the_reservation_does_not_block_a_save() {
             .try_acquire(MIB, Class::Bulk)
             .unwrap()
             .map(|l| l.bytes());
-        // 塞がれていたら、約 1 秒で中止して見張る
+        // 塞がれていたら、約 1 秒で中止して監視する
         let save = budget
             .acquire(MIB, Class::Bulk, &CancelAfter::new(500))
             .map(|l| l.bytes());
@@ -1422,24 +1422,24 @@ fn an_editor_lease_over_the_reservation_does_not_block_a_save() {
             big.cancel();
             return (parked, try_save, save, h45.join().unwrap());
         }
-        // エディタを閉じる（確保を返し、取り置きを外す）と 45 が通る
+        // エディタを閉じる（確保を返し、予約枠を外す）と 45 が通る
         drop(held);
         budget.set_reserved(0).unwrap();
         (parked, try_save, save, h45.join().unwrap())
     });
-    assert_eq!(parked, 1, "45 は駐車する");
+    assert_eq!(parked, 1, "45 は待機する");
     assert_eq!(
         try_save,
         Some(MIB),
-        "待たない保存が、駐車しない 45 に塞がれた"
+        "待たない保存が、待機しない 45 に塞がれた"
     );
-    assert_eq!(save.unwrap(), MIB, "待つ保存が、駐車しない 45 に塞がれた");
+    assert_eq!(save.unwrap(), MIB, "待つ保存が、待機しない 45 に塞がれた");
     assert_eq!(r45.unwrap(), 45 * MIB);
     assert_eq!(budget.used().unwrap(), 0);
 }
 
-/// E25（M13 段 1）：範囲の描画の見積もり（`EstimateSpec::area`）は、描いた範囲の値（出力の常駐のバイト）以上で、流し解きが
-/// なければ全体の描画の見積もり以下（長い音声の小さな区間では、ずっと小さい）。流し解き（trim → normalize）の分も入る。キャッシュに当たる・解析が
+/// E25（M13 段 1）：範囲の描画の見積もり（`EstimateSpec::area`）は、描いた範囲の値（出力の常駐のバイト）以上で、ストリーミング求解が
+/// なければ全体の描画の見積もり以下（長い音声の小さな区間では、ずっと小さい）。ストリーミング求解（trim → normalize）の部分も入る。キャッシュにヒットする・解析が
 /// キャッシュにあると減る。
 #[test]
 fn area_estimate_bounds_audio_regions() {
@@ -1509,7 +1509,7 @@ fn area_estimate_bounds_audio_regions() {
             est.render,
             got.value.resident_bytes()
         );
-        // 流し解きがなければ全体の描画の見積もり以下（流し解きは、入力の窓を描く分が部分の値に重なるので超えうる）
+        // ストリーミング求解がなければ全体の描画の見積もり以下（ストリーミング求解は、入力の窓を描画に必要な量が部分の値に重なるので超えうる）
         if got.stats.presolved == 0 {
             assert!(
                 est.render <= full.render,
@@ -1518,7 +1518,7 @@ fn area_estimate_bounds_audio_regions() {
                 full.render
             );
         }
-        // 2 度目はキャッシュの当たり・解析で減るか同じ
+        // 2 度目はキャッシュのヒット・解析で減るか同じ
         let again = engine
             .estimate(
                 &plan,
@@ -1533,7 +1533,7 @@ fn area_estimate_bounds_audio_regions() {
         checked += 1;
     }
     assert!(checked > 20, "{checked}");
-    // 長い音声の小さな区間：全体よりずっと小さい。流し解きは入力の窓 1 つと解析の結果の分
+    // 長い音声の小さな区間：全体よりずっと小さい。ストリーミング求解は入力の窓 1 つと解析の結果の分
     let c = kura_engine::value::AUDIO_CHUNK as u64;
     let input = InputGen::AudioNoise {
         rate: 8_000,
@@ -1579,9 +1579,9 @@ fn area_estimate_bounds_audio_regions() {
         small.render,
         full.render
     );
-    // 流し解き：trim の窓（16 チャンク × 2 チャンネル）を含む
+    // ストリーミング求解：trim の窓（16 チャンク × 2 チャンネル）を含む
     assert!(small.render >= window, "{}", small.render);
-    // 計測がキャッシュにあれば、流し解きの分はない
+    // 計測がキャッシュにあれば、ストリーミング求解の部分はない
     let fin = fingerprinted(&inputs);
     let mut cache = NodeCache::new(1 << 30);
     engine
@@ -1610,9 +1610,9 @@ fn area_estimate_bounds_audio_regions() {
     assert!(cached.render < window, "{}", cached.render);
 }
 
-/// 検証の直し（M13 段 1）：窓 0 の区間だけの見積もりは、流れの窓ごとの最大ではない（縮めるリサンプルでは、左端が 0 で切れる
-/// 窓 0 より、チャンクの境をまたぐ間の窓のほうが、上流の範囲を持つノードごとに 1 チャンク多く掛かる）。流れの見積もり
-/// （`EstimateSpec::stream`）は、どの窓の範囲の見積もりも下回らない。流し解き（下流の normalize）の窓の数え方も同じ。
+/// 検証後の修正（M13 段 1）：窓 0 の区間だけの見積もりは、ストリームの窓ごとの最大ではない（縮めるリサンプルでは、左端が 0 で切れる
+/// 窓 0 より、チャンクの境をまたぐ間の窓のほうが、上流の範囲を持つノードごとに 1 チャンク多く掛かる）。ストリームの見積もり
+/// （`EstimateSpec::stream`）は、どの窓の範囲の見積もりも下回らない。ストリーミング求解（下流の normalize）の窓の数え方も同じ。
 #[test]
 fn stream_estimate_covers_every_window() {
     use kura_engine::render::region::Area;
@@ -1630,7 +1630,7 @@ fn stream_estimate_covers_every_window() {
                     frames: Dim::Exact(70 * c),
                 },
             )]);
-            // trim → resample → gain（流す出力）と、その後ろに normalize（流し解きの入力が gain の出力）
+            // trim → resample → gain（流す出力）と、その後ろに normalize（ストリーミング求解の入力が gain の出力）
             let mut g = Graph::new_single();
             g.push_linear("audio.trim", 1, json!({ "start": start, "end": null }), 1)
                 .unwrap();
@@ -1670,7 +1670,7 @@ fn stream_estimate_covers_every_window() {
             );
             assert!(stream.render >= most.0, "{what}");
             assert!(stream.render <= most.0 + 8 * MIB, "{what}：広げすぎ");
-            // 流し解き：normalize の入力（gain の出力）を窓ごとに流す分も、どの窓の範囲の見積もりも下回らない
+            // ストリーミング求解：normalize の入力（gain の出力）を窓ごとに流す量も、どの窓の範囲の見積もりも下回らない
             let mut n = g.clone();
             n.push_linear(
                 "audio.normalize",
@@ -1689,14 +1689,18 @@ fn stream_estimate_covers_every_window() {
                     None,
                 )
                 .unwrap();
-            assert!(small.render >= most.0, "{what}：流し解き {}", small.render);
+            assert!(
+                small.render >= most.0,
+                "{what}：ストリーミング求解 {}",
+                small.render
+            );
             checked += 1;
         }
     }
     assert_eq!(checked, 12);
 }
 
-/// E47（M13 段 4）：`CacheLease::set_extra` の分（音声のエディタが持ち続ける表示の値・波形の段）は、描いていない間の確保と
+/// E47（M13 段 4）：`CacheLease::set_extra` の分（音声のエディタが持ち続ける表示の値・波形のレベル）は、描いていない間の確保と
 /// 持ち続ける対話の申告に入り、描く間の確保（`admit_cached`）にも足される。予算が足りなければキャッシュの上限を下げて
 /// 場所を空け、extra を越えて伸ばさない。0 に戻せば上限も戻る。
 #[test]
@@ -1706,10 +1710,10 @@ fn cache_lease_counts_the_extra() {
     ed.held.set_extra(2 * MIB);
     ed.held.settle(&mut ed.cache).unwrap();
     assert_eq!(ed.cache.capacity(), 4 * MIB);
-    assert_eq!(ed.held.bytes(), 6 * MIB, "キャッシュの分 ＋ extra");
+    assert_eq!(ed.held.bytes(), 6 * MIB, "キャッシュの使用量 ＋ extra");
     assert_eq!(ed.budget.usage().unwrap().standing, 6 * MIB);
 
-    // 描く間は キャッシュの分 ＋ extra ＋ ピーク まで伸ばし、描いたら戻す
+    // 描く間は キャッシュの使用量 ＋ extra ＋ ピーク まで伸ばし、描いたら戻す
     let a = ed.plan("image.flip", flips());
     let est = ed.admit(&a).unwrap();
     assert_eq!(est.peak, 2 * MIB);
@@ -1772,7 +1776,7 @@ fn cache_lease_counts_the_extra() {
     assert_eq!(ed.budget.usage().unwrap().standing, 4 * MIB);
 }
 
-/// E25（M13 段 3）：流して書く見積もり（`EstimateSpec::stream` ＋ 書き出し）は、窓の値の常駐 ＋ エンコーダの流れの作業領域
+/// E25（M13 段 3）：ストリーミングで書く見積もり（`EstimateSpec::stream` ＋ 書き出し）は、窓の値の常駐 ＋ エンコーダのストリームの作業領域
 /// （`Encoder::stream_work_bytes`）＋ 遅延の入力の `resident` 以上で、書いたバイト列（値の大きさ）を持たない。60 分の
 /// 48 kHz ステレオ（値 1.3 GiB）の trim → fade → normalize → gain を WAV・FLAC・ogg q5 に書く見積もりは 3 時間まで resident ＋ 128 MiB 未満、
 /// パスの数はエンコーダの申告（ogg は 2）。
@@ -1861,8 +1865,8 @@ fn stream_estimate_bounds_streamed_saves() {
     }
 }
 
-/// E25（M13 段 3 の検証の直し）：AAC（偽の backend）の流れの見積もりは、出力を 2 つ分数える（finish のあと Swift の出力の
-/// 配列と Rust の写しが同時にある。配列は open で上限まで確保するので倍々に伸びない）。60 分・48 kHz・モノラルの m4a。
+/// E25（M13 段 3 の検証後の修正）：AAC（ダミーの backend）のストリームの見積もりは、出力を 2 つ分数える（finish のあと Swift の出力の
+/// 配列と Rust のコピーが同時にある。配列は open で上限まで確保するので倍々に伸びない）。60 分・48 kHz・モノラルの m4a。
 #[test]
 fn stream_estimate_counts_two_aac_outputs() {
     use kura_engine::codec::platform::{PlatformAacEncoder, aac_max_output};

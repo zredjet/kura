@@ -1,4 +1,4 @@
-//! `kura-devtools bench save`：保存のジョブの全体（NFR-13 のアプリの道の分）。
+//! `kura-devtools bench save`：保存のジョブの全体（NFR-13 のアプリの経路での計測）。
 //!
 //! ```text
 //! kura-devtools bench save --work <dir> [--bulk-threads 3] [--threads 4,16] [--runs 3] [--quick]
@@ -6,18 +6,18 @@
 //! ```
 //!
 //! - 回 × スレッドの数ごとに、新しいライブラリを `--work` の下に作り（一括のプールをその数にした `BenchFactory`、プレビューは
-//!   3）、入力（24MP の JPEG を中身の違うもの 12 枚と別名用 6 枚、2048² のドット絵の PNG 6 枚。ChaCha8 の `InputGen`）を
+//!   3）、入力（24MP の JPEG を内容の違うもの 12 枚と別名用 6 枚、2048² のドット絵の PNG 6 枚。ChaCha8 の `InputGen`）を
 //!   アプリと同じ取り込みのジョブで入れる。
-//! - 測るのは `start_save` の直前から、保存のジョブの終わりの知らせ（`JobEvent` の Done。フロントが保存の終わりを知る時）まで
-//!   （積む・待ち行列・文書を読む・元を読む・描く・書く・fsync・ハッシュ・予告・置く・コミット・後のジョブを積む・ジョブの
-//!   終わりの書き込み）。動き始めの知らせで、待ち行列の分と本体の分にも分ける。保存のあとのジョブ（サムネイル・解析・GC）は
+//! - 測るのは `start_save` の直前から、保存のジョブの終わりの通知（`JobEvent` の Done。フロントが保存の終わりを知る時）まで
+//!   （投入する・待ち行列・文書を読む・元を読む・描く・書く・fsync・ハッシュ・予告・置く・コミット・後のジョブを投入する・ジョブの
+//!   終わりの書き込み）。動き始めの通知で、待ち行列の時間と本体の時間にも分ける。保存のあとのジョブ（サムネイル・解析・GC）は
 //!   次の保存の前に動き終えるまで待つ（測らない）。
 //! - 判定（NFR-13）：24MP の JPEG を線形光で 50%（Lanczos3）にして JPEG q90 で書く上書き。どれもそのアイテムの最初の保存
-//!   （同じ中身を 2 回保存すると「版だけ足す」になるので、中身の違う写真を 1 枚ずつ使う）。慣らし 2 回のあと 10 回の中央値で
-//!   判定し（M10 の bench edit と同じ）、最大も出す。同じ写真・同じスレッドの数で、M10 の道（`bench_edit::batch::save_once`：
+//!   （同じ内容を 2 回保存すると「バージョンだけ足す」になるので、内容の違う写真を 1 枚ずつ使う）。慣らし 2 回のあと 10 回の中央値で
+//!   判定し（M10 の bench edit と同じ）、最大も出す。同じ写真・同じスレッドの数で、M10 の経路（`bench_edit::batch::save_once`：
 //!   エンジンの中の読み・描き・書き）も測って並べる。
-//! - 参考：2 回目の上書き（bilinear 50%）、途中の版に戻す（作り直し：GC の時計を 8 日進めて版 1 のファイルを片付けさせてから）、
-//!   元に戻す（使い直し）、別名で保存、ドット絵の PNG の上書き（筆 20 本）。
+//! - 参考：2 回目の上書き（bilinear 50%）、途中のバージョンに戻す（作り直し：GC の時計を 8 日進めてバージョン 1 のファイルを片付けさせてから）、
+//!   元に戻す（使い直し）、別名で保存、ドット絵の PNG の上書き（ストローク 20 本）。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -110,7 +110,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--json" => o.json = it.next().map(PathBuf::from),
             "--markdown" => o.markdown = it.next().map(PathBuf::from),
             "--keep" => o.keep = true,
-            other => return Err(format!("知らない引数です: {other}。{USAGE}")),
+            other => return Err(format!("未知の引数です: {other}。{USAGE}")),
         }
     }
     if o.work.is_none() {
@@ -176,7 +176,7 @@ fn sprite_name(i: usize) -> String {
     format!("sprite-{i:02}.png")
 }
 
-/// 入力を `src` に書く（中身の違う写真・ドット絵。種は通し番号から）。
+/// 入力を `src` に書く（内容の違う写真・ドット絵。シードは通し番号から）。
 fn write_inputs(src: &Path, z: &Sizes) -> Result<(), String> {
     std::fs::create_dir_all(src).map_err(|e| e.to_string())?;
     let codecs = crate::app_codecs(&src.join(".codec"));
@@ -229,7 +229,7 @@ fn jpeg_doc(filter: &str) -> Result<Graph, String> {
     Ok(g)
 }
 
-/// ドット絵に筆 20 本を描く文書（PNG のまま）。
+/// ドット絵にストローク 20 本を描く文書（PNG のまま）。
 fn png_doc(side: u32) -> Result<Graph, String> {
     Ok(
         paint_doc(prior_strokes(20, side).map_err(|e| e.to_string())?, None)
@@ -244,13 +244,13 @@ fn nanos(d: Duration) -> u64 {
 
 /// 保存のジョブ 1 つの時間。
 struct JobTimes {
-    /// `start_save` の呼び出し（文書の部品を置いてジョブを積むトランザクション）。
+    /// `start_save` の呼び出し（文書の部品を置いてジョブを投入するトランザクション）。
     call: u64,
-    /// `start_save` の前から動き始めの知らせまで。
+    /// `start_save` の前から動き始めの通知まで。
     queue: u64,
-    /// 動き始めの知らせから終わりの知らせまで。
+    /// 動き始めの知らせから終わりの通知まで。
     body: u64,
-    /// `start_save` の前から終わりの知らせまで。
+    /// `start_save` の前から終わりの通知まで。
     total: u64,
     result: J,
 }
@@ -299,7 +299,7 @@ impl Ctx<'_> {
         self.rows.push(r);
     }
 
-    /// 保存を積み、終わりの知らせまで待つ。そのあと、後のジョブが動き終えるまで待つ（測らない）。
+    /// 保存を投入し、終わりの通知まで待つ。そのあと、後のジョブが動き終えるまで待つ（測らない）。
     fn job(&self, item: i64, action: SaveAction) -> Result<JobTimes, String> {
         let lib = self.session.library();
         let head = lib
@@ -321,10 +321,10 @@ impl Ctx<'_> {
                 action,
             },
         )
-        .map_err(|e| format!("保存を積めません: {e}"))?;
+        .map_err(|e| format!("保存を投入できません: {e}"))?;
         let call = nanos(t0.elapsed());
         let seen = self.rec.wait(id, JOB_WAIT)?;
-        let (end, state, message, result) = seen.end.ok_or("終わりの知らせがありません")?;
+        let (end, state, message, result) = seen.end.ok_or("終わりの通知がありません")?;
         if state != JobState::Done {
             return Err(format!(
                 "保存のジョブ {id} が {} で終わりました: {message:?}",
@@ -346,7 +346,7 @@ impl Ctx<'_> {
         Ok(times)
     }
 
-    /// ケースの行（全体・待ち行列・本体・積む呼び出し）。`judge` は判定する（判定のスレッドの数で、中央値で）。
+    /// ケースの行（全体・待ち行列・本体・投入する呼び出し）。`judge` は判定する（判定のスレッドの数で、中央値で）。
     fn rows_for(
         &mut self,
         case: &str,
@@ -363,7 +363,7 @@ impl Ctx<'_> {
             case,
             item,
             "job",
-            "保存のジョブ全体（start_save → Done の知らせ）",
+            "保存のジョブ全体（start_save → Done の通知）",
             self.threads,
             st(s.total)?,
             Some(NFR13_MS),
@@ -376,11 +376,11 @@ impl Ctx<'_> {
         }
         self.push(total);
         for (metric, label, v) in [
-            ("queue", "うち積んでから動き始めの知らせまで", s.queue),
-            ("body", "うち動き始めから Done の知らせまで", s.body),
+            ("queue", "うち投入してから動き始めの通知まで", s.queue),
+            ("body", "うち動き始めから Done の通知まで", s.body),
             (
                 "call",
-                "start_save の呼び出し（文書の部品を置いて積む）",
+                "start_save の呼び出し（文書の部品を置いて投入する）",
                 s.call,
             ),
         ] {
@@ -402,7 +402,7 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    /// M10 の道（エンジンの中の読み・描き・書き。`bench edit` の NFR-13 と同じ）を、同じ写真・同じ実行の場で。
+    /// M10 の経路（エンジンの中の読み・描き・書き。`bench edit` の NFR-13 と同じ）を、同じ写真・同じ実行コンテキストで。
     fn engine(&mut self) -> Result<(), String> {
         let load = load1();
         let engine = self.session.engine().ok_or("エンジンの部品がありません")?;
@@ -425,9 +425,9 @@ impl Ctx<'_> {
             self.run,
             13,
             "engine-lanczos3",
-            "24MP の JPEG → Lanczos3 50% → JPEG q90（M10 の道：エンジンの中の読み・描き・書き）",
+            "24MP の JPEG → Lanczos3 50% → JPEG q90（M10 の経路：エンジンの中の読み・描き・書き）",
             "engine",
-            "エンジンの中（bench edit の NFR-13 と同じ道）",
+            "エンジンの中（bench edit の NFR-13 と同じ経路）",
             self.threads,
             Stats::from_samples(samples).ok_or("測った値がありません")?,
             Some(NFR13_MS),
@@ -438,7 +438,7 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    /// 判定：中身の違う写真をそれぞれ初めて上書き保存する。
+    /// 判定：内容の違う写真をそれぞれ初めて上書き保存する。
     fn overwrite(&mut self) -> Result<(), String> {
         let load = load1();
         let doc = jpeg_doc("lanczos3")?;
@@ -463,7 +463,7 @@ impl Ctx<'_> {
         )
     }
 
-    /// 参考：2 回目の上書き（bilinear 50%）。作り直しの準備（版 1 が置き換えられ、GC が片付ける）も兼ねる。
+    /// 参考：2 回目の上書き（bilinear 50%）。作り直しの準備（バージョン 1 が置き換えられ、GC が片付ける）も兼ねる。
     fn second(&mut self) -> Result<(), String> {
         let load = load1();
         let doc = jpeg_doc("bilinear")?;
@@ -485,7 +485,7 @@ impl Ctx<'_> {
         )
     }
 
-    /// 参考：途中の版（版 1）に戻す。版 1 のファイルは GC が片付けたので作り直す（読む・描く・照らす・書く）。
+    /// 参考：途中のバージョン（バージョン 1）に戻す。バージョン 1 のファイルは GC が片付けたので作り直す（読む・描く・照合する・書く）。
     fn rebuild(&mut self) -> Result<(), String> {
         let load = load1();
         let mut s = Samples::default();
@@ -497,10 +497,10 @@ impl Ctx<'_> {
                 .db()
                 .read(|c| versions::get(c, item, 1))
                 .map_err(|e| e.to_string())?
-                .ok_or("版 1 がありません")?;
+                .ok_or("バージョン 1 がありません")?;
             if v1.file_state != FileState::Released {
                 return Err(format!(
-                    "版 1 のファイルが片付いていません（{:?}）。2 回目の上書き（--only second）を先に回します",
+                    "バージョン 1 のファイルが片付いていません（{:?}）。2 回目の上書き（--only second）を先に回します",
                     v1.file_state
                 ));
             }
@@ -514,12 +514,12 @@ impl Ctx<'_> {
         }
         self.rows_for(
             "revert-rebuild",
-            "途中の版に戻す（作り直し：24MP を読んで Lanczos3 50% を描き、値を照らして JPEG で書く）",
-            s, false, load, "版 1 のファイルは GC（時計を 8 日進めた）が片付けたあと",
+            "途中のバージョンに戻す（作り直し：24MP を読んで Lanczos3 50% を描き、値を照合して JPEG で書く）",
+            s, false, load, "バージョン 1 のファイルは GC（時計を 8 日進めた）が片付けたあと",
         )
     }
 
-    /// 参考：元に戻す（使い直し。版 0 のファイルがあるので描かない）。
+    /// 参考：元に戻す（使い直し。バージョン 0 のファイルがあるので描かない）。
     fn revert0(&mut self) -> Result<(), String> {
         let load = load1();
         let mut s = Samples::default();
@@ -536,7 +536,7 @@ impl Ctx<'_> {
         }
         self.rows_for(
             "revert-original",
-            "元に戻す（使い直し：版 0 のファイルを使い、描かない）",
+            "元に戻す（使い直し：バージョン 0 のファイルを使い、描かない）",
             s,
             false,
             load,
@@ -576,7 +576,7 @@ impl Ctx<'_> {
         )
     }
 
-    /// 参考：ドット絵の PNG の上書き（筆 20 本）。
+    /// 参考：ドット絵の PNG の上書き（ストローク 20 本）。
     fn png(&mut self) -> Result<(), String> {
         let load = load1();
         let side = self.z.sprite;
@@ -589,7 +589,7 @@ impl Ctx<'_> {
                 s.push(&t);
             }
         }
-        let item = format!("ドット絵の PNG の上書き（{side}² の Rgba8 に筆 20 本 → PNG）");
+        let item = format!("ドット絵の PNG の上書き（{side}² の Rgba8 にストローク 20 本 → PNG）");
         self.rows_for("overwrite-png", &item, s, false, load, "")
     }
 }
@@ -632,7 +632,7 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
         "threads": opts.threads,
         "quick": opts.quick,
         "runs": opts.runs,
-        "gc_clock": "8 日進めた時計・バックアップを数えない（途中の版に戻すの作り直しのため）",
+        "gc_clock": "8 日進めた時計・バックアップを数えない（途中のバージョンに戻すの作り直しのため）",
     }));
     emit(&format!("bench save：{env}"));
     let set = super::thread_set(opts.bulk_threads, &opts.threads);
@@ -710,7 +710,7 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
         }));
     }
     let report = Report {
-        title: "bench save（保存のジョブの全体：start_save → Done の知らせ）",
+        title: "bench save（保存のジョブの全体：start_save → Done の通知）",
         env,
         runs,
         rows,

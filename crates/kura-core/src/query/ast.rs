@@ -204,7 +204,7 @@ pub enum LicenseSpec {
     Name(String),
 }
 
-/// 表記義務の指定（M15 段 1。ライセンスの印）。
+/// 表記義務の指定（M15 段 1。ライセンスのフラグ）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AttributionSpec {
@@ -334,7 +334,7 @@ pub enum FieldCond {
         op: Op,
         value: Orientation,
     },
-    // ---- クレジット（M15 段 1。アイテム自身のクレジット `item_credits` で決まり、来歴の元は見ない）----
+    // ---- クレジット（M15 段 1。アイテム自身のクレジット `item_credits` で規則、来歴の元は見ない）----
     /// ライセンス。
     License {
         op: Op,
@@ -351,7 +351,7 @@ pub enum FieldCond {
         value: String,
     },
     // ---- 素材（M11）。`Pot` 以外は解析の事実（`media_facts`）で決まる。まだ解析していないもの・
-    // 計れない値は、`:`・`=`・`!=`・大小の比較のどれにも一致しない（除外 `-` だけが含む。§4）----
+    // 計測できない値は、`:`・`=`・`!=`・大小の比較のどれにも一致しない（除外 `-` だけが含む。§4）----
     /// 透過（画像）。
     Alpha {
         op: Op,
@@ -377,7 +377,7 @@ pub enum FieldCond {
         op: Op,
         value: i64,
     },
-    /// ビット深度（音声。非可逆の形式は計れない）。
+    /// ビット深度（音声。非可逆の形式は計測できない）。
     Bits {
         op: Op,
         value: i64,

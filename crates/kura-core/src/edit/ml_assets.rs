@@ -4,7 +4,7 @@
 //! - 文書 JSON は `InputRole::Fixed { hash }` のみを参照し、OS 版・装置名・時刻は `edit_ml_assets` 側だけに保持する。
 //! - 同一 `input_digest`（同一画素）であっても構造指紋 `input_key` が異なる複数レイヤー／別文書がキャッシュヒットした際、
 //!   子表 `edit_ml_asset_keys` へ `INSERT OR IGNORE` で多対一追記することで互いを偽 `stale` 化させない。
-//! - `Library::pin_blob`（Pin-before-commit）と単方向ロック階層 **`ingest_* → BlobPin 錠 → Db::write()`** により、
+//! - `Library::pin_blob`（Pin-before-commit）と単方向ロック階層 **`ingest_* → BlobPin ロック → Db::write()`** により、
 //!   開中セッション・選択範囲が保持する ML 素材を並行 GC・`empty_trash` から安全に守る。
 //! - どの永続表からも参照されず、かつピン保護もされていない行は [`sweep_unreferenced`] が 2 相 `'delete'` 手順で回収し、
 //!   `missing == orphan == unreferenced == 0` かつ永続未参照 `edit_ml_assets` 行 `0` 件を維持する。
@@ -176,7 +176,7 @@ fn find_by_key(
 /// 既存のキャッシュ行を `(input_digest, generator, params_json)` で探し、見つかれば
 /// RAII [`BlobPin`] を取得しつつ `edit_ml_asset_keys` へ `input_key` を追記して返す。
 ///
-/// ロック順 `ingest_guard → BlobPin 錠 → Db::write()` を厳守する。実ファイルが欠落している
+/// ロック順 `ingest_guard → BlobPin ロック → Db::write()` を厳守する。実ファイルが欠落している
 /// 破損状態では `Ok(None)` を返して再計算経路へ回す。
 pub fn lookup_cached(
     library: &Library,
@@ -522,7 +522,7 @@ pub fn lookup_cached_by_input_key(
 /// - `PendingKind::Place` 予告 → `place()` → `Db::write()` 先頭で先着重複再照合 → `ledger::register`・
 ///   `edit_ml_assets`・`edit_ml_asset_keys`・`gc::mark_ml_assets`・`clear_pending` を原子的に行う。
 /// - `place()` 失敗時は既存 CAS `final_path` を決して削除しない（並走登録・既存ブロブ保護）。
-/// - ロック順は常に **`ingest_guard → BlobPin 錠 → Db::write()`**（Pin-before-commit）。
+/// - ロック順は常に **`ingest_guard → BlobPin ロック → Db::write()`**（Pin-before-commit）。
 pub fn register_png(
     library: &Library,
     png_bytes: &[u8],
@@ -552,7 +552,7 @@ pub fn register_png_with_dims(
     let hash = *blake3::hash(png_bytes).as_bytes();
     let size_u64 = png_bytes.len() as u64;
 
-    // 1. staging に一時ファイルを書き出す（まだ ingest 錠は取らない）
+    // 1. staging に一時ファイルを書き出す（まだ ingest ロックは取らない）
     let staging_dir = library.layout().staging_dir();
     std::fs::create_dir_all(&staging_dir)?;
     let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -763,8 +763,8 @@ pub fn register_png_with_dims(
 /// （`place()`〜`db.write()`）の完了を待ってから、`blobs` に `(hash, use_ext)` が存在しないときだけ
 /// `final_path` を削除し、安全に完了した場合にのみ `pending_id` を消去する。
 ///
-/// ロック順：`BlobPin` は内部 Mutex を保持し続けないため、呼び手が `BlobPin` を所有したまま本関数を呼んでも
-/// 単方向ロック順 `ingest_* → BlobPin 錠 → Db::write()` に違反しない。
+/// ロック順：`BlobPin` は内部 Mutex を保持し続けないため、呼び出し側が `BlobPin` を所有したまま本関数を呼んでも
+/// 単方向ロック順 `ingest_* → BlobPin ロック → Db::write()` に違反しない。
 fn cleanup_unlisted_placed_file(
     library: &Library,
     hash: &[u8; 32],
@@ -905,7 +905,7 @@ pub enum UniqueParamsLookup {
 }
 
 /// 指定ハッシュ＋生成器に紐づく `params_json` を一意に返す（`coreml.sam2/1` のマスク再生成用・H4）。
-/// 異なる `params_json` が複数存在する場合は最新 1 件を黙って返さず [`UniqueParamsLookup::Ambiguous`] を返す。
+/// 異なる `params_json` が複数存在する場合は最新 1 件を通知なしに返さず [`UniqueParamsLookup::Ambiguous`] を返す。
 pub fn unique_params_json_by_hash(
     conn: &Connection,
     hash: &[u8; 32],
@@ -1008,7 +1008,7 @@ pub(crate) fn delete_unreferenced_in_tx(
 /// どの永続表からも参照されず、かつ [`Library`] に [`BlobPin`] されていない `edit_ml_assets` 行を
 /// 2 相 `'delete'` 手順で掃除し、参照ゼロとなった `blobs` 行と実ファイルを解放する。
 ///
-/// - ロック順 **`ingest_exclusive → BlobPin 錠（スナップショット）→ Db::write()`** を厳守する。
+/// - ロック順 **`ingest_exclusive → BlobPin ロック（スナップショット）→ Db::write()`** を厳守する。
 /// - `BlobPin` 保護中のためスキップした永続未参照行、または Tx1〜Tx2 間の非 `ingest` 書込（下書き破棄等）で
 ///   新たに未参照となった行が 1 件でも残る間は `settings['gc.ml_assets']` を消さずに維持し、
 ///   セッション閉鎖後や再起動 GC で確実に 0 件まで回収できるようにする。
@@ -1180,7 +1180,7 @@ mod tests {
         let key_layer_b = [0xB2u8; 32];
         let key_stale = [0xCCu8; 32];
 
-        // 1. 新規登録（Pin-before-commit、gc.ml_assets 印が立つ）
+        // 1. 新規登録（Pin-before-commit、gc.ml_assets フラグが立つ）
         let hit1 = register_png(
             &lib,
             &png_a,
@@ -1601,7 +1601,7 @@ mod tests {
 
     /// E91 回帰（監査 Major 2）：`sweep_unreferenced` の Tx1〜Tx2 間に非 `ingest` 書込（下書き削除等）で
     /// 別の `edit_ml_assets` 行が新たに未参照化した場合、Tx2 は `unreferenced_asset_count(tx) > 0` を検知し
-    /// `gc.ml_assets` 印を早消しせず維持する。次回の掃除で全件 0 件化してから印を消す。
+    /// `gc.ml_assets` フラグを早消しせず維持する。次回の掃除で全件 0 件化してからフラグを消す。
     #[test]
     fn sweep_keeps_gc_mark_when_another_asset_becomes_unreferenced_between_tx1_and_tx2() {
         use crate::library::{IntegrityDepth, check_integrity};

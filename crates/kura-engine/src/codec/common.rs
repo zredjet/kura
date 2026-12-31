@@ -1,10 +1,10 @@
 //! 自作の読み取り・書き出しの共通の部品（音声のタグ・ループ点・MP4 の編集リスト・NaN・読む元。docs/editing.md §9.2）。M16 段 10 で
-//! symphonia を外したとき、symphonia の読み口を包んでいた `codec::symph` から、symphonia によらない部品だけを残した。
+//! symphonia を外したとき、symphonia のリーダーを包んでいた `codec::symph` から、symphonia によらない部品だけを残した。
 //!
-//! - 読む元は 2 つ（[`Media`]）：読み込んだバイト列（読み口の口 `shape`・`decode`。大きさは `max_value_bytes` まで。
-//!   [`read_all`]）と、シークできる読み口（ファイル。流して読む口 `decode_stream`・形 `shape_file`。M13 段 2。全体を読み込まない）。
-//!   自作の読み口（`byte_in`・`ogg_read`・`mp4_read`・`flac_read`・`aac::adts`）がどちらも同じ道で読むので、値は同じ。
-//! - 標本：AAC・Vorbis の NaN は `0x7fc00000` にそろえる（[`canonical_nan`]）。
+//! - 読む元は 2 つ（[`Media`]）：読み込んだバイト列（リーダーの API `shape`・`decode`。大きさは `max_value_bytes` まで。
+//!   [`read_all`]）と、シークできるリーダー（ファイル。ストリーミングで読む API `decode_stream`・形 `shape_file`。M13 段 2。全体を読み込まない）。
+//!   自作のリーダー（`byte_in`・`ogg_read`・`mp4_read`・`flac_read`・`aac::adts`）がどちらも同じ経路で読むので、値は同じ。
+//! - サンプル：AAC・Vorbis の NaN は `0x7fc00000` にそろえる（[`canonical_nan`]）。
 //! - タグ：Vorbis コメント（FLAC・Ogg）と MP4 の iTunes のタグから、title・artist・album・comment・date・genre・
 //!   copyright を読み、FLAC・Ogg のほかのキーは `vorbis:<KEY>` のまま運ぶ（FLAC に書き戻せる。[`meta_from_tags`]）。
 //!   `LOOPSTART`・`LOOPLENGTH`（Vorbis コメント）をループ点にする（終わり = LOOPSTART + LOOPLENGTH。含まない）。
@@ -12,7 +12,7 @@
 //!   ときだけ書き、読み取りが同じタグにまとめる名前（大文字と小文字だけの違い・DESCRIPTION と COMMENT・`cprt` と
 //!   COPYRIGHT）が重なれば先の 1 つだけを書く（既知の名前を優先）。名前の扱いは読み取りと書き出しで 1 つの表
 //!   （`KNOWN_TAGS`・[`comment_name`]）から決める。
-//! - AAC の切り取り（[`mp4_edit`]・[`parse_itunsmpb`]）・HE-AAC の明示の印（[`is_he_aac`]）・ALAC の cookie のビット数
+//! - AAC の切り取り（[`mp4_edit`]・[`parse_itunsmpb`]）・HE-AAC の明示のフラグ（[`is_he_aac`]）・ALAC の cookie のビット数
 //!   （[`alac_bits`]）。
 
 use std::collections::BTreeSet;
@@ -32,12 +32,12 @@ const ITEM_COST: usize = 32;
 pub(crate) enum Media<'a> {
     /// 読み込んだバイト列。
     Bytes(&'a [u8]),
-    /// シークできる読み口（ファイル。開くたびに頭へ戻す）。
+    /// シークできるリーダー（ファイル。開くたびに先頭へ戻す）。
     Reader(&'a mut (dyn ReadSeek + Send)),
 }
 
 impl Media<'_> {
-    /// MP4 の編集リストの切り取り（[`mp4_edit`]。読み口は箱の頭をたどり、要る箱の頭だけを読む：[`mp4_edit_reader`]）。
+    /// MP4 の編集リストの切り取り（[`mp4_edit`]。リーダーはボックスのヘッダをたどり、要るボックスのヘッダだけを読む：[`mp4_edit_reader`]）。
     pub fn mp4_edit(&mut self, rate: u32) -> Result<Option<(u64, u64)>, EngineError> {
         match self {
             Media::Bytes(data) => Ok(mp4_edit(data, rate)),
@@ -61,7 +61,7 @@ pub(crate) fn read_all(src: &mut dyn ReadSeek, limits: &Limits) -> Result<Vec<u8
 /// NaN を 1 つのビット列（`0x7fc00000`。値のダイジェスト `kura-pcm-v1` がそろえる形と同じ）にする。ほかの値はそのまま。
 ///
 /// 壊れた Vorbis・AAC では、デコードの途中で inf − inf・0 · inf などが起きて NaN が出る。そのビット列（符号・ペイロード）は
-/// CPU の既定の NaN（x86 の SSE は `0xffc00000`、ARM は `0x7fc00000`）と演算の順で決まり、arm64 と x86_64 で違う
+/// CPU の既定の NaN（x86 の SSE は `0xffc00000`、ARM は `0x7fc00000`）と演算の順で規則、arm64 と x86_64 で違う
 /// （値のダイジェストは同じでも、f32 の WAV に書いたバイト列が違った。段 9 の検証）。値に入れる前にそろえて、読んだ値を
 /// ビット単位でどの環境でも同じにする。ダイジェストはもともと NaN をそろえるので、デコーダの識別子は変えない。
 pub(crate) fn canonical_nan(s: f32) -> f32 {
@@ -72,8 +72,8 @@ pub(crate) fn canonical_nan(s: f32) -> f32 {
     }
 }
 
-/// 読み口の `[at, end)` の中の箱を、頭だけ読んで順にたどる（[`mp4_edit`] の `boxes` と同じ規則：壊れた箱で止まる・
-/// 大きさ 0 は範囲の終わりまで・大きさ 1 は 64 ビット）。中身は読まない（シークで飛ばす）。
+/// リーダーの `[at, end)` の中のボックスを、先頭だけ読んで順にたどる（[`mp4_edit`] の `boxes` と同じ規則：壊れたボックスで止まる・
+/// 大きさ 0 は範囲の終わりまで・大きさ 1 は 64 ビット）。内容は読まない（シークで飛ばす）。
 struct BoxWalk {
     at: u64,
     end: u64,
@@ -84,7 +84,7 @@ impl BoxWalk {
         Self { at, end }
     }
 
-    /// 次の箱（種類, 中身の始まり, 中身の終わり）。範囲の終わり・壊れた箱なら None（それより後はたどらない）。
+    /// 次のボックス（種類, 内容の始まり, 内容の終わり）。範囲の終わり・壊れたボックスなら None（それより後はたどらない）。
     fn next(&mut self, src: &mut dyn ReadSeek) -> Result<Option<([u8; 4], u64, u64)>, EngineError> {
         let at = self.at;
         if at.saturating_add(8) > self.end {
@@ -114,7 +114,7 @@ impl BoxWalk {
     }
 }
 
-/// `[at, end)` の中で最初の `kind` の箱の中身の範囲（壊れた箱より前だけを見る。[`mp4_edit`] の `find` と同じ）。
+/// `[at, end)` の中で最初の `kind` のボックスの内容の範囲（壊れたボックスより前だけを見る。[`mp4_edit`] の `find` と同じ）。
 fn find_box(
     src: &mut dyn ReadSeek,
     at: u64,
@@ -130,7 +130,7 @@ fn find_box(
     Ok(None)
 }
 
-/// 箱の中身の頭 `n` バイトまで（中身が短ければ中身の全部）。
+/// ボックスの内容の先頭 `n` バイトまで（内容が短ければ内容の全部）。
 fn read_head(
     src: &mut dyn ReadSeek,
     (start, end): (u64, u64),
@@ -143,7 +143,7 @@ fn read_head(
     Ok(buf)
 }
 
-/// mvhd・mdhd の中身の時間の単位（版 1 は 20 バイト目、版 0 は 12 バイト目から）。中身の頭 24 バイトだけを見る。
+/// mvhd・mdhd の内容の時間の単位（バージョン 1 は 20 バイト目、バージョン 0 は 12 バイト目から）。内容の先頭 24 バイトだけを見る。
 fn time_scale(b: &[u8]) -> Option<u32> {
     Some(match b.first()? {
         1 => u32::from_be_bytes(b.get(20..24)?.try_into().ok()?),
@@ -154,7 +154,7 @@ fn time_scale(b: &[u8]) -> Option<u32> {
 /// elst の項目の数の上限（[`mp4_edit`] が見る数）。
 const ELST_MAX: u32 = 64;
 
-/// elst の中身から、最初の空でない編集を (始まり, 長さ)（メディアの時間の単位）で返す（中身の頭 8 ＋ 64 × 20 バイトだけを
+/// elst の内容から、最初の空でない編集を (始まり, 長さ)（メディアの時間の単位）で返す（内容の先頭 8 ＋ 64 × 20 バイトだけを
 /// 見る）。
 fn elst_first(elst: &[u8], media_scale: u32, movie_scale: u64) -> Option<(u64, u64)> {
     let version = *elst.first()?;
@@ -187,9 +187,9 @@ fn elst_first(elst: &[u8], media_scale: u32, movie_scale: u64) -> Option<(u64, u
     None
 }
 
-/// [`mp4_edit`] の読み口の版（M13 段 2 の検証の直し）：moov を写さずに、箱の頭をシークでたどって要る箱（mvhd・trak の
-/// mdia の hdlr・mdhd、edts の elst）の頭だけを読む。たどり方・見る箱・読む値は `mp4_edit` と同じなので、moov の大きさに
-/// よらず同じ切り取りを返す（上限を置かない。上限で黙って切り取りを捨てると、値が `decode` と食い違うため）。
+/// [`mp4_edit`] のリーダーのバージョン（M13 段 2 の検証後の修正）：moov をコピーせずに、ボックスのヘッダをシークでたどって要るボックス（mvhd・trak の
+/// mdia の hdlr・mdhd、edts の elst）の先頭だけを読む。たどり方・見るボックス・読む値は `mp4_edit` と同じなので、moov の大きさに
+/// よらず同じ切り取りを返す（上限を置かない。上限で通知なしに切り取りを捨てると、値が `decode` と食い違うため）。
 pub(crate) fn mp4_edit_reader(
     src: &mut dyn ReadSeek,
     rate: u32,
@@ -267,12 +267,12 @@ struct KnownTag {
     vorbis: &'static str,
     /// 読み取りが同じ名前にする別の Vorbis コメントの名前（大文字にした名前と比べる）。
     aliases: &'static [&'static str],
-    /// 読み取りが同じ名前にするキー（MP4 の iTunes のタグの箱の名前。大文字と小文字を区別して比べる。Vorbis コメントにも
-    /// 当てるので、小文字の `cprt` という名前のコメントも copyright になる）。
+    /// 読み取りが同じ名前にするキー（MP4 の iTunes のタグのボックスの名前。大文字と小文字を区別して比べる。Vorbis コメントにも
+    /// 適用するので、小文字の `cprt` という名前のコメントも copyright になる）。
     exact: &'static str,
 }
 
-/// 既知のタグの名前（読み取りは上から順に照らし、最初に合った行の名前にする）。
+/// 既知のタグの名前（読み取りは上から順に照合し、最初に合った行の名前にする）。
 const KNOWN_TAGS: [KnownTag; 7] = [
     KnownTag {
         name: "title",
@@ -355,8 +355,8 @@ pub(crate) fn comment_name(key: &str, vorbis: bool) -> Option<CommentName> {
     (vorbis && vorbis_name_ok(&upper)).then(|| CommentName::Tag(format!("vorbis:{upper}")))
 }
 
-/// 生のタグを kura のメタデータにする（タグとループ点）。`frames` は音声の長さ（ループ点の確かめ）。
-/// `vorbis` なら知らないキーも `vorbis:<KEY>` で運ぶ。名前の扱いは [`comment_name`]。
+/// 生のタグを kura のメタデータにする（タグとループ点）。`frames` は音声の長さ（ループ点の確認）。
+/// `vorbis` なら未知のキーも `vorbis:<KEY>` で運ぶ。名前の扱いは [`comment_name`]。
 pub(crate) fn meta_from_tags(
     raw: &[(String, String)],
     frames: u64,
@@ -445,10 +445,10 @@ pub(crate) fn vorbis_comments_for(meta: &AudioMeta, frames: u64) -> Vec<(String,
     out
 }
 
-/// AudioSpecificConfig を見て、HE-AAC（SBR・PS）なら true（AAC-LC の読み手は SBR を持たないので、次の段へ回す）。
-/// 明示の印だけを見る：オブジェクトの種類 5・29、または GASpecificConfig のあとの同期の拡張（0x2B7・種類 5・
-/// sbrPresentFlag = 1）。ffmpeg は「SBR なし」を同期の拡張（sbrPresentFlag = 0）で明示するので、旗まで読む。
-/// 帯域の中だけの SBR（暗黙の印。ADTS はいつもこれ）は ASC では見分けられないので、AAC の読み手（`aac::read`）が先頭の
+/// AudioSpecificConfig を見て、HE-AAC（SBR・PS）なら true（AAC-LC のリーダーは SBR を持たないので、次の段へ回す）。
+/// 明示のフラグだけを見る：オブジェクトの種類 5・29、または GASpecificConfig のあとの同期の拡張（0x2B7・種類 5・
+/// sbrPresentFlag = 1）。ffmpeg は「SBR なし」を同期の拡張（sbrPresentFlag = 0）で明示するので、フラグまで読む。
+/// 帯域の中だけの SBR（暗黙のフラグ。ADTS はいつもこれ）は ASC では見分けられないので、AAC のリーダー（`aac::read`）が先頭の
 /// パケットを読んで fill 要素の SBR の拡張を見る。チャンネルの構成 0（PCE）は読まない（LC とみなす）。
 pub(crate) fn is_he_aac(asc: &[u8]) -> bool {
     let bit = |i: usize| -> Option<u32> {
@@ -489,7 +489,7 @@ pub(crate) fn is_he_aac(asc: &[u8]) -> bool {
     bits(at, 11) == Some(0x2B7) && bits(at + 11, 5) == Some(5) && bits(at + 16, 1) == Some(1)
 }
 
-/// ALAC の magic cookie（`frma`・`alac` の箱の頭が付くこともある）から、元のビットの深さを読む。
+/// ALAC の magic cookie（`frma`・`alac` のボックスのヘッダが付くこともある）から、元のビットの深さを読む。
 pub(crate) fn alac_bits(cookie: &[u8]) -> Option<u8> {
     let mut b = cookie;
     for head in [b"frma", b"alac"] {
@@ -510,8 +510,8 @@ pub(crate) fn parse_itunsmpb(s: &str) -> Option<(u64, u64)> {
     Some((priming, len))
 }
 
-/// MP4 の箱をたどって、音声のトラックの最初の空でない編集（elst）を (始まり, 長さ)（メディアの時間の単位）で返す。
-/// メディアの時間の単位がサンプルレートと違えば None。箱の入れ子は 8 段まで。
+/// MP4 のボックスをたどって、音声のトラックの最初の空でない編集（elst）を (始まり, 長さ)（メディアの時間の単位）で返す。
+/// メディアの時間の単位がサンプルレートと違えば None。ボックスの入れ子は 8 段まで。
 pub(crate) fn mp4_edit(data: &[u8], rate: u32) -> Option<(u64, u64)> {
     fn boxes(b: &[u8]) -> Vec<([u8; 4], &[u8])> {
         let mut out = Vec::new();
@@ -573,8 +573,8 @@ mod tests {
 
     use super::*;
 
-    /// M13 段 2：読み口から moov だけを読む編集リストの解析は、全体を読み込んだものと同じ（フィクスチャの m4a と、moov を
-    /// mdat の後ろに置いたもの・壊れた箱で止まるもの・大きさ 0 の箱）。
+    /// M13 段 2：リーダーから moov だけを読む編集リストの解析は、全体を読み込んだものと同じ（フィクスチャの m4a と、moov を
+    /// mdat の後ろに置いたもの・壊れたボックスで止まるもの・大きさ 0 のボックス）。
     #[test]
     fn mp4_edit_reader_equals_mp4_edit() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
@@ -591,7 +591,7 @@ mod tests {
                 assert_eq!(got, want, "{}・{rate}", p.display());
                 seen_edit += usize::from(want.is_some());
             }
-            // moov を後ろへ回す（最上位の箱の並びを入れ替える）・後ろに壊れた箱を足す・大きさ 0 の箱を足す
+            // moov を後ろへ回す（最上位のボックスの並びを入れ替える）・後ろに壊れたボックスを足す・大きさ 0 のボックスを足す
             let mut boxes = Vec::new();
             let mut at = 0usize;
             while at + 8 <= data.len() {
@@ -611,7 +611,7 @@ mod tests {
             let mut zero = vec![0, 0, 0, 0, b'f', b'r', b'e', b'e', 1, 2, 3];
             zero.extend_from_slice(&moved);
             tails.push(zero);
-            // moov の中身の後ろに 65 MiB の free を足す（前の版は 64 MiB を超える moov を黙って読まなかった。M13 段 2 の検証）
+            // moov の内容の後ろに 65 MiB の free を足す（前のバージョンは 64 MiB を超える moov を通知なしに読まなかった。M13 段 2 の検証）
             if mp4_edit(&data, 44_100).is_some() {
                 tails.push(with_big_moov(&moved, 65 << 20));
             }
@@ -629,7 +629,7 @@ mod tests {
         assert!(seen_edit >= 1, "{seen_edit}");
     }
 
-    /// 最上位の箱を並べた `data` の moov の中身の後ろに、`pad` バイトの free の箱を足す（moov の大きさを直し、ほかの箱は
+    /// 最上位のボックスを並べた `data` の moov の内容の後ろに、`pad` バイトの free のボックスを足す（moov の大きさを修正し、ほかのボックスは
     /// そのまま）。
     fn with_big_moov(data: &[u8], pad: usize) -> Vec<u8> {
         let mut out = Vec::new();
@@ -702,8 +702,8 @@ mod tests {
         assert!(is_he_aac(&[0x13, 0x90, 0x56, 0xE5, 0xA0]));
         assert!(!is_he_aac(&[0x12, 0x10, 0x56, 0xE5, 0x00]));
         assert!(!is_he_aac(&[]));
-        // 暗黙の SBR（ADTS から写した m4a の ASC：LC・22,050 Hz・2 チャンネルだけ）は ASC では見分けられない
-        // （自作の AAC の読み手が帯域の中の fill 要素を見る。`aac::decoder`）
+        // 暗黙の SBR（ADTS からコピーした m4a の ASC：LC・22,050 Hz・2 チャンネルだけ）は ASC では見分けられない
+        // （自作の AAC のリーダーが帯域の中の fill 要素を見る。`aac::decoder`）
         assert!(!is_he_aac(&[0x13, 0x90]));
         assert_eq!(alac_bits(&[0, 0, 16, 0, 0, 24, 0]), Some(24));
         let mut boxed = b"\0\0\0\x0cfrma\0\0\0\0\0\0\0\x24alac\0\0\0\0".to_vec();
@@ -749,8 +749,8 @@ mod tests {
         );
     }
 
-    /// 読み取りの名前の扱い（`comment_name`）：既知の名前と別名（DESCRIPTION）は大文字と小文字を区別しない。MP4 の鍵
-    /// （`©nam` など・`cprt`）は大文字と小文字を区別して、ちょうど同じときだけ（Vorbis コメントにも当てる）。ほかは
+    /// 読み取りの名前の扱い（`comment_name`）：既知の名前と別名（DESCRIPTION）は大文字と小文字を区別しない。MP4 のキー
+    /// （`©nam` など・`cprt`）は大文字と小文字を区別して、ちょうど同じときだけ（Vorbis コメントにも適用する）。ほかは
     /// `vorbis` のときだけ `vorbis:<大文字>`（書ける形のときだけ）。書き出しは既知の名前を表の名前で書き、読み取りはそれを
     /// 同じ名前に読む。
     #[test]
@@ -887,7 +887,7 @@ mod tests {
                 vec![("vorbis:COMMENT", "c"), ("vorbis:description", "d")],
                 vec!["COMMENT=c"],
             ),
-            // 小文字ちょうどの cprt は、読み取りが copyright にする（MP4 の鍵と同じ照らし方）
+            // 小文字ちょうどの cprt は、読み取りが copyright にする（MP4 のキーと同じ照合方法）
             (
                 vec![("copyright", "X"), ("vorbis:cprt", "Y")],
                 vec!["COPYRIGHT=X"],

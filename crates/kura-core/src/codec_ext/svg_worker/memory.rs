@@ -1,37 +1,37 @@
-//! 働き手の確保の上限（子のメモリは NFR-17 の予算の外なので、確保の総量で抑える。ADR-164 (4)・docs/editing.md §9.5）。
+//! ワーカーの確保の上限（子のメモリは NFR-17 の予算の外なので、確保の総量で抑える。ADR-164 (4)・docs/editing.md §9.5）。
 //!
 //! - 数える目印（[`AllocMeter`]）は、子の確保器が持つ（アプリと kura-devtools は kura-mac の `ReturningAllocator`、テストの
-//!   働き手 `kura-svg-worker` は `System` を包んだもの）。確保器は確保の前に [`AllocMeter::charge`]、解放したとき・確保に
-//!   失敗したときに [`AllocMeter::refund`] を呼ぶ。取り直しは、新しい大きさを数えてから古い大きさを返す（大きな確保の道は
-//!   新しく取って写すので、一瞬は両方を持つ）。
-//! - 数えるのは [`AllocMeter::start`] を呼んだプロセス（働き手）だけ。数えないプロセス（アプリの本体）では、確保ごとに旗を
-//!   1 度読むだけ。数え始める前に確保したものの解放は数えた量を減らす（上限が少し緩む側。働き手は始めにすぐ数え始める）。
-//! - 上限を超える確保は断る（確保器がヌルを返す）。落ちてよい確保（`Vec` の伸長など）なら Rust が「memory allocation of N
-//!   bytes failed」と書いて abort し（親は `Decode`）、`try_reserve` なら呼び手のエラーになる（子は [`MEMORY_LIMIT`] の
+//!   ワーカー `kura-svg-worker` は `System` を包んだもの）。確保器は確保の前に [`AllocMeter::charge`]、解放したとき・確保に
+//!   失敗したときに [`AllocMeter::refund`] を呼ぶ。取り直しは、新しい大きさを数えてから古い大きさを返す（大きな確保の経路は
+//!   新しく取ってコピーするので、一瞬は両方を持つ）。
+//! - 数えるのは [`AllocMeter::start`] を呼んだプロセス（ワーカー）だけ。数えないプロセス（アプリの本体）では、確保ごとにフラグを
+//!   1 度読むだけ。数え始める前に確保したものの解放は数えた量を減らす（上限が少し緩む側。ワーカーは始めにすぐ数え始める）。
+//! - 上限を超える確保は拒否する（確保器がヌルを返す）。落ちてよい確保（`Vec` の伸長など）なら Rust が「memory allocation of N
+//!   bytes failed」と書いて abort し（親は `Decode`）、`try_reserve` なら呼び出し側のエラーになる（子は [`MEMORY_LIMIT`] の
 //!   `Decode` を返す）。
-//! - 上限：働き手は、頼みを読んだら前段の見積もりの分（[`precheck_allowance`]。入力の大きさに比例）を今の量に足した上限で
-//!   読み始め、エンジンの見積もりの口（`svg::PlanHook`）で、木を作る前に木の分（[`tree_allowance`]。実体を展開した文字の数と、
-//!   use・marker を展開した要素の数に比例）、値を読むときは描く前に描く分（[`render_allowance`]。キャンバスの 3 枚とエンジンの
+//! - 上限：ワーカーは、要求を読んだら前段の見積もりの使用量（[`precheck_allowance`]。入力の大きさに比例）を今の量に足した上限で
+//!   読み始め、エンジンの見積もりの API（`svg::PlanHook`）で、ツリーを作る前にツリーの使用量（[`tree_allowance`]。実体を展開した文字数と、
+//!   use・marker を展開した要素の数に比例）、値を読むときは描く前に描画に必要な量（[`render_allowance`]。キャンバスの 3 枚とエンジンの
 //!   見積もりの一時の画像と、図形ごとに作って捨てるもの）を、そのときの量に足した上限にする。係数は、エンジンの見積もりを通る
-//!   正しい重い形（地図風・16000² の値・要素の多い木・use の展開・点線）の実測（`kura-devtools bench svg-worker --memory`）に
+//!   正しい重い形（地図風・16000² の値・要素の多いツリー・use の展開・点線）の実測（`kura-devtools bench svg-worker --memory`）に
 //!   余裕を見た値。
 
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 
 use kura_engine::codec::svg::{RenderPlan, TreePlan};
 
-/// 上限で確保を断ったときの `Decode` の言葉。
+/// 上限で確保を拒否したときの `Decode` の言葉。
 pub const MEMORY_LIMIT: &str = "SVG を読むのにメモリを使いすぎます";
 
 /// 数える単位（libmalloc の最小の単位）。これに切り上げて数える（小さな確保をたくさんしても、数えた量が実際より大きく
 /// 下回らないように）。
 const QUANTUM: u64 = 16;
 
-/// 確保の量を数え、上限を超える確保を断る目印（働き手の確保器が持つ）。
+/// 確保の量を数え、上限を超える確保を拒否する目印（ワーカーの確保器が持つ）。
 #[derive(Debug)]
 pub struct AllocMeter {
     counting: AtomicBool,
-    /// 数え始めてからの確保の総量（解放した分を引く）の上限。
+    /// 数え始めてからの確保の総量（解放した部分を引く）の上限。
     limit: AtomicU64,
     /// 数え始めてからの確保の総量。数え始める前の確保を解放すると負になりうる。
     used: AtomicI64,
@@ -104,13 +104,13 @@ impl AllocMeter {
             .store(self.used.load(Ordering::SeqCst), Ordering::SeqCst);
     }
 
-    /// 上限で断った確保の数。
+    /// 上限で拒否した確保の数。
     pub fn refused(&self) -> u64 {
         self.refused.load(Ordering::SeqCst)
     }
 
     /// 確保の前に呼ぶ（`size` バイトを数える）。数えていなければ何もせずに true。上限を超えるなら数えずに false（確保器は
-    /// 確保を断ってヌルを返す）。確保ごとに呼ぶので、量は順序を付けずに足し引きする（どの量もそれぞれ原子的に変わる）。
+    /// 確保を拒否してヌルを返す）。確保ごとに呼ぶので、量は順序を付けずに足し引きする（どの量もそれぞれ原子的に変わる）。
     #[inline]
     pub fn charge(&self, size: usize) -> bool {
         if !self.is_counting() {
@@ -137,33 +137,33 @@ impl AllocMeter {
     }
 }
 
-/// 前段の見積もり・木を作る分の下駄（返事を書く区切り・フォントの集まり・文字のレイアウト・usvg の決まった分）。
+/// 前段の見積もり・ツリーの作成に必要な量の下駄（応答を書く区切り・フォントの集まり・文字のレイアウト・usvg の固定の量）。
 const BASE: u64 = 64 << 20;
 
-/// 文字 1 バイトあたりの確保（XML の木・文字列の写し・path の点・線の外形の外接矩形を求める一時の外形）。
+/// 文字 1 バイトあたりの確保（XML のツリー・文字列のコピー・path の点・線の外形の外接矩形を求める一時の外形）。
 const PER_BYTE: u64 = 32;
 
-/// 要素 1 個あたりの確保（usvg の木の節・塗り・変形。use・marker の展開は参照ごとに作り直す）。
+/// 要素 1 個あたりの確保（usvg のツリーの節・塗り・変形。use・marker の展開は参照ごとに作り直す）。
 const PER_ELEMENT: u64 = 2 << 10;
 
-/// 描く分の下駄（tiny-skia の辺の表・線の外形・破線・グラデーションの写しなど、図形ごとに作って捨てるもの）。
+/// 描画に必要な量の下駄（tiny-skia の辺の表・線の外形・破線・グラデーションのコピーなど、図形ごとに作って捨てるもの）。
 const RENDER_BASE: u64 = 128 << 20;
 
-/// 描く分の、SVG 1 バイトあたりの確保（いちばん大きな図形の線の外形・辺の表は、図形の点の数に比例する）。
+/// 描画に必要な量の、SVG 1 バイトあたりの確保（いちばん大きな図形の線の外形・辺の表は、図形の点の数に比例する）。
 const RENDER_PER_BYTE: u64 = 64;
 
-/// 頼みを読んだあと、前段の見積もり（実体・入れ子・要素の数）を通るまでに足してよい確保（`len` は SVG のバイト数）。
+/// 要求を読んだあと、前段の見積もり（実体・入れ子・要素の数）を通るまでに足してよい確保（`len` は SVG のバイト数）。
 pub fn precheck_allowance(len: u64) -> u64 {
     BASE.saturating_add(len.saturating_mul(PER_BYTE))
 }
 
-/// 木を作る前（見積もりの口の `Plan::Tree`）に、木を作って描く前の見積もりを通るまでに足してよい確保。
+/// ツリーを作る前（見積もりの API の `Plan::Tree`）に、ツリーを作って描く前の見積もりを通るまでに足してよい確保。
 pub fn tree_allowance(plan: &TreePlan) -> u64 {
     BASE.saturating_add(plan.text_bytes.saturating_mul(PER_BYTE))
         .saturating_add(plan.elements.saturating_mul(PER_ELEMENT))
 }
 
-/// 描く前（見積もりの口の `Plan::Render`）に、描いて値にするまでに足してよい確保（`len` は SVG のバイト数）：
+/// 描く前（見積もりの API の `Plan::Render`）に、描いて値にするまでに足してよい確保（`len` は SVG のバイト数）：
 /// キャンバス（tiny-skia の画像）・乗算を戻した行・値のタイルの 3 枚と、エンジンの見積もりの一時の画像と、図形ごとに作って
 /// 捨てるもの。
 pub fn render_allowance(plan: &RenderPlan, len: u64) -> u64 {
@@ -181,7 +181,7 @@ pub fn render_allowance(plan: &RenderPlan, len: u64) -> u64 {
 mod tests {
     use super::*;
 
-    /// 数えていない目印は、何も数えず断らない（アプリの本体）。
+    /// 数えていない目印は、何も数えず拒否しない（アプリの本体）。
     #[test]
     fn an_idle_meter_counts_nothing() {
         let m = AllocMeter::new();
@@ -192,7 +192,7 @@ mod tests {
         assert_eq!((m.used(), m.peak(), m.refused()), (0, 0, 0));
     }
 
-    /// 数え始めたら、確保の総量を 16 バイトに切り上げて数え、上限を超える確保は数えずに断る。返した分は減る。
+    /// 数え始めたら、確保の総量を 16 バイトに切り上げて数え、上限を超える確保は数えずに拒否する。返した部分は減る。
     #[test]
     fn a_started_meter_refuses_what_exceeds_the_limit() {
         let m = AllocMeter::new();
@@ -228,8 +228,8 @@ mod tests {
         assert!(!m.charge(32));
     }
 
-    /// 同時に数えても、量は合い、通した確保の総量は上限を超えない（競ると、ほかの確保が戻す前の量を見て断ることがある。
-    /// 断る側に倒れるだけ）。
+    /// 同時に数えても、量は合い、通した確保の総量は上限を超えない（競ると、ほかの確保が戻す前の量を見て拒否することがある。
+    /// 拒否する側に倒れるだけ）。
     #[test]
     fn concurrent_charges_never_exceed_the_limit() {
         let m = AllocMeter::new();
@@ -253,7 +253,7 @@ mod tests {
         assert!(m.peak() <= 16 * 1_000);
     }
 
-    /// 上限の式：前段の分は入力に比例し、木の分は展開した文字と要素の数に比例し、描く分はキャンバスの 3 枚と一時の画像を足す。
+    /// 上限の式：前段の使用量は入力に比例し、ツリーの使用量は展開した文字と要素の数に比例し、描画に必要な量はキャンバスの 3 枚と一時の画像を足す。
     #[test]
     fn allowances_grow_with_the_input_the_elements_and_the_canvas() {
         assert_eq!(precheck_allowance(0), BASE);

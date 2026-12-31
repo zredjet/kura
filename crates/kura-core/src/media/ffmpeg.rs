@@ -82,7 +82,7 @@ fn stderr_line(stderr: &[u8]) -> String {
 
 impl MediaBackend for FfmpegBackend {
     fn probe(&self, path: &Path, kind: MediaKind) -> Result<MediaInfo, MediaError> {
-        // フォント・3D は ffprobe では読まない（段 3 の専用の道で読む）
+        // フォント・3D は ffprobe では読まない（段 3 の専用の経路で読む）
         if !reads_with_ffprobe(kind) {
             return Err(MediaError::Unsupported);
         }
@@ -106,7 +106,7 @@ impl MediaBackend for FfmpegBackend {
     }
 
     fn image_thumbnails(&self, path: &Path, out: &ThumbTargets) -> Result<ThumbFormat, MediaError> {
-        // ffmpeg の道はいつも JPEG（透明は落ちる。macOS で読めない形式の受け皿）
+        // ffmpeg の経路はいつも JPEG（透明は落ちる。macOS で読めない形式の受け皿）
         self.frame(path, &out.files(ThumbFormat::Jpeg).0, 1600, None, None)?;
         self.small_from_large(out)
     }
@@ -291,7 +291,7 @@ mod tests {
         assert!(parse_ffprobe("not json", MediaKind::Image).is_err());
     }
 
-    /// フォント・3D は ffprobe を起動せずに断る（次の実装か、段 3 の専用の道に回す）。
+    /// フォント・3D は ffprobe を起動せずに拒否する（次の実装か、段 3 の専用の経路に回す）。
     #[test]
     fn fonts_and_models_are_not_probed_with_ffprobe() {
         let backend = FfmpegBackend {

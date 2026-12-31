@@ -3,15 +3,15 @@
 //!
 //! - **方式**：周期 Hann 窓 `w[i] = 0.5 − 0.5·cos(2πi/N)`、ホップ `H = N/4`（75% 重なり、`N ∈ {2048, 4096}`）による
 //!   決定的チャンク分割 COLA Hann² 差分 STFT/iSTFT。
-//!   - すべての出力標本 `t ∈ [0, frames)` をちょうど 4 つのフレーム `j ∈ {⌊t/H⌋ − 3 ..= ⌊t/H⌋}` が覆い、
+//!   - すべての出力サンプル `t ∈ [0, frames)` をちょうど 4 つのフレーム `j ∈ {⌊t/H⌋ − 3 ..= ⌊t/H⌋}` が覆い、
 //!     `Σ w[t − jH]² = 1.5` が端（`t = 0`・`t = frames − 1`、範囲外ゼロ詰め）まで厳密に成り立つ。
-//!   - 各フレーム `j`（中心 `t_j = jH + N/2`）に有効な領域が 1 つもかからなければ差分は恒等的に 0（FFT/iFFT を飛ばす）。
+//!   - 各フレーム `j`（中心 `t_j = jH + N/2`）に有効な領域が 1 つもかからなければ差分は恒等的に 0（FFT/iFFT をスキップする）。
 //!   - かかるフレームだけ `ΔX_k = (g(j, k) − 1) X_k` を逆変換し、必ずフレーム番号の昇順 `j_min..=j_max` に
 //!     `w[t − jH] / 1.5` を掛けて加算するため、チャンク分割・スレッド数によらず 1 ビット完全一致する（E18・NFR-16）。
 //! - **依存範囲**：非恒等時は `Reach::Window { before: 3H, after: 3H, align: H, frames }`。
 //!   恒等時（領域が空、または全領域の `gainDb == 0`、または有効領域が `[0, frames)` に重ならない）は
-//!   `Identity` 核と `Reach::SameTime`。
-//! - **非有限入力の無害化**：FFT 窓の読み込みと最終出力の双方で非有限標本（NaN・±∞）を 0.0 として扱い、
+//!   `Identity` カーネルと `Reach::SameTime`。
+//! - **非有限入力の無害化**：FFT 窓の読み込みと最終出力の双方で非有限サンプル（NaN・±∞）を 0.0 として扱い、
 //!   FFT 汚染や NaN 伝播を起こさない。
 
 use std::f64::consts::PI;
@@ -273,7 +273,7 @@ fn validate_params(p: &BandEditParams) -> Result<(), Issues> {
     Ok(())
 }
 
-/// 領域を当てる信号。
+/// 領域を適用する信号。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Target {
     All,
@@ -431,7 +431,7 @@ fn build_freq_weights(
     Ok(any_nonzero.then_some(weights))
 }
 
-/// 領域のリストをチャンネル数・サンプルレート・クリップ長に照らして解決する。
+/// 領域のリストをチャンネル数・サンプルレート・クリップ長に照合して解決する。
 fn resolve(
     p: &BandEditParams,
     rate: u32,
@@ -455,7 +455,7 @@ fn resolve(
                 warnings.push(Issue::warning(
                     IssueCode::BandDropped,
                     format!(
-                        "領域 {} の M/S は {channels} チャンネルの音声に当てられないので外しました",
+                        "領域 {} の M/S は {channels} チャンネルの音声に適用できないので外しました",
                         i + 1
                     ),
                 ));
@@ -562,7 +562,7 @@ fn finalize_sample(orig: f32, delta: f64) -> f32 {
     }
 }
 
-/// 1 フレーム分の重み付き時間領域差分（`delta[i] * synth_window[i]`。値に効かない覚え）。
+/// 1 フレーム分の重み付き時間領域差分（`delta[i] * synth_window[i]`。値に効かないキャッシュ）。
 #[derive(Clone)]
 enum FrameDelta {
     Zero,
@@ -571,7 +571,7 @@ enum FrameDelta {
 
 type FrameMemoSlot = Option<(i64, FrameDelta)>;
 
-/// 決定的チャンク分割 COLA Hann² 差分 STFT/iSTFT の核。
+/// 決定的チャンク分割 COLA Hann² 差分 STFT/iSTFT のカーネル。
 struct BandEditKernel {
     audio: Arc<Audio>,
     fft: RealFft,
@@ -583,7 +583,7 @@ struct BandEditKernel {
     synth_window: Vec<f64>,
     regions: Vec<ResolvedRegion>,
     width: usize,
-    /// 組ごとの直近 4 フレーム（`j.rem_euclid(4)`）の覚え（小チャンク分割でも 1 フレーム 1 回で済む。値に効かない）。
+    /// 組ごとの直近 4 フレーム（`j.rem_euclid(4)`）のキャッシュ（小チャンク分割でも 1 フレーム 1 回で済む。値に効かない）。
     memo: Vec<Mutex<[FrameMemoSlot; 4]>>,
 }
 
@@ -647,7 +647,7 @@ impl BandEditKernel {
         Ok(())
     }
 
-    /// 組 `lane`・フレーム `j` の重み付き差分を取得する（覚えにあれば返し、なければ錠の外で計算して覚える）。
+    /// 組 `lane`・フレーム `j` の重み付き差分を取得する（キャッシュにあれば返し、なければロックの外で計算して保持する）。
     fn frame_delta(&self, lane: usize, j: i64) -> Result<FrameDelta, EngineError> {
         let slot_idx = j.rem_euclid(4) as usize;
         let ring = self
@@ -1439,7 +1439,7 @@ mod tests {
         }
     }
 
-    /// 恒等（空領域・利得 0 dB）は入力とビット完全一致し、Identity 核・Reach::SameTime を使う。
+    /// 恒等（空領域・利得 0 dB）は入力とビット完全一致し、Identity カーネル・Reach::SameTime を使う。
     #[test]
     fn identity_and_zero_gain_are_exact_passthrough() {
         let input = InputGen::AudioNoise {
@@ -1475,7 +1475,7 @@ mod tests {
             let out = run(&p, &input);
             assert_eq!(out[0].len(), orig.len());
             for (i, (&got, &want)) in out[0].iter().zip(&orig).enumerate() {
-                assert_eq!(got.to_bits(), want.to_bits(), "標本 {i}");
+                assert_eq!(got.to_bits(), want.to_bits(), "サンプル {i}");
             }
         }
     }
@@ -1621,7 +1621,7 @@ mod tests {
         assert!(side_2k < 0.005, "Side 2 kHz が消えていません: {side_2k}");
     }
 
-    /// NaN / ±∞ が入力にあっても伝播せず、全出力標本が有限になる。
+    /// NaN / ±∞ が入力にあっても伝播せず、全出力サンプルが有限になる。
     #[test]
     fn non_finite_inputs_are_sanitized_without_propagation() {
         let input = InputGen::NonFinite {
@@ -1661,7 +1661,7 @@ mod tests {
         }
     }
 
-    /// 不正な引数は厳密に拒まれる（65 領域は BadParams）。
+    /// 不正な引数は厳密に拒否される（65 領域は BadParams）。
     #[test]
     fn invalid_params_are_rejected() {
         let engine = Engine::new().unwrap();
@@ -1752,7 +1752,7 @@ mod tests {
             );
         }
 
-        // 直接 validate_params で非有限値も拒まれる
+        // 直接 validate_params で非有限値も拒否される
         let nan_p = BandEditParams {
             fft_size: 2048,
             regions: vec![BandRegion {

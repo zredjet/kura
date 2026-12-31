@@ -37,7 +37,7 @@ describe('listRows', () => {
     ]);
   });
 
-  it('ユニット単位はエントリごと、開いたものだけ中身を下げて出す', () => {
+  it('ユニット単位はエントリごと、開いたものだけ内容を下げて出す', () => {
     expect(listRows(contents, 'unit', new Set([2]))).toEqual([
       { kind: 'entry', entry: 0 },
       { kind: 'entry', entry: 1 },
@@ -71,14 +71,14 @@ describe('playFromOf', () => {
     });
   });
 
-  it('メンバーのないエントリ・知らない行は渡さない（先頭から）', () => {
+  it('メンバーのないエントリ・未知の行は渡さない（先頭から）', () => {
     expect(playFromOf({ kind: 'entry', entry: 2 }, withCover)).toBeUndefined();
     expect(playFromOf({ kind: 'entry', entry: 9 }, withCover)).toBeUndefined();
   });
 });
 
 describe('enterRow', () => {
-  // エントリ 0（単体）・エントリ 1（開いた中身 2 行）・エントリ 2
+  // エントリ 0（単体）・エントリ 1（開いた内容 2 行）・エントリ 2
   const rows: ListRow[] = [
     { kind: 'entry', entry: 0 },
     { kind: 'entry', entry: 1 },

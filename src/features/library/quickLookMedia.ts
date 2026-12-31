@@ -1,16 +1,16 @@
 import type { SeekTarget } from '../../lib/seekKeys';
 
 /**
- * クイックルックの `<video>`・`<audio>` を動かす小さな関数と、シークのキーの当て先（ADR-230）。
+ * クイックルックの `<video>`・`<audio>` を動かす小さな関数と、シークのキーの操作対象（ADR-230）。
  *
- * - カプセル（`QuickLookControls`）が付いている間だけ当て先を登録し、ライブラリのキー（`handleLibraryKey`）が
+ * - カプセル（`QuickLookControls`）が付いている間だけ操作対象を登録し、ライブラリのキー（`handleLibraryKey`）が
  *   `quickLookSeekTarget()` で取り出す（, . < > J K L）。
  * - ドラッグ中は止めて、離したら（ドラッグの前に鳴っていれば）続きから鳴らす。
  */
 
 let current: SeekTarget | null = null;
 
-/** シークのキーの当て先を登録する。戻り値で外す。 */
+/** シークのキーの操作対象を登録する。戻り値で外す。 */
 export function registerQuickLookMedia(target: SeekTarget): () => void {
   current = target;
   return () => {
@@ -25,7 +25,7 @@ export function quickLookSeekTarget(): SeekTarget | null {
   return current;
 }
 
-/** クイックルックのアニメ（Aseprite・GIF・APNG・WebP・格子スプライト）のコマ送り当て先（M29-2）。 */
+/** クイックルックのアニメ（Aseprite・GIF・APNG・WebP・格子スプライト）のコマ送り操作対象（M29-2）。 */
 export interface QuickLookAnimTarget {
   /** 再生中なら一時停止し、アクティブなタグの範囲内で 1 コマ前後へ進める。1 コマ以下で動かさなかったら false。 */
   step(delta: 1 | -1): boolean;
@@ -35,7 +35,7 @@ export interface QuickLookAnimTarget {
 
 let currentAnim: QuickLookAnimTarget | null = null;
 
-/** クイックルックのアニメの当て先を登録する。戻り値で外す。 */
+/** クイックルックのアニメの操作対象を登録する。戻り値で外す。 */
 export function registerQuickLookAnim(target: QuickLookAnimTarget): () => void {
   currentAnim = target;
   return () => {
@@ -50,7 +50,7 @@ export function quickLookAnimTarget(): QuickLookAnimTarget | null {
   return currentAnim;
 }
 
-/** 鳴らす（自動再生を断られても何もしない）。 */
+/** 鳴らす（自動再生を拒否されても何もしない）。 */
 export function playMedia(el: HTMLMediaElement): void {
   try {
     const result = el.play() as Promise<void> | undefined;
@@ -74,7 +74,7 @@ export function seekMedia(el: HTMLMediaElement, ms: number): void {
   el.currentTime = Math.max(0, ms) / 1000;
 }
 
-/** 音量（0〜100。プレーヤーと同じ設定）を当てる。 */
+/** 音量（0〜100。プレーヤーと同じ設定）を適用する。 */
 export function applyVolume(el: HTMLMediaElement, volume: number): void {
   el.volume = Math.min(1, Math.max(0, volume / 100));
 }
@@ -82,7 +82,7 @@ export function applyVolume(el: HTMLMediaElement, volume: number): void {
 const resume = new WeakMap<HTMLMediaElement, boolean>();
 
 /**
- * ドラッグを始める：止める（鳴っていたかを覚える）。止まっている要素には pause を呼ばない（自動再生の印が消えて、
+ * ドラッグを始める：止める（鳴っていたかを保持する）。止まっている要素には pause を呼ばない（自動再生のマークが消えて、
  * 開いた直後に押すと鳴らなくなるため）。自動再生でまだ一度も鳴っていなければ、離したときに鳴らす。
  */
 export function beginMediaScrub(el: HTMLMediaElement): void {
@@ -106,7 +106,7 @@ export function mediaDurationMs(el: HTMLMediaElement): number | null {
   return Number.isFinite(el.duration) && el.duration > 0 ? el.duration * 1000 : null;
 }
 
-/** 要素をシークのキーの当て先にする（1 コマは `frameMs`。動画でなければ null を返す関数）。 */
+/** 要素をシークのキーの操作対象にする（1 コマは `frameMs`。動画でなければ null を返す関数）。 */
 export function mediaSeekTarget(el: HTMLMediaElement, frameMs: () => number | null): SeekTarget {
   return {
     positionMs: () => (Number.isFinite(el.currentTime) ? el.currentTime * 1000 : 0),

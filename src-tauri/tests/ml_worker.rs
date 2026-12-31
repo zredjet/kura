@@ -1,4 +1,4 @@
-//! アプリの実行ファイル（`main.rs`）が ML マスク生成の働き手として動く（M26 段 2・E91）：
+//! アプリの実行ファイル（`main.rs`）が ML マスク生成のワーカーとして動く（M26 段 2・E91）：
 //! `--kura-ml-worker` で起動すると Tauri を始めずに `kura_mac::VisionMlBackend` で推論し、
 //! 決定的 `Gray8` PNG（macOS）または `Unsupported`（macOS 以外）を返す。
 
@@ -119,7 +119,7 @@ fn the_app_binary_serves_ml_worker_without_starting_tauri() {
         assert!(matches!(err, MlWorkerError::Unsupported(_)), "{err:?}");
     }
 
-    // ビルド印不一致は別ビルドとして Unavailable で拒否される
+    // ビルド識別子の不一致は別ビルドとして Unavailable で拒否される
     let foreign = ProcessMlMaskProvider::new(worker())
         .with_deadline(Duration::from_secs(120))
         .with_stamp("foreign-stamp");

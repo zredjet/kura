@@ -26,13 +26,13 @@ pub struct AddOptions {
     pub group_name: Option<String>,
 }
 
-/// 追加の 1 手。
+/// 追加の 1 操作。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AddStep {
     Entry(EntryTarget),
     /// ユニットのその時点のメンバーを item エントリにする。
     ExpandUnit(i64),
-    /// フォルダの中身（子孫も）を item エントリにする。
+    /// フォルダの内容（子孫も）を item エントリにする。
     ExpandFolder(i64),
     /// アイテムを 1 つの set ユニットにまとめて unit エントリにする。
     Group(Vec<i64>),

@@ -1,6 +1,6 @@
 //! 作業用のファイル（A15。M13 段 4B）：直接読めない形式（FLAC など）の長い音声は、作業用のファイル（封をした f32 WAV）に
-//! 流して書いてから遅延の源で開き、閉じると消える。作る間の予算は対話の枠で待たずに確保し（足りなければ Busy）、閉じる・
-//! ほかを開くと止まる。試聴の `/pcm` も同じ鍵の作業用のファイルを使い、エディタと使い回す。
+//! ストリーミングで書いてから遅延のソースで開き、閉じると消える。作る間の予算は対話の枠で待たずに確保し（足りなければ Busy）、閉じる・
+//! ほかを開くと止まる。試聴の `/pcm` も同じキーの作業用のファイルを使い、エディタと使い回す。
 
 use std::io::Cursor;
 use std::os::unix::fs::MetadataExt;
@@ -69,7 +69,7 @@ fn decode_whole(
     }
 }
 
-/// 置き場の中のファイル（名前の順）。
+/// ストアの中のファイル（名前の順）。
 fn files(dir: &Path) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
         .map(|d| d.flatten().map(|e| e.path()).collect())
@@ -78,7 +78,7 @@ fn files(dir: &Path) -> Vec<PathBuf> {
     v
 }
 
-/// 全チャンネルの全標本が同じ。
+/// 全チャンネルの全サンプルが同じ。
 fn same_samples(got: &kura_engine::value::Audio, want: &kura_engine::value::Audio) {
     assert_eq!(
         (got.rate(), got.channels(), got.frames()),
@@ -91,7 +91,7 @@ fn same_samples(got: &kura_engine::value::Audio, want: &kura_engine::value::Audi
         want.read(ch, 0, &mut b).unwrap();
         assert!(
             a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()),
-            "チャンネル {ch} の標本が違います"
+            "チャンネル {ch} のサンプルが違います"
         );
     }
 }
@@ -103,7 +103,7 @@ fn g_gain(db: f64) -> Graph {
     g
 }
 
-/// 形を読むたびに、その時点の対話の確保（`Usage::interactive`）を記す（予算の外で形を読まないことの確かめ）。
+/// 形を読むたびに、その時点の対話の確保（`Usage::interactive`）を記す（予算の外で形を読まないことの確認）。
 #[derive(Clone, Default)]
 struct ShapeLog {
     budget: Arc<Mutex<Option<Arc<MemoryBudget>>>>,
@@ -135,7 +135,7 @@ impl ShapeLog {
     }
 }
 
-/// 形を読むところで見張りが止めるのを待つ印（[`Stage::gated`]。見張りが止めなければ、時間の上限で諦めて `gave_up` を立てる）。
+/// 形を読むところで監視が止めるのを待つフラグ（[`Stage::gated`]。監視が止めなければ、時間の上限で諦めて `gave_up` を立てる）。
 #[derive(Clone, Default)]
 struct ShapeGate {
     entered: Arc<AtomicBool>,
@@ -170,24 +170,24 @@ impl ShapeGate {
     }
 }
 
-/// 試す段：`inner`（固定の段のデコーダ）の読み方をそのまま使い、識別子・読む形式・形を読む分・流しの断り・形を読んだときの
-/// 記録だけを替える（段 2 の解析のジョブの `RefusingStream` と同じ考え方）。値を読んだ・流して読んだ数も数える。
+/// 試す段：`inner`（固定の段のデコーダ）の読み方をそのまま使い、識別子・読む形式・形の読み取りに必要な量・ストリーミングの拒否・形を読んだときの
+/// 記録だけを替える（段 2 の解析のジョブの `RefusingStream` と同じ考え方）。値を読んだ・ストリーミングで読んだ数も数える。
 pub(super) struct Stage {
     inner: Arc<dyn Decoder>,
     id: &'static str,
     /// この段が読む形式と、`inner` に渡す形式。
     format: &'static str,
     inner_format: &'static str,
-    /// 形を読むのにファイル全体を読む段（MP3・Platform）のように、形を読む分をファイルの長さで申告する。
+    /// 形を読むのにファイル全体を読む段（MP3・Platform）のように、形の読み取りに必要な量をファイルの長さで申告する。
     whole_shape: bool,
-    /// 値を読む・流して読むと、この誤りを返す（形は読める）。
+    /// 値を読む・ストリーミングで読むと、このエラーを返す（形は読める）。
     refuse: Option<fn() -> EngineError>,
     log: Option<ShapeLog>,
-    /// 値を読んだ・流して読んだ数（[`Stage::counting`]）。
+    /// 値を読んだ・ストリーミングで読んだ数（[`Stage::counting`]）。
     decodes: Option<Arc<AtomicU64>>,
-    /// 再現しない読み手として申告する（[`Stage::unreproducible`]。Platform・External と同じに、保存がアンカーに昇格する）。
+    /// 再現しない読み取り側として申告する（[`Stage::unreproducible`]。Platform・External と同じに、保存がアンカーに昇格する）。
     unreproducible: bool,
-    /// 形を読むところで見張りが止めるのを待つ（[`Stage::gated`]）。
+    /// 形を読むところで監視が止めるのを待つ（[`Stage::gated`]）。
     gate: Option<ShapeGate>,
 }
 
@@ -208,7 +208,7 @@ impl Stage {
         }
     }
 
-    /// `inner` と同じに読む、識別子 `id` の段（遅延の源で開く判定から外したいときなど）。
+    /// `inner` と同じに読む、識別子 `id` の段（遅延のソースで開く判定から外したいときなど）。
     pub(super) fn renamed(inner: Arc<dyn Decoder>, id: &'static str, format: &'static str) -> Self {
         Self {
             inner,
@@ -224,25 +224,25 @@ impl Stage {
         }
     }
 
-    /// 値を読む・流して読むたびに `counter` を 1 増やす。
+    /// 値を読む・ストリーミングで読むたびに `counter` を 1 増やす。
     pub(super) fn counting(mut self, counter: &Arc<AtomicU64>) -> Self {
         self.decodes = Some(counter.clone());
         self
     }
 
-    /// 再現しない読み手として申告する（読む値は `inner` と同じ）。
+    /// 再現しない読み取り側として申告する（読む値は `inner` と同じ）。
     pub(super) fn unreproducible(mut self) -> Self {
         self.unreproducible = true;
         self
     }
 
-    /// 形を読むところで、見張りが止めるのを待つ（`gate`）。
+    /// 形を読むところで、監視が止めるのを待つ（`gate`）。
     fn gated(mut self, gate: &ShapeGate) -> Self {
         self.gate = Some(gate.clone());
         self
     }
 
-    /// 形は読めるが、値を読む・流して読むと `refuse` の誤りを返すようにする。
+    /// 形は読めるが、値を読む・ストリーミングで読むと `refuse` のエラーを返すようにする。
     fn refusing(mut self, refuse: fn() -> EngineError) -> Self {
         self.refuse = Some(refuse);
         self
@@ -416,7 +416,7 @@ impl Decoder for Stage {
     }
 }
 
-/// 予算 `budget` で、`make` が作るコーデックの組を使う偽のファクトリ。
+/// 予算 `budget` で、`make` が作るコーデックセットを使うダミーのファクトリ。
 pub(super) struct Staged {
     pub budget: u64,
     pub make: Box<dyn Fn() -> CodecSet + Send + Sync>,
@@ -436,12 +436,12 @@ impl EngineFactory for Staged {
     }
 }
 
-/// 固定の段の組の、`format` の最初の段のデコーダ。
+/// 固定の段のセットの、`format` の最初の段のデコーダ。
 pub(super) fn pinned_decoder(format: &str) -> Arc<dyn Decoder> {
     CodecSet::pinned().decoders_for(format)[0].clone()
 }
 
-/// 固定の段の FLAC を、形を読むたびに記す段（形を読む分はファイルの長さ）に替えたライブラリ（予算 `budget`）。
+/// 固定の段の FLAC を、形を読むたびに記す段（形の読み取りに必要な量はファイルの長さ）に替えたライブラリ（予算 `budget`）。
 fn watched_env(budget: u64, log: &ShapeLog) -> Env {
     let log = log.clone();
     Env::with(Arc::new(Staged {
@@ -475,7 +475,7 @@ fn flac_env(budget: u64, stages: fn() -> Vec<Arc<dyn Decoder>>) -> Env {
     }))
 }
 
-/// 開くのを断った誤り。
+/// 開くのを拒否したエラー。
 fn open_err(env: &Env, item_id: i64) -> EditorError {
     open(
         &env.env(),
@@ -489,8 +489,8 @@ fn open_err(env: &Env, item_id: i64) -> EditorError {
     .unwrap_err()
 }
 
-/// WAV を、固定の段の WAV と同じに読むが識別子の違う段（`plain-wav-dec/1`）だけで読むライブラリ（予算 `budget`）。遅延の源で
-/// 開かない（直接読めない形式と同じ道）ので、長い値を速く作って作業用のファイルの道を試せる。
+/// WAV を、固定の段の WAV と同じに読むが識別子の違う段（`plain-wav-dec/1`）だけで読むライブラリ（予算 `budget`）。遅延のソースで
+/// 開かない（直接読めない形式と同じ経路）ので、長い値を速く作って作業用のファイルの経路を試せる。
 fn plain_wav_env(budget: u64) -> Env {
     Env::with(Arc::new(Staged {
         budget,
@@ -507,7 +507,7 @@ fn plain_wav_env(budget: u64) -> Env {
     }))
 }
 
-/// A-law の WAV（8 kHz モノラル・`frames` フレーム）を手で書く（形式タグ 6。固定の段の WAV は `Unsupported` を返し、遅延の源でも
+/// A-law の WAV（8 kHz モノラル・`frames` フレーム）を手動で書く（形式タグ 6。固定の段の WAV は `Unsupported` を返し、遅延のソースでも
 /// 開けない変種）。
 fn alaw_wav(frames: u64) -> Vec<u8> {
     let mut b = Vec::with_capacity(44 + frames as usize);
@@ -527,8 +527,8 @@ fn alaw_wav(frames: u64) -> Vec<u8> {
     b
 }
 
-/// 固定の段のあとに、WAV の変種を読む偽の Platform の段（形を読むのにファイル全体を読み、読むたびに記す）を足したライブラリ。
-/// `gate` があれば、その段は形を読むところで見張りが止めるのを待つ。値は `frames` フレームの雑音（ファイルの中身は使わない）。
+/// 固定の段のあとに、WAV の変種を読むダミーの Platform の段（形を読むのにファイル全体を読み、読むたびに記す）を足したライブラリ。
+/// `gate` があれば、その段は形を読むところで監視が止めるのを待つ。値は `frames` フレームの雑音（ファイルの内容は使わない）。
 fn wav_variant_env(frames: u64, log: &ShapeLog, gate: Option<&ShapeGate>) -> Env {
     let log = log.clone();
     let gate = gate.cloned();
@@ -556,7 +556,7 @@ fn wav_variant_env(frames: u64, log: &ShapeLog, gate: Option<&ShapeGate>) -> Env
     }))
 }
 
-/// 16 ビット・モノラルの WAV（`frames` フレーム。標本は (i mod 2000) − 1000）を手で書く（長い値を速く作る）。
+/// 16 ビット・モノラルの WAV（`frames` フレーム。サンプルは (i mod 2000) − 1000）を手動で書く（長い値を速く作る）。
 pub(super) fn plain_wav_bytes(rate: u32, frames: u64) -> Vec<u8> {
     let data = frames * 2;
     let mut b = Vec::with_capacity(44 + data as usize);
@@ -578,7 +578,7 @@ pub(super) fn plain_wav_bytes(rate: u32, frames: u64) -> Vec<u8> {
     b
 }
 
-/// 置き場の空きを `bytes` にする（空きを測る関数）。
+/// ストアの空きを `bytes` にする（空きを測る関数）。
 fn set_free(env: &Env, bytes: u64) {
     env.engine.set_free_space(Some(
         Arc::new(move |_: &Path| Some(bytes)) as Arc<crate::library::upgrade::FreeSpaceFn>
@@ -616,7 +616,7 @@ fn long_flac_opens_from_a_work_file_and_closing_removes_it() {
         assert_eq!(
             info.decoded.as_ref(),
             Some(&stamp),
-            "記録は流れのダイジェストから"
+            "記録はストリームのダイジェストから"
         );
         assert_eq!(info.work.as_ref().unwrap().path(), made[0]);
         assert_eq!(
@@ -641,7 +641,7 @@ fn long_flac_opens_from_a_work_file_and_closing_removes_it() {
     );
     assert_eq!(whole_env.engine.work_pcm().usage().0, 0);
 
-    // 手の表示は全体の描画と同じ
+    // 編集操作の表示は全体の描画と同じ
     let out = env.step(
         &s,
         vec![add(0, "audio.gain", json!({ "db": -3.0 }))],
@@ -665,7 +665,7 @@ fn long_flac_opens_from_a_work_file_and_closing_removes_it() {
     assert_eq!((u.reserved, u.interactive, u.standing), (0, 0, 0));
 }
 
-/// A15：作る間の予算が空いていなければ、待たずに Busy で断る（作業用のファイル・取り置きを残さない）。空けば開ける。
+/// A15：作る間の予算が空いていなければ、待たずに Busy で拒否する（作業用のファイル・予約枠を残さない）。空けば開ける。
 #[test]
 fn work_file_is_refused_when_the_budget_is_busy() {
     let env = Env::with(Arc::new(Budgeted(SMALL)));
@@ -673,7 +673,7 @@ fn work_file_is_refused_when_the_budget_is_busy() {
     let id = add_audio(&env.lib, &flac, "flac");
     let dir = env.engine.work_pcm().dir().to_path_buf();
     let budget = env.engine.runtime().unwrap().budget().clone();
-    // 形を読む分（数 MiB）は空いているが、流して書く分（窓・デコーダ・ダイジェスト・書き手）は空いていない
+    // 形の読み取りに必要な量（数 MiB）は空いているが、ストリーミングで書き込みに必要な量（窓・デコーダ・ダイジェスト・ライター）は空いていない
     let held = budget
         .try_acquire(SMALL - (6 << 20), kura_engine::budget::Class::Interactive)
         .unwrap()
@@ -694,8 +694,8 @@ fn work_file_is_refused_when_the_budget_is_busy() {
     );
     assert!(files(&dir).is_empty(), "{:?}", files(&dir));
     let u = env.usage();
-    assert_eq!(u.reserved, 0, "断ったら取り置きを残さない");
-    assert_eq!(u.interactive, held.bytes(), "作る分を返した");
+    assert_eq!(u.reserved, 0, "拒否したら予約枠を残さない");
+    assert_eq!(u.interactive, held.bytes(), "作成に必要な量を返した");
     assert!(env.engine.current_editor().is_none());
     drop(held);
     let opened = env.open(id);
@@ -703,7 +703,7 @@ fn work_file_is_refused_when_the_budget_is_busy() {
     assert_eq!(files(&dir).len(), 1);
 }
 
-/// 置き場に書きかけ（.part）が現れたら中止を頼む見張り（読みの途中で止める）。
+/// ストアに書きかけ（.part）が現れたら中止を要求する監視（読みの途中で止める）。
 struct CancelWhenWriting(PathBuf);
 
 impl Monitor for CancelWhenWriting {
@@ -714,7 +714,7 @@ impl Monitor for CancelWhenWriting {
     }
 }
 
-/// A15：作っている途中の中止は Canceled で、書きかけを残さない（作業用のファイルの口で決まった形に止める）。エディタでは
+/// A15：作っている途中の中止は Canceled で、書きかけを残さない（作業用のファイルの API で決まった形に止める）。エディタでは
 /// 閉じると止まる。
 #[test]
 fn work_file_creation_stops_on_cancel() {
@@ -782,7 +782,7 @@ fn work_file_creation_stops_on_cancel() {
     let u = env.usage();
     assert_eq!((u.reserved, u.interactive, u.standing), (0, 0, 0));
 
-    // 開く途中の中止の口（フロントが「開いています…」の間に閉じたとき。セッションはまだ分からない）でも同じに止まる
+    // 開く途中の中止の API（フロントが「開いています…」の間に閉じたとき。セッションはまだ分からない）でも同じに止まる
     let r = open_and_cancel_while_writing(&env, id, id);
     assert!(matches!(r, Err(EditorError::Canceled)), "{:?}", r.err());
     assert!(files(&dir).is_empty(), "{:?}", files(&dir));
@@ -792,7 +792,7 @@ fn work_file_creation_stops_on_cancel() {
     assert_eq!((u.reserved, u.interactive, u.standing), (0, 0, 0));
 }
 
-/// 置き場に書きかけ（.part）が現れるまで待つ。
+/// ストアに書きかけ（.part）が現れるまで待つ。
 fn wait_for_part(dir: &Path) {
     let started = std::time::Instant::now();
     while !files(dir)
@@ -808,8 +808,8 @@ fn wait_for_part(dir: &Path) {
 }
 
 /// 段 7：試聴の `/pcm` の作業用のファイル作り（直接読めない形式の長い音声）は、ライブラリを閉じると止まる（ライブラリの
-/// 開いている間だけ有効な中止の印。`LibrarySession::close` が最初に立てる。エディタの開く途中の中止とは別の道）。応えは
-/// 中止（409）で、書きかけ（.part）・作業用のファイル・覚えたもの・予算の確保を残さない。閉じたあとに届いた要求は読まずに
+/// 開いている間だけ有効な中止のフラグ。`LibrarySession::close` が最初に立てる。エディタの開く途中の中止とは別の経路）。応答は
+/// 中止（409）で、書きかけ（.part）・作業用のファイル・保持したもの・予算の確保を残さない。閉じたあとに届いた要求は読まずに
 /// 中止。閉じていなければ今どおり作れる。
 #[test]
 fn pcm_work_file_creation_stops_when_the_library_closes() {
@@ -854,7 +854,7 @@ fn pcm_work_file_creation_stops_when_the_library_closes() {
     assert!(files(&pcm_dir).is_empty(), "{:?}", files(&pcm_dir));
     assert_eq!(engine.work_pcm().usage().0, 0);
     assert!(engine.pcm_cache().cached().is_none());
-    assert_eq!(engine.pcm_cache().decodes(), decodes, "覚えていない");
+    assert_eq!(engine.pcm_cache().decodes(), decodes, "保持していない");
     let u = engine.runtime().unwrap().budget().usage().unwrap();
     assert_eq!((u.reserved, u.interactive, u.standing), (0, 0, 0));
 
@@ -866,7 +866,7 @@ fn pcm_work_file_creation_stops_when_the_library_closes() {
 }
 
 /// 別のスレッドで `item_id` を開き、作業用のファイルの書きかけ（.part）が現れたら、まず別のアイテム（`item_id + 1000`）を、
-/// 次に `cancel` を開く途中の中止の口で止める。別のアイテムを指したときは何もしないこと（偽が返る）を確かめ、`cancel` を
+/// 次に `cancel` を開く途中の中止の API で止める。別のアイテムを指したときは何もしないこと（偽が返る）を確認し、`cancel` を
 /// 止めたかと `open` の結果を返す。
 fn open_and_cancel_while_writing(
     env: &Env,
@@ -915,7 +915,7 @@ fn open_and_cancel_while_writing(
     })
 }
 
-/// A15：開く途中の中止の口は、そのアイテムを開いている途中のエディタだけを止める。開き終えたエディタ・別のアイテムには
+/// A15：開く途中の中止の API は、そのアイテムを開いている途中のエディタだけを止める。開き終えたエディタ・別のアイテムには
 /// 何もしない（`edit_close` と同じく、閉じる操作が遅れて届いても次に開いたものを壊さない）。
 #[test]
 fn cancel_open_leaves_opened_editors_and_other_items_alone() {
@@ -947,7 +947,7 @@ fn cancel_open_leaves_opened_editors_and_other_items_alone() {
 }
 
 /// 試聴の `/pcm`：長い FLAC は作業用のファイルから読み、応答は丸ごと読んだものとバイト列まで同じ（M11 の値・kura チャンク）。
-/// エディタとは同じ鍵のファイルを使い回し（どちらが先でも作り直さない）、どちらも手放すと消える。
+/// エディタとは同じキーのファイルを使い回し（どちらが先でも作り直さない）、どちらも手放すと消える。
 #[test]
 fn pcm_reads_long_flac_from_the_work_file_shared_with_the_editor() {
     let env = Env::with(Arc::new(Budgeted(SMALL)));
@@ -988,7 +988,7 @@ fn pcm_reads_long_flac_from_the_work_file_shared_with_the_editor() {
     assert_eq!(big.engine.work_pcm().usage().0, 0, "丸ごと読んだ");
     assert!(big.engine.pcm_cache().work().is_none());
 
-    // エディタは試聴が作ったファイルを使い回す（試聴の置き場を空にしても消さない）
+    // エディタは試聴が作ったファイルを使い回す（試聴のストアを空にしても消さない）
     let opened = env.open(id);
     assert!(opened.source.audio.clone().unwrap().lazy);
     assert!(env.engine.pcm_cache().cached().is_none());
@@ -1013,9 +1013,9 @@ fn pcm_reads_long_flac_from_the_work_file_shared_with_the_editor() {
     assert_eq!(env.usage().interactive, 0);
 }
 
-/// 段 4B の検証の直し 2：直接読めない形式（形を読むのにファイル全体・埋め込みの画像を読む段がある）は、遅延で開けるかを
-/// 確かめるために予算の外で形を読まない。エディタを開くときの形の読みはどれも、その段の見積もり（ここではファイルの長さ）を
-/// 対話の枠で確保している間に起き、空いていなければ形を読む前に Busy で断る。
+/// 段 4B の検証後の修正 2：直接読めない形式（形を読むのにファイル全体・埋め込みの画像を読む段がある）は、遅延で開けるかを
+/// 確認するために予算の外で形を読まない。エディタを開くときの形の読みはどれも、その段の見積もり（ここではファイルの長さ）を
+/// 対話の枠で確保している間に起き、空いていなければ形を読む前に Busy で拒否する。
 #[test]
 fn opening_reads_the_shape_only_inside_the_budget() {
     let log = ShapeLog::default();
@@ -1025,7 +1025,7 @@ fn opening_reads_the_shape_only_inside_the_budget() {
     let id = add_audio(&env.lib, &flac, "flac");
     let budget = env.engine.runtime().unwrap().budget().clone();
     log.attach(&budget);
-    // 形を読む分（ファイルの長さ）が空いていない：読む前に断る
+    // 形の読み取りに必要な量（ファイルの長さ）が空いていない：読む前に拒否する
     let held = budget
         .try_acquire(SMALL - len / 2, Class::Interactive)
         .unwrap()
@@ -1046,7 +1046,7 @@ fn opening_reads_the_shape_only_inside_the_budget() {
     );
     assert!(
         log.seen().is_empty(),
-        "断る前に形を読んだ：{:?}",
+        "拒否する前に形を読んだ：{:?}",
         log.seen()
     );
     assert!(env.engine.current_editor().is_none());
@@ -1062,7 +1062,7 @@ fn opening_reads_the_shape_only_inside_the_budget() {
     );
 }
 
-/// 段 7 の検証の直し：遅延の源で開けない WAV の変種（A-law など）の形を、遅延で開く道（`open_lazy`）で後ろの段に読ませない。
+/// 段 7 の検証後の修正：遅延のソースで開けない WAV の変種（A-law など）の形を、遅延で開く経路（`open_lazy`）で後ろの段に読ませない。
 /// 形の読みはどれも段ごとの確保の中で、空いていなければ読む前に Busy。
 #[test]
 fn wav_variant_opening_reads_the_shape_only_inside_the_budget() {
@@ -1084,14 +1084,14 @@ fn wav_variant_opening_reads_the_shape_only_inside_the_budget() {
     );
     assert!(
         log.seen().is_empty(),
-        "断る前に形を読んだ：{:?}",
+        "拒否する前に形を読んだ：{:?}",
         log.seen()
     );
     assert!(env.engine.current_editor().is_none());
     drop(held);
     let opened = env.open(id);
     let audio = opened.source.audio.unwrap();
-    assert!(!audio.lazy, "変種は遅延の源で開かない");
+    assert!(!audio.lazy, "変種は遅延のソースで開かない");
     assert_eq!(audio.decoder, "fake-at-dec/1");
     let seen = log.seen();
     assert!(!seen.is_empty());
@@ -1101,7 +1101,7 @@ fn wav_variant_opening_reads_the_shape_only_inside_the_budget() {
     );
 }
 
-/// 段 7 の検証の直し：WAV の変種の形の読み（ffmpeg の段なら全体をデコードして数える）は `editor.cancel` で止まる。
+/// 段 7 の検証後の修正：WAV の変種の形の読み（ffmpeg の段なら全体をデコードして数える）は `editor.cancel` で止まる。
 #[test]
 fn wav_variant_opening_stops_on_cancel() {
     let log = ShapeLog::default();
@@ -1115,7 +1115,7 @@ fn wav_variant_opening_stops_on_cancel() {
         opening.join().unwrap()
     });
     assert!(matches!(err, EditorError::Canceled), "{err}");
-    assert!(!gate.gave_up(), "見張りを渡さずに形を読んだ");
+    assert!(!gate.gave_up(), "監視を渡さずに形を読んだ");
 }
 
 /// 開いた入力の値が、元を丸ごと読んだ値・記録と同じ（値のダイジェストと読んだデコーダ）。
@@ -1132,9 +1132,9 @@ fn assert_read_like_whole(env: &Env, opened: &crate::edit::editor::Opened, flac:
     );
 }
 
-/// 段 7（F15・docs の検証の直しの残り）：境以下の短い音声（アンカーなし）は、段ごとに確保して読んだ形を丸ごと読む今の道
+/// 段 7（F15・docs の検証後の修正の残り）：境以下の短い音声（アンカーなし）は、段ごとに確保して読んだ形を丸ごと読む今の経路
 /// （`editor::source::read`）に渡し、予算の外で形を読み直さない。形の読みはどれも確保の中（境の判定の段ごとの確保・丸ごと
-/// 読む段の確保の中の形の確かめ）。値・記録は丸ごと読んだものと同じ。
+/// 読む段の確保の中の形の確認）。値・記録は丸ごと読んだものと同じ。
 #[test]
 fn short_audio_reads_the_shape_only_inside_the_budget() {
     let log = ShapeLog::default();
@@ -1157,7 +1157,7 @@ fn short_audio_reads_the_shape_only_inside_the_budget() {
     assert_read_like_whole(&env, &opened, &flac);
 }
 
-/// 段 7：アンカーがあって遅延で使えない短い音声も、予算の外で元の形を読まない。丸ごと読む上限の確かめは、試す読み方の形
+/// 段 7：アンカーがあって遅延で使えない短い音声も、予算の外で元の形を読まない。丸ごと読む上限の確認は、試す読み方の形
 /// （アンカーの見出し・記録のデコーダで確保して読んだ形）で行い、元の形を先に読まない。アンカーが読めず記録のデコーダで
 /// 読み直すときは、その形の読みも確保の中で、空いていなければ形を読む前に Busy。値・記録は丸ごと読んだものと同じ。
 #[test]
@@ -1192,7 +1192,7 @@ fn anchored_audio_reads_the_shape_only_inside_the_budget() {
                 .unwrap()
                 .unwrap();
             std::fs::remove_file(env.lib.layout().content_path(&row.hash, &row.ext)).unwrap();
-            // 元の形を読む分（ファイルの長さ）が空いていない：読む前に断る
+            // 元の形の読み取りに必要な量（ファイルの長さ）が空いていない：読む前に拒否する
             log.clear();
             let held = budget
                 .try_acquire(SMALL - len / 2, Class::Interactive)
@@ -1205,7 +1205,7 @@ fn anchored_audio_reads_the_shape_only_inside_the_budget() {
             );
             assert!(
                 log.seen().is_empty(),
-                "断る前に形を読んだ：{:?}",
+                "拒否する前に形を読んだ：{:?}",
                 log.seen()
             );
             drop(held);
@@ -1226,7 +1226,7 @@ fn anchored_audio_reads_the_shape_only_inside_the_budget() {
     }
 }
 
-/// 段 4B の検証の直し 2：試聴の `/pcm` も、直接読めない形式は予算の外で形を読まない（境の判定・丸ごと読みに使う形は段ごとに
+/// 段 4B の検証後の修正 2：試聴の `/pcm` も、直接読めない形式は予算の外で形を読まない（境の判定・丸ごと読みに使う形は段ごとに
 /// 確保して読む）。空いていなければ、形を読む前に 503。短いもの（丸ごと読む）も同じ。
 #[test]
 fn pcm_reads_the_shape_only_inside_the_budget() {
@@ -1260,7 +1260,7 @@ fn pcm_reads_the_shape_only_inside_the_budget() {
         assert_eq!(err.status(), 503, "{err}");
         assert!(
             log.seen().is_empty(),
-            "断る前に形を読んだ：{:?}",
+            "拒否する前に形を読んだ：{:?}",
             log.seen()
         );
         drop(held);
@@ -1274,7 +1274,7 @@ fn pcm_reads_the_shape_only_inside_the_budget() {
     }
 }
 
-/// 段 7 の検証の直し：試聴の `/pcm` も、WAV の変種の形を源で開く道（`source_of`）で後ろの段に読ませない。形の読みはどれも段ごとの
+/// 段 7 の検証後の修正：試聴の `/pcm` も、WAV の変種の形をソースで開く経路（`source_of`）で後ろの段に読ませない。形の読みはどれも段ごとの
 /// 確保の中で、空いていなければ読む前に 503。
 #[test]
 fn pcm_wav_variant_reads_the_shape_only_inside_the_budget() {
@@ -1297,7 +1297,7 @@ fn pcm_wav_variant_reads_the_shape_only_inside_the_budget() {
     assert_eq!(err.status(), 503, "{err}");
     assert!(
         log.seen().is_empty(),
-        "断る前に形を読んだ：{:?}",
+        "拒否する前に形を読んだ：{:?}",
         log.seen()
     );
     drop(held);
@@ -1310,7 +1310,7 @@ fn pcm_wav_variant_reads_the_shape_only_inside_the_budget() {
     );
 }
 
-/// 段 7 の検証の直し：試聴の `/pcm` の WAV の変種の形の読みは、ライブラリを閉じる印で止まり 409（ADR-185）。
+/// 段 7 の検証後の修正：試聴の `/pcm` の WAV の変種の形の読みは、ライブラリを閉じるフラグで止まり 409（ADR-185）。
 #[test]
 fn pcm_wav_variant_stops_when_the_library_closes() {
     use crate::asset::pcm::{PcmError, serve};
@@ -1331,11 +1331,11 @@ fn pcm_wav_variant_stops_when_the_library_closes() {
     });
     assert!(matches!(err, PcmError::Canceled), "{err}");
     assert_eq!(err.status(), 409);
-    assert!(!gate.gave_up(), "見張りを渡さずに形を読んだ");
+    assert!(!gate.gave_up(), "監視を渡さずに形を読んだ");
 }
 
-/// 段 4B の検証の直し 3：試聴の `/pcm` で作業用のファイルを作れない（ディスクの空きが足りない）とき、丸ごと読む見積もりが
-/// 丸ごと読む上限を超えれば 507（「ディスクの空き容量が足りません…」）。作業用のファイル・覚えたもの・予算を残さない。
+/// 段 4B の検証後の修正 3：試聴の `/pcm` で作業用のファイルを作れない（ディスクの空きが足りない）とき、丸ごと読む見積もりが
+/// 丸ごと読む上限を超えれば 507（「ディスクの空き容量が足りません…」）。作業用のファイル・保持したもの・予算を残さない。
 #[test]
 fn pcm_without_disk_space_is_507_when_it_cannot_read_whole() {
     let env = Env::with(Arc::new(Budgeted(SMALL)));
@@ -1358,7 +1358,7 @@ fn pcm_without_disk_space_is_507_when_it_cannot_read_whole() {
     assert_eq!(env.usage().interactive, 0);
 }
 
-/// 段 4B の検証の直し 3：試聴の `/pcm` で作業用のファイルを作れない（ディスクの空きが足りない）とき、丸ごと読む見積もりが
+/// 段 4B の検証後の修正 3：試聴の `/pcm` で作業用のファイルを作れない（ディスクの空きが足りない）とき、丸ごと読む見積もりが
 /// 丸ごと読む上限に収まり、対話の枠で今すぐ確保できれば、M11 の丸ごと読みに落として鳴らす（応答は空きのあるライブラリの
 /// 作業用のファイルからのものとバイト列まで同じ）。確保できなければ 507。
 #[test]
@@ -1395,7 +1395,7 @@ fn pcm_without_disk_space_falls_back_to_the_whole_read() {
     let src = crate::serve::pcm_source(env.lib.layout(), &hash).unwrap();
     let root = env.lib.layout().root().to_path_buf();
     let serve = |a: u64, b: u64| crate::asset::pcm::serve(&env.engine, &root, &hash, &src, a, b);
-    // 丸ごと読む分が空いていない：507（作業用のファイル・覚えたものを残さない）
+    // 丸ごと読み取りに必要な量が空いていない：507（作業用のファイル・保持したものを残さない）
     let rt = env.engine.runtime().unwrap().clone();
     let held = rt
         .budget()
@@ -1417,12 +1417,12 @@ fn pcm_without_disk_space_falls_back_to_the_whole_read() {
     assert_eq!(
         env.usage().interactive,
         frames * 4,
-        "覚えている値の分だけを持ち続ける"
+        "保持している値の範囲だけを持ち続ける"
     );
 }
 
-/// 段 4B の検証の直し 5：エディタを開く間に握る試聴の作業用のファイルは、同じ元のものだけ。別の元 X を試聴していたら、Y を
-/// 開くときに X のファイルを手放してから Y の作業用のファイルを作る（Y の空きを確かめる時点で X のファイルはもうない）。
+/// 段 4B の検証後の修正 5：エディタを開く間に保持する試聴の作業用のファイルは、同じ元のものだけ。別の元 X を試聴していたら、Y を
+/// 開くときに X のファイルを手放してから Y の作業用のファイルを作る（Y の空きを確認する時点で X のファイルはもうない）。
 #[test]
 fn opening_another_item_releases_the_auditioned_work_file_first() {
     let env = Env::with(Arc::new(Budgeted(SMALL)));
@@ -1437,7 +1437,7 @@ fn opening_another_item_releases_the_auditioned_work_file_first() {
     let made = files(&dir);
     assert_eq!(made.len(), 1, "{made:?}");
     let x_path = made[0].clone();
-    // 空きを測るたびに、X のファイルが残っているかを記す（空きは測れないことにして確かめを通す）
+    // 空きを測るたびに、X のファイルが残っているかを記す（空きは測れないことにして確認を通す）
     let seen: Arc<Mutex<Vec<bool>>> = Arc::default();
     let (s, xp) = (seen.clone(), x_path.clone());
     env.engine.set_free_space(Some(Arc::new(move |_: &Path| {
@@ -1449,16 +1449,16 @@ fn opening_another_item_releases_the_auditioned_work_file_first() {
     assert_eq!(
         *seen.lock().unwrap(),
         vec![false],
-        "Y の空きを確かめるときに X の作業用のファイルが残っていた"
+        "Y の空きを確認するときに X の作業用のファイルが残っていた"
     );
     assert!(!x_path.exists());
-    assert_eq!(files(&dir).len(), 1, "Y の分だけ");
+    assert_eq!(files(&dir).len(), 1, "Y の範囲だけ");
     assert!(env.engine.pcm_cache().cached().is_none());
 }
 
-/// 段 4B の検証の直し 4：置き場そのものの誤り（作る前の空きの確かめ）は `Core(NoSpace)` で、作業用のファイル・取り置きを
-/// 残さず、エディタも残らない。元を読む側の Io（デコーダが返したもの）は、書き手の誤りと違って「元を読めません」（Failed）の
-/// まま（書き手の Io の写しは `source::tests::write_errors_are_kept_apart_from_read_errors`）。
+/// 段 4B の検証後の修正 4：ストアそのもののエラー（作る前の空きの確認）は `Core(NoSpace)` で、作業用のファイル・予約枠を
+/// 残さず、エディタも残らない。元を読む側の Io（デコーダが返したもの）は、ライターのエラーと違って「元を読めません」（Failed）の
+/// まま（ライターの Io のコピーは `source::tests::write_errors_are_kept_apart_from_read_errors`）。
 #[test]
 fn work_file_errors_keep_their_kind() {
     let flac = long_flac(40 * C);
@@ -1507,12 +1507,12 @@ fn refuse_b() -> EngineError {
     EngineError::Unsupported("段 B では読まない".into())
 }
 
-/// 形は固定の FLAC と同じに読み、流して読むと `refuse` で断る段。
+/// 形は固定の FLAC と同じに読み、ストリーミングで読むと `refuse` で拒否する段。
 fn refusing_flac(id: &'static str, refuse: fn() -> EngineError) -> Arc<dyn Decoder> {
     Arc::new(Stage::renamed(pinned_decoder("flac"), id, "flac").refusing(refuse))
 }
 
-/// 段 4B の検証の直し 6（#3・#10）：形を読めた段が流して読む途中で `Unsupported` を返したら、次の段で形を読み直し、その段の
+/// 段 4B の検証後の修正 6（#3・#10）：形を読めた段がストリーミングで読む途中で `Unsupported` を返したら、次の段で形を読み直し、その段の
 /// 見積もりで確保し直して作業用のファイルを作る。記録・値は丸ごと読み（`CodecSet::decode`。段の順で同じ後ろの段が読む）と
 /// 同じで、作り終えたら対話の確保は 0 に戻る。エディタも後ろの段の記録・指紋で開く。
 #[test]
@@ -1589,8 +1589,8 @@ fn a_stage_refusing_the_stream_falls_through_to_the_next_stage() {
     );
 }
 
-/// 段 4B の検証の直し 6（#3・#10）：どの段も流しを断る組では「元を読めません」（Failed）で断り、書きかけ・作業用のファイル・
-/// 取り置き・確保を残さず、エディタも残らない。断る段が 1 つならその段の誤り。2 つ以上なら最後に断った段の誤り（丸ごと
+/// 段 4B の検証後の修正 6（#3・#10）：どの段もストリーミングを拒否する組では「元を読めません」（Failed）で拒否し、書きかけ・作業用のファイル・
+/// 予約枠・確保を残さず、エディタも残らない。拒否する段が 1 つならその段のエラー。2 つ以上なら最後に拒否した段のエラー（丸ごと
 /// 読みの `decode_any`・段 2 の解析のジョブと同じ）。
 #[test]
 fn every_stage_refusing_the_stream_fails_without_leftovers() {
@@ -1623,8 +1623,8 @@ fn every_stage_refusing_the_stream_fails_without_leftovers() {
     }
 }
 
-/// 段 4B の検証の直し 6（#10）：流して読む段の道具がない（`CodecMissing`）ときは、次の段へ回さずに ToolMissing で断る（丸ごと
-/// 読みと同じ）。書きかけ・取り置き・確保を残さない。
+/// 段 4B の検証後の修正 6（#10）：ストリーミングで読む段のツールがない（`CodecMissing`）ときは、次の段へ回さずに ToolMissing で拒否する（丸ごと
+/// 読みと同じ）。書きかけ・予約枠・確保を残さない。
 #[test]
 fn a_missing_tool_is_reported_as_tool_missing() {
     let env = flac_env(SMALL, || {

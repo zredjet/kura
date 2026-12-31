@@ -397,7 +397,7 @@ pub(super) fn m24_transform_layered_doc(
 /// M24 段 7 共通：背景 `image.liquify`（`SparseDispField` `OpState`）＋画像レイヤー `image.transform`＋
 /// `image.warp`＋`SelectionTransform` を `EditorPath`＋`EngineRuntime` で開き、
 /// `AppendItems`（`push` / `reconstruct`）および `SetParam`（`corners`）描画後にクローズし、
-/// 予算使用量・取り置きとも 0 へ復帰する（`OpState` リーク 0）ことを検証する。
+/// 予算使用量・予約枠とも 0 へ復帰する（`OpState` リーク 0）ことを検証する。
 pub(super) fn run_m24_layered_editor_flow(
     rt: &kura_core::edit::EngineRuntime,
     bg_val: Value,
@@ -533,7 +533,7 @@ pub(super) fn run_m24_layered_editor_flow(
         })?;
         render_lv(&mut ed, &mut lease, &mut max_need, level)?;
 
-        // 4. 等倍（100% ズーム、段 0）表示も通して等倍 SparseDispField OpState の確保・解放を検証する
+        // 4. 等倍（100% ズーム、レベル 0）表示も通して等倍 SparseDispField OpState の確保・解放を検証する
         if level > 0 {
             render_lv(&mut ed, &mut lease, &mut max_need, 0)?;
         }
@@ -585,7 +585,7 @@ pub(super) fn m24_transform_small_smoke() {
     assert_eq!(used_after, 0, "エディタ終了後に予算使用量が戻っていません");
     assert_eq!(
         reserved_after, 0,
-        "エディタ終了後に取り置きが解放されていません"
+        "エディタ終了後に予約枠が解放されていません"
     );
 
     // 2. 通し保存経路（transform(expand) + warp(8×8) + liquify）
@@ -799,7 +799,7 @@ pub(super) fn m24_transform_child() {
 /// （`image.transform(expand)`＋`image.warp(8×8)`＋`image.liquify` 多ストローク）および
 /// 24MP レイヤーエディタ（背景 `image.liquify` `OpState`＋画像レイヤー `transform`＋`warp`＋`SelectionTransform`）
 /// の実測メモリフットプリントが 4 GiB 予算内かつ `見積もり × 1.25 + 4 MiB` 以下であり、
-/// クローズ後に予算使用量・取り置きとも 0 へ復帰し（`SparseDispField` リーク 0）、
+/// クローズ後に予算使用量・予約枠とも 0 へ復帰し（`SparseDispField` リーク 0）、
 /// 狭予算 128 MiB では落ちずに `EngineError::Limit` となることを検証する。
 /// `MallocSpaceEfficient=1 cargo test --release -p kura-devtools mem_smoke::tests::photo_24mp_m24_transform_stays_within_budget -- --ignored --nocapture`
 pub(super) fn photo_24mp_m24_transform_stays_within_budget() {
@@ -890,7 +890,7 @@ pub(super) fn photo_24mp_m24_transform_stays_within_budget() {
         let max_need = got["max_need"].as_u64().unwrap_or(0);
         let limit = bound(max_need);
         eprintln!(
-            "24MP 変形レイヤーエディタ（背景 liquify OpState＋画像レイヤー transform/warp＋SelectionTransform、予算 4 GiB）: 通し {:.1} MiB（基準 {:.1} MiB）・見積最大 {:.1} MiB・上限 {:.1} MiB・終了後使用/取り置き {}/{} B・{:.2} 秒",
+            "24MP 変形レイヤーエディタ（背景 liquify OpState＋画像レイヤー transform/warp＋SelectionTransform、予算 4 GiB）: 通し {:.1} MiB（基準 {:.1} MiB）・見積最大 {:.1} MiB・上限 {:.1} MiB・終了後使用/予約枠 {}/{} B・{:.2} 秒",
             mib(used),
             mib(base),
             mib(max_need),

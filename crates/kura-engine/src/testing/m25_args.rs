@@ -3,13 +3,13 @@
 //! `text.render → layer.effects`（`Dim::AtMost` `SpaceMap` 確定）を、構造化バイト列と生 JSON の両面から網羅検査する。
 //!
 //! 検査項目：
-//! - `text.render` v1：横／縦・点／箱・禁則・BiDi・負／正 `letterSpacing`・可変軸・主＋補助フォント・
+//! - `text.render` v1：横／縦・点／ボックス・禁則・BiDi・負／正 `letterSpacing`・可変軸・主＋補助フォント・
 //!   TTC `faceIndex`・塗り 4 種・縁取り 3 角・`scaleLevel`・空文字 `1×1` `Tile::Zero`・`text_layout_metrics` 寸法一致
 //! - `shape.render` v1：全 7 プリミティブ＋複合 3 次ベジェパス（`nonZero`/`evenOdd`）・**`shape_to_vector_path`
 //!   変換前後 1 ビット完全一致不変条件**・3 配置ストローク・奇数長／負オフセット破線・0 長さ退化・`scaleLevel`
 //! - `layer.effects` v1：4 効果 × 全 9 画素形式 × `260×260` 複数タイル境界・`Tile::Zero` 透過／不透過・
-//!   `Indexed8` `palette[0]` 透過／不透過・`render_area` E18 1 ビット一致＆`fallbacks == 0`（上流穴あきタイル鎖含む）・`previewPad`
-//! - `text.render → layer.effects` 鎖：`Dim::AtMost` 出力での `SpaceMap::Affine` 確定・`render_area` E18・`plan_level(1)/(2)`
+//!   `Indexed8` `palette[0]` 透過／不透過・`render_area` E18 1 ビット一致＆`fallbacks == 0`（上流穴あきタイルチェーン含む）・`previewPad`
+//! - `text.render → layer.effects` チェーン：`Dim::AtMost` 出力での `SpaceMap::Affine` 確定・`render_area` E18・`plan_level(1)/(2)`
 //! - 独立の凍結範囲検査（[`out_of_frozen_range`]：全 3 操作の未知キー・型・境界値・生 JSON インジェクションを含む）
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -79,13 +79,13 @@ const ALL_FORMATS: [PixelFormat; 9] = [
 /// `m25_args` の検査系統 4 種。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum M25Case {
-    /// `text.render` v1（横／縦・点／箱・禁則・BiDi・可変軸・補助フォント・塗り／縁取り・`scaleLevel`）。
+    /// `text.render` v1（横／縦・点／ボックス・禁則・BiDi・可変軸・補助フォント・塗り／縁取り・`scaleLevel`）。
     TextRender,
     /// `shape.render` v1（全 7 図形＋複合 3 次ベジェパス・`shape_to_vector_path` 1 ビット一致・3 配置線・破線）。
     ShapeRender,
     /// `layer.effects` v1（4 効果 × 全 9 形式 × `260×260` 複数タイル・`Tile::Zero`・E18 `fallbacks == 0`）。
     LayerEffects,
-    /// `text.render`／`shape.render` → `layer.effects` 連結鎖（`Dim::AtMost` `SpaceMap` 確定・`previewPad`・E18）。
+    /// `text.render`／`shape.render` → `layer.effects` 連結チェーン（`Dim::AtMost` `SpaceMap` 確定・`previewPad`・E18）。
     TextEffectsChain,
 }
 
@@ -2174,7 +2174,7 @@ fn run_effects_case(head: &M25ArgsHead, body: &[u8]) -> Result<M25Outcome, Engin
     Ok(M25Outcome::Passed)
 }
 
-// ── 系統 4：text.render / shape.render → layer.effects 連結鎖 ─────────────────
+// ── 系統 4：text.render / shape.render → layer.effects 連結チェーン ─────────────────
 
 fn run_chain_case(head: &M25ArgsHead, body: &[u8]) -> Result<M25Outcome, EngineError> {
     let engine = fuzz_engine()?;
@@ -2184,7 +2184,7 @@ fn run_chain_case(head: &M25ArgsHead, body: &[u8]) -> Result<M25Outcome, EngineE
             Err(_) => return Ok(M25Outcome::Refused),
         }
     } else {
-        // 連結鎖では少なくとも 1 効果を有効にしやすい構成を既定に、無効や範囲外も踏む
+        // 連結チェーンでは少なくとも 1 効果を有効にしやすい構成を既定に、無効や範囲外も踏む
         let mut h = *head;
         if h.aux0 == 0 {
             h.aux0 = 0x07;
@@ -2366,7 +2366,7 @@ fn run_chain_case(head: &M25ArgsHead, body: &[u8]) -> Result<M25Outcome, EngineE
                 src_im.px.height()
             )));
         }
-        // Dim::AtMost / Dim::Exact いずれの連結鎖でも layer.effects 出力の render_area が 1 ビット一致すること
+        // Dim::AtMost / Dim::Exact いずれの連結チェーンでも layer.effects 出力の render_area が 1 ビット一致すること
         verify_area_e18(
             &engine,
             &plan,
@@ -2449,7 +2449,7 @@ pub fn m25_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
         out
     };
 
-    // 1. text.render：横／縦・点／箱・BiDi・可変軸・補助フォント・TTC・WOFF1・空文字・拒否・生 JSON
+    // 1. text.render：横／縦・点／ボックス・BiDi・可変軸・補助フォント・TTC・WOFF1・空文字・拒否・生 JSON
     for k in 0..8u8 {
         seeds.push(pack(
             M25ArgsHead {
@@ -2571,7 +2571,7 @@ pub fn m25_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
         br#"{"stroke":{"enabled":true,"position":"outside","width":2,"color":[255,255,255,255],"opacity":90},"dropShadow":{"enabled":true,"offsetX":3,"offsetY":4,"blur":3,"spread":1,"color":[0,0,0,255],"opacity":75}}"#,
     ));
 
-    // 4. text/shape → layer.effects 連結鎖（Dim::AtMost SpaceMap 確定・previewPad・無効化・拒否・生 JSON）
+    // 4. text/shape → layer.effects 連結チェーン（Dim::AtMost SpaceMap 確定・previewPad・無効化・拒否・生 JSON）
     for k in 0..4u8 {
         seeds.push(pack(
             M25ArgsHead {
@@ -2585,7 +2585,7 @@ pub fn m25_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
             &[2, 240, 90, 13, 14, 2, 1, 75, 2, 1, 65, 65, 2, 1],
         ));
     }
-    // 連結鎖拒否種
+    // 連結チェーン拒否種
     seeds.push(pack(
         M25ArgsHead {
             case: M25Case::TextEffectsChain.code(),

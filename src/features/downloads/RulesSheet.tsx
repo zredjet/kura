@@ -41,7 +41,7 @@ function toDraft(rule: DownloadRuleDto): Draft {
   return { key: nextKey++, ...rule, args: joinArgs(rule.args) };
 }
 
-/** 取得の規則を編集するシート（名前・URL の正規表現・ツール・追加の引数）。保存で確かめる。 */
+/** 取得の規則を編集するシート（名前・URL の正規表現・ツール・追加の引数）。保存で確認する。 */
 export function RulesSheet({
   rules,
   onSave,

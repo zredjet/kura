@@ -1,23 +1,23 @@
 //! ラウドネスの計測（ITU-R BS.1770-4/-5）とトゥルーピーク（同 Annex 2）。正規化（`audio.normalize`）と、段 8 の解析
-//! （`audio.loudness`）が同じ関数を使う（E26）。式はここで凍結する（変えるなら使う操作の版を上げる）。
+//! （`audio.loudness`）が同じ関数を使う（E26）。式はここで凍結する（変えるなら使う操作のバージョンを上げる）。
 //!
 //! - K 特性：1 段目（頭部のシェルフ）→ 2 段目（RLB の高域通過）の 2 次の直接形 I を順に、状態は f64、0 から始める。
 //!   係数は libebur128 の式（アナログの原型を `tan` で事前に歪めた双一次変換）。2 段目の分子は、どのレートでも 48 kHz の
 //!   表（BS.1770 Table 2）と同じ周波数特性になるように `d(48 kHz) / d(fs)` を掛ける（libebur128 は掛けないので、
-//!   192 kHz で 0.03 dB ほど違う）。fs が 2·f0（3,363.9 Hz。整数のレートでは 3,363 Hz）以下では積分ラウドネスを計れない（NaN）。
-//! - ゲーティング：S = ⌊(fs + 5) / 10⌋ 標本（約 100 ms）ずつの二乗和を f64 で順に取り、ブロック j は区間 j〜j+3 の 4 つを
+//!   192 kHz で 0.03 dB ほど違う）。fs が 2·f0（3,363.9 Hz。整数のレートでは 3,363 Hz）以下では積分ラウドネスを計測できない（NaN）。
+//! - ゲーティング：S = ⌊(fs + 5) / 10⌋ サンプル（約 100 ms）ずつの二乗和を f64 で順に取り、ブロック j は区間 j〜j+3 の 4 つを
 //!   `((q0 + q1) + q2) + q3` の順に足して 4S で割る（400 ms、75% の重なり）。端数の区間は使わない。
 //!   ブロックのパワーはチャンネルの順に重みを掛けて足す。絶対ゲート −70 LKFS・相対ゲート −10 LU は、エネルギーで厳密な
 //!   「>」で比べる（BS.1770 の式 (7)）。平均はブロックの番号の順に足す。通るブロックがなければ −∞。
 //! - 重み：チャンネルの数から並びを決める（1：C、2：L・R、3：L・R・C、4：L・R・Ls・Rs、5：L・R・C・Ls・Rs、
 //!   6：L・R・C・LFE・Ls・Rs、8：L・R・C・LFE・後方 2・側方 2（Annex 3 で側方を 1.41）、ほか：先頭 3 つが 1、4 つ目が
-//!   LFE、5・6 つ目が 1.41、残りは計らない）。L・R・C は 1.0、Ls・Rs は 1.41、LFE は計らない。モノラルは重み 1。
+//!   LFE、5・6 つ目が 1.41、残りは計測しない）。L・R・C は 1.0、Ls・Rs は 1.41、LFE は計測しない。モノラルは重み 1。
 //! - トゥルーピーク：Annex 2 の 48 タップ（12 タップ × 4 相、係数は k/8192）で、どのレートでも 4 倍にして、
 //!   y[4m+q] = Σ_{r=0..11} T[r][q]·x[m−r]（f64、r の順）。入力の前後は 0 で、終わりも流し切る。各チャンネルの |y| の最大と
-//!   サンプルピークの大きいほう（表の補間点は標本の位置を通らないため）。
-//! - 標本に NaN・∞ があれば、どの値も NaN（計れない。IIR の状態が NaN のままになり、その後ろを黙って計らないのを防ぐ）。
+//!   サンプルピークの大きいほう（表の補間点はサンプルの位置を通らないため）。
+//! - サンプルに NaN・∞ があれば、どの値も NaN（計測できない。IIR の状態が NaN のままになり、その後ろを通知なしに計測しないのを防ぐ）。
 //! - 利得をかけたあとの積分ラウドネス（`Measured::integrated_at`）は、同じブロックのパワーに利得の 2 乗を掛けて、ゲートを
-//!   取り直して求める（K 特性は線形なので流し直さない）。絶対ゲートをまたぐブロックが入れ替わるので、利得の分だけ
+//!   取り直して求める（K 特性は線形なので流し直さない）。絶対ゲートをまたぐブロックが入れ替わるので、利得の範囲だけ
 //!   ずらした値にはならない。積分ラウドネスがちょうど目標になる利得（`Measured::gain_to`）は、ゲートを通る組ごとの
 //!   直線の区間を調べて厳密に解く（正規化が使う）。
 //! - 段 8 で足したもの（表示の `audio.loudness` だけが使う。正規化の値は変えない）：
@@ -29,10 +29,10 @@
 //!     （EBU の試験 1〜4 はどちらもちょうどの値）。
 //!   - 最大のモーメンタリ（400 ms のブロック）・最大の短期（3 秒）：ゲートなしのパワーの最大。
 //! - 速さ（段 8。値は段 6 とビット単位で同じ）：K 特性（チャンネルごとに直列）と、トゥルーピーク・サンプルピーク・有限の
-//!   確かめ（`SUM_BLOCK` ずつのブロック）を 1 つの `par_blocks` で計る。トゥルーピークは作業列に写してから足し、内側で
-//!   範囲を確かめない。段 6 の実装をテストの参照に残し、ビット一致を確かめる。
-//! - 窓の核（M13 段 1。値は同じ）：走査は窓を順に受ける `LoudnessScan`（K 特性の状態・区間のパワー・直前の 11 標本・ピークを
-//!   運ぶ）。`analyze`・`analyze_detailed` は値をチャンクの窓で流し、範囲の描画の流し解き（`audio.loudness_gating` の流れ）は
+//!   確認（`SUM_BLOCK` ずつのブロック）を 1 つの `par_blocks` で計測する。トゥルーピークは作業列に写像してから足し、内側で
+//!   範囲を確認しない。段 6 の実装をテストの参照に残し、ビット一致を確認する。
+//! - 窓のカーネル（M13 段 1。値は同じ）：走査は窓を順に受ける `LoudnessScan`（K 特性の状態・区間のパワー・直前の 11 サンプル・ピークを
+//!   運ぶ）。`analyze`・`analyze_detailed` は値をチャンクの窓でストリーミング、範囲の描画のストリーミング求解（`audio.loudness_gating` の流れ）は
 //!   計画のノードの出力を窓ごとに描いて流す。どの切り方でも同じ（`scan_by_windows_equals_the_reference`）。
 
 use crate::determinism::{SUM_BLOCK, par_blocks, sum_ordered};
@@ -44,11 +44,11 @@ use crate::value::Audio;
 /// 計測の結果。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Loudness {
-    /// 積分ラウドネス（LUFS）。ゲートを通るブロックがなければ −∞。計れない（レートが低い・NaN や ∞ の標本）なら NaN。
+    /// 積分ラウドネス（LUFS）。ゲートを通るブロックがなければ −∞。計測できない（レートが低い・NaN や ∞ のサンプル）なら NaN。
     pub integrated: f64,
-    /// サンプルピーク（dBFS）。無音なら −∞。NaN や ∞ の標本があれば NaN。
+    /// サンプルピーク（dBFS）。無音なら −∞。NaN や ∞ のサンプルがあれば NaN。
     pub sample_peak_db: f64,
-    /// トゥルーピーク（dBTP）。無音なら −∞。NaN や ∞ の標本があれば NaN。
+    /// トゥルーピーク（dBTP）。無音なら −∞。NaN や ∞ のサンプルがあれば NaN。
     pub true_peak_db: f64,
 }
 
@@ -71,18 +71,18 @@ pub struct Biquad {
     pub a: [f64; 2],
 }
 
-/// サンプルレート `fs` で積分ラウドネスを計れるか（K 特性を作れるか）。fs が 2·f0（3,363.9 Hz。整数のレートでは
-/// 3,363 Hz）以下では計れない。`k_filter` と、`audio.loudness_gating` の見積もり（計れなければブロック 0 個）が
+/// サンプルレート `fs` で積分ラウドネスを計測できるか（K 特性を作れるか）。fs が 2·f0（3,363.9 Hz。整数のレートでは
+/// 3,363 Hz）以下では計測できない。`k_filter` と、`audio.loudness_gating` の見積もり（計測できなければブロック 0 個）が
 /// 同じ境を使う。
 pub fn measurable_rate(fs: u32) -> bool {
     f64::from(fs) > 2.0 * SHELF_F0
 }
 
-/// サンプルレート `fs` の K 特性の 2 段の係数。計れないレート（`measurable_rate` が偽）は `Unsupported`。
+/// サンプルレート `fs` の K 特性の 2 段の係数。計測できないレート（`measurable_rate` が偽）は `Unsupported`。
 pub fn k_filter(fs: u32) -> Result<[Biquad; 2], EngineError> {
     if !measurable_rate(fs) {
         return Err(EngineError::Unsupported(format!(
-            "サンプルレート {fs} Hz ではラウドネスを計れません"
+            "サンプルレート {fs} Hz ではラウドネスを計測できません"
         )));
     }
     let fs = f64::from(fs);
@@ -112,7 +112,7 @@ pub fn k_filter(fs: u32) -> Result<[Biquad; 2], EngineError> {
     Ok([shelf, hp])
 }
 
-/// チャンネルの重み（0 は計らない）。並びはチャンネルの数で決める（モジュールの説明）。
+/// チャンネルの重み（0 は計測しない）。並びはチャンネルの数で決める（モジュールの説明）。
 pub fn weights(channels: usize) -> Vec<f64> {
     const SURROUND: f64 = 1.41;
     match channels {
@@ -148,10 +148,10 @@ const TRUE_PEAK: [[i32; 4]; 12] = [
     [-68, -155, -239, 14],
 ];
 
-/// 中止を確かめる間隔（標本）。
+/// 中止を確認する間隔（サンプル）。
 const CHECK_EVERY: usize = 1 << 16;
 
-/// トゥルーピークの係数（相 q・行 r）。値は `TRUE_PEAK[r][q] / 8192`（f64）。リミッターの検出と確かめて直す段
+/// トゥルーピークの係数（相 q・行 r）。値は `TRUE_PEAK[r][q] / 8192`（f64）。リミッターの検出と確認して修正する段
 /// （`audio::limiter`）も同じ係数を使う。
 pub fn true_peak_coefficients() -> [[f64; 12]; 4] {
     let mut c = [[0f64; 12]; 4];
@@ -175,15 +175,15 @@ fn to_db(linear: f64) -> f64 {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Measured {
     pub loudness: Loudness,
-    /// 重みを掛けて足したブロックのパワー（番号の順。計れなければ空）。
+    /// 重みを掛けて足したブロックのパワー（番号の順。計測できなければ空）。
     blocks: Vec<f64>,
-    /// 積分ラウドネスを計れるか（レートが計れる範囲で、標本がすべて有限）。
+    /// 積分ラウドネスを計測できるか（レートが計測できる範囲で、サンプルがすべて有限）。
     measurable: bool,
 }
 
 impl Measured {
     /// 利得 `gain_db`（dB）をかけた音声の積分ラウドネス（LUFS）。ブロックのパワーを 10^(gain/10) 倍してゲートを
-    /// 取り直す。計れなければ NaN、ゲートを通るブロックがなければ −∞。
+    /// 取り直す。計測できなければ NaN、ゲートを通るブロックがなければ −∞。
     pub fn integrated_at(&self, gain_db: f64) -> f64 {
         if !self.measurable {
             return f64::NAN;
@@ -196,7 +196,7 @@ impl Measured {
         integrated(&self.blocks, k)
     }
 
-    /// 利得をかけたあとの積分ラウドネスがちょうど `target`（LUFS）になる利得（dB）。ブロックがなければ（計れない・
+    /// 利得をかけたあとの積分ラウドネスがちょうど `target`（LUFS）になる利得（dB）。ブロックがなければ（計測できない・
     /// 無音・短い）None。
     ///
     /// 利得 g でブロック j が絶対ゲートを通るのは g > t_j = 10·log10(A / z_j) のとき（A は −70 LKFS のパワー）。
@@ -252,7 +252,7 @@ impl Measured {
             }
         }
         // 解があれば、解のうち |g| が最小（同じなら小さい g、それも同じなら先のもの）。解は近似にいつも勝ち、解どうしの
-        // 比べは g だけで決まるので、近似の候補を評価しなくても同じ答えになる（`integrated_at` は O(n) なので呼ばない）
+        // 比べは g だけで決まるので、近似の候補を評価しなくても同じ結果になる（`integrated_at` は O(n) なので呼ばない）
         let mut exact: Option<f64> = None;
         for &(g, is_exact) in &cands {
             if is_exact
@@ -281,14 +281,14 @@ impl Measured {
     }
 }
 
-/// 解析 `audio.loudness_gating`（正規化が申告して使う内部用の解析）の正規の形を作るための口。
+/// 解析 `audio.loudness_gating`（正規化が申告して使う内部用の解析）の正規の形を作るための API。
 impl Measured {
-    /// 重みを掛けて足したブロックのパワー（番号の順。計れなければ空）。
+    /// 重みを掛けて足したブロックのパワー（番号の順。計測できなければ空）。
     pub fn blocks(&self) -> &[f64] {
         &self.blocks
     }
 
-    /// 積分ラウドネスを計れるか（レートが計れる範囲で、標本がすべて有限）。
+    /// 積分ラウドネスを計測できるか（レートが計測できる範囲で、サンプルがすべて有限）。
     pub fn measurable(&self) -> bool {
         self.measurable
     }
@@ -305,7 +305,7 @@ impl Measured {
 
 /// ブロックのパワー（`k` 倍したもの）から積分ラウドネスを求める。
 fn integrated(z: &[f64], k: f64) -> f64 {
-    // しきい値はエネルギーで比べる（LUFS に直してから比べると、log10 の丸めで上下が食い違いうる）
+    // しきい値はエネルギーで比べる（LUFS に変換してから比べると、log10 の丸めで上下が食い違いうる）
     let abs_gate = math::pow(10.0, (-70.0 - OFFSET) / 10.0);
     let gated = |pass: &dyn Fn(f64) -> bool| -> (f64, usize) {
         let kept: Vec<f64> = z.iter().map(|p| p * k).filter(|p| pass(*p)).collect();
@@ -325,26 +325,26 @@ fn integrated(z: &[f64], k: f64) -> f64 {
     }
 }
 
-/// 積分ラウドネス・サンプルピーク・トゥルーピークを計る。
+/// 積分ラウドネス・サンプルピーク・トゥルーピークを計測する。
 pub fn measure(a: &Audio, mon: &dyn Monitor) -> Result<Loudness, EngineError> {
     Ok(analyze(a, mon)?.loudness)
 }
 
 /// 1 回の走査の結果。
 struct Pass {
-    /// チャンネルごとの K 特性の区間のパワー（重みが 0 のチャンネル・計れないレートは空）。
+    /// チャンネルごとの K 特性の区間のパワー（重みが 0 のチャンネル・計測できないレートは空）。
     segments: Vec<Vec<f64>>,
     /// サンプルピーク（線形）。
     sample_peak: f64,
     /// トゥルーピーク（線形。サンプルピークを含む）。
     true_peak: f64,
-    /// 標本がすべて有限か。
+    /// サンプルがすべて有限か。
     finite: bool,
     /// K 特性の係数（3,363 Hz 以下は None）。
     filter: Option<[Biquad; 2]>,
 }
 
-/// K 特性の状態（チャンネル 1 つ）：段ごとの x1・x2・y1・y2、区間の二乗和の途中、流した標本の数。
+/// K 特性の状態（チャンネル 1 つ）：段ごとの x1・x2・y1・y2、区間の二乗和の途中、流したサンプルの数。
 #[derive(Debug, Clone, Copy, Default)]
 struct KState {
     st: [[f64; 4]; 2],
@@ -352,7 +352,7 @@ struct KState {
     i: usize,
 }
 
-/// 1 つの仕事の結果（K 特性の区間のパワーか、トゥルーピークのブロック）。
+/// 1 つの処理の結果（K 特性の区間のパワーか、トゥルーピークのブロック）。
 enum Part {
     Segments(KState, Vec<f64>),
     Skip,
@@ -363,7 +363,7 @@ enum Part {
     },
 }
 
-/// K 特性を `x` に通して状態を進め、閉じた区間の二乗和を返す（端数の区間（`used` から先）は入れない）。標本を 1 本の列として
+/// K 特性を `x` に通して状態を進め、閉じた区間の二乗和を返す（端数の区間（`used` から先）は入れない）。サンプルを 1 本の列として
 /// 順に流したものと同じ演算を同じ順に行う（窓の切れ目で状態を運ぶ）。
 fn k_filter_run(
     filt: &[Biquad; 2],
@@ -404,9 +404,9 @@ fn k_filter_run(
 /// トゥルーピークの作業列 `w`（f64。w[k] = x[m0 + k − 11]）の、位置 m0 から w.len() − 11 個の出力の位置の
 /// トゥルーピーク（線形。サンプルピークを含む）とサンプルピーク（線形）。
 ///
-/// 式は段 6 のまま：y[4m+q] = Σ_{r=0..11} c[q][r]·x[m−r]（r の順に足す。範囲の外の x は 0）。作業列に写してから足すので、内側で
-/// 範囲を確かめない（範囲の外の項は ±0 を足すだけで、y は −0 にならない（+0 から始めて ±0 を足しても +0、打ち消し合っても
-/// +0）ので y のビットも同じ）。最大はどの順に取っても同じ（NaN のないとき。NaN があれば呼び手が値を捨てる）。
+/// 式は段 6 のまま：y[4m+q] = Σ_{r=0..11} c[q][r]·x[m−r]（r の順に足す。範囲の外の x は 0）。作業列に写像してから足すので、内側で
+/// 範囲を確認しない（範囲の外の項は ±0 を足すだけで、y は −0 にならない（+0 から始めて ±0 を足しても +0、打ち消し合っても
+/// +0）ので y のビットも同じ）。最大はどの順に取っても同じ（NaN のないとき。NaN があれば呼び出し側が値を捨てる）。
 fn true_peak_window(w: &[f64], coef: &[[f64; 12]; 4]) -> (f64, f64) {
     let (mut tp, mut sp) = (0f64, 0f64);
     for win in w.windows(12) {
@@ -414,15 +414,15 @@ fn true_peak_window(w: &[f64], coef: &[[f64; 12]; 4]) -> (f64, f64) {
             continue;
         };
         tp = math::max(tp, interpolated_peak(win, coef));
-        // 標本 x[m]（m ≥ len は詰めた 0 で、最大を変えない）
+        // サンプル x[m]（m ≥ len は詰めた 0 で、最大を変えない）
         sp = math::max(sp, win[11].abs());
     }
     (math::max(tp, sp), sp)
 }
 
 /// 補間の窓 1 つ（`win` は x[m − 11..=m]。`win[11]` が x[m]）の 4 相の補間の値 y[4m+q] = Σ_{r=0..11} c[q][r]·x[m−r]
-/// （r の順に足す）の絶対値の最大。ラウドネスのトゥルーピークと、リミッター（`audio::limiter`）の検出・確かめて直す段が
-/// 同じこの関数で計る（M18 段 3。式は段 6 のまま）。
+/// （r の順に足す）の絶対値の最大。ラウドネスのトゥルーピークと、リミッター（`audio::limiter`）の検出・確認して修正する段が
+/// 同じこの関数で計測する（M18 段 3。式は段 6 のまま）。
 #[inline]
 pub fn interpolated_peak(win: &[f64; 12], coef: &[[f64; 12]; 4]) -> f64 {
     let mut tp = 0f64;
@@ -437,10 +437,10 @@ pub fn interpolated_peak(win: &[f64; 12], coef: &[[f64; 12]; 4]) -> f64 {
     tp
 }
 
-/// ラウドネスの窓の核（M13 段 1）：音声を頭から順に窓（任意の長さ。実行器はチャンクに揃える）で受けて、全体を 1 度に
+/// ラウドネスの窓のカーネル（M13 段 1）：音声を先頭から順に窓（任意の長さ。実行器はチャンクに揃える）で受けて、全体を 1 度に
 /// 走査したもの（段 8 の `scan`）とビット単位で同じ結果を出す。持つ状態はチャンネルごとの K 特性の状態と区間のパワー・
-/// 直前の 11 標本（トゥルーピーク用）・ピークの最大・有限か。`analyze`・`analyze_detailed` と流し解き（`audio.loudness_gating`
-/// の流れ）が同じ核を通る。
+/// 直前の 11 サンプル（トゥルーピーク用）・ピークの最大・有限か。`analyze`・`analyze_detailed` とストリーミング求解（`audio.loudness_gating`
+/// の流れ）が同じカーネルを通る。
 pub struct LoudnessScan {
     rate: u32,
     channels: usize,
@@ -449,16 +449,16 @@ pub struct LoudnessScan {
     /// 長さが決まっているか（偽なら `frames` は上限で、`finish_at` が実際の長さを受ける）。
     exact: bool,
     filter: Option<[Biquad; 2]>,
-    /// 区間の標本の数 S。
+    /// 区間のサンプルの数 S。
     s: usize,
-    /// 区間に入れる標本の数（端数の区間を除く）。
+    /// 区間に入れるサンプルの数（端数の区間を除く）。
     used: usize,
-    /// チャンネルごとに K 特性を計るか（重みが 0 でなく、レートが計れる）。
+    /// チャンネルごとに K 特性を計測するか（重みが 0 でなく、レートが計測できる）。
     measured: Vec<bool>,
     coef: [[f64; 12]; 4],
     k: Vec<KState>,
     segments: Vec<Vec<f64>>,
-    /// チャンネルごとの直前の 11 標本（x[pos − 11..pos]。頭より前は 0）。
+    /// チャンネルごとの直前の 11 サンプル（x[pos − 11..pos]。先頭より前は 0）。
     tail: Vec<[f32; 11]>,
     pos: usize,
     sample_peak: f64,
@@ -474,7 +474,7 @@ impl LoudnessScan {
     }
 
     /// 長さが上限 `max_frames` しか分からない音声を受け始める（M13 段 2。長さの上限の形）。端数の区間は分からないので、
-    /// 区間に入れる標本の数の上限を置かず（閉じた区間だけを足すので、区間の列は長さを知って受けたものと同じ）、区間の列の
+    /// 区間に入れるサンプルの数の上限を置かず（閉じた区間だけを足すので、区間の列は長さを知って受けたものと同じ）、区間の列の
     /// 確保は上限で行う。終わりの長さは `finish_at`・`finish_detailed_at` に渡す。
     pub fn open(rate: u32, channels: usize, max_frames: u64) -> Result<Self, EngineError> {
         Self::start(rate, channels, max_frames, false)
@@ -528,8 +528,8 @@ impl LoudnessScan {
         })
     }
 
-    /// フレーム `start` からの全チャンネルの標本を受ける（頭から順・重ならず・全体の長さの中）。K 特性（チャンネルごとに
-    /// 直列）と、トゥルーピーク・サンプルピーク・有限の確かめ（`SUM_BLOCK` ずつのブロック）を 1 つの `par_blocks` で計る。
+    /// フレーム `start` からの全チャンネルのサンプルを受ける（先頭から順・重ならず・全体の長さの中）。K 特性（チャンネルごとに
+    /// 直列）と、トゥルーピーク・サンプルピーク・有限の確認（`SUM_BLOCK` ずつのブロック）を 1 つの `par_blocks` で計測する。
     pub fn feed(
         &mut self,
         start: u64,
@@ -560,7 +560,7 @@ impl LoudnessScan {
         let parts = par_blocks(tasks, mon, |t| {
             let (c, r) = (t / stride, t % stride);
             let x = planes.get(c).ok_or_else(|| {
-                EngineError::Internal("ラウドネスの仕事の番号が範囲の外です".into())
+                EngineError::Internal("ラウドネスの処理の番号が範囲の外です".into())
             })?;
             if r == 0 {
                 return match &this.filter {
@@ -571,7 +571,7 @@ impl LoudnessScan {
                     _ => Ok(Part::Skip),
                 };
             }
-            // 出力の位置 m ∈ [b0, b1)（窓の中の位置）。作業列は x[m0 − 11..m1)（窓より前は直前の 11 標本）
+            // 出力の位置 m ∈ [b0, b1)（窓の中の位置）。作業列は x[m0 − 11..m1)（窓より前は直前の 11 サンプル）
             let b0 = (r - 1) * SUM_BLOCK;
             let b1 = (b0 + SUM_BLOCK).min(n);
             let mut w: Vec<f64> = Vec::new();
@@ -613,7 +613,7 @@ impl LoudnessScan {
                 }
             }
         }
-        // 直前の 11 標本を新しくする
+        // 直前の 11 サンプルを新しくする
         for (tail, x) in self.tail.iter_mut().zip(planes) {
             let mut joined = [0f32; 22];
             joined[..11].copy_from_slice(tail);
@@ -625,7 +625,7 @@ impl LoudnessScan {
         Ok(())
     }
 
-    /// 全体（長さ `frames`）を受けたあと：出力の位置 m ∈ [len, len + 11) の流し切りを、直前の 11 標本と 0 で計る。受けた
+    /// 全体（長さ `frames`）を受けたあと：出力の位置 m ∈ [len, len + 11) の流し切りを、直前の 11 サンプルと 0 で計測する。受けた
     /// 長さが `frames` と違う・長さの決まった形で `frames` が全体と違う・上限の形で上限を超えるなら `Internal`。
     fn finish_pass(mut self, frames: u64) -> Result<(Pass, u32, usize, usize), EngineError> {
         let frames = usize::try_from(frames).unwrap_or(usize::MAX);
@@ -685,9 +685,9 @@ impl LoudnessScan {
     }
 }
 
-/// 値を流れの窓（`STREAM_CHUNKS` チャンク）で `LoudnessScan` に渡す（`analyze`・`analyze_detailed` の走査）。窓が大きいほど、
-/// K 特性（チャンネルごとに直列）の仕事とトゥルーピークのブロックの仕事が並んで、並列が効く（チャンク 1 つずつ渡すと、
-/// チャンクごとに K 特性を待つ）。チャンク 1 つの窓は写さずに渡す。
+/// 値をストリームの窓（`STREAM_CHUNKS` チャンク）で `LoudnessScan` に渡す（`analyze`・`analyze_detailed` の走査）。窓が大きいほど、
+/// K 特性（チャンネルごとに直列）の処理とトゥルーピークのブロックの処理が並んで、並列が効く（チャンク 1 つずつ渡すと、
+/// チャンクごとに K 特性を待つ）。チャンク 1 つのウインドウは写像せずに渡す。
 fn scan_value(a: &Audio, mon: &dyn Monitor) -> Result<LoudnessScan, EngineError> {
     let mut scan = LoudnessScan::new(a.rate(), a.channels(), a.frames() as u64)?;
     for (s, e) in crate::audio::stream::stream_windows(a.frames() as u64, None) {
@@ -712,7 +712,7 @@ fn scan_value(a: &Audio, mon: &dyn Monitor) -> Result<LoudnessScan, EngineError>
 }
 
 /// 区間のパワーから、`len_segments` 個の区間をつないだブロックのパワーを `hop` 区間ずつずらして求める
-/// （チャンネル c の区間を先頭から順に足し、ブロックの標本の数で割り、重み w_c を掛けてチャンネルの順に足す）。
+/// （チャンネル c の区間を先頭から順に足し、ブロックのサンプルの数で割り、重み w_c を掛けてチャンネルの順に足す）。
 /// 400 ms のブロック（4 区間）は `((q0 + q1) + q2) + q3` の順になる（段 6 の式）。端数の区間は使わない。
 fn joined_blocks(
     segments: &[Vec<f64>],
@@ -757,16 +757,16 @@ pub const SHORT_TERM_HOP: usize = 1;
 /// 短期ラウドネスのブロックの長さ（区間の数。3 秒）。
 pub const SHORT_TERM_SEGMENTS: usize = 30;
 
-/// 計測（`analyze` と同じ値）に、表示（`audio.loudness`）に使う短期ラウドネスのブロックのパワーと、計れない理由を
+/// 計測（`analyze` と同じ値）に、表示（`audio.loudness`）に使う短期ラウドネスのブロックのパワーと、計測できない理由を
 /// 添えたもの。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Detailed {
     /// `analyze` と同じ値（正規化が使う値。E26）。
     pub measured: Measured,
     /// 短期ラウドネス（3 秒）のブロックのパワー（区間 1 つずつずらす。重みを掛けてチャンネルの順に足したもの。
-    /// ゲートなし）。計れない・3 秒に満たないときは空。
+    /// ゲートなし）。計測できない・3 秒に満たないときは空。
     pub short_term: Vec<f64>,
-    /// 標本に NaN・∞ がある（どの値も計れない）。
+    /// サンプルに NaN・∞ がある（どの値も計測できない）。
     pub non_finite: bool,
 }
 
@@ -827,12 +827,12 @@ fn finish(
     })
 }
 
-/// 計る（`measure` と同じ値に、利得をかけたあとの積分ラウドネスを求めるためのブロックのパワーを添える）。
+/// 計測する（`measure` と同じ値に、利得をかけたあとの積分ラウドネスを求めるためのブロックのパワーを添える）。
 pub fn analyze(a: &Audio, mon: &dyn Monitor) -> Result<Measured, EngineError> {
     scan_value(a, mon)?.finish()
 }
 
-/// 計る（`analyze` と同じ値に、短期ラウドネスのブロックのパワー（10 Hz）を添える。`audio.loudness` が使う）。
+/// 計測する（`analyze` と同じ値に、短期ラウドネスのブロックのパワー（10 Hz）を添える。`audio.loudness` が使う）。
 pub fn analyze_detailed(a: &Audio, mon: &dyn Monitor) -> Result<Detailed, EngineError> {
     scan_value(a, mon)?.finish_detailed()
 }
@@ -943,7 +943,7 @@ mod tests {
         assert_eq!(silent.gain_to(-23.0), None);
     }
 
-    /// M13 の前の `gain_to`（候補ごとに近似なら `integrated_at` を評価して 1 つずつ比べる。O(n²)）。速い道の参照。
+    /// M13 の前の `gain_to`（候補ごとに近似なら `integrated_at` を評価して 1 つずつ比べる。O(n²)）。速い経路の参照。
     fn gain_to_quadratic_reference(m: &Measured, target: f64) -> Option<f64> {
         if !m.measurable {
             return None;
@@ -1012,9 +1012,9 @@ mod tests {
         best.map(|(g, _, _)| g)
     }
 
-    /// E19（M13 段 1）：`gain_to` の 2 段の求め方（解を先に、なければ近似を評価）は、旧い O(n²) の求め方とビット一致。
+    /// E19（M13 段 1）：`gain_to` の 2 段の求め方（解を先に、なければ近似を評価）は、以前の O(n²) の求め方とビット一致。
     /// ChaCha8 のランダムなブロックの列（同じ値の並び・0・絶対ゲートより小さい値・解のない並び）と、目標 −69〜0 と
-    /// 解のない目標（−70 以下・NaN）で照らす。
+    /// 解のない目標（−70 以下・NaN）で照合する。
     #[test]
     fn gain_to_matches_the_quadratic_reference() {
         use rand_chacha::rand_core::Rng;
@@ -1068,7 +1068,7 @@ mod tests {
                 }
             }
         }
-        // 解のある場合も、ない場合（近似の評価）も網に入っている
+        // 解のある場合も、ない場合（近似の評価）もテスト群に入っている
         assert!(
             seen_exact > 40 && seen_approx > 40,
             "{seen_exact} {seen_approx}"
@@ -1105,7 +1105,7 @@ mod tests {
         }
     }
 
-    // ---- 段 6 の実装（参照。段 8 で速くした `analyze` とのビット一致を確かめる。変えない） ----
+    // ---- 段 6 の実装（参照。段 8 で速くした `analyze` とのビット一致を確認する。変えない） ----
 
     fn true_peak_reference(x: &[f32]) -> f64 {
         let total = x.len() + 11;
@@ -1303,7 +1303,7 @@ mod tests {
         // 長め（ブロックが多い・ゲートをまたぐ）
         cases.push(program(48_000, 2, 48_000, 4_800, (-90.0, -10.0), 101));
         cases.push(program(44_100, 6, 30_000, 2_000, (-75.0, -20.0), 102));
-        // 大きな値（1 を超える）・無音・NaN・∞（ブロックの頭・境・終わり）
+        // 大きな値（1 を超える）・無音・NaN・∞（ブロックの先頭・境・終わり）
         cases.push(program(48_000, 2, 20_000, 3_000, (0.0, 30.0), 103));
         cases.push(
             Audio::new(
@@ -1362,7 +1362,7 @@ mod tests {
     }
 
     /// E39（M13 段 1）：`LoudnessScan` に窓（1・7・4,096・C・ランダムな切れ目）で渡した結果は、段 6 の実装（参照）と
-    /// ビット単位で同じ（短期のパワーも窓によらない）。順でない窓・長さの外・足りない窓は断る。
+    /// ビット単位で同じ（短期のパワーも窓によらない）。順でない窓・長さの外・足りない窓は拒否する。
     #[test]
     fn scan_by_windows_equals_the_reference() {
         use rand_chacha::rand_core::Rng;
@@ -1395,7 +1395,7 @@ mod tests {
                 let planes = a.to_planes().unwrap();
                 let n = a.frames();
                 for step in [1usize, 7, 4_096, c, 0] {
-                    // 細かい窓は短い音声だけ（窓ごとに並列の仕事を立てるので、デバッグのビルドで重い）
+                    // 細かい窓は短い音声だけ（窓ごとに並列の処理を立てるので、デバッグのビルドで重い）
                     if (step == 1 && n > 2_000) || (step == 7 && n > 20_000) {
                         continue;
                     }
@@ -1435,7 +1435,7 @@ mod tests {
         assert!(LoudnessScan::new(48_000, 0, 1).is_err());
     }
 
-    /// 理由のある値：NaN・∞ は `non_finite`、3,363 Hz 以下は計れない（ピークだけ）、3 秒に満たなければ短期は空。
+    /// 理由のある値：NaN・∞ は `non_finite`、3,363 Hz 以下は計測できない（ピークだけ）、3 秒に満たなければ短期は空。
     #[test]
     fn detailed_reports_short_term_blocks_and_reasons() {
         // 8 kHz（S = 800）：30 区間ちょうどで短期のブロック 1 つ、1 区間足すと 2 つ
@@ -1634,7 +1634,7 @@ mod tests {
     #[test]
     fn matches_ebur128_with_one_second_short_term() {
         use ebur128::{EbuR128, Mode};
-        // （レート, チャンネル数, 秒, 大きさを変える間隔, 大きさの範囲, 種）。6 チャンネルの並びは ebur128 の既定と同じ
+        // （レート, チャンネル数, 秒, 大きさを変える間隔, 大きさの範囲, シード）。6 チャンネルの並びは ebur128 の既定と同じ
         let cases = [
             (
                 48_000u32,
@@ -1653,7 +1653,7 @@ mod tests {
             .map(|&(rate, channels, secs, step, range, seed)| {
                 (
                     program(rate, channels, rate as usize * secs, step, range, seed),
-                    format!("{rate} Hz・{channels} ch・種 {seed}"),
+                    format!("{rate} Hz・{channels} ch・シード {seed}"),
                 )
             })
             .collect();
@@ -1680,7 +1680,7 @@ mod tests {
             for (a, ctx) in &inputs {
                 let (rate, channels) = (a.rate(), a.channels());
                 let (ours, ten_hz) = analyze_with_one_second_hop(a);
-                // トゥルーピークは照らさない（ebur128 は別の補間で、debug では遅い。Tech 3341 の試験は E19 で確かめる）
+                // トゥルーピークは照合しない（ebur128 は別の補間で、debug では遅い。Tech 3341 の試験は E19 で確認する）
                 let mode = Mode::I | Mode::LRA | Mode::SAMPLE_PEAK;
                 let mut e = EbuR128::new(channels as u32, rate, mode).unwrap();
                 let owned = a.to_planes().unwrap();
@@ -1717,7 +1717,7 @@ mod tests {
                 }
             }
         });
-        // 本番の口（10 Hz）も同じ走査
+        // 本番の API（10 Hz）も同じ走査
         let a = program(48_000, 1, 48_000 * 5, 4_800, (-30.0, -10.0), 16);
         let (ours, ten_hz) = analyze_with_one_second_hop(&a);
         let detailed = analyze_detailed(&a, &NoMonitor).unwrap();

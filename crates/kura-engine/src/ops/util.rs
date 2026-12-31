@@ -12,7 +12,7 @@ use crate::shape::{Dim, Shape};
 use crate::value::{Audio, Frame, Frames, Grid, Image, ImageMeta, Raster, Value};
 
 /// 格子の引数（`sprite.split_grid`・`meta.set_grid`）。JSON の形はメタデータの格子と同じだが、型を分けておく
-/// （メタデータの格子に項目を足しても、引数の形と版が変わらないように）。知らない項目は拒む。
+/// （メタデータの格子に項目を足しても、引数の形とバージョンが変わらないように）。未知の項目は拒否する。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GridParam {
@@ -69,22 +69,22 @@ pub fn warn_assumed_linear(cx: &mut ApplyCx<'_>, meta: &ImageMeta, param: Option
     }
 }
 
-/// 引数の誤り（種類を指定する。上限は `IssueCode::TooLarge`）。
+/// 引数のエラー（種類を指定する。上限は `IssueCode::TooLarge`）。
 pub fn param_issue(key: &str, code: IssueCode, message: impl Into<String>) -> Issues {
     Issues::one(Issue::error(code, message).param(key))
 }
 
-/// 引数の誤り（その引数の名前付き）。
+/// 引数のエラー（その引数の名前付き）。
 pub fn bad_param(key: &str, message: impl Into<String>) -> Issues {
     Issues::one(Issue::error(IssueCode::OutOfRange, message).param(key))
 }
 
-/// 入力の誤り。
+/// 入力のエラー。
 pub fn bad_input(message: impl Into<String>) -> Issues {
     Issues::one(Issue::error(IssueCode::BadInput, message))
 }
 
-/// 入力が画像であること（違えば内部の誤り。推論で種類を確かめてあるので、ここには来ない）。
+/// 入力が画像であること（違えば内部エラー。推論で種類を確認してあるので、ここには来ない）。
 pub fn image_of<'a>(v: &'a Value, op: &str) -> Result<&'a Arc<Image>, EngineError> {
     match v {
         Value::Image(img) => Ok(img),
@@ -94,7 +94,7 @@ pub fn image_of<'a>(v: &'a Value, op: &str) -> Result<&'a Arc<Image>, EngineErro
     }
 }
 
-/// 入力が音声であること（違えば内部の誤り。推論で種類を確かめてあるので、ここには来ない）。
+/// 入力が音声であること（違えば内部エラー。推論で種類を確認してあるので、ここには来ない）。
 pub fn audio_of<'a>(v: &'a Value, op: &str) -> Result<&'a Arc<Audio>, EngineError> {
     match v {
         Value::Audio(a) => Ok(a),
@@ -116,7 +116,7 @@ pub fn audio_shape(s: &Shape) -> Option<(u32, u16, Dim)> {
     }
 }
 
-/// フレームの数の引数の上限（2^40。読み込みで断り、後の計算であふれないようにする）。
+/// フレームの数の引数の上限（2^40。読み込みで拒否し、後の計算であふれないようにする）。
 pub const MAX_FRAME_PARAM: i64 = 1 << 40;
 
 /// 決まっている大きさ（どちらかが `AtMost` なら None）。
@@ -163,7 +163,7 @@ pub fn map_rasters(
             f(i, &frame.px)
         })?))),
         Value::Audio(_) | Value::Font(_) | Value::Lut(_) => Err(EngineError::Internal(
-            "画像・フレーム以外には画素の操作を当てられません".into(),
+            "画像・フレーム以外には画素の操作を適用できません".into(),
         )),
     }
 }

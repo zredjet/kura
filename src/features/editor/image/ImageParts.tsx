@@ -46,8 +46,8 @@ import { HistogramBox } from './widgets/HistogramBox';
 import { IMAGE_PARAM_FIELDS } from './widgets/ImageOpBody';
 
 /*
- * 画像エディタの殻に置く部品（design.md §3.1「画像エディタ」。M13 の段 6a で `Editor.tsx` から分けた）：
- * 上部中央の比較ホールドカプセル（M19 段 7・M21 案 1C で道具は左縦レール `ImageToolRail` へ移設）、
+ * 画像エディタのシェルに置く部品（design.md §3.1「画像エディタ」。M13 の段 6a で `Editor.tsx` から分けた）：
+ * 上部中央の比較ホールドカプセル（M19 段 7・M21 案 1C でツールは左縦レール `ImageToolRail` へ移設）、
  * 名前の下の一行、左下の座標・右下の倍率、右パネルの「操作」（案 A：上部出力ヒストグラム・プリセット・6 種専用部品・
  * 形式拡張バッジ）。キャンバスは `EditorCanvas`、下のカプセルは `ToolSettings`。
  */
@@ -139,7 +139,7 @@ function CompareHoldButton({
   );
 }
 
-/** 上部中央の比較ホールドカプセル（［元 \］・［操作の前 ⇧\］。M21 案 1C で道具は左縦レールへ移設）。 */
+/** 上部中央の比較ホールドカプセル（［元 \］・［操作の前 ⇧\］。M21 案 1C でツールは左縦レールへ移設）。 */
 export function ImageTools() {
   const crop = useImageStore((s) => s.crop);
   const freeTransform = useImageStore((s) => s.freeTransform);
@@ -200,7 +200,7 @@ export function ImageTools() {
   );
 }
 
-/** 「64 × 64 · PNG · Display P3」（「未保存」は名前の横の印）。 */
+/** 「64 × 64 · PNG · Display P3」（「未保存」は名前の横のマーク）。 */
 export function ImageMeta() {
   const view = useImageStore((s) => s.view);
   const source = useEditorStore((s) => s.source);

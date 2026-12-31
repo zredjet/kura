@@ -49,7 +49,7 @@ describe('progressView', () => {
     expect(progressView(job({ state: 'done', resultJson: result(3, 0, 0) })).detail).toBeNull();
   });
 
-  it('中身が違うので取り込まなかったもの（Aseprite でない .ase など。M11）は対象外として数える', () => {
+  it('内容が違うので取り込まなかったもの（Aseprite でない .ase など。M11）は対象外として数える', () => {
     const rejected = JSON.stringify({
       cursor: 0,
       total: 0,
@@ -156,7 +156,7 @@ describe('saveProgressView（保存のジョブのカプセル）', () => {
     });
   });
 
-  it('別名で保存は新しい名前、版に戻すは「戻す」の言葉', () => {
+  it('別名で保存は新しい名前、バージョンに戻すは「戻す」の言葉', () => {
     expect(saveProgressView(save({ mode: 'saveAs', newTitle: '夕方' })).title).toBe(
       '「夕方」を保存しています',
     );

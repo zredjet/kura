@@ -1,6 +1,6 @@
 //! 3D モデル（glb）の詳細検査と対話表示の上限（M29-3。OS 非依存・決定的）。
 //!
-//! - [`inspect_glb_details`] は JSON の塊だけからメッシュ・材質・アニメーション・拡張機能・対話表示の可否を返す
+//! - [`inspect_glb_details`] は JSON のチャンクだけからメッシュ・材質・アニメーション・拡張機能・対話表示の可否を返す
 //!   （BIN の復号・テクスチャ展開は行わない）。
 //! - [`INTERACTIVE_MODEL_LIMITS`] は `NFR-07`（メモリ 500 MiB 以内）向けに `ModelLimits::default()` より厳しく
 //!   制限した値で、超過時は [`super::build_interactive_mesh_pack`] が `EngineError::Limit`（HTTP 413）を返す。
@@ -233,7 +233,7 @@ fn collect_attribute_flags(root: &Root) -> Result<(bool, bool, bool), EngineErro
     Ok((has_normals, has_uvs, has_vertex_colors))
 }
 
-/// glb の JSON 塊から詳細情報（ジオメトリ統計・メッシュ/材質/アニメーション一覧・対話可否）を抽出する。
+/// glb の JSON チャンクから詳細情報（ジオメトリ統計・メッシュ/材質/アニメーション一覧・対話可否）を抽出する。
 pub fn inspect_glb_details(
     bytes: &[u8],
     limits: &ModelLimits,
@@ -241,7 +241,7 @@ pub fn inspect_glb_details(
     inspect_glb_details_with_source_len(bytes, bytes.len() as u64, limits)
 }
 
-/// JSON 塊だけを読み込んだときに、元のファイルサイズ `source_len` を用いて詳細情報を抽出する。
+/// JSON チャンクだけを読み込んだときに、元のファイルサイズ `source_len` を用いて詳細情報を抽出する。
 pub fn inspect_glb_details_with_source_len(
     bytes: &[u8],
     source_len: u64,

@@ -2,7 +2,7 @@
  * スペクトルの面を描く（M17 段 5。状態を持たない。docs/design.md「音声エディタのスペクトルとダイナミクス」）。
  *
  * 横は対数の周波数、縦は左にイコライザの ±dB、右にスペクトルの dBFS。アナライザは後（塗り＋縁）・前（実線）・最大の保持
- * （点線）を線の形で分ける（§7「色だけで状態を伝えない」）。イコライザの曲線・点は段 4 の手で重ねる（`eq`）。
+ * （点線）を線の形で分ける（§7「色だけで状態を伝えない」）。イコライザの曲線・点は段 4 の編集操作で重ねる（`eq`）。
  */
 
 import {
@@ -46,12 +46,12 @@ export const DEFAULT_SPECTRUM_COLORS: SpectrumColors = {
   pointLine: 'black',
 };
 
-/** イコライザの曲線と点（段 4 の手。なければ描かない）。 */
+/** イコライザの曲線と点（段 4 の編集操作。なければ描かない）。 */
 export interface SpectrumEq {
   /** 曲線の周波数（Hz。昇順）と合成の dB。 */
   freqs: readonly (number | null)[];
   total: readonly (number | null)[];
-  /** 選んだバンドの曲線と効く帯の塗り（dB）。 */
+  /** 選んだバンドの曲線と効く帯域の塗り（dB）。 */
   selected: readonly (number | null)[] | null;
   /** ポインタを載せたバンドの曲線（dB）。 */
   hovered: readonly (number | null)[] | null;
@@ -65,7 +65,7 @@ export interface SpectrumPoint {
   y: number;
   selected: boolean;
   enabled: boolean;
-  /** 選んだ点の Q の印（左右の x。なければ null）。 */
+  /** 選んだ点の Q のマーカー（左右の x。なければ null）。 */
   q: { left: number; right: number } | null;
   /**
    * ダイナミック EQ の range の輪（M18 段 5。点から「利得 ＋ range」まで縦に伸びる角の丸い輪郭の上下の y。選んだ・ポインタを
@@ -79,7 +79,7 @@ export interface SpectrumPoint {
 const RING_R = 8;
 const NOW_R = 3;
 
-/** 描く中身。座標は CSS px（`dpr` を掛けて描く）。 */
+/** 描く内容。座標は CSS px（`dpr` を掛けて描く）。 */
 export interface SpectrumScene {
   /** canvas の大きさ（装置の画素）。 */
   width: number;
@@ -92,16 +92,16 @@ export interface SpectrumScene {
   spec: DbRange;
   eq: DbRange;
   bands: readonly SpecBandEdge[];
-  /** 後・前・最大の保持（帯ごとの dB。傾きの補正を当てたもの。なければ null）。 */
+  /** 後・前・最大の保持（帯域ごとの dB。傾きの補正を適用したもの。なければ null）。 */
   post: Float32Array | null;
   pre: Float32Array | null;
   hold: Float32Array | null;
-  /** 後を薄く出す（ドラッグ中の古い後・平均を計っている間）。 */
+  /** 後を薄く出す（ドラッグ中の古い後・平均を計測している間）。 */
   dimPost: boolean;
   eqLayer: SpectrumEq | null;
   colors: SpectrumColors;
   font: string;
-  /** 山の印（面の中の CSS px。なければ null）。 */
+  /** ピークのマーカー（面の中の CSS px。なければ null）。 */
   peak: { x: number; y: number } | null;
 }
 
@@ -131,7 +131,7 @@ type Ctx = Pick<
   globalAlpha: number;
 };
 
-/** 帯ごとの値の折れ線（帯の中心の x。有限でない値は線を切る）。`close` なら下へ閉じて塗る形にする。 */
+/** 帯域ごとの値の折れ線（帯域の中心の x。有限でない値は線を切る）。`close` なら下へ閉じて塗る形にする。 */
 function bandPath(ctx: Ctx, s: SpectrumScene, values: Float32Array, close: boolean): boolean {
   const { x, y, w, h } = s.inner;
   let started = false;
@@ -266,7 +266,7 @@ export function drawSpectrum(ctx: Ctx, s: SpectrumScene): void {
     if (eq.selected && curvePath(ctx, s, eq.freqs, eq.selected)) {
       ctx.strokeStyle = c.band;
       ctx.stroke();
-      // 効く帯の塗り：0 dB の線との間
+      // 効く帯域の塗り：0 dB の線との間
       const zero = y + dbToY(0, s.eq, h);
       ctx.beginPath();
       let started = false;

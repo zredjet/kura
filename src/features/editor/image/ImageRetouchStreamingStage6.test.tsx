@@ -360,10 +360,10 @@ afterEach(async () => {
   await closeEditor();
 });
 
-// ===== 1. ストリーミング修正 5 種：単一 in-flight 合流・E21 チャンク境界・1 手確定 =====
+// ===== 1. ストリーミング修正 5 種：単一 in-flight 合流・E21 チャンク境界・1 操作確定 =====
 
 describe('M23 段 6：修正ストリーミング 5 種の単一 in-flight 合流・E21 境界・確定', () => {
-  it('指先（Smudge）：飛行中の複数 pointermove を 1 チャンクへ合流し、0 ダブ微小区間を挟んでも prevDab/carryRem を維持して commitPreview(step) で確定する', async () => {
+  it('指先（Smudge）：飛行中の複数 pointermove を 1 チャンクへ合ストリーミング、0 ダブ微小区間を挟んでも prevDab/carryRem を維持して commitPreview(step) で確定する', async () => {
     await openTestEditor();
     selectTool('smudge');
     useToolStore.setState({
@@ -486,7 +486,7 @@ describe('M23 段 6：修正ストリーミング 5 種の単一 in-flight 合�
     expect(useEditorStore.getState().pendingSteps).toBe(false);
   });
 
-  it('覆い焼き・焼き込み・スポンジ・ぼかし・シャープの全ストリーミング道具が正しい RetouchKind（prevDab なし）で送信・確定される', async () => {
+  it('覆い焼き・焼き込み・スポンジ・ぼかし・シャープの全ストリーミングツールが正しい RetouchKind（prevDab なし）で送信・確定される', async () => {
     await openTestEditor();
     render(<EditorCanvas />);
     const canvas = screen.getByRole('img') as HTMLCanvasElement;
@@ -734,7 +734,7 @@ describe('M23 段 6：streamGen 割り込み打切り＆0 汚染取消', () => {
     fireEvent.pointerMove(canvas, { pointerId: 1, ...clientForImage(60, 20) });
     fireEvent.pointerUp(canvas, { pointerId: 1, ...clientForImage(80, 20) });
     expect(useImageStore.getState().retouchStreaming).toBe(false);
-    // finishing 待機中のため、チャンク 1 完了前には [tail, commitPreview] を積まない！
+    // finishing 待機中のため、チャンク 1 完了前には [tail, commitPreview] を投入しない！
     expect(stepEdit).toHaveBeenCalledTimes(1);
 
     await act(async () => {
@@ -905,7 +905,7 @@ describe('M23 段 6：streamGen 割り込み打切り＆0 汚染取消', () => {
     });
   });
 
-  it('C2-1 回帰：1 筆目の finishing 待機中に素早く 2 筆目を開始してもバッチ混載・flyingSeq 上書きせず独立確定する', async () => {
+  it('C2-1 回帰：1 ストローク目の finishing 待機中に素早く 2 ストローク目を開始してもバッチ混載・flyingSeq 上書きせず独立確定する', async () => {
     await openTestEditor();
     selectTool('smudge');
     render(<EditorCanvas />);
@@ -922,20 +922,20 @@ describe('M23 段 6：streamGen 割り込み打切り＆0 汚染取消', () => {
       .mockReturnValueOnce(s2c1.promise)
       .mockReturnValueOnce(s2fin.promise);
 
-    // 1 筆目開始 → 移動 → チャンク 1 飛行中に pointerup（finishing 待機へ）
+    // 1 ストローク目開始 → 移動 → チャンク 1 飛行中に pointerup（finishing 待機へ）
     fireEvent.pointerDown(canvas, { pointerId: 1, button: 0, ...clientForImage(20, 20) });
     fireEvent.pointerMove(canvas, { pointerId: 1, ...clientForImage(50, 20) });
     fireEvent.pointerUp(canvas, { pointerId: 1, ...clientForImage(50, 20) });
     expect(stepEdit).toHaveBeenCalledTimes(1);
 
-    // 1 筆目のチャンク 1 がまだ飛行中のまま素早く 2 筆目を開始＆ドラッグ！
+    // 1 ストローク目のチャンク 1 がまだ飛行中のまま素早く 2 ストローク目を開始＆ドラッグ！
     fireEvent.pointerDown(canvas, { pointerId: 2, button: 0, ...clientForImage(120, 80) });
     fireEvent.pointerMove(canvas, { pointerId: 2, ...clientForImage(160, 80) });
     expect(useImageStore.getState().retouchStreaming).toBe(true);
-    // 1 筆目 finishing 中なので 2 筆目はまだ送出されず 1 筆目へ混載されない
+    // 1 ストローク目 finishing 中なので 2 ストローク目はまだ送出されず 1 ストローク目へ混載されない
     expect(stepEdit).toHaveBeenCalledTimes(1);
 
-    // 1 筆目チャンク 1 完了 → 1 筆目の [tail1, commitPreview] のみが独立要求として送られる
+    // 1 ストローク目チャンク 1 完了 → 1 ストローク目の [tail1, commitPreview] のみが独立要求として送られる
     await act(async () => {
       s1c1.resolve(makeStepResult({ status: { rev: 2, head: 1, provisional: true } }));
       await Promise.resolve();
@@ -952,7 +952,7 @@ describe('M23 段 6：streamGen 割り込み打切り＆0 汚染取消', () => {
       [50 * 256, 20 * 256],
     ]);
 
-    // 1 筆目 finish 完了 → ここで初めて 2 筆目初回チャンク（skipFirst: false）が送出される！
+    // 1 ストローク目 finish 完了 → ここで初めて 2 ストローク目初回チャンク（skipFirst: false）が送出される！
     await act(async () => {
       s1fin.resolve(makeStepResult({ status: { rev: 3, head: 3, provisional: false } }));
       await Promise.resolve();
@@ -969,7 +969,7 @@ describe('M23 段 6：streamGen 割り込み打切り＆0 汚染取消', () => {
       [160 * 256, 80 * 256],
     ]);
 
-    // 2 筆目 pointerup → s2c1 完了後に s2fin（commitPreview）で正常確定
+    // 2 ストローク目 pointerup → s2c1 完了後に s2fin（commitPreview）で正常確定
     fireEvent.pointerUp(canvas, { pointerId: 2, ...clientForImage(160, 80) });
     await act(async () => {
       s2c1.resolve(makeStepResult({ status: { rev: 4, head: 3, provisional: true } }));
@@ -1036,7 +1036,7 @@ describe('M23 段 6：streamGen 割り込み打切り＆0 汚染取消', () => {
     }
   });
 
-  it('R2-C1 回帰：finishingRetouch（!finishSent）中に startCrop や不透明度プレビュー（ctx.send）が呼ばれても sendStreamFinish より前へ割り込まず、1 筆目確定後に到着順で実行される', async () => {
+  it('R2-C1 回帰：finishingRetouch（!finishSent）中に startCrop や不透明度プレビュー（ctx.send）が呼ばれても sendStreamFinish より前へ割り込まず、1 ストローク目確定後に到着順で実行される', async () => {
     const layer = makeLayer(10, { kind: 'pixel', name: '画素 1', paintNode: 9, indexInChain: 0 });
     const tree = makeTree([layer]);
     const cropNode = makeNode(5, 'image.crop', {
@@ -1081,7 +1081,7 @@ describe('M23 段 6：streamGen 割り込み打切り＆0 汚染取消', () => {
       .mockReturnValueOnce(dBlend.promise)
       .mockReturnValueOnce(dCrop.promise);
 
-    // 1 筆目開始 → 移動 → チャンク 1 飛行中に pointerup（finishingRetouch, !finishSent）
+    // 1 ストローク目開始 → 移動 → チャンク 1 飛行中に pointerup（finishingRetouch, !finishSent）
     fireEvent.pointerDown(canvas, { pointerId: 1, button: 0, ...clientForImage(20, 20) });
     fireEvent.pointerMove(canvas, { pointerId: 1, ...clientForImage(60, 20) });
     fireEvent.pointerUp(canvas, { pointerId: 1, ...clientForImage(60, 20) });
@@ -1124,7 +1124,7 @@ describe('M23 段 6：streamGen 割り込み打切り＆0 汚染取消', () => {
     // チャンク 1 の provisional 応答で crop.bounds が切り抜き後サイズに誤確定していない
     expect(useImageStore.getState().crop?.bounds).toBeNull();
 
-    // 1 筆目 finish 完了 → 保留 FIFO の先頭（previewLayerBlend）が独立要求として送出される
+    // 1 ストローク目 finish 完了 → 保留 FIFO の先頭（previewLayerBlend）が独立要求として送出される
     await act(async () => {
       dFinish.resolve(
         makeStepResult({ doc, layers: tree, status: { rev: 3, head: 3, provisional: false } }),
@@ -1291,7 +1291,7 @@ describe('M23 段 6：streamGen 割り込み打切り＆0 汚染取消', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    // 未送出の cropPreview も cancelPreview も一切送られず、1 筆目の chunk + commitPreview の 2 回のみで完結
+    // 未送出の cropPreview も cancelPreview も一切送られず、1 ストローク目の chunk + commitPreview の 2 回のみで完結
     expect(stepEdit).toHaveBeenCalledTimes(2);
     expect(vi.mocked(stepEdit).mock.calls[1]![1]).toEqual([
       { type: 'commitPreview', mode: 'step' },
@@ -1326,7 +1326,7 @@ describe('M23 段 6：streamGen 割り込み打切り＆0 汚染取消', () => {
     const dAddAdj = deferred<EditStepResultDto>();
     vi.mocked(stepEdit).mockReturnValueOnce(dChunk1.promise).mockReturnValueOnce(dAddAdj.promise);
 
-    // 1 筆目 finishing 待機中に addAdjustmentLayer（selectCreated: true）を呼ぶ → 保留 FIFO へ入る
+    // 1 ストローク目 finishing 待機中に addAdjustmentLayer（selectCreated: true）を呼ぶ → 保留 FIFO へ入る
     expect(useEditorStore.getState().selected).toBeNull();
     fireEvent.pointerDown(canvas, { pointerId: 1, button: 0, ...clientForImage(20, 20) });
     fireEvent.pointerUp(canvas, { pointerId: 1, ...clientForImage(20, 20) });
@@ -1486,7 +1486,7 @@ describe('M23 段 6：streamGen 割り込み打切り＆0 汚染取消', () => {
     expect(useEditorStore.getState().pendingSteps).toBe(false);
   });
 
-  it('R2-M1 回帰（正常）：finishingRetouch 中の素早い 2 筆目タップとレイヤー可視切替（ctx.push）で 1 筆目・2 筆目とも消失せず到着順で確定される', async () => {
+  it('R2-M1 回帰（正常）：finishingRetouch 中の素早い 2 ストローク目タップとレイヤー可視切替（ctx.push）で 1 ストローク目・2 ストローク目とも消失せず到着順で確定される', async () => {
     const layer = makeLayer(10, { kind: 'pixel', name: '画素 1', paintNode: 9, indexInChain: 0 });
     const tree = makeTree([layer]);
     const doc: EditorDoc = {
@@ -1520,23 +1520,23 @@ describe('M23 段 6：streamGen 割り込み打切り＆0 汚染取消', () => {
       .mockReturnValueOnce(dStroke2.promise)
       .mockReturnValueOnce(dVisible.promise);
 
-    // 1 筆目：チャンク 1 飛行中に pointerup
+    // 1 ストローク目：チャンク 1 飛行中に pointerup
     fireEvent.pointerDown(canvas, { pointerId: 1, button: 0, ...clientForImage(20, 20) });
     fireEvent.pointerMove(canvas, { pointerId: 1, ...clientForImage(50, 20) });
     fireEvent.pointerUp(canvas, { pointerId: 1, ...clientForImage(50, 20) });
 
-    // 2 筆目：1 筆目 finishing 中に素早い単タップ完了 → 単一 paint として FIFO へ積まれる
+    // 2 ストローク目：1 ストローク目 finishing 中に素早い単タップ完了 → 単一 paint として FIFO へ投入される
     fireEvent.pointerDown(canvas, { pointerId: 2, button: 0, ...clientForImage(120, 80) });
     fireEvent.pointerUp(canvas, { pointerId: 2, ...clientForImage(120, 80) });
 
-    // 続けて ctx.push（setLayerVisible）を実行しても、pointerup 済み 1 筆目・2 筆目を破棄せず FIFO 末尾へ積まれる
+    // 続けて ctx.push（setLayerVisible）を実行しても、pointerup 済み 1 ストローク目・2 ストローク目を破棄せず FIFO 末尾へ投入される
     act(() => {
       setLayerVisible(10, false);
     });
     expect(useEditorStore.getState().pendingSteps).toBe(true);
     expect(stepEdit).toHaveBeenCalledTimes(1);
 
-    // 1) チャンク 1 完了 → 1 筆目の [tail1, commitPreview] を単独送出
+    // 1) チャンク 1 完了 → 1 ストローク目の [tail1, commitPreview] を単独送出
     await act(async () => {
       dChunk1.resolve(
         makeStepResult({ doc, layers: tree, status: { rev: 2, head: 1, provisional: true } }),
@@ -1550,7 +1550,7 @@ describe('M23 段 6：streamGen 割り込み打切り＆0 汚染取消', () => {
       'commitPreview',
     ]);
 
-    // 2) 1 筆目 finish 完了 → 2 筆目の単一 paint が単独送出される（サイレント消失しない！）
+    // 2) 1 ストローク目 finish 完了 → 2 ストローク目の単一 paint が単独送出される（サイレント消失しない！）
     await act(async () => {
       dFinish1.resolve(
         makeStepResult({ doc, layers: tree, status: { rev: 3, head: 3, provisional: false } }),
@@ -1566,7 +1566,7 @@ describe('M23 段 6：streamGen 割り込み打切り＆0 汚染取消', () => {
     expect(act2.skipFirst).toBe(false);
     expect(unpackFixedPoints(act2.points)).toEqual([[120 * 256, 80 * 256]]);
 
-    // 3) 2 筆目完了 → 最後に setLayerVisible(10, false) が送出される
+    // 3) 2 ストローク目完了 → 最後に setLayerVisible(10, false) が送出される
     await act(async () => {
       dStroke2.resolve(
         makeStepResult({ doc, layers: tree, status: { rev: 4, head: 4, provisional: false } }),
@@ -1639,7 +1639,7 @@ describe('M23 段 6：streamGen 割り込み打切り＆0 汚染取消', () => {
       .mockReturnValueOnce(dCancel.promise)
       .mockReturnValueOnce(dVisible.promise);
 
-    // 1 筆目：チャンク 1 完了 → finish 送出中（finishSent === true）
+    // 1 ストローク目：チャンク 1 完了 → finish 送出中（finishSent === true）
     fireEvent.pointerDown(canvas, { pointerId: 1, button: 0, ...clientForImage(20, 20) });
     fireEvent.pointerMove(canvas, { pointerId: 1, ...clientForImage(60, 20) });
     fireEvent.pointerUp(canvas, { pointerId: 1, ...clientForImage(60, 20) });
@@ -1758,7 +1758,7 @@ describe('M23 段 6：⌥+クリック ソース指定・aligned ON/OFF・ソー
     });
     expect(useImageStore.getState().sourcePickMode).toBe(false);
 
-    // 3b) 初筆を Escape 中断しても cloneSource.delta は未確定 null へ戻る（誤ロックしない）
+    // 3b) 最初のストロークを Escape 中断しても cloneSource.delta は未確定 null へ戻る（誤ロックしない）
     const dAbort = deferred<EditStepResultDto>();
     const dAbortCancel = deferred<EditStepResultDto>();
     vi.mocked(stepEdit)
@@ -1781,7 +1781,7 @@ describe('M23 段 6：⌥+クリック ソース指定・aligned ON/OFF・ソー
     });
     vi.mocked(stepEdit).mockClear();
 
-    // 4) aligned ON：1 筆目 (150, 120) で delta = S - D_0 = (-50, -40) 確定
+    // 4) aligned ON：1 ストローク目 (150, 120) で delta = S - D_0 = (-50, -40) 確定
     fireEvent.pointerDown(canvas, { pointerId: 3, button: 0, ...clientForImage(150, 120) });
     fireEvent.pointerUp(canvas, { pointerId: 3, ...clientForImage(150, 120) });
     await act(async () => {
@@ -1804,7 +1804,7 @@ describe('M23 段 6：⌥+クリック ソース指定・aligned ON/OFF・ソー
     expect(crosshairHover).toHaveAttribute('data-source-x', '130');
     expect(crosshairHover).toHaveAttribute('data-source-y', '100');
 
-    // 2 筆目 (200, 160)：aligned ON なので 1 筆目と同じ delta (-50, -40) を維持！
+    // 2 ストローク目 (200, 160)：aligned ON なので 1 ストローク目と同じ delta (-50, -40) を維持！
     vi.mocked(stepEdit).mockClear();
     fireEvent.pointerDown(canvas, { pointerId: 4, button: 0, ...clientForImage(200, 160) });
     fireEvent.pointerUp(canvas, { pointerId: 4, ...clientForImage(200, 160) });
@@ -2428,7 +2428,7 @@ describe('M23 段 6：右パネル「背景」行・ターゲットルーティ�
           status: { rev: 7, head: 7, provisional: false },
         }),
       );
-    // removeLayer 相当の応答（空のレイヤー木）を受け取る
+    // removeLayer 相当の応答（空のレイヤーツリー）を受け取る
     selectTool('smudge');
     fireEvent.pointerDown(canvas, { pointerId: 5, button: 0, ...clientForImage(60, 60) });
     fireEvent.pointerUp(canvas, { pointerId: 5, ...clientForImage(60, 60) });

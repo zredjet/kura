@@ -1,4 +1,4 @@
-//! `/edit` の音声の PCM（A7）：公開した rev の有効な区間は全体の描画と標本が同じで、kura チャンクのデコーダは
+//! `/edit` の音声の PCM（A7）：公開した rev の有効な区間は全体の描画とサンプルが同じで、kura チャンクのデコーダは
 //! `kura-edit/1:{samplesId}`。古い rev・無効な区間は 404、範囲の外は 416。元の PCM は元の値と同じ。
 
 use kura_engine::Graph;
@@ -17,7 +17,7 @@ pub(super) struct Wav {
     pub total: u64,
     pub looped: Option<(u64, u64)>,
     pub decoder: String,
-    /// チャンネルごとの標本（i16 は /32768）。
+    /// チャンネルごとのサンプル（i16 は /32768）。
     pub planes: Vec<Vec<f32>>,
 }
 
@@ -47,7 +47,7 @@ pub(super) fn parse_wav(b: &[u8]) -> Wav {
                 planes[i % channels].push(f32::from_le_bytes([s[0], s[1], s[2], s[3]]));
             }
         }
-        other => panic!("知らない形式 {other}"),
+        other => panic!("未知の形式 {other}"),
     }
     Wav {
         channels,
@@ -126,7 +126,7 @@ fn edit_pcm_matches_the_render() {
         );
         assert_eq!(w.planes, expected(&want, a, b), "[{a}, {b})");
     }
-    // 範囲の外は 416、知らないセッション・まだない rev は 404
+    // 範囲の外は 416、未知のセッション・まだない rev は 404
     assert!(matches!(
         serve_pcm(&env.engine, &s, info.rev, 0, frames + 1),
         Err(PcmError::OutOfRange { .. })
@@ -179,7 +179,7 @@ fn edit_pcm_matches_the_render() {
     ));
 }
 
-/// 長い音声：表示の値の有効なチャンクに覆われない区間は 404（頼んでから取る）。
+/// 長い音声：表示の値の有効なチャンクに覆われない区間は 404（要求してから取る）。
 #[test]
 fn edit_pcm_outside_the_drawn_spans_is_not_found() {
     let env = Env::new();
@@ -203,7 +203,7 @@ fn edit_pcm_outside_the_drawn_spans_is_not_found() {
         serve_pcm(&env.engine, &s, rev, 0, 1),
         Err(PcmError::NotFound)
     ));
-    // 元は遅延の源から読める（どこでも）
+    // 元は遅延のソースから読める（どこでも）
     let w = parse_wav(&serve_input_pcm(&env.engine, &s, 100 * C, 100 * C + 4).unwrap());
     assert_eq!(w.planes[0].len(), 4);
 }
@@ -224,7 +224,7 @@ fn edit_pcm_of_the_same_rev_reads_the_previous_spans_too() {
     );
     let rev = shown_audio(&out.view).rev;
     let out = env.step(&s, Vec::new(), &spans(&[(50 * C, 51 * C)]));
-    assert_eq!(shown_audio(&out.view).rev, rev, "手なしは同じ rev");
+    assert_eq!(shown_audio(&out.view).rev, rev, "編集操作なしは同じ rev");
     let mut g = Graph::new_single();
     g.push_linear("audio.gain", 1, json!({ "db": -1.0 }), 1)
         .unwrap();

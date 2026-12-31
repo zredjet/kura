@@ -1,16 +1,16 @@
 //! 描画の規則を TS と共有するテストベクタ（docs/editing.md §10・§23.2、E21・E76）。
 //!
-//! - `tests/vectors/paint/strokes.json`：点の列 → 詰めた文字列・道（ピクセルパーフェクト）・筆を押した画素（画像の中だけ）。
+//! - `tests/vectors/paint/strokes.json`：点の列 → 詰めた文字列・経路（ピクセルパーフェクト）・ブラシを押した画素（画像の中だけ）。
 //! - `tests/vectors/paint/over.json`：色を重ねる式（`imaging::composite::over`）の入出力。
 //! - `tests/vectors/paint/points-invalid.json`：読めない点の列（Rust も TS も受け付けない）。
 //! - `tests/vectors/paint/points-valid.json`：読める点の列の境界（±2^31 の端など。Rust と TS で同じ点に読む）。
 //! - `tests/vectors/paint/fixed-points-valid.json`：`1/256 px` 固定小数点の読める点列境界（M23 段 1）。
 //! - `tests/vectors/paint/fixed-points-invalid.json`：`1/256 px` 固定小数点の読めない点列（M23 段 1）。
-//! - `tests/vectors/paint/soft-dabs.json`：柔らかい筆のダブ間隔・折れ線配置（余り引き継ぎ含む）・smoothstep カバレッジ（M23 段 1）。
-//! - `tests/vectors/paint/soft-strokes.json`：柔らかい筆（全 15 整数合成モード・流量累積・不透明度・タイル境界）・柔らかい消しゴムの RGBA8 1 ビット出力（M23 段 1）。
+//! - `tests/vectors/paint/soft-dabs.json`：柔らかいブラシのダブ間隔・折れ線配置（余り引き継ぎ含む）・smoothstep カバレッジ（M23 段 1）。
+//! - `tests/vectors/paint/soft-strokes.json`：柔らかいブラシ（全 15 整数合成モード・流量累積・不透明度・タイル境界）・柔らかい消しゴムの RGBA8 1 ビット出力（M23 段 1）。
 //! - `tests/vectors/paint/gradients.json`：凍結 64×64 ブルーノイズ表・線形／円形／角度の位置算出・多点乗算済み補間・RGBA8 1 ビット出力（M23 段 2）。
-//! - フロントは `src/lib/paint.test.ts` が同じファイルを読んで、`src/lib/paint.ts` の結果と照らす。
-//! - ベクタは消す・変えるのを認めない（規則を変えるなら操作の版を上げ、新しいファイルを足す）。足りなければ
+//! - フロントは `src/lib/paint.test.ts` が同じファイルを読んで、`src/lib/paint.ts` の結果と照合する。
+//! - ベクタは消す・変えるのを認めない（規則を変えるなら操作のバージョンを上げ、新しいファイルを足す）。足りなければ
 //!   `KURA_BLESS=1 cargo test -p kura-engine --test suite paint_vectors::` で書く。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -383,7 +383,7 @@ fn fixed_invalid_points() -> Json {
     })
 }
 
-/// 柔らかい筆のダブ間隔・折れ線ダブ配置・smoothstep カバレッジ（M23 段 1）。
+/// 柔らかいブラシのダブ間隔・折れ線ダブ配置・smoothstep カバレッジ（M23 段 1）。
 fn soft_dabs_cases() -> Json {
     use BrushShape::{Circle, Square};
     struct DabSpec {
@@ -662,7 +662,7 @@ fn soft_stroke_case(spec: SoftStrokeSpec<'_>) -> Json {
     })
 }
 
-/// 柔らかい筆（全 15 整数合成モード・流量・不透明度・サイズ 1・タイル跨ぎ）・柔らかい消しゴムの RGBA8 1 ビットベクタ。
+/// 柔らかいブラシ（全 15 整数合成モード・流量・不透明度・サイズ 1・タイル跨ぎ）・柔らかい消しゴムの RGBA8 1 ビットベクタ。
 fn soft_strokes_cases() -> Json {
     use BrushShape::{Circle, Square};
     let mut cases = vec![
@@ -1105,7 +1105,7 @@ fn vectors_match_the_frozen_files() {
                 let frozen: Json = serde_json::from_str(&text).unwrap();
                 if frozen != want {
                     failures.push(format!(
-                        "{file}：凍結したベクタと違う結果です（描画の規則を変えたなら、操作の版を上げて新しいファイルを足す）"
+                        "{file}：凍結したベクタと違う結果です（描画の規則を変えたなら、操作のバージョンを上げて新しいファイルを足す）"
                     ));
                 }
             }

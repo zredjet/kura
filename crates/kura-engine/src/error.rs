@@ -14,7 +14,7 @@ use crate::doc::NodeId;
 pub enum Severity {
     /// 実行できない。
     Error,
-    /// 実行できるが、知らせることがある（メタデータを落とした、など）。
+    /// 実行できるが、通知することがある（メタデータを落とした、など）。
     Warning,
 }
 
@@ -25,9 +25,9 @@ pub enum Severity {
 pub enum IssueCode {
     /// 文書の形が正しくない（ID の重複・前にないノードの参照など）。
     BadGraph,
-    /// 知らない操作。
+    /// 未対応の操作。
     UnknownOp,
-    /// 操作の版が新しすぎる、または移せない古い版。
+    /// 操作のバージョンが新しすぎる、または移せない古いバージョン。
     UnknownVersion,
     /// 文書のスキーマが新しすぎる。
     SchemaTooNew,
@@ -43,11 +43,11 @@ pub enum IssueCode {
     MetadataDropped,
     /// sRGB でない（と見える）色空間の画像を、sRGB とみなして混色した（警告。v1 は色の変換をしない。§5.2）。
     ColorSpaceAssumed,
-    /// ラウドネスを計れない（無音・400 ms より短い）ので、正規化しなかった（警告）。
+    /// ラウドネスを計測できない（無音・400 ms より短い）ので、正規化しなかった（警告）。
     LoudnessUnmeasurable,
-    /// ピークの上限に当たるので、利得を抑えた（警告。目標より小さく仕上がる）。
+    /// ピークの上限に達するので、利得を抑えた（警告。目標より小さく仕上がる）。
     GainLimited,
-    /// 有限でない標本（NaN・±∞）を 0 として状態を運ぶ処理に通し、その位置は元の値のまま出した（警告。M17 段 1。
+    /// 有限でないサンプル（NaN・±∞）を 0 として状態を運ぶ処理に通し、その位置は元の値のまま出した（警告。M17 段 1。
     /// docs/editing.md §18.1）。
     NonFiniteSamples,
     /// イコライザのバンドを外した（ナイキスト以上のハイカット・ノッチ、モノラルの S、3 チャンネル以上の M/S。警告。M17 段 2）。
@@ -158,8 +158,8 @@ impl fmt::Display for Issues {
     }
 }
 
-/// 作り直しの入力が、版の記録と食い違った（E29。docs/editing.md §9.4・§17）。読み書きの失敗（`Decode`・`Io`・`Internal`）
-/// とは分けて返す：呼び手（kura-core）は、版のファイルを残す・アンカーを作り直す・利用者に知らせる、を決める。
+/// 作り直しの入力が、バージョンの記録と食い違った（E29。docs/editing.md §9.4・§17）。読み書きの失敗（`Decode`・`Io`・`Internal`）
+/// とは分けて返す：呼び出し側（kura-core）は、バージョンのファイルを残す・アンカーを作り直す・利用者に通知する、を決める。
 /// 種類ごとに `code()` が違う。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, thiserror::Error)]
 #[serde(
@@ -175,7 +175,7 @@ pub enum Mismatch {
         expected: Digest,
         got: Digest,
     },
-    /// 記録の識別子のデコーダが、この環境にない（Platform・External は旧版を残さないので、識別子を上げると起きる）。
+    /// 記録の識別子のデコーダが、この環境にない（Platform・External は旧バージョンを残さないので、識別子を上げると起きる）。
     #[error("記録のデコーダ {codec} がありません")]
     DecoderGone { codec: String },
     /// アンカーが壊れている・ない・別の値（元）のもの。
@@ -213,9 +213,9 @@ pub enum EngineError {
     CodecMissing { tool: String },
     #[error(transparent)]
     Io(#[from] std::io::Error),
-    #[error("内部の誤り: {0}")]
+    #[error("内部エラー: {0}")]
     Internal(String),
-    /// 作り直しの入力が版の記録と食い違った・アンカーが使えない（E29）。描くときのノードは付けない（入力を読む段階のもの）。
+    /// 作り直しの入力がバージョンの記録と食い違った・アンカーが使えない（E29）。描くときのノードは付けない（入力を読む段階のもの）。
     #[error("記録と食い違います: {0}")]
     Mismatch(Mismatch),
     /// 描くときに、あるノードで起きたエラー（`Unsupported`・`Limit`・`Decode`・`Encode` を包む。
@@ -261,7 +261,7 @@ impl EngineError {
     }
 
     /// 描くときのエラーにノードを付ける（`Invalid` は指摘に、`Unsupported`・`Limit`・読み書きは包む。
-    /// 中止・内部の誤り・入出力はそのまま）。
+    /// 中止・内部エラー・入出力はそのまま）。
     pub fn at(self, node: NodeId) -> Self {
         match self {
             Self::Invalid(issues) => Self::Invalid(issues.at(node)),

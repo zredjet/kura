@@ -2,15 +2,15 @@
 //!
 //! - streamed_decode_equals_decode：すべての音声のフィクスチャと、作り方で作った WAV・AIFF で、`decode_stream(_path)` の
 //!   読み取りの記録（`value_digest` を含む）が `decode(_path)` と同じ。受けた窓を連結すると値と同じで、窓はチャンクに揃って
-//!   頭から順。終わりの長さ・メタデータも値と同じ。読めないものは同じ種類の誤り。
+//!   先頭から順。終わりの長さ・メタデータも値と同じ。読めないものは同じ種類のエラー。
 //! - unsupported_falls_through_and_begins_again：`Unsupported` で次の段へ回ると `begin` が呼び直され、受け手は後の段の値だけを持つ。
-//! - mispredicted_length_reads_the_digest_again：見込みの長さが外れたデコーダ（偽の `MispredictingDecoder`）でも、2 度目の
-//!   読みで正しいダイジェストになり、呼び手の受け手には 1 度だけ流れる。
-//! - fan_over_decoders_equals_analyze_many（E35）：解析の扇を流れのデコードに通した結果が `analyze_many(decode)` と同じ。
-//! - fan_begins_again_when_a_decoder_falls_through・canceling_stops_the_fan（E35。M13 段 2 の検証の直し）：次の段へ回ると
-//!   扇は作り直して後の段の値だけで解き、中止すると全部の要求が `Canceled`。
-//! - staged_shapes_follow_the_stage_order：段ごとに形を読む口（`shape_path_staged`）が段の順・`after`・`prepare` を守る。
-//! - big_moov_keeps_the_edit_list：moov が 64 MiB を超える m4a でも、流して読む記録・形が `decode` と同じ。
+//! - mispredicted_length_reads_the_digest_again：見込みの長さが外れたデコーダ（ダミーの `MispredictingDecoder`）でも、2 度目の
+//!   読みで正しいダイジェストになり、呼び出し側の受け手には 1 度だけ流れる。
+//! - fan_over_decoders_equals_analyze_many（E35）：解析のファンアウトを流れのデコードに通した結果が `analyze_many(decode)` と同じ。
+//! - fan_begins_again_when_a_decoder_falls_through・canceling_stops_the_fan（E35。M13 段 2 の検証後の修正）：次の段へ回ると
+//!   ファンアウトは作り直して後の段の値だけで解き、中止すると全部の要求が `Canceled`。
+//! - staged_shapes_follow_the_stage_order：段ごとに形を読む API（`shape_path_staged`）が段の順・`after`・`prepare` を守る。
+//! - big_moov_keeps_the_edit_list：moov が 64 MiB を超える m4a でも、ストリーミングで読む記録・形が `decode` と同じ。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -28,7 +28,7 @@ use kura_engine::value::AUDIO_CHUNK;
 use kura_engine::{AnalysisRequest, Dim, EngineError, Limits, Monitor, NoMonitor, Shape, Value};
 use serde_json::json;
 
-/// 窓を集める受け手（窓の揃い・順を確かめる）。
+/// 窓を集める受け手（窓の揃い・順を確認する）。
 #[derive(Default)]
 struct Collect {
     begins: usize,
@@ -59,7 +59,7 @@ impl DecodeSink for Collect {
         assert_eq!(
             self.windows.last().map_or(0, |w| w.1),
             start,
-            "窓が頭から順でない"
+            "窓が先頭から順でない"
         );
         assert!(n > 0 && n <= 16 * AUDIO_CHUNK as u64);
         self.windows.push((start, start + n));
@@ -118,7 +118,7 @@ fn check_windows(sink: &Collect, v: &Value, what: &str) {
     );
 }
 
-/// E42：流して読んだ記録・値は、値に読んだものと同じ（フィクスチャと作り方の WAV・AIFF）。
+/// E42：ストリーミングで読んだ記録・値は、値に読んだものと同じ（フィクスチャと作り方の WAV・AIFF）。
 #[test]
 fn streamed_decode_equals_decode() {
     let set = CodecSet::pinned();
@@ -145,7 +145,7 @@ fn streamed_decode_equals_decode() {
         }
     }
     assert!(read >= 20, "{read}");
-    // 作り方の WAV・AIFF（流れの窓が 2 つ以上になる長さ・多チャンネル・浮動小数・メタデータ）
+    // 作り方の WAV・AIFF（ストリームの窓が 2 つ以上になる長さ・多チャンネル・浮動小数・メタデータ）
     let wav = |tag, bits, channels, rate, frames, smpl, seed| FileGen::Wav {
         tag,
         bits,
@@ -201,7 +201,7 @@ fn streamed_decode_equals_decode() {
     }
 }
 
-/// 偽のデコーダ：`frames` フレームのランプを読む。`fail_after` があれば、そこまで足してから `Unsupported`。`expect` は
+/// ダミーのデコーダ：`frames` フレームのランプを読む。`fail_after` があれば、そこまで足してから `Unsupported`。`expect` は
 /// 見込みの長さ（外れてよい）。形は `shape`。読んだ回数を数える。
 struct FakeStream {
     id: &'static str,
@@ -298,7 +298,10 @@ impl FakeStream {
             if let Some(f) = self.fail_after
                 && at as u64 >= f
             {
-                return Err(EngineError::Unsupported(format!("{}: 途中で断る", self.id)));
+                return Err(EngineError::Unsupported(format!(
+                    "{}: 途中で拒否する",
+                    self.id
+                )));
             }
             let e = (at + 30_011).min(n);
             let views: Vec<&[f32]> = planes.iter().map(|p| &p[at..e]).collect();
@@ -359,8 +362,8 @@ fn unsupported_falls_through_and_begins_again() {
     assert_eq!(stamp.value_digest, v.digest().unwrap());
 }
 
-/// E42：見込みの長さが外れたデコーダ（長すぎる・短すぎる見込み）でも、2 度目の読みで正しいダイジェストになる。呼び手の
-/// 受け手には 1 度だけ流れる。当たれば 1 度だけ読む。形の上限を超えた中身は `Decode`。
+/// E42：見込みの長さが外れたデコーダ（長すぎる・短すぎる見込み）でも、2 度目の読みで正しいダイジェストになる。呼び出し側の
+/// 受け手には 1 度だけ流れる。該当すれば 1 度だけ読む。形の上限を超えた内容は `Decode`。
 #[test]
 fn mispredicted_length_reads_the_digest_again() {
     let n = 3 * AUDIO_CHUNK as u64 + 11;
@@ -389,7 +392,7 @@ fn mispredicted_length_reads_the_digest_again() {
         assert_eq!(sink.begins, 1);
         check_windows(&sink, &d.value(), "見込み");
     }
-    // 形の上限より長い中身
+    // 形の上限より長い内容
     let d = fake("fake-l-dec/1", n, Dim::AtMost(n - 1), n, None);
     let mut set = CodecSet::default();
     set.add_decoder(d).unwrap();
@@ -404,7 +407,7 @@ fn mispredicted_length_reads_the_digest_again() {
     assert!(matches!(got, Err(EngineError::Decode { .. })), "{got:?}");
 }
 
-/// E35：解析の扇を流れのデコードに通した結果は、値に読んで `analyze_many` したものと同じ（フィクスチャ）。
+/// E35：解析のファンアウトを流れのデコードに通した結果は、値に読んで `analyze_many` したものと同じ（フィクスチャ）。
 #[test]
 fn fan_over_decoders_equals_analyze_many() {
     let engine = Engine::new().unwrap();
@@ -464,7 +467,7 @@ fn all_audio_requests() -> Vec<AnalysisRequest> {
     .collect()
 }
 
-/// E35（M13 段 2 の検証の直し）：前の段のデコーダが途中まで流してから `Unsupported` を返し、次の段へ回ると、扇は
+/// E35（M13 段 2 の検証後の修正）：前の段のデコーダが途中まで流してから `Unsupported` を返し、次の段へ回ると、ファンアウトは
 /// `begin` で読み始めた形に作り直し、前の試みで受けたもの（違う長さ・違う値）を捨てる。結果は後の段の値に
 /// `analyze_many` したものと出力・引数まで同じ。
 #[test]
@@ -514,7 +517,7 @@ fn fan_begins_again_when_a_decoder_falls_through() {
     }
 }
 
-/// `at` 回目の問い合わせから中止になる見張り。
+/// `at` 回目の問い合わせから中止になる監視。
 struct CancelAfter {
     asked: AtomicU64,
     at: u64,
@@ -526,7 +529,7 @@ impl Monitor for CancelAfter {
     }
 }
 
-/// E35（M13 段 2 の検証の直し）：流れのデコードの途中で中止すると `Canceled` で止まり、扇の `finish` もどの要求も
+/// E35（M13 段 2 の検証後の修正）：流れのデコードの途中で中止すると `Canceled` で止まり、ファンアウトの `finish` もどの要求も
 /// `Canceled`（ほかの要求の結果を返さない）。読み終えてから `finish` の時点で中止しても同じ。
 #[test]
 fn canceling_stops_the_fan() {
@@ -579,8 +582,8 @@ fn canceling_stops_the_fan() {
     }
 }
 
-/// E42（M13 段 2・D5）：ファイルから形を読む口（symphonia はファイルを開いて probe し、全体を読み込まない）は、読み口から
-/// 読み込んで決めた形と同じ（読めないものは同じ種類の誤り）。
+/// E42（M13 段 2・D5）：ファイルから形を読む API（symphonia はファイルを開いて probe し、全体を読み込まない）は、リーダーから
+/// 読み込んで決めた形と同じ（読めないものは同じ種類のエラー）。
 #[test]
 fn shapes_from_files_equal_shapes_from_readers() {
     let set = CodecSet::pinned();
@@ -603,9 +606,9 @@ fn shapes_from_files_equal_shapes_from_readers() {
     }
 }
 
-/// 段ごとの形（M13 段 2 の検証の直し）：`shape_path_staged` は `shape_path` と同じ段・同じ形を返し、試す段ごとに形を読む前に
-/// `prepare` を呼ぶ（m4a の AAC は、ALAC の段が断ってから AAC の段）。`after` の段より後ろから試し、`prepare` の誤りは
-/// そのまま返す。流して読む見積もりは、その段の `stream_work_bytes` ＋ 頭で数えた保持の量。
+/// 段ごとの形（M13 段 2 の検証後の修正）：`shape_path_staged` は `shape_path` と同じ段・同じ形を返し、試す段ごとに形を読む前に
+/// `prepare` を呼ぶ（m4a の AAC は、ALAC の段が拒否してから AAC の段）。`after` の段より後ろから試し、`prepare` のエラーは
+/// そのまま返す。ストリーミングで読む見積もりは、その段の `stream_work_bytes` ＋ 先頭で数えた保持の量。
 #[test]
 fn staged_shapes_follow_the_stage_order() {
     let set = CodecSet::pinned();
@@ -654,7 +657,7 @@ fn staged_shapes_follow_the_stage_order() {
         after("m4a-aac-kura-dec/1"),
         Err(EngineError::Unsupported(_))
     ));
-    // prepare の誤りはそのまま
+    // prepare のエラーはそのまま
     let refused =
         set.shape_path_staged(&path, "m4a", &opts, &limits, &NoMonitor, None, &mut |_| {
             Err(EngineError::Limit("予算".into()))
@@ -662,10 +665,10 @@ fn staged_shapes_follow_the_stage_order() {
     assert!(matches!(refused, Err(EngineError::Limit(m)) if m == "予算"));
 }
 
-/// E42（M13 段 2 の検証の直し）：moov が 64 MiB を超える m4a（ffmpeg の AAC。編集リストあり・iTunSMPB なし）でも、流して
-/// 読んだ記録（`value_digest`）が `decode_path` と同じで、ファイルから読む形が読み口から読む形と同じ（前の版はファイルから
-/// 読むときだけ大きな moov の編集リストを黙って捨て、priming を切らなかった）。フィクスチャの moov の中身の後ろに
-/// 65 MiB の free の箱を足して作る（moov が最後なので、チャンクの位置は変わらない）。
+/// E42（M13 段 2 の検証後の修正）：moov が 64 MiB を超える m4a（ffmpeg の AAC。編集リストあり・iTunSMPB なし）でも、流して
+/// 読んだ記録（`value_digest`）が `decode_path` と同じで、ファイルから読む形がリーダーから読む形と同じ（前のバージョンはファイルから
+/// 読むときだけ大きな moov の編集リストを通知なしに捨て、priming を切らなかった）。フィクスチャの moov の内容の後ろに
+/// 65 MiB の free のボックスを足して作る（moov が最後なので、チャンクの位置は変わらない）。
 #[test]
 fn big_moov_keeps_the_edit_list() {
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/aac-lc-ffmpeg.m4a");
@@ -700,13 +703,16 @@ fn big_moov_keeps_the_edit_list() {
     let (v, stamp) = set
         .decode_path(&path, "m4a", &opts, &limits, &NoMonitor)
         .unwrap();
-    assert_eq!(stamp, orig_stamp, "free の箱で値は変わらない");
+    assert_eq!(stamp, orig_stamp, "free のボックスで値は変わらない");
     assert_eq!(v.shape(), orig.shape());
     let mut sink = Collect::default();
     let streamed = set
         .decode_stream_path(&path, "m4a", &opts, &limits, &mut sink, &NoMonitor)
         .unwrap();
-    assert_eq!(streamed, stamp, "流して読んだ記録が decode と違う");
+    assert_eq!(
+        streamed, stamp,
+        "ストリーミングで読んだ記録が decode と違う"
+    );
     check_windows(&sink, &v, "moov の大きな m4a");
     let mut sink = Collect::default();
     let from_reader = set
@@ -728,8 +734,8 @@ fn big_moov_keeps_the_edit_list() {
     std::fs::remove_file(&path).unwrap();
 }
 
-/// E42（D5）：流れの窓が 2 つ以上になる FLAC を読み口から流して読むと、記録・値が `decode` と同じ。STREAMINFO の MD5 が
-/// 違えば、流して読んでも `Decode`（MD5 は最後に照らすので、受け手は窓を受けても終わりを受けない）。
+/// E42（D5）：ストリームの窓が 2 つ以上になる FLAC をリーダーからストリーミングで読むと、記録・値が `decode` と同じ。STREAMINFO の MD5 が
+/// 違えば、ストリーミングで読んでも `Decode`（MD5 は最後に照合するので、受け手は窓を受けても終わりを受けない）。
 #[test]
 fn long_flac_streams_and_md5_is_checked_last() {
     let set = CodecSet::pinned();
@@ -763,7 +769,7 @@ fn long_flac_streams_and_md5_is_checked_last() {
     assert_eq!(got, stamp);
     assert_eq!(sink.windows.len(), 2);
     check_windows(&sink, &want, "長い FLAC");
-    // MD5（STREAMINFO の最後の 16 バイト：fLaC 4 ＋ 箱の頭 4 ＋ 18）を壊す
+    // MD5（STREAMINFO の最後の 16 バイト：fLaC 4 ＋ ボックスの先頭 4 ＋ 18）を壊す
     assert_eq!(&bytes[..4], b"fLaC");
     let mut broken = bytes;
     broken[30] ^= 0x5a;
@@ -790,8 +796,8 @@ fn long_flac_streams_and_md5_is_checked_last() {
     ));
 }
 
-/// E42（D6）：Platform の音声（偽の AudioToolbox。入力はメモリ、塊ごとの読みをそのまま流す）と MP3 も流して読める。記録・
-/// 窓・値は `decode` と同じ。形を読むのにファイル全体を読むデコーダは、その分を `shape_work_bytes` に申告する。
+/// E42（D6）：Platform の音声（ダミーの AudioToolbox。入力はメモリ、チャンクごとの読みをそのまま流す）と MP3 もストリーミングで読める。記録・
+/// 窓・値は `decode` と同じ。形を読むのにファイル全体を読むデコーダは、その部分を `shape_work_bytes` に申告する。
 #[test]
 fn platform_and_mp3_stream() {
     use kura_engine::codec::platform::PlatformAudioDecoder;

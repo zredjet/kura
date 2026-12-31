@@ -31,7 +31,7 @@ pub enum AlphaCaps {
     Full,
 }
 
-/// 保存できるもの（書き出しで失うものを先に知らせる。docs/editing.md §6）。形式の表の値は形式の能力、
+/// 保存できるもの（書き出しで失うものを先に通知する。docs/editing.md §6）。形式の表の値は形式の能力、
 /// エンコーダの `caps` の値は、そのエンコーダがその設定で実際に書けるもの。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -462,7 +462,7 @@ mod tests {
     }
 
     /// 段 9 の Platform・External のコーデックが受ける行がある：ImageIO の画像（HEIC・HEIF・AVIF は静止画とシーケンス、
-    /// 固定のデコーダのない TIFF・BMP、固定の段が断った変種を回す JPEG・PSD）、AudioToolbox・ffmpeg の音声
+    /// 固定のデコーダのない TIFF・BMP、固定の段が拒否した変種を回す JPEG・PSD）、AudioToolbox・ffmpeg の音声
     /// （m4a・aac・ogg・opus・wav・aiff・mp3）、AAC（m4a）と MP3 の書き出し。RAW は段 9 では扱わない。
     #[test]
     fn rows_for_platform_and_external_codecs() {

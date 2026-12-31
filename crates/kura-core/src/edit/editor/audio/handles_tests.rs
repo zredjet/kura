@@ -1,5 +1,5 @@
-//! 時間の写しとハンドル（A11・A12）：`sourceMap`・`nodes[].marks` が出力の標本と合い、`Step::Handle` が下流の写しを逆に
-//! たどってノードの引数にする（なければ末尾に足す・外したノードは有効に戻す・写せなければ断って状態を変えない）。
+//! 時間の写像とハンドル（A11・A12）：`sourceMap`・`nodes[].marks` が出力のサンプルと合い、`Step::Handle` が下流の写像を逆に
+//! たどってノードの引数にする（なければ末尾に足す・外したノードは有効に戻す・写像できなければ拒否して状態を変えない）。
 
 use kura_engine::Graph;
 use kura_engine::doc::NodeId;
@@ -20,7 +20,7 @@ fn handle(h: Handle, node: Option<u32>, mode: HandleMode) -> Step {
 
 const STEP: HandleMode = HandleMode::Commit(CommitMode::Step);
 
-/// 頭の文書のノードの引数。
+/// ヘッドの文書のノードの引数。
 fn params(env: &Env, s: &str, node: u32) -> serde_json::Value {
     let editor = env.editor(s);
     let guard = editor.lock_state();
@@ -44,7 +44,7 @@ fn enabled(env: &Env, s: &str, node: u32) -> bool {
         .enabled
 }
 
-/// A11：trim → resample → fade → set_loop の文書で、元への写しと各ノードの印が出力のフレームで合う。
+/// A11：trim → resample → fade → set_loop の文書で、元への写像と各ノードのマーカーが出力のフレームで合う。
 #[test]
 fn source_map_and_marks_follow_the_chain() {
     let env = Env::new();
@@ -91,7 +91,7 @@ fn source_map_and_marks_follow_the_chain() {
     assert_eq!((n[0].in_rate, n[0].in_frames), (8_000, frames));
     assert_eq!((n[1].in_rate, n[1].in_frames), (8_000, 49_000));
     assert_eq!((n[2].in_rate, n[2].in_frames), (16_000, 98_000));
-    // trim の枠は自分の写しを当てず、下流の resample で写す（入力を出しているときの位置）
+    // trim の枠は自分のコピーを適用せず、下流の resample でコピーする（入力を出しているときの位置）
     assert_eq!(
         n[0].marks,
         Some(Marks::Trim {
@@ -118,7 +118,7 @@ fn source_map_and_marks_follow_the_chain() {
     );
     assert_eq!(info.loop_range, Some((100, 2_000)));
 
-    // trim だけなら、出力の標本は元への写しの位置の元の標本と同じ
+    // trim だけなら、出力のサンプルは元への写像の位置の元のサンプルと同じ
     let opened = env.open(id);
     let s = opened.session.clone();
     let out = env.step(
@@ -140,7 +140,7 @@ fn source_map_and_marks_follow_the_chain() {
     }
 }
 
-/// A12：ノードがなければ末尾に足し、あれば SetParams。下流に resample があっても、写した引数でその位置に効く。
+/// A12：ノードがなければ末尾に足し、あれば SetParams。下流に resample があっても、コピーした引数でその位置に効く。
 #[test]
 fn handles_map_back_through_the_chain() {
     let env = Env::new();
@@ -220,7 +220,7 @@ fn handles_map_back_through_the_chain() {
     assert_eq!(shown_audio(&out.view).loop_range, None);
 }
 
-/// A12：preview → commitPreview で 1 手。外したノードは確定で有効に戻る（1 手）。写せない・操作の違う手は断り、状態を変えない。
+/// A12：preview → commitPreview で 1 操作。外したノードは確定で有効に戻る（1 操作）。写像できない・操作の違う編集操作は拒否し、状態を変えない。
 #[test]
 fn handle_drags_are_one_step_and_refusals_keep_the_state() {
     let env = Env::new();
@@ -242,7 +242,7 @@ fn handle_drags_are_one_step_and_refusals_keep_the_state() {
         &vp,
     );
     let before = env.step(&s, Vec::new(), &vp).status.head;
-    // ドラッグ：preview を続けて、離したら commitPreview（1 手）
+    // ドラッグ：preview を続けて、離したら commitPreview（1 操作）
     for end in [100, 200, 300] {
         let out = env.step(
             &s,
@@ -262,10 +262,10 @@ fn handle_drags_are_one_step_and_refusals_keep_the_state() {
     // fade の下流は trim [1000, 2000)：出力の 300 は fade の 1,300
     assert_eq!(params(&env, &s, 1)["fadeIn"], json!(1_300));
     let out = env.step(&s, vec![Step::Undo], &vp);
-    assert_eq!(out.status.head, before, "1 手で戻る");
+    assert_eq!(out.status.head, before, "1 操作で戻る");
     assert_eq!(params(&env, &s, 1)["fadeIn"], json!(10));
 
-    // 外したノード：確定で有効に戻り、引数も替わる（1 手）
+    // 外したノード：確定で有効に戻り、引数も替わる（1 操作）
     env.step(
         &s,
         vec![Step::Commit {
@@ -290,12 +290,12 @@ fn handle_drags_are_one_step_and_refusals_keep_the_state() {
     assert!(!enabled(&env, &s, 1));
     assert_eq!(params(&env, &s, 1)["fadeIn"], json!(10));
 
-    // 写せない（trim の外）・操作が違う：断って状態を変えない
+    // 写像できない（trim の外）・操作が違う：拒否して状態を変えない
     let head = env.step(&s, Vec::new(), &vp).status;
     for (step, why) in [
         (
             handle(Handle::FadeIn { end: 5_000 }, Some(1), STEP),
-            "写せない",
+            "写像できない",
         ),
         (
             handle(
@@ -317,13 +317,13 @@ fn handle_drags_are_one_step_and_refusals_keep_the_state() {
         ),
     ] {
         let out = env.step(&s, vec![step], &vp);
-        let r = out.rejected.expect("断るはず");
+        let r = out.rejected.expect("拒否するはず");
         assert!(r.problem.message.contains(why), "{}", r.problem.message);
         assert_eq!(out.status, head, "状態を変えない");
     }
 }
 
-/// 切り詰めの道具の流れ：仮に外して入力を出し、印の位置で枠を出して、`[cancelPreview, handle{trim, step}]` で確定する。
+/// 切り詰めのツールの流れ：仮に外して入力を出し、マーカーの位置で枠を出して、`[cancelPreview, handle{trim, step}]` で確定する。
 #[test]
 fn the_trim_tool_flow() {
     let env = Env::new();
@@ -380,7 +380,7 @@ fn the_trim_tool_flow() {
     assert_eq!(shown_audio(&out.view).frames, 3 * C - 500);
 }
 
-/// `rate`・`frames` の元に `steps` を当てて開いた、セッションと、`tool` が Some ならそのノードを仮に外した表示の印。
+/// `rate`・`frames` の元に `steps` を適用して開いた、セッションと、`tool` が Some ならそのノードを仮に外した表示のマーカー。
 fn open_with_nodes(
     env: &Env,
     rate: u32,
@@ -388,7 +388,7 @@ fn open_with_nodes(
     steps: Vec<Step>,
     tool: Option<u32>,
 ) -> (String, Vec<Option<Marks>>) {
-    // 開くたびに別のアイテム（同じ中身は同じハッシュになるので種を変える）
+    // 開くたびに別のアイテム（同じ内容は同じハッシュになるのでシードを変える）
     static SEED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(100);
     let seed = SEED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let bytes = noise_wav(rate, 1, frames, seed);
@@ -409,7 +409,7 @@ fn open_with_nodes(
     (s, marks)
 }
 
-/// 下流でレートを下げる resample があっても、印の終わり（出力の終わり）は入力の終わりに戻り（trim は end: null）、動かさな
+/// 下流でレートを下げる resample があっても、マーカーの終わり（出力の終わり）は入力の終わりに戻り（trim は end: null）、動かさな
 /// かった側は今の引数のまま（丸めでずらさない）。2:1・48 kHz → 44.1 kHz、奇数の長さ。
 #[test]
 fn handle_ends_survive_downsampling() {
@@ -425,7 +425,7 @@ fn handle_ends_survive_downsampling() {
         let out = env.step(s, vec![Step::CancelPreview, handle(h, Some(1), STEP)], &vp);
         assert!(out.rejected.is_none(), "{h:?}: {:?}", out.rejected);
     };
-    // 2:1・3C+3：始めだけ動かす（印の終わりは出力の終わり 98,306。戻すと 196,612 で入力を超えていた）
+    // 2:1・3C+3：始めだけ動かす（マーカーの終わりは出力の終わり 98,306。戻すと 196,612 で入力を超えていた）
     let n = 3 * C + 3;
     let (s, marks) = open_with_nodes(&env, 8_000, n, trim_then(1_000, None, 4_000), Some(1));
     assert_eq!(
@@ -443,7 +443,7 @@ fn handle_ends_survive_downsampling() {
         },
     );
     assert_eq!(params(&env, &s, 1), json!({ "start": 800, "end": null }));
-    // 2:1・3C+1：印の終わりを戻すと 196,608（黙って 1 フレーム縮んでいた）
+    // 2:1・3C+1：マーカーの終わりを戻すと 196,608（通知なしに 1 フレーム縮んでいた）
     let n = 3 * C + 1;
     let (s, marks) = open_with_nodes(&env, 8_000, n, trim_then(1_000, None, 4_000), Some(1));
     assert_eq!(
@@ -461,7 +461,7 @@ fn handle_ends_survive_downsampling() {
         },
     );
     assert_eq!(params(&env, &s, 1), json!({ "start": 800, "end": null }));
-    // 2:1・奇数の始め：終わりを出力の終わりへ動かす（始めの 1,001 は印 500 から戻すと 1,000 になっていた）
+    // 2:1・奇数の始め：終わりを出力の終わりへ動かす（始めの 1,001 はマーカー 500 から戻すと 1,000 になっていた）
     let n = 3 * C + 3;
     let (s, marks) = open_with_nodes(
         &env,
@@ -498,7 +498,7 @@ fn handle_ends_survive_downsampling() {
         params(&env, &s, 1),
         json!({ "start": 1_001, "end": 180_000 })
     );
-    // 48 kHz → 44.1 kHz・3C+1：印の終わり 180,635 を戻すと 196,610（入力を超えていた）。始め 1,003 は印 922 から戻すと 1,004
+    // 48 kHz → 44.1 kHz・3C+1：マーカーの終わり 180,635 を戻すと 196,610（入力を超えていた）。始め 1,003 はマーカー 922 から戻すと 1,004
     let n = 3 * C + 1;
     let (s, marks) = open_with_nodes(&env, 48_000, n, trim_then(1_003, None, 44_100), Some(1));
     assert_eq!(
@@ -569,7 +569,7 @@ fn handle_ends_survive_downsampling() {
     );
 }
 
-/// 文書のノードを仮に外す手。
+/// 文書のノードを仮に外す編集操作。
 fn preview_disabled(node: u32) -> Step {
     Step::Preview {
         edit: Edit::SetEnabled {
@@ -579,7 +579,7 @@ fn preview_disabled(node: u32) -> Step {
     }
 }
 
-/// 切り詰めの道具：後ろに `end: null` の trim があっても、前の trim を広げられる（下流の写しは対象を外した表示のもの）。
+/// 切り詰めのツール：後ろに `end: null` の trim があっても、前の trim を広げられる（下流の写像は対象を外した表示のもの）。
 /// `[cancelPreview, handle{trim, step}]` と `handle{trim, step}` だけの、どちらでも。
 #[test]
 fn the_trim_tool_widens_an_earlier_trim() {
@@ -628,13 +628,13 @@ fn the_trim_tool_widens_an_earlier_trim() {
         assert!(enabled(&env, &s, 1));
         assert_eq!(params(&env, &s, 1), json!({ "start": 1_000, "end": 5_100 }));
         assert_eq!(shown_audio(&out.view).frames, 4_100 - 100);
-        // 1 手で戻る
+        // 1 操作で戻る
         env.step(&s, vec![Step::Undo], &vp);
         assert_eq!(params(&env, &s, 1), json!({ "start": 1_000, "end": 2_000 }));
     }
 }
 
-/// 数の欄などから続ける merge のハンドルの手：有効なノードでも外したノードでも 1 手にまとまり、⌘Z 1 回で前に戻る
+/// 数の欄などから続ける merge のハンドルの編集操作：有効なノードでも外したノードでも 1 操作にまとまり、⌘Z 1 回で前に戻る
 /// （外したノードは外したまま・元の引数に）。
 #[test]
 fn merged_handle_steps_undo_at_once() {
@@ -678,7 +678,7 @@ fn merged_handle_steps_undo_at_once() {
         assert!(enabled(&env, &s, 1));
         assert_eq!(params(&env, &s, 1)["fadeIn"], json!(300));
         let out = env.step(&s, vec![Step::Undo], &vp);
-        assert_eq!(out.status.head, before, "外した {disabled}：1 手で戻る");
+        assert_eq!(out.status.head, before, "外した {disabled}：1 操作で戻る");
         assert_eq!(enabled(&env, &s, 1), !disabled);
         assert_eq!(params(&env, &s, 1)["fadeIn"], json!(10));
     }
@@ -730,8 +730,8 @@ fn fade_in_can_reach_the_end_of_a_downstream_trim() {
     );
 }
 
-/// 後ろに trim（と resample）がある鎖でも、フェードインの終わりを出力の頭（0）に、フェードアウトの始めを出力の終わりに
-/// 置く手は、写さずにフェードを 0 にする（三角を端まで・欄に 0・I/O）。ほかの値の写し方は変わらない。
+/// 後ろに trim（と resample）があるチェーンでも、フェードインの終わりを出力の先頭（0）に、フェードアウトの始めを出力の終わりに
+/// 置く編集操作は、コピーせずにフェードを 0 にする（三角を端まで・欄に 0・I/O）。ほかの値の写像方法は変わらない。
 #[test]
 fn fades_can_be_cleared_through_a_downstream_trim() {
     let env = Env::new();
@@ -786,7 +786,7 @@ fn fades_can_be_cleared_through_a_downstream_trim() {
             "{i}"
         );
     }
-    // ほかの値はこれまでどおり写す（trim の始め 1,000 の分だけ戻す）
+    // ほかの値はこれまでどおりコピーする（trim の始め 1,000 の範囲だけ戻す）
     let (s, _) = open_with_nodes(
         &env,
         8_000,
@@ -820,9 +820,9 @@ fn fades_can_be_cleared_through_a_downstream_trim() {
     assert_eq!(params(&env, &s, 1)["fadeOut"], json!(300));
 }
 
-/// 下流の trim・resample のあとのフェードの印：見かけの始まり `in_start`（出力の頭より前なら負）と見かけの終わり `out_end`
-/// （出力の終わりより後もある）は、フェードの区間が通る区分の写しを延ばした位置。曲線を `in_start` から `in_end` へ引くと、
-/// 出力の各フレームのゲインが描いた音と合う（目視の記録の 1：fade → trim で頭のゲインが 0 にならない）。
+/// 下流の trim・resample のあとのフェードのマーカー：見かけの始まり `in_start`（出力の先頭より前なら負）と見かけの終わり `out_end`
+/// （出力の終わりより後もある）は、フェードの区間が通る区分の写像を延ばした位置。曲線を `in_start` から `in_end` へ引くと、
+/// 出力の各フレームのゲインが描いた音と合う（目視の記録の 1：fade → trim で先頭のゲインが 0 にならない）。
 #[test]
 fn fade_marks_extend_to_the_apparent_start_and_end() {
     let env = Env::new();
@@ -836,7 +836,7 @@ fn fade_marks_extend_to_the_apparent_start_and_end() {
         )
     };
 
-    // fade → trim（始まりがフェードインの途中）：見かけの始まりは −1,000、出力の頭のゲインは 1/3
+    // fade → trim（始まりがフェードインの途中）：見かけの始まりは −1,000、出力の先頭のゲインは 1/3
     let bytes = noise_wav(8_000, 1, n, 77);
     let id = add_audio(&env.lib, &bytes, "wav");
     let s = env.open(id).session.clone();
@@ -867,11 +867,15 @@ fn fade_marks_extend_to_the_apparent_start_and_end() {
         Some(i64::try_from(n - 1_000).unwrap()),
         "出力の終わり"
     );
-    // 曲線（直線）の出力のフレーム t のゲイン (t − in_start) / (in_end − in_start) が、描いた標本と元の標本の比と合う
+    // 曲線（直線）の出力のフレーム t のゲイン (t − in_start) / (in_end − in_start) が、描いたサンプルと元のサンプルの比と合う
     let original = rendered(&bytes, "wav", &Graph::new_single());
     let (value, _) = env.editor(&s).published_audio(info.rev).unwrap();
     let gain = |t: u64| (t as f64 - in_start as f64) / (in_end as f64 - in_start as f64);
-    assert_eq!(gain(0), 1_000.0 / 3_000.0, "出力の頭のゲインは 0 ではない");
+    assert_eq!(
+        gain(0),
+        1_000.0 / 3_000.0,
+        "出力の先頭のゲインは 0 ではない"
+    );
     for t in [0u64, 1, 777, 1_999] {
         let g = gain(t);
         let mut want = [0f32; 1];
@@ -951,7 +955,7 @@ fn fade_marks_extend_to_the_apparent_start_and_end() {
         })
     );
 
-    // フェードインの終わりが下流の trim の外（写せない）なら、見かけの始まりも null
+    // フェードインの終わりが下流の trim の外（写像できない）なら、見かけの始まりも null
     let (_, marks) = open_with_nodes(
         &env,
         8_000,

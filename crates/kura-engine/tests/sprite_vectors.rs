@@ -4,8 +4,8 @@
 //!   - `axis`：1 つの軸に収まるセルの数（`sprite::split_grid::cells_on_axis`）。端の欠けたセルは数えない。u32 の端の値を含む。
 //!   - `grids`：画像の大きさと格子から、セルの矩形の列（`cell_rects`。行ごとに左から）。
 //! - フロントは `src/lib/asset/timeline.test.ts` が同じファイルを読み、`src/lib/asset/timeline.ts` の `cellsOnAxis`・
-//!   `gridCells` と照らす（格子のシートのプレビューと、スプライトのアニメが `sprite.split_grid` と同じセルを切る）。
-//! - ベクタは消す・変えるのを認めない（数え方を変えるなら操作の版を上げ、新しいファイルを足す）。足りなければ
+//!   `gridCells` と照合する（格子のシートのプレビューと、スプライトのアニメが `sprite.split_grid` と同じセルを切る）。
+//! - ベクタは消す・変えるのを認めない（数え方を変えるなら操作のバージョンを上げ、新しいファイルを足す）。足りなければ
 //!   `KURA_BLESS=1 cargo test -p kura-engine --test suite sprite_vectors::` で書く。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -113,7 +113,7 @@ fn vectors_match_the_frozen_files() {
             let frozen: Json = serde_json::from_str(&text).unwrap();
             assert!(
                 frozen == want,
-                "{file}：凍結したベクタと違う結果です（数え方を変えたなら、操作の版を上げて新しいファイルを足す）"
+                "{file}：凍結したベクタと違う結果です（数え方を変えたなら、操作のバージョンを上げて新しいファイルを足す）"
             );
         }
         Err(_) if bless => {

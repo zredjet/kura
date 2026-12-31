@@ -177,7 +177,7 @@ function seamOnly(asset: AssetDto, durationMs: number | null): boolean {
 
 /**
  * 音声の行（形式・ラウドネス・ピーク・ループ）。ループの行はファイルのループ点と、右に［設定…］（試聴のループのシート。
- * 試聴できるものだけ。エディタの中では出さない）、下に試聴の設定の区間と、それが長さを超えている知らせ（M13）。
+ * 試聴できるものだけ。エディタの中では出さない）、下に試聴の設定の区間と、それが長さを超えている通知（M13）。
  */
 function AudioRows({
   asset,
@@ -240,7 +240,7 @@ function AudioRows({
                 onChanged();
                 // シアターの波形（useLoopRange）など、ほかの画面の素材の欄も読み直す
                 bumpRevision();
-                // 試聴中なら、直した区間をそのまま聞けるように鳴らし直す（前の区間を回し続けない）
+                // 試聴中なら、修正した区間をそのまま聞けるように鳴らし直す（前の区間を回し続けない）
                 restartAudition(asset.itemId);
               }}
             />,
@@ -259,7 +259,7 @@ function useStopAuditionOnLeave(itemId: number): void {
   useEffect(
     () => () => {
       // 欄が消えた・ほかのアイテムに替わった（シアターの情報のパネルを閉じた・次の曲へ進んだ・画面を離れた）。
-      // 止める操作が画面に残らないので、このアイテムの試聴を止める（文脈は鳴らさなくなって 15 秒で閉じる）
+      // 止める操作が画面に残らないので、このアイテムの試聴を止める（コンテキストは鳴らさなくなって 15 秒で閉じる）
       const s = useAuditionStore.getState();
       if (s.status !== 'idle' && s.itemId === itemId) {
         stopAudition();
@@ -312,7 +312,7 @@ function AuditionControls({ asset, durationMs }: { asset: AssetDto; durationMs: 
   );
 }
 
-/** フォントの行：書体名・スタイル・字の数・形式。 */
+/** フォントの行：書体名・スタイル・文字数・形式。 */
 function FontRows({ asset }: { asset: AssetDto }) {
   const font = asset.font;
   return (

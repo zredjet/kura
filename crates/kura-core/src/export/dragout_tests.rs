@@ -345,7 +345,7 @@ fn a_missing_library_file_fails_only_that_entry() {
     );
 }
 
-/// 偽のエンジンの固定の段で書いた小さな PNG。
+/// ダミーのエンジンの固定の段で書いた小さな PNG。
 fn sprite_png() -> Vec<u8> {
     use kura_engine::testgen::InputGen;
     use kura_engine::value::PixelFormat;
@@ -388,7 +388,7 @@ fn conversions_are_rendered_recorded_and_matched_after_the_drop() {
     assert_eq!(staged.file_name().unwrap(), "hero.webp");
     let out = std::fs::read(&staged).unwrap();
     assert_eq!(&out[8..12], b"WEBP");
-    // 出力の中身を記録する
+    // 出力の内容を記録する
     // （渡せるようにしてから記録するので、記録は少し遅れて入る）
     let out_hash = blake3::hash(&out).as_bytes().to_vec();
     assert!(eventually(|| {
@@ -405,7 +405,7 @@ fn conversions_are_rendered_recorded_and_matched_after_the_drop() {
             .unwrap()
             == 1
     }));
-    // 落とした先（Godot）がプロジェクトへコピーし、ドラッグが終わると少し後に照らし直して使った記録を付ける
+    // 落とした先（Godot）がプロジェクトへコピーし、ドラッグが終わると少し後に再照合して使った記録を付ける
     std::fs::copy(&staged, game.join("hero.webp")).unwrap();
     assert_eq!(session.end().delivered, 1);
     assert!(eventually(|| {
@@ -415,7 +415,7 @@ fn conversions_are_rendered_recorded_and_matched_after_the_drop() {
             .unwrap()
             == vec![a]
     }));
-    // 一時置き場は残す（Finder は裏でコピーする）
+    // 一時フォルダは残す（Finder はバックグラウンドでコピーする）
     assert!(staged.is_file());
 }
 
@@ -612,7 +612,7 @@ fn project_jobs(env: &Env) -> i64 {
         .unwrap()
 }
 
-/// 検証の直し：選んだプロジェクトを外すと、ID を使い回す次の登録を選んだことにしない。
+/// 検証後の修正：選んだプロジェクトを外すと、ID を使い回す次の登録を選んだことにしない。
 #[test]
 fn removing_the_chosen_project_forgets_it_even_when_its_id_is_reused() {
     let env = Env::new(false);
@@ -647,34 +647,34 @@ fn removing_the_chosen_project_forgets_it_even_when_its_id_is_reused() {
     assert_eq!(env.library.db().read(target).unwrap().chosen, Some(a));
 }
 
-/// 検証の直し：照らし直しは、渡した回で、登録したプロジェクトがあるときだけ積む。
+/// 検証後の修正：再照合は、渡した回で、登録したプロジェクトがあるときだけ投入する。
 #[test]
 fn a_rescan_is_queued_only_after_a_delivery_with_projects_registered() {
     let env = Env::new(false);
     let a = env.item("a.png", "png", b"a");
     let drags = env.drags_with(Duration::from_millis(50), Duration::from_millis(10));
-    // 登録がなければ、渡しても積まない
+    // 登録がなければ、渡しても投入しない
     let one = drags.begin(&[a]).unwrap();
     assert!(one.wait(0));
     one.end();
     let dir = one.dir().to_path_buf();
     assert!(eventually(|| !dir.exists()));
     assert_eq!(project_jobs(&env), 0);
-    // 登録があっても、渡さなかった回は積まない
+    // 登録があっても、渡さなかった回は投入しない
     env.godot("game");
     let two = drags.begin(&[a]).unwrap();
     let dir = two.dir().to_path_buf();
     two.end();
     assert!(eventually(|| !dir.exists()));
     assert_eq!(project_jobs(&env), 0);
-    // 渡した回は積む
+    // 渡した回は投入する
     let three = drags.begin(&[a]).unwrap();
     assert!(three.wait(0));
     three.end();
     assert!(eventually(|| project_jobs(&env) == 1));
 }
 
-/// 検証の直し：回の中の同じ名前は、大文字小文字と Unicode の正規化を問わずに番号を付け、ばらのファイルとユニットの
+/// 検証後の修正：回の中の同じ名前は、大文字小文字と Unicode の正規化を問わずに番号を付け、ばらのファイルとユニットの
 /// フォルダは同じ名前の空間を分け合う。先にできたファイルを上書きも削除もしない。
 #[test]
 fn names_differing_only_in_case_or_normalization_get_numbers() {
@@ -724,7 +724,7 @@ fn names_differing_only_in_case_or_normalization_get_numbers() {
     assert_eq!(session.end().failed, 0);
 }
 
-/// 検証の直し：名前の規則（テンプレート・{番号}・ASCII・書き方）は書き出しの見本と同じ名前になる。
+/// 検証後の修正：名前の規則（テンプレート・{番号}・ASCII・書き方）は書き出しの見本と同じ名前になる。
 #[test]
 fn names_follow_the_same_rule_as_export() {
     let env = Env::new(false);
@@ -763,7 +763,7 @@ fn names_follow_the_same_rule_as_export() {
     assert_eq!(got, expected);
 }
 
-/// 検証の直し・利用者の決定：ユニットの中の一部を作れなくても、できた分のフォルダを渡し、作れなかったファイルを数える。
+/// 検証後の修正・利用者の決定：ユニットの中の一部を作れなくても、できた部分のフォルダを渡し、作れなかったファイルを数える。
 #[test]
 fn a_unit_folder_is_delivered_with_what_could_be_made_and_the_rest_is_counted() {
     let env = Env::new(false);
@@ -792,7 +792,7 @@ fn a_unit_folder_is_delivered_with_what_could_be_made_and_the_rest_is_counted() 
     );
 }
 
-/// 検証の直し：見つからないユニットも飛ばしたものに数える。
+/// 検証後の修正：見つからないユニットもスキップしたものに数える。
 #[test]
 fn missing_units_are_counted_as_skipped() {
     let env = Env::new(false);
@@ -806,7 +806,7 @@ fn missing_units_are_counted_as_skipped() {
     ));
 }
 
-/// 検証の直し：2 回目の close は何もしない（閉じたあとに同じライブラリを開き直した一時置き場を消さない）。
+/// 検証後の修正：2 回目の close は何もしない（閉じたあとに同じライブラリを開き直した一時フォルダを消さない）。
 #[test]
 fn closing_twice_leaves_a_reopened_staging_alone() {
     let env = Env::new(false);

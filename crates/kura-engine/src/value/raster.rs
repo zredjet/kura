@@ -23,7 +23,7 @@ pub const TILE: u32 = 256;
 static ZERO_TILE: [u8; (TILE as usize) * (TILE as usize) * 8] =
     [0u8; (TILE as usize) * (TILE as usize) * 8];
 
-/// タイル 1 枚の中身（M20 段 1。docs/editing.md §20.1）。
+/// タイル 1 枚の内容（M20 段 1。docs/editing.md §20.1）。
 /// 全バイトが `0` のタイルだけを `Zero` とし、ヒープ確保と `NodeCache` 計上を 0 バイトにする。
 /// Straight Alpha の「α = 0 でも RGB を保持する」契約を崩さないため、1 バイトでも非ゼロなら `Data` を保つ。
 #[derive(Debug, Clone)]
@@ -71,11 +71,11 @@ pub enum TileChoice {
     Data(Vec<u8>),
 }
 
-/// ダイジェストで行を詰める帯の大きさの上限（バイト）。足し方だけを決め、値に効かない。幅が最大（32,768）の Rgba16 でも
-/// 一時の領域がこれを超えない（1 行がこれを超えるときだけ 1 行の帯）。
+/// ダイジェストで行を詰めるバンドの大きさの上限（バイト）。足し方だけを決め、値に効かない。幅が最大（32,768）の Rgba16 でも
+/// 一時の領域がこれを超えない（1 行がこれを超えるときだけ 1 行のバンド）。
 pub const DIGEST_BAND_BYTES: usize = 4 << 20;
 
-/// ダイジェストの帯の行の数（max(1, 帯の上限 ÷ 行のバイト数)）。
+/// ダイジェストのバンドの行の数（max(1, バンドの上限 ÷ 行のバイト数)）。
 pub fn digest_band_rows(row_len: usize) -> usize {
     (DIGEST_BAND_BYTES / row_len.max(1)).max(1)
 }
@@ -93,13 +93,13 @@ pub struct Raster {
     holes: Option<Arc<Holes>>,
 }
 
-/// 無効なタイルの集合（範囲の描画で描かなかったタイル）。中身は仮のもの（0 か古い値）で、読むと `read` が立つ
+/// 無効なタイルの集合（範囲の描画で描かなかったタイル）。内容は仮のもの（0 か古い値）で、読むと `read` が立つ
 /// （`read_rect` は失敗する）。範囲の描画が申告した依存（Reach）の外を読んだことを、実行器とテストが見つけるため。
 #[derive(Debug)]
 pub(crate) struct Holes {
     /// タイルの番号（`ty * tiles_x + tx`）ごとのビット（1 が無効）。
     bits: Vec<u64>,
-    /// 無効なタイルを読んだ（中身を見た）。
+    /// 無効なタイルを読んだ（内容を見た）。
     read: AtomicBool,
 }
 
@@ -223,7 +223,7 @@ impl Raster {
         r.w as usize * r.h as usize * self.bpp()
     }
 
-    /// タイルの中身（行を詰めたもの）。無効なタイル（範囲の描画で描かなかったもの）は仮の中身を返し、読んだことを記録する。
+    /// タイルの内容（行を詰めたもの）。無効なタイル（範囲の描画で描かなかったもの）は仮の内容を返し、読んだことを記録する。
     pub fn tile(&self, tx: u32, ty: u32) -> &[u8] {
         let i = (ty * self.tiles_x() + tx) as usize;
         self.touch(i);
@@ -278,7 +278,7 @@ impl Raster {
         }
     }
 
-    /// タイル (tx, ty) を別の [`Raster`] とゼロコピー共有するための持ち手を返す（M21 段 1）。
+    /// タイル (tx, ty) を別の [`Raster`] とゼロコピー共有するための持ち編集操作を返す（M21 段 1）。
     /// 無効なタイルだった場合は読んだことを記録してエラーを返す。
     pub fn share_tile(&self, tx: u32, ty: u32) -> Result<SharedTile, EngineError> {
         if tx >= self.tiles_x() || ty >= self.tiles_y() {
@@ -331,7 +331,7 @@ impl Raster {
                 .is_some_and(|h| h.get((ty * self.tiles_x() + tx) as usize))
     }
 
-    /// 無効なタイルを読んだことがあれば true（範囲の描画が申告した依存の外を読んだ印）。
+    /// 無効なタイルを読んだことがあれば true（範囲の描画が申告した依存の外を読んだフラグ）。
     pub fn holes_read(&self) -> bool {
         self.holes
             .as_ref()
@@ -490,8 +490,8 @@ impl Raster {
         )
     }
 
-    /// タイルごとに中身を計算して作る（タイルは並列に計算する。結果はスレッド数によらない）。
-    /// `f` はタイルの矩形と、その中身（行を詰めた領域）を受け取って書く。
+    /// タイルごとに内容を計算して作る（タイルは並列に計算する。結果はスレッド数によらない）。
+    /// `f` はタイルの矩形と、その内容（行を詰めた領域）を受け取って書く。
     pub fn from_tile_fn<F>(
         w: u32,
         h: u32,
@@ -785,7 +785,7 @@ impl Raster {
         })
     }
 
-    /// 範囲の描画（段 10）：`pick` のタイルは `src`（中身をそのまま使う操作の入力）のタイルを共有し、ほかは `base`（大きさ・
+    /// 範囲の描画（段 10）：`pick` のタイルは `src`（内容をそのまま使う操作の入力）のタイルを共有し、ほかは `base`（大きさ・
     /// 形式が同じ前の値）のタイルか無効なタイルにする。パレットは `src` のもの。`src` の選んだタイルが無効なら `Internal`。
     pub fn splice(src: &Raster, pick: &Tiles, base: Option<&Raster>) -> Result<Self, EngineError> {
         Self::check_pick(src.w, src.h, pick)?;
@@ -816,7 +816,7 @@ impl Raster {
         )
     }
 
-    /// 同じ画素のまま、`tiles`（1 辺 [`TILE`]）のタイルを無効にした値（中身は共有したまま。読むと記録される）。
+    /// 同じ画素のまま、`tiles`（1 辺 [`TILE`]）のタイルを無効にした値（内容は共有したまま。読むと記録される）。
     pub fn invalidate(&self, tiles: &Tiles) -> Self {
         let mut holes = Holes::new(self.tiles.len());
         if let Some(h) = &self.holes {
@@ -891,7 +891,7 @@ impl Raster {
     }
 
     /// `pick` が真のタイルだけを、並列に書き換える。ほかと共有しているタイルだけを複製し（CoW）、
-    /// この画像だけが持つタイルはその場で書き換える。`f` はタイルの矩形と中身を受け取って書き換える。
+    /// この画像だけが持つタイルはその場で書き換える。`f` はタイルの矩形と内容を受け取って書き換える。
     /// 書き換え後に全バイト 0 になったタイルは自動的に `Tile::Zero` に戻す。結果はスレッド数によらない。
     pub fn update_tiles<P, F>(
         &mut self,
@@ -908,7 +908,7 @@ impl Raster {
         let tx_n = self.tiles_x();
         let palette_len = self.palette.as_ref().map(|p| p.colors.len());
         let holes = self.holes.clone();
-        // 各タイルを 1 つのスレッドだけが触るように、タイルごとの鍵に入れて渡す（鍵の取り合いは起きない）
+        // 各タイルを 1 つのスレッドだけが触るように、タイルごとのキーに入れて渡す（キーの取り合いは起きない）
         let cells: Vec<std::sync::Mutex<Tile>> = std::mem::take(&mut self.tiles)
             .into_iter()
             .map(std::sync::Mutex::new)
@@ -924,7 +924,7 @@ impl Raster {
             }
             let mut guard = cells[i]
                 .lock()
-                .map_err(|_| EngineError::Internal("タイルの鍵が壊れています".into()))?;
+                .map_err(|_| EngineError::Internal("タイルのキーが壊れています".into()))?;
             if matches!(*guard, Tile::Zero) {
                 let len = rect.w as usize * rect.h as usize * bpp;
                 *guard = Tile::Data(Arc::new(alloc_zeroed(len)?));
@@ -953,7 +953,7 @@ impl Raster {
         for c in cells {
             tiles.push(
                 c.into_inner()
-                    .map_err(|_| EngineError::Internal("タイルの鍵が壊れています".into()))?,
+                    .map_err(|_| EngineError::Internal("タイルのキーが壊れています".into()))?,
             );
         }
         // 途中で失敗しても、タイルは元の位置に戻す（書きかけのタイルが残るので、呼ぶ側は失敗した画像を捨てる）
@@ -982,7 +982,7 @@ impl Raster {
             let len = rect.w as usize * rect.h as usize * bpp;
             let mut guard = cells[i]
                 .lock()
-                .map_err(|_| EngineError::Internal("タイルの鍵が壊れています".into()))?;
+                .map_err(|_| EngineError::Internal("タイルのキーが壊れています".into()))?;
             // 独自所有の Tile::Data はそのまま再利用し、共有中または Tile::Zero は旧画素をコピーせず新規確保する
             let reusable = match &mut *guard {
                 Tile::Data(arc) => Arc::get_mut(arc).is_some(),
@@ -1015,7 +1015,7 @@ impl Raster {
         for c in cells {
             tiles.push(
                 c.into_inner()
-                    .map_err(|_| EngineError::Internal("タイルの鍵が壊れています".into()))?,
+                    .map_err(|_| EngineError::Internal("タイルのキーが壊れています".into()))?,
             );
         }
         self.tiles = tiles;
@@ -1025,7 +1025,7 @@ impl Raster {
         result.map(|_| ())
     }
 
-    /// 矩形（画像の中に収まるもの）の画素を、行を詰めて `out` に写す。
+    /// 矩形（画像の中に収まるもの）の画素を、行を詰めて `out` にコピーする。
     pub fn read_rect(&self, rect: IRect, out: &mut [u8]) -> Result<(), EngineError> {
         if !rect.inside(self.w, self.h) {
             return Err(EngineError::Internal(format!(
@@ -1035,7 +1035,9 @@ impl Raster {
         let bpp = self.bpp();
         let row_len = rect.w as usize * bpp;
         if out.len() != row_len * rect.h as usize {
-            return Err(EngineError::Internal("写す先の大きさが合いません".into()));
+            return Err(EngineError::Internal(
+                "コピーする先の大きさが合いません".into(),
+            ));
         }
         let (x0, x1) = (rect.x as u32, rect.right() as u32);
         for r in 0..rect.h {
@@ -1070,7 +1072,7 @@ impl Raster {
         Ok(out)
     }
 
-    /// 1 画素（画像の中）。無効なタイルの画素は仮の中身を返し、読んだことを記録する（`tile` を通る）。
+    /// 1 画素（画像の中）。無効なタイルの画素は仮の内容を返し、読んだことを記録する（`tile` を通る）。
     pub fn pixel(&self, x: u32, y: u32) -> Option<&[u8]> {
         if x >= self.w || y >= self.h {
             return None;
@@ -1085,10 +1087,10 @@ impl Raster {
     /// ダイジェストに足す（タイルの分け方によらない：大きさ・形式・パレット・行を左から順に）。
     ///
     /// 足すバイト列は行を左から順に読んだもので、足し方（何バイトずつ渡すか）は値に効かない（BLAKE3 は流れのハッシュ）。
-    /// 速くするために、行を [`DIGEST_BAND_BYTES`] までの帯に詰めてからまとめて足す（細切れに渡すと BLAKE3 の SIMD の
-    /// 道に乗らない）。幅が 1 タイルに収まる画像は、タイルの中身が行を詰めたものなのでそのまま足す。
+    /// 速くするために、行を [`DIGEST_BAND_BYTES`] までのバンドに詰めてからまとめて足す（細切れに渡すと BLAKE3 の SIMD の
+    /// 経路に乗らない）。幅が 1 タイルに収まる画像は、タイルの内容が行を詰めたものなのでそのまま足す。
     pub fn digest_into(&self, h: &mut Hasher) {
-        // 無効なタイルのある値は、読んだことにする（`Value::digest` は先に断る）
+        // 無効なタイルのある値は、読んだことにする（`Value::digest` は先に拒否する）
         if let Some(holes) = &self.holes {
             holes.read.store(true, Ordering::Relaxed);
         }
@@ -1106,12 +1108,12 @@ impl Raster {
         self.digest_bands_into(h, digest_band_rows(row_len));
     }
 
-    /// 行を `rows` 行ずつの帯に詰めて足す（頭は足さない）。
+    /// 行を `rows` 行ずつのバンドに詰めて足す（先頭は足さない）。
     fn digest_bands_into(&self, h: &mut Hasher, rows: usize) {
         let row_len = self.w as usize * self.bpp();
         let rows = rows.max(1);
         let mut band = Vec::new();
-        // 帯の領域を取れなければ、行ごとに足す（値は同じ）
+        // バンドの領域を取れなければ、行ごとに足す（値は同じ）
         if band
             .try_reserve_exact(row_len.saturating_mul(rows))
             .is_err()
@@ -1132,7 +1134,7 @@ impl Raster {
         }
     }
 
-    /// ダイジェストの頭（大きさ・形式・パレット）。
+    /// ダイジェストの先頭（大きさ・形式・パレット）。
     fn digest_header(&self, h: &mut Hasher) {
         h.u32(self.w).u32(self.h).u8(self.fmt.code());
         match &self.palette {
@@ -1148,7 +1150,7 @@ impl Raster {
         }
     }
 
-    /// 行 `y0..y1` を、タイルの行ごとに足す（帯に詰める前の足し方。帯を取れないときと、照合のテストに使う）。
+    /// 行 `y0..y1` を、タイルの行ごとに足す（バンドに詰める前の足し方。バンドを取れないときと、照合のテストに使う）。
     fn digest_rows_into(&self, h: &mut Hasher, y0: u32, y1: u32) {
         let bpp = self.bpp();
         for y in y0..y1 {
@@ -1189,7 +1191,7 @@ impl Raster {
     pub fn with_palette(&self, palette: Palette, mon: &dyn Monitor) -> Result<Self, EngineError> {
         Self::check_header(self.w, self.h, self.fmt, Some(&palette))?;
         if palette.colors.len() < self.palette.as_ref().map_or(0, |p| p.colors.len()) {
-            // 色を減らすときは、使っている番号が収まるかを確かめる（Tile::Zero は番号 0 なので n >= 1 に必ず収まる）
+            // 色を減らすときは、使っている番号が収まるかを確認する（Tile::Zero は番号 0 なので n >= 1 に必ず収まる）
             let n = palette.colors.len();
             let hole = |i: usize| self.holes.as_ref().is_some_and(|h| h.get(i));
             par_blocks(self.tiles.len(), mon, |i| {
@@ -1216,7 +1218,7 @@ impl Raster {
     }
 }
 
-/// 無効なタイルを読んだときの誤り。
+/// 無効なタイルを読んだときのエラー。
 fn hole_error() -> EngineError {
     EngineError::Internal("範囲の描画で、無効なタイル（申告した依存の外）を読みました".into())
 }
@@ -1458,8 +1460,8 @@ mod tests {
         assert_ne!(h2.finish(), h3.finish());
     }
 
-    /// 帯に詰めて足しても、行をタイルごとに足した旧い足し方と同じダイジェスト（ChaCha8 で選んだ大きさ・形式・帯の行の数。
-    /// 端のタイル・1 タイルの幅・帯の端が画像の端と合わないものを含む）。
+    /// バンドに詰めて足しても、行をタイルごとに足した以前の足し方と同じダイジェスト（ChaCha8 で選んだ大きさ・形式・バンドの行の数。
+    /// 端のタイル・1 タイルの幅・バンドの端が画像の端と合わないものを含む）。
     #[test]
     fn banded_digest_equals_row_by_row() {
         use rand_chacha::rand_core::Rng;
@@ -1507,14 +1509,14 @@ mod tests {
         let mut got = Hasher::new("t");
         px.digest_into(&mut got);
         assert_eq!(got.finish(), old(&px));
-        // 帯の行の数：4 MiB ÷ 行のバイト数、最低 1 行
+        // バンドの行の数：4 MiB ÷ 行のバイト数、最低 1 行
         assert_eq!(digest_band_rows(4096 * 4), 256);
         assert_eq!(digest_band_rows(32_768 * 8), 16);
         assert_eq!(digest_band_rows(DIGEST_BAND_BYTES + 1), 1);
         assert_eq!(digest_band_rows(0), DIGEST_BAND_BYTES);
     }
 
-    /// パレットだけを替えた画像はタイルを共有し、行を作り直したものと等しい。色を減らすときは番号を確かめる。
+    /// パレットだけを替えた画像はタイルを共有し、行を作り直したものと等しい。色を減らすときは番号を確認する。
     #[test]
     fn with_palette_shares_tiles() {
         let pal = |n: u8| Palette {

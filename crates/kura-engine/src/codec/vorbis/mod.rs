@@ -1,15 +1,15 @@
 //! Ogg Vorbis の書き出し（自作。`ogg-vorbis-kura-enc/1`。ADR-137・ADR-149）。
 //!
-//! 各ファイルは C の型の写しと関数（C の関数と 1 対 1）を置き、そのファイルの冒頭の `//!` に、どの C のファイルのどの関数・行を
+//! 各ファイルは C の型のコピーと関数（C の関数と 1 対 1）を置き、そのファイルの冒頭の `//!` に、どの C のファイルのどの関数・行を
 //! 移したか、移さないもの、型の対応を書く。この冒頭は全体の地図。
 //!
 //! **段 7 の結合（M10）**：全ファイルの移植が終わり、照合用のエンコーダとストリーム全体（識別・setup・すべての音声パケット・
-//! granulepos）でビット一致する。照らした範囲（`stream_tests`）：音声パケットは 9 レート × 1・2・3・6・8 チャンネル ×
+//! granulepos）でビット一致する。照合した範囲（`stream_tests`）：音声パケットは 9 レート × 1・2・3・6・8 チャンネル ×
 //! q −1・0・3・5・10（全組 225 通りを 2 回、入力を変えて）、4・5・7 チャンネルとテンプレートの境のレート（12・24・50・64・
 //! 88.2・176.4 kHz）は 8 件、入力は `oracle::Signal` の 6 種と直流、端の長さ（0・1・32・33・64・65・1,000・blocksizes[1] と
 //! その前後）、数秒の入力、NaN が途中に出る入力、aoTuV の衝撃の入力（75 件）、極端な振幅（1e9〜±f32::MAX の雑音。24 件）、
 //! 区間とスレッドの組。setup とヘッダ（識別・setup）は 9 レート × 1・2・3・6・8 チャンネル × q −1〜10 のすべて
-//! （`setup.rs`・`info.rs` の照合）。q 1・2・4・6〜9 の音声パケットはリポジトリのテストでは照らしていない。
+//! （`setup.rs`・`info.rs` の照合）。q 1・2・4・6〜9 の音声パケットはリポジトリのテストでは照合していない。
 //! ブロックの解析は規則 12 のとおり並列（[`encoder::analyze_blocks`]）。
 //!
 //! # 作り方（ADR-149。ユーザーの決定）
@@ -18,11 +18,11 @@
 //! aoTuV の独自の機能 **M1〜M9・12 帯域の envelope・aoTuV の ATH・aoTuV の hypot（`min_indemnity_dipole_hypot`）はすべて移す**。
 //! 最初の決定（A′）は M2・M3・M5・M7・M8・M9 も切っていたが、品質の記録で M3（衝撃の音）と M7（トーン・短い効果音）が効くと
 //! 分かったので、改訂で前増幅のほかはすべて移すことにした（エンコーダは公開前なので識別子は `ogg-vorbis-kura-enc/1` のまま）。
-//! **前増幅（`vorbis_analysis_wrote` の `pre_amplitude`。音量を変えるので入れない）、ビットレートの管理（bitrate.c の管理の枝・
-//! PACKETBLOBS の曲線・`floor1_interpolate_fit`）・SSE（xmmlib・各ファイルの `#ifdef __SSE__` の枝）は移さない**。VBR（品質）だけ。
+//! **前増幅（`vorbis_analysis_wrote` の `pre_amplitude`。音量を変えるので入れない）、ビットレートの管理（bitrate.c の管理のブランチ・
+//! PACKETBLOBS の曲線・`floor1_interpolate_fit`）・SSE（xmmlib・各ファイルの `#ifdef __SSE__` のブランチ）は移さない**。VBR（品質）だけ。
 //!
-//! - C のソース（手を入れていないもの）：`aotuv_lancer_vorbis_sys` 0.1.6 の `vorbis_vendor/lib/`（以下 `lib/`）と
-//!   `ogg_vendor/`。行番号はすべてこの手を入れていないソースのもの。
+//! - C のソース（変更を加えていないもの）：`aotuv_lancer_vorbis_sys` 0.1.6 の `vorbis_vendor/lib/`（以下 `lib/`）と
+//!   `ogg_vendor/`。行番号はすべてこの変更を加えていないソースのもの。
 //! - 表は `vorbis-tables` クレート（BSD-3-Clause。C のヘッダから生成してコミット）。テンプレート `vorbis_tables::SETUP_LIST`
 //!   （5.1 を除く 18 個）、codebook `vorbis_tables::BOOKS`・`unpack`、窓 `VWIN64`〜`VWIN8192`、`ATH`・`TONEMASKS`、
 //!   `FLOOR1_FROMDB_LOOKUP`、`STEREO_THRESHHOLDS(_X)`、`SET_AOTUV_PSY`、`BAND_BEGIN`・`BAND_END` など。
@@ -31,7 +31,7 @@
 //!
 //! - チャンネル 1〜8。2 は stereo のテンプレート（coupling・residue 2）、それ以外は uncoupled（residue 1）。5.1 の専用の
 //!   テンプレート（`ve_setup_44_51`）は使わず、6 チャンネルも uncoupled（`vorbis_tables::SETUP_LIST` に 5.1 がないので、
-//!   `get_setup_template` は C と同じ並びで探して uncoupled に当たる）。
+//!   `get_setup_template` は C と同じ並びで探して uncoupled に該当する）。
 //! - レート 8,000〜192,000 Hz（libvorbis のすべてのレートのテンプレート：8・11・16・22・32・44.1・48 kHz と X（50〜200 kHz））。
 //! - 品質は整数の q（−1〜10、既定 5）。libvorbis に渡す品質は **`q as f32 / 10.0`**（C では `(float)q / 10.f`）。
 //!   照合用のエンコーダも同じ式で渡す（`vorbis_encode_init_vbr(&vi, ch, rate, (float)q/10.f)`）。
@@ -47,9 +47,9 @@
 //!    aoTuV のブロックをまたぐ状態（`private_state` の `mblock`（lastmdct）・`tblock`（tempmdct）・`lownoise_compand_level`・
 //!    `lW_block_mode`・`lW_no`・`impadnum`）も C のとおりに持つ（[`mapping0::AotuvState`]。規則 12）。
 //! 2. `-ffp-contract=off`（FMA に縮約しない）。SSE でない経路（`__SSE__` を定義しない：aarch64 で組む）。
-//!    `-fwrapv`（符号付き整数のあふれを 2 の補数の折り返しと定める）：標本の絶対値がおよそ 1e9 を超えると residue の量子化が
+//!    `-fwrapv`（符号付き整数のあふれを 2 の補数の折り返しと定める）：サンプルの絶対値がおよそ 1e9 を超えると residue の量子化が
 //!    INT_MIN・INT_MAX に張り付き、res0.c の `_01class`（`abs(INT_MIN)`・`ent` の和）・`local_book_besterror`、psy.c の M6
-//!    （`out*out`）・coupling で `int` があふれる。移植はそこを wrapping で写している（codebook.rs・res0.rs・psy.rs の冒頭）ので、
+//!    （`out*out`）・coupling で `int` があふれる。移植はそこを wrapping でコピーしている（codebook.rs・res0.rs・psy.rs の冒頭）ので、
 //!    C でもそう定める（`-fwrapv` のない `-O2` は `-O0` と違うパケットを出す。`stream_tests` の極端な振幅の照合）。浮動小数 →
 //!    整数の範囲の外の変換は C では未定義のままで、aarch64 の飽和（NaN は 0。Rust の `as` と同じ）に頼る（規則 2）。
 //! 3. 超越関数を Rust の `libm =0.2.16` と同じ実装に差し替える（`oracle/lib/kura_libm.h`：`sin`・`cos`・`log`・`exp`・`atan`・
@@ -63,7 +63,7 @@
 //! 照合は aarch64 の C と、aarch64 の kura（ネイティブ）・x86_64 の kura（`--target x86_64-apple-darwin`、Rosetta）の両方で回して
 //! ビット一致する（`codec::vorbis` の回るテスト 136 件（ほかに `#[ignore]` 1 件）のうち、照合用の C を呼ぶもの 53 件。そのうち `oracle_mux_ffmpeg_lengths` は
 //! `KURA_FFMPEG` もあるときだけ回る）。照合用のエンコーダはリポジトリの `crates/vorbis-tables/oracle/` から組む（C のソースの
-//! 写しは置かず、手を入れていない源に差分を当てる）。組み方と回し方は `crates/vorbis-tables/oracle/README.md` と `oracle.rs` の冒頭：
+//! コピーは置かず、変更を加えていないソースに差分を適用する）。組み方と回し方は `crates/vorbis-tables/oracle/README.md` と `oracle.rs` の冒頭：
 //!
 //! ```sh
 //! python3 -I crates/vorbis-tables/oracle/build.py
@@ -79,18 +79,18 @@
 //! block::vorbis_analysis_init                          block.c：dsp と private_state（MDCT・FFT・envelope・psy・floor・residue の look、
 //!                                                      codebook の encode 用の表）
 //! block::vorbis_analysis_buffer + wrote(N) + wrote(0)  block.c：全入力、前後の LPC 外挿（lpc.c）
-//! 段 0（直列）loop block::vorbis_analysis_plan        block.c の blockout：envelope.c で次の窓の長短 → ブロックの計画
+//! レベル 0（直列）loop block::vorbis_analysis_plan        block.c の blockout：envelope.c で次の窓の長短 → ブロックの計画
 //! 区間ごと（encoder::analyze_blocks）：
-//!   段 0′（直列）mapping0::AotuvWindowState::next   aoTuV の窓の状態（lW_block_mode・lW_no・impadnum。block_mode の列だけで決まる）
+//!   レベル 0′（直列）mapping0::AotuvWindowState::next   aoTuV の窓の状態（lW_block_mode・lW_no・impadnum。block_mode の列だけで決まる）
 //!   段 1（par_blocks）mapping0::mapping0_analyze      M2 の poste（psy::postnoise_detection。窓の前の PCM）→ 窓（window）→
 //!                                                     MDCT（mdct）→ FFT（smallft）→ logfft・logmdct（scales::todb）
 //!   段 2（直列）block::blockout_ampmax + mapping0::mapping0_ampmax   ampmax の減衰とブロックの最大（スカラーの再帰）
 //!               mapping0::mapping0_lowcomp           M5 の lowcomp（psy::lb_loudnoise_fix。前の値と logmdct から）
-//!               mapping0::mapping0_lastmdct          M3・M9 の lastmdct（このブロックが読む値を写し、logmdct で進める）
-//!   段 3（par_blocks。M3 の tempmdct を引き継ぐ impulse の続きは 1 つの仕事の中で順に）mapping0::mapping0_encode
+//!               mapping0::mapping0_lastmdct          M3・M9 の lastmdct（このブロックが読む値をコピーし、logmdct で進める）
+//!   段 3（par_blocks。M3 の tempmdct を引き継ぐ impulse の続きは 1 つの処理の中で順に）mapping0::mapping0_encode
 //!        psy::vp_noisemask（M7 の ntfix・M5・M2・M8・M9）→ psy::vp_tonemask
 //!        → psy::vp_offset_and_mix（M3・M4・M1、最後に M3 の lastmdct）→ floor1::floor1_fit
-//!        パケットの頭（種類・mode・前後の窓）→ floor1::floor1_encode（codebook::vorbis_book_encode）
+//!        パケットのヘッダ（種類・mode・前後の窓）→ floor1::floor1_encode（codebook::vorbis_book_encode）
 //!        psy::vp_couple_quantize_normalize（coupling・量子化・noise normalization（M8 の npeak）・M6・M9 の epeak）
 //!        res0::res1_class / res2_class → res0::res1_forward / res2_forward（codebook::local_book_besterror）
 //!     → パケット（bitpack::OggpackBuffer）
@@ -100,7 +100,7 @@
 //!
 //! # ファイルの役割（移植の単位）
 //!
-//! | ファイル | C | 中身 |
+//! | ファイル | C | 内容 |
 //! |---|---|---|
 //! | `../ogg.rs` | ogg_vendor/src/framing.c（CRC だけ） | Ogg のページ（kura の切り方） |
 //! | [`bitpack`] | ogg_vendor/src/bitwise.c・codebook.c:69–111 | `oggpack_write`（LSb から） |
@@ -122,11 +122,11 @@
 //!
 //! # 移植の規則（ビット一致のため。すべてのファイルで守る）
 //!
-//! 1. **型をそのまま写す**：C の `float` は `f32`、`double` は `f64`、`int` は `i32`、`long` は `i64`（照合は LP64）、
+//! 1. **型をそのままコピーする**：C の `float` は `f32`、`double` は `f64`、`int` は `i32`、`long` は `i64`（照合は LP64）、
 //!    `ogg_int64_t` は `i64`、`ogg_uint32_t` は `u32`、codebook の長さの `char` は `u8`。構造体のフィールドの名前は C の名前の
 //!    snake_case、関数の名前は C の名前の snake_case で先頭の `_` を外す（`_vp_noisemask` → `vp_noisemask`、数字で始まる
 //!    `_01forward` → `forward_01`、`_2class` → `class_2`）。
-//! 2. **C の暗黙の型変換をそのまま写す**（いちばん間違えやすい）：
+//! 2. **C の暗黙の型変換をそのままコピーする**（いちばん間違えやすい）：
 //!    - `float` と `double` の演算は `double` で行う（`f * .5` は double、`f * .5f` は float）。リテラルの `f` の有無を見る。
 //!    - `float` への代入・`float` の引数は 1 回だけ丸める（`float x = d1 * d2;` は double で掛けてから f32 に）。
 //!      複合代入 `f *= 0.5` は `f = (float)((double)f * 0.5)`。
@@ -137,7 +137,7 @@
 //!    - `abs`・`labs` は整数、`fabs` は浮動小数（`abs()`）。
 //! 3. **演算の順を変えない**：C の `a + b + c` は `(a + b) + c`。式を組み替えない、括弧を外さない、共通の部分式を
 //!    まとめても順を変えない。FMA（`mul_add`・libm の `fma`・`fmaf`）は使わない（エンジンの clippy.toml は禁止していないので、
-//!    このモジュールのテスト `no_fused_multiply_add` が、`vorbis/` のすべての `.rs` と `../ogg.rs` を実行時に読み、注釈を除いた
+//!    このモジュールのテスト `no_fused_multiply_add` が、`vorbis/` のすべての `.rs` と `../ogg.rs` を実行時に読み、コメントを除いた
 //!    コードで `.mul_add(`・`::mul_add`・`fma(`・`fmaf(` などの呼び出しを探す）。
 //!    総和もループの順のまま（`Iterator::sum` を使わず、C と同じ順の `for` で足す。並列の部分和にしない）。
 //! 4. **todB**（scales.h:43–51）：`(bits & 0x7fff_ffff) as f32 * 7.177_114_38e-7_f32 - 764.616_188_6_f32`（u32 → f32 の丸め、
@@ -147,36 +147,36 @@
 //! 6. **超越関数は `crate::math` だけ**（`sin`・`cos`・`ln`（C の `log`）・`exp`・`atan`・`pow`・`ldexp`）。C は double の関数を
 //!    呼ぶので、float の引数は `f64` にして渡し、結果の型は C の式のとおり。`M_PI` は `std::f64::consts::PI`。超越関数を使うのは
 //!    初期化（表・窓・Bark・オクターブ）だけで、ブロックごとの処理は四則・`sqrt`・`fabs`・丸め・ビット操作だけ。
-//! 7. **C の `max`・`min` マクロ**（os.h:80–86：`max(x,y) ((x)<(y)?(y):(x))`）は比較の形のまま写す。`math::max32` は ±0 と NaN の
+//! 7. **C の `max`・`min` マクロ**（os.h:80–86：`max(x,y) ((x)<(y)?(y):(x))`）は比較の形のままコピーする。`math::max32` は ±0 と NaN の
 //!    扱いが違うので使わない（`f32::max` は clippy で禁止）。
 //! 8. **並べ替え**：エンコーダの経路の `qsort` は floor1.c:209（`floor1_look` のポストの位置）だけ。C の `qsort` は安定でなく、
 //!    同点の並びは libc で変わりうるが、ポストの位置は重ならない（vorbis-tables のテスト `floor_posts_are_distinct` で全テンプレート
-//!    を確かめた）ので、どの正しい並べ替えでも同じ結果 → Rust の安定な `sort_by_key` でよい。floor1.c:170（unpack）と
+//!    を確認した）ので、どの正しい並べ替えでも同じ結果 → Rust の安定な `sort_by_key` でよい。floor1.c:170（unpack）と
 //!    sharedbook.c:370（decode の init）はデコーダだけ。noise normalization（psy.c:4836）は `qsort` でなく aoTuV の部分的な選択ソート
-//!    `ssort`（psy.c:4709–4726。`<` なので同点は先のものが勝ち、入れ替えで残りの並びが動く）なので、`sort` に置き換えず**そのまま写す**。
-//! 9. **SSE の枝は移さない**：各ファイルの `#ifdef __SSE__ … #else … #endif` は `#else` の側（照合用も SSE なし）。
+//!    `ssort`（psy.c:4709–4726。`<` なので同点は先のものが優先され、入れ替えで残りの並びが動く）なので、`sort` に置き換えず**そのままコピーする**。
+//! 9. **SSE のブランチは移さない**：各ファイルの `#ifdef __SSE__ … #else … #endif` は `#else` の側（照合用も SSE なし）。
 //! 10. **範囲の外の読み取り**：psy.c:500–501・504–505 は `noiseoff[j][17]`・`ntfix_offset[17]` を読む（大きさ 17。`del = 0` で
 //!     0 倍されるので結果に効かない）。移植では読まない形にする（`inthalfoc + 1 < P_BANDS` のときだけ足す。照合用の patch と同じ）。
-//!     M7 の `ntfix` の短い窓の枝（psy.c:3672–3675 の `nxplus > n`）は `spectral[n]` を読むが、設定のテンプレートでは通らない
+//!     M7 の `ntfix` の短い窓のブランチ（psy.c:3672–3675 の `nxplus > n`）は `spectral[n]` を読むが、設定のテンプレートでは通らない
 //!     （`tonefix_end + 4 ≤ n`）ので、移植は範囲の外になる形では何もしない（psy.rs の冒頭）。ほかに C が初期化していない領域や
-//!     範囲の外を読む所を見つけたら、移植の担当が報告する（C の振る舞いを再現できないため）。
-//! 11. **エラー**：C の `exit(1)`（floor1.c:666）や「起きないはず」の枝は `EngineError::Internal`。`unwrap`・`expect`・`panic`・
-//!     添字の範囲の外の panic を本番のコードに残さない（添字は `get` か、前に長さを確かめる）。`unsafe` は使わない。
+//!     範囲の外を読む箇所を見つけたら、移植の担当が報告する（C の振る舞いを再現できないため）。
+//! 11. **エラー**：C の `exit(1)`（floor1.c:666）や「起きないはず」のブランチは `EngineError::Internal`。`unwrap`・`expect`・`panic`・
+//!     添字の範囲の外の panic を本番のコードに残さない（添字は `get` か、前に長さを確認する）。`unsafe` は使わない。
 //! 12. **並列**：決定性の規則のとおり `determinism::par_blocks` だけ。ブロックをまたぐ状態と、それを決める段・読む段：
 //!
-//!     | 状態（C） | 決まる所 | 読む所 | 依るもの |
+//!     | 状態（C） | 決まる箇所 | 読む箇所 | 依るもの |
 //!     |---|---|---|---|
-//!     | envelope の状態・窓の長短・グラニュール | 段 0（直列） | 段 1〜3 | 入力 |
-//!     | `lW_block_mode`・`lW_no`・`impadnum`（mapping0.c:1297–1305） | 段 0′（直列） | 段 1（M2）・段 2（M5）・段 3（M3） | block_mode の列 |
+//!     | envelope の状態・窓の長短・グラニュール | レベル 0（直列） | 段 1〜3 | 入力 |
+//!     | `lW_block_mode`・`lW_no`・`impadnum`（mapping0.c:1297–1305） | レベル 0′（直列） | 段 1（M2）・段 2（M5）・段 3（M3） | block_mode の列 |
 //!     | `vbi->ampmax`・`g->ampmax`（block.c:657–659・mapping0.c:756・1184） | 段 2（直列） | 段 3（tonemask） | 段 1 の local_ampmax |
 //!     | `lownoise_compand_level`（M5。mapping0.c:970–975） | 段 2（直列） | 段 3（noisemask・offset_and_mix） | 段 1 の logmdct |
-//!     | `mblock`（lastmdct。psy.c:4461–4501） | 段 2（直列。読む値を写してから進める） | 段 3（M9・M3） | 段 1 の logmdct・block_mode・nW |
+//!     | `mblock`（lastmdct。psy.c:4461–4501） | 段 2（直列。読む値をコピーしてから進める） | 段 3（M9・M3） | 段 1 の logmdct・block_mode・nW |
 //!     | `tblock`（tempmdct。psy.c:4148–4272・4357） | 段 3 | 段 3（M3） | 前のブロックの段 3（noise・tone） |
 //!
 //!     tempmdct だけが前のブロックの段 3 の結果（noise・tone から決まる上書き）に依るが、触るのは 26 kHz 以上の impulse の
 //!     ブロックだけで、前が impulse でなければ lastmdct から作り直す（`set_m3p`）。そこで段 3 は「続いた impulse のブロック」を
-//!     1 つの仕事として順に回し、ほかは 1 ブロックずつ並列にした（区間の最初の仕事は前の区間の最後の tempmdct を引き継ぐ）。
-//!     直列で C と同じ順に作って一致を確かめたうえで、ブロックの計画（envelope。直列）→ 区間ごとに段 0′（直列）→ 段 1（並列）→
+//!     1 つの処理として順に回し、ほかは 1 ブロックずつ並列にした（区間の最初の処理は前の区間の最後の tempmdct を引き継ぐ）。
+//!     直列で C と同じ順に作って一致を確認したうえで、ブロックの計画（envelope。直列）→ 区間ごとにレベル 0′（直列）→ 段 1（並列）→
 //!     段 2（直列）→ 段 3（並列）に分けた（結果はスレッド数・区間の大きさによらない。encoder.rs と stream_tests.rs のテスト）。
 //!     前の外挿の自己相関（入力の全体）もチャンネル × ずれごとに並列（各和の順は C のまま）。
 //!
@@ -186,17 +186,17 @@
 //!   （symphonia の `map_vorbis_channel` と同じ表。Vorbis I §4.3.9）。
 //! - 入力の NaN は 0、±∞ は ±1 にしてから渡す（NaN のビットの形がターゲットで違い、todB がビットを値にするため）。1 を超える
 //!   有限の値はそのまま（libvorbis と同じ）。照合用のエンコーダにも同じ値を渡す。
-//! - コメントヘッダ：vendor は [`VENDOR`]（`"kura"`）。項目は E28 の約束（`common::vorbis_comments_for` の LOOPSTART・LOOPLENGTH のあとに
+//! - コメントヘッダ：vendor は [`VENDOR`]（`"kura"`）。項目は E28 の規約（`common::vorbis_comments_for` の LOOPSTART・LOOPLENGTH のあとに
 //!   `ENCODER=ogg-vorbis-kura-enc/1`、そのあとにタグ。元の `ENCODER` は運ばない）。16 MiB 以上なら `Unsupported`。
 //! - Ogg のページの切り方・グラニュール・シリアル番号は `codec/ogg.rs`（kura の規則）。空の音声（0 フレーム）も書く（libvorbis と
 //!   同じく、短いブロックの 1 パケット）。
-//! - 書くバイト列が変わる変更（表・心理モデル・ページの切り方・vendor・コメントの並び・既定の品質・NaN の扱い・libm の版）は
-//!   エンコーダの版を上げる（`ogg-vorbis-kura-enc/2`）。範囲を広げるだけなら上げない。
+//! - 書くバイト列が変わる変更（表・心理モデル・ページの切り方・vendor・コメントの並び・既定の品質・NaN の扱い・libm のバージョン）は
+//!   エンコーダのバージョンを上げる（`ogg-vorbis-kura-enc/2`）。範囲を広げるだけなら上げない。
 //!
 //! ライセンス：aoTuV b6.03・libvorbis・libogg の C を移したもの（Copyright (c) 2003-2021 Aoyumi、Copyright (c) 2002-2020
 //! Xiph.org Foundation）。BSD-3-Clause で、条件と免責は同じディレクトリの `LICENSE`（ADR-149）。
 
-// C の関数と 1 対 1 に写すので引数が多い。
+// C の関数と 1 対 1 にコピーするので引数が多い。
 #![allow(clippy::too_many_arguments)]
 
 pub(crate) mod bitpack;
@@ -234,15 +234,15 @@ use crate::op::{ParamKind, ParamSchema, Unit, spec};
 use crate::shape::Shape;
 use crate::value::Value;
 
-/// 書き出しの約束の版。書くバイト列が変わる変更は版を上げる（R2。旧版は残さなくてよい）。
+/// 書き出しの規約のバージョン。書くバイト列が変わる変更はバージョンを上げる（R2。旧バージョンは残さなくてよい）。
 pub(crate) const ENC_ID: &str = "ogg-vorbis-kura-enc/1";
-/// コメントヘッダの vendor（時刻やアプリの版を入れない。R2）。
+/// コメントヘッダの vendor（時刻やアプリのバージョンを入れない。R2）。
 pub(crate) const VENDOR: &str = "kura";
 /// 品質の下限（libvorbis の −0.1）。
 pub(crate) const QUALITY_MIN: i64 = -1;
 /// 品質の上限（libvorbis の 1.0）。
 pub(crate) const QUALITY_MAX: i64 = 10;
-/// 既定の品質（libvorbis の 0.5。44.1 kHz ステレオでおよそ 160 kbps）。既定を変えると `{}` のバイト列が変わる（版を上げる）。
+/// 既定の品質（libvorbis の 0.5。44.1 kHz ステレオでおよそ 160 kbps）。既定を変えると `{}` のバイト列が変わる（バージョンを上げる）。
 pub(crate) const QUALITY_DEFAULT: i64 = 5;
 /// 書けるサンプルレート（Hz）。
 pub(crate) const RATE_MIN: u32 = 8_000;
@@ -264,8 +264,8 @@ pub(crate) const ORDER: [&[usize]; 8] = [
 ];
 
 /// 書き出しの作業領域のうち、値の大きさによらない分（§12 のメモリの予算。値は変えない）。段 10 の実測（44.1 kHz ステレオ
-/// 4 秒の乱数を q5 で。読む・音量・書くの通しの /usr/bin/time -l の peak memory footprint）で、値に比例する分を約 6.3 MiB
-/// 超えた（60 秒では比例の分に収まる）。
+/// 4 秒の乱数を q5 で。読む・音量・書くの通しの /usr/bin/time -l の peak memory footprint）で、値に比例する部分を約 6.3 MiB
+/// 超えた（60 秒では比例の範囲に収まる）。
 const FIXED_WORK: u64 = 8 << 20;
 
 /// Ogg Vorbis のエンコーダ（自作。`ogg-vorbis-kura-enc/1`）。
@@ -310,11 +310,11 @@ impl Encoder for OggVorbisEncoder {
         caps_of(format)
     }
 
-    /// 値の 1.8 倍 ＋ 8 MiB：書き出しのあいだ入力全体の f32 の写し（C の `vorbis_analysis_buffer`。値と同じ大きさ）と、
+    /// 値の 1.8 倍 ＋ 8 MiB：書き出しのあいだ入力全体の f32 のコピー（C の `vorbis_analysis_buffer`。値と同じ大きさ）と、
     /// 区間ごとの窓・MDCT・心理モデルの作業を持つ。ピークは値の約 2.1〜2.8 倍（値を含む。§9.7：44.1 kHz ステレオ 3 分で値
-    /// 64 MB に対して 168 MB）なので、大きいほうから値の 1 倍を引いた分。段 10 の実測（3 分の 44.1 kHz ステレオを q5 で、
+    /// 64 MB に対して 168 MB）なので、大きいほうから値の 1 倍を引いた量。段 10 の実測（3 分の 44.1 kHz ステレオを q5 で、
     /// 捨てる書き出し先に書いたピークから値を引いたもの）：92 MiB（値 61 MiB の 1.5 倍）。値によらない分（[`FIXED_WORK`]）は、
-    /// 短い音声で比例の分を超えた量から置いた。
+    /// 短い音声で比例の部分を超えた量から置いた。
     fn work_bytes(&self, _format: &str, shape: &Shape, _opts: &serde_json::Value) -> u64 {
         let v = crate::budget::value_bytes(shape);
         v.saturating_add(v.saturating_mul(4) / 5)
@@ -334,7 +334,7 @@ impl Encoder for OggVorbisEncoder {
                 "Ogg Vorbis には音声だけを書けます".into(),
             ));
         };
-        // 設定の形（範囲・知らないキー）は呼ぶ側（`CodecSet::encode_bytes`）が `options` の表で確かめる。
+        // 設定の形（範囲・未知のキー）は呼ぶ側（`CodecSet::encode_bytes`）が `options` の表で確認する。
         // 直接呼ばれたときのために、範囲の外は encoder::encode が `Unsupported` にする。
         let bytes = encoder::encode(audio, quality_of(opts)?, mon)?;
         out.write_all(&bytes)?;
@@ -368,7 +368,7 @@ impl Encoder for OggVorbisEncoder {
             .saturating_add(FIXED_WORK)
     }
 
-    /// 生産者を後ろ向き・前向きに 2 回流して書く（`stream.rs`。一度に渡す形と同じバイト列。E43）。
+    /// 生産者を後ろ向き・前向きに 2 回ストリーミングで書く（`stream.rs`。一度に渡す形と同じバイト列。E43）。
     fn encode_stream(
         &self,
         src: &mut dyn AudioProducer,
@@ -381,8 +381,8 @@ impl Encoder for OggVorbisEncoder {
     }
 }
 
-/// 書き出しの設定の品質（なければ既定）。設定の形（範囲・知らないキー）は呼ぶ側（`CodecSet::encode_bytes`）が `options` の
-/// 表で確かめる。直接呼ばれたときのために、範囲の外は書き出しが `Unsupported` にする。
+/// 書き出しの設定の品質（なければ既定）。設定の形（範囲・未知のキー）は呼ぶ側（`CodecSet::encode_bytes`）が `options` の
+/// 表で確認する。直接呼ばれたときのために、範囲の外は書き出しが `Unsupported` にする。
 fn quality_of(opts: &serde_json::Value) -> Result<i64, EngineError> {
     match opts.get("quality") {
         None | Some(serde_json::Value::Null) => Ok(QUALITY_DEFAULT),
@@ -455,8 +455,8 @@ mod tests {
         }
     }
 
-    /// 長さの上限：`frames` の取りうる最大が `FRAMES_MAX` を超える形は書けると答えない（`Exact` も `AtMost` も）。
-    /// 書けると答えた形は `encode_bytes` が次の段へ回さずこのエンコーダで書くので、`Unsupported` で終わらないように。
+    /// 長さの上限：`frames` の取りうる最大が `FRAMES_MAX` を超える形は書けると応答しない（`Exact` も `AtMost` も）。
+    /// 書けると応答した形は `encode_bytes` が次の段へ回さずこのエンコーダで書くので、`Unsupported` で終わらないように。
     #[test]
     fn can_encode_respects_frames_max() {
         let e = OggVorbisEncoder;
@@ -482,7 +482,7 @@ mod tests {
         assert_ne!(picked(Dim::AtMost(max + 1)), Some(ENC_ID));
     }
 
-    /// Rust のソースから注釈（`//` から行末・`/* */`）と文字列・文字のリテラルの中身を除いたもの（改行は残すので行番号は
+    /// Rust のソースからコメント（`//` から行末・`/* */`）と文字列・文字のリテラルの内容を除いたもの（改行は残すので行番号は
     /// 元と同じ）。[`fma_calls`] が使う。
     fn code_only(src: &str) -> String {
         let s: Vec<char> = src.chars().collect();
@@ -562,7 +562,7 @@ mod tests {
                 out.push('"');
                 i += 1;
             } else if c == '\'' && next == Some('\\') {
-                // 文字のリテラルのエスケープ（'\''・'\\'・'\u{…}'）：エスケープされた 1 文字を飛ばしてから閉じの ' まで
+                // 文字のリテラルのエスケープ（'\''・'\\'・'\u{…}'）：エスケープされた 1 文字をスキップしてから閉じの ' まで
                 i += 3;
                 while i < s.len() && s[i] != '\'' {
                     i += 1;
@@ -580,7 +580,7 @@ mod tests {
         out
     }
 
-    /// 注釈・リテラルを除いたコードの中の FMA の呼び出し（`mul_add`・`fma`・`fmaf` の識別子で、直後が `(`、または直前が `.`・
+    /// コメント・リテラルを除いたコードの中の FMA の呼び出し（`mul_add`・`fma`・`fmaf` の識別子で、直後が `(`、または直前が `.`・
     /// `::`）。（行番号, 行）の並び。
     fn fma_calls(src: &str) -> Vec<(usize, String)> {
         let names = [
@@ -616,7 +616,7 @@ mod tests {
         out
     }
 
-    /// 見張りの自己確認：FMA の呼び出しのいろいろな書き方を見つけ、注釈・文字列・ほかの識別子は見逃す。
+    /// 監視の自己確認：FMA の呼び出しのいろいろな書き方を見つけ、コメント・文字列・ほかの識別子は見逃す。
     #[test]
     fn fma_calls_finds_every_form() {
         for src in [
@@ -658,7 +658,7 @@ mod tests {
         ] {
             assert!(fma_calls(src).is_empty(), "{src}");
         }
-        // 行番号は元のまま（複数行の注釈・文字列のあと）
+        // 行番号は元のまま（複数行のコメント・文字列のあと）
         let src = concat!(
             "/* a\nb */\nlet s = \"x\ny\";\nlet y = a.mul",
             "_add(b, c);\n"
@@ -667,8 +667,8 @@ mod tests {
     }
 
     /// 移植の規則 3：FMA（`mul_add`・libm の `fma`・`fmaf`）を使わない（照合用の C は `-ffp-contract=off`。エンジン全体の
-    /// clippy.toml は `mul_add` を許しているので、このモジュールだけここで見張る）。`vorbis/` の下のすべての `.rs`（読み手の
-    /// `dec/` も、新しく足したファイルも）と `../ogg.rs`・`../ogg_read.rs` を実行時に読み、注釈を除いたコードで呼び出しを
+    /// clippy.toml は `mul_add` を許しているので、このモジュールだけここで監視する）。`vorbis/` の下のすべての `.rs`（リーダーの
+    /// `dec/` も、新しく足したファイルも）と `../ogg.rs`・`../ogg_read.rs` を実行時に読み、コメントを除いたコードで呼び出しを
     /// 探す（[`fma_calls`]）。
     #[test]
     fn no_fused_multiply_add() {

@@ -1,13 +1,13 @@
-//! Platform の画像の受け口：backend（ImageIO）が 1 度だけ展開した画素を帯ごとに受け取り、値にする。
+//! Platform の画像のインターフェース：backend（ImageIO）が 1 度だけ展開した画素をバンドごとに受け取り、値にする。
 //!
-//! 約束（adapter の側。識別子の版に入る）：
+//! 規約（adapter の側。識別子のバージョンに入る）：
 //! - backend は画素を kura の並び（グレー／RGB、＋α、8 ビットか 16 ビットのリトルエンディアン。パレットは RGB(A) に広げる）
 //!   で、色空間を変えずに書く。アルファはストレートか、プレマルチプライドのまま（[`PlatformAlpha`]）。プレマルチプライドは
 //!   adapter が [`unpremultiply_u8`]・[`unpremultiply_u16`] の整数の式でストレートに戻す。
-//! - 向きは backend が当てずに報告し（EXIF の Orientation・HEIF の irot・imir）、adapter が `imaging::orient`（整数だけ）で
-//!   当てる。形も向きを当てた大きさ。運ぶ EXIF の向きは 1 にする。
-//! - 上限は backend が展開する前に確かめる（形 → `Limits::check` → ICC・EXIF の予算 → 展開 → 確保）。展開した実際の大きさ・
-//!   形式が開いたときの形と違えば壊れたファイル（`Decode`）。中止は帯（256 行）・フレームの合間で見る。
+//! - 向きは backend が適用せずに報告し（EXIF の Orientation・HEIF の irot・imir）、adapter が `imaging::orient`（整数だけ）で
+//!   適用する。形も向きを適用した大きさ。運ぶ EXIF の向きは 1 にする。
+//! - 上限は backend が展開する前に確認する（形 → `Limits::check` → ICC・EXIF の予算 → 展開 → 確保）。展開した実際の大きさ・
+//!   形式が開いたときの形と違えば壊れたファイル（`Decode`）。中止はバンド（256 行）・フレームの合間で見る。
 //! - HDR・浮動小数の画像は `Unsupported`（「HDR の画像は編集できません」）。フレームの列はキャンバスいっぱい
 //!   （HEICS・AVIS。合成は backend のもの）。形式の表でフレームの列を値にしない形式（TIFF の複数のページ・JPEG・PSD）は
 //!   最初のフレームだけを読む。ICC は backend の色空間のもの（推定した sRGB なども）をそのまま運ぶ。
@@ -36,12 +36,12 @@ pub enum PlatformAlpha {
     Premultiplied,
 }
 
-/// 開いた画像の形（展開する前・向きを当てる前。ImageIO の属性と、展開しない `CGImage` の属性から）。
+/// 開いた画像の形（展開する前・向きを適用する前。ImageIO の属性と、展開しない `CGImage` の属性から）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImageInfo {
-    /// 画素の幅（向きを当てる前）。
+    /// 画素の幅（向きを適用する前）。
     pub width: u32,
-    /// 画素の高さ（向きを当てる前）。
+    /// 画素の高さ（向きを適用する前）。
     pub height: u32,
     /// backend が書く画素の形式（`Indexed8` 以外）。
     pub format: PixelFormat,
@@ -60,7 +60,7 @@ pub struct ImageInfo {
     pub hdr: bool,
 }
 
-/// 1 フレームを展開した結果（実際の大きさ・形式。開いたときの形と照らす）。
+/// 1 フレームを展開した結果（実際の大きさ・形式。開いたときの形と照合する）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DecodedFrame {
     pub width: u32,
@@ -71,15 +71,15 @@ pub struct DecodedFrame {
     pub duration_ms: u32,
 }
 
-/// 画像の backend（kura-mac の ImageIO・テストの偽物）。
+/// 画像の backend（kura-mac の ImageIO・テストのダミー）。
 pub trait ImageBackend: Send + Sync {
     /// 開いたもの（Swift のハンドルの安全な包み）。`Drop` で 1 度だけ閉じる。
     type Handle: ImageHandle;
     /// コーデックの識別子（例 `imageio-dec/1`）。
     fn id(&self) -> &'static str;
-    /// この形式を扱うか（形式の表の ID。固定の段が断った変種を受けるなら `jpeg`・`psd` も）。
+    /// この形式を扱うか（形式の表の ID。固定の段が拒否した変種を受けるなら `jpeg`・`psd` も）。
     fn can_decode(&self, format: &str) -> bool;
-    /// 環境の記録（OS・ImageIO の版。組み立てたときに調べた値）。
+    /// 環境の記録（OS・ImageIO のバージョン。組み立てたときに調べた値）。
     fn env(&self) -> Option<CodecEnv> {
         None
     }
@@ -96,7 +96,7 @@ pub trait ImageHandle {
     /// 1 回の展開の中では止められない（Swift の中でループを回すなら `mon` を中止のコールバックにする）。
     fn begin(&mut self, index: u32, mon: &dyn Monitor) -> Result<DecodedFrame, BackendError>;
     /// 展開したフレームの行 `y0..y0 + rows` を `out`（`rows × row_bytes` バイトちょうど）に、行を詰めて書く。
-    /// backend の側でも範囲（`y0 + rows ≤ 高さ`）・長さ（`row_bytes` = 幅 × 画素の大きさ）を確かめ、違えば `Invalid`。
+    /// backend の側でも範囲（`y0 + rows ≤ 高さ`）・長さ（`row_bytes` = 幅 × 画素の大きさ）を確認し、違えば `Invalid`。
     fn read_rows(
         &mut self,
         y0: u32,
@@ -104,13 +104,13 @@ pub trait ImageHandle {
         row_bytes: usize,
         out: &mut [u8],
     ) -> Result<(), BackendError>;
-    /// ICC プロファイルを `out`（`icc_len` バイトちょうど）に写す。
+    /// ICC プロファイルを `out`（`icc_len` バイトちょうど）にコピーする。
     fn copy_icc(&mut self, out: &mut [u8]) -> Result<(), BackendError>;
-    /// EXIF（TIFF の形）を `out`（`exif_len` バイトちょうど）に写す。
+    /// EXIF（TIFF の形）を `out`（`exif_len` バイトちょうど）にコピーする。
     fn copy_exif(&mut self, out: &mut [u8]) -> Result<(), BackendError>;
 }
 
-/// 画像の backend を `Decoder` にする adapter（`Tier::Platform`・再現を約束しない）。
+/// 画像の backend を `Decoder` にする adapter（`Tier::Platform`・再現を保証しない）。
 pub struct PlatformImageDecoder<B> {
     backend: B,
 }
@@ -148,7 +148,7 @@ impl<B: ImageBackend> PlatformImageDecoder<B> {
     }
 }
 
-/// 開いたときの形を確かめる（backend の約束が破れていれば内部の誤り、壊れていれば `Decode`、HDR は `Unsupported`）。
+/// 開いたときの形を確認する（backend の規約が破れていれば内部エラー、壊れていれば `Decode`、HDR は `Unsupported`）。
 fn checked_info(id: &str, mut info: ImageInfo) -> Result<ImageInfo, EngineError> {
     if info.hdr {
         return Err(EngineError::Unsupported(format!(
@@ -181,7 +181,7 @@ fn checked_info(id: &str, mut info: ImageInfo) -> Result<ImageInfo, EngineError>
     Ok(info)
 }
 
-/// 向きを当てた形。
+/// 向きを適用した形。
 fn shape_of(info: &ImageInfo) -> Shape {
     let (w, h) = oriented_size(info.width, info.height, info.orientation);
     let (w, h) = (Dim::Exact(u64::from(w)), Dim::Exact(u64::from(h)));
@@ -202,7 +202,7 @@ fn shape_of(info: &ImageInfo) -> Shape {
     }
 }
 
-/// ICC・EXIF の合計を `max_meta_bytes` で確かめる。
+/// ICC・EXIF の合計を `max_meta_bytes` で確認する。
 fn check_meta_budget(info: &ImageInfo, limits: &Limits) -> Result<(), EngineError> {
     match info.icc_len.checked_add(info.exif_len) {
         Some(n) if n <= limits.max_meta_bytes => Ok(()),
@@ -234,7 +234,7 @@ impl<B: ImageBackend> Decoder for PlatformImageDecoder<B> {
         self.backend.can_decode(format)
     }
 
-    /// 値の 2 倍：ImageIO は全体を 1 回で展開し（HEIC は帯ごとに読むと値が変わる）、展開した行をここで値に写す。
+    /// 値の 2 倍：ImageIO は全体を 1 回で展開し（HEIC はバンドごとに読むと値が変わる）、展開した行をここで値にコピーする。
     /// メモリは値の約 3 倍（値を含む）を見込む（§9.8）。
     fn work_bytes(&self, _format: &str, shape: &Shape) -> u64 {
         crate::budget::value_bytes(shape).saturating_mul(2)
@@ -286,7 +286,7 @@ impl<B: ImageBackend> Decoder for PlatformImageDecoder<B> {
                 return Err(EngineError::Decode {
                     codec: id.to_string(),
                     message: format!(
-                        "ヘッダと中身の大きさが合いません（{}×{} {:?} を {}×{} {:?} として読みました）",
+                        "ヘッダと内容の大きさが合いません（{}×{} {:?} を {}×{} {:?} として読みました）",
                         info.width, info.height, info.format, got.width, got.height, got.format
                     ),
                 });
@@ -324,7 +324,7 @@ struct Progress {
     total: u64,
 }
 
-/// 展開したフレームを帯ごとに受け取り、プレマルチプライドならストレートに戻して、タイルに組む。
+/// 展開したフレームをバンドごとに受け取り、プレマルチプライドならストレートに戻して、タイルに組む。
 fn read_frame<H: ImageHandle>(
     id: &str,
     h: &mut H,
@@ -361,7 +361,7 @@ fn read_frame<H: ImageHandle>(
     b.finish()
 }
 
-/// 長さを確かめて確保し、backend に写させる（長さ 0 は `None`）。
+/// 長さを確認して確保し、backend にコピーさせる（長さ 0 は `None`）。
 fn copy_blob(
     id: &str,
     len: u64,
@@ -526,7 +526,7 @@ mod tests {
         }
     }
 
-    /// 帯の戻しは画素ごとの式と同じ（アルファは変えず、アルファのない形式はそのまま）。
+    /// バンドの戻しは画素ごとの式と同じ（アルファは変えず、アルファのない形式はそのまま）。
     #[test]
     fn unpremultiply_rows_by_format() {
         let mut ga8 = vec![100, 200, 7, 0, 255, 255];
@@ -557,7 +557,7 @@ mod tests {
         assert_eq!(rgb, [1, 2, 3]);
     }
 
-    /// ストレートの画素はそのまま値になり、記録は Platform・再現を約束しない・backend の環境（CodecSet を通して）。
+    /// ストレートの画素はそのまま値になり、記録は Platform・再現を保証しない・backend の環境（CodecSet を通して）。
     #[test]
     fn straight_pixels_become_the_value() {
         for fmt in PixelFormat::ALL
@@ -596,7 +596,7 @@ mod tests {
             // 開いたハンドルはすべて閉じる（shape と decode で 2 回）
             assert_eq!(counters.opens.load(Ordering::Relaxed), 2);
             assert_eq!(counters.closes.load(Ordering::Relaxed), 2);
-            // 帯は 256 行ずつ
+            // バンドは 256 行ずつ
             assert_eq!(counters.bands.load(Ordering::Relaxed), 2);
         }
     }
@@ -623,7 +623,7 @@ mod tests {
         }
     }
 
-    /// 向きは adapter が `imaging::orient` で当て、形も向きを当てた大きさ。EXIF の向きは 1 にして運ぶ。ICC はそのまま。
+    /// 向きは adapter が `imaging::orient` で適用し、形も向きを適用した大きさ。EXIF の向きは 1 にして運ぶ。ICC はそのまま。
     #[test]
     fn orientation_icc_and_exif() {
         let px = noise(5, 3, PixelFormat::Rgb8, 9);
@@ -664,7 +664,7 @@ mod tests {
         assert_eq!(got.px, px);
     }
 
-    /// フレームの列（HEICS・AVIS）：キャンバスいっぱいのフレームと表示時間・繰り返しの回数、各フレームにも向きを当てる。
+    /// フレームの列（HEICS・AVIS）：キャンバスいっぱいのフレームと表示時間・繰り返しの回数、各フレームにも向きを適用する。
     #[test]
     fn sequences_become_full_frames() {
         let a = noise(4, 6, PixelFormat::Rgba8, 1);
@@ -760,7 +760,7 @@ mod tests {
         ));
     }
 
-    /// 中止：帯・フレームの合間で、1〜4 回目の確認のどこでも止まる（E24 と同じ形）。
+    /// 中止：バンド・フレームの合間で、1〜4 回目の確認のどこでも止まる（E24 と同じ形）。
     #[test]
     fn cancels_between_bands() {
         let px = noise(20, 1_000, PixelFormat::Gray8, 1);
@@ -784,7 +784,7 @@ mod tests {
         ));
     }
 
-    /// 壊れた形：展開した大きさ・形式が開いたときと違う、k 番目の帯で失敗、HDR、大きさ 0、backend の約束違反。
+    /// 壊れた形：展開した大きさ・形式が開いたときと違う、k 番目のバンドで失敗、HDR、大きさ 0、backend の規約違反。
     #[test]
     fn broken_shapes_are_errors() {
         let px = noise(30, 600, PixelFormat::Rgb8, 1);
@@ -828,7 +828,7 @@ mod tests {
             decode(FakeImageBackend::new(img), &Limits::default(), &NoMonitor),
             Err(EngineError::Decode { .. })
         ));
-        // アルファのない形式をストレートと言う・パレットのまま返すのは、backend の約束違反
+        // アルファのない形式をストレートと言う・パレットのまま返すのは、backend の規約違反
         let img = FakeImage::still(&px, PlatformAlpha::Straight);
         assert!(matches!(
             decode(FakeImageBackend::new(img), &Limits::default(), &NoMonitor),

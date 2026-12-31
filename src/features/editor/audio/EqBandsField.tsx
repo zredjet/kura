@@ -43,7 +43,7 @@ import {
 
 const ts = ja.editor.audio.spectrum;
 
-/** ノードの今のバンドの列（頭の文書 ＋ 手元の値。コンプレッサーはサイドチェーンのフィルタ。M18 段 5）。 */
+/** ノードの今のバンドの列（ヘッドの文書 ＋ 手元の値。コンプレッサーはサイドチェーンのフィルタ。M18 段 5）。 */
 export function useEqBands(node: number): EqBand[] {
   const op = useEditorStore((s) => s.doc.nodes[node]?.op);
   const params = useEditorStore((s) => s.doc.nodes[node]?.params);
@@ -51,7 +51,7 @@ export function useEqBands(node: number): EqBand[] {
   return local && local.node === node ? local.bands : readEqOf(op, params).bands;
 }
 
-/** バンドの中身（「ベル · 2.80 kHz · −5.0 dB · Q 6.00」）。 */
+/** バンドの内容（「ベル · 2.80 kHz · −5.0 dB · Q 6.00」）。 */
 export function bandDetail(b: EqBand): string {
   const parts = [ts.bandTypes[b.type], freqText(b.freq)];
   if (hasGain(b.type)) parts.push(dbText(b.gainDb));
@@ -138,12 +138,12 @@ function DynamicFields({
 
 /**
  * イコライザのバンドの列の欄（右パネル。M17 段 5）：「n バンドのうち m が有効」・バンドの表（行は `<button>`。キーと
- * 読み上げの道。8 行を超えたら表の中でスクロール）・［＋ バンドを足す］・選んだバンドの欄・［バンドを消す］。値の欄は
+ * 読み上げの経路。8 行を超えたら表の中でスクロール）・［＋ バンドを追加する］・選んだバンドの欄・［バンドを消す］。値の欄は
  * 右パネルだけ（面の点は飾り）。行のキー（↑↓ でバンドを移る・⌫ でバンドを消す）は `audioKeys`。
  */
 export function EqBandsField({ node }: { node: number }) {
   const bands = useEqBands(node);
-  // 直線位相は動きと組めない（Rust の推論が断る。§18.8）：動きのないバンドには足せない（あるものは外せる）
+  // 直線位相は動きと組めない（Rust の推論が拒否する。§18.8）：動きのないバンドには足せない（あるものは外せる）
   const linear = useEditorStore((s) => readEq(s.doc.nodes[node]?.params).phase === 'linear');
   const selected = useAudioStore((s) => s.eqBand);
   const { rate } = useEqPort();
@@ -186,7 +186,7 @@ export function EqBandsField({ node }: { node: number }) {
               data-eq-band-row={i}
               data-eq-node={node}
               onClick={(e) => {
-                // WebKit は押したボタンにフォーカスを移さない：移さないと次の ⌫ が行に届かず、核の「操作を消す」になる
+                // WebKit は押したボタンにフォーカスを移さない：移さないと次の ⌫ が行に届かず、カーネルの「操作を消す」になる
                 e.currentTarget.focus();
                 setEqBand(i);
               }}

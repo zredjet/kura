@@ -1,10 +1,10 @@
-//! 文書のスナップショット（段 10。セッションの履歴の 1 手）。
+//! 文書のスナップショット（段 10。セッションの履歴の 1 操作）。
 //!
-//! - ノードは `Arc` で持ち、変えなかったノードは前の手と共有する。追記だけの引数は `AppendLog`（64 個ずつの切れ目）で持つ。
+//! - ノードは `Arc` で持ち、変えなかったノードは前の編集操作と共有する。追記だけの引数は `AppendLog`（64 個ずつの切れ目）で持つ。
 //! - 引数は正規の形（`op::canonical_params` に往復させたもの）で持つ。`to_graph` の正規の JSON は、保存の文書
 //!   （`Graph::to_canonical_json`）とバイト単位で同じ。
-//! - 正規の JSON の長さをノードごとに持ち、文書全体の長さ（`MAX_DOC_BYTES` の確かめ）を差分で求める。
-//! - ノードの鍵は `op::node_key`（実行器と同じ式。`Registry::doc_node_key` と同じ値）。
+//! - 正規の JSON の長さをノードごとに持ち、文書全体の長さ（`MAX_DOC_BYTES` の確認）を差分で求める。
+//! - ノードのキーは `op::node_key`（実行器と同じ式。`Registry::doc_node_key` と同じ値）。
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -47,7 +47,7 @@ impl<T: Serialize + ?Sized> Serialize for Nest<'_, T> {
     }
 }
 
-/// 保存の形にできない（大きすぎる・深すぎる）誤りに、編集のことだと分かる文言を付ける。
+/// 保存の形にできない（大きすぎる・深すぎる）エラーに、編集のことだと分かる文言を付ける。
 pub(crate) fn too_large(e: EngineError) -> EngineError {
     match e {
         EngineError::Limit(m) => {
@@ -72,7 +72,7 @@ pub(crate) fn measure<T: Serialize + ?Sized>(
     Ok(n.saturating_sub(pad))
 }
 
-/// 文書の頭（ノードの外）。
+/// 文書の先頭（ノードの外）。
 #[derive(Debug, PartialEq)]
 pub(crate) struct Head {
     pub(crate) schema: u32,
@@ -86,7 +86,7 @@ pub(crate) struct Head {
 }
 
 impl Head {
-    /// 頭を作り、正規の JSON の長さを数える（深さ・大きさの上限を超えれば `Limit`）。
+    /// 先頭を作り、正規の JSON の長さを数える（深さ・大きさの上限を超えれば `Limit`）。
     pub(crate) fn new(
         schema: u32,
         rules: u32,
@@ -133,7 +133,7 @@ pub(crate) enum SParams {
 
 impl SParams {
     /// 正規の形の引数から作る。`field`（`Registry::append_field`）があり、その項目が配列なら `Log`、ほかは `Plain`。
-    /// 同じ中身なら、いつも同じ形になる。深さ・大きさの上限を超えれば `Limit`。
+    /// 同じ内容なら、いつも同じ形になる。深さ・大きさの上限を超えれば `Limit`。
     pub(crate) fn build(
         field: Option<&'static str>,
         canonical: Value,
@@ -189,7 +189,7 @@ impl SParams {
         }
     }
 
-    /// 保存の形の値（追記の配列は要素を写す）。
+    /// 保存の形の値（追記の配列は要素をコピーする）。
     pub(crate) fn to_value(&self) -> Value {
         match self {
             Self::Plain { value, .. } => (**value).clone(),
@@ -205,7 +205,7 @@ impl SParams {
         }
     }
 
-    /// `older` と共有していない分の見積もり（バイト）。
+    /// `older` と共有していない部分の見積もり（バイト）。
     fn unshared_bytes(&self, older: Option<&SParams>) -> u64 {
         match (self, older) {
             (Self::Plain { value: a, len }, Some(Self::Plain { value: b, .. })) => {
@@ -251,7 +251,7 @@ pub(crate) struct SNode {
     pub(crate) params: SParams,
     /// 引数の指紋（`op::params_digest`）。
     pub(crate) params_digest: Digest,
-    /// ノードの鍵（`op::node_key`）。`meta` は含めない。
+    /// ノードのキー（`op::node_key`）。`meta` は含めない。
     pub(crate) key: Digest,
     /// 引数を `null` にしたノードの正規の JSON の長さ。
     pub(crate) frame_len: usize,
@@ -281,7 +281,7 @@ fn frame_len(
 }
 
 impl SNode {
-    /// ノードを作り、引数の指紋・鍵・長さを求める。
+    /// ノードを作り、引数の指紋・キー・長さを求める。
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         id: NodeId,
@@ -330,7 +330,7 @@ impl SNode {
         })
     }
 
-    /// 入力だけを替えたノード（鍵は変わらない）。
+    /// 入力だけを替えたノード（キーは変わらない）。
     pub(crate) fn with_inputs(&self, inputs: Arc<[PortRef]>) -> Result<Self, EngineError> {
         let frame_len = frame_len(
             self.id,
@@ -429,7 +429,7 @@ impl SNode {
         }
     }
 
-    /// 中身が同じか（ID・入力・鍵・非描画メタデータ。鍵は操作・版・引数・種・有効かを含む）。
+    /// 内容が同じか（ID・入力・キー・非描画メタデータ。キーは操作・バージョン・引数・シード・有効かを含む）。
     pub(crate) fn same(&self, other: &SNode) -> bool {
         self.id == other.id
             && self.key == other.key
@@ -437,13 +437,13 @@ impl SNode {
             && self.meta == other.meta
     }
 
-    /// `older` と共有していない分の見積もり（バイト）。
+    /// `older` と共有していない部分の見積もり（バイト）。
     fn unshared_bytes(&self, older: Option<&Arc<SNode>>) -> u64 {
         (self.frame_len as u64).saturating_add(self.params.unshared_bytes(older.map(|o| &o.params)))
     }
 }
 
-/// 文書のスナップショット。写すのは軽い（`Arc` を 2 つ写すだけ）。描くスレッドへ渡してよい（Send＋Sync）。
+/// 文書のスナップショット。コピーするのは軽い（`Arc` を 2 つコピーするだけ）。描くスレッドへ渡してよい（Send＋Sync）。
 #[derive(Clone)]
 pub struct Snapshot {
     pub(crate) head: Arc<Head>,
@@ -474,7 +474,7 @@ pub enum ParamsView<'a> {
 }
 
 impl ParamsView<'_> {
-    /// 保存の形の値（追記の配列は要素を写す）。
+    /// 保存の形の値（追記の配列は要素をコピーする）。
     pub fn to_value(&self) -> Value {
         match self {
             Self::Json(v) => (*v).clone(),
@@ -500,7 +500,7 @@ pub struct NodeView<'a> {
     pub enabled: bool,
     /// 非描画メタデータ（M22 段 1）。
     pub meta: Option<&'a NodeMeta>,
-    /// ノードの鍵（`op::node_key`。`Registry::doc_node_key` と同じ値）。
+    /// ノードのキー（`op::node_key`。`Registry::doc_node_key` と同じ値）。
     pub key: Digest,
     /// 引数の指紋（`op::params_digest`）。
     pub params_digest: Digest,
@@ -532,11 +532,11 @@ impl<'a> NodeView<'a> {
 /// 前のスナップショットと比べたノードの変わり方。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodeChange {
-    /// 中身が同じ（ID・入力・鍵が同じ）。
+    /// 内容が同じ（ID・入力・キーが同じ）。
     Same,
     /// 追記だけの配列 `field` に、`from` 番目から要素を足しただけ（ほかは同じ。前の要素は共有している）。
     Appended { field: &'static str, from: usize },
-    /// 中身が変わった。
+    /// 内容が変わった。
     Changed,
     /// 新しく足した。
     Added,
@@ -558,7 +558,7 @@ pub struct SnapshotDiff {
 }
 
 impl Snapshot {
-    /// 頭とノードから作る（長さを足し合わせる）。
+    /// 先頭とノードから作る（長さを足し合わせる）。
     pub(crate) fn from_parts(head: Arc<Head>, nodes: Vec<Arc<SNode>>) -> Self {
         let len = nodes
             .iter()
@@ -571,7 +571,7 @@ impl Snapshot {
         }
     }
 
-    /// 保存の形の文書（追記の配列は要素を写す）。正規の JSON は保存の文書とバイト単位で同じ。
+    /// 保存の形の文書（追記の配列は要素をコピーする）。正規の JSON は保存の文書とバイト単位で同じ。
     pub fn to_graph(&self) -> Graph {
         Graph {
             schema: self.head.schema,
@@ -594,7 +594,7 @@ impl Snapshot {
         self.to_graph().digest()
     }
 
-    /// 正規の JSON の長さ（`to_graph().encoded_len()` と同じ。写さずに、ノードごとに持っている長さから）。
+    /// 正規の JSON の長さ（`to_graph().encoded_len()` と同じ。コピーせずに、ノードごとに持っている長さから）。
     pub fn encoded_len(&self) -> usize {
         self.len
     }
@@ -604,12 +604,12 @@ impl Snapshot {
         self.nodes.len()
     }
 
-    /// スキーマの版。
+    /// スキーマのバージョン。
     pub fn schema(&self) -> u32 {
         self.head.schema
     }
 
-    /// 全体の規則の版。
+    /// 全体の規則のバージョン。
     pub fn rules(&self) -> u32 {
         self.head.rules
     }
@@ -656,7 +656,7 @@ impl Snapshot {
             .map(|n| NodeView::of(n))
     }
 
-    /// 出力 0 から入力 0 をたどる背骨主鎖のノード ID 列（起点側 → 出力 0 側）を返す。
+    /// 出力 0 から入力 0 をたどるメインチェーン主チェーンのノード ID 列（起点側 → 出力 0 側）を返す。
     pub fn backbone_chain(&self) -> Result<Vec<NodeId>, EngineError> {
         let refs: Vec<(NodeId, &str, &[PortRef])> = self
             .nodes
@@ -668,7 +668,7 @@ impl Snapshot {
         Ok(chain)
     }
 
-    /// ID のノードの位置と中身。
+    /// ID のノードの位置と内容。
     pub(crate) fn find(&self, id: NodeId) -> Option<(usize, &Arc<SNode>)> {
         self.nodes.iter().enumerate().find(|(_, n)| n.id == id)
     }
@@ -681,7 +681,7 @@ impl Snapshot {
         }
     }
 
-    /// 中身が同じか（頭と、各ノードの ID・入力・鍵。保存の正規の JSON が同じことと同値）。
+    /// 内容が同じか（先頭と、各ノードの ID・入力・キー。保存の正規の JSON が同じことと同値）。
     pub(crate) fn same_content(&self, other: &Snapshot) -> bool {
         (Arc::ptr_eq(&self.head, &other.head) || self.head == other.head)
             && self.nodes.len() == other.nodes.len()
@@ -692,8 +692,8 @@ impl Snapshot {
                 .all(|(a, b)| Arc::ptr_eq(a, b) || a.same(b))
     }
 
-    /// `older` と共有していない分の見積もり（バイト。履歴の上限に使う）：変えた頭・ノードの正規の JSON の長さ。追記なら
-    /// 足した要素の長さと、写した切れ目・切れ目の列の番地の分。
+    /// `older` と共有していない部分の見積もり（バイト。履歴の上限に使う）：変えた先頭・ノードの正規の JSON の長さ。追記なら
+    /// 足した要素の長さと、写像した切れ目・切れ目の列の番地の量。
     pub(crate) fn unshared_bytes(&self, older: &Snapshot) -> u64 {
         let mut bytes = if Arc::ptr_eq(&self.head, &older.head) {
             0

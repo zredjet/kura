@@ -1,5 +1,5 @@
 //! M20 段 4 受け入れテスト（docs/editing.md §20.4・§17 E66）：
-//! - `NodeCache` の合流先非編集側入力ピン保持（上の枝編集中に下層背骨を再計算しない・段 0 での容量安全弁・ダイヤモンドの正確な `affected` 判定）
+//! - `NodeCache` の合流先非編集側入力ピン保持（上の枝編集中に下層メインチェーンを再計算しない・レベル 0 での容量安全弁・ダイヤモンドの正確な `affected` 判定）
 //! - DAG の決定的 DFS トポロジ順正規化（幅優先入力でも `compile`/`compile_snapshot`/`plan_level` の `estimate.peak` が $O(1)$ に収まる）
 //! - 疎な全ゼロ `image.blank` の出力バイト数 0 見積もり（`Op::output_bytes`）
 
@@ -116,7 +116,7 @@ fn fin_one(v: &Value) -> BTreeMap<InputId, FingerprintedInput> {
     )])
 }
 
-/// `layers` 層の枝分かれレイヤー文書を作る（`Input(0)` の背骨に、各層 `blank -> exposure -> layer.blend` を積む）。
+/// `layers` 層の分岐レイヤー文書を作る（`Input(0)` のメインチェーンに、各層 `blank -> exposure -> layer.blend` を追加する）。
 /// 返り値は `(graph, 各層の branch_op ID, 各層の blend ID)`。
 /// `breadth_first == true` のときは全枝を先に並べて最後に全 `blend` を並べる幅優先順にする。
 fn build_layered_dag(
@@ -173,7 +173,7 @@ fn build_layered_dag(
         }
         g.outputs[0].from = spine;
     } else {
-        // 幅優先順：先にすべての枝（blank → exposure）を並べ、あとから blend を直列に並べる
+        // 幅優先順：先にすべてのブランチ（blank → exposure）を並べ、あとから blend を直列に並べる
         for i in 0..layers {
             let color = [
                 ((i * 23 + 30) & 0xff) as u8,
@@ -222,9 +222,9 @@ fn build_layered_dag(
     (g, branch_ops, blends)
 }
 
-/// E66-1：10 レイヤー・20 レイヤー DAG で最上段の枝のノードを `focus` にして連続編集したとき、
-/// タイトなキャッシュ容量でも合流先の下側背骨合成結果（`spine_{L-1}`）がピン保持されて、
-/// 下層レイヤー（1..L-1）の再計算が 0 回（キャッシュ当たり）になること（段 2 と段 0 の両方）。
+/// E66-1：10 レイヤー・20 レイヤー DAG で最上段のブランチのノードを `focus` にして連続編集したとき、
+/// タイトなキャッシュ容量でも合流先の下側メインチェーン合成結果（`spine_{L-1}`）がピン保持されて、
+/// 下層レイヤー（1..L-1）の再計算が 0 回（キャッシュヒット）になること（段 2 とレベル 0 の両方）。
 #[test]
 fn e66_focus_pins_keep_spine_merge_input_and_avoid_lower_recompute() {
     let engine = engine();
@@ -260,14 +260,14 @@ fn e66_focus_pins_keep_spine_merge_input_and_avoid_lower_recompute() {
         let spine_fp = fps0.nodes[&spine_below];
         assert!(
             cache_lv2.pins().contains(&spine_fp),
-            "layers={layers} lv2: 合流先の下側背骨 {spine_below:?} が focus ピンに含まれること"
+            "layers={layers} lv2: 合流先の下側メインチェーン {spine_below:?} が focus ピンに含まれること"
         );
         assert!(
             cache_lv2.contains(&spine_fp),
-            "layers={layers} lv2: 合流先の下側背骨がキャッシュに残っていること"
+            "layers={layers} lv2: 合流先の下側メインチェーンがキャッシュに残っていること"
         );
 
-        // 最上段の枝の ev を連続で 4 回ドラッグ：毎回下層は 0 回再計算（misses == 2：top_op と top_blend のみ）
+        // 最上段のブランチの ev を連続で 4 回ドラッグ：毎回下層は 0 回再計算（misses == 2：top_op と top_blend のみ）
         for step in 1..=4 {
             let (gk, _, _) = build_layered_dag(512, 384, layers, 0.1 + 0.15 * step as f64, false);
             let pk = engine.compile(&gk, &shapes).unwrap();
@@ -286,15 +286,15 @@ fn e66_focus_pins_keep_spine_merge_input_and_avoid_lower_recompute() {
                 .unwrap();
             assert_eq!(
                 rk.stats.misses, 2,
-                "layers={layers} step={step}: 最上段の枝 op と blend の 2 ノードだけ描く（下層 0 再計算）"
+                "layers={layers} step={step}: 最上段のブランチ op と blend の 2 ノードだけ描く（下層 0 再計算）"
             );
             assert!(
                 rk.stats.hits >= 2,
-                "layers={layers} step={step}: 背骨と最上段 blank がキャッシュ当たり"
+                "layers={layers} step={step}: メインチェーンと最上段 blank がキャッシュヒット"
             );
         }
 
-        // (b) 段 0（等倍 512×384 RGBA8 = 768 KiB／枚）：render_view 経路でもタイト容量（6 枚分）で下層 0 再計算
+        // (b) レベル 0（等倍 512×384 RGBA8 = 768 KiB／枚）：render_view 経路でもタイト容量（6 枚分）で下層 0 再計算
         let one_lv0 = p0.node_shape(spine_below).unwrap().value_bytes();
         let mut cache_lv0 = NodeCache::new(one_lv0 * 6);
         let req = ViewRequest::whole(OutputId(0), Some(focus_op));
@@ -305,7 +305,7 @@ fn e66_focus_pins_keep_spine_merge_input_and_avoid_lower_recompute() {
         let spine_fp0 = fps_full.nodes[&spine_below];
         assert!(
             cache_lv0.pins().contains(&spine_fp0),
-            "layers={layers} lv0: 合流先の下側背骨が段 0 でもピン保持されること"
+            "layers={layers} lv0: 合流先の下側メインチェーンがレベル 0 でもピン保持されること"
         );
         let mut prev_view = v0.view;
         for step in 1..=3 {
@@ -330,8 +330,8 @@ fn e66_focus_pins_keep_spine_merge_input_and_avoid_lower_recompute() {
     }
 }
 
-/// E66-2：段 0 の小容量キャッシュで多段合流点（中段を `focus`）があるとき、
-/// `focus` に最も近い合流点の背骨（最重要）を優先ピンし、追加ピンは上限割合（50%）を超えない安全弁で止まるため、
+/// E66-2：レベル 0 の小容量キャッシュで多段合流点（中段を `focus`）があるとき、
+/// `focus` に最も近い合流点のメインチェーン（最重要）を優先ピンし、追加ピンは上限割合（50%）を超えない安全弁で止まるため、
 /// キャッシュ破綻や `admit_cached` の `Limit` 失敗を起こさないこと。
 #[test]
 fn e66_level0_pin_budget_guard_prioritizes_closest_merge_without_overflow() {
@@ -340,15 +340,15 @@ fn e66_level0_pin_budget_guard_prioritizes_closest_merge_without_overflow() {
     let shapes = BTreeMap::from([(InputId(0), bg.shape())]);
     let inputs = fin_one(&bg);
 
-    // 16 レイヤーの中段（layer 8 の枝）を focus にすると、下流に 9 個の合流点（blend_7..blend_15）が並ぶ
+    // 16 レイヤーの中段（layer 8 のブランチ）を focus にすると、下流に 9 個の合流点（blend_7..blend_15）が並ぶ
     let (g, ops, blends) = build_layered_dag(512, 512, 16, 0.2, false);
-    let focus_op = ops[7]; // layer 8 の枝
-    let closest_spine = blends[6]; // layer 8 の直下の背骨（距離 1・最優先）
+    let focus_op = ops[7]; // layer 8 のブランチ
+    let closest_spine = blends[6]; // layer 8 の直下のメインチェーン（距離 1・最優先）
     let plan = engine.compile(&g, &shapes).unwrap();
     let one = plan.node_shape(closest_spine).unwrap().value_bytes(); // 1 MiB
     assert_eq!(one, MIB);
 
-    // 上限 8 MiB（段 0 の追加ピン安全弁 50% = 4 MiB）：
+    // 上限 8 MiB（レベル 0 の追加ピン安全弁 50% = 4 MiB）：
     // core（focus の blank 入力 1 MiB + focus 出力 1 MiB = 2 MiB）＋ closest_spine（1 MiB）＋ 次 1 枚（1 MiB）= 4 MiB で止まる
     let cap = 8 * one;
     let mut cache = NodeCache::new(cap);
@@ -360,11 +360,11 @@ fn e66_level0_pin_budget_guard_prioritizes_closest_merge_without_overflow() {
     let fps = engine.fingerprints(&plan, &inputs).unwrap();
     assert!(
         cache.pins().contains(&fps.nodes[&closest_spine]),
-        "最優先の直下背骨（距離 1）は必ずピンされること"
+        "最優先の直下メインチェーン（距離 1）は必ずピンされること"
     );
     assert!(
         cache.pinned_bytes() <= cap / 2,
-        "段 0 の追加ピン安全弁により pinned_bytes ({}) <= cap/2 ({}) に収まること",
+        "レベル 0 の追加ピン安全弁により pinned_bytes ({}) <= cap/2 ({}) に収まること",
         cache.pinned_bytes(),
         cap / 2
     );
@@ -487,7 +487,7 @@ fn e66_diamond_focus_pins_only_invariant_side_inputs() {
 
 /// E66-4：幅優先順に並んだ 24MP 10 レイヤー・20 レイヤー `Graph` でも、`compile`・`compile_snapshot` が
 /// 決定的 DFS トポロジ順へ正規化し、`estimate.peak` が深さ優先順と完全一致かつ $O(1)$（レイヤー数で増えない）
-/// に抑えられること。また線形鎖の順序不変と 5,000 ノードの非再帰安全性を確かめる。
+/// に抑えられること。また線形チェーンの順序不変と 5,000 ノードの非再帰安全性を確認する。
 #[test]
 fn e66_bfs_graph_normalized_to_dfs_keeps_estimate_peak_o1() {
     let engine = engine();
@@ -546,7 +546,7 @@ fn e66_bfs_graph_normalized_to_dfs_keeps_estimate_peak_o1() {
         peaks[0], peaks[1]
     );
 
-    // 線形鎖は従来の順序を 100% 維持し、5,000 ノードでもスタックあふれしない
+    // 線形チェーンは従来の順序を 100% 維持し、5,000 ノードでもスタックあふれしない
     let mut deep = Graph::new_single();
     let mut expected_ids = Vec::with_capacity(5_000);
     for i in 0..5_000u64 {
@@ -568,8 +568,8 @@ fn e66_bfs_graph_normalized_to_dfs_keeps_estimate_peak_o1() {
 }
 
 /// E66-5：疎な全ゼロ `image.blank` の見積もりが 0 B であること（非ゼロ塗りは通常の 96 MiB）、
-/// および 24MP 10 レイヤー基準構成（背景 1＋疎レイヤー 5＋調整 4）が 8 GB Mac 予算（2 GiB・取り置き 1 GiB）の
-/// `CacheLease` で段 2 プレビュー・段 0 見積もりともに余裕をもって通ること。
+/// および 24MP 10 レイヤー基準構成（背景 1＋疎レイヤー 5＋調整 4）が 8 GB Mac 予算（2 GiB・予約枠 1 GiB）の
+/// `CacheLease` で段 2 プレビュー・レベル 0 見積もりともに余裕をもって通ること。
 #[test]
 fn e66_sparse_blank_estimate_zero_bytes_and_24mp_10layer_fits_default_reserved() {
     let engine = engine();
@@ -730,19 +730,19 @@ fn e66_sparse_blank_estimate_zero_bytes_and_24mp_10layer_fits_default_reserved()
     let lease = CacheLease::open(&budget_8gb, &mut cache, 0).unwrap();
     assert!(
         est10.peak + 72 * MIB < reserved,
-        "等倍ピーク + 入力 72 MiB ({} MiB) が 1 GiB 取り置き内に収まる",
+        "等倍ピーク + 入力 72 MiB ({} MiB) が 1 GiB 予約枠内に収まる",
         (est10.peak + 72 * MIB) / MIB
     );
     drop(lease);
 }
 
 /// E66-6（回帰）：
-/// 1. 段 0 部分ビューポート（`render_view` で小矩形、`focus` 枝が `Origin::Partial` で未キャッシュ）＋
-///    タイトなキャッシュ容量（`2.5 * frame_bytes`、段 0 安全弁 `1.25 * frame_bytes`）でも、
-///    `unpin_after` が未キャッシュ `focus` に架空バイト数を加算しないため、キャッシュ済みの下層背骨が
-///    ピンから外れず、別項目の圧力による追い出しを耐えて次のドラッグでキャッシュ当たりすること。
+/// 1. レベル 0 部分ビューポート（`render_view` で小矩形、`focus` ブランチが `Origin::Partial` で未キャッシュ）＋
+///    タイトなキャッシュ容量（`2.5 * frame_bytes`、レベル 0 安全弁 `1.25 * frame_bytes`）でも、
+///    `unpin_after` が未キャッシュ `focus` に架空バイト数を加算しないため、キャッシュ済みの下層メインチェーンが
+///    ピンから外れず、別項目の圧力による追い出しを耐えて次のドラッグでキャッシュヒットすること。
 /// 2. `pin_before` でも未登録の全ゼロ `image.blank` が `Op::output_bytes == 0 B` で見積もられ、
-///    描画途中の追い出しで合流先の背骨が誤って追い出されないこと。
+///    描画途中の追い出しで合流先のメインチェーンが誤って追い出されないこと。
 #[test]
 fn e66_level0_partial_view_unpin_after_keeps_cached_spine_pinned() {
     let engine = engine();
@@ -752,7 +752,7 @@ fn e66_level0_partial_view_unpin_after_keeps_cached_spine_pinned() {
     let frame_bytes = bg.shape().value_bytes();
     assert_eq!(frame_bytes, MIB);
 
-    // 1. 段 0 部分表示（unpin_after のファントム計上回帰）
+    // 1. レベル 0 部分表示（unpin_after のファントム計上回帰）
     let build_doc = |ev: f64| {
         let mut g = Graph::new_single();
         let spine_base = push_node(
@@ -811,10 +811,10 @@ fn e66_level0_partial_view_unpin_after_keeps_cached_spine_pinned() {
         (g, spine, focus_op, top_blank, mask_blank)
     };
 
-    // 上限 2.5 MiB（段 0 の安全弁 50% = 1.25 MiB）
+    // 上限 2.5 MiB（レベル 0 の安全弁 50% = 1.25 MiB）
     let mut cache = NodeCache::new(frame_bytes * 5 / 2);
 
-    // まず下層背骨（spine = 1 MiB）と無関係な 1 MiB エントリをキャッシュへ載せる
+    // まず下層メインチェーン（spine = 1 MiB）と無関係な 1 MiB エントリをキャッシュへ載せる
     let mut g_spine = Graph::new_single();
     let s0 = push_node(
         &mut g_spine,
@@ -848,14 +848,14 @@ fn e66_level0_partial_view_unpin_after_keeps_cached_spine_pinned() {
     let p1 = engine.compile(&g1, &shapes).unwrap();
     let fps1 = engine.fingerprints(&p1, &inputs).unwrap();
     let spine_fp = fps1.nodes[&spine_id];
-    let other_fp = fps1.nodes[&s0]; // 同じ 1 MiB・ピン外になる背骨上流
+    let other_fp = fps1.nodes[&s0]; // 同じ 1 MiB・ピン外になるメインチェーン上流
     assert!(cache.contains(&spine_fp));
     assert!(cache.contains(&other_fp));
     assert!(!cache.contains(&fps1.nodes[&focus_id]));
     assert!(!cache.contains(&fps1.nodes[&top_blank_id]));
     assert!(!cache.contains(&fps1.nodes[&mask_blank_id]));
 
-    // 段 0 部分ビューポート（128×128 の 1 タイルのみ）を描画：
+    // レベル 0 部分ビューポート（128×128 の 1 タイルのみ）を描画：
     // focus_op / top_blank / mask_blank は Origin::Partial で cache.entries に載らない
     let partial_req = ViewRequest {
         output: OutputId(0),
@@ -867,19 +867,19 @@ fn e66_level0_partial_view_unpin_after_keeps_cached_spine_pinned() {
         .unwrap();
     assert!(
         !cache.contains(&fps1.nodes[&focus_id]),
-        "段 0 部分表示では focus_op は未キャッシュのまま"
+        "レベル 0 部分表示では focus_op は未キャッシュのまま"
     );
     assert!(
         cache.contains(&spine_fp),
-        "キャッシュ済みの下層背骨がそのまま残っていること"
+        "キャッシュ済みの下層メインチェーンがそのまま残っていること"
     );
     assert!(
         cache.pins().contains(&spine_fp),
-        "unpin_after が未キャッシュ focus に架空計上せず、実在する下層背骨をピン維持すること"
+        "unpin_after が未キャッシュ focus に架空計上せず、実在する下層メインチェーンをピン維持すること"
     );
     assert!(
         !cache.pins().contains(&fps1.nodes[&mask_blank_id]),
-        "unpin_after では未キャッシュの合流候補（mask_blank）を pins に積まないこと"
+        "unpin_after では未キャッシュの合流候補（mask_blank）を pins に追加しないこと"
     );
 
     // 別の 1 MiB 外部登録でキャッシュ容量（2.5 MiB）を溢れさせ追い出しを走らせる：
@@ -892,11 +892,11 @@ fn e66_level0_partial_view_unpin_after_keeps_cached_spine_pinned() {
     );
     assert!(
         cache.contains(&spine_fp),
-        "ピン維持された下層背骨は追い出しを耐えて残ること"
+        "ピン維持された下層メインチェーンは追い出しを耐えて残ること"
     );
     cache.unregister_external(&pressure);
 
-    // 次のドラッグ（focus_op の ev を変更）を段 0 部分表示で描く：下層背骨がキャッシュ当たりし、
+    // 次のドラッグ（focus_op の ev を変更）をレベル 0 部分表示で描く：下層メインチェーンがキャッシュヒットし、
     // s0（未キャッシュ）を含め下層を 1 回も再計算しないこと
     let (g2, _, _, _, _) = build_doc(0.6);
     let p2 = engine.compile(&g2, &shapes).unwrap();
@@ -912,7 +912,7 @@ fn e66_level0_partial_view_unpin_after_keeps_cached_spine_pinned() {
         .unwrap();
     assert!(
         v2.stats.hits >= 1,
-        "次の部分ビューポートドラッグで下層背骨がキャッシュ当たりすること（hits={}）",
+        "次の部分ビューポートドラッグで下層メインチェーンがキャッシュヒットすること（hits={}）",
         v2.stats.hits
     );
     assert!(
@@ -921,10 +921,10 @@ fn e66_level0_partial_view_unpin_after_keeps_cached_spine_pinned() {
     );
     assert!(
         cache.pins().contains(&spine_fp),
-        "2 回目のドラッグ後も下層背骨がピン維持されること"
+        "2 回目のドラッグ後も下層メインチェーンがピン維持されること"
     );
 
-    // 2. pin_before で未登録の全ゼロ image.blank が 0 B 見積もりされ、描画中の追い出しから背骨を守ること
+    // 2. pin_before で未登録の全ゼロ image.blank が 0 B 見積もりされ、描画中の追い出しからメインチェーンを守ること
     let mut g_zero = Graph::new_single();
     let z_spine = push_node(
         &mut g_zero,
@@ -994,7 +994,7 @@ fn e66_level0_partial_view_unpin_after_keeps_cached_spine_pinned() {
     let p_zero = engine.compile(&g_zero, &shapes).unwrap();
     let fps_zero = engine.fingerprints(&p_zero, &inputs).unwrap();
 
-    // 上限 4.5 MiB（段 0 安全弁 2.25 MiB）：
+    // 上限 4.5 MiB（レベル 0 安全弁 2.25 MiB）：
     // z_blank (0 B) + z_focus (1 MiB) + z_spine (1 MiB) = 2.0 MiB <= 2.25 MiB なので
     // pin_before で z_spine がピンされ、z_post3 / z_blend 挿入時の途中追い出しを生き残る
     let mut cache_zero = NodeCache::new(frame_bytes * 9 / 2);

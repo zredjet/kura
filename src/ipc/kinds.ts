@@ -40,7 +40,7 @@ const WORDS: Readonly<Record<ItemKind, string>> = Object.fromEntries(
   ITEM_KINDS.map(({ kind }) => [kind, WORD_OF.get(kind) ?? kind]),
 ) as Record<ItemKind, string>;
 
-/** 種類の値か（DTO の文字列を確かめる。知らない値は偽）。 */
+/** 種類の値か（DTO の文字列を確認する。未知の値は偽）。 */
 export function isItemKind(value: string | null | undefined): value is ItemKind {
   return value != null && ROWS.has(value);
 }
@@ -60,7 +60,7 @@ export function needsProxy(kind: string | null | undefined): boolean {
   return ROWS.get(kind ?? '')?.needsProxy === true;
 }
 
-/** 種類のラベル（「画像」「3D」）。知らない値は空文字。 */
+/** 種類のラベル（「画像」「3D」）。未知の値は空文字。 */
 export function kindLabel(kind: string | null | undefined): string {
   return isItemKind(kind) ? LABELS[kind] : '';
 }
@@ -72,7 +72,7 @@ export function kindWord(kind: ItemKind): string {
 
 /**
  * 検索の語から種類（Rust の `parse_kind` と同じ：日本語の語は大文字・小文字を問わず、英語は種類の名前）。
- * 知らない語は null。
+ * 未知の語は null。
  */
 export function kindFromWord(word: string): ItemKind | null {
   const lower = word.trim().toLowerCase();
@@ -87,7 +87,7 @@ export function kindFromWord(word: string): ItemKind | null {
 /** 種類ごとの数。 */
 export type KindCounts = Readonly<Record<ItemKind, number>>;
 
-/** 複数形の欄（`images`・`fonts` など。取り込みの確認・プレイリストの中身）の DTO を種類ごとの数にする。 */
+/** 複数形の欄（`images`・`fonts` など。取り込みの確認・プレイリストの内容）の DTO を種類ごとの数にする。 */
 export function countsFromPlural(dto: {
   images: number;
   videos: number;

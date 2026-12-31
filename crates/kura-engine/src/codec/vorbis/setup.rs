@@ -4,18 +4,18 @@
 //!
 //! | 関数 | 行 | 備考 |
 //! |---|---|---|
-//! | `vorbis_encode_floor_setup` | 192–228 | `in + x[is]` を写し、`class_book`・`class_subbook`（≥ 0 のもの）に `ci->books` を足す。`books[x[is]][0..=maxbook]` を `book_param` に足す（重複を除かない） |
-//! | `vorbis_encode_global_psych_setup` | 230–255 | `in + (int)x[is]` を写し、`x[is]` と `x[is+1]` を補間した添字で **先頭 4 帯域だけ** preecho・postecho の閾値を補間（249。残り 8 帯域は整数の段の値。上流の癖のまま）。`ds == 0 && is > 0` なら `is--; ds = 1`。`ampmax_att_per_sec = hi.amplitude_track_dBpersec` |
+//! | `vorbis_encode_floor_setup` | 192–228 | `in + x[is]` をコピーし、`class_book`・`class_subbook`（≥ 0 のもの）に `ci->books` を足す。`books[x[is]][0..=maxbook]` を `book_param` に足す（重複を除かない） |
+//! | `vorbis_encode_global_psych_setup` | 230–255 | `in + (int)x[is]` をコピーし、`x[is]` と `x[is+1]` を補間した添字で **先頭 4 帯域だけ** preecho・postecho の閾値を補間（249。残り 8 帯域は整数の段の値。上流の癖のまま）。`ds == 0 && is > 0` なら `is--; ds = 1`。`ampmax_att_per_sec = hi.amplitude_track_dBpersec` |
 //! | `vorbis_encode_global_stereo` | 257–304 | `hi.stereo_point_setting` は **float** に入れてから使う（260）。VBR（`managed == 0`）は列 `PACKETBLOBS/2` の kHz を補間（284・291）し、`kHz*1000./rate*blocksizes[k]` を int に。`p == NULL`（stereo_modes なし）なら sliding_lowpass = blocksizes |
-//! | `vorbis_encode_psyset_setup` | 306–334 | `_psy_info_template` を写し、`blockflag = block >> 1`、`noise_normalize_p` なら normal_* を整数の段で |
+//! | `vorbis_encode_psyset_setup` | 306–334 | `_psy_info_template` をコピーし、`blockflag = block >> 1`、`noise_normalize_p` なら normal_* を整数の段で |
 //! | `vorbis_encode_tonemask_setup` | 336–358 | tone_masteratt・centerboost・decay・max_curve_dB・toneatt を補間（double で計算して float に） |
-//! | `vorbis_encode_compand_setup` | 361–415 | `noisecompand` の補間（x で添字を写してから。382–385 の `ds == 0 && is > 0` の扱い）。`noisecompand_high`（388–412）は M5 だけが、`flacint`（376）はどこも読まないが、照合用のエンコーダの設定（`oracle_setup` の psy の全項目）とビット単位で比べられるように C のとおり計算する（添字は範囲の中：kura の範囲で選ばれる 16 のテンプレート × q −1〜10 をテストで確かめた） |
+//! | `vorbis_encode_compand_setup` | 361–415 | `noisecompand` の補間（x で添字をコピーしてから。382–385 の `ds == 0 && is > 0` の扱い）。`noisecompand_high`（388–412）は M5 だけが、`flacint`（376）はどこも読まないが、照合用のエンコーダの設定（`oracle_setup` の psy の全項目）とビット単位で比べられるように C のとおり計算する（添字は範囲の中：kura の範囲で選ばれる 16 のテンプレート × q −1〜10 をテストで確認した） |
 //! | `vorbis_encode_peak_setup` | 417–427 | tone_abs_limit |
 //! | `vorbis_encode_noisebias_setup` | 429–459 | noisemaxsupp・noisewindow*・noiseoff の補間、`min = noiseoff[j][0] + 6`（float）で下を止める、impulse に `impulse_noisetune` |
 //! | `vorbis_encode_ath_setup` | 461–468 | |
 //! | `book_dup_or_new` | 471–477 | 同じ book（同じ `BookId`）なら前の番号 |
 //! | `vorbis_encode_blocksize_setup` | 479–490 | 整数の段 |
-//! | `vorbis_encode_residue_setup` | 493–627 | residue を写し、grouping・secondstages・groupbook・booklist を VBR の側（`books_base`・`book_aux`。`managed` の枝 513–531 は通らない）で埋める。lowpass：floor の `n = freq/nyq*blocksize`（int に）、residue の `end`（type 2 は ch 倍。`+ .9` で切り上げ、`grouping` の倍数、`block_lowpassr`）。LFE（limit_type 2）は使わないが写してよい |
+//! | `vorbis_encode_residue_setup` | 493–627 | residue をコピーし、grouping・secondstages・groupbook・booklist を VBR の側（`books_base`・`book_aux`。`managed` のブランチ 513–531 は通らない）で埋める。lowpass：floor の `n = freq/nyq*blocksize`（int に）、residue の `end`（type 2 は ch 倍。`+ .9` で切り上げ、`grouping` の倍数、`block_lowpassr`）。LFE（limit_type 2）は使わないがコピーしてよい |
 //! | `vorbis_encode_map_n_res_setup` | 630–657 | mode と mapping を 2 つ（短・長。ブロックの大きさが同じなら 1 つ）、submap ごとに residue |
 //! | `setting_to_approx_bitrate` | 659–672 | 識別ヘッダの bitrate_nominal（`(r[is]*(1.-ds)+r[is+1]*ds)*ch` を long に） |
 //! | `get_setup_template` | 674–713 | `vorbis_tables::SETUP_LIST` を先頭から（coupling_restriction が −1 か ch、レートの範囲、q が表の範囲）。`float low = map[j]; float high = map[j+1]; float del = (req-low)/(high-low);` は float に丸めてから、`*base_setting = j + del` は **float の足し算**を double に入れる（703） |
@@ -30,7 +30,7 @@
 //! # 移さないもの
 //!
 //! ビットレートの管理（`vorbis_encode_setup_managed`・`vorbis_encode_init`・`vorbis_encode_ctl`。997–1274）、
-//! `vorbis_encode_global_stereo` の managed の枝（270–282）、residue の managed の book（513–531）、前増幅。
+//! `vorbis_encode_global_stereo` の managed のブランチ（270–282）、residue の managed の book（513–531）、前増幅。
 //!
 //! # 型の対応
 //!
@@ -38,13 +38,13 @@
 //! - `highlevel_encode_setup`（highlevel.h:24–59）→ [`HighlevelEncodeSetup`]（VBR に要る欄だけ。bitrate_*・managed・
 //!   req 以外のビットレートの欄・`pre_amplitude` は持たない）。`highlevel_byblocktype` → [`HighlevelByblocktype`]。
 //! - C の `ci->psy_param[4]`・`mode_param[64]` などのポインタの配列は `Vec`（[`super::info::CodecSetupInfo`]）。C が
-//!   添字 `i` に書く所は、`Vec` が短ければ 0 の値（C の calloc）で伸ばしてから書く（[`put`]）。
+//!   添字 `i` に書く箇所は、`Vec` が短ければ 0 の値（C の calloc）で伸ばしてから書く（[`put`]）。
 //!
 //! # 範囲の外
 //!
-//! C は表の添字を確かめない。移植は添字をすべて `get` で引き、範囲の外は `EngineError::Internal`（表が壊れている）にする。
+//! C は表の添字を確認しない。移植は添字をすべて `get` で引き、範囲の外は `EngineError::Internal`（表が壊れている）にする。
 //! `vorbis_tables` のテンプレートで、kura の範囲（チャンネル 1〜8・レート 8〜192 kHz・q −1〜10）では範囲の外に出ないことを
-//! テストで確かめた（`every_supported_setting_builds`）。
+//! テストで確認した（`every_supported_setting_builds`）。
 //!
 //! ライセンス：aoTuV b6.03・libvorbis・libogg の C を移したもの（Copyright (c) 2003-2021 Aoyumi、Copyright (c) 2002-2020
 //! Xiph.org Foundation）。BSD-3-Clause で、条件と免責は同じディレクトリの `LICENSE`（ADR-149）。
@@ -255,7 +255,7 @@ fn vorbis_encode_global_psych_setup(
     Ok(())
 }
 
-/// `vorbis_encode_global_stereo`（vorbisenc.c:257–304。VBR の枝）。
+/// `vorbis_encode_global_stereo`（vorbisenc.c:257–304。VBR のブランチ）。
 fn vorbis_encode_global_stereo(
     vi: &mut VorbisInfo,
     p: Option<&'static [vorbis_tables::AdjStereo]>,
@@ -276,7 +276,7 @@ fn vorbis_encode_global_stereo(
         g.coupling_prepointamp = lo.pre;
         g.coupling_postpointamp = lo.post;
 
-        // VBR（managed == 0）：真ん中の列だけ
+        // VBR（managed == 0）：中央の列だけ
         const B: usize = PACKETBLOBS / 2;
         let khz = interp(f64::from(lo.khz[B]), f64::from(hi.khz[B]), ds) as f32;
         for i in 0..PACKETBLOBS {
@@ -638,7 +638,7 @@ fn vorbis_encode_residue_setup(
     // this res may by limited by the maximum pointlimit of the mode, not the lowpass. the floor is always lowpass limited.
     match res.limit_type {
         1 => {
-            // point stereo limited（VBR：真ん中の列）
+            // point stereo limited（VBR：中央の列）
             freq = f64::from(ci.psy_g_param.coupling_pkhz[PACKETBLOBS / 2]) * 1000.;
             if freq > nyq {
                 freq = nyq;
@@ -840,7 +840,7 @@ pub(crate) fn get_setup_template(
 }
 
 /// `vorbis_encode_setup_init`（vorbisenc.c:722–905）。
-// 上下の止め方は C の 2 つの比較のまま写す（移植の規則 7。`clamp` に置き換えない）
+// 上下の止め方は C の 2 つの比較のままコピーする（移植の規則 7。`clamp` に置き換えない）
 #[allow(clippy::manual_clamp)]
 fn vorbis_encode_setup_init(vi: &mut VorbisInfo) -> Result<(), EngineError> {
     let mut i0 = 0usize;
@@ -1208,7 +1208,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::codec::vorbis::oracle;
 
-    /// 照合するレート（すべてのテンプレートの帯：8・11・16・22・32・44.1・48 kHz と X）。
+    /// 照合するレート（すべてのテンプレートの帯域：8・11・16・22・32・44.1・48 kHz と X）。
     pub(crate) const RATES: [u32; 9] = [
         8_000, 11_025, 16_000, 22_050, 32_000, 44_100, 48_000, 96_000, 192_000,
     ];
@@ -1253,7 +1253,7 @@ pub(crate) mod tests {
             .map_or("?", |(n, _)| *n)
     }
 
-    /// JSON（`oracle_setup --bits`）と移植の値を比べ、違う所を集める。整数は値、浮動小数はビット列で比べる。
+    /// JSON（`oracle_setup --bits`）と移植の値を比べ、違う箇所を集める。整数は値、浮動小数はビット列で比べる。
     #[derive(Default)]
     struct Cmp {
         errs: Vec<String>,
@@ -1854,7 +1854,7 @@ pub(crate) mod tests {
     }
 
     /// kura の範囲（チャンネル 1〜8・レート 8〜192 kHz のテンプレートの境目・q −1〜10）のすべてで設定が作れ、形が正しい
-    /// （照合用の C がなくても回る。表の添字が範囲の外に出ないことの確かめも兼ねる）。
+    /// （照合用の C がなくても回る。表の添字が範囲の外に出ないことの確認も兼ねる）。
     #[test]
     fn every_supported_setting_builds() {
         let rates = [
@@ -2021,13 +2021,13 @@ pub(crate) mod tests {
         assert!(vorbis_encode_init_vbr(2, 44_100, -0.5).is_err());
     }
 
-    /// `get_setup_template` の端：品質が表の最後の点にちょうど当たると `j - .001`、最初の点なら 0。
+    /// `get_setup_template` の端：品質が表の最後の点にちょうど該当すると `j - .001`、最初の点なら 0。
     #[test]
     fn setup_template_edges() {
         let (t, base) = get_setup_template(2, 44_100, 1.0).unwrap();
         assert!(std::ptr::eq(t, &vorbis_tables::VE_SETUP_44_STEREO));
         assert_eq!(base.to_bits(), (12.0_f64 - 0.001).to_bits());
-        // 8 kHz の表は −0.2・−0.1・0・1。表の点は float に丸めてから引くので、ちょうど点に当たっても 0 にならない
+        // 8 kHz の表は −0.2・−0.1・0・1。表の点は float に丸めてから引くので、ちょうど点に該当しても 0 にならない
         // （double の −0.2 と float の −0.2 の差 ÷ float の幅）。2 つ目の点は j = 1 で、float の足し算 1 + del が 1 に丸まる
         let (_, base) = get_setup_template(1, 8_000, -0.2).unwrap();
         let low = -0.2_f64 as f32;

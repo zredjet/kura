@@ -1,10 +1,10 @@
 //! stable で回す、変異によるファズ（docs/editing.md §13）。`fuzz/`（cargo-fuzz、nightly）と同じ対象
-//! （`testing::fuzz_decode`・`fuzz_encode`・`fuzz_document`・`fuzz_doc_parts`・`fuzz_peaks`・`fuzz_state_table`・`fuzz_model`・`fuzz_svg_text`・`fuzz_audio_source`・`fuzz_recipe`・`fuzz_inflate`・`fuzz_deflate`・`fuzz_png_write`・`fuzz_lzw`・`fuzz_icc`・`fuzz_eq_args`・`fuzz_dyn_args`・`fuzz_m19_args`・`fuzz_m20_args`・`fuzz_m21_args`・`fuzz_m22_args`・`fuzz_psd_layers`・`fuzz_m23_args`・`fuzz_m24_args`・`fuzz_m25_args`・`fuzz_font_decode`）を、種のファイルに ChaCha8 で変異をかけて呼ぶ。
+//! （`testing::fuzz_decode`・`fuzz_encode`・`fuzz_document`・`fuzz_doc_parts`・`fuzz_peaks`・`fuzz_state_table`・`fuzz_model`・`fuzz_svg_text`・`fuzz_audio_source`・`fuzz_recipe`・`fuzz_inflate`・`fuzz_deflate`・`fuzz_png_write`・`fuzz_lzw`・`fuzz_icc`・`fuzz_eq_args`・`fuzz_dyn_args`・`fuzz_m19_args`・`fuzz_m20_args`・`fuzz_m21_args`・`fuzz_m22_args`・`fuzz_psd_layers`・`fuzz_m23_args`・`fuzz_m24_args`・`fuzz_m25_args`・`fuzz_font_decode`）を、シードのファイルに ChaCha8 で変異をかけて呼ぶ。
 //! カバレッジは見ない。対象の名前は、デコーダは形式（`ogg`）、自前のエンコーダは `encode_<形式>`（`encode_ogg`）、
-//! 文書は `document`、文書の部品（M12）は `doc_parts`、波形の段の読み口は `peaks`（`fuzz/` では `decode_peaks`）、状態の表の読み口（M17 段 1）は `state_table`、3D モデル（glb）は `model_glb`、
-//! フォントを渡した SVG の文字は `svg_text`（`fuzz/` では `decode_svg_text`）、音声の源（M13）は `audio_source`、
+//! 文書は `document`、文書の部品（M12）は `doc_parts`、波形のレベルのリーダーは `peaks`（`fuzz/` では `decode_peaks`）、状態の表のリーダー（M17 段 1）は `state_table`、3D モデル（glb）は `model_glb`、
+//! フォントを渡した SVG の文字は `svg_text`（`fuzz/` では `decode_svg_text`）、音声のソース（M13）は `audio_source`、
 //! レシピのファイル（M14）は `recipe`、zlib・deflate の展開（M16 段 6）は `inflate`、圧縮（M16 段 7）は `deflate`、PNG の書き出し（M16 段 7）は `png_write`、GIF の LZW（M16 段 8）は `lzw`、
-//! イコライザの引数（M17 段 9）は `eq_args`、ダイナミクスの引数（M18 段 6）は `dyn_args`、画像調整・効果・回転の引数（M19 段 8）は `m19_args`、枝分かれ・合成・色変換の引数（M20 段 8）は `m20_args`、選択範囲とマスクの引数（M21 段 7）は `m21_args`、レイヤー合成・メタデータ・一括更新の引数（M22 段 7）は `m22_args`、PSD レイヤー読み書き（M22 段 7）は `psd_layers`、柔らかい筆・グラデーション・修正 6 種の引数（M23 段 7）は `m23_args`、変形 4 操作と選択範囲内変形の引数（M24 段 7）は `m24_args`、文字・図形・レイヤー効果の引数（M25 段 7）は `m25_args`、フォント復号（M25 段 7）は `font_decode`。
+//! イコライザの引数（M17 段 9）は `eq_args`、ダイナミクスの引数（M18 段 6）は `dyn_args`、画像調整・効果・回転の引数（M19 段 8）は `m19_args`、分岐・合成・色変換の引数（M20 段 8）は `m20_args`、選択範囲とマスクの引数（M21 段 7）は `m21_args`、レイヤー合成・メタデータ・一括更新の引数（M22 段 7）は `m22_args`、PSD レイヤー読み書き（M22 段 7）は `psd_layers`、柔らかいブラシ・グラデーション・修正 6 種の引数（M23 段 7）は `m23_args`、変形 4 操作と選択範囲内変形の引数（M24 段 7）は `m24_args`、文字・図形・レイヤー効果の引数（M25 段 7）は `m25_args`、フォント復号（M25 段 7）は `font_decode`。
 //!
 //! - ふだんの `cargo test` では、対象ごとに決めた回数だけ回す（`quick`）。
 //! - `KURA_FUZZ_SECS=60 cargo test --release -p kura-engine --test suite fuzz_smoke:: -- --ignored` で、対象ごとに決めた秒数だけ回す。
@@ -55,7 +55,7 @@ fn fixture(name: &str) -> Vec<u8> {
     .unwrap()
 }
 
-/// 対象と種のファイル。
+/// 対象とシードのファイル。
 fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
     let noise = |fmt| {
         InputGen::Noise {
@@ -179,7 +179,7 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
         .bytes()
         .unwrap()
     };
-    // パレットの番号のまま描ける形（合成は通常・不透明度はすべて 255・パレットは不透明）。カバレッジで、ほかの種からは
+    // パレットの番号のまま描ける形（合成は通常・不透明度はすべて 255・パレットは不透明）。カバレッジで、ほかのシードからは
     // この経路（index_mode）に届いていなかった
     let ase_indexed = || {
         let opaque = |c: AseCel| AseCel { opacity: 255, ..c };
@@ -342,7 +342,7 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
             0,
         )
         .unwrap();
-    // 段 7：自作の Ogg Vorbis の書き出し（見出しの 19 バイトで設定とメタデータ、残りは f32 の標本。testing::fuzz_encode）
+    // 段 7：自作の Ogg Vorbis の書き出し（見出しの 19 バイトで設定とメタデータ、残りは f32 のサンプル。testing::fuzz_encode）
     let sine_samples = |n: usize, step: f64| -> Vec<f32> {
         (0..n)
             .map(|i| (0.5 * kura_engine::math::sin(i as f64 * step)) as f32)
@@ -464,7 +464,7 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
     audio_doc
         .push_linear("audio.gain", 1, json!({ "db": -3.5 }), 0)
         .unwrap();
-    // M17 段 9：イコライザ（最小位相の M/S を含む 8 段と、直線位相。前にゲインを置いて鎖にもする）
+    // M17 段 9：イコライザ（最小位相の M/S を含む 8 段と、直線位相。前にゲインを置いてチェーンにもする）
     let [eq_minimum, eq_linear] = eq_seed_params();
     let mut eq_minimum_doc = Graph::new_single();
     eq_minimum_doc
@@ -477,7 +477,7 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
     eq_linear_doc
         .push_linear("audio.eq", 1, eq_linear, 0)
         .unwrap();
-    // M18 段 6：ダイナミクス（動くバンドのイコライザ → コンプ（オプト・RMS・M/S・サイドチェーン）→ リミッターの鎖と、
+    // M18 段 6：ダイナミクス（動くバンドのイコライザ → コンプ（オプト・RMS・M/S・サイドチェーン）→ リミッターのチェーンと、
     // ゲイン → パンチの比 ∞）
     let dyn_seeds = dyn_seed_params();
     let mut dyn_chain_doc = Graph::new_single();
@@ -497,9 +497,9 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
     punch_doc
         .push_linear("audio.compress", 1, dyn_seeds.punch.clone(), 0)
         .unwrap();
-    // M19 段 8：画像の調整・効果・任意角回転・自動補正の鎖
+    // M19 段 8：画像の調整・効果・任意角回転・自動補正のチェーン
     let [m19_adjust_doc, m19_filter_rotate_doc, m19_auto_doc] = m19_seed_docs();
-    // M20 段 1・段 8：枝分かれ・任意マスク・ダイヤモンド・スキーマ 4 作業色空間・固定素材・0 入力文書
+    // M20 段 1・段 8：分岐・任意マスク・ダイヤモンド・スキーマ 4 作業色空間・固定素材・0 入力文書
     let [m20_blend_doc, m20_diamond_fixed_doc, m20_zero_input_doc] = m20_seed_docs();
     let [m21_diamond_doc, m21_fill_erase_doc, m21_paint_doc] = m21_seed_docs();
     let [m22_modes_doc, m22_clip_doc, m22_groups_doc] = m22_seed_docs();
@@ -572,7 +572,7 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 br##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><style>.a{fill:#123456;opacity:.5}</style><filter id="f"><feGaussianBlur stdDeviation="1"/></filter><mask id="k"><rect width="10" height="5" fill="#fff"/></mask><path class="a" d="M1 1h8v8H1zM3 3l4 4m0-4q-2 3-4 0c1-1 2 2 3 0a2 2 0 1 1 1 1z" mask="url(#k)" filter="url(#f)"/><text x="1" y="9">x</text></svg>"##.to_vec(),
             ],
         ),
-        // M11 の検証 S1：フォントを渡した SVG の文字（塊・位置・span・代わりのフォント・use・textPath・textLength・拡大）
+        // M11 の検証 S1：フォントを渡した SVG の文字（チャンク・位置・span・代わりのフォント・use・textPath・textLength・拡大）
         (
             "svg_text",
             vec![
@@ -630,7 +630,7 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
             "m4a",
             vec![
                 fixture("alac-24.m4a"),
-                // M16 段 3：自作の MP4 の読み口（断片・タグ・8 チャンネル）
+                // M16 段 3：自作の MP4 のリーダー（断片・タグ・8 チャンネル）
                 fixture("alac-frag.m4a"),
                 fixture("alac-tags.m4a"),
                 fixture("alac-8ch.m4a"),
@@ -718,14 +718,14 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 &m34b_loop_crossfade_doc,
             ]),
         ),
-        // 波形の段のバイナリ（kura-peaks。解析 audio.peaks の正規の形。cargo-fuzz の対象は decode_peaks）
+        // 波形のレベルのバイナリ（kura-peaks。解析 audio.peaks の正規の形。cargo-fuzz の対象は decode_peaks）
         ("peaks", peak_seeds()),
         // M17 段 1：状態の表のバイナリ（kura-state。状態を運ぶ操作が申告する内部用の解析の正規の形。cargo-fuzz の対象も
         // state_table）
         ("state_table", state_table_seeds()),
         // 段 9：アンカー（PNG・APNG・f32 の WAV ＋私用のチャンク。cargo-fuzz の対象は decode_anchor）
         ("anchor", anchor_seeds(&with_exif, &frames, &wav_meta)),
-        // M13 段 1：音声の源（WAV・AIFF・アンカーをチャンクごとにシークして読む。cargo-fuzz の対象も audio_source）
+        // M13 段 1：音声のソース（WAV・AIFF・アンカーをチャンクごとにシークして読む。cargo-fuzz の対象も audio_source）
         (
             "audio_source",
             vec![
@@ -770,7 +770,7 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
             "psd_layers",
             kura_engine::testing::psd_layers_fuzz::psd_layers_seeds(),
         ),
-        // M23 段 7：paint.actions v2 柔らかい筆・グラデーション・修正 6 種・Op::migrate(1)・preview_continue_if（cargo-fuzz の対象も m23_args）
+        // M23 段 7：paint.actions v2 柔らかいブラシ・グラデーション・修正 6 種・Op::migrate(1)・preview_continue_if（cargo-fuzz の対象も m23_args）
         (
             "m23_args",
             kura_engine::testing::m23_args::m23_args_seeds().unwrap(),
@@ -821,7 +821,7 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 vec![],
             ],
         ),
-        // M16 段 8：GIF の LZW（cargo-fuzz の対象も lzw）。頭の 1 バイトで最小の符号の長さと切れ目を決める
+        // M16 段 8：GIF の LZW（cargo-fuzz の対象も lzw）。先頭の 1 バイトで最小の符号の長さと切れ目を決める
         (
             "lzw",
             vec![
@@ -833,7 +833,7 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
         ),
         // M19 段 6：ICC プロファイル読み取り・分類（cargo-fuzz の対象も icc）
         ("icc", icc_seeds()),
-        // M16 段 7：PNG・APNG の書き出し（cargo-fuzz の対象も png_write）。頭の 8 バイトで形を決め、残りが画素
+        // M16 段 7：PNG・APNG の書き出し（cargo-fuzz の対象も png_write）。先頭の 8 バイトで形を決め、残りが画素
         (
             "png_write",
             vec![
@@ -881,7 +881,7 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
     ]
 }
 
-/// レシピの種：素材の格子で切ってコマの時間を付けて並べ直すもの・その各コマに 1px の余白を足すもの（M14 段 1 の設計
+/// レシピのシード：素材の格子で切ってコマの時間を付けて並べ直すもの・その各コマに 1px の余白を足すもの（M14 段 1 の設計
 /// §1.2 の例そのもの。`image.pad` を含む）・音声の秒のもの・N → 1 の形だけのもの・結び付けのないもの。
 fn recipe_seeds() -> Vec<Vec<u8>> {
     use kura_engine::doc::{InputRole, NodeId};
@@ -942,7 +942,7 @@ fn recipe_seeds() -> Vec<Vec<u8>> {
     )
     .unwrap();
     let audio = Recipe::new(
-        "頭と終わりを切ってループ".into(),
+        "先頭と終わりを切ってループ".into(),
         String::new(),
         RecipeKind::Each,
         chain(&[
@@ -1074,7 +1074,7 @@ fn recipe_seeds() -> Vec<Vec<u8>> {
     .unwrap();
     let m19_filter_recipe = Recipe::new(
         "回転とぼかしと粒子".into(),
-        "水平補正と効果の鎖".into(),
+        "水平補正と効果のチェーン".into(),
         RecipeKind::Each,
         m19_filter_rotate,
         Vec::new(),
@@ -1088,10 +1088,10 @@ fn recipe_seeds() -> Vec<Vec<u8>> {
         Vec::new(),
     )
     .unwrap();
-    // M20 段 8：スキーマ 4 の枝分かれ DAG（ダイヤモンドのマスク付き調整・layer.blend・color.convert。固定素材なし）
+    // M20 段 8：スキーマ 4 の分岐 DAG（ダイヤモンドのマスク付き調整・layer.blend・color.convert。固定素材なし）
     let m20_branch_recipe = Recipe::new(
         "マスク付きトーンと色変換".into(),
-        "枝分かれのダイヤモンド合成と色空間変換".into(),
+        "分岐のダイヤモンド合成と色空間変換".into(),
         RecipeKind::Each,
         m20_recipe_graph(),
         Vec::new(),
@@ -1115,10 +1115,10 @@ fn recipe_seeds() -> Vec<Vec<u8>> {
         Vec::new(),
     )
     .unwrap();
-    // M23 段 7：paint.actions v2 グラデーション＋柔らかい筆＋修正レシピ
+    // M23 段 7：paint.actions v2 グラデーション＋柔らかいブラシ＋修正レシピ
     let m23_brush_recipe = Recipe::new(
-        "グラデーションと柔らかい筆".into(),
-        "paint.actions v2 グラデーション・柔らかい筆・ぼかし筆".into(),
+        "グラデーションと柔らかいブラシ".into(),
+        "paint.actions v2 グラデーション・柔らかいブラシ・ぼかしブラシ".into(),
         RecipeKind::Each,
         m23_recipe_graph(),
         Vec::new(),
@@ -1186,7 +1186,7 @@ fn recipe_seeds() -> Vec<Vec<u8>> {
     .iter()
     .map(|r| r.to_file().unwrap())
     .collect();
-    // 引数の整数を 16.0 と書いたもの（読めて、書いて読み直すと同じ。正規の形に往復させずに持つと偽の crash になった）
+    // 引数の整数を 16.0 と書いたもの（読めて、書いて読み直すと同じ。正規の形に往復させずに持つとダミーの crash になった）
     fn floats(v: &mut serde_json::Value) {
         match v {
             serde_json::Value::Number(n) if n.is_u64() || n.is_i64() => {
@@ -1206,8 +1206,8 @@ fn recipe_seeds() -> Vec<Vec<u8>> {
     seeds
 }
 
-/// レシピの種はどれも、上限を絞ったファズのエンジンでそのまま読め（読めない種は変異の元として働かない）、§1.2 の例
-/// （image.pad）は素材の設定のある画像に当たる。
+/// レシピのシードはどれも、上限を絞ったファズのエンジンでそのまま読め（読めないシードは変異の元として働かない）、§1.2 の例
+/// （image.pad）は素材の設定のある画像に該当する。
 #[test]
 fn recipe_seeds_load() {
     use std::collections::BTreeMap;
@@ -1223,9 +1223,9 @@ fn recipe_seeds_load() {
         .iter()
         .map(|s| engine.load_recipe(s).unwrap().recipe)
         .collect();
-    // どの種もファズの対象の確かめ（書いて読み直すと同じ）を通る
+    // どのシードもファズの対象の確認（書いて読み直すと同じ）を通る
     for (i, s) in seeds.iter().enumerate() {
-        kura_engine::testing::fuzz_recipe(s).unwrap_or_else(|e| panic!("種 {i}：{e}"));
+        kura_engine::testing::fuzz_recipe(s).unwrap_or_else(|e| panic!("シード {i}：{e}"));
     }
     let padded = loaded
         .iter()
@@ -1264,7 +1264,7 @@ fn recipe_seeds_load() {
     );
 }
 
-/// 文書の部品の種：文書の JSON と、部品の組（`testing::fuzz_doc_parts_input`）。描画の動作を 150 個に増やした文書は、
+/// 文書の部品のシード：文書の JSON と、部品の組（`testing::fuzz_doc_parts_input`）。描画の動作を 150 個に増やした文書は、
 /// 切れ目 3 つに分かれる。
 fn doc_parts_seeds(docs: &[&Graph]) -> Vec<Vec<u8>> {
     let mut long = docs[1].clone();
@@ -1281,7 +1281,7 @@ fn doc_parts_seeds(docs: &[&Graph]) -> Vec<Vec<u8>> {
     seeds
 }
 
-/// アンカーの種：EXIF と ICC 付きの画像・パレットのフレームの列・メタデータ付きの音声。
+/// アンカーのシード：EXIF と ICC 付きの画像・パレットのフレームの列・メタデータ付きの音声。
 fn anchor_seeds(image: &Value, frames: &Value, audio: &Value) -> Vec<Vec<u8>> {
     use kura_engine::codec::anchor::{AnchorContext, write_verified};
     [image, frames, audio]
@@ -1307,8 +1307,8 @@ fn anchor_seeds(image: &Value, frames: &Value, audio: &Value) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// 状態の表の種：試験の操作（`test.iir1`）の表の解析の例（先読み・リンク・格子の違い・NaN の旗）の正規の形と、イコライザの表
-/// （`audio.eq_state`。M17 段 9：M/S を含む 8 段のステレオ・同じバンドのモノラル・格子をまたぐ長さ・NaN の旗）、
+/// 状態の表のシード：試験の操作（`test.iir1`）の表の解析の例（先読み・リンク・格子の違い・NaN のフラグ）の正規の形と、イコライザの表
+/// （`audio.eq_state`。M17 段 9：M/S を含む 8 段のステレオ・同じバンドのモノラル・格子をまたぐ長さ・NaN のフラグ）、
 /// ダイナミクスの表（M18 段 6：`audio.compress_state` のオプト・M/S・サイドチェーンとパンチ・比 ∞、`audio.limit_state`、
 /// `audio.eq_dynamic_state` を同じ 4 つの入力と 3 チャンネルに）。
 fn state_table_seeds() -> Vec<Vec<u8>> {
@@ -1389,7 +1389,7 @@ fn state_table_seeds() -> Vec<Vec<u8>> {
     seeds
 }
 
-/// ダイナミクスの種の引数（M18 段 6）。
+/// ダイナミクスのシードの引数（M18 段 6）。
 struct DynSeeds {
     /// コンプ：オプト・RMS・M/S・サイドチェーン（ローカットとベル）・先読み・hold・mix・出力の利得。
     opto: serde_json::Value,
@@ -1435,7 +1435,7 @@ fn dyn_seed_params() -> DynSeeds {
     }
 }
 
-/// イコライザの種の引数（M17 段 9）：最小位相（M/S・L・R を含む 8 段。カットは 1 段の傾き）と直線位相（M のバンドを含む。
+/// イコライザのシードの引数（M17 段 9）：最小位相（M/S・L・R を含む 8 段。カットは 1 段の傾き）と直線位相（M のバンドを含む。
 /// FIR は 2^13 + 1 タップ）。
 fn eq_seed_params() -> [serde_json::Value; 2] {
     let minimum = json!({
@@ -1466,7 +1466,7 @@ fn eq_seed_params() -> [serde_json::Value; 2] {
     [minimum, linear]
 }
 
-/// 波形の段のバイナリの種：5 段・一部の段・1 段・長さ 0。
+/// 波形のレベルのバイナリのシード：5 段・一部の段・1 段・長さ 0。
 fn peak_seeds() -> Vec<Vec<u8>> {
     let engine = kura_engine::Engine::new().unwrap();
     let audio = |frames, channels| {
@@ -1650,7 +1650,7 @@ fn fuzz(budget: impl Fn(u64, f64) -> bool) -> Vec<String> {
         // 種そのものは通る
         for s in &seeds {
             if let Err(e) = run(target, s) {
-                found.push(format!("{target}: 種で {e}"));
+                found.push(format!("{target}: シードで {e}"));
             }
         }
         let mut r = kura_engine::determinism::rng(0xF022 + k as u64);
@@ -1697,12 +1697,12 @@ fn long() {
     assert!(found.is_empty(), "\n{}", found.join("\n"));
 }
 
-/// 種を cargo-fuzz の種の置き場（`fuzz/corpus/<対象>/`。git には入れない）に書き出す（fuzz/README.md）。
+/// シードを cargo-fuzz のシードのストア（`fuzz/corpus/<対象>/`。git には入れない）に書き出す（fuzz/README.md）。
 /// 対象の名前は、デコーダは `decode_<形式>`、自前のエンコーダは `encode_<形式>`、文書は `document`、文書の部品は `doc_parts`、3D モデルは `model_glb`、
 /// レシピは `recipe`、状態の表は `state_table`、イコライザの引数は `eq_args`、ダイナミクスの引数は `dyn_args`、ICC は `icc`、
 /// M19 の画像の調整・効果・任意角度回転・自動補正の引数は `m19_args`、M20 の空白生成・合成・色変換の引数は `m20_args`、
 /// M21 の選択範囲とマスクの引数は `m21_args`、M22 のレイヤー合成・メタデータ・一括更新の引数は `m22_args`、
-/// PSD レイヤー読み書きは `psd_layers`、M23 の筆と修正の引数は `m23_args`、M24 の変形の引数は `m24_args`、
+/// PSD レイヤー読み書きは `psd_layers`、M23 のブラシと修正の引数は `m23_args`、M24 の変形の引数は `m24_args`、
 /// M25 の文字・図形・レイヤー効果の引数は `m25_args`、フォント復号は `font_decode`（ほかの名前は `fuzz/fuzz_targets/` と同じ）。
 #[test]
 #[ignore]
@@ -1745,7 +1745,7 @@ fn export_seeds() {
             n += 1;
         }
     }
-    // 登録されたすべての操作の例を、1 ノードの文書にして種にする（引数の形の種類が多い）
+    // 登録されたすべての操作の例を、1 ノードの文書にしてシードにする（引数の形の種類が多い）
     let engine = kura_engine::Engine::new().unwrap();
     let dir = root.join("document");
     for op in engine.registry().all() {
@@ -1762,7 +1762,7 @@ fn export_seeds() {
             n += 1;
         }
     }
-    // デコーダのゴールデンに凍結した作り方（`FileGen`）のファイルも種にする（形の種類が多い）
+    // デコーダのゴールデンに凍結した作り方（`FileGen`）のファイルもシードにする（形の種類が多い）
     let goldens = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("goldens-codecs");
     for entry in std::fs::read_dir(&goldens).unwrap() {
         let path = entry.unwrap().path();
@@ -1784,10 +1784,10 @@ fn export_seeds() {
             n += 1;
         }
     }
-    eprintln!("{n} 個の種を {} に書きました", root.display());
+    eprintln!("{n} 個のシードを {} に書きました", root.display());
 }
 
-/// 見つけた入力（`target/fuzz-smoke/<対象>-<回>.bin`）を読み直して流す。直したあとに確かめる。
+/// 見つけた入力（`target/fuzz-smoke/<対象>-<回>.bin`）を読み直して流す。修正したあとに確認する。
 #[test]
 #[ignore]
 fn replay() {
@@ -1811,7 +1811,7 @@ fn replay() {
     assert!(found.is_empty(), "\n{}", found.join("\n"));
 }
 
-/// 種が、デコーダの主な経路に届く（カバレッジで見つけた穴：aseprite のパレットの番号のまま描く経路には、どの種も届いていなかった）。
+/// シードが、デコーダの主な経路に届く（カバレッジで見つけた穴：aseprite のパレットの番号のまま描く経路には、どのシードも届いていなかった）。
 #[test]
 fn seeds_reach_indexed_aseprite() {
     let (_, seeds) = targets()
@@ -1838,14 +1838,14 @@ fn seeds_reach_indexed_aseprite() {
     assert!(indexed);
 }
 
-/// イコライザの引数の種（M17 段 9）が、断る・段のない・最小位相・動くバンド（M18 段 4）・直線位相のどれにも届き、どれも確かめを通る。
+/// イコライザの引数のシード（M17 段 9）が、拒否する・段のない・最小位相・動くバンド（M18 段 4）・直線位相のどれにも届き、どれも確認を通る。
 #[test]
 fn eq_args_seeds_reach_every_path() {
     use kura_engine::testing::eq_args::{EqOutcome, eq_args_case, eq_args_seeds};
     let mut seen = Vec::new();
     for (i, s) in eq_args_seeds().unwrap().iter().enumerate() {
-        let got = eq_args_case(s, None).unwrap_or_else(|e| panic!("種 {i}：{e}"));
-        eprintln!("種 {i}：{got:?}");
+        let got = eq_args_case(s, None).unwrap_or_else(|e| panic!("シード {i}：{e}"));
+        eprintln!("シード {i}：{got:?}");
         seen.push(got);
     }
     for want in [
@@ -1855,11 +1855,11 @@ fn eq_args_seeds_reach_every_path() {
         EqOutcome::Dynamic,
         EqOutcome::Linear,
     ] {
-        assert!(seen.contains(&want), "{want:?} に届く種がありません");
+        assert!(seen.contains(&want), "{want:?} に届くシードがありません");
     }
 }
 
-/// `dyn_args` の凍結した範囲の判定（`out_of_frozen_range`）が、範囲の外の数・型の違い・知らない項目・知らない綴り・凍結した
+/// `dyn_args` の凍結した範囲の判定（`out_of_frozen_range`）が、範囲の外の数・型の違い・未知の項目・未知の綴り・凍結した
 /// 契約に入れない項目・バンドの列の外を見分け、操作の例（範囲の中）は外と言わない（M18 段 6）。
 #[test]
 fn dyn_args_frozen_range_sees_each_kind() {
@@ -1960,14 +1960,14 @@ fn dyn_args_frozen_range_sees_each_kind() {
     assert!(n > 20, "例が {n} 個");
 }
 
-/// ダイナミクスの引数の種（M18 段 6）が、断る・状態の表を使わない・コンプ・リミッター・動くバンドのない最小位相・動くバンド・
-/// 直線位相のどれにも届き、どれも確かめを通る。
+/// ダイナミクスの引数のシード（M18 段 6）が、拒否する・状態の表を使わない・コンプ・リミッター・動くバンドのない最小位相・動くバンド・
+/// 直線位相のどれにも届き、どれも確認を通る。
 #[test]
 fn dyn_args_seeds_reach_every_path() {
     use kura_engine::testing::dyn_args::{DynOutcome, dyn_args_case, dyn_args_seeds};
     let mut seen = Vec::new();
     for (i, s) in dyn_args_seeds().unwrap().iter().enumerate() {
-        let got = dyn_args_case(s, None).unwrap_or_else(|e| panic!("種 {i}：{e}"));
+        let got = dyn_args_case(s, None).unwrap_or_else(|e| panic!("シード {i}：{e}"));
         seen.push(got);
     }
     for want in [
@@ -1981,11 +1981,11 @@ fn dyn_args_seeds_reach_every_path() {
     ] {
         let n = seen.iter().filter(|o| **o == want).count();
         eprintln!("{want:?}：{n} 個");
-        assert!(n > 0, "{want:?} に届く種がありません");
+        assert!(n > 0, "{want:?} に届くシードがありません");
     }
 }
 
-/// document・recipe・state_table の種のダイナミクス（M18 段 6）が、それぞれの対象の確かめを通る（読めない種は変異の元として
+/// document・recipe・state_table のシードのダイナミクス（M18 段 6）が、それぞれの対象の確認を通る（読めないシードは変異の元として
 /// 働かない）。
 #[test]
 fn dynamics_seeds_pass_their_targets() {
@@ -1996,7 +1996,7 @@ fn dynamics_seeds_pass_their_targets() {
             .map(|(_, s)| s.clone())
             .unwrap()
     };
-    // 文書とレシピは、コンプを含む種（鎖と punch）を中身で選ぶ（並びに頼らない）
+    // 文書とレシピは、コンプを含むシード（チェーンと punch）を内容で選ぶ（並びに頼らない）
     let dynamics = |seeds: Vec<Vec<u8>>| -> Vec<Vec<u8>> {
         seeds
             .into_iter()
@@ -2018,7 +2018,7 @@ fn dynamics_seeds_pass_their_targets() {
     }
 }
 
-/// M19 の文書・レシピ種（調整 9 操作の鎖・回転＋効果 4＋特殊調整 3 の鎖・自動補正 2 の鎖）。
+/// M19 の文書・レシピシード（調整 9 操作のチェーン・回転＋効果 4＋特殊調整 3 のチェーン・自動補正 2 のチェーン）。
 fn m19_seed_docs() -> [Graph; 3] {
     let mut adjust = Graph::new_single();
     for (op, p) in [
@@ -2104,7 +2104,7 @@ fn m19_seed_docs() -> [Graph; 3] {
     [adjust, filter_rot, auto_doc]
 }
 
-/// `m19_args` の凍結した範囲の判定（`out_of_frozen_range`）が、範囲の外・型の違い・知らない項目を見分け、
+/// `m19_args` の凍結した範囲の判定（`out_of_frozen_range`）が、範囲の外・型の違い・未知の項目を見分け、
 /// 全 19 操作の登録済み例はどれも範囲の中と判定する（M19 段 8）。
 #[test]
 fn m19_args_frozen_range_sees_each_kind() {
@@ -2173,7 +2173,7 @@ fn m19_args_frozen_range_sees_each_kind() {
     assert!(n >= 19, "M19 の例が {n} 個");
 }
 
-/// M19 の全 19 操作の種が、それぞれ `Rendered` と `Refused` の両方に届き、すべて確かめを通る（M19 段 8）。
+/// M19 の全 19 操作のシードが、それぞれ `Rendered` と `Refused` の両方に届き、すべて確認を通る（M19 段 8）。
 #[test]
 fn m19_args_seeds_reach_every_op() {
     use std::collections::BTreeMap;
@@ -2185,7 +2185,7 @@ fn m19_args_seeds_reach_every_op() {
     let mut refused: BTreeMap<M19Op, usize> = BTreeMap::new();
     for (i, s) in m19_args_seeds().unwrap().iter().enumerate() {
         let op = M19ArgsHead::read(s).op();
-        let got = m19_args_case(s).unwrap_or_else(|e| panic!("種 {i}（{}）：{e}", op.id()));
+        let got = m19_args_case(s).unwrap_or_else(|e| panic!("シード {i}（{}）：{e}", op.id()));
         match got {
             M19Outcome::Rendered => *rendered.entry(op).or_insert(0) += 1,
             M19Outcome::Refused => *refused.entry(op).or_insert(0) += 1,
@@ -2194,12 +2194,12 @@ fn m19_args_seeds_reach_every_op() {
     for &op in &M19Op::ALL {
         let r = rendered.get(&op).copied().unwrap_or(0);
         let x = refused.get(&op).copied().unwrap_or(0);
-        assert!(r > 0, "{} の種が Rendered に届いていません", op.id());
-        assert!(x > 0, "{} の種が Refused に届いていません", op.id());
+        assert!(r > 0, "{} のシードが Rendered に届いていません", op.id());
+        assert!(x > 0, "{} のシードが Refused に届いていません", op.id());
     }
 }
 
-/// document・doc_parts・recipe の M19 種が、それぞれの対象の確かめを通る（M19 段 8）。
+/// document・doc_parts・recipe の M19 種が、それぞれの対象の確認を通る（M19 段 8）。
 #[test]
 fn m19_seeds_pass_their_targets() {
     let all = targets();
@@ -2237,7 +2237,7 @@ fn m19_seeds_pass_their_targets() {
     }
 }
 
-/// ICC プロファイルの種（Display P3・sRGB v2・GraySrgb・CLUT・多言語 mluc）。
+/// ICC プロファイルのシード（Display P3・sRGB v2・GraySrgb・CLUT・多言語 mluc）。
 fn icc_seeds() -> Vec<Vec<u8>> {
     use kura_engine::imaging::linear::srgb_to_linear;
 
@@ -2449,7 +2449,7 @@ fn icc_seeds() -> Vec<Vec<u8>> {
     ]
 }
 
-/// M20 の文書種（単一入力枝分かれ・固定素材＋ダイヤモンド＋Display P3＋color.convert・0 入力文書）。
+/// M20 の文書種（単一入力分岐・固定素材＋ダイヤモンド＋Display P3＋color.convert・0 入力文書）。
 fn m20_seed_docs() -> [Graph; 3] {
     use kura_engine::Digest;
     use kura_engine::doc::{
@@ -2457,7 +2457,7 @@ fn m20_seed_docs() -> [Graph; 3] {
         OutputSpec, PortRef, RULES, SCHEMA, WorkingColorSpace,
     };
 
-    // 1. 0 入力 image.blank と 2 入力 layer.blend の枝分かれ文書
+    // 1. 0 入力 image.blank と 2 入力 layer.blend の分岐文書
     let m20_blend_doc = {
         let mut g = Graph::new_single();
         g.nodes.push(Node {
@@ -2624,7 +2624,7 @@ fn m20_seed_docs() -> [Graph; 3] {
     [m20_blend_doc, m20_diamond_fixed_doc, m20_zero_input_doc]
 }
 
-/// M20 レシピ種用グラフ（固定素材なしの枝分かれダイヤモンド＋任意マスク＋color.convert）。
+/// M20 レシピ種用グラフ（固定素材なしの分岐ダイヤモンド＋任意マスク＋color.convert）。
 fn m20_recipe_graph() -> Graph {
     use kura_engine::doc::{Node, NodeId, PortRef};
     let mut g = Graph::new_single();
@@ -2681,7 +2681,7 @@ fn m20_recipe_graph() -> Graph {
     g
 }
 
-/// `m20_args` の凍結した範囲の判定（`out_of_frozen_range`）が、範囲の外・型の違い・知らない項目を見分け、
+/// `m20_args` の凍結した範囲の判定（`out_of_frozen_range`）が、範囲の外・型の違い・未知の項目を見分け、
 /// 全 3 操作の登録済み例はどれも範囲の中と判定する（M20 段 8）。
 #[test]
 fn m20_args_frozen_range_sees_each_kind() {
@@ -2763,7 +2763,7 @@ fn m20_args_frozen_range_sees_each_kind() {
     assert!(n >= 6, "M20 の例が {n} 個");
 }
 
-/// M20 の全 3 操作の種が、それぞれ `Rendered` と `Refused` の両方に届き、すべて確かめを通る（M20 段 8）。
+/// M20 の全 3 操作のシードが、それぞれ `Rendered` と `Refused` の両方に届き、すべて確認を通る（M20 段 8）。
 #[test]
 fn m20_args_seeds_reach_every_op() {
     use std::collections::BTreeMap;
@@ -2775,7 +2775,7 @@ fn m20_args_seeds_reach_every_op() {
     let mut refused: BTreeMap<M20Op, usize> = BTreeMap::new();
     for (i, s) in m20_args_seeds().unwrap().iter().enumerate() {
         let op = M20ArgsHead::read(s).op();
-        let got = m20_args_case(s).unwrap_or_else(|e| panic!("種 {i}（{}）：{e}", op.id()));
+        let got = m20_args_case(s).unwrap_or_else(|e| panic!("シード {i}（{}）：{e}", op.id()));
         match got {
             M20Outcome::Rendered => *rendered.entry(op).or_insert(0) += 1,
             M20Outcome::Refused => *refused.entry(op).or_insert(0) += 1,
@@ -2784,13 +2784,13 @@ fn m20_args_seeds_reach_every_op() {
     for &op in &M20Op::ALL {
         let r = rendered.get(&op).copied().unwrap_or(0);
         let x = refused.get(&op).copied().unwrap_or(0);
-        assert!(r > 0, "{} の種が Rendered に届いていません", op.id());
-        assert!(x > 0, "{} の種が Refused に届いていません", op.id());
+        assert!(r > 0, "{} のシードが Rendered に届いていません", op.id());
+        assert!(x > 0, "{} のシードが Refused に届いていません", op.id());
     }
 }
 
-/// document・doc_parts・recipe・icc の M20 種（スキーマ 4・枝分かれ・固定素材・作業色空間）が
-/// それぞれの対象の確かめを通る（M20 段 8）。
+/// document・doc_parts・recipe・icc の M20 種（スキーマ 4・分岐・固定素材・作業色空間）が
+/// それぞれの対象の確認を通る（M20 段 8）。
 #[test]
 fn m20_seeds_pass_their_targets() {
     let all = targets();
@@ -3135,7 +3135,7 @@ fn m21_recipe_graph() -> Graph {
     g
 }
 
-/// `m21_args` の凍結した範囲の判定（`out_of_frozen_range`）が、範囲の外・型の違い・不正文字列・知らない項目を見分け、
+/// `m21_args` の凍結した範囲の判定（`out_of_frozen_range`）が、範囲の外・型の違い・不正文字列・未知の項目を見分け、
 /// 全 8 操作の登録済み例はどれも範囲の中と判定する（M21 段 7）。
 #[test]
 fn m21_args_frozen_range_sees_each_kind() {
@@ -3234,7 +3234,7 @@ fn m21_args_frozen_range_sees_each_kind() {
     assert!(n >= 24, "M21 の例が {n} 個");
 }
 
-/// M21 の全 8 操作の種が、それぞれ `Rendered` と `Refused` の両方に届き、すべて確かめを通る（M21 段 7）。
+/// M21 の全 8 操作のシードが、それぞれ `Rendered` と `Refused` の両方に届き、すべて確認を通る（M21 段 7）。
 #[test]
 fn m21_args_seeds_reach_every_op() {
     use std::collections::BTreeMap;
@@ -3246,7 +3246,7 @@ fn m21_args_seeds_reach_every_op() {
     let mut refused: BTreeMap<M21Op, usize> = BTreeMap::new();
     for (i, s) in m21_args_seeds().unwrap().iter().enumerate() {
         let op = M21ArgsHead::read(s).op();
-        let got = m21_args_case(s).unwrap_or_else(|e| panic!("種 {i}（{}）：{e}", op.id()));
+        let got = m21_args_case(s).unwrap_or_else(|e| panic!("シード {i}（{}）：{e}", op.id()));
         match got {
             M21Outcome::Rendered => *rendered.entry(op).or_insert(0) += 1,
             M21Outcome::Refused => *refused.entry(op).or_insert(0) += 1,
@@ -3255,12 +3255,12 @@ fn m21_args_seeds_reach_every_op() {
     for &op in &M21Op::ALL {
         let r = rendered.get(&op).copied().unwrap_or(0);
         let x = refused.get(&op).copied().unwrap_or(0);
-        assert!(r > 0, "{} の種が Rendered に届いていません", op.id());
-        assert!(x > 0, "{} の種が Refused に届いていません", op.id());
+        assert!(r > 0, "{} のシードが Rendered に届いていません", op.id());
+        assert!(x > 0, "{} のシードが Refused に届いていません", op.id());
     }
 }
 
-/// document・doc_parts・recipe の M21 種が、それぞれの対象の確かめを通る（M21 段 7）。
+/// document・doc_parts・recipe の M21 種が、それぞれの対象の確認を通る（M21 段 7）。
 #[test]
 fn m21_seeds_pass_their_targets() {
     let all = targets();
@@ -3644,7 +3644,7 @@ fn m22_args_frozen_range_sees_each_kind() {
     }
 }
 
-/// M22 の全 4 系統の種がそれぞれ `Passed` と `Refused` の両方に届き、すべて確かめを通る（M22 段 7）。
+/// M22 の全 4 系統のシードがそれぞれ `Passed` と `Refused` の両方に届き、すべて確認を通る（M22 段 7）。
 #[test]
 fn m22_args_seeds_reach_every_case() {
     use std::collections::BTreeMap;
@@ -3656,7 +3656,7 @@ fn m22_args_seeds_reach_every_case() {
     let mut refused: BTreeMap<M22Case, usize> = BTreeMap::new();
     for (i, s) in m22_args_seeds().unwrap().iter().enumerate() {
         let case = M22ArgsHead::read(s).case();
-        let got = m22_args_case(s).unwrap_or_else(|e| panic!("種 {i}（{}）：{e}", case.name()));
+        let got = m22_args_case(s).unwrap_or_else(|e| panic!("シード {i}（{}）：{e}", case.name()));
         match got {
             M22Outcome::Passed => *passed.entry(case).or_insert(0) += 1,
             M22Outcome::Refused => *refused.entry(case).or_insert(0) += 1,
@@ -3665,8 +3665,8 @@ fn m22_args_seeds_reach_every_case() {
     for &case in &M22Case::ALL {
         let p = passed.get(&case).copied().unwrap_or(0);
         let r = refused.get(&case).copied().unwrap_or(0);
-        assert!(p > 0, "{} の種が Passed に届いていません", case.name());
-        assert!(r > 0, "{} の種が Refused に届いていません", case.name());
+        assert!(p > 0, "{} のシードが Passed に届いていません", case.name());
+        assert!(r > 0, "{} のシードが Refused に届いていません", case.name());
     }
 
     // 回帰（C2）：生バイト列が JSON 構文インジェクションや重複キーを含んでも偽陽性パニックしない
@@ -3695,7 +3695,7 @@ fn m22_args_seeds_reach_every_case() {
     }
 }
 
-/// `psd_layers` の種が `Parsed` と `Refused` の両方に届き、すべての種が確かめを通る（M22 段 7）。
+/// `psd_layers` のシードが `Parsed` と `Refused` の両方に届き、すべてのシードが確認を通る（M22 段 7）。
 #[test]
 fn psd_layers_seeds_reach_parsed_and_refused() {
     use kura_engine::testing::psd_layers_fuzz::{
@@ -3704,7 +3704,7 @@ fn psd_layers_seeds_reach_parsed_and_refused() {
     let mut parsed = 0usize;
     let mut refused = 0usize;
     for (i, s) in psd_layers_seeds().iter().enumerate() {
-        let got = psd_layers_case(s).unwrap_or_else(|e| panic!("psd_layers 種 {i}：{e}"));
+        let got = psd_layers_case(s).unwrap_or_else(|e| panic!("psd_layers シード {i}：{e}"));
         match got {
             PsdFuzzOutcome::Parsed => parsed += 1,
             PsdFuzzOutcome::Refused => refused += 1,
@@ -3712,15 +3712,15 @@ fn psd_layers_seeds_reach_parsed_and_refused() {
     }
     assert!(
         parsed >= 8,
-        "psd_layers Parsed 種が不足しています: {parsed}"
+        "psd_layers Parsed シードが不足しています: {parsed}"
     );
     assert!(
         refused >= 1,
-        "psd_layers Refused 種（66 段入れ子等）が届いていません"
+        "psd_layers Refused シード（66 段入れ子等）が届いていません"
     );
 }
 
-/// document・doc_parts・recipe の M22 スキーマ 5 種がそれぞれの対象の確かめを通る（M22 段 7）。
+/// document・doc_parts・recipe の M22 スキーマ 5 種がそれぞれの対象の確認を通る（M22 段 7）。
 #[test]
 fn m22_seeds_pass_their_targets() {
     let all = targets();
@@ -3763,7 +3763,7 @@ fn m22_seeds_pass_their_targets() {
     }
 }
 
-/// M23 段 7：`document`・`doc_parts` 用の `paint.actions` v2 種文書 2 本（柔らかい筆＋グラデーション、修正 6 種＋修復）。
+/// M23 段 7：`document`・`doc_parts` 用の `paint.actions` v2 種文書 2 本（柔らかいブラシ＋グラデーション、修正 6 種＋修復）。
 fn m23_seed_docs() -> [Graph; 2] {
     use kura_engine::geom::{FIXED_SCALE, IPoint};
     use kura_engine::paint::{
@@ -3950,7 +3950,7 @@ fn m23_recipe_graph() -> Graph {
     g
 }
 
-/// `m23_args` の凍結範囲判定（`out_of_frozen_range`）が v1/v2・柔らかい筆／消しゴム・グラデーション・修正 6 種を
+/// `m23_args` の凍結範囲判定（`out_of_frozen_range`）が v1/v2・柔らかいブラシ／消しゴム・グラデーション・修正 6 種を
 /// 正しく判定することを検証する（M23 段 7）。
 #[test]
 fn m23_args_frozen_range_sees_each_kind() {
@@ -4071,7 +4071,7 @@ fn m23_args_frozen_range_sees_each_kind() {
     let _ = std::mem::size_of::<PaintAction>();
 }
 
-/// M23 の全 5 系統の種がそれぞれ `Passed` と `Refused` の両方に届き、生 JSON インジェクションでも偽陽性パニックしない（M23 段 7）。
+/// M23 の全 5 系統のシードがそれぞれ `Passed` と `Refused` の両方に届き、生 JSON インジェクションでも偽陽性パニックしない（M23 段 7）。
 #[test]
 fn m23_args_seeds_reach_every_case() {
     use std::collections::BTreeMap;
@@ -4083,7 +4083,7 @@ fn m23_args_seeds_reach_every_case() {
     let mut refused: BTreeMap<M23Case, usize> = BTreeMap::new();
     for (i, s) in m23_args_seeds().unwrap().iter().enumerate() {
         let case = M23ArgsHead::read(s).case();
-        let got = m23_args_case(s).unwrap_or_else(|e| panic!("種 {i}（{}）：{e}", case.name()));
+        let got = m23_args_case(s).unwrap_or_else(|e| panic!("シード {i}（{}）：{e}", case.name()));
         match got {
             M23Outcome::Passed => *passed.entry(case).or_insert(0) += 1,
             M23Outcome::Refused => *refused.entry(case).or_insert(0) += 1,
@@ -4092,8 +4092,8 @@ fn m23_args_seeds_reach_every_case() {
     for &case in &M23Case::ALL {
         let p = passed.get(&case).copied().unwrap_or(0);
         let r = refused.get(&case).copied().unwrap_or(0);
-        assert!(p > 0, "{} の種が Passed に届いていません", case.name());
-        assert!(r > 0, "{} の種が Refused に届いていません", case.name());
+        assert!(p > 0, "{} のシードが Passed に届いていません", case.name());
+        assert!(r > 0, "{} のシードが Refused に届いていません", case.name());
     }
 
     // 生 JSON 構文インジェクション・未知キーでも偽陽性パニックせず Refused になる
@@ -4125,7 +4125,7 @@ fn m23_args_seeds_reach_every_case() {
     }
 }
 
-/// `document`・`doc_parts`・`recipe` の M23 `paint.actions` v2 種がそれぞれの対象の確かめを通る（M23 段 7）。
+/// `document`・`doc_parts`・`recipe` の M23 `paint.actions` v2 種がそれぞれの対象の確認を通る（M23 段 7）。
 #[test]
 fn m23_seeds_pass_their_targets() {
     let all = targets();
@@ -4159,7 +4159,7 @@ fn m23_seeds_pass_their_targets() {
     }
 }
 
-/// M24 段 7：`document`・`doc_parts` 用の変形 4 操作＋選択範囲内変形（外殻 `mix` `SelectionTransform`）種 2 本。
+/// M24 段 7：`document`・`doc_parts` 用の変形 4 操作＋選択範囲内変形（外殻 `mix` `SelectionTransform`）シード 2 本。
 fn m24_seed_docs() -> [Graph; 2] {
     use kura_engine::doc::{InputId, LayerRole, Node, NodeId, NodeMeta, PortRef};
     use kura_engine::geom::{FIXED_SCALE, IPoint};
@@ -4540,7 +4540,7 @@ fn m24_args_frozen_range_sees_each_op() {
     );
 }
 
-/// M24 の全 5 系統の種がそれぞれ `Passed` と `Refused` の両方に届き、生 JSON インジェクションでも偽陽性パニックしない（M24 段 7）。
+/// M24 の全 5 系統のシードがそれぞれ `Passed` と `Refused` の両方に届き、生 JSON インジェクションでも偽陽性パニックしない（M24 段 7）。
 #[test]
 fn m24_args_seeds_reach_every_case() {
     use std::collections::BTreeMap;
@@ -4552,7 +4552,7 @@ fn m24_args_seeds_reach_every_case() {
     let mut refused: BTreeMap<M24Case, usize> = BTreeMap::new();
     for (i, s) in m24_args_seeds().unwrap().iter().enumerate() {
         let case = M24ArgsHead::read(s).case();
-        let got = m24_args_case(s).unwrap_or_else(|e| panic!("種 {i}（{}）：{e}", case.name()));
+        let got = m24_args_case(s).unwrap_or_else(|e| panic!("シード {i}（{}）：{e}", case.name()));
         match got {
             M24Outcome::Passed => *passed.entry(case).or_insert(0) += 1,
             M24Outcome::Refused => *refused.entry(case).or_insert(0) += 1,
@@ -4561,8 +4561,8 @@ fn m24_args_seeds_reach_every_case() {
     for &case in &M24Case::ALL {
         let p = passed.get(&case).copied().unwrap_or(0);
         let r = refused.get(&case).copied().unwrap_or(0);
-        assert!(p > 0, "{} の種が Passed に届いていません", case.name());
-        assert!(r > 0, "{} の種が Refused に届いていません", case.name());
+        assert!(p > 0, "{} のシードが Passed に届いていません", case.name());
+        assert!(r > 0, "{} のシードが Refused に届いていません", case.name());
     }
 
     // 生 JSON 構文インジェクション・未知キーでも偽陽性パニックせず Refused になる
@@ -4655,7 +4655,7 @@ fn m24_args_seeds_pass_multithread_determinism() {
     }
 }
 
-/// `document`・`doc_parts`・`recipe` の M24 変形 4 操作＋`SelectionTransform` 種がそれぞれの対象の確かめを通る（M24 段 7）。
+/// `document`・`doc_parts`・`recipe` の M24 変形 4 操作＋`SelectionTransform` シードがそれぞれの対象の確認を通る（M24 段 7）。
 #[test]
 fn m24_seeds_pass_their_targets() {
     let all = targets();
@@ -5000,7 +5000,7 @@ fn m25_args_frozen_range_sees_each_op() {
     );
 }
 
-/// `m25_args` の全 4 系統の種が `Passed` / `Refused` の双方に届き、生 JSON インジェクションでも偽陽性パニックしない（M25 段 7）。
+/// `m25_args` の全 4 系統のシードが `Passed` / `Refused` の双方に届き、生 JSON インジェクションでも偽陽性パニックしない（M25 段 7）。
 #[test]
 fn m25_args_seeds_reach_every_case() {
     use std::collections::BTreeMap;
@@ -5012,7 +5012,7 @@ fn m25_args_seeds_reach_every_case() {
     let mut refused: BTreeMap<M25Case, usize> = BTreeMap::new();
     for (i, s) in m25_args_seeds().unwrap().iter().enumerate() {
         let case = M25ArgsHead::read(s).case();
-        let got = m25_args_case(s).unwrap_or_else(|e| panic!("種 {i}（{}）：{e}", case.name()));
+        let got = m25_args_case(s).unwrap_or_else(|e| panic!("シード {i}（{}）：{e}", case.name()));
         match got {
             M25Outcome::Passed => *passed.entry(case).or_insert(0) += 1,
             M25Outcome::Refused => *refused.entry(case).or_insert(0) += 1,
@@ -5021,8 +5021,8 @@ fn m25_args_seeds_reach_every_case() {
     for &case in &M25Case::ALL {
         let p = passed.get(&case).copied().unwrap_or(0);
         let r = refused.get(&case).copied().unwrap_or(0);
-        assert!(p > 0, "{} の種が Passed に届いていません", case.name());
-        assert!(r > 0, "{} の種が Refused に届いていません", case.name());
+        assert!(p > 0, "{} のシードが Passed に届いていません", case.name());
+        assert!(r > 0, "{} のシードが Refused に届いていません", case.name());
     }
 
     // 生 JSON 構文インジェクション・未知キーでも偽陽性パニックせず Refused になる
@@ -5091,7 +5091,7 @@ fn m25_args_seeds_reach_every_case() {
     }
 }
 
-/// `font_decode` の種が `Decoded` と `Refused`（`sbix`・WOFF2・悪意ある TTC・WOFF1 破損）の両方に届く（M25 段 7）。
+/// `font_decode` のシードが `Decoded` と `Refused`（`sbix`・WOFF2・悪意ある TTC・WOFF1 破損）の両方に届く（M25 段 7）。
 #[test]
 fn font_decode_seeds_reach_decoded_and_refused() {
     use kura_engine::testing::font_decode_fuzz::{
@@ -5100,17 +5100,17 @@ fn font_decode_seeds_reach_decoded_and_refused() {
     let mut decoded = 0usize;
     let mut refused = 0usize;
     for (i, s) in font_decode_seeds().iter().enumerate() {
-        let got = font_decode_case(s).unwrap_or_else(|e| panic!("font_decode 種 {i}：{e}"));
+        let got = font_decode_case(s).unwrap_or_else(|e| panic!("font_decode シード {i}：{e}"));
         match got {
             FontFuzzOutcome::Decoded => decoded += 1,
             FontFuzzOutcome::Refused => refused += 1,
         }
     }
-    assert!(decoded >= 5, "font_decode Decoded 種が不足: {decoded}");
-    assert!(refused >= 8, "font_decode Refused 種が不足: {refused}");
+    assert!(decoded >= 5, "font_decode Decoded シードが不足: {decoded}");
+    assert!(refused >= 8, "font_decode Refused シードが不足: {refused}");
 }
 
-/// `document`・`doc_parts`・`recipe` の M25 文字・図形・レイヤー効果種がそれぞれの対象の確かめを通る（M25 段 7）。
+/// `document`・`doc_parts`・`recipe` の M25 文字・図形・レイヤー効果種がそれぞれの対象の確認を通る（M25 段 7）。
 #[test]
 fn m25_seeds_pass_their_targets() {
     let all = targets();
@@ -5147,7 +5147,7 @@ fn m25_seeds_pass_their_targets() {
     }
 }
 
-/// M33a の文書・レシピ種（局所トーン＋かすみの除去）。
+/// M33a の文書・レシピシード（局所トーン＋かすみの除去）。
 fn m33a_seed_doc() -> Graph {
     let mut g = Graph::new_single();
     g.push_linear(
@@ -5167,7 +5167,7 @@ fn m33a_seed_doc() -> Graph {
     g
 }
 
-/// `document`・`doc_parts`・`recipe` の M33a（`adjust.local_tone`・`adjust.dehaze`）種がそれぞれの対象の確かめを通る。
+/// `document`・`doc_parts`・`recipe` の M33a（`adjust.local_tone`・`adjust.dehaze`）シードがそれぞれの対象の確認を通る。
 #[test]
 fn m33a_seeds_pass_their_targets() {
     let all = targets();
@@ -5204,7 +5204,7 @@ fn m33a_seeds_pass_their_targets() {
     }
 }
 
-/// M34a の文書・レシピ種（スペクトログラム帯域編集）。
+/// M34a の文書・レシピシード（スペクトログラム帯域編集）。
 fn m34a_seed_doc() -> Graph {
     let mut g = Graph::new_single();
     g.push_linear(
@@ -5241,7 +5241,7 @@ fn m34a_seed_doc() -> Graph {
     g
 }
 
-/// `document`・`doc_parts`・`recipe` の M34a（`audio.band_edit`）種がそれぞれの対象の確かめを通る。
+/// `document`・`doc_parts`・`recipe` の M34a（`audio.band_edit`）シードがそれぞれの対象の確認を通る。
 #[test]
 fn m34a_seeds_pass_their_targets() {
     let all = targets();
@@ -5286,7 +5286,7 @@ fn m34b_seed_doc() -> Graph {
     g
 }
 
-/// `document`・`doc_parts` の M34b（`audio.loop_crossfade`）種がそれぞれの対象の確かめを通る。
+/// `document`・`doc_parts` の M34b（`audio.loop_crossfade`）シードがそれぞれの対象の確認を通る。
 #[test]
 fn m34b_seeds_pass_their_targets() {
     let all = targets();

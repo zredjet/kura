@@ -1,17 +1,17 @@
-//! 解析のゴールデン（docs/editing.md §11・§8.5）。解析の版ごとに、例の引数・入力の作り方・結果を凍結する。
+//! 解析のゴールデン（docs/editing.md §11・§8.5）。解析のバージョンごとに、例の引数・入力の作り方・結果を凍結する。
 //!
-//! - ファイルは `goldens-analysis/<解析 ID>/v<版>.jsonl`。1 行に 1 つ、正規の JSON で
+//! - ファイルは `goldens-analysis/<解析 ID>/v<バージョン>.jsonl`。1 行に 1 つ、正規の JSON で
 //!   `{"digest","input","name","output"?,"params","target"}`。
-//!   - `digest`：結果の正規の形のダイジェスト（`analysis::output_digest`。ドメイン `kura-analysis-out-v1`）。照らすのはこれ。
-//!   - `output`：結果が正規の JSON で 2 KiB 以下のときだけ、読むために結果そのもの（あれば一致も照らす）。
+//!   - `digest`：結果の正規の形のダイジェスト（`analysis::output_digest`。ドメイン `kura-analysis-out-v1`）。照合するのはこれ。
+//!   - `output`：結果が正規の JSON で 2 KiB 以下のときだけ、読むために結果そのもの（あれば一致も照合する）。
 //!   - `params`：正規の引数（既定値を補ったもの）。`input`：入力の作り方 1 つ。
 //!   - `target`：整数だけの解析（`numeric_for` が `Exact`）は `*`、浮動小数を使う解析は `aarch64-macos` など。
 //! - **追記だけ**（scripts/check-goldens-append-only.sh も見る）。例（名前・引数・入力）は凍結し、変えずに新しい名前で足す。
-//! - 実装のある版（今の版・旧版）の行はすべて照らす。実装を消した表示だけの解析の版（`dropped`）のファイルは照らさない。
-//!   実装も `dropped` もない版のファイルは失敗。
-//! - 足りない行は `KURA_BLESS=1 cargo test -p kura-engine --test analysis_golden` で足せる（すべて照らし終えて食い違いが
-//!   ないときだけ。凍結する前に、値を直接確かめるテストで正しさを確かめておく）。
-//! - 浮動小数の解析の行は、主なターゲット（aarch64-macos）にだけ必須。ほかのターゲットでは、あれば照らす。
+//! - 実装のあるバージョン（今のバージョン・旧バージョン）の行はすべて照合する。実装を消した表示だけの解析のバージョン（`dropped`）のファイルは照合しない。
+//!   実装も `dropped` もないバージョンのファイルは失敗。
+//! - 足りない行は `KURA_BLESS=1 cargo test -p kura-engine --test analysis_golden` で足せる（すべて照合し終えて食い違いが
+//!   ないときだけ。凍結する前に、値を直接確認するテストで正しさを確認しておく）。
+//! - 浮動小数の解析の行は、主なターゲット（aarch64-macos）にだけ必須。ほかのターゲットでは、あれば照合する。
 
 // テストの補助関数は #[test] の外にあるので、テストと同じく unwrap などを許す（clippy.toml の allow-*-in-tests が届かない）
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -52,7 +52,7 @@ struct Line {
     output: Option<serde_json::Value>,
 }
 
-/// 凍結した (解析, 版) → 行。
+/// 凍結した (解析, バージョン) → 行。
 fn read_all() -> BTreeMap<(String, u16), Vec<Line>> {
     let mut out = BTreeMap::new();
     let Ok(dirs) = std::fs::read_dir(root()) else {
@@ -75,11 +75,14 @@ fn read_all() -> BTreeMap<(String, u16), Vec<Line>> {
                 .and_then(|s| s.parse().ok())
                 .filter(|v: &u16| format!("v{v}.jsonl") == name)
                 .unwrap_or_else(|| {
-                    panic!("ゴールデンのファイル名は v<版>.jsonl: {}", path.display())
+                    panic!(
+                        "ゴールデンのファイル名は v<バージョン>.jsonl: {}",
+                        path.display()
+                    )
                 });
             assert!(
                 out.insert((id.clone(), v), read_lines(&path)).is_none(),
-                "同じ版のゴールデンのファイルが 2 つあります: {}",
+                "同じバージョンのゴールデンのファイルが 2 つあります: {}",
                 path.display()
             );
         }
@@ -141,13 +144,13 @@ fn analysis_goldens_match_and_are_complete() {
     let analyses = engine.analyses();
     let mut failures = String::new();
 
-    // 1. 凍結した行をすべて照らす（今の版・旧版）。実装を消した表示だけの版は照らさない
+    // 1. 凍結した行をすべて照合する（今のバージョン・旧バージョン）。実装を消した表示だけのバージョンは照合しない
     for ((id, v), lines) in &frozen {
         let Some(imp) = analyses.get(id, *v) else {
             if !analyses.is_dropped(id, *v) {
                 let _ = writeln!(
                     failures,
-                    "{id} v{v}：実装も dropped もない版のゴールデンです（操作が申告する解析の旧版は legacy に残す）"
+                    "{id} v{v}：実装も dropped もないバージョンのゴールデンです（操作が申告する解析の旧バージョンは legacy に残す）"
                 );
             }
             continue;
@@ -205,7 +208,7 @@ fn analysis_goldens_match_and_are_complete() {
                     if d != line.digest {
                         let _ = writeln!(
                             failures,
-                            "{id} v{v} {}（{}）：凍結した値 {} と違う結果 {d}。結果を変えるなら解析の版を上げる（操作が申告する解析は旧版を legacy に残す。docs/editing.md §11）",
+                            "{id} v{v} {}（{}）：凍結した値 {} と違う結果 {d}。結果を変えるなら解析のバージョンを上げる（操作が申告する解析は旧バージョンを legacy に残す。docs/editing.md §11）",
                             line.name, line.target, line.digest
                         );
                     }
@@ -226,7 +229,7 @@ fn analysis_goldens_match_and_are_complete() {
         }
     }
 
-    // 2. 実装のある版の例は、すべて凍結されていること（引数・入力が変わっていないこと）
+    // 2. 実装のあるバージョンの例は、すべて凍結されていること（引数・入力が変わっていないこと）
     let mut appends: Vec<(PathBuf, String)> = Vec::new();
     for imp in analyses.all() {
         let (id, v) = (imp.id(), imp.version());

@@ -60,7 +60,7 @@ pub fn tag_clause(namespace: &str, name: &str) -> String {
 }
 
 fn quote_if_needed(value: &str) -> String {
-    // 字句解析は引用符の外で全角の記号・読点を半角に直すので、直したあとの文字で調べる（`（`・`、`・`－`・全角の空白など）
+    // 字句解析は引用符の外で全角の記号・読点を半角に変換するので、変換後の文字で調べる（`（`・`、`・`－`・全角の空白など）
     if value.chars().next().map(lexer::normalize) == Some('-')
         || value.chars().map(lexer::normalize).any(|c| {
             c.is_whitespace()
@@ -548,7 +548,7 @@ mod tests {
             got("ライセンス:な"),
             [("ライセンス:なし".to_string(), None)]
         );
-        // 全角のかっこ・読点・空白を含む名前も、字句解析が半角に直すので囲む（選んだ候補が 1 つの条件として読める）
+        // 全角のかっこ・読点・空白を含む名前も、字句解析が半角に変換するので囲む（選んだ候補が 1 つの条件として読める）
         for (name, typed) in [
             ("素材（商用可）", "素材"),
             ("表記、任意の規約", "表記"),

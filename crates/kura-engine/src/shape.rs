@@ -18,7 +18,7 @@ pub enum ValueKind {
     Lut,
 }
 
-/// 大きさ。中身で決まる操作（透明・無音のトリム）は `AtMost`。
+/// 大きさ。内容で決まる操作（透明・無音のトリム）は `AtMost`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Dim {
@@ -50,7 +50,7 @@ impl Dim {
         }
     }
 
-    /// 同じ種類のまま値を写す（`Exact` は `Exact`、`AtMost` は `AtMost`）。
+    /// 同じ種類のまま値をコピーする（`Exact` は `Exact`、`AtMost` は `AtMost`）。
     pub fn map(self, f: impl FnOnce(u64) -> u64) -> Self {
         match self {
             Self::Exact(n) => Self::Exact(f(n)),
@@ -67,7 +67,7 @@ pub enum Fullness {
     Full,
     /// トリムしたフレームがある。
     Trimmed,
-    /// 中身で決まる（推論の段階では分からない）。
+    /// 内容で決まる（推論の段階では分からない）。
     Unknown,
 }
 
@@ -187,8 +187,8 @@ impl Shape {
         }
     }
 
-    /// 値の中身（画素・PCM）のバイト数の上の見積もり（`AtMost` は最大で数える。あふれたら `u64::MAX`）。
-    /// `Limits::check` の `max_value_bytes` の照らしと、キャッシュ・予算の見積もりが同じ式で数える。
+    /// 値の内容（画素・PCM）のバイト数の上の見積もり（`AtMost` は最大で数える。あふれたら `u64::MAX`）。
+    /// `Limits::check` の `max_value_bytes` の照合と、キャッシュ・予算の見積もりが同じ式で数える。
     pub fn value_bytes(&self) -> u64 {
         match self {
             Self::Image { w, h, fmt } => w
@@ -231,7 +231,7 @@ impl Shape {
 mod tests {
     use super::*;
 
-    /// 値のバイト数：画像は幅×高さ×画素、フレームの列はその数倍、音声は標本×チャンネル×4。AtMost は最大で数え、
+    /// 値のバイト数：画像は幅×高さ×画素、フレームの列はその数倍、音声はサンプル×チャンネル×4。AtMost は最大で数え、
     /// あふれは u64::MAX に止める。
     #[test]
     fn value_bytes_counts_the_largest_value() {

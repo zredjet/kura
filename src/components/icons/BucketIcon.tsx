@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from './Icon';
 
-/** 塗りつぶし（画像エディタの道具）。 */
+/** 塗りつぶし（画像エディタのツール）。 */
 export function BucketIcon(props: IconProps) {
   return (
     <Icon {...props}>

@@ -48,7 +48,7 @@ function effectiveColors(folders: readonly FolderNodeDto[]): Map<number, string 
   return out;
 }
 
-/** フォルダの木（作成・改名・色・移動・削除・ドラッグで所属、キー操作）。 */
+/** フォルダのツリー（作成・改名・色・移動・削除・ドラッグで所属、キー操作）。 */
 export function FolderTree({ current }: { current: ListView | null }) {
   const folders = useSidebarStore((s) => s.folders);
   const expanded = useSidebarStore((s) => s.expanded);

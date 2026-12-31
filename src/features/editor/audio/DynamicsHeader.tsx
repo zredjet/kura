@@ -32,11 +32,11 @@ import type { DynSample } from './dynTiles';
  *
  * - 曲線：軸は入力・出力とも −60〜0 dB。対角の点線・しきい値の縦の点線・曲線（--accent 2px）・再生位置（止まっていれば
  *   カーソル）の入力のピークの点。コンプレッサーはしきい値の点（左右→しきい値）・しきい値より上の線（上下→比）・ニーの両端の
- *   印（左右→ニー）、リミッターは上限に届く点（左右→入力の利得、上下→上限）をドラッグする。⌥ で 1/10。途中は仮の値
+ *   マーク（左右→ニー）、リミッターは上限に届く点（左右→入力の利得、上下→上限）をドラッグする。⌥ で 1/10。途中は仮の値
  *   （preview）、離して確定、esc でやめる（音声エディタの esc の連鎖から `cancelCurveDrag`）。ドラッグの途中で曲線が外された
- *   （ほかのノードを選んだ・消した）ときもやめる。キーと読み上げは欄が道で、曲線は `role="img"` と要約の読み。
+ *   （ほかのノードを選んだ・消した）ときもやめる。キーと読み上げは欄が経路で、曲線は `role="img"` と要約の読み。
  * - メーター：入力・出力はチャンネルの最大のピーク（dBFS、−60〜0。下から）、圧縮量は系列の最も深い量（0〜−24 dB。上から
- *   --accent）。値の文字を添え、段がまだなければ「—」。鳴らしている間は描く時刻ごとに圧縮量の段（`WaveController.dyn`）
+ *   --accent）。値の文字を添え、段がまだなければ「—」。鳴らしている間は描く時刻ごとに圧縮量のレベル（`WaveController.dyn`）
  *   の列を読む（曲線とメーターで 1 本のループ。React を描き直さない）。止まっている間はループを止め、カーソル・段が
  *   替わったときだけ読む（M18 段 6）。
  */
@@ -83,8 +83,8 @@ function DynamicsBody({ node, op }: { node: number; op: Op }) {
 type Sink = (s: DynSample | null) => void;
 
 /**
- * 自己点検（`VITE_KURA_CHECK`。`src/dev/waveCheck.ts` の `edit-dynamics`。M18 段 6）が測る口。点検の間だけ付く。
- * - `draw`：列が替わって曲線の点とメーターを描いた 1 回の時間（ms。列を読む所から）。
+ * 自己点検（`VITE_KURA_CHECK`。`src/dev/waveCheck.ts` の `edit-dynamics`。M18 段 6）が測る API。点検の間だけ付く。
+ * - `draw`：列が替わって曲線の点とメーターを描いた 1 回の時間（ms。列を読む箇所から）。
  * - `curve`：曲線のドラッグで、ポインタが動いてから曲線と点を DOM に入れ終えるまで（ms。React の描き直しを含み、画面に
  *   出すまでは含まない。次の描画に間に合ったかは点検が描く時刻で見る）。
  */
@@ -94,8 +94,8 @@ export const dynamicsProbe: {
 } = { draw: null, curve: null };
 
 /**
- * ノードの圧縮量の段の列（再生位置、止まっていればカーソル）を読み、変わったときだけ受け手に渡す（曲線とメーターで 1 本）。
- * 鳴らしている間は描く時刻ごとに読む。止まっている間はループを止め、カーソル・再生の状態・段（タイル・状態・頼むノード）が
+ * ノードの圧縮量のレベルの列（再生位置、止まっていればカーソル）を読み、変わったときだけ受け手に渡す（曲線とメーターで 1 本）。
+ * 鳴らしている間は描く時刻ごとに読む。止まっている間はループを止め、カーソル・再生の状態・段（タイル・状態・要求するノード）が
  * 替わったときだけ次の描く時刻に 1 回読む（M18 段 6）。
  */
 function useDynSamples(node: number): Set<Sink> {
@@ -118,7 +118,7 @@ function useDynSamples(node: number): Set<Sink> {
         for (const f of sinks) f(sample);
         if (probe) probe(performance.now() - t0);
       }
-      // 受け手が店を変えて wake で頼み直していれば、2 本目を頼まない
+      // 受け手が店を変えて wake で再要求していれば、2 本目を要求しない
       if (playing && id === 0) id = requestAnimationFrame(step);
     };
     const wake = () => {
@@ -192,11 +192,11 @@ type Mode = 'threshold' | 'kneeLo' | 'kneeHi' | 'ratio' | 'limit';
 interface Drag {
   mode: Mode;
   id: number;
-  /** 押した所（dB）と、そのときの引数。 */
+  /** 押した位置（dB）と、そのときの引数。 */
   x: number;
   y: number;
   base: { [key: string]: number };
-  /** 最後に送った値（離す・やめるときの手を決める）。 */
+  /** 最後に送った値（離す・やめるときの編集操作を決める）。 */
   sent: boolean;
 }
 
@@ -269,7 +269,7 @@ function TransferCurve({ node, op, sinks }: { node: number; op: Op; sinks: Set<S
     }
   };
 
-  // esc の連鎖からやめる口（ドラッグの間だけ `cancelActive` に置く）
+  // esc の連鎖からやめる関数（ドラッグの間だけ `cancelActive` に置く）
   const finishRef = useRef<(cancel: boolean) => void>(() => undefined);
   const mine = useRef(() => finishRef.current(true));
   const finish = (cancel: boolean) => {
@@ -284,7 +284,7 @@ function TransferCurve({ node, op, sinks }: { node: number; op: Op; sinks: Set<S
   useEffect(() => {
     finishRef.current = finish;
   });
-  // ドラッグの途中で外された（ほかのノードを選んだ・消した）：やめる（仮の値を捨て、ドラッグの印を戻す）
+  // ドラッグの途中で外された（ほかのノードを選んだ・消した）：やめる（仮の値を捨て、ドラッグのマークを戻す）
   useEffect(
     () => () => {
       if (drag.current) finishRef.current(true);
@@ -340,7 +340,7 @@ function TransferCurve({ node, op, sinks }: { node: number; op: Op; sinks: Set<S
         break;
       }
       case 'ratio': {
-        // 出力の利得を除いた所を曲線が通る比（混ぜる割合は見ない）
+        // 出力の利得を除いた箇所を曲線が通る比（混ぜる割合は見ない）
         const r = ratioThrough(
           d.x + dx,
           d.y + dy - (comp?.gainDb ?? 0),

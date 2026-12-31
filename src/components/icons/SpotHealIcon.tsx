@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from './Icon';
 
-/** スポット修復（画像エディタの道具：M23 修復・スタンプ組）。 */
+/** スポット修復（画像エディタのツール：M23 修復・スタンプグループ）。 */
 export function SpotHealIcon(props: IconProps) {
   return (
     <Icon {...props}>

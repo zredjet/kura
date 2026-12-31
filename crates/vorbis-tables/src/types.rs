@@ -1,4 +1,4 @@
-//! C の型の写し（aoTuV b6.03 の `vorbisenc.c`・`codec_internal.h`・`backends.h`・`psy.h`）。
+//! C の型のコピー（aoTuV b6.03 の `vorbisenc.c`・`codec_internal.h`・`backends.h`・`psy.h`）。
 //!
 //! - 数値の型は C と同じ幅：`int` → `i32`、`long` → `i64`（LP64）、`float` → `f32`、`double` → `f64`、`char` → `u8`。
 //! - フィールドの名前は C の名前を snake_case に（`dB`・`kHz` のような単位は 1 語：`max_curve_db`・`lowpass_khz`）。
@@ -18,7 +18,7 @@ pub const P_NOISECURVES: usize = 3;
 pub const NOISE_COMPAND_LEVELS: usize = 40;
 /// `envelope.h`：過渡の検出の帯域の数（aoTuV は 12。Xiph は先頭の 7）。
 pub const VE_BANDS: usize = 12;
-/// `codec_internal.h`：ビットレートの管理の blob の数（VBR は真ん中の 1 つ `PACKETBLOBS / 2` だけを使う）。
+/// `codec_internal.h`：ビットレートの管理の blob の数（VBR は中央の 1 つ `PACKETBLOBS / 2` だけを使う）。
 pub const PACKETBLOBS: usize = 15;
 /// `backends.h`：floor1 のポストの数の上限（暗黙の 2 つを除く）。
 pub const VIF_POSIT: usize = 63;
@@ -92,7 +92,7 @@ pub struct VorbisInfoFloor1 {
     pub class_subbook: [[i32; 8]; VIF_CLASS],
     /// 1〜4。
     pub mult: i32,
-    /// 先頭の 2 つ（0 と n）は暗黙。値は重ならない（vorbis-tables のテストで確かめる）。
+    /// 先頭の 2 つ（0 と n）は暗黙。値は重ならない（vorbis-tables のテストで確認する）。
     pub postlist: [i32; VIF_POSIT + 2],
     // ここから下はエンコーダの解析のための値
     pub maxover: f32,
@@ -183,7 +183,7 @@ pub struct Noise3 {
     pub data: [[i32; 17]; P_NOISECURVES],
 }
 
-/// `adj_stereo`（`vorbisenc.c`）。VBR は真ん中の列 `PACKETBLOBS / 2` だけを使う。
+/// `adj_stereo`（`vorbisenc.c`）。VBR は中央の列 `PACKETBLOBS / 2` だけを使う。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AdjStereo {
     pub pre: [i32; PACKETBLOBS],
@@ -234,7 +234,7 @@ pub struct VorbisInfoPsy {
     pub noisecompand: [f32; NOISE_COMPAND_LEVELS],
     /// aoTuV M5 だけが使う（kura は M5 を移さない）。
     pub noisecompand_high: [f32; NOISE_COMPAND_LEVELS],
-    /// この版では読む所がない（vorbisenc.c が compand の補間の端数を入れるだけ。psy.h の注記は aoTuV M2 用）。
+    /// このバージョンでは読む箇所がない（vorbisenc.c が compand の補間の端数を入れるだけ。psy.h の注記は aoTuV M2 用）。
     pub flacint: f32,
     /// C の `max_curve_dB`。
     pub max_curve_db: f32,
@@ -307,7 +307,7 @@ pub struct VeSetupDataTemplate {
 }
 
 /// C の `calloc` と同じ、すべて 0 の値（エンコーダが C の `_ogg_calloc` で作る構造体の初期値）。大きな配列を持つ型は
-/// 標準の `derive(Default)` が使えないので手で書く。
+/// 標準の `derive(Default)` が使えないので手動で書く。
 macro_rules! zeroed_default {
     ($t:ty { $($f:ident: $v:expr),* $(,)? }) => {
         impl Default for $t {
@@ -406,7 +406,7 @@ pub(crate) const fn pad_i32<const N: usize>(head: &[i32]) -> [i32; N] {
     out
 }
 
-/// `pad_i32` の f32 版（埋めるのは +0.0）。
+/// `pad_i32` の f32 バージョン（埋めるのは +0.0）。
 pub(crate) const fn pad_f32<const N: usize>(head: &[f32]) -> [f32; N] {
     let mut out = [0.0; N];
     let mut i = 0;
@@ -419,7 +419,7 @@ pub(crate) const fn pad_f32<const N: usize>(head: &[f32]) -> [f32; N] {
 
 /// テストで、生成したデータを決まった順のバイト列にする（gen.py の `ser` と同じ規則）：整数・浮動小数のビットは
 /// リトルエンディアン、固定の長さの配列は要素だけ、スライスと文字列は u32 の長さを前に、`Option` は 0 か 1 を前に、
-/// 参照は指す先の中身、構造体はフィールドの並びのとおり。
+/// 参照は指す先の内容、構造体はフィールドの並びのとおり。
 #[cfg(test)]
 pub(crate) trait Feed {
     fn feed(&self, out: &mut Vec<u8>);

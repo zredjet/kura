@@ -9,7 +9,7 @@ let package = Package(
         .library(name: "KuraMac", type: .static, targets: ["KuraMac"]),
     ],
     targets: [
-        // Platform のコーデックの C の口の型と関数のプロトタイプ（include/kura_mac_ffi.h。Swift と Rust の正本）
+        // Platform のコーデックの C API の型と関数のプロトタイプ（include/kura_mac_ffi.h。Swift と Rust の正本）
         .target(name: "KuraMacC", path: "Sources/KuraMacC"),
         .target(
             name: "KuraMac",

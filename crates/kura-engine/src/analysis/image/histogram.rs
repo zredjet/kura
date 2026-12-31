@@ -1,11 +1,11 @@
 //! `image.histogram` v1：1 枚の画像の R・G・B・輝度 Y の 256 段階ヒストグラムと数えた画素の数 N。
 //!
 //! 定義（凍結する。docs/editing.md §11.3・§19.3）：
-//! - 出力は `r`・`g`・`b`・`y`（各 256 の箱の数）と `count`（数えた画素の総数 N）。
+//! - 出力は `r`・`g`・`b`・`y`（各 256 のビンの数）と `count`（数えた画素の総数 N）。
 //! - 16 ビットの各チャンネルは §5.2 の深さの変換（`imaging::pixels::down16(v) = (2*v + 257) / 514`）で
-//!   8 ビットの箱（0..=255）へ落とす。
-//! - 輝度 Y は 8 ビットの箱の値から整数 Rec. 709（`imaging::pixels::luma(r, g, b)`）で求める
-//!   （16 ビットも `luma(down16(r), down16(g), down16(b))` に凍結し、R・G・B の箱と整合させる）。
+//!   8 ビットのビン（0..=255）へ落とす。
+//! - 輝度 Y は 8 ビットのビンの値から整数 Rec. 709（`imaging::pixels::luma(r, g, b)`）で求める
+//!   （16 ビットも `luma(down16(r), down16(g), down16(b))` に凍結し、R・G・B のビンと整合させる）。
 //! - グレー（`Gray8`・`GrayA8`・`Gray16`・`GrayA16`）は `R = G = B = Y`。
 //! - `Indexed8` はタイルごとに番号ごとの数を数えてから、使われている番号のパレット色（8 ビット RGBA）で数える。
 //! - アルファ 0 の画素は数えない（16 ビットは元の 16 ビット値 `a == 0` で判定する。`image.alpha` と同じ）。
@@ -298,7 +298,7 @@ pub fn count_raster(px: &Raster, mon: &dyn Monitor) -> Result<HistogramOutput, E
     }
 }
 
-/// 表示用ヒストグラム：`PartialValue` の型バリアを保ったまま、指定フレームの全タイルが揃っていることを確かめて
+/// 表示用ヒストグラム：`PartialValue` の型バリアを保ったまま、指定フレームの全タイルが揃っていることを確認して
 /// [`count_raster`] で数える（解析キャッシュには登録しない。縮小段・範囲描画の値から呼ばれる）。
 pub fn count_partial(
     pv: &PartialValue,

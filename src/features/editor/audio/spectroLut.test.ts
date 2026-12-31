@@ -9,7 +9,7 @@ import {
   spectroLevel,
 } from './spectroLut';
 
-/** 表の 1 段を RGBA に。 */
+/** 表の 1 レベルを RGBA に。 */
 function rgba(lut: Uint32Array, q: number): number[] {
   return [...new Uint8Array(lut.buffer, q * 4, 4)];
 }
@@ -18,7 +18,7 @@ function rgba(lut: Uint32Array, q: number): number[] {
 const q = (db: number) => (db + 120) * 2;
 
 describe('スペクトログラムの色の表', () => {
-  it('無彩色の段なら、どの値も無彩色で、明るさは下限から 0 dB へ単調に増える', () => {
+  it('無彩色のレベルなら、どの値も無彩色で、明るさは下限から 0 dB へ単調に増える', () => {
     for (const floor of [-60, -90, -120]) {
       const lut = buildSpectroLut(DEFAULT_SPECTRO_STOPS, floor);
       let last = -1;
@@ -33,7 +33,7 @@ describe('スペクトログラムの色の表', () => {
     }
   });
 
-  it('下限より下は最も暗い段、0 dB から上は最も明るい段。段の間は直線', () => {
+  it('下限より下は最も暗いレベル、0 dB から上は最も明るいレベル。レベルの間は直線', () => {
     const stops: Rgba[] = [
       [0, 0, 0, 255],
       [40, 40, 40, 255],
@@ -46,7 +46,7 @@ describe('スペクトログラムの色の表', () => {
     expect(rgba(lut, q(-90))).toEqual([0, 0, 0, 255]);
     expect(rgba(lut, q(0))).toEqual([200, 200, 200, 255]);
     expect(rgba(lut, 255)).toEqual([200, 200, 200, 255]);
-    // −45 dB は真ん中（3 つ目）の段、−22.5 dB は 4 つ目の段、−11 dB は 4 つ目と 5 つ目の間
+    // −45 dB は中央（3 つ目）のレベル、−22.5 dB は 4 つ目のレベル、−11 dB は 4 つ目と 5 つ目の間
     expect(rgba(lut, q(-45))).toEqual([80, 80, 80, 255]);
     expect(rgba(lut, q(-22.5))).toEqual([120, 120, 120, 255]);
     const v = Math.round(120 + 80 * ((79 / 90) * 4 - 3));
@@ -58,9 +58,9 @@ describe('スペクトログラムの色の表', () => {
     expect(spectroLevel(q(-30), -60)).toBe(0.5);
   });
 
-  it('タイルを塗ると、幅は列・高さは帯で、上の行が高い帯', () => {
+  it('タイルを塗ると、幅は列・高さは帯域で、上の行が高い帯域', () => {
     const lut = buildSpectroLut(DEFAULT_SPECTRO_STOPS, -90);
-    // 2 列 × 3 帯：列 0 は帯 0 だけ明るい、列 1 は帯 2 だけ明るい
+    // 2 列 × 3 帯域：列 0 は帯域 0 だけ明るい、列 1 は帯域 2 だけ明るい
     const data = new Uint8Array([q(0), 0, 0, 0, 0, q(0)]);
     const px = paintSpecTile({ frames: 2, bands: 3, data }, lut);
     expect(px.length).toBe(2 * 3 * 4);

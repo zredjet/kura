@@ -1,19 +1,19 @@
-//! 3D モデル（glb）の読み手と描画（M11 の決定 9。docs/editing.md §9.2）。
+//! 3D モデル（glb）のリーダーと描画（M11 の決定 9。docs/editing.md §9.2）。
 //!
-//! - **glb だけ**（glTF 2.0 のバイナリ。JSON の塊と BIN の塊）。外部のファイル・data: の URI は読まない（その部分は飛ばす）。
-//! - **情報**（[`read_info`]）：JSON の塊だけから数える（BIN は読まない）。頂点・三角形（既定のシーンのノードの実体ごと）・
-//!   範囲（POSITION の min・max をノードの変換で写した和）・メッシュ・材質・テクスチャ・アニメ・スキン・ノードの数、
+//! - **glb だけ**（glTF 2.0 のバイナリ。JSON のチャンクと BIN のチャンク）。外部のファイル・data: の URI は読まない（その部分はスキップする）。
+//! - **情報**（[`read_info`]）：JSON のチャンクだけから数える（BIN は読まない）。頂点・三角形（既定のシーンのノードの実体ごと）・
+//!   範囲（POSITION の min・max をノードの変換で変換した和）・メッシュ・材質・テクスチャ・アニメ・スキン・ノードの数、
 //!   使う・必須の拡張、描けない理由（[`ModelInfo::unsupported`]）。
 //! - **描画**（[`load_scene`] → [`render`]、まとめて [`thumbnail`]）：SceneKit などの OS の描画を使わない Rust のソフトウェアの
 //!   描画（三角形・z バッファ・基本色と埋め込みのテクスチャ・簡単な陰影・超標本化のアンチエイリアス・透明の背景・範囲から
 //!   決めた正射影のカメラ）。値は Rgba8 の [`Value::Image`]。決定性の規則に従う（超越関数は `crate::math`、並列は
 //!   `par_blocks`、浮動小数の min・max は `math`）ので、どの環境でも同じ値になる（ゴールデンで凍結する）。
-//! - **描かないもの**：必須の Draco・meshopt・basisu などの圧縮・知らない必須の拡張・スキン（決定 9。情報だけ出して、
-//!   サムネイルは種類のアイコン）。点・線のプリミティブ・疎な accessor・外部の参照は飛ばす（[`Scene::warnings`]）。
-//! - **壊れた入力**：上限（[`ModelLimits`]）を確保の前に確かめ、`try_reserve_exact` で確保する。JSON は serde_json に渡す前に
-//!   生のバイト列で入れ子の深さ（64）・オブジェクトの数・値の数を数えて断り、名前・文字列・使わない属性と拡張は数と長さを
-//!   抑えた入れ物に読む（組み立てる確保の見積もりは [`ModelInfo::json_heap`]）。ノードの木は再帰せずにたどり、同じノードは 1 度だけ
-//!   （輪・共有の子を断つ）。自前の走査はどの枝でも進む。panic しない（ファズの対象 `model_glb`）。
+//! - **描かないもの**：必須の Draco・meshopt・basisu などの圧縮・未知の必須の拡張・スキン（決定 9。情報だけ出して、
+//!   サムネイルは種類のアイコン）。点・線のプリミティブ・疎な accessor・外部の参照はスキップする（[`Scene::warnings`]）。
+//! - **壊れた入力**：上限（[`ModelLimits`]）を確保の前に確認し、`try_reserve_exact` で確保する。JSON は serde_json に渡す前に
+//!   生のバイト列で入れ子の深さ（64）・オブジェクトの数・値の数を数えて拒否し、名前・文字列・使わない属性と拡張は数と長さを
+//!   抑えたコンテナに読む（組み立てる確保の見積もりは [`ModelInfo::json_heap`]）。ノードのツリーは再帰せずにたどり、同じノードは 1 度だけ
+//!   （輪・共有の子を断つ）。自前の走査はどのブランチでも進む。panic しない（ファズの対象 `model_glb`）。
 
 mod build;
 mod details;
@@ -44,17 +44,17 @@ use crate::error::EngineError;
 use crate::monitor::Monitor;
 use crate::value::Value;
 
-/// glb の読み手の約束の版（読み方・数え方を変えたら上げる）。
+/// glb のリーダーの規約のバージョン（読み方・数え方を変えたら上げる）。
 pub const GLB_READER: &str = "glb-kura-read/1";
-/// 描画の約束の版（描く値が変わる変更をしたら上げる。`goldens-model/` は追記だけ）。
+/// 描画の規約のバージョン（描く値が変わる変更をしたら上げる。`goldens-model/` は追記だけ）。
 pub const RENDERER: &str = "model-kura-render/1";
 
-/// 読み手と描画の上限。既定値は、ふつうの素材が収まり、壊れた入力でもメモリと時間が抑えられる値。
+/// リーダーと描画の上限。既定値は、ふつうの素材が収まり、壊れた入力でもメモリと時間が抑えられる値。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelLimits {
     /// glb のファイルの大きさ。
     pub max_file_bytes: u64,
-    /// JSON の塊の大きさ。
+    /// JSON のチャンクの大きさ。
     pub max_json_bytes: u64,
     /// JSON のオブジェクトの数（serde で作る構造体の数を抑える）。
     pub max_json_objects: u64,
@@ -70,13 +70,13 @@ pub struct ModelLimits {
     pub max_triangles: u64,
     /// 読むテクスチャの画像の数。
     pub max_textures: u64,
-    /// テクスチャの画像 1 枚の画素数（読む前に形で確かめる）。
+    /// テクスチャの画像 1 枚の画素数（読む前に形で確認する）。
     pub max_texture_pixels: u64,
     /// 持っておくテクスチャの長辺（超えたら半分に縮め続ける）。
     pub max_texture_dim: u32,
     /// 描く画像の長辺。
     pub max_output_dim: u32,
-    /// 描く手間（三角形の囲む矩形の標本の数の和）の、画像の標本の数に対する倍率。
+    /// 描く計算コスト（三角形の囲む矩形のサンプルの数の和）の、画像のサンプルの数に対する倍率。
     pub max_overdraw: u64,
 }
 
@@ -129,7 +129,7 @@ pub(crate) fn bad(message: impl Into<String>) -> EngineError {
     }
 }
 
-/// サムネイル：情報で描けるかを確かめ、読み、長辺 `size` の正方形に収めて描く（`size` が 512 以下は 3×3、それより大きければ
+/// サムネイル：情報で描けるかを確認し、読み、長辺 `size` の正方形に収めて描く（`size` が 512 以下は 3×3、それより大きければ
 /// 2×2 の超標本化）。描けないもの（[`ModelInfo::unsupported`]）は `Unsupported`。
 pub fn thumbnail(
     bytes: &[u8],

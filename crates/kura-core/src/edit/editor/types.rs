@@ -1,4 +1,4 @@
-//! エディタの公開型（エラー・手・状態・表示結果・開く/保存のリクエストと応答）。
+//! エディタの公開型（エラー・編集操作・状態・表示結果・開く/保存のリクエストと応答）。
 
 use std::sync::Arc;
 
@@ -40,7 +40,7 @@ impl<'a> EditorEnv<'a> {
     }
 }
 
-/// エディタのエラー（src-tauri が `AppError` の code に写す）。
+/// エディタのエラー（src-tauri が `AppError` の code にコピーする）。
 #[derive(Debug, thiserror::Error)]
 pub enum EditorError {
     /// エディタがない（閉じた・別のアイテムを開いた・開いている途中）。
@@ -58,7 +58,7 @@ pub enum EditorError {
     },
     #[error("見つかりません: {0}")]
     NotFound(String),
-    /// 手・文書・入力が正しくない（指摘はノード・引数つき）。
+    /// 編集操作・文書・入力が正しくない（指摘はノード・引数つき）。
     #[error("{message}")]
     Invalid { message: String, issues: Vec<Issue> },
     /// 大きすぎる（メモリの予算の全体を超える。やり直しても同じ）。
@@ -85,7 +85,7 @@ pub enum EditorError {
     #[error("前の保存（ジョブ {job}）が終わっていません")]
     SavePending { job: JobId },
     /// 文書の出力の形式をこの環境では書けない（MP3 で ffmpeg がない、など。M13 段 3）。`fallback` は代わりの既定（音声は
-    /// Ogg Vorbis）。保存を積む前に断る（保存する形式を選び直す）。
+    /// Ogg Vorbis）。保存を投入前に拒否する（保存する形式を選び直す）。
     #[error("{}", format_unavailable_message(.format, .fallback.as_deref()))]
     FormatUnavailable {
         format: String,
@@ -127,7 +127,7 @@ impl EditorError {
         }
     }
 
-    /// 結果に入れる形（手の断り・表示の失敗）。
+    /// 結果に入れる形（編集操作の拒否・表示の失敗）。
     pub fn problem(&self) -> Problem {
         let code = match self {
             Self::Invalid { .. } | Self::NotFound(_) | Self::Failed(_) => ProblemCode::Invalid,
@@ -154,7 +154,7 @@ impl EditorError {
     }
 }
 
-/// 断り・失敗の種類（src-tauri の `AppErrorCode` に写す）。
+/// 拒否・失敗の種類（src-tauri の `AppErrorCode` にコピーする）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProblemCode {
     Invalid,
@@ -166,7 +166,7 @@ pub enum ProblemCode {
     Failed,
 }
 
-/// 結果に入れる断り・失敗（指摘はノード・引数つき）。
+/// 結果に入れる拒否・失敗（指摘はノード・引数つき）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Problem {
     pub code: ProblemCode,
@@ -174,10 +174,10 @@ pub struct Problem {
     pub issues: Vec<Issue>,
 }
 
-/// エディタの手 1 つ（`Edit` に、仮の値・取り消し・描画の便宜を足したもの）。
+/// エディタの編集操作 1 つ（`Edit` に、仮の値・取り消し・描画の便宜を足したもの）。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Step {
-    /// 確定する（`Merge` は同じ引数を続けて変える手を 1 手にまとめる）。
+    /// 確定する（`Merge` は同じ引数を続けて変える編集操作を 1 操作にまとめる）。
     Commit {
         edit: Edit,
         mode: CommitMode,
@@ -194,10 +194,10 @@ pub enum Step {
     CancelPreview,
     Undo,
     Redo,
-    /// まとめている途中の手を閉じる（blur・Enter）。
+    /// まとめている途中の編集操作を閉じる（blur・Enter）。
     Seal,
-    /// 描画・修正の動作（`paint.actions` の要素の JSON）を 1 手で確定する（M12・M22 段 2・M23 段 4）：
-    /// - `PaintTarget::BackboneTail`：非レイヤー平坦文書互換（背骨末尾の有効な `paint.actions` へ追記、ほかは末尾に足す）。
+    /// 描画・修正の動作（`paint.actions` の要素の JSON）を 1 操作で確定する（M12・M22 段 2・M23 段 4）：
+    /// - `PaintTarget::BackboneTail`：非レイヤー平坦文書互換（メインチェーン末尾の有効な `paint.actions` へ追記、ほかは末尾に足す）。
     /// - `PaintTarget::Background`：レイヤー文書の背景（`root_paint_node` へ追記、初回は `true_root` 直後へ挿入＋`Root.items[0].entry_ports` 繋ぎ替え）。
     /// - `PaintTarget::Layer(id)`：指定画素／画像レイヤーへ累積 `offset` 逆写像して追記／`image.resize` 下流へ追加。
     Paint {
@@ -210,25 +210,25 @@ pub enum Step {
         actions: Vec<Json>,
         target: PaintTarget,
     },
-    /// 音声のハンドル（表示している出力のフレーム）を、対象のノードの引数にする手（`Paint` の音声版。`node` がなければ末尾に
+    /// 音声のハンドル（表示している出力のフレーム）を、対象のノードの引数にする編集操作（`Paint` の音声版。`node` がなければ末尾に
     /// 足す。M13 段 4）。
     Handle {
         handle: audio::handles::Handle,
         node: Option<NodeId>,
         mode: audio::handles::HandleMode,
     },
-    /// EQ マッチの結果を既存 `audio.eq` ノードへ 1 Undo 手で適用する（無効化されていた場合は同時に有効化する。M34a）。
+    /// EQ マッチの結果を既存 `audio.eq` ノードへ 1 Undo 単位で適用する（無効化されていた場合は同時に有効化する。M34a）。
     ApplyEqMatch {
         node: NodeId,
         bands: Json,
     },
     /// レベル・ホワイトバランスの［自動］（M19 段 5。docs/editing.md §19.3）：対象ノードの入力 0 を等倍で解析して
-    /// 求めた引数を通常の `Edit::SetParams`（取り消し 1 手）で書き込む。1 枚の画像のときだけ通る。
+    /// 求めた引数を通常の `Edit::SetParams`（取り消し 1 操作）で書き込む。1 枚の画像のときだけ通る。
     AutoAdjust {
         node: NodeId,
     },
-    /// ホワイトバランス［グレー点スポイト］（M19 段 7）：対象ノードの入力 0 の 1 画素を等倍で拾い、中立グレーにする
-    /// `(temperature, tint)` を線形光から逆算して通常の `Edit::SetParams`（取り消し 1 手）で書き込む。
+    /// ホワイトバランス［グレー点スポイト］（M19 段 7）：対象ノードの入力 0 の 1 画素を等倍で取得し、中立グレーにする
+    /// `(temperature, tint)` を線形光から逆算して通常の `Edit::SetParams`（取り消し 1 操作）で書き込む。
     WhiteBalancePick {
         node: NodeId,
         frame: u32,
@@ -237,38 +237,38 @@ pub enum Step {
         /// 真のとき `(x, y)` はノード入力座標そのまま（下流逆写像不能時のフォールバック用）。
         in_node_space: bool,
     },
-    /// プリセット（M14 レシピ）を指定位置 `at`（`0..=nodes.len()`）へ 1 手で挿入する（M19 段 7。出力形式は常に現在を維持）。
+    /// プリセット（M14 レシピ）を指定位置 `at`（`0..=nodes.len()`）へ 1 操作で挿入する（M19 段 7。出力形式は常に現在を維持）。
     ApplyPreset {
         recipe_id: i64,
         at: usize,
     },
-    /// 選択範囲へマスク付き調整・効果ダイヤモンドを `Edit::InsertSubgraph` 1 手で当てる（M21 段 4）。
+    /// 選択範囲へマスク付き調整・効果ダイヤモンドを `Edit::InsertSubgraph` 1 操作で適用する（M21 段 4）。
     ApplySelectionAdjust {
         op: String,
         v: u16,
         params: Json,
         at: Option<usize>,
     },
-    /// 選択範囲を塗る（末尾 `mask.refine` ＋ `mask.fill` を 1 手挿入。M21 段 4）。
+    /// 選択範囲を塗る（末尾 `mask.refine` ＋ `mask.fill` を 1 操作挿入。M21 段 4）。
     ApplySelectionFill {
         color: [u8; 4],
         opacity: f64,
         blend: kura_engine::ops::mask::fill::MaskFillBlend,
         at: Option<usize>,
     },
-    /// 選択範囲を消す（末尾 `mask.refine` ＋ `mask.erase` を 1 手挿入。M21 段 4）。
+    /// 選択範囲を消す（末尾 `mask.refine` ＋ `mask.erase` を 1 操作挿入。M21 段 4）。
     ApplySelectionErase {
         opacity: f64,
         at: Option<usize>,
     },
-    /// 選択範囲で切り抜く（単一整数矩形は `image.crop` 1 ノード、非矩形・ぼかし・反転ありは反転 `mask.erase` ＋ `image.crop` 1 手。M21 段 4）。
+    /// 選択範囲で切り抜く（単一整数矩形は `image.crop` 1 ノード、非矩形・ぼかし・反転ありは反転 `mask.erase` ＋ `image.crop` 1 操作。M21 段 4）。
     ApplySelectionCrop,
-    /// 確定済みマスク付き操作（`layer.blend` / `mask.fill` / `mask.erase`）のマスク枝へ筆を加筆する（M21 段 4・段 6）。
+    /// 確定済みマスク付き操作（`layer.blend` / `mask.fill` / `mask.erase`）のマスクブランチへブラシを加筆する（M21 段 4・段 6）。
     PaintNodeMask {
         node: NodeId,
         actions: Vec<Json>,
     },
-    /// マスク付き調整ダイヤモンド（`layer.blend`）からマスクと合成ノードを外し、調整ノードを背骨へ昇格する（M21 段 4・段 6）。
+    /// マスク付き調整ダイヤモンド（`layer.blend`）からマスクと合成ノードを外し、調整ノードをメインチェーンへ昇格する（M21 段 4・段 6）。
     RemoveNodeMask {
         node: NodeId,
     },
@@ -307,31 +307,31 @@ pub enum Step {
         pass_through: bool,
         name: Option<String>,
     },
-    /// 指定レイヤー（グループ・クリップ基底なら子孫ごと）を 1 手で削除する（M22 段 2）。
+    /// 指定レイヤー（グループ・クリップ基底なら子孫ごと）を 1 操作で削除する（M22 段 2）。
     RemoveLayer {
         layer: NodeId,
     },
-    /// 指定レイヤーを直上へ 1 手で複製する（`InputRole::Fixed` は 0 B 共有。M22 段 2）。
+    /// 指定レイヤーを直上へ 1 操作で複製する（`InputRole::Fixed` は 0 B 共有。M22 段 2）。
     DuplicateLayer {
         layer: NodeId,
     },
-    /// 指定レイヤーを別位置・別階層へ 1 手で移動する（M22 段 2）。
+    /// 指定レイヤーを別位置・別階層へ 1 操作で移動する（M22 段 2）。
     MoveLayer {
         layer: NodeId,
         target: ChainTarget,
         at: usize,
     },
-    /// 同一鎖上の選択レイヤー群を 1 手でグループ化する（`⌘G`。M22 段 2）。
+    /// 同一チェーン上の選択レイヤー群を 1 操作でグループ化する（`⌘G`。M22 段 2）。
     GroupLayers {
         layers: Vec<NodeId>,
         pass_through: bool,
         name: Option<String>,
     },
-    /// 指定グループを 1 手で解除し、子レイヤーを親鎖へ展開する（`⇧⌘G`。M22 段 2）。
+    /// 指定グループを 1 操作で解除し、子レイヤーを親チェーンへ展開する（`⇧⌘G`。M22 段 2）。
     UngroupLayer {
         layer: NodeId,
     },
-    /// 指定レイヤーのクリッピング ON/OFF を 1 手で切り替える（`⌥⌘G`。M22 段 2）。
+    /// 指定レイヤーのクリッピング ON/OFF を 1 操作で切り替える（`⌥⌘G`。M22 段 2）。
     SetLayerClipped {
         layer: NodeId,
         clipped: bool,
@@ -348,7 +348,7 @@ pub enum Step {
         layer: NodeId,
         visible: bool,
     },
-    /// 指定レイヤーの合成モード（通過⇔分離 1 手変換含む）・不透明度を変更する（M22 段 2）。
+    /// 指定レイヤーの合成モード（通過⇔分離 1 操作変換含む）・不透明度を変更する（M22 段 2）。
     SetLayerBlend {
         layer: NodeId,
         mode: Option<LayerMode>,
@@ -372,17 +372,17 @@ pub enum Step {
         resize: Option<LayerResizeSpec>,
         commit_mode: audio::handles::HandleMode,
     },
-    /// 指定レイヤーを直下のレイヤーまたは背景と 1 手で結合する（M22 段 2）。
+    /// 指定レイヤーを直下のレイヤーまたは背景と 1 操作で結合する（M22 段 2）。
     MergeDown {
         layer: NodeId,
     },
-    /// 同一鎖上の 2 つ以上の選択レイヤーを 1 枚の画素レイヤーへ 1 手で結合する（M22 段 2）。
+    /// 同一チェーン上の 2 つ以上の選択レイヤーを 1 枚の画素レイヤーへ 1 操作で結合する（M22 段 2）。
     MergeLayers {
         layers: Vec<NodeId>,
     },
-    /// 画像全体を 1 枚に統合（平坦化）する（1 Undo 手。M22 段 2）。
+    /// 画像全体を 1 枚に統合（平坦化）する（1 Undo 単位。M22 段 2）。
     FlattenLayers,
-    /// 対象（平坦背骨・背景・画素／画像／分離グループ）へ自由変形（`image.transform` v1）を適用・再編集する（M24 段 4）。
+    /// 対象（平坦メインチェーン・背景・画素／画像／分離グループ）へ自由変形（`image.transform` v1）を適用・再編集する（M24 段 4）。
     SetLayerFreeTransform {
         target: PaintTarget,
         corners: [[f64; 2]; 4],
@@ -391,7 +391,7 @@ pub enum Step {
         filter: kura_engine::imaging::warp::WarpFilter,
         commit_mode: audio::handles::HandleMode,
     },
-    /// 対象（平坦背骨・背景・画素／画像／分離グループ）へ制御格子ワープ（`image.warp` v1）を適用・再編集する（M24 段 4）。
+    /// 対象（平坦メインチェーン・背景・画素／画像／分離グループ）へ制御格子ワープ（`image.warp` v1）を適用・再編集する（M24 段 4）。
     SetLayerWarp {
         target: PaintTarget,
         cols: u8,
@@ -402,7 +402,7 @@ pub enum Step {
         filter: kura_engine::imaging::warp::WarpFilter,
         commit_mode: audio::handles::HandleMode,
     },
-    /// 背骨末尾（または指定 `image.perspective` ノード）へ遠近の補正（`image.perspective` v1）を適用・再編集する（M24 段 4）。
+    /// メインチェーン末尾（または指定 `image.perspective` ノード）へ遠近の補正（`image.perspective` v1）を適用・再編集する（M24 段 4）。
     ApplyPerspective {
         mode: kura_engine::ops::image::perspective::PerspectiveMode,
         vertical: f64,
@@ -414,7 +414,7 @@ pub enum Step {
         node: Option<NodeId>,
         commit_mode: audio::handles::HandleMode,
     },
-    /// 対象（平坦背骨・背景・画素／画像／分離グループ）へゆがみ（`image.liquify` v1）をストリーミング追記・確定する（M24 段 4）。
+    /// 対象（平坦メインチェーン・背景・画素／画像／分離グループ）へゆがみ（`image.liquify` v1）をストリーミング追記・確定する（M24 段 4）。
     LiquifyStream {
         target: PaintTarget,
         strokes: Vec<Json>,
@@ -422,14 +422,14 @@ pub enum Step {
         edge: kura_engine::ops::image::liquify::LiquifyEdge,
         stream: bool,
     },
-    /// 確定済みマスク付き操作・レイヤーマスク枝末尾を自由変形する（`canvas: Keep, outside: Mask`、`Gray8` 維持。M24 段 4）。
+    /// 確定済みマスク付き操作・レイヤーマスクブランチ末尾を自由変形する（`canvas: Keep, outside: Mask`、`Gray8` 維持。M24 段 4）。
     TransformNodeMask {
         node: NodeId,
         corners: [[f64; 2]; 4],
         filter: kura_engine::imaging::warp::WarpFilter,
         commit_mode: audio::handles::HandleMode,
     },
-    /// 確定済みマスク付き操作・レイヤーマスク枝末尾をワープする（`canvas: Keep, outside: Mask`、`Gray8` 維持。M24 段 4）。
+    /// 確定済みマスク付き操作・レイヤーマスクブランチ末尾をワープする（`canvas: Keep, outside: Mask`、`Gray8` 維持。M24 段 4）。
     WarpNodeMask {
         node: NodeId,
         cols: u8,
@@ -477,7 +477,7 @@ pub enum Step {
         anchor_delta: Option<kura_engine::geom::IPoint>,
         commit_mode: audio::handles::HandleMode,
     },
-    /// 図形レイヤーの基本図形を等価な 3 次ベジェパスへ 1 Undo 手で変換する（M25 段 4）。
+    /// 図形レイヤーの基本図形を等価な 3 次ベジェパスへ 1 Undo 単位で変換する（M25 段 4）。
     ConvertShapeToPath {
         layer: NodeId,
     },
@@ -487,11 +487,11 @@ pub enum Step {
         params: Json,
         commit_mode: audio::handles::HandleMode,
     },
-    /// レイヤー効果（`layer.effects` v1）を外し `blend.offset` を 1 手で復元する（M25 段 4）。
+    /// レイヤー効果（`layer.effects` v1）を外し `blend.offset` を 1 操作で復元する（M25 段 4）。
     RemoveLayerEffects {
         layer: NodeId,
     },
-    /// マスク付きレイヤーを 1 手で分離グループへ包み、既存 `layer.effects`・合成モード・不透明度・可視状態を外殻へ移す（M27-2）。
+    /// マスク付きレイヤーを 1 操作で分離グループへ包み、既存 `layer.effects`・合成モード・不透明度・可視状態を外殻へ移す（M27-2）。
     WrapMaskedLayerForEffects {
         layer: NodeId,
     },
@@ -502,17 +502,17 @@ pub enum Step {
 pub struct Status {
     /// 今の文書の番号（仮の値があればその番号）。タイルはこの番号で取る。
     pub rev: u64,
-    /// 確定した頭の番号。
+    /// 確定したヘッドの番号。
     pub head: u64,
     /// 仮の値を出している。
     pub provisional: bool,
     pub can_undo: bool,
     pub can_redo: bool,
-    /// 確定した頭が保存したものと違う。
+    /// 確定したヘッドが保存したものと違う。
     pub dirty: bool,
     /// 動いている保存のジョブ。
     pub saving: Option<JobId>,
-    /// 版に戻したので開き直す（手・保存は Conflict）。
+    /// バージョンに戻したので開き直す（編集操作・保存は Conflict）。
     pub needs_reopen: bool,
 }
 
@@ -520,22 +520,22 @@ pub struct Status {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ViewOutcome {
     Shown(ViewInfo),
-    /// 新しい表示の要求（手・表示だけ）に取って代わられた（当てた手は残る。取って代わった要求が表示を返すので、その結果を
+    /// 新しい表示の要求（編集操作・表示だけ）に取って代わられた（適用した編集操作は残る。取って代わった要求が表示を返すので、その結果を
     /// 待つ。スポイトは取って代わらない）。
     Superseded,
-    /// 描けない（予算・文書の誤り）。手は当たっている（取り消せる）。
+    /// 描けない（予算・文書のエラー）。編集操作は適用されている（取り消せる）。
     Failed(Problem),
 }
 
-/// 断った手。
+/// 拒否した編集操作。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rejected {
-    /// 何番目の手か（それより前の手は当たり、それより後の手は当てていない）。
+    /// 何番目の編集操作か（それより前の編集操作は該当し、それより後の編集操作は適用していない）。
     pub index: usize,
     pub problem: Problem,
 }
 
-/// 手（と表示）の結果。
+/// 編集操作（と表示）の結果。
 #[derive(Debug, Clone, PartialEq)]
 pub struct StepOutcome {
     pub status: Status,
@@ -545,7 +545,7 @@ pub struct StepOutcome {
     /// 前に返した文書からの差分。
     pub doc: DocDelta,
     pub view: ViewOutcome,
-    /// 知らせ（保存が終わった・失敗した・予算を待っている保存のためにキャッシュを空にした、など）。
+    /// 通知（保存が終わった・失敗した・予算を待っている保存のためにキャッシュを空にした、など）。
     pub notices: Vec<String>,
     /// 1 枚画像エディタの現在の選択範囲要約（音声・フレーム列は None。M21 段 4）。
     pub selection: Option<SelectionSummary>,
@@ -568,14 +568,14 @@ pub struct AudioSourceInfo {
     pub rate: u32,
     pub channels: u16,
     pub frames: u64,
-    /// 元のファイルの標本の形式（分かれば。非可逆の形式は名乗った値）。
+    /// 元のファイルのサンプルの形式（分かれば。非可逆の形式は名乗った値）。
     pub bits: Option<u16>,
     pub float: bool,
     /// 元のループ点（終わりは含まない）。
     pub loop_range: Option<(u64, u64)>,
     /// 値を読んだデコーダの識別子。
     pub decoder: String,
-    /// 遅延の源で開いた（全体を読んでいない）。
+    /// 遅延のソースで開いた（全体を読んでいない）。
     pub lazy: bool,
 }
 
@@ -599,7 +599,7 @@ pub struct SourceInfo {
 pub struct OpenRequest {
     pub item_id: i64,
     pub viewport: Viewport,
-    /// 下書きがあれば下書きの文書と土台で開く（なければ頭の文書）。
+    /// 下書きがあれば下書きの文書と土台で開く（なければヘッドの文書）。
     pub from_draft: bool,
     /// PSD / 1 コマ Aseprite をレイヤー展開せず合成済み 1 枚画像（既定 `DecodeOptions::default()`）として開く（M22 段 3）。
     pub flatten_layers: bool,
@@ -611,7 +611,7 @@ pub struct Opened {
     /// セッション（kura:// の `/edit/{session}/…`。再起動をまたいで重ならない）。
     pub session: String,
     pub item_id: i64,
-    /// 土台の版（保存はこの版を土台にする）。
+    /// 土台のバージョン（保存はこのバージョンを土台にする）。
     pub base_version: i64,
     pub source: SourceInfo,
     /// 元のファイルの形式の ID（`versions::original` の拡張子の形式。出力の形式の `Keep` が書く形式で、アイテムの今の拡張子
@@ -630,8 +630,8 @@ pub struct Opened {
     pub layer_import_warnings: Vec<LayerImportWarning>,
 }
 
-/// レシピの見本のモード（M14 段 7。見本のアイテムの元にレシピを継ぎ足して開く。下書きを置かず、アイテムに保存しない。
-/// 中身は `recipes::replace_from_editor` でレシピへ戻す）。
+/// レシピの見本のモード（M14 段 7。見本のアイテムの元にレシピを末尾に連結して開く。下書きを置かず、アイテムに保存しない。
+/// 内容は `recipes::replace_from_editor` でレシピへ戻す）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecipeSample {
     pub id: i64,
@@ -653,7 +653,7 @@ pub enum SaveMode {
         title: String,
         stem: String,
     },
-    /// 版 `to` に戻す（0 が元）。終わったら開き直す。
+    /// バージョン `to` に戻す（0 が元）。終わったら開き直す。
     Revert {
         to: i64,
     },
@@ -673,20 +673,20 @@ pub struct AudioLengths {
     pub after: AudioLength,
 }
 
-/// 保存を積んだ結果。
+/// 保存を投入した結果。
 #[derive(Debug, Clone, PartialEq)]
 pub struct SaveStarted {
     pub job: JobId,
     pub status: Status,
     /// 出力の形式を変えたときの文書の差分（変えなければ空）。
     pub doc: DocDelta,
-    /// 音声の上書き・版に戻すの前後の長さ（画像・別名は None。文書を描けなくても None）。
+    /// 音声の上書き・バージョンに戻すの前後の長さ（画像・別名は None。文書を描けなくても None）。
     pub lengths: Option<AudioLengths>,
-    /// 画像の上書き・版に戻すで、親背骨上の `SpaceMap::Reset` により素材設定（格子・ピボット）への影響通知が必要か（M24 段 4）。
+    /// 画像の上書き・バージョンに戻すで、親メインチェーン上の `SpaceMap::Reset` により素材設定（格子・ピボット）への影響通知が必要か（M24 段 4）。
     pub space_reset: bool,
 }
 
-/// スポイトで拾った 1 画素。
+/// スポイトで取得した 1 画素。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sampled {
     /// ストレートの RGBA8（16 ビットは四捨五入）。
@@ -695,7 +695,7 @@ pub struct Sampled {
     pub index: Option<u8>,
 }
 
-/// 版の一覧の行（文字だけ。途中の版は実ファイルがないので絵は出さない）。
+/// バージョンの一覧の行（文字だけ。途中のバージョンは実ファイルがないので画像は出さない）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VersionSummary {
     pub version: i64,

@@ -11,7 +11,7 @@ import {
 } from './testAudioView';
 import { WaveController } from './waveController';
 
-/** 呼んだ口を書き残す 2D の文脈のまね（プロパティは受けるだけ）。 */
+/** 呼んだ関数を書き残す 2D のコンテキストのまね（プロパティは受けるだけ）。 */
 function recordingCanvas() {
   const calls: [string, unknown[]][] = [];
   const ctx = new Proxy(
@@ -38,7 +38,7 @@ function recordingCanvas() {
 }
 
 describe('波形を描く', () => {
-  it('段の列・L R の印・ループ・選択・切り詰めの外・フェード・カーソル・目盛り・全体図の枠を描く', async () => {
+  it('段の列・L R のマーカー・ループ・選択・切り詰めの外・フェード・カーソル・目盛り・全体図の枠を描く', async () => {
     const clock = fakeClock();
     const total = 48_000 * 10;
     const c = new WaveController({
@@ -77,7 +77,7 @@ describe('波形を描く', () => {
     expect(names).toContain('stroke');
   });
 
-  it('フェードの見かけの始まり・終わりが null なら曲線を描かず三角だけ。負の見かけの始まりは頭のゲインから引く', async () => {
+  it('フェードの見かけの始まり・終わりが null なら曲線を描かず三角だけ。負の見かけの始まりは先頭のゲインから引く', async () => {
     const clock = fakeClock();
     const total = 48_000 * 10;
     const c = new WaveController({
@@ -110,7 +110,7 @@ describe('波形を描く', () => {
     const names = none.calls.map(([n]) => n);
     expect(names).not.toContain('stroke');
     expect(names.filter((n) => n === 'fill').length).toBe(2);
-    // 見かけの始まり −4,800（頭のゲインは 1/2）：曲線の最初の点は段の下ではなく、半分の高さ
+    // 見かけの始まり −4,800（先頭のゲインは 1/2）：曲線の最初の点は段の下ではなく、半分の高さ
     c.setOverlay(overlay(-4800, null));
     const half = recordingCanvas();
     drawWave(half.canvas, c.scene());
@@ -127,7 +127,7 @@ describe('波形を描く', () => {
     const bottom = scene.inner.y + (lastLane ? lastLane.y + lastLane.h : 0);
     const [x0, y0] = (path[0]?.[1] ?? []) as number[];
     const [x1, y1] = (path[path.length - 1]?.[1] ?? []) as number[];
-    // 最初の点は出力の頭（x は面の左端）でゲイン 1/2、最後の点は三角の位置でゲイン 1
+    // 最初の点は出力の先頭（x は面の左端）でゲイン 1/2、最後の点は三角の位置でゲイン 1
     expect(x0).toBeCloseTo(scene.inner.x, 6);
     expect(y0).toBeCloseTo(bottom - (bottom - top) / 2, 6);
     expect(x1).toBeCloseTo(scene.inner.x + (4800 / total) * scene.inner.w, 6);
@@ -181,7 +181,7 @@ describe('波形を描く', () => {
     expect(edges(wave.calls)).toEqual([]);
   });
 
-  it('圧縮量の重ね（M18 段 5）：段の上から下への塗りと線、尺の目盛りと札、最も深い所の印（吹き出しの位置）', async () => {
+  it('圧縮量の重ね（M18 段 5）：段の上から下への塗りと線、尺の目盛りとラベル、最も深い箇所のマーカー（吹き出しの位置）', async () => {
     const clock = fakeClock();
     const total = 48_000 * 10;
     const c = new WaveController({
@@ -215,19 +215,19 @@ describe('波形を描く', () => {
     expect(texts).toContain('−6');
     expect(texts).toContain('−12');
     expect(calls.some(([n]) => n === 'arc')).toBe(true);
-    // 目盛りと札は波形の上（段ごとの重ねの線を描き終えてから）
+    // 目盛りとラベルは波形の上（段ごとの重ねの線を描き終えてから）
     const firstLabel = calls.findIndex(([n, a]) => n === 'fillText' && a[0] === '圧縮量');
     const arc = calls.findIndex(([n]) => n === 'arc');
     const lines = calls.flatMap(([n], i) => (n === 'stroke' && i < arc ? [i] : []));
     expect(lines).toHaveLength(2);
     expect(firstLabel).toBeGreaterThan(lines[1] ?? Infinity);
-    // 最も深い所（列 3 のチャンク：−12 dB）は尺 12 dB の底（段の高さの GR_HEIGHT）
+    // 最も深い箇所（列 3 のチャンク：−12 dB）は尺 12 dB の底（段の高さの GR_HEIGHT）
     const at = grMarkerAt(scene);
     const lane = scene.layout.lanes[0];
     expect(at).not.toBeNull();
     if (!at || !lane) return;
     expect(at.y).toBeCloseTo(scene.inner.y + lane.y + lane.h * GR_HEIGHT, 5);
-    // 表示で −0.0 dB になる深さには印を出さない
+    // 表示で −0.0 dB になる深さにはマーカーを出さない
     const gr0 = scene.gr;
     const d0 = gr0?.deepest;
     if (!gr0 || !d0) return;
@@ -237,7 +237,7 @@ describe('波形を描く', () => {
     const frame = scene.gr?.deepest?.frame ?? -1;
     expect(frame).toBeGreaterThan(3 * 65_536 - 480);
     expect(frame).toBeLessThan(3 * 65_536 + 480);
-    // M/S（数が違う）なら札に添える
+    // M/S（数が違う）ならラベルに添える
     c.applyView(
       audioView({
         frames: total,
@@ -259,15 +259,15 @@ describe('波形を描く', () => {
     expect(msTexts).toContain('圧縮量（M/S の深いほう）');
   });
 
-  it('文脈が取れなければ何もしない', () => {
+  it('コンテキストが取れなければ何もしない', () => {
     const canvas = { getContext: () => null } as unknown as HTMLCanvasElement;
     const c = new WaveController();
     expect(() => drawWave(canvas, c.scene())).not.toThrow();
   });
 });
 
-describe('圧縮量の吹き出しの置き場（M18 段 5）', () => {
-  it('印の上の真ん中に置き、面の幅に収める。上に余地がなければ印の下', () => {
+describe('圧縮量の吹き出しの表示位置（M18 段 5）', () => {
+  it('マーカーの上の中央に置き、面の幅に収める。上に余地がなければマーカーの下', () => {
     expect(grTipAt({ x: 500, y: 100 }, 120, 40, 1_000)).toEqual({ x: 440, y: 52 });
     expect(grTipAt({ x: 990, y: 100 }, 120, 40, 1_000)).toEqual({ x: 876, y: 52 });
     expect(grTipAt({ x: 10, y: 100 }, 120, 40, 1_000)).toEqual({ x: 4, y: 52 });

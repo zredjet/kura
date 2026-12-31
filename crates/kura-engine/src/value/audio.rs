@@ -1,12 +1,12 @@
 //! 音声の値（docs/editing.md §5.3）。すべてのチャンネルは同じ長さ。
 //!
-//! 中身はチャンネルごとの正規の区切りのチャンク（[k·C, min((k+1)·C, frames))。C = [`AUDIO_CHUNK`]）の表で持つ。チャンクは
+//! 内容はチャンネルごとの正規の区切りのチャンク（[k·C, min((k+1)·C, frames))。C = [`AUDIO_CHUNK`]）の表で持つ。チャンクは
 //! `Arc` で共有し、操作は描いたチャンクだけを新しく作る（画像のタイルと同じ考え方）。範囲の描画で描かなかったチャンクは
-//! 無効（[`Chunk::Hole`]。中身を持たず、読むと誤りで、読んだ印が立つ）。遅延の値のチャンクは源の参照
-//! （[`Chunk::Source`]。読むときに源（`audio::source`）の LRU から読む）。
+//! 無効（[`Chunk::Hole`]。内容を持たず、読むとエラーで、読んだフラグが立つ）。遅延の値のチャンクはソースの参照
+//! （[`Chunk::Source`]。読むときにソース（`audio::source`）の LRU から読む）。
 //!
-//! 中身は読む口（[`Audio::read`]・[`Audio::chunk_data`]・[`Audio::for_each_chunk`]・[`Audio::read_planes`]）で読む。
-//! どの読み方でも同じ値を返す。長い音声を組むときは [`AudioBuilder`] で標本を足していく（値と同じ量しか持たない）。
+//! 内容は読む API（[`Audio::read`]・[`Audio::chunk_data`]・[`Audio::for_each_chunk`]・[`Audio::read_planes`]）で読む。
+//! どの読み方でも同じ値を返す。長い音声を組むときは [`AudioBuilder`] でサンプルを足していく（値と同じ量しか持たない）。
 //! 区切りは正規なので、同じ長さの値は同じ形の表を持ち、等しさ・共有の比べ・継ぎはぎを番号だけで行える。
 
 use std::fmt;
@@ -20,22 +20,22 @@ use crate::error::EngineError;
 use crate::monitor::Monitor;
 
 /// 音声のチャンクのフレーム数（M13。正規の区切り [k·C, (k+1)·C)）。並列の分け方と同じく値に効かない定数で、
-/// どの約束の形式（ダイジェスト・kura-peaks・配信の URL）にも出さない。`AUDIO_BLOCK`（4,096）・`SUM_BLOCK`（4,096）・
-/// `DIGEST_CHUNK`（16,384）の倍数で、波形の段の最も粗いビン（65,536）と同じ。1 チャンネル 1 チャンクが f32 で 256 KiB。
+/// どの規約の形式（ダイジェスト・kura-peaks・配信の URL）にも出さない。`AUDIO_BLOCK`（4,096）・`SUM_BLOCK`（4,096）・
+/// `DIGEST_CHUNK`（16,384）の倍数で、波形のレベルの最も粗いビン（65,536）と同じ。1 チャンネル 1 チャンクが f32 で 256 KiB。
 pub const AUDIO_CHUNK: usize = 1 << 16;
 
 /// チャンク 1 つ（1 チャンネル分）。
 #[derive(Debug, Clone)]
 pub enum Chunk {
-    /// 中身（長さは正規の長さ）。
+    /// 内容（長さは正規の長さ）。
     Data(Arc<Vec<f32>>),
-    /// 源の参照（遅延。読むときに源から読む。源の中身は不変なので、値の不変の約束と両立する）。
+    /// ソースの参照（遅延。読むときにソースから読む。ソースの内容は不変なので、値の不変の規約と両立する）。
     Source(SourceRef),
-    /// 無効（範囲の描画で描かなかったもの。中身を持たない。読むと誤り）。全チャンネルで同じ番号にそろう。
+    /// 無効（範囲の描画で描かなかったもの。内容を持たない。読むとエラー）。全チャンネルで同じ番号にそろう。
     Hole,
 }
 
-/// 源のチャンクの参照：源 `src` のチャンク `index` のチャンネル `ch`。
+/// ソースのチャンクの参照：ソース `src` のチャンク `index` のチャンネル `ch`。
 #[derive(Clone)]
 pub struct SourceRef {
     pub src: Arc<dyn AudioSource>,
@@ -44,20 +44,20 @@ pub struct SourceRef {
 }
 
 impl SourceRef {
-    /// 同じ源の同じチャンネル・同じチャンクなら true（中身を読まない）。
+    /// 同じソースの同じチャンネル・同じチャンクなら true（内容を読まない）。
     pub fn same(&self, other: &SourceRef) -> bool {
         source_addr(&self.src) == source_addr(&other.src)
             && self.ch == other.ch
             && self.index == other.index
     }
 
-    /// 中身（源から読む）。
+    /// 内容（ソースから読む）。
     pub fn read(&self) -> Result<Arc<Vec<f32>>, EngineError> {
         self.src
             .read_chunk(self.index)?
             .get(usize::from(self.ch))
             .cloned()
-            .ok_or_else(|| EngineError::Internal("音声の源のチャンネルが足りません".into()))
+            .ok_or_else(|| EngineError::Internal("音声のソースのチャンネルが足りません".into()))
     }
 }
 
@@ -71,12 +71,12 @@ impl fmt::Debug for SourceRef {
     }
 }
 
-/// 源の実体の番地（共有の比べ・キャッシュの数えに使う。値に効かない）。
+/// ソースの実体の番地（共有の比べ・キャッシュの数えに使う。値に効かない）。
 fn source_addr(src: &Arc<dyn AudioSource>) -> usize {
     Arc::as_ptr(src).cast::<()>().addr()
 }
 
-/// 無効なチャンクを読んだ印（範囲の描画が申告した依存の外を読んだことを、実行器とテストが見つけるため）。
+/// 無効なチャンクを読んだフラグ（範囲の描画が申告した依存の外を読んだことを、実行器とテストが見つけるため）。
 #[derive(Debug, Default)]
 struct HoleFlag {
     read: AtomicBool,
@@ -87,19 +87,19 @@ struct HoleFlag {
 pub struct Audio {
     rate: u32,
     frames: usize,
-    /// [チャンネル][チャンクの番号]。メタデータだけを替える写しは表を共有する。
+    /// [チャンネル][チャンクの番号]。メタデータだけを替えるコピーは表を共有する。
     table: Arc<Vec<Vec<Chunk>>>,
-    /// 無効なチャンクがあるときだけ（読んだ印）。
+    /// 無効なチャンクがあるときだけ（読んだフラグ）。
     holes: Option<Arc<HoleFlag>>,
     pub meta: AudioMeta,
 }
 
-/// 写さずに借りたチャンクの中身（`Deref` で `[f32]`）。
+/// コピーせずに借りたチャンクの内容（`Deref` で `[f32]`）。
 #[derive(Debug, Clone)]
 pub enum ChunkData<'a> {
-    /// 値の中身を借りたもの。
+    /// 値の内容を借りたもの。
     Borrowed(&'a [f32]),
-    /// 共有の実体（源から読んだものなど）。
+    /// 共有の実体（ソースから読んだものなど）。
     Shared(Arc<Vec<f32>>),
 }
 
@@ -223,7 +223,7 @@ fn range_of(frames: usize, k: usize) -> Range<usize> {
     start..start.saturating_add(AUDIO_CHUNK).min(frames)
 }
 
-/// 平面を正規のチャンクに分ける。1 チャンク以下なら写さずにそのまま使い、長ければ写す（元は呼び手が手放す）。
+/// 平面を正規のチャンクに分ける。1 チャンク以下ならコピーせずにそのまま使い、長ければコピーする（元は呼び出し側が手放す）。
 fn split_plane(p: Arc<Vec<f32>>) -> Result<Vec<Chunk>, EngineError> {
     if p.is_empty() {
         return Ok(Vec::new());
@@ -249,8 +249,8 @@ fn hole_error() -> EngineError {
 }
 
 impl Audio {
-    /// 音声を作る（短い音声・テスト・外のクレート用の互換の口。長い音声を組むときは [`AudioBuilder`]）。平面を正規の
-    /// チャンクに分ける（1 チャンク以下のチャンネルは写さない。長いチャンネルは 1 本ずつ写して元を手放すので、写す間に
+    /// 音声を作る（短い音声・テスト・外のクレート用の互換の API。長い音声を組むときは [`AudioBuilder`]）。平面を正規の
+    /// チャンクに分ける（1 チャンク以下のチャンネルはコピーしない。長いチャンネルは 1 本ずつコピーして元を手放すので、コピーする間に
     /// 余分に持つのは 1 チャンネル分だけ）。チャンネルが 0 か 65,535 を超える、長さがそろっていない、レートが 0 ならエラー。
     pub fn new(
         rate: u32,
@@ -277,7 +277,7 @@ impl Audio {
         })
     }
 
-    /// チャンクの表から作る。表はチャンネルの数だけの行で、各行は ⌈frames / C⌉ 個のチャンク。中身の長さは正規の長さ、
+    /// チャンクの表から作る。表はチャンネルの数だけの行で、各行は ⌈frames / C⌉ 個のチャンク。内容の長さは正規の長さ、
     /// 無効なチャンクは全チャンネルで同じ番号にそろうこと（合わなければ `Internal`）。
     pub fn from_chunks(
         rate: u32,
@@ -315,7 +315,7 @@ impl Audio {
                             || len != want as u64
                         {
                             return Err(EngineError::Internal(format!(
-                                "音声のチャンク {k} の源がレート・チャンネル・長さと合いません"
+                                "音声のチャンク {k} のソースがレート・チャンネル・長さと合いません"
                             )));
                         }
                     }
@@ -338,7 +338,7 @@ impl Audio {
         })
     }
 
-    /// 源の全体を遅延の値にする（全チャンクが源の参照。開くときに全体を読まない）。
+    /// ソースの全体を遅延の値にする（全チャンクがソースの参照。開くときに全体を読まない）。
     pub fn from_source(src: Arc<dyn AudioSource>, meta: AudioMeta) -> Result<Self, EngineError> {
         let frames = usize::try_from(src.frames())
             .map_err(|_| EngineError::Limit("音声が長すぎます".into()))?;
@@ -405,8 +405,8 @@ impl Audio {
             })
     }
 
-    /// チャンネル `ch` のフレーム `start` から `out.len()` 個を `out` に写す（範囲の外は 0）。チャンネルが範囲の外、
-    /// 無効なチャンク（範囲の描画で描かなかったもの）を読んだときは `Internal`（読んだ印が立つ）。核が入力を読む口。
+    /// チャンネル `ch` のフレーム `start` から `out.len()` 個を `out` にコピーする（範囲の外は 0）。チャンネルが範囲の外、
+    /// 無効なチャンク（範囲の描画で描かなかったもの）を読んだときは `Internal`（読んだフラグが立つ）。カーネルが入力を読む API。
     pub fn read(&self, ch: usize, start: u64, out: &mut [f32]) -> Result<(), EngineError> {
         if ch >= self.channels() {
             return Err(EngineError::Internal(format!(
@@ -431,8 +431,8 @@ impl Audio {
         Ok(())
     }
 
-    /// チャンネル `ch` のチャンク `k` の中身（写さずに借りる。源の参照は源の LRU の実体。長さは正規の長さ）。範囲の外・
-    /// 無効なチャンクは `Internal`（無効なら読んだ印が立つ）、源の読みの誤りはそのまま（`Io` など）。
+    /// チャンネル `ch` のチャンク `k` の内容（コピーせずに借りる。ソースの参照はソースの LRU の実体。長さは正規の長さ）。範囲の外・
+    /// 無効なチャンクは `Internal`（無効なら読んだフラグが立つ）、ソースの読みのエラーはそのまま（`Io` など）。
     pub fn chunk_data(&self, ch: usize, k: usize) -> Result<ChunkData<'_>, EngineError> {
         match self.chunk(ch, k)? {
             Chunk::Data(v) => Ok(ChunkData::Borrowed(v.as_slice())),
@@ -440,7 +440,7 @@ impl Audio {
                 let v = r.read()?;
                 if v.len() != self.chunk_range(k).len() {
                     return Err(EngineError::Internal(format!(
-                        "音声の源のチャンク {} の長さが違います",
+                        "音声のソースのチャンク {} の長さが違います",
                         r.index
                     )));
                 }
@@ -453,8 +453,8 @@ impl Audio {
         }
     }
 
-    /// チャンネル `ch` のチャンク `k` を、実体を写さずに取り出す（中身・源の参照の写し。範囲の描画が、ずらした写しの
-    /// チャンクを入力の実体で共有するのに使う）。範囲の外は `Internal`、無効なチャンクは読んだ印を立てて `Internal`。
+    /// チャンネル `ch` のチャンク `k` を、実体をコピーせずに取り出す（内容・ソースの参照のコピー。範囲の描画が、ずらしたコピーの
+    /// チャンクを入力の実体で共有するのに使う）。範囲の外は `Internal`、無効なチャンクは読んだフラグを立てて `Internal`。
     pub fn share_chunk(&self, ch: usize, k: usize) -> Result<Chunk, EngineError> {
         match self.chunk(ch, k)? {
             Chunk::Hole => {
@@ -465,15 +465,15 @@ impl Audio {
         }
     }
 
-    /// 無効なチャンクを読んだ印を立てる。
+    /// 無効なチャンクを読んだフラグを立てる。
     fn touch(&self) {
         if let Some(h) = &self.holes {
             h.read.store(true, Ordering::Relaxed);
         }
     }
 
-    /// チャンクを番号の順に、全チャンネルの中身（チャンネルの順）を渡して `f(番号, 中身)` を呼ぶ。チャンクごとに中止を
-    /// 確かめる。`f` が `Err` を返したらそこで止める。
+    /// チャンクを番号の順に、全チャンネルの内容（チャンネルの順）を渡して `f(番号, 内容)` を呼ぶ。チャンクごとに中止を
+    /// 確認する。`f` が `Err` を返したらそこで止める。
     pub fn for_each_chunk(
         &self,
         mon: &dyn Monitor,
@@ -511,7 +511,7 @@ impl Audio {
     }
 
     /// 全体をチャンネルごとの連続した列にする（テストと短い音声だけ。本番のコードでは使わない：`tests/rules.rs`）。
-    /// 1 チャンク以下のチャンネルは実体を写さずに共有する。
+    /// 1 チャンク以下のチャンネルは実体をコピーせずに共有する。
     pub fn to_planes(&self) -> Result<Vec<Arc<Vec<f32>>>, EngineError> {
         let mut out = Vec::with_capacity(self.channels());
         for (ch, row) in self.table.iter().enumerate() {
@@ -528,7 +528,7 @@ impl Audio {
         Ok(out)
     }
 
-    /// 標本の実体（表）を共有したまま、メタデータだけを `meta` にした値（O(1)）。
+    /// サンプルの実体（表）を共有したまま、メタデータだけを `meta` にした値（O(1)）。
     pub fn with_meta(&self, meta: AudioMeta) -> Self {
         Self {
             meta,
@@ -556,14 +556,14 @@ impl Audio {
         self.holes.is_none()
     }
 
-    /// 無効なチャンクを読んだことがあれば true（範囲の描画が申告した依存の外を読んだ印）。
+    /// 無効なチャンクを読んだことがあれば true（範囲の描画が申告した依存の外を読んだフラグ）。
     pub fn holes_read(&self) -> bool {
         self.holes
             .as_ref()
             .is_some_and(|h| h.read.load(Ordering::Relaxed))
     }
 
-    /// `set` のチャンクを（全チャンネルで）無効にした値。無効にしたチャンクの中身は持たない（手放す）。読んだ印は新しく
+    /// `set` のチャンクを（全チャンネルで）無効にした値。無効にしたチャンクの内容は持たない（手放す）。読んだフラグは新しく
     /// する。
     pub fn invalidate(&self, set: &ChunkSet) -> Self {
         let mut any = self.holes.is_some();
@@ -600,8 +600,8 @@ impl Audio {
         self.invalidate(&drop)
     }
 
-    /// チャンネル `ch` のチャンク `k` が、`other` の同じ位置のチャンクと同じ実体（写さずに共有したもの）なら true
-    /// （中身を比べない。中身どうしは `Arc::ptr_eq`、源の参照どうしは同じ源・チャンネル・番号。どちらかが無効なら false。
+    /// チャンネル `ch` のチャンク `k` が、`other` の同じ位置のチャンクと同じ実体（コピーせずに共有したもの）なら true
+    /// （内容を比べない。内容どうしは `Arc::ptr_eq`、ソースの参照どうしは同じソース・チャンネル・番号。どちらかが無効なら false。
     /// 変わった区間の絞り込みと継ぎはぎに使う）。
     pub fn same_chunk(&self, other: &Audio, ch: usize, k: usize) -> bool {
         match (self.chunk(ch, k), other.chunk(ch, k)) {
@@ -611,7 +611,7 @@ impl Audio {
         }
     }
 
-    /// 中身を持つチャンクのバイト数の和（無効なチャンク・源の参照は数えない。源の LRU は源が数える）。
+    /// 内容を持つチャンクのバイト数の和（無効なチャンク・ソースの参照は数えない。ソースの LRU はソースが数える）。
     pub fn resident_bytes(&self) -> u64 {
         self.table
             .iter()
@@ -623,9 +623,9 @@ impl Audio {
             .fold(0u64, u64::saturating_add)
     }
 
-    /// 中身の実体ごとの（番地, バイト数）を `out` に足す（`Value::chunks`）。中身はチャンクごと、源の参照は源 1 つにつき
-    /// （源の番地, 源の LRU の上限）を 1 回（キャッシュは番地で 1 度だけ数えるので、遅延の入力を `register_external` すると
-    /// 源の LRU の上限が予算に入る）。無効なチャンクは中身を持たないので数えない。
+    /// 内容の実体ごとの（番地, バイト数）を `out` に足す（`Value::chunks`）。内容はチャンクごと、ソースの参照はソース 1 つにつき
+    /// （ソースの番地, ソースの LRU の上限）を 1 回（キャッシュは番地で 1 度だけ数えるので、遅延の入力を `register_external` すると
+    /// ソースの LRU の上限が予算に入る）。無効なチャンクは内容を持たないので数えない。
     pub(crate) fn chunks_into(&self, out: &mut Vec<(usize, u64)>) {
         let mut sources: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
         for c in self.table.iter().flatten() {
@@ -646,8 +646,8 @@ impl Audio {
 }
 
 impl PartialEq for Audio {
-    /// レート・長さ・チャンネル・メタデータ・無効なチャンクの位置が同じで、有効なチャンクの中身が同じ（共有した実体は
-    /// 中身を比べない。f32 の比べなので、共有していない NaN は自分と違う）。
+    /// レート・長さ・チャンネル・メタデータ・無効なチャンクの位置が同じで、有効なチャンクの内容が同じ（共有した実体は
+    /// 内容を比べない。f32 の比べなので、共有していない NaN は自分と違う）。
     fn eq(&self, other: &Self) -> bool {
         if self.rate != other.rate
             || self.frames != other.frames
@@ -665,7 +665,7 @@ impl PartialEq for Audio {
                 (Chunk::Source(x), Chunk::Source(y)) if x.same(y) => true,
                 (Chunk::Hole, Chunk::Hole) => true,
                 (Chunk::Hole, _) | (_, Chunk::Hole) => false,
-                // 源の参照を含むなら読んで比べる（読めなければ等しくない）
+                // ソースの参照を含むなら読んで比べる（読めなければ等しくない）
                 _ => match (content_of(a), content_of(b)) {
                     (Some(x), Some(y)) => x[..] == y[..],
                     _ => false,
@@ -675,7 +675,7 @@ impl PartialEq for Audio {
     }
 }
 
-/// 有効なチャンクの中身（源は読む。無効・読めなければ None）。
+/// 有効なチャンクの内容（ソースは読む。無効・読めなければ None）。
 fn content_of(c: &Chunk) -> Option<ChunkData<'_>> {
     match c {
         Chunk::Data(v) => Some(ChunkData::Borrowed(v.as_slice())),
@@ -702,8 +702,8 @@ impl fmt::Debug for Audio {
     }
 }
 
-/// 標本を足していって音声を組む（デコーダ用）。チャンクを `try_reserve_exact` で取って埋めていくので、値と同じ量しか
-/// 持たない。`window` で、足した標本の頭を飛ばし、長さを切れる（編集リストのある AAC など）。
+/// サンプルを足していって音声を組む（デコーダ用）。チャンクを `try_reserve_exact` で取って埋めていくので、値と同じ量しか
+/// 持たない。`window` で、足したサンプルの先頭をスキップし、長さを切れる（編集リストのある AAC など）。
 pub struct AudioBuilder {
     rate: u32,
     /// できあがったチャンク（チャンネルごと）。
@@ -714,7 +714,7 @@ pub struct AudioBuilder {
     frames: u64,
     /// 見込みの長さ（途中のチャンクの確保の目安だけ）。
     hint: u64,
-    /// 頭から飛ばすフレームの残り。
+    /// 先頭からスキップするフレームの残り。
     skip: u64,
     /// 残すフレームの上限の残り。
     take: u64,
@@ -736,7 +736,7 @@ impl AudioBuilder {
         })
     }
 
-    /// 足した標本のうち、頭の `skip` フレームを捨て、続く `take` フレームだけを残す。
+    /// 足したサンプルのうち、先頭の `skip` フレームを捨て、続く `take` フレームだけを残す。
     #[must_use]
     pub fn window(mut self, skip: u64, take: u64) -> Self {
         self.skip = skip;
@@ -772,7 +772,7 @@ impl AudioBuilder {
         Ok(())
     }
 
-    /// チャンネルごとの標本の列（チャンネルの数だけ、同じ長さ）を足す。
+    /// チャンネルごとのサンプルの列（チャンネルの数だけ、同じ長さ）を足す。
     pub fn push_frames(&mut self, planes: &[&[f32]]) -> Result<(), EngineError> {
         if planes.len() != self.cur.len() {
             return Err(EngineError::Internal(format!(
@@ -810,12 +810,12 @@ impl AudioBuilder {
         Ok(())
     }
 
-    /// インターリーブした標本（フレームの順に全チャンネル）を足す。長さはチャンネルの数の倍数であること。
+    /// インターリーブしたサンプル（フレームの順に全チャンネル）を足す。長さはチャンネルの数の倍数であること。
     pub fn push_interleaved(&mut self, samples: &[f32]) -> Result<(), EngineError> {
         let ch = self.cur.len();
         if !samples.len().is_multiple_of(ch) {
             return Err(EngineError::Internal(
-                "インターリーブの標本の数がチャンネルの数の倍数でありません".into(),
+                "インターリーブのサンプルの数がチャンネルの数の倍数でありません".into(),
             ));
         }
         let n = samples.len() / ch;
@@ -855,7 +855,7 @@ mod tests {
             .collect()
     }
 
-    /// どの読む口も、平面から作った値と同じ中身を返す（チャンクの境をまたぐ長さで）。
+    /// どの読む API も、平面から作った値と同じ内容を返す（チャンクの境をまたぐ長さで）。
     #[test]
     fn read_paths_agree() {
         for frames in [
@@ -901,7 +901,7 @@ mod tests {
         }
     }
 
-    /// 組み手：平面・インターリーブで足しても、窓で切っても、平面から作った値と同じ。
+    /// 組み立て側：平面・インターリーブで足しても、窓で切っても、平面から作った値と同じ。
     #[test]
     fn builder_matches_planes() {
         let frames = 2 * AUDIO_CHUNK + 37;
@@ -959,7 +959,7 @@ mod tests {
         .unwrap()
     }
 
-    /// 表は正規の区切り：チャンク k は [k·C, min((k+1)·C, frames))。1 チャンク以下のチャンネルは写さずに共有し、
+    /// 表は正規の区切り：チャンク k は [k·C, min((k+1)·C, frames))。1 チャンク以下のチャンネルはコピーせずに共有し、
     /// 長いチャンネルは C ずつに分ける。
     #[test]
     fn table_is_canonical_and_short_planes_are_shared() {
@@ -987,7 +987,7 @@ mod tests {
         assert_eq!(empty.to_planes().unwrap()[0].len(), 0);
     }
 
-    /// `from_chunks` は不変条件（チャンクの数・正規の長さ・無効の位置がチャンネルでそろう）を確かめる。
+    /// `from_chunks` は不変条件（チャンクの数・正規の長さ・無効の位置がチャンネルでそろう）を確認する。
     #[test]
     fn from_chunks_checks_invariants() {
         let c = |n: usize| Chunk::Data(Arc::new(vec![0.0; n]));
@@ -1029,7 +1029,7 @@ mod tests {
         assert!(Audio::from_chunks(8_000, 0, vec![], m()).is_err());
     }
 
-    /// 無効なチャンク：読むと誤りで印が立ち、有効なチャンクはそのまま読める。中身は持たない（数えない）。`keep_only` は
+    /// 無効なチャンク：読むとエラーでフラグが立ち、有効なチャンクはそのまま読める。内容は持たない（数えない）。`keep_only` は
     /// 残したチャンクの実体を共有する。
     #[test]
     fn holes_are_refused_and_marked() {
@@ -1043,12 +1043,12 @@ mod tests {
         assert_eq!(part.valid_chunks(), keep);
         assert_eq!(part.resident_bytes(), 2 * AUDIO_CHUNK as u64 * 4);
         assert!(part.same_chunk(&full, 1, 1) && !part.same_chunk(&full, 1, 0));
-        // 有効なチャンクの中は読める（印は立たない）
+        // 有効なチャンクの中は読める（フラグは立たない）
         let mut out = vec![0f32; 10];
         part.read(1, AUDIO_CHUNK as u64 + 3, &mut out).unwrap();
         assert_eq!(out, planes[1][AUDIO_CHUNK + 3..AUDIO_CHUNK + 13]);
         assert!(!part.holes_read());
-        // 境をまたいで無効なチャンクに入ると誤り・印
+        // 境をまたいで無効なチャンクに入るとエラー・フラグ
         assert!(part.read(0, 2 * AUDIO_CHUNK as u64 - 2, &mut out).is_err());
         assert!(part.holes_read());
         let again = full.keep_only(&keep);
@@ -1058,7 +1058,7 @@ mod tests {
                 .for_each_chunk(&NoMonitor, |_, _| Ok(()))
                 .is_err()
         );
-        // 全部を有効にすれば完全な値と同じ（印は新しい）
+        // 全部を有効にすれば完全な値と同じ（フラグは新しい）
         let none = full.invalidate(&ChunkSet::empty(3));
         assert!(none.is_complete());
         assert_eq!(none, full);
@@ -1069,7 +1069,7 @@ mod tests {
         assert_eq!(part, full.keep_only(&keep));
     }
 
-    /// メタデータだけを替える写しは表を共有する（O(1)）。`Debug` は標本を出さない。
+    /// メタデータだけを替えるコピーは表を共有する（O(1)）。`Debug` はサンプルを出さない。
     #[test]
     fn with_meta_shares_and_debug_is_short() {
         let a = value(&ramp(2, AUDIO_CHUNK + 1));
@@ -1086,8 +1086,8 @@ mod tests {
         assert!(text.contains("chunks: 2"), "{text}");
     }
 
-    /// 源の参照のチャンク：`from_chunks` は源のレート・チャンネル・長さを確かめ、別の番号の源のチャンクも長さが合えば
-    /// 置ける（ずらした写しの共有）。数え（`Value::chunks`）は源 1 つにつき LRU の上限を 1 回、中身は数えない。
+    /// ソースの参照のチャンク：`from_chunks` はソースのレート・チャンネル・長さを確認し、別の番号のソースのチャンクも長さが合えば
+    /// 置ける（ずらしたコピーの共有）。数え（`Value::chunks`）はソース 1 つにつき LRU の上限を 1 回、内容は数えない。
     #[test]
     fn source_chunks_are_checked_and_counted_once() {
         use crate::audio::source::{AudioSource, MemorySource};
@@ -1098,7 +1098,7 @@ mod tests {
         assert_eq!(lazy, *base);
         let mut out = Vec::new();
         lazy.chunks_into(&mut out);
-        assert_eq!(out.len(), 1, "源 1 つにつき 1 回");
+        assert_eq!(out.len(), 1, "ソース 1 つにつき 1 回");
         assert_eq!(out[0].1, src.resident_bytes());
         assert_eq!(lazy.resident_bytes(), 0);
         let r = |ch: u16, index: u32| {
@@ -1108,7 +1108,7 @@ mod tests {
                 index,
             })
         };
-        // 源のチャンク 1・2 を、長さ 2C の値のチャンク 0・1 に置く（ずらした写し）
+        // ソースのチャンク 1・2 を、長さ 2C の値のチャンク 0・1 に置く（ずらしたコピー）
         let shifted = Audio::from_chunks(
             8_000,
             2 * AUDIO_CHUNK,
@@ -1120,7 +1120,7 @@ mod tests {
             shifted.read_planes(0, 2 * AUDIO_CHUNK).unwrap()[1],
             ramp(2, frames)[1][AUDIO_CHUNK..]
         );
-        // 長さ・チャンネル・レートが合わない源は断る
+        // 長さ・チャンネル・レートが合わないソースは拒否する
         let m = AudioMeta::default;
         assert!(
             Audio::from_chunks(8_000, AUDIO_CHUNK + 1, vec![vec![r(0, 0), r(0, 1)]], m()).is_err()
@@ -1128,7 +1128,7 @@ mod tests {
         assert!(Audio::from_chunks(8_000, AUDIO_CHUNK, vec![vec![r(2, 0)]], m()).is_err());
         assert!(Audio::from_chunks(44_100, AUDIO_CHUNK, vec![vec![r(0, 0)]], m()).is_err());
         assert!(Audio::from_chunks(8_000, AUDIO_CHUNK, vec![vec![r(0, 0)]], m()).is_ok());
-        // 同じ源・同じ番号どうしは共有、中身が同じでも別の番号は共有でない
+        // 同じソース・同じ番号どうしは共有、内容が同じでも別の番号は共有でない
         let one = Audio::from_chunks(8_000, AUDIO_CHUNK, vec![vec![r(0, 0)]], m()).unwrap();
         let again = Audio::from_chunks(8_000, AUDIO_CHUNK, vec![vec![r(0, 0)]], m()).unwrap();
         assert!(one.same_chunk(&again, 0, 0));

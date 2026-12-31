@@ -1,4 +1,4 @@
-//! EXIF の向き（Orientation 1〜8）を画素に当てる。
+//! EXIF の向き（Orientation 1〜8）を画素に適用する。
 //!
 //! 値は「保存された画素を、表示するときにどう変えるか」。
 //! 1 そのまま・2 左右反転・3 180° 回転・4 上下反転・5 転置（左上と右下を結ぶ線で反転）・6 時計回りに 90°・
@@ -8,7 +8,7 @@ use crate::error::EngineError;
 use crate::monitor::Monitor;
 use crate::value::Raster;
 
-/// 向きを当てたときの大きさ（5〜8 は幅と高さを入れ替える）。範囲の外の値は 1 として扱う。
+/// 向きを適用したときの大きさ（5〜8 は幅と高さを入れ替える）。範囲の外の値は 1 として扱う。
 pub fn oriented_size(w: u32, h: u32, orientation: u8) -> (u32, u32) {
     if swaps_axes(orientation) {
         (h, w)
@@ -36,7 +36,7 @@ fn source_of(orientation: u8, w: u32, h: u32, x: u32, y: u32) -> (u32, u32) {
     }
 }
 
-/// 向きを当てた画像を返す（1 や範囲の外の値なら、そのまま複製を返す）。
+/// 向きを適用した画像を返す（1 や範囲の外の値なら、そのまま複製を返す）。
 pub fn orient(px: &Raster, orientation: u8, mon: &dyn Monitor) -> Result<Raster, EngineError> {
     if !(2..=8).contains(&orientation) {
         return Ok(px.clone());
@@ -67,7 +67,7 @@ mod tests {
     use crate::monitor::NoMonitor;
     use crate::value::PixelFormat;
 
-    /// 3×2 の画像（番号は左上から 0..6）に各向きを当てた結果を、手で書いた期待値と照らす。
+    /// 3×2 の画像（番号は左上から 0..6）に各向きを適用した結果を、手動で書いた期待値と照合する。
     #[test]
     fn all_eight_orientations() {
         let px = Raster::from_rows(3, 2, PixelFormat::Gray8, None, &[0, 1, 2, 3, 4, 5]).unwrap();
@@ -91,7 +91,7 @@ mod tests {
         assert_eq!(orient(&px, 9, &NoMonitor).unwrap(), px);
     }
 
-    /// 向きを戻す組み合わせ：6 の結果に 8 を当てると元に戻る。2・3・4・5・7 は 2 回で戻る。
+    /// 向きを戻す組み合わせ：6 の結果に 8 を適用すると元に戻る。2・3・4・5・7 は 2 回で戻る。
     #[test]
     fn inverses_round_trip() {
         let data: Vec<u8> = (0..(300 * 260 * 2)).map(|i| (i % 253) as u8).collect();

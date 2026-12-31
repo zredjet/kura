@@ -111,7 +111,7 @@ pub async fn capture_rules_reorder(
     .await
 }
 
-/// URL をルールのとおりに撮るジョブを積む。
+/// URL をルールのとおりに撮るジョブを投入する。
 #[tauri::command]
 #[specta::specta]
 pub async fn capture_run(
@@ -178,7 +178,7 @@ pub async fn capture_login(
     Ok(())
 }
 
-/// ログイン用の Chrome が開いているか（撮影中で手が離せなければ開いているとみなす）。
+/// ログイン用の Chrome が開いているか（撮影中で編集操作が離せなければ開いているとみなす）。
 /// ユーザーが Chrome を閉じていたら片付けて、撮るキーも外す。
 #[tauri::command]
 #[specta::specta]

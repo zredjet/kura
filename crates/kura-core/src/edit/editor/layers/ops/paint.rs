@@ -18,12 +18,12 @@ use crate::edit::editor::{
 
 // ===== 4. 描画・修正ルーティング（平坦文書・背景 root_paint_node・画素／画像レイヤー・ストリーミング） =====
 
-/// 描画・修正の実行モード（単発 1 手確定 vs `EditSession::preview_continue_if` ストリーミング仮追記）。
+/// 描画・修正の実行モード（単発 1 操作確定 vs `EditSession::preview_continue_if` ストリーミング仮追記）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::edit::editor) enum PaintExecMode {
-    /// 確定した頭へ適用し 1 手 Undo として即確定する（`Step::Paint`）。
+    /// 確定したヘッドへ適用し 1 回の Undo として即確定する（`Step::Paint`）。
     Commit,
-    /// 現在の仮の値（なければ頭）へ積み重ねて仮更新する（`Step::PaintStream`）。
+    /// 現在の仮の値（なければ先頭）へ積み重ねて仮更新する（`Step::PaintStream`）。
     Stream,
 }
 
@@ -125,7 +125,7 @@ pub(in crate::edit::editor) fn paint_target(
             let edit = editor
                 .runtime
                 .preview(|e| paint_edit(e, &base_snap, raw_actions))
-                .map_err(|e| EditorError::from_engine("手を当てられません", e))?;
+                .map_err(|e| EditorError::from_engine("編集操作を適用できません", e))?;
             apply_stream_edit(
                 editor,
                 st,
@@ -133,7 +133,7 @@ pub(in crate::edit::editor) fn paint_target(
                 target,
                 edit,
                 mode,
-                "手を当てられません",
+                "編集操作を適用できません",
                 None,
             )
         }
@@ -390,14 +390,14 @@ fn paint_on_layer(
     let (consumer_node, consumer_port) = layer
         .content_consumer
         .or(layer.branch_consumer)
-        .ok_or_else(|| EditorError::Failed("レイヤーの枝接続先がありません".into()))?;
+        .ok_or_else(|| EditorError::Failed("レイヤーのブランチ接続先がありません".into()))?;
     let branch_tail = layer
         .content_tail
         .or(layer.branch_tail)
-        .ok_or_else(|| EditorError::Failed("レイヤーの枝出力がありません".into()))?;
+        .ok_or_else(|| EditorError::Failed("レイヤーのブランチ出力がありません".into()))?;
 
-    // 枝末尾が有効・排他の paint.actions ならそこへ O(1) AppendItems、
-    // それ以外（空の image.blank / image.resize 直後 / Input(Fixed|Primary) 直後）は枝末尾（image.resize の下流！）へ新規 paint.actions を積む
+    // ブランチ末尾が有効・排他の paint.actions ならそこへ O(1) AppendItems、
+    // それ以外（空の image.blank / image.resize 直後 / Input(Fixed|Primary) 直後）はブランチ末尾（image.resize の下流！）へ新規 paint.actions を投入する
     let edit = if let Some(paint_id) = layer.paint_node {
         Edit::AppendItems {
             node: paint_id,

@@ -3,7 +3,7 @@ import { create } from 'zustand';
 import { getItems, type ItemSummaryDto } from '../ipc/items';
 import { getUnits, type UnitSummaryDto } from '../ipc/units';
 
-/** 詳細を何件まで覚えておくか（見えている分の数十倍）。 */
+/** 詳細を何件まで保持しておくか（表示範囲の数十倍）。 */
 const LIMIT = 4000;
 /** 一度に取る件数（items_get・units_get の上限）。 */
 const CHUNK = 200;
@@ -90,7 +90,7 @@ export function getCachedUnit(unitId: number): UnitSummaryDto | undefined {
   return units.get(unitId);
 }
 
-/** まだ持っていないアイテムの詳細を 200 件ずつ取る（見えている分だけ呼ぶ）。 */
+/** まだ持っていないアイテムの詳細を 200 件ずつ取る（表示範囲だけ呼ぶ）。 */
 export function requestItems(ids: readonly number[]): void {
   items.request(ids);
 }
@@ -100,14 +100,14 @@ export function requestUnits(unitIds: readonly number[]): void {
   units.request(unitIds);
 }
 
-/** サムネイルの絵が変わりうるもの：まだのもの（pending）と、作り直し中で今の絵を出しているもの（stale）。 */
+/** サムネイルの画像が変わりうるもの：まだのもの（pending）と、作り直し中で今の画像を出しているもの（stale）。 */
 function thumbMayChange(thumbState: string | undefined): boolean {
   return thumbState === 'pending' || thumbState === 'stale';
 }
 
 /**
  * サムネイルがまだのもの・作り直し中のものを取り直す（サムネイルのジョブが進んだとき）。作り直したものは
- * `thumbRev` が増えるので、URL が変わって新しい絵になる。
+ * `thumbRev` が増えるので、URL が変わって新しい画像になる。
  */
 export function refreshThumbnails(): void {
   items.refresh((item) => thumbMayChange(item.thumbState));

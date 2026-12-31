@@ -1,11 +1,11 @@
-//! 版と作り直しの契約（docs/editing.md §8.4・§17 の E3・E5・E6・E7）。試験用の操作を登録したエンジンで確かめる。
+//! バージョンと作り直しの契約（docs/editing.md §8.4・§17 の E3・E5・E6・E7）。試験用の操作を登録したエンジンで確認する。
 //!
-//! 試験用の操作 `test.shift`（音声の標本に値を足す）：
-//! - v1：`delta` を足す（結果を変える修正の前。旧版として残す）
+//! 試験用の操作 `test.shift`（音声のサンプルに値を足す）：
+//! - v1：`delta` を足す（結果を変える修正の前。旧バージョンとして残す）
 //! - v2：`delta` の 2 倍を足す（修正後。のちに引数の名前だけ変えて v3 に移し、実装は消した）
-//! - v3：`amount` の 2 倍を足す（今の版。v2 の引数を移せる）
+//! - v3：`amount` の 2 倍を足す（今のバージョン。v2 の引数を移せる）
 //!
-//! 試験用の操作 `test.noise`：位置で決まる乱数（ChaCha8）を足す（E5 の、並び・件数に依存しないことの確かめ）。
+//! 試験用の操作 `test.noise`：位置で決まる乱数（ChaCha8）を足す（E5 の、並び・件数に依存しないことの確認）。
 
 // テストの補助関数は #[test] の外にあるので、テストと同じく unwrap などを許す（clippy.toml の allow-*-in-tests が届かない）
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -135,7 +135,7 @@ fn example<P>(params: P) -> Vec<Example<P>> {
     }]
 }
 
-/// v1：delta を足す（旧版）。
+/// v1：delta を足す（旧バージョン）。
 struct ShiftV1;
 impl Op for ShiftV1 {
     const ID: &'static str = "test.shift";
@@ -185,7 +185,7 @@ impl Op for ShiftV2 {
     }
 }
 
-/// v3：amount の 2 倍を足す（今の版。v2 の引数を名前だけ変えて移す）。
+/// v3：amount の 2 倍を足す（今のバージョン。v2 の引数を名前だけ変えて移す）。
 struct ShiftV3;
 impl Op for ShiftV3 {
     const ID: &'static str = "test.shift";
@@ -209,7 +209,7 @@ impl Op for ShiftV3 {
     fn migrate(from: u16, raw: serde_json::Value) -> Result<serde_json::Value, String> {
         match from {
             2 => Ok(json!({ "amount": raw.get("delta").cloned().unwrap_or(json!(0.0)) })),
-            _ => Err(format!("版 {from} からは移せません")),
+            _ => Err(format!("バージョン {from} からは移せません")),
         }
     }
     fn examples() -> Vec<Example<AmountParams>> {
@@ -294,7 +294,7 @@ fn input() -> Value {
     .unwrap()
 }
 
-/// 今の登録表：v1 は旧版、v3 が今の版（v2 の実装は消した）、test.noise。
+/// 今の登録表：v1 は旧バージョン、v3 が今のバージョン（v2 の実装は消した）、test.noise。
 fn today() -> Engine {
     engine_with(&[
         |r| r.add_current::<ShiftV3>(),
@@ -303,7 +303,7 @@ fn today() -> Engine {
     ])
 }
 
-/// E6：結果を変えた操作の旧版のノードは、旧版の実装で描かれる。
+/// E6：結果を変えた操作の旧バージョンのノードは、旧バージョンの実装で描かれる。
 #[test]
 fn legacy_nodes_render_with_the_legacy_implementation() {
     let then = engine_with(&[|r| r.add_current::<ShiftV1>()]);
@@ -317,7 +317,7 @@ fn legacy_nodes_render_with_the_legacy_implementation() {
     );
 }
 
-/// E7：引数の形だけを変えて実装を消した版（v2）は、今の版へ移して描いても、当時の v2 の結果と同じ。
+/// E7：引数の形だけを変えて実装を消したバージョン（v2）は、今のバージョンへ移して描いても、当時の v2 の結果と同じ。
 #[test]
 fn migrated_versions_render_like_the_removed_implementation() {
     let then = engine_with(&[
@@ -339,7 +339,7 @@ fn migrated_versions_render_like_the_removed_implementation() {
         render(&now, &reloaded, &input(), Digest::default()),
         render(&then, &g, &input(), Digest::default())
     );
-    // 移せない古い版・新しすぎる版は読み込みで断る（E8）
+    // 移せない古いバージョン・新しすぎるバージョンは読み込みで拒否する（E8）
     assert!(
         now.load(&doc("test.shift", 0, json!({})).to_canonical_json().unwrap())
             .is_err()
@@ -350,7 +350,7 @@ fn migrated_versions_render_like_the_removed_implementation() {
     );
 }
 
-/// E3：一括加工の継ぎ足しは「元＋編集＋レシピ」の累積の文書で、編集の結果にレシピを当てたものと同じ。
+/// E3：一括加工の末尾に連結しは「元＋編集＋レシピ」の累積の文書で、編集の結果にレシピを適用したものと同じ。
 #[test]
 fn composed_documents_equal_applying_the_recipe_to_the_edit() {
     let engine = today();
@@ -370,7 +370,7 @@ fn composed_documents_equal_applying_the_recipe_to_the_edit() {
     assert_eq!(render(&engine, &composed, &input(), source), two_steps);
 }
 
-/// E5：一括の対象の並び・件数を変えても、各アイテムの出力は変わらない（種は元のハッシュとノードの種だけで決まる）。
+/// E5：一括の対象の並び・件数を変えても、各アイテムの出力は変わらない（シードは元のハッシュとノードのシードだけで決まる）。
 #[test]
 fn batch_order_and_size_do_not_change_results() {
     let engine = today();
@@ -406,7 +406,7 @@ fn batch_order_and_size_do_not_change_results() {
         assert_eq!(forward[i], backward[items.len() - 1 - i]);
         assert_eq!(forward[i], alone[i]);
     }
-    // 元が違えば乱数も違う（種が元のハッシュに結び付いている）
+    // 元が違えば乱数も違う（シードが元のハッシュに結び付いている）
     assert_ne!(forward[0], render(&engine, &g, &items[0].1, items[1].0));
 }
 
@@ -432,7 +432,7 @@ impl OpParams for CountParams {
     }
 }
 
-/// `test.step` v2：count × 0.001 を足す（今の版）。v1 の引数 `n` を整数として読んで移す（v1 の実装は消した）。
+/// `test.step` v2：count × 0.001 を足す（今のバージョン）。v1 の引数 `n` を整数として読んで移す（v1 の実装は消した）。
 struct StepV2;
 impl Op for StepV2 {
     const ID: &'static str = "test.step";
@@ -456,7 +456,7 @@ impl Op for StepV2 {
     fn migrate(from: u16, raw: serde_json::Value) -> Result<serde_json::Value, String> {
         match (from, raw.get("n").and_then(serde_json::Value::as_u64)) {
             (1, Some(n)) => Ok(json!({ "count": n })),
-            _ => Err(format!("版 {from} の引数 {raw} は移せません")),
+            _ => Err(format!("バージョン {from} の引数 {raw} は移せません")),
         }
     }
     fn examples() -> Vec<Example<CountParams>> {
@@ -464,7 +464,7 @@ impl Op for StepV2 {
     }
 }
 
-/// なくした操作 `test.gone` の最後の版（v2。カタログに出ないが作り直しに使う）。v1 は実装を消して v2 へ移す。
+/// なくした操作 `test.gone` の最後のバージョン（v2。カタログに出ないが作り直しに使う）。v1 は実装を消して v2 へ移す。
 struct GoneV2;
 impl Op for GoneV2 {
     const ID: &'static str = "test.gone";
@@ -486,7 +486,7 @@ impl Op for GoneV2 {
     fn migrate(from: u16, raw: serde_json::Value) -> Result<serde_json::Value, String> {
         match from {
             1 => Ok(raw),
-            _ => Err(format!("版 {from} からは移せません")),
+            _ => Err(format!("バージョン {from} からは移せません")),
         }
     }
     fn examples() -> Vec<Example<AmountParams>> {
@@ -494,7 +494,7 @@ impl Op for GoneV2 {
     }
 }
 
-/// 版の印の試験用の登録表：test.shift（v1 旧版・v2 は v3 へ移す・v3 今の版）、test.step（v1 は v2 へ移す）、test.noise、
+/// バージョンのフラグの試験用の登録表：test.shift（v1 旧バージョン・v2 は v3 へ移す・v3 今のバージョン）、test.step（v1 は v2 へ移す）、test.noise、
 /// なくした test.gone（v1 は v2 へ移す・v2 退役）。
 fn marked() -> Engine {
     engine_with(&[
@@ -506,7 +506,7 @@ fn marked() -> Engine {
     ])
 }
 
-/// E52：旧版を見分ける口。今の版・旧版・実装を消して移す版・退役した版・知らない操作・新しすぎる版を返し、使う実装の版は
+/// E52：旧バージョンを見分ける API。今のバージョン・旧バージョン・実装を消して移すバージョン・退役したバージョン・未対応の操作・新しすぎるバージョンを返し、使う実装のバージョンは
 /// `resolve` が選ぶものと同じ。
 #[test]
 fn registry_status_tells_current_legacy_migrated_and_retired() {
@@ -537,7 +537,7 @@ fn registry_status_tells_current_legacy_migrated_and_retired() {
         let got = reg.status(op, *v).map_err(|i| i.code);
         assert_eq!(&got, want, "{op} v{v}");
     }
-    // 使う実装の版は resolve と同じ（resolve が通るなら status も通り、status が断るなら resolve も断る）
+    // 使う実装のバージョンは resolve と同じ（resolve が通るなら status も通り、status が拒否するなら resolve も拒否する）
     let params = [
         json!({ "delta": 0.1 }),
         json!({ "amount": 0.1 }),
@@ -571,8 +571,8 @@ fn registry_status_tells_current_legacy_migrated_and_retired() {
     assert!(reg.catalog().iter().all(|d| d.id != "test.gone"));
 }
 
-/// E48（旧版の印）：旧版・移す版・退役した版の操作を含むレシピは読めて、今の版でないノードに印（`OpStatus`）が付く。
-/// 旧版の実装のまま当たり（保存した文書と同じ約束）、実装のない古い版のノードには結び付けを置けない。
+/// E48（旧バージョンのフラグ）：旧バージョン・移すバージョン・退役したバージョンの操作を含むレシピは読めて、今のバージョンでないノードにフラグ（`OpStatus`）が付く。
+/// 旧バージョンの実装のままヒット（保存した文書と同じ規約）、実装のない古いバージョンのノードには結び付けを置けない。
 #[test]
 fn recipes_with_old_versions_load_with_notes() {
     use kura_engine::doc::NodeId;
@@ -592,7 +592,7 @@ fn recipes_with_old_versions_load_with_notes() {
     g.push_linear("test.noise", 1, json!({ "amount": 0.05 }), 7)
         .unwrap();
     let recipe = Recipe::new(
-        "古い版を含む".into(),
+        "古いバージョンを含む".into(),
         String::new(),
         RecipeKind::Each,
         g.clone(),
@@ -624,7 +624,7 @@ fn recipes_with_old_versions_load_with_notes() {
             note(5, "test.step", 1, OpStatus::Migrated { current: 2 }),
         ]
     );
-    // requires は文書に書いたままの版
+    // requires は文書に書いたままのバージョン
     let versions: Vec<(String, u16)> = recipe.requires().into_iter().map(|r| (r.op, r.v)).collect();
     assert_eq!(
         versions,
@@ -637,7 +637,7 @@ fn recipes_with_old_versions_load_with_notes() {
             ("test.step".to_string(), 1),
         ]
     );
-    // 旧版の実装のまま当たる：継いだ文書の値は、文書をそのまま描いたものと同じ（作り直しと同じ扱い）
+    // 旧バージョンの実装のまま該当する：継いだ文書の値は、文書をそのまま描いたものと同じ（作り直しと同じ扱い）
     let source = Digest(*blake3::hash(b"old").as_bytes());
     let base = doc("test.noise", 1, json!({ "amount": 0.1 }));
     let shapes = BTreeMap::from([(InputId(0), input().shape())]);
@@ -649,7 +649,7 @@ fn recipes_with_old_versions_load_with_notes() {
         render(&engine, &inst.graph, &input(), source),
         render(&engine, &g, &step, source)
     );
-    // 実装のない古い版（v2 は v3 へ移す）のノードには結び付けを置けない。旧版（v1）は記述に結び付けがないので置けない
+    // 実装のない古いバージョン（v2 は v3 へ移す）のノードには結び付けを置けない。旧バージョン（v1）は記述に結び付けがないので置けない
     for node in [2u32, 1] {
         let bound = Recipe::new(
             "結び付け".into(),
@@ -676,7 +676,7 @@ fn recipes_with_old_versions_load_with_notes() {
     }
 }
 
-/// 移行は正規の JSON に直した引数に当てる：メモリ上の `5.0`・読み直した文書・正規でない書き方（`5.0`）が同じ結果になる
+/// 移行は正規の JSON に変換した引数に適用する：メモリ上の `5.0`・読み直した文書・正規でない書き方（`5.0`）が同じ結果になる
 /// （migrate が整数として読んでも、書き方で結果が分かれない。ADR-145）。
 #[test]
 fn migration_sees_canonical_params() {
@@ -713,7 +713,7 @@ fn eq_v1_migrates_to_v2_without_changing_values() {
         Ok(OpStatus::Migrated { current: 2 })
     );
     assert_eq!(reg.status("audio.eq", 2), Ok(OpStatus::Current));
-    // カタログは v1 を「今の版の欄で直せる古い版」として出す（エディタが v1 のノードの欄を出す）
+    // カタログは v1 を「今のバージョンの欄で直せる古いバージョン」として出す（エディタが v1 のノードの欄を出す）
     let eq = reg
         .catalog()
         .into_iter()
@@ -737,7 +737,7 @@ fn eq_v1_migrates_to_v2_without_changing_values() {
             .iter()
             .filter(|d| !matches!(d.id, "audio.eq" | "layer.blend" | "paint.actions"))
             .all(|d| d.migrated.is_empty()),
-        "ほかの操作はまだ実装を消した古い版がない"
+        "ほかの操作はまだ実装を消した古いバージョンがない"
     );
     let params = json!({
         "bands": [
@@ -758,7 +758,7 @@ fn eq_v1_migrates_to_v2_without_changing_values() {
         render(&engine, &v1, &input(), Digest::default()),
         render(&engine, &v2, &input(), Digest::default())
     );
-    // v1 にない `dynamic`（`null` も）を持つ v1 の文書は移さない（v1 は知らない項目として断っていた）。v2 は `null` を
+    // v1 にない `dynamic`（`null` も）を持つ v1 の文書は移さない（v1 は知らない項目として拒否していた）。v2 は `null` を
     // 動きなしとして読む
     for dynamic in [
         json!({ "thresholdDb": -24.0, "rangeDb": -6.0 }),

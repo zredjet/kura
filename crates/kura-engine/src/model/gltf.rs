@@ -1,4 +1,4 @@
-//! glb の入れ物・JSON の形・ノードの木のたどり・accessor の読み取り。
+//! glb のコンテナ・JSON の形・ノードのツリーのたどり・accessor の読み取り。
 
 use std::collections::BTreeMap;
 
@@ -8,16 +8,16 @@ use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use super::{ModelLimits, bad};
 use crate::error::EngineError;
 
-/// glb の先頭の印（"glTF"）。
+/// glb の先頭のマジックナンバー（"glTF"）。
 const MAGIC: u32 = 0x4654_6C67;
-/// JSON の塊の種類（"JSON"）。
+/// JSON のチャンクの種類（"JSON"）。
 const CHUNK_JSON: u32 = 0x4E4F_534A;
-/// BIN の塊の種類（"BIN\0"）。
+/// BIN のチャンクの種類（"BIN\0"）。
 const CHUNK_BIN: u32 = 0x004E_4942;
 /// JSON の入れ子の深さの上限（serde_json は入れ子の深さだけ再帰する。glTF のふつうの深さは 6〜8）。
 pub(crate) const MAX_JSON_DEPTH: usize = 64;
 
-/// 読んだ glb：JSON の形と BIN の塊、JSON を組み立てた確保の見積もり。
+/// 読んだ glb：JSON の形と BIN のチャンク、JSON を組み立てた確保の見積もり。
 pub(crate) struct Glb<'a> {
     pub root: Root,
     pub bin: Option<&'a [u8]>,
@@ -30,7 +30,7 @@ fn u32_at(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 
-/// glb の見出しと JSON の塊だけを検査し、`serde_json` を呼ぶ前に必要な確保の見積もり（`json_heap`）を返す。
+/// glb の見出しと JSON のチャンクだけを検査し、`serde_json` を呼ぶ前に必要な確保の見積もり（`json_heap`）を返す。
 pub fn estimate_glb_json_heap(bytes: &[u8], limits: &ModelLimits) -> Result<u64, EngineError> {
     let (json, _) = split_chunks(bytes, limits)?;
     let counts = check_json(
@@ -59,7 +59,7 @@ fn split_chunks<'a>(
         Some(2) => {}
         Some(v) => {
             return Err(EngineError::Unsupported(format!(
-                "glb の版 {v} は読めません（2 だけ）"
+                "glb のバージョン {v} は読めません（2 だけ）"
             )));
         }
         None => return Err(bad("glb の見出しが短すぎます")),
@@ -74,31 +74,33 @@ fn split_chunks<'a>(
     let mut bin: Option<&[u8]> = None;
     let mut first = true;
     while at < body.len() {
-        let len = u32_at(body, at).ok_or_else(|| bad("塊の見出しが途中で切れています"))? as usize;
-        let kind = u32_at(body, at + 4).ok_or_else(|| bad("塊の見出しが途中で切れています"))?;
+        let len =
+            u32_at(body, at).ok_or_else(|| bad("チャンクの見出しが途中で切れています"))? as usize;
+        let kind =
+            u32_at(body, at + 4).ok_or_else(|| bad("チャンクの見出しが途中で切れています"))?;
         let start = at + 8;
         let end = start
             .checked_add(len)
             .filter(|e| *e <= body.len())
-            .ok_or_else(|| bad("塊の長さがファイルを超えます"))?;
+            .ok_or_else(|| bad("チャンクの長さがファイルを超えます"))?;
         let data = &body[start..end];
         match kind {
             CHUNK_JSON if first => json = Some(data),
-            CHUNK_JSON => return Err(bad("JSON の塊が 2 つあります")),
+            CHUNK_JSON => return Err(bad("JSON のチャンクが 2 つあります")),
             CHUNK_BIN if !first && bin.is_none() => bin = Some(data),
-            CHUNK_BIN if first => return Err(bad("先頭の塊が JSON でありません")),
-            _ if first => return Err(bad("先頭の塊が JSON でありません")),
-            // 知らない種類の塊・2 つめの BIN は読まない
+            CHUNK_BIN if first => return Err(bad("先頭のチャンクが JSON でありません")),
+            _ if first => return Err(bad("先頭のチャンクが JSON でありません")),
+            // 未知の種類のチャンク・2 つめの BIN は読まない
             _ => {}
         }
         first = false;
-        // 塊は 4 バイトに揃う（揃っていないものも読めるよう、次の見出しは 4 の倍数に切り上げた位置から）。必ず 8 バイト以上進む
+        // チャンクは 4 バイトに揃う（揃っていないものも読めるよう、次の見出しは 4 の倍数に切り上げた位置から）。必ず 8 バイト以上進む
         at = end
             .checked_add(3)
             .map(|e| e & !3)
-            .ok_or_else(|| bad("塊の長さがファイルを超えます"))?;
+            .ok_or_else(|| bad("チャンクの長さがファイルを超えます"))?;
     }
-    let json = json.ok_or_else(|| bad("JSON の塊がありません"))?;
+    let json = json.ok_or_else(|| bad("JSON のチャンクがありません"))?;
     if json.len() as u64 > limits.max_json_bytes {
         return Err(EngineError::Limit(format!(
             "glb の JSON が大きすぎます（{} バイト）",
@@ -108,7 +110,7 @@ fn split_chunks<'a>(
     Ok((json, bin))
 }
 
-/// glb を読む（入れ物と JSON。BIN は場所だけ）。
+/// glb を読む（コンテナと JSON。BIN は場所だけ）。
 pub(crate) fn parse<'a>(bytes: &'a [u8], limits: &ModelLimits) -> Result<Glb<'a>, EngineError> {
     let (json, bin) = split_chunks(bytes, limits)?;
     let counts = check_json(
@@ -121,7 +123,7 @@ pub(crate) fn parse<'a>(bytes: &'a [u8], limits: &ModelLimits) -> Result<Glb<'a>
         serde_json::from_slice(json).map_err(|e| bad(format!("JSON が読めません: {e}")))?;
     if !root.asset.version.starts_with("2.") {
         return Err(EngineError::Unsupported(format!(
-            "glTF の版 {} は読めません（2.x だけ）",
+            "glTF のバージョン {} は読めません（2.x だけ）",
             &*root.asset.version
         )));
     }
@@ -175,10 +177,10 @@ const LARGEST_DEF: usize = {
 };
 
 /// オブジェクト 1 つあたりの確保の上限（構造体の配列は伸ばすときに古いものと新しいもの（2 倍）が同時に生きるので 3 倍、
-/// 中の短い文字列（[`Short`]）と min・max（16 個まで）の分を足す）。
+/// 中の短い文字列（[`Short`]）と min・max（16 個まで）の部分を足す）。
 const OBJECT_HEAP: u64 = 3 * LARGEST_DEF as u64 + 1_024;
 /// 値 1 つあたりの確保の上限（u32 の並び（children・シーンの nodes）は 1 つ 8 バイトまでで、伸ばすときに 3 倍。TEXCOORD の組
-/// （`BTreeMap<u32, u32>`）は節の分け方で 1 つ 20 バイトほど）。名前や文字列の並びは数を抑えた入れ物に読むので、値の数で
+/// （`BTreeMap<u32, u32>`）は節の分け方で 1 つ 20 バイトほど）。名前や文字列の並びは数を抑えたコンテナに読むので、値の数で
 /// 増えない。
 const VALUE_HEAP: u64 = 24;
 
@@ -194,7 +196,7 @@ impl JsonCounts {
 }
 
 /// JSON の入れ子の深さ（オブジェクトと配列）・オブジェクトの数・値の数（配列の要素とオブジェクトのメンバー）を、生の
-/// バイト列で数えて断る（文字列の中の括弧・区切りは数えない）。serde が組み立てる確保は、オブジェクトと値の数で抑える
+/// バイト列で数えて拒否する（文字列の中の括弧・区切りは数えない）。serde が組み立てる確保は、オブジェクトと値の数で抑える
 /// （[`JsonCounts::heap_bytes`]。M11 の検証 S3：配列の要素と文字列に上限がなく、32 MiB の JSON で 650 MiB を確保していた）。
 /// 1 バイトずつ必ず進む。
 pub(crate) fn check_json(
@@ -204,7 +206,7 @@ pub(crate) fn check_json(
     max_values: u64,
 ) -> Result<JsonCounts, EngineError> {
     let mut counts = JsonCounts::default();
-    // 開いている入れ物：(配列か, まだ要素がないか)。深さは max_depth までなので、積む数も抑えられる
+    // 開いているコンテナ：(配列か, まだ要素がないか)。深さは max_depth までなので、追加する数も抑えられる
     let mut open: Vec<(bool, bool)> = Vec::new();
     let (mut in_str, mut esc) = (false, false);
     let add_value = |counts: &mut JsonCounts| -> Result<(), EngineError> {
@@ -268,9 +270,9 @@ pub(crate) fn check_json(
     Ok(counts)
 }
 
-// ---- 確保を抑えて読む入れ物（M11 の検証 S3。読む値は前と同じ：受け付ける型・重なったキーは後ろが勝つ・比べる結果） ----
+// ---- 確保を抑えて読むコンテナ（M11 の検証 S3。読む値は前と同じ：受け付ける型・重なったキーは後ろが優先される・比べる結果） ----
 
-/// 頭の `N` バイトだけを持つ文字列（文字の途中では切らない）。比べる相手（"SCALAR"・"OPAQUE" など）より長い `N` にするので、
+/// 先頭の `N` バイトだけを持つ文字列（文字の途中では切らない）。比べる相手（"SCALAR"・"OPAQUE" など）より長い `N` にするので、
 /// 切ったものが有効な値と同じになることはない。文字列でなければ読めない（`String` と同じ）。
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Short<const N: usize>(String);
@@ -282,7 +284,7 @@ impl<const N: usize> std::ops::Deref for Short<N> {
     }
 }
 
-/// `s` の頭の `n` バイトまで（文字の途中では切らない）。
+/// `s` の先頭の `n` バイトまで（文字の途中では切らない）。
 fn head(s: &str, n: usize) -> &str {
     let mut end = n.min(s.len());
     while !s.is_char_boundary(end) {
@@ -307,7 +309,7 @@ impl<'de, const N: usize> Deserialize<'de> for Short<N> {
     }
 }
 
-/// 文字列があったという印だけ（中身は持たない。buffer・image の uri）。文字列でなければ読めない。
+/// 文字列があったというフラグだけ（内容は持たない。buffer・image の uri）。文字列でなければ読めない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Present;
 
@@ -327,7 +329,7 @@ impl<'de> Deserialize<'de> for Present {
     }
 }
 
-/// 拡張の名前の並び（`extensionsUsed`・`extensionsRequired`）。名前は頭の [`MAX_EXTENSION_NAME`] バイトまで、数は
+/// 拡張の名前の並び（`extensionsUsed`・`extensionsRequired`）。名前は先頭の [`MAX_EXTENSION_NAME`] バイトまで、数は
 /// [`MAX_EXTENSIONS`] まで（超えたら読めない。有効な glb は数個）。
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Names(pub Vec<String>);
@@ -362,7 +364,7 @@ impl<'de> Deserialize<'de> for Names {
     }
 }
 
-/// 頭の 16 個だけを持つ数の並び（accessor の min・max。成分は 16 個まで）。残りも数として読む（数でなければ読めない）。
+/// 先頭の 16 個だけを持つ数の並び（accessor の min・max。成分は 16 個まで）。残りも数として読む（数でなければ読めない）。
 fn first_floats<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<f64>>, D::Error> {
     struct V;
     impl<'de> Visitor<'de> for V {
@@ -392,7 +394,7 @@ fn first_floats<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<f64>>, D::
     d.deserialize_option(V)
 }
 
-/// オブジェクトのキーのうち、読み手が使うもの（ほかは持たない）。
+/// オブジェクトのキーのうち、リーダーが使うもの（ほかは持たない）。
 enum Key {
     Position,
     Normal,
@@ -435,20 +437,20 @@ impl<'de> Deserialize<'de> for Key {
     }
 }
 
-/// プリミティブの属性（`attributes`）のうち、読み手が引くもの。値はどのキーでも u32 として読む（前の `BTreeMap<String, u32>`
-/// と同じく、数でない値があれば読めない）。同じキーは後ろが勝つ。
+/// プリミティブの属性（`attributes`）のうち、リーダーが引くもの。値はどのキーでも u32 として読む（前の `BTreeMap<String, u32>`
+/// と同じく、数でない値があれば読めない）。同じキーは後ろが優先される。
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Attributes {
     position: Option<u32>,
     normal: Option<u32>,
     color0: Option<u32>,
-    /// n → accessor。違う n を多く並べても 1 つ O(log k) で入れる（M11 の確かめ R2：`Vec` を線形に探すと 2 乗になり、値の
+    /// n → accessor。違う n を多く並べても 1 つ O(log k) で入れる（M11 の確認 R2：`Vec` を線形に探すと 2 乗になり、値の
     /// 上限の内側で 1 回の読み取りが数分止まった）。1 つの確保は節の分け方で 20 バイトほどで、[`VALUE_HEAP`] に収まる。
     texcoords: BTreeMap<u32, u32>,
 }
 
 impl Attributes {
-    /// 名前で引く（前の `BTreeMap::get` と同じ答え）。
+    /// 名前で引く（前の `BTreeMap::get` と同じ結果）。
     pub(crate) fn get(&self, name: &str) -> Option<u32> {
         match name {
             "POSITION" => self.position,
@@ -492,8 +494,8 @@ impl<'de> Deserialize<'de> for Attributes {
     }
 }
 
-/// `extensions` のオブジェクトのうち、読み手が見る名前があるか（値は何でもよい。前の `BTreeMap<String, IgnoredAny>` の
-/// `contains_key` と同じ答え）。
+/// `extensions` のオブジェクトのうち、リーダーが見る名前があるか（値は何でもよい。前の `BTreeMap<String, IgnoredAny>` の
+/// `contains_key` と同じ結果）。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ExtKeys {
     pub draco: bool,
@@ -502,7 +504,7 @@ pub(crate) struct ExtKeys {
 }
 
 impl ExtKeys {
-    /// 名前があるか（読み手が見る名前だけ）。
+    /// 名前があるか（リーダーが見る名前だけ）。
     pub(crate) fn contains_key(&self, name: &str) -> bool {
         match name {
             "KHR_draco_mesh_compression" => self.draco,
@@ -539,7 +541,7 @@ impl<'de> Deserialize<'de> for ExtKeys {
     }
 }
 
-// ---- JSON の形（使う項目だけ。知らない項目は読み飛ばす：glTF は extras・extensions を足せる） ----
+// ---- JSON の形（使う項目だけ。未知の項目は読み飛ばす：glTF は extras・extensions を足せる） ----
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -566,7 +568,7 @@ pub(crate) struct Root {
 #[serde(default)]
 pub(crate) struct Asset {
     pub version: Short<16>,
-    /// 作った道具（頭の 256 バイトまで）。
+    /// 作ったツール（先頭の 256 バイトまで）。
     pub generator: Option<Short<256>>,
 }
 
@@ -679,7 +681,7 @@ fn opt_f64<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
     d.deserialize_any(V)
 }
 
-/// 表示専用のテクスチャ参照有無を寛容に読む（オブジェクトなら true、ほかは中身を飛ばして false）。
+/// 表示専用のテクスチャ参照有無を寛容に読む（オブジェクトなら true、ほかは内容をスキップして false）。
 fn opt_tex_present<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     struct V;
     impl<'de> Visitor<'de> for V {
@@ -1089,7 +1091,7 @@ pub(crate) fn local(node: &NodeDef) -> Mat4 {
     ]
 }
 
-/// 点を写す。
+/// 点をコピーする。
 pub(crate) fn transform_point(m: &Mat4, p: [f64; 3]) -> [f64; 3] {
     [
         m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
@@ -1104,7 +1106,7 @@ pub(crate) fn det3(m: &Mat4) -> f64 {
         + m[8] * (m[1] * m[6] - m[5] * m[2])
 }
 
-/// 法線を写す行列（左上の 3×3 の逆の転置。行列式に比例した余因子の行列で、向きだけを使う）。列優先の 3×3。
+/// 法線をコピーする行列（左上の 3×3 の逆の転置。行列式に比例した余因子の行列で、向きだけを使う）。列優先の 3×3。
 pub(crate) fn normal_matrix(m: &Mat4) -> [f64; 9] {
     let (a, b, c) = (m[0], m[4], m[8]);
     let (d, e, f) = (m[1], m[5], m[9]);
@@ -1124,7 +1126,7 @@ pub(crate) fn normal_matrix(m: &Mat4) -> [f64; 9] {
     ]
 }
 
-// ---- ノードの木 ----
+// ---- ノードのツリー ----
 
 /// 描くノードの実体：ノードの番号と世界の変換。
 pub(crate) struct Instance {
@@ -1132,8 +1134,8 @@ pub(crate) struct Instance {
     pub world: Mat4,
 }
 
-/// 既定のシーン（`scene`、なければ `scenes[0]`、シーンがなければどのノードの子でもないノード）の根から、ノードの木を
-/// 深さ優先・子の順にたどる。再帰しない。同じノードは 1 度だけ（輪・共有の子を断つ）。範囲の外の番号は飛ばす。
+/// 既定のシーン（`scene`、なければ `scenes[0]`、シーンがなければどのノードの子でもないノード）のルートから、ノードのツリーを
+/// 深さ優先・子の順にたどる。再帰しない。同じノードは 1 度だけ（輪・共有の子を断つ）。範囲の外の番号はスキップする。
 pub(crate) fn walk(root: &Root) -> Result<Vec<Instance>, EngineError> {
     let n = root.nodes.len();
     let roots: Vec<u32> = match root
@@ -1154,7 +1156,7 @@ pub(crate) fn walk(root: &Root) -> Result<Vec<Instance>, EngineError> {
             (0..n as u32).filter(|i| !child[*i as usize]).collect()
         }
     };
-    // 積むときに印を付ける（同じノードを 2 度積まない。積む数はノードの数まで）
+    // 追加するときにフラグを付ける（同じノードを 2 度積まない。追加する数はノードの数まで）
     let mut queued = crate::codec::try_vec(n, false)?;
     let mut out = Vec::new();
     let mut stack: Vec<(u32, Mat4)> = Vec::new();
@@ -1216,7 +1218,7 @@ struct View<'a> {
     count: usize,
 }
 
-/// accessor の場所を確かめる（範囲・間隔・成分の型）。`bufferView` がなければ None（値はすべて 0）。外部・data: の
+/// accessor の場所を確認する（範囲・間隔・成分の型）。`bufferView` がなければ None（値はすべて 0）。外部・data: の
 /// バッファ、疎な accessor は `Unsupported`。
 fn view<'a>(
     root: &Root,
@@ -1246,16 +1248,16 @@ fn view<'a>(
         .ok_or_else(|| bad("buffer の番号が範囲の外です"))?;
     if bv.buffer != 0 || buffer.uri.is_some() {
         return Err(EngineError::Unsupported(
-            "glb の BIN の塊でないバッファ（外部・data:）は読みません".into(),
+            "glb の BIN のチャンクでないバッファ（外部・data:）は読みません".into(),
         ));
     }
-    let bin = bin.ok_or_else(|| bad("BIN の塊がありません"))?;
+    let bin = bin.ok_or_else(|| bad("BIN のチャンクがありません"))?;
     let start = usize::try_from(bv.byte_offset).map_err(|_| bad("bufferView が範囲の外です"))?;
     let len = usize::try_from(bv.byte_length).map_err(|_| bad("bufferView が範囲の外です"))?;
     let data = start
         .checked_add(len)
         .and_then(|end| bin.get(start..end))
-        .ok_or_else(|| bad("bufferView が BIN の塊を超えます"))?;
+        .ok_or_else(|| bad("bufferView が BIN のチャンクを超えます"))?;
     let stride = match bv.byte_stride {
         Some(s) => usize::try_from(s).map_err(|_| bad("byteStride が不正です"))?,
         None => elem,
@@ -1317,7 +1319,7 @@ fn component(b: &[u8], t: u32, normalized: bool) -> f32 {
     }
 }
 
-/// 浮動小数の要素の列として読む（`N` 成分。accessor の成分がそれより少なければ残りは `fill`）。`max` を超える数は断る。
+/// 浮動小数の要素の列として読む（`N` 成分。accessor の成分がそれより少なければ残りは `fill`）。`max` を超える数は拒否する。
 pub(crate) fn read_floats<const N: usize>(
     root: &Root,
     bin: Option<&[u8]>,
@@ -1404,7 +1406,7 @@ pub(crate) fn read_indices(
     Ok(out)
 }
 
-/// 画像の bufferView の中身。
+/// 画像の bufferView の内容。
 pub(crate) fn view_bytes<'a>(
     root: &Root,
     bin: Option<&'a [u8]>,
@@ -1420,16 +1422,16 @@ pub(crate) fn view_bytes<'a>(
         .ok_or_else(|| bad("buffer の番号が範囲の外です"))?;
     if bv.buffer != 0 || buffer.uri.is_some() {
         return Err(EngineError::Unsupported(
-            "glb の BIN の塊でないバッファ（外部・data:）は読みません".into(),
+            "glb の BIN のチャンクでないバッファ（外部・data:）は読みません".into(),
         ));
     }
-    let bin = bin.ok_or_else(|| bad("BIN の塊がありません"))?;
+    let bin = bin.ok_or_else(|| bad("BIN のチャンクがありません"))?;
     let start = usize::try_from(bv.byte_offset).map_err(|_| bad("bufferView が範囲の外です"))?;
     let len = usize::try_from(bv.byte_length).map_err(|_| bad("bufferView が範囲の外です"))?;
     start
         .checked_add(len)
         .and_then(|end| bin.get(start..end))
-        .ok_or_else(|| bad("bufferView が BIN の塊を超えます"))
+        .ok_or_else(|| bad("bufferView が BIN のチャンクを超えます"))
 }
 
 #[cfg(test)]
@@ -1454,7 +1456,7 @@ mod tests {
         ));
     }
 
-    /// 検証 S3：値の数（配列の要素とオブジェクトのメンバー）を、文字列の中の区切りを除いて数え、上限で断る。
+    /// 検証 S3：値の数（配列の要素とオブジェクトのメンバー）を、文字列の中の区切りを除いて数え、上限で拒否する。
     #[test]
     fn json_values_are_counted_and_limited() {
         let count = |s: &str| check_json(s.as_bytes(), 64, 1_000, 1_000).unwrap();
@@ -1481,7 +1483,7 @@ mod tests {
         assert!(count("[1,2,{}]").heap_bytes(8) > small + OBJECT_HEAP);
     }
 
-    /// 検証 S3：確保を抑えた入れ物は、前の型（`String`・`BTreeMap`・`Vec`）と同じ値を答え、同じものを断る。
+    /// 検証 S3：確保を抑えたコンテナは、前の型（`String`・`BTreeMap`・`Vec`）と同じ値を結果、同じものを拒否する。
     #[test]
     fn bounded_fields_read_like_the_plain_types() {
         let root: Root = serde_json::from_str(
@@ -1498,7 +1500,7 @@ mod tests {
             vec!["A".to_string(), "A".to_string()]
         );
         let p = &root.meshes[0].primitives[0];
-        // 同じキーは後ろが勝つ。TEXCOORD_n は先頭に 0 のない書き方だけ
+        // 同じキーは後ろが優先される。TEXCOORD_n は先頭に 0 のない書き方だけ
         assert_eq!(p.attributes.get("POSITION"), Some(7));
         assert_eq!(p.attributes.get("NORMAL"), Some(2));
         assert_eq!(p.attributes.get("TEXCOORD_0"), Some(3));
@@ -1516,7 +1518,7 @@ mod tests {
                 .extensions
                 .contains_key("KHR_materials_unlit")
         );
-        // 長い文字列は頭だけ（文字の途中では切らない）
+        // 長い文字列は先頭だけ（文字の途中では切らない）
         let long: Asset = serde_json::from_str(&format!(
             r#"{{"version":"2.{}","generator":"{}"}}"#,
             "0".repeat(100),
@@ -1525,7 +1527,7 @@ mod tests {
         .unwrap();
         assert!(long.version.starts_with("2.") && long.version.len() == 16);
         assert_eq!(long.generator.as_deref().map(str::len), Some(255));
-        // 前の型が断っていたもの（数でない属性・文字列でない uri・数でない min）は断る
+        // 前の型が拒否していたもの（数でない属性・文字列でない uri・数でない min）は拒否する
         for bad in [
             r#"{"meshes":[{"primitives":[{"attributes":{"_X":"a"}}]}]}"#,
             r#"{"buffers":[{"uri":1}]}"#,
@@ -1546,10 +1548,10 @@ mod tests {
         assert!(serde_json::from_str::<Root>(&names(MAX_EXTENSIONS + 1)).is_err());
     }
 
-    /// M11 の確かめ R2：違う n の `TEXCOORD_n` を多く並べても、読む時間は数に比例する（S3 の直しで入れ物を `Vec` にして
-    /// 受けるたびに線形に探したので 2 乗になり、値の上限の内側の約 140 万個で 1 回 4 分を超えていた）。同じ n は後ろが勝つ。
+    /// M11 の確認 R2：違う n の `TEXCOORD_n` を多く並べても、読む時間は数に比例する（S3 の修正でコンテナを `Vec` にして
+    /// 受けるたびに線形に探したので 2 乗になり、値の上限の内側の約 140 万個で 1 回 4 分を超えていた）。同じ n は後ろが優先される。
     #[test]
-    #[allow(clippy::disallowed_methods)] // 読む時間（2 乗にならないこと）を確かめるだけ
+    #[allow(clippy::disallowed_methods)] // 読む時間（2 乗にならないこと）を確認するだけ
     fn many_distinct_texcoords_read_in_linear_time() {
         use std::fmt::Write as _;
         let k = 300_000u32;

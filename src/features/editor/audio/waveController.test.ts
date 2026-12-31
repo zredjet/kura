@@ -47,12 +47,12 @@ function setup(width = 1000) {
 
 const peaksUrl = (rev: number, bin: number, tile: number) => editPeaksUrl(S, rev, bin, tile);
 
-describe('波形の段のタイルを取る', () => {
-  it('全体図の最も粗い段 → 見ている区間の段の順に、今の peaks.rev の URL で、鍵ごとに 1 本', () => {
+describe('波形のレベルのタイルを取る', () => {
+  it('全体図の最も粗いレベル → 見ている区間のレベルの順に、今の peaks.rev の URL で、キーごとに 1 本', () => {
     const { c, io } = setup();
     c.applyView(audioView({ peaks: { rev: 3 } }));
     c.applyView(audioView({ peaks: { rev: 3, changed: { type: 'spans', spans: [] } } }));
-    // 60 分を 1000 列：1 列 2,880 フレーム → 1,024 の段（1 枚 1,048,576 フレームで 3 枚）
+    // 60 分を 1000 列：1 列 2,880 フレーム → 1,024 のレベル（1 枚 1,048,576 フレームで 3 枚）
     expect(io.calls).toEqual([
       peaksUrl(3, 65536, 0),
       peaksUrl(3, 1024, 0),
@@ -61,7 +61,7 @@ describe('波形の段のタイルを取る', () => {
     ]);
   });
 
-  it('足りない列は粗い段で埋めて描き、細かい段が届いたら替える', async () => {
+  it('足りない列は粗いレベルで埋めて描き、細かいレベルが届いたら替える', async () => {
     const { c, io, clock } = setup();
     c.applyView(audioView({ peaks: { rev: 3 } }));
     io.resolve(peaksUrl(3, 65536, 0), tileBytes(65536, 0, TOTAL, 2, 100));
@@ -70,7 +70,7 @@ describe('波形の段のタイルを取る', () => {
     expect(coarse.mode).toBe('peaks');
     expect(Array.from(coarse.has.subarray(0, coarse.columns)).every((h) => h === 1)).toBe(true);
     expect(coarse.lanes[1]).toBeCloseTo(100 / 32768, 9);
-    // 全体図も最も粗い段で
+    // 全体図も最も粗いレベルで
     expect(coarse.overviewHas[0]).toBe(1);
     for (const t of [0, 1, 2]) io.resolve(peaksUrl(3, 1024, t), tileBytes(1024, t, TOTAL, 2, 2000));
     await settle();
@@ -107,7 +107,7 @@ describe('変わった区間を捨てる', () => {
         },
       }),
     );
-    // 1,024 の段のタイル 1 と、全体を受け持つ最も粗い段のタイル 0 だけ
+    // 1,024 のレベルのタイル 1 と、全体を受け持つ最も粗いレベルのタイル 0 だけ
     expect(io.calls.sort()).toEqual([peaksUrl(4, 1024, 1), peaksUrl(4, 65536, 0)].sort());
   });
 
@@ -137,11 +137,11 @@ describe('変わった区間を捨てる', () => {
 });
 
 describe('PCM で描く拡大', () => {
-  it('1 列が 256 フレーム未満になったら PCM：見えている区間をチャンクにそろえて頼み、valid のチャンクだけ取る', async () => {
+  it('1 列が 256 フレーム未満になったら PCM：見えている区間をチャンクにそろえて要求し、valid のチャンクだけ取る', async () => {
     const { c, io, clock, idle } = setup();
     c.applyView(audioView({ peaks: { rev: 3 } }));
     io.calls.length = 0;
-    // ちょうど 256 フレーム／列は段で描く
+    // ちょうど 256 フレーム／列はレベルで描く
     c.setWindow({ start: 0, span: 256_000 }, true);
     expect(c.viewport().spans).toEqual([]);
     c.setWindow({ start: 0, span: 200_000 }, true);
@@ -207,7 +207,7 @@ describe('取れなかった PCM', () => {
 });
 
 describe('PCM で描く拡大の上限', () => {
-  it('見えているチャンクが PCM の表の上限に収まらなければ（多チャンネル・広い画面）、PCM を取らずに段で描く', async () => {
+  it('見えているチャンクが PCM の表の上限に収まらなければ（多チャンネル・広い画面）、PCM を取らずにレベルで描く', async () => {
     for (const channels of [2, 16]) {
       const clock = fakeClock();
       const io = fakeFetch();
@@ -240,8 +240,8 @@ describe('PCM で描く拡大の上限', () => {
   });
 });
 
-describe('レートが変わった直後の段', () => {
-  it('公開されている段のレートが今の出力と違う間は、段を時刻で写して描く（タイルも時刻で選ぶ）', async () => {
+describe('レートが変わった直後のレベル', () => {
+  it('公開されているレベルのレートが今の出力と違う間は、レベルを時刻でコピーして描く（タイルも時刻で選ぶ）', async () => {
     const clock = fakeClock();
     const io = fakeFetch();
     const c = new WaveController({ fetch: io.fetch, scheduler: clock.scheduler, now: clock.now });
@@ -256,7 +256,7 @@ describe('レートが変わった直後の段', () => {
         peaks: { rev: 3, rate: 48_000, frames: peaksFrames, pending: true },
       }),
     );
-    // 頼んだタイルは段のフレーム（48 kHz）で全体を覆う
+    // 要求したタイルはレベルのフレーム（48 kHz）で全体を覆う
     for (const url of [...io.calls]) {
       const m = /\/peaks\/(\d+)\/(\d+)$/.exec(url);
       if (!m) continue;
@@ -265,7 +265,7 @@ describe('レートが変わった直後の段', () => {
       io.resolve(url, tileBytes(bin, tile, peaksFrames, 2, 1000));
     }
     await settle();
-    // 頼み足したタイルにも応える（粗い段のあとに細かい段）
+    // 要求足したタイルにも応答する（粗いレベルのあとに細かいレベル）
     for (const url of io.pending()) {
       const m = /\/peaks\/(\d+)\/(\d+)$/.exec(url);
       if (m) io.resolve(url, tileBytes(Number(m[1]), Number(m[2]), peaksFrames, 2, 1000));
@@ -273,7 +273,7 @@ describe('レートが変わった直後の段', () => {
     await settle();
     const scene = c.scene();
     expect(scene.mode).toBe('peaks');
-    // 右の端まで古い段の値（縮んで描かれて右が平らにならない）
+    // 右の端まで古いレベルの値（縮んで描かれて右が平らにならない）
     for (const col of [100, 499, 500, 900, 999]) {
       expect(scene.has[col]).toBe(1);
       expect(scene.lanes[col * 2 * 2 + 1]).toBeCloseTo(1000 / 32768, 6);
@@ -283,8 +283,8 @@ describe('レートが変わった直後の段', () => {
   });
 });
 
-describe('止まってから頼み直す', () => {
-  it('ズーム・パンが止まって 150 ms で今の区間を頼む（途中の操作で数え直す）', () => {
+describe('止まってから再要求する', () => {
+  it('ズーム・パンが止まって 150 ms で今の区間を要求する（途中の操作で数え直す）', () => {
     const { c, clock, idle } = setup();
     c.applyView(audioView({ peaks: { rev: 3 } }));
     idle.length = 0;
@@ -301,14 +301,14 @@ describe('止まってから頼み直す', () => {
     expect(vp?.visible?.end).toBeGreaterThan(vp?.visible?.start ?? 0);
   });
 
-  it('裏の仕事が残っていれば、手が止まって 150 ms で work: true を同じビューポートでも送る', () => {
+  it('バックグラウンド処理が残っていれば、操作が止まって 150 ms で work: true を同じビューポートでも送る', () => {
     const { c, clock, idle } = setup();
     c.applyView(audioView({ work: true, peaks: { rev: 3, pending: true } }));
     clock.advance(WAVE_IDLE_MS);
     expect(idle).toHaveLength(1);
     expect(idle[0]?.[0].work).toBe(true);
     expect(idle[0]?.[1]).toBe(true);
-    // 手の間（ドラッグの途中）は頼まない
+    // 編集操作の間（ドラッグの途中）は要求しない
     c.setInteracting(true);
     c.applyView(audioView({ work: true, peaks: { rev: 3, pending: true } }));
     clock.advance(WAVE_IDLE_MS * 3);
@@ -319,14 +319,14 @@ describe('止まってから頼み直す', () => {
     clock.advance(WAVE_IDLE_MS);
     expect(idle).toHaveLength(2);
     expect(idle[1]?.[0].work).toBe(true);
-    // 仕事が終われば頼まない
+    // 処理が終われば要求しない
     c.applyView(audioView({ work: false, peaks: { rev: 4, pending: false } }));
     clock.advance(WAVE_IDLE_MS);
     expect(idle).toHaveLength(2);
   });
 });
 
-describe('裏の仕事の頼みの連鎖', () => {
+describe('バックグラウンドの要求の連鎖', () => {
   const busy = () =>
     audioView({
       work: true,
@@ -338,7 +338,7 @@ describe('裏の仕事の頼みの連鎖', () => {
       peaks: { rev: 4, pending: false, changed: { type: 'spans', spans: [] } },
     });
 
-  /** 手が止まって 150 ms の最初の頼みまで進める。 */
+  /** 操作が止まって 150 ms の最初の要求まで進める。 */
   function started() {
     const s = setup();
     s.c.applyView(busy());
@@ -347,11 +347,11 @@ describe('裏の仕事の頼みの連鎖', () => {
     return s;
   }
 
-  it('仕事が残っている間は、work: true の頼みの応えが届くたびに次のタスクで次を頼む（150 ms 待たない）', () => {
+  it('処理が残っている間は、work: true の要求の応答が届くたびに次のタスクで次を要求する（150 ms 待たない）', () => {
     const { c, clock, idle } = started();
     for (let n = 2; n <= 5; n++) {
       c.applyView(busy(), true);
-      // 応えを受けている間には送らない（核がためた手を先に送れるように、次のタスクで）
+      // 応答を受けている間には送らない（カーネルがためた編集操作を先に送れるように、次のタスクで）
       expect(idle).toHaveLength(n - 1);
       clock.advance(0);
       expect(idle).toHaveLength(n);
@@ -359,13 +359,13 @@ describe('裏の仕事の頼みの連鎖', () => {
     }
   });
 
-  it('同時に 2 本頼まない：応えが届くまでは、時間がたっても・ラウドネスの仕事が増えても次を頼まない', () => {
+  it('同時に 2 本要求しない：応答が届くまでは、時間がたっても・ラウドネスの処理が増えても次を要求しない', () => {
     const { c, clock, idle } = started();
     clock.advance(WAVE_IDLE_MS * 10);
     c.setExtraWork(true);
     clock.advance(WAVE_IDLE_MS * 10);
     expect(idle).toHaveLength(1);
-    // ほかの要求（work: false）の応えでは続けない（連鎖の頼みの応えを待つ）
+    // ほかの要求（work: false）の応答では続けない（連鎖の要求の応答を待つ）
     c.applyView(busy(), false);
     clock.advance(WAVE_IDLE_MS * 3);
     expect(idle).toHaveLength(1);
@@ -375,14 +375,14 @@ describe('裏の仕事の頼みの連鎖', () => {
     expect(idle).toHaveLength(2);
   });
 
-  it('手が送られたら連鎖をやめ、手が止まって 150 ms から始め直す', () => {
+  it('編集操作が送られたら連鎖をやめ、操作が止まって 150 ms から始め直す', () => {
     const { c, clock, idle } = started();
     c.applyView(busy(), true);
-    // 応えの直後に核がためていた手を送った
+    // 応答の直後にカーネルがためていた編集操作を送った
     c.noteSent(false);
     clock.advance(0);
     expect(idle).toHaveLength(1);
-    // 手の応え
+    // 編集操作の応答
     c.applyView(busy(), false);
     clock.advance(WAVE_IDLE_MS - 1);
     expect(idle).toHaveLength(1);
@@ -395,7 +395,7 @@ describe('裏の仕事の頼みの連鎖', () => {
     expect(idle).toHaveLength(3);
   });
 
-  it('ズーム・パン・再生の頼みが来たら連鎖をやめ、止まって 150 ms から始め直す', () => {
+  it('ズーム・パン・再生の要求が来たら連鎖をやめ、止まって 150 ms から始め直す', () => {
     const { c, clock, idle } = started();
     c.applyView(busy(), true);
     c.zoomAt(2, 500);
@@ -404,7 +404,7 @@ describe('裏の仕事の頼みの連鎖', () => {
     clock.advance(WAVE_IDLE_MS);
     expect(idle).toHaveLength(2);
     expect(idle[1]?.[0].work).toBe(true);
-    // 再生の先読みの区間：すぐ work: false で頼み、続きは 150 ms から
+    // 再生の先読みの区間：すぐ work: false で要求し、続きは 150 ms から
     c.applyView(busy(), true);
     c.setPlaybackSpans([{ start: 0, end: CHUNK }]);
     expect(idle).toHaveLength(3);
@@ -425,7 +425,7 @@ describe('裏の仕事の頼みの連鎖', () => {
     expect(idle).toHaveLength(5);
   });
 
-  it('流し解きの間（solving）は、ドラッグ中でも手が止まって 150 ms で work: true を頼み、応えのたびに続ける。再生の頼みにも work を載せる（M17 段 3）', () => {
+  it('ストリーミング求解の間（solving）は、ドラッグ中でも操作が止まって 150 ms で work: true を要求し、応答のたびに続ける。再生の要求にも work を載せる（M17 段 3）', () => {
     const { c, clock, idle } = setup();
     const solving = (p: number) =>
       audioView({
@@ -441,24 +441,24 @@ describe('裏の仕事の頼みの連鎖', () => {
     c.applyView(solving(0.3), true);
     clock.advance(0);
     expect(idle).toHaveLength(2);
-    // ドラッグの手が出たら連鎖をやめ、止まって 150 ms から（操作中のまま）
+    // ドラッグの編集操作が出たら連鎖をやめ、止まって 150 ms から（操作中のまま）
     c.noteSent(false);
     c.applyView(solving(0), false);
     clock.advance(WAVE_IDLE_MS);
     expect(idle).toHaveLength(3);
     expect(idle[2]?.[0].work).toBe(true);
-    // 再生の先読みの頼みも流し解きを進める
+    // 再生の先読みの要求もストリーミング求解を進める
     c.applyView(solving(0.5), true);
     c.setPlaybackSpans([{ start: 0, end: CHUNK }]);
     expect(idle.at(-1)).toEqual([expect.objectContaining({ work: true }), false]);
-    // 解き終えたら（solving が null・work が偽）、操作中は頼まない
+    // 解き終えたら（solving が null・work が偽）、操作中は要求しない
     c.applyView(audioView({ work: false, solving: null }), true);
     const n = idle.length;
     clock.advance(WAVE_IDLE_MS * 3);
     expect(idle).toHaveLength(n);
   });
 
-  it('work が偽になったら止まる（ラウドネスの仕事が終わったときも）', () => {
+  it('work が偽になったら止まる（ラウドネスの処理が終わったときも）', () => {
     const { c, clock, idle } = started();
     c.applyView(done(), true);
     clock.advance(WAVE_IDLE_MS * 10);
@@ -483,7 +483,7 @@ describe('裏の仕事の頼みの連鎖', () => {
     expect(idle).toHaveLength(1);
   });
 
-  describe('裏の仕事が進まない応え（workStalled）', () => {
+  describe('バックグラウンド処理が進まない応答（workStalled）', () => {
     const stuck = () =>
       audioView({
         work: true,
@@ -491,7 +491,7 @@ describe('裏の仕事の頼みの連鎖', () => {
         peaks: { rev: 3, pending: true, changed: { type: 'spans', spans: [] } },
       });
 
-    /** 次の頼みがちょうど `wait` ms で出る（その前には出ない）ことを確かめ、頼みの数を返す。 */
+    /** 次の要求がちょうど `wait` ms で出る（その前には出ない）ことを確認し、要求の数を返す。 */
     function expectNextAfter(s: ReturnType<typeof started>, wait: number): number {
       const n = s.idle.length;
       if (wait > 0) s.clock.advance(wait - 1);
@@ -514,7 +514,7 @@ describe('裏の仕事の頼みの連鎖', () => {
       ]);
     });
 
-    it('次のタスクで頼まず待つ（150 ms）。続くと 1 秒から倍々に 8 秒まで伸びる', () => {
+    it('次のタスクで要求せず待つ（150 ms）。続くと 1 秒から倍々に 8 秒まで伸びる', () => {
       const s = started();
       s.c.applyView(stuck(), true);
       s.clock.advance(0);
@@ -526,11 +526,11 @@ describe('裏の仕事の頼みの連鎖', () => {
       }
     });
 
-    it('待っている間は時間がたっても 2 本送らない。応えが届くまで次を頼まない', () => {
+    it('待っている間は時間がたっても 2 本送らない。応答が届くまで次を要求しない', () => {
       const s = started();
       s.c.applyView(stuck(), true);
       expectNextAfter(s, WAVE_IDLE_MS);
-      // 頼みの応えがまだ届かない
+      // 要求の応答がまだ届かない
       s.clock.advance(FAIL_RETRY_MAX_MS * 3);
       expect(s.idle).toHaveLength(2);
     });
@@ -549,7 +549,7 @@ describe('裏の仕事の頼みの連鎖', () => {
       expectNextAfter(s, WAVE_IDLE_MS);
     });
 
-    it('手の応えで仕事がなくなったら待ちの数も戻す（あとの手でまた進まなくても、最初の待ちは 150 ms）', () => {
+    it('編集操作の応答で処理がなくなったら待ちの数も戻す（あとの編集操作でまた進まなくても、最初の待ちは 150 ms）', () => {
       const s = started();
       s.c.applyView(stuck(), true);
       expectNextAfter(s, WAVE_IDLE_MS);
@@ -557,11 +557,11 @@ describe('裏の仕事の頼みの連鎖', () => {
       expectNextAfter(s, 1000);
       s.c.applyView(stuck(), true);
       expectNextAfter(s, 2000);
-      // 手の応え（work: false）の中で直し切った
+      // 編集操作の応答（work: false）の中で直し切った
       s.c.applyView(done(), false);
       s.clock.advance(FAIL_RETRY_MAX_MS * 2);
       const n = s.idle.length;
-      // あとの手で仕事ができ、手が止まって 150 ms で頼んだが、1 回だけ進まなかった
+      // あとの編集操作で処理ができ、操作が止まって 150 ms で要求したが、1 回だけ進まなかった
       s.c.applyView(busy(), false);
       s.clock.advance(WAVE_IDLE_MS);
       expect(s.idle).toHaveLength(n + 1);
@@ -569,14 +569,14 @@ describe('裏の仕事の頼みの連鎖', () => {
       expectNextAfter(s, WAVE_IDLE_MS);
     });
 
-    it('手・ズーム・再生が来たら待ちを切ってそちらを先にし、続きは 150 ms から。待ちの数は進むまで戻さない', () => {
+    it('編集操作・ズーム・再生が来たら待ちを切ってそちらを先にし、続きは 150 ms から。待ちの数は進むまで戻さない', () => {
       const s = started();
       const { c, clock, idle } = s;
       c.applyView(stuck(), true);
       expectNextAfter(s, WAVE_IDLE_MS);
       c.applyView(stuck(), true);
       expectNextAfter(s, 1000);
-      // 2 秒の待ちの間に手が送られた
+      // 2 秒の待ちの間に編集操作が送られた
       c.applyView(stuck(), true);
       clock.advance(10);
       c.noteSent(false);
@@ -589,13 +589,13 @@ describe('裏の仕事の頼みの連鎖', () => {
       expectNextAfter(s, WAVE_IDLE_MS);
       c.applyView(stuck(), true);
       clock.advance(10);
-      // 再生の先読みの区間：すぐ work: false で頼み、続きは 150 ms から
+      // 再生の先読みの区間：すぐ work: false で要求し、続きは 150 ms から
       c.setPlaybackSpans([{ start: 0, end: CHUNK }]);
       const n = idle.length;
       expect(idle[n - 1]).toEqual([expect.objectContaining({ work: false }), false]);
       c.noteSent(false);
       expectNextAfter(s, WAVE_IDLE_MS);
-      // ドラッグの間は頼まない。離して 150 ms から
+      // ドラッグの間は要求しない。離して 150 ms から
       c.applyView(stuck(), true);
       c.setInteracting(true);
       clock.advance(FAIL_RETRY_MAX_MS * 2);
@@ -604,11 +604,11 @@ describe('裏の仕事の頼みの連鎖', () => {
       expectNextAfter(s, WAVE_IDLE_MS);
     });
 
-    it('ほかの要求の応えでは数えない（待ちの数を戻さない）', () => {
+    it('ほかの要求の応答では数えない（待ちの数を戻さない）', () => {
       const s = started();
       s.c.applyView(stuck(), true);
       expectNextAfter(s, WAVE_IDLE_MS);
-      // 連鎖の頼みの応えを待つ間に届いた、ほかの要求の応え
+      // 連鎖の要求の応答を待つ間に届いた、ほかの要求の応答
       s.c.applyView(busy(), false);
       s.clock.advance(FAIL_RETRY_MAX_MS);
       expect(s.idle).toHaveLength(2);
@@ -616,7 +616,7 @@ describe('裏の仕事の頼みの連鎖', () => {
       expectNextAfter(s, 1000);
     });
 
-    it('仕事がなくなれば頼み直さない', () => {
+    it('処理がなくなれば再要求しない', () => {
       const s = started();
       s.c.applyView(stuck(), true);
       expectNextAfter(s, WAVE_IDLE_MS);
@@ -625,7 +625,7 @@ describe('裏の仕事の頼みの連鎖', () => {
       expect(s.idle).toHaveLength(2);
     });
 
-    it('閉じたら止まる（待っている頼みも出さない）', () => {
+    it('閉じたら止まる（待っている要求も出さない）', () => {
       const s = started();
       s.c.applyView(stuck(), true);
       s.c.dispose();
@@ -636,7 +636,7 @@ describe('裏の仕事の頼みの連鎖', () => {
     });
   });
 
-  it('表示できなかったら連鎖をやめる（次の手・ズームなどのあとに 150 ms から）', () => {
+  it('表示できなかったら連鎖をやめる（次の編集操作・ズームなどのあとに 150 ms から）', () => {
     const { c, clock, idle } = started();
     c.viewFailed();
     clock.advance(WAVE_IDLE_MS * 10);
@@ -656,7 +656,7 @@ describe('ズームと再生位置', () => {
     c.zoomStep(1);
     expect(c.window.span).toBe(TOTAL / 2);
     expect(c.fitting).toBe(false);
-    // 見ている区間は [T/4, 3T/4)。外へ出たらそこを頭に（尾では収める）
+    // 見ている区間は [T/4, 3T/4)。外へ出たらそこを先頭に（末尾では収める）
     expect(c.follow(TOTAL / 2)).toBe(false);
     expect(c.follow((TOTAL * 3) / 4 + 10)).toBe(true);
     expect(c.window.start).toBe(TOTAL / 2);
@@ -672,7 +672,7 @@ describe('ズームと再生位置', () => {
     expect(c.window).toEqual({ start: 0, span: 1000 });
   });
 
-  it('x とフレームの写し（余白の内側）', () => {
+  it('x とフレームの写像（余白の内側）', () => {
     const { c } = setup(1000);
     c.setInsets({ top: 0, right: 0, bottom: 0, left: 100 });
     c.applyView(audioView({ frames: 900, peaks: { frames: 900 } }));
@@ -682,7 +682,7 @@ describe('ズームと再生位置', () => {
   });
 });
 
-describe('スペクトルの面の頼みと細い波形の帯（M17 段 5）', () => {
+describe('スペクトルの面の要求と細い波形のバー（M17 段 5）', () => {
   const spec = [
     {
       node: 3,
@@ -698,25 +698,25 @@ describe('スペクトルの面の頼みと細い波形の帯（M17 段 5）', (
     },
   ];
 
-  it('spec がなければ今までと同じ頼み（spec の欄なし）。あれば手・再生・裏の仕事のどの頼みにも載る', () => {
+  it('spec がなければ今までと同じ要求（spec の欄なし）。あれば編集操作・再生・バックグラウンド処理のどの要求にも載る', () => {
     const { c, clock, idle } = setup();
     c.applyView(audioView({ work: true }));
     expect('spec' in c.viewport()).toBe(false);
     c.setSpec(spec);
     expect(c.viewport().spec).toEqual(spec);
-    // spec だけが変わったら止まって 150 ms で頼む（裏の仕事が残っていれば work: true）
+    // spec だけが変わったら止まって 150 ms で要求する（バックグラウンド処理が残っていれば work: true）
     clock.advance(WAVE_IDLE_MS);
     const last = idle[idle.length - 1]?.[0];
     expect(last?.spec).toEqual(spec);
     expect(last?.work).toBe(true);
-    // 再生の頼みにも載る
+    // 再生の要求にも載る
     c.setPlaybackSpans([{ start: 0, end: 131_072 }]);
     expect(idle[idle.length - 1]?.[0].spec).toEqual(spec);
     c.setSpec(null);
     expect('spec' in c.viewport()).toBe(false);
   });
 
-  it('同じ spec では頼み直さない', () => {
+  it('同じ spec では再要求しない', () => {
     const { c, clock, idle } = setup();
     c.applyView(audioView());
     c.setSpec(spec);
@@ -727,7 +727,7 @@ describe('スペクトルの面の頼みと細い波形の帯（M17 段 5）', (
     expect(idle.length).toBe(n);
   });
 
-  it('裏の仕事の理由は別々に数える（ラウドネスが終わっても平均を計っていれば続ける）', () => {
+  it('バックグラウンド処理の理由は別々に数える（ラウドネスが終わっても平均を計測していれば続ける）', () => {
     const { c, clock, idle } = setup();
     c.applyView(audioView());
     c.setExtraWork(true, 'loudness');
@@ -737,7 +737,7 @@ describe('スペクトルの面の頼みと細い波形の帯（M17 段 5）', (
     expect(idle[idle.length - 1]?.[0].work).toBe(true);
   });
 
-  it('帯：曲の全体を 1 段にまとめ（列ごとの最小・最大）、ズーム・パンしない。見えている区間は全体で PCM の区間は頼まない。戻すと前の区間', async () => {
+  it('帯域：曲の全体を 1 レベルにまとめ（列ごとの最小・最大）、ズーム・パンしない。見えている区間は全体で PCM の区間は要求しない。戻すと前の区間', async () => {
     const { c, io } = setup();
     c.applyView(audioView({ peaks: { rev: 3 } }));
     c.zoomStep(1);
@@ -771,13 +771,13 @@ describe('スペクトログラムの面（M17 段 8）', () => {
   };
   const labels = { names: ['L', 'R'], bands: 491, nyquist: 24_000 };
 
-  it('段の中身を描かず、段の数は名前の数。見えている区間の段と PCM は取らず、全体図の段だけ', async () => {
+  it('レベルの内容を描かず、レベルの数は名前の数。見えている区間のレベルと PCM は取らず、全体図のレベルだけ', async () => {
     const { c, io } = setup();
     c.setSpectrogram({ ...labels, names: ['和'] });
     c.applyView(audioView({ peaks: { rev: 3 } }));
     expect(c.spectrogramMode).toBe(true);
     expect(c.layout().lanes).toHaveLength(1);
-    // 深く拡大しても PCM で描かず、PCM の区間も頼まない
+    // 深く拡大しても PCM で描かず、PCM の区間も要求しない
     for (let i = 0; i < 12; i++) c.zoomStep(1);
     expect(c.viewport().spans).toEqual([]);
     io.resolve(peaksUrl(3, 65536, 0), tileBytes(65536, 0, TOTAL, 2, 100));
@@ -787,16 +787,16 @@ describe('スペクトログラムの面（M17 段 8）', () => {
     expect(scene.spectro?.names).toEqual(['和']);
     expect(scene.mode).toBe('empty');
     expect(Array.from(scene.has.subarray(0, scene.columns)).every((h) => h === 0)).toBe(true);
-    // 全体図は最も粗い段で、出力のチャンネルの数のまま
+    // 全体図は最も粗いレベルで、出力のチャンネルの数のまま
     expect(scene.overviewHas[0]).toBe(1);
     expect(scene.channels).toBe(2);
-    // 戻すと PCM の区間を頼む
+    // 戻すと PCM の区間を要求する
     c.setSpectrogram(null);
     expect(c.layout().lanes).toHaveLength(2);
     expect(c.viewport().spans.length).toBeGreaterThan(0);
   });
 
-  it('頼みに spectro を載せ、変わったら止まって 150 ms で頼む。同じなら頼み直さない', () => {
+  it('要求に spectro を載せ、変わったら止まって 150 ms で要求する。同じなら再要求しない', () => {
     const { c, clock, idle } = setup();
     c.applyView(audioView({ work: true }));
     expect('spectro' in c.viewport()).toBe(false);
@@ -810,7 +810,7 @@ describe('スペクトログラムの面（M17 段 8）', () => {
     c.setSpectro({ ...req });
     clock.advance(WAVE_IDLE_MS);
     expect(idle.length).toBe(n);
-    // 再生の頼みにも載る
+    // 再生の要求にも載る
     c.setPlaybackSpans([{ start: 0, end: 131_072 }]);
     expect(idle[idle.length - 1]?.[0].spectro).toEqual(req);
     c.setSpectro(null);
@@ -847,7 +847,7 @@ describe('圧縮量の重ね（M18 段 5）', () => {
   const KEY = '0123456789abcdef0123456789abcdef';
   const dynUrl = (bin: number, tile: number) => editDynUrl(S, KEY, bin, tile);
 
-  it('頼みに dynamics を載せ、ノードが替わったら止まって 150 ms で頼む。作り始める所はタイル 1 枚ごとにだけ替える', () => {
+  it('要求に dynamics を載せ、ノードが替わったら止まって 150 ms で要求する。作り始め位置はタイル 1 枚ごとにだけ替える', () => {
     const { c, clock, idle } = setup();
     c.applyView(audioView());
     expect('dynamics' in c.viewport()).toBe(false);
@@ -856,7 +856,7 @@ describe('圧縮量の重ね（M18 段 5）', () => {
     clock.advance(WAVE_IDLE_MS);
     expect(idle[idle.length - 1]?.[0].dynamics).toEqual({ node: 2, width: 1000, anchor: 100 });
     const n = idle.length;
-    // 同じタイルの中で動いても頼みは替えない
+    // 同じタイルの中で動いても要求は替えない
     c.setDynamics({ node: 2, anchor: 5_000, overlay: true });
     clock.advance(WAVE_IDLE_MS);
     expect(idle.length).toBe(n);
@@ -869,7 +869,7 @@ describe('圧縮量の重ね（M18 段 5）', () => {
     expect('dynamics' in c.viewport()).toBe(false);
   });
 
-  it('置き場にあるタイル（ビン 256 と、選んだ段の見えている所）を取り、列ごとの最も深い量を場面に入れる', async () => {
+  it('ストアにあるタイル（ビン 256 と、選んだレベルの見えている部分）を取り、列ごとの最も深い量を場面に入れる', async () => {
     const { c, io, clock } = setup();
     c.setDynamics({ node: 2, anchor: 0, overlay: true });
     c.applyView(
@@ -886,7 +886,7 @@ describe('圧縮量の重ね（M18 段 5）', () => {
       dynUrl(256, 1),
       dynUrl(65_536, 0),
     ]);
-    // 60 分を 1000 列：ビン 65,536 の段で L は −3 dB、R は −6 dB（列 10 だけ −9 dB）
+    // 60 分を 1000 列：ビン 65,536 のレベルで L は −3 dB、R は −6 dB（列 10 だけ −9 dB）
     io.resolve(
       dynUrl(65_536, 0),
       dynTileBytes(65_536, 0, TOTAL, 2, (col, s) => (s === 0 ? -300 : col === 10 ? -900 : -600)),
@@ -903,7 +903,7 @@ describe('圧縮量の重ね（M18 段 5）', () => {
     expect(gr.values[1]).toBeCloseTo(-6);
     expect(gr.deepest?.lane).toBe(1);
     expect(gr.deepest?.db).toBeCloseTo(-9);
-    // 重ねない（波形の面でない・帯）
+    // 重ねない（波形の面でない・帯域）
     c.setDynamics({ node: 2, anchor: 0, overlay: false });
     expect(c.scene().gr).toBeNull();
     c.setDynamics({ node: 2, anchor: 0, overlay: true });
@@ -911,7 +911,7 @@ describe('圧縮量の重ね（M18 段 5）', () => {
     expect(c.scene().gr).toBeNull();
   });
 
-  it('流し解きの間（null）は前の段を描き続け、ほかのノードの状態は使わない', async () => {
+  it('ストリーミング求解の間（null）は前のレベルを描き続け、ほかのノードの状態は使わない', async () => {
     const { c, io } = setup();
     c.setDynamics({ node: 2, anchor: 0, overlay: true });
     c.applyView(audioView({ dynamics: dynamicsInfo({ ready: [{ start: 0, end: 1 }] }) }));
@@ -928,7 +928,7 @@ describe('圧縮量の重ね（M18 段 5）', () => {
     expect(c.scene().gr).toBeNull();
   });
 
-  it('置き場から追い出されていた（404）なら表示を頼み直す', async () => {
+  it('ストアから追い出されていた（404）なら表示を再要求する', async () => {
     const clock = fakeClock();
     const io = fakeFetch();
     let stale = 0;
@@ -952,7 +952,7 @@ describe('圧縮量の重ね（M18 段 5）', () => {
     expect(io.calls.length).toBe(before);
   });
 
-  it('尺は鍵ごとに深くなるだけ。鍵が替わっても、新しい鍵の全体の量が届くまでは深くなるだけ', () => {
+  it('尺はキーごとに深くなるだけ。キーが替わっても、新しいキーの全体の量が届くまでは深くなるだけ', () => {
     const { c } = setup();
     c.setDynamics({ node: 2, anchor: 0, overlay: true });
     const at = (key: string, low: number | null, complete = false) =>
@@ -970,7 +970,7 @@ describe('圧縮量の重ね（M18 段 5）', () => {
     const other = 'ffffffffffffffffffffffffffffffff';
     at(other, null);
     expect(c.dyn.scale).toBe(48);
-    // 作り始める所の近くだけ（浅い）では縮めない
+    // 作り始め位置の近くだけ（浅い）では縮めない
     at(other, -1_000);
     expect(c.dyn.scale).toBe(48);
     // 全体が届いたら決め直す。そのあとは深くなるだけ
@@ -978,7 +978,7 @@ describe('圧縮量の重ね（M18 段 5）', () => {
     expect(c.dyn.scale).toBe(12);
     at(other, -500, true);
     expect(c.dyn.scale).toBe(12);
-    // 鍵が替わって途中でも、深くなるなら深くする（全体が届いたら決め直す）
+    // キーが替わって途中でも、深くなるなら深くする（全体が届いたら決め直す）
     const third = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
     at(third, -2_000);
     expect(c.dyn.scale).toBe(24);
@@ -986,7 +986,7 @@ describe('圧縮量の重ね（M18 段 5）', () => {
     expect(c.dyn.scale).toBe(24);
   });
 
-  it('同じノードで鍵が替わったら、新しい鍵の列がない所を前の鍵の絵で埋める（重ね・列。並びは読んだ鍵のもの）', async () => {
+  it('同じノードでキーが替わったら、新しいキーの列がない部分を前のキーの画像で埋める（重ね・列。並びは読んだキーのもの）', async () => {
     const { c, io } = setup();
     c.setDynamics({ node: 2, anchor: 0, overlay: true });
     c.applyView(audioView({ dynamics: dynamicsInfo({ ready: [{ start: 0, end: 1 }] }) }));
@@ -995,7 +995,7 @@ describe('圧縮量の重ね（M18 段 5）', () => {
       dynTileBytes(65_536, 0, TOTAL, 2, () => -300),
     );
     await settle();
-    // 操作中の手：新しい鍵ではまだ作っていない（系列 1 本の並び）
+    // 操作中の編集操作：新しいキーではまだ作っていない（系列 1 本の並び）
     const other = 'ffffffffffffffffffffffffffffffff';
     const one = [{ band: null, signal: { type: 'channel' as const, index: 0 }, active: true }];
     c.applyView(audioView({ dynamics: dynamicsInfo({ key: other, pending: true, layout: one }) }));
@@ -1006,11 +1006,11 @@ describe('圧縮量の重ね（M18 段 5）', () => {
     const read = c.dyn.readAt(0);
     expect(read?.layout).toEqual(dynamicsInfo().layout);
     expect(read?.sample.series[0]).toBeCloseTo(-3);
-    // まだ何もない鍵に続けて替わっても、前の鍵の絵を残す
+    // まだ何もないキーに続けて替わっても、前のキーの画像を残す
     const third = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
     c.applyView(audioView({ dynamics: dynamicsInfo({ key: third, pending: true }) }));
     expect(c.dyn.previous?.key).toBe(KEY);
-    // 新しい鍵のタイルが届けばそちらを読む
+    // 新しいキーのタイルが届けばそちらを読む
     c.applyView(
       audioView({
         dynamics: dynamicsInfo({ key: other, layout: one, ready: [{ start: 0, end: 1 }] }),

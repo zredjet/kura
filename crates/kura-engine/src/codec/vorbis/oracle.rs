@@ -1,7 +1,7 @@
 //! 照合用の C エンコーダ（ADR-149）を呼んで、パケット・ブロックごとの中間値のダンプ・設定の JSON を読む（テストだけ）。
 //!
-//! - 照合用のエンコーダの作り方は `crates/vorbis-tables/oracle/`（README.md）。C のソースの写しはリポジトリに入れず、
-//!   crates.io の `aotuv_lancer_vorbis_sys` 0.1.6 の手を入れていない源に、そこの差分と新しいファイルを足して組む：
+//! - 照合用のエンコーダの作り方は `crates/vorbis-tables/oracle/`（README.md）。C のソースのコピーはリポジトリに入れず、
+//!   crates.io の `aotuv_lancer_vorbis_sys` 0.1.6 の変更を加えていないソースに、そこの差分と新しいファイルを足して組む：
 //!
 //!   ```sh
 //!   python3 -I crates/vorbis-tables/oracle/build.py        # 出力は target/vorbis-oracle/（bin/・test/in/）
@@ -9,18 +9,18 @@
 //!   ```
 //!
 //! - 環境変数 `KURA_VORBIS_ORACLE` に照合用のエンコーダの出力先（`bin/oracle_enc`・`bin/oracle_setup`・`test/in/` が
-//!   ある所。相対の道はリポジトリの根から）を入れたときだけ動く（[`root`]）。ないとき（空のときも）は `None` を返し、照合の
+//!   ある箇所。相対パスはリポジトリのルートから）を入れたときだけ動く（[`root`]）。ないとき（空のときも）は `None` を返し、照合の
 //!   テストは何もせずに通る（CI では回らない。移植の作業の手元で回す）。入れたのに `bin/oracle_enc`（NaN の入力のテストでは
 //!   `test/in/` の入力）がなければ止まる。
 //! - 形式は照合用のエンコーダの README（§4）のとおり：入力は planar の f32、パケットのファイルは
-//!   `u32 長さ・i64 granulepos・u8 旗・本体`、ダンプは 12 バイトの見出し（tag・ch・type・len）＋値の列。
+//!   `u32 長さ・i64 granulepos・u8 フラグ・本体`、ダンプは 12 バイトの見出し（tag・ch・type・len）＋値の列。
 //! - 照合用のエンコーダは aarch64 で `-ffp-contract=off`・`-fwrapv`（符号付き整数のあふれは 2 の補数の折り返し）・超越関数は
 //!   Rust の libm =0.2.16、入力は一度に渡し、aoTuV の前増幅だけを切ったもの（既定の `KURA_ABL=PREAMP`。`vorbis/mod.rs` の
 //!   冒頭）。`-fwrapv` のない前の組では極端な振幅の照合（`stream_tests::oracle_stream_extreme_amplitudes`）が落ちるので、
 //!   `build.py` で組み直す（組んだときのフラグは出力先の `build-info.txt` の `cflags:`）。
-//! - `KURA_FFMPEG`（encoder.rs のテスト）：あれば `oracle_mux_ffmpeg_lengths` が ffmpeg でも長さと値を確かめる。
+//! - `KURA_FFMPEG`（encoder.rs のテスト）：あれば `oracle_mux_ffmpeg_lengths` が ffmpeg でも長さと値を確認する。
 
-// 照合のテストの部品（使わない口もある）
+// 照合のテストの部品（使わない API もある）
 #![allow(
     dead_code,
     clippy::unwrap_used,
@@ -37,14 +37,14 @@ use rand_chacha::rand_core::Rng;
 
 /// 照合用のエンコーダの出力先（`crates/vorbis-tables/oracle/build.py` の `--out`。既定は `target/vorbis-oracle`）。
 ///
-/// 環境変数 `KURA_VORBIS_ORACLE` がない・空なら None（照合のテストは何もせずに通る）。相対の道はリポジトリの根からとみなす
+/// 環境変数 `KURA_VORBIS_ORACLE` がない・空なら None（照合のテストは何もせずに通る）。相対パスはリポジトリのルートからとみなす
 /// （`cargo test` はクレートのディレクトリで走るので、そのままだと `crates/kura-engine/` からになってしまう）。
 /// 入れたのに `bin/oracle_enc` がないときは、照合を回したつもりで何もせずに通らないよう止まる。
 pub(crate) fn root() -> Option<PathBuf> {
     let dir = std::env::var_os("KURA_VORBIS_ORACLE").filter(|v| !v.is_empty())?;
     let dir = PathBuf::from(dir);
     let dir = if dir.is_relative() {
-        // CARGO_MANIFEST_DIR は crates/kura-engine。その 2 つ上がリポジトリの根
+        // CARGO_MANIFEST_DIR は crates/kura-engine。その 2 つ上がリポジトリのルート
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         manifest.ancestors().nth(2).unwrap_or(manifest).join(dir)
     } else {
@@ -81,7 +81,7 @@ pub(crate) struct Packet {
 #[derive(Debug, Clone)]
 pub(crate) struct Record {
     pub tag: [u8; 4],
-    /// チャンネル（ブロック全体の記録は 0xFFFF。RCLS は submap × 256 ＋ 束の中の番号）。
+    /// チャンネル（ブロック全体の記録は 0xFFFF。RCLS は submap × 256 ＋ バンドルの中の番号）。
     pub ch: u16,
     /// 1 = i32、2 = f32 のビット列、3 = i64。
     pub kind: u16,
@@ -197,7 +197,7 @@ fn read_dump(bytes: &[u8]) -> Dump {
     dump
 }
 
-/// 照合用のエンコーダで書く。`planes` はチャンネルごとの標本（Vorbis のチャンネルの並び）、`q` は −1〜10、
+/// 照合用のエンコーダで書く。`planes` はチャンネルごとのサンプル（Vorbis のチャンネルの並び）、`q` は −1〜10、
 /// `dump_level` が Some ならブロックごとの中間値も書き出す（1 か 2）。照合用のエンコーダがなければ None。
 pub(crate) fn encode(
     planes: &[Vec<f32>],
@@ -289,7 +289,7 @@ pub(crate) enum Signal {
     Silence,
     /// 間をあけた単発の衝撃（短い窓）。
     Impulses,
-    /// 間をあけた衝撃（16 標本の雑音）と、そのあと約 4.5 ms だけ続いて急に止まる 700 Hz の音（aoTuV の M2（衝撃の
+    /// 間をあけた衝撃（16 サンプルの雑音）と、そのあと約 4.5 ms だけ続いて急に止まる 700 Hz の音（aoTuV の M2（衝撃の
     /// あとの後エコー。q0 で届く）・M3 に届く）。
     Bursts,
 }
@@ -351,7 +351,7 @@ pub(crate) fn signal(
         .collect()
 }
 
-/// 2 つのパケットの列を比べ、最初に違う所を説明する（同じなら None）。`skip_comment` でコメントのパケット（1 番）を飛ばす。
+/// 2 つのパケットの列を比べ、最初に違う箇所を説明する（同じなら None）。`skip_comment` でコメントのパケット（1 番）をスキップする。
 pub(crate) fn first_difference(a: &[Packet], b: &[Packet], skip_comment: bool) -> Option<String> {
     if a.len() != b.len() {
         let n = a.len().min(b.len());

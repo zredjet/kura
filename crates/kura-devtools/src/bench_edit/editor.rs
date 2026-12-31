@@ -1,6 +1,6 @@
-//! エディタの NFR（11：引数の変更 → プレビュー、12：筆・塗りつぶしの確定）と、その NFR-16 の照らし。
+//! エディタの NFR（11：引数の変更 → プレビュー、12：ブラシ・塗りつぶしの確定）と、その NFR-16 の照合。
 //!
-//! 1 手の流れは M12 のエディタと同じ（kura-core の `EngineRuntime` の約束）：手の適用と差分の計画・段の計画（プレビューの
+//! 1 操作の流れは M12 のエディタと同じ（kura-core の `EngineRuntime` の規約）：編集操作の適用と差分の計画・レベルの計画（プレビューの
 //! プール）→ 予算の確保（`admit_preview`。表示する計画で。プールの外・待たない）→ 表示の経路（`Engine::render_view`：前回の
 //! 表示から変わったタイルだけを描き直し、変わったタイルの一覧を作る。プレビューのプール）→ 確保を戻す（`settle`）。測るのは
 //! この全体（エンジンの中）。NFR-16 の照合は等倍の全体（`render_cached`）のダイジェストで。
@@ -39,19 +39,19 @@ use serde_json::{Value as J, json};
 use super::report::{Record, Verdict};
 use super::{Ctx, clock, load1};
 
-/// エディタ 1 つ：エディタの経路（`EditorPath`）と、実行の場・キャッシュの分の確保。
+/// エディタ 1 つ：エディタの経路（`EditorPath`）と、実行コンテキスト・キャッシュの使用量の確保。
 pub(super) struct Editor<'r> {
     pub rt: &'r EngineRuntime,
     pub ed: EditorPath,
     pub lease: CacheLease,
-    /// 描く間の確保の最大（キャッシュの上限の分 ＋ 見積もりのピーク）。
+    /// 描く間の確保の最大（キャッシュの上限の減少量 ＋ 見積もりのピーク）。
     pub max_lease: u64,
     /// 描く間に要る量の見積もりの最大（描く前にキャッシュが持つ値と入力 ＋ 見積もりのピーク）。NFR-17 で実測と比べる。
     pub max_need: u64,
 }
 
 impl<'r> Editor<'r> {
-    /// 文書を開く：取り置き（min(1 GiB, 予算/2)）を置き、キャッシュの上限をその量にして確保し、段 `level` で最初の表示を
+    /// 文書を開く：予約枠（min(1 GiB, 予算/2)）を置き、キャッシュの上限をその量にして確保し、段 `level` で最初の表示を
     /// する。
     pub fn open(
         rt: &'r EngineRuntime,
@@ -89,7 +89,7 @@ impl<'r> Editor<'r> {
         Ok(editor)
     }
 
-    /// 今の文書を段 `level` で表示する：段の計画（プレビューのプール）→ 確保（表示する計画で。プールの外）→ 表示の経路
+    /// 今の文書を段 `level` で表示する：レベルの計画（プレビューのプール）→ 確保（表示する計画で。プールの外）→ 表示の経路
     /// （プレビューのプール）→ 確保を戻す。
     pub fn render(&mut self, level: u8) -> Result<LevelRender, EngineError> {
         let ed = &mut self.ed;
@@ -108,7 +108,7 @@ impl<'r> Editor<'r> {
         out
     }
 
-    /// 手を当てて（差分の計画まで。プレビューのプール）描く。
+    /// 編集操作を適用して（差分の計画まで。プレビューのプール）描く。
     pub fn step(&mut self, step: Step, level: u8) -> Result<LevelRender, EngineError> {
         let ed = &mut self.ed;
         self.rt.preview(|e| ed.apply(e, step))?;
@@ -118,7 +118,7 @@ impl<'r> Editor<'r> {
 
 impl Drop for Editor<'_> {
     fn drop(&mut self) {
-        // エディタを閉じたら取り置きを外す（外せなくても次に開くときに置き直す）
+        // エディタを閉じたら予約枠を外す（外せなくても次に開くときに置き直す）
         let _ = self.rt.budget().set_reserved(0);
     }
 }
@@ -182,13 +182,13 @@ pub(super) fn check_paths(
                     ));
                 }
                 (Err(e), _) => {
-                    let n = format!("書き出しは照らさない（{e}）");
+                    let n = format!("書き出しは照合しない（{e}）");
                     if !notes.contains(&n) {
                         notes.push(n);
                     }
                 }
                 (_, Err(e)) => {
-                    let n = format!("書き出しは照らさない（{e}）");
+                    let n = format!("書き出しは照合しない（{e}）");
                     if !notes.contains(&n) {
                         notes.push(n);
                     }
@@ -336,7 +336,7 @@ pub(super) fn preview(ctx: &mut Ctx, timed: bool, check: bool) -> Result<(), Str
     Ok(())
 }
 
-/// 描画のノードに 1 つ足して確定する手。
+/// 描画のノードに 1 つ足して確定する編集操作。
 fn append(paint: NodeId, item: serde_json::Value) -> Step {
     Step::Commit(
         Edit::AppendItems {
@@ -348,7 +348,7 @@ fn append(paint: NodeId, item: serde_json::Value) -> Step {
     )
 }
 
-/// 筆を `n` 本足して測る（1 本ごとに確定）。
+/// ブラシを `n` 本足して測る（1 本ごとに確定）。
 #[allow(clippy::too_many_arguments)]
 fn strokes(
     ctx: &mut Ctx,
@@ -391,7 +391,7 @@ fn strokes(
     Ok(())
 }
 
-/// NFR-12：4096² に 0・999・5 万本を描いたあとの筆、筆のあとに最近傍 ×4 が続く文書、全面の塗りつぶし。
+/// NFR-12：4096² に 0・999・5 万本を描いたあとのブラシ、ブラシのあとに最近傍 ×4 が続く文書、全面の塗りつぶし。
 pub(super) fn paint(ctx: &mut Ctx, timed: bool, check: bool) -> Result<(), String> {
     let z = ctx.sizes.clone();
     let canvas = flat_canvas(z.canvas).map_err(|e| e.to_string())?;
@@ -415,7 +415,7 @@ pub(super) fn paint(ctx: &mut Ctx, timed: bool, check: bool) -> Result<(), Strin
                     paint,
                     &format!("stroke-{prior}-{size}px"),
                     &format!(
-                        "筆 1 本（500 点）の確定（{0}²・前の筆 {prior} 本・{size}px）",
+                        "ストローク 1 本（500 点）の確定（{0}²・前のストローク {prior} 本・{size}px）",
                         z.canvas
                     ),
                     threads,
@@ -431,7 +431,10 @@ pub(super) fn paint(ctx: &mut Ctx, timed: bool, check: bool) -> Result<(), Strin
                     ctx,
                     &mut editor,
                     &case,
-                    &format!("筆の文書（{0}²・前の筆 {prior} 本 ＋ 足した筆）", z.canvas),
+                    &format!(
+                        "ブラシの文書（{0}²・前のストローク {prior} 本 ＋ 足したブラシ）",
+                        z.canvas
+                    ),
                     threads,
                 )?;
             }
@@ -452,7 +455,10 @@ pub(super) fn paint(ctx: &mut Ctx, timed: bool, check: bool) -> Result<(), Strin
                     &mut editor,
                     paint,
                     &format!("stroke-nearest4-{side}-{size}px"),
-                    &format!("筆のあとに最近傍 ×4（{side}² → {}²・{size}px）", side * 4),
+                    &format!(
+                        "ブラシのあとに最近傍 ×4（{side}² → {}²・{size}px）",
+                        side * 4
+                    ),
                     threads,
                     side,
                     size,
@@ -466,7 +472,7 @@ pub(super) fn paint(ctx: &mut Ctx, timed: bool, check: bool) -> Result<(), Strin
                     ctx,
                     &mut editor,
                     &case,
-                    &format!("筆のあとに最近傍 ×4 の文書（{side}²）"),
+                    &format!("ブラシのあとに最近傍 ×4 の文書（{side}²）"),
                     threads,
                 )?;
             }
@@ -487,7 +493,7 @@ pub(super) fn paint(ctx: &mut Ctx, timed: bool, check: bool) -> Result<(), Strin
                 (0, 1)
             };
             let c = clock();
-            // 1 手ごとに測らずに取り消して、同じ単色の画像に塗る
+            // 1 操作ごとに測らずに取り消して、同じ単色の画像に塗る
             let stats = measure_prepared(
                 &c,
                 warmup,
@@ -549,7 +555,7 @@ fn textured_rgba8_canvas(side: u32) -> Result<Value, EngineError> {
     .generate()
 }
 
-/// 柔らかい筆 1 本の JSON（`SoftStroke`、硬さ 50%・間隔 15%・流量 60%・不透明度 80%）。
+/// 柔らかいストローク 1 本の JSON（`SoftStroke`、硬さ 50%・間隔 15%・流量 60%・不透明度 80%）。
 fn soft_stroke_item(
     seed: u64,
     points: usize,
@@ -749,7 +755,7 @@ fn retouch_chunk_item(
         .map_err(|e| EngineError::Internal(format!("Retouch JSON 生成に失敗: {e}")))
 }
 
-/// 修復ブラシ 1 回の JSON（5 点スポット／ソース修復。24MP では重ならない格子上に配置し毎手新鮮な領域を修復する）。
+/// 修復ブラシ 1 回の JSON（5 点スポット／ソース修復。24MP では重ならない格子上に配置し編集操作ごとに新しい領域を修復する）。
 fn heal_item(mode: HealMode, size: u16, w: u32, h: u32, i: usize) -> Result<J, EngineError> {
     let wi = i64::from(w);
     let hi = i64::from(h);
@@ -864,7 +870,7 @@ pub(super) fn paint_m23(ctx: &mut Ctx, timed: bool, check: bool) -> Result<(), S
                     case,
                     case,
                     &format!(
-                        "柔らかい筆 1 本（{soft_4k_pts} 点・32px・硬さ 50%・間隔 15%・流量 60%・不透明度 80%・{}²）",
+                        "柔らかいストローク 1 本（{soft_4k_pts} 点・32px・硬さ 50%・間隔 15%・流量 60%・不透明度 80%・{}²）",
                         z.canvas
                     ),
                     threads,
@@ -880,7 +886,7 @@ pub(super) fn paint_m23(ctx: &mut Ctx, timed: bool, check: bool) -> Result<(), S
                     ctx,
                     &mut editor,
                     case,
-                    &format!("柔らかい筆の文書（{}²・32px）", z.canvas),
+                    &format!("柔らかいブラシの文書（{}²・32px）", z.canvas),
                     threads,
                 )?;
             }
@@ -927,7 +933,7 @@ pub(super) fn paint_m23(ctx: &mut Ctx, timed: bool, check: bool) -> Result<(), S
                     case,
                     case,
                     &format!(
-                        "柔らかい筆 1 本（{soft_24m_pts} 点・{soft_24m_size}px・硬さ 50%・間隔 15%・{pw}×{ph} 段 {PHOTO_LEVEL}）"
+                        "柔らかいストローク 1 本（{soft_24m_pts} 点・{soft_24m_size}px・硬さ 50%・間隔 15%・{pw}×{ph} 段 {PHOTO_LEVEL}）"
                     ),
                     threads,
                     stats,
@@ -947,7 +953,7 @@ pub(super) fn paint_m23(ctx: &mut Ctx, timed: bool, check: bool) -> Result<(), S
                     ctx,
                     &mut editor,
                     case,
-                    &format!("柔らかい筆の文書（{pw}×{ph}・{soft_24m_size}px）"),
+                    &format!("柔らかいブラシの文書（{pw}×{ph}・{soft_24m_size}px）"),
                     threads,
                 )?;
             }
@@ -1227,8 +1233,8 @@ mod tests {
         Digest(*blake3::hash(&buf).as_bytes())
     }
 
-    /// M23 段 7（E80）：全 M23 ベンチケース（柔らかい筆 2・グラデーション 3・修正 10・修復 3＝計 18 ケース）が
-    /// 毎手 `apply_appended`（`appended == 1`）・段フォールバックなし・厳密一意な出力画素ダイジェスト
+    /// M23 段 7（E80）：全 M23 ベンチケース（柔らかいブラシ 2・グラデーション 3・修正 10・修復 3＝計 18 ケース）が
+    /// 編集操作ごとに `apply_appended`（`appended == 1`）・段フォールバックなし・厳密一意な出力画素ダイジェスト
     /// （空振り 0 件）であることを常時検証する。
     #[test]
     fn m23_paint_cases_produce_unique_non_noop_digests_and_appended_path() {
@@ -1282,7 +1288,7 @@ mod tests {
             }
         }
 
-        // 3. gradient 3 種（Undo 経由でも毎手 apply_appended・一意ダイジェスト）
+        // 3. gradient 3 種（Undo 経由でも編集操作ごとに apply_appended・一意ダイジェスト）
         for kind in [
             GradientKind::Linear,
             GradientKind::Radial,
@@ -1306,7 +1312,7 @@ mod tests {
             }
         }
 
-        // 4. retouch-chunk 5 種（128² テクスチャ RGBA8・段 0）
+        // 4. retouch-chunk 5 種（128² テクスチャ RGBA8・レベル 0）
         for (slug, _, kind) in retouch_stream_kinds(10, 8) {
             let (g, paint) = paint_doc_v2().unwrap();
             let mut ed = Editor::open(&rt, &g, tex.clone(), Digest([4; 32]), paint, 0).unwrap();

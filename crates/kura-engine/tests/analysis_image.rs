@@ -3,8 +3,8 @@
 //!
 //! - 素朴な参照実装（画像全体を 1 画素ずつ見る。タイルを使わない）との照合：ChaCha8 の乱数の画像 × 9 形式 ×
 //!   大きさ（1×1・タイルの境をまたぐ 255〜257・600×300）、フレームの列（いっぱい・トリムしたもの）。タイルの分け方に
-//!   依らないことも、これで確かめる（スレッド数に依らないことは `analysis_conformance.rs` の E1）。
-//! - 例の値を直接確かめる（ゴールデンに凍結する前の正しさ）。
+//!   依らないことも、これで確認する（スレッド数に依らないことは `analysis_conformance.rs` の E1）。
+//! - 例の値を直接確認する（ゴールデンに凍結する前の正しさ）。
 //! - 合成の検査集：最近傍で拡大したドット絵・切り抜き・JPEG を通したもの・平滑な拡大・1 点の書き足し、
 //!   スプライトシート（試作の 12 種）・不規則な配置。
 //! - 16384² の時間（`#[ignore]`）：`cargo test --release -p kura-engine --test suite analysis_image:: -- --ignored --nocapture`
@@ -316,7 +316,7 @@ fn test_palette() -> Palette {
     }
 }
 
-/// 照らす値の一覧：9 形式 × いろいろな大きさの画像と、フレームの列。
+/// 照合する値の一覧：9 形式 × いろいろな大きさの画像と、フレームの列。
 fn random_values() -> Vec<Value> {
     let mut r = kura_engine::determinism::rng(800);
     let pal = test_palette();
@@ -403,7 +403,7 @@ fn examples_match_the_naive_references() {
     }
 }
 
-/// 例の値を直接確かめる（ゴールデンに凍結する前に）。
+/// 例の値を直接確認する（ゴールデンに凍結する前に）。
 #[test]
 fn example_values_are_right() {
     let gen_ = |g: InputGen| g.generate().unwrap();
@@ -848,13 +848,13 @@ fn sprite_grid_finds_the_prototype_sheets() {
             Some((0, 32, 0)),
         ),
         (
-            "横一列の帯 32 × 8",
+            "横一列のバンド 32 × 8",
             spec(8, 1, 32, 0, 0, 0, clear, 0, vec![]),
             Some((0, 32, 0)),
             None,
         ),
         (
-            "横一列の帯（右端に接する）",
+            "横一列のバンド（右端に接する）",
             spec(8, 1, 32, 0, 0, 0, clear, 3, vec![]),
             Some((0, 32, 0)),
             None,
@@ -927,7 +927,7 @@ fn sprite_grid_finds_the_prototype_sheets() {
     assert_eq!(out.best, None, "{out:?}");
 }
 
-/// 推定した格子は、どれも `split_grid` に渡せる形で、中身はすべてセルの中（16 ビット・Indexed8・グレーの形式でも）。
+/// 推定した格子は、どれも `split_grid` に渡せる形で、内容はすべてセルの中（16 ビット・Indexed8・グレーの形式でも）。
 #[test]
 fn sprite_grid_candidates_cover_all_content_in_every_format() {
     let base = InputGen::SpriteSheet {
@@ -990,7 +990,7 @@ fn sprite_grid_candidates_cover_all_content_in_every_format() {
     assert_eq!((best.cols, best.rows, best.filled), (4, 3, 11));
 }
 
-/// 例の入力の作り方（`Upscale`・`Crop`・`SpriteSheet`）：同じ記述なら同じ値（スレッド数に依らない）、大きさと中身が
+/// 例の入力の作り方（`Upscale`・`Crop`・`SpriteSheet`）：同じ記述なら同じ値（スレッド数に依らない）、大きさと内容が
 /// 記述どおり。
 #[test]
 fn new_input_generators_follow_their_description() {
@@ -1068,7 +1068,7 @@ fn new_input_generators_follow_their_description() {
         panic!()
     };
     assert_eq!((c.px.width(), c.px.height()), (300, 280));
-    // シート：大きさ・地の色・描かないセル・中身はセルの縁の 1 画素の内側
+    // シート：大きさ・地の色・描かないセル・内容はセルの縁の 1 画素の内側
     let Value::Image(s) = gens[2].generate().unwrap() else {
         panic!()
     };
@@ -1089,7 +1089,7 @@ fn new_input_generators_follow_their_description() {
                 let edge = x == x0 || y == y0 || x == x0 + 39 || y == y0 + 29;
                 if at(x, y) != bg {
                     any = true;
-                    assert!(!edge, "セル {n} の縁に中身");
+                    assert!(!edge, "セル {n} の縁に内容");
                 }
             }
         }

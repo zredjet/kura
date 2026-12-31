@@ -1,7 +1,7 @@
-//! Platform の AAC の書き出しの受け口：backend（AudioToolbox の ExtAudioFile。m4a をメモリへ）に PCM をチャンクごとに
+//! Platform の AAC の書き出しのハンドラー：backend（AudioToolbox の ExtAudioFile。m4a をメモリへ）に PCM をチャンクごとに
 //! 渡し、書いた m4a を受け取る。
 //!
-//! 約束（adapter の側。識別子の版に入る）：
+//! 規約（adapter の側。識別子のバージョンに入る）：
 //! - 書くのは AAC-LC の m4a だけ（HE-AAC は書かない）。レート・チャンネルは backend の能力（`supports`）の範囲で、
 //!   チャンネルは 1〜8（並びは [`super::default_channel_mask`] を `ClientChannelLayout` に必ず渡す）。空の音声は書かない。
 //! - 設定：`mode`（`vbrConstrained` 既定・`vbr`・`abr`・`cbr`）、`bitrate`（kbps。既定 256。その形で選べなければ、選べる
@@ -10,9 +10,9 @@
 //! - 入力の NaN は 0、±∞ は ±1 にしてから渡す（Vorbis の書き出しと同じ。有限の値はそのまま）。4,096 フレームずつ渡し、
 //!   合間で中止を見る。
 //! - 出力は backend の申告の長さを [`aac_max_output`]（AAC の 1 フレーム 1 チャンネルの上限 6,144 ビットから決めた
-//!   上限）で確かめてから確保して写し、moov の mvhd・tkhd・mdhd の作成・変更の時刻を 0 にする（[`zero_mp4_times`]。
-//!   箱の大きさは変えない。docs §9.2 の「時刻は書かない」）。タグ・ループ点・マーカーは書かない。
-//! - バイト列は同じ OS なら同じになる見込みだが、約束しない（`reproducible()` は偽）。
+//!   上限）で確認してから確保してコピーし、moov の mvhd・tkhd・mdhd の作成・変更の時刻を 0 にする（[`zero_mp4_times`]。
+//!   ボックスの大きさは変えない。docs §9.2 の「時刻は書かない」）。タグ・ループ点・マーカーは書かない。
+//! - バイト列は同じ OS なら同じになる見込みだが、保証しない（`reproducible()` は偽）。
 
 use std::io::Write;
 
@@ -66,13 +66,13 @@ pub struct AacSettings {
     pub quality: u32,
 }
 
-/// AAC の書き出しの backend（kura-mac の AudioToolbox・テストの偽物）。
+/// AAC の書き出しの backend（kura-mac の AudioToolbox・テストのダミー）。
 pub trait AacBackend: Send + Sync {
     /// 書きかけのもの。`Drop` で 1 度だけ閉じる（書きかけの出力も消える）。
     type Handle: AacHandle;
     /// コーデックの識別子（例 `aac-audiotoolbox-enc/1`）。
     fn id(&self) -> &'static str;
-    /// 環境の記録（OS・AudioToolbox の版）。
+    /// 環境の記録（OS・AudioToolbox のバージョン）。
     fn env(&self) -> Option<CodecEnv> {
         None
     }
@@ -90,11 +90,11 @@ pub trait AacHandle {
     fn write(&mut self, planes: &[&[f32]]) -> Result<(), BackendError>;
     /// 書き終える（エンコーダの残りを出し、m4a を閉じる）。出力の長さを返す。
     fn finish(&mut self, mon: &dyn Monitor) -> Result<u64, BackendError>;
-    /// 出力を `out`（`finish` が返した長さちょうど）に写す。
+    /// 出力を `out`（`finish` が返した長さちょうど）にコピーする。
     fn copy(&mut self, out: &mut [u8]) -> Result<(), BackendError>;
 }
 
-/// AAC の backend を `Encoder` にする adapter（`Tier::Platform`・バイト列の再現を約束しない）。形式は `m4a` だけ。
+/// AAC の backend を `Encoder` にする adapter（`Tier::Platform`・バイト列の再現を保証しない）。形式は `m4a` だけ。
 pub struct PlatformAacEncoder<B> {
     backend: B,
 }
@@ -116,7 +116,7 @@ impl<B: AacBackend> PlatformAacEncoder<B> {
         ))
     }
 
-    /// 設定を読む（範囲・型は `CodecSet::encode_bytes` が `options` で確かめたもの。直接呼ばれたときも断る）。
+    /// 設定を読む（範囲・型は `CodecSet::encode_bytes` が `options` で確認したもの。直接呼ばれたときも拒否する）。
     fn settings(
         &self,
         rate: u32,
@@ -132,7 +132,7 @@ impl<B: AacBackend> PlatformAacEncoder<B> {
             Some(other) => {
                 return Err(Self::invalid(
                     "mode",
-                    format!("知らない mode です（{other}）"),
+                    format!("未知の mode です（{other}）"),
                 ));
             }
         };
@@ -189,9 +189,9 @@ fn default_bitrate(choices: &[u32]) -> Option<u32> {
         .or_else(|| choices.iter().copied().min())
 }
 
-/// 書いた m4a の長さの上限（バイト）：AAC の 1 フレーム（1,024 標本）・1 チャンネルは 6,144 ビット（768 バイト）まで
+/// 書いた m4a の長さの上限（バイト）：AAC の 1 フレーム（1,024 サンプル）・1 チャンネルは 6,144 ビット（768 バイト）まで
 /// （ISO/IEC 14496-3 のバッファの上限）。priming（2,112）と remainder のぶん 4 フレーム、表の 1 フレームあたり 16 バイト、
-/// 入れ物に 1 MiB を足す。
+/// コンテナに 1 MiB を足す。
 pub fn aac_max_output(frames: u64, channels: u16) -> u64 {
     let packets = frames.div_ceil(1_024).saturating_add(4);
     packets
@@ -282,7 +282,7 @@ impl<B: AacBackend> Encoder for PlatformAacEncoder<B> {
                 "m4a には音声だけを書けます".into(),
             ));
         };
-        // 値も流して書く口を通る（実装は 1 つ。シークしない）
+        // 値もストリーミングで書く API を通る（実装は 1 つ。シークしない）
         let mut src = ValueProducer::new(audio);
         self.encode_stream(&mut src, format, opts, &mut NoSeek::new(out), mon)
     }
@@ -292,8 +292,8 @@ impl<B: AacBackend> Encoder for PlatformAacEncoder<B> {
     }
 
     /// 出力はメモリ（backend）にある：2 × `aac_max_output` ＋ 渡す作業列（[`WRITE_FRAMES`] × チャンネル × 4）＋ 1 MiB。
-    /// `finish` のあと、backend の出力（kura-mac の Swift は open で上限まで確保する）と Rust の写し（`copy` の書き先）が同時に
-    /// あるので 2 つ分（M13 段 3 の検証の直し。出力をメモリに持たない形は段 7）。
+    /// `finish` のあと、backend の出力（kura-mac の Swift は open で上限まで確保する）と Rust のコピー（`copy` の書き先）が同時に
+    /// あるので 2 つ分（M13 段 3 の検証後の修正。出力をメモリに持たない形は段 7）。
     fn stream_work_bytes(&self, _format: &str, shape: &Shape, _opts: &serde_json::Value) -> u64 {
         let (channels, frames) = match shape {
             Shape::Audio {
@@ -307,8 +307,8 @@ impl<B: AacBackend> Encoder for PlatformAacEncoder<B> {
             .saturating_add(1 << 20)
     }
 
-    /// handle を開き、窓を [`WRITE_FRAMES`] ずつ（値を書くときと同じ区切り：頭から 4,096 フレームずつ）直して渡す。終わりに
-    /// `finish` → `copy` → 時刻を 0 にして `out` に書く（出力は backend のメモリにある。kura-mac の口は変えない）。
+    /// handle を開き、窓を [`WRITE_FRAMES`] ずつ（値を書くときと同じ区切り：先頭から 4,096 フレームずつ）直して渡す。終わりに
+    /// `finish` → `copy` → 時刻を 0 にして `out` に書く（出力は backend のメモリにある。kura-mac の API は変えない）。
     fn encode_stream(
         &self,
         src: &mut dyn AudioProducer,
@@ -382,18 +382,18 @@ impl<B: AacBackend> Encoder for PlatformAacEncoder<B> {
     }
 }
 
-/// 流れの窓を [`WRITE_FRAMES`] ずつにためて backend に渡す受け手（頭から 4,096 フレームずつの区切りは窓の切り方によらない）。
+/// ストリームの窓を [`WRITE_FRAMES`] ずつにためて backend に渡す受け手（先頭から 4,096 フレームずつの区切りは窓の切り方によらない）。
 struct AacSink<'b, H: AacHandle> {
     id: &'b str,
     h: H,
-    /// 渡す前の作業列（チャンネルごとに [`WRITE_FRAMES`] まで。直した値）。
+    /// 渡す前の作業列（チャンネルごとに [`WRITE_FRAMES`] まで。修正した値）。
     scratch: Vec<Vec<f32>>,
     next: u64,
     frames: u64,
 }
 
 impl<H: AacHandle> AacSink<'_, H> {
-    /// たまった分を渡す（空なら何もしない）。
+    /// たまった部分を渡す（空なら何もしない）。
     fn push(&mut self, mon: &dyn Monitor) -> Result<(), EngineError> {
         if self.scratch.first().is_none_or(Vec::is_empty) {
             return Ok(());
@@ -417,7 +417,7 @@ impl<H: AacHandle> crate::audio::stream::AudioSink for AacSink<'_, H> {
     fn begin(&mut self, info: &crate::audio::stream::StreamInfo) -> Result<(), EngineError> {
         if info.channels != self.scratch.len() {
             return Err(EngineError::Internal(
-                "書く流れのチャンネルの数が違います".into(),
+                "書くストリームのチャンネルの数が違います".into(),
             ));
         }
         Ok(())
@@ -431,7 +431,7 @@ impl<H: AacHandle> crate::audio::stream::AudioSink for AacSink<'_, H> {
     ) -> Result<(), EngineError> {
         if start != self.next || planes.len() != self.scratch.len() {
             return Err(EngineError::Internal(format!(
-                "書く流れの窓が続いていません（{start} から。次は {}）",
+                "書くストリームの窓が続いていません（{start} から。次は {}）",
                 self.next
             )));
         }
@@ -457,7 +457,7 @@ impl<H: AacHandle> crate::audio::stream::AudioSink for AacSink<'_, H> {
     }
 }
 
-/// 渡す標本を直す：NaN は 0、±∞ は ±1、有限の値はそのまま。
+/// 渡すサンプルを修正する：NaN は 0、±∞ は ±1、有限の値はそのまま。
 fn sanitize(s: f32) -> f32 {
     if s.is_nan() {
         0.0
@@ -468,15 +468,15 @@ fn sanitize(s: f32) -> f32 {
     }
 }
 
-/// ISO BMFF の箱 1 つ（中身の始まり・終わり・種類）。
+/// ISO BMFF のボックス 1 つ（内容の始まり・終わり・種類）。
 pub(crate) struct Mp4Box {
     pub(crate) body: usize,
     pub(crate) end: usize,
     pub(crate) kind: [u8; 4],
 }
 
-/// `buf[start..end]` に並ぶ箱を読む（大きさ 0 は終わりまで、1 は 64 ビットの大きさ）。外にはみ出す・8 バイトより小さい
-/// 箱は壊れた形。各箱は 8 バイト以上なので、ループは必ず進む。
+/// `buf[start..end]` に並ぶボックスを読む（大きさ 0 は終わりまで、1 は 64 ビットの大きさ）。外にはみ出す・8 バイトより小さい
+/// ボックスは壊れた形。各ボックスは 8 バイト以上なので、ループは必ず進む。
 pub(crate) fn boxes(buf: &[u8], start: usize, end: usize) -> Result<Vec<Mp4Box>, String> {
     let mut out = Vec::new();
     let mut pos = start;
@@ -484,7 +484,7 @@ pub(crate) fn boxes(buf: &[u8], start: usize, end: usize) -> Result<Vec<Mp4Box>,
         let head = buf
             .get(pos..pos.checked_add(8).ok_or("位置があふれます")?)
             .filter(|_| end - pos >= 8)
-            .ok_or_else(|| format!("{pos} の箱の頭が切れています"))?;
+            .ok_or_else(|| format!("{pos} のボックスのヘッダが切れています"))?;
         let size32 = u32::from_be_bytes([head[0], head[1], head[2], head[3]]);
         let kind = [head[4], head[5], head[6], head[7]];
         let (size, header) = match size32 {
@@ -493,17 +493,19 @@ pub(crate) fn boxes(buf: &[u8], start: usize, end: usize) -> Result<Vec<Mp4Box>,
                 let large = buf
                     .get(pos + 8..pos + 16)
                     .filter(|_| end - pos >= 16)
-                    .ok_or_else(|| format!("{pos} の箱の 64 ビットの大きさが切れています"))?;
+                    .ok_or_else(|| format!("{pos} のボックスの 64 ビットの大きさが切れています"))?;
                 let mut b = [0u8; 8];
                 b.copy_from_slice(large);
                 let size = usize::try_from(u64::from_be_bytes(b))
-                    .map_err(|_| format!("{pos} の箱が大きすぎます"))?;
+                    .map_err(|_| format!("{pos} のボックスが大きすぎます"))?;
                 (size, 16usize)
             }
             n => (n as usize, 8usize),
         };
         if size < header || size > end - pos {
-            return Err(format!("{pos} の箱の大きさ {size} が範囲に合いません"));
+            return Err(format!(
+                "{pos} のボックスの大きさ {size} が範囲に合いません"
+            ));
         }
         out.push(Mp4Box {
             body: pos + header,
@@ -515,13 +517,15 @@ pub(crate) fn boxes(buf: &[u8], start: usize, end: usize) -> Result<Vec<Mp4Box>,
     Ok(out)
 }
 
-/// フルボックス（版・旗のあとに作成・変更の時刻）の時刻を 0 にする。版 0 は 32 ビット × 2、版 1 は 64 ビット × 2。
+/// フルボックス（バージョン・フラグのあとに作成・変更の時刻）の時刻を 0 にする。バージョン 0 は 32 ビット × 2、バージョン 1 は 64 ビット × 2。
 fn zero_full_box_times(buf: &mut [u8], b: &Mp4Box) -> Result<(), String> {
-    let version = *buf.get(b.body).ok_or("フルボックスの版がありません")?;
+    let version = *buf
+        .get(b.body)
+        .ok_or("フルボックスのバージョンがありません")?;
     let width = match version {
         0 => 8,
         1 => 16,
-        v => return Err(format!("知らない版です（{v}）")),
+        v => return Err(format!("未対応のバージョンです（{v}）")),
     };
     let start = b.body + 4;
     let end = start + width;
@@ -532,8 +536,8 @@ fn zero_full_box_times(buf: &mut [u8], b: &Mp4Box) -> Result<(), String> {
     Ok(())
 }
 
-/// m4a（ISO BMFF）の moov の mvhd、moov/trak の tkhd、moov/trak/mdia の mdhd の作成・変更の時刻を 0 にする（箱の大きさは
-/// 変えない。docs §9.2 の「時刻は書かない」）。書き換えた箱の数を返す。moov か mvhd がない・箱の形が壊れていれば `Err`。
+/// m4a（ISO BMFF）の moov の mvhd、moov/trak の tkhd、moov/trak/mdia の mdhd の作成・変更の時刻を 0 にする（ボックスの大きさは
+/// 変えない。docs §9.2 の「時刻は書かない」）。書き換えたボックスの数を返す。moov か mvhd がない・ボックスの形が壊れていれば `Err`。
 /// 入れ子は 3 段だけ見る（再帰しない）。
 pub fn zero_mp4_times(buf: &mut [u8]) -> Result<usize, String> {
     let mut n = 0usize;
@@ -609,7 +613,7 @@ mod tests {
         set
     }
 
-    /// 書いた m4a：PCM は直してから 4,096 フレームずつ渡り、時刻は 0 になり、記録は Platform・R2 なし・環境つき。
+    /// 書いた m4a：PCM は修正してから 4,096 フレームずつ渡り、時刻は 0 になり、記録は Platform・R2 なし・環境つき。
     #[test]
     fn writes_m4a_with_zeroed_times() {
         let b = FakeAacBackend::new();
@@ -643,7 +647,7 @@ mod tests {
                 quality: 127,
             }
         );
-        // 時刻は 0（偽の backend は 0 でない時刻を書く）
+        // 時刻は 0（ダミーの backend は 0 でない時刻を書く）
         let mut again = bytes.clone();
         assert_eq!(zero_mp4_times(&mut again), Ok(3));
         assert_eq!(again, bytes);
@@ -659,7 +663,7 @@ mod tests {
         assert_eq!(json["env"]["tool"], "fake");
     }
 
-    /// 設定：既定・明示した値・選べないビットレート・知らない値。
+    /// 設定：既定・明示した値・選べないビットレート・未知の値。
     #[test]
     fn options_are_checked_against_the_backend() {
         let b = FakeAacBackend::new();
@@ -807,8 +811,8 @@ mod tests {
         }
     }
 
-    /// E43（M13 段 3）：流して書いた m4a は、値を書いたものとバイト列・記録・値のダイジェストが同じ。窓の切り方によらず、
-    /// backend には頭から 4,096 フレームずつ渡る。
+    /// E43（M13 段 3）：ストリーミングで書いた m4a は、値を書いたものとバイト列・記録・値のダイジェストが同じ。窓の切り方によらず、
+    /// backend には先頭から 4,096 フレームずつ渡る。
     #[test]
     fn streamed_m4a_equals_encode() {
         let set = set_with(FakeAacBackend::new());
@@ -909,7 +913,7 @@ mod tests {
         assert_eq!(aac_max_output(u64::MAX, u16::MAX), u64::MAX);
     }
 
-    /// 時刻の書き換え：版 0・1、64 ビットの大きさ、終わりまでの大きさ 0、複数の trak。ほかのバイトは変えない。
+    /// 時刻の書き換え：バージョン 0・1、64 ビットの大きさ、終わりまでの大きさ 0、複数の trak。ほかのバイトは変えない。
     #[test]
     fn zero_times_in_handmade_boxes() {
         let m4a = fake_m4a(b"payload", 0xAABB_CCDD);
@@ -923,13 +927,13 @@ mod tests {
         assert!(zero_mp4_times(&mut Vec::new()).is_err());
         assert!(zero_mp4_times(&mut b"\0\0\0\x04moov".to_vec()).is_err());
         let mut v2 = m4a.clone();
-        // mvhd の版を 2 にする
+        // mvhd のバージョンを 2 にする
         let at = v2.windows(4).position(|w| w == b"mvhd").unwrap() + 4;
         v2[at] = 2;
         assert!(zero_mp4_times(&mut v2).is_err());
     }
 
-    /// 壊れた入力（ChaCha8 で切る・書き換える）でも落ちず、Ok なら箱の大きさの欄は変えていない。
+    /// 壊れた入力（ChaCha8 で切る・書き換える）でも落ちず、Ok ならボックスの大きさの欄は変えていない。
     #[test]
     fn broken_boxes_never_panic() {
         let base = fake_m4a(&[7u8; 300], 0x1234_5678);

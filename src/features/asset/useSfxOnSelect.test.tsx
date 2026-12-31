@@ -96,7 +96,7 @@ describe('useSfxOnSelect（効果音の即再生。決定 13）', () => {
     expect(fake.sfx.play).toHaveBeenCalledWith('h1');
   });
 
-  it('鳴らしてから 15 秒、何も鳴らさなければ文脈を閉じる（試聴をしない使い方でも開いたままにしない）', () => {
+  it('鳴らしてから 15 秒、何も鳴らさなければコンテキストを閉じる（試聴をしない使い方でも開いたままにしない）', () => {
     vi.useFakeTimers();
     try {
       const { unmount } = renderHook(() => useSfxOnSelect());
@@ -134,7 +134,7 @@ describe('useSfxOnSelect（効果音の即再生。決定 13）', () => {
     expect(useAuditionStore.getState().status).toBe('idle');
   });
 
-  it('画面を離れたら音を止めて文脈を閉じ、もう選択を見ない', () => {
+  it('画面を離れたら音を止めてコンテキストを閉じ、もう選択を見ない', () => {
     const { unmount } = renderHook(() => useSfxOnSelect());
     unmount();
     expect(fake.pool.closeAll).toHaveBeenCalled();

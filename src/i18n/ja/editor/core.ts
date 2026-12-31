@@ -67,7 +67,7 @@ export const editorCore = {
     outWhite: '出力の白',
   },
   colorBalance: {
-    band: '明るさの帯',
+    band: '明るさの範囲',
     bands: { shadows: 'シャドウ', midtones: '中間調', highlights: 'ハイライト' } as Record<
       string,
       string
@@ -117,7 +117,7 @@ export const editorCore = {
     searchLabel: 'プリセットを探す',
     empty: '画像のプリセット（レシピ）はまだありません',
     noMatch: '一致するプリセットはありません',
-    hint: '選んだ操作の直後に 1 手で足します（⌘Z でまとめて戻せます）',
+    hint: '選んだ操作の直後に 1 回の操作で追加します（⌘Z でまとめて戻せます）',
     saveCurrent: '今の調整・効果をプリセットとして保存…',
   },
   // ===== 右パネル（M12 の段 5b） =====
@@ -158,8 +158,8 @@ export const editorCore = {
     `R ${r}% G ${g}% B ${b}% 定数 ${constant}%`,
   colorCount: (n: string) => `${n} 色`,
   laterPaint: '後ろの描画の位置はそのままです',
-  legacyOp: 'この操作は古い版で作られています。設定は変えられません',
-  unknownOp: 'この版の Kura が知らない操作です',
+  legacyOp: 'この操作は古いバージョンで作られています。設定は変えられません',
+  unknownOp: 'このバージョンの Kura が未対応の操作です',
   none: 'なし',
   specifyParam: (label: string) => `${label}を指定する`,
   transparent: '透明',
@@ -209,19 +209,19 @@ export const editorCore = {
       : 'この画像の色空間は未対応のため、sRGB として表示しています（元の色空間は保存時に保たれます）',
   /** 指摘の種類（bindings の `IssueCode`）。 */
   issues: {
-    badGraph: '文書の形が正しくありません',
-    unknownOp: '知らない操作です',
-    unknownVersion: '操作の版が読めません',
-    schemaTooNew: '新しい版の Kura で作られた文書です',
+    badGraph: '文書の構造が正しくありません',
+    unknownOp: '未対応の操作です',
+    unknownVersion: '操作のバージョンが読めません',
+    schemaTooNew: '新しいバージョンの Kura で作られた文書です',
     badParams: '設定が読めません',
     outOfRange: '範囲の外です',
     badInput: 'この入力には使えません',
     tooLarge: '大きすぎます',
     metadataDropped: 'メタデータの一部を書き出せません',
     colorSpaceAssumed: 'sRGB の伝達関数とみなして計算しました',
-    loudnessUnmeasurable: 'ラウドネスを計れないので、そろえませんでした',
-    gainLimited: 'ピークの上限に当たるので、利得を抑えました',
-    nonFiniteSamples: 'NaN・∞ の標本を 0 として処理し、その位置は元の値のまま出しました',
+    loudnessUnmeasurable: 'ラウドネスを計測できないので、そろえませんでした',
+    gainLimited: 'ピークの上限に達するので、利得を抑えました',
+    nonFiniteSamples: 'NaN・∞ のサンプルを 0 として処理し、その位置は元の値のまま出しました',
     bandDropped: 'イコライザのバンドを外しました',
     frequencyClamped: 'イコライザのバンドの周波数をナイキストの手前に止めました',
     midSideIgnored: 'M・S の処理はステレオだけなので、M・S を使わずに処理しました',
@@ -269,23 +269,23 @@ export const editorCore = {
   saveMore: '保存のほかの操作',
   saveAs: '別名で保存…',
   revert: '元に戻す…',
-  versions: '版の一覧…',
+  versions: 'バージョンの一覧…',
   parkedHint: 'メモリが空くのを待っているときは、エディタを閉じると進みます',
   savedAs: (title: string) => `「${title}」として保存しました`,
-  unchanged: '中身が変わらないので、版だけを足しました',
+  unchanged: '内容が変わらないので、バージョンだけを追加しました',
   reverted: '戻しました',
   savedClosed: (title: string) => `「${title}」を保存しました`,
   saveFailedClosed: (title: string, reason: string) =>
     reason ? `「${title}」を保存できませんでした：${reason}` : `「${title}」を保存できませんでした`,
   assetSettingsCheck:
-    '大きさが変わりました。格子などの素材の設定が新しい大きさに合っているか確かめてください',
+    '大きさが変わりました。格子などの素材の設定が新しい大きさに合っているか確認してください',
   assetSettingsCheckTransform:
-    '変形で座標が変わりました。格子やピボットなどの素材の設定が合っているか確かめてください',
+    '変形で座標が変わりました。格子やピボットなどの素材の設定が合っているか確認してください',
   selectionTransformName: '選択部分の変形',
   existing: (role: string) =>
-    `同じ中身のアイテム（${role}）がすでにあるので、新しいアイテムは作りませんでした`,
-  existingSelf: 'このアイテムと同じ中身なので、新しいアイテムは作りませんでした',
-  existingRoles: { current: '今の中身', original: '元', past: '過去の版' } as Record<
+    `同じ内容のアイテム（${role}）がすでにあるので、新しいアイテムは作りませんでした`,
+  existingSelf: 'このアイテムと同じ内容なので、新しいアイテムは作りませんでした',
+  existingRoles: { current: '今の内容', original: '元', past: '過去のバージョン' } as Record<
     string,
     string
   >,
@@ -297,10 +297,10 @@ export const editorCore = {
   /** 保存できなかった理由（ジョブ・IPC の code）。 */
   saveFailures: {
     Conflict:
-      '開いたあとに別の保存でこのアイテムが変わったか、出力がほかのアイテムの今と同じ中身になりました。エディタを開き直してから、もう一度保存してください。',
+      '開いたあとに別の保存でこのアイテムが変わったか、出力がほかのアイテムの今と同じ内容になりました。エディタを開き直してから、もう一度保存してください。',
     Busy: '前の保存が終わるまで待ってください。',
     Mismatch:
-      '途中の版を作り直した結果が記録と合わないため、何も変えずにやめました（元のファイルを読むしくみが変わった可能性があります）。',
+      '途中のバージョンを作り直した結果が記録と合わないため、何も変えずにやめました（元のファイルを読むしくみが変わった可能性があります）。',
     TooLarge: '大きすぎて、使えるメモリの中で保存できません。',
     Unsupported: 'この形式には書けません。出力の形式を変えてください。',
     Invalid: 'この編集は保存できません。',
@@ -308,17 +308,17 @@ export const editorCore = {
     FormatUnavailable: 'この環境ではこの形式に書けません。出力の形式を変えてください。',
   } as Record<string, string>,
   revertConflictHint:
-    '別名で保存して作ったアイテムを元に戻すと、元にしたアイテムをまだ編集していなければ、その今と同じ中身になるため戻せません（同じ中身のアイテムは 1 つだけ）。元にしたアイテムを使ってください。',
+    '別名で保存して作ったアイテムを元に戻すと、元にしたアイテムをまだ編集していなければ、その今と同じ内容になるため戻せません（同じ内容のアイテムは 1 つだけ）。元にしたアイテムを使ってください。',
   ok: 'OK',
-  // ===== 形式を選ぶシート（保存が FormatUnavailable で断られたとき。画像と音声で共通。M13） =====
+  // ===== 形式を選ぶシート（保存が FormatUnavailable で拒否されたとき。画像と音声で共通。M13） =====
   formatUnavailableTitle: (fmt: string) => `${fmt} では保存できません`,
   formatUnavailableTitleAny: 'この形式では保存できません',
-  /** 書き手の道具（ffmpeg）がない（MP3。Rust の `missingTool`）。 */
+  /** ライターのツール（ffmpeg）がない（MP3。Rust の `missingTool`）。 */
   formatUnavailableBody: (fmt: string) =>
     `ffmpeg が見つからないので ${fmt} に書けません。保存する形式を選んでください（設定の外部ツールで ffmpeg を指定すると ${fmt} で保存できます）`,
   formatUnavailableBodyOther: (fmt: string) =>
     `この環境では ${fmt} に書けません。保存する形式を選んでください`,
-  /** 書き手はあるが、今の音声の出力の形（サンプルレート・チャンネル数など）をその形式で書けない（96 kHz の MP3 など）。 */
+  /** ライターはあるが、今の音声の出力の形（サンプルレート・チャンネル数など）をその形式で書けない（96 kHz の MP3 など）。 */
   formatUnavailableBodyShape: (fmt: string) =>
     `今の出力（サンプルレート・チャンネル数など）は ${fmt} では書けません。保存する形式を選んでください`,
   formatUnavailableBodyAny: 'この環境ではこの形式に書けません。保存する形式を選んでください',
@@ -335,27 +335,27 @@ export const editorCore = {
   saveAsDefault: (title: string) => `${title} のコピー`,
   saveAsFile: (name: string) => `ファイル名：${name}`,
   saveAsNote:
-    '新しいアイテムを作ります。タグ・フォルダ・評価・メモを写し、ユニット・プレイリスト・再生の記録は写しません。',
+    '新しいアイテムを作ります。タグ・フォルダ・評価・メモをコピーし、ユニット・プレイリスト・再生の記録はコピーしません。',
   saveAsBadName: '名前に「/」は使えません',
   revertTitle: '元に戻す',
   revertMessage:
-    '最初に取り込んだときの中身に戻します。今の中身は版として残るので、版の一覧から戻せます。',
+    '最初に取り込んだときの内容に戻します。今の内容はバージョンとして残るので、バージョンの一覧から戻せます。',
   revertUnsaved: '保存していない編集は捨てます。',
   revertConfirm: '元に戻す',
-  versionsTitle: '版の一覧',
+  versionsTitle: 'バージョンの一覧',
   versionsLoading: '読んでいます…',
   versionsEmpty: 'まだ保存していません',
   versionsHint:
-    '途中の版は実ファイルを持たないことがあるので、絵は出しません。戻すと文書から作り直します。',
-  versionName: (n: string) => `版 ${n}`,
+    '途中のバージョンは実ファイルを持たないことがあるので、画像は表示しません。戻すと文書から作り直します。',
+  versionName: (n: string) => `バージョン ${n}`,
   versionKinds: { original: '元', edit: '保存', revert: '戻した' } as Record<string, string>,
-  versionRevertTo: (n: string) => `版 ${n} に戻した`,
+  versionRevertTo: (n: string) => `バージョン ${n} に戻した`,
   versionCurrent: '今',
   versionKept: '照合が合わずに残したファイル',
-  versionRestore: 'この版に戻す',
-  versionRestoreTitle: (n: string) => `版 ${n} に戻す`,
+  versionRestore: 'このバージョンに戻す',
+  versionRestoreTitle: (n: string) => `バージョン ${n} に戻す`,
   versionRestoreMessage: (n: string) =>
-    `版 ${n} の中身に戻します。今の中身は版として残ります。保存していない編集は捨てます。`,
+    `バージョン ${n} の内容に戻します。今の内容はバージョンとして残ります。保存していない編集は捨てます。`,
   draftTitle: '前回の編集の下書きがあります',
   draftMessage: (when: string) => `${when} に、保存していない編集を下書きに残しています。`,
   draftHistory: '下書きから開いても、取り消しの履歴は戻りません。',

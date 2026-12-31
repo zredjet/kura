@@ -62,7 +62,7 @@ fn crop_tile(
     }
 }
 
-/// 入力の画像（矩形が画像の外なら断る）。
+/// 入力の画像（矩形が画像の外なら拒否する）。
 fn checked_input<'a>(p: &CropParams, inputs: &[&'a Value]) -> Result<&'a Image, EngineError> {
     let Value::Image(img) = inputs[0] else {
         return Err(EngineError::Internal(
@@ -127,7 +127,7 @@ impl Op for Crop {
         if r.w == 0 || r.h == 0 || r.x < 0 || r.y < 0 {
             return Err(out_of_range());
         }
-        // 大きさが決まっていれば、ここで範囲を確かめる（決まっていなければ実行のときに確かめる）
+        // 大きさが決まっていれば、ここで範囲を確認する（決まっていなければ実行のときに確認する）
         if let (Some(w), Some(h)) = (w.exact(), h.exact())
             && (r.right() as u64 > w || r.bottom() as u64 > h)
         {
@@ -230,7 +230,7 @@ impl Op for Crop {
         ]
     }
 
-    // 段 10：範囲（平行移動の逆写し）と範囲の描画
+    // 段 10：範囲（平行移動の逆写像）と範囲の描画
     const REGION: bool = true;
 
     fn reach(p: &CropParams, inputs: &[Shape]) -> Reach {
@@ -257,7 +257,7 @@ impl Op for Crop {
         Some(crop_region(p, inputs, tiles, base, cx))
     }
 
-    // 段 10：プレビューの段（矩形を床・天井で縮め、段の入力に収める）
+    // 段 10：プレビューのレベル（矩形を床・天井で縮め、段の入力に収める）
     fn preview(_p: &CropParams) -> Preview {
         Preview::Scaled
     }

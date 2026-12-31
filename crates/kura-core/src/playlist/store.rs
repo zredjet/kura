@@ -741,7 +741,7 @@ pub fn default_image_ms() -> i64 {
     DEFAULT_IMAGE_DURATION_MS
 }
 
-// ===== 画面に出す中身 =====
+// ===== 画面に出す内容 =====
 
 /// エントリ 1 行の表示用の情報（ユニット単位の一覧、スマートの「今回の並び」）。
 #[derive(Debug, Clone, PartialEq)]
@@ -759,7 +759,7 @@ pub struct EntryRow {
     pub kind_counts: KindCounts,
 }
 
-/// プレイリストの中身：エントリごとの行（空になったものも含む）。
+/// プレイリストの内容：エントリごとの行（空になったものも含む）。
 pub fn contents(conn: &Connection, id: i64) -> Result<Vec<EntryRow>> {
     let playlist = get(conn, id)?;
     let snap = load_snapshot(conn, id)?;

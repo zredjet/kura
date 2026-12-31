@@ -43,12 +43,12 @@ pub struct AppState {
     support: RwLock<Option<PlaybackSupport>>,
     /// アプリが開いたログイン用の Chrome（DevTools でつないでいる。ADR-111）。
     login: Arc<Mutex<Option<LoginBrowser>>>,
-    /// エンジンの部品を作る口。ライブラリを開くたびに渡し、ライブラリごとの部品を作らせる。
+    /// エンジンの部品を作る API。ライブラリを開くたびに渡し、ライブラリごとの部品を作らせる。
     engine: Arc<dyn EngineFactory>,
     /// Core ML モデルの管理主体（`<app_support>/models`、M32b-1）。
     ml_models: Arc<MlModelManager>,
-    /// ライブラリを開く・作る・戻すのを 1 つずつにする鍵（同じライブラリを並んで開くと、新しい版にする前のバックアップが
-    /// ぶつかって両方失敗する。起動の restore と開く操作が重なっても、2 回目は当て終えた版を開く）。
+    /// ライブラリを開く・作る・戻すのを 1 つずつにするキー（同じライブラリを並んで開くと、新しいバージョンにする前のバックアップが
+    /// ぶつかって両方失敗する。起動の restore と開く操作が重なっても、2 回目は適用し終えたバージョンを開く）。
     opening: Mutex<()>,
 }
 
@@ -62,7 +62,7 @@ impl AppState {
         Self::with_engine_and_models(config_path, engine, ml_models)
     }
 
-    /// 設定ファイルの場所と、エンジンの部品を作る口から作る（テスト用）。
+    /// 設定ファイルの場所と、エンジンの部品を作る API から作る（テスト用）。
     #[cfg(test)]
     pub fn with_engine(config_path: PathBuf, engine: Arc<dyn EngineFactory>) -> Self {
         let ml_models = Self::build_ml_models(&config_path);
@@ -122,14 +122,14 @@ impl AppState {
         self.ml_models.cancel_all();
     }
 
-    /// ライブラリを開く・作る・戻す間持つ鍵（[`AppState::replace_session`] は自分で取る。restore のように「開いているか」を
-    /// 確かめてから開くときは、これを持ったまま [`AppState::replace_session_locked`] を呼ぶ）。
+    /// ライブラリを開く・作る・戻す間持つキー（[`AppState::replace_session`] は自分で取る。restore のように「開いているか」を
+    /// 確認してから開くときは、これを持ったまま [`AppState::replace_session_locked`] を呼ぶ）。
     pub fn opening(&self) -> MutexGuard<'_, ()> {
         self.opening.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// ライブラリを開く・作るときに渡すもの：メディアの実装（macOS と ffmpeg）、エンジンの部品を作る口、DB を新しい版に
-    /// するときの空きの確かめ（kura-mac の `volume_capacity`）とイベント `library://upgrade`。
+    /// ライブラリを開く・作るときに渡すもの：メディアの実装（macOS と ffmpeg）、エンジンの部品を作る API、DB を新しいバージョンに
+    /// するときの空きの確認（kura-mac の `volume_capacity`）とイベント `library://upgrade`。
     pub fn services(&self, app: &tauri::AppHandle) -> Services {
         Services::new(kura_mac::media_backend())
             .with_engine(self.engine.clone())
@@ -224,7 +224,7 @@ impl AppState {
     }
 
     /// 指定ライブラリを最近開いた一覧から外して保存し、更新後の一覧を返す。
-    /// 不在パスを削除する場合はアクティブ判定にかかわらず `last_library` もクリアし、変化がなければ保存を飛ばす。
+    /// 不在パスを削除する場合はアクティブ判定にかかわらず `last_library` もクリアし、変化がなければ保存をスキップする。
     pub fn remove_recent_library(&self, path: &Path) -> Result<Vec<RecentLibraryDto>, AppError> {
         let normalized = config::normalize_recent_path(path);
         let exists = is_library(path) || is_library(&normalized);
@@ -283,7 +283,7 @@ impl AppState {
     }
 
     /// ライブラリを開く（作る）。前のライブラリは閉じ、`remember` なら場所を「前回のライブラリ」として保存する。開く・作る・
-    /// 戻すは 1 つずつ（[`AppState::opening`] の鍵）。別のライブラリへ切り替えるときは、前のライブラリを閉じる前に開く先の
+    /// 戻すは 1 つずつ（[`AppState::opening`] のキー）。別のライブラリへ切り替えるときは、前のライブラリを閉じる前に開く先の
     /// ロックを取り、ほかのアプリが開いていれば前のライブラリを残したまま `LibraryInUse` を返す（M12）。
     pub fn replace_session(
         &self,
@@ -296,7 +296,7 @@ impl AppState {
         self.replace_session_locked(target, make_sink, services, remember)
     }
 
-    /// [`AppState::replace_session`] の、鍵（[`AppState::opening`]）を持っている呼び手のためのもの。
+    /// [`AppState::replace_session`] の、キー（[`AppState::opening`]）を持っている呼び出し側のためのもの。
     pub fn replace_session_locked(
         &self,
         target: LibraryTarget<'_>,
@@ -306,7 +306,7 @@ impl AppState {
     ) -> Result<(u64, Arc<LibrarySession>), AppError> {
         let (session_id, session) = match target {
             LibraryTarget::Open(path) => {
-                // 閉じる前に取る（取れなければ、前のライブラリを閉じずに断る）
+                // 閉じる前に取る（取れなければ、前のライブラリを閉じずに拒否する）
                 let lock = self.lock_before_switching(path)?;
                 self.close();
                 let session_id = self.next_session_id.fetch_add(1, Ordering::Relaxed);
@@ -381,7 +381,7 @@ impl AppState {
             .unwrap_or_default()
     }
 
-    /// ダウンロードの設定を変えて保存する（規則は確かめてから）。
+    /// ダウンロードの設定を変えて保存する（規則は確認してから）。
     pub fn set_download_prefs(&self, prefs: DownloadPrefs) -> Result<DownloadPrefs, AppError> {
         for rule in &prefs.rules {
             kura_core::download::validate_rule(rule)?;
@@ -410,7 +410,7 @@ impl AppState {
             c.tools.clone()
         })?;
         kura_core::tools::set_overrides(tools);
-        // 開いているライブラリのエンジンのコーデックの組を、次に使うときに作り直す（ffmpeg を探し直す）
+        // 開いているライブラリのエンジンのコーデックセットを、次に使うときに作り直す（ffmpeg を探し直す）
         if let Some(session) = self.current() {
             session.reload_tools();
         }
@@ -422,7 +422,7 @@ impl AppState {
         self.update_config_if_changed(|c| (true, change(c)))
     }
 
-    /// 変更があったときだけディスクへ保存し、成功時のみメモリへ確定する（no-op 時は保存を飛ばす）。
+    /// 変更があったときだけディスクへ保存し、成功時のみメモリへ確定する（no-op 時は保存をスキップする）。
     fn update_config_if_changed<T>(
         &self,
         change: impl FnOnce(&mut AppConfig) -> (bool, T),
@@ -443,7 +443,7 @@ impl AppState {
 
     /// 別のライブラリへ切り替える前に、開く先 `path` のライブラリのロックを取る（取れなければ `LibraryInUse` などで、前の
     /// ライブラリはそのまま）。何も開いていないとき（開く処理が取る）、開いているのと同じライブラリのとき（場所の書き方が
-    /// 違っても。閉じれば自分のロックが外れる）、ライブラリでない場所（開く処理が NotFound で断る。ロックファイルを作らない）は
+    /// 違っても。閉じれば自分のロックが外れる）、ライブラリでない場所（開く処理が NotFound で拒否する。ロックファイルを作らない）は
     /// 取らずに None。
     fn lock_before_switching(&self, path: &Path) -> Result<Option<LibraryLock>, AppError> {
         let Some(current) = self.current() else {
@@ -480,12 +480,12 @@ impl AppState {
     }
 }
 
-/// DB を新しい版にする知らせを、イベント `library://upgrade` にしてフロントへ送る。
+/// DB を新しいバージョンにする通知を、イベント `library://upgrade` にしてフロントへ送る。
 pub fn upgrade_notify(app: tauri::AppHandle) -> Arc<UpgradeNotifyFn> {
     Arc::new(move |event: &UpgradeEvent| {
         let payload = crate::dto::LibraryUpgradeEvent::from(event);
         if let Err(err) = tauri_specta::Event::emit(&payload, &app) {
-            tracing::warn!(%err, "ライブラリの更新の知らせを送れませんでした");
+            tracing::warn!(%err, "ライブラリの更新の通知を送れませんでした");
         }
     })
 }
@@ -509,7 +509,7 @@ mod tests {
 
     use super::*;
 
-    /// コーデックの組を作った回数を数える偽のファクトリ。
+    /// コーデックセットを作った回数を数えるダミーのファクトリ。
     #[derive(Default)]
     struct Counting(AtomicUsize);
 
@@ -527,7 +527,7 @@ mod tests {
         }
     }
 
-    /// 1 つ前の版（最後のマイグレーション 0023 を当てる前）のライブラリを作る（マイグレーションを足したら、ここで取り消すものも
+    /// 1 つ前のバージョン（最後のマイグレーション 0023 を適用する前）のライブラリを作る（マイグレーションを足したら、ここで取り消すものも
     /// 最後のものに替える）。
     fn library_before_last_migration(root: &Path) {
         let library = kura_core::library::Library::create(root).unwrap();
@@ -561,8 +561,8 @@ mod tests {
             .unwrap();
     }
 
-    /// 同じライブラリを並んで開いても（起動の restore と開く操作が重なるなど）、開く・作る・戻すは 1 つの鍵で順に行うので、
-    /// 新しい版にするのと、その前のバックアップは 1 回だけ（2 回目は当て終えた版を開く）。
+    /// 同じライブラリを並んで開いても（起動の restore と開く操作が重なるなど）、開く・作る・戻すは 1 つのキーで順に行うので、
+    /// 新しいバージョンにするのと、その前のバックアップは 1 回だけ（2 回目は適用し終えたバージョンを開く）。
     #[test]
     fn opening_the_same_library_in_parallel_upgrades_once() {
         let dir = tempfile::tempdir().unwrap();
@@ -609,13 +609,13 @@ mod tests {
         assert_eq!(
             events.lock().unwrap().as_slice(),
             ["started", "finished"],
-            "新しい版にするのは 1 回だけ"
+            "新しいバージョンにするのは 1 回だけ"
         );
         assert_eq!(upgraded.iter().filter(|u| **u).count(), 1);
         state.close();
     }
 
-    /// 外部ツールの場所を変えると（tools_set_path）、開いているライブラリのエンジンのコーデックの組を作り直す。
+    /// 外部ツールの場所を変えると（tools_set_path）、開いているライブラリのエンジンのコーデックセットを作り直す。
     #[test]
     fn setting_a_tool_path_rebuilds_the_engine_codecs() {
         let dir = tempfile::tempdir().unwrap();
@@ -643,8 +643,8 @@ mod tests {
         state.close();
     }
 
-    /// 別のライブラリへ切り替えるとき、ほかのアプリが開いていれば（ロックを持っていれば）`LibraryInUse` で断り、今の
-    /// ライブラリは開いたまま使える。放されれば切り替えられ、前のライブラリのロックは閉じたときに外れる（握った Arc が残って
+    /// 別のライブラリへ切り替えるとき、ほかのアプリが開いていれば（ロックを持っていれば）`LibraryInUse` で拒否し、今の
+    /// ライブラリは開いたまま使える。放されれば切り替えられ、前のライブラリのロックは閉じたときに外れる（保持した Arc が残って
     /// いても）。開いているのと同じライブラリは、場所の書き方が違っても開き直せる。
     #[test]
     fn switching_to_a_library_held_elsewhere_keeps_the_current_one() {
@@ -671,7 +671,7 @@ mod tests {
         assert_eq!(current.info().unwrap().item_count, 0, "DB も開いたまま");
         assert_eq!(state.last_library().as_deref(), Some(a.as_path()));
 
-        // 同じライブラリを別の書き方（シンボリックリンク）で開き直すのは、自分のロックに当たらない
+        // 同じライブラリを別の書き方（シンボリックリンク）で開き直すのは、自分のロックと競合しない
         let link = dir.path().join("link.kuralib");
         std::os::unix::fs::symlink(&a, &link).unwrap();
         let (reopened_id, reopened) = open(LibraryTarget::Open(&link)).unwrap();
@@ -690,7 +690,7 @@ mod tests {
         );
         switched.wait_ready();
         assert_eq!(state.last_library().as_deref(), Some(b.as_path()));
-        // 前のライブラリ（A）は閉じてロックが外れている（Arc を握っていても）
+        // 前のライブラリ（A）は閉じてロックが外れている（Arc を保持していても）
         drop(kura_core::library::Library::open(&a).unwrap());
         drop((first, reopened));
         state.close();
@@ -807,7 +807,10 @@ mod tests {
             state.set_theme(ThemePreference::Dark).unwrap(),
             ThemePreference::Dark
         );
-        assert!(!cfg_path.exists(), "同一テーマ設定は no-op で保存を飛ばす");
+        assert!(
+            !cfg_path.exists(),
+            "同一テーマ設定は no-op で保存をスキップする"
+        );
         assert!(
             state
                 .set_recent_library_pinned(Path::new("/nope.kuralib"), true)

@@ -1,7 +1,7 @@
 import { useCallback, useSyncExternalStore } from 'react';
 
 /**
- * `<video>`・`<audio>` の状態を React に写す（クイックルックのカプセル。ADR-230）。
+ * `<video>`・`<audio>` の状態を React にコピーする（クイックルックのカプセル。ADR-230）。
  *
  * 要素のイベント（再生・一時停止・終わり・長さ・音量・シーク）と、鳴っている間は描くたびに位置を読み、変わったときだけ
  * 新しい値にする（`useSyncExternalStore` の getSnapshot は同じ値なら同じオブジェクトを返す必要があるので、値は購読の
@@ -74,7 +74,7 @@ function refresh(el: HTMLMediaElement): MediaState {
 
 function subscribe(el: HTMLMediaElement, notify: () => void): () => void {
   let frame: number | null = null;
-  // 知らせるかは購読ごとに自分が最後に見た値で決める（同じ要素を 2 つの部品が見ても取りこぼさない）
+  // 通知するかは購読ごとに自分が最後に見た値で決める（同じ要素を 2 つの部品が見ても取りこぼさない）
   let seen = states.get(el);
   const update = () => {
     const next = refresh(el);

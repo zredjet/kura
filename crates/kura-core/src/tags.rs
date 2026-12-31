@@ -566,8 +566,8 @@ pub struct TagListEntry {
 
 /// すべてのタグと、付いている数（名前空間なしを後ろに、名前空間ごとに付いている数の多い順）。
 pub fn list_all(conn: &Connection) -> Result<Vec<TagListEntry>> {
-    // すべてのタグを数えるので、item_tags を 1 回まとめて読み（意図した全件の集計）、ゴミ箱の分だけ引く。
-    // ゴミ箱の分は、ゴミ箱のアイテムから先に引く（CROSS JOIN で順を決める。そうしないと item_tags を全部読む）。
+    // すべてのタグを数えるので、item_tags を 1 回まとめて読み（意図した全件の集計）、ゴミ箱の範囲だけ引く。
+    // ゴミ箱の部分は、ゴミ箱のアイテムから先に引く（CROSS JOIN で順を決める。そうしないと item_tags を全部読む）。
     // 10 万件・タグ 2,000 個で、items と突き合わせて数えると 158ms（ADR-126）
     let mut stmt = conn.prepare_cached(
         "SELECT t.id, t.namespace, t.name, t.color,

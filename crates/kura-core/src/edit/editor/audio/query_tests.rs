@@ -20,8 +20,8 @@ use crate::edit::services::fake::FakeEngineFactory;
 use crate::jobs::JobState;
 
 /// A17（F14）：`edit_formats` は、ffmpeg のない組で mp3 の元を元の形式のまま保存しようとすると mp3 を `available: false`、
-/// 代わりを ogg にする（保存はそのとき `FormatUnavailable`）。確かめは保存のジョブと同じ今の組で、ツールの場所を変えて組を
-/// 作り直せば（偽の ffmpeg）、開いたままのエディタでも mp3 が書けて代わりは要らない。
+/// 代わりを ogg にする（保存はそのとき `FormatUnavailable`）。確認は保存のジョブと同じ今の組で、ツールの場所を変えて組を
+/// 作り直せば（ダミーの ffmpeg）、開いたままのエディタでも mp3 が書けて代わりは要らない。
 #[test]
 fn formats_follow_the_current_codecs() {
     let set = Arc::new(Mutex::new(CodecSet::pinned()));
@@ -55,7 +55,7 @@ fn formats_follow_the_current_codecs() {
         Err(EditorError::FormatUnavailable { fallback: Some(ref fb), .. }) if fb == "ogg"
     ));
 
-    // ツールの場所を変えた（偽の ffmpeg を足した組に作り直す）
+    // ツールの場所を変えた（ダミーの ffmpeg を足した組に作り直す）
     let tools = FakeTools::new("exit 1", "exit 1", "cksum > \"$out\"");
     tools.codecs().add_to(&mut set.lock().unwrap()).unwrap();
     env.engine.reload_codecs();
@@ -71,8 +71,8 @@ fn formats_follow_the_current_codecs() {
     ));
 }
 
-/// G10 の検証の直し（#4）：元（mp3）を WAV で保存して今の拡張子が wav になっても、`Keep` の文書の `edit_formats` は元の
-/// 形式で確かめ、今の出力の形式（`current`）は mp3（今の拡張子の wav ではない）。保存の確かめも同じく mp3 で断る。開き直した
+/// G10 の検証後の修正（#4）：元（mp3）を WAV で保存して今の拡張子が wav になっても、`Keep` の文書の `edit_formats` は元の
+/// 形式で確認し、今の出力の形式（`current`）は mp3（今の拡張子の wav ではない）。保存の確認も同じく mp3 で拒否する。開き直した
 /// 結果の元の形式（`original_format`。右パネルの「元と同じ（…）」）も mp3。
 #[test]
 fn keep_resolves_to_the_original_format_after_saving_as_another() {
@@ -154,7 +154,7 @@ fn expected(a: &kura_engine::value::Audio, f: u64, r: u64) -> Option<u64> {
     nearest_zero_crossing(&views, lo, f, r)
 }
 
-/// 吸着が読む区間 `[f − r − 1, f + r + 1) ∩ [0, n)` を、公開した今の表示の値が覆うか（覆えば、そこから読む道を通る）。
+/// 吸着が読む区間 `[f − r − 1, f + r + 1) ∩ [0, n)` を、公開した今の表示の値が覆うか（覆えば、そこから読む経路を通る）。
 fn published_covers(env: &Env, s: &str, rev: u64, f: u64, r: u64, n: u64) -> bool {
     let area = kura_engine::render::region::Area::span(f.saturating_sub(r + 1), (f + r + 1).min(n));
     env.editor(s).published_audio_covering(rev, &area).is_some()
@@ -200,7 +200,7 @@ fn snap_finds_the_nearest_zero_crossing() {
         status
     );
 
-    // 長い音声：区間の表示の値（継ぎはぎ）が覆う所はそこから、覆わない所は区間を描いて読む
+    // 長い音声：区間の表示の値（継ぎはぎ）が覆う箇所はそこから、覆わない部分は区間を描いて読む
     let frames = 130 * C;
     let long_bytes = noise_wav(8_000, 1, frames, 52);
     let lid = add_audio(&env.lib, &long_bytes, "wav");
@@ -237,13 +237,13 @@ fn snap_finds_the_nearest_zero_crossing() {
     // 吸着のあとも表示はそのまま使える（Superseded にしない）
     let out = env.step(&s, Vec::new(), &spans(&[(10 * C, 11 * C)]));
     assert_eq!(shown_audio(&out.view).valid, vec![(10 * C, 11 * C)]);
-    // 知らないセッション
+    // 未知のセッション
     assert!(snap(&env.env(), "abc", 0, 10).is_err());
 }
 
-/// A13・A14：`edit_snap`・`edit_measure` は描いている途中の表示を止めない（`Latest` の世代を払い出さずに状態の錠を待つ。止めると、
-/// 止めた要求の代わりの表示がどこからも返らない。画像のスポイトの `sampling_does_not_supersede_a_render` と同じ形）：手の要求が
-/// 錠を待っている間に吸着・計りを頼んでも世代は増えず、錠を放すと手の表示は描かれて公開される。
+/// A13・A14：`edit_snap`・`edit_measure` は描いている途中の表示を止めない（`Latest` の世代を払い出さずに状態のロックを待つ。止めると、
+/// 止めた要求の代わりの表示がどこからも返らない。画像のスポイトの `sampling_does_not_supersede_a_render` と同じ形）：編集操作の要求が
+/// ロックを待っている間に吸着・計測を要求しても世代は増えず、ロックを放すと編集操作の表示は描かれて公開される。
 #[test]
 fn snap_and_measure_do_not_supersede_a_render() {
     let env = Env::new();
@@ -271,7 +271,7 @@ fn snap_and_measure_do_not_supersede_a_render() {
         assert_eq!(
             editor.latest.latest(),
             issued + 1,
-            "吸着・計りは世代を払い出さない"
+            "吸着・計測は世代を払い出さない"
         );
         drop(guard);
         let stepped = stepping.join().unwrap();
@@ -294,8 +294,8 @@ fn g_gain(db: f64) -> Graph {
     g
 }
 
-/// A14：短い音声は `edit_measure` の中で計って Ready（`audio.loudness` を全体の描画に当てたものと同じ）。出力の指紋ごとに覚え、
-/// 表示の情報にも載る。長い音声は計りを予約して Measuring（裏の仕事で計る。A16）。
+/// A14：短い音声は `edit_measure` の中で計測して Ready（`audio.loudness` を全体の描画に適用したものと同じ）。出力の指紋ごとに保持し、
+/// 表示の情報にも載る。長い音声は計測を予約して Measuring（バックグラウンド処理で計測する。A16）。
 #[test]
 fn measure_matches_the_analysis_of_the_render() {
     use kura_engine::analysis::NoParams;
@@ -333,7 +333,7 @@ fn measure_matches_the_analysis_of_the_render() {
         unreachable!()
     };
     assert!(values.loudness.is_some() && values.true_peak.is_some());
-    // 表示の情報にも載る・取り消しで戻った標本は別の指紋・やり直しで覚えたものを返す
+    // 表示の情報にも載る・取り消しで戻ったサンプルは別の指紋・やり直しで保持したものを返す
     let out = env.step(&s, Vec::new(), &vp);
     assert_eq!(shown_audio(&out.view).loudness, got);
     let out = env.step(&s, vec![Step::Undo], &vp);
@@ -344,7 +344,7 @@ fn measure_matches_the_analysis_of_the_render() {
     assert_eq!(shown_audio(&out.view).loudness, got);
     assert_eq!(measure(&env.env(), &s).unwrap(), got);
 
-    // 長い音声は計りを予約するだけ（裏の仕事で計る。A16）
+    // 長い音声は計測を予約するだけ（バックグラウンド処理で計測する。A16）
     let long = add_audio(&env.lib, &noise_wav(8_000, 1, 130 * C, 54), "wav");
     let opened = env.open(long);
     let state = measure(&env.env(), &opened.session).unwrap();
@@ -358,8 +358,8 @@ fn measure_matches_the_analysis_of_the_render() {
 }
 
 /// A14：「短い」は全体を描く見積もり（上流を含む）で決める。長い元 → gain → trim は出力が短くても、全体を描くと上流に長い値が
-/// できるので長い音声と同じ扱い（計りを予約し、裏の仕事で窓ごとに流して計る。結果は全体の描画の解析と同じ。A16）。表示は
-/// そのまま描ける。上流が長い値を作らない（長い元 → trim）なら `edit_measure` の中で計って Ready。
+/// できるので長い音声と同じ扱い（計測を予約し、バックグラウンド処理で窓ごとにストリーミングで計測する。結果は全体の描画の解析と同じ。A16）。表示は
+/// そのまま描ける。上流が長い値を作らない（長い元 → trim）なら `edit_measure` の中で計測して Ready。
 #[test]
 fn measure_judges_the_whole_render_not_the_output() {
     use kura_engine::analysis::NoParams;
@@ -386,7 +386,7 @@ fn measure_judges_the_whole_render_not_the_output() {
         matches!(&state, LoudnessState::Measuring { samples_id, .. } if *samples_id == info.samples_id),
         "{state:?}"
     );
-    // 裏の仕事（`audio_idle` は work: true）で流して計る
+    // バックグラウンド処理（`audio_idle` は work: true）でストリーミングで計測する
     let mut ready = None;
     for _ in 0..200 {
         let out = env.step(&s, Vec::new(), &vp);
@@ -412,10 +412,10 @@ fn measure_judges_the_whole_render_not_the_output() {
     assert_eq!(
         ready,
         Some(values_of(&report)),
-        "流して計った値は全体の解析と同じ"
+        "ストリーミングで計測した値は全体の解析と同じ"
     );
 
-    // 長い元 → trim：上流に長い値を作らないので計る
+    // 長い元 → trim：上流に長い値を作らないので計測する
     let s = env.open(id).session.clone();
     env.step(
         &s,

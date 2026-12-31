@@ -160,14 +160,14 @@ describe('SeekBar', () => {
     expect(onSeek).not.toHaveBeenCalled();
   });
 
-  it('ドラッグ中に外れたら、終わりだけ知らせる', () => {
+  it('ドラッグ中に外れたら、終わりだけ通知する', () => {
     const { onScrubEnd, unmount } = setup();
     fireEvent.pointerDown(barOf(), { button: 0, pointerId: 1, clientX: 400 });
     unmount();
     expect(onScrubEnd).toHaveBeenCalledOnce();
   });
 
-  it('アイテムが替わったら、そのドラッグは無かったことにする（終わりだけ知らせる）', () => {
+  it('アイテムが替わったら、そのドラッグは無かったことにする（終わりだけ通知する）', () => {
     const { onSeek, onScrubEnd, rerender } = setup({ resetKey: 1 });
     const bar = barOf();
     fireEvent.pointerDown(bar, { button: 0, pointerId: 1, clientX: 400 });
@@ -196,7 +196,7 @@ describe('SeekBar', () => {
     expect(onSeek).toHaveBeenLastCalledWith(30_000);
   });
 
-  it('ドラッグ中に disabled になったら、進行中のドラッグを破棄して終わりを知らせ、復帰後に再びドラッグできる（ADR-274）', () => {
+  it('ドラッグ中に disabled になったら、進行中のドラッグを破棄して終わりを通知、復帰後に再びドラッグできる（ADR-274）', () => {
     const { onSeek, onScrubStart, onScrubEnd, rerender } = setup();
     const bar = barOf();
     fireEvent.pointerDown(bar, { button: 0, pointerId: 1, clientX: 400 });

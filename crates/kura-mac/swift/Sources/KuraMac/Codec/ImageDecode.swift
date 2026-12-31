@@ -1,17 +1,17 @@
-// ImageIO の読み取り（imageio-dec/1。Platform）：開く（ヘッダだけ）→ フレームを 1 度だけ展開 → 帯ずつ kura の並びに変換 → ICC。
+// ImageIO の読み取り（imageio-dec/1。Platform）：開く（ヘッダだけ）→ フレームを 1 度だけ展開 → 帯域ずつ kura の並びに変換 → ICC。
 //
-// 約束（変えたら識別子の版を上げる。kura-engine の codec::platform::image と合わせて 1 つの約束）：
-// - 入力のバイト列は Swift の CFData に写す（ImageIO に Rust の領域を貸さない）。CGImageSource はキャッシュなし。
-// - 形式は CGImageSourceGetType を Rust が渡した UTI の集合と照らす（違えば扱えない）。フレームの列として読むのは
+// 規約（変えたら識別子のバージョンを上げる。kura-engine の codec::platform::image と合わせて 1 つの規約）：
+// - 入力のバイト列は Swift の CFData にコピーする（ImageIO に Rust の領域を貸さない）。CGImageSource はキャッシュなし。
+// - 形式は CGImageSourceGetType を Rust が渡した UTI の集合と照合する（違えば扱えない）。フレームの列として読むのは
 //   public.heics・public.avis だけで、ほかは主画像（CGImageSourceGetPrimaryImageIndex）を 1 枚。
 // - CGImageSourceCreateImageAtIndex（キャッシュなし・浮動小数を許さない。切り抜き・縮小・サムネイル・向きの変形は使わない）
-//   のあと、CGDataProviderCopyData で全体を 1 度だけ展開する。展開できたかは取り出したデータが NULL でないことで確かめる
+//   のあと、CGDataProviderCopyData で全体を 1 度だけ展開する。展開できたかは取り出したデータが NULL でないことで確認する
 //   （vImageBuffer_InitWithCGImage は展開に失敗しても 0 で埋めて成功を返す）。
-// - 帯ごとに vImageConvert_AnyToAny で kura の並び（グレー／RGB、＋α、8・16 ビット LE）に写す。行き先の色空間は元の色空間
+// - 帯域ごとに vImageConvert_AnyToAny で kura の並び（グレー／RGB、＋α、8・16 ビット LE）にコピーする。行き先の色空間は元の色空間
 //   そのもの（パレットは基の色空間）なので色は変換しない。CMYK・Lab だけは sRGB に変換する。アルファはストレートか
-//   プレマルチプライドのまま（戻しは Rust の整数の式）。向きは当てずに報告する。
-// - HDR・浮動小数（浮動小数の成分・ITU-R 2100 の伝達関数・拡張範囲の色空間）は扱えない（KURA_UNSUPPORTED。旗 KURA_IMG_HDR）。
-// - ICC は行き先の色空間のもの（ImageIO が推定した sRGB なども）を常に返す。生の EXIF は返さない（ImageIO に口がない）。
+//   プレマルチプライドのまま（戻しは Rust の整数の式）。向きは適用せずに報告する。
+// - HDR・浮動小数（浮動小数の成分・ITU-R 2100 の伝達関数・拡張範囲の色空間）は扱えない（KURA_UNSUPPORTED。フラグ KURA_IMG_HDR）。
+// - ICC は行き先の色空間のもの（ImageIO が推定した sRGB なども）を常に返す。生の EXIF は返さない（ImageIO に API がない）。
 import Accelerate
 import CoreGraphics
 import Foundation
@@ -34,7 +34,7 @@ struct PixelLayout: Equatable {
     var bytesPerPixel: Int { channels * bytesPerComponent }
 }
 
-/// CGImage を kura の並びに写す決まり。
+/// CGImage を kura の並びにコピーする規則。
 struct ConvertPlan {
     let layout: PixelLayout
     /// 行き先の色空間（元のまま。パレットは基の色空間、CMYK・Lab は sRGB）。
@@ -42,7 +42,7 @@ struct ConvertPlan {
     let converted: Bool
 }
 
-/// 写し方を決めた結果。
+/// コピー方法を決めた結果。
 enum PlanResult {
     case plan(ConvertPlan)
     case hdr
@@ -65,7 +65,7 @@ private func modelName(_ m: CGColorSpaceModel) -> String {
     }
 }
 
-/// CGImage（展開しない属性だけ）から写し方を決める。
+/// CGImage（展開しない属性だけ）からコピー方法を決める。
 func convertPlan(_ image: CGImage, isFloat: Bool) -> PlanResult {
     guard let space = image.colorSpace else {
         return .unsupported("色空間がありません")
@@ -254,7 +254,7 @@ private func openImage(
     }
     let allowed = Set(list.split(separator: ",").map(String.init))
     guard let data = CFDataCreate(kCFAllocatorDefault, bytes, length) else {
-        return .failure(.limit("入力のバイト列を写せません"))
+        return .failure(.limit("入力のバイト列をコピーできません"))
     }
     guard let source = CGImageSourceCreateWithData(data, [kCGImageSourceShouldCache: false] as CFDictionary) else {
         return .failure(.failed("ImageIO で開けません"))
@@ -294,7 +294,7 @@ private func openImage(
     case .plan(let p):
         plan = p
     case .hdr:
-        // 形と旗だけ書いて断る（扱えない変種。Rust は次の段へ回す）
+        // 形とフラグだけ書いて拒否する（扱えない変種。Rust は次の段へ回す）
         out.pointee = kura_image_info(
             width: w, height: h, frames: 1, orientation: orientation, pixel_format: 0,
             alpha: Int32(KURA_ALPHA_NONE), loop_count: 0, flags: UInt32(KURA_IMG_HDR), icc_len: 0, exif_len: 0
@@ -402,7 +402,7 @@ private func beginFrame(
         return .failed("画像を展開できません（壊れたファイル）")
     }
     let length = CFDataGetLength(bitmap)
-    // 展開した画素の長さを確かめる：(高さ − 1) × 行の長さ + 1 行の中身
+    // 展開した画素の長さを確認する：(高さ − 1) × 行の長さ + 1 行の内容
     guard let rowBits = mulChecked(image.width, image.bitsPerPixel),
           let rowMin = addChecked(rowBits, 7).map({ $0 / 8 }),
           image.bytesPerRow >= rowMin,
@@ -434,7 +434,7 @@ private func beginFrame(
 }
 
 /// フレーム `index` を全体で 1 度だけ展開し、実際の形を `out` に書く（前のフレームの展開は捨てる）。形が開いたときと
-/// 違えば展開せずに KURA_OK を返す（Rust が照らして壊れたファイルにする）。
+/// 違えば展開せずに KURA_OK を返す（Rust が照合して壊れたファイルにする）。
 @_cdecl("kura_img_begin")
 public func kuraImgBegin(
     _ handle: UnsafeMutableRawPointer?, _ index: UInt32, _ out: UnsafeMutablePointer<kura_image_frame>?,
@@ -470,7 +470,7 @@ public func kuraImgReadRows(
           stride == want, let total = nonNegative(len), let need = mulChecked(n, stride), total == need,
           let offset = mulChecked(y, frame.bytesPerRow)
     else {
-        return report(.invalid("帯の範囲か領域の長さが正しくありません"), err, errCap)
+        return report(.invalid("帯域の範囲か領域の長さが正しくありません"), err, errCap)
     }
     var s = vImage_Buffer(
         data: UnsafeMutableRawPointer(mutating: frame.base + offset), height: vImagePixelCount(n),
@@ -487,7 +487,7 @@ public func kuraImgReadRows(
     return kuraOK
 }
 
-/// ICC プロファイルを `buf`（`len` = icc_len バイトちょうど）に写す。
+/// ICC プロファイルを `buf`（`len` = icc_len バイトちょうど）にコピーする。
 @_cdecl("kura_img_copy_icc")
 public func kuraImgCopyIcc(
     _ handle: UnsafeMutableRawPointer?, _ buf: UnsafeMutablePointer<UInt8>?, _ len: Int64,

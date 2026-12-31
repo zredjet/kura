@@ -1,17 +1,17 @@
-//! 流れのデコード（M13 段 2。docs/editing.md §9.1・§9.11）：音声のデコーダが標本を渡す口 [`DecodeOut`] と、流れを受ける
+//! 流れのデコード（M13 段 2。docs/editing.md §9.1・§9.11）：音声のデコーダがサンプルを渡す API [`DecodeOut`] と、流れを受ける
 //! [`DecodeSink`]。
 //!
-//! - デコーダは標本を `DecodeOut` に渡す（口は `AudioBuilder` と同じ形：`begin`・`window`・`push_frames`・`push_interleaved`・
+//! - デコーダはサンプルを `DecodeOut` に渡す（API は `AudioBuilder` と同じ形：`begin`・`window`・`push_frames`・`push_interleaved`・
 //!   `frames`・`end`）。`DecodeOut` は 2 つの形を持つ：
-//!   - 組み手の形（[`collect`]）：`AudioBuilder` にそのまま渡して値にする（今と同じ写しの数）。音声のデコーダの `decode` は
+//!   - 組み立て側の形（[`collect`]）：`AudioBuilder` にそのまま渡して値にする（今と同じコピーの数）。音声のデコーダの `decode` は
 //!     この形で `decode_stream` を通すので、実装が 1 つになり値は同じ。
-//!   - 流す形（`CodecSet::decode_stream*`）：渡された標本を、チャンクに揃えた窓（`STREAM_CHUNKS` チャンク。最後だけ短い）に
-//!     まとめて呼び手の `DecodeSink` へ流し、値のダイジェスト（`PcmTreeDigest`）も同時に取る。持つ量は窓 1 つとダイジェストの
+//!   - 流す形（`CodecSet::decode_stream*`）：渡されたサンプルを、チャンクに揃えた窓（`STREAM_CHUNKS` チャンク。最後だけ短い）に
+//!     まとめて呼び出し側の `DecodeSink` へストリーミング、値のダイジェスト（`PcmTreeDigest`）も同時に取る。持つ量は窓 1 つとダイジェストの
 //!     作業列だけ。
-//! - `DecodeSink` の約束：試すデコーダごとに `begin`（前の試みで受けたものは捨てる）→ 頭から順・重ならない窓の `feed` →
-//!   `end`。このあと `decode_stream` が `Err` を返したら、受けたものはすべて無効（FLAC の MD5 は最後に照らす）。
+//! - `DecodeSink` の規約：試すデコーダごとに `begin`（前の試みで受けたものは捨てる）→ 先頭から順・重ならない窓の `feed` →
+//!   `end`。このあと `decode_stream` が `Err` を返したら、受けたものはすべて無効（FLAC の MD5 は最後に照合する）。
 //! - 長さが上限しか分からないデコーダ（MP3・AAC）は見込みの長さ（`DecodeInfo::expect`）でダイジェストを取り、外れたら
-//!   `CodecSet` が同じデコーダでダイジェストだけをもう 1 度読む（呼び手の `DecodeSink` には 1 度だけ流れる）。
+//!   `CodecSet` が同じデコーダでダイジェストだけをもう 1 度読む（呼び出し側の `DecodeSink` には 1 度だけ流れる）。
 
 use std::sync::Arc;
 
@@ -34,11 +34,11 @@ pub struct DecodeInfo {
     pub expect: u64,
 }
 
-/// 流れのデコードを受けるもの（解析の扇・作業用の WAV の書き手・ダイジェストだけを取るもの）。
+/// 流れのデコードを受けるもの（解析のファンアウト・作業用の WAV のライター・ダイジェストだけを取るもの）。
 pub trait DecodeSink: Send {
     /// 試すデコーダごとに呼ぶ（前の試みで受けたものは捨てる）。
     fn begin(&mut self, info: &DecodeInfo) -> Result<(), EngineError>;
-    /// チャンクに揃えた窓（最後だけ短い）。頭から順・重ならない。
+    /// チャンクに揃えた窓（最後だけ短い）。先頭から順・重ならない。
     fn feed(&mut self, start: u64, planes: &[&[f32]], mon: &dyn Monitor)
     -> Result<(), EngineError>;
     /// 読み終えた。このあと `decode_stream` が `Err` を返したら、受けたものはすべて無効。
@@ -67,7 +67,7 @@ impl DecodeSink for NullSink {
     }
 }
 
-/// 流れの窓のフレームの数（`STREAM_CHUNKS` チャンク）。
+/// ストリームの窓のフレームの数（`STREAM_CHUNKS` チャンク）。
 pub const WINDOW_FRAMES: usize = STREAM_CHUNKS * AUDIO_CHUNK;
 
 /// 形 `frames` × `channels` の音声を流すときの窓の作業列の大きさ（バイト）：min(長さ, 16·C) × チャンネル × 4。
@@ -88,7 +88,7 @@ struct Streaming<'a> {
     mispredicted: bool,
     /// 窓の作業列（チャンネルごと）。
     buf: Vec<Vec<f32>>,
-    /// 作業列の頭の位置（フレーム）。
+    /// 作業列の先頭の位置（フレーム）。
     start: u64,
     rate: u32,
 }
@@ -105,7 +105,7 @@ pub enum DigestMode {
 }
 
 enum Mode<'a> {
-    /// 組み手の形（値にする）。
+    /// 組み立て側の形（値にする）。
     Build {
         builder: Option<AudioBuilder>,
         value: Option<Audio>,
@@ -114,14 +114,14 @@ enum Mode<'a> {
     Stream(Box<Streaming<'a>>),
 }
 
-/// デコーダが標本を渡す口（モジュールの説明）。
+/// デコーダがサンプルを渡す API（モジュールの説明）。
 pub struct DecodeOut<'a> {
     mode: Mode<'a>,
     mon: &'a dyn Monitor,
     channels: usize,
     /// 残したフレームの数。
     frames: u64,
-    /// 頭から飛ばすフレームの残りと、残すフレームの上限の残り（`AudioBuilder::window` と同じ）。
+    /// 先頭からスキップするフレームの残りと、残すフレームの上限の残り（`AudioBuilder::window` と同じ）。
     skip: u64,
     take: u64,
     begun: bool,
@@ -130,7 +130,7 @@ pub struct DecodeOut<'a> {
 }
 
 impl<'a> DecodeOut<'a> {
-    /// 組み手の形（値にする）。
+    /// 組み立て側の形（値にする）。
     pub fn build(mon: &'a dyn Monitor) -> Self {
         Self {
             mode: Mode::Build {
@@ -191,7 +191,7 @@ impl<'a> DecodeOut<'a> {
                 *value = None;
             }
             Mode::Stream(s) => {
-                // 形の確かめ（チャンネル 0 など）は組み手と同じ
+                // 形の確認（チャンネル 0 など）は組み立て側と同じ
                 AudioBuilder::new(info.rate, info.channels, 0)?;
                 s.sink.begin(&info)?;
                 s.rate = info.rate;
@@ -213,7 +213,7 @@ impl<'a> DecodeOut<'a> {
                 for _ in 0..info.channels {
                     let mut v = Vec::new();
                     v.try_reserve_exact(cap)
-                        .map_err(|_| EngineError::Limit("流れの窓を確保できません".into()))?;
+                        .map_err(|_| EngineError::Limit("ストリームの窓を確保できません".into()))?;
                     s.buf.push(v);
                 }
             }
@@ -221,8 +221,8 @@ impl<'a> DecodeOut<'a> {
         Ok(())
     }
 
-    /// 足した標本のうち、頭の `skip` フレームを捨て、続く `take` フレームだけを残す（`AudioBuilder::window` と同じ。`begin`
-    /// のあと、標本を足す前に呼ぶ）。
+    /// 足したサンプルのうち、先頭の `skip` フレームを捨て、続く `take` フレームだけを残す（`AudioBuilder::window` と同じ。`begin`
+    /// のあと、サンプルを足す前に呼ぶ）。
     pub fn window(&mut self, skip: u64, take: u64) {
         self.skip = skip;
         self.take = take;
@@ -243,7 +243,7 @@ impl<'a> DecodeOut<'a> {
         }
     }
 
-    /// チャンネルごとの標本の列（チャンネルの数だけ、同じ長さ）を足す。
+    /// チャンネルごとのサンプルの列（チャンネルの数だけ、同じ長さ）を足す。
     pub fn push_frames(&mut self, planes: &[&[f32]]) -> Result<(), EngineError> {
         self.check_begun()?;
         if planes.len() != self.channels {
@@ -274,19 +274,19 @@ impl<'a> DecodeOut<'a> {
         match &mut self.mode {
             Mode::Build { builder, .. } => builder
                 .as_mut()
-                .ok_or_else(|| EngineError::Internal("組み手がありません".into()))?
+                .ok_or_else(|| EngineError::Internal("組み立て側がありません".into()))?
                 .push_frames(&views),
             Mode::Stream(s) => s.push(&views, mon),
         }
     }
 
-    /// インターリーブした標本（フレームの順に全チャンネル）を足す。長さはチャンネルの数の倍数であること。
+    /// インターリーブしたサンプル（フレームの順に全チャンネル）を足す。長さはチャンネルの数の倍数であること。
     pub fn push_interleaved(&mut self, samples: &[f32]) -> Result<(), EngineError> {
         self.check_begun()?;
         let ch = self.channels;
         if ch == 0 || !samples.len().is_multiple_of(ch) {
             return Err(EngineError::Internal(
-                "インターリーブの標本の数がチャンネルの数の倍数でありません".into(),
+                "インターリーブのサンプルの数がチャンネルの数の倍数でありません".into(),
             ));
         }
         let n = samples.len() / ch;
@@ -314,7 +314,7 @@ impl<'a> DecodeOut<'a> {
             Mode::Build { builder, value } => {
                 let b = builder
                     .take()
-                    .ok_or_else(|| EngineError::Internal("組み手がありません".into()))?;
+                    .ok_or_else(|| EngineError::Internal("組み立て側がありません".into()))?;
                 *value = Some(b.finish(end.meta.clone())?);
             }
             Mode::Stream(s) => {
@@ -326,11 +326,11 @@ impl<'a> DecodeOut<'a> {
         Ok(())
     }
 
-    /// 値を流す（流さないデコーダの既定の `decode_stream`）：組み手の形ならそのまま値にし、流す形なら窓ごとに読んで渡す。
+    /// 値を流す（流さないデコーダの既定の `decode_stream`）：組み立て側の形ならそのまま値にし、流す形なら窓ごとに読んで渡す。
     pub fn put_value(&mut self, v: &Value) -> Result<(), EngineError> {
         let Value::Audio(a) = v else {
             return Err(EngineError::Unsupported(
-                "音声でない値は流して読めません".into(),
+                "音声でない値はストリーミングで読めません".into(),
             ));
         };
         let frames = a.frames() as u64;
@@ -366,17 +366,17 @@ impl<'a> DecodeOut<'a> {
         self.end.as_ref()
     }
 
-    /// 組み手の形の値（`end` のあと）。
+    /// 組み立て側の形の値（`end` のあと）。
     pub fn into_value(self) -> Result<Value, EngineError> {
         match self.mode {
             Mode::Build { value: Some(v), .. } => Ok(Value::Audio(Arc::new(v))),
             _ => Err(EngineError::Internal(
-                "デコードの値がありません（組み手の形でないか、読み終えていません）".into(),
+                "デコードの値がありません（組み立て側の形でないか、読み終えていません）".into(),
             )),
         }
     }
 
-    /// 流す形のダイジェスト（読み終えて、見込みの長さが当たったときだけ Some）。
+    /// 流す形のダイジェスト（読み終えて、見込みの長さが該当したときだけ Some）。
     pub fn digest(self) -> Result<Option<Digest>, EngineError> {
         let Some(end) = self.end else {
             return Ok(None);
@@ -392,7 +392,7 @@ impl<'a> DecodeOut<'a> {
 }
 
 impl Streaming<'_> {
-    /// 標本を窓の作業列に足し、窓が埋まるたびに流す。
+    /// サンプルを窓の作業列に足し、窓が埋まるたびに流す。
     fn push(&mut self, planes: &[&[f32]], mon: &dyn Monitor) -> Result<(), EngineError> {
         let n = planes.first().map_or(0, |p| p.len());
         let mut at = 0usize;
@@ -401,7 +401,7 @@ impl Streaming<'_> {
             let take = (WINDOW_FRAMES - have).min(n - at);
             for (b, p) in self.buf.iter_mut().zip(planes) {
                 b.try_reserve(take)
-                    .map_err(|_| EngineError::Limit("流れの窓を確保できません".into()))?;
+                    .map_err(|_| EngineError::Limit("ストリームの窓を確保できません".into()))?;
                 b.extend_from_slice(&p[at..at + take]);
             }
             at += take;
@@ -428,7 +428,7 @@ impl Streaming<'_> {
         {
             match d.push_window(self.start, &views, mon) {
                 Ok(()) => {}
-                // 見込みの長さを超えた：このダイジェストは使えない（呼び手の流れは続ける）
+                // 見込みの長さを超えた：このダイジェストは使えない（呼び出し側の流れは続ける）
                 Err(EngineError::Internal(_)) => self.mispredicted = true,
                 Err(e) => return Err(e),
             }
@@ -441,7 +441,7 @@ impl Streaming<'_> {
     }
 }
 
-/// 組み手の形で `f` を回して値にする（音声のデコーダの `decode` が `decode_stream` を通すため）。
+/// 組み立て側の形で `f` を回して値にする（音声のデコーダの `decode` が `decode_stream` を通すため）。
 pub fn collect(
     mon: &dyn Monitor,
     f: impl FnOnce(&mut DecodeOut<'_>) -> Result<(), EngineError>,
@@ -494,7 +494,7 @@ mod tests {
         }
     }
 
-    /// 窓は揃って順・連結すると組み手の値と同じ・ダイジェストも同じ（`window` の切り取りを含む）。
+    /// 窓は揃って順・連結すると組み立て側の値と同じ・ダイジェストも同じ（`window` の切り取りを含む）。
     #[test]
     fn streamed_windows_equal_the_built_value() {
         let n = 2 * WINDOW_FRAMES + 3 * AUDIO_CHUNK + 17;

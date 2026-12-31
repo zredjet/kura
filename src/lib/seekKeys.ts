@@ -29,7 +29,7 @@ export function seekKeyAction(e: KeyboardEvent): SeekKeyAction | null {
   if (e.metaKey || e.ctrlKey || e.altKey || isImeKey(e) || isReplayed(e)) {
     return null;
   }
-  // 打たれた文字で見る（Dvorak などでも「,」「.」「<」「>」の字のキー。⇧, ⇧. は US・JIS とも「<」「>」）
+  // 打たれた文字で見る（Dvorak などでも「,」「.」「<」「>」の文字のキー。⇧, ⇧. は US・JIS とも「<」「>」）
   if (e.key === '<' || e.key === '>') {
     return { kind: 'by', ms: e.key === '<' ? -NUDGE_MS : NUDGE_MS };
   }
@@ -51,7 +51,7 @@ export function seekKeyAction(e: KeyboardEvent): SeekKeyAction | null {
   }
 }
 
-/** シークのキーを当てる先（シアターのプレーヤー・クイックルックの `<video>`／`<audio>`）。 */
+/** シークのキーを適用する先（シアターのプレーヤー・クイックルックの `<video>`／`<audio>`）。 */
 export interface SeekTarget {
   /** 今の位置（ms）。 */
   positionMs(): number;
@@ -65,7 +65,7 @@ export interface SeekTarget {
   frameMs(): number | null;
 }
 
-/** シークの動きを当てる。 */
+/** シークの動きを適用する。 */
 export function applySeekAction(action: SeekKeyAction, target: SeekTarget): void {
   switch (action.kind) {
     case 'toggle':

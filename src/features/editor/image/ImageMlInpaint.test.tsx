@@ -312,7 +312,7 @@ describe('M32b-2: 内容に応じた修復（coreml.lama/1）UI', () => {
     await closeEditor();
   });
 
-  it('選択なし時は無効＋ツールチップ、選択あり時はアクション帯とレイヤーパネル両方から mlInpaintEdit を呼び、実行中は中止できる', async () => {
+  it('選択なし時は無効＋ツールチップ、選択あり時はアクションバーとレイヤーパネル両方から mlInpaintEdit を呼び、実行中は中止できる', async () => {
     vi.mocked(openEdit).mockResolvedValue(makeOpened({ selection: null }));
     await openEditor(makeItem());
 

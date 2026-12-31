@@ -16,7 +16,7 @@ import {
 
 const t = ja.asset;
 
-/** 偽の時計：advance で時刻を進め、待っている描く時刻を 1 回分回す。 */
+/** ダミーの時計：advance で時刻を進め、待っている描く時刻を 1 回分回す。 */
 function fakeClock() {
   let now = 1000;
   const queue = new Map<number, () => void>();
@@ -44,7 +44,7 @@ function fakeClock() {
   };
 }
 
-/** 描いたコマ（元の矩形）を覚える偽の描く関数。 */
+/** 描いたコマ（元の矩形）を保持するダミーの描く関数。 */
 function recorder() {
   const drawn: { src: Cell; smoothing: boolean }[] = [];
   const draw: DrawFrame = (_canvas, _image, src, smoothing) => drawn.push({ src, smoothing });
@@ -69,7 +69,7 @@ const ANIM: AnimDto = {
   ],
 };
 
-/** コマ f の帯の中の矩形（4 列の帯）。 */
+/** コマ f のバーの中の矩形（4 列のバー）。 */
 function cell(f: number): Cell {
   return { x: (f % 4) * 16, y: Math.floor(f / 4) * 16, w: 16, h: 16 };
 }
@@ -91,7 +91,7 @@ function player(
 }
 
 describe('AnimPlayer（canvas のアニメのプレビュー）', () => {
-  it('帯は kura:// の anim から読み、経過時間でコマを進める（タイマーの刻みに依らない）', async () => {
+  it('バーは kura:// の anim から読み、経過時間でコマを進める（タイマーの刻みに依らない）', async () => {
     const c = fakeClock();
     const r = recorder();
     player({ clock: c.clock, draw: r.draw });
@@ -100,7 +100,7 @@ describe('AnimPlayer（canvas のアニメのプレビュー）', () => {
     act(() => c.advance(0));
     expect(r.last()?.src).toEqual(cell(0));
     expect(screen.getByText('1 / 8')).toBeInTheDocument();
-    // 250ms 進めば 3 コマ目（刻みを飛ばしても）
+    // 250ms 進めば 3 コマ目（刻みをスキップしても）
     act(() => c.advance(250));
     expect(r.last()?.src).toEqual(cell(2));
     expect(screen.getByText('3 / 8')).toBeInTheDocument();
@@ -178,14 +178,14 @@ describe('AnimPlayer（canvas のアニメのプレビュー）', () => {
     expect(screen.getByRole('option', { name: t.allFrames })).toBeInTheDocument();
   });
 
-  it('ドット絵は箱に収まる最大の整数倍で最近傍、ほかは広げずに補間', async () => {
+  it('ドット絵は枠に収まる最大の整数倍で最近傍、ほかは広げずに補間', async () => {
     const c = fakeClock();
     const pixel = recorder();
     const { container, unmount } = player({ clock: c.clock, draw: pixel.draw, pixelArt: true });
     await waitFor(() => expect(c.pending()).toBe(1));
     act(() => c.advance(0));
     const canvas = container.querySelector('canvas');
-    // 272 × 220 の箱に 16px を 13 倍（208px）
+    // 272 × 220 の枠に 16px を 13 倍（208px）
     expect(canvas).toHaveAttribute('width', '208');
     expect(canvas).toHaveAttribute('data-render', 'pixelated');
     expect(pixel.last()?.smoothing).toBe(false);
@@ -209,7 +209,7 @@ describe('AnimPlayer（canvas のアニメのプレビュー）', () => {
     });
   });
 
-  it('箱に収まらないドット絵は縮めて補間する（最近傍は広げるときだけ。細い線が消えないように）', async () => {
+  it('枠に収まらないドット絵は縮めて補間する（最近傍は広げるときだけ。細い線が消えないように）', async () => {
     const c = fakeClock();
     const r = recorder();
     const big = { ...ANIM, canvasW: 512, canvasH: 512 };
@@ -222,7 +222,7 @@ describe('AnimPlayer（canvas のアニメのプレビュー）', () => {
     await waitFor(() => expect(c.pending()).toBe(1));
     act(() => c.advance(0));
     const canvas = container.querySelector('canvas');
-    // 272 × 220 の箱に 512px を 220px へ縮める
+    // 272 × 220 の枠に 512px を 220px へ縮める
     expect(canvas).toHaveAttribute('width', '220');
     expect(canvas).toHaveAttribute('data-render', 'auto');
     expect(r.last()?.smoothing).toBe(true);
@@ -234,7 +234,7 @@ describe('AnimPlayer（canvas のアニメのプレビュー）', () => {
   });
 
   describe('市松模様（MediaImage と同じ checkerFor を通す）', () => {
-    /** 測った大きさを知らせる ResizeObserver（jsdom にはないので差し替える）。 */
+    /** 測った大きさを通知する ResizeObserver（jsdom にはないので差し替える）。 */
     let observed: ResizeObserverCallback[] = [];
     const Original = globalThis.ResizeObserver;
     beforeEach(() => {
@@ -251,7 +251,7 @@ describe('AnimPlayer（canvas のアニメのプレビュー）', () => {
     afterEach(() => {
       globalThis.ResizeObserver = Original;
     });
-    /** 枠の中身の大きさを測ったことにする。 */
+    /** 枠の内容の大きさを測ったことにする。 */
     function measure(width: number, height: number) {
       act(() => {
         for (const cb of observed) {
@@ -319,7 +319,7 @@ describe('AnimPlayer（canvas のアニメのプレビュー）', () => {
     });
   });
 
-  it('帯を読めなければ理由を出す', async () => {
+  it('バーを読めなければ理由を出す', async () => {
     const c = fakeClock();
     render(
       <AnimPlayer

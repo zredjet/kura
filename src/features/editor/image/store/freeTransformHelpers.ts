@@ -203,7 +203,7 @@ function resolveTransformInputDims(
   return null;
 }
 
-/** 平坦背骨（非レイヤー文書）末尾の単一消費・有効な `image.transform` または `image.warp` ID を探す。 */
+/** 平坦メインチェーン（非レイヤー文書）末尾の単一消費・有効な `image.transform` または `image.warp` ID を探す。 */
 function trailingBackboneOpNode(
   doc: EditorDoc,
   op: 'image.transform' | 'image.warp',
@@ -225,7 +225,7 @@ function trailingBackboneOpNode(
   return last.repId;
 }
 
-/** 確定ノードマスク枝の末尾が単一消費・有効な `image.transform` / `image.warp` なら ID を返す。 */
+/** 確定ノードマスクブランチの末尾が単一消費・有効な `image.transform` / `image.warp` なら ID を返す。 */
 export function trailingNodeMaskOpNode(
   doc: EditorDoc,
   ownerId: number,
@@ -478,7 +478,7 @@ export function dispatchFreeTransformPreview(ft: FreeTransformSession): void {
   flushFreeTransformPreview(img);
 }
 
-/** 自由変形／ワープ起動前の共通クリーンアップと戻り先道具の決定。 */
+/** 自由変形／ワープ起動前の共通クリーンアップと戻り先ツールの決定。 */
 export function prepareFreeTransformStart(): {
   img: ImageRuntime;
   returnTool: EditorTool;
@@ -520,7 +520,7 @@ export function prepareFreeTransformStart(): {
   return { img, returnTool };
 }
 
-/** レイヤー／背景／平坦背骨を対象とする自由変形セッションを構築する（拒否時は案内を出して null）。 */
+/** レイヤー／背景／平坦メインチェーンを対象とする自由変形セッションを構築する（拒否時は案内を出して null）。 */
 export function buildLayerFreeTransformSession(
   mode: FreeTransformMode,
   returnTool: EditorTool,
@@ -540,7 +540,7 @@ export function buildLayerFreeTransformSession(
   const defaultFilter = tools.warpFilter;
   const defaultGrid = tools.warpGridSize;
 
-  // 1) 非レイヤー文書（平坦背骨末尾）
+  // 1) 非レイヤー文書（平坦メインチェーン末尾）
   if (!isLayerDocument(view.layers)) {
     const existingT = mode === 'free' ? trailingBackboneOpNode(es.doc, 'image.transform') : null;
     const existingW = mode === 'warp' ? trailingBackboneOpNode(es.doc, 'image.warp') : null;

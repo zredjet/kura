@@ -212,8 +212,8 @@ describe('描画の規則（エンジンと共有のベクタ）', () => {
   });
 });
 
-// M23 段 1：固定小数点点列・柔らかい筆のダブ・15 合成モード＆消しゴムの 1 ビット一致（docs/editing.md §23.2、E76）
-describe('柔らかい筆の規則（エンジンと共有のベクタ）', () => {
+// M23 段 1：固定小数点点列・柔らかいブラシのダブ・15 合成モード＆消しゴムの 1 ビット一致（docs/editing.md §23.2、E76）
+describe('柔らかいブラシの規則（エンジンと共有のベクタ）', () => {
   it('共有ベクタがある', () => {
     expect(fixedValid.length).toBeGreaterThanOrEqual(5);
     expect(fixedInvalid.length).toBeGreaterThanOrEqual(10);

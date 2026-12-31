@@ -1,4 +1,4 @@
-//! `audio.set_loop` v1：ループ区間（フレーム。end は含まない）を決める。null で消す。標本は変えない。
+//! `audio.set_loop` v1：ループ区間（フレーム。end は含まない）を決める。null で消す。サンプルは変えない。
 //!
 //! 区間は 0 ≤ start < end ≤ 長さ であること。メタデータを書く操作（`MetaAccess::Write`）なので、ループ点のほかの
 //! メタデータ（マーカー・タグ・元の形式）は入力のまま持ち越す。
@@ -58,7 +58,7 @@ fn fits(r: FrameRange, n: u64) -> bool {
     r.start < r.end && r.end <= n
 }
 
-/// 出力のメタデータ（入力のメタデータのループ点を引数のものにする）。区間が長さを超えれば断る（`apply` と核で同じ）。
+/// 出力のメタデータ（入力のメタデータのループ点を引数のものにする）。区間が長さを超えれば拒否する（`apply` とカーネルで同じ）。
 fn loop_meta(p: &SetLoopParams, audio: &Audio) -> Result<AudioMeta, EngineError> {
     if let Some(r) = p.range
         && !fits(r, audio.frames() as u64)
@@ -120,7 +120,7 @@ impl Op for SetLoop {
         cx.check()?;
         let audio = audio_of(inputs[0], Self::ID)?;
         let meta = loop_meta(p, audio)?;
-        // 標本の実体は共有する
+        // サンプルの実体は共有する
         Ok(Applied::value(Value::Audio(std::sync::Arc::new(
             audio.with_meta(meta),
         ))))
@@ -185,7 +185,7 @@ impl Op for SetLoop {
         ]
     }
 
-    // 段 10：範囲（同じ位置）。標本は変わらない（ループ点のメタデータだけ）
+    // 段 10：範囲（同じ位置）。サンプルは変わらない（ループ点のメタデータだけ）
     fn reach(_p: &SetLoopParams, _inputs: &[Shape]) -> Reach {
         Reach::SameTime
     }
@@ -198,7 +198,7 @@ impl Op for SetLoop {
         Area::Empty
     }
 
-    // M13 段 1：長さだけが変わる手（標本は入力のまま）
+    // M13 段 1：長さだけが変わる編集操作（サンプルは入力のまま）
     fn audio_length_change(
         _old: &SetLoopParams,
         _new: &SetLoopParams,

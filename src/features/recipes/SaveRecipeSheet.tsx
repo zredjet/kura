@@ -53,7 +53,7 @@ function choiceValue(c: BindChoice): string {
   return 'keep';
 }
 
-/** 欄の選択肢（見本の値のまま・素材の設定・頭から／終わりからの秒）。 */
+/** 欄の選択肢（見本の値のまま・素材の設定・先頭から／終わりからの秒）。 */
 function slotOptions(slot: BindSlot): SelectOption[] {
   const out: SelectOption[] = [{ value: 'keep', label: t.keep }];
   for (const key of slot.settings) {
@@ -93,7 +93,7 @@ export function SaveRecipeSheet({
     () => doc.order.map((id) => doc.nodes[id]).filter((n): n is EditNodeDto => n !== undefined),
     [doc],
   );
-  // 背骨単位（マスク付き調整・塗る・消すはマスク枝を含めて 1 単位）に集約し、未帰属ノードも取りこぼさず末尾へ置く
+  // メインチェーン単位（マスク付き調整・塗る・消すはマスクブランチを含めて 1 単位）に集約し、未帰属ノードも取りこぼさず末尾へ置く
   const saveItems = useMemo(() => {
     const units = parseBackboneUnits(doc);
     const items: {
@@ -242,7 +242,7 @@ export function SaveRecipeSheet({
     },
     [hasFixedInput, isFixedLayer, isMlLayerUnit],
   );
-  // プリセット保存の既定：背骨上の有効な調整・効果のみ（非標準共有枝や固定資源ノードは除外）
+  // プリセット保存の既定：メインチェーン上の有効な調整・効果のみ（非標準共有ブランチや固定資源ノードは除外）
   const hasAdjustOrFilter = useMemo(
     () =>
       saveItems.some(
@@ -267,7 +267,7 @@ export function SaveRecipeSheet({
         : (sample && !isFixedLayer(it.memberIds) && !hasFixedInput(it)) ||
           (it.enabled && !EXCLUDED_BY_DEFAULT.includes(it.primaryOp) && !isLayerExcluded(it));
 
-  // 利用者が付け外しした単位だけを覚え、ほかは既定（シートを開いたあとに応えの届いた手も既定で含める）
+  // 利用者が付け外しした単位だけを保持し、ほかは既定（シートを開いたあとに応答の届いた編集操作も既定で含める）
   const [toggled, setToggled] = useState<Record<number, boolean>>({});
   const keepSet = useMemo(() => {
     const ids = new Set<number>();

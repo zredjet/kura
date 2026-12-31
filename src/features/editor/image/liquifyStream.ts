@@ -17,16 +17,16 @@ import {
   softStrokeDabs,
 } from '../../../lib/paint';
 
-/** Rust `image.liquify` の 6 モード道具識別子（`#[serde(rename_all = "camelCase")]`）。 */
+/** Rust `image.liquify` の 6 モードツール識別子（`#[serde(rename_all = "camelCase")]`）。 */
 export type LiquifyEngineTool = 'push' | 'bloat' | 'pinch' | 'twirlCw' | 'twirlCcw' | 'reconstruct';
 
-/** UI 側の 5 道具識別子（`twirl` は詳細の渦の向き設定で `twirlCw` / `twirlCcw` へ解決）。 */
+/** UI 側の 5 ツール識別子（`twirl` は詳細の渦の向き設定で `twirlCw` / `twirlCcw` へ解決）。 */
 export type LiquifySubtool = 'push' | 'bloat' | 'pinch' | 'twirl' | 'reconstruct';
 
 /** 渦ツールの回転方向。 */
 export type LiquifyTwirlDir = 'cw' | 'ccw';
 
-/** UI の 5 道具＋渦の向き → エンジン 6 モードへ解決する。 */
+/** UI の 5 ツール＋渦の向き → エンジン 6 モードへ解決する。 */
 export function resolveLiquifyEngineTool(
   subtool: LiquifySubtool,
   twirlDir: LiquifyTwirlDir,
@@ -119,7 +119,7 @@ export function liquifyStrokeJson(args: {
 
 /**
  * ゆがみ（`image.liquify`）のクライアント側ストリーミングチャンク生成器。
- * - `start(rawFixed)` で始点 `[P_0]` をバッファへ積み、初回 `takeChunk()` で必ず 1 ダブ以上を発火させて
+ * - `start(rawFixed)` で始点 `[P_0]` をバッファへ投入、初回 `takeChunk()` で必ず 1 ダブ以上を発火させて
  *   `skipFirst: false, carryRem: 0`（`prevDab` なし）を送出する。
  * - 継続 `takeChunk()` では `[lastSentPoint, ...buffer]` を連結し、`skipFirst: true`・前回 `carryRem`・
  *   （`tool === 'push'` のときのみ）直前発火ダブ `prevDab` を 1 ビット厳密に引き継ぐ。
@@ -157,13 +157,13 @@ export class LiquifyStreamBuilder {
     return this.buffer.length > 0;
   }
 
-  /** ドラッグ開始点（`1/256 px`）を積む。 */
+  /** ドラッグ開始点（`1/256 px`）を投入する。 */
   start(rawFixedPoint: Point): void {
     const pt: Point = [clampFixed(rawFixedPoint[0]), clampFixed(rawFixedPoint[1])];
     this.buffer.push(pt);
   }
 
-  /** ドラッグ中の `1/256 px` 点を積む（直前と完全同一座標なら無視）。追加したら true。 */
+  /** ドラッグ中の `1/256 px` 点を追加する（直前と完全同一座標なら無視）。追加したら true。 */
   add(rawFixedPoint: Point): boolean {
     const pt: Point = [clampFixed(rawFixedPoint[0]), clampFixed(rawFixedPoint[1])];
     const prev = this.buffer[this.buffer.length - 1] ?? this.lastSentPoint;

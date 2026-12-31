@@ -8,7 +8,7 @@ import { ImageIcon } from './ImageIcon';
 import { MusicIcon } from './MusicIcon';
 import { VideoIcon } from './VideoIcon';
 
-/** 種類ごとのアイコン（種類を足して書き忘れると型で落ちる。kinds.test.ts でも確かめる）。 */
+/** 種類ごとのアイコン（種類を足して書き忘れると型で落ちる。kinds.test.ts でも確認する）。 */
 export const KIND_ICONS: Readonly<Record<ItemKind, ComponentType<IconProps>>> = {
   image: ImageIcon,
   video: VideoIcon,
@@ -18,8 +18,8 @@ export const KIND_ICONS: Readonly<Record<ItemKind, ComponentType<IconProps>>> = 
 };
 
 /**
- * 種類のアイコン（サムネイルがないときの絵・フィルタバー・バッジ）。
- * 知らない種類（新しい版の Kura のライブラリなど）は画像の絵にする。
+ * 種類のアイコン（サムネイルがないときの画像・フィルタバー・バッジ）。
+ * 未知の種類（新しいバージョンの Kura のライブラリなど）は画像にする。
  */
 export function KindIcon({ kind, ...props }: IconProps & { kind: string | null | undefined }) {
   const Glyph = isItemKind(kind) ? KIND_ICONS[kind] : ImageIcon;

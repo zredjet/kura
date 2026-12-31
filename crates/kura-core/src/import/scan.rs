@@ -55,7 +55,7 @@ pub struct ScanResult {
     pub files: Vec<ScannedFile>,
     /// 対応していない形式・空のファイルの数（`rejected` を含む）。
     pub skipped: u64,
-    /// 拡張子は対応しているが中身がその形式でないので取り込まないもの（`.ase` の色見本など）と理由。
+    /// 拡張子は対応しているが内容がその形式でないので取り込まないもの（`.ase` の色見本など）と理由。
     pub rejected: Vec<(PathBuf, String)>,
     /// ドロップされたフォルダの下にあるフォルダの数。
     pub subfolders: u64,

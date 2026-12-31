@@ -619,7 +619,7 @@ fn run_feather(
     let bpp = fmt.bytes_per_pixel();
     let support = plan.support();
 
-    // 近傍支持領域がすべて Tile::Zero のタイルは blur_core を飛ばす
+    // 近傍支持領域がすべて Tile::Zero のタイルは blur_core をスキップする
     let mut active = Tiles::none(w, h, TILE);
     let mut requested_count = 0usize;
     match pick {

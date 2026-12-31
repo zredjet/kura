@@ -1561,7 +1561,7 @@ mod tests {
             .unwrap();
         assert_eq!(has_b2, 0);
 
-        // thumb_rev と中身を変えて再実行すると再計算される
+        // thumb_rev と内容を変えて再実行すると再計算される
         write_test_png(&thumb1, 2);
         lib.db()
             .write(move |tx| {

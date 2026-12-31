@@ -1,4 +1,4 @@
-//! 手の適用・プレビュー描画・スポイト・計画管理（`impl Editor` と関連ヘルパー）。
+//! 編集操作の適用・プレビュー描画・スポイト・計画管理（`impl Editor` と関連ヘルパー）。
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -23,7 +23,7 @@ use super::{
 };
 
 impl Editor {
-    /// 手を当てて表示する（[`step`] の本体）。
+    /// 編集操作を適用して表示する（[`step`] の本体）。
     pub(super) fn run(
         &self,
         env: &EditorEnv<'_>,
@@ -55,7 +55,7 @@ impl Editor {
         self.sync_save(env, st, &mut notices);
         if st.needs_reopen && !steps.is_empty() {
             return Err(EditorError::Conflict(
-                "版に戻したので、エディタを開き直してください".into(),
+                "バージョンに戻したので、エディタを開き直してください".into(),
             ));
         }
         let head = st.session.head_rev();
@@ -121,9 +121,9 @@ impl Editor {
         })
     }
 
-    /// 手を順に当てる（断った手で止める。それより前の手は残る）。`Step::AutoAdjust`・`Step::WhiteBalancePick`・
-    /// `Step::ApplyPreset`・選択適用系はプール外での予算確保・DB 読込が必要なためプール外で制御し、ほかの手はプレビューのプールの中で当てる。
-    /// プール外の手には `Latest` の `ticket` ではなく `self.cancel` を渡し、新しい要求による `supersede` で
+    /// 編集操作を順に適用する（拒否した編集操作で止める。それより前の編集操作は残る）。`Step::AutoAdjust`・`Step::WhiteBalancePick`・
+    /// `Step::ApplyPreset`・選択適用系はプール外での予算確保・DB 読込が必要なためプール外で制御し、ほかの編集操作はプレビューのプールの中で適用する。
+    /// プール外の編集操作には `Latest` の `ticket` ではなく `self.cancel` を渡し、新しい要求による `supersede` で
     /// 手自体が消えることを防ぐ（表示の描画だけ `self.render` で `Superseded` になる）。
     pub(super) fn apply_steps(
         &self,
@@ -591,7 +591,9 @@ impl Editor {
                         self.runtime
                             .preview(|e| apply_one_step(e, st, other))
                             .map(|opt| opt.into_iter().collect())
-                            .map_err(|err| EditorError::from_engine("手を当てられません", err)),
+                            .map_err(|err| {
+                                EditorError::from_engine("編集操作を適用できません", err)
+                            }),
                         kind,
                     )
                 }
@@ -612,7 +614,10 @@ impl Editor {
                 Err(EditorError::Canceled) => return Err(EditorError::Canceled),
                 Err(err) => {
                     if let Err(issues) = self.runtime.preview(|e| ensure_plan(e, st)) {
-                        tracing::warn!(?issues, "断った手のあと、今の文書の計画を作れません");
+                        tracing::warn!(
+                            ?issues,
+                            "拒否した編集操作のあと、今の文書の計画を作れません"
+                        );
                     }
                     return Ok((
                         created,
@@ -638,7 +643,7 @@ impl Editor {
         if st.plan_rev != st.session.rev() {
             return Ok(ViewOutcome::Failed(Problem {
                 code: ProblemCode::Invalid,
-                message: "今の文書の計画を作れません（取り消すか、引数を直してください）".into(),
+                message: "今の文書の計画を作れません（取り消すか、引数を修正してください）".into(),
                 issues: Vec::new(),
             }));
         }
@@ -663,7 +668,7 @@ impl Editor {
         let want = view_level(&full, ivp.scale, ivp.interacting, st.pixel_art);
         let lp = match self.runtime.preview(|e| e.plan_level(&st.plan, want)) {
             Ok(lp) => lp,
-            Err(e) => return failed(EditorError::from_engine("段の計画を作れません", e)),
+            Err(e) => return failed(EditorError::from_engine("レベルの計画を作れません", e)),
         };
         let level = lp.plan.level();
         let area = view_area(&full, &ivp, level);
@@ -755,7 +760,7 @@ impl Editor {
         }
     }
 
-    /// 確保できなかった理由：キャッシュの当たりを引いた見積もりが予算の全体を超えれば TooLarge（やり直しても同じ）、ほかは
+    /// 確保できなかった理由：キャッシュのヒットを引いた見積もりが予算の全体を超えれば TooLarge（やり直しても同じ）、ほかは
     /// Busy（一括が使っている・キャッシュの固定した値で埋まっている）。
     pub(super) fn admit_problem(
         &self,
@@ -796,20 +801,20 @@ pub(super) fn failed(err: EditorError) -> Result<ViewOutcome, EditorError> {
     }
 }
 
-/// 描いたあと：確保をキャッシュの分に戻す。
+/// 描いたあと：確保をキャッシュの使用量に戻す。
 pub(super) fn settle(st: &mut State) {
     if let Err(err) = st.lease.settle(&mut st.cache) {
         tracing::warn!(%err, "エディタの確保を戻せませんでした");
     }
 }
 
-/// 版ごとの計画から `rev` のものを取り出す。
+/// バージョンごとの計画から `rev` のものを取り出す。
 fn take_plan(plans: &mut Vec<(Rev, Plan)>, rev: Rev) -> Option<Plan> {
     let at = plans.iter().position(|(r, _)| *r == rev)?;
     Some(plans.remove(at).1)
 }
 
-/// 版ごとの計画に覚える（いちばん新しいものとして。古いものから捨てる）。
+/// バージョンごとの計画に保持する（いちばん新しいものとして。古いものから捨てる）。
 fn remember(plans: &mut Vec<(Rev, Plan)>, rev: Rev, plan: Plan) {
     plans.retain(|(r, _)| *r != rev);
     plans.push((rev, plan));
@@ -818,7 +823,7 @@ fn remember(plans: &mut Vec<(Rev, Plan)>, rev: Rev, plan: Plan) {
     }
 }
 
-/// 今の文書（仮の値を含む）の計画を用意する（覚えていればそれ、なければ今の計画から差分で作る）。
+/// 今の文書（仮の値を含む）の計画を用意する（保持していればそれ、なければ今の計画から差分で作る）。
 pub(super) fn ensure_plan(e: &Engine, st: &mut State) -> Result<(), Issues> {
     st.sync_inputs_for_current();
     let rev = st.session.rev();
@@ -835,8 +840,8 @@ pub(super) fn ensure_plan(e: &Engine, st: &mut State) -> Result<(), Issues> {
     Ok(())
 }
 
-/// 頭に手を当てた文書で計画を作れるか確かめてから、仮の値にする（`EditSession::preview_if`）。作れなければ断り、状態を
-/// 変えない（前の仮の値・その計画・表示もそのまま）。作った計画は版ごとの計画に覚える。
+/// ヘッドに編集操作を適用した文書で計画を作れるか確認してから、仮の値にする（`EditSession::preview_if`）。作れなければ拒否、状態を
+/// 変えない（前の仮の値・その計画・表示もそのまま）。作った計画はバージョンごとの計画に保持する。
 pub(super) fn preview_checked(e: &Engine, st: &mut State, edit: Edit) -> Result<(), EngineError> {
     let (primary_pool, fixed_pool, shapes, prev) =
         (&st.primary_pool, &st.fixed_pool, &st.shapes, &st.plan);
@@ -853,8 +858,8 @@ pub(super) fn preview_checked(e: &Engine, st: &mut State, edit: Edit) -> Result<
     Ok(())
 }
 
-/// 今の文書（仮の値があればその続き、なければ確定した頭）に手を積み重ねて計画を作れるか確かめてから、
-/// 仮の値を更新する（`EditSession::preview_continue_if`、M23 段 4）。作れなければ断り、状態は一切変えない。
+/// 今の文書（仮の値があればその続き、なければ確定したヘッド）に編集操作を追加重ねて計画を作れるか確認してから、
+/// 仮の値を更新する（`EditSession::preview_continue_if`、M23 段 4）。作れなければ拒否、状態は一切変えない。
 pub(super) fn preview_continue_checked(
     e: &Engine,
     st: &mut State,
@@ -874,7 +879,7 @@ pub(super) fn preview_continue_checked(
     Ok(())
 }
 
-/// 確かめてから確定する（仮の値で計画を作れたら、その仮の値を確定する。`commit` と同じ手・同じまとめ方）。
+/// 確認してから確定する（仮の値で計画を作れたら、その仮の値を確定する。`commit` と同じ編集操作・同じまとめ方）。
 /// 統合タイムラインの記録は呼び出し側で行う（通常の文書変更は [`commit_doc_checked`] を使う）。
 pub(super) fn commit_checked(
     e: &Engine,
@@ -884,12 +889,12 @@ pub(super) fn commit_checked(
 ) -> Result<Committed, EngineError> {
     preview_checked(e, st, edit)?;
     let c = st.session.commit_preview(mode)?;
-    // まとめて前の手に戻ったときは、その手の計画（覚えていなければ作る）
+    // まとめて前の編集操作に戻ったときは、その編集操作の計画（保持していなければ作る）
     ensure_plan(e, st).map_err(EngineError::Invalid)?;
     Ok(c)
 }
 
-/// 確かめてから確定し、`Committed` の正確な結果（`merged` / `noop` / 消滅）を統合タイムラインへ記録する。
+/// 確認してから確定し、`Committed` の正確な結果（`merged` / `noop` / 消滅）を統合タイムラインへ記録する。
 pub(super) fn commit_doc_checked(
     e: &Engine,
     st: &mut State,
@@ -902,8 +907,8 @@ pub(super) fn commit_doc_checked(
     Ok(c)
 }
 
-/// 描画の動作を 1 手またはストリーム仮追記にする手（[`Step::Paint`] / [`Step::PaintStream`] の `BackboneTail` 共用）：
-/// 背骨末尾が有効な `paint.actions` ならそこへ追記、ほかなら背骨末尾に足す。
+/// 描画の動作を 1 手またはストリーム仮追記にする編集操作（[`Step::Paint`] / [`Step::PaintStream`] の `BackboneTail` 共用）：
+/// メインチェーン末尾が有効な `paint.actions` ならそこへ追記、ほかならメインチェーン末尾に足す。
 pub fn paint_edit(e: &Engine, head: &Snapshot, actions: Vec<Json>) -> Result<Edit, EngineError> {
     const OP: &str = "paint.actions";
     let chain = head.backbone_chain()?;
@@ -933,7 +938,7 @@ pub fn paint_edit(e: &Engine, head: &Snapshot, actions: Vec<Json>) -> Result<Edi
 }
 
 /// `Edit::RemoveNode` が `InputRole::Fixed` 入力を参照するノード（例：`adjust.lut_3d` やマスク付き
-/// `adjust.lut_3d`）を消して未使用の `Fixed` スロットを残す場合、1 手の原子的 `Edit::Replace`
+/// `adjust.lut_3d`）を消して未使用の `Fixed` スロットを残す場合、1 操作の原子的 `Edit::Replace`
 /// （ノード削除＋未使用 `Fixed` 入力の整理）へ書き換える（M33b H1）。
 fn rewrite_remove_fixed_node(e: &Engine, head: &Snapshot, node: NodeId) -> Option<Edit> {
     let fixed_ids: std::collections::BTreeSet<kura_engine::doc::InputId> = head
@@ -984,7 +989,7 @@ fn rewrite_remove_fixed_node(e: &Engine, head: &Snapshot, node: NodeId) -> Optio
     Some(Edit::Replace { graph: pruned })
 }
 
-/// プール内で完結する手 1 つを当てる（[`Step::AutoAdjust`] はプール外で予算確保を伴うため呼び出し側で処理する）。
+/// プール内で完結する編集操作 1 つを適用する（[`Step::AutoAdjust`] はプール外で予算確保を伴うため呼び出し側で処理する）。
 fn apply_one_step(e: &Engine, st: &mut State, step: Step) -> Result<Option<NodeId>, EngineError> {
     match step {
         Step::Commit { edit, mode } => {
@@ -1088,8 +1093,8 @@ fn apply_one_step(e: &Engine, st: &mut State, step: Step) -> Result<Option<NodeI
                         )
                     })
                     .and_then(|edit| {
-                        // 外したノードを直す手（引数と有効を 1 手で替える Replace）は、続く同じノードの引数の手（SetParams）
-                        // と同じまとめの鍵にする（数の欄からの merge の手が 1 手にまとまり、⌘Z 1 回で外す前に戻る）
+                        // 外したノードを修正する編集操作（引数と有効を 1 操作で替える Replace）は、続く同じノードの引数の編集操作（SetParams）
+                        // と同じまとめのキーにする（数の欄からの merge の編集操作が 1 操作にまとまり、⌘Z 1 回で外す前に戻る）
                         let replace = matches!(edit, Edit::Replace { .. });
                         preview_checked(e, st, edit)?;
                         if let (true, Some(id)) = (replace, node) {
@@ -1202,15 +1207,15 @@ fn apply_one_step(e: &Engine, st: &mut State, step: Step) -> Result<Option<NodeI
         | Step::ConvertShapeToPath { .. }
         | Step::SetLayerEffects { .. }
         | Step::RemoveLayerEffects { .. }
-        | Step::WrapMaskedLayerForEffects { .. } => {
-            Err(EngineError::Internal("この手はプール外で処理します".into()))
-        }
+        | Step::WrapMaskedLayerForEffects { .. } => Err(EngineError::Internal(
+            "この編集操作はプール外で処理します".into(),
+        )),
     }
 }
 
-/// ハンドルの手の下流の写しに使う時間の写しの連鎖。切り詰めは、今の文書（仮の値を含む）で対象のノードを外した計画の連鎖
-/// （ハンドルの座標は対象を外した表示のもの：切り詰めの道具は対象を仮に外して入力を出している間に枠を出す。確定が
-/// `[cancelPreview, handle]` でも `handle` だけでも同じに写す。後ろに `end: null` の trim があると、対象の有無で下流の写しが
+/// ハンドルの編集操作の下流の写像に使う時間の写像の連鎖。切り詰めは、今の文書（仮の値を含む）で対象のノードを外した計画の連鎖
+/// （ハンドルの座標は対象を外した表示のもの：切り詰めのツールは対象を仮に外して入力を出している間に枠を出す。確定が
+/// `[cancelPreview, handle]` でも `handle` だけでも同じにコピーする。後ろに `end: null` の trim があると、対象の有無で下流の写像が
 /// 変わる）。ほかのハンドルは今の計画の連鎖。
 fn handle_chain(
     e: &Engine,
@@ -1222,19 +1227,19 @@ fn handle_chain(
     let (audio::handles::Handle::Trim { .. }, Some(id)) = (handle, node) else {
         return now();
     };
-    // 外している（道具の途中）・ない（handle_edit が断る）なら今の計画
+    // 外している（ツールの途中）・ない（handle_edit が拒否する）なら今の計画
     match compile_without(e, st.session.current(), &st.shapes, id) {
         None => now(),
         Some(Ok(plan)) => plan.time_chain(st.output).unwrap_or_default(),
         Some(Err(issues)) => {
-            // 外すと計画を作れない文書では道具を開けない（仮に外す手が断られる）。今の計画で写す
+            // 外すと計画を作れない文書ではツールを開けない（仮に外す編集操作が拒否される）。今の計画でコピーする
             tracing::debug!(?issues, "対象を外した文書の計画を作れません");
             now()
         }
     }
 }
 
-/// 文書 `doc` の写しでノード `id` を外した（`enabled = false`）計画（文書は変えない。切り詰めの道具の写し・試聴の計画。
+/// 文書 `doc` のコピーでノード `id` を外した（`enabled = false`）計画（文書は変えない。切り詰めのツールのコピー・試聴の計画。
 /// M17 段 6）。ノードがない・もう外してあれば None。
 pub(crate) fn compile_without(
     e: &Engine,
@@ -1250,7 +1255,7 @@ pub(crate) fn compile_without(
     Some(e.compile(&g, shapes))
 }
 
-/// 手を当てて表示する（モジュールの説明）。`steps` が空なら表示だけ（[`view()`]）。
+/// 編集操作を適用して表示する（モジュールの説明）。`steps` が空なら表示だけ（[`view()`]）。
 pub fn step(
     env: &EditorEnv<'_>,
     session: &str,
@@ -1260,7 +1265,7 @@ pub fn step(
     editor_of(env, session)?.run(env, steps, viewport)
 }
 
-/// 表示だけ（パン・ズーム・段の変更。保存の終わりもここで拾う）。
+/// 表示だけ（パン・ズーム・段の変更。保存の終わりもここで取得する）。
 pub fn view(
     env: &EditorEnv<'_>,
     session: &str,
@@ -1270,8 +1275,8 @@ pub fn view(
 }
 
 /// スポイト：今の rev の等倍の計画の出力の 1 画素（キャンバスの座標）。画像の外は None。表示の要求ではないので、描いている
-/// 途中の表示（手・表示の要求）を止めず（`Latest` の世代を払い出さない。止めると、止めた要求の代わりの表示がどこからも
-/// 返らない）、錠を待ってから拾う。止まるのはエディタを閉じたときだけ（等倍の 1 画素なので軽い）。
+/// 途中の表示（編集操作・表示の要求）を止めず（`Latest` の世代を払い出さない。止めると、止めた要求の代わりの表示がどこからも
+/// 返らない）、ロックを待ってから取得する。止まるのはエディタを閉じたときだけ（等倍の 1 画素なので軽い）。
 pub fn sample(
     env: &EditorEnv<'_>,
     session: &str,
@@ -1319,6 +1324,6 @@ pub fn sample(
             rgba: s.rgba,
             index: s.index,
         })),
-        Err(e) => Err(EditorError::from_engine("色を拾えません", e)),
+        Err(e) => Err(EditorError::from_engine("色を取得できません", e)),
     }
 }

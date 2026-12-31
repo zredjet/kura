@@ -2,11 +2,11 @@
 //!
 //! - 書く：封筒 `{ kura: "recipe", schema, name, description, kind, requires, graph, bindings }` を正規の JSON にする
 //!   （キーを並べ、空白なし、BOM なし）。`requires` は文書から求め直したもの、`bindings` は並べたもの。
-//! - 読む：正規でない JSON（手で整えたもの）も受け、先頭の UTF-8 の BOM は外す。確かめは
+//! - 読む：正規でない JSON（編集操作で整えたもの）も受け、先頭の UTF-8 の BOM は外す。確認は
 //!   0 生の長さ → 1 JSON → 2 `kura` → 3 `schema`（新しすぎる・移行）→ 4 封筒の型と名前・説明 → 5 文書（`doc::load` と同じ）と
-//!   正規の形の長さ・深さ → 6・7 登録表と形（`Engine::check_recipe`。指摘を集める）→ 8 `requires` の照らし、の順で、最初に
-//!   当たったところで返す。新しい Kura で作ったレシピに「壊れている」ではなく「新しい Kura が要る」と出すため、3 を 4 より前、
-//!   6 を 8 より前に置く。どの誤りも panic せず、`Internal` にしない。
+//!   正規の形の長さ・深さ → 6・7 登録表と形（`Engine::check_recipe`。指摘を集める）→ 8 `requires` の照合、の順で、最初に
+//!   該当したところで返す。新しい Kura で作ったレシピに「壊れている」ではなく「新しい Kura が要る」と出すため、3 を 4 より前、
+//!   6 を 8 より前に置く。どのエラーも panic せず、`Internal` にしない。
 //! - 入れ子の深さと大きさは読み書きで同じ数え方（封筒の全体の正規の JSON で `digest::MAX_DEPTH` 段・`MAX_RECIPE_BYTES`）なので、
 //!   書けたレシピは必ず読め、読めたレシピは必ず書ける。
 
@@ -42,15 +42,15 @@ fn recipe_1_to_2(mut value: serde_json::Value) -> Result<serde_json::Value, Engi
     Ok(value)
 }
 
-/// 読み込んだレシピと、今の版でない操作の印。
+/// 読み込んだレシピと、今のバージョンでない操作のフラグ。
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoadedRecipe {
     pub recipe: Recipe,
-    /// 今の版でないノード（旧版・移す版・退役した版）。取り込みの画面は Legacy・Retired に「古い版の操作を含みます」を出す。
+    /// 今のバージョンでないノード（旧バージョン・移すバージョン・退役したバージョン）。取り込みの画面は Legacy・Retired に「古いバージョンの操作を含みます」を出す。
     pub notes: Vec<RecipeNote>,
 }
 
-/// 今の版でない操作のノードの印（docs/editing.md §8.4）。
+/// 今のバージョンでない操作のノードのフラグ（docs/editing.md §8.4）。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -105,7 +105,7 @@ fn bad_graph(message: impl Into<String>) -> EngineError {
     EngineError::Invalid(Issues::one(Issue::error(IssueCode::BadGraph, message)))
 }
 
-/// 正規の形で測った上限の誤りに、レシピのことだと分かる文言を付ける。
+/// 正規の形で測った上限のエラーに、レシピのことだと分かる文言を付ける。
 fn too_large(e: EngineError) -> EngineError {
     match e {
         EngineError::Limit(m) => {
@@ -146,8 +146,8 @@ impl Recipe {
         canonical_len_within(&self.file_form(), MAX_RECIPE_BYTES).map_err(too_large)
     }
 
-    /// `.kurarecipe` の正規の JSON（キーを並べ、空白なし、BOM なし）。名前・説明・形（[`Recipe::new`] と同じ確かめ）を
-    /// 通らなければ `Invalid`、`MAX_RECIPE_BYTES` か `digest::MAX_DEPTH` 段を超えれば `Limit`。登録表での確かめは
+    /// `.kurarecipe` の正規の JSON（キーを並べ、空白なし、BOM なし）。名前・説明・形（[`Recipe::new`] と同じ確認）を
+    /// 通らなければ `Invalid`、`MAX_RECIPE_BYTES` か `digest::MAX_DEPTH` 段を超えれば `Limit`。登録表での確認は
     /// しない（書く前に [`Engine::check_recipe`] を通す）。
     pub fn to_file(&self) -> Result<Vec<u8>, EngineError> {
         check_text(&self.name, &self.description)?;
@@ -165,7 +165,7 @@ impl Recipe {
 }
 
 impl Engine {
-    /// `.kurarecipe` を読んで全部確かめる（モジュールの冒頭の順）。旧版・退役した操作は読めて、印（`notes`）を返す。
+    /// `.kurarecipe` を読んで全部確認する（モジュールの冒頭の順）。旧バージョン・退役した操作は読めて、フラグ（`notes`）を返す。
     pub fn load_recipe(&self, raw: &[u8]) -> Result<LoadedRecipe, EngineError> {
         // 0：生の長さ
         if raw.len() > MAX_RECIPE_BYTES {
@@ -182,7 +182,7 @@ impl Engine {
         if value.get("kura").and_then(serde_json::Value::as_str) != Some("recipe") {
             return Err(bad_graph("Kura のレシピではありません"));
         }
-        // 3：封筒の版（新しすぎれば、壊れているより先に断る）
+        // 3：封筒のバージョン（新しすぎれば、壊れているより先に拒否する）
         let schema = value
             .get("schema")
             .and_then(serde_json::Value::as_u64)
@@ -190,7 +190,7 @@ impl Engine {
         if schema > u64::from(super::RECIPE_SCHEMA) {
             return Err(EngineError::Invalid(Issues::one(Issue::error(
                 IssueCode::SchemaTooNew,
-                format!("この版の Kura より新しいレシピです（schema {schema}）"),
+                format!("このバージョンの Kura より新しいレシピです（schema {schema}）"),
             ))));
         }
         let value = doc::migrate_with(value, schema as u32, super::RECIPE_SCHEMA, RECIPE_STEPS)?;
@@ -216,7 +216,7 @@ impl Engine {
                 file.pre_steps.len()
             )));
         }
-        // 5：文書（スキーマの確かめと移行・型・大きさ）と、封筒の全体の正規の形の長さ・深さ（膨らむ数・深い入れ子）。文書は
+        // 5：文書（スキーマの確認と移行・型・大きさ）と、封筒の全体の正規の形の長さ・深さ（膨らむ数・深い入れ子）。文書は
         // `Recipe::new` と同じく保存の形に往復させて持つ（引数の 16.0・-0 を 16・0 にし、書いて読み直したレシピと等しくする）
         let graph = doc::load(&doc::load_value(file.graph)?.to_canonical_json()?)?;
         let mut bindings = file.bindings;
@@ -235,7 +235,7 @@ impl Engine {
         recipe.file_len()?;
         // 6・7：登録表と形
         let notes = self.check_recipe(&recipe)?;
-        // 8：requires は文書から求めたものと集合として等しい（少なく書いて確かめをすり抜けるファイルを断る）
+        // 8：requires は文書から求めたものと集合として等しい（少なく書いて確認をすり抜けるファイルを拒否する）
         let mut given = file.requires;
         given.sort();
         given.dedup();

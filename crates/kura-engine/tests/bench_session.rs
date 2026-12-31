@@ -1,7 +1,7 @@
 //! 段 10 の EditSession のベンチ（docs/editing.md §16）。ふだんは回さない：
 //! `cargo test --release -p kura-engine --test suite bench_session:: -- --ignored --nocapture --test-threads=1`
 //!
-//! 測るもの：1 手の時間（筆の追記・引数の変更）と履歴のバイトの見積もり、5 万本の筆の文書での追記、to_graph・正規の JSON・
+//! 測るもの：1 操作の時間（ブラシの追記・引数の変更）と履歴のバイトの見積もり、5 万本のブラシの文書での追記、to_graph・正規の JSON・
 //! 開く時間、undo・redo。描画（実行器）は含めない。実メモリはアロケータを数えないと測れないので、ここでは測らない
 //! （段 10 の報告には scratchpad の試作で数えた値を書いた）。
 
@@ -26,7 +26,7 @@ use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::Rng;
 use serde_json::json;
 
-/// 1 歩 ±12px のランダムウォークの筆（`points` 点・大きさ `size`）。
+/// 1 歩 ±12px のランダムウォークのブラシ（`points` 点・大きさ `size`）。
 fn stroke(r: &mut ChaCha8Rng, points: usize, size: u8, w: i64) -> serde_json::Value {
     let mut x = (r.next_u64() % w as u64) as i64;
     let mut y = (r.next_u64() % w as u64) as i64;
@@ -51,7 +51,7 @@ fn stroke(r: &mut ChaCha8Rng, points: usize, size: u8, w: i64) -> serde_json::Va
     .unwrap()
 }
 
-/// 切り抜き → 筆（`prior` 本・各 `points` 点）→ 反転の文書。
+/// 切り抜き → ブラシ（`prior` 本・各 `points` 点）→ 反転の文書。
 fn doc(r: &mut ChaCha8Rng, prior: usize, points: usize) -> Graph {
     let mut g = Graph::new_single();
     g.push_linear(
@@ -96,7 +96,7 @@ fn open(engine: &Engine, g: &Graph) -> (EditSession, f64) {
     (s, ms(t))
 }
 
-/// 筆 1 本の追記（500 点のランダムウォーク）の 1 手：時間と、履歴のバイトの見積もりの増え方。
+/// ストローク 1 本の追記（500 点のランダムウォーク）の 1 操作：時間と、履歴のバイトの見積もりの増え方。
 #[test]
 #[ignore]
 fn bench_append_stroke() {
@@ -149,8 +149,8 @@ fn bench_append_stroke() {
         assert_eq!(reference, s.head().encoded_len());
         assert_eq!(bytes.len(), reference);
         eprintln!(
-            "筆 {prior} 本（{points} 点）の文書 {:.0} KB：開く {open_ms:.2} ms ／ 500 点の筆（{stroke_bytes} B）の追記 1 手 p50 {:.4} ・p95 {:.4}・最大 {:.4} ms（n=200）、\
-             履歴の見積もり +{per_step:.0} B/手 ／ undo・redo {:.0} ns ／ to_graph {to_graph:.2} ms・正規の JSON {canonical:.2} ms\
+            "ブラシ {prior} 本（{points} 点）の文書 {:.0} KB：開く {open_ms:.2} ms ／ 500 点のブラシ（{stroke_bytes} B）の追記 1 操作 p50 {:.4} ・p95 {:.4}・最大 {:.4} ms（n=200）、\
+             履歴の見積もり +{per_step:.0} B/編集操作 ／ undo・redo {:.0} ns ／ to_graph {to_graph:.2} ms・正規の JSON {canonical:.2} ms\
              （参考：Graph::encoded_len {encoded_len:.2} ms、セッションの encoded_len は O(1)）",
             doc_bytes as f64 / 1024.0,
             st.p50,
@@ -161,7 +161,7 @@ fn bench_append_stroke() {
     }
 }
 
-/// 引数の変更の 1 手（切り抜きの矩形を Merge で続けて変える・Step で変える）。筆 1,000 本の文書で。
+/// 引数の変更の 1 操作（切り抜きの矩形を Merge で続けて変える・Step で変える）。ストローク 1,000 本の文書で。
 #[test]
 #[ignore]
 fn bench_set_param() {
@@ -204,7 +204,7 @@ fn bench_set_param() {
         }
         let pv = stats(prev);
         eprintln!(
-            "引数の変更（{mode:?}、筆 1,000 本の文書）：1 手 p50 {:.4}・p95 {:.4}・最大 {:.4} ms、履歴の見積もり +{per_step:.0} B/手、手の数 {} ／ \
+            "引数の変更（{mode:?}、ストローク 1,000 本の文書）：1 操作 p50 {:.4}・p95 {:.4}・最大 {:.4} ms、履歴の見積もり +{per_step:.0} B/編集操作、編集操作の数 {} ／ \
              preview p50 {:.4}・p95 {:.4} ms",
             st.p50,
             st.p95,

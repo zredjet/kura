@@ -19,7 +19,7 @@ pub enum Verdict {
     Fail,
     /// 記録だけ（判定のスレッドの数でない・参考のケース）。
     Record,
-    /// 判定の条件で測ったが、目標の範囲の外（決めた範囲。NFR-12 の 32px より太い筆・NFR-11 の減色とレート変換のプレビュー）。
+    /// 判定の条件で測ったが、目標の範囲の外（決めた範囲。NFR-12 の 32px より太いブラシ・NFR-11 の減色とレート変換のプレビュー）。
     OutOfScope,
     /// 測れなかった（`/usr/bin/time -l` がないなど）。
     Skip,
@@ -151,7 +151,7 @@ impl Record {
         }
     }
 
-    /// 参考の記録にする（判定の条件で測ったが、仮の値・段 0 に落ちたもの。表には「記録」で載せる）。
+    /// 参考の記録にする（判定の条件で測ったが、仮の値・レベル 0 に落ちたもの。表には「記録」で載せる）。
     pub fn into_reference(mut self) -> Self {
         if matches!(self.verdict, Verdict::Pass | Verdict::Fail | Verdict::Busy) {
             self.verdict = Verdict::Record;
@@ -539,7 +539,7 @@ mod tests {
             12,
             "stroke",
             "s",
-            "筆",
+            "ブラシ",
             3,
             stats(vec![9_000_000; 20]),
             true,
@@ -551,7 +551,7 @@ mod tests {
             12,
             "stroke",
             "s",
-            "筆",
+            "ブラシ",
             16,
             stats(vec![9_000_000; 20]),
             false,
@@ -706,7 +706,7 @@ mod tests {
         assert!(md.contains("ロードアベレージ 8 未満の回"), "{md}");
     }
 
-    /// 決めた範囲の外（32px より太い筆・減色とレート変換のプレビュー）は、判定の条件で測っても達成・未達にせず「範囲外」の記録にする
+    /// 決めた範囲の外（32px より太いブラシ・減色とレート変換のプレビュー）は、判定の条件で測っても達成・未達にせず「範囲外」の記録にする
     /// （JSON は out_of_scope、表の判定の列は「範囲外」、注は残す）。判定のスレッドの数でないものは記録のまま。
     #[test]
     fn out_of_scope_records_are_not_judged() {
@@ -716,7 +716,7 @@ mod tests {
                 12,
                 "stroke",
                 "stroke-0-64px",
-                "筆 1 本（64px）",
+                "ストローク 1 本（64px）",
                 threads,
                 stats(vec![20_000_000; 20]),
                 judged,
@@ -750,7 +750,7 @@ mod tests {
         };
         let md = report.markdown();
         assert!(
-            md.contains("| 12 | 筆 1 本（64px）（stroke-0-64px、3 スレッド） | p50 20.0・p95 20.0 ms | p95 8 ms | 範囲外 |"),
+            md.contains("| 12 | ストローク 1 本（64px）（stroke-0-64px、3 スレッド） | p50 20.0・p95 20.0 ms | p95 8 ms | 範囲外 |"),
             "{md}"
         );
         assert!(

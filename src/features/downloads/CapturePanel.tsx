@@ -27,7 +27,7 @@ import styles from './Downloads.module.css';
 
 const t = ja.downloads.capture;
 
-/** アプリ内ブラウザが開いているかを確かめる間隔。 */
+/** アプリ内ブラウザが開いているかを確認する間隔。 */
 const BROWSER_POLL_MS = 1500;
 
 /** ルールの一覧を読み直す（ほかの部品からも呼ぶ）。 */
@@ -171,7 +171,7 @@ export function CapturePanel() {
     }, fail);
   };
 
-  /** 撮ったら知らせて、一覧と件数を読み直す。 */
+  /** 撮ったら通知して、一覧と件数を読み直す。 */
   const shoot = (run: () => Promise<SnapshotResultDto>) => {
     setTaking(true);
     run()

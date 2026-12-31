@@ -1,10 +1,10 @@
-//! MSB から読むビットの読み手（AAC のパケット。読み終えた先は 0。足りなければ壊れたファイル）。
+//! MSB から読むビットのリーダー（AAC のパケット。読み終えた先は 0。足りなければ壊れたファイル）。
 
 use crate::error::EngineError;
 
 use super::decode_err;
 
-/// MSB から読むビットの読み手。
+/// MSB から読むビットのリーダー。
 pub(crate) struct Bits<'a> {
     b: &'a [u8],
     pos: usize,
@@ -20,7 +20,7 @@ impl<'a> Bits<'a> {
         (self.b.len() * 8).saturating_sub(self.pos)
     }
 
-    /// 読んだビットの数（パケットの頭から）。
+    /// 読んだビットの数（パケットの先頭から）。
     #[inline]
     pub fn pos(&self) -> usize {
         self.pos
@@ -32,7 +32,7 @@ impl<'a> Bits<'a> {
         self.b.len() * 8
     }
 
-    /// 位置を `pos`（[`Self::total`] まで。呼び手が確かめる）にする。
+    /// 位置を `pos`（[`Self::total`] まで。呼び出し側が確認する）にする。
     #[inline]
     pub fn set_pos(&mut self, pos: usize) {
         self.pos = pos;
@@ -66,7 +66,7 @@ impl<'a> Bits<'a> {
         (self.window() >> (64 - n)) as u32
     }
 
-    /// `n` ビット進める。残りが足りなければ誤り。
+    /// `n` ビット進める。残りが足りなければエラー。
     #[inline]
     pub fn skip(&mut self, n: usize) -> Result<(), EngineError> {
         if self.remaining() < n {
@@ -94,7 +94,7 @@ impl<'a> Bits<'a> {
         Ok(self.read(1)? == 1)
     }
 
-    /// パケットの頭からのバイトの境目まで進める。
+    /// パケットの先頭からのバイトの境目まで進める。
     pub fn align(&mut self) {
         self.pos = self.pos.div_ceil(8) * 8;
     }

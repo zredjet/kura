@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from './Icon';
 
-/** コピースタンプ（画像エディタの道具：M23 修復・スタンプ組）。 */
+/** コピースタンプ（画像エディタのツール：M23 修復・スタンプグループ）。 */
 export function CloneStampIcon(props: IconProps) {
   return (
     <Icon {...props}>

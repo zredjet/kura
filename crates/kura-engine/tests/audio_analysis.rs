@@ -1,5 +1,5 @@
 //! 段 8 の音声の解析のテスト（docs/editing.md §11）：LRA の EBU Tech 3342 の試験 1〜4、ループ点のコーデックの往復、
-//! 波形の段・無音の解析をエンジンの口（`Engine::analyze`・`analyze_dyn`）から。
+//! 波形のレベル・無音の解析をエンジンの API（`Engine::analyze`・`analyze_dyn`）から。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -45,7 +45,7 @@ fn loudness(v: &Value) -> LoudnessReport {
 
 /// EBU Tech 3342 の試験 1〜4（1 kHz のステレオの正弦を 20 秒ずつ）：LRA が 10・5・20・15 LU（規格の許容 ±1 LU）。
 /// 48 kHz と 44.1 kHz、全体を 2 回繰り返しても同じ（試験の注記。繰り返しは 48 kHz だけ）。kura の式ではちょうどの値に
-/// なる（±0.01 で確かめる）。
+/// なる（±0.01 で確認する）。
 #[test]
 fn lra_matches_ebu_tech_3342_cases_1_to_4() {
     // （名前, 区間（秒, dBFS）, 期待する LRA）
@@ -80,7 +80,7 @@ fn lra_matches_ebu_tech_3342_cases_1_to_4() {
                 let ctx = format!("{rate} Hz 試験 {name}（{repeat} 回）：{lra} LU（期待 {want}）");
                 assert!((lra - want).abs() <= 1.0, "規格の許容の外：{ctx}");
                 assert!((lra - want).abs() <= 0.01, "{ctx}");
-                // ほかの欄も計れる
+                // ほかの欄も計測できる
                 assert!(r.integrated.value().is_some(), "{ctx}");
                 assert!(r.short_term_max.value().is_some(), "{ctx}");
             }
@@ -88,7 +88,7 @@ fn lra_matches_ebu_tech_3342_cases_1_to_4() {
     }
 }
 
-/// 400 ms・3 秒の境目：区間 ⌊(fs + 5)/10⌋ 標本の 4 個・30 個ちょうどから計れる。短い音声はピークだけ（ユーザーの決定）。
+/// 400 ms・3 秒の境目：区間 ⌊(fs + 5)/10⌋ サンプルの 4 個・30 個ちょうどから計測できる。短い音声はピークだけ（ユーザーの決定）。
 #[test]
 fn short_clips_report_only_peaks() {
     for (frames, integrated, range) in [
@@ -228,7 +228,7 @@ fn loop_points_round_trip_through_the_codecs() {
     assert!(r.range.is_some());
 }
 
-/// 波形の段をエンジンの口から：正規の形はバイナリ（kura-peaks）で、段の表は ⌈N/B⌉、16 ビットの WAV に書いた値の段は
+/// 波形のレベルをエンジンの API から：正規の形はバイナリ（kura-peaks）で、段の表は ⌈N/B⌉、16 ビットの WAV に書いた値の段は
 /// 書く前の値の段と同じ（どちらも同じ 16 ビットの格子）。
 #[test]
 fn peaks_through_the_engine_and_a_16_bit_wav() {
@@ -269,7 +269,7 @@ fn peaks_through_the_engine_and_a_16_bit_wav() {
     assert_eq!(Some(first), p.get(0, 0, 0).map(|(lo, _)| lo));
 }
 
-/// 無音の解析をエンジンの口から：16 ビットの WAV に書いて読んでも、前後の無音とクリップの列は同じ。
+/// 無音の解析をエンジンの API から：16 ビットの WAV に書いて読んでも、前後の無音とクリップの列は同じ。
 #[test]
 fn silence_survives_a_16_bit_round_trip() {
     let engine = Engine::new().unwrap();
@@ -307,7 +307,7 @@ fn silence_survives_a_16_bit_round_trip() {
 
 /// NaN・±∞ のある音声（解析の例）：16 ビットの WAV に書くと NaN は 0、±∞ は端になる（`pcm::quantize`）。無音の解析は
 /// NaN を無音、±∞ を音ありとして読むので、書いて読んでも前後の無音とクリップの列が同じ（nonFinite だけが 0 になる）。
-/// 波形の段も同じ格子なので、書く前と同じ。
+/// 波形のレベルも同じ格子なので、書く前と同じ。
 #[test]
 fn non_finite_examples_read_like_their_16_bit_export() {
     let engine = Engine::new().unwrap();

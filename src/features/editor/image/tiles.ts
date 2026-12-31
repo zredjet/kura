@@ -1,7 +1,7 @@
 /**
  * エディタのタイルを読んで解く（docs/editing.md §12.13）。
  *
- * - 中身はどの画素の形式でも RGBA8（ストレート）。拡張子なしは行を詰めた非圧縮（`w × h × 4`）、`.png` は PNG。
+ * - 内容はどの画素の形式でも RGBA8（ストレート）。拡張子なしは行を詰めた非圧縮（`w × h × 4`）、`.png` は PNG。
  * - 既定の形式は仮に RGBA8（段 5 の最後に WebKit で両方を測って決める。測るのは `src/dev/tileCheck.ts`
  *   （`VITE_KURA_CHECK=1`））。
  */
@@ -12,7 +12,7 @@ import type { EditTileFormat } from '../../../ipc/media';
 /** 既定のタイルの形式（段 5 の最後に測って決める）。 */
 export const TILE_FORMAT: EditTileFormat = 'rgba';
 
-/** タイルの応えが 200 でなかった。 */
+/** タイルの応答が 200 でなかった。 */
 export class TileHttpError extends Error {
   constructor(readonly status: number) {
     super(`タイルを読めませんでした（${status}）`);
@@ -56,7 +56,7 @@ export function decodePng(blob: Blob): Promise<DecodedTile> {
   return createImageBitmap(blob);
 }
 
-/** タイルを読んで解く（`w`・`h` は段の画素のタイルの大きさ。RGBA8 の長さの確かめに使う）。 */
+/** タイルを読んで解く（`w`・`h` は段の画素のタイルの大きさ。RGBA8 の長さの確認に使う）。 */
 export async function loadTile(
   url: string,
   format: EditTileFormat,

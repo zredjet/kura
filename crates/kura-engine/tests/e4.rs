@@ -1,13 +1,13 @@
-//! E4 の本体（段 10。docs/editing.md §12・§17）：エディタの経路と一括の経路が、どの手のあとでも同じ値・同じ書き出しのバイト列・
+//! E4 の本体（段 10。docs/editing.md §12・§17）：エディタの経路と一括の経路が、どの編集操作のあとでも同じ値・同じ書き出しのバイト列・
 //! 同じ警告になる。
 //!
-//! - エディタの経路：`EditSession` の手 → `Engine::compile_snapshot`（前の計画から差分で）→ `Engine::render_cached`（差分の
+//! - エディタの経路：`EditSession` の編集操作 → `Engine::compile_snapshot`（前の計画から差分で）→ `Engine::render_cached`（差分の
 //!   適用を含む。3 スレッドのプール。キャッシュの上限は 0・4 KiB・64 KiB・1 GiB）。ときどき中止を挟む。
 //! - 一括の経路：`Snapshot::to_canonical_json` → 別のエンジンで `load` → `compile` → `render`（キャッシュなし。1・16 スレッド）。
-//! - 差分の計画は `compile(&to_graph())` と同じ計画（各ノードの形・写し方・手間・申告・鍵、出力の形、最後の使い手、指摘）。
-//! - 実行器の差分の適用（E21）：描画の例を切れ目ごとに追記して描いた値が、全体を当て直したものとビット単位で同じ（取り消しの
-//!   あとに別の筆を足しても）。
-//! - セッションの鍵と compile の鍵は、同じ文書で同じ（指紋の材料のセッションの側）。
+//! - 差分の計画は `compile(&to_graph())` と同じ計画（各ノードの形・コピー方法・計算コスト・申告・キー、出力の形、最後の利用側、指摘）。
+//! - 実行器の差分の適用（E21）：描画の例を切れ目ごとに追記して描いた値が、全体を再適用したものとビット単位で同じ（取り消しの
+//!   あとに別のブラシを足しても）。
+//! - セッションのキーと compile のキーは、同じ文書で同じ（指紋の材料のセッションの側）。
 
 // テストの補助関数は #[test] の外にあるので、テストと同じく unwrap などを許す（clippy.toml の allow-*-in-tests が届かない）
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -101,7 +101,7 @@ impl Kind {
                 count: 3,
                 seed,
             },
-            // 格子・スライス・ピボットの写し方にも届くように
+            // 格子・スライス・ピボットのコピー方法にも届くように
             Kind::Sheet => InputGen::WithMeta {
                 base: Box::new(InputGen::Sheet {
                     cols: 3,
@@ -181,7 +181,7 @@ impl Input {
     }
 }
 
-/// 足せる操作 1 つ（ID・版・引数の記述・例の引数・入力の種類）。
+/// 足せる操作 1 つ（ID・バージョン・引数の記述・例の引数・入力の種類）。
 #[derive(Clone)]
 struct MenuOp {
     id: &'static str,
@@ -229,7 +229,7 @@ fn menu(engine: &Engine) -> Vec<MenuOp> {
         .collect()
 }
 
-/// 列の入力で計画を作れる例だけを残した表（たいていの手が描ける文書になるように）。
+/// 列の入力で計画を作れる例だけを残した表（たいていの編集操作が描ける文書になるように）。
 fn fitted(menu: &[MenuOp], engine: &Engine, kind: Kind) -> Vec<MenuOp> {
     let shapes = Input::new(&kind.input(0)).shapes();
     menu.iter()
@@ -267,7 +267,7 @@ fn random_color(r: &mut ChaCha8Rng, alpha: bool) -> J {
     }
 }
 
-/// 引数の記述に沿ったランダムな値（ときどき範囲の外や知らない項目も混ぜる。tests/random_docs.rs と同じ考え方）。
+/// 引数の記述に沿ったランダムな値（ときどき範囲の外や未知の項目も混ぜる。tests/random_docs.rs と同じ考え方）。
 fn random_params(r: &mut ChaCha8Rng, schema: &ParamSchema, kind: Kind) -> J {
     let mut map = serde_json::Map::new();
     for spec in &schema.params {
@@ -335,7 +335,7 @@ fn random_params(r: &mut ChaCha8Rng, schema: &ParamSchema, kind: Kind) -> J {
                         .collect(),
                 )
             }
-            // コンプレッサーの比（M18 段 2）：範囲の内外の数・∞・知らない文字列
+            // コンプレッサーの比（M18 段 2）：範囲の内外の数・∞・未知の文字列
             ParamKind::CompressionRatio { min, max, .. } => match below(r, 6) {
                 0 => json!("inf"),
                 1 => json!("nonexistent"),
@@ -411,7 +411,7 @@ fn op_params(r: &mut ChaCha8Rng, op: &MenuOp, kind: Kind) -> J {
     op.examples[below(r, op.examples.len() as u64) as usize].clone()
 }
 
-/// 描画の動作 1 つ。たいていは入力の形式で描けるもの、ときどき描けないもの（読めない・推論で断る・実行で断る）。
+/// 描画の動作 1 つ。たいていは入力の形式で描けるもの、ときどき描けないもの（読めない・推論で拒否する・実行で拒否する）。
 fn paint_action(r: &mut ChaCha8Rng, kind: Kind) -> J {
     let (w, h, frames) = match kind {
         Kind::Rgba => (40, 30, 1),
@@ -420,7 +420,7 @@ fn paint_action(r: &mut ChaCha8Rng, kind: Kind) -> J {
         Kind::Sheet => (18, 12, 1),
         Kind::Audio => (8, 8, 1),
     };
-    // 10 回に 1 回ほどは描けない動作（ないフレーム・形式に合わない色・読めない種類・筆の大きさ 0）
+    // 10 回に 1 回ほどは描けない動作（ないフレーム・形式に合わない色・読めない種類・ブラシの大きさ 0）
     let bad = if chance(r, 10) { below(r, 4) } else { 9 };
     let frame = if bad == 0 {
         frames + below(r, 2)
@@ -473,7 +473,7 @@ fn paint_action(r: &mut ChaCha8Rng, kind: Kind) -> J {
                 "blend": if indexed || chance(r, 60) { "replace" } else { "over" },
                 "brush": {
                     "shape": if chance(r, 50) { "square" } else { "circle" },
-                    // ときどき 0（推論で断る）
+                    // ときどき 0（推論で拒否する）
                     "size": if bad == 3 { 0 } else { 1 + below(r, 6) },
                 },
                 "pixelPerfect": chance(r, 30),
@@ -510,7 +510,7 @@ fn pick_op<'m>(r: &mut ChaCha8Rng, menu: &'m [MenuOp], kind: Kind) -> &'m MenuOp
     fits[below(r, fits.len() as u64) as usize]
 }
 
-/// 今の文書の手 1 つ。
+/// 今の文書の編集操作 1 つ。
 fn random_edit(r: &mut ChaCha8Rng, menu: &[MenuOp], g: &Graph, kind: Kind) -> Edit {
     let n = g.nodes.len() as u64;
     let any = |r: &mut ChaCha8Rng| g.nodes[below(r, n) as usize].clone();
@@ -609,7 +609,7 @@ fn random_edit(r: &mut ChaCha8Rng, menu: &[MenuOp], g: &Graph, kind: Kind) -> Ed
     }
 }
 
-/// セッションへの手 1 つ（確定・まとめる確定・仮の値・取り消し・やり直しなど）。編集したノード（あれば）を返す。
+/// セッションへの編集操作 1 つ（確定・まとめる確定・仮の値・取り消し・やり直しなど）。編集したノード（あれば）を返す。
 /// `broken`（今の文書の計画を作れない）なら、たいていは取り消す（描けない文書が続いて照合が空回りしないように）。
 fn random_step(
     r: &mut ChaCha8Rng,
@@ -668,13 +668,13 @@ fn random_step(
     };
     match result {
         Ok(node) => node,
-        // 断った手は状態を変えない（内部の誤りは出ない）
+        // 拒否した編集操作は状態を変えない（内部エラーは出ない）
         Err(EngineError::Invalid(_) | EngineError::Limit(_)) => None,
-        Err(e) => panic!("セッションの手が内部の誤りになりました: {e}"),
+        Err(e) => panic!("セッションの編集操作が内部エラーになりました: {e}"),
     }
 }
 
-/// 計画の比べる中身：各ノードの（ID・推論・申告・鍵）、出力の形、最後の使い手、手間の合計、段。
+/// 計画の比べる内容：各ノードの（ID・推論・申告・キー）、出力の形、最後の利用側、計算コストの合計、段。
 type Summary = (
     Vec<(NodeId, Inferred, Vec<Need>, Option<Digest>)>,
     Vec<(OutputId, Shape)>,
@@ -719,7 +719,7 @@ fn assert_same_plan(a: &Result<Plan, Issues>, b: &Result<Plan, Issues>, at: &str
     }
 }
 
-/// 描いた結果の比べる中身：出力ごとのダイジェストと固定のコーデックで書いたバイト列（書けなければその誤り）、警告。
+/// 描いた結果の比べる内容：出力ごとのダイジェストと固定のコーデックで書いたバイト列（書けなければそのエラー）、警告。
 #[derive(Debug, PartialEq)]
 struct Outcome {
     outputs: Vec<(OutputId, Digest, Result<Vec<u8>, String>)>,
@@ -754,7 +754,7 @@ fn outcome(
     }
 }
 
-/// 数え上げ（列が偏って照合が空回りしていないことを確かめる）。
+/// 数え上げ（列が偏って照合が空回りしていないことを確認する）。
 #[derive(Debug, Default)]
 struct Counts {
     steps: u64,
@@ -794,19 +794,19 @@ struct Track {
     focus: Option<NodeId>,
 }
 
-/// 1 つの手のあとの照合の結果。
+/// 1 つの編集操作のあとの照合の結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StepOutcome {
     /// 計画を作れない（両方の経路で同じ指摘）。
     Unplanned,
     /// 描けた（値・バイト列・警告が同じ）。
     Rendered,
-    /// 計画は作れたが描けない（どの経路も内部の誤りでない誤り）。
+    /// 計画は作れたが描けない（どの経路も内部エラーでないエラー）。
     Unrenderable,
 }
 
 /// 今の文書を、エディタの経路（差分の計画・キャッシュ・差分の適用、3 スレッド。ときどき中止を挟む）と一括の経路（正規の
-/// JSON から別のエンジンで、1・16 スレッド）で照らす。
+/// JSON から別のエンジンで、1・16 スレッド）で照合する。
 #[allow(clippy::too_many_arguments)]
 fn check_step(
     r: &mut ChaCha8Rng,
@@ -845,7 +845,7 @@ fn check_step(
         {
             Ok(_) => {}
             Err(EngineError::Canceled) => counts.canceled += 1,
-            Err(EngineError::Internal(m)) => panic!("{at}：中止の描画が内部の誤り: {m}"),
+            Err(EngineError::Internal(m)) => panic!("{at}：中止の描画が内部エラー: {m}"),
             Err(_) => {}
         }
     }
@@ -890,7 +890,7 @@ fn check_step(
             for e in [&a, &b, &c] {
                 assert!(
                     !matches!(e, EngineError::Internal(_)),
-                    "{at}：内部の誤り: {e}"
+                    "{at}：内部エラー: {e}"
                 );
             }
             StepOutcome::Unrenderable
@@ -909,7 +909,7 @@ fn check_step(
     result
 }
 
-/// 1 つの列：エディタの経路と一括の経路を、各手のあとに照らす。
+/// 1 つの列：エディタの経路と一括の経路を、各手のあとに照合する。
 #[allow(clippy::too_many_arguments)]
 fn run_e4_sequence(
     seed: u64,
@@ -946,7 +946,7 @@ fn run_e4_sequence(
         {
             track.focus = Some(n);
         }
-        let at = format!("列 {seed}（{kind:?}・上限 {capacity}）の手 {step}");
+        let at = format!("列 {seed}（{kind:?}・上限 {capacity}）の編集操作 {step}");
         let snap = s.current().clone();
         broken = check_step(
             &mut r, &at, &snap, &inputs, editor, bulk, pools, codecs, counts, &mut track,
@@ -963,7 +963,7 @@ fn index_stroke(index: u8) -> J {
     })
 }
 
-/// 決まった列の 1 手（決まった列の手は断られない）。
+/// 決まった列の 1 操作（決まった列の編集操作は拒否されない）。
 fn fixed_commit(engine: &Engine, s: &mut EditSession, e: Edit) -> Option<NodeId> {
     s.commit(engine, e, CommitMode::Step).unwrap().created
 }
@@ -986,10 +986,10 @@ fn fixed_add(engine: &Engine, s: &mut EditSession, op: &str, params: J) -> NodeI
     .unwrap()
 }
 
-/// 決まった列（乱数の選び方によらず、描けない手を必ず含む）：パレットの画像（16 色）に、計画は作れるが実行で断る手
-/// （パレットにない番号のペン・パレットにない番号の置き換え。どちらも推論ではパレットが分からないので実行で確かめる）を、
-/// 確定・追記・取り消し・やり直し・仮の値・相対の指定の操作と混ぜる。どの手のあとも両方の経路で同じで、描けない手は
-/// 描けず、ほかは描けることを確かめる。描けない手の数を返す。操作を足して乱数の列の中身が変わっても、E4 の「描けない手が
+/// 決まった列（乱数の選び方によらず、描けない編集操作を必ず含む）：パレットの画像（16 色）に、計画は作れるが実行で拒否する編集操作
+/// （パレットにない番号のペン・パレットにない番号の置き換え。どちらも推論ではパレットが分からないので実行で確認する）を、
+/// 確定・追記・取り消し・やり直し・仮の値・相対の指定の操作と混ぜる。どの編集操作のあとも両方の経路で同じで、描けない編集操作は
+/// 描けず、ほかは描けることを確認する。描けない編集操作の数を返す。操作を足して乱数の列の内容が変わっても、E4 の「描けない編集操作が
 /// 1 回以上」はこの列で必ず起きる。
 fn run_fixed_unrenderable_sequence(
     editor: &Engine,
@@ -1015,7 +1015,7 @@ fn run_fixed_unrenderable_sequence(
     };
     let mut wants = Vec::new();
     let mut check = |s: &EditSession, track: &mut Track, counts: &mut Counts, want: StepOutcome| {
-        let at = format!("決まった列の手 {}", wants.len());
+        let at = format!("決まった列の編集操作 {}", wants.len());
         let got = check_step(
             &mut r,
             &at,
@@ -1040,7 +1040,7 @@ fn run_fixed_unrenderable_sequence(
     );
     track.focus = Some(paint);
     check(&s, &mut track, counts, Rendered);
-    // 有効なペンの追記（差分の適用の道を、操作が増えて乱数の列がずれても必ず確かめる）
+    // 有効なペンの追記（差分の適用の経路を、操作が増えて乱数の列がずれても必ず確認する）
     fixed_commit(
         editor,
         &mut s,
@@ -1051,7 +1051,7 @@ fn run_fixed_unrenderable_sequence(
         },
     );
     check(&s, &mut track, counts, Rendered);
-    // パレットにない番号のペンを追記（差分の適用の道）→ 描けない → 取り消す
+    // パレットにない番号のペンを追記（差分の適用の経路）→ 描けない → 取り消す
     fixed_commit(
         editor,
         &mut s,
@@ -1064,7 +1064,7 @@ fn run_fixed_unrenderable_sequence(
     check(&s, &mut track, counts, Unrenderable);
     s.undo().unwrap();
     check(&s, &mut track, counts, Rendered);
-    // パレットにない番号の置き換え → 描けない → 引数を直す
+    // パレットにない番号の置き換え → 描けない → 引数を修正する
     let replace = fixed_add(
         editor,
         &mut s,
@@ -1125,8 +1125,8 @@ fn run_fixed_unrenderable_sequence(
 
 /// E4：ChaCha8 の編集の列（引数・追記・外す・取り消し・やり直し・置き換え・仮の値・中止）で、エディタの経路（差分の計画・
 /// キャッシュ・差分の適用、3 スレッド）と一括の経路（別のエンジンで読み直して描く、1・16 スレッド）の値のダイジェスト・
-/// 固定のコーデックで書いた PNG・WAV のバイト列・警告が、どの手のあとでも同じ。キャッシュの上限は 0・4 KiB・64 KiB・1 GiB。
-/// 描けない手（計画は作れるが実行で断る手）は、乱数の列のほかに、それを必ず含む決まった列で照らす。
+/// 固定のコーデックで書いた PNG・WAV のバイト列・警告が、どの編集操作のあとでも同じ。キャッシュの上限は 0・4 KiB・64 KiB・1 GiB。
+/// 描けない編集操作（計画は作れるが実行で拒否する編集操作）は、乱数の列のほかに、それを必ず含む決まった列で照合する。
 #[test]
 fn random_edit_sequences_match_the_bulk_path() {
     let editor = Engine::new().unwrap();
@@ -1151,19 +1151,19 @@ fn random_edit_sequences_match_the_bulk_path() {
         );
     }
     eprintln!("E4 の数え上げ（乱数の列）：{counts:?}");
-    // 描けない手を必ず含む決まった列（乱数の列の描けない手は、操作を足すと手の選び方がずれて起きたり起きなかったりする）
+    // 描けない編集操作を必ず含む決まった列（乱数の列の描けない編集操作は、操作を足すと編集操作の選び方がずれて起きたり起きなかったりする）
     let before = counts.render_errors;
     let unrenderable =
         run_fixed_unrenderable_sequence(&editor, &bulk, &pools, &codecs, &mut counts);
     assert_eq!(unrenderable, 3);
     assert_eq!(counts.render_errors - before, 3, "{counts:?}");
     eprintln!("E4 の数え上げ（決まった列を含む）：{counts:?}");
-    // 偏っていないこと：計画を作れた・描けた・描けなかった・当たり・差分の適用・中止のどれも起きる
+    // 偏っていないこと：計画を作れた・描けた・描けなかった・ヒット・差分の適用・中止のどれも起きる
     assert!(counts.planned * 2 > counts.steps, "{counts:?}");
     assert!(counts.rendered * 3 > counts.steps, "{counts:?}");
     assert!(counts.render_errors > 0, "{counts:?}");
     assert!(counts.hits > 50, "{counts:?}");
-    // Indexed8 を Rgba8 に変える効果操作が増えると Kind::Indexed での筆追記が減るため下限は 15（決まった列でも必ず通す）
+    // Indexed8 を Rgba8 に変える効果操作が増えると Kind::Indexed でのブラシ追記が減るため下限は 15（決まった列でも必ず通す）
     assert!(counts.appended >= 15, "{counts:?}");
     assert!(counts.canceled > 0, "{counts:?}");
 }
@@ -1173,7 +1173,7 @@ fn random_edit_sequences_match_the_bulk_path() {
 // ---------------------------------------------------------------------------------------------
 
 /// ランダムな編集の列で、差分の計画（`compile_snapshot`。前の計画から）が `compile(&to_graph())` と同じ。入力の大きさも
-/// ときどき変え（形が変わったノードは推論だけやり直す道）、前の計画を渡さない場合・別のエンジンの計画を渡す場合も照らす。
+/// ときどき変え（形が変わったノードは推論だけやり直す経路）、前の計画を渡さない場合・別のエンジンの計画を渡す場合も照合する。
 #[test]
 fn compile_snapshot_equals_compile() {
     let engine = Engine::new().unwrap();
@@ -1210,7 +1210,7 @@ fn compile_snapshot_equals_compile() {
             {
                 appended_steps += 1;
             }
-            let at = format!("列 {seed}（{kind:?}）の手 {step}");
+            let at = format!("列 {seed}（{kind:?}）の編集操作 {step}");
             let full = engine.compile(&snap.to_graph(), &shapes);
             let inc = engine.compile_snapshot(&snap, &shapes, prev.as_ref());
             assert_same_plan(&inc, &full, &at);
@@ -1229,7 +1229,7 @@ fn compile_snapshot_equals_compile() {
     }
     assert!(
         appended_steps > 30,
-        "追記の手が少なすぎます（{appended_steps}）"
+        "追記の編集操作が少なすぎます（{appended_steps}）"
     );
 }
 
@@ -1323,7 +1323,7 @@ fn appended_plans_share_unchanged_nodes() {
 // 実行器の差分の適用（E21）
 // ---------------------------------------------------------------------------------------------
 
-/// 描ける筆 1 本の JSON（40×30 の RGBA の画像の上を歩く）。
+/// 描けるストローク 1 本の JSON（40×30 の RGBA の画像の上を歩く）。
 fn stroke_json(r: &mut ChaCha8Rng, size: u8) -> J {
     let pts = kura_engine::testing::bench::walk_stroke(r.next_u64(), 12, 40, 30, 5);
     serde_json::to_value(kura_engine::testing::bench::pen(
@@ -1346,7 +1346,7 @@ fn is_indexed(v: &Value) -> bool {
     }
 }
 
-/// エディタの経路で 1 回描き、キャッシュなしで全体を描いたものと照らす。差分の適用で描いたノードの数を返す。
+/// エディタの経路で 1 回描き、キャッシュなしで全体を描いたものと照合する。差分の適用で描いたノードの数を返す。
 fn render_and_check(
     engine: &Engine,
     snap: &Snapshot,
@@ -1386,7 +1386,7 @@ fn render_and_check(
 }
 
 /// E21 を実行器の経路で：描画の例の動作を、ランダムな切れ目ごとにセッションの追記で足し、差分の計画と差分の適用で描いた値が、
-/// 全体を当て直したものとビット単位で同じ（警告も）。取り消してから別の筆を足しても同じ。前後に操作のある鎖でも同じ。
+/// 全体を再適用したものとビット単位で同じ（警告も）。取り消してから別のブラシを足しても同じ。前後に操作のあるチェーンでも同じ。
 #[test]
 fn appended_in_executor_equals_full() {
     let engine = Engine::new().unwrap();
@@ -1463,7 +1463,7 @@ fn appended_in_executor_equals_full() {
                 appended += used;
                 checked += 1;
             }
-            // 取り消し（当たる）と、そのあとの別の筆（差分の適用）。トリムしたフレームの列などでも描ける筆にする
+            // 取り消し（該当する）と、そのあとの別のブラシ（差分の適用）。トリムしたフレームの列などでも描けるブラシにする
             if s.undo().is_some() {
                 render_and_check(
                     &engine,
@@ -1502,7 +1502,7 @@ fn appended_in_executor_equals_full() {
                     &mut prev,
                     &mut cache,
                     paint,
-                    &at("取り消しのあとの別の筆"),
+                    &at("取り消しのあとの別のブラシ"),
                 );
                 assert_eq!(
                     used,
@@ -1517,11 +1517,11 @@ fn appended_in_executor_equals_full() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 鍵（指紋の材料のセッションの側）
+// キー（指紋の材料のセッションの側）
 // ---------------------------------------------------------------------------------------------
 
-/// 同じ文書で、セッションのノードの鍵（`NodeView::key`）と compile の鍵（`Plan::node_key`）が同じ。差分の計画の鍵と、それで
-/// 求めた指紋（`Engine::fingerprints`）も、compile の計画と同じ。すべての操作の例と、ランダムな文書で照らす。
+/// 同じ文書で、セッションのノードのキー（`NodeView::key`）と compile のキー（`Plan::node_key`）が同じ。差分の計画のキーと、それで
+/// 求めた指紋（`Engine::fingerprints`）も、compile の計画と同じ。すべての操作の例と、ランダムな文書で照合する。
 #[test]
 fn session_keys_equal_compile_keys() {
     let engine = Engine::new().unwrap();
@@ -1606,7 +1606,7 @@ impl OpParams for TallyParams {
 }
 
 /// 試験用：追記だけの配列 `items` の各要素を、左上のタイルの最初のバイトに足していく。奇数の要素は番号つきの警告を、
-/// 255 は同じ文言の警告を出す（差分の適用で組み直した警告の並びと重複の除き方が、全体と同じかを確かめる）。
+/// 255 は同じ文言の警告を出す（差分の適用で組み直した警告の並びと重複の除き方が、全体と同じかを確認する）。
 /// 差分の適用・追記の読み込み・追記の推論を持つ。
 struct Tally;
 
@@ -1734,9 +1734,9 @@ impl Op for Tally {
     }
 }
 
-/// 差分の適用で描いたノードの警告は、全体を当て直したときと同じ並び・同じ重複の除き方になる（前の操作の警告 ＋ 足した分の
-/// 操作の警告 ＋ 写しの警告）。読めない要素の追記も、全体を読んだときと同じ指摘。キャッシュを照らす描画（`verify_hits`）は、
-/// 差分の適用も全体で描き直して照らす。
+/// 差分の適用で描いたノードの警告は、全体を再適用したときと同じ並び・同じ重複の除き方になる（前の操作の警告 ＋ 追加分の
+/// 操作の警告 ＋ コピーの警告）。読めない要素の追記も、全体を読んだときと同じ指摘。キャッシュを照合する描画（`verify_hits`）は、
+/// 差分の適用も全体で描き直して照合する。
 #[test]
 fn appended_warnings_follow_the_full_order() {
     let mut registry = kura_engine::op::Registry::empty();
@@ -1773,7 +1773,7 @@ fn appended_warnings_follow_the_full_order() {
             })
             .collect();
         let bad = items.iter().any(|v| v.as_u64() == Some(256));
-        let at = format!("手 {step}");
+        let at = format!("編集操作 {step}");
         let result = s.commit(
             &engine,
             Edit::AppendItems {
@@ -1845,7 +1845,7 @@ impl OpParams for PlainTallyParams {
     }
 }
 
-/// 試験用：`test.tally` と同じ ID・版・値で、`items` を追記だけの配列にしない実装（登録表の違うエンジンを混ぜたときの確かめ）。
+/// 試験用：`test.tally` と同じ ID・バージョン・値で、`items` を追記だけの配列にしない実装（登録表の違うエンジンを混ぜたときの確認）。
 struct PlainTally;
 
 impl Op for PlainTally {
@@ -1879,10 +1879,10 @@ impl Op for PlainTally {
     }
 }
 
-/// §12.4：セッションのノードの鍵は、セッションの登録表の追記だけの配列の扱い（`Registry::append_field`）で求めたもの。
-/// `compile_snapshot` は、計画を作るエンジンの登録表と扱いが食い違うノードの鍵を求め直す（セッションの鍵を使わない）ので、
-/// 鍵・指紋・計画は、そのエンジンで `compile(&to_graph())` したものと同じ。追記だけの配列とふつうの引数の両方の向きで、
-/// 64 個の切れ目をまたぐ配列と、追記したあとの前の計画からの差分の計画でも照らす。
+/// §12.4：セッションのノードのキーは、セッションの登録表の追記だけの配列の扱い（`Registry::append_field`）で求めたもの。
+/// `compile_snapshot` は、計画を作るエンジンの登録表と扱いが食い違うノードのキーを求め直す（セッションのキーを使わない）ので、
+/// キー・指紋・計画は、そのエンジンで `compile(&to_graph())` したものと同じ。追記だけの配列とふつうの引数の両方の向きで、
+/// 64 個の切れ目をまたぐ配列と、追記したあとの前の計画からの差分の計画でも照合する。
 #[test]
 fn session_keys_follow_the_registry_of_the_engine() {
     let make = |log: bool| {
@@ -1941,7 +1941,7 @@ fn session_keys_follow_the_registry_of_the_engine() {
         assert_ne!(
             Some(session_key),
             full.node_key(node),
-            "{what}：登録表で鍵が違う（照らす意味がある）"
+            "{what}：登録表でキーが違う（照合する意味がある）"
         );
         assert_same_plan(&Ok(inc.clone()), &Ok(full.clone()), what);
         assert_eq!(
@@ -1949,7 +1949,7 @@ fn session_keys_follow_the_registry_of_the_engine() {
             plan_engine.fingerprints(&full, &fps).unwrap(),
             "{what}"
         );
-        // 鍵の食い違わないノード（反転）は、セッションの鍵のまま
+        // キーの食い違わないノード（反転）は、セッションのキーのまま
         assert_eq!(
             snap.nodes().find(|n| n.id == g.nodes[0].id).unwrap().key,
             inc.node_key(g.nodes[0].id).unwrap(),
@@ -1980,11 +1980,11 @@ fn session_keys_follow_the_registry_of_the_engine() {
     }
 }
 
-/// E4（M20 段 5 拡張）：枝分かれ DAG 編集列（`InsertSubgraph` レイヤー・マスク付き調整ダイヤモンド・固定素材枝、
-/// `RemoveSubgraph`、`RewireNode`、`AddInput`、`RemoveUnusedInputs`、背骨 `AddNode`/`MoveNode`/`RemoveNode`、
-/// 枝上の `AppendItems`/`SetParam`、`preview`/`undo`/`redo`）で、エディタ経路（3 スレッド・差分計画・キャッシュ）と
+/// E4（M20 段 5 拡張）：分岐 DAG 編集列（`InsertSubgraph` レイヤー・マスク付き調整ダイヤモンド・固定素材枝、
+/// `RemoveSubgraph`、`RewireNode`、`AddInput`、`RemoveUnusedInputs`、メインチェーン `AddNode`/`MoveNode`/`RemoveNode`、
+/// ブランチ上の `AppendItems`/`SetParam`、`preview`/`undo`/`redo`）で、エディタ経路（3 スレッド・差分計画・キャッシュ）と
 /// 一括経路（別エンジンで `to_canonical_json → load → compile → render`・1/8 スレッド・キャッシュなし）の
-/// 計画・値ダイジェスト・警告・PNG 書き出しバイト列がすべての手で 100% 完全一致すること。
+/// 計画・値ダイジェスト・警告・PNG 書き出しバイト列がすべての編集操作で 100% 完全一致すること。
 #[test]
 fn editor_path_matches_batch_path_on_branching_dag_edits() {
     let editor_engine = Engine::new().unwrap();
@@ -2081,7 +2081,7 @@ fn editor_path_matches_batch_path_on_branching_dag_edits() {
                 .collect();
 
             match below(&mut r, 14) {
-                // 1. 新規レイヤー枝（blank -> paint -> blend）挿入
+                // 1. 新規レイヤーブランチ（blank -> paint -> blend）挿入
                 0 | 1 if blends.len() < 4 => {
                     let base_sg = match head_g.outputs[0].from {
                         PortRef::Input { id } => SubgraphPort::Input { id },
@@ -2273,7 +2273,7 @@ fn editor_path_matches_batch_path_on_branching_dag_edits() {
                         CommitMode::Step,
                     );
                 }
-                // 7. 枝上の paint.actions へ AppendItems
+                // 7. ブランチ上の paint.actions へ AppendItems
                 7 if !paints.is_empty() => {
                     let p = paints[below(&mut r, paints.len() as u64) as usize];
                     let is_gray = head_g
@@ -2296,7 +2296,7 @@ fn editor_path_matches_batch_path_on_branching_dag_edits() {
                         CommitMode::Step,
                     );
                 }
-                // 8. 背骨への AddNode / MoveNode / RemoveNode
+                // 8. メインチェーンへの AddNode / MoveNode / RemoveNode
                 8 => {
                     let _ = sess.commit(
                         &editor_engine,
@@ -2468,7 +2468,7 @@ fn editor_path_matches_batch_path_on_m21_backbone_unit_edits() {
 
         for step in 0..45 {
             let head_g = sess.head().to_graph();
-            // 背骨を出力 0 から入力 0 で収集
+            // メインチェーンを出力 0 から入力 0 で収集
             let mut backbone = Vec::new();
             let mut at = head_g.outputs[0].from;
             while let PortRef::Node { id } = at {
@@ -2585,7 +2585,7 @@ fn editor_path_matches_batch_path_on_m21_backbone_unit_edits() {
                         CommitMode::Step,
                     );
                 }
-                // 背骨の任意境界へ AddNode
+                // メインチェーンの任意境界へ AddNode
                 3..=4 if backbone.len() < 6 => {
                     let pos = below(&mut r, backbone.len() as u64 + 1) as usize;
                     let _ = sess.commit(
@@ -2601,7 +2601,7 @@ fn editor_path_matches_batch_path_on_m21_backbone_unit_edits() {
                         CommitMode::Step,
                     );
                 }
-                // 背骨単位の MoveNode
+                // メインチェーン単位の MoveNode
                 5..=6 if backbone.len() >= 2 => {
                     let id = backbone[below(&mut r, backbone.len() as u64) as usize];
                     let to = below(&mut r, backbone.len() as u64) as usize;
@@ -2611,7 +2611,7 @@ fn editor_path_matches_batch_path_on_m21_backbone_unit_edits() {
                         CommitMode::Step,
                     );
                 }
-                // 背骨単位の RemoveNode（プライベート枝ごと一括削除）
+                // メインチェーン単位の RemoveNode（プライベートブランチごと一括削除）
                 7 if backbone.len() >= 2 => {
                     let id = backbone[below(&mut r, backbone.len() as u64) as usize];
                     let _ = sess.commit(

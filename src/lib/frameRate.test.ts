@@ -24,7 +24,7 @@ describe('estimateFrameMs', () => {
     expect(estimateFrameMs(deltas)).toBeCloseTo(40, 9);
   });
 
-  it('よくある速さに当たらなければ中央値のまま', () => {
+  it('よくある速さに該当しなければ中央値のまま', () => {
     expect(estimateFrameMs(repeat(66.7, 6))).toBeCloseTo(66.7, 9);
   });
 

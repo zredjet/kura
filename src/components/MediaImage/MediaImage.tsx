@@ -19,7 +19,7 @@ import {
 } from '../../lib/asset/pixel';
 import styles from './MediaImage.module.css';
 
-/** 絵の元（アイテムの概要か、ユニットの表紙。どちらもこの形を持つ）。 */
+/** 画像の元（アイテムの概要か、ユニットの表紙。どちらもこの形を持つ）。 */
 export interface MediaSource {
   hash: string;
   /** 種類（`ItemKindDto`）。フォントは mask、画像だけに市松模様。 */
@@ -45,7 +45,7 @@ export interface MediaImageProps {
   box?: Size;
   /** サムネイルの前に試す元のファイル（クイックルック・シアター）。読めなければサムネイルにする。 */
   original?: string;
-  /** 絵がないとき（サムネイルがまだ・作れなかった・読めなかった）に出すもの。 */
+  /** 画像がないとき（サムネイルがまだ・作れなかった・読めなかった）に出すもの。 */
   fallback?: ReactNode;
   className?: string;
   loading?: 'lazy' | 'eager';
@@ -63,7 +63,7 @@ function containSize(natural: Size, box: Size): Size {
   return { w: natural.w * k, h: natural.h * k };
 }
 
-/** 表示の大きさ・描き方・大きさの指定（読めた絵の大きさ `loaded` と枠 `area` が分かっていれば）。 */
+/** 表示の大きさ・描き方・大きさの指定（読めた画像の大きさ `loaded` と枠 `area` が分かっていれば）。 */
 function layoutOf(
   fit: Fit,
   pixelArt: boolean,
@@ -89,7 +89,7 @@ function layoutOf(
   };
 }
 
-/** 親要素の中身の大きさを測る（`enabled` のときだけ）。 */
+/** 親要素の内容の大きさを測る（`enabled` のときだけ）。 */
 function useParentBox(
   ref: { current: HTMLElement | null },
   enabled: boolean,
@@ -122,8 +122,8 @@ function useParentBox(
  * サムネイル（と元のファイル）を出す唯一の部品（docs/design.md §3.1「素材の表示」）。`thumbUrl` はここでだけ呼ぶ。
  * - 市松模様：解析で透過と分かった画像だけ、`<img>` 自身の地に敷く（`data-checker`）。表示の短い辺が 48px 未満には敷かない。
  * - ドット絵：広げるときだけ `image-rendering: pixelated`（`data-render`）。contain では装置の画素の整数倍に置く。
- * - フォント：字の形だけのアルファの PNG を `mask-image` にして、色を tokens から付ける（`data-render="mask"`）。
- * - `stale`（作り直し中）も今の絵を出し、`thumbRev` を URL の `?r=` に付ける。
+ * - フォント：文字の形だけのアルファの PNG を `mask-image` にして、色を tokens から付ける（`data-render="mask"`）。
+ * - `stale`（作り直し中）も今の画像を出し、`thumbRev` を URL の `?r=` に付ける。
  */
 export function MediaImage({
   source,
@@ -138,7 +138,7 @@ export function MediaImage({
   const ref = useRef<HTMLImageElement | null>(null);
   // 読めなかった URL（元のファイル → サムネイル → fallback の順に落とす）
   const [broken, setBroken] = useState<readonly string[]>([]);
-  // 読めた絵の大きさ（ドット絵の倍率・contain の表示の大きさに使う。要らなければ持たない）
+  // 読めた画像の大きさ（ドット絵の倍率・contain の表示の大きさに使う。要らなければ持たない）
   const [natural, setNatural] = useState<{ src: string; w: number; h: number } | null>(null);
 
   const thumb = hasThumb(source.thumbState)
@@ -146,7 +146,7 @@ export function MediaImage({
     : undefined;
   const src = [original, thumb].find((url): url is string => !!url && !broken.includes(url));
   const checkerCandidate = source.kind === 'image' && showChecker(source.alpha);
-  // 絵の大きさが要るか（ドット絵の倍率、contain で表示の短い辺を決めるとき）。要らなければ読めても描き直さない
+  // 画像の大きさが要るか（ドット絵の倍率、contain で表示の短い辺を決めるとき）。要らなければ読めても描き直さない
   const needNatural = source.pixelArt || (fit === 'contain' && checkerCandidate);
   // 枠の大きさが要るか（渡されていなければ親要素を測る）
   const needArea = needNatural || checkerCandidate;
@@ -158,7 +158,7 @@ export function MediaImage({
 
   const classes = className ? `${styles.media} ${className}` : styles.media;
 
-  // フォント（サムネイルのとき）：字の形を mask にして色を付ける。地は枠のまま
+  // フォント（サムネイルのとき）：文字の形を mask にして色を付ける。地は枠のまま
   if (source.kind === 'font' && src === thumb) {
     const mask = `url("${src}")`;
     const style: CSSProperties = {

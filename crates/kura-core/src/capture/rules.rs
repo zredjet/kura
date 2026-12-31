@@ -85,7 +85,7 @@ pub struct RuleInput {
 }
 
 impl RuleInput {
-    /// 確かめて整える（前後の空白を除く・空のセレクタを除く）。
+    /// 確認して整える（前後の空白を除く・空のセレクタを除く）。
     pub fn normalized(mut self) -> Result<Self> {
         self.name = self.name.trim().to_string();
         self.url_pattern = self.url_pattern.trim().to_string();

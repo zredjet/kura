@@ -27,7 +27,7 @@ export type {
   RecentLibraryDto,
 };
 
-/** ライブラリを置く場所を確かめる（拡張子の補完、既存のライブラリか、同期フォルダの中か）。 */
+/** ライブラリを置く場所を確認する（拡張子の補完、既存のライブラリか、同期フォルダの中か）。 */
 export function checkLocation(path: string): Promise<LocationCheckDto> {
   return unwrap(commands.libraryCheckLocation(path));
 }
@@ -43,7 +43,7 @@ export function openLibrary(path: string): Promise<LibraryInfoDto> {
 }
 
 /**
- * ライブラリの DB を新しい版にする知らせ（`library://upgrade`）を受け取る。戻り値で受け取りをやめる。
+ * ライブラリの DB を新しいバージョンにする通知（`library://upgrade`）を受け取る。戻り値で受け取りをやめる。
  * 開く IPC（`restoreLibrary`・`openLibrary`）の中で来るので、それより先に受け取りを始めておく。
  */
 export function onLibraryUpgrade(
@@ -98,7 +98,7 @@ export function libraryUsage(): Promise<LibraryUsageDto> {
 }
 
 /**
- * 中身から作ったキャッシュ（サムネイルとジャケット・波形・アニメの帯）の大きさとファイルの数。ファイルを数えるので
+ * 内容から作ったキャッシュ（サムネイルとジャケット・波形・アニメのストリップ）の大きさとファイルの数。ファイルを数えるので
  * 設定の画面を開いたときだけ読む（冷えたディスクでは秒単位になりうる）。
  */
 export function libraryCacheUsage(): Promise<LibraryCacheUsageDto> {

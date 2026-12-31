@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from './Icon';
 
-/** グラデーション（画像エディタの道具：M23 塗り・グラデ組）。 */
+/** グラデーション（画像エディタのツール：M23 塗り・グラデグループ）。 */
 export function GradientIcon(props: IconProps) {
   return (
     <Icon {...props}>

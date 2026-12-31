@@ -1,16 +1,16 @@
 //! 実ファイルの台帳 `blobs`（0007。docs/data-model.md §3・§4）。`files/ab/cd/<hash>.<ext>` の 1 ファイルに 1 行。
 //!
-//! 容量・重複の見込み・整合性チェックは台帳から数える。アイテムの今の登録は items のトリガが行い、版・アンカーのファイル
-//! （M12）は `register` で載せる。台帳の行を消すのは `release` だけ（どの表からも参照されない行だけを消す。版・アンカーの
+//! 容量・重複の見込み・整合性チェックは台帳から数える。アイテムの今の登録は items のトリガが行い、バージョン・アンカーのファイル
+//! （M12）は `register` で載せる。台帳の行を消すのは `release` だけ（どの表からも参照されない行だけを消す。バージョン・アンカーの
 //! 行を消さないように）。
 //!
-//! 台帳にまだない中身を `files/` に置く処理（保存）と、台帳から外した中身を消す処理（段 3 の GC・ゴミ箱を空にする処理）は、
+//! 台帳にまだない内容を `files/` に置く処理（保存）と、台帳から外した内容を消す処理（段 3 の GC・ゴミ箱を空にする処理）は、
 //! 置く・消す前に `announce` で予告を DB にコミットする。'place' の予告は台帳に載せるトランザクションで、その 1 件が書いた行を
-//! ID で消し（`clear_pending`。M14 段 3。予告のあとでやめるときは、ジョブの予告のうち台帳にない中身をまとめて片付ける
+//! ID で消し（`clear_pending`。M14 段 3。予告のあとでやめるときは、ジョブの予告のうち台帳にない内容をまとめて片付ける
 //! `clear_announced`）、'delete' の予告は台帳から外すトランザクションの前にコミットし、ファイルを消し終えてから行の ID で
 //! 消す（`clear_pending`）。
-//! 途中で落ちたら、次に開くときに `settle_pending` が予告を照らして、台帳にないファイルを片付ける（docs/data-model.md §4
-//! 「保存と版（M12）」）。
+//! 途中で落ちたら、次に開くときに `settle_pending` が予告を照合して、台帳にないファイルを片付ける（docs/data-model.md §4
+//! 「保存とバージョン（M12）」）。
 
 use std::collections::HashSet;
 
@@ -20,9 +20,9 @@ use super::layout::{Layout, content_rel_path, hex};
 use crate::db::Db;
 use crate::{CoreError, Result};
 
-/// 台帳の行を参照する表と列（ON DELETE CASCADE で付いているもの＝中身ごとの事実と結果は除く）。
-/// `blobs` を参照する表を足したら、ここにも足す（`release_sees_every_table_that_references_the_ledger` が見張る）。
-/// アイテムの今（hash）・版のファイル（猶予中の版と元。M12）・アンカー（M12）・版の固定素材入力・下書きの固定素材・保存ジョブの固定素材（M20 段 7）・ML 固定素材台帳（M26 段 2）。
+/// 台帳の行を参照する表と列（ON DELETE CASCADE で付いているもの＝内容ごとの事実と結果は除く）。
+/// `blobs` を参照する表を足したら、ここにも足す（`release_sees_every_table_that_references_the_ledger` が監視する）。
+/// アイテムの今（hash）・バージョンのファイル（猶予中のバージョンと元。M12）・アンカー（M12）・バージョンの固定素材入力・下書きの固定素材・保存ジョブの固定素材（M20 段 7）・ML 固定素材台帳（M26 段 2）。
 const REFERRERS: &[(&str, &str, &str)] = &[
     ("items", "hash", "hash"),
     ("item_versions", "file_blob_id", "id"),
@@ -86,7 +86,7 @@ pub fn candidates_by_size(conn: &Connection, size: u64) -> Result<Vec<([u8; 32],
     Ok(out)
 }
 
-/// 台帳にある中身の拡張子（`files/<hash>.<ext>` の ext。なければ None）。
+/// 台帳にある内容の拡張子（`files/<hash>.<ext>` の ext。なければ None）。
 pub fn ext_of(conn: &Connection, hash: &[u8; 32]) -> Result<Option<String>> {
     let mut stmt = conn.prepare_cached("SELECT ext FROM blobs WHERE hash = ?1")?;
     Ok(stmt.query_row([&hash[..]], |row| row.get(0)).optional()?)
@@ -125,9 +125,9 @@ pub fn blob_by_id(conn: &Connection, id: i64) -> Result<Option<([u8; 32], String
     Ok(Some((hash, ext, size)))
 }
 
-/// items のトリガを通らないファイル（版の出力・アンカー。M12）を台帳に載せ、行の ID を返す（呼び手のトランザクションの中で）。
-/// 同じ中身の行がすでにあれば、拡張子とサイズが同じときだけその行を使う。食い違えば items のトリガ（`items_blob_mismatch`）と
-/// 同じ言葉の Conflict（`files/` の 1 ファイルに 1 行なので、同じ中身を別の名前で載せない）。
+/// items のトリガを通らないファイル（バージョンの出力・アンカー。M12）を台帳に載せ、行の ID を返す（呼び出し側のトランザクションの中で）。
+/// 同じ内容の行がすでにあれば、拡張子とサイズが同じときだけその行を使う。食い違えば items のトリガ（`items_blob_mismatch`）と
+/// 同じ言葉の Conflict（`files/` の 1 ファイルに 1 行なので、同じ内容を別の名前で載せない）。
 pub fn register(conn: &Connection, hash: &[u8; 32], ext: &str, size: u64, now: i64) -> Result<i64> {
     let size = i64::try_from(size)
         .map_err(|_| CoreError::Invalid(format!("ファイルが大きすぎます: {size}")))?;
@@ -149,7 +149,7 @@ pub fn register(conn: &Connection, hash: &[u8; 32], ext: &str, size: u64, now: i
     Ok(id)
 }
 
-/// 台帳にまだない中身を `files/` に置く（台帳から外した中身を消す）前の予告を書き、予告の行の ID を返す（呼び手が置く・
+/// 台帳にまだない内容を `files/` に置く（台帳から外した内容を消す）前の予告を書き、予告の行の ID を返す（呼び出し側が置く・
 /// 台帳から外す前にコミットする）。
 pub fn announce(
     conn: &Connection,
@@ -177,9 +177,9 @@ pub fn clear_pending(conn: &Connection, ids: &[i64]) -> Result<usize> {
     Ok(n)
 }
 
-/// 解放した台帳の行の実ファイルと派生のファイル（サムネイル・ジャケット・プロキシ・波形・アニメの帯。`Layout::derived_paths`）
+/// 解放した台帳の行の実ファイルと派生のファイル（サムネイル・ジャケット・プロキシ・波形・アニメのストリップ。`Layout::derived_paths`）
 /// を消し、消せなかったファイルの数を返す（ないファイルは数えない）。台帳から外したトランザクションのコミットのあとで、
-/// 台帳の門を持ったまま呼ぶ（GC・ゴミ箱を空にする処理）。
+/// 台帳のゲートを持ったまま呼ぶ（GC・ゴミ箱を空にする処理）。
 pub fn remove_files(layout: &Layout, released: &[ReleasedBlob]) -> u64 {
     let mut failed = 0;
     for blob in released {
@@ -199,17 +199,17 @@ pub fn remove_files(layout: &Layout, released: &[ReleasedBlob]) -> u64 {
     failed
 }
 
-/// ジョブ `job_id` の予告をまとめて消す（保存を予告のあとでやめるときの片付け `undo_placement` が、台帳にない中身のファイルを
-/// 消し終えてから。コミットは自分の行だけを `clear_pending` で消す）。消した数を返す。予告の表は小さい（実行中の保存・GC の分だけ）ので索引を持たず、走査する（docs/data-model.md §4）。
+/// ジョブ `job_id` の予告をまとめて消す（保存を予告のあとでやめるときの片付け `undo_placement` が、台帳にない内容のファイルを
+/// 消し終えてから。コミットは自分の行だけを `clear_pending` で消す）。消した数を返す。予告の表は小さい（実行中の保存・GC の範囲だけ）ので索引を持たず、走査する（docs/data-model.md §4）。
 pub fn clear_announced(conn: &Connection, job_id: i64) -> Result<usize> {
     let mut stmt = conn.prepare_cached("DELETE FROM ledger_pending WHERE job_id = ?1")?;
     Ok(stmt.execute([job_id])?)
 }
 
-/// 残っている予告を照らして片付ける（ライブラリを開くとき、staging の掃除のあと・ジョブを動かす前に同期で）。片付けた予告の
-/// 数を返す。予告の中身が同じ拡張子で台帳にあれば、置き終えて載せた（消すのをやめた）ので予告の行だけを消す。台帳になければ、
+/// 残っている予告を照合して片付ける（ライブラリを開くとき、staging の掃除のあと・ジョブを動かす前に同期で）。片付けた予告の
+/// 数を返す。予告の内容が同じ拡張子で台帳にあれば、置き終えて載せた（消すのをやめた）ので予告の行だけを消す。台帳になければ、
 /// 置いたが載せる前に落ちた（台帳から外したが消す前に落ちた）ので、そのファイルを消してから予告の行を消す。サムネイルなどの
-/// 派生のファイルは、その中身が台帳にどの拡張子でもないときだけ消す（ほかの拡張子で載っている中身の派生は、そのアイテムのもの）。
+/// 派生のファイルは、その内容が台帳にどの拡張子でもないときだけ消す（ほかの拡張子で載っている内容の派生は、そのアイテムのもの）。
 /// ファイルを消せなかった予告は残し、次に開くときにやり直す。
 pub fn settle_pending(db: &Db, layout: &Layout) -> Result<u64> {
     type Pending = (i64, Vec<u8>, String, bool, bool);
@@ -278,7 +278,7 @@ pub fn settle_pending(db: &Db, layout: &Layout) -> Result<u64> {
 
 /// `files/` にあるはずのファイル（`files/` からの相対パス `ab/cd/<hash>.<ext>`）。整合性チェックに使う。
 pub fn expected_paths(conn: &Connection) -> Result<HashSet<String>> {
-    // すべての行を確かめるので全件を読む（意図した全件の走査）
+    // すべての行を確認するので全件を読む（意図した全件の走査）
     let mut stmt = conn.prepare_cached("SELECT hash, ext FROM blobs")?;
     let rows = stmt.query_map([], |row| {
         let hash: Vec<u8> = row.get(0)?;
@@ -299,8 +299,8 @@ pub fn unreferenced(conn: &Connection) -> Result<u64> {
     Ok(u64::try_from(n).unwrap_or(0))
 }
 
-/// `hashes` の台帳の行のうち、どの表からも参照されなくなったものを消し、消した行を返す（呼び手のトランザクションの中で）。
-/// 中身ごとの事実と結果（media_facts・analysis_results）は CASCADE で消える。実ファイルはコミットのあとで呼び手が消す（ADR-46）。
+/// `hashes` の台帳の行のうち、どの表からも参照されなくなったものを消し、消した行を返す（呼び出し側のトランザクションの中で）。
+/// 内容ごとの事実と結果（media_facts・analysis_results）は CASCADE で消える。実ファイルはコミットのあとで呼び出し側が消す（ADR-46）。
 pub fn release(conn: &Connection, hashes: &[[u8; 32]]) -> Result<Vec<ReleasedBlob>> {
     let sql = format!(
         "DELETE FROM blobs WHERE hash = ?1 AND {} RETURNING ext, size_bytes",
@@ -425,7 +425,7 @@ mod tests {
     #[test]
     fn release_sees_every_table_that_references_the_ledger() {
         // blobs を参照する外部キーのうち、CASCADE でないもの（＝行が残っていれば台帳の行を消してはいけないもの）は
-        // すべて REFERRERS にある（M12 の版・アンカーの表を足したら、ここが落ちる）
+        // すべて REFERRERS にある（M12 のバージョン・アンカーの表を足したら、ここが落ちる）
         let conn = test_conn();
         let mut stmt = conn
             .prepare(
@@ -452,7 +452,7 @@ mod tests {
         }
     }
 
-    /// 版のファイル・アンカーが指す台帳の行は、items から参照されなくなっても解放しない。3 つの参照はどれも索引で引く。
+    /// バージョンのファイル・アンカーが指す台帳の行は、items から参照されなくなっても解放しない。3 つの参照はどれも索引で引く。
     #[test]
     fn versions_and_anchors_keep_their_ledger_rows() {
         let conn = test_conn();
@@ -513,7 +513,7 @@ mod tests {
                 "{err}"
             );
         }
-        // アイテムの今として入っている中身も同じ（トリガで載せた行を使う）
+        // アイテムの今として入っている内容も同じ（トリガで載せた行を使う）
         insert(&conn, 1, 10);
         assert_eq!(
             register(&conn, &[1; 32], "jpg", 10, 4).unwrap(),
@@ -547,7 +547,7 @@ mod tests {
         assert!(plan.contains("INTEGER PRIMARY KEY"), "{plan}");
     }
 
-    /// 解放した中身の実ファイルと派生のファイルを消し、ないファイルは数えない。
+    /// 解放した内容の実ファイルと派生のファイルを消し、ないファイルは数えない。
     #[test]
     fn remove_files_deletes_content_and_derived_files() {
         let dir = tempfile::tempdir().unwrap();
@@ -588,7 +588,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(left, ("delete".to_string(), 4));
-        // 予告の表は索引を持たない（実行中の保存・GC の分だけの小さな表。docs/data-model.md §4 の例外）
+        // 予告の表は索引を持たない（実行中の保存・GC の範囲だけの小さな表。docs/data-model.md §4 の例外）
         let plan = query_plan(&conn, "DELETE FROM ledger_pending WHERE job_id = 3");
         assert!(plan.contains("SCAN ledger_pending"), "{plan}");
         let plan = query_plan(
@@ -602,8 +602,8 @@ mod tests {
         assert!(!plan.contains("SCAN b"), "{plan}");
     }
 
-    /// 開くときの照合：台帳にあれば予告だけ消す。台帳になければファイルと（どの拡張子でも台帳にない中身なら）派生のファイルを
-    /// 消す。ほかの拡張子で台帳にある中身は、その拡張子のファイルと派生のファイルを残す。
+    /// 開くときの照合：台帳にあれば予告だけ消す。台帳になければファイルと（どの拡張子でも台帳にない内容なら）派生のファイルを
+    /// 消す。ほかの拡張子で台帳にある内容は、その拡張子のファイルと派生のファイルを残す。
     #[test]
     fn settle_pending_removes_only_files_missing_from_the_ledger() {
         let dir = tempfile::tempdir().unwrap();

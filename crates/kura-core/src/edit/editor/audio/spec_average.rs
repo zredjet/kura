@@ -1,18 +1,18 @@
 //! スペクトルの区間の平均と最大（M17 段 4。`edit_spec_average`。docs/editing.md §18.4）。
 //!
-//! - 区間は出力のフレーム [start, end) で受け（ノードのポートなら時間の写しでポートのフレームに写した区間の包み）、中心が
-//!   その中に入るフレーム（`kura-spec/1` のフレーム）の帯の値 P を使う。平均はパワーの領域で、和は 3 段で決まった順に f64 で
+//! - 区間は出力のフレーム [start, end) で受け（ノードのポートなら時間の写像でポートのフレームに写像した区間の外包）、中心が
+//!   その中に入るフレーム（`kura-spec/1` のフレーム）の帯域の値 P を使う。平均はパワーの領域で、和は 3 レベルで決まった順に f64 で
 //!   足す：チャンクの中はフレームの順、まとまり（[`SUMMARY_GROUP`] チャンクずつ、チャンクの番号で揃える）の中はチャンクの順、
-//!   全体はまとまりの順（どれも 0 から）。これをフレームの数で割る。最大は帯ごとの P の最大。どちらも dB（f32。−120 dB で
-//!   止める）で返す。値は区間と出力だけで決まり、要約を覚えているか・どこで区切ったかによらない。
-//! - 区間にすっぽり入るまとまりはまとまりの要約（[`GROUP_BYTES`] の LRU）、すっぽり入るチャンクはチャンクの要約（帯ごとの
-//!   和・最大・フレームの数。タイルを作るときにも覚える。[`SUMMARY_BYTES`] の LRU）を使い、端のチャンクだけフレームを
+//!   全体はまとまりの順（どれも 0 から）。これをフレームの数で割る。最大は帯域ごとの P の最大。どちらも dB（f32。−120 dB で
+//!   止める）で返す。値は区間と出力だけで規則、要約を保持しているか・どこで区切ったかによらない。
+//! - 区間にすっぽり入るまとまりはまとまりの要約（[`GROUP_BYTES`] の LRU）、すっぽり入るチャンクはチャンクの要約（帯域ごとの
+//!   和・最大・フレームの数。タイルを作るときにも保持する。[`SUMMARY_BYTES`] の LRU）を使い、端のチャンクだけフレームを
 //!   求める。60 分を求めたあとに選び直しても、端のまとまりの中の要約のないチャンクだけで済む。
-//! - その場で求めるのは、求めるチャンクの数がタイルの作りの速さの見積もりで [`SYNC_BUDGET`] に収まるときだけ（流し解きの間は
-//!   その場で求めない）。収まらなければ予約して（[`MAX_AVERAGE_RUNS`] つまで。前と後）`measuring` を返し、裏の仕事の区切りで
-//!   タイルのあとに進める（操作中は進めない）。出力が変わった（鍵が違う）予約は捨てる。結果は [`AVERAGE_RESULTS`] 件の LRU。
-//! - 表示の情報（`specAverage`）には、最後に頼んだ区間（向きごとに 1 つ）の状態（値は載せない。`ready` なら
-//!   `edit_spec_average` を頼み直すと LRU から返る）を毎回載せる。
+//! - その場で求めるのは、求めるチャンクの数がタイルの作りの速さの見積もりで [`SYNC_BUDGET`] に収まるときだけ（ストリーミング求解の間は
+//!   その場で求めない）。収まらなければ予約して（[`MAX_AVERAGE_RUNS`] つまで。前と後）`measuring` を返し、バックグラウンド処理の区切りで
+//!   タイルのあとに進める（操作中は進めない）。出力が変わった（キーが違う）予約は捨てる。結果は [`AVERAGE_RESULTS`] 件の LRU。
+//! - 表示の情報（`specAverage`）には、最後に要求した区間（向きごとに 1 つ）の状態（値は載せない。`ready` なら
+//!   `edit_spec_average` を再要求すると LRU から返る）を毎回載せる。
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -28,20 +28,20 @@ use super::super::{Editor, EditorEnv, EditorError, State, editor_of};
 use super::slice::{Limit, Pace, WorkProgress};
 use super::spec::{Port, SpecSide, TileKey, chan_code, group_chunks, key_hex};
 
-/// チャンクの要約の置き場の上限（バイト）。48 kHz の 1 チャンネルで 1 チャンク 8 KB ほど（約 500 チャンク・12 分）。
+/// チャンクの要約のストアの上限（バイト）。48 kHz の 1 チャンネルで 1 チャンク 8 KB ほど（約 500 チャンク・12 分）。
 pub const SUMMARY_BYTES: u64 = 4 << 20;
-/// まとまりの要約の置き場の上限（バイト）。48 kHz で約 260 まとまり（約 95 分）。
+/// まとまりの要約のストアの上限（バイト）。48 kHz で約 260 まとまり（約 95 分）。
 pub const GROUP_BYTES: u64 = 2 << 20;
 /// まとまりのチャンクの数（チャンクの番号 16g〜16g + 15。和の順を決める。変えると値が変わる）。
 pub const SUMMARY_GROUP: u64 = 16;
-/// 覚える結果の数。
+/// 保持する結果の数。
 pub const AVERAGE_RESULTS: usize = 8;
 /// 予約できる区間の数（前と後）。
 pub const MAX_AVERAGE_RUNS: usize = 2;
 /// その場で求める見積もりの上限。
 pub const SYNC_BUDGET: Duration = Duration::from_millis(25);
 
-/// チャンク 1 つの要約（帯ごとの P の和（フレームの順）・最大と、フレームの数）。
+/// チャンク 1 つの要約（帯域ごとの P の和（フレームの順）・最大と、フレームの数）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Summary {
     pub sum: Vec<f64>,
@@ -63,7 +63,7 @@ impl Summary {
     }
 }
 
-/// 要約の置き場（使った順の LRU。鍵の最後はチャンクかまとまりの番号）。
+/// 要約のストア（使った順の LRU。キーの最後はチャンクかまとまりの番号）。
 pub(crate) struct SummaryStore {
     map: BTreeMap<TileKey, (u64, Arc<Summary>)>,
     order: BTreeMap<u64, TileKey>,
@@ -73,13 +73,13 @@ pub(crate) struct SummaryStore {
 }
 
 impl Default for SummaryStore {
-    /// チャンクの要約の置き場。
+    /// チャンクの要約のストア。
     fn default() -> Self {
         Self::with_cap(SUMMARY_BYTES)
     }
 }
 
-/// まとまりの要約の置き場。
+/// まとまりの要約のストア。
 pub(crate) struct GroupStore(pub(crate) SummaryStore);
 
 impl Default for GroupStore {
@@ -138,7 +138,7 @@ impl SummaryStore {
     }
 }
 
-/// 区間の平均の頼み。
+/// 区間の平均の要求。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpecAverageRequest {
     /// ノード（None は文書の出力）。
@@ -155,9 +155,9 @@ pub struct SpecAverageRequest {
 pub struct SpecAverageValues {
     /// 数えたフレームの数（0 なら mean・max は空）。
     pub frames: u64,
-    /// 帯ごとの平均（dB）。
+    /// 帯域ごとの平均（dB）。
     pub mean: Vec<f32>,
-    /// 帯ごとの最大（dB）。
+    /// 帯域ごとの最大（dB）。
     pub max: Vec<f32>,
 }
 
@@ -172,7 +172,7 @@ pub enum SpecAverageState {
 /// 表示の情報に載せる状態（値は載せない）。
 #[derive(Debug, Clone, PartialEq)]
 pub enum SpecAveragePhase {
-    /// 予約が捨てられた（出力が変わった）。頼み直す。
+    /// 予約が捨てられた（出力が変わった）。再要求する。
     Idle,
     Measuring {
         progress: f64,
@@ -183,16 +183,16 @@ pub enum SpecAveragePhase {
     },
 }
 
-/// 最後に頼んだ区間の状態。
+/// 最後に要求した区間の状態。
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpecAverageStatus {
     pub request: SpecAverageRequest,
-    /// 求めているポートの鍵（タイルの `key` と同じ）。
+    /// 求めているポートのキー（タイルの `key` と同じ）。
     pub key: String,
     pub phase: SpecAveragePhase,
 }
 
-/// 結果の鍵：（ポートの鍵, チャンネルの符号, フレーム j0, j1）。
+/// 結果のキー：（ポートのキー, チャンネルの符号, フレーム j0, j1）。
 type AverageKey = ([u8; 16], u16, u64, u64);
 
 /// 足し合わせ。
@@ -249,13 +249,13 @@ impl Acc {
 /// 予約した区間の求めかけ。
 pub(crate) struct AverageRun {
     request: SpecAverageRequest,
-    /// 求めるポート（頼んだときの計画で解いたもの）。
+    /// 求めるポート（要求したときの計画で解いたもの）。
     port: Port,
     params: Arc<SpecParams>,
     /// フレームの区間。
     j0: u64,
     j1: u64,
-    /// 次に求めるチャンクと、終わり（含まない）・頭。
+    /// 次に求めるチャンクと、終わり（含まない）・先頭。
     next: u64,
     end: u64,
     first: u64,
@@ -365,12 +365,12 @@ impl AverageRun {
     }
 }
 
-/// セッションの区間の平均の仕事（`SpecJob` の中）。
+/// セッションの区間の平均の処理（`SpecJob` の中）。
 #[derive(Default)]
 pub(crate) struct AverageJob {
     runs: Vec<AverageRun>,
     results: Vec<(AverageKey, SpecAverageState)>,
-    /// 最後に頼んだ区間（向き（ノード・前後）ごとに 1 つ。2 つまで）と、その結果の鍵。
+    /// 最後に要求した区間（向き（ノード・前後）ごとに 1 つ。2 つまで）と、その結果のキー。
     tracked: Vec<(SpecAverageRequest, AverageKey)>,
 }
 
@@ -416,7 +416,7 @@ impl AverageJob {
         !self.runs.is_empty()
     }
 
-    /// 最後に頼んだ区間の状態。
+    /// 最後に要求した区間の状態。
     pub(crate) fn statuses(&self) -> Vec<SpecAverageStatus> {
         self.tracked
             .iter()
@@ -469,7 +469,7 @@ impl Editor {
         let code = chan_code(run.request.channel);
         let chan = run.request.channel;
         let key = run.port.key;
-        // 閉じたまとまりの要約を覚える
+        // 閉じたまとまりの要約を保持する
         let keep_group = |st: &mut State, closed: Option<(u64, Summary)>| {
             if let (Some((g, sm)), Some(a)) = (closed, st.audio.as_mut()) {
                 a.spec.groups.0.put((key, code, g), Arc::new(sm));
@@ -542,7 +542,7 @@ impl Editor {
                 let chunks = self
                     .runtime
                     .preview(|_| params.chunks(&input, chan, c, c1, mon))?;
-                // 要約だけを覚える（タイルを置くと、見えている所のタイルを追い出す）
+                // 要約だけを保持する（タイルを置くと、見えている部分のタイルを追い出す）
                 let port = run.port.clone();
                 self.keep_chunks(st, &params, chan, &port, &chunks, None);
                 for ch in &chunks {
@@ -587,7 +587,7 @@ impl Editor {
         Ok(true)
     }
 
-    /// 予約した区間の平均を裏の仕事の区切りで進める（タイルのあと。操作中は呼ばない）。ポートの鍵が今の計画で解いた鍵と
+    /// 予約した区間の平均をバックグラウンド処理の区切りで進める（タイルのあと。操作中は呼ばない）。ポートのキーが今の計画で解いたキーと
     /// 違う予約は捨てる。
     pub(in crate::edit::editor) fn advance_spec_average(
         &self,
@@ -661,7 +661,7 @@ impl Editor {
     }
 }
 
-/// 区間の平均（モジュールの説明）：今の rev の出力の、区間 [start, end) の帯ごとの平均と最大。
+/// 区間の平均（モジュールの説明）：今の rev の出力の、区間 [start, end) の帯域ごとの平均と最大。
 pub fn spec_average(
     env: &EditorEnv<'_>,
     session: &str,
@@ -694,8 +694,8 @@ pub fn spec_average(
         .spec
         .params(port.rate)
         .map_err(|e| EditorError::from_engine("スペクトルの式を作れません", e))?;
-    // 出力の区間をポートに写した区間の包み（下流の写しが飛び飛びになる操作（中を切る・つなぐ）が入ると、出力にない区間も
-    // 入る。今の時間の写しの操作（trim・resample・ループ）では 1 区分）
+    // 出力の区間をポートに写像した区間の外包（下流の写像が飛び飛びになる操作（中を切る・つなぐ）が入ると、出力にない区間も
+    // 入る。今の時間の写像の操作（trim・resample・ループ）では 1 区分）
     let mapped = port.to_port(&[(request.start, request.end)]);
     let (ps, pe) = mapped
         .iter()
@@ -704,7 +704,7 @@ pub fn spec_average(
     let code = chan_code(request.channel);
     let avg_key = (port.key, code, j0, j1);
     a.spec.average.track(request, avg_key);
-    // 覚えた値（失敗は覚えていても求め直す：予算や源の読みの誤りは一時のことがある）
+    // 保持した値（失敗は保持していても求め直す：予算やソースの読みのエラーは一時のことがある）
     if let Some(state) = a.spec.average.result(&avg_key)
         && matches!(state, SpecAverageState::Ready(_))
     {
@@ -739,8 +739,8 @@ pub fn spec_average(
         acc: Acc::new(params.bands().len()),
         group: None,
     };
-    // 流し解きの間（M17 段 3）と、ポートに届く申告した解析が手元にないときはその場で求めない（錠の中で入力の全体を
-    // 流し解かない）
+    // ストリーミング求解の間（M17 段 3）と、ポートに届く申告した解析が手元にないときはその場で求めない（ロックの中で入力の全体を
+    // ストリーミングで求解しない）
     let solving = a.solve.is_some();
     let missing = run.missing(&a.spec.summaries, &a.spec.groups.0);
     let fits = missing == 0 || a.spec.pace.fit(SYNC_BUDGET, missing) >= missing;
@@ -762,7 +762,7 @@ pub fn spec_average(
         Ok(_) => SpecAverageState::Ready(run.acc.values()),
         Err(e) if matches!(e.root(), EngineError::Canceled) => return Err(EditorError::Canceled),
         Err(e) if matches!(e.root(), EngineError::Unsupported(_)) => {
-            // 求めかけの続きを裏の仕事で
+            // 求めかけの続きをバックグラウンド処理で
             let state = reserve(st, run);
             editor.count_resident(st);
             return Ok(state);
@@ -774,7 +774,7 @@ pub fn spec_average(
     if let Some(a) = st.audio.as_mut() {
         a.spec.average.remember(avg_key, state.clone());
     }
-    // その場で覚えた要約を取り置きに数える
+    // その場で保持した要約を予約枠に数える
     editor.count_resident(st);
     Ok(state)
 }
@@ -798,7 +798,7 @@ mod tests {
         assert_eq!(frame_range(&p, len + 1, len + 9, len), (0, 0));
     }
 
-    /// 平均はパワーの領域、最大は帯ごと、どちらも −120 dB で止める。フレームがなければ空。
+    /// 平均はパワーの領域、最大は帯域ごと、どちらも −120 dB で止める。フレームがなければ空。
     #[test]
     fn values_are_power_means() {
         let mut acc = Acc::new(2);
@@ -811,7 +811,7 @@ mod tests {
         assert_eq!(v.max, vec![0.0, -120.0]);
     }
 
-    /// 結果の LRU と、向きごとに 1 つの頼み。
+    /// 結果の LRU と、向きごとに 1 つの要求。
     #[test]
     fn results_and_tracking() {
         let mut job = AverageJob::default();

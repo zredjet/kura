@@ -111,7 +111,7 @@ function setup() {
   return { c, clock, io, scenes, bitmaps, onStale, onRequest, onFallback };
 }
 
-/** 頼んだタイルをすべて応える。 */
+/** 要求したタイルをすべて応答する。 */
 async function serveAll(io: ReturnType<typeof fakeFetch>, key = KEY, value = 100): Promise<void> {
   for (const url of io.pending()) {
     const m = new RegExp(`/spec/${key}/(\\d+)/(\\d+)/(\\d+)$`).exec(url);
@@ -122,8 +122,8 @@ async function serveAll(io: ReturnType<typeof fakeFetch>, key = KEY, value = 100
   await settle();
 }
 
-describe('スペクトログラムの写し', () => {
-  it('タイルの標本の区間：列は f·hop 標本で、中心 ± hop/2。尾のタイルは列が少ない', () => {
+describe('スペクトログラムのコピー', () => {
+  it('タイルのサンプルの区間：列は f·hop サンプルで、中心 ± hop/2。末尾のタイルは列が少ない', () => {
     const i = info();
     expect(tileSamples(i, 1, 0)).toEqual({ start: -64, columnSamples: 512, columns: 512 });
     expect(tileSamples(i, 0, 3)).toEqual({ start: 3 * C - 64, columnSamples: 128, columns: 512 });
@@ -136,7 +136,7 @@ describe('スペクトログラムの写し', () => {
     expect(tileSamples(i, 2, 3)).toBeNull();
   });
 
-  it('見えているタイルは、出力の窓をポートの写し（trim・resample）で写したもの', () => {
+  it('見えているタイルは、出力の窓をポートのコピー（trim・resample）でコピーしたもの', () => {
     // 出力（16 kHz）の 0..20C はポートの 3C+100 .. 13C+100
     const i = info({
       map: [
@@ -148,7 +148,7 @@ describe('スペクトログラムの写し', () => {
       3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
     ]);
     expect(visibleTiles(i, 1, { start: 0, span: 20 * C })).toEqual([0, 1, 2, 3]);
-    // タイル 4（段 0）は出力の (4C − 64 − 3C − 100)·2 から 1 チャンク × 2
+    // タイル 4（レベル 0）は出力の (4C − 64 − 3C − 100)·2 から 1 チャンク × 2
     const w = { start: 0, span: 20 * C };
     const [p] = placeTile(i, 0, 4, w, 1000);
     const x = (out: number) => (out / (20 * C)) * 1000;
@@ -156,7 +156,7 @@ describe('スペクトログラムの写し', () => {
     expect(p?.sw).toBeCloseTo(512, 6);
     expect(p?.dx).toBeCloseTo(x((4 * C - 64 - 3 * C - 100) * 2), 6);
     expect(p?.dw).toBeCloseTo(x(2 * C), 6);
-    // 写しの外（trim で切った前）は描かない：タイル 3 は 3C+100 から
+    // コピーの外（trim で切った前）は描かない：タイル 3 は 3C+100 から
     const [q] = placeTile(i, 0, 3, w, 1000);
     expect(q?.sx).toBeCloseTo((100 + 64) / HOP, 6);
     expect(q?.dx).toBeCloseTo(0, 6);
@@ -164,7 +164,7 @@ describe('スペクトログラムの写し', () => {
 });
 
 describe('スペクトログラムの面の制御', () => {
-  it('頼みはポート・チャンネルの選び方・幅・作り始める所（チャンクの頭に丸める）', () => {
+  it('要求はポート・チャンネルの選び方・幅・作り始め位置（チャンクの先頭に丸める）', () => {
     const { c, onRequest } = setup();
     c.setAnchor(3 * C + 12_345.6);
     expect(c.request()).toEqual({
@@ -174,7 +174,7 @@ describe('スペクトログラムの面の制御', () => {
       width: 1000,
       anchor: 3 * C,
     });
-    // 再生中に位置が同じチャンクの中で進んでも、頼みは替わらない
+    // 再生中に位置が同じチャンクの中で進んでも、要求は替わらない
     c.setAnchor(3 * C + 40_000);
     expect(c.request().anchor).toBe(3 * C);
     c.setAnchor(null);
@@ -183,7 +183,7 @@ describe('スペクトログラムの面の制御', () => {
     c.setSettings({ channels: { type: 'one', channel: { type: 'mid' } }, floor: -60 });
     expect(c.request()).toMatchObject({ node: 3, side: 'input', channels: { type: 'one' } });
     expect(onRequest).toHaveBeenCalledTimes(2);
-    // 幅が変われば頼み直す
+    // 幅が変われば再要求する
     c.setGeometry({
       inner: { x: 0, y: 0, w: 600, h: 400 },
       lanes: [{ y: 40, h: 300 }],
@@ -192,7 +192,7 @@ describe('スペクトログラムの面の制御', () => {
     expect(onRequest).toHaveBeenCalledTimes(3);
   });
 
-  it('今の段の、見えている所の ready のタイルだけを取り、塗って段ごとに描く。404 は頼み直す', async () => {
+  it('今のレベルの、見えている部分の ready のタイルだけを取り、塗ってレベルごとに描く。404 は再要求する', async () => {
     const { c, io, clock, scenes, onStale } = setup();
     c.applyView(
       audioView({ rate: RATE, frames: FRAMES, spectro: info({ ready: [{ start: 0, end: 2 }] }) }),
@@ -213,7 +213,7 @@ describe('スペクトログラムの面の制御', () => {
     expect(scene?.draws.map((d) => d.lane).sort()).toEqual([0, 0, 1, 1]);
     const first = scene?.draws.find((d) => d.lane === 0 && d.sx === 64 / 512);
     expect(first?.sh).toBe(BANDS);
-    // 置き場から消えていた
+    // ストアから消えていた
     c.applyView(
       audioView({ rate: RATE, frames: FRAMES, spectro: info({ ready: [{ start: 2, end: 3 }] }) }),
     );
@@ -233,7 +233,7 @@ describe('スペクトログラムの面の制御', () => {
     );
   });
 
-  it('鍵が替わったら、新しい鍵が見えている所でそろうまで前の鍵の絵を下に描く。レートが違えば捨てる', async () => {
+  it('キーが替わったら、新しいキーが見えている部分でそろうまで前のキーの画像を下に描く。レートが違えば捨てる', async () => {
     const { c, io, clock, scenes } = setup();
     c.applyView(
       audioView({ rate: RATE, frames: FRAMES, spectro: info({ ready: [{ start: 0, end: 3 }] }) }),
@@ -242,7 +242,7 @@ describe('スペクトログラムの面の制御', () => {
     clock.flushFrames();
     const old = scenes[scenes.length - 1]?.draws.length ?? 0;
     expect(old).toBeGreaterThan(0);
-    // 編集で鍵が替わった（まだ作っていない）
+    // 編集でキーが替わった（まだ作っていない）
     c.applyView(
       audioView({
         rate: RATE,
@@ -252,7 +252,7 @@ describe('スペクトログラムの面の制御', () => {
     );
     clock.flushFrames();
     expect(scenes[scenes.length - 1]?.draws.length).toBe(old);
-    // ドラッグの途中でさらに替わっても、描けていた鍵を残す
+    // ドラッグの途中でさらに替わっても、描けていたキーを残す
     c.applyView(
       audioView({
         rate: RATE,
@@ -263,7 +263,7 @@ describe('スペクトログラムの面の制御', () => {
     clock.flushFrames();
     expect(scenes[scenes.length - 1]?.draws.length).toBe(old);
     expect(c.status()).toEqual({ building: true, percent: 0 });
-    // 新しい鍵がそろうと前の絵を捨てる
+    // 新しいキーがそろうと前の画像を捨てる
     c.applyView(
       audioView({
         rate: RATE,
@@ -275,7 +275,7 @@ describe('スペクトログラムの面の制御', () => {
     clock.flushFrames();
     const draws = scenes[scenes.length - 1]?.draws ?? [];
     expect(draws.length).toBe(old);
-    // レートが違う鍵では前の絵を描かない
+    // レートが違うキーでは前の画像を描かない
     c.applyView(
       audioView({
         rate: RATE,
@@ -287,7 +287,7 @@ describe('スペクトログラムの面の制御', () => {
     expect(scenes[scenes.length - 1]?.draws.length).toBe(0);
   });
 
-  it('今の段のタイルがない所は、同じ鍵のほかの段で埋める（粗い段が先、今の段が最後）', async () => {
+  it('今のレベルのタイルがない部分は、同じキーのほかのレベルで埋める（粗いレベルが先、今のレベルが最後）', async () => {
     const { c, io, clock, scenes } = setup();
     c.applyView(
       audioView({
@@ -305,7 +305,7 @@ describe('スペクトログラムの面の制御', () => {
     expect(coarse.every((d) => d.bitmap.width === (16 * PER) / 16)).toBe(true);
   });
 
-  it('下限を替えたら手元のタイルを塗り直す（Rust には頼まない）', async () => {
+  it('下限を替えたら手元のタイルを塗り直す（Rust には要求しない）', async () => {
     const { c, io, clock, bitmaps, onRequest } = setup();
     c.applyView(
       audioView({ rate: RATE, frames: FRAMES, spectro: info({ ready: [{ start: 0, end: 1 }] }) }),
@@ -321,7 +321,7 @@ describe('スペクトログラムの面の制御', () => {
     // 下限が浅いと −45 dB は暗くなる
     expect(bitmaps[before]?.px[0]).toBeLessThan(px ?? 0);
     expect(io.pending()).toEqual([]);
-    // 塗り直した前の絵は閉じる
+    // 塗り直した前の画像は閉じる
     expect(bitmaps[0]?.close).toHaveBeenCalled();
   });
 
@@ -339,7 +339,7 @@ describe('スペクトログラムの面の制御', () => {
     expect(onFallback).toHaveBeenCalledWith('port');
     expect(c.currentPort).toEqual({ node: null, side: 'output' });
     expect(onRequest).toHaveBeenCalled();
-    // 外したノードも戻す（Rust は外したノードのポートも描くが、見る所の札とメニューは有効なノードだけを並べる）
+    // 外したノードも戻す（Rust は外したノードのポートも描くが、表示対象のラベルとメニューは有効なノードだけを並べる）
     c.setPort({ node: 5, side: 'input' });
     onFallback.mockClear();
     const off = {
@@ -376,7 +376,7 @@ describe('スペクトログラムの面の制御', () => {
     expect(c.state?.node).toBe(5);
   });
 
-  it('チャンネルの選び方を替えた直後の古い応え（前の選び方のもの）は当てない', () => {
+  it('チャンネルの選び方を替えた直後の古い応答（前の選び方のもの）は適用しない', () => {
     const { c } = setup();
     c.applyView(audioView({ rate: RATE, frames: FRAMES, spectro: info() }));
     c.setSettings({ channels: { type: 'one', channel: { type: 'mid' } }, floor: -90 });
@@ -398,7 +398,7 @@ describe('スペクトログラムの面の制御', () => {
     expect(answersChannels(second, info({ channels: [{ type: 'index', index: 0 }] }))).toBe(false);
   });
 
-  it('下限を替えたら、埋めに使うほかの段のタイルも塗り直す。同じ色を渡し直しても塗り直さない', async () => {
+  it('下限を替えたら、埋めに使うほかのレベルのタイルも塗り直す。同じ色を渡し直しても塗り直さない', async () => {
     const { c, io, clock, bitmaps } = setup();
     c.applyView(
       audioView({

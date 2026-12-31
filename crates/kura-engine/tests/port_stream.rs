@@ -1,16 +1,16 @@
-//! M17 段 4：内部のポート（ノードの入力 0・出力）を区間で流す口（`Engine::stream_node_port`）と、その指紋
+//! M17 段 4：内部のポート（ノードの入力 0・出力）を区間で流す API（`Engine::stream_node_port`）と、その指紋
 //! （`Engine::port_fingerprint`）。docs/editing.md §18.4（スペクトルの「前と後」）。
 //!
-//! - ports_stream_like_the_render：gain → fade → 外した gain → `audio.eq` → gain の鎖で、各ノードの入力・出力を区間（チャンクの
+//! - ports_stream_like_the_render：gain → fade → 外した gain → `audio.eq` → gain のチェーンで、各ノードの入力・出力を区間（チャンクの
 //!   途中から・チャンクをまたぐ・離れた 2 つ・最後の半端なチャンク）と全体で流した値が、そのノードまでの文書を全体で
 //!   `render` した値とビット一致する（窓は `stream_windows` のもの・メタデータも同じ・窓の中で解き直さない）。
 //! - downstream_of_the_table_waits_for_the_solve：`audio.eq`（状態の表）より下流のポートは、表がキャッシュにないと流さずに
-//!   `Unsupported`（`missing_port_solves` に仕事が 1 つ）、上流のポートは流せる。`PresolveJob` で解いたあとは下流も流せる。
+//!   `Unsupported`（`missing_port_solves` に処理が 1 つ）、上流のポートは流せる。`PresolveJob` で解いたあとは下流も流せる。
 //! - port_fingerprints_match：`port_fingerprint` が `fingerprints` の `nodes`・入力の指紋と合い、そのノードで切った文書の出力の
-//!   指紋とも同じ。外したノードの出力は入力と同じ指紋・同じ値。別のエンジンの計画は断る。
-//! - regions_stream_with_fresh_caches：窓が 2 つになる長さで、区間ごとに新しいキャッシュ（解いた表は外の解析で入れる）で流し、
+//!   指紋とも同じ。外したノードの出力は入力と同じ指紋・同じ値。別のエンジンの計画は拒否する。
+//! - regions_stream_with_fresh_caches：窓が 2 つになる長さで、区間ごとに新しいキャッシュ（解いた表は外の解析で入れる）でストリーミング、
 //!   範囲の描画を本当に通る（`region_nodes > 0`）こと、窓の中で解析を解かない（`analysis_solved` が増えない）こと、値が全体の
-//!   描画と同じことを確かめる。
+//!   描画と同じことを確認する。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -33,9 +33,9 @@ use serde_json::json;
 const C: u64 = AUDIO_CHUNK as u64;
 /// 入力の長さ（4 チャンク。最後は半端）。
 const FRAMES: u64 = 3 * C + 123;
-/// 外したノードの位置（鎖の番号）。
+/// 外したノードの位置（チェーンの番号）。
 const DISABLED: usize = 2;
-/// `audio.eq` の位置（鎖の番号）。
+/// `audio.eq` の位置（チェーンの番号）。
 const EQ: usize = 3;
 
 fn noise(channels: u16, frames: u64, seed: u64) -> Value {
@@ -62,7 +62,7 @@ fn eq_ms() -> serde_json::Value {
     .unwrap()
 }
 
-/// 鎖の操作（ID・引数）。`DISABLED` は外し、`EQ` は状態の表を申告する。
+/// チェーンの操作（ID・引数）。`DISABLED` は外し、`EQ` は状態の表を申告する。
 fn ops() -> Vec<(&'static str, serde_json::Value)> {
     vec![
         ("audio.gain", json!({ "db": -3.0 })),
@@ -76,7 +76,7 @@ fn ops() -> Vec<(&'static str, serde_json::Value)> {
     ]
 }
 
-/// 鎖の頭から `len` 個のノードの文書（種は位置で決まるので、どの長さでも同じノードは同じ指紋）。
+/// チェーンの先頭から `len` 個のノードの文書（シードは位置で決まるので、どの長さでも同じノードは同じ指紋）。
 fn doc(len: usize) -> Graph {
     let mut g = Graph::new_single();
     for (i, (op, p)) in ops().into_iter().take(len).enumerate() {
@@ -257,7 +257,7 @@ fn stream(
     Ok((sink, stats.area.presolved))
 }
 
-/// 仕事をすべて解く。
+/// 処理をすべて解く。
 fn solve(engine: &Engine, plan: &Plan, input: &Value, cache: &mut NodeCache, m: MissingSolves) {
     let mut job = PresolveJob::new(m);
     let mut steps = 0;
@@ -325,7 +325,7 @@ fn ports_stream_like_the_render() {
     check(&sink, &render(&engine, &plan, &input), None, "計画の出力");
 }
 
-/// `audio.eq` より下流のポートは、表がキャッシュにないと流さずに断り、`PresolveJob` で解いたあとは流せる。上流のポートは
+/// `audio.eq` より下流のポートは、表がキャッシュにないと流さずに拒否し、`PresolveJob` で解いたあとは流せる。上流のポートは
 /// 表がなくても流せる。
 #[test]
 fn downstream_of_the_table_waits_for_the_solve() {
@@ -348,7 +348,7 @@ fn downstream_of_the_table_waits_for_the_solve() {
             assert_eq!(
                 missing.tasks.len(),
                 usize::from(downstream),
-                "{what}：解く仕事"
+                "{what}：解く処理"
             );
             match stream(
                 &engine,
@@ -373,13 +373,13 @@ fn downstream_of_the_table_waits_for_the_solve() {
             }
         }
     }
-    // 断っても解いていない
+    // 拒否しても解いていない
     let missing = engine
         .missing_port_solves(&plan, &fin(&input), &cache, eq, PortSide::Output)
         .unwrap();
     assert_eq!(missing.tasks.len(), 1);
     assert_eq!(missing.tasks[0].node, eq);
-    // 出力からの仕事と同じ鍵
+    // 出力からの処理と同じキー
     assert_eq!(
         missing.keys(),
         engine
@@ -474,7 +474,7 @@ fn port_fingerprints_match() {
         };
         assert!(bits(p) == bits(q), "外したノードの出力が入力と違う");
     }
-    // 別のエンジンの計画は断る（ほかの口と揃える）
+    // 別のエンジンの計画は拒否する（ほかの API と揃える）
     let other = Engine::new().unwrap();
     let plain = doc(2);
     let foreign = compile(&other, &plain, &input);
@@ -482,7 +482,7 @@ fn port_fingerprints_match() {
         engine.port_fingerprint(&foreign, &inputs, plain.nodes[0].id, PortSide::Output),
         Err(EngineError::Internal(_))
     ));
-    // 計画にないノードは断る
+    // 計画にないノードは拒否する
     for side in sides() {
         assert!(matches!(
             engine.port_fingerprint(&plan, &inputs, NodeId(999), side),
@@ -508,7 +508,7 @@ fn port_fingerprints_match() {
 /// 窓が 2 つになる長さ（17 チャンク余り）。
 const LONG_FRAMES: u64 = 17 * C + 123;
 
-/// 解いた表（`needed` の鍵）を外の解析として入れた新しいキャッシュ。
+/// 解いた表（`needed` のキー）を外の解析として入れた新しいキャッシュ。
 fn fresh_with_tables(
     base: &NodeCache,
     needed: &[(kura_engine::render::cache::Fingerprint, u64)],
@@ -570,7 +570,7 @@ fn regions_stream_with_fresh_caches() {
                 if !(i == 0 && side == PortSide::Input) {
                     assert!(stats.area.region_nodes > 0, "{what}：範囲の描画を通らない");
                 }
-                assert_eq!(stats.area.presolved, 0, "{what}：流し解いた");
+                assert_eq!(stats.area.presolved, 0, "{what}：ストリーミングで求解した");
                 assert_eq!(
                     cache.stats().since(&before).analysis_solved,
                     0,

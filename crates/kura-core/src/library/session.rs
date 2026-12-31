@@ -31,20 +31,20 @@ pub use crate::jobs::EventSink;
 pub struct Services {
     /// メディア情報とサムネイル。
     pub media: Arc<dyn MediaBackend>,
-    /// エンジンの部品（解析・エンジンのサムネイル・試聴の PCM・アニメの帯が使う実行の場とコーデックの組）を作る口。部品は
+    /// エンジンの部品（解析・エンジンのサムネイル・試聴の PCM・アニメのストリップが使う実行コンテキストとコーデックセット）を作る API。部品は
     /// 開いたライブラリごとに作り（[`LibrarySession::engine`]）、最初に使うときまで作らない。None ならエンジンを使わない。
     pub engine: Option<Arc<dyn EngineFactory>>,
-    /// DB を新しい版にするときの、空き容量の確かめと始まり・終わり・失敗の知らせ。
+    /// DB を新しいバージョンにするときの、空き容量の確認と始まり・終わり・失敗の通知。
     pub upgrade: UpgradeHooks,
     /// GC（M12 の段 3）の時計とバックアップの一覧。アプリはいつも本物（[`GcClock::system`]）。`kura-devtools edit crash-loop`
     /// の子だけが進めた時計を渡す。
     pub gc_clock: GcClock,
-    /// バックアップの係が確かめる時（最初の待ちと間隔）。アプリはいつも既定（20 秒・1 時間）。テストが短くする。
+    /// バックアップの定期処理が確認する時（最初の待ちと間隔）。アプリはいつも既定（20 秒・1 時間）。テストが短くする。
     pub(crate) backup_checks: backup::Checks,
 }
 
 impl Services {
-    /// メディアの実装だけ（エンジンなし、空きを確かめず、知らせない）。
+    /// メディアの実装だけ（エンジンなし、空きを確認せず、通知しない）。
     pub fn new(media: Arc<dyn MediaBackend>) -> Self {
         Self {
             media,
@@ -55,7 +55,7 @@ impl Services {
         }
     }
 
-    /// バックアップの係が確かめる時を短くする（テスト：1 時間ごとの確かめのあとに GC が積まれるのを見る）。
+    /// バックアップの定期処理が確認する時を短くする（テスト：1 時間ごとの確認のあとに GC が投入されるのを見る）。
     #[cfg(test)]
     pub(crate) fn with_backup_checks(mut self, checks: backup::Checks) -> Self {
         self.backup_checks = checks;
@@ -68,13 +68,13 @@ impl Services {
         self
     }
 
-    /// エンジンの部品を作る口を付ける。
+    /// エンジンの部品を作る API を付ける。
     pub fn with_engine(mut self, factory: Arc<dyn EngineFactory>) -> Self {
         self.engine = Some(factory);
         self
     }
 
-    /// DB を新しい版にするときの確かめと知らせを付ける。
+    /// DB を新しいバージョンにするときの確認と通知を付ける。
     pub fn with_upgrade(mut self, hooks: UpgradeHooks) -> Self {
         self.upgrade = hooks;
         self
@@ -99,21 +99,21 @@ pub struct LibrarySession {
     proxy: Arc<ProxyShared>,
     /// 解析のジョブと共有する、先に解くアイテム。
     analysis: Arc<AnalyzeShared>,
-    /// このライブラリのエンジンの部品（中身は最初に使うときに作る）。
+    /// このライブラリのエンジンの部品（内容は最初に使うときに作る）。
     engine: Option<Arc<EngineServices>>,
     integrity: Arc<Mutex<Option<IntegrityReport>>>,
     /// DB の定期バックアップ（閉じると止める）。
     backup: Mutex<backup::Scheduler>,
     startup: Mutex<Option<JoinHandle<()>>>,
-    /// ドラッグアウトの係（M15 段 5。閉じると作るのをやめ、一時置き場を消す）。
+    /// ドラッグアウトの管理（M15 段 5。閉じると作るのをやめ、一時フォルダを消す）。
     dragout: DragOuts,
-    /// セッションを閉じ始めた印（M31a：オンデマンド同期・未使用スキャン等を即座に中断する）。
+    /// セッションを閉じ始めたフラグ（M31a：オンデマンド同期・未使用スキャン等を即座に中断する）。
     closing: Arc<AtomicBool>,
 }
 
 impl LibrarySession {
-    /// 既存のライブラリを開く（新しい版にするときは `services.upgrade` で空きを確かめて知らせる）。ほかのアプリが開いていれば
-    /// `CoreError::LibraryInUse` で、何もせずに断る。
+    /// 既存のライブラリを開く（新しいバージョンにするときは `services.upgrade` で空きを確認して通知する）。ほかのアプリが開いていれば
+    /// `CoreError::LibraryInUse` で、何もせずに拒否する。
     pub fn open(path: &Path, sink: EventSink, services: Services) -> Result<Self> {
         let library = Library::open_with(path, &services.upgrade)?;
         Self::start(library, sink, services)
@@ -140,13 +140,13 @@ impl LibrarySession {
         } = services;
         let library = Arc::new(library);
         // エンジンの部品はこのライブラリのもの（ffmpeg の一時ファイルは staging/engine。下の掃除で前回の残りが消える）。
-        // 実行の場とコーデックの組は、ジョブ・IPC が最初に使うときに作る（起動の道に載せない）
+        // 実行コンテキストとコーデックセットは、ジョブ・IPC が最初に使うときに作る（起動の経路に載せない）
         let engine = engine.map(|factory| {
             let e = Arc::new(EngineServices::new(
                 factory,
                 library.layout().staging_dir().join(ENGINE_WORK_DIR),
             ));
-            // 作業用の PCM（staging/pcm）を書く前に空きを確かめる（M13 段 2）
+            // 作業用の PCM（staging/pcm）を書く前に空きを確認する（M13 段 2）
             e.set_free_space(upgrade.free_space.clone());
             e
         });
@@ -162,7 +162,7 @@ impl LibrarySession {
                 .collect::<std::result::Result<_, _>>()?)
         })?;
         let staging_removed = clean_staging(library.layout(), &keep)?;
-        // 台帳の予告の照合（M12 の保存・段 3 の GC が途中で落ちた分）：台帳にないファイルを片付けてから、整合性チェックと
+        // 台帳の予告の照合（M12 の保存・段 3 の GC が途中で落ちたもの）：台帳にないファイルを片付けてから、整合性チェックと
         // ジョブを動かす（チェックが置きかけのファイルを「DB にないファイル」と数えないように。docs/data-model.md §4）
         let settled = ledger::settle_pending(library.db(), library.layout())?;
         if settled > 0 {
@@ -204,7 +204,7 @@ impl LibrarySession {
                 JobKind::Export,
                 Arc::new(ExportHandler::new(engine.clone())),
             ),
-            // 登録したプロジェクトの照らし直し・原子的再同期（M15 段 2・M31b。変換再同期用にエンジンを渡す）
+            // 登録したプロジェクトの再照合・原子的再同期（M15 段 2・M31b。変換再同期用にエンジンを渡す）
             (
                 JobKind::Project,
                 Arc::new(crate::project::scan::ProjectHandler::new(engine.clone())),
@@ -219,7 +219,7 @@ impl LibrarySession {
                 Arc::new(ProxyHandler::new(ProxyTools::detect(), proxy.clone())),
             ),
         ];
-        // 解析・保存・GC はエンジンの部品があるときだけ（ないときは積まない。JobManager::ensure_queued が登録のない種類を
+        // 解析・保存・GC はエンジンの部品があるときだけ（ないときは投入しない。JobManager::ensure_queued が登録のない種類を
         // 無視する）。保存は GC と同じ時計で、コミットのあとに GC の候補を数える
         if let Some(engine) = &engine {
             handlers.push((
@@ -240,7 +240,7 @@ impl LibrarySession {
                     crate::edit::batch::BatchHandler::new(engine.clone()).with_gc(gc_clock.clone()),
                 ),
             ));
-            // 退役する読み手の記録をアンカーへ移す（M16 段 5）
+            // 退役する読み取り側の記録をアンカーへ移す（M16 段 5）
             handlers.push((
                 JobKind::Retire,
                 Arc::new(crate::edit::retire::RetireHandler::new(engine.clone())),
@@ -256,7 +256,7 @@ impl LibrarySession {
         let startup = std::thread::Builder::new()
             .name("kura-startup".into())
             .spawn(move || {
-                // サムネイル：前回落ちたときの印を片付け、作り方の指紋を照らす（ジョブを動かす前に。media::prepare_on_open）
+                // サムネイル：前回落ちたときのフラグを片付け、作り方の指紋を照合する（ジョブを動かす前に。media::prepare_on_open）
                 let thumbs_todo = crate::media::prepare_on_open(lib.db());
                 let report = match integrity::check(
                     lib.db(),
@@ -289,28 +289,28 @@ impl LibrarySession {
                 }
                 // サムネイルが未作成・作り直しのもの（前回の続き・M1 で取り込んだもの・作り方が変わったもの）があれば作る
                 if thumbs_todo && let Err(err) = jobs2.ensure_queued(JobKind::Thumbnail, "{}") {
-                    tracing::error!(%err, "サムネイルのジョブを積めませんでした");
+                    tracing::error!(%err, "サムネイルのジョブを投入できませんでした");
                 }
                 if analyze {
                     sync_analysis(&lib, &jobs2);
-                    // 置き換えた版の片付け（7 日とバックアップの条件を満たす候補・孤立した部品があるときだけ）
+                    // 置き換えたバージョンの片付け（7 日とバックアップの条件を満たす候補・孤立した部品があるときだけ）
                     queue_gc(&lib, &jobs2, &clock);
-                    // 退役する読み手の記録をアンカーへ移す（固定の組に退役する読み手があり、移し終えた印と一覧が違うときだけ。
-                    // M16 段 5。段 10 のあとは退役する読み手がないので積まない）
+                    // 退役する読み取り側の記録をアンカーへ移す（固定のセットに退役する読み取り側があり、移し終えたフラグと一覧が違うときだけ。
+                    // M16 段 5。段 10 のあとは退役する読み取り側がないので投入しない）
                     let retiring = kura_engine::codec::CodecSet::pinned().retiring_ids();
                     if let Err(err) =
                         crate::edit::retire::queue_on_open(lib.db(), &jobs2, &retiring)
                     {
-                        tracing::error!(%err, "旧版の読み取りを残すジョブを積めませんでした");
+                        tracing::error!(%err, "旧バージョンの読み取りを残すジョブを投入できませんでした");
                     }
                 }
-                // 登録したプロジェクトがあれば照らし直す（裏で。変わったファイルだけハッシュする。M15 段 2 の決定 2）
+                // 登録したプロジェクトがあれば再照合する（バックグラウンドで。変わったファイルだけハッシュする。M15 段 2 の決定 2）
                 if let Err(err) = crate::project::queue_on_open(lib.db(), &jobs2) {
-                    tracing::error!(%err, "プロジェクトの照らし直しを積めませんでした");
+                    tracing::error!(%err, "プロジェクトの再照合を投入できませんでした");
                 }
             })?;
 
-        // バックアップの 1 時間ごとの確かめのあとにも GC の候補を数える（エンジンの部品があるときだけ。閉じると係が止まる）
+        // バックアップの 1 時間ごとの確認のあとにも GC の候補を数える（エンジンの部品があるときだけ。閉じると定期処理が止まる）
         let on_check: backup::OnCheck = if engine.is_some() {
             gc_on_check(&library, &jobs, gc_clock)
         } else {
@@ -356,7 +356,7 @@ impl LibrarySession {
         self.engine.as_ref()
     }
 
-    /// ドラッグアウトの係（M15 段 5）。
+    /// ドラッグアウトの管理（M15 段 5）。
     pub fn dragout(&self) -> &DragOuts {
         &self.dragout
     }
@@ -366,18 +366,18 @@ impl LibrarySession {
         self.closing.clone()
     }
 
-    /// 外部ツールの場所が変わった：エンジンのコーデックの組を、次に使うときに作り直す（ffmpeg を探し直す）。解析のジョブを
-    /// 積み、作り直した組でデコーダの指紋を比べ直させる（読めるようになった形式の失敗を解き直す）。
+    /// 外部ツールの場所が変わった：エンジンのコーデックセットを、次に使うときに作り直す（ffmpeg を探し直す）。解析のジョブを
+    /// 投入、作り直した組でデコーダの指紋を比べ直させる（読めるようになった形式の失敗を解き直す）。
     pub fn reload_tools(&self) {
         if let Some(engine) = &self.engine {
             engine.reload_codecs();
             if let Err(err) = self.jobs.ensure_queued(JobKind::Analyze, "{}") {
-                tracing::warn!(%err, "解析のジョブを積めませんでした");
+                tracing::warn!(%err, "解析のジョブを投入できませんでした");
             }
         }
     }
 
-    /// インスペクタで選んだものを先に解析する（まだ解析していなければ解析のジョブを積む）。解析を待っていれば true。
+    /// インスペクタで選んだものを先に解析する（まだ解析していなければ解析のジョブを投入する）。解析を待っていれば true。
     /// 取り込み・サムネイルが動いている間は、それが終わるまで待つ（解析は譲る）。
     pub fn request_analysis(&self, ids: Vec<i64>) -> Result<bool> {
         let todo = self
@@ -405,7 +405,7 @@ impl LibrarySession {
         Ok(n)
     }
 
-    /// 知覚ハッシュのバックフィルジョブを積む（すでに待機中・実行中なら false）。
+    /// 知覚ハッシュのバックフィルジョブを投入する（すでに待機中・実行中なら false）。
     pub fn start_phash_backfill(&self) -> Result<bool> {
         Ok(self
             .jobs
@@ -413,7 +413,7 @@ impl LibrarySession {
             .is_some())
     }
 
-    /// 再生可否の表を受け取る。前回と変わっていれば判定をやり直し、判定・作成を待つものがあればプロキシのジョブを積む。
+    /// 再生可否の表を受け取る。前回と変わっていれば判定をやり直し、判定・作成を待つものがあればプロキシのジョブを投入する。
     pub fn set_playback_support(&self, support: PlaybackSupport) -> Result<()> {
         let fingerprint = support.fingerprint();
         self.proxy.set_support(support);
@@ -468,14 +468,14 @@ impl LibrarySession {
         }
     }
 
-    /// 閉じる。実行中のジョブは次回の起動で再開する。最後に DB を閉じてライブラリのロックを放す（`Arc` で握られた
-    /// ライブラリが残っても、開き直し・ほかのアプリが当たらない）。
+    /// 閉じる。実行中のジョブは次回の起動で再開する。最後に DB を閉じてライブラリのロックを放す（`Arc` で保持された
+    /// ライブラリが残っても、開き直し・ほかのアプリが該当しない）。
     pub fn close(&self) {
         self.closing.store(true, Ordering::Release);
-        // ドラッグアウトの用意をやめ、一時置き場（staging/dragout）を消す（描いている途中ならエンジンを止める前に。M15 段 5）
+        // ドラッグアウトの用意をやめ、一時フォルダ（staging/dragout）を消す（描いている途中ならエンジンを止める前に。M15 段 5）
         self.dragout.close();
-        // ライブラリの開いている間だけ有効な中止の印を立てる（試聴の /pcm の作業用のファイル作りを止める。M13 段 7）。
-        // エディタを閉じる（中止 → キャッシュを空に → 確保を落とす → 取り置きを 0。待っている下書きは DB を閉じる前に置く）
+        // ライブラリの開いている間だけ有効な中止のフラグを立てる（試聴の /pcm の作業用のファイル作りを止める。M13 段 7）。
+        // エディタを閉じる（中止 → キャッシュを空に → 確保を落とす → 予約枠を 0。待っている下書きは DB を閉じる前に置く）
         if let Some(engine) = &self.engine {
             engine.begin_close();
             engine.close_editor();
@@ -489,18 +489,18 @@ impl LibrarySession {
         if let Some(engine) = &self.engine {
             engine.work_pcm().clear();
         }
-        // ffmpeg の一時ファイルの置き場が空なら消す（次に開くときの掃除で「書きかけ」に数えないように）。中身が残っていれば
+        // ffmpeg の一時ファイルの保存場所が空なら消す（次に開くときの掃除で「書きかけ」に数えないように）。内容が残っていれば
         // 次に開くときの掃除で消す
         if let Some(engine) = &self.engine {
             match std::fs::remove_dir(engine.work_dir()) {
                 Ok(()) => {}
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                 Err(err) => {
-                    tracing::debug!(%err, "エンジンの一時ファイルの置き場を残しました");
+                    tracing::debug!(%err, "エンジンの一時ファイルの保存場所を残しました");
                 }
             }
         }
-        // DB を閉じてからロックを放す（drop 任せだと、IPC が握った Arc で遅れ、開き直しが自分のロックに当たる）
+        // DB を閉じてからロックを放す（drop 任せだと、IPC が保持した Arc で遅れ、開き直しが自分のロックと競合する）
         self.library.close();
     }
 
@@ -510,9 +510,9 @@ impl LibrarySession {
     }
 }
 
-/// GC の候補（7 日とバックアップの条件を満たす消し待ちの版・部品の印）があれば GC のジョブを積む（開いたあと・バックアップの
-/// 1 時間ごとの確かめ）。
-/// バックアップの 1 時間ごとの確かめのあとに呼ぶもの：GC の候補があれば積む（輪にならないよう、ライブラリとジョブは弱い参照で
+/// GC の候補（7 日とバックアップの条件を満たす削除待ちのバージョン・部品のフラグ）があれば GC のジョブを投入する（開いたあと・バックアップの
+/// 1 時間ごとの確認）。
+/// バックアップの 1 時間ごとの確認のあとに呼ぶもの：GC の候補があれば投入する（輪にならないよう、ライブラリとジョブは弱い参照で
 /// 持つ。閉じたあとは何もしない）。
 fn gc_on_check(library: &Arc<Library>, jobs: &Arc<JobManager>, clock: GcClock) -> backup::OnCheck {
     let (lib, jobs) = (Arc::downgrade(library), Arc::downgrade(jobs));
@@ -525,14 +525,14 @@ fn gc_on_check(library: &Arc<Library>, jobs: &Arc<JobManager>, clock: GcClock) -
 
 fn queue_gc(lib: &Library, jobs: &JobManager, clock: &GcClock) {
     if let Err(err) = gc::queue_if_due(lib, clock, || jobs.ensure_queued(JobKind::Gc, "{}")) {
-        tracing::warn!(%err, "GC のジョブを積めませんでした");
+        tracing::warn!(%err, "GC のジョブを投入できませんでした");
     }
 }
 
 /// 起動のスレッドで、整合性チェックのあとに呼ぶ：解析の計画の指紋を比べ（変わった種類だけ pending に戻す）、解析を待つもの・
-/// 投影の作り直しの印があれば解析のジョブを積む。デコーダの全体の指紋はジョブがコーデックの組を作ったときに比べる（起動の道で
+/// 投影の作り直しのフラグがあれば解析のジョブを投入する。デコーダの全体の指紋はジョブがコーデックセットを作ったときに比べる（起動の経路で
 /// Platform・External の段の組を作らない）が、固定の段だけの指紋（`CodecSet::pinned()`。組み立ては軽い）は起動で比べ、変わって
-/// いれば解析のジョブを積む（更新で固定の段の読み手が替わったら、取り込みも保存もしなくても読み直す。M16 段 5）。
+/// いれば解析のジョブを投入する（更新で固定の段の読み取り側が替わったら、取り込みも保存もしなくても読み直す。M16 段 5）。
 fn sync_analysis(lib: &Library, jobs: &JobManager) {
     let synced = kura_engine::analysis::registry()
         .map_err(|e| crate::CoreError::Invalid(format!("解析の登録表を作れません: {e}")))
@@ -548,11 +548,11 @@ fn sync_analysis(lib: &Library, jobs: &JobManager) {
     match synced {
         Ok((sync, pinned)) if sync.todo || pinned => {
             if let Err(err) = jobs.ensure_queued(JobKind::Analyze, "{}") {
-                tracing::error!(%err, "解析のジョブを積めませんでした");
+                tracing::error!(%err, "解析のジョブを投入できませんでした");
             }
         }
         Ok(_) => {}
-        Err(err) => tracing::warn!(%err, "解析の計画を確かめられませんでした"),
+        Err(err) => tracing::warn!(%err, "解析の計画を確認できませんでした"),
     }
 }
 
@@ -579,7 +579,7 @@ mod tests {
         Services::new(Arc::new(FakeBackend))
     }
 
-    /// GC はライブラリを開いたあと、7 日を過ぎた消し待ちの版（か部品の印）があるときだけ積む（候補がなければジョブを作らない）。
+    /// GC はライブラリを開いたあと、7 日を過ぎた削除待ちのバージョン（か部品のフラグ）があるときだけ投入する（候補がなければジョブを作らない）。
     #[test]
     fn gc_is_queued_on_open_only_when_due() {
         use crate::edit::testing::{insert_item, insert_version};
@@ -605,7 +605,7 @@ mod tests {
             let session = LibrarySession::create(&path, sink(), engine()).unwrap();
             session.wait_ready();
             assert!(session.jobs().wait_idle(Duration::from_secs(30)));
-            assert_eq!(gc_jobs(&session), 0, "候補がなければ積まない");
+            assert_eq!(gc_jobs(&session), 0, "候補がなければ投入しない");
             session
                 .library()
                 .db()
@@ -623,7 +623,7 @@ mod tests {
                 std::fs::write(&file, "x").unwrap();
             }
         }
-        // 版 1 はずっと前（テストの補助の時刻）に置き換えた：開くと GC が積まれる（照らせない記録なので次回へ回す）
+        // バージョン 1 はずっと前（テストの補助の時刻）に置き換えた：開くと GC が投入される（照合できない記録なので次回へ回す）
         let session = LibrarySession::open(&path, sink(), engine()).unwrap();
         session.wait_ready();
         assert!(session.jobs().wait_idle(Duration::from_secs(30)));
@@ -640,18 +640,18 @@ mod tests {
         let result: serde_json::Value =
             serde_json::from_str(record.result_json.as_deref().unwrap()).unwrap();
         assert_eq!(result["deferred"], 1, "{result}");
-        // エンジンの部品がなければ GC は登録されず、積まない
+        // エンジンの部品がなければ GC は登録されず、投入しない
         drop(session);
         let session = LibrarySession::open(&path, sink(), services()).unwrap();
         session.wait_ready();
         assert_eq!(gc_jobs(&session), 1);
     }
 
-    /// 開いたとき（M16 段 5・10）：退役する読み手の移し替えは、固定の組に退役する読み手があり、その一覧が移し終えた印と違う
-    /// ときだけ積む（`edit::retire::queue_on_open`。積み方は retire_tests が確かめる）。段 10 で symphonia の Vorbis・AAC を
-    /// 外したので、今の固定の組には退役する読み手がなく、外した識別子の記録の入力があっても積まない（読み手がないので移せない。
-    /// アンカーのないものは作り直すと `DecoderGone`）。固定の段のデコーダの指紋が前と違えば解析のジョブを積む（最初は置くだけ）。
-    /// 同じなら、開き直しても積まない。
+    /// 開いたとき（M16 段 5・10）：退役する読み取り側の移し替えは、固定のセットに退役する読み取り側があり、その一覧が移し終えたフラグと違う
+    /// ときだけ投入する（`edit::retire::queue_on_open`。投入方法は retire_tests が確認する）。段 10 で symphonia の Vorbis・AAC を
+    /// 外したので、今の固定のセットには退役する読み取り側がなく、外した識別子の記録の入力があっても投入しない（読み取り側がないので移せない。
+    /// アンカーのないものは作り直すと `DecoderGone`）。固定の段のデコーダの指紋が前と違えば解析のジョブを投入する（最初は置くだけ）。
+    /// 同じなら、開き直しても投入しない。
     #[test]
     fn retire_and_pinned_decoders_are_checked_on_open() {
         use crate::analysis::plan::{DECODERS_KEY, PINNED_KEY};
@@ -701,7 +701,11 @@ mod tests {
             assert!(session.jobs().wait_idle(Duration::from_secs(30)));
             assert_eq!(jobs_of(&session, "retire"), 0);
             assert_eq!(jobs_of(&session, "analyze"), 0, "指紋は置くだけ");
-            assert_eq!(mark(&session), None, "退役する読み手がなければ印も置かない");
+            assert_eq!(
+                mark(&session),
+                None,
+                "退役する読み取り側がなければフラグも置かない"
+            );
             let pinned: Option<DecoderFingerprint> = session
                 .library()
                 .db()
@@ -713,7 +717,7 @@ mod tests {
                     &kura_engine::codec::CodecSet::pinned()
                 ))
             );
-            // 外した読み手の記録の入力（段 5 のジョブを回す前のライブラリ）と、前の版のアプリの印・指紋
+            // 外した読み取り側の記録の入力（段 5 のジョブを回す前のライブラリ）と、前のバージョンのアプリのフラグ・指紋
             let mut older = DecoderFingerprint::of(&kura_engine::codec::CodecSet::pinned());
             older
                 .0
@@ -730,7 +734,7 @@ mod tests {
                               SET recorded = '{"decoded":{"codec":"ogg-vorbis-symphonia-dec/3"}}'"#,
                         [],
                     )?;
-                    // 解析を待つものはない（解析のジョブを積むのは指紋が変わったときだけ）
+                    // 解析を待つものはない（解析のジョブを投入するのは指紋が変わったときだけ）
                     tx.execute("UPDATE items SET analysis_state = 'ready'", [])?;
                     settings::set(
                         tx,
@@ -747,22 +751,22 @@ mod tests {
         assert_eq!(
             jobs_of(&session, "retire"),
             0,
-            "退役する読み手がないので積まない"
+            "退役する読み取り側がないので投入しない"
         );
         assert_eq!(jobs_of(&session, "analyze"), 1, "固定の段の指紋が変わった");
         assert_eq!(
             mark(&session),
             Some(vec!["ogg-vorbis-symphonia-dec/3".to_string()]),
-            "前の印はそのまま"
+            "前のフラグはそのまま"
         );
         drop(session);
         let session = open();
         assert_eq!(jobs_of(&session, "retire"), 0);
-        assert_eq!(jobs_of(&session, "analyze"), 1, "指紋が同じなら積まない");
+        assert_eq!(jobs_of(&session, "analyze"), 1, "指紋が同じなら投入しない");
     }
 
-    /// バックアップの 1 時間ごとの確かめのあとにも GC の候補を数え、候補があれば GC を 1 本積む（開いたときは候補がなく、開いた
-    /// まま 7 日が過ぎた場合。ADR-170 (5)）。確かめの間隔はテストで短くする。
+    /// バックアップの 1 時間ごとの確認のあとにも GC の候補を数え、候補があれば GC を 1 本積む（開いたときは候補がなく、開いた
+    /// まま 7 日が過ぎた場合。ADR-170 (5)）。確認の間隔はテストで短くする。
     #[test]
     fn gc_is_queued_after_the_hourly_backup_check() {
         use crate::edit::testing::{insert_item, insert_version};
@@ -786,7 +790,7 @@ mod tests {
             });
         let session = LibrarySession::create(&path, sink(), services).unwrap();
         session.wait_ready();
-        // 版 1 はテストの補助の時刻（5）に置き換えた：今（1,000）からは 7 日たっていないので、候補はない
+        // バージョン 1 はテストの補助の時刻（5）に置き換えた：今（1,000）からは 7 日たっていないので、候補はない
         session
             .library()
             .db()
@@ -817,18 +821,18 @@ mod tests {
                 .unwrap()
         };
         std::thread::sleep(Duration::from_millis(200));
-        assert_eq!(gc_jobs(), 0, "候補がなければ確かめても積まない");
-        // 開いたまま 8 日たった：次の確かめのあとに GC が積まれる
+        assert_eq!(gc_jobs(), 0, "候補がなければ確認しても投入しない");
+        // 開いたまま 8 日たった：次の確認のあとに GC が投入される
         now.store(5 + 8 * 24 * 60 * 60 * 1000, Ordering::SeqCst);
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
         while gc_jobs() == 0 {
             assert!(
                 std::time::Instant::now() < deadline,
-                "確かめのあとに GC が積まれません"
+                "確認のあとに GC が投入されません"
             );
             std::thread::sleep(Duration::from_millis(10));
         }
-        // 確かめるたびに候補を数え直すが、待っている GC は 1 本まで（`ensure_queued`）
+        // 確認するたびに候補を数え直すが、待っている GC は 1 本まで（`ensure_queued`）
         let waiting: i64 = session
             .library()
             .db()
@@ -864,7 +868,7 @@ mod tests {
     }
 
     /// 保存が予告のあと・台帳に載せる前に落ちた（置いたファイルが台帳にない）ライブラリを開くと、整合性チェックの前に予告を
-    /// 照らしてファイルを片付けるので、「DB にないファイル」が数えられない。
+    /// 照合してファイルを片付けるので、「DB にないファイル」が数えられない。
     #[test]
     fn opening_settles_announcements_before_the_integrity_check() {
         let dir = tempfile::tempdir().unwrap();
@@ -929,7 +933,7 @@ mod tests {
         assert_eq!(state, "ready");
     }
 
-    /// エンジンの部品はライブラリごとに作り、開いただけ（整合性チェック・ジョブの開始まで）では中身を作らない。
+    /// エンジンの部品はライブラリごとに作り、開いただけ（整合性チェック・ジョブの開始まで）では内容を作らない。
     /// ライブラリを切り替えると別物になり、ffmpeg の一時ファイルはそのライブラリの staging/engine に置く。
     #[test]
     fn the_engine_is_per_library_and_built_on_first_use() {
@@ -984,7 +988,7 @@ mod tests {
         assert!(again.engine().unwrap().runtime_if_built().is_none());
     }
 
-    /// M13 段 2：作業用の PCM の置き場は staging/pcm で、開くときに空きを測る関数を受け取る。閉じると全部消して空の置き場も
+    /// M13 段 2：作業用の PCM のストアは staging/pcm で、開くときに空きを測る関数を受け取る。閉じると全部消して空のストアも
     /// 消し、前回の残り（強制終了）は開くときの staging の掃除で消える。
     #[test]
     fn work_pcm_lives_in_staging_and_is_cleared_on_close() {
@@ -1001,8 +1005,8 @@ mod tests {
         let engine = session.engine().unwrap().clone();
         let pcm_dir = dir.path().join("L.kuralib/staging/pcm");
         assert_eq!(engine.work_pcm().dir(), pcm_dir);
-        assert!(!pcm_dir.exists(), "開いたあとは置き場がない");
-        // 空きを測る関数が渡っている（1 MiB では足りない。置き場がまだなくても staging で測る）
+        assert!(!pcm_dir.exists(), "開いたあとはストアがない");
+        // 空きを測る関数が渡っている（1 MiB では足りない。ストアがまだなくても staging で測る）
         let key = WorkKey {
             source: [1; 32],
             format: "flac".into(),
@@ -1023,7 +1027,7 @@ mod tests {
             &kura_engine::NoMonitor,
         );
         assert!(matches!(r, Err(crate::CoreError::NoSpace { .. })));
-        // 閉じると置き場ごと消える。ライブラリの開いている間だけ有効な中止の印も立つ（試聴の /pcm の作り途中を止める。M13
+        // 閉じるとストアごと消える。ライブラリの開いている間だけ有効な中止のフラグも立つ（試聴の /pcm の作り途中を止める。M13
         // 段 7。`work_tests::pcm_work_file_creation_stops_when_the_library_closes`）
         std::fs::create_dir_all(&pcm_dir).unwrap();
         std::fs::write(pcm_dir.join("x.0.part"), b"x").unwrap();
@@ -1045,7 +1049,7 @@ mod tests {
         assert!(!pcm_dir.exists());
     }
 
-    /// 外部ツールの場所を変えたら、開いているライブラリのコーデックの組を作り直す（ffmpeg を探し直す）。
+    /// 外部ツールの場所を変えたら、開いているライブラリのコーデックセットを作り直す（ffmpeg を探し直す）。
     #[test]
     fn reloading_tools_rebuilds_the_codec_set() {
         let dir = tempfile::tempdir().unwrap();
@@ -1074,7 +1078,7 @@ mod tests {
         session.reload_tools();
     }
 
-    /// ffmpeg の一時ファイルの置き場は、閉じるときに空なら消し（次に開くときに書きかけと数えない）、残っていれば次に開くときの
+    /// ffmpeg の一時ファイルの保存場所は、閉じるときに空なら消し（次に開くときに書きかけと数えない）、残っていれば次に開くときの
     /// 掃除で消す。
     #[test]
     fn the_engine_work_dir_is_removed_when_empty_and_cleaned_when_left() {
@@ -1111,8 +1115,8 @@ mod tests {
             .unwrap()
     }
 
-    /// エンジンのあるセッションでは、取り込みのあとに解析のジョブが積まれる（取り込み・サムネイルのあとで動く）。開き直すと、
-    /// 起動のスレッドで計画の指紋を比べて、待っているものがあれば積む。失敗したものは頼まれたら解き直す。
+    /// エンジンのあるセッションでは、取り込みのあとに解析のジョブが投入される（取り込み・サムネイルのあとで動く）。開き直すと、
+    /// 起動のスレッドで計画の指紋を比べて、待っているものがあれば投入する。失敗したものは要求されたら解き直す。
     #[test]
     fn analysis_runs_after_import_and_when_reopened() {
         use kura_engine::NoMonitor;
@@ -1199,7 +1203,7 @@ mod tests {
         assert_eq!(analysis_state(&session), "ready");
     }
 
-    /// エンジンのないセッションでは解析のジョブを持たず、積まない（取り込みは今までどおり終わる）。
+    /// エンジンのないセッションでは解析のジョブを持たず、投入しない（取り込みは今までどおり終わる）。
     #[test]
     fn without_an_engine_analysis_is_not_queued() {
         let dir = tempfile::tempdir().unwrap();
@@ -1215,7 +1219,7 @@ mod tests {
         assert!(!session.request_analysis(vec![1]).unwrap());
     }
 
-    /// 開くときに、新しい版にするための確かめと知らせを Library に渡す。
+    /// 開くときに、新しいバージョンにするための確認と通知を Library に渡す。
     #[test]
     fn opening_passes_the_upgrade_hooks() {
         let dir = tempfile::tempdir().unwrap();
@@ -1246,7 +1250,7 @@ mod tests {
         assert!(session.library().migration().upgraded());
     }
 
-    /// 同じライブラリを 2 つ目に開こうとすると（ほかのアプリの代わりに、同じプロセスで別に開く）、`LibraryInUse` で断り、
+    /// 同じライブラリを 2 つ目に開こうとすると（ほかのアプリの代わりに、同じプロセスで別に開く）、`LibraryInUse` で拒否し、
     /// staging の掃除などをしない。1 つ目を閉じれば開ける（掃除はそのとき）。
     #[test]
     fn a_second_open_of_the_same_library_is_refused_without_side_effects() {
@@ -1274,8 +1278,8 @@ mod tests {
     }
 
     /// 閉じると、DB を閉じてからロックを明示的に外す。開いている間に子プロセスを起動していても、IPC の代わりに
-    /// `Arc<Library>` を握っていても、閉じたらすぐ開き直せる。握っている側の DB は閉じている（子がロックのファイルを
-    /// 継がないことは、外さずに閉じる道の `lock::tests::children_do_not_inherit_the_lock_file` が確かめる）。
+    /// `Arc<Library>` を保持していても、閉じたらすぐ開き直せる。保持している側の DB は閉じている（子がロックのファイルを
+    /// 継がないことは、外さずに閉じる経路の `lock::tests::children_do_not_inherit_the_lock_file` が確認する）。
     #[test]
     fn close_releases_the_lock_despite_children_and_held_arcs() {
         let dir = tempfile::tempdir().unwrap();

@@ -46,7 +46,7 @@ function resolveRelativePath(fromFile: string, specifier: string): string {
 
 /** セレクタ文字列から `:global(...)` や `[...]` 属性セレクタを取り除いてローカルクラス名を抽出する。 */
 function collectClassesFromSelector(selector: string, out: Set<string>): void {
-  // 属性セレクタ [...] と :global(...) の中身はローカルクラス名ではないため取り除く
+  // 属性セレクタ [...] と :global(...) の内容はローカルクラス名ではないため取り除く
   let cleaned = '';
   let i = 0;
   while (i < selector.length) {
@@ -363,7 +363,7 @@ describe('CSS Modules 参照整合性', () => {
     expect(classes.has('globalOnly')).toBe(false);
   });
 
-  it('AST 参照抽出は各種 import・ドット・ブラケット・分割代入を拾い、文字列や for/catch 等のシャドー変数を誤認しない', () => {
+  it('AST 参照抽出は各種 import・ドット・ブラケット・分割代入を取得し、文字列や for/catch 等のシャドー変数を誤認しない', () => {
     const { importCount, lookups } = findCssModuleLookups(
       '/src/features/editor/Sample.tsx',
       `

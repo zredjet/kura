@@ -16,7 +16,7 @@ function vp(x: number): EditViewportDto {
 
 const RESULT = { status: { rev: 1 } } as unknown as EditStepResultDto;
 
-/** 応えを手で返せる偽の IPC。 */
+/** 応答を編集操作で返せるダミーの IPC。 */
 function fakeIpc() {
   const calls: {
     kind: 'step' | 'view';
@@ -45,7 +45,7 @@ function fakeIpc() {
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 describe('要求の振り分け', () => {
-  it('要求は 1 つだけ出し、待っている間の手はまとめて、ビューポートは最新だけを送る', async () => {
+  it('要求は 1 つだけ出し、待っている間の編集操作はまとめて、ビューポートは最新だけを送る', async () => {
     const { ipc, calls } = fakeIpc();
     const done: SentRequest<string>[] = [];
     const q = new RequestQueue<string>(ipc, {
@@ -79,7 +79,7 @@ describe('要求の振り分け', () => {
     expect(q.busy).toBe(false);
   });
 
-  it('手のない表示の要求は edit_view。前に送ったビューポートと同じなら送らない（force で送る）', async () => {
+  it('編集操作のない表示の要求は edit_view。前に送ったビューポートと同じなら送らない（force で送る）', async () => {
     const { ipc, calls } = fakeIpc();
     const q = new RequestQueue(ipc, { done: () => undefined, error: () => undefined });
     q.assumeSent(vp(1));
@@ -95,7 +95,7 @@ describe('要求の振り分け', () => {
     expect(calls).toHaveLength(2);
   });
 
-  it('送るときに通し番号と手を知らせる（仮の筆に番号を付ける）', () => {
+  it('送るときに通し番号と編集操作を通知する（仮のストロークに番号を付ける）', () => {
     const { ipc } = fakeIpc();
     const sent = vi.fn();
     const q = new RequestQueue<number>(ipc, {
@@ -123,7 +123,7 @@ describe('要求の振り分け', () => {
     expect(calls).toHaveLength(2);
   });
 
-  it('閉じたら、ためた手を捨て、出している要求の応えも捨てる', async () => {
+  it('閉じたら、ためた編集操作を捨て、出している要求の応答も捨てる', async () => {
     const { ipc, calls } = fakeIpc();
     const done = vi.fn();
     const q = new RequestQueue(ipc, { done, error: () => undefined });
@@ -138,7 +138,7 @@ describe('要求の振り分け', () => {
     expect(calls).toHaveLength(1);
   });
 
-  it('手をためた番号を要求に付け、応えの来ていない手があるかと、なくなるのを待つ口を持つ', async () => {
+  it('編集操作をためた番号を要求に付け、応答の来ていない編集操作があるかと、なくなるのを待つ関数を持つ', async () => {
     const { ipc, calls } = fakeIpc();
     const done: SentRequest<string>[] = [];
     const q = new RequestQueue<string>(ipc, {
@@ -160,7 +160,7 @@ describe('要求の振り分け', () => {
     calls[0]?.resolve(RESULT);
     await flush();
     expect(done[0]?.upto).toBe(1);
-    // 送った undo の応えは来たので、残りは seal と redo
+    // 送った undo の応答は来たので、残りは seal と redo
     expect(q.holds(isUndo)).toBe(false);
     expect(q.holds()).toBe(true);
     expect(settled).toBe(false);
@@ -175,7 +175,7 @@ describe('要求の振り分け', () => {
     expect(done[2]?.upto).toBe(3);
   });
 
-  it('閉じたら待っている呼び手を起こす', async () => {
+  it('閉じたら待っている呼び出し側を起動する', async () => {
     const { ipc } = fakeIpc();
     const q = new RequestQueue(ipc, { done: () => undefined, error: () => undefined });
     q.push([{ step: { type: 'undo' } }], vp(1));

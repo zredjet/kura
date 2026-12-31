@@ -22,7 +22,7 @@ import {
 
 const R = 8_000;
 
-/** 区間 [from, to) の PCM（標本の値はフレームの番号から決める。チャンネルごとに違う）。 */
+/** 区間 [from, to) の PCM（サンプルの値はフレームの番号から決める。チャンネルごとに違う）。 */
 function pcm(from: number, to: number, channels = 2): Pcm {
   const frames = to - from;
   return {
@@ -37,7 +37,7 @@ function pcm(from: number, to: number, channels = 2): Pcm {
   } as Pcm;
 }
 
-/** 本物の組み立ての意味（loop・始める時刻・バッファの中の始まり）で描く偽物。`glitch` のフレームだけ値をずらす。 */
+/** 本物の組み立ての意味（loop・始める時刻・バッファの中の始まり）で描くダミー。`glitch` のフレームだけ値をずらす。 */
 function idealRender(glitch: number[] = []): RenderWindow {
   return async (window, pcms, _rate, channels) => {
     const out = expectedSamples(window, pcms, channels);
@@ -108,7 +108,7 @@ describe('継ぎ目の自己点検（VITE_KURA_CHECK）', () => {
     });
   });
 
-  it('期待の標本は PCM を計画の順につないだもの（ループは本体の始まりへ戻る）', () => {
+  it('期待のサンプルは PCM を計画の順につないだもの（ループは本体の始まりへ戻る）', () => {
     const w: SeamWindow = {
       parts: [
         { pcm: 0, loop: false, at: 0, offset: 0 },
@@ -121,7 +121,7 @@ describe('継ぎ目の自己点検（VITE_KURA_CHECK）', () => {
     expect([...(left ?? [])].map((v) => Math.round(v * 1000))).toEqual([0, 1, 2, 3, 4, 2, 3]);
   });
 
-  it('1 標本でも違えば数え、最初の違いを返す（足りないチャンネルも違い）', () => {
+  it('1 サンプルでも違えば数え、最初の違いを返す（足りないチャンネルも違い）', () => {
     const a = [Float32Array.of(0, 1, 2), Float32Array.of(5, 6, 7)];
     expect(compareSamples(a, [Float32Array.of(0, 1, 2), Float32Array.of(5, 6, 7)])).toEqual({
       frames: 3,
@@ -144,9 +144,9 @@ describe('継ぎ目の自己点検（VITE_KURA_CHECK）', () => {
     expect(compareSamples([Float32Array.of(Number.NaN)], [Float32Array.of(0)]).mismatches).toBe(1);
   });
 
-  it('聞こえない差（2^-24 以下）は違いに数えず、1 標本ずつ一致しなかった数と差の最大だけに出す', () => {
+  it('聞こえない差（2^-24 以下）は違いに数えず、1 サンプルずつ一致しなかった数と差の最大だけに出す', () => {
     expect(SEAM_TOLERANCE).toBe(2 ** -24);
-    // WebKit が標本の途中から鳴らして、0 ちょうどの標本に残る 1e-14 ほどの値（実機の edit-seam で見たもの）
+    // WebKit がサンプルの途中から鳴らして、0 ちょうどのサンプルに残る 1e-14 ほどの値（実機の edit-seam で見たもの）
     const residue = compareSamples(
       [Float32Array.of(0, 0.5, 0)],
       [Float32Array.of(1.1086617734967774e-14, 0.5, -9.7e-15)],
@@ -163,7 +163,7 @@ describe('継ぎ目の自己点検（VITE_KURA_CHECK）', () => {
     expect(over.first).toEqual({ frame: 1, channel: 0, expected: 0, got: 2 ** -23 });
   });
 
-  it('試聴 1 回分を照らして報告にまとめる（ずれがあれば数える）', async () => {
+  it('試聴 1 回分を照合して報告にまとめる（ずれがあれば数える）', async () => {
     const plan = planAudition({ frames: R * 20, rate: R, channels: 2, loop: [R, R * 11] });
     if (!plan) throw new Error('計画がない');
     const scheduled = { hash: 'h', plan, rate: R, pcms: [pcm(R, R * 11)] };
@@ -198,7 +198,7 @@ const sources = Object.entries(
 ).filter(([path]) => !/\.test\.tsx?$/.test(path));
 
 describe('自己点検は通常のビルドに入らない', () => {
-  it('読み込むのは audioRuntime.ts の VITE_KURA_CHECK の枝の動的な import だけ', () => {
+  it('読み込むのは audioRuntime.ts の VITE_KURA_CHECK のブランチの動的な import だけ', () => {
     const users = sources
       .filter(([, text]) => /(?:from|import\()\s*'[^']*dev\/seamCheck'/.test(text))
       .map(([path]) => path);
@@ -214,7 +214,7 @@ describe('自己点検は通常のビルドに入らない', () => {
 
 // ===== 音声エディタ（M13 の段 6） =====
 
-/** エディタが置いた区間（標本は元の位置から決める）。 */
+/** エディタが置いた区間（サンプルは元の位置から決める）。 */
 function placed(abs: number, start: number, end: number, fadeIn = false): PlacedRecord {
   const p = pcm(start, end);
   return {
@@ -230,12 +230,12 @@ function placed(abs: number, start: number, end: number, fadeIn = false): Placed
   };
 }
 
-/** 窓をそのまま描いたことにする（本物と同じ置き方なら、期待の標本と同じ）。 */
+/** 窓をそのまま描いたことにする（本物と同じ置き方なら、期待のサンプルと同じ）。 */
 const exactRender: RenderWindow = async (w, pcms, _rate, channels) =>
   expectedSamples(w, pcms, channels);
 
 describe('エディタの継ぎ目の自己点検', () => {
-  it('続けて置いた区間だけで窓を作る（交差フェードで入れた区間・間の空いた所で切る）', () => {
+  it('続けて置いた区間だけで窓を作る（交差フェードで入れた区間・間の空いた部分で切る）', () => {
     const records = [
       placed(100, 0, 500),
       placed(600, 500, 900),
@@ -258,7 +258,7 @@ describe('エディタの継ぎ目の自己点検', () => {
     expect(editorSeamWindow([placed(0, 0, 10), placed(10, 10, 20, true)])).toBeNull();
   });
 
-  it('同じ置き方で描けば食い違いは 0、継ぎ目で 1 標本ずれれば数える', async () => {
+  it('同じ置き方で描けば食い違いは 0、継ぎ目で 1 サンプルずれれば数える', async () => {
     const records = [placed(0, 0, 300), placed(300, 300, 700), placed(700, 200, 400)];
     const ok = await runEditorSeamCheck(records, exactRender, () => 0);
     expect(ok).toMatchObject({
@@ -282,8 +282,8 @@ describe('エディタの継ぎ目の自己点検', () => {
 });
 
 describe('交差フェードの自己点検', () => {
-  it('窓の頭より前に始まった区間は、窓の 0 秒からバッファの中のずらした位置で鳴らす', () => {
-    // base = 1000：abs 400 の区間は 600 フレーム目から、abs 1500 は 500 フレーム後から頭で
+  it('窓の先頭より前に始まった区間は、窓の 0 秒からバッファの中のずらした位置で鳴らす', () => {
+    // base = 1000：abs 400 の区間は 600 フレーム目から、abs 1500 は 500 フレーム後から先頭で
     expect(crossfadePlacement({ abs: 400 }, 1000, R)).toEqual({ when: 0, offset: 600 / R });
     expect(crossfadePlacement({ abs: 1500 }, 1000, R)).toEqual({ when: 500 / R, offset: 0 });
   });
@@ -348,7 +348,7 @@ describe('交差フェードの自己点検', () => {
     }
   });
 
-  it('隣り合う標本の差の最大', () => {
+  it('隣り合うサンプルの差の最大', () => {
     expect(maxJump([Float32Array.from([0, 0.1, 0.5, 0.4])], 0, 3)).toBeCloseTo(0.4, 6);
     expect(maxJump([Float32Array.from([0, 1])], 1, 5)).toBe(0);
   });

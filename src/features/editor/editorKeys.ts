@@ -1,5 +1,5 @@
 /**
- * エディタのキー（design.md §6 の「画像エディタ」の列。段 5a の道具と、段 5b の切り抜き・右パネル・保存。M13 の段 6a で
+ * エディタのキー（design.md §6 の「画像エディタ」の列。段 5a のツールと、段 5b の切り抜き・右パネル・保存。M13 の段 6a で
  * 種類によらないキー（ここ）と種類ごとのキー（`EditorKindKeys`。画像は `image/imageKeys.ts`）に分けた）。
  *
  * シアターと同じく capture で受け、処理したら伝えない（ライブラリ・シアターのキーより先に）。文字を打つ入力欄・日本語入力の
@@ -38,7 +38,7 @@ import {
 } from './editorStore';
 import { cancelParamDrag } from './paramSend';
 
-/** 種類ごとのキー（核のキーの間に差し込む）。`key` は 1 文字なら小文字にしたもの。 */
+/** 種類ごとのキー（カーネルのキーの間に差し込む）。`key` は 1 文字なら小文字にしたもの。 */
 export interface EditorKindKeys {
   /** ⌘ の組み合わせ（⌥ 付き含む、⌃ を含むものは来ない。非 ⌥ ショートカットは `!e.altKey` を明示確認する）。処理したら true。 */
   meta?(e: KeyboardEvent, key: string): boolean;
@@ -47,13 +47,13 @@ export interface EditorKindKeys {
    * 比較ホールド（`\` / `⇧\`）や比較解除の Escape のように、スライダー・ボタン上でも効かせたいキーに使う（C8）。
    */
   preDown?(e: KeyboardEvent): boolean;
-  /** ⌘・⌃ のないキー。処理したら true、受けない（核も見ない）なら false、核へ回すなら null。 */
+  /** ⌘・⌃ のないキー。処理したら true、受けない（カーネルも見ない）なら false、カーネルへ回すなら null。 */
   down?(e: KeyboardEvent, key: string): boolean | null;
-  /** esc で閉じる前（描いている途中の筆を取り消したら true）。 */
+  /** esc で閉じる前（描いている途中のブラシを取り消したら true）。 */
   escape?(): boolean;
   /** キーを離したとき（処理したら true）。 */
   up?(e: KeyboardEvent): boolean;
-  /** 押している間だけの道具を戻す（窓を離れた・キーを受けるのをやめた）。 */
+  /** 押している間だけのツールを戻す（窓を離れた・キーを受けるのをやめた）。 */
   reset?(): void;
   /** すべてを選択（⌘A・編集メニュー。音声は全体を選ぶ）。選んだら true。 */
   selectAll?(): boolean;
@@ -150,7 +150,7 @@ export function handleEditorKey(e: KeyboardEvent): boolean {
 
 /**
  * 編集メニューの「すべてを選択」（⌘A）をエディタの種類に渡す（開いていない・シートやメニューの上・種類が受けなければ
- * false：呼び手が一覧のすべてを選ぶ）。
+ * false：呼び出し側が一覧のすべてを選ぶ）。
  */
 export function editorSelectAll(): boolean {
   const s = useEditorStore.getState();
@@ -159,12 +159,12 @@ export function editorSelectAll(): boolean {
   return editorKindKeys(s.kind)?.selectAll?.() ?? false;
 }
 
-/** キーを離したとき（押している間だけの道具を戻す）。 */
+/** キーを離したとき（押している間だけのツールを戻す）。 */
 export function handleEditorKeyUp(e: KeyboardEvent): boolean {
   return editorKindKeys(useEditorStore.getState().kind)?.up?.(e) ?? false;
 }
 
-/** 押している間だけの道具をすべての種類で戻す。 */
+/** 押している間だけのツールをすべての種類で戻す。 */
 function resetKindKeys(): void {
   for (const keys of everyEditorKindKeys()) keys.reset?.();
 }
@@ -187,7 +187,7 @@ export function useEditorKeys(enabled: boolean): void {
         e.stopPropagation();
       }
     };
-    // 窓を離れた・タブ／アプリが隠れたら押している間だけの道具・比較表示を戻す（離したキーが届かない）
+    // 窓を離れた・タブ／アプリが隠れたら押している間だけのツール・比較表示を戻す（離したキーが届かない）
     const onBlur = () => resetKindKeys();
     const onVisibility = () => {
       if (document.hidden) resetKindKeys();

@@ -1,4 +1,4 @@
-//! 範囲と変わった範囲のテスト・ファズの補助（段 10。E18・E31）：ランダムな鎖と編集、範囲の外を壊した値、範囲だけを
+//! 範囲と変わった範囲のテスト・ファズの補助（段 10。E18・E31）：ランダムなチェーンと編集、範囲の外を壊した値、範囲だけを
 //! 有効にした値、前後の値の差が範囲に入るかの照合、範囲の描画と全体の描画の照合。
 //!
 //! テスト用の補助だが本番のビルドにも入る（`pub mod testing`）ので、ここでも panic しない。
@@ -28,7 +28,7 @@ pub fn below(r: &mut ChaCha8Rng, n: u64) -> u64 {
     ((u128::from(r.next_u64()) * u128::from(n.max(1))) >> 64) as u64
 }
 
-/// 鎖の入力の作り方：画像（いろいろな形式・タイルの境をまたぐ大きさ）・フレームの列・トリムしたフレームの列・シート・音声。
+/// チェーンの入力の作り方：画像（いろいろな形式・タイルの境をまたぐ大きさ）・フレームの列・トリムしたフレームの列・シート・音声。
 pub fn random_input(r: &mut ChaCha8Rng) -> InputGen {
     let fmt = PixelFormat::ALL[below(r, PixelFormat::ALL.len() as u64) as usize];
     let sizes = [1u32, 7, 64, 255, 256, 257, 300, 520];
@@ -182,7 +182,7 @@ fn random_fill(r: &mut ChaCha8Rng, w: u64, h: u64, fmt: PixelFormat, frames: u64
     }
 }
 
-/// 形 `shape` の値に当てるランダムな操作 1 つ（操作 ID と引数）。`global` なら全体に依る操作（trim・Indexed8 への convert・
+/// 形 `shape` の値に適用するランダムな操作 1 つ（操作 ID と引数）。`global` なら全体に依る操作（trim・Indexed8 への convert・
 /// 塗りつぶし・正規化）もときどき選ぶ。
 pub fn random_op(
     r: &mut ChaCha8Rng,
@@ -365,7 +365,7 @@ pub fn random_op(
                     json!({ "top": top, "right": right, "bottom": bottom, "left": left, "fill": fill }),
                 );
             }
-            // 大きさと 9 点（2 倍くらいまで）。切ってよいかは半々（切れる大きさで断られれば選び直す）
+            // 大きさと 9 点（2 倍くらいまで）。切ってよいかは半々（切れる大きさで拒否されれば選び直す）
             14 if full_frames => {
                 let len = |r: &mut ChaCha8Rng, n: u64| match below(r, 7) {
                     0 => json!({ "px": 1 + below(r, n + 40) }),
@@ -405,7 +405,7 @@ pub fn random_op(
     }
 }
 
-/// ランダムな鎖：形 `shape` の入力に、compile が通る操作を `len` 個まで線形につなぐ（通らない操作は 16 回まで選び直す）。
+/// ランダムなチェーン：形 `shape` の入力に、compile が通る操作を `len` 個まで線形につなぐ（通らない操作は 16 回まで選び直す）。
 /// 音声の入力では、ときどき出力に量子化（8・16・24 ビット、TPDF・ディザなし）を付ける。
 pub fn random_chain(
     engine: &Engine,
@@ -434,7 +434,7 @@ pub fn random_chain(
             }
         }
     }
-    // 量子化の選びは、ノードの種から作った別の乱数で引く（`r` の並びを変えず、ほかのテストの文書を変えない）
+    // 量子化の選びは、ノードのシードから作った別の乱数で引く（`r` の並びを変えず、ほかのテストの文書を変えない）
     let mut q = crate::determinism::rng(
         g.nodes
             .iter()
@@ -459,22 +459,22 @@ pub fn random_chain(
 }
 
 /// ランダムな編集の種類（テストで、どれも起きたかを数える）。前の 7 つはノード 1 つの引数・追記・有効の切り替え、
-/// `fill` は canvas・pad・fit_canvas の fill だけの変更、`seed` は種だけの変更、後ろの 4 つは構造の手（置き換え・消す・
+/// `fill` は canvas・pad・fit_canvas の fill だけの変更、`seed` はシードだけの変更、後ろの 4 つは構造の編集操作（置き換え・消す・
 /// 動かす・足す）。
 pub const EDIT_KINDS: &[&str] = &[
     "params", "append", "middle", "toggle", "fade", "loop", "meta", "fill", "seed", "replace",
     "remove", "move", "add",
 ];
 
-/// [`random_step`] の手の種類（[`EDIT_KINDS`] と、2〜3 手をまとめた `multi`）。
+/// [`random_step`] の編集操作の種類（[`EDIT_KINDS`] と、2〜3 操作をまとめた `multi`）。
 pub const STEP_KINDS: &[&str] = &[
     "params", "append", "middle", "toggle", "fade", "loop", "meta", "fill", "seed", "replace",
     "remove", "move", "add", "multi",
 ];
 
 /// ランダムな編集：ノード 1 つの引数の引き直し・描画への追記・途中の動作の差し替え・有効の切り替え・フェードの長さ・
-/// ループ点・メタデータ・canvas の fill だけ・種だけの変更と、線形の列の構造の手（別の操作への置き換え・消す・動かす・
-/// 足す。つなぎは並びの順に直す）。compile が通るものを返す（16 回試して通らなければ None）。返すのは (編集した文書, 種類)。
+/// ループ点・メタデータ・canvas の fill だけ・シードだけの変更と、線形の列の構造の編集操作（別の操作への置き換え・消す・動かす・
+/// 足す。つなぎは並びの順に変換する）。compile が通るものを返す（16 回試して通らなければ None）。返すのは (編集した文書, 種類)。
 pub fn random_edit(
     engine: &Engine,
     r: &mut ChaCha8Rng,
@@ -489,8 +489,8 @@ pub fn random_edit(
         None => Some(*input),
     };
     let len = g.nodes.len();
-    // 構造の手は 5 回に 1 回（空の列には足すだけ）。ほかはノード 1 つの手（引数・追記・有効の切り替えなどの 7 つ。fill だけ・
-    // 種だけは、引数・有効の切り替えの手の一部として引く）。どちらにするかは先に決め、通らなければ同じ側で選び直す
+    // 構造の編集操作は 5 回に 1 回（空の列には足すだけ）。ほかはノード 1 つの編集操作（引数・追記・有効の切り替えなどの 7 つ。fill だけ・
+    // シードだけは、引数・有効の切り替えの編集操作の一部として引く）。どちらにするかは先に決め、通らなければ同じ側で選び直す
     let structural = len == 0 || below(r, 5) == 0;
     for _ in 0..16 {
         let pick = match (len, structural) {
@@ -645,8 +645,8 @@ pub fn random_edit(
     None
 }
 
-/// ランダムな手：ふつうは [`random_edit`] を 1 回、4 回に 1 回は 2〜3 回まとめて当てる（途中の版を飛ばす。1 手で複数の
-/// ノードが変わる。種類は `multi`）。どれも当てられなければ None。
+/// ランダムな編集操作：ふつうは [`random_edit`] を 1 回、4 回に 1 回は 2〜3 回まとめて適用する（途中のバージョンをスキップする。1 操作で複数の
+/// ノードが変わる。種類は `multi`）。どれも適用できなければ None。
 pub fn random_step(
     engine: &Engine,
     r: &mut ChaCha8Rng,
@@ -666,7 +666,7 @@ pub fn random_step(
     Some((now, "multi"))
 }
 
-/// テストの次の手：ふつうは [`random_step`]、6 回に 1 回は入力の値だけを替える（`make` の種を替えた同じ形の値。種類は
+/// テストの次の編集操作：ふつうは [`random_step`]、6 回に 1 回は入力の値だけを替える（`make` のシードを替えた同じ形の値。種類は
 /// `input`）。返すのは (文書, 種類, 入力の値)。
 pub fn random_step_or_input(
     engine: &Engine,
@@ -685,7 +685,7 @@ pub fn random_step_or_input(
     Some((next, kind, input.clone()))
 }
 
-/// 線形の列のつなぎを、並びの順に直す（ノード k の入力 0 はノード k − 1 の出力、先頭は入力 0。出力 0 は最後のノード）。
+/// 線形の列のつなぎを、並びの順に変換する（ノード k の入力 0 はノード k − 1 の出力、先頭は入力 0。出力 0 は最後のノード）。
 fn relink(g: &mut Graph) {
     let mut from = PortRef::Input { id: InputId(0) };
     for n in &mut g.nodes {
@@ -700,7 +700,7 @@ fn relink(g: &mut Graph) {
     }
 }
 
-/// 枝分かれ DAG へノードを 1 つ足す補助（ID あふれは None）。
+/// 分岐 DAG へノードを 1 つ足す補助（ID あふれは None）。
 fn push_dag_node(
     g: &mut Graph,
     op: &str,
@@ -744,7 +744,7 @@ fn blank_color(r: &mut ChaCha8Rng, fmt: &str, prefer_zero: bool) -> [u8; 4] {
     }
 }
 
-/// DAG の 1 本の枝に当てられる軽い画像操作 1 つ（`filter.gaussian_blur`・`adjust.*`・`paint.actions`・
+/// DAG の 1 本のブランチに適用できる軽い画像操作 1 つ（`filter.gaussian_blur`・`adjust.*`・`paint.actions`・
 /// `image.flip`・`palette.replace`・`global` 時は `image.trim_alpha`・`adjust.auto_levels`・`image.convert`）。
 fn random_branch_op(
     r: &mut ChaCha8Rng,
@@ -794,8 +794,8 @@ fn random_branch_op(
     })
 }
 
-/// ランダムな枝分かれ DAG（M20 段 2。E18・E31・E64）：
-/// 1 枚の画像の背骨に、`image.blank` 枝・ダイヤモンド共有枝（背骨から分岐して合流）・任意 `mask` 枝を持つ
+/// ランダムな分岐 DAG（M20 段 2。E18・E31・E64）：
+/// 1 枚の画像のメインチェーンに、`image.blank` ブランチ・ダイヤモンド共有ブランチ（メインチェーンから分岐して合流）・任意 `mask` ブランチを持つ
 /// `layer.blend` を `layers` 段まで重ねる。画像以外の形は [`random_chain`] に委譲する。
 pub fn random_dag(
     engine: &Engine,
@@ -840,7 +840,7 @@ pub fn random_dag(
         }
     };
 
-    // 背骨に 0〜1 個の初期操作を置く（paint や調整）
+    // メインチェーンに 0〜1 個の初期操作を置く（paint や調整）
     if below(r, 2) == 0
         && let Some((op, params)) = random_branch_op(r, shape, false)
         && let Some(next_spine) =
@@ -864,7 +864,7 @@ pub fn random_dag(
         let (bw, bh) = (bw.max() as u32, bh.max() as u32);
         let mut cand = g.clone();
 
-        // 任意 mask 枝（50%：Gray8 / Gray16。mask.shape / mask.color_range / mask.wand / image.blank 起点＋mask.refine）
+        // 任意 mask ブランチ（50%：Gray8 / Gray16。mask.shape / mask.color_range / mask.wand / image.blank 起点＋mask.refine）
         let mut built_mask: Option<PortRef> = None;
         if below(r, 2) == 0 {
             let mfmt = if below(r, 3) == 0 { "gray16" } else { "gray8" };
@@ -1022,7 +1022,7 @@ pub fn random_dag(
                 enabled,
             ),
             _ => {
-                // top 枝：35% は背骨から分岐するダイヤモンド、65% は image.blank 起点の独立枝
+                // top ブランチ：35% はメインチェーンから分岐するダイヤモンド、65% は image.blank 起点の独立ブランチ
                 let top = if below(r, 100) < 35 {
                     let mut cur = spine;
                     let cur_shape = spine_shape;
@@ -1052,7 +1052,7 @@ pub fn random_dag(
                         continue;
                     };
                     let mut cur = PortRef::Node { id: blank_id };
-                    // 0〜2 個の枝操作（筆塗り・ぼかし・反転など）
+                    // 0〜2 個のブランチ操作（ブラシ塗り・ぼかし・反転など）
                     let steps = below(r, 3);
                     for _ in 0..steps {
                         let Ok(plan) = engine.compile(&cand, &shapes) else {
@@ -1156,8 +1156,8 @@ pub fn random_dag(
     g
 }
 
-/// 枝分かれ DAG の 1 手編集（トポロジを維持したまま `layer.blend` の不透明度・位置・有効化、
-/// 各枝の `paint.actions` 筆追記、`image.blank` の色、単一入力ノードの引数・有効化を変える）。
+/// 分岐 DAG の 1 手編集（トポロジを維持したまま `layer.blend` の不透明度・位置・有効化、
+/// 各ブランチの `paint.actions` ブラシ追記、`image.blank` の色、単一入力ノードの引数・有効化を変える）。
 fn random_dag_edit_once(
     engine: &Engine,
     r: &mut ChaCha8Rng,
@@ -1345,7 +1345,7 @@ fn random_dag_edit_once(
     None
 }
 
-/// 枝分かれ DAG のランダムな編集（M20 段 2）：通常は 1 手、4 回に 1 回は 2 手を組み合わせた `multi`。
+/// 分岐 DAG のランダムな編集（M20 段 2）：通常は 1 操作、4 回に 1 回は 2 操作を組み合わせた `multi`。
 pub fn random_dag_edit(
     engine: &Engine,
     r: &mut ChaCha8Rng,
@@ -1362,7 +1362,7 @@ pub fn random_dag_edit(
     Some((now, "multi"))
 }
 
-/// 同じ作り方で種だけを替えた入力（形は同じで値が違う。入力の値の変更を試すのに使う）。種を持たない作り方は None。
+/// 同じ作り方でシードだけを替えた入力（形は同じで値が違う。入力の値の変更を試すのに使う）。シードを持たない作り方は None。
 pub fn reseeded(make: &InputGen, seed: u64) -> Option<InputGen> {
     let mut out = make.clone();
     match &mut out {
@@ -1459,8 +1459,8 @@ pub fn palette_change_cases() -> Result<Vec<(String, Graph, Graph, Value)>, Engi
     Ok(out)
 }
 
-/// 値 `v` の、範囲 `keep` の外の画素・標本を乱数に替えた値（Indexed8 はパレットの色の数より小さい番号。メタデータ・形は
-/// そのまま）。範囲の外の入力を壊しても範囲の中が変わらないことの確かめ（E18）に使う。
+/// 値 `v` の、範囲 `keep` の外の画素・サンプルを乱数に替えた値（Indexed8 はパレットの色の数より小さい番号。メタデータ・形は
+/// そのまま）。範囲の外の入力を壊しても範囲の中が変わらないことの確認（E18）に使う。
 pub fn corrupt_outside(v: &Value, keep: &Area, seed: u64) -> Result<Value, EngineError> {
     if keep.is_all() || matches!(v, Value::Font(_) | Value::Lut(_)) {
         return Ok(v.clone());
@@ -1553,7 +1553,7 @@ pub fn only_tiles(v: &Value, keep: &Area) -> Result<Value, EngineError> {
     })
 }
 
-/// 前後の値 `a`・`b` の差（画素・標本）が範囲 `area` に入るかを確かめる。形・形式・パレット・フレームの位置が違えば `area` が
+/// 前後の値 `a`・`b` の差（画素・サンプル）が範囲 `area` に入るかを確認する。形・形式・パレット・フレームの位置が違えば `area` が
 /// `All` であること。入らなければ最初の外れの説明。
 pub fn check_contains(a: &Value, b: &Value, area: &Area) -> Result<(), String> {
     // 全体か、どのフレームもフレーム全体（`All` を開いたもの）なら、何が変わってもよい
@@ -1583,7 +1583,7 @@ pub fn check_contains(a: &Value, b: &Value, area: &Area) -> Result<(), String> {
                 for (i, (s, t)) in p.iter().zip(q.iter()).enumerate() {
                     let same = s.to_bits() == t.to_bits() || (s.is_nan() && t.is_nan());
                     if !same && !area.contains_sample(i as u64) {
-                        return Err(format!("標本 {i} が範囲の外で変わりました"));
+                        return Err(format!("サンプル {i} が範囲の外で変わりました"));
                     }
                 }
             }
@@ -1621,7 +1621,7 @@ pub fn check_contains(a: &Value, b: &Value, area: &Area) -> Result<(), String> {
     }
 }
 
-/// 2 つの値 `a`・`b`（同じ形）が、範囲 `area` の中で同じかを確かめる（画素はキャンバスの座標、音声は区間）。違えば説明。
+/// 2 つの値 `a`・`b`（同じ形）が、範囲 `area` の中で同じかを確認する（画素はキャンバスの座標、音声は区間）。違えば説明。
 pub fn check_same_inside(a: &Value, b: &Value, area: &Area) -> Result<(), String> {
     if a.shape() != b.shape() {
         return Err(format!(
@@ -1640,7 +1640,7 @@ pub fn check_same_inside(a: &Value, b: &Value, area: &Area) -> Result<(), String
                 for (i, (s, t)) in p.iter().zip(q.iter()).enumerate() {
                     let same = s.to_bits() == t.to_bits() || (s.is_nan() && t.is_nan());
                     if !same && area.contains_sample(i as u64) {
-                        return Err(format!("標本 {i} が範囲の中で違います"));
+                        return Err(format!("サンプル {i} が範囲の中で違います"));
                     }
                 }
             }
@@ -1691,7 +1691,7 @@ fn first_outside(a: &Raster, b: &Raster, inside: impl Fn(i64, i64) -> bool) -> O
     None
 }
 
-/// 範囲の描画の値の、範囲 `area` に重なる有効なタイルが、全体を描いた値 `full` の同じタイルと同じかを確かめる（範囲に
+/// 範囲の描画の値の、範囲 `area` に重なる有効なタイルが、全体を描いた値 `full` の同じタイルと同じかを確認する（範囲に
 /// 重なるタイルがどれも有効であることも）。違えば説明。
 pub fn check_region(
     got: &crate::render::region::PartialValue,
@@ -1734,7 +1734,7 @@ pub fn check_region(
 }
 
 /// 音声の範囲の描画の値の、範囲 `area` に掛かるチャンクがどれも有効で、全体を描いた値 `want` の同じチャンクとビット単位で
-/// 同じかを確かめる（M13 段 1。有効なチャンクは範囲の外のものも同じであること。メタデータも同じ）。違えば説明。
+/// 同じかを確認する（M13 段 1。有効なチャンクは範囲の外のものも同じであること。メタデータも同じ）。違えば説明。
 pub fn check_audio_region(
     got: &crate::render::region::PartialValue,
     want: &Audio,
@@ -1771,7 +1771,7 @@ pub fn check_audio_region(
                 .position(|(p, q)| p.to_bits() != q.to_bits())
             {
                 return Err(format!(
-                    "音声のチャンク {k}・チャンネル {ch} の標本 {} が全体の描画と違います",
+                    "音声のチャンク {k}・チャンネル {ch} のサンプル {} が全体の描画と違います",
                     k * crate::value::AUDIO_CHUNK + i
                 ));
             }
@@ -1823,8 +1823,8 @@ pub fn random_area(r: &mut ChaCha8Rng, v: &Value) -> Area {
     out
 }
 
-/// ファズの照合：文書 `g` を入力 `input` に当て、ランダムな範囲の描画が全体の描画と同じか（範囲の描画が依存の外を読んで
-/// 全体に落ちていないこと）と、ランダムな編集の変わった範囲の推論が前後の差を覆うかを確かめる。違えば `Internal`。
+/// ファズの照合：文書 `g` を入力 `input` に適用し、ランダムな範囲の描画が全体の描画と同じか（範囲の描画が依存の外を読んで
+/// 全体に落ちていないこと）と、ランダムな編集の変わった範囲の推論が前後の差を覆うかを確認する。違えば `Internal`。
 pub fn check_region_and_delta(
     engine: &Engine,
     g: &Graph,
@@ -1887,7 +1887,7 @@ pub fn check_region_and_delta_multi(
                 check_region(&got.value, &out.value, &area).map_err(EngineError::Internal)?;
             }
             Err(EngineError::Internal(m)) => return Err(EngineError::Internal(m)),
-            // 範囲の描画は全体の描画が失敗する入力でも通りうるが、逆に全体が描けて範囲が失敗するのは誤り
+            // 範囲の描画は全体の描画が失敗する入力でも通りうるが、逆に全体が描けて範囲が失敗するのはエラー
             Err(e) => {
                 return Err(EngineError::Internal(format!(
                     "全体は描けたのに範囲の描画が失敗しました：{e}"
@@ -1895,7 +1895,7 @@ pub fn check_region_and_delta_multi(
             }
         }
     }
-    // 変わった範囲の推論（単一入力の線形の鎖は random_step、単一入力の枝分かれ DAG は random_dag_edit、
+    // 変わった範囲の推論（単一入力の線形のチェーンは random_step、単一入力の分岐 DAG は random_dag_edit、
     // 0/複数入力は安全に引数・有効/無効・作業色空間を 1 箇所変える）
     let edited = if g.inputs.len() == 1
         && let Some(input0) = raw_inputs.get(&InputId(0))
@@ -1978,8 +1978,8 @@ pub fn random_audio_input(r: &mut ChaCha8Rng) -> InputGen {
     }
 }
 
-/// 長い音声の入力の作り方（流れの窓 `STREAM_CHUNKS` が 2〜3 つになる長さ：16C+1〜34C。8 kHz・1〜2 チャンネル（2 は 4 回に
-/// 1 回）。E37・E39 の網で、窓をまたぐ流れ・流し解きを通す。デバッグのビルドで重くならないよう、低いレートで数を絞って使う）。
+/// 長い音声の入力の作り方（ストリームの窓 `STREAM_CHUNKS` が 2〜3 つになる長さ：16C+1〜34C。8 kHz・1〜2 チャンネル（2 は 4 回に
+/// 1 回）。E37・E39 のテスト群で、窓をまたぐ流れ・ストリーミング求解を通す。デバッグのビルドで重くならないよう、低いレートで数を絞って使う）。
 pub fn random_long_audio_input(r: &mut ChaCha8Rng) -> InputGen {
     let c = crate::value::AUDIO_CHUNK as u64;
     let w = crate::audio::stream::STREAM_CHUNKS as u64 * c;
@@ -1991,8 +1991,8 @@ pub fn random_long_audio_input(r: &mut ChaCha8Rng) -> InputGen {
     }
 }
 
-/// 音声の操作 1 つ（形 `shape` の入力に当てるもの）：ゲイン・トリム（始まり・終わり。始まりは 3 回に 1 回チャンクの倍数で、
-/// 核のずらした写しが入力の実体を別の番号の位置で共有する）・フェード・モノラル・ループ点・リサンプル（軽い比）・正規化
+/// 音声の操作 1 つ（形 `shape` の入力に適用するもの）：ゲイン・トリム（始まり・終わり。始まりは 3 回に 1 回チャンクの倍数で、
+/// カーネルのずらしたコピーが入力の実体を別の番号の位置で共有する）・フェード・モノラル・ループ点・リサンプル（軽い比）・正規化
 /// （目標・上限）。
 pub fn random_audio_op(r: &mut ChaCha8Rng, shape: &Shape) -> (&'static str, serde_json::Value) {
     random_audio_op_in(r, shape, false)
@@ -2043,7 +2043,7 @@ pub fn random_stateful_op(r: &mut ChaCha8Rng) -> (&'static str, serde_json::Valu
 
 /// 試験のダイナミクスの操作の引数を、[`random_stateful_op`] の引きから作る（乱数を使わない）：検出・ニー・しきい値は b0、
 /// 比・比 ∞・帰還型・release・hold は a1、リンクは `link`（50%）、mix・makeup は wet・gain（wet 0・gain 0 は比 1 で
-/// 何も変えない）。M/S はチャンネルの数を知らないので使わない（推論で断られると乱数の列が変わる）。
+/// 何も変えない）。M/S はチャンネルの数を知らないので使わない（推論で拒否されると乱数の列が変わる）。
 fn random_dyn_op(
     b0: u64,
     a1: u64,
@@ -2290,7 +2290,7 @@ pub fn random_dynamic(bits: u64) -> serde_json::Value {
 
 /// ランダムなイコライザのバンドの列（M17 段 2。段 9 で凍結した上限まで広げた）。
 /// - 本数：8 回に 6 回は 0〜6 個、1 回は 7〜24 個、1 回は上限の前後（4 回に 3 回は 2 次の段の数を 47・48・49 にした列で、49 は
-///   読み込みで断る。4 回に 1 回は本数の上限を 1 つ超える 25 個）。
+///   読み込みで拒否する。4 回に 1 回は本数の上限を 1 つ超える 25 個）。
 /// - 周波数：ローカット・バンドパスは 3 kHz まで（低いレートでもナイキストを超えにくく）、ほかは 20 Hz〜20 kHz（ナイキストを
 ///   超えれば推論の扱いで止める・外す）。8 回に 1 回は凍結した範囲の端（10 Hz・30 kHz）とそのすぐ内側。
 /// - 利得は ±30 dB（0.1 dB 刻み。8 回に 1 回は ±30 の端）、Q は 0.1〜40（シェルフは 0.1〜4。8 回に 1 回は端）。傾きはすべての
@@ -2361,7 +2361,7 @@ pub fn random_eq_bands(r: &mut ChaCha8Rng) -> serde_json::Value {
 /// 8 回に 1 回は端と 0）。
 pub fn random_eq_params(r: &mut ChaCha8Rng) -> serde_json::Value {
     use crate::ops::audio::eq::GAIN_MAX;
-    // 動くバンド（M18 段 4）は乱数を使わずに足し、直線位相なら外す（組は断るので）
+    // 動くバンド（M18 段 4）は乱数を使わずに足し、直線位相なら外す（組は拒否するので）
     let bands = random_eq_bands_for(r, true);
     let phase = if below(r, 3) == 0 {
         "linear"
@@ -2382,7 +2382,7 @@ pub fn random_eq_params(r: &mut ChaCha8Rng) -> serde_json::Value {
     json!({ "bands": bands, "phase": phase, "gainDb": eq_num(gain) })
 }
 
-/// バンドの列から動き（`dynamic`）を外す（直線位相の組は断るので。乱数は使わない）。
+/// バンドの列から動き（`dynamic`）を外す（直線位相の組は拒否するので。乱数は使わない）。
 fn without_dynamic(bands: serde_json::Value) -> serde_json::Value {
     let serde_json::Value::Array(mut list) = bands else {
         return bands;
@@ -2395,7 +2395,7 @@ fn without_dynamic(bands: serde_json::Value) -> serde_json::Value {
     serde_json::Value::Array(list)
 }
 
-/// 直線位相のランダムな鎖のバンド（M17 段 7）：帯域を広げる（周波数 400 Hz 以上・Q 2 まで・傾き 24 dB/oct まで）。FIR の
+/// 直線位相のランダムなチェーンのバンド（M17 段 7）：帯域を広げる（周波数 400 Hz 以上・Q 2 まで・傾き 24 dB/oct まで）。FIR の
 /// 長さを 48 kHz でも 2^14 + 1 までに抑え、デバッグのビルドで重くしない。動き（M18 段 4）は外す。乱数は使わない。
 fn widen_eq_bands(bands: serde_json::Value) -> serde_json::Value {
     let serde_json::Value::Array(list) = bands else {
@@ -2423,7 +2423,7 @@ fn widen_eq_bands(bands: serde_json::Value) -> serde_json::Value {
     )
 }
 
-/// [`random_audio_op`] の、`stateful` なら 4 回に 1 回は試験の状態を運ぶ操作（[`random_stateful_op`]）を選ぶ版（M17 段 1。
+/// [`random_audio_op`] の、`stateful` なら 4 回に 1 回は試験の状態を運ぶ操作（[`random_stateful_op`]）を選ぶバージョン（M17 段 1。
 /// 試験用のエンジン `testing::stateful::engine` で使う）。`stateful` が偽なら [`random_audio_op`] と同じ乱数の列。
 pub fn random_audio_op_in(
     r: &mut ChaCha8Rng,
@@ -2506,13 +2506,13 @@ pub fn random_audio_op_in(
     }
 }
 
-/// ランダムな音声の鎖：形 `shape` の音声の入力に、compile が通る音声の操作を `len` 個まで線形につなぐ。3 回に 1 回は
+/// ランダムな音声のチェーン：形 `shape` の音声の入力に、compile が通る音声の操作を `len` 個まで線形につなぐ。3 回に 1 回は
 /// 出力に量子化（8・16・24 ビット、TPDF・ディザなし）を付ける。
 pub fn random_audio_chain(engine: &Engine, r: &mut ChaCha8Rng, shape: &Shape, len: usize) -> Graph {
     audio_chain_of(engine, r, shape, len, &|_| true, false)
 }
 
-/// [`random_audio_chain`] の、試験の状態を運ぶ操作を混ぜる版（M17 段 1。`engine` は `testing::stateful::engine`）。
+/// [`random_audio_chain`] の、試験の状態を運ぶ操作を混ぜるバージョン（M17 段 1。`engine` は `testing::stateful::engine`）。
 pub fn random_stateful_chain(
     engine: &Engine,
     r: &mut ChaCha8Rng,
@@ -2522,7 +2522,7 @@ pub fn random_stateful_chain(
     audio_chain_of(engine, r, shape, len, &|op| op != "audio.resample", true)
 }
 
-/// [`random_audio_chain`] の、リサンプルを使わない版（長い音声の網。デバッグのビルドで多相 FIR の全体を描くと重いため）。
+/// [`random_audio_chain`] の、リサンプルを使わないバージョン（長い音声のテスト群。デバッグのビルドで多相 FIR の全体を描くと重いため）。
 pub fn random_long_audio_chain(
     engine: &Engine,
     r: &mut ChaCha8Rng,
@@ -2586,7 +2586,7 @@ pub const AUDIO_EDIT_KINDS: &[&str] = &[
 ];
 
 /// ランダムな音声の編集：ゲインの引数・フェードの長さ・ループ点・トリムの終わり・正規化の目標・ほかの引数の引き直し・
-/// 有効の切り替えと、構造の手（置き換え・消す・足す）。compile が通るものを返す（16 回試して通らなければ None）。
+/// 有効の切り替えと、構造の編集操作（置き換え・消す・足す）。compile が通るものを返す（16 回試して通らなければ None）。
 pub fn random_audio_edit(
     engine: &Engine,
     r: &mut ChaCha8Rng,
@@ -2596,8 +2596,8 @@ pub fn random_audio_edit(
     random_audio_edit_in(engine, r, g, input, false)
 }
 
-/// [`random_audio_edit`] の、試験の状態を運ぶ操作を混ぜる版（M17 段 1）：置き換え・足す・引き直しで試験の操作も選び、試験の
-/// 操作のノードには、表に入れない引数（wet・gainDb）だけを変える手 `iir_out` も起きる。`stateful` が偽なら
+/// [`random_audio_edit`] の、試験の状態を運ぶ操作を混ぜるバージョン（M17 段 1）：置き換え・足す・引き直しで試験の操作も選び、試験の
+/// 操作のノードには、表に入れない引数（wet・gainDb）だけを変える編集操作 `iir_out` も起きる。`stateful` が偽なら
 /// [`random_audio_edit`] と同じ乱数の列。
 pub fn random_audio_edit_in(
     engine: &Engine,
@@ -2616,7 +2616,7 @@ pub fn random_audio_edit_in(
     for _ in 0..16 {
         let i = below(r, len.max(1) as u64) as usize;
         let mut next = g.clone();
-        // 6 割はノードの操作に合った引数の手、ほかは有効の切り替え・同じ操作の引き直し・構造の手
+        // 6 割はノードの操作に合った引数の編集操作、ほかは有効の切り替え・同じ操作の引き直し・構造の編集操作
         let pick = match (len, below(r, 20)) {
             (0, _) => 9,
             (_, 0..=11) => match g.nodes.get(i).map(|n| n.op.as_str()) {
@@ -2714,7 +2714,7 @@ pub fn random_audio_edit_in(
                         slot.params = p;
                         "target"
                     }
-                    // 試験の状態を運ぶ操作の、表に入れない引数だけの手（表を解き直さない）
+                    // 試験の状態を運ぶ操作の、表に入れない引数だけの編集操作（表を解き直さない）
                     (5, crate::testing::stateful::OP_ID) if below(r, 2) == 0 => {
                         let mut p = node.params.clone();
                         p["wet"] = json!([0.25, 0.5, 1.0][below(r, 3) as usize]);

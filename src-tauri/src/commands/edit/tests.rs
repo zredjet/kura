@@ -28,7 +28,7 @@ use kura_engine::ops::layer::blend::LayerBlendMode;
 use kura_engine::session::{CommitMode, Edit};
 use serde_json::json;
 
-/// フロントが送る手の JSON を読める（手は kura-engine の `Edit`。種は文字列）。知らない種類・項目は断る。
+/// フロントが送る編集操作の JSON を読める（編集操作は kura-engine の `Edit`。シードは文字列）。未知の種類・項目は拒否する。
 #[test]
 fn steps_are_read_from_the_front_json() {
     let steps: Vec<EditStepDto> = serde_json::from_value(json!([
@@ -144,14 +144,14 @@ fn steps_are_read_from_the_front_json() {
             dynamics: None,
         })
     );
-    // 圧縮量の段の頼み（M18 段 5）：ノード・幅・作り始める所。知らない項目は拒む
+    // 圧縮量のレベルの要求（M18 段 5）：ノード・幅・作り始め位置。未知の項目は拒否する
     let vp: EditViewportDto = serde_json::from_value(json!({
         "type": "audio", "visible": null, "spans": [], "interacting": false, "focus": null, "work": true,
         "dynamics": { "node": 3, "width": 800, "anchor": 4800 }
     }))
     .unwrap();
     let Viewport::Audio(a) = Viewport::from(vp) else {
-        panic!("音声の頼みではありません");
+        panic!("音声の要求ではありません");
     };
     assert_eq!(
         a.dynamics,
@@ -168,14 +168,14 @@ fn steps_are_read_from_the_front_json() {
         }))
         .is_err()
     );
-    // 試聴の頼み（M17 段 6）：外すノードと区間。知らない項目は拒む
+    // 試聴の要求（M17 段 6）：外すノードと区間。未知の項目は拒否する
     let vp: EditViewportDto = serde_json::from_value(json!({
         "type": "audio", "visible": null, "spans": [], "interacting": false, "focus": null, "work": false,
         "audition": { "bypass": 4, "spans": [{ "start": 0, "end": 65536 }] }
     }))
     .unwrap();
     let Viewport::Audio(a) = Viewport::from(vp) else {
-        panic!("音声の頼みではありません");
+        panic!("音声の要求ではありません");
     };
     assert_eq!(
         a.audition,
@@ -191,7 +191,7 @@ fn steps_are_read_from_the_front_json() {
         }))
         .is_err()
     );
-    // スペクトルの頼み（M17 段 4）
+    // スペクトルの要求（M17 段 4）
     let vp: EditViewportDto = serde_json::from_value(json!({
         "type": "audio", "visible": null, "spans": [], "interacting": false, "focus": null, "work": false,
         "spec": [
@@ -201,7 +201,7 @@ fn steps_are_read_from_the_front_json() {
     }))
     .unwrap();
     let Viewport::Audio(a) = Viewport::from(vp) else {
-        panic!("音声の頼みではありません");
+        panic!("音声の要求ではありません");
     };
     assert_eq!(
         a.spec,
@@ -231,7 +231,7 @@ fn steps_are_read_from_the_front_json() {
             "{bad}"
         );
     }
-    // スペクトログラムの頼み（M17 段 8）
+    // スペクトログラムの要求（M17 段 8）
     let vp: EditViewportDto = serde_json::from_value(json!({
         "type": "audio", "visible": { "start": 0, "end": 480000 }, "spans": [], "interacting": false,
         "focus": null, "work": true,
@@ -240,7 +240,7 @@ fn steps_are_read_from_the_front_json() {
     }))
     .unwrap();
     let Viewport::Audio(a) = Viewport::from(vp) else {
-        panic!("音声の頼みではありません");
+        panic!("音声の要求ではありません");
     };
     assert_eq!(
         a.spectro,
@@ -314,12 +314,12 @@ fn steps_are_read_from_the_front_json() {
         );
     }
     let mode: EditSaveModeDto =
-        serde_json::from_value(json!({ "type": "saveAs", "title": "写し", "stem": "copy" }))
+        serde_json::from_value(json!({ "type": "saveAs", "title": "コピー", "stem": "copy" }))
             .unwrap();
     assert_eq!(
         SaveMode::from(mode),
         SaveMode::SaveAs {
-            title: "写し".into(),
+            title: "コピー".into(),
             stem: "copy".into()
         }
     );
@@ -684,7 +684,7 @@ fn results_serialize_for_the_front() {
     assert_eq!(json["audio"]["lazy"], json!(true));
 }
 
-/// 書ける形式の一覧の JSON の形（camelCase。保存できるものは形式の表の値。今の出力の形式と、書けない理由の道具）。
+/// 書ける形式の一覧の JSON の形（camelCase。保存できるものは形式の表の値。今の出力の形式と、書けない理由のツール）。
 #[test]
 fn formats_serialize_for_the_front() {
     use kura_core::edit::editor::formats::formats_for;
@@ -768,7 +768,7 @@ fn editor_errors_map_to_codes() {
     }
 }
 
-/// 操作のカタログ：今の版の操作が入り、引数の記述に表示の条件がある。
+/// 操作のカタログ：今のバージョンの操作が入り、引数の記述に表示の条件がある。
 #[test]
 fn the_catalog_lists_current_ops_with_visibility() {
     let ops = edit_ops();

@@ -1,24 +1,24 @@
-//! 素材の欄（M11。docs/design.md §3.1・docs/data-model.md §3）：中身ごとの解析の事実（`media_facts`）、アイテムごとの
-//! 利用者の設定（`asset_settings`）、その実効値、フォントと 3D の情報（`items.codec_info`）。アニメの帯は [`anim`]、試聴の
+//! 素材の欄（M11。docs/design.md §3.1・docs/data-model.md §3）：内容ごとの解析の事実（`media_facts`）、アイテムごとの
+//! 利用者の設定（`asset_settings`）、その実効値、フォントと 3D の情報（`items.codec_info`）。アニメのストリップは [`anim`]、試聴の
 //! PCM は [`pcm`]、グリッドの実波形は [`wave`]。
 //!
 //! - **表示の実効値の規則はここの関数だけ**：ドット絵は [`effective_pixel_art`]（設定 ?? 自動の判定 ?? 偽）。一覧の
 //!   タイルの SQL（items.rs の SUMMARY）は同じ規則であることを、検索の SQL（query の compile）は「設定 ?? 自動」で比べて
 //!   `ドット絵:あり` がこの関数の真と同じ集合になり、どちらもないものを `:あり`・`:なし`・`!=` に入れないことを、
-//!   テストでこの関数と照らす（設定 3 通り [`TRISTATE`] × 自動 4 通り：未解析・材料が足りない・いいえ・はい）。アニメは
+//!   テストでこの関数と照合する（設定 3 通り [`TRISTATE`] × 自動 4 通り：未解析・材料が足りない・いいえ・はい）。アニメは
 //!   [`effective_animated`]（格子の設定 ?? 解析のコマが 2 つ以上）。検索の SQL も「格子の設定 ?? 解析のコマ」で比べ
-//!   （[`grid_items_sql`]）、`アニメ:あり` がこの関数の真と同じ集合になることを、格子 4 通り（なし・あり・知らない版・壊れた
-//!   JSON）× コマ 4 通り（未解析・計れない・1・8）で照らす（M11 のユーザーの決定 16）。
+//!   （[`grid_items_sql`]）、`アニメ:あり` がこの関数の真と同じ集合になることを、格子 4 通り（なし・あり・未対応のバージョン・壊れた
+//!   JSON）× コマ 4 通り（未解析・計測できない・1・8）で照合する（M11 のユーザーの決定 16）。
 //! - 画像の設定（ドット絵・倍率・格子・コマの長さ・ピボット・タグ）は画像だけに、試聴のループ（M13）は音声だけに付ける
-//!   （ほかの種類の ID・欄は飛ばす。検索の「ドット絵:あり」に画像以外が入らないように）。すべての欄が自動（NULL）に戻れば
+//!   （ほかの種類の ID・欄はスキップする。検索の「ドット絵:あり」に画像以外が入らないように）。すべての欄が自動（NULL）に戻れば
 //!   行を消す（「変えたアイテムにだけ行がある」）。
 //! - 試聴のループは始め < 終わりで、解析の読み取りの記録（`kura.read`）で長さが分かっていれば終わり ≤ 長さ。ファイルは
 //!   変えず、検索の `ループ:あり`（ファイルのループ点。`media_facts.has_loop`）にも効かない。
-//! - 格子は、セルが 1 つもできない値と、セルの数を超えるコマの数を断る（大きさの分からない画像は、セルの幅・高さが
-//!   1 以上かだけを見る）。帯で使うコマの数は [`anim::MAX_FRAMES`] まで。
-//! - DB だけを読む（ファイルは読まない）。中身に依る事実は台帳の行の ID（`items.blob_id`。0010）で引く。
+//! - 格子は、セルが 1 つもできない値と、セルの数を超えるコマの数を拒否する（大きさの分からない画像は、セルの幅・高さが
+//!   1 以上かだけを見る）。バンドで使うコマの数は [`anim::MAX_FRAMES`] まで。
+//! - DB だけを読む（ファイルは読まない）。内容に依る事実は台帳の行の ID（`items.blob_id`。0010）で引く。
 //! - 格子の推定（[`GridEstimate`]。格子のシートの「推定を使う」。M12）は、解析の結果の表の `image.sprite_grid` を、今の
-//!   エンジンの版のときだけ正規の形から読み、最良の候補を返す（[`grid_estimate_from`]）。自動では当てない。
+//!   エンジンのバージョンのときだけ正規の形から読み、最良の候補を返す（[`grid_estimate_from`]）。自動では適用しない。
 
 pub mod anim;
 pub mod model;
@@ -40,7 +40,7 @@ use crate::import::MediaKind;
 use crate::library::hex;
 use crate::{CoreError, Result};
 
-/// 設定の 3 つの状態（自動・はい・いいえ）と、自動の判定の 3 つの状態（未解析・はい・いいえ）。実効値の規則を照らす表に使う。
+/// 設定の 3 つの状態（自動・はい・いいえ）と、自動の判定の 3 つの状態（未解析・はい・いいえ）。実効値の規則を照合する表に使う。
 pub const TRISTATE: [Option<bool>; 3] = [None, Some(false), Some(true)];
 
 /// ドット絵の実効値：利用者の設定（`asset_settings.pixel_art`）があればそれ、なければ自動の判定（`media_facts.pixel_art`）、
@@ -49,7 +49,7 @@ pub fn effective_pixel_art(setting: Option<bool>, auto: Option<bool>) -> bool {
     setting.or(auto).unwrap_or(false)
 }
 
-/// アニメとして回せるか：格子を設定してあるか、なければコマが 2 つ以上あるか（[`anim`] が帯を作れる見込み）。表示（タイルの印・
+/// アニメとして回せるか：格子を設定してあるか、なければコマが 2 つ以上あるか（[`anim`] がバンドを作れる見込み）。表示（タイルのフラグ・
 /// 素材の欄）と検索の「アニメ:あり」はこの規則で決める（「格子の設定 ?? 解析のコマ」。M11 のユーザーの決定 16）。
 pub fn effective_animated(frame_count: Option<u32>, has_grid: bool) -> bool {
     has_grid || frame_count.is_some_and(|n| n >= 2)
@@ -90,7 +90,7 @@ pub enum AnalysisState {
 }
 
 impl AnalysisState {
-    /// DB の値から（知らない値は Pending として扱う）。
+    /// DB の値から（未知の値は Pending として扱う）。
     pub fn parse(text: &str) -> Self {
         match text {
             "ready" => Self::Ready,
@@ -101,7 +101,7 @@ impl AnalysisState {
     }
 }
 
-/// 画像の事実（`media_facts` の画像の列。計っていないものは None）。
+/// 画像の事実（`media_facts` の画像の列。計測していないものは None）。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ImageFacts {
     pub alpha: Option<Alpha>,
@@ -111,7 +111,7 @@ pub struct ImageFacts {
     pub pixel_kx: Option<u32>,
     pub pixel_ky: Option<u32>,
     pub pixel_lossless: Option<bool>,
-    /// ドット絵の自動の判定（`pixel_rule` の版の規則）。
+    /// ドット絵の自動の判定（`pixel_rule` のバージョンの規則）。
     pub pixel_art: Option<bool>,
     pub pixel_rule: Option<u32>,
     pub frame_count: Option<u32>,
@@ -120,7 +120,7 @@ pub struct ImageFacts {
 /// 音声の事実（`media_facts` の音声の列）。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AudioFacts {
-    /// 積分ラウドネス（LUFS）。計れなければ None で `loudness_reason`。
+    /// 積分ラウドネス（LUFS）。計測できなければ None で `loudness_reason`。
     pub loudness: Option<f64>,
     pub loudness_reason: Option<String>,
     /// LRA（LU）。
@@ -136,7 +136,7 @@ pub struct AudioFacts {
     /// 非可逆の形式は None。
     pub bits: Option<u32>,
     pub clip_runs: Option<u64>,
-    /// 長さ（フレーム。解析の読み取りの記録 `kura.read` の値。今の版の音声の記録があるときだけ）。試聴は /pcm の kura
+    /// 長さ（フレーム。解析の読み取りの記録 `kura.read` の値。今のバージョンの音声の記録があるときだけ）。試聴は /pcm の kura
     /// チャンクの値を使う（解析のあとにデコーダが変わっても PCM とずれない）。
     pub frames: Option<u64>,
 }
@@ -155,7 +155,7 @@ pub struct Facts {
     pub audio: AudioFacts,
 }
 
-/// スプライトシートの格子の設定（`asset_settings.grid_json` の版 1）。`count` は使うコマの数（None はすべて）。
+/// スプライトシートの格子の設定（`asset_settings.grid_json` のバージョン 1）。`count` は使うコマの数（None はすべて）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GridSetting {
@@ -193,7 +193,7 @@ impl GridSetting {
         cells_on_axis(u64::from(w), self.offset_x, self.cell_w, self.gap_x)
     }
 
-    /// 帯で使うコマの数：min(設定のコマの数 ?? すべて, セルの数, [`anim::MAX_FRAMES`])。
+    /// バンドで使うコマの数：min(設定のコマの数 ?? すべて, セルの数, [`anim::MAX_FRAMES`])。
     pub fn frames_used(&self, w: u32, h: u32) -> u32 {
         let cells = self.cells(w, h);
         let want = self.count.map_or(cells, u64::from);
@@ -201,7 +201,7 @@ impl GridSetting {
     }
 }
 
-/// 格子を確かめる。`size` が分かればセルが 1 つ以上できること、コマの数がセルの数以下であることも見る。理由は画面に出す文。
+/// 格子を確認する。`size` が分かればセルが 1 つ以上できること、コマの数がセルの数以下であることも見る。理由は画面に出す文。
 pub fn validate_grid(
     grid: &GridSetting,
     size: Option<(u32, u32)>,
@@ -275,7 +275,7 @@ pub struct Effective {
     pub pixel_art: bool,
     /// アニメとして回せるか（[`effective_animated`]）。
     pub animated: bool,
-    /// コマの数（格子があれば帯で使うコマの数、なければ解析のコマの数）。
+    /// コマの数（格子があればバンドで使うコマの数、なければ解析のコマの数）。
     pub frame_count: Option<u32>,
 }
 
@@ -289,7 +289,7 @@ pub struct FontFacts {
     pub style: Option<String>,
     pub full_name: Option<String>,
     pub postscript_name: Option<String>,
-    /// 字の数。
+    /// 文字数。
     pub glyphs: Option<u32>,
     /// ファイルの中の書体の数（コレクションは 2 以上）。
     pub faces: Option<u32>,
@@ -311,29 +311,29 @@ pub struct ModelFacts {
     pub meshes: Option<u32>,
     /// 大きさ（範囲の max − min。x・y・z の順。glb の単位はメートル）。数えられなければ None。
     pub size: Option<[f64; 3]>,
-    /// 描けない理由（必須の Draco・meshopt・知らない拡張の名前、`skin`）。空なら描ける。
+    /// 描けない理由（必須の Draco・meshopt・未知の拡張の名前、`skin`）。空なら描ける。
     pub unsupported: Vec<String>,
 }
 
 /// 解析の格子の推定（`analysis_results` の `image.sprite_grid` の最良の候補。格子のシートの「推定を使う」が入力欄を
-/// これで埋める。自動では当てない）。
+/// これで埋める。自動では適用しない）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GridEstimate {
-    /// 推定の格子。`count` は中身のあるセルの数（[`Self::filled`]）で、すべてのセルに中身があるとき・帯で使うコマの上限
+    /// 推定の格子。`count` は内容のあるセルの数（[`Self::filled`]）で、すべてのセルに内容があるとき・バンドで使うコマの上限
     /// （[`anim::MAX_FRAMES`]）に届くときは None（すべて）。
     pub grid: GridSetting,
     /// 列の数・行の数。
     pub cols: u32,
     pub rows: u32,
-    /// 中身のあるセルの数（セルの途中の空も除いた数。末尾だけが空なら「末尾の空のセルを除いた数」と同じ）。
+    /// 内容のあるセルの数（セルの途中の空も除いた数。末尾だけが空なら「末尾の空のセルを除いた数」と同じ）。
     pub filled: u32,
 }
 
-/// 素材の欄の中身（`item_asset_get`）。
+/// 素材の欄の内容（`item_asset_get`）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct AssetInfo {
     pub item_id: i64,
-    /// 中身のハッシュ（16 進）。
+    /// 内容のハッシュ（16 進）。
     pub hash: String,
     pub kind: MediaKind,
     pub ext: String,
@@ -344,7 +344,7 @@ pub struct AssetInfo {
     pub facts: Option<Facts>,
     pub settings: AssetSettings,
     pub effective: Effective,
-    /// 解析の格子の推定（[`grid_estimate_from`]。今のエンジンの版の結果で、候補があり、画像の大きさに合うものだけ）。
+    /// 解析の格子の推定（[`grid_estimate_from`]。今のエンジンのバージョンの結果で、候補があり、画像の大きさに合うものだけ）。
     pub grid_estimate: Option<GridEstimate>,
     pub font: Option<FontFacts>,
     pub model: Option<ModelFacts>,
@@ -376,9 +376,9 @@ const GET_SQL: &str = "SELECT i.id, i.hash, i.ext, i.kind, i.width, i.height, i.
 
 /// 設定の列が始まる位置（[`GET_SQL`] の中）。
 const GET_SETTINGS_AT: usize = 34;
-/// 格子の推定の列（版・符号化・正規の形）が始まる位置（[`GET_SQL`] の中）。
+/// 格子の推定の列（バージョン・符号化・正規の形）が始まる位置（[`GET_SQL`] の中）。
 const GET_GRID_AT: usize = 45;
-/// 読み取りの記録の列（版・正規の形）が始まる位置（[`GET_SQL`] の中）。
+/// 読み取りの記録の列（バージョン・正規の形）が始まる位置（[`GET_SQL`] の中）。
 const GET_READ_AT: usize = 48;
 
 /// 0 以上で u32 に収まる整数（ほかは None）。
@@ -396,12 +396,12 @@ fn bool_of(v: Option<i64>) -> Option<bool> {
     v.map(|v| v != 0)
 }
 
-/// ループ点の 2 つの列（片方だけなら None。CHECK が断るので起きない）。
+/// ループ点の 2 つの列（片方だけなら None。CHECK が拒否するので起きない）。
 fn span_of(start: Option<i64>, end: Option<i64>) -> Option<(u64, u64)> {
     Some((u64_of(start)?, u64_of(end)?))
 }
 
-/// 読み取りの記録（`kura.read` の版と正規の形）の音声の長さ（フレーム）。今の版（[`READ_V`]）の音声の記録でなければ・
+/// 読み取りの記録（`kura.read` のバージョンと正規の形）の音声の長さ（フレーム）。今のバージョン（[`READ_V`]）の音声の記録でなければ・
 /// 読めなければ None。
 fn read_frames(version: Option<i64>, output: Option<&[u8]>) -> Option<u64> {
     if version != Some(i64::from(READ_V)) {
@@ -413,7 +413,7 @@ fn read_frames(version: Option<i64>, output: Option<&[u8]>) -> Option<u64> {
     }
 }
 
-/// grid_json の版 1。
+/// grid_json のバージョン 1。
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct GridJson {
@@ -427,12 +427,12 @@ struct GridJson {
     count: Option<u32>,
 }
 
-/// grid_json の版。
+/// grid_json のバージョン。
 const GRID_JSON_V: u32 = 1;
 
 /// 格子の設定があるアイテム（`asset_settings.item_id`）を選ぶ SQL。検索の「アニメ」（query の compile。[`effective_animated`] の
-/// 「格子がある」）に使う。[`grid_from_json`] と同じく、壊れた JSON と知らない版は格子なしとする（版 1 の中の欄の欠け・知らない欄
-/// までは見ない。書き手 [`set_settings`] は版 1 のそろった形だけを書く）。表は変えたアイテムにだけ行があるので、索引を使わずに読む。
+/// 「格子がある」）に使う。[`grid_from_json`] と同じく、壊れた JSON と未対応のバージョンは格子なしとする（バージョン 1 の中の欄の欠け・未知の欄
+/// までは見ない。書き込み側 [`set_settings`] はバージョン 1 のそろった形だけを書く）。表は変えたアイテムにだけ行があるので、索引を使わずに読む。
 pub(crate) fn grid_items_sql() -> String {
     format!(
         "SELECT item_id FROM asset_settings WHERE grid_json IS NOT NULL \
@@ -453,7 +453,7 @@ fn grid_to_json(g: &GridSetting) -> Result<String> {
     })?)
 }
 
-/// grid_json を読む（知らない版・壊れたものは格子なしとして warn を出す。設定し直せば直る）。
+/// grid_json を読む（未対応のバージョン・壊れたものは格子なしとして warn を出す。設定し直せば直る）。
 pub(crate) fn grid_from_json(text: &str) -> Option<GridSetting> {
     match serde_json::from_str::<GridJson>(text) {
         Ok(g) if g.v == GRID_JSON_V => Some(GridSetting {
@@ -468,7 +468,7 @@ pub(crate) fn grid_from_json(text: &str) -> Option<GridSetting> {
         Ok(g) => {
             tracing::warn!(
                 v = g.v,
-                "知らない版の格子の設定なので、格子なしとして扱います"
+                "未対応のバージョンの格子の設定なので、格子なしとして扱います"
             );
             None
         }
@@ -479,8 +479,8 @@ pub(crate) fn grid_from_json(text: &str) -> Option<GridSetting> {
     }
 }
 
-/// 格子の推定の結果の行（版・符号化・正規の形）から、最良の候補の格子を読む。今のエンジンの版（[`SpriteGrid::VERSION`]）で
-/// ない（解き直す前の古い版・知らない新しい版）・JSON でない・読めない・候補がない（空が決まらない・不規則な配置・1 つの
+/// 格子の推定の結果の行（バージョン・符号化・正規の形）から、最良の候補の格子を読む。今のエンジンのバージョン（[`SpriteGrid::VERSION`]）で
+/// ない（解き直す前の古いバージョン・未知の新しいバージョン）・JSON でない・読めない・候補がない（空が決まらない・不規則な配置・1 つの
 /// スプライト）ものは None。行がなければ（未解析・段 2 の条件に入らない写真）すべて None で渡る。
 pub fn grid_estimate_from(
     version: Option<i64>,
@@ -499,7 +499,7 @@ pub fn grid_estimate_from(
     };
     let best = parsed.best?;
     let cells = u64::from(best.cols).saturating_mul(u64::from(best.rows));
-    // 中身のあるセルがすべてなら「すべて」（入力欄は空）。帯の上限に届くなら、上限で切るのは「すべて」と同じ
+    // 内容のあるセルがすべてなら「すべて」（入力欄は空）。バンドの上限に届くなら、上限で切るのは「すべて」と同じ
     let limit = cells.min(u64::from(anim::MAX_FRAMES));
     let count = (best.filled >= 1 && u64::from(best.filled) < limit).then_some(best.filled);
     let g = best.grid;
@@ -621,7 +621,7 @@ fn font_and_model(
     }
 }
 
-/// 1 件の素材の欄の中身。なければ NotFound。
+/// 1 件の素材の欄の内容。なければ NotFound。
 pub fn get(conn: &Connection, item_id: i64) -> Result<AssetInfo> {
     let mut stmt = conn.prepare_cached(GET_SQL)?;
     let found = stmt
@@ -632,7 +632,7 @@ pub fn get(conn: &Connection, item_id: i64) -> Result<AssetInfo> {
             let codec_info: Option<String> = row.get(7)?;
             let (font, model) = font_and_model(kind, codec_info.as_deref(), &ext);
             let (width, height) = (u32_of(row.get(4)?), u32_of(row.get(5)?));
-            // 推定は同じ中身から求めたものなので合うはずだが、合わない格子を入力欄に入れないよう確かめる
+            // 推定は同じ内容から求めたものなので合うはずだが、合わない格子を入力欄に入れないよう確認する
             let grid_estimate = grid_estimate_from(
                 row.get(GET_GRID_AT)?,
                 row.get::<_, Option<String>>(GET_GRID_AT + 1)?.as_deref(),
@@ -694,7 +694,7 @@ pub struct EffectiveInputs<'a> {
 }
 
 /// 実効値（素材の欄と一覧のタイル（items.rs の SUMMARY）で同じ規則）。画像でなければドット絵・アニメは偽で、コマの数は None。
-/// コマの数は、格子があれば帯で使う数（大きさが分からなければ設定のコマの数）、なければ解析のコマの数。
+/// コマの数は、格子があればバンドで使う数（大きさが分からなければ設定のコマの数）、なければ解析のコマの数。
 pub fn effective(
     kind: MediaKind,
     size: (Option<u32>, Option<u32>),
@@ -709,7 +709,7 @@ pub fn effective(
     }
     let frame_count = match (inputs.grid, size) {
         (Some(grid), (Some(w), Some(h))) => Some(grid.frames_used(w, h)),
-        // 大きさが分からなければ設定のコマの数（帯を作るときに画像から数える）
+        // 大きさが分からなければ設定のコマの数（バンドを作るときに画像から数える）
         (Some(grid), _) => grid.count,
         (None, _) => inputs.frame_count,
     };
@@ -755,7 +755,7 @@ pub struct SettingsPatch {
 const MAX_TAG_BYTES: usize = 256;
 
 impl SettingsPatch {
-    /// 画像の大きさ・音声の長さに依らない値を確かめる（倍率 1〜64、コマの長さ 1 以上、ピボットは有限、タグの名前は空でなく
+    /// 画像の大きさ・音声の長さに依らない値を確認する（倍率 1〜64、コマの長さ 1 以上、ピボットは有限、タグの名前は空でなく
     /// 256 バイトまで、試聴のループは始め < 終わりで DB の整数に収まる）。
     pub fn validate(&self) -> Result<()> {
         let bad = |m: &str| Err(CoreError::Invalid(m.to_string()));
@@ -782,7 +782,7 @@ impl SettingsPatch {
         }
         if let Some(Change::Set((start, end))) = self.loop_range {
             if start >= end {
-                return bad("試聴のループの始めは終わりより前にしてください");
+                return bad("試聴のループの開始は終了より前にしてください");
             }
             if i64::try_from(end).is_err() {
                 return bad("試聴のループの位置が大きすぎます");
@@ -806,7 +806,7 @@ impl SettingsPatch {
         }
     }
 
-    /// 今の設定に当てたもの。
+    /// 今の設定に適用したもの。
     pub fn apply_to(&self, current: &AssetSettings) -> AssetSettings {
         let mut next = current.clone();
         if let Some(c) = &self.pixel_art {
@@ -846,8 +846,8 @@ fn target_sql() -> String {
 }
 
 /// 選んだアイテム（右クリックで複数）の設定を変える。画像の欄は画像だけに、試聴のループは音声だけに付け、ほかの種類の ID・
-/// ない ID は飛ばす。格子が合わない画像・長さ（読み取りの記録で分かっていれば）を超える試聴のループが 1 つでもあれば、
-/// どれも変えずに Invalid。変えた（行の中身が変わった）アイテムの数を返す。
+/// ない ID はスキップする。格子が合わない画像・長さ（読み取りの記録で分かっていれば）を超える試聴のループが 1 つでもあれば、
+/// どれも変えずに Invalid。変えた（行の内容が変わった）アイテムの数を返す。
 pub fn set_settings(
     conn: &Connection,
     ids: &[i64],
@@ -856,7 +856,7 @@ pub fn set_settings(
 ) -> Result<u32> {
     patch.validate()?;
     let mut target = conn.prepare_cached(&target_sql())?;
-    // 先にすべてを確かめてから書く（呼び手のトランザクションの中なので、途中で断っても戻るが、書く前に断る）
+    // 先にすべてを確認してから書く（呼び出し側のトランザクションの中なので、途中で拒否しても戻るが、書く前に拒否する）
     // 未知バージョンの `grid_json` は、`patch.grid` が未指定（None）なら生文字列のまま保持する。
     let mut writes: Vec<(i64, AssetSettings, Option<String>)> = Vec::new();
     for id in ids.iter().copied().collect::<BTreeSet<i64>>() {
@@ -943,7 +943,7 @@ mod tests {
     use super::*;
     use crate::db::{query_plan, test_conn};
 
-    /// 中身のハッシュ（`b` を 32 個）。
+    /// 内容のハッシュ（`b` を 32 個）。
     fn hash(b: u8) -> Vec<u8> {
         vec![b; 32]
     }
@@ -1004,7 +1004,7 @@ mod tests {
         }
     }
 
-    /// 実効値は「設定 ?? 自動の判定 ?? 偽」（9 通りすべて）。設定は自動の判定に勝ち、未解析は偽。
+    /// 実効値は「設定 ?? 自動の判定 ?? 偽」（9 通りすべて）。設定は自動の判定より優先され、未解析は偽。
     #[test]
     fn effective_pixel_art_prefers_the_setting_then_the_auto_judgement() {
         for setting in TRISTATE {
@@ -1027,7 +1027,7 @@ mod tests {
         assert!(effective_animated(None, true), "格子があれば回せる");
     }
 
-    /// 格子は、セルが 1 つもできない値と、セルの数を超えるコマの数を断る。大きさが分からなければセルの幅・高さだけを見る。
+    /// 格子は、セルが 1 つもできない値と、セルの数を超えるコマの数を拒否する。大きさが分からなければセルの幅・高さだけを見る。
     #[test]
     fn grid_validation_rejects_grids_without_cells() {
         let size = Some((64, 32));
@@ -1135,7 +1135,7 @@ mod tests {
         );
         assert_eq!((info.font.clone(), info.model.clone()), (None, None));
 
-        // 設定は自動の判定に勝つ。格子があればアニメとして回せ、コマの数は帯で使う数
+        // 設定は自動の判定より優先される。格子があればアニメとして回せ、コマの数はバンドで使う数
         conn.execute(
             r#"INSERT INTO asset_settings (item_id, pixel_art, grid_json, frame_ms, anim_tag, updated_at)
                VALUES (1, 0, '{"v":1,"cellW":16,"cellH":16,"offsetX":0,"offsetY":0,"gapX":0,"gapY":0,"count":6}',
@@ -1206,7 +1206,7 @@ mod tests {
         assert!(!info.effective.animated);
     }
 
-    /// フォント・3D の情報は codec_info の `font`・`model` から読む（ない欄は None。知らない欄は無視する）。
+    /// フォント・3D の情報は codec_info の `font`・`model` から読む（ない欄は None。未知の欄は無視する）。
     #[test]
     fn get_reads_font_and_model_info_from_codec_info() {
         let conn = test_conn();
@@ -1247,7 +1247,7 @@ mod tests {
         assert_eq!(broken.font.map(|f| f.family), Some(None));
     }
 
-    /// 書き手（取り込みの probe・サムネイルのジョブが `MediaInfo::codec_json` で書く codec_info）と読み手（素材の欄）が
+    /// 書き込み側（取り込みの probe・サムネイルのジョブが `MediaInfo::codec_json` で書く codec_info）と読み取り側（素材の欄）が
     /// 同じ形であること。3D の大きさは `size`（範囲の max − min）で書かれる。
     #[test]
     fn font_and_model_written_by_media_info_are_read_back() {
@@ -1309,7 +1309,7 @@ mod tests {
         );
     }
 
-    /// 右クリックの複数の選択：画像だけに付け、ほかの種類とない ID は飛ばす。すべて自動に戻れば行を消す。変えた数を返す。
+    /// 右クリックの複数の選択：画像だけに付け、ほかの種類とない ID はスキップする。すべて自動に戻れば行を消す。変えた数を返す。
     #[test]
     fn settings_apply_to_images_only_and_rows_go_away_when_all_auto() {
         let conn = test_conn();
@@ -1367,7 +1367,7 @@ mod tests {
         assert_eq!(settings_rows(&conn), 0);
     }
 
-    /// 格子が合わない画像が 1 つでもあれば、どれも変えずに断る（理由に ID を入れる）。値の範囲も確かめる。
+    /// 格子が合わない画像が 1 つでもあれば、どれも変えずに拒否する（理由に ID を入れる）。値の範囲も確認する。
     #[test]
     fn settings_reject_bad_values_without_changing_anything() {
         let conn = test_conn();
@@ -1450,7 +1450,7 @@ mod tests {
         assert_eq!(settings_rows(&conn), 0);
     }
 
-    /// 格子の推定の結果の正規の形（`best` は（格子、列、行、中身のあるセル）。None は候補なし＝空が決まらない）。
+    /// 格子の推定の結果の正規の形（`best` は（格子、列、行、内容のあるセル）。None は候補なし＝空が決まらない）。
     fn sprite_grid_output(best: Option<(GridParam, u32, u32, u32)>) -> Vec<u8> {
         let out = SpriteGridOutput {
             background: if best.is_some() {
@@ -1483,12 +1483,12 @@ mod tests {
         }
     }
 
-    /// 64 × 32 の画像の 4 列 × 2 行の格子（16 × 16）で、中身のあるセルが `filled`。
+    /// 64 × 32 の画像の 4 列 × 2 行の格子（16 × 16）で、内容のあるセルが `filled`。
     fn sheet(filled: u32) -> Vec<u8> {
         sprite_grid_output(Some((param(16, 16, (0, 0), (0, 0)), 4, 2, filled)))
     }
 
-    /// 結果の表に `image.sprite_grid` の行を書く（版・符号化・正規の形）。
+    /// 結果の表に `image.sprite_grid` の行を書く（バージョン・符号化・正規の形）。
     fn put_sprite_grid(conn: &Connection, id: i64, version: i64, encoding: &str, output: &[u8]) {
         conn.execute(
             "INSERT INTO analysis_results (blob_id, analysis, version, params, encoding, output, output_len,
@@ -1509,8 +1509,8 @@ mod tests {
         .unwrap();
     }
 
-    /// 格子の推定は今のエンジンの版の結果からだけ読む。コマの数は中身のあるセルの数（すべてに中身があれば「すべて」）。
-    /// 版違い・候補なし・読めない・JSON でない・行がない・画像の大きさに合わないものは None。
+    /// 格子の推定は今のエンジンのバージョンの結果からだけ読む。コマの数は内容のあるセルの数（すべてに内容があれば「すべて」）。
+    /// バージョン違い・候補なし・読めない・JSON でない・行がない・画像の大きさに合わないものは None。
     #[test]
     fn grid_estimate_is_read_only_from_the_current_version() {
         let conn = test_conn();
@@ -1519,7 +1519,7 @@ mod tests {
         // 行がない（未解析・段 2 に入らない）
         assert_eq!(get(&conn, 1).unwrap().grid_estimate, None);
 
-        // 正しい版：末尾の 2 つが空の 6 コマ
+        // 正しいバージョン：末尾の 2 つが空の 6 コマ
         put_sprite_grid(&conn, 1, current, "json", &sheet(6));
         let info = get(&conn, 1).unwrap();
         assert_eq!(
@@ -1531,21 +1531,25 @@ mod tests {
                 filled: 6,
             })
         );
-        // 推定は設定でない（自動では当てない）
+        // 推定は設定でない（自動では適用しない）
         assert_eq!(info.settings.grid, None);
         assert!(!info.effective.animated);
 
-        // すべてのセルに中身があれば、使うコマの数は「すべて」
+        // すべてのセルに内容があれば、使うコマの数は「すべて」
         put_sprite_grid(&conn, 1, current, "json", &sheet(8));
         assert_eq!(
             get(&conn, 1).unwrap().grid_estimate.map(|e| e.grid),
             Some(grid(16, None))
         );
 
-        // 版違い（解き直す前の古い版・知らない新しい版）
+        // バージョン違い（解き直す前の古いバージョン・未知の新しいバージョン）
         for version in [current - 1, current + 1] {
             put_sprite_grid(&conn, 1, version, "json", &sheet(6));
-            assert_eq!(get(&conn, 1).unwrap().grid_estimate, None, "版 {version}");
+            assert_eq!(
+                get(&conn, 1).unwrap().grid_estimate,
+                None,
+                "バージョン {version}"
+            );
         }
         // 候補なし（空が決まらない・不規則な配置）
         put_sprite_grid(&conn, 1, current, "json", &sprite_grid_output(None));
@@ -1577,7 +1581,7 @@ mod tests {
         );
     }
 
-    /// 推定のコマの数：中身のあるセルが帯の上限に届くなら「すべて」と同じなので None。0（起きないはず）も None。
+    /// 推定のコマの数：内容のあるセルがバンドの上限に届くなら「すべて」と同じなので None。0（起きないはず）も None。
     #[test]
     fn grid_estimate_count_stays_within_the_strip_limit() {
         let count = |filled: u32, cols: u32, rows: u32| {
@@ -1598,7 +1602,7 @@ mod tests {
         assert_eq!(grid_estimate_from(None, None, None), None, "行がない");
     }
 
-    /// 読み取りの記録（`kura.read`）を結果の表に置く（版 `version`）。
+    /// 読み取りの記録（`kura.read`）を結果の表に置く（バージョン `version`）。
     fn put_read(conn: &Connection, id: i64, version: i64, read: &ReadRecord) {
         let output = read.to_canonical().unwrap();
         conn.execute(
@@ -1635,7 +1639,7 @@ mod tests {
         }
     }
 
-    /// 素材の欄の音声の長さは、今の版の読み取りの記録（`kura.read`）の音声のフレーム数。版違い・画像の記録・記録が
+    /// 素材の欄の音声の長さは、今のバージョンの読み取りの記録（`kura.read`）の音声のフレーム数。バージョン違い・画像の記録・記録が
     /// ないものは None（事実の行がなければ事実ごと None）。
     #[test]
     fn get_reads_the_audio_length_from_the_read_record() {
@@ -1652,7 +1656,7 @@ mod tests {
         put_read(&conn, 1, i64::from(READ_V), &audio_read(96_000));
         assert_eq!(frames(&conn), Some(96_000));
         put_read(&conn, 1, i64::from(READ_V) + 1, &audio_read(96_000));
-        assert_eq!(frames(&conn), None, "知らない版");
+        assert_eq!(frames(&conn), None, "未対応のバージョン");
         put_read(
             &conn,
             1,
@@ -1740,7 +1744,7 @@ mod tests {
         );
     }
 
-    /// 試聴のループは始め < 終わり（どれも変えずに断る）。読み取りの記録で長さが分かっていれば、終わり ≤ 長さも確かめる。
+    /// 試聴のループは始め < 終わり（どれも変えずに拒否する）。読み取りの記録で長さが分かっていれば、終わり ≤ 長さも確認する。
     #[test]
     fn audition_loop_rejects_bad_ranges_and_ranges_past_the_length() {
         let conn = test_conn();
@@ -1779,7 +1783,7 @@ mod tests {
             "1 件でも長さを超えれば、どれも変えない"
         );
         assert_eq!(get(&conn, 2).unwrap().settings.loop_range, None);
-        // 知らない版の記録は長さを知らないものとする
+        // 未対応のバージョンの記録は長さを知らないものとする
         put_read(&conn, 2, i64::from(READ_V) + 1, &audio_read(48_000));
         assert_eq!(
             set_settings(&conn, &[2], &loop_patch(Change::Set((1_000, 60_000))), 4).unwrap(),

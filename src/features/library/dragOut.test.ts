@@ -47,7 +47,7 @@ describe('outsideWindow', () => {
 });
 
 describe('beginDragOut', () => {
-  it('始めた回の一時置き場を覚え、そこのファイルだけを Kura 自身へのドロップとみなす', async () => {
+  it('始めた回の一時フォルダを保持し、そこのファイルだけを Kura 自身へのドロップとみなす', async () => {
     expect(isOwnDrop(['/L.kuralib/staging/dragout/1/a.png'])).toBe(false);
     await expect(beginDragOut([1, 2])).resolves.toBe(true);
     expect(startDragOut).toHaveBeenCalledWith([1, 2]);
@@ -69,7 +69,7 @@ describe('beginDragOut', () => {
     expect(isOwnDrop([nfd])).toBe(true);
   });
 
-  it('飛ばしたアイテムは始めたときだけ知らせ、始められなかった理由を知らせる', async () => {
+  it('スキップしたアイテムは始めたときだけ通知、始められなかった理由を通知する', async () => {
     vi.mocked(startDragOut).mockResolvedValueOnce({
       started: true,
       dir: '/L.kuralib/staging/dragout/2',
@@ -78,7 +78,7 @@ describe('beginDragOut', () => {
     await expect(beginDragOut([1])).resolves.toBe(true);
     expect(useNoticeStore.getState().message).toContain('3');
     useNoticeStore.setState({ message: null, action: null });
-    // ボタンが離れていて始められなかったときは何も知らせない
+    // ボタンが離れていて始められなかったときは何も通知しない
     vi.mocked(startDragOut).mockResolvedValueOnce({
       started: false,
       dir: '/L.kuralib/staging/dragout/3',
@@ -103,7 +103,7 @@ describe('watchDrag', () => {
     return event.defaultPrevented;
   };
 
-  it('タイルのドラッグが窓の外へ出たら OS のドラッグに切り替え、アプリの中のドラッグを終える', () => {
+  it('タイルのドラッグがウインドウの外へ出たら OS のドラッグに切り替え、アプリの中のドラッグを終える', () => {
     watchDrag({ button: 0, ctrlKey: false, clientX: 10, clientY: 10 }, () => ({
       payload: { kind: 'entries', ids: [4, 5] },
       label: '2 項目',
@@ -115,7 +115,7 @@ describe('watchDrag', () => {
     expect(startDragOut).toHaveBeenCalledWith([4, 5]);
     expect(useDragStore.getState().payload).toBeNull();
     expect(document.documentElement.dataset.dragging).toBeUndefined();
-    // もう見張らない（Esc も取らない）
+    // もう監視しない（Esc も取らない）
     move(-10, 30);
     expect(startDragOut).toHaveBeenCalledTimes(1);
     const esc = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
@@ -154,7 +154,7 @@ describe('watchDrag', () => {
     expect(click()).toBe(false);
   });
 
-  it('フォルダの行のドラッグは窓の外へ出ても切り替えない', () => {
+  it('フォルダの行のドラッグはウインドウの外へ出ても切り替えない', () => {
     watchDrag({ button: 0, ctrlKey: false, clientX: 10, clientY: 10 }, () => ({
       payload: { kind: 'folder', id: 1 },
       label: 'フォルダ',
@@ -168,7 +168,7 @@ describe('watchDrag', () => {
 });
 
 describe('useDragOutEvents', () => {
-  it('渡せなかった項目と、渡したフォルダの中で作れなかったファイルを知らせ、外すと受けるのをやめる', async () => {
+  it('渡せなかった項目と、渡したフォルダの中で作れなかったファイルを通知、外すと受けるのをやめる', async () => {
     let handler: ((event: DragOutEnded) => void) | null = null;
     const unlisten = vi.fn();
     vi.mocked(onDragOutEnded).mockImplementationOnce(async (h) => {

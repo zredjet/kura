@@ -1,29 +1,29 @@
-//! `kura-devtools bench batch`：一括加工のジョブの通し（NFR-14 のアプリの道。M14 段 8）と、エディタで同じ手を保存した結果との
-//! バイト列の照らし（E4 のアプリの道。M14 の完了条件）。
+//! `kura-devtools bench batch`：一括加工のジョブの通し（NFR-14 のアプリの経路。M14 段 8）と、エディタで同じ編集操作を保存した結果との
+//! バイト列の照合（E4 のアプリの経路。M14 の完了条件）。
 //!
 //! ```text
 //! kura-devtools bench batch --work <dir> [--items 1000] [--bulk-threads 3] [--threads 4,16] [--runs 3] [--e4 20] [--quick]
 //!                           [--audio | --adjust | --mask | --transform | --text-shapes] [--json <file>] [--markdown <file|->] [--keep]
 //! ```
 //!
-//! - 入力：ドット絵の PNG（`sprite_batch(N, 1)`。M10 の bench edit の NFR-14 と同じ絵・同じ PNG の設定 `bulk_png`）を `--work`
-//!   の下に書き、回 × スレッドの数ごとに新しいライブラリ（`BenchFactory`：アプリのコーデックの組・アプリと同じ耐久
+//! - 入力：ドット絵の PNG（`sprite_batch(N, 1)`。M10 の bench edit の NFR-14 と同じ画像・同じ PNG の設定 `bulk_png`）を `--work`
+//!   の下に書き、回 × スレッドの数ごとに新しいライブラリ（`BenchFactory`：アプリのコーデックセット・アプリと同じ耐久
 //!   `MacDurability`・一括のプールをその数）にアプリと同じ取り込みのジョブで入れ、後のジョブ（サムネイル・解析）が動き
 //!   終えるまで待つ。レシピ「トリム・4 倍」（`bulk_doc`：`image.trim_alpha` → `image.resize` 最近傍 4 倍。形式は元と同じ）を
 //!   アプリの「レシピとして保存」と同じ表に入れる（`recipes::insert`）。
 //! - 1 つのライブラリで：まず別のレシピ（反転）の別名の一括（慣らし。元を変えず、出力が判定の上書きの出力と重ならない。
-//!   測らない）、後のジョブが終わってから上書きの一括（判定）を回す。同じレシピの別名は、上書きの出力と同じ中身のコピーを
-//!   作って上書きを「同じ中身」（existing）にしてしまうので、もう 1 つの新しいライブラリで測る（記録）。
-//!   測るのは `start_batch` の直前から一括のジョブの終わりの知らせ（`JobEvent` の Done）まで（積む・待ち行列・行を読む・
-//!   元を読む・描く・書く・1 件ずつの fsync・区切りの F_FULLFSYNC・まとまりのコミット・後のジョブを積む。利用者の決定 1）。
-//!   後のジョブが動き終えるまでの時間は別の行（記録）。どの行も saved になったことを確かめる（違えば失敗で終わる）。
+//!   測らない）、後のジョブが終わってから上書きの一括（判定）を回す。同じレシピの別名は、上書きの出力と同じ内容のコピーを
+//!   作って上書きを「同じ内容」（existing）にしてしまうので、もう 1 つの新しいライブラリで測る（記録）。
+//!   測るのは `start_batch` の直前から一括のジョブの終わりの通知（`JobEvent` の Done）まで（投入する・待ち行列・行を読む・
+//!   元を読む・描く・書く・1 件ずつの fsync・区切りの F_FULLFSYNC・まとまりのコミット・後のジョブを投入する。利用者の決定 1）。
+//!   後のジョブが動き終えるまでの時間は別の行（記録）。どの行も saved になったことを確認する（違えば失敗で終わる）。
 //! - 判定（NFR-14）：判定のスレッドの数の上書きの通しの、回をまたいだ最大 ≤ 5 秒（M10 と同じく慣らし 1 回のあと 3 回の最大）。
 //! - E4（利用者の決定 2）：判定のスレッドの数の最後の回の上書きのあと、`--e4` 件（等間隔）の元だけを新しいライブラリに入れ、
-//!   エディタ（`editor::open` → 同じ文書を `Edit::Replace` → `editor::save` の上書き）で保存して、頭のファイルのバイト列
-//!   （中身のハッシュ）が一括の結果と同じことを確かめる。違えば失敗で終わる。
+//!   エディタ（`editor::open` → 同じ文書を `Edit::Replace` → `editor::save` の上書き）で保存して、ヘッドのファイルのバイト列
+//!   （内容のハッシュ）が一括の結果と同じことを確認する。違えば失敗で終わる。
 //! - `--audio`（M18 段 6。roadmap M18 の完了条件「一括加工で 1,000 件にコンプ＋リミッターをかけられる」。ADR-248）：入力を
-//!   10 秒・48 kHz ステレオ・16 ビットの WAV（件ごとに種と 1 秒ごとの大きさの段をずらす。`bench_edit::audio::write_wav_seeded`）
-//!   にし、レシピ「コンプ → リミッター」（`dyn_recipe_doc`：クリーン −24 dB・4:1 → 上限 −1 dBTP。形式は元と同じ）を当てる。
+//!   10 秒・48 kHz ステレオ・16 ビットの WAV（件ごとにシードと 1 秒ごとの大きさの段をずらす。`bench_edit::audio::write_wav_seeded`）
+//!   にし、レシピ「コンプ → リミッター」（`dyn_recipe_doc`：クリーン −24 dB・4:1 → 上限 −1 dBTP。形式は元と同じ）を適用する。
 //!   慣らしは音量の別名。時間は記録だけ（目標なし）。E4 は同じ。メモリ（NFR-17）は `mem_smoke` の
 //!   `batch_audio_1000_stays_within_the_budget` で見る。
 
@@ -59,10 +59,10 @@ const NFR14_MS: f64 = 5000.0;
 /// 一括・保存のジョブ 1 つを待つ上限。
 const JOB_WAIT: Duration = Duration::from_secs(900);
 
-/// レシピの名前（NFR-14 と同じ手）。
+/// レシピの名前（NFR-14 と同じ編集操作）。
 pub(crate) const RECIPE_NAME: &str = "トリム・4 倍";
 
-/// 慣らしのレシピの名前（判定の上書きと出力が重ならない手）。
+/// 慣らしのレシピの名前（判定の上書きと出力が重ならない編集操作）。
 const WARMUP_NAME: &str = "反転（慣らし）";
 
 /// 慣らしの文書：左右の反転だけ（音声は音量だけ）。
@@ -100,7 +100,7 @@ pub(crate) fn dyn_recipe_doc() -> Result<Graph, String> {
 pub(crate) const ADJUST_RECIPE_NAME: &str = "M19 写真調整・効果・回転・自動補正";
 
 /// M19 画像調整のレシピ（自動レベル → 自動 WB → 露光 → トーン → カーブ → 自然な彩度 → 水平補正 rotate(crop) →
-/// ぼかし → ビネット → 種つき粒子。元と同じ JPEG へ保存でき、E4・自動補正の個別解析・種つき決定性をまとめて検証する）。
+/// ぼかし → ビネット → シード付き粒子。元と同じ JPEG へ保存でき、E4・自動補正の個別解析・シード付き決定性をまとめて検証する）。
 pub(crate) fn adjust_recipe_doc() -> Result<Graph, String> {
     let mut g = Graph::new_single();
     for (op, params, seed) in [
@@ -150,7 +150,7 @@ pub(crate) fn photo_name(i: usize) -> String {
     format!("photo-{i:04}.jpg")
 }
 
-/// M19 写真入力の JPEG を書く（件ごとに種を変えて中身とヒストグラムを別にする）。
+/// M19 写真入力の JPEG を書く（件ごとにシードを変えて内容とヒストグラムを別にする）。
 pub(crate) fn write_adjust_inputs(src: &Path, n: usize, quick: bool) -> Result<(), String> {
     use kura_engine::testgen::InputGen;
     use kura_engine::testing::bench::cases::save_jpeg;
@@ -252,7 +252,7 @@ pub(crate) fn mask_input_name(i: usize) -> String {
     format!("masked-{i:04}.png")
 }
 
-/// M21 マスク入力の PNG を書く（異サイズ 3 通りを巡回し、種を変えて中身を別にする）。
+/// M21 マスク入力の PNG を書く（異サイズ 3 通りを巡回し、シードを変えて内容を別にする）。
 pub(crate) fn write_mask_inputs(src: &Path, n: usize, quick: bool) -> Result<(), String> {
     use kura_engine::testgen::InputGen;
     std::fs::create_dir_all(src).map_err(|e| e.to_string())?;
@@ -530,7 +530,7 @@ pub(crate) fn transform_input_name(i: usize) -> String {
     format!("transform-{i:04}.png")
 }
 
-/// M24 変形入力の PNG を書く（横長・縦長・異アスペクト比を含む異サイズ 5 通りを巡回し、種を変えて中身を別にする）。
+/// M24 変形入力の PNG を書く（横長・縦長・異アスペクト比を含む異サイズ 5 通りを巡回し、シードを変えて内容を別にする）。
 pub(crate) fn write_transform_inputs(src: &Path, n: usize, quick: bool) -> Result<(), String> {
     use kura_engine::testgen::InputGen;
     std::fs::create_dir_all(src).map_err(|e| e.to_string())?;
@@ -789,7 +789,7 @@ pub(crate) fn text_shapes_input_name(i: usize) -> String {
     format!("text-shapes-{i:04}.png")
 }
 
-/// M25 図形＆効果入力の PNG を書く（異サイズ 5 通りを巡回し、種を変えて中身を別にする）。
+/// M25 図形＆効果入力の PNG を書く（異サイズ 5 通りを巡回し、シードを変えて内容を別にする）。
 pub(crate) fn write_text_shapes_inputs(src: &Path, n: usize, quick: bool) -> Result<(), String> {
     use kura_engine::testgen::InputGen;
     std::fs::create_dir_all(src).map_err(|e| e.to_string())?;
@@ -822,7 +822,7 @@ pub(crate) fn voice_name(i: usize) -> String {
     format!("voice-{i:04}.wav")
 }
 
-/// 音声の入力の WAV を書く（件ごとに種と大きさの段をずらして、中身をすべて別にする）。`secs` 秒。
+/// 音声の入力の WAV を書く（件ごとにシードと大きさの段をずらして、内容をすべて別にする）。`secs` 秒。
 pub(crate) fn write_audio_inputs(src: &Path, n: usize, secs: u64) -> Result<(), String> {
     std::fs::create_dir_all(src).map_err(|e| e.to_string())?;
     for i in 0..n {
@@ -848,15 +848,15 @@ struct Opts {
     runs: usize,
     e4: usize,
     quick: bool,
-    /// 入力を音声にし、レシピ「コンプ → リミッター」を当てる（M18 段 6）。
+    /// 入力を音声にし、レシピ「コンプ → リミッター」を適用する（M18 段 6）。
     audio: bool,
-    /// 入力を合成写真 JPEG にし、M19 調整・効果・回転・自動補正のレシピを当てる（M19 段 8）。
+    /// 入力を合成写真 JPEG にし、M19 調整・効果・回転・自動補正のレシピを適用する（M19 段 8）。
     adjust: bool,
-    /// 入力を異サイズ合成写真 PNG にし、M21 マスク調整＋塗り＋消しの DAG レシピを当てる（M21 段 7）。
+    /// 入力を異サイズ合成写真 PNG にし、M21 マスク調整＋塗り＋消しの DAG レシピを適用する（M21 段 7）。
     mask: bool,
-    /// 入力を異サイズ・異アスペクト合成写真 PNG にし、M24 変形 4 操作＋選択範囲内変形レシピを当てる（M24 段 7）。
+    /// 入力を異サイズ・異アスペクト合成写真 PNG にし、M24 変形 4 操作＋選択範囲内変形レシピを適用する（M24 段 7）。
     transform: bool,
-    /// 入力を異サイズ合成写真 PNG にし、M25 図形＋3 次ベジェ＋レイヤー効果 4 種レシピを当てる（M25 段 7）。
+    /// 入力を異サイズ合成写真 PNG にし、M25 図形＋3 次ベジェ＋レイヤー効果 4 種レシピを適用する（M25 段 7）。
     text_shapes: bool,
     json: Option<PathBuf>,
     markdown: Option<PathBuf>,
@@ -904,7 +904,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--json" => o.json = it.next().map(PathBuf::from),
             "--markdown" => o.markdown = it.next().map(PathBuf::from),
             "--keep" => o.keep = true,
-            other => return Err(format!("知らない引数 {other}\n{USAGE}")),
+            other => return Err(format!("未知の引数 {other}\n{USAGE}")),
         }
     }
     if o.work.is_none() {
@@ -952,7 +952,7 @@ pub(crate) fn sprite_name(i: usize) -> String {
     format!("sprite-{i:04}.png")
 }
 
-/// 入力の PNG を書く（M10 の NFR-14 と同じ絵と PNG の設定）。
+/// 入力の PNG を書く（M10 の NFR-14 と同じ画像と PNG の設定）。
 pub(crate) fn write_inputs(src: &Path, n: usize) -> Result<(), String> {
     std::fs::create_dir_all(src).map_err(|e| e.to_string())?;
     let codecs = crate::app_codecs(src);
@@ -992,12 +992,12 @@ pub(crate) fn insert_recipe(
         .map_err(|e| e.to_string())?;
     let stored = recipes::get(session.library().db(), runtime, id).map_err(|e| e.to_string())?;
     if let Some(why) = stored.problem {
-        return Err(format!("レシピを当てられません: {why}"));
+        return Err(format!("レシピを適用できません: {why}"));
     }
     Ok(id)
 }
 
-/// 一括 1 本の結果：積んでから終わりの知らせまで（ナノ秒）、そのうち待ち行列の分、後のジョブが動き終えるまで。
+/// 一括 1 本の結果：投入してから終わりの通知まで（ナノ秒）、そのうち待ち行列の時間、後のジョブが動き終えるまで。
 struct Timed {
     job_ns: u64,
     queue_ns: u64,
@@ -1025,7 +1025,7 @@ fn one_batch(
             include_drafts: false,
         },
     )
-    .map_err(|e| format!("一括を積めません: {e}"))?;
+    .map_err(|e| format!("一括を投入できません: {e}"))?;
     let seen = rec.wait(id, JOB_WAIT)?;
     let (end, state, message, result) = seen.end.clone().ok_or("一括が終わりません")?;
     if state != JobState::Done {
@@ -1038,7 +1038,7 @@ fn one_batch(
         .unwrap_or(0);
     if saved != items.len() as u64 {
         return Err(format!(
-            "当てた行が {saved} / {} です: {result:?}",
+            "適用した行が {saved} / {} です: {result:?}",
             items.len()
         ));
     }
@@ -1046,7 +1046,7 @@ fn one_batch(
     let queue_ns = seen
         .running
         .map_or(0, |r| r.duration_since(t0).as_nanos() as u64);
-    // 後のジョブ：最初に空になった時刻まで（settle の 2 回目の確かめと眠りは時間に入れない）
+    // 後のジョブ：最初に空になった時刻まで（settle の 2 回目の確認と眠りは時間に入れない）
     let t1 = Instant::now();
     if !session.jobs().wait_idle(JOB_WAIT) {
         return Err("後のジョブが動き終えません".into());
@@ -1060,7 +1060,7 @@ fn one_batch(
     })
 }
 
-/// 頭の中身（ファイルのハッシュ）。
+/// ヘッドの内容（ファイルのハッシュ）。
 fn head_hash(session: &LibrarySession, item: i64) -> Result<[u8; 32], String> {
     session
         .library()
@@ -1071,8 +1071,8 @@ fn head_hash(session: &LibrarySession, item: i64) -> Result<[u8; 32], String> {
         .ok_or(format!("アイテム {item} がありません"))
 }
 
-/// E4 で照らす入力の番号：等間隔に `e4` 件。偶数番（Rgba8）と奇数番（Indexed8。`sprite_batch` は番号の偶奇で画素の形式を
-/// 替える）が交互になるようにする（パレットの PNG も照らす）。
+/// E4 で照合する入力の番号：等間隔に `e4` 件。偶数番（Rgba8）と奇数番（Indexed8。`sprite_batch` は番号の偶奇で画素の形式を
+/// 替える）が交互になるようにする（パレットの PNG も照合する）。
 pub(crate) fn e4_indices(items: usize, e4: usize) -> Vec<usize> {
     let step = (items / e4.max(1)).max(1);
     let mut out: Vec<usize> = (0..e4.min(items))
@@ -1082,7 +1082,7 @@ pub(crate) fn e4_indices(items: usize, e4: usize) -> Vec<usize> {
     out
 }
 
-/// E4 の照らし：`names` の元を新しいライブラリに入れ、エディタで同じ文書を保存して、頭の中身が `expected`（一括の結果）と
+/// E4 の照合：`names` の元を新しいライブラリに入れ、エディタで同じ文書を保存して、ヘッドの内容が `expected`（一括の結果）と
 /// 同じか。違う元の名前を返す。
 fn editor_matches(
     root: &Path,
@@ -1131,9 +1131,12 @@ fn editor_matches(
             }],
             &Viewport::whole(),
         )
-        .map_err(|e| format!("{name} に手を入れられません: {e}"))?;
+        .map_err(|e| format!("{name} に編集操作を入れられません: {e}"))?;
         if let Some(r) = out.rejected {
-            return Err(format!("{name} に手を入れられません: {:?}", r.problem));
+            return Err(format!(
+                "{name} に編集操作を入れられません: {:?}",
+                r.problem
+            ));
         }
         let started = editor::save(&env, &opened.session, SaveMode::Overwrite, None)
             .map_err(|e| format!("{name} を保存できません: {e}"))?;
@@ -1286,7 +1289,7 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
                     over_case,
                     &over_label,
                     "job",
-                    "積んでから一括の終わり（Done）",
+                    "投入してから一括の終わり（Done）",
                     threads,
                     stats(over.job_ns)?,
                     goal,
@@ -1334,7 +1337,7 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
                         "e4-editor",
                         &format!("E4 {kind}×{}", names.len()),
                         "mismatch",
-                        "エディタで同じ手を保存した結果とバイト列が違う件数（E4）",
+                        "エディタで同じ編集操作を保存した結果とバイト列が違う件数（E4）",
                         threads,
                         bad.len() as f64,
                         "件",
@@ -1355,7 +1358,7 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
                 let _ = std::fs::remove_dir_all(&lib);
             }
             result?;
-            // 別名（記録）：同じレシピの別名は上書きの出力と同じ中身のコピーを作るので、新しいライブラリで
+            // 別名（記録）：同じレシピの別名は上書きの出力と同じ内容のコピーを作るので、新しいライブラリで
             let lib = root.join(format!("r{run}-t{threads}-saveas.kuralib"));
             let rec = Arc::new(Recorder::default());
             let session = LibrarySession::create(&lib, rec.sink(), super::services(3, threads))
@@ -1369,7 +1372,7 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
                     .ok_or("取り込まれていない入力があります")?;
                 let recipe = insert_recipe(&session, recipe_name, &graph)?;
                 let warm = insert_recipe(&session, WARMUP_NAME, &warmup_doc(opts.audio)?)?;
-                // 慣らし：反転の別名（元を変えず、コピーの中身は測る別名の出力と重ならない）
+                // 慣らし：反転の別名（元を変えず、コピーの内容は測る別名の出力と重ならない）
                 one_batch(
                     &session,
                     &rec,
@@ -1400,7 +1403,7 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
                     save_as_case,
                     &save_as_label,
                     "job",
-                    "積んでから一括の終わり（Done）",
+                    "投入してから一括の終わり（Done）",
                     threads,
                     stats(sa.job_ns)?,
                     goal,
@@ -1425,17 +1428,17 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
     }
     let report = Report {
         title: if opts.audio {
-            "bench batch --audio（音声の一括加工のジョブの通し：コンプ → リミッター。start_batch → Done の知らせ。E4 のアプリの道）"
+            "bench batch --audio（音声の一括加工のジョブの通し：コンプ → リミッター。start_batch → Done の通知。E4 のアプリの経路）"
         } else if opts.adjust {
-            "bench batch --adjust（M19 画像調整・効果・回転・自動補正の一括加工のジョブの通し。start_batch → Done の知らせ。E4 のアプリの道）"
+            "bench batch --adjust（M19 画像調整・効果・回転・自動補正の一括加工のジョブの通し。start_batch → Done の通知。E4 のアプリの経路）"
         } else if opts.mask {
-            "bench batch --mask（M21 異サイズ画像への色域マスク付き調整＋塗り＋消し DAG レシピの一括加工のジョブの通し。E4 のアプリの道）"
+            "bench batch --mask（M21 異サイズ画像への色域マスク付き調整＋塗り＋消し DAG レシピの一括加工のジョブの通し。E4 のアプリの経路）"
         } else if opts.transform {
-            "bench batch --transform（M24 異サイズ・異アスペクト画像への変形 4 操作＋選択範囲内変形 DAG レシピの一括加工のジョブの通し。E4 のアプリの道）"
+            "bench batch --transform（M24 異サイズ・異アスペクト画像への変形 4 操作＋選択範囲内変形 DAG レシピの一括加工のジョブの通し。E4 のアプリの経路）"
         } else if opts.text_shapes {
-            "bench batch --text-shapes（M25 異サイズ画像への図形＋3 次ベジェ＋レイヤー効果 4 種 DAG レシピの一括加工のジョブの通し。E4 のアプリの道）"
+            "bench batch --text-shapes（M25 異サイズ画像への図形＋3 次ベジェ＋レイヤー効果 4 種 DAG レシピの一括加工のジョブの通し。E4 のアプリの経路）"
         } else {
-            "bench batch（一括加工のジョブの通し：start_batch → Done の知らせ。E4 のアプリの道）"
+            "bench batch（一括加工のジョブの通し：start_batch → Done の通知。E4 のアプリの経路）"
         },
         env,
         runs,
@@ -1499,7 +1502,7 @@ mod tests {
         assert!(parse(&args("--work w --text-shapes")).unwrap().text_shapes);
     }
 
-    /// 極小の大きさで通しで回す（debug。取り込み・別名と上書きの一括・後のジョブ・エディタで保存した結果との照らし）。
+    /// 極小の大きさで通しで回す（debug。取り込み・別名と上書きの一括・後のジョブ・エディタで保存した結果との照合）。
     #[test]
     fn quick_run_goes_through_the_batch_job_and_matches_the_editor() {
         let dir = tempfile::tempdir().unwrap();
@@ -1555,7 +1558,7 @@ mod tests {
         assert_ne!(over["verdict"], "fail", "{over}");
     }
 
-    /// 音声の入力は件ごとに中身が違う（取り込みで同じ中身にまとめられない）。
+    /// 音声の入力は件ごとに内容が違う（取り込みで同じ内容にまとめられない）。
     #[test]
     fn audio_inputs_differ() {
         let dir = tempfile::tempdir().unwrap();

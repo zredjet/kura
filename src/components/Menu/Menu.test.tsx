@@ -21,7 +21,7 @@ describe('Menu', () => {
     const items = await screen.findAllByRole('menuitem');
     expect(document.activeElement).toBe(items[0]);
     fireEvent.keyDown(items[0] as HTMLElement, { key: 'ArrowDown' });
-    // 無効の項目は飛ばす
+    // 無効の項目はスキップする
     expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: /二つ目/ }));
 
     fireEvent.click(screen.getByRole('menuitem', { name: /二つ目/ }));

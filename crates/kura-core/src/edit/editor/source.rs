@@ -1,17 +1,17 @@
 //! エディタを開くときに元を読む（docs/editing.md §12.10・§9.4。M12 の決定：開くときの読みも予算で確保する）。
 //!
 //! - 読み方は保存のジョブ（`edit::save` の段 1・2）と同じ順：アンカーがあればアンカーから（記録はアンカーの元の読み取りの
-//!   記録）、使えなければ（形・中身を読めない・別の値）元を記録の識別子のデコーダで読み直して値を記録と照らし（違えば
+//!   記録）、使えなければ（形・内容を読めない・別の値）元を記録の識別子のデコーダで読み直して値を記録と照合（違えば
 //!   Mismatch）、アンカーがなければ元を組のデコーダで段の順に読む。アンカーは作らない（初めて保存するときに保存のジョブが
 //!   作る。決定 7）。
 //! - 予算：形を読んでから、読む段の見積もり（`Engine::estimate` の読む段。デコーダの作業領域・ファイルの長さを含む）を対話
 //!   （`Class::Interactive`）で待たずに確保する。予算の全体を超えれば TooLarge、今すぐ確保できなければ Busy。確保は読み
 //!   終えたら手放し、そのあとはエディタのキャッシュの確保（入力を `register_external` で数える）が覆う。
-//! - 形の読みも予算の外で行わない（M13 段 7）：元の形は、その段で形を読む分（ファイル全体を読む段の長さ・埋め込みの画像など）
+//! - 形の読みも予算の外で行わない（M13 段 7）：元の形は、その段で形の読み取りに必要な量（ファイル全体を読む段の長さ・埋め込みの画像など）
 //!   を対話の枠で待たずに確保してから読む（組の段の順は `audio::source::shape_staged`、記録のデコーダは同じ見積もりを 1 段で）。
-//!   呼び手が確保の中で読んだ形（[`SourceCx::shape`]。アンカーのない短い音声の境の判定で読んだもの）があれば、それを使って
+//!   呼び出し側が確保の中で読んだ形（[`SourceCx::shape`]。アンカーのない短い音声の境の判定で読んだもの）があれば、それを使って
 //!   読み直さない。アンカーの見出し（自前の f32 WAV の見出しだけ）は確保しない。
-//! - 音声のアイテムは、試す読み方の形で丸ごと読む上限を確かめる（[`SourceCx::check_whole`]。超えれば TooLarge。元の形を
+//! - 音声のアイテムは、試す読み方の形で丸ごと読む上限を確認する（[`SourceCx::check_whole`]。超えれば TooLarge。元の形を
 //!   先に読まない）。
 //! - 中止：エディタを閉じる・別のアイテムを開くと止まる（`mon`）。
 
@@ -42,7 +42,7 @@ pub(super) struct ReadSource {
     pub value: Value,
     /// 読んだ記録（アンカーから読んだときは、アンカーの元の読み取りの記録。値のダイジェストが入力の指紋になる）。
     pub decoded: DecodeStamp,
-    /// 知らせ（アンカーが使えずに元を読み直した、など）。
+    /// 通知（アンカーが使えずに元を読み直した、など）。
     pub warnings: Vec<String>,
 }
 
@@ -50,7 +50,7 @@ pub(super) struct ReadSource {
 pub(super) struct SourceCx<'a> {
     pub runtime: &'a EngineRuntime,
     pub codecs: &'a CodecSet,
-    /// 元のファイル（`files/<hash>.<ext>`）とその中身・形式・読み方。
+    /// 元のファイル（`files/<hash>.<ext>`）とその内容・形式・読み方。
     pub original: &'a Path,
     pub source: Digest,
     pub format: &'a str,
@@ -59,9 +59,9 @@ pub(super) struct SourceCx<'a> {
     pub anchor: Option<(Anchor, PathBuf)>,
     pub limits: &'a Limits,
     pub mon: &'a dyn Monitor,
-    /// 呼び手が確保の中で読んだ元の形（組の段の順で読んだもの。アンカーのない読み（組の段の順）で使い、読み直さない）。
+    /// 呼び出し側が確保の中で読んだ元の形（組の段の順で読んだもの。アンカーのない読み（組の段の順）で使い、読み直さない）。
     pub shape: Option<Shape>,
-    /// 音声のアイテム：形を読んだら、丸ごと読む上限（`audio::source::check_whole_read`）を確かめる。
+    /// 音声のアイテム：形を読んだら、丸ごと読む上限（`audio::source::check_whole_read`）を確認する。
     pub check_whole: bool,
 }
 
@@ -135,14 +135,14 @@ pub(super) fn read(cx: &SourceCx<'_>) -> Result<ReadSource, EditorError> {
 }
 
 /// 1 回分：形を読み、予算を確保して値を読む。使えない（アンカーが読めない・壊れている・記録と違う値）なら `Ok(Err(理由))`。
-/// 中止は `Canceled`、予算は TooLarge・Busy、ほかの読めない誤りは元を組で読むときだけ失敗にする。
+/// 中止は `Canceled`、予算は TooLarge・Busy、ほかの読めないエラーは元を組で読むときだけ失敗にする。
 fn attempt(
     cx: &SourceCx<'_>,
     how: &How<'_>,
 ) -> Result<std::result::Result<(Value, DecodeStamp), String>, EditorError> {
     let from_record = !matches!(how, How::Any);
     let shape = match (how, cx.shape) {
-        // 呼び手が確保の中で読んだ形（同じ組の段の順で読んだもの）：読み直さない
+        // 呼び出し側が確保の中で読んだ形（同じ組の段の順で読んだもの）：読み直さない
         (How::Any, Some(shape)) => shape,
         _ => match read_shape(cx, how)? {
             Ok(shape) => shape,
@@ -183,7 +183,7 @@ fn attempt(
     }
 }
 
-/// 記録と照らした結果：同じ値なら値と記録、違えば理由。
+/// 記録と照合した結果：同じ値なら値と記録、違えば理由。
 fn matched(r: Recorded, rec: &RecordedInput) -> std::result::Result<(Value, DecodeStamp), String> {
     match r {
         Recorded::Matched { input, .. } => Ok((input.value, rec.decoded.clone())),
@@ -191,7 +191,7 @@ fn matched(r: Recorded, rec: &RecordedInput) -> std::result::Result<(Value, Deco
     }
 }
 
-/// 読みでつまずいたとき：中止は中止に、記録と照らす読み（アンカー・記録のデコーダ）は使えないことに、ほかは失敗に。
+/// 読みでつまずいたとき：中止は中止に、記録と照合する読み（アンカー・記録のデコーダ）は使えないことに、ほかは失敗に。
 fn unusable<T>(
     e: EngineError,
     from_record: bool,
@@ -207,8 +207,8 @@ fn unusable<T>(
 }
 
 /// 形（見出し）を読む。元の形は予算の外で読まない（モジュールの説明）：組の段の順なら段ごとに、記録のデコーダならその段の
-/// 形を読む分（`Decoder::shape_work_bytes` ＋ 頭で数えた保持の量。`CodecSet::shape_path_staged` と同じ見積もり）を対話の枠で
-/// 待たずに確保してから読む。アンカーの見出しは確保しない。予算で断ったら外の Err（Busy・TooLarge）、読めなければ内の Err。
+/// 形の読み取りに必要な量（`Decoder::shape_work_bytes` ＋ 先頭で数えた保持の量。`CodecSet::shape_path_staged` と同じ見積もり）を対話の枠で
+/// 待たずに確保してから読む。アンカーの見出しは確保しない。予算で拒否したら外の Err（Busy・TooLarge）、読めなければ内の Err。
 fn read_shape(
     cx: &SourceCx<'_>,
     how: &How<'_>,
@@ -262,7 +262,7 @@ fn read_shape(
                 },
                 None,
             )?;
-            // 段の順の読みは上限の確かめを済ませている
+            // 段の順の読みは上限の確認を済ませている
             return Ok(staged.map(|(shape, _)| shape));
         }
     };

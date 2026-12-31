@@ -1,11 +1,11 @@
 //! ベンチの文書と入力（NFR-11〜15。requirements.md・docs/editing.md §16）。`tests/bench_edit.rs` と
 //! `kura-devtools bench edit` が同じものを使う。入力は ChaCha8 と整数だけで作る（機械によらず同じ）。
 //!
-//! - NFR-11：引数を動かすスライダー（[`Sweep`]）。i 回目の手は i ごとに違う値にする（キャッシュに当てない）。ドット絵 2048² の
-//!   等倍（[`pixel_sweeps`]）、音声 5 分（[`audio_sweeps`]。正規化の解析はキャッシュに当たる。レート変換は手前の利得を動かして
+//! - NFR-11：引数を動かすスライダー（[`Sweep`]）。i 回目の編集操作は i ごとに違う値にする（キャッシュに適用しない）。ドット絵 2048² の
+//!   等倍（[`pixel_sweeps`]）、音声 5 分（[`audio_sweeps`]。正規化の解析はキャッシュにヒットする。レート変換は手前の利得を動かして
 //!   変換を全体で描き直す）、写真 24MP（[`photo_sweeps`]。
-//!   縮小の段 [`PHOTO_LEVEL`] で判定し、段 1 も記録する。`EditorPath::render_preview` が `Engine::plan_level` で段の計画にする）。
-//! - NFR-12：筆・塗りつぶしの文書（[`paint_doc`]・[`prior_strokes`]・[`stroke_item`]・[`fill_item`]・[`nearest4`]）。
+//!   縮小のレベル [`PHOTO_LEVEL`] で判定し、段 1 も記録する。`EditorPath::render_preview` が `Engine::plan_level` でレベルの計画にする）。
+//! - NFR-12：ブラシ・塗りつぶしの文書（[`paint_doc`]・[`prior_strokes`]・[`stroke_item`]・[`fill_item`]・[`nearest4`]）。
 //! - NFR-13：保存（[`save_doc`]・[`save_jpeg`]）。NFR-14：一括（[`bulk_doc`]・[`bulk_png`]、入力は `super::sprite_batch`）。
 //!   NFR-15：解析（[`analysis_requests`]、入力は `super::program_audio`）。
 
@@ -28,10 +28,10 @@ use crate::value::{PixelFormat, Value};
 /// 写真のプレビューを描く段（24MP → 1500×1000。NFR-11 の判定の段。docs/editing.md §16）。
 pub const PHOTO_LEVEL: u8 = 2;
 
-/// i 回目の手を作る（スライダーの i 段目）。
+/// i 回目の編集操作を作る（スライダーの i 段目）。
 pub type EditFn = Arc<dyn Fn(usize) -> Edit + Send + Sync>;
 
-/// NFR-11 のケース：入力 1 つの文書と、そのノードの引数を動かす手。
+/// NFR-11 のケース：入力 1 つの文書と、そのノードの引数を動かす編集操作。
 pub struct Sweep {
     /// ケースの名前（JSON のレコードの `case`）。
     pub case: &'static str,
@@ -39,11 +39,11 @@ pub struct Sweep {
     pub item: &'static str,
     pub graph: Graph,
     pub input: Value,
-    /// 元のハッシュの代わり（乱数の種）。
+    /// 元のハッシュの代わり（乱数のシード）。
     pub source: Digest,
     /// 動かすノード（編集中のノード）。
     pub node: NodeId,
-    /// i 回目の手。
+    /// i 回目の編集操作。
     pub edit: EditFn,
     /// 描く段（写真は [`PHOTO_LEVEL`]、ほかは等倍の 0）。
     pub level: u8,
@@ -212,7 +212,7 @@ pub fn resample_target(rate: u32) -> u32 {
 
 /// 音声（`rate` Hz ステレオ `secs` 秒。`super::program_audio`）の利得・フェード・正規化の引数を動かすケースと、レート変換
 /// （M13 段 7。利得 → `audio.resample`（[`resample_target`]）の文書で、手前の利得を動かす。変換の引数は 1 つの値しか取らない
-/// ので、変換を毎回全体で描き直すように上流を動かす）。正規化のラウドネスの解析は入力が同じなのでキャッシュに当たる（2 回目
+/// ので、変換を毎回全体で描き直すように上流を動かす）。正規化のラウドネスの解析は入力が同じなのでキャッシュにヒットする（2 回目
 /// から解かない）。
 pub fn audio_sweeps(rate: u32, secs: usize) -> Result<Vec<Sweep>, EngineError> {
     let audio = program_audio(rate, secs.max(2))?;
@@ -220,7 +220,7 @@ pub fn audio_sweeps(rate: u32, secs: usize) -> Result<Vec<Sweep>, EngineError> {
     let rate_n = u64::from(rate);
     let mut normalize = sweep(
         "audio-normalize",
-        "正規化の目標（解析はキャッシュに当たる）",
+        "正規化の目標（解析はキャッシュにヒットする）",
         "audio.normalize",
         json!({ "target": -16.0, "peakLimit": null }),
         &audio,
@@ -228,7 +228,7 @@ pub fn audio_sweeps(rate: u32, secs: usize) -> Result<Vec<Sweep>, EngineError> {
         "target",
         |i| json!(-16.0 - 0.1 * (i + 1) as f64),
     )?;
-    normalize.note = "ラウドネスの解析はキャッシュに当たる";
+    normalize.note = "ラウドネスの解析はキャッシュにヒットする";
     let mut resample = Graph::new_single();
     let gain = resample.push_linear("audio.gain", 1, json!({ "db": 0.0 }), 0)?;
     resample.push_linear(
@@ -275,8 +275,8 @@ pub fn audio_sweeps(rate: u32, secs: usize) -> Result<Vec<Sweep>, EngineError> {
     ])
 }
 
-/// 写真（`photo`。合成の `super::photo` か、bench edit の `--photo` の実写真）の切り抜き・Lanczos3 の縮小・鎖（切り抜き →
-/// 縮小 → グレー）の途中の切り抜きを動かすケース。縮小の段 [`PHOTO_LEVEL`] で描く（`EditorPath::render_preview`）。
+/// 写真（`photo`。合成の `super::photo` か、bench edit の `--photo` の実写真）の切り抜き・Lanczos3 の縮小・チェーン（切り抜き →
+/// 縮小 → グレー）の途中の切り抜きを動かすケース。縮小のレベル [`PHOTO_LEVEL`] で描く（`EditorPath::render_preview`）。
 pub fn photo_sweeps(photo: Value) -> Result<Vec<Sweep>, EngineError> {
     let (w, h) = match &photo {
         Value::Image(img) => (img.px.width(), img.px.height()),
@@ -326,7 +326,7 @@ pub fn photo_sweeps(photo: Value) -> Result<Vec<Sweep>, EngineError> {
     )?;
     out.push(Sweep {
         case: "photo-chain",
-        item: "鎖（切り抜き → Lanczos3 50% → グレー）の切り抜き",
+        item: "チェーン（切り抜き → Lanczos3 50% → グレー）の切り抜き",
         graph: g,
         input: photo.clone(),
         source,
@@ -353,7 +353,7 @@ pub fn flat_canvas(side: u32) -> Result<Value, EngineError> {
     .generate()
 }
 
-/// 既にある筆 `n` 本（50 点・1 歩 ±12px・円 4px。5 万本でもノードの手間の上限に収まる大きさ）。
+/// 既にあるブラシ `n` 本（50 点・1 歩 ±12px・円 4px。5 万本でもノードの計算コストの上限に収まる大きさ）。
 pub fn prior_strokes(n: usize, side: u32) -> Result<Vec<J>, EngineError> {
     (0..n)
         .map(|i| {
@@ -364,7 +364,7 @@ pub fn prior_strokes(n: usize, side: u32) -> Result<Vec<J>, EngineError> {
         .collect()
 }
 
-/// 足す筆 1 本（500 点・1 歩 ±12px。大きさ 1 はピクセルパーフェクト、ほかは円）。
+/// 足すストローク 1 本（500 点・1 歩 ±12px。大きさ 1 はピクセルパーフェクト、ほかは円）。
 pub fn stroke_item(seed: u64, size: u8, side: u32) -> Result<J, EngineError> {
     let pts = walk_stroke(seed, 500, side, side, 12);
     serde_json::to_value(pen(
@@ -389,7 +389,7 @@ pub fn fill_item(i: usize, tolerance: u8, contiguous: bool) -> Result<J, EngineE
     .map_err(err_json)
 }
 
-/// 筆の文書：入力 → 描画（`prior` の動作）→ `tail`（後ろの操作。なければ描画が最後）。描画のノードを返す。
+/// ブラシの文書：入力 → 描画（`prior` の動作）→ `tail`（後ろの操作。なければ描画が最後）。描画のノードを返す。
 pub fn paint_doc(prior: Vec<J>, tail: Option<(&str, J)>) -> Result<(Graph, NodeId), EngineError> {
     let mut g = Graph::new_single();
     let paint = g.push_linear("paint.actions", 1, json!({ "actions": prior }), 0)?;
@@ -399,7 +399,7 @@ pub fn paint_doc(prior: Vec<J>, tail: Option<(&str, J)>) -> Result<(Graph, NodeI
     Ok((g, paint))
 }
 
-/// 筆のあとに続ける最近傍の 4 倍の拡大。
+/// ブラシのあとに続ける最近傍の 4 倍の拡大。
 pub fn nearest4() -> (&'static str, J) {
     (
         "image.resize",
@@ -487,7 +487,7 @@ mod tests {
         assert_eq!(got, want, "{what}");
     }
 
-    /// どのスライダーも描け、手ごとに違う文書になり（何もしない手がない）、エディタの経路が一括の経路と同じ値になる。
+    /// どのスライダーも描け、編集操作ごとに違う文書になり（何もしない編集操作がない）、エディタの経路が一括の経路と同じ値になる。
     #[test]
     fn sweeps_render_distinct_steps_and_match_the_bulk_path() {
         let photo = InputGen::Photo {
@@ -520,7 +520,7 @@ mod tests {
             for i in 0..4 {
                 revs.push(ed.apply(&engine, Step::Preview((s.edit)(i))).unwrap());
                 let out = ed.render_preview(&engine, s.level).unwrap();
-                // 動かしたノードは描き直す（段の計画の入力の縮小は当たってよい）
+                // 動かしたノードは描き直す（レベルの計画の入力の縮小はヒットしてよい）
                 assert!(
                     out.rendered.drawn_nodes() >= 1,
                     "{}: {i} 回目を描いていない",
@@ -532,7 +532,11 @@ mod tests {
                     s.case, s.level
                 );
                 if s.level == 0 {
-                    assert_eq!(out.rendered.stats.hits, 0, "{}: {i} 回目が当たった", s.case);
+                    assert_eq!(
+                        out.rendered.stats.hits, 0,
+                        "{}: {i} 回目がヒットした",
+                        s.case
+                    );
                 }
                 if s.case == "audio-resample" {
                     // 動かすのは手前の利得でも、変換を毎回描き直す（変換の時間を測る）
@@ -544,7 +548,7 @@ mod tests {
                 }
             }
             revs.dedup();
-            assert_eq!(revs.len(), 4, "{}: 同じ文書の手がある", s.case);
+            assert_eq!(revs.len(), 4, "{}: 同じ文書の編集操作がある", s.case);
             if s.case == "audio-normalize" {
                 assert!(ed.cache().stats().analysis_hits >= 3, "{}", s.case);
             }
@@ -582,7 +586,7 @@ mod tests {
         assert_eq!((a.rate(), a.channels(), a.frames()), (48_000, 2, 96_000));
     }
 
-    /// 筆の文書・最近傍 ×4 が続く文書・塗りつぶし（取り消して足し直す）で、確定ごとに差分の適用が効き、値が一括の経路と同じ。
+    /// ブラシの文書・最近傍 ×4 が続く文書・塗りつぶし（取り消して足し直す）で、確定ごとに差分の適用が効き、値が一括の経路と同じ。
     #[test]
     fn paint_docs_append_and_match_the_bulk_path() {
         let side = 64;
@@ -612,7 +616,7 @@ mod tests {
                 let out = ed
                     .step(&engine, append(stroke_item(i as u64, size, side).unwrap()))
                     .unwrap();
-                assert_eq!(out.stats.appended, 1, "筆 {size}px");
+                assert_eq!(out.stats.appended, 1, "ブラシ {size}px");
             }
             ed.step(&engine, append(fill_item(3, 0, true).unwrap()))
                 .unwrap();

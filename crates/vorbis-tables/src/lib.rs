@@ -3,7 +3,7 @@
 //!
 //! aoTuV - Copyright (c) 2003-2021 Aoyumi / Copyright (c) 2002-2020 Xiph.org Foundation。BSD-3-Clause（`LICENSE`）。
 //!
-//! - 中身は `aotuv_lancer_vorbis_sys` 0.1.6 の `vorbis_vendor` の C のヘッダ（`lib/modes/*.h`・`lib/books/*.h`・
+//! - 内容は `aotuv_lancer_vorbis_sys` 0.1.6 の `vorbis_vendor` の C のヘッダ（`lib/modes/*.h`・`lib/books/*.h`・
 //!   `lib/masking.h`）と `window.c`・`floor1.c`・`psy.c`・`envelope.c` の表から `gen/gen.py` で生成し、生成物
 //!   （`src/data.rs`・`src/books.rs`・`src/books.bin`）をコミットする。ビルドのときには生成しない。手順は `gen/README.md`。
 //! - テンプレートは `vorbisenc.c` の `setup_list` から 5.1 の `ve_setup_44_51` を除いた 18 個（[`SETUP_LIST`]。
@@ -11,10 +11,10 @@
 //! - codebook はテンプレートから使われるすべて（stereo・uncoupled・floor、すべてのレート。5.1 だけが使うものは除く。
 //!   ビットレートの管理だけが使う `*_managed` も含む）を、libvorbis の `vorbis_staticbook_pack` で詰めた形で
 //!   [`BOOKS_BIN`] に並べ、名前と範囲を [`BOOKS`] に置く。テンプレートは [`BookId`]（[`BOOKS`] の添字）で指す。
-//!   [`unpack`] で `static_codebook` の写し（[`StaticCodebook`]）に戻せる。
+//!   [`unpack`] で `static_codebook` のコピー（[`StaticCodebook`]）に戻せる。
 //! - 値はコンパイラが C の初期化子から作ったビットのまま（浮動小数は最短の 10 進で書き、同じビットに戻ることを
-//!   生成のときに有理数で確かめた）。テストが、Rust の値から作ったバイト列の SHA-256 を、生成の道具が C の値から
-//!   計算したものと照らし、さらに凍結した値とも照らす。
+//!   生成のときに有理数で確認した）。テストが、Rust の値から作ったバイト列の SHA-256 を、生成のツールが C の値から
+//!   計算したものと照合し、さらに凍結した値とも照合する。
 
 #![forbid(unsafe_code)]
 
@@ -52,8 +52,8 @@ mod tests {
             .collect()
     }
 
-    /// books.bin を凍結する：生成の道具が計算した値と、ここに書き写した値の両方と照らす。
-    /// 変わったら aoTuV の版か生成の道具を変えたということ（エンコーダの書くバイト列が変わるので、版を上げる）。
+    /// books.bin を凍結する：生成のツールが計算した値と、ここに書き写した値の両方と照合する。
+    /// 変わったら aoTuV のバージョンか生成のツールを変えたということ（エンコーダの書くバイト列が変わるので、バージョンを上げる）。
     #[test]
     fn books_bin_is_frozen() {
         let got = sha256_hex(BOOKS_BIN);
@@ -65,7 +65,7 @@ mod tests {
     }
 
     /// 生成したデータ（すべての static・SETUP_LIST・BOOKS）を凍結する。Rust の値から作ったバイト列が、gen.py が
-    /// C の値から作ったものと同じ（10 進の書き方・型の写し方で値が変わっていない）ことも確かめる。
+    /// C の値から作ったものと同じ（10 進の書き方・型のコピー方法で値が変わっていない）ことも確認する。
     #[test]
     fn data_is_frozen_and_matches_c() {
         let mut bytes = Vec::new();
@@ -139,7 +139,7 @@ mod tests {
     }
 
     /// floor1 のポストの位置は重ならない。だから `floor1_look` の `qsort`（安定でない）は、どの正しい並べ替えでも
-    /// 同じ順になる（Rust の安定な sort で写してよい）。
+    /// 同じ順になる（Rust の安定な sort でコピーしてよい）。
     #[test]
     fn floor_posts_are_distinct() {
         for (k, f) in FLOOR.iter().enumerate() {

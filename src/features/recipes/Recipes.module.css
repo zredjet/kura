@@ -1,5 +1,5 @@
 /*
- * レシピの保存のシート・レシピの画面・当てるシート・結果のシート・まとめて 1 つにするシート（M14 段 7。design.md §3.9）。
+ * レシピの保存のシート・レシピの画面・適用するシート・結果のシート・まとめて 1 つにするシート（M14 段 7。design.md §3.9）。
  * シートの見出し・欄・注記は Editor.module.css のシートと同じ大きさ・色（2xl bold・xs semibold tertiary・sm tertiary）。
  */
 
@@ -261,7 +261,7 @@
   min-width: 0;
 }
 
-/* 確かめ・結果の群 */
+/* 確認・結果の群 */
 .counts {
   margin: 0;
   font-size: var(--text-lg);

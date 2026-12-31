@@ -34,8 +34,8 @@ pub fn open(env: &EditorEnv<'_>, req: &OpenRequest) -> Result<Opened, EditorErro
 }
 
 /// レシピ `recipe` の見本のモードで、アイテム `req.item_id` を開く（M14 段 7。docs/editing.md §4.3「見本で編集」）：アイテムの
-/// 元（版 0 の空の文書）にレシピを継ぎ足した文書で開き、下書きは置かず・開かず（`req.from_draft` は見ない）、保存は断る。
-/// N → 1 のレシピ・今の Kura で当てられないレシピは Invalid。前の保存が終わっていないアイテムは開かない（SavePending）。
+/// 元（バージョン 0 の空の文書）にレシピを末尾に連結した文書で開き、下書きは置かず・開かず（`req.from_draft` は見ない）、保存は拒否する。
+/// N → 1 のレシピ・今の Kura で適用できないレシピは Invalid。前の保存が終わっていないアイテムは開かない（SavePending）。
 pub fn open_recipe(
     env: &EditorEnv<'_>,
     req: &OpenRequest,
@@ -80,7 +80,7 @@ fn open_inner(
         id: new_session_id.clone(),
         armed: true,
     };
-    // 前のエディタを閉じる（取り置き・キャッシュを外してから開く）
+    // 前のエディタを閉じる（予約枠・キャッシュを外してから開く）
     if let Some(old) = env.engine.take_editor(None) {
         old.shutdown();
     }
@@ -98,8 +98,8 @@ fn open_inner(
             issues: Vec::new(),
         });
     }
-    // 同じアイテムの前の保存が終わっていなければ開かない（ADR-189）。開くと、その保存で古くなる土台の上で手を受け、下書きを
-    // 置き換えてしまう。セッションを作らないので手は Rust に届かない（下書きは残り、終わったあとに開き直すと付け替わっている）
+    // 同じアイテムの前の保存が終わっていなければ開かない（ADR-189）。開くと、その保存で古くなる土台の上で編集操作を受け、下書きを
+    // 置き換えてしまう。セッションを作らないので編集操作は Rust に届かない（下書きは残り、終わったあとに開き直すと付け替わっている）
     if let Some(job) = db.read(|c| pending_save(c, item_id))? {
         return Err(EditorError::SavePending { job });
     }
@@ -164,7 +164,7 @@ fn open_inner(
     let layout = env.library.layout();
     let original_path = layout.content_path(&original.hash, &original.ext);
 
-    // 未編集（版 0・下書きなし・レシピなし）の PSD / 1 コマ Aseprite をレイヤー展開する（M22 段 3。初回 dirty = false）
+    // 未編集（バージョン 0・下書きなし・レシピなし）の PSD / 1 コマ Aseprite をレイヤー展開する（M22 段 3。初回 dirty = false）
     let mut layers_unfolded = false;
     let mut layer_import_warnings: Vec<LayerImportWarning> = Vec::new();
     if fresh_doc
@@ -209,8 +209,8 @@ fn open_inner(
         .find(|s| s.role == DocRole::Primary)
         .map(|slot| slot.decode.clone())
         .unwrap_or_default();
-    // 試聴の置き場が持つ作業用のファイルは、同じ元（エディタと同じ鍵）なら開き終えるまで握って使い回す。違う元のものは
-    // 握らず、置き場を空にして手放す（開く間にディスクを二重に使わない。M13 段 4B・その検証の直し）
+    // 試聴のストアが持つ作業用のファイルは、同じ元（エディタと同じキー）なら開き終えるまで保持して使い回す。違う元のものは
+    // 保持せず、ストアを空にして手放す（開く間にディスクを二重に使わない。M13 段 4B・その検証後の修正）
     let _pcm_work = (head.kind == MediaKind::Audio)
         .then(|| env.engine.pcm_cache().work())
         .flatten()
@@ -222,7 +222,7 @@ fn open_inner(
             ))
         });
     if head.kind == MediaKind::Audio {
-        // M11 の試聴の置き場が丸ごと読んだ値とその予算を返す（エディタと二重に持たない）
+        // M11 の試聴のストアが丸ごと読んだ値とその予算を返す（エディタと二重に持たない）
         env.engine.pcm_cache().clear();
     }
     let options_digest = anchors::options_digest(&opts)?;
@@ -312,7 +312,7 @@ fn open_inner(
         _ => None,
     };
 
-    // ここからは閉じる・ほかを開く・開く途中の中止（`cancel_open`）で止まる（エディタを置き場に入れてから読む）
+    // ここからは閉じる・ほかを開く・開く途中の中止（`cancel_open`）で止まる（エディタをストアに入れてから読む）
     let codecs = env.engine.codecs();
     let editor = Arc::new(Editor {
         id: new_session_id,
@@ -348,9 +348,9 @@ fn open_inner(
     });
     sam2_reg_guard.armed = false;
     env.engine.install_editor(editor.clone());
-    // 置いたあとに確かめ直す（上の確かめと置くまでの間に、このアイテムを含む一括が積まれたら開かない。一括を積む口は置き場の
-    // 錠を持ったまま開いているアイテムを読んで行を入れるので、置く前に積んだ一括はここで見え、置いたあとに積む一括は Open で
-    // 飛ばす。M14 段 4 の検証の直し）
+    // 置いたあとに再確認する（上の確認と置くまでの間に、このアイテムを含む一括が投入されたら開かない。一括をキューに追加する API はストアの
+    // ロックを持ったまま開いているアイテムを読んで行を入れるので、置く前に投入した一括はここで見え、置いたあとに投入する一括は Open で
+    // スキップする。M14 段 4 の検証後の修正）
     let pending = db
         .read(|c| pending_save(c, item_id))
         .map_err(EditorError::from)
@@ -437,7 +437,7 @@ struct OpenParts {
     source: Digest,
     format: &'static str,
     opts: kura_engine::doc::DecodeOptions,
-    /// 読み方の設定のダイジェスト（`anchors::options_digest`。保存に貸す入力の鍵）。
+    /// 読み方の設定のダイジェスト（`anchors::options_digest`。保存に貸す入力のキー）。
     options_digest: [u8; 32],
     anchor: Option<(anchors::Anchor, std::path::PathBuf)>,
     /// 文書内のユニークな主入力スロット一覧（M22 段 3）。
@@ -450,11 +450,11 @@ struct OpenParts {
     fresh_image_doc: bool,
     /// 音声のアイテム。
     audio: bool,
-    /// 元の中身の事実の行の読み取りの記録（音声だけ）。
+    /// 元の内容の事実の行の読み取りの記録（音声だけ）。
     facts: Option<audio::source::FactsStamp>,
-    /// ライブラリの解析の波形の段のファイル（音声だけ）。
+    /// ライブラリの解析の波形のレベルのファイル（音声だけ）。
     peaks_path: Option<std::path::PathBuf>,
-    /// 作業用の PCM の置き場（音声だけ。直接読めない形式の長い音声を作業用のファイルから開く）。
+    /// 作業用の PCM のストア（音声だけ。直接読めない形式の長い音声を作業用のファイルから開く）。
     work_pcm: Option<Arc<crate::edit::work_pcm::WorkPcmStore>>,
     /// 既存の文書（保存版・下書き）に含まれる固定の素材（M20 段 7）。
     fixed_inputs: Vec<OpenFixedPart>,
@@ -506,7 +506,7 @@ fn build_bound_records(
 ///   元の見本リテラル記録を返す（一括実行と 1 ビット一致）。
 /// - 見本依存の `BindError`（`Missing` / `Moved` / `OutOfRange` / `NoLength` / `NotAudio`）で
 ///   失敗した場合は、エラーにせず解決可能なバインディングのサブセットのみを選択的に適用し、
-///   見本に当てられない項目だけは元の見本リテラル既定値のまま残す。
+///   見本に適用できない項目だけは元の見本リテラル既定値のまま残す。
 fn resolve_sample_bindings(
     engine: &kura_engine::Engine,
     composed: &Graph,
@@ -827,7 +827,7 @@ fn finish_open(
             script: None,
         }
     });
-    // 開く文書が参照している ML 固定素材を `State` 錠取得前にピン保護する（ロック順: ingest_guard → BlobPin → Db）。
+    // 開く文書が参照している ML 固定素材を `State` ロック取得前にピン保護する（ロック順: ingest_guard → BlobPin → Db）。
     // `ml_pins` を `guard` より前に宣言し、早期 Err リターン時も必ず `guard` が先に drop される順序を保つ（M26 段 3）。
     let mut ml_pins: BTreeMap<[u8; 32], crate::library::BlobPin> = BTreeMap::new();
     if !parts.fixed_inputs.is_empty() {
@@ -847,7 +847,7 @@ fn finish_open(
         }
     }
     let had_ml_activity = !ml_pins.is_empty();
-    // 閉じる・ほかを開くのと競らないよう、錠の中で中止を確かめてから取り置き・確保を立てる
+    // 閉じる・ほかを開くのと競らないよう、ロックの中で中止を確認してから予約枠・確保を立てる
     let mut guard = editor.lock_state();
     if editor.cancel.canceled() {
         return Err(EditorError::Canceled);
@@ -864,7 +864,7 @@ fn finish_open(
     editor
         .reservation
         .hold(budget, &editor.id, reserved)
-        .map_err(|e| EditorError::from_engine("取り置きを立てられません", e))?;
+        .map_err(|e| EditorError::from_engine("予約枠を確保できません", e))?;
     let lease = match runtime.open_cache(&mut cache, reserved) {
         Ok(lease) => lease,
         Err(e) => {
@@ -924,7 +924,7 @@ fn finish_open(
     };
     if let (Some(a), Some(input)) = (&st.audio, st.inputs.get(&InputId(0))) {
         editor.lock_published().input = Some((input.value.clone(), a.input.decoder.clone()));
-        // 土台は最初の世代（下書きから開いて手があれば、直し終えるまでの仮の段）
+        // 土台は最初の世代（下書きから開いて編集操作があれば、修正し終えるまでの仮の段）
         if let Some((generation, base)) = a.peaks.shown() {
             editor.publish_peaks(generation, base);
         }
@@ -960,7 +960,7 @@ fn finish_open(
 }
 
 /// 開いた音声の入力を保存に貸す（M13 段 4C。`EngineServices::lend_input`。貸す形と貸すものは `audio::source::lent_input`）。
-/// `finish_open` が状態の錠の中で、中止を確かめたあとに呼ぶ（閉じるのが引き上げるのは錠を取ったあとなので、貸し残さない）。
+/// `finish_open` が状態のロックの中で、中止を確認したあとに呼ぶ（閉じるのが引き上げるのはロックを取ったあとなので、貸し残さない）。
 fn lend_audio_input(editor: &Editor, parts: &OpenParts, st: &State) {
     let (Some(a), Some(input)) = (&st.audio, st.inputs.get(&InputId(0))) else {
         return;
@@ -980,8 +980,8 @@ fn lend_audio_input(editor: &Editor, parts: &OpenParts, st: &State) {
     }
 }
 
-/// 波形の段の土台（ライブラリの解析の段）：頭が元（版 0）・入力の記録の値のダイジェストが事実の行と同じ・出力に量子化が
-/// ない、をすべて満たせば、段のファイル（長い音声は粗い段だけのことがある。`audio::peaks::read_base`）と、空の文書から
+/// 波形のレベルの土台（ライブラリの解析の段）：ヘッドが元（バージョン 0）・入力の記録の値のダイジェストが事実の行と同じ・出力に量子化が
+/// ない、をすべて満たせば、レベルのファイル（長い音声は粗いレベルだけのことがある。`audio::peaks::read_base`）と、空の文書から
 /// 今の文書までに変わった区間（`Engine::delta`）。ほかは None。
 fn audio_base(
     editor: &Editor,
@@ -1020,17 +1020,17 @@ struct ReadInput {
     warnings: Vec<String>,
 }
 
-/// 元を読む：音声は遅延の源で開けるならそれ（[`audio::source::open_lazy`]）、アンカーのない長い音声は作業用のファイル
-/// （[`read_work`]）、ほかは今の道（丸ごと読む。`source::read`）。アンカーのない短い音声は、境の判定で段ごとに確保して読んだ
-/// 形を今の道に渡して読み直さない（段 7）。音声は今の道が、試す読み方の形（アンカーの見出し・確保して読んだ元の形）で
-/// 丸ごと読む上限を確かめる（アンカーが遅延で使えなかった長い音声は TooLarge。元の形を先に読まない）。
+/// 元を読む：音声は遅延のソースで開けるならそれ（[`audio::source::open_lazy`]）、アンカーのない長い音声は作業用のファイル
+/// （[`read_work`]）、ほかは今の経路（丸ごと読む。`source::read`）。アンカーのない短い音声は、境の判定で段ごとに確保して読んだ
+/// 形を今の経路に渡して読み直さない（段 7）。音声は今の経路が、試す読み方の形（アンカーの見出し・確保して読んだ元の形）で
+/// 丸ごと読む上限を確認する（アンカーが遅延で使えなかった長い音声は TooLarge。元の形を先に読まない）。
 fn read_input(
     editor: &Editor,
     parts: &OpenParts,
     limits: &kura_engine::Limits,
 ) -> Result<ReadInput, EditorError> {
     let runtime = &editor.runtime;
-    // 確保の中で読んだ元の形（あれば今の道で読み直さない）
+    // 確保の中で読んだ元の形（あれば今の経路で読み直さない）
     let mut known: Option<Shape> = None;
     if parts.audio {
         let lazy = runtime.preview(|_| {
@@ -1055,7 +1055,7 @@ fn read_input(
                 warnings: Vec::new(),
             });
         }
-        // アンカーのないものは作業用のファイルの道を試す。短い（か音声でない）なら、段ごとに確保して読んだ形を今の道に渡す
+        // アンカーのないものは作業用のファイルの経路を試す。短い（か音声でない）なら、段ごとに確保して読んだ形を今の経路に渡す
         if parts.anchor.is_none()
             && let Some(store) = &parts.work_pcm
         {
@@ -1087,7 +1087,7 @@ fn read_input(
     })?;
     if parts.audio != matches!(read.value, kura_engine::Value::Audio(_)) {
         return Err(EditorError::Invalid {
-            message: "アイテムの種類と元の中身（音声か）が合いません".into(),
+            message: "アイテムの種類と元の内容（音声か）が合いません".into(),
             issues: Vec::new(),
         });
     }
@@ -1114,12 +1114,12 @@ fn read_input(
 enum WorkRead {
     /// 作業用のファイルから遅延で開いた。
     Opened(Box<audio::source::OpenedAudio>),
-    /// 短い（値が境以下）か音声でない：段ごとに確保して読んだ形（呼び手が今の道に渡して丸ごと読む。読み直さない）。
+    /// 短い（値が境以下）か音声でない：段ごとに確保して読んだ形（呼び出し側が今の経路に渡して丸ごと読む。読み直さない）。
     Short(Shape),
 }
 
-/// 直接読めない形式（アンカーなし）の音声：値が `work_threshold` を超えれば作業用のファイルにして遅延の源で開く（同じ鍵の
-/// ものがあれば使い回す）。短ければ、読んだ形（呼び手が丸ごと読む）。作る間の予算は対話の枠で待たずに確保し、閉じる・ほかを
+/// 直接読めない形式（アンカーなし）の音声：値が `work_threshold` を超えれば作業用のファイルにして遅延のソースで開く（同じキーの
+/// ものがあれば使い回す）。短ければ、読んだ形（呼び出し側が丸ごと読む）。作る間の予算は対話の枠で待たずに確保し、閉じる・ほかを
 /// 開くと止まる（`editor.cancel`）。
 fn read_work(
     editor: &Editor,
@@ -1148,7 +1148,7 @@ fn read_work(
         None => {
             let (shape, stage) = audio::source::read_shape_staged(&cx, None)?
                 .map_err(|e| EditorError::from_engine("元の大きさを読めません", e))?;
-            // 短い・音声でない（種類が合わない）ものは今の道へ（丸ごと読み、種類は読んだ値で確かめる。形は読み直さない）
+            // 短い・音声でない（種類が合わない）ものは今の経路へ（丸ごと読み、種類は読んだ値で確認する。形は読み直さない）
             if !matches!(shape, Shape::Audio { .. })
                 || shape.value_bytes() <= audio::source::work_threshold(total)
             {

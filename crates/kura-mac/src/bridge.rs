@@ -1,13 +1,13 @@
-//! Swift の Platform のコーデック（ImageIO・AudioToolbox）の C の口。Platform のコーデックの `unsafe` はここだけに置き、外へは
+//! Swift の Platform のコーデック（ImageIO・AudioToolbox）の C API。Platform のコーデックの `unsafe` はここだけに置き、外へは
 //! 安全な型（[`SwiftImage`]・[`SwiftAudio`]・[`SwiftAac`]）を出す。正本は `swift/Sources/KuraMacC/include/kura_mac_ffi.h`
-//! （関数のプロトタイプ・構造体・番号。変えたら KURA_FFI_ABI・[`ABI`] を上げ、下の extern の宣言と `abi.rs` を同じに直す）。
-//! 下の extern の宣言は、`abi.rs` のテストがヘッダのプロトタイプと文字列で照らす（Swift の定義とヘッダは
-//! `Codec/FfiCheck.swift` がコンパイル時に照らす）。
+//! （関数のプロトタイプ・構造体・番号。変えたら KURA_FFI_ABI・[`ABI`] を上げ、下の extern の宣言と `abi.rs` を同じに変換する）。
+//! 下の extern の宣言は、`abi.rs` のテストがヘッダのプロトタイプと文字列で照合する（Swift の定義とヘッダは
+//! `Codec/FfiCheck.swift` がコンパイル時に照合する）。
 //!
 //! - 長さ・位置は `i64`（C の `int64_t`・Swift の `Int64`）。`usize` ↔ `UInt` は使わない（Swift の `Int(UInt)` は範囲の外で
 //!   trap する）。
 //! - 画素・PCM・ICC・出力は Rust が確保した領域のポインタと長さを渡し、Swift は呼び出しのあいだだけ書く。入力のバイト列も
-//!   呼び出しのあいだだけ読む（画像は Swift が CFData に写す）。例外：音声の読み取りの入力のバイト列は、Swift がコピーせずに
+//!   呼び出しのあいだだけ読む（画像は Swift が CFData にコピーする）。例外：音声の読み取りの入力のバイト列は、Swift がコピーせずに
 //!   ハンドルの寿命のあいだ読む（`kura_aud_read` の中の AudioFile の読みのコールバック）。Rust は close まで落とさない。
 //! - ハンドル（Swift の `Unmanaged.passRetained`）は `Drop` で 1 度だけ閉じる。音声の読み取りは、ハンドルを閉じてから入力の
 //!   バイト列を落とす（構造体の項目は `Drop::drop` のあとに落ちる）。画像の展開のスレッドを見捨てたときは閉じない
@@ -288,7 +288,7 @@ impl ErrBuf {
         }
     }
 
-    /// 開く関数の結果（NULL なら状態の番号と文言で失敗。NULL で成功の番号は Swift の約束違反）。
+    /// 開く関数の結果（NULL なら状態の番号と文言で失敗。NULL で成功の番号は Swift の規約違反）。
     fn opened(&self, handle: *mut c_void, status: i32) -> Result<NonNull<c_void>, BackendError> {
         match NonNull::new(handle) {
             Some(h) => Ok(h),
@@ -319,14 +319,14 @@ extern "C" fn cancel_trampoline(ctx: *mut c_void) -> bool {
     catch_unwind(AssertUnwindSafe(|| mon.canceled())).unwrap_or(true)
 }
 
-/// 中止のコールバックの文脈（`&&dyn Monitor`）を作って `f` に渡す。
+/// 中止のコールバックのコンテキスト（`&&dyn Monitor`）を作って `f` に渡す。
 fn with_monitor<T>(mon: &dyn Monitor, f: impl FnOnce(*mut c_void) -> T) -> T {
     let mon_ref: &dyn Monitor = mon;
     let ctx = std::ptr::from_ref(&mon_ref).cast_mut().cast::<c_void>();
     f(ctx)
 }
 
-/// ABI の版（Swift の見え方）。
+/// ABI のバージョン（Swift の見え方）。
 pub(crate) fn abi() -> u32 {
     // SAFETY: 引数のない C 関数
     unsafe { kura_ffi_abi() }
@@ -341,12 +341,12 @@ pub(crate) fn swift_layout() -> Vec<i64> {
     out
 }
 
-/// ABI の版と構造体の形が Swift と合うか（合わなければ理由）。
+/// ABI のバージョンと構造体の形が Swift と合うか（合わなければ理由）。
 pub(crate) fn check_abi() -> Result<(), String> {
     let swift = abi();
     if swift != ABI {
         return Err(format!(
-            "Swift の ABI の版 {swift} が Rust の {ABI} と違います"
+            "Swift の ABI のバージョン {swift} が Rust の {ABI} と違います"
         ));
     }
     let (s, r) = (swift_layout(), rust_layout());
@@ -400,7 +400,7 @@ pub(crate) struct SwiftImage {
 }
 
 // SAFETY: ハンドル（Swift の ImageDecodeHandle：CFData・CGImageSource・CGImage・vImageConverter）はスレッドに縛られず、
-// どのスレッドから使っても閉じてもよい。約束は「1 つのハンドルを同時に 2 つのスレッドから使わない」だけで、SwiftImage を
+// どのスレッドから使っても閉じてもよい。規約は「1 つのハンドルを同時に 2 つのスレッドから使わない」だけで、SwiftImage を
 // 動かす（所有を渡す）か `&mut self` で使う限り同時には使われない（`&self` で読むのは Rust の側の info だけ）
 unsafe impl Send for SwiftImage {}
 
@@ -412,13 +412,13 @@ impl Drop for SwiftImage {
 }
 
 impl SwiftImage {
-    /// 開く（展開しない）。`utis` は扱う UTI（カンマ区切り）。入力は Swift が写すので、呼び出しのあとは要らない。
+    /// 開く（展開しない）。`utis` は扱う UTI（カンマ区切り）。入力は Swift がコピーするので、呼び出しのあとは要らない。
     pub(crate) fn open(bytes: &[u8], utis: &CStr) -> Result<Self, BackendError> {
         let len = len_i64(bytes.len())?;
         let mut info = ImageInfoC::default();
         let mut status = 0i32;
         let mut err = ErrBuf::new();
-        // SAFETY: bytes は len バイト読める（Swift は CFData に写す）。utis は NUL 終端。info・status は書ける。
+        // SAFETY: bytes は len バイト読める（Swift は CFData にコピーする）。utis は NUL 終端。info・status は書ける。
         // err は err.cap() バイト書ける
         let handle = unsafe {
             kura_img_open(
@@ -477,7 +477,7 @@ impl SwiftImage {
         let len = len_i64(out.len())?;
         let stride = len_i64(row_bytes)?;
         let mut err = ErrBuf::new();
-        // SAFETY: ハンドルは開いている。out は len バイト書ける（Swift は len = rows × row_bytes を確かめ、その範囲だけ書く）
+        // SAFETY: ハンドルは開いている。out は len バイト書ける（Swift は len = rows × row_bytes を確認し、その範囲だけ書く）
         let status = unsafe {
             kura_img_read_rows(
                 self.handle.as_ptr(),
@@ -493,11 +493,11 @@ impl SwiftImage {
         err.check(status)
     }
 
-    /// ICC を `out`（icc_len バイトちょうど）に写させる。
+    /// ICC を `out`（icc_len バイトちょうど）にコピーさせる。
     pub(crate) fn copy_icc(&mut self, out: &mut [u8]) -> Result<(), BackendError> {
         let len = len_i64(out.len())?;
         let mut err = ErrBuf::new();
-        // SAFETY: ハンドルは開いている。out は len バイト書ける（Swift は len が ICC の長さと同じときだけ写す）
+        // SAFETY: ハンドルは開いている。out は len バイト書ける（Swift は len が ICC の長さと同じときだけコピーする）
         let status = unsafe {
             kura_img_copy_icc(
                 self.handle.as_ptr(),
@@ -514,7 +514,7 @@ impl SwiftImage {
 /// 開いた音声（AudioToolbox）。
 pub(crate) struct SwiftAudio {
     handle: NonNull<c_void>,
-    /// Swift がコピーせずにハンドルの寿命のあいだ読む入力（C の口の約束の例外。ハンドルを閉じてから落とす）。
+    /// Swift がコピーせずにハンドルの寿命のあいだ読む入力（C API の規約の例外。ハンドルを閉じてから落とす）。
     _bytes: Arc<Vec<u8>>,
     info: AudioInfoC,
 }
@@ -527,7 +527,7 @@ impl Drop for SwiftAudio {
 }
 
 impl SwiftAudio {
-    /// 開く。`hint` は AudioFile の種類の手掛かり（ADTS だけ。ほかは 0）、`allowed` は読む中身の FourCC、`masks` は
+    /// 開く。`hint` は AudioFile の種類の手掛かり（ADTS だけ。ほかは 0）、`allowed` は読む内容の FourCC、`masks` は
     /// チャンネルの数（1〜）ごとの既定の並び（3 チャンネル以上はファイルの配置がこれと同じときだけ読む）。
     pub(crate) fn open(
         bytes: Arc<Vec<u8>>,
@@ -682,11 +682,11 @@ impl SwiftAac {
             .map_err(|_| BackendError::Invalid(format!("出力の長さが負です（{len}）")))
     }
 
-    /// 出力を `out`（finish が返した長さちょうど）に写させる。
+    /// 出力を `out`（finish が返した長さちょうど）にコピーさせる。
     pub(crate) fn copy(&mut self, out: &mut [u8]) -> Result<(), BackendError> {
         let len = len_i64(out.len())?;
         let mut err = ErrBuf::new();
-        // SAFETY: ハンドルは開いている。out は len バイト書ける（Swift は len が出力の長さと同じときだけ写す）
+        // SAFETY: ハンドルは開いている。out は len バイト書ける（Swift は len が出力の長さと同じときだけコピーする）
         let status = unsafe {
             kura_aac_copy(
                 self.handle.as_ptr(),
@@ -887,7 +887,7 @@ pub(crate) fn ml_compile_model(
     err.check(status)
 }
 
-/// `AtomicBool` ベースの中止確認トランポリン（パニックは中止扱いで握りつぶし FFI 越境を防ぐ）。
+/// `AtomicBool` ベースの中止確認トランポリン（パニックは中止扱いで保持つぶし FFI 越境を防ぐ）。
 extern "C" fn cancel_atomic_trampoline(ctx: *mut c_void) -> bool {
     if ctx.is_null() {
         return false;
@@ -1280,7 +1280,7 @@ mod tests {
     use crate::codec::caps::{AAC, LPCM, MacCaps};
     use crate::codec::testutil::{engine_fixture, exclusive, noise, png_bytes, shared, stats};
 
-    /// ABI の版と、構造体の大きさ・各項目の位置が Swift と Rust で同じ（ヘッダの _Static_assert の大きさとも）。
+    /// ABI のバージョンと、構造体の大きさ・各項目の位置が Swift と Rust で同じ（ヘッダの _Static_assert の大きさとも）。
     #[test]
     fn abi_and_layout_match_swift() {
         let _g = shared();
@@ -1292,7 +1292,7 @@ mod tests {
         check_abi().unwrap();
     }
 
-    /// 中止のコールバック：Swift から呼ぶと Monitor の答えが返る。Monitor の panic は中止として受け止める（abort しない）。
+    /// 中止のコールバック：Swift から呼ぶと Monitor の結果が返る。Monitor の panic は中止として受け止める（abort しない）。
     #[test]
     fn cancel_callback_round_trips() {
         let _g = shared();
@@ -1307,7 +1307,7 @@ mod tests {
         assert_eq!(call_cancel(&Panics, 3), 3);
     }
 
-    /// 能力の JSON は読め、必要なもの（HEIC・AVIF の読み、AAC-LC の 48 kHz・ステレオ・256 kbps の書き、OS の版）がある。
+    /// 能力の JSON は読め、必要なもの（HEIC・AVIF の読み、AAC-LC の 48 kHz・ステレオ・256 kbps の書き、OS のバージョン）がある。
     #[test]
     fn caps_have_what_kura_needs() {
         let _g = shared();
@@ -1324,8 +1324,8 @@ mod tests {
         assert!(caps.aac_rates().contains(&44_100));
     }
 
-    /// すべての関数を 1 度ずつ、呼び方の誤り（範囲の外・長さの違い・順番の誤り）でも呼び、Swift が断る（落ちない）。
-    /// ハンドルはどの道でも閉じる。
+    /// すべての関数を 1 度ずつ、呼び方のエラー（範囲の外・長さの違い・順番のエラー）でも呼び、Swift が拒否する（落ちない）。
+    /// ハンドルはどの経路でも閉じる。
     #[test]
     fn every_function_rejects_misuse() {
         let _g = exclusive();

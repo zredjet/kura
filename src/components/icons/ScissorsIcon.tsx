@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from './Icon';
 
-/** 切り詰め（音声エディタの道具）：はさみ。 */
+/** 切り詰め（音声エディタのツール）：はさみ。 */
 export function ScissorsIcon(props: IconProps) {
   return (
     <Icon {...props}>

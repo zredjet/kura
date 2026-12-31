@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from './Icon';
 
-/** 消しゴム（画像エディタの道具）。 */
+/** 消しゴム（画像エディタのツール）。 */
 export function EraserIcon(props: IconProps) {
   return (
     <Icon {...props}>

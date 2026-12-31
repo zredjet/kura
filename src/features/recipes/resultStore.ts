@@ -30,7 +30,7 @@ async function load(job: number): Promise<void> {
     const result = await batchResult(job);
     if (mine !== opened) return;
     useResultStore.setState({ result, error: null });
-    // カプセルの写しもそろえる（古い写しで、シートの新しい結果を上書きしない）
+    // カプセルのコピーもそろえる（古いコピーで、シートの新しい結果を上書きしない）
     useBatchJobsStore.setState((s) => {
       const known = s.jobs[job];
       return known ? { jobs: { ...s.jobs, [job]: { ...known, result } } } : s;
@@ -54,7 +54,7 @@ export function closeResult(): void {
   useResultStore.setState({ job: null, result: null, error: null });
 }
 
-// カプセルが新しく読み直した結果に合わせる（開いている一括の写しが変わったときだけ。ほかの一括の進みでは替えない）
+// カプセルが新しく読み直した結果に合わせる（開いている一括のコピーが変わったときだけ。ほかの一括の進みでは替えない）
 useBatchJobsStore.subscribe((s, before) => {
   const { job } = useResultStore.getState();
   if (job === null) return;
@@ -64,7 +64,7 @@ useBatchJobsStore.subscribe((s, before) => {
   }
 });
 
-/** もう一度当てられる行（飛ばした・失敗した・中止した・待っている。1 件ずつの一括だけ）。 */
+/** もう一度適用できる行（スキップした・失敗した・中止した・待っている。1 件ずつの一括だけ）。 */
 export function retryItems(result: BatchResultDto): number[] {
   if (result.action.type !== 'overwrite' && result.action.type !== 'saveAs') return [];
   return result.groups
@@ -78,7 +78,7 @@ export function retryItems(result: BatchResultDto): number[] {
     .flatMap((g) => g.items);
 }
 
-/** ［もう一度…］：その一括の写しで、飛ばした・失敗したものに当てるシートを開く（同じ保存のしかたから始める）。 */
+/** ［もう一度…］：その一括のコピーで、スキップした・失敗したものに適用するシートを開く（同じ保存のしかたから始める）。 */
 export function retryBatch(result: BatchResultDto): void {
   const items = retryItems(result);
   if (items.length === 0) return;
@@ -90,7 +90,7 @@ export function retryBatch(result: BatchResultDto): void {
   });
 }
 
-/** ［元に戻す…］：確かめてから、元に戻す一括を積む。 */
+/** ［元に戻す…］：確認してから、元に戻す一括を投入する。 */
 export async function undoFromResult(result: BatchResultDto): Promise<void> {
   const t = ja.batch;
   const n = formatCount(result.undoAvailable);

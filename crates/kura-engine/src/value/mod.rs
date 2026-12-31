@@ -1,4 +1,4 @@
-//! 値（docs/editing.md §5）。操作の入出力。中身は Arc で共有し、書き換えるときだけ複製する。
+//! 値（docs/editing.md §5）。操作の入出力。内容は Arc で共有し、書き換えるときだけ複製する。
 
 pub mod audio;
 pub mod font;
@@ -154,7 +154,7 @@ impl Frames {
 
     /// 最初のフレーム（形式の代表）。
     pub fn first(&self) -> &Frame {
-        // new で空でないことを確かめている
+        // new で空でないことを確認している
         &self.frames[0]
     }
 }
@@ -218,7 +218,7 @@ impl Value {
         }
     }
 
-    /// 中身の実体（画像のタイル・音声のチャンネル・フォントバイト列・LUT）ごとの（番地, バイト数）を `out` に足す（キャッシュが共有を 1 度だけ
+    /// 内容の実体（画像のタイル・音声のチャンネル・フォントバイト列・LUT）ごとの（番地, バイト数）を `out` に足す（キャッシュが共有を 1 度だけ
     /// 数えるため。同じ実体が 2 度出ることがある）。番地は値に効かず、その実体を持つ値が生きている間だけ意味を持つ。
     pub(crate) fn chunks(&self, out: &mut Vec<(usize, u64)>) {
         match self {
@@ -234,7 +234,7 @@ impl Value {
         }
     }
 
-    /// すべての画素・標本が有効なら true（範囲の描画で作った、無効なタイル・チャンクのある値は false。段 10・M13）。
+    /// すべての画素・サンプルが有効なら true（範囲の描画で作った、無効なタイル・チャンクのある値は false。段 10・M13）。
     pub fn is_complete(&self) -> bool {
         match self {
             Self::Image(img) => img.px.is_complete(),
@@ -245,7 +245,7 @@ impl Value {
     }
 
     /// 無効なタイル・チャンク（範囲の描画で描かなかったもの）を読んだことがあれば true（範囲の描画が申告した依存の外を
-    /// 読んだ印）。
+    /// 読んだフラグ）。
     pub fn holes_read(&self) -> bool {
         match self {
             Self::Image(img) => img.px.holes_read(),
@@ -255,7 +255,7 @@ impl Value {
         }
     }
 
-    /// エンコードする前の中身のダイジェスト（docs/editing.md §8.6 の式。凍結する）。範囲の描画で作った値（無効なタイルの
+    /// エンコードする前の内容のダイジェスト（docs/editing.md §8.6 の式。凍結する）。範囲の描画で作った値（無効なタイルの
     /// ある値）のダイジェストは取らない（`Internal`。保存・照合に部分の値を使わない）。
     pub fn digest(&self) -> Result<Digest, EngineError> {
         if !self.is_complete() {
@@ -302,16 +302,16 @@ impl Value {
     }
 }
 
-/// 音声の値のダイジェスト（[`Value::digest`] の `kura-pcm-v1` の式そのもの。`Value::digest` は止めない確かめでこれを
-/// 呼ぶ）。標本を [`DIGEST_CHUNK`] 個ずつ足し、各チャンネルの各塊を足す前に `check` を呼ぶ。`check` が `Err` を返したら
-/// そこで止めてそのエラーを返す。長い音声のダイジェスト（ステレオ 3 時間で 2 秒ほど）の途中でも呼び手が中止を確かめる
-/// ための口で、`check` は値に効かない。`check` を呼ぶ数は Σ_チャンネル ceil(フレーム数 / [`DIGEST_CHUNK`])。
+/// 音声の値のダイジェスト（[`Value::digest`] の `kura-pcm-v1` の式そのもの。`Value::digest` は止めない確認でこれを
+/// 呼ぶ）。サンプルを [`DIGEST_CHUNK`] 個ずつ足し、各チャンネルの各チャンクを足す前に `check` を呼ぶ。`check` が `Err` を返したら
+/// そこで止めてそのエラーを返す。長い音声のダイジェスト（ステレオ 3 時間で 2 秒ほど）の途中でも呼び出し側が中止を確認する
+/// ための API で、`check` は値に効かない。`check` を呼ぶ数は Σ_チャンネル ceil(フレーム数 / [`DIGEST_CHUNK`])。
 pub(crate) fn audio_digest(
     a: &Audio,
     check: &mut dyn FnMut() -> Result<(), EngineError>,
 ) -> Result<Digest, EngineError> {
     // チャンネルの順に、各チャンネルのチャンクを番号の順にたどって流す（`audio::stream::PcmDigest`。式は同じ）。チャンクの
-    // 区切りは DIGEST_CHUNK の倍数なので、まとめる塊の区切りと確かめを呼ぶ位置・数は、チャンネルを 1 本の列として
+    // 区切りは DIGEST_CHUNK の倍数なので、まとめるチャンクの区切りと確認を呼ぶ位置・数は、チャンネルを 1 本の列として
     // DIGEST_CHUNK ずつ区切ったものと同じ
     let mut d = crate::audio::stream::PcmDigest::new(a.rate(), a.channels(), a.frames() as u64);
     for ch in 0..a.channels() {
@@ -323,7 +323,7 @@ pub(crate) fn audio_digest(
     d.finish(&a.meta)
 }
 
-/// 音声のダイジェストで標本をまとめて足す数（速さと、[`audio_digest`] が確かめを呼ぶ間隔のためだけ。値に効かない）。
+/// 音声のダイジェストでサンプルをまとめて足す数（速さと、[`audio_digest`] が確認を呼ぶ間隔のためだけ。値に効かない）。
 pub(crate) const DIGEST_CHUNK: usize = 16 * 1024;
 
 /// 画像のメタデータをダイジェストに足す：正規の JSON ‖ ICC ‖ 拡張。
@@ -431,7 +431,7 @@ mod tests {
         );
     }
 
-    /// 音声のダイジェストの式（docs/editing.md §8.6）：標本を 1 つずつ足したものと同じ（まとめる区切りをまたぐ長さで）。
+    /// 音声のダイジェストの式（docs/editing.md §8.6）：サンプルを 1 つずつ足したものと同じ（まとめる区切りをまたぐ長さで）。
     #[test]
     fn audio_digest_formula_is_frozen() {
         let planes: Vec<Vec<f32>> = (0..2)
@@ -469,8 +469,8 @@ mod tests {
         assert_eq!(Value::Audio(Arc::new(a)).digest().unwrap(), h.finish());
     }
 
-    /// 確かめを呼ぶ口（[`audio_digest`]）：値は [`Value::digest`] と同じ（確かめは値に効かない）。確かめはチャンネルごとに
-    /// 塊（[`DIGEST_CHUNK`] 個）の数だけ呼ばれ、`Err` を返すとそこで止まってそのエラーを返す（残りの塊は読まない）。
+    /// 確認を呼ぶ API（[`audio_digest`]）：値は [`Value::digest`] と同じ（確認は値に効かない）。確認はチャンネルごとに
+    /// チャンク（[`DIGEST_CHUNK`] 個）の数だけ呼ばれ、`Err` を返すとそこで止まってそのエラーを返す（残りのチャンクは読まない）。
     #[test]
     fn audio_digest_checks_between_chunks_without_changing_the_value() {
         for (channels, frames) in [
@@ -495,7 +495,7 @@ mod tests {
                 channels * frames.div_ceil(DIGEST_CHUNK),
                 "{channels} ch・{frames}"
             );
-            // 途中（最後の塊の前）で Err を返すと、そこで止まる
+            // 途中（最後のチャンクの前）で Err を返すと、そこで止まる
             if calls >= 2 {
                 let mut n = 0usize;
                 let r = audio_digest(&a, &mut || {

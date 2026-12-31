@@ -103,7 +103,7 @@ describe('handleLibraryKey（L：ループを試聴。M11）', () => {
     );
   });
 
-  it('選んでいるものとその種類を試聴の口に渡す（扱ったら true）', () => {
+  it('選んでいるものとその種類を試聴の API に渡す（扱ったら true）', () => {
     expect(press({ key: 'l', code: 'KeyL' })).toBe(true);
     expect(toggle).toHaveBeenCalledWith(20, 'audio');
     // ⇧ を押していても大文字でも同じ
@@ -112,14 +112,14 @@ describe('handleLibraryKey（L：ループを試聴。M11）', () => {
     expect(toggle).toHaveBeenLastCalledWith(10, 'image');
   });
 
-  it('何も選んでいなくても渡す（試聴していれば止める）。口が扱わなければ false', () => {
+  it('何も選んでいなくても渡す（試聴していれば止める）。関数が扱わなければ false', () => {
     useViewStore.setState({ selection: EMPTY_SELECTION });
     toggle.mockReturnValue(false);
     expect(press({ key: 'l', code: 'KeyL' })).toBe(false);
     expect(toggle).toHaveBeenCalledWith(null, undefined);
   });
 
-  it('⌘L・⌃L・⌥L と、文字を入力している所では受けない', () => {
+  it('⌘L・⌃L・⌥L と、文字を入力している箇所では受けない', () => {
     expect(press({ key: 'l', code: 'KeyL', metaKey: true })).toBe(false);
     expect(press({ key: 'l', code: 'KeyL', ctrlKey: true })).toBe(false);
     expect(press({ key: '¬', code: 'KeyL', altKey: true })).toBe(false);
@@ -204,7 +204,7 @@ describe('handleLibraryKey（⌘E：編集…。M12）', () => {
   });
 });
 
-// ⌘⇧E：書き出す…（M9）。ゴミ箱の中では出さない（M15 段 3 の検証の直し。項目のメニューと同じ）
+// ⌘⇧E：書き出す…（M9）。ゴミ箱の中では出さない（M15 段 3 の検証後の修正。項目のメニューと同じ）
 describe('handleLibraryKey（⌘⇧E：書き出す…）', () => {
   const exporting = vi.mocked(exportEntries);
 
@@ -281,7 +281,7 @@ describe('handleLibraryKey（クイックルックのシーク）', () => {
     expect(toggle).not.toHaveBeenCalled();
   });
 
-  it('メニューが送った L は今どおり試聴の口へ（シークしない）', () => {
+  it('メニューが送った L は今どおり試聴の API へ（シークしない）', () => {
     const e = new KeyboardEvent('keydown', { key: 'l', code: 'KeyL', cancelable: true });
     markReplayed(e);
     expect(handleLibraryKey(e)).toBe(true);
@@ -289,7 +289,7 @@ describe('handleLibraryKey（クイックルックのシーク）', () => {
     expect(target.seek).not.toHaveBeenCalled();
   });
 
-  it('動画・音声を出していなければ（当て先がない）今どおり', () => {
+  it('動画・音声を出していなければ（操作対象がない）今どおり', () => {
     unregister?.();
     expect(press({ key: ',', code: 'Comma' })).toBe(false);
     expect(press({ key: 'l', code: 'KeyL' })).toBe(true);
@@ -375,7 +375,7 @@ describe('⌘A / selectAllEntries の一覧以外画面ガード（M27 段 3 回
     });
   });
 
-  it('スターター集・タグ・レシピ等の表示中は ⌘A と selectAllEntries が裏の一覧を全選択しない', () => {
+  it('スターター集・タグ・レシピ等の表示中は ⌘A と selectAllEntries がバックグラウンドの一覧を全選択しない', () => {
     const blockedViews = [
       { starterRecipes: true },
       { tags: true },

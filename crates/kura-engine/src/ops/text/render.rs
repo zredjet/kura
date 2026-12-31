@@ -996,7 +996,7 @@ fn wrap_paragraph(
             if next_max - next_min > box_extent {
                 // 折り返し位置を決定
                 if is_soft_space(clusters[idx].base) {
-                    // 溢れたのが空白自身なら空白までを現在行へ消費して次行の頭を綺麗にする
+                    // 溢れたのが空白自身なら空白までを現在行へ消費して次行の先頭を綺麗にする
                     let vis_end = idx;
                     lines.push(LogicalLine {
                         start: line_start,
@@ -1212,7 +1212,7 @@ fn shape_vertical_column(
     }
 }
 
-/// `skrifa::outline::OutlinePen` を `tiny_skia::PathBuilder` へ写すアダプタ（Y 上向き→Y 下向き変換＋縦書き 90° 回転対応）。
+/// `skrifa::outline::OutlinePen` を `tiny_skia::PathBuilder` へコピーするアダプタ（Y 上向き→Y 下向き変換＋縦書き 90° 回転対応）。
 struct SkiaPen<'a> {
     pb: &'a mut PathBuilder,
     origin_x: f32,
@@ -1662,7 +1662,7 @@ fn build_text_layout(
     let out_w = scale_len(full_w, p.scale_level);
     let out_h = scale_len(full_h, p.scale_level);
 
-    // E9 数学的保証：等倍・縮小段とも推論上界を超えていれば Limit で安全拒否する（段 0 と段 k の対称性維持）
+    // E9 数学的保証：等倍・縮小段とも推論上界を超えていれば Limit で安全拒否する（レベル 0 と段 k の対称性維持）
     let (bw0, bh0) = text_infer_full_bounds(p, limits);
     let bound_w = level_size(bw0, p.scale_level);
     let bound_h = level_size(bh0, p.scale_level);

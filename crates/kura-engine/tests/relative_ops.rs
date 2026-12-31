@@ -3,8 +3,8 @@
 //! - `image.pad`・`image.fit_canvas` は、入力の形から計算した矩形の `image.canvas` と、値・メタデータ・警告・推論した形が
 //!   ビット単位で同じ（例のすべてと、ChaCha8 のランダムな大きさ・形式（Indexed8 を含む）・余白・比・9 点・長さの種類）。
 //! - `meta.anchor_pivot` は、計算した点の `meta.set_pivot` と同じ。
-//! - 余白 m と −m を続けると元の画素に戻る、9 点の位置は床の規則、`allowCrop` がなければ縮む大きさは断る、メタデータは
-//!   平行移動で写り、はみ出たものは警告で落ちる、0・上限を超える・あふれる大きさは断る。
+//! - 余白 m と −m を続けると元の画素に戻る、9 点の位置は床の規則、`allowCrop` がなければ縮む大きさは拒否する、メタデータは
+//!   平行移動で写り、はみ出たものは警告で落ちる、0・上限を超える・あふれる大きさは拒否する。
 //!
 //! 矩形と点は、このファイルの中で操作の実装とは別に書いた式（参照の式）で求める。
 
@@ -155,12 +155,12 @@ fn run(engine: &Engine, op: &str, params: J, input: &Value) -> Result<(Shape, Re
     Ok((shape, out))
 }
 
-/// 推論で断られた指摘（通れば None）。
+/// 推論で拒否された指摘（通れば None）。
 fn compile_issues(engine: &Engine, g: &Graph, input: &Value) -> Option<Issues> {
     engine.compile(g, &shapes(input)).err()
 }
 
-/// 2 つの結果が、推論した形・値・ダイジェスト・警告まで同じ（どちらも誤りなら同じ文言）。
+/// 2 つの結果が、推論した形・値・ダイジェスト・警告まで同じ（どちらもエラーなら同じ文言）。
 fn assert_same(
     what: &str,
     a: Result<(Shape, Rendered), String>,
@@ -176,7 +176,7 @@ fn assert_same(
             assert_eq!(ra.outputs[0].value, rb.outputs[0].value, "{what}：値");
             assert_eq!(ra.warnings, rb.warnings, "{what}：警告");
         }
-        (Err(a), Err(b)) => assert_eq!(a, b, "{what}：誤り"),
+        (Err(a), Err(b)) => assert_eq!(a, b, "{what}：エラー"),
         (a, b) => panic!(
             "{what}：片方だけが通りました（{:?} / {:?}）",
             a.map(|r| r.0),
@@ -364,7 +364,7 @@ fn examples_equal_canvas_and_set_pivot() {
 }
 
 /// ランダムな大きさ・形式・余白・比・長さ・9 点で、pad・fit_canvas は canvas と同じ。矩形が作れない（大きさが 0 以下・
-/// `allowCrop` なしで縮む）ものは推論で断る。
+/// `allowCrop` なしで縮む）ものは推論で拒否する。
 #[test]
 fn random_pad_and_fit_canvas_equal_canvas() {
     let engine = engine();
@@ -435,7 +435,7 @@ fn random_pad_and_fit_canvas_equal_canvas() {
 }
 
 /// anchor_pivot は、画像（フレームの列はキャンバス。トリムしたフレームも）の 9 点とずれで求めた点の set_pivot と同じ。
-/// 画像の外になる点は推論で断る（引数 `offset`）。
+/// 画像の外になる点は推論で拒否する（引数 `offset`）。
 #[test]
 fn random_anchor_pivot_equals_set_pivot() {
     let engine = engine();
@@ -519,7 +519,7 @@ fn pad_then_negative_pad_restores() {
     }
 }
 
-/// 9 点の位置は ⌊(外 − 中)·a/2⌋：広げる余りの 1px は右・下に、狭める余りの 1px は左・上から削る（中身は左・上へ寄る）。
+/// 9 点の位置は ⌊(外 − 中)·a/2⌋：広げる余りの 1px は右・下に、狭める余りの 1px は左・上から削る（内容は左・上へ寄る）。
 #[test]
 fn fit_canvas_positions_follow_the_floor_rule() {
     let engine = engine();
@@ -532,7 +532,7 @@ fn fit_canvas_positions_follow_the_floor_rule() {
     .generate()
     .unwrap();
     let Value::Image(src) = &input else { panic!() };
-    // 7×5 を 10×8 の中央に：中身の左上は (1, 1)（余りの 1px は右・下）
+    // 7×5 を 10×8 の中央に：内容の左上は (1, 1)（余りの 1px は右・下）
     let fit = |w: J, h: J, anchor: &str, crop: bool| {
         let p =
             json!({ "width": w, "height": h, "anchor": anchor, "fill": null, "allowCrop": crop });
@@ -565,7 +565,7 @@ fn fit_canvas_positions_follow_the_floor_rule() {
     assert_eq!(img.px.pixel(0, 0), src.px.pixel(3, 0));
 }
 
-/// `allowCrop` がなければ、画像より小さくなる大きさは推論で断る（大きさの決まらない入力は実行で断る）。そのまま・倍数・
+/// `allowCrop` がなければ、画像より小さくなる大きさは推論で拒否する（大きさの決まらない入力は実行で拒否する）。そのまま・倍数・
 /// 2 の冪・長い辺は縮まないので、いつも通る。
 #[test]
 fn shrinking_without_allow_crop_is_refused() {
@@ -619,7 +619,7 @@ fn shrinking_without_allow_crop_is_refused() {
             "{params}"
         );
     }
-    // 大きさの決まらない入力（透明な余白を切った画像。中身は 10×8）：推論は通り、実行で断る
+    // 大きさの決まらない入力（透明な余白を切った画像。内容は 10×8）：推論は通り、実行で拒否する
     let sprite = InputGen::Sprite {
         w: 20,
         h: 20,
@@ -661,7 +661,7 @@ fn shrinking_without_allow_crop_is_refused() {
     let g = doc(p(json!({"px": 6}), json!("keep"), true));
     let out = render_full(&engine, &g, sprite.clone(), Digest::default(), &NoMonitor).unwrap();
     assert_eq!(size_of(&out.outputs[0].value), (6, 8));
-    // 余白も同じ：上限の長さでは 1 以上だが、実際の長さで 0 以下になる大きさは実行で断る
+    // 余白も同じ：上限の長さでは 1 以上だが、実際の長さで 0 以下になる大きさは実行で拒否する
     let mut g = Graph::new_single();
     g.push_linear(
         "image.trim_alpha",
@@ -682,7 +682,7 @@ fn shrinking_without_allow_crop_is_refused() {
     assert!(matches!(e.root(), EngineError::Invalid(_)), "{e:?}");
 }
 
-/// 格子・ピボット・スライスは平行移動で写り、はみ出たものは警告付きで落ちる（canvas と同じ写し方）。
+/// 格子・ピボット・スライスは平行移動で写り、はみ出たものは警告付きで落ちる（canvas と同じコピー方法）。
 #[test]
 fn metadata_moves_by_translation() {
     let engine = engine();
@@ -742,7 +742,7 @@ fn metadata_moves_by_translation() {
     assert_eq!(img.meta.slices[0].rect, IRect::new(18, 9, 12, 10));
 }
 
-/// 0 の大きさ・上限を超える大きさ・範囲の外の値・使えない比と倍数は断る（どの引数かを付ける）。
+/// 0 の大きさ・上限を超える大きさ・範囲の外の値・使えない比と倍数は拒否する（どの引数かを付ける）。
 #[test]
 fn bad_sizes_are_refused() {
     let engine = engine();

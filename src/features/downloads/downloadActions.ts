@@ -11,7 +11,7 @@ import { pathOf } from '../sidebar/tree';
 
 const t = ja.downloads;
 
-/** エラーを知らせる。 */
+/** エラーを通知する。 */
 export function fail(error: unknown): void {
   notify(error instanceof Error ? error.message : String(error));
 }
@@ -59,7 +59,7 @@ export function destLabel(folderId: number | null): string {
   return path.length > 0 ? path.join(' / ') : t.destNone;
 }
 
-/** 文字をクリップボードに写す。 */
+/** 文字をクリップボードにコピーする。 */
 export async function copyText(text: string): Promise<void> {
   try {
     await navigator.clipboard.writeText(text);

@@ -19,23 +19,23 @@ pub enum AppErrorCode {
     Conflict,
     /// アプリ内部の想定外の失敗。
     Internal,
-    /// ライブラリが新しい版の Kura で作られている（開けない。Kura を新しくする）。
+    /// ライブラリが新しいバージョンの Kura で作られている（開けない。Kura を新しくする）。
     LibraryTooNew,
-    /// ディスクの空きが足りず、ライブラリを新しい版にできない（当てる前の見積もり・バックアップ・当てる途中）。
-    /// 当てる前ならライブラリは前の版のまま。当てる途中なら、失敗した 1 つだけを戻し、それより前に当てたものは残る（説明が言う）。
+    /// ディスクの空きが足りず、ライブラリを新しいバージョンにできない（適用する前の見積もり・バックアップ・適用する途中）。
+    /// 適用する前ならライブラリは前のバージョンのまま。適用する途中なら、失敗した 1 つだけを戻し、それより前に適用したものは残る（説明が言う）。
     NoSpace,
-    /// ライブラリを新しい版にする前のバックアップを作れない（ライブラリは変えていない）。
+    /// ライブラリを新しいバージョンにする前のバックアップを作れない（ライブラリは変えていない）。
     BackupFailed,
-    /// ライブラリを新しい版にできない（失敗した 1 つを戻した。それより前に当てたものは残り、途中の版なら説明がそう言う）。
+    /// ライブラリを新しいバージョンにできない（失敗した 1 つを戻した。それより前に適用したものは残り、途中のバージョンなら説明がそう言う）。
     UpgradeFailed,
     /// ほかのアプリが同じライブラリを開いている（ライブラリのロック `library.lock` を取れない。開く側は何もしていない。
     /// 別のライブラリへの切り替えなら、今のライブラリは開いたまま。M12）。
     LibraryInUse,
-    /// 大きすぎてその場で用意できない（アニメの帯の 1 辺・画素の数・メモリの予算の全体。やり直しても同じ。M11）。
+    /// 大きすぎてその場で用意できない（アニメのストリップの 1 辺・画素の数・メモリの予算の全体。やり直しても同じ。M11）。
     TooLarge,
     /// 混んでいる（メモリの予算が空いていない。少し待ってやり直せば通りうる。M11）。
     Busy,
-    /// 保存する形式（文書の出力の形式）をこの環境では書けない（MP3 で ffmpeg がない、など。保存を積む前に断った。M13 段 3）。
+    /// 保存する形式（文書の出力の形式）をこの環境では書けない（MP3 で ffmpeg がない、など。保存を投入前に拒否した。M13 段 3）。
     /// 保存する形式を選び直す（音声の既定は Ogg Vorbis）。
     FormatUnavailable,
     /// 同じアイテムの前の保存が終わっていないのでエディタを開かない（ADR-189。`Busy` と違い、予算ではなく保存を待つ）。フロントは
@@ -72,20 +72,20 @@ impl From<CoreError> for AppError {
             CoreError::NotFound(_) => AppErrorCode::NotFound,
             CoreError::Conflict(_) => AppErrorCode::Conflict,
             CoreError::Invalid(_) | CoreError::Unfit(_) => AppErrorCode::Invalid,
-            // 保存（M12）：大きすぎるものは TooLarge、書けない形式などは入力の誤り、記録との食い違いは競合として返す
+            // 保存（M12）：大きすぎるものは TooLarge、書けない形式などは入力のエラー、記録との食い違いは競合として返す
             CoreError::TooLarge(_) => AppErrorCode::TooLarge,
             CoreError::Unsupported(_) | CoreError::Unwritable(_) => AppErrorCode::Invalid,
             CoreError::Mismatch(_) => AppErrorCode::Conflict,
             CoreError::Busy(_) => AppErrorCode::Busy,
             // 作業用の PCM（M13 段 2）を書く前の空きの見積もりが足りない
             CoreError::NoSpace { .. } => AppErrorCode::NoSpace,
-            // 中止した（M13 段 3。ジョブの中の誤りで、ふつうはコマンドに届かない。エディタの中止と同じく競合として返す）
+            // 中止した（M13 段 3。ジョブの中のエラーで、ふつうはコマンドに届かない。エディタの中止と同じく競合として返す）
             CoreError::Canceled => AppErrorCode::Conflict,
             CoreError::Io(_) => AppErrorCode::Io,
             CoreError::Db(_) | CoreError::Json(_) | CoreError::DbClosed => AppErrorCode::Db,
             CoreError::ToolMissing(_) => AppErrorCode::ToolMissing,
             CoreError::Tool(_) => AppErrorCode::ToolFailed,
-            // ライブラリを新しい版にできなかった（種類でフロントが文言を選ぶ。説明は CoreError が持つ。docs/data-model.md §5）
+            // ライブラリを新しいバージョンにできなかった（種類でフロントが文言を選ぶ。説明は CoreError が持つ。docs/data-model.md §5）
             CoreError::Upgrade(err) => upgrade_code(err),
             CoreError::LibraryInUse => AppErrorCode::LibraryInUse,
         };
@@ -93,7 +93,7 @@ impl From<CoreError> for AppError {
     }
 }
 
-/// ライブラリを新しい版にできなかった理由の種類。
+/// ライブラリを新しいバージョンにできなかった理由の種類。
 fn upgrade_code(err: &UpgradeError) -> AppErrorCode {
     match err {
         UpgradeError::Newer { .. } => AppErrorCode::LibraryTooNew,
@@ -157,7 +157,7 @@ mod tests {
         );
     }
 
-    /// ライブラリを新しい版にできなかった理由は、フロントが文言を選べる種類と、分かる説明で返す。
+    /// ライブラリを新しいバージョンにできなかった理由は、フロントが文言を選べる種類と、分かる説明で返す。
     #[test]
     fn upgrade_errors_have_their_own_codes() {
         let cases = [
@@ -167,7 +167,7 @@ mod tests {
                     supported: 9,
                 },
                 AppErrorCode::LibraryTooNew,
-                "新しい版の Kura",
+                "新しいバージョンの Kura",
             ),
             (
                 UpgradeError::NoSpace {
@@ -190,7 +190,7 @@ mod tests {
                     reached: 6,
                 },
                 AppErrorCode::NoSpace,
-                "前の版のまま",
+                "前のバージョンのまま",
             ),
             (
                 UpgradeError::ApplyNoSpace {
@@ -200,7 +200,7 @@ mod tests {
                     reached: 8,
                 },
                 AppErrorCode::NoSpace,
-                "前の版の Kura ではもう開けません",
+                "前のバージョンの Kura ではもう開けません",
             ),
             (
                 UpgradeError::Backup { detail: "x".into() },

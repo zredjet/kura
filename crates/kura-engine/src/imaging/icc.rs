@@ -57,7 +57,7 @@ pub(crate) const DISPLAY_P3_PRIMARIES: [[f64; 3]; 3] = [
 const WHITE_D50: [f64; 3] = [0.964_2, 1.0, 0.824_9];
 const WHITE_D65: [f64; 3] = [0.950_45, 1.0, 1.089_05];
 
-/// TRC 照合の固定標本点（低輝度の直線区間・折れ点・中間調・白点を網羅）。
+/// TRC 照合の固定サンプル点（低輝度の直線区間・折れ点・中間調・白点を網羅）。
 pub(crate) const TRC_SAMPLES: [f64; 11] = [
     0.0, 0.02, 0.040_45, 0.06, 0.1, 0.2, 0.35, 0.5, 0.65, 0.8, 1.0,
 ];
@@ -214,7 +214,7 @@ fn eval_para(tag: &[u8], v: f64) -> Option<f64> {
     }
 }
 
-/// `curv`（`n >= 2` の表）を固定標本点 `v ∈ [0, 1]` で折れ線補間して評価する（O(1)）。
+/// `curv`（`n >= 2` の表）を固定サンプル点 `v ∈ [0, 1]` で折れ線補間して評価する（O(1)）。
 fn eval_curv(tag: &[u8], n: usize, v: f64) -> Option<f64> {
     let pos = v * ((n - 1) as f64);
     let lo = (pos as usize).min(n - 1);

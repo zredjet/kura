@@ -55,7 +55,7 @@ beforeEach(() => {
 });
 
 describe('設定の「ライセンス」タブ', () => {
-  it('既定の行は変えられず、利用者の行の操作は名前で読み上げる。削除は件数を言って確かめる', async () => {
+  it('既定の行は変えられず、利用者の行の操作は名前で読み上げる。削除は件数を言って確認する', async () => {
     render(<LicensesTab />);
     expect(screen.queryByRole('button', { name: t.editLabel('CC0 1.0') })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: t.deleteLabel('サイトX の規約') }));

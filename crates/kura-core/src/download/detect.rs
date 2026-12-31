@@ -187,7 +187,7 @@ fn rule_matches(rule: &DownloadRule, url: &str) -> bool {
     Regex::new(&rule.pattern).is_ok_and(|re| re.is_match(url))
 }
 
-/// 規則を保存する前に確かめる：名前・正規表現・引数（出力先や実行を変える引数は受け付けない）。
+/// 規則を保存する前に確認する：名前・正規表現・引数（出力先や実行を変える引数は受け付けない）。
 pub fn validate_rule(rule: &DownloadRule) -> Result<()> {
     if rule.name.trim().is_empty() {
         return Err(CoreError::Invalid("規則の名前を入れてください".into()));

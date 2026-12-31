@@ -1,10 +1,10 @@
 //! プロジェクト同期所有権（`project_sync_links`）と読み取り専用ドリフト分類（M31a。docs/data-model.md §4、ADR-284）。
 //!
-//! - 照らし直しで消える `project_files` やハッシュ一致のみ（`UnownedMatch`）とは分離し、Kura が書き出したファイル
+//! - 再照合で消える `project_files` やハッシュ一致のみ（`UnownedMatch`）とは分離し、Kura が書き出したファイル
 //!   （`ownership = 'export'`）と利用者が明示的に採用したファイル（`ownership = 'adopted'`）だけを永続管理する。
 //! - M31a はプロジェクトのフォルダ配下に対して厳密に読み取り専用（ファイルの書き込み・改名・削除を一切しない）。
 //! - パス検証・ファイル読み込みは各セグメントを `symlink_metadata` で検証し、Unix `O_NOFOLLOW | O_NONBLOCK` ＋
-//!   開いた記述子の `(dev, ino)` 照合でシンボリックリンク脱出・FIFO 無限ブロック・葉 TOCTOU を遮断する。
+//!   開いた記述子の `(dev, ino)` 照合でシンボリックリンク脱出・FIFO 無限ブロック・リーフ TOCTOU を遮断する。
 //!   （親ディレクトリ差し替えに対する完全な段階走査は書き込みを伴う M31b 側で `openat` により強化する。ADR-284）
 
 use std::collections::{HashMap, HashSet};
@@ -22,7 +22,7 @@ use crate::error::{CoreError, Result};
 use crate::import::format_id;
 use crate::time::now_ms;
 
-/// 読み込み・ハッシュ計算の塊サイズ（64 KiB）。
+/// 読み込み・ハッシュ計算のチャンクサイズ（64 KiB）。
 const HASH_CHUNK_BYTES: usize = 64 * 1024;
 
 /// Unix `O_NOFOLLOW` フラグ（OS・アーキテクチャごとに定数が異なる）。
@@ -990,7 +990,7 @@ impl BatchImportSourceGuard {
     }
 }
 
-/// プロジェクト行が `(id, root, created_at)` のすべてで同一か確かめる（`project/scan.rs::alive` と統一）。
+/// プロジェクト行が `(id, root, created_at)` のすべてで同一か確認する（`project/scan.rs::alive` と統一）。
 pub(crate) fn project_alive(
     conn: &Connection,
     id: i64,
@@ -1433,7 +1433,7 @@ fn evaluate_snapshot(
             entry.is_import_source = true;
             continue;
         }
-        // ② ハードリンク／シンボリックリンク経由の (dev, ino) 照合が必要な対象だけ実サイズと inode を控える
+        // ② ハードリンク／シンボリックリンク経由の (dev, ino) 照合が必要な対象だけ実サイズと inode を記録する
         if root_ok
             && let OpenRegular::Opened(file, _) = open_regular_nofollow(root, &entry.rel_path)
             && let Ok(meta) = file.metadata()
@@ -1806,7 +1806,7 @@ fn write_adopted_link(
         expected_dest_hash,
     )?;
 
-    // Insert-only：既存の 'export' / 'adopted' 行を黙って上書きせず Conflict で拒否する
+    // Insert-only：既存の 'export' / 'adopted' 行を通知なしに上書きせず Conflict で拒否する
     let inserted = conn
         .prepare_cached(
             "INSERT INTO project_sync_links

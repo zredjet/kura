@@ -2,11 +2,11 @@
  * エディタのキャンバスの座標の計算（DOM に触れない純粋な関数。docs/editing.md §12.7・§12.13）。
  *
  * - 座標は 3 つ：画面（キャンバスの面の左上からの CSS px）・画像（等倍のキャンバスの座標。整数の画素の左上が整数）・
- *   段 k の画像（各軸 ⌈n/2^k⌉。段の画素 i は等倍の [i·2^k, (i+1)·2^k) を覆う。右端・下端は等倍の大きさで切る）。
+ *   段 k の画像（各軸 ⌈n/2^k⌉。レベルの画素 i は等倍の [i·2^k, (i+1)·2^k) を覆う。右端・下端は等倍の大きさで切る）。
  * - 表示の変換は `{ zoom, ox, oy }`：画像の画素 1 つが画面の `zoom` CSS px で、画像の (0, 0) が画面の (ox, oy)。
  * - 100% は画像の 1 画素を 1pt（CSS px）。ドット絵は装置の画素の整数倍に吸着し（縮めるときは吸着しない）、位置も装置の
  *   画素にそろえる（最近傍の境目がにじまない）。
- * - タイルは 1 辺 256（`EditViewDto.tile`）・フレームの画像の座標（フレームの矩形は段の座標で、キャンバスの中の位置を持つ）。
+ * - タイルは 1 辺 256（`EditViewDto.tile`）・フレームの画像の座標（フレームの矩形はレベルの座標で、キャンバスの中の位置を持つ）。
  */
 
 /** 表示の変換。 */
@@ -30,7 +30,7 @@ export interface Size {
   h: number;
 }
 
-/** 「全体を表示」のときに、上部と下のカプセルの分をあける量（CSS px）。 */
+/** 「全体を表示」のときに、上部と下のカプセルの部分をあける量（CSS px）。 */
 export interface Insets {
   top: number;
   right: number;
@@ -41,7 +41,7 @@ export interface Insets {
 /** タイルの位置 [tx, ty]。 */
 export type TileXY = readonly [number, number];
 
-/** 段の画像の中のフレームの矩形（`EditFrameDto` の位置と大きさ）。 */
+/** レベルの画像の中のフレームの矩形（`EditFrameDto` の位置と大きさ）。 */
 export interface FrameRect {
   x: number;
   y: number;
@@ -245,7 +245,7 @@ export interface TileRange {
 
 /**
  * 等倍の矩形 `rect`（キャンバスの座標）を覆う、段 `level` のフレームのタイルの範囲（フレームの画像の座標・1 辺 `tile`）。
- * 段の座標には始まりを床・終わりを天井で直す（Rust の `view_area` と同じ）。重ならなければ null。
+ * レベルの座標には始まりを床・終わりを天井で直す（Rust の `view_area` と同じ）。重ならなければ null。
  */
 export function tileRange(
   rect: Rect,
@@ -282,7 +282,7 @@ export function inRange(range: TileRange | null, tx: number, ty: number): boolea
   return range !== null && tx >= range.tx0 && tx < range.tx1 && ty >= range.ty0 && ty < range.ty1;
 }
 
-/** タイルの大きさ（段の画素。右端・下端は小さい）。 */
+/** タイルの大きさ（レベルの画素。右端・下端は小さい）。 */
 export function tileSize(frame: FrameRect, tx: number, ty: number, tile: number): Size {
   return {
     w: Math.max(0, Math.min(tile, frame.w - tx * tile)),
@@ -290,7 +290,7 @@ export function tileSize(frame: FrameRect, tx: number, ty: number, tile: number)
   };
 }
 
-/** 段 `level` のタイルが覆う等倍の矩形（キャンバスの座標。右端・下端は段の大きさのまま 2^level 倍）。 */
+/** 段 `level` のタイルが覆う等倍の矩形（キャンバスの座標。右端・下端はレベルの大きさのまま 2^level 倍）。 */
 export function tileImageRect(
   level: number,
   frame: FrameRect,
@@ -318,7 +318,7 @@ export function scaleRect(r: Rect, k: number): Rect {
   return { x: r.x * k, y: r.y * k, w: r.w * k, h: r.h * k };
 }
 
-/** 段の画素を補間して描くか：装置の画素で 1 倍未満に縮めるときだけ補間、広げるときは最近傍。 */
+/** レベルの画素を補間して描くか：装置の画素で 1 倍未満に縮めるときだけ補間、広げるときは最近傍。 */
 export function smoothingFor(zoom: number, dpr: number, level: number): boolean {
   return zoom * safeDpr(dpr) * 2 ** level < 1 - 1e-9;
 }
@@ -330,7 +330,7 @@ export function zoomPercent(zoom: number): string {
   return `${Math.round(p * 10) / 10}%`;
 }
 
-/** ホイールの量を CSS px にする（行・ページ単位のものを直す）。 */
+/** ホイールの量を CSS px にする（行・ページ単位のものを修正する）。 */
 export function wheelPixels(delta: number, mode: number, page: number): number {
   if (mode === 1) return delta * 16;
   if (mode === 2) return delta * page;

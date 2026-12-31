@@ -1,8 +1,8 @@
 //! レシピ（docs/editing.md §4.3・§17 の E48・E49・E50。M14 段 1）。
 //!
-//! - E48：`.kurarecipe` の読み書き（往復・正規でない JSON・`requires` の照らし・段ごとの誤り・壊れた入力・読み書きの上限の対称）。
-//! - E49：継ぎ足し（`doc::compose`）の出力の継ぎ方・ランダムな文書での構造・値・結合則・空のレシピ。
-//! - E50：結び付け（`Engine::instantiate`）の値の作り方・誤り・純粋さ・エディタの経路との一致。
+//! - E48：`.kurarecipe` の読み書き（往復・正規でない JSON・`requires` の照合・段ごとのエラー・壊れた入力・読み書きの上限の対称）。
+//! - E49：末尾に連結し（`doc::compose`）の出力の継ぎ方・ランダムな文書での構造・値・結合則・空のレシピ。
+//! - E50：結び付け（`Engine::instantiate`）の値の作り方・エラー・純粋さ・エディタの経路との一致。
 
 // テストの補助関数は #[test] の外にあるので、テストと同じく unwrap などを許す（clippy.toml の allow-*-in-tests が届かない）
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -93,7 +93,7 @@ fn sheet_recipe() -> Recipe {
     .unwrap()
 }
 
-/// 秒のレシピ：頭 100 ms と終わり 250 ms を切り、50 ms と 80 ms のフェード、全体をループ。
+/// 秒のレシピ：先頭 100 ms と終わり 250 ms を切り、50 ms と 80 ms のフェード、全体をループ。
 fn audio_recipe() -> Recipe {
     let g = chain(&[
         ("audio.trim", json!({ "start": 0, "end": null })),
@@ -107,7 +107,7 @@ fn audio_recipe() -> Recipe {
         ),
     ]);
     Recipe::new(
-        "頭と終わりを切ってループ".into(),
+        "先頭と終わりを切ってループ".into(),
         String::new(),
         RecipeKind::Each,
         g,
@@ -128,7 +128,7 @@ fn audio_recipe() -> Recipe {
     .unwrap()
 }
 
-/// N → 1 の形だけのレシピ（段 6 の中身。段 1 は形の確かめだけ）。
+/// N → 1 の形だけのレシピ（段 6 の内容。段 1 は形の確認だけ）。
 fn merge_recipe() -> Recipe {
     let mut g = chain(&[(
         "sprite.pack_grid",
@@ -229,7 +229,7 @@ fn bytes(v: &J) -> Vec<u8> {
     serde_json::to_vec(v).unwrap()
 }
 
-/// 誤りの種類（`Limit` か、指摘のコード）。
+/// エラーの種類（`Limit` か、指摘のコード）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Want {
     Limit,
@@ -506,7 +506,7 @@ fn loose_files_are_read_and_written_canonically() {
     }
 }
 
-/// requires は文書から求め直して照らす（少なく・多く・版を違えて書いたものは断る）。
+/// requires は文書から求め直して照合する（少なく・多く・バージョンを違えて書いたものは拒否する）。
 #[test]
 fn requires_must_match_the_document() {
     let engine = Engine::new().unwrap();
@@ -530,7 +530,7 @@ fn requires_must_match_the_document() {
     }
 }
 
-/// 確かめの各段の誤りが、それぞれ決めた誤り（コード）になる（docs/editing.md §4.3 の表）。
+/// 確認の各段のエラーが、それぞれ決めたエラー（コード）になる（docs/editing.md §4.3 の表）。
 #[test]
 fn each_stage_refuses_with_its_code() {
     use IssueCode::*;
@@ -597,12 +597,12 @@ fn each_stage_refuses_with_its_code() {
             Want::Code(BadGraph),
         ),
         (
-            "知らない種類",
+            "未知の種類",
             edit(&sheet, &|v| v["kind"] = json!("zip")),
             Want::Code(BadGraph),
         ),
         (
-            "知らない項目",
+            "未知の項目",
             edit(&sheet, &|v| v["author"] = json!("x")),
             Want::Code(BadGraph),
         ),
@@ -614,7 +614,7 @@ fn each_stage_refuses_with_its_code() {
             Want::Code(BadGraph),
         ),
         (
-            "知らない操作",
+            "未対応の操作",
             edit(&sheet, &|v| {
                 v["graph"]["nodes"][1]["op"] = json!("image.future");
                 v["requires"][0]["op"] = json!("image.future");
@@ -622,14 +622,14 @@ fn each_stage_refuses_with_its_code() {
             Want::Code(UnknownOp),
         ),
         (
-            "知らない操作は requires の食い違いより先",
+            "未対応の操作は requires の食い違いより先",
             edit(&sheet, &|v| {
                 v["graph"]["nodes"][1]["op"] = json!("image.future")
             }),
             Want::Code(UnknownOp),
         ),
         (
-            "新しすぎる版",
+            "新しすぎるバージョン",
             edit(&sheet, &|v| {
                 v["graph"]["nodes"][0]["v"] = json!(9);
                 v["requires"][1]["v"] = json!(9);
@@ -637,7 +637,7 @@ fn each_stage_refuses_with_its_code() {
             Want::Code(UnknownVersion),
         ),
         (
-            "移せない版",
+            "移せないバージョン",
             edit(&sheet, &|v| {
                 v["graph"]["nodes"][0]["v"] = json!(0);
                 v["requires"][1]["v"] = json!(0);
@@ -736,7 +736,7 @@ fn each_stage_refuses_with_its_code() {
             Want::Code(SchemaTooNew),
         ),
         (
-            "知らない規則の版",
+            "未知の規則のバージョン",
             edit(&sheet, &|v| v["graph"]["rules"] = json!(doc::RULES + 1)),
             Want::Code(SchemaTooNew),
         ),
@@ -828,7 +828,7 @@ fn each_stage_refuses_with_its_code() {
             Want::Code(OutOfRange),
         ),
         (
-            "知らない出どころ",
+            "未知の出どころ",
             edit(&sheet, &|v| {
                 v["bindings"][0]["from"] = json!({ "type": "tag", "key": "x" })
             }),
@@ -1006,7 +1006,7 @@ fn broken_files_never_panic() {
         let got = catch_own_panic(|| engine.load_recipe(&input));
         match got {
             Err(at) => panic!("{i}：自前のコードの panic（{at}）"),
-            Ok(Err(EngineError::Internal(m))) => panic!("{i}：内部の誤り {m}"),
+            Ok(Err(EngineError::Internal(m))) => panic!("{i}：内部エラー {m}"),
             Ok(Err(_)) => {}
             Ok(Ok(loaded)) => {
                 read += 1;
@@ -1034,7 +1034,7 @@ fn corrupt(r: &mut ChaCha8Rng, base: &[u8], seeds: &[Vec<u8>]) -> Vec<u8> {
         }
         // 切り詰め
         1 => b.truncate(below(r, b.len() as u64) as usize),
-        // 別の種の断片の差し込み
+        // 別のシードの断片の差し込み
         2 => {
             let other = &seeds[below(r, seeds.len() as u64) as usize];
             let from = below(r, other.len() as u64) as usize;
@@ -1095,7 +1095,7 @@ fn corrupt(r: &mut ChaCha8Rng, base: &[u8], seeds: &[Vec<u8>]) -> Vec<u8> {
     b
 }
 
-/// 値の木のどこか 1 つを `with` に替える（たどる道を JSON Pointer にしてから替える）。
+/// 値のツリーのどこか 1 つを `with` に替える（たどる経路を JSON Pointer にしてから替える）。
 fn swap_random(r: &mut ChaCha8Rng, v: &mut J, with: J) {
     let mut path = String::new();
     let mut at: &J = v;
@@ -1128,7 +1128,7 @@ fn swap_random(r: &mut ChaCha8Rng, v: &mut J, with: J) {
 }
 
 /// 書けたレシピは必ず読め、読めたレシピは必ず書ける：深さ（封筒の全体で digest::MAX_DEPTH 段）と大きさ（MAX_RECIPE_BYTES
-/// ちょうど）の境で、書く側と読む側が同じところで断る。
+/// ちょうど）の境で、書く側と読む側が同じところで拒否する。
 #[test]
 fn written_recipes_always_read_back() {
     let engine = Engine::new().unwrap();
@@ -1171,8 +1171,8 @@ fn written_recipes_always_read_back() {
     }
     let last_ok = last_ok.unwrap();
     assert!((85..105).contains(&last_ok), "{last_ok}");
-    // 大きさ：正規の形がちょうど MAX_RECIPE_BYTES なら書けて読め、1 バイト多ければどちらも断る。生のファイルは 1e300 を
-    // 短く書いて上限より小さくしても（正規の形では 301 桁）、読む側は正規の形の長さで断る
+    // 大きさ：正規の形がちょうど MAX_RECIPE_BYTES なら書けて読め、1 バイト多ければどちらも拒否する。生のファイルは 1e300 を
+    // 短く書いて上限より小さくしても（正規の形では 301 桁）、読む側は正規の形の長さで拒否する
     let with_y = |x: String| with_options(json!({ "x": x, "y": 1e300 }));
     let long_form =
         String::from_utf8(kura_engine::digest::canonical_json(&json!(1e300)).unwrap()).unwrap();
@@ -1211,7 +1211,7 @@ fn written_recipes_always_read_back() {
     ));
 }
 
-/// 作る口（`Recipe::new`）も同じ確かめ：固定の素材・出力 2 つ・Keep と量子化・名前・結び付けの形を断る。
+/// 作る API（`Recipe::new`）も同じ確認：固定の素材・出力 2 つ・Keep と量子化・名前・結び付けの形を拒否する。
 #[test]
 fn recipe_new_refuses_bad_shapes() {
     let ok = sheet_recipe();
@@ -1246,7 +1246,7 @@ fn recipe_new_refuses_bad_shapes() {
     let mut old = ok.graph.clone();
     old.schema = 2;
     assert!(try_new(RecipeKind::Each, old, Vec::new(), "x").is_err());
-    // 書く口も同じ確かめ（フィールドを直に変えたもの）
+    // 書く API も同じ確認（フィールドを直に変えたもの）
     let mut broken = ok.clone();
     broken.graph.outputs.push(broken.graph.outputs[0].clone());
     broken.graph.outputs[1].id = OutputId(1);
@@ -1256,7 +1256,7 @@ fn recipe_new_refuses_bad_shapes() {
     assert!(unnamed.to_file().is_err());
 }
 
-/// 結び付けの DB の列の形（`bindings_json`・`bindings_from_json`）：並べて書き、往復し、上限で断る。
+/// 結び付けの DB の列の形（`bindings_json`・`bindings_from_json`）：並べて書き、往復し、上限で拒否する。
 #[test]
 fn bindings_json_round_trips() {
     let a = audio_recipe();
@@ -1282,7 +1282,7 @@ fn bindings_json_round_trips() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// E49：継ぎ足し
+// E49：末尾に連結し
 // ---------------------------------------------------------------------------------------------
 
 fn quantize(r: &mut ChaCha8Rng) -> Quantize {
@@ -1326,7 +1326,7 @@ fn random_output(r: &mut ChaCha8Rng, g: &mut Graph, audio: bool, recipe: bool) {
     };
 }
 
-/// 継いだ文書の出力は §4.3 の表どおり（Keep は頭の形式・設定・量子化、To はレシピのもの）。
+/// 継いだ文書の出力は §4.3 の表どおり（Keep は先頭の形式・設定・量子化、To はレシピのもの）。
 fn expected_output(base: &Graph, recipe: &Graph) -> (FormatChoice, Option<Quantize>) {
     match recipe.outputs[0].format {
         FormatChoice::Keep => (base.outputs[0].format.clone(), base.outputs[0].quantize),
@@ -1334,8 +1334,8 @@ fn expected_output(base: &Graph, recipe: &Graph) -> (FormatChoice, Option<Quanti
     }
 }
 
-/// E49 の性質：ランダムな base とレシピ（画像と音声、出力の形式・量子化つき）で 200 組。構造・ID・種・next_id・出力が
-/// 規則どおり、継いだ文書の値が「量子化を外した base の値に、出力を継いだレシピを当てた値」と同じ、結合則、空のレシピは base と同じ。
+/// E49 の性質：ランダムな base とレシピ（画像と音声、出力の形式・量子化つき）で 200 組。構造・ID・シード・next_id・出力が
+/// 規則どおり、継いだ文書の値が「量子化を外した base の値に、出力を継いだレシピを適用した値」と同じ、結合則、空のレシピは base と同じ。
 #[test]
 fn compose_follows_the_rules_on_random_documents() {
     let engine = Engine::new().unwrap();
@@ -1351,7 +1351,7 @@ fn compose_follows_the_rules_on_random_documents() {
         let len = below(&mut r, 4) as usize;
         let mut base = random_chain(&engine, &mut r, &input.shape(), len, false);
         random_output(&mut r, &mut base, audio, false);
-        // 出力の ID は 0 とは限らない（継いだ文書は頭の ID を継ぐ）
+        // 出力の ID は 0 とは限らない（継いだ文書は先頭の ID を継ぐ）
         base.outputs[0].id = OutputId(below(&mut r, 3) as u16);
         let shape_after = |g: &Graph| {
             engine
@@ -1368,7 +1368,7 @@ fn compose_follows_the_rules_on_random_documents() {
         r1.outputs[0].id = OutputId(below(&mut r, 3) as u16);
         let g = compose(&base, &r1).unwrap();
         let at = format!("組 {case}");
-        // (a) 構造・ID・種・next_id
+        // (a) 構造・ID・シード・next_id
         assert!(g.check_structure(1_000).is_empty(), "{at}");
         assert_eq!(g.nodes.len(), base.nodes.len() + r1.nodes.len(), "{at}");
         assert_eq!(&g.nodes[..base.nodes.len()], base.nodes.as_slice(), "{at}");
@@ -1392,10 +1392,10 @@ fn compose_follows_the_rules_on_random_documents() {
         assert_eq!(g.outputs[0].expand, Expand::One, "{at}");
         assert_eq!(
             g.outputs[0].id, base.outputs[0].id,
-            "{at}：出力の ID は頭のもの"
+            "{at}：出力の ID は先頭のもの"
         );
         kept += usize::from(r1.outputs[0].format == FormatChoice::Keep);
-        // (c) 値：量子化を外した base の値に、出力を継いだレシピを当てた値と同じ
+        // (c) 値：量子化を外した base の値に、出力を継いだレシピを適用した値と同じ
         let mut plain_base = base.clone();
         plain_base.outputs[0].quantize = None;
         let mut r1_out = r1.clone();
@@ -1435,7 +1435,7 @@ fn compose_follows_the_rules_on_random_documents() {
 }
 
 /// 継ぐ規則の表（音声）：base `To{wav,{bits:16}}`＋量子化 Q ＋ レシピ Keep → 同じ形式・Q。レシピ `To{flac}`・量子化なし →
-/// `To{flac}`・量子化なし。レシピ Keep＋量子化・base の出力 2 つ・PerElement は断る。継いだ文書が大きすぎれば `Limit`。
+/// `To{flac}`・量子化なし。レシピ Keep＋量子化・base の出力 2 つ・PerElement は拒否する。継いだ文書が大きすぎれば `Limit`。
 #[test]
 fn compose_inherits_the_head_output() {
     let q = Quantize {
@@ -1480,7 +1480,7 @@ fn compose_inherits_the_head_output() {
         name: "{stem}_{index}".into(),
     };
     assert!(compose(&base, &per_recipe).is_err());
-    // 大きすぎる継ぎ足し：どちらも上限の 6 割ほどの文書
+    // 大きすぎる末尾に連結し：どちらも上限の 6 割ほどの文書
     let big = |n: usize| {
         let mut g = Graph::new_single();
         g.push_linear(
@@ -1682,7 +1682,7 @@ fn settings_are_written_as_read() {
         let Value::Image(i) = out else { panic!() };
         assert_eq!(i.meta.pivot, serde_json::from_value(want).ok());
     }
-    // −0.5 → −1 は画像の外（操作の検証で断る）
+    // −0.5 → −1 は画像の外（操作の検証で拒否する）
     let mut f = full_facts();
     f.pivot = Some(PivotFact { x: -0.5, y: 2.0 });
     assert!(matches!(
@@ -1692,7 +1692,7 @@ fn settings_are_written_as_read() {
             ..
         })
     ));
-    // 有限でない・±2^31 の外は直す前に断る
+    // 有限でない・±2^31 の外は修正する前に拒否する
     for (x, y) in [
         (f64::NAN, 1.0),
         (1.0, f64::INFINITY),
@@ -1724,7 +1724,7 @@ fn half_even(n: u128, d: u128) -> u128 {
     }
 }
 
-/// 秒の直し：`round_half_even(ms·rate/1000)`（レート 8k・22.05k・44.1k・48k・96k、ms 0・1・999・1,500、終わりから）。前に
+/// 秒の修正：`round_half_even(ms·rate/1000)`（レート 8k・22.05k・44.1k・48k・96k、ms 0・1・999・1,500、終わりから）。前に
 /// `audio.resample` があれば変えたあとのレートを使う。
 #[test]
 fn seconds_become_frames_at_the_node_rate() {
@@ -1732,7 +1732,7 @@ fn seconds_become_frames_at_the_node_rate() {
     let base = Graph::new_single();
     let trim_start = |ms| {
         Recipe::new(
-            "頭を切る".into(),
+            "先頭を切る".into(),
             String::new(),
             RecipeKind::Each,
             chain(&[("audio.trim", json!({ "start": 0, "end": null }))]),
@@ -1807,7 +1807,7 @@ fn seconds_become_frames_at_the_node_rate() {
     assert_eq!(at(44_100, 15), json!(662));
     // 前に resample があれば、変えたあとのレート
     let resampled = Recipe::new(
-        "48k にして頭を切る".into(),
+        "48k にして先頭を切る".into(),
         String::new(),
         RecipeKind::Each,
         chain(&[
@@ -1826,7 +1826,7 @@ fn seconds_become_frames_at_the_node_rate() {
         .instantiate(&base, &resampled, &one_shape(shape), &Facts::default())
         .unwrap();
     assert_eq!(inst.graph.nodes[1].params["start"], json!(72_000));
-    // 頭の文書の resample も効く（入力の形は継いだ文書の推論）
+    // 先頭の文書の resample も効く（入力の形は継いだ文書の推論）
     let head = chain(&[("audio.resample", json!({ "rate": 22_050 }))]);
     let inst = engine
         .instantiate(
@@ -1862,9 +1862,9 @@ fn seconds_become_frames_at_the_node_rate() {
     );
 }
 
-/// 誤り：値がない（Missing）、前に座標・時刻を変える操作（Moved。外したノードは恒等）、長さが決まらない（NoLength）、
+/// エラー：値がない（Missing）、前に座標・時刻を変える操作（Moved。外したノードは恒等）、長さが決まらない（NoLength）、
 /// 音声でない（NotAudio）、範囲・検証を通らない（OutOfRange）、前の部分が推論できない（Invalid）、N → 1（Kind）、
-/// 規則の版（Recipe）。
+/// 規則のバージョン（Recipe）。
 #[test]
 fn binding_errors_are_specific() {
     let engine = Engine::new().unwrap();
@@ -1900,7 +1900,7 @@ fn binding_errors_are_specific() {
             ..
         })
     ));
-    // Moved：格子の前に座標を変える操作（crop・flip）。外したノードは恒等。頭の文書の操作は数えない
+    // Moved：格子の前に座標を変える操作（crop・flip）。外したノードは恒等。先頭の文書の操作は数えない
     let moved = |steps: &[(&str, J)], enabled: bool| {
         let mut g = chain(steps);
         g.push_linear(
@@ -2074,7 +2074,7 @@ fn binding_errors_are_specific() {
         engine.instantiate(&base, &merge_recipe(), &shapes(&sheet), &full_facts()),
         Err(BindError::Kind)
     ));
-    // Recipe：規則の版の違う頭・壊したレシピ
+    // Recipe：規則のバージョンの違う先頭・壊したレシピ
     let mut other_rules = base.clone();
     other_rules.rules = doc::RULES + 1;
     assert!(matches!(
@@ -2095,7 +2095,7 @@ fn binding_errors_are_specific() {
 }
 
 /// 相対の指定の操作（`image.pad`・`image.fit_canvas`・`meta.anchor_pivot`）を、結び付けたノードの後ろに置いたレシピ：
-/// 結び付けた値のまま、相対の指定はアイテムの形で決まり、計算した矩形・点の `image.canvas`・`meta.set_pivot` を具体的な
+/// 結び付けた値のまま、相対の指定はアイテムの形で規則、計算した矩形・点の `image.canvas`・`meta.set_pivot` を具体的な
 /// 値で並べた文書と同じ値になる。座標を変える pad・fit_canvas を結び付けたノードの前に置くと `Moved`（anchor_pivot は
 /// 座標を変えないので前に置いてよい）。anchor_pivot の引数には結び付けを置けない。
 #[test]
@@ -2143,7 +2143,7 @@ fn relative_ops_after_bound_nodes() {
     ]);
     let want = render(&engine, &absolute, &sheet, Digest([2; 32])).unwrap();
     assert_eq!(got.digest().unwrap(), want.digest().unwrap());
-    // fit_canvas・anchor_pivot：48×48 を 64×64 の中央（中身は (8, 8)）に置き、ピボットは下中央の 1px 上
+    // fit_canvas・anchor_pivot：48×48 を 64×64 の中央（内容は (8, 8)）に置き、ピボットは下中央の 1px 上
     let square = InputGen::Sheet {
         cols: 3,
         rows: 3,
@@ -2183,7 +2183,7 @@ fn relative_ops_after_bound_nodes() {
         img.meta.grid.map(|g| (g.offset_x, g.offset_y)),
         Some((8, 8))
     );
-    // 同じレシピでも大きさの違うアイテムには、そのアイテムの形で当たる（64×32 → そのまま、ピボットは (32, 31)）
+    // 同じレシピでも大きさの違うアイテムには、そのアイテムの形で該当する（64×32 → そのまま、ピボットは (32, 31)）
     let inst = engine
         .instantiate(&base, &fitted_sprite_recipe(), &shapes(&sheet), &facts)
         .unwrap();
@@ -2245,7 +2245,7 @@ fn relative_ops_after_bound_nodes() {
                 .is_ok()
         );
     }
-    // anchor_pivot の基準・ずれは元によらない引数なので、素材のピボットを結べない（レシピの確かめで断る）
+    // anchor_pivot の基準・ずれは元によらない引数なので、素材のピボットを結べない（レシピの確認で拒否する）
     for param in ["offset", "anchor"] {
         let r = Recipe::new(
             "ずれに結ぶ".into(),
@@ -2268,7 +2268,7 @@ fn relative_ops_after_bound_nodes() {
     }
 }
 
-/// 記録の形と、Facts のダイジェスト（同じ値なら同じ、変われば違う、有限でないピボットは断る）。
+/// 記録の形と、Facts のダイジェスト（同じ値なら同じ、変われば違う、有限でないピボットは拒否する）。
 #[test]
 fn bound_records_and_fact_digests() {
     let engine = Engine::new().unwrap();
@@ -2301,7 +2301,7 @@ fn bound_records_and_fact_digests() {
         y: 0.0,
     });
     assert!(matches!(g.digest(), Err(EngineError::Invalid(_))));
-    // Facts は知らない項目を拒む（kura-core が壊れた欄を None にして渡す）
+    // Facts は知らない項目を拒否する（kura-core が壊れた欄を None にして渡す）
     assert!(serde_json::from_value::<Facts>(json!({ "grid": null, "tag": 1 })).is_err());
     assert_eq!(
         serde_json::from_value::<Facts>(json!({})).unwrap(),
@@ -2316,8 +2316,8 @@ fn bound_records_and_fact_digests() {
 /// 描いた出力（値のダイジェストと、固定のコーデックで書いた PNG・WAV のバイト列）。
 type Outputs = Vec<(Digest, Vec<u8>)>;
 
-/// エディタの経路：頭を `EditSession` で開き、レシピのノードを結び付けた値で末尾に足して（外したノードは外し、レシピの
-/// 出力が To ならその形式・量子化を出力に置く。Keep なら頭の出力に触らない）、差分の計画とキャッシュで描く。
+/// エディタの経路：先頭を `EditSession` で開き、レシピのノードを結び付けた値で末尾に足して（外したノードは外し、レシピの
+/// 出力が To ならその形式・量子化を出力に置く。Keep なら先頭の出力に触らない）、差分の計画とキャッシュで描く。
 fn editor_render(
     engine: &Engine,
     base: &Graph,
@@ -2437,8 +2437,8 @@ fn bulk_render(
     ))
 }
 
-/// 警告のノードを文書の中の位置にする（エディタの手 AddNode は ID を `next_id` から振るので、継いだ文書の ID とずれうる。
-/// ノードの鍵に ID は入らないので、値・バイト列は同じ）。
+/// 警告のノードを文書の中の位置にする（エディタの編集操作 AddNode は ID を `next_id` から振るので、継いだ文書の ID とずれうる。
+/// ノードのキーに ID は入らないので、値・バイト列は同じ）。
 fn positioned(
     g: &Graph,
     warnings: &[kura_engine::Issue],
@@ -2454,7 +2454,7 @@ fn positioned(
         .collect()
 }
 
-/// ノードの中身（ID と入力を除く）。
+/// ノードの内容（ID と入力を除く）。
 fn contents(g: &Graph) -> Vec<(String, u16, J, u64, bool)> {
     g.nodes
         .iter()
@@ -2463,7 +2463,7 @@ fn contents(g: &Graph) -> Vec<(String, u16, J, u64, bool)> {
 }
 
 /// E50（E4 の延長）：結び付けた文書を一括の経路（正規の JSON・別のエンジン・キャッシュなしの render）で描いた値・PNG と
-/// WAV のバイト列・警告が、エディタの経路と同じ。ランダムな頭の文書と、格子・ピボット・ループ・秒・コマの時間を結ぶ決まった
+/// WAV のバイト列・警告が、エディタの経路と同じ。ランダムな先頭の文書と、格子・ピボット・ループ・秒・コマの時間を結ぶ決まった
 /// レシピ 8 つ（うち 2 つは結び付けたノードの後ろに相対の指定の操作 `image.pad`・`image.fit_canvas`・`meta.anchor_pivot`）。
 /// 継いだ文書とエディタの文書は、ノード ID を除いて同じ。
 #[test]
@@ -2562,10 +2562,10 @@ fn bound_documents_match_the_editor_path() {
             let at = format!("レシピ {k} の {round}");
             let input = make.generate().unwrap();
             let source = Digest(*blake3::hash(format!("{k}-{round}").as_bytes()).as_bytes());
-            // 頭の文書：ランダムな編集（素材の設定は頭の座標なので、頭が座標を変えても当てられる）
+            // 先頭の文書：ランダムな編集（素材の設定は先頭の座標なので、先頭が座標を変えても適用できる）
             let len = below(&mut r, 3) as usize;
             let mut base = random_chain(&editor, &mut r, &input.shape(), len, false);
-            // 頭の出力も形式・量子化を持つ（Keep のレシピは、エディタで足したときと同じくそれを継ぐ）
+            // 先頭の出力も形式・量子化を持つ（Keep のレシピは、エディタで足したときと同じくそれを継ぐ）
             random_output(
                 &mut r,
                 &mut base,
@@ -2608,7 +2608,7 @@ fn bound_documents_match_the_editor_path() {
             assert_eq!(
                 contents(&session_doc),
                 contents(&inst.graph),
-                "{at}：ノードの中身"
+                "{at}：ノードの内容"
             );
             // 出力（指すノードの ID はエディタが振るので除く）
             let out = |g: &Graph| {
@@ -2622,14 +2622,14 @@ fn bound_documents_match_the_editor_path() {
             matched_by[k] += 1;
         }
     }
-    eprintln!("E50 の照らした回（レシピごと）：{matched_by:?}");
+    eprintln!("E50 の照合した回（レシピごと）：{matched_by:?}");
     assert!(matched >= 32, "{matched}");
-    // どの決まったレシピも照らしている（頭の編集で当てられない回ばかりにならない）
+    // どの決まったレシピも照合している（先頭の編集で適用できない回ばかりにならない）
     assert!(matched_by.iter().all(|n| *n >= 2), "{matched_by:?}");
 }
 
 // ---------------------------------------------------------------------------------------------
-// エディタの文書からレシピを作る（§1.8。段 7 が使う口）
+// エディタの文書からレシピを作る（§1.8。段 7 が使う API）
 // ---------------------------------------------------------------------------------------------
 
 /// 外すノード（無効の行・描画）を除き、外したノードを指していた入力・出力は入力 0 に付け替え、ID を 1, 2, … と付け直し、
@@ -2722,9 +2722,9 @@ fn recipes_are_made_from_editor_documents() {
     let r = Recipe::from_doc("x".into(), String::new(), &doc, &none, false, Vec::new()).unwrap();
     assert_eq!(r.graph.outputs[0].from, PortRef::Input { id: InputId(0) });
     assert_eq!(r.graph.next_id, 1);
-    // 外すノードへの結び付けは断る
+    // 外すノードへの結び付けは拒否する
     assert!(Recipe::from_doc("x".into(), String::new(), &doc, &none, false, bindings).is_err());
-    // 見本で当てると、継いだ値のまま描ける
+    // 見本で適用すると、継いだ値のまま描ける
     let input = sheet_input();
     let r = Recipe::from_doc(
         "見本から".into(),
@@ -3062,7 +3062,7 @@ fn recipe_v2_validation_rejects_invalid_ml_slots_fixed_and_pre_steps() {
 #[test]
 fn compose_with_inputs_allocates_collision_free_ids_and_precheck_shapes_match() {
     let engine = Engine::new().unwrap();
-    // すでに InputId(0) と固定素材 InputId(1) を持つ頭文書へ ML スロット付きレシピを継ぎ足す
+    // すでに InputId(0) と固定素材 InputId(1) を持つヘッド文書へ ML スロット付きレシピを末尾に連結する
     let mut head = Graph::new_single();
     head.inputs.push(InputSlot {
         id: InputId(1),
@@ -3100,7 +3100,7 @@ fn compose_with_inputs_allocates_collision_free_ids_and_precheck_shapes_match() 
     );
     engine.compile(&recipe.graph, &pre_shapes).unwrap();
 
-    // 実体化済み ML 入力を継ぎ足すと、頭文書の InputId(1) と衝突せず InputId(2) 以降へ割り当てられる
+    // 実体化済み ML 入力を末尾に連結すると、ヘッド文書の InputId(1) と衝突せず InputId(2) 以降へ割り当てられる
     let mask_hash = Digest([0x55; 32]);
     let mask_shape = Shape::Image {
         w: Dim::Exact(8),

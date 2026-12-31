@@ -5,14 +5,14 @@ import { stillOriginal } from './still';
 
 const URL = 'kura://localhost/play/x';
 
-// design.md §3.1「アニメのプレビュー」：帯を待つ間・作れないときは先頭のコマ。<img> に元の GIF・APNG・アニメの WebP を
+// design.md §3.1「アニメのプレビュー」：ストリップを待つ間・作れないときは先頭のコマ。<img> に元の GIF・APNG・アニメの WebP を
 // 置くと WebKit が自分で回す（prefers-reduced-motion も見ない）
 describe('stillOriginal（アニメの画像は元のファイルを <img> に置かない）', () => {
   it('アニメの画像は、サムネイル（先頭のコマ）があれば元のファイルを出さない', () => {
     for (const ext of ['gif', 'png', 'webp', 'aseprite']) {
       expect(stillOriginal(summary({ ext, animated: true }), URL)).toBeUndefined();
     }
-    // 作り直し中（stale）も今の絵を出す
+    // 作り直し中（stale）も今の画像を出す
     expect(
       stillOriginal(summary({ ext: 'gif', animated: true, thumbState: 'stale' }), URL),
     ).toBeUndefined();

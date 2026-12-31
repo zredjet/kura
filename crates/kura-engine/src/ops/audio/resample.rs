@@ -1,8 +1,8 @@
 //! `audio.resample` v1：サンプルレートを変える（`audio::resample` の多相 FIR。式はそちらで凍結）。
 //!
 //! 同じレートなら何もしない。出力の長さは round_half_even(frames · to / from)、ループ点・マーカーは `TimeMap::Rate`
-//! で写す。端は 0 とみなす（両端の約 h 標本はその影響を受ける）。係数の表（L · K 個の f64）が
-//! `min(max_value_bytes, 256 MiB)` を超える組み合わせ（例：767999 → 768000）と、出力が 0 フレームになる入力は断る。
+//! でコピーする。端は 0 とみなす（両端の約 h サンプルはその影響を受ける）。係数の表（L · K 個の f64）が
+//! `min(max_value_bytes, 256 MiB)` を超える組み合わせ（例：767999 → 768000）と、出力が 0 フレームになる入力は拒否する。
 
 use std::sync::Arc;
 
@@ -71,7 +71,7 @@ fn empty() -> Issues {
     bad_param("rate", "短すぎて、変換すると 0 フレームになります")
 }
 
-/// 変換の核。
+/// 変換のカーネル。
 struct ResampleKernel {
     audio: Arc<Audio>,
     filter: Arc<Filter>,
@@ -216,7 +216,7 @@ impl Op for Resample {
 
     fn work_bytes(p: &Self::Params, inputs: &[Shape], out: &Shape) -> crate::op::Work {
         let mut w = crate::audio::render_all_work(out);
-        // 核の作業列：出力のチャンク 1 つが読む入力の窓（大きく縮めると窓はチャンクの何倍にもなる）
+        // カーネルの作業列：出力のチャンク 1 つが読む入力の窓（大きく縮めると窓はチャンクの何倍にもなる）
         if let Some((from, _, _)) = inputs.first().and_then(audio_shape)
             && from != p.rate
         {
@@ -295,7 +295,7 @@ impl Op for Resample {
         ]
     }
 
-    // M13 段 1：長さだけが変わる手（同じ引数なら、入力の尻の変化は上流の範囲を前へ写したもの（窓）に入る）
+    // M13 段 1：長さだけが変わる編集操作（同じ引数なら、入力の末尾の変化は上流の範囲を順方向に写像したもの（窓）に入る）
     fn audio_length_change(
         old: &ResampleParams,
         new: &ResampleParams,

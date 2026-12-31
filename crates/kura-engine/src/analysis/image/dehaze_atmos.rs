@@ -84,7 +84,7 @@ impl BlockCand {
     }
 }
 
-/// `BinaryHeap`（最大ヒープ）の根に「上位集合の中で最も弱い候補」を置く包み。
+/// `BinaryHeap`（最大ヒープ）のルートに「上位集合の中で最も弱い候補」を置く包み。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct WorstFirst(BlockCand);
 

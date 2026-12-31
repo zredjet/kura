@@ -46,13 +46,13 @@ function writeTile(t: Omit<PeakTile, 'count'> & { count?: number }): ArrayBuffer
   return buf;
 }
 
-describe('波形の段のタイルを読む（Rust と共有のベクタ）', () => {
+describe('波形のレベルのタイルを読む（Rust と共有のベクタ）', () => {
   it('タイル 1 枚のビンの数は Rust の TILE_BINS と同じ', () => {
     expect(peaksRs).toMatch(/pub const TILE_BINS: u32 = 1_024;/);
     expect(TILE_BINS).toBe(1024);
   });
 
-  it('ベクタのタイルを読むと、段の値の切り出しと同じ', () => {
+  it('ベクタのタイルを読むと、レベルの値の切り出しと同じ', () => {
     const tiles = vector.tiles.filter((t) => t.hex !== null);
     expect(tiles.length).toBeGreaterThanOrEqual(2);
     for (const t of tiles) {
@@ -68,7 +68,7 @@ describe('波形の段のタイルを読む（Rust と共有のベクタ）', ()
   });
 });
 
-describe('壊れたタイルは断る', () => {
+describe('壊れたタイルは拒否する', () => {
   const good = (vector.tiles[0]?.hex ?? '') as string;
   const bytes = () => new Uint8Array(fromHex(good));
   const cases: [string, () => ArrayBuffer][] = [
@@ -109,7 +109,7 @@ describe('壊れたタイルは断る', () => {
       },
     ],
     [
-      '段の外のタイル',
+      'レベルの外のタイル',
       () => {
         const b = bytes();
         new DataView(b.buffer).setUint32(12, 5, true);
@@ -135,7 +135,7 @@ describe('壊れたタイルは断る', () => {
 });
 
 describe('タイルの番号', () => {
-  it('段のタイルの数と、区間に掛かる範囲', () => {
+  it('レベルのタイルの数と、区間に掛かる範囲', () => {
     // 256 のビン × 1024 = 262,144 フレームで 1 枚
     expect(tileCount(262_144, 256)).toBe(1);
     expect(tileCount(262_145, 256)).toBe(2);
@@ -192,10 +192,10 @@ describe('手元のタイルの表', () => {
 });
 
 describe('列を埋める', () => {
-  it('選んだ段のタイルで列ごとの [min, max] を出し、ないタイルは粗い段で埋める', () => {
+  it('選んだレベルのタイルで列ごとの [min, max] を出し、ないタイルは粗いレベルで埋める', () => {
     const frames = 256 * 8;
     const cache = new PeakTileCache();
-    // 256 の段：8 ビン（タイル 0 だけ持つ）
+    // 256 のレベル：8 ビン（タイル 0 だけ持つ）
     cache.put(
       256,
       0,
@@ -216,13 +216,13 @@ describe('列を埋める', () => {
     expect(out[4]).toBeCloseTo(-300 / 32768, 9);
   });
 
-  it('どの段にもタイルがない列は埋めない（0）・区間の外の列は 0 で埋めたことにする', () => {
+  it('どのレベルにもタイルがない列は埋めない（0）・区間の外の列は 0 で埋めたことにする', () => {
     const frames = 1024 * 2;
     const cache = new PeakTileCache();
     cache.put(1024, 0, 1, tile(1024, 0, [-5, 5, -7, 7], frames));
     const out = new Float32Array(4 * 2).fill(9);
     const has = new Uint8Array(4);
-    // 256 の段はない → 1024 の段で埋める
+    // 256 のレベルはない → 1024 のレベルで埋める
     fillPeakColumns(
       { cache, bins: [256, 1024], channels: 1, frames, start: 0, span: frames * 2, columns: 4 },
       out,

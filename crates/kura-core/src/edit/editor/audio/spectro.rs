@@ -1,23 +1,23 @@
-//! スペクトログラムの頼み（M17 段 8。docs/editing.md §18.4・§12.12、docs/design.md「スペクトログラム」）。
+//! スペクトログラムの要求（M17 段 8。docs/editing.md §18.4・§12.12、docs/design.md「スペクトログラム」）。
 //!
-//! 式とタイルはスペクトルの面と同じ（`kura-spec/1`。置き場・配信は [`super::spec`]）。違うのは、見えている区間を丸ごと、
-//! 時間の縮小の段で作ること。
+//! 式とタイルはスペクトルの面と同じ（`kura-spec/1`。ストア・配信は [`super::spec`]）。違うのは、見えている区間を丸ごと、
+//! 時間の縮小のレベルで作ること。
 //!
-//! - 表示の頼み（`AudioViewport::spectro`）が、ポート（ノードの入力・出力。なければ出力）・チャンネルの選び方（分ける・1 つ）・
-//!   面の幅（CSS の画素）・作り始める所（再生位置か、止まっていればカーソル。出力のフレーム）を指す。
-//! - 段：見えている区間（`AudioViewport::visible`。なければ全体）をポートのフレームに写し（下流の resample・trim の写しを
-//!   通す）、「1 画素に 1 列以上」の最も粗い段を選ぶ（[`pick_level`]：1 列の標本 f_l·hop × 幅 ≤ 区間の標本）。頼む量
-//!   （段 l 以上の列 × チャンネル。[`chunk_bytes`]）が [`SPECTRO_BYTES`] を超えれば 1 段ずつ粗くし、いちばん粗い段でも
-//!   超えれば作り始める所から遠いタイルを切る（切ったタイルは `ready`・`pending` に入らない）。
-//! - 作る順：段 l のタイル（f_l チャンク）を作り始める所に近い順に並べ、置き場に欠けたチャンクを続いたまとまり（
-//!   `group_chunks` まで）ごとに作る。1 つのまとまりはポートを 1 回だけ流し、要るチャンネルをすべて式に通して、段 l 以上の
-//!   列を置き場（アナライザと分け合う。面はどちらか一方）に入れる。
-//! - 1 回の頼みで作る量：裏の仕事の頼みは区切りの締め切りで（波形の段・計りが残っていれば半分。`Limit::split`）、ほかの頼み
-//!   （手・表示・流し解きの間の表示）は `INLINE_CHUNKS` チャンクまで。速さの見積もりはアナライザと分ける（1 チャンクで
-//!   流すのは同じでも、通すチャンネルの数が違う）。操作中は、前の頼みから鍵が変わったポートを作らない（画面は前の鍵の絵のまま。
+//! - 表示の要求（`AudioViewport::spectro`）が、ポート（ノードの入力・出力。なければ出力）・チャンネルの選び方（分ける・1 つ）・
+//!   面の幅（CSS の画素）・作り始め位置（再生位置か、止まっていればカーソル。出力のフレーム）を指す。
+//! - レベル：見えている区間（`AudioViewport::visible`。なければ全体）をポートのフレームに写像（下流の resample・trim のコピーを
+//!   通す）、「1 画素に 1 列以上」の最も粗いレベルを選ぶ（[`pick_level`]：1 列のサンプル f_l·hop × 幅 ≤ 区間のサンプル）。要求する量
+//!   （段 l 以上の列 × チャンネル。[`chunk_bytes`]）が [`SPECTRO_BYTES`] を超えれば 1 レベルずつ粗くし、いちばん粗いレベルでも
+//!   超えれば作り始め位置から遠いタイルを切る（切ったタイルは `ready`・`pending` に入らない）。
+//! - 作る順：段 l のタイル（f_l チャンク）を作り始め位置に近い順に並べ、ストアに欠けたチャンクを続いたまとまり（
+//!   `group_chunks` まで）ごとに作る。1 つのまとまりはポートを 1 回だけストリーミング、要るチャンネルをすべて式に通して、段 l 以上の
+//!   列をストア（アナライザと分け合う。面はどちらか一方）に入れる。
+//! - 1 回の要求で作る量：バックグラウンドの要求は区切りの締め切りで（波形のレベル・計測が残っていれば半分。`Limit::split`）、ほかの要求
+//!   （編集操作・表示・ストリーミング求解の間の表示）は `INLINE_CHUNKS` チャンクまで。速さの見積もりはアナライザと分ける（1 チャンクで
+//!   流すのは同じでも、通すチャンネルの数が違う）。操作中は、前の要求からキーが変わったポートを作らない（画面は前のキーの画像のまま。
 //!   アナライザと同じ規則）。
-//! - 部分の作り直し：文書の出力は、アナライザと同じ鍵の移り（`Lineage`）で、変わった区間に掛からないチャンクの列を前の鍵から
-//!   全段写す。
+//! - 部分の作り直し：文書の出力は、アナライザと同じキーの移り（`Lineage`）で、変わった区間に掛からないチャンクの列を前のキーから
+//!   全段コピーする。
 
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -38,13 +38,13 @@ use super::spec::{
 };
 use super::timeline::SourcePiece;
 
-/// 1 回の頼みで作る列の量の上限（バイト。置き場の半分：残りは前の鍵の列と、アナライザの列のため）。
+/// 1 回の要求で作る列の量の上限（バイト。ストアの半分：残りは前のキーの列と、アナライザの列のため）。
 pub const SPECTRO_BYTES: u64 = SPEC_STORE_BYTES / 2;
 
 /// スペクトログラムのチャンネルの選び方。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpectroChannels {
-    /// チャンネルごとの段（波形と同じ。モノラルは 1 段）。
+    /// チャンネルごとのレベル（波形と同じ。モノラルは 1 レベル）。
     Split,
     /// 1 つ（和・M・S・各チャンネル）。
     One(SpecChannel),
@@ -61,16 +61,16 @@ impl SpectroChannels {
     }
 }
 
-/// スペクトログラムの頼み。
+/// スペクトログラムの要求。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpectroRequest {
     /// ノード（None は文書の出力）。
     pub node: Option<NodeId>,
     pub side: SpecSide,
     pub channels: SpectroChannels,
-    /// 面の幅（CSS の画素。段を選ぶ。0 は 1 として扱う）。
+    /// 面の幅（CSS の画素。レベルを選ぶ。0 は 1 として扱う）。
     pub width: u32,
-    /// 作り始める所（再生位置か、止まっていればカーソル。出力のフレーム）。None は見えている区間の頭から。
+    /// 作り始め位置（再生位置か、止まっていればカーソル。出力のフレーム）。None は見えている区間の先頭から。
     pub anchor: Option<u64>,
 }
 
@@ -81,38 +81,38 @@ pub struct SpectroInfo {
     pub side: SpecSide,
     /// ポートのチャンネルの数。
     pub port_channels: u16,
-    /// 作るチャンネル（分けるなら各チャンネルの番号）。選べないチャンネル（ステレオでない M・S、ない番号）を頼めば空で、
-    /// 何も作らない（黙って別のチャンネルにしない。フロントが選び直す）。
+    /// 作るチャンネル（分けるなら各チャンネルの番号）。選べないチャンネル（ステレオでない M・S、ない番号）を要求すれば空で、
+    /// 何も作らない（通知なしに別のチャンネルにしない。フロントが選び直す）。
     pub channels: Vec<SpecChannel>,
-    /// ポートの鍵（指紋の頭 16 バイトの 16 進。配信の URL に入れる）。
+    /// ポートのキー（指紋の先頭 16 バイトの 16 進。配信の URL に入れる）。
     pub key: String,
-    /// ポートのレート・長さ（標本）。
+    /// ポートのレート・長さ（サンプル）。
     pub rate: u32,
     pub frames: u64,
-    /// 式の窓の大きさ・hop・帯の数（`kura-spec/1`）。
+    /// 式の窓の大きさ・hop・帯域の数（`kura-spec/1`）。
     pub n: u32,
     pub hop: u32,
     pub bands: u32,
-    /// 出力のフレーム → ポートのフレームの写しの区分（`in` がポート）。
+    /// 出力のフレーム → ポートのフレームの写像の区分（`in` がポート）。
     pub map: Vec<SourcePiece>,
-    /// 選んだ時間の縮小の段と、その 1 列の STFT のフレームの数 f_l（段のタイル 1 枚は f_l チャンク）。
+    /// 選んだ時間の縮小のレベルと、その 1 列の STFT のフレームの数 f_l（レベルのタイル 1 枚は f_l チャンク）。
     pub level: u8,
     pub per_column: u64,
-    /// 置き場にある段のタイルの番号の区間（半開。どのチャンネルもそろったもの）。
+    /// ストアにあるレベルのタイルの番号の区間（半開。どのチャンネルもそろったもの）。
     pub ready: Vec<(u64, u64)>,
-    /// 頼んだタイルのうち、まだ作っていないものがある。
+    /// 要求したタイルのうち、まだ作っていないものがある。
     pub pending: bool,
-    /// 頼んだチャンクの数と、そのうち置き場にそろっている数（作っている間の n%）。
+    /// 要求したチャンクの数と、そのうちストアにそろっている数（作っている間の n%）。
     pub wanted: u64,
     pub built: u64,
 }
 
-/// セッションのスペクトログラムの仕事（`SpecJob` の中）。
+/// セッションのスペクトログラムの処理（`SpecJob` の中）。
 #[derive(Default)]
 pub(crate) struct SpectroJob {
     /// 1 チャンクを作る速さ（ポートを流してチャンネルをすべて通す。アナライザと分ける）。
     pub(crate) pace: Pace,
-    /// 前の頼みのポートとその鍵（操作中に、鍵が変わったポートを作らないため）。
+    /// 前の要求のポートとそのキー（操作中に、キーが変わったポートを作らないため）。
     last: Option<(Option<NodeId>, SpecSide, [u8; 16])>,
     /// テスト：ポートを流した回数。
     #[cfg(test)]
@@ -120,7 +120,7 @@ pub(crate) struct SpectroJob {
 }
 
 impl SpectroJob {
-    /// ポートの前の鍵を `key` に替え、前の頼みと同じポートで同じ鍵だったか（初めて・ほかのポートなら偽）。
+    /// ポートの前のキーを `key` に替え、前の要求と同じポートで同じキーだったか（初めて・ほかのポートなら偽）。
     fn same_key(&mut self, node: Option<NodeId>, side: SpecSide, key: [u8; 16]) -> bool {
         let same = self.last == Some((node, side, key));
         self.last = Some((node, side, key));
@@ -128,7 +128,7 @@ impl SpectroJob {
     }
 }
 
-/// 段を選ぶ：1 列の標本（f_l·hop）× 幅 `width` が区間の標本の数 `span` 以下の、最も粗い段（段 0 でも収まらなければ 0）。
+/// レベルを選ぶ：1 列のサンプル（f_l·hop）× 幅 `width` が区間のサンプルの数 `span` 以下の、最も粗いレベル（レベル 0 でも収まらなければ 0）。
 pub fn pick_level(params: &SpecParams, span: u64, width: u32) -> u8 {
     let (hop, width) = (params.hop() as u64, u64::from(width.max(1)));
     let mut level = 0;
@@ -141,7 +141,7 @@ pub fn pick_level(params: &SpecParams, span: u64, width: u32) -> u8 {
     level
 }
 
-/// 1 チャンク・1 チャンネルの段 `level` 以上の列の量（バイト。置き場に入れる分）。
+/// 1 チャンク・1 チャンネルの段 `level` 以上の列の量（バイト。ストアに入れる量）。
 pub fn chunk_bytes(params: &SpecParams, level: u8) -> u64 {
     let (per, bands) = (params.frames_per_chunk(), params.bands().len() as u64);
     (level..params.levels())
@@ -150,7 +150,7 @@ pub fn chunk_bytes(params: &SpecParams, level: u8) -> u64 {
         .fold(0, u64::saturating_add)
 }
 
-/// 区間（ポートの標本の区間の列）に掛かる、f チャンクずつのタイル（チャンクの数 `total` の内）を、タイル `from` に近い順に
+/// 区間（ポートのサンプルの区間の列）に掛かる、f チャンクずつのタイル（チャンクの数 `total` の内）を、タイル `from` に近い順に
 /// 並べる（同じ近さは前を先に）。
 fn tiles_near(spans: &[(u64, u64)], f: u64, total: u64, from: u64) -> Vec<u64> {
     let (size, f) = (AUDIO_CHUNK as u64, f.max(1));
@@ -167,7 +167,7 @@ fn tiles_near(spans: &[(u64, u64)], f: u64, total: u64, from: u64) -> Vec<u64> {
     out
 }
 
-/// 頼む段とタイル：[`pick_level`] の段から、頼む量が [`SPECTRO_BYTES`] に収まるまで粗くし、それでも超えればタイルを切る。
+/// 要求するレベルとタイル：[`pick_level`] のレベルから、要求する量が [`SPECTRO_BYTES`] に収まるまで粗くし、それでも超えればタイルを切る。
 fn plan_tiles(
     params: &SpecParams,
     spans: &[(u64, u64)],
@@ -195,8 +195,8 @@ fn plan_tiles(
 }
 
 impl Editor {
-    /// 表示の頼みのスペクトログラム（モジュールの説明）：`plan` は表示の計画、`shown` はその表示の値、`out_frames` は出力の
-    /// 長さ。`limit` は裏の仕事の区切り（None は手・表示の頼み）。頼みがない・ポートを解けなければ None（フロントは出力に
+    /// 表示の要求のスペクトログラム（モジュールの説明）：`plan` は表示の計画、`shown` はその表示の値、`out_frames` は出力の
+    /// 長さ。`limit` はバックグラウンド処理の区切り（None は編集操作・表示の要求）。要求がない・ポートを解けなければ None（フロントは出力に
     /// 戻す）。
     #[allow(clippy::too_many_arguments)]
     pub(in crate::edit::editor) fn advance_spectro(
@@ -217,14 +217,14 @@ impl Editor {
         let codes: Vec<u16> = channels.iter().map(|c| chan_code(*c)).collect();
         let size = AUDIO_CHUNK as u64;
         let total = port.frames.div_ceil(size);
-        // 見えている区間（なければ全体）と作り始める所をポートに写す
+        // 見えている区間（なければ全体）と作り始め位置をポートにコピーする
         let spans = port.to_port(&[avp.visible.unwrap_or((0, out_frames))]);
         let from = req
             .anchor
             .and_then(|x| port.to_port(&[(x, x.saturating_add(1))]).first().copied())
             .or_else(|| spans.first().copied())
             .map_or(0, |s| s.0);
-        // タイルの割り方はフロントと同じ：標本 x は中心が近いフレームの列（x + hop/2 のチャンク）に入る
+        // タイルの割り方はフロントと同じ：サンプル x は中心が近いフレームの列（x + hop/2 のチャンク）に入る
         let half = params.hop() as u64 / 2;
         let tiled: Vec<(u64, u64)> = spans
             .iter()
@@ -246,7 +246,7 @@ impl Editor {
             tiles.iter().flat_map(|&t| chunks_of(t)).collect()
         };
         let key = port.key;
-        // 操作中は、前の頼みから鍵が変わったポートを作らない
+        // 操作中は、前の要求からキーが変わったポートを作らない
         let same_key = st
             .audio
             .as_mut()?
@@ -254,7 +254,7 @@ impl Editor {
             .spectro
             .same_key(req.node, req.side, key);
         let may_build = !avp.interacting || same_key;
-        // 部分の作り直し（文書の出力だけ）：前の鍵の列のうち、変わった区間に掛からないものを写す（頼む段以上だけ）
+        // 部分の作り直し（文書の出力だけ）：前のキーの列のうち、変わった区間に掛からないものをコピーする（要求する段以上だけ）
         self.inherit_tiles(st, &port, &params, &codes, &wanted, level..params.levels());
         let has = |p: &super::super::Published, c: u64| {
             codes
@@ -315,7 +315,7 @@ impl Editor {
                 }
                 Err(e) if matches!(e.root(), EngineError::Canceled) => break,
                 Err(err) => {
-                    // ポートに届く申告した解析がまだない（流し解きの前）ときは断られる。ほかは知らせる
+                    // ポートに届く申告した解析がまだない（ストリーミング求解の前）ときは拒否される。ほかは通知する
                     if !matches!(err.root(), EngineError::Unsupported(_)) {
                         tracing::warn!(%err, "スペクトログラムのタイルを作れません");
                     }
@@ -327,8 +327,8 @@ impl Editor {
         if built_any {
             Self::rebase_lineage(st, &port);
         }
-        // 置き場と照らして決める（作ったあとに追い出されたものは作っていないのと同じ）。配信が引けるよう、ポートの形を
-        // 新しいものとして覚え直す
+        // ストアと照合して決める（作ったあとに追い出されたものは作っていないのと同じ）。配信が引けるよう、ポートの形を
+        // 新しいものとして再保持する
         let (ready, built) = {
             let mut p = self.lock_published();
             p.spec.note_port(key, PortMeta::of(&params, port.frames));
@@ -365,7 +365,7 @@ impl Editor {
         })
     }
 
-    /// ポートのチャンク [c0, c1) を 1 回だけ流し、チャンネル `channels` を式に通して、段 `level` 以上の列を置き場に入れる。
+    /// ポートのチャンク [c0, c1) を 1 回だけストリーミング、チャンネル `channels` を式に通して、段 `level` 以上の列をストアに入れる。
     #[allow(clippy::too_many_arguments)]
     fn build_spectro(
         &self,
@@ -416,7 +416,7 @@ mod tests {
         SpecParams::for_rate(rate).unwrap()
     }
 
-    /// 段は「1 画素に 1 列以上」の最も粗いもの。
+    /// レベルは「1 画素に 1 列以上」の最も粗いもの。
     #[test]
     fn levels_are_the_coarsest_with_a_column_per_pixel() {
         let p = params(48_000);
@@ -425,9 +425,9 @@ mod tests {
         assert_eq!(pick_level(&p, 1_000 * col(1) - 1, 1_000), 0);
         assert_eq!(pick_level(&p, 1_000 * col(1), 1_000), 1);
         assert_eq!(pick_level(&p, 1_000 * col(3), 1_000), 3);
-        assert_eq!(pick_level(&p, u64::MAX, 1_000), 3, "いちばん粗い段まで");
+        assert_eq!(pick_level(&p, u64::MAX, 1_000), 3, "いちばん粗いレベルまで");
         assert_eq!(pick_level(&p, 10, 0), 0, "幅 0 は 1");
-        // 60 分の 48 kHz を 1,500 画素で：段 3（1 列 65,536 標本）
+        // 60 分の 48 kHz を 1,500 画素で：段 3（1 列 65,536 サンプル）
         assert_eq!(pick_level(&p, 60 * 60 * 48_000, 1_500), 3);
         // 192 kHz は段 2（16 フレーム）まで
         let hi = params(192_000);
@@ -447,7 +447,7 @@ mod tests {
         assert_eq!(chunk_bytes(&lo, 4), (2 + 1) * lo.bands().len() as u64);
     }
 
-    /// タイルは作り始める所に近い順（同じ近さは前を先に）で、重ならない。
+    /// タイルは作り始め位置に近い順（同じ近さは前を先に）で、重ならない。
     #[test]
     fn tiles_start_near_the_anchor() {
         let c = AUDIO_CHUNK as u64;
@@ -468,19 +468,19 @@ mod tests {
         assert!(tiles_near(&[(7, 7)], 1, 3, 0).is_empty());
     }
 
-    /// 頼む量が上限を超えれば段を粗くし、いちばん粗い段でも超えればタイルを切る。
+    /// 要求する量が上限を超えればレベルを粗くし、いちばん粗いレベルでも超えればタイルを切る。
     #[test]
     fn plans_coarsen_then_cut() {
         let p = params(48_000);
         let c = AUDIO_CHUNK as u64;
-        // 段 0 を選ぶ幅で 300 チャンク・2 チャンネル：段 0 は約 25 MB で収まらず、段 1 で収まる
+        // レベル 0 を選ぶ幅で 300 チャンク・2 チャンネル：レベル 0 は約 25 MB で収まらず、段 1 で収まる
         let span = [(0, 300 * c)];
         let width = u32::try_from(300 * 64).unwrap();
         assert_eq!(pick_level(&p, 300 * c, width), 0);
         let (level, f, tiles) = plan_tiles(&p, &span, width, 300, 0, 2);
         assert_eq!((level, f), (1, 4));
         assert_eq!(tiles.len(), 75);
-        // いちばん粗い段で 1 万チャンク・8 チャンネル：タイルを切る
+        // いちばん粗いレベルで 1 万チャンク・8 チャンネル：タイルを切る
         let (level, f, tiles) = plan_tiles(&p, &[(0, 10_000 * c)], 1, 10_000, 0, 8);
         assert_eq!((level, f), (3, 64));
         let per_tile = 64 * chunk_bytes(&p, 3) * 8;

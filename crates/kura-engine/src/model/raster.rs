@@ -1,10 +1,10 @@
 //! ソフトウェアの描画：正射影のカメラ・三角形の走査（左上の規則）・z バッファ・Lambert の陰影・テクスチャ（双線形か
 //! 最近傍）・超標本化のアンチエイリアス・透明の背景。
 //!
-//! - 画像は出力の 16 行ずつの帯に分け、帯ごとに `par_blocks` で並べて描く。帯の中は三角形の番号の順に描き（不透明と
-//!   MASK）、BLEND は奥から手前へ（重心の深さ、同じなら番号の順）重ねる。どの標本の値も帯の分け方・スレッドの数によらない。
-//! - 色は線形で計算し、標本の平均（乗算済み）をストレートに戻してから sRGB の 8 ビットにする（表は `math::pow` で作る）。
-//! - 描く手間（三角形の囲む矩形の標本の数の和）を、描く前に数えて断る（`ModelLimits::max_overdraw`）。
+//! - 画像は出力の 16 行ずつのバンドに分け、バンドごとに `par_blocks` で並べて描く。バンドの中は三角形の番号の順に描き（不透明と
+//!   MASK）、BLEND は奥から手前へ（重心の深さ、同じなら番号の順）重ねる。どのサンプルの値もバンドの分け方・スレッドの数によらない。
+//! - 色は線形で計算し、サンプルの平均（乗算済み）をストレートに戻してから sRGB の 8 ビットにする（表は `math::pow` で作る）。
+//! - 描く計算コスト（三角形の囲む矩形のサンプルの数の和）を、描く前に数えて拒否する（`ModelLimits::max_overdraw`）。
 
 use std::sync::Arc;
 
@@ -16,7 +16,7 @@ use crate::math;
 use crate::monitor::Monitor;
 use crate::value::{Image, ImageMeta, PixelFormat, Raster, Value};
 
-/// 帯の行の数（出力の画素で）。
+/// バンドの行の数（出力の画素で）。
 const BAND_ROWS: u32 = 16;
 /// 環境の光と、向きのある光の強さ。
 const AMBIENT: f32 = 0.35;
@@ -45,12 +45,12 @@ pub enum ViewDir {
 pub struct RenderOptions {
     /// 長辺の画素数（もう一辺はモデルの縦横の比で決まる）。
     pub size: u32,
-    /// 超標本化の 1 辺の数（1〜4。1 画素に samples² の標本）。
+    /// 超標本化の 1 辺の数（1〜4。1 画素に samples² のサンプル）。
     pub samples: u32,
     pub view: ViewDir,
 }
 
-/// 描くのに使うメモリの見積もり（`shared` は描く全体で 1 つ、`per_task` は並べて描く帯ごと）。
+/// 描くのに使うメモリの見積もり（`shared` は描く全体で 1 つ、`per_task` は並べて描くバンドごと）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RenderEstimate {
     pub shared: u64,
@@ -66,10 +66,10 @@ impl Scene {
         let v = self.positions.len() as u64;
         let t = self.triangles.len() as u64;
         RenderEstimate {
-            // 出力の行と画像・頂点の画面の座標と見る座標の法線（12 ＋ 12）・三角形の面の法線（12）と帯の範囲（8）と帯への
-            // 振り分け（三角形あたり 2 つの帯として 8）
+            // 出力の行と画像・頂点の画面の座標と見る座標の法線（12 ＋ 12）・三角形の面の法線（12）とバンドの範囲（8）とバンドへの
+            // 振り分け（三角形あたり 2 つのバンドとして 8）
             shared: out * 2 + v * 24 + t * 28,
-            // 帯の標本（色 16 バイト・深さ 4 バイト）と、帯の出力の行
+            // バンドのサンプル（色 16 バイト・深さ 4 バイト）と、バンドの出力の行
             per_task: size * k * u64::from(BAND_ROWS) * k * 20 + size * u64::from(BAND_ROWS) * 4,
         }
     }
@@ -131,7 +131,7 @@ fn basis(view: ViewDir) -> [[f64; 3]; 3] {
     }
 }
 
-/// 標本の中心が三角形の中か（左上の規則）。辺の値が 0 のときは、上か左の辺だけが含む。
+/// サンプルの中心が三角形の中か（左上の規則）。辺の値が 0 のときは、上か左の辺だけが含む。
 #[derive(Clone, Copy)]
 struct Edge {
     a: f64,
@@ -160,10 +160,10 @@ impl Edge {
     }
 }
 
-/// 描く準備：標本の座標の頂点・見る座標の法線・表。
+/// 描く準備：サンプルの座標の頂点・見る座標の法線・表。
 struct Setup<'a> {
     scene: &'a Scene,
-    /// 頂点の標本の座標（x・y）と深さ（大きいほど手前）。
+    /// 頂点のサンプルの座標（x・y）と深さ（大きいほど手前）。
     screen: Vec<[f32; 3]>,
     /// 頂点の見る座標の法線（法線のない場面では空）。
     normals: Vec<[f32; 3]>,
@@ -171,17 +171,17 @@ struct Setup<'a> {
     light: [f32; 3],
     to_linear: [f32; 256],
     to_srgb: Vec<u8>,
-    /// 標本の画像の幅と高さ。
+    /// サンプルの画像の幅と高さ。
     sw: u32,
     sh: u32,
     k: u32,
-    /// 帯ごとの三角形の番号（番号の順）。
+    /// バンドごとの三角形の番号（番号の順）。
     bands: Vec<Vec<u32>>,
     /// 三角形ごとの見る座標の面の法線（描かないものは 0）。
     faces: Vec<[f32; 3]>,
 }
 
-/// 描く。値は Rgba8（ストレートのアルファ）の画像。描ける三角形がなければ `Unsupported`、手間・大きさが上限を超えれば
+/// 描く。値は Rgba8（ストレートのアルファ）の画像。描ける三角形がなければ `Unsupported`、計算コスト・大きさが上限を超えれば
 /// `Limit`。
 pub fn render(
     scene: &Scene,
@@ -245,7 +245,7 @@ pub fn render(
     let (w, h) = (dim(ext[0]), dim(ext[1]));
     let k = opts.samples;
     let (sw, sh) = (w * k, h * k);
-    // 真ん中に置く
+    // 中央に置く
     let off = [
         (f64::from(w) - ext[0] * scale) / 2.0,
         (f64::from(h) - ext[1] * scale) / 2.0,
@@ -268,7 +268,7 @@ pub fn render(
             *o = [v[0] as f32, v[1] as f32, v[2] as f32];
         }
     }
-    // 三角形の面の法線と、帯への振り分け（裏向きの片面は描かない）
+    // 三角形の面の法線と、バンドへの振り分け（裏向きの片面は描かない）
     let band_rows = BAND_ROWS * k;
     let n_bands = h.div_ceil(BAND_ROWS) as usize;
     let mut counts = crate::codec::try_vec(n_bands, 0usize)?;
@@ -291,7 +291,7 @@ pub fn render(
         }
         let part = scene.parts[t.part as usize];
         let mat = scene.materials[part.material as usize];
-        // 見る座標で反時計回り（表）なら、y が下向きの標本の座標では面積が負
+        // 見る座標で反時計回り（表）なら、y が下向きのサンプルの座標では面積が負
         let front = (area < 0.0) != part.flip;
         if !front && !mat.double_sided {
             continue;
@@ -313,7 +313,7 @@ pub fn render(
             n = [-n[0], -n[1], -n[2]];
         }
         faces[i] = [n[0] as f32, n[1] as f32, n[2] as f32];
-        // 標本の中心 (i + 0.5) が入りうる範囲
+        // サンプルの中心 (i + 0.5) が入りうる範囲
         let (mut x0, mut x1, mut y0, mut y1) = (
             f64::INFINITY,
             f64::NEG_INFINITY,
@@ -336,7 +336,7 @@ pub fn render(
         work = work.saturating_add(((sx1 - sx0 + 1.0) * (sy1 - sy0 + 1.0)) as u64);
         if work > budget {
             return Err(EngineError::Limit(
-                "3D モデルを描く手間が大きすぎます".into(),
+                "3D モデルを描く計算コストが大きすぎます".into(),
             ));
         }
         let (b0, b1) = ((sy0 as u32) / band_rows, (sy1 as u32) / band_rows);
@@ -348,11 +348,11 @@ pub fn render(
     let mut bands: Vec<Vec<u32>> = Vec::new();
     bands
         .try_reserve_exact(n_bands)
-        .map_err(|_| EngineError::Limit("帯を確保できません".into()))?;
+        .map_err(|_| EngineError::Limit("バンドを確保できません".into()))?;
     for c in &counts {
         let mut v = Vec::new();
         v.try_reserve_exact(*c)
-            .map_err(|_| EngineError::Limit("帯の三角形を確保できません".into()))?;
+            .map_err(|_| EngineError::Limit("バンドの三角形を確保できません".into()))?;
         bands.push(v);
     }
     for (i, (b0, b1)) in ranges.iter().enumerate() {
@@ -407,7 +407,7 @@ pub fn render(
 }
 
 impl Setup<'_> {
-    /// 帯 `b`（出力の行 b·16 から）を描いて、出力の行（RGBA8）を返す。
+    /// バンド `b`（出力の行 b·16 から）を描いて、出力の行（RGBA8）を返す。
     fn band(&self, b: u32, w: u32, h: u32) -> Result<Vec<u8>, EngineError> {
         let k = self.k;
         let r0 = b * BAND_ROWS;
@@ -478,7 +478,7 @@ impl Setup<'_> {
         self.to_srgb.get(i).copied().unwrap_or(255)
     }
 
-    /// 三角形 `t` を、標本の行 [s0, s1) に描く（`blend` なら重ね、深さは書かない）。
+    /// 三角形 `t` を、サンプルの行 [s0, s1) に描く（`blend` なら重ね、深さは書かない）。
     fn raster(
         &self,
         t: u32,
@@ -561,7 +561,7 @@ impl Setup<'_> {
         }
     }
 
-    /// 標本の色（線形のストレートの RGBA）。MASK で捨てる標本は None。不透明は α を 1 にする。
+    /// サンプルの色（線形のストレートの RGBA）。MASK で捨てるサンプルは None。不透明は α を 1 にする。
     fn shade(
         &self,
         idx: &[u32; 3],

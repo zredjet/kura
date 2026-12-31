@@ -2,9 +2,9 @@
  * エディタのキャンバスに描く（`CanvasController` の `Scene` を 2D の canvas に描く。テストでは差し替える）。
  *
  * - タイルは画像の矩形の中だけに `drawImage`。拡大は最近傍（`imageSmoothingEnabled = false`）、縮小は補間。
- * - 仮の筆の区画は、広げるときは最近傍、縮めるときは補間で描く。重ねるは色を source-over（柔らかい筆は整数 15 合成
- *   モード：Canvas2D W3C 対応 11 種はネイティブ合成、残り 4 種は共有 `compositeOverInt8` で合成）、置き換えは覆いで
- *   destination-out してから色、消しゴムは覆いで destination-out（レイヤー文書の `eraseGuide` は非破壊の半透明白ガイド）。
+ * - 仮のストロークの区画は、広げるときは最近傍、縮めるときは補間で描く。重ねるは色を source-over（柔らかいブラシは整数 15 合成
+ *   モード：Canvas2D W3C 対応 11 種はネイティブ合成、残り 4 種は共有 `compositeOverInt8` で合成）、置き換えはオーバーレイで
+ *   destination-out してから色、消しゴムはオーバーレイで destination-out（レイヤー文書の `eraseGuide` は非破壊の半透明白ガイド）。
  * - グラデーションのライブ仮描画は `src/lib/paint.ts` の `applyGradientRgba8`（64×64 ブルーノイズ共有）でオフスクリーン
  *   生成し、整数 15 合成モード＆作業色空間（sRGB / Display P3）で合成する。
  * - 市松模様は canvas の下の要素の位置・大きさを決め、模様を面に固定する（`background-position`）。
@@ -64,7 +64,7 @@ function upload(
   ctx.putImageData(makeImageData(new Uint8ClampedArray(data), w, h, colorSpace), 0, 0);
 }
 
-/** 区画の canvas（色空間が変わったら canvas 自体を作り直し、中身が変わっていれば貼り直す）。 */
+/** 区画の canvas（色空間が変わったら canvas 自体を作り直し、内容が変わっていれば貼り直す）。 */
 function surfacesOf(chunk: OverlayChunk, colorSpace: EditColorSpaceDto): ChunkSurfaces {
   let s = chunkSurfaces.get(chunk);
   if (!s || s.colorSpace !== colorSpace) {

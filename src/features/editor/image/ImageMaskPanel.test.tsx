@@ -440,7 +440,7 @@ describe('案 3A：右パネル OpsPanel のマスク付き操作とマスクタ
       value: true,
     });
 
-    // ［キャンバスに覆いを表示］トグル（プレビュー枠は maskThumbLabel で命名）
+    // ［キャンバスにオーバーレイを表示］トグル（プレビュー枠は maskThumbLabel で命名）
     expect(
       screen.getByRole('img', { name: t.selection.maskThumbLabel(opName('adjust.exposure')) }),
     ).toBeTruthy();
@@ -459,7 +459,7 @@ describe('案 3A：右パネル OpsPanel のマスク付き操作とマスクタ
     expect(imageStoreMod.removeNodeMask).toHaveBeenCalledWith(4);
   });
 
-  it('C1：下流に有効な幾何操作があるマスク付き操作では覆い・筆で直す・選択に戻すを無効化して理由を表示し、無効化で復帰する', () => {
+  it('C1：下流に有効な幾何操作があるマスク付き操作ではオーバーレイ・ブラシで直す・選択に戻すを無効化して理由を表示し、無効化で復帰する', () => {
     setupOpenDoc(maskedExposureAndFlipDoc(), 3);
     render(<ImageOps />);
 
@@ -564,7 +564,7 @@ describe('案 3A：右パネル OpsPanel のマスク付き操作とマスクタ
     expect(screen.getByRole('button', { name: t.selection.paintMask })).toBeTruthy();
   });
 
-  it('［筆で直す］でキャンバス筆編集とカプセルが切り替わり、ドラッグで paintNodeMask・Q/⌘A/比較抑止・Esc で終了する', () => {
+  it('［ブラシで直す］でキャンバスブラシ編集とカプセルが切り替わり、ドラッグで paintNodeMask・Q/⌘A/比較抑止・Esc で終了する', () => {
     setupOpenDoc(maskedExposureAndToneDoc(), 3, ACTIVE_SELECTION);
     render(
       <>
@@ -574,18 +574,18 @@ describe('案 3A：右パネル OpsPanel のマスク付き操作とマスクタ
       </>,
     );
 
-    // マスクタブで［筆で直す］を開始
+    // マスクタブで［ブラシで直す］を開始
     fireEvent.click(screen.getByRole('tab', { name: t.selection.tabMask }));
     fireEvent.click(screen.getByRole('button', { name: t.selection.paintMask }));
 
     expect(useImageStore.getState().maskPaintMode?.node).toBe(4);
     expect(useImageStore.getState().nodeMaskOverlay?.node).toBe(4);
     expect(screen.getByText(t.selection.paintMaskBanner(opName('adjust.exposure')))).toBeTruthy();
-    // 選択アクション帯は隠れ、下部カプセルは筆編集設定へ切り替わる
+    // 選択アクションバーは隠れ、下部カプセルはブラシ編集設定へ切り替わる
     expect(screen.queryByRole('group', { name: t.selection.actionsLabel })).toBeNull();
     expect(screen.getByRole('group', { name: t.selection.brushMode })).toBeTruthy();
 
-    // 筆編集モード中は ⌥ で一時スポイト化せず、キャンバス側 ⌫ も誤爆せず、Q で覆い色調切替、⌘A/⌘D/⇧⌘I は背後選択へ漏れない
+    // ブラシ編集モード中は ⌥ で一時スポイト化せず、キャンバス側 ⌫ も誤爆せず、Q でオーバーレイ色調切替、⌘A/⌘D/⇧⌘I は背後選択へ漏れない
     handleEditorKey(new KeyboardEvent('keydown', { key: 'Alt', altKey: true }));
     expect(useImageStore.getState().temporary).toBeNull();
     handleEditorKey(new KeyboardEvent('keydown', { key: 'Backspace' }));
@@ -621,7 +621,7 @@ describe('案 3A：右パネル OpsPanel のマスク付き操作とマスクタ
       expect.any(Array),
     );
 
-    // Escape で筆編集モード終了（同時に自動 ON だった覆いも閉じる）
+    // Escape でブラシ編集モード終了（同時に自動 ON だったオーバーレイも閉じる）
     act(() => {
       const handled = handleEditorKey(new KeyboardEvent('keydown', { key: 'Escape' }));
       expect(handled).toBe(true);
@@ -861,7 +861,7 @@ describe('レシピ保存シート・レシピ詳細画面の BackboneUnit 単�
     );
   });
 
-  it('RecipeView はマスク付き調整を含む DAG レシピを背骨単位で集約し「マスク付き」バッジを添える', async () => {
+  it('RecipeView はマスク付き調整を含む DAG レシピをメインチェーン単位で集約し「マスク付き」バッジを添える', async () => {
     const doc = maskedExposureAndFlipDoc();
     vi.mocked(recipesIpc.getRecipe).mockResolvedValue({
       id: 9,

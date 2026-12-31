@@ -391,7 +391,7 @@ pub(in crate::edit::editor) fn update_text_layer(
         );
     };
 
-    // フォント入れ替えあり：新フォントをロードし Edit::Replace 1 手で差し替え＋未使用スロット自動剪定
+    // フォント入れ替えあり：新フォントをロードし Edit::Replace 1 操作で差し替え＋未使用スロット自動剪定
     let (slots, inserted_keys) = load_font_items_into_pool(env, editor, st, &new_font_ids)?;
     let res = (|| -> Result<Vec<NodeId>, EditorError> {
         let next_fonts = collect_pool_fonts(st, &slots)?;
@@ -608,7 +608,7 @@ pub(in crate::edit::editor) fn update_shape_layer(
     )
 }
 
-/// `Step::ConvertShapeToPath`：図形レイヤーの基本図形を等価な 3 次ベジェパスへ 1 Undo 手で変換する（M25 段 4）。
+/// `Step::ConvertShapeToPath`：図形レイヤーの基本図形を等価な 3 次ベジェパスへ 1 Undo 単位で変換する（M25 段 4）。
 pub(in crate::edit::editor) fn convert_shape_to_path(
     editor: &Editor,
     st: &mut State,
@@ -807,7 +807,7 @@ pub(in crate::edit::editor) fn set_layer_effects(
             );
         }
 
-        // 無効化されていた既存 layer.effects を再有効化＋引数更新＋offset 補償を 1 手で適用
+        // 無効化されていた既存 layer.effects を再有効化＋引数更新＋offset 補償を 1 操作で適用
         let params_val = serde_json::to_value(&next_params).map_err(|e| {
             EditorError::Failed(format!("layer.effects の引数を直列化できません: {e}"))
         })?;
@@ -876,7 +876,7 @@ pub(in crate::edit::editor) fn set_layer_effects(
     )
 }
 
-/// `Step::RemoveLayerEffects`：レイヤー効果ノードを撤去し、外側 `layer.blend.offset` を 1 Undo 手で復元する（M25 段 4）。
+/// `Step::RemoveLayerEffects`：レイヤー効果ノードを撤去し、外側 `layer.blend.offset` を 1 Undo 単位で復元する（M25 段 4）。
 pub(in crate::edit::editor) fn remove_layer_effects(
     editor: &Editor,
     st: &mut State,
@@ -941,8 +941,8 @@ fn map_compensation_err(err: EditorError) -> EngineError {
 
 /// 操作タブ等から `layer.effects` ノードに対して直接 `Edit::SetEnabled` / `Edit::RemoveNode` /
 /// `Edit::SetParam` / `Edit::SetParams` / `Edit::SetMultiParams` が発行されたとき、
-/// 親レイヤー（通常枝または `ClippedBase`）の `layer.blend.offset` を `effects_pad` 差分だけ
-/// 1 手で原子補償する `Edit` へ書き換える（M25 段 4。docs/editing.md §25.5）。
+/// 親レイヤー（通常ブランチまたは `ClippedBase`）の `layer.blend.offset` を `effects_pad` 差分だけ
+/// 1 操作で原子補償する `Edit` へ書き換える（M25 段 4。docs/editing.md §25.5）。
 pub(in crate::edit::editor) fn compensate_effects_edit(
     base: &Snapshot,
     output: OutputId,
@@ -1112,7 +1112,7 @@ pub(in crate::edit::editor) fn compensate_effects_edit(
                 if !checked_fx.insert(upd.node) {
                     continue;
                 }
-                // 呼び手が既に親 layer.id の offset を同時更新している場合は二重追加しない
+                // 呼び出し側が既に親 layer.id の offset を同時更新している場合は二重追加しない
                 if updates
                     .iter()
                     .any(|u| u.node == layer.id && u.key == "offset")

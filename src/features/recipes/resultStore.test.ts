@@ -38,7 +38,7 @@ function result(over: Partial<BatchResultDto>): BatchResultDto {
 }
 
 describe('resultStore', () => {
-  it('もう一度当てるのは飛ばした・失敗・中止・待ちの行（1 件ずつの一括だけ）', () => {
+  it('もう一度適用するのはスキップした・失敗・中止・待ちの行（1 件ずつの一括だけ）', () => {
     expect(retryItems(result({}))).toEqual([2, 3, 4]);
     expect(
       retryItems(result({ action: { type: 'undo', of: 1, saveAs: false, merge: false } })),
@@ -46,7 +46,7 @@ describe('resultStore', () => {
     expect(retryItems(result({ action: { type: 'merge', name: 'x', sheet: {} } }))).toEqual([]);
   });
 
-  it('［もう一度…］はその一括の写しで、同じ保存のしかたから始める', () => {
+  it('［もう一度…］はその一括のコピーで、同じ保存のしかたから始める', () => {
     retryBatch(result({ action: { type: 'saveAs', name: '{名前} 2x' } }));
     expect(openApply).toHaveBeenCalledWith({ type: 'job', job: 8 }, [2, 3, 4], {
       retry: true,
@@ -55,7 +55,7 @@ describe('resultStore', () => {
     });
   });
 
-  it('［元に戻す…］は確かめてから積み、閉じる。やめたら積まない', async () => {
+  it('［元に戻す…］は確認してから投入し、閉じる。やめたら投入しない', async () => {
     vi.mocked(askConfirm).mockResolvedValueOnce(false);
     await undoFromResult(result({}));
     expect(undoBatch).not.toHaveBeenCalled();
@@ -66,7 +66,7 @@ describe('resultStore', () => {
     expect(useResultStore.getState().job).toBeNull();
   });
 
-  it('シートの新しい結果を、ほかの一括の進みでカプセルの古い写しに戻さない', async () => {
+  it('シートの新しい結果を、ほかの一括の進みでカプセルの古いコピーに戻さない', async () => {
     const old = result({ undoAvailable: 1 });
     const fresh = result({ undoAvailable: 0, undoneBy: [12] });
     useBatchJobsStore.setState({

@@ -16,7 +16,7 @@ export const editorOps = {
   opsEmpty: 'まだ操作はありません',
   /**
    * 操作の文言（キーは bindings の `EDIT_OPS` の ID）：名前・引数の名前（`params`。キーは引数の `key`）・列挙の値の名前
-   * （`values[key][value]`）。カタログのすべての操作・引数・列挙の値に文言があることを Editor.test.tsx が確かめる。
+   * （`values[key][value]`）。カタログのすべての操作・引数・列挙の値に文言があることを Editor.test.tsx が確認する。
    */
   ops: {
     'adjust.auto_levels': {
@@ -188,7 +188,7 @@ export const editorOps = {
     },
     'audio.resample': { name: 'サンプルレートを変える', params: { rate: 'サンプルレート' } },
     'audio.set_loop': { name: 'ループ点', params: { loop: 'ループの区間' } },
-    'audio.trim': { name: '切り詰め', params: { start: '始め', end: '終わり' } },
+    'audio.trim': { name: '切り詰め', params: { start: '開始', end: '終了' } },
     'color.convert': {
       name: '色空間の変換',
       params: { target: '変換先' },
@@ -276,7 +276,7 @@ export const editorOps = {
         strokes: 'ストローク',
         filter: '補間',
         edge: '端の扱い',
-        scaleLevel: 'プレビュー段',
+        scaleLevel: 'プレビューレベル',
       },
       values: {
         filter: { nearest: '最近傍', bilinear: 'バイリニア', lanczos3: 'Lanczos3' },
@@ -356,7 +356,7 @@ export const editorOps = {
         outside: '外側の扱い',
         filter: '補間',
         previewBounds: 'プレビュー範囲',
-        previewLevel: 'プレビュー段',
+        previewLevel: 'プレビューレベル',
       },
       values: {
         canvas: { expand: '広げる', keep: '大きさを保つ' },
@@ -437,7 +437,7 @@ export const editorOps = {
       values: { blend: { over: '重ねる', replace: '置き換え' } },
     },
     'mask.paint': {
-      name: 'マスクを筆で描く',
+      name: 'マスクをブラシで描く',
       params: { actions: '描いたもの' },
     },
     'mask.refine': {
@@ -497,7 +497,7 @@ export const editorOps = {
         shape: '図形',
         fill: '塗り',
         stroke: '線',
-        scaleLevel: 'プレビュー段',
+        scaleLevel: 'プレビューレベル',
       },
       values: {
         shape: {
@@ -530,7 +530,7 @@ export const editorOps = {
         variations: '可変フォント軸',
         fill: '塗り',
         stroke: '縁取り',
-        scaleLevel: 'プレビュー段',
+        scaleLevel: 'プレビューレベル',
       },
       values: {
         writingMode: { horizontal: '横書き', vertical: '縦書き' },

@@ -14,7 +14,7 @@ interface ValidCase {
 }
 const cases = (JSON.parse(validText) as { cases: ValidCase[] }).cases;
 
-/** エンジンと共有のベクタ（kura-peaks 版 1）のバイト列。 */
+/** エンジンと共有のベクタ（kura-peaks バージョン 1）のバイト列。 */
 function vector(name: string): { buf: ArrayBuffer; frames: number } {
   const c = cases.find((x) => x.name === name);
   if (!c) throw new Error(`ベクタ ${name} がない`);
@@ -23,7 +23,7 @@ function vector(name: string): { buf: ArrayBuffer; frames: number } {
   return { buf: out.buffer, frames: c.frames };
 }
 
-/** 偽の描く時刻（step で 1 回分回す）。 */
+/** ダミーの描く時刻（step で 1 回分回す）。 */
 function fakeFrames() {
   const queue = new Map<number, () => void>();
   let next = 1;
@@ -51,7 +51,7 @@ function fakeFrames() {
 const HASH = 'ef'.repeat(32);
 
 describe('WaveformView（/peaks の波形）', () => {
-  it('段のファイルを kura:// の peaks から読み、列ごとの線を描く（1 倍の画素で 272 列）', async () => {
+  it('レベルのファイルを kura:// の peaks から読み、列ごとの線を描く（1 倍の画素で 272 列）', async () => {
     const { buf } = vector('default-five-levels');
     const load = vi.fn(async () => buf);
     const { container } = render(<WaveformView hash={HASH} loop={null} load={load} dpr={1} />);
@@ -124,7 +124,7 @@ describe('WaveformView（/peaks の波形）', () => {
     expect(f.pending()).toBe(0);
   });
 
-  it('段のファイルがない（404・壊れた）ときは何も描かない', async () => {
+  it('レベルのファイルがない（404・壊れた）ときは何も描かない', async () => {
     const load = vi.fn(async () => null);
     const { container } = render(<WaveformView hash={HASH} loop={[1, 2]} load={load} />);
     await waitFor(() => expect(load).toHaveBeenCalled());
@@ -180,7 +180,7 @@ describe('WaveformView（/peaks の波形）', () => {
     ).toBeCloseTo(68, 6);
   });
 
-  it('段のファイルがなければ代わりのもの（シアターの飾りの波形）を出す', async () => {
+  it('レベルのファイルがなければ代わりのもの（シアターの飾りの波形）を出す', async () => {
     const load = vi.fn(async () => null);
     render(<WaveformView hash={HASH} loop={null} load={load} fallback={<span>飾りの波形</span>} />);
     expect(screen.getByText('飾りの波形')).toBeInTheDocument();
@@ -237,7 +237,7 @@ describe('WaveformView（/peaks の波形）', () => {
       vi.restoreAllMocks();
     });
 
-    it('ドラッグ中に段を読み直しても（version が替わった）、終わりを知らせて次は押せる', async () => {
+    it('ドラッグ中に段を読み直しても（version が替わった）、終わりを通知して次は押せる', async () => {
       mockRect();
       const { buf } = vector('default-five-levels');
       const onSeek = vi.fn();

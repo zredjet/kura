@@ -1,26 +1,26 @@
 //! `audio.eq` v2 の動くバンド（ダイナミック EQ。M18 段 4。docs/editing.md §18.8、ADR-246）。
 //!
-//! 動くバンド（ベル・シェルフ）の式（f64・標本ごと。凍結）：
+//! 動くバンド（ベル・シェルフ）の式（f64・サンプルごと。凍結）：
 //!
 //! - **検出**：EQ の入力（バンドの列の前。M/S のバンドは入力の M = (L+R)·0.5・S = (L−R)·0.5）を、バンドの形のフィルタ
 //!   （ベルはバンドパス（同じ w0・Q）、ローシェルフはローパス・ハイシェルフはハイパス（同じ w0・Q 1/√2））に DF-I で通し、
 //!   その絶対値（ピーク）を水準 e にする。
-//! - **動く量（格子ごとに間引く）**：格子 [n − G, n) の水準の最大 p を、格子の頭 n で x_L = `Curve`（しきい値・比・ニー
+//! - **動く量（格子ごとに間引く）**：格子 [n − G, n) の水準の最大 p を、格子の先頭 n で x_L = `Curve`（しきい値・比・ニー
 //!   [`DYN_KNEE_DB`]・上限 |range|）の `reduction_of`(p) にし、y を `Smoother`（attack・release を G で割った時定数・hold 0。
 //!   格子 1 つで 1 歩。α = exp(−G/(t·レート))）で 1 歩進める（`audio::dynamics`。コンプと同じ部品）。利得が変わるのは格子の
-//!   頭だけなので、y は格子の頭の値だけが効く。G = 1 なら毎標本の包絡線と同じ。
+//!   先頭だけなので、y は格子の先頭の値だけが効く。G = 1 なら毎サンプルの包絡線と同じ。
 //! - **係数（引数の領域）**：絶対位置 n が格子 [`DYN_GRID`] の倍数のとき、上の 1 歩のあとの y を刻み [`DYN_STEP_DB`] で丸めて段
 //!   k = ⌊y / Δ + 0.5⌋（|range| / Δ を丸めたものまで）にし、状態に持つ。格子 [n, n + G) は利得
 //!   g_k = clamp(g0 + sign(range)·min(k·Δ, |range|), ±30) で `resolve` と同じ式で設計した係数で描く（k = 0 は動いていない
-//!   ときの段そのもの）。係数は段 k ごとに初めて使うときに作って覚える（値は引数だけで決まる純粋な関数）。
-//! - **順**：1 標本ごとに、(1) 格子の頭なら平滑を 1 歩進め（p は 0 に戻す）、k を決め直す、(2) 検出のフィルタを 1 歩進め、
+//!   ときの段そのもの）。係数は段 k ごとに初めて使うときに作って保持する（値は引数だけで決まる純粋な関数）。
+//! - **順**：1 サンプルごとに、(1) 格子の先頭なら平滑を 1 歩進め（p は 0 に戻す）、k を決め直す、(2) 検出のフィルタを 1 歩進め、
 //!   p = max(p, |s|)、(3) バンドの列を
 //!   `EqMachine` と同じ順・同じ式で通す（動かないバンドは同じ係数、動くバンドは段 k の係数）、(4) 出力の利得を掛けて f32。
 //!   動くバンドのない組は `EqMachine` とビット単位で同じ。
 //! - **状態**：組ごとに、段の状態（4 語）をバンドの列の順に並べ、そのあとに動くスロットごとに検出のフィルタ（4 語）・平滑
 //!   （2 語）・段 k（1 語）・格子の中の最大 p（1 語）。先読み・過去は 0。
-//! - **値**（M18 段 4 の測り。ADR-246）：G = 32・Δ = 0.05 dB。毎標本の包絡線は 60 分の鎖（動く EQ → コンプ → リミッター）で
-//!   目標の 20 秒を超えたので、格子ごとに間引く形にした（手間は約半分）。
+//! - **値**（M18 段 4 の計測。ADR-246）：G = 32・Δ = 0.05 dB。毎サンプルの包絡線は 60 分のチェーン（動く EQ → コンプ → リミッター）で
+//!   目標の 20 秒を超えたので、格子ごとに間引く形にした（計算コストは約半分）。
 
 use std::sync::OnceLock;
 
@@ -38,10 +38,10 @@ pub const DYN_GRID: u64 = 32;
 pub const DYN_STEP_DB: f64 = 0.05;
 /// ニーの幅（dB。固定）。
 pub const DYN_KNEE_DB: f64 = 6.0;
-/// 係数の覚え 1 段の大きさの見込み（バイト。`work_bytes`）。
+/// 係数のキャッシュ 1 段の大きさの見込み（バイト。`work_bytes`）。
 pub const STEP_BYTES: u64 = 48;
 
-/// 係数を作り直す格子と、動く量を丸める刻み（凍結した値は [`Quant::FROZEN`]。ほかの値は段 4 の測りだけに使う）。
+/// 係数を作り直す格子と、動く量を丸める刻み（凍結した値は [`Quant::FROZEN`]。ほかの値は段 4 の計測だけに使う）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Quant {
     /// 格子（フレーム。1 以上）。
@@ -105,7 +105,7 @@ pub fn top_step(d: &ResolvedDynamic, step_db: f64) -> usize {
     step_of(d.dynamic.range_db.abs(), usize::MAX, step_db)
 }
 
-/// 動くバンド 1 つ（検出のフィルタ・曲線・平滑・係数の覚え）。
+/// 動くバンド 1 つ（検出のフィルタ・曲線・平滑・係数のキャッシュ）。
 pub struct DynBand {
     side: SideFilter,
     curve: Curve,
@@ -116,7 +116,7 @@ pub struct DynBand {
     base: Section,
     step_db: f64,
     top: usize,
-    /// 段 k（1〜top）の係数の覚え（添字 k − 1）。
+    /// 段 k（1〜top）の係数のキャッシュ（添字 k − 1）。
     steps: Vec<OnceLock<Section>>,
 }
 
@@ -130,9 +130,9 @@ impl DynBand {
     ) -> Result<Self, EngineError> {
         let top = top_step(d, step_db);
         let mut steps = Vec::new();
-        steps
-            .try_reserve_exact(top)
-            .map_err(|_| EngineError::Limit(format!("{top} 段の係数の覚えを確保できません")))?;
+        steps.try_reserve_exact(top).map_err(|_| {
+            EngineError::Limit(format!("{top} 段の係数のキャッシュを確保できません"))
+        })?;
         steps.extend((0..top).map(|_| OnceLock::new()));
         let p = &d.dynamic;
         Ok(Self {
@@ -152,7 +152,7 @@ impl DynBand {
         })
     }
 
-    /// 段 k の係数（初めてなら作って覚える。0 と、段のない所は静的な係数）。
+    /// 段 k の係数（初めてなら作って保持する。0 と、段のない部分は静的な係数）。
     fn section(&self, k: usize) -> Section {
         let k = k.min(self.top);
         match k.checked_sub(1).and_then(|i| self.steps.get(i)) {
@@ -163,7 +163,7 @@ impl DynBand {
         }
     }
 
-    /// 段 k の当てている利得の差（dB。表示だけの系列の値。M18 段 5）。k = 0 は 0。
+    /// 段 k の適用している利得の差（dB。表示だけの系列の値。M18 段 5）。k = 0 は 0。
     fn delta(&self, k: usize) -> f32 {
         (gain_of(&self.design, k.min(self.top), self.step_db) - self.design.gain_db) as f32
     }
@@ -187,7 +187,7 @@ struct LaneBand {
     slots: Vec<Slot>,
 }
 
-/// 動くスロット（動くバンドの、当てる信号 1 つ）：バンドの番号・検出の信号・状態の位置。
+/// 動くスロット（動くバンドの、適用する信号 1 つ）：バンドの番号・検出の信号・状態の位置。
 #[derive(Debug, Clone, Copy)]
 struct Moving {
     band: usize,
@@ -219,7 +219,7 @@ struct Live<'a> {
     cur: Section,
     /// 今の格子の |s| の最大。
     p: f64,
-    /// 系列の番号（動くバンド × 組の幅 ＋ 信号）と、段 k の当てている利得の差（dB。系列の値）。
+    /// 系列の番号（動くバンド × 組の幅 ＋ 信号）と、段 k の適用している利得の差（dB。系列の値）。
     series: usize,
     delta: f32,
 }
@@ -296,7 +296,7 @@ impl DynEqMachine {
         Self::with_quant(r, channels, gain, rate, Quant::FROZEN)
     }
 
-    /// 格子と刻みを指定して作る（段 4 の測り用。操作は [`Quant::FROZEN`] の `new`）。
+    /// 格子と刻みを指定して作る（段 4 の計測用。操作は [`Quant::FROZEN`] の `new`）。
     pub fn with_quant(
         r: &Resolved,
         channels: usize,
@@ -397,7 +397,7 @@ impl DynEqMachine {
         self.width
     }
 
-    /// 係数の覚えの大きさの上限（バイト。`work_bytes`）。
+    /// 係数のキャッシュの大きさの上限（バイト。`work_bytes`）。
     pub fn memo_bytes(&self) -> u64 {
         self.bands
             .iter()
@@ -423,7 +423,7 @@ impl Stateful for DynEqMachine {
         0
     }
 
-    /// 組の系列（M18 段 5。表示だけ）：動くバンド b の信号 i が b × 幅 ＋ i で、値は当てている段 k の利得の差
+    /// 組の系列（M18 段 5。表示だけ）：動くバンド b の信号 i が b × 幅 ＋ i で、値は適用している段 k の利得の差
     /// `gain_of(k) − g0`（dB。符号つき・±30 に止めたあと・刻み Δ。格子の中は同じ値）。組にない（バンド, 信号）は 0。
     fn series(&self) -> usize {
         self.bands.len() * self.width
@@ -474,7 +474,7 @@ impl Stateful for DynEqMachine {
                 }
             }
         }
-        // 系列：組にない（バンド, 信号）は 0（動くスロットの分は標本ごとに書く）
+        // 系列：組にない（バンド, 信号）は 0（動くスロットの部分はサンプルごとに書く）
         if let Some(s) = out.series.as_mut() {
             for plane in s.iter_mut() {
                 plane[..m].fill(0.0);
@@ -487,7 +487,7 @@ impl Stateful for DynEqMachine {
                 v[c] = f64::from(x[t]);
             }
             if !live.is_empty() {
-                // (1) 格子の頭：前の格子の最大で平滑を 1 歩進め、段 k を決め直す（同じ段なら係数はそのまま）
+                // (1) 格子の先頭：前の格子の最大で平滑を 1 歩進め、段 k を決め直す（同じ段なら係数はそのまま）
                 if phase == 0 {
                     for d in &mut live {
                         let x_l = d.band.curve.reduction_of(d.p);
@@ -619,7 +619,7 @@ mod tests {
         assert_eq!(gain_of(&d(6.0, 2.0), 120, DYN_STEP_DB), 8.0);
         assert_eq!(gain_of(&d(30.0, 20.0), 600, DYN_STEP_DB), GAIN_MAX);
         assert_eq!(gain_of(&d(-30.0, -20.0), 600, DYN_STEP_DB), -GAIN_MAX);
-        // 段 0 の設計は動いていないときの段とビット単位で同じ
+        // レベル 0 の設計は動いていないときの段とビット単位で同じ
         let r = d(-6.0, 3.0);
         assert_eq!(
             design(&r, gain_of(&r, 0, DYN_STEP_DB)),

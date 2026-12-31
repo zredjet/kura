@@ -1,12 +1,12 @@
 /**
- * 文書・レシピの背骨単位（`BackboneUnit`）構造認識（M21 段 6。docs/editing.md §21.4・§21.6、docs/design.md §3.1 案 3A）。
+ * 文書・レシピのメインチェーン単位（`BackboneUnit`）構造認識（M21 段 6。docs/editing.md §21.4・§21.6、docs/design.md §3.1 案 3A）。
  *
  * - Rust の `kura_engine::doc::{backbone_chain_refs, backbone_unit_refs}` および
  *   `kura_core::edit::editor::selection::{remove_node_mask, paint_node_mask}` と 1:1 で一致する規則で、
- *   出力 0 から入力 0 を辿る背骨主鎖と各代表ノードのプライベート枝（マスク付き調整ダイヤモンド・
+ *   出力 0 から入力 0 を辿るメインチェーン主チェーンと各代表ノードのプライベートブランチ（マスク付き調整ダイヤモンド・
  *   `mask.fill`・`mask.erase`）を 1 行の `BackboneUnit` へ集約する。
  * - `Edit::{AddNode, MoveNode}`・`Step::{ApplyPreset, ApplySelection*}` が受け取る `at` / `to` は
- *   すべて背骨単位インデックス（`0..units.length`）であるため、本モジュールの `units` を単一の正本とする。
+ *   すべてメインチェーン単位インデックス（`0..units.length`）であるため、本モジュールの `units` を単一の正本とする。
  * - 既存の単体テストモック等（`outputs` が空または `inputs` 未設定の線形文書）でも破綻せず線形単位列へフォールバックする。
  */
 
@@ -14,7 +14,7 @@ import { ja } from '../../i18n/ja';
 import type { EditNodeDto, JsonValue, PortRef } from '../../ipc/edit';
 import { changesGeometry, opName, summarizeNode } from './opsCatalog';
 
-/** 背骨単位の種別。 */
+/** メインチェーン単位の種別。 */
 export type BackboneUnitKind =
   'plain' | 'maskedAdjust' | 'maskFill' | 'maskErase' | 'selectionTransform';
 
@@ -42,11 +42,11 @@ export interface GraphDocLike {
   outputs?: readonly GraphOutputLike[];
 }
 
-/** 右パネル・レシピ保存・背骨操作で 1 行として扱う単位。 */
+/** 右パネル・レシピ保存・メインチェーン操作で 1 行として扱う単位。 */
 export interface BackboneUnit {
-  /** 背骨上の位置（`0..units.length - 1`）。Rust の `at` / `to` と一致する。 */
+  /** メインチェーン上の位置（`0..units.length - 1`）。Rust の `at` / `to` と一致する。 */
   index: number;
-  /** 背骨代表ノード ID（`RemoveNode` / `MoveNode` / `SetEnabled` / `PaintNodeMask` / `RemoveNodeMask` / `LoadFromNode` / `edit_mask_view` の対象）。 */
+  /** メインチェーン代表ノード ID（`RemoveNode` / `MoveNode` / `SetEnabled` / `PaintNodeMask` / `RemoveNodeMask` / `LoadFromNode` / `edit_mask_view` の対象）。 */
   repId: number;
   /** 単位の種別。 */
   kind: BackboneUnitKind;
@@ -58,9 +58,9 @@ export interface BackboneUnit {
   primaryId: number;
   /** `layer.blend` 合成ノード ID（`maskedAdjust` のみ、それ以外は null）。 */
   blendId: number | null;
-  /** マスク枝の出口ノード ID（`maskedAdjust` は `inputs[2]`、`maskFill`/`maskErase` は `inputs[1]`。`PortRef::Input` なら null）。 */
+  /** マスクブランチの出口ノード ID（`maskedAdjust` は `inputs[2]`、`maskFill`/`maskErase` は `inputs[1]`。`PortRef::Input` なら null）。 */
   maskPortNodeId: number | null;
-  /** マスク枝末尾の専用 `mask.refine` ノード ID（存在し単位内プライベート消費なら非 null）。 */
+  /** マスクブランチ末尾の専用 `mask.refine` ノード ID（存在し単位内プライベート消費なら非 null）。 */
   refineId: number | null;
   /** この単位が所有する全ノード ID（`doc.order` の順。レシピ `keep` 一括トグル・問題集約・選択所属判定に使う）。 */
   memberIds: number[];
@@ -118,7 +118,7 @@ function isZeroOffsetMixBlend(params: JsonValue | undefined): boolean {
   return true;
 }
 
-/** 出力 0 から入力 0 を辿って背骨鎖を抽出する（未接続モック文書では null を返して線形フォールバックする）。 */
+/** 出力 0 から入力 0 を辿ってメインチェーンを抽出する（未接続モック文書では null を返して線形フォールバックする）。 */
 function extractBackboneChain(doc: GraphDocLike): { source: PortRef; chain: number[] } | null {
   if (doc.order.length === 0) return { source: { from: 'input', id: 0 }, chain: [] };
   const out0 = doc.outputs?.[0]?.from;
@@ -169,9 +169,9 @@ function countConsumers(doc: GraphDocLike): Map<number, number> {
 }
 
 /**
- * 文書から背骨単位列（`BackboneUnit[]`）を構築する。
+ * 文書からメインチェーン単位列（`BackboneUnit[]`）を構築する。
  *
- * - 標準のマスク付き調整ダイヤモンド・`mask.fill`・`mask.erase` はプライベート枝ごと 1 単位に集約する。
+ * - 標準のマスク付き調整ダイヤモンド・`mask.fill`・`mask.erase` はプライベートブランチごと 1 単位に集約する。
  * - 非標準の共有分岐や固定素材合成の `layer.blend` 等は無理に集約せず `'plain'` 単一単位として安全に返す。
  */
 export function parseBackboneUnits(doc: GraphDocLike): BackboneUnit[] {
@@ -234,7 +234,7 @@ export function parseBackboneUnits(doc: GraphDocLike): BackboneUnit[] {
     const memberSet = new Set<number>(privateSet);
     memberSet.add(repId);
 
-    // プライベート枝が単位外のノードや出力から共有参照されていないか検証（Rust `backbone_unit_refs` と同一）
+    // プライベートブランチが単位外のノードや出力から共有参照されていないか検証（Rust `backbone_unit_refs` と同一）
     if (validPrivate && privateSet.size > 0) {
       for (const nid of doc.order) {
         if (memberSet.has(nid)) continue;
@@ -373,7 +373,7 @@ export function parseBackboneUnits(doc: GraphDocLike): BackboneUnit[] {
   return units;
 }
 
-/** 任意のノード ID（代表・`op_node`・マスク枝内のいずれでも可）が属する `BackboneUnit` を返す。 */
+/** 任意のノード ID（代表・`op_node`・マスクブランチ内のいずれでも可）が属する `BackboneUnit` を返す。 */
 export function findUnitForNode(
   units: readonly BackboneUnit[],
   nodeId: number | null | undefined,
@@ -387,12 +387,12 @@ export function findUnitForNode(
   return null;
 }
 
-/** 背骨代表ノード ID の並び（`Edit::MoveNode` / `moveSteps` 用）。 */
+/** メインチェーン代表ノード ID の並び（`Edit::MoveNode` / `moveSteps` 用）。 */
 export function backboneRepIds(units: readonly BackboneUnit[]): number[] {
   return units.map((u) => u.repId);
 }
 
-/** 選択中ノードの直後（未選択なら末尾）の背骨挿入位置 `at`（`0..=units.length`）を返す。 */
+/** 選択中ノードの直後（未選択なら末尾）のメインチェーン挿入位置 `at`（`0..=units.length`）を返す。 */
 export function insertionBackboneIndex(
   units: readonly BackboneUnit[],
   selectedNodeId: number | null,
@@ -401,7 +401,7 @@ export function insertionBackboneIndex(
   return u ? u.index + 1 : units.length;
 }
 
-/** 背骨位置 `fromIndex` 以降に有効な幾何・スプライト操作（座標系を変える操作）があるか。 */
+/** メインチェーン位置 `fromIndex` 以降に有効な幾何・スプライト操作（座標系を変える操作）があるか。 */
 export function hasDownstreamGeometry(
   units: readonly BackboneUnit[],
   doc: GraphDocLike,
@@ -442,14 +442,14 @@ function toSummaryNode(n: GraphNodeLike): EditNodeDto {
   };
 }
 
-/** 背骨単位の表示名（選択部分の変形は専用名、マスク付き調整は調整本体の名前、それ以外は代表ノードの名前）。 */
+/** メインチェーン単位の表示名（選択部分の変形は専用名、マスク付き調整は調整本体の名前、それ以外は代表ノードの名前）。 */
 export function unitDisplayName(unit: BackboneUnit, doc: GraphDocLike): string {
   if (unit.kind === 'selectionTransform') return ja.editor.selectionTransformName;
   const n = doc.nodes[unit.primaryId] ?? doc.nodes[unit.repId];
   return n ? opName(n.op) : '';
 }
 
-/** 背骨単位の要約テキスト（マスク付き調整は調整本体の要約、不透明度 < 100% なら末尾に添える）。 */
+/** メインチェーン単位の要約テキスト（マスク付き調整は調整本体の要約、不透明度 < 100% なら末尾に添える）。 */
 export function unitSummary(unit: BackboneUnit, doc: GraphDocLike): string {
   const primary = doc.nodes[unit.primaryId];
   if (!primary) return '';

@@ -1,16 +1,16 @@
 /**
  * `kura://localhost/...` の URL（docs/architecture.md §4）。メディアとその派生は IPC で送らず、この URL で読む。
- * `kura://` の文字列はこのファイルの外に書かない（media.test.ts が見張る。.claude/rules/frontend.md）。
+ * `kura://` の文字列はこのファイルの外に書かない（media.test.ts が監視する。.claude/rules/frontend.md）。
  */
 
 import type { EditSpecChannelDto } from './bindings';
 
 const BASE = 'kura://localhost';
 
-/** アニメの帯の並べ方の版（Rust の `asset::anim::ANIM_V`。並べ方を変えたら上げる）。 */
+/** アニメのストリップの並べ方のバージョン（Rust の `asset::anim::ANIM_V`。並べ方を変えたら上げる）。 */
 const ANIM_V = 1;
 
-/** グリッドの実波形の形の版（Rust の `asset::wave::WAVE_V`。棒の数・大きさ・描き方を変えたら上げる）。 */
+/** グリッドの実波形の形のバージョン（Rust の `asset::wave::WAVE_V`。棒の数・大きさ・描き方を変えたら上げる）。 */
 const WAVE_V = 1;
 
 /** `?r=`（`rev` が 0 より大きいときだけ。作り直したものを WebKit のメモリのキャッシュから出さないため）。 */
@@ -20,13 +20,13 @@ function revQuery(rev: number): string {
 
 /**
  * サムネイル（s：長辺 512、l：長辺 1600。PNG か JPEG）。`rev` はアイテムの概要・表紙の `thumbRev`（省けない。
- * 渡し忘れると作り直した絵が出ない）。表示は `components/MediaImage` を通す（市松模様・最近傍・フォントの mask）。
+ * 渡し忘れると作り直した画像が出ない）。表示は `components/MediaImage` を通す（市松模様・最近傍・フォントの mask）。
  */
 export function thumbUrl(hash: string, size: 's' | 'l', rev: number): string {
   return `${BASE}/thumb/${hash}/${size}${revQuery(rev)}`;
 }
 
-/** サムネイルがあるか（`ready`、または作り直すまで今の絵を出す `stale`）。 */
+/** サムネイルがあるか（`ready`、または作り直すまで今の画像を出す `stale`）。 */
 export function hasThumb(thumbState: string | undefined | null): boolean {
   return thumbState === 'ready' || thumbState === 'stale';
 }
@@ -46,14 +46,14 @@ export function playUrl(hash: string): string {
   return `${BASE}/play/${hash}`;
 }
 
-/** 波形の段（`kura-peaks`。immutable）。`fetch` して `src/lib/asset/peaks.ts` の `parsePeaks` で読む。 */
+/** 波形のレベル（`kura-peaks`。immutable）。`fetch` して `src/lib/asset/peaks.ts` の `parsePeaks` で読む。 */
 export function peaksUrl(hash: string): string {
   return `${BASE}/peaks/${hash}`;
 }
 
 /**
- * ジャケットのない音声のタイルの実波形（48 本の棒のアルファの PNG。波形の段から Rust がその場で作る。immutable）。
- * CSS の `mask-image` にして tokens の色を付ける（`features/library/TileWave`）。段のファイルがなければ 404。
+ * ジャケットのない音声のタイルの実波形（48 本の棒のアルファの PNG。波形のレベルから Rust がその場で作る。immutable）。
+ * CSS の `mask-image` にして tokens の色を付ける（`features/library/TileWave`）。レベルのファイルがなければ 404。
  */
 export function waveUrl(hash: string): string {
   return `${BASE}/wave/${hash}/${WAVE_V}`;
@@ -71,13 +71,13 @@ export function pcmUrl(hash: string, start: number, end: number): string {
 }
 
 /**
- * アニメの帯の PNG（immutable）。`rev` は `item_anim_get` の `AnimDto.rev`（格子の帯は格子ごとに変わる。ファイルのコマなら 0）。
+ * アニメのストリップの PNG（immutable）。`rev` は `item_anim_get` の `AnimDto.rev`（格子のバーは格子ごとに変わる。ファイルのコマなら 0）。
  */
 export function animUrl(hash: string, rev: number): string {
   return `${BASE}/anim/${hash}/${ANIM_V}${revQuery(rev)}`;
 }
 
-/** エディタのタイルの中身：行を詰めた非圧縮の RGBA8（拡張子なし）か PNG（`.png`）。 */
+/** エディタのタイルの内容：行を詰めた非圧縮の RGBA8（拡張子なし）か PNG（`.png`）。 */
 export type EditTileFormat = 'rgba' | 'png';
 
 /** セッションの ID（小文字の 16 進。Rust の `editor::is_session_id`）。 */
@@ -86,7 +86,7 @@ const SESSION_ID = /^[0-9a-f]{1,64}$/;
 /**
  * エディタの表示のタイル（docs/editing.md §12.13。immutable）：`/edit/{session}/{rev}/{level}/{frame}/{tx}/{ty}`。
  * タイルは 1 辺 256・フレームの画像の座標（右端・下端は小さい）。`rev` はそのタイルが最後に変わった番号（変わらない
- * タイルは同じ URL のまま）。Rust が応えるのは、エディタが表示した今か直前の表示の rev・段で、そのタイルが有効なときだけ。
+ * タイルは同じ URL のまま）。Rust が応答するのは、エディタが表示した今か直前の表示の rev・段で、そのタイルが有効なときだけ。
  * 数は 0 以上の整数、段は 0〜3、セッションは小文字の 16 進（そうでなければ RangeError）。
  */
 export function editTileUrl(
@@ -173,7 +173,7 @@ export function editSelectionTileUrl(
 }
 
 /**
- * 画像エディタの確定済みマスク枝タイル（M21 段 4・段 6。immutable）：`/edit/{session}/mask/{key}/{level}/{tx}/{ty}`。
+ * 画像エディタの確定済みマスクブランチタイル（M21 段 4・段 6。immutable）：`/edit/{session}/mask/{key}/{level}/{tx}/{ty}`。
  * `key` は `EditMaskViewDto.key`（小文字の 16 進 16 文字）。生 `Gray8`。
  */
 export function editMaskTileUrl(
@@ -238,7 +238,7 @@ function isSpan(start: number, end: number): boolean {
 
 /**
  * 音声エディタの出力の PCM（M13。docs/editing.md §12.13）：`/edit/{session}/{rev}/pcm/{start}-{end}`。出力のフレームの
- * 半開区間の WAV（kura チャンクのデコーダは `kura-edit/1:{samplesId}`。キャッシュしない）。Rust が応えるのは、エディタが
+ * 半開区間の WAV（kura チャンクのデコーダは `kura-edit/1:{samplesId}`。キャッシュしない）。Rust が応答するのは、エディタが
  * 公開した今か直前の表示の rev で、表示の結果の `valid` に覆われる区間だけ。`fetch` して `src/lib/asset/wav.ts` の
  * `readPcmWav` で読む。セッションは小文字の 16 進、rev は 0 以上の整数、区間は 0 以上の整数で `start < end`（そうでなければ
  * RangeError）。
@@ -285,20 +285,20 @@ export function editAuditionPcmUrl(
 }
 
 /**
- * 音声エディタの波形の段のタイル：`/edit/{session}/{rev}/peaks/{bin}/{tile}`（immutable）。`rev` は表示の結果の
- * `peaks.rev`、`bin` は段のビンのフレーム数（`peaks.bins` のどれか）、`tile` はタイルの番号（1 枚 `peaks.tileBins` ビン）。
+ * 音声エディタの波形のレベルのタイル：`/edit/{session}/{rev}/peaks/{bin}/{tile}`（immutable）。`rev` は表示の結果の
+ * `peaks.rev`、`bin` はレベルのビンのフレーム数（`peaks.bins` のどれか）、`tile` はタイルの番号（1 枚 `peaks.tileBins` ビン）。
  * 並びは `src/features/editor/audio/peakTiles.ts` の `parseEditPeaksTile`。形が合わなければ RangeError。
  */
 export function editPeaksUrl(session: string, rev: number, bin: number, tile: number): string {
   if (!SESSION_ID.test(session) || !isCount(rev) || !isCount(tile) || !isCount(bin) || bin < 1) {
     throw new RangeError(
-      `波形の段のタイルの指定が正しくありません：${session}/${rev}/${bin}/${tile}`,
+      `波形のレベルのタイルの指定が正しくありません：${session}/${rev}/${bin}/${tile}`,
     );
   }
   return `${BASE}/edit/${session}/${rev}/peaks/${bin}/${tile}`;
 }
 
-/** スペクトルのポートの鍵（32 字の小文字の 16 進）。 */
+/** スペクトルのポートのキー（32 文字の小文字の 16 進）。 */
 const SPEC_KEY = /^[0-9a-f]{32}$/;
 /** チャンネルの番号の上限（Rust の `chan_code` の 0xFFFC）。 */
 const MAX_SPEC_INDEX = 0xfffc;
@@ -321,15 +321,15 @@ export function specChannelToken(channel: EditSpecChannelDto): string | null {
   }
 }
 
-/** スペクトルのタイルの段の上限（Rust の `serve::MAX_SPEC_LEVEL`）。 */
+/** スペクトルのタイルのレベルの上限（Rust の `serve::MAX_SPEC_LEVEL`）。 */
 const MAX_SPEC_LEVEL = 15;
 
 /**
  * 音声エディタのスペクトルのタイル：`/edit/{session}/spec/{key}/{channel}/{level}/{tile}`（immutable。M17 段 4・8）。`key` は
- * 表示の結果のポートの鍵（ポートの指紋の頭。32 字の小文字の 16 進）、`channel` はそのポートのチャンネル、`level` は時間の
- * 縮小の段（アナライザは 0）、`tile` は段のタイルの番号（段 0 はポートのチャンク（65,536 フレーム）の番号）。並びは
- * `src/features/editor/audio/specTiles.ts` の `parseEditSpecTile`。置き場から追い出されたタイルは 404 なので、表示を
- * 頼み直す。形が合わなければ RangeError。
+ * 表示の結果のポートのキー（ポートの指紋の先頭。32 文字の小文字の 16 進）、`channel` はそのポートのチャンネル、`level` は時間の
+ * 縮小のレベル（アナライザは 0）、`tile` はレベルのタイルの番号（レベル 0 はポートのチャンク（65,536 フレーム）の番号）。並びは
+ * `src/features/editor/audio/specTiles.ts` の `parseEditSpecTile`。ストアから追い出されたタイルは 404 なので、表示を
+ * 再要求する。形が合わなければ RangeError。
  */
 export function editSpecUrl(
   session: string,
@@ -354,14 +354,14 @@ export function editSpecUrl(
   return `${BASE}/edit/${session}/spec/${key}/${token}/${level}/${tile}`;
 }
 
-/** 圧縮量の段のビン（Rust の `dynamics::DYN_BINS`。波形の段と同じ）。 */
+/** 圧縮量のレベルのビン（Rust の `dynamics::DYN_BINS`。波形のレベルと同じ）。 */
 const DYN_BINS: readonly number[] = [256, 1_024, 4_096, 16_384, 65_536];
 
 /**
- * 音声エディタの圧縮量の段のタイル：`/edit/{session}/dyn/{key}/{bin}/{tile}`（immutable。M18 段 5）。`key` は表示の結果の
- * `dynamics.key`（ノードの出力のポートの鍵。32 字の小文字の 16 進）、`bin` は段のビン（256・1,024・4,096・16,384・65,536）、
- * `tile` は段のタイルの番号（1 枚 1,024 列）。並びは `src/features/editor/audio/dynTiles.ts` の `parseEditDynTile`。置き場から
- * 追い出されたタイルは 404 なので、表示を頼み直す。形が合わなければ RangeError。
+ * 音声エディタの圧縮量のレベルのタイル：`/edit/{session}/dyn/{key}/{bin}/{tile}`（immutable。M18 段 5）。`key` は表示の結果の
+ * `dynamics.key`（ノードの出力のポートのキー。32 文字の小文字の 16 進）、`bin` はレベルのビン（256・1,024・4,096・16,384・65,536）、
+ * `tile` はレベルのタイルの番号（1 枚 1,024 列）。並びは `src/features/editor/audio/dynTiles.ts` の `parseEditDynTile`。ストアから
+ * 追い出されたタイルは 404 なので、表示を再要求する。形が合わなければ RangeError。
  */
 export function editDynUrl(session: string, key: string, bin: number, tile: number): string {
   if (

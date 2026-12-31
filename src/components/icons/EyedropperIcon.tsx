@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from './Icon';
 
-/** スポイト（画像エディタの道具：画素の色を拾う）。 */
+/** スポイト（画像エディタのツール：画素の色を取得する）。 */
 export function EyedropperIcon(props: IconProps) {
   return (
     <Icon {...props}>

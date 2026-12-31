@@ -77,7 +77,7 @@ export function newRow(field: RuleField): RuleRow {
   }
 }
 
-/** 行を検索の文字列にする（中身が空なら空文字）。 */
+/** 行を検索の文字列にする（内容が空なら空文字）。 */
 export function toClause(row: RuleRow): string {
   switch (row.field) {
     case 'rating':

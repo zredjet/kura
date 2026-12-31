@@ -14,7 +14,7 @@ import { ja } from '../../i18n/ja';
 import type { EditWritableFormatDto, FormatChoice, OutputSpec } from '../../ipc/edit';
 import type { EditorKind } from './kindTraits';
 
-/** 種類ごとの形式の表（エンジンの形式の表の行を写す）。 */
+/** 種類ごとの形式の表（エンジンの形式の表の行をコピーする）。 */
 export interface FormatTableDef {
   /** 形式の ID → 拡張子（先頭が代表）。 */
   exts: Readonly<Record<string, readonly string[]>>;
@@ -48,7 +48,7 @@ export interface FormatTable extends FormatTableDef {
   ): { format: string; forced: boolean };
   /**
    * 保存したあとのアイテムの拡張子（Rust の保存の段 6 と同じ：形式が今と同じなら今の拡張子、ほかは形式の代表。台帳に
-   * 同じ中身の行があるときの拡張子は保存するまで分からないので見ない）。
+   * 同じ内容の行があるときの拡張子は保存するまで分からないので見ない）。
    */
   savedExt(format: string, currentExt: string): string;
 }
@@ -127,14 +127,14 @@ export function unavailableRow(
   return row && !row.available ? row : null;
 }
 
-/** 書けない形式に添える言葉：書く道具がない（`missingTool`）なら「ffmpeg が要ります」、ほかは「この環境では書けません」。 */
+/** 書けない形式に添える言葉：書くツールがない（`missingTool`）なら「ffmpeg が要ります」、ほかは「この環境では書けません」。 */
 export function unavailableNote(row: EditWritableFormatDto): string {
   return row.missingTool ? ja.editor.needsFfmpeg : ja.editor.formatNotWritable;
 }
 
 /**
- * 書けない理由の文（形式を選ぶシートの本文と、右パネルの出力の行の一言）：道具がない（Rust の `missingTool`。今は MP3 の
- * ffmpeg だけ）なら ffmpeg の案内、音声で道具はあるなら出力の形（サンプルレート・チャンネル数など）が理由、ほかは「この
+ * 書けない理由の文（形式を選ぶシートの本文と、右パネルの出力の行の一言）：ツールがない（Rust の `missingTool`。今は MP3 の
+ * ffmpeg だけ）なら ffmpeg の案内、音声でツールはあるなら出力の形（サンプルレート・チャンネル数など）が理由、ほかは「この
  * 環境では … に書けません」。形式の表（`needsFfmpeg`）では決めない（ffmpeg があっても 96 kHz の MP3 は書けない）。`name`
  * は形式の名前（分からなければ null）、`row` はその形式の Rust の行。
  */

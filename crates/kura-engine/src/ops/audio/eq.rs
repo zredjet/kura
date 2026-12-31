@@ -1,27 +1,27 @@
 //! `audio.eq` v2：イコライザ（最小位相：M17 段 2、直線位相：M17 段 7、動くバンド：M18 段 4。docs/editing.md §18.5・§18.6・
-//! §18.8、ADR-231 (5)(6)・ADR-234・ADR-239・ADR-246）。直線位相の設計と核は [`super::eq_linear`]、動くバンドは
+//! §18.8、ADR-231 (5)(6)・ADR-234・ADR-239・ADR-246）。直線位相の設計とカーネルは [`super::eq_linear`]、動くバンドは
 //! [`super::eq_dynamic`]。
 //!
 //! - v1（M17）は実装を消し、引数をそのまま動きのないバンドの v2 へ移す（`migrate`。値は同じ）。v1 のノードは触ったときに
 //!   v2 へ上がる（セッション。§8.4）。
 //! - ベル・シェルフのバンドは、入れ子の `dynamic`（しきい値・幅・attack・release・比。書かなければ動きなし）で入力の水準に
-//!   応じて利得を動かせる。有効な動き（オン・幅 ≠ 0）があるバンドは 0 dB でも段を作る。直線位相との組は断る（`BadParams`）。
+//!   応じて利得を動かせる。有効な動き（オン・幅 ≠ 0）があるバンドは 0 dB でも段を作る。直線位相との組は拒否する（`BadParams`）。
 //!   動くバンドが残れば状態の表は `audio.eq_dynamic_state` v1（引数は動きを含むバンドの列）、なければ `audio.eq_state` v1
 //!   （動きを外した引数。v1 と同じ値・同じ表）。
 //!
 //! - 引数はバンドの列（24 個まで）・位相（`minimum`・`linear`）・出力の利得。バンドは型（ベル・ローシェルフ・
 //!   ハイシェルフ・ローカット・ハイカット・ノッチ・バンドパス・チルト）・周波数・利得・Q・傾き・チャンネル（すべて・L・R・
 //!   M・S）・オン／オフ。2 次の段の数（カットは傾き ÷ 12 段、6 dB/oct の奇数倍は 1 次の段を 1 段と数える）は 48 まで。
-//! - 推論の扱い（凍結）：周波数がナイキスト以上なら、ローカット・バンドパスは断り、ハイカット・ノッチは外して警告、ベル・
+//! - 推論の扱い（凍結）：周波数がナイキスト以上なら、ローカット・バンドパスは拒否し、ハイカット・ノッチは外して警告、ベル・
 //!   シェルフ・チルトは 0.49 × レートに止めて警告。ナイキスト未満でも 0.49 × レートを超えれば止めて警告。モノラルでは S の
-//!   バンドを外して警告し、L・R・M はそのチャンネルに当てる。3 チャンネル以上では L・R は 1・2 チャンネル目、M・S は外して
-//!   警告。オフのバンドと、利得 0 dB のベル・シェルフ・チルトは段を作らない。段が 1 つも残らなければ、出力の利得だけの核
+//!   バンドを外して警告し、L・R・M はそのチャンネルに割り当てる。3 チャンネル以上では L・R は 1・2 チャンネル目、M・S は外して
+//!   警告。オフのバンドと、利得 0 dB のベル・シェルフ・チルトは段を作らない。段が 1 つも残らなければ、出力の利得だけのカーネル
 //!   （0 dB なら `Identity`）で、状態の表を申告しない。
-//! - 式は `audio::biquad`（凍結）。形は DF-I（標本が外・段が内、f64、最後に 1 回 f32）。縦続の順はバンドの列の順（カットは
-//!   Butterworth の段の順）。M/S のバンドは、L/R の領域と M/S の領域が替わる所でだけ変換する（M = (L+R)·0.5、S = (L−R)·0.5、
-//!   戻しは L = M+S、R = M−S）。「すべて」は L/R の領域で各チャンネルに当てる。M/S のバンドがあれば 2 チャンネルを 1 組に、
+//! - 式は `audio::biquad`（凍結）。形は DF-I（サンプルが外・段が内、f64、最後に 1 回 f32）。縦続の順はバンドの列の順（カットは
+//!   Butterworth の段の順）。M/S のバンドは、L/R の領域と M/S の領域が替わる箇所でだけ変換する（M = (L+R)·0.5、S = (L−R)·0.5、
+//!   戻しは L = M+S、R = M−S）。「すべて」は L/R の領域で各チャンネルに割り当てる。M/S のバンドがあれば 2 チャンネルを 1 組に、
 //!   なければ各チャンネルを独立に流す。
-//! - 状態は内部用の解析 `audio.eq_state` v1 の表（`audio::state`。引数はバンドの列だけで、出力の利得は入れない）。核は表から
+//! - 状態は内部用の解析 `audio.eq_state` v1 の表（`audio::state`。引数はバンドの列だけで、出力の利得は入れない）。カーネルは表から
 //!   区間を描く（`StatefulKernel`）。有限でない入力は 0 としてフィルタに通し、その位置は元の値（警告 `NonFiniteSamples`）。
 
 use std::sync::Arc;
@@ -175,7 +175,7 @@ fn default_ratio() -> f64 {
 }
 
 /// バンドの動き（ダイナミック EQ。`audio.eq` v2 のベル・シェルフだけ）：EQ の入力をバンドの形のフィルタで絞ってピークで
-/// 検出し、しきい値を超えた分を比で動く量にし（ニー 6 dB）、attack・release で平滑して、利得を幅の向きへ |幅| まで動かす。
+/// 検出し、しきい値を超過分を比で動く量にし（ニー 6 dB）、attack・release で平滑して、利得を幅の向きへ |幅| まで動かす。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Dynamic {
@@ -215,13 +215,13 @@ pub struct Band {
     pub channel: BandChannel,
     #[serde(default = "yes")]
     pub enabled: bool,
-    /// 動き（`audio.eq` v2 のベル・シェルフだけ。書かなければ動かない。`audio.eq_state` v1・コンプのサイドチェーンは断る）。
+    /// 動き（`audio.eq` v2 のベル・シェルフだけ。書かなければ動かない。`audio.eq_state` v1・コンプのサイドチェーンは拒否する）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dynamic: Option<Dynamic>,
 }
 
 impl Band {
-    /// 段を作らないバンド（オフ・動かない 0 dB のベル・シェルフ・チルト）。推論の扱いで飛ばし、状態の表の引数にも入れない。
+    /// 段を作らないバンド（オフ・動かない 0 dB のベル・シェルフ・チルト）。推論の扱いでスキップし、状態の表の引数にも入れない。
     pub fn is_inert(&self) -> bool {
         !self.enabled || (self.kind.has_gain() && self.gain_db == 0.0 && !self.is_dynamic())
     }
@@ -247,7 +247,7 @@ impl Band {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EqParams {
-    /// バンドの列（順に当てる）。
+    /// バンドの列（順に適用する）。
     pub bands: Vec<Band>,
     #[serde(default)]
     pub phase: Phase,
@@ -289,8 +289,8 @@ impl OpParams for EqParams {
     }
 }
 
-/// バンドの列の範囲の確かめ（`ParamSchema::check_ranges` が引数の JSON に当てる）：24 個まで、周波数・利得・Q・傾き・
-/// 段の数。型・チャンネルの綴りと知らない項目は serde が断る。
+/// バンドの列の範囲の確認（`ParamSchema::check_ranges` が引数の JSON に適用する）：24 個まで、周波数・利得・Q・傾き・
+/// 段の数。型・チャンネルの綴りと未知の項目は serde が拒否する。
 pub fn bands_out_of_range(v: &serde_json::Value, dynamic: bool) -> bool {
     let Some(list) = v.as_array() else {
         return false;
@@ -319,8 +319,8 @@ pub fn bands_out_of_range(v: &serde_json::Value, dynamic: bool) -> bool {
         if slope.is_some_and(|s| !SLOPES.iter().any(|x| u64::from(*x) == s)) {
             return true;
         }
-        // 動き：許す所（`audio.eq` v2）の、動かせる型（ベル・シェルフ）だけ。数は範囲の中。許さない所（凍結した v1 の
-        // 契約）は項目そのもの（`null` も）を断る：v1 は知らない項目として断っていた
+        // 動き：許す箇所（`audio.eq` v2）の、動かせる型（ベル・シェルフ）だけ。数は範囲の中。許さない部分（凍結した v1 の
+        // 契約）は項目そのもの（`null` も）を拒否する：v1 は知らない項目として拒否していた
         let d = match b.get("dynamic") {
             None => None,
             Some(serde_json::Value::Null) if dynamic => None,
@@ -356,7 +356,7 @@ pub fn bands_out_of_range(v: &serde_json::Value, dynamic: bool) -> bool {
     sections > MAX_SECTIONS
 }
 
-/// 当てる信号（L/R の領域のチャンネルか、M/S の領域の M・S）。
+/// 適用する信号（L/R の領域のチャンネルか、M/S の領域の M・S）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     /// すべてのチャンネル（L/R の領域）。
@@ -374,7 +374,7 @@ impl Target {
     }
 }
 
-/// 推論を通したバンド：引数の番号・当てる信号・段の係数・帯域（Hz。直線位相の長さを決める。M17 段 7）・動き（M18 段 4）。
+/// 推論を通したバンド：引数の番号・適用する信号・段の係数・帯域（Hz。直線位相の長さを決める。M17 段 7）・動き（M18 段 4）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedBand {
     pub index: usize,
@@ -417,8 +417,8 @@ impl Resolved {
     }
 }
 
-/// 推論の扱い（凍結）でバンドを解く：レート `rate`・チャンネル `channels`。断るもの（ナイキスト以上のローカット・
-/// バンドパス）は Issues。位相によらず同じ（段 6 までは直線位相を断っていた。ADR-239）。
+/// 推論の扱い（凍結）でバンドを解く：レート `rate`・チャンネル `channels`。拒否するもの（ナイキスト以上のローカット・
+/// バンドパス）は Issues。位相によらず同じ（段 6 までは直線位相を拒否していた。ADR-239）。
 pub fn resolve(p: &EqParams, rate: u32, channels: usize) -> Result<Resolved, Issues> {
     let fs = f64::from(rate.max(1));
     let nyquist = 0.5 * fs;
@@ -428,7 +428,7 @@ pub fn resolve(p: &EqParams, rate: u32, channels: usize) -> Result<Resolved, Iss
         warnings: Vec::new(),
     };
     let mut errors = Issues::none();
-    // 直線位相に動くバンドは当てられない（§18.6。M18 段 4）
+    // 直線位相に動くバンドは適用できない（§18.6。M18 段 4）
     if p.phase == Phase::Linear
         && let Some(i) = p.bands.iter().position(Band::is_dynamic)
     {
@@ -492,7 +492,7 @@ pub fn resolve(p: &EqParams, rate: u32, channels: usize) -> Result<Resolved, Iss
                 out.warnings.push(Issue::warning(
                     IssueCode::BandDropped,
                     format!(
-                        "バンド {} の M/S は {channels} チャンネルの音声に当てられないので外しました",
+                        "バンド {} の M/S は {channels} チャンネルの音声に適用できないので外しました",
                         index + 1
                     ),
                 ));
@@ -719,7 +719,7 @@ pub struct FirCurve {
     pub taps: usize,
     /// 遅れ D（フレーム。前のリンギングの最大の長さ。出力では補ってある）。
     pub delay_frames: usize,
-    /// 長さの上限に届いた（低い帯の形が目標から少しずれる）。
+    /// 長さの上限に届いた（低い帯域の形が目標から少しずれる）。
     pub capped: bool,
 }
 
@@ -779,13 +779,13 @@ pub fn curve(p: &EqParams, rate: u32, channels: usize, freqs: &[f64]) -> Result<
 
 /// 描き方（`Eq::path`）。
 enum Path {
-    /// 段がない（Identity か出力の利得だけ）・入力が音声でない・推論で断る。
+    /// 段がない（Identity か出力の利得だけ）・入力が音声でない・推論で拒否する。
     Plain,
     /// 最小位相（状態の表）。
     Stateful,
     /// 最小位相で動くバンドがある（動く EQ の状態の表。`super::eq_dynamic`）。
     Dynamic,
-    /// 直線位相（FIR の長さの梯子の段・組の幅・チャンネル数）。
+    /// 直線位相（FIR の長さのラダーの段・組の幅・チャンネル数）。
     Linear {
         ladder: crate::audio::fir::Ladder,
         width: usize,
@@ -854,7 +854,7 @@ impl Eq {
             });
         }
         if p.phase == Phase::Linear {
-            // 直線位相：表を申告しない。FIR を設計して（覚えにあればそれを）重なり保存で当てる（有限でない標本の警告は出さない。
+            // 直線位相：表を申告しない。FIR を設計して（キャッシュにあればそれを）重なり保存で適用する（有限でないサンプルの警告は出さない。
             // ADR-239）
             let eq = super::eq_linear::designed(
                 &r,
@@ -871,7 +871,7 @@ impl Eq {
         let warn_non_finite = |cx: &mut ApplyCx<'_>| {
             cx.warn(Issue::warning(
                 IssueCode::NonFiniteSamples,
-                "NaN・∞ の標本を 0 としてイコライザに通し、その位置は元の値のまま出しました",
+                "NaN・∞ のサンプルを 0 としてイコライザに通し、その位置は元の値のまま出しました",
             ));
         };
         if r.has_dynamic() {
@@ -921,7 +921,7 @@ impl Op for Eq {
     }
 
     /// v1（M17）の引数は、そのまま動きのないバンドの v2 の引数（v1 の実装は消した。M18 段 4・ADR-246）。v1 にない
-    /// `dynamic` を持つバンドは移さない（v1 は知らない項目として断っていた：v1 の文書で v2 の動きを通さない）。
+    /// `dynamic` を持つバンドは移さない（v1 は知らない項目として拒否していた：v1 の文書で v2 の動きを通さない）。
     fn migrate(from: u16, raw: serde_json::Value) -> Result<serde_json::Value, String> {
         match from {
             1 => {
@@ -935,7 +935,7 @@ impl Op for Eq {
                     Ok(raw)
                 }
             }
-            _ => Err(format!("版 {from} からは移せません")),
+            _ => Err(format!("バージョン {from} からは移せません")),
         }
     }
 
@@ -960,7 +960,7 @@ impl Op for Eq {
         let r = resolve(p, rate, usize::from(channels))?;
         let sections: usize = r.bands.iter().map(|b| b.sections.len()).sum();
         let moving = r.bands.iter().filter(|b| b.dynamic.is_some()).count();
-        // 直線位相は 1 標本あたり順変換と逆変換（段の数 log2 N に比例）。動くバンドは検出のフィルタと格子ごとの曲線・平滑の
+        // 直線位相は 1 サンプルあたり順変換と逆変換（段の数 log2 N に比例）。動くバンドは検出のフィルタと格子ごとの曲線・平滑の
         // 分を足す（段 4 の実測で段 2 つ分ほど）
         let per = if p.phase == Phase::Linear && !r.bands.is_empty() {
             let (ladder, _) = super::eq_linear::ladder_of(&r, rate);
@@ -1005,7 +1005,7 @@ impl Op for Eq {
         Some(Self::kernel(p, inputs[0], cx))
     }
 
-    /// 系列は動くバンドの当てている利得の差（M18 段 5。動くバンドの数 × チャンネルの数。`DynEqMachine::series`）。動くバンドの
+    /// 系列は動くバンドの適用している利得の差（M18 段 5。動くバンドの数 × チャンネルの数。`DynEqMachine::series`）。動くバンドの
     /// ない引数・直線位相は系列なし。
     fn series_layout(p: &Self::Params, inputs: &[Shape]) -> Vec<crate::op::SeriesSlot> {
         match (Self::path(p, inputs), Self::rate_channels(inputs)) {
@@ -1031,7 +1031,7 @@ impl Op for Eq {
         }
         match resolve(p, rate, channels) {
             Ok(r) if r.has_dynamic() => match DynEqMachine::new(&r, channels, 1.0, rate) {
-                // 係数の覚え（段の数 × 1 段）は描く間に 1 つ
+                // 係数のキャッシュ（段の数 × 1 段）は描く間に 1 つ
                 Ok(m) => {
                     let mut w = stateful_work(
                         out,
@@ -1059,7 +1059,7 @@ impl Op for Eq {
         }
     }
 
-    /// 直線位相（M17 段 7）：48 kHz ステレオ 20 秒の 1 手の実測（`tests/stateful.rs` の `eq_linear_step_timings` から設計の時間
+    /// 直線位相（M17 段 7）：48 kHz ステレオ 20 秒の 1 操作の実測（`tests/stateful.rs` の `eq_linear_step_timings` から設計の時間
     /// （`eq_linear_design_timings`）を引いたもの。M4 Max・release・3 スレッド）で、チャンネルあたり 7.1〜7.7 ns（k ≤ 12。FIR を
     /// 分け合う「すべて」も M/S の組も）、k = 14 で 12.6・13.8 ns、k = 16 で 17.8・23 ns。式はチャンネル × 8 ns ×
     /// (1 + 0.4 × max(0, k − 12))。最小位相・段なしは 0（軽い）。
@@ -1075,7 +1075,7 @@ impl Op for Eq {
         }
     }
 
-    /// 直線位相（M17 段 7）：FIR の設計（覚えになければ。`eq_linear::setup_ns`）。最小位相・段なしは 0。
+    /// 直線位相（M17 段 7）：FIR の設計（キャッシュになければ。`eq_linear::setup_ns`）。最小位相・段なしは 0。
     fn kernel_setup_ns(p: &EqParams, inputs: &[Shape]) -> f64 {
         let Path::Linear { channels, .. } = Self::path(p, inputs) else {
             return 0.0;
@@ -1163,7 +1163,7 @@ fn params(bands: Vec<Band>, gain_db: f64) -> EqParams {
     }
 }
 
-/// 例（適合テストとゴールデンの種）。
+/// 例（適合テストとゴールデンのシード）。
 fn examples() -> Vec<Example<EqParams>> {
     use BandType::*;
     let cut = |kind, freq, slope| Band {
@@ -1217,7 +1217,7 @@ fn examples() -> Vec<Example<EqParams>> {
             ),
             inputs: vec![noise(48_000, 2, 40_000, 93)],
         },
-        // モノラル：S は外して警告、M・L は当てる
+        // モノラル：S は外して警告、M・L は適用する
         Example {
             name: "mono-drops-side",
             params: params(
@@ -1419,7 +1419,7 @@ fn examples() -> Vec<Example<EqParams>> {
                 to_db: -3,
             }],
         },
-        // モノラル：S の動くバンドは外して警告、M は当てる
+        // モノラル：S の動くバンドは外して警告、M は適用する
         Example {
             name: "dynamic-mono-drops-side",
             params: params(
@@ -1582,7 +1582,7 @@ fn examples() -> Vec<Example<EqParams>> {
                 ],
             }],
         },
-        // L だけのバンド：R はどのバンドも当たらないので FIR を作らず出力の利得だけ（最小位相と同じ値）
+        // L だけのバンド：R はどのバンドも該当しないので FIR を作らず出力の利得だけ（最小位相と同じ値）
         Example {
             name: "linear-left-only",
             params: linear(
@@ -1591,7 +1591,7 @@ fn examples() -> Vec<Example<EqParams>> {
             ),
             inputs: vec![noise(16_000, 2, 5_000, 108)],
         },
-        // M/S の組と有限でない標本（片方のチャンネルだけ。もう片方へ広げない）
+        // M/S の組と有限でないサンプル（片方のチャンネルだけ。もう片方へ広げない）
         Example {
             name: "linear-mid-side-non-finite",
             params: linear(
@@ -1656,7 +1656,7 @@ mod tests {
         json!({ "bands": bands, "phase": "minimum", "gainDb": 0.0 })
     }
 
-    /// 範囲の確かめ：24 個まで・周波数・利得・Q（シェルフは 4 まで）・傾き・段の数 48 まで。
+    /// 範囲の確認：24 個まで・周波数・利得・Q（シェルフは 4 まで）・傾き・段の数 48 まで。
     #[test]
     fn ranges_are_checked() {
         let schema = EqParams::schema();
@@ -1680,7 +1680,7 @@ mod tests {
             .map(|_| json!({ "type": "bell", "freq": 100.0 }))
             .collect();
         assert!(bad(json!(many)));
-        // 96 dB/oct のカット 6 本（48 段）は通り、7 本（56 段）は断る。オフのバンドは数えない
+        // 96 dB/oct のカット 6 本（48 段）は通り、7 本（56 段）は拒否する。オフのバンドは数えない
         let cuts = |n: usize, off: usize| {
             let mut v: Vec<_> = (0..n)
                 .map(|_| json!({ "type": "lowCut", "freq": 100.0, "slope": 96 }))
@@ -1694,8 +1694,8 @@ mod tests {
         assert!(bad(cuts(7, 0)));
     }
 
-    /// 推論の扱い：ナイキスト以上のローカット・バンドパスは断り、ハイカット・ノッチは外し、ベル・シェルフ・チルトは止める。
-    /// 直線位相も同じに解く（段 6 までは断っていた）。
+    /// 推論の扱い：ナイキスト以上のローカット・バンドパスは拒否し、ハイカット・ノッチは外し、ベル・シェルフ・チルトは止める。
+    /// 直線位相も同じに解く（段 6 までは拒否していた）。
     #[test]
     fn nyquist_and_channels_follow_the_rules() {
         use BandType::*;
@@ -1769,13 +1769,13 @@ mod tests {
         }
     }
 
-    /// 素朴な参照：バンドごと・チャンネルごとに、1 標本ずつ DF-I を回す（M/S は毎標本で変換し直す形でなく、核と同じ
-    /// 「領域が替わる所だけ」の規則を素直に書いたもの）。
+    /// 素朴な参照：バンドごと・チャンネルごとに、1 サンプルずつ DF-I を回す（M/S は毎サンプルで変換し直す形でなく、カーネルと同じ
+    /// 「領域が替わる箇所だけ」の規則を素直に書いたもの）。
     fn reference(p: &EqParams, planes: &[Vec<f32>], rate: u32) -> Vec<Vec<f32>> {
         crate::testing::eq::reference(p, planes, rate).unwrap()
     }
 
-    /// 最小位相のすべての例で、操作の値（表を解いて核で描いたもの）が素朴な参照とビット一致し、警告が推論の扱いのとおり。
+    /// 最小位相のすべての例で、操作の値（表を解いてカーネルで描いたもの）が素朴な参照とビット一致し、警告が推論の扱いのとおり。
     #[test]
     fn examples_match_the_reference() {
         let engine = crate::Engine::new().unwrap();
@@ -1838,7 +1838,7 @@ mod tests {
     }
 
     /// 動くバンドの例は本当に動く（動きを外した値と違う）。幅 0 の動きは動きのないバンドとビット単位で同じ。直線位相との組は
-    /// 断る。動きはベル・シェルフだけに書け、範囲を確かめる。
+    /// 拒否する。動きはベル・シェルフだけに書け、範囲を確認する。
     #[test]
     fn dynamic_bands_move_and_are_checked() {
         let strip = |p: &EqParams| EqParams {
@@ -1874,7 +1874,7 @@ mod tests {
                 .all(|(x, y)| x.to_bits() == y.to_bits());
             assert_eq!(same, ex.name == "dynamic-range-zero", "{}", ex.name);
         }
-        // 直線位相と動くバンドは断る（幅 0 は動きなしなので通す）
+        // 直線位相と動くバンドは拒否する（幅 0 は動きなしなので通す）
         let mut lin = params(
             vec![moving(
                 band(BandType::Bell, 1_000.0, 0.0, 1.0),
@@ -1891,7 +1891,7 @@ mod tests {
         assert_eq!(e.0[0].code, IssueCode::BadParams);
         lin.bands[0].dynamic.as_mut().unwrap().range_db = 0.0;
         assert!(resolve(&lin, 48_000, 2).is_ok());
-        // 範囲：ベル・シェルフだけ・各項目の上下限・知らない項目
+        // 範囲：ベル・シェルフだけ・各項目の上下限・未知の項目
         let schema = EqParams::schema();
         let bad = |b: serde_json::Value| !schema.check_ranges(&eq_json(b)).is_empty();
         let dynamic = |kind: &str, d: serde_json::Value| json!([{ "type": kind, "freq": 1000.0, "dynamic": d }]);

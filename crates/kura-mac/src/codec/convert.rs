@@ -1,5 +1,5 @@
-//! C の口の型（`abi`）とエンジンの backend の型（`kura_engine::codec::platform`）のあいだの変換。OS によらない。
-//! Swift が約束を破った値（知らない番号・負の長さ）は呼び方の誤り（`Invalid`。エンジンの内部の誤り）にする。
+//! C API の型（`abi`）とエンジンの backend の型（`kura_engine::codec::platform`）のあいだの変換。OS によらない。
+//! Swift が規約を破った値（未知の番号・負の長さ）は呼び方のエラー（`Invalid`。エンジンの内部エラー）にする。
 
 // macOS 以外では使う側（bridge と backend）がない（Linux ではテストだけが使う）
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -37,7 +37,7 @@ fn length(v: i64, what: &str) -> Result<u64, BackendError> {
     u64::try_from(v).map_err(|_| BackendError::Invalid(format!("{what}の長さが負です（{v}）")))
 }
 
-/// 開いた画像の形。HDR の旗が立っていれば `hdr`（adapter が `Unsupported` にする）。
+/// 開いた画像の形。HDR のフラグが立っていれば `hdr`（adapter が `Unsupported` にする）。
 pub(crate) fn image_info(c: &ImageInfoC) -> Result<ImageInfo, BackendError> {
     let hdr = c.flags & IMG_HDR != 0;
     let (format, alpha) = if hdr {
@@ -45,10 +45,10 @@ pub(crate) fn image_info(c: &ImageInfoC) -> Result<ImageInfo, BackendError> {
     } else {
         (
             pixel_format(c.pixel_format).ok_or_else(|| {
-                BackendError::Invalid(format!("知らない画素の形式です（{}）", c.pixel_format))
+                BackendError::Invalid(format!("未知の画素の形式です（{}）", c.pixel_format))
             })?,
             alpha(c.alpha).ok_or_else(|| {
-                BackendError::Invalid(format!("知らないアルファの扱いです（{}）", c.alpha))
+                BackendError::Invalid(format!("未知のアルファの扱いです（{}）", c.alpha))
             })?,
         )
     };
@@ -72,10 +72,10 @@ pub(crate) fn decoded_frame(c: &ImageFrameC) -> Result<DecodedFrame, BackendErro
         width: c.width,
         height: c.height,
         format: pixel_format(c.pixel_format).ok_or_else(|| {
-            BackendError::Invalid(format!("知らない画素の形式です（{}）", c.pixel_format))
+            BackendError::Invalid(format!("未知の画素の形式です（{}）", c.pixel_format))
         })?,
         alpha: alpha(c.alpha).ok_or_else(|| {
-            BackendError::Invalid(format!("知らないアルファの扱いです（{}）", c.alpha))
+            BackendError::Invalid(format!("未知のアルファの扱いです（{}）", c.alpha))
         })?,
         duration_ms: c.duration_ms,
     })

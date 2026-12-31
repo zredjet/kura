@@ -1,4 +1,4 @@
-//! アプリの道のベンチの記録（行）と、JSON・Markdown の出力。
+//! アプリの経路のベンチの記録（行）と、JSON・Markdown の出力。
 //!
 //! 時間の行は 1 回ごとの値（ナノ秒）から最近順位法の p50・p95（`testing::bench::Stats`。20 回より少なければ p95 を出さず最大で
 //! 判定）。判定は、判定のスレッドの数で目標のある行だけ（p95 か最大 ≤ 目標なら達成）。ほかは記録。Markdown は回をまたいだ
@@ -16,7 +16,7 @@ pub(crate) enum Verdict {
     Fail,
     /// 記録だけ（目標がない・判定のスレッドの数でない・参考）。
     Record,
-    /// 決めた目標の範囲の外（太さ 32px を超える筆・減色のプレビュー）。
+    /// 決めた目標の範囲の外（太さ 32px を超えるブラシ・減色のプレビュー）。
     OutOfScope,
 }
 
@@ -51,7 +51,7 @@ pub(crate) struct Row {
     pub target_ms: Option<f64>,
     pub verdict: Verdict,
     pub note: String,
-    /// 測り始めの 1 分のロードアベレージ。
+    /// 計測の開始の 1 分のロードアベレージ。
     pub load: Option<f64>,
     pub extra: J,
 }
@@ -100,7 +100,7 @@ impl Row {
         }
     }
 
-    /// 時間でない値の行（判定は呼び手が決める）。
+    /// 時間でない値の行（判定は呼び出し側が決める）。
     #[allow(clippy::too_many_arguments)]
     pub fn value(
         run: usize,
@@ -316,7 +316,7 @@ impl Report {
             env["commit"].as_str().unwrap_or("?"),
             self.runs.len()
         ));
-        // 判定のスレッドの数：ケース × 指標の順（現れた順）に回をまたいで束ねる
+        // 判定のスレッドの数：ケース × 指標の順（現れた順）に回をまたいでまとめる
         let mut order: Vec<(u8, String, &'static str)> = Vec::new();
         let mut groups: BTreeMap<(u8, String, &'static str), Vec<&Row>> = BTreeMap::new();
         for r in self
@@ -468,7 +468,7 @@ mod tests {
             "c",
             "項目",
             "step",
-            "1 手",
+            "1 操作",
             3,
             fast.clone(),
             Some(25.0),
@@ -482,7 +482,7 @@ mod tests {
             "c",
             "項目",
             "step",
-            "1 手",
+            "1 操作",
             3,
             fast.clone(),
             Some(1.0),
@@ -496,7 +496,7 @@ mod tests {
             "c",
             "項目",
             "step",
-            "1 手",
+            "1 操作",
             4,
             fast.clone(),
             Some(1.0),
@@ -505,7 +505,7 @@ mod tests {
         );
         assert_eq!(r.verdict, Verdict::Record);
         let r = Row::timed(
-            0, 11, "c", "項目", "step", "1 手", 3, fast, None, true, None,
+            0, 11, "c", "項目", "step", "1 操作", 3, fast, None, true, None,
         );
         assert_eq!(r.verdict, Verdict::Record);
     }
@@ -527,7 +527,7 @@ mod tests {
                     "pixel",
                     "ドット絵",
                     "step",
-                    "1 手",
+                    "1 操作",
                     t,
                     s,
                     Some(25.0),
@@ -565,12 +565,12 @@ mod tests {
         };
         let md = report.markdown();
         assert!(
-            md.contains("| 11 | ドット絵 | 1 手 | 10.1〜11.1 | 10.3〜11.3 |"),
+            md.contains("| 11 | ドット絵 | 1 操作 | 10.1〜11.1 | 10.3〜11.3 |"),
             "{md}"
         );
         assert!(md.contains("達成"), "{md}");
         assert!(
-            md.contains("| ドット絵 | 1 手 | 10.1／10.3 | 4.14／4.28 |"),
+            md.contains("| ドット絵 | 1 操作 | 10.1／10.3 | 4.14／4.28 |"),
             "{md}"
         );
         assert!(md.contains("512.0 MiB"), "{md}");

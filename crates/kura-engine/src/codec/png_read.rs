@@ -1,28 +1,28 @@
-//! PNG の読み口（M16 段 6。png クレート 0.18.1 の読み取りの代わり。docs/editing.md §9.5、ADR-223）。
+//! PNG のリーダー（M16 段 6。png クレート 0.18.1 の読み取りの代わり。docs/editing.md §9.5、ADR-223）。
 //!
 //! `png-rs-dec/1`・`/2` の識別子のまま実装を替えるので、png クレート（kura の使い方：上限 `Limits { bytes }`・変換なし・形だけ
 //! 読むときは iCCP とテキストを読まない）が読めた PNG は同じ値（画素・メタデータ）で読む（利用者の決定）。png クレートの甘さ
 //! もまねる：
-//! - CRC：読んだチャンクだけ照らす。必須チャンクの誤りは壊れたファイル、補助チャンクの誤りはそのチャンクを黙って捨てる。IDAT の
-//!   CRC は、その先のデータを展開に本当に使ったときだけ照らす（png クレートは要る行が揃ったら先を読まないので、静止画の最後の
-//!   IDAT の CRC は見ない。こちらの展開は先読みするので、誤りを覚えておき、使ったビットで決める）。APNG で次のフレームへ進む
-//!   ときは、残りの IDAT を読み通して照らす。fdAT（補助）の CRC の誤りは無視（中身はもう使っている）。
-//! - IDAT の zlib の Adler-32 は見ない。流れの終わりの尾・あとのデータ・後ろのチャンク・IEND は、要る行が揃えば読まない。
+//! - CRC：読んだチャンクだけ照合する。必須チャンクのエラーは壊れたファイル、補助チャンクのエラーはそのチャンクを通知なしに捨てる。IDAT の
+//!   CRC は、その先のデータを展開に本当に使ったときだけ照合する（png クレートは要る行が揃ったら先を読まないので、静止画の最後の
+//!   IDAT の CRC は見ない。こちらの展開は先読みするので、エラーを保持しておき、使ったビットで決める）。APNG で次のフレームへ進む
+//!   ときは、残りの IDAT を読み通して照合する。fdAT（補助）の CRC のエラーは無視（内容はもう使っている）。
+//! - IDAT の zlib の Adler-32 は見ない。ストリームの終わりの末尾・あとのデータ・後ろのチャンク・IEND は、要る行が揃えば読まない。
 //! - 展開の受け付けは fdeflate と同じ（`zlib::Flavor::Fdeflate`：固定のブロックの 286・287 は end-of-block など）。
 //! - チャンクの層（長さの範囲・tRNS・PLTE・iCCP・テキスト・pHYs・acTL・fcTL・fdAT の番号）と上限の数え方（作業領域の伸び・
 //!   テキストの長さ・ICC の展開）は png クレートと同じ。
 //!
 //! png クレートが読み込み単位（8 KiB）の境目・幅 4 以下のインターレースの数え違い・APNG のフレームごとの 1 行の上限の積み上げ・
-//! cICP と bKGD の値で断っていたものは読む（前の値がないので識別子の約束に反しない。利用者の決定）。既定の画像の 1 行分を上限から
-//! 引くのは同じ（1 行が上限を超える画像は断る）。APNG のフレームの間の tRNS・PLTE は
-//! 使わない（png クレートは足して、kura の前の読み手はフレームの途中から画素の幅がずれた。利用者の決定）。
+//! cICP と bKGD の値で拒否していたものは読む（前の値がないので識別子の規約に反しない。利用者の決定）。既定の画像の 1 行分を上限から
+//! 引くのは同じ（1 行が上限を超える画像は拒否する）。APNG のフレームの間の tRNS・PLTE は
+//! 使わない（png クレートは足して、kura の前のリーダーはフレームの途中から画素の幅がずれた。利用者の決定）。
 
 use std::io::Read;
 
 use crate::codec::zlib::{self, Flavor, Inflate, Input, InputError};
 use crate::error::EngineError;
 
-/// 読み取りの識別子（誤りの文に付ける。旧版の `/1` も同じ読み口なので、前と同じく `/2`）。
+/// 読み取りの識別子（エラーの文に付ける。旧バージョンの `/1` も同じリーダーなので、前と同じく `/2`）。
 const CODEC: &str = "png-rs-dec/2";
 
 /// 署名。
@@ -79,7 +79,7 @@ impl ColorType {
     }
 }
 
-/// fcTL の中身。
+/// fcTL の内容。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FrameControl {
     pub sequence_number: u32,
@@ -128,7 +128,7 @@ impl Info {
 pub(crate) struct Options {
     /// png クレートの `Limits.bytes` と同じ上限（作業領域の伸び・テキストの長さ・ICC の展開に使う）。
     pub limit: u64,
-    /// 形だけ読む（iCCP とテキストを読み飛ばし、それらの分の上限は使わない。作業領域の伸びと既定の画像の 1 行分は、png クレート
+    /// 形だけ読む（iCCP とテキストを読み飛ばし、それらの部分の上限は使わない。作業領域の伸びと既定の画像の 1 行分は、png クレート
     /// と同じく形だけ読むときも上限から引く）。
     pub header_only: bool,
 }
@@ -156,7 +156,7 @@ fn critical(kind: &[u8; 4]) -> bool {
     kind[0] & 0x20 == 0
 }
 
-/// 既知の補助チャンクの長さの範囲（png クレートの `start_chunk` と同じ。範囲の外は中身を持たずに捨てる）。
+/// 既知の補助チャンクの長さの範囲（png クレートの `start_chunk` と同じ。範囲の外は内容を持たずに捨てる）。
 fn ancillary_range(kind: &[u8; 4]) -> Option<(u32, u32)> {
     const BIG: u32 = 0x7fff_ffff;
     Some(match kind {
@@ -185,7 +185,7 @@ struct Budget {
 }
 
 impl Budget {
-    /// `n` バイトの中身を読むために作業領域を伸ばす（伸ばす分を上限から引く。尽きたら誤り）。
+    /// `n` バイトの内容を読むために作業領域を伸ばす（増加量を上限から引く。尽きたらエラー）。
     fn grow(&mut self, n: u64) -> Result<(), EngineError> {
         while self.cap < n {
             if self.left == 0 {
@@ -198,7 +198,7 @@ impl Budget {
         Ok(())
     }
 
-    /// `n` バイトを上限から引く（足りなければ誤り）。
+    /// `n` バイトを上限から引く（足りなければエラー）。
     fn reserve(&mut self, n: u64) -> Result<(), EngineError> {
         if n > self.left {
             return Err(err("メタデータの上限を超えます"));
@@ -208,32 +208,32 @@ impl Budget {
     }
 }
 
-/// IDAT・fdAT の列を展開の入力にする（チャンクをまたいで中身を渡す。CRC と fdAT の番号を照らす）。
+/// IDAT・fdAT の列を展開の入力にする（チャンクをまたいで内容を渡す。CRC と fdAT の番号を照合する）。
 pub(crate) struct Chunks<R: Read> {
     src: R,
     /// 今の列の型（IDAT か fdAT）。
     kind: [u8; 4],
-    /// 今のチャンクの中身の残り。
+    /// 今のチャンクの内容の残り。
     left: u32,
-    /// 今のチャンクの CRC（型と、ここまでの中身）。
+    /// 今のチャンクの CRC（型と、ここまでの内容）。
     crc: u32,
-    /// 列が終わった（次の頭を読んで違う型だった・ファイルが終わった）。
+    /// 列が終わった（次の先頭を読んで違う型だった・ファイルが終わった）。
     ended: bool,
-    /// 列のあとの次のチャンクの頭（型・長さ）。
+    /// 列のあとの次のチャンクの先頭（型・長さ）。
     pending: Option<([u8; 4], u32)>,
-    /// この流れで渡したバイトの数。
+    /// このストリームで渡したバイトの数。
     delivered: u64,
-    /// CRC が合わなかった最初の IDAT の終わり（この流れの中の位置）。
+    /// CRC が合わなかった最初の IDAT の終わり（このストリームの中の位置）。
     bad_crc_at: Option<u64>,
     /// 最後の番号（fcTL・fdAT。次は +1）。
     seq: Option<u32>,
-    /// 先読みで続きのチャンクを始めたときの誤り（fdAT の番号・長さ）。png クレートはそのデータが要るときか次のフレームへ進む
-    /// ときにだけ読むので、ここで列を終えて覚えておく（データが要れば展開が切れた流れとして断り、進むときにこの誤りを返す）。
+    /// 先読みで続きのチャンクを始めたときのエラー（fdAT の番号・長さ）。png クレートはそのデータが要るときか次のフレームへ進む
+    /// ときにだけ読むので、ここで列を終えて保持しておく（データが要れば展開が切れた流れとして拒否し、進むときにこのエラーを返す）。
     deferred: Option<EngineError>,
 }
 
 impl<R: Read> Chunks<R> {
-    /// 中身の `n` バイトを読み捨てる（CRC に足す）。足りなければ誤り。
+    /// 内容の `n` バイトを読み捨てる（CRC に足す）。足りなければエラー。
     fn skip_data(&mut self, mut n: u64) -> Result<(), EngineError> {
         let mut buf = [0u8; 8192];
         while n > 0 {
@@ -247,7 +247,7 @@ impl<R: Read> Chunks<R> {
         Ok(())
     }
 
-    /// 次のチャンクの頭を読む（`pending` があればそれ）。ファイルが終わっていれば None。
+    /// 次のチャンクのヘッダを読む（`pending` があればそれ）。ファイルが終わっていれば None。
     fn header(&mut self) -> Result<Option<([u8; 4], u32)>, EngineError> {
         if let Some(h) = self.pending.take() {
             return Ok(Some(h));
@@ -259,7 +259,7 @@ impl<R: Read> Chunks<R> {
         Ok(Some(([h[4], h[5], h[6], h[7]], be32(&h))))
     }
 
-    /// CRC の 4 バイトを読んで照らす（読めなければ None）。
+    /// CRC の 4 バイトを読んで照合する（読めなければ None）。
     fn read_crc(&mut self) -> Result<Option<bool>, EngineError> {
         let mut c = [0u8; 4];
         if !read_full(&mut self.src, &mut c)? {
@@ -268,7 +268,7 @@ impl<R: Read> Chunks<R> {
         Ok(Some(be32(&c) == self.crc))
     }
 
-    /// 番号を確かめる（前 +1。最初は 0）。
+    /// 番号を確認する（前 +1。最初は 0）。
     fn check_seq(&mut self, n: u32) -> Result<(), EngineError> {
         let want = self.seq.map_or(Some(0), |s| s.checked_add(1));
         if want != Some(n) {
@@ -278,7 +278,7 @@ impl<R: Read> Chunks<R> {
         Ok(())
     }
 
-    /// `kind` の長さ `len` のチャンクから列を始める（fdAT なら番号を読んで照らす）。
+    /// `kind` の長さ `len` のチャンクから列を始める（fdAT なら番号を読んで照合する）。
     fn begin(&mut self, kind: [u8; 4], len: u32) -> Result<(), EngineError> {
         self.kind = kind;
         self.crc = zlib::crc32(&kind);
@@ -300,7 +300,7 @@ impl<R: Read> Chunks<R> {
         Ok(())
     }
 
-    /// 今のチャンクの中身を終えたあと：CRC を照らし、同じ型が続けば次へ、違えば列を終える。
+    /// 今のチャンクの内容を終えたあと：CRC を照合し、同じ型が続けば次へ、違えば列を終える。
     fn next_chunk(&mut self) -> Result<(), EngineError> {
         match self.read_crc()? {
             None => {
@@ -328,7 +328,7 @@ impl<R: Read> Chunks<R> {
         }
     }
 
-    /// 列の残りを展開せずに読み通す（CRC と番号を照らす。IDAT の CRC の誤りはここで壊れたファイル）。
+    /// 列の残りを展開せずに読み通す（CRC と番号を照合する。IDAT の CRC のエラーはここで壊れたファイル）。
     fn skip_run(&mut self) -> Result<(), EngineError> {
         while !self.ended {
             let n = u64::from(self.left);
@@ -442,7 +442,7 @@ impl Rows {
         (pw, ph)
     }
 
-    /// 幅か行の数が 0 の段を飛ばす。
+    /// 幅か行の数が 0 の段をスキップする。
     fn skip_empty(&mut self) {
         loop {
             let (pw, ph) = self.dims();
@@ -476,7 +476,7 @@ impl Rows {
     }
 }
 
-/// PNG の読み手。
+/// PNG のリーダー。
 pub(crate) struct Reader<R: Read> {
     info: Info,
     z: Inflate<Chunks<R>>,
@@ -490,7 +490,7 @@ pub(crate) struct Reader<R: Read> {
     frames_left: u32,
 }
 
-/// 1 フレームの展開の総量（フィルタのバイトを含む。段の幅か行の数が 0 の段は数えない）。展開の置き場の見込みだけに使う。
+/// 1 フレームの展開の総量（フィルタのバイトを含む。段の幅か行の数が 0 の段は数えない）。展開のストアの見込みだけに使う。
 fn frame_bytes(w: u32, h: u32, interlaced: bool, color: ColorType, depth: u8) -> u64 {
     let mut rows = Rows::new(w, h, interlaced);
     let mut total = 0u64;
@@ -516,7 +516,7 @@ fn row_bytes(w: u32, samples: usize, depth: u8) -> Option<usize> {
         .map(|bits| bits.div_ceil(8))
 }
 
-/// `src` の PNG を、最初の IDAT の頭まで読む（png クレートの `read_info` と同じ）。
+/// `src` の PNG を、最初の IDAT の先頭まで読む（png クレートの `read_info` と同じ）。
 pub(crate) fn read_info<R: Read>(mut src: R, opts: Options) -> Result<Reader<R>, EngineError> {
     let mut sig = [0u8; 8];
     if !read_full(&mut src, &mut sig)? {
@@ -594,7 +594,7 @@ pub(crate) fn read_info<R: Read>(mut src: R, opts: Options) -> Result<Reader<R>,
             }
             _ if critical(&kind) => {
                 return Err(err(format!(
-                    "知らない必須チャンク {} があります",
+                    "未知の必須チャンク {} があります",
                     String::from_utf8_lossy(&kind)
                 )));
             }
@@ -607,7 +607,7 @@ pub(crate) fn read_info<R: Read>(mut src: R, opts: Options) -> Result<Reader<R>,
                     return Err(err("fcTL の長さが正しくありません"));
                 }
                 if !process {
-                    // 知らない補助チャンク・範囲の外・読まないもの：中身を読み飛ばす（CRC は見るが、捨てるだけ）
+                    // 未知の補助チャンク・範囲の外・読まないもの：内容を読み飛ばす（CRC は見るが、捨てるだけ）
                     chunks.crc = zlib::crc32(&kind);
                     chunks.skip_data(u64::from(len))?;
                     if chunks.read_crc()?.is_none() {
@@ -661,14 +661,14 @@ pub(crate) fn read_info<R: Read>(mut src: R, opts: Options) -> Result<Reader<R>,
         }
     }
     let color = info.color();
-    // png クレートと同じく、1 行のバイト数 × 高さが isize::MAX を超える画像は断る
+    // png クレートと同じく、1 行のバイト数 × 高さが isize::MAX を超える画像は拒否する
     let row = row_bytes(info.width, color.samples(), info.bit_depth)
         .filter(|r| {
             r.checked_mul(info.height as usize)
                 .is_some_and(|t| t <= isize::MAX as usize)
         })
         .ok_or_else(|| err("画像が大きすぎます"))?;
-    // png クレートと同じく、最初の IDAT で既定の画像の 1 行分を上限から引く（1 行が上限を超える画像は断る。行の作業領域を
+    // png クレートと同じく、最初の IDAT で既定の画像の 1 行分を上限から引く（1 行が上限を超える画像は拒否する。行の作業領域を
     // 上限で抑える）。APNG のフレームごとの積み上げはまねない（利用者の決定）
     budget.reserve(row as u64)?;
     let frames = match info.animation_control {
@@ -685,7 +685,7 @@ pub(crate) fn read_info<R: Read>(mut src: R, opts: Options) -> Result<Reader<R>,
         },
     );
     let rows = Rows::new(info.width, info.height, info.interlaced);
-    // 行の置き場（1 行分は上の上限で抑えてある。外から来た大きさなので確かめて確保する）
+    // 行のストア（1 行分は上の上限で抑えてある。外から来た大きさなので確認して確保する）
     let mut cur = Vec::new();
     cur.try_reserve_exact(row + 1)
         .map_err(|_| err("画像が大きすぎます"))?;
@@ -711,7 +711,7 @@ pub(crate) fn read_info<R: Read>(mut src: R, opts: Options) -> Result<Reader<R>,
     })
 }
 
-/// 長さ `len` の中身と CRC を読む（中身・CRC が合ったか）。
+/// 長さ `len` の内容と CRC を読む（内容・CRC が合ったか）。
 fn read_chunk<R: Read>(
     chunks: &mut Chunks<R>,
     kind: [u8; 4],
@@ -786,7 +786,7 @@ fn parse_trns(info: &mut Info, d: &[u8]) {
     };
 }
 
-/// fcTL を読んで確かめる（どの誤りも壊れたファイル）。
+/// fcTL を読んで確認する（どのエラーも壊れたファイル）。
 fn parse_fctl(info: &Info, d: &[u8]) -> Result<FrameControl, EngineError> {
     let fc = FrameControl {
         sequence_number: be32(&d[0..4]),
@@ -815,7 +815,7 @@ fn parse_fctl(info: &Info, d: &[u8]) -> Result<FrameControl, EngineError> {
     Ok(fc)
 }
 
-/// iCCP（名前 1〜80 バイトと NUL・方式 0・残りを上限で展開。どの誤りも ICC なし。受け付けたら上限から長さを引く）。
+/// iCCP（名前 1〜80 バイトと NUL・方式 0・残りを上限で展開。どのエラーも ICC なし。受け付けたら上限から長さを引く）。
 fn parse_iccp(d: &[u8], budget: &mut Budget) -> Option<Vec<u8>> {
     let nul = d.iter().take(81).position(|&b| b == 0)?;
     if nul == 0 {
@@ -829,7 +829,7 @@ fn parse_iccp(d: &[u8], budget: &mut Budget) -> Option<Vec<u8>> {
     Some(profile)
 }
 
-/// zlib を上限 `limit` までに展開する（fdeflate の `decompress_to_vec_bounded` と同じ：頭と Adler-32 を照らし、尾まで要る。
+/// zlib を上限 `limit` までに展開する（fdeflate の `decompress_to_vec_bounded` と同じ：先頭と Adler-32 を照合し、末尾まで要る。
 /// あとのデータは無視。超えれば None）。
 fn inflate_bounded(src: &[u8], limit: u64) -> Option<Vec<u8>> {
     let mut z = Inflate::new(
@@ -938,7 +938,7 @@ impl<R: Read> Reader<R> {
         std::mem::swap(&mut self.cur, &mut self.prev);
         self.first_line = self.rows.advance();
         if self.rows.done {
-            // 要る行が揃った：その先のデータを使ったなら、png クレートはそこまでの IDAT の CRC を照らしていた
+            // 要る行が揃った：その先のデータを使ったなら、png クレートはそこまでの IDAT の CRC を照合していた
             let used = self.z.consumed_bits();
             if self
                 .z
@@ -953,7 +953,7 @@ impl<R: Read> Reader<R> {
     }
 
     /// 次のフレームへ進み、その fcTL を返す（png クレートの `next_frame_info` と同じ：残りのデータは展開せずに読み通し、次の fdAT
-    /// の頭までのチャンクを読む）。
+    /// の先頭までのチャンクを読む）。
     pub(crate) fn next_frame_info(&mut self) -> Result<FrameControl, EngineError> {
         if self.frames_left == 0 {
             return Err(err("フレームがもうありません"));
@@ -980,7 +980,7 @@ impl<R: Read> Reader<R> {
                 b"IDAT" => return Err(err("IDAT がフレームの間にあります")),
                 b"IEND" => return Err(err("フレームが足りません")),
                 b"PLTE" => {
-                    // png クレートと同じく、パレットがあれば 2 つ目として断り、なければ読むだけ（使わない。利用者の決定）
+                    // png クレートと同じく、パレットがあれば 2 つ目として拒否し、なければ読むだけ（使わない。利用者の決定）
                     if info.palette.is_some() {
                         return Err(err("PLTE が 2 つあります"));
                     }
@@ -1007,7 +1007,7 @@ impl<R: Read> Reader<R> {
                 }
                 _ if critical(&kind) => {
                     return Err(err(format!(
-                        "知らない必須チャンク {} があります",
+                        "未知の必須チャンク {} があります",
                         String::from_utf8_lossy(&kind)
                     )));
                 }
@@ -1037,7 +1037,7 @@ impl<R: Read> Reader<R> {
     }
 }
 
-/// フィルタを戻す（`cur` は頭にフィルタの型のバイトを持つ 1 行、`prev` は前の行（同じ長さ。段の最初は 0））。値は PNG の仕様の
+/// フィルタを戻す（`cur` は先頭にフィルタの型のバイトを持つ 1 行、`prev` は前の行（同じ長さ。段の最初は 0））。値は PNG の仕様の
 /// バイトごとの式どおり（1 画素のバイト数 `bpp` ごとに分けて、画素をまとめて計算するだけ）。
 fn unfilter(cur: &mut [u8], prev: &[u8], bpp: usize) -> Result<(), EngineError> {
     let kind = cur[0];
@@ -1063,7 +1063,7 @@ fn unfilter(cur: &mut [u8], prev: &[u8], bpp: usize) -> Result<(), EngineError> 
     Ok(())
 }
 
-/// Sub・Average・Paeth を 1 画素（`B` バイト）ずつ戻す（行の末尾の画素に満たない分は 1 バイトずつ同じ式で）。
+/// Sub・Average・Paeth を 1 画素（`B` バイト）ずつ戻す（行の末尾の画素に満たないバイトは 1 バイトずつ同じ式で）。
 fn unfilter_px<const B: usize>(kind: u8, row: &mut [u8], up: &[u8]) {
     let n = row.len().min(up.len());
     let (row, up) = (&mut row[..n], &up[..n]);

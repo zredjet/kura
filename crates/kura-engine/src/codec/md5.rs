@@ -1,7 +1,7 @@
-//! MD5（RFC 1321）。FLAC の STREAMINFO の標本の MD5（書き出しと、読み取りの照らし）だけに使う（M16 段 1。md-5 の代わり）。
+//! MD5（RFC 1321）。FLAC の STREAMINFO のサンプルの MD5（書き出しと、読み取りの照合）だけに使う（M16 段 1。md-5 の代わり）。
 //!
 //! 整数だけで決まるので、どのターゲットでも同じダイジェスト。表 `K` は RFC 1321 §3.4 の値（`⌊|sin(i + 1)| · 2³²⌋`。
-//! テストで `math::sin` から求め直して照らす）。
+//! テストで `math::sin` から求め直して照合する）。
 
 /// 各段の左回転の量（RFC 1321 §3.4）。
 const S: [u32; 64] = [
@@ -151,7 +151,7 @@ impl Md5 {
         let bits = self.len.wrapping_mul(8);
         let mut pad = [0u8; 72];
         pad[0] = 0x80;
-        // 長さの 8 バイトの前で、64 で割って 56 余る所まで詰める
+        // 長さの 8 バイトの前で、64 で割って 56 余る箇所まで詰める
         let n = if self.filled < 56 {
             56 - self.filled
         } else {
@@ -169,7 +169,7 @@ impl Md5 {
         out
     }
 
-    /// 64 バイトの塊 1 つ（RFC 1321 §3.4）。
+    /// 64 バイトのチャンク 1 つ（RFC 1321 §3.4）。
     fn compress(&mut self, block: &[u8; 64]) {
         let mut m = [0u32; 16];
         for (w, c) in m.iter_mut().zip(block.as_chunks::<4>().0) {

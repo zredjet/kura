@@ -70,9 +70,9 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
 
     /// M17 段 9：ランダムなイコライザの引数（`random_eq_params`：24 本・2 次の段の数 48 の前後・10 Hz と 30 kHz の端・Q の端・
-    /// すべての傾き・M/S・L・R・オフ）を、8〜768 kHz・1〜3 チャンネルの雑音（ときどき NaN・±∞ を混ぜる）に当てると、
-    /// 読み込み・推論が断るか、描いた値が有限（利得の上限から f32 にあふれえない大きさなら。NaN にはならない）で、核を
-    /// 2 つの区切り・組を一度に描く口・単独の区間で描いても実行器の描画とビット一致する（E18。`testing::eq_args::check_eq`）。
+    /// すべての傾き・M/S・L・R・オフ）を、8〜768 kHz・1〜3 チャンネルの雑音（ときどき NaN・±∞ を混ぜる）に適用すると、
+    /// 読み込み・推論が拒否するか、描いた値が有限（利得の上限から f32 にあふれえない大きさなら。NaN にはならない）で、カーネルを
+    /// 2 つの区切り・組を一度に描く API・単独の区間で描いても実行器の描画とビット一致する（E18。`testing::eq_args::check_eq`）。
     /// 位相は 3 回に 1 回が直線（帯域を広げないので、FIR が長さの上限に届くものも出る）。
     #[test]
     fn eq_random_params_render_finite_and_chunk_independent(
@@ -121,8 +121,8 @@ proptest! {
     }
 }
 
-/// 上の性質テストの乱数（`random_eq_params`）が、凍結した上限の前後と描き方のすべてに届く：24 本・25 本（断る）・
-/// 2 次の段の数 47・48・49（49 は断る）・10 Hz と 30 kHz・最小位相と直線位相・M/S。
+/// 上の性質テストの乱数（`random_eq_params`）が、凍結した上限の前後と描き方のすべてに届く：24 本・25 本（拒否する）・
+/// 2 次の段の数 47・48・49（49 は拒否する）・10 Hz と 30 kHz・最小位相と直線位相・M/S。
 #[test]
 fn random_eq_params_reach_the_frozen_limits() {
     use kura_engine::ops::audio::eq::{EqParams, MAX_BANDS, MAX_SECTIONS, bands_out_of_range};
@@ -191,8 +191,8 @@ fn random_eq_params_reach_the_frozen_limits() {
     }
 }
 
-/// 動きの項目（M18 段 4）：許す所（`audio.eq` v2）は `null` を動きなしとして読み、許さない所（凍結した v1 の契約：
-/// `audio.eq_state` v1・コンプのサイドチェーン）は `null` も断る。動かせない型の動きは断る。
+/// 動きの項目（M18 段 4）：許す箇所（`audio.eq` v2）は `null` を動きなしとして読み、許さない部分（凍結した v1 の契約：
+/// `audio.eq_state` v1・コンプのサイドチェーン）は `null` も拒否する。動かせない型の動きは拒否する。
 #[test]
 fn dynamic_key_is_refused_where_not_allowed() {
     use kura_engine::ops::audio::eq::bands_out_of_range;
@@ -288,10 +288,10 @@ proptest! {
 
     /// M18 段 6：ランダムなダイナミクスの引数（コンプ・リミッターは凍結した範囲の中で端を多めに
     /// （`testing::dyn_args::random_compress_params`・`random_limit_params`）、イコライザは動くバンドを含む
-    /// `random_eq_params`）を、8〜768 kHz・1〜3 チャンネルの雑音（ときどき NaN・−∞ を混ぜる）に当てると、コンプ・リミッターは
-    /// 断らず、どれも描いた値が有限で、新しいエンジンで描き直しても同じ（決定的）で、核を 2 つの区切り・組を一度に描く口・
+    /// `random_eq_params`）を、8〜768 kHz・1〜3 チャンネルの雑音（ときどき NaN・−∞ を混ぜる）に適用すると、コンプ・リミッターは
+    /// 拒否せず、どれも描いた値が有限で、新しいエンジンで描き直しても同じ（決定的）で、カーネルを 2 つの区切り・組を一度に描く API・
     /// 単独の区間で描いても実行器の描画とビット一致し（E18）、圧縮量の系列が有限でコンプ・リミッターは 0 以下
-    /// （`testing::dyn_args::check_dyn`）。リミッターの区切りは 256 フレーム以上（区間ごとに覆うブロックを直し直すので、
+    /// （`testing::dyn_args::check_dyn`）。リミッターの区切りは 256 フレーム以上（区間ごとに覆うブロックを修正し直すので、
     /// デバッグのビルドで 1 フレームずつは重い。1 フレームずつはファズの `dyn_args` が見る）。
     #[test]
     fn dynamics_random_params_render_finite_and_chunk_independent(
@@ -348,7 +348,7 @@ proptest! {
         match got {
             Err(e) => prop_assert!(false, "{e}\n{params}"),
             Ok(DynOutcome::Refused) => {
-                prop_assert!(op == DynOp::Eq, "範囲の中の引数を断りました：{params}");
+                prop_assert!(op == DynOp::Eq, "範囲の中の引数を拒否しました：{params}");
             }
             Ok(_) => {}
         }
@@ -356,11 +356,11 @@ proptest! {
 
     /// M18 段 6：コンプの圧縮量（表示だけの系列 −y）は、ランダムな引数・ランダムな大きさ（−80〜+20 dBFS）の音でいつも有限で
     /// 0 以下、−range 以上。出力の利得 0 dB で、音のピークがニーの下端（しきい値 − ニー/2）より十分小さい（6 dB と、
-    /// サイドチェーンのフィルタが持ち上げうる量の分）なら、圧縮量はどこでも 0 で、出力は入力とビット一致する（利得 g = 1
+    /// サイドチェーンのフィルタが持ち上げうる量）なら、圧縮量はどこでも 0 で、出力は入力とビット一致する（利得 g = 1
     /// ちょうどで、mix·x + (1 − mix)·x は f64 で x から 2^−52·|x| 程度しか離れず、f32 に丸めると x に戻る）。M/S のステレオは
     /// L・R → M・S → L・R の往復（M = (L+R)·0.5・S = (L−R)·0.5、L = M + S・R = M − S）を f64 で通る。f32 の L・R の指数の差が
     /// 29 以内なら和・差は f64 でちょうどなので M + S = L・M − S = R もちょうどで、やはり一致する。差が大きいと和・差が丸まり
-    /// 小さいほうのチャンネルが大きくずれうる（一致を約束しない）が、`random_planes` の値どうしの比は 2^20 ほどまで（雑音は
+    /// 小さいほうのチャンネルが大きくずれうる（一致を保証しない）が、`random_planes` の値どうしの比は 2^20 ほどまで（雑音は
     /// 10⁻⁶ 刻み・正弦・矩形・インパルス・0）なので、ここでは M/S もビット一致を求める。
     #[test]
     fn compress_reduction_is_nonpositive_and_zero_below_the_knee(
@@ -439,11 +439,11 @@ proptest! {
 
     /// M18 段 6：ランダムなリミッターの引数（凍結した範囲の中で端を多めに。`testing::dyn_args::random_limit_params`）・
     /// ランダムな音（雑音・ナイキスト付近の正弦・矩形・インパルス・全振幅の交互・無音からの立ち上がり。上限の −6〜+30 dB）・
-    /// 8〜192 kHz・1〜3 チャンネルで、出力のトゥルーピーク（ラウドネスの計り `loudness::measure`）が上限を超えない。
-    /// E56（`tests/limiter.rs`）は決まった格子の引数とコーパスで、こちらは ChaCha8 の種でランダムに。凍結した約束
-    /// （§18.8・`ops::audio::limit`）は「直しが収まったブロックは上限以下。回数の上限で収まらずにまとめて下げたブロックは、
-    /// 内の窓は上限以下で、境をまたぐ窓は理論の約束がない」なので、超えたときは素朴な参照（`testing::limiter::reference`。
-    /// 核とビット一致する）でまとめて下げたブロックがあったかを見て、なければ誤りとする（E56 のコーパスでも、ここの 3,000 例
+    /// 8〜192 kHz・1〜3 チャンネルで、出力のトゥルーピーク（ラウドネスの計測 `loudness::measure`）が上限を超えない。
+    /// E56（`tests/limiter.rs`）は決まった格子の引数とコーパスで、こちらは ChaCha8 のシードでランダムに。凍結した規約
+    /// （§18.8・`ops::audio::limit`）は「修正が収まったブロックは上限以下。回数の上限で収まらずにまとめて下げたブロックは、
+    /// 内の窓は上限以下で、境をまたぐ窓は理論の規約がない」なので、超えたときは素朴な参照（`testing::limiter::reference`。
+    /// カーネルとビット一致する）でまとめて下げたブロックがあったかを見て、なければエラーとする（E56 のコーパスでも、ここの 3,000 例
     /// でも、まとめて下げたブロックで超えた例はまだない）。
     #[test]
     fn limit_random_params_keep_the_true_peak_under_the_ceiling(
@@ -478,9 +478,9 @@ proptest! {
     }
 
     /// M18 段 6：動く EQ（`audio.eq` v2）で幅 0 の動き（ほかの項目はランダム）を持つバンドは、動きを外したバンドとビット一致
-    /// する（幅 0 は動くバンドではない（`Band::is_dynamic`）ので、推論の扱いで動きを捨て、静的なバンドと同じ段・同じ核になる。
+    /// する（幅 0 は動くバンドではない（`Band::is_dynamic`）ので、推論の扱いで動きを捨て、静的なバンドと同じ段・同じカーネルになる。
     /// 動きのある 0 dB のベル・シェルフも、幅 0 なら静的な 0 dB と同じく段を作らない）。ほかのバンドの動き（`random_eq_params`
-    /// が足す）はそのまま残すので、動くバンドのある組（`DynEqMachine`）の中の静的なバンドとしても照らす。断る引数は両方が断る。
+    /// が足す）はそのまま残すので、動くバンドのある組（`DynEqMachine`）の中の静的なバンドとしても照合する。拒否する引数は両方が拒否する。
     #[test]
     fn eq_dynamic_range_zero_is_the_static_eq(
         seed in any::<u64>(),
@@ -497,22 +497,22 @@ proptest! {
         match (a, b) {
             (Ok(a), Ok(b)) => prop_assert!(same_bits(&a, &b), "幅 0 の動きで値が変わりました\n{moved}\n{still}"),
             (Err(_), Err(_)) => {}
-            (a, b) => prop_assert!(false, "片方だけ断りました：{:?} / {:?}\n{moved}", a.err(), b.err()),
+            (a, b) => prop_assert!(false, "片方だけ拒否しました：{:?} / {:?}\n{moved}", a.err(), b.err()),
         }
     }
 
     /// M18 段 6：幅が 0 でなくても刻みの半分（Δ/2 = 0.025 dB）より小さい動き（段の数 0。いつも段 k = 0 の「動いていない
-    /// ときの段」で描く）を持つバンドは、動きを外したバンドと同じ値になる。0 dB でないバンドはビット一致する（段 0 の係数は
+    /// ときの段」で描く）を持つバンドは、動きを外したバンドと同じ値になる。0 dB でないバンドはビット一致する（レベル 0 の係数は
     /// 静的なバンドと同じ設計そのもの）。
     ///
     /// 0 dB のバンドはビット一致しない（調べたこと）：静的な 0 dB のベル・シェルフは段を作らない（`Band::is_inert`）が、
     /// 動くバンドは動いていないときも 0 dB で設計した段（`biquad::peaking`・`shelf`）を流す。0 dB の段は数学では恒等だが、
     /// 極（a）と零点（b）を別の式（ベルは閉じた形と平方根、シェルフは 48 点の最小二乗）で求めるので b と a が数 ulp 違い
     /// （例：b1 = −1.8612680450847339・a1 = −1.8612680450847336）、f64 の丸めの桁の差が出る。f32 に戻すとふつうは消えるが、
-    /// ときどき丸めの境を越える（release の 3,000 例で、0 dB の動くバンドを含む 452 例のうち 39 例）。越えた標本は 1 ulp
-    /// 変わる（0.027251102 と 0.027251104 の例。標本の大きさの 2^−23 ほど）。後ろのバンドが深く削った小さな出力では相対で
+    /// ときどき丸めの境を越える（release の 3,000 例で、0 dB の動くバンドを含む 452 例のうち 39 例）。越えたサンプルは 1 ulp
+    /// 変わる（0.027251102 と 0.027251104 の例。サンプルの大きさの 2^−23 ほど）。後ろのバンドが深く削った小さな出力では相対で
     /// 大きく見える（出力のピークに対して 1.8 倍の例もある）が、差の絶対値は入力の大きさに比べて f64 の丸めの桁（3.7·10⁻¹⁴
-    /// 以下。振幅 1 の雑音に対して約 −270 dB）。そこで 0 dB の動くバンドがあるときだけ、標本ごとに、差を標本の大きさの
+    /// 以下。振幅 1 の雑音に対して約 −270 dB）。そこで 0 dB の動くバンドがあるときだけ、サンプルごとに、差をサンプルの大きさの
     /// 2^−22（2 ulp）か、入力・出力のピークの大きいほうの 2^−30（約 −180 dB）の大きいほうまで許す。
     #[test]
     fn eq_dynamic_band_that_never_moves(
@@ -527,7 +527,7 @@ proptest! {
             let x = 0.001 + below(r, 24) as f64 / 1_000.0;
             if below(r, 2) == 0 { x } else { -x }
         });
-        // 幅が 0 でない動きは直線位相では断る（§18.8）ので、最小位相で照らす
+        // 幅が 0 でない動きは直線位相では拒否する（§18.8）ので、最小位相で照合する
         moved["phase"] = json!("minimum");
         still["phase"] = json!("minimum");
         let input = InputGen::AudioNoise { rate: EQ_RATES[rate], channels, frames, seed }
@@ -549,7 +549,7 @@ proptest! {
             }
             (Ok(a), Ok(b)) => {
                 let (a, b) = (audio(&a).to_planes().unwrap(), audio(&b).to_planes().unwrap());
-                // 入力・出力のピークの大きいほうの 2^−30（小さな標本の床）と、標本の大きさの 2^−22（丸めの境を越えた 1 ulp）
+                // 入力・出力のピークの大きいほうの 2^−30（小さなサンプルの床）と、サンプルの大きさの 2^−22（丸めの境を越えた 1 ulp）
                 let floor = max(max(in_peak, peak(&a)), peak(&b)) / 1_073_741_824.0;
                 for (c, (x, y)) in a.iter().zip(b.iter()).enumerate() {
                     for (k, (x, y)) in x.iter().zip(y.iter()).enumerate() {
@@ -563,12 +563,12 @@ proptest! {
                 }
             }
             (Err(_), Err(_)) => {}
-            (a, b) => prop_assert!(false, "片方だけ断りました：{:?} / {:?}\n{moved}", a.err(), b.err()),
+            (a, b) => prop_assert!(false, "片方だけ拒否しました：{:?} / {:?}\n{moved}", a.err(), b.err()),
         }
     }
 }
 
-/// 2 つの音声の値がビット一致する（形と、すべての標本の f32 のビット。`==` は −0 と +0 を区別しないので使わない）。
+/// 2 つの音声の値がビット一致する（形と、すべてのサンプルの f32 のビット。`==` は −0 と +0 を区別しないので使わない）。
 fn same_bits(a: &Value, b: &Value) -> bool {
     let (a, b) = (audio(a), audio(b));
     if (a.rate(), a.channels(), a.frames()) != (b.rate(), b.channels(), b.frames()) {
@@ -583,7 +583,7 @@ fn same_bits(a: &Value, b: &Value) -> bool {
     })
 }
 
-/// `random_eq_params` の引数（種 `seed`）のベル・シェルフの半分ほどに、幅を `range(乱数)` にした動き（ほかの項目は範囲の中で
+/// `random_eq_params` の引数（シード `seed`）のベル・シェルフの半分ほどに、幅を `range(乱数)` にした動き（ほかの項目は範囲の中で
 /// ランダム）を付けたものと、そのバンドから動きを外したもの（ほかのバンドの動きは両方に残す）。
 fn eq_with_dynamics(
     seed: u64,
@@ -622,7 +622,7 @@ fn eq_with_dynamics(
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
 
-    /// E16：音声のトリムを 2 回するのは、合成した 1 回のトリムと同じ（ループ点・マーカーの写し方も含めて）。
+    /// E16：音声のトリムを 2 回するのは、合成した 1 回のトリムと同じ（ループ点・マーカーのコピー方法も含めて）。
     #[test]
     fn e16_trim_composes(n in 8u64..3_000, a in 0u64..1_000, b in 0u64..1_000, c in 0u64..1_000, d in 0u64..1_000) {
         let (a1, b1) = (a % n, b % n);
@@ -733,10 +733,10 @@ fn e17_integer_round_trips() {
     }
 }
 
-/// E18 の例を 1 つずつ核と apply で描く：(操作, 例の名前, 入力, apply の結果と警告, 核と核を作ったときの警告)。
-/// 持ち上げ（フレームの列の各フレームに当てる）は実行器が行うので、その例だけは apply を直に呼べない（飛ばす）。
-/// ほかは入力の種類によらず apply し、出力が音声なら核を求める（音声以外から音声を出す操作も網に掛ける）。
-/// 音声を出すのに核（`Op::audio_kernel`）を返さない操作は失敗にする（核を書き忘れた操作が網から抜けないように）。
+/// E18 の例を 1 つずつカーネルと apply で描く：(操作, 例の名前, 入力, apply の結果と警告, カーネルとカーネルを作ったときの警告)。
+/// 持ち上げ（フレームの列の各フレームに適用する）は実行器が行うので、その例だけは apply を直に呼べない（スキップする）。
+/// ほかは入力の種類によらず apply し、出力が音声ならカーネルを求める（音声以外から音声を出す操作もテスト群に掛ける）。
+/// 音声を出すのにカーネル（`Op::audio_kernel`）を返さない操作は失敗にする（カーネルを書き忘れた操作がテスト群から抜けないように）。
 fn for_each_audio_example(
     mut f: impl FnMut(
         &str,
@@ -770,7 +770,11 @@ fn for_each_audio_example(
             let mut kcx =
                 kura_engine::op::ApplyCx::new(&NoMonitor, &limits, 0, kura_engine::doc::RULES);
             let Some(kernel) = op.audio_kernel(params.as_ref(), &refs, &mut kcx) else {
-                panic!("{} {}：音声を出すのに核がありません", op.id(), ex.name);
+                panic!(
+                    "{} {}：音声を出すのにカーネルがありません",
+                    op.id(),
+                    ex.name
+                );
             };
             let kernel = kernel.unwrap_or_else(|e| panic!("{} {}: {e}", op.id(), ex.name));
             f(
@@ -788,8 +792,8 @@ fn for_each_audio_example(
     checked
 }
 
-/// E18 の網のエンジン：今の登録表に、試験の状態を運ぶ操作（`test.iir1`。状態の表を申告して表から区間を描く核。登録しない）を
-/// 足したもの（M17 段 1）。今の操作の確かめは変わらず、状態を運ぶ核も同じ網に掛かる。
+/// E18 のテスト群のエンジン：今の登録表に、試験の状態を運ぶ操作（`test.iir1`。状態の表を申告して表から区間を描くカーネル。登録しない）を
+/// 足したもの（M17 段 1）。今の操作の確認は変わらず、状態を運ぶカーネルも同じテスト群に掛かる。
 fn stateful_engine() -> Engine {
     kura_engine::testing::stateful::engine().unwrap()
 }
@@ -798,7 +802,7 @@ fn stateful_engine() -> Engine {
 const C: usize = kura_engine::value::AUDIO_CHUNK;
 
 /// E18：区間ごとに描いても（チャンク 1・7・4,096・C−1・C・C+1・全体。C は音声のチャンク）値が同じ。音声を出すすべての
-/// 操作の例（旧版・退役を含む登録表の全部）で確かめる。
+/// 操作の例（旧バージョン・退役を含む登録表の全部）で確認する。
 #[test]
 fn e18_chunked_rendering_matches() {
     let checked = for_each_audio_example(|op, name, _inputs, whole, _, kernel, _| {
@@ -825,7 +829,7 @@ fn e18_chunked_rendering_matches() {
                     "{op} {name}：チャンク {chunk}・チャンネル {ch} で値が違う"
                 );
             }
-            // 組を一度に描く口（M17 段 1）も同じ値
+            // 組を一度に描く API（M17 段 1）も同じ値
             let w = kernel.lane_width();
             assert!(
                 w > 0 && kernel.channels() % w == 0,
@@ -857,8 +861,8 @@ fn e18_chunked_rendering_matches() {
     assert!(checked > 0);
 }
 
-/// E18（M13 段 1）：核の約束のうち値でないもの。核のメタデータ（`meta()`、なければ入力 0 のもの。写し方は実行器が当て
-/// 直す）と、核を作るときの警告は `apply` と同じ。`apply` が断る引数は、核を作るときにも同じ誤りで断る。
+/// E18（M13 段 1）：カーネルの規約のうち値でないもの。カーネルのメタデータ（`meta()`、なければ入力 0 のもの。コピー方法は実行器が適用し
+/// 修正する）と、カーネルを作るときの警告は `apply` と同じ。`apply` が拒否する引数は、カーネルを作るときにも同じエラーで拒否する。
 #[test]
 fn kernel_meta_warnings_and_errors_match_apply() {
     let mut warned = 0;
@@ -873,10 +877,10 @@ fn kernel_meta_warnings_and_errors_match_apply() {
         warned += usize::from(!warnings.is_empty());
     });
     assert!(checked > 0);
-    // 正規化の GainLimited・LoudnessUnmeasurable の例が網に入っている
+    // 正規化の GainLimited・LoudnessUnmeasurable の例がテスト群に入っている
     assert!(warned >= 2, "{warned}");
 
-    // apply が断る引数
+    // apply が拒否する引数
     let short = noise(48_000, 2, 100, 1);
     let cases: Vec<(&str, serde_json::Value, Value)> = vec![
         (
@@ -932,19 +936,19 @@ fn kernel_meta_warnings_and_errors_match_apply() {
         let mut cx = kura_engine::op::ApplyCx::new(&NoMonitor, &limits, 0, kura_engine::doc::RULES);
         let applied = op.apply(p.as_ref(), &[&input], &mut cx);
         let Err(want) = applied else {
-            panic!("{id} {params}：apply が断らない");
+            panic!("{id} {params}：apply が拒否しない");
         };
         let mut kcx =
             kura_engine::op::ApplyCx::new(&NoMonitor, &limits, 0, kura_engine::doc::RULES);
         match op.audio_kernel(p.as_ref(), &[&input], &mut kcx) {
             Some(Err(got)) => assert_eq!(got.to_string(), want.to_string(), "{id} {params}"),
-            Some(Ok(_)) => panic!("{id} {params}：核が断らない（apply は {want}）"),
-            None => panic!("{id}：核がない"),
+            Some(Ok(_)) => panic!("{id} {params}：カーネルが拒否しない（apply は {want}）"),
+            None => panic!("{id}：カーネルがない"),
         }
     }
 }
 
-/// E18（M13 段 1）：入力 0 を遅延の値（源の参照のチャンク。`MemorySource`）にしても、核を区間ごとに描いた値・`apply` の
+/// E18（M13 段 1）：入力 0 を遅延の値（ソースの参照のチャンク。`MemorySource`）にしても、カーネルを区間ごとに描いた値・`apply` の
 /// 値・メタデータ・警告は、常駐の入力と同じ。
 #[test]
 fn e18_lazy_inputs_render_the_same() {
@@ -991,7 +995,7 @@ fn e18_lazy_inputs_render_the_same() {
                 op.id(),
                 ex.name
             );
-            // 核をチャンク C+1 ずつ描いても同じ
+            // カーネルをチャンク C+1 ずつ描いても同じ
             let refs: Vec<&Value> = lazy_inputs.iter().collect();
             let mut kcx =
                 kura_engine::op::ApplyCx::new(&NoMonitor, &limits, 0, kura_engine::doc::RULES);
@@ -1010,7 +1014,7 @@ fn e18_lazy_inputs_render_the_same() {
                     out.iter()
                         .zip(w.iter())
                         .all(|(x, y)| x.to_bits() == y.to_bits()),
-                    "{} {}：核",
+                    "{} {}：カーネル",
                     op.id(),
                     ex.name
                 );
@@ -1021,9 +1025,9 @@ fn e18_lazy_inputs_render_the_same() {
     assert!(checked >= 7, "{checked}");
 }
 
-/// E18（M13 段 1）：入力 0 を、出力のチャンク 1 つ（とチャンクの境をまたぐ 2 つ）の `audio_reach` の逆写しの外を無効に
-/// した部分の値にしても、核がそのチャンクを描いた値は `apply` と同じで、無効なチャンクを読まない。申告した解析（normalize の
-/// 計測）は全体の入力で解いたものを先に入れる（実行器と同じ）。全例（旧版・退役を含む）で。
+/// E18（M13 段 1）：入力 0 を、出力のチャンク 1 つ（とチャンクの境をまたぐ 2 つ）の `audio_reach` の逆写像の外を無効に
+/// した部分の値にしても、カーネルがそのチャンクを描いた値は `apply` と同じで、無効なチャンクを読まない。申告した解析（normalize の
+/// 計測）は全体の入力で解いたものを先に入れる（実行器と同じ）。全例（旧バージョン・退役を含む）で。
 #[test]
 fn e18_partial_inputs_render_the_same() {
     use kura_engine::render::audio::{chunk_spans, chunks_covering};
@@ -1116,8 +1120,8 @@ fn e18_partial_inputs_render_the_same() {
     assert!(checked >= 30, "{checked}");
 }
 
-/// E18（M13 段 1）：`passthrough` が Some(off) の核の出力は、入力 0 の同じチャンネルを off ずらして写したもの（ビット一致）。
-/// 実行器はこれを使ってチャンクを入力の実体で共有する。ずらす核（trim）とずらさない核（恒等）が網に入っていること。
+/// E18（M13 段 1）：`passthrough` が Some(off) のカーネルの出力は、入力 0 の同じチャンネルを off ずらしてコピーしたもの（ビット一致）。
+/// 実行器はこれを使ってチャンクを入力の実体で共有する。ずらすカーネル（trim）とずらさないカーネル（恒等）がテスト群に入っていること。
 #[test]
 fn passthrough_is_a_shifted_copy() {
     let (mut shifted, mut same) = (0, 0);
@@ -1134,7 +1138,7 @@ fn passthrough_is_a_shifted_copy() {
         let off = usize::try_from(off).unwrap();
         assert!(
             off + n <= src.frames(),
-            "{op} {name}：ずらした写しが入力の外"
+            "{op} {name}：ずらしたコピーが入力の外"
         );
         for ch in 0..kernel.channels() {
             let mut got = vec![0f32; n];
@@ -1144,7 +1148,7 @@ fn passthrough_is_a_shifted_copy() {
                 got.iter()
                     .zip(want)
                     .all(|(a, b)| a.to_bits() == b.to_bits()),
-                "{op} {name}：チャンネル {ch} がずらした写しでない"
+                "{op} {name}：チャンネル {ch} がずらしたコピーでない"
             );
         }
         if off == 0 {
@@ -1245,7 +1249,7 @@ fn e19_loudness_matches_ebu_3341() {
         );
     }
     // 正規化：目標 -23 と -16 に合わせる。利得をかけると絶対ゲート（−70 LKFS）をまたぐブロックが入れ替わる入力
-    // （検証で見つけた形。1 回の計測の差では 1.6〜3.3 LU ずれ、静かな入力は計れないとされた）も含める
+    // （検証で見つけた形。1 回の計測の差では 1.6〜3.3 LU ずれ、静かな入力は計測できないとされた）も含める
     let mut cases = cases;
     for (name, segments) in [
         ("gate-10s-69-60s-71", vec![(10.0, -69.0), (60.0, -71.0)]),
@@ -1329,7 +1333,7 @@ fn without_serial(ogg: &[u8]) -> Vec<u8> {
     let mut b = ogg.to_vec();
     let mut at = 0usize;
     while at < b.len() {
-        assert_eq!(&b[at..at + 4], b"OggS", "ページの印（{at}）");
+        assert_eq!(&b[at..at + 4], b"OggS", "ページのフラグ（{at}）");
         let n = usize::from(b[at + 26]);
         let body: usize = b[at + 27..at + 27 + n]
             .iter()
@@ -1342,7 +1346,7 @@ fn without_serial(ogg: &[u8]) -> Vec<u8> {
     b
 }
 
-/// 値の標本はそのままに、メタデータだけを `meta` に替える。
+/// 値のサンプルはそのままに、メタデータだけを `meta` に替える。
 fn with_meta_of(v: &Value, meta: &AudioMeta) -> Value {
     let mut a = (**audio(v)).clone();
     a.meta = meta.clone();
@@ -1363,7 +1367,7 @@ fn e20_loop_points_round_trip() {
             assert_eq!(got.markers, src.markers, "{format} のマーカー");
         }
         if format == "ogg" {
-            // 非可逆なので標本は変わる：読んだメタデータを元の標本に付けて書くと、シリアル番号（値のダイジェストから
+            // 非可逆なのでサンプルは変わる：読んだメタデータを元のサンプルに付けて書くと、シリアル番号（値のダイジェストから
             // 決まる）のほかは同じバイト列。読んだ値を書き直して読んでもループ点は同じ
             let again = encode(&with_meta_of(&input, got), format, audio_opts(format));
             assert_eq!(
@@ -1482,7 +1486,7 @@ fn e20_invalid_loop_points_are_not_written() {
 /// タグの別名（既知の名前と同じ名前の `vorbis:KEY`、大文字と小文字だけが違う `vorbis:KEY`、COMMENT と DESCRIPTION、
 /// COPYRIGHT と小文字ちょうどの `cprt`）は、FLAC・Ogg Vorbis に先の 1 つだけを書く（既知の名前を優先。読み取りは同じ名前の
 /// 2 つめ以降を捨てる）。読み取りが別の名前にする `CPRT`（`vorbis:CPRT` と読む）は消さない。書いて読んだメタデータを
-/// 書き直すと同じバイト列（Ogg Vorbis は元の標本に付けて、シリアル番号と CRC を除いて比べる）。
+/// 書き直すと同じバイト列（Ogg Vorbis は元のサンプルに付けて、シリアル番号と CRC を除いて比べる）。
 #[test]
 fn duplicate_tag_names_are_written_once() {
     for (tags, want) in [
@@ -1563,7 +1567,7 @@ fn duplicate_tag_names_are_written_once() {
 
 /// 読み取りの上限（4,096 バイト）より長いタグは、AIFF・FLAC・Ogg Vorbis の書き出しが文字の境目で切り詰める。書いて読み直した
 /// 値を書き直すと同じバイト列になる（検証で見つけた：切り詰めずに書くと、自分の読み取りがタグを丸ごと捨てていた）。
-/// Ogg Vorbis は非可逆なので、読み直したメタデータを元の標本に付けて書き直し、シリアル番号のほかを比べる。
+/// Ogg Vorbis は非可逆なので、読み直したメタデータを元のサンプルに付けて書き直し、シリアル番号のほかを比べる。
 #[test]
 fn long_tags_are_clipped_when_written() {
     let mut a = (**audio(&noise(8_000, 1, 300, 5))).clone();

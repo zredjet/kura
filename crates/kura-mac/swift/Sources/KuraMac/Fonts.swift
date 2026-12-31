@@ -3,7 +3,7 @@ import CoreText
 import Foundation
 import ImageIO
 
-/// フォントのファイルの形式（先頭の 4 バイト）。知らない形式は nil（CoreText に渡さない）。
+/// フォントのファイルの形式（先頭の 4 バイト）。未知の形式は nil（CoreText に渡さない）。
 private func fontFormat(_ data: Data) -> String? {
     let head = [UInt8](data.prefix(4))
     guard head.count == 4 else {
@@ -31,7 +31,7 @@ private func loadFont(_ url: URL) -> (format: String, descriptors: [CTFontDescri
     return (format, descriptors)
 }
 
-/// 字の並び（左から順に送り幅で並べる）と、形の範囲の和。形がなければ nil。
+/// 文字の並び（左から順に送り幅で並べる）と、形の範囲の和。形がなければ nil。
 private func layoutGlyphs(_ font: CTFont, _ glyphs: [CGGlyph]) -> (positions: [CGPoint], bounds: CGRect)? {
     var advances = [CGSize](repeating: .zero, count: glyphs.count)
     var rects = [CGRect](repeating: .zero, count: glyphs.count)
@@ -57,8 +57,8 @@ private func layoutGlyphs(_ font: CTFont, _ glyphs: [CGGlyph]) -> (positions: [C
     return (positions, bounds)
 }
 
-/// 見本の字：候補（改行で区切る）のうち、その書体がすべての字を持つ最初のもの。どれも持たなければ、字の番号 1 から順に、
-/// 形のある字を 4 つまで（番号 1,000 まで探す）。
+/// 見本の文字：候補（改行で区切る）のうち、その書体がすべての文字を持つ最初のもの。どれも持たなければ、文字の番号 1 から順に、
+/// 形のある文字を 4 つまで（番号 1,000 まで探す）。
 private func sampleGlyphs(_ font: CTFont, _ candidates: [String]) -> [CGGlyph] {
     for text in candidates {
         let chars = Array(text.utf16)
@@ -84,8 +84,8 @@ private func sampleGlyphs(_ font: CTFont, _ candidates: [String]) -> [CGGlyph] {
     return picked
 }
 
-/// 正方形 `px` の透明の地に、字の形だけのアルファで見本を描く（グレーとアルファ。字は黒、α は覆う割合）。
-/// 形の範囲が幅の 80%・高さの 70% に収まる大きさで、真ん中に置く。
+/// 正方形 `px` の透明の地に、文字の形だけのアルファで見本を描く（グレーとアルファ。文字は黒、α は覆う割合）。
+/// 形の範囲が幅の 80%・高さの 70% に収まる大きさで、中央に置く。
 private func renderSpecimen(_ base: CTFont, _ glyphs: [CGGlyph], _ px: Int) -> CGImage? {
     guard px > 0, let reference = layoutGlyphs(base, glyphs) else {
         return nil
@@ -122,8 +122,8 @@ private func renderSpecimen(_ base: CTFont, _ glyphs: [CGGlyph], _ px: Int) -> C
     return context.makeImage()
 }
 
-/// フォントのサムネイル（CoreText）。`samples` は見本の字の候補を改行で区切ったもの。長辺 `largePx`・`smallPx` の正方形の
-/// PNG を `<stem>.png` に書き、kPNG を返す。フォントでない・知らない形式は kUnsupported、描けなければ kFailed。
+/// フォントのサムネイル（CoreText）。`samples` は見本の文字の候補を改行で区切ったもの。長辺 `largePx`・`smallPx` の正方形の
+/// PNG を `<stem>.png` に書き、kPNG を返す。フォントでない・未知の形式は kUnsupported、描けなければ kFailed。
 @_cdecl("kura_font_thumbnails")
 public func kuraFontThumbnails(
     _ path: UnsafePointer<CChar>, _ samples: UnsafePointer<CChar>, _ outLargeStem: UnsafePointer<CChar>,

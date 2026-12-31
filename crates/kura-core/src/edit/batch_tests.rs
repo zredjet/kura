@@ -1,6 +1,6 @@
-//! 一括加工のジョブの試験（M14 段 4。docs/editing.md §14「一括加工の受け入れテスト」の B1〜）。固定の段のコーデック（と偽の
-//! Platform のデコーダ）と偽のエンジンの部品で、Linux でも回る。耐久は数える偽物（ファイルの同期は `sync_all`）で、区切りの
-//! 同期の回数を見る。どの試験も終わりに整合性・予告・staging・版の不変条件を確かめる。
+//! 一括加工のジョブの試験（M14 段 4。docs/editing.md §14「一括加工の受け入れテスト」の B1〜）。固定の段のコーデック（とダミーの
+//! Platform のデコーダ）とダミーのエンジンの部品で、Linux でも回る。耐久は数えるダミー（ファイルの同期は `sync_all`）で、区切りの
+//! 同期の回数を見る。どの試験も終わりに整合性・予告・staging・バージョンの不変条件を確認する。
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -46,10 +46,10 @@ use crate::media::fake::FakeBackend;
 /// コミットの直前の割り込み（ライブラリ・エンジンの部品・アイテムの ID）。
 type CommitHook = Arc<dyn Fn(&Library, &Arc<EngineServices>, i64) + Send + Sync>;
 
-/// コミットの直前の割り込み（ジョブの管理・ライブラリ・アイテムの ID。動いている一括を止める・保存を積む）。
+/// コミットの直前の割り込み（ジョブの管理・ライブラリ・アイテムの ID。動いている一括を止める・保存を投入する）。
 type JobsHook = Arc<dyn Fn(&JobManager, &Library, i64) + Send + Sync>;
 
-/// 準備の途中（飛ばす決まりを見たあと）の割り込み（ライブラリ・アイテムの ID）。
+/// 準備の途中（スキップする規則を見たあと）の割り込み（ライブラリ・アイテムの ID）。
 type PrepareHook = Arc<dyn Fn(&Library, i64) + Send + Sync>;
 
 /// 試験の割り込みと差し替え。
@@ -94,7 +94,7 @@ impl Durability for Counting {
     }
 }
 
-/// 偽のエンジンの部品に、数える耐久を付けたもの。
+/// ダミーのエンジンの部品に、数える耐久を付けたもの。
 struct Factory {
     inner: FakeEngineFactory,
     durability: Arc<Counting>,
@@ -318,7 +318,7 @@ impl BatchEnv {
 
     fn png(&self, seed: u64) -> (i64, Vec<u8>) {
         let bytes = sprite(seed);
-        let (id, _) = add_item(&self.lib, &bytes, "png", &format!("絵{seed}"));
+        let (id, _) = add_item(&self.lib, &bytes, "png", &format!("画像{seed}"));
         (id, bytes)
     }
 
@@ -396,7 +396,7 @@ fn assert_done(record: &JobRecord) {
     );
 }
 
-/// 一括で足した版（job_id が空で、行の version_id が指すもの）の数。
+/// 一括で足したバージョン（job_id が空で、行の version_id が指すもの）の数。
 fn batch_versions(lib: &Library, item: i64) -> usize {
     versions_of(lib, item)
         .iter()
@@ -404,8 +404,8 @@ fn batch_versions(lib: &Library, item: i64) -> usize {
         .count()
 }
 
-/// B1：上書きの一括は、1 件ずつの保存と同じバイト列になり（版 1・job_id は空・行の version_id が版を指す）、版の記録に
-/// 一括の出どころ（ジョブ・レシピ）が残る。後のジョブ（サムネイル）を積む。区切りの同期は件数より少ない回数で、出力の
+/// B1：上書きの一括は、1 件ずつの保存と同じバイト列になり（バージョン 1・job_id は空・行の version_id がバージョンを指す）、バージョンの記録に
+/// 一括の出どころ（ジョブ・レシピ）が残る。後のジョブ（サムネイル）を投入する。区切りの同期は件数より少ない回数で、出力の
 /// ファイルは 1 件ずつ同期する。
 #[test]
 fn b1_overwrite_matches_the_single_save() {
@@ -433,7 +433,7 @@ fn b1_overwrite_matches_the_single_save() {
     let barriers = env.durability.barriers.load(Ordering::SeqCst);
     assert!((2..40).contains(&barriers), "{barriers}");
     assert_eq!(env.durability.files.load(Ordering::SeqCst), 40);
-    // サムネイルの pending は後のジョブが拾う（この場はサムネイルのジョブを登録していないので積まない）
+    // サムネイルの pending は後のジョブが取得する（この場はサムネイルのジョブを登録していないので投入しない）
     assert_eq!(
         count(
             &env.lib,
@@ -477,8 +477,8 @@ fn b2_save_as_makes_named_copies() {
             })
             .unwrap();
         let k = id;
-        assert_eq!(title, format!("絵{k} のコピー"));
-        assert_eq!(name, format!("絵{k} のコピー.png"));
+        assert_eq!(title, format!("画像{k} のコピー"));
+        assert_eq!(name, format!("画像{k} のコピー.png"));
         assert_eq!(head(&env.lib, copy).hash, hash_of(&render_png(png, &g)));
         assert!(versions_of(&env.lib, *id).is_empty(), "元は変えない");
     }
@@ -486,7 +486,7 @@ fn b2_save_as_makes_named_copies() {
 }
 
 /// B3：n 件コミットしたあとに強制終了しても（予告のあと・置いたあと・コミットのあと）、開き直すと pending の行から続け、
-/// どのアイテムも一括の版はちょうど 1 つ、行はすべて saved、食い違い 0。
+/// どのアイテムも一括のバージョンはちょうど 1 つ、行はすべて saved、食い違い 0。
 #[test]
 fn b3_a_crash_redoes_only_unfinished_items() {
     for at in [Fault::AfterAnnounce, Fault::AfterPlace, Fault::AfterCommit] {
@@ -600,8 +600,8 @@ fn at_commit(
     })
 }
 
-/// B4・B12：動いている一括を一時停止すると、書き終えた分をコミットしてから止まり（その行は saved、版はちょうど 1 つ）、残りは
-/// pending のまま（版はない）。一時停止の間、待っているアイテムはエディタで開かず（SavePending）、保存も積まない（Busy）。
+/// B4・B12：動いている一括を一時停止すると、書き終えたものをコミットしてから止まり（その行は saved、バージョンはちょうど 1 つ）、残りは
+/// pending のまま（バージョンはない）。一時停止の間、待っているアイテムはエディタで開かず（SavePending）、保存も投入しない（Busy）。
 /// 再開すると残りだけを処理する（二重にしない）。
 #[test]
 fn b4_b12_pausing_a_running_batch_keeps_the_rest_pending() {
@@ -634,7 +634,7 @@ fn b4_b12_pausing_a_running_batch_keeps_the_rest_pending() {
     for id in &waiting {
         assert_eq!(batch_versions(&env.lib, *id), 0);
     }
-    // B12：待っているアイテムは開かない・保存を積まない
+    // B12：待っているアイテムは開かない・保存を投入しない
     let w = waiting[0];
     assert_eq!(
         env.lib
@@ -688,8 +688,8 @@ fn b4_b12_pausing_a_running_batch_keeps_the_rest_pending() {
     assert_consistent(&env.lib);
 }
 
-/// B5：動いている一括を中止すると、中止の前にコミットした行は saved のまま残り（版はちょうど 1 つ）、まとまりの残りと書き終えた
-/// 分は落として、残りの行はすべて canceled（版はない）。staging に書きかけを残さない。
+/// B5：動いている一括を中止すると、中止の前にコミットした行は saved のまま残り（バージョンはちょうど 1 つ）、まとまりの残りと書き終えた
+/// 分は落として、残りの行はすべて canceled（バージョンはない）。staging に書きかけを残さない。
 #[test]
 fn b5_canceling_a_running_batch_keeps_the_finished_rows() {
     let env = BatchEnv::with_jobs_hook(at_commit(2, |jobs, lib, item| {
@@ -716,7 +716,7 @@ fn b5_canceling_a_running_batch_keeps_the_finished_rows() {
     assert_consistent(&env.lib);
 }
 
-/// 中止を書いたあとにアプリが終わる（行は canceled、ジョブは実行中のまま）と、開き直した一括は残りを当てずに中止で終える。
+/// 中止を書いたあとにアプリが終わる（行は canceled、ジョブは実行中のまま）と、開き直した一括は残りを適用せずに中止で終える。
 #[test]
 fn a_batch_canceled_before_a_crash_stays_canceled() {
     let env = BatchEnv::with(None, None, false);
@@ -781,7 +781,7 @@ impl JobHandler for WaitsForTheBatch {
     }
 }
 
-/// B13：保存のジョブが積まれると、一括はまとまりの区切りで譲り（書き終えた分をコミットし、準備の途中のものは落として行は pending の
+/// B13：保存のジョブが投入されると、一括はまとまりの区切りで譲り（書き終えたものをコミットし、準備の途中のものは落として行は pending の
 /// まま）、待ちに戻る。保存が終わると残りの pending の行から続ける（どの行もちょうど 1 回）。
 #[test]
 fn b13_a_batch_yields_to_a_save_and_resumes() {
@@ -816,7 +816,7 @@ fn b13_a_batch_yields_to_a_save_and_resumes() {
     assert_consistent(&env.lib);
 }
 
-/// B13（譲ると決めたあとの中止）：保存のジョブが積まれたのと同じときに中止を受けると、中止が勝つ（保存のあとに再開しない。
+/// B13（譲ると決めたあとの中止）：保存のジョブが投入されたのと同じときに中止を受けると、中止が優先される（保存のあとに再開しない。
 /// 残りの行は canceled）。
 #[test]
 fn b13_a_cancel_wins_over_yielding() {
@@ -854,7 +854,7 @@ fn b13_a_cancel_wins_over_yielding() {
     assert_consistent(&env.lib);
 }
 
-/// 働き手の 1 件が panic しても、その行を failed（Internal）にして先へ進み、ジョブは終わる（配った数が戻らず止まらない）。
+/// ワーカーの 1 件が panic しても、その行を failed（Internal）にして先へ進み、ジョブは終わる（配った数が戻らず止まらない）。
 #[test]
 fn a_panicking_item_fails_alone() {
     let bad = Arc::new(AtomicI64::new(-1));
@@ -891,7 +891,7 @@ fn a_panicking_item_fails_alone() {
     assert_consistent(&env.lib);
 }
 
-/// 準備の途中（頭を読んだあと）でゴミ箱に入れられたアイテムは、頭を読み直してやり直し、skipped（Trashed）になる（failed にしない）。
+/// 準備の途中（先頭を読んだあと）でゴミ箱に入れられたアイテムは、ヘッドを読み直してやり直し、skipped（Trashed）になる（failed にしない）。
 #[test]
 fn an_item_trashed_while_preparing_is_skipped_as_trashed() {
     let once = Arc::new(AtomicBool::new(false));
@@ -998,7 +998,7 @@ fn b3_a_crash_in_a_save_as_batch_makes_each_copy_once() {
     }
 }
 
-/// B6：飛ばす決まり。ゴミ箱・前の保存が終わっていない・上書きで下書きがある（含めると当てる）・上書きで書けない形式（偽の
+/// B6：スキップする規則。ゴミ箱・前の保存が終わっていない・上書きで下書きがある（含めると適用する）・上書きで書けない形式（ダミーの
 /// HEIC。別名なら PNG で書く）。
 #[test]
 fn b6_skip_rules() {
@@ -1068,7 +1068,7 @@ fn b6_skip_rules() {
     let row = &env.rows(record.id)[0];
     assert_eq!(row.1, "saved", "{row:?}");
     assert_eq!(head(&env.lib, row.4.unwrap()).ext, "png");
-    // 前の保存のジョブは動かさずに消しておく（整合性の確かめのため）
+    // 前の保存のジョブは動かさずに消しておく（整合性の確認のため）
     env.lib
         .db()
         .write(|tx| {
@@ -1079,7 +1079,7 @@ fn b6_skip_rules() {
     assert_consistent(&env.lib);
 }
 
-/// B8：編集済みのアイテムには頭の文書に継ぎ足す（版 2 の文書は頭の操作とレシピの操作。値は両方を当てたもの）。
+/// B8：編集済みのアイテムにはヘッドの文書に末尾に連結する（バージョン 2 の文書は先頭の操作とレシピの操作。値は両方を適用したもの）。
 #[test]
 fn b8_edited_items_compose_onto_the_head() {
     let env = BatchEnv::new();
@@ -1119,7 +1119,7 @@ fn b8_edited_items_compose_onto_the_head() {
     assert_consistent(&env.lib);
 }
 
-/// B9：結び付けは素材の設定から（格子で切って並べ直す）。設定のないアイテムは当てられない（skipped）。
+/// B9：結び付けは素材の設定から（格子で切って並べ直す）。設定のないアイテムは適用できない（skipped）。
 #[test]
 fn b9_bindings_read_the_asset_settings() {
     let env = BatchEnv::new();
@@ -1220,7 +1220,7 @@ fn b11_a_row_that_crashed_while_decoding_fails_once() {
     assert_consistent(&env.lib);
 }
 
-/// B14：動いている一括のレシピの文書は、レシピを消しても GC の部品の片付けが残す（ジョブの入力の写し）。
+/// B14：動いている一括のレシピの文書は、レシピを消しても GC の部品の片付けが残す（ジョブの入力のコピー）。
 #[test]
 fn b14_gc_keeps_the_recipe_of_a_pending_batch() {
     let env = BatchEnv::with(None, None, false);
@@ -1239,7 +1239,7 @@ fn b14_gc_keeps_the_recipe_of_a_pending_batch() {
         .db()
         .write(move |tx| super::gc::sweep_parts(tx, super::gc::Scope::All, &roots))
         .unwrap();
-    // レシピを消しても、一括は写しで動く
+    // レシピを消しても、一括はコピーで動く
     env.jobs.start().unwrap();
     assert!(env.jobs.wait_idle(WAIT));
     assert_done(&env.jobs.get(job).unwrap());
@@ -1247,7 +1247,7 @@ fn b14_gc_keeps_the_recipe_of_a_pending_batch() {
     assert_consistent(&env.lib);
 }
 
-/// B15：音声は流して書く（WAV → WAV）。一括の版は job_id が空で、行の version_id が指す。
+/// B15：音声はストリーミングで書く（WAV → WAV）。一括のバージョンは job_id が空で、行の version_id が指す。
 #[test]
 fn b15_audio_items_stream() {
     let env = BatchEnv::new();
@@ -1271,9 +1271,9 @@ fn b15_audio_items_stream() {
 }
 
 /// B16（M17 段 9。roadmap M17 の完了条件「一括加工のレシピで EQ を使える」「保存・一括の値は先頭から順に流した参照と
-/// ビット一致する」）：イコライザを含むレシピ（最小位相は状態の表の流し解き、直線位相は重なり保存のブロック。どちらも後ろに
-/// 正規化）を、音声のアイテム（WAV のステレオ・FLAC のモノラル）に上書き・別名で当てると、書いたファイルが同じ文書を全体で
-/// 1 回描いた値（先頭から順に流した正）を書いたものと同じバイト列になる。画像のアイテムは当てずに飛ばし（NotApplicable）、
+/// ビット一致する」）：イコライザを含むレシピ（最小位相は状態の表のストリーミング求解、直線位相は重なり保存のブロック。どちらも後ろに
+/// 正規化）を、音声のアイテム（WAV のステレオ・FLAC のモノラル）に上書き・別名で適用すると、書いたファイルが同じ文書を全体で
+/// 1 回描いた値（先頭から順に流した正）を書いたものと同じバイト列になる。画像のアイテムは適用せずにスキップ（NotApplicable）、
 /// 事前チェックは同じ見込みと 0 でないメモリの見積もりを出す。
 #[test]
 fn b16_eq_recipes_match_the_sequential_render() {
@@ -1289,7 +1289,7 @@ fn b16_eq_recipes_match_the_sequential_render() {
         ),
     ];
     for (n, (phase, mode)) in modes.into_iter().enumerate() {
-        // 編集済みのアイテムには頭の文書に継ぎ足す（B8）ので、向きごとに未編集のアイテムを置く
+        // 編集済みのアイテムにはヘッドの文書に末尾に連結する（B8）ので、向きごとに未編集のアイテムを置く
         let sources: Vec<(i64, [u8; 32], Value, &str)> =
             [("wav", 2u16, 3 * 65_536 + 77), ("flac", 1, 70_001)]
                 .iter()
@@ -1351,8 +1351,8 @@ fn b16_eq_recipes_match_the_sequential_render() {
 
 /// B17（M18 段 6。roadmap M18 の完了条件「一括加工で 1,000 件にコンプ＋リミッターをかけられる」の値の側）：コンプ →
 /// リミッター（正規化を挟む）と、ダイナミック EQ → リミッターのレシピ（[`dyn_doc`]）を、音声のアイテム（WAV のステレオ・
-/// FLAC のモノラル）に上書き・別名で当てると、書いたファイルが同じ文書を全体で 1 回描いた値（先頭から順に流した正）を
-/// 書いたものと同じバイト列になる。画像のアイテムは当てずに飛ばし（NotApplicable）、事前チェックは同じ見込みと 0 でない
+/// FLAC のモノラル）に上書き・別名で適用すると、書いたファイルが同じ文書を全体で 1 回描いた値（先頭から順に流した正）を
+/// 書いたものと同じバイト列になる。画像のアイテムは適用せずにスキップ（NotApplicable）、事前チェックは同じ見込みと 0 でない
 /// メモリの見積もりを出す。1,000 件の通し（時間・メモリ・エディタの保存とのバイト一致）は `kura-devtools bench batch --audio`。
 #[test]
 fn b17_dynamics_recipes_match_the_sequential_render() {
@@ -1456,7 +1456,7 @@ impl super::save::UnitCx for Other<'_> {
     }
 }
 
-/// `lib` のアイテム `item` を、一括の外で反転して上書きする（頭の版が 1 つ進む）。
+/// `lib` のアイテム `item` を、一括の外で反転して上書きする（ヘッドのバージョンが 1 つ進む）。
 fn overwrite_outside(lib: &Library, engine: &Arc<EngineServices>, item: i64) {
     let saver = super::save::Saver::new(engine.clone());
     let unit = Other(lib);
@@ -1489,7 +1489,7 @@ fn overwrite_outside(lib: &Library, engine: &Arc<EngineServices>, item: i64) {
         .unwrap();
 }
 
-/// B7：準備してからコミットするまでに頭が変われば（一括の外の保存）、1 回だけ頭を読み直してやり直し、新しい頭に継ぎ足す。
+/// B7：準備してからコミットするまでにヘッドが変われば（一括の外の保存）、1 回だけヘッドを読み直してやり直し、新しいヘッドに末尾に連結する。
 /// コミットのたびに変わり続ければ、2 回目で skipped（Conflict）にして先へ進む。
 #[test]
 fn b7_a_conflict_is_retried_once() {
@@ -1528,7 +1528,7 @@ fn b7_a_conflict_is_retried_once() {
         (row.1.as_str(), row.2.as_deref()),
         ("skipped", Some("Conflict"))
     );
-    // 一括の版は足さない（行は版を指さず、版は元と一括の外の 2 回だけ）
+    // 一括のバージョンは足さない（行はバージョンを指さず、バージョンは元と一括の外の 2 回だけ）
     assert_eq!(row.3, None);
     assert_eq!(versions_of(&env.lib, b).len(), 3);
     assert_consistent(&env.lib);
@@ -1628,7 +1628,7 @@ fn b9_bound_values_reach_the_output() {
     assert_consistent(&env.lib);
 }
 
-/// B9（終わりからの秒）：見出しの長さが上限しか分からない MP3 でも、終わりからの秒を結び付けられる（形を読めた段で流して数えた
+/// B9（終わりからの秒）：見出しの長さが上限しか分からない MP3 でも、終わりからの秒を結び付けられる（形を読めた段でストリーミングで数えた
 /// 長さで。エディタがデコードした値の長さで結び付けるのと同じ値）。
 #[test]
 fn b9_an_end_anchored_time_binds_an_mp3_by_its_decoded_length() {
@@ -1656,7 +1656,7 @@ fn b9_an_end_anchored_time_binds_an_mp3_by_its_decoded_length() {
     assert_done(&record);
     let row = &env.rows(record.id)[0];
     assert_eq!(row.1, "saved", "{row:?}");
-    // 結び付けた値は、元をデコードした長さで当てたものと同じ
+    // 結び付けた値は、元をデコードした長さで適用したものと同じ
     let runtime = env.engine.runtime().unwrap().clone();
     let limits = runtime.bulk(|e| e.limits().clone());
     let (value, _) = CodecSet::pinned()
@@ -1679,9 +1679,9 @@ fn b9_an_end_anchored_time_binds_an_mp3_by_its_decoded_length() {
     assert_consistent(&env.lib);
 }
 
-/// B6（書けない・読めない・合わない）：上書きで書き手のない形式（SVG）は skipped（FormatUnavailable）で、別名なら PNG で書く。
-/// 元をどの段も読めない（MP3 の中身が Layer II）なら、上書きでも別名でも failed（書けない形式とは数えず、代わりの形式で読み
-/// 直さない）。画像のレシピを音声に当てると skipped（NotApplicable）。
+/// B6（書けない・読めない・合わない）：上書きでライターのない形式（SVG）は skipped（FormatUnavailable）で、別名なら PNG で書く。
+/// 元をどの段も読めない（MP3 の内容が Layer II）なら、上書きでも別名でも failed（書けない形式とは数えず、代わりの形式で読み
+/// 修正しない）。画像のレシピを音声に適用すると skipped（NotApplicable）。
 #[test]
 fn b6_unwritable_unreadable_and_unfit_items() {
     let env = BatchEnv::new();
@@ -1735,8 +1735,8 @@ fn b6_unwritable_unreadable_and_unfit_items() {
     assert_consistent(&env.lib);
 }
 
-/// 上書きの出力が別のアイテムの今と同じ中身になる（見た目が同じ別のファイル）なら、土台の競合としてやり直さず existing にする
-/// （版を足さない）。
+/// 上書きの出力が別のアイテムの今と同じ内容になる（見た目が同じ別のファイル）なら、土台の競合としてやり直さず existing にする
+/// （バージョンを足さない）。
 #[test]
 fn an_overwrite_matching_another_item_is_existing() {
     let env = BatchEnv::new();
@@ -1754,7 +1754,7 @@ fn an_overwrite_matching_another_item_is_existing() {
         .unwrap()
         .0;
     assert_ne!(fast, png);
-    let (b, _) = add_item(&env.lib, &fast, "png", "絵の写し");
+    let (b, _) = add_item(&env.lib, &fast, "png", "画像のコピー");
     let recipe = env.recipe("反転", &doc(&[flip("vertical")], None), Vec::new());
     let record = env.run(recipe, &[a, b], BatchMode::Overwrite);
     assert_done(&record);
@@ -1776,7 +1776,7 @@ fn an_overwrite_matching_another_item_is_existing() {
     assert_consistent(&env.lib);
 }
 
-/// 偽の HEIC の読み手を包み、形・値を読むたびに、印（decoding）の立っている一括の行の数を数える。
+/// ダミーの HEIC の読み取り側を包み、形・値を読むたびに、フラグ（decoding）の立っている一括の行の数を数える。
 struct Watching {
     inner: Arc<FakePlatformDecoder>,
     lib: OnceLock<Arc<Library>>,
@@ -1837,7 +1837,7 @@ impl Decoder for Watching {
     }
 }
 
-/// B11（印を書く）：OS のデコーダで読む間は、一括の行の decoding が立っている（結び付けの形・保存の形・値のどの読みでも）。
+/// B11（フラグを書く）：OS のデコーダで読む間は、一括の行の decoding が立っている（結び付けの形・保存の形・値のどの読みでも）。
 /// 読み終えると外れる。
 #[test]
 fn b11_the_row_is_marked_while_the_os_decoder_reads() {
@@ -1887,7 +1887,7 @@ fn b11_the_row_is_marked_while_the_os_decoder_reads() {
     assert_consistent(&env.lib);
 }
 
-/// 積むトランザクションの中で照らすレシピの変わり目：名前を変える・中身を差し替える・消すと、読んだときのものと違う。
+/// 投入するトランザクションの中で照合するレシピの変わり目：名前を変える・内容を差し替える・消すと、読んだときのものと違う。
 #[test]
 fn a_recipe_changed_after_reading_is_noticed() {
     let env = BatchEnv::with(None, None, false);
@@ -1938,7 +1938,7 @@ fn a_recipe_changed_after_reading_is_noticed() {
 
 // ---- 段 5：事前チェック・結果・元に戻す（C1〜C5・U1〜U4・R1。docs/editing.md §14.2）----
 
-/// 事前チェック（中止しない。進みは 1 件ごとに呼ばれ、最後は (total, total)）。
+/// 事前チェック（中止しない。進捗は 1 件ごとに呼ばれ、最後は (total, total)）。
 fn precheck_of(
     env: &BatchEnv,
     source: RecipeSource,
@@ -1972,11 +1972,11 @@ fn precheck_of(
     p
 }
 
-/// 事前チェックの見込み（アイテム → (状態, code)）。当てる見込みは「当てる」。
+/// 事前チェックの見込み（アイテム → (状態, code)）。適用する見込みは「適用する」。
 fn predicted(p: &Precheck) -> BTreeMap<i64, (String, Option<String>)> {
     let mut out = BTreeMap::new();
     for item in &p.apply {
-        out.insert(*item, ("当てる".to_string(), None));
+        out.insert(*item, ("適用する".to_string(), None));
     }
     for g in &p.skips {
         for item in &g.items {
@@ -1986,13 +1986,13 @@ fn predicted(p: &Precheck) -> BTreeMap<i64, (String, Option<String>)> {
     out
 }
 
-/// 一括の行（アイテム → (状態, code)）。版を足した・同じ中身は「当てる」にまとめる。
+/// 一括の行（アイテム → (状態, code)）。バージョンを足した・同じ内容は「適用する」にまとめる。
 fn outcomes(env: &BatchEnv, job: i64) -> BTreeMap<i64, (String, Option<String>)> {
     env.rows(job)
         .into_iter()
         .map(|r| {
             let state = match r.1.as_str() {
-                "saved" | "unchanged" | "existing" => ("当てる".to_string(), None),
+                "saved" | "unchanged" | "existing" => ("適用する".to_string(), None),
                 _ => (r.1, r.2),
             };
             (r.0, state)
@@ -2047,7 +2047,7 @@ fn overwrite(env: &BatchEnv, item: i64, g: Graph) {
     assert_done(&env.jobs.get(job).unwrap());
 }
 
-/// 下書きを置く（頭を土台に）。
+/// 下書きを置く（ヘッドを土台に）。
 fn put_draft(env: &BatchEnv, item: i64) {
     let h = head(&env.lib, item);
     super::drafts::save(
@@ -2079,8 +2079,8 @@ fn undo_and_wait(env: &BatchEnv, of: i64) -> JobRecord {
     env.jobs.get(job).unwrap()
 }
 
-/// C1：事前チェックの見込みは、同じ頼みで一括を当てた行と同じになる（状態・code・言葉。当てる・ゴミ箱・下書き・上書きで書けない
-/// 形式（SVG）・別名なら代わりの形式（PNG）・画像のレシピを音声に（NotApplicable）・元を読めない（MP3 の中身が Layer II）・
+/// C1：事前チェックの見込みは、同じ要求で一括を適用した行と同じになる（状態・code・言葉。適用する・ゴミ箱・下書き・上書きで書けない
+/// 形式（SVG）・別名なら代わりの形式（PNG）・画像のレシピを音声に（NotApplicable）・元を読めない（MP3 の内容が Layer II）・
 /// 音声のレシピを画像に・種類を変える形式（元を読む前に NotApplicable））。ライブラリにない ID は別に返す。
 #[test]
 fn c1_the_precheck_predicts_the_rows() {
@@ -2108,7 +2108,7 @@ fn c1_the_precheck_predicts_the_rows() {
         &doc(&[flip("vertical")], Some("webp")),
         Vec::new(),
     );
-    // ライブラリにない ID は確かめず（一括も行を入れない）、別に返す
+    // ライブラリにない ID は確認せず（一括も行を入れない）、別に返す
     let missing = 9_999_999;
     let ids = [plain, trashed, drafted, vector, sound, layer2, missing];
     let save_as = BatchMode::SaveAs {
@@ -2168,9 +2168,9 @@ fn c1_the_precheck_predicts_the_rows() {
 }
 
 /// C2：出力の形（元 24×20 → 4 倍の 96×80、例と変わる件数）、失うもの（JPEG は非可逆・透明。上書きで大きさが変わり格子の
-/// 設定があれば素材の設定。別名は設定を写さないので出さない）、編集済みに継ぎ足すもの、ディスクの目安（元の大きさ × 値の比 16、
-/// 上書きは版 1 以上の今のファイルが置き換わる）、メモリの見積もり。透明のある絵は JPEG に書けずに失敗する（描かないので
-/// 「透明」は書けないかもしれないという見込み）。PNG なら当てると見込みの大きさになる。
+/// 設定があれば素材の設定。別名は設定をコピーしないので出さない）、編集済みに末尾に連結するもの、ディスクの目安（元の大きさ × 値の比 16、
+/// 上書きはバージョン 1 以上の今のファイルが置き換わる）、メモリの見積もり。透明のある画像は JPEG に書けずに失敗する（描かないので
+/// 「透明」は書けないかもしれないという見込み）。PNG なら適用すると見込みの大きさになる。
 #[test]
 fn c2_the_precheck_reports_shapes_losses_and_disk() {
     let env = BatchEnv::new();
@@ -2243,7 +2243,7 @@ fn c2_the_precheck_reports_shapes_losses_and_disk() {
     let current_b = versions_of(&env.lib, b)[1].size_bytes as u64;
     assert_eq!(p.disk.replaced_bytes, current_b);
     assert!(p.memory_peak > 0 && p.memory_peak <= p.memory_budget);
-    // 別名：素材の設定は写さない・置き換えない
+    // 別名：素材の設定はコピーしない・置き換えない
     let p = precheck_of(
         &env,
         RecipeSource::Recipe(recipe),
@@ -2255,7 +2255,7 @@ fn c2_the_precheck_reports_shapes_losses_and_disk() {
     );
     assert!(p.losses.iter().all(|l| l.loss != Loss::Settings), "{p:#?}");
     assert_eq!(p.disk.replaced_bytes, 0);
-    // 透明のあるドット絵は JPEG に書けずに失敗する（失うものの「透明」）。PNG なら当てると見込みの大きさになる
+    // 透明のあるドット絵は JPEG に書けずに失敗する（失うものの「透明」）。PNG なら適用すると見込みの大きさになる
     let record = env.run(recipe, &[a], BatchMode::Overwrite);
     assert_eq!(
         outcomes(&env, record.id)[&a],
@@ -2291,7 +2291,7 @@ fn c2_the_precheck_reports_shapes_losses_and_disk() {
         .encode_bytes(&indexed, "png", &json!({}), &NoMonitor)
         .unwrap()
         .0;
-    let (pal, _) = add_item(&env.lib, &pal_png, "png", "パレットの絵");
+    let (pal, _) = add_item(&env.lib, &pal_png, "png", "パレットの画像");
     let p = precheck_of(
         &env,
         RecipeSource::Recipe(recipe),
@@ -2313,8 +2313,8 @@ fn c2_the_precheck_reports_shapes_losses_and_disk() {
     assert_consistent(&env.lib);
 }
 
-/// C3：結び付け。値のないアイテムは一括と同じ理由で飛ばす見込みにし、読む値の例を出す。終わりからの秒で長さが見出しで決まらない
-/// MP3 は「確かめられなかった」（NoLength）にして当てる側に数える（当てると版ができる）。
+/// C3：結び付け。値のないアイテムは一括と同じ理由でスキップする見込みにし、読む値の例を出す。終わりからの秒で長さが見出しで決まらない
+/// MP3 は「確認できなかった」（NoLength）にして適用する件数に含める（適用するとバージョンができる）。
 #[test]
 fn c3_bindings_in_the_precheck() {
     let env = BatchEnv::new();
@@ -2408,8 +2408,8 @@ fn c3_bindings_in_the_precheck() {
     );
     let record = env.run(trim, &[song], BatchMode::Overwrite);
     assert_eq!(env.rows(record.id)[0].1, "saved");
-    // 出力が「元と同じ」（MP3）で、MP3 の書き手がない（ffmpeg がない）：終わりからの秒でも書き手は見出しの上限の長さで確かめ、
-    // 上書きは FormatUnavailable、別名は代わりの形式（Ogg Vorbis）で当てる見込み。どちらも一括の行と同じ
+    // 出力が「元と同じ」（MP3）で、MP3 のライターがない（ffmpeg がない）：終わりからの秒でもライターは見出しの上限の長さで確認し、
+    // 上書きは FormatUnavailable、別名は代わりの形式（Ogg Vorbis）で適用する見込み。どちらも一括の行と同じ
     let (song2, _) = add_audio(&env.lib, &fixture("mp3-lame.mp3"), "mp3", "曲 2");
     let mut keep = g.clone();
     keep.outputs[0].format = FormatChoice::Keep;
@@ -2455,7 +2455,7 @@ fn c3_bindings_in_the_precheck() {
     assert_consistent(&env.lib);
 }
 
-/// C4：事前チェックは中止できる（始める前・途中）。別名の名前の型が空・元に戻した一括の写しは Invalid。
+/// C4：事前チェックは中止できる（始める前・途中）。別名の名前の型が空・元に戻した一括のコピーは Invalid。
 #[test]
 fn c4_the_precheck_can_be_canceled() {
     let env = BatchEnv::new();
@@ -2497,12 +2497,12 @@ fn c4_the_precheck_can_be_canceled() {
         },
     );
     assert!(matches!(got, Err(crate::CoreError::Canceled)), "{got:?}");
-    // 途中で止まる（働き手が持っていた分だけ確かめ終えて、残りは見ない）
+    // 途中で止まる（ワーカーが持っていた範囲だけ確認し終えて、残りは見ない）
     let k = env.engine.runtime().unwrap().bulk_threads();
     let checked = calls.load(Ordering::SeqCst);
     assert!(
         checked <= 2 + k && checked < ids.len(),
-        "{checked} 件確かめた"
+        "{checked} 件確認した"
     );
     let canceled = AtomicBool::new(false);
     let progress = |_: u64, _: u64| {};
@@ -2535,7 +2535,7 @@ fn c4_the_precheck_can_be_canceled() {
     assert_consistent(&env.lib);
 }
 
-/// C5：［やり直す］は一括の写しで当てる（レシピを消したあとも、その一括と同じ文書で当たる）。元に戻した一括の写しは Invalid。
+/// C5：［やり直す］は一括のコピーで適用する（レシピを消したあとも、その一括と同じ文書で該当する）。元に戻した一括のコピーは Invalid。
 #[test]
 fn c5_retrying_uses_the_copy_of_the_batch() {
     let env = BatchEnv::new();
@@ -2582,7 +2582,7 @@ fn c5_retrying_uses_the_copy_of_the_batch() {
     assert_eq!(head(&env.lib, b).hash, hash_of(&render_png(&png_b, &g)));
     let rec = versions_of(&env.lib, b)[1].record().unwrap();
     assert_eq!(rec.batch.unwrap()["recipe"]["name"], "反転");
-    // 元に戻した一括の写しはやり直せない
+    // 元に戻した一括のコピーはやり直せない
     let undo = undo_and_wait(&env, retry);
     let got = start_batch(
         env.lib.db(),
@@ -2599,8 +2599,8 @@ fn c5_retrying_uses_the_copy_of_the_batch() {
     assert_consistent(&env.lib);
 }
 
-/// U1：上書きの一括を元に戻すと、一括の前の版（版 0 と、編集済みなら版 1）の中身に戻る（版 kind = revert・revert_to・行の
-/// version_id が戻した版）。一括のあとに保存したアイテムは Changed、下書きのあるアイテムは Draft で飛ばす。結果に戻した一括が
+/// U1：上書きの一括処理を元に戻すと、一括処理の前のバージョン（バージョン 0 と、編集済みならバージョン 1）の内容に戻る（バージョン kind = revert・revert_to・行の
+/// version_id が戻したバージョン）。一括のあとに保存したアイテムは Changed、下書きのあるアイテムは Draft でスキップする。結果に戻した一括が
 /// 載り、戻す一括そのものは戻せず、戻し終えたものは次の［元に戻す…］に入らない。
 #[test]
 fn u1_undoing_an_overwrite_batch_restores_the_previous_versions() {
@@ -2669,7 +2669,7 @@ fn u1_undoing_an_overwrite_batch_restores_the_previous_versions() {
     assert_consistent(&env.lib);
 }
 
-/// U2：別名の一括を元に戻すと、作ったアイテムのうち未編集のものをゴミ箱へ入れる（元は変えない）。作ったあとに保存したものは
+/// U2：別名の一括処理を元に戻すと、作ったアイテムのうち未編集のものをゴミ箱へ入れる（元は変えない）。作ったあとに保存したものは
 /// Changed。
 #[test]
 fn u2_undoing_a_save_as_batch_trashes_the_copies() {
@@ -2735,7 +2735,7 @@ fn u3_undo_waits_for_the_batch_to_finish() {
     assert_consistent(&env.lib);
 }
 
-/// U4：戻す先の版のファイルが GC で消えていても、文書と入力の記録から作り直して戻す（同じバイト列）。
+/// U4：戻す先のバージョンのファイルが GC で消えていても、文書と入力の記録から作り直して戻す（同じバイト列）。
 #[test]
 fn u4_undo_rebuilds_a_collected_version() {
     let env = BatchEnv::new();
@@ -2748,7 +2748,7 @@ fn u4_undo_rebuilds_a_collected_version() {
     let record = env.run(recipe, &[a], BatchMode::Overwrite);
     assert_done(&record);
     env.gc();
-    assert!(!path1.exists(), "版 1 のファイルは片付けた");
+    assert!(!path1.exists(), "バージョン 1 のファイルは片付けた");
     let undo = undo_and_wait(&env, record.id);
     assert_done(&undo);
     assert_eq!(env.rows(undo.id)[0].1, "saved");
@@ -2769,7 +2769,7 @@ fn r1_results_group_rows_by_state_and_code() {
     let (t, _) = env.png(2);
     let (b, _) = env.png(3);
     trash(&env, t);
-    // 飛ばした行を先に置いても、群は状態の並び（当てた → 飛ばした）
+    // スキップした行を先に置いても、群は状態の並び（適用した → スキップした）
     let record = env.run(recipe, &[t, a, b], BatchMode::Overwrite);
     let result = super::batch::result(env.lib.db(), record.id).unwrap();
     assert_eq!(result.state, JobState::Done);
@@ -2810,7 +2810,7 @@ fn r1_results_group_rows_by_state_and_code() {
     ));
 }
 
-/// 動いている戻す一括を、アイテム `target` の直前（飛ばす決まりを見たあと）で止める割り込み（一時停止か中止）。
+/// 動いている戻す一括を、アイテム `target` の直前（スキップする規則を見たあと）で止める割り込み（一時停止か中止）。
 type StopSlot = Arc<Mutex<Option<(Weak<JobManager>, i64, bool)>>>;
 
 fn stop_env(slot: &StopSlot) -> BatchEnv {
@@ -2853,7 +2853,7 @@ fn stop_env(slot: &StopSlot) -> BatchEnv {
     )
 }
 
-/// 戻した版（kind = revert）の数。
+/// 戻したバージョン（kind = revert）の数。
 fn reverts(lib: &Library, item: i64) -> usize {
     versions_of(lib, item)
         .iter()
@@ -2861,8 +2861,8 @@ fn reverts(lib: &Library, item: i64) -> usize {
         .count()
 }
 
-/// U5：動いている戻す一括（働き手がそのままコミットする道）を一時停止すると、済んだ行は戻した版がちょうど 1 つ、残りは pending で
-/// 版はなく、再開すると残りだけを戻す。中止すると、済んだ行は残り、残りは canceled で版はない。
+/// U5：動いている戻す一括（ワーカーがそのままコミットする経路）を一時停止すると、済んだ行は戻したバージョンがちょうど 1 つ、残りは pending で
+/// バージョンはなく、再開すると残りだけを戻す。中止すると、済んだ行は残り、残りは canceled でバージョンはない。
 #[test]
 fn u5_pausing_and_canceling_a_running_undo_keeps_each_row_once() {
     for cancel in [false, true] {
@@ -2907,7 +2907,7 @@ fn u5_pausing_and_canceling_a_running_undo_keeps_each_row_once() {
     }
 }
 
-/// U6：戻す一括の作り直し（戻す先の版のファイルを GC で片付けた音声。元は直接読めない FLAC なので作業用の PCM で読む）を
+/// U6：戻す一括の作り直し（戻す先のバージョンのファイルを GC で片付けた音声。元は直接読めない FLAC なので作業用の PCM で読む）を
 /// 一時停止すると作業用の PCM を残し、一時停止のまま中止すると捨てる（一括・保存のジョブと同じ）。
 #[test]
 fn u6_a_paused_undo_rebuild_keeps_its_work_pcm_until_canceled() {
@@ -2952,7 +2952,7 @@ fn u6_a_paused_undo_rebuild_keeps_its_work_pcm_until_canceled() {
     let undo = start_undo(env.lib.db(), &env.jobs, &env.engine, record.id).unwrap();
     reached_rx
         .recv_timeout(4 * WAIT)
-        .expect("作り直しの門に来ない");
+        .expect("作り直しのゲートに来ない");
     env.jobs.pause(undo).unwrap();
     go_tx.send(()).unwrap();
     assert!(env.jobs.wait_idle(WAIT));
@@ -2971,8 +2971,8 @@ fn u6_a_paused_undo_rebuild_keeps_its_work_pcm_until_canceled() {
     assert_consistent(&env.lib);
 }
 
-/// U7：戻す一括の作り直しの道（戻す先の版のファイルを GC で片付けた）で、n 件コミットしたあとに強制終了しても（予告のあと・
-/// 置いたあと・コミットのあと）、開き直すと残りから続け、どのアイテムも戻した版はちょうど 1 つで、一括の前の中身に戻る。
+/// U7：戻す一括の作り直しの経路（戻す先のバージョンのファイルを GC で片付けた）で、n 件コミットしたあとに強制終了しても（予告のあと・
+/// 置いたあと・コミットのあと）、開き直すと残りから続け、どのアイテムも戻したバージョンはちょうど 1 つで、一括の前の内容に戻る。
 #[test]
 fn u7_a_crash_while_undoing_redoes_only_unfinished_rows() {
     for at in [Fault::AfterAnnounce, Fault::AfterPlace, Fault::AfterCommit] {
@@ -3025,7 +3025,7 @@ fn u7_a_crash_while_undoing_redoes_only_unfinished_rows() {
 }
 
 /// U8：同じ一括を戻す一括が終わっていなければ、新しく戻す・戻す一括のやり直し・元の一括のやり直しはどれも Busy で、やり直しを
-/// 断ったら状態を戻さない。戻す一括が終われば、やり直せる。
+/// 拒否したら状態を戻さない。戻す一括が終われば、やり直せる。
 #[test]
 fn u8_undo_and_retry_do_not_overlap() {
     let env = BatchEnv::new();
@@ -3138,7 +3138,7 @@ fn anim_gif(env: &BatchEnv) -> i64 {
     add_item(&env.lib, &bytes, "gif", "アニメ").0
 }
 
-/// エンジンで直に描いたシートのハッシュ（今の中身を読み、選択の値にして、シートの文書を描いて PNG に書く）。
+/// エンジンで直に描いたシートのハッシュ（今の内容を読み、選択の値にして、シートの文書を描いて PNG に書く）。
 fn expected_sheet(
     env: &BatchEnv,
     items: &[i64],
@@ -3196,7 +3196,7 @@ fn expected_sheet(
     hash_of(&bytes)
 }
 
-/// 来歴（作ったアイテムの元を選んだ順に：(元, 版, 中身, フレームの数)）。
+/// 来歴（作ったアイテムの元を選んだ順に：(元, バージョン, 内容, フレームの数)）。
 fn sources_of(lib: &Library, item: i64) -> Vec<(Option<i64>, i64, Vec<u8>, i64)> {
     lib.db()
         .read(|c| {
@@ -3209,15 +3209,15 @@ fn sources_of(lib: &Library, item: i64) -> Vec<(Option<i64>, i64, Vec<u8>, i64)>
         .unwrap()
 }
 
-/// M1：選んだ順にシートを作る（大きさの違う絵は中央に揃え、アニメは全フレーム、音声・ゴミ箱は飛ばす）。できたアイテムは PNG で、
-/// 元は描いたファイル（版の行はない）、名前は「{最初の名前} のシート」、来歴は元・版・中身・フレームの数、素材の設定に格子
-/// （セル＝最大の大きさ、間隔、コマの数）。中身はエンジンで直に描いたものと同じバイト列。事前チェックの見込みは行と同じで、
+/// M1：選んだ順にシートを作る（大きさの違う画像は中央に揃え、アニメは全フレーム、音声・ゴミ箱はスキップする）。できたアイテムは PNG で、
+/// 元は描いたファイル（バージョンの行はない）、名前は「{最初の名前} のシート」、来歴は元・バージョン・内容・フレームの数、素材の設定に格子
+/// （セル＝最大の大きさ、間隔、コマの数）。内容はエンジンで直に描いたものと同じバイト列。事前チェックの見込みは行と同じで、
 /// シートの大きさも同じ。結果の作ったアイテムは 1 つ。
 #[test]
 fn m1_a_sheet_is_made_from_the_selection_in_order() {
     let env = BatchEnv::new();
     let (a, _) = env.png(1);
-    let small = solid_png(&env, 10, 8, [0, 200, 0, 255], "小さい絵");
+    let small = solid_png(&env, 10, 8, [0, 200, 0, 255], "小さい画像");
     let anim = anim_gif(&env);
     let pinned = CodecSet::pinned();
     let (sound, _) = add_audio(
@@ -3284,7 +3284,7 @@ fn m1_a_sheet_is_made_from_the_selection_in_order() {
             )
         })
         .unwrap();
-    assert_eq!(title, "絵1 のシート");
+    assert_eq!(title, "画像1 のシート");
     let src = sources_of(&env.lib, made);
     assert_eq!(
         src.iter().map(|s| (s.0, s.3)).collect::<Vec<_>>(),
@@ -3369,7 +3369,7 @@ fn m2_a_crash_while_merging_makes_exactly_one_sheet() {
     }
 }
 
-/// M3：シートの一括を元に戻すと、作ったシートをゴミ箱へ入れる（元は変えない）。作ったあとに保存したシートは Changed。
+/// M3：シートの一括処理を元に戻すと、作ったシートをゴミ箱へ入れる（元は変えない）。作ったあとに保存したシートは Changed。
 #[test]
 fn m3_undoing_a_sheet_trashes_it() {
     let env = BatchEnv::new();
@@ -3415,7 +3415,7 @@ fn m3_undoing_a_sheet_trashes_it() {
     assert_consistent(&env.lib);
 }
 
-/// M4：同じ選択でもう一度作ると、同じ中身のアイテムがあるので作らずに existing（行は前のシートを指す）。待ちのまま一時停止すると
+/// M4：同じ選択でもう一度作ると、同じ内容のアイテムがあるので作らずに existing（行は前のシートを指す）。待ちのまま一時停止すると
 /// 行は pending のまま、再開すると作る。待ちのまま中止すると canceled で作らない。名前が空・どれもないなら Invalid。
 #[test]
 fn m4_existing_pause_cancel_and_refusals() {
@@ -3508,7 +3508,7 @@ fn sheet_value(env: &BatchEnv, item: i64) -> kura_engine::Value {
         .0
 }
 
-/// M5：アルファのない絵（RGB）だけでも、透明の fill を指定すればシートを作れる（形式を広げる）。すべての元の ICC が同じなら
+/// M5：アルファのない画像（RGB）だけでも、透明の fill を指定すればシートを作れる（形式を広げる）。すべての元の ICC が同じなら
 /// シートに運び、違えば持たずに警告を結果に残す。
 #[test]
 fn m5_fill_widens_and_the_icc_is_carried_when_shared() {
@@ -3574,7 +3574,7 @@ fn m6_a_pending_merge_does_not_block_its_sources() {
     assert!(env.jobs.wait_idle(WAIT));
     assert_done(&env.jobs.get(job).unwrap());
     let made = env.rows(job)[0].4.unwrap();
-    // 来歴は読んだときの頭（保存のあとなら版 1、前なら版 0）
+    // 来歴は読んだときの先頭（保存のあとならバージョン 1、前ならバージョン 0）
     let src = sources_of(&env.lib, made);
     assert_eq!(src.len(), 2);
     assert!(matches!(src[0].1, 0 | 1), "{src:?}");
@@ -3582,7 +3582,7 @@ fn m6_a_pending_merge_does_not_block_its_sources() {
     assert_consistent(&env.lib);
 }
 
-/// M7：N → 1 は保存のジョブに譲る（読む途中に保存が積まれたら止めて待ちに戻り、保存のあとに読み直して 1 枚だけ作る）。
+/// M7：N → 1 は保存のジョブに譲る（読む途中に保存が投入されたら止めて待ちに戻り、保存のあとに読み直して 1 枚だけ作る）。
 #[test]
 fn m7_a_merge_yields_to_a_save() {
     let saw_queued = Arc::new(AtomicBool::new(false));
@@ -3600,7 +3600,7 @@ fn m7_a_merge_yields_to_a_save() {
                         && let Some(jobs) = slot.lock().unwrap().as_ref().and_then(Weak::upgrade)
                     {
                         jobs.enqueue(JobKind::Edit, "{}".into()).unwrap();
-                        // 見張りが譲る指示を読むまで待つ（読む途中で止まるように）
+                        // 監視が譲る指示を読むまで待つ（読む途中で止まるように）
                         std::thread::sleep(Duration::from_millis(200));
                     }
                 })),
@@ -3624,7 +3624,7 @@ fn m7_a_merge_yields_to_a_save() {
     assert_consistent(&env.lib);
 }
 
-/// M8：シートの引数（間隔・1 行の数）は積む前と事前チェックで確かめる（Invalid）。画像でも音声でもない元は N → 1 の言葉で飛ばす。
+/// M8：シートの引数（間隔・1 行の数）は投入前と事前チェックで確認する（Invalid）。画像でも音声でもない元は N → 1 の言葉でスキップする。
 /// 事前チェックの 1 行の数は実際に並ぶ数。
 #[test]
 fn m8_sheet_params_are_checked_before_queueing() {
@@ -3797,7 +3797,7 @@ fn gradient_png(w: u32, h: u32, fmt: PixelFormat, bias: [i16; 3], icc: Option<Ve
         .0
 }
 
-/// M19 レシピ A：調整 9 + 任意角回転 1 + 効果 4（種つき noise 込み）+ 自動補正 2 = 16 操作。
+/// M19 レシピ A：調整 9 + 任意角回転 1 + 効果 4（シード付き noise 込み）+ 自動補正 2 = 16 操作。
 fn m19_recipe_a() -> Graph {
     let mut g = Graph::new_single();
     for (op, params, seed) in [
@@ -3886,7 +3886,7 @@ fn m19_recipe_b() -> Graph {
     g
 }
 
-/// 別の新しい環境で 1 件をエディタ経路（open → Edit::Replace → save）で保存した頭のハッシュを返す（E4 検証用）。
+/// 別の新しい環境で 1 件をエディタ経路（open → Edit::Replace → save）で保存したヘッドのハッシュを返す（E4 検証用）。
 fn editor_save_hash(bytes: &[u8], graph: &Graph) -> [u8; 32] {
     use super::editor::{self, EditorEnv, OpenRequest, SaveMode, Step, Viewport};
     use kura_engine::session::{CommitMode, Edit};
@@ -3928,13 +3928,13 @@ fn editor_save_hash(bytes: &[u8], graph: &Graph) -> [u8; 32] {
 }
 
 /// B18（M19 段 8。docs/editing.md §19.8・roadmap M19 完了条件）：
-/// M19 の全 19 操作（調整 12・効果 4［種つき noise 込み］・任意角回転 1・自動補正 2）を含むレシピを
-/// `Rgb8`（暗暖・明寒）・`Rgba8`・`Gray8`・`Indexed8`・Display P3 ICC 付き・`Rgb16` の 7 アイテムに一括適用し、次を確かめる：
-/// 1. 上書き・別名・編集済みアイテムへの継ぎ足し・一括 Undo がすべて正しく動く。
+/// M19 の全 19 操作（調整 12・効果 4［シード付き noise 込み］・任意角回転 1・自動補正 2）を含むレシピを
+/// `Rgb8`（暗暖・明寒）・`Rgba8`・`Gray8`・`Indexed8`・Display P3 ICC 付き・`Rgb16` の 7 アイテムに一括適用し、次を確認する：
+/// 1. 上書き・別名・編集済みアイテムへの末尾に連結し・一括 Undo がすべて正しく動く。
 /// 2. E4：全アイテムでエディタ保存（`editor::open` → `Edit::Replace` → `editor::save`）と一括保存の出力ファイル BLAKE3 ハッシュが
 ///    バイト単位で完全一致する。Display P3 ICC も保持される。
 /// 3. 自動補正（`auto_levels`・`auto_white_balance`）はアイテムごとに独立に解析される。
-/// 4. 種つき `filter.noise` を含むレシピはスレッド数（1 vs 4）に依らずバイト一致する（E4・NFR-16）。
+/// 4. シード付き `filter.noise` を含むレシピはスレッド数（1 vs 4）に依らずバイト一致する（E4・NFR-16）。
 #[test]
 fn b18_m19_image_recipes_match_editor_e4() {
     let env = BatchEnv::new();
@@ -4045,7 +4045,7 @@ fn b18_m19_image_recipes_match_editor_e4() {
         );
     }
 
-    // 4. 編集済みアイテムへの継ぎ足し（exposure 適用済み → レシピ B を上書き）
+    // 4. 編集済みアイテムへの末尾に連結し（exposure 適用済み → レシピ B を上書き）
     let mut pre_edit = Graph::new_single();
     pre_edit
         .push_linear("adjust.exposure", 1, json!({ "ev": 0.5 }), 0)
@@ -4065,10 +4065,10 @@ fn b18_m19_image_recipes_match_editor_e4() {
     assert_eq!(
         head(&env.lib, items[0].0).hash,
         editor_save_hash(items[0].3, &combined),
-        "編集済みアイテムへの継ぎ足しが E4 違反"
+        "編集済みアイテムへの末尾に連結しが E4 違反"
     );
 
-    // 5. 自動補正のアイテム別解析検証（明暗・色かぶりの異なる 2 枚でそれぞれ固有の解析結果が当たる）
+    // 5. 自動補正のアイテム別解析検証（明暗・色かぶりの異なる 2 枚でそれぞれ固有の解析結果が該当する）
     use kura_engine::analysis::AnalysisOutput as _;
     use kura_engine::analysis::image::histogram::HistogramOutput;
     use kura_engine::ops::adjust::auto_levels::auto_levels_params;
@@ -4123,7 +4123,7 @@ fn b18_m19_image_recipes_match_editor_e4() {
         editor_save_hash(items[1].3, &auto_graph)
     );
     assert_consistent(&auto_env.lib);
-    // 暖側の静的解を寒側に当てた結果とは異なる（寒側固有の解析が効いている証拠）
+    // 暖側の静的解を寒側に適用した結果とは異なる（寒側固有の解析が効いている証拠）
     let warm_static = doc(
         &[("adjust.levels", serde_json::to_value(&warm_lvl).unwrap())],
         None,
@@ -4141,7 +4141,7 @@ fn b18_m19_image_recipes_match_editor_e4() {
         "auto_levels がアイテムごとに独立に効いていません"
     );
 
-    // 6. 種つき filter.noise を含むレシピ A のスレッド数非依存決定性（1 スレッド vs 4 スレッド）
+    // 6. シード付き filter.noise を含むレシピ A のスレッド数非依存決定性（1 スレッド vs 4 スレッド）
     let env_1t = BatchEnv::with_runtime(None, Some(1));
     let env_4t = BatchEnv::with_runtime(None, Some(4));
     let (id_1t, _) = add_item(&env_1t.lib, items[0].3, "png", "1t");
@@ -4153,7 +4153,7 @@ fn b18_m19_image_recipes_match_editor_e4() {
     assert_eq!(
         head(&env_1t.lib, id_1t).hash,
         head(&env_4t.lib, id_4t).hash,
-        "種つき filter.noise の結果がスレッド数（1 vs 4）で異なりました"
+        "シード付き filter.noise の結果がスレッド数（1 vs 4）で異なりました"
     );
     assert_consistent(&env.lib);
     assert_consistent(&env_1t.lib);
@@ -4503,7 +4503,7 @@ fn c6_m19_precheck_work_bytes_format_widening_and_skips() {
 
 // ---- M21 段 3：マスク付き DAG レシピの一括通し（B19）と事前チェック（C7）----
 
-/// 別の新しい環境で 1 件を任意の拡張子でエディタ経路保存した頭のハッシュを返す（E4 検証用）。
+/// 別の新しい環境で 1 件を任意の拡張子でエディタ経路保存したヘッドのハッシュを返す（E4 検証用）。
 fn editor_save_hash_ext(bytes: &[u8], ext: &str, graph: &Graph) -> [u8; 32] {
     use super::editor::{self, EditorEnv, OpenRequest, SaveMode, Step, Viewport};
     use kura_engine::session::{CommitMode, Edit};
@@ -4702,9 +4702,9 @@ fn m21_mask_erase_graph(opacity: f64, out_fmt: Option<&str>) -> Graph {
 /// B19（M21 段 3。docs/editing.md §21.4・§21.7・roadmap M21 完了条件）：
 /// マスク付き調整（`layer.blend`＋`mask.color_range`＋`mask.refine`）・`mask.fill`・`mask.erase` の DAG レシピを
 /// 異なる大きさ・形式（JPEG `Rgb8` 64×48・PNG `Rgba8` 48×64・PNG `Gray8` 40×32・PNG `Rgb16` 56×40・
-/// Display P3 ICC 付き PNG `Rgb8` 72×48）の 5 アイテムへ一括適用し、次を確かめる：
+/// Display P3 ICC 付き PNG `Rgb8` 72×48）の 5 アイテムへ一括適用し、次を確認する：
 /// 1. エディタ文書（外す 0 入力レイヤー付き）から `recipes::create_from_editor` で保存・一覧取得・`.kurarecipe` 往復ができる。
-/// 2. E4：上書き・別名・既存マスク編集済みアイテムへの継ぎ足し・一括 Undo で全件がエディタ保存と BLAKE3 バイト完全一致する。
+/// 2. E4：上書き・別名・既存マスク編集済みアイテムへの末尾に連結し・一括 Undo で全件がエディタ保存と BLAKE3 バイト完全一致する。
 /// 3. Display P3 ICC が保存後も保持され、スレッド数（1 vs 4）に依らず決定的に一致する。
 #[test]
 fn b19_m21_mask_recipes_match_editor_e4() {
@@ -4890,7 +4890,7 @@ fn b19_m21_mask_recipes_match_editor_e4() {
         );
     }
 
-    // 4. 既存マスク付き調整済みアイテムへ別のマスク付き調整レシピを継ぎ足す（compose + E4 一致）
+    // 4. 既存マスク付き調整済みアイテムへ別のマスク付き調整レシピを末尾に連結する（compose + E4 一致）
     let pre_masked = m21_masked_adjust_graph("adjust.tone", json!({ "contrast": 20.0 }));
     overwrite(&env, items[1].0, pre_masked.clone());
     let pre_comp = precheck_of(
@@ -4907,7 +4907,7 @@ fn b19_m21_mask_recipes_match_editor_e4() {
     assert_eq!(
         head(&env.lib, items[1].0).hash,
         editor_save_hash_ext(items[1].4, items[1].3, &combined),
-        "マスク編集済みアイテムへのマスクレシピ継ぎ足しが E4 違反"
+        "マスク編集済みアイテムへのマスクレシピ末尾に連結しが E4 違反"
     );
 
     // 5. スレッド数非依存決定性（1 vs 4 スレッド）
@@ -5478,7 +5478,7 @@ fn batch_input_v1_backward_compat_deserializes_and_extracts_roots() {
     assert_eq!(
         parsed["v"],
         json!(1),
-        "拡張なしレシピは互換のため v: 1 で積む"
+        "拡張なしレシピは互換のため v: 1 で投入する"
     );
     assert_consistent(&env.lib);
 }
@@ -5754,8 +5754,8 @@ fn audio_trim_silence_batch_trims_passthrough_all_silent_and_streams_large_wav()
                 .collect::<rusqlite::Result<Vec<_>>>()?)
         })
         .unwrap();
-    assert_eq!(out[&item_trim], ("当てる".into(), None), "{msgs:?}");
-    assert_eq!(out[&item_nochange], ("当てる".into(), None));
+    assert_eq!(out[&item_trim], ("適用する".into(), None), "{msgs:?}");
+    assert_eq!(out[&item_nochange], ("適用する".into(), None));
     assert_eq!(
         out[&item_silent],
         ("skipped".into(), Some("AllSilent".into()))
@@ -5876,7 +5876,7 @@ fn audio_trim_silence_batch_trims_passthrough_all_silent_and_streams_large_wav()
         .unwrap();
     assert_eq!(
         outcomes(&tight, big_job.id)[&item_big],
-        ("当てる".into(), None),
+        ("適用する".into(), None),
         "big_rows={big_rows:?}"
     );
 
@@ -6539,7 +6539,7 @@ fn ml_batch_precheck_existing_fixed_mask_over_64mp_and_audio_notes() {
     });
     head_g.next_id = 2;
     head_g.outputs[0].from = kura_engine::doc::PortRef::Node { id: NodeId(1) };
-    // 頭バージョンとして直接保存（簡易登録）
+    // 先頭バージョンとして直接保存（簡易登録）
     env.lib
         .db()
         .write(move |tx| {
@@ -6703,7 +6703,7 @@ fn ml_batch_precheck_existing_fixed_mask_over_64mp_and_audio_notes() {
     );
     assert!(
         bad_res.is_err(),
-        "crop 前段 ML レシピは積む前に拒否されること"
+        "crop 前段 ML レシピは投入前に拒否されること"
     );
 
     // 3. 上書き＋AudioTrimSilence＋loop_range → Loss::Settings
@@ -7180,7 +7180,7 @@ fn ml_batch_rejects_interactive_only_sam2_and_lama_early_without_invoking_worker
             "start_batch should reject {gen_id} as Invalid, got {err:?}"
         );
 
-        // 2. 既に積まれたジョブの input_json が対話専用生成器を指していても、
+        // 2. 既に投入されたジョブの input_json が対話専用生成器を指していても、
         //    BatchHandler がデコード・ワーカー起動前に Unsupported で早期スキップする
         let ok_recipe = kura_engine::recipe::Recipe {
             name: format!("置換前 {gen_id}"),

@@ -1,9 +1,9 @@
-//! 別プロセス ML 働き手（親の側）：
+//! 別プロセス ML ワーカー（親の側）：
 //! - 同時実行上限 1 本（実行中の重複要求は `MlWorkerError::Busy` で即拒否）。
 //! - `staging/ml-<pid>-<seq>/`（パーミッション `0700`・RAII [`TempDirGuard`] による確実削除）へ
 //!   `input.raw`（乗算済み `Rgba8`）を書き出してから `tools::run_binary_kill` で子を起動する。
 //! - 中止（`mon.canceled()`）・時間上限（既定 30 秒）時にプロセスグループごと即 `SIGKILL`＋`wait()` 回収する。
-//! - 出力 `output.png` のビルド印・寸法・通常ファイル性・バイト長上限を検証してから返す。
+//! - 出力 `output.png` のビルド識別子・寸法・通常ファイル性・バイト長上限を検証してから返す。
 
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{Read, Write};
@@ -139,13 +139,13 @@ impl ProcessMlMaskProvider {
         self
     }
 
-    /// テスト用：ビルド印を上書きする（別ビルド検出テスト向け）。
+    /// テスト用：ビルド識別子を上書きする（別ビルド検出テスト向け）。
     pub fn with_stamp(mut self, stamp: impl Into<String>) -> Self {
         self.stamp = stamp.into();
         self
     }
 
-    /// 現在 ML 働き手が実行中か。
+    /// 現在 ML ワーカーが実行中か。
     pub fn is_busy(&self) -> bool {
         self.busy.load(Ordering::Acquire)
     }
@@ -171,7 +171,7 @@ impl ProcessMlMaskProvider {
         mon: &dyn Monitor,
     ) -> Result<ReplyHead, MlWorkerError> {
         let exe = self.cmd.exe().map_err(|e| {
-            MlWorkerError::Unavailable(format!("ML 働き手の実行ファイルが分かりません: {e}"))
+            MlWorkerError::Unavailable(format!("ML ワーカーの実行ファイルが分かりません: {e}"))
         })?;
         let mut req_frame = Vec::new();
         wire::write_request(&mut req_frame, head)?;
@@ -207,7 +207,7 @@ impl ProcessMlMaskProvider {
             }
             Err(RunError::Stopped(Stopped::OutputLimit)) => {
                 return Err(MlWorkerError::Failed(
-                    "ML 働き手の応答が上限を超えました".into(),
+                    "ML ワーカーの応答が上限を超えました".into(),
                 ));
             }
             Err(RunError::Stopped(Stopped::Consumer)) => {
@@ -218,12 +218,12 @@ impl ProcessMlMaskProvider {
                     )));
                 }
                 return Err(MlWorkerError::Failed(format!(
-                    "ML 働き手の応答が壊れています（{}）",
+                    "ML ワーカーの応答が壊れています（{}）",
                     broken.unwrap_or_default()
                 )));
             }
             Err(RunError::Stopped(Stopped::Lingering)) => {
-                return Err(MlWorkerError::Failed("ML 働き手が終了しません".into()));
+                return Err(MlWorkerError::Failed("ML ワーカーが終了しません".into()));
             }
             Err(RunError::Spawn(e)) => {
                 return Err(MlWorkerError::Unavailable(format!(
@@ -233,7 +233,7 @@ impl ProcessMlMaskProvider {
             }
             Err(RunError::Wait(e)) => {
                 return Err(MlWorkerError::Failed(format!(
-                    "ML 働き手の終了を待てません（{e}）"
+                    "ML ワーカーの終了を待てません（{e}）"
                 )));
             }
         };
@@ -244,12 +244,12 @@ impl ProcessMlMaskProvider {
             }
             let why = crashed(&outcome);
             if ran_out_of_memory(&outcome) {
-                tracing::warn!(exe = %exe.display(), "ML 働き手が確保上限を超えました（{why}）");
+                tracing::warn!(exe = %exe.display(), "ML ワーカーが確保上限を超えました（{why}）");
                 return Err(MlWorkerError::MemoryLimit(MEMORY_LIMIT.into()));
             }
-            tracing::warn!(exe = %exe.display(), "ML 働き手が異常終了しました（{why}）");
+            tracing::warn!(exe = %exe.display(), "ML ワーカーが異常終了しました（{why}）");
             return Err(MlWorkerError::Failed(format!(
-                "ML 働き手が異常終了しました（{why}）"
+                "ML ワーカーが異常終了しました（{why}）"
             )));
         }
 
@@ -260,7 +260,7 @@ impl ProcessMlMaskProvider {
                 exe.display()
             ))),
             Err(ReplyError::Broken(e)) => Err(MlWorkerError::Failed(format!(
-                "ML 働き手の応答が壊れています（{e}）"
+                "ML ワーカーの応答が壊れています（{e}）"
             ))),
         }
     }
@@ -269,7 +269,7 @@ impl ProcessMlMaskProvider {
 fn map_wire_error(reply: ReplyHead, model_id: Option<MlModelId>) -> MlWorkerError {
     let msg = reply
         .message
-        .unwrap_or_else(|| "ML 働き手がエラーを返しました".into());
+        .unwrap_or_else(|| "ML ワーカーがエラーを返しました".into());
     match reply.error_code {
         Some(WireErrorCode::Foreign) => MlWorkerError::Unavailable(msg),
         Some(WireErrorCode::Unsupported) => MlWorkerError::Unsupported(msg),
@@ -543,7 +543,7 @@ impl MlMaskProvider for ProcessMlMaskProvider {
             ReplyStatus::Ok => {
                 if reply.output_kind != MlOutputKind::MaskGray8 {
                     return Err(MlWorkerError::Failed(format!(
-                        "ML 働き手の出力種別 {:?} が期待（MaskGray8）と一致しません",
+                        "ML ワーカーの出力種別 {:?} が期待（MaskGray8）と一致しません",
                         reply.output_kind
                     )));
                 }
@@ -554,7 +554,7 @@ impl MlMaskProvider for ProcessMlMaskProvider {
                 }
                 if reply.width != width || reply.height != height {
                     return Err(MlWorkerError::Failed(format!(
-                        "ML 働き手の出力寸法 {}×{} が入力 {width}×{height} と一致しません",
+                        "ML ワーカーの出力寸法 {}×{} が入力 {width}×{height} と一致しません",
                         reply.width, reply.height
                     )));
                 }
@@ -701,7 +701,7 @@ impl MlMaskProvider for ProcessMlMaskProvider {
             ReplyStatus::Ok => {
                 if reply.output_kind != MlOutputKind::PatchRgba8 {
                     return Err(MlWorkerError::Failed(format!(
-                        "ML 働き手の出力種別 {:?} が期待（PatchRgba8）と一致しません",
+                        "ML ワーカーの出力種別 {:?} が期待（PatchRgba8）と一致しません",
                         reply.output_kind
                     )));
                 }
@@ -874,7 +874,7 @@ impl MlMaskProvider for ProcessMlMaskProvider {
             ReplyStatus::Ok => {
                 if reply.output_kind != MlOutputKind::Embedding {
                     return Err(MlWorkerError::Failed(format!(
-                        "ML 働き手の出力種別 {:?} が期待（Embedding）と一致しません",
+                        "ML ワーカーの出力種別 {:?} が期待（Embedding）と一致しません",
                         reply.output_kind
                     )));
                 }
@@ -985,7 +985,7 @@ impl MlMaskProvider for ProcessMlMaskProvider {
             ReplyStatus::Ok => {
                 if reply.output_kind != MlOutputKind::MaskGray8 {
                     return Err(MlWorkerError::Failed(format!(
-                        "ML 働き手の出力種別 {:?} が期待（MaskGray8）と一致しません",
+                        "ML ワーカーの出力種別 {:?} が期待（MaskGray8）と一致しません",
                         reply.output_kind
                     )));
                 }
@@ -996,7 +996,7 @@ impl MlMaskProvider for ProcessMlMaskProvider {
                 }
                 if reply.width != width || reply.height != height {
                     return Err(MlWorkerError::Failed(format!(
-                        "ML 働き手の出力寸法 {}×{} が入力 {width}×{height} と一致しません",
+                        "ML ワーカーの出力寸法 {}×{} が入力 {width}×{height} と一致しません",
                         reply.width, reply.height
                     )));
                 }

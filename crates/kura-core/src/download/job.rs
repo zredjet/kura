@@ -2,7 +2,7 @@
 //!
 //! 1. 作業フォルダ `staging/dl-<job>/` にツールで取得する（進捗は `KURA` の行から）。
 //!    一時停止・中止はプロセスグループごと止める。作業フォルダは待機中・一時停止中は残るので、
-//!    再開すると yt-dlp は書きかけの続きから、gallery-dl は取得済みのファイルを飛ばして続ける。
+//!    再開すると yt-dlp は書きかけの続きから、gallery-dl は取得済みのファイルをスキップして続ける。
 //! 2. 終わったら、作業フォルダにできたファイルを取り込みと同じ方法で配置し、1 つのトランザクションで
 //!    アイテム・タグ・ユニット・`remote_sources` と途中経過を書く。
 //! 3. ツールが失敗で終わっても、できたファイルは入れてから失敗にする（再試行で残りを取る）。
@@ -62,7 +62,7 @@ pub struct DownloadResult {
     pub files: u64,
     pub added: u64,
     pub duplicates: u64,
-    /// 取得済みとして飛ばした数（gallery-dl）。
+    /// 取得済みとしてスキップした数（gallery-dl）。
     pub skipped: u64,
     /// 対応していない形式で入れなかった数。
     pub unsupported: u64,
@@ -208,7 +208,7 @@ impl JobHandler for DownloadHandler {
             StreamEnd::Exited(status) => status,
         };
         if input.redownload {
-            // 取ったものをふだんの記録にも残す（次のふつうのダウンロードでは飛ばす）
+            // 取ったものをふだんの記録にも残す（次のふつうのダウンロードではスキップする）
             match archive::merge(&paths.archive, &main_archive, tool) {
                 Ok(n) => ctx.log(&format!("取得済みの記録に {n} 件を足しました")),
                 Err(err) => {
@@ -218,7 +218,7 @@ impl JobHandler for DownloadHandler {
             }
         }
 
-        // できたファイルを入れる（失敗で終わったときも、できた分は入れる）
+        // できたファイルを入れる（失敗で終わったときも、できた部分は入れる）
         let policy = TagPolicy {
             uploader: input.options.tag_uploader,
             site_tags: input.options.tag_site_tags,
@@ -237,7 +237,7 @@ impl JobHandler for DownloadHandler {
                 1.0,
                 &format!("{} 件をライブラリに入れています", files.len()),
             );
-            // files/ に置いてから DB に書き終えるまで、ゴミ箱を空にする処理を待たせる（同じ中身を消されないように）
+            // files/ に置いてから DB に書き終えるまで、ゴミ箱を空にする処理を待たせる（同じ内容を消されないように）
             let ingest = ctx.library().ingest_guard();
             let placed = place_all(
                 ctx.library().db(),
@@ -376,7 +376,7 @@ fn remove_dir(dir: &Path) {
     }
 }
 
-/// ダウンロードを積む。
+/// ダウンロードを投入する。
 pub fn start_download(jobs: &JobManager, input: &DownloadInput) -> Result<JobId> {
     jobs.enqueue(JobKind::Download, serde_json::to_string(input)?)
 }

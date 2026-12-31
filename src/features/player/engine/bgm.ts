@@ -13,7 +13,7 @@ export type BgmAction =
   | 'fadeOutPause'
   /** 動画のあとの画像：一時停止していた曲を 300ms で戻す。 */
   | 'fadeInResume'
-  /** 画像の間に終わっていた曲を頭から（「BGM をループ」）。 */
+  /** 画像の間に終わっていた曲を先頭から（「BGM をループ」）。 */
   | 'restart'
   /** 「画像の間も直前の音楽を流す」がオフ：フェードアウトして止める。 */
   | 'fadeOutStop'
@@ -48,7 +48,7 @@ export function bgmOnEnter(
   }
 }
 
-/** 画像の間に流していた曲が終わったときの扱い：ループするなら頭から、しないなら無音。 */
+/** 画像の間に流していた曲が終わったときの扱い：ループするなら先頭から、しないなら無音。 */
 export function bgmOnTrackEnd(options: { loop: boolean }): 'restart' | 'silence' {
   return options.loop ? 'restart' : 'silence';
 }

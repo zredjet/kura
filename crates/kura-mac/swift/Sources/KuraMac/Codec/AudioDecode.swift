@@ -1,9 +1,9 @@
 // AudioToolbox の読み取り（audiotoolbox-dec/1。Platform）：メモリのバイト列を AudioFileOpenWithCallbacks で開き、ExtAudioFile で
 // planar の f32 にして、Rust の plane にチャンクずつ書く。
 //
-// 約束（変えたら識別子の版を上げる。kura-engine の codec::platform::audio と合わせて 1 つの約束）：
+// 規約（変えたら識別子のバージョンを上げる。kura-engine の codec::platform::audio と合わせて 1 つの規約）：
 // - 入力のバイト列は Rust が持つ（ハンドルより長く生きる）。AudioFile の読みのコールバックは呼び出しの中だけで動く。
-// - 中身の FourCC は Rust が渡した許可の一覧と照らす（AudioToolbox の Ogg Vorbis は先頭を 128 フレーム余分に切るので、
+// - 内容の FourCC は Rust が渡した許可の一覧と照合する（AudioToolbox の Ogg Vorbis は先頭を 128 フレーム余分に切るので、
 //   Rust は 'vorb' を許可しない）。
 // - 長さは ExtAudioFile の FileLengthFrames（m4a の iTunSMPB・Ogg Opus の pre-skip から priming・remainder を切った長さ）。
 // - 3 チャンネル以上は、ファイルのチャンネルの配置をビットマップにしたものが Rust の既定の並び（WAVE_FORMAT_EXTENSIBLE の
@@ -225,7 +225,7 @@ private func openAudio(
         return .failure(.failed("形式を読めません（\(describe(status))）"))
     }
     guard allow.contains(asbd.mFormatID) else {
-        return .failure(.unsupported("中身の形式 \(fourCC(asbd.mFormatID)) は AudioToolbox では読みません"))
+        return .failure(.unsupported("内容の形式 \(fourCC(asbd.mFormatID)) は AudioToolbox では読みません"))
     }
     guard asbd.mChannelsPerFrame > 0, asbd.mSampleRate.isFinite, asbd.mSampleRate > 0 else {
         return .failure(.failed("サンプルレート・チャンネルの数が正しくありません"))
@@ -249,7 +249,7 @@ private func openAudio(
         UInt32(MemoryLayout<AudioStreamBasicDescription>.size), &client32
     )
     guard status == noErr else {
-        return .failure(.failed("f32 に直せません（\(describe(status))）"))
+        return .failure(.failed("f32 に変換できません（\(describe(status))）"))
     }
     if asbd.mChannelsPerFrame >= 3 {
         // 並びを推測しない：ファイルの配置が既定の並びと同じときだけ読み、kura の並びに並べ替えさせる
@@ -281,7 +281,7 @@ private func openAudio(
     return .success(h)
 }
 
-/// 開いて形を `out` に書く。`hint` は AudioFile の種類の手掛かり（ADTS のときだけ要る。ほかは 0）、`allowed` は読む中身の
+/// 開いて形を `out` に書く。`hint` は AudioFile の種類の手掛かり（ADTS のときだけ要る。ほかは 0）、`allowed` は読む内容の
 /// FourCC の一覧、`masks` はチャンネルの数（1〜）ごとの既定の並び（WAVE_FORMAT_EXTENSIBLE のマスク）。失敗なら NULL を返し、
 /// 状態の番号を `status` に、文言を `err` に書く。`bytes` は close まで Rust が持つ。
 @_cdecl("kura_aud_open")

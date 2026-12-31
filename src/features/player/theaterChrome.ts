@@ -1,5 +1,5 @@
 /**
- * シアターの操作（上の操作・再生バー）の出し方の決まり（純粋関数。design.md §3.1・ADR-128・ADR-274）。
+ * シアターの操作（上の操作・再生バー）の出し方の規則（純粋関数。design.md §3.1・ADR-128・ADR-274）。
  * - 再生中にマウスを `HIDE_AFTER_MS` 動かさなければ隠す。一時停止中・操作の上にポインタやフォーカスが
  *   あるとき・メニューやシートを開いているとき・入力欄で文字を入れているとき・シークバーや波形をドラッグしているときは
  *   隠さない。
@@ -35,7 +35,7 @@ export function canHideControls(c: HideContext): boolean {
   return c.playing && !c.hovering && !c.focusInControls && !c.menuOpen && !c.typing && !c.scrubbing;
 }
 
-/** 操作（上部・再生バー・アニメの操作の行）の上にポインタがあるかを覚えるもの。 */
+/** 操作（上部・再生バー・アニメの操作の行）の上にポインタがあるかを保持するもの。 */
 export interface HoverTracker {
   /** ポインタが部品に入った。 */
   enter(element: Element): void;
@@ -46,7 +46,7 @@ export interface HoverTracker {
 }
 
 /**
- * ポインタの出入りを覚える。部品がポインタの下で DOM から外れると pointerleave が来ないので（アイテムを替えて
+ * ポインタの出入りを保持する。部品がポインタの下で DOM から外れると pointerleave が来ないので（アイテムを替えて
  * アニメの操作の行が消えたなど）、入った部品を持っておき、DOM に残っているときだけ乗っているとみなす。
  */
 export function hoverTracker(): HoverTracker {

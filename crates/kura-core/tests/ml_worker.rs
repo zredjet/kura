@@ -1,8 +1,8 @@
-//! 別プロセス ML 働き手（`--kura-ml-worker`）の実サブプロセス結合テスト（M26 段 2・E91）。
+//! 別プロセス ML ワーカー（`--kura-ml-worker`）の実サブプロセス結合テスト（M26 段 2・E91）。
 //!
 //! Linux CI・macOS 共通で `kura-ml-worker` バイナリを実起動し、正常推論（前景・人物リサイズ）・
 //! 未検出・同時実行 1 本 `Busy` 拒否・実行中 `SIGKILL` 中止・タイムアウト・異常終了・破損応答・
-//! ビルド印不一致・`AllocMeter` 超過・`staging/ml-*` 掃除および `edit::ml_assets` 連携を検証する。
+//! ビルド識別子の不一致・`AllocMeter` 超過・`staging/ml-*` 掃除および `edit::ml_assets` 連携を検証する。
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -228,7 +228,7 @@ fn subprocess_concurrent_busy_and_cancel_sigkill_cleans_staging() {
     assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
 }
 
-/// E91: タイムアウト・クラッシュ・破損応答・ビルド印不一致・`AllocMeter` 上限超過の異常系をすべて検証。
+/// E91: タイムアウト・クラッシュ・破損応答・ビルド識別子の不一致・`AllocMeter` 上限超過の異常系をすべて検証。
 #[test]
 fn subprocess_handles_timeout_crash_corrupt_foreign_and_alloc_limit() {
     let dir = tempfile::tempdir().unwrap();
@@ -261,7 +261,7 @@ fn subprocess_handles_timeout_crash_corrupt_foreign_and_alloc_limit() {
     let err = p_corrupt.generate_mask(make_req(), &NoMonitor).unwrap_err();
     assert!(matches!(err, MlWorkerError::Failed(_)), "{err:?}");
 
-    // 4. ビルド印不一致（Unavailable）
+    // 4. ビルド識別子の不一致（Unavailable）
     let p_foreign = provider_with_args(&[WORKER_ARG, "--fault=wrong-stamp"]);
     let err = p_foreign.generate_mask(make_req(), &NoMonitor).unwrap_err();
     assert!(matches!(err, MlWorkerError::Unavailable(_)), "{err:?}");
@@ -293,7 +293,7 @@ fn subprocess_handles_timeout_crash_corrupt_foreign_and_alloc_limit() {
 }
 
 /// E94（M26 段 5）：連続異常注入耐久テスト（SIGKILL 中止・タイムアウト・クラッシュ・破損応答・
-/// ビルド印不一致・`AllocMeter` 超過・未検出・重複 `Busy` 拒否を連続反復しても
+/// ビルド識別子の不一致・`AllocMeter` 超過・未検出・重複 `Busy` 拒否を連続反復しても
 /// ゾンビ／一時ファイル／台帳／busy 状態が一切汚れず、直後の正常推論が 1 バイト一致すること）
 /// および親強制終了模擬からの起動時回復検証。
 #[test]

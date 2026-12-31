@@ -5,14 +5,14 @@
 //! 絶対ゲート（−70 LKFS）をまたぐブロックが入れ替わるので、1 回の計測の差（目標 − 積分ラウドネス）では届かないことが
 //! ある。計測したブロックのパワーを大きい順に並べ、ゲートを通る組ごとに積分ラウドネスが利得の直線になることを使って、
 //! 組の範囲に入る解を厳密に求める（|利得| が最小のもの）。−70 LKFS より静かな入力も届く。
-//! 標本は `audio.gain` と同じ式（`GainKernel`）なので、同じ dB を指定したゲインとビット単位で同じになる。
+//! サンプルは `audio.gain` と同じ式（`GainKernel`）なので、同じ dB を指定したゲインとビット単位で同じになる。
 //! `peakLimit`（dBTP）があり、利得をかけたトゥルーピークが上限を超えるなら、上限にちょうど届くまで利得を下げて
-//! `GainLimited` の警告を出す（目標より小さく仕上がる）。計れない（ブロックのパワーがすべて 0（無音）・4 区間
-//! （⌊(fs + 5)/10⌋ 標本の 4 倍。約 400 ms）に満たない・3,363 Hz 以下・NaN や ∞ の標本）ときは何も変えずに
+//! `GainLimited` の警告を出す（目標より小さく仕上がる）。計測できない（ブロックのパワーがすべて 0（無音）・4 区間
+//! （⌊(fs + 5)/10⌋ サンプルの 4 倍。約 400 ms）に満たない・3,363 Hz 以下・NaN や ∞ のサンプル）ときは何も変えずに
 //! `LoudnessUnmeasurable` の警告を出す。目標は −69〜0 LUFS（ゲートは厳密な「>」なので −70 ちょうどには届かない）。
 //! 計測は内部用の解析 `audio.loudness_gating` v1（`analysis::loudness::analyze`。表示のラウドネスと同じ関数）を
 //! `NEEDS`・`needs` で申告し、実行器が描く前に解いたものを `ApplyCx::analysis` で受け取る（§11.2。E26）。
-//! 申告の口に移しても計測の関数と引数は同じなので、結果は段 6 と変わらない（版は 1 のまま。ゴールデンが見張る）。
+//! 申告の API に移しても計測の関数と引数は同じなので、結果は段 6 と変わらない（バージョンは 1 のまま。ゴールデンが検証する）。
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -75,7 +75,7 @@ impl OpParams for NormalizeParams {
 /// 正規化。
 pub struct Normalize;
 
-/// 計測（申告した `audio.loudness_gating`）から利得（dB）を決める。計れなければ None（警告を足す）。
+/// 計測（申告した `audio.loudness_gating`）から利得（dB）を決める。計測できなければ None（警告を足す）。
 fn gain_db(
     p: &NormalizeParams,
     input: &Value,
@@ -97,7 +97,7 @@ fn gain_db(
         cx.warn(Issue::warning(
             IssueCode::GainLimited,
             format!(
-                "トゥルーピークの上限 {limit} dBTP に当たるので、利得を {db:.2} dB に抑えました"
+                "トゥルーピークの上限 {limit} dBTP に達するので、利得を {db:.2} dB に抑えました"
             ),
         ));
     }
@@ -173,7 +173,7 @@ impl Op for Normalize {
     ) -> Option<Result<Box<dyn AudioKernel>, EngineError>> {
         let run = |cx: &mut ApplyCx<'_>| -> Result<Box<dyn AudioKernel>, EngineError> {
             let audio = audio_of(inputs[0], Self::ID)?;
-            // 計れなければ apply と同じく入力のまま
+            // 計測できなければ apply と同じく入力のまま
             Ok(match gain_db(p, inputs[0], cx)? {
                 Some(db) => Box::new(GainKernel::new(audio.clone(), db)),
                 None => Box::new(Identity(audio.clone())),
@@ -182,7 +182,7 @@ impl Op for Normalize {
         Some(run(cx))
     }
 
-    // M13 段 1：核が読むのは同じ位置だけ（計測は申告した解析として先に解く）。変わった範囲を前へ写す `reach` は既定の
+    // M13 段 1：カーネルが読むのは同じ位置だけ（計測は申告した解析として先に解く）。変わった範囲を順方向に写像する `reach` は既定の
     // 全体のまま（出力は計測を通して入力の全体に依る）
     fn audio_reach(_p: &NormalizeParams, _inputs: &[Shape]) -> Reach {
         Reach::SameTime
@@ -287,7 +287,7 @@ mod tests {
         )
         .unwrap();
         assert!((measure(&out).integrated + 16.0).abs() < 0.05);
-        // 上限に当たる：トゥルーピークがちょうど上限になり、GainLimited の警告が出る
+        // 上限に達する：トゥルーピークがちょうど上限になり、GainLimited の警告が出る
         let noise = ex[1].inputs[0].generate().unwrap();
         let before = measure(&noise);
         let engine = crate::Engine::new().unwrap();
@@ -342,7 +342,7 @@ mod tests {
         assert_eq!(out, short);
     }
 
-    /// 計れないもの（低いレート・NaN を含む）は、描くときのエラーにせず、警告を出して入力のまま返す。
+    /// 計測できないもの（低いレート・NaN を含む）は、描くときのエラーにせず、警告を出して入力のまま返す。
     #[test]
     fn unmeasurable_inputs_are_left_alone() {
         use crate::value::{Audio, AudioMeta};

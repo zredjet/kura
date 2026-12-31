@@ -5,31 +5,31 @@
 //! ```text
 //! RIFF <u32 全体 − 8> WAVE
 //! "fmt " 16：u16 形式（1 = 16 ビット整数、3 = 32 ビット浮動小数）・u16 チャンネル数・u32 レート・u32 バイト毎秒・
-//!            u16 ブロック（チャンネル数 × 標本のバイト数）・u16 ビット（16 か 32）
-//! "kura" 40 + L（L が奇数なら 1 バイトの詰め物。RIFF の決まり）：
-//!   0  u16 並びの版 = 1
+//!            u16 ブロック（チャンネル数 × サンプルのバイト数）・u16 ビット（16 か 32）
+//! "kura" 40 + L（L が奇数なら 1 バイトの詰め物。RIFF の規則）：
+//!   0  u16 並びのバージョン = 1
 //!   2  u16 デコーダの識別子のバイト数 L（0〜255）
-//!   4  u32 印：bit 0 = ループ点あり（ほかのビットは 0）
+//!   4  u32 フラグ：bit 0 = ループ点あり（ほかのビットは 0）
 //!   8  u64 開始フレーム（応答の先頭が、元の音声の何フレーム目か）
 //!   16 u64 元の音声のフレーム数（同じ読み取りで数えたもの）
-//!   24 u64 ループの始まり（印がなければ 0）
-//!   32 u64 ループの終わり（含まない。印がなければ 0）
+//!   24 u64 ループの始まり（フラグがなければ 0）
+//!   32 u64 ループの終わり（含まない。フラグがなければ 0）
 //!   40 [L] デコーダの識別子（UTF-8。`Decoder::id()`。例 "wav-kura-dec/1"）
 //! "data" フレーム × ブロック：インターリーブ。整数は `codec::pcm::quantize(x, 16)`（x·32768 の偶数への丸め・範囲で止める・
-//!        NaN は 0）、浮動小数は f32 のビットそのまま（NaN の中身も）
+//!        NaN は 0）、浮動小数は f32 のビットそのまま（NaN の内容も）
 //! ```
 //!
 //! - ループ点・フレーム数・デコーダの識別子は、この PCM を読んだのと同じ読み取りの値を入れる（試聴は DB の値ではなく
 //!   これを使う。解析のときとデコーダが変わっていても、継ぎ目が PCM とずれない）。
 //! - 元が 16 ビット以下の整数なら 16 ビット（値は同じ）、ほかは 32 ビット浮動小数で書く。
-//! - `tests/vectors/pcm/wav.json`：書く前の標本（`input`。f32 のビット）・読んで得る標本（`decoded`。f32 のビット）・
+//! - `tests/vectors/pcm/wav.json`：書く前のサンプル（`input`。f32 のビット）・読んで得るサンプル（`decoded`。f32 のビット）・
 //!   kura チャンクの値・書いたバイト列（16 進）。
-//!   - kura-core の書き手（`asset::pcm::write_wav`。段 1 のテストの中の写しから段 3 で差し替えた）で書いたバイト列が
-//!     凍結したものと一致し、エンジンの WAV のデコーダ（`wav-kura-dec/1`）が同じ標本・レート・チャンネルに読むことを
-//!     確かめる（kura チャンクは知らないチャンクとして読み飛ばされる）。`asset::pcm` のテストも同じファイルと照らす。
+//!   - kura-core の書き込み側（`asset::pcm::write_wav`。段 1 のテストの中のコピーから段 3 で差し替えた）で書いたバイト列が
+//!     凍結したものと一致し、エンジンの WAV のデコーダ（`wav-kura-dec/1`）が同じサンプル・レート・チャンネルに読むことを
+//!     確認する（kura チャンクは知らないチャンクとして読み飛ばされる）。`asset::pcm` のテストも同じファイルと照合する。
 //!   - フロントは `src/lib/asset/wav.test.ts` が同じファイルを読み、`src/lib/asset/wav.ts` の `writePcmWav`・
-//!     `readPcmWav` と照らす。
-//! - ベクタは消す・変えるのを認めない（並びを変えるなら kura チャンクの版を上げ、新しいファイルを足す）。足りなければ
+//!     `readPcmWav` と照合する。
+//! - ベクタは消す・変えるのを認めない（並びを変えるなら kura チャンクのバージョンを上げ、新しいファイルを足す）。足りなければ
 //!   `KURA_BLESS=1 cargo test -p kura-core --test pcm_vectors` で書く。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -73,11 +73,11 @@ struct Case {
     total: u64,
     looped: Option<(u64, u64)>,
     decoder: &'static str,
-    /// チャンネルごとの書く前の標本。
+    /// チャンネルごとの書く前のサンプル。
     planes: Vec<Vec<f32>>,
 }
 
-/// kura-core の書き手（`asset::pcm::write_wav`。kura:// の `/pcm` が返すもの）で書く。
+/// kura-core の書き込み側（`asset::pcm::write_wav`。kura:// の `/pcm` が返すもの）で書く。
 fn real_wav(c: &Case) -> Vec<u8> {
     let planes: Vec<&[f32]> = c.planes.iter().map(Vec::as_slice).collect();
     let format = match c.format {
@@ -98,7 +98,7 @@ fn real_wav(c: &Case) -> Vec<u8> {
     .unwrap()
 }
 
-/// 読んで得る標本（整数は 16 ビットの格子に写した値 / 32768）。
+/// 読んで得るサンプル（整数は 16 ビットの格子に写像した値 / 32768）。
 fn decoded(c: &Case) -> Vec<Vec<f32>> {
     c.planes
         .iter()
@@ -138,7 +138,7 @@ fn cases() -> Vec<Case> {
                 (0..10).map(|i| -(i as f32) * 1_000.0 / 32_768.0).collect(),
             ],
         },
-        // 16 ビットの格子への写し：偶数への丸め（2.5 → 2、3.5 → 4、−2.5 → −2）、端で止める、NaN は 0、±∞ は端
+        // 16 ビットの格子へのコピー：偶数への丸め（2.5 → 2、3.5 → 4、−2.5 → −2）、端で止める、NaN は 0、±∞ は端
         Case {
             name: "i16-quantize-edges",
             format: Format::I16,
@@ -253,7 +253,7 @@ fn vectors_match_the_frozen_files() {
             let frozen: Json = serde_json::from_str(&text).unwrap();
             assert!(
                 frozen == want,
-                "{file}：凍結したベクタと違う結果です（並びを変えたなら、kura チャンクの版を上げて新しいファイルを足す）"
+                "{file}：凍結したベクタと違う結果です（並びを変えたなら、kura チャンクのバージョンを上げて新しいファイルを足す）"
             );
         }
         Err(_) if bless => {
@@ -264,7 +264,7 @@ fn vectors_match_the_frozen_files() {
     }
 }
 
-/// 凍結したバイト列を、エンジンの WAV のデコーダが同じレート・チャンネル・標本に読む（kura チャンクは読み飛ばす）。
+/// 凍結したバイト列を、エンジンの WAV のデコーダが同じレート・チャンネル・サンプルに読む（kura チャンクは読み飛ばす）。
 #[test]
 fn engine_wav_decoder_reads_the_frozen_bytes() {
     let Ok(text) = std::fs::read_to_string(dir().join("wav.json")) else {

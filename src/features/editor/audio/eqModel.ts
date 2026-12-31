@@ -1,6 +1,6 @@
 /**
  * イコライザ（`audio.eq` v2）の引数を画面で扱う（M17 段 5・M18 段 4。純粋な関数。式は Rust にだけあり、ここは引数の読み書きと点の
- * 置き方・範囲の収め方。範囲と既定は bindings の `EQ_LIMITS` を読む：手で写さない）。
+ * 置き方・範囲の収め方。範囲と既定は bindings の `EQ_LIMITS` を読む：手動でコピーしない）。
  */
 
 import { EQ_LIMITS, type EditSpecChannelDto, type JsonValue } from '../../../ipc/edit';
@@ -143,7 +143,7 @@ export function readEq(params: JsonValue | undefined): EqParams {
       channel,
       enabled: typeof b.enabled === 'boolean' ? b.enabled : true,
     };
-    // 動き（M18 段 4）は落とさない（動かせない型のものは読まない：Rust も範囲の外として断る）
+    // 動き（M18 段 4）は落とさない（動かせない型のものは読まない：Rust も範囲の外として拒否する）
     const dynamic = canMove(type) ? readDynamic(b.dynamic) : undefined;
     return dynamic ? { ...band, dynamic } : band;
   });
@@ -163,8 +163,8 @@ export function bandsParamOf(op: string | undefined): BandsParam {
 }
 
 /**
- * 操作の引数から面が直すバンドの列を読む（M18 段 5）：コンプレッサーはサイドチェーンのフィルタ（最小位相・利得 0。
- * チャンネルの指定と動きは見ない：エンジンは 1 チャンネルとして当て、動きは断る）。ほかは `readEq`。
+ * 操作の引数から面が修正するバンドの列を読む（M18 段 5）：コンプレッサーはサイドチェーンのフィルタ（最小位相・利得 0。
+ * チャンネルの指定と動きは見ない：エンジンは 1 チャンネルとして適用、動きは拒否する）。ほかは `readEq`。
  */
 export function readEqOf(op: string | undefined, params: JsonValue | undefined): EqParams {
   if (op !== 'audio.compress') return readEq(params);
@@ -181,7 +181,7 @@ export function readEqOf(op: string | undefined, params: JsonValue | undefined):
 
 /**
  * バンドの列を引数の `bands` の JSON に（動きのないバンドは `dynamic` を書かない：v1 と同じ正規の形。動かせない型の
- * `dynamic` も書かない：Rust は範囲の外として断る）。
+ * `dynamic` も書かない：Rust は範囲の外として拒否する）。
  */
 export function bandsJson(bands: readonly EqBand[]): JsonValue {
   return bands.map((b) => {
@@ -195,7 +195,7 @@ export function isMoving(b: EqBand): boolean {
   return b.enabled && canMove(b.type) && b.dynamic !== undefined && b.dynamic.rangeDb !== 0;
 }
 
-/** 引数全体の JSON（曲線を求める口に渡す）。 */
+/** 引数全体の JSON（曲線を求める関数に渡す）。 */
 export function eqJson(p: EqParams): JsonValue {
   return { bands: bandsJson(p.bands), phase: p.phase, gainDb: p.gainDb } as unknown as JsonValue;
 }
@@ -243,18 +243,18 @@ export function newBell(freq: number, gainDb: number, q: number = EQ_LIMITS.defa
   };
 }
 
-/** Q の帯の幅（オクターブ）。 */
+/** Q の帯域の幅（オクターブ）。 */
 export function bandwidthOct(q: number): number {
   return (2 / Math.LN2) * Math.asinh(1 / (2 * Math.max(q, 1e-6)));
 }
 
-/** 帯の幅（オクターブ）の Q。 */
+/** 帯域の幅（オクターブ）の Q。 */
 export function qOfBandwidth(oct: number): number {
   return 1 / (2 * Math.sinh((Math.LN2 / 2) * Math.max(oct, 1e-6)));
 }
 
 /**
- * ソロで鳴らす帯（M17 段 6）：ベル・ノッチ・バンドパスは中心と Q、シェルフ・カットは境の周波数を中心に 1 オクターブ、
+ * ソロで鳴らす帯域（M17 段 6）：ベル・ノッチ・バンドパスは中心と Q、シェルフ・カットは境の周波数を中心に 1 オクターブ、
  * チルトはソロなし（null）。
  */
 export function soloBandOf(b: EqBand): { freq: number; q: number } | null {
@@ -273,14 +273,14 @@ export function soloBandOf(b: EqBand): { freq: number; q: number } | null {
   }
 }
 
-/** 選んだ点の左右の Q の印の周波数（Q を使わない型は null）。 */
+/** 選んだ点の左右の Q のマーカーの周波数（Q を使わない型は null）。 */
 export function qHandles(b: EqBand): { lo: number; hi: number } | null {
   if (!hasQ(b.type)) return null;
   const half = bandwidthOct(b.q) / 2;
   return { lo: b.freq / Math.pow(2, half), hi: b.freq * Math.pow(2, half) };
 }
 
-/** Q の印を周波数 `f` へ動かしたときの Q（中心からの距離の 2 倍が帯の幅）。 */
+/** Q のマーカーを周波数 `f` へ動かしたときの Q（中心からの距離の 2 倍が帯域の幅）。 */
 export function qFromHandle(b: EqBand, f: number): number {
   const oct = 2 * Math.abs(Math.log2(Math.max(f, 1e-9) / b.freq));
   return clampQ(qOfBandwidth(oct), b.type);

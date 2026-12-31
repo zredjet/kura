@@ -16,7 +16,7 @@ fn decode_all(z: &[u8], min: u32, n: usize, step: usize) -> Result<Vec<u8>, Inva
     Ok(out)
 }
 
-/// 行ずつの置き場（幅 `w`）で展開する（入りきらない文字列は次の行へ続く）。
+/// 行ずつのストア（幅 `w`）で展開する（入りきらない文字列は次の行へ続く）。
 fn decode_rows(
     z: &[u8],
     min: u32,
@@ -62,7 +62,7 @@ fn weezl_decode(z: &[u8], min: u32, n: usize) -> Result<Vec<u8>, ()> {
     let mut out = vec![0u8; n];
     let mut written = 0;
     let mut inp = z;
-    // weezl は入力も出力も進めずに clear だけを処理する回がある（ビットの置き場の中の符号）。回の数で止める
+    // weezl は入力も出力も進めずに clear だけを処理する回がある（ビットのストアの中の符号）。回の数で止める
     for _ in 0..z.len() * 8 + 16 {
         let r = d.decode_bytes(inp, &mut out[written..]);
         inp = &inp[r.consumed_in..];
@@ -149,8 +149,8 @@ fn out_of_range_indices_are_refused() {
     assert_eq!(min_size_for(&[255]), 8);
 }
 
-/// 乱数のバイト列（壊れた流れを含む）を weezl と同じに読む：weezl が誤りなく出したものは同じ値（自作は出力が満ちたら
-/// 次の符号を読まないので、weezl が満ちたあとの符号で誤りにしたものも読める）。自作が誤りにするのは weezl も誤りにするもの
+/// 乱数のバイト列（壊れた流れを含む）を weezl と同じに読む：weezl がエラーなく出したものは同じ値（自作は出力が満ちたら
+/// 次の符号を読まないので、weezl が満ちたあとの符号でエラーにしたものも読める）。自作がエラーにするのは weezl もエラーにするもの
 /// だけ。
 #[test]
 fn random_streams_match_weezl() {
@@ -184,7 +184,7 @@ fn check(z: &[u8], min: u32, n: usize) {
     match (&ours, &theirs) {
         (Ok(a), Ok(b)) => assert_eq!(a, b, "{z:?} {min} {n}"),
         (Ok(a), Err(())) => {
-            // weezl が満ちたあとの符号で誤りにしたものだけ
+            // weezl が満ちたあとの符号でエラーにしたものだけ
             assert_eq!(a.len(), n, "{z:?} {min} {n}");
         }
         (Err(_), Ok(b)) => panic!("自作だけが誤り {z:?} {min} {n} {b:?}"),

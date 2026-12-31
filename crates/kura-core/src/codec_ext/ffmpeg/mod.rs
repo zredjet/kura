@@ -1,22 +1,22 @@
 //! ffmpeg の段（`Tier::External`。同梱しない・任意。docs/editing.md §9.1・§9.2・§9.3・§13）。
 //!
 //! - 読み取り（[`FfmpegAudioDecoder`]。形式ごとに 1 つ、識別子 `<形式>-ffmpeg-dec/1`）：前の段（固定の段・Platform）が
-//!   断った音声だけが来る（多チャンネルの Opus、Ogg の Opus・FLAC・Speex、圧縮の WAV・AIFF、MP3 の layer 1・2、HE-AAC）。
-//!   ffprobe で中身を確かめ、1 回デコードして数えて形を `Exact` にし、もう 1 回デコードして値にする。
+//!   拒否した音声だけが来る（多チャンネルの Opus、Ogg の Opus・FLAC・Speex、圧縮の WAV・AIFF、MP3 の layer 1・2、HE-AAC）。
+//!   ffprobe で内容を確認し、1 回デコードして数えて形を `Exact` にし、もう 1 回デコードして値にする。
 //! - 書き出し（[`Mp3FfmpegEncoder`]。`mp3-ffmpeg-enc/1`）：`libmp3lame` の MP3（CBR 192 kbps が既定、VBR V0〜V9。
 //!   ID3 は書かない。gapless は LAME のタグで保つ）。
-//! - 識別子は kura の呼び方（引数・出力の形・標本の直し方・タグの読み方・失敗の分類）の約束の版だけを持つ。引数を変えたら
-//!   版を上げる（引数のゴールデンが見張る）。ffmpeg・ライブラリ・LAME の版と指紋は記録の `env` に出す。再現は約束しない
-//!   （読んだ元にはアンカーを作り、作り直しはアンカーから読むので、旧版は残さない）。
-//! - 検出（[`FfmpegCodecs::detect`]）はコーデックの組を作るときに 1 回（約 0.2 秒）。ffmpeg・ffprobe が見つからない・
-//!   問い合わせに答えない（それぞれ最初の `-version` は 30 秒、残りは 5 秒で打ち切る。ADR-242）ときは何も足さない。
-//!   実行ファイルが変わったら（大きさ・更新日時）、次の読み書きの前に検出し直す（答えなければその読み書きは
+//! - 識別子は kura の呼び方（引数・出力の形・サンプルの直し方・タグの読み方・失敗の分類）の規約のバージョンだけを持つ。引数を変えたら
+//!   バージョンを上げる（引数のゴールデンが検証する）。ffmpeg・ライブラリ・LAME のバージョンと指紋は記録の `env` に出す。再現は保証しない
+//!   （読んだ元にはアンカーを作り、作り直しはアンカーから読むので、旧バージョンは残さない）。
+//! - 検出（[`FfmpegCodecs::detect`]）はコーデックセットを作るときに 1 回（約 0.2 秒）。ffmpeg・ffprobe が見つからない・
+//!   問い合わせに応答しない（それぞれ最初の `-version` は 30 秒、残りは 5 秒で打ち切る。ADR-242）ときは何も足さない。
+//!   実行ファイルが変わったら（大きさ・更新日時）、次の読み書きの前に検出し直す（応答しなければその読み書きは
 //!   `CodecMissing`。次の読み書きでまた検出し直す）。
-//! - 子プロセスは `tools::run_binary`（環境変数を消す・新しいプロセスグループ・見張りで中止・無出力・時間切れ・出力の
+//! - 子プロセスは `tools::run_binary`（環境変数を消す・新しいプロセスグループ・監視で中止・無出力・時間切れ・出力の
 //!   上限でグループごと止める・子が終わってもパイプを開いたままの子孫が残れば、止めたあとならすぐ、止めていなければ
 //!   子が終わってから 4 秒（2 秒で SIGKILL、さらに 2 秒）で見捨てて戻る・`Drop` で回収）。同時に動かす数は抑える（既定は
 //!   コア数の半分）。一時ファイルは作業フォルダ（ライブラリの `staging/` の下を渡す。落ちたときの残りは起動時の
-//!   `clean_staging` が消す）に、プロセスで 1 つの通し番号の名前で、ないことを確かめて作る（同じ作業フォルダの組が
+//!   `clean_staging` が消す）に、プロセスで 1 つの通し番号の名前で、ないことを確認して作る（同じ作業フォルダの組が
 //!   2 つあっても、ほかのプロセスの残りがあっても重ならない）。
 
 pub mod args;
@@ -45,7 +45,7 @@ pub use encode::Mp3FfmpegEncoder;
 use crate::tools::{Budget, RunError, RunOutcome, Stopped};
 use env::{Detected, ExeStamp};
 
-/// 道具の名前（`EngineError::CodecMissing` の `tool`）。
+/// ツールの名前（`EngineError::CodecMissing` の `tool`）。
 pub const TOOL: &str = "ffmpeg";
 /// 無出力で止めるまでの時間（読み取り・書き出し）。
 pub const STALL: Duration = Duration::from_secs(60);
@@ -171,7 +171,7 @@ static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 /// 一時ファイルを作る名前を探す回数の上限（ほかのプロセスの残りが続いても止まらないように）。
 const TEMP_TRIES: u32 = 1_000;
 
-/// `dir` に `{prefix}-{pid}-{n}.{ext}` の空のファイルを、ないことを確かめて作る（`create_new`。すでにあれば次の番号）。
+/// `dir` に `{prefix}-{pid}-{n}.{ext}` の空のファイルを、ないことを確認して作る（`create_new`。すでにあれば次の番号）。
 /// 作ったファイルだけを [`TempFile`] が持つので、ほかの組・ほかのプロセスのファイルを切り詰めたり消したりしない。
 pub(crate) fn create_temp_in(
     dir: &Path,
@@ -225,7 +225,7 @@ pub(crate) fn io_error(id: &str, stage: Stage, message: impl Into<String>) -> En
     }
 }
 
-/// ffmpeg の行の頭の `[in#0/ogg @ 0x…] [error] ` を除き、長さを抑える。
+/// ffmpeg の行の先頭の `[in#0/ogg @ 0x…] [error] ` を除き、長さを抑える。
 pub(crate) fn clean_line(line: &str) -> String {
     let mut s = line.trim();
     while let Some(rest) = s.strip_prefix('[') {
@@ -268,7 +268,7 @@ pub(crate) fn failure(id: &str, stage: Stage, o: &RunOutcome) -> Option<EngineEr
     ))
 }
 
-/// 起動できない・止めたときのエラー（受け手が止めた `Consumer` は、呼び手が自分のエラーを返す）。
+/// 起動できない・止めたときのエラー（受け手が止めた `Consumer` は、呼び出し側が自分のエラーを返す）。
 pub(crate) fn run_error(id: &str, stage: Stage, e: RunError, budget: &Budget) -> EngineError {
     match e {
         RunError::Spawn(e)
@@ -322,7 +322,7 @@ pub(crate) fn deadline_for(secs: f64) -> Duration {
     DEADLINE_BASE.saturating_add(extra)
 }
 
-/// 検出した ffmpeg の段（読み取りと書き出しのコーデックの組）。
+/// 検出した ffmpeg の段（読み取りと書き出しのコーデックセット）。
 #[derive(Clone)]
 pub struct FfmpegCodecs {
     shared: Arc<Shared>,
@@ -330,7 +330,7 @@ pub struct FfmpegCodecs {
 
 impl FfmpegCodecs {
     /// ffmpeg・ffprobe を外部ツールの規則（設定 → Homebrew → PATH。`tools::find`）で探して検出する。見つからない・
-    /// 問い合わせに答えないときは `None`（何も足さない）。`work_dir` は一時ファイルの置き場所（ライブラリの `staging/` の下）。
+    /// 問い合わせに応答しないときは `None`（何も足さない）。`work_dir` は一時ファイルの置き場所（ライブラリの `staging/` の下）。
     pub fn detect(work_dir: &Path) -> Option<Self> {
         Self::detect_found(
             crate::tools::find("ffmpeg"),
@@ -339,7 +339,7 @@ impl FfmpegCodecs {
         )
     }
 
-    /// 探した結果から検出する（どちらかがない・問い合わせに答えないときは `None`）。
+    /// 探した結果から検出する（どちらかがない・問い合わせに応答しないときは `None`）。
     fn detect_found(
         ffmpeg: Option<PathBuf>,
         ffprobe: Option<PathBuf>,
@@ -396,7 +396,7 @@ impl FfmpegCodecs {
         now != d.stamps
     }
 
-    /// 足す読み取りのコーデック（分離器と、どれかの中身のデコーダがある形式だけ）。
+    /// 足す読み取りのコーデック（分離器と、どれかの内容のデコーダがある形式だけ）。
     pub fn decoders(&self) -> Vec<Arc<dyn Decoder>> {
         let d = self.shared.detected();
         KINDS
@@ -502,10 +502,10 @@ mod tests {
         assert_eq!(describe(&sig), "シグナル 9 で異常終了");
     }
 
-    /// 外部ツールの規則（設定の場所）で見つけて足す。問い合わせに答えない ffmpeg は使わない（何も足さない）。
+    /// 外部ツールの規則（設定の場所）で見つけて足す。問い合わせに応答しない ffmpeg は使わない（何も足さない）。
     #[test]
     fn detection_adds_only_working_tools() {
-        // 外部ツールの場所の指定（tools::set_overrides）はアプリ全体で 1 つで、実物の ffmpeg を使うほかのテストが錠なしで
+        // 外部ツールの場所の指定（tools::set_overrides）はアプリ全体で 1 つで、実物の ffmpeg を使うほかのテストがロックなしで
         // 読むので、ここでは変えない（探した結果を直接渡す）
         let t = FakeTools::new("exit 1", "exit 1", "exit 1");
         let found = |ffmpeg: Option<PathBuf>, ffprobe: Option<PathBuf>| {
@@ -520,7 +520,7 @@ mod tests {
         assert_eq!(codecs.unwrap().env().version, "9.0.2");
         assert!(set.decoder_by_id("opus-ffmpeg-dec/1").is_some());
         assert!(set.encoder_by_id("mp3-ffmpeg-enc/1").is_some());
-        // 見つからない・版を答えない ffmpeg は足さない
+        // 見つからない・バージョンを応答しない ffmpeg は足さない
         let broken = t.path("broken-ffmpeg");
         script(&broken, "exit 1");
         for (ffmpeg, ffprobe) in [
@@ -564,7 +564,7 @@ mod tests {
     }
 
     /// 一時ファイルの名前は、同じ作業フォルダの組が 2 つあっても重ならず、すでにあるファイル（ほかのプロセスの残りなど）は
-    /// 飛ばして、切り詰めも消しもしない。
+    /// スキップして、切り詰めも消しもしない。
     #[test]
     fn temp_files_never_collide() {
         let t = FakeTools::new("exit 1", "exit 1", "exit 1");

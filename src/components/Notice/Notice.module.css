@@ -28,7 +28,7 @@
   animation: notice-in var(--dur-base) var(--ease-out);
 }
 
-/* 「元に戻す」：知らせの右に、アクセントの文字のボタン（押せるようにここだけポインタを受ける） */
+/* 「元に戻す」：通知の右に、アクセントの文字のボタン（押せるようにここだけポインタを受ける） */
 .action {
   margin-left: var(--space-3);
   padding: 0;

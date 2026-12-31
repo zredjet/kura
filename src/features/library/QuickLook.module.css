@@ -15,7 +15,7 @@
   align-items: center;
   gap: var(--space-3);
   height: 52px;
-  /* 左は信号機の分をあける */
+  /* 左は信号機の部分をあける */
   padding: 0 var(--space-3) 0 calc(var(--space-6) * 4);
 }
 
@@ -116,7 +116,7 @@
   box-shadow: var(--shadow-media);
 }
 
-/* フォント・3D のサムネイル（フォントは字の形の mask、3D は透明の地に描いたもの）。影は付けず、枠に収める */
+/* フォント・3D のサムネイル（フォントは文字の形の mask、3D は透明の地に描いたもの）。影は付けず、枠に収める */
 .asset {
   width: min(100%, 720px);
   height: min(100%, 720px);
@@ -212,7 +212,7 @@
   height: min(360px, 60vh);
 }
 
-/* フォント・3D の種類の絵（クイックルックでは大きめに） */
+/* フォント・3D の種類の画像（クイックルックでは大きめに） */
 .stage .kindArt svg {
   max-width: 120px;
   max-height: 120px;

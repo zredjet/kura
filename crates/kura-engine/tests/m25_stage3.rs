@@ -1,7 +1,7 @@
 //! M25 段 3 受け入れテスト E88（docs/editing.md §17 E88・§25.4）：
 //! レイヤー効果 `layer.effects` v1（境界線 3 配置・ドロップシャドウ・外側光彩・内側光彩、
-//! 純整数 `Numeric::Exact`・Gustavson `edtaa3` サブピクセル EDT・専用純整数 1ch ぼかし核・
-//! `REGION = true`・`Preview::Scaled`・全 9 形式・`Dim::AtMost` 鎖・24MP 段 2 実測）。
+//! 純整数 `Numeric::Exact`・Gustavson `edtaa3` サブピクセル EDT・専用純整数 1ch ぼかしカーネル・
+//! `REGION = true`・`Preview::Scaled`・全 9 形式・`Dim::AtMost` チェーン・24MP 段 2 実測）。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -615,7 +615,7 @@ fn e88_4_opaque_rgb8_all_four_edges_and_all_nine_formats_and_zero_tile_safety() 
     );
 }
 
-/// E88-5: `Dim::AtMost` 鎖（`text.render → layer.effects`）の `SpaceMap::Unknown → Applied.space` 確定、
+/// E88-5: `Dim::AtMost` チェーン（`text.render → layer.effects`）の `SpaceMap::Unknown → Applied.space` 確定、
 /// `Limits` 上限検査、および全引数の範囲外拒否を検証する。
 #[test]
 fn e88_5_dim_at_most_chain_text_render_to_layer_effects_and_spacemap() {
@@ -891,7 +891,7 @@ fn e88_6_preview_scaled_preview_pad_and_blur_radii() {
         assert_eq!(pp2[i], want_pp);
     }
 
-    // 実際に段 0〜3 を plan_level + render_cached で描画しフォールバック 0・決定性を確認
+    // 実際にレベル 0〜3 を plan_level + render_cached で描画しフォールバック 0・決定性を確認
     let src = InputGen::Sprite {
         w: 320,
         h: 240,
@@ -1581,7 +1581,7 @@ fn e88_11_linear_alpha_gradient_20px_monotonic_no_hole_no_double_ring() {
             "20px 勾配 Center で中心帯 x={x} が欠けました: {px:?}"
         );
     }
-    // 帯より内側 x <= 35・外側 x = 45..=58 とも元画素と完全一致（二重輪郭・分離リングなし）
+    // バンドより内側 x <= 35・外側 x = 45..=58 とも元画素と完全一致（二重輪郭・分離リングなし）
     for x in 20..=35u32 {
         assert_eq!(
             pixel_rgba8(img_c, plc + x, gy_c),

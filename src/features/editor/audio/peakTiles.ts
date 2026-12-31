@@ -1,19 +1,19 @@
 /**
- * 音声エディタの波形の段のタイル（M13 の段 6。設計 §2.1・§2.4、Rust は `crates/kura-core/src/edit/editor/audio/peaks.rs`）。
+ * 音声エディタの波形のレベルのタイル（M13 の段 6。設計 §2.1・§2.4、Rust は `crates/kura-core/src/edit/editor/audio/peaks.rs`）。
  *
  * - タイルは `/edit/{session}/{peaks.rev}/peaks/{bin}/{tile}`（immutable。`src/ipc/media.ts` の `editPeaksUrl`）。並びは
  *   リトルエンディアンで `"kpt1"`・u16 チャンネル数・u16 0・u32 bin・u32 tile・u32 count（1〜1,024）・u32 0・u64 frames・
  *   count × チャンネル × [min i16, max i16]（ビンの順 → チャンネルの順）。共有のベクタ
- *   （`crates/kura-core/tests/vectors/edit/peaks_tile.json`）で Rust と照らす。
+ *   （`crates/kura-core/tests/vectors/edit/peaks_tile.json`）で Rust と照合する。
  * - 手元の表（`PeakTileCache`）は (bin, tile) → {rev, タイル}。結果の `peaks.changed` に掛かるタイルを捨て（`all` なら全部）、
- *   掛からないものは古い rev のまま使う（中身は同じ）。32 MiB を超えたら長く使っていないものから捨てる。
- * - 描く列ごと・チャンネルごとの [min, max] を手元のタイルから埋める（`fillPeakColumns`）。段の順に試し、タイルのない
- *   列は次の（粗い）段で埋める。
+ *   掛からないものは古い rev のまま使う（内容は同じ）。32 MiB を超えたら長く使っていないものから捨てる。
+ * - 描く列ごと・チャンネルごとの [min, max] を手元のタイルから埋める（`fillPeakColumns`）。レベルの順に試し、タイルのない
+ *   列は次の（粗い）レベルで埋める。
  */
 
 import type { EditSpansChangeDto } from '../../../ipc/edit';
 
-/** タイルの頭の長さ。 */
+/** タイルのヘッダの長さ。 */
 export const TILE_HEADER = 32;
 /** タイル 1 枚のビンの数（Rust の `TILE_BINS`）。 */
 export const TILE_BINS = 1_024;
@@ -25,7 +25,7 @@ const SAFE = BigInt(Number.MAX_SAFE_INTEGER);
 /** チャンネル数の上限（Web Audio が扱える数）。 */
 const MAX_CHANNELS = 32;
 
-/** 波形の段のタイル 1 枚。 */
+/** 波形のレベルのタイル 1 枚。 */
 export interface PeakTile {
   channels: number;
   /** 1 ビンのフレーム数。 */
@@ -33,7 +33,7 @@ export interface PeakTile {
   tile: number;
   /** ビンの数（1〜`TILE_BINS`）。 */
   count: number;
-  /** その段の出力の長さ（フレーム）。 */
+  /** そのレベルの出力の長さ（フレーム）。 */
   frames: number;
   /** ビンの順 → チャンネルの順 → [min, max]（16 ビットの格子）。 */
   data: Int16Array;
@@ -41,7 +41,7 @@ export interface PeakTile {
 
 /**
  * タイルを読む。外から来たバイト列として、magic・予約の 0・チャンネル数・ビンの数・長さがちょうど・min ≤ max・タイルが
- * 段の中にあることを確かめる。読めなければ null。
+ * レベルの中にあることを確認する。読めなければ null。
  */
 export function parseEditPeaksTile(buf: ArrayBuffer, maxBins = TILE_BINS): PeakTile | null {
   if (buf.byteLength < TILE_HEADER) return null;
@@ -59,7 +59,7 @@ export function parseEditPeaksTile(buf: ArrayBuffer, maxBins = TILE_BINS): PeakT
   const frames = Number(framesBig);
   const len = count * channels * 2;
   if (buf.byteLength !== TILE_HEADER + len * 2) return null;
-  // タイルが段の中にある：先頭のビンは段のビンの数より前、最後のタイルでなければ満杯
+  // タイルがレベルの中にある：先頭のビンはレベルのビンの数より前、最後のタイルでなければ満杯
   const levelBins = Math.ceil(frames / bin);
   const first = tile * maxBins;
   if (first >= levelBins || first + count > levelBins) return null;
@@ -80,13 +80,13 @@ export function tileFrames(bin: number, tileBins = TILE_BINS): number {
   return bin * tileBins;
 }
 
-/** 段のタイルの数。 */
+/** レベルのタイルの数。 */
 export function tileCount(frames: number, bin: number, tileBins = TILE_BINS): number {
   if (!(frames > 0) || !(bin > 0)) return 0;
   return Math.ceil(Math.ceil(frames / bin) / tileBins);
 }
 
-/** フレームの区間 `[start, end)` に掛かるタイルの番号の範囲 `[first, last)`（段の中に収める）。 */
+/** フレームの区間 `[start, end)` に掛かるタイルの番号の範囲 `[first, last)`（レベルの中に収める）。 */
 export function tileRange(
   start: number,
   end: number,
@@ -144,12 +144,12 @@ export class PeakTileCache {
     return e;
   }
 
-  /** 使った印を付けずに見る（描く前の確かめ）。 */
+  /** 使ったマークを付けずに見る（描く前の確認）。 */
   peek(bin: number, tile: number): PeakTile | undefined {
     return this.entries.get(PeakTileCache.key(bin, tile))?.tile;
   }
 
-  /** 置く（同じ鍵は替える）。上限を超えたら古いものから捨てる。 */
+  /** 置く（同じキーは替える）。上限を超えたら古いものから捨てる。 */
   put(bin: number, tile: number, rev: number, data: PeakTile): void {
     const k = PeakTileCache.key(bin, tile);
     const old = this.entries.get(k);
@@ -193,10 +193,10 @@ export class PeakTileCache {
 /** 列を埋める条件。 */
 export interface PeakColumnsInput {
   cache: PeakTileCache;
-  /** 試す段のビンのフレーム数（先に試すものから。ふつうは選んだ段と、それより粗い段）。 */
+  /** 試すレベルのビンのフレーム数（先に試すものから。ふつうは選んだレベルと、それより粗いレベル）。 */
   bins: readonly number[];
   channels: number;
-  /** 段の出力の長さ（フレーム）。 */
+  /** レベルの出力の長さ（フレーム）。 */
   frames: number;
   /** 描く区間（小数のフレーム）と列の数。 */
   start: number;
@@ -207,7 +207,7 @@ export interface PeakColumnsInput {
 
 /**
  * 列ごと・チャンネルごとの [min, max]（−1〜1）を `out`（列 → チャンネル → [min, max]。長さは列 × チャンネル × 2）に、
- * 埋めたかを `has`（列ごと。1 なら埋めた）に書く。段の外・区間の外の列は 0 で埋めたことにする。埋めた列の数を返す。
+ * 埋めたかを `has`（列ごと。1 なら埋めた）に書く。レベルの外・区間の外の列は 0 で埋めたことにする。埋めた列の数を返す。
  * 使い回す配列に書く（描くたびに作らない）。
  */
 export function fillPeakColumns(

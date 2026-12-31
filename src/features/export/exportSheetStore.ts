@@ -27,7 +27,7 @@ export const M9_PRESET: ExportPresetDto = {
   manifest: true,
 };
 
-/** 前回の書き出しの名前と形式を覚える鍵（表示の設定と同じ軽いもの。プロジェクトの既定は覚えない）。 */
+/** 前回の書き出しの名前と形式を保持するキー（表示の設定と同じ軽いもの。プロジェクトの既定は保持しない）。 */
 const LAST_KEY = 'kura.export.lastPreset';
 
 const STYLES = ['keep', 'snake', 'kebab', 'pascal', 'camel'];
@@ -43,7 +43,7 @@ function isTarget(v: unknown): v is FormatTargetDto {
   return v.type === 'to' && typeof v.format === 'string' && v.format !== '';
 }
 
-/** 覚えた値として読めるか（型の違う値で画面が落ちないように、項目ごとに確かめる）。 */
+/** 保持した値として読めるか（型の違う値で画面が落ちないように、項目ごとに確認する）。 */
 export function isPreset(v: unknown): v is ExportPresetDto {
   if (!isRecord(v) || !isRecord(v.name)) return false;
   const { template, style, ascii } = v.name;
@@ -70,11 +70,11 @@ export function lastPreset(): ExportPresetDto {
   }
 }
 
-/** 書き出しの名前と形式を覚える。 */
+/** 書き出しの名前と形式を保持する。 */
 export function rememberPreset(preset: ExportPresetDto): void {
   try {
     localStorage.setItem(LAST_KEY, JSON.stringify(preset));
   } catch {
-    // 覚えられなくても書き出しはできる
+    // 保持できなくても書き出しはできる
   }
 }

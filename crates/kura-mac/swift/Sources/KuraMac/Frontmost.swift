@@ -1,6 +1,6 @@
 import AppKit
 
-/// 前面のアプリのプロセス ID（なければ -1）。ログイン用の Chrome が前面かを確かめるのに使う。
+/// 前面のアプリのプロセス ID（なければ -1）。ログイン用の Chrome が前面かを確認するのに使う。
 @_cdecl("kura_frontmost_pid")
 public func kuraFrontmostPid() -> Int32 {
     NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1

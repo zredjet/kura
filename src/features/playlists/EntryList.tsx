@@ -33,7 +33,7 @@ const t = ja.playlist;
 /** 行のサムネイルの大きさ（PlaylistView.module.css の `.thumb`。市松模様は敷かない大きさ）。 */
 const ROW_THUMB = { w: 40, h: 40 };
 
-/** サムネイル（なければ種類の絵）。`box` は表示の大きさ（表紙のモザイクは大きい）。 */
+/** サムネイル（なければ種類の画像）。`box` は表示の大きさ（表紙のモザイクは大きい）。 */
 export function Thumb({
   item,
   className,
@@ -98,8 +98,8 @@ export function useListMargin(
 }
 
 /**
- * 手動プレイリストの中身（design.md §3.1）。ファイル単位は平らな行と「〇〇から」の見出し、
- * ユニット単位はエントリの行（▸ で中身）。選んでドラッグで並べ替え、⌫ で外す、↩・ダブルクリックでそこから再生。
+ * 手動プレイリストの内容（design.md §3.1）。ファイル単位は平らな行と「〇〇から」の見出し、
+ * ユニット単位はエントリの行（▸ で内容）。選んでドラッグで並べ替え、⌫ で外す、↩・ダブルクリックでそこから再生。
  */
 export function EntryList({
   playlist,

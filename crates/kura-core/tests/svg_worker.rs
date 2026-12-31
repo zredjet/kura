@@ -1,13 +1,13 @@
-//! SVG の働き手（決定 23）を本物の子プロセスで確かめる（Linux でも回る）。働き手はフォントなしの `kura-svg-worker`
-//! （このクレートの bin）と、止まる・落ちる・壊れた返事を書く偽の働き手（`/bin/sh`）。
+//! SVG のワーカー（決定 23）を本物の子プロセスで確認する（Linux でも回る）。ワーカーはフォントなしの `kura-svg-worker`
+//! （このクレートの bin）と、止まる・落ちる・壊れた応答を書くダミーのワーカー（`/bin/sh`）。
 //!
-//! - 成功の値・形・読み取りの記録・エラーが、プロセスの中の固定の段と同じ（パスでも読み口でも）。
-//! - 時間の上限で止める（木を作る段で止まる S3 の形・描く段で止まる S7 の形・何も返さない子）。
-//! - 見張りの中止で止める。子が落ちた・壊れた返事は `Decode`。大きすぎる入力は子を起こさずに断る。
-//! - 確保の上限（ADR-164 (4)）：見積もりを通ったまま確保が膨らむ形は、子が上限で断って `Decode`（メモリ）。大きな値と層は、
+//! - 成功の値・形・読み取りの記録・エラーが、プロセスの中の固定の段と同じ（パスでもリーダーでも）。
+//! - 時間の上限で止める（ツリーを作る段で止まる S3 の形・描く段で止まる S7 の形・何も返さない子）。
+//! - 監視の中止で止める。子が落ちた・壊れた応答は `Decode`。大きすぎる入力は子を起動せずに拒否する。
+//! - 確保の上限（ADR-164 (4)）：見積もりを通ったまま確保が膨らむ形は、子が上限で拒否して `Decode`（メモリ）。大きな値と層は、
 //!   描く前に上限を広げて読める（値はプロセスの中と同じ）。
-//! - 実行ファイルは起動のたびに求める。起動できない・求められない・別のビルド（ビルドの印・やり取りの版が違う）は、一時的な
-//!   誤り（`is_unavailable`。M11 の 3 回目の確認 W2）。
+//! - 実行ファイルは起動のたびに求める。起動できない・求められない・別のビルド（ビルド識別子・やり取りのバージョンが違う）は、一時的な
+//!   エラー（`is_unavailable`。M11 の 3 回目の確認 W2）。
 
 // テストの補助関数は #[test] の外にあるので、テストと同じく unwrap などを許す（clippy.toml の allow-*-in-tests が届かない）
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -40,8 +40,8 @@ fn set_with(cmd: WorkerCommand, deadlines: Deadlines) -> CodecSet {
     set
 }
 
-/// 値の一致を確かめるときの時間の上限（ビルドしたばかりの実行ファイルの最初の起動は、重い環境で 1 秒を超えることがあるので、
-/// 時間で止まらないように長くする。時間の上限は `slow_svgs_are_stopped_at_the_deadline` が確かめる）。
+/// 値の一致を確認するときの時間の上限（ビルドしたばかりの実行ファイルの最初の起動は、重い環境で 1 秒を超えることがあるので、
+/// 時間で止まらないように長くする。時間の上限は `slow_svgs_are_stopped_at_the_deadline` が確認する）。
 fn generous() -> Deadlines {
     short(120_000, 120_000)
 }
@@ -53,7 +53,7 @@ fn short(shape_ms: u64, decode_ms: u64) -> Deadlines {
     }
 }
 
-/// ふつうの形・読めない形・断る形（固定の段のファズの種と、確認のケースから）。
+/// ふつうの形・読めない形・拒否する形（固定の段のファズのシードと、確認のケースから）。
 const CASES: &[(&str, &[u8])] = &[
     (
         "rect",
@@ -84,7 +84,7 @@ const CASES: &[(&str, &[u8])] = &[
         "image",
         br#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="4" height="4"><image width="4" height="4" xlink:href="/etc/hosts"/></svg>"#,
     ),
-    // 見積もりで断る（Limit）・読めない（Decode）
+    // 見積もりで拒否する（Limit）・読めない（Decode）
     (
         "too-big",
         br#"<svg xmlns="http://www.w3.org/2000/svg" width="40000" height="4"/>"#,
@@ -94,7 +94,7 @@ const CASES: &[(&str, &[u8])] = &[
     ("svgz", b"\x1f\x8b\x08\x00"),
 ];
 
-/// 木を作る段で止まる形（確認の S3：同じ offset の stop の 2 乗。docs/editing.md §9.5・ADR-164 (4)。
+/// ツリーを作る段で止まる形（確認の S3：同じ offset の stop の 2 乗。docs/editing.md §9.5・ADR-164 (4)。
 /// S1 の太い線は依存の最適化が効くと確保の上限が時間の上限より先に発火するため、確保が少なく時間の上限に届く S3 を使う）。
 fn slow_shape_svg() -> String {
     let mut s = String::with_capacity(300_000 * 19 + 200);
@@ -121,8 +121,8 @@ fn slow_decode_svg() -> String {
     s
 }
 
-/// 木を作る段で、見積もりを通ったまま確保が膨らむ形（確認の S2 の小さい版）：stop の多いグラデーション（単位は
-/// objectBoundingBox）を塗った図形を use で並べると、usvg は図形ごとに stop を写して木に持つ（stop 1 個 12 バイト）。
+/// ツリーを作る段で、見積もりを通ったまま確保が膨らむ形（確認の S2 の小さいバージョン）：stop の多いグラデーション（単位は
+/// objectBoundingBox）を塗った図形を use で並べると、usvg は図形ごとに stop をコピーしてツリーに持つ（stop 1 個 12 バイト）。
 fn gradient_copies(stops: usize, uses: usize) -> String {
     let mut s = String::from(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><defs><linearGradient id="g">"#,
@@ -168,7 +168,7 @@ fn same_error(a: &EngineError, b: &EngineError, what: &str) {
     assert_eq!(a.to_string(), b.to_string(), "{what}");
 }
 
-/// 値・形・読み取りの記録・エラーが、プロセスの中の固定の段と同じ（パスで読む口・読み口・記録の識別子で読む口）。
+/// 値・形・読み取りの記録・エラーが、プロセスの中の固定の段と同じ（パスで読む API・リーダー・記録の識別子で読む API）。
 #[test]
 fn values_stamps_and_errors_match_the_in_process_decoder() {
     let dir = tempfile::tempdir().unwrap();
@@ -210,7 +210,7 @@ fn values_stamps_and_errors_match_the_in_process_decoder() {
         }
     }
     assert_eq!(ok, 5, "読めるケースの数");
-    // ないファイルは入出力のエラー（子を起こす前に）
+    // ないファイルは入出力のエラー（子を起動する前に）
     let missing = dir.path().join("missing.svg");
     match (
         local.decode_path(&missing, "svg", &opts, &limits, &NoMonitor),
@@ -219,7 +219,7 @@ fn values_stamps_and_errors_match_the_in_process_decoder() {
         (Err(EngineError::Io(a)), Err(EngineError::Io(b))) => assert_eq!(a.kind(), b.kind()),
         other => panic!("{other:?}"),
     }
-    // 識別子・段・再現の約束は差し替えても同じ（能力の表も）
+    // 識別子・段・再現の規約は差し替えても同じ（能力の表も）
     assert_eq!(local.capabilities(), remote.capabilities());
     let d = remote.decoder_by_id(svg::DEC_ID).unwrap();
     assert!(!d.reproducible());
@@ -234,7 +234,7 @@ fn values_stamps_and_errors_match_the_in_process_decoder() {
     );
 }
 
-/// 時間の上限：木を作る段で止まる形も、描く段で止まる形も、何も返さない子も、上限で止めて `Limit`（時間）にする。
+/// 時間の上限：ツリーを作る段で止まる形も、描く段で止まる形も、何も返さない子も、上限で止めて `Limit`（時間）にする。
 #[test]
 fn slow_svgs_are_stopped_at_the_deadline() {
     let dir = tempfile::tempdir().unwrap();
@@ -274,7 +274,7 @@ fn slow_svgs_are_stopped_at_the_deadline() {
         "S7 の値",
         t,
     );
-    // 形は答える（描く段だけが遅い）
+    // 形は応答する（描く段だけが遅い）
     assert!(warm.shape_path(&slow_decode, "svg", &opts, &limits).is_ok());
     let silent = set_with(sh("sleep 36.4159"), short(300, 300));
     let t = Instant::now();
@@ -293,9 +293,9 @@ fn slow_svgs_are_stopped_at_the_deadline() {
     )));
 }
 
-/// 確保の上限（ADR-164 (4)）：木を作る段で見積もりを通ったまま確保が膨らむ形（stop 2 万 × use 2,000 の写しで約 490 MB。
-/// 入力 0.9 MB・展開した要素 2.2 万なので、木の分の上限は 140 MB ほど）は、子が上限で断って落ち、親は `Decode`
-/// （[`svg_worker::MEMORY_LIMIT`]）にする（形も値も、パスでも読み口でも）。プロセスの中では見積もりを通る（断れない）。
+/// 確保の上限（ADR-164 (4)）：ツリーを作る段で見積もりを通ったまま確保が膨らむ形（stop 2 万 × use 2,000 のコピーで約 490 MB。
+/// 入力 0.9 MB・展開した要素 2.2 万なので、ツリーの使用量の上限は 140 MB ほど）は、子が上限で拒否して落ち、親は `Decode`
+/// （[`svg_worker::MEMORY_LIMIT`]）にする（形も値も、パスでもリーダーでも）。プロセスの中では見積もりを通る（拒否できない）。
 #[test]
 fn memory_hungry_svgs_are_refused_by_the_cap() {
     let dir = tempfile::tempdir().unwrap();
@@ -317,7 +317,7 @@ fn memory_hungry_svgs_are_refused_by_the_cap() {
                 .map(drop),
         ),
         (
-            "読み口の値",
+            "リーダーの値",
             set.decode(
                 &mut Cursor::new(body.as_bytes().to_vec()),
                 "svg",
@@ -336,7 +336,7 @@ fn memory_hungry_svgs_are_refused_by_the_cap() {
             other => panic!("{what}: {other:?}"),
         }
     }
-    // 上限で断るので、時間の上限を待たない
+    // 上限で拒否するので、時間の上限を待たない
     assert!(
         started.elapsed() < Duration::from_secs(60),
         "{:?}",
@@ -345,8 +345,8 @@ fn memory_hungry_svgs_are_refused_by_the_cap() {
 }
 
 /// 確保の上限は、値を読むとき描く前に、キャンバスの 3 枚（描く画像・乗算を戻した行・値）と一時の画像の見積もり（層）の分
-/// だけ広げる：木の分の上限（64 MiB ほど）を超える大きな値（2,500² で 1 枚 25 MB）と層も読め、値はプロセスの中と同じ。
-/// use の展開の多い形（図形 100 個のアイコン × 1,600：入力 0.06 MB・要素 16 万で、木は 120 MB ほど）も、展開した要素の数の分
+/// だけ広げる：ツリーの使用量の上限（64 MiB ほど）を超える大きな値（2,500² で 1 枚 25 MB）と層も読め、値はプロセスの中と同じ。
+/// use の展開の多い形（図形 100 個のアイコン × 1,600：入力 0.06 MB・要素 16 万で、ツリーは 120 MB ほど）も、展開した要素の数の分
 /// だけ広げて読める。
 #[test]
 fn large_values_and_layers_fit_under_the_cap() {
@@ -396,7 +396,7 @@ fn large_values_and_layers_fit_under_the_cap() {
     }
 }
 
-/// 中止の旗を、時刻が来たら立てる見張り。
+/// 中止のフラグを、時刻が来たら立てる監視。
 struct CancelAt {
     started: Instant,
     after: Duration,
@@ -413,7 +413,7 @@ impl Monitor for CancelAt {
     }
 }
 
-/// 見張りの中止で子を止める（形を読む口も、値を読む口も）。
+/// 監視の中止で子を止める（形を読む API も、値を読む API も）。
 #[test]
 fn cancel_stops_the_child() {
     let dir = tempfile::tempdir().unwrap();
@@ -443,7 +443,7 @@ fn cancel_stops_the_child() {
     assert!(mon.started.elapsed() < Duration::from_secs(2));
 }
 
-/// 子が落ちた・何も書かずに終わった・壊れた返事は `Decode`（プロセスは落ちない）。
+/// 子が落ちた・何も書かずに終わった・壊れた応答は `Decode`（プロセスは落ちない）。
 #[test]
 fn crashed_or_broken_workers_are_decode_errors() {
     let dir = tempfile::tempdir().unwrap();
@@ -466,7 +466,7 @@ fn crashed_or_broken_workers_are_decode_errors() {
         }
     };
     decode_error(sh("cat >/dev/null; kill -SEGV $$"), "異常終了");
-    // 確保を断られて落ちた（Rust の確保の失敗の言葉で abort）は、確保の上限の `Decode`
+    // 確保を拒否されて落ちた（Rust の確保の失敗の言葉で abort）は、確保の上限の `Decode`
     decode_error(
         sh("cat >/dev/null; echo 'memory allocation of 1048576 bytes failed' >&2; kill -ABRT $$"),
         svg_worker::MEMORY_LIMIT,
@@ -476,8 +476,8 @@ fn crashed_or_broken_workers_are_decode_errors() {
     decode_error(sh("cat >/dev/null"), "壊れ");
 }
 
-/// 起動できない・実行ファイルが分からない・別のビルド（ビルドの印・やり取りの版・返事の印が違う）は、アイテムのせいでは
-/// ない一時的な誤り（`is_unavailable`。`Decode` にしない。M11 の 3 回目の確認 W2）。
+/// 起動できない・実行ファイルが分からない・別のビルド（ビルド識別子・やり取りのバージョン・応答のマジックナンバーが違う）は、アイテムのせいでは
+/// ない一時的なエラー（`is_unavailable`。`Decode` にしない。M11 の 3 回目の確認 W2）。
 #[test]
 fn missing_or_foreign_workers_are_unavailable() {
     let dir = tempfile::tempdir().unwrap();
@@ -524,29 +524,29 @@ fn missing_or_foreign_workers_are_unavailable() {
         ),
         "実行ファイルが分かりません: 消えました",
     );
-    // 前の版のやり取りで答える（置き換えた前のビルド）・働き手でないもの
+    // 前のバージョンのやり取りで応答する（置き換えた前のビルド）・ワーカーでないもの
     unavailable(
         &set_with(
             sh(r"cat >/dev/null; printf 'KURASVG<\001\000\000\000\000\000\000\000'"),
             generous,
         ),
-        "版が違います",
+        "バージョンが違います",
     );
     unavailable(
         &set_with(
             sh("cat >/dev/null; printf 'not a kura svg worker'"),
             generous,
         ),
-        "働き手の返事ではありません",
+        "ワーカーの応答ではありません",
     );
-    // 本物の働き手でも、親とビルドの印（ここではフォントの有無）が違えば、子が断り、親も返事の印で断る
+    // 本物のワーカーでも、親とビルド識別子（ここではフォントの有無）が違えば、子が拒否し、親も応答のマジックナンバーで拒否する
     let mut set = CodecSet::pinned();
     let fonts = PinnedOptions {
         svg_fonts: Some(SvgFonts::new(Vec::new(), GenericFamilies::default())),
     };
     svg_worker::install_with(&mut set, &fonts, worker(), generous).unwrap();
     unavailable(&set, "別のビルドです（fonts");
-    // 印は設定とビルドで決まる（同じ設定なら同じ、フォントの有無で違う）
+    // フラグは設定とビルドで決まる（同じ設定なら同じ、フォントの有無で違う）
     assert_eq!(
         svg_worker::build_stamp(&PinnedOptions::default()),
         svg_worker::build_stamp(&PinnedOptions::default())
@@ -559,7 +559,7 @@ fn missing_or_foreign_workers_are_unavailable() {
 }
 
 /// 実行ファイルは起動のたびに求める（動いているアプリを移す・改名すると、次の起動から新しい場所を使う。M11 の 3 回目の確認
-/// W2）。求める口は、子を起動するたびに 1 回ずつ呼ばれる（`decode_path` は形と値で 2 回、`shape_path` は 1 回）。
+/// W2）。求める API は、子を起動するたびに 1 回ずつ呼ばれる（`decode_path` は形と値で 2 回、`shape_path` は 1 回）。
 #[test]
 fn the_worker_executable_is_resolved_for_every_spawn() {
     let dir = tempfile::tempdir().unwrap();
@@ -593,7 +593,7 @@ fn the_worker_executable_is_resolved_for_every_spawn() {
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert!(set.shape_path(&path, "svg", &opts, &limits).is_ok());
     assert_eq!(calls.load(Ordering::SeqCst), 3);
-    // 動いているあいだにフォルダを改名した：求める口が新しい場所を返せば、そのまま読める
+    // 動いているあいだにフォルダを改名した：求める API が新しい場所を返せば、そのまま読める
     let b = dir.path().join("b");
     std::fs::rename(&a, &b).unwrap();
     *current.lock().unwrap() = b.join("w");
@@ -603,7 +603,7 @@ fn the_worker_executable_is_resolved_for_every_spawn() {
         want
     );
     assert_eq!(calls.load(Ordering::SeqCst), 5);
-    // 求める口が古い場所のままなら、起動できない一時的な誤り（失敗にしない）
+    // 求める API が古い場所のままなら、起動できない一時的なエラー（失敗にしない）
     *current.lock().unwrap() = a.join("w");
     let err = set
         .decode_path(&path, "svg", &opts, &limits, &NoMonitor)
@@ -612,7 +612,7 @@ fn the_worker_executable_is_resolved_for_every_spawn() {
     assert_eq!(calls.load(Ordering::SeqCst), 6);
 }
 
-/// 入力の大きさの上限（16 MiB）は親が先に断る（子を起こさない：起こすと失敗で終わる偽の働き手でも `Limit`）。
+/// 入力の大きさの上限（16 MiB）は親が先に拒否する（子を起動しない：起こすと失敗で終わるダミーのワーカーでも `Limit`）。
 #[test]
 fn oversized_input_is_refused_before_starting_a_child() {
     let dir = tempfile::tempdir().unwrap();
@@ -670,7 +670,7 @@ fn concurrent_calls_each_use_their_own_child() {
     });
 }
 
-/// 親が先にいなくなっても（アプリが落ちた・終わった）、子は頼みの時間の上限のあと少しで自分で終わる（止まる SVG を読み
+/// 親が先にいなくなっても（アプリが落ちた・終わった）、子は要求の時間の上限のあと少しで自分で終わる（止まる SVG を読み
 /// 続けて、CPU とメモリを使い続ける子を残さない）。
 #[test]
 fn an_orphaned_worker_exits_on_its_own() {

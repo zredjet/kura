@@ -1,15 +1,15 @@
 //! 結び付け（docs/editing.md §4.3。M14 段 1）：レシピの見本の値を、アイテムの値（素材の設定・秒）で上書きして、
 //! 具体的な値だけの文書にする。
 //!
-//! - `Engine::instantiate(base, recipe, 入力の形, Facts)`：レシピを確かめ（`check_recipe`）、頭の文書に継ぎ足し
+//! - `Engine::instantiate(base, recipe, 入力の形, Facts)`：レシピを確認（`check_recipe`）、先頭の文書に末尾に連結し
 //!   （`doc::compose`）、結び付けのあるノードを文書の順に 1 つずつ、そのノードの入力の形（前の部分の文書を compile した
-//!   推論）から値を作って引数を上書きし、そのノードまでを compile して確かめる。返すのは継いだ文書と、読んだ値の記録。
-//! - 素材の設定（格子・ピボット・ループ）は頭（今のファイル）の座標・フレームで書かれているので、頭の出力からそのノードの
-//!   入力 0 までのレシピのノードの写し方（格子・ピボットは `SpaceMap`、ループは `TimeMap`）がすべて恒等でなければ断る
+//!   推論）から値を作って引数を上書きし、そのノードまでを compile して確認する。返すのは継いだ文書と、読んだ値の記録。
+//! - 素材の設定（格子・ピボット・ループ）は先頭（今のファイル）の座標・フレームで書かれているので、先頭の出力からそのノードの
+//!   入力 0 までのレシピのノードのコピー方法（格子・ピボットは `SpaceMap`、ループは `TimeMap`）がすべて恒等でなければ拒否する
 //!   （`Moved`）。外したノードは恒等。コマの時間と秒は座標を持たないので見ない（秒はノードの入力のレートと長さで直す）。
 //! - 純粋：同じ（base・レシピ・入力の形・`Facts`）から同じ文書と同じ記録。乱数・時刻・環境を読まず、並びは文書の順と
-//!   結び付けの並び。浮動小数はピボットの `f64::floor` だけ（IEEE で一意）、秒の直しは整数（i128）。種は変えない。
-//! - 版の文書には具体的な値だけが残る。作り直しは文書だけから描き、結び付けを解き直さない。
+//!   結び付けの並び。浮動小数はピボットの `f64::floor` だけ（IEEE で一意）、秒の修正は整数（i128）。シードは変えない。
+//! - バージョンの文書には具体的な値だけが残る。作り直しは文書だけから描き、結び付けを解き直さない。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,7 +32,7 @@ use crate::ops::util::GridParam;
 use crate::render::Engine;
 use crate::shape::Shape;
 
-/// アイテムの素材の設定（kura-core が `asset_settings` から読んで渡す。ない欄・壊れた欄は None）。頭（今のファイル）の
+/// アイテムの素材の設定（kura-core が `asset_settings` から読んで渡す。ない欄・壊れた欄は None）。先頭（今のファイル）の
 /// 座標・フレーム。大きさ・レート・長さは入れない（結び付けたノードの入力の形から取る）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -60,7 +60,7 @@ pub struct PivotFact {
 }
 
 impl Facts {
-    /// `kura-facts-v1` のダイジェスト（読んでから書くまでに設定が変わったかを照らす。段 4）。ピボットが有限でなければ `Invalid`。
+    /// `kura-facts-v1` のダイジェスト（読んでから書くまでに設定が変わったかを照合する。段 4）。ピボットが有限でなければ `Invalid`。
     pub fn digest(&self) -> Result<Digest, EngineError> {
         if let Some(p) = self.pivot
             && !(p.x.is_finite() && p.y.is_finite())
@@ -74,12 +74,12 @@ impl Facts {
     }
 }
 
-/// 出どころの記録 1 つ（kura-core が版の記録に残す。作り直しには使わない）。
+/// 出どころの記録 1 つ（kura-core がバージョンの記録に残す。作り直しには使わない）。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BoundValue {
-    /// 継いだ文書のノード（版の文書の ID）。
+    /// 継いだ文書のノード（バージョンの文書の ID）。
     pub node: NodeId,
     pub op: String,
     pub v: u16,
@@ -101,7 +101,7 @@ pub fn bound_json(list: &[BoundValue]) -> Result<Vec<u8>, EngineError> {
     canonical_within(&list, MAX_BINDINGS_BYTES)
 }
 
-/// レシピを当てた文書と、読んだ値の記録。
+/// レシピを適用した文書と、読んだ値の記録。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Instance {
     /// 継いで結び付けた文書（具体的な値だけ）。
@@ -109,14 +109,14 @@ pub struct Instance {
     pub bound: Vec<BoundValue>,
 }
 
-/// 結び付けの誤り。`node` はレシピの文書の ID（画面はレシピのノードとして出す）。指摘（`Issues`）のノードは継いだ文書の ID。
+/// 結び付けのエラー。`node` はレシピの文書の ID（画面はレシピのノードとして出す）。指摘（`Issues`）のノードは継いだ文書の ID。
 #[derive(Debug, thiserror::Error)]
 pub enum BindError {
-    /// N → 1 のレシピは 1 件ずつ当てられない。
-    #[error("N → 1 のレシピは 1 件ずつ当てられません")]
+    /// N → 1 のレシピは 1 件ずつ適用できない。
+    #[error("N → 1 のレシピは 1 件ずつ適用できません")]
     Kind,
-    /// `check_recipe`・`compose` が断った（規則の版・大きすぎる・形）。
-    #[error("レシピを当てられません: {0}")]
+    /// `check_recipe`・`compose` が拒否した（規則のバージョン・大きすぎる・形）。
+    #[error("レシピを適用できません: {0}")]
     Recipe(EngineError),
     /// 素材の設定に値がない。
     #[error("ノード {} の {param} に使う素材の設定（{key:?}）がありません", node.0)]
@@ -125,20 +125,20 @@ pub enum BindError {
         param: String,
         key: SettingKey,
     },
-    /// 前の操作（`by`）で座標・時刻が変わるので、頭の座標の素材の設定を使えない。
+    /// 前の操作（`by`）で座標・時刻が変わるので、先頭の座標の素材の設定を使えない。
     #[error("ノード {} の {param} の前で、ノード {} が座標・時刻を変えます", node.0, by.0)]
     Moved {
         node: NodeId,
         param: String,
         by: NodeId,
     },
-    /// 入力の長さが決まらないので、終わりからの秒を直せない。
-    #[error("ノード {} の {param}：入力の長さが決まらないので、終わりからの秒を直せません", node.0)]
+    /// 入力の長さが決まらないので、終わりからの秒を修正できない。
+    #[error("ノード {} の {param}：入力の長さが決まらないので、終わりからの秒を修正できません", node.0)]
     NoLength { node: NodeId, param: String },
-    /// 秒を音声でない入力に当てた。
+    /// 秒を音声でない入力に適用した。
     #[error("ノード {} の {param}：入力が音声でないので、秒を使えません", node.0)]
     NotAudio { node: NodeId, param: String },
-    /// 直した値が引数の範囲・操作の検証を通らない。
+    /// 修正した値が引数の範囲・操作の検証を通らない。
     #[error("ノード {} の {param}：{issues}", node.0)]
     OutOfRange {
         node: NodeId,
@@ -146,7 +146,7 @@ pub enum BindError {
         issues: Issues,
     },
     /// 結び付けたノードより前が、このアイテムで推論できない。
-    #[error("結び付けたノードより前を、このアイテムに当てられません: {0}")]
+    #[error("結び付けたノードより前を、このアイテムに適用できません: {0}")]
     Invalid(Issues),
 }
 
@@ -164,7 +164,7 @@ fn fits(kind: BindKind, spec: &ParamSpec) -> bool {
     }
 }
 
-/// 結び付け 1 つを登録表で確かめる（ノードの版の実装の記述にあり、出どころの種類が `binds` にあり、表の組に合う）。
+/// 結び付け 1 つを登録表で確認する（ノードのバージョンの実装の記述にあり、出どころの種類が `binds` にあり、表の組に合う）。
 /// ないノード・外したノード・重なりは `Recipe::shape_issues` が見る。
 pub(super) fn check_binding(reg: &Registry, graph: &Graph, b: &Binding, issues: &mut Issues) {
     let Some(node) = graph.nodes.iter().find(|n| n.id == b.node) else {
@@ -172,12 +172,12 @@ pub(super) fn check_binding(reg: &Registry, graph: &Graph, b: &Binding, issues: 
     };
     let at =
         |code: IssueCode, msg: String| Issue::error(code, msg).at(b.node).param(b.param.clone());
-    // 直に実装のある版だけ（実装のない古い版は、引数の形が今の記述と違いうる）
+    // 直に実装のあるバージョンだけ（実装のない古いバージョンは、引数の形が今の記述と違いうる）
     let Some(imp) = reg.get(&node.op, node.v) else {
         if reg.status(&node.op, node.v).is_ok() {
             issues.push(at(
                 IssueCode::BadParams,
-                "古い版の操作には結び付けを置けません。見本で開いて更新してください".into(),
+                "古いバージョンの操作には結び付けを置けません。見本で開いて更新してください".into(),
             ));
         }
         return;
@@ -338,7 +338,7 @@ pub enum MaterializedPreStep {
 }
 
 impl Engine {
-    /// レシピをアイテムに当てる（継ぎ足しと結び付け。モジュールの冒頭）。`inputs` は `base` の入力の形（kura-core が頭の
+    /// レシピをアイテムに適用する（末尾に連結しと結び付け。モジュールの冒頭）。`inputs` は `base` の入力の形（kura-core が先頭の
     /// 入力のヘッダから渡すもの）。結び付けのないレシピでは `compose` と同じ文書を返す（compile しない）。
     /// `ml_inputs` や `pre_steps` を持つレシピは [`Engine::instantiate_with_inputs`] を使う。
     pub fn instantiate(
@@ -359,7 +359,7 @@ impl Engine {
         self.instantiate_with_inputs(base, recipe, inputs, facts, &[], &[])
     }
 
-    /// 実体化済みの記号 ML 入力・事前解析結果とともにレシピを `base` の末尾へ継ぎ足し、結び付けを解決する（M32a）。
+    /// 実体化済みの記号 ML 入力・事前解析結果とともにレシピを `base` の末尾へ連結し、結び付けを解決する（M32a）。
     pub fn instantiate_with_inputs(
         &self,
         base: &Graph,
@@ -382,7 +382,7 @@ impl Engine {
             .map_err(|e| unshift_bind_error(e, trim_offset))
     }
 
-    /// レシピを `base` の背骨単位添字 `at`（`0..=backbone.len()`）へ差し込み、結び付けを解決する（M21 段 3）。
+    /// レシピを `base` のメインチェーン単位添字 `at`（`0..=backbone.len()`）へ差し込み、結び付けを解決する（M21 段 3）。
     ///
     /// - `doc::compose_at` で途中挿入・DFS 再整列したあとの文書からシフト後 `NodeId` で結び付け先を引く。
     /// - `Moved` 検査は挿入レシピ内（`base.next_id` 以降）のみを対象とし、`base` の `0..at` 側の空間・時刻変化は
@@ -408,7 +408,7 @@ impl Engine {
         self.instantiate_at_with_inputs(base, recipe, at, output, inputs, facts, &[], &[])
     }
 
-    /// 実体化済みの記号 ML 入力・事前解析結果とともにレシピを `base` の背骨添字 `at` へ差し込む（M32a）。
+    /// 実体化済みの記号 ML 入力・事前解析結果とともにレシピを `base` のメインチェーン添字 `at` へ差し込む（M32a）。
     #[allow(clippy::too_many_arguments)]
     pub fn instantiate_at_with_inputs(
         &self,
@@ -483,7 +483,7 @@ impl Engine {
         Ok(())
     }
 
-    /// 継ぎ足し済みの文書 `g` に含まれるレシピノード（`offset` だけ ID をずらしたもの）の結び付けを解決する。
+    /// 末尾に連結し済みの文書 `g` に含まれるレシピノード（`offset` だけ ID をずらしたもの）の結び付けを解決する。
     fn resolve_bindings(
         &self,
         mut g: Graph,
@@ -566,7 +566,7 @@ impl Engine {
                     value,
                 });
             }
-            // 4：そのノードまでを確かめる（引数の範囲・操作の検証）
+            // 4：そのノードまでを確認する（引数の範囲・操作の検証）
             if let Err(issues) = self.compile(&prefix_for(&g, PortRef::Node { id }), inputs) {
                 let param = issues
                     .0
@@ -663,7 +663,7 @@ impl Engine {
                 };
                 let read = serde_json::json!({ "rate": rate, "frames": frames.exact() });
                 let at = crate::geom::div_round_half_even(i128::from(ms) * i128::from(rate), 1000)
-                    .ok_or_else(|| out_of_range("秒をフレームに直せません"))?;
+                    .ok_or_else(|| out_of_range("秒をフレームに変換できません"))?;
                 let f = match anchor {
                     TimeAnchor::Start => at,
                     TimeAnchor::End => {
@@ -686,7 +686,7 @@ impl Engine {
     }
 }
 
-/// 頭の出力からノードの入力 0 までのレシピのノード（ID が `offset` 以上）の写し方が恒等か（格子・ピボットは `SpaceMap`、
+/// 先頭の出力からノードの入力 0 までのレシピのノード（ID が `offset` 以上）のコピー方法が恒等か（格子・ピボットは `SpaceMap`、
 /// ループは `TimeMap`）。違えば、最初に動かしたノード（文書の順で最も前のもの）の `Moved`。
 fn moved(
     b: &Binding,
@@ -697,7 +697,7 @@ fn moved(
     offset: u32,
     time: bool,
 ) -> Result<(), BindError> {
-    // 1：入力 0 の鎖（ID で引く表を 1 度作る。1 歩ごとに文書を線形に探すと、大きなレシピで結び付けごとに 2 乗になる）
+    // 1：入力 0 のチェーン（ID で引く表を 1 度作る。1 歩ごとに文書を線形に探すと、大きなレシピで結び付けごとに 2 乗になる）
     let index: BTreeMap<NodeId, &crate::doc::Node> = g.nodes.iter().map(|n| (n.id, n)).collect();
     let mut chain = Vec::new();
     let mut at = input0;
@@ -713,7 +713,7 @@ fn moved(
             None => break,
         }
     }
-    // 2：鎖のノードの写し方（計画を 1 度だけ走査する）。計画にないノードで止める。
+    // 2：チェーンのノードのコピー方法（計画を 1 度だけ走査する）。計画にないノードで止める。
     //    0 入力ノード（image.blank 等）は元の入力座標・時刻との対応を断つため非恒等として扱う。
     let ids: BTreeSet<NodeId> = chain.iter().copied().collect();
     let maps = before.nodes_maps(&ids);

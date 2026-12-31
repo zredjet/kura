@@ -48,14 +48,14 @@ import {
   useImageStore,
 } from './state';
 
-/** 描く色を使えるか：パレットの画像は、この画像でスポイトで拾った番号の色だけで描く（なければ拾うよう知らせる）。 */
+/** 描く色を使えるか：パレットの画像は、この画像でスポイトで取得した番号の色だけで描く（なければ取得するよう通知する）。 */
 function paletteColorReady(): boolean {
   if (!indexedNow() || useToolStore.getState().color.index !== null) return true;
   notify(t.indexedPick);
   return false;
 }
 
-/** 筆の条件（道具・筆・色・フレーム）。描けなければ null。 */
+/** ブラシの条件（ツール・ブラシ・色・フレーム）。描けなければ null。 */
 function strokeSpec(
   img: ImageRuntime,
   tool: 'pen' | 'eraser',
@@ -78,7 +78,7 @@ function strokeSpec(
   };
 }
 
-/** 筆を描き始める（⇧ なら、最後に描いた筆の終わりからの直線）。 */
+/** ブラシを描き始める（⇧ なら、最後に描いたブラシの終わりからの直線）。 */
 export function strokeStart(p: Point, shift: boolean): boolean {
   const img = opened();
   if (!img || useImageStore.getState().mlBusy !== null) return false;
@@ -122,7 +122,7 @@ export function strokeMove(points: readonly Point[]): void {
   live()?.controller.extendStroke(points);
 }
 
-/** 描き終えて送る（1 手。レイヤー文書では選択中レイヤー／背景へルーティングする）。 */
+/** 描き終えて送る（1 操作。レイヤー文書では選択中レイヤー／背景へルーティングする）。 */
 export function strokeEnd(): void {
   const img = live();
   if (!img) return;
@@ -190,7 +190,7 @@ export function strokeEnd(): void {
 }
 
 /**
- * 柔らかい筆・柔らかい消しゴムを描き始める（M23 段 5。`fixedPt` は `1/256 px` 固定小数点）。
+ * 柔らかいブラシ・柔らかい消しゴムを描き始める（M23 段 5。`fixedPt` は `1/256 px` 固定小数点）。
  * - `PulledStringStabilizer`（0..=100px）＋共有整数カーネルで 60fps 仮描画する。
  * - `pointerup`（`strokeEnd`）で `PaintAction::SoftStroke` を `EditPaintTargetDto` へ確定する。
  */
@@ -255,12 +255,12 @@ export function softStrokeStart(fixedPt: Point, shift: boolean): boolean {
   return true;
 }
 
-/** 柔らかい筆・柔らかい消しゴムに `1/256 px` 座標列を足す。 */
+/** 柔らかいブラシ・柔らかい消しゴムに `1/256 px` 座標列を足す。 */
 export function softStrokeMove(fixedPoints: readonly Point[]): void {
   live()?.controller.extendSoftStroke(fixedPoints);
 }
 
-/** 描いている筆（ハード／柔らかい／修復マスク）をやめる（esc・pointercancel。送らない）。やめたら true。 */
+/** 描いているブラシ（ハード／柔らかい／修復マスク）をやめる（esc・pointercancel。送らない）。やめたら true。 */
 export function strokeCancel(): boolean {
   const img = live();
   const wasHeal = img?.controller.drawingHeal ?? false;
@@ -652,7 +652,7 @@ export function handleRetouchError(
   }
 }
 
-/** 修正ブラシ 5 種（7 UI 道具）のストリーミングドラッグを開始し、初回チャンク（`skipFirst: false`）を送る。 */
+/** 修正ブラシ 5 種（7 UI ツール）のストリーミングドラッグを開始し、初回チャンク（`skipFirst: false`）を送る。 */
 export function retouchStreamStart(tool: StreamingRetouchTool, fixedPt: Point): boolean {
   const img = opened();
   if (!img || useImageStore.getState().mlBusy !== null) return false;
@@ -773,7 +773,7 @@ export function retouchStreamStart(tool: StreamingRetouchTool, fixedPt: Point): 
   return img.activeRetouch?.gen === gen;
 }
 
-/** ストリーミング修正ドラッグ中の `1/256 px` 座標列をバッファへ積み、待機中でなければ即 1 チャンクへ合流送信する。 */
+/** ストリーミング修正ドラッグ中の `1/256 px` 座標列をバッファへ投入、待機中でなければ即 1 チャンクへ合流送信する。 */
 export function retouchStreamMove(fixedPoints: readonly Point[]): void {
   const img = live();
   const stream = img?.activeRetouch;
@@ -788,10 +788,10 @@ export function retouchStreamMove(fixedPoints: readonly Point[]): void {
 }
 
 /**
- * ストリーミング修正ドラッグを終了して 1 手確定する（`pointerup`）。
+ * ストリーミング修正ドラッグを終了して 1 操作確定する（`pointerup`）。
  * - 先行チャンクが飛行中なら `finishing = true` で保持し、先行チャンク正常 `settle` 後にのみ `[tail?, commitPreview(step)]` を送出する（C1-1）。
  * - 先行チャンク完了済みなら即座に `[tail?, commitPreview(step)]` を送出する。
- * - まだ 1 チャンクも送っていなければ単一 `paint` 1 手として確定する（`finishingRetouch` 待機中なら完了直後へ遅延積載）。
+ * - まだ 1 チャンクも送っていなければ単一 `paint` 1 操作として確定する（`finishingRetouch` 待機中なら完了直後へ遅延積載）。
  */
 export function retouchStreamEnd(): void {
   const img = live();

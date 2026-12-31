@@ -20,7 +20,7 @@ vi.mock('../editorStore', async (importOriginal) => ({
   sendParams: vi.fn(() => 1),
 }));
 
-/** 圧縮量の段の受け手（店の `subscribeDynamics`。段が届いた・替わったことをテストから知らせる）。 */
+/** 圧縮量のレベルの受け手（店の `subscribeDynamics`。段が届いた・替わったことをテストから通知する）。 */
 const dynListeners = vi.hoisted(() => new Set<() => void>());
 
 vi.mock('./audioStore', async (importOriginal) => ({
@@ -83,7 +83,7 @@ function tick() {
 }
 
 describe('ダイナミクスの見出し（M18 段 5）', () => {
-  it('見出しの置き場：コンプレッサーはスタイルの下、リミッターは欄の前。ほかの操作では出さない', () => {
+  it('見出しのストア：コンプレッサーはスタイルの下、リミッターは欄の前。ほかの操作では出さない', () => {
     expect(dynamicsHeaderAfter('audio.compress')).toBe('style');
     expect(dynamicsHeaderAfter('audio.limit')).toBeNull();
     setDoc('audio.gain', { db: 0 });
@@ -147,7 +147,7 @@ describe('ダイナミクスの見出し（M18 段 5）', () => {
     // 右の端を 3 dB 右へ：幅は 2 × 3 dB 広がる
     expect(sendParam).toHaveBeenLastCalledWith(5, 'kneeDb', { kind: 'drag', value: 12 });
     fireEvent.pointerUp(curve, { pointerId: 3 });
-    // 押しただけ（動かさない）なら手を送らない
+    // 押しただけ（動かさない）なら編集操作を送らない
     vi.mocked(sendParam).mockClear();
     fireEvent.pointerDown(hi, { button: 0, pointerId: 4, clientX: k0, clientY: 60 });
     fireEvent.pointerUp(curve, { pointerId: 4 });
@@ -186,7 +186,7 @@ describe('ダイナミクスの見出し（M18 段 5）', () => {
     fireEvent.pointerUp(curve, { pointerId: 1 });
   });
 
-  it('リミッター：点を左右で入力の利得、上下で上限（2 つの引数を 1 つの手で）', () => {
+  it('リミッター：点を左右で入力の利得、上下で上限（2 つの引数を 1 つの編集操作で）', () => {
     setDoc('audio.limit', { ceilingDb: -1, inputGainDb: 0 });
     const { container } = render(<DynamicsHeader node={5} op="audio.limit" />);
     const curve = screen.getByRole('img', { name: d.curveLimit('−1.0', '0.0') });
@@ -222,7 +222,7 @@ describe('ダイナミクスの見出し（M18 段 5）', () => {
     expect(point.getAttribute('visibility')).toBe('visible');
     // 静的な曲線の上：−6 dB の入力は −18 + 12/4 = −15 dB
     expect(Number(point.getAttribute('cy'))).toBeCloseTo(SIZE - px(-15), 1);
-    // 頼むノードが違えば読まない（頼むノードが替わると段の知らせが来る）
+    // 要求するノードが違えば読まない（要求するノードが替わると段の通知が来る）
     vi.mocked(audioController).mockReturnValue({ dyn: { ...dyn, target: 7 } } as never);
     dynChanged();
     tick();
@@ -247,7 +247,7 @@ describe('ダイナミクスの見出し（M18 段 5）', () => {
     const meters = screen.getByRole('group', { name: d.meters });
     tick();
     expect(meters).toHaveAccessibleName(d.meterLabel('−6.0', '−9.0', '0.0'));
-    // 止まっていて何も替わらなければ、次の描く時刻を頼まない
+    // 止まっていて何も替わらなければ、次の描く時刻を要求しない
     expect(frames).toHaveLength(0);
     act(() => useAudioStore.setState({ cursor: 3 }));
     expect(frames).toHaveLength(1);

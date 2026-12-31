@@ -7,9 +7,9 @@
 //!   `fill` の意味も canvas と同じ（null は透明で、アルファのない形式はアルファ付きになる。余白が 0 でも）。
 //! - 持ち上げはキャンバスいっぱいのフレームの列だけ。格子・ピボット・スライスは平行移動で写る（左・上を削ってはみ出たものは
 //!   警告して落ちる）。
-//! - 大きさの決まらない入力（`AtMost`）は、上限の長さで求めた大きさを上限（`max_dim` で切る）にして推論し、写し方は実行で
-//!   決める。実際の大きさで 0 以下・上限を超えるなら、実行で断る。
-//! - ドット絵の倍率にそろえる指定は持たない（拡大済みの絵に 1px 足すと格子がずれる。要るなら先に最近傍で縮める）。
+//! - 大きさの決まらない入力（`AtMost`）は、上限の長さで求めた大きさを上限（`max_dim` で切る）にして推論し、コピー方法は実行で
+//!   決める。実際の大きさで 0 以下・上限を超えるなら、実行で拒否する。
+//! - ドット絵の倍率にそろえる指定は持たない（拡大済みの画像に 1px 足すと格子がずれる。要るなら先に最近傍で縮める）。
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -84,8 +84,8 @@ fn check_params(p: &PadParams) -> Result<(), Issues> {
     check_margin("left", p.left)
 }
 
-/// 1 つの軸：長さ `len` の前（左・上）と後（右・下）に余白を足した (前の余白, 新しい長さ)。0 以下は誤り（削りすぎた側の
-/// 引数。同じなら前）、`max_dim` を超えるのも誤り（大きく足した側）。
+/// 1 つの軸：長さ `len` の前（左・上）と後（右・下）に余白を足した (前の余白, 新しい長さ)。0 以下はエラー（削りすぎた側の
+/// 引数。同じなら前）、`max_dim` を超えるのもエラー（大きく足した側）。
 fn axis(
     len: u64,
     (before_key, before): (&'static str, Margin),
@@ -121,11 +121,11 @@ pub(crate) fn rect_for(p: &PadParams, w: u64, h: u64, max_dim: u64) -> Result<IR
     check_params(p)?;
     let (left, nw) = axis(w, ("left", p.left), ("right", p.right), max_dim)?;
     let (top, nh) = axis(h, ("top", p.top), ("bottom", p.bottom), max_dim)?;
-    // axis が u32 に収まることを確かめてある
+    // axis が u32 に収まることを確認してある
     Ok(IRect::new(-left, -top, nw as u32, nh as u32))
 }
 
-/// 実行のときの誤り（上限は `Limit`、ほかは引数の誤り）。
+/// 実行のときのエラー（上限は `Limit`、ほかは引数のエラー）。
 fn apply_error(issues: Issues) -> EngineError {
     if issues.0.iter().any(|i| i.code == IssueCode::TooLarge) {
         EngineError::Limit("出力が大きすぎます".into())
@@ -138,7 +138,7 @@ fn canvas(rect: IRect, fill: Option<[u8; 4]>) -> CanvasParams {
     CanvasParams { rect, fill }
 }
 
-/// 入力の大きさが決まっていれば、新しいキャンバス（範囲・プレビューの段の計算に使う。上限は見ない）。
+/// 入力の大きさが決まっていれば、新しいキャンバス（範囲・プレビューのレベルの計算に使う。上限は見ない）。
 fn exact_rect(p: &PadParams, inputs: &[Shape]) -> Option<IRect> {
     let s = inputs.first().and_then(exact_image_size)?;
     rect_for(p, u64::from(s.w), u64::from(s.h), u64::MAX).ok()
@@ -174,7 +174,7 @@ impl Op for Pad {
             return Canvas::infer(&canvas(rect, p.fill), inputs, cx);
         }
         // 大きさが決まらない：新しい長さは入力の長さについて単調（比の分子は 0 以上）なので、上限の長さで求めた長さが上限
-        // （`max_dim` で切る。実際に超えれば実行で断る）。それが 0 以下なら、どの大きさでも断る
+        // （`max_dim` で切る。実際に超えれば実行で拒否する）。それが 0 以下なら、どの大きさでも拒否する
         let cap = max_dim.max(1);
         let dim = |d: Dim, before, after| -> Result<Dim, Issues> {
             match d.exact() {
@@ -372,7 +372,7 @@ impl Op for Pad {
         })())
     }
 
-    // 段 10：プレビューの段。等倍の矩形を canvas と同じく段に縮め（始まりは床・終わりは天井）、段の入力の大きさとの差を
+    // 段 10：プレビューのレベル。等倍の矩形を canvas と同じく段に縮め（始まりは床・終わりは天井）、段の入力の大きさとの差を
     // 各辺の画素にする（canvas の段と同じ値）。大きさが決まらなければ、画素を ⌊n/2^k⌋ にし、比はそのまま。
     fn preview(_p: &PadParams) -> Preview {
         Preview::Scaled
@@ -500,7 +500,7 @@ mod tests {
         assert_eq!(c.px.pixel(0, 0), Some(&[s[0], s[1], s[2], 255][..]));
     }
 
-    /// 大きさの決まらない入力は、上限の長さで求めた上限を推論にし、写し方は実行で決める。上限でも 0 以下なら推論で断る。
+    /// 大きさの決まらない入力は、上限の長さで求めた上限を推論にし、コピー方法は実行で決める。上限でも 0 以下なら推論で拒否する。
     #[test]
     fn unknown_sizes_infer_bounds() {
         let limits = Limits::default();
@@ -522,7 +522,7 @@ mod tests {
         assert_eq!(got.space, SpaceMap::Unknown);
         assert!(Pad::infer(&params(0, 0, 0, -10, None), &input, &cx).is_err());
         assert!(Pad::infer(&params(-4, 0, 0, 0, None), &input, &cx).is_err());
-        // 上限は max_dim で切る（実際に超えれば実行で断る）
+        // 上限は max_dim で切る（実際に超えれば実行で拒否する）
         let huge = Pad::infer(&params(0, 1 << 30, 0, 0, None), &input, &cx).unwrap();
         let Shape::Image { w, .. } = huge.shape else {
             panic!()

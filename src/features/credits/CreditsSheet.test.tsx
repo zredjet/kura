@@ -55,7 +55,7 @@ beforeEach(() => {
 });
 
 describe('クレジットの一覧のシート', () => {
-  it('既定で作って見本と数を出し、言葉を変えると作り直して覚える', async () => {
+  it('既定で作って見本と数を出し、言葉を変えると作り直して保持する', async () => {
     openCreditsSheet({ type: 'project', id: 5 }, 'My Game');
     render(<CreditsSheet />);
     expect(screen.getByText(t.scopeProject('My Game'))).toBeInTheDocument();

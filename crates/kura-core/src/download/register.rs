@@ -49,7 +49,7 @@ pub struct Collect<'a> {
     pub job_url: &'a str,
 }
 
-/// 作業フォルダからメディアのファイルを集める（対応していない形式・中身が拡張子と違うもの・書きかけ・メタデータは除く）。
+/// 作業フォルダからメディアのファイルを集める（対応していない形式・内容が拡張子と違うもの・書きかけ・メタデータは除く）。
 /// 並びはまとまり（ユニット）の中の順、次にファイル名の自然順。
 pub fn collect(dir: &Path, how: &Collect<'_>) -> Result<(Vec<Downloaded>, u64)> {
     let mut files = Vec::new();
@@ -191,10 +191,10 @@ pub struct Placed {
 /// 配置した結果、または失敗の理由。
 pub type PlaceOutcome = std::result::Result<Placed, String>;
 
-/// ファイルを配置し、メディア情報を処理中の印を付けて読む（`media::inflight::ProbeBatch`。OS のデコーダで落ちても、次の起動で
-/// 同じファイル（作業フォルダのパスで覚える）で落ち続けない。M11 の検証 S2）。印は配置の前に 1 回書き、配置と読み取りは
-/// 続けて並列に。前回まとめて読んでいて落ちたものは、あとで 1 件ずつ印を付けて読む。DB に書くのは印だけ。作業フォルダの
-/// ファイルはクローンでコピーするので残る。印は [`write_entries`] が片付ける。
+/// ファイルを配置し、メディア情報を処理中のフラグを付けて読む（`media::inflight::ProbeBatch`。OS のデコーダで落ちても、次の起動で
+/// 同じファイル（作業フォルダのパスで保持する）で落ち続けない。M11 の検証 S2）。フラグは配置の前に 1 回書き、配置と読み取りは
+/// 続けて並列に。前回まとめて読んでいて落ちたものは、あとで 1 件ずつフラグを付けて読む。DB に書くのはフラグだけ。作業フォルダの
+/// ファイルはクローンでコピーするので残る。フラグは [`write_entries`] が片付ける。
 pub fn place_all(
     db: &Db,
     layout: &Layout,
@@ -240,10 +240,10 @@ pub fn place_all(
 }
 
 /// 配置したファイルを DB に入れる（アイテム・フォルダ・タグ・ユニット・`remote_sources`）。
-/// 同じ中身がすでにあれば（アイテムの今・元・過去の版。M12）、そのアイテムに所属とタグを足し、空いている取得元と投稿日だけ
-/// 埋める。同じ中身で拡張子だけ違うコピー（台帳の拡張子と違う `files/` のファイル）と、消えた過去の版と同じ中身のコピー
-/// （台帳に行がない）は、どの行も使わないのでここで消す。台帳にだけある中身（アンカーなど）は台帳の拡張子で入れる。
-/// [`place_all`] がジョブ `job_id` に付けた probe の印を、同じトランザクションで片付ける。
+/// 同じ内容がすでにあれば（アイテムの今・元・過去のバージョン。M12）、そのアイテムに所属とタグを追加し、空いている取得元と投稿日だけ
+/// 埋める。同じ内容で拡張子だけ違うコピー（台帳の拡張子と違う `files/` のファイル）と、消えた過去のバージョンと同じ内容のコピー
+/// （台帳に行がない）は、どの行も使わないのでここで消す。台帳にだけある内容（アンカーなど）は台帳の拡張子で入れる。
+/// [`place_all`] がジョブ `job_id` に付けた probe のフラグを、同じトランザクションで片付ける。
 pub fn write_entries(
     tx: &Connection,
     layout: &Layout,
@@ -272,7 +272,7 @@ pub fn write_entries(
         };
         let meta = &file.meta;
         let title = nfc(&meta.title);
-        // 今・元・過去の版のどれかと同じ中身なら、そのアイテムの重複（docs/editing.md §14）
+        // 今・元・過去のバージョンのどれかと同じ内容なら、そのアイテムの重複（docs/editing.md §14）
         let item_id = match find_owner(tx, &placed.hash)? {
             Some(existing) => {
                 out.duplicates += 1;
@@ -296,7 +296,7 @@ pub fn write_entries(
                 existing.id
             }
             None => {
-                // 台帳にだけある中身（アンカーなど）は、台帳の拡張子で入れる（items のトリガが食い違いを断るため）
+                // 台帳にだけある内容（アンカーなど）は、台帳の拡張子で入れる（items のトリガが食い違いを拒否するため）
                 let kept = remove_unused_copy(tx, layout, &placed.hash, &file.ext, false)?;
                 let ext = kept.as_deref().unwrap_or(&file.ext);
                 let id = insert_item(
@@ -392,8 +392,8 @@ pub fn write_entries(
 }
 
 /// 同じ取得元（サイト・ID）のアイテムが入っているユニット。
-/// 置いたコピー（`files/<hash>.<ext>`）は、台帳にその中身が同じ拡張子で載っているときだけ使われる。台帳の拡張子と違う
-/// コピーと、持ち主がいる（`owned`）のに台帳に行がない（消えた過去の版と同じ中身の）コピーは、どの行も使わないので消す
+/// 置いたコピー（`files/<hash>.<ext>`）は、台帳にその内容が同じ拡張子で載っているときだけ使われる。台帳の拡張子と違う
+/// コピーと、持ち主がいる（`owned`）のに台帳に行がない（消えた過去のバージョンと同じ内容の）コピーは、どの行も使わないので消す
 /// （CLAUDE.md の「files/ を DB を通さずに消さない」に沿って、書き込みのトランザクションの中で台帳を見てから消す）。
 /// 台帳の拡張子を返す（載っていなければ None）。
 fn remove_unused_copy(
@@ -751,8 +751,8 @@ mod tests {
         assert!(good.is_file());
     }
 
-    /// 検証 S2：ダウンロード・キャプチャでも、メディア情報は処理中の印を付けて読む。前回 1 件だけで読んでいて落ちたファイルは
-    /// 読まずに入れ、サムネイルを作れなかったものにする。入れたら印と覚えを片付ける。
+    /// 検証 S2：ダウンロード・キャプチャでも、メディア情報は処理中のフラグを付けて読む。前回 1 件だけで読んでいて落ちたファイルは
+    /// 読まずに入れ、サムネイルを作れなかったものにする。入れたらフラグとキャッシュを片付ける。
     #[test]
     fn place_all_marks_probes_and_skips_files_that_crashed() {
         let lib_dir = tempfile::tempdir().unwrap();
@@ -812,9 +812,9 @@ mod tests {
         }
     }
 
-    /// S14（docs/editing.md §14.1）：取得したファイルが、あるアイテムの元・消えた過去の版と同じ中身なら、そのアイテムの重複に
-    /// なり、孤立したファイルが残らない（消えた版と同じ中身のコピーは台帳に行がないので、書き込みのトランザクションの中で消す）。
-    /// 版の行は、保存のジョブ（段 2 の B）の代わりにテストの補助で入れる。
+    /// S14（docs/editing.md §14.1）：取得したファイルが、あるアイテムの元・消えた過去のバージョンと同じ内容なら、そのアイテムの重複に
+    /// なり、孤立したファイルが残らない（消えたバージョンと同じ内容のコピーは台帳に行がないので、書き込みのトランザクションの中で消す）。
+    /// バージョンの行は、保存のジョブ（段 2 の B）の代わりにテストの補助で入れる。
     #[test]
     fn download_duplicate_of_original_or_released_version_is_owned() {
         use crate::edit::testing::insert_version_with;
@@ -826,7 +826,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, "abc").unwrap();
         };
-        // アイテム（今 [5]）：元 [6]・版 1 [7]（GC で消えた）・版 2 が今
+        // アイテム（今 [5]）：元 [6]・バージョン 1 [7]（GC で消えた）・バージョン 2 が今
         let id = lib
             .db()
             .write(|tx| {
@@ -856,7 +856,7 @@ mod tests {
             .unwrap();
         put([5; 32], "jpg");
         put([6; 32], "jpg");
-        // 取得したファイル（どちらも jpg）を place_all が置いたところ（元と同じ中身は、もうあるので置き直さない）
+        // 取得したファイル（どちらも jpg）を place_all が置いたところ（元と同じ内容は、もうあるので置き直さない）
         put([7; 32], "jpg");
         let written = layout.clone();
         let out = lib
@@ -879,7 +879,7 @@ mod tests {
         assert!(layout.content_path(&[6; 32], "jpg").exists());
         assert!(
             !layout.content_path(&[7; 32], "jpg").exists(),
-            "消えた版と同じ中身のコピーが残った"
+            "消えたバージョンと同じ内容のコピーが残った"
         );
         let items: i64 = lib
             .db()
@@ -894,7 +894,7 @@ mod tests {
 
     #[test]
     fn download_duplicate_with_other_ext_leaves_no_orphan() {
-        // 同じ中身を別の拡張子で取ると、place_all が files/ に置いたコピーをどの行も使わない。
+        // 同じ内容を別の拡張子で取ると、place_all が files/ に置いたコピーをどの行も使わない。
         // 台帳の拡張子と違うファイルだけを、書き込みのトランザクションの中で消す（同じ拡張子なら消さない）
         let dir = tempfile::tempdir().unwrap();
         let lib = crate::library::Library::create(&dir.path().join("L")).unwrap();

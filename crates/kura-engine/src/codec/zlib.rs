@@ -1,15 +1,15 @@
 //! zlib（RFC 1950）・deflate（RFC 1951）の展開と、CRC-32（ISO 3309・PNG のチャンク）・Adler-32（M16 段 6。png クレートの中の
 //! fdeflate と、aseprite の miniz_oxide の代わり）。
 //!
-//! - 展開（[`Inflate`]）は流して読む：入力は要るときに [`Input`] から引き（PNG の IDAT はチャンクに分かれて届く）、出力は
+//! - 展開（[`Inflate`]）はストリーミングで読む：入力は要るときに [`Input`] から引き（PNG の IDAT はチャンクに分かれて届く）、出力は
 //!   後ろ向きの参照のための 32 KiB の窓を残しながら少しずつ渡す（[`Inflate::fill`]・[`Inflate::ready`]・[`Inflate::consume`]）。
-//!   出力の総量に上限を付けられる（超えれば [`ZError::TooLong`]）。中止は呼び手が渡すたびに見る。
+//!   出力の総量に上限を付けられる（超えれば [`ZError::TooLong`]）。中止は呼び出し側が渡すたびに見る。
 //! - 受け付け（RFC 1951 のとおり）：ブロックの型 3、stored の LEN と NLEN の食い違い、長さの符号 286・287、距離の符号 30・31、
-//!   出力の頭より前を指す距離、過剰な符号の長さ、文字と長さの符号の不完全な符号（距離の符号は 1 つだけなら長さ 1 の不完全を許す。
+//!   出力の先頭より前を指す距離、過剰な符号の長さ、文字と長さの符号の不完全な符号（距離の符号は 1 つだけなら長さ 1 の不完全を許す。
 //!   zlib と同じ）、end-of-block の符号のない動的ブロック、繰り返しの符号が数を超える・最初の符号が前の長さの繰り返し、は壊れた
-//!   流れ。途中で切れた流れは [`ZError::Truncated`]。呼び手の要る受け付けの違い（PNG の甘さ）は [`Options`] で選ぶ。
-//! - zlib の頭（CMF・FLG）は方式 8・窓 32 KiB 以下・FCHECK・FDICT なしを確かめ、Adler-32 は [`Options::check_adler`] のとき
-//!   だけ照らす。流れの終わりのあとのデータは読まない（呼び手が決める）。
+//!   流れ。途中で切れた流れは [`ZError::Truncated`]。呼び出し側の要る受け付けの違い（PNG の甘さ）は [`Options`] で選ぶ。
+//! - zlibのヘッダ（CMF・FLG）は方式 8・窓 32 KiB 以下・FCHECK・FDICT なしを確認し、Adler-32 は [`Options::check_adler`] のとき
+//!   だけ照合する。ストリームの終わりのあとのデータは読まない（呼び出し側が決める）。
 //! - 整数だけで決まるので、どのターゲットでも同じ出力。`unsafe` は使わない。
 
 use std::fmt;
@@ -127,7 +127,7 @@ pub fn adler32(data: &[u8]) -> u32 {
 
 // ---------------------------------------------------------------- 展開
 
-/// 展開の誤り（呼び手が自分のコーデックの誤りに写す）。
+/// 展開のエラー（呼び出し側が自分のコーデックのエラーにコピーする）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZError {
     /// 流れが途中で切れた。
@@ -140,7 +140,7 @@ pub enum ZError {
     Adler,
     /// 流れが終わったが、出力が求めた大きさに足りない（[`inflate_exact`]）。
     Short,
-    /// 置き場を確保できない（バイト）。
+    /// ストアを確保できない（バイト）。
     Alloc(usize),
 }
 
@@ -157,13 +157,13 @@ impl fmt::Display for ZError {
     }
 }
 
-/// 展開の入力：要るときに呼ばれ、`dst` の後ろに続きのバイトを足す（足した数を返す。0 は入力の終わり）。誤りはそのまま返す。
+/// 展開の入力：要るときに呼ばれ、`dst` の後ろに続きのバイトを足す（足した数を返す。0 は入力の終わり）。エラーはそのまま返す。
 pub trait Input {
     /// 続きを足す。
     fn more(&mut self, dst: &mut Vec<u8>) -> Result<usize, InputError>;
 }
 
-/// 入力の誤り（呼び手の誤りを包んで運ぶ）。
+/// 入力のエラー（呼び出し側のエラーを包んで運ぶ）。
 #[derive(Debug)]
 pub struct InputError(pub crate::error::EngineError);
 
@@ -192,9 +192,9 @@ impl Input for SliceInput<'_> {
 /// 展開の設定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
-    /// zlib の頭と Adler-32 の尾がある（偽なら生の deflate）。
+    /// zlibのヘッダと Adler-32 の末尾がある（偽なら生の deflate）。
     pub zlib: bool,
-    /// Adler-32 を照らす（zlib のときだけ）。
+    /// Adler-32 を照合する（zlib のときだけ）。
     pub check_adler: bool,
     /// 出力の総量の上限（バイト）。
     pub limit: u64,
@@ -202,26 +202,26 @@ pub struct Options {
     pub flavor: Flavor,
 }
 
-/// 受け付けの細部（照らす相手の実装に合わせる。どれも正しい流れの値は同じ）。
+/// 受け付けの細部（照合する相手の実装に合わせる。どれも正しい流れの値は同じ）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flavor {
     /// zlib（inftrees.c）：文字と長さ・距離の表の不完全な符号は、1 つだけの長さ 1 の符号と符号のない距離の表だけ許す。固定の
-    /// 符号の 286・287 は誤り。
+    /// 符号の 286・287 はエラー。
     Zlib,
-    /// miniz_oxide：文字と長さ・距離の表の不完全な符号は、使う符号が 1 つ以下なら長さによらず許す。286・287 は誤り（aseprite）。
+    /// miniz_oxide：文字と長さ・距離の表の不完全な符号は、使う符号が 1 つ以下なら長さによらず許す。286・287 はエラー（aseprite）。
     Miniz,
-    /// fdeflate 0.3.7（png 0.18.1 の中）：文字と長さの表は完全な符号だけ（end-of-block だけの 1 つの符号も誤り）。距離の表は
+    /// fdeflate 0.3.7（png 0.18.1 の中）：文字と長さの表は完全な符号だけ（end-of-block だけの 1 つの符号もエラー）。距離の表は
     /// 1 つだけの長さ 1 の符号と、符号のない表を許す。固定のブロックの 286・287 は end-of-block として読む（続くビットは次の
-    /// ブロックの頭）。
+    /// ブロックの先頭）。
     Fdeflate,
 }
 
-/// 展開の誤り（入力の誤りを含む）。
+/// 展開のエラー（入力のエラーを含む）。
 #[derive(Debug)]
 pub enum Error {
-    /// 流れの誤り。
+    /// ストリームのエラー。
     Z(ZError),
-    /// 入力の誤り。
+    /// 入力のエラー。
     Input(crate::error::EngineError),
 }
 
@@ -250,7 +250,7 @@ const CLEN_BITS: u32 = 7;
 
 // 表の項目：ビット 0〜4 は消費するビットの数（二段目へ行く項目は一段目のビット数）、8〜10 は種類、12〜15 は追加のビットの数
 // （二段目へ行く項目は二段目のビット数）、16〜31 は値（文字・長さや距離の基・二段目の位置）。
-// 文字の項目は 0・1（種類 ＋ 1 が書くバイトの数。速い道は分岐せずに書く）。
+// 文字の項目は 0・1（種類 ＋ 1 が書くバイトの数。速い経路は分岐せずに書く）。
 const K_LIT: u32 = 0;
 /// 文字 2 つ（値は 1 つ目 | 2 つ目 << 8、消費するビットは 2 つの和、追加のビットの欄は 1 つ目の符号の長さ）。文字と長さの表だけ。
 const K_LIT2: u32 = 1;
@@ -351,8 +351,8 @@ fn reverse(code: u32, n: u32) -> u32 {
 }
 
 /// 符号の長さ `lens` から、最初の段が `bits` ビットの表を `table` に作る（RFC 1951 §3.2.2 の正規の符号。符号は下位のビットから
-/// 読むので反転して引く）。過剰な符号は誤り。不完全な符号をどこまで許すかは `flavor`（[`Flavor`]）。使われない側の符号を読めば
-/// 誤り。`fixed` は固定のブロックの表（fdeflate は 286・287 を end-of-block にする）。
+/// 読むので反転して引く）。過剰な符号はエラー。不完全な符号をどこまで許すかは `flavor`（[`Flavor`]）。使われない側の符号を読めば
+/// エラー。`fixed` は固定のブロックの表（fdeflate は 286・287 を end-of-block にする）。
 fn build(
     table: &mut Vec<u32>,
     lens: &[u8],
@@ -393,7 +393,7 @@ fn build(
         code = (code + count[l - 1]) << 1;
         next[l] = code;
     }
-    // 最初の段（使われない項目は誤り。完全な符号はどの項目も符号か二段目で埋まるので、先に誤りで埋めない）と、長い符号の
+    // 最初の段（使われない項目はエラー。完全な符号はどの項目も符号か二段目で埋まるので、先にエラーで埋めない）と、長い符号の
     // 二段目の大きさ
     let size = 1usize << bits;
     table.truncate(size);
@@ -502,41 +502,41 @@ fn pair_literals(table: &mut [u32], bits: u32) {
 /// 展開の段。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
-    /// zlib の頭の前。
+    /// zlib の先頭の前。
     Header,
-    /// ブロックの頭の前。
+    /// ブロックの先頭の前。
     Block,
     /// stored のブロックの残り。
     Stored(u32),
     /// ハフマンのブロックの中。
     Codes,
-    /// 一致の写しの残り（長さ・距離）。
+    /// 一致のコピーの残り（長さ・距離）。
     Copy(u32, u32),
-    /// 最後のブロックのあと（zlib の尾の前）。
+    /// 最後のブロックのあと（zlib の末尾の前）。
     Trailer,
     /// 終わり。
     Done,
 }
 
-/// 流して展開する読み手。
+/// 流して展開するリーダー。
 pub struct Inflate<I: Input> {
     input: I,
     opts: Options,
-    /// 入力の置き場と、次にビットへ積む位置。
+    /// 入力のストアと、次にビットへ追加する位置。
     inbuf: Vec<u8>,
     pos: usize,
     /// 入力の終わりに来た。
     eof: bool,
-    /// 出力の総量の見込み（置き場をこれより大きく取らない。速さのためだけで値には効かない）。
+    /// 出力の総量の見込み（ストアをこれより大きく取らない。速さのためだけで値には効かない）。
     hint: Option<u64>,
     /// 入力から受け取ったバイトの総数。
     in_total: u64,
-    /// ビットの置き場（下位から読む）と、その中の数。
+    /// ビットのストア（下位から読む）と、その中の数。
     bits: u64,
     nbits: u32,
-    /// 入力の終わりのあとに積んだ 0 のバイトの数（切れた流れを見つける）。
+    /// 入力の終わりのあとに追加した 0 のバイトの数（切れた流れを見つける）。
     pad: u32,
-    /// 出力の置き場：[0, r) は渡し済み（窓）、[r, w) はまだ渡していない、[w, ..) は空き。
+    /// 出力のストア：[0, r) は渡し済み（窓）、[r, w) はまだ渡していない、[w, ..) は空き。
     out: Vec<u8>,
     r: usize,
     w: usize,
@@ -553,16 +553,16 @@ pub struct Inflate<I: Input> {
     clen: Vec<u32>,
     /// `lit`・`dist` が固定のブロックの表のままか（続く固定のブロックで作り直さない。fdeflate と同じ）。
     fixed_tables: bool,
-    /// 表を作った回数（試験で、固定の表を作り直さないことを確かめる）。
+    /// 表を作った回数（試験で、固定の表を作り直さないことを確認する）。
     #[cfg(test)]
     builds: usize,
 }
 
-/// 入力の置き場を詰める大きさ（読み終えた分がこれを超えたら詰める）。
+/// 入力のストアを詰める大きさ（読み終えた部分がこれを超えたら詰める）。
 const INPUT_CHUNK: usize = 64 * 1024;
 
 impl<I: Input> Inflate<I> {
-    /// `input` を `opts` で展開する読み手（まだ何も読まない）。
+    /// `input` を `opts` で展開するリーダー（まだ何も読まない）。
     pub fn new(input: I, opts: Options) -> Self {
         Self {
             input,
@@ -596,20 +596,20 @@ impl<I: Input> Inflate<I> {
         }
     }
 
-    /// 展開に使った入力のビットの数（先読みして積んだだけのものは数えない）。
+    /// 展開に使った入力のビットの数（先読みして追加しただけのものは数えない）。
     pub fn consumed_bits(&self) -> u64 {
         let unread = (self.inbuf.len() - self.pos) as u64;
         let held = u64::from(self.nbits).saturating_sub(u64::from(self.pad) * 8);
         (self.in_total - unread) * 8 - held
     }
 
-    /// 出力の総量の見込みを伝える（置き場をそれより大きく取らず、その終わりまでは求めた分より先に展開する。見込みより先は
+    /// 出力の総量の見込みを伝える（ストアをそれより大きく取らず、その終わりまでは求めた分より先に展開する。見込みより先は
     /// 求められたときだけ読む。値には効かない）。
     pub fn set_size_hint(&mut self, total: u64) {
         self.hint = Some(total);
     }
 
-    /// 入力（読み手の状態を見る・進める）。
+    /// 入力（リーダーの状態を見る・進める）。
     pub fn input_mut(&mut self) -> &mut I {
         &mut self.input
     }
@@ -641,12 +641,12 @@ impl<I: Input> Inflate<I> {
         &self.out[self.r..self.w]
     }
 
-    /// まだ渡していない出力のうち、頭の `n` バイトを渡したことにする。
+    /// まだ渡していない出力のうち、先頭の `n` バイトを渡したことにする。
     pub fn consume(&mut self, n: usize) {
         self.r = (self.r + n).min(self.w);
     }
 
-    /// 流れの終わり（zlib なら尾まで）まで読んだか。
+    /// ストリームの終わり（zlib なら末尾まで）まで読んだか。
     pub fn finished(&self) -> bool {
         self.state == State::Done
     }
@@ -656,7 +656,7 @@ impl<I: Input> Inflate<I> {
         self.total
     }
 
-    /// 流れの終わりのあとに残った入力（読み手の置き場にあるもの。ビットの置き場の分を含む）のバイト数。終わっていなければ 0。
+    /// ストリームの終わりのあとに残った入力（リーダーのストアにあるもの。ビットのストアの部分を含む）のバイト数。終わっていなければ 0。
     pub fn leftover(&self) -> usize {
         if self.state != State::Done {
             return 0;
@@ -667,8 +667,8 @@ impl<I: Input> Inflate<I> {
 
     /// まだ渡していない出力が `want` バイト以上になるか、流れが終わるまで展開する。まだ渡していない出力のバイト数を返す。
     pub fn fill(&mut self, want: usize) -> Result<usize, Error> {
-        // 窓 ＋ 求める分 ＋ 詰める回数を減らす余り（詰めるたびに窓の 32 KiB を写すので、その 8 倍ほど書いてから詰める）。総量の
-        // 見込みがあれば、それ（と一致のはみ出しの分）より大きくしない
+        // 窓 ＋ 求める長さ ＋ 詰める回数を減らす余り（詰めるたびに窓の 32 KiB をコピーするので、その 8 倍ほど書いてから詰める）。総量の
+        // 見込みがあれば、それ（と一致のはみ出しの長さ）より大きくしない
         let mut need = WINDOW
             .saturating_add(want.saturating_mul(2).max(256 * 1024))
             .saturating_add(2 * MAX_MATCH);
@@ -685,14 +685,14 @@ impl<I: Input> Inflate<I> {
         while self.w - self.r < want && self.state != State::Done {
             if self.out.len() - self.w < MAX_MATCH {
                 self.compact();
-                // 詰めても空きがなければ（見込みより先を求めた）置き場を伸ばす（必ず進む）
+                // 詰めても空きがなければ（見込みより先を求めた）ストアを伸ばす（必ず進む）
                 if self.out.len() - self.w < MAX_MATCH {
                     let more = self.out.len().max(4 * MAX_MATCH);
                     self.grow_to(self.out.len().saturating_add(more))?;
                 }
             }
-            // 要る分を出したら先を読まない（PNG：最後の行のあとの流れは読まない）。総量の見込みがあれば、その終わりまでは先に
-            // 展開してよい（置き場の空きのかぎり。行ごとに止めない）
+            // 要る部分を出したら先を読まない（PNG：最後の行のあとの流れは読まない）。総量の見込みがあれば、その終わりまでは先に
+            // 展開してよい（ストアの空きのかぎり。行ごとに止めない）
             let mut goal = self.r + want;
             if let Some(h) = self.hint {
                 let end = (self.w as u64).saturating_add(h.saturating_sub(self.total));
@@ -703,7 +703,7 @@ impl<I: Input> Inflate<I> {
         Ok(self.w - self.r)
     }
 
-    /// 出力の置き場を `len` バイトにする（確保できなければ誤り）。
+    /// 出力のストアを `len` バイトにする（確保できなければエラー）。
     fn grow_to(&mut self, len: usize) -> Result<(), ZError> {
         let extra = len.saturating_sub(self.out.len());
         self.out
@@ -734,7 +734,7 @@ impl<I: Input> Inflate<I> {
         self.adler_at = self.w;
     }
 
-    /// ビットの置き場に 56 ビット以上積む（入力の終わりのあとは 0 を積み、その数を数える）。
+    /// ビットのストアに 56 ビット以上積む（入力の終わりのあとは 0 を追加し、その数を数える）。
     #[inline]
     fn refill(&mut self) -> Result<(), Error> {
         if self.pos + 8 <= self.inbuf.len() {
@@ -750,7 +750,7 @@ impl<I: Input> Inflate<I> {
     }
 
     fn refill_slow(&mut self) -> Result<(), Error> {
-        // 残りが少なければ先に続きを取りに行く（チャンクに分かれた入力の境目でも、速く積めるように）
+        // 残りが少なければ先に続きを取りに行く（チャンクに分かれた入力の境目でも、速く追加できるように）
         while !self.eof && self.inbuf.len() - self.pos < 16 {
             if self.pos > 0 {
                 self.inbuf.drain(..self.pos);
@@ -791,7 +791,7 @@ impl<I: Input> Inflate<I> {
         Ok(())
     }
 
-    /// `n` ビットを読み捨てる（積んである前提）。入力の終わりのあとの 0 まで読んだら切れた流れ。
+    /// `n` ビットを読み捨てる（追加してある前提）。入力の終わりのあとの 0 まで読んだら切れた流れ。
     #[inline]
     fn drop_bits(&mut self, n: u32) -> Result<(), ZError> {
         self.bits >>= n;
@@ -813,7 +813,7 @@ impl<I: Input> Inflate<I> {
         Ok(v)
     }
 
-    /// 表 `table`（最初の段 `bits` ビット）で符号を 1 つ読み、その項目を返す（積んである前提）。
+    /// 表 `table`（最初の段 `bits` ビット）で符号を 1 つ読み、その項目を返す（追加してある前提）。
     #[inline]
     fn decode(&mut self, which: Alphabet) -> Result<u32, Error> {
         if self.nbits < 32 {
@@ -833,7 +833,7 @@ impl<I: Input> Inflate<I> {
             return Err(ZError::Corrupt("使われない符号です").into());
         }
         if e_kind(e) == K_LIT2 {
-            // ふつうの道は 1 文字ずつ（1 つ目だけを読む）
+            // ふつうの経路は 1 文字ずつ（1 つ目だけを読む）
             self.drop_bits(e_extra(e))?;
             return Ok(entry(e_extra(e), K_LIT, 0, e_value(e) & 0xff));
         }
@@ -841,7 +841,7 @@ impl<I: Input> Inflate<I> {
         Ok(e)
     }
 
-    /// 段を 1 つ進める（ブロックの頭・stored の写し・ハフマンの符号を空きのあるかぎり・尾）。
+    /// 段を 1 つ進める（ブロックのヘッダ・stored のコピー・ハフマンの符号を空きのあるかぎり・末尾）。
     fn step(&mut self, goal: usize) -> Result<(), Error> {
         match self.state {
             State::Header => {
@@ -854,7 +854,7 @@ impl<I: Input> Inflate<I> {
                     return Err(ZError::Corrupt("zlib の窓が大きすぎます").into());
                 }
                 if ((cmf << 8) | flg) % 31 != 0 {
-                    return Err(ZError::Corrupt("zlib の頭の検査が合いません").into());
+                    return Err(ZError::Corrupt("zlibのヘッダの検査が合いません").into());
                 }
                 if flg & 0x20 != 0 {
                     return Err(ZError::Corrupt("zlib の辞書は使えません").into());
@@ -1037,7 +1037,7 @@ impl<I: Input> Inflate<I> {
         Ok(())
     }
 
-    /// stored のブロックを空きのあるかぎり写す。
+    /// stored のブロックを空きのあるかぎりコピーする。
     fn stored(&mut self, mut left: u32, goal: usize) -> Result<(), Error> {
         while left > 0 {
             if self.w >= goal {
@@ -1051,14 +1051,14 @@ impl<I: Input> Inflate<I> {
                 self.state = State::Stored(left);
                 return Ok(());
             }
-            // 先にビットの置き場のバイトを使う
+            // 先にビットのストアのバイトを使う
             if self.nbits >= 8 {
                 let b = self.take(8)? as u8;
                 self.put_byte(b)?;
                 left -= 1;
                 continue;
             }
-            // ビットの置き場は空（先読みしたビットは入力の置き場から直に写すので捨てる）
+            // ビットのストアは空（先読みしたビットは入力のストアから直にコピーするので捨てる）
             self.bits = 0;
             if self.pos == self.inbuf.len() {
                 if self.eof {
@@ -1100,10 +1100,10 @@ impl<I: Input> Inflate<I> {
         Ok(())
     }
 
-    /// ハフマンの符号を、出力の空き（1 つの一致の最大の長さ）があるかぎり読む。入力と出力が十分あるあいだは速い道（[`Self::fast`]）。
+    /// ハフマンの符号を、出力の空き（1 つの一致の最大の長さ）があるかぎり読む。入力と出力が十分あるあいだは速い経路（[`Self::fast`]）。
     fn codes(&mut self, goal: usize) -> Result<(), Error> {
         while self.out.len() - self.w >= MAX_MATCH && self.w < goal {
-            // 入力が 8 バイト以上あれば速い道（遅い道で 1 つ読むたびに戻れるか見る）
+            // 入力が 8 バイト以上あれば速い経路（遅い経路で 1 つ読むたびに戻れるか見る）
             if self.pad == 0 && self.pos + 8 <= self.inbuf.len() {
                 if self.fast(goal)? {
                     self.state = State::Block;
@@ -1132,10 +1132,10 @@ impl<I: Input> Inflate<I> {
         Ok(())
     }
 
-    /// 速い道：入力に 8 バイト以上（積み足しが 1 回の読みで済む）、出力に一致の最大より広い空き、上限までの余りがあるあいだ、ビットの
-    /// 置き場と位置を手元に持って読む。1 回の積み足し（56 ビット以上）で文字の項目（1 つ 15 ビットまで）を 3 つまで続けて読み、
-    /// 長さと距離（合わせて 48 ビットまで）の前で足りなければ積み足す。end-of-block まで読めば真。条件が崩れたらふつうの道に戻す
-    /// （偽）。値と受け付けはふつうの道と同じ。
+    /// 速い経路：入力に 8 バイト以上（追加足しが 1 回の読みで済む）、出力に一致の最大より広い空き、上限までの余りがあるあいだ、ビットの
+    /// ストアと位置を手元に持って読む。1 回の追加足し（56 ビット以上）で文字の項目（1 つ 15 ビットまで）を 3 つまで続けて読み、
+    /// 長さと距離（合わせて 48 ビットまで）の前で足りなければ追加足す。end-of-block まで読めば真。条件が崩れたらふつうの経路に戻す
+    /// （偽）。値と受け付けはふつうの経路と同じ。
     fn fast(&mut self, goal: usize) -> Result<bool, Error> {
         let Self {
             inbuf,
@@ -1161,7 +1161,7 @@ impl<I: Input> Inflate<I> {
         let left = opts.limit.saturating_sub(*total);
         let lim = start.saturating_add(usize::try_from(left).unwrap_or(usize::MAX));
         let room = out.len().saturating_sub(MAX_MATCH).min(goal);
-        // 文字を続けて書いてよい終わり（3 つの 2 文字の項目の分を残す）
+        // 文字を続けて書いてよい終わり（3 つの 2 文字の項目の部分を残す）
         let lit_end = room.min(lim).saturating_sub(6);
         let lit_mask = (1u64 << LIT_BITS) - 1;
         let dist_mask = (1u64 << DIST_BITS) - 1;
@@ -1180,7 +1180,7 @@ impl<I: Input> Inflate<I> {
             }
             refill!();
             let mut e = lit[(b & lit_mask) as usize];
-            // 文字の項目を 3 つまで（積み足した 56 ビットで足りる）
+            // 文字の項目を 3 つまで（追加足した 56 ビットで足りる）
             if o < lit_end {
                 let mut k = 0;
                 while k < 3 {
@@ -1188,7 +1188,7 @@ impl<I: Input> Inflate<I> {
                     if kind > K_LIT2 {
                         break;
                     }
-                    // 1 文字でも 2 バイト書き（2 つ目は次に上書きされる）、文字の数だけ進める
+                    // 1 文字でも 2 バイト書き（2 つ目は次に上書きされる）、文字数だけ進める
                     let v = e_value(e);
                     out[o] = v as u8;
                     out[o + 1] = (v >> 8) as u8;
@@ -1203,7 +1203,7 @@ impl<I: Input> Inflate<I> {
                     continue 'outer;
                 }
             }
-            // 文字以外（か終わりに近い）：長さと距離の分のビットを積む
+            // 文字以外（か終わりに近い）：長さと距離の部分のビットを追加する
             if n < 48 {
                 if p + 8 > inp.len() {
                     break Ok(());
@@ -1273,13 +1273,13 @@ impl<I: Input> Inflate<I> {
             n -= dx;
             let written = *total + (o - start) as u64;
             if dd as u64 > written {
-                break Err(ZError::Corrupt("距離が出力の頭より前を指しています"));
+                break Err(ZError::Corrupt("距離が出力の先頭より前を指しています"));
             }
             if o + len > lim {
                 break Err(ZError::TooLong);
             }
             let src = o - dd;
-            // 写し：距離が 16（8）以上なら 16（8）バイトずつ（どのかたまりも書き先より前から読むので重ならない。末尾は空きに
+            // コピー：距離が 16（8）以上なら 16（8）バイトずつ（どのかたまりも書き先より前から読むので重ならない。末尾は空きに
             // 15 バイトまではみ出して書くが、`o` は `len` だけ進めるので値は同じ）
             if dd >= 16 && o + len + 16 <= out.len() {
                 let mut i = 0;
@@ -1318,10 +1318,10 @@ impl<I: Input> Inflate<I> {
         Ok(eob)
     }
 
-    /// 距離 `dist` の `len` バイトを写す（空きが足りなければ残りを覚える）。
+    /// 距離 `dist` の `len` バイトをコピーする（空きが足りなければ残りを保持する）。
     fn copy(&mut self, len: u32, dist: u32) -> Result<(), Error> {
         if u64::from(dist) > self.total {
-            return Err(ZError::Corrupt("距離が出力の頭より前を指しています").into());
+            return Err(ZError::Corrupt("距離が出力の先頭より前を指しています").into());
         }
         let room = (self.out.len() - self.w) as u32;
         let n = len.min(room);
@@ -1340,7 +1340,7 @@ impl<I: Input> Inflate<I> {
             let b = self.out[src];
             self.out[w..w + n].fill(b);
         } else {
-            // 周期 dist の繰り返し：まず 1 周期を写し、写した分を倍々に写す
+            // 周期 dist の繰り返し：まず 1 周期をコピーし、コピーした部分を倍々にコピーする
             self.out.copy_within(src..src + dist, w);
             let mut p = dist;
             while p < n {
@@ -1354,7 +1354,7 @@ impl<I: Input> Inflate<I> {
     }
 }
 
-/// zlib の `src` を、ちょうど `expect` バイトに展開する（Adler-32 を照らす。多くても少なくても壊れた流れ）。流れの終わりの
+/// zlib の `src` を、ちょうど `expect` バイトに展開する（Adler-32 を照合する。多くても少なくても壊れた流れ）。ストリームの終わりの
 /// あとのデータは読まない。不完全な符号の受け付けは miniz_oxide と同じ（aseprite のセル。前の miniz_oxide の
 /// `decompress_slice_iter_to_slice` と同じ受け付け）。
 pub fn inflate_exact(src: &[u8], expect: usize) -> Result<Vec<u8>, Error> {
@@ -1385,7 +1385,7 @@ pub fn inflate_exact(src: &[u8], expect: usize) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-/// `data` を、圧縮しない zlib（stored のブロックだけ・Adler-32 つき）にする（試験のファイルの作り手 `testfiles` が使う。値を
+/// `data` を、圧縮しない zlib（stored のブロックだけ・Adler-32 つき）にする（試験のファイルの生成側 `testfiles` が使う。値を
 /// 運ぶだけで、大きさは縮めない。段 7 で圧縮を足す）。
 pub fn store_zlib(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len() + data.len() / 65_535 * 5 + 11);

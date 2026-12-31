@@ -1,4 +1,4 @@
-//! 値に付くメタデータ（docs/editing.md §6）。座標・時刻を持つものは、エンジンが `mapping` でまとめて写す。
+//! 値に付くメタデータ（docs/editing.md §6）。座標・時刻を持つものは、エンジンが `mapping` でまとめてコピーする。
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -66,10 +66,10 @@ pub struct ImageMeta {
     /// アニメのタグ（aseprite）。空なら正規の JSON に書かない（足す前の値のダイジェストを変えない）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<AnimTag>,
-    /// ICC プロファイル（そのまま運ぶ。ダイジェストには中身のハッシュを入れる）。
+    /// ICC プロファイル（そのまま運ぶ。ダイジェストには内容のハッシュを入れる）。
     #[serde(skip)]
     pub icc: Option<Arc<Vec<u8>>>,
-    /// EXIF（TIFF の形のバイト列。先頭の `Exif\0\0` は付けない）。読むときに向き（Orientation）を画素に当て、ここでは 1（そのまま）にしてある。
+    /// EXIF（TIFF の形のバイト列。先頭の `Exif\0\0` は付けない）。読むときに向き（Orientation）を画素に適用し、ここでは 1（そのまま）にしてある。
     #[serde(skip)]
     pub exif: Option<Arc<Vec<u8>>>,
 }

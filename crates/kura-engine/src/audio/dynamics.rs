@@ -1,10 +1,10 @@
 //! 包絡線の部品（M18 段 1。docs/editing.md §18.8）：検出・経路（リンク・M/S）・サイドチェーンのフィルタ・利得の計算（静的な
-//! 曲線）・平滑（attack・release・hold・入力に応じた release）。どれも f64 の標本ごとの部品で、状態は呼び手が `f64` の列で
-//! 持つ（状態の表 `audio::state` に載せる）。超越関数は作るときに 1 度だけ `crate::math` で求め、標本ごとの計算は四則と
+//! 曲線）・平滑（attack・release・hold・入力に応じた release）。どれも f64 のサンプルごとの部品で、状態は呼び出し側が `f64` の列で
+//! 持つ（状態の表 `audio::state` に載せる）。超越関数は作るときに 1 度だけ `crate::math` で求め、サンプルごとの計算は四則と
 //! IEEE の `sqrt` と、近似の log2・exp2（`math::log2_approx`・`exp2_approx`。四則だけで書いた凍結する多項式）だけ。
 //!
-//! 式は**凍結**した（M18 段 2。`audio.compress` v1 が [`Machine`] を使う。ADR-244）。変えるときは使う操作の版を上げ、旧版の
-//! 実装を残す。利得の計算の形（毎標本・間引かない・近似の対数・しきい値の下と圧縮量 0 で省く）と小さい圧縮量を 0 にする境
+//! 式は**凍結**した（M18 段 2。`audio.compress` v1 が [`Machine`] を使う。ADR-244）。変えるときは使う操作のバージョンを上げ、旧バージョンの
+//! 実装を残す。利得の計算の形（毎サンプル・間引かない・近似の対数・しきい値の下と圧縮量 0 で省く）と小さい圧縮量を 0 にする境
 //! [`SNAP_DB`] は、段 1 の実測で決めた（docs/editing.md §18.8 の「段 1 で作ったもの」。ADR-243）。試験の操作 `test.dyn`
 //! （登録しない）も同じ部品を使う。
 //!
@@ -16,8 +16,8 @@
 //!   (1 − 1/R)(x − T)。range（圧縮量の上限）で止める。
 //! - 平滑（対数の領域の滑らかな分岐）：x_L が今の y より大きければ attack（y ← α_A·y + (1 − α_A)·x_L）で hold を数え直し、
 //!   小さければ hold を数え終えてから release。入力に応じた release（オプト）は、y が深いほど速い α・浅いほど遅い α
-//!   （y / depth で 2 つの α の間を直線で補う。標本ごとの exp なし）。release の 1 歩の y が [`SNAP_DB`] より小さく x_L が 0
-//!   なら y を 0 にする（release の尾を細らせ続けない。サブノーマルも出ない）。
+//!   （y / depth で 2 つの α の間を直線で補う。サンプルごとの exp なし）。release の 1 歩の y が [`SNAP_DB`] より小さく x_L が 0
+//!   なら y を 0 にする（release の末尾を細らせ続けない。サブノーマルも出ない）。
 //! - 水準の dB は 20·log10(2)·log2 の近似（[`level_db`]）、利得 g = 10^(−y/20) は 2^(−y·log2(10)/20) の近似
 //!   （[`reduction_gain`]）。どちらも正確な式と 1e-4 dB より近い。水準がニーの下端の倍率以下なら dB を求めずに x_L = 0
 //!   （[`Curve::reduction_of`]）、y = 0 なら g = 1。
@@ -28,7 +28,7 @@ use crate::audio::biquad::{Section, df1};
 use crate::audio::state::{Feed, Outs, Stateful};
 use crate::math;
 
-/// 時定数（秒）を 1 標本の平滑の係数にする：α = exp(−1/(t·rate))。t ≤ 0・有限でない t は 0（すぐ追う）。
+/// 時定数（秒）を 1 サンプルの平滑の係数にする：α = exp(−1/(t·rate))。t ≤ 0・有限でない t は 0（すぐ追う）。
 pub fn coeff(seconds: f64, rate: u32) -> f64 {
     let n = seconds * f64::from(rate.max(1));
     if n.is_finite() && n > 0.0 {
@@ -53,7 +53,7 @@ pub fn frames_of_ms(ms: f64, rate: u32) -> u64 {
 pub fn frames_of(seconds: f64, rate: u32) -> u64 {
     let n = seconds * f64::from(rate.max(1));
     if n.is_finite() && n > 0.0 {
-        // 2⁵³ を超える長さは使わない（引数の範囲で断る）
+        // 2⁵³ を超える長さは使わない（引数の範囲で拒否する）
         math::min(n.floor(), 9.0e15) as u64
     } else {
         0
@@ -89,7 +89,7 @@ impl Detector {
         }
     }
 
-    /// 1 標本の検出値（線形の水準 ≥ 0）。
+    /// 1 サンプルの検出値（線形の水準 ≥ 0）。
     #[inline]
     pub fn step(&self, ms: &mut f64, s: f64) -> f64 {
         match self.kind {
@@ -129,7 +129,7 @@ pub fn from_ms(m: f64, s: f64) -> (f64, f64) {
     (m + s, m - s)
 }
 
-/// サイドチェーンのフィルタ（検出の経路だけに当てる 2 次の段の列。DF-I。`audio.eq` の段と同じ演算）。状態は段ごとに 4 語。
+/// サイドチェーンのフィルタ（検出の経路だけに適用する 2 次の段の列。DF-I。`audio.eq` の段と同じ演算）。状態は段ごとに 4 語。
 #[derive(Debug, Clone, PartialEq)]
 pub struct SideFilter {
     sections: Vec<Section>,
@@ -151,7 +151,7 @@ impl SideFilter {
         self.sections.is_empty()
     }
 
-    /// 1 標本を通す（`st` は長さ `state_len`）。
+    /// 1 サンプルを通す（`st` は長さ `state_len`）。
     #[inline]
     pub fn step(&self, st: &mut [f64], x: f64) -> f64 {
         let mut v = x;
@@ -241,9 +241,9 @@ pub const SNAP_DB: f64 = 1e-4;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Smoother {
     attack: f64,
-    /// 浅い所（y = 0）の release の α。
+    /// 浅い箇所（y = 0）の release の α。
     release: f64,
-    /// 深い所（y ≥ depth）の release の α（入力に応じた release。使わなければ `release` と同じ）。
+    /// 深い箇所（y ≥ depth）の release の α（入力に応じた release。使わなければ `release` と同じ）。
     release_deep: f64,
     /// 深さ（dB。0 は入力に応じない）。
     depth: f64,
@@ -266,7 +266,7 @@ impl Smoother {
         }
     }
 
-    /// 入力に応じた release（オプト）：圧縮量が `depth_db` 以上の所は `fast`（秒）の release、0 に近づくほど元の
+    /// 入力に応じた release（オプト）：圧縮量が `depth_db` 以上の箇所は `fast`（秒）の release、0 に近づくほど元の
     /// release に寄る（2 つの α の間を y / depth で直線に補う）。
     pub fn with_program_release(mut self, fast: f64, depth_db: f64, rate: u32) -> Self {
         if depth_db > 0.0 && depth_db.is_finite() {
@@ -276,7 +276,7 @@ impl Smoother {
         self
     }
 
-    /// 1 標本：圧縮量 x_L（dB、0 以上）から平滑した圧縮量 y を求める（`st` は [y, hold の残り]）。
+    /// 1 サンプル：圧縮量 x_L（dB、0 以上）から平滑した圧縮量 y を求める（`st` は [y, hold の残り]）。
     #[inline]
     pub fn step(&self, st: &mut [f64], x_l: f64) -> f64 {
         let y = st[0];
@@ -322,7 +322,7 @@ pub fn reduction_gain(y: f64) -> f64 {
     }
 }
 
-/// 組み立てる処理の設定（時間は秒・フレームに直したもの。[`Machine`]）。
+/// 組み立てる処理の設定（時間は秒・フレームに変換したもの。[`Machine`]）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Design {
     pub detection: Detection,
@@ -333,7 +333,7 @@ pub struct Design {
     pub hold_frames: u64,
     /// 入力に応じた release（速い側の時定数（秒）, 深さ（dB））。None は使わない。
     pub program_release: Option<(f64, f64)>,
-    /// リンク λ（0〜1。M/S のときは当てない）。
+    /// リンク λ（0〜1。M/S のときは適用しない）。
     pub link: f64,
     /// M/S（2 チャンネルのときだけ効く）。
     pub mid_side: bool,
@@ -346,11 +346,11 @@ pub struct Design {
     pub ratio: f64,
     pub knee_db: f64,
     pub range_db: f64,
-    /// 帰還型（1 標本前の利得を検出の信号に掛ける）。
+    /// 帰還型（1 サンプル前の利得を検出の信号に掛ける）。
     pub feedback: bool,
 }
 
-/// 検出の信号ごとの状態の語（サイドチェーンの段の状態はこの後ろ）：RMS の 2 乗平均・y・hold の残り・1 標本前の g。
+/// 検出の信号ごとの状態の語（サイドチェーンの段の状態はこの後ろ）：RMS の 2 乗平均・y・hold の残り・1 サンプル前の g。
 const MS: usize = 0;
 const Y: usize = 1;
 const HOLD: usize = 2;
@@ -361,9 +361,9 @@ const BASE: usize = 4;
 ///
 /// - 組：M/S（2 チャンネルだけ）なら 2 チャンネルが 1 組で検出の信号は M・S、リンク（λ > 0）なら全チャンネルが 1 組、ほかは
 ///   チャンネルごと。
-/// - 検出の信号ごとに、食べた入力 x（M/S なら M・S）から s = サイドチェーン(x)（帰還型は s ← g₋₁·s）、e = 検出(s)、組の e を
-///   リンクし（M/S の組には当てない：M と S はいつも別々に圧縮する。ADR-244）、x_L = 曲線(e)（[`Curve::reduction_of`]）、y = 平滑(x_L)、g = [`reduction_gain`]\(y)。
-/// - 出力 i（入力 i + L を食べたとき）= mix·(makeup·x(i)·g) + (1 − mix)·x(i)。x(i) は読み直す過去（`history` = L）から読む。
+/// - 検出の信号ごとに、消費した入力 x（M/S なら M・S）から s = サイドチェーン(x)（帰還型は s ← g₋₁·s）、e = 検出(s)、組の e を
+///   リンクし（M/S の組には適用しない：M と S はいつも別々に圧縮する。ADR-244）、x_L = 曲線(e)（[`Curve::reduction_of`]）、y = 平滑(x_L)、g = [`reduction_gain`]\(y)。
+/// - 出力 i（入力 i + L を消費したとき）= mix·(makeup·x(i)·g) + (1 − mix)·x(i)。x(i) は読み直す過去（`history` = L）から読む。
 ///   M/S は M・S に g を掛けて L・R に戻した値が x(i)·g。系列 i = 0 − y（dB。検出の信号ごと）。
 /// - 状態は検出の信号ごとに (2 乗平均, y, hold の残り, g₋₁, サイドチェーンの段の状態)。makeup・mix は出力だけに効く。
 pub struct Machine {
@@ -493,7 +493,7 @@ impl Stateful for Machine {
                 }
                 e[c] = self.det.step(&mut s[MS], d);
             }
-            // M/S の組にはリンクを当てない（M・S を別々に圧縮する。ADR-244）
+            // M/S の組にはリンクを適用しない（M・S を別々に圧縮する。ADR-244）
             if !self.ms {
                 link(&mut e, self.link);
             }
@@ -597,7 +597,7 @@ mod tests {
         assert_eq!(c.onset_db(), -23.0);
     }
 
-    /// 平滑：attack で追い、hold の間は保ち、そのあと release。入力に応じた release は深い所ほど速い。小さい圧縮量は 0 に。
+    /// 平滑：attack で追い、hold の間は保ち、そのあと release。入力に応じた release は深い箇所ほど速い。小さい圧縮量は 0 に。
     #[test]
     fn smoothing_holds_and_releases() {
         let rate = 1_000;
@@ -609,10 +609,10 @@ mod tests {
         }
         let y = s.step(&mut st, 0.0);
         assert!(y < 10.0 && y > 9.0, "{y}");
-        // 新しい山で hold を数え直す
+        // 新しいピークで hold を数え直す
         s.step(&mut st, 20.0);
         assert_eq!(s.step(&mut st, 0.0), 20.0);
-        // 入力に応じた release：深い所は速く、浅い所は元の速さ
+        // 入力に応じた release：深い箇所は速く、浅い箇所は元の速さ
         let p = Smoother::new(0.0, 1.0, 0, rate).with_program_release(0.01, 10.0, rate);
         let mut deep = [20.0f64, 0.0];
         let mut shallow = [1.0f64, 0.0];

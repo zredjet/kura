@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from './Icon';
 
-/** スポンジ（画像エディタの道具：M23 修正ブラシ組）。 */
+/** スポンジ（画像エディタのツール：M23 修正ブラシグループ）。 */
 export function SpongeIcon(props: IconProps) {
   return (
     <Icon {...props}>

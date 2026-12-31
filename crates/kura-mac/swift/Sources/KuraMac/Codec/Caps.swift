@@ -1,5 +1,5 @@
-// 能力と環境（kura_codec_caps）：OS の版・フレームワークの版・ImageIO の読める UTI・AudioToolbox の入れ物と中身の形式・
-// AAC-LC のレートとビットレートを、事実だけ JSON で返す。kura の形式の ID への写しと、何を登録するかは Rust が決める。
+// 能力と環境（kura_codec_caps）：OS のバージョン・フレームワークのバージョン・ImageIO の読める UTI・AudioToolbox のコンテナと内容の形式・
+// AAC-LC のレートとビットレートを、事実だけ JSON で返す。kura の形式の ID へのコピーと、何を登録するかは Rust が決める。
 // プロセスで 1 度だけ調べる（Swift の大域の let は最初に使うときに 1 度だけ作られ、スレッドの間で安全）。
 import AudioToolbox
 import Foundation
@@ -21,16 +21,16 @@ private struct AacRate: Encodable {
 
 private struct Caps: Encodable {
     let abi: UInt32
-    /// OS の版（例 "26.7"）と build（例 "25G229"）。
+    /// OS のバージョン（例 "26.7"）と build（例 "25G229"）。
     let os: String
     let build: String
     /// フレームワークの CFBundleVersion（imageio・coregraphics・audiotoolbox）。
     let frameworks: [String: String]
     /// ImageIO が読める UTI。
     let imageRead: [String]
-    /// AudioFile が読める入れ物の FourCC。
+    /// AudioFile が読めるコンテナの FourCC。
     let audioFileRead: [UInt32]
-    /// AudioToolbox の中身のデコーダ・エンコーダの FourCC。
+    /// AudioToolbox の内容のデコーダ・エンコーダの FourCC。
     let audioDecode: [UInt32]
     let audioEncode: [UInt32]
     /// AAC-LC で書けるレートとビットレート。
@@ -182,7 +182,7 @@ private func collectCaps() -> [UInt8] {
 /// プロセスで 1 度だけ調べた能力の JSON。
 private let capsJSON: [UInt8] = collectCaps()
 
-/// 能力と環境の JSON を `buf`（`cap` バイト）に写し、JSON の長さを返す（`buf` が NULL か足りなければ写さない。
+/// 能力と環境の JSON を `buf`（`cap` バイト）にコピーし、JSON の長さを返す（`buf` が NULL か足りなければコピーしない。
 /// 長さを聞いて確保してからもう 1 度呼ぶ）。調べられなければ 0。
 @_cdecl("kura_codec_caps")
 public func kuraCodecCaps(_ buf: UnsafeMutablePointer<UInt8>?, _ cap: Int64) -> Int64 {

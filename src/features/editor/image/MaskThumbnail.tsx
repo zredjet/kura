@@ -98,7 +98,7 @@ async function fetchMaskThumb(
   });
   if (res.type !== 'shown') return null;
   const view = res.view;
-  // M1：応答の版が要求時の版と異なる場合（superseded／版進行中）は旧 rev キーへ混入させない
+  // M1：応答のバージョンが要求時のバージョンと異なる場合（superseded／バージョン進行中）は旧 rev キーへ混入させない
   if (view.rev !== expectedRev) return null;
   const w = Math.max(1, view.width);
   const h = Math.max(1, view.height);

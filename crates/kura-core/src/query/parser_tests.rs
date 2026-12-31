@@ -361,7 +361,7 @@ fn errors_point_at_the_problem() {
     assert_eq!(err_span("| 海"), (0, 1));
     assert_eq!(err_span("夜 -"), (2, 3));
     assert_eq!(err_span("()"), (0, 2));
-    // 値の誤りは値の位置
+    // 値のエラーは値の位置
     assert_eq!(err_span("夜 評価>=9"), (6, 7));
     assert_eq!(err_span("種類:写真"), (3, 5));
     assert_eq!(err_span("長さ>そこそこ"), (3, 7));
@@ -884,7 +884,7 @@ fn credit_fields_parse() {
             value: "もりの".into()
         }
     );
-    // 大小の比較と、表記の知らない語は断る。空の値も断る
+    // 大小の比較と、表記の知らない語は拒否する。空の値も拒否する
     assert!(err_of("ライセンス>CC0").1.contains("大小"));
     assert!(err_of("表記:たぶん").1.contains("必要・任意・不要"));
     assert!(err_of("クレジット:\"\"").1.contains("値を入力"));

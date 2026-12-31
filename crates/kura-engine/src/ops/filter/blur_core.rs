@@ -1,11 +1,11 @@
-//! ガウスぼかしとアンシャープマスクで共有する分離ぼかし核（docs/editing.md §19.4）。
+//! ガウスぼかしとアンシャープマスクで共有する分離ぼかしカーネル（docs/editing.md §19.4）。
 //!
 //! - 内部表現は乗算済みの固定小数 `u32`（`SCALE = 2^24`）。和は `u64` で取り、足す順によらず一致する。
-//! - `σ ≥ 2.0`：W3C Filter Effects の `feGaussianBlur`（3 回箱ぼかし：横 3 回・縦 3 回）。
-//! - `0 < σ < 2.0`：本物の分離ガウス核（半径 `⌈3σ⌉`、重み和 `2^16`：横 1 回・縦 1 回）。
-//! - 画像の外は入力の段で端の画素を延長し、箱ぼかしの 3 回も延長した値へそのまま当てる（偶数の `d` の半画素寄せが
-//!   端でも打ち消し、`σ = 2.0` の境で本物のガウスと連続し、窓・帯の分け方に一切依らない）。
-//! - 縦方向はリングバッファの流し処理で、画像全体の作業平面を持たない（最大半径 σ=250 でも 1 仕事あたり 12 MiB 以下）。
+//! - `σ ≥ 2.0`：W3C Filter Effects の `feGaussianBlur`（3 回ボックスぼかし：横 3 回・縦 3 回）。
+//! - `0 < σ < 2.0`：本物の分離ガウスカーネル（半径 `⌈3σ⌉`、重み和 `2^16`：横 1 回・縦 1 回）。
+//! - 画像の外は入力の段で端の画素を延長し、ボックスぼかしの 3 回も延長した値へそのまま適用する（偶数の `d` の半画素寄せが
+//!   端でも打ち消し、`σ = 2.0` の境で本物のガウスと連続し、窓・バンドの分け方に一切依らない）。
+//! - 縦方向はリングバッファの流し処理で、画像全体の作業平面を持たない（最大半径 σ=250 でも 1 処理あたり 12 MiB 以下）。
 
 use std::sync::OnceLock;
 
@@ -45,7 +45,7 @@ pub enum BlurSpace {
 /// 半径 σ から決まる 1 次元ぼかしの計画。
 #[derive(Debug, Clone, Copy)]
 pub enum BlurPlan {
-    /// `σ ≥ 2.0`：3 回の箱ぼかし。
+    /// `σ ≥ 2.0`：3 回のボックスぼかし。
     Box3 {
         /// 各パスの `(左半径, 右半径)`。幅は `l + r + 1`。
         passes: [(u32, u32); 3],
@@ -54,7 +54,7 @@ pub enum BlurPlan {
         /// `Reach::Neighborhood` 用の保守的半径 `⌈3d/2⌉`。
         reach: u32,
     },
-    /// `0 < σ < 2.0`：本物のガウス核（和 `2^16`）。
+    /// `0 < σ < 2.0`：本物のガウスカーネル（和 `2^16`）。
     Gaussian {
         /// 半径 `r = ⌈3σ⌉`（`1..=6`）。
         radius: u32,
@@ -269,7 +269,7 @@ fn div_recip(width: u64) -> u128 {
     (1u128 << 64).div_ceil(u128::from(width))
 }
 
-/// 1 パス分の縦方向スライディング箱ぼかしリング。
+/// 1 パス分の縦方向スライディングボックスぼかしリング。
 struct BoxRing {
     width: usize,
     stride: usize,
@@ -347,7 +347,7 @@ impl BoxRing {
     }
 }
 
-/// 縦方向の分離ガウス核リング（`σ < 2.0`、`r ∈ 1..=6`）。
+/// 縦方向の分離ガウスカーネルリング（`σ < 2.0`、`r ∈ 1..=6`）。
 struct GaussianRing {
     radius: usize,
     width: usize,
@@ -431,7 +431,7 @@ impl GaussianRing {
     }
 }
 
-/// 1 次元水平箱ぼかし 1 パス（`src` 長 `in_n * CH` → `dst` 長 `(in_n - (width - 1)) * CH`）。
+/// 1 次元水平ボックスぼかし 1 パス（`src` 長 `in_n * CH` → `dst` 長 `(in_n - (width - 1)) * CH`）。
 #[inline]
 fn box_pass_1d<const CH: usize>(src: &[u32], dst: &mut [u32], in_n: usize, width: usize) {
     let out_n = in_n - (width - 1);
@@ -459,7 +459,7 @@ fn box_pass_1d<const CH: usize>(src: &[u32], dst: &mut [u32], in_n: usize, width
     }
 }
 
-/// 1 次元水平ガウス核畳み込み（`src` 長 `(out_n + 2*r) * CH` → `dst` 長 `out_n * CH`）。
+/// 1 次元水平ガウスカーネル畳み込み（`src` 長 `(out_n + 2*r) * CH` → `dst` 長 `out_n * CH`）。
 #[inline]
 fn gauss_pass_1d<const CH: usize>(
     src: &[u32],
@@ -850,7 +850,7 @@ pub(crate) fn build_strips(
                 });
             }
             Some(tiles) => {
-                // 各行の要求パターン（bit 0 = tx, bit 1 = tx+1）が同じ連続区間を 1 つの帯にする
+                // 各行の要求パターン（bit 0 = tx, bit 1 = tx+1）が同じ連続区間を 1 つのバンドにする
                 let mut ty = 0;
                 while ty < ty_n {
                     let mask = |r: u32| -> u8 {
@@ -907,7 +907,7 @@ where
     let support = plan.support();
     let (tx_n, ty_n) = (src.tiles_x(), src.tiles_y());
 
-    // `Raster::from_tiles_picked` と同じく、計算前にタイルの格子と前の値の形を確かめる
+    // `Raster::from_tiles_picked` と同じく、計算前にタイルの格子と前の値の形を確認する
     let (pick_tiles, base) = match pick {
         None => (None, None),
         Some((t, b)) => {
@@ -1129,7 +1129,7 @@ pub(crate) fn alloc_tile_row(
     Ok(bufs)
 }
 
-/// ぼかし済みの 1 行を、帯の各列タイルへ書き出す。
+/// ぼかし済みの 1 行を、バンドの各列タイルへ書き出す。
 #[allow(clippy::too_many_arguments)]
 fn emit_output_row<F>(
     src: &Raster,
@@ -1165,7 +1165,7 @@ mod tests {
 
     #[test]
     fn reciprocal_division_matches_exact_division() {
-        // 箱幅 1..=471・境界値と最大近辺で厳密一致する
+        // ボックス幅 1..=471・境界値と最大近辺で厳密一致する
         for w in [1u64, 2, 3, 4, 5, 7, 17, 64, 117, 118, 255, 470, 471] {
             let recip = div_recip(w);
             let half = w / 2;

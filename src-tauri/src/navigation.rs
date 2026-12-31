@@ -1,7 +1,7 @@
 //! main の WebView の移動を、アプリの origin の中に限る（docs/architecture.md §11）。
 //!
 //! main を kura:// の SVG などへ移すと、そのページのスクリプトから invoke が通ってしまう（M11 の調べで実測）。
-//! そこで tauri.conf.json の main の窓は `create: false` にし、setup で設定のまま（titleBarStyle などを落とさず）
+//! そこで tauri.conf.json の main のウインドウは `create: false` にし、setup で設定のまま（titleBarStyle などを落とさず）
 //! `on_navigation` を付けて作る。WKWebView は iframe の読み込みにも同じ判定を呼ぶので、枠も開かない。
 //!
 //! さらに初回描画前のフラッシュを防ぐため、`AppConfig.theme` に応じたネイティブテーマ・背景色と、
@@ -81,7 +81,7 @@ pub fn apply_window_theme(window: &WebviewWindow, pref: ThemePreference) {
     }
 }
 
-/// tauri.conf.json の main の窓を、移動の制限とテーマ初期化スクリプトを付けて作る（Tauri が設定の窓を作るときと同じ `from_config`）。
+/// tauri.conf.json の main のウインドウを、移動の制限とテーマ初期化スクリプトを付けて作る（Tauri が設定のウインドウを作るときと同じ `from_config`）。
 pub fn create_main_window(
     app: &App,
     origin: AppOrigin,
@@ -94,7 +94,7 @@ pub fn create_main_window(
         .iter()
         .find(|w| w.label == MAIN_WEBVIEW)
         .cloned()
-        .ok_or("tauri.conf.json に main の窓がありません")?;
+        .ok_or("tauri.conf.json に main のウインドウがありません")?;
     let system_theme = if theme_pref == ThemePreference::System {
         kura_mac::system_is_dark().map(|dark| if dark { Theme::Dark } else { Theme::Light })
     } else {
@@ -154,7 +154,7 @@ mod tests {
     fn main_navigates_only_within_the_app() {
         let release = AppOrigin::new(false, Some("http://localhost:1430/"));
         let dev = AppOrigin::new(true, Some("http://localhost:1430/"));
-        // WebKit から来る形（tauri::Url に読んだもの）で確かめる
+        // WebKit から来る形（tauri::Url に読んだもの）で確認する
         assert!(allow(&release, &url("tauri://localhost")));
         assert!(allow(&release, &url("tauri://localhost/index.html")));
         assert!(allow(&dev, &url("http://localhost:1430/")));
@@ -179,7 +179,7 @@ mod tests {
 
     #[test]
     fn main_window_is_built_with_navigation_guard() {
-        // Tauri が読むのと同じ型で、main の窓が自動では作られず（setup で作る）、属性が残っていることを見る
+        // Tauri が読むのと同じ型で、main のウインドウが自動では作られず（setup で作る）、属性が残っていることを見る
         let config: tauri::utils::config::Config =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         let mains: Vec<_> = config
@@ -204,7 +204,7 @@ mod tests {
             main.background_throttling,
             Some(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
         );
-        // 移動の制限を付けて作る窓が 1 つだけで、ほかの窓を設定から自動で作らない
+        // 移動の制限を付けて作るウインドウが 1 つだけで、ほかのウインドウを設定から自動で作らない
         assert!(config.app.windows.iter().all(|w| !w.create));
     }
 

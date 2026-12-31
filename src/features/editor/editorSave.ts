@@ -1,35 +1,35 @@
 /**
- * エディタの保存・閉じる・下書きの流れ（M12 の段 5b。種類によらない核。docs/editing.md §12.12・§14、design.md §3.1
+ * エディタの保存・閉じる・下書きの流れ（M12 の段 5b。種類によらないカーネル。docs/editing.md §12.12・§14、design.md §3.1
  * 「画像エディタ」）。
  *
- * - 保存（⌘S。上書き）：警告があるときだけ確認のシートに警告を並べる。保存のジョブを積み（`edit_save`）、進捗はボタンの中、
- *   終わったら知らせる。保存が待っている間に積むと Busy。
- * - ▾：別名で保存…（⌘⇧S。名前のシート）・元に戻す…（確認のシート）・版の一覧…（文字だけの一覧から途中の版に戻す）。
+ * - 保存（⌘S。上書き）：警告があるときだけ確認のシートに警告を並べる。保存のジョブを投入（`edit_save`）、進捗はボタンの中、
+ *   終わったら通知する。保存が待っている間に投入すると Busy。
+ * - ▾：別名で保存…（⌘⇧S。名前のシート）・元に戻す…（確認のシート）・バージョンの一覧…（文字だけの一覧から途中のバージョンに戻す）。
  * - 保存のジョブのイベント（`job://progress` の `edit`）で進捗を出し、終わったら `edit_view` で状態を取り直す（Rust が結果の
- *   版・中身で土台を更新して保存の印を付ける）。版に戻したら `needsReopen` なので開き直す。結果は saved・unchanged・
- *   existing（同じ中身のアイテムを示し、そこへ移れる）、失敗は Conflict・Busy・Mismatch・TooLarge などの分かる言葉のシート。
- * - 保存が最初の段（予算の確保を含む）から進まないときは「エディタを閉じると進みます」（予算を待って駐車している保存は、
- *   エディタの取り置きを外すと進む。Rust の Usage.parked は IPC に出ていないので、時間で見る）。
- * - 未保存で閉じるとき（‹・esc・ライブラリの切り替え・窓を閉じる）は［保存しない］［キャンセル］［保存］のシート。応えの
- *   来ていない手（送った・ためた手）も未保存に数える。［保存しない］は下書きを捨て終えてから進む（窓を壊す・ライブラリを
- *   切り替える）。［保存］は保存が終わってから閉じ、保存の間に描いた分があればもう一度聞く。⌘Q（アプリの終了）は止め
+ *   バージョン・内容で土台を更新して保存のマークを付ける）。バージョンに戻したら `needsReopen` なので開き直す。結果は saved・unchanged・
+ *   existing（同じ内容のアイテムを示し、そこへ移れる）、失敗は Conflict・Busy・Mismatch・TooLarge などの分かる言葉のシート。
+ * - 保存が最初の段（予算の確保を含む）から進まないときは「エディタを閉じると進みます」（予算を待って待機している保存は、
+ *   エディタの予約枠を外すと進む。Rust の Usage.parked は IPC に出ていないので、時間で見る）。
+ * - 未保存で閉じるとき（‹・esc・ライブラリの切り替え・ウインドウを閉じる）は［保存しない］［キャンセル］［保存］のシート。応答の
+ *   来ていない編集操作（送った・ためた編集操作）も未保存に数える。［保存しない］は下書きを捨て終えてから進む（ウインドウを壊す・ライブラリを
+ *   切り替える）。［保存］は保存が終わってから閉じ、保存の間に描いた部分があればもう一度聞く。⌘Q（アプリの終了）は止め
  *   られないが、Rust が閉じるときに下書きを置くので、次に開くと下書きのシートで戻せる。
- * - 保存（上書き）は保存していない変更がないときは積まない（元の形式に書けないときは積む）。積む前に、応えの来ていない
- *   手の結果を待つ（保存に入るのは Rust の頭）。
- * - 保存の途中でエディタを閉じても保存は続く。終わったら一覧・インスペクタ・サムネイルを読み直し、知らせる（失敗も）。
- * - 上書き・版に戻したあと、大きさが変わり、アイテムに素材の設定（格子・ピボット・ループ点）があれば「新しい大きさに
- *   合っているか確かめてください」と知らせる（設定は変えない。M12 の決定 11）。音声はフレームとレート（`edit_save` の
- *   `lengths`）で比べ、試聴のループがあるときだけ知らせる（M13）。
+ * - 保存（上書き）は保存していない変更がないときは投入しない（元の形式に書けないときは投入する）。投入前に、応答の来ていない
+ *   編集操作の結果を待つ（保存に入るのは Rust の先頭）。
+ * - 保存の途中でエディタを閉じても保存は続く。終わったら一覧・インスペクタ・サムネイルを読み直し、通知する（失敗も）。
+ * - 上書き・バージョンに戻したあと、大きさが変わり、アイテムに素材の設定（格子・ピボット・ループ点）があれば「新しい大きさに
+ *   合っているか確認してください」と通知する（設定は変えない。M12 の決定 11）。音声はフレームとレート（`edit_save` の
+ *   `lengths`）で比べ、試聴のループがあるときだけ通知する（M13）。
  * - 保存（上書き・別名・閉じる前の保存）が `FormatUnavailable`（この環境では書けない形式。MP3 で ffmpeg がない、など）で
- *   断られたら、書ける形式の一覧（`edit_formats`）を読んで形式を選ぶシートを出す。既定は代わりの既定（音声は Ogg Vorbis、
- *   画像は PNG）。［保存］で選んだ形式を渡して同じ向きで積み直す。一覧を読めなければ今の「保存できませんでした」のシート。
- *   保存の応えを待つ間に閉じる要求が来ていたら（未保存のシート）、形式のシートが閉じる要求を引き継ぎ、失敗のシートに
- *   替えるときは閉じるのを待つ呼び手に「やめた」と答える。
- * - 一時停止・再開・中止（ADR-189。▾ のメニュー。閉じたあとはグリッドの下のカプセル）：積んだ保存を jobsStore の表にも載せる。
- *   再開は初めから書き直すので進捗も頭から。一時停止の間も保存は待っている（次の保存は Busy）ので ⌘S・別名で保存…・閉じる前の
- *   保存は断り、再開か中止を促す。閉じる前の保存を一時停止したら、閉じるのをやめる（いつ終わるか分からない保存を待たせない）。
+ *   拒否されたら、書ける形式の一覧（`edit_formats`）を読んで形式を選ぶシートを出す。既定は代わりの既定（音声は Ogg Vorbis、
+ *   画像は PNG）。［保存］で選んだ形式を渡して同じ向きで再投入する。一覧を読めなければ今の「保存できませんでした」のシート。
+ *   保存の応答を待つ間に閉じる要求が来ていたら（未保存のシート）、形式のシートが閉じる要求を引き継ぎ、失敗のシートに
+ *   替えるときは閉じるのを待つ呼び出し側に「やめた」と応答する。
+ * - 一時停止・再開・中止（ADR-189。▾ のメニュー。閉じたあとはグリッドの下のカプセル）：投入した保存を jobsStore の表にも載せる。
+ *   再開は初めから書き直すので進捗も先頭から。一時停止の間も保存は待っている（次の保存は Busy）ので ⌘S・別名で保存…・閉じる前の
+ *   保存は拒否し、再開か中止を促す。閉じる前の保存を一時停止したら、閉じるのをやめる（いつ終わるか分からない保存を待たせない）。
  *   中止は失敗にしない（シートを出さず、Rust の「保存を中止しました」。閉じたあとはカプセルが消えるだけ）。
- * - 前の保存が終わっていないアイテムを開いた（閉じて開き直した・アプリを開き直した。ADR-189）：Rust が `SavePending` で断るので
+ * - 前の保存が終わっていないアイテムを開いた（閉じて開き直した・アプリを開き直した。ADR-189）：Rust が `SavePending` で拒否するので
  *   開かず（`waiting`）、「前の保存が終わっていません」のシートでそのジョブの進捗と一時停止・再開・中止・閉じるだけを出す。終わる
  *   （成功・失敗）・中止すると開き直す（下書きは Rust の `fresh`・`exists` でいつものシート）。ジョブは jobsStore の表で見る。
  */
@@ -110,7 +110,7 @@ const t = ja.editor;
 
 /** 最初の段のまま、この時間（ms）進まなければ「エディタを閉じると進みます」。 */
 export const SLOW_SAVE_MS = 3000;
-/** 保存のジョブの最初の段の進み（「元の大きさを確かめています」。予算の確保はこのあと）。 */
+/** 保存のジョブの最初の段の進み（「元の大きさを確認しています」。予算の確保はこのあと）。 */
 export const FIRST_STAGE = 0.05;
 
 /** 保存のジョブの結果（`jobs.result_json`。docs/editing.md §14「保存のジョブ」）。 */
@@ -148,7 +148,7 @@ export function parseSaveResult(json: string | null): SaveOutcome | null {
   return null;
 }
 
-/** 保存できなかった理由の言葉（code ごと。知らない code は Rust の言葉だけ）。 */
+/** 保存できなかった理由の言葉（code ごと。未知の code は Rust の言葉だけ）。 */
 export function saveFailureText(
   mode: SaveMode,
   code: string | null,
@@ -159,7 +159,7 @@ export function saveFailureText(
   return { lead, detail: message, hint };
 }
 
-/** 保存のジョブの終わりの知らせ（終わった保存と、Rust が取り直しを返したか）。 */
+/** 保存のジョブの終わりの通知（終わった保存と、Rust が取り直しを返したか）。 */
 interface Finished {
   job: number;
   mode: SaveMode;
@@ -170,7 +170,7 @@ interface Finished {
   spaceReset: boolean;
 }
 
-/** エディタを閉じたあとも続いている保存（終わったら一覧を読み直し、知らせる）。 */
+/** エディタを閉じたあとも続いている保存（終わったら一覧を読み直し、通知する）。 */
 interface DetachedSave {
   mode: SaveMode;
   title: string | null;
@@ -179,27 +179,27 @@ interface DetachedSave {
   before: ItemSize | null;
   after: ItemSize | null;
   spaceReset: boolean;
-  /** 積んだときのライブラリ（ほかのライブラリに替えたあとは知らせない）。 */
+  /** 投入時のライブラリ（ほかのライブラリに替えたあとは通知しない）。 */
   library: string | null;
 }
 
-/** 終わったが、まだ知らせていない保存（Rust が取り直しで状態を返したら知らせる）。 */
+/** 終わったが、まだ通知していない保存（Rust が取り直しで状態を返したら通知する）。 */
 let finished: Finished | null = null;
 /** 保存が終わったら閉じる（未保存で閉じるときのシートの「保存」）。 */
 let closeAfterSave: AfterClose | null = null;
-/** 閉じるのを待っている呼び手（閉じたら true、やめたら false）。 */
+/** 閉じるのを待っている呼び出し側（閉じたら true、やめたら false）。 */
 let pendingClose: ((closed: boolean) => void) | null = null;
 let slowTimer: ReturnType<typeof setTimeout> | null = null;
 let reopening = false;
-/** 前の保存の開き直しで開こうとしている（また断られたら繰り返さない）。 */
+/** 前の保存の開き直しで開こうとしている（また拒否されたら繰り返さない）。 */
 let reopeningAfterWait = false;
 /** 前の保存を Rust に聞き直せた、シートの開くたびの番号（これより前は、表にないことを「終わった」と読まない）。 */
 let waitChecked: number | null = null;
-/** 保存を積んでいる途中（応えの来ていない手を待っている・`edit_save` の応え待ち）。 */
+/** 保存を投入している途中（応答の来ていない編集操作を待っている・`edit_save` の応答待ち）。 */
 let starting = false;
 /** エディタを閉じたあとも続いている保存（ジョブ ID ごと）。 */
 const detached = new Map<number, DetachedSave>();
-/** 版に戻す保存の前後の大きさ・`spaceReset`（積んだときに覚える。戻し終えて開き直したあとに比べる）。 */
+/** バージョンに戻す保存の前後の大きさ・`spaceReset`（投入時に保持する。戻し終えて開き直したあとに比べる）。 */
 let revertSizes: Pick<EditorSave, 'before' | 'after' | 'spaceReset'> | null = null;
 
 function setSave(patch: Partial<EditorSave> | null): void {
@@ -218,23 +218,23 @@ function settleClose(closed: boolean): void {
   resolve?.(closed);
 }
 
-/** 保存が待っている（このエディタの保存・積んでいる途中）か。 */
+/** 保存が待っている（このエディタの保存・投入している途中）か。 */
 function saveIsBusy(s: EditorState): boolean {
   return starting || s.save !== null;
 }
 
-/** 前の保存を待つよう知らせる（一時停止中なら、待っても進まないので再開か中止を促す）。 */
+/** 前の保存を待つよう通知する（一時停止中なら、待っても進まないので再開か中止を促す）。 */
 function notifyBusy(s: EditorState): void {
   notify(s.save?.state === 'paused' ? t.saveBusyPaused : t.saveBusy);
 }
 
-/** エディタを閉じ（`edit_close` と、`discardDraft` なら下書きを捨てるのを終えてから）、閉じるのを待つ呼び手に答える。 */
+/** エディタを閉じ（`edit_close` と、`discardDraft` なら下書きを捨てるのを終えてから）、閉じるのを待つ呼び出し側に応答する。 */
 function finishClose(options: { discardDraft?: boolean } = {}): void {
   closeAfterSave = null;
   void closeEditor(options).then(() => settleClose(true));
 }
 
-/** 今のライブラリ（閉じたあとの保存の知らせを、替えたあとのライブラリで出さない）。 */
+/** 今のライブラリ（閉じたあとの保存の通知を、替えたあとのライブラリで出さない）。 */
 function currentLibrary(): string | null {
   return useLibraryStore.getState().info?.path ?? null;
 }
@@ -267,7 +267,7 @@ function clearSlow(): void {
   slowTimer = null;
 }
 
-/** 最初の段から進まなければ「エディタを閉じると進みます」を出し、Rust に状態を聞く（駐車ならキャッシュを空にする）。 */
+/** 最初の段から進まなければ「エディタを閉じると進みます」を出し、Rust に状態を聞く（待機ならキャッシュを空にする）。 */
 function armSlow(job: number): void {
   clearSlow();
   slowTimer = setTimeout(() => {
@@ -284,7 +284,7 @@ function armSlow(job: number): void {
   }, SLOW_SAVE_MS);
 }
 
-// ===== 保存を積む =====
+// ===== 保存を投入する =====
 
 /** 出力の形式が「元と同じ」で元の形式に書けなければ、書ける形式を渡す（PSD・HEIC などを開いて保存するとき）。 */
 function forcedFormat(): EditFormatChoice {
@@ -300,7 +300,7 @@ function forcedFormat(): EditFormatChoice {
 
 /**
  * 保存しようとした形式（渡した形式。なければ文書の出力の形式、「元と同じ」なら元の形式。分からなければ null）。書けない
- * 形式で断られたシートは Rust の解いた形式（`edit_formats` の `current`）を出し、これはその予備。
+ * 形式で拒否されたシートは Rust の解いた形式（`edit_formats` の `current`）を出し、これはその予備。
  */
 function attemptedFormat(choice: EditFormatChoice): string | null {
   if (choice?.type === 'to') return choice.format;
@@ -332,8 +332,8 @@ export function defaultFormatChoice(
 }
 
 /**
- * 書けない形式で断られた保存：書ける形式を読んで、形式を選ぶシートを出す（出せたら真）。書けなかった形式は Rust の解いた
- * 今の出力の形式（`current`。「元と同じ」は元の形式）で、`attempted`（フロントが積むときに推した形式）は予備。保存の応えを
+ * 書けない形式で拒否された保存：書ける形式を読んで、形式を選ぶシートを出す（出せたら真）。書けなかった形式は Rust の解いた
+ * 今の出力の形式（`current`。「元と同じ」は元の形式）で、`attempted`（フロントが投入するときに推した形式）は予備。保存の応答を
  * 待つ間に閉じる要求が来ていたら（未保存のシートが出ている）、形式のシートがそれを引き継ぐ（［保存］なら保存し終えてから
  * 閉じ、［キャンセル］なら閉じるのをやめる）。
  */
@@ -367,13 +367,13 @@ async function offerFormats(
   return true;
 }
 
-/** 保存を積んだ結果（積んだ・保存するものがなかった・積めなかった・形式を選ぶシートを出した）。 */
+/** 保存を投入した結果（投入した・保存するものがなかった・投入できなかった・形式を選ぶシートを出した）。 */
 type StartResult = 'started' | 'nothing' | 'failed' | 'format';
 
 /**
- * 保存のジョブを積む。応えの来ていない手（送った・ためた手）の結果を待ってから積む（保存に入るのは Rust の頭）。上書きで
- * 保存していない変更がなければ積まない（'nothing'）。`format` を渡すとその形式で保存する（形式を選ぶシートから）。書けない
- * 形式で断られたら形式を選ぶシートを出す（'format'。閉じる前の保存なら、閉じるのはシートの答えを待つ）。
+ * 保存のジョブを投入する。応答の来ていない編集操作（送った・ためた編集操作）の結果を待ってから投入する（保存に入るのは Rust の先頭）。上書きで
+ * 保存していない変更がなければ投入しない（'nothing'）。`format` を渡すとその形式で保存する（形式を選ぶシートから）。書けない
+ * 形式で拒否されたら形式を選ぶシートを出す（'format'。閉じる前の保存なら、閉じるのはシートの結果を待つ）。
  */
 async function startSave(
   mode: EditSaveModeDto,
@@ -460,7 +460,7 @@ async function startSave(
           message: error instanceof Error ? error.message : String(error),
         },
       });
-      // 応えを待つ間に来た閉じる要求（未保存のシート）を失敗のシートで替えた：閉じるのを待つ呼び手に、やめたと答える
+      // 応答を待つ間に来た閉じる要求（未保存のシート）を失敗のシートで替えた：閉じるのを待つ呼び出し側に、やめたと応答する
       if (shown?.kind === 'unsaved') settleClose(false);
     }
     return 'failed';
@@ -470,8 +470,8 @@ async function startSave(
 }
 
 /**
- * 保存を積み、閉じるのを待つ呼び手に答える（積めなければやめる、保存するものがなければ閉じる。形式を選ぶシートを出したら、
- * シートの答えを待つ）。
+ * 保存を投入し、閉じるのを待つ呼び出し側に応答する（投入できなければやめる、保存するものがなければ閉じる。形式を選ぶシートを出したら、
+ * シートの結果を待つ）。
  */
 function startThenClose(
   mode: EditSaveModeDto,
@@ -486,12 +486,12 @@ function startThenClose(
   });
 }
 
-/** 上書きの保存を積み、閉じるのを待つ呼び手に答える。 */
+/** 上書きの保存を投入し、閉じるのを待つ呼び出し側に応答する。 */
 function startOverwrite(closeAfter: AfterClose | null): void {
   startThenClose({ type: 'overwrite' }, closeAfter);
 }
 
-/** 形式を選ぶシートで「保存」：選んだ形式を渡して、断られた保存と同じ向き（上書き・同じ名前の別名）で積み直す。 */
+/** 形式を選ぶシートで「保存」：選んだ形式を渡して、拒否された保存と同じ向き（上書き・同じ名前の別名）で再投入する。 */
 export function submitFormat(format: string): void {
   const sheet = useEditorStore.getState().sheet;
   if (sheet?.kind !== 'format') return;
@@ -500,7 +500,7 @@ export function submitFormat(format: string): void {
 }
 
 /**
- * 保存（⌘S・ファイル › 保存・ボタン。上書き）。保存していない変更がなければ何もしない（元の形式に書けないときは積む）。
+ * 保存（⌘S・ファイル › 保存・ボタン。上書き）。保存していない変更がなければ何もしない（元の形式に書けないときは投入する）。
  * 警告があるときだけ確認のシートを出す。
  */
 export function requestSave(closeAfter: AfterClose | null = null): void {
@@ -574,25 +574,25 @@ export function openRevert(): void {
   useEditorStore.setState({ sheet: { kind: 'revert' } });
 }
 
-/** 版の一覧…。 */
+/** バージョンの一覧…。 */
 export function openVersions(): void {
   const s = useEditorStore.getState();
   if (s.phase !== 'open' || s.sheet || s.recipe || s.mlBusy || s.lutBusy) return;
   useEditorStore.setState({ sheet: { kind: 'versions' } });
 }
 
-/** 版の一覧を読む（シートが呼ぶ）。 */
+/** バージョンの一覧を読む（シートが呼ぶ）。 */
 export function loadVersions(): ReturnType<typeof listEditVersions> {
   const item = useEditorStore.getState().item;
   return item ? listEditVersions(item.id) : Promise.resolve([]);
 }
 
-/** 版の一覧で「この版に戻す」：確認のシート。 */
+/** バージョンの一覧で「このバージョンに戻す」：確認のシート。 */
 export function askRestore(version: number): void {
   useEditorStore.setState({ sheet: { kind: 'restore', version } });
 }
 
-/** 版 `to` に戻す（0 は元。確認のシートで「元に戻す」）。 */
+/** バージョン `to` に戻す（0 は元。確認のシートで「元に戻す」）。 */
 export function confirmRevert(to: number): void {
   useEditorStore.setState({ sheet: null });
   void startSave({ type: 'revert', to }, 'revert', null, null);
@@ -628,7 +628,7 @@ export function openSaveRecipe(): void {
 }
 
 /**
- * レシピを保存し終えた（シートが呼ぶ）：シートを閉じ、見本で編集なら今の頭を保存したことにする。閉じる前の保存なら閉じる。
+ * レシピを保存し終えた（シートが呼ぶ）：シートを閉じ、見本で編集なら今のヘッドを保存したことにする。閉じる前の保存なら閉じる。
  */
 export function recipeSaved(
   closeAfter: AfterClose | null,
@@ -648,7 +648,7 @@ export function recipeSaved(
   if (expectedSession !== undefined && s.session !== expectedSession) return;
   useEditorStore.setState({
     sheet: null,
-    // 保存した結び付け・形式・事前解析の選びを覚える（次に開く保存のシートはここから始める）
+    // 保存した結び付け・形式・事前解析の選びを保持する（次に開く保存のシートはここから始める）
     recipe: s.recipe
       ? {
           ...s.recipe,
@@ -728,9 +728,9 @@ function sheetHolds(s: Pick<EditorState, 'phase' | 'sheet'>): boolean {
 }
 
 /**
- * エディタを閉じる（‹・esc・ライブラリの切り替え・窓を閉じる）。保存していない変更があれば［保存しない］［キャンセル］
+ * エディタを閉じる（‹・esc・ライブラリの切り替え・ウインドウを閉じる）。保存していない変更があれば［保存しない］［キャンセル］
  * ［保存］のシートを出す。閉じたら true、やめたら false（開いていなければ true）。シートを出している間は受けずに false
- * （シート・閉じるのを待つ呼び手・閉じる前の保存の続きはそのまま。macOS のシートの付いた窓と同じく、先にシートに答える）。
+ * （シート・閉じるのを待つ呼び出し側・閉じる前の保存の続きはそのまま。macOS のシートの付いた窓と同じく、先にシートに応答する）。
  */
 export function requestCloseEditor(then: AfterClose = 'none'): Promise<boolean> {
   const s = useEditorStore.getState();
@@ -741,14 +741,14 @@ export function requestCloseEditor(then: AfterClose = 'none'): Promise<boolean> 
     return closeEditor().then(() => true);
   }
   return new Promise((resolve) => {
-    // 前に待っていた呼び手はやめたことにする
+    // 前に待っていた呼び出し側はやめたことにする
     settleClose(false);
     pendingClose = resolve;
     useEditorStore.setState({ sheet: { kind: 'unsaved', then } });
   });
 }
 
-/** 未保存で閉じるときのシートの答え。 */
+/** 未保存で閉じるときのシートの結果。 */
 export function answerUnsaved(answer: 'discard' | 'cancel' | 'save'): void {
   const s = useEditorStore.getState();
   const sheet = s.sheet;
@@ -759,7 +759,7 @@ export function answerUnsaved(answer: 'discard' | 'cancel' | 'save'): void {
     return;
   }
   if (answer === 'discard') {
-    // 下書きを捨て終えてから進む（先に窓を壊す・ライブラリを替えると、捨てる手が届かない・別のライブラリに届く）
+    // 下書きを捨て終えてから進む（先にウインドウを壊す・ライブラリを替えると、捨てる編集操作が届かない・別のライブラリに届く）
     finishClose({ discardDraft: true });
     return;
   }
@@ -779,7 +779,7 @@ function revealItem(itemId: number, trashed: boolean): void {
   });
 }
 
-/** 一覧・概要を読み直す（保存で中身・拡張子・大きさが変わった、新しいアイテムができた）。 */
+/** 一覧・概要を読み直す（保存で内容・拡張子・大きさが変わった、新しいアイテムができた）。 */
 function refreshLibrary(itemIds: readonly number[]): void {
   if (itemIds.length > 0) invalidateItems(itemIds);
   void useLibraryStore.getState().loadList();
@@ -788,8 +788,8 @@ function refreshLibrary(itemIds: readonly number[]): void {
 
 /**
  * 大きさが変わり（`before` と `after` が違う）、または出力寸法が変わらない非可逆変形（`spaceReset`）があり、
- * アイテムに素材の設定（格子・ピボット・ループ点）があれば確かめるよう知らせる（設定は変えない。M12 の決定 11・M24 段 4）。
- * 音声はフレームとレートで比べ、試聴のループ（`loopRange`）があるときだけ知らせる（M13）。
+ * アイテムに素材の設定（格子・ピボット・ループ点）があれば確認するよう通知する（設定は変えない。M12 の決定 11・M24 段 4）。
+ * 音声はフレームとレートで比べ、試聴のループ（`loopRange`）があるときだけ通知する（M13）。
  */
 async function checkAssetFit(
   itemId: number,
@@ -811,7 +811,7 @@ async function checkAssetFit(
   }
 }
 
-/** 上書きのあと：エディタのアイテムの概要（大きさ・中身）を新しい今にし、素材の設定が合うかを確かめる。 */
+/** 上書きのあと：エディタのアイテムの概要（大きさ・内容）を新しい今にし、素材の設定が合うかを確認する。 */
 async function afterOverwrite(
   itemId: number,
   { before, after, spaceReset }: Pick<EditorSave, 'before' | 'after' | 'spaceReset'>,
@@ -829,7 +829,7 @@ async function afterOverwrite(
   }
 }
 
-/** 版に戻したあと：下書きを捨てて、新しい今で開き直す。 */
+/** バージョンに戻したあと：下書きを捨てて、新しい今で開き直す。 */
 async function reopenAfterRevert(): Promise<void> {
   const item = useEditorStore.getState().item;
   if (!item || reopening) return;
@@ -855,7 +855,7 @@ async function reopenAfterRevert(): Promise<void> {
   }
 }
 
-/** 同じ中身のアイテムがあった（existing）・別名で保存したときの知らせ（一覧を読み直す）。知らせたら true。 */
+/** 同じ内容のアイテムがあった（existing）・別名で保存したときの通知（一覧を読み直す）。通知したら true。 */
 function announceOther(
   mode: SaveMode,
   title: string | null,
@@ -885,7 +885,7 @@ function announceOther(
   return false;
 }
 
-/** 終わった保存を知らせる（Rust が取り直しの結果を返したあと：Rust の「保存しました」のあとに出す）。 */
+/** 終わった保存を通知する（Rust が取り直しの結果を返したあと：Rust の「保存しました」のあとに出す）。 */
 function deliver(f: Finished): void {
   finished = null;
   clearSlow();
@@ -902,7 +902,7 @@ function deliver(f: Finished): void {
     const then = closeAfterSave;
     closeAfterSave = null;
     if (hasUnsavedChanges(useEditorStore.getState())) {
-      // 保存の間に描いた分がある：聞かずに閉じない（閉じるのを待つ呼び手はシートの答えを待つ）
+      // 保存の間に描いた部分がある：聞かずに閉じない（閉じるのを待つ呼び出し側はシートの結果を待つ）
       useEditorStore.setState({ sheet: { kind: 'unsaved', then } });
     } else {
       finishClose();
@@ -910,7 +910,7 @@ function deliver(f: Finished): void {
   }
 }
 
-/** エディタを閉じたあとに終わった保存：一覧・インスペクタ・サムネイルを読み直し、知らせる（失敗も）。 */
+/** エディタを閉じたあとに終わった保存：一覧・インスペクタ・サムネイルを読み直し、通知する（失敗も）。 */
 function onDetachedJob(event: JobProgress, d: DetachedSave): void {
   if (event.state !== 'done' && event.state !== 'failed' && event.state !== 'canceled') return;
   detached.delete(event.id);
@@ -924,7 +924,7 @@ function onDetachedJob(event: JobProgress, d: DetachedSave): void {
   finishDetached(d, parseSaveResult(event.resultJson));
 }
 
-/** エディタを閉じたあとに終わった保存の知らせ（上書き・版に戻すは、大きさが変わって素材の設定があればそれも）。 */
+/** エディタを閉じたあとに終わった保存の通知（上書き・バージョンに戻すは、大きさが変わって素材の設定があればそれも）。 */
 function finishDetached(d: DetachedSave, o: SaveOutcome | null): void {
   if (announceOther(d.mode, d.title, o, d.itemId) || d.itemId === null) return;
   refreshLibrary([d.itemId]);
@@ -940,7 +940,7 @@ function finishDetached(d: DetachedSave, o: SaveOutcome | null): void {
   );
 }
 
-// エディタを閉じた（・別の画像を開いた）とき、続いている保存を覚える（終わったら一覧を読み直して知らせる）
+// エディタを閉じた（・別の画像を開いた）とき、続いている保存を保持する（終わったら一覧を読み直して通知する）
 useEditorStore.subscribe((now, before) => {
   const save = before.save;
   if (!save || before.session === now.session) return;
@@ -955,7 +955,7 @@ useEditorStore.subscribe((now, before) => {
     spaceReset: save.spaceReset === true,
     library: currentLibrary(),
   };
-  // 終わりを受けて、Rust の取り直しを待っていた保存は、ここで知らせる
+  // 終わりを受けて、Rust の取り直しを待っていた保存は、ここで通知する
   if (finished?.job === save.job) {
     const f = finished;
     finished = null;
@@ -966,7 +966,7 @@ useEditorStore.subscribe((now, before) => {
 });
 
 /**
- * jobsStore の表を見る：積んだ記憶のない保存（アプリを開き直したあとに一覧で知った）は、終わったら知らせられるよう覚える（大きさの
+ * jobsStore の表を見る：投入した記憶のない保存（アプリを開き直したあとに一覧で知った）は、終わったら通知できるよう保持する（大きさの
  * 前後は分からないので見ない）。開かずに待っている保存が表からなくなったら開き直す。
  */
 function syncSaveJobs(): void {
@@ -974,7 +974,7 @@ function syncSaveJobs(): void {
   const library = currentLibrary();
   for (const job of Object.values(useJobsStore.getState().saves)) {
     if (job.id === s.save?.job || detached.get(job.id)?.library === library) continue;
-    // 別のライブラリの同じ番号のジョブの覚えは、今のライブラリのもので置き換える（ジョブの ID はライブラリの DB ごとの連番）
+    // 別のライブラリの同じ番号のジョブのキャッシュは、今のライブラリのもので置き換える（ジョブの ID はライブラリの DB ごとの連番）
     detached.set(job.id, {
       mode: job.mode,
       title: job.newTitle,
@@ -998,7 +998,7 @@ function reopenIfSaveEnded(): void {
   void reopenAfterWait(s.item, s.openId);
 }
 
-/** 前の保存が終わったあとに開き直す（アイテムの中身・大きさは変わっているので読み直す。下書きは Rust の答えでいつものシート）。 */
+/** 前の保存が終わったあとに開き直す（アイテムの内容・大きさは変わっているので読み直す。下書きは Rust の結果でいつものシート）。 */
 async function reopenAfterWait(item: ItemSummaryDto, openId: number): Promise<void> {
   if (reopening) return;
   reopening = true;
@@ -1018,7 +1018,7 @@ async function reopenAfterWait(item: ItemSummaryDto, openId: number): Promise<vo
 
 /**
  * 開かずに止めたら、前の保存を Rust に聞き直す（アプリを開き直したあとは表がまだ空のことがある）。聞いたらもう終わっていれば開き
- * 直す。開き直して断られたばかりで一覧にもなければ、繰り返さずに止まる（［閉じる］だけのシート）。
+ * 修正する。開き直して拒否されたばかりで一覧にもなければ、繰り返さずに止まる（［閉じる］だけのシート）。
  */
 async function checkWaitedSave(openId: number): Promise<void> {
   const retried = reopeningAfterWait;
@@ -1052,7 +1052,7 @@ async function showFailure(job: number, mode: SaveMode, fallback: string | null)
   if (useEditorStore.getState().phase !== 'closed') {
     const shown = useEditorStore.getState().sheet;
     useEditorStore.setState({ sheet: { kind: 'saveFailed', mode, code, message } });
-    // 保存の間に来た閉じる要求（未保存のシート）を失敗のシートで替えた：閉じるのを待つ呼び手に、やめたと答える
+    // 保存の間に来た閉じる要求（未保存のシート）を失敗のシートで替えた：閉じるのを待つ呼び出し側に、やめたと応答する
     if (shown?.kind === 'unsaved') settleClose(false);
   }
 }
@@ -1085,7 +1085,7 @@ export function onEditorJob(event: JobProgress): void {
       after: save.after,
       spaceReset: save.spaceReset === true,
     };
-    // Rust がもう取り直していれば（ほかの要求で）すぐ知らせる。でなければ取り直しを頼み、その結果のあとに知らせる
+    // Rust がもう取り直していれば（ほかの要求で）すぐ通知する。でなければ取り直しを要求し、その結果のあとに通知する
     if (useEditorStore.getState().status?.saving !== save.job) deliver(finished);
     else refreshEditorView();
   } else if (event.state === 'failed' || event.state === 'canceled') {
@@ -1098,7 +1098,7 @@ export function onEditorJob(event: JobProgress): void {
   }
 }
 
-/** 取り直しの結果：終わった保存を知らせ、版に戻したなら開き直す。保存のイベントを取りこぼしたら記録を読む。 */
+/** 取り直しの結果：終わった保存を通知、バージョンに戻したなら開き直す。保存のイベントを取りこぼしたら記録を読む。 */
 onEditorResult((result) => {
   const s = useEditorStore.getState();
   const save = s.save;
@@ -1120,7 +1120,7 @@ onEditorResult((result) => {
   if (result.status.needsReopen) void reopenAfterRevert();
 });
 
-// 進捗イベントは jobsStore が受けて、ここへ回す（jobsStore からエディタを読み込まないための口）
+// 進捗イベントは jobsStore が受けて、ここへ回す（jobsStore からエディタを読み込まないための関数）
 onAnyJob(onEditorJob);
 
 /** 未保存確認シートで「開き直す」を選んだとき：下書きを捨てて合成済み 1 枚画像として開き直す。 */
@@ -1228,7 +1228,7 @@ function canContinueLut(session: string): boolean {
   return editorSession() === session && s.phase === 'open' && s.sheet === null && !s.mlBusy;
 }
 
-/** `.cube` 3D LUT を文書に添付し、`adjust.lut_3d` ノードを 1 Undo 手で追加する（M33b）。 */
+/** `.cube` 3D LUT を文書に添付し、`adjust.lut_3d` ノードを 1 Undo 単位で追加する（M33b）。 */
 export async function requestAttachLut3d(): Promise<void> {
   const s0 = useEditorStore.getState();
   const session = editorSession();
@@ -1270,7 +1270,7 @@ export async function requestAttachLut3d(): Promise<void> {
       }
       return;
     }
-    // 送信前に `pushedCount` を捕捉し、読込中に並行投入された手を誤って確定扱いしない
+    // 送信前に `pushedCount` を捕捉し、読込中に並行投入された編集操作を誤って確定扱いしない
     const upto = currentEditorPushedCount();
     const result = await attachEditLut3d(session, picked, 'working', viewport);
     if (!isSameOpenEditor(session)) return;
@@ -1291,7 +1291,7 @@ export async function requestAttachLut3d(): Promise<void> {
   }
 }
 
-/** 現在の確定頭を `.cube` 3D LUT として書き出す（M33b）。非対応操作があればトーストで知らせる。 */
+/** 現在の確定頭を `.cube` 3D LUT として書き出す（M33b）。非対応操作があればトーストで通知する。 */
 export async function requestExportLutCube(): Promise<void> {
   const s0 = useEditorStore.getState();
   const session = editorSession();
@@ -1349,19 +1349,19 @@ export async function requestExportLutCube(): Promise<void> {
   }
 }
 
-// ===== 窓を閉じる =====
+// ===== ウインドウを閉じる =====
 
 let windowGuard: (() => void) | null = null;
 let windowGuardPending = false;
 
-/** 窓を閉じる操作を止めるか（保存していない変更がある・エディタのシートを出している）。 */
+/** ウインドウを閉じる操作を止めるか（保存していない変更がある・エディタのシートを出している）。 */
 function guardsWindow(s: EditorState): boolean {
   return hasUnsavedChanges(s) || sheetHolds(s);
 }
 
 /**
  * 保存していない変更がある間（未保存のシートを出す）と、エディタのシートを出している間（受けずにシートを残す）だけ、
- * 窓を閉じる操作（⌘W・閉じるボタン）を止めて `requestCloseEditor` に回す。
+ * ウインドウを閉じる操作（⌘W・閉じるボタン）を止めて `requestCloseEditor` に回す。
  */
 function syncWindowGuard(): void {
   const want = guardsWindow(useEditorStore.getState());
@@ -1373,10 +1373,12 @@ function syncWindowGuard(): void {
         event.preventDefault();
         void requestCloseEditor('window').then((closed) => {
           if (!closed) return;
-          // 閉じる操作の受け口があると Rust は窓を閉じないので、受け口を外して壊す（アプリは窓がなくなると終わる）
+          // 閉じる操作のハンドラーがあると Rust はウインドウを閉じないので、ハンドラーを外して壊す（アプリはウインドウがなくなると終わる）
           windowGuard?.();
           windowGuard = null;
-          win.destroy().catch((error: unknown) => console.warn('窓を閉じられませんでした', error));
+          win
+            .destroy()
+            .catch((error: unknown) => console.warn('ウインドウを閉じられませんでした', error));
         });
       })
       .then(
@@ -1387,7 +1389,7 @@ function syncWindowGuard(): void {
         },
         (error: unknown) => {
           windowGuardPending = false;
-          console.warn('窓を閉じる操作を受けられません', error);
+          console.warn('ウインドウを閉じる操作を受けられません', error);
         },
       );
   } else if (!want && windowGuard) {
@@ -1396,7 +1398,7 @@ function syncWindowGuard(): void {
   }
 }
 
-/** 窓を閉じる操作の見張りを始める（Tauri の中だけ。App が 1 回呼ぶ）。戻り値で止める。 */
+/** ウインドウを閉じる操作の監視を始める（Tauri の中だけ。App が 1 回呼ぶ）。戻り値で止める。 */
 export function watchWindowClose(): () => void {
   if (!isTauri()) return () => undefined;
   const stop = useEditorStore.subscribe((now, before) => {

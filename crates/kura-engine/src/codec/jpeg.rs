@@ -1,10 +1,10 @@
-//! JPEG（読む：zune-jpeg、書く：jpeg-encoder。どちらも版を `=` で固定し、SIMD の feature を外した整数の経路。Pinned）。
+//! JPEG（読む：zune-jpeg、書く：jpeg-encoder。どちらもバージョンを `=` で固定し、SIMD の feature を外した整数の経路。Pinned）。
 //!
 //! 読み取り（`jpeg-zune-dec/1`）：
 //! - ベースライン・プログレッシブ。グレーは Gray8、YCbCr・RGB は Rgb8。CMYK・YCCK は色の変換に ICC が要るので `Unsupported`
 //!   （次の段へ回す）。
-//! - ICC（APP2）・EXIF（APP1。向きを画素に当て、EXIF の向きは 1 にする）・解像度（JFIF の単位がインチかセンチのとき）を運ぶ。
-//! - プログレッシブは、係数を全部持つので値の 2 倍ほどの作業領域が要る。値の 3 倍が `max_value_bytes` を超えるときは断る。
+//! - ICC（APP2）・EXIF（APP1。向きを画素に適用し、EXIF の向きは 1 にする）・解像度（JFIF の単位がインチかセンチのとき）を運ぶ。
+//! - プログレッシブは、係数を全部持つので値の 2 倍ほどの作業領域が要る。値の 3 倍が `max_value_bytes` を超えるときは拒否する。
 //!
 //! 書き出し（`jpeg-rs-enc/1`）：
 //! - 設定は `quality`（1〜100、既定 90）・`chroma`（`auto`・`444`・`422`・`420`。`auto` は品質 90 以上で 444、未満で 420）・
@@ -305,8 +305,8 @@ impl Encoder for JpegCodec {
         caps_of(format)
     }
 
-    /// 画素あたり：エンコーダに渡す行を詰めた写し（Gray8 は 1、Rgb8 は 3、透明を持ちうる形式は RGBA8 にして 4）と、
-    /// 書いたバイト列（jpeg-encoder はメモリの `Vec` に書いてから `out` に写す。成分あたり 1 バイト以下で、伸ばすので
+    /// 画素あたり：エンコーダに渡す行を詰めたコピー（Gray8 は 1、Rgb8 は 3、透明を持ちうる形式は RGBA8 にして 4）と、
+    /// 書いたバイト列（jpeg-encoder はメモリの `Vec` に書いてから `out` にコピーする。成分あたり 1 バイト以下で、伸ばすので
     /// 容量は 2 倍まで）。プログレッシブは、さらに成分の平面（成分あたり 1）と全ブロックの係数（成分あたり 2。4:4:4 のとき）を
     /// 同時に持つ。ベースラインは 16 行ずつ組むので小さい。書いた列の見積もりは縮まない画素（乱数）に合わせたもので、
     /// 写真では大きめに出る。段 10 の実測（24MP の写真らしい合成の Rgb8 を q90 で捨てる書き出し先に書いたピークから値を
@@ -544,7 +544,7 @@ mod tests {
         assert!(!JpegCodec.can_encode("jpeg", &deep.shape()));
     }
 
-    /// ICC・EXIF・解像度を運ぶ。EXIF の向きは画素に当て、向きを 1 にして運ぶ。
+    /// ICC・EXIF・解像度を運ぶ。EXIF の向きは画素に適用し、向きを 1 にして運ぶ。
     #[test]
     fn metadata_and_orientation() {
         let base = InputGen::Noise {
@@ -588,8 +588,8 @@ mod tests {
         assert_eq!(back.meta.dpi, Some((300, 150)));
     }
 
-    /// 壊れたファイルを `n` 個作って読み、自前のコードの panic がないこと、読めたものは形と中身が一致することを確かめる。
-    /// （読めた数・断った数）を返す。
+    /// 壊れたファイルを `n` 個作って読み、自前のコードの panic がないこと、読めたものは形と内容が一致することを確認する。
+    /// （読めた数・拒否した数）を返す。
     fn mutate_and_read(
         dec: &dyn Decoder,
         format: &str,
@@ -624,7 +624,7 @@ mod tests {
                 )?;
                 if !s.admits(&v.shape()) {
                     return Err(EngineError::Internal(format!(
-                        "形と中身が違う：{s:?} {:?}",
+                        "形と内容が違う：{s:?} {:?}",
                         v.shape()
                     )));
                 }

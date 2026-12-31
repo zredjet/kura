@@ -1,6 +1,6 @@
-//! E26 の音声の分：意味の対・対のない解析・偽の値の作り方・核の経路の登録（`tests/analysis_ops.rs` が読む）。
-//! 音声の解析を足す班は、ここに行を足す。対の検査は行（`Pair`）を受け取り、行の版の操作を当て（`Pair::apply`）、
-//! 解析は登録表の（ID, 版）で引く（`Pair::analyze`・`analyze_at`）。補助に使うほかの操作は今の版で当てる。
+//! E26 の音声の分：意味の対・対のない解析・ダミーの値の作り方・カーネルの経路の登録（`tests/analysis_ops.rs` が読む）。
+//! 音声の解析を足す班は、ここに行を足す。対の検査は行（`Pair`）を受け取り、行のバージョンの操作を当て（`Pair::apply`）、
+//! 解析は登録表の（ID, バージョン）で引く（`Pair::analyze`・`analyze_at`）。補助に使うほかの操作は今のバージョンで適用する。
 
 use std::sync::Arc;
 
@@ -26,14 +26,14 @@ use serde_json::json;
 
 use super::{FakeField, KernelOf, Pair, Perturb, analyze_at, current_op, err};
 
-/// 意味の対（操作の版・解析の版ごとの行）。申告のある行は、操作が読む欄（`reads`）を書く。
+/// 意味の対（操作のバージョン・解析のバージョンごとの行）。申告のある行は、操作が読む欄（`reads`）を書く。
 pub const PAIRS: &[Pair] = &[
     Pair {
         op: "audio.normalize",
         op_v: 1,
         analysis: "audio.loudness_gating",
         analysis_v: 1,
-        // 利得はブロックのパワーと「計れるか」から解き（`gain_to`）、上限はトゥルーピークで抑える。積分ラウドネスと
+        // 利得はブロックのパワーと「計測できるか」から解き（`gain_to`）、上限はトゥルーピークで抑える。積分ラウドネスと
         // サンプルピークの欄は読まない
         reads: &["blocks", "measurable", "truePeak"],
         check: normalize_uses_the_gating_measurement,
@@ -62,7 +62,7 @@ pub const PAIRS: &[Pair] = &[
         reads: &[],
         check: set_loop_is_read_back,
     },
-    // M17 段 2：イコライザ。状態の表の状態と「有限でない標本があったか」を読む（v1 は実装を消して v2 へ移した。M18 段 4）
+    // M17 段 2：イコライザ。状態の表の状態と「有限でないサンプルがあったか」を読む（v1 は実装を消して v2 へ移した。M18 段 4）
     Pair {
         op: "audio.eq",
         op_v: 2,
@@ -71,7 +71,7 @@ pub const PAIRS: &[Pair] = &[
         reads: &["states", "nonFinite"],
         check: eq_matches_the_sequential_reference,
     },
-    // M18 段 4：動くバンドのあるイコライザ。動く EQ の状態の表の状態と「有限でない標本があったか」を読む
+    // M18 段 4：動くバンドのあるイコライザ。動く EQ の状態の表の状態と「有限でないサンプルがあったか」を読む
     Pair {
         op: "audio.eq",
         op_v: 2,
@@ -80,7 +80,7 @@ pub const PAIRS: &[Pair] = &[
         reads: &["states", "nonFinite"],
         check: eq_matches_the_sequential_reference,
     },
-    // M18 段 2：コンプレッサー。状態の表の状態と「有限でない標本があったか」を読む
+    // M18 段 2：コンプレッサー。状態の表の状態と「有限でないサンプルがあったか」を読む
     Pair {
         op: "audio.compress",
         op_v: 1,
@@ -89,7 +89,7 @@ pub const PAIRS: &[Pair] = &[
         reads: &["states", "nonFinite"],
         check: compress_matches_the_sequential_reference,
     },
-    // M18 段 3：リミッター。状態の表の状態と「有限でない標本があったか」を読む
+    // M18 段 3：リミッター。状態の表の状態と「有限でないサンプルがあったか」を読む
     Pair {
         op: "audio.limit",
         op_v: 1,
@@ -98,8 +98,8 @@ pub const PAIRS: &[Pair] = &[
         reads: &["states", "nonFinite"],
         check: limit_matches_the_sequential_reference,
     },
-    // M17 段 1：試験の状態を運ぶ操作（登録しない。試験用のエンジンにだけある）。表の状態と「有限でない標本があったか」を
-    // 読む（旗はそのままの位置の元の値を出すかを決める）
+    // M17 段 1：試験の状態を運ぶ操作（登録しない。試験用のエンジンにだけある）。表の状態と「有限でないサンプルがあったか」を
+    // 読む（フラグはそのままの位置の元の値を出すかを決める）
     Pair {
         op: kura_engine::testing::stateful::OP_ID,
         op_v: 1,
@@ -108,7 +108,7 @@ pub const PAIRS: &[Pair] = &[
         reads: &["states", "nonFinite"],
         check: iir_matches_the_sequential_reference,
     },
-    // M18 段 1：試験のダイナミクスの操作（登録しない）。表の状態と「有限でない標本があったか」を読む
+    // M18 段 1：試験のダイナミクスの操作（登録しない）。表の状態と「有限でないサンプルがあったか」を読む
     Pair {
         op: kura_engine::testing::dynamics::OP_ID,
         op_v: 1,
@@ -122,10 +122,10 @@ pub const PAIRS: &[Pair] = &[
 /// 対のない解析（どの操作とも意味の対を持たないもの）と理由。
 pub const UNPAIRED: &[(&str, &str)] = &[(
     "audio.peaks",
-    "波形の表示だけ（操作と対にならない）。段の一致・16 ビットの格子・バイナリの並びは analysis::audio::peaks と tests/audio_analysis.rs で確かめる",
+    "波形の表示だけ（操作と対にならない）。段の一致・16 ビットの格子・バイナリの並びは analysis::audio::peaks と tests/audio_analysis.rs で確認する",
 )];
 
-/// 偽の値の作り方（操作が申告する解析ごとに、結果の欄ごと。JSON の結果は欄の一覧が結果の欄と同じであること）。
+/// ダミーの値の作り方（操作が申告する解析ごとに、結果の欄ごと。JSON の結果は欄の一覧が結果の欄と同じであること）。
 /// バイナリの結果の解析を申告させるときは、型付きの値を変える `Perturb::Typed` で欄ごとに足す。
 pub const FAKES: &[(&str, &[FakeField])] = &[
     (
@@ -239,14 +239,14 @@ fn shift_states(out: &AnyOutput) -> Option<AnyOutput> {
     Some(Arc::new(t.perturbed(|x| x + 0.25, t.non_finite())))
 }
 
-/// 状態の表の「有限でない標本があったか」を反転する（M17 段 1）。
+/// 状態の表の「有限でないサンプルがあったか」を反転する（M17 段 1）。
 fn flip_non_finite(out: &AnyOutput) -> Option<AnyOutput> {
     let t = out.downcast_ref::<StateTable>()?;
     Some(Arc::new(t.perturbed(|x| x, !t.non_finite())))
 }
 
 /// イコライザ（M17 段 2・M18 段 4）：最小位相のどの例でも、出力は先頭から順に流した素朴な参照（`testing::eq::reference`。
-/// 状態の表・核・係数の覚えを使わない）とビット一致する。`audio.eq_state` の行は動くバンドのない例、`audio.eq_dynamic_state`
+/// 状態の表・カーネル・係数のキャッシュを使わない）とビット一致する。`audio.eq_state` の行は動くバンドのない例、`audio.eq_dynamic_state`
 /// の行は動くバンドのある例を見る。
 fn eq_matches_the_sequential_reference(engine: &Engine, p: &Pair) -> Result<(), String> {
     use kura_engine::ops::audio::eq::{Band, EqParams, Phase};
@@ -282,7 +282,7 @@ fn eq_matches_the_sequential_reference(engine: &Engine, p: &Pair) -> Result<(), 
 }
 
 /// コンプレッサー（M18 段 2）：表を使うどの例でも、出力は先頭から順に流した参照（試験の操作 `test.dyn` の素朴な参照に引数を
-/// 写したもの。状態の表を使わない）とビット一致する。表を使わない例（利得だけ・何も変えない）は入力 × 倍率。
+/// コピーしたもの。状態の表を使わない）とビット一致する。表を使わない例（利得だけ・何も変えない）は入力 × 倍率。
 fn compress_matches_the_sequential_reference(engine: &Engine, p: &Pair) -> Result<(), String> {
     use kura_engine::ops::audio::compress::CompressParams;
     use kura_engine::testing::dynamics::{DynParams, reference};
@@ -321,8 +321,8 @@ fn compress_matches_the_sequential_reference(engine: &Engine, p: &Pair) -> Resul
     Ok(())
 }
 
-/// リミッター（M18 段 3）：どの例でも、出力は全体を順に流して直した参照（`testing::limiter::reference`。凍結したブロックと
-/// 回数）とビット一致する（表の解析で解いた状態から区間を描き、ブロックごとに直した値が、全体を順に直した値と同じ）。
+/// リミッター（M18 段 3）：どの例でも、出力は全体を順に流して修正した参照（`testing::limiter::reference`。凍結したブロックと
+/// 回数）とビット一致する（表の解析で解いた状態から区間を描き、ブロックごとに変換した値が、全体を順に変換した値と同じ）。
 fn limit_matches_the_sequential_reference(engine: &Engine, p: &Pair) -> Result<(), String> {
     use kura_engine::audio::limiter::{FIX_BLOCK, FIX_PASSES};
     use kura_engine::ops::audio::limit::LimitParams;
@@ -443,8 +443,8 @@ fn flip_measurable(out: &mut serde_json::Value) {
     out["measurable"] = json!(!m);
 }
 
-/// 解析を申告して核を持つ音声の操作の、核の経路を照らす登録（`KernelOf` で包んだその操作だけの登録表）。
-/// 核のある音声の操作に申告を足したら、ここに行を足す（ないと構造の網が失敗する）。
+/// 解析を申告してカーネルを持つ音声の操作の、カーネルの経路を照合する登録（`KernelOf` で包んだその操作だけの登録表）。
+/// カーネルのある音声の操作に申告を足したら、ここに行を足す（ないと構造のテスト群が失敗する）。
 pub fn kernel_registry(op: &str, v: u16) -> Option<Result<Registry, String>> {
     let mut r = Registry::empty();
     let added = match (op, v) {
@@ -466,7 +466,7 @@ pub fn kernel_registry(op: &str, v: u16) -> Option<Result<Registry, String>> {
 }
 
 /// 正規化（目標・ピークの上限）が、`audio.loudness_gating` の計測から解いた利得（`gain_to` と上限の抑え）を
-/// `audio.gain` でかけたものとビット単位で同じ。計れなければ入力のまま（警告つき）。
+/// `audio.gain` でかけたものとビット単位で同じ。計測できなければ入力のまま（警告つき）。
 fn check_normalize(
     engine: &Engine,
     p: &Pair,
@@ -494,7 +494,7 @@ fn check_normalize(
         return if out.digest().unwrap() == input.digest().unwrap() && warned {
             Ok(())
         } else {
-            Err(format!("{ctx}：計れないのに変えた（か警告がない）"))
+            Err(format!("{ctx}：計測できないのに変えた（か警告がない）"))
         };
     };
     let peak = m.loudness.true_peak_db;
@@ -503,7 +503,7 @@ fn check_normalize(
     {
         db = limit - peak;
     }
-    // 標本は audio.gain と同じ核（GainKernel）。audio.gain の引数の範囲（−96〜48 dB）の中なら操作でも確かめる
+    // サンプルは audio.gain と同じカーネル（GainKernel）。audio.gain の引数の範囲（−96〜48 dB）の中なら操作でも確認する
     let Value::Audio(a) = input else {
         return Err(format!("{ctx}：音声ではない"));
     };
@@ -632,9 +632,9 @@ fn loudness_inputs(engine: &Engine, p: &Pair) -> Result<Vec<(String, Value)>, St
 }
 
 /// 正規化（`audio.normalize`）と表示のラウドネス（`audio.loudness`）：表示する積分ラウドネス・トゥルーピーク・
-/// サンプルピークは、正規化が使う計測（その版の正規化が申告する `audio.loudness_gating`）の値とビット単位で同じ。
-/// 表示が「計れない」（`tooShort`・`silent`・`lowRate`・`nonFinite`）のときだけ、正規化は何もしない（警告）。
-/// 計れるとき、正規化した出力の表示の積分ラウドネスは目標の ±0.1 LU（E19）。
+/// サンプルピークは、正規化が使う計測（そのバージョンの正規化が申告する `audio.loudness_gating`）の値とビット単位で同じ。
+/// 表示が「計測できない」（`tooShort`・`silent`・`lowRate`・`nonFinite`）のときだけ、正規化は何もしない（警告）。
+/// 計測できるとき、正規化した出力の表示の積分ラウドネスは目標の ±0.1 LU（E19）。
 fn normalize_matches_the_displayed_loudness(engine: &Engine, p: &Pair) -> Result<(), String> {
     let gating = p.declared(engine, LoudnessGating::ID)?;
     for (name, input) in loudness_inputs(engine, p)? {
@@ -670,7 +670,7 @@ fn normalize_matches_the_displayed_loudness(engine: &Engine, p: &Pair) -> Result
         for target in [-23.0, -16.0] {
             if unmeasurable != m.gain_to(target).is_none() {
                 return Err(format!(
-                    "{name}：表示の理由 {:?} と、正規化の計れる・計れないが食い違う",
+                    "{name}：表示の理由 {:?} と、正規化の計測できる・計測できないが食い違う",
                     r.integrated
                 ));
             }
@@ -684,7 +684,7 @@ fn normalize_matches_the_displayed_loudness(engine: &Engine, p: &Pair) -> Result
             if unmeasurable {
                 let (a, b) = (out.digest().map_err(err)?, input.digest().map_err(err)?);
                 if a != b {
-                    return Err(format!("{name}：計れないのに正規化が変えた"));
+                    return Err(format!("{name}：計測できないのに正規化が変えた"));
                 }
                 continue;
             }
@@ -707,7 +707,7 @@ fn normalize_matches_the_displayed_loudness(engine: &Engine, p: &Pair) -> Result
 
 /// 前後の無音（`audio.silence`）とトリム（`audio.trim`）：解析の `content` で切ると、切ったものをもう一度（同じ閾値で）
 /// 解析した前後の無音が 0 で、`content` が全体になる（将来の「無音のトリム」が同じ解析を申告して切る形）。クリップの列と
-/// 1 を超える標本は音のある範囲の中にしかないので、切っても数が変わらない（閾値が −1 dBFS 以下のとき）。
+/// 1 を超えるサンプルは音のある範囲の中にしかないので、切っても数が変わらない（閾値が −1 dBFS 以下のとき）。
 fn trimming_to_the_content_leaves_no_silence(engine: &Engine, p: &Pair) -> Result<(), String> {
     let mut inputs: Vec<(String, Value)> = Vec::new();
     for (name, v) in p.analysis_inputs(engine)? {
@@ -739,7 +739,7 @@ fn trimming_to_the_content_leaves_no_silence(engine: &Engine, p: &Pair) -> Resul
     r[1_500..1_503].fill(-1.0);
     l[2_000] = 2.0;
     inputs.push((
-        "手で組んだ".into(),
+        "手動で組み立てた".into(),
         Value::Audio(Arc::new(
             Audio::new(8_000, vec![Arc::new(l), Arc::new(r)], AudioMeta::default()).map_err(err)?,
         )),

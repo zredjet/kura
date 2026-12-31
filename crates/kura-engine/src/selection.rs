@@ -5,12 +5,12 @@
 //! - キャンバスは入力のキャンバスの幅・高さの最大。入力ごとのキャンバスを 9 点の揃え（[`Anchor`]）で置き、フレームはその中の
 //!   位置のまま（割り切れない余りは左・上へ寄せる。`image.fit_canvas` と同じ ⌊余り·係数/2⌋。利用者の決定 2）。
 //! - 形式は、すべて同じで Indexed8 でなければそのまま、ほかは 16 ビットの入力があれば Rgba16、なければ Rgba8（パレットは
-//!   入力ごとに違いうるので、推論でも描画でも同じ決まりにする。値は変えずに広げるだけ）。シートの `fill` がその形式で表せない
+//!   入力ごとに違いうるので、推論でも描画でも同じ規則にする。値は変えずに広げるだけ）。シートの `fill` がその形式で表せない
 //!   （グレーに灰色でない色、アルファのない形式に不透明でない色）なら、同じく Rgba8・Rgba16 に広げる（ADR-198）。
 //! - メタデータは ICC だけを運ぶ：すべての入力の ICC が同じ（バイト列が一致）ならそれを持ち、違う・一部にしかないなら持たず、
-//!   sRGB でない ICC があれば警告（`ColorSpaceAssumed`。色の変換はしない。§5.2 の v1 の決まり。利用者の決定）。格子・ピボットは
+//!   sRGB でない ICC があれば警告（`ColorSpaceAssumed`。色の変換はしない。§5.2 の v1 の規則。利用者の決定）。格子・ピボットは
 //!   捨てる（シートの格子は `sprite.pack_grid` が書く）。繰り返しは無限（0）。
-//! - 乱数の元（`InputValue::source`）は、選んだ順の中身のハッシュの列のダイジェスト（[`source`]）。
+//! - 乱数の元（`InputValue::source`）は、選んだ順の内容のハッシュの列のダイジェスト（[`source`]）。
 //!
 //! 決定性：入力の値と並びと揃えだけで決まる（並列は形式の変換の `convert_raster` の中だけ）。
 
@@ -56,13 +56,13 @@ pub struct SheetParams {
     /// 何も置かない部分の色（ストレートの RGBA8）。null は透明。
     #[serde(default)]
     pub fill: Option<[u8; 4]>,
-    /// 大きさの違う絵の、セルの中の揃え（既定は中央）。
+    /// 大きさの違う画像の、セルの中の揃え（既定は中央）。
     #[serde(default = "default_anchor")]
     pub anchor: Anchor,
 }
 
 impl SheetParams {
-    /// 選択によらない引数の確かめ（間隔は 0〜[`MAX_GAP`]、1 行の数は 1〜[`MAX_COLUMNS`]）。積む前・事前チェックの前に呼ぶ。
+    /// 選択によらない引数の確認（間隔は 0〜[`MAX_GAP`]、1 行の数は 1〜[`MAX_COLUMNS`]）。投入前・事前チェックの前に呼ぶ。
     pub fn validate(&self) -> Result<(), EngineError> {
         if self.gap_x > MAX_GAP || self.gap_y > MAX_GAP {
             return Err(invalid(format!(
@@ -146,7 +146,7 @@ fn dim_max(dims: impl IntoIterator<Item = Dim>) -> Dim {
 }
 
 /// 選択の形：入力の形（選んだ順）とシートの引数 `p`（`fill` が形式に効く）から、フレームの列の形を推論する（描かない）。画像と
-/// フレームの列だけで、空・音声は断る。
+/// フレームの列だけで、空・音声は拒否する。
 pub fn shape(inputs: &[Shape], p: &SheetParams) -> Result<Shape, EngineError> {
     if inputs.is_empty() {
         return Err(invalid("選択が空です"));
@@ -321,7 +321,7 @@ pub fn frames(
         {
             warnings.push(Issue::warning(
                 IssueCode::ColorSpaceAssumed,
-                "色空間（ICC）の違う絵を並べたので、色を変えずに sRGB とみなしました",
+                "色空間（ICC）の違う画像を並べたので、色を変えずに sRGB とみなしました",
             ));
         }
         None
@@ -336,7 +336,7 @@ pub fn frames(
     })
 }
 
-/// 乱数の元：選んだ順の中身のハッシュの列のダイジェスト（並びも数も効く）。
+/// 乱数の元：選んだ順の内容のハッシュの列のダイジェスト（並びも数も効く）。
 pub fn source(hashes: &[[u8; 32]]) -> Digest {
     let mut h = Hasher::new(SOURCE_DOMAIN);
     h.u64(hashes.len() as u64);
@@ -418,7 +418,7 @@ mod tests {
         }))
     }
 
-    /// 形式の決まり：すべて同じで Indexed8 でなければそのまま、ほかは 16 ビットがあれば Rgba16、なければ Rgba8。
+    /// 形式の規則：すべて同じで Indexed8 でなければそのまま、ほかは 16 ビットがあれば Rgba16、なければ Rgba8。
     #[test]
     fn the_common_format_widens_only_when_needed() {
         use PixelFormat::*;
@@ -437,7 +437,7 @@ mod tests {
         assert_eq!(common_format([Rgba8], Some([0, 0, 0, 0])), Rgba8);
     }
 
-    /// 揃え：大きさの違う絵は、最大のキャンバスの中で 9 点の位置に置く（余りは左・上へ）。形の推論は描いた値と合う。
+    /// 揃え：大きさの違う画像は、最大のキャンバスの中で 9 点の位置に置く（余りは左・上へ）。形の推論は描いた値と合う。
     #[test]
     fn frames_are_anchored_in_the_largest_canvas() {
         let a = solid(4, 4, [255, 0, 0, 255]);
@@ -517,7 +517,7 @@ mod tests {
         );
     }
 
-    /// パレットの絵は Rgba8 に広げる（値は変えない）。音声・空は断る。
+    /// パレットの画像は Rgba8 に広げる（値は変えない）。音声・空は拒否する。
     #[test]
     fn indexed_inputs_widen_and_audio_is_refused() {
         let pal = sprite(6, 5, PixelFormat::Indexed8, 3);
@@ -610,7 +610,7 @@ mod tests {
         assert_eq!(
             sheet.px.pixel(5, 3),
             Some(&[0, 0, 0, 0][..]),
-            "小さい絵の外は透明"
+            "小さい画像の外は透明"
         );
         let grid = sheet.meta.grid.unwrap();
         assert_eq!((grid.cell_w, grid.cell_h, grid.gap_x), (4, 4, 1));
@@ -658,7 +658,7 @@ mod tests {
         assert!(none.warnings.is_empty());
     }
 
-    /// fill が選択の形式で表せないとき（アルファのない絵に透明・グレーの絵に色）は広げて、シートを描ける。
+    /// fill が選択の形式で表せないとき（アルファのない画像に透明・グレーの画像に色）は広げて、シートを描ける。
     #[test]
     fn a_fill_widens_the_selection_format() {
         let rgb = Value::Image(Arc::new(Image {
@@ -702,11 +702,11 @@ mod tests {
         assert_eq!(
             sheet.px.pixel(4, 1),
             Some(&[0, 0, 0, 0][..]),
-            "小さい絵の外は透明"
+            "小さい画像の外は透明"
         );
     }
 
-    /// 引数の確かめ（間隔・1 行の数）と、実際に 1 行に並ぶ数（フレームの数で切る）。
+    /// 引数の確認（間隔・1 行の数）と、実際に 1 行に並ぶ数（フレームの数で切る）。
     #[test]
     fn params_are_validated_and_rows_are_clipped() {
         assert!(SheetParams::default().validate().is_ok());

@@ -5,7 +5,7 @@ use rand_chacha::rand_core::Rng;
 
 use super::*;
 
-/// いろいろな中身（雑音・繰り返し・文字・0 の列・それらの継ぎ）。
+/// いろいろな内容（雑音・繰り返し・文字・0 の列・それらの継ぎ）。
 fn sample(rng: &mut ChaCha8Rng, len: usize) -> Vec<u8> {
     let mut v = Vec::with_capacity(len);
     while v.len() < len {
@@ -23,7 +23,7 @@ fn sample(rng: &mut ChaCha8Rng, len: usize) -> Vec<u8> {
             }
             3 => v.extend((0..n).map(|i| b"the quick brown fox "[i % 20])),
             _ => {
-                // 前の中身の写し（遠い一致）
+                // 前の内容のコピー（遠い一致）
                 if v.len() > 100 {
                     let at = rng.next_u32() as usize % (v.len() - 50);
                     let k = n.min(v.len() - at);
@@ -148,7 +148,7 @@ fn adler32_matches_the_check_values() {
             "{cut}"
         );
     }
-    // 乱数の中身・いろいろな長さと切れ目（16 バイトずつ足す道と 1 バイトずつの残り）
+    // 乱数の内容・いろいろな長さと切れ目（16 バイトずつ足す経路と 1 バイトずつの残り）
     let mut rng = crate::determinism::rng(31);
     let data: Vec<u8> = (0..200_000).map(|_| rng.next_u32() as u8).collect();
     for len in (0..70).chain([5_535, 5_536, 5_537, 11_104, 199_999]) {
@@ -195,7 +195,7 @@ fn round_trips_miniz_at_every_level_and_cut() {
     }
 }
 
-/// 上限：ちょうどなら読め、1 バイト足りなければ `TooLong`。`inflate_exact` は多くても少なくても誤り。
+/// 上限：ちょうどなら読め、1 バイト足りなければ `TooLong`。`inflate_exact` は多くても少なくてもエラー。
 #[test]
 fn the_output_limit_is_exact() {
     let mut rng = crate::determinism::rng(3);
@@ -215,7 +215,7 @@ fn the_output_limit_is_exact() {
     ));
 }
 
-/// 途中で切った流れはどこで切っても誤り（切れた流れか壊れた流れ）で、panic しない。
+/// 途中で切った流れはどこで切ってもエラー（切れた流れか壊れた流れ）で、panic しない。
 #[test]
 fn truncated_streams_are_refused_everywhere() {
     let mut rng = crate::determinism::rng(4);
@@ -229,7 +229,7 @@ fn truncated_streams_are_refused_everywhere() {
     }
 }
 
-/// 壊した流れ（ビットを反転・バイトを差し替え）を miniz_oxide と照らす：両方が読めれば同じ出力、片方だけが読むのは、記録した
+/// 壊した流れ（ビットを反転・バイトを差し替え）を miniz_oxide と照合する：両方が読めれば同じ出力、片方だけが読むのは、記録した
 /// 違い（miniz は不完全な符号の表を一部許す）のときだけ。panic しない。
 #[test]
 fn damaged_streams_agree_with_miniz() {
@@ -267,7 +267,7 @@ fn damaged_streams_agree_with_miniz() {
     assert!(both_ok > 100 && both_err > 100, "{both_ok} {both_err}");
 }
 
-/// 手で組んだ流れのビットの書き手（下位から）。
+/// 手動で組み立てた流れのビットのライター（下位から）。
 struct BitW {
     out: Vec<u8>,
     acc: u64,
@@ -320,7 +320,7 @@ fn raw(data: &[u8]) -> Result<Vec<u8>, Error> {
     inflate_all(data, false, 0, 1 << 16, 1 << 20)
 }
 
-/// RFC 1951 の端：固定の符号の 286・287 と距離の符号 30・31、頭より前を指す距離、ブロックの型 3、stored の長さの食い違い、
+/// RFC 1951 の端：固定の符号の 286・287 と距離の符号 30・31、先頭より前を指す距離、ブロックの型 3、stored の長さの食い違い、
 /// 長さ 258、距離 32768 は読める。
 #[test]
 fn rfc1951_edges_of_fixed_blocks() {
@@ -364,7 +364,7 @@ fn rfc1951_edges_of_fixed_blocks() {
             "{bad_dist}"
         );
     }
-    // 距離 2 は 1 バイトしか書いていないので頭より前
+    // 距離 2 は 1 バイトしか書いていないので先頭より前
     let s = fixed(&|w| {
         fixed_code(w, u32::from(b'a'));
         fixed_code(w, 257);
@@ -398,7 +398,7 @@ fn rfc1951_edges_of_fixed_blocks() {
         raw(&[0x01, 0x03, 0x00, 0xfc, 0xff, b'x', b'y', b'z']).unwrap(),
         b"xyz"
     );
-    // 距離 32768（符号 29 と追加 13 ビットの最大）：32768 バイトの stored のあとに固定のブロックで写す
+    // 距離 32768（符号 29 と追加 13 ビットの最大）：32768 バイトの stored のあとに固定のブロックでコピーする
     let mut data = Vec::new();
     data.extend_from_slice(&[0x00, 0x00, 0x80, 0xff, 0x7f]);
     let body: Vec<u8> = (0..32_768u32).map(|i| (i % 251) as u8).collect();
@@ -422,7 +422,7 @@ fn rfc1951_edges_of_fixed_blocks() {
 fn rfc1951_edges_of_dynamic_tables() {
     // 符号の長さの符号はどれも 4 ビット（0〜15 の 16 個は 4 ビットの完全な符号にならないので、16・17・18 と 0〜15 で 19 個 → 長さ
     // 5 にする）。簡単のため、長さの符号は 18 個を長さ 5、2 個（16・17 以外の 1 つ）を省く…ではなく、19 個すべて 5 ビットに
-    // すると過剰でない不完全な符号（32 のうち 19）になり誤りになる。そこで 16 個を 4 ビットにして完全にする
+    // すると過剰でない不完全な符号（32 のうち 19）になりエラーになる。そこで 16 個を 4 ビットにして完全にする
     let dynamic = |lens: &[u8], body: &dyn Fn(&mut BitW, &[u32])| -> Vec<u8> {
         // 符号の長さの符号：0〜15 を 4 ビット（完全）、16・17・18 は使わない
         let mut w = BitW::new();
@@ -516,7 +516,7 @@ fn canonical(lens: &[u8]) -> Vec<u32> {
         .collect()
 }
 
-/// zlib の頭：方式・窓・検査・辞書の誤りと、Adler-32 の誤り（照らさない設定なら通る）。
+/// zlib の先頭：方式・窓・検査・辞書のエラーと、Adler-32 のエラー（照合しない設定なら通る）。
 #[test]
 fn zlib_header_and_trailer() {
     let data = b"hello hello hello";
@@ -551,7 +551,7 @@ fn zlib_header_and_trailer() {
     zz.fill(1000).unwrap();
     assert!(zz.finished());
     assert_eq!(zz.ready(), data);
-    // 尾のあとに残ったデータ
+    // 末尾のあとに残ったデータ
     let mut more = z.clone();
     more.extend_from_slice(b"junk");
     let mut zz = Inflate::new(
@@ -568,15 +568,15 @@ fn zlib_header_and_trailer() {
     assert_eq!(zz.leftover(), 4);
 }
 
-/// 速さ（手で回す。`cargo test --release -p kura-engine --lib speed_against_miniz -- --ignored --nocapture`）：64 MiB の中身を
+/// 速さ（手動で実行する。`cargo test --release -p kura-engine --lib speed_against_miniz -- --ignored --nocapture`）：64 MiB の内容を
 /// 水準 6 で圧縮したものを、miniz_oxide と自作で展開する。
 #[test]
 #[ignore]
-// 手で回す速さの計測：時間を読む。値には効かない
+// 手動で実行する速さの計測：時間を読む。値には効かない
 #[allow(clippy::disallowed_methods)]
 fn speed_against_miniz() {
     let mut rng = crate::determinism::rng(77);
-    // 写真に近い中身：ゆるやかな勾配に小さな雑音（PNG のフィルタのあとに近い）と、スプライトに近い繰り返し
+    // 写真に近い内容：ゆるやかな勾配に小さな雑音（PNG のフィルタのあとに近い）と、スプライトに近い繰り返し
     let mut data = Vec::with_capacity(64 << 20);
     while data.len() < 32 << 20 {
         let v = (data.len() / 4096) as u8;
@@ -618,7 +618,7 @@ fn speed_against_miniz() {
     }
 }
 
-/// 圧縮しない zlib（試験のファイルの作り手）：自作と miniz_oxide のどちらでも元に戻る（空・ちょうど 65,535・またぐ長さ）。
+/// 圧縮しない zlib（試験のファイルの生成側）：自作と miniz_oxide のどちらでも元に戻る（空・ちょうど 65,535・またぐ長さ）。
 #[test]
 fn stored_zlib_round_trips() {
     let mut rng = crate::determinism::rng(8);
@@ -634,8 +634,8 @@ fn stored_zlib_round_trips() {
     }
 }
 
-/// fdeflate の受け付け（PNG・iCCP）を fdeflate 0.3.7 と照らす：miniz_oxide で圧縮したものを壊した流れと、固定のブロックの
-/// 286・287 を混ぜた流れで、`decompress_to_vec`（入力の終わりまで・Adler-32 を照らす）と同じく読めるか断るか、読めれば同じ値。
+/// fdeflate の受け付け（PNG・iCCP）を fdeflate 0.3.7 と照合する：miniz_oxide で圧縮したものを壊した流れと、固定のブロックの
+/// 286・287 を混ぜた流れで、`decompress_to_vec`（入力の終わりまで・Adler-32 を照合する）と同じく読めるか拒否するか、読めれば同じ値。
 #[test]
 fn fdeflate_flavor_matches_fdeflate() {
     let mut rng = crate::determinism::rng(10);
@@ -726,7 +726,7 @@ fn fixed_tables_are_built_once() {
     assert_eq!(z.builds, 1);
 }
 
-/// 出力の総量の見込みより先を求めても、`fill` は進む（置き場を伸ばす）。
+/// 出力の総量の見込みより先を求めても、`fill` は進む（ストアを伸ばす）。
 #[test]
 fn asking_beyond_the_hint_still_progresses() {
     let mut rng = crate::determinism::rng(11);
@@ -756,7 +756,7 @@ fn asking_beyond_the_hint_still_progresses() {
     }
 }
 
-/// Adler-32 の速さ（手で回す）。
+/// Adler-32 の速さ（手動で実行する）。
 #[test]
 #[ignore]
 #[allow(clippy::disallowed_methods)]

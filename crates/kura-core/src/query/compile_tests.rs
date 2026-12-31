@@ -452,7 +452,7 @@ struct Asset {
 const FACT_COLUMNS: &str = "alpha, colors, pixel_art, frame_count, \
      sample_rate, bits, channels, loudness, true_peak, has_loop";
 
-/// 画像・音声・動画・フォントを混ぜた小さなライブラリ。解析済み・未解析・失敗（計れない）・設定ありを含む。
+/// 画像・音声・動画・フォントを混ぜた小さなライブラリ。解析済み・未解析・失敗（計測できない）・設定ありを含む。
 fn asset_library() -> Connection {
     let conn = test_conn();
     fill_assets(&conn);
@@ -471,7 +471,7 @@ fn fill_assets(conn: &Connection) {
             analysis: "ready",
             facts: Some("1, 16, 1, 1, NULL, NULL, NULL, NULL, NULL, NULL"),
         },
-        // 写真の JPEG：透過なし・色数は計らない・ドット絵でない（形式から）
+        // 写真の JPEG：透過なし・色数は計測しない・ドット絵でない（形式から）
         Asset {
             id: 12,
             kind: "image",
@@ -503,7 +503,7 @@ fn fill_assets(conn: &Connection) {
             analysis: "pending",
             facts: None,
         },
-        // 解析に失敗（事実の行はあるが、値はすべて計れない）
+        // 解析に失敗（事実の行はあるが、値はすべて計測できない）
         Asset {
             id: 16,
             kind: "image",
@@ -542,7 +542,7 @@ fn fill_assets(conn: &Connection) {
             analysis: "ready",
             facts: Some("NULL, NULL, NULL, NULL, 48000, 24, 2, -14.2, -1.0, 1"),
         },
-        // 44.1kHz・非可逆（ビットは計れない）・モノラル・−20 LUFS・−0.3 dBTP・ループなし
+        // 44.1kHz・非可逆（ビットは計測できない）・モノラル・−20 LUFS・−0.3 dBTP・ループなし
         Asset {
             id: 22,
             kind: "audio",
@@ -558,7 +558,7 @@ fn fill_assets(conn: &Connection) {
             analysis: "pending",
             facts: None,
         },
-        // 短くてラウドネスを計れない（16 ビット・ステレオ・−6 dBTP・ループなし）
+        // 短くてラウドネスを計測できない（16 ビット・ステレオ・−6 dBTP・ループなし）
         Asset {
             id: 24,
             kind: "audio",
@@ -658,10 +658,10 @@ fn image_facts_match_only_known_values() {
         ("透過:なし", &[12]),
         ("透過:半透明", &[13]),
         ("透過:二値", &[11, 14]),
-        // `!=` は「わかっていて違う」もの。未解析（15・17）・計れない（16）・音声などは入らない
+        // `!=` は「わかっていて違う」もの。未解析（15・17）・計測できない（16）・音声などは入らない
         ("透過!=あり", &[12]),
         ("透過!=なし", &[11, 13, 14]),
-        // 除外だけが、未解析・計れないものを含む
+        // 除外だけが、未解析・計測できないものを含む
         ("-透過:あり", &[12, 15, 16, 17, 21, 22, 23, 24, 31, 41]),
         // ドット絵は「設定 ?? 自動」。設定があれば未解析（17）でも決まる
         ("ドット絵:あり", &[11, 13, 17]),
@@ -671,7 +671,7 @@ fn image_facts_match_only_known_values() {
         ("色数<=16", &[11, 14]),
         ("色数>16", &[13]),
         ("色数:8", &[14]),
-        // JPEG（12）の色数は計っていないので、`!=` にも入らない
+        // JPEG（12）の色数は計測していないので、`!=` にも入らない
         ("色数!=16", &[13, 14]),
         ("アニメ:あり", &[13]),
         ("アニメ:なし", &[11, 12, 14]),
@@ -687,8 +687,8 @@ fn image_facts_match_only_known_values() {
     }
 }
 
-/// 色数の事実は 257 で打ち切る（257 は「256 より多い」で、数は計っていない）。256 を超える値との比較は、256 より多いどの数でも
-/// 結果が同じになるもの（`>`・`!=` は 256 以下の値、`>=` は 257 以下の値）だけに 257 の行を入れ、ほかは計れない値と同じに
+/// 色数の事実は 257 で打ち切る（257 は「256 より多い」で、数は計測していない）。256 を超える値との比較は、256 より多いどの数でも
+/// 結果が同じになるもの（`>`・`!=` は 256 以下の値、`>=` は 257 以下の値）だけに 257 の行を入れ、ほかは計測できない値と同じに
 /// どれにも入れない（除外は含む。search-query.md §3・§4。Q2）。
 #[test]
 fn colors_above_the_cap_match_only_comparisons_they_decide() {
@@ -710,7 +710,7 @@ fn colors_above_the_cap_match_only_comparisons_they_decide() {
         ("色数>16", &[13, 51]),
         ("色数!=16", &[13, 14, 51]),
         ("色数>=200", &[13, 51]),
-        // 256 より多い値との比較・一致は、257 の行では決まらないので入れない（12 の JPEG は計っていない）
+        // 256 より多い値との比較・一致は、257 の行では決まらないので入れない（12 の JPEG は計測していない）
         ("色数<1000", &[11, 13, 14]),
         ("色数<=257", &[11, 13, 14]),
         ("色数<=256", &[11, 13, 14]),
@@ -735,7 +735,7 @@ fn audio_facts_match_only_known_values() {
         ("レート>=48kHz", &[21]),
         ("レート!=44100", &[21]),
         ("ビット:24", &[21]),
-        // 非可逆（22）はビットを計れないので `!=` にも入らない
+        // 非可逆（22）はビットを計測できないので `!=` にも入らない
         ("ビット!=24", &[24]),
         ("チャンネル:ステレオ", &[21, 24]),
         ("チャンネル:モノラル", &[22]),
@@ -744,7 +744,7 @@ fn audio_facts_match_only_known_values() {
         ("ラウドネス<-14", &[21, 22]),
         ("ラウドネス<=−14.2", &[21, 22]),
         ("ラウドネス<-14.2", &[22]),
-        // 計れない（24）・未解析（23）はどの比較にも入らない
+        // 計測できない（24）・未解析（23）はどの比較にも入らない
         ("ラウドネス<0", &[21, 22]),
         ("ピーク>-1", &[22]),
         ("ピーク>=-1", &[21, 22]),
@@ -780,8 +780,8 @@ fn loop_search_ignores_the_audition_loop_setting() {
 }
 
 /// ドット絵の検索（この SQL）と素材の欄の実効値（`asset::effective_pixel_art`）が同じ規則であること。設定は素材の欄の
-/// 書き手（`asset::set_settings`）、自動の判定は解析の書き手（`analysis::store::write`）で入れ、設定 3 通り × 自動
-/// 4 通り（未解析・解析済みで材料が足りない・いいえ・はい）のすべてで照らす。
+/// 書き込み側（`asset::set_settings`）、自動の判定は解析の書き込み側（`analysis::store::write`）で入れ、設定 3 通り × 自動
+/// 4 通り（未解析・解析済みで材料が足りない・いいえ・はい）のすべてで照合する。
 /// - `ドット絵:あり` は実効値が真のもの、`-ドット絵:あり` はその補集合（画像のほかの種類も入る）。
 /// - `ドット絵:なし`・`ドット絵!=あり` は実効値が偽で、設定か自動の判定があるもの（どちらもなければ決まっていない
 ///   ので入れない。search-query.md §4。素材の欄は表示のために偽とする）。
@@ -884,23 +884,23 @@ fn pixel_art_search_follows_the_effective_value_of_the_asset_panel() {
 enum GridCase {
     /// 格子を設定していない。
     None,
-    /// 格子を設定した（素材の欄の書き手 `asset::set_settings` で）。
+    /// 格子を設定した（素材の欄の書き込み側 `asset::set_settings` で）。
     Set,
-    /// 知らない版の grid_json（素材の欄は格子なしとして読む）。
+    /// 未対応のバージョンの grid_json（素材の欄は格子なしとして読む）。
     UnknownVersion,
     /// 壊れた grid_json（同じく格子なし）。
     Broken,
 }
 
 /// アニメの検索（この SQL）と、素材の欄・一覧のタイルの実効値（`asset::effective_animated`）が同じ規則「格子の設定 ?? 解析の
-/// コマ」であること（M11 のユーザーの決定 16）。格子は素材の欄の書き手（`asset::set_settings`）、コマの数は解析の書き手
-/// （`analysis::store::write`）で入れ、格子 4 通り（なし・あり・知らない版・壊れた JSON）× コマ 4 通り（未解析・解析済みで
-/// 計れない・1 コマ・8 コマ）のすべてで照らす。
+/// コマ」であること（M11 のユーザーの決定 16）。格子は素材の欄の書き込み側（`asset::set_settings`）、コマの数は解析の書き込み側
+/// （`analysis::store::write`）で入れ、格子 4 通り（なし・あり・未対応のバージョン・壊れた JSON）× コマ 4 通り（未解析・解析済みで
+/// 計測できない・1 コマ・8 コマ）のすべてで照合する。
 /// - `アニメ:あり`・`アニメ!=なし` は実効値が真のもの（格子があれば、未解析でも 1 コマでも）。`-アニメ:あり` はその補集合
 ///   （画像のほかの種類も入る）。
-/// - `アニメ:なし`・`アニメ!=あり` は実効値が偽で、決まっているもの（格子がなく、コマが 1 つと分かっている）。未解析・計れない
+/// - `アニメ:なし`・`アニメ!=あり` は実効値が偽で、決まっているもの（格子がなく、コマが 1 つと分かっている）。未解析・計測できない
 ///   ものは入れない（search-query.md §4。素材の欄とタイルは表示のために偽とする）。
-/// - 知らない版・壊れた格子は、素材の欄と同じく格子なしとして読む。
+/// - 未対応のバージョン・壊れた格子は、素材の欄と同じく格子なしとして読む。
 /// - 「未解析 N 件」は、解析待ちで格子のないもの（格子があれば解析の前でも決まる）。
 #[test]
 fn anim_search_follows_the_effective_value_of_the_asset_panel() {
@@ -908,7 +908,7 @@ fn anim_search_follows_the_effective_value_of_the_asset_panel() {
     use crate::analysis::store::{ItemWrite, Write, write};
     use crate::asset::{Change, GridSetting, SettingsPatch, effective_animated, set_settings};
 
-    // コマの数：None は未解析（pending）、Some(None) は解析済みで計れない（NULL）
+    // コマの数：None は未解析（pending）、Some(None) は解析済みで計測できない（NULL）
     let frames: [Option<Option<i64>>; 4] = [None, Some(None), Some(Some(1)), Some(Some(8))];
     let grids = [
         GridCase::None,
@@ -1005,14 +1005,14 @@ fn anim_search_follows_the_effective_value_of_the_asset_panel() {
     let no_known = pick(&|g, f| !effective(g, f) && f.flatten().is_some());
     let mut not_yes = pick(&|g, f| !effective(g, f));
     not_yes.push(99);
-    // 格子を設定した 4 件は、未解析・計れない・1 コマでもアニメ
+    // 格子を設定した 4 件は、未解析・計測できない・1 コマでもアニメ
     assert_eq!(yes, vec![4, 5, 6, 7, 8, 12, 16]);
     assert_eq!(ids(&conn, "アニメ:あり"), yes);
     assert_eq!(ids(&conn, "アニメ!=なし"), yes);
     assert_eq!(ids(&conn, "アニメ:なし"), no_known);
     assert_eq!(ids(&conn, "アニメ!=あり"), no_known);
     assert_eq!(ids(&conn, "-アニメ:あり"), not_yes);
-    // 素材の欄と一覧の概要（タイルの印）も同じ関数の値
+    // 素材の欄と一覧の概要（タイルのフラグ）も同じ関数の値
     let all: Vec<i64> = cases.iter().map(|c| c.0).collect();
     let rows = crate::items::summaries(&conn, &all).unwrap();
     for (row, (id, grid, frame)) in rows.iter().zip(&cases) {
@@ -1062,8 +1062,11 @@ fn facts_written_from_the_format_answer_the_none_side() {
     assert_eq!(ids(&conn, "透過:なし"), vec![1, 2]);
     assert_eq!(ids(&conn, "ドット絵:なし"), vec![1, 2]);
     assert!(ids(&conn, "アニメ:あり").is_empty());
-    assert!(ids(&conn, "色数<=256").is_empty(), "JPEG の色数は計らない");
-    assert!(ids(&conn, "色数>256").is_empty(), "JPEG の色数は計らない");
+    assert!(
+        ids(&conn, "色数<=256").is_empty(),
+        "JPEG の色数は計測しない"
+    );
+    assert!(ids(&conn, "色数>256").is_empty(), "JPEG の色数は計測しない");
 }
 
 /// パレットの「未解析 N 件」：解析がまだで、解析が終わると一致が変わりうるもの。
@@ -1082,7 +1085,7 @@ fn unanalyzed_counts_items_whose_match_awaits_analysis() {
         ("評価>=4", None),
         ("2のべき乗:あり", None),
         ("種類:画像", None),
-        // 未解析の画像は 15・17（ゴミ箱の 19 は数えない。失敗した 16 は計れないと決まっている）
+        // 未解析の画像は 15・17（ゴミ箱の 19 は数えない。失敗した 16 は計測できないと決まっている）
         ("透過:あり", Some(2)),
         ("透過!=あり", Some(2)),
         // 除外では、未解析の画像は今は含まれるが、解析が終わると外れうる
@@ -1225,7 +1228,7 @@ fn facts_in_one_and_share_one_subquery() {
     // 除外の中の事実は集合で引けないので、種類の索引を使ってよい
     let excluded = sql("種類:音楽 -ループ:あり");
     assert!(!excluded.contains("+i.kind"), "{excluded}");
-    // ドット絵（設定が勝つ）と OR の中はまとめない
+    // ドット絵（設定が優先される）と OR の中はまとめない
     assert_eq!(
         sql("ドット絵:あり 透過:あり")
             .matches("media_facts")

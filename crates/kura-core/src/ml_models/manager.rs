@@ -2045,7 +2045,7 @@ impl MlModelManager {
                     });
                 return if has_non_temp {
                     MlModelStatus::Corrupt {
-                        reason: "古い版または不完全なモデルファイルが残っています".into(),
+                        reason: "古いバージョンまたは不完全なモデルファイルが残っています".into(),
                     }
                 } else {
                     MlModelStatus::NotInstalled
@@ -2331,7 +2331,7 @@ fn read_and_validate_receipt(
         return Err("installed.json のモデル ID が一致しません".into());
     }
     if receipt.manifest_digest != m.manifest_digest() {
-        return Err("installed.json のマニフェスト版が一致しません".into());
+        return Err("installed.json のマニフェストバージョンが一致しません".into());
     }
     if receipt.compiled_artifacts.len() != m.bundles.len() {
         return Err("導入済みバンドル数が一致しません".into());
@@ -3084,7 +3084,7 @@ fn try_acquire_model_exclusive_lock(
 ///   （`Ok(None)` は `is_flock_unsupported` 時のみ）。
 /// - `<slug>` が通常ディレクトリとして存在するときは、まず `O_RDONLY` の既存ロック確認を行い
 ///   （読み取り専用 `0400` ロックファイルでも `LOCK_SH` 可能）、不在（`Ok(None)`）のときだけ
-///   `create(true)` へフォールバックして（旧版導入済みモデル互換）共有ロックを取得する。
+///   `create(true)` へフォールバックして（旧バージョン導入済みモデル互換）共有ロックを取得する。
 fn try_acquire_model_shared_lock_for_read(
     models_dir: &Path,
     id: MlModelId,

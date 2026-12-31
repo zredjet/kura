@@ -3,9 +3,9 @@
 //! - 調整のモード（`adjust`）：Filter Effects の `feColorMatrix` の `hueRotate`・`saturate` と同じ形の行列を輝度の係数
 //!   w = (0.2126, 0.7152, 0.0722) で作り、積 `Sat·H` を f64 で 1 つの行列にして掛け、[0, 1] に切る。続けて明度
 //!   （[`adjust::lighten`]）。色相 0・彩度 0 の行列は単位の行列（掛けない。式の上でも恒等）。灰色の軸を保つので、グレーは
-//!   グレーのまま（灰色 (v, v, v) を入れて 1 行目を書く。f64 では行の和がちょうど 1 にならないので、RGB に広げてから当てた
+//!   グレーのまま（灰色 (v, v, v) を入れて 1 行目を書く。f64 では行の和がちょうど 1 にならないので、RGB に広げてから適用した
 //!   値とは四捨五入の境で 1 違いうる）。
-//! - 色付けのモード（`colorize`）：輝度 Y に明度を当てて明度とし、`colorHue`・`colorSaturation / 100` を色相・彩度として
+//! - 色付けのモード（`colorize`）：輝度 Y に明度を適用して明度とし、`colorHue`・`colorSaturation / 100` を色相・彩度として
 //!   CSS Color 4 の HSL → RGB で作る。グレーは RGB に広げる。
 
 use serde::{Deserialize, Serialize};
@@ -213,7 +213,7 @@ impl HslParams {
         ))
     }
 
-    /// 画素の色（符号化された値 0〜1）に当てる。
+    /// 画素の色（符号化された値 0〜1）に適用する。
     pub fn map(&self, m: Option<&Matrix>, v: [f64; 3]) -> [f64; 3] {
         let tl = self.lightness / 100.0;
         match self.mode {
@@ -486,7 +486,7 @@ mod tests {
         assert!(close(hsl_to_rgb(30.0, 1.0, 0.25), [0.5, 0.25, 0.0], 1e-15));
     }
 
-    /// 色付けは輝度の灰色（彩度 0）なら R = G = B = 明度を当てた Y。
+    /// 色付けは輝度の灰色（彩度 0）なら R = G = B = 明度を適用した Y。
     #[test]
     fn colorize_uses_luminance() {
         let p = HslParams {

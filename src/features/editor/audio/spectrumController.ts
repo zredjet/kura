@@ -2,14 +2,14 @@
  * スペクトルの面の制御（M17 段 5。React の外。docs/design.md「音声エディタのスペクトルとダイナミクス」、docs/editing.md §18.4）。
  *
  * - 見るポート：イコライザのノード（選んだもの・なければ最後のもの）の入力（前）と出力（後）。ノードがなければ文書の出力（後）
- *   だけ。表示の頼みの `spec`（[後, 前] の順）を組み（`specRequests`）、WaveController がすべての頼みに載せる。
- * - 再生中：鳴っている位置（出力のフレーム）をポートの写し（`spec[].map`）でポートのフレームに写し、そのフレームのタイルの列を
+ *   だけ。表示の要求の `spec`（[後, 前] の順）を組み（`specRequests`）、WaveController がすべての要求に載せる。
+ * - 再生中：鳴っている位置（出力のフレーム）をポートのコピー（`spec[].map`）でポートのフレームに写像し、そのフレームのタイルの列を
  *   出す。描く時刻が 1 hop より遅れたら、前に出したフレームから今のフレームまでの最大を出す（過渡を落とさない）。表示は
  *   落ちる速さで下げ、最大の保持を溜める。
- * - 止まっているとき：選択があれば区間の平均（`edit_spec_average`。前・後）。頼みとそのときのポートの鍵を覚え、表示の
- *   `specAverage` と今の鍵を比べて頼み直す（同じ組は 1 回）。計っている間は前の平均を薄く出す。選択がなければカーソルの
+ * - 止まっているとき：選択があれば区間の平均（`edit_spec_average`。前・後）。要求とそのときのポートのキーを保持し、表示の
+ *   `specAverage` と今のキーを比べて再要求する（同じ組は 1 回）。計測している間は前の平均を薄く出す。選択がなければカーソルの
  *   位置のフレーム。
- * - タイル：`/edit/{s}/spec/{key}/{ch}/0/{chunk}`（段 0。置き場にあるもの＝`ready` だけを取る）。404 は表示を頼み直す。
+ * - タイル：`/edit/{s}/spec/{key}/{ch}/0/{chunk}`（レベル 0。ストアにあるもの＝`ready` だけを取る）。404 は表示を再要求する。
  */
 
 import type {
@@ -93,14 +93,14 @@ export interface SpectrumStill {
 
 export type DrawSpectrum = (canvas: HTMLCanvasElement, scene: SpectrumScene) => void;
 
-/** イコライザの曲線（`edit_eq_curve` の応え。対数の格子の周波数と、合成・バンドごとの dB）。 */
+/** イコライザの曲線（`edit_eq_curve` の応答。対数の格子の周波数と、合成・バンドごとの dB）。 */
 export interface EqCurve {
   freqs: readonly (number | null)[];
   total: readonly (number | null)[];
   bands: readonly { index: number; db: readonly (number | null)[] }[];
 }
 
-/** 面に重ねるイコライザ（頭の文書 ＋ 手元の値）。 */
+/** 面に重ねるイコライザ（ヘッドの文書 ＋ 手元の値）。 */
 export interface EqModel {
   bands: readonly EqBand[];
   curve: EqCurve | null;
@@ -111,13 +111,13 @@ export interface EqModel {
 /** 後の出し方（P9）：ふつう・「前 ＋ 曲線」で描く・前の後を薄く出す。 */
 export type PostMode = 'shown' | 'approx' | 'dim';
 
-/** 点の当たり（点・左右の Q の印）。 */
+/** 点のヒット（点・左右の Q のマーカー）。 */
 export interface BandHit {
   band: number;
   part: 'point' | 'qLo' | 'qHi';
 }
 
-/** 点の当たりの半径（CSS px）。 */
+/** 点のヒットの半径（CSS px）。 */
 const HIT_RADIUS = 9;
 
 export interface SpectrumOptions {
@@ -129,23 +129,23 @@ export interface SpectrumOptions {
   average?(session: string, request: EditSpecAverageRequestDto): Promise<EditSpecAverageDto>;
   draw?: DrawSpectrum;
   tiles?: SpecTileCache;
-  /** タイルが置き場から消えていた：表示を頼み直す（同じビューポートでも送る）。 */
+  /** タイルがストアから消えていた：表示を再要求する（同じビューポートでも送る）。 */
   onStale?(): void;
-  /** 区間の平均を計っている（裏の仕事の頼みを起こす）。 */
+  /** 区間の平均を計測している（バックグラウンドの要求を起こす）。 */
   onWork?(on: boolean): void;
 }
 
-/** 区間の平均の覚え（向き 1 つ）。 */
+/** 区間の平均のキャッシュ（向き 1 つ）。 */
 interface AverageSlot {
   request: EditSpecAverageRequestDto;
-  /** 頼んだときのポートの鍵（null は鍵がまだ分からない）。 */
+  /** 要求したときのポートのキー（null はキーがまだ分からない）。 */
   key: string | null;
   state: 'measuring' | 'ready' | 'failed';
   mean: Float32Array | null;
   max: Float32Array | null;
 }
 
-/** 出力のフレームをポートのフレームへ（写しの区分の中。外なら null）。 */
+/** 出力のフレームをポートのフレームへ（写像の区分の中。外なら null）。 */
 export function toPortFrame(port: EditSpecPortDto, out: number): number | null {
   // 末尾（カーソルが長さちょうど）は最後のフレームに寄せる
   const last = port.map[port.map.length - 1];
@@ -158,12 +158,12 @@ export function toPortFrame(port: EditSpecPortDto, out: number): number | null {
   return null;
 }
 
-/** 同じ頼みか。 */
+/** 同じ要求か。 */
 function sameRequest(a: EditSpecAverageRequestDto, b: EditSpecAverageRequestDto): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-/** 平均を求め終えたが空か（選択が hop より短く、中心の入るフレームがない。`frames` が 0 の応え）。 */
+/** 平均を求め終えたが空か（選択が hop より短く、中心の入るフレームがない。`frames` が 0 の応答）。 */
 function isEmptyAverage(slot: AverageSlot | null): boolean {
   return slot !== null && slot.state === 'ready' && slot.mean === null;
 }
@@ -185,7 +185,7 @@ export class SpectrumController {
   private session: string | null = null;
   private view: EditAudioView | null = null;
   private target: number | null = null;
-  /** 見るノードの入力だけを主の線に出す（コンプレッサーのサイドチェーンを直すとき。M18 段 5）。 */
+  /** 見るノードの入力だけを主の線に出す（コンプレッサーのサイドチェーンを修正するとき。M18 段 5）。 */
   private inputOnly = false;
   private settings: SpectrumSettings = DEFAULT_SPECTRUM_SETTINGS;
   private still: SpectrumStill = { cursor: 0, selection: null };
@@ -193,7 +193,7 @@ export class SpectrumController {
   private playbackSpans: EditSpanDto[] = [];
   private bands: SpecBandEdge[] = [];
   private bandsRate = 0;
-  /** 出している値（dB。傾きの補正を当てたもの）と最大の保持。 */
+  /** 出している値（dB。傾きの補正を適用したもの）と最大の保持。 */
   private postShown: Float32Array | null = null;
   private preShown: Float32Array | null = null;
   private hold: Float32Array | null = null;
@@ -205,16 +205,16 @@ export class SpectrumController {
     pre: null,
     post: null,
   };
-  /** 区間の平均を計っている間の裏の仕事を起こしているか。 */
+  /** 区間の平均を計測している間のバックグラウンド処理を開始しているか。 */
   private working = false;
-  /** ドラッグの間（後の鍵が手ごとに替わる。平均を頼み直さない）。 */
+  /** ドラッグの間（後のキーが編集操作ごとに替わる。平均を再要求しない）。 */
   private interacting = false;
   private eqModel: EqModel | null = null;
   /** ダイナミック EQ のバンドのいま動いている利得（dB。描くたびに読む。M18 段 5）。 */
   private motion: ((band: number) => number | null) | null = null;
-  /** 後の出し方の決め方（ドラッグ中・流し解きの間か、表示のチャンネルとバンドのチャンネルが合うか。P9）。 */
+  /** 後の出し方の決め方（ドラッグ中・ストリーミング求解の間か、表示のチャンネルとバンドのチャンネルが合うか。P9）。 */
   private postPolicy: { busy: boolean; compatible: boolean } = { busy: false, compatible: false };
-  /** 出している後の値を作ったポートの鍵（今の後の鍵と違えば古い後）。 */
+  /** 出している後の値を作ったポートのキー（今の後のキーと違えば古い後）。 */
   private postKeyShown: string | null = null;
   /** 404 のあと、次の表示の結果まで取らないタイル。 */
   private readonly waitingView = new Set<string>();
@@ -286,7 +286,7 @@ export class SpectrumController {
 
   /**
    * 見るイコライザのノード（なければ文書の出力だけ）。`inputOnly` なら、そのノードの入力だけを主の線に出す（前・後を
-   * 並べない。コンプレッサーのサイドチェーンを直すとき。M18 段 5）。
+   * 並べない。コンプレッサーのサイドチェーンを修正するとき。M18 段 5）。
    */
   setTarget(node: number | null, inputOnly = false): void {
     const only = node !== null && inputOnly;
@@ -323,7 +323,7 @@ export class SpectrumController {
     return this.settings;
   }
 
-  /** 止まっているときのカーソルと選択（選択は手を離したときに渡す）。 */
+  /** 止まっているときのカーソルと選択（選択は指を離したときに渡す）。 */
   setStill(still: SpectrumStill): void {
     const same =
       still.cursor === this.still.cursor &&
@@ -350,7 +350,7 @@ export class SpectrumController {
     this.syncWork();
   }
 
-  /** ドラッグの間（後の鍵が手ごとに替わるので平均を頼み直さない。離したら 1 回頼み直す）。 */
+  /** ドラッグの間（後のキーが編集操作ごとに替わるので平均を再要求しない。離したら 1 回再要求する）。 */
   setInteracting(on: boolean): void {
     if (this.interacting === on) return;
     this.interacting = on;
@@ -365,15 +365,15 @@ export class SpectrumController {
     this.playbackSpans = [...spans];
   }
 
-  /** イコライザの重ね（頭の文書 ＋ 手元の値と、その曲線。null なら曲線・点なし）。 */
+  /** イコライザの重ね（ヘッドの文書 ＋ 手元の値と、その曲線。null なら曲線・点なし）。 */
   setEqModel(model: EqModel | null): void {
     this.eqModel = model;
     this.invalidate();
   }
 
   /**
-   * ダイナミック EQ のバンドのいま動いている利得を読む口（M18 段 5。描くたびに呼ぶ。再生中は描き続けるので付いて行く。
-   * 止まっているときに段が届いたら、呼び手が `invalidate` する）。
+   * ダイナミック EQ のバンドのいま動いている利得を読む API（M18 段 5。描くたびに呼ぶ。再生中は描き続けるので付いて行く。
+   * 止まっているときに段が届いたら、呼び出し側が `invalidate` する）。
    */
   setMotion(read: ((band: number) => number | null) | null): void {
     this.motion = read;
@@ -381,7 +381,7 @@ export class SpectrumController {
   }
 
   /**
-   * 後の出し方の決め方（P9）：ドラッグ中・流し解きの間（`busy`）か、出している後が今の後の鍵のものでない（離した直後など）
+   * 後の出し方の決め方（P9）：ドラッグ中・ストリーミング求解の間（`busy`）か、出している後が今の後のキーのものでない（離した直後など）
    * なら、表示とバンドのチャンネルが合えば（`compatible`）「前 ＋ 曲線」、合わなければ前の後を薄く。
    */
   setPostPolicy(policy: { busy: boolean; compatible: boolean }): void {
@@ -401,7 +401,7 @@ export class SpectrumController {
     return this.postPolicy.compatible ? 'approx' : 'dim';
   }
 
-  /** 山の印（面の中の CSS px。なければ null）。 */
+  /** ピークのマーカー（面の中の CSS px。なければ null）。 */
   setPeakMark(peak: { x: number; y: number } | null): void {
     if (peak?.x === this.peak?.x && peak?.y === this.peak?.y) return;
     this.peak = peak;
@@ -454,7 +454,7 @@ export class SpectrumController {
     return inner.w > 0 ? Math.log2(a.hi / a.lo) / inner.w : 0;
   }
 
-  /** 点・Q の印の当たり（選んだ点の印を先に）。 */
+  /** 点・Q のマーカーのヒット（選んだ点のマーカーを先に）。 */
   hitBand(x: number, y: number): BandHit | null {
     const m = this.eqModel;
     if (!m) return null;
@@ -483,7 +483,7 @@ export class SpectrumController {
     return best;
   }
 
-  /** ポインタの x の近くの山（後、なければ前。周りより 3 dB 以上高い極大。面の中の CSS px と周波数）。 */
+  /** ポインタの x の近くのピーク（後、なければ前。周りより 3 dB 以上高い極大。面の中の CSS px と周波数）。 */
   peakNear(x: number): { freq: number; x: number; y: number } | null {
     const values = this.postShown ?? this.preShown;
     if (!values) return null;
@@ -498,7 +498,7 @@ export class SpectrumController {
     };
   }
 
-  /** 帯の中心の後のスペクトルの dB（ホバーの吹き出し。なければ null）。 */
+  /** 帯域の中心の後のスペクトルの dB（ホバーの吹き出し。なければ null）。 */
   specDbAt(f: number): number | null {
     const values = this.shownPost() ?? this.preShown;
     if (!values) return null;
@@ -573,7 +573,7 @@ export class SpectrumController {
     };
   }
 
-  /** 最大の保持を消す（札の［リセット］）。 */
+  /** 最大の保持を消す（ラベルの［リセット］）。 */
   resetHold(): void {
     this.hold = null;
     this.invalidate();
@@ -584,7 +584,7 @@ export class SpectrumController {
   applyView(view: EditAudioView): void {
     if (this.disposed) return;
     this.view = view;
-    // 404 で待っていたタイルは、新しい置き場の様子（ready）で取り直す
+    // 404 で待っていたタイルは、新しいストアの様子（ready）で取り直す
     this.waitingView.clear();
     if (this.bandsRate !== this.portRate()) {
       this.bandsRate = this.portRate();
@@ -597,7 +597,7 @@ export class SpectrumController {
   }
 
   /**
-   * 表示の頼みの `spec`（[後, 前]：Rust は手・表示の頼みで作る 2 チャンクを頼みの順に分け合うので、主の後を先に。区間は
+   * 表示の要求の `spec`（[後, 前]：Rust は編集操作・表示の要求で作る 2 チャンクを要求の順に分け合うので、主の後を先に。区間は
    * 再生の区間か、カーソル・選択の始めのチャンク）。
    */
   specRequests(): EditSpecRequestDto[] {
@@ -645,7 +645,7 @@ export class SpectrumController {
     return this.inputOnly ? 'input' : 'output';
   }
 
-  /** 帯の表を決めるレート（後のポート、なければ出力）。 */
+  /** 帯域の表を決めるレート（後のポート、なければ出力）。 */
   private portRate(): number {
     return this.port('post')?.rate ?? this.port('pre')?.rate ?? this.view?.rate ?? 0;
   }
@@ -709,7 +709,7 @@ export class SpectrumController {
             const status =
               err instanceof WaveHttpError ? err.status : (err as { status?: unknown }).status;
             if (status === 404) {
-              // 置き場から追い出された：表示を頼み直し、その結果の ready で取り直す（印は付けない）
+              // ストアから追い出された：表示を再要求、その結果の ready で取り直す（マーカーは付けない）
               this.waitingView.add(key);
               this.options.onStale?.();
             } else {
@@ -721,7 +721,7 @@ export class SpectrumController {
     }
   }
 
-  /** 取れなかったタイルを、印の期限が来たら取り直す（止まっていても）。 */
+  /** 取れなかったタイルを、マーカーの期限が来たら取り直す（止まっていても）。 */
   private retryLater(key: string): void {
     const wait = this.failed.waitOf(key);
     if (wait === null || this.disposed) return;
@@ -730,7 +730,7 @@ export class SpectrumController {
     }, wait + 1);
   }
 
-  /** ポートのフレーム `j` の帯の dB（タイルがなければ null）。 */
+  /** ポートのフレーム `j` の帯域の dB（タイルがなければ null）。 */
   private column(port: EditSpecPortDto, j: number): Float32Array | null {
     const per = SPEC_CHUNK_FRAMES / port.hop;
     const chunk = Math.floor(j / per);
@@ -744,7 +744,7 @@ export class SpectrumController {
     return out;
   }
 
-  /** 出力のフレーム `out` の帯の dB（前に出したフレームから今までの最大。傾きの補正を当てる）。 */
+  /** 出力のフレーム `out` の帯域の dB（前に出したフレームから今までの最大。傾きの補正を適用する）。 */
   private valuesAt(side: 'pre' | 'post', out: number): Float32Array | null {
     const port = this.port(side);
     if (!port) return null;
@@ -770,7 +770,7 @@ export class SpectrumController {
     return acc ? this.tilted(acc) : null;
   }
 
-  /** 傾きの補正を当てる。 */
+  /** 傾きの補正を適用する。 */
   private tilted(values: Float32Array): Float32Array {
     const tilt = this.settings.tilt;
     if (tilt === 0) return values;
@@ -821,7 +821,7 @@ export class SpectrumController {
     this.invalidate();
   }
 
-  /** 前・後の区間の平均を頼む（同じ頼みと鍵の組は 1 回）。 */
+  /** 前・後の区間の平均を要求する（同じ要求とキーの組は 1 回）。 */
   private requestAverages(): void {
     const session = this.session;
     const sel = this.still.selection;
@@ -883,7 +883,7 @@ export class SpectrumController {
       });
   }
 
-  /** 区間の平均を計っている間だけ裏の仕事を起こす（選択を外した・再生した・失敗したらやめる）。 */
+  /** 区間の平均を計測している間だけバックグラウンド処理を開始する（選択を外した・再生した・失敗したらやめる）。 */
   private syncWork(): void {
     const on = !this.playing && this.still.selection !== null && this.anyMeasuring();
     if (on === this.working) return;
@@ -895,7 +895,7 @@ export class SpectrumController {
     return this.averages.pre?.state === 'measuring' || this.averages.post?.state === 'measuring';
   }
 
-  /** 表示の `specAverage` を見て、終えたもの・捨てられたもの・鍵の替わったものを頼み直す。 */
+  /** 表示の `specAverage` を見て、終えたもの・捨てられたもの・キーの替わったものを再要求する。 */
   private checkAverages(): void {
     const session = this.session;
     if (!session || this.playing || !this.still.selection) return;
@@ -904,9 +904,9 @@ export class SpectrumController {
       const slot = this.averages[side];
       if (!slot) continue;
       const key = this.port(side)?.key ?? null;
-      // 鍵が替わった（引数を変えた・ノードを替えた）：頼み直す（ドラッグの間は頼まず、離したら 1 回）
+      // キーが替わった（引数を変えた・ノードを替えた）：再要求する（ドラッグの間は要求せず、離したら 1 回）
       if (key !== null && slot.key !== null && slot.key !== key && !this.interacting) {
-        // 新しい組にする（前の鍵の頼みの応えが後から届いても、新しい組には入れない）
+        // 新しい組にする（前のキーの要求の応答が後から届いても、新しい組には入れない）
         const next: AverageSlot = { ...slot, key, state: 'measuring' };
         this.averages[side] = next;
         this.fetchAverage(session, side, next);

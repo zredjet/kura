@@ -402,7 +402,7 @@ afterEach(async () => {
 });
 
 describe('M26 段 4（E93）：左レール 12 枠・フライアウト・⇧W 巡回・toolStore 永続化', () => {
-  it('左ツールレールは厳密 12 枠を維持し、色・筆・被写体選択フライアウトに区切り線付きで被写体・人物選択が並ぶ', async () => {
+  it('左ツールレールは厳密 12 枠を維持し、色・ブラシ・被写体選択フライアウトに区切り線付きで被写体・人物選択が並ぶ', async () => {
     await openMlEditor();
     render(<ImageToolRail />);
 
@@ -411,7 +411,7 @@ describe('M26 段 4（E93）：左レール 12 枠・フライアウト・⇧W �
     const slotButtons = within(rail as HTMLElement).getAllByRole('button');
     expect(slotButtons).toHaveLength(12);
 
-    // 5 枠目（色・筆・被写体選択）のフライアウトを右クリックで開く
+    // 5 枠目（色・ブラシ・被写体選択）のフライアウトを右クリックで開く
     const colorBrushBtn = screen.getByRole('button', {
       name: new RegExp(t.toolNames.selectWand),
     });
@@ -639,7 +639,7 @@ describe('M26 段 4（E93）：下部カプセル・［被写体 ▾］ポップ
       expect(items[4]).toBeDisabled(); // 調整レイヤーなので「背景を削除（BiRefNet）」も無効
       expect(document.activeElement).toBe(items[0]);
 
-      // ArrowDown → items[1] → items[2]、さらに ArrowDown → disabled items[3..4] を飛ばして items[0] へ折り返す
+      // ArrowDown → items[1] → items[2]、さらに ArrowDown → disabled items[3..4] をスキップして items[0] へ折り返す
       fireEvent.keyDown(menu, { key: 'ArrowDown' });
       expect(document.activeElement).toBe(items[1]);
       fireEvent.keyDown(menu, { key: 'ArrowDown' });
@@ -1576,7 +1576,7 @@ describe('M26 段 4（E93）：L4 マスクタブ由来チップ・stale カー�
     expect(mlRegenerateMaskEdit).toHaveBeenCalledTimes(1);
   });
 
-  it('狭窓 960×600 で L4 編集面が開いている間、トーストは上部スタック（data-placement="top"）へ配置され --floating-top-dodge を同期する', async () => {
+  it('狭窓 960×600 で L4 編集パネルが開いている間、トーストは上部スタック（data-placement="top"）へ配置され --floating-top-dodge を同期する', async () => {
     const layer = makeLayer(12, {
       kind: 'image',
       hasMask: true,
@@ -1716,7 +1716,7 @@ describe('M26 段 4 静的規約・L4 疎結合・用語・トークン整合ガ
     expect(staleIconMatch).not.toBeNull();
     expect(staleIconMatch![1]).not.toContain('2px');
 
-    // M4: .stageBannerStack / .stageToastWrap は left: 64px（.toolRail 56px + 8px 余白）＆同一モジュールの狭窓 @media で [data-floating-open='true'] にも勝つ
+    // M4: .stageBannerStack / .stageToastWrap は left: 64px（.toolRail 56px + 8px 余白）＆同一モジュールの狭窓 @media で [data-floating-open='true'] にも優先される
     const bannerStackMatch = overlaysCssRaw.match(/\.stageBannerStack\s*\{([^}]*)\}/);
     expect(bannerStackMatch).not.toBeNull();
     expect(bannerStackMatch![1]).toMatch(/left:\s*64px/);

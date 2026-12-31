@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from './Icon';
 
-/** 選んでいる項目の印。 */
+/** 選んでいる項目のマーク。 */
 export function CheckIcon(props: IconProps) {
   return (
     <Icon {...props}>

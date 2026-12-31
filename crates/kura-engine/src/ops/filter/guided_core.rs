@@ -1,8 +1,8 @@
-//! 厳密整数・有界メモリの 1 チャンネル・ガイドフィルタ核と 2 次元スライディング最小値核（M33a）。
+//! 厳密整数・有界メモリの 1 チャンネル・ガイドフィルタカーネルと 2 次元スライディング最小値核（M33a）。
 //!
 //! - `adjust.local_tone` v1（自己ガイド `p = I = Y`、支持半径 `2·r`）と
 //!   `adjust.dehaze` v1（暗チャンネル最小値 `r_dcp` ＋ 相互ガイド `guide = Y, p = t_raw/veil_raw`、支持半径 `2·r_gf + r_dcp`）で共有する。
-//! - 画素を固定小数 `u32`（`FP_SHIFT = 18`, `FP_ONE = 2^18 = 262,144`：16 ビットの 4 倍精度）へ写し、
+//! - 画素を固定小数 `u32`（`FP_SHIFT = 18`, `FP_ONE = 2^18 = 262,144`：16 ビットの 4 倍精度）へコピー、
 //!   有効画素の 2 値重み `w = (a > 0) as u32`（`0` または `1`）で正規化した第 1 パス
 //!   （`N = Σw`, `S_I = Σ(w·I)`, `S_p = Σ(w·p)`, `S_II = Σ(w·I²)`, `S_Ip = Σ(w·I·p)`）と
 //!   第 2 パス（`N2 = Σw2`, `S_a = Σ(w2·a)`, `S_b = Σ(w2·b)`）の**すべての累積和を厳密な整数加減算**で行う。
@@ -783,7 +783,7 @@ fn image_max_width(inputs: &[Shape], out: &Shape) -> Option<u64> {
     (w_max > 0).then_some(w_max)
 }
 
-/// 範囲描画のタイル格子と前の値の整合を確かめる（`blur_core::apply_blur` と同じ契約）。
+/// 範囲描画のタイル格子と前の値の整合を確認する（`blur_core::apply_blur` と同じ契約）。
 fn validate_pick<'a>(
     src: &Raster,
     out_fmt: PixelFormat,
@@ -1234,7 +1234,7 @@ fn load_dcp_and_luma_row(
     Ok(())
 }
 
-/// 出力行 `(sa, sb, sw2)` を帯の各列タイルへ渡す。
+/// 出力行 `(sa, sb, sw2)` をバンドの各列タイルへ渡す。
 #[allow(clippy::too_many_arguments)]
 fn emit_guided_row<F>(
     src: &Raster,
@@ -1907,7 +1907,7 @@ mod tests {
     fn single_tile_row_strip_cancels_during_halo_and_at_strip_end() {
         let px = Raster::filled(512, 256, PixelFormat::Rgba8, None, &[80, 120, 160, 255]).unwrap();
 
-        // 1. 自己ガイド：完全実行時のポーリング回数を測り、ハロー初期化中（途中）と最終確認の双方で Canceled を検証
+        // 1. 自己ガイド：完全実行時のポーリング回数を計測し、ハロー初期化中（途中）と最終確認の双方で Canceled を検証
         let count_mon = CancelAfter::new(usize::MAX);
         apply_self_guided(&px, 64, 0.02, &count_mon, None, |_, _, _, _, _, _, dst| {
             dst.fill(0);

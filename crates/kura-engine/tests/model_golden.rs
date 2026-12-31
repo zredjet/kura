@@ -1,10 +1,10 @@
 //! 3D モデル（glb）の描画のゴールデン（M11。`kura_engine::model`）。描いた値のダイジェストと、読んだ情報を凍結する。
 //!
-//! - ファイルは `goldens-model/<描画の約束の版の / を @ にしたもの>.jsonl`（`model-kura-render@1.jsonl`）。1 行に
+//! - ファイルは `goldens-model/<描画の規約のバージョンの / を @ にしたもの>.jsonl`（`model-kura-render@1.jsonl`）。1 行に
 //!   `{"info","name","samples","size","value","view"}`。`name` は見本（`model::sample_glbs`）の名前と描き方、`value` は描いた
 //!   値のダイジェスト、`info` は `read_info` の結果。
 //! - 描画は決定性の規則に従う（超越関数は `crate::math`、並列は `par_blocks`）ので、どの環境でも同じ値になる。
-//! - **追記だけ**（scripts/check-goldens-append-only.sh が見る）。描く値が変わったら、描画の約束の版（`model::RENDERER`）を
+//! - **追記だけ**（scripts/check-goldens-append-only.sh が見る）。描く値が変わったら、描画の規約のバージョン（`model::RENDERER`）を
 //!   上げて新しいファイルにする。見本（名前と作り方）は消さない・変えない（新しい名前で足す）。
 //! - 足りない行は `KURA_BLESS=1 cargo test -p kura-engine --test model_golden` で足せる。
 

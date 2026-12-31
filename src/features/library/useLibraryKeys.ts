@@ -140,13 +140,13 @@ export function handleLibraryKey(e: KeyboardEvent): boolean {
     } else if (key === 'Enter' && entries.length > 0 && kind !== 'trash') {
       playSelection(entries);
     } else if (e.altKey && e.code === 'KeyE' && !e.shiftKey) {
-      // レシピを当てる（M14。⌥ を押すと e.key が変わるので、キーの位置で見る）
+      // レシピを適用する（M14。⌥ を押すと e.key が変わるので、キーの位置で見る）
       if (entries.length === 0 || kind === 'trash') {
         return false;
       }
       void pickRecipeAndApply(entries);
     } else if (key === 'e' && e.shiftKey) {
-      // 書き出し：ゴミ箱の中では出さない（項目のメニューと同じ。M15 段 3 の検証の直し）
+      // 書き出し：ゴミ箱の中では出さない（項目のメニューと同じ。M15 段 3 の検証後の修正）
       if (kind === 'trash') {
         return false;
       }

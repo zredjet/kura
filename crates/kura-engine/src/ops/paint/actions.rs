@@ -1,10 +1,10 @@
-//! `paint.actions` v2：ペン・消しゴム・塗りつぶし（v1 互換）および柔らかい筆・柔らかい消しゴム（M23 段 1）の動作を順に当てる
+//! `paint.actions` v2：ペン・消しゴム・塗りつぶし（v1 互換）および柔らかいブラシ・柔らかい消しゴム（M23 段 1）の動作を順に適用する
 //! （docs/editing.md §10・§23。規則は `crate::paint`）。
 //!
-//! - 版移行：`v1` 実装は持たず `Op::migrate(1)` で `v2` へ移す（v1 に `"stroke"` / `"fill"` 以外が混ざっていれば
+//! - バージョン移行：`v1` 実装は持たず `Op::migrate(1)` で `v2` へ移す（v1 に `"stroke"` / `"fill"` 以外が混ざっていれば
 //!   `Err` → `IssueCode::UnknownVersion`）。既存の `goldens/paint.actions/v1.jsonl`（8 行）を 1 ビット完全一致で保つ。
-//! - 引数は追記だけで増える。前の引数の出力に追記した動作だけを当てる差分の適用（`apply_appended`）は、
-//!   全体を当て直したものとビット単位で同じ（E21）。手間（`PaintAction::work`）の合計はノード 1 つあたり `MAX_PAINT_WORK` まで。
+//! - 引数は追記だけで増える。前の引数の出力に追記した動作だけを適用する差分の適用（`apply_appended`）は、
+//!   全体を再適用したものとビット単位で同じ（E21）。計算コスト（`PaintAction::work`）の合計はノード 1 つあたり `MAX_PAINT_WORK` まで。
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -29,7 +29,7 @@ use crate::shape::{Shape, ValueKind};
 use crate::testgen::InputGen;
 use crate::value::{PixelFormat, Value};
 
-/// `paint.actions` のノード 1 つあたりの描画の手間の上限。
+/// `paint.actions` のノード 1 つあたりの描画の計算コストの上限。
 pub const MAX_PAINT_WORK: u64 = 1 << 30;
 
 /// 引数。
@@ -51,7 +51,7 @@ impl OpParams for PaintParams {
 /// 描画。
 pub struct Actions;
 
-/// 推論で動作を照らす相手（入力の形式・フレームの数・大きさの上限）。
+/// 推論で動作を照合する相手（入力の形式・フレームの数・大きさの上限）。
 struct Target {
     fmt: PixelFormat,
     frames: Option<u64>,
@@ -81,7 +81,7 @@ impl Target {
         }
     }
 
-    /// 動作（引数の中の番号と組）を順に確かめ、手間を `work` に足していく。上限を越えた時点で断る。
+    /// 動作（引数の中の番号と組）を順に確認し、計算コストを `work` に足していく。上限を越えた時点で拒否する。
     fn check<'a>(
         &self,
         actions: impl Iterator<Item = (usize, &'a PaintAction)>,
@@ -123,7 +123,7 @@ impl Target {
                 return Err(Issues::one(
                     Issue::error(
                         IssueCode::TooLarge,
-                        format!("描画の手間が大きすぎます（動作 {i} まで。点が遠すぎるか、筆・塗りつぶしが多すぎます）"),
+                        format!("描画の計算コストが大きすぎます（動作 {i} まで。点が遠すぎるか、ブラシ・塗りつぶしが多すぎます）"),
                     )
                     .param("actions"),
                 ));
@@ -179,7 +179,7 @@ impl Op for Actions {
     }
 
     /// v1（M10）の正当な引数（`"actions"` 配列のみ、かつ各要素の `"type"` が `"stroke"` または `"fill"` のみ）を
-    /// v2 へそのまま移す。v1 に存在しない動作種別や未知のトップレベル項目が含まれていれば断る（`UnknownVersion`）。
+    /// v2 へそのまま移す。v1 に存在しない動作種別や未知のトップレベル項目が含まれていれば拒否する（`UnknownVersion`）。
     fn migrate(from: u16, raw: serde_json::Value) -> Result<serde_json::Value, String> {
         match from {
             1 => {
@@ -210,7 +210,7 @@ impl Op for Actions {
                 }
                 Ok(raw)
             }
-            _ => Err(format!("版 {from} からは移せません")),
+            _ => Err(format!("バージョン {from} からは移せません")),
         }
     }
 
@@ -220,7 +220,7 @@ impl Op for Actions {
         Ok(target.inferred(inputs[0], work))
     }
 
-    /// 動作を順に当てるので、動作ごとの作業領域（[`PaintAction::work_bytes`]。連結の塗りつぶしは集合 2 枚と区間の待ち行列の
+    /// 動作を順に適用するので、動作ごとの作業領域（[`PaintAction::work_bytes`]。連結の塗りつぶしは集合 2 枚と区間の待ち行列の
     /// 上限）の最大。フレームの列はキャンバスの大きさで求める。差分の適用（足した動作だけ）も、全体の申告に収まる。
     fn work_bytes(p: &PaintParams, _inputs: &[Shape], out: &Shape) -> Work {
         let (w, h) = match *out {
@@ -265,7 +265,7 @@ impl Op for Actions {
         )
     }
 
-    /// 足した動作だけを読み、前の列の切れ目を共有したまま足す（O(足した分 ＋ 切れ目の数)）。読めない動作の指摘は、全体を
+    /// 足した動作だけを読み、前の列の切れ目を共有したまま足す（O(追加分 ＋ 切れ目の数)）。読めない動作の指摘は、全体を
     /// 読んだときと同じ（要素は 1 つずつ同じ型で読み、最初に読めなかったもので止まる）。
     fn parse_appended(
         prev: &PaintParams,
@@ -285,7 +285,7 @@ impl Op for Actions {
         Some(Ok(PaintParams { actions }))
     }
 
-    /// 前の推論の手間に、足した動作の確かめと手間だけを足す（推論は動作ごとに順に足すので、全体を推論したものと同じ）。
+    /// 前の推論の計算コストに、足した動作の確認と計算コストだけを足す（推論は動作ごとに順に足すので、全体を推論したものと同じ）。
     fn infer_appended(
         prev: &PaintParams,
         prev_inferred: &Inferred,
@@ -578,7 +578,7 @@ impl Op for Actions {
                     seed: 104,
                 }],
             },
-            // M23 段 1：柔らかい筆（円／四角・タイル境界跨ぎ・流量／不透明度・合成モード・柔らかい消しゴム）
+            // M23 段 1：柔らかいブラシ（円／四角・タイル境界跨ぎ・流量／不透明度・合成モード・柔らかい消しゴム）
             Example {
                 name: "soft-brush-circle-square-eraser-across-tiles",
                 params: PaintParams {
@@ -722,7 +722,7 @@ impl Op for Actions {
                     seed: 202,
                 }],
             },
-            // M23 段 1：不透明形式（Rgb8）への半透明柔らかい筆・合成モード
+            // M23 段 1：不透明形式（Rgb8）への半透明柔らかいブラシ・合成モード
             Example {
                 name: "soft-brush-rgb8-opaque-and-screen",
                 params: PaintParams {
@@ -752,7 +752,7 @@ impl Op for Actions {
                     seed: 203,
                 }],
             },
-            // M23 段 1：GrayA16 への柔らかい筆＋柔らかい消しゴム
+            // M23 段 1：GrayA16 への柔らかいブラシ＋柔らかい消しゴム
             Example {
                 name: "soft-brush-and-eraser-graya16",
                 params: PaintParams {
@@ -802,7 +802,7 @@ impl Op for Actions {
                     seed: 204,
                 }],
             },
-            // M23 段 1：トリムしたフレームの列上の柔らかい筆（キャンバス座標）
+            // M23 段 1：トリムしたフレームの列上の柔らかいブラシ（キャンバス座標）
             Example {
                 name: "soft-brush-trimmed-frames",
                 params: PaintParams {
@@ -1259,8 +1259,8 @@ impl Op for Actions {
     fn param_change(old: &PaintParams, new: &PaintParams, inputs: &[Shape]) -> Area {
         let clip = canvas_clip(inputs);
         let (a, b) = (&old.actions, &new.actions);
-        // 共通の先頭と共通の末尾を除いた、違う動作の新旧の範囲の和。追記（前の列を共有する）なら先頭の比べを飛ばす
-        // （`appended_since` は共有した切れ目を比べないので、5 万本の文書でも追記ごとに O(足した分 ＋ 切れ目の数)）
+        // 共通の先頭と共通の末尾を除いた、違う動作の新旧の範囲の和。追記（前の列を共有する）なら先頭の比べをスキップする
+        // （`appended_since` は共有した切れ目を比べないので、5 万本の文書でも追記ごとに O(追加分 ＋ 切れ目の数)）
         let head = b.appended_since(a).unwrap_or_else(|| {
             (0..a.len().min(b.len()))
                 .take_while(|&i| a.get(i) == b.get(i))
@@ -1298,7 +1298,7 @@ impl Op for Actions {
     }
 }
 
-/// キャンバスの矩形（筆の範囲を切る。大きさの上限で、保守的）。
+/// キャンバスの矩形（ブラシの範囲を切る。大きさの上限で、保守的）。
 fn canvas_clip(inputs: &[Shape]) -> IRect {
     let (w, h) = match inputs.first() {
         Some(Shape::Image { w, h, .. } | Shape::Frames { w, h, .. }) => (w.max(), h.max()),
@@ -1317,8 +1317,8 @@ const STROKE_PIECES: usize = 32;
 const STROKE_PIECE_MIN: usize = 8;
 
 /// 動作 1 つが変えうる範囲（キャンバスの座標）。ストロークは点の列を区切り（境の点は両方に入れる）、区切りごとの
-/// `stroke_bounds` の和：道は隣り合う 2 点の外接矩形の中を通り（ピクセルパーフェクトは点を除くだけ）、押す画素は道の点に
-/// 筆の広がりを足した中にあるので、和は押した画素をすべて覆う（1 つの外接矩形より締まり、後ろの範囲の描画のタイルが
+/// `stroke_bounds` の和：経路は隣り合う 2 点の外接矩形の中を通り（ピクセルパーフェクトは点を除くだけ）、押す画素は経路の点に
+/// ブラシの広がりを足した中にあるので、和は押した画素をすべて覆う（1 つの外接矩形より締まり、後ろの範囲の描画のタイルが
 /// 減る）。塗りつぶしはそのフレーム全体。
 fn action_area(act: &PaintAction, clip: IRect) -> Area {
     match act {
@@ -1445,7 +1445,7 @@ mod tests {
 
     /// 作業領域（`work_bytes`）：塗りつぶしは同じ色の画素の集合とタイルごとの語（集める間は両方）、連結なら塗った画素の
     /// 集合と区間の待ち行列（上限まで先に確保する。1px の市松を 8 連結で塗ると、区間が 1 画素ずつになって画素の数に比例して
-    /// 伸びる）。ストロークは画素の集合・筆の形・点の写し。動作は順に当てるので、合計ではなく最大。フレームの列はキャンバスの
+    /// 伸びる）。ストロークは画素の集合・ブラシの形・点のコピー。動作は順に適用するので、合計ではなく最大。フレームの列はキャンバスの
     /// 大きさで求める。下の式は fill.rs・stroke.rs の確保の形（凍結）。
     #[test]
     fn work_covers_the_fill_and_stroke_buffers() {
@@ -1487,7 +1487,7 @@ mod tests {
         let contiguous = work(vec![fill(true)], &img);
         assert_eq!(
             contiguous.per_task, 0,
-            "動作は順に当てる（並列の仕事ごとの分はない）"
+            "動作は順に適用する（並列の処理ごとの部分はない）"
         );
         assert!(contiguous.total(3) >= 2 * mask + queue, "{contiguous:?}");
         assert!(work(vec![fill(false)], &img).total(3) >= 2 * mask);
@@ -1509,8 +1509,8 @@ mod tests {
         assert_eq!(work(vec![fill(true)], &frames), contiguous);
     }
 
-    /// ストロークの範囲（区切りの外接矩形の和）は、長い点の列・ピクセルパーフェクト・大きな筆・画像の外にはみ出す道でも、
-    /// 押した画素をすべて覆う（区切りの境の点を両方に入れるため）。長い道では 1 つの外接矩形より締まる。
+    /// ストロークの範囲（区切りの外接矩形の和）は、長い点の列・ピクセルパーフェクト・大きなブラシ・画像の外にはみ出す経路でも、
+    /// 押した画素をすべて覆う（区切りの境の点を両方に入れるため）。長い経路では 1 つの外接矩形より締まる。
     #[test]
     fn stroke_area_covers_long_strokes() {
         let input = InputGen::Noise {
@@ -1524,7 +1524,7 @@ mod tests {
         let mut split = 0;
         for case in 0..42u64 {
             let n = [1usize, 2, 9, 17, 64, 257, 600][case as usize % 7];
-            // 画像の外（-20〜）にもはみ出す道
+            // 画像の外（-20〜）にもはみ出す経路
             let points: Vec<IPoint> =
                 crate::testing::bench::walk_stroke(case, n, 340, 240, 4 + case as u32 % 20)
                     .into_iter()
@@ -1596,7 +1596,7 @@ mod tests {
             seed: 0,
         };
         let rgba = |c| Some(PaintColor::Rgba(c));
-        // アルファのない画像：半透明の置き換え・消しゴムは断る。重ねるのは良い
+        // アルファのない画像：半透明の置き換え・消しゴムは拒否する。重ねるのは良い
         assert!(
             run(
                 rgb.clone(),
@@ -1719,7 +1719,7 @@ mod tests {
         p.downcast_ref::<PaintParams>().unwrap()
     }
 
-    /// 読めない動作の JSON（種類を知らない・点の列の書き方が違う・項目が足りない・知らない項目）。
+    /// 読めない動作の JSON（種類を知らない・点の列の書き方が違う・項目が足りない・未知の項目）。
     fn unreadable_items() -> Vec<serde_json::Value> {
         vec![
             json!({ "type": "smudge", "frame": 0 }),
@@ -1774,8 +1774,8 @@ mod tests {
         assert!(checked > 20);
     }
 
-    /// 追記の推論：`infer_appended(前半, infer(前半), 全体)` が `infer(全体)` と同じ（形・手間・指摘）。断る動作（筆の大きさ 0・
-    /// ないフレーム・手間の上限を越える筆）を後半に入れても同じ指摘。前半への追記でなければ None。
+    /// 追記の推論：`infer_appended(前半, infer(前半), 全体)` が `infer(全体)` と同じ（形・計算コスト・指摘）。拒否する動作（ブラシの大きさ 0・
+    /// ないフレーム・計算コストの上限を越えるブラシ）を後半に入れても同じ指摘。前半への追記でなければ None。
     #[test]
     fn infer_appended_equals_infer() {
         let op = dyn_op();
@@ -1860,7 +1860,7 @@ mod tests {
         assert!(compared > 40);
     }
 
-    /// 差分の適用は全体を当て直したものと同じ。先頭が違えば None。
+    /// 差分の適用は全体を再適用したものと同じ。先頭が違えば None。
     #[test]
     fn appended_actions_match_a_full_replay() {
         for ex in Actions::examples() {

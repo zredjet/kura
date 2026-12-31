@@ -1,4 +1,4 @@
-//! M24 段 1（E81）：共有ホモグラフィ・線形光畳み込み核（`imaging/warp.rs`）・自由変形 `image.transform` v1・
+//! M24 段 1（E81）：共有ホモグラフィ・線形光畳み込みカーネル（`imaging/warp.rs`）・自由変形 `image.transform` v1・
 //! 遠近の補正 `image.perspective` v1 の受け入れテスト。
 //!
 //! docs/editing.md §17 E81・§24.1・§24.2・ADR-268 の不変条件を検証する：
@@ -1323,7 +1323,7 @@ fn bench_m24_stage1_24mp_level2_nfr11() {
 
         let mut samples = Vec::new();
         for iter in 1..=18usize {
-            // 毎回わずかに引数を変えてドラッグ操作を模擬（継ぎ目キャッシュは当たり、変形ノード本体のみ再描画）
+            // 毎回わずかに引数を変えてドラッグ操作を模擬（継ぎ目キャッシュはヒット、変形ノード本体のみ再描画）
             let delta = (iter as f64) * 0.001;
             let params = match *op {
                 "image.transform" => json!({
@@ -1365,9 +1365,9 @@ fn bench_m24_stage1_24mp_level2_nfr11() {
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             assert_eq!(
                 res.stats.misses, 1,
-                "{label}: 継ぎ目が当たり変形ノード 1 個のみ再描画"
+                "{label}: 継ぎ目がヒット変形ノード 1 個のみ再描画"
             );
-            assert_eq!(res.stats.hits, 1, "{label}: 継ぎ目がキャッシュ当たり");
+            assert_eq!(res.stats.hits, 1, "{label}: 継ぎ目がキャッシュヒット");
             if iter > 3 {
                 samples.push(ms);
             }

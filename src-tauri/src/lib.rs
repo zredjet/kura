@@ -42,7 +42,7 @@ pub(crate) fn since_start_ms() -> u64 {
 /// 型生成を通さずに登録するコマンド（生バイトを返すもの）。
 const RAW_COMMANDS: [&str; 1] = ["items_query_ids"];
 
-/// 型生成を通さないコマンドの受け口。
+/// 型生成を通さないコマンドのハンドラー。
 fn raw_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![commands::items::items_query_ids]
 }
@@ -305,9 +305,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .constant("QUERY_KIND_WORDS", dto::query_kind_words())
         .typ::<dto::QuerySymbolDto>()
         .constant("QUERY_SYMBOLS", dto::query_symbols())
-        // 解析の失敗の理由（`AssetFactsDto.errorCode`）。フロントの describe.test.ts が理由ごとの文言と照らす
+        // 解析の失敗の理由（`AssetFactsDto.errorCode`）。フロントの describe.test.ts が理由ごとの文言と照合する
         .constant("ANALYSIS_ERROR_CODES", dto::analysis_error_codes())
-        // 編集の操作のカタログ（今の版の操作の ID・版・入力・引数の記述と表示の条件。エディタの「操作を追加」と引数パネルは
+        // 編集の操作のカタログ（今のバージョンの操作の ID・バージョン・入力・引数の記述と表示の条件。エディタの「操作を追加」と引数パネルは
         // これを読む。docs/editing.md §7.2・§7.3）
         .typ::<kura_engine::op::OpDescriptor>()
         .constant("EDIT_OPS", commands::edit::edit_ops())
@@ -436,7 +436,7 @@ pub fn run() -> ExitCode {
             }
         })
         .register_asynchronous_uri_scheme_protocol("kura", move |ctx, request, responder| {
-            // ラベル・Origin・メソッドの判定は、ファイルに触る前（スレッドを起こす前）に行う
+            // ラベル・Origin・メソッドの判定は、ファイルに触る前（スレッドを起動する前）に行う
             let head = match protocol::gate(ctx.webview_label(), &request, &origin) {
                 protocol::Gate::Done(response) => {
                     responder.respond(response);
@@ -462,7 +462,7 @@ pub fn run() -> ExitCode {
             }
             // フルスクリーンを抜けたあとも、キー（シアターの esc など）が WebView に届くように（ADR-128）
             kura_mac::keep_webview_focus_on_fullscreen();
-            // main の窓は tauri.conf.json では作らず（create: false）、移動の制限とテーマ設定を付けてここで作る（§11）。
+            // main のウインドウは tauri.conf.json では作らず（create: false）、移動の制限とテーマ設定を付けてここで作る（§11）。
             // 状態を manage したあとなので、ページの最初の invoke から AppState がある
             navigation::create_main_window(app, main_origin, initial_theme)?;
             tracing::info!(version = env!("CARGO_PKG_VERSION"), "Kura を起動しました");
@@ -534,7 +534,7 @@ mod tests {
         assert_eq!(fail_entries, vec!["blocked"]);
     }
 
-    /// 型定義に、引数の記述の印（`origin`・`binds`）と新しい引数の種類（余白・キャンバスの長さ）が出る（M14 段 1）。
+    /// 型定義に、引数の記述のフラグ（`origin`・`binds`）と新しい引数の種類（余白・キャンバスの長さ）が出る（M14 段 1）。
     /// `EDIT_OPS` の各引数にも同じ項目が入る。
     #[test]
     fn bindings_describe_param_origin_and_binds() {

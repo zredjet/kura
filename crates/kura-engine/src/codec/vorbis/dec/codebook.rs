@@ -2,7 +2,7 @@
 //!
 //! | 関数 | C |
 //! |---|---|
-//! | [`staticbook_unpack`] | codebook.c:277–399 `vorbis_staticbook_unpack`（表の量を確かめて確保する。下の「表の量」） |
+//! | [`staticbook_unpack`] | codebook.c:277–399 `vorbis_staticbook_unpack`（表の量を確認して確保する。下の「表の量」） |
 //! | [`maptype1_quantvals`] | sharedbook.c:174–211 `_book_maptype1_quantvals` |
 //! | [`book_unquantize`] | sharedbook.c:216–279 `_book_unquantize`（復号の init の、`sparsemap` のある形だけ） |
 //! | [`DecodeBook::init`] | sharedbook.c:333–458 `vorbis_book_init_decode`・319–325 `bitreverse` |
@@ -20,27 +20,27 @@
 //! C と違うところ（どれも C が壊れた setup で止まる・範囲の外を読む形。正しいファイルでは同じ）：
 //! - `_book_maptype1_quantvals` は `dim == 0` で終わらない（`vals` を 1 ずつ増やし続ける）。移植は 0 を返す（`dim == 0` の
 //!   maptype 1 は `_book_unquantize` の中のループを回らないので、値は変わらない）。
-//! - 値のない（maptype 0）codebook で値を足す復号（`decodev*`）を頼まれると、C は NULL の `valuelist` を読む。移植は誤り
+//! - 値のない（maptype 0）codebook で値を足す復号（`decodev*`）を要求されると、C は NULL の `valuelist` を読む。移植はエラー
 //!   （`Err`）を返す。
 //! - 速さのため、復号の最初の表（`dec_firsttable`）の幅は C の `clamp(ilog(used) − 4, 5, 8)` と、最長の符号語の長さ
-//!   （[`FIRSTTABLE_MAX`] まで）の大きいほう。表は「直に当たる符号語」と「二分探索の範囲」を与えるだけで、その範囲はいつも
-//!   探索の答え（`codelist` のうち読んだビット以下の最後のもの）を含むので、どの幅でも読める番号・進むビット・パケットの
+//!   （[`FIRSTTABLE_MAX`] まで）の大きいほう。表は「直に該当する符号語」と「二分探索の範囲」を与えるだけで、その範囲はいつも
+//!   探索の結果（`codelist` のうち読んだビット以下の最後のもの）を含むので、どの幅でも読める番号・進むビット・パケットの
 //!   終わりの −1 は同じ（残りが表の幅より短いときは、どちらも範囲を狭めずに探す）。
-//! - 最初の表の「直に当たる符号語」の値は、C の `番号 + 1` でなく `長さ << 24 | 番号`（[`direct_entry`]）にして、長さの表を
-//!   引き直さない（同じ長さ。番号は 2^24 より小さく、長さは表の幅以下なので、C の探索の範囲の印 `0x80000000` とは重ならない）。
+//! - 最初の表の「直に該当する符号語」の値は、C の `番号 + 1` でなく `長さ << 24 | 番号`（[`direct_entry`]）にして、長さの表を
+//!   引き直さない（同じ長さ。番号は 2^24 より小さく、長さは表の幅以下なので、C の探索の範囲のフラグ `0x80000000` とは重ならない）。
 //! - パケットの終わりまで 8 バイト以上あるときは、8 バイトをまとめて読んだ語（[`OggpackReader::peek_word`]）から表を引く。
-//!   aoTuV の覗きの範囲の確かめはそのとき必ず通る（−1 にならない）ので、表の幅でも最長の符号語の長さでも、覗いた値は語の
+//!   aoTuV の覗きの範囲の確認はそのとき必ず通る（−1 にならない）ので、表の幅でも最長の符号語の長さでも、覗いた値は語の
 //!   下位のビットと同じ。それより終わりに近いときは C の形のまま（`decode_near_end`）。値を足す復号のループ
 //!   （`decodev_add`・`decodevv_add`）は、覗きの窓（[`Window`]。読んだビットを語に持ち、32 ビット以上あれば覗きは −1 に
-//!   ならない）から読み、窓に読み足せなくなったら読み手に戻して C の形で読む（[`Entries`]）。試験
-//!   `decode_reads_like_the_c_decoder` が、C の表と C の流れをそのまま組んだものと全冊で照らす。
+//!   ならない）から読み、窓に読み足せなくなったらリーダーに戻して C の形で読む（[`Entries`]）。試験
+//!   `decode_reads_like_the_c_decoder` が、C の表と C の流れをそのまま組んだものと全冊で照合する。
 //!
 //! # 表の量（kura の側で決めること）
 //!
 //! ordered の codebook は数十ビットで 2^24 − 1 項目まで宣言できる（C は長さの表 `entries` バイトをそのまま確保する）。
 //! 小さなファイルで大量に確保させないよう、確保の前に [`book_bytes`] の和を予算（`min(max_value_bytes, 256 MiB)`）で
-//! 確かめ、超えれば `Unsupported`（前の symphonia と同じく次の段へ）。同じ式を、値を持たずに setup を数える
-//! [`setup_table_bytes`] が使う（読み手が持つ量の見積もり `codec::held::ogg`）。量は setup の静的な表（開く間に持つ。形を
+//! 確認、超えれば `Unsupported`（前の symphonia と同じく次の段へ）。同じ式を、値を持たずに setup を数える
+//! [`setup_table_bytes`] が使う（リーダーが持つ量の見積もり `codec::held::ogg`）。量は setup の静的な表（開く間に持つ。形を
 //! 読む間も）と復号の表（値を作るときだけ。形を読む間は作らない）に分ける（[`TableBytes`]）。
 
 use vorbis_tables::StaticCodebook;
@@ -62,7 +62,7 @@ pub(crate) fn ov_ilog(mut v: u32) -> i32 {
 /// 復号の最初の表の幅の上限（ビット。表は 2^10 × 4 バイト）。
 const FIRSTTABLE_MAX: i32 = 10;
 
-/// 表の量が予算を超えたときの誤り。
+/// 表の量が予算を超えたときのエラー。
 pub(crate) fn too_big() -> EngineError {
     EngineError::Unsupported(format!("{}: codebook の表が大きすぎます", super::DEC_ID))
 }
@@ -72,12 +72,12 @@ pub(crate) fn too_big() -> EngineError {
 pub(crate) struct TableBytes {
     /// setup の静的な表（長さ・量子化の値）。setup を読んでから開き終えるまで持つ（形を読む間も）。
     pub setup: u64,
-    /// 復号の表と、それを作る間の一時の列。値を作るときだけ（流して読む間）。
+    /// 復号の表と、それを作る間の一時の列。値を作るときだけ（ストリーミングで読む間）。
     pub decode: u64,
 }
 
 impl TableBytes {
-    /// 全体（予算で確かめる量）。
+    /// 全体（予算で確認する量）。
     pub fn total(self) -> u64 {
         self.setup.saturating_add(self.decode)
     }
@@ -141,7 +141,7 @@ fn quantvals_of(maptype: i32, dim: i64, entries: i64) -> i32 {
     }
 }
 
-/// 0 で埋めた長さ `n` の列を、予算の内で確保する（確かめは呼び手。ここは確保の失敗だけを断る）。
+/// 0 で埋めた長さ `n` の列を、予算の内で確保する（確認は呼び出し側。ここは確保の失敗だけを拒否する）。
 fn zeroed<T: Copy + Default>(n: usize) -> Result<Vec<T>, EngineError> {
     let mut v = Vec::new();
     v.try_reserve_exact(n).map_err(|_| too_big())?;
@@ -150,7 +150,7 @@ fn zeroed<T: Copy + Default>(n: usize) -> Result<Vec<T>, EngineError> {
 }
 
 /// `vorbis_staticbook_unpack`（codebook.c:277–399）。読めなければ `Ok(None)`（C の NULL）。長さの表・量子化の値を
-/// 確保する前に、それまでの量と合わせて `room`（予算の残り）を超えないかを確かめる（超えれば `Err`：[`too_big`]）。
+/// 確保する前に、それまでの量と合わせて `room`（予算の残り）を超えないかを確認する（超えれば `Err`：[`too_big`]）。
 pub(crate) fn staticbook_unpack(
     opb: &mut OggpackReader<'_>,
     room: u64,
@@ -285,7 +285,7 @@ pub(crate) fn staticbook_unpack(
     Ok(Some(s))
 }
 
-/// 1 冊の [`book_bytes`] を、値を持たずに数える（[`staticbook_unpack`] と同じ読み方・同じ確かめ。ordered は長さの区切りごとに
+/// 1 冊の [`book_bytes`] を、値を持たずに数える（[`staticbook_unpack`] と同じ読み方・同じ確認。ordered は長さの区切りごとに
 /// 数え、項目ごとに回らない）。読めなければ None。
 fn scan_book(opb: &mut OggpackReader<'_>) -> Option<TableBytes> {
     if opb.read(24) != 0x564342 {
@@ -365,7 +365,7 @@ fn scan_book(opb: &mut OggpackReader<'_>) -> Option<TableBytes> {
 }
 
 /// setup ヘッダ（`packet` はパケットの全体）の codebook の表の量（[`book_bytes`] の和。予算では切らない）。値を持たずに
-/// 数える（`codec::held::ogg` の見積もり）。setup の印でない・codebook が読めなければ None。
+/// 数える（`codec::held::ogg` の見積もり）。setup のフラグでない・codebook が読めなければ None。
 pub(crate) fn setup_table_bytes(packet: &[u8]) -> Option<TableBytes> {
     let mut opb = OggpackReader::new(packet);
     if opb.read(8) != 5 {
@@ -476,18 +476,18 @@ pub(crate) fn book_unquantize(
     Ok(r)
 }
 
-/// 最初の表の「直に当たる符号語」の値（並べた番号 `index` と長さ `len`。モジュールの説明）。
+/// 最初の表の「直に該当する符号語」の値（並べた番号 `index` と長さ `len`。モジュールの説明）。
 fn direct_entry(index: usize, len: u8) -> u32 {
     (u32::from(len) << 24) | (index as u32 & 0x00ff_ffff)
 }
 
-/// 下位 `bits` ビット（0〜32）の印（`mask[bits]`）。
+/// 下位 `bits` ビット（0〜32）のフラグ（`mask[bits]`）。
 #[inline]
 fn low_mask(bits: i32) -> u64 {
     (1u64 << bits.clamp(0, 32)) - 1
 }
 
-/// 値のない codebook で値を読もうとしたときの誤り。
+/// 値のない codebook で値を読もうとしたときのエラー。
 #[cold]
 fn no_values() -> EngineError {
     EngineError::Decode {
@@ -496,8 +496,8 @@ fn no_values() -> EngineError {
     }
 }
 
-/// 復号のループの読み手：パケットの終わりから遠い間は窓（[`Window`]）から読み、近づいたら読み手に戻して C の形
-/// （[`DecodeBook::decode_packed_entry_number`]）で読む。落とすときに読み手を窓の位置に戻す。
+/// 復号のループのリーダー：パケットの終わりから遠い間は窓（[`Window`]）から読み、近づいたらリーダーに戻して C の形
+/// （[`DecodeBook::decode_packed_entry_number`]）で読む。落とすときにリーダーを窓の位置に戻す。
 struct Entries<'r, 'a> {
     b: &'r mut OggpackReader<'a>,
     win: Option<Window<'a>>,
@@ -552,7 +552,7 @@ pub(crate) struct DecodeBook {
 }
 
 impl DecodeBook {
-    /// `vorbis_book_init_decode`（sharedbook.c:333–458）。符号語の木が正しくなければ None（C の −1）。
+    /// `vorbis_book_init_decode`（sharedbook.c:333–458）。符号語のツリーが正しくなければ None（C の −1）。
     pub fn init(s: &StaticCodebook) -> Result<Option<Self>, EngineError> {
         Self::init_with(s, FIRSTTABLE_MAX)
     }
@@ -569,7 +569,7 @@ impl DecodeBook {
         if n == 0 {
             return Ok(Some(c));
         }
-        // perform sort（確保の失敗は `Limit`、木が正しくなければ None）
+        // perform sort（確保の失敗は `Limit`、ツリーが正しくなければ None）
         let mut codes = match make_words(&s.lengthlist, s.entries, n as i64) {
             Ok(codes) => codes,
             Err(e @ EngineError::Limit(_)) => return Err(e),
@@ -652,7 +652,7 @@ impl DecodeBook {
     }
 
     /// `decode_packed_entry_number`（codebook.c:452–505）。並べ替えた番号か −1。パケットの終わりまで 8 バイト以上あれば、
-    /// まとめて読んだ語で C と同じ流れをたどる（覗きは −1 にならない。モジュールの説明）。
+    /// まとめて読んだ語で C と同じストリームをたどる（覗きは −1 にならない。モジュールの説明）。
     #[inline]
     fn decode_packed_entry_number(&self, b: &mut OggpackReader<'_>) -> i64 {
         let Some(word) = b.peek_word() else {
@@ -764,7 +764,7 @@ impl DecodeBook {
     }
 
     /// `vorbis_book_decodevs_add`（codebook.c:531–548）。0 か −1（終わり）。C は `step` 個の番号を先に全部読み、どれかが
-    /// 読めなければ何も足さずに −1 を返す。移植は番号を持たずに、写した読み手で先に読めるかを確かめてから、もう一度読んで
+    /// 読めなければ何も足さずに −1 を返す。移植は番号を持たずに、コピーしたリーダーで先に読めるかを確認してから、もう一度読んで
     /// 足す（番号は同じ。`a` の各要素には 1 回ずつ足すので、足す順は値に効かない）。
     pub fn decodevs_add(
         &self,
@@ -991,7 +991,7 @@ mod tests {
         }
     }
 
-    /// 数えるだけの読み（`scan_book`）が、確保する読み（`staticbook_unpack`）と同じ所で断り、同じ量・同じ位置で終わる
+    /// 数えるだけの読み（`scan_book`）が、確保する読み（`staticbook_unpack`）と同じ位置で拒否し、同じ量・同じ位置で終わる
     /// （books.bin の全冊と、ChaCha8 で変え・切ったもの）。
     #[test]
     fn scan_agrees_with_unpack() {
@@ -1037,12 +1037,12 @@ mod tests {
                 }
             }
         }
-        // どちらの枝も十分に通る
+        // どちらのブランチも十分に通る
         assert!(some > 100 && none > 100, "{some} {none}");
     }
 
     /// ordered の codebook は数十ビットで 2^22 項目を宣言できる（長さ 22 が 2^22 個）。256 冊並べた setup（数 KB）でも、
-    /// 予算を超える分は確保の前に断る（`Unsupported`）。数えるだけの読みは全体の量を返す。
+    /// 予算を超える部分は確保の前に拒否する（`Unsupported`）。数えるだけの読みは全体の量を返す。
     #[test]
     fn huge_ordered_books_are_refused_before_allocating() {
         let entries = 1i64 << 22;
@@ -1075,11 +1075,11 @@ mod tests {
         }
         let err = super::super::info::unpack_books(2, &mut r, 256 << 20).unwrap_err();
         assert!(matches!(err, EngineError::Unsupported(_)), "{err:?}");
-        // 1 冊は約 104 MiB（長さ 4 MiB と使う項目ごとの 25 バイト）。3 冊目を足したところで断る
+        // 1 冊は約 104 MiB（長さ 4 MiB と使う項目ごとの 25 バイト）。3 冊目を足したところで拒否する
         assert!(2 * one < 256 << 20 && 3 * one > 256 << 20);
     }
 
-    /// 最初の表を広げても（[`FIRSTTABLE_MAX`]）、C と同じ幅の表と同じ番号を読み、同じだけ進み、同じ所で −1 になる
+    /// 最初の表を広げても（[`FIRSTTABLE_MAX`]）、C と同じ幅の表と同じ番号を読み、同じだけ進み、同じ位置で −1 になる
     /// （books.bin の全冊 × ChaCha8 の短いビット列。パケットの終わりの近くを多く通す）。
     #[test]
     fn wide_first_table_reads_like_the_c_width() {
@@ -1113,7 +1113,7 @@ mod tests {
         assert!(widened > 50, "{widened}");
     }
 
-    /// C の最初の表（sharedbook.c:401–455：C の幅 `clamp(ilog(used) − 4, 5, 8)`・直に当たる値は `番号 + 1`）。符号語の列と
+    /// C の最初の表（sharedbook.c:401–455：C の幅 `clamp(ilog(used) − 4, 5, 8)`・直に該当する値は `番号 + 1`）。符号語の列と
     /// 長さは [`DecodeBook::init`] が C と同じ形に作ったもの（`codelist`・`dec_codelengths`）を使う。
     fn c_firsttable(c: &DecodeBook) -> (Vec<u32>, i32) {
         let n = c.used_entries as usize;
@@ -1195,8 +1195,8 @@ mod tests {
         -1
     }
 
-    /// 復号（広げた表・表の値の形・8 バイトの覗きの速い道・窓）が、C の表と C の流れ（[`c_decode`]）と同じ番号を読み、同じだけ
-    /// 進み、同じ所で −1 になる（books.bin の全冊 × ChaCha8 のビット列。1〜48 バイトで、速い道とパケットの終わりの近くの
+    /// 復号（広げた表・表の値の形・8 バイトの覗きの速い経路・窓）が、C の表と C の流れ（[`c_decode`]）と同じ番号を読み、同じだけ
+    /// 進み、同じ位置で −1 になる（books.bin の全冊 × ChaCha8 のビット列。1〜48 バイトで、速い経路とパケットの終わりの近くの
     /// 両方を通す。1 つの項目だけの codebook も）。
     #[test]
     fn decode_reads_like_the_c_decoder() {
@@ -1205,7 +1205,7 @@ mod tests {
         let mut books: Vec<StaticCodebook> = (0..vorbis_tables::BOOKS.len())
             .map(|k| vorbis_tables::unpack(vorbis_tables::BookId(k as u16)).unwrap())
             .collect();
-        // 1 つの項目だけ（長さ 1。sharedbook.c が受け付ける唯一の足りない木）
+        // 1 つの項目だけ（長さ 1。sharedbook.c が受け付ける唯一の足りないツリー）
         books.push(StaticCodebook {
             dim: 1,
             entries: 4,
@@ -1225,7 +1225,7 @@ mod tests {
                 let len = 1 + (rng.next_u32() % 48) as usize;
                 let bytes: Vec<u8> = (0..len).map(|_| rng.next_u32() as u8).collect();
                 let (mut rc, mut rw) = (OggpackReader::new(&bytes), OggpackReader::new(&bytes));
-                // C の流れの番号と、各回のあとの位置
+                // C のストリームの番号と、各回のあとの位置
                 let mut seq = Vec::new();
                 loop {
                     if rw.peek_word().is_some() {
@@ -1309,7 +1309,7 @@ mod tests {
         0
     }
 
-    /// `decodevv_add`（2 チャンネルの速い道と一般の形・窓）が、C の流れと同じ値を同じ順に足し、同じ所まで読む（books.bin の
+    /// `decodevv_add`（2 チャンネルの速い経路と一般の形・窓）が、C の流れと同じ値を同じ順に足し、同じ位置まで読む（books.bin の
     /// 値のある冊 × ChaCha8：チャンネル 1〜4、奇数を含む offset、dim の倍数でない n、短いビット列でパケットの終わりも通す）。
     #[test]
     fn decodevv_add_matches_the_c_loop() {
@@ -1395,7 +1395,7 @@ mod tests {
             let id = vorbis_tables::BookId(k as u16);
             let s = vorbis_tables::unpack(id).unwrap();
             // C の vorbis_staticbook_pack が詰めたバイト列（books.bin）。setup の中では後ろに続きがあるので、残りのバイト数の
-            // 確かめ（codebook.c:299・374）が 1 冊だけで切れないよう、後ろに詰め物を足す
+            // 確認（codebook.c:299・374）が 1 冊だけで切れないよう、後ろに詰め物を足す
             let (bytes, _) = vorbis_tables::packed(id).unwrap();
             let mut bytes = bytes.to_vec();
             bytes.extend_from_slice(&[0u8; 8]);

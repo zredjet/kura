@@ -2,12 +2,12 @@
 //!
 //! - view_equals_render_on_random_edit_sequences：ランダムな文書・編集の列（表示する範囲もときどき動かす）で、表示の経路
 //!   （`Engine::render_view`）の値の有効なタイルが `render` の同じタイルとビット単位で同じ。報告する変わったタイルは、前後を
-//!   全体で描いた差（中身の変わったタイル）を含む。
-//! - view_redraws_only_changed_tiles_after_strokes：筆のあとに最近傍・canvas・convert が続く鎖と、上流に塗りつぶしがある鎖で、
-//!   セッションの手（筆・塗りつぶし・取り消し・やり直し・引数・有効の切り替え）ごとに同じことを確かめる。筆では描画のノードが
+//!   全体で描いた差（内容の変わったタイル）を含む。
+//! - view_redraws_only_changed_tiles_after_strokes：ブラシのあとに最近傍・canvas・convert が続くチェーンと、上流に塗りつぶしがあるチェーンで、
+//!   セッションの編集操作（ブラシ・塗りつぶし・取り消し・やり直し・引数・有効の切り替え）ごとに同じことを確認する。ブラシでは描画のノードが
 //!   差分の適用で描かれ、後ろの範囲を持つノードは変わったタイルだけを描く。1・3・16 スレッドで同じ値・同じ報告。
-//! - view_at_levels_equals_the_level_render：プレビューの段の計画（段 1・2）でも、値が段の計画の全体の描画と同じで、報告が
-//!   差を含む。筆では描画のノードが差分の適用で描かれ、継ぎ目の縮小と後ろのノードは要るタイルだけを描く。段を替えると全体。
+//! - view_at_levels_equals_the_level_render：プレビューのレベルの計画（段 1・2）でも、値がレベルの計画の全体の描画と同じで、報告が
+//!   差を含む。ブラシでは描画のノードが差分の適用で描かれ、継ぎ目の縮小と後ろのノードは要るタイルだけを描く。レベルを替えると全体。
 //! - view_follows_a_moving_viewport：表示する範囲を動かすと、新しく見えたタイルだけを描いて報告する。
 //! - view_keeps_only_the_input_stamps：前回の表示は入力の値を保たず（指紋と元だけ）、入力を差し替えて手放せば残らない。
 
@@ -62,14 +62,14 @@ fn compile(engine: &Engine, g: &Graph, input: &Value) -> Option<Plan> {
     (plan.cost() <= 1 << 22).then_some(plan)
 }
 
-/// 手間の上限なしの計画（決まった文書）。
+/// 計算コストの上限なしの計画（決まった文書）。
 fn compile_any(engine: &Engine, g: &Graph, input: &Value) -> Plan {
     engine
         .compile(g, &BTreeMap::from([(InputId(0), input.shape())]))
         .unwrap()
 }
 
-/// 短い筆（2 点・30px。i ごとに位置を変え、左上の [20, 230) に収める：1 枚の画像の 1 タイルに入る）。
+/// 短いブラシ（2 点・30px。i ごとに位置を変え、左上の [20, 230) に収める：1 枚の画像の 1 タイルに入る）。
 fn short_stroke(i: u64, size: u8) -> serde_json::Value {
     let x = 20 + (i * 37 % 180) as i64;
     let y = 20 + (i * 61 % 180) as i64;
@@ -166,7 +166,7 @@ fn assert_reported(prev: &Value, next: &Value, view: &ViewRender, area: &Area, w
                         if shown && a.tile(tx, ty) != b.tile(tx, ty) {
                             assert!(
                                 map.get(f).is_some_and(|t| t.contains(tx, ty)),
-                                "{what}: 中身の変わったタイル（フレーム {f}・{tx},{ty}）を報告していない"
+                                "{what}: 内容の変わったタイル（フレーム {f}・{tx},{ty}）を報告していない"
                             );
                         }
                     }
@@ -189,8 +189,8 @@ fn whole() -> ViewRequest {
     ViewRequest::whole(OutputId(0), None)
 }
 
-/// ランダムな文書（画像・パレット・フレームの列・トリムしたフレームの列・シート・音声）とランダムな手の列（1 手、構造の手、
-/// 2〜3 手をまとめたもの、入力の値だけの変更）で、表示の経路の値が `render` と同じタイルを持ち、報告が差を含む。表示する範囲は
+/// ランダムな文書（画像・パレット・フレームの列・トリムしたフレームの列・シート・音声）とランダムな編集操作の列（1 操作、構造の編集操作、
+/// 2〜3 操作をまとめたもの、入力の値だけの変更）で、表示の経路の値が `render` と同じタイルを持ち、報告が差を含む。表示する範囲は
 /// ときどきランダムな矩形にする。キャッシュの上限は 0・1 MiB・1 GiB。継ぎはぎと差分の適用が実際に効いていることも数える。
 #[test]
 fn view_equals_render_on_random_edit_sequences() {
@@ -205,7 +205,7 @@ fn view_equals_render_on_random_edit_sequences() {
 }
 
 /// 表示の経路のランダムな列を、段 10 の検証で報告の抜け（前回は無効だったタイルを、古い実体を共有しているので報告しない。
-/// 段 10 の検証の D3）を見つけた種でも回す（数の断言はしない。種ごとにスレッドを分けて回す）。
+/// 段 10 の検証の D3）を見つけたシードでも回す（数の断言はしない。シードごとにスレッドを分けて回す）。
 #[test]
 fn view_equals_render_on_found_seeds() {
     // テストの時間を縮めるためだけのスレッド（描画の値には効かない）
@@ -235,11 +235,11 @@ struct ViewCounts {
     appended: u64,
     /// 由来が Partial の表示。
     partial: u64,
-    /// 手の種類ごとの数。
+    /// 編集操作の種類ごとの数。
     kinds: BTreeMap<&'static str, u64>,
 }
 
-/// `view_equals_render_on_random_edit_sequences` の本体：種 `seed` で `cases` 個の文書を作り、手ごとに照らす。
+/// `view_equals_render_on_random_edit_sequences` の本体：シード `seed` で `cases` 個の文書を作り、編集操作ごとに照合する。
 fn view_cases(engine: &Engine, seed: u64, cases: usize) -> ViewCounts {
     let mut r = determinism::rng(seed);
     let mut c = ViewCounts::default();
@@ -268,7 +268,7 @@ fn view_cases(engine: &Engine, seed: u64, cases: usize) -> ViewCounts {
         );
         let mut prev: View = first.view;
         for _ in 0..5 {
-            // 1 手・2〜3 手をまとめた手（前回の表示を飛ばす）・入力の値だけの変更
+            // 1 操作・2〜3 操作をまとめた編集操作（前回の表示をスキップする）・入力の値だけの変更
             let Some((next, kind, next_input)) =
                 random_step_or_input(engine, &mut r, &g, &make, &input)
             else {
@@ -296,7 +296,7 @@ fn view_cases(engine: &Engine, seed: u64, cases: usize) -> ViewCounts {
                 .render_view(&next_plan, &fin, &mut cache, &req, Some(&prev), &NoMonitor)
                 .unwrap();
             let what = format!(
-                "種 {seed}・{case} {kind}\n前 {}\n後 {}",
+                "シード {seed}・{case} {kind}\n前 {}\n後 {}",
                 json_of(&g),
                 json_of(&next)
             );
@@ -332,7 +332,7 @@ fn view_cases(engine: &Engine, seed: u64, cases: usize) -> ViewCounts {
 
 /// パレットの変化（段 10 の検証の D2）：Indexed8 の上流でパレットだけが変わり（palette.replace の引数・外す・入れる、
 /// Indexed8 への convert の引数）、後ろに canvas（広げる）・反転・最近傍の拡大が続く文書でも、表示の経路が描け（前回の表示の
-/// パレットが違っても誤りにならない）、値が `render` と同じで、報告が全体。キャッシュの上限は 0 と 1 GiB。
+/// パレットが違ってもエラーにならない）、値が `render` と同じで、報告が全体。キャッシュの上限は 0 と 1 GiB。
 #[test]
 fn view_handles_palette_changes_upstream() {
     let engine = engine();
@@ -373,7 +373,7 @@ fn view_handles_palette_changes_upstream() {
     }
 }
 
-/// 表示の値から配信に要るものを取る口（段 10 の検証の X4）：継ぎはぎ・範囲だけの表示（`exact()` が None）でも、形式・
+/// 表示の値から配信に要るものを取る API（段 10 の検証の X4）：継ぎはぎ・範囲だけの表示（`exact()` が None）でも、形式・
 /// パレット・メタデータ（格子・ピボット・スライス）・フレームの表示時間と繰り返し・音声のメタデータ（ループ点）を取れ、
 /// `render` の値と同じ。
 #[test]
@@ -400,7 +400,7 @@ fn view_values_expose_what_delivery_needs() {
             },
         ]),
     };
-    // Indexed8 の描画 → パレットの差し替え → ピボット → 格子 → 反転（筆を足すと継ぎはぎ。ピボットを変えるとメタデータだけ）
+    // Indexed8 の描画 → パレットの差し替え → ピボット → 格子 → 反転（ブラシを足すと継ぎはぎ。ピボットを変えるとメタデータだけ）
     let indexed = InputGen::Noise {
         w: 600,
         h: 300,
@@ -570,14 +570,14 @@ fn view_values_expose_what_delivery_needs() {
     );
 }
 
-/// 筆の文書の鎖 1 つ（入力・文書・筆を足すノード・その後ろに範囲を持つノードが続くか）。
+/// ブラシの文書のチェーン 1 つ（入力・文書・ブラシを足すノード・その後ろに範囲を持つノードが続くか）。
 struct Chain {
     name: &'static str,
     graph: Graph,
     input: Value,
-    /// 筆を足すノード（編集中のノード）。
+    /// ブラシを足すノード（編集中のノード）。
     focus: NodeId,
-    /// 後ろの範囲を持つノード（引数の変更と有効の切り替えを当てる。値はその引数の 2 つ目）。
+    /// 後ろの範囲を持つノード（引数の変更と有効の切り替えを適用する。値はその引数の 2 つ目）。
     tail: Option<(NodeId, &'static str, serde_json::Value)>,
     /// 塗りつぶしを足す上流の描画のノード（なければ None）。
     upstream: Option<NodeId>,
@@ -596,7 +596,7 @@ fn chains() -> Vec<Chain> {
     .unwrap();
     let flat = flat_canvas(SIDE).unwrap();
     let mut out = Vec::new();
-    // 筆 → 最近傍 ×4（300² → 1200²。25 タイル）
+    // ブラシ → 最近傍 ×4（300² → 1200²。25 タイル）
     let mut g = Graph::new_single();
     let paint = g
         .push_linear("paint.actions", 1, json!({ "actions": [] }), 0)
@@ -610,14 +610,14 @@ fn chains() -> Vec<Chain> {
         )
         .unwrap();
     out.push(Chain {
-        name: "筆 → 最近傍 ×4",
+        name: "ブラシ → 最近傍 ×4",
         graph: g,
         input: flat.clone(),
         focus: paint,
         tail: Some((tail, "width", json!({ "scale": { "num": 3, "den": 1 } }))),
         upstream: None,
     });
-    // 筆 → canvas（四方に 200 広げて色で埋める）→ 最近傍 ×2
+    // ブラシ → canvas（四方に 200 広げて色で埋める）→ 最近傍 ×2
     let mut g = Graph::new_single();
     let paint = g
         .push_linear("paint.actions", 1, json!({ "actions": [] }), 0)
@@ -638,14 +638,14 @@ fn chains() -> Vec<Chain> {
     )
     .unwrap();
     out.push(Chain {
-        name: "筆 → canvas → 最近傍 ×2",
+        name: "ブラシ → canvas → 最近傍 ×2",
         graph: g,
         input: noise.clone(),
         focus: paint,
         tail: Some((canvas, "fill", json!([200, 100, 50, 255]))),
         upstream: None,
     });
-    // 筆 → convert（RGB8。下地の色）
+    // ブラシ → convert（RGB8。下地の色）
     let mut g = Graph::new_single();
     let paint = g
         .push_linear("paint.actions", 1, json!({ "actions": [] }), 0)
@@ -659,14 +659,14 @@ fn chains() -> Vec<Chain> {
         )
         .unwrap();
     out.push(Chain {
-        name: "筆 → convert",
+        name: "ブラシ → convert",
         graph: g,
         input: noise.clone(),
         focus: paint,
         tail: Some((convert, "matte", json!([0, 0, 0]))),
         upstream: None,
     });
-    // 上流に塗りつぶしがある鎖：描画（塗りつぶし）→ 描画（筆）→ 最近傍 ×2 → canvas
+    // 上流に塗りつぶしがあるチェーン：描画（塗りつぶし）→ 描画（ブラシ）→ 最近傍 ×2 → canvas
     let mut g = Graph::new_single();
     let fill = g
         .push_linear(
@@ -695,7 +695,7 @@ fn chains() -> Vec<Chain> {
         )
         .unwrap();
     out.push(Chain {
-        name: "塗りつぶし → 筆 → 最近傍 ×2 → canvas",
+        name: "塗りつぶし → ブラシ → 最近傍 ×2 → canvas",
         graph: g,
         input: noise.clone(),
         focus: paint,
@@ -741,7 +741,7 @@ fn append(node: NodeId, item: serde_json::Value) -> Step {
     )
 }
 
-/// 手の種類（数え方を変えるため）。
+/// 編集操作の種類（数え方を変えるため）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Stroke,
@@ -754,14 +754,14 @@ fn steps_of(c: &Chain) -> Vec<(Step, Kind, &'static str)> {
         steps.push((
             append(c.focus, short_stroke(100 + i as u64, size)),
             Kind::Stroke,
-            "筆",
+            "ブラシ",
         ));
     }
-    // 長い筆（500 点の歩き。タイルをまたぐ）
+    // 長いブラシ（500 点の歩き。タイルをまたぐ）
     steps.push((
         append(c.focus, stroke_item(150, 8, SIDE).unwrap()),
         Kind::Other,
-        "長い筆",
+        "長いブラシ",
     ));
     steps.push((
         append(c.focus, fill_item(9, 0, false).unwrap()),
@@ -771,7 +771,7 @@ fn steps_of(c: &Chain) -> Vec<(Step, Kind, &'static str)> {
     steps.push((
         append(c.focus, short_stroke(200, 8)),
         Kind::Stroke,
-        "塗りつぶしのあとの筆",
+        "塗りつぶしのあとのブラシ",
     ));
     steps.push((Step::Undo, Kind::Other, "取り消し"));
     steps.push((Step::Undo, Kind::Other, "取り消し"));
@@ -785,7 +785,7 @@ fn steps_of(c: &Chain) -> Vec<(Step, Kind, &'static str)> {
         steps.push((
             append(c.focus, short_stroke(300, 8)),
             Kind::Stroke,
-            "上流を変えたあとの筆",
+            "上流を変えたあとのブラシ",
         ));
     }
     if let Some((tail, key, value)) = &c.tail {
@@ -815,7 +815,7 @@ fn steps_of(c: &Chain) -> Vec<(Step, Kind, &'static str)> {
         steps.push((
             append(c.focus, short_stroke(400, 8)),
             Kind::Stroke,
-            "外したあとの筆",
+            "外したあとのブラシ",
         ));
         steps.push((
             Step::Commit(
@@ -831,18 +831,18 @@ fn steps_of(c: &Chain) -> Vec<(Step, Kind, &'static str)> {
         steps.push((
             append(c.focus, short_stroke(500, 32)),
             Kind::Stroke,
-            "入れたあとの筆",
+            "入れたあとのブラシ",
         ));
         steps.push((Step::Undo, Kind::Other, "取り消し"));
     }
     steps
 }
 
-/// 2 つまとめて当てる手（`steps_of` のあと。間の表示を飛ばす）：筆を 2 本、上流の塗りつぶしと筆、後ろを外す・入れると筆、
+/// 2 つまとめて適用する編集操作（`steps_of` のあと。間の表示をスキップする）：ブラシを 2 本、上流の塗りつぶしとブラシ、後ろを外す・入れるとブラシ、
 /// 取り消しを 2 つ。
 fn pairs_of(c: &Chain) -> Vec<(&'static str, [Step; 2])> {
     let mut out = vec![(
-        "筆を 2 本",
+        "ブラシを 2 本",
         [
             append(c.focus, short_stroke(600, 8)),
             append(c.focus, short_stroke(601, 32)),
@@ -850,7 +850,7 @@ fn pairs_of(c: &Chain) -> Vec<(&'static str, [Step; 2])> {
     )];
     if let Some(up) = c.upstream {
         out.push((
-            "上流の塗りつぶしと筆",
+            "上流の塗りつぶしとブラシ",
             [
                 append(up, fill_item(7, 0, false).unwrap()),
                 append(c.focus, short_stroke(602, 8)),
@@ -868,11 +868,11 @@ fn pairs_of(c: &Chain) -> Vec<(&'static str, [Step; 2])> {
             )
         };
         out.push((
-            "後ろを外すと筆",
+            "後ろを外すとブラシ",
             [enabled(false), append(c.focus, short_stroke(603, 8))],
         ));
         out.push((
-            "後ろを入れると筆",
+            "後ろを入れるとブラシ",
             [enabled(true), append(c.focus, short_stroke(604, 1))],
         ));
     }
@@ -880,8 +880,8 @@ fn pairs_of(c: &Chain) -> Vec<(&'static str, [Step; 2])> {
     out
 }
 
-/// 筆のあとに範囲を持つ操作が続く鎖・上流に塗りつぶしがある鎖で、セッションの手ごとに表示の値が一括の経路（別のエンジン・
-/// キャッシュなし）と同じタイルを持ち、報告が差を含む。筆は描画のノードが差分の適用で描かれ、後ろが範囲を持つなら継ぎはぎ
+/// ブラシのあとに範囲を持つ操作が続くチェーン・上流に塗りつぶしがあるチェーンで、セッションの編集操作ごとに表示の値が一括の経路（別のエンジン・
+/// キャッシュなし）と同じタイルを持ち、報告が差を含む。ブラシは描画のノードが差分の適用で描かれ、後ろが範囲を持つなら継ぎはぎ
 /// （描き直したタイルは一部）。1・3・16 スレッドで報告も同じ。
 #[test]
 fn view_redraws_only_changed_tiles_after_strokes() {
@@ -926,7 +926,7 @@ fn view_redraws_only_changed_tiles_after_strokes() {
                 if kind == Kind::Stroke {
                     strokes += 1;
                     assert_eq!(view.stats.appended, 1, "{what}: 差分の適用で描いていない");
-                    // 筆 1 本で変わるのは数枚（全体を作り直していない）
+                    // ストローク 1 本で変わるのは数枚（全体を作り直していない）
                     let total: u32 = frames_of(&next)
                         .iter()
                         .map(|(_, px, _)| px.tiles_x() * px.tiles_y())
@@ -941,7 +941,7 @@ fn view_redraws_only_changed_tiles_after_strokes() {
                 report.push(view.changed.clone());
                 want = next;
             }
-            // 手を 2 つ当ててから描く（前回の表示を飛ばす。1 回の推論で 1〜2 つのノードが変わる）
+            // 編集操作を 2 つ適用してから描く（前回の表示をスキップする。1 回の推論で 1〜2 つのノードが変わる）
             for (label, pair) in pairs_of(&c) {
                 let what = format!("{}（{threads} スレッド）{label}", c.name);
                 for step in pair {
@@ -960,11 +960,11 @@ fn view_redraws_only_changed_tiles_after_strokes() {
                 report.push(view.changed.clone());
                 want = next;
             }
-            // 後ろに範囲を持つノードがある鎖は、筆のたびに継ぎはぎする（外した間は描画が出力）
+            // 後ろに範囲を持つノードがあるチェーンは、ブラシのたびに継ぎはぎする（外した間は描画が出力）
             let expect = strokes - usize::from(c.tail.is_some());
             assert!(
                 patched_strokes >= expect,
-                "{}: 継ぎはぎした筆 {patched_strokes} / {strokes}",
+                "{}: 継ぎはぎしたブラシ {patched_strokes} / {strokes}",
                 c.name
             );
             reports.push(report);
@@ -981,9 +981,9 @@ fn engine_for_bulk() -> Engine {
     Engine::new().unwrap()
 }
 
-/// プレビューの段の計画（段 1・2）でも、表示の経路の値が段の計画の全体の描画（別のエンジン・キャッシュなし）と同じで、
-/// 報告が差を含む。筆では描画のノードが差分の適用で描かれ、継ぎ目の縮小と後ろのノードは要るタイルだけを描いて継ぎはぎする。
-/// 段を替えると全体。
+/// プレビューのレベルの計画（段 1・2）でも、表示の経路の値がレベルの計画の全体の描画（別のエンジン・キャッシュなし）と同じで、
+/// 報告が差を含む。ブラシでは描画のノードが差分の適用で描かれ、継ぎ目の縮小と後ろのノードは要るタイルだけを描いて継ぎはぎする。
+/// レベルを替えると全体。
 #[test]
 fn view_at_levels_equals_the_level_render() {
     let photo = InputGen::Photo {
@@ -993,7 +993,7 @@ fn view_at_levels_equals_the_level_render() {
     }
     .generate()
     .unwrap();
-    // 写真の鎖（切り抜き → Lanczos3 50% → グレー）の切り抜きを動かす
+    // 写真のチェーン（切り抜き → Lanczos3 50% → グレー）の切り抜きを動かす
     let mut g = Graph::new_single();
     let crop = g
         .push_linear(
@@ -1024,7 +1024,7 @@ fn view_at_levels_equals_the_level_render() {
             value: json!({ "x": i * 3, "y": i, "w": 860 - i * 5, "h": 600 }),
         })
     };
-    // (手, 段, 短い筆か)
+    // (手, レベル, 短いブラシか)
     let photo_steps: Vec<(Step, u8, bool)> = vec![
         (rect(1), 2, false),
         (rect(2), 2, false),
@@ -1120,7 +1120,7 @@ fn view_at_levels_equals_the_level_render() {
                 assert_eq!(
                     view.changed,
                     OutputChange::All,
-                    "{what}: 段を替えたのに全体でない"
+                    "{what}: レベルを替えたのに全体でない"
                 );
             } else {
                 assert_reported(&want, &next, view, &Area::All, &what);
@@ -1135,7 +1135,7 @@ fn view_at_levels_equals_the_level_render() {
     }
 }
 
-/// 表示する範囲を動かすと、新しく見えたタイルだけを描いて報告する。筆は範囲の中の変わったタイルだけを描き直す。
+/// 表示する範囲を動かすと、新しく見えたタイルだけを描いて報告する。ブラシは範囲の中の変わったタイルだけを描き直す。
 #[test]
 fn view_follows_a_moving_viewport() {
     let engine = engine();
@@ -1186,7 +1186,7 @@ fn view_follows_a_moving_viewport() {
     assert_eq!(moved.area.reused_tiles, 4, "{:?}", moved.area);
     assert_eq!(reported(&moved.changed), Some(5), "{:?}", moved.changed);
     assert!(!moved.meta_changed);
-    // 筆を足す：範囲の中の差を報告する
+    // ブラシを足す：範囲の中の差を報告する
     let mut prev = moved.view;
     let mut r = determinism::rng(64);
     for i in 0..4 {
@@ -1199,7 +1199,7 @@ fn view_follows_a_moving_viewport() {
             .render_view(&next, &fin, &mut cache, &req, Some(&prev), &NoMonitor)
             .unwrap();
         check_region(got.view.value(), &next_want, &req.area).unwrap();
-        assert_reported(&want, &next_want, &got, &req.area, &format!("筆 {i}"));
+        assert_reported(&want, &next_want, &got, &req.area, &format!("ブラシ {i}"));
         assert_eq!(got.stats.appended, 1);
         (want, prev) = (next_want, got.view);
     }

@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from './Icon';
 
-/** 修復ブラシ（画像エディタの道具：M23 修復・スタンプ組）。 */
+/** 修復ブラシ（画像エディタのツール：M23 修復・スタンプグループ）。 */
 export function HealBrushIcon(props: IconProps) {
   return (
     <Icon {...props}>

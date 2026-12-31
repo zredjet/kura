@@ -1,30 +1,30 @@
-//! プレビューの段（docs/editing.md §12。段 10。E32）：[`choose_level`]・[`downscale`]・[`Engine::plan_level`]。
+//! プレビューのレベル（docs/editing.md §12。段 10。E32）：[`choose_level`]・[`downscale`]・[`Engine::plan_level`]。
 //!
 //! - 段 k（0〜[`MAX_LEVEL`]）の値は、等倍の大きさを各軸 ⌈n/2^k⌉（[`level_size`]）にした近似。縮め方は `imaging::resample` の
-//!   box（線形光・乗算済み。形式は `smooth_format`）で、等倍から段ごとに直接作る（[`downscale`]）。縮める処理は
-//!   `Reach::Resample` なので、等倍の値の変わったタイルから、縮め直す段のタイルが求まる（[`rescale_tiles`]・[`downscale_changed`]）。
-//! - 段の計画（[`Engine::plan_level`]）：複数入力・0 入力・分岐・合流・ダイヤモンドを含む任意の画像 DAG を 2 パスで計画する
+//!   box（線形光・乗算済み。形式は `smooth_format`）で、等倍からレベルごとに直接作る（[`downscale`]）。縮める処理は
+//!   `Reach::Resample` なので、等倍の値の変わったタイルから、縮め直すレベルのタイルが求まる（[`rescale_tiles`]・[`downscale_changed`]）。
+//! - レベルの計画（[`Engine::plan_level`]）：複数入力・0 入力・分岐・合流・ダイヤモンドを含む任意の画像 DAG を 2 パスで計画する
 //!   （M20 段 3。docs/editing.md §20.3）：
 //!   1. **パス 1（`full_set` の決定）**：到達可能なノードから、`Preview::FullOnly`・解析を申告する `Preview::ScaledFullAnalysis` の
-//!      解析入力ポート（`need_ports`）・等倍で保持すべき `Indexed8`／非画像出力ノードとその全祖先を `full_set`（段 0）に入れる。
+//!      解析入力ポート（`need_ports`）・等倍で保持すべき `Indexed8`／非画像出力ノードとその全祖先を `full_set`（レベル 0）に入れる。
 //!   2. **パス 2（共有継ぎ目挿入と段 k 構築）**：`full_set` のノードは等倍のまま共有し、`full_set`（および文書の入力）から段 k
 //!      領域へ渡る境界ポートごとに共有の `Downscale` 継ぎ目ノード（[`SEAM_NODE`] から降順で予約帯 `MAX_USER_NODE_ID` 超過に割り当て）を
-//!      高々 1 つだけ挿入して後ろを段の形で推論し直す。`ScaledFullAnalysis` の `need_ports` は元の等倍ポートをそのまま指す。
-//! - 段 0 に落とす（[`LevelFallback`]）：量子化しない 1 枚の画像出力 1 つでない（複数出力・量子化・フレームの列・音声）、
-//!   最終出力または段 k 領域の出力が `Indexed8`（ただし `full_set` 境界にある `Indexed8` スタンプ枝は `Downscale` で `Rgba8` に
-//!   展開して合成に参加させる）、後ろのノードが段の値で解析を申告した（`Scaled` の申告、または `ScaledFullAnalysis` の非等倍ポート
-//!   参照）、段の形で推論が通らない（`Skip` 以外）。大きさが中身で決まる値（trim の出力）は、上限の大きさで推論して段にする。
-//! - 継ぎ目の値（段の入力）は派生の指紋（[`level_fingerprint`]：`Fingerprint::derive("level", 継ぎ目の指紋, [段, 規則])`）で
+//!      高々 1 つだけ挿入して後ろをレベルの形で推論し直す。`ScaledFullAnalysis` の `need_ports` は元の等倍ポートをそのまま指す。
+//! - レベル 0 に落とす（[`LevelFallback`]）：量子化しない 1 枚の画像出力 1 つでない（複数出力・量子化・フレームの列・音声）、
+//!   最終出力または段 k 領域の出力が `Indexed8`（ただし `full_set` 境界にある `Indexed8` スタンプブランチは `Downscale` で `Rgba8` に
+//!   展開して合成に参加させる）、後ろのノードがレベルの値で解析を申告した（`Scaled` の申告、または `ScaledFullAnalysis` の非等倍ポート
+//!   参照）、レベルの形で推論が通らない（`Skip` 以外）。大きさが内容で決まる値（trim の出力）は、上限の大きさで推論してレベルにする。
+//! - 継ぎ目の値（レベルの入力）は派生の指紋（[`level_fingerprint`]：`Fingerprint::derive("level", 継ぎ目の指紋, [レベル, 規則])`）で
 //!   キャッシュに入る（ほかの項目と同じく数え、使った順で追い出す。`register_external` は使わない：外の値にすると、継ぎ目が
-//!   変わるたびに呼び手が古い縮小を外す（`unregister_external`）手間が要り、外し忘れると数えたまま残る）。継ぎ目までのノードの
-//!   指紋は段 0（ノードの段。`PlannedNode::level`）なので、等倍の計画と同じ項目に当たる。
-//! - 段の値は近似で、保存・一括・スポイト・解析・ダイジェストに使わない：`render`・`render_with_solver` とダイジェストを取る
-//!   `render_cached` と `spoit` は段の計画を断り、範囲の描画の結果は由来 `Origin::Scaled`、段の計画の後ろで解析を申告できるのは
-//!   等倍の継ぎ目ポートを参照する `Preview::ScaledFullAnalysis` に限る。ダイジェストを取らない `render_cached` の段の出力は `Value` のまま返るので、保存の道に渡さないのは
-//!   呼び手の約束（保存・一括は `render` を通す。docs/editing.md §12.7）。同じ文書・入力・段なら、スレッドの数によらず
-//!   同じ値。版をまたいで保つ約束はしない（ゴールデンに入れず、縮め方を変えても操作の版は上げない）。
-//! - メタデータ：継ぎ目の縮小は格子・ピボット・スライスを段の座標に写し（割り切れない格子は消す）、`Preview::Skip` の操作
-//!   （meta.*）は画素を描かずに、メタデータを段の座標で書く（段で書けなければ外す）。段の警告は約束しない（等倍の
+//!   変わるたびに呼び出し側が古い縮小を外す（`unregister_external`）計算コストが要り、外し忘れると数えたまま残る）。継ぎ目までのノードの
+//!   指紋はレベル 0（ノードのレベル。`PlannedNode::level`）なので、等倍の計画と同じ項目にヒットする。
+//! - レベルの値は近似で、保存・一括・スポイト・解析・ダイジェストに使わない：`render`・`render_with_solver` とダイジェストを取る
+//!   `render_cached` と `spoit` はレベルの計画を拒否し、範囲の描画の結果は由来 `Origin::Scaled`、レベルの計画の後ろで解析を申告できるのは
+//!   等倍の継ぎ目ポートを参照する `Preview::ScaledFullAnalysis` に限る。ダイジェストを取らない `render_cached` のレベルの出力は `Value` のまま返るので、保存の経路に渡さないのは
+//!   呼び出し側の規約（保存・一括は `render` を通す。docs/editing.md §12.7）。同じ文書・入力・レベルなら、スレッドの数によらず
+//!   同じ値。バージョンをまたいで保つ規約はしない（ゴールデンに入れず、縮め方を変えても操作のバージョンは上げない）。
+//! - メタデータ：継ぎ目の縮小は格子・ピボット・スライスをレベルの座標に写像（割り切れない格子は消す）、`Preview::Skip` の操作
+//!   （meta.*）は画素を描かずに、メタデータをレベルの座標で書く（レベルで書けなければ外す）。レベルの警告は保証しない（等倍の
 //!   計画・描画の警告が正。継ぎ目の縮小は警告を出さない）。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -62,22 +62,22 @@ pub const SEAM_NODE: NodeId = NodeId(u32::MAX);
 /// 合成継ぎ目ノードに予約する ID の最大個数（`SEAM_NODE.0 - k > doc::MAX_USER_NODE_ID` を満たす）。
 const MAX_SEAMS: u32 = 0x10000;
 
-/// 継ぎ目の縮小の操作の ID（登録表には入れない。段の計画の中にだけある）。
+/// 継ぎ目の縮小の操作の ID（登録表には入れない。レベルの計画の中にだけある）。
 pub const DOWNSCALE_ID: &str = "kura.preview.downscale";
 
-/// プレビューの段での操作の扱い（`Op::preview`）。
+/// プレビューのレベルでの操作の扱い（`Op::preview`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Preview {
     /// 等倍でしか描けない（既定）。このノードと全祖先を `full_set`（等倍）へ入れ、段 k 領域との境界に共有 `Downscale` を挟む。
     FullOnly,
-    /// 引数を段に縮めて（`Op::preview_params`）、段の値で描ける。段の形で推論が通らなければ、計画を段 0 に落とす。
+    /// 引数をレベルに縮めて（`Op::preview_params`）、レベルの値で描ける。レベルの形で推論が通らなければ、計画をレベル 0 に落とす。
     Scaled,
     /// 申告した解析（解像度独立なもの。`image.histogram` など）は等倍の上流値で解き（等倍指紋でキャッシュを共有）、
-    /// 操作の適用は段の値で行う（M19 段 5・M20 段 3。docs/editing.md §12.7・§19.3・§20.3）。
-    /// パス 1 で解析入力ポートとその祖先を `full_set` に入れ、境界の共有 `Downscale` を通した段 k の値へ当てる。
+    /// 操作の適用はレベルの値で行う（M19 段 5・M20 段 3。docs/editing.md §12.7・§19.3・§20.3）。
+    /// パス 1 で解析入力ポートとその祖先を `full_set` に入れ、境界の共有 `Downscale` を通した段 k の値へ適用する。
     ScaledFullAnalysis,
-    /// 画素は描かない（入力の画素をそのまま通す）。メタデータは `Op::preview_params` で段の座標に写して書く。段の形で推論が
-    /// 通らなければ、このノードを外したものとして描く（メタデータは段では書かない）。
+    /// 画素は描かない（入力の画素をそのまま通す）。メタデータは `Op::preview_params` でレベルの座標に写像して書く。レベルの形で推論が
+    /// 通らなければ、このノードを外したものとして描く（メタデータはレベルでは書かない）。
     Skip,
 }
 
@@ -92,12 +92,12 @@ pub fn scale_len(n: u32, level: u8) -> u32 {
     u32::try_from(level_size(u64::from(n), level)).unwrap_or(u32::MAX)
 }
 
-/// 座標を段に縮める（床）。
+/// 座標をレベルに縮める（床）。
 fn floor_shift(v: i64, level: u8) -> i64 {
     v >> u32::from(level.min(62))
 }
 
-/// 座標を段に縮める（天井）：⌈v / 2^level⌉ = ⌊(v + 2^level − 1) / 2^level⌋。
+/// 座標をレベルに縮める（天井）：⌈v / 2^level⌉ = ⌊(v + 2^level − 1) / 2^level⌋。
 fn ceil_shift(v: i64, level: u8) -> i64 {
     let k = u32::from(level.min(62));
     v.saturating_add((1i64 << k) - 1) >> k
@@ -119,7 +119,7 @@ pub fn scale_rect(r: IRect, level: u8) -> IRect {
 }
 
 /// 矩形を大きさ `w × h` の画像の中に収める（幅・高さは 1 以上。`w`・`h` が 0 ならそのまま）。入力の中に収める必要のある操作
-/// （crop）の `preview_params` が使う（段の入力に収める約束。docs/editing.md §7.1）。
+/// （crop）の `preview_params` が使う（レベルの入力に収める規約。docs/editing.md §7.1）。
 pub fn clamp_rect(r: IRect, w: u32, h: u32) -> IRect {
     if w == 0 || h == 0 {
         return r;
@@ -147,7 +147,7 @@ pub fn scale_point(p: IPoint, level: u8) -> IPoint {
     }
 }
 
-/// 1 枚の画像の形の大きさの上限（大きさが決まっていなければ取りうる最大。画像でなければ None）。段の入力に収める
+/// 1 枚の画像の形の大きさの上限（大きさが決まっていなければ取りうる最大。画像でなければ None）。レベルの入力に収める
 /// `preview_params` が使う。
 pub fn image_bounds(s: &Shape) -> Option<(u32, u32)> {
     match *s {
@@ -159,8 +159,8 @@ pub fn image_bounds(s: &Shape) -> Option<(u32, u32)> {
     }
 }
 
-/// 長さを段 `level` に割り切れるときだけ縮める（2^level で割り切れなければ None）。格子を段の座標に写すのに使う
-/// （`mapping::map_grid` の倍率の写し方と同じく、割り切れない格子は写さない）。
+/// 長さを段 `level` に割り切れるときだけ縮める（2^level で割り切れなければ None）。格子をレベルの座標に写像するのに使う
+/// （`mapping::map_grid` の倍率の写像方法と同じく、割り切れない格子はコピーしない）。
 pub fn scale_exact(n: u32, level: u8) -> Option<u32> {
     let d = 1u32.checked_shl(u32::from(level))?;
     n.is_multiple_of(d).then_some(n / d)
@@ -195,16 +195,16 @@ pub fn level_shape(s: &Shape, level: u8) -> Shape {
     }
 }
 
-/// 段の選び方の手がかり（呼び手が渡す。エンジンは中身を見て判定しない）。
+/// レベルの選び方の編集操作がかり（呼び出し側が渡す。エンジンは内容を見て判定しない）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LevelHint {
     /// ドット絵として扱う（M11 の判定。等倍で描く）。
     pub pixel_art: bool,
 }
 
-/// 段を選ぶ（純粋な関数）：`full` は等倍の出力の形、`need` は表示に要る装置の画素（CSS px × DPR × 拡大率）。ドット絵の指定・
-/// Indexed8・フレームの列・音声・大きさの決まっていない形は 0。ほかは、各軸が `need` を下回らない最も粗い段（上限
-/// [`MAX_LEVEL`]）。方針（ドラッグ中は粗い段、止まったら細かい段か段 0 の範囲）は呼び手が持つ。
+/// レベルを選ぶ（純粋な関数）：`full` は等倍の出力の形、`need` は表示に要る装置の画素（CSS px × DPR × 拡大率）。ドット絵の指定・
+/// Indexed8・フレームの列・音声・大きさの決まっていない形は 0。ほかは、各軸が `need` を下回らない最も粗いレベル（上限
+/// [`MAX_LEVEL`]）。方針（ドラッグ中は粗いレベル、止まったら細かいレベルかレベル 0 の範囲）は呼び出し側が持つ。
 pub fn choose_level(full: &Shape, need: Size, hint: LevelHint) -> u8 {
     if hint.pixel_art {
         return 0;
@@ -227,7 +227,7 @@ pub fn choose_level(full: &Shape, need: Size, hint: LevelHint) -> u8 {
 }
 
 /// 等倍の画素を段 `level` に縮める（`resize_smooth` の box・線形光。大きさは各軸 ⌈n/2^level⌉、形式は `smooth_format`）。
-/// `region` があれば、そのタイル（段の値のタイル）だけを描き、ほかは前の段の値のタイルを共有するか無効なタイルにする
+/// `region` があれば、そのタイル（レベルの値のタイル）だけを描き、ほかは前のレベルの値のタイルを共有するか無効なタイルにする
 /// （描いたタイルは全体を縮めたものと同じ値。同じ閉包）。
 pub fn downscale(
     px: &Raster,
@@ -242,13 +242,13 @@ pub fn downscale(
     }
 }
 
-/// 段の大きさ（各軸 ⌈n/2^level⌉）。
+/// レベルの大きさ（各軸 ⌈n/2^level⌉）。
 fn level_dims(w: u32, h: u32, level: u8) -> (u32, u32) {
     (scale_len(w, level), scale_len(h, level))
 }
 
-/// 等倍の値が `prev` から `next` に変わったとき、縮め直す段 `level` のタイル（値のタイル [`TILE`]）。中身の変わりうる等倍の
-/// タイルは、タイルの実体の同一性（`Raster::shares_tile`）で求め、`Reach::Resample` で段へ写す。大きさ・形式・パレットが
+/// 等倍の値が `prev` から `next` に変わったとき、縮め直す段 `level` のタイル（値のタイル [`TILE`]）。内容の変わりうる等倍の
+/// タイルは、タイルの実体の同一性（`Raster::shares_tile`）で求め、`Reach::Resample` でレベルへコピーする。大きさ・形式・パレットが
 /// 違えば None（全体を縮め直す）。
 pub fn rescale_tiles(prev: &Raster, next: &Raster, level: u8) -> Option<Tiles> {
     if prev.width() != next.width()
@@ -284,7 +284,7 @@ pub fn rescale_tiles(prev: &Raster, next: &Raster, level: u8) -> Option<Tiles> {
     })
 }
 
-/// 等倍の値が `prev_full` から `next_full` に変わったとき、前の段の値 `prev_level`（`prev_full` を縮めたもの）から、変わった
+/// 等倍の値が `prev_full` から `next_full` に変わったとき、前のレベルの値 `prev_level`（`prev_full` を縮めたもの）から、変わった
 /// タイルだけを縮め直す（[`rescale_tiles`]。ほかのタイルは `prev_level` と共有する）。値は `downscale(next_full)` と同じ。
 /// 形が違えば全体を縮め直す。
 pub fn downscale_changed(
@@ -307,14 +307,14 @@ pub fn downscale_changed(
     }
 }
 
-/// 継ぎ目の縮小の値の指紋（段の入力。`Fingerprint::derive("level", 継ぎ目の指紋, [段, 規則])`）。規則はメタデータの写し方を選ぶ。
+/// 継ぎ目の縮小の値の指紋（レベルの入力。`Fingerprint::derive("level", 継ぎ目の指紋, [レベル, 規則])`）。規則はメタデータの写像方法を選ぶ。
 pub fn level_fingerprint(seam: Fingerprint, level: u8, rules: u32) -> Fingerprint {
     let mut args = vec![level];
     args.extend_from_slice(&rules.to_le_bytes());
     Fingerprint::derive("level", seam, &args)
 }
 
-/// 継ぎ目の縮小のノードの鍵（段ごとに決まる。指紋は [`level_fingerprint`] で求める）。
+/// 継ぎ目の縮小のノードのキー（レベルごとに決まる。指紋は [`level_fingerprint`] で求める）。
 pub(crate) fn seam_key(level: u8) -> Digest {
     Hasher::new("kura-preview-seam-v1").u8(level).finish()
 }
@@ -343,11 +343,11 @@ impl OpParams for DownscaleParams {
     }
 }
 
-/// 継ぎ目の縮小（段の計画の中にだけ置く操作。登録表には入れない）：等倍の画像を段に縮め、メタデータを段の座標に写す
-/// （写せない格子・はみ出した点は消す。段の警告は約束しないので出さない）。
+/// 継ぎ目の縮小（レベルの計画の中にだけ置く操作。登録表には入れない）：等倍の画像をレベルに縮め、メタデータをレベルの座標に写像する
+/// （コピーできない格子・はみ出した点は消す。レベルの警告は保証しないので出さない）。
 pub(crate) struct Downscale;
 
-/// 縮小の写し方（入力から段の大きさへの倍率）。
+/// 縮小の写像方法（入力からレベルの大きさへの倍率）。
 fn downscale_space(w: u32, h: u32, lw: u32, lh: u32) -> SpaceMap {
     SpaceMap::Scale {
         sx: Ratio { num: lw, den: w },
@@ -379,7 +379,7 @@ fn downscale_value(
         }
     };
     let space = downscale_space(w, h, lw, lh);
-    // 段の警告は約束しない（等倍の計画・描画の警告が正）ので、写したときの警告は出さない
+    // レベルの警告は保証しない（等倍の計画・描画の警告が正）ので、コピーしたときの警告は出さない
     let (meta, _warnings) = map_image_meta_for(cx.rules, &img.meta, Size { w, h }, &space)?;
     Ok(Applied {
         value: Value::Image(Arc::new(Image { px, meta })),
@@ -411,14 +411,14 @@ impl Op for Downscale {
         let Some(Shape::Image { w, h, fmt }) = inputs.first().copied() else {
             return Err(Issues::one(crate::error::Issue::error(
                 crate::error::IssueCode::BadInput,
-                "継ぎ目の縮小は 1 枚の画像にだけ当てられます",
+                "継ぎ目の縮小は 1 枚の画像にだけ適用できます",
             )));
         };
         let dim = |d: Dim| match d {
             Dim::Exact(n) => Dim::Exact(level_size(n, p.level)),
             Dim::AtMost(n) => Dim::AtMost(level_size(n, p.level)),
         };
-        // 大きさが中身で決まる値（trim の出力）は、写し方を実行で決める
+        // 大きさが内容で決まる値（trim の出力）は、写像方法を実行で決める
         let space = match exact_image_size(&inputs[0]) {
             Some(size) => {
                 let (lw, lh) = level_dims(size.w, size.h, p.level);
@@ -466,7 +466,7 @@ impl Op for Downscale {
     }
 
     fn examples() -> Vec<Example<DownscaleParams>> {
-        // 登録表に入れないので、適合テスト・ゴールデンの例は持たない（preview.rs のテストで照らす）
+        // 登録表に入れないので、適合テスト・ゴールデンの例は持たない（preview.rs のテストで照合する）
         Vec::new()
     }
 
@@ -505,33 +505,33 @@ fn image_format(s: &Shape) -> Option<PixelFormat> {
     }
 }
 
-/// 段の計画にできず、段 0（等倍の計画）に落ちた理由。
+/// レベルの計画にできず、レベル 0（等倍の計画）に落ちた理由。
 #[derive(Debug, Clone, PartialEq)]
 pub enum LevelFallback {
     /// 出力・継ぎ目・後ろの値が量子化なしの 1 枚の画像 1 つでない（複数出力・量子化・フレームの列・音声）。
     NotImage(NodeId),
     /// 最終出力または段 k 領域の値が Indexed8（パレットの番号の意味を等倍と同じに保つ）。
     Indexed(NodeId),
-    /// 後ろのノードが解析を申告した（段の値は解析に使わない）。
+    /// 後ろのノードが解析を申告した（レベルの値は解析に使わない）。
     Analysis(NodeId),
-    /// 段の形で推論が通らない Scaled / ScaledFullAnalysis の操作、または継ぎ目数上限超過
-    /// （今の登録表の操作では届かない。`palette.replace` は中間枝なら `full_set`・最終出力なら
+    /// レベルの形で推論が通らない Scaled / ScaledFullAnalysis の操作、または継ぎ目数上限超過
+    /// （今の登録表の操作では届かない。`palette.replace` は中間ブランチなら `full_set`・最終出力なら
     /// [`LevelFallback::Indexed`] に入る）。
     Infer { node: NodeId, issues: Issues },
 }
 
-/// 段の計画（[`Engine::plan_level`] の結果）。
+/// レベルの計画（[`Engine::plan_level`] の結果）。
 #[derive(Clone)]
 pub struct LevelPlan {
-    /// 計画（段は `plan.level()`。段 0 に落ちたら等倍の計画の写し）。
+    /// 計画（レベルは `plan.level()`。レベル 0 に落ちたら等倍の計画のコピー）。
     pub plan: Plan,
     /// 単一継ぎ目互換の補助：継ぎ目が 1 つだけで、その元がノード（`PortRef::Node`）ならその ID。
-    /// 入力をそのまま縮める・継ぎ目が 0 個・複数継ぎ目・段 0 は `None`（全継ぎ目は [`Self::seams`] を参照）。
+    /// 入力をそのまま縮める・継ぎ目が 0 個・複数継ぎ目・レベル 0 は `None`（全継ぎ目は [`Self::seams`] を参照）。
     pub seam: Option<NodeId>,
     /// 挿入したすべての `Downscale` 継ぎ目（`(等倍側の元ポート, 合成された Downscale ノード ID)`、挿入順）。
-    /// 段 0（および段 0 に落ちた計画）は空。
+    /// レベル 0（およびレベル 0 に落ちた計画）は空。
     pub seams: Vec<(PortRef, NodeId)>,
-    /// 段 0 に落ちた理由（落ちなければ None。段 0 を求めたときも None）。
+    /// レベル 0 に落ちた理由（落ちなければ None。レベル 0 を求めたときも None）。
     pub fallback: Option<LevelFallback>,
 }
 
@@ -587,7 +587,7 @@ impl<'a> SeamBuilder<'a> {
                 node: SEAM_NODE,
                 issues: Issues::one(crate::error::Issue::error(
                     crate::error::IssueCode::TooLarge,
-                    "プレビューの段の継ぎ目が多すぎます",
+                    "プレビューのレベルの継ぎ目が多すぎます",
                 )),
             });
         }
@@ -596,7 +596,7 @@ impl<'a> SeamBuilder<'a> {
         Ok(id)
     }
 
-    /// 等倍ポート `src`（形 `src_shape`）の共有 `Downscale` 継ぎ目を返す（未作成なら生成して `nodes` へ積む）。
+    /// 等倍ポート `src`（形 `src_shape`）の共有 `Downscale` 継ぎ目を返す（未作成なら生成して `nodes` へ追加する）。
     /// `Indexed8` は `Downscale`（`smooth_format`）が `Rgba8` へ展開するため境界通過を許す。
     fn ensure_seam(
         &mut self,
@@ -734,7 +734,7 @@ impl<'a> SeamBuilder<'a> {
 
 impl Engine {
     /// 等倍の計画 `plan` から、段 `level`（0〜[`MAX_LEVEL`]）のプレビューの計画を作る（描かない。モジュールの説明の規則）。
-    /// 段の計画にできなければ段 0 に落とす（`fallback` に理由）。別のエンジンの計画・段の計画は `Internal`・`Unsupported`。
+    /// レベルの計画にできなければレベル 0 に落とす（`fallback` に理由）。別のエンジンの計画・レベルの計画は `Internal`・`Unsupported`。
     pub fn plan_level(&self, plan: &Plan, level: u8) -> Result<LevelPlan, EngineError> {
         if plan.engine != self.token {
             return Err(EngineError::Internal(
@@ -743,12 +743,12 @@ impl Engine {
         }
         if plan.level != 0 {
             return Err(EngineError::Unsupported(
-                "段の計画は等倍の計画から作ります".into(),
+                "レベルの計画は等倍の計画から作ります".into(),
             ));
         }
         if level > MAX_LEVEL {
             return Err(EngineError::Unsupported(format!(
-                "段は 0〜{MAX_LEVEL} です（{level}）"
+                "レベルは 0〜{MAX_LEVEL} です（{level}）"
             )));
         }
         if level == 0 {
@@ -770,7 +770,7 @@ impl Engine {
         }
     }
 
-    /// 枝分かれ DAG から 2 パスで段の計画を組む（段 0 に落ちるなら理由を返す）。
+    /// 分岐 DAG から 2 パスでレベルの計画を組む（レベル 0 に落ちるなら理由を返す）。
     fn level_plan(
         &self,
         plan: &Plan,
@@ -815,7 +815,7 @@ impl Engine {
             }
         }
 
-        // 最終出力が Indexed8 のときはパレット番号の意味を保つため段 0 に落とす
+        // 最終出力が Indexed8 のときはパレット番号の意味を保つためレベル 0 に落とす
         if matches!(
             out_full_shape,
             Shape::Image {
@@ -842,13 +842,13 @@ impl Engine {
             return Ok(Err(LevelFallback::Indexed(blame)));
         }
 
-        // パス 1：等倍必須ノード集合 full_set を決定（種を蒔き、逆位相順 1 走査で全祖先へ閉じる）
+        // パス 1：等倍必須ノード集合 full_set を決定（シードを蒔き、逆位相順 1 走査で全祖先へ閉じる）
         let mut full_set: BTreeSet<NodeId> = BTreeSet::new();
         for n in &plan.nodes {
             if !reachable.contains(&n.id) {
                 continue;
             }
-            // 中間の非画像・Indexed8 出力ノード（例：Indexed8 スタンプ枝の palette.replace）は等倍のまま評価し、
+            // 中間の非画像・Indexed8 出力ノード（例：Indexed8 スタンプブランチの palette.replace）は等倍のまま評価し、
             // 非 Indexed8 消費先との境界で Downscale（Indexed8 → Rgba8）へ通す
             let must_full_shape = matches!(
                 n.inferred.shape,
@@ -998,7 +998,7 @@ impl Engine {
                     }
                 } else if let PortRef::Node { id } = *src {
                     let s_shape = *scaled_shapes.get(&id).ok_or_else(|| {
-                        EngineError::Internal("段の計画の入力ノードの形がありません".into())
+                        EngineError::Internal("レベルの計画の入力ノードの形がありません".into())
                     })?;
                     mapped_inputs.push(*src);
                     in_shapes.push(s_shape);
@@ -1032,7 +1032,7 @@ impl Engine {
             (PortRef::Node { id: seam_id }, seam_shape)
         } else if let PortRef::Node { id } = *out_from {
             let s_shape = *scaled_shapes.get(&id).ok_or_else(|| {
-                EngineError::Internal("段の計画の出力ノードの形がありません".into())
+                EngineError::Internal("レベルの計画の出力ノードの形がありません".into())
             })?;
             (*out_from, s_shape)
         } else {
@@ -1082,7 +1082,7 @@ impl Engine {
                 release,
                 level,
                 engine: self.token,
-                // 段の計画は差分の計画の土台にしない（compile_snapshot は段 0 の計画だけを使う）
+                // レベルの計画は差分の計画の土台にしない（compile_snapshot はレベル 0 の計画だけを使う）
                 source: None,
                 working_color_space: plan.working_color_space,
             },
@@ -1092,8 +1092,8 @@ impl Engine {
         }))
     }
 
-    /// 段 k 領域のノード 1 つを段の形で作り直す：外したノードは入力 0 の形をそのまま通し、Scaled は引数を縮めて推論し直す
-    /// （通らなければ段 0 に落ちる）。Skip は同じく作り直し、通らなければ外したものにする。解析を申告するなら原則段 0 に落ちるが、
+    /// 段 k 領域のノード 1 つをレベルの形で作り直す：外したノードは入力 0 の形をそのまま通し、Scaled は引数を縮めて推論し直す
+    /// （通らなければレベル 0 に落ちる）。Skip は同じく作り直し、通らなければ外したものにする。解析を申告するなら原則レベル 0 に落ちるが、
     /// `ScaledFullAnalysis` で解析対象の元ポートがすべて等倍（入力または `full_set` 内）なら、その等倍ポートを `need_ports` に結ぶ。
     #[allow(clippy::too_many_arguments)]
     fn level_node(
@@ -1150,7 +1150,7 @@ impl Engine {
                         id: n.id,
                         op: n.op.clone(),
                         params,
-                        // 鍵は等倍の文書のもの（段の引数は鍵・段・入力の形から決まり、指紋に段が入る）
+                        // キーは等倍の文書のもの（レベルの引数はキー・レベル・入力の形から規則、指紋にレベルが入る）
                         key: n.key,
                         inputs: mapped_inputs.to_vec(),
                         seed: n.seed,
@@ -1195,9 +1195,9 @@ impl Engine {
 }
 
 impl Engine {
-    /// 継ぎ目の縮小の差分（`render_cached` の外れの道）：前回の継ぎ目の縮小（`NodeCache::last`）と同じ段・規則で、前回の継ぎ目の
+    /// 継ぎ目の縮小の差分（`render_cached` の外れの経路）：前回の継ぎ目の縮小（`NodeCache::last`）と同じレベル・規則で、前回の継ぎ目の
     /// 値と縮めた値がキャッシュ（`Exact`）にあれば、等倍の値の変わったタイルだけを縮め直す（[`downscale_changed`]。値は全体を
-    /// 縮め直したものとビット単位で同じ）。使えなければ None（全体を縮める）。`verify` なら全体を縮め直して照らす。
+    /// 縮め直したものとビット単位で同じ）。使えなければ None（全体を縮める）。`verify` なら全体を縮め直して照合する。
     pub(super) fn render_rescaled(
         &self,
         plan: &Plan,
@@ -1252,7 +1252,7 @@ impl Engine {
     }
 }
 
-/// 段で描ける値か（1 枚の画像で Indexed8 でない）。
+/// レベルで描ける値か（1 枚の画像で Indexed8 でない）。
 fn level_value(shape: &Shape, node: NodeId) -> Result<(), LevelFallback> {
     match shape {
         Shape::Image { fmt, .. } if *fmt == PixelFormat::Indexed8 => {
@@ -1333,7 +1333,7 @@ mod tests {
     }
 
     /// 等倍の値の一部のタイルが変わったとき、変わったタイルだけを縮め直した値は、全体を縮め直した値とビット単位で同じで、
-    /// 変わらないタイルは前の段の値と共有する。形が違えば全体を縮め直す。
+    /// 変わらないタイルは前のレベルの値と共有する。形が違えば全体を縮め直す。
     #[test]
     fn downscale_changed_equals_full() {
         for (fmt, level) in [
@@ -1367,7 +1367,7 @@ mod tests {
                     }
                 }
             }
-            // 段 2・3 の 1100×700 は段のタイルが 2 枚なので、どれも変わったタイルに掛かる
+            // 段 2・3 の 1100×700 はレベルのタイルが 2 枚なので、どれも変わったタイルに掛かる
             assert!(shared > 0 || level >= 2, "{fmt:?} {level}");
         }
         // 形が違えば全体
@@ -1380,7 +1380,7 @@ mod tests {
         assert_eq!(got.to_rows().unwrap(), want.to_rows().unwrap());
     }
 
-    /// 継ぎ目の縮小はメタデータを段の座標に写す（割り切れない格子は消す）。警告は出さない。
+    /// 継ぎ目の縮小はメタデータをレベルの座標に写像する（割り切れない格子は消す）。警告は出さない。
     #[test]
     fn downscale_maps_metadata() {
         let px = noise(64, 48, PixelFormat::Rgba8, 2);

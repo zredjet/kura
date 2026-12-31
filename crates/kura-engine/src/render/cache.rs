@@ -1,15 +1,15 @@
 //! ノードのキャッシュ（docs/editing.md §12。段 10）。値の指紋・`NodeCache`・`Engine::render_cached`。
 //!
-//! - 指紋：ノードの鍵（`op::node_key`）・規則・派生した種・段・入力の指紋（順を含む）から作る。外したノードは入力 0 の
+//! - 指紋：ノードのキー（`op::node_key`）・規則・派生したシード・段・入力の指紋（順を含む）から作る。外したノードは入力 0 の
 //!   指紋をそのまま使う。入力の指紋は値のダイジェスト（読むときに取った `DecodeStamp::value_digest` を使い回す）。
-//!   指紋はメモリの中だけで使い、保存しない（版をまたいで保つ約束はない）。
-//! - 覚えるのは、等倍で全体を描いた値（由来 `Exact`）と、その警告（操作の警告と写しの警告を分けて）だけ。エラー・中止・
-//!   部分の値は入れない。当たりに使うのは `Exact` だけ。当たったら警告を同じ順で再生する。
-//! - 申告した解析は (入力の指紋, ID, 版, 正規の引数) の鍵で同じ表に入れる（Solver の trait は変えない）。
+//!   指紋はメモリの中だけで使い、保存しない（バージョンをまたいで保つ規約はない）。
+//! - 保持するのは、等倍で全体を描いた値（由来 `Exact`）と、その警告（操作の警告とコピーの警告を分けて）だけ。エラー・中止・
+//!   部分の値は入れない。ヒットに使うのは `Exact` だけ。ヒットしたら警告を同じ順で再生する。
+//! - 申告した解析は (入力の指紋, ID, バージョン, 正規の引数) のキーで同じ表に入れる（Solver の trait は変えない）。
 //! - 追い出しは使った順の番号（tick）で行う（時刻を使わない）。共有したタイル・チャンネルは実体の番地ごとに 1 度だけ
-//!   数える。番地は、表がその実体を持っている間だけ数え、項目を消すのと同じ手で数を減らす（解放した番地の使い回しで
+//!   数える。番地は、表がその実体を持っている間だけ数え、項目を消すのと同じ編集操作で数を減らす（解放した番地の使い回しで
 //!   数を誤らない）。
-//! - 固定：描く前に「当たる予定のもの」と focus の入力・出力を固定し、描いたあとは focus の入力・出力だけを残す。
+//! - 固定：描く前に「ヒットする予定のもの」と focus の入力・出力を固定し、描いたあとは focus の入力・出力だけを残す。
 //! - 1 つのキャッシュは 1 つのエンジンでだけ使う（エンジンの通し番号が違えば `Internal`）。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -62,7 +62,7 @@ pub(super) fn effective_input_fps(
         .collect()
 }
 
-/// 値の指紋（キャッシュの鍵）。メモリの中だけで使う。
+/// 値の指紋（キャッシュのキー）。メモリの中だけで使う。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Fingerprint(pub Digest);
 
@@ -151,8 +151,8 @@ impl std::fmt::Display for Fingerprint {
     }
 }
 
-/// 有効なノードの指紋：blake3("kura-fp-node-v1" ‖ ノードの鍵 ‖ 規則 ‖ 派生した種 ‖ 段 ‖ 入力の数 ‖ 入力の指紋（順）)。
-/// 派生した種は操作に渡す種（`determinism::seed(ノードの種, 元, 操作 ID)`）。ノード ID は入れない（継ぎ足しでずれる）。
+/// 有効なノードの指紋：blake3("kura-fp-node-v1" ‖ ノードのキー ‖ 規則 ‖ 派生したシード ‖ 段 ‖ 入力の数 ‖ 入力の指紋（順）)。
+/// 派生したシードは操作に渡すシード（`determinism::seed(ノードの種, 元, 操作 ID)`）。ノード ID は入れない（末尾に連結しでずれる）。
 pub fn node_fingerprint(
     key: &Digest,
     rules: u32,
@@ -172,7 +172,7 @@ pub fn node_fingerprint(
     Fingerprint(h.finish())
 }
 
-/// 量子化した出力の指紋：blake3("kura-fp-out-v1" ‖ 出力のノードの指紋 ‖ 量子化の版・ビット・ディザ・種 ‖ 元のハッシュ)。
+/// 量子化した出力の指紋：blake3("kura-fp-out-v1" ‖ 出力のノードの指紋 ‖ 量子化のバージョン・ビット・ディザ・シード ‖ 元のハッシュ)。
 /// 量子化は元のハッシュを直接使う（ディザの乱数）ので元を足す。
 pub fn quantized_fingerprint(node: Fingerprint, q: &Quantize, source: &Digest) -> Fingerprint {
     let dither = match q.dither {
@@ -191,7 +191,7 @@ pub fn quantized_fingerprint(node: Fingerprint, q: &Quantize, source: &Digest) -
     )
 }
 
-/// 申告した解析の鍵：blake3("kura-fp-analysis-v1" ‖ 入力の指紋 ‖ 解析の ID ‖ 版 ‖ 正規の引数のバイト列)。
+/// 申告した解析のキー：blake3("kura-fp-analysis-v1" ‖ 入力の指紋 ‖ 解析の ID ‖ バージョン ‖ 正規の引数のバイト列)。
 pub fn analysis_fingerprint(
     input: Fingerprint,
     id: &str,
@@ -209,7 +209,7 @@ pub fn analysis_fingerprint(
     ))
 }
 
-/// 指紋の付いた入力（`render_cached` に渡す）。`source` は元のファイルの中身のハッシュ（乱数の種に使う）。
+/// 指紋の付いた入力（`render_cached` に渡す）。`source` は元のファイルの内容のハッシュ（乱数のシードに使う）。
 #[derive(Debug, Clone)]
 pub struct FingerprintedInput {
     pub value: Value,
@@ -241,33 +241,33 @@ impl FingerprintedInput {
 /// `render_cached` の選び。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RenderOptions {
-    /// 出力のダイジェストを取る（保存・一括・照合。プレビューでは取らない）。取ったものは出力の指紋ごとに覚える。
+    /// 出力のダイジェストを取る（保存・一括・照合。プレビューでは取らない）。取ったものは出力の指紋ごとに保持する。
     pub digests: bool,
     /// 編集中のノード。その入力と出力を固定する（追い出さない）。
     pub focus: Option<NodeId>,
-    /// 当たっても描き直してダイジェストと警告を照らし、違えば `Internal`（指紋の抜けを見つける。テストとファズ用）。
+    /// ヒットしても描き直してダイジェストと警告を照合し、違えば `Internal`（指紋の抜けを見つける。テストとファズ用）。
     pub verify_hits: bool,
 }
 
-/// 項目の由来。当たり・差分の適用・解析・スポイトに使うのは `Exact` だけ（プレビューの段の計画のノードの値も、指紋の段で
-/// 等倍と分かれるので `Exact` で入る。段の値が等倍の指紋に当たることはない）。
+/// 項目の由来。ヒット・差分の適用・解析・スポイトに使うのは `Exact` だけ（プレビューのレベルの計画のノードの値も、指紋のレベルで
+/// 等倍と分かれるので `Exact` で入る。段の値が等倍の指紋にヒットすることはない）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
     /// 等倍で全体を描いた値。
     Exact,
-    /// 前の版の値に、変わった範囲だけを描き直して継ぎはぎした値（配信にだけ使う）。
+    /// 前のバージョンの値に、変わった範囲だけを描き直して継ぎはぎした値（配信にだけ使う）。
     Patched,
     /// 範囲だけを描いた値（配信にだけ使う）。
     Partial,
-    /// プレビューの段（1〜）で描いた値（近似。配信にだけ使う。段 10。render/preview.rs）。キャッシュには入れない（段の計画の
-    /// ノードの値は、指紋の段で等倍と分かれるので `Exact` で入る）。
+    /// プレビューのレベル（1〜）で描いた値（近似。配信にだけ使う。段 10。render/preview.rs）。キャッシュには入れない（レベルの計画の
+    /// ノードの値は、指紋のレベルで等倍と分かれるので `Exact` で入る）。
     Scaled,
 }
 
-/// キャッシュの数（累計。`CachedRender::stats` は 1 回の描画の分）。
+/// キャッシュの数（累計。`CachedRender::stats` は 1 回の描画の使用量）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CacheStats {
-    /// 値が当たったノード。
+    /// 値がヒットしたノード。
     pub hits: u64,
     /// 値が外れて描いたノード。
     pub misses: u64,
@@ -277,17 +277,17 @@ pub struct CacheStats {
     pub refused: u64,
     /// 追い出した項目。
     pub evicted: u64,
-    /// 当たった解析。
+    /// ヒットした解析。
     pub analysis_hits: u64,
     /// 解いた解析。
     pub analysis_solved: u64,
-    /// 当たりを描き直して照らした数（`verify_hits`）。
+    /// ヒットを描き直して照合した数（`verify_hits`）。
     pub verified: u64,
-    /// 覚えていた出力のダイジェストを使った数。
+    /// 保持していた出力のダイジェストを使った数。
     pub digest_hits: u64,
     /// 外れたノードのうち、前の出力に差分の適用（`Op::apply_appended`）で描いた数。
     pub appended: u64,
-    /// 外れた継ぎ目の縮小（プレビューの段）のうち、変わったタイルだけを縮め直した数。
+    /// 外れた継ぎ目の縮小（プレビューのレベル）のうち、変わったタイルだけを縮め直した数。
     pub rescaled: u64,
 }
 
@@ -314,32 +314,32 @@ impl CacheStats {
 /// キャッシュから引く（`Exact` だけ）。
 #[derive(Clone)]
 pub struct LastRun {
-    /// 描いた実装（解決した版）。
+    /// 描いた実装（解決したバージョン）。
     pub op: Arc<dyn DynOp>,
     /// 型付きの引数（計画と共有する）。
     pub params: Arc<AnyParams>,
-    /// ノードの鍵。
+    /// ノードのキー。
     pub key: Digest,
     /// 入力の指紋（計画の順）。
     pub inputs: Vec<Fingerprint>,
-    /// 文書の規則の版。
+    /// 文書の規則のバージョン。
     pub rules: u32,
-    /// 操作に渡した種（派生した種）。
+    /// 操作に渡したシード（派生したシード）。
     pub seed: u64,
-    /// 解像度の段。
+    /// 解像度のレベル。
     pub level: u8,
     /// 出力の指紋。
     pub output: Fingerprint,
     /// 操作の警告（ノードを付ける前）。
     pub apply_warnings: Vec<Issue>,
-    /// メタデータを写したときの警告（ノードを付ける前）。
+    /// メタデータをコピーしたときの警告（ノードを付ける前）。
     pub map_warnings: Vec<Issue>,
 }
 
-/// [`NodeCache::take_last`] で退避した前回の描画（不透明な持ち手）。
+/// [`NodeCache::take_last`] で退避した前回の描画（不透明な持ち編集操作）。
 pub struct SavedLast(LastRun);
 
-/// 項目の中身。
+/// 項目の内容。
 enum Stored {
     Value(Value),
     Analysis(AnyOutput),
@@ -361,7 +361,7 @@ struct Entry {
     own: u64,
 }
 
-/// 当たった値と警告。
+/// ヒットした値と警告。
 struct Hit {
     value: Value,
     apply_warnings: Vec<Issue>,
@@ -380,10 +380,10 @@ pub struct NodeCache {
     tick: u64,
     /// 実体の番地 → (数えている項目・外の値の数, バイト数)。
     chunks: BTreeMap<usize, (u32, u64)>,
-    /// 呼び手が持つ値（エディタの入力・配信のために持つ全体の値など）。数えるが追い出さない。登録した順。
+    /// 呼び出し側が持つ値（エディタの入力・配信のために持つ全体の値など）。数えるが追い出さない。登録した順。
     externals: Vec<(Value, Vec<usize>)>,
-    /// 呼び手が持つ解析の結果（エディタが握る計画の状態の表など。M17 段 3）：鍵 → (結果, 数えるバイト数)。数えるが追い出さ
-    /// ない。項目（`entries`）と同じ鍵は持たない（登録すると項目から移す）。
+    /// 呼び出し側が持つ解析の結果（エディタが保持用の計画の状態の表など。M17 段 3）：キー → (結果, 数えるバイト数)。数えるが追い出さ
+    /// ない。項目（`entries`）と同じキーは持たない（登録すると項目から移す）。
     external_analyses: BTreeMap<Fingerprint, (AnyOutput, u64)>,
     bytes: u64,
     capacity: u64,
@@ -395,7 +395,7 @@ pub struct NodeCache {
 }
 
 impl NodeCache {
-    /// 上限 `capacity` バイトの空のキャッシュ（0 なら何も覚えない）。
+    /// 上限 `capacity` バイトの空のキャッシュ（0 なら何も保持しない）。
     pub fn new(capacity: u64) -> Self {
         Self {
             engine: None,
@@ -461,15 +461,15 @@ impl NodeCache {
         self.entries.is_empty()
     }
 
-    /// 等倍で全体を描いた値（当たりに使えるもの）を持っていれば true。
+    /// 等倍で全体を描いた値（ヒットに使えるもの）を持っていれば true。
     pub fn contains(&self, fp: &Fingerprint) -> bool {
         self.entries
             .get(fp)
             .is_some_and(|e| e.origin == Origin::Exact && matches!(e.stored, Stored::Value(_)))
     }
 
-    /// 申告した解析の結果（鍵は `analysis_fingerprint`）を持っていれば true（使った順は変えない。範囲の描画の見積もりと、
-    /// 流し解きが要るかの判断に使う。M13 段 1）。
+    /// 申告した解析の結果（キーは `analysis_fingerprint`）を持っていれば true（使った順は変えない。範囲の描画の見積もりと、
+    /// ストリーミング求解が要るかの判断に使う。M13 段 1）。
     pub fn contains_analysis(&self, fp: &Fingerprint) -> bool {
         self.external_analyses.contains_key(fp)
             || self
@@ -478,7 +478,7 @@ impl NodeCache {
                 .is_some_and(|e| matches!(e.stored, Stored::Analysis(_)))
     }
 
-    /// 申告した解析の結果（鍵は `analysis_fingerprint`）を、使った順を変えずに引く（呼び手が握るため。M17 段 3）。
+    /// 申告した解析の結果（キーは `analysis_fingerprint`）を、使った順を変えずに引く（呼び出し側が保持するため。M17 段 3）。
     pub fn peek_analysis(&self, fp: &Fingerprint) -> Option<AnyOutput> {
         if let Some((out, _)) = self.external_analyses.get(fp) {
             return Some(out.clone());
@@ -509,8 +509,8 @@ impl NodeCache {
         );
     }
 
-    /// 呼び手が持つ解析の結果（エディタが握る計画の状態の表など。M17 段 3）を、鍵 `key`・大きさ `bytes` で数えに入れる
-    /// （追い出さない。同じ鍵の項目があれば項目から移す。同じ鍵の外の解析があれば入れ替える）。[`NodeCache::clear`] で
+    /// 呼び出し側が持つ解析の結果（エディタが保持用の計画の状態の表など。M17 段 3）を、キー `key`・大きさ `bytes` で数えに入れる
+    /// （追い出さない。同じキーの項目があれば項目から移す。同じキーの外の解析があれば入れ替える）。[`NodeCache::clear`] で
     /// 外れる。数えに足したバイト数を返す。
     pub fn register_external_analysis(
         &mut self,
@@ -554,7 +554,7 @@ impl NodeCache {
         true
     }
 
-    /// 外の解析の鍵（登録した鍵の順）。
+    /// 外の解析のキー（登録したキーの順）。
     pub fn external_analysis_keys(&self) -> Vec<Fingerprint> {
         self.external_analyses.keys().copied().collect()
     }
@@ -594,8 +594,8 @@ impl NodeCache {
             .collect()
     }
 
-    /// 呼び手が持つ値（エディタの入力・配信のために持つ全体の値など）を数えに入れる（追い出さない。それと共有する項目は、
-    /// 共有分を数え直さない。表示の値 `View` からは、由来 Exact のときのほかは `&Value` を取れない）。写しを持ち、
+    /// 呼び出し側が持つ値（エディタの入力・配信のために持つ全体の値など）を数えに入れる（追い出さない。それと共有する項目は、
+    /// 共有分を数え直さない。表示の値 `View` からは、由来 Exact のときのほかは `&Value` を取れない）。コピーを持ち、
     /// [`NodeCache::unregister_external`] か [`NodeCache::clear_externals`] で外すまで数える。足したバイト数を返す。
     pub fn register_external(&mut self, v: &Value) -> u64 {
         let chunks = unique_chunks(v);
@@ -607,8 +607,8 @@ impl NodeCache {
     }
 
     /// 外の値を 1 つ外す（入力や配信のために持つ値を入れ替えるとき）。`v` と同じ実体（同じ `Arc`、または実体チャンクが
-    /// 空でないときはタイル・チャンネルの番地がすべて同じ）の外の値のうち、最後に登録したものを外して写しを手放し、数えなく
-    /// なったバイト数（ほかの外の値・項目と共有する分は残るので含まない）を返す。登録していなければ `None`。
+    /// 空でないときはタイル・チャンネルの番地がすべて同じ）の外の値のうち、最後に登録したものを外してコピーを手放し、数えなく
+    /// なったバイト数（ほかの外の値・項目と共有する部分は残るので含まない）を返す。登録していなければ `None`。
     pub fn unregister_external(&mut self, v: &Value) -> Option<u64> {
         let at = self
             .externals
@@ -622,7 +622,7 @@ impl NodeCache {
             })?;
         let (value, held) = self.externals.remove(at);
         let before = self.bytes;
-        // 数を減らしてから写しを落とす（番地は写しを落とすまで使い回されない）
+        // 数を減らしてからコピーを落とす（番地はコピーを落とすまで使い回されない）
         self.release_chunks(&held);
         drop(value);
         Some(before.saturating_sub(self.bytes))
@@ -643,7 +643,7 @@ impl NodeCache {
         self.stats = stats;
     }
 
-    /// テスト用：指紋に値を直接入れる（`verify_hits` が指紋の抜けを見つけるか・`Exact` 以外を当たりに使わないかの確かめ）。
+    /// テスト用：指紋に値を直接入れる（`verify_hits` が指紋の抜けを見つけるか・`Exact` 以外をヒットに使わないかの確認）。
     /// 上限に収まらなければ入れない（false）。
     #[doc(hidden)]
     pub fn insert_raw(&mut self, fp: Fingerprint, value: Value, origin: Origin) -> bool {
@@ -790,12 +790,12 @@ impl NodeCache {
         Some(out)
     }
 
-    /// 覚えた出力のダイジェスト。
+    /// 保持した出力のダイジェスト。
     fn digest_of(&self, fp: &Fingerprint) -> Option<Digest> {
         self.entries.get(fp).and_then(|e| e.digest)
     }
 
-    /// 出力のダイジェストを覚える（項目があるときだけ）。
+    /// 出力のダイジェストを保持する（項目があるときだけ）。
     fn set_digest(&mut self, fp: &Fingerprint, d: Digest) {
         if let Some(e) = self.entries.get_mut(fp) {
             e.digest = Some(d);
@@ -891,14 +891,14 @@ impl NodeCache {
         map_warnings: Vec<Issue>,
         own: u64,
     ) -> bool {
-        // 範囲の描画で作った値（無効なタイルのある値）は入れない（当たりに使えないため）
+        // 範囲の描画で作った値（無効なタイルのある値）は入れない（ヒットに使えないため）
         if let Stored::Value(v) = &stored
             && !v.is_complete()
         {
             self.stats.refused += 1;
             return false;
         }
-        // 呼び手が持つ解析と同じ鍵は入れない（同じ結果を二重に数えない）
+        // 呼び出し側が持つ解析と同じキーは入れない（同じ結果を二重に数えない）
         if matches!(stored, Stored::Analysis(_)) && self.external_analyses.contains_key(&fp) {
             return true;
         }
@@ -993,14 +993,14 @@ impl NodeCache {
         }
     }
 
-    // 段 10：範囲の描画（area.rs）と変わった範囲（delta.rs）が使う口
+    // 段 10：範囲の描画（area.rs）と変わった範囲（delta.rs）が使う API
 
     /// エンジンに縛る（`bind`）。
     pub(crate) fn bind_engine(&mut self, token: u64) -> Result<(), EngineError> {
         self.bind(token)
     }
 
-    /// 等倍で全体を描いた値を引く（値・操作の警告・写しの警告）。当たりの数を数える。
+    /// 等倍で全体を描いた値を引く（値・操作の警告・コピーの警告）。ヒットの数を数える。
     pub(crate) fn hit(&mut self, fp: &Fingerprint) -> Option<(Value, Vec<Issue>, Vec<Issue>)> {
         let hit = self.get_value(fp)?;
         self.stats.hits += 1;
@@ -1012,12 +1012,12 @@ impl NodeCache {
         self.prev.take()
     }
 
-    /// 今回の `render_cached` を前回として覚える。
+    /// 今回の `render_cached` を前回として保持する。
     pub(crate) fn set_prev(&mut self, prev: super::delta::PrevRender) {
         self.prev = Some(prev);
     }
 
-    /// 等倍で全体を描いた（か当たった）ノードの、今回の描画を前回として覚える（次の差分の適用・継ぎ目の縮小の差分に使う）。
+    /// 等倍で全体を描いた（かヒットした）ノードの、今回の描画を前回として保持する（次の差分の適用・継ぎ目の縮小の差分に使う）。
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record_last(
         &mut self,
@@ -1046,7 +1046,7 @@ impl NodeCache {
         );
     }
 
-    /// 描く前の固定：描いている途中の追い出しで当たりが外れないように、当たる予定のもの（等倍で全体を描いた値を持つノード・
+    /// 描く前の固定：描いている途中の追い出しでヒットが外れないように、ヒットする予定のもの（等倍で全体を描いた値を持つノード・
     /// 出力）と focus のピン集合（自身の入出力・解析 ＋ 出力経路上の合流先の不変側入力［容量安全弁つき］）を固定する。
     pub(super) fn pin_before(
         &mut self,
@@ -1100,12 +1100,12 @@ impl NodeCache {
     }
 
     /// focus の基本ピン（自身の入出力・申告解析）に加え、focus から出力へ至る経路上にある合流ノードの
-    /// 非編集側入力（背骨合成結果・固定マスク等）と、作業色空間の変換済み入力（`self.entries` に実在するもの）を
+    /// 非編集側入力（メインチェーン合成結果・固定マスク等）と、作業色空間の変換済み入力（`self.entries` に実在するもの）を
     /// 優先して固定する（M20 段 4・段 6。docs/editing.md §20.4・§20.6）。
-    /// 段 0 はキャッシュ上限の 50%、段 1〜3 は上限の 75% を追加ピンの安全弁とし、キャッシュ圧迫による `Limit` 破綻を防ぐ。
+    /// レベル 0 はキャッシュ上限の 50%、段 1〜3 は上限の 75% を追加ピンの安全弁とし、キャッシュ圧迫による `Limit` 破綻を防ぐ。
     ///
     /// - `before_render == true`（`pin_before`）：未登録のノードも `Op::output_bytes`（全ゼロ `image.blank` は 0 B）で保守的に見積もる。
-    /// - `before_render == false`（`unpin_after`）：描画完了後に `self.entries` に載っていない指紋（段 0 部分表示の
+    /// - `before_render == false`（`unpin_after`）：描画完了後に `self.entries` に載っていない指紋（レベル 0 部分表示の
     ///   `Origin::Partial` 等）は実占有 0 B かつ追い出し対象外なので架空計上せず、実在エントリだけを実チャンク重複除外量で収める。
     fn select_focus_pins(
         &self,
@@ -1152,7 +1152,7 @@ impl NodeCache {
                 }
             }
         }
-        // 描画前（pin_before）だけ、未登録の基本 focus ピンも Op::output_bytes で保守的に計上し、段 0 での過剰ピンを防ぐ
+        // 描画前（pin_before）だけ、未登録の基本 focus ピンも Op::output_bytes で保守的に計上し、レベル 0 での過剰ピンを防ぐ
         if before_render
             && let Some(focus_id) = focus
             && let Some(focus_node) = plan.nodes.iter().find(|n| n.id == focus_id)
@@ -1207,7 +1207,7 @@ impl NodeCache {
             }
         }
         // 作業色空間の変換済み入力（`self.entries` に実在するもの）も安全弁 `cap` の範囲内で優先ピン維持する。
-        // 段 0 パン（`focus == None`）や下流ノード編集中に 24MP 変換済み入力が追い出されて毎回再変換するのを防ぐ（M20 段 6）。
+        // レベル 0 パン（`focus == None`）や下流ノード編集中に 24MP 変換済み入力が追い出されて毎回再変換するのを防ぐ（M20 段 6）。
         for fp in converted_inputs {
             if pins.contains(&fp) {
                 continue;
@@ -1327,7 +1327,7 @@ pub struct CachedOutput {
 pub struct CachedRender {
     pub outputs: Vec<CachedOutput>,
     pub warnings: Vec<Issue>,
-    /// この描画の数（当たり・外れ・解析など）。
+    /// この描画の数（ヒット・外れ・解析など）。
     pub stats: CacheStats,
     /// 前回の `render_cached`（同じキャッシュ）から変わった範囲（段 10。前回がなければ全体）。
     pub changed: super::delta::Changed,
@@ -1352,7 +1352,7 @@ impl Engine {
             let ins =
                 node_input_fingerprints_with_shapes(plan, &node_shapes, node, &nodes, &input_fps)?;
             let fp = if node.enabled && node.op.id() == super::preview::DOWNSCALE_ID {
-                // プレビューの段の継ぎ目の縮小：段の入力の派生の指紋
+                // プレビューのレベルの継ぎ目の縮小：段の入力の派生の指紋
                 let seam = ins.first().ok_or_else(|| {
                     EngineError::Internal("継ぎ目の縮小に入力がありません".into())
                 })?;
@@ -1393,8 +1393,8 @@ impl Engine {
         })
     }
 
-    /// キャッシュを引きながら描く（エディタの道。値・警告は `render` と同じ）。当たったノードは値と警告を再生し、外れたノードは
-    /// 描いて入れる。申告した解析も (入力の指紋, ID, 版, 引数) で引く。エラー・中止は入れない（中止までに描き終えたノードの
+    /// キャッシュを引きながら描く（エディタの経路。値・警告は `render` と同じ）。ヒットしたノードは値と警告を再生し、外れたノードは
+    /// 描いて入れる。申告した解析も (入力の指紋, ID, バージョン, 引数) で引く。エラー・中止は入れない（中止までに描き終えたノードの
     /// 値は残る）。解析は既定の解き方（`Solve`）で解く。別のエンジンのキャッシュ・計画は `Internal`。
     pub fn render_cached(
         &self,
@@ -1411,7 +1411,8 @@ impl Engine {
         }
         if plan.level != 0 && opts.digests {
             return Err(EngineError::Unsupported(
-                "縮小の段の値のダイジェストは取りません（段の値は保存・照合に使いません）".into(),
+                "縮小のレベルの値のダイジェストは取りません（段の値は保存・照合に使いません）"
+                    .into(),
             ));
         }
         cache.bind(self.token)?;
@@ -1448,7 +1449,7 @@ impl Engine {
     ) -> Result<(Vec<CachedOutput>, Vec<Issue>), EngineError> {
         let source = primary_source(plan, inputs);
         // 縮小段の計画（!verify_hits）では、SEAM_NODE ヒット＋解析キャッシュヒットのときに
-        // 追い出された等倍上流ノードを描き直さない（段の警告は約束しない。docs/editing.md §12.7）
+        // 追い出された等倍上流ノードを描き直さない（段の警告は保証しない。docs/editing.md §12.7）
         let needed = if plan.level != 0 && !opts.verify_hits {
             let cache_ref = &*cache;
             Some(needed_for_outputs(
@@ -1591,7 +1592,7 @@ impl Engine {
                         cache.stats.digest_hits += 1;
                         if opts.verify_hits && value.digest()? != d {
                             return Err(EngineError::Internal(format!(
-                                "覚えた出力のダイジェストが値と違います（指紋 {out_fp}）"
+                                "保持した出力のダイジェストが値と違います（指紋 {out_fp}）"
                             )));
                         }
                         d
@@ -1615,7 +1616,7 @@ impl Engine {
         Ok((outputs, warnings))
     }
 
-    /// 外れたノードを描いて、由来 Exact で入れる（`render_cached` と `render_area` の外れの道。外れの数を数える）。継ぎ目の縮小は
+    /// 外れたノードを描いて、由来 Exact で入れる（`render_cached` と `render_area` の外れの経路。外れの数を数える）。継ぎ目の縮小は
     /// 変わったタイルだけ縮め直し（preview.rs）、前回の出力に差分の適用で描けるなら描き（incremental.rs）、描けなければ全体で
     /// 描く（申告した解析はキャッシュから引く）。`ins` は等倍で全体を描いた値（指紋 `in_fps` の値）であること。
     #[allow(clippy::too_many_arguments)]
@@ -1647,7 +1648,7 @@ impl Engine {
         let run = match appended {
             Some(run) => run,
             // 範囲の描画の中（`presolved` がある）では、解いた解析をこの描画の表にも入れて引く（キャッシュの上限が 0 でも、
-            // 流し解きの窓・下流の範囲の描画で同じ表を解き直さない。M17 段 1）
+            // ストリーミング求解の窓・下流の範囲の描画で同じ表を解き直さない。M17 段 1）
             None => self.run_node(
                 plan,
                 node,
@@ -1691,7 +1692,7 @@ impl Engine {
         Ok(run)
     }
 
-    /// 当たった値を描き直して照らす（`verify_hits`）。解析も解き直す（キャッシュを使わない）。
+    /// ヒットした値を描き直して照合する（`verify_hits`）。解析も解き直す（キャッシュを使わない）。
     #[allow(clippy::too_many_arguments)]
     fn verify_hit(
         &self,
@@ -1732,8 +1733,8 @@ impl Engine {
     }
 }
 
-/// 量子化した出力（`render_cached` と `render_area` の同じ道）：量子化の指紋 `out_fp` でキャッシュを引き、なければ等倍で全体を
-/// 描いた音声 `a` を量子化して由来 Exact で入れる。`verify` なら当たっても量子化し直して照らす。
+/// 量子化した出力（`render_cached` と `render_area` の同じ経路）：量子化の指紋 `out_fp` でキャッシュを引き、なければ等倍で全体を
+/// 描いた音声 `a` を量子化して由来 Exact で入れる。`verify` ならヒットしても量子化し直して照合する。
 pub(super) fn quantized_output(
     cache: &mut NodeCache,
     a: &crate::value::Audio,
@@ -1767,7 +1768,7 @@ pub(super) fn quantized_output(
     Ok(v)
 }
 
-/// 流して解いた解析の結果を入れる（範囲の描画の流し解き。大きさは解析の見積もり。M13 段 1）。
+/// ストリーミングで解いた解析の結果を入れる（範囲の描画のストリーミング求解。大きさは解析の見積もり。M13 段 1）。
 pub(super) fn insert_analysis(cache: &mut NodeCache, key: Fingerprint, out: AnyOutput, bytes: u64) {
     cache.stats.analysis_solved += 1;
     cache.insert(
@@ -1780,8 +1781,8 @@ pub(super) fn insert_analysis(cache: &mut NodeCache, key: Fingerprint, out: AnyO
     );
 }
 
-/// 申告した解析をキャッシュから引き、なければ既定の解き方で解いて入れる。`verify` なら当たっても解き直して照らす。
-/// 鍵は `need_fps[k]`（等倍ポートの指紋）から作り、キャッシュ当たり＆`!verify` なら `v` が `None` でも解を返す。
+/// 申告した解析をキャッシュから引き、なければ既定の解き方で解いて入れる。`verify` ならヒットしても解き直して照合する。
+/// キーは `need_fps[k]`（等倍ポートの指紋）から作り、キャッシュヒット＆`!verify` なら `v` が `None` でも解を返す。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn solve_cached(
     cache: &mut NodeCache,
@@ -1943,7 +1944,7 @@ pub(super) fn node_need_fingerprints(
 }
 
 /// 縮小段の計画で、出力を作るために実際に値が必要なノードの集合を後ろ向きに求める（`render_cached` と `estimate` が共有）。
-/// キャッシュに当たるノードで止め、外れるノードは `inputs` と「解析キャッシュにない `need_ports`」だけを要求する。
+/// キャッシュにヒットするノードで止め、外れるノードは `inputs` と「解析キャッシュにない `need_ports`」だけを要求する。
 pub(super) fn needed_for_outputs(
     plan: &Plan,
     is_node_hit: &dyn Fn(&PlannedNode) -> bool,
@@ -2014,7 +2015,7 @@ fn focus_pins(
 }
 
 /// `focus_id` から出力へ至る経路上にある有効な多入力合流ノードについて、`focus_id` の影響を受けない側の
-/// 入力ポート（背骨合成結果・不変マスク・他枝出力）を、`focus_id` からの最短ホップ数昇順・ポート番号昇順で返す。
+/// 入力ポート（メインチェーン合成結果・不変マスク・他ブランチ出力）を、`focus_id` からの最短ホップ数昇順・ポート番号昇順で返す。
 fn merge_pin_candidates(
     plan: &Plan,
     fps: &Fingerprints,
@@ -2052,7 +2053,7 @@ fn merge_pin_candidates(
             }
         }
     }
-    // 3. 出力から逆向きに到達可能なノード集合（死んだ枝に無駄ピンを張らない）
+    // 3. 出力から逆向きに到達可能なノード集合（死んだブランチに無駄ピンを張らない）
     let mut reaches_output: BTreeSet<NodeId> = BTreeSet::new();
     for (_, from, _, _) in &plan.outputs {
         if let PortRef::Node { id } = *from {
@@ -2090,7 +2091,7 @@ fn merge_pin_candidates(
         .collect();
     merges.sort_by_key(|&(d, topo, _)| (d, topo));
 
-    // 5. 各合流ノードの入力ポート（port 0 = 背骨が最優先）から affected 外のポートを重複除去して収集
+    // 5. 各合流ノードの入力ポート（port 0 = メインチェーンが最優先）から affected 外のポートを重複除去して収集
     let mut seen_fps: BTreeSet<Fingerprint> = BTreeSet::new();
     let mut out: Vec<(Fingerprint, NodeId)> = Vec::new();
     for (_, _, m) in merges {
@@ -2123,7 +2124,7 @@ mod tests {
         Fingerprint(Digest([n; 32]))
     }
 
-    /// 同じ実体は 1 度だけ数え、項目を消したときに同じ手で減らす。上限を超えたら古い順に、固定を除いて追い出す。
+    /// 同じ実体は 1 度だけ数え、項目を消したときに同じ編集操作で減らす。上限を超えたら古い順に、固定を除いて追い出す。
     #[test]
     fn counts_shared_chunks_once_and_evicts_oldest_unpinned() {
         let a = image(512, 512, 1); // 4 タイル × 64 KiB
@@ -2171,14 +2172,14 @@ mod tests {
         assert_eq!(c.bytes(), 5 * tile);
         c.clear_externals();
         assert_eq!(c.bytes(), 4 * tile);
-        // 上限 0 は何も覚えない
+        // 上限 0 は何も保持しない
         let mut z = NodeCache::new(0);
         assert!(!z.insert_raw(fp(1), a, Origin::Exact));
         assert!(z.is_empty() && z.bytes() == 0);
     }
 
-    /// 外の値は 1 つずつ外せる（配信のために持つ表示の値を、手ごとに入れ替えて数える）。外すと、ほかの外の値・項目と共有して
-    /// いない実体の分だけ減り、写しを手放す。登録していない値は None。同じ値を 2 度登録したら、2 度外すまで数える。
+    /// 外の値は 1 つずつ外せる（配信のために持つ表示の値を、編集操作ごとに入れ替えて数える）。外すと、ほかの外の値・項目と共有して
+    /// いない実体の範囲だけ減り、コピーを手放す。登録していない値は None。同じ値を 2 度登録したら、2 度外すまで数える。
     #[test]
     fn externals_can_be_unregistered_one_by_one() {
         let tile = 256 * 256;
@@ -2200,13 +2201,13 @@ mod tests {
             Value::Image(i) => Arc::strong_count(i),
             _ => 0,
         };
-        assert_eq!(strong(&a), 2, "キャッシュが写しを持つ");
+        assert_eq!(strong(&a), 2, "キャッシュがコピーを持つ");
         // a を外す：b と共有する 3 タイルは残り、a だけのタイル 1 つ分が減る
         assert_eq!(cache.unregister_external(&a), Some(tile));
         assert_eq!(cache.bytes(), 5 * tile);
-        assert_eq!(strong(&a), 1, "写しを手放す");
+        assert_eq!(strong(&a), 1, "コピーを手放す");
         assert_eq!(cache.unregister_external(&a), None, "もう登録していない");
-        // 項目と共有する外の値を外しても、項目の分は残る
+        // 項目と共有する外の値を外しても、項目の部分は残る
         assert_eq!(cache.register_external(&c), 0);
         assert_eq!(cache.unregister_external(&c), Some(0));
         assert_eq!(cache.bytes(), 5 * tile);
@@ -2216,12 +2217,12 @@ mod tests {
         assert_eq!(cache.bytes(), 5 * tile);
         assert_eq!(cache.unregister_external(&b), Some(4 * tile));
         assert_eq!(cache.bytes(), tile, "項目だけ");
-        // 外した値の写しは手放して数えない。共有していた項目の分は、ほかの項目と同じく追い出せる（追い出しは外の値を見ない）
+        // 外した値のコピーは手放して数えない。共有していた項目の部分は、ほかの項目と同じく追い出せる（追い出しは外の値を見ない）
         cache.set_capacity(0);
         assert_eq!((cache.bytes(), cache.len()), (0, 0));
     }
 
-    /// 由来が Exact でないもの・解析は、値の当たりに使わない。
+    /// 由来が Exact でないもの・解析は、値のヒットに使わない。
     #[test]
     fn only_exact_values_hit() {
         let mut c = NodeCache::new(1 << 30);

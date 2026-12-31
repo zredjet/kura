@@ -56,7 +56,7 @@ interface PlayerState {
   /** このセッションで再生済みになったアイテム（新しい順）。 */
   history: number[];
   prefs: PlayerPrefsDto;
-  /** タグの入力に移るよう頼まれたか（シアターの T・「タグを編集」）。 */
+  /** タグの入力に移るよう要求されたか（シアターの T・「タグを編集」）。 */
   focusTags: number;
   /** ウィンドウがフルスクリーンか（シアターの操作とパネルの出し方に使う。ADR-128）。 */
   fullscreen: boolean;

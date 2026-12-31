@@ -114,7 +114,7 @@ pub fn build_interactive_mesh_pack(
 }
 
 /// 対話表示向け `KMSH` v1 バイナリパックを生成する（キャンセル監視あり）。
-/// 上限超過時は `EngineError::Limit` を返す（サーバー側で HTTP 413 へ写す）。
+/// 上限超過時は `EngineError::Limit` を返す（サーバー側で HTTP 413 へコピーする）。
 pub fn build_interactive_mesh_pack_monitored(
     bytes: &[u8],
     limits: &InteractiveModelLimits,

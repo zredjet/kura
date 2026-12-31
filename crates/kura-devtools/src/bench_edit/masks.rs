@@ -1,7 +1,7 @@
 //! `bench edit` の選択範囲とマスク（M21 段 7。docs/editing.md §21.7〜§21.8・requirements.md NFR-11・NFR-16）：
 //!
 //! - NFR-11（24MP 写真の段 2 プレビュー、1500×1000。p95 ≤ 25 ms）：
-//!   1. 選択の手（7 種すべて＋整え）：
+//!   1. 選択の編集操作（7 種すべて＋整え）：
 //!      - `photo-mask-rect`：`mask.shape(kind = "rect")` の矩形ドラッグスイープ
 //!      - `photo-mask-ellipse`：`mask.shape(kind = "ellipse")` の楕円ドラッグスイープ
 //!      - `photo-mask-path`：`mask.shape(kind = "path")` の 64 頂点投げ縄／多角形スイープ
@@ -11,9 +11,9 @@
 //!      - `photo-mask-paint`：`mask.shape(kind = "empty") → mask.paint` への 1 ストローク `AppendItems` 追記
 //!      - `photo-mask-refine`：`mask.shape(ellipse) → mask.refine` の `morph`＋`feather` 併用スイープ
 //!   2. マスク付き調整ダイヤモンド `adjust.tone → layer.blend(spine, adjust.curves(spine), mask.refine(mask.shape(ellipse, spine)))`：
-//!      - `photo-masked-adjust-drag`：調整本体 `adjust.curves` の 1 手ドラッグ（`misses = 2`・マスク枝再計算 0 回）
+//!      - `photo-masked-adjust-drag`：調整本体 `adjust.curves` の 1 回のドラッグ（`misses = 2`・マスクブランチ再計算 0 回）
 //!      - `photo-masked-refine-drag`：末尾 `mask.refine` の `feather` ドラッグ（`morph = 12` 固定併用、`misses = 2`）
-//!      - `photo-masked-upstream-drag`：上流 `adjust.tone` の 1 手ドラッグ（`Reach::Empty` 形指紋によりマスク枝 100% キャッシュヒット、`misses = 3`）
+//!      - `photo-masked-upstream-drag`：上流 `adjust.tone` の 1 回のドラッグ（`Reach::Empty` 形指紋によりマスクブランチ 100% キャッシュヒット、`misses = 3`）
 //!
 //!   ※すべてのスイープは初期パラメータと一度も交差せず、40 回すべて互いに異なる値（または新規追記ストローク）にする。
 //! - 参考記録（24MP 等倍保存 JPEG q90）：
@@ -106,7 +106,7 @@ fn lasso_path(w: u32, h: u32, step: usize) -> FixedPointList {
     FixedPointList(pts)
 }
 
-/// 1 回の筆マスク追記ストロークを作る（`--quick` でも座標が画像内に収まるよう寸法比で組む）。
+/// 1 回のブラシマスク追記ストロークを作る（`--quick` でも座標が画像内に収まるよう寸法比で組む）。
 fn mask_paint_stroke(w: u32, h: u32, i: usize) -> J {
     let wi = i64::from(w.max(8));
     let hi = i64::from(h.max(8));
@@ -434,7 +434,7 @@ fn preview_cases(w: u32, h: u32) -> Vec<PreviewCase> {
     vec![
         PreviewCase {
             case: "photo-mask-rect",
-            item: "選択の手：矩形選択（mask.shape rect）のドラッグ 1 手",
+            item: "選択の編集操作：矩形選択（mask.shape rect）のドラッグ 1 操作",
             graph: g_rect,
             node: n_rect,
             edit: set(n_rect, "rect", move |i| {
@@ -453,7 +453,7 @@ fn preview_cases(w: u32, h: u32) -> Vec<PreviewCase> {
         },
         PreviewCase {
             case: "photo-mask-ellipse",
-            item: "選択の手：楕円選択（mask.shape ellipse）のドラッグ 1 手",
+            item: "選択の編集操作：楕円選択（mask.shape ellipse）のドラッグ 1 操作",
             graph: g_ellipse,
             node: n_ellipse,
             edit: set(n_ellipse, "rect", move |i| {
@@ -472,7 +472,7 @@ fn preview_cases(w: u32, h: u32) -> Vec<PreviewCase> {
         },
         PreviewCase {
             case: "photo-mask-path",
-            item: "選択の手：投げ縄／多角形（mask.shape path 64 頂点）の 1 手",
+            item: "選択の編集操作：投げ縄／多角形（mask.shape path 64 頂点）の 1 操作",
             graph: g_path,
             node: n_path,
             edit: set(n_path, "path", move |i| {
@@ -485,7 +485,7 @@ fn preview_cases(w: u32, h: u32) -> Vec<PreviewCase> {
         },
         PreviewCase {
             case: "photo-mask-wand-contiguous",
-            item: "選択の手：自動選択（mask.wand contiguous=true、等倍 BFS＋Downscale）の許容差 1 手",
+            item: "選択の編集操作：自動選択（mask.wand contiguous=true、等倍 BFS＋Downscale）の許容差 1 操作",
             graph: g_wand_c,
             node: n_wand_c,
             edit: set(n_wand_c, "tolerance", |i| json!(21 + (i % 40))),
@@ -496,7 +496,7 @@ fn preview_cases(w: u32, h: u32) -> Vec<PreviewCase> {
         },
         PreviewCase {
             case: "photo-mask-wand-global",
-            item: "選択の手：自動選択（mask.wand contiguous=false、縮小段）の許容差 1 手",
+            item: "選択の編集操作：自動選択（mask.wand contiguous=false、縮小段）の許容差 1 操作",
             graph: g_wand_g,
             node: n_wand_g,
             edit: set(n_wand_g, "tolerance", |i| json!(21 + (i % 40))),
@@ -507,7 +507,7 @@ fn preview_cases(w: u32, h: u32) -> Vec<PreviewCase> {
         },
         PreviewCase {
             case: "photo-mask-color-range",
-            item: "選択の手：色域選択（mask.color_range）の許容差 1 手",
+            item: "選択の編集操作：色域選択（mask.color_range）の許容差 1 操作",
             graph: g_cr,
             node: n_cr,
             edit: set(n_cr, "tolerance", |i| json!(25 + (i % 60))),
@@ -518,7 +518,7 @@ fn preview_cases(w: u32, h: u32) -> Vec<PreviewCase> {
         },
         PreviewCase {
             case: "photo-mask-paint",
-            item: "選択の手：筆で選ぶ（mask.shape(empty)→mask.paint 1 ストローク AppendItems）",
+            item: "選択の編集操作：ブラシで選ぶ（mask.shape(empty)→mask.paint 1 ストローク AppendItems）",
             graph: g_paint,
             node: n_paint,
             edit: std::sync::Arc::new(move |i| Edit::AppendItems {
@@ -533,7 +533,7 @@ fn preview_cases(w: u32, h: u32) -> Vec<PreviewCase> {
         },
         PreviewCase {
             case: "photo-mask-refine",
-            item: "選択の手：整える（mask.refine morph＋feather=12 併用）の 1 手",
+            item: "選択の編集操作：整える（mask.refine morph＋feather=12 併用）の 1 操作",
             graph: g_refine,
             node: n_refine,
             edit: set(n_refine, "morph", |i| json!(1 + (i % 40) as i32)),
@@ -544,7 +544,7 @@ fn preview_cases(w: u32, h: u32) -> Vec<PreviewCase> {
         },
         PreviewCase {
             case: "photo-masked-adjust-drag",
-            item: "マスク付き調整ダイヤモンド（curves＋mask.refine）の調整本体ドラッグ 1 手",
+            item: "マスク付き調整ダイヤモンド（curves＋mask.refine）の調整本体ドラッグ 1 操作",
             graph: d_adj.graph,
             node: d_adj.adjust_curves,
             edit: set(d_adj.adjust_curves, "master", |i| {
@@ -552,13 +552,13 @@ fn preview_cases(w: u32, h: u32) -> Vec<PreviewCase> {
                 json!([[0.0, 0.0], [0.25, y], [0.75, 0.80], [1.0, 1.0]])
             }),
             step_kind: StepKind::Preview,
-            note: "マスク枝・上流背骨キャッシュヒット（misses = 2）",
+            note: "マスクブランチ・上流メインチェーンキャッシュヒット（misses = 2）",
             check_nfr16: true,
             expect_max_misses: Some(2),
         },
         PreviewCase {
             case: "photo-masked-refine-drag",
-            item: "マスク付き調整ダイヤモンドの末尾 mask.refine（morph=12＋feather）ドラッグ 1 手",
+            item: "マスク付き調整ダイヤモンドの末尾 mask.refine（morph=12＋feather）ドラッグ 1 操作",
             graph: d_ref.graph,
             node: d_ref.mask_refine,
             edit: set(d_ref.mask_refine, "feather", |i| {
@@ -571,7 +571,7 @@ fn preview_cases(w: u32, h: u32) -> Vec<PreviewCase> {
         },
         PreviewCase {
             case: "photo-masked-upstream-drag",
-            item: "マスク付き調整の上流背骨（adjust.tone）ドラッグ 1 手（Reach::Empty マスク枝ヒット確認）",
+            item: "マスク付き調整の上流メインチェーン（adjust.tone）ドラッグ 1 操作（Reach::Empty マスクブランチヒット確認）",
             graph: d_up.graph,
             node: d_up.upstream_tone,
             edit: set(d_up.upstream_tone, "contrast", |i| {
@@ -594,7 +594,7 @@ pub(super) fn bench(ctx: &mut Ctx, check: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// NFR-11：24MP 段 2 の選択の手（7 種＋整え）とマスク付き調整・マスク整えドラッグ。
+/// NFR-11：24MP 段 2 の選択の編集操作（7 種＋整え）とマスク付き調整・マスク整えドラッグ。
 fn preview(ctx: &mut Ctx, timed: bool, check: bool) -> Result<(), String> {
     let photo = ctx.photo()?.clone();
     let photo_note = if photo.suffix.is_empty() {
@@ -870,9 +870,9 @@ mod tests {
     use kura_engine::testgen::InputGen;
 
     /// 全 11 件の M21 プレビュースイープが初期パラメータと一度も交差せず 40 回すべて一意であること、
-    /// マスク付き調整ドラッグでマスク枝が再計算 0 回（`misses <= 2`）、上流背骨ドラッグで `Reach::Empty` 形指紋により
+    /// マスク付き調整ドラッグでマスクブランチが再計算 0 回（`misses <= 2`）、上流メインチェーンドラッグで `Reach::Empty` 形指紋により
     /// `mask.shape → mask.refine` が 100% キャッシュヒットすること（`misses <= 3`）、
-    /// および背骨上流＋`mask.shape(empty) → mask.paint` で背骨が段 2 に留まることを常時検証する。
+    /// およびメインチェーン上流＋`mask.shape(empty) → mask.paint` でメインチェーンが段 2 に留まることを常時検証する。
     #[test]
     fn preview_sweeps_never_hit_initial_params_and_reach_empty_keeps_mask_hits() {
         let cases = preview_cases(6000, 4000);
@@ -938,7 +938,7 @@ mod tests {
                     StepKind::CommitStep => Step::Commit(edit, CommitMode::Step),
                 };
                 let out = editor.step(step, PHOTO_LEVEL).unwrap();
-                assert_eq!(out.level, PHOTO_LEVEL, "{}: 段 0 に落ちました", pc.case);
+                assert_eq!(out.level, PHOTO_LEVEL, "{}: レベル 0 に落ちました", pc.case);
                 if let Some(want) = pc.expect_max_misses {
                     assert!(
                         out.rendered.stats.misses <= want,
@@ -950,7 +950,7 @@ mod tests {
             }
         }
 
-        // 背骨上流の調整 ＋ mask.shape(empty, spine) → mask.paint のダイヤモンドで背骨が段 2 に留まることを検証する
+        // メインチェーン上流の調整 ＋ mask.shape(empty, spine) → mask.paint のダイヤモンドでメインチェーンが段 2 に留まることを検証する
         let mut g = Graph::new_single();
         let adj = push_node(
             &mut g,
@@ -1004,7 +1004,7 @@ mod tests {
         assert_eq!(
             lp.plan.node_level(adj),
             Some(PHOTO_LEVEL),
-            "Reach::Empty により背骨の adjust.exposure は段 2 に留まる必要があります"
+            "Reach::Empty によりメインチェーンの adjust.exposure は段 2 に留まる必要があります"
         );
     }
 

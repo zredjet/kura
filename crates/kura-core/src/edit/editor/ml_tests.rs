@@ -1,5 +1,5 @@
 //! M26 段 3 受け入れテスト（E92：`SelectionExpr::FixedMask`・非破壊「背景を削除」＆Display P3 ライブ／保存／
-//! 版照合／版戻し＆M22〜M25 後方互換・配置レイヤー `body_offset`/`L.prev` 埋込・各種拒否・錠外ワーカー＆競合／中止／未検出・
+//! バージョン照合／バージョンの復元＆M22〜M25 後方互換・配置レイヤー `body_offset`/`L.prev` 埋込・各種拒否・ロック外ワーカー＆競合／中止／未検出・
 //! `MemoryBudget` `TooLarge`/`Busy`・O(1) 鮮度検知＆`ml_regenerate_mask`・GC 3 経路・PSD `-2` 往復・レシピ拒否）。
 
 use std::io::Cursor;
@@ -397,7 +397,7 @@ impl MlMaskProvider for FakeMlProvider {
         if matches!(*self.mode.lock().unwrap(), FakeMode::AlwaysEmpty) {
             return Ok(MlMaskOutcome::Empty);
         }
-        // 埋め込み先頭 2 バイトからエンコード時の先頭輝度印を拾い、画像変更を再生成テストで反映する
+        // 埋め込み先頭 2 バイトからエンコード時の先頭輝度印を取得し、画像変更を再生成テストで反映する
         let emb_head = std::fs::read(req.embedding_dir.join(sam2::IMAGE_EMB_FILE))
             .map_err(|e| MlWorkerError::Failed(e.to_string()))?;
         let shift: i32 = if emb_head.len() >= 2 && (emb_head[0] & 0x3F) >= 32 {
@@ -945,12 +945,12 @@ fn e92_1_fixed_mask_selection_combine_refine_paint_transform_load_and_pin() {
 }
 
 /// E92-2：背景への 1 手非破壊「背景を削除」（平坦 8bit・既存単独操作あり・背景プリアンブル＋上層あり・
-/// 16bit `rgba16` 昇格・1 手 Undo・透明下地再実行拒否）。
+/// 16bit `rgba16` 昇格・1 回の Undo・透明下地再実行拒否）。
 #[test]
 fn e92_2_background_remove_bg_flat_standalone_preamble_8bit_and_16bit_undo() {
     let env = M26Env::new(FakeMode::DistinctByGenerator);
 
-    // A. 平坦 8bit 写真 → 1 手昇格（image.blank rgba8 + 最下層「背景」LayerKind::Image + ML マスク）・1 手 Undo
+    // A. 平坦 8bit 写真 → 1 手昇格（image.blank rgba8 + 最下層「背景」LayerKind::Image + ML マスク）・1 回の Undo
     let (id8, _) = env.add_solid_rgb_png(32, 24, [200, 100, 50], "flat8");
     let opened = env.open_img(id8);
     let s = opened.session.clone();
@@ -986,7 +986,7 @@ fn e92_2_background_remove_bg_flat_standalone_preamble_8bit_and_16bit_undo() {
         MlStepOutcome::Failed(p) if p.code == ProblemCode::Invalid
     ));
 
-    // 1 手 Undo で元の平坦 Input(0) 文書へ完全復帰
+    // 1 回の Undo で元の平坦 Input(0) 文書へ完全復帰
     let undone = step(&env.env(), &s, vec![Step::Undo], &full_vp()).unwrap();
     let tree_after_undo = image_view_of(&undone).layers.as_ref().unwrap();
     assert_eq!(
@@ -1081,7 +1081,7 @@ fn e92_2_background_remove_bg_flat_standalone_preamble_8bit_and_16bit_undo() {
     assert_eq!(tree.layers[1].name.as_deref(), Some("上層"));
     assert!(
         tree.layers[0].paint_node.is_some(),
-        "背景プリアンブルの描画ノードが背景レイヤー枝へ引き継がれる"
+        "背景プリアンブルの描画ノードが背景レイヤーブランチへ引き継がれる"
     );
     close(&env.engine, &s);
     drafts::discard_in(&env.lib, id8).unwrap();
@@ -1159,7 +1159,7 @@ fn e92_3_display_p3_live_fallback_and_save_verify_revert_meta_and_pre_m26_compat
         "Display P3 ライブ PNG タイルに iCCP が含まれる"
     );
 
-    // 上書き保存（版 1）：output_meta_resolved == true かつ保存ファイルに Display P3 ICC + EXIF + DPI が残る
+    // 上書き保存（バージョン 1）：output_meta_resolved == true かつ保存ファイルに Display P3 ICC + EXIF + DPI が残る
     let _ = env.save_overwrite(&s);
     let vers = env.lib.db().read(|c| versions::list(c, item_id)).unwrap();
     assert_eq!(vers.len(), 2);
@@ -1167,7 +1167,7 @@ fn e92_3_display_p3_live_fallback_and_save_verify_revert_meta_and_pre_m26_compat
     let v1_rec: VersionRecord = v1.record().unwrap();
     assert!(
         v1_rec.output_meta_resolved,
-        "blank 根のメタ補完保存で output_meta_resolved == true が記録される"
+        "blank ルートのメタ補完保存で output_meta_resolved == true が記録される"
     );
     let v1_path = env.lib.layout().content_path(&v1.output_hash, &v1.ext);
     let (v1_val, _) = CodecSet::pinned()
@@ -1189,7 +1189,7 @@ fn e92_3_display_p3_live_fallback_and_save_verify_revert_meta_and_pre_m26_compat
     assert!(v1_meta.exif.is_some());
     assert!(v1_meta.dpi.is_some());
 
-    // さらに版 2 を保存し、版 1 へ Revert（再構築・ダイジェスト一致・メタ復元を検証）
+    // さらにバージョン 2 を保存し、バージョン 1 へ Revert（再構築・ダイジェスト一致・メタ復元を検証）
     let _ = step(
         &env.env(),
         &s,
@@ -1217,13 +1217,13 @@ fn e92_3_display_p3_live_fallback_and_save_verify_revert_meta_and_pre_m26_compat
     let v3 = vers_after.last().unwrap();
     assert_eq!(
         v3.output_hash, v1.output_hash,
-        "版 1 への Revert が Display P3/EXIF/DPI 込みで 1 バイト一致する"
+        "バージョン 1 への Revert が Display P3/EXIF/DPI 込みで 1 バイト一致する"
     );
     assert!(v3.record().unwrap().output_meta_resolved);
     close(&env.engine, &s);
 
     // M22〜M25 後方互換（output_meta_resolved == false）：
-    // blank 根でも output_meta_resolved == false の旧版レコードはメタ補完せず元バイト通り照合一致する
+    // blank ルートでも output_meta_resolved == false の旧バージョンレコードはメタ補完せず元バイト通り照合一致する
     let (legacy_item, _) = env.add_p3_exif_dpi_png_rgb(32, 32, [210, 60, 40], "legacy-p3");
     let opened_l = env.open_img(legacy_item);
     let sl = opened_l.session.clone();
@@ -1300,7 +1300,7 @@ fn e92_3_display_p3_live_fallback_and_save_verify_revert_meta_and_pre_m26_compat
     for b in released_orig {
         let _ = std::fs::remove_file(env.lib.layout().content_path(&b.hash, &b.ext));
     }
-    // GC を 8 日後で走らせ、旧版（output_meta_resolved = false）が Mismatch(Kept) にならず Match → Released になることを検証
+    // GC を 8 日後で走らせ、旧バージョン（output_meta_resolved = false）が Mismatch(Kept) にならず Match → Released になることを検証
     env.clock_offset_ms.store(8 * 86_400_000, Ordering::SeqCst);
     let gc_job = env.jobs.enqueue(JobKind::Gc, "{}".into()).unwrap();
     assert!(env.jobs.wait_idle(WAIT));
@@ -1378,7 +1378,7 @@ fn render_saved_version_raw(env: &M26Env, v: &versions::Version) -> Value {
 }
 
 /// E92-4：配置済み `Image`（オフセット＋`effects_pad` 補償）・`IsolatedGroup` 内 `Image`・`IsolatedGroup` 本体・
-/// 完全画面外 `Empty`・全画面選択との 100% キャッシュ共有・既存マスク 1 手置換＆1 手 Undo。
+/// 完全画面外 `Empty`・全画面選択との 100% キャッシュ共有・既存マスク 1 操作置換＆1 回の Undo。
 #[test]
 fn e92_4_placed_layers_body_offset_effects_pad_group_out_of_bounds_cache_share_and_replace() {
     let env = M26Env::new(FakeMode::DistinctByGenerator);
@@ -1475,7 +1475,7 @@ fn e92_4_placed_layers_body_offset_effects_pad_group_out_of_bounds_cache_share_a
     assert_eq!(inside.rgba[0], 220);
     assert_ne!(corner.rgba[0], 220);
 
-    // 3. 既存マスク付きレイヤーへの 1 手置換＆1 手 Undo 復帰
+    // 3. 既存マスク付きレイヤーへの 1 操作置換＆1 回の Undo 復帰
     let px_res = step(
         &env.env(),
         &s,
@@ -1921,7 +1921,7 @@ fn e92_5_refusals_adjustment_passthrough_text_shape_seltransform_locked_ancestor
     assert_clean_ml_ledger(&env.lib);
 }
 
-/// E92-6：セッション錠外でのワーカー実行（待機中に `sample`/`view` 可能）・同時実行 `Busy`・
+/// E92-6：セッションロック外でのワーカー実行（待機中に `sample`/`view` 可能）・同時実行 `Busy`・
 /// `Superseded`（選択変化／文書変化）・`Canceled`（`cancel_ml`）・`Empty` すべてで DB／blobs 0 書き込み。
 #[test]
 fn e92_6_lock_free_worker_superseded_canceled_empty_zero_writes() {
@@ -1930,7 +1930,7 @@ fn e92_6_lock_free_worker_superseded_canceled_empty_zero_writes() {
     let opened = env.open_img(item_id);
     let s = opened.session.clone();
 
-    // 1. 待機中に State 錠が解放されている確認 + 重複呼び出し Busy + 選択変更による Superseded（DB 0 件）
+    // 1. 待機中に State ロックが解放されている確認 + 重複呼び出し Busy + 選択変更による Superseded（DB 0 件）
     let (entered_rx, release_tx) = env.provider.set_barrier();
     let s_bg = s.clone();
     let lib_bg = env.lib.clone();
@@ -1952,7 +1952,7 @@ fn e92_6_lock_free_worker_superseded_canceled_empty_zero_writes() {
     });
     entered_rx.recv_timeout(WAIT).unwrap();
 
-    // ワーカー待機中に sample（State 錠取得）がブロックされず即返る
+    // ワーカー待機中に sample（State ロック取得）がブロックされず即返る
     assert!(sample(&env.env(), &s, 0, 4, 4).unwrap().is_some());
     // 2 本目の ML 要求は即 Busy
     assert!(matches!(
@@ -2158,8 +2158,8 @@ fn e92_7_memory_budget_too_large_and_busy() {
 }
 
 /// E92-8：O(1) `ml_mask_stale`（多文書キャッシュヒット非偽陽性・再オープン維持・マスク調整は stale 化せず・
-/// 上流変更で stale 化＆自動再推論ゼロ・`ml_regenerate_mask` 下流 `mask.paint`+`mask.refine` 保持＆1 手 Undo・
-/// 同一 `blob_id` 異 `generator` 解決・複合マスク鎖の単一 ML 根外拒否）。
+/// 上流変更で stale 化＆自動再推論ゼロ・`ml_regenerate_mask` 下流 `mask.paint`+`mask.refine` 保持＆1 回の Undo・
+/// 同一 `blob_id` 異 `generator` 解決・複合マスクチェーンの単一 ML 根外拒否）。
 #[test]
 fn e92_8_o1_staleness_multi_doc_reopen_same_blob_diff_generator_complex_chain_and_regenerate() {
     let env = M26Env::new(FakeMode::ReactiveToFirstPixel);
@@ -2280,11 +2280,11 @@ fn e92_8_o1_staleness_multi_doc_reopen_same_blob_diff_generator_complex_chain_an
         .layers[0];
     assert!(
         !l_mask.ml_mask_stale,
-        "マスクの整え・筆加筆では stale 化しない"
+        "マスクの整え・ブラシ加筆では stale 化しない"
     );
     let mask_tail_before = l_mask.mask_node.unwrap();
 
-    // 5. 上流の「背景」枝へ描画して先頭画素の R を 220 へ変更 → stale == true・自動再推論 0 回
+    // 5. 上流の「背景」ブランチへ描画して先頭画素の R を 220 へ変更 → stale == true・自動再推論 0 回
     let calls_before_upstream = env.provider.calls();
     let after_paint = step(
         &env.env(),
@@ -2311,7 +2311,7 @@ fn e92_8_o1_staleness_multi_doc_reopen_same_blob_diff_generator_complex_chain_an
         "上流変更で O(1) ml_mask_stale == true になる"
     );
 
-    // 6. 明示 ml_regenerate_mask → 下流 mask.paint + mask.refine を保ったまま根 Fixed のみ 1 手差し替え
+    // 6. 明示 ml_regenerate_mask → 下流 mask.paint + mask.refine を保ったままルート Fixed のみ 1 操作で差し替え
     let regen = match ml_regenerate_mask(&env.env(), &sa2, bg_layer_a, &full_vp()).unwrap() {
         MlStepOutcome::Applied(r) => r,
         other => panic!("expected Applied on regenerate, got {other:?}"),
@@ -2324,11 +2324,11 @@ fn e92_8_o1_staleness_multi_doc_reopen_same_blob_diff_generator_complex_chain_an
         mask_tail_before,
         "下流 mask.refine ノード ID がそのまま保持される"
     );
-    // 1 手 Undo で旧マスク＆stale == true に完全復帰
+    // 1 回の Undo で旧マスク＆stale == true に完全復帰
     let undone_regen = step(&env.env(), &sa2, vec![Step::Undo], &full_vp()).unwrap();
     assert!(image_view_of(&undone_regen).layers.as_ref().unwrap().layers[0].ml_mask_stale);
 
-    // 7. 複合マスク鎖（image.transform をマスクへ追加）→ 単一 ML 根外になり ml_mask_generator = None / 作り直し拒否
+    // 7. 複合マスクチェーン（image.transform をマスクへ追加）→ 単一 ML 根外になり ml_mask_generator = None / 作り直し拒否
     let after_tf_mask = step(
         &env.env(),
         &sa2,
@@ -2448,7 +2448,7 @@ fn e92_9_gc_all_three_paths_close_discard_prune_empty_trash_and_gc_job_with_pin_
             Step::AddPixelLayer {
                 target: ChainTarget::Root,
                 at: None,
-                name: Some("別枝".into()),
+                name: Some("別ブランチ".into()),
             },
         ],
         &full_vp(),
@@ -2459,7 +2459,7 @@ fn e92_9_gc_all_three_paths_close_discard_prune_empty_trash_and_gc_job_with_pin_
     drafts::discard_in(&env.lib, id1).unwrap();
     assert_clean_ml_ledger(&env.lib);
 
-    // 経路 2：ML マスクを版保存 → ゴミ箱へ移動 → Library::empty_trash で ledger::release 前削除＆完全回収
+    // 経路 2：ML マスクをバージョン保存 → ゴミ箱へ移動 → Library::empty_trash で ledger::release 前削除＆完全回収
     let o3 = env.open_img(id2);
     let _ = ml_remove_background(
         &env.env(),
@@ -2742,7 +2742,7 @@ fn e92_reg_m1_resolve_save_output_meta_never_revives_spatial_meta_after_geometry
             .is_some_and(|b| icc::is_display_p3(b))
     );
 
-    // 2. 背景削除 + 同寸 image.transform(canvas="keep")（親背骨 SpaceMap::Reset）：
+    // 2. 背景削除 + 同寸 image.transform(canvas="keep")（親メインチェーン SpaceMap::Reset）：
     //    grid / pivot / slices は復活せず None / 空、dpi / exif / Display P3 ICC は維持される
     let mut g_transform = g_identity.clone();
     let next_id = NodeId(g_transform.next_id);
@@ -2786,7 +2786,7 @@ fn e92_reg_m1_resolve_save_output_meta_never_revives_spatial_meta_after_geometry
             .is_some_and(|b| icc::is_display_p3(b))
     );
 
-    // 3. 背景削除 + 同寸 image.flip（親背骨非 Identity）：grid / pivot / slices は復活しない
+    // 3. 背景削除 + 同寸 image.flip（親メインチェーン非 Identity）：grid / pivot / slices は復活しない
     let mut g_flip = g_identity.clone();
     let flip_id = NodeId(g_flip.next_id);
     g_flip.next_id += 1;
@@ -3046,7 +3046,7 @@ fn e92_reg_m3_save_as_existing_finish_existing_releases_ml_asset_and_blob() {
     };
     let (id_existing, _) = env.add_blob_item(&expected_png, "png", MediaKind::Image, "existing");
 
-    // id_a で背景削除し、ワーカー未起動の JobManager へ SaveAs を積む（edit_job_blobs が登録される）
+    // id_a で背景削除し、ワーカー未起動の JobManager へ SaveAs を投入する（edit_job_blobs が登録される）
     let opened = env.open_img(id_a);
     let s = opened.session.clone();
     let _ = match ml_remove_background(&env.env(), &s, MlRemoveBgTarget::Background, &full_vp())
@@ -3119,7 +3119,7 @@ fn e92_reg_m3_save_as_existing_finish_existing_releases_ml_asset_and_blob() {
     assert_clean_ml_ledger(&env.lib);
 }
 
-/// 回帰テスト（Minor 3a）：一度も版保存せず下書き（`edit_draft_blobs`＋`edit_ml_assets`）のみに
+/// 回帰テスト（Minor 3a）：一度もバージョン保存せず下書き（`edit_draft_blobs`＋`edit_ml_assets`）のみに
 /// ML マスクを持つアイテムをゴミ箱へ入れて `empty_trash` したとき完全回収されること。
 #[test]
 fn e92_reg_minor_draft_only_trash_and_empty_trash_collects_ml_asset() {
@@ -3137,7 +3137,7 @@ fn e92_reg_minor_draft_only_trash_and_empty_trash_collects_ml_asset() {
         MlStepOutcome::Applied(r) => r,
         other => panic!("expected Applied, got {other:?}"),
     };
-    // 版保存せず閉じて下書きのみを残す
+    // バージョン保存せず閉じて下書きのみを残す
     close(&env.engine, &opened.session);
     let (draft_cnt, ml_cnt): (i64, i64) = env
         .lib
@@ -3167,7 +3167,7 @@ fn e92_reg_minor_draft_only_trash_and_empty_trash_collects_ml_asset() {
     assert_clean_ml_ledger(&env.lib);
 }
 
-/// 回帰テスト（Minor 3b）：Phase 3（`ml_assets::register_png` 完了）直後〜Phase 4 `State` 錠再取得の隙間に
+/// 回帰テスト（Minor 3b）：Phase 3（`ml_assets::register_png` 完了）直後〜Phase 4 `State` ロック再取得の隙間に
 /// `Superseded` が割り込んだ場合、`discard_unused_pin` が `edit_ml_assets`・`blobs`・`files/` 実ファイルを
 /// すべて 0 件まで巻き戻すことを決定的に検証する。
 #[test]
@@ -3188,7 +3188,7 @@ fn e92_reg_minor_phase3_to_phase4_gap_superseded_rolls_back_registered_ml_asset(
             .read(|c| Ok(c.query_row("SELECT count(*) FROM edit_ml_assets", [], |r| r.get(0))?))
             .unwrap();
         assert_eq!(ml_mid, 1, "フック時点で register_png は完了している");
-        // Phase 4 の State 錠再取得より前に文書 rev を進めて Superseded を強制誘発する
+        // Phase 4 の State ロック再取得より前に文書 rev を進めて Superseded を強制誘発する
         let eenv = EditorEnv {
             library: &lib_for_hook,
             jobs: &jobs_for_hook,
@@ -3252,7 +3252,7 @@ impl MlMaskProvider for PanicIfCalledMlProvider {
     ) -> Result<MlMaskOutcome, MlWorkerError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         panic!(
-            "Vision/ML プロバイダは再描画・版戻し・独立ライブラリ再現中に一切呼ばれてはなりません ({:?})",
+            "Vision/ML プロバイダは再描画・バージョンの復元・独立ライブラリ再現中に一切呼ばれてはなりません ({:?})",
             req.generator
         );
     }
@@ -3261,7 +3261,7 @@ impl MlMaskProvider for PanicIfCalledMlProvider {
 /// E94（M26 段 5）：別環境／OS 非依存 1 ビット完全一致テスト。
 ///
 /// 1. ライブラリ A で Display P3＋EXIF＋DPI 写真に `ml_remove_background`（背景昇格＋ML 固定マスク）→
-///    `mask.refine`（ぼかし＋拡縮）→上層調整レイヤーを追加して版 1 保存・版 2 保存・PSD 書き出し。
+///    `mask.refine`（ぼかし＋拡縮）→上層調整レイヤーを追加してバージョン 1 保存・バージョン 2 保存・PSD 書き出し。
 /// 2. 保存文書 JSON に OS 版・計算装置名・生成器名等の環境依存文字列が 1 バイトも含まれないことを検証。
 /// 3. Vision を呼ぶと即パニックする [`PanicIfCalledMlProvider`] を差し込んだ別 `EngineServices`（`calls == 0`）で
 ///    同一ライブラリを再オープン→再描画→`SaveMode::Revert { to: 1 }`→PSD 再書き出しを行い、
@@ -3273,7 +3273,7 @@ impl MlMaskProvider for PanicIfCalledMlProvider {
 fn e94_cross_env_os_independent_1bit_determinism_without_vision() {
     use kura_engine::render::Engine;
 
-    // --- 1. ライブラリ A で ML マスク生成・編集・版保存・PSD 書き出し ---
+    // --- 1. ライブラリ A で ML マスク生成・編集・バージョン保存・PSD 書き出し ---
     let env_a = M26Env::new(FakeMode::DistinctByGenerator);
     let (item_id, orig_hash) = env_a.add_p3_exif_dpi_png_rgb(48, 36, [220, 90, 50], "e94-p3-ml");
     let orig_bytes = std::fs::read(env_a.lib.layout().content_path(&orig_hash, "png")).unwrap();
@@ -3299,7 +3299,7 @@ fn e94_cross_env_os_independent_1bit_determinism_without_vision() {
         .expect("ML 背景削除レイヤーがある");
     let refine_id = bg_layer.mask_node.expect("mask.refine がある");
 
-    // mask.refine のぼかし・拡縮＋上層露光調整を加えて版 1 を保存
+    // mask.refine のぼかし・拡縮＋上層露光調整を加えてバージョン 1 を保存
     let _ = step(
         &env_a.env(),
         &s,
@@ -3326,7 +3326,7 @@ fn e94_cross_env_os_independent_1bit_determinism_without_vision() {
     .unwrap();
     let _ = env_a.save_overwrite(&s);
 
-    // ライブラリ A 版 1 の PSD 書き出し・保存 PNG・文書 JSON を採取
+    // ライブラリ A バージョン 1 の PSD 書き出し・保存 PNG・文書 JSON を採取
     let psd_dir = tempfile::tempdir().unwrap();
     let psd_a_path = psd_dir.path().join("lib-a-v1.psd");
     let _ = export_psd(&env_a.env(), &s, &psd_a_path).unwrap();
@@ -3334,7 +3334,7 @@ fn e94_cross_env_os_independent_1bit_determinism_without_vision() {
 
     let vers_a = env_a.lib.db().read(|c| versions::list(c, item_id)).unwrap();
     let v1_a = &vers_a[1];
-    let v1_doc_id = v1_a.doc_id.expect("版 1 文書がある");
+    let v1_doc_id = v1_a.doc_id.expect("バージョン 1 文書がある");
     let v1_doc_bytes = env_a
         .lib
         .db()
@@ -3379,7 +3379,7 @@ fn e94_cross_env_os_independent_1bit_determinism_without_vision() {
     )
     .unwrap();
 
-    // さらに版 2 を作成してエディタを閉じる（Revert 検証の土台）
+    // さらにバージョン 2 を作成してエディタを閉じる（Revert 検証の土台）
     let _ = step(
         &env_a.env(),
         &s,
@@ -3468,8 +3468,8 @@ fn e94_cross_env_os_independent_1bit_determinism_without_vision() {
         engine: &engine_b,
     };
 
-    // 3a. 8 日後 GC で版 1 を `save::verify_version` により文書＋固定 ML マスクからゼロ再描画照合し
-    //     `Released` へ落とす（Vision 0 回呼出で 1 バイト一致 → 版 1 実ファイルを解放）。
+    // 3a. 8 日後 GC でバージョン 1 を `save::verify_version` により文書＋固定 ML マスクからゼロ再描画照合し
+    //     `Released` へ落とす（Vision 0 回呼出で 1 バイト一致 → バージョン 1 実ファイルを解放）。
     let gc_job_b = jobs_b.enqueue(JobKind::Gc, "{}".into()).unwrap();
     assert!(jobs_b.wait_idle(WAIT));
     assert_done(&jobs_b.get(gc_job_b).unwrap());
@@ -3477,11 +3477,11 @@ fn e94_cross_env_os_independent_1bit_determinism_without_vision() {
     assert_eq!(
         vers_b_after_gc[1].file_state,
         versions::FileState::Released,
-        "別ライブラリ B（Vision 非呼出）の GC verify_version が 1 バイト一致して版 1 を Released にできる"
+        "別ライブラリ B（Vision 非呼出）の GC verify_version が 1 バイト一致してバージョン 1 を Released にできる"
     );
     assert_eq!(no_vision_b.calls(), 0);
 
-    // 3b. 版 1 実ファイル解放後の状態で再オープン・版 1 へ Revert（強制フル再構築で PNG 出力）
+    // 3b. バージョン 1 実ファイル解放後の状態で再オープン・バージョン 1 へ Revert（強制フル再構築で PNG 出力）
     let reopened = open(
         &eenv_b,
         &OpenRequest {
@@ -3501,13 +3501,13 @@ fn e94_cross_env_os_independent_1bit_determinism_without_vision() {
     let v3_b = vers_b.last().unwrap();
     assert_eq!(
         v3_b.output_hash, v1_a.output_hash,
-        "別ライブラリ B（Vision 非呼出）の Revert がライブラリ A 版 1 と 1 バイト一致する"
+        "別ライブラリ B（Vision 非呼出）の Revert がライブラリ A バージョン 1 と 1 バイト一致する"
     );
     let png_b = std::fs::read(lib_b.layout().content_path(&v3_b.output_hash, "png")).unwrap();
     assert_eq!(png_b, v1_png_a);
     close(&engine_b, &s2);
 
-    // 3c. Revert 後の頭（版 3 == 版 1 相当）を開き直し、Vision 0 回呼出で PSD 再書き出しも 1 バイト完全一致
+    // 3c. Revert 後の先頭（バージョン 3 == バージョン 1 相当）を開き直し、Vision 0 回呼出で PSD 再書き出しも 1 バイト完全一致
     let reopened_v3 = open(
         &eenv_b,
         &OpenRequest {
@@ -4071,7 +4071,7 @@ fn ml_inpaint_patch_undo_cache_key_stale_regenerate_and_recipe_rejection() {
     );
 
     // 4. Undo → 別選択範囲 B で実行 → 同一 input_digest でも params_json(maskDigest/bbox) が異なるため
-    //    キャッシュ衝突せず再推論される（provider 呼出 = 2）。なお A は Redo 枝から落ちて GC 済みになるため
+    //    キャッシュ衝突せず再推論される（provider 呼出 = 2）。なお A は Redo ブランチから落ちて GC 済みになるため
     //    A・B 両方を同時に重ねた状態では 2 件の edit_ml_assets 行が共存することも確認する。
     let _ = step(&env.env(), &sid, vec![Step::UnifiedUndo], &full_vp()).unwrap();
     select_rect(&env, &sid, 32, 20, 14, 12);
@@ -4181,7 +4181,7 @@ fn ml_inpaint_patch_undo_cache_key_stale_regenerate_and_recipe_rejection() {
     );
     assert!(!patch_after_upstream.ml_mask_stale);
 
-    // 7. ml_regenerate_patch → 1 手で再生成、ml_patch_stale クリア、名前・不透明度を維持
+    // 7. ml_regenerate_patch → 1 操作で再生成、ml_patch_stale クリア、名前・不透明度を維持
     let MlStepOutcome::Applied(regen_out) =
         ml_regenerate_patch(&env.env(), &sid, patch_b_id, &full_vp()).unwrap()
     else {
@@ -4200,7 +4200,7 @@ fn ml_inpaint_patch_undo_cache_key_stale_regenerate_and_recipe_rejection() {
     assert!((regen_patch.opacity - 0.8).abs() < 1e-6);
     assert!(!regen_patch.ml_patch_stale);
 
-    // 1 手 Undo で stale 状態へ戻る
+    // 1 回の Undo で stale 状態へ戻る
     let undone_regen = step(&env.env(), &sid, vec![Step::UnifiedUndo], &full_vp()).unwrap();
     assert!(
         image_view_of(&undone_regen)
@@ -4278,7 +4278,7 @@ fn ml_inpaint_timeline_single_entry_and_move_patch_stale_roundtrip() {
     assert_eq!(
         after_len,
         before_len + 1,
-        "ml_inpaint は統合タイムラインへ TimelineEntry::Apply 1 件だけ積むはず"
+        "ml_inpaint は統合タイムラインへ TimelineEntry::Apply 1 件だけ投入するはず"
     );
     let patch_id = applied.created[0];
 
@@ -4976,7 +4976,7 @@ fn ml_sam_select_caches_embedding_and_assets_supports_modes_undo_and_feeds_lama_
         },
     ];
 
-    // 1. 初回クリック：Stage 1 エンコード + Stage 2 デコードが各 1 回実行され、FixedMask 選択が 1 手 Undo で積まれる
+    // 1. 初回クリック：Stage 1 エンコード + Stage 2 デコードが各 1 回実行され、FixedMask 選択が 1 回の Undo で投入される
     let ivp = full_vp().image();
     let s1 =
         match ml_sam_select(&env.env(), &sid, &p1, SelectionCombineMode::Replace, &ivp).unwrap() {
@@ -5455,7 +5455,7 @@ fn set_rect_selection(
 #[test]
 fn ml_sam_h1_all_four_modes_combine_against_s0_and_restore_base_pixel_exact() {
     let env = M26Env::new(FakeMode::DistinctByGenerator);
-    // R=10 (< 32) でフェイクデコーダの shift == 0（点中心ど真ん中：+ 半径 5、- 半径 3）
+    // R=10 (< 32) でフェイクデコーダの shift == 0（点中心ど中央：+ 半径 5、- 半径 3）
     let (item_id, _) = env.add_solid_rgba_png(64, 48, [10, 80, 120, 255], "sam-h1-modes");
     let sid = env.open_img(item_id).session;
     let ivp = full_vp().image();
@@ -6025,7 +6025,7 @@ fn ml_sam_h4_m4_regenerate_guards_and_ambiguous_recipe_provenance_rejection() {
         rec_id,
     )
     .unwrap();
-    // 見本エディタ内に単一 ML 根レイヤーを作成し由来を coreml.sam2/1 へ設定してレシピ見本ガードを検証
+    // 見本エディタ内に単一 ML ルートレイヤーを作成し由来を coreml.sam2/1 へ設定してレシピ見本ガードを検証
     assert!(matches!(
         ml_select(
             &env.env(),
@@ -6221,7 +6221,7 @@ fn m32b4_birefnet_select_remove_bg_regenerate_and_recipe_portability() {
     assert_eq!(loaded.recipe.ml_inputs[0].generator, "coreml.birefnet/1");
     assert_eq!(loaded.recipe.ml_inputs[0].params_json, json!({}));
 
-    // 4. 上流の「背景」枝へ描画して先頭画素を変更 → stale 検知 → ml_regenerate_mask(BiRefNet) で新鮮化
+    // 4. 上流の「背景」ブランチへ描画して先頭画素を変更 → stale 検知 → ml_regenerate_mask(BiRefNet) で新鮮化
     let adj_out = step(
         &env.env(),
         &sid,

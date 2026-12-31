@@ -3,16 +3,16 @@
 //! 1. **線**：点と点のあいだをブレゼンハム（両端を含む）でつなぐ。`dx = |x1−x0|`・`dy = −|y1−y0|`・`err = dx + dy` から、
 //!    点を置き、終点なら終わり、`e2 = 2·err` が `e2 ≥ dy` なら x を進め（err += dy）、`e2 ≤ dx` なら y を進める（err += dx）。
 //!    向きは点の順（a から b）。続く区間は、前の区間の終点を重ねずにつなぎ、同じ点が続いたら 1 つにする。
-//! 2. **ピクセルパーフェクト**：最後に残した点 p・いまの点 c・次の点 n が L 字（p と n が斜めに隣り合い、c がどちらとも
+//! 2. **ピクセルパーフェクト**：最後に残した点 p・いまの点 c・次の点 n が L 文字（p と n が斜めに隣り合い、c がどちらとも
 //!    縦か横で並ぶ）なら c を除く。最初と最後の点は除かない。
-//! 3. **筆の形**：大きさ s（1〜255）の s×s のブロックを、左上が点から `⌊(s−1)/2⌋` だけ左上になるように置く。
+//! 3. **ブラシの形**：大きさ s（1〜255）の s×s のブロックを、左上が点から `⌊(s−1)/2⌋` だけ左上になるように置く。
 //!    四角はブロック全部、円はブロックの中の (i, j) のうち `(2i+1−s)² + (2j+1−s)² ≤ s² − s` のもの。
-//! 4. 線の各点に筆の形を押した画素の和集合を求め、各画素に 1 回だけ色を置く（重なっても濃くならず、順番に左右されない）。
+//! 4. 線の各点にブラシの形を押した画素の和集合を求め、各画素に 1 回だけ色を置く（重なっても濃くならず、順番に左右されない）。
 
 use crate::error::EngineError;
 use crate::geom::{IPoint, IRect};
 
-/// 筆の形。
+/// ブラシの形。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BrushShape {
@@ -20,7 +20,7 @@ pub enum BrushShape {
     Circle,
 }
 
-/// 筆。
+/// ブラシ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Brush {
@@ -29,7 +29,7 @@ pub struct Brush {
     pub size: u8,
 }
 
-/// 筆の形の画素（点からのずれ。行の順）。
+/// ブラシの形の画素（点からのずれ。行の順）。
 pub fn footprint(b: Brush) -> Vec<(i64, i64)> {
     let s = i64::from(b.size.max(1));
     let o = (s - 1) / 2;
@@ -51,7 +51,7 @@ pub fn footprint(b: Brush) -> Vec<(i64, i64)> {
     out
 }
 
-/// 筆の形の画素の数（形を作らずに求める。円は大きさごとに 1 回だけ数えて覚える）。
+/// ブラシの形の画素の数（形を作らずに求める。円は大きさごとに 1 回だけ数えて保持する）。
 pub fn footprint_len(b: Brush) -> u64 {
     let s = u64::from(b.size.max(1));
     match b.shape {
@@ -74,7 +74,7 @@ pub fn footprint_len(b: Brush) -> u64 {
     }
 }
 
-/// 筆の形が点から広がる範囲（左上・右下のずれ。どちらの形もこのブロックに収まる）。
+/// ブラシの形が点から広がる範囲（左上・右下のずれ。どちらの形もこのブロックに収まる）。
 pub fn reach(b: Brush) -> (i64, i64) {
     let s = i64::from(b.size.max(1));
     let o = (s - 1) / 2;
@@ -86,7 +86,7 @@ fn segment_len(a: IPoint, b: IPoint) -> u64 {
     a.x.abs_diff(b.x).max(a.y.abs_diff(b.y)) + 1
 }
 
-/// 線をつないだ道の点の数の上限（点を作らずに求める。手間の見積もりに使う）。
+/// 線をつないだ経路の点の数の上限（点を作らずに求める。計算コストの見積もりに使う）。
 pub fn path_len_bound(points: &[IPoint]) -> u64 {
     match points {
         [] => 0,
@@ -159,7 +159,7 @@ impl Iterator for Line {
     }
 }
 
-/// 点の列をつないだ道（同じ点が続いたら 1 つ）。
+/// 点の列をつないだ軌跡（同じ点が続いたら 1 つ）。
 fn raw_path(points: &[IPoint]) -> impl Iterator<Item = IPoint> + '_ {
     let first = points.first().copied();
     let segments = points
@@ -177,7 +177,7 @@ fn is_l(p: IPoint, c: IPoint, n: IPoint) -> bool {
     (p.x == c.x || p.y == c.y) && (n.x == c.x || n.y == c.y) && p.x != n.x && p.y != n.y
 }
 
-/// 道の点を順に `f` に渡す（ピクセルパーフェクトなら L 字の角を除く）。`f` がエラーを返したらそこで止める。
+/// 経路の点を順に `f` に渡す（ピクセルパーフェクトなら L 文字の角を除く）。`f` がエラーを返したらそこで止める。
 pub fn for_each_path_point<E>(
     points: &[IPoint],
     pixel_perfect: bool,
@@ -203,7 +203,7 @@ pub fn for_each_path_point<E>(
     Ok(())
 }
 
-/// 道の点の列（テスト・共有のベクタ用）。
+/// 経路の点の列（テスト・共有のベクタ用）。
 pub fn path(points: &[IPoint], pixel_perfect: bool) -> Vec<IPoint> {
     let mut out = Vec::new();
     let _ = for_each_path_point::<std::convert::Infallible>(points, pixel_perfect, |p| {
@@ -215,7 +215,7 @@ pub fn path(points: &[IPoint], pixel_perfect: bool) -> Vec<IPoint> {
 
 pub use crate::paint::mask::Mask;
 
-/// 点の外接矩形に筆の広がりを足した矩形（`clip` で切ったもの。重ならなければ None）。
+/// 点の外接矩形にブラシの広がりを足した矩形（`clip` で切ったもの。重ならなければ None）。
 pub fn stroke_bounds(points: &[IPoint], brush: Brush, clip: IRect) -> Option<IRect> {
     let first = points.first()?;
     let (mut x0, mut y0, mut x1, mut y1) = (first.x, first.y, first.x, first.y);
@@ -234,7 +234,7 @@ pub fn stroke_bounds(points: &[IPoint], brush: Brush, clip: IRect) -> Option<IRe
     (bx0 < bx1 && by0 < by1).then(|| IRect::new(bx0, by0, (bx1 - bx0) as u32, (by1 - by0) as u32))
 }
 
-/// ストロークの画素の集合（`clip` の中だけ）。`clip` と重ならなければ None。押した画素 65,536 個ごとに中止を確かめる。
+/// ストロークの画素の集合（`clip` の中だけ）。`clip` と重ならなければ None。押した画素 65,536 個ごとに中止を確認する。
 pub fn stroke_mask(
     points: &[IPoint],
     brush: Brush,
@@ -242,13 +242,13 @@ pub fn stroke_mask(
     clip: IRect,
     mon: &dyn crate::monitor::Monitor,
 ) -> Result<Option<Mask>, EngineError> {
-    // 道は点の外接矩形の中に収まるので、筆の広がりを足した矩形と clip の重なりだけを見る
+    // 経路は点の外接矩形の中に収まるので、ブラシの広がりを足した矩形と clip の重なりだけを見る
     let Some(rect) = stroke_bounds(points, brush, clip) else {
         return Ok(None);
     };
     let fp = footprint(brush);
     let mut mask = Mask::new(rect)?;
-    // 押した画素の数で数えて、65,536 画素ごとに中止を確かめる（大きな筆でも 1 本の中で止まれるように）
+    // 押した画素の数で数えて、65,536 画素ごとに中止を確認する（大きなブラシでも 1 本の中で止まれるように）
     let mut pushed = 0u64;
     for_each_path_point(points, pixel_perfect, |p| {
         let before = pushed;
@@ -298,7 +298,7 @@ mod tests {
 
     #[test]
     fn pixel_perfect_drops_l_corners() {
-        // 右・下・右の階段は L 字の角が落ちて斜めになる
+        // 右・下・右の階段は L 文字の角が落ちて斜めになる
         let pts = [p(0, 0), p(1, 0), p(1, 1), p(2, 1), p(2, 2)];
         assert_eq!(path(&pts, false).len(), 5);
         assert_eq!(path(&pts, true), [p(0, 0), p(1, 1), p(2, 2)]);
@@ -345,7 +345,7 @@ mod tests {
         );
     }
 
-    /// 大きな筆の 1 本のストロークの中でも中止できる（押した画素の数で数える）。
+    /// 大きなブラシの 1 本のストロークの中でも中止できる（押した画素の数で数える）。
     #[test]
     fn a_single_big_stroke_can_be_canceled() {
         let b = Brush {
@@ -362,7 +362,7 @@ mod tests {
             &flag,
         );
         assert!(matches!(r, Err(EngineError::Canceled)));
-        // 1 点だけ（65,536 画素に届かない）なら確かめずに終わる
+        // 1 点だけ（65,536 画素に届かない）なら確認せずに終わる
         assert!(stroke_mask(&[p(0, 0)], b, false, IRect::new(0, 0, 400, 300), &flag).is_ok());
     }
 

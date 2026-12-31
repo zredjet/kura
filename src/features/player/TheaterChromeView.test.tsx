@@ -202,7 +202,7 @@ describe('Theater 操作非表示（純粋な全画面）モード（ADR-274）'
     expect(screen.getByTestId('side-panel-queue')).toBeInTheDocument();
     expect(theater).not.toHaveAttribute('data-chrome-hidden');
 
-    // 上部ボタンにフォーカスを当ててクリック（同ティックで .stage クリックへ伝播して戻らないこと）
+    // 上部ボタンにフォーカスを適用してクリック（同ティックで .stage クリックへ伝播して戻らないこと）
     hideBtn.focus();
     expect(document.activeElement).toBe(hideBtn);
     fireEvent.click(hideBtn);

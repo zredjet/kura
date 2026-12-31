@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from './Icon';
 
-/** 範囲を選ぶ（音声エディタの道具）：両端の括弧と中の線。 */
+/** 範囲を選ぶ（音声エディタのツール）：両端の括弧と中の線。 */
 export function SelectRangeIcon(props: IconProps) {
   return (
     <Icon {...props}>

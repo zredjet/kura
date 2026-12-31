@@ -84,7 +84,7 @@ describe('インスペクタのプレビューを置き換えるもの', () => {
   });
 
   it('クイックルックの見本（centered）は枠の中で縦横とも中央に寄せる。インスペクタの見本は左寄せのまま', () => {
-    // 画面の確かめ：クイックルックの min(720px, 80vw) × min(360px, 60vh) の枠の中で左寄せに出て、広い画面では左に寄っていた
+    // 画面の確認：クイックルックの min(720px, 80vw) × min(360px, 60vh) の枠の中で左寄せに出て、広い画面では左に寄っていた
     render(
       <>
         <FontSpecimen family="a" name="中央" centered />
@@ -258,7 +258,7 @@ describe('インスペクタのプレビューを置き換えるもの', () => {
       useViewStore.setState({ quickLook: false });
     });
 
-    it('anim_tag 永続化は直列化・最新値へ合流し、確定時に再生位置をコマ 0 へ戻さず、失敗時はロールバックする（M29-2 回帰）', async () => {
+    it('anim_tag 永続化は直列化・最新値へ合ストリーミング、確定時に再生位置をコマ 0 へ戻さず、失敗時はロールバックする（M29-2 回帰）', async () => {
       const deferred = <T,>() => {
         let resolve!: (v: T) => void;
         let reject!: (e: unknown) => void;

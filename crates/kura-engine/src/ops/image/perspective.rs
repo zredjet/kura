@@ -74,7 +74,7 @@ pub struct PerspectiveParams {
     pub canvas: RotateCanvas,
     /// 補間フィルタ（既定 `lanczos3`）。
     pub filter: WarpFilter,
-    /// 出力の大きさの固定指定（プレビュー段用。画面には出さない。既定 `null`）。
+    /// 出力の大きさの固定指定（プレビューレベル用。画面には出さない。既定 `null`）。
     pub size: Option<Size>,
 }
 

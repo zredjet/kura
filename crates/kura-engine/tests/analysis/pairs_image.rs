@@ -1,6 +1,6 @@
-//! E26 の画像の分：意味の対・対のない解析・偽の値の作り方（`tests/analysis_ops.rs` が読む）。
-//! 画像の解析を足す班は、ここに行を足す。対の検査は行（`Pair`）を受け取り、行の版の操作を当て（`Pair::apply`）、
-//! 解析は登録表の（ID, 版）で引く（`Pair::analyze`）。補助に使うほかの操作は今の版で当てる。
+//! E26 の画像の分：意味の対・対のない解析・ダミーの値の作り方（`tests/analysis_ops.rs` が読む）。
+//! 画像の解析を足す班は、ここに行を足す。対の検査は行（`Pair`）を受け取り、行のバージョンの操作を当て（`Pair::apply`）、
+//! 解析は登録表の（ID, バージョン）で引く（`Pair::analyze`）。補助に使うほかの操作は今のバージョンで適用する。
 
 use std::collections::BTreeSet;
 use std::io::Cursor;
@@ -30,7 +30,7 @@ use serde_json::json;
 
 use super::{FakeField, Pair, Perturb, apply_op, current_op, err};
 
-/// 意味の対（操作の版・解析の版ごとの行）。申告のある行は、操作が読む欄（`reads`）を書く。
+/// 意味の対（操作のバージョン・解析のバージョンごとの行）。申告のある行は、操作が読む欄（`reads`）を書く。
 pub const PAIRS: &[Pair] = &[
     Pair {
         op: "image.trim_alpha",
@@ -105,7 +105,7 @@ pub const PAIRS: &[Pair] = &[
 /// 対のない解析（どの操作とも意味の対を持たないもの）と理由。
 pub const UNPAIRED: &[(&str, &str)] = &[];
 
-/// 偽の値の作り方（操作が申告する解析ごとに、結果の欄ごと。JSON の結果は欄の一覧が結果の欄と同じであること）。
+/// ダミーの値の作り方（操作が申告する解析ごとに、結果の欄ごと。JSON の結果は欄の一覧が結果の欄と同じであること）。
 pub const FAKES: &[(&str, &[FakeField])] = &[
     (
         "image.opaque_bounds",
@@ -484,7 +484,7 @@ fn trim_cuts_the_opaque_bounds(engine: &Engine, p: &Pair) -> Result<(), String> 
 
 // ---- 段 8 の画像の解析の対（image.colors・image.alpha・image.pixel_scale・image.sprite_grid） ----
 
-/// 補助に使う操作 1 つ（今の版）を、渡したエンジンで値に当てる。
+/// 補助に使う操作 1 つ（今のバージョン）を、渡したエンジンで値に適用する。
 fn op(
     engine: &Engine,
     id: &str,
@@ -525,7 +525,7 @@ fn keys8(px: &Raster) -> Vec<u32> {
     out
 }
 
-/// 行の版の解析の例の入力（登録表で引く）。
+/// 行のバージョンの解析の例の入力（登録表で引く）。
 fn examples(engine: &Engine, p: &Pair) -> Result<Vec<Value>, String> {
     Ok(p.analysis_inputs(engine)?
         .into_iter()
@@ -752,7 +752,7 @@ fn alpha_kind_predicts_what_formats_keep(engine: &Engine, p: &Pair) -> Result<()
             let encoded = codecs.encode_bytes(v, format, &json!({}), &NoMonitor);
             let bytes = match encoded {
                 Ok((bytes, _)) => bytes,
-                // JPEG は透明を持てない画像を断る（予告は Removed）
+                // JPEG は透明を持てない画像を拒否する（予告は Removed）
                 Err(_) if loss == Some(AlphaLoss::Removed) => continue,
                 Err(e) => return Err(ctx(&format!("{format} に書けない（予告 {loss:?}）: {e}"))),
             };
@@ -810,7 +810,7 @@ fn scaled_axis(a: Option<AxisScale>, k: u32) -> Option<AxisScale> {
 }
 
 /// 格子に合わせて切り抜き（位相から k の倍数の長さ）、最近傍で 1/k にして k 倍に戻すと元と同じか。
-/// 格子に合わせると空になるときは真（照らすものがない）。
+/// 格子に合わせると空になるときは真（照合するものがない）。
 fn round_trip_restores(
     engine: &Engine,
     p: &Pair,
@@ -883,7 +883,7 @@ fn nearest_round_trip_follows_the_pixel_scale(engine: &Engine, p: &Pair) -> Resu
     bases.extend(examples(engine, p)?.into_iter().filter(
         |v| matches!(v, Value::Image(img) if img.px.width() <= 64 && img.px.height() <= 64),
     ));
-    // 透明な画素の RGB がばらばらの絵。透明な画素は縦にも横にも隣り合わない（i % 3 == 0）ので、見た目の変わり目と
+    // 透明な画素の RGB がばらばらの画像。透明な画素は縦にも横にも隣り合わない（i % 3 == 0）ので、見た目の変わり目と
     // 生の値の変わり目は同じ（倍率 1・lossless は真）。左上 (0, 0) は透明
     let mut r = kura_engine::determinism::rng(263);
     let data: Vec<u8> = (0..8 * 6)
@@ -934,16 +934,16 @@ fn nearest_round_trip_follows_the_pixel_scale(engine: &Engine, p: &Pair) -> Resu
             }
         }
     }
-    // lossless が偽になる絵：透明な画素の多い絵を k ≥ 2 で上げ、左上の透明なブロックの中の 1 画素
+    // lossless が偽になる画像：透明な画素の多い画像を k ≥ 2 で上げ、左上の透明なブロックの中の 1 画素
     // （(min(1, kx − 1), min(1, ky − 1))）の RGB だけを変える。見た目は変わらないので倍率と位相は上げたものと同じ。
     // 生の値の変わり目がブロックの中（格子の外）にできるので lossless は偽で、1/k → k 倍に戻すと元に戻らない
     let (w, h) = (8u32, 6u32);
     let ps0 = p.analyze::<PixelScale>(engine, &dotted, &NoParams {})?;
     if !ps0.lossless {
-        return Err(format!("透明な画素の多い絵の lossless が偽：{ps0:?}"));
+        return Err(format!("透明な画素の多い画像の lossless が偽：{ps0:?}"));
     }
     for (kx, ky) in [(2u32, 2u32), (3, 2), (1, 4), (5, 3)] {
-        let ctx = |m: &str| format!("透明な画素の RGB を変えた絵・倍率 ({kx}, {ky})：{m}");
+        let ctx = |m: &str| format!("透明な画素の RGB を変えた画像・倍率 ({kx}, {ky})：{m}");
         let up = p.apply(
             engine,
             json!({ "width": { "px": w * kx }, "height": { "px": h * ky }, "filter": "nearest" }),
@@ -951,7 +951,7 @@ fn nearest_round_trip_follows_the_pixel_scale(engine: &Engine, p: &Pair) -> Resu
         )?;
         let clean = p.analyze::<PixelScale>(engine, &up, &NoParams {})?;
         if !clean.lossless {
-            return Err(ctx(&format!("上げただけの絵の lossless が偽：{clean:?}")));
+            return Err(ctx(&format!("上げただけの画像の lossless が偽：{clean:?}")));
         }
         let Value::Image(ui) = &up else {
             return Err(ctx("画像ではない"));
@@ -985,7 +985,7 @@ fn nearest_round_trip_follows_the_pixel_scale(engine: &Engine, p: &Pair) -> Resu
     Ok(())
 }
 
-/// 中身の画素の数（`background` の空の決め方で。色の背景は四隅の生の値と比べる）。
+/// 内容の画素の数（`background` の空の決め方で。色の背景は四隅の生の値と比べる）。
 fn content_pixels(px: &Raster, background: &GridBackground, corner: &[u8]) -> u64 {
     let rows = px.to_rows().unwrap();
     let pal = px.palette().map(|p| p.colors.as_slice());
@@ -998,8 +998,8 @@ fn content_pixels(px: &Raster, background: &GridBackground, corner: &[u8]) -> u6
 }
 
 /// `sprite.split_grid` ↔ `image.sprite_grid`：推定した格子（いちばんの候補とほかの候補）はそのまま `split_grid` に
-/// 渡せて、中身の画素を 1 つも落とさない。透明が空なら `skipEmpty` で残るセルの数＝ `filled`。`pack_grid` で並べた
-/// シートからは、並べた格子を当てて元のフレームに戻る。
+/// 渡せて、内容の画素を 1 つも落とさない。透明が空なら `skipEmpty` で残るセルの数＝ `filled`。`pack_grid` で並べた
+/// シートからは、並べた格子を適用して元のフレームに戻る。
 fn split_by_the_guessed_grid_keeps_every_pixel(engine: &Engine, p: &Pair) -> Result<(), String> {
     let mut sheets = examples(engine, p)?;
     let mut r = kura_engine::determinism::rng(264);
@@ -1063,7 +1063,7 @@ fn split_by_the_guessed_grid_keeps_every_pixel(engine: &Engine, p: &Pair) -> Res
                 .sum();
             if kept != content {
                 return Err(ctx(&format!(
-                    "格子 {:?} で分けると中身が {content} から {kept} になった",
+                    "格子 {:?} で分けると内容が {content} から {kept} になった",
                     g.grid
                 )));
             }
@@ -1151,7 +1151,7 @@ fn auto_levels_matches_levels_from_histogram(engine: &Engine, p: &Pair) -> Resul
                     if kura_engine::imaging::pixels::is_gray(fmt)
             );
             let want_lp = if is_gray && per_channel {
-                // グレーは R = G = B = Y のため master に写せば形式も画素も一致
+                // グレーは R = G = B = Y のため master に変換すれば形式も画素も一致
                 auto_levels_params(&hist, clip, false)
             } else {
                 lp

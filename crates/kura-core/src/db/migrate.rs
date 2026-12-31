@@ -1,14 +1,14 @@
 //! スキーマのマイグレーション。`PRAGMA user_version` に適用済みの数を記録する（docs/data-model.md §5）。
 //!
-//! - `Plain`：1 つのトランザクションで当てる。
+//! - `Plain`：1 つのトランザクションで適用する。
 //! - `Rebuild`：ほかの表から外部キーで参照される表を作り直す。トランザクションの外で `foreign_keys` を切り、
-//!   1 つのトランザクションで当て、`PRAGMA foreign_key_check` に新しい違反がないことを確かめてからコミットし、
-//!   成功しても失敗しても `foreign_keys` を必ず戻す。違反があったときだけ、いったん戻して「当てる前からあった違反」を数え、
-//!   新しい違反がなければ当て直す（前からの違反は許して警告を出す）。
+//!   1 つのトランザクションで適用し、`PRAGMA foreign_key_check` に新しい違反がないことを確認してからコミットし、
+//!   成功しても失敗しても `foreign_keys` を必ず戻す。違反があったときだけ、いったん戻して「適用する前からあった違反」を数え、
+//!   新しい違反がなければ再適用する（前からの違反は許して警告を出す）。
 //!
-//! どちらも `BEGIN IMMEDIATE` で始め、トランザクションの中で版を読み直す（別のプロセスが同じライブラリを同時に開くと、
-//! 版を読んでから当てるまでの間に先に当てていることがある）。もう当たっていれば飛ばし、1 つ前の版でなければ断る
-//! （当て直して版を下げない）。
+//! どちらも `BEGIN IMMEDIATE` で始め、トランザクションの中でバージョンを読み直す（別のプロセスが同じライブラリを同時に開くと、
+//! バージョンを読んでから適用するまでの間に先に適用していることがある）。すでに適用されていればスキップ、1 つ前のバージョンでなければ拒否する
+//! （再適用してバージョンを下げない）。
 
 use std::time::Instant;
 
@@ -16,12 +16,12 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::{CoreError, Result};
 
-/// マイグレーションの当て方。
+/// マイグレーションの適用方法。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// 1 つのトランザクションで当てる。
+    /// 1 つのトランザクションで適用する。
     Plain,
-    /// 参照される表の作り直し（外部キーを切って当て、違反を確かめる）。
+    /// 参照される表の作り直し（外部キーを切って適用、違反を確認する）。
     Rebuild,
 }
 
@@ -142,7 +142,7 @@ pub const MIGRATIONS: &[Migration] = &[
     ),
 ];
 
-/// 当てたマイグレーション 1 つ。
+/// 適用したマイグレーション 1 つ。
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppliedMigration {
     pub name: &'static str,
@@ -150,25 +150,25 @@ pub struct AppliedMigration {
     pub ms: f64,
 }
 
-/// マイグレーションを当てた結果。
+/// マイグレーションを適用した結果。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MigrationReport {
-    /// 当てる前の版（user_version）。
+    /// 適用する前のバージョン（user_version）。
     pub from: usize,
-    /// 当てたあとの版。
+    /// 適用したあとのバージョン。
     pub to: usize,
-    /// 当てたもの（順に）。
+    /// 適用したもの（順に）。
     pub applied: Vec<AppliedMigration>,
-    /// Rebuild で許した、当てる前からあった外部キーの違反の数。
+    /// Rebuild で許した、適用する前からあった外部キーの違反の数。
     pub tolerated_violations: usize,
-    /// 当てる前のフック（バックアップ）にかかった時間（ミリ秒。`Db::open_with` だけが入れる）。
+    /// 適用する前のフック（バックアップ）にかかった時間（ミリ秒。`Db::open_with` だけが入れる）。
     pub before_ms: f64,
-    /// 当てたあとに WAL を空にする（`wal_checkpoint(TRUNCATE)`）のにかかった時間（ミリ秒。`Db::open_with` だけが入れる）。
+    /// 適用したあとに WAL を空にする（`wal_checkpoint(TRUNCATE)`）のにかかった時間（ミリ秒。`Db::open_with` だけが入れる）。
     pub checkpoint_ms: f64,
 }
 
 impl MigrationReport {
-    /// 既存の DB（版 1 以上）を新しい版にした（更新後の初回。NFR-01 の外として記録する）。
+    /// 既存の DB（バージョン 1 以上）を新しいバージョンにした（更新後の初回。NFR-01 の外として記録する）。
     pub fn upgraded(&self) -> bool {
         self.from > 0 && !self.applied.is_empty()
     }
@@ -195,7 +195,7 @@ pub fn pending(conn: &Connection) -> Result<bool> {
 fn newer_check(current: usize, latest: usize) -> Result<()> {
     if current > latest {
         return Err(CoreError::Conflict(format!(
-            "このライブラリは新しい版の Kura で作られています（スキーマ {current}、対応 {latest}）"
+            "このライブラリは新しいバージョンの Kura で作られています（スキーマ {current}、対応 {latest}）"
         )));
     }
     Ok(())
@@ -206,23 +206,23 @@ pub fn migrate(conn: &mut Connection) -> Result<MigrationReport> {
     migrate_until(conn, MIGRATIONS.len())
 }
 
-/// `count` 番目までのマイグレーションを適用する（テストと kura-devtools の bench で前の版のスキーマを作るのにも使う）。
+/// `count` 番目までのマイグレーションを適用する（テストと kura-devtools の bench で前のバージョンのスキーマを作るのにも使う）。
 #[doc(hidden)]
 pub fn migrate_until(conn: &mut Connection, count: usize) -> Result<MigrationReport> {
     run(conn, MIGRATIONS, count).map_err(|failure| failure.error)
 }
 
-/// 当てる途中の失敗（[`run`]）。
+/// 適用する途中の失敗（[`run`]）。
 #[derive(Debug)]
 pub(super) struct RunFailure {
-    /// 失敗したマイグレーションの番号（版を読む前の失敗は None）。
+    /// 失敗したマイグレーションの番号（バージョンを読む前の失敗は None）。
     pub index: Option<usize>,
     pub error: CoreError,
-    /// 失敗したときの版（失敗した 1 つは戻り、それより前に当てたものは残る）。
+    /// 失敗したときのバージョン（失敗した 1 つは戻り、それより前に適用したものは残る）。
     pub reached: usize,
 }
 
-/// `list` の `count` 番目までを当てる。失敗したら、失敗したマイグレーションの番号・エラー・そのときの版を返す。
+/// `list` の `count` 番目までを適用する。失敗したら、失敗したマイグレーションの番号・エラー・そのときのバージョンを返す。
 pub(super) fn run(
     conn: &mut Connection,
     list: &[Migration],
@@ -265,7 +265,7 @@ pub(super) fn run(
             Outcome::AlreadyApplied => {
                 tracing::info!(
                     migration = m.name,
-                    "ほかの接続（同じライブラリを開いた別のプロセス）が当て終えていたので飛ばしました"
+                    "ほかの接続（同じライブラリを開いた別のプロセス）が適用し終えていたのでスキップしました"
                 );
             }
         }
@@ -274,12 +274,12 @@ pub(super) fn run(
     Ok(report)
 }
 
-/// 1 つのマイグレーションを当てようとした結果。
+/// 1 つのマイグレーションを適用しようとした結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outcome {
-    /// 当てた（`tolerated` は Rebuild で許した、当てる前からあった外部キーの違反の数）。
+    /// 適用した（`tolerated` は Rebuild で許した、適用する前からあった外部キーの違反の数）。
     Applied { tolerated: usize },
-    /// ほかの接続が先に当てていた（何もしていない）。
+    /// ほかの接続が先に適用していた（何もしていない）。
     AlreadyApplied,
 }
 
@@ -287,8 +287,8 @@ fn user_version(version: usize) -> i64 {
     i64::try_from(version).unwrap_or(i64::MAX)
 }
 
-/// 当てるトランザクションの中で版を読み直し、`version` を当てるか決める。もう当たっていれば false、1 つ前の版でなければ
-/// Conflict（別のプロセスが同時に開いても、版を読んでから当てるまでの間に当てたものを当て直して版を下げない）。
+/// 適用するトランザクションの中でバージョンを読み直し、`version` を適用するか決める。すでに適用されていれば false、1 つ前のバージョンでなければ
+/// Conflict（別のプロセスが同時に開いても、バージョンを読んでから適用するまでの間に適用したものを再適用してバージョンを下げない）。
 fn due(tx: &Connection, m: &Migration, version: usize) -> Result<bool> {
     let now = applied(tx)?;
     if now >= version {
@@ -296,7 +296,7 @@ fn due(tx: &Connection, m: &Migration, version: usize) -> Result<bool> {
     }
     if now + 1 != version {
         return Err(CoreError::Conflict(format!(
-            "{}：今の版が {now} なので当てられません（版 {} のあとに当てるもの）",
+            "{}：今のバージョンが {now} なので適用できません（バージョン {} のあとに適用するもの）",
             m.name,
             version.saturating_sub(1)
         )));
@@ -327,7 +327,7 @@ pub fn violations(conn: &Connection) -> Result<Vec<Violation>> {
     Ok(v)
 }
 
-/// 参照される表を作り直す（モジュールの冒頭）。当てたら、許した前からの違反の数を返す。
+/// 参照される表を作り直す（モジュールの冒頭）。適用したら、許した前からの違反の数を返す。
 pub(crate) fn apply_rebuild(
     conn: &mut Connection,
     m: &Migration,
@@ -381,14 +381,14 @@ fn rebuild_without_foreign_keys(
             tx.commit()?;
             return Ok(Outcome::Applied { tolerated: 0 });
         }
-        // 違反があるときだけ：いったん戻して、当てる前からあったものかを数える
+        // 違反があるときだけ：いったん戻して、適用する前からあったものかを数える
         tx.rollback()?;
         after
     };
     let new = new_violations(&violations(conn)?, &after);
     if let Some(first) = new.first() {
         return Err(CoreError::Conflict(format!(
-            "{}：外部キーの食い違いが {} 件できるので当てません（例：{} の行 {:?} が {} を参照）",
+            "{}：外部キーの食い違いが {} 件できるので適用しません（例：{} の行 {:?} が {} を参照）",
             m.name,
             new.len(),
             first.0,
@@ -397,7 +397,7 @@ fn rebuild_without_foreign_keys(
         )));
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    // 戻している間に、ほかの接続が当てたかもしれない
+    // 戻している間に、ほかの接続が適用したかもしれない
     if !due(&tx, m, version)? {
         return Ok(Outcome::AlreadyApplied);
     }
@@ -407,7 +407,7 @@ fn rebuild_without_foreign_keys(
     tracing::warn!(
         migration = m.name,
         violations = after.len(),
-        "当てる前からあった外部キーの食い違いを残したまま当てました"
+        "適用する前からあった外部キーの食い違いを残したまま適用しました"
     );
     Ok(Outcome::Applied {
         tolerated: after.len(),

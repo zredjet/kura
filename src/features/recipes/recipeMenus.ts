@@ -1,5 +1,5 @@
 /**
- * 項目のメニューの「レシピを当てる ▸」「まとめて 1 つにする ▸」と ⌥⌘E の選ぶパレット（M14 段 7）。
+ * 項目のメニューの「レシピを適用する ▸」「まとめて 1 つにする ▸」と ⌥⌘E の選ぶパレット（M14 段 7）。
  */
 
 import type { MenuAction, MenuSubmenu } from '../../components/Menu/menuStore';
@@ -17,12 +17,12 @@ import { useRecipeStore } from './recipeStore';
 /** メニューに並べるレシピの数（残りは「レシピを選ぶ…」）。 */
 export const MENU_RECIPES = 8;
 
-/** 1 件ずつ当てるレシピ（サイドバーの並び）。 */
+/** 1 件ずつ適用するレシピ（サイドバーの並び）。 */
 export function eachRecipes(): RecipeSummaryDto[] {
   return useRecipeStore.getState().list.filter((r) => r.kind === 'each');
 }
 
-/** 選んだものに当てられるものがあるか（画像・音声のアイテムか、ユニット。読んでいない項目は当てられる側に数える）。 */
+/** 選んだものに適用できるものがあるか（画像・音声のアイテムか、ユニット。読んでいない項目は適用できる側に数える）。 */
 export function hasApplicable(entries: readonly number[]): boolean {
   return entries.some((id) => {
     if (isUnitEntry(id)) return true;
@@ -42,7 +42,7 @@ export function canMerge(entries: readonly number[]): boolean {
   return images >= 2;
 }
 
-/** 当てるレシピを選ぶパレット（⌥⌘E・メニューの「レシピを選ぶ…」）。選んだら当てるシートを開く。 */
+/** 適用するレシピを選ぶパレット（⌥⌘E・メニューの「レシピを選ぶ…」）。選んだら適用するシートを開く。 */
 export async function pickRecipeAndApply(entries: readonly number[]): Promise<void> {
   if (entries.length === 0 || !hasApplicable(entries)) {
     notify(ja.batch.nothing);
@@ -70,7 +70,7 @@ export async function pickRecipeAndApply(entries: readonly number[]): Promise<vo
   if (picked) await openApply({ type: 'recipe', id: picked.value.id }, entries);
 }
 
-/** 項目のメニューの「レシピを当てる ▸」（当てられるものがなければ null）。 */
+/** 項目のメニューの「レシピを適用する ▸」（適用できるものがなければ null）。 */
 export function applyRecipeSubmenu(entries: readonly number[]): MenuSubmenu | null {
   if (!hasApplicable(entries)) return null;
   const recipes = eachRecipes().slice(0, MENU_RECIPES);

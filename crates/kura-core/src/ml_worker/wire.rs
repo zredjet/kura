@@ -1,4 +1,4 @@
-//! 別プロセス ML 働き手（`--kura-ml-worker`）との標準入出力プロトコル（M26 段 2。docs/editing.md §26.2）。
+//! 別プロセス ML ワーカー（`--kura-ml-worker`）との標準入出力プロトコル（M26 段 2。docs/editing.md §26.2）。
 //!
 //! 24MP 画像本体は `staging/ml-<pid>-<seq>/` 配下の一時ファイルで受け渡し、標準入力・標準出力には
 //! 長さ付き軽量 JSON ヘッダ（上限 64 KiB）のみを流す。
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::MlColorSpace;
 
-/// プロトコル版（形を変えたら上げる。M32b-1 で 1 → 2 へ拡張）。
+/// プロトコルバージョン（形を変えたら上げる。M32b-1 で 1 → 2 へ拡張）。
 pub const PROTOCOL_VERSION: u32 = 2;
 /// 親→子の先頭マジック。
 pub const REQUEST_MAGIC: [u8; 8] = *b"KURAMLW>";
@@ -28,7 +28,7 @@ pub const MAX_PIXELS: u64 = 64_000_000;
 /// 固定先頭長（マジック 8B + JSON 長 4B）。
 const LEAD: usize = 12;
 
-/// 働き手との入出力形式種別（M32b-1 ワイヤプロトコル v2）。
+/// ワーカーとの入出力形式種別（M32b-1 ワイヤプロトコル v2）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MlOutputKind {
@@ -51,9 +51,9 @@ impl MlOutputKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RequestHead {
-    /// プロトコル版（常に `2`）。
+    /// プロトコルバージョン（常に `2`）。
     pub protocol: u32,
-    /// 親のビルド印（[`super::build_stamp`]）。
+    /// 親のビルド識別子（[`super::build_stamp`]）。
     pub stamp: String,
     /// 生成器識別子（例：`"vision.foreground/1"`、`"vision.person/1"`、`"coreml.lama/1"` 等）。
     pub generator: String,
@@ -117,7 +117,7 @@ pub enum WireErrorCode {
     Io,
     /// 推論または PNG 符号化の失敗。
     Failed,
-    /// 働き手の内部エラー。
+    /// ワーカーの内部エラー。
     Internal,
 }
 
@@ -125,7 +125,7 @@ pub enum WireErrorCode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReplyHead {
-    /// 子のビルド印（[`super::build_stamp`]）。
+    /// 子のビルド識別子（[`super::build_stamp`]）。
     pub stamp: String,
     /// 応答状態（`"ok"` / `"empty"` / `"error"`）。
     pub status: ReplyStatus,
@@ -161,7 +161,7 @@ pub struct ReplyHead {
 /// 子の要求読み取り失敗理由。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RequestError {
-    /// 別のビルドまたはプロトコル版違いの親からの要求。
+    /// 別のビルドまたはプロトコルバージョン違いの親からの要求。
     Foreign(String),
     /// 破損・上限超過の要求。
     Broken(String),
@@ -178,7 +178,7 @@ impl std::fmt::Display for RequestError {
 /// 親の応答読み取り・検証の失敗理由。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplyError {
-    /// 別のビルドまたはプロトコル版違いの働き手からの応答。
+    /// 別のビルドまたはプロトコルバージョン違いのワーカーからの応答。
     Foreign(String),
     /// 破損・長さ不足・形式不正の応答。
     Broken(String),
@@ -260,7 +260,7 @@ pub fn write_error_with_corrupt(
     )
 }
 
-/// 先行チェック用の緩やかな要求ヘッダ（プロトコル版とビルド印だけを先に照合する）。
+/// 先行チェック用の緩やかな要求ヘッダ（プロトコルバージョンとビルド識別子だけを先に照合する）。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RequestProbe {
@@ -288,18 +288,18 @@ pub fn read_request(r: &mut dyn Read, expected_stamp: &str) -> Result<RequestHea
     r.read_exact(&mut body)
         .map_err(|e| RequestError::Broken(format!("要求ヘッダ本文を読めません: {e}")))?;
 
-    // 厳密デシリアライズ前にプロトコル版・ビルド印を照合し、別ビルドからの追加フィールドでも Foreign を返せるようにする
+    // 厳密デシリアライズ前にプロトコルバージョン・ビルド識別子を照合し、別ビルドからの追加フィールドでも Foreign を返せるようにする
     let probe: RequestProbe = serde_json::from_slice(&body)
         .map_err(|e| RequestError::Broken(format!("要求 JSON が壊れています: {e}")))?;
     if probe.protocol != Some(PROTOCOL_VERSION) {
         return Err(RequestError::Foreign(format!(
-            "別のビルドのプロトコル版（{:?}、期待 {PROTOCOL_VERSION}）です",
+            "別のビルドのプロトコルバージョン（{:?}、期待 {PROTOCOL_VERSION}）です",
             probe.protocol
         )));
     }
     if probe.stamp.as_deref() != Some(expected_stamp) {
         return Err(RequestError::Foreign(
-            "別のビルドの親からの要求（ビルド印不一致）です".into(),
+            "別のビルドの親からの要求（ビルド識別子の不一致）です".into(),
         ));
     }
 
@@ -307,7 +307,7 @@ pub fn read_request(r: &mut dyn Read, expected_stamp: &str) -> Result<RequestHea
         .map_err(|e| RequestError::Broken(format!("要求 JSON の形が不正です: {e}")))
 }
 
-/// 親側で標準出力のチャンクを受け取り、上限・マジック・ビルド印を検証しながら応答を組み立てる。
+/// 親側で標準出力のチャンクを受け取り、上限・マジック・ビルド識別子を検証しながら応答を組み立てる。
 #[derive(Debug)]
 pub struct ReplyReader {
     expected_stamp: String,
@@ -317,7 +317,7 @@ pub struct ReplyReader {
 }
 
 impl ReplyReader {
-    /// 期待するビルド印 `expected_stamp` で受信器を作る。
+    /// 期待するビルド識別子 `expected_stamp` で受信器を作る。
     pub fn new(expected_stamp: &str) -> Self {
         Self {
             expected_stamp: expected_stamp.to_string(),
@@ -332,7 +332,7 @@ impl ReplyReader {
         LEAD + MAX_HEAD as usize
     }
 
-    /// 別のビルドの働き手だった場合の理由。
+    /// 別のビルドのワーカーだった場合の理由。
     pub fn foreign(&self) -> Option<&str> {
         self.foreign.as_deref()
     }
@@ -345,7 +345,7 @@ impl ReplyReader {
         self.buf.extend_from_slice(chunk);
         if self.expected_total.is_none() && self.buf.len() >= LEAD {
             if self.buf[..8] != REPLY_MAGIC {
-                let why = "別のビルドまたは不正な応答マジックの働き手です".to_string();
+                let why = "別のビルドまたは不正な応答マジックのワーカーです".to_string();
                 self.foreign = Some(why.clone());
                 return Err(why);
             }
@@ -375,7 +375,7 @@ impl ReplyReader {
             )));
         }
         let body = &self.buf[LEAD..total];
-        // 先にビルド印を照合
+        // 先にビルド識別子を照合
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct ReplyProbe {
@@ -384,7 +384,7 @@ impl ReplyReader {
         let probe: ReplyProbe = serde_json::from_slice(body)
             .map_err(|e| ReplyError::Broken(format!("応答 JSON が壊れています: {e}")))?;
         if probe.stamp.as_deref() != Some(self.expected_stamp.as_str()) {
-            let why = "別のビルドの働き手からの応答（ビルド印不一致）です".to_string();
+            let why = "別のビルドのワーカーからの応答（ビルド識別子の不一致）です".to_string();
             self.foreign = Some(why.clone());
             return Err(ReplyError::Foreign(why));
         }

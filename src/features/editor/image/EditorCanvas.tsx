@@ -171,7 +171,7 @@ interface GestureLike extends Event {
   clientY: number;
 }
 
-/** 今の道具（押している間だけの道具を優先。⌥ を押していれば柔らかい筆・ペン・消しゴム・塗りつぶし・グラデーションはスポイト）。 */
+/** 今のツール（押している間だけのツールを優先。⌥ を押していれば柔らかいブラシ・ペン・消しゴム・塗りつぶし・グラデーションはスポイト）。 */
 function effectiveTool(altKey: boolean): EditorTool {
   const temporary = useImageStore.getState().temporary;
   if (temporary) return temporary;
@@ -274,9 +274,9 @@ function RotateGuideOverlay() {
 }
 
 /**
- * キャンバス（1 枚の canvas と、その下の市松模様）。描くのは `CanvasController`。ポインタは道具に振り分ける：
+ * キャンバス（1 枚の canvas と、その下の市松模様）。描くのは `CanvasController`。ポインタはツールに振り分ける：
  * 手のひら（Space・中ボタンも）はドラッグで動かし、ペン・消しゴムは描き、塗りつぶし・スポイトはクリック。
- * ホイールは動かし、⌃ホイール・ピンチは拡大縮小。開いた直後は、絵が出そろうまで大きいサムネイルを置く。
+ * ホイールは動かし、⌃ホイール・ピンチは拡大縮小。開いた直後は、画像が出そろうまで大きいサムネイルを置く。
  * M19 段 7：比較バナー・ホワイトバランス［グレー点スポイト］クリック取得・回転 3×3 水平確認グリッドを重ねる。
  */
 export function EditorCanvas() {
@@ -398,7 +398,7 @@ export function EditorCanvas() {
     };
   };
 
-  // 描く先をつなぐ（開くたびに制御が替わる）。下のカプセルは開いてから出るので、段階が替わったら測り直す
+  // 描く先をつなぐ（開くたびに制御が替わる）。下のカプセルは開いてから出るので、段階が替わったら再計測する
   useLayoutEffect(() => {
     const controller = editorController();
     const canvas = canvasRef.current;
@@ -416,7 +416,7 @@ export function EditorCanvas() {
     const capsuleEl = host.parentElement?.querySelector('[data-editor-capsule]');
     if (capsuleEl) observer.observe(capsuleEl);
     window.addEventListener('resize', measure);
-    // 倍率の違う画面へ窓を動かしても pt の大きさは変わらず resize は来ないので、装置の画素の比の変化を見張る
+    // 倍率の違う画面へウインドウを動かしても pt の大きさは変わらず resize は来ないので、装置の画素の比の変化を監視する
     // （問い合わせは今の比に合うかだけなので、変わるたびに今の比で張り直す）
     let ratio: MediaQueryList | null = null;
     const onRatio = () => {
@@ -579,7 +579,7 @@ export function EditorCanvas() {
     const activeCompare = imgState.compare;
     const isTempHand = imgState.temporary === 'hand';
     const now = effectiveTool(e.altKey);
-    // M4: 通常比較中はペン・消しゴム・塗りつぶし・通常スポイト・選択道具を無効化し、パンのみ許可する
+    // M4: 通常比較中はペン・消しゴム・塗りつぶし・通常スポイト・選択ツールを無効化し、パンのみ許可する
     const comparePanOnly = activeCompare !== null && !activeWbPick;
     if (
       e.button === 1 ||
@@ -1636,7 +1636,7 @@ export function EditorCanvas() {
     Boolean(psdExport?.running) ||
     layerImportWarnings.length > 0;
 
-  // 狭窓（≤ 1120px）で上部バナー／進捗ピル／トーストと L4 フローティング編集面が共存するとき、
+  // 狭窓（≤ 1120px）で上部バナー／進捗ピル／トーストと L4 フローティング編集パネルが共存するとき、
   // `--floating-top-dodge` で L4 の上端を押し下げて物理非衝突を保つ（.floatingEditor 子孫セレクタ 0 件）。
   useLayoutEffect(() => {
     const stage = hostRef.current?.closest<HTMLElement>('[data-editor-stage]');

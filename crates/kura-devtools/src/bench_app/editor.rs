@@ -1,5 +1,5 @@
-//! `kura-devtools bench editor`：エディタのアプリの道（`edit::editor`）の 1 手と、kura:// の `/edit` のタイルの書き出し
-//! （NFR-11・12 のアプリの道の分）、NFR-17 の取り置き・使用量の戻りと 24MP を開いたときの最大の使用量。
+//! `kura-devtools bench editor`：エディタのアプリの経路（`edit::editor`）の 1 操作と、kura:// の `/edit` のタイルの書き出し
+//! （NFR-11・12 のアプリの経路での計測）、NFR-17 の予約枠・使用量の戻りと 24MP を開いたときの最大の使用量。
 //!
 //! ```text
 //! kura-devtools bench editor --work <dir> [--preview-threads 3] [--threads 4,16] [--runs 3] [--quick]
@@ -7,24 +7,24 @@
 //!                            [--tile-format rgba|png|both] [--viewport 1600x1000] [--no-tiles]
 //! ```
 //!
-//! - 切り分けの口：`--tile-format` は 1 手のあとに書き出すタイルの形（既定は両方。フロントの今の既定は RGBA8）、`--viewport`
+//! - 切り分けの API：`--tile-format` は 1 操作のあとに書き出すタイルの形（既定は両方。フロントの今の既定は RGBA8）、`--viewport`
 //!   は等倍で見るケースの表示する範囲（左上からの幅×高さ。なければ出力の全体）、`--no-tiles` はタイルを書き出さない。
 //!
 //! - `--work` の下に新しいライブラリを作り、入力（ドット絵 2048² の Rgba8・Indexed8 の PNG、24MP の JPEG、単色の 4096²・
 //!   1024²・2048² の PNG。どれも ChaCha8 と整数で作る。M10 の bench edit と同じ生成器）をアプリと同じ取り込みのジョブで入れる
 //!   （サムネイル・解析のジョブが動き終えるまで待つ）。
 //! - スレッドの数ごとに、そのプレビューのプールの大きさのエンジンの部品でライブラリを開き直し（`BenchFactory`）、ケースごとに
-//!   エディタを開いて（`editor::open`）、文書を 1 手で入れる（`Edit::Replace`。M10 と同じ文書・同じノードの ID）。測る手は
-//!   M10 の bench edit と同じ（スライダーは `Step::Preview`、筆・塗りつぶしは描画のノードへの `AppendItems` の確定）。
-//! - 1 手ごとに測るもの：`editor::step` の時間（手を受けてから、表示の値と変わったタイルの一覧ができるまで。下書きの依頼・
+//!   エディタを開いて（`editor::open`）、文書を 1 操作で入れる（`Edit::Replace`。M10 と同じ文書・同じノードの ID）。測る編集操作は
+//!   M10 の bench edit と同じ（スライダーは `Step::Preview`、ブラシ・塗りつぶしは描画のノードへの `AppendItems` の確定）。
+//! - 1 操作ごとに測るもの：`editor::step` の時間（編集操作を受けてから、表示の値と変わったタイルの一覧ができるまで。下書きの依頼・
 //!   文書の差分・表示の情報を含む）、その中の表示の時間（`ViewInfo.ms`）、変わったタイルを `tile::serve` で書き出す時間
 //!   （RGBA8・PNG。フロントと同じく同時に 6 本：`canvasController.ts` の `MAX_LOADS`）。ケースごとに、最初の表示のタイルを
 //!   1 枚ずつ順に書き出した時間（1 タイルあたり）と、開く時間も測る。表示する範囲は出力の全体（M10 と同じ）。
-//! - 判定：1 手の p95 を NFR-11（25 ms）・NFR-12（8 ms・30 ms）の「エンジンの中」の目標と比べる（アプリの道で、手を受けて
-//!   から変わったタイルの一覧ができるまで）。1 手 ＋ タイルは NFR-11 の 50 ms のうち Rust の中の分として記録する（IPC・WebKit
+//! - 判定：1 操作の p95 を NFR-11（25 ms）・NFR-12（8 ms・30 ms）の「エンジンの中」の目標と比べる（アプリの経路で、編集操作を受けて
+//!   から変わったタイルの一覧ができるまで）。1 操作 ＋ タイルは NFR-11 の 50 ms のうち Rust の中の時間として記録する（IPC・WebKit
 //!   を含まないので判定しない）。
-//! - NFR-17：ケースごとに、開く前と閉じたあとの予算の使用量（取り置き・対話・持ち続ける分・一括）が同じかを数える。各回の
-//!   最後に、自分を子として `/usr/bin/time -l` で起こし（`--child base|photo`）、24MP を開いて段 2 と等倍で手を当てたときの
+//! - NFR-17：ケースごとに、開く前と閉じたあとの予算の使用量（予約枠・対話・保持量・一括）が同じかを数える。各回の
+//!   最後に、自分を子として `/usr/bin/time -l` で起動し（`--child base|photo`）、24MP を開いて段 2 と等倍で編集操作を適用したときの
 //!   予算で数えた使用量の最大（200 µs ごとに見る）と peak memory footprint（基準の子との差）を記録する。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -69,7 +69,7 @@ const TILE_LOADS: usize = 6;
 /// 1 タイルあたりの時間を順に測るタイルの数の上限（ケースごと）。
 const SEQ_TILES: usize = 256;
 
-/// 1 手 ＋ タイルの比べる先（NFR-11 の 50 ms。IPC・WebKit を含まないので判定しない）。
+/// 1 操作 ＋ タイルの比べる先（NFR-11 の 50 ms。IPC・WebKit を含まないので判定しない）。
 const NFR11_TOTAL_MS: f64 = 50.0;
 
 const GROUPS: [&str; 6] = ["pixel", "photo", "stroke", "nearest", "fill", "mem"];
@@ -85,11 +85,11 @@ struct Opts {
     json: Option<PathBuf>,
     markdown: Option<PathBuf>,
     keep: bool,
-    /// 1 手のあとにタイルを書き出さない（タイルの書き出しが次の手に効くかを比べるため）。
+    /// 1 操作のあとにタイルを書き出さない（タイルの書き出しが次の編集操作に効くかを比べるため）。
     no_tiles: bool,
-    /// 等倍で見るケース（ドット絵・筆・塗りつぶし）の表示する範囲（左上からの幅×高さ。なければ出力の全体）。
+    /// 等倍で見るケース（ドット絵・ブラシ・塗りつぶし）の表示する範囲（左上からの幅×高さ。なければ出力の全体）。
     viewport: Option<(u32, u32)>,
-    /// 1 手のあとに書き出すタイルの形（RGBA8, PNG）。`--tile-format rgba|png|both`（既定は両方）。
+    /// 1 操作のあとに書き出すタイルの形（RGBA8, PNG）。`--tile-format rgba|png|both`（既定は両方）。
     formats: (bool, bool),
     child: Option<String>,
     library: Option<PathBuf>,
@@ -164,7 +164,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--child" => o.child = it.next().cloned(),
             "--library" => o.library = it.next().map(PathBuf::from),
             "--item" => o.item = it.next().and_then(|s| s.parse().ok()),
-            other => return Err(format!("知らない引数です: {other}。{USAGE}")),
+            other => return Err(format!("未知の引数です: {other}。{USAGE}")),
         }
     }
     if o.child.is_none() && o.work.is_none() {
@@ -239,7 +239,7 @@ const SPRITE_RGBA: &str = "sprite-rgba.png";
 const SPRITE_INDEXED: &str = "sprite-indexed.png";
 const PHOTO: &str = "photo.jpg";
 
-/// 入力のファイルを `src` に書く（M10 の bench edit と同じ生成器・種）。写真の値を返す（写真のケースの文書が大きさを使う）。
+/// 入力のファイルを `src` に書く（M10 の bench edit と同じ生成器・シード）。写真の値を返す（写真のケースの文書が大きさを使う）。
 fn write_inputs(src: &Path, z: &Sizes) -> Result<kura_engine::Value, String> {
     std::fs::create_dir_all(src).map_err(|e| e.to_string())?;
     let codecs = crate::app_codecs(&src.join(".codec"));
@@ -313,7 +313,7 @@ fn frame_tiles(info: &ViewInfo, vp: &Viewport) -> Vec<(u32, u32, u32)> {
         .unwrap_or(info.canvas);
     let t = u64::from(info.tile.max(1));
     let k = u32::from(info.level.min(62));
-    // 見ている範囲を段の座標に（始まりは床、終わりは天井）し、フレームの中に収める
+    // 見ている範囲をレベルの座標に（始まりは床、終わりは天井）し、フレームの中に収める
     let (x0, y0, x1, y1) = match vp.rect {
         Some(r) => {
             let lo = |v: i64| u64::try_from(v.max(0)).unwrap_or(0) >> k;
@@ -333,8 +333,8 @@ fn frame_tiles(info: &ViewInfo, vp: &Viewport) -> Vec<(u32, u32, u32)> {
         .collect()
 }
 
-/// タイルを `workers` 本の同時の要求で書き出す（kura:// の要求は spawn_blocking の別々のスレッドで答えるので、std のスレッドで
-/// 写す）。全体の時間と 1 枚ごとの時間（ナノ秒）、バイト数。
+/// タイルを `workers` 本の同時の要求で書き出す（kura:// の要求は spawn_blocking の別々のスレッドで応答するので、std のスレッドで
+/// コピーする）。全体の時間と 1 枚ごとの時間（ナノ秒）、バイト数。
 fn serve_tiles(
     engine: &EngineServices,
     sid: &str,
@@ -417,13 +417,13 @@ struct Open<'s> {
     seq: [(Vec<u64>, u64); 2],
     seq_tiles: usize,
     before: Usage,
-    /// 開いている間の取り置きと、手のあとに持ち続けた確保の最大。
+    /// 開いている間の予約枠と、編集操作のあとに持ち続けた確保の最大。
     reserved: u64,
     max_interactive: u64,
 }
 
 impl<'s> Open<'s> {
-    /// アイテム `item` をエディタで開き、文書 `graph` を 1 手で入れる（`Edit::Replace`）。
+    /// アイテム `item` をエディタで開き、文書 `graph` を 1 操作で入れる（`Edit::Replace`）。
     fn new(
         session: &'s LibrarySession,
         item: i64,
@@ -484,14 +484,14 @@ impl<'s> Open<'s> {
         })
     }
 
-    /// 手を 1 つ当てて表示する（時間と表示）。
+    /// 編集操作を 1 つ適用して表示する（時間と表示）。
     fn step(&mut self, step: Step) -> Result<(u64, ViewInfo), String> {
         let t0 = Instant::now();
         let out = editor::step(&self.env, &self.sid, vec![step], &self.vp.clone().into())
-            .map_err(|e| format!("手を当てられません: {e}"))?;
+            .map_err(|e| format!("編集操作を適用できません: {e}"))?;
         let ns = nanos(t0);
         if let Some(r) = out.rejected {
-            return Err(format!("手を断られました: {:?}", r.problem));
+            return Err(format!("編集操作を拒否されました: {:?}", r.problem));
         }
         let info = shown(out.view)?;
         if let Ok(u) = self
@@ -520,7 +520,7 @@ impl<'s> Open<'s> {
     }
 }
 
-/// 1 手ごとの値。
+/// 1 操作ごとの値。
 #[derive(Default)]
 struct Samples {
     step: Vec<u64>,
@@ -558,11 +558,11 @@ struct Ctx<'a> {
     restored: (usize, usize),
     max_interactive: u64,
     reserved: u64,
-    /// 1 手のあとにタイルを書き出さない（`--no-tiles`）。
+    /// 1 操作のあとにタイルを書き出さない（`--no-tiles`）。
     no_tiles: bool,
     /// 等倍で見るケースの表示する範囲（`--viewport`）。
     viewport: Option<(u32, u32)>,
-    /// 1 手のあとに書き出すタイルの形（RGBA8, PNG。`--tile-format`）。
+    /// 1 操作のあとに書き出すタイルの形（RGBA8, PNG。`--tile-format`）。
     formats: (bool, bool),
 }
 
@@ -585,7 +585,7 @@ impl Ctx<'_> {
         self.rows.push(r);
     }
 
-    /// 開いたエディタで手を測る：`prepare`（測らない。取り消しなど）→ 手（測る）→ 変わったタイルの書き出し（RGBA8・PNG）。
+    /// 開いたエディタで編集操作を測る：`prepare`（測らない。取り消しなど）→ 編集操作（測る）→ 変わったタイルの書き出し（RGBA8・PNG）。
     fn measure(
         &mut self,
         open: &mut Open<'_>,
@@ -675,7 +675,7 @@ impl Ctx<'_> {
         let tiles_max = s.tiles.iter().copied().max().unwrap_or(0);
         let levels: Vec<u8> = s.levels.iter().copied().collect();
         let mut step = Row::timed(
-            self.run, c.nfr, c.case, c.item, "step", "1 手（editor::step）", self.threads,
+            self.run, c.nfr, c.case, c.item, "step", "1 操作（editor::step）", self.threads,
             stats(s.step)?, Some(c.target_ms), judge, load,
         )
         .with_note(c.note)
@@ -707,7 +707,7 @@ impl Ctx<'_> {
         let rows = [
             rec(
                 "render",
-                "うち表示（ViewInfo.ms：段の計画・確保・表示の経路）",
+                "うち表示（ViewInfo.ms：レベルの計画・確保・表示の経路）",
                 s.render,
                 None,
             )?,
@@ -727,7 +727,7 @@ impl Ctx<'_> {
             .with_note(&tiles_note),
             rec(
                 "total-rgba",
-                "1 手 ＋ タイル RGBA8（Rust の中の分）",
+                "1 操作 ＋ タイル RGBA8（Rust の中の時間）",
                 s.total_rgba,
                 (c.nfr == 11).then_some(NFR11_TOTAL_MS),
             )?
@@ -738,7 +738,7 @@ impl Ctx<'_> {
             }),
             rec(
                 "total-png",
-                "1 手 ＋ タイル PNG（Rust の中の分）",
+                "1 操作 ＋ タイル PNG（Rust の中の時間）",
                 s.total_png,
                 (c.nfr == 11).then_some(NFR11_TOTAL_MS),
             )?,
@@ -836,7 +836,7 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    /// NFR-12：筆を `sizes` の太さで足す（1 本ごとに確定。描画のノードへの `AppendItems`）。
+    /// NFR-12：ブラシを `sizes` の太さで足す（1 本ごとに確定。描画のノードへの `AppendItems`）。
     #[allow(clippy::too_many_arguments)]
     fn strokes(
         &mut self,
@@ -909,7 +909,7 @@ impl Ctx<'_> {
                 None,
                 &sizes,
                 |size| format!("stroke-{prior}-{size}px"),
-                |size| format!("筆 1 本（500 点）の確定（{side}²・前の筆 {prior} 本・{size}px）"),
+                |size| format!("ストローク 1 本（500 点）の確定（{side}²・前のストローク {prior} 本・{size}px）"),
                 true,
                 7_000,
             )?;
@@ -931,7 +931,7 @@ impl Ctx<'_> {
                 |size| format!("stroke-nearest4-{side}-{size}px"),
                 |size| {
                     format!(
-                        "筆のあとに最近傍 ×4（{side}² → {}²・前の筆 {prior} 本・{size}px）",
+                        "ブラシのあとに最近傍 ×4（{side}² → {}²・前のストローク {prior} 本・{size}px）",
                         side * 4
                     )
                 },
@@ -942,7 +942,7 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    /// NFR-12：全面の塗りつぶし（1 手ごとに測らずに取り消して、同じ単色の画像に塗る）。
+    /// NFR-12：全面の塗りつぶし（1 操作ごとに測らずに取り消して、同じ単色の画像に塗る）。
     fn fill(&mut self) -> Result<(), String> {
         let side = self.z.canvas;
         let item = self.item(&canvas_name(side))?;
@@ -1007,7 +1007,7 @@ impl Ctx<'_> {
         self.finish(open)
     }
 
-    /// NFR-17：閉じたあと予算が戻ったケースの数と、開いている間の取り置き・持ち続けた確保の最大。
+    /// NFR-17：閉じたあと予算が戻ったケースの数と、開いている間の予約枠・持ち続けた確保の最大。
     fn budget_rows(&mut self) {
         let load = load1();
         let (ok, all) = self.restored;
@@ -1015,7 +1015,7 @@ impl Ctx<'_> {
             self.run,
             17,
             "editor-restored",
-            "エディタを閉じたあと予算の使用量（取り置き・対話・持ち続ける分・一括）が開く前と同じ",
+            "エディタを閉じたあと予算の使用量（予約枠・対話・保持量・一括）が開く前と同じ",
             "restored",
             "戻ったケース",
             self.threads,
@@ -1035,9 +1035,9 @@ impl Ctx<'_> {
             self.run,
             17,
             "editor-reserved",
-            "開いている間の取り置き（min(1 GiB, 予算/2)）",
+            "開いている間の予約枠（min(1 GiB, 予算/2)）",
             "reserved",
-            "取り置き",
+            "予約枠",
             self.threads,
             mib(reserved),
             "MiB",
@@ -1049,7 +1049,7 @@ impl Ctx<'_> {
             self.run,
             17,
             "editor-standing",
-            "手のあとに持ち続けた対話の確保の最大（キャッシュ）",
+            "編集操作のあとに持ち続けた対話の確保の最大（キャッシュ）",
             "interactive",
             "対話の確保",
             self.threads,
@@ -1062,7 +1062,7 @@ impl Ctx<'_> {
     }
 }
 
-/// 描画のノードに 1 つ足して確定する手（M10 の bench edit と同じ）。
+/// 描画のノードに 1 つ足して確定する編集操作（M10 の bench edit と同じ）。
 fn append(paint: NodeId, item: J) -> Step {
     Step::Commit {
         edit: Edit::AppendItems {
@@ -1197,7 +1197,7 @@ fn run_all(opts: &Opts, root: &Path) -> Result<(), String> {
         }));
     }
     let report = Report {
-        title: "bench editor（エディタのアプリの道：edit::editor の 1 手と /edit のタイル）",
+        title: "bench editor（エディタのアプリの経路：edit::editor の 1 操作と /edit のタイル）",
         env,
         runs,
         rows,
@@ -1216,7 +1216,7 @@ fn read_count(stderr: &str, name: &str) -> Option<u64> {
         .and_then(|n| n.parse().ok())
 }
 
-/// 子を `/usr/bin/time -l` で起こし、最後の JSON の行と peak memory footprint を読む。
+/// 子を `/usr/bin/time -l` で起動し、最後の JSON の行と peak memory footprint を読む。
 fn spawn_child(opts: &Opts, case: &str, lib: &Path, item: i64) -> Result<(J, Option<u64>), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut cmd = Command::new("/usr/bin/time");
@@ -1235,7 +1235,7 @@ fn spawn_child(opts: &Opts, case: &str, lib: &Path, item: i64) -> Result<(J, Opt
     }
     let out = cmd
         .output()
-        .map_err(|e| format!("/usr/bin/time を起こせません: {e}"))?;
+        .map_err(|e| format!("/usr/bin/time を起動できません: {e}"))?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     let result = stdout
@@ -1251,7 +1251,7 @@ fn spawn_child(opts: &Opts, case: &str, lib: &Path, item: i64) -> Result<(J, Opt
     Ok((result, read_count(&stderr, "peak memory footprint")))
 }
 
-/// NFR-17 の親：基準の子と 24MP を開く子を起こして記録する。
+/// NFR-17 の親：基準の子と 24MP を開く子を起動して記録する。
 fn memory(opts: &Opts, lib: &Path, photo: i64, run: usize) -> Result<Vec<Row>, String> {
     let load = load1();
     let (base, base_peak) = spawn_child(opts, "base", lib, photo)?;
@@ -1263,7 +1263,7 @@ fn memory(opts: &Opts, lib: &Path, photo: i64, run: usize) -> Result<Vec<Row>, S
     let total = got["total"].as_u64().unwrap_or(0);
     let mut rows = Vec::new();
     let field = |k: &str| got[k].as_u64().unwrap_or(0);
-    let item = "24MP の JPEG をエディタで開く（段 2 で鎖の切り抜きを動かし、等倍に切り替えて手を当て、閉じる）";
+    let item = "24MP の JPEG をエディタで開く（段 2 でチェーンの切り抜きを動かし、等倍に切り替えて編集操作を適用し、閉じる）";
     let restored = got["restored"].as_bool().unwrap_or(false);
     rows.push(
         Row::value(
@@ -1291,7 +1291,7 @@ fn memory(opts: &Opts, lib: &Path, photo: i64, run: usize) -> Result<Vec<Row>, S
         "mem-photo-reserved",
         item,
         "reserved",
-        "開いている間の取り置き",
+        "開いている間の予約枠",
         t,
         mib(field("reserved_open")),
         "MiB",
@@ -1370,8 +1370,8 @@ fn usage_json(u: &Usage) -> J {
     json!({ "total": u.total, "interactive": u.interactive, "bulk": u.bulk, "reserved": u.reserved, "standing": u.standing })
 }
 
-/// 子：`base` はライブラリを開いて実行の場とコーデックの組を作るだけ。`photo` は写真をエディタで開き、段 2 で手を当て、等倍に
-/// 切り替えて手を当てて閉じる。予算の使用量を 200 µs ごとに見て最大を出す。結果を 1 行の JSON で標準出力に書く。
+/// 子：`base` はライブラリを開いて実行コンテキストとコーデックセットを作るだけ。`photo` は写真をエディタで開き、段 2 で編集操作を適用し、等倍に
+/// 切り替えて編集操作を適用して閉じる。予算の使用量を 200 µs ごとに見て最大を出す。結果を 1 行の JSON で標準出力に書く。
 fn child_main(opts: &Opts, case: &str) -> Result<(), String> {
     let lib = opts.library.clone().ok_or("--library がありません")?;
     let item = opts.item.ok_or("--item がありません")?;
@@ -1399,7 +1399,7 @@ fn child_main(opts: &Opts, case: &str) -> Result<(), String> {
             let chain = sweeps
                 .iter()
                 .find(|s| s.case == "photo-chain")
-                .ok_or("鎖のケースがありません")?;
+                .ok_or("チェーンのケースがありません")?;
             let stop = Arc::new(AtomicBool::new(false));
             let peaks = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
             let level0 = Arc::new(AtomicBool::new(false));
@@ -1463,7 +1463,7 @@ fn child_main(opts: &Opts, case: &str) -> Result<(), String> {
                 "ms_full": ms((full.ms * 1e6) as u64),
             })
         }
-        other => return Err(format!("知らない子のケースです: {other}")),
+        other => return Err(format!("未知の子のケースです: {other}")),
     };
     session.close();
     println_json(&out)

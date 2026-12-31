@@ -296,7 +296,7 @@ fn e70_mask_wand_connectivity_formats_and_out_of_bounds() {
     );
     assert_eq!(wand_op.preview(p_global.as_ref()).unwrap(), Preview::Scaled);
 
-    // 25×25 画像で level 2（7×7）へ写すとき：
+    // 25×25 画像で level 2（7×7）へコピーするとき：
     // - 等倍内 (24, 24) は [0, 6] に収まる
     // - 等倍外 (25, 5) や (-1, 5) は段でも必ず画像外（>= 7 または < 0）を保つ
     let full_s = vec![Shape::Image {
@@ -386,7 +386,7 @@ fn e70_mask_wand_connectivity_formats_and_out_of_bounds() {
 fn e70_downscale_zero_tile_shortcut_matches_exact_across_formats() {
     // 1024×768（4×3 タイル）でタイル (0, 0) の右端 x = 255（タイル (1, 0) との境目！）にだけ非ゼロ画素を置く。
     // 同じ画素内容で「疎な Raster（大半が Tile::Zero）」と「全タイル密な Raster（to_rows → from_tile_fn）」を
-    // それぞれ縮小して 1 ビットも変わらないことを確かめる。
+    // それぞれ縮小して 1 ビットも変わらないことを確認する。
     for fmt in [
         PixelFormat::Gray8,
         PixelFormat::Gray16,

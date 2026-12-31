@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { watchFrames } from './frameProbe';
 
-/** rVFC を手で回せる偽の動画。 */
+/** rVFC を編集操作で回せるダミーの動画。 */
 function fakeVideo() {
   const video = document.createElement('video');
   let cb: VideoFrameRequestCallback | null = null;
@@ -71,7 +71,7 @@ describe('watchFrames', () => {
     watch.stop();
   });
 
-  it('集まったら止め、止めたあとは頼まない', () => {
+  it('集まったら止め、止めたあとは要求しない', () => {
     const v = fakeVideo();
     const watch = watchFrames(v.video);
     for (let i = 1; i <= 40; i++) {

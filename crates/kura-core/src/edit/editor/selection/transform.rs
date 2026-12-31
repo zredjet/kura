@@ -1,4 +1,4 @@
-//! マスク枝の自由変形・ワープ格子および選択範囲内画素の切り出し自由変形（M24 段 4）。
+//! マスクブランチの自由変形・ワープ格子および選択範囲内画素の切り出し自由変形（M24 段 4）。
 
 use std::collections::BTreeMap;
 
@@ -27,7 +27,7 @@ use super::mask_view::{
 };
 use super::state::require_single_image;
 
-// ===== マスク枝の自由変形・ワープ & 選択範囲内画素の切り出し自由変形（M24 段 4。docs/editing.md §24.5） =====
+// ===== マスクブランチの自由変形・ワープ & 選択範囲内画素の切り出し自由変形（M24 段 4。docs/editing.md §24.5） =====
 
 fn push_graph_node(
     g: &mut Graph,
@@ -88,7 +88,7 @@ fn cancel_mask_preview(editor: &Editor, st: &mut State) -> Result<Vec<NodeId>, E
     Ok(Vec::new())
 }
 
-/// `Step::TransformNodeMask`：レイヤーマスク・確定済みマスク枝末尾への自由変形（`canvas: Keep, outside: Mask`）。
+/// `Step::TransformNodeMask`：レイヤーマスク・確定済みマスクブランチ末尾への自由変形（`canvas: Keep, outside: Mask`）。
 pub(in crate::edit::editor) fn transform_node_mask(
     editor: &Editor,
     st: &mut State,
@@ -214,7 +214,7 @@ pub(in crate::edit::editor) fn transform_node_mask(
     preview_or_commit_mask_edit(editor, st, edit, mode, "マスクを自由変形できません")
 }
 
-/// `Step::WarpNodeMask`：レイヤーマスク・確定済みマスク枝末尾へのワープ（`canvas: Keep, outside: Mask`）。
+/// `Step::WarpNodeMask`：レイヤーマスク・確定済みマスクブランチ末尾へのワープ（`canvas: Keep, outside: Mask`）。
 #[allow(clippy::too_many_arguments)]
 pub(in crate::edit::editor) fn warp_node_mask(
     editor: &Editor,
@@ -432,7 +432,7 @@ fn push_selection_transform_diamond(
 
 /// `Step::TransformSelectedPixels`：選択範囲内の画素を切り出して自由変形する（外殻 `mix` 包摂の 1 単位ダイヤモンド DAG）。
 /// - `HandleMode::Preview`：ドラッグ中の仮表示（選択範囲は解除せず、`Esc`/`CancelPreview` で 0 汚染取消可能）。
-/// - `HandleMode::Commit`：1 手 Undo で確定し選択範囲を自動解除（`UnifiedUndo` 1 回で文書戻し＋選択復元）。
+/// - `HandleMode::Commit`：1 回の Undo で確定し選択範囲を自動解除（`UnifiedUndo` 1 回で文書戻し＋選択復元）。
 pub(in crate::edit::editor) fn transform_selected_pixels(
     editor: &Editor,
     st: &mut State,
@@ -622,13 +622,17 @@ pub(in crate::edit::editor) fn transform_selected_pixels(
             let prev = layer
                 .content_tail
                 .or(layer.branch_tail)
-                .ok_or_else(|| EditorError::Failed("レイヤーの枝出力がありません".into()))?;
+                .ok_or_else(|| EditorError::Failed("レイヤーのブランチ出力がありません".into()))?;
             let (cons_node, cons_port) = layer
                 .content_consumer
                 .or(layer.branch_consumer)
-                .ok_or_else(|| EditorError::Failed("レイヤーの枝接続先がありません".into()))?;
+                .ok_or_else(|| {
+                    EditorError::Failed("レイヤーのブランチ接続先がありません".into())
+                })?;
             let prev_shape = super::super::histogram::port_shape(&head_plan, &head_shapes, prev)
-                .ok_or_else(|| EditorError::Failed("レイヤーの枝出力の形がありません".into()))?;
+                .ok_or_else(|| {
+                    EditorError::Failed("レイヤーのブランチ出力の形がありません".into())
+                })?;
             let Shape::Image {
                 w: Dim::Exact(lw64),
                 h: Dim::Exact(lh64),

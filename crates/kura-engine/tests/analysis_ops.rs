@@ -1,30 +1,30 @@
-//! E26（docs/editing.md §17）：解析と操作が一致する。2 段で確かめる。
+//! E26（docs/editing.md §17）：解析と操作が一致する。2 段で確認する。
 //!
-//! 1. **構造の網**（登録したすべての操作の例に自動で当たる。E18 と同じ形）
-//!    - 操作が申告した解析（§11.2 の口）を計画の申告どおりに解き、実行器が渡した値と `Engine::analyze_dyn` で別に
-//!      求めた値が正規の形で一致する。`NEEDS` の（ID, 版）はどれも、どれかの例の計画に載る（載らなければ失敗）。
+//! 1. **構造のテスト群**（登録したすべての操作の例に自動で該当する。E18 と同じ形）
+//!    - 操作が申告した解析（§11.2 の API）を計画の申告どおりに解き、実行器が渡した値と `Engine::analyze_dyn` で別に
+//!      求めた値が正規の形で一致する。`NEEDS` の（ID, バージョン）はどれも、どれかの例の計画に載る（載らなければ失敗）。
 //!      `NEEDS` のある操作で計画が空になる例は、理由つきの許可の一覧 `EMPTY_PLAN` に載せる（一覧にない例の計画が空なら
-//!      失敗。一覧にあるのに計画が空でない例・ない例も失敗）。引数によって申告をやめて自分で計る形を、例ごとに見逃さない。
-//!    - 申告した値を使っている（自分で計り直していない）：偽の値を渡すと出力が変わる。偽の値は結果の欄ごとに作る
+//!      失敗。一覧にあるのに計画が空でない例・ない例も失敗）。引数によって申告をやめて自分で計測する形を、例ごとに見逃さない。
+//!    - 申告した値を使っている（自分で再計測していない）：ダミーの値を渡すと出力が変わる。ダミーの値は結果の欄ごとに作る
 //!      （分類ごとのファイルの `FAKES`。JSON の結果は欄の一覧が結果の欄と同じであること。バイナリの結果は型付きの値を
-//!      変える）。各例で、対の行の `reads`（操作が読む欄）のどれか（かすべて）を変えた偽の値で出力が変わる。`reads` の
+//!      変える）。各例で、対の行の `reads`（操作が読む欄）のどれか（かすべて）を変えたダミーの値で出力が変わる。`reads` の
 //!      欄はどれも、どれかの例で出力を変え、`reads` にない欄はどの例でも出力を変えない。描画のエラーは、操作の apply
-//!      から来たもの（値を読んだ証拠）として数え、Solver が解けない・偽の値が読めない・偽の値が元と同じはテストの誤り
+//!      から来たもの（値を読んだ証拠）として数え、Solver が解けない・ダミーの値が読めない・ダミーの値が元と同じはテストのエラー
 //!      （panic）にする。
-//!    - 音声の操作は、核（`Op::audio_kernel`）の経路も `KernelOf` で包んで実行器に載せ、記録と偽の値で同じ照合をする
-//!      （apply の経路と同じ申告を同じ値で解き、同じ偽の値で同じ出力になる）。
-//!    - `src/ops/**` が、申告で受け取るべき計算（解析の `run`・`analysis::` のモジュールの関数・エンジンの解析の口・
-//!      `imaging::bounds` の不透明な範囲）を直接呼ばない（ソースの走査。`analysis` の別名も断る。部品として使ってよい
+//!    - 音声の操作は、カーネル（`Op::audio_kernel`）の経路も `KernelOf` で包んで実行器に載せ、記録とダミーの値で同じ照合をする
+//!      （apply の経路と同じ申告を同じ値で解き、同じダミーの値で同じ出力になる）。
+//!    - `src/ops/**` が、申告で受け取るべき計算（解析の `run`・`analysis::` のモジュールの関数・エンジンの解析の API・
+//!      `imaging::bounds` の不透明な範囲）を直接呼ばない（ソースの走査。`analysis` の別名も拒否する。部品として使ってよい
 //!      ものは理由つきの許可の一覧 `DIRECT_OK`）。
 //! 2. **意味の対の表**：操作と解析の意味の一致（トリムの矩形＝不透明な範囲、正規化の利得＝計測から解いた利得 など）を、
-//!    対ごとの検査で確かめる。行は（操作 ID, 版, 解析 ID, 版）。検査は行を受け取り、行の版の操作を当て、解析は登録表の
-//!    （ID, 版）で引く（型の名前では引かない）。覆いの検査：申告のある（操作, 版, 解析, 版）はすべて対の表に載る（旧版の
-//!    操作を含む）。表にある（操作, 解析）は、操作の今の版と解析の今の版の行を持つ（解析の版を上げて旧版を legacy に
-//!    残しても、今の版どうしの意味の一致を確かめる）。登録したすべての解析は、対の表か「対のない解析」の表に載る。
+//!    対ごとの検査で確認する。行は（操作 ID, バージョン, 解析 ID, バージョン）。検査は行を受け取り、行のバージョンの操作を適用し、解析は登録表の
+//!    （ID, バージョン）で引く（型の名前では引かない）。オーバーレイの検査：申告のある（操作, バージョン, 解析, バージョン）はすべて対の表に載る（旧バージョンの
+//!    操作を含む）。表にある（操作, 解析）は、操作の今のバージョンと解析の今のバージョンの行を持つ（解析のバージョンを上げて旧バージョンを legacy に
+//!    残しても、今のバージョンどうしの意味の一致を確認する）。登録したすべての解析は、対の表か「対のない解析」の表に載る。
 //!
-//! 対の表・対のない解析の表・偽の値の作り方は分類ごとのファイル（`tests/analysis/pairs_image.rs`・`pairs_audio.rs`）に
+//! 対の表・対のない解析の表・ダミーの値の作り方は分類ごとのファイル（`tests/analysis/pairs_image.rs`・`pairs_audio.rs`）に
 //! 置く。解析を足す班は、自分の分類のファイルに行を足す。「対のない解析」は、どの操作とも意味の対を持たない解析（波形の
-//! 段など）で、版の契約（§8.4）の「表示だけ」（どの操作も申告しない解析）とは別の分け方。
+//! 段など）で、バージョンの契約（§8.4）の「表示だけ」（どの操作も申告しない解析）とは別の分け方。
 
 // テストの補助関数は #[test] の外にあるので、テストと同じく unwrap などを許す（clippy.toml の allow-*-in-tests が届かない）
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -55,23 +55,23 @@ use kura_engine::testing::{multi_node_graph, render_with, single_node_graph, sou
 use kura_engine::value::AudioMeta;
 use kura_engine::{Digest, EngineError, Issues, Limits, NoMonitor, Value};
 
-// ---- 対の表の行と、行の版で操作・解析を引く口 ----
+// ---- 対の表の行と、行のバージョンで操作・解析を引く API ----
 
-/// 意味の対の 1 行：操作 `op` の版 `op_v` と、解析 `analysis` の版 `analysis_v`。
+/// 意味の対の 1 行：操作 `op` のバージョン `op_v` と、解析 `analysis` のバージョン `analysis_v`。
 pub struct Pair {
     pub op: &'static str,
     pub op_v: u16,
     pub analysis: &'static str,
     pub analysis_v: u16,
-    /// 操作のこの版がこの解析のこの版を申告しているとき、受け取った結果から読む欄（正規の形の欄の名前）。申告のない
-    /// 対は空。構造の網が、欄ごとの偽の値でこの一覧が過不足ないことを確かめる。
+    /// 操作のこのバージョンがこの解析のこのバージョンを申告しているとき、受け取った結果から読む欄（正規の形の欄の名前）。申告のない
+    /// 対は空。構造のテスト群が、欄ごとのダミーの値でこの一覧が過不足ないことを確認する。
     pub reads: &'static [&'static str],
-    /// 一致を確かめる。行を受け取り、行の版の操作を当て、行の版の解析を引く。
+    /// 一致を確認する。行を受け取り、行のバージョンの操作を適用し、行のバージョンの解析を引く。
     pub check: fn(&Engine, &Pair) -> Result<(), String>,
 }
 
 impl Pair {
-    /// 行の版の操作を値に当てる。
+    /// 行のバージョンの操作を値に適用する。
     pub fn apply(
         &self,
         engine: &Engine,
@@ -81,14 +81,14 @@ impl Pair {
         apply_op(engine, self.op, self.op_v, params, input)
     }
 
-    /// 行の版の操作の例。
+    /// 行のバージョンの操作の例。
     pub fn examples(&self, engine: &Engine) -> Result<Vec<DynExample>, String> {
         find_op(engine, self.op, self.op_v)?
             .examples()
             .map_err(|e| e.to_string())
     }
 
-    /// 行の版の解析の例の入力（登録表で引く）。名前つき。
+    /// 行のバージョンの解析の例の入力（登録表で引く）。名前つき。
     pub fn analysis_inputs(&self, engine: &Engine) -> Result<Vec<(String, Value)>, String> {
         let a = engine
             .analyses()
@@ -101,7 +101,7 @@ impl Pair {
             .collect()
     }
 
-    /// 行の版の解析で解く（登録表の（ID, 版）で引き、型 `A` の結果として読む）。
+    /// 行のバージョンの解析で解く（登録表の（ID, バージョン）で引き、型 `A` の結果として読む）。
     pub fn analyze<A: Analysis>(
         &self,
         engine: &Engine,
@@ -118,7 +118,7 @@ impl Pair {
         analyze_at::<A>(engine, self.analysis_v, v, p)
     }
 
-    /// 行の版の操作が申告する解析 `id` の版。
+    /// 行のバージョンの操作が申告する解析 `id` のバージョン。
     pub fn declared(&self, engine: &Engine, id: &str) -> Result<u16, String> {
         find_op(engine, self.op, self.op_v)?
             .static_needs()
@@ -133,7 +133,7 @@ pub fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-/// 登録された操作のその版（旧版を含む）。
+/// 登録された操作のそのバージョン（旧バージョンを含む）。
 pub fn find_op(engine: &Engine, id: &str, v: u16) -> Result<Arc<dyn DynOp>, String> {
     engine
         .registry()
@@ -143,15 +143,15 @@ pub fn find_op(engine: &Engine, id: &str, v: u16) -> Result<Arc<dyn DynOp>, Stri
         .ok_or_else(|| format!("{id} v{v} が登録されていない"))
 }
 
-/// 操作の今の版（対の検査が補助に使う操作は今の版で当てる）。
+/// 操作の今のバージョン（対の検査が補助に使う操作は今のバージョンで適用する）。
 pub fn current_op(engine: &Engine, id: &str) -> Result<u16, String> {
     engine
         .registry()
         .current_version(id)
-        .ok_or_else(|| format!("{id} の今の版がない"))
+        .ok_or_else(|| format!("{id} の今のバージョンがない"))
 }
 
-/// 操作 `id` の版 `v` を、渡したエンジンで値に当てる。
+/// 操作 `id` のバージョン `v` を、渡したエンジンで値に適用する。
 pub fn apply_op(
     engine: &Engine,
     id: &str,
@@ -169,7 +169,7 @@ pub fn apply_op(
     .map_err(|e| format!("{id} v{v}: {e}"))
 }
 
-/// 解析 `A::ID` の版 `v` で解く。登録表の（ID, 版）で引き、型 `A` は引数の書き方と結果の読み方だけに使う。
+/// 解析 `A::ID` のバージョン `v` で解く。登録表の（ID, バージョン）で引き、型 `A` は引数の書き方と結果の読み方だけに使う。
 pub fn analyze_at<A: Analysis>(
     engine: &Engine,
     v: u16,
@@ -192,9 +192,9 @@ pub fn analyze_at<A: Analysis>(
         .map_err(|e| format!("{} v{v} の結果を読めない: {e}", A::ID))
 }
 
-/// E26 の網のエンジン：今の登録表に、試験の状態を運ぶ操作（`test.iir1`）とその状態の表の解析（`test.iir1_state`。どちらも
-/// 登録しない）を足したもの（M17 段 1）。今の操作・解析の確かめは変わらず、状態の表（バイナリの結果・`Perturb::Typed`）を
-/// 申告する核のある操作も同じ網に掛かる。
+/// E26 のテスト群のエンジン：今の登録表に、試験の状態を運ぶ操作（`test.iir1`）とその状態の表の解析（`test.iir1_state`。どちらも
+/// 登録しない）を足したもの（M17 段 1）。今の操作・解析の確認は変わらず、状態の表（バイナリの結果・`Perturb::Typed`）を
+/// 申告するカーネルのある操作も同じテスト群に掛かる。
 fn stateful_engine() -> Engine {
     kura_engine::testing::stateful::engine().unwrap()
 }
@@ -215,9 +215,9 @@ fn unpaired() -> Vec<(&'static str, &'static str)> {
         .collect()
 }
 
-// ---- 偽の値 ----
+// ---- ダミーの値 ----
 
-/// 偽の値の作り方 1 つ：解析の結果の欄 `field` だけを変える。
+/// ダミーの値の作り方 1 つ：解析の結果の欄 `field` だけを変える。
 pub struct FakeField {
     pub field: &'static str,
     pub perturb: Perturb,
@@ -231,7 +231,7 @@ pub enum Perturb {
     Typed(fn(&AnyOutput) -> Option<AnyOutput>),
 }
 
-/// 解析の偽の値の作り方（結果の欄ごと）。
+/// 解析のダミーの値の作り方（結果の欄ごと）。
 fn fakes(id: &str) -> Option<&'static [FakeField]> {
     pairs_image::FAKES
         .iter()
@@ -268,7 +268,7 @@ impl Solver for Recording {
     }
 }
 
-/// 申告 `target` だけ、欄 `fields` を変えた偽の値を渡す。解けなかったら印を付ける（apply のエラーと分ける）。
+/// 申告 `target` だけ、欄 `fields` を変えたダミーの値を渡す。解けなかったらフラグを付ける（apply のエラーと分ける）。
 struct Fake<'a> {
     target: Need,
     fields: Vec<&'a FakeField>,
@@ -316,7 +316,7 @@ impl Solver for Fake<'_> {
                 for f in &self.fields {
                     let Perturb::Json(perturb) = f.perturb else {
                         panic!(
-                            "JSON の結果の解析 {id} の欄 {} の偽の値は Perturb::Json で作る",
+                            "JSON の結果の解析 {id} の欄 {} のダミーの値は Perturb::Json で作る",
                             f.field
                         );
                     };
@@ -324,12 +324,12 @@ impl Solver for Fake<'_> {
                 }
                 let bytes = kura_engine::digest::canonical(&json).unwrap_or_else(|e| {
                     panic!(
-                        "{id} の偽の値（{names:?}）を正規の形にできない（tests/analysis/pairs_*.rs の FAKES の誤り）: {e}"
+                        "{id} のダミーの値（{names:?}）を正規の形にできない（tests/analysis/pairs_*.rs の FAKES のエラー）: {e}"
                     )
                 });
                 analysis.decode_any(&bytes).unwrap_or_else(|e| {
                     panic!(
-                        "{id} の偽の値（{names:?}）が読めない（tests/analysis/pairs_*.rs の FAKES の誤り）: {e}"
+                        "{id} のダミーの値（{names:?}）が読めない（tests/analysis/pairs_*.rs の FAKES のエラー）: {e}"
                     )
                 })
             }
@@ -338,12 +338,15 @@ impl Solver for Fake<'_> {
                 for f in &self.fields {
                     let Perturb::Typed(perturb) = f.perturb else {
                         panic!(
-                            "バイナリの結果の解析 {id} の欄 {} の偽の値は、型付きの値を変える Perturb::Typed で作る（正規の形は書き換えない）",
+                            "バイナリの結果の解析 {id} の欄 {} のダミーの値は、型付きの値を変える Perturb::Typed で作る（正規の形は書き換えない）",
                             f.field
                         );
                     };
                     cur = perturb(&cur).unwrap_or_else(|| {
-                        panic!("{id} の欄 {} の偽の値の型が違う（FAKES の誤り）", f.field)
+                        panic!(
+                            "{id} の欄 {} のダミーの値の型が違う（FAKES のエラー）",
+                            f.field
+                        )
                     });
                 }
                 cur
@@ -351,27 +354,27 @@ impl Solver for Fake<'_> {
         };
         let again = analysis
             .encode_any(&fake)
-            .unwrap_or_else(|e| panic!("{id} の偽の値（{names:?}）を正規の形にできない: {e}"));
+            .unwrap_or_else(|e| panic!("{id} のダミーの値（{names:?}）を正規の形にできない: {e}"));
         assert!(
             again != original,
-            "{id} の偽の値（{names:?}）の正規の形が元と同じ（tests/analysis/pairs_*.rs の FAKES の誤り）"
+            "{id} のダミーの値（{names:?}）の正規の形が元と同じ（tests/analysis/pairs_*.rs の FAKES のエラー）"
         );
         Ok(fake)
     }
 }
 
-/// 偽の値で描いた結果の分け方。
+/// ダミーの値で描いた結果の分け方。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Outcome {
     /// 出力が変わらない。
     Same,
     /// 出力が変わった。
     Changed,
-    /// 操作の apply が断った（値を読んだ証拠）。
+    /// 操作の apply が拒否した（値を読んだ証拠）。
     Rejected,
 }
 
-/// 偽の値で描いた結果を分ける。内部の誤り・Solver が解けないのは、テストか実行器の誤りとして止める。
+/// ダミーの値で描いた結果を分ける。内部エラー・Solver が解けないのは、テストか実行器のエラーとして止める。
 fn outcome(
     got: &Result<Value, EngineError>,
     plain: &Value,
@@ -381,8 +384,8 @@ fn outcome(
     match got {
         Ok(v) if v.digest().unwrap() == plain.digest().unwrap() => Outcome::Same,
         Ok(_) => Outcome::Changed,
-        Err(EngineError::Internal(m)) => panic!("{ctx}：内部の誤り: {m}"),
-        Err(e) if solver_failed => panic!("{ctx}：Solver が解けなかった（テストの誤り）: {e}"),
+        Err(EngineError::Internal(m)) => panic!("{ctx}：内部エラー: {m}"),
+        Err(e) if solver_failed => panic!("{ctx}：Solver が解けなかった（テストのエラー）: {e}"),
         Err(_) => Outcome::Rejected,
     }
 }
@@ -419,10 +422,10 @@ fn render(
     Ok(r.outputs.swap_remove(0).value)
 }
 
-// ---- 核の経路 ----
+// ---- カーネルの経路 ----
 
-/// 核の経路を実行器に載せる包み：`apply` は `O::audio_kernel` の核を作って描く（申告・推論・例は `O` のまま）。
-/// 実行器が先に解いた（偽の）値を、核の経路も `ApplyCx::analysis` で受け取る。
+/// カーネルの経路を実行器に載せる包み：`apply` は `O::audio_kernel` のカーネルを作って描く（申告・推論・例は `O` のまま）。
+/// 実行器が先に解いた（ダミーの）値を、カーネルの経路も `ApplyCx::analysis` で受け取る。
 pub struct KernelOf<O>(PhantomData<fn() -> O>);
 
 impl<O: Op> Op for KernelOf<O> {
@@ -449,7 +452,7 @@ impl<O: Op> Op for KernelOf<O> {
         cx: &mut ApplyCx<'_>,
     ) -> Result<Applied, EngineError> {
         let kernel = O::audio_kernel(p, inputs, cx)
-            .ok_or_else(|| EngineError::Internal(format!("{} に核がありません", O::ID)))??;
+            .ok_or_else(|| EngineError::Internal(format!("{} にカーネルがありません", O::ID)))??;
         let meta = kernel.meta().unwrap_or_else(|| match inputs.first() {
             Some(Value::Audio(a)) => a.meta.clone(),
             _ => AudioMeta::default(),
@@ -466,7 +469,7 @@ impl<O: Op> Op for KernelOf<O> {
     }
 }
 
-/// その例で核を作るか（音声を出す操作か）。核の中の解析はその場で解く。
+/// その例でカーネルを作るか（音声を出す操作か）。カーネルの中の解析はその場で解く。
 fn has_kernel(op: &dyn DynOp, params: &serde_json::Value, input: &Value) -> bool {
     let p = op.parse(params).unwrap();
     let limits = Limits::default();
@@ -474,12 +477,12 @@ fn has_kernel(op: &dyn DynOp, params: &serde_json::Value, input: &Value) -> bool
     op.audio_kernel(p.as_ref(), &[input], &mut cx).is_some()
 }
 
-/// 核の経路を描くエンジン（`KernelOf` で包んだその操作だけ。解析は既定の登録表）。
+/// カーネルの経路を描くエンジン（`KernelOf` で包んだその操作だけ。解析は既定の登録表）。
 fn kernel_engine(op: &dyn DynOp) -> Engine {
     let r = pairs_audio::kernel_registry(op.id(), op.version())
         .unwrap_or_else(|| {
             panic!(
-                "{} v{} は解析を申告して核を持つのに、核の経路の登録がない（tests/analysis/pairs_audio.rs の kernel_registry に足す）",
+                "{} v{} は解析を申告してカーネルを持つのに、カーネルの経路の登録がない（tests/analysis/pairs_audio.rs の kernel_registry に足す）",
                 op.id(),
                 op.version()
             )
@@ -493,7 +496,7 @@ fn kernel_engine(op: &dyn DynOp) -> Engine {
     .unwrap()
 }
 
-/// 音声の標本（ビットで比べる）。音声でなければ None。
+/// 音声のサンプル（ビットで比べる）。音声でなければ None。
 fn samples(v: &Value) -> Option<(u32, Vec<Vec<u32>>)> {
     let Value::Audio(a) = v else { return None };
     Some((
@@ -506,7 +509,7 @@ fn samples(v: &Value) -> Option<(u32, Vec<Vec<u32>>)> {
     ))
 }
 
-/// apply の経路と核の経路が同じ結果（どちらも同じ標本か、どちらもエラー）。
+/// apply の経路とカーネルの経路が同じ結果（どちらも同じサンプルか、どちらもエラー）。
 fn same_result(a: &Result<Value, EngineError>, b: &Result<Value, EngineError>) -> bool {
     match (a, b) {
         (Ok(x), Ok(y)) => samples(x).is_some() && samples(x) == samples(y),
@@ -515,10 +518,10 @@ fn same_result(a: &Result<Value, EngineError>, b: &Result<Value, EngineError>) -
     }
 }
 
-// ---- 構造の網 ----
+// ---- 構造のテスト群 ----
 
-/// `NEEDS` のある操作で、計画が空になる（何も申告しない）例と理由（操作, 版, 例の名前, 理由）。一覧にない例の計画が
-/// 空なら失敗にする（引数によって申告をやめ、apply が自分で計る形を見逃さない）。一覧にあるのに計画が空でない例・
+/// `NEEDS` のある操作で、計画が空になる（何も申告しない）例と理由（操作, バージョン, 例の名前, 理由）。一覧にない例の計画が
+/// 空なら失敗にする（引数によって申告をやめ、apply が自分で計測する形を見逃さない）。一覧にあるのに計画が空でない例・
 /// ない例も失敗にする（一覧を古くしない）。
 const EMPTY_PLAN: &[(&str, u16, &str, &str)] = &[
     (
@@ -548,7 +551,7 @@ const EMPTY_PLAN: &[(&str, u16, &str, &str)] = &[
         "amount 0 は恒等なので大気光解析を申告しない",
     ),
     // M17 段 2：イコライザ。段が残らない引数（0 dB のベル・オフのバンド）は入力のまま（Identity）、出力の利得だけなら
-    // 利得の核で、どちらも状態の表を申告しない
+    // 利得のカーネルで、どちらも状態の表を申告しない
     (
         "audio.eq",
         2,
@@ -559,9 +562,9 @@ const EMPTY_PLAN: &[(&str, u16, &str, &str)] = &[
         "audio.eq",
         2,
         "gain-only",
-        "バンドがなく出力の利得だけなので、利得の核で描き、状態の表を申告しない",
+        "バンドがなく出力の利得だけなので、利得のカーネルで描き、状態の表を申告しない",
     ),
-    // M17 段 7：直線位相のイコライザは状態の表を申告しない（FIR を核を作るときに設計し、重なり保存で描く。ADR-239）
+    // M17 段 7：直線位相のイコライザは状態の表を申告しない（FIR をカーネルを作るときに設計し、重なり保存で描く。ADR-239）
     (
         "audio.eq",
         2,
@@ -596,7 +599,7 @@ const EMPTY_PLAN: &[(&str, u16, &str, &str)] = &[
         "audio.eq",
         2,
         "linear-non-finite",
-        "直線位相は有限でない標本を窓の中で 0 にして通し、状態の表を申告しない（警告もしない）",
+        "直線位相は有限でないサンプルを窓の中で 0 にして通し、状態の表を申告しない（警告もしない）",
     ),
     (
         "audio.eq",
@@ -608,7 +611,7 @@ const EMPTY_PLAN: &[(&str, u16, &str, &str)] = &[
         "audio.eq",
         2,
         "linear-mid-side-non-finite",
-        "直線位相（M/S の組と有限でない標本）は状態の表を申告しない",
+        "直線位相（M/S の組と有限でないサンプル）は状態の表を申告しない",
     ),
     (
         "audio.eq",
@@ -616,7 +619,7 @@ const EMPTY_PLAN: &[(&str, u16, &str, &str)] = &[
         "linear-identity",
         "段が残らず出力の利得 0 dB なので、位相によらず入力のまま（Identity）",
     ),
-    // M18 段 2：コンプレッサー。mix 0 は入力のまま（Identity）、比 1 で出力の利得だけなら利得の核で、どちらも状態の表を
+    // M18 段 2：コンプレッサー。mix 0 は入力のまま（Identity）、比 1 で出力の利得だけなら利得のカーネルで、どちらも状態の表を
     // 申告しない
     (
         "audio.compress",
@@ -628,10 +631,10 @@ const EMPTY_PLAN: &[(&str, u16, &str, &str)] = &[
         "audio.compress",
         1,
         "gain-only",
-        "比 1 で出力の利得だけなので、利得の核で描き、状態の表を申告しない",
+        "比 1 で出力の利得だけなので、利得のカーネルで描き、状態の表を申告しない",
     ),
     // M17 段 1：試験の状態を運ぶ操作（試験用のエンジンだけ）。何も変えない引数は入力のまま（Identity）で表を申告しない
-    // （docs/editing.md §18.1 の「何も変えない設定は核を Identity に」の形）
+    // （docs/editing.md §18.1 の「何も変えない設定はカーネルを Identity に」の形）
     (
         kura_engine::testing::stateful::OP_ID,
         1,
@@ -647,19 +650,19 @@ const EMPTY_PLAN: &[(&str, u16, &str, &str)] = &[
     ),
 ];
 
-/// 構造の網：登録したすべての操作（旧版を含む）の例で、申告した解析を計画どおりに解き、実行器が渡した値＝別に求めた値、
-/// 渡した値を使っている（欄ごとの偽の値で出力が変わる）。NEEDS はどれも例の計画に載り、NEEDS のある操作で計画が空の
-/// 例は `EMPTY_PLAN` に載る。核の経路も同じ照合をする。
+/// 構造のテスト群：登録したすべての操作（旧バージョンを含む）の例で、申告した解析を計画どおりに解き、実行器が渡した値＝別に求めた値、
+/// 渡した値を使っている（欄ごとのダミーの値で出力が変わる）。NEEDS はどれも例の計画に載り、NEEDS のある操作で計画が空の
+/// 例は `EMPTY_PLAN` に載る。カーネルの経路も同じ照合をする。
 #[test]
 fn e26_declared_analyses_match_and_are_used() {
     let engine = stateful_engine();
     let pairs = pairs();
     let mut failures = Vec::new();
-    // （操作, 版）→ どれかの例の計画に載った申告
+    // （操作, バージョン）→ どれかの例の計画に載った申告
     let mut planned_by: BTreeMap<(&str, u16), BTreeSet<(&str, u16)>> = BTreeMap::new();
     // EMPTY_PLAN の行のうち、その例が見つかったもの
     let mut empty_seen: BTreeSet<usize> = BTreeSet::new();
-    // （操作, 版, 解析, 版, 欄）→ その欄だけの偽の値で出力が変わった（か apply が断った）例の数
+    // （操作, バージョン, 解析, バージョン, 欄）→ その欄だけのダミーの値で出力が変わった（か apply が拒否した）例の数
     let mut moved: BTreeMap<(&str, u16, &str, u16, &str), usize> = BTreeMap::new();
     let (mut examples, mut changed, mut rejected, mut kernels) = (0, 0, 0, 0);
     for op in engine.registry().all() {
@@ -703,7 +706,7 @@ fn e26_declared_analyses_match_and_are_used() {
             }
             match (planned.is_empty(), listed) {
                 (true, None) if !op.static_needs().is_empty() => failures.push(format!(
-                    "{ctx}：NEEDS があるのに計画が空（申告しない理由があれば EMPTY_PLAN に理由つきで載せる。needs が返さずに apply が自分で計っていない？）"
+                    "{ctx}：NEEDS があるのに計画が空（申告しない理由があれば EMPTY_PLAN に理由つきで載せる。needs が返さずに apply が自分で計測していない？）"
                 )),
                 (false, Some(_)) => failures.push(format!(
                     "{ctx}：EMPTY_PLAN にあるのに計画が空でない（EMPTY_PLAN から消す）"
@@ -714,7 +717,7 @@ fn e26_declared_analyses_match_and_are_used() {
                 continue;
             }
             examples += 1;
-            // 申告ごとに：渡した値＝別に求めた値。対の行と偽の値の作り方を引く（なければ案内して止める）
+            // 申告ごとに：渡した値＝別に求めた値。対の行とダミーの値の作り方を引く（なければ案内して止める）
             let mut checks: Vec<(&Need, &Pair, &'static [FakeField])> = Vec::new();
             for (at, need, v, bytes) in &seen {
                 assert_eq!(*at, node);
@@ -759,11 +762,11 @@ fn e26_declared_analyses_match_and_are_used() {
                 let analysis = engine.analyses().get(need.id, need.v).unwrap();
                 let fields = fakes(need.id).unwrap_or_else(|| match analysis.encoding() {
                     Encoding::Json => panic!(
-                        "解析 {} の偽の値の作り方がありません（tests/analysis/pairs_*.rs の FAKES に、結果の欄ごとに足す）",
+                        "解析 {} のダミーの値の作り方がありません（tests/analysis/pairs_*.rs の FAKES に、結果の欄ごとに足す）",
                         need.id
                     ),
                     Encoding::Binary => panic!(
-                        "バイナリの結果の解析 {} の偽の値の作り方がありません（正規の形の JSON の書き換えは使えない。tests/analysis/pairs_*.rs の FAKES に、型付きの値を変える Perturb::Typed で欄ごとに足す）",
+                        "バイナリの結果の解析 {} のダミーの値の作り方がありません（正規の形の JSON の書き換えは使えない。tests/analysis/pairs_*.rs の FAKES に、型付きの値を変える Perturb::Typed で欄ごとに足す）",
                         need.id
                     ),
                 });
@@ -778,13 +781,13 @@ fn e26_declared_analyses_match_and_are_used() {
                     let names: BTreeSet<&str> = fields.iter().map(|f| f.field).collect();
                     assert_eq!(
                         keys, names,
-                        "{}：偽の値の欄（FAKES）が結果の欄と違う",
+                        "{}：ダミーの値の欄（FAKES）が結果の欄と違う",
                         need.id
                     );
                 }
                 checks.push((need, row, fields));
             }
-            // 核の経路（音声を出す操作）：同じ申告を同じ値で解き、同じ出力
+            // カーネルの経路（音声を出す操作）：同じ申告を同じ値で解き、同じ出力
             let keng = if inputs
                 .first()
                 .is_some_and(|v| has_kernel(op, &ex.params, v))
@@ -799,7 +802,7 @@ fn e26_declared_analyses_match_and_are_used() {
                 let kplain = render(k, op, &ex, &inputs, source, &krec);
                 assert!(
                     same_result(&Ok(plain.clone()), &kplain),
-                    "{ctx}：核の経路の出力が apply の経路と違う: {:?}",
+                    "{ctx}：カーネルの経路の出力が apply の経路と違う: {:?}",
                     kplain.err()
                 );
                 let strip = |s: &[Seen]| -> Vec<(NodeId, Need, Vec<u8>)> {
@@ -810,22 +813,21 @@ fn e26_declared_analyses_match_and_are_used() {
                 assert_eq!(
                     strip(&krec.seen.into_inner().unwrap()),
                     strip(&seen),
-                    "{ctx}：核の経路が解いた申告・値が apply の経路と違う"
+                    "{ctx}：カーネルの経路が解いた申告・値が apply の経路と違う"
                 );
             }
             for (need, row, fields) in checks {
-                let read: Vec<&FakeField> = row
-                    .reads
-                    .iter()
-                    .map(|r| {
-                        fields
-                            .iter()
-                            .find(|f| f.field == *r)
-                            .unwrap_or_else(|| panic!("{ctx}：reads の欄 {r} の偽の値がない"))
-                    })
-                    .collect();
+                let read: Vec<&FakeField> =
+                    row.reads
+                        .iter()
+                        .map(|r| {
+                            fields.iter().find(|f| f.field == *r).unwrap_or_else(|| {
+                                panic!("{ctx}：reads の欄 {r} のダミーの値がない")
+                            })
+                        })
+                        .collect();
                 // reads の欄をすべて変えたもの（None）と、欄ごと。この例で、reads の欄のどれか（かすべて）を変えた
-                // 偽の値で出力が変わる（欄どうしが打ち消す例があるので、すべてを変えたものだけでは見ない）
+                // ダミーの値で出力が変わる（欄どうしが打ち消す例があるので、すべてを変えたものだけでは見ない）
                 let mut cases: Vec<(Option<&'static str>, Vec<&FakeField>)> = vec![(None, read)];
                 cases.extend(fields.iter().map(|f| (Some(f.field), vec![f])));
                 let mut used = false;
@@ -834,17 +836,22 @@ fn e26_declared_analyses_match_and_are_used() {
                         || format!("reads の欄 {:?} をすべて変えたもの", row.reads),
                         |f| format!("欄 {f} だけを変えたもの"),
                     );
-                    let at = format!("{ctx}：{} の偽の値（{what}）", need.id);
+                    let at = format!("{ctx}：{} のダミーの値（{what}）", need.id);
                     let fake = Fake::new(need, set.clone());
                     let got = render(&engine, op, &ex, &inputs, source, &fake);
                     let result = outcome(&got, &plain, fake.failed(), &at);
                     if let Some(k) = keng {
                         let kfake = Fake::new(need, set);
                         let kgot = render(k, op, &ex, &inputs, source, &kfake);
-                        outcome(&kgot, &plain, kfake.failed(), &format!("{at}（核の経路）"));
+                        outcome(
+                            &kgot,
+                            &plain,
+                            kfake.failed(),
+                            &format!("{at}（カーネルの経路）"),
+                        );
                         assert!(
                             same_result(&got, &kgot),
-                            "{at}で、核の経路が apply の経路と違う（核が申告した値を使っていない？）"
+                            "{at}で、カーネルの経路が apply の経路と違う（カーネルが申告した値を使っていない？）"
                         );
                     }
                     match result {
@@ -865,7 +872,7 @@ fn e26_declared_analyses_match_and_are_used() {
                 }
                 assert!(
                     used,
-                    "{ctx}：申告した {} の値を使っていない（reads の欄の偽の値で出力が変わらない。自分で計り直している？）",
+                    "{ctx}：申告した {} の値を使っていない（reads の欄のダミーの値で出力が変わらない。自分で再計測している？）",
                     need.id
                 );
             }
@@ -878,7 +885,7 @@ fn e26_declared_analyses_match_and_are_used() {
             ));
         }
     }
-    // NEEDS の（ID, 版）はどれも、どれかの例の計画に載る（needs が返さずに apply が自分で計る形を見逃さない）
+    // NEEDS の（ID, バージョン）はどれも、どれかの例の計画に載る（needs が返さずに apply が自分で計測する形を見逃さない）
     for op in engine.registry().all() {
         for (id, v) in op.static_needs() {
             if !planned_by
@@ -901,7 +908,7 @@ fn e26_declared_analyses_match_and_are_used() {
                 .is_none_or(|n| *n == 0)
             {
                 failures.push(format!(
-                    "{} v{} が読む {} v{} の欄 {f}：その欄だけの偽の値で、どの例の出力も変わらない（自分で計り直している？ その欄が効く例を足す）",
+                    "{} v{} が読む {} v{} の欄 {f}：その欄だけのダミーの値で、どの例の出力も変わらない（自分で再計測している？ その欄が効く例を足す）",
                     p.op, p.op_v, p.analysis, p.analysis_v
                 ));
             }
@@ -910,13 +917,13 @@ fn e26_declared_analyses_match_and_are_used() {
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
     assert!(
         examples > 0 && changed > 0,
-        "申告のある操作の例がない（例 {examples}・出力が変わった {changed}・apply が断った {rejected}・核 {kernels}）"
+        "申告のある操作の例がない（例 {examples}・出力が変わった {changed}・apply が拒否した {rejected}・カーネル {kernels}）"
     );
 }
 
 // ---- 意味の対 ----
 
-/// 意味の対の表のすべての検査（行の版で）。
+/// 意味の対の表のすべての検査（行のバージョンで）。
 #[test]
 fn e26_pairs_agree() {
     let engine = stateful_engine();
@@ -932,7 +939,7 @@ fn e26_pairs_agree() {
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
-/// 覆いの検査の失敗の一覧。
+/// オーバーレイの検査の失敗の一覧。
 fn coverage_failures(
     engine: &Engine,
     pairs: &[&Pair],
@@ -942,7 +949,7 @@ fn coverage_failures(
     let analyses = engine.analyses();
     let mut failures = Vec::new();
     let key = |p: &Pair| (p.op, p.op_v, p.analysis, p.analysis_v);
-    // 申告のある（操作, 版, 解析, 版）は、旧版の操作も含めてすべて対の表に（reads つきで）
+    // 申告のある（操作, バージョン, 解析, バージョン）は、旧バージョンの操作も含めてすべて対の表に（reads つきで）
     for op in ops.all() {
         for (id, v) in op.static_needs() {
             match pairs
@@ -950,7 +957,7 @@ fn coverage_failures(
                 .find(|p| key(p) == (op.id(), op.version(), *id, *v))
             {
                 None => failures.push(format!(
-                    "{} v{} は {id} v{v} を申告しているのに、意味の対の表にその版の行がない",
+                    "{} v{} は {id} v{v} を申告しているのに、意味の対の表にそのバージョンの行がない",
                     op.id(),
                     op.version()
                 )),
@@ -985,7 +992,10 @@ fn coverage_failures(
         }
         for f in p.reads {
             if !fakes(p.analysis).is_some_and(|fs| fs.iter().any(|x| x.field == *f)) {
-                failures.push(format!("{} の欄 {f} の偽の値が FAKES にない", p.analysis));
+                failures.push(format!(
+                    "{} の欄 {f} のダミーの値が FAKES にない",
+                    p.analysis
+                ));
             }
         }
         if pairs[..i].iter().any(|q| key(q) == key(p)) {
@@ -995,8 +1005,8 @@ fn coverage_failures(
             ));
         }
     }
-    // 表にある（操作, 解析）は、操作の今の版と解析の今の版の行を持つ。今の版の操作は解析の今の版を申告する
-    // （`Engine::new` が確かめる。このテストはその後に来る）ので、この行は今の版どうしの意味の一致を確かめる
+    // 表にある（操作, 解析）は、操作の今のバージョンと解析の今のバージョンの行を持つ。今のバージョンの操作は解析の今のバージョンを申告する
+    // （`Engine::new` が確認する。このテストはその後に来る）ので、この行は今のバージョンどうしの意味の一致を確認する
     let ids: BTreeSet<(&str, &str)> = pairs.iter().map(|p| (p.op, p.analysis)).collect();
     for (op, a) in ids {
         let (Some(ov), Some(av)) = (ops.current_version(op), analyses.current_version(a)) else {
@@ -1008,13 +1018,13 @@ fn coverage_failures(
                 .into_iter()
                 .any(|o| o.id() == op && o.static_needs().iter().any(|(id, _)| *id == a));
             let how = if declares {
-                // 申告のある対：解析の版を上げたら、申告する操作の版も必ず上げる（§8.4）
-                "申告のある対。解析の版を上げたら、申告する操作の版も必ず上げ（§8.4）、今の版どうしの行を足す"
+                // 申告のある対：解析のバージョンを上げたら、申告する操作のバージョンも必ず上げる（§8.4）
+                "申告のある対。解析のバージョンを上げたら、申告する操作のバージョンも必ず上げ（§8.4）、今のバージョンどうしの行を足す"
             } else {
-                "版を上げたら今の版どうしの行を足す。意味がずれるなら操作の版も上げる"
+                "バージョンを上げたら今のバージョンどうしの行を足す。意味がずれるなら操作のバージョンも上げる"
             };
             failures.push(format!(
-                "{op} の今の版 {ov} と {a} の今の版 {av} の対の行がない（{how}）"
+                "{op} の今のバージョン {ov} と {a} の今のバージョン {av} の対の行がない（{how}）"
             ));
         }
     }
@@ -1040,8 +1050,8 @@ fn coverage_failures(
     failures
 }
 
-/// 覆いの検査：申告のある（操作, 版, 解析, 版）はすべて対の表に。表にある（操作, 解析）は今の版どうしの行を持つ。
-/// 登録したすべての解析は対の表か対のない解析の表に載る。表に、登録されていない操作・解析の版の行はない。
+/// オーバーレイの検査：申告のある（操作, バージョン, 解析, バージョン）はすべて対の表に。表にある（操作, 解析）は今のバージョンどうしの行を持つ。
+/// 登録したすべての解析は対の表か対のない解析の表に載る。表に、登録されていない操作・解析のバージョンの行はない。
 #[test]
 fn e26_tables_cover_every_declaration_and_analysis() {
     let engine = stateful_engine();
@@ -1051,13 +1061,13 @@ fn e26_tables_cover_every_declaration_and_analysis() {
 
 // ---- ソースの走査：操作が申告で受け取るべき計算を直接呼ばない ----
 
-/// 禁止の名前の種類（どこに出たら断るか）。
+/// 禁止の名前の種類（どこに出たら拒否するか）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ng {
-    /// 型・トレイト：`.` の後を除き、どこに出ても断る（束縛や欄の名前にはならない。`non_snake_case` が断る）。
+    /// 型・トレイト：`.` の後を除き、どこに出ても拒否する（束縛や欄の名前にはならない。`non_snake_case` が拒否する）。
     Type,
     /// 関数・メソッド：呼び出し（`(` が続く）・use の中（`as` の別名を除く）・パスの途中（`::` が続く・前にある）の
-    /// ときだけ断る。欄の読み取り（`.` の後で、呼び出しでない）と束縛（`let`・パターン・引数）の名前は除く。
+    /// ときだけ拒否する。欄の読み取り（`.` の後で、呼び出しでない）と束縛（`let`・パターン・引数）の名前は除く。
     Fn,
     /// 関数かモジュール：`Fn` と同じ。ただし `名前::名前` と続く（モジュールのパスの一部）ときは除く。
     FnOrModule,
@@ -1074,40 +1084,44 @@ const DIRECT_NG: &[(&str, Ng, &str)] = &[
     (
         "AnalyzeCx",
         Ng::Type,
-        "解析の文脈（解析の run を直接呼ぶのに要る）",
+        "解析のコンテキスト（解析の run を直接呼ぶのに要る）",
     ),
     (
         "Engine",
         Ng::Type,
-        "エンジン（操作がエンジンを作る理由はない。作れば解析の口で自分で計れる）",
+        "エンジン（操作がエンジンを作る理由はない。作れば解析の API で自分で計測できる）",
     ),
     ("run_any", Ng::Fn, "型を消した解析の run"),
     (
         "analyze",
         Ng::Fn,
-        "解析を計る口（エンジンの型付きの口・解析のモジュールの関数）",
+        "解析を計測する API（エンジンの型付きの API・解析のモジュールの関数）",
     ),
-    ("analyze_dyn", Ng::Fn, "エンジンの解析の口"),
-    ("analyze_many", Ng::Fn, "エンジンの解析の口（まとめて解く）"),
+    ("analyze_dyn", Ng::Fn, "エンジンの解析の API"),
+    (
+        "analyze_many",
+        Ng::Fn,
+        "エンジンの解析の API（まとめて解く）",
+    ),
     (
         "opaque_bounds",
         Ng::FnOrModule,
-        "不透明な範囲（image.opaque_bounds の中身。申告して受け取る）",
+        "不透明な範囲（image.opaque_bounds の内容。申告して受け取る）",
     ),
     (
         "frames_opaque_bounds",
         Ng::Fn,
-        "フレームの列の不透明な範囲（image.opaque_bounds の中身）",
+        "フレームの列の不透明な範囲（image.opaque_bounds の内容）",
     ),
     (
         "count_raster",
         Ng::Fn,
-        "画像のヒストグラム集計（image.histogram の中身。申告して受け取る）",
+        "画像のヒストグラム集計（image.histogram の内容。申告して受け取る）",
     ),
     (
         "count_partial",
         Ng::Fn,
-        "表示用ヒストグラム集計（image.histogram の中身。操作からは呼ばない）",
+        "表示用ヒストグラム集計（image.histogram の内容。操作からは呼ばない）",
     ),
 ];
 
@@ -1118,7 +1132,7 @@ const DIRECT_OK: &[(&str, &str, &str)] = &[(
     "skipEmpty の空のセルの判定。切り出したセル（計画の段階でない値）ごとに見るので申告できない。部品として使い、image.opaque_bounds の結果とは比べない",
 )];
 
-/// ソースから、コメント・文字列・文字の中身を空白にし、テストのモジュール（`#[cfg(test)]` と続く属性のあとの
+/// ソースから、コメント・文字列・文字の内容を空白にし、テストのモジュール（`#[cfg(test)]` と続く属性のあとの
 /// `mod <名前> { … }`）を除いたもの（行は保つ）。
 fn code_of(src: &str) -> String {
     let b: Vec<char> = src.chars().collect();
@@ -1222,7 +1236,7 @@ fn word_at(b: &[char], i: usize) -> (usize, String) {
     (i + w.chars().count(), w)
 }
 
-/// `b[i]` から始まる属性 `#[…]` の終わり（`]` の次）と、中身（空白を除く）。属性でなければ None。
+/// `b[i]` から始まる属性 `#[…]` の終わり（`]` の次）と、内容（空白を除く）。属性でなければ None。
 fn attribute_at(b: &[char], i: usize) -> Option<(usize, String)> {
     if b.get(i) != Some(&'#') {
         return None;
@@ -1417,7 +1431,7 @@ fn direct_calls(code: &str) -> Vec<(usize, String, String)> {
                 found.push((start, name.to_string(), why.to_string()));
             }
         }
-        // `analysis` の別名（`use crate::analysis as X;`・`use crate::{analysis as X};`）：別名のパスは追えないので断る
+        // `analysis` の別名（`use crate::analysis as X;`・`use crate::{analysis as X};`）：別名のパスは追えないので拒否する
         if name == "analysis" && in_use && first_word(after) == "as" {
             found.push((
                 start,
@@ -1509,7 +1523,7 @@ fn e26_ops_do_not_compute_declarable_analyses_themselves() {
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
-/// 走査が、知っている迂回の形を見つけ、申告の口・束縛や欄の名前・文字列・コメント・テストのモジュールは見つけない。
+/// 走査が、知っている迂回の形を見つけ、申告の API・束縛や欄の名前・文字列・コメント・テストのモジュールは見つけない。
 #[test]
 fn direct_call_scan_finds_known_bypasses() {
     let found = |src: &str| -> Vec<String> {
@@ -1561,7 +1575,7 @@ fn direct_call_scan_finds_known_bypasses() {
             "let r = crate::imaging::bounds::opaque_bounds::<u8>(px, t, mon)?;\nlet s = img.opaque_bounds(t)?;",
             vec!["opaque_bounds", "opaque_bounds"],
         ),
-        // エンジンを作って型付きの口で計る（needs を条件で空にする迂回）
+        // エンジンを作って型付きの API で計測する（needs を条件で空にする迂回）
         (
             "let m = Arc::new(crate::render::Engine::new()?.analyze::<LoudnessGating>(input, &NoParams {}, cx.mon)?);",
             vec!["Engine", "analyze"],
@@ -1570,7 +1584,7 @@ fn direct_call_scan_finds_known_bypasses() {
             "use crate::Engine;\nlet e = Engine::with_limits(cx.limits.clone())?;\nlet m = e.analyze(input, &p, cx.mon)?;\nlet n = e.analyze_many(&reqs, input, cx.mon)?;",
             vec!["Engine", "Engine", "analyze", "analyze_many"],
         ),
-        // analysis の別名（別名のパスは追えないので、別名を付けたところで断る）
+        // analysis の別名（別名のパスは追えないので、別名を付けたところで拒否する）
         (
             "use crate::analysis as an;\nlet m = an::loudness::measure(a, cx.mon)?;",
             vec!["analysis"],
@@ -1595,7 +1609,7 @@ fn direct_call_scan_finds_known_bypasses() {
     }
     // 見つけない
     for src in [
-        // 申告の口と、型の関連関数
+        // 申告の API と、型の関連関数
         "let p = crate::analysis::audio::peaks::PeaksParams::default();\n\
          let n = crate::analysis::Need::of::<LoudnessGating>(0, &NoParams {})?;",
         "use crate::analysis::image::opaque_bounds::{OpaqueBounds, OpaqueBoundsParams};\n\

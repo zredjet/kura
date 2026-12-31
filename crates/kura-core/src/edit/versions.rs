@@ -1,11 +1,11 @@
-//! 版の行（`item_versions`・`item_version_inputs`。docs/data-model.md §3・§4「保存と版（M12）」、docs/editing.md §14）。
+//! バージョンの行（`item_versions`・`item_version_inputs`。docs/data-model.md §3・§4「保存とバージョン（M12）」、docs/editing.md §14）。
 //!
-//! - 版 0（元）は最初の保存のときに足す（10 万件のライブラリに行を足さない）。版の行がないアイテムは「版 0 は暗に今、頭の版は
+//! - バージョン 0（元）は最初の保存のときに足す（10 万件のライブラリに行を足さない）。バージョンの行がないアイテムは「バージョン 0 は暗に今、ヘッドのバージョンは
 //!   0」と読む（[`head`]・[`original`]）。
-//! - 頭（いちばん新しい版）の出力はアイテムの今（`items.hash`・`ext`）に等しい。版 0 と頭は `hold`、頭でなくなった版は
-//!   `waiting`（段 3 の GC が消す）か、出力が新しい頭か版 0 と同じなら、すぐ `released`（ファイルを持たない）。
-//! - 書く口（[`insert_original`]・[`supersede_head`]・[`insert_version`]・[`insert_inputs`]）は保存のジョブ（`edit::save`）の
-//!   トランザクションの中からだけ呼ぶ。不変条件は [`check_invariants`] で照らす（テストと整合性の確かめ）。
+//! - 先頭（いちばん新しいバージョン）の出力はアイテムの今（`items.hash`・`ext`）に等しい。バージョン 0 と先頭は `hold`、ヘッドでなくなったバージョンは
+//!   `waiting`（段 3 の GC が消す）か、出力が新しいヘッドかバージョン 0 と同じなら、すぐ `released`（ファイルを持たない）。
+//! - 書く API（[`insert_original`]・[`supersede_head`]・[`insert_version`]・[`insert_inputs`]）は保存のジョブ（`edit::save`）の
+//!   トランザクションの中からだけ呼ぶ。不変条件は [`check_invariants`] で照合する（テストと整合性の確認）。
 
 use kura_engine::codec::{DecodeStamp, EncodedStamp};
 use kura_engine::{Digest, Engine, Graph};
@@ -16,14 +16,14 @@ use super::store;
 use crate::import::{MediaKind, format_id};
 use crate::{CoreError, Result};
 
-/// 版の種類（`item_versions.kind`）。
+/// バージョンの種類（`item_versions.kind`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VersionKind {
-    /// 版 0（元）。
+    /// バージョン 0（元）。
     Original,
-    /// 文書を描いて保存した版。
+    /// 文書を描いて保存したバージョン。
     Edit,
-    /// 前の版に戻した版（段 2 の C）。
+    /// 前のバージョンに戻したバージョン（段 2 の C）。
     Revert,
 }
 
@@ -37,7 +37,7 @@ impl VersionKind {
         }
     }
 
-    /// DB の名前から読む（知らない名前は None）。
+    /// DB の名前から読む（未知の名前は None）。
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "original" => Self::Original,
@@ -48,12 +48,12 @@ impl VersionKind {
     }
 }
 
-/// 版のファイルの状態（`item_versions.file_state`）。
+/// バージョンのファイルの状態（`item_versions.file_state`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileState {
     /// 今か元（消さない）。
     Hold,
-    /// 頭でなくなった（7 日と、置き換えより前のバックアップの条件で段 3 の GC が消す）。
+    /// ヘッドでなくなった（7 日と、置き換えより前のバックアップの条件で段 3 の GC が消す）。
     Waiting,
     /// GC の照合が合わず残す（段 3）。
     Kept,
@@ -72,7 +72,7 @@ impl FileState {
         }
     }
 
-    /// DB の名前から読む（知らない名前は None）。
+    /// DB の名前から読む（未知の名前は None）。
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "hold" => Self::Hold,
@@ -84,7 +84,7 @@ impl FileState {
     }
 }
 
-/// 頭でなくなる版のファイルの状態：出力が新しい頭（`new`）か版 0（`original`）と同じなら、その行がファイルを持つので
+/// ヘッドでなくなるバージョンのファイルの状態：出力が新しいヘッド（`new`）かバージョン 0（`original`）と同じなら、その行がファイルを持つので
 /// すぐ released、ほかは waiting（docs/editing.md §14）。
 pub fn supersede_state(old: &[u8; 32], new: &[u8; 32], original: &[u8; 32]) -> FileState {
     if old == new || old == original {
@@ -94,7 +94,7 @@ pub fn supersede_state(old: &[u8; 32], new: &[u8; 32], original: &[u8; 32]) -> F
     }
 }
 
-/// 版のメディア情報の記録（版 0 はアイテムの mime・codec_info を写し、元に戻すときにここから items を戻す）。
+/// バージョンのメディア情報の記録（バージョン 0 はアイテムの mime・codec_info をコピーし、元に戻すときにここから items を戻す）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaRecord {
@@ -104,11 +104,11 @@ pub struct MediaRecord {
     pub codec_info: Option<String>,
 }
 
-/// 元に戻した版の記録（段 2 の C）。
+/// 元に戻したバージョンの記録（段 2 の C）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RevertRecord {
-    /// 戻した先の版。
+    /// 戻した先のバージョン。
     pub to: i64,
     /// 猶予中のファイルを使い直した。
     pub reused: bool,
@@ -121,18 +121,18 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-/// 版の記録（`item_versions.record` の JSON）。知らない項目は読み捨てる（新しい Kura が足した項目）。
+/// バージョンの記録（`item_versions.record` の JSON）。未知の項目は読み捨てる（新しい Kura が足した項目）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VersionRecord {
-    /// 記録の形の版（1）。
+    /// 記録の形のバージョン（1）。
     pub v: u32,
-    /// 保存したエンジンの版（`kura_engine::VERSION`）。
+    /// 保存したエンジンのバージョン（`kura_engine::VERSION`）。
     pub engine: String,
-    /// 書き出しの記録（描いて書いた版）。
+    /// 書き出しの記録（描いて書いたバージョン）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encoded: Option<EncodedStamp>,
-    /// 元を読んだ記録（版 0。描いた版の入力ごとの記録は `item_version_inputs.recorded`）。
+    /// 元を読んだ記録（バージョン 0。描いたバージョンの入力ごとの記録は `item_version_inputs.recorded`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decoded: Option<DecodeStamp>,
     /// メディア情報（mime・codec_info）。
@@ -141,22 +141,22 @@ pub struct VersionRecord {
     /// 描いたときの警告の文。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
-    /// 元に戻した版の記録。
+    /// 元に戻したバージョンの記録。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revert: Option<RevertRecord>,
-    /// 一括加工で足した版の出どころ（M14 段 4。`{"job","recipe":{"name","digest"},"bound":[…]}`：一括のジョブ、レシピ、結び付けで
-    /// 読んだ値 `recipe::bound_json`）。版の文書は具体的な値だけを持ち、読んだ値はここに残す（ADR-190 (3)）。
+    /// 一括加工で足したバージョンの出どころ（M14 段 4。`{"job","recipe":{"name","digest"},"bound":[…]}`：一括のジョブ、レシピ、結び付けで
+    /// 読んだ値 `recipe::bound_json`）。バージョンの文書は具体的な値だけを持ち、読んだ値はここに残す（ADR-190 (3)）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch: Option<serde_json::Value>,
     /// 保存時に `image.blank` 下地へ `Primary` 入力・`working_color_space` から出力 `ImageMeta`
-    /// （Display P3 ICC・EXIF・DPI・同寸格子等）を補完して符号化した版か（M26 段 3。M22〜M25 既存 PSD 版との
+    /// （Display P3 ICC・EXIF・DPI・同寸格子等）を補完して符号化したバージョンか（M26 段 3。M22〜M25 既存 PSD 版との
     /// `verify_version`/`Revert` 1 バイト後方互換維持用）。
     #[serde(default, skip_serializing_if = "is_false")]
     pub output_meta_resolved: bool,
 }
 
 impl VersionRecord {
-    /// 今のエンジンの版で、中身の空の記録。
+    /// 今のエンジンのバージョンで、内容の空の記録。
     pub fn new() -> Self {
         Self {
             v: 1,
@@ -178,22 +178,22 @@ impl Default for VersionRecord {
     }
 }
 
-/// アイテムの頭（今と、頭の版）。
+/// アイテムのヘッド（今と、ヘッドのバージョン）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Head {
-    /// 今の中身（`items.hash`）。
+    /// 今の内容（`items.hash`）。
     pub hash: [u8; 32],
     /// 今の拡張子。
     pub ext: String,
     /// アイテムの種類（保存で変わらない）。
     pub kind: MediaKind,
-    /// 頭の版（版の行がなければ 0）。
+    /// ヘッドのバージョン（バージョンの行がなければ 0）。
     pub version: i64,
     /// ゴミ箱にあるか。
     pub trashed: bool,
 }
 
-/// アイテムの元（版 0。版の行がなければアイテムの今）。
+/// アイテムの元（バージョン 0。バージョンの行がなければアイテムの今）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OriginalFile {
     pub hash: [u8; 32],
@@ -202,20 +202,20 @@ pub struct OriginalFile {
     pub width: Option<i64>,
     pub height: Option<i64>,
     pub duration_ms: Option<i64>,
-    /// mime・codec_info（版 0 の記録か、アイテムの列）。
+    /// mime・codec_info（バージョン 0 の記録か、アイテムの列）。
     pub media: MediaRecord,
-    /// 版 0 の行があるか（なければ最初の保存で足す）。
+    /// バージョン 0 の行があるか（なければ最初の保存で足す）。
     pub recorded: bool,
 }
 
-/// 版の行。
+/// バージョンの行。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Version {
     pub id: i64,
     pub item_id: i64,
     pub version: i64,
     pub kind: VersionKind,
-    /// 文書の根の部品の行（版 0 と、版 0 に戻した版は None）。
+    /// 文書のルートの部品の行（バージョン 0 と、バージョン 0 に戻したバージョンは None）。
     pub doc_id: Option<i64>,
     pub base_version: Option<i64>,
     pub revert_to: Option<i64>,
@@ -227,7 +227,7 @@ pub struct Version {
     pub width: Option<i64>,
     pub height: Option<i64>,
     pub duration_ms: Option<i64>,
-    /// 版の記録の JSON（[`Version::record`] で読む）。
+    /// バージョンの記録の JSON（[`Version::record`] で読む）。
     pub record: String,
     pub file_blob_id: Option<i64>,
     pub file_state: FileState,
@@ -237,18 +237,18 @@ pub struct Version {
 }
 
 impl Version {
-    /// 版の記録を読む（壊れていれば Invalid。知らない項目は読み捨てる）。
+    /// バージョンの記録を読む（壊れていれば Invalid。未知の項目は読み捨てる）。
     pub fn record(&self) -> Result<VersionRecord> {
         serde_json::from_str(&self.record).map_err(|e| {
             CoreError::Invalid(format!(
-                "版 {}（アイテム {}）の記録を読めません: {e}",
+                "バージョン {}（アイテム {}）の記録を読めません: {e}",
                 self.version, self.item_id
             ))
         })
     }
 }
 
-/// 版の入力の役割（`item_version_inputs.role`）。
+/// バージョンの入力の役割（`item_version_inputs.role`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputRole {
     Primary,
@@ -266,7 +266,7 @@ impl InputRole {
         }
     }
 
-    /// DB の名前から読む（知らない名前は None）。
+    /// DB の名前から読む（未知の名前は None）。
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "primary" => Self::Primary,
@@ -277,7 +277,7 @@ impl InputRole {
     }
 }
 
-/// 版の入力の行。
+/// バージョンの入力の行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VersionInput {
     pub input: i64,
@@ -305,11 +305,11 @@ fn bad_enum(what: &str, value: &str) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(
         0,
         rusqlite::types::Type::Text,
-        format!("{what} の値 {value} を知りません").into(),
+        format!("{what} の値 {value} は未対応です").into(),
     )
 }
 
-/// アイテムの頭を読む（アイテムがなければ None）。頭の版は版の行の最大（`UNIQUE(item_id, version)` の索引で引く）。
+/// アイテムのヘッドを読む（アイテムがなければ None）。ヘッドのバージョンはバージョンの行の最大（`UNIQUE(item_id, version)` の索引で引く）。
 pub fn head(conn: &Connection, item_id: i64) -> Result<Option<Head>> {
     let mut stmt = conn.prepare_cached(
         "SELECT i.hash, i.ext, i.kind, i.trashed_at IS NOT NULL,
@@ -329,7 +329,7 @@ pub fn head(conn: &Connection, item_id: i64) -> Result<Option<Head>> {
         .optional()?)
 }
 
-/// アイテムの元を読む（版 0 の行があればそれ、なければアイテムの今。アイテムがなければ None）。
+/// アイテムの元を読む（バージョン 0 の行があればそれ、なければアイテムの今。アイテムがなければ None）。
 pub fn original(conn: &Connection, item_id: i64) -> Result<Option<OriginalFile>> {
     if let Some(v0) = get(conn, item_id, 0)? {
         let media = v0.record()?.media.unwrap_or_default();
@@ -402,7 +402,7 @@ fn version_from_row(row: &Row<'_>) -> rusqlite::Result<Version> {
     })
 }
 
-/// アイテムの版の行を版の順に読む（版の行がなければ空）。
+/// アイテムのバージョンの行をバージョンの順に読む（バージョンの行がなければ空）。
 pub fn list(conn: &Connection, item_id: i64) -> Result<Vec<Version>> {
     let mut stmt = conn.prepare_cached(&format!(
         "SELECT {VERSION_COLUMNS} FROM item_versions WHERE item_id = ?1 ORDER BY version"
@@ -411,7 +411,7 @@ pub fn list(conn: &Connection, item_id: i64) -> Result<Vec<Version>> {
     Ok(rows.collect::<std::result::Result<_, _>>()?)
 }
 
-/// アイテムの版 `version` の行（なければ None）。
+/// アイテムのバージョン `version` の行（なければ None）。
 pub fn get(conn: &Connection, item_id: i64, version: i64) -> Result<Option<Version>> {
     let mut stmt = conn.prepare_cached(&format!(
         "SELECT {VERSION_COLUMNS} FROM item_versions WHERE item_id = ?1 AND version = ?2"
@@ -421,7 +421,7 @@ pub fn get(conn: &Connection, item_id: i64, version: i64) -> Result<Option<Versi
         .optional()?)
 }
 
-/// 保存のジョブ `job_id` が頭にした版の行（なければ None。再開で版を 2 つ足さないために、ジョブの初めに引く）。
+/// 保存のジョブ `job_id` がヘッドにしたバージョンの行（なければ None。再開でバージョンを 2 つ足さないために、ジョブの初めに引く）。
 pub fn by_job(conn: &Connection, job_id: i64) -> Result<Option<Version>> {
     let mut stmt = conn.prepare_cached(&format!(
         "SELECT {VERSION_COLUMNS} FROM item_versions WHERE job_id = ?1"
@@ -429,7 +429,7 @@ pub fn by_job(conn: &Connection, job_id: i64) -> Result<Option<Version>> {
     Ok(stmt.query_row([job_id], version_from_row).optional()?)
 }
 
-/// 版の入力の行（入力の順）。
+/// バージョンの入力の行（入力の順）。
 pub fn inputs(conn: &Connection, version_id: i64) -> Result<Vec<VersionInput>> {
     let mut stmt = conn.prepare_cached(
         "SELECT input, role, source_hash, value_digest, recorded, anchor_id, blob_id
@@ -451,7 +451,7 @@ pub fn inputs(conn: &Connection, version_id: i64) -> Result<Vec<VersionInput>> {
     Ok(rows.collect::<std::result::Result<_, _>>()?)
 }
 
-/// 版 `version` の文書（版 0 と、版 0 に戻した版は空の文書）。版の行がなく `version` が 0 なら空の文書、ほかは NotFound。
+/// バージョン `version` の文書（バージョン 0 と、バージョン 0 に戻したバージョンは空の文書）。バージョンの行がなく `version` が 0 なら空の文書、ほかは NotFound。
 pub fn doc_of(conn: &Connection, engine: &Engine, item_id: i64, version: i64) -> Result<Graph> {
     match get(conn, item_id, version)? {
         Some(Version {
@@ -461,29 +461,29 @@ pub fn doc_of(conn: &Connection, engine: &Engine, item_id: i64, version: i64) ->
         Some(_) => Ok(Graph::new_single()),
         None if version == 0 => Ok(Graph::new_single()),
         None => Err(CoreError::NotFound(format!(
-            "アイテム {item_id} の版 {version}"
+            "アイテム {item_id} のバージョン {version}"
         ))),
     }
 }
 
-/// 版・入力・アンカー・下書きの不変条件を照らし、破れているものを文で返す（空なら正しい。docs/data-model.md §4
-/// 「保存と版（M12）」の不変条件）：
-/// - 版の行は 0 個か 2 個以上で 0..n に欠けなく並ぶ。版 0 と頭は hold、ほかの版は hold でない。頭の output_hash・ext は
+/// バージョン・入力・アンカー・下書きの不変条件を照合し、破れているものを文で返す（空なら正しい。docs/data-model.md §4
+/// 「保存とバージョン（M12）」の不変条件）：
+/// - バージョンの行は 0 個か 2 個以上で 0..n に欠けなく並ぶ。バージョン 0 と先頭は hold、ほかのバージョンは hold でない。先頭の output_hash・ext は
 ///   items.hash・ext に等しい。released でない行の file_blob_id が指す台帳の行の hash は output_hash と同じ。
-/// - 版 0 でない版の土台は 1 つ前の版（`base_version = version - 1`）。文書を持つ版の文書は根（doc）の部品。
-/// - 描いた版（edit）は入力 0（Primary）の行を持つ。
-/// - 戻した版（revert）は戻した先の版がそのアイテムにあり（`revert_to < version`）、文書・値のダイジェスト・入力の数が
+/// - バージョン 0 でないバージョンの土台は 1 つ前のバージョン（`base_version = version - 1`）。文書を持つバージョンの文書はルート（doc）の部品。
+/// - 描いたバージョン（edit）は入力 0（Primary）の行を持つ。
+/// - 戻したバージョン（revert）は戻した先のバージョンがそのアイテムにあり（`revert_to < version`）、文書・値のダイジェスト・入力の数が
 ///   戻した先と同じ。
 /// - 入力の `anchor_id` はアンカーの行を指し、アンカーは台帳の行を持ち、元が入力の元と同じ。どの入力からも参照されない
 ///   アンカーはない（ゴミ箱を空にする処理が片付ける）。
-/// - 下書きの文書は根の部品。版・下書きの文書は部品をつなぎ直せる（ダイジェストを照らす）。
-/// - 終わっていない（待ち・実行中・一時停止の）保存のジョブの入力の文書は、根の部品があってつなぎ直せる（GC の部品の
+/// - 下書きの文書はルートの部品。バージョン・下書きの文書は部品をつなぎ直せる（ダイジェストを照合する）。
+/// - 終わっていない（待ち・実行中・一時停止の）保存のジョブの入力の文書は、ルートの部品があってつなぎ直せる（GC の部品の
 ///   片付けが消さない。M12 の段 3）。
 ///
-/// 表を走査する（テストと整合性の確かめ・crash-loop で呼ぶ。起動の道では呼ばない）。
+/// 表を走査する（テストと整合性の確認・crash-loop で呼ぶ。起動の経路では呼ばない）。
 pub fn check_invariants(conn: &Connection) -> Result<Vec<String>> {
     let mut out = Vec::new();
-    // 版の並び（全件の走査。意図したもの）
+    // バージョンの並び（全件の走査。意図したもの）
     let mut stmt = conn.prepare_cached(
         "SELECT item_id, count(*), min(version), max(version) FROM item_versions GROUP BY item_id
           HAVING count(*) = 1 OR min(version) <> 0 OR max(version) <> count(*) - 1",
@@ -499,10 +499,10 @@ pub fn check_invariants(conn: &Connection) -> Result<Vec<String>> {
     for row in rows {
         let (item, n, min, max) = row?;
         out.push(format!(
-            "アイテム {item}：版の行が {n} 個（{min}〜{max}）で、0..n に欠けなく並んでいません"
+            "アイテム {item}：バージョンの行が {n} 個（{min}〜{max}）で、0..n に欠けなく並んでいません"
         ));
     }
-    // hold は版 0 と頭だけ、頭は items の今と同じ
+    // hold はバージョン 0 と先頭だけ、先頭は items の今と同じ
     let mut stmt = conn.prepare_cached(
         "SELECT v.item_id, v.version, v.file_state, v.output_hash = i.hash AND v.ext = i.ext,
                 v.version = (SELECT max(w.version) FROM item_versions w WHERE w.item_id = v.item_id)
@@ -522,18 +522,18 @@ pub fn check_invariants(conn: &Connection) -> Result<Vec<String>> {
         let hold = state == FileState::Hold.as_str();
         if (version == 0 || is_head) && !hold {
             out.push(format!(
-                "アイテム {item}：版 {version}（{}）が hold ではありません（{state}）",
-                if version == 0 { "元" } else { "頭" }
+                "アイテム {item}：バージョン {version}（{}）が hold ではありません（{state}）",
+                if version == 0 { "元" } else { "先頭" }
             ));
         }
         if version != 0 && !is_head && hold {
             out.push(format!(
-                "アイテム {item}：頭でも元でもない版 {version} が hold です"
+                "アイテム {item}：ヘッドでも元でもないバージョン {version} が hold です"
             ));
         }
         if is_head && !same_as_items {
             out.push(format!(
-                "アイテム {item}：頭の版 {version} の出力・拡張子がアイテムの今と違います"
+                "アイテム {item}：ヘッドのバージョン {version} の出力・拡張子がアイテムの今と違います"
             ));
         }
     }
@@ -546,7 +546,7 @@ pub fn check_invariants(conn: &Connection) -> Result<Vec<String>> {
     for row in rows {
         let (item, version) = row?;
         out.push(format!(
-            "アイテム {item}：版 {version} の file_blob_id が出力の台帳の行を指していません"
+            "アイテム {item}：バージョン {version} の file_blob_id が出力の台帳の行を指していません"
         ));
     }
     check_lineage(conn, &mut out)?;
@@ -555,7 +555,7 @@ pub fn check_invariants(conn: &Connection) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// (アイテム, 版) の組を返す問い合わせを回し、組ごとに `say` の文を足す。
+/// (アイテム, バージョン) の組を返す問い合わせを回し、組ごとに `say` の文を足す。
 fn report_pairs(
     conn: &Connection,
     sql: &str,
@@ -571,14 +571,16 @@ fn report_pairs(
     Ok(())
 }
 
-/// 版の系譜：土台は 1 つ前の版、戻した版は戻した先と文書・値・入力の数が同じ、描いた版は入力 0 を持つ。
+/// バージョンの系譜：土台は 1 つ前のバージョン、戻したバージョンは戻した先と文書・値・入力の数が同じ、描いたバージョンは入力 0 を持つ。
 fn check_lineage(conn: &Connection, out: &mut Vec<String>) -> Result<()> {
     report_pairs(
         conn,
         "SELECT item_id, version FROM item_versions
           WHERE kind <> 'original' AND base_version IS NOT version - 1",
         out,
-        |item, v| format!("アイテム {item}：版 {v} の土台が 1 つ前の版ではありません"),
+        |item, v| {
+            format!("アイテム {item}：バージョン {v} の土台が 1 つ前のバージョンではありません")
+        },
     )?;
     let mut stmt = conn.prepare_cached(
         "SELECT v.item_id, v.version, v.revert_to, t.id IS NULL,
@@ -605,7 +607,7 @@ fn check_lineage(conn: &Connection, out: &mut Vec<String>) -> Result<()> {
         let to = to.map_or_else(|| "?".to_string(), |t| t.to_string());
         if missing {
             out.push(format!(
-                "アイテム {item}：版 {v} が戻した先の版 {to} がありません"
+                "アイテム {item}：バージョン {v} が戻した先のバージョン {to} がありません"
             ));
             continue;
         }
@@ -616,7 +618,7 @@ fn check_lineage(conn: &Connection, out: &mut Vec<String>) -> Result<()> {
         ] {
             if broken {
                 out.push(format!(
-                    "アイテム {item}：版 {v} の{what}が、戻した先の版 {to} と違います"
+                    "アイテム {item}：バージョン {v} の{what}が、戻した先のバージョン {to} と違います"
                 ));
             }
         }
@@ -628,7 +630,7 @@ fn check_lineage(conn: &Connection, out: &mut Vec<String>) -> Result<()> {
                 SELECT 1 FROM item_version_inputs n
                  WHERE n.version_id = v.id AND n.role = 'primary')",
         out,
-        |item, v| format!("アイテム {item}：描いた版 {v} に主入力（元）の記録がありません"),
+        |item, v| format!("アイテム {item}：描いたバージョン {v} に主入力（元）の記録がありません"),
     )
 }
 
@@ -645,7 +647,7 @@ fn check_inputs_and_anchors(conn: &Connection, out: &mut Vec<String>) -> Result<
         out,
         |item, v| {
             format!(
-                "アイテム {item}：版 {v} の主入力が、版 0 の元ファイルと同じハッシュを指していません"
+                "アイテム {item}：バージョン {v} の主入力が、バージョン 0 の元ファイルと同じハッシュを指していません"
             )
         },
     )?;
@@ -659,7 +661,7 @@ fn check_inputs_and_anchors(conn: &Connection, out: &mut Vec<String>) -> Result<
         out,
         |item, v| {
             format!(
-                "アイテム {item}：版 {v} の固定の素材入力が、同じハッシュの台帳の行を指していません"
+                "アイテム {item}：バージョン {v} の固定の素材入力が、同じハッシュの台帳の行を指していません"
             )
         },
     )?;
@@ -674,7 +676,7 @@ fn check_inputs_and_anchors(conn: &Connection, out: &mut Vec<String>) -> Result<
         out,
         |item, v| {
             format!(
-                "アイテム {item}：版 {v} の入力のアンカーが、台帳の行か同じ元のアンカーを指していません"
+                "アイテム {item}：バージョン {v} の入力のアンカーが、台帳の行か同じ元のアンカーを指していません"
             )
         },
     )?;
@@ -683,32 +685,32 @@ fn check_inputs_and_anchors(conn: &Connection, out: &mut Vec<String>) -> Result<
         "SELECT a.id, a.blob_id FROM edit_anchors a
           WHERE NOT EXISTS (SELECT 1 FROM item_version_inputs n WHERE n.anchor_id = a.id)",
         out,
-        |id, _| format!("アンカー {id} がどの版の入力からも参照されていません"),
+        |id, _| format!("アンカー {id} がどのバージョンの入力からも参照されていません"),
     )
 }
 
-/// 版・下書き・レシピ（M14）の文書：根（doc）の部品を指し、部品をつなぎ直せる（本文からダイジェストを求め直して照らす）。
+/// バージョン・下書き・レシピ（M14）の文書：ルート（doc）の部品を指し、部品をつなぎ直せる（本文からダイジェストを求め直して照合する）。
 fn check_docs(conn: &Connection, out: &mut Vec<String>) -> Result<()> {
     report_pairs(
         conn,
         "SELECT v.item_id, v.version FROM item_versions v LEFT JOIN edit_objects o ON o.id = v.doc_id
           WHERE v.doc_id IS NOT NULL AND (o.id IS NULL OR o.kind <> 'doc')",
         out,
-        |item, v| format!("アイテム {item}：版 {v} の文書が根の部品ではありません"),
+        |item, v| format!("アイテム {item}：バージョン {v} の文書がルートの部品ではありません"),
     )?;
     report_pairs(
         conn,
         "SELECT d.item_id, d.doc_id FROM edit_drafts d LEFT JOIN edit_objects o ON o.id = d.doc_id
           WHERE o.id IS NULL OR o.kind <> 'doc'",
         out,
-        |item, _| format!("アイテム {item}：下書きの文書が根の部品ではありません"),
+        |item, _| format!("アイテム {item}：下書きの文書がルートの部品ではありません"),
     )?;
     report_pairs(
         conn,
         "SELECT r.id, r.doc_id FROM edit_recipes r LEFT JOIN edit_objects o ON o.id = r.doc_id
           WHERE o.id IS NULL OR o.kind <> 'doc'",
         out,
-        |recipe, _| format!("レシピ {recipe} の文書が根の部品ではありません"),
+        |recipe, _| format!("レシピ {recipe} の文書がルートの部品ではありません"),
     )?;
     let docs: Vec<i64> = {
         let mut stmt = conn.prepare_cached(
@@ -726,11 +728,11 @@ fn check_docs(conn: &Connection, out: &mut Vec<String>) -> Result<()> {
             out.push(format!("文書（部品 {doc}）をつなぎ直せません：{e}"));
         }
     }
-    // 終わっていない保存のジョブの文書（GC の部品の片付けが残す根。M12 の段 3）
+    // 終わっていない保存のジョブの文書（GC の部品の片付けが残すルート。M12 の段 3）
     for root in super::save::live_roots(conn)? {
         match store::doc_id_by_digest(conn, &root)? {
             None => out.push(format!(
-                "終わっていない保存のジョブの文書（{root}）の根の部品がありません"
+                "終わっていない保存のジョブの文書（{root}）のルートの部品がありません"
             )),
             Some(doc) => {
                 if let Err(e) = store::load_doc_bytes(conn, doc) {
@@ -744,8 +746,8 @@ fn check_docs(conn: &Connection, out: &mut Vec<String>) -> Result<()> {
     Ok(())
 }
 
-/// 版 0（元）を足す（呼び手のトランザクションの中で。最初の保存と、別名で保存した新しいアイテム）。ファイルは `original` の
-/// 中身の台帳の行を指し、hold。`value_digest`・`decoded` は今回元を読んだ記録。足した行の ID を返す。
+/// バージョン 0（元）を足す（呼び出し側のトランザクションの中で。最初の保存と、別名で保存した新しいアイテム）。ファイルは `original` の
+/// 内容の台帳の行を指し、hold。`value_digest`・`decoded` は今回元を読んだ記録。足した行の ID を返す。
 pub(crate) fn insert_original(
     tx: &Connection,
     item_id: i64,
@@ -754,7 +756,7 @@ pub(crate) fn insert_original(
     now: i64,
 ) -> Result<i64> {
     let blob = crate::library::ledger::id_of(tx, &original.hash)?.ok_or_else(|| {
-        CoreError::NotFound(format!("アイテム {item_id} の元の中身が台帳にありません"))
+        CoreError::NotFound(format!("アイテム {item_id} の元の内容が台帳にありません"))
     })?;
     let record = VersionRecord {
         decoded: Some(decoded.clone()),
@@ -788,7 +790,7 @@ pub(crate) fn insert_original(
     )
 }
 
-/// 頭でなくなる版 `version`（1 以上）の状態を変える（呼び手のトランザクションの中で）：出力が新しい頭の `new` か版 0 の
+/// ヘッドでなくなるバージョン `version`（1 以上）の状態を変える（呼び出し側のトランザクションの中で）：出力が新しいヘッドの `new` かバージョン 0 の
 /// `original` と同じなら released（ファイルを持たない）、ほかは waiting。どちらも置き換えの時刻を持つ。変えた状態を返す。
 pub(crate) fn supersede_head(
     tx: &Connection,
@@ -799,7 +801,7 @@ pub(crate) fn supersede_head(
     now: i64,
 ) -> Result<FileState> {
     let old = get(tx, item_id, version)?
-        .ok_or_else(|| CoreError::NotFound(format!("アイテム {item_id} の版 {version}")))?;
+        .ok_or_else(|| CoreError::NotFound(format!("アイテム {item_id} のバージョン {version}")))?;
     let state = supersede_state(&old.output_hash, new, original);
     let mut stmt = tx.prepare_cached(
         "UPDATE item_versions
@@ -812,7 +814,7 @@ pub(crate) fn supersede_head(
     Ok(state)
 }
 
-/// 足す版の行。
+/// 足すバージョンの行。
 pub(crate) struct NewVersion<'a> {
     pub item_id: i64,
     pub version: i64,
@@ -836,7 +838,7 @@ pub(crate) struct NewVersion<'a> {
     pub now: i64,
 }
 
-/// 版の行を足し、行の ID を返す（呼び手のトランザクションの中で。形の決まりは表の CHECK が確かめる）。
+/// バージョンの行を足し、行の ID を返す（呼び出し側のトランザクションの中で。形の規則は表の CHECK が確認する）。
 pub(crate) fn insert_version(tx: &Connection, v: &NewVersion<'_>) -> Result<i64> {
     let record = serde_json::to_string(v.record)?;
     let mut stmt = tx.prepare_cached(
@@ -870,7 +872,7 @@ pub(crate) fn insert_version(tx: &Connection, v: &NewVersion<'_>) -> Result<i64>
     Ok(tx.last_insert_rowid())
 }
 
-/// 足す版の入力の行。
+/// 足すバージョンの入力の行。
 pub(crate) struct NewInput<'a> {
     pub input: i64,
     pub role: InputRole,
@@ -881,7 +883,7 @@ pub(crate) struct NewInput<'a> {
     pub blob_id: Option<i64>,
 }
 
-/// 版の入力の行を足す（呼び手のトランザクションの中で）。
+/// バージョンの入力の行を足す（呼び出し側のトランザクションの中で）。
 pub(crate) fn insert_inputs(
     tx: &Connection,
     version_id: i64,
@@ -919,7 +921,7 @@ mod tests {
         assert_eq!(
             supersede_state(&a, &a, &o),
             FileState::Released,
-            "版だけ足す"
+            "バージョンだけ足す"
         );
         assert_eq!(supersede_state(&o, &b, &o), FileState::Released, "元と同じ");
         for s in [
@@ -940,7 +942,7 @@ mod tests {
         assert_eq!(FileState::parse("gone"), None);
     }
 
-    /// 版の行がなければ、頭は版 0 で元はアイテムの今。行があれば最大の版と版 0 の行。
+    /// バージョンの行がなければ、ヘッドはバージョン 0 で元はアイテムの今。行があれば最大のバージョンとバージョン 0 の行。
     #[test]
     fn head_and_original_read_the_implicit_version_zero() {
         let conn = test_conn();
@@ -981,7 +983,7 @@ mod tests {
         ));
     }
 
-    /// 不変条件の破れを文で返す：版 1 つだけ、hold でない頭、頭がアイテムの今と違う、頭でも元でもない hold。
+    /// 不変条件の破れを文で返す：バージョン 1 つだけ、hold でない先頭、先頭がアイテムの今と違う、ヘッドでも元でもない hold。
     #[test]
     fn check_invariants_reports_each_break() {
         let conn = test_conn();
@@ -998,15 +1000,19 @@ mod tests {
         insert_version(&conn, a, 2, [7; 32], "waiting", None);
         let found = check_invariants(&conn).unwrap();
         assert_eq!(found.len(), 3, "{found:?}");
-        assert!(found.iter().any(|m| m.contains("頭でも元でもない版 1")));
         assert!(
             found
                 .iter()
-                .any(|m| m.contains("版 2（頭）が hold ではありません"))
+                .any(|m| m.contains("ヘッドでも元でもないバージョン 1"))
+        );
+        assert!(
+            found
+                .iter()
+                .any(|m| m.contains("バージョン 2（先頭）が hold ではありません"))
         );
         assert!(found.iter().any(|m| m.contains("アイテムの今と違います")));
 
-        // 台帳の行が別の中身を指す
+        // 台帳の行が別の内容を指す
         let conn = test_conn();
         let a = insert_item(&conn, 1, [1; 32]);
         insert_version(&conn, a, 0, [5; 32], "hold", None);
@@ -1021,8 +1027,8 @@ mod tests {
         assert!(found[0].contains("file_blob_id"), "{found:?}");
     }
 
-    /// 系譜・入力・アンカー・文書の破れ：土台が 1 つ前でない、描いた版に入力がない、戻した版の先がない・文書が違う、入力の
-    /// アンカーの元が違う、参照されないアンカー、下書き・版の文書が根でない・つなぎ直せない。
+    /// 系譜・入力・アンカー・文書の破れ：土台が 1 つ前でない、描いたバージョンに入力がない、戻したバージョンの先がない・文書が違う、入力の
+    /// アンカーの元が違う、参照されないアンカー、下書き・バージョンの文書がルートでない・つなぎ直せない。
     #[test]
     fn check_invariants_reports_lineage_input_anchor_and_doc_breaks() {
         use crate::edit::testing::insert_anchor;
@@ -1046,7 +1052,7 @@ mod tests {
             [],
         )
         .unwrap();
-        found_one(&conn, "土台が 1 つ前の版ではありません");
+        found_one(&conn, "土台が 1 つ前のバージョンではありません");
 
         let (conn, _) = setup();
         conn.execute(
@@ -1056,7 +1062,7 @@ mod tests {
         .unwrap();
         found_one(&conn, "主入力（元）の記録がありません");
 
-        // 版 2 を「版 1 に戻した版」にする：文書・値・入力の数が版 1 と同じなら破れなし、文書が違えば破れ
+        // バージョン 2 を「バージョン 1 に戻したバージョン」にする：文書・値・入力の数がバージョン 1 と同じなら破れなし、文書が違えば破れ
         let (conn, _) = setup();
         conn.execute(
             "UPDATE item_versions SET kind = 'revert', revert_to = 1,
@@ -1070,7 +1076,7 @@ mod tests {
             [],
         )
         .unwrap();
-        found_one(&conn, "文書が、戻した先の版 1 と違います");
+        found_one(&conn, "文書が、戻した先のバージョン 1 と違います");
         conn.execute(
             "UPDATE item_versions SET doc_id = (SELECT doc_id FROM item_versions WHERE version = 1),
                     value_digest = x'0101010101010101010101010101010101010101010101010101010101010101'
@@ -1078,7 +1084,10 @@ mod tests {
             [],
         )
         .unwrap();
-        found_one(&conn, "値のダイジェストが、戻した先の版 1 と違います");
+        found_one(
+            &conn,
+            "値のダイジェストが、戻した先のバージョン 1 と違います",
+        );
 
         // アンカー：入力が使うアンカーの元が違う・どの入力も使わないアンカー
         let (conn, a) = setup();
@@ -1095,9 +1104,9 @@ mod tests {
         found_one(&conn, "同じ元のアンカーを指していません");
         let (conn, _) = setup();
         insert_anchor(&conn, [5; 32], [12; 32]);
-        found_one(&conn, "どの版の入力からも参照されていません");
+        found_one(&conn, "どのバージョンの入力からも参照されていません");
 
-        // 下書き：根でない部品・つなぎ直せない文書
+        // 下書き：ルートでない部品・つなぎ直せない文書
         let draft = |conn: &Connection, item: i64, doc: i64| {
             conn.execute(
                 "INSERT OR REPLACE INTO edit_drafts (item_id, doc_id, base_hash, base_version, updated_at)
@@ -1124,13 +1133,13 @@ mod tests {
             })
             .unwrap();
         draft(&conn, a, node);
-        found_one(&conn, "下書きの文書が根の部品ではありません");
+        found_one(&conn, "下書きの文書がルートの部品ではありません");
         draft(&conn, a, root);
         conn.execute("DELETE FROM edit_edges WHERE parent_id = ?1", [root])
             .unwrap();
         found_one(&conn, "つなぎ直せません");
 
-        // レシピ（M14）：根でない部品・つなぎ直せない文書
+        // レシピ（M14）：ルートでない部品・つなぎ直せない文書
         let (conn, _) = setup();
         let root = store::put_doc(&conn, &kura_engine::doc_parts::split(&g).unwrap(), 1).unwrap();
         conn.execute(
@@ -1146,14 +1155,14 @@ mod tests {
             .unwrap();
         conn.execute("UPDATE edit_recipes SET doc_id = ?1", [node])
             .unwrap();
-        found_one(&conn, "レシピ 1 の文書が根の部品ではありません");
+        found_one(&conn, "レシピ 1 の文書がルートの部品ではありません");
         conn.execute("UPDATE edit_recipes SET doc_id = ?1", [root])
             .unwrap();
         conn.execute("DELETE FROM edit_edges WHERE parent_id = ?1", [root])
             .unwrap();
         found_one(&conn, "つなぎ直せません");
 
-        // 終わっていない保存のジョブの文書の根がない（GC が消してはいけないもの）。終われば問わない
+        // 終わっていない保存のジョブの文書のルートがない（GC が消してはいけないもの）。終われば問わない
         let (conn, _) = setup();
         let job = |state: &str| {
             conn.execute(
@@ -1175,7 +1184,7 @@ mod tests {
         found_one(&conn, "終わっていない保存のジョブの文書");
     }
 
-    /// 頭でなくなる版は、出力が新しい頭か元と同じならすぐ released（台帳の行を指さない）、ほかは waiting。
+    /// ヘッドでなくなるバージョンは、出力が新しいヘッドか元と同じならすぐ released（台帳の行を指さない）、ほかは waiting。
     #[test]
     fn supersede_head_sets_state_and_time() {
         let conn = test_conn();

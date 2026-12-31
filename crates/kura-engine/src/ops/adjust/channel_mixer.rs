@@ -148,13 +148,13 @@ fn dot(c: &[f64; 4], v: [f64; 3]) -> f64 {
     c[0] * v[0] + c[1] * v[1] + c[2] * v[2] + c[3]
 }
 
-/// 3 つの行を画素の色に当てる（(R, G, B) の順）。
+/// 3 つの行を画素の色に適用する（(R, G, B) の順）。
 fn map_with(m: &[[f64; 4]; 3], v: [f64; 3]) -> [f64; 3] {
     [dot(&m[0], v), dot(&m[1], v), dot(&m[2], v)]
 }
 
 impl ChannelMixerParams {
-    /// 当てる行の係数（色のモードは R・G・B、モノクロは `gray` を 3 つ）。
+    /// 適用する行の係数（色のモードは R・G・B、モノクロは `gray` を 3 つ）。
     fn rows(&self) -> [[f64; 4]; 3] {
         match self.mode {
             MixerMode::Color => [
@@ -166,7 +166,7 @@ impl ChannelMixerParams {
         }
     }
 
-    /// 画素の色（符号化された値 0〜1）に当てる。
+    /// 画素の色（符号化された値 0〜1）に適用する。
     pub fn map(&self, v: [f64; 3]) -> [f64; 3] {
         map_with(&self.rows(), v)
     }
@@ -366,7 +366,7 @@ mod tests {
         assert_eq!(lut::quantize(false, offset.map(v)[1]), 0);
     }
 
-    /// 範囲の外・欠けた項目・知らない項目を断る（欠けた項目は読みで、範囲は `out_of_range` で）。
+    /// 範囲の外・欠けた項目・未知の項目を拒否する（欠けた項目は読みで、範囲は `out_of_range` で）。
     #[test]
     fn rows_are_checked() {
         assert!(!out_of_range(
@@ -385,7 +385,7 @@ mod tests {
             )
             .is_err()
         );
-        // エンジンの読み込みでも、欠けた項目は引数の誤り、範囲の外は範囲の指摘になる
+        // エンジンの読み込みでも、欠けた項目は引数のエラー、範囲の外は範囲の指摘になる
         let code = |raw: serde_json::Value| {
             let engine = crate::render::Engine::new().unwrap();
             let g = crate::testing::single_node_graph(ChannelMixer::ID, 1, raw).unwrap();

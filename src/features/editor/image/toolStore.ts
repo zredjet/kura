@@ -1,9 +1,9 @@
 /**
- * エディタの道具の設定（道具・左レール 7 組の直近記憶・筆・柔らかい筆・グラデーション・修正設定・色・最近の 8 色。
+ * エディタのツールの設定（ツール・左レール 7 組の直近記憶・ブラシ・柔らかいブラシ・グラデーション・修正設定・色・最近の 8 色。
  * M12 決定 5・M21 段 5・M22 段 5・M23 段 5）。
  *
  * 見た目の設定なので localStorage に置く（読めない・書けないときは既定のまま。ライブラリのデータは置かない）。
- * パレットの番号（スポイトで拾った `index`）は画像ごとに意味が違うので、localStorage には置かず（RGBA だけ）、エディタを
+ * パレットの番号（スポイトで取得した `index`）は画像ごとに意味が違うので、localStorage には置かず（RGBA だけ）、エディタを
  * 開くたびに捨てる（`forgetPaletteIndexes`）。
  */
 
@@ -71,7 +71,7 @@ import {
   type VectorStrokeJoin,
 } from './textParams';
 
-/** 選択範囲の道具（M21 段 5・M26 段 4）。 */
+/** 選択範囲のツール（M21 段 5・M26 段 4）。 */
 export type SelectionTool =
   | 'selectRect'
   | 'selectEllipse'
@@ -105,21 +105,21 @@ export const SELECTION_TOOL_GROUPS: Readonly<Record<SelectionToolGroup, readonly
     colorBrush: ['selectWand', 'selectColorRange', 'selectBrush', 'selectSubject', 'sam'],
   };
 
-/** 移動・変形・ナビ組の道具（M25 案 R-A1：`手のひら (H)` を枠 1 へ統合）。 */
+/** 移動・変形・ナビグループのツール（M25 案 R-A1：`手のひら (H)` を枠 1 へ統合）。 */
 export type TransformGroupTool = 'move' | 'hand' | 'freeTransform' | 'warp' | 'liquify';
-/** 切り抜き・遠近組の道具（M24 段 5）。 */
+/** 切り抜き・遠近グループのツール（M24 段 5）。 */
 export type CropPerspectiveGroupTool = 'crop' | 'perspective';
-/** ブラシ組の道具（M23 段 5・M25 で `pen` は「ドットペン」へ名称統一）。 */
+/** ブラシグループのツール（M23 段 5・M25 で `pen` は「ドットペン」へ名称統一）。 */
 export type BrushGroupTool = 'softBrush' | 'pen';
-/** 塗り・グラデーション組の道具（M23 段 5）。 */
+/** 塗り・グラデーショングループのツール（M23 段 5）。 */
 export type PaintFillGroupTool = 'fill' | 'gradient';
-/** 修復・スタンプ亜群の道具（M25 案 R-A1 で修正・修復組へ 3 群統合）。 */
+/** 修復・スタンプ亜群のツール（M25 案 R-A1 で修正・修復グループへ 3 群統合）。 */
 export type HealStampGroupTool = 'spotHeal' | 'healBrush' | 'cloneStamp';
-/** 質感・明暗修正亜群の道具。 */
+/** 質感・明暗修正亜群のツール。 */
 export type RetouchGroupTool = 'smudge' | 'blur' | 'sharpen' | 'dodge' | 'burn' | 'sponge';
-/** 修正・修復組の全 9 道具（修復 3・質感 3・明暗彩度 3）。 */
+/** 修正・修復グループの全 9 ツール（修復 3・質感 3・明暗彩度 3）。 */
 export type AnyRetouchTool = HealStampGroupTool | RetouchGroupTool;
-/** 図形 7 種の道具（U / ⇧U。M25 段 5）。 */
+/** 図形 7 種のツール（U / ⇧U。M25 段 5）。 */
 export type ShapeTool =
   | 'shapeRect'
   | 'shapeRoundedRect'
@@ -128,7 +128,7 @@ export type ShapeTool =
   | 'shapeStar'
   | 'shapeLine'
   | 'shapeArrow';
-/** 図形・パス組の道具（図形 7 種＋ベクターペン P。M25 段 5）。 */
+/** 図形・パスグループのツール（図形 7 種＋ベクターペン P。M25 段 5）。 */
 export type VectorGroupTool = ShapeTool | 'vectorPen';
 
 export const TRANSFORM_GROUP_TOOLS: readonly TransformGroupTool[] = [
@@ -192,7 +192,7 @@ export const TOOL_RAIL_GROUPS: Readonly<Record<ToolRailGroup, readonly EditorToo
   vector: VECTOR_GROUP_TOOLS,
 };
 
-/** 道具（切り抜き・自由変形・ワープ・遠近の補正は確定モードのため、保存した設定からは戻さない）。 */
+/** ツール（切り抜き・自由変形・ワープ・遠近の補正は確定モードのため、保存した設定からは戻さない）。 */
 export type EditorTool =
   | TransformGroupTool
   | CropPerspectiveGroupTool
@@ -218,37 +218,37 @@ export const EDITOR_TOOLS: readonly EditorTool[] = [
   'eyedropper',
 ];
 
-/** 起動時に localStorage からそのまま復元しない確定モード道具（切り抜き・自由変形・ワープ・遠近の補正）。 */
+/** 起動時に localStorage からそのまま復元しない確定モードツール（切り抜き・自由変形・ワープ・遠近の補正）。 */
 export function isModalConfirmTool(tool: EditorTool): boolean {
   return tool === 'crop' || tool === 'freeTransform' || tool === 'warp' || tool === 'perspective';
 }
 
-/** 道具が選択道具か。 */
+/** ツールが選択ツールか。 */
 export function isSelectionTool(tool: EditorTool): tool is SelectionTool {
   return (SELECTION_TOOLS as readonly string[]).includes(tool);
 }
 
-/** 道具が修復・スタンプ・修正ブラシの 9 道具か。 */
+/** ツールが修復・スタンプ・修正ブラシの 9 ツールか。 */
 export function isRetouchTool(tool: EditorTool): tool is AnyRetouchTool {
   return (ALL_RETOUCH_TOOLS as readonly string[]).includes(tool);
 }
 
-/** 道具が図形 7 種のいずれかか。 */
+/** ツールが図形 7 種のいずれかか。 */
 export function isShapeTool(tool: EditorTool): tool is ShapeTool {
   return (SHAPE_TOOLS as readonly string[]).includes(tool);
 }
 
-/** 道具が図形・ベクターパス組（図形 7 種またはベクターペン P）か。 */
+/** ツールが図形・ベクターパスグループ（図形 7 種またはベクターペン P）か。 */
 export function isVectorTool(tool: EditorTool): tool is VectorGroupTool {
   return (VECTOR_GROUP_TOOLS as readonly string[]).includes(tool);
 }
 
-/** `Indexed8` 画像で使えない道具（柔らかい筆・グラデーション・修復／修正 9 種。移動・変形・文字・図形は自動昇格で有効）か。 */
+/** `Indexed8` 画像で使えないツール（柔らかいブラシ・グラデーション・修復／修正 9 種。移動・変形・文字・図形は自動昇格で有効）か。 */
 export function isIndexed8UnsupportedTool(tool: EditorTool): boolean {
   return tool === 'softBrush' || tool === 'gradient' || isRetouchTool(tool);
 }
 
-/** 複数フレーム画像（`ValueKind::Frames`）で使えない道具（移動・変形 4 種・遠近の補正・選択 7 種・修復／修正 9 種・文字・図形／パス 8 種。手のひら・切り抜きは有効）か。 */
+/** 複数フレーム画像（`ValueKind::Frames`）で使えないツール（移動・変形 4 種・遠近の補正・選択 7 種・修復／修正 9 種・文字・図形／パス 8 種。手のひら・切り抜きは有効）か。 */
 export function isMultiFrameUnsupportedTool(tool: EditorTool): boolean {
   return (
     tool === 'move' ||
@@ -263,7 +263,7 @@ export function isMultiFrameUnsupportedTool(tool: EditorTool): boolean {
   );
 }
 
-/** 選択道具が属する組（選択道具でなければ null）。 */
+/** 選択ツールが属する組（選択ツールでなければ null）。 */
 export function groupOfSelectionTool(tool: EditorTool): SelectionToolGroup | null {
   if (tool === 'selectRect' || tool === 'selectEllipse') return 'shape';
   if (tool === 'selectLasso' || tool === 'selectPolygon') return 'path';
@@ -279,7 +279,7 @@ export function groupOfSelectionTool(tool: EditorTool): SelectionToolGroup | nul
   return null;
 }
 
-/** 道具が属する左ツールレールの組（単体ボタンなら null）。 */
+/** ツールが属する左ツールレールの組（単体ボタンなら null）。 */
 export function groupOfTool(tool: EditorTool): ToolRailGroup | null {
   if ((TRANSFORM_GROUP_TOOLS as readonly string[]).includes(tool)) return 'transform';
   if ((CROP_PERSPECTIVE_GROUP_TOOLS as readonly string[]).includes(tool)) return 'cropPerspective';
@@ -292,13 +292,13 @@ export function groupOfTool(tool: EditorTool): ToolRailGroup | null {
   return null;
 }
 
-/** 図形 7 種の次の道具へ回す（⇧U）。 */
+/** 図形 7 種の次のツールへ回す（⇧U）。 */
 export function nextShapeTool(current: ShapeTool): ShapeTool {
   const i = SHAPE_TOOLS.indexOf(current);
   return SHAPE_TOOLS[(i + 1) % SHAPE_TOOLS.length] ?? SHAPE_TOOLS[0]!;
 }
 
-/** 組の中の次の道具へ回す（⇧M・⇧L・⇧W）。 */
+/** 組の中の次のツールへ回す（⇧M・⇧L・⇧W）。 */
 export function nextToolInGroup(group: SelectionToolGroup, current: SelectionTool): SelectionTool {
   const list = SELECTION_TOOL_GROUPS[group];
   const i = list.indexOf(current);
@@ -326,7 +326,7 @@ export const LAYER_INTERPOLATIONS: readonly EditLayerInterpolationDto[] = [
 /** 自由変形・ワープ・遠近の補正の補間フィルタ選択肢（M24 段 5・段 6）。 */
 export const WARP_FILTERS: readonly EditWarpFilterDto[] = ['lanczos3', 'bilinear', 'nearest'];
 
-/** ゆがみの 5 道具選択肢（M24 段 6）。 */
+/** ゆがみの 5 ツール選択肢（M24 段 6）。 */
 export const LIQUIFY_SUBTOOLS: readonly LiquifySubtool[] = [
   'push',
   'bloat',
@@ -361,7 +361,7 @@ export const RECENT_COLORS = 8;
 /** ドット絵ペン／選択筆の大きさの範囲（エンジンの `Brush.size`）。 */
 export const BRUSH_MIN = 1;
 export const BRUSH_MAX = 255;
-/** 柔らかい筆・修正ブラシの大きさの範囲（エンジンの `SoftBrush.size`）。 */
+/** 柔らかいブラシ・修正ブラシの大きさの範囲（エンジンの `SoftBrush.size`）。 */
 export const SOFT_BRUSH_MIN = 1;
 export const SOFT_BRUSH_MAX = 512;
 export const SOFT_HARDNESS_MIN = 0;
@@ -401,7 +401,7 @@ export const DEFAULT_SNAP_TARGETS: SnapTargets = {
 const STORAGE_KEY = 'kura.editor.tools';
 
 /**
- * M23 柔らかい筆・修正ブラシの適応サイズ刻み（docs/design.md §6・承認モック ImageBrushRetouch.html）：
+ * M23 柔らかいブラシ・修正ブラシの適応サイズ刻み（docs/design.md §6・承認モック ImageBrushRetouch.html）：
  * `1..10: ±1, 10..30: ±2, 30..100: ±5, 100..250: ±10, 250..512: ±25`（`1..=512` クランプ）。
  */
 export function adaptiveBrushStep(size: number, dir: -1 | 1): number {
@@ -423,19 +423,19 @@ export function adaptiveBrushStep(size: number, dir: -1 | 1): number {
   return clampInt(s + dir * step, SOFT_BRUSH_MIN, SOFT_BRUSH_MAX);
 }
 
-/** M23 柔らかい筆・柔らかい消しゴム・修復／スタンプ・修正 6 種か（`[`/`]` 適応刻み・`⇧[`/`⇧]` 硬さ ±10%）。 */
+/** M23 柔らかいブラシ・柔らかい消しゴム・修復／スタンプ・修正 6 種か（`[`/`]` 適応刻み・`⇧[`/`⇧]` 硬さ ±10%）。 */
 export function isM23SoftBrushTool(tool: EditorTool, eraserMode: EraserMode): boolean {
   return (
     tool === 'softBrush' || (tool === 'eraser' && eraserMode === 'soft') || isRetouchTool(tool)
   );
 }
 
-/** ドット絵ペン・ドット消しゴム・筆で選ぶか（`[`/`]` ±1・`⇧[`/`⇧]` ±10）。 */
+/** ドット絵ペン・ドット消しゴム・ブラシで選ぶか（`[`/`]` ±1・`⇧[`/`⇧]` ±10）。 */
 export function isPixelBrushTool(tool: EditorTool, eraserMode: EraserMode): boolean {
   return tool === 'pen' || (tool === 'eraser' && eraserMode === 'pixel') || tool === 'selectBrush';
 }
 
-/** 実寸ブラシ輪郭カーソルを出す道具か（M23 ブラシ／修正＋M24 ゆがみ）。 */
+/** 実寸ブラシ輪郭カーソルを出すツールか（M23 ブラシ／修正＋M24 ゆがみ）。 */
 export function isBrushCursorTool(tool: EditorTool, eraserMode: EraserMode): boolean {
   return (
     tool === 'liquify' || isM23SoftBrushTool(tool, eraserMode) || isPixelBrushTool(tool, eraserMode)
@@ -471,9 +471,9 @@ export interface ToolSettings {
   contiguous: boolean;
   color: PaintColor;
   recent: PaintColor[];
-  /** 左ツールレールの選択 3 組で最後に選んだ道具。 */
+  /** 左ツールレールの選択 3 組で最後に選んだツール。 */
   selectionGroups: SelectionGroupMemory;
-  /** 左ツールレールの M23 4 組で最後に選んだ道具。 */
+  /** 左ツールレールの M23 4 組で最後に選んだツール。 */
   toolGroups: ToolGroupMemory;
   /** 選択範囲の組み合わせモード（既定：新規選択）。 */
   selectionCombine: EditSelectionCombineDto;
@@ -489,11 +489,11 @@ export interface ToolSettings {
   colorRangeTolerance: number;
   /** 色域選択の滑らかさ（0〜255）。 */
   colorRangeSoftness: number;
-  /** 筆で選ぶの足し引き。 */
+  /** ブラシで選ぶの足し引き。 */
   selectBrushMode: SelectBrushMode;
-  /** 筆で選ぶの形。 */
+  /** ブラシで選ぶの形。 */
   selectBrushShape: BrushShape;
-  /** 筆で選ぶの大きさ（1〜255）。 */
+  /** ブラシで選ぶの大きさ（1〜255）。 */
   selectBrushSize: number;
   /** 移動ツールの軸平行拡大縮小で縦横比を固定するか（既定 ON。ドラッグ中の ⇧ で一時反転）。 */
   transformAspectLock: boolean;
@@ -503,7 +503,7 @@ export interface ToolSettings {
   warpFilter: EditWarpFilterDto;
   /** ワープ制御格子の既定分割数（2 / 3 / 4。M24 段 5）。 */
   warpGridSize: WarpGridSize;
-  /** ゆがみ（Y）の 5 道具（押し出し／膨張／収縮／渦／復元。M24 段 6）。 */
+  /** ゆがみ（Y）の 5 ツール（押し出し／膨張／収縮／渦／復元。M24 段 6）。 */
   liquifySubtool: LiquifySubtool;
   /** ゆがみ（Y）の渦の向き（時計回り／反時計。M24 段 6）。 */
   liquifyTwirlDir: LiquifyTwirlDir;
@@ -521,21 +521,21 @@ export interface ToolSettings {
   liquifyFilter: 'lanczos3' | 'bilinear';
   /** 消しゴムの種類（柔らかい／ドット。`Indexed8` では自動でドット扱い）。 */
   eraserMode: EraserMode;
-  /** 柔らかい筆・修正ブラシの形（円／四角）。 */
+  /** 柔らかいブラシ・修正ブラシの形（円／四角）。 */
   softShape: BrushShape;
-  /** 柔らかい筆・修正ブラシの大きさ（1〜512 px）。 */
+  /** 柔らかいブラシ・修正ブラシの大きさ（1〜512 px）。 */
   softSize: number;
-  /** 柔らかい筆・修正ブラシの硬さ（0〜100%）。 */
+  /** 柔らかいブラシ・修正ブラシの硬さ（0〜100%）。 */
   softHardness: number;
-  /** 柔らかい筆・修正ブラシの間隔（1〜500%）。 */
+  /** 柔らかいブラシ・修正ブラシの間隔（1〜500%）。 */
   softSpacing: number;
-  /** 柔らかい筆・柔らかい消しゴムの流量（1〜100%）。 */
+  /** 柔らかいブラシ・柔らかい消しゴムの流量（1〜100%）。 */
   softFlow: number;
-  /** 柔らかい筆・柔らかい消しゴムの不透明度（1〜100%）。 */
+  /** 柔らかいブラシ・柔らかい消しゴムの不透明度（1〜100%）。 */
   softOpacity: number;
   /** Pulled String 手ぶれ補正のひも長（0〜100 px）。 */
   softStabilizer: number;
-  /** 柔らかい筆の合成モード（整数 15 種）。 */
+  /** 柔らかいブラシの合成モード（整数 15 種）。 */
   softBlend: SoftBlendMode;
   /** グラデーションの種類（線形／円形／角度）。 */
   gradientKind: GradientKind;
@@ -655,7 +655,7 @@ export interface ToolSettings {
 
 interface ToolState extends ToolSettings {
   setTool: (tool: EditorTool) => void;
-  /** 画像の種別（ドット絵判定・`Indexed8`）に応じてブラシ組の既定を切り替える。 */
+  /** 画像の種別（ドット絵判定・`Indexed8`）に応じてブラシグループの既定を切り替える。 */
   applyDefaultBrushForImage: (pixelArt: boolean, format: string | null) => void;
   setShape: (shape: BrushShape) => void;
   setSize: (size: number) => void;
@@ -900,7 +900,7 @@ function byte(v: unknown): number {
   return typeof v === 'number' ? clampInt(v, 0, 255) : 0;
 }
 
-/** 色を確かめて直す（読めなければ null）。 */
+/** 色を確認して修正する（読めなければ null）。 */
 export function normalizeColor(value: unknown): PaintColor | null {
   if (!value || typeof value !== 'object') return null;
   const v = value as { rgba?: unknown; index?: unknown };
@@ -1068,7 +1068,7 @@ function parseSnapTargets(raw: unknown): SnapTargets {
   };
 }
 
-/** 保存した設定を読む（項目ごとに確かめ、だめなものは既定）。 */
+/** 保存した設定を読む（項目ごとに確認し、だめなものは既定）。 */
 export function parseSettings(text: string | null): ToolSettings {
   if (!text) return DEFAULT_TOOLS;
   let raw: unknown;
@@ -1495,7 +1495,7 @@ function save(s: ToolSettings): void {
     };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(out));
   } catch {
-    // 書けなければ（プライベートな窓など）このセッションの間だけ覚える
+    // 書けなければ（プライベートな窓など）このセッションの間だけ保持する
   }
 }
 

@@ -1,4 +1,4 @@
-//! ffprobe の JSON（`-of json`）の読み取り（純粋な関数）。出力の大きさは呼び手が上限で抑えたもの。
+//! ffprobe の JSON（`-of json`）の読み取り（純粋な関数）。出力の大きさは呼び出し側が上限で抑えたもの。
 //!
 //! タグはファイルの順のまま（ffprobe は辞書の順＝読んだ順に書く）残す。`serde_json` の `Map` は名前の順に並べ替える
 //! ので、タグの表だけは順を保つ自前の読み方にする（同じ名前にまとめるタグの「先のものを採る」規則のため）。
@@ -12,15 +12,15 @@ pub const SHOW_ENTRIES: &str = "stream=index,codec_name,sample_rate,channels,bit
 /// 最初の音声のストリームの調べた結果。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Probe {
-    /// 中身のコーデック（ffmpeg の codec id の名前。例 `opus`・`mp2`・`adpcm_ms`）。
+    /// 内容のコーデック（ffmpeg の codec id の名前。例 `opus`・`mp2`・`adpcm_ms`）。
     pub codec_name: String,
     pub sample_rate: Option<u32>,
     pub channels: Option<u16>,
-    /// 可逆の中身（FLAC・ALAC）の標本のビット数。
+    /// 可逆の内容（FLAC・ALAC）のサンプルのビット数。
     pub bits_per_raw_sample: Option<u16>,
-    /// 長さ（秒。ストリームの `duration_ts × time_base`、なければ入れ物の `duration`）。時間の上限と確保の目安だけに使う。
+    /// 長さ（秒。ストリームの `duration_ts × time_base`、なければコンテナの `duration`）。時間の上限と確保の目安だけに使う。
     pub duration_secs: Option<f64>,
-    /// タグ（ストリームのものを先に、入れ物のものを後に。ファイルの順）。
+    /// タグ（ストリームのものを先に、コンテナのものを後に。ファイルの順）。
     pub tags: Vec<(String, String)>,
 }
 

@@ -124,7 +124,7 @@ pub(super) fn cases() -> Vec<Case> {
             format_out: "wav",
             opts: || json!({}),
         },
-        // WAV の読み・最小位相のイコライザ（8 段。M/S・左右の帯を含む。状態の表の道：流し解きの表と区切りの状態。M17 段 9）・
+        // WAV の読み・最小位相のイコライザ（8 段。M/S・左右のバンドを含む。状態の表の経路：ストリーミング求解の表と区切りの状態。M17 段 9）・
         // FLAC の書き
         Case {
             name: "wav-eq-minimum-flac",
@@ -162,7 +162,7 @@ pub(super) fn cases() -> Vec<Case> {
             format_out: "flac",
             opts: || json!({}),
         },
-        // WAV の読み・リミッター（先読み 20 ms・リンク。状態の表の道と確かめて直す段の列。M18 段 3）・FLAC の書き
+        // WAV の読み・リミッター（先読み 20 ms・リンク。状態の表の経路と確認して修正する段の列。M18 段 3）・FLAC の書き
         Case {
             name: "wav-limit-flac",
             input: Input::Encoded {
@@ -191,7 +191,7 @@ pub(super) fn cases() -> Vec<Case> {
             format_out: "flac",
             opts: || json!({}),
         },
-        // WAV の読み・動く EQ（M/S と L/R の動くバンド 8 つ。幅 ±30 dB で係数の覚えがいちばん多い形。状態の表の道。
+        // WAV の読み・動く EQ（M/S と L/R の動くバンド 8 つ。幅 ±30 dB で係数のキャッシュがいちばん多い形。状態の表の経路。
         // M18 段 4）・FLAC の書き
         Case {
             name: "wav-eq-dynamic-flac",
@@ -234,7 +234,7 @@ pub(super) fn cases() -> Vec<Case> {
             format_out: "flac",
             opts: || json!({}),
         },
-        // WAV の読み・コンプ（パンチ・実効値・比 ∞・M/S・サイドチェーンのフィルタ 2 つ・mix 80%。状態の表の道。M18 段 6）・
+        // WAV の読み・コンプ（パンチ・実効値・比 ∞・M/S・サイドチェーンのフィルタ 2 つ・mix 80%。状態の表の経路。M18 段 6）・
         // FLAC の書き
         Case {
             name: "wav-compress-flac",
@@ -387,7 +387,7 @@ pub(super) fn cases() -> Vec<Case> {
             format_out: "png",
             opts: || json!({ "compression": "fast" }),
         },
-        // M23 段 7：柔らかい筆・角度グラデーション（ブルーノイズディザ＋512 KiB LUT 閾値確認）・ぼかし筆の常時スモーク
+        // M23 段 7：柔らかいブラシ・角度グラデーション（ブルーノイズディザ＋512 KiB LUT 閾値確認）・ぼかしブラシの常時スモーク
         Case {
             name: "jpeg-soft-brush-gradient-png",
             input: Input::Encoded {
@@ -467,7 +467,7 @@ pub(super) fn cases() -> Vec<Case> {
             format_out: "png",
             opts: || json!({ "compression": "fast" }),
         },
-        // M26 段 5：非破壊背景削除（image.blank 透明下地＋マスク＋筆修正＋整え＋被写体カーブ）の常時スモーク
+        // M26 段 5：非破壊背景削除（image.blank 透明下地＋マスク＋ブラシ修正＋整え＋被写体カーブ）の常時スモーク
         Case {
             name: "jpeg-ml-subject-mask-png",
             input: Input::Encoded {
@@ -576,7 +576,7 @@ pub(super) fn multilayer_graph(
             );
             return (blurred, None, (i64::from(w / 3), i64::from(h / 3)));
         }
-        // 疎な画素レイヤー（全ゼロ image.blank → ~6〜8% タイルを塗る筆跡）
+        // 疎な画素レイヤー（全ゼロ image.blank → ~6〜8% タイルを塗るストローク）
         let blk = push_node(
             g,
             "image.blank",
@@ -666,7 +666,7 @@ pub(super) fn multilayer_graph(
     };
 
     if breadth_first {
-        // 幅優先順：全枝を先に積んでから合流＋調整を並べる（DFS 正規化の検証）
+        // 幅優先順：全枝を先に投入してから合流＋調整を並べる（DFS 正規化の検証）
         for i in 0..sparse_layers {
             branches.push(build_branch(&mut g, i));
         }
@@ -937,27 +937,27 @@ pub(super) fn heavy_rotate_cases() -> Vec<Case> {
 }
 
 /// NFR-17：子プロセスで読む段だけ・読む描く書くの通しを回したピークから基準を引いた量が、それぞれ読む段の見積もり・
-/// 見積もりのピーク（段をまたいで残る分を含む）× 1.25 ＋ 4 MiB 以下。
+/// 見積もりのピーク（段をまたいで残る部分を含む）× 1.25 ＋ 4 MiB 以下。
 pub(super) fn peak_stays_within_the_estimate() {
     run_peak_cases(&cases());
 }
 
-/// M19 段 3（docs/editing.md §19.4）：24MP の写真に最大半径 σ=250 のガウスぼかし（Rgb8 と Rgba8）を当てる通しの
-/// ピークが見積もり × 1.25 ＋ 4 MiB 以下であることを確かめる。重いので `--release --ignored` で回す：
+/// M19 段 3（docs/editing.md §19.4）：24MP の写真に最大半径 σ=250 のガウスぼかし（Rgb8 と Rgba8）を適用する通しの
+/// ピークが見積もり × 1.25 ＋ 4 MiB 以下であることを確認する。重いので `--release --ignored` で回す：
 /// `cargo test --release -p kura-devtools mem_smoke::tests::photo_24mp_blur250_stays_within_the_estimate -- --ignored --nocapture`。
 pub(super) fn photo_24mp_blur250_stays_within_the_estimate() {
     run_peak_cases(&heavy_image_cases());
 }
 
-/// M19 段 4（docs/editing.md §19.5）：24MP の写真に任意角度の Lanczos3 回転（`crop` / `expand`）を当てる通しの
-/// ピークが見積もり × 1.25 ＋ 4 MiB 以下であることを確かめる。重いので `--release --ignored` で回す：
+/// M19 段 4（docs/editing.md §19.5）：24MP の写真に任意角度の Lanczos3 回転（`crop` / `expand`）を適用する通しの
+/// ピークが見積もり × 1.25 ＋ 4 MiB 以下であることを確認する。重いので `--release --ignored` で回す：
 /// `cargo test --release -p kura-devtools mem_smoke::tests::photo_24mp_rotate_stays_within_the_estimate -- --ignored --nocapture`。
 pub(super) fn photo_24mp_rotate_stays_within_the_estimate() {
     run_peak_cases(&heavy_rotate_cases());
 }
 
 /// M20 段 4（docs/editing.md §20.4・§20.8）：24MP 10 レイヤー（疎＋調整、RGBA8 幅優先含む）・20 レイヤーの
-/// 通しのピークが見積もり × 1.25 ＋ 4 MiB 以下であることを確かめる。重いので `--release --ignored` で回す：
+/// 通しのピークが見積もり × 1.25 ＋ 4 MiB 以下であることを確認する。重いので `--release --ignored` で回す：
 /// `cargo test --release -p kura-devtools mem_smoke::tests::photo_24mp_multilayer_stays_within_the_estimate -- --ignored --nocapture`。
 pub(super) fn photo_24mp_multilayer_stays_within_the_estimate() {
     run_peak_cases(&heavy_multilayer_cases());

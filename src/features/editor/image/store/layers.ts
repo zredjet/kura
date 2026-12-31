@@ -75,7 +75,7 @@ export function flushTransformPreview(img: ImageRuntime): void {
 /**
  * 選択中レイヤーを切り替える（段 6 の右パネル `［レイヤー｜操作］` からも直接呼ぶ公開 API）。
  * `openAdjust = true`（既定）かつレイヤータブ表示中に調整レイヤーを選ぶ（または閉じた後に再クリックする）と
- * 案 L4 フローティング・ガラス編集面を自動で開く（design.md L180・S-M2）。
+ * 案 L4 フローティング・ガラス編集パネルを自動で開く（design.md L180・S-M2）。
  */
 export function selectLayer(id: number | null, options: { openAdjust?: boolean } = {}): void {
   const openAdjust = options.openAdjust ?? true;
@@ -109,7 +109,7 @@ export function selectLayer(id: number | null, options: { openAdjust?: boolean }
     !shouldCommitTextEdit &&
     !shouldCommitPenDraft
   ) {
-    // すでに選択中の調整レイヤー行を（× / Esc で閉じた後に）再クリックしたときは案 L4 編集面を再オープン
+    // すでに選択中の調整レイヤー行を（× / Esc で閉じた後に）再クリックしたときは案 L4 編集パネルを再オープン
     if (canAutoOpenAdjust && s.floatingEditor === null) {
       openFloatingEditor(nextLayer.id, 'adjust');
     }
@@ -147,7 +147,7 @@ export function selectLayer(id: number | null, options: { openAdjust?: boolean }
     img.transformCommitSeq++;
     img.transformCommitFlying = null;
   }
-  // 案 L4 編集面：開いている間の追従・不可レイヤーでの自動閉鎖、および調整レイヤー選択時の自動オープン
+  // 案 L4 編集パネル：開いている間の追従・不可レイヤーでの自動閉鎖、および調整レイヤー選択時の自動オープン
   let nextFloating = s.floatingEditor;
   if (nextFloating !== null && nextFloating.layerId !== id) {
     if (nextLayer) {
@@ -186,7 +186,7 @@ export function selectLayer(id: number | null, options: { openAdjust?: boolean }
     pendingTransformRect: null,
     floatingEditor: nextFloating,
   });
-  // 新しいターゲットの画素形式に合わない道具（不透明ターゲットの消しゴム・Indexed8 の M23 道具・Gray* のスポンジ）なら安全な既定ブラシへ戻す
+  // 新しいターゲットの画素形式に合わないツール（不透明ターゲットの消しゴム・Indexed8 の M23 ツール・Gray* のスポンジ）なら安全な既定ブラシへ戻す
   const tools = useToolStore.getState();
   const targetFmt = targetPixelFormat(s.view, id);
   const fallbackBrush = defaultBrushFor(s.pixelArt, targetFmt);
@@ -310,7 +310,7 @@ export function toggleLayerGroupCollapsed(groupId: number): void {
   useImageStore.setState({ collapsedLayerGroups: next });
 }
 
-/** 案 L4 フローティング・ガラス編集面を開く（文字／図形／調整／効果／マスク対応。M25 段 5）。 */
+/** 案 L4 フローティング・ガラス編集パネルを開く（文字／図形／調整／効果／マスク対応。M25 段 5）。 */
 export function openFloatingEditor(layerId: number, tab: FloatingEditorTab): void {
   const s = useImageStore.getState();
   if (s.mlBusy !== null) return;
@@ -382,7 +382,7 @@ export function openFloatingEditor(layerId: number, tab: FloatingEditorTab): voi
   });
 }
 
-/** 案 L4 フローティング編集面の内部タブを切り替える（M25 段 5 多タブ対応）。 */
+/** 案 L4 フローティング編集パネルの内部タブを切り替える（M25 段 5 多タブ対応）。 */
 export function setFloatingEditorTab(tab: FloatingEditorTab): void {
   const s = useImageStore.getState();
   if (s.mlBusy !== null) return;
@@ -417,7 +417,7 @@ export function setFloatingEditorTab(tab: FloatingEditorTab): void {
   useImageStore.setState({ floatingEditor: { layerId: cur.layerId, tab } });
 }
 
-/** 案 L4 フローティング・ガラス編集面を閉じ、連動するマスク筆編集・覆い表示・未確定文字プレビューも確実に終了する。 */
+/** 案 L4 フローティング・ガラス編集パネルを閉じ、連動するマスクブラシ編集・オーバーレイ表示・未確定文字プレビューも確実に終了する。 */
 export function closeFloatingEditor(): boolean {
   const s = useImageStore.getState();
   if (s.floatingEditor === null || s.mlBusy !== null) return false;
@@ -464,7 +464,7 @@ export function previewLayerBlend(layerId: number, opacity: number): void {
   flushBlendPreview(img);
 }
 
-/** 不透明度スライダーを離して 1 手確定する（完了待機用チケット番号を返す。M22 段 6 M3）。 */
+/** 不透明度スライダーを離して 1 操作確定する（完了待機用チケット番号を返す。M22 段 6 M3）。 */
 export function commitLayerBlend(layerId: number, opacity: number): number | null {
   const img = live();
   if (!img) return null;
@@ -498,7 +498,7 @@ export function cancelLayerBlend(): boolean {
   return true;
 }
 
-/** 合成モードを 1 手で変更する（グループは `passThrough` ⇔ 分離モード切替にも対応）。 */
+/** 合成モードを 1 操作で変更する（グループは `passThrough` ⇔ 分離モード切替にも対応）。 */
 export function setLayerBlendMode(layerId: number, mode: EditLayerModeDto): boolean {
   const img = opened();
   if (!img) return false;
@@ -564,7 +564,7 @@ export function addPixelLayer(options?: {
   );
 }
 
-/** 調整・効果レイヤーを選択レイヤー直上へ追加し、作成後に案 L4 編集面を開く（［+ 調整 ▾］）。 */
+/** 調整・効果レイヤーを選択レイヤー直上へ追加し、作成後に案 L4 編集パネルを開く（［+ 調整 ▾］）。 */
 export function addAdjustmentLayer(
   opId: string,
   options?: {
@@ -607,7 +607,7 @@ export function addAdjustmentLayer(
   return ok;
 }
 
-/** 空のグループレイヤーを選択レイヤー直上へ追加する（Clip 鎖内は自動で分離グループ）。 */
+/** 空のグループレイヤーを選択レイヤー直上へ追加する（Clip チェーン内は自動で分離グループ）。 */
 export function addGroupLayer(options?: {
   target?: EditChainTargetDto;
   at?: number | null;
@@ -639,7 +639,7 @@ export function addGroupLayer(options?: {
   );
 }
 
-/** 選択レイヤー（複数または単一）を 1 手でグループ化する（⌘G）。 */
+/** 選択レイヤー（複数または単一）を 1 操作でグループ化する（⌘G）。 */
 export function groupSelectedLayers(ids?: readonly number[], passThrough?: boolean): boolean {
   const img = opened();
   const s = useImageStore.getState();
@@ -672,7 +672,7 @@ export function groupSelectedLayers(ids?: readonly number[], passThrough?: boole
   );
 }
 
-/** 選択中のグループを解除して親鎖へ展開する（⇧⌘G）。 */
+/** 選択中のグループを解除して親チェーンへ展開する（⇧⌘G）。 */
 export function ungroupSelectedLayer(layerId?: number): boolean {
   const img = opened();
   const s = useImageStore.getState();
@@ -710,7 +710,7 @@ export function removeSelectedLayer(layerId?: number): boolean {
   return img.ctx.push([{ step: { type: 'removeLayer', layer: layer.id } }]);
 }
 
-/** レイヤーを別位置・別階層へ 1 手で移動する（D&D・⌥⌘↑/↓）。 */
+/** レイヤーを別位置・別階層へ 1 操作で移動する（D&D・⌥⌘↑/↓）。 */
 export function moveLayerStep(layerId: number, target: EditChainTargetDto, at: number): boolean {
   const img = opened();
   const s = useImageStore.getState();
@@ -761,7 +761,7 @@ export function toggleLayerClipped(layerId?: number): boolean {
   ]);
 }
 
-/** レイヤーマスクを追加し、完了後に案 L4 フローティング編集面の「マスク」タブを開く。 */
+/** レイヤーマスクを追加し、完了後に案 L4 フローティング編集パネルの「マスク」タブを開く。 */
 export function addLayerMask(layerId: number, init: EditLayerMaskInitDto): boolean {
   const img = opened();
   const s = useImageStore.getState();
@@ -789,7 +789,7 @@ export function removeLayerMask(layerId: number): boolean {
   return img.ctx.push([{ step: { type: 'removeLayerMask', layer: layerId } }]);
 }
 
-/** 下のレイヤー（または背景）と 1 手で結合する。 */
+/** 下のレイヤー（または背景）と 1 操作で結合する。 */
 export function mergeDownLayer(layerId?: number): boolean {
   const img = opened();
   const s = useImageStore.getState();
@@ -857,7 +857,7 @@ export function selectAdjacentLayer(delta: -1 | 1): boolean {
   return true;
 }
 
-/** 選択レイヤーを所属鎖内で 1 つ前面（`delta = -1`：↑）または 1 つ背面（`delta = 1`：↓）へ移動する（⌥⌘↑/⌥⌘↓）。 */
+/** 選択レイヤーを所属チェーン内で 1 つ前面（`delta = -1`：↑）または 1 つ背面（`delta = 1`：↓）へ移動する（⌥⌘↑/⌥⌘↓）。 */
 export function moveSelectedLayerInChain(delta: -1 | 1): boolean {
   const s = useImageStore.getState();
   const layer = findLayer(s.view?.layers, s.selectedLayerId);
@@ -978,7 +978,7 @@ export function sealLayerTransform(): void {
   img.ctx.send([{ step: { type: 'seal' } }]);
 }
 
-/** 矢印キーで選択レイヤーを 1px / ⇧10px 微調整する（`merge` で連続打鍵を 1 Undo 手にまとめる）。 */
+/** 矢印キーで選択レイヤーを 1px / ⇧10px 微調整する（`merge` で連続打鍵を 1 Undo 単位にまとめる）。 */
 export function nudgeSelectedLayer(dx: number, dy: number): boolean {
   const img = opened();
   if (!img || (dx === 0 && dy === 0)) return false;

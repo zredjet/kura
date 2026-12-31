@@ -8,11 +8,11 @@
 //! | `blockin` | block.c:905–1173 `vorbis_synthesis_blockin`（SSE でない経路） |
 //! | [`Dsp::pcmout`]・[`Dsp::read`] | block.c:1175–1199 |
 //!
-//! **数えるだけ**（形を読むとき）：`synthesis` の `with_pcm` を偽にすると、パケットの頭（種類・mode・前後の窓）だけを読み、
+//! **数えるだけ**（形を読むとき）：`synthesis` の `with_pcm` を偽にすると、パケットのヘッダ（種類・mode・前後の窓）だけを読み、
 //! floor・residue・MDCT・重ね合わせをしない。`blockin` の位置の計算（`centerW`・`pcm_returned`・`pcm_current`・グラニュールの
-//! 切り取り）は値を作るときと同じ式なので、出る標本の数は値を作るときと同じ（C の `trackonly` は `vb->pcm` を NULL にして位置を
+//! 切り取り）は値を作るときと同じ式なので、出るサンプルの数は値を作るときと同じ（C の `trackonly` は `vb->pcm` を NULL にして位置を
 //! 進めないので、そのままは使えない）。数えるだけの `Dsp`（[`Dsp::new`] の `with_pcm` が偽）は codebook の復号の表・floor と
-//! residue の look を作らない（形を読む間に表を持たない。符号語の木の確かめも値を作るときに回る）。
+//! residue の look を作らない（形を読む間に表を持たない。符号語のツリーの確認も値を作るときに回る）。
 //!
 //! `halfrate_flag` は 0（`hs = 0`）。`vb->sequence` は Ogg のパケットの番号（libogg の `packetno`。ヘッダが 0〜2）。
 
@@ -90,7 +90,7 @@ pub(crate) struct Dsp {
 
 impl Dsp {
     /// `vorbis_synthesis_init`（`_vds_shared_init` の復号の側と `vorbis_synthesis_restart`）。codebook の表の量は setup を
-    /// 読むときに予算で確かめてある（`info::unpack_books`）。`with_pcm` が偽なら数えるだけ（表と look を作らない。冒頭）。
+    /// 読むときに予算で確認してある（`info::unpack_books`）。`with_pcm` が偽なら数えるだけ（表と look を作らない。冒頭）。
     pub fn new(id: &IdHeader, setup: &Setup, with_pcm: bool) -> Result<Self, EngineError> {
         let blocksizes = id.blocksizes;
         if setup.modes.is_empty() || blocksizes[0] < 64 || blocksizes[1] < blocksizes[0] {
@@ -102,10 +102,10 @@ impl Dsp {
         if with_pcm {
             books.reserve_exact(setup.books.len());
             for b in &setup.books {
-                books.push(
-                    DecodeBook::init(b)?
-                        .ok_or_else(|| bad_header("codebook の符号語の木が正しくありません"))?,
-                );
+                books
+                    .push(DecodeBook::init(b)?.ok_or_else(|| {
+                        bad_header("codebook の符号語のツリーが正しくありません")
+                    })?);
             }
             floors = setup
                 .floors
@@ -161,7 +161,7 @@ impl Dsp {
         })
     }
 
-    /// `vorbis_synthesis`（synthesis.c:25–90）。音声のパケットでなければ誤り（ADR-217 (2)）。`with_pcm` が偽なら値を作らない。
+    /// `vorbis_synthesis`（synthesis.c:25–90）。音声のパケットでなければエラー（ADR-217 (2)）。`with_pcm` が偽なら値を作らない。
     pub fn synthesis(
         &mut self,
         packet: &[u8],
@@ -262,7 +262,7 @@ impl Dsp {
             let (kind, look) = &self.residues[info.residuesubmap[i as usize] as usize];
             look.inverse(*kind, &self.books, opb, n, &mut bundle, &zerobundle)?;
         }
-        // channel coupling（mag と ang は違うチャンネル：mapping0_unpack が確かめる）
+        // channel coupling（mag と ang は違うチャンネル：mapping0_unpack が確認する）
         for i in (0..info.coupling_steps as usize).rev() {
             let (mag, ang) = (info.coupling_mag[i] as usize, info.coupling_ang[i] as usize);
             let Some((pcm_m, pcm_a)) = two_mut(&mut self.block_pcm, mag, ang) else {
@@ -308,12 +308,12 @@ impl Dsp {
         Ok(())
     }
 
-    /// `vorbis_synthesis_blockin`（block.c:905–1173）。切り取る前に出せるようになった標本の数（重ね合わせで決まった長さ。最初の
-    /// ブロックは 0）を返す（デコードする量の上限の確かめに使う。値には効かない）。
+    /// `vorbis_synthesis_blockin`（block.c:905–1173）。切り取る前に出せるようになったサンプルの数（重ね合わせで決まった長さ。最初の
+    /// ブロックは 0）を返す（デコードする量の上限の確認に使う。値には効かない）。
     pub fn blockin(&mut self, vb: &Block) -> Result<i64, EngineError> {
-        // 読み手はいつも出せる標本を読み終えてから次を入れるので、ここに来るのはグラニュールで位置が折り返したとき
+        // リーダーはいつも出せるサンプルを読み終えてから次を入れるので、ここに来るのはグラニュールで位置が折り返したとき
         // だけ（下の「trim the beginning」）。C の `decoder_example` は OV_EINVAL を無視して以後なにも出さない。kura は壊れた
-        // ファイルとして誤りにする（ADR-217 (2)）
+        // ファイルとしてエラーにする（ADR-217 (2)）
         if self.pcm_current > self.pcm_returned && self.pcm_returned != -1 {
             return Err(bad_header("グラニュールが正しくありません"));
         }
@@ -435,7 +435,7 @@ impl Dsp {
         Ok(nominal)
     }
 
-    /// `vorbis_synthesis_pcmout`（block.c:1175–1188）：出せる標本の数（`pcm_returned` から）。
+    /// `vorbis_synthesis_pcmout`（block.c:1175–1188）：出せるサンプルの数（`pcm_returned` から）。
     pub fn pcmout(&self) -> i64 {
         if self.pcm_returned > -1 && self.pcm_returned < self.pcm_current {
             self.pcm_current - self.pcm_returned
@@ -444,7 +444,7 @@ impl Dsp {
         }
     }
 
-    /// 出せる標本（Vorbis のチャンネル `ch` の、`pcm_returned` からの `len` 個）。
+    /// 出せるサンプル（Vorbis のチャンネル `ch` の、`pcm_returned` からの `len` 個）。
     pub fn pcm_slice(&self, ch: usize, len: usize) -> &[f32] {
         let start = self.pcm_returned as usize;
         &self.pcm[ch][start..start + len]
@@ -454,7 +454,7 @@ impl Dsp {
     pub fn read(&mut self, n: i64) -> Result<(), EngineError> {
         if n != 0 && self.pcm_returned + n > self.pcm_current {
             return Err(EngineError::Internal(
-                "Vorbis：出した標本より多く読もうとしました".into(),
+                "Vorbis：出したサンプルより多く読もうとしました".into(),
             ));
         }
         self.pcm_returned += n;

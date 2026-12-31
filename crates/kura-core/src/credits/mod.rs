@@ -1,7 +1,7 @@
 //! ライセンスとクレジット（M15 段 1。docs/data-model.md §4「ライセンスとクレジット（M15）」、ADR-202・203）。
 //!
-//! - [`licenses`]：ライセンスの表（既定の行と利用者が足した行。表記義務・商用・改変・継承の印）。
-//! - [`item`]：アイテムごとのクレジット（ライセンス・作者・作品・出典・表記の文）。まとめて付ける・別名の保存で写す。
+//! - [`licenses`]：ライセンスの表（既定の行と利用者が足した行。表記義務・商用・改変・継承のフラグ）。
+//! - [`item`]：アイテムごとのクレジット（ライセンス・作者・作品・出典・表記の文）。まとめて付ける・別名の保存でコピーする。
 //! - [`collect`]：使ったアイテムから来歴（別名の `item_derivations`・N → 1 の `item_sources`）をたどってクレジットを集め、
 //!   同じ表記の行を 1 つにまとめる。
 
@@ -55,7 +55,7 @@ impl Attribution {
 pub enum Permission {
     Yes,
     No,
-    /// わからない（規約に書いていない・確かめていない）。
+    /// わからない（規約に書いていない・確認していない）。
     Unknown,
 }
 
@@ -80,7 +80,7 @@ impl Permission {
     }
 }
 
-/// 文の項目を整える：前後の空白を除き NFC にし、空なら None。長すぎれば断る。
+/// 文の項目を整える：前後の空白を除き NFC にし、空なら None。長すぎれば拒否する。
 pub(crate) fn clean(label: &str, value: Option<&str>) -> Result<Option<String>> {
     let Some(value) = value else {
         return Ok(None);

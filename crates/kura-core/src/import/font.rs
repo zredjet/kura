@@ -190,7 +190,7 @@ pub fn import_font_file(
         }
     };
 
-    // 元のファイル名を保存（シンボリックリンク時は呼び手が指定したパス側のファイル名を優先）
+    // 元のファイル名を保存（シンボリックリンク時は呼び出し側が指定したパス側のファイル名を優先）
     let original_name = path
         .file_name()
         .or_else(|| canon.file_name())
@@ -379,7 +379,7 @@ pub fn import_font_file(
     };
 
     if !already_existed && let Err(err) = jobs.ensure_queued(JobKind::Thumbnail, "{}") {
-        tracing::warn!(%err, item_id, "フォントサムネイルのジョブを積めませんでした");
+        tracing::warn!(%err, item_id, "フォントサムネイルのジョブを投入できませんでした");
     }
 
     Ok(ImportedFont {

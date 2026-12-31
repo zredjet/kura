@@ -123,7 +123,7 @@ fn make_mask16(w: u32, h: u32, rx: u32, ry: u32, rw: u32, rh: u32, bg: u16, fg: 
     b.finish().unwrap()
 }
 
-/// `PsdWriteNode` 木をそのまま Kura の `Engine` グラフへ組んで正解の合成済み `Image` を描く。
+/// `PsdWriteNode` ツリーをそのまま Kura の `Engine` グラフへ組んで正解の合成済み `Image` を描く。
 fn render_write_tree(
     w: u32,
     h: u32,

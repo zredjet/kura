@@ -24,7 +24,7 @@ pub struct EntryPatch {
 pub struct EntryUpdate {
     /// 変えたアイテム（選んだアイテムとユニットのメンバー。重複なし、選んだ順）。
     pub item_ids: Vec<i64>,
-    /// そのうちユニットのメンバーの数（知らせに出す）。
+    /// そのうちユニットのメンバーの数（通知に出す）。
     pub members: usize,
 }
 

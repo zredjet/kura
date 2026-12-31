@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from './Icon';
 
-/** ぼかし（画像エディタの道具：M23 修正ブラシ組）。 */
+/** ぼかし（画像エディタのツール：M23 修正ブラシグループ）。 */
 export function BlurDropIcon(props: IconProps) {
   return (
     <Icon {...props}>

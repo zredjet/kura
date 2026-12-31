@@ -1031,7 +1031,7 @@ fn e86_9_preview_scaled_font_passthrough_and_multithread_determinism() {
         ),
     ]);
 
-    // 1 / 3 / 16 スレッドで段 0・段 2 とも 1 ビット完全一致
+    // 1 / 3 / 16 スレッドでレベル 0・段 2 とも 1 ビット完全一致
     for plan in [&full_plan, &lvl_plan.plan] {
         let mut results = Vec::new();
         for threads in [1usize, 3, 16] {
@@ -1147,7 +1147,7 @@ fn e86_9_preview_scaled_font_passthrough_and_multithread_determinism() {
 }
 
 /// E86-10（`#[ignore]`）：24MP（6000×4000）背景＋40 字日英混在文字レイヤーの段 2（1500×1000）
-/// 編集プレビュー 1 手を 3 スレッド（`--release`）で計測し、p95 ≤ 25 ms を確認する。
+/// 編集プレビュー 1 操作を 3 スレッド（`--release`）で計測し、p95 ≤ 25 ms を確認する。
 #[test]
 #[ignore]
 #[allow(clippy::disallowed_methods)]

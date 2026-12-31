@@ -1,14 +1,14 @@
 //! エディタの履歴（段 10。docs/editing.md §12 のセッション、ADR-141）。
 //!
 //! - 純粋な構造：OS・時刻・スレッドを使わず、描画・計画・キャッシュも持たない。状態を変える関数は `&Engine` を受け取り、
-//!   登録表（操作の版と、追記だけの引数）と上限だけを読む。
-//! - 履歴は文書のスナップショット（`Snapshot`）の列。逆操作は持たない。ノードは手のあいだで共有する。
+//!   登録表（操作のバージョンと、追記だけの引数）と上限だけを読む。
+//! - 履歴は文書のスナップショット（`Snapshot`）の列。逆操作は持たない。ノードは編集操作のあいだで共有する。
 //! - まとめ方に時刻を使わない：`CommitMode`（Step・Merge）と `seal`、履歴に入らない仮の値（`preview`）で表す。
 //!   ドラッグは preview を繰り返して離したときに Step、キーボードの矢印・数値の入力は Merge、blur・Enter で seal。
-//! - 番号（`Rev`）は新しい中身の状態ごとに振り、undo・redo は戻った先の手の番号を返す（同じ手には同じ番号。同じ中身でも、
-//!   新しく積んだ手・出し直した仮の値には新しい番号を振る。中身の違う状態に同じ番号は振らない）。
-//! - 履歴は 1,000 手と、共有を除いた文書の 64 MiB の早いほうで、古い手から捨てる。
-//! - 下書きの形式は作らない（M12）。頭の文書と土台の版から作り直す口（`open`・`open_json`）だけを持つ。
+//! - 番号（`Rev`）は新しい内容の状態ごとに振り、undo・redo は戻った先の編集操作の番号を返す（同じ編集操作には同じ番号。同じ内容でも、
+//!   新しく追加した編集操作・出し直した仮の値には新しい番号を振る。内容の違う状態に同じ番号は振らない）。
+//! - 履歴は 1,000 操作と、共有を除いた文書の 64 MiB の早いほうで、古い編集操作から捨てる。
+//! - 下書きの形式は作らない（M12）。ヘッドの文書と土台のバージョンから作り直す API（`open`・`open_json`）だけを持つ。
 
 mod edit;
 pub mod log;
@@ -58,7 +58,7 @@ pub struct SubgraphNode {
     pub params: serde_json::Value,
     #[serde(default)]
     pub inputs: Vec<SubgraphPort>,
-    /// 乱数の種（指定がなければ払い出したノード ID の値）。
+    /// 乱数のシード（指定がなければ払い出したノード ID の値）。
     #[serde(default, with = "crate::doc::opt_u64_text")]
     #[cfg_attr(feature = "specta", specta(type = Option<String>))]
     pub seed: Option<u64>,
@@ -82,7 +82,7 @@ pub enum SubgraphSplice {
         input_index: usize,
         new_index: usize,
     },
-    /// 既存ポート `port` を読んでいる既存の全消費先（既存ノードの入力と出力。この手で足す新規ノード自身は除く）
+    /// 既存ポート `port` を読んでいる既存の全消費先（既存ノードの入力と出力。この編集操作で足す新規ノード自身は除く）
     /// を `new_index` 番目の新規ノードへまとめて差し替える。
     #[serde(rename_all = "camelCase")]
     ReplaceConsumers { port: PortRef, new_index: usize },
@@ -109,7 +109,7 @@ pub struct NodeParamUpdate {
     pub value: serde_json::Value,
 }
 
-/// 今の文書（確定した手か仮の値）の番号。単調に増やし、中身の違う状態に同じ番号を振らない。
+/// 今の文書（確定した編集操作か仮の値）の番号。単調に増やし、内容の違う状態に同じ番号を振らない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Rev(pub u64);
 
@@ -118,20 +118,20 @@ pub struct Rev(pub u64);
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub enum CommitMode {
-    /// 1 手にする。
+    /// 1 操作にする。
     Step,
-    /// 同じ引数を続けて変える手（キーボードの矢印・数値の入力）を 1 手にまとめる。まとめられない手は `Step` と同じ。
+    /// 同じ引数を続けて変える編集操作（キーボードの矢印・数値の入力）を 1 操作にまとめる。まとめられない編集操作は `Step` と同じ。
     Merge,
 }
 
 /// 文書への変更 1 つ。JSON（エディタとの通信。M12）では `type` で種類を分ける（`{"type":"appendItems","node":3,…}`。
-/// 項目は camelCase、種は 10 進の文字列）。
+/// 項目は camelCase、シードは 10 進の文字列）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Edit {
-    /// 背骨（出力 0 から入力 0 をたどる主鎖）の `at` 番目（0 が先頭、背骨の長さなら末尾）にノードを足す。
-    /// ID は `next_id` から払い出し、種は `seed`（なければ ID の値）。`extra_inputs` は 2 つ目からの入力
+    /// メインチェーン（出力 0 から入力 0 をたどる主チェーン）の `at` 番目（0 が先頭、メインチェーンの長さなら末尾）にノードを足す。
+    /// ID は `next_id` から払い出し、シードは `seed`（なければ ID の値）。`extra_inputs` は 2 つ目からの入力
     /// （文書の入力か、循環しない既存ノード）。
     #[serde(rename_all = "camelCase")]
     AddNode {
@@ -146,11 +146,11 @@ pub enum Edit {
         #[serde(default)]
         extra_inputs: Vec<PortRef>,
     },
-    /// 背骨からノードを消し、前後をつなぎ直す（他枝・別出力から参照されているノードは断る）。
+    /// メインチェーンからノードを消し、前後をつなぎ直す（他枝・別出力から参照されているノードは拒否する）。
     RemoveNode { node: NodeId },
-    /// 背骨の中でノードを `to` 番目へ動かし、つなぎ直す（枝を持つ合流ノードは枝ごと DFS 順を保って移動する）。
+    /// メインチェーンの中でノードを `to` 番目へ動かし、つなぎ直す（ブランチを持つ合流ノードはブランチごと DFS 順を保って移動する）。
     MoveNode { node: NodeId, to: usize },
-    /// 1 つ以上の連結ノード（新しいレイヤー枝、マスク付き調整ダイヤモンドなど）を 1 手で挿入し、
+    /// 1 つ以上の連結ノード（新しいレイヤーブランチ、マスク付き調整ダイヤモンドなど）を 1 操作で挿入し、
     /// 必要なら既存文書へつなぎ込んで DFS トポロジ順へ整列する。`Committed.created` にはルート／合流ノード ID を返す。
     #[serde(rename_all = "camelCase")]
     InsertSubgraph {
@@ -160,7 +160,7 @@ pub enum Edit {
     },
     /// 指定ノードを削除し、必要なら下流参照を `replacement` へつなぎ直したうえで、
     /// ほかのノード・出力から参照されなくなったプライベートな上流枝ノードだけを一括回収する
-    /// （共有背骨や他枝から参照されている祖先は消さない）。
+    /// （共有メインチェーンや他枝から参照されている祖先は消さない）。
     #[serde(rename_all = "camelCase")]
     RemoveSubgraph {
         node: NodeId,
@@ -173,7 +173,7 @@ pub enum Edit {
     /// 文書に非 `Primary` 入力スロット（`InputRole::Fixed` 等）を追加する。
     /// `reuse_existing` が true で同一 `(role, decode)` のスロットが既にあれば新しく足さず noop。
     /// 新規スロットを追加する場合に限り、`promote_working_color_space` が `Some(ws)` なら
-    /// 同じ 1 Undo 手の中で作業の色空間も `Some(ws)` へ更新する（M20 段 7）。
+    /// 同じ 1 Undo 単位の中で作業の色空間も `Some(ws)` へ更新する（M20 段 7）。
     #[serde(rename_all = "camelCase")]
     AddInput {
         role: InputRole,
@@ -202,11 +202,11 @@ pub enum Edit {
         #[cfg_attr(feature = "specta", specta(type = crate::specta_types::JsonValue))]
         value: serde_json::Value,
     },
-    /// 複数ノードの引数項目を 1 手（1 プレビュー／1 Undo 手）で原子的に替える（M22 段 1）。
+    /// 複数ノードの引数項目を 1 操作（1 プレビュー／1 Undo 単位）で原子的に替える（M22 段 1）。
     #[serde(rename_all = "camelCase")]
     SetMultiParams { updates: Vec<NodeParamUpdate> },
     /// ノードの非描画メタデータ（名前・ロック・役割ヒント）を替える（M22 段 1）。
-    /// `meta` は空正規化され、現在値と同じなら履歴を積まない。描画計画とキャッシュには影響しない。
+    /// `meta` は空正規化され、現在値と同じなら履歴を追加しない。描画計画とキャッシュには影響しない。
     #[serde(rename_all = "camelCase")]
     SetNodeMeta {
         node: NodeId,
@@ -227,7 +227,7 @@ pub enum Edit {
         quantize: Option<Quantize>,
         expand: Expand,
     },
-    /// 文書の作業の色空間を替える（M20 段 6。`None` は無変換）。同じ値なら履歴を積まない。
+    /// 文書の作業の色空間を替える（M20 段 6。`None` は無変換）。同じ値なら履歴を追加しない。
     #[serde(rename_all = "camelCase")]
     SetWorkingColorSpace {
         color_space: Option<WorkingColorSpace>,
@@ -236,7 +236,7 @@ pub enum Edit {
     Replace { graph: Graph },
 }
 
-/// まとめる手のキー（同じキーの続く Merge を 1 手にする）。
+/// まとめる編集操作のキー（同じキーの続く Merge を 1 操作にする）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum MergeKey {
     /// 引数の項目 1 つ（ノード, 名前）。
@@ -248,7 +248,7 @@ enum MergeKey {
 }
 
 impl MergeKey {
-    /// 手のキー。まとめられない手は None。
+    /// 編集操作のキー。まとめられない編集操作は None。
     fn of(edit: &Edit) -> Option<Self> {
         match edit {
             Edit::SetParam { node, key, .. } => Some(Self::Param(*node, key.clone())),
@@ -278,16 +278,16 @@ pub struct Committed {
     pub created: Option<NodeId>,
     /// `AddInput` で新しく足した入力スロットの ID。
     pub created_input: Option<InputId>,
-    /// いちばん上の手にまとめた（手の数を増やしていない）。
+    /// いちばん上の編集操作にまとめた（編集操作の数を増やしていない）。
     pub merged: bool,
-    /// 何も変えなかった（手を積まない）。
+    /// 何も変えなかった（編集操作を追加しない）。
     pub noop: bool,
 }
 
-/// 履歴の上限。先に届いたほうで、古い手から捨てる。
+/// 履歴の上限。先に届いたほうで、古い編集操作から捨てる。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HistoryLimits {
-    /// 取り消せる手の数。
+    /// 取り消せる編集操作の数。
     pub max_steps: usize,
     /// 履歴が持つ文書のバイト数（共有を除いた正規の JSON の長さの見積もり）。
     pub max_bytes: u64,
@@ -305,11 +305,11 @@ impl Default for HistoryLimits {
 /// 直前に捨てた仮の値をいくつ引けるようにしておくか（描いている途中の要求のため）。
 const RECENT: usize = 4;
 
-/// 履歴の手 1 つ。
+/// 履歴の編集操作 1 つ。
 struct Entry {
     rev: Rev,
     snap: Snapshot,
-    /// この手が持つバイトの見積もり：土台は文書の長さ、ほかは 1 つ前の手と共有していない分。
+    /// この編集操作が持つバイトの見積もり：土台は文書の長さ、ほかは 1 つ前の編集操作と共有していない部分。
     bytes: u64,
 }
 
@@ -322,7 +322,7 @@ struct Provisional {
     created_input: Option<InputId>,
 }
 
-/// エディタの履歴。描くときは `snapshot(rev)` を写して（`Arc` なので軽い）描くスレッドへ渡す。
+/// エディタの履歴。描くときは `snapshot(rev)` をコピーして（`Arc` なので軽い）描くスレッドへ渡す。
 pub struct EditSession {
     entries: VecDeque<Entry>,
     cursor: usize,
@@ -337,7 +337,7 @@ pub struct EditSession {
 }
 
 impl EditSession {
-    /// 頭の文書（今のスキーマ）と土台の版から作る。知らない操作・新しすぎる版（E8）・形の誤りは `Invalid`、
+    /// ヘッドの文書（今のスキーマ）と土台のバージョンから作る。未対応の操作・新しすぎるバージョン（E8）・形のエラーは `Invalid`、
     /// 大きすぎる・深すぎる文書は `Limit`。開いた文書は保存したものとみなす（`is_dirty` は偽）。
     pub fn open(
         engine: &Engine,
@@ -362,7 +362,7 @@ impl EditSession {
         })
     }
 
-    /// 頭の文書の JSON（保存の形）と土台の版から作る（`Engine::load` を通す。古いスキーマは移す）。
+    /// ヘッドの文書の JSON（保存の形）と土台のバージョンから作る（`Engine::load` を通す。古いスキーマは移す）。
     pub fn open_json(
         engine: &Engine,
         raw: &[u8],
@@ -373,7 +373,7 @@ impl EditSession {
         Self::open(engine, &g, base, limits)
     }
 
-    /// 土台の版。
+    /// 土台のバージョン。
     pub fn base(&self) -> Digest {
         self.base
     }
@@ -395,7 +395,7 @@ impl EditSession {
             .map_or(self.entry().rev, |p| p.rev)
     }
 
-    /// 確定した頭の番号。
+    /// 確定したヘッドの番号。
     pub fn head_rev(&self) -> Rev {
         self.entry().rev
     }
@@ -407,7 +407,7 @@ impl EditSession {
             .map_or(&self.entry().snap, |p| &p.snap)
     }
 
-    /// 確定した頭。
+    /// 確定したヘッド。
     pub fn head(&self) -> &Snapshot {
         &self.entry().snap
     }
@@ -418,7 +418,7 @@ impl EditSession {
     }
 
     /// 履歴全体（Undo・現在・Redo・仮の値）のどのスナップショットからでも参照されうる入力スロット一覧を返す
-    /// （呼び手の固定素材プール解放時に Undo/Redo 先の入力を誤って捨てないために使う。M20 段 7）。
+    /// （呼び出し側の固定素材プール解放時に Undo/Redo 先の入力を誤って捨てないために使う。M20 段 7）。
     pub fn referenced_inputs(&self) -> Vec<InputSlot> {
         let mut out = Vec::new();
         for entry in &self.entries {
@@ -430,7 +430,7 @@ impl EditSession {
         out
     }
 
-    /// 番号の文書（履歴の手、今の仮の値、直前に捨てた仮の値 4 つまで）。それより古いものは None。
+    /// 番号の文書（履歴の編集操作、今の仮の値、直前に捨てた仮の値 4 つまで）。それより古いものは None。
     pub fn snapshot(&self, rev: Rev) -> Option<&Snapshot> {
         self.entries
             .iter()
@@ -461,16 +461,16 @@ impl EditSession {
         }
     }
 
-    /// 確定した頭に `edit` を当てた仮の値を出す（履歴に入れない。前の仮の値は捨てる）。何も変えなければ仮の値を消して
-    /// 頭の番号を返す。断ったら状態は変えない。
+    /// 確定したヘッドに `edit` を適用した仮の値を出す（履歴に入れない。前の仮の値は捨てる）。何も変えなければ仮の値を消して
+    /// ヘッドの番号を返す。拒否したら状態は変えない。
     pub fn preview(&mut self, engine: &Engine, edit: Edit) -> Result<Rev, EngineError> {
         self.preview_if(engine, edit, |_| Ok::<(), EngineError>(()))
             .map(|(rev, ())| rev)
     }
 
-    /// [`Self::preview`] と同じだが、頭に `edit` を当てた文書を先に `check` に渡し（呼び手が計画を作れるかを確かめる）、`check`
-    /// が通ったときだけ仮の値を出す（前の仮の値は捨てる）。`edit` か `check` が断れば、状態は変えない（前の仮の値も残す）。
-    /// 返すのは今の番号（何も変えなければ頭の番号）と `check` の結果。
+    /// [`Self::preview`] と同じだが、先頭に `edit` を適用した文書を先に `check` に渡し（呼び出し側が計画を作れるかを確認する）、`check`
+    /// が通ったときだけ仮の値を出す（前の仮の値は捨てる）。`edit` か `check` が拒否すれば、状態は変えない（前の仮の値も残す）。
+    /// 返すのは今の番号（何も変えなければヘッドの番号）と `check` の結果。
     pub fn preview_if<T, E: From<EngineError>>(
         &mut self,
         engine: &Engine,
@@ -494,13 +494,13 @@ impl EditSession {
         Ok((rev, checked))
     }
 
-    /// 今の仮の値（なければ確定した頭）を土台に `edit` を積み重ねて仮の値を更新する（M23 段 3。docs/editing.md §23.5）。
+    /// 今の仮の値（なければ確定したヘッド）を土台に `edit` を積み重ねて仮の値を更新する（M23 段 3。docs/editing.md §23.5）。
     ///
     /// ドラッグ中の連続 `AppendItems` ストリーミング用：
     /// - 前の仮の値で作成された `created`・`created_input` を引き継ぐ（同一仮列内で削除・剪定された ID は除外）。
     /// - `provisional.merge` は常に `None` 固定（`commit_preview(CommitMode::Step)` 専用とし、別操作の `Merge` と誤合体しない）。
-    /// - 結果が確定した頭と同一内容（`same_content(self.head())`）に戻れば仮の値を消して `head_rev` を返す。
-    /// - `edit` または `check` が断れば状態は一切変えない（前の仮の値も無傷で残す）。
+    /// - 結果が確定したヘッドと同一内容（`same_content(self.head())`）に戻れば仮の値を消して `head_rev` を返す。
+    /// - `edit` または `check` が拒否すれば状態は一切変えない（前の仮の値も無傷で残す）。
     pub fn preview_continue_if<T, E: From<EngineError>>(
         &mut self,
         engine: &Engine,
@@ -535,14 +535,14 @@ impl EditSession {
         Ok((rev, checked))
     }
 
-    /// [`Self::preview_continue_if`] の検査なし版。
+    /// [`Self::preview_continue_if`] の検査なしバージョン。
     pub fn preview_continue(&mut self, engine: &Engine, edit: Edit) -> Result<Rev, EngineError> {
         self.preview_continue_if(engine, edit, |_| Ok::<(), EngineError>(()))
             .map(|(rev, ())| rev)
     }
 
-    /// 今の仮の値を、ノード `node` の引数をまとめて変える手として扱う（まとめの鍵を `SetParams` と同じ `Params(node)` に
-    /// する）。`Merge` で確定すると、続く同じノードの `SetParams` の `Merge` がこの手にまとまる。引数と有効を 1 手で替える
+    /// 今の仮の値を、ノード `node` の引数をまとめて変える編集操作として扱う（まとめのキーを `SetParams` と同じ `Params(node)` に
+    /// する）。`Merge` で確定すると、続く同じノードの `SetParams` の `Merge` がこの編集操作にまとまる。引数と有効を 1 操作で替える
     /// `Replace`（外したノードをハンドルで直す。M13 段 4）に使う。仮の値がなければ何もしない。
     pub fn merge_preview_as_params(&mut self, node: NodeId) {
         if let Some(p) = self.provisional.as_mut() {
@@ -550,14 +550,14 @@ impl EditSession {
         }
     }
 
-    /// 仮の値を捨てる。捨てたら頭の番号、なければ None。
+    /// 仮の値を捨てる。捨てたらヘッドの番号、なければ None。
     pub fn cancel_preview(&mut self) -> Option<Rev> {
         self.provisional.as_ref()?;
         self.discard_provisional();
         Some(self.head_rev())
     }
 
-    /// 仮の値を確定する（番号は仮の値のもの。まとめて前の手と同じ中身に戻ったときは、その手の番号）。
+    /// 仮の値を確定する（番号は仮の値のもの。まとめて前の編集操作と同じ内容に戻ったときは、その編集操作の番号）。
     /// 仮の値がなければ何もしない（`noop`）。
     pub fn commit_preview(&mut self, mode: CommitMode) -> Result<Committed, EngineError> {
         let Some(p) = self.provisional.take() else {
@@ -570,7 +570,7 @@ impl EditSession {
         Ok(self.push(p.snap, Some(p.rev), merge, p.created, p.created_input))
     }
 
-    /// 確定した頭に `edit` を当てて確定する（仮の値は捨てる）。断ったら状態は変えない（仮の値も残す）。
+    /// 確定したヘッドに `edit` を適用して確定する（仮の値は捨てる）。拒否したら状態は変えない（仮の値も残す）。
     pub fn commit(
         &mut self,
         engine: &Engine,
@@ -596,7 +596,7 @@ impl EditSession {
         }
     }
 
-    /// 確定した頭の上に `snap` を積む（まとめる・値を戻した手を消す・redo の枝を切る・上限で古い手を捨てる）。
+    /// 確定したヘッドの上に `snap` を追加する（まとめる・値を戻した編集操作を消す・redo のブランチを切る・上限で古い編集操作を捨てる）。
     fn push(
         &mut self,
         snap: Snapshot,
@@ -608,7 +608,7 @@ impl EditSession {
         if snap.same_content(self.head()) {
             return self.noop();
         }
-        // 新しい手を積むと、redo の枝を切る
+        // 新しい編集操作を追加すると、redo のブランチを切る
         while self.entries.len() > self.cursor + 1 {
             if let Some(cut) = self.entries.pop_back() {
                 self.bytes = self.bytes.saturating_sub(cut.bytes);
@@ -618,7 +618,7 @@ impl EditSession {
             && self.open_merge.as_ref() == Some(key)
             && self.cursor >= 1
         {
-            // いちばん上の手を置き換える。1 つ前の手と同じ中身に戻ったら、その手を消す
+            // いちばん上の編集操作を置き換える。1 つ前の編集操作と同じ内容に戻ったら、その編集操作を消す
             let below = &self.entries[self.cursor - 1];
             if snap.same_content(&below.snap) {
                 let below_rev = below.rev;
@@ -673,7 +673,7 @@ impl EditSession {
         }
     }
 
-    /// 上限を超えていれば、古い手から捨てる（次の手を新しい土台にする。カーソルは土台より前にならない）。
+    /// 上限を超えていれば、古い編集操作から捨てる（次の編集操作を新しい土台にする。カーソルは土台より前にならない）。
     fn trim(&mut self) {
         while self.entries.len() > 1
             && self.cursor > 0
@@ -690,13 +690,13 @@ impl EditSession {
             }
             self.cursor -= 1;
         }
-        // 土台になった手はまとめない
+        // 土台になった編集操作はまとめない
         if self.cursor == 0 {
             self.open_merge = None;
         }
     }
 
-    /// まとめている途中の手を閉じる（次の `Merge` は新しい手になる）。
+    /// まとめている途中の編集操作を閉じる（次の `Merge` は新しい編集操作になる）。
     pub fn seal(&mut self) {
         self.open_merge = None;
     }
@@ -733,7 +733,7 @@ impl EditSession {
         self.cursor + 1 < self.entries.len()
     }
 
-    /// 履歴の手の数（土台を含む）。
+    /// 履歴の編集操作の数（土台を含む）。
     pub fn history_len(&self) -> usize {
         self.entries.len()
     }
@@ -744,29 +744,29 @@ impl EditSession {
         self.bytes
     }
 
-    /// 今の確定した頭を保存したことにする。
+    /// 今の確定したヘッドを保存したことにする。
     pub fn mark_saved(&mut self) {
         self.saved = Some(self.head_rev());
     }
 
-    /// 番号 `rev` の手を保存したことにする（M12：保存のジョブは積んだときの頭を描き、その間も編集を続けるので、ジョブが
-    /// 終わったときに積んだときの番号に印を付ける）。番号は中身ごとに振るので、履歴から捨てた手・今の頭でない手の番号でも
-    /// よい（その手に戻ったときだけ `is_dirty` が偽になる）。
+    /// 番号 `rev` の編集操作を保存したことにする（M12：保存のジョブは投入時の先頭を描き、その間も編集を続けるので、ジョブが
+    /// 終わったときに投入時の番号にフラグを付ける）。番号は内容ごとに振るので、履歴から捨てた編集操作・今のヘッドでない編集操作の番号でも
+    /// よい（その編集操作に戻ったときだけ `is_dirty` が偽になる）。
     pub fn mark_saved_at(&mut self, rev: Rev) {
         self.saved = Some(rev);
     }
 
-    /// 保存した手をなくす（下書きから開いたとき：開いた文書はまだ保存していない。`is_dirty` は真になる）。
+    /// 保存した編集操作をなくす（下書きから開いたとき：開いた文書はまだ保存していない。`is_dirty` は真になる）。
     pub fn clear_saved(&mut self) {
         self.saved = None;
     }
 
-    /// 保存した手の番号（なければ None）。
+    /// 保存した編集操作の番号（なければ None）。
     pub fn saved_rev(&self) -> Option<Rev> {
         self.saved
     }
 
-    /// 確定した頭が、保存したものと違うか。
+    /// 確定したヘッドが、保存したものと違うか。
     pub fn is_dirty(&self) -> bool {
         self.saved != Some(self.head_rev())
     }
@@ -784,7 +784,7 @@ mod tests {
     use serde_json::json;
 
     impl EditSession {
-        /// 履歴のバイトの数え方を、土台から数え直したものと照らす（土台は文書の長さ、ほかは 1 つ前の手と共有していない分）。
+        /// 履歴のバイトの数え方を、土台から数え直したものと照合する（土台は文書の長さ、ほかは 1 つ前の編集操作と共有していない部分）。
         fn check_bytes(&self) {
             let mut total = 0u64;
             for (i, e) in self.entries.iter().enumerate() {
@@ -799,8 +799,8 @@ mod tests {
         }
     }
 
-    /// 積む・まとめる・値を戻して消す・redo の枝を切る・上限で捨てる、のどの手のあとも、履歴のバイトは数え直したものと同じで、
-    /// 上限（手の数・バイト）を超えない（1 手で超えるときは今の手だけ）。
+    /// 追加する・まとめる・値を戻して消す・redo のブランチを切る・上限で捨てる、のどの編集操作のあとも、履歴のバイトは数え直したものと同じで、
+    /// 上限（編集操作の数・バイト）を超えない（1 操作で超えるときは今の編集操作だけ）。
     #[test]
     fn history_bytes_equal_a_recount() {
         let engine = Engine::new().unwrap();
@@ -866,7 +866,7 @@ mod tests {
                 s.history_bytes() * 4 > limits.max_bytes * 3 && s.history_len() <= limits.max_steps,
             );
         }
-        // 手の数の上限とバイトの上限の両方に届いている
+        // 編集操作の数の上限とバイトの上限の両方に届いている
         assert!(
             full_steps > 20 && near_bytes > 20,
             "{full_steps} {near_bytes}"
@@ -888,8 +888,8 @@ mod tests {
         }
     }
 
-    /// 保存の印：積んだときの番号に付ける（その間に積んだ手があっても）。その手に戻ると dirty でなく、印をなくすと
-    /// どの手でも dirty。
+    /// 保存のフラグ：投入時の番号に付ける（その間に追加した編集操作があっても）。その編集操作に戻ると dirty でなく、フラグをなくすと
+    /// どの編集操作でも dirty。
     #[test]
     fn mark_saved_at_marks_the_rev_saved_while_editing_goes_on() {
         let engine = Engine::new().unwrap();
@@ -905,24 +905,24 @@ mod tests {
             .commit(&engine, axis("horizontal"), CommitMode::Step)
             .unwrap()
             .rev;
-        // 保存を積んだあとも編集を続ける
+        // 保存を追加したあとも編集を続ける
         s.commit(&engine, axis("vertical"), CommitMode::Step)
             .unwrap();
         assert!(s.is_dirty());
         s.mark_saved_at(saving);
         assert_eq!(s.saved_rev(), Some(saving));
-        assert!(s.is_dirty(), "頭は保存した手でない");
+        assert!(s.is_dirty(), "ヘッドは保存した編集操作でない");
         assert_eq!(s.undo(), Some(saving));
-        assert!(!s.is_dirty(), "保存した手に戻った");
+        assert!(!s.is_dirty(), "保存した編集操作に戻った");
         assert_eq!(s.undo(), Some(Rev(0)));
-        assert!(s.is_dirty(), "開いた手は保存した手でなくなった");
+        assert!(s.is_dirty(), "開いた編集操作は保存した編集操作でなくなった");
         s.clear_saved();
         assert_eq!(s.redo(), Some(saving));
         assert!(s.is_dirty());
         assert_eq!(s.saved_rev(), None);
     }
 
-    /// 手の JSON（エディタとの通信）：種類は `type`、項目は camelCase、種は文字列（数でも読む）。知らない項目は断り、
+    /// 編集操作の JSON（エディタとの通信）：種類は `type`、項目は camelCase、シードは文字列（数でも読む）。未知の項目は拒否し、
     /// 往復で変わらない。
     #[test]
     fn edits_round_trip_as_json() {
@@ -1141,8 +1141,8 @@ mod tests {
         );
     }
 
-    /// 確かめてから出す仮の値：`check` か手が断れば、前の仮の値・番号を残す（M12 のエディタが計画を作れない手を断るとき）。
-    /// 通れば前の仮の値を捨てて新しい仮の値になる。頭と同じ中身なら仮の値を消して頭の番号。
+    /// 確認してから出す仮の値：`check` か編集操作が拒否すれば、前の仮の値・番号を残す（M12 のエディタが計画を作れない編集操作を拒否するとき）。
+    /// 通れば前の仮の値を捨てて新しい仮の値になる。先頭と同じ内容なら仮の値を消してヘッドの番号。
     #[test]
     fn preview_if_keeps_the_previous_provisional_when_refused() {
         let engine = Engine::new().unwrap();
@@ -1159,14 +1159,14 @@ mod tests {
         let p = s.preview(&engine, axis("horizontal")).unwrap();
         assert!(s.is_provisional());
         let kept = s.current().clone();
-        // check が断る
+        // check が拒否する
         let r = s.preview_if(&engine, axis("vertical"), |_| {
-            Err::<(), _>(EngineError::Internal("断る".into()))
+            Err::<(), _>(EngineError::Internal("拒否する".into()))
         });
         assert!(r.is_err());
         assert_eq!(s.rev(), p);
         assert!(s.current().same_content(&kept));
-        // 手そのものが断られる（知らないノード）
+        // 手そのものが拒否される（未知のノード）
         let bad = Edit::SetParam {
             node: NodeId(9),
             key: "axis".into(),
@@ -1180,7 +1180,7 @@ mod tests {
             })
             .is_err()
         );
-        assert!(!called, "当てられない手は check に渡さない");
+        assert!(!called, "適用できない編集操作は check に渡さない");
         assert_eq!(s.rev(), p);
         // 通れば、check に渡した文書が新しい仮の値になる
         let (rev, nodes) = s
@@ -1190,7 +1190,7 @@ mod tests {
             .unwrap();
         assert_ne!(rev, p, "出し直した仮の値には新しい番号");
         assert_eq!((s.rev(), nodes), (rev, 1));
-        // 頭と同じ中身なら仮の値を消して頭の番号
+        // 先頭と同じ内容なら仮の値を消してヘッドの番号
         let (rev, ()) = s
             .preview_if(&engine, axis("vertical"), |_| Ok::<(), EngineError>(()))
             .unwrap();

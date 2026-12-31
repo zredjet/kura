@@ -1,6 +1,6 @@
 //! 前に同じものをダウンロードしたか（URL の欄で「再ダウンロード」を選べるようにする。ADR-132）。
 //!
-//! 取得済みの記録（ADR-95）の中身はツールの ID なので、取得する前に URL から引けない。代わりに
+//! 取得済みの記録（ADR-95）の内容はツールの ID なので、取得する前に URL から引けない。代わりに
 //! ダウンロードのジョブの履歴から、同じものを指す URL を探す。
 
 use rusqlite::Connection;
@@ -18,13 +18,13 @@ pub struct PreviousDownload {
     pub title: Option<String>,
     /// 取得した日時（終わっていなければジョブを作った日時）。
     pub at: i64,
-    /// そのときライブラリに入れたアイテムの数（取得済みとして飛ばしただけなら 0）。
+    /// そのときライブラリに入れたアイテムの数（取得済みとしてスキップしただけなら 0）。
     pub items: u64,
     /// そのうち今もライブラリにある数（ゴミ箱を除く）。
     pub in_library: u64,
 }
 
-/// 同じものを指す URL かを比べる鍵。YouTube は動画・再生リストの ID、ほかはホスト（`www.`・`m.` を除く）・
+/// 同じものを指す URL かを比べるキー。YouTube は動画・再生リストの ID、ほかはホスト（`www.`・`m.` を除く）・
 /// パス（末尾の `/` を除く）・追跡用を除いたクエリ（並べ替える）。http(s) でなければ None。
 pub fn target_key(url: &str) -> Option<String> {
     let url = url.trim();
@@ -99,7 +99,7 @@ pub fn target_key(url: &str) -> Option<String> {
     Some(format!("{host}{path}{query}"))
 }
 
-/// 共有・広告の追跡に付くクエリ（中身は変わらない）。
+/// 共有・広告の追跡に付くクエリ（内容は変わらない）。
 fn is_tracking(key: &str) -> bool {
     key.starts_with("utm_")
         || [
@@ -109,7 +109,7 @@ fn is_tracking(key: &str) -> bool {
 }
 
 /// `url` と同じものを前に取得したか。ライブラリに入れたことのあるジョブのいちばん新しいもの、
-/// なければ取得済みとして飛ばしたジョブのいちばん新しいもの。
+/// なければ取得済みとしてスキップしたジョブのいちばん新しいもの。
 pub fn find_previous(conn: &Connection, url: &str) -> Result<Option<PreviousDownload>> {
     let Some(key) = target_key(url) else {
         return Ok(None);
@@ -288,7 +288,7 @@ mod tests {
             ..DownloadResult::default()
         };
         let first = job(&conn, url, &fetched, 100);
-        // ほかの URL・取得済みで飛ばしただけのジョブはあとでも選ばない
+        // ほかの URL・取得済みでスキップしただけのジョブはあとでも選ばない
         job(
             &conn,
             "https://www.youtube.com/watch?v=other",

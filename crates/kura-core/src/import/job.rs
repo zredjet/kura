@@ -76,7 +76,7 @@ pub struct ImportResult {
     pub failed: u64,
     /// 失敗の明細（上限あり）。
     pub failures: Vec<ImportFailure>,
-    /// 拡張子は対応しているが中身が違うので取り込まなかったもの（`.ase` の色見本など。`skipped` に含む）と理由（上限あり）。
+    /// 拡張子は対応しているが内容が違うので取り込まなかったもの（`.ase` の色見本など。`skipped` に含む）と理由（上限あり）。
     pub rejected: Vec<ImportFailure>,
     /// 作ったユニット（末端フォルダ → unit_id）。再開のときに同じユニットへ足すため。
     pub units: BTreeMap<String, i64>,
@@ -119,7 +119,7 @@ impl ImportHandler {
 }
 
 impl Default for ImportHandler {
-    /// メディア情報を読まない取り込み（テスト用。読めなかった分はサムネイルのジョブが埋める）。
+    /// メディア情報を読まない取り込み（テスト用。読めなかった部分はサムネイルのジョブが埋める）。
     fn default() -> Self {
         Self::new(Arc::new(NoBackend))
     }
@@ -186,11 +186,11 @@ impl JobHandler for ImportHandler {
             }
             let end = batch_end(&files, cursor, self.batch_files, self.batch_bytes);
             let job_id = ctx.id();
-            // files/ に置いてから DB に書き終えるまで、ゴミ箱を空にする処理を待たせる（同じ中身を消されないように）
+            // files/ に置いてから DB に書き終えるまで、ゴミ箱を空にする処理を待たせる（同じ内容を消されないように）
             let ingest = library.ingest_guard();
-            // メディア情報（OS のデコーダ）は処理中の印を付けて読む（落ちても、次の起動で同じファイルで落ち続けない。
-            // media::inflight::ProbeBatch。M11 の検証 S2）。印はバッチの前に 1 回書き、コピー・ハッシュ・配置・読み取りは
-            // 続けて並列に（DB には触らない）。前回まとめて読んでいて落ちたものは、あとで 1 件ずつ印を付けて読む
+            // メディア情報（OS のデコーダ）は処理中のフラグを付けて読む（落ちても、次の起動で同じファイルで落ち続けない。
+            // media::inflight::ProbeBatch。M11 の検証 S2）。フラグはバッチの前に 1 回書き、コピー・ハッシュ・配置・読み取りは
+            // 続けて並列に（DB には触らない）。前回まとめて読んでいて落ちたものは、あとで 1 件ずつフラグを付けて読む
             let keys: Vec<String> = (cursor..end)
                 .map(|i| inflight::probe_key(&files[i].path))
                 .collect();
@@ -280,12 +280,12 @@ impl JobHandler for ImportHandler {
             // 新しく入ったアイテムのサムネイルを作る（取り込みと並行して進める）
             if next.added > added_before {
                 ctx.ensure_queued(JobKind::Thumbnail, "{}")?;
-                // 動画・音楽は再生できるかを確かめ、要ればプロキシを作る
+                // 動画・音楽は再生できるかを確認し、要ればプロキシを作る
                 ctx.ensure_queued(JobKind::Proxy, "{}")?;
                 // 画像・音声の事実と波形（取り込み・サムネイルが終わるまで譲って待つ）
                 ctx.ensure_queued(JobKind::Analyze, "{}")?;
             }
-            // 既存と同じ中身で拡張子だけ違ったコピーは、どのアイテムも使わないので消す
+            // 既存と同じ内容で拡張子だけ違ったコピーは、どのアイテムも使わないので消す
             for path in extra_files {
                 if let Err(err) = std::fs::remove_file(&path) {
                     tracing::warn!(%err, path = %path.display(), "不要なコピーを消せませんでした");
@@ -350,7 +350,7 @@ impl BatchCommit {
         let mut extra_files = Vec::new();
         let mut folders: HashMap<FolderTarget, Option<i64>> = HashMap::new();
         let mut tags: HashMap<TagName, i64> = HashMap::new();
-        // 入れたファイル（probe の印と覚えを片付ける）
+        // 入れたファイル（probe のフラグとキャッシュを片付ける）
         let done: Vec<String> = self
             .entries
             .iter()
@@ -374,17 +374,17 @@ impl BatchCommit {
                 }
             };
             let hash = placed.hash;
-            // 置いたファイル（files/<hash>.<file.ext>）は、台帳にその中身が同じ拡張子で載っているときだけ使われる
+            // 置いたファイル（files/<hash>.<file.ext>）は、台帳にその内容が同じ拡張子で載っているときだけ使われる
             let kept_ext = ledger::ext_of(tx, &hash)?;
             let unused_copy = |owned: bool| match &kept_ext {
                 Some(kept) => *kept != file.ext,
                 None => owned,
             };
-            // 今・元・過去の版のどれかと同じ中身なら、そのアイテムの重複（docs/editing.md §14）
+            // 今・元・過去のバージョンのどれかと同じ内容なら、そのアイテムの重複（docs/editing.md §14）
             let item_id = match find_owner(tx, &hash)? {
                 Some(owner) => {
                     state.duplicates += 1;
-                    // 違う拡張子のコピーと、台帳に行がない（消えた過去の版と同じ中身）コピーは、どの行も使わない
+                    // 違う拡張子のコピーと、台帳に行がない（消えた過去のバージョンと同じ内容）コピーは、どの行も使わない
                     if unused_copy(true) {
                         extra_files.push(self.layout.content_path(&hash, &file.ext));
                     }
@@ -397,7 +397,7 @@ impl BatchCommit {
                     owner.id
                 }
                 None => {
-                    // 台帳にだけある中身（アンカーなど）は、台帳の拡張子で入れる（items のトリガが食い違いを断るため）
+                    // 台帳にだけある内容（アンカーなど）は、台帳の拡張子で入れる（items のトリガが食い違いを拒否するため）
                     if unused_copy(false) {
                         extra_files.push(self.layout.content_path(&hash, &file.ext));
                     }
@@ -484,7 +484,7 @@ impl BatchCommit {
     }
 }
 
-/// staging にコピーしてハッシュを取り、files/ に置く。(大きさ, ハッシュ) を返す（メディア情報は印を付けてから読む）。
+/// staging にコピーしてハッシュを取り、files/ に置く。(大きさ, ハッシュ) を返す（メディア情報はフラグを付けてから読む）。
 fn stage_and_place(layout: &Layout, file: &ScannedFile, staging: &Path) -> Result<(u64, [u8; 32])> {
     let staged = stage(&file.path, staging)?;
     let final_path = layout.content_path(&staged.hash, &file.ext);
@@ -532,7 +532,7 @@ fn progress_message(done: usize, total: usize) -> String {
     format!("{done} / {total} 項目")
 }
 
-/// 取り込みジョブを積む。
+/// 取り込みジョブを投入する。
 pub fn start_import(jobs: &JobManager, input: &ImportInput) -> Result<JobId> {
     if input.paths.is_empty() {
         return Err(CoreError::Invalid("取り込むファイルがありません".into()));
@@ -628,7 +628,7 @@ mod tests {
                 .unwrap()
         }
 
-        /// DB のすべてのアイテムの実ファイルがあり、中身がハッシュと一致すること。
+        /// DB のすべてのアイテムの実ファイルがあり、内容がハッシュと一致すること。
         fn assert_files_match_db(&self) {
             let rows: Vec<(Vec<u8>, String)> = self
                 .library
@@ -886,9 +886,9 @@ mod tests {
         env.assert_files_match_db();
     }
 
-    /// S14（docs/editing.md §14.1）：取り込んだファイルが、あるアイテムの元・消えた過去の版と同じ中身なら、そのアイテムの重複に
-    /// なり（アイテムは増えず、ゴミ箱から戻る）、孤立したファイルが残らない。元と同じ中身で拡張子が違うコピーも消す。
-    /// 版の行は、保存のジョブ（段 2 の B）の代わりにテストの補助で入れる。
+    /// S14（docs/editing.md §14.1）：取り込んだファイルが、あるアイテムの元・消えた過去のバージョンと同じ内容なら、そのアイテムの重複に
+    /// なり（アイテムは増えず、ゴミ箱から戻る）、孤立したファイルが残らない。元と同じ内容で拡張子が違うコピーも消す。
+    /// バージョンの行は、保存のジョブ（段 2 の B）の代わりにテストの補助で入れる。
     #[test]
     fn duplicate_of_original_or_released_version_is_owned() {
         use crate::edit::testing::insert_version_with;
@@ -902,7 +902,7 @@ mod tests {
             *blake3::hash(b"orig").as_bytes(),
             *blake3::hash(b"past").as_bytes(),
         );
-        // 元 orig（files/ と台帳にある）・版 1 past（GC で消えた）・版 2 が今。アイテムはゴミ箱に入れておく
+        // 元 orig（files/ と台帳にある）・バージョン 1 past（GC で消えた）・バージョン 2 が今。アイテムはゴミ箱に入れておく
         write(&env.library.layout().content_path(&orig, "png"), b"orig");
         env.library
             .db()
@@ -937,7 +937,7 @@ mod tests {
         assert!(layout.content_path(&orig, "png").exists());
         assert!(
             !layout.content_path(&past, "png").exists(),
-            "消えた版のコピーが残った"
+            "消えたバージョンのコピーが残った"
         );
         assert!(
             !layout.content_path(&orig, "jpg").exists(),
@@ -946,8 +946,8 @@ mod tests {
         env.assert_files_match_db();
     }
 
-    /// 台帳にだけある中身（アンカーのファイル。アイテムの今・元・版のどれでもない）を別の拡張子で取り込むと、台帳の拡張子で
-    /// 入れる（items のトリガが食い違いで断らない）。置いたコピーは消える。
+    /// 台帳にだけある内容（アンカーのファイル。アイテムの今・元・バージョンのどれでもない）を別の拡張子で取り込むと、台帳の拡張子で
+    /// 入れる（items のトリガが食い違いで拒否しない）。置いたコピーは消える。
     #[test]
     fn content_only_in_the_ledger_is_imported_with_the_ledger_ext() {
         let env = Env::new();
@@ -1204,7 +1204,7 @@ mod tests {
         write(&src.join("photo.jpg"), b"photo");
         write(&src.join("song.flac"), b"song");
         let handler = ImportHandler::new(Arc::new(crate::media::fake::FakeBackend));
-        // 取り込みのあとに積むサムネイル・解析を数えるため、何もしないハンドラで登録する（登録のない種類は積まない）
+        // 取り込みのあとに投入するサムネイル・解析を数えるため、何もしないハンドラで登録する（登録のない種類は投入しない）
         struct Noop;
         impl crate::jobs::JobHandler for Noop {
             fn run(&self, _: &crate::jobs::JobContext) -> crate::Result<crate::jobs::JobEnd> {
@@ -1269,7 +1269,7 @@ mod tests {
             env.count("SELECT COUNT(*) FROM tags WHERE (namespace, name) IN (VALUES ('アーティスト', '灯野'), ('アルバム', '夜'))"),
             2
         );
-        // 取り込んだらサムネイルと解析のジョブが積まれる（登録のないプロキシは積まない）
+        // 取り込んだらサムネイルと解析のジョブが投入される（登録のないプロキシは投入しない）
         assert_eq!(
             env.count("SELECT COUNT(*) FROM jobs WHERE kind = 'thumbnail'"),
             1
@@ -1345,7 +1345,7 @@ mod tests {
         );
     }
 
-    /// probe を呼んだファイル（中身のハッシュの 16 進）と、そのときの settings の `probe.inflight` を記録する backend
+    /// probe を呼んだファイル（内容のハッシュの 16 進）と、そのときの settings の `probe.inflight` を記録する backend
     /// （検証 S2）。幅と高さは 1 を返す。
     struct ProbeLog {
         library: Arc<Library>,
@@ -1428,7 +1428,7 @@ mod tests {
             .unwrap()
     }
 
-    /// 検証 S2：probe（OS のデコーダ。CoreText のフォントなど）を 1 件だけで読んでいる途中で落ちた（1 件だけの印が
+    /// 検証 S2：probe（OS のデコーダ。CoreText のフォントなど）を 1 件だけで読んでいる途中で落ちた（1 件だけのフラグが
     /// 残った）ファイルは、次に開いたあとの取り込みで読み直さず、サムネイルを作れなかったものとして入れる
     /// （起動のたびに同じファイルで落ち続けない）。ほかのファイルはふつうに読む。
     #[test]
@@ -1476,13 +1476,13 @@ mod tests {
         assert_eq!(
             setting(&env, "probe.crashed"),
             None,
-            "入れたら落ちた印は片付ける"
+            "入れたら落ちたフラグは片付ける"
         );
     }
 
-    /// 検証 S2：まとめて読んでいる途中で落ちた（まとめての印が残った）ファイルは、どれが原因か分からないので、次の取り込みで
-    /// 1 件ずつ、1 件だけの印を付けて読む（ほかのファイルを巻き込まない）。印のないファイルはまとめての印の下で読む。
-    /// 読み終えたら印を片付ける。
+    /// 検証 S2：まとめて読んでいる途中で落ちた（まとめてのフラグが残った）ファイルは、どれが原因か分からないので、次の取り込みで
+    /// 1 件ずつ、1 件だけのフラグを付けて読む（ほかのファイルを巻き込まない）。フラグのないファイルはまとめてのフラグの下で読む。
+    /// 読み終えたらフラグを片付ける。
     #[test]
     fn files_probed_together_before_a_crash_are_probed_one_at_a_time() {
         let env = Env::new();
@@ -1524,13 +1524,13 @@ mod tests {
         for (hash, mark) in &calls {
             let mark = mark
                 .as_ref()
-                .unwrap_or_else(|| panic!("{hash} を印なしで読んだ"));
+                .unwrap_or_else(|| panic!("{hash} をフラグなしで読んだ"));
             let ours = mark
                 .as_array()
                 .unwrap()
                 .iter()
                 .find(|m| m["job"] == serde_json::json!(id))
-                .unwrap_or_else(|| panic!("{hash}: このジョブの印がない（{mark}）"));
+                .unwrap_or_else(|| panic!("{hash}: このジョブのフラグがない（{mark}）"));
             let paths: Vec<String> = serde_json::from_value(ours["paths"].clone()).unwrap();
             if *hash == c {
                 assert_eq!(ours["solo"], serde_json::json!(false));

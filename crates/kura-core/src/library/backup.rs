@@ -2,7 +2,7 @@
 //!
 //! SQLite の backup API で `backups/library-YYYYMMDD-HHMMSS.sqlite`（UTC）を作り、新しい 7 個を残す。
 //! 開いたとき（前回から 24 時間以上たっていれば）と、開いているあいだ 24 時間ごとに作る。
-//! 読み取り専用の別の接続から写すので、書き込みは止めない（WAL）。戻すのはアプリを閉じてから手で行う
+//! 読み取り専用の別の接続からコピーするので、書き込みは止めない（WAL）。戻すのはアプリを閉じてから手動で行う
 //! （docs/data-model.md §1）。
 
 use std::path::{Path, PathBuf};
@@ -24,9 +24,9 @@ pub const INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
 
 const PREFIX: &str = "library-";
 const SUFFIX: &str = ".sqlite";
-/// 開いてから最初に確かめるまでの時間（起動の処理と取り合わないように）。
+/// 開いてから最初に確認するまでの時間（起動の処理と取り合わないように）。
 const FIRST_CHECK: Duration = Duration::from_secs(20);
-/// 開いているあいだ確かめる間隔。
+/// 開いているあいだ確認する間隔。
 const CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// バックアップ 1 つ。
@@ -114,7 +114,7 @@ pub fn create(layout: &Layout, now: i64) -> Result<BackupInfo> {
     let name = name_for(now);
     let path = dir.join(&name);
     if !path.exists() {
-        // 書きかけを本物の名前で残さないよう、一時ファイルに写してから名前を変える
+        // 書きかけを本物の名前で残さないよう、一時ファイルにコピーしてから名前を変える
         let temp = temp_path(&dir, &name);
         if let Err(err) = copy_db(&layout.db_path(), &temp) {
             let _ = std::fs::remove_file(&temp);
@@ -133,12 +133,12 @@ pub fn create(layout: &Layout, now: i64) -> Result<BackupInfo> {
     })
 }
 
-/// マイグレーションを当てる前のバックアップ（docs/data-model.md §5）。いつもの名前で作り、新しい `KEEP` 個を残す。
-/// 開くのを待たせるので、書き込みの接続から休まずに一度に写す。
+/// マイグレーションを適用する前のバックアップ（docs/data-model.md §5）。いつもの名前で作り、新しい `KEEP` 個を残す。
+/// 開くのを待たせるので、書き込みの接続から休まずに一度にコピーする。
 ///
-/// 同じ秒の名前のバックアップがすでにあって版が違えば（同じライブラリを同時に開いた別のプロセスが、先に当てる前の中身を
-/// 残してから当て始めた）、それを置き換えずに写しを捨てて None を返す（より前の版の中身を残す）。同じ版なら（定期の
-/// バックアップ）当てる直前の中身で置き換える。
+/// 同じ秒の名前のバックアップがすでにあってバージョンが違えば（同じライブラリを同時に開いた別のプロセスが、先に適用する前の内容を
+/// 残してから適用し始めた）、それを置き換えずにコピーを捨てて None を返す（より前のバージョンの内容を残す）。同じバージョンなら（定期の
+/// バックアップ）適用する直前の内容で置き換える。
 pub fn before_migration(
     layout: &Layout,
     conn: &Connection,
@@ -149,7 +149,7 @@ pub fn before_migration(
     let name = name_for(now);
     let path = dir.join(&name);
     let temp = temp_path(&dir, &name);
-    // rusqlite は 0 以下の pages_per_step で panic するので、一度に写すには i32::MAX を渡す
+    // rusqlite は 0 以下の pages_per_step で panic するので、一度にコピーするには i32::MAX を渡す
     let copied = copy_conn(conn, &temp, i32::MAX, Duration::ZERO)
         .and_then(|()| crate::db::applied(&Connection::open(&temp)?));
     let version = match copied {
@@ -167,7 +167,7 @@ pub fn before_migration(
             path = %path.display(),
             theirs,
             version,
-            "同じ秒に、ほかの接続が前の版の中身を残していたので、それを置き換えません"
+            "同じ秒に、ほかの接続が前のバージョンの内容を残していたので、それを置き換えません"
         );
         return Ok(None);
     }
@@ -183,7 +183,7 @@ pub fn before_migration(
     }))
 }
 
-/// バックアップのファイルの版（user_version）。ない・読めなければ None。
+/// バックアップのファイルのバージョン（user_version）。ない・読めなければ None。
 fn version_of(path: &Path) -> Option<usize> {
     if !path.is_file() {
         return None;
@@ -218,7 +218,7 @@ pub fn prune(layout: &Layout, keep: usize) -> Result<usize> {
     Ok(removed)
 }
 
-/// `src` の DB を `dest` に写す（読み取り専用で開き、少しずつ写す）。
+/// `src` の DB を `dest` にコピーする（読み取り専用で開き、少しずつコピーする）。
 fn copy_db(src: &Path, dest: &Path) -> Result<()> {
     let from = Connection::open_with_flags(
         src,
@@ -228,21 +228,21 @@ fn copy_db(src: &Path, dest: &Path) -> Result<()> {
     copy_conn(&from, dest, 512, Duration::from_millis(5))
 }
 
-/// 開いている接続 `from` の DB を `dest` に写す（`pages` ページずつ、間に `pause` 休む）。
+/// 開いている接続 `from` の DB を `dest` にコピーする（`pages` ページずつ、間に `pause` 休む）。
 fn copy_conn(from: &Connection, dest: &Path, pages: i32, pause: Duration) -> Result<()> {
     let mut to = Connection::open(dest)?;
     let backup = rusqlite::backup::Backup::new(from, &mut to)?;
     backup.run_to_completion(pages.max(1), pause, None)?;
     drop(backup);
-    // 写したものだけで開けるように、WAL ではなく 1 つのファイルにする
+    // コピーしたものだけで開けるように、WAL ではなく 1 つのファイルにする
     to.pragma_update(None, "journal_mode", "DELETE")?;
     Ok(())
 }
 
-/// 1 時間ごとの確かめのあとに呼ぶもの（M12 の段 3：GC の候補があれば GC を積む）。
+/// 1 時間ごとの確認のあとに呼ぶもの（M12 の段 3：GC の候補があれば GC を投入する）。
 pub(crate) type OnCheck = Box<dyn Fn() + Send + 'static>;
 
-/// 確かめる時（最初の待ちと間隔）。アプリはいつも [`Checks::default`]（20 秒・1 時間）。テストが短くする。
+/// 確認する時（最初の待ちと間隔）。アプリはいつも [`Checks::default`]（20 秒・1 時間）。テストが短くする。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Checks {
     pub(crate) first: Duration,
@@ -258,15 +258,15 @@ impl Default for Checks {
     }
 }
 
-/// 開いているあいだのバックアップの係（閉じると止まる）。
+/// 開いているあいだのバックアップの定期処理（閉じると止まる）。
 pub(crate) struct Scheduler {
     stop: Option<Sender<()>>,
     handle: Option<JoinHandle<()>>,
 }
 
 impl Scheduler {
-    /// 動かし始める。最初は少し待ってから（`checks.first`）、そのあとは 1 時間ごとに（`checks.every`）、時期なら作る。確かめる
-    /// たびに（作ったあとに）`on_check` を呼ぶ（バックアップが増える・古いものが消えると、GC が消してよい版が変わる）。
+    /// 動かし始める。最初は少し待ってから（`checks.first`）、そのあとは 1 時間ごとに（`checks.every`）、時期なら作る。確認する
+    /// たびに（作ったあとに）`on_check` を呼ぶ（バックアップが増える・古いものが消えると、GC が消してよいバージョンが変わる）。
     pub(crate) fn start(layout: Layout, on_check: OnCheck, checks: Checks) -> Self {
         let (stop, rx) = mpsc::channel::<()>();
         let handle = std::thread::Builder::new()
@@ -377,7 +377,7 @@ mod tests {
         assert_eq!(all[KEEP - 1].name, name_for(T + 2 * INTERVAL_MS));
         assert!(layout.backups_dir().join("メモ.txt").exists());
 
-        // 写したものだけで開け、中身がある（WAL のファイルは要らない）
+        // コピーしたものだけで開け、内容がある（WAL のファイルは要らない）
         let copy = Connection::open(&all[0].path).unwrap();
         let title: String = copy
             .query_row("SELECT title FROM items", [], |r| r.get(0))
@@ -393,7 +393,7 @@ mod tests {
         assert_eq!(list(&layout).unwrap().len(), KEEP);
     }
 
-    /// 1 つ前の版の DB を持つライブラリのフォルダを作る（アイテム 1 件・タグ 1 件）。
+    /// 1 つ前のバージョンの DB を持つライブラリのフォルダを作る（アイテム 1 件・タグ 1 件）。
     fn previous_library(root: &Path) {
         std::fs::create_dir_all(root).unwrap();
         let mut conn = Connection::open(root.join(crate::library::DB_FILE)).unwrap();
@@ -424,7 +424,7 @@ mod tests {
         let all = list(lib.layout()).unwrap();
         assert_eq!(all.len(), 1, "いつもの名前で 1 つ");
         assert!(parse_name(&all[0].name).is_some());
-        // 当てる前の中身を、1 つのファイル（DELETE モード）で残す。書きかけは残らない
+        // 適用する前の内容を、1 つのファイル（DELETE モード）で残す。書きかけは残らない
         let copy = Connection::open(&all[0].path).unwrap();
         assert_eq!(crate::db::applied(&copy).unwrap(), previous);
         let mode: String = copy
@@ -442,7 +442,7 @@ mod tests {
         assert_eq!(names, vec![all[0].name.clone()]);
         drop(lib);
 
-        // 当て済みのライブラリ・新しいライブラリでは作らない
+        // 適用済みのライブラリ・新しいライブラリでは作らない
         let lib = Library::open(&root).unwrap();
         assert!(lib.migration().applied.is_empty());
         assert_eq!(list(lib.layout()).unwrap().len(), 1);
@@ -492,7 +492,7 @@ mod tests {
                 "0023_recipe_ml_inputs"
             ]
         );
-        // 当てたあとの WAL は空
+        // 適用したあとの WAL は空
         let wal = std::fs::metadata(root.join("library.sqlite-wal"))
             .map(|m| m.len())
             .unwrap_or(0);
@@ -503,7 +503,7 @@ mod tests {
         assert_eq!(
             crate::db::testing::snapshot(&copy),
             want,
-            "バックアップは当てる前の中身"
+            "バックアップは適用する前の内容"
         );
         let tags: i64 = lib
             .db()
@@ -566,12 +566,12 @@ mod tests {
         assert_eq!(all.len(), KEEP);
         assert!(
             all[0].created_at > old + 6 * INTERVAL_MS,
-            "当てる前のものが最新"
+            "適用する前のものが最新"
         );
         assert_eq!(all[KEEP - 1].name, name_for(old + INTERVAL_MS));
     }
 
-    /// 当てる前のバックアップの一時ファイルは、同じ秒に同じライブラリを開くほかのプロセスと取り合わない名前にする（D1。
+    /// 適用する前のバックアップの一時ファイルは、同じ秒に同じライブラリを開くほかのプロセスと取り合わない名前にする（D1。
     /// 同じ名前だと互いの書きかけを消し合い、どちらもバックアップに失敗して開けなかった）。
     #[test]
     fn backup_before_migrating_does_not_share_its_temporary_file() {
@@ -591,8 +591,8 @@ mod tests {
         assert_eq!(list(lib.layout()).unwrap().len(), 1);
     }
 
-    /// 同じ秒の名前で、ほかの接続（同時に開いた別のプロセス）が先に残した当てる前のバックアップは、当てたあとの中身で
-    /// 置き換えない。同じ版の中身（定期のバックアップ）なら置き換える。
+    /// 同じ秒の名前で、ほかの接続（同時に開いた別のプロセス）が先に残した適用する前のバックアップは、適用したあとの内容で
+    /// 置き換えない。同じバージョンの内容（定期のバックアップ）なら置き換える。
     #[test]
     fn backup_before_migrating_keeps_an_earlier_copy_of_another_version() {
         let dir = tempfile::tempdir().unwrap();
@@ -602,10 +602,10 @@ mod tests {
         let previous = crate::db::MIGRATIONS.len() - 1;
         let mut conn = Connection::open(layout.db_path()).unwrap();
         let first = before_migration(&layout, &conn, T).unwrap().unwrap();
-        // 同じ版なら置き換える
+        // 同じバージョンなら置き換える
         let again = before_migration(&layout, &conn, T).unwrap().unwrap();
         assert_eq!(again.name, first.name);
-        // ほかのプロセスが当て終えた
+        // ほかのプロセスが適用し終えた
         crate::db::migrate(&mut conn).unwrap();
         assert_eq!(before_migration(&layout, &conn, T).unwrap(), None);
         let all = list(&layout).unwrap();
@@ -643,7 +643,7 @@ mod tests {
         assert!(list(lib.layout()).unwrap().is_empty());
     }
 
-    /// 確かめるたびに（最初の待ちのあとと、間隔ごとに）、作ってから `on_check` を呼ぶ（GC の候補を数える。M12 の段 3）。
+    /// 確認するたびに（最初の待ちのあとと、間隔ごとに）、作ってから `on_check` を呼ぶ（GC の候補を数える。M12 の段 3）。
     #[test]
     fn scheduler_calls_on_check_after_each_check() {
         let dir = tempfile::tempdir().unwrap();

@@ -1,4 +1,4 @@
-//! ランダムな文書（docs/editing.md §13 の安全）。ChaCha8 で文書と入力を作り、落ちないこと・同じ結果になることを確かめる。
+//! ランダムな文書（docs/editing.md §13 の安全）。ChaCha8 で文書と入力を作り、落ちないこと・同じ結果になることを確認する。
 
 // テストの補助関数は #[test] の外にあるので、テストと同じく unwrap などを許す（clippy.toml の allow-*-in-tests が届かない）
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -556,7 +556,7 @@ fn random_documents_never_panic_and_repeat() {
                 rendered += 1;
             }
             (Err(a), Err(b)) => {
-                // 推論で通っても実行で範囲を確かめる操作がある（大きさの決まらない入力）。内部の誤りは出ないこと
+                // 推論で通っても実行で範囲を確認する操作がある（大きさの決まらない入力）。内部エラーは出ないこと
                 assert!(!matches!(a, kura_engine::EngineError::Internal(_)), "{a}");
                 assert_eq!(a.to_string(), b.to_string());
             }

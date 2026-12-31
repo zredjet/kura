@@ -43,7 +43,7 @@ describe('ライブラリの更新の表示', () => {
     expect(screen.queryByRole('status')).toBeNull();
   });
 
-  it('窓を動かせる（地をドラッグの領域にする）', () => {
+  it('ウインドウを動かせる（地をドラッグの領域にする）', () => {
     render(<LibraryUpgrade />);
     act(() => {
       receiveUpgrade(started);

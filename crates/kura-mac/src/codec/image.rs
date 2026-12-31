@@ -1,10 +1,10 @@
 //! ImageIO の読み取りの backend（`imageio-dec/1`）。エンジンの `PlatformImageDecoder` で包んで `Decoder` にする。
-//! 約束は Swift の `ImageDecode.swift` とエンジンの `codec::platform::image` に書いた。
+//! 規約は Swift の `ImageDecode.swift` とエンジンの `codec::platform::image` に書いた。
 //!
 //! 展開（`kura_img_begin`）は、壊れたファイルで ImageIO の中から戻らなくなることがある（HEIC の VideoToolbox。Apple 側の
 //! 不具合）ので、専用のスレッドで行う（[`crate::codec::watchdog`]）。[`begin_timeout`] までに戻らなければ、スレッドと
-//! ハンドルを見捨てて壊れたファイル（`Failed` → `Decode`）にし、中止を頼まれたら時間切れを待たずに見捨てて `Canceled`
-//! にする。見捨てて戻っていないスレッドが [`MAX_STALLED_DECODES`] 本に達したら、Platform の画像の段を断る（`Unsupported`。
+//! ハンドルを見捨てて壊れたファイル（`Failed` → `Decode`）にし、中止を要求されたら時間切れを待たずに見捨てて `Canceled`
+//! にする。見捨てて戻っていないスレッドが [`MAX_STALLED_DECODES`] 本に達したら、Platform の画像の段を拒否する（`Unsupported`。
 //! 次の段へ回る）。
 
 use std::ffi::CString;
@@ -27,10 +27,10 @@ use crate::codec::watchdog::{Stop, Watchdog};
 pub const BEGIN_TIMEOUT_BASE: Duration = Duration::from_secs(20);
 /// 展開の時間の上限に、フレームの画素 100 万ごとに足す時間（上限の 2^28 画素で 20 + 67 秒）。
 pub const BEGIN_TIMEOUT_PER_MEGAPIXEL: Duration = Duration::from_millis(250);
-/// 見捨てて戻っていない展開のスレッドの数の上限（達したら Platform の画像の段を断る）。
+/// 見捨てて戻っていない展開のスレッドの数の上限（達したら Platform の画像の段を拒否する）。
 pub const MAX_STALLED_DECODES: usize = 4;
 
-/// プロセスで 1 つの展開の見張り。
+/// プロセスで 1 つの展開の監視。
 static IMAGEIO_WATCHDOG: Watchdog = Watchdog::new(MAX_STALLED_DECODES);
 
 /// フレーム（`pixels` 画素）の展開の時間の上限：[`BEGIN_TIMEOUT_BASE`] + [`BEGIN_TIMEOUT_PER_MEGAPIXEL`] × ⌈画素 / 10^6⌉。
@@ -49,7 +49,7 @@ pub struct ImageIoBackend {
     env: CodecEnv,
     /// 読む形式と、その形式で受け入れる UTI（Swift に渡すカンマ区切りの文字列）。能力にあるものだけ。
     routes: Vec<(&'static str, CString)>,
-    /// 展開の見張り（見捨てたスレッドの数）。
+    /// 展開の監視（見捨てたスレッドの数）。
     watchdog: &'static Watchdog,
     /// 展開の時間の上限（フレームの画素の数から）。
     timeout: fn(u64) -> Duration,
@@ -71,7 +71,7 @@ impl ImageIoBackend {
         }
     }
 
-    /// 経路を指定して組む（テストで PNG などを ImageIO に読ませて固定の段と照らす）。
+    /// 経路を指定して組む（テストで PNG などを ImageIO に読ませて固定の段と照合する）。
     #[cfg(test)]
     pub(crate) fn for_formats(caps: &MacCaps, routes: &[(&'static str, &str)]) -> Self {
         Self {
@@ -85,7 +85,7 @@ impl ImageIoBackend {
         }
     }
 
-    /// 見張りと時間の上限を差し替える（テストで、プロセスの見張りを汚さずに時間切れを確かめる）。
+    /// 監視と時間の上限を差し替える（テストで、プロセスの監視を汚さずに時間切れを確認する）。
     #[cfg(test)]
     pub(crate) fn with_watchdog(
         self,
@@ -129,7 +129,7 @@ impl ImageBackend for ImageIoBackend {
         if let Some(n) = self.watchdog.exhausted() {
             return Err(BackendError::Unsupported(stalled_message(n)));
         }
-        // Swift は入力を自分の CFData に写す（ImageIO に Rust の領域を貸さない）ので、bytes はここで落としてよい
+        // Swift は入力を自分の CFData にコピーする（ImageIO に Rust の領域を貸さない）ので、bytes はここで落としてよい
         let image = SwiftImage::open(&bytes, utis)?;
         let info = convert::image_info(&image.info())?;
         Ok(ImageIoHandle {
@@ -151,7 +151,7 @@ pub struct ImageIoHandle {
     timeout: Duration,
 }
 
-/// 見捨てたあとのハンドルを使おうとした（adapter は展開の失敗のあとに続けないので、kura の内部の誤り）。
+/// 見捨てたあとのハンドルを使おうとした（adapter は展開の失敗のあとに続けないので、kura の内部エラー）。
 fn abandoned() -> BackendError {
     BackendError::Invalid("展開のスレッドとともに見捨てたハンドルです".into())
 }
@@ -239,7 +239,7 @@ mod tests {
     use crate::codec::codec_caps;
     use crate::codec::testutil::*;
 
-    /// PNG を ImageIO に読ませる decoder（固定の段と照らすため）。
+    /// PNG を ImageIO に読ませる decoder（固定の段と照合するため）。
     fn png_decoder() -> PlatformImageDecoder<ImageIoBackend> {
         let caps = codec_caps().unwrap();
         PlatformImageDecoder::new(ImageIoBackend::for_formats(&caps, &[("png", "public.png")]))
@@ -297,8 +297,8 @@ mod tests {
         }
     }
 
-    /// 完了条件：ImageIO（imageio-dec/1 の約束：1 度だけ展開・色空間を変えずに帯ずつ変換）と png クレート（固定の段）の
-    /// 画素がビット一致する。9 つの画素の形式（パレットは RGB(A) に広げて）× 帯の境目をまたぐ大きさ。ICC は ImageIO の
+    /// 完了条件：ImageIO（imageio-dec/1 の規約：1 度だけ展開・色空間を変えずにバンドずつ変換）と png クレート（固定の段）の
+    /// 画素がビット一致する。9 つの画素の形式（パレットは RGB(A) に広げて）× バンドの境目をまたぐ大きさ。ICC は ImageIO の
     /// 色空間のもの（ICC のない PNG でも推定した sRGB・Gray）を運ぶ。
     #[test]
     fn imageio_matches_png_rs_bit_for_bit() {
@@ -325,7 +325,7 @@ mod tests {
         assert_eq!(checked, 36);
     }
 
-    /// 段 9 の調査のコーパス（fixtures の `png-*.png`。README に作り方と中身）。
+    /// 段 9 の調査のコーパス（fixtures の `png-*.png`。README に作り方と内容）。
     const PNG_CORPUS: &[&str] = &[
         "gray1",
         "gray2",
@@ -371,8 +371,8 @@ mod tests {
     /// 調査のコーパス（[`PNG_CORPUS`] の 29 例：1・2・4 ビットのグレー、グレー・RGB・16 ビットの tRNS、tRNS のない
     /// パレット、インターレース、gAMA・cHRM・sRGB・sBIT、壊れた ICC・P3 の ICC）を ImageIO で読み、固定の段
     /// （png-rs-dec/2）と画素・大きさがビット一致する。tRNS のないパレット（`pal1`・`pal2`・`pal8`・`pal8-icc-p3`・
-    /// `fg-palette1`）は、ImageIO の indexed の枝（基の色空間に広げる）を通る。ICC は ImageIO の色空間のもの（[`VALID_ICC`]
-    /// は埋め込みのバイト列のまま）。APNG は照らさない（合成が違う）。
+    /// `fg-palette1`）は、ImageIO の indexed のブランチ（基の色空間に広げる）を通る。ICC は ImageIO の色空間のもの（[`VALID_ICC`]
+    /// は埋め込みのバイト列のまま）。APNG は照合しない（合成が違う）。
     #[test]
     fn imageio_matches_png_rs_on_the_corpus() {
         let _g = shared();
@@ -467,7 +467,7 @@ mod tests {
         r
     }
 
-    /// パレットの TIFF（リトルエンディアン・無圧縮・1 つの帯・Photometric 3）。ColorMap は 8 ビットの色 × 256（ImageIO は
+    /// パレットの TIFF（リトルエンディアン・無圧縮・1 つのバンド・Photometric 3）。ColorMap は 8 ビットの色 × 256（ImageIO は
     /// 16 ビットの色を ⌊v/256⌉ で 8 ビットにするので、× 257 だと 1 ずれる色がある）。
     fn palette_tiff(w: u32, h: u32, bits: u16, palette: &[[u8; 3]], idx: &[u8]) -> Vec<u8> {
         let row = (w as usize * usize::from(bits)).div_ceil(8);
@@ -515,8 +515,8 @@ mod tests {
         b
     }
 
-    /// パレットの BMP（1・4・8 ビット）と TIFF（4・8 ビット）は、ImageIO の indexed の枝で RGB に広げて読み、パレットの
-    /// 色がそのまま出る（BMP には固定の段の読み手がない。本番でこの枝を通る経路）。
+    /// パレットの BMP（1・4・8 ビット）と TIFF（4・8 ビット）は、ImageIO の indexed のブランチで RGB に広げて読み、パレットの
+    /// 色がそのまま出る（BMP には固定の段のリーダーがない。本番でこのブランチを通る経路）。
     #[test]
     fn palette_bmp_and_tiff_expand_the_palette() {
         let _g = shared();
@@ -564,7 +564,7 @@ mod tests {
         assert_eq!(checked, 5);
     }
 
-    /// 埋め込みの有効な ICC は元のバイト列のまま運ぶ。向き（eXIf の 6）は adapter が当て、固定の段と同じ画素・大きさになる。
+    /// 埋め込みの有効な ICC は元のバイト列のまま運ぶ。向き（eXIf の 6）は adapter が適用し、固定の段と同じ画素・大きさになる。
     #[test]
     fn embedded_icc_and_orientation_match_png_rs() {
         let _g = shared();
@@ -656,7 +656,7 @@ mod tests {
     }
 
     /// 決定 15 の見出し：Platform の段の形（開くだけ。展開しない）の画素の形式が、HEIC・HEIF のアルファの有無を表す
-    /// （Swift の `CGImage` の `alphaInfo`。`kCGImagePropertyHasAlpha` と同じ答え）。アルファのある HEIC は HEIF としても
+    /// （Swift の `CGImage` の `alphaInfo`。`kCGImagePropertyHasAlpha` と同じ結果）。アルファのある HEIC は HEIF としても
     /// アルファあり、不透明な HEIC・HEIC のシーケンスはアルファなし。見出しを読んでも ImageIO は展開しない。
     #[test]
     fn heic_headers_tell_alpha_without_decoding() {
@@ -748,9 +748,9 @@ mod tests {
         }
     }
 
-    /// 固定の段が断った変種は ImageIO に回る。CMYK の JPEG は sRGB に変換して読み（ICC は sRGB のもの）、ふつうの JPEG は
+    /// 固定の段が拒否した変種は ImageIO に回る。CMYK の JPEG は sRGB に変換して読み（ICC は sRGB のもの）、ふつうの JPEG は
     /// 固定の段が読む。16 ビットの CMYK の PSD は ImageIO も展開できず（描いても 0 のまま。vImage は 0 で埋めて成功を返す）、
-    /// 取り出したデータが NULL なので壊れたファイルになる（黙って黒い画像にしない）。
+    /// 取り出したデータが NULL なので壊れたファイルになる（通知なしに黒い画像にしない）。
     #[test]
     fn cmyk_variants_fall_through_to_imageio() {
         let _g = shared();
@@ -807,7 +807,7 @@ mod tests {
         assert_eq!(stats(), (live, decodes + 1));
     }
 
-    /// 中止：帯・フレームの合間（と展開の前・展開を待つあいだ）の、1〜4 回目の確認のどこでも止まる。
+    /// 中止：バンド・フレームの合間（と展開の前・展開を待つあいだ）の、1〜4 回目の確認のどこでも止まる。
     #[test]
     fn cancels_between_bands_and_frames() {
         let _g = shared();
@@ -836,7 +836,7 @@ mod tests {
                 );
             }
         }
-        // 展開を待つあいだの中止で見捨てたスレッドは、展開を終えるとハンドルを閉じる（生きているハンドルの数を照らす
+        // 展開を待つあいだの中止で見捨てたスレッドは、展開を終えるとハンドルを閉じる（生きているハンドルの数を照合する
         // テストと重ならないよう、戻るまで待つ）
         wait_for_abandoned(&IMAGEIO_WATCHDOG);
     }
@@ -855,7 +855,7 @@ mod tests {
 
     /// 壊れた入力（途中で切った・変異させた HEIC・TIFF、ゴミ）でプロセスが落ちず、ハンドルが漏れない。切った HEIC は、
     /// 短いもの（10% まで）は開く段で「画像がありません」になり、20% 以上のものは開けても展開に失敗する（取り出した
-    /// データが NULL。黙って黒い画像にしない）。
+    /// データが NULL。通知なしに黒い画像にしない）。
     #[test]
     fn broken_inputs_fail_without_crashing() {
         let _g = exclusive();
@@ -934,7 +934,7 @@ mod tests {
         assert_eq!(stats().0, live);
     }
 
-    /// 展開が止まる HEIC（`heic-decode-hangs.heic`）を、テストの見張り（上限 `max`）と時間の上限 1 秒で読む decoder。
+    /// 展開が止まる HEIC（`heic-decode-hangs.heic`）を、テストの監視（上限 `max`）と時間の上限 1 秒で読む decoder。
     fn stalling_decoder(
         max: usize,
         timeout: fn(u64) -> Duration,
@@ -960,8 +960,8 @@ mod tests {
 
     /// 展開が戻らない HEIC（Apple 側の不具合。sips も止まる）：時間切れで壊れたファイル（`Decode`）になり、展開のスレッドと
     /// ハンドルを見捨てる（閉じない）。そのあとも別の画像は読め、見捨てたスレッドが上限に達したら Platform の画像の段を
-    /// 断る（`Unsupported`。開く前に）。止まらない環境（不具合の直った OS・別のデコーダの仮想マシン）では、時間切れは
-    /// 確かめずに失敗することだけを見る。
+    /// 拒否する（`Unsupported`。開く前に）。止まらない環境（不具合の直った OS・別のデコーダの仮想マシン）では、時間切れは
+    /// 確認せずに失敗することだけを見る。
     #[test]
     fn stalled_decode_times_out_and_is_abandoned() {
         let _g = exclusive();
@@ -992,7 +992,7 @@ mod tests {
                 other => {
                     // この環境では止まらない
                     assert!(other.is_err(), "{other:?}");
-                    eprintln!("止まらない環境です（時間切れは確かめません）: {other:?}");
+                    eprintln!("止まらない環境です（時間切れは確認しません）: {other:?}");
                     return;
                 }
             }
@@ -1017,11 +1017,11 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
-        // 断るのは開く前（Swift を呼ばない）
+        // 拒否するのは開く前（Swift を呼ばない）
         assert_eq!(stats(), before);
     }
 
-    /// 展開が戻らないあいだに中止を頼まれたら、時間切れ（ここでは 10 分）を待たずにスレッドを見捨てて `Canceled` を返す。
+    /// 展開が戻らないあいだに中止を要求されたら、時間切れ（ここでは 10 分）を待たずにスレッドを見捨てて `Canceled` を返す。
     #[test]
     fn cancel_abandons_a_stalled_decode() {
         let _g = exclusive();
@@ -1044,7 +1044,7 @@ mod tests {
         if start.elapsed() < Duration::from_millis(500) {
             // この環境では止まらない（中止の前に失敗した）
             assert!(got.is_err(), "{:?}", got.map(|v| v.shape()));
-            eprintln!("止まらない環境です（中止は確かめません）");
+            eprintln!("止まらない環境です（中止は確認しません）");
             return;
         }
         assert!(

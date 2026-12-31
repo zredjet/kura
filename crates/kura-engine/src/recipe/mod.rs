@@ -3,8 +3,8 @@
 //! - 文書（`graph`）は今のスキーマの文書そのもの。ノードの引数は見本の値で、結び付けがなくても描ける。
 //! - 結び付け（`bindings`）は、ノードの引数（区間なら片方）をアイテムの値（素材の設定・秒）で上書きする（bind.rs）。
 //! - 共有のファイル `.kurarecipe`（file.rs）は封筒 `{ kura, schema, name, description, kind, requires, graph, bindings }` の
-//!   正規の JSON。読むときは壊れたものより先に「新しい Kura が要る」ものを断り、旧版の操作には印を付ける。
-//! - どの口も純粋（OS・DB を知らない）。レシピを当てる前には毎回 `Engine::check_recipe` を通す（DB から読んだものも）。
+//!   正規の JSON。読むときは壊れたものより先に「新しい Kura が要る」ものを拒否し、旧バージョンの操作にはフラグを付ける。
+//! - どの API も純粋（OS・DB を知らない）。レシピを適用する前には毎回 `Engine::check_recipe` を通す（DB から読んだものも）。
 
 mod bind;
 mod file;
@@ -33,11 +33,11 @@ use crate::render::Engine;
 use crate::shape::Shape;
 use crate::value::PixelFormat;
 
-/// レシピのファイルの型（封筒）の版。項目・列挙の値・結び付けの出どころを足したら上げ、`file::RECIPE_STEPS` に移行を足す。
+/// レシピのファイルの型（封筒）のバージョン。項目・列挙の値・結び付けの出どころを足したら上げ、`file::RECIPE_STEPS` に移行を足す。
 /// - 2：`mlInputs`（記号 ML スロット）と `preSteps`（事前解析 `AudioTrimSilence`）を足した（M32a）。
 ///   どちらも空のレシピは旧互換のため `"schema": 1` で書き出す。
 pub const RECIPE_SCHEMA: u32 = 2;
-/// `.kurarecipe` の大きさの上限（バイト）。継ぎ足した文書が `doc::MAX_DOC_BYTES`（16 MiB）に収まる余地を残す。
+/// `.kurarecipe` の大きさの上限（バイト）。末尾に連結した文書が `doc::MAX_DOC_BYTES`（16 MiB）に収まる余地を残す。
 pub const MAX_RECIPE_BYTES: usize = 4 << 20;
 /// 名前の長さの上限（UTF-8 のバイト）。1 以上。
 pub const MAX_NAME_BYTES: usize = 256;
@@ -47,7 +47,7 @@ pub const MAX_DESCRIPTION_BYTES: usize = 4096;
 pub const MAX_BINDINGS: usize = 64;
 /// 結び付け・出どころの記録の正規の JSON の上限（バイト。`bindings_json`・`bound_json`）。
 pub const MAX_BINDINGS_BYTES: usize = 64 << 10;
-/// 秒の結び付けの ms の上限（2^32。直したフレームは引数の範囲（2^40）で確かめる）。
+/// 秒の結び付けの ms の上限（2^32。修正したフレームは引数の範囲（2^40）で確認する）。
 pub const MAX_BIND_MS: u64 = 1 << 32;
 /// ML 入力スロット数の上限。
 pub const MAX_ML_INPUTS: usize = 8;
@@ -169,13 +169,13 @@ fn canonicalize_ml_inputs(list: &mut [MlInputSlot]) -> Result<(), EngineError> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RecipeKind {
-    /// 1 件ずつ当てる（入力は Primary 1 つ。頭に継ぎ足す）。
+    /// 1 件ずつ適用する（入力は Primary 1 つ。先頭に末尾に連結する）。
     Each,
-    /// N → 1（入力は Selection 1 つ。M14 段 6。段 1 は形の確かめだけで、結び付けは持てない）。
+    /// N → 1（入力は Selection 1 つ。M14 段 6。段 1 は形の確認だけで、結び付けは持てない）。
     Merge,
 }
 
-/// レシピ（名前を付けて保存した文書と結び付け）。作るときは [`Recipe::new`]・[`Recipe::from_doc`]、当てる前は
+/// レシピ（名前を付けて保存した文書と結び付け）。作るときは [`Recipe::new`]・[`Recipe::from_doc`]、適用する前は
 /// [`Engine::check_recipe`] を通す。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq)]
@@ -193,7 +193,7 @@ pub struct Recipe {
     pub pre_steps: Vec<PreAnalysisStep>,
 }
 
-/// レシピが使う操作 1 つ（文書に書いたままの版）。
+/// レシピが使う操作 1 つ（文書に書いたままのバージョン）。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -222,9 +222,9 @@ pub struct Binding {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "type", deny_unknown_fields)]
 pub enum Source {
-    /// 素材の設定（アイテムごとの利用者の設定。頭の座標・フレーム）。`{"type":"setting","key":"grid"}`。
+    /// 素材の設定（アイテムごとの利用者の設定。先頭の座標・フレーム）。`{"type":"setting","key":"grid"}`。
     Setting { key: SettingKey },
-    /// 秒（ms）。そのノードの入力のレートでフレームに直す。`anchor` が end なら終わりから。
+    /// 秒（ms）。そのノードの入力のレートでフレームに変換する。`anchor` が end なら終わりから。
     /// `{"type":"time","ms":2000,"anchor":"start"}`。
     Time { ms: u64, anchor: TimeAnchor },
 }
@@ -245,7 +245,7 @@ pub enum SettingKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TimeAnchor {
-    /// 頭から。
+    /// 先頭から。
     Start,
     /// 終わりから（入力の長さが決まっていること）。
     End,
@@ -292,7 +292,7 @@ impl Source {
     }
 }
 
-/// 結び付けの並びの鍵（`(node, param, part)`。`part` なしが先）。
+/// 結び付けの並びのキー（`(node, param, part)`。`part` なしが先）。
 fn binding_key(b: &Binding) -> (NodeId, &str, Option<RangePart>) {
     (b.node, b.param.as_str(), b.part)
 }
@@ -302,7 +302,7 @@ pub(crate) fn sort_bindings(bindings: &mut [Binding]) {
     bindings.sort_by(|a, b| binding_key(a).cmp(&binding_key(b)));
 }
 
-/// 名前と説明の確かめ（長さはバイトで数え、制御文字もバイトで見る。多バイト文字のバイトは 0x80 以上なので混ざらない）。
+/// 名前と説明の確認（長さはバイトで数え、制御文字もバイトで見る。多バイト文字のバイトは 0x80 以上なので混ざらない）。
 /// 前後の空白の除き方と NFC への正規化は kura-core が行う（エンジンは Unicode の表を持たない）。kura-core がレシピの名前・
 /// 説明だけを変えるときにも使う（M14 段 3）。
 pub fn check_text(name: &str, description: &str) -> Result<(), EngineError> {
@@ -353,8 +353,8 @@ pub fn check_text(name: &str, description: &str) -> Result<(), EngineError> {
 }
 
 impl Recipe {
-    /// レシピを作る：登録表の要らない確かめ（名前・説明・文書の形・入出力・結び付けの形・大きさ）をして、結び付けを
-    /// 正規の順に並べる。操作の版と引数・結び付ける引数の確かめは [`Engine::check_recipe`]。
+    /// レシピを作る：登録表の要らない確認（名前・説明・文書の形・入出力・結び付けの形・大きさ）をして、結び付けを
+    /// 正規の順に並べる。操作のバージョンと引数・結び付ける引数の確認は [`Engine::check_recipe`]。
     pub fn new(
         name: String,
         description: String,
@@ -469,13 +469,13 @@ impl Recipe {
     }
 
     /// エディタの文書からレシピを作る（段 7 の「レシピとして保存…」・M21 段 3 の DAG 未到達剪定）。種類は `Each`。
-    /// 1. `keep` が偽のノードを外す。入力 0 があるノードは、指していた入力・出力をその入力 0 へ付け替える（続けて外した
-    ///    ノードは順にたどる）。0 入力ノードは未到達なら安全に剪定し、出力から到達可能なまま参照が残るときだけ `BadGraph` で断る。
-    /// 2. 出力から逆向きに到達できない孤立ノード（外した合流ノードのプライベート調整・マスク枝や 0 入力 `image.blank`）と
+    /// 1. `keep` がダミーのノードを外す。入力 0 があるノードは、指していた入力・出力をその入力 0 へ付け替える（続けて外した
+    ///    ノードは順にたどる）。0 入力ノードは未到達なら安全に剪定し、出力から到達可能なまま参照が残るときだけ `BadGraph` で拒否する。
+    /// 2. 出力から逆向きに到達できない孤立ノード（外した合流ノードのプライベート調整・マスクブランチや 0 入力 `image.blank`）と
     ///    未使用の非主入力（外した固定素材など）を自動剪定する。
-    /// 3. 残ったノードの ID を文書の順に 1, 2, … と付け直し、`next_id` を n + 1 にする（結び付けも付け直す。種はそのまま）。
+    /// 3. 残ったノードの ID を文書の順に 1, 2, … と付け直し、`next_id` を n + 1 にする（結び付けも付け直す。シードはそのまま）。
     /// 4. `with_format` が偽なら出力を `Keep`・量子化なしにする（真なら文書の出力の形式・量子化をそのまま）。
-    /// 5. [`Recipe::new`] を通す。外す・剪定されるノードへの結び付けは断る（`BadParams`）。
+    /// 5. [`Recipe::new`] を通す。外す・剪定されるノードへの結び付けは拒否する（`BadParams`）。
     pub fn from_doc(
         name: String,
         description: String,
@@ -510,7 +510,7 @@ impl Recipe {
     ) -> Result<Self, EngineError> {
         // 外したノードの ID → 付け替える先（外していないノードの、付け直す前の参照）
         let mut replaced: BTreeMap<NodeId, PortRef> = BTreeMap::new();
-        // 外した 0 入力ノード（出力から到達可能なまま残るときだけ BadGraph で断る）
+        // 外した 0 入力ノード（出力から到達可能なまま残るときだけ BadGraph で拒否する）
         let mut removed_zero: BTreeSet<NodeId> = BTreeSet::new();
         let follow = |r: PortRef, replaced: &BTreeMap<NodeId, PortRef>| match r {
             PortRef::Node { id } => replaced.get(&id).copied().unwrap_or(r),
@@ -704,7 +704,7 @@ impl Recipe {
         )
     }
 
-    /// 文書が使う操作（すべてのノード。外したノードも）：（操作, 文書に書いたままの版）を `op` のバイト列の順・`v` の順に
+    /// 文書が使う操作（すべてのノード。外したノードも）：（操作, 文書に書いたままのバージョン）を `op` のバイト列の順・`v` の順に
     /// 並べ、重なりを除いたもの。
     pub fn requires(&self) -> Vec<Requirement> {
         let mut out: Vec<Requirement> = self
@@ -721,7 +721,7 @@ impl Recipe {
         out
     }
 
-    /// 文書のスキーマと形（ID・参照・規則の版・ノードの数）の確かめ。
+    /// 文書のスキーマと形（ID・参照・規則のバージョン・ノードの数）の確認。
     fn structure_issues(&self, max_nodes: u64) -> Issues {
         if self.graph.schema != doc::SCHEMA {
             return Issues::one(Issue::error(
@@ -732,7 +732,7 @@ impl Recipe {
         self.graph.check_structure(max_nodes)
     }
 
-    /// 登録表の要らない形の確かめ（文書のスキーマと形・種類と入力・出力・結び付けの形）。指摘を集めて返す。
+    /// 登録表の要らない形の確認（文書のスキーマと形・種類と入力・出力・結び付けの形）。指摘を集めて返す。
     pub(crate) fn shape_issues(&self, max_nodes: u64) -> Issues {
         let g = &self.graph;
         let mut issues = Issues::none();
@@ -847,7 +847,7 @@ impl Recipe {
                     } else {
                         issues.push(err(
                             IssueCode::BadInput,
-                            "固定の素材を使うレシピは、この版では扱えません",
+                            "固定の素材を使うレシピは、このバージョンでは扱えません",
                         ));
                     }
                 }
@@ -1053,12 +1053,12 @@ impl Recipe {
 }
 
 impl Engine {
-    /// レシピを登録表で確かめる（当てる前に毎回。DB から読んだものも）：名前・説明・形（[`Recipe::new`] と同じ）、
-    /// ノードごとの操作の版と引数（知らない操作・新しすぎる版・移せない版・型と範囲）、結び付ける引数（その版の実装の
-    /// 記述にあり、出どころの種類と引数の種類が合う）。指摘は集めて一度に返す。返すのは今の版でないノードの印。
+    /// レシピを登録表で確認する（適用する前に毎回。DB から読んだものも）：名前・説明・形（[`Recipe::new`] と同じ）、
+    /// ノードごとの操作のバージョンと引数（未対応の操作・新しすぎるバージョン・移せないバージョン・型と範囲）、結び付ける引数（そのバージョンの実装の
+    /// 記述にあり、出どころの種類と引数の種類が合う）。指摘は集めて一度に返す。返すのは今のバージョンでないノードのフラグ。
     pub fn check_recipe(&self, recipe: &Recipe) -> Result<Vec<RecipeNote>, EngineError> {
         check_text(&recipe.name, &recipe.description)?;
-        // 文書の形が壊れている（スキーマ・規則の版・ノードの数・参照）なら、操作の確かめはしない
+        // 文書の形が壊れている（スキーマ・規則のバージョン・ノードの数・参照）なら、操作の確認はしない
         let structure = recipe.structure_issues(self.limits().max_nodes);
         if structure.has_errors() {
             return Err(EngineError::Invalid(structure));
@@ -1066,7 +1066,7 @@ impl Engine {
         let mut issues = recipe.shape_issues(self.limits().max_nodes);
         let registry = self.registry();
         let mut notes = Vec::new();
-        // 版を解決できなかったノード（知らない操作・新しすぎる版・移せない版）。結び付けの確かめはしない（別の指摘を混ぜない）
+        // バージョンを解決できなかったノード（未対応の操作・新しすぎるバージョン・移せないバージョン）。結び付けの確認はしない（別の指摘を混ぜない）
         let mut unresolved: Vec<NodeId> = Vec::new();
         for node in &recipe.graph.nodes {
             match registry.resolve(&node.op, node.v, &node.params) {

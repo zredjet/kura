@@ -1,13 +1,13 @@
 //! ファズの対象 `m19_args`（M19 段 8。`fuzz/` の cargo-fuzz と `tests/fuzz_smoke.rs` の `m19_args`）：
 //! M19 の全 19 操作（調整 12・効果 4・回転 1・自動補正 2。docs/editing.md §19）の引数だけを変異させて、
-//! 9 形式・小サイズ（1〜24 px）の画像に当てる。[`super::dyn_args`] と同じ構成。
+//! 9 形式・小サイズ（1〜24 px）の画像に適用する。[`super::dyn_args`] と同じ構成。
 //!
 //! 入力のバイト列は、見出し（[`M19_ARGS_HEADER`] = 8 バイト。[`M19ArgsHead`]）と本文。
 //! 本文が `{` で始まれば引数の JSON そのもの、ほかは操作ごとの構造化記録から引数の JSON を組み立てる
-//! （凍結した範囲の中・両端・すぐ外・`NaN`・`1e999`・型の違い・項目の省き・知らない項目を含む）。
+//! （凍結した範囲の中・両端・すぐ外・`NaN`・`1e999`・型の違い・項目の省き・未知の項目を含む）。
 //!
-//! 確かめること（[`check_m19_text`]。見つけたい不具合は `Err(EngineError::Internal(_))`）：
-//! - 範囲の外・型の違い・知らない項目・知らない綴りは読み込みと compile で弾かれる（[`out_of_frozen_range`]）。
+//! 確認すること（[`check_m19_text`]。見つけたい不具合は `Err(EngineError::Internal(_))`）：
+//! - 範囲の外・型の違い・未知の項目・未知の綴りは読み込みと compile で弾かれる（[`out_of_frozen_range`]）。
 //! - 落ちない・`Internal` を返さない・出力の形が `plan.output_shapes()` の推論と一致する。
 //! - 2 回で同じ（決定的）：別のエンジンで描き直しても出力ダイジェストと警告が一致する。
 //! - 範囲の描画が全体と一致する（`apply == apply_region`）：見出しで決めた矩形を `render_area` で描き、全体の同じ矩形とバイト一致。
@@ -165,7 +165,7 @@ impl M19Op {
         }
     }
 
-    /// 操作の今の版。
+    /// 操作の今のバージョン。
     pub fn version(self) -> u16 {
         match self {
             Self::Exposure => Exposure::VERSION,
@@ -191,10 +191,10 @@ impl M19Op {
     }
 }
 
-/// 見出し（[`M19_ARGS_HEADER`] バイト。足りない分は 0）。
+/// 見出し（[`M19_ARGS_HEADER`] バイト。不足分は 0）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct M19ArgsHead {
-    /// 対象の M19 操作番号（`M19Op::of` で写す）。
+    /// 対象の M19 操作番号（`M19Op::of` でコピーする）。
     pub op: u8,
     /// 入力の画素形式番号（全 9 形式の剰余）。
     pub fmt: u8,
@@ -208,7 +208,7 @@ pub struct M19ArgsHead {
     pub seed: u8,
     /// 部分領域（`apply_region`）の選択バイト。
     pub region: u8,
-    /// 引数生成経路と検査のフラグ（bit0: 生 JSON 経路、bit1: 範囲外引数強制、bit2: プレビュー段検査）。
+    /// 引数生成経路と検査のフラグ（bit0: 生 JSON 経路、bit1: 範囲外引数強制、bit2: プレビューレベル検査）。
     pub flags: u8,
 }
 
@@ -227,7 +227,7 @@ impl M19ArgsHead {
         ]
     }
 
-    /// 入力の先頭 [`M19_ARGS_HEADER`] バイトから見出しを読む（足りない分は 0）。
+    /// 入力の先頭 [`M19_ARGS_HEADER`] バイトから見出しを読む（不足分は 0）。
     pub fn read(data: &[u8]) -> Self {
         let g = |i: usize| data.get(i).copied().unwrap_or(0);
         Self {
@@ -1315,7 +1315,7 @@ pub fn out_of_frozen_range(op: M19Op, v: &serde_json::Value, max_dim: u64) -> Op
 /// [`check_m19_text`] の結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum M19Outcome {
-    /// 読み込み・compile・上限検査が断った。
+    /// 読み込み・compile・上限検査が拒否した。
     Refused,
     /// 描画・決定性・`apply == apply_region`・プレビュー段 1 の全検査を通過した。
     Rendered,
@@ -1335,7 +1335,7 @@ fn load_single(
     let at = canon
         .windows(mark.len())
         .position(|w| w == mark.as_slice())
-        .ok_or_else(|| internal("文書の型に引数の印がありません".into()))?;
+        .ok_or_else(|| internal("文書の型に引数のフラグがありません".into()))?;
     let head = at + br#""params":"#.len();
     let mut raw = Vec::with_capacity(canon.len() + params.len());
     raw.extend_from_slice(&canon[..head]);
@@ -1391,7 +1391,7 @@ pub fn m19_args_case(data: &[u8]) -> Result<M19Outcome, EngineError> {
     check_m19_text(&engine, &limits, op, text.as_bytes(), &input, &head)
 }
 
-/// 引数の JSON テキストを 1 ノード文書に差し込み、検証・描画・決定性・範囲一致・段 1 プレビューを照らす。
+/// 引数の JSON テキストを 1 ノード文書に差し込み、検証・描画・決定性・範囲一致・段 1 プレビューを照合する。
 pub fn check_m19_text(
     engine: &Engine,
     limits: &Limits,
@@ -1551,7 +1551,7 @@ pub fn fuzz_m19_args(data: &[u8]) -> Result<(), String> {
     m19_args_case(data).map(|_| ()).map_err(|e| e.to_string())
 }
 
-/// 全 19 操作の有効・境界・拒否ケースを網羅する種。
+/// 全 19 操作の有効・境界・拒否ケースを網羅するシード。
 pub fn m19_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
     let engine = Engine::new()?;
     let mut seeds = Vec::new();
@@ -1586,7 +1586,7 @@ pub fn m19_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
             };
             push_json(&mut seeds, head, &ex.params);
         }
-        // 構造化バイナリ種（有効寄り）
+        // 構造化バイナリシード（有効寄り）
         let bin_head = M19ArgsHead {
             op: op.code(),
             fmt: (idx % 9) as u8,

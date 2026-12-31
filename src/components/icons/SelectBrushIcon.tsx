@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from './Icon';
 
-/** 筆で選ぶ（選択ブラシ）のアイコン。 */
+/** ブラシで選ぶ（選択ブラシ）のアイコン。 */
 export function SelectBrushIcon(props: IconProps) {
   return (
     <Icon {...props}>

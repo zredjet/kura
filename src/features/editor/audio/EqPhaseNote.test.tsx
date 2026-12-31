@@ -9,9 +9,9 @@ import { EQ_PHASE_NOTE_WAIT_MS, EqPhaseNote, ringingTime } from './EqPhaseNote';
 
 const curves: { params: unknown; points: number }[] = [];
 let fir: EditEqCurveDto['fir'] = { taps: 32_769, delayFrames: 16_384, capped: false };
-/** 真なら頼みを断る。 */
+/** 真なら要求を拒否する。 */
 let refuse = false;
-/** 頼みの応えを返すまでの待ち（ms。偽の時計）。 */
+/** 要求の応答を返すまでの待ち（ms。ダミーの時計）。 */
 let delay = 0;
 
 vi.mock('../../../ipc/edit', async (importOriginal) => ({
@@ -21,7 +21,7 @@ vi.mock('../../../ipc/edit', async (importOriginal) => ({
     const answer = fir;
     const rejected = refuse;
     if (delay > 0) await new Promise((r) => setTimeout(r, delay));
-    if (rejected) throw new Error('断った');
+    if (rejected) throw new Error('拒否した');
     return { freqs: [20, 24_000], total: [0, 0], bands: [], fir: answer } satisfies EditEqCurveDto;
   }),
 }));
@@ -73,7 +73,7 @@ describe('位相の欄の下の一言（M17 段 7）', () => {
     expect(ringingTime(1, 48_000)).toBe(t.millis(1));
   });
 
-  it('直線位相：止まって 150 ms で点 2 つの曲線を頼み、前のリンギングの秒を出す。上限に届けばその一言も', async () => {
+  it('直線位相：止まって 150 ms で点 2 つの曲線を要求し、前のリンギングの秒を出す。上限に届けばその一言も', async () => {
     setEq('linear');
     render(<EqPhaseNote node={5} op="audio.eq" param="phase" />);
     expect(curves).toHaveLength(0);
@@ -94,7 +94,7 @@ describe('位相の欄の下の一言（M17 段 7）', () => {
     expect(screen.getByText(t.capped)).toBeInTheDocument();
   });
 
-  it('断られたら一言を消す。引数が替わったあとに届いた古い応えは使わない。レートが分からない間は出さない', async () => {
+  it('拒否されたら一言を消す。引数が替わったあとに届いた古い応答は使わない。レートが分からない間は出さない', async () => {
     setEq('linear');
     render(<EqPhaseNote node={5} op="audio.eq" param="phase" />);
     await act(async () => {
@@ -107,7 +107,7 @@ describe('位相の欄の下の一言（M17 段 7）', () => {
       await vi.advanceTimersByTimeAsync(EQ_PHASE_NOTE_WAIT_MS);
     });
     expect(screen.queryByText(/前のリンギング/)).toBeNull();
-    // 遅い応え（0.68 秒）が届く前に引数が替わる：その応えは使わず、次の応え（0.17 秒）を出す
+    // 遅い応答（0.68 秒）が届く前に引数が替わる：その応答は使わず、次の応答（0.17 秒）を出す
     refuse = false;
     delay = 1_000;
     fir = { taps: 65_537, delayFrames: 32_768, capped: false };
@@ -128,7 +128,7 @@ describe('位相の欄の下の一言（M17 段 7）', () => {
     expect(screen.queryByText(/前のリンギング/)).toBeNull();
   });
 
-  it('最小位相・ほかの欄・ほかの操作では出さず、頼まない', async () => {
+  it('最小位相・ほかの欄・ほかの操作では出さず、要求しない', async () => {
     setEq('minimum');
     const { rerender } = render(<EqPhaseNote node={5} op="audio.eq" param="phase" />);
     setEq('linear');

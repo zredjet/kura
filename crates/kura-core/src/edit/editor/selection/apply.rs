@@ -1,4 +1,4 @@
-//! 選択範囲のグラフ展開・調整／塗り／消去／切り抜き適用・確定済みマスクの筆加筆と取り外し。
+//! 選択範囲のグラフ展開・調整／塗り／消去／切り抜き適用・確定済みマスクのブラシ加筆と取り外し。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,7 +25,7 @@ use super::expr::{MaskSlotRequest, SelectionExpr};
 use super::mask_view::{ensure_downstream_identity_for_layer, node_mask_port};
 use super::state::{TimelineEntry, clear_active_and_published, require_single_image};
 
-// ===== 選択範囲への適用 Step（すべて InsertSubgraph / AddNode 1 手＝1 Undo 手） =====
+// ===== 選択範囲への適用 Step（すべて InsertSubgraph / AddNode 1 操作＝1 Undo 単位） =====
 
 pub(in crate::edit::editor) fn port_to_subgraph(p: PortRef) -> SubgraphPort {
     match p {
@@ -34,7 +34,7 @@ pub(in crate::edit::editor) fn port_to_subgraph(p: PortRef) -> SubgraphPort {
     }
 }
 
-/// [`expand_expr_into_graph`] が返す展開済みマスク枝情報（末尾 `mask.refine` ID・生成ノード集合・基準ポート参照一覧）。
+/// [`expand_expr_into_graph`] が返す展開済みマスクブランチ情報（末尾 `mask.refine` ID・生成ノード集合・基準ポート参照一覧）。
 pub(in crate::edit::editor) type ExpandedMaskGraph =
     (NodeId, BTreeSet<NodeId>, Vec<(NodeId, usize)>);
 
@@ -81,7 +81,7 @@ pub(in crate::edit::editor) fn expand_expr_into_graph(
                     entry_ports.push((id, pidx));
                 }
                 SubgraphPort::Input { id: in_id } => {
-                    // PSD `-2` ユーザーマスク等の独立した Primary(Mask) 入力は鎖入口 `entry_ports` に含めない
+                    // PSD `-2` ユーザーマスク等の独立した Primary(Mask) 入力はチェーン入口 `entry_ports` に含めない
                     inputs.push(PortRef::Input { id: in_id });
                 }
                 SubgraphPort::Node { id: nid } => {
@@ -194,7 +194,7 @@ impl ApplyPrimarySlots {
 }
 
 /// 選択範囲サブグラフをコミットする。新規 `Primary` スロット追加が不要なら `Edit::InsertSubgraph`、
-/// 削除済み元レイヤーの `-2` マスク再接続等でスロット追加が要る場合は `Edit::Replace` で 1 手 Undo として確定する。
+/// 削除済み元レイヤーの `-2` マスク再接続等でスロット追加が要る場合は `Edit::Replace` で 1 回の Undo として確定する。
 fn commit_selection_subgraph(
     editor: &Editor,
     st: &mut State,
@@ -308,8 +308,8 @@ fn commit_selection_subgraph(
     Ok((committed, vec![tail_id]))
 }
 
-/// 現在の `head` 文書の背骨（出力 0 から入力 0 をたどる主鎖）と挿入先 `(base_port, splice_is_tail, base_shape, backbone_len)` を解決する。
-/// `at` が背骨途中のとき、下流（`&links[at..]`）に座標系を変える有効操作がないことも確認する。
+/// 現在の `head` 文書のメインチェーン（出力 0 から入力 0 をたどる主チェーン）と挿入先 `(base_port, splice_is_tail, base_shape, backbone_len)` を解決する。
+/// `at` がメインチェーン途中のとき、下流（`&links[at..]`）に座標系を変える有効操作がないことも確認する。
 pub(super) fn resolve_insertion_boundary(
     editor: &Editor,
     st: &State,
@@ -328,14 +328,14 @@ pub(super) fn resolve_insertion_boundary(
     let links = head_plan
         .spine_space_chain(st.output)
         .ok_or_else(|| EditorError::Invalid {
-            message: "この文書へ選択範囲を当てられません".into(),
+            message: "この文書へ選択範囲を適用できません".into(),
             issues: Vec::new(),
         })?;
     let idx = at.unwrap_or(links.len());
     if idx > links.len() {
         return Err(EditorError::Invalid {
             message: format!(
-                "挿入位置 {idx} が範囲の外です（背骨の長さは {}）",
+                "挿入位置 {idx} が範囲の外です（メインチェーンの長さは {}）",
                 links.len()
             ),
             issues: Vec::new(),
@@ -352,7 +352,7 @@ pub(super) fn resolve_insertion_boundary(
                 || link.op == "image.trim_alpha"
             {
                 return Err(EditorError::Invalid {
-                    message: "挿入位置の後ろに大きさや向きを変える操作があるため、選択範囲を当てられません（末尾へ追加してください）".into(),
+                    message: "挿入位置の後ろに大きさや向きを変える操作があるため、選択範囲を適用できません（末尾へ追加してください）".into(),
                     issues: Vec::new(),
                 });
             }
@@ -431,7 +431,7 @@ pub(in crate::edit::editor) fn check_masked_adjust_op(
     let mut probe = Graph::new_single();
     probe
         .push_linear(op, v, params.clone(), 0)
-        .map_err(|e| EditorError::from_engine("操作の形を確かめられません", e))?;
+        .map_err(|e| EditorError::from_engine("操作の形を確認できません", e))?;
     let plan = engine
         .compile(&probe, &BTreeMap::from([(InputId(0), base_shape)]))
         .map_err(|issues| EditorError::Invalid {
@@ -480,7 +480,7 @@ pub(in crate::edit::editor) fn finish_selection_apply(
     }
 }
 
-/// `Step::ApplySelectionAdjust`：マスク付き調整・効果ダイヤモンドを `Edit::InsertSubgraph` 1 手で挿入する。
+/// `Step::ApplySelectionAdjust`：マスク付き調整・効果ダイヤモンドを `Edit::InsertSubgraph` 1 操作で挿入する。
 pub(in crate::edit::editor) fn apply_selection_adjust(
     editor: &Editor,
     st: &mut State,
@@ -559,13 +559,13 @@ pub(in crate::edit::editor) fn apply_selection_adjust(
         pslots,
         nodes,
         splice,
-        "選択範囲へ調整を当てられません",
+        "選択範囲へ調整を適用できません",
     )?;
     finish_selection_apply(editor, st, before_rev, committed, expr, full);
     Ok(created)
 }
 
-/// `Step::ApplySelectionFill`：選択範囲を塗る（末尾 `mask.refine` ＋ `mask.fill` を `InsertSubgraph` 1 手で挿入）。
+/// `Step::ApplySelectionFill`：選択範囲を塗る（末尾 `mask.refine` ＋ `mask.fill` を `InsertSubgraph` 1 操作で挿入）。
 pub(in crate::edit::editor) fn apply_selection_fill(
     editor: &Editor,
     st: &mut State,
@@ -626,7 +626,7 @@ pub(in crate::edit::editor) fn apply_selection_fill(
     Ok(created)
 }
 
-/// `Step::ApplySelectionErase`：選択範囲を消す（末尾 `mask.refine` ＋ `mask.erase` を `InsertSubgraph` 1 手で挿入）。
+/// `Step::ApplySelectionErase`：選択範囲を消す（末尾 `mask.refine` ＋ `mask.erase` を `InsertSubgraph` 1 操作で挿入）。
 pub(in crate::edit::editor) fn apply_selection_erase(
     editor: &Editor,
     st: &mut State,
@@ -683,8 +683,8 @@ pub(in crate::edit::editor) fn apply_selection_erase(
 
 /// `Step::ApplySelectionCrop`：選択範囲で切り抜く。
 /// - 単一の無ぼかし整数矩形（`morph == 0`, `feather == 0`, `!invert`）：`image.crop` 1 ノード（不透明形式を維持）。
-/// - それ以外：等倍（段 0）で正確な外接矩形 `bounds` を確定し、反転 `mask.refine` → `mask.erase` → `image.crop` を
-///   `InsertSubgraph` 1 手で挿入する（空なら拒否）。
+/// - それ以外：等倍（レベル 0）で正確な外接矩形 `bounds` を確定し、反転 `mask.refine` → `mask.erase` → `image.crop` を
+///   `InsertSubgraph` 1 操作で挿入する（空なら拒否）。
 pub(in crate::edit::editor) fn apply_selection_crop(
     editor: &Editor,
     st: &mut State,
@@ -729,7 +729,7 @@ pub(in crate::edit::editor) fn apply_selection_crop(
         return Ok(committed.created.into_iter().collect());
     }
 
-    // 一般経路：段 0（等倍）で正確な外接矩形を算出してから反転 mask.erase + image.crop を 1 手挿入
+    // 一般経路：レベル 0（等倍）で正確な外接矩形を算出してから反転 mask.erase + image.crop を 1 操作挿入
     let eval = evaluate_selection_expr(editor, st, &expr, full, 0, mon)?;
     let Some(bounds) = eval.bounds else {
         return Err(EditorError::Invalid {
@@ -786,7 +786,7 @@ pub(in crate::edit::editor) fn apply_selection_crop(
     Ok(created)
 }
 
-// ===== 確定済みマスクへの筆加筆（段 6：`［筆で直す］`）＆マスク取り外し（段 6：`［マスクを外す］`） =====
+// ===== 確定済みマスクへのブラシ加筆（段 6：`［ブラシで直す］`）＆マスク取り外し（段 6：`［マスクを外す］`） =====
 
 /// グラフ内でノード `id` を参照している箇所（ノード入力＋出力）の総数を数える。
 pub(super) fn consumer_count(snap: &Snapshot, id: NodeId) -> usize {
@@ -799,7 +799,7 @@ pub(super) fn consumer_count(snap: &Snapshot, id: NodeId) -> usize {
     node_refs + out_refs
 }
 
-/// `Step::PaintNodeMask`：確定済みマスク付き操作（`layer.blend` / `mask.fill` / `mask.erase`）のマスク枝へ筆ストロークを 1 手で加筆する。
+/// `Step::PaintNodeMask`：確定済みマスク付き操作（`layer.blend` / `mask.fill` / `mask.erase`）のマスクブランチへブラシストロークを 1 操作で加筆する。
 pub(in crate::edit::editor) fn paint_node_mask(
     editor: &Editor,
     st: &mut State,
@@ -811,7 +811,7 @@ pub(in crate::edit::editor) fn paint_node_mask(
         .iter()
         .map(serde_json::to_value)
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| EditorError::Failed(format!("マスク筆の引数を直列化できません: {e}")))?;
+        .map_err(|e| EditorError::Failed(format!("マスクブラシの引数を直列化できません: {e}")))?;
 
     let head = st.session.head().clone();
     let head_shapes = st.shapes_for(&head);
@@ -829,8 +829,8 @@ pub(in crate::edit::editor) fn paint_node_mask(
         &g,
         st.output,
         node,
-        "この文書のマスクを筆で編集できません",
-        "後ろに大きさや向きを変える操作があるため、この操作のマスクはキャンバス上で筆編集できません",
+        "この文書のマスクをブラシで編集できません",
+        "後ろに大きさや向きを変える操作があるため、この操作のマスクはキャンバス上でブラシ編集できません",
     )?;
     let by_id: BTreeMap<NodeId, &Node> = g.nodes.iter().map(|n| (n.id, n)).collect();
     let target = by_id
@@ -842,7 +842,7 @@ pub(in crate::edit::editor) fn paint_node_mask(
         })?;
     if target.meta.as_ref().is_some_and(|m| m.locked) {
         return Err(EditorError::Invalid {
-            message: "ロックされたレイヤーのマスクは筆で編集できません".into(),
+            message: "ロックされたレイヤーのマスクはブラシで編集できません".into(),
             issues: Vec::new(),
         });
     }
@@ -861,7 +861,7 @@ pub(in crate::edit::editor) fn paint_node_mask(
                 let rp: RefineParams =
                     serde_json::from_value(mask_node.params.clone()).unwrap_or_default();
                 if !mask_node.enabled || !rp.invert {
-                    // 非反転の mask.refine の手前へ挿入または既存 mask.paint へ追記（羽根ぼかし・膨張収縮が筆跡にも効く）
+                    // 非反転の mask.refine の手前へ挿入または既存 mask.paint へ追記（羽根ぼかし・膨張収縮がストロークにも効く）
                     let pre_port = *mask_node.inputs.first().ok_or_else(|| {
                         EditorError::Failed("mask.refine の入力 0 がありません".into())
                     })?;
@@ -894,7 +894,7 @@ pub(in crate::edit::editor) fn paint_node_mask(
                         }
                     }
                 } else {
-                    // 反転済み mask.refine の手前に描くと足す／引くが画面と逆になるため、後ろに mask.paint → 新 mask.refine(恒等) を積む
+                    // 反転済み mask.refine の手前に描くと足す／引くが画面と逆になるため、後ろに mask.paint → 新 mask.refine(恒等) を投入する
                     Edit::InsertSubgraph {
                         nodes: vec![
                             SubgraphNode {
@@ -968,11 +968,11 @@ pub(in crate::edit::editor) fn paint_node_mask(
     let committed = editor
         .runtime
         .preview(|e| commit_doc_checked(e, st, edit, CommitMode::Step))
-        .map_err(|e| EditorError::from_engine("マスクへ筆を加筆できません", e))?;
+        .map_err(|e| EditorError::from_engine("マスクへブラシを加筆できません", e))?;
     Ok(committed.created.into_iter().collect())
 }
 
-/// `Step::RemoveNodeMask`：`layer.blend(prev, op(prev), mask_branch)` のマスクと合成ノードを外し、`op(prev)` を背骨へ 1 Undo 手で昇格する。
+/// `Step::RemoveNodeMask`：`layer.blend(prev, op(prev), mask_branch)` のマスクと合成ノードを外し、`op(prev)` をメインチェーンへ 1 Undo 単位で昇格する。
 pub(in crate::edit::editor) fn remove_node_mask(
     editor: &Editor,
     st: &mut State,
@@ -1045,6 +1045,6 @@ pub(in crate::edit::editor) fn remove_node_mask(
             )
         })
         .map_err(|e| EditorError::from_engine("マスクを外せません", e))?;
-    // 背骨へ昇格した `op_id` を選択維持できるよう返す
+    // メインチェーンへ昇格した `op_id` を選択維持できるよう返す
     Ok(vec![op_id])
 }

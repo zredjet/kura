@@ -1,23 +1,23 @@
-//! PNG（Pinned）。読み取りは自作の読み口 `png_read`（M16 段 6。png クレート 0.18.1 が読めた PNG は同じ値で読む。ADR-223）、
-//! 書き出しは自作の書き手 `png_write`（M16 段 7。ADR-224）。
+//! PNG（Pinned）。読み取りは自作のリーダー `png_read`（M16 段 6。png クレート 0.18.1 が読めた PNG は同じ値で読む。ADR-223）、
+//! 書き出しは自作のライター `png_write`（M16 段 7。ADR-224）。
 //!
-//! 読み取り（`png-rs-dec/2`。`png-rs-dec/1` は旧版として残す）：
+//! 読み取り（`png-rs-dec/2`。`png-rs-dec/1` は旧バージョンとして残す）：
 //! - 8/16 ビット、グレー・グレー＋アルファ・RGB・RGBA・パレット（1/2/4/8 ビット）。
 //!   1/2/4 ビットのグレーは 8 ビットへ伸ばし（255/(2^n−1) 倍）、パレットは番号のまま Indexed8 にする。
 //!   グレー・RGB の tRNS（透明にする 1 色）は、アルファ付きの形式にして、その色の画素のアルファを 0 にする。
 //!   ICC・解像度（pHYs）・テキスト（tEXt と圧縮していない iTXt）を運ぶ。圧縮したテキストは展開爆弾を避けて読まない。
-//! - eXIf（IDAT より前にあるものだけ。後ろのものは形を決める前に読めないので無視する）を運び、向きを画素に当てる。
+//! - eXIf（IDAT より前にあるものだけ。後ろのものは形を決める前に読めないので無視する）を運び、向きを画素に適用する。
 //! - APNG：acTL と fcTL があれば、フレームが 1 つでもフレームの列にする（書いた APNG を読み直して同じ形に戻るように）。
 //!   acTL だけで fcTL がなければ 1 枚の画像。acTL のフレームの数と fcTL の数が違えば壊れたファイル。フレームは IHDR の大きさのキャンバスに fcTL の blend（SOURCE・OVER）で重ね、
 //!   描いた直後のキャンバスを 1 フレームにする（どれもキャンバスいっぱい）。そのあと dispose（NONE・BACKGROUND・PREVIOUS。
-//!   最初のフレームの PREVIOUS は BACKGROUND）を当てる。キャンバスの初めと BACKGROUND は透明な黒（アルファのない形式では黒）。
+//!   最初のフレームの PREVIOUS は BACKGROUND）を適用する。キャンバスの初めと BACKGROUND は透明な黒（アルファのない形式では黒）。
 //!   OVER は `imaging::composite::over` の式。表示時間は delay_num / delay_den 秒（den が 0 なら 100）を ms に四捨五入、
 //!   繰り返しは num_plays（0 は無限）。
 //!   パレットの画像は、番号のまま重ねられるとき（OVER で半透明の色を重ねない・消すときに透明な色がある）だけ Indexed8、
-//!   ほかは Rgba8 にする。この判断と形は、チャンクの並び（`scan`）を先に読んで決める（形と中身を必ず一致させる）。
+//!   ほかは Rgba8 にする。この判断と形は、チャンクの並び（`scan`）を先に読んで決める（形と内容を必ず一致させる）。
 //! - `png-rs-dec/1`：eXIf を読まず、APNG は既定の画像だけを読む。
 //!
-//! 書き出し（`png-kura-enc/1`。前の `png-rs-enc/1` は退いた書き手）：値の形式のまま（16 ビットはビッグエンディアンに戻す）。
+//! 書き出し（`png-kura-enc/1`。前の `png-rs-enc/1` は退いたライター）：値の形式のまま（16 ビットはビッグエンディアンに戻す）。
 //! Indexed8 は PLTE と tRNS。EXIF は eXIf に書く。フレームの列（キャンバスいっぱいのもの）は APNG（既定の画像が最初の
 //! フレーム、dispose NONE・blend SOURCE）。時刻（tIME）は書かない。チャンクの並び・フィルタ・圧縮の 3 段は `png_write`。
 
@@ -40,21 +40,21 @@ use crate::op::{ParamKind, ParamSchema, Unit, spec};
 use crate::shape::{Dim, Fullness, Shape};
 use crate::value::{Frames, Image, ImageMeta, Palette, PixelFormat, Raster, Value};
 
-/// PNG の読み書き（読み取りは今の版）。
+/// PNG の読み書き（読み取りは今のバージョン）。
 pub struct PngCodec;
 
-/// PNG の読み取りの旧版（`png-rs-dec/1`）。作り直しで記録の識別子から選ぶときだけ使う。
+/// PNG の読み取りの旧バージョン（`png-rs-dec/1`）。作り直しで記録の識別子から選ぶときだけ使う。
 pub struct PngDecoderV1;
 
-/// PNG の読み取りの旧版の一覧（`CodecSet` が旧版として登録する）。
+/// PNG の読み取りの旧バージョンの一覧（`CodecSet` が旧バージョンとして登録する）。
 pub fn legacy_decoders() -> Vec<Arc<dyn Decoder>> {
     vec![Arc::new(PngDecoderV1)]
 }
 
-/// 読み取りの約束の版（読む値が変わる変更は上げ、旧版を残す。§9.1）。
+/// 読み取りの規約のバージョン（読む値が変わる変更は上げ、旧バージョンを残す。§9.1）。
 const DEC_ID: &str = "png-rs-dec/2";
 const DEC_ID_V1: &str = "png-rs-dec/1";
-/// 書き出しの約束の版（書くバイト列が変わる変更は上げる。§9.1）。
+/// 書き出しの規約のバージョン（書くバイト列が変わる変更は上げる。§9.1）。
 const ENC_ID: &str = png_write::ENC_ID;
 
 fn err(e: impl std::fmt::Display) -> EngineError {
@@ -85,7 +85,7 @@ fn target_format(color: ColorType, depth: u8, has_trns: bool) -> Result<PixelFor
     })
 }
 
-/// 読み手を作る（最初の IDAT の頭まで読む）。上限（png クレートの `Limits.bytes` と同じ数え方）はメタデータの上限を渡す。形だけ
+/// リーダーを作る（最初の IDAT の先頭まで読む）。上限（png クレートの `Limits.bytes` と同じ数え方）はメタデータの上限を渡す。形だけ
 /// 読むときは ICC とテキストを読まない（展開もしない）。
 fn reader<'a>(
     src: &'a mut dyn ReadSeek,
@@ -101,7 +101,7 @@ fn reader<'a>(
     )
 }
 
-/// fcTL の中身。
+/// fcTL の内容。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Fctl {
     w: u32,
@@ -116,7 +116,7 @@ struct Fctl {
     blend: u8,
 }
 
-/// チャンクの並びを先に読んだ結果（画素は読まない）。IHDR・PLTE・tRNS は読み口の読み方（`png_read::read_info`）に任せる。
+/// チャンクの並びを先に読んだ結果（画素は読まない）。IHDR・PLTE・tRNS はリーダーの読み方（`png_read::read_info`）に任せる。
 #[derive(Debug, Default)]
 struct Scan {
     /// acTL（フレームの数・繰り返し）。
@@ -142,7 +142,7 @@ fn skip(src: &mut dyn ReadSeek, n: u64) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// チャンクの並びを前から順に読む。acTL・fcTL・eXIf だけ中身を読み、ほかは読み捨てる（CRC は見ない）。
+/// チャンクの並びを前から順に読む。acTL・fcTL・eXIf だけ内容を読み、ほかは読み捨てる（CRC は見ない）。
 /// 読み終えたら位置は不定（呼ぶ側が巻き戻す）。
 fn scan(src: &mut dyn ReadSeek, limits: &Limits) -> Result<Scan, EngineError> {
     src.rewind()?;
@@ -156,7 +156,7 @@ fn scan(src: &mut dyn ReadSeek, limits: &Limits) -> Result<Scan, EngineError> {
     let mut seen_idat = false;
     loop {
         let mut head = [0u8; 8];
-        // 壊れた末尾（途中で切れたファイル）は読み口の読み取りに任せる
+        // 壊れた末尾（途中で切れたファイル）はリーダーの読み取りに任せる
         if src.read_exact(&mut head).is_err() {
             break;
         }
@@ -230,21 +230,21 @@ fn scan(src: &mut dyn ReadSeek, limits: &Limits) -> Result<Scan, EngineError> {
     Ok(s)
 }
 
-/// 読み方の計画（形と中身の両方がこれに従う）。
+/// 読み方の計画（形と内容の両方がこれに従う）。
 struct Plan {
     w: u32,
     h: u32,
     /// フレームの列にするなら、そのフレーム（アニメの順）。
     frames: Option<Vec<Fctl>>,
     plays: u32,
-    /// 値の画素の形式（向きを当てる前後で同じ）。
+    /// 値の画素の形式（向きを適用する前後で同じ）。
     fmt: PixelFormat,
     /// フレームを重ねるときに、パレットの番号のまま重ねるか（Indexed8 の APNG）。消す色の番号。
     clear_index: u8,
     orientation: u8,
 }
 
-/// 計画を決める。色・深さ・パレット・tRNS は読み口が読んだもの（`read_info` の結果。形だけ読むときも同じ）を使う。
+/// 計画を決める。色・深さ・パレット・tRNS はリーダーが読んだもの（`read_info` の結果。形だけ読むときも同じ）を使う。
 fn plan_of(s: &Scan, info: &Info) -> Result<Plan, EngineError> {
     let (color, depth) = (info.color(), info.bit_depth);
     let trns = info.trns.as_deref();
@@ -327,7 +327,7 @@ fn shape_of(p: &Plan) -> Shape {
     }
 }
 
-/// eXIf に使ったメタデータの予算を引いた上限（ICC・テキストは読み口が、png クレートと同じ数え方でこの残りで抑える）。
+/// eXIf に使ったメタデータの予算を引いた上限（ICC・テキストはリーダーが、png クレートと同じ数え方でこの残りで抑える）。
 fn rest_of(limits: &Limits, s: &Scan) -> Limits {
     let used = s.exif.as_ref().map_or(0, |e| e.len() as u64);
     Limits {
@@ -400,7 +400,7 @@ const ADAM7: [(u32, u32, u32, u32); 7] = [
 ];
 
 /// 今の画像（既定の画像か、いまのフレーム）の行を読み、値の形式の行を上から順に `put` に渡す。
-/// インターレースは、読み口が段ごとの生の行を返す（png クレートと同じ）ので、行が来る順（Adam7 の段の順）から自分で戻す。
+/// インターレースは、リーダーが段ごとの生の行を返す（png クレートと同じ）ので、行が来る順（Adam7 の段の順）から自分で戻す。
 #[allow(clippy::too_many_arguments)]
 fn read_rows<R: Read>(
     r: &mut Reader<R>,
@@ -491,7 +491,7 @@ fn read_rows<R: Read>(
     Ok(())
 }
 
-/// 1 枚の画像を読む。インターレースでなければ行ごとに組む（作業領域は 1 行と 1 タイル行。値の大きさの写しを持たない）。
+/// 1 枚の画像を読む。インターレースでなければ行ごとに組む（作業領域は 1 行と 1 タイル行。値の大きさのコピーを持たない）。
 fn read_still<R: Read>(r: &mut Reader<R>, mon: &dyn Monitor) -> Result<Raster, EngineError> {
     let (w, h, color, depth, interlaced) = {
         let info = r.info();
@@ -574,7 +574,7 @@ fn read_animation<R: Read>(
     let mut out = Vec::new();
     let mut wide = Vec::new();
     for (k, f) in frames.iter().enumerate() {
-        // 既定の画像がアニメの最初のフレームなら、読み手はもうその画素の前にいる。ほかは次のフレームへ進む
+        // 既定の画像がアニメの最初のフレームなら、リーダーはもうその画素の前にいる。ほかは次のフレームへ進む
         // （既定の画像がアニメの外なら、その画素は読み捨てられる）
         if k > 0 || !s.default_is_frame {
             let fc = r.next_frame_info()?;
@@ -607,7 +607,7 @@ fn read_animation<R: Read>(
                 if f.blend == 0 {
                     dst.copy_from_slice(src);
                 } else if indexed {
-                    // 計画で、半透明の色を OVER で重ねないことを確かめてある
+                    // 計画で、半透明の色を OVER で重ねないことを確認してある
                     if alpha_of(src[0]) == 255 {
                         dst.copy_from_slice(src);
                     }
@@ -700,7 +700,7 @@ impl Decoder for PngDecoderV1 {
     }
 }
 
-/// 1 行を値の形式へ写す（ビットの詰め、ビッグエンディアン → リトルエンディアン、tRNS → アルファ）。
+/// 1 行を値の形式へ変換する（ビットの詰め、ビッグエンディアン → リトルエンディアン、tRNS → アルファ）。
 fn unpack_row(
     row: &[u8],
     dst: &mut [u8],
@@ -739,7 +739,7 @@ fn unpack_row(
     let add_alpha = matches!(color, C::Grayscale | C::Rgb) && trns.is_some();
     let dst_px = (channels + usize::from(add_alpha)) * sample_bytes;
     if sample_bytes == 1 && !add_alpha {
-        // 8 ビットでアルファを足さなければ、行をそのまま写す（画素ごとに写すのと同じ値）
+        // 8 ビットでアルファを足さなければ、行をそのままコピーする（画素ごとにコピーするのと同じ値）
         dst[..w * src_px].copy_from_slice(&row[..w * src_px]);
         return Ok(());
     }
@@ -776,7 +776,7 @@ fn unpack_row(
     Ok(())
 }
 
-/// tRNS のサンプルの値。読み口は（png クレートと同じく）16 ビット未満なら下位の 1 バイトだけ、16 ビットなら 2 バイト（ビッグ
+/// tRNS のサンプルの値。リーダーは（png クレートと同じく）16 ビット未満なら下位の 1 バイトだけ、16 ビットなら 2 バイト（ビッグ
 /// エンディアン）で持つ。
 fn trns_sample(t: &[u8], c: usize, sixteen: bool) -> Option<u16> {
     if sixteen {
@@ -803,7 +803,7 @@ fn read_meta(info: &Info) -> ImageMeta {
     for (k, t) in &info.uncompressed_latin1_text {
         meta.text.entry(k.clone()).or_insert_with(|| t.clone());
     }
-    // 圧縮していない iTXt（読み口は圧縮したものを持たない）
+    // 圧縮していない iTXt（リーダーは圧縮したものを持たない）
     for (k, t) in &info.utf8_text {
         meta.text.entry(k.clone()).or_insert_with(|| t.clone());
     }
@@ -846,8 +846,8 @@ impl Encoder for PngCodec {
         caps_of(format)
     }
 
-    /// フレームごとに順に、行の帯ずつ読んで流して書くので、値の大きさによらず幅に比例する分と定まった分だけ
-    /// （`png_write::work_bytes`。M16 段 7 から。前の png クレートは行を詰めた写しと IDAT をまとめて組むので値の 3〜4 倍
+    /// フレームごとに順に、行のバンドずつ読んでストリーミングで書くので、値の大きさによらず幅に比例する量と定まった範囲だけ
+    /// （`png_write::work_bytes`。M16 段 7 から。前の png クレートは行を詰めたコピーと IDAT をまとめて組むので値の 3〜4 倍
     /// だった）。
     fn work_bytes(&self, _format: &str, shape: &Shape, opts: &serde_json::Value) -> u64 {
         let (w, h, fmt) = match *shape {
@@ -1060,7 +1060,7 @@ mod tests {
     }
 
     /// 壊れたファイル・上限を超えるファイルは、落ちずにエラーになる（E25）。壊したあとで CRC を付け直し、
-    /// 読み口の検査の先（自前の行の展開・パレットの番号の確かめ）まで届かせる。panic を受け止めずに直接呼ぶ。
+    /// リーダーの検査の先（自前の行の展開・パレットの番号の確認）まで届かせる。panic を受け止めずに直接呼ぶ。
     #[test]
     fn broken_or_huge_files_are_errors() {
         use crate::testfiles::{FileGen, crc32};
@@ -1088,7 +1088,7 @@ mod tests {
             ),
             Err(EngineError::Limit(_))
         ));
-        // チャンクの中身だけを壊して CRC を付け直す
+        // チャンクの内容だけを壊して CRC を付け直す
         fn mutate(bytes: &[u8], r: &mut rand_chacha::ChaCha8Rng) -> Vec<u8> {
             use rand_chacha::rand_core::Rng;
             let mut out = bytes.to_vec();
@@ -1150,7 +1150,7 @@ mod tests {
         ];
         let mut r = crate::determinism::rng(9);
         let (mut ok, mut failed) = (0, 0);
-        // IHDR の幅・高さが壊れても巨大な画像を読まないよう、上限を絞る（形を上限で確かめる経路も通る）
+        // IHDR の幅・高さが壊れても巨大な画像を読まないよう、上限を絞る（形を上限で確認する経路も通る）
         let tight = Limits {
             max_pixels: 1 << 16,
             max_meta_bytes: 1 << 16,
@@ -1237,7 +1237,7 @@ mod tests {
         }
     }
 
-    /// メタデータの上限：形だけ読むときは ICC を読まず、中身を読むときは上限を超える ICC で断る。
+    /// メタデータの上限：形だけ読むときは ICC を読まず、内容を読むときは上限を超える ICC で拒否する。
     #[test]
     fn metadata_is_bounded() {
         use crate::testfiles::FileGen;
@@ -1309,7 +1309,7 @@ mod tests {
             &Limits::default(),
             &NoMonitor,
         )?;
-        // 形と中身は必ず一致する
+        // 形と内容は必ず一致する
         assert!(shape.admits(&v.shape()), "{shape:?} {:?}", v.shape());
         Ok(v)
     }
@@ -1333,7 +1333,7 @@ mod tests {
         }
     }
 
-    /// APNG の重ね方：SOURCE・OVER と、dispose の NONE・BACKGROUND・PREVIOUS を、画素ごとの素直な計算と照らす。
+    /// APNG の重ね方：SOURCE・OVER と、dispose の NONE・BACKGROUND・PREVIOUS を、画素ごとの素直な計算と照合する。
     #[test]
     fn apng_frames_are_composited_by_the_spec() {
         use crate::testfiles::FileGen;
@@ -1366,7 +1366,7 @@ mod tests {
         // 参照：各フレームの画素を v1（既定の画像だけ）では読めないので、フレームごとの APNG を 1 枚ずつ作って読む
         let sub = |k: usize| -> Vec<u8> {
             let f = &frames[k];
-            // フレーム k と同じ中身を持つ 1 フレームの APNG（既定の画像の外に置き、同じ番号 k で作る）
+            // フレーム k と同じ内容を持つ 1 フレームの APNG（既定の画像の外に置き、同じ番号 k で作る）
             let mut fs: Vec<crate::testfiles::ApngFrame> =
                 (0..=k).map(|_| frame(0, 0, 1, 1, 0, 0)).collect();
             fs[k] = frame(0, 0, f.w, f.h, 0, 0);
@@ -1567,7 +1567,7 @@ mod tests {
         out
     }
 
-    /// インターレースの APNG（部分フレームを含む）は、インターレースでない同じ絵と同じ値になる。
+    /// インターレースの APNG（部分フレームを含む）は、インターレースでない同じ画像と同じ値になる。
     #[test]
     fn interlaced_apng_matches_the_progressive_one() {
         use crate::testfiles::FileGen;
@@ -1597,7 +1597,7 @@ mod tests {
         }
     }
 
-    /// tRNS は png クレートと同じ読み方：短いもの・PLTE より前のもの・IDAT より後ろのものは無視する。形と中身は一致し、旧版と同じ値。
+    /// tRNS は png クレートと同じ読み方：短いもの・PLTE より前のもの・IDAT より後ろのものは無視する。形と内容は一致し、旧バージョンと同じ値。
     #[test]
     fn odd_trns_chunks_follow_the_png_crate() {
         use crate::testfiles::{FileGen, crc32};
@@ -1691,7 +1691,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(&v, Value::Frames(f) if f.frames().len() == 1));
-        // 旧版は既定の画像だけを読む
+        // 旧バージョンは既定の画像だけを読む
         let two = base(true, vec![frame(0, 0, 4, 4, 0, 0), frame(1, 1, 2, 2, 0, 0)]);
         assert!(matches!(
             decode_with(&PngDecoderV1, two.bytes().unwrap()).unwrap(),
@@ -1708,7 +1708,7 @@ mod tests {
         assert!(decode_with(&PngCodec, bytes).is_err());
     }
 
-    /// eXIf の向きを画素に当て、EXIF の向きは 1 にして運ぶ。形も向きを当てた大きさ。旧版は eXIf を読まない。
+    /// eXIf の向きを画素に適用し、EXIF の向きは 1 にして運ぶ。形も向きを適用した大きさ。旧バージョンは eXIf を読まない。
     #[test]
     fn exif_orientation_is_applied() {
         use crate::testfiles::FileGen;

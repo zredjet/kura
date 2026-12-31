@@ -149,7 +149,7 @@ export function itemMenu(entries: readonly number[]): MenuEntry[] {
     out.push('separator');
     out.push(pixelArt);
   }
-  // 一括加工（M14）：レシピを当てる ▸・まとめて 1 つにする ▸
+  // 一括加工（M14）：レシピを適用する ▸・まとめて 1 つにする ▸
   const apply = applyRecipeSubmenu(entries);
   const merge = mergeSubmenu(entries);
   if (apply || merge) {

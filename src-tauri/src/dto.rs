@@ -79,10 +79,10 @@ pub struct IntegrityDto {
     pub orphan_files: u64,
     /// どの表からも参照されない台帳の行の数（M11。docs/data-model.md §4）。
     pub unreferenced_blobs: u64,
-    /// GC の照合が合わずにファイルを残した版の数（M12 の段 3。問題には数えない。設定の「いま確かめる」だけで数え、起動時は
+    /// GC の照合が合わずにファイルを残したバージョンの数（M12 の段 3。問題には数えない。設定の「いま確認する」だけで数え、起動時は
     /// null）。
     pub kept_versions: Option<u64>,
-    /// 7 日とバックアップの条件を満たしたのに、まだ消していない消し待ちの版の数（M12 の段 3。問題には数えない。いま確かめる
+    /// 7 日とバックアップの条件を満たしたのに、まだ消していない削除待ちのバージョンの数（M12 の段 3。問題には数えない。いま確認する
     /// ときだけ数え、起動時は null）。
     pub overdue_versions: Option<u64>,
 }
@@ -113,22 +113,22 @@ pub struct LibraryRestoreDto {
     pub error: Option<crate::error::AppError>,
 }
 
-/// ライブラリの DB を新しい版にする段階（イベント `library://upgrade`）。
+/// ライブラリの DB を新しいバージョンにする段階（イベント `library://upgrade`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum LibraryUpgradePhase {
-    /// 当て始めた（空きの確かめとバックアップの前）。
+    /// 適用し始めた（空きの確認とバックアップの前）。
     Started,
-    /// 当て終えた。
+    /// 適用し終えた。
     Finished,
-    /// 当てられなかった（失敗した 1 つは戻り、それより前に当てたものは残る。理由と今の版は `error`。開く IPC も同じ理由で
+    /// 適用できなかった（失敗した 1 つは戻り、それより前に適用したものは残る。理由と今のバージョンは `error`。開く IPC も同じ理由で
     /// 失敗を返す）。
     Failed,
 }
 
-/// ライブラリの DB を新しい版にする知らせ（イベント `library://upgrade`。M11 の決定 1）。開く IPC（`library_restore`・
+/// ライブラリの DB を新しいバージョンにする通知（イベント `library://upgrade`。M11 の決定 1）。開く IPC（`library_restore`・
 /// `library_open`）が終わる前に、同じライブラリについて `started` のあと `finished` か `failed` が 1 つ来る。フロントは
-/// `started` から 300ms を超えたら「ライブラリを更新しています」を出す。当てるものがない・新しいライブラリでは来ない。
+/// `started` から 300ms を超えたら「ライブラリを更新しています」を出す。適用するものがない・新しいライブラリでは来ない。
 #[derive(Debug, Clone, Serialize, Deserialize, Type, tauri_specta::Event)]
 #[serde(rename_all = "camelCase")]
 #[tauri_specta(event_name = "library://upgrade")]
@@ -136,15 +136,15 @@ pub struct LibraryUpgradeEvent {
     pub phase: LibraryUpgradePhase,
     /// ライブラリのフォルダ。
     pub path: String,
-    /// 当てる前のスキーマの版（user_version）。
+    /// 適用する前のスキーマのバージョン（user_version）。
     pub from_version: u32,
-    /// 当てたあとの版。
+    /// 適用したあとのバージョン。
     pub to_version: u32,
     /// DB の大きさ（バイト。`started` だけ）。
     pub db_bytes: Option<u64>,
     /// 始まりからの時間（ミリ秒。`finished`・`failed` だけ）。
     pub elapsed_ms: Option<f64>,
-    /// 当てられなかった理由（`failed` だけ）。
+    /// 適用できなかった理由（`failed` だけ）。
     pub error: Option<crate::error::AppError>,
 }
 
@@ -328,10 +328,10 @@ pub struct ExportResultDto {
     /// 形式を変えて書いた数（M15 段 3。それより前の結果にはない）。
     #[specta(optional)]
     pub converted: Option<u64>,
-    /// Kura が書いた記録どおりのファイルを置き換えた数（中身が同じで書かなかったものを含む。M15 段 3）。
+    /// Kura が書いた記録どおりのファイルを置き換えた数（内容が同じで書かなかったものを含む。M15 段 3）。
     #[specta(optional)]
     pub replaced: Option<u64>,
-    /// 飛ばした数（ゴミ箱の中のアイテム。M15 段 3）。
+    /// スキップした数（ゴミ箱の中のアイテム。M15 段 3）。
     #[specta(optional)]
     pub skipped: Option<u64>,
     /// 書いた JSON の名前（終わったとき。添えない設定なら null）。
@@ -349,18 +349,18 @@ pub struct LibraryUsageDto {
     pub volume_available_bytes: Option<u64>,
 }
 
-/// 中身から作ったキャッシュの大きさ（設定の「容量」の行。M11 の決定 4 で ADR-122 を広げる）。ファイルを数えるので、
-/// サイドバーの `library_usage` とは別に、設定の画面を開いたときだけ読む。ゴミ箱のアイテムの分も含む。
+/// 内容から作ったキャッシュの大きさ（設定の「容量」の行。M11 の決定 4 で ADR-122 を広げる）。ファイルを数えるので、
+/// サイドバーの `library_usage` とは別に、設定の画面を開いたときだけ読む。ゴミ箱のアイテムも含む。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryCacheUsageDto {
     /// サムネイル（`thumbs/` の JPEG・PNG）と音楽のジャケット（`art/`）のバイト数とファイルの数。
     pub thumbs_bytes: u64,
     pub thumbs_files: u64,
-    /// 音声の波形の段（`peaks/`）。
+    /// 音声の波形のレベル（`peaks/`）。
     pub peaks_bytes: u64,
     pub peaks_files: u64,
-    /// アニメの帯（`anim/`）。
+    /// アニメのストリップ（`anim/`）。
     pub anim_bytes: u64,
     pub anim_files: u64,
 }
@@ -461,7 +461,7 @@ pub struct ImportResultDto {
     pub skipped: u64,
     pub failed: u64,
     pub failures: Vec<ImportFailureDto>,
-    /// 拡張子は対応しているが中身が違うので取り込まなかったもの（Aseprite でない `.ase` など）と理由。
+    /// 拡張子は対応しているが内容が違うので取り込まなかったもの（Aseprite でない `.ase` など）と理由。
     /// M11 より前の結果にはない。
     #[specta(optional)]
     pub rejected: Vec<ImportFailureDto>,
@@ -476,7 +476,7 @@ pub struct ImportFailureDto {
 }
 
 /// ジョブの種類（analyze は M11 の解析。取り込み・サムネイル・保存に譲る。edit は M12 の編集の保存、gc は M12 の段 3 の
-/// 置き換えた版のファイルの片付け、batch は M14 の一括加工）。
+/// 置き換えたバージョンのファイルの片付け、batch は M14 の一括加工）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum JobKindDto {
@@ -490,9 +490,9 @@ pub enum JobKindDto {
     Edit,
     Gc,
     Batch,
-    /// プロジェクトの照らし直し（M15 段 2）。
+    /// プロジェクトの再照合（M15 段 2）。
     Project,
-    /// 退役する読み手の記録をアンカーへ移す（M16 段 5）。
+    /// 退役する読み取り側の記録をアンカーへ移す（M16 段 5）。
     Retire,
     /// 知覚ハッシュ計算のバックフィル（M30）。
     Phash,
@@ -676,7 +676,7 @@ pub struct ItemSummaryDto {
     pub source_site: Option<String>,
     pub imported_at: i64,
     pub captured_at: Option<i64>,
-    /// `pending` / `ready` / `stale` / `failed`。`ready` と `stale`（作り直すまで今の絵を出す）のときサムネイルがある。
+    /// `pending` / `ready` / `stale` / `failed`。`ready` と `stale`（作り直すまで今の画像を出す）のときサムネイルがある。
     pub thumb_state: String,
     pub proxy_state: String,
     pub last_played_at: Option<i64>,
@@ -692,7 +692,7 @@ pub struct ItemSummaryDto {
     pub pixel_art_setting: Option<bool>,
     /// アニメとして回せるか（コマが 2 つ以上か、格子を設定してある）。
     pub animated: bool,
-    /// コマの数（格子があれば帯で使う数）。タイルの「8 コマ」。
+    /// コマの数（格子があればバンドで使う数）。タイルの「8 コマ」。
     pub frame_count: Option<u32>,
     /// ループ点がある音声か。
     pub has_loop: bool,
@@ -852,7 +852,7 @@ pub struct FolderNodeDto {
     pub name: String,
     pub color: Option<String>,
     pub pos: f64,
-    /// 件数（子孫フォルダの分を含む。`folders_tree(withCounts)` のときだけ）。
+    /// 件数（子孫フォルダを含む。`folders_tree(withCounts)` のときだけ）。
     pub count: Option<i64>,
     /// このフォルダを参照する folder ユニット。
     pub unit_id: Option<i64>,
@@ -1187,7 +1187,7 @@ pub fn query_symbols() -> Vec<QuerySymbolDto> {
 }
 
 /// 解析の失敗の理由（bindings の定数 `ANALYSIS_ERROR_CODES`。`AssetFactsDto.errorCode` の値。
-/// `kura_core::analysis::store::error_code::ALL` の順）。フロントは理由ごとの文言（`ja.asset.failureReasons`）と照らす。
+/// `kura_core::analysis::store::error_code::ALL` の順）。フロントは理由ごとの文言（`ja.asset.failureReasons`）と照合する。
 pub fn analysis_error_codes() -> Vec<String> {
     kura_core::analysis::store::error_code::ALL
         .iter()
@@ -1739,7 +1739,7 @@ mod tests {
         assert_eq!(json["resultJson"], serde_json::Value::Null);
     }
 
-    /// 更新の知らせは、段階・版・時間・理由（失敗のとき AppError の形）を camelCase で送る。
+    /// 更新の通知は、段階・バージョン・時間・理由（失敗のとき AppError の形）を camelCase で送る。
     #[test]
     fn upgrade_events_serialize_for_the_front() {
         let path = std::path::PathBuf::from("/L.kuralib");
@@ -1872,7 +1872,7 @@ mod tests {
 
 // ===== 再生（M5） =====
 
-/// 入れ物（`kura_core::playback::Container`）。
+/// コンテナ（`kura_core::playback::Container`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum ContainerDto {
@@ -2342,7 +2342,7 @@ pub struct EntryRowDto {
     pub image_duration_ms: Option<i64>,
 }
 
-/// プレイリストの中身。
+/// プレイリストの内容。
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaylistContentsDto {
@@ -2692,7 +2692,7 @@ pub struct PreviousDownloadDto {
     pub title: Option<String>,
     /// 取得した日時（Unix ミリ秒）。
     pub at: i64,
-    /// そのときライブラリに入れたアイテムの数（取得済みとして飛ばしただけなら 0）。
+    /// そのときライブラリに入れたアイテムの数（取得済みとしてスキップしただけなら 0）。
     pub items: u64,
     /// そのうち今もライブラリにある数（ゴミ箱を除く）。
     pub in_library: u64,

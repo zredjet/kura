@@ -1,7 +1,7 @@
 /*
- * vorbis-tables の生成の道具：aoTuV（aotuv_lancer_vorbis_sys 0.1.6 の vorbis_vendor）の表を JSON に書き出す。
+ * vorbis-tables の生成のツール：aoTuV（aotuv_lancer_vorbis_sys 0.1.6 の vorbis_vendor）の表を JSON に書き出す。
  *
- * gen.py が作る 3 つの .inc を読み、手を入れていない C のヘッダ（modes/*.h・books/*.h・masking.h）と window.c を
+ * gen.py が作る 3 つの .inc を読み、変更を加えていない C のヘッダ（modes/*.h・books/*.h・masking.h）と window.c を
  * そのまま #include して組む。値はコンパイラが初期化子から作ったビットのまま書く（浮動小数はビット列の 16 進）。
  *
  * - vorbisenc_head.inc：vorbisenc.c の先頭から setup_list の定義の終わりまで（型・_mode_template・_map_nominal・
@@ -13,7 +13,7 @@
  * codebook を名前つきで書く。codebook は libvorbis の vorbis_staticbook_pack（codebook.c）で詰めたバイト列と
  * ビット数も書く（books.bin の正）。
  *
- * これは生成の道具で、kura のビルドには入らない（生成物をコミットする）。
+ * これは生成のツールで、kura のビルドには入らない（生成物をコミットする）。
  */
 #include <stdio.h>
 #include <stdlib.h>

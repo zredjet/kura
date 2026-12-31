@@ -56,7 +56,7 @@ function clampCoord(v: number): number {
  *
  * - `penCreateDraft !== null` の間は描画中サブパスの曲線・アンカー・接線ハンドルおよび閉路ターゲットを表示する。
  * - 既存の非ロック・`!hasDownstreamTransform` な `path` 図形レイヤー選択時は、全サブパスの曲線・アンカー・
- *   左右接線ハンドルを表示し、ドラッグ中は `updateShapeLayer(preview)` → 離して 1 手 `step`、
+ *   左右接線ハンドルを表示し、ドラッグ中は `updateShapeLayer(preview)` → 離して 1 操作 `step`、
  *   通常は反対側接線と滑らか連動・**`⌥` ドラッグで片側独立折れ角（cusp）**、`Escape` / `pointercancel` / `blur` でロールバックする。
  */
 export function VectorPenOverlay() {

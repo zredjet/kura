@@ -2,7 +2,7 @@
 //! チャンネルごとに分ける。区切りがどこで切れても同じ結果になる（純粋な状態機械。プロセスを知らない）。
 //!
 //! - ffmpeg はパイプに書くので、RIFF と data の長さは 0xFFFFFFFF（長さを書き戻せない）。data の長さは読まず、終わりまで
-//!   読む。fmt は IEEE float の 32 ビット（タグ 3）か、EXTENSIBLE（0xFFFE）で中身が IEEE float のものだけ。
+//!   読む。fmt は IEEE float の 32 ビット（タグ 3）か、EXTENSIBLE（0xFFFE）で内容が IEEE float のものだけ。
 //! - チャンネルの並びは WAV の並び（kura の planes の並びと同じ）のまま。EXTENSIBLE のマスクは記録だけして並べ替えない
 //!   （固定の段の WAV のデコーダと同じ）。
 //! - 上限：チャンネルの数・レートはヘッダを読んだときに、長さは `min(max_audio_frames, max_value_bytes / (4 · ch))`
@@ -11,7 +11,7 @@
 /// data より前のヘッダの長さの上限（fmt・LIST など。ffmpeg の出力は 100 バイトに満たない）。
 pub const MAX_HEADER: usize = 64 * 1024;
 
-/// EXTENSIBLE の中身の GUID のうち、先頭の 2 バイト（形式のタグ）より後ろ（KSDATAFORMAT_SUBTYPE_* の共通の部分）。
+/// EXTENSIBLE の内容の GUID のうち、先頭の 2 バイト（形式のタグ）より後ろ（KSDATAFORMAT_SUBTYPE_* の共通の部分）。
 const GUID_TAIL: [u8; 14] = [
     0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71,
 ];
@@ -25,7 +25,7 @@ pub struct WavFormat {
     pub mask: Option<u32>,
 }
 
-/// 流す回の受け手（ヘッダの形とチャンネルごとの標本。`Err` は受け手の誤りの文言）。
+/// 流す回の受け手（ヘッダの形とチャンネルごとのサンプル。`Err` は受け手のエラーの文言）。
 pub type ForwardSink<'a> = &'a mut dyn FnMut(WavFormat, &[&[f32]]) -> Result<(), String>;
 
 /// 読み取りの失敗。
@@ -35,7 +35,7 @@ pub enum WavError {
     Limit(String),
     /// 出力が壊れている・想定と違う。
     Bad(String),
-    /// 流す回の受け手が断った（受け手の誤りの文言）。
+    /// 流す回の受け手が拒否した（受け手のエラーの文言）。
     Sink(String),
 }
 
@@ -65,7 +65,7 @@ pub struct WavDone {
     pub format: WavFormat,
     /// 1 チャンネルあたりのフレームの数。
     pub frames: u64,
-    /// チャンネルごとの標本（数えるだけのときは `None`）。
+    /// チャンネルごとのサンプル（数えるだけのときは `None`）。
     pub planes: Option<Vec<Vec<f32>>>,
 }
 
@@ -82,9 +82,9 @@ struct Data {
 /// ffmpeg の標準出力の WAV を区切りごとに受け取る。
 pub struct WavStream {
     limits: WavLimits,
-    /// 標本を積むか（偽なら数えるだけ）。
+    /// サンプルを追加するか（偽なら数えるだけ）。
     store: bool,
-    /// 積んだ標本を区切りごとに渡して捨てるか（流して読む回。M13 段 2）。
+    /// 投入したサンプルを区切りごとに渡して捨てるか（ストリーミングで読む回。M13 段 2）。
     forward: bool,
     /// 最初に確保するフレームの数の目安（ffprobe の長さ。上限で抑える）。
     hint: u64,
@@ -100,13 +100,13 @@ impl WavStream {
         Self::new(limits, false, 0)
     }
 
-    /// 標本を積む（値を読む回）。`hint` は最初に確保するフレームの数の目安。
+    /// サンプルを追加する（値を読む回）。`hint` は最初に確保するフレームの数の目安。
     pub fn store(limits: WavLimits, hint: u64) -> Self {
         Self::new(limits, true, hint)
     }
 
-    /// 流す（流して読む回。M13 段 2）：区切りごとの標本を [`WavStream::push_forward`] の受け手に渡して捨てる（持つのは
-    /// 区切り 1 つ分）。区切りがどこで切れても、渡す標本を連結したものは積む回と同じ。
+    /// 流す（ストリーミングで読む回。M13 段 2）：区切りごとのサンプルを [`WavStream::push_forward`] の受け手に渡して捨てる（持つのは
+    /// 区切り 1 つ分）。区切りがどこで切れても、渡すサンプルを連結したものは投入する回と同じ。
     pub fn forward(limits: WavLimits) -> Self {
         let mut s = Self::new(limits, true, 0);
         s.forward = true;
@@ -157,7 +157,7 @@ impl WavStream {
         }
     }
 
-    /// 流す回：標準出力の続きを受け取り、揃ったフレームの標本（ヘッダの形とチャンネルごとの列）を `sink` に渡して捨てる。
+    /// 流す回：標準出力の続きを受け取り、揃ったフレームのサンプル（ヘッダの形とチャンネルごとの列）を `sink` に渡して捨てる。
     pub fn push_forward(&mut self, bytes: &[u8], sink: ForwardSink<'_>) -> Result<(), WavError> {
         self.push(bytes)?;
         let Some(format) = self.format() else {
@@ -173,7 +173,7 @@ impl WavStream {
         Ok(())
     }
 
-    /// ヘッダを読んだ：上限を確かめ、積むなら確保する。
+    /// ヘッダを読んだ：上限を確認し、投入するなら確保する。
     fn begin(&mut self, format: WavFormat) -> Result<(), WavError> {
         let l = self.limits;
         if u64::from(format.channels) > l.max_channels {
@@ -276,7 +276,7 @@ impl WavStream {
     }
 }
 
-/// 揃ったフレームの列（`bytes.len()` は `fb` の倍数）を数え、積むならチャンネルに分ける。
+/// 揃ったフレームの列（`bytes.len()` は `fb` の倍数）を数え、投入するならチャンネルに分ける。
 fn accept(
     frames: &mut u64,
     planes: &mut [Vec<f32>],
@@ -296,7 +296,7 @@ fn accept(
         )));
     }
     if store {
-        // 積んでいる長さに足す分（積む回は全体、流す回は区切りの分）
+        // 投入している長さに足す分（投入する回は全体、流す回は区切りの長さ）
         let have = planes.first().map_or(0, Vec::len) as u64;
         let need = usize::try_from(have.saturating_add(n))
             .map_err(|_| WavError::Limit("音声が長すぎます".into()))?;
@@ -331,7 +331,7 @@ fn u32_at(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
 }
 
-/// ヘッダを読む。足りなければ `None`（続きを待つ）、揃えば形と data の中身の始まりの位置。
+/// ヘッダを読む。足りなければ `None`（続きを待つ）、揃えば形と data の内容の始まりの位置。
 fn parse_header(b: &[u8]) -> Result<Option<(WavFormat, usize)>, WavError> {
     let bad = |m: &str| WavError::Bad(m.to_string());
     if b.len() < 12 {
@@ -373,7 +373,7 @@ fn parse_header(b: &[u8]) -> Result<Option<(WavFormat, usize)>, WavError> {
     }
 }
 
-/// fmt を読む：IEEE float の 32 ビット（タグ 3）か、中身が IEEE float の EXTENSIBLE だけ。
+/// fmt を読む：IEEE float の 32 ビット（タグ 3）か、内容が IEEE float の EXTENSIBLE だけ。
 fn parse_fmt(f: &[u8]) -> Result<WavFormat, WavError> {
     let bad = |m: String| WavError::Bad(m);
     let short = || WavError::Bad("WAV の fmt が短すぎます".into());
@@ -391,7 +391,7 @@ fn parse_fmt(f: &[u8]) -> Result<WavFormat, WavError> {
             }
             let sub = u16_at(f, 24).ok_or_else(short)?;
             if sub != 3 || f[26..40] != GUID_TAIL {
-                return Err(bad("WAV の中身が浮動小数ではありません".into()));
+                return Err(bad("WAV の内容が浮動小数ではありません".into()));
             }
             Some(u32_at(f, 20).ok_or_else(short)?)
         }
@@ -403,7 +403,7 @@ fn parse_fmt(f: &[u8]) -> Result<WavFormat, WavError> {
     };
     if bits != 32 {
         return Err(bad(format!(
-            "WAV の標本が 32 ビットではありません（{bits}）"
+            "WAV のサンプルが 32 ビットではありません（{bits}）"
         )));
     }
     if channels == 0 || rate == 0 {
@@ -432,7 +432,7 @@ pub(crate) mod tests {
         max_sample_rate: 768_000,
     };
 
-    /// ffmpeg と同じ形のヘッダ（長さは 0xFFFFFFFF。3 チャンネル以上は EXTENSIBLE）と、インターリーブした標本。
+    /// ffmpeg と同じ形のヘッダ（長さは 0xFFFFFFFF。3 チャンネル以上は EXTENSIBLE）と、インターリーブしたサンプル。
     pub(crate) fn wav_bytes(rate: u32, planes: &[Vec<f32>], extra_chunk: Option<&[u8]>) -> Vec<u8> {
         let ch = planes.len() as u16;
         let ext = ch > 2;
@@ -567,7 +567,7 @@ pub(crate) mod tests {
         // 長すぎるヘッダ（大きな LIST）
         let big = vec![b'x'; MAX_HEADER];
         assert!(bad(&wav_bytes(48_000, &planes(1, 1), Some(&big))));
-        // EXTENSIBLE で中身が整数
+        // EXTENSIBLE で内容が整数
         let mut b = wav_bytes(48_000, &planes(3, 2), None);
         b[44] = 1;
         assert!(bad(&b));

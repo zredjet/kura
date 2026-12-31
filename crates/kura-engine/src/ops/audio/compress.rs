@@ -7,16 +7,16 @@
 //!   （[`frames_of_ms`]）、リンク λ = link/100、mix = mix/100、出力の利得 G = 10^(gainDb/20) は圧縮した側だけに掛ける
 //!   （出力 = mix·(G·g·x) + (1 − mix)·x）。
 //!   - クリーン：前向き。対数の領域の滑らかな attack・release（hold・小さい圧縮量を 0 にする境 `SNAP_DB`）。
-//!   - パンチ：帰還型（1 標本前の利得を検出の信号に掛ける）。先読みは使わない（値を持っていても 0。欄は出さない）。静的な
+//!   - パンチ：帰還型（1 サンプル前の利得を検出の信号に掛ける）。先読みは使わない（値を持っていても 0。欄は出さない）。静的な
 //!     曲線は帰還の式（定常で y = 曲線(x − y)。実効の比 (2R − 1)/R、∞ は 2:1）で、引数の曲線より緩い（ADR-244）。
 //!   - オプト：前向き ＋ 入力に応じた release（深さ [`OPTO_DEPTH_DB`] 以上は release × [`OPTO_FAST`] の時定数、0 に近づくほど
 //!     release の時定数へ、2 つの係数の間を直線で補う）。
-//! - 推論の扱い（凍結）：サイドチェーンのバンドはチャンネルの指定を見ず（すべてとして）1 チャンネルに当てる（ナイキストの
-//!   扱いは `audio.eq` と同じ：ローカット・バンドパスは断り、ハイカット・ノッチは外し、ほかは止めて警告）。M/S は 2 チャンネル
+//! - 推論の扱い（凍結）：サイドチェーンのバンドはチャンネルの指定を見ず（すべてとして）1 チャンネルに割り当てる（ナイキストの
+//!   扱いは `audio.eq` と同じ：ローカット・バンドパスは拒否し、ハイカット・ノッチは外し、ほかは止めて警告）。M/S は 2 チャンネル
 //!   だけで、ほかは無視して警告（`MidSideIgnored`）。
 //! - 何も変えない引数（mix 0、または比 1・range 0 で出力の利得 0 dB）は入力のまま（`Identity`）、比 1・range 0 で利得だけが
-//!   残るなら倍率 mix·G + (1 − mix) の核（`GainKernel`）で、どちらも状態の表を申告しない。
-//! - 状態は内部用の解析 `audio.compress_state` v1 の表（引数は状態に効くものだけ。mix・出力の利得は入れない）。核は表から
+//!   残るなら倍率 mix·G + (1 − mix) のカーネル（`GainKernel`）で、どちらも状態の表を申告しない。
+//! - 状態は内部用の解析 `audio.compress_state` v1 の表（引数は状態に効くものだけ。mix・出力の利得は入れない）。カーネルは表から
 //!   区間を描く（`StatefulKernel`）。有限でない入力は 0 として検出し、その位置は元の値（警告 `NonFiniteSamples`）。
 //! - 表示だけの系列は圧縮量 −y（dB）を検出の信号ごと（独立は各チャンネル、リンク・M/S は組の幅の本数）。
 
@@ -51,7 +51,7 @@ use crate::value::{AUDIO_CHUNK, Value};
 pub const RATIO_MAX: f64 = 100.0;
 /// RMS の窓の時定数（ms。凍結）。
 pub const RMS_MS: f64 = 10.0;
-/// オプトの速い側の release の割合（release × これ。凍結。山の列の圧縮量の軌跡を見て利用者が決めた：release 500 ms・13.5 dB
+/// オプトの速い側の release の割合（release × これ。凍結。ピークの列の圧縮量の軌跡を見て利用者が決めた：release 500 ms・13.5 dB
 /// から半分まで 65 ms・1 dB まで 399 ms。ADR-244）。
 pub const OPTO_FAST: f64 = 0.1;
 /// オプトの release が速い側になる圧縮量（dB。凍結。ADR-244）。
@@ -271,8 +271,8 @@ impl CompressParams {
     }
 }
 
-/// サイドチェーンのバンドを段にする（チャンネルの指定は見ずに 1 チャンネルとして `audio.eq` の推論の扱いを当てる。全バンドの
-/// 段を順に）。戻り値は（段, 警告）。断る周波数は誤り（引数 `sidechain`）。
+/// サイドチェーンのバンドを段にする（チャンネルの指定は見ずに 1 チャンネルとして `audio.eq` の推論の扱いを適用する。全バンドの
+/// 段を順に）。戻り値は（段, 警告）。拒否する周波数はエラー（引数 `sidechain`）。
 pub fn sidechain_sections(bands: &[Band], rate: u32) -> Result<(Vec<Section>, Vec<Issue>), Issues> {
     if bands.is_empty() {
         return Ok((Vec::new(), Vec::new()));
@@ -306,7 +306,7 @@ pub fn sidechain_sections(bands: &[Band], rate: u32) -> Result<(Vec<Section>, Ve
     ))
 }
 
-/// 状態に効く引数から処理の設定を作る（推論で断る引数は誤り）。
+/// 状態に効く引数から処理の設定を作る（推論で拒否する引数はエラー）。
 pub fn design(p: &CompressStateParams, rate: u32) -> Result<Design, Issues> {
     let (sections, _) = sidechain_sections(&p.sidechain, rate)?;
     let punch = p.style == Style::Punch;
@@ -411,7 +411,7 @@ impl Compress {
         if table.non_finite() {
             cx.warn(Issue::warning(
                 IssueCode::NonFiniteSamples,
-                "NaN・∞ の標本を 0 として検出し、その位置は元の値のまま出しました",
+                "NaN・∞ のサンプルを 0 として検出し、その位置は元の値のまま出しました",
             ));
         }
         let m = machine(
@@ -672,7 +672,7 @@ pub fn examples() -> Vec<Example<CompressParams>> {
             },
             noise(44_100, 2, 600, 206),
         ),
-        // 衝撃のあとの無音：release の尾が境（1e-4 dB）で 0 に落ちる
+        // 衝撃のあとの無音：release の末尾が境（1e-4 dB）で 0 に落ちる
         ex(
             "release-tail-snaps",
             CompressParams {
@@ -717,7 +717,7 @@ pub fn examples() -> Vec<Example<CompressParams>> {
             },
             noise(22_050, 1, 6_000, 211),
         ),
-        // 比 1 で出力の利得だけ（利得の核。表を申告しない）
+        // 比 1 で出力の利得だけ（利得のカーネル。表を申告しない）
         ex(
             "gain-only",
             CompressParams {
@@ -762,7 +762,7 @@ mod tests {
             .collect()
     }
 
-    /// 試験の操作 `test.dyn` の引数に写す（素朴な参照で照らすため）。hold が参照の切り捨てと同じフレームになることを確かめる。
+    /// 試験の操作 `test.dyn` の引数にコピーする（素朴な参照で照合するため）。hold が参照の切り捨てと同じフレームになることを確認する。
     fn to_dyn(p: &CompressParams, rate: u32, channels: usize) -> DynParams {
         assert_eq!(
             crate::audio::dynamics::frames_of(p.hold_ms / 1_000.0, rate),
@@ -791,8 +791,8 @@ mod tests {
         StatefulKernel::new(Arc::new(m), STATE_GRID, Arc::new(t), a.clone()).unwrap()
     }
 
-    /// すべての例で、エンジンで描いた値が素朴な参照（`test.dyn` の参照に引数を写したもの。状態の表を使わない）とビット一致し、
-    /// 警告が推論の扱いのとおり。表を使う例は、核の系列も参照と一致し、7 フレームずつ逆順に描いても同じ。
+    /// すべての例で、エンジンで描いた値が素朴な参照（`test.dyn` の参照に引数をコピーしたもの。状態の表を使わない）とビット一致し、
+    /// 警告が推論の扱いのとおり。表を使う例は、カーネルの系列も参照と一致し、7 フレームずつ逆順に描いても同じ。
     #[test]
     fn examples_match_the_reference() {
         let engine = crate::Engine::new().unwrap();
@@ -848,7 +848,7 @@ mod tests {
             let n = a.frames() as u64;
             let series = crate::audio::render_series_span(&k, 0, n, &NoMonitor).unwrap();
             assert_eq!(bits(&series), bits(&want_series), "{} 系列", ex.name);
-            // 7 フレームずつ逆順（覚えの使えない道）に音を描いても同じ。区間ごとに格子の頭から流し直すので、先頭の 210
+            // 7 フレームずつ逆順（キャッシュの使えない経路）に音を描いても同じ。区間ごとに格子の先頭から流し直すので、先頭の 210
             // フレームと、チャンクの境・終わりの前後 21 フレームずつ
             let c = AUDIO_CHUNK as u64;
             let mut ranges = vec![(0, n.min(210))];
@@ -889,7 +889,7 @@ mod tests {
         }
     }
 
-    /// 引数の読み書き：書いていない引数は既定（記述の既定と同じ）、比 ∞ は "inf"、知らない文字列・キーは断る。
+    /// 引数の読み書き：書いていない引数は既定（記述の既定と同じ）、比 ∞ は "inf"、未知の文字列・キーは拒否する。
     #[test]
     fn params_read_and_write() {
         let d: CompressParams =
@@ -1022,10 +1022,10 @@ mod tests {
         0.5 * (lo + hi)
     }
 
-    /// E55 静的な曲線：定常の 1 kHz の正弦（48 kHz。ピーク A dBFS。50 ms で立ち上げて 150 ms 保つ）で、落ち着いた所の圧縮量が曲線と ±0.1 dB。ピークの検出は
-    /// ピークのレベル A、実効値の検出は実効値のレベル A − 3.01 dB と照らす。attack 0.005 ms・release 2,500 ms（山の間の
+    /// E55 静的な曲線：定常の 1 kHz の正弦（48 kHz。ピーク A dBFS。50 ms で立ち上げて 150 ms 保つ）で、落ち着いた位置の圧縮量が曲線と ±0.1 dB。ピークの検出は
+    /// ピークのレベル A、実効値の検出は実効値のレベル A − 3.01 dB と照合する。attack 0.005 ms・release 2,500 ms（ピークの間の
     /// release の戻りを 0.01 dB 以下にする）で、しきい値・比（∞ を含む）・ニー・range・水準を振る。クリーンとオプト（入力に
-    /// 応じた release でも山の間の戻りは 0.05 dB 以下）は引数の曲線と、パンチは帰還の式（y = 曲線(x − y)。ADR-244）と照らす。
+    /// 応じた release でもピークの間の戻りは 0.05 dB 以下）は引数の曲線と、パンチは帰還の式（y = 曲線(x − y)。ADR-244）と照合する。
     #[test]
     fn e55_static_curve_within_a_tenth_of_a_db() {
         const RAMP: usize = 2_400;
@@ -1109,13 +1109,13 @@ mod tests {
             }
         }
         assert_eq!(cases, 8 * 3 * 2 * 3 * 4 * 2 * 2);
-        // 検出の山と谷の間の戻りで 0 にはならない（2026-12-06 の実測で最大 0.034 dB）
+        // 検出のピークと谷の間の戻りで 0 にはならない（2026-12-06 の実測で最大 0.034 dB）
         assert!(worst > 0.0 && worst < 0.05, "{worst}");
         // パンチの比 ∞ は 2:1 の曲線（しきい値より 20 dB 上で 10 dB）
         assert!((feedback_reduction(0.0, -20.0, Ratio::Infinite, 0.0, 60.0) - 10.0).abs() < 1e-9);
     }
 
-    /// M/S の組にはリンクを当てない（ADR-244）：ステレオの M/S はリンクの値によらず同じ値・同じ系列。M/S を無視する 3 チャンネル
+    /// M/S の組にはリンクを適用しない（ADR-244）：ステレオの M/S はリンクの値によらず同じ値・同じ系列。M/S を無視する 3 チャンネル
     /// ではリンクが効く。
     #[test]
     fn mid_side_ignores_the_link() {

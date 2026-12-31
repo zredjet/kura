@@ -22,7 +22,7 @@ use crate::edit::editor::audio::handles::HandleMode;
 use crate::edit::editor::selection;
 use crate::edit::editor::{Editor, EditorError, State, StreamKind};
 
-/// `Step::ApplyPerspective`：背骨末尾（または指定 `image.perspective` ノード）への遠近の補正（`image.perspective` v1）。
+/// `Step::ApplyPerspective`：メインチェーン末尾（または指定 `image.perspective` ノード）への遠近の補正（`image.perspective` v1）。
 #[allow(clippy::too_many_arguments)]
 pub(in crate::edit::editor) fn apply_perspective(
     editor: &Editor,
@@ -159,7 +159,7 @@ pub(in crate::edit::editor) fn apply_perspective(
     )
 }
 
-/// `Step::LiquifyStream`：平坦背骨・背景・レイヤー（画素／画像／分離グループ）へのゆがみストリーミング追記・確定。
+/// `Step::LiquifyStream`：平坦メインチェーン・背景・レイヤー（画素／画像／分離グループ）へのゆがみストリーミング追記・確定。
 /// M23 `ActivePaintStream` と同一の隔離・`preview_continue_if`・`created` 補完・オフセット逆写像規則に従う。
 pub(in crate::edit::editor) fn liquify_target(
     editor: &Editor,
@@ -472,11 +472,11 @@ fn liquify_on_layer(
     let (consumer_node, consumer_port) = layer
         .content_consumer
         .or(layer.branch_consumer)
-        .ok_or_else(|| EditorError::Failed("レイヤーの枝接続先がありません".into()))?;
+        .ok_or_else(|| EditorError::Failed("レイヤーのブランチ接続先がありません".into()))?;
     let branch_tail = layer
         .content_tail
         .or(layer.branch_tail)
-        .ok_or_else(|| EditorError::Failed("レイヤーの枝出力がありません".into()))?;
+        .ok_or_else(|| EditorError::Failed("レイヤーのブランチ出力がありません".into()))?;
 
     let edit = if let Some(lq_id) = layer.liquify_node
         && (is_cont

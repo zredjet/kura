@@ -634,7 +634,7 @@ fn smart_units_resolve_quoted_tag_names() {
     assert_eq!(targets(&conn, pl), vec![EntryTarget::Unit(unit)]);
 }
 
-/// 手動のプレイリストの中身の集計：フォント・3D を音楽に数えず、長さにも足さない。一覧と件数には出す
+/// 手動のプレイリストの内容の集計：フォント・3D を音楽に数えず、長さにも足さない。一覧と件数には出す
 /// （入れられるが再生しないだけ。M11 の決定 11）。
 #[test]
 fn kind_counts_include_font_and_model() {
@@ -811,9 +811,9 @@ fn playing_from_a_row_whose_item_never_reaches_the_queue_starts_at_its_entry() {
     assert_eq!(from(smart, f), b);
 }
 
-/// M11 の確かめ R4（決定 19）：ファイル単位の一覧ではユニットのメンバーが 1 行ずつ並ぶので、途中のフォント・3D の行から
+/// M11 の確認 R4（決定 19）：ファイル単位の一覧ではユニットのメンバーが 1 行ずつ並ぶので、途中のフォント・3D の行から
 /// 「ここから再生」すると、押した行より後ろで最初に再生できるメンバーから始める（ユニットの中になければ後ろのエントリへ）。
-/// ユニット単位の一覧にも ▸ で開いた中身のメンバーが 1 行ずつ並ぶので、先頭でないメンバーの行は同じく後ろから（2 回目の
+/// ユニット単位の一覧にも ▸ で開いた内容のメンバーが 1 行ずつ並ぶので、先頭でないメンバーの行は同じく後ろから（2 回目の
 /// 確認 P1）。行のエントリを渡さない依頼（`from_entry` なし）は、アイテムを含む最初のエントリの行とみなす。
 #[test]
 fn playing_from_a_font_row_in_the_middle_of_a_unit_starts_after_it_by_file() {
@@ -882,8 +882,8 @@ fn playing_from_a_font_row_in_the_middle_of_a_unit_starts_after_it_by_file() {
         );
         assert_eq!(from(file, c), c, "再生できる行はその行から");
         let unit = make(Granularity::Unit, shuffle);
-        // ユニット単位でも、先頭でないメンバーは ▸ で開いた中身の行なので、押した行より後ろから（2 回目の確認 P1。
-        // R4 の直しはユニット単位を「そのエントリの最初から」のまま残していた）
+        // ユニット単位でも、先頭でないメンバーは ▸ で開いた内容の行なので、押した行より後ろから（2 回目の確認 P1。
+        // R4 の修正はユニット単位を「そのエントリの最初から」のまま残していた）
         assert_eq!(
             from(unit, f),
             c,
@@ -903,9 +903,9 @@ fn playing_from_a_font_row_in_the_middle_of_a_unit_starts_after_it_by_file() {
 }
 
 /// M11 の 2 回目の確認 P1・P2（決定 19「後ろで最初に再生できる行から」）：一覧の「ここから再生」は押した行のエントリも渡す
-/// （`from_entry`）。ユニット単位で ▸ で開いた中身の途中のフォント・3D の行は、ファイル単位と同じく、そのエントリの中で
+/// （`from_entry`）。ユニット単位で ▸ で開いた内容の途中のフォント・3D の行は、ファイル単位と同じく、そのエントリの中で
 /// 押した行より後ろで最初に再生できるメンバーから（なければ後ろのエントリの最初から。ユニットの先頭に戻らない。P1）。
-/// エントリの行と、開いた中身の先頭のメンバーの行は、今までどおりそのエントリの最初から。同じアイテムが 2 つのエントリに
+/// エントリの行と、開いた内容の先頭のメンバーの行は、今までどおりそのエントリの最初から。同じアイテムが 2 つのエントリに
 /// あっても、押した行のエントリで探す（前のエントリの行として扱わない。再生できるアイテムも、そのエントリのスロットから。P2）。
 #[test]
 fn playing_from_a_row_starts_within_its_entry() {
@@ -959,7 +959,7 @@ fn playing_from_a_row_starts_within_its_entry() {
         (pl, ids)
     };
 
-    // P1：ユニット単位で開いた中身の行。X(a)・Y(b, f, c)・Z(d, g)・V(h, e)
+    // P1：ユニット単位で開いた内容の行。X(a)・Y(b, f, c)・Z(d, g)・V(h, e)
     let ux = set_unit(&conn, "X", &[a]);
     let uy = set_unit(&conn, "Y", &[b, f, c]);
     let uz = set_unit(&conn, "Z", &[d, g]);

@@ -93,14 +93,14 @@ export interface ImageRuntime {
   controller: CanvasController;
   /** 自己点検（VITE_KURA_CHECK）にタイルを渡したか。 */
   checked: boolean;
-  /** 結果 1 つ分の変更（`settle` で当てる）。 */
+  /** 結果 1 つ分の変更（`settle` で適用する）。 */
   patch: Partial<ImageEditorState>;
-  /** この結果の確定後に表示用ヒストグラムを裏で取り直すか。 */
+  /** この結果の確定後に表示用ヒストグラムをバックグラウンドで取り直すか。 */
   wantHistogram: boolean;
   /** 比較表示中にパン・ズーム・コマ送りが起きて通常表示の再取得が必要か（C3）。 */
   compareDirtyMainView: boolean;
   /**
-   * 選択操作（プレビュー含む）と文書の手（`edit_step` / `edit_view`）を厳密に FIFO 直列化するチェーン。
+   * 選択操作（プレビュー含む）と文書の編集操作（`edit_step` / `edit_view`）を厳密に FIFO 直列化するチェーン。
    * 待機中（null）なら同期発火して余分なマイクロタスク遅延を入れず、実行中のみ FIFO で連結する（M21 段 5）。
    */
   serialTail: Promise<void> | null;
@@ -216,7 +216,7 @@ export interface ImageRuntime {
   blendMergePending: boolean;
   /** 次の初回 `applyView` で `rightTab` を文書構造に合わせて自動決定済みか。 */
   rightTabInitialized: boolean;
-  /** 次に作成されたレイヤーで案 L4 フローティング編集面を自動オープンする指定（調整・文字・マスク追加直後）。 */
+  /** 次に作成されたレイヤーで案 L4 フローティング編集パネルを自動オープンする指定（調整・文字・マスク追加直後）。 */
   openFloatingOnCreated: FloatingEditorTab | null;
   /** 未送信の最新 `UpdateTextLayer(preview)` 単一スロット（インライン文字編集・L4 文字スライダー用。M25 段 5）。 */
   pendingTextPreview: { step: EditStepDto; gen: number } | null;
@@ -286,7 +286,7 @@ export function dropPendingPreview(img: ImageRuntime): void {
   dropped.resolve(null);
 }
 
-/** 内部直列化キューへ積む（待機プレビューの破棄や世代更新は呼び出し側で制御する）。 */
+/** 内部直列化キューへ投入する（待機プレビューの破棄や世代更新は呼び出し側で制御する）。 */
 export function enqueueSerialRaw<R>(img: ImageRuntime, fn: () => Promise<R>): Promise<R> {
   const prev = img.serialTail;
   const next = prev ? prev.then(fn, fn) : fn();
@@ -326,7 +326,7 @@ export function isDraggingSelectionDraft(draft: SelectionDraft | null): boolean 
 
 let current: ImageRuntime | null = null;
 
-/** スポイトの問い合わせの番号（最後にクリックした画素の応えだけを使う）。 */
+/** スポイトの問い合わせの番号（最後にクリックした画素の応答だけを使う）。 */
 let sampleSeq = 0;
 
 /** 出力ヒストグラムの問い合わせの番号（ノード入力用とは完全に独立。M3）。 */
@@ -338,7 +338,7 @@ let nodeHistSeq = 0;
 /** 比較表示の問い合わせの番号（`RequestQueue` とは完全に独立。C1/C2）。 */
 let compareSeq = 0;
 
-/** 確定済みマスクのキャンバス覆い表示問い合わせ番号（M21 段 6）。 */
+/** 確定済みマスクのキャンバスオーバーレイ表示問い合わせ番号（M21 段 6）。 */
 let nodeMaskSeq = 0;
 
 /** supersede (`null`) 時の短い自動再試行タイマー（最大 3 回）。 */
@@ -375,12 +375,12 @@ export function editorController(): CanvasController | null {
   return current?.controller ?? null;
 }
 
-/** 今のエディタの画像の持ち物（核が閉じた・開き直したあとは null）。 */
+/** 今のエディタの画像の持ち物（カーネルが閉じた・開き直したあとは null）。 */
 export function live(): ImageRuntime | null {
   return current?.ctx.current() ? current : null;
 }
 
-/** 開いていて手を送れる画像の持ち物（セッションがまだなら null）。 */
+/** 開いていて編集操作を送れる画像の持ち物（セッションがまだなら null）。 */
 export function opened(): ImageRuntime | null {
   const img = live();
   return img?.ctx.session() ? img : null;
@@ -390,7 +390,7 @@ export function setInfo(info: ControllerInfo): void {
   useImageStore.setState({
     zoom: info.zoom,
     ready: info.ready,
-    // 仮の絵を置く矩形は、絵が出そろうまでだけ要る
+    // 仮の画像を置く矩形は、画像が出そろうまでだけ要る
     imageRect: info.ready ? null : info.imageRect,
   });
 }
@@ -401,7 +401,7 @@ export function outputSize(): Bounds | null {
   return v ? { w: v.fullWidth, h: v.fullHeight } : null;
 }
 
-// ===== 描画の道具 =====
+// ===== 描画のツール =====
 
 /** 現在の描画ターゲットがパレット画像か。 */
 export function indexedNow(): boolean {

@@ -3,8 +3,8 @@
  *
  * - チャンクは出力のフレームの `CHUNK`（Rust の `AUDIO_CHUNK`）ごとの格子。`/edit/{session}/{rev}/pcm/{a}-{b}`（出力）・
  *   `/edit/{session}/input/pcm/{a}-{b}`（元）をチャンク 1 つずつ取り、`src/lib/asset/wav.ts` の `readPcmWav` で読む。
- * - 手元の表（`PcmChunkCache`）はチャンクの番号 → {rev, 標本}。表示の結果の `changed` に掛かるチャンクを捨て（`all` なら
- *   全部）、掛からないものは古い rev のまま使う（中身は同じ）。64 MiB を超えたら長く使っていないものから捨てる。波形の
+ * - 手元の表（`PcmChunkCache`）はチャンクの番号 → {rev, サンプル}。表示の結果の `changed` に掛かるチャンクを捨て（`all` なら
+ *   全部）、掛からないものは古い rev のまま使う（内容は同じ）。64 MiB を超えたら長く使っていないものから捨てる。波形の
  *   拡大（PCM で描く）と編集中の試聴が同じ表を使う。
  */
 
@@ -16,14 +16,14 @@ export const CHUNK = 65_536;
 /** 手元に持つ PCM の上限（バイト。浮動小数）。 */
 export const PCM_CACHE_BYTES = 64 * 1024 * 1024;
 
-/** チャンク 1 つの標本。 */
+/** チャンク 1 つのサンプル。 */
 export interface PcmChunk {
   /** 取った表示の rev（元なら 0）。 */
   rev: number;
-  /** チャンクの頭のフレーム。 */
+  /** チャンクの先頭のフレーム。 */
   start: number;
   frames: number;
-  /** チャンネルごとの標本（−1〜1）。 */
+  /** チャンネルごとのサンプル（−1〜1）。 */
   planes: Float32Array<ArrayBuffer>[];
 }
 
@@ -58,7 +58,7 @@ export const FAIL_RETRY_MS = 1000;
 export const FAIL_RETRY_MAX_MS = 8000;
 
 /**
- * 取れなかった印（鍵ごと。503 の Busy のような一時的な失敗もあるので、期限が来たら取り直してよい）。期限は 1 秒から
+ * 取れなかったマーク（キーごと。503 の Busy のような一時的な失敗もあるので、期限が来たら取り直してよい）。期限は 1 秒から
  * 続けて失敗するたびに倍にして 8 秒まで。取れたら消す（数え直す）。
  */
 export class FailureMarks {
@@ -80,18 +80,18 @@ export class FailureMarks {
     return m !== undefined && this.now() < m.until;
   }
 
-  /** 次に取り直してよくなるまでの ms（印がなければ null）。 */
+  /** 次に取り直してよくなるまでの ms（マークがなければ null）。 */
   waitOf(key: string): number | null {
     const m = this.marks.get(key);
     return m ? Math.max(0, m.until - this.now()) : null;
   }
 
-  /** 取れた（印を消す）。 */
+  /** 取れた（マークを消す）。 */
   ok(key: string): void {
     this.marks.delete(key);
   }
 
-  /** 頭が `prefix` の印を消す（省けば全部）。 */
+  /** 先頭が `prefix` のマークを消す（省けば全部）。 */
   clear(prefix = ''): void {
     for (const k of [...this.marks.keys()]) if (k.startsWith(prefix)) this.marks.delete(k);
   }
@@ -126,7 +126,7 @@ export class PcmChunkCache {
     return e;
   }
 
-  /** 使った印を付けずに見る（描く前の確かめ）。 */
+  /** 使ったマークを付けずに見る（描く前の確認）。 */
   peek(index: number): PcmChunk | undefined {
     return this.entries.get(index);
   }

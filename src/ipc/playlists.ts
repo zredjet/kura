@@ -77,7 +77,7 @@ export function setGranularity(id: number, granularity: GranularityDto): Promise
   return unwrap(commands.playlistSetGranularity(id, granularity));
 }
 
-/** 中身（エントリの行と、展開したアイテムの列）。 */
+/** 内容（エントリの行と、展開したアイテムの列）。 */
 export function playlistContents(id: number): Promise<PlaylistContentsDto> {
   return unwrap(commands.playlistContents(id));
 }

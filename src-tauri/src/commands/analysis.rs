@@ -7,7 +7,7 @@ use super::blocking;
 use crate::error::AppError;
 use crate::state::AppState;
 
-/// 選んだアイテムを先に解析する（まだ解析していないものがあれば解析のジョブを積む）。解析を待つものがあれば true。
+/// 選んだアイテムを先に解析する（まだ解析していないものがあれば解析のジョブを投入する）。解析を待つものがあれば true。
 #[tauri::command]
 #[specta::specta]
 pub async fn request_analysis(state: State<'_, AppState>, ids: Vec<i64>) -> Result<bool, AppError> {

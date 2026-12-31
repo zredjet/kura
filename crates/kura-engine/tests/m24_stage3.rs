@@ -1254,7 +1254,7 @@ fn e83_5_preview_scaled_arc_sharing_small_brushes_and_param_change() {
         );
     }
 
-    // 2. 小ブラシ size = 1..=7 + skipFirst + 最大合法 carryRem でも段 1..=3 が段 0 へ落ちない
+    // 2. 小ブラシ size = 1..=7 + skipFirst + 最大合法 carryRem でも段 1..=3 がレベル 0 へ落ちない
     for size in 1u16..=7 {
         let step = liquify_dab_step(size, 15);
         let s0 = make_stroke(LiquifyTool::Push, size, 50, 80, 15, &[(40, 40), (60, 40)]);
@@ -1275,7 +1275,7 @@ fn e83_5_preview_scaled_arc_sharing_small_brushes_and_param_change() {
             let lp = eng.plan_level(&plan, level).unwrap();
             assert!(
                 lp.fallback.is_none(),
-                "size={size} level={level} で段 0 フォールバックしてはならない: {:?}",
+                "size={size} level={level} でレベル 0 フォールバックしてはならない: {:?}",
                 lp.fallback
             );
             assert_eq!(lp.plan.level(), level);

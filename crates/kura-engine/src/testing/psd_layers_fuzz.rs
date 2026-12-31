@@ -66,7 +66,7 @@ fn collect_tree_opts(
     while let Some((n, depth)) = stack.pop() {
         if depth > MAX_PSD_GROUP_DEPTH {
             return Err(EngineError::Internal(format!(
-                "inspect_layers が深さ上限 {MAX_PSD_GROUP_DEPTH} を超える木を返しました（depth={depth}）"
+                "inspect_layers が深さ上限 {MAX_PSD_GROUP_DEPTH} を超えるツリーを返しました（depth={depth}）"
             )));
         }
         match n {
@@ -92,7 +92,7 @@ fn collect_tree_opts(
                 let next_depth = depth + 1;
                 if next_depth > MAX_PSD_GROUP_DEPTH {
                     return Err(EngineError::Internal(format!(
-                        "inspect_layers が深さ上限 {MAX_PSD_GROUP_DEPTH} を超える木を返しました（depth={next_depth}）"
+                        "inspect_layers が深さ上限 {MAX_PSD_GROUP_DEPTH} を超えるツリーを返しました（depth={next_depth}）"
                     )));
                 }
                 if g.mask.is_some() && out.len() < 16 {
@@ -113,7 +113,7 @@ fn collect_tree_opts(
 }
 
 /// 生 PSD / PSB バイト列を `inspect_layers`・1 パス `shapes_batch`/`decode_batch`・個別 `shape`/`decode`・
-/// 境界インデックスプローブへ流し、パニック・`Internal`・1 パスとの 1 ビット不一致を検知する。
+/// 境界インデックスプローブへストリーミング、パニック・`Internal`・1 パスとの 1 ビット不一致を検知する。
 fn verify_raw_psd(bytes: &[u8], expect_valid: bool) -> Result<PsdFuzzOutcome, EngineError> {
     let limits = psd_fuzz_limits();
     let codecs = CodecSet::pinned();

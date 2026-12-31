@@ -72,7 +72,7 @@ export function playerController(): PlaybackController {
 let frames: { el: HTMLVideoElement; watch: FrameWatch } | null = null;
 
 /**
- * シアターの `<video>` のコマを見張る（コマ送りのキーの 1 コマの長さ。ADR-230）。`Stage` が `<video>` を置いた・外した
+ * シアターの `<video>` のコマを監視する（コマ送りのキーの 1 コマの長さ。ADR-230）。`Stage` が `<video>` を置いた・外した
  * ときに呼ぶ。シアターは 1 つの `<video>` を使い回すので、ファイルが替わったら集め直す（`watchFrames`）。
  */
 export function watchTheaterFrames(el: HTMLVideoElement | null): void {
@@ -84,7 +84,7 @@ export function watchTheaterFrames(el: HTMLVideoElement | null): void {
 }
 
 /**
- * シアターのシークのキーを当てる先（ADR-230）。位置は要素から読み、先は `applySeekAction` が収めて渡すので、
+ * シアターのシークのキーを適用する先（ADR-230）。位置は要素から読み、先は `applySeekAction` が収めて渡すので、
  * コントローラの余白は付けない。1 コマは動画のときだけ（分からなければ 1/30 秒）、ほかは 0.1 秒の送り。
  */
 export function theaterSeekTarget(): SeekTarget {
@@ -428,7 +428,7 @@ export function updatePlayerPrefs(patch: Partial<PlayerPrefsDto>): void {
 }
 
 /**
- * ウィンドウのフルスクリーンを見張る（シアターのボタン・F・緑のボタン・メニューのどれで変えても）。
+ * ウィンドウのフルスクリーンを監視する（シアターのボタン・F・緑のボタン・メニューのどれで変えても）。
  * 入ったらシアターの右のパネルを閉じ、出たら戻す（ADR-128）。戻り値で止める。
  */
 export function watchFullscreen(): () => void {
@@ -451,7 +451,7 @@ export function watchFullscreen(): () => void {
         unlisten = stop;
       }
     })
-    .catch((error: unknown) => console.warn('ウィンドウの大きさを見張れませんでした', error));
+    .catch((error: unknown) => console.warn('ウィンドウの大きさを監視できませんでした', error));
   return () => {
     stopped = true;
     unlisten?.();

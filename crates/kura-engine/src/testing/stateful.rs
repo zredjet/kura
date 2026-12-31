@@ -1,10 +1,10 @@
 //! 試験用の状態を運ぶ操作（M17 段 1。登録しない。docs/editing.md §18.1）：1 次の IIR `test.iir1` v1 と、その状態の表の
-//! 内部用の解析 `test.iir1_state` v1。状態の表・表から区間を描く核（`audio::state`）と、実行器の流し解き・範囲の描画・
-//! 流れ・保存を、実物の EQ（段 2）の前に確かめるためのもの。
+//! 内部用の解析 `test.iir1_state` v1。状態の表・表から区間を描くカーネル（`audio::state`）と、実行器のストリーミング求解・範囲の描画・
+//! 流れ・保存を、実物の EQ（段 2）の前に確認するためのもの。
 //!
-//! - 組（独立なら各チャンネル、`link` なら全チャンネルが 1 組）ごとに、入力 x を食べるたびに
+//! - 組（独立なら各チャンネル、`link` なら全チャンネルが 1 組）ごとに、入力 x を消費するたびに
 //!   u = x ＋（link なら 0.5 · 組の平均）、v = b0·u + b1·u₋₁ − a1·v₋₁（f64）。
-//! - 出力 i = gain · (wet · v(i + L) + (1 − wet) · x(i))。v(i + L) は入力 i + L を食べたときの v、x(i) は遅らせた入力で、
+//! - 出力 i = gain · (wet · v(i + L) + (1 − wet) · x(i))。v(i + L) は入力 i + L を消費したときの v、x(i) は遅らせた入力で、
 //!   状態には持たず、読み直す過去（`Stateful::history` = L。M18 段 1）から読む（M18 のコンプの先読みの形の下地）。入力の
 //!   終わりの後ろは 0。
 //! - 状態は組の各チャンネルの (u₋₁, v₋₁) で、表の解析の引数は状態に効くもの（b0・b1・a1・lookahead・link・
@@ -44,8 +44,8 @@ use crate::value::{AUDIO_CHUNK, Audio, Value};
 /// 操作の ID。
 pub const OP_ID: &str = "test.iir1";
 
-/// 表を解いた回数（状態に効く引数の正規の JSON ごと。`run` と、流して解き終えた数）。テストが「表を何回解いたか」を
-/// 確かめるのに使う（流し解きの数は、窓が全体を覆うと値に当てて解く道になるので数えにくい）。テストは引数を変えて
+/// 表を解いた回数（状態に効く引数の正規の JSON ごと。`run` と、ストリーミングで解き終えた数）。テストが「表を何回解いたか」を
+/// 確認するのに使う（ストリーミング求解の数は、窓が全体を覆うと値に適用して解く経路になるので数えにくい）。テストは引数を変えて
 /// 互いに混ざらないようにする。
 static SOLVES: std::sync::Mutex<std::collections::BTreeMap<String, u64>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
@@ -321,7 +321,7 @@ impl Stateful for Iir1 {
                 let v = self.p.b0 * u + self.p.b1 * s[0] - self.p.a1 * s[1];
                 s[0] = u;
                 s[1] = v;
-                // 遅らせた入力：食べる位置の L 前（過去の読み。0 より前は 0）
+                // 遅らせた入力：消費する位置の L 前（過去の読み。0 より前は 0）
                 let delayed = f64::from(input.back(c, t, l));
                 if let Some(o) = out.audio.as_mut() {
                     o[c][t] = (self.gain * (self.wet * v + (1.0 - self.wet) * delayed)) as f32;
@@ -400,7 +400,7 @@ impl Analysis for Iir1State {
 pub struct Iir1Op;
 
 impl Iir1Op {
-    /// 核（表を申告して受け取る。何も変えない引数は `Identity`）。
+    /// カーネル（表を申告して受け取る。何も変えない引数は `Identity`）。
     fn kernel(
         p: &Iir1Params,
         input: &Value,
@@ -414,7 +414,7 @@ impl Iir1Op {
         if table.non_finite() {
             cx.warn(Issue::warning(
                 IssueCode::NonFiniteSamples,
-                "NaN・∞ の標本を 0 としてフィルタに通し、その位置は元の値のまま出しました",
+                "NaN・∞ のサンプルを 0 としてフィルタに通し、その位置は元の値のまま出しました",
             ));
         }
         let m = Iir1::new(
@@ -690,8 +690,8 @@ pub fn registries() -> Result<(Registry, AnalysisRegistry), EngineError> {
     Ok((ops, analyses))
 }
 
-/// 素朴な参照（テストの正）：全体を先頭から順に 1 標本ずつ流す。`audio::state` を使わない。有限でない入力は 0 として食べ、
-/// 出力のその位置は元の値。格子の境（kG + L）を食べる前に状態の NaN を揃える（表と同じ）。
+/// 素朴な参照（テストの正）：全体を先頭から順に 1 サンプルずつ流す。`audio::state` を使わない。有限でない入力は 0 として処理し、
+/// 出力のその位置は元の値。格子の境（kG + L）を消費する前に状態の NaN を揃える（表と同じ）。
 pub fn reference(p: &Iir1Params, a: &Audio) -> Result<Vec<Vec<f32>>, EngineError> {
     let channels = a.channels();
     let n = a.frames();
@@ -712,7 +712,7 @@ pub fn reference(p: &Iir1Params, a: &Audio) -> Result<Vec<Vec<f32>>, EngineError
         let mut prev_u = vec![0f64; w];
         let mut prev_v = vec![0f64; w];
         let mut ring = vec![vec![0f64; l.max(1)]; w];
-        // 入力 q を食べる（q ≥ n は 0）。出力 q − L を書く
+        // 入力 q を消費する（q ≥ n は 0）。出力 q − L を書く
         for q in 0..n + l {
             if q >= l && (q - l).is_multiple_of(grid) {
                 for v in prev_u
@@ -799,7 +799,7 @@ mod tests {
             })
     }
 
-    /// すべての例で、操作の値（試験用のエンジンが表を解いて核で描いたもの）が素朴な参照とビット一致。NaN・∞ の例は
+    /// すべての例で、操作の値（試験用のエンジンが表を解いてカーネルで描いたもの）が素朴な参照とビット一致。NaN・∞ の例は
     /// 警告を出す。
     #[test]
     fn examples_match_the_reference() {

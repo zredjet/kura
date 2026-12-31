@@ -66,7 +66,7 @@ pub fn export_psd(
     }
     let _guard = ExportCancelGuard(&editor);
 
-    // 錠を短時間だけ握って追い出し可能キャッシュと空上限分を解放・予算返却し（監査 C1(b)）、
+    // ロックを短時間だけ保持して追い出し可能キャッシュと空上限分を解放・予算返却し（監査 C1(b)）、
     // 確定頭のスナップショット（Arc 共有なので画素コピー 0 B）を取り出して即解放する
     let (graph, output, inputs, shapes) = {
         let mut guard = editor.lock_state();
@@ -125,7 +125,7 @@ pub fn cancel_export_psd(env: &EditorEnv<'_>, session: &str) -> bool {
     }
 }
 
-/// 保存を積む（モジュールの説明）。`format` を渡すと、先に出力の形式を変える手を確定する（取り消せる）。
+/// 保存を投入する（モジュールの説明）。`format` を渡すと、先に出力の形式を変える編集操作を確定する（取り消せる）。
 pub fn save(
     env: &EditorEnv<'_>,
     session: &str,
@@ -145,7 +145,7 @@ pub fn save(
     editor.sync_save(env, st, &mut notices);
     if st.needs_reopen {
         return Err(EditorError::Conflict(
-            "版に戻したので、エディタを開き直してください".into(),
+            "バージョンに戻したので、エディタを開き直してください".into(),
         ));
     }
     if let Some(s) = st.saving {
@@ -154,8 +154,8 @@ pub fn save(
             s.job
         )));
     }
-    // このエディタを開く前に積んだ同じアイテムの保存（閉じて開き直したとき）も、形式を変える手を確定する前に断る（積むときにも
-    // 同じトランザクションで確かめ直す）
+    // このエディタを開く前に投入した同じアイテムの保存（閉じて開き直したとき）も、形式を変える編集操作を確定する前に拒否する（投入するときにも
+    // 同じトランザクションで再確認する）
     if let Some(job) = env.library.db().read(|c| pending_save(c, editor.item_id))? {
         return Err(EditorError::Busy(format!(
             "前の保存（ジョブ {job}）が終わるまで待ってください"
@@ -184,7 +184,7 @@ pub fn save(
         }
     }
     if !revert {
-        // 文書の出力の形式をこの環境で書けるか（MP3 で ffmpeg がない、など）を積む前に確かめる（M13 段 3）。確かめるのは保存の
+        // 文書の出力の形式をこの環境で書けるか（MP3 で ffmpeg がない、など）を投入前に確認する（M13 段 3）。確認するのは保存の
         // ジョブと同じ今の組（開いたあとに外部ツールの場所が変わっても効く。読むための `editor.codecs` とは分ける）
         let codecs = env.engine.codecs();
         let graph = st.session.head().to_graph();
@@ -234,7 +234,7 @@ pub fn save(
         ),
         SaveMode::Revert { to } => (SaveAction::Revert { to }, SaveKind::Revert),
     };
-    // 同じアイテムの保存が DB で待っていれば（このエディタを開く前に積んだものを含む）Busy。
+    // 同じアイテムの保存が DB で待っていれば（このエディタを開く前に投入したものを含む）Busy。
     // 失敗時は今回新規に再登録した一時ブロブを即ロールバックして `unreferenced == 0` を死守する。
     let job = match start_save(
         env.library.db(),
@@ -256,7 +256,7 @@ pub fn save(
     };
     st.saving = Some(Saving { job, rev, kind });
     if !revert {
-        // 保存を積んだあとも編集を続けるので、下書きは `after_job` 付きで置く（保存した文書と同じなら保存のジョブが消す）
+        // 保存を投入したあとも編集を続けるので、下書きは `after_job` 付きで置く（保存した文書と同じなら保存のジョブが消す）
         if !st.ephemeral_fixed_blobs.is_empty() {
             editor.schedule_draft_immediate(st);
         } else {
@@ -272,8 +272,8 @@ pub fn save(
     })
 }
 
-/// 版 `version` の文書（版の行がない・文書のない版は空の文書）。
-/// レシピ `id` を見本のモードの文書にする：元（空の文書）にレシピを継ぎ足し、結び付けのノードをずらした ID に付け替える。
+/// バージョン `version` の文書（バージョンの行がない・文書のないバージョンは空の文書）。
+/// レシピ `id` を見本のモードの文書にする：元（空の文書）にレシピを末尾に連結し、結び付けのノードをずらした ID に付け替える。
 pub(super) fn recipe_sample(
     env: &EditorEnv<'_>,
     runtime: &EngineRuntime,
@@ -352,7 +352,7 @@ pub(super) fn version_graph_fresh(
             let bytes = db.read(|c| store::load_doc_bytes(c, doc_id))?;
             let g = runtime
                 .preview(|e| e.load(&bytes))
-                .map_err(|e| EditorError::from_engine("版の文書を読めません", e))?;
+                .map_err(|e| EditorError::from_engine("バージョンの文書を読めません", e))?;
             Ok((g, false))
         }
         None => Ok((Graph::new_single(), true)),
@@ -383,7 +383,7 @@ fn audio_length(editor: &Editor, st: &State, graph: &Graph) -> Option<AudioLengt
     }
 }
 
-/// 音声の上書き・版に戻すの前（土台の版）と後（確定した頭・戻す先の版）の長さ（[`SaveStarted::lengths`]）。アイテムの概要の
+/// 音声の上書き・バージョンに戻すの前（土台のバージョン）と後（確定したヘッド・戻す先のバージョン）の長さ（[`SaveStarted::lengths`]）。アイテムの概要の
 /// `duration_ms` では比べられない（レート変換・1 ms 未満の切り詰めで同じになる）。素材の欄の `kura.read` の長さは解析の
 /// あとにしか新しくならないので、前の値にも使えない。どちらも文書を今の入力の形で compile して求める（描かない）。
 fn save_lengths(
@@ -395,7 +395,7 @@ fn save_lengths(
     st.audio.as_ref()?;
     let of_version = |version: i64| {
         let graph = version_graph(env, &editor.runtime, editor.item_id, version)
-            .map_err(|err| tracing::warn!(%err, version, "版の長さを求められません"))
+            .map_err(|err| tracing::warn!(%err, version, "バージョンの長さを求められません"))
             .ok()?;
         audio_length(editor, st, &graph)
     };
@@ -410,9 +410,9 @@ fn save_lengths(
     })
 }
 
-/// 文書 `graph` の最初の出力の親背骨が `SpaceMap::Reset` を含むか（描かずに compile のみで判定）。
+/// 文書 `graph` の最初の出力の親メインチェーンが `SpaceMap::Reset` を含むか（描かずに compile のみで判定）。
 /// 過去版に現セッション未読の `Fixed` 素材や `Primary(Mask)` スロットが含まれる場合でも
-/// 親背骨判定用のフォールバック `Shape` を補って `compile` 失敗による黙殺を防ぐ（M24 段 4）。
+/// 親メインチェーン判定用のフォールバック `Shape` を補って `compile` 失敗による黙殺を防ぐ（M24 段 4）。
 pub(super) fn graph_space_reset(editor: &Editor, st: &State, graph: &Graph) -> Option<bool> {
     use kura_engine::shape::Dim;
     use kura_engine::value::PixelFormat;
@@ -492,7 +492,7 @@ pub(super) fn graph_space_reset(editor: &Editor, st: &State, graph: &Graph) -> O
     Some(plan.has_space_reset(out_id))
 }
 
-/// 画像の上書き・版に戻す保存で、出力寸法が変わらない非可逆変形（ワープ・ゆがみ・`keep` 変形等）による
+/// 画像の上書き・バージョンに戻す保存で、出力寸法が変わらない非可逆変形（ワープ・ゆがみ・`keep` 変形等）による
 /// 素材設定（格子・ピボット）への影響通知が必要か（M24 段 4。docs/editing.md §24.5）。
 fn save_space_reset(env: &EditorEnv<'_>, editor: &Editor, st: &State, mode: &SaveMode) -> bool {
     if st.audio.is_some() {
@@ -522,7 +522,7 @@ fn save_space_reset(env: &EditorEnv<'_>, editor: &Editor, st: &State, mode: &Sav
 }
 
 /// アイテムの下書きを捨てる（あったら真）。そのアイテムのエディタが開いていれば、待っている下書きも取り消す。
-/// この下書きだけが参照していた固定素材ブロブがあれば台帳の門の中で解放・実ファイル削除する。
+/// この下書きだけが参照していた固定素材ブロブがあれば台帳のゲートの中で解放・実ファイル削除する。
 pub fn discard_draft(env: &EditorEnv<'_>, item_id: i64) -> Result<bool, EditorError> {
     if let Some(editor) = env.engine.current_editor()
         && editor.item_id == item_id

@@ -3,8 +3,8 @@
 //! - 選択範囲は `EditSession`（文書の `rev`・`dirty`・下書き・保存対象）から完全に分離した画面状態として保持する（ADR-249 (8)）。
 //! - 式木 [`SelectionExpr`] はそのまま `mask.*` ノード群へ 1:1 展開でき、出力 0 の等倍座標系で持つ。
 //!   出力 0 の寸法が変わったとき（または 1 枚画像でなくなったとき）は自動でクリアする。
-//! - 公開済みマスク（[`PublishedSelection`] および段 6 向け確定マスク [`PublishedMask`]）は `Editor::published` の短い錠だけに置き、
-//!   `kura://` 配信（`/edit/{session}/selection/...`・`/edit/{session}/mask/...`）が重い描画の錠を待たないようにする。
+//! - 公開済みマスク（[`PublishedSelection`] および段 6 向け確定マスク [`PublishedMask`]）は `Editor::published` の短いロックだけに置き、
+//!   `kura://` 配信（`/edit/{session}/selection/...`・`/edit/{session}/mask/...`）が重い描画のロックを待たないようにする。
 //! - 選択操作と文書操作は統合 `⌘Z` / `⇧⌘Z` タイムライン（[`state::TimelineEntry`]）で一元管理し、選択の足し引き・適用直後の 1 回復元・
 //!   選択維持中の文書編集取り消しを破綻なく連動させる。
 

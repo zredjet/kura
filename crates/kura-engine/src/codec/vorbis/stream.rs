@@ -1,19 +1,19 @@
-//! Ogg Vorbis /1 を流して書く（M13 段 3。docs/editing.md §9.7）：生産者を後ろ向きに 1 回、前向きに 1 回流して、一度に渡す形
+//! Ogg Vorbis /1 をストリーミングで書く（M13 段 3。docs/editing.md §9.7）：生産者を後ろ向きに 1 回、前向きに 1 回流して、一度に渡す形
 //! （`encoder::encode`。/1 の正）とバイト単位で同じものを書く。
 //!
-//! 1. **後ろ向き**：窓を後ろから流し（`AudioProducer::produce` に窓 1 つの区間）、Vorbis の並びにして `sanitize` した標本を
+//! 1. **後ろ向き**：窓を後ろから流し（`AudioProducer::produce` に窓 1 つの区間）、Vorbis の並びにして `sanitize` したサンプルを
 //!    窓の中も後ろから [`block::PreLpc`] に足す（前の外挿の自己相関。和の順は一度に渡す形の `preextrapolate_aut` と同じ
 //!    なのでビット単位で同じ）。同じ回で生産者のダイジェストが全体を覆うので、シリアル番号（A10）を作れる。
-//! 2. **前向き**：窓を前から流し、`vorbis_analysis_buffer` → 書く → `vorbis_analysis_wrote_streaming`（前の外挿を呼ばない）。
-//!    最初の窓のあとで、後ろ向きの回の自己相関で前の外挿を当てる（入力が 32 標本以下なら当てずに旗だけ）。窓ごとに
-//!    `vorbis_analysis_plan` が None を返すまで計画を積み、`segment_blocks` 個たまったら [`BlockAnalyzer`] で区間を
-//!    パケットにして [`StreamMux`] に渡し、読み終えた pcm と envelope の印を落とす。終わりに `vorbis_analysis_wrote(0)`
-//!    （末尾の外挿は、一度に渡す形と同じく入力の頭からの位置で数える）を呼び、計画を最後まで積む。
-//! 3. **同じになる理由**：pcm の中身は一度に渡す形と同じ（前の外挿は全体の自己相関、末尾の外挿は同じ最後の標本から）。
-//!    envelope の探索は窓の全体がそろった位置だけを計り、状態を運び、読む印はもう変わらない所だけなので、標本が増える
+//! 2. **前向き**：窓を前からストリーミング、`vorbis_analysis_buffer` → 書く → `vorbis_analysis_wrote_streaming`（前の外挿を呼ばない）。
+//!    最初の窓のあとで、後ろ向きの回の自己相関で前の外挿を適用する（入力が 32 サンプル以下なら適用せずにフラグだけ）。窓ごとに
+//!    `vorbis_analysis_plan` が None を返すまで計画を追加し、`segment_blocks` 個たまったら [`BlockAnalyzer`] で区間を
+//!    パケットにして [`StreamMux`] に渡し、読み終えた pcm と envelope のフラグを落とす。終わりに `vorbis_analysis_wrote(0)`
+//!    （末尾の外挿は、一度に渡す形と同じく入力の先頭からの位置で数える）を呼び、計画を最後まで追加する。
+//! 3. **同じになる理由**：pcm の内容は一度に渡す形と同じ（前の外挿は全体の自己相関、末尾の外挿は同じ最後のサンプルから）。
+//!    envelope の探索は窓の全体がそろった位置だけを計測し、状態を運び、読むフラグはもう変わらない部分だけなので、サンプルが増える
 //!    たびに続けても同じ計画になる。None を返す計画はカーソルのほかに状態を変えない。`mapping0` が dsp から読むのは `vi` と
 //!    `backend_state` だけ。区間の大きさは結果に効かない。
-//! 4. **`StreamMux`**：`encoder::page_plan` の決まりを最大 3 パケットの先読みで当てる（A6′・EOS は最後の 3 つで決まる）。
+//! 4. **`StreamMux`**：`encoder::page_plan` の規則を最大 3 パケットの先読みで適用する（A6′・EOS は最後の 3 つで決まる）。
 //!
 //! メモリ：pcm は区間のブロックの幅 ＋ 窓 ＋ 余裕（長い窓 2 つ）× チャンネル × 4、区間の段 1 の結果、先読みの 3 パケット。
 
@@ -38,7 +38,7 @@ use crate::error::EngineError;
 use crate::monitor::Monitor;
 use crate::render::region::Spans;
 
-/// 流して書く間の作業領域の固定の分（区間の段 1 の結果・先読みのパケット・pcm の余裕など。値によらない）。
+/// ストリーミングで書く間の作業領域の固定の分（区間の段 1 の結果・先読みのパケット・pcm の余裕など。値によらない）。
 pub(crate) const STREAM_FIXED: u64 = 32 << 20;
 
 /// 生産者 `src` を流して、品質 `quality` の Ogg Vorbis を `out` に書く（一度に渡す形と同じバイト列）。書いたバイト数を返す。
@@ -52,7 +52,7 @@ pub(crate) fn encode_stream(
 }
 
 /// [`encode_stream`] の区間の大きさ（ブロックの数）を決められる形（`None` は `segment_blocks`。結果は区間の大きさに
-/// よらない：テストが小さな区間で pcm を落とす道を通す）。
+/// よらない：テストが小さな区間で pcm を落とす経路を通す）。
 pub(crate) fn encode_stream_with(
     src: &mut dyn AudioProducer,
     quality: i64,
@@ -100,7 +100,7 @@ pub(crate) fn encode_stream_with(
         ));
     }
 
-    // 生産者を自分でもダイジェストの包みで包む（シリアル番号は入力の値のダイジェストから。呼び手が包んでいなくても取れる）
+    // 生産者を自分でもダイジェストの包みで包む（シリアル番号は入力の値のダイジェストから。呼び出し側が包んでいなくても取れる）
     let mut src = DigestingProducer::new(src)?;
     let windows = stream_windows(frames as u64, None);
 
@@ -124,7 +124,7 @@ pub(crate) fn encode_stream_with(
         .digest()?
         .ok_or_else(|| internal("後ろ向きの回のダイジェスト"))?;
     let serial = serial_from_digest(&digest, quality)?;
-    // 一度に渡す形の `_preextrapolate_helper` は入力の全体（N 標本）で、N > 32 のときだけ当てる
+    // 一度に渡す形の `_preextrapolate_helper` は入力の全体（N サンプル）で、N > 32 のときだけ適用する
     let aut: Option<Vec<f64>> = (frames > PRE_ORDER * 2).then(|| {
         back.lpc
             .iter()
@@ -168,13 +168,13 @@ pub(crate) fn encode_stream_with(
 }
 
 /// 後ろ向きの回の受け手：窓を後ろから受け、チャンネルごとに前の外挿の自己相関に足す。区間 1 つ（窓 1 つ）の中で生産者が
-/// 窓を細かく分けて前から渡したときは、続かない窓を写して取っておき、後ろから足す（ふつうの生産者は区間 1 つに窓 1 つ）。
+/// 窓を細かく分けて前から渡したときは、続かない窓を写像して取っておき、後ろから足す（ふつうの生産者は区間 1 つに窓 1 つ）。
 struct Backward {
     order: &'static [usize],
     lpc: Vec<PreLpc>,
     /// 次に足す窓の終わり（後ろから順に続いて足す）。
     next: u64,
-    /// まだ足せない（後ろが来ていない）窓の写し：(始まり, チャンネルごとの標本)。
+    /// まだ足せない（後ろが来ていない）窓のコピー：(始まり, チャンネルごとのサンプル)。
     pending: Vec<(u64, Vec<Vec<f32>>)>,
 }
 
@@ -250,13 +250,13 @@ impl AudioSink for Backward {
     }
 }
 
-/// 前向きの回の受け手：dsp に書き、計画を積み、区間をパケットにして Ogg に書く。
+/// 前向きの回の受け手：dsp に書き、計画を追加し、区間をパケットにして Ogg に書く。
 struct Forward<'o> {
     vd: VorbisDspState,
     order: &'static [usize],
-    /// 前の外挿の自己相関（入力が 32 標本以下なら None）。
+    /// 前の外挿の自己相関（入力が 32 サンプル以下なら None）。
     aut: Option<Vec<f64>>,
-    /// 最初の窓を書いて前の外挿を当てたか。
+    /// 最初の窓を書いて前の外挿を適用したか。
     started: bool,
     next: u64,
     plans: Vec<block::BlockPlan>,
@@ -268,7 +268,7 @@ struct Forward<'o> {
 }
 
 impl Forward<'_> {
-    /// Ogg の書き手が閉じたページを書き先へ出す。
+    /// Ogg のライターが閉じたページを書き先へ出す。
     fn flush_pages(&mut self) -> Result<(), EngineError> {
         let pages = self.mux.take_pages();
         if !pages.is_empty() {
@@ -278,7 +278,7 @@ impl Forward<'_> {
         Ok(())
     }
 
-    /// 計画を積めるだけ積み、区間がたまったらパケットにする（`all` なら残りも）。
+    /// 計画を追加できるだけ追加、区間がたまったらパケットにする（`all` なら残りも）。
     fn plan(&mut self, all: bool, mon: &dyn Monitor) -> Result<(), EngineError> {
         while let Some(p) = block::vorbis_analysis_plan(&mut self.vd, mon)? {
             self.plans.push(p);
@@ -292,7 +292,7 @@ impl Forward<'_> {
         Ok(())
     }
 
-    /// たまった計画の区間をパケットにして Ogg に渡し、読み終えた pcm と envelope の印を落とす。
+    /// たまった計画の区間をパケットにして Ogg に渡し、読み終えた pcm と envelope のフラグを落とす。
     fn analyze(&mut self, mon: &dyn Monitor) -> Result<(), EngineError> {
         let plans = std::mem::take(&mut self.plans);
         let packets = self.analyzer.segment(&self.vd, &plans, mon)?;
@@ -304,7 +304,7 @@ impl Forward<'_> {
         }
         self.flush_pages()?;
         // 次の計画の PCM は pcm_base（C の位置 0）より後ろから読む。envelope の探索も pcm_base より後ろだけを読む。末尾の
-        // 外挿は入力の終わりの前 blocksizes[1] 標本を読む。余裕を長い窓 2 つ分とって、それより前を落とす
+        // 外挿は入力の終わりの前 blocksizes[1] サンプルを読む。余裕を長い窓 2 つ分とって、それより前を落とす
         let bs1 = usize::try_from(self.vd.vi.codec_setup.blocksizes[1]).unwrap_or(0);
         let cur = self.vd.pcm_base + usize::try_from(self.vd.pcm_current).unwrap_or(0);
         let keep = self
@@ -317,12 +317,12 @@ impl Forward<'_> {
         Ok(())
     }
 
-    /// 入力を渡し終えた：末尾の外挿（`vorbis_analysis_wrote(0)`）、計画を最後まで積んでパケットにし、Ogg を閉じる。
+    /// 入力を渡し終えた：末尾の外挿（`vorbis_analysis_wrote(0)`）、計画を最後まで追加してパケットにし、Ogg を閉じる。
     fn finish(mut self, mon: &dyn Monitor) -> Result<u64, EngineError> {
         if mon.canceled() {
             return Err(EngineError::Canceled);
         }
-        // 入力が空なら、一度に渡す形と同じく wrote(0) が前の外挿の旗を立てる（32 標本以下なので値は変えない）
+        // 入力が空なら、一度に渡す形と同じく wrote(0) が前の外挿のフラグを立てる（32 サンプル以下なので値は変えない）
         block::vorbis_analysis_wrote(&mut self.vd, 0, mon)?;
         self.plan(true, mon)?;
         self.mux.finish()?;
@@ -372,8 +372,8 @@ impl AudioSink for Forward<'_> {
         block::vorbis_analysis_wrote_streaming(&mut self.vd, vals)?;
         self.next += n as u64;
         if !self.started {
-            // 入力の頭の 16 標本がそろったら（ふつうは最初の窓）、前の外挿を全体の自己相関で当てる（一度に渡す形の
-            // _preextrapolate_helper と同じ値。prime は頭の 16 標本だけで決まる）。それまでは計画を積まない（旗が立つまで
+            // 入力の先頭の 16 サンプルがそろったら（ふつうは最初の窓）、前の外挿を全体の自己相関で適用する（一度に渡す形の
+            // _preextrapolate_helper と同じ値。prime は先頭の 16 サンプルだけで決まる）。それまでは計画を追加しない（フラグが立つまで
             // 計画は None）
             match &self.aut {
                 Some(aut) if self.next >= PRE_ORDER as u64 => {
@@ -404,7 +404,7 @@ struct Pending {
     index: usize,
 }
 
-/// `encoder::page_plan`・`mux` の決まりを、最大 3 パケットの先読みで当てる Ogg の書き手（M13 段 3）。窓の旗の照らし合わせと
+/// `encoder::page_plan`・`mux` の規則を、最大 3 パケットの先読みで適用する Ogg のライター（M13 段 3）。窓のフラグの照合し合わせと
 /// 中心 c_k は来た順に、A6′・EOS・最後のグラニュール（N）は最後の 3 つで決める。
 pub(crate) struct StreamMux {
     w: OggWriter,
@@ -422,7 +422,7 @@ pub(crate) struct StreamMux {
 const LOOKAHEAD: usize = 3;
 
 impl StreamMux {
-    /// ヘッダ 3 つを書いて始める（A1・A2・A3）。設定の確かめは `page_plan` と同じ。
+    /// ヘッダ 3 つを書いて始める（A1・A2・A3）。設定の確認は `page_plan` と同じ。
     pub fn new(
         headers: &[OggPacket; 3],
         blockflags: Vec<bool>,
@@ -444,7 +444,7 @@ impl StreamMux {
         let mut w = OggWriter::with_serial(serial);
         // A1：識別ヘッダだけで 1 ページ目（BOS）
         w.packet(&headers[0].packet, 0, false, Flush::After)?;
-        // A2：コメントは 2 ページ目の頭から、setup を同じページに続け、setup で閉じる（A3：音声は新しいページから）
+        // A2：コメントは 2 ページ目の先頭から、setup を同じページに続け、setup で閉じる（A3：音声は新しいページから）
         w.packet(&headers[1].packet, 0, false, Flush::Never)?;
         w.packet(&headers[2].packet, 0, false, Flush::After)?;
         Ok(Self {
@@ -465,18 +465,18 @@ impl StreamMux {
         std::mem::take(&mut self.w.out)
     }
 
-    /// 音声パケットを 1 つ足す（窓の旗を前のパケットと照らし、中心を求める）。先読みが 3 つを超えたら、頭を書く。
+    /// 音声パケットを 1 つ足す（窓のフラグを前のパケットと照合し、中心を求める）。先読みが 3 つを超えたら、先頭を書く。
     pub fn push(&mut self, packet: OggPacket) -> Result<(), EngineError> {
         let window = packet_window(&packet.packet, self.mode_bits, &self.blockflags)
-            .ok_or_else(|| internal("音声パケットの頭"))?;
+            .ok_or_else(|| internal("音声パケットの先頭"))?;
         let size = |w: &PacketWindow| self.blocksizes[usize::from(w.long)];
         if let Some(prev) = &self.prev {
-            // 長いブロックの前後の窓の旗は、実際の隣のブロックの大きさと一致する（最初の前・最後の次は問わない）
+            // 長いブロックの前後の窓のフラグは、実際の隣のブロックの大きさと一致する（最初の前・最後の次は問わない）
             if window.long && window.prev_long != prev.long {
-                return Err(internal("長いブロックの前の窓の旗"));
+                return Err(internal("長いブロックの前の窓のフラグ"));
             }
             if prev.long && prev.next_long != window.long {
-                return Err(internal("長いブロックの次の窓の旗"));
+                return Err(internal("長いブロックの次の窓のフラグ"));
             }
             self.center += size(prev) / 4 + size(&window) / 4;
         }
@@ -505,7 +505,7 @@ impl StreamMux {
         Ok(())
     }
 
-    /// 残りの先読みを、最後のパケットの決まり（A6′・EOS・グラニュール N）で書いて閉じる。
+    /// 残りの先読みを、最後のパケットの規則（A6′・EOS・グラニュール N）で書いて閉じる。
     pub fn finish(&mut self) -> Result<(), EngineError> {
         let count = self.count;
         if count == 0 {

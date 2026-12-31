@@ -25,7 +25,7 @@ vi.mock('../player/playerActions', () => ({
 }));
 vi.mock('./WaveformView', () => ({ WaveformView: () => <div /> }));
 
-/** 偽の音の口（試聴は止めるまで鳴っている）。 */
+/** ダミーの音の関数（試聴は止めるまで鳴っている）。 */
 function fakeRuntime() {
   const state = { playing: false };
   const audition = {
@@ -70,7 +70,7 @@ describe('素材の欄で始めた試聴の持ち主（本物の試聴の状態�
     vi.useRealTimers();
   });
 
-  it('欄が消えたら試聴を止め、15 秒たてば文脈を閉じる', async () => {
+  it('欄が消えたら試聴を止め、15 秒たてばコンテキストを閉じる', async () => {
     const asset = audioAsset();
     const view = render(
       <AssetSection
@@ -91,7 +91,7 @@ describe('素材の欄で始めた試聴の持ち主（本物の試聴の状態�
     expect(fake.pool.closeAll).toHaveBeenCalledTimes(1);
   });
 
-  // 利用者の決定（2026-11-06）：「継ぎ目を聞く → 区間を直す → 保存」の流れで、直した結果をそのまま聞く
+  // 利用者の決定（2026-11-06）：「継ぎ目を聞く → 区間を修正する → 保存」の流れで、修正した結果をそのまま聞く
   describe('試聴のループのシートで保存したとき', () => {
     const settle = () =>
       act(async () => {

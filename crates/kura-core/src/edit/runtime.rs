@@ -1,4 +1,4 @@
-//! 編集のエンジンの実行の場（docs/editing.md §12）：エンジン 1 つ、プレビューと一括の 2 つのスレッドプール、メモリの予算。
+//! 編集のエンジンの実行コンテキスト（docs/editing.md §12）：エンジン 1 つ、プレビューと一括の 2 つのスレッドプール、メモリの予算。
 //!
 //! - エンジンはスレッドプールを作らない（§8.2。並列は `par_blocks` だけで、呼ばれたスレッドのプールで回る）。ここで作った
 //!   プールの `install` の中で描く。`Engine` にはこの閉包（[`EngineRuntime::preview`]・[`EngineRuntime::bulk`]）の中から
@@ -9,10 +9,10 @@
 //!   輪のスレッド）で行う。ワーカーの中で待つと、ほかの描画のワーカーを塞ぐ（試作で 2.3〜3 倍遅い）。閉包はプールの中から
 //!   入れない（debug のビルドで止める）。
 //! - 物理メモリは設定の値で受け取る（kura-mac の `physical_memory`。kura-core は OS を知らない）。
-//! - 確保の口：一括は [`EngineRuntime::admit_bulk`]（見積もって、全体を超えれば Limit、収まれば待つ）、エディタは
-//!   [`EngineRuntime::open_cache`] でキャッシュの分を確保し、描くたびに [`EngineRuntime::admit_preview`]（待たない。足りなければ
-//!   キャッシュを追い出す）。見積もりの並列の数は、描くプールのスレッドの数。エディタを開いている間の取り置き
-//!   （`MemoryBudget::set_reserved`。既定は `budget::default_reserved`）は呼び手（M12 のエディタ）が決める。
+//! - 確保の API：一括は [`EngineRuntime::admit_bulk`]（見積もって、全体を超えれば Limit、収まれば待つ）、エディタは
+//!   [`EngineRuntime::open_cache`] でキャッシュの使用量を確保し、描くたびに [`EngineRuntime::admit_preview`]（待たない。足りなければ
+//!   キャッシュを追い出す）。見積もりの並列の数は、描くプールのスレッドの数。エディタを開いている間の予約枠
+//!   （`MemoryBudget::set_reserved`。既定は `budget::default_reserved`）は呼び出し側（M12 のエディタ）が決める。
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -109,7 +109,7 @@ impl EngineRuntime {
         enter(&self.bulk, &self.engine, f)
     }
 
-    /// メモリの予算（エディタの取り置き・一括の確保に使う）。
+    /// メモリの予算（エディタの予約枠・一括の確保に使う）。
     pub fn budget(&self) -> &Arc<MemoryBudget> {
         &self.budget
     }
@@ -139,7 +139,7 @@ impl EngineRuntime {
             .admit(plan, &spec, &self.budget, Class::Bulk, mon)
     }
 
-    /// 一括の確保に、呼び手の分を足す口（保存のジョブがアンカーを作るとき。docs/editing.md §9.4）：計画を見積もり（並列の数は
+    /// 一括の確保に、呼び出し側の部分を足す API（保存のジョブがアンカーを作るとき。docs/editing.md §9.4）：計画を見積もり（並列の数は
     /// 一括のプールのスレッドの数）、ピークと `extra(&見積もり)` の大きいほうを確保する。それが予算の全体を超えれば何も確保
     /// せずに Limit、収まれば確保できるまで待つ（`mon` の中止で Canceled）。プールの外で呼び、返した確保を描き終える（書き
     /// 終える）まで持つ。アンカーは読んだ直後・描く前に書いて読み直すので、描く段のピークとは重ならない（大きいほうでよい）。
@@ -179,7 +179,7 @@ impl EngineRuntime {
     }
 
     /// エディタを開くとき：キャッシュの上限を `want` にして、その分（とキャッシュが数える入力）を予算から確保する
-    /// （待たない。空いていなければ空いている分まで上限を下げる。入力だけで収まらなければ Limit）。
+    /// （待たない。空いていなければ空き容量まで上限を下げる。入力だけで収まらなければ Limit）。
     pub fn open_cache(
         &self,
         cache: &mut NodeCache,
@@ -188,8 +188,8 @@ impl EngineRuntime {
         CacheLease::open(&self.budget, cache, want)
     }
 
-    /// エディタの確保：キャッシュの当たりを引いて見積もり（並列の数はプレビューのプールのスレッドの数）、`held` を待たずに
-    /// 伸ばす。足りなければキャッシュの固定していないものを追い出して確かめ直し、それでも足りなければ Limit。プールの外で
+    /// エディタの確保：キャッシュのヒットを引いて見積もり（並列の数はプレビューのプールのスレッドの数）、`held` を待たずに
+    /// 伸ばす。足りなければキャッシュの固定していないものを追い出して再確認し、それでも足りなければ Limit。プールの外で
     /// 呼び、[`EngineRuntime::preview`] で描いたあとに `held.settle(cache)` で戻す。
     pub fn admit_preview(
         &self,
@@ -208,7 +208,7 @@ impl EngineRuntime {
     }
 
     /// 前に読んでから [`EngineRuntime::admit_preview`] で通した見積もりのピークの最大を読み、0 に戻す（測るための数：
-    /// エディタの 1 手・裏の仕事が描く前に確保した量。A18・devtools の `mem_smoke`。値・確保には効かない）。
+    /// エディタの 1 操作・バックグラウンド処理が描く前に確保した量。A18・devtools の `mem_smoke`。値・確保には効かない）。
     pub fn take_admitted_peak(&self) -> u64 {
         self.admitted_peak.swap(0, Ordering::Relaxed)
     }
@@ -220,8 +220,8 @@ fn outside_the_pools(why: &str) {
     debug_assert!(rayon::current_thread_index().is_none(), "{why}");
 }
 
-/// プールに入って `f` を回す。音声の源の読み方は手の読み（`ReadMode::Keep`）から始める（ワーカーは待つ間にほかの呼び手の
-/// 仕事を拾うので、拾った前の仕事の読み通しを持ち込まない。読み通しは `f` の中で `read_through` で包む）。
+/// プールに入って `f` を回す。音声のソースの読み方は編集操作の読み（`ReadMode::Keep`）から始める（ワーカーは待つ間にほかの呼び出し側の
+/// 処理を取得するので、取得した前の処理の読み通しを持ち込まない。読み通しは `f` の中で `read_through` で包む）。
 fn enter<R: Send>(pool: &ThreadPool, engine: &Engine, f: impl FnOnce(&Engine) -> R + Send) -> R {
     outside_the_pools("編集のプールには、プールの外から入ります");
     pool.install(|| with_read_mode(ReadMode::Keep, || f(engine)))
@@ -244,7 +244,7 @@ mod tests {
 
     const GIB: u64 = 1 << 30;
 
-    /// 中止の確認を呼んだスレッドの名前を覚える（par_blocks はブロックの前に呼ぶ）。
+    /// 中止の確認を呼んだスレッドの名前を保持する（par_blocks はブロックの前に呼ぶ）。
     #[derive(Default)]
     struct Threads(Mutex<BTreeSet<String>>);
 
@@ -397,7 +397,7 @@ mod tests {
         assert!(a.iter().chain(&b).all(|d| *d == want));
     }
 
-    /// プールの中から入ると debug のビルドで止まる（予算もプールの外で確保する決まり）。
+    /// プールの中から入ると debug のビルドで止まる（予算もプールの外で確保する規則）。
     #[test]
     fn entering_from_inside_a_pool_is_caught() {
         let rt = runtime(1, 1);
@@ -418,8 +418,8 @@ mod tests {
         rt.bulk(|e| e.compile(graph, &shapes)).unwrap()
     }
 
-    /// 予算はプールの外で確保して、閉包の中で描く（§12）。一括は見積もり（一括のプールのスレッドの数で）の分を確保してから
-    /// 一括のプールで描き、落とすと返る。エディタはキャッシュの分の確保を見積もりの分だけ伸ばしてプレビューのプールで描き、
+    /// 予算はプールの外で確保して、閉包の中で描く（§12）。一括は見積もり（一括のプールのスレッドの数で）の部分を確保してから
+    /// 一括のプールで描き、落とすと返る。エディタはキャッシュの使用量の確保を見積もりの範囲だけ伸ばしてプレビューのプールで描き、
     /// 描いたあとに戻す。値はどれも 1 スレッドで描いたものと同じ。
     #[test]
     fn budgets_are_acquired_outside_the_pools() {
@@ -459,7 +459,7 @@ mod tests {
         assert_eq!(got.outputs[0].digest, want);
         drop(admission);
         assert_eq!(rt.budget().used().unwrap(), 0);
-        // エディタ：入力はキャッシュの外の値として数え、キャッシュの分を確保して開く
+        // エディタ：入力はキャッシュの外の値として数え、キャッシュの使用量を確保して開く
         let fins = BTreeMap::from([(
             InputId(0),
             FingerprintedInput::new(input.clone(), source).unwrap(),
@@ -494,7 +494,7 @@ mod tests {
         assert_eq!(rt.budget().used().unwrap(), 0);
     }
 
-    /// 予算の全体を超える計画は、閉包に入る前（見積もりの段階）に Limit で、描くプールに入らない。中止の確かめも呼ばない。
+    /// 予算の全体を超える計画は、閉包に入る前（見積もりの段階）に Limit で、描くプールに入らない。中止の確認も呼ばない。
     #[test]
     fn over_budget_plans_never_enter_the_pool() {
         use kura_engine::monitor::CancelAfter;
@@ -522,7 +522,7 @@ mod tests {
         assert_eq!(rt.budget().used().unwrap(), 0);
     }
 
-    /// 呼び手の分を足す確保：ピークと呼び手の分の大きいほうを確保し、全体を超えれば何も確保せずに Limit、中止は Canceled。
+    /// 呼び出し側の部分を足す確保：ピークと呼び出し側の部分の大きいほうを確保し、全体を超えれば何も確保せずに Limit、中止は Canceled。
     #[test]
     fn admit_bulk_with_takes_the_larger_of_peak_and_extra() {
         use kura_engine::monitor::CancelFlag;

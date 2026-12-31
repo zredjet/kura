@@ -62,7 +62,7 @@ describe('drawScene の色空間管理', () => {
     expect(getContext).toHaveBeenCalledWith('2d', { colorSpace: 'display-p3' });
   });
 
-  it('仮の筆の区画 surface は色空間が切り替わると canvas 自体を作り直す', () => {
+  it('仮のストロークの区画 surface は色空間が切り替わると canvas 自体を作り直す', () => {
     const FakeImageData = vi.fn(function (
       this: { data: Uint8ClampedArray; width: number; height: number; colorSpace?: string },
       data: Uint8ClampedArray,

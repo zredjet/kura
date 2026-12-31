@@ -7,7 +7,7 @@ function bitmap(w = 256, h = 256): TileBitmap & { close: Mock<() => void> } {
 }
 
 describe('タイルの rev の表', () => {
-  it('all は段のタイルをすべてその rev に、tiles は挙がったタイルだけにする', () => {
+  it('all はレベルのタイルをすべてその rev に、tiles は挙がったタイルだけにする', () => {
     const t = new TileTable();
     expect(t.rev(0, 0, 1, 1)).toBeNull();
     t.markAll(0, 5);
@@ -26,8 +26,8 @@ describe('タイルの rev の表', () => {
   });
 });
 
-describe('解いた絵', () => {
-  it('同じ rev を二重に取りに行かず、失敗した rev は取り直さない（失敗の印は消せる）', () => {
+describe('解いた画像', () => {
+  it('同じ rev を二重に取りに行かず、失敗した rev は取り直さない（失敗のマークは消せる）', () => {
     const t = new TileTable();
     const key = tileKey(0, 0, 0, 0);
     expect(t.needsLoad(key, 3)).toBe(true);
@@ -47,7 +47,7 @@ describe('解いた絵', () => {
     expect(t.get(key)).toEqual({ bitmap: b, rev: 3 });
   });
 
-  it('新しい絵が来たら前の絵は閉じる（古い rev の絵は、新しいのが来るまで出せる）', () => {
+  it('新しい画像が来たら前の画像は閉じる（古い rev の画像は、新しいのが来るまで出せる）', () => {
     const t = new TileTable();
     const key = tileKey(0, 0, 0, 0);
     const a = bitmap();
@@ -60,14 +60,14 @@ describe('解いた絵', () => {
     expect(t.bytes).toBe(256 * 256 * 4);
   });
 
-  it('読み込みは鍵ごとに 1 本：別の rev を読んでいる間は、今の rev を読みに行かない', () => {
+  it('読み込みはキーごとに 1 本：別の rev を読んでいる間は、今の rev を読みに行かない', () => {
     const t = new TileTable();
     const key = tileKey(0, 0, 0, 0);
     t.markAll(0, 6);
     t.startLoad(key, 6);
     t.markTiles(0, 0, [[0, 0]], 7);
     expect(t.needsLoad(key, 7)).toBe(false);
-    // rev 6 が届いた：今の rev（7）の絵はまだないので出す（前の絵より新しい）
+    // rev 6 が届いた：今の rev（7）の画像はまだないので出す（前の画像より新しい）
     const six = bitmap();
     expect(t.finishLoad(key, 6, six)).toBe(true);
     expect(t.get(key)?.rev).toBe(6);
@@ -78,7 +78,7 @@ describe('解いた絵', () => {
     expect(t.holds(key, 7)).toBe(true);
   });
 
-  it('今の rev の絵を持っていれば、あとから届いた別の rev の絵は閉じて捨てる（undo で rev が戻ったとき）', () => {
+  it('今の rev の画像を持っていれば、あとから届いた別の rev の画像は閉じて捨てる（undo で rev が戻ったとき）', () => {
     const t = new TileTable();
     const key = tileKey(0, 0, 0, 0);
     t.markAll(0, 1);
@@ -109,7 +109,7 @@ describe('解いた絵', () => {
     expect(t.count).toBe(2);
   });
 
-  it('段を替えたとき、その段の古い rev の絵は捨てる', () => {
+  it('段を替えたとき、その段の古い rev の画像は捨てる', () => {
     const t = new TileTable();
     const old = bitmap();
     const keep = bitmap();
@@ -123,7 +123,7 @@ describe('解いた絵', () => {
     expect(t.get(tileKey(0, 0, 0, 0))?.rev).toBe(3);
   });
 
-  it('閉じたら（clear）すべての絵を close する', () => {
+  it('閉じたら（clear）すべての画像を close する', () => {
     const t = new TileTable();
     const bs = [bitmap(), bitmap(10, 10)];
     bs.forEach((b, i) => t.finishLoad(tileKey(0, 0, i, 0), 1, b));

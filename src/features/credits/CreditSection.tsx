@@ -33,7 +33,7 @@ const MIXED = 'mixed';
 
 type TextKey = 'author' | 'work' | 'url' | 'credit';
 
-/** ライセンスの印（表記・商用・改変・継承）。 */
+/** ライセンスのマーク（表記・商用・改変・継承）。 */
 export function licenseFlags(license: LicenseDto): string[] {
   const out: string[] = [
     t.attribution[license.attribution],
@@ -68,7 +68,7 @@ export function previewWarnings(preview: CreditPreviewDto): string[] {
   return out;
 }
 
-/** 欄を作り直す鍵（値が外から変わったら入力を合わせる）。 */
+/** 欄を作り直すキー（値が外から変わったら入力を合わせる）。 */
 function fieldKey(shared: SharedDto<string>): string {
   return shared.mixed ? '\u0000mixed' : (shared.value ?? '');
 }
@@ -127,7 +127,7 @@ function TextField({
 
 /**
  * インスペクタのクレジットの欄（M15 段 6。design.md §3.1）：素材の欄の下にいつも出す。ライセンス（選ぶと表記・商用・改変・
- * 継承の印）・作者・作品・出典・表記の文。1 件なら表記の見本（来歴の元をたどる。未設定・消えた元も知らせる）と使っている
+ * 継承のマーク）・作者・作品・出典・表記の文。1 件なら表記の見本（来歴の元をたどる。未設定・消えた元も通知する）と使っている
  * プロジェクトも出す。複数・ユニットはまとめて付ける（ユニットはメンバー全員。ADR-202 (1)）。対象が 0 件（メンバーのいない
  * ユニット）なら欄を押せなくして案内する。
  */

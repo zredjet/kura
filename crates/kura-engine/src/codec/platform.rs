@@ -1,21 +1,21 @@
-//! Platform の段（macOS の機能。docs/editing.md §9.1）の受け口。OS を知らない。
+//! Platform の段（macOS の機能。docs/editing.md §9.1）のハンドラー。OS を知らない。
 //!
-//! - 層の分け方：kura-mac が backend の trait（[`ImageBackend`]・[`AudioBackend`]・[`AacBackend`]）を C の口（Swift の
+//! - 層の分け方：kura-mac が backend の trait（[`ImageBackend`]・[`AudioBackend`]・[`AacBackend`]）を C API（Swift の
 //!   ImageIO・AudioToolbox）で実装し、この層の adapter（[`PlatformImageDecoder`]・[`PlatformAudioDecoder`]・
 //!   [`PlatformAacEncoder`]）で `Decoder`・`Encoder` にして、`CodecSet::add_decoder`・`add_encoder` で足す。`unsafe` と
 //!   Swift は kura-mac に閉じ、kura-engine は `forbid(unsafe_code)` のまま。
-//! - 結果に効く変換（プレマルチプライドからストレートへの戻し・EXIF の向き・形と中身の照合・上限・中止・音声のタグの
-//!   読み取り・m4a の時刻の書き換え・入力の標本の直し）は、すべてこの層の Rust（整数の式）で行う。OS に依存するのは
-//!   backend が書いた画素・PCM・AAC のバイト列だけ。Linux では偽の backend（`testing::platform`）で同じ adapter を通す。
+//! - 結果に効く変換（プレマルチプライドからストレートへの戻し・EXIF の向き・形と内容の照合・上限・中止・音声のタグの
+//!   読み取り・m4a の時刻の書き換え・入力のサンプルの修正）は、すべてこの層の Rust（整数の式）で行う。OS に依存するのは
+//!   backend が書いた画素・PCM・AAC のバイト列だけ。Linux ではダミーの backend（`testing::platform`）で同じ adapter を通す。
 //! - 2 段の呼び出し：adapter が入力を `max_value_bytes` まで読み → backend が開いて形を返す → adapter が上限・予算を
-//!   確かめて `try_reserve_exact` で確保 → backend が adapter の領域に書く（画像は帯、音声・AAC はチャンクごと。合間で
+//!   確認して `try_reserve_exact` で確保 → backend が adapter の領域に書く（画像は帯域、音声・AAC はチャンクごと。合間で
 //!   adapter が中止を見て進捗を出す）。backend は渡された領域を呼び出しのあいだだけ書き、保持しない。backend の
 //!   ハンドル（開いたもの）は `Drop` で 1 度だけ閉じる。
 //! - 段は `Tier::Platform`、`reproducible()` は偽（読んだ元に初めて保存するとき（保存のジョブが描くのと同じ読み取りから作る。docs/editing.md §9.4）
 //!   にアンカーを作る）。識別子は backend の実装ごとに 1 つ（`imageio-dec/1`・`audiotoolbox-dec/1`・`aac-audiotoolbox-enc/1`。kura-mac の呼び方と
-//!   この層の変換の約束の版）で、OS・フレームワークの版は backend の `env()`（記録の `env`）に出す。旧版は残さない
+//!   この層の変換の規約のバージョン）で、OS・フレームワークのバージョンは backend の `env()`（記録の `env`）に出す。旧バージョンは残さない
 //!   （作り直しはアンカーから読む）。
-//! - 失敗は [`BackendError`]（C の口の状態の番号と 1 対 1）。adapter が `EngineError` に直す（`Unsupported` は次の段へ）。
+//! - 失敗は [`BackendError`]（C API の状態の番号と 1 対 1）。adapter が `EngineError` に変換する（`Unsupported` は次の段へ）。
 
 pub mod aac;
 pub mod audio;
@@ -33,7 +33,7 @@ pub use image::{
 use crate::codec::Stage;
 use crate::error::EngineError;
 
-/// 状態の番号：成功（C の口の戻り値。Swift の側の表と同じ値にする）。
+/// 状態の番号：成功（C API の戻り値。Swift の側の表と同じ値にする）。
 pub const STATUS_OK: i32 = 0;
 /// 状態の番号：扱えない形式・変種（次の段へ回す）。
 pub const STATUS_UNSUPPORTED: i32 = 1;
@@ -41,14 +41,14 @@ pub const STATUS_UNSUPPORTED: i32 = 1;
 pub const STATUS_FAILED: i32 = 2;
 /// 状態の番号：中止した（Swift の中のループが中止のコールバックを見た）。
 pub const STATUS_CANCELED: i32 = 3;
-/// 状態の番号：呼び方の誤り（範囲の外の帯・小さすぎる領域・閉じたハンドル。kura の内部の誤り）。
+/// 状態の番号：呼び方のエラー（範囲の外の帯域・小さすぎる領域・閉じたハンドル。kura の内部エラー）。
 pub const STATUS_INVALID: i32 = 4;
-/// 状態の番号：ヘッダと中身の大きさ・形式が合わない。
+/// 状態の番号：ヘッダと内容の大きさ・形式が合わない。
 pub const STATUS_MISMATCH: i32 = 5;
 /// 状態の番号：上限を超える（大きさ・出力の長さ）。
 pub const STATUS_LIMIT: i32 = 6;
 
-/// backend の失敗（C の口の状態の番号と 1 対 1。文言は Rust が渡した領域に Swift が書いたもの）。
+/// backend の失敗（C API の状態の番号と 1 対 1。文言は Rust が渡した領域に Swift が書いたもの）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendError {
     /// 扱えない形式・変種（`STATUS_UNSUPPORTED`）。次の段へ回る。
@@ -57,16 +57,16 @@ pub enum BackendError {
     Failed(String),
     /// 中止した（`STATUS_CANCELED`）。
     Canceled,
-    /// 呼び方の誤り（`STATUS_INVALID`）。
+    /// 呼び方のエラー（`STATUS_INVALID`）。
     Invalid(String),
-    /// ヘッダと中身が合わない（`STATUS_MISMATCH`）。
+    /// ヘッダと内容が合わない（`STATUS_MISMATCH`）。
     Mismatch(String),
     /// 上限を超える（`STATUS_LIMIT`）。
     Limit(String),
 }
 
 impl BackendError {
-    /// 状態の番号（C の口の戻り値）。
+    /// 状態の番号（C API の戻り値）。
     pub fn status(&self) -> i32 {
         match self {
             Self::Unsupported(_) => STATUS_UNSUPPORTED,
@@ -78,7 +78,7 @@ impl BackendError {
         }
     }
 
-    /// C の口の戻り値から作る（`STATUS_OK` は `None`）。知らない番号は失敗（`Failed`）として扱う。
+    /// C API の戻り値から作る（`STATUS_OK` は `None`）。未知の番号は失敗（`Failed`）として扱う。
     pub fn from_status(status: i32, message: impl Into<String>) -> Option<Self> {
         let m = message.into();
         Some(match status {
@@ -89,7 +89,7 @@ impl BackendError {
             STATUS_INVALID => Self::Invalid(m),
             STATUS_MISMATCH => Self::Mismatch(m),
             STATUS_LIMIT => Self::Limit(m),
-            other => Self::Failed(format!("知らない状態の番号です（{other}）: {m}")),
+            other => Self::Failed(format!("未知の状態の番号です（{other}）: {m}")),
         })
     }
 
@@ -110,7 +110,7 @@ impl BackendError {
             Self::Failed(m) => io(m),
             Self::Canceled => EngineError::Canceled,
             Self::Invalid(m) => EngineError::Internal(format!("{codec}: {m}")),
-            Self::Mismatch(m) => io(format!("ヘッダと中身が合いません: {m}")),
+            Self::Mismatch(m) => io(format!("ヘッダと内容が合いません: {m}")),
             Self::Limit(m) => EngineError::Limit(m),
         }
     }
@@ -119,7 +119,7 @@ impl BackendError {
 /// サンプルレート（AudioToolbox の `Float64`）を整数にする。有限・正・整数・`u32` の範囲でなければ `Unsupported`。
 pub fn rate_from_f64(rate: f64) -> Result<u32, BackendError> {
     if rate.is_finite() && rate >= 1.0 && rate <= f64::from(u32::MAX) && rate.fract() == 0.0 {
-        // 範囲と整数であることを確かめたので、変換で値は変わらない
+        // 範囲と整数であることを確認したので、変換で値は変わらない
         Ok(rate as u32)
     } else {
         Err(BackendError::Unsupported(format!(
@@ -144,7 +144,7 @@ pub fn default_channel_mask(channels: u16) -> Option<u32> {
 mod tests {
     use super::*;
 
-    /// 状態の番号は凍結（Swift の側の表と同じ）。往復し、知らない番号は失敗になる。
+    /// 状態の番号は凍結（Swift の側の表と同じ）。往復し、未知の番号は失敗になる。
     #[test]
     fn status_codes_are_frozen_and_round_trip() {
         let all = [
@@ -177,7 +177,7 @@ mod tests {
         ));
     }
 
-    /// エンジンのエラーへの写し：扱えない変種は次の段へ回る `Unsupported`、呼び方の誤りは内部の誤り。
+    /// エンジンのエラーへのコピー：扱えない変種は次の段へ回る `Unsupported`、呼び方のエラーは内部エラー。
     #[test]
     fn maps_to_engine_errors() {
         let id = "x-dec/1";

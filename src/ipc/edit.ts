@@ -1,7 +1,7 @@
 /**
  * 画像エディタのセッション（M12。docs/editing.md §12.8・§12.12・§12.13、docs/architecture.md §3）。
  *
- * - 開く（`openEdit`）→ 手（`stepEdit`）・表示だけ（`viewEdit`）→ 閉じる（`closeEdit`）。表示のタイルは IPC で送らず、
+ * - 開く（`openEdit`）→ 編集操作（`stepEdit`）・表示だけ（`viewEdit`）→ 閉じる（`closeEdit`）。表示のタイルは IPC で送らず、
  *   `src/ipc/media.ts` の `editTileUrl` で kura:// から読む（変わったタイルだけを、結果の今の rev・段で）。
  * - 段は Rust が決める（フロントは表示する範囲・倍率 × DPR を送るだけ）。
  * - 操作のカタログは bindings の定数 `EDIT_OPS`（表示の条件は `schema.params[].visible`・`hidden`）。
@@ -285,7 +285,7 @@ export type EditDto = Edit_Deserialize;
 
 /** 開いた結果（Rust が返す形）。 */
 export type EditOpenedDto = EditOpenedDto_Serialize;
-/** 手と表示の結果（Rust が返す形）。 */
+/** 編集操作と表示の結果（Rust が返す形）。 */
 export type EditStepResultDto = EditStepResultDto_Serialize;
 /** 音声無音自動トリムの結果（Rust が返す形。M27 段 3）。 */
 export type EditAudioAutoTrimSilenceOutcomeDto = EditAudioAutoTrimSilenceOutcomeDto_Serialize;
@@ -293,9 +293,9 @@ export type EditAudioAutoTrimSilenceOutcomeDto = EditAudioAutoTrimSilenceOutcome
 export type EditMlStepOutcomeDto = EditMlStepOutcomeDto_Serialize;
 /** 文書の差分（Rust が返す形）。 */
 export type EditDocDeltaDto = EditDocDeltaDto_Serialize;
-/** 保存を積んだ結果（Rust が返す形）。 */
+/** 保存を投入した結果（Rust が返す形）。 */
 export type EditSaveStartedDto = EditSaveStartedDto_Serialize;
-/** 手 1 つ（フロントが送る形）。 */
+/** 編集操作 1 つ（フロントが送る形）。 */
 export type EditStepDto = EditStepDto_Deserialize;
 /** 出力の形式の指定（保存）。 */
 export type EditFormatChoice = Parameters<typeof commands.editSave>[2];
@@ -314,8 +314,8 @@ export function openEdit(
 }
 
 /**
- * レシピ `recipe` の見本のモードでアイテムを開く（M14 段 7）：見本の元にレシピを継ぎ足して開き、下書きは置かず、アイテムには
- * 保存しない（中身は `replaceRecipe` でレシピへ）。
+ * レシピ `recipe` の見本のモードでアイテムを開く（M14 段 7）：見本の元にレシピを末尾に連結して開き、下書きは置かず、アイテムには
+ * 保存しない（内容は `replaceRecipe` でレシピへ）。
  */
 export function openEditRecipe(
   itemId: number,
@@ -325,7 +325,7 @@ export function openEditRecipe(
   return unwrap(commands.editOpenRecipe(itemId, viewport, recipe));
 }
 
-/** 手をまとめて当てて表示する（描くのは最後に 1 回）。 */
+/** 編集操作をまとめて適用して表示する（描くのは最後に 1 回）。 */
 export function stepEdit(
   session: string,
   steps: EditStepDto[],
@@ -402,7 +402,7 @@ export function mlSamEndEdit(
 }
 
 /**
- * 機械学習で背景を非破壊マスクとして 1 手で削除する（M26 段 3）。
+ * 機械学習で背景を非破壊マスクとして 1 操作で削除する（M26 段 3）。
  */
 export function mlRemoveBackgroundEdit(
   session: string,
@@ -417,7 +417,7 @@ export function mlRemoveBackgroundEdit(
 }
 
 /**
- * 上流変更で古くなった ML 由来マスクを同じ生成器で 1 手で作り直す（M26 段 3）。
+ * 上流変更で古くなった ML 由来マスクを同じ生成器で 1 操作で作り直す（M26 段 3）。
  */
 export function mlRegenerateMaskEdit(
   session: string,
@@ -429,7 +429,7 @@ export function mlRegenerateMaskEdit(
 }
 
 /**
- * 選択範囲を Core ML LaMa512 で内容に応じて修復し、非破壊パッチレイヤーとして 1 手で重ねる（M32b-2）。
+ * 選択範囲を Core ML LaMa512 で内容に応じて修復し、非破壊パッチレイヤーとして 1 操作で重ねる（M32b-2）。
  */
 export function mlInpaintEdit(
   session: string,
@@ -440,7 +440,7 @@ export function mlInpaintEdit(
 }
 
 /**
- * 上流変更で古くなった Core ML LaMa512 修復パッチを同じ領域から 1 手で作り直す（M32b-2）。
+ * 上流変更で古くなった Core ML LaMa512 修復パッチを同じ領域から 1 操作で作り直す（M32b-2）。
  */
 export function mlRegeneratePatchEdit(
   session: string,
@@ -460,7 +460,7 @@ export function cancelMlEdit(session: string, opId?: number): Promise<boolean> {
 }
 
 /**
- * 確定済みマスク付き操作のマスク枝プレビューを用意する（M21 段 4・段 6）。
+ * 確定済みマスク付き操作のマスクブランチプレビューを用意する（M21 段 4・段 6）。
  * タイルは `src/ipc/media.ts` の `editMaskTileUrl` で取得する。
  */
 export function maskViewEdit(
@@ -515,7 +515,7 @@ export function detectHorizonEdit(
 
 /**
  * 音声のゼロ交差に寄せる（M13）：今の rev の出力のフレーム `frame` から `radius` フレームの中で、いちばん近いゼロ交差。
- * 見つからなければ頼んだ位置（`found` が偽）。
+ * 見つからなければ要求した位置（`found` が偽）。
  */
 export function snapEdit(session: string, frame: number, radius: number): Promise<EditSnapDto> {
   return unwrap(commands.editSnap(session, frame, radius));
@@ -534,8 +534,8 @@ export function findLoopPointsEdit(
 }
 
 /**
- * 音声エディタの 1 クリック無音自動トリム（M27 段 3）：現在の出力へ流れの `audio.silence` v1 を流し、
- * 前後の無音を `Dim::Exact` な `audio.trim` 1 手として確定する。
+ * 音声エディタの 1 クリック無音自動トリム（M27 段 3）：現在の出力へ流れの `audio.silence` v1 をストリーミング、
+ * 前後の無音を `Dim::Exact` な `audio.trim` 1 操作として確定する。
  */
 export function autoTrimAudioSilenceEdit(
   session: string,
@@ -576,8 +576,8 @@ export function cancelEqMatch(session: string): Promise<boolean> {
 }
 
 /**
- * 音声のラウドネスを計る（M13）：今の rev の出力（量子化のあと）の積分ラウドネス・LRA・トゥルーピーク。覚えていれば
- * それを返す。長い音声は裏の仕事で計る（`measuring`）。
+ * 音声のラウドネスを計測する（M13）：今の rev の出力（量子化のあと）の積分ラウドネス・LRA・トゥルーピーク。保持していれば
+ * それを返す。長い音声はバックグラウンド処理で計測する（`measuring`）。
  */
 export function measureEdit(
   session: string,
@@ -587,9 +587,9 @@ export function measureEdit(
 }
 
 /**
- * スペクトルの区間の平均と最大（M17 段 4。`kura-spec/1`）：今の rev の出力の区間（出力のフレーム）の帯ごとの平均（パワーの
- * 領域）と最大（dB）。求めるチャンクが少なければその場で `ready`、多ければ予約して `measuring`（`work: true` の表示を頼み続け、
- * 表示の結果の `specAverage` が `ready` になったら頼み直す）。
+ * スペクトルの区間の平均と最大（M17 段 4。`kura-spec/1`）：今の rev の出力の区間（出力のフレーム）のバーごとの平均（パワーの
+ * 領域）と最大（dB）。求めるチャンクが少なければその場で `ready`、多ければ予約して `measuring`（`work: true` の表示を要求し続け、
+ * 表示の結果の `specAverage` が `ready` になったら再要求する）。
  */
 export function specAverageEdit(
   session: string,
@@ -598,7 +598,7 @@ export function specAverageEdit(
   return unwrap(commands.editSpecAverage(session, request));
 }
 
-/** エディタを閉じる（キャッシュ・予算の取り置きを外す）。今のセッションでなければ Rust は何もしない。 */
+/** エディタを閉じる（キャッシュ・予算の予約枠を外す）。今のセッションでなければ Rust は何もしない。 */
 export function closeEdit(session: string): Promise<null> {
   return unwrap(commands.editClose(session));
 }
@@ -611,7 +611,7 @@ export function cancelOpenEdit(itemId: number): Promise<null> {
   return unwrap(commands.editCancelOpen(itemId));
 }
 
-/** 保存のジョブを積む（保存が待っている間は Busy）。 */
+/** 保存のジョブを投入する（保存が待っている間は Busy）。 */
 export function saveEdit(
   session: string,
   mode: EditSaveModeDto,
@@ -633,7 +633,7 @@ export function cancelExportEditPsd(session: string): Promise<boolean> {
   return unwrap(commands.editCancelExportPsd(session));
 }
 
-/** `.cube` 3D LUT を文書添付の一時固定資源として読み込み、`adjust.lut_3d` を 1 Undo 手で追加する（M33b）。 */
+/** `.cube` 3D LUT を文書添付の一時固定資源として読み込み、`adjust.lut_3d` を 1 Undo 単位で追加する（M33b）。 */
 export function attachEditLut3d(
   session: string,
   path: string,
@@ -659,15 +659,15 @@ export function exportEditLutCube(
 }
 
 /**
- * 書ける形式の一覧（M13）：確定した頭の出力の形を、保存のジョブと同じ今のコーデックの組で書けるか（形式の表の順で、
+ * 書ける形式の一覧（M13）：確定した先頭の出力の形を、保存のジョブと同じ今のコーデックセットで書けるか（形式の表の順で、
  * アイテムの種類の行すべて）と、今の出力の形式に書けないときの代わり（`fallback`）。保存が `FormatUnavailable` で
- * 断られたときの形式を選ぶシートに使う。
+ * 拒否されたときの形式を選ぶシートに使う。
  */
 export function listEditFormats(session: string): Promise<EditFormatsDto> {
   return unwrap(commands.editFormats(session));
 }
 
-/** アイテムの版の一覧（まだ保存していなければ空）。 */
+/** アイテムのバージョンの一覧（まだ保存していなければ空）。 */
 export function listEditVersions(itemId: number): Promise<EditVersionDto[]> {
   return unwrap(commands.editVersions(itemId));
 }

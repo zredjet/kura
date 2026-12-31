@@ -14,7 +14,7 @@ import { stopAudition, useAuditionStore } from './auditionStore';
  *   オフ・プレーヤーの再生中・クイックルック中・複数選択では鳴らさない（shouldPlaySfx）。前の音は 10ms で下げて止める。
  * - ループの試聴は選んでいるものの操作なので、選ぶものが変わったら止める。
  * - クイックルックを開いたら効果音と試聴を止める（クイックルックは自分で鳴らす）。
- * 画面を離れるときは音を止めて、文脈をすべて閉じる。
+ * 画面を離れるときは音を止めて、コンテキストをすべて閉じる。
  */
 export function useSfxOnSelect(): void {
   useEffect(() => {

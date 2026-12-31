@@ -1,25 +1,25 @@
 //! ALAC の読み取り（自作。M16 段 3・ADR-219）：magic cookie とパケットのデコード。
 //!
 //! 識別子 `m4a-alac-symphonia-dec/1` を変えない（ADR-216 (2)）ので、symphonia-codec-alac 0.6.1（と symphonia-common の
-//! cookie の読み）と、受け付ける・断る判断、標本（32 ビットに左詰めした i32）、チャンネルの並び、フレームの数が同じになる
+//! cookie の読み）と、受け付ける・拒否する判断、サンプル（32 ビットに左詰めした i32）、チャンネルの並び、フレームの数が同じになる
 //! ように書く。正しいストリームでは Apple の参照実装・ffmpeg とも同じ値になる。違うのは非標準・壊れたストリームだけで、
 //! どれも symphonia に合わせる（照合は dev 依存に残した symphonia と `tests`）：
 //!
 //! - チャンネルの並び：要素（SCE・CPE・LFE）に出た順の ALAC のチャンネル `k` を、面 [`CHANNEL_MAP`]`[n − 1][k]` に書く。
 //!   7・8 チャンネルは symphonia の並び（7：L R C LFE Cs Ls Rs、8：L R C LFE Lc Rc Ls Rs）のまま。
 //! - 予測：order 31 でも 1 次の積分のあとに立ち上がりと 31 次の予測を回す。mode 15 でも order 0 なら何もしない。mode 1〜14 は
-//!   誤り。係数は i32 のまま増減する。
-//! - 残差：ゼロの連が列の終わりを越えても誤りにしない。履歴の上限の判定は toggle を足したあとの値。`mb` は u32。
-//! - 要素：END がなくても、CPE が入りきらなくても（そこで止まる）、要素ごとに標本の数が違っても（最後の要素の数）誤りに
-//!   しない。CCE・PCE は誤り。
+//!   エラー。係数は i32 のまま増減する。
+//! - 残差：ゼロの連が列の終わりを越えてもエラーにしない。履歴の上限の判定は toggle を足したあとの値。`mb` は u32。
+//! - 要素：END がなくても、CPE が入りきらなくても（そこで止まる）、要素ごとにサンプルの数が違っても（最後の要素の数）エラーに
+//!   しない。CCE・PCE はエラー。
 //! - 算術：symphonia が折り返さない演算（予測の差・係数の適応・ステレオの戻し）も、アプリ（release）の symphonia と同じく
 //!   2³² で折り返す（壊れたストリームでだけ起きる。debug の symphonia は panic した）。
 //!
-//! 誤りの種類：cookie の版・大きさ・frame_length が 65,536 を超えるものは `Unsupported`（次の段へ）、ほかは `Decode`。
+//! エラーの種類：cookie のバージョン・大きさ・frame_length が 65,536 を超えるものは `Unsupported`（次の段へ）、ほかは `Decode`。
 
 use crate::error::EngineError;
 
-/// 読み取りの約束の版。
+/// 読み取りの規約のバージョン。
 pub(crate) const DEC_ID: &str = "m4a-alac-symphonia-dec/1";
 
 /// 1 パケットのフレームの数の上限（symphonia と同じ 4,096 × 16）。
@@ -77,7 +77,7 @@ pub(crate) struct Cookie {
 }
 
 impl Cookie {
-    /// 24 か 48 バイト（`frma`・`alac` の 12 バイトの頭があればこの順に 1 回ずつ剥がす）。
+    /// 24 か 48 バイト（`frma`・`alac` の 12 バイトの先頭があればこの順に 1 回ずつ剥がす）。
     pub fn parse(buf: &[u8]) -> Result<Self, EngineError> {
         if buf.len() < 24 {
             return Err(unsupported("magic cookie が短すぎます"));
@@ -103,7 +103,7 @@ impl Cookie {
             sample_rate: be32(20),
         };
         if b[4] > 0 {
-            return Err(unsupported("ALAC の版 0 と互換ではありません"));
+            return Err(unsupported("ALAC のバージョン 0 と互換ではありません"));
         }
         if c.bit_depth > 32 {
             return Err(decode_err("ビットの深さが正しくありません"));
@@ -119,7 +119,7 @@ impl Cookie {
                 return Err(decode_err("チャンネルの配置の識別子が正しくありません"));
             }
             if be32(32) != 0 {
-                return Err(decode_err("チャンネルの配置の版が正しくありません"));
+                return Err(decode_err("チャンネルの配置のバージョンが正しくありません"));
             }
             let Some(n) = LAYOUT_TAGS.iter().position(|t| *t == be32(36)) else {
                 return Err(decode_err("チャンネルの配置のタグが正しくありません"));
@@ -135,7 +135,7 @@ impl Cookie {
     }
 }
 
-/// MSB から読むビットの読み手（読み終えた先は 0。足りなければ誤り）。
+/// MSB から読むビットのリーダー（読み終えた先は 0。足りなければエラー）。
 struct Bits<'a> {
     b: &'a [u8],
     pos: usize,
@@ -166,7 +166,7 @@ impl<'a> Bits<'a> {
         w << (self.pos % 8)
     }
 
-    /// `w`（0〜32）ビットを符号なしで。残りが足りなければ誤り。
+    /// `w`（0〜32）ビットを符号なしで。残りが足りなければエラー。
     #[inline]
     fn read(&mut self, w: u32) -> Result<u32, EngineError> {
         if w == 0 {
@@ -191,7 +191,7 @@ impl<'a> Bits<'a> {
         Ok(self.read(1)? == 1)
     }
 
-    /// 1 のビットを最大 9 個まで数える（9 に達したら止める。9 未満で当たった 0 も読む）。
+    /// 1 のビットを最大 9 個まで数える（9 に達したら止める。9 未満で該当した 0 も読む）。
     #[inline]
     fn ones9(&mut self) -> Result<u32, EngineError> {
         let w = self.window();
@@ -217,7 +217,7 @@ impl<'a> Bits<'a> {
     }
 
     /// 適応 Golomb-Rice の 1 つの値（`w` は escape の幅）。1 つの値が読むのは最大 9 + 32 ビットなので、残りが 64 ビット
-    /// 以上なら 1 つの窓から読む（読むビットと値は下の 1 つずつの形と同じ）。
+    /// 以上なら 1 つのウインドウから読む（読むビットと値は下の 1 つずつの形と同じ）。
     #[inline]
     fn rice(&mut self, k: u32, w: u32) -> Result<u32, EngineError> {
         if self.remaining() >= 64 && w > 0 {
@@ -281,7 +281,7 @@ struct ChannelHead {
 /// ALAC のデコーダ（パケットの間に持ち越す状態はない）。
 pub(crate) struct AlacDecoder {
     pub cookie: Cookie,
-    /// 出力の面（チャンネル × frame_length。32 ビットに左詰めした標本）。
+    /// 出力の面（チャンネル × frame_length。32 ビットに左詰めしたサンプル）。
     pub planes: Vec<Vec<i32>>,
     /// tail（下位のビット。最大 2 チャンネル × frame_length）。
     tail: Vec<u16>,
@@ -315,7 +315,7 @@ impl AlacDecoder {
         })
     }
 
-    /// 1 つのパケットを読み、フレームの数を返す（標本は [`AlacDecoder::planes`] の頭からその数だけ）。
+    /// 1 つのパケットを読み、フレームの数を返す（サンプルは [`AlacDecoder::planes`] の先頭からその数だけ）。
     pub fn decode(&mut self, packet: &[u8]) -> Result<usize, EngineError> {
         let fl = self.cookie.frame_length as usize;
         for p in &mut self.planes {
@@ -383,7 +383,7 @@ impl AlacDecoder {
         Ok(frames)
     }
 
-    /// SCE・LFE（`b` なし）か CPE の 1 つの要素。標本の数を返す。
+    /// SCE・LFE（`b` なし）か CPE の 1 つの要素。サンプルの数を返す。
     fn element(
         &mut self,
         bits: &mut Bits<'_>,
@@ -394,7 +394,9 @@ impl AlacDecoder {
         let bd = u32::from(cookie.bit_depth);
         bits.read(4)?;
         if bits.read(12)? != 0 {
-            return Err(decode_err("要素の頭の使われないビットが 0 ではありません"));
+            return Err(decode_err(
+                "要素のヘッダの使われないビットが 0 ではありません",
+            ));
         }
         let partial = bits.bit()?;
         let sh = bits.read(2)? * 8;
@@ -551,7 +553,7 @@ fn residual(
     Ok(())
 }
 
-/// 予測（`unpc_block` に当たる部分。symphonia の形）。
+/// 予測（`unpc_block` に該当する部分。symphonia の形）。
 fn predict(out: &mut [i32], h: &mut ChannelHead, bps: u32) -> Result<(), EngineError> {
     if (1..=14).contains(&h.mode) {
         return Err(decode_err("予測の型が正しくありません"));
@@ -624,7 +626,7 @@ pub(crate) mod tests {
 
     use super::*;
 
-    /// MSB から書くビットの書き手。
+    /// MSB から書くビットのライター。
     #[derive(Default)]
     pub(crate) struct BitWriter {
         pub b: Vec<u8>,
@@ -663,8 +665,8 @@ pub(crate) mod tests {
         c
     }
 
-    /// 結果（標本か、誤りの種類）を畳んだダイジェスト（M16 段 10。段 3〜9 は前の読み手（symphonia の `AlacDecoder`）と
-    /// 1 つずつ照らしていた。外したあとは、照らし終えた結果を凍結する。`codec::frozen` と同じ考え）。
+    /// 結果（サンプルか、エラーの種類）を畳んだダイジェスト（M16 段 10。段 3〜9 は前のリーダー（symphonia の `AlacDecoder`）と
+    /// 1 つずつ照合していた。外したあとは、照合し終えた結果を凍結する。`codec::frozen` と同じ考え）。
     fn fold(results: &[Result<Vec<Vec<i32>>, bool>]) -> String {
         let mut h = crate::digest::Hasher::new("kura-test-frozen-alac-v1");
         for r in results {
@@ -686,7 +688,7 @@ pub(crate) mod tests {
         h.finish().to_hex()
     }
 
-    /// 自作の読み手。標本（面ごと）か誤り（`Unsupported` なら真）。
+    /// 自作のリーダー。サンプル（面ごと）かエラー（`Unsupported` なら真）。
     pub(crate) fn ours(cookie: &[u8], packet: &[u8]) -> Result<Vec<Vec<i32>>, bool> {
         let unsup = |e: EngineError| matches!(e, EngineError::Unsupported(_));
         let mut dec = AlacDecoder::new(cookie).map_err(unsup)?;
@@ -694,7 +696,7 @@ pub(crate) mod tests {
         Ok(dec.planes.iter().map(|p| p[..n].to_vec()).collect())
     }
 
-    /// 1 つの要素の頭（非圧縮か圧縮）を書く。
+    /// 1 つの要素のヘッダ（非圧縮か圧縮）を書く。
     fn element_head(
         w: &mut BitWriter,
         tag: u64,
@@ -766,7 +768,7 @@ pub(crate) mod tests {
         let mut res = vec![2u64];
         res.extend(std::iter::repeat_n(0, 39));
         let shift = |v: Vec<i32>| v.iter().map(|s| s >> 16).collect::<Vec<_>>();
-        // どの例も symphonia の読み取りと同じ（symphonia が出した値を書いた。段 3〜9 は symphonia とも照らしていた）
+        // どの例も symphonia の読み取りと同じ（symphonia が出した値を書いた。段 3〜9 は symphonia とも照合していた）
         let check = |c: &[u8], p: &[u8], want: Vec<i32>, name: &str| {
             let got = ours(c, p).unwrap();
             assert_eq!(shift(got[0].clone()), want, "{name}");
@@ -805,7 +807,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// 非圧縮の要素でチャンネルの並び（1〜8 チャンネル、Apple の要素の並び）。段 3〜9 は symphonia と照らしていた並び：
+    /// 非圧縮の要素でチャンネルの並び（1〜8 チャンネル、Apple の要素の並び）。段 3〜9 は symphonia と照合していた並び：
     /// 面 `p` に、要素に出た順の何番目のチャンネルが来るか。
     #[test]
     fn channel_order_matches_symphonia() {
@@ -854,8 +856,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// 乱数で作った構造のあるパケット（要素の並び・頭の欄・係数・tail・残差のビット・DSE・FIL・END・ごみ）。段 3〜9 は
-    /// symphonia の読み取りと照らしていた（標本が同じか、どちらも同じ種類の誤りか。symphonia が panic した入力（debug の算術の
+    /// 乱数で作った構造のあるパケット（要素の並び・先頭の欄・係数・tail・残差のビット・DSE・FIL・END・ごみ）。段 3〜9 は
+    /// symphonia の読み取りと照合していた（サンプルが同じか、どちらも同じ種類のエラーか。symphonia が panic した入力（debug の算術の
     /// あふれ）は比べなかった）。外したあとは結果を凍結する（[`fold`]）。
     #[test]
     fn random_packets_keep_their_values() {
@@ -866,16 +868,16 @@ pub(crate) mod tests {
             results.push(ours(&c, &p));
         }
         let ok = results.iter().filter(|r| r.is_ok()).count();
-        // どちらの枝も十分に通る
+        // どちらのブランチも十分に通る
         assert!(ok > 1_000 && results.len() - ok > 300, "{ok}");
         assert_eq!(fold(&results), FROZEN_RANDOM);
     }
 
-    /// 凍結した結果（[`fold`]。M16 段 10 で、symphonia と照らし終えた段 9 の実装で作った）。
+    /// 凍結した結果（[`fold`]。M16 段 10 で、symphonia と照合し終えた段 9 の実装で作った）。
     const FROZEN_MODE15: &str = "e6c19505a38cc33708f4c9fcc853a75da59f6145810b3cf6544adf3b95eae2dc";
     const FROZEN_RANDOM: &str = "60640f3966a37aca598fb5b28119d816bb6a9114f550545faf894a83838ce9a5";
 
-    /// 乱数のパケット（cookie と中身）。
+    /// 乱数のパケット（cookie と内容）。
     pub(crate) fn random_packet(rng: &mut ChaCha8Rng) -> (Vec<u8>, Vec<u8>) {
         let r = |rng: &mut ChaCha8Rng, n: u32| rng.next_u32() % n;
         let ch = (r(rng, 8) + 1) as u8;

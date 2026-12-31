@@ -1,6 +1,6 @@
 //! Kura の編集の操作エンジン（docs/editing.md）。
 //!
-//! OS・DB・Tauri を知らない純粋な層。文書（操作のノードの並び）を元の値に当てて、新しい値を作る。
+//! OS・DB・Tauri を知らない純粋な層。文書（操作のノードの並び）を元の値に適用して、新しい値を作る。
 //! 同じ文書・同じ元なら、いつでも同じ結果になる（決定性。docs/editing.md §8）。
 //! 決定性の規則は `clippy.toml` で機械的に強制している（.claude/rules/engine.md）。
 
@@ -48,5 +48,5 @@ pub use render::{Engine, Plan, Rendered};
 pub use shape::{Dim, Shape, ValueKind};
 pub use value::Value;
 
-/// このクレートの版（kura-core の SVG の働き手が、親と子が同じビルドかを照らす印に入れる。M11 の決定 23）。
+/// このクレートのバージョン（kura-core の SVG のワーカーが、親と子が同じビルドかを照合するフラグに入れる。M11 の決定 23）。
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -1,18 +1,18 @@
-//! SVG の働き手の手間（`bench svg-worker --src <dir> [--limit N] [--parallel N] [--spawns N] [--each] [--deadline-ms N]
+//! SVG のワーカーの計算コスト（`bench svg-worker --src <dir> [--limit N] [--parallel N] [--spawns N] [--each] [--deadline-ms N]
 //! [--memory]`。決定 23）。
 //!
-//! - 子を起動する手間：小さな SVG の形を、働き手（この実行ファイルを `--kura-svg-worker` 付きで起動する。アプリと同じ）で
+//! - 子を起動する計算コスト：小さな SVG の形を、ワーカー（この実行ファイルを `--kura-svg-worker` 付きで起動する。アプリと同じ）で
 //!   `--spawns` 回（既定 50）読み、1 回あたりの時間を出す（プロセスの中で読む時間と比べる）。
-//! - ふつうの SVG：`--src` の下の .svg（入れ子も。`--limit` 件まで）を 1 件ずつ、プロセスの中の固定の段と働き手で読み
+//! - ふつうの SVG：`--src` の下の .svg（入れ子も。`--limit` 件まで）を 1 件ずつ、プロセスの中の固定の段とワーカーで読み
 //!   （`decode_path`：形と値で子を 2 回起動する）、1 件の時間（p50・p95・最大・合計）と、結果（値と読み取りの記録・
 //!   エラーの言葉）が同じかを数える。
-//! - `--parallel N`（既定 0 は測らない）：働き手で N 件ずつ同時に読んだ全体の時間（一括のプールの並びと同じ）。
-//! - `--each`：1 件ずつ、形（`shape_path`）と値（`decode_path`）の時間をプロセスの中と働き手で出す（時間の上限を決める実測）。
-//!   `--deadline-ms N` は働き手の時間の上限（形・値とも）を変える（既定は `svg_worker` の上限）。
-//! - `--memory`：1 件ずつ、プロセスの中で（働き手と同じデコーダ・同じ確保器の目印で数えて）前段の見積もり・木を作る段・
-//!   描く段の確保のいちばん大きい量を測り、働き手の確保の上限（`svg_worker::memory`）と比べる（上限を決める実測。
+//! - `--parallel N`（既定 0 は測らない）：ワーカーで N 件ずつ同時に読んだ全体の時間（一括のプールの並びと同じ）。
+//! - `--each`：1 件ずつ、形（`shape_path`）と値（`decode_path`）の時間をプロセスの中とワーカーで出す（時間の上限を決める実測）。
+//!   `--deadline-ms N` はワーカーの時間の上限（形・値とも）を変える（既定は `svg_worker` の上限）。
+//! - `--memory`：1 件ずつ、プロセスの中で（ワーカーと同じデコーダ・同じ確保器の目印で数えて）前段の見積もり・ツリーを作る段・
+//!   描く段の確保のいちばん大きい量を計測し、ワーカーの確保の上限（`svg_worker::memory`）と比べる（上限を決める実測。
 //!   ADR-164 (4)）。
-//!   働き手は子ごとにフォントの集まりを作るので、その量も始めに測る。
+//!   ワーカーは子ごとにフォントの集まりを作るので、その量も始めに測る。
 
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -139,7 +139,7 @@ fn summary(label: &str, mut v: Vec<f64>) {
     );
 }
 
-/// 子を起動する手間（小さな SVG の形）。
+/// 子を起動する計算コスト（小さな SVG の形）。
 fn spawn_cost(local: &CodecSet, remote: &CodecSet, n: usize) -> Result<(), String> {
     let tiny = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="4" height="4"/></svg>"#;
     let (opts, limits) = (DecodeOptions::default(), Limits::default());
@@ -154,7 +154,7 @@ fn spawn_cost(local: &CodecSet, remote: &CodecSet, n: usize) -> Result<(), Strin
             .collect()
     };
     summary("小さな SVG の形（プロセスの中）", time(local)?);
-    summary("小さな SVG の形（働き手。子の起動 1 回）", time(remote)?);
+    summary("小さな SVG の形（ワーカー。子の起動 1 回）", time(remote)?);
     Ok(())
 }
 
@@ -172,7 +172,7 @@ fn read(set: &CodecSet, path: &Path) -> (Read, f64) {
     (r, ms(t.elapsed()))
 }
 
-/// 1 件の形と値の時間（プロセスの中・働き手）。
+/// 1 件の形と値の時間（プロセスの中・ワーカー）。
 fn one_by_one(local: &CodecSet, remote: &CodecSet, path: &Path) {
     let (opts, limits) = (DecodeOptions::default(), Limits::default());
     let shape = |set: &CodecSet| {
@@ -203,7 +203,7 @@ fn one_by_one(local: &CodecSet, remote: &CodecSet, path: &Path) {
     );
 }
 
-/// 1 件ずつ、プロセスの中と働き手で読んで比べる。
+/// 1 件ずつ、プロセスの中とワーカーで読んで比べる。
 fn compare(local: &CodecSet, remote: &CodecSet, files: &[PathBuf]) {
     let (mut a, mut b, mut over) = (Vec::new(), Vec::new(), Vec::new());
     let (mut same, mut ok) = (0usize, 0usize);
@@ -246,17 +246,17 @@ fn compare(local: &CodecSet, remote: &CodecSet, files: &[PathBuf]) {
         "ふつうの SVG（形と値。値と記録・エラーが同じ数）"
     );
     summary("1 件（プロセスの中）", a);
-    summary("1 件（働き手。子の起動 2 回）", b);
-    summary("1 件の差（働き手 − プロセスの中）", over);
+    summary("1 件（ワーカー。子の起動 2 回）", b);
+    summary("1 件の差（ワーカー − プロセスの中）", over);
 }
 
-/// 見積もりの口で覚えるもの：口を呼んだときの確保の量・その前の段のいちばん大きい量・見積もり。
+/// 見積もりの API で保持するもの：API を呼んだときの確保の量・その前の段のいちばん大きい量・見積もり。
 type Marks = Arc<Mutex<Vec<(u64, u64, Plan)>>>;
 
-/// 段ごとの確保のいちばん大きい量と上限：(前段, 木, 描く)。段に届かなければ None。
+/// 段ごとの確保のいちばん大きい量と上限：(前段, ツリー, 描く)。段に届かなければ None。
 type Phases = [Option<(u64, u64)>; 3];
 
-/// 1 件を `read` で読み、段ごとの確保のいちばん大きい量と、働き手の上限を測る。
+/// 1 件を `read` で読み、段ごとの確保のいちばん大きい量と、ワーカーの上限を測る。
 fn phases(
     meter: &AllocMeter,
     marks: &Marks,
@@ -285,12 +285,12 @@ fn phases(
     (out, ok)
 }
 
-/// 1 件ずつ、前段・木を作る段・描く段の確保のいちばん大きい量を測り、働き手の上限と比べる（`--memory`）。
+/// 1 件ずつ、前段・ツリーを作る段・描く段の確保のいちばん大きい量を計測し、ワーカーの上限と比べる（`--memory`）。
 fn memory_peaks(opts: &PinnedOptions, files: &[PathBuf]) {
     let meter: &'static AllocMeter = crate::ALLOC.meter();
     // 数えるだけ（このプロセスでは上限を付けない）
     meter.start(u64::MAX);
-    // 働き手は子ごとにフォントの集まりを作る（文字のある SVG を読むとき）
+    // ワーカーは子ごとにフォントの集まりを作る（文字のある SVG を読むとき）
     let before = meter.used();
     let faces = opts.svg_fonts.as_ref().map_or(0, |f| f.database().len());
     tracing::info!(
@@ -361,7 +361,7 @@ fn memory_peaks(opts: &PinnedOptions, files: &[PathBuf]) {
             decode_ms,
             shape_ok,
             value = ?value,
-            "1 件の確保（段ごとのいちばん大きい量と、働き手の上限）"
+            "1 件の確保（段ごとのいちばん大きい量と、ワーカーの上限）"
         );
     }
     tracing::info!(
@@ -370,11 +370,11 @@ fn memory_peaks(opts: &PinnedOptions, files: &[PathBuf]) {
         tree_max = worst[1],
         render_max = worst[2],
         ?over,
-        "確保の上限に対するいちばん大きい割合（1 を超えたものは働き手で読めない）"
+        "確保の上限に対するいちばん大きい割合（1 を超えたものはワーカーで読めない）"
     );
 }
 
-/// 働き手で `n` 件ずつ同時に読む。
+/// ワーカーで `n` 件ずつ同時に読む。
 fn in_parallel(remote: &CodecSet, files: &[PathBuf], n: usize) {
     let t = Instant::now();
     let mut times = Vec::new();
@@ -396,7 +396,7 @@ fn in_parallel(remote: &CodecSet, files: &[PathBuf], n: usize) {
         files = files.len(),
         total_ms = ms(t.elapsed()),
         per_second = files.len() as f64 / t.elapsed().as_secs_f64(),
-        "働き手で同時に読んだ全体"
+        "ワーカーで同時に読んだ全体"
     );
-    summary("1 件（働き手・同時）", times);
+    summary("1 件（ワーカー・同時）", times);
 }

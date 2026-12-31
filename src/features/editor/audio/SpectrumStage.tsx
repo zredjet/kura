@@ -33,9 +33,9 @@ const ts = t.spectrum;
 
 /** 上部からさらにあける量（CSS px）。 */
 const GAP = 12;
-/** 帯の 1 段が測れないときの高さ（CSS px）。 */
+/** 帯域の 1 段が測れないときの高さ（CSS px）。 */
 const DEFAULT_LANE = 52;
-/** 面の中の目盛りのための余白（CSS px）：上は札、左はイコライザの dB、右はスペクトルの dB、下は周波数。 */
+/** 面の中の目盛りのための余白（CSS px）：上はラベル、左はイコライザの dB、右はスペクトルの dB、下は周波数。 */
 const AXIS = { top: 40, left: 36, right: 40, bottom: 20 };
 
 /** スペクトルの面の色（CSS の変数を計算した色）。 */
@@ -94,7 +94,7 @@ function channelOptions(channels: number): { value: string; label: string }[] {
 
 /** 面の左上の凡例（線の見本つき。押せない文字）。 */
 function SpectrumLegend({ left }: { left: number }) {
-  // 見るイコライザがなければ「出力」だけ。サイドチェーンを直しているなら、そのコンプレッサーの入力だけ（M18 段 5）
+  // 見るイコライザがなければ「出力」だけ。サイドチェーンを修正しているなら、そのコンプレッサーの入力だけ（M18 段 5）
   const { node, sidechain } = useSpectrumEdit();
   const hasTarget = node !== null && !sidechain;
   return (
@@ -125,7 +125,7 @@ function SpectrumLegend({ left }: { left: number }) {
   );
 }
 
-/** 選ぶメニューの項目（今の値に印）。 */
+/** 選ぶメニューの項目（今の値にマーク）。 */
 function choices<T>(
   list: readonly T[],
   now: T,
@@ -138,7 +138,7 @@ function choices<T>(
 /**
  * 面の右上の表示の設定（表示だけ。文書に入らない）：今の値を出したボタン（チャンネル・イコライザの目盛り）と［…］（落ちる
  * 速さ・傾きの補正・スペクトルの範囲・最大の保持を消す）。押すと下にメニューを開く。押せるものだけ枠と地を付け、凡例と
- * 見分ける（画面での確かめ：凡例と見分けにくかった）。
+ * 見分ける（画面での確認：凡例と見分けにくかった）。
  */
 function SpectrumControls() {
   const settings = useAudioStore((s) => s.spectrum);
@@ -229,8 +229,8 @@ function SpectrumControls() {
 }
 
 /**
- * スペクトルの面の舞台（M17 段 5）：上に細い波形の帯（曲の全体・選択・再生位置。`WaveStage` を帯の高さで描く）、下に面の
- * canvas（描くのは `SpectrumController`）と右上の札。面は `role="group"` で、点は飾り（読み上げとキーの道は右パネルの表）。
+ * スペクトルの面の舞台（M17 段 5）：上に細い波形のバー（曲の全体・選択・再生位置。`WaveStage` を帯域の高さで描く）、下に面の
+ * canvas（描くのは `SpectrumController`）と右上のラベル。面は `role="group"` で、点は飾り（読み上げとキーの経路は右パネルの表）。
  */
 export function SpectrumStage() {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -244,7 +244,7 @@ export function SpectrumStage() {
   const pointer = useRef<number | null>(null);
   const announce = useAudioStore((s) => s.eqAnnounce);
 
-  // 帯の高さ：上部の下から目盛りと 1 段
+  // 帯域の高さ：上部の下から目盛りと 1 段
   useLayoutEffect(() => {
     const root = rootRef.current;
     if (!root) return;
@@ -320,7 +320,7 @@ export function SpectrumStage() {
     return () => host.removeEventListener('wheel', onWheel);
   }, []);
 
-  /** 札の上の手（面の手にしない：札のダブルクリックでベルを足さない・札の右クリックでメニューを開かない）。 */
+  /** ラベルの上の編集操作（面の編集操作にしない：ラベルのダブルクリックでベルを足さない・ラベルの右クリックでメニューを開かない）。 */
   const onChip = (e: { target: EventTarget }) =>
     e.target instanceof Element && e.target.closest('[data-spec-chip]') !== null;
 
@@ -329,7 +329,7 @@ export function SpectrumStage() {
     return { x: e.clientX - (r?.left ?? 0), y: e.clientY - (r?.top ?? 0) };
   };
 
-  /** ポインタを載せた所：バンドの曲線・山の印・吹き出し。 */
+  /** ポインタを載せた箇所：バンドの曲線・ピークのマーク・吹き出し。 */
   const hoverAt = (x: number, y: number) => {
     const c = spectrumController();
     if (!c) return;
@@ -391,8 +391,8 @@ export function SpectrumStage() {
       <div className={styles.specStrip} style={{ height: stripHeight }}>
         <WaveStage />
       </div>
-      {/* 面はフォーカスを受けてキー（バンドを動かす・選ぶ）を取るまとまり（design.md の「読み上げとキーの道」：
-          role="group" の面に、選んだバンドの読みを添える）。点は飾りで、キーと読み上げの道は右パネルの表 */}
+      {/* 面はフォーカスを受けてキー（バンドを動かす・選ぶ）を取るまとまり（design.md の「読み上げとキーの経路」：
+          role="group" の面に、選んだバンドの読みを添える）。点は飾りで、キーと読み上げの経路は右パネルの表 */}
       <div
         ref={faceRef}
         className={styles.specFace}

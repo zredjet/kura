@@ -25,7 +25,7 @@ export function groupNote(messages: readonly (string | null)[]): {
   return { first, note: `${first}（${t.moreReasons(formatCount(distinct.length - 1))}）` };
 }
 
-/** 群の行（飛ばした・失敗は行の言葉を読んで添える。理由がアイテムごとに違えばそう言う）。 */
+/** 群の行（スキップした・失敗は行の言葉を読んで添える。理由がアイテムごとに違えばそう言う）。 */
 function ResultGroup({
   job,
   group,
@@ -58,7 +58,7 @@ function ResultGroup({
 
 /**
  * 一括の結果のシート（M14 段 7）：対象の件数・状態と理由ごとの群（［一覧で選ぶ］）・警告・作ったアイテムを選ぶ・
- * ［飛ばしたもの・失敗したものをもう一度…］（その一括の写しで当てる）・［元に戻す…］（元に戻せる件数があるとき）。
+ * ［スキップしたもの・失敗したものをもう一度…］（その一括のコピーで適用する）・［元に戻す…］（元に戻せる件数があるとき）。
  */
 export function BatchResultSheet() {
   const job = useResultStore((s) => s.job);

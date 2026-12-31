@@ -108,7 +108,7 @@ describe('EntryList の「ここから再生」', () => {
     vi.mocked(playPlaylist).mockClear();
   });
 
-  it('ユニット単位で開いた中身の行は、そのアイテムと行のエントリを渡す（P1）', () => {
+  it('ユニット単位で開いた内容の行は、そのアイテムと行のエントリを渡す（P1）', () => {
     show('unit');
     fireEvent.click(screen.getByRole('button', { name: ja.playlist.expand('Y') }));
     const fonts = screen.getAllByRole('button', { name: /f-font/ });
@@ -131,7 +131,7 @@ describe('EntryList の「ここから再生」', () => {
   });
 });
 
-/** `act` で 1 回だけ再生を頼み、そのとき渡した「ここから」（`fromItem`・`fromEntry`）を返す。 */
+/** `act` で 1 回だけ再生を要求し、そのとき渡した「ここから」（`fromItem`・`fromEntry`）を返す。 */
 function played(act: () => void) {
   vi.mocked(playPlaylist).mockClear();
   act();
@@ -140,7 +140,7 @@ function played(act: () => void) {
   return vi.mocked(playPlaylist).mock.lastCall?.[3];
 }
 
-/** 同じ行を ダブルクリック・右クリックの「ここから再生」・選んで ↩ の 3 つの道で再生し、渡した値を返す。 */
+/** 同じ行を ダブルクリック・右クリックの「ここから再生」・選んで ↩ の 3 つの経路で再生し、渡した値を返す。 */
 function playEachWay(row: HTMLElement) {
   const doubleClick = played(() => fireEvent.doubleClick(row));
   let shortcut: string | undefined;
@@ -151,7 +151,7 @@ function playEachWay(row: HTMLElement) {
     shortcut = first.shortcut;
     first.onSelect();
   });
-  // メニューの手がかりの ↩ が、同じ行で同じことをする
+  // メニューの編集操作がかりの ↩ が、同じ行で同じことをする
   expect(shortcut).toBe('↩');
   const enter = played(() => {
     fireEvent.click(row);
@@ -166,14 +166,14 @@ describe('EntryList の ↩・ダブルクリック・右クリックの「こ�
     menus.length = 0;
   });
 
-  it('ユニット単位：エントリの行と、▸ で開いた中身のどの行も、3 つの道で押した行のアイテムとエントリを渡す', () => {
+  it('ユニット単位：エントリの行と、▸ で開いた内容のどの行も、3 つの経路で押した行のアイテムとエントリを渡す', () => {
     show('unit');
     fireEvent.click(screen.getByRole('button', { name: ja.playlist.expand('Y') }));
     const cases: Array<[HTMLElement, { itemId: number; entryId: number }]> = [
       [screen.getByRole('button', { name: /^X/ }), { itemId: 3, entryId: 10 }],
       [screen.getByRole('button', { name: /^Y/ }), { itemId: 2, entryId: 11 }],
       [screen.getByRole('button', { name: /b-audio/ }), { itemId: 2, entryId: 11 }],
-      // 開いた中身のフォントの行：エントリの先頭のメンバー b でなく f（Rust が後ろの c から始める）
+      // 開いた内容のフォントの行：エントリの先頭のメンバー b でなく f（Rust が後ろの c から始める）
       [screen.getByRole('button', { name: /f-font/ }), { itemId: 3, entryId: 11 }],
       [screen.getByRole('button', { name: /c-video/ }), { itemId: 4, entryId: 11 }],
     ];
@@ -182,7 +182,7 @@ describe('EntryList の ↩・ダブルクリック・右クリックの「こ�
     }
   });
 
-  it('ファイル単位：メンバーのどの行も、3 つの道で押した行のアイテムとエントリを渡す', () => {
+  it('ファイル単位：メンバーのどの行も、3 つの経路で押した行のアイテムとエントリを渡す', () => {
     show('file');
     const [xf, yf] = screen.getAllByRole('button', { name: /f-font/ });
     const cases: Array<[HTMLElement, { itemId: number; entryId: number }]> = [

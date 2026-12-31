@@ -2,7 +2,7 @@
 //! M22 段 2。docs/editing.md §22.3）。
 //!
 //! 既存の `edit_mask_view`（M21 段 4）と同じ lock-free 公開・32 MiB 予算 LRU・`relieve` 優先解放設計に従い、
-//! 長辺 96 px 目標の最粗プレビュー段でレイヤーの枝出力を描いて RGBA8 タイルで配る。
+//! 長辺 96 px 目標の最粗プレビューレベルでレイヤーのブランチ出力を描いて RGBA8 タイルで配る。
 
 use std::time::Instant;
 
@@ -42,17 +42,17 @@ pub(in crate::edit::editor) struct PublishedLayerThumb {
 /// `edit_layer_thumb` が返すサムネイル情報（`/edit/{session}/layer/{key}/{level}/{tx}/{ty}`）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct LayerThumbInfo {
-    /// 出力指紋の先頭 8 バイトの小文字 16 進（16 文字・immutable 鍵）。
+    /// 出力指紋の先頭 8 バイトの小文字 16 進（16 文字・immutable キー）。
     pub key: String,
     /// 描いた時点の文書の rev。
     pub rev: u64,
     /// 対象レイヤーの代表ノード ID。
     pub node: NodeId,
-    /// 選んだプレビュー段（0〜3）。
+    /// 選んだプレビューレベル（0〜3）。
     pub level: u8,
-    /// 等倍の枝出力の大きさ。
+    /// 等倍のブランチ出力の大きさ。
     pub full: (u64, u64),
-    /// 段のキャンバスの大きさ。
+    /// レベルのキャンバスの大きさ。
     pub canvas: (u64, u64),
     /// タイルの 1 辺（256）。
     pub tile: u32,
@@ -177,7 +177,7 @@ pub fn layer_thumb(
         }));
     };
 
-    // layer.blend（非 PassThrough）はそのレイヤー自身の枝出力（inputs[1]）を描き、
+    // layer.blend（非 PassThrough）はそのレイヤー自身のブランチ出力（inputs[1]）を描き、
     // 通過グループ・単独ノードはその出力（通過グループは inputs[1] = グループ末尾）を描く。
     let target_port = if n.op == "layer.blend" {
         let params_val = match n.params {
@@ -197,7 +197,7 @@ pub fn layer_thumb(
                 None => {
                     return Ok(LayerThumbOutcome::Failed(Problem {
                         code: ProblemCode::Invalid,
-                        message: format!("レイヤーノード {} の枝入力がありません", node.0),
+                        message: format!("レイヤーノード {} のブランチ入力がありません", node.0),
                         issues: Vec::new(),
                     }));
                 }
@@ -235,7 +235,7 @@ pub fn layer_thumb(
         }));
     }
 
-    // Dim::AtMost（text.render 枝）は上界ではなく実寸からサムネイル段・等倍寸法を決定する（M25 段 4）
+    // Dim::AtMost（text.render ブランチ）は上界ではなく実寸からサムネイル段・等倍寸法を決定する（M25 段 4）
     let limits = editor.runtime.preview(|e| e.limits().clone());
     let resolved_full_shape = match full_shape {
         Shape::Image {
@@ -267,7 +267,8 @@ pub fn layer_thumb(
         Ok(lp) => lp,
         Err(e) => {
             return Ok(LayerThumbOutcome::Failed(
-                EditorError::from_engine("レイヤーサムネイルの段の計画を作れません", e).problem(),
+                EditorError::from_engine("レイヤーサムネイルのレベルの計画を作れません", e)
+                    .problem(),
             ));
         }
     };

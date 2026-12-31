@@ -216,7 +216,7 @@ fn render_point(x0: i32, x1: i32, y0: i32, y1: i32, x: i32) -> i32 {
 /// `⌊k·ady / adx⌋ ·（sy − base）` を足したもの。点を 4 つの組（`k mod 4`）に分け、組ごとに 4 点ずつ同じ式で進める
 /// （`4·ady = q4·adx + r4` として `err += r4`、`y += 4·base + q4·(sy − base)`、`err >= adx` なら `err -= adx`・
 /// `y += sy − base`）。どの点の `y` も C と同じで、掛け算は点ごとに 1 回（`d[x] *= fromdB[y]`）。組どうしは依存しないので、
-/// 点ごとに前の点を待たない（C の形は試験 `render_line_matches_the_c_loop` が照らす）。
+/// 点ごとに前の点を待たない（C の形は試験 `render_line_matches_the_c_loop` が照合する）。
 fn render_line(n: i32, x0: i32, x1: i32, y0: i32, y1: i32, d: &mut [f32]) {
     let dy = y1 - y0;
     let adx = x1 - x0;

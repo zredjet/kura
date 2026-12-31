@@ -17,7 +17,7 @@ function image(container: HTMLElement): HTMLImageElement | null {
   return container.querySelector('img');
 }
 
-/** 絵が読めたことにする（jsdom は画像を読まないので、大きさを付けて load を送る）。 */
+/** 画像が読めたことにする（jsdom は画像を読まないので、大きさを付けて load を送る）。 */
 function load(img: HTMLImageElement, w: number, h: number) {
   Object.defineProperty(img, 'naturalWidth', { configurable: true, value: w });
   Object.defineProperty(img, 'naturalHeight', { configurable: true, value: h });
@@ -111,7 +111,7 @@ describe('MediaImage', () => {
     expect(img).toHaveAttribute('data-render', 'pixelated');
   });
 
-  it('プレビュー（contain）のドット絵は、箱に収まる最大の整数倍に置く', () => {
+  it('プレビュー（contain）のドット絵は、枠に収まる最大の整数倍に置く', () => {
     const { container } = render(
       <MediaImage
         source={{ ...base, pixelArt: true, alpha: 'binary' }}
@@ -147,7 +147,7 @@ describe('MediaImage', () => {
     expect(img.style.width).toBe('216px');
   });
 
-  it('箱より大きいドット絵は縮めて補間する。ドット絵でなければ大きさを変えない', () => {
+  it('枠より大きいドット絵は縮めて補間する。ドット絵でなければ大きさを変えない', () => {
     const big = render(
       <MediaImage
         source={{ ...base, pixelArt: true }}
@@ -189,7 +189,7 @@ describe('MediaImage', () => {
     expect(img).not.toHaveAttribute('data-checker');
   });
 
-  it('作り直し中（stale）も今の絵を出し、rev を URL に付ける。まだなければ代わりのもの', () => {
+  it('作り直し中（stale）も今の画像を出し、rev を URL に付ける。まだなければ代わりのもの', () => {
     const stale = render(
       <MediaImage source={{ ...base, thumbState: 'stale', thumbRev: 4 }} size="s" fit="cover" />,
     );
@@ -208,7 +208,7 @@ describe('MediaImage', () => {
     expect(document.querySelector('img')).toBeNull();
   });
 
-  it('フォントは字の形を mask にして色を付ける（<img> にしない）', () => {
+  it('フォントは文字の形を mask にして色を付ける（<img> にしない）', () => {
     const { container } = render(
       <MediaImage
         source={{ ...base, kind: 'font', thumbRev: 2, alpha: 'binary' }}

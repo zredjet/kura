@@ -25,7 +25,7 @@ pub async fn import_preview(
     .await
 }
 
-/// 取り込みジョブを積み、ジョブの ID を返す。進捗は `job://progress` で届く。
+/// 取り込みジョブを投入し、ジョブの ID を返す。進捗は `job://progress` で届く。
 #[tauri::command]
 #[specta::specta]
 pub async fn import_start(

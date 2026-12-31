@@ -1,12 +1,12 @@
 //! 事実の投影とドット絵の判定 v1（純粋な関数。DB に触らない）。
 //!
 //! - 事実（`media_facts` の列）は、解析の結果（`analysis_results` の正規の形）と読み取りの記録（[`ReadRecord`]）から
-//!   [`project`] で作る。投影の版 [`FACTS_V`] を上げても、読み直さずに結果の表から作り直せる。
-//! - ドット絵の自動の判定 v1（決定 7。[`pixel_art_v1`]、版 [`PIXEL_RULE`]）：aseprite は常にはい、svg・jpeg は常にいいえ。
+//!   [`project`] で作る。投影のバージョン [`FACTS_V`] を上げても、読み直さずに結果の表から作り直せる。
+//! - ドット絵の自動の判定 v1（決定 7。[`pixel_art_v1`]、バージョン [`PIXEL_RULE`]）：aseprite は常にはい、svg・jpeg は常にいいえ。
 //!   ほかは「等倍：見える色が 64 色以下・長辺 512 以下・半透明なし」か「拡大：可逆で 2≤k≤64・元の大きさ 4px 以上」ならはい。
 //!   表示と検索の実効値は「設定 ?? 自動」（`asset_settings.pixel_art` ?? `media_facts.pixel_art`）。
 //! - JPEG と、見出しでアルファがないと分かった（か見出しを読めなかった）HEIC・HEIF は読まずに形式から書く（[`from_format`]。
-//!   透過なし・色数は計らない・ドット絵でない。決定 5・15）。アルファのある HEIC・HEIF は読んでほかの画像と同じく投影する。
+//!   透過なし・色数は計測しない・ドット絵でない。決定 5・15）。アルファのある HEIC・HEIF は読んでほかの画像と同じく投影する。
 
 use std::collections::BTreeMap;
 
@@ -22,9 +22,9 @@ use kura_engine::analysis::{Analysis, Reasoned};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-/// 投影の版（列の作り方を変えたら上げる。上がった行は、読み直さずに結果の表から作り直す）。
+/// 投影のバージョン（列の作り方を変えたら上げる。上がった行は、読み直さずに結果の表から作り直す）。
 pub const FACTS_V: i64 = 1;
-/// ドット絵の判定の版（[`pixel_art_v1`] の規則と定数）。
+/// ドット絵の判定のバージョン（[`pixel_art_v1`] の規則と定数）。
 pub const PIXEL_RULE: i64 = 1;
 /// 等倍のドット絵の見える色の数の上限。
 pub const NATIVE_MAX_COLORS: u16 = 64;
@@ -46,7 +46,7 @@ pub enum ReadRecord {
     Image { w: u64, h: u64 },
     /// フレームの列（キャンバスの大きさとフレームの数）。
     Frames { w: u64, h: u64, count: u64 },
-    /// 音声（`bits` は元の形式の標本の深さ。非可逆の形式・分からなければ null）。
+    /// 音声（`bits` は元の形式のサンプルの深さ。非可逆の形式・分からなければ null）。
     Audio {
         rate: u32,
         channels: u16,
@@ -91,7 +91,7 @@ impl ReadRecord {
         }
     }
 
-    /// 流して読んだ音声から作る（M13 段 2。`from_value` の音声と同じ欄：レート・チャンネル・長さ・元の形式の深さ）。
+    /// ストリーミングで読んだ音声から作る（M13 段 2。`from_value` の音声と同じ欄：レート・チャンネル・長さ・元の形式の深さ）。
     pub fn from_audio(
         rate: u32,
         channels: u16,
@@ -129,8 +129,8 @@ impl ReadRecord {
     }
 }
 
-/// 事実（`media_facts` の、解析から決まる列。読み取りの記録の列（decoder など）は別に持つ）。None は NULL（計っていない・
-/// 計れない）。
+/// 事実（`media_facts` の、解析から決まる列。読み取りの記録の列（decoder など）は別に持つ）。None は NULL（計測していない・
+/// 計測できない）。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MediaFacts {
     pub facts_v: i64,
@@ -146,7 +146,7 @@ pub struct MediaFacts {
     pub pixel_art: Option<bool>,
     pub pixel_rule: Option<i64>,
     pub frame_count: Option<i64>,
-    /// 積分ラウドネス（LUFS）。計れなければ None で `loudness_reason`。
+    /// 積分ラウドネス（LUFS）。計測できなければ None で `loudness_reason`。
     pub loudness: Option<f64>,
     pub loudness_reason: Option<String>,
     pub loudness_range: Option<f64>,
@@ -177,7 +177,7 @@ fn in_scale(k: u32) -> bool {
     (SCALE_MIN..=SCALE_MAX).contains(&k)
 }
 
-/// ドット絵の自動の判定 v1（決定 7。版 [`PIXEL_RULE`]）。材料が足りず決まらなければ None。
+/// ドット絵の自動の判定 v1（決定 7。バージョン [`PIXEL_RULE`]）。材料が足りず決まらなければ None。
 ///
 /// - svg・jpeg はいいえ。aseprite ははい。
 /// - 拡大：倍率が可逆で、両方の軸が 2≤k≤64、元の大きさ（各辺 / k）が 4px 以上ならはい。
@@ -313,7 +313,7 @@ pub fn project(
 }
 
 /// 読まずに形式から書く事実（JPEG と、見出しでアルファがないと分かった・見出しを読めなかった HEIC・HEIF。決定 5・15）：
-/// 透過なし・色数は計らない・ドット絵でない・1 コマ（Kura はこれらを静止画として扱い、HEIC の連続した画像も先頭だけを
+/// 透過なし・色数は計測しない・ドット絵でない・1 コマ（Kura はこれらを静止画として扱い、HEIC の連続した画像も先頭だけを
 /// 使う。`アニメ:なし` に入る）。
 pub fn from_format(format: &str) -> MediaFacts {
     MediaFacts {
@@ -627,7 +627,7 @@ mod tests {
         assert_eq!(
             judge((16, 16), &opaque, &colors(1, 1), &null_axes),
             Some(true),
-            "1 色の小さな絵"
+            "1 色の小さな画像"
         );
         assert_eq!(
             pixel_art_v1(&PixelArtInput {
@@ -702,7 +702,7 @@ mod tests {
         assert_eq!((f.pixel_art, f.pixel_rule), (Some(true), Some(PIXEL_RULE)));
         assert_eq!((f.loudness, f.has_loop, f.sample_rate), (None, None, None));
 
-        // 結果がなければ計っていない（NULL）。ドット絵は決めない
+        // 結果がなければ計測していない（NULL）。ドット絵は決めない
         let f = project(
             "png",
             Some(&ReadRecord::Image { w: 4, h: 4 }),
@@ -714,7 +714,7 @@ mod tests {
         assert_eq!(f.alpha, None);
     }
 
-    /// 音声：ラウドネスは計れなければ NULL と理由、ループ点と深さ（可逆の形式だけ）。
+    /// 音声：ラウドネスは計測できなければ NULL と理由、ループ点と深さ（可逆の形式だけ）。
     #[test]
     fn project_records_audio_facts() {
         let read = ReadRecord::Audio {
@@ -787,10 +787,10 @@ mod tests {
             (f.loudness, f.loudness_reason.as_deref()),
             (None, Some("silent"))
         );
-        assert_eq!(f.has_loop, None, "ループの結果がなければ計っていない");
+        assert_eq!(f.has_loop, None, "ループの結果がなければ計測していない");
     }
 
-    /// JPEG・アルファのない HEIC は読まずに形式から：透過なし・色数は計らない・ドット絵でない・1 コマ。
+    /// JPEG・アルファのない HEIC は読まずに形式から：透過なし・色数は計測しない・ドット絵でない・1 コマ。
     #[test]
     fn facts_from_format() {
         for format in ["jpeg", "heic", "heif"] {

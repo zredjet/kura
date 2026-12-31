@@ -127,7 +127,7 @@ export function ImageTextPane({
   }, [doc.nodes, layer.textNode]);
   const params = isEditingThisLayer ? textEdit.params : docParams;
 
-  // 非インライン編集中でも日本語 IME 変換中に途中文字列で IPC を飛ばさず、
+  // 非インライン編集中でも日本語 IME 変換中に途中文字列で IPC をスキップせず、
   // 高速連続入力中も先行応答（acked < pendingTicket）で手元文字列を巻き戻さないローカル下書き
   const [bodyDraft, setBodyDraft] = useState<{
     layerId: number;

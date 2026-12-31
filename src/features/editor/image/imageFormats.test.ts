@@ -11,7 +11,7 @@ describe('書き出しの名前（Rust の export_name と同じ規則）', () =
     expect(exportName('scan.TIF', 'tiff')).toBe('scan.TIF');
   });
 
-  it('形式が違えば語幹に今の拡張子（拡張子のない名前・知らない拡張子も）', () => {
+  it('形式が違えば語幹に今の拡張子（拡張子のない名前・未知の拡張子も）', () => {
     expect(exportName('hero.psd', 'png')).toBe('hero.png');
     expect(exportName('hero.png', 'webp')).toBe('hero.webp');
     expect(exportName('archive.v2.gif', 'png')).toBe('archive.v2.png');

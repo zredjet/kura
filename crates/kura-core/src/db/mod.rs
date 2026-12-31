@@ -38,21 +38,21 @@ pub struct Db {
     reader_returned: Condvar,
 }
 
-/// 読み取りの接続の置き場（閉じたら空にして、もう貸さない）。
+/// 読み取りの接続のストア（閉じたら空にして、もう貸さない）。
 struct Readers {
     conns: Vec<Connection>,
     closed: bool,
 }
 
 impl Db {
-    /// DB を開き（なければ作り）、マイグレーションを適用する（当てる前のバックアップは取らない。テストと新しい DB 用）。
+    /// DB を開き（なければ作り）、マイグレーションを適用する（適用する前のバックアップは取らない。テストと新しい DB 用）。
     pub fn open(path: &Path) -> Result<Self> {
         Self::open_with(path, |_, _| Ok(())).map(|(db, _)| db)
     }
 
     /// DB を開き、マイグレーションを適用する（docs/data-model.md §5）。未適用のマイグレーションがある既存の DB
-    /// （user_version が 1 以上）では、当てる前に `before_migrating(書き込みの接続, 今の版)` を呼ぶ（当てる前のバックアップ）。
-    /// それが失敗したら当てずに失敗する。当てたら WAL を本体へ移して空にする。失敗はどれも `CoreError::Upgrade`。
+    /// （user_version が 1 以上）では、適用する前に `before_migrating(書き込みの接続, 今のバージョン)` を呼ぶ（適用する前のバックアップ）。
+    /// それが失敗したら適用せずに失敗する。適用したら WAL を本体へ移して空にする。失敗はどれも `CoreError::Upgrade`。
     pub fn open_with<F>(path: &Path, before_migrating: F) -> Result<(Self, MigrationReport)>
     where
         F: FnOnce(&Connection, usize) -> Result<()>,
@@ -192,7 +192,7 @@ impl Drop for Db {
     }
 }
 
-/// 未適用のマイグレーションを当てる（Db::open_with の手順）。
+/// 未適用のマイグレーションを適用する（Db::open_with の手順）。
 fn upgrade<F>(
     conn: &mut Connection,
     list: &[Migration],
@@ -218,9 +218,9 @@ where
     }
     let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.0;
     let started = std::time::Instant::now();
-    // 新しい DB（版 0）には残すものがないので、フックは既存の DB だけ
+    // 新しい DB（バージョン 0）には残すものがないので、フックは既存の DB だけ
     if from > 0 {
-        // フックが理由を付けて断ったとき（空き容量が足りない）はそのまま返す。ほかの失敗はバックアップの失敗
+        // フックが理由を付けて拒否したとき（空き容量が足りない）はそのまま返す。ほかの失敗はバックアップの失敗
         before_migrating(conn, from).map_err(|err| match err {
             CoreError::Upgrade(err) => err,
             err => UpgradeError::backup(&err),
@@ -238,11 +238,11 @@ where
             from,
             reached = failure.reached,
             error = %failure.error,
-            "ライブラリの DB を新しい版にできませんでした"
+            "ライブラリの DB を新しいバージョンにできませんでした"
         );
         UpgradeError::apply(name, &failure.error, from, failure.reached.max(from))
     })?;
-    // 同時に開いた新しい版の Kura が、この Kura の知らない版まで当てていたら開かない
+    // 同時に開いた新しいバージョンの Kura が、この Kura の未対応のバージョンまで適用していたら開かない
     let now = applied(conn)?;
     if now > list.len() {
         return Err(UpgradeError::Newer {
@@ -251,7 +251,7 @@ where
         }
         .into());
     }
-    // 当てた分の WAL を本体へ移して空にする（残すと次に開くときに WAL を読み直して約 40ms かかる）
+    // 適用した部分の WAL を本体へ移して空にする（残すと次に開くときに WAL を読み直して約 40ms かかる）
     let checkpoint = std::time::Instant::now();
     if let Err(err) = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())) {
         tracing::warn!(%err, "マイグレーションのあとの WAL を空にできませんでした");
@@ -265,7 +265,7 @@ where
         before_ms = report.before_ms,
         checkpoint_ms = report.checkpoint_ms,
         ms = ms(started),
-        "ライブラリの DB を新しい版にしました"
+        "ライブラリの DB を新しいバージョンにしました"
     );
     Ok(report)
 }
@@ -444,11 +444,11 @@ mod tests {
         );
     }
 
-    // ===== 開くときのマイグレーション（当てる前のフック・WAL・失敗の言葉。docs/data-model.md §5）=====
+    // ===== 開くときのマイグレーション（適用する前のフック・WAL・失敗の言葉。docs/data-model.md §5）=====
 
     use crate::db::testing::one;
 
-    /// 1 つ前の版の DB をファイルに作り、子のある行を入れる（WAL に書いたまま閉じない形にはしない）。
+    /// 1 つ前のバージョンの DB をファイルに作り、子のある行を入れる（WAL に書いたまま閉じない形にはしない）。
     fn previous_version(dir: &Path) -> std::path::PathBuf {
         let path = dir.join("library.sqlite");
         let mut conn = Connection::open(&path).unwrap();
@@ -479,7 +479,7 @@ mod tests {
         let path = previous_version(dir.path());
         let mut seen = None;
         let (db, report) = Db::open_with(&path, |conn, from| {
-            // 当てる前の状態が見える
+            // 適用する前の状態が見える
             seen = Some((from, applied(conn)?));
             Ok(())
         })
@@ -488,12 +488,12 @@ mod tests {
         assert_eq!(seen, Some((previous, previous)));
         assert_eq!((report.from, report.to), (previous, MIGRATIONS.len()));
         assert_eq!(report.applied.len(), 1);
-        // 当てたら WAL を本体へ移して空にする（次に開くときに読み直さない）
+        // 適用したら WAL を本体へ移して空にする（次に開くときに読み直さない）
         assert_eq!(wal_len(&path), 0);
         drop(db);
-        // 当て済みの DB と、新しい DB では呼ばない
+        // 適用済みの DB と、新しい DB では呼ばない
         let (_db, report) =
-            Db::open_with(&path, |_, _| panic!("当て済みの DB でフックを呼んだ")).unwrap();
+            Db::open_with(&path, |_, _| panic!("適用済みの DB でフックを呼んだ")).unwrap();
         assert!(report.applied.is_empty());
         let fresh = dir.path().join("fresh.sqlite");
         let (_db, report) =
@@ -520,7 +520,7 @@ mod tests {
             "{err}"
         );
         assert_eq!(version_of(&path), MIGRATIONS.len() - 1);
-        // フックが理由を付けて断ったら（当てる前の空き容量の確かめ）、その理由のまま返す
+        // フックが理由を付けて拒否したら（適用する前の空き容量の確認）、その理由のまま返す
         let err = Db::open_with(&path, |_, _| {
             Err(UpgradeError::NoSpace {
                 needed: 10,
@@ -554,14 +554,14 @@ mod tests {
         })
         .err()
         .unwrap();
-        assert!(hooked, "当てる前のフックは呼ぶ");
+        assert!(hooked, "適用する前のフックは呼ぶ");
         match &err {
             CoreError::Upgrade(UpgradeError::Apply { migration, .. }) => {
                 assert_eq!(migration, "9999_fails");
             }
             other => panic!("{other}"),
         }
-        // 途中まで当てた分（1 つ前の版からの最新）は残り、失敗した分は戻る
+        // 途中まで適用した分（1 つ前のバージョンからの最新）は残り、失敗した部分は戻る
         let conn = Connection::open(&path).unwrap();
         assert_eq!(applied(&conn).unwrap(), MIGRATIONS.len());
         assert_eq!(one::<i64>(&conn, "SELECT count(*) FROM item_tags"), 1);
@@ -575,9 +575,11 @@ mod tests {
             .unwrap()
             .pragma_update(None, "user_version", 99)
             .unwrap();
-        let err = Db::open_with(&path, |_, _| panic!("新しい版の DB でフックを呼んだ"))
-            .err()
-            .unwrap();
+        let err = Db::open_with(&path, |_, _| {
+            panic!("新しいバージョンの DB でフックを呼んだ")
+        })
+        .err()
+        .unwrap();
         assert!(
             matches!(
                 err,

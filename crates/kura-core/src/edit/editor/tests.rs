@@ -1,4 +1,4 @@
-//! エディタのセッションのテスト（偽のエンジンの部品・固定の段のコーデックで、Linux でも回る）：開く・手・取り消し・表示・
+//! エディタのセッションのテスト（ダミーのエンジンの部品・固定の段のコーデックで、Linux でも回る）：開く・編集操作・取り消し・表示・
 //! スポイト・タイルの配信・閉じると予算が 0・下書き・保存の連携。
 
 use std::collections::BTreeMap;
@@ -78,7 +78,7 @@ fn add_item_as(lib: &Library, bytes: &[u8], ext: &'static str, w: i64, h: i64) -
             tx.execute(
                 "INSERT INTO items (hash, ext, kind, mime, size_bytes, width, height, title, original_name, original_path,
                                     source_site, imported_at, updated_at, thumb_state, proxy_state, analysis_state)
-                 VALUES (?1, ?5, 'image', 'image/' || ?5, ?2, ?3, ?4, '絵', '絵.' || ?5, '/src/絵.' || ?5, 'local', 1, 1,
+                 VALUES (?1, ?5, 'image', 'image/' || ?5, ?2, ?3, ?4, '絵', '画像.' || ?5, '/src/画像.' || ?5, 'local', 1, 1,
                          'ready', 'not_needed', 'ready')",
                 params![&hash[..], size, w, h, ext],
             )?;
@@ -87,7 +87,7 @@ fn add_item_as(lib: &Library, bytes: &[u8], ext: &'static str, w: i64, h: i64) -
         .unwrap()
 }
 
-/// 予算を決められる偽のファクトリ（固定の段だけのコーデックの組）。
+/// 予算を決められるダミーのファクトリ（固定の段だけのコーデックセット）。
 struct Budgeted(u64);
 
 impl EngineFactory for Budgeted {
@@ -199,12 +199,12 @@ fn shown(v: &ViewOutcome) -> &ImageViewInfo {
     }
 }
 
-/// 元（PNG）に文書を当てた全体の値（キャッシュなしの正）。
+/// 元（PNG）に文書を適用した全体の値（キャッシュなしの正）。
 fn rendered(png: &[u8], g: &Graph) -> Value {
     rendered_as(png, "png", g)
 }
 
-/// 元（形式 `format`）に文書を当てた全体の値（キャッシュなしの正）。
+/// 元（形式 `format`）に文書を適用した全体の値（キャッシュなしの正）。
 fn rendered_as(bytes: &[u8], format: &str, g: &Graph) -> Value {
     let engine = Engine::new().unwrap();
     let (value, _) = CodecSet::pinned()
@@ -234,8 +234,8 @@ fn rendered_as(bytes: &[u8], format: &str, g: &Graph) -> Value {
         .value
 }
 
-/// 全体の値 `full` のフレーム `frame` のタイル `tx, ty` の RGBA8 と大きさ（配信の道 `tile_rgba` とは別に作る：`read_rect` で行を
-/// 詰めて読み、`for_each_rgba8_key` で色にする。各画素はスポイトの値（`sample`。16 ビットの四捨五入・パレットの色）とも照らす）。
+/// 全体の値 `full` のフレーム `frame` のタイル `tx, ty` の RGBA8 と大きさ（配信の経路 `tile_rgba` とは別に作る：`read_rect` で行を
+/// 詰めて読み、`for_each_rgba8_key` で色にする。各画素はスポイトの値（`sample`。16 ビットの四捨五入・パレットの色）とも照合する）。
 fn expected_tile(full: &PartialValue, frame: u32, tx: u32, ty: u32) -> (u32, u32, Vec<u8>) {
     let r = full.frame_rect(frame).unwrap();
     let (x, y) = (tx * TILE, ty * TILE);
@@ -271,7 +271,7 @@ fn expected_tile(full: &PartialValue, frame: u32, tx: u32, ty: u32) -> (u32, u32
 }
 
 /// 配信したタイル（RGBA8 と PNG）が、全体の値のフレーム `frame` の同じタイル（[`expected_tile`]。右端・下端は小さい）と同じ。
-/// PNG は読み直して大きさと画素を照らす。
+/// PNG は読み直して大きさと画素を照合する。
 fn assert_tiles_match(env: &Env, session: &str, rev: u64, level: u8, frame: u32, expected: &Value) {
     let full = PartialValue::full(expected.clone());
     let rect = full.frame_rect(frame).unwrap();
@@ -323,7 +323,7 @@ fn assert_tiles_match(env: &Env, session: &str, rev: u64, level: u8, frame: u32,
     assert_eq!(get(0, ny, TileFormat::Rgba).unwrap_err().status(), 404);
 }
 
-/// 開くと対話の使用量と取り置きが 0 より大きく、閉じると 0（NFR-17・ADR-154）。閉じたセッションには答えない。
+/// 開くと対話の使用量と予約枠が 0 より大きく、閉じると 0（NFR-17・ADR-154）。閉じたセッションには応答しない。
 #[test]
 fn open_reserves_the_budget_and_close_returns_it() {
     let env = Env::new();
@@ -354,12 +354,12 @@ fn open_reserves_the_budget_and_close_returns_it() {
         step(&env.env(), &opened.session, Vec::new(), &Viewport::whole()),
         Err(EditorError::NoSession)
     ));
-    // 2 回閉じても、知らないセッションを閉じても何もしない
+    // 2 回閉じても、未知のセッションを閉じても何もしない
     close(&env.engine, &opened.session);
     close(&env.engine, "abc");
 }
 
-/// ライブラリを閉じると、開いていたエディタも閉じる（取り置きが 0 に戻る）。
+/// ライブラリを閉じると、開いていたエディタも閉じる（予約枠が 0 に戻る）。
 #[test]
 fn closing_the_library_closes_the_editor() {
     let dir = tempfile::tempdir().unwrap();
@@ -389,7 +389,7 @@ fn closing_the_library_closes_the_editor() {
     assert!(engine.current_editor().is_none());
 }
 
-/// 手を当てると表示の経路で描き、配信するタイルはキャッシュなしの描画と同じ。取り消し・やり直しは戻った先の番号を返し、
+/// 編集操作を適用すると表示の経路で描き、配信するタイルはキャッシュなしの描画と同じ。取り消し・やり直しは戻った先の番号を返し、
 /// 文書の差分は変わったノードだけ。
 #[test]
 fn steps_render_like_the_bulk_path_and_undo_returns_to_earlier_revs() {
@@ -420,7 +420,7 @@ fn steps_render_like_the_bulk_path_and_undo_returns_to_earlier_revs() {
         .unwrap();
     assert_tiles_match(&env, s, rev1, 0, 0, &rendered(&png, &g));
 
-    // 2 手をまとめて当てて、描くのは 1 回
+    // 2 操作をまとめて適用して、描くのは 1 回
     let out = env.step(
         s,
         vec![
@@ -446,7 +446,7 @@ fn steps_render_like_the_bulk_path_and_undo_returns_to_earlier_revs() {
         .unwrap();
     assert_tiles_match(&env, s, rev3, 0, 0, &rendered(&png, &g));
 
-    // 取り消し：戻った先の手の番号（1 手目のあと）。やり直しは同じ番号
+    // 取り消し：戻った先の編集操作の番号（1 操作目のあと）。やり直しは同じ番号
     let back = env.step(s, vec![Step::Undo, Step::Undo]);
     assert_eq!(back.status.rev, rev1);
     assert!(back.status.can_redo);
@@ -454,7 +454,7 @@ fn steps_render_like_the_bulk_path_and_undo_returns_to_earlier_revs() {
     let again = env.step(s, vec![Step::Redo]);
     assert_ne!(
         again.status.rev, rev3,
-        "2 手目のあとの番号（1 手目と 2 手目は別の手）"
+        "2 操作目のあとの番号（1 操作目と 2 操作目は別の編集操作）"
     );
     let again = env.step(s, vec![Step::Redo]);
     assert_eq!(again.status.rev, rev3);
@@ -464,7 +464,7 @@ fn steps_render_like_the_bulk_path_and_undo_returns_to_earlier_revs() {
     assert_eq!(shown(&same.view).changed, ChangedTiles::Tiles(Vec::new()));
 }
 
-/// 計画を作れない手は断り、状態を変えない（それより前の手は残る）。仮の値は確定・取り消しができる。
+/// 計画を作れない編集操作は拒否し、状態を変えない（それより前の編集操作は残る）。仮の値は確定・取り消しができる。
 #[test]
 fn invalid_steps_are_rejected_and_previews_commit_or_cancel() {
     let env = Env::new();
@@ -493,12 +493,12 @@ fn invalid_steps_are_rejected_and_previews_commit_or_cancel() {
     assert_eq!(
         out.doc.order,
         vec![NodeId(1)],
-        "断った手のあとの手は当てない"
+        "拒否した編集操作のあとの編集操作は適用しない"
     );
     let before = out.status.rev;
     shown(&out.view);
 
-    // 仮の値：履歴に入らない。捨てると頭に戻り、確定すると 1 手になる
+    // 仮の値：履歴に入らない。捨てるとヘッドに戻り、確定すると 1 操作になる
     let set = |axis: &str| Edit::SetParam {
         node: NodeId(1),
         key: "axis".into(),
@@ -529,7 +529,7 @@ fn invalid_steps_are_rejected_and_previews_commit_or_cancel() {
     );
     assert_eq!(c.status.rev, p.status.rev, "確定は仮の値の番号を引き継ぐ");
     assert_eq!(c.status.head, c.status.rev);
-    // 断る仮の値は前の状態のまま
+    // 拒否する仮の値は前の状態のまま
     let r = env.step(
         s,
         vec![Step::Preview {
@@ -540,7 +540,7 @@ fn invalid_steps_are_rejected_and_previews_commit_or_cancel() {
     assert!(!r.status.provisional);
 }
 
-/// 描画：最初の 1 本は末尾に `paint.actions` を足す 1 手、次からはそのノードへ追記。文書の差分は数だけ。スポイトは等倍の値。
+/// 描画：最初の 1 本は末尾に `paint.actions` を足す 1 操作、次からはそのノードへ追記。文書の差分は数だけ。スポイトは等倍の値。
 #[test]
 fn paint_steps_append_to_the_last_paint_node_and_sample_reads_them() {
     let env = Env::new();
@@ -613,7 +613,7 @@ fn paint_steps_append_to_the_last_paint_node_and_sample_reads_them() {
     assert_eq!(sample(&env.env(), s, 0, -1, 0).unwrap(), None);
 }
 
-/// タイルは表示した今か直前の rev・段にだけ答える（ほかは 404）。PNG は RGBA8 と同じ画素。
+/// タイルは表示した今か直前の rev・段にだけ応答する（ほかは 404）。PNG は RGBA8 と同じ画素。
 #[test]
 fn tiles_answer_only_the_published_views() {
     let env = Env::new();
@@ -703,7 +703,7 @@ fn tiles_answer_only_the_published_views() {
     );
 }
 
-/// 縮小して見ると段の計画で描き（段のタイル）、操作中は 1 段粗い。範囲を指すと範囲のタイルが有効になる。
+/// 縮小して見るとレベルの計画で描き（レベルのタイル）、操作中は 1 段粗い。範囲を指すと範囲のタイルが有効になる。
 #[test]
 fn zoomed_out_views_use_coarser_levels() {
     let env = Env::new();
@@ -860,7 +860,7 @@ fn open_refuses_other_kinds_and_replaces_the_previous_editor() {
     }
 }
 
-/// 下書き：頭が変わると置き、閉じても残る（S17）。下書きから開くと同じ文書で dirty、保存した頭に戻ると捨てる。
+/// 下書き：ヘッドが変わると置き、閉じても残る（S17）。下書きから開くと同じ文書で dirty、保存したヘッドに戻ると捨てる。
 #[test]
 fn drafts_follow_the_head_and_reopen_as_unsaved() {
     let env = Env::new();
@@ -872,7 +872,7 @@ fn drafts_follow_the_head_and_reopen_as_unsaved() {
     let draft = env.lib.db().read(|c| drafts::get(c, id)).unwrap().unwrap();
     assert_eq!(draft.base.version, 0);
     assert_eq!(draft.after_job, None);
-    // 保存した頭（開いた文書）に戻ると捨てる
+    // 保存したヘッド（開いた文書）に戻ると捨てる
     env.step(s, vec![Step::Undo]);
     env.engine.current_editor().unwrap().autosave.flush();
     assert!(env.lib.db().read(|c| drafts::get(c, id)).unwrap().is_none());
@@ -880,7 +880,7 @@ fn drafts_follow_the_head_and_reopen_as_unsaved() {
     close(&env.engine, s);
     let draft = env.lib.db().read(|c| drafts::get(c, id)).unwrap().unwrap();
 
-    // 開き直す：下書きがあることを知らせる（頭の文書で開く）
+    // 開き直す：下書きがあることを通知する（ヘッドの文書で開く）
     let plain = env.open(id);
     assert!(plain.draft.exists && plain.draft.fresh && !plain.draft.opened);
     assert!(plain.outcome.doc.nodes.is_empty());
@@ -903,8 +903,8 @@ fn drafts_follow_the_head_and_reopen_as_unsaved() {
     assert!(!discard_draft(&env.env(), id).unwrap());
 }
 
-/// 保存：積んだあとも編集を続けられ、終わるまで次の保存は Busy。終わると土台が新しい頭になり、積んだときの手に保存の印が
-/// 付く（その手に戻ると dirty でない）。保存のあとに続けた編集の下書きは、新しい頭を土台にする。
+/// 保存：投入したあとも編集を続けられ、終わるまで次の保存は Busy。終わると土台が新しいヘッドになり、投入時の編集操作に保存のフラグが
+/// 付く（その編集操作に戻ると dirty でない）。保存のあとに続けた編集の下書きは、新しいヘッドを土台にする。
 #[test]
 fn saving_continues_editing_and_marks_the_saved_rev() {
     let env = Env::new();
@@ -925,7 +925,7 @@ fn saving_continues_editing_and_marks_the_saved_rev() {
     env.start_jobs();
     let after = view(&env.env(), s, &Viewport::whole()).unwrap();
     assert_eq!(after.status.saving, None);
-    assert!(after.status.dirty, "頭は保存した手より後");
+    assert!(after.status.dirty, "ヘッドは保存した編集操作より後");
     assert!(
         after.notices.iter().any(|n| n == "保存しました"),
         "{:?}",
@@ -952,15 +952,15 @@ fn saving_continues_editing_and_marks_the_saved_rev() {
     }
     let back = env.step(s, vec![Step::Undo]);
     assert_eq!(back.status.rev, saved_rev);
-    assert!(!back.status.dirty, "保存した手に戻った");
-    // 続けた編集の下書きは新しい頭を土台にする
+    assert!(!back.status.dirty, "保存した編集操作に戻った");
+    // 続けた編集の下書きは新しいヘッドを土台にする
     env.step(s, vec![Step::Redo]);
     env.engine.current_editor().unwrap().autosave.flush();
     let draft = env.lib.db().read(|c| drafts::get(c, id)).unwrap().unwrap();
     assert_eq!((draft.base.version, draft.after_job), (1, None));
     assert!(env.lib.db().read(|c| drafts::is_fresh(c, &draft)).unwrap());
 
-    // 出力の形式を変えて保存：形式を変える手を確定してから積む
+    // 出力の形式を変えて保存：形式を変える編集操作を確定してから投入する
     let started = save(
         &env.env(),
         s,
@@ -983,7 +983,7 @@ fn saving_continues_editing_and_marks_the_saved_rev() {
         .unwrap()
         .unwrap();
     assert_eq!((head.version, head.ext.as_str()), (2, "webp"));
-    // 版の一覧
+    // バージョンの一覧
     let list = env.lib.db().read(|c| version_list(c, id)).unwrap();
     assert_eq!(
         list.iter().map(|v| (v.version, v.kind)).collect::<Vec<_>>(),
@@ -992,7 +992,7 @@ fn saving_continues_editing_and_marks_the_saved_rev() {
     assert_eq!(list[1].file_state, "waiting");
 }
 
-/// 別名で保存は保存の印だけ付け（土台は元のアイテムのまま）、版に戻したら開き直す（手・保存は Conflict）。
+/// 別名で保存は保存のフラグだけ付け（土台は元のアイテムのまま）、バージョンに戻したら開き直す（編集操作・保存は Conflict）。
 #[test]
 fn save_as_marks_saved_and_revert_requires_reopening() {
     let env = Env::new();
@@ -1005,7 +1005,7 @@ fn save_as_marks_saved_and_revert_requires_reopening() {
         &env.env(),
         s,
         SaveMode::SaveAs {
-            title: "写し".into(),
+            title: "コピー".into(),
             stem: "copy".into(),
         },
         None,
@@ -1023,7 +1023,7 @@ fn save_as_marks_saved_and_revert_requires_reopening() {
             "元のアイテムは変わらない"
         );
     }
-    // 上書きしてから元に戻す（別名で作ったアイテムの今と同じ中身の上書きは Conflict なので、もう 1 手当ててから）
+    // 上書きしてから元に戻す（別名で作ったアイテムの今と同じ内容の上書きは Conflict なので、もう 1 手当ててから）
     env.step(s, vec![flip("vertical")]);
     save(&env.env(), s, SaveMode::Overwrite, None).unwrap();
     assert!(env.jobs.wait_idle(WAIT));
@@ -1072,7 +1072,7 @@ fn add_wav(lib: &Library, rate: u32, frames: u64) -> i64 {
         .unwrap()
 }
 
-/// 音声の操作を足す手。
+/// 音声の操作を足す編集操作。
 fn audio_op(at: usize, op: &str, params: serde_json::Value) -> Step {
     Step::Commit {
         edit: Edit::AddNode {
@@ -1087,8 +1087,8 @@ fn audio_op(at: usize, op: &str, params: serde_json::Value) -> Step {
     }
 }
 
-/// 音声の保存は、上書き・版に戻すの前（今）と後の長さをフレームとレートで返す（「長さが変わりました」の比べ。ms では 1 ms 未満の
-/// 切り詰めもレート変換も同じになる）。前は確定した頭ではなく今（土台の版）で、保存を終えると新しい今になる。
+/// 音声の保存は、上書き・バージョンに戻すの前（今）と後の長さをフレームとレートで返す（「長さが変わりました」の比べ。ms では 1 ms 未満の
+/// 切り詰めもレート変換も同じになる）。前は確定したヘッドではなく今（土台のバージョン）で、保存を終えると新しい今になる。
 #[test]
 fn audio_saves_report_the_lengths_before_and_after() {
     let length = |frames, rate| AudioLength { frames, rate };
@@ -1147,8 +1147,8 @@ fn audio_saves_report_the_lengths_before_and_after() {
         &env.env(),
         s,
         SaveMode::SaveAs {
-            title: "写し".into(),
-            stem: "写し".into(),
+            title: "コピー".into(),
+            stem: "コピー".into(),
         },
         None,
     )
@@ -1157,7 +1157,7 @@ fn audio_saves_report_the_lengths_before_and_after() {
     assert!(env.jobs.wait_idle(WAIT));
     view(&env.env(), s, &vp).unwrap();
 
-    // 版に戻す：後は戻す先の版の長さ（途中の版も、元も）
+    // バージョンに戻す：後は戻す先のバージョンの長さ（途中のバージョンも、元も）
     let reverted = save(&env.env(), s, SaveMode::Revert { to: 1 }, None).unwrap();
     assert_eq!(
         reverted.lengths,
@@ -1195,7 +1195,7 @@ fn image_saves_do_not_report_lengths() {
     assert_eq!(started.lengths, None);
 }
 
-/// 新しい要求に取って代わられた描画は Superseded（当てた手は残る）。
+/// 新しい要求に取って代わられた描画は Superseded（適用した編集操作は残る）。
 #[test]
 fn superseded_renders_are_reported() {
     let env = Env::new();
@@ -1220,17 +1220,17 @@ fn superseded_renders_are_reported() {
     st.view = None;
     let r = editor.render(st, &Viewport::whole(), &stale).unwrap();
     assert_eq!(r, ViewOutcome::Superseded);
-    assert_eq!(st.session.head().node_count(), 1, "当てた手は残る");
+    assert_eq!(st.session.head().node_count(), 1, "適用した編集操作は残る");
     let r = editor.render(st, &Viewport::whole(), &newer).unwrap();
     shown(&r);
 }
 
-/// 保存が予算を待って駐車していれば、エディタのキャッシュを空にする（入力は数え直し、取り置きは外さない）。固定した値で
-/// キャッシュの確保が取り置きを超えていた分が戻り、駐車が解けて一括が通る（エディタは開いたまま）。
+/// 保存が予算を待って待機していれば、エディタのキャッシュを空にする（入力は数え直し、予約枠は外さない）。固定した値で
+/// キャッシュの確保が予約枠を超えていた部分が戻り、待機が解けて一括が通る（エディタは開いたまま）。
 #[test]
 fn a_parked_save_empties_the_editor_cache() {
-    // 予算 16 MiB・取り置き 8 MiB。入力 4.5 MiB と、編集中のノード（反転）の出力 4.5 MiB を固定すると、持ち続ける確保は
-    // 9 MiB（取り置きを超える）
+    // 予算 16 MiB・予約枠 8 MiB。入力 4.5 MiB と、編集中のノード（反転）の出力 4.5 MiB を固定すると、持ち続ける確保は
+    // 9 MiB（予約枠を超える）
     let env = Env::with(Arc::new(Budgeted(16 << 20)));
     let (w, h) = (1024u32, 1152u32);
     let input_bytes = u64::from(w) * u64::from(h) * 4;
@@ -1251,7 +1251,7 @@ fn a_parked_save_empties_the_editor_cache() {
         (8 << 20, 2 * input_bytes),
         "{u:?}"
     );
-    // 「予算 − 持ち続ける確保」（7 MiB）を超える一括の要求（7.5 MiB）は駐車する
+    // 「予算 − 持ち続ける確保」（7 MiB）を超える一括の要求（7.5 MiB）は待機する
     let need = 7_864_320;
     let got = Arc::new(Mutex::new(None));
     let waiter = {
@@ -1277,9 +1277,9 @@ fn a_parked_save_empties_the_editor_cache() {
         editor.relieve(st, &mut notices);
     }
     assert_eq!(notices.len(), 1);
-    // 駐車が解けて一括が通る（エディタは開いたまま、取り置きは外さない）
+    // 待機が解けて一括が通る（エディタは開いたまま、予約枠は外さない）
     while got.lock().unwrap().is_none() {
-        assert!(std::time::Instant::now() < deadline, "駐車が解けません");
+        assert!(std::time::Instant::now() < deadline, "待機が解けません");
         std::thread::sleep(Duration::from_millis(5));
     }
     let lease = waiter.join().unwrap();
@@ -1295,7 +1295,7 @@ fn a_parked_save_empties_the_editor_cache() {
     close(&env.engine, &s);
 }
 
-/// 描画の手を作る規則（末尾が有効な paint.actions なら追記、外したノードや別の操作なら足す）。
+/// 描画の編集操作を作る規則（末尾が有効な paint.actions なら追記、外したノードや別の操作なら足す）。
 #[test]
 fn paint_edit_follows_the_tail() {
     let engine = Engine::new().unwrap();
@@ -1353,7 +1353,7 @@ fn tiles_convert_every_pixel_format() {
 }
 
 /// フレームの列（GIF）：開いたまま（操作なし。入力をそのまま配る）と、反転したあとの、見ているフレームのタイルは全体の値の
-/// そのフレームと同じ（右端・下端も）。手のあと、見ていないフレームは描かないので 404。表示だけの要求でフレームを替えると、
+/// そのフレームと同じ（右端・下端も）。編集操作のあと、見ていないフレームは描かないので 404。表示だけの要求でフレームを替えると、
 /// そのフレームのタイルを配る。
 #[test]
 fn tiles_follow_the_viewed_frame() {
@@ -1417,7 +1417,7 @@ fn tiles_follow_the_viewed_frame() {
     close(&env.engine, s);
 }
 
-/// 仮の値がある間に、計画を作れない仮の値・確定の手を断っても、前の仮の値・番号・表示はそのまま（断った手は状態を変えない）。
+/// 仮の値がある間に、計画を作れない仮の値・確定の編集操作を拒否しても、前の仮の値・番号・表示はそのまま（拒否した編集操作は状態を変えない）。
 /// そのまま表示・スポイト・仮の値の確定ができる。
 #[test]
 fn rejected_steps_keep_the_previous_provisional() {
@@ -1447,7 +1447,7 @@ fn rejected_steps_keep_the_previous_provisional() {
     let p = env.step(s, vec![Step::Preview { edit: set(20) }]);
     assert!(p.status.provisional);
     assert_eq!(shown(&p.view).canvas, (20, 20));
-    // 画像の外へ切り抜く手は計画を作れない（仮の値・確定のどちらで送っても）
+    // 画像の外へ切り抜く編集操作は計画を作れない（仮の値・確定のどちらで送っても）
     for step in [
         Step::Preview { edit: set(40) },
         Step::Commit {
@@ -1492,8 +1492,8 @@ fn rejected_steps_keep_the_previous_provisional() {
     assert_tiles_match(&env, s, c.status.rev, 0, 0, &rendered(&png, &g));
 }
 
-/// 利用者が保存を中止した（一時停止の間に中止した）：失敗の言葉を出さず、中止したと知らせ、保存していない変更のまま次の保存を
-/// 積める（ADR-189）。
+/// 利用者が保存を中止した（一時停止の間に中止した）：失敗の言葉を出さず、中止したと通知、保存していない変更のまま次の保存を
+/// 投入できる（ADR-189）。
 #[test]
 fn canceling_a_save_tells_it_was_canceled_and_allows_the_next_save() {
     let env = Env::new();
@@ -1523,9 +1523,9 @@ fn canceling_a_save_tells_it_was_canceled_and_allows_the_next_save() {
     assert!(save(&env.env(), s, SaveMode::Overwrite, None).is_ok());
 }
 
-/// 開いているエディタの外で積んだ同じアイテムの保存が待っている間は、エディタの次の保存を Busy で断る（DB のジョブで見る。土台が
-/// ずれて Conflict になるため）。形式を変える手も確定しない。保存の口（`start_save`）も同じで、断るときは文書の部品も置かない。
-/// ほかのアイテムは積める。
+/// 開いているエディタの外で投入した同じアイテムの保存が待っている間は、エディタの次の保存を Busy で拒否する（DB のジョブで見る。土台が
+/// ずれて Conflict になるため）。形式を変える編集操作も確定しない。保存の API（`start_save`）も同じで、拒否するときは文書の部品も置かない。
+/// ほかのアイテムは投入できる。
 #[test]
 fn a_pending_save_blocks_the_next_save_of_an_open_editor() {
     let env = Env::new();
@@ -1571,8 +1571,11 @@ fn a_pending_save_blocks_the_next_save_of_an_open_editor() {
         assert!(matches!(busy, Err(EditorError::Busy(_))), "{busy:?}");
     }
     let still = view(&env.env(), s, &Viewport::whole()).unwrap();
-    assert_eq!(still.status, edited.status, "形式を変える手も確定しない");
-    // 保存の口も同じ（部品も置かない）
+    assert_eq!(
+        still.status, edited.status,
+        "形式を変える編集操作も確定しない"
+    );
+    // 保存の API も同じ（部品も置かない）
     let refused = doc(&["vertical", "vertical"]);
     let r = start_save(env.lib.db(), &env.jobs, &req(id, hash, refused.clone()));
     assert!(matches!(r, Err(CoreError::Busy(_))), "{r:?}");
@@ -1583,9 +1586,9 @@ fn a_pending_save_blocks_the_next_save_of_an_open_editor() {
             .read(|c| store::doc_id_by_digest(c, &root))
             .unwrap()
             .is_none(),
-        "断った保存の文書の部品は置かない"
+        "拒否した保存の文書の部品は置かない"
     );
-    // ほかのアイテムは積める
+    // ほかのアイテムは投入できる
     let other_hash: [u8; 32] = env
         .lib
         .db()
@@ -1612,7 +1615,7 @@ fn a_pending_save_blocks_the_next_save_of_an_open_editor() {
     close(&env.engine, s);
 }
 
-/// 開こうとして断られた誤り（`Opened` は比べられないので、開けたら止める）。
+/// 開こうとして拒否されたエラー（`Opened` は比べられないので、開けたら止める）。
 fn refused_open(env: &EditorEnv<'_>, item_id: i64, from_draft: bool) -> EditorError {
     match open(
         env,
@@ -1628,7 +1631,7 @@ fn refused_open(env: &EditorEnv<'_>, item_id: i64, from_draft: bool) -> EditorEr
     }
 }
 
-/// `job` が終わるまで、開いても下書きから開いても `SavePending` で断られ、セッションを作らない。
+/// `job` が終わるまで、開いても下書きから開いても `SavePending` で拒否され、セッションを作らない。
 fn assert_held_by(env: &EditorEnv<'_>, item_id: i64, job: JobId) {
     for from_draft in [false, true] {
         let err = refused_open(env, item_id, from_draft);
@@ -1643,7 +1646,7 @@ fn assert_held_by(env: &EditorEnv<'_>, item_id: i64, job: JobId) {
     }
 }
 
-/// 上書きを積み、手を足して閉じる（下書きは保存のあとの手まで。土台を待つジョブ付き）。
+/// 上書きを投入し、編集操作を足して閉じる（下書きは保存のあとの編集操作まで。土台を待つジョブ付き）。
 fn saved_then_edited_and_closed(env: &Env, item_id: i64) -> JobId {
     let opened = env.open(item_id);
     let s = &opened.session;
@@ -1654,7 +1657,7 @@ fn saved_then_edited_and_closed(env: &Env, item_id: i64) -> JobId {
     job
 }
 
-/// 保存のジョブが正しく終わったことを確かめ（Conflict で失敗していない）、アイテムの頭の版を返す。
+/// 保存のジョブが正しく終わったことを確認（Conflict で失敗していない）、アイテムのヘッドのバージョンを返す。
 fn assert_saved(env: &Env, item_id: i64, job: JobId) -> i64 {
     let record = env.jobs.get(job).unwrap();
     assert_eq!(record.state, JobState::Done, "{:?}", record.message);
@@ -1667,7 +1670,7 @@ fn assert_saved(env: &Env, item_id: i64, job: JobId) -> i64 {
 }
 
 /// 同じアイテムの保存が終わっていなければ開かない（待ち・一時停止。開いても下書きから開いても。ADR-189）：セッションがないので
-/// 手は Rust に届かず、下書きは置き換わらない・消えない。ほかのアイテムは開ける。
+/// 編集操作は Rust に届かず、下書きは置き換わらない・消えない。ほかのアイテムは開ける。
 #[test]
 fn a_pending_save_refuses_opening_and_keeps_the_draft() {
     let env = Env::new();
@@ -1688,20 +1691,20 @@ fn a_pending_save_refuses_opening_and_keeps_the_draft() {
     assert_eq!(env.jobs.get(job).unwrap().state, JobState::Paused);
     assert_held_by(&env.env(), id, job);
 
-    // 前のセッションの口にも手は届かない（前の問題：手で下書きが置き換わり、取り消すと消えた）
+    // 前のセッションの API にも編集操作は届かない（前の問題：編集操作で下書きが置き換わり、取り消すと消えた）
     let late = step(&env.env(), &s, vec![flip("horizontal")], &Viewport::whole());
     assert!(matches!(late, Err(EditorError::NoSession)), "{late:?}");
     assert_eq!(draft(), Some(kept), "下書きは置き換わらない・消えない");
 
-    // ほかのアイテムは開いて編集できる。そのあとも同じアイテムは断る
+    // ほかのアイテムは開いて編集できる。そのあとも同じアイテムは拒否する
     let o = env.open(other);
     env.step(&o.session, vec![flip("horizontal")]);
     close(&env.engine, &o.session);
     assert_held_by(&env.env(), id, job);
 }
 
-/// 再開して終わったら開ける：下書きは新しい頭の上で開け、続きの保存は Conflict にならず版が増える（結果まで確かめる。下書きから
-/// でも、下書きを使わずに頭から編集しても。上書きでも別名で保存でも）。
+/// 再開して終わったら開ける：下書きは新しいヘッドの上で開け、続きの保存は Conflict にならずバージョンが増える（結果まで確認する。下書きから
+/// でも、下書きを使わずに先頭から編集しても。上書きでも別名で保存でも）。
 #[test]
 fn resuming_the_pending_save_lets_the_next_save_succeed() {
     let env = Env::new();
@@ -1713,14 +1716,18 @@ fn resuming_the_pending_save_lets_the_next_save_succeed() {
     env.start_jobs();
     assert_eq!(assert_saved(&env, id, job), 1);
 
-    // 下書きは新しい頭に付け替わって開ける
+    // 下書きは新しいヘッドに付け替わって開ける
     let plain = env.open(id);
     assert_eq!(plain.base_version, 1);
     assert!(plain.draft.exists && plain.draft.fresh && !plain.draft.opened);
     let restored = env.open_with(id, Viewport::whole(), true);
     assert!(restored.draft.opened);
     assert_eq!(restored.base_version, 1);
-    assert_eq!(restored.outcome.doc.order.len(), 2, "保存のあとの手まで");
+    assert_eq!(
+        restored.outcome.doc.order.len(),
+        2,
+        "保存のあとの編集操作まで"
+    );
     assert!(restored.outcome.status.dirty);
     let s = &restored.session;
     let second = save(&env.env(), s, SaveMode::Overwrite, None).unwrap();
@@ -1731,7 +1738,7 @@ fn resuming_the_pending_save_lets_the_next_save_succeed() {
     assert!(!after.status.dirty);
     close(&env.engine, s);
 
-    // 下書きを使わずに開いても、頭の上で編集して保存できる（別名で保存も）
+    // 下書きを使わずに開いても、先頭の上で編集して保存できる（別名で保存も）
     let fresh = env.open(id);
     assert!(!fresh.draft.exists, "保存した文書と同じ下書きは消える");
     assert_eq!(fresh.base_version, 2);
@@ -1746,7 +1753,7 @@ fn resuming_the_pending_save_lets_the_next_save_succeed() {
         &env.env(),
         s,
         SaveMode::SaveAs {
-            title: "写し".into(),
+            title: "コピー".into(),
             stem: "copy".into(),
         },
         None,
@@ -1756,12 +1763,12 @@ fn resuming_the_pending_save_lets_the_next_save_succeed() {
     assert_eq!(
         assert_saved(&env, id, copy.job),
         3,
-        "別名はこのアイテムの版を増やさない"
+        "別名はこのアイテムのバージョンを増やさない"
     );
     close(&env.engine, s);
 }
 
-/// 保存のあとに手がなければ、終わると下書きは消えていて（同じ文書）、シートなしで開ける。
+/// 保存のあとに編集操作がなければ、終わると下書きは消えていて（同じ文書）、シートなしで開ける。
 #[test]
 fn a_draft_of_the_same_doc_is_gone_after_the_pending_save() {
     let env = Env::new();
@@ -1778,11 +1785,11 @@ fn a_draft_of_the_same_doc_is_gone_after_the_pending_save() {
     let again = env.open(id);
     assert!(!again.draft.exists);
     assert!(!again.outcome.status.dirty);
-    assert_eq!(again.outcome.doc.order.len(), 1, "保存した版の文書");
+    assert_eq!(again.outcome.doc.order.len(), 1, "保存したバージョンの文書");
     close(&env.engine, &again.session);
 }
 
-/// 中止したら開ける：頭は変わらず、下書きは同じ土台のまま開けて、保存のあとの手まで保存できる（前の問題：中止すると編集が失われた）。
+/// 中止したら開ける：先頭は変わらず、下書きは同じ土台のまま開けて、保存のあとの編集操作まで保存できる（前の問題：中止すると編集が失われた）。
 #[test]
 fn canceling_the_pending_save_opens_from_the_draft() {
     let env = Env::new();
@@ -1816,7 +1823,7 @@ fn canceling_the_pending_save_opens_from_the_draft() {
     close(&env.engine, s);
 }
 
-/// アプリを開き直す（ジョブの管理を止め、同じライブラリに新しいジョブの管理・エンジンを作る。動かし始めるのは呼び手）。
+/// アプリを開き直す（ジョブの管理を止め、同じライブラリに新しいジョブの管理・エンジンを作る。動かし始めるのは呼び出し側）。
 fn restart(env: &Env) -> (Arc<EngineServices>, JobManager) {
     env.jobs.shutdown();
     let engine = Arc::new(EngineServices::new(
@@ -1869,9 +1876,9 @@ fn a_paused_save_still_refuses_opening_after_a_restart() {
     close(&engine, &opened.session);
 }
 
-/// 迷う形も `save::pending_save` の見方に揃える：別名で保存（ジョブの入力のアイテムは元のアイテム）・版に戻すが待っている間も、
-/// 元のアイテムは開かない（次の保存を Busy で断るのと同じ条件）。別名で保存が終われば元のアイテムの土台は変わらず、版に戻すが
-/// 終われば頭が進む。
+/// 迷う形も `save::pending_save` の見方に揃える：別名で保存（ジョブの入力のアイテムは元のアイテム）・バージョンに戻すが待っている間も、
+/// 元のアイテムは開かない（次の保存を Busy で拒否するのと同じ条件）。別名で保存が終われば元のアイテムの土台は変わらず、バージョンに戻すが
+/// 終われば先頭が進む。
 #[test]
 fn save_as_and_revert_hold_the_item_they_came_from() {
     let env = Env::new();
@@ -1883,7 +1890,7 @@ fn save_as_and_revert_hold_the_item_they_came_from() {
         &env.env(),
         s,
         SaveMode::SaveAs {
-            title: "写し".into(),
+            title: "コピー".into(),
             stem: "copy".into(),
         },
         None,
@@ -1896,7 +1903,7 @@ fn save_as_and_revert_hold_the_item_they_came_from() {
     assert_eq!(
         assert_saved(&env, id, copy),
         0,
-        "別名はこのアイテムの版を増やさない"
+        "別名はこのアイテムのバージョンを増やさない"
     );
 
     let opened = env.open(id);
@@ -1908,7 +1915,7 @@ fn save_as_and_revert_hold_the_item_they_came_from() {
     assert_eq!(assert_saved(&env, id, first), 1);
     close(&env.engine, s);
 
-    // 版に戻す（動かし始める前のジョブの管理で積む）
+    // バージョンに戻す（動かし始める前のジョブの管理で投入する）
     let (engine, jobs) = restart(&env);
     let held = EditorEnv {
         library: &env.lib,
@@ -1947,8 +1954,8 @@ fn save_as_and_revert_hold_the_item_they_came_from() {
     close(&engine, &again.session);
 }
 
-/// 閉じている途中（前の要求がエディタの錠を持っている間）に別のアイテムを開いても、閉じ終わりが新しいエディタの取り置きを
-/// 消さない（取り置きを外すのは持ち主のエディタだけ。§12.10・ADR-154）。新しいエディタを閉じると 0 に戻る。
+/// 閉じている途中（前の要求がエディタのロックを持っている間）に別のアイテムを開いても、閉じ終わりが新しいエディタの予約枠を
+/// 消さない（予約枠を外すのは持ち主のエディタだけ。§12.10・ADR-154）。新しいエディタを閉じると 0 に戻る。
 #[test]
 fn closing_while_another_item_opens_keeps_the_new_reservation() {
     let env = Env::new();
@@ -1961,7 +1968,7 @@ fn closing_while_another_item_opens_keeps_the_new_reservation() {
         let (engine, session) = (env.engine.clone(), first.session.clone());
         std::thread::spawn(move || close(&engine, &session))
     };
-    // 置き場から外れた（閉じ終わりは錠を待っている）
+    // ストアから外れた（閉じ終わりはロックを待っている）
     while env.engine.current_editor().is_some() {
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -1978,8 +1985,8 @@ fn closing_while_another_item_opens_keeps_the_new_reservation() {
     assert_eq!((u.interactive, u.reserved), (0, 0), "{u:?}");
 }
 
-/// スポイトは描いている途中の表示を止めない（止めると、止めた要求の代わりの表示がどこからも返らない）：手の要求が錠を待って
-/// いる間にスポイトを頼んでも、手の表示は描かれて公開される。
+/// スポイトは描いている途中の表示を止めない（止めると、止めた要求の代わりの表示がどこからも返らない）：編集操作の要求がロックを待って
+/// いる間にスポイトを要求しても、編集操作の表示は描かれて公開される。
 #[test]
 fn sampling_does_not_supersede_a_render() {
     let env = Env::new();
@@ -2024,7 +2031,7 @@ fn sampling_does_not_supersede_a_render() {
     close(&env.engine, &s);
 }
 
-/// 実行の場の大きさをこの機械に任せたファクトリ（予算 2 GiB）。
+/// 実行コンテキストの大きさをこの機械に任せたファクトリ（予算 2 GiB）。
 struct Machine;
 
 impl EngineFactory for Machine {
@@ -2040,8 +2047,8 @@ impl EngineFactory for Machine {
     }
 }
 
-/// 書ける形式が読む確定した頭の出力の形は、全体を compile した形と同じ：手のあと（今の計画）・取り消しのあと・プレビューの途中
-/// （版ごとの計画）・版ごとの計画から頭が追い出されたあと（今の計画からの差分）。
+/// 書ける形式が読む確定したヘッドの出力の形は、全体を compile した形と同じ：編集操作のあと（今の計画）・取り消しのあと・プレビューの途中
+/// （バージョンごとの計画）・バージョンごとの計画から先頭が追い出されたあと（今の計画からの差分）。
 #[test]
 fn formats_read_the_head_shape_without_a_whole_compile() {
     let env = Env::new();
@@ -2080,18 +2087,18 @@ fn formats_read_the_head_shape_without_a_whole_compile() {
             mode: CommitMode::Step,
         }],
     );
-    check("手のあと", (8, 6));
+    check("編集操作のあと", (8, 6));
     env.step(s, vec![Step::Undo]);
     check("取り消しのあと", (16, 12));
     env.step(s, vec![Step::Redo]);
     check("やり直しのあと", (8, 6));
 
-    // プレビューの途中は確定した頭の形（仮の値の形ではない）
+    // プレビューの途中は確定したヘッドの形（仮の値の形ではない）
     let preview = |edit: Edit| Step::Preview { edit };
     let out = env.step(s, vec![preview(crop(1, 4, 4))]);
     assert_eq!(out.rejected, None);
     check("プレビューの途中", (8, 6));
-    // 版ごとの計画から頭が追い出されても（仮の値を 8 つより多く替えた）、今の計画からの差分で作る
+    // バージョンごとの計画から先頭が追い出されても（仮の値を 8 つより多く替えた）、今の計画からの差分で作る
     for i in 0..10 {
         let out = env.step(s, vec![preview(crop(1, 1 + i % 8, 1 + i % 6))]);
         assert_eq!(out.rejected, None);
@@ -2103,10 +2110,10 @@ fn formats_read_the_head_shape_without_a_whole_compile() {
         assert_ne!(st.plan_rev, rev);
         assert!(
             st.plans.iter().all(|(r, _)| *r != rev),
-            "頭の計画はもうない"
+            "ヘッドの計画はもうない"
         );
     }
-    check("頭の計画を覚えていないプレビューの途中", (8, 6));
+    check("ヘッドの計画を保持していないプレビューの途中", (8, 6));
     let f = formats::formats(&env.env(), s).unwrap();
     assert_eq!(f.current, "png");
     env.step(s, vec![Step::CancelPreview]);
@@ -2114,8 +2121,8 @@ fn formats_read_the_head_shape_without_a_whole_compile() {
     close(&env.engine, s);
 }
 
-/// 手のあとの書ける形式の読み（`edit_formats`）が手を待たせないことの測り：筆 5 万本の文書で、筆を 1 本描くたびに読む時間（全体を
-/// compile する道と比べる）と、読み続けている間の手の時間（読まないときと比べる）。release で
+/// 編集操作のあとの書ける形式の読み（`edit_formats`）が編集操作を待たせないことの計測：ストローク 5 万本の文書で、ブラシを 1 本描くたびに読む時間（全体を
+/// compile する経路と比べる）と、読み続けている間の編集操作の時間（読まないときと比べる）。release で
 /// `cargo test --release -p kura-core --lib formats_with_many_strokes -- --ignored --nocapture`。
 #[test]
 #[ignore]
@@ -2178,8 +2185,8 @@ fn formats_with_many_strokes() {
         formats::formats(&env.env(), &s).unwrap();
         reads.push(started.elapsed().as_secs_f64() * 1000.0);
     }
-    summary("筆 5 万本：手のあとの読み", reads);
-    // 比べ：全体を compile する道（今の頭の to_graph と compile。錠を持つ間）
+    summary("ストローク 5 万本：編集操作のあとの読み", reads);
+    // 比べ：全体を compile する経路（今のヘッドの to_graph と compile。ロックを持つ間）
     let editor = env.engine.current_editor().unwrap();
     let whole: Vec<f64> = (0..5)
         .map(|_| {
@@ -2194,10 +2201,10 @@ fn formats_with_many_strokes() {
             started.elapsed().as_secs_f64() * 1000.0
         })
         .collect();
-    summary("比べ：全体を compile する道", whole);
-    // 手と競るか：読まない間の手と、別のスレッドで読み続けている間の手
+    summary("比べ：全体を compile する経路", whole);
+    // 編集操作と競るか：読まない間の編集操作と、別のスレッドで読み続けている間の編集操作
     let quiet: Vec<f64> = (100..130).map(paint).collect();
-    summary("手（読まない間）", quiet);
+    summary("編集操作（読まない間）", quiet);
     let done = AtomicBool::new(false);
     let contended = std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -2209,12 +2216,12 @@ fn formats_with_many_strokes() {
         done.store(true, Ordering::Relaxed);
         ms
     });
-    summary("手（別のスレッドで読み続けている間）", contended);
+    summary("編集操作（別のスレッドで読み続けている間）", contended);
     close(&env.engine, &s);
 }
 
-/// 1 手の往復の目安（Rust の中だけ：手を当てる → 計画 → 確保 → 表示の経路 → 文書の差分。IPC・タイルの配信・WebKit は
-/// 含めない。NFR-11 の全体は段 6 で測る）。2048² の写真に 8px の筆（40 点）を 1 本ずつ足す：等倍の全体の表示と、縮小
+/// 1 操作の往復の目安（Rust の中だけ：編集操作を適用する → 計画 → 確保 → 表示の経路 → 文書の差分。IPC・タイルの配信・WebKit は
+/// 含めない。NFR-11 の全体は段 6 で測る）。2048² の写真に 8px のブラシ（40 点）を 1 本ずつ足す：等倍の全体の表示と、縮小
 /// （scale 0.25 → 段 2）の表示。release で
 /// `cargo test --release -p kura-core --lib editor_step_latency -- --ignored --nocapture`。
 #[test]
@@ -2273,7 +2280,7 @@ fn editor_step_latency() {
         ms.sort_by(f64::total_cmp);
         let at = |q: f64| ms[((ms.len() - 1) as f64 * q).round() as usize];
         println!(
-            "{what}：1 手 p50 {:.2} ms・p95 {:.2} ms・最大 {:.2} ms（{} 手。プレビューのスレッド {}）",
+            "{what}：1 操作 p50 {:.2} ms・p95 {:.2} ms・最大 {:.2} ms（{} 編集操作。プレビューのスレッド {}）",
             at(0.5),
             at(0.95),
             at(1.0),
@@ -2284,7 +2291,7 @@ fn editor_step_latency() {
     }
 }
 
-/// 格子を書く手（`meta.set_grid`。位置 `at`）。
+/// 格子を書く編集操作（`meta.set_grid`。位置 `at`）。
 fn set_grid(at: usize) -> Step {
     Step::Commit {
         edit: Edit::AddNode {
@@ -2299,8 +2306,8 @@ fn set_grid(at: usize) -> Step {
     }
 }
 
-/// レシピの見本のモード（M14 段 7）：見本の元（版 0 の空の文書）にレシピを継ぎ足して開き、結び付けはエディタの文書の ID に
-/// 付け替える。見本の下書きは開かず・置かず・消さず、アイテムへの保存（上書き・別名・版に戻す）は断る。頭の文書からレシピへ
+/// レシピの見本のモード（M14 段 7）：見本の元（バージョン 0 の空の文書）にレシピを末尾に連結して開き、結び付けはエディタの文書の ID に
+/// 付け替える。見本の下書きは開かず・置かず・消さず、アイテムへの保存（上書き・別名・バージョンに戻す）は拒否する。ヘッドの文書からレシピへ
 /// 戻す（見本で編集の保存）と同じレシピになる。ないレシピは NotFound。
 #[test]
 fn recipe_sample_opens_the_original_and_never_touches_the_item() {
@@ -2343,7 +2350,7 @@ fn recipe_sample_opens_the_original_and_never_touches_the_item() {
     )
     .unwrap();
     let before = crate::edit::recipes::get(env.lib.db(), &runtime, recipe).unwrap();
-    // 見本の下書き（今の手）を置いて閉じる
+    // 見本の下書き（今の編集操作）を置いて閉じる
     env.engine.current_editor().unwrap().autosave.flush();
     close(&env.engine, &s);
     let draft = env.lib.db().read(|c| drafts::get(c, id)).unwrap().unwrap();
@@ -2386,7 +2393,7 @@ fn recipe_sample_opens_the_original_and_never_touches_the_item() {
     assert_eq!(info.bindings.len(), 1);
     assert_eq!(info.bindings[0].node, sample_grid);
 
-    // 手を足しても下書きは置かない。アイテムには保存できない
+    // 編集操作を足しても下書きは置かない。アイテムには保存できない
     env.step(&sample.session, vec![flip("vertical")]);
     for mode in [
         SaveMode::Overwrite,
@@ -2401,7 +2408,7 @@ fn recipe_sample_opens_the_original_and_never_touches_the_item() {
     }
     env.step(&sample.session, vec![Step::Undo]);
 
-    // 頭の文書からレシピへ戻すと同じレシピ（ID は付け直す）
+    // ヘッドの文書からレシピへ戻すと同じレシピ（ID は付け直す）
     let back = head_graph(&env.env(), &sample.session).unwrap();
     let keep: Vec<NodeId> = back.nodes.iter().map(|n| n.id).collect();
     crate::edit::recipes::replace_from_editor(
@@ -2420,7 +2427,7 @@ fn recipe_sample_opens_the_original_and_never_touches_the_item() {
     let after = crate::edit::recipes::get(env.lib.db(), &runtime, recipe).unwrap();
     assert_eq!(after.recipe, before.recipe);
     close(&env.engine, &sample.session);
-    // 見本の下書きはそのまま、版も足していない
+    // 見本の下書きはそのまま、バージョンも足していない
     let kept = env.lib.db().read(|c| drafts::get(c, id)).unwrap().unwrap();
     assert_eq!(kept.updated_at, draft.updated_at);
     assert_eq!(kept.doc_id, draft.doc_id);
@@ -2447,8 +2454,8 @@ fn recipe_sample_opens_the_original_and_never_touches_the_item() {
     assert!(matches!(missing, EditorError::NotFound(_)), "{missing:?}");
 }
 
-/// レシピの見本のモード（M14 段 7 の検証の直し）：見本に保存した版があっても、文書は元にレシピを継ぎ足したもの（見本の
-/// 既存の編集は映らない）。N → 1 のレシピ（今の Kura で当てられないもの）は Invalid、前の保存が終わっていない見本は
+/// レシピの見本のモード（M14 段 7 の検証後の修正）：見本に保存したバージョンがあっても、文書は元にレシピを末尾に連結したもの（見本の
+/// 既存の編集は映らない）。N → 1 のレシピ（今の Kura で適用できないもの）は Invalid、前の保存が終わっていない見本は
 /// SavePending。
 #[test]
 fn recipe_sample_ignores_saved_edits_and_refuses_merge_and_pending() {
@@ -2475,7 +2482,7 @@ fn recipe_sample_ignores_saved_edits_and_refuses_merge_and_pending() {
         },
     )
     .unwrap();
-    // 見本に版を保存する（縦にも裏返して上書き）
+    // 見本にバージョンを保存する（縦にも裏返して上書き）
     env.step(&s, vec![flip("vertical")]);
     save(&env.env(), &s, SaveMode::Overwrite, None).unwrap();
     env.start_jobs();
@@ -2505,7 +2512,7 @@ fn recipe_sample_ignores_saved_edits_and_refuses_merge_and_pending() {
     assert_eq!(ops, [("image.flip", json!({ "axis": "horizontal" }))]);
     close(&env.engine, &sample.session);
 
-    // N → 1 の印のレシピは開かない
+    // N → 1 のフラグのレシピは開かない
     env.lib
         .db()
         .write(move |tx| {
@@ -2614,7 +2621,7 @@ fn recipe_sample_ignores_saved_edits_and_refuses_merge_and_pending() {
 }
 
 /// M19 段 5：［自動］（`Step::AutoAdjust`）が `adjust.levels` / `adjust.white_balance` の入力 0 を等倍で解析して
-/// `Edit::SetParams`（取り消し 1 手）で書き込むこと（直結・未キャッシュの上流ありの両方、対応外操作・フレームの列は拒否）。
+/// `Edit::SetParams`（取り消し 1 操作）で書き込むこと（直結・未キャッシュの上流ありの両方、対応外操作・フレームの列は拒否）。
 #[test]
 fn auto_adjust_step_writes_exact_params_and_undoes_in_one_step() {
     use kura_engine::analysis::image::histogram::Histogram;
@@ -2636,7 +2643,7 @@ fn auto_adjust_step_writes_exact_params_and_undoes_in_one_step() {
     let opened = env.open(id);
     let s = &opened.session;
 
-    // 1. 入力直結の adjust.levels に［自動］（非既定の R/G/B チャンネルが既定恒等へリセットされ、1 手 Undo で元へ戻る）
+    // 1. 入力直結の adjust.levels に［自動］（非既定の R/G/B チャンネルが既定恒等へリセットされ、1 回の Undo で元へ戻る）
     let custom_rgb = json!({
         "red": { "inBlack": 0.15, "inWhite": 0.85, "gamma": 1.4, "outBlack": 0.05, "outWhite": 0.95 },
         "green": { "inBlack": 0.1, "inWhite": 0.9, "gamma": 0.8, "outBlack": 0.0, "outWhite": 1.0 },
@@ -2680,7 +2687,7 @@ fn auto_adjust_step_writes_exact_params_and_undoes_in_one_step() {
     assert_eq!(got_lp.green, default_lp.green);
     assert_eq!(got_lp.blue, default_lp.blue);
 
-    // 1 回の Undo で元の非既定 RGB 値へ戻る（通常の SetParams 1 手）
+    // 1 回の Undo で元の非既定 RGB 値へ戻る（通常の SetParams 1 操作）
     let undone = env.step(s, vec![Step::Undo]);
     let after_undo: kura_engine::ops::adjust::levels::LevelsParams = serde_json::from_value(
         undone
@@ -2804,7 +2811,10 @@ fn auto_adjust_step_writes_exact_params_and_undoes_in_one_step() {
             node: added.created[0],
         }],
     );
-    assert!(rej.rejected.is_some(), "フレームの列では［自動］を断ること");
+    assert!(
+        rej.rejected.is_some(),
+        "フレームの列では［自動］を拒否すること"
+    );
     close(&env.engine, sg);
 
     // 5. Gray8 入力の adjust.white_balance は等倍ヒストグラムを取らず中立 (0, 0) へ短絡する
@@ -2902,7 +2912,7 @@ fn display_histogram_counts_whole_output_and_preserves_seam_last() {
     let opened = env.open(id);
     let s = &opened.session;
 
-    // ズームイン（左上 200×200 のみ表示・scale = 1.0 → 段 0 の部分描画）
+    // ズームイン（左上 200×200 のみ表示・scale = 1.0 → レベル 0 の部分描画）
     let zoomed = Viewport::Image(ImageViewport {
         frame: 0,
         rect: Some(kura_engine::geom::IRect::new(0, 0, 200, 200)),
@@ -2927,7 +2937,7 @@ fn display_histogram_counts_whole_output_and_preserves_seam_last() {
         &zoomed,
     )
     .unwrap();
-    // 1200×800 の粗い段（長辺 ≥ 512）は段 1（600×400 = 240,000 画素）。部分 View (200×200) ではなく全体が数えられる
+    // 1200×800 の粗いレベル（長辺 ≥ 512）は段 1（600×400 = 240,000 画素）。部分 View (200×200) ではなく全体が数えられる
     let h1 = histogram(&env.env(), s, 0).unwrap().unwrap();
     assert_eq!(h1.rev, step_res.status.rev);
     assert_eq!(h1.frame, 0);
@@ -2992,8 +3002,8 @@ fn display_histogram_counts_whole_output_and_preserves_seam_last() {
 
 /// M19 段 5：
 /// - `edit_histogram` は進行中の表示（`Latest`）を supersede せず、逆に自身が supersede されたら `Ok(None)` で即中断する。
-/// - `SEAM_NODE` の前回記録が無い状態（`None`）で粗い段描画をしても Drop ガードで `None` のまま保つ。
-/// - `compile_port_plan` が下流ノードを切り詰め、下流に重い操作がある鎖の `CoarseTarget::NodeInput` も粗い段（段 1）で描ける。
+/// - `SEAM_NODE` の前回記録が無い状態（`None`）で粗いレベル描画をしても Drop ガードで `None` のまま保つ。
+/// - `compile_port_plan` が下流ノードを切り詰め、下流に重い操作があるチェーンの `CoarseTarget::NodeInput` も粗いレベル（段 1）で描ける。
 #[test]
 fn display_histogram_cancel_and_coarse_node_input_pruning() {
     use kura_engine::render::preview::SEAM_NODE;
@@ -3050,7 +3060,7 @@ fn display_histogram_cancel_and_coarse_node_input_pruning() {
         assert!(got.is_none(), "supersede されたヒストグラム要求は None");
     }
 
-    // 3. exposure -> levels -> gaussian_blur の鎖で levels の入力 0 を粗い段描画：
+    // 3. exposure -> levels -> gaussian_blur のチェーンで levels の入力 0 を粗いレベル描画：
     //    下流の levels・gaussian_blur が切り詰められ、NotLinear に落ちず段 1 (600×400) で描ける
     let added = env.step(
         s,
@@ -3118,7 +3128,7 @@ fn display_histogram_cancel_and_coarse_node_input_pruning() {
             &kura_engine::NoMonitor,
         )
         .unwrap();
-        assert_eq!(level, 1, "NotLinear で段 0 に落ちず段 1 で描けること");
+        assert_eq!(level, 1, "NotLinear でレベル 0 に落ちず段 1 で描けること");
         assert_eq!(ef, 0);
         let cnt =
             kura_engine::analysis::image::histogram::count_partial(&pv, 0, &kura_engine::NoMonitor)
@@ -3139,7 +3149,7 @@ fn display_histogram_cancel_and_coarse_node_input_pruning() {
             .unwrap();
         assert!(
             rej.is_none(),
-            "supersede されても AutoAdjust の手は残ること"
+            "supersede されても AutoAdjust の編集操作は残ること"
         );
     }
     close(&env.engine, s);
@@ -3877,7 +3887,7 @@ fn m19_stage7_node_input_histogram_and_node_infos() {
 }
 
 /// M19 段 7（B3・C4・M4）：`Step::WhiteBalancePick` の 8bit・16bit・Indexed8（パレット解決）・Gray8・
-/// 黒/白飛び/透明拒否・下流幾何操作（crop＋flip＋rotate）逆写像・`in_node_space: true`＋フレームクランプ・1 手 Undo。
+/// 黒/白飛び/透明拒否・下流幾何操作（crop＋flip＋rotate）逆写像・`in_node_space: true`＋フレームクランプ・1 回の Undo。
 #[test]
 fn m19_stage7_white_balance_pick_formats_geometry_and_edges() {
     use kura_engine::value::{Image, ImageMeta, Palette, Raster};
@@ -3970,13 +3980,13 @@ fn m19_stage7_white_balance_pick_formats_geometry_and_edges() {
         out_px.rgba
     );
 
-    // 1 手 Undo で初期値（{}）に戻る
+    // 1 回の Undo で初期値（{}）に戻る
     let undone = env.step(s, vec![Step::Undo]);
     assert!(undone.rejected.is_none());
     let wb_node = undone.doc.nodes.iter().find(|n| n.id == wb_id).unwrap();
     assert_eq!(wb_node.params, json!({}));
 
-    // 黒 (20, 4)・純白 (20, 14)・透明 (20, 24) は in_node_space=true で直接拾っても拒否される
+    // 黒 (20, 4)・純白 (20, 14)・透明 (20, 24) は in_node_space=true で直接取得しても拒否される
     for (bx, by) in [(20, 4), (20, 14), (20, 24), (99, 99)] {
         let rej = env.step(
             s,
@@ -4262,7 +4272,7 @@ fn m19_stage7_detect_horizon_trait_injection_and_alpha_composite() {
     close(&plain.engine, &pop.session);
 }
 
-/// M19 段 7（B5・C7）：`Step::ApplyPreset` の途中挿入・`created` 複数返却・`KeepBase` 出力形式保持・1 手 Undo・
+/// M19 段 7（B5・C7）：`Step::ApplyPreset` の途中挿入・`created` 複数返却・`KeepBase` 出力形式保持・1 回の Undo・
 /// レシピ見本モード拒否・結び付け付きレシピの `prefix.next_id` 保護と `Moved` 検査・Merge/音声レシピ拒否。
 #[test]
 fn m19_stage7_apply_preset_mid_insert_bindings_and_guards() {
@@ -4524,8 +4534,8 @@ fn m19_stage7_apply_preset_mid_insert_bindings_and_guards() {
 }
 
 /// M19 段 7 修正（Major 2）：`detect_horizon` の極小画像（`7×7`）・細長バナー（`4000×12`）・`trim_alpha` 後 `< 8px` は
-/// Swift を呼ばず `Ok(None)`、有効細長（`2048×12`）は段 0 維持、段 0 フォールバック大画像（`2500×2500 Indexed8`）は
-/// フルサイズ一時確保なしに `2048×2048` へ中立灰合成付き箱縮小して検出へ渡す。
+/// Swift を呼ばず `Ok(None)`、有効細長（`2048×12`）はレベル 0 維持、レベル 0 フォールバック大画像（`2500×2500 Indexed8`）は
+/// フルサイズ一時確保なしに `2048×2048` へ中立灰合成付きボックス縮小して検出へ渡す。
 #[test]
 fn m19_stage7_detect_horizon_tiny_narrow_and_large_indexed8() {
     use kura_engine::value::{Image, ImageMeta, Palette, Raster};
@@ -4654,7 +4664,7 @@ fn m19_stage7_detect_horizon_tiny_narrow_and_large_indexed8() {
     assert_eq!(run_on(&trim_tiny, 32, 32, true), None);
     assert!(spy.calls.lock().unwrap().is_empty());
 
-    // 4. 有効な細長画像 2048×12：短辺 >= 8 を保つため段 0 のまま 2048×12 で呼ばれる
+    // 4. 有効な細長画像 2048×12：短辺 >= 8 を保つためレベル 0 のまま 2048×12 で呼ばれる
     let narrow_ok = Value::Image(Arc::new(Image {
         px: Raster::filled(2048, 12, PixelFormat::Rgb8, None, &[30, 60, 90]).unwrap(),
         meta: ImageMeta::default(),
@@ -4666,7 +4676,7 @@ fn m19_stage7_detect_horizon_tiny_narrow_and_large_indexed8() {
         assert_eq!((calls[0].w, calls[0].h), (2048, 12));
     }
 
-    // 5. 段 0 フォールバック大画像（2500×2500 Indexed8）：2048×2048 へ中立灰合成付き箱縮小される
+    // 5. レベル 0 フォールバック大画像（2500×2500 Indexed8）：2048×2048 へ中立灰合成付きボックス縮小される
     let pal = Palette {
         colors: vec![[255, 0, 255, 0], [40, 80, 120, 255]],
     };
@@ -4719,7 +4729,7 @@ fn m19_stage7_wb_pick_flip_rotate_crop_edge_and_out_of_bounds() {
     let env = Env::new();
     let id = add_item(&env.lib, &png_of(&val), 32, 32);
 
-    // 1. WB → flip(horizontal) → rotate(15°, crop, size=32×32)：四隅すべてが sx=0.5 端クランプ連鎖で有効に拾える
+    // 1. WB → flip(horizontal) → rotate(15°, crop, size=32×32)：四隅すべてが sx=0.5 端クランプ連鎖で有効に取得できる
     let op1 = env.open(id);
     let s1 = &op1.session;
     let add1 = env.step(
@@ -4890,7 +4900,7 @@ fn m19_stage7_compare_view_anisotropic_mip_and_reentry_changed() {
     );
     assert!(resized.rejected.is_none(), "{:?}", resized.rejected);
 
-    // vp.scale = 0.6：拡大側 X は 0.6 * 2.0 = 1.2 → 段 0（旧 .min() だと 0.6 * 0.5 = 0.3 → 段 1 でぼやけていた）
+    // vp.scale = 0.6：拡大側 X は 0.6 * 2.0 = 1.2 → レベル 0（旧 .min() だと 0.6 * 0.5 = 0.3 → 段 1 でぼやけていた）
     let vp = ImageViewport {
         frame: 0,
         rect: None,
@@ -4903,7 +4913,7 @@ fn m19_stage7_compare_view_anisotropic_mip_and_reentry_changed() {
     else {
         panic!("first compare_view should succeed");
     };
-    assert_eq!(first.level, 0, "拡大側軸の倍率で段 0 が選ばれること");
+    assert_eq!(first.level, 0, "拡大側軸の倍率でレベル 0 が選ばれること");
     assert_eq!(first.changed, ChangedTiles::All);
     let m = first.mapping.unwrap();
     assert!((m.scale_x - 2.0).abs() < 1e-6 && (m.scale_y - 0.5).abs() < 1e-6);
@@ -4939,7 +4949,7 @@ fn m19_stage7_compare_view_anisotropic_mip_and_reentry_changed() {
     close(&env.engine, s);
 }
 
-/// M19 段 7 修正（Minor 1）：`Expand::PerElement` を持つ文書へ結び付け付きプリセットを当てても
+/// M19 段 7 修正（Minor 1）：`Expand::PerElement` を持つ文書へ結び付け付きプリセットを適用しても
 /// `prefix` 側が `One / quantize: None` へ正規化されて成功し、文書の `PerElement` が保持されること。
 #[test]
 fn m19_stage7_apply_preset_with_bindings_preserves_per_element_expand() {
@@ -5051,7 +5061,7 @@ fn m19_stage7_apply_preset_with_bindings_preserves_per_element_expand() {
     close(&env.engine, s);
 }
 
-/// M20 段 3：複数 `Downscale` 継ぎ目を持つ枝分かれ DAG で、`SeamLastGuard` が
+/// M20 段 3：複数 `Downscale` 継ぎ目を持つ分岐 DAG で、`SeamLastGuard` が
 /// `edit_histogram`（別段の 2 継ぎ目）および `compare_view`（`unpin_after` を伴う 1 継ぎ目）の両方で
 /// メインキャンバスの全継ぎ目の `cache.last` を壊さず（かつ元々 `None` の継ぎ目も掃除して）保つこと。
 #[test]
@@ -5073,7 +5083,7 @@ fn m20_stage3_multi_seam_guard_protects_all_seams_across_histogram_and_compare()
     let opened = env.open(id);
     let s = &opened.session;
 
-    // 背骨 paint.actions（継ぎ目 0）＋ 上の枝 image.blank -> paint.actions（継ぎ目 1）→ layer.blend → exposure
+    // メインチェーン paint.actions（継ぎ目 0）＋ 上のブランチ image.blank -> paint.actions（継ぎ目 1）→ layer.blend → exposure
     let mut g = Graph::new_single();
     let spine_paint = NodeId(1);
     let blank = NodeId(2);
@@ -5241,7 +5251,7 @@ fn m20_stage3_multi_seam_guard_protects_all_seams_across_histogram_and_compare()
     close(&env.engine, s);
 }
 
-/// M20 段 3：複数入力（`Primary`＋`Fixed`）を持つ枝分かれ DAG で、`compile_port_plan` が到達可能な
+/// M20 段 3：複数入力（`Primary`＋`Fixed`）を持つ分岐 DAG で、`compile_port_plan` が到達可能な
 /// 入力スロットのみへ絞り（主入力は種共有のため常に残す）、`histogram_target`・`compare_view` が
 /// 入力数の食い違いなしに部分計画を段計画・描画できること。
 #[test]
@@ -5396,9 +5406,9 @@ fn m20_stage3_compile_port_plan_projects_reachable_inputs_for_multi_input_dag() 
     close(&env.engine, s);
 }
 
-/// M21 段 3：`Step::ApplyPreset` がマスク付き調整ダイヤモンドを含む枝分かれ文書に対して
-/// 背骨単位の途中位置（`at = 1`・`at = 2`）へ DAG プリセット・結び付け付きプリセットを正しく挿入でき、
-/// `KeepBase` 出力形式保持・全 `entry_ports` 張り替え・1 手 Undo・座標変化後 `Moved` 拒否・範囲外拒否を満たすこと。
+/// M21 段 3：`Step::ApplyPreset` がマスク付き調整ダイヤモンドを含む分岐文書に対して
+/// メインチェーン単位の途中位置（`at = 1`・`at = 2`）へ DAG プリセット・結び付け付きプリセットを正しく挿入でき、
+/// `KeepBase` 出力形式保持・全 `entry_ports` 張り替え・1 回の Undo・座標変化後 `Moved` 拒否・範囲外拒否を満たすこと。
 #[test]
 fn m21_stage3_apply_preset_mid_insert_into_masked_document() {
     use kura_engine::doc::{InputId, Node, NodeId, PortRef};
@@ -5509,7 +5519,7 @@ fn m21_stage3_apply_preset_mid_insert_into_masked_document() {
         .write(move |tx| super::super::recipes::insert(tx, &bound_recipe, 2))
         .unwrap();
 
-    // エディタを開いて背骨 [exp, D1(blend: tone, shape), flip] + 出力形式 To("png") を構築
+    // エディタを開いてメインチェーン [exp, D1(blend: tone, shape), flip] + 出力形式 To("png") を構築
     let opened = env.open(id);
     let s = &opened.session;
     let s1 = env.step(
@@ -5608,7 +5618,7 @@ fn m21_stage3_apply_preset_mid_insert_into_masked_document() {
     let flip = s3.created[0];
     let before_graph = head_graph(&env.env(), s).unwrap();
 
-    // A. 背骨添字 at = 1（exp と D1 の間）へ DAG プリセットを途中挿入
+    // A. メインチェーン添字 at = 1（exp と D1 の間）へ DAG プリセットを途中挿入
     let applied = env.step(
         s,
         vec![Step::ApplyPreset {
@@ -5637,12 +5647,12 @@ fn m21_stage3_apply_preset_mid_insert_into_masked_document() {
         },
         "KeepBase で出力形式 png を保つこと"
     );
-    // 1 手 Undo で元へ
+    // 1 回の Undo で元へ
     let undone = env.step(s, vec![Step::Undo]);
     assert!(undone.rejected.is_none());
     assert_eq!(head_graph(&env.env(), s).unwrap(), before_graph);
 
-    // B. 背骨添字 at = 2（D1 の直後・flip の前）へピボット結び付け付きプリセットを挿入：
+    // B. メインチェーン添字 at = 2（D1 の直後・flip の前）へピボット結び付け付きプリセットを挿入：
     //    D1 は SpaceMap::Identity なので成功し、pivot = (14, 22) が書かれ、flip が新ノードを読む
     let bound_ok = env.step(
         s,
@@ -5674,7 +5684,7 @@ fn m21_stage3_apply_preset_mid_insert_into_masked_document() {
         PortRef::Node { id: pv_id }
     );
 
-    // C. 背骨添字 at = 4（flip の後ろ）へピボット結び付け付きプリセット → SpaceMap::Affine 変化後なので拒否
+    // C. メインチェーン添字 at = 4（flip の後ろ）へピボット結び付け付きプリセット → SpaceMap::Affine 変化後なので拒否
     let bound_moved = env.step(
         s,
         vec![Step::ApplyPreset {
@@ -5687,7 +5697,7 @@ fn m21_stage3_apply_preset_mid_insert_into_masked_document() {
         "flip 後へのピボット結び付けは拒否されること"
     );
 
-    // D. 背骨長（4）を超える at = 5 は範囲外拒否
+    // D. メインチェーン長（4）を超える at = 5 は範囲外拒否
     let oob = env.step(
         s,
         vec![Step::ApplyPreset {

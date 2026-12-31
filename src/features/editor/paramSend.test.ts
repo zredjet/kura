@@ -23,7 +23,7 @@ describe('引数の送り方の振り分け', () => {
     expect(paramsSteps(2, now, { kind: 'cancel' })).toEqual([{ type: 'cancelPreview' }]);
   });
 
-  it('ドラッグ中は preview、離したら commitPreview（1 手）、esc で cancelPreview', () => {
+  it('ドラッグ中は preview、離したら commitPreview（1 操作）、esc で cancelPreview', () => {
     expect(paramSteps(3, 'colors', { kind: 'drag', value: 16 })).toEqual([
       { type: 'preview', edit: { type: 'setParam', node: 3, key: 'colors', value: 16 } },
     ]);
@@ -33,7 +33,7 @@ describe('引数の送り方の振り分け', () => {
     expect(paramSteps(3, 'colors', { kind: 'cancel' })).toEqual([{ type: 'cancelPreview' }]);
   });
 
-  it('矢印と数の入力は merge、Enter・離れたら seal、スイッチ・選択は 1 手', () => {
+  it('矢印と数の入力は merge、Enter・離れたら seal、スイッチ・選択は 1 操作', () => {
     expect(paramSteps(3, 'colors', { kind: 'nudge', value: 17 })).toEqual([
       {
         type: 'commit',
@@ -52,7 +52,7 @@ describe('引数の送り方の振り分け', () => {
   });
 });
 
-describe('操作の並びの手', () => {
+describe('操作の並びの編集操作', () => {
   it('並べ替えは範囲の中だけ', () => {
     expect(moveSteps([1, 2, 3], 2, -1)).toEqual([
       { type: 'commit', edit: { type: 'moveNode', node: 2, to: 0 }, mode: 'step' },

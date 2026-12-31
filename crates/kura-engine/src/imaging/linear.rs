@@ -1,6 +1,6 @@
 //! 線形光への行き来（sRGB の伝達関数。docs/editing.md §5.2・§19.1）。リサイズ（`imaging::resample`）と M19 の線形光の操作
 //! （露出・ホワイトバランス・ぼかし・ビネット・回転）が同じ部品を使う。値は凍結する（M19 段 1 で resample から値を変えずに
-//! 切り出した。変えるなら使う操作の版を上げる）。
+//! 切り出した。変えるなら使う操作のバージョンを上げる）。
 //!
 //! - 行き：8・16 ビットの `dec` の表（f32）。`dec[v] = f32(srgb_to_linear(v/M))`（f64 で求めて f32 に丸める）。
 //! - 戻り：[`encode`]。`enc[v] = f32(srgb_to_linear((v + 0.5)/M))` のしきい値の表で、`enc[v] ≤ l` となる v の数（いちばん近い
@@ -178,7 +178,7 @@ pub fn encode(l: f32, enc: &[f32]) -> u32 {
 mod tests {
     use super::*;
 
-    /// `Tables::encode` が 8・16 ビットとも、全しきい値とその前後 1 ULP・特殊値・一様標本で `encode` とビット一致する。
+    /// `Tables::encode` が 8・16 ビットとも、全しきい値とその前後 1 ULP・特殊値・一様サンプルで `encode` とビット一致する。
     #[test]
     fn fast_encode_matches_binary_search_everywhere() {
         for sixteen in [false, true] {

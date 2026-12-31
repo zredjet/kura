@@ -1,13 +1,13 @@
 //! MP4 の中の ALAC の読み取り（自作。`m4a-alac-symphonia-dec/1`。M16 段 3・ADR-219）。
 //!
-//! 入れ物は `codec::mp4_read`、ビット列は `codec::alac_read`。前の symphonia（`IsoMp4Reader` と `AlacDecoder`）と、正しい
-//! ファイルでは同じ形・同じ値（標本・タグ・元の形式）を出すので、識別子はそのまま（ADR-216 (2)）。違いは壊れたファイルと
+//! コンテナは `codec::mp4_read`、ビット列は `codec::alac_read`。前の symphonia（`IsoMp4Reader` と `AlacDecoder`）と、正しい
+//! ファイルでは同じ形・同じ値（サンプル・タグ・元の形式）を出すので、識別子はそのまま（ADR-216 (2)）。違いは壊れたファイルと
 //! symphonia が読み違える形だけ（各モジュールの説明・docs/editing.md §9.6）。
 //!
 //! - 形：パケットの長さ（stts の delta）の和を `Dim::Exact` にする。デコードした長さがそれと違えば壊れたファイル（形より
-//!   長く出てきたものも `Decode`）。数える量も `max_audio_frames`・`max_value_bytes` で確かめる。
-//! - 標本：32 ビットに左詰めした整数を `pcm::int_to_f32(v, 32)`（WAV・AIFF・FLAC と同じ値）。
-//! - 元の形式：cookie のビットの深さを入れ物の幅にしたもの（`pcm::container_bits`）。タグは MP4 の 7 つのキー
+//!   長く出てきたものも `Decode`）。数える量も `max_audio_frames`・`max_value_bytes` で確認する。
+//! - サンプル：32 ビットに左詰めした整数を `pcm::int_to_f32(v, 32)`（WAV・AIFF・FLAC と同じ値）。
+//! - 元の形式：cookie のビットの深さをコンテナの幅にしたもの（`pcm::container_bits`）。タグは MP4 の 7 つのキー
 //!   （`common::meta_from_tags`）。
 
 use std::io::BufReader;
@@ -29,8 +29,8 @@ use crate::value::{AudioSource, Value};
 /// MP4 の中の ALAC の読み取り。
 pub struct AlacCodec;
 
-/// パケットの大きさの上限の、非圧縮の標本のほかの分（要素の頭・DSE・FIL・後ろのごみ）。正しいエンコーダの出力は数十バイト。
-/// [`Decoder::stream_work_bytes`] の読み口の 4 MiB の内。
+/// パケットの大きさの上限の、非圧縮のサンプル以外の量（要素のヘッダ・DSE・FIL・後ろのごみ）。正しいエンコーダの出力は数十バイト。
+/// [`Decoder::stream_work_bytes`] のリーダーの 4 MiB の内。
 const PACKET_EXTRA: u64 = 1 << 20;
 
 fn dec_err(message: impl Into<String>) -> EngineError {
@@ -47,7 +47,7 @@ struct Probe {
     frames: u64,
 }
 
-/// 開いて、レート・チャンネルを上限で確かめる（symphonia の読み口と同じ順）。
+/// 開いて、レート・チャンネルを上限で確認する（symphonia のリーダーと同じ順）。
 fn open<'a>(
     media: &'a mut Media<'_>,
     limits: &Limits,
@@ -66,7 +66,7 @@ fn open<'a>(
     Ok(r)
 }
 
-/// パケットの大きさの上限（どの正しい ALAC のパケットも、非圧縮の標本と頭に収まる。超えるものは作業領域の見積もりの外
+/// パケットの大きさの上限（どの正しい ALAC のパケットも、非圧縮のサンプルと先頭に収まる。超えるものは作業領域の見積もりの外
 /// なので `Limit`。symphonia は読んだ。docs/editing.md §9.6）。
 fn packet_max(r: &Mp4Track<'_>) -> u64 {
     let fl = crate::codec::alac_read::Cookie::parse(&r.cookie)
@@ -76,7 +76,7 @@ fn packet_max(r: &Mp4Track<'_>) -> u64 {
     fl * r.channels as u64 * 4 + PACKET_EXTRA
 }
 
-/// 長さ（パケットの長さの和。読まずに数える。数える量を上限で確かめる）。
+/// 長さ（パケットの長さの和。読まずに数える。数える量を上限で確認する）。
 fn count(r: &mut Mp4Track<'_>, limits: &Limits, mon: &dyn Monitor) -> Result<u64, EngineError> {
     let max = packet_max(r);
     let (rate, channels) = (r.rate, u16::try_from(r.channels).unwrap_or(u16::MAX));
@@ -208,7 +208,7 @@ impl Decoder for AlacCodec {
         Ok(shape_of(&p))
     }
 
-    /// ファイルを開いて箱の頭と表を読む（全体を読み込まない）。
+    /// ファイルを開いてボックスのヘッダと表を読む（全体を読み込まない）。
     fn shape_file(
         &self,
         path: &Path,
@@ -262,9 +262,9 @@ impl Decoder for AlacCodec {
         true
     }
 
-    /// 前の symphonia の見積もりのまま（読み口の 4 MiB と、65,536 フレームの i32 の面・作業列・パケット（12 バイト ×
-    /// チャンネル）と tail（4 バイト））。今の自作の読み手は、i32 の面・f32 の写し・パケット（非圧縮の大きさまで）と tail
-    /// （2 チャンネル × 2 バイト）をフレームごとに持つので、この内。読み手が持つ表とタグは [`Decoder::held_bytes`]。
+    /// 前の symphonia の見積もりのまま（リーダーの 4 MiB と、65,536 フレームの i32 の面・作業列・パケット（12 バイト ×
+    /// チャンネル）と tail（4 バイト））。今の自作のリーダーは、i32 の面・f32 のコピー・パケット（非圧縮の大きさまで）と tail
+    /// （2 チャンネル × 2 バイト）をフレームごとに持つので、この内。リーダーが持つ表とタグは [`Decoder::held_bytes`]。
     fn stream_work_bytes(&self, _format: &str, shape: &Shape, _len: u64) -> u64 {
         let Shape::Audio { channels, .. } = shape else {
             return 0;
@@ -274,7 +274,7 @@ impl Decoder for AlacCodec {
         (4 << 20) + frames * ch * 12 + frames * 4
     }
 
-    /// 読み手が開くときに読んで持ち続けるもの（選んだトラックのサンプルの表と、7 つのキーのタグ。`codec::held::mp4`）。
+    /// リーダーが開くときに読んで持ち続けるもの（選んだトラックのサンプルの表と、7 つのキーのタグ。`codec::held::mp4`）。
     fn held_bytes(
         &self,
         src: &mut dyn ReadSeek,
@@ -330,7 +330,7 @@ mod tests {
         )
     }
 
-    /// 流して読む道（読み口から）。
+    /// ストリーミングで読む経路（リーダーから）。
     fn ours_stream(data: &[u8]) -> Result<Value, EngineError> {
         let limits = Limits::default();
         let mut c = Cursor::new(data.to_vec());
@@ -356,14 +356,14 @@ mod tests {
     ];
 
     /// afconvert・ffmpeg の ALAC（16・20・24・32 ビット、1・2・6・8 チャンネル、断片、タグ）を読む（段 3〜9 は前の symphonia の
-    /// 読み手と同じ値を確かめていた。値はデコーダのゴールデンが凍結する）。流して読む道も同じ。
+    /// リーダーと同じ値を確認していた。値はデコーダのゴールデンが凍結する）。ストリーミングで読む経路も同じ。
     #[test]
     fn fixtures_are_read_both_ways() {
         for name in FIXTURES {
             let data = fixture(name);
             let a = ours(&data).unwrap_or_else(|e| panic!("{name}: {e}"));
             let s = ours_stream(&data).unwrap();
-            assert_eq!(a.digest().unwrap(), s.digest().unwrap(), "{name}：流す道");
+            assert_eq!(a.digest().unwrap(), s.digest().unwrap(), "{name}：流す経路");
             if name == "alac-tags.m4a" {
                 let Value::Audio(au) = &a else { panic!() };
                 assert_eq!(
@@ -528,10 +528,10 @@ mod tests {
         m
     }
 
-    /// 乱数で作った形の m4a（moov の前後・co64・chunk の分け方と詰め物・見本の版 1・48 バイトの cookie・タグの型と BOM・
-    /// 最上段の meta・前のチャプターのトラック・断片）を読む（段 3〜9 は前の symphonia の読み手と同じ値を確かめていた。値は
-    /// 凍結したダイジェスト。`codec::frozen`）。stz2 にしても同じ値（前の読み手は読めなかった）、前の AAC のトラックは
-    /// `Unsupported`（前の読み手も同じ）。
+    /// 乱数で作った形の m4a（moov の前後・co64・chunk の分け方と詰め物・見本のバージョン 1・48 バイトの cookie・タグの型と BOM・
+    /// 最上段の meta・前のチャプターのトラック・断片）を読む（段 3〜9 は前の symphonia のリーダーと同じ値を確認していた。値は
+    /// 凍結したダイジェスト。`codec::frozen`）。stz2 にしても同じ値（前のリーダーは読めなかった）、前の AAC のトラックは
+    /// `Unsupported`（前のリーダーも同じ）。
     #[test]
     fn generated_files_keep_their_values() {
         let mut rng = crate::determinism::rng(43);
@@ -544,7 +544,7 @@ mod tests {
             assert_eq!(
                 a.digest().unwrap(),
                 ours_stream(&data).unwrap().digest().unwrap(),
-                "回 {round}：流す道"
+                "回 {round}：流す経路"
             );
             if m.fragment.is_none() {
                 m.stz2 = true;
@@ -568,15 +568,15 @@ mod tests {
         assert_eq!(log.digest(), FROZEN_GENERATED);
     }
 
-    /// 凍結した結果（`codec::frozen`。M16 段 10 で、symphonia と照らし終えた段 9 の実装で作った）。
+    /// 凍結した結果（`codec::frozen`。M16 段 10 で、symphonia と照合し終えた段 9 の実装で作った）。
     const FROZEN_GENERATED: &str =
         "98a497cb1f642015c643cb9dc94e5f3454b3e53442d5a305574bf5923b77bd70";
     const FROZEN_BROKEN: &str = "197c1272db0082432119283023aa7650a61c6df9acea853fcf92228d3e3af30c";
     const FROZEN_REVIEW: &str = "1a7a207b4869a3cf70bc20d3eaaafbb5e7354e2775cefa9f21f95b1258280173";
 
-    /// 壊したファイル（乱数で数バイトを変える・切る。フィクスチャと作ったもの）でも panic せず、誤りは壊れたファイル・扱わない
-    /// 形・上限のどれか（段 3〜9 は、前の読み手が読めたものを同じ値で読むか、厳しく断る形（ADR-219 (3)）の誤りにすることを
-    /// 確かめていた。結果は凍結したダイジェスト）。
+    /// 壊したファイル（乱数で数バイトを変える・切る。フィクスチャと作ったもの）でも panic せず、エラーは壊れたファイル・扱わない
+    /// 形・上限のどれか（段 3〜9 は、前のリーダーが読めたものを同じ値で読むか、厳しく拒否する形（ADR-219 (3)）のエラーにすることを
+    /// 確認していた。結果は凍結したダイジェスト）。
     #[test]
     fn broken_files_keep_their_outcomes() {
         let mut rng = crate::determinism::rng(47);
@@ -588,7 +588,7 @@ mod tests {
         for round in 0..1_500 {
             let mut b = seeds[(rng.next_u32() as usize) % seeds.len()].clone();
             for _ in 0..1 + rng.next_u32() % 4 {
-                // 箱の頭と表の多い前のほうを多めに
+                // ボックスのヘッダと表の多い前のほうを多めに
                 let span = if rng.next_u32().is_multiple_of(2) {
                     b.len().min(4_096)
                 } else {
@@ -620,9 +620,9 @@ mod tests {
         assert_eq!(log.digest(), FROZEN_BROKEN);
     }
 
-    /// 見直しで見つけた、symphonia と食い違っていた形（M16 段 3）：stsz と stz2 の両方、UTF-16 の長さの境目、前の trak の
-    /// esds の記述子の並び・v2 の PCM の見本、断片のサンプル 0 の trun・mdat のない空の moof・終わりの切れた頭。段 3〜9 は前の
-    /// 読み手と同じ値か、同じく `Unsupported` であることを確かめていた（値は凍結したダイジェスト）。
+    /// レビューで見つけた、symphonia と食い違っていた形（M16 段 3）：stsz と stz2 の両方、UTF-16 の長さの境目、前の trak の
+    /// esds の記述子の並び・v2 の PCM の見本、断片のサンプル 0 の trun・mdat のない空の moof・終わりの切れた先頭。段 3〜9 は前の
+    /// リーダーと同じ値か、同じく `Unsupported` であることを確認していた（値は凍結したダイジェスト）。
     #[test]
     fn review_shapes_keep_their_values() {
         let mut rng = crate::determinism::rng(53);
@@ -670,7 +670,7 @@ mod tests {
         assert_eq!(log.digest(), FROZEN_REVIEW);
     }
 
-    /// 断片の trun が小さな箱で多くのサンプルを宣言しても（既定の大きさ 0 か 1・サンプル 2³² − 1）、数えるのに回らずに断る。
+    /// 断片の trun が小さなボックスで多くのサンプルを宣言しても（既定の大きさ 0 か 1・サンプル 2³² − 1）、数えるのに回らずに拒否する。
     #[test]
     // 時間だけを見る（値は時刻によらない）
     #[allow(clippy::disallowed_methods)]

@@ -1,4 +1,4 @@
-//! 下の画素を読む修正の道具 6 種（M23 段 3。docs/editing.md §23.4）。
+//! 下の画素を読む修正ツール 6 種（M23 段 3。docs/editing.md §23.4）。
 //!
 //! 1. **指先（`Smudge`）**：状態なし位置間ピックアップ方式（Model S1）。`prev_dab`＋`carry_rem`＋`skip_first` で
 //!    チャンク分割でも単一ストロークと 1 ビット完全一致する（E21）。純整数・`Numeric::Exact`。
@@ -8,8 +8,8 @@
 //!    非ストリーミング単一確定、`Numeric::Float`。
 //! 4. **覆い焼き・焼き込み（`DodgeBurn`）**：3 帯域（シャドウ／中間調／ハイライト）純整数 16 ビット正規化。`Numeric::Exact`。
 //! 5. **スポンジ（`Sponge`）**：RGB 形式専用、Rec.709 整数輝度に対する `i64` ゼロ方向切り捨て彩度増減。`Numeric::Exact`。
-//! 6. **ぼかし・シャープの筆（`BlurSharpen`）**：書込前スナップショット `(w_dab+4)×(h_dab+4)` の
-//!    分離 5×5 純整数ガウス核 `[1, 4, 6, 4, 1]/16`（乗算済み安全）。`Numeric::Exact`。
+//! 6. **ぼかし・シャープのブラシ（`BlurSharpen`）**：書込前スナップショット `(w_dab+4)×(h_dab+4)` の
+//!    分離 5×5 純整数ガウスカーネル `[1, 4, 6, 4, 1]/16`（乗算済み安全）。`Numeric::Exact`。
 
 use std::collections::BTreeSet;
 
@@ -100,7 +100,7 @@ pub enum SpongeMode {
     Desaturate,
 }
 
-/// ぼかし・シャープの筆の種別（docs/editing.md §23.4）。
+/// ぼかし・シャープのブラシの種別（docs/editing.md §23.4）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BlurSharpenKind {
@@ -110,7 +110,7 @@ pub enum BlurSharpenKind {
     Sharpen,
 }
 
-/// 下の画素を読む修正の道具 6 種（docs/editing.md §23.4）。
+/// 下の画素を読む修正ツール 6 種（docs/editing.md §23.4）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "tool",
@@ -154,7 +154,7 @@ pub enum RetouchKind {
         /// 流量（`1..=100` %）。
         flow: u8,
     },
-    /// ぼかし・シャープの筆（書込前スナップショット 5×5 分離ガウス）。
+    /// ぼかし・シャープのブラシ（書込前スナップショット 5×5 分離ガウス）。
     BlurSharpen {
         /// ぼかしまたはシャープ。
         kind: BlurSharpenKind,
@@ -206,7 +206,7 @@ fn check_retouch_slice(
 ) -> Result<(), String> {
     if fmt == PixelFormat::Indexed8 {
         return Err(
-            "パレットの画像（Indexed8）では修正の道具を使えません（先に RGBA8 等へ変換してください）"
+            "パレットの画像（Indexed8）では修正ツールを使えません（先に RGBA8 等へ変換してください）"
                 .into(),
         );
     }
@@ -317,7 +317,7 @@ fn check_retouch_slice(
     Ok(())
 }
 
-/// 修正 1 動作の手間見積もり（`MAX_PAINT_WORK` で検査）。
+/// 修正 1 動作の計算コスト見積もり（`MAX_PAINT_WORK` で検査）。
 pub fn retouch_work(kind: RetouchKind, brush: SoftBrush, points: &[IPoint], w: u64, h: u64) -> u64 {
     match kind {
         RetouchKind::Heal { .. } => heal::heal_work(points, brush, w, h),
@@ -1207,7 +1207,7 @@ fn apply_sponge(
     Ok(())
 }
 
-/// ぼかし・シャープの筆 1 動作を適用する（書込前スナップショット 5×5 分離ガウス `[1,4,6,4,1]/16`・アルファ保存）。
+/// ぼかし・シャープのブラシ 1 動作を適用する（書込前スナップショット 5×5 分離ガウス `[1,4,6,4,1]/16`・アルファ保存）。
 #[allow(clippy::too_many_arguments)]
 fn apply_blur_sharpen(
     px: &mut Raster,
@@ -1388,7 +1388,7 @@ pub fn apply_retouch(
     let fmt = px.format();
     if fmt == PixelFormat::Indexed8 {
         return Err(EngineError::Unsupported(
-            "パレットの画像では修正の道具を使えません".into(),
+            "パレットの画像では修正ツールを使えません".into(),
         ));
     }
     if px.width() == 0 || px.height() == 0 || points.is_empty() {

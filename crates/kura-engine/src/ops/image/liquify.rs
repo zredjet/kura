@@ -1,6 +1,6 @@
-//! `image.liquify` v1：疎な CoW 変位場に基づく 5 道具 6 モードのゆがみ（M24 段 3。docs/editing.md §24.4・ADR-268）。
+//! `image.liquify` v1：疎な CoW 変位場に基づく 5 ツール 6 モードのゆがみ（M24 段 3。docs/editing.md §24.4・ADR-268）。
 //!
-//! - 道具：`push`（押し出し）・`bloat`（膨張）・`pinch`（収縮）・`twirlCw`（渦・時計回り）・
+//! - ツール：`push`（押し出し）・`bloat`（膨張）・`pinch`（収縮）・`twirlCw`（渦・時計回り）・
 //!   `twirlCcw`（渦・反時計回り）・`reconstruct`（復元）。
 //! - 内部表現は `256×256` タイル単位の疎な Copy-on-Write 変位場 [`SparseDispField`]（`OpState` として
 //!   `NodeCache` へ随伴保持）。未接触タイルは `None`（0 B）、接触タイルのみ 512 KiB を `try_reserve_exact` 確保し、
@@ -47,7 +47,7 @@ use crate::shape::{Shape, ValueKind};
 use crate::testgen::InputGen;
 use crate::value::{Image, PixelFormat, Raster, TILE, Value};
 
-/// `image.liquify` のノード 1 つあたりの最大ダブ仕事量（CPU DoS 事前拒否の上限）。
+/// `image.liquify` のノード 1 つあたりの最大ダブ処理量（CPU DoS 事前拒否の上限）。
 pub const MAX_LIQUIFY_WORK: u64 = 1 << 30;
 
 /// ゆがみストロークの既定ダブ間隔（%）。
@@ -66,7 +66,7 @@ fn default_liquify_spacing() -> u16 {
     DEFAULT_LIQUIFY_SPACING
 }
 
-/// ゆがみの道具・モード（5 道具 6 モード。docs/editing.md §24.4）。
+/// ゆがみのツール・モード（5 ツール 6 モード。docs/editing.md §24.4）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LiquifyTool {
@@ -99,7 +99,7 @@ pub enum LiquifyEdge {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LiquifyStroke {
-    /// ゆがみ道具・モード。
+    /// ゆがみツール・モード。
     pub tool: LiquifyTool,
     /// ブラシ直径（`1..=512` px、等倍座標基準）。
     pub size: u16,
@@ -196,7 +196,7 @@ impl LiquifyStroke {
                     );
                 }
                 (_, Some(_)) => {
-                    return Err("push 以外の道具では prevDab を指定できません".into());
+                    return Err("push 以外のツールでは prevDab を指定できません".into());
                 }
                 (_, None) => {}
             }
@@ -432,7 +432,7 @@ fn snap_radius(radius: f64) -> i64 {
     (1.25 * radius).ceil() as i64 + 2
 }
 
-/// ストローク 1 本の手間見積もり（常に `>= 1`、段 `scale_level` に関して単調非増加）。
+/// ストローク 1 本の計算コスト見積もり（常に `>= 1`、段 `scale_level` に関して単調非増加）。
 fn stroke_work(stroke: &LiquifyStroke, scale_level: u8, w: u64, h: u64) -> u64 {
     let step = liquify_dab_step(stroke.size, stroke.spacing);
     let dabs = dabs_bound(&stroke.points.0, step);
@@ -488,7 +488,7 @@ fn stroke_bounds_rect(
     ))
 }
 
-/// ストローク列を順に検証し、合計手間を返す。
+/// ストローク列を順に検証し、合計計算コストを返す。
 fn check_strokes<'a>(
     strokes: impl Iterator<Item = (usize, &'a LiquifyStroke)>,
     scale_level: u8,
@@ -505,7 +505,7 @@ fn check_strokes<'a>(
                 Issue::error(
                     IssueCode::TooLarge,
                     format!(
-                        "ゆがみの手間が大きすぎます（ストローク {i} まで。点が遠すぎるか、ストロークが多すぎます）"
+                        "ゆがみの計算コストが大きすぎます（ストローク {i} まで。点が遠すぎるか、ストロークが多すぎます）"
                     ),
                 )
                 .param("strokes"),
@@ -695,7 +695,7 @@ fn apply_dab(
                 let ix0 = x0.max(tile_x0);
                 let ix1 = x1.min(tile_x0 + i64::from(TILE));
                 let mut mutated = false;
-                // 実際に変位が非ゼロの画素へ当たるときだけ CoW 複製する
+                // 実際に変位が非ゼロの画素へ該当するときだけ CoW 複製する
                 let mut has_hit = false;
                 if let Some(ro) = field.tile(tx, ty) {
                     'probe: for iy in iy0..iy1 {

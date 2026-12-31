@@ -1,5 +1,5 @@
 /**
- * 画像エディタの核アダプタ（IMAGE_ADAPTER）およびドメイン間ライフサイクル登録。
+ * 画像エディタのカーネルアダプタ（IMAGE_ADAPTER）およびドメイン間ライフサイクル登録。
  */
 
 import { getAsset } from '../../../../ipc/asset';
@@ -133,7 +133,7 @@ function createImageAdapter(
   item: ItemSummaryDto,
   ctx: EditorAdapterContext<ImageStepTag>,
 ): EditorAdapter<ImageStepTag> {
-  // パレットの番号は画像ごとに意味が違うので、開くたびに捨てる（スポイトで拾い直す）
+  // パレットの番号は画像ごとに意味が違うので、開くたびに捨てる（スポイトで再取得する）
   useToolStore.getState().forgetPaletteIndexes();
   const controller = new CanvasController({
     draw: drawScene,
@@ -245,7 +245,7 @@ function createImageAdapter(
     stageToastTimer: null,
   };
   setCurrentRuntime(img);
-  // M2：右パネル切替（⌘I 情報パネル）・選択外れ・対象ノード消滅・下流幾何付与で L4 編集面／確定マスク筆編集／覆い表示を確実に解除する
+  // M2：右パネル切替（⌘I 情報パネル）・選択外れ・対象ノード消滅・下流幾何付与で L4 編集パネル／確定マスクブラシ編集／オーバーレイ表示を確実に解除する
   const unsubEditor = useEditorStore.subscribe((st, prev) => {
     if (live() !== img) return;
     if (st.panel !== 'ops') {
@@ -287,7 +287,7 @@ function createImageAdapter(
     runSerialized: (fn, options) => enqueueSerial(img, fn, options?.supersedePreview ?? true),
     begin() {
       useImageStore.setState(initialState(item.pixelArt));
-      // 開く前の大きさ（仮の絵を置く矩形を出す。開いたら元の大きさで置き直す）
+      // 開く前の大きさ（仮の画像を置く矩形を出す。開いたら元の大きさで置き直す）
       if (item.width && item.height) {
         controller.setImage({ w: item.width, h: item.height, pixelArt: item.pixelArt });
       }
@@ -484,7 +484,7 @@ function createImageAdapter(
           img.patch.pendingTransformRect = null;
         }
       }
-      // 切り抜く前の画像を表示する仮の値「自身」が断られたときだけ切り抜きをやめる
+      // 切り抜く前の画像を表示する仮の値「自身」が拒否されたときだけ切り抜きをやめる
       // （先行バッチや保留前段の reject で保留中 startCrop を誤破棄して Rust provisional を孤立させない。R3-C1）
       const cropGen = img.cropPreviewFlyingBySeq.get(seq);
       if (cropGen !== undefined) {
@@ -679,7 +679,7 @@ function createImageAdapter(
       if (prunedCollapsed.length !== s.collapsedLayerGroups.length) {
         img.patch.collapsedLayerGroups = prunedCollapsed;
       }
-      // 案 L4 フローティング編集面の対象レイヤー同期（削除・マスク削除・新規調整／マスク／シルエット効果グループ作成直後の自動オープン）
+      // 案 L4 フローティング編集パネルの対象レイヤー同期（削除・マスク削除・新規調整／マスク／シルエット効果グループ作成直後の自動オープン）
       const wrapFloatTag = img.wrapFlyingBySeq.get(info.seq);
       const pendingFloat = wrapFloatTag ? wrapFloatTag.tab : img.openFloatingOnCreated;
       if (
@@ -724,7 +724,7 @@ function createImageAdapter(
           }
         }
       }
-      // レイヤーマスク削除／Undo により対象レイヤーの `hasMask` が消えた場合は即座に筆編集・覆いを終了する（M2）
+      // レイヤーマスク削除／Undo により対象レイヤーの `hasMask` が消えた場合は即座にブラシ編集・オーバーレイを終了する（M2）
       const docNow = useEditorStore.getState().doc;
       if (s.maskPaintMode && !nodeStillHasMask(summary.layers, docNow, s.maskPaintMode.node)) {
         stopMaskPaintMode();
@@ -736,7 +736,7 @@ function createImageAdapter(
         img.patch.frame = 0;
         controller.setFrame(0);
       }
-      // 前に選んだ消しゴム・選択・移動・M23 道具が現在のターゲット画素形式／複数コマに合わなければ安全な既定ブラシへ戻す
+      // 前に選んだ消しゴム・選択・移動・M23 ツールが現在のターゲット画素形式／複数コマに合わなければ安全な既定ブラシへ戻す
       const tools = useToolStore.getState();
       const targetFmt = targetPixelFormat(summary, nextSelectedLayer);
       const fallbackBrush = defaultBrushFor(s.pixelArt, targetFmt);
@@ -752,7 +752,7 @@ function createImageAdapter(
       } else if (isGrayFormat(targetFmt) && tools.tool === 'sponge') {
         tools.setTool(fallbackBrush);
       }
-      // 筆で選ぶのまま開いたときは覆い表示を自動でオンにする
+      // ブラシで選ぶのまま開いたときはオーバーレイ表示を自動でオンにする
       if (
         useToolStore.getState().tool === 'selectBrush' &&
         !s.maskOverlay &&
@@ -803,7 +803,7 @@ function createImageAdapter(
         img.checked = true;
         invokeTileCheckHook(controller, session);
       }
-      // 操作停止後かつ確定済み表示のときだけ、裏で表示用ヒストグラムを取り直す（M19 段 5）
+      // 操作停止後かつ確定済み表示のときだけ、バックグラウンドで表示用ヒストグラムを取り直す（M19 段 5）
       img.wantHistogram = !requested.interacting && !info.provisional;
     },
     applySelection(selection, info) {
@@ -1047,7 +1047,7 @@ function createImageAdapter(
         for (const reqSeq of doneGateSeqs) img.deferredFlyingBySeq.delete(reqSeq);
         for (const gateId of doneGateIds) completeDeferredGateBatch(img, gateId);
       }
-      // ズーム段が変わって選択マスクの段とずれていれば裏で選択マスクも最新段へ追従する
+      // ズーム段が変わって選択マスクの段とずれていればバックグラウンドで選択マスクも最新段へ追従する
       const after = useImageStore.getState();
       if (
         after.selection?.active &&
@@ -1086,7 +1086,7 @@ function createImageAdapter(
       // 待機中の WB スポイト対象ノードが消えていたら解除する
       const wb = useImageStore.getState().whiteBalancePick;
       if (wb && !doc.order.includes(wb.node)) cancelWhiteBalancePick();
-      // 確定マスク筆編集モード・キャンバス覆い表示の対象ノード消失・下流幾何付与・版更新・段変化を追従する（M21 段 6・M22 段 6）
+      // 確定マスクブラシ編集モード・キャンバスオーバーレイ表示の対象ノード消失・下流幾何付与・バージョン更新・段変化を追従する（M21 段 6・M22 段 6）
       const stAfter = useImageStore.getState();
       // Undo 等で doc.nodes のサブパス／ノード数や種別が変わったときに範囲外 penSelection を即時掃除（M25 段 6 M1）
       if (stAfter.penSelection && stAfter.penSelection.layerId !== null) {
@@ -1207,7 +1207,7 @@ function createImageAdapter(
         useImageStore.setState({ pendingTransformRect: null });
       }
       if (useImageStore.getState().compare) {
-        // 手の送信自体が現在のビューポートで新しい表示を要求するため、ここで二重に requestView しない
+        // 編集操作の送信自体が現在のビューポートで新しい表示を要求するため、ここで二重に requestView しない
         img.compareDirtyMainView = false;
         stopCompare();
       }
@@ -1387,7 +1387,7 @@ function createImageAdapter(
       controller.dispose();
       clearCurrentRuntimeIf(img);
       if (!closing) return;
-      // 切り抜き／自由変形・ワープ／遠近の補正の途中で閉じたら、道具を戻す（確定モード道具は保存した設定から戻さない）
+      // 切り抜き／自由変形・ワープ／遠近の補正の途中で閉じたら、ツールを戻す（確定モードツールは保存した設定から戻さない）
       const crop = useImageStore.getState().crop;
       if (crop) useToolStore.getState().setTool(crop.returnTool);
       const ft = useImageStore.getState().freeTransform;
@@ -1399,7 +1399,7 @@ function createImageAdapter(
   };
 }
 
-/** 画像のアダプタの作り方（`editorKinds.ts` が開く口に渡す）。 */
+/** 画像のアダプタの作り方（`editorKinds.ts` が開く API に渡す）。 */
 export const IMAGE_ADAPTER: EditorAdapterFactory<ImageStepTag> = {
   kind: 'image',
   create: createImageAdapter,

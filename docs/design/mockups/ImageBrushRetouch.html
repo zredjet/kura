@@ -3,10 +3,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>画像エディタ M23（筆と修正）の画面モックアップ — Kura</title>
+    <title>画像エディタ M23（ブラシと修正）の画面モックアップ — Kura</title>
     <style>
       /*
-       * docs/design/tokens.css のフォールバック写し（単体ファイルで開いても崩れないように。
+       * docs/design/tokens.css のフォールバックコピー（単体ファイルで開いても崩れないように。
        * 直後の <link href="../tokens.css"> が正本として優先されます）。
        */
       :root {
@@ -154,7 +154,7 @@
     <link rel="stylesheet" href="../tokens.css" />
     <style>
       /*
-       * 画像エディタ M23（筆と修正）承認用インタラクティブモックアップ。
+       * 画像エディタ M23（ブラシと修正）承認用インタラクティブモックアップ。
        * UI 部品の色・余白・角丸・文字は ../tokens.css の既存トークンのみを使用します。
        */
       :root {
@@ -1054,7 +1054,7 @@
         font-weight: var(--weight-semibold);
       }
 
-      /* 筆色スウォッチボタン */
+      /* ブラシ色スウォッチボタン */
       .swatchBtn {
         position: relative;
         flex: none;
@@ -1082,7 +1082,7 @@
         inset: 0;
       }
 
-      /* ミニグラデーション帯ボタン */
+      /* ミニグラデーションバーボタン */
       .gradPreviewBtn {
         position: relative;
         width: 84px;
@@ -1153,7 +1153,7 @@
         pointer-events: none;
       }
 
-      /* ===== 右パネル（M22 案 L4 踏襲：幅 340px）＋ 左隣フローティング編集面（幅 300px） ===== */
+      /* ===== 右パネル（M22 案 L4 踏襲：幅 340px）＋ 左隣フローティング編集パネル（幅 300px） ===== */
       .floatingEditor {
         position: absolute;
         top: 56px;
@@ -1834,13 +1834,13 @@
   </head>
   <body>
     <header class="docHeader">
-      <h1>画像エディタ M23（筆と修正）承認用モックアップ</h1>
+      <h1>画像エディタ M23（ブラシと修正）承認用モックアップ</h1>
       <p class="lead">
         案 R1（左端 <strong>12 枠・実高 462px</strong> ツールレール＋下部カプセル<strong
           >［詳細 ▾］</strong
-        >＋実寸ブラシ円・硬さ核＆ソース十字）を、 基準窓 <strong>1280 × 800</strong> と最小窓
+        >＋実寸ブラシ円・硬さカーネル＆ソース十字）を、 基準窓 <strong>1280 × 800</strong> と最小窓
         <strong>960 × 600</strong> で実寸検証できるインタラクティブモックです。
-        キャンバス上で柔らかい筆・グラデーション（始点終点ハンドル）・コピースタンプ（<kbd
+        キャンバス上で柔らかいブラシ・グラデーション（始点終点ハンドル）・コピースタンプ（<kbd
           class="inlineKbd"
           >⌥</kbd
         >+クリックでソース指定）・スポット修復／修復ブラシ（赤マスク仮表示→なじみ確定）・指先／ぼかし／シャープ・覆い焼き／焼き込み／スポンジを実際に試せます。
@@ -1895,7 +1895,7 @@
         <span class="docAxisLabel">検証オプション</span>
         <label class="docToggle">
           <input type="checkbox" id="selectionToggle" />
-          選択範囲あり（動く点線＋［覆い］Q 共存）
+          選択範囲あり（動く点線＋［オーバーレイ］Q 共存）
         </label>
         <label class="docToggle">
           <input type="checkbox" id="guidesToggle" />
@@ -1929,8 +1929,8 @@
       </div>
       <div class="metricGroup">
         <span class="metricItem">
-          <span class="metricLabel">現在の道具</span>
-          <span class="metricVal" id="mToolVal">柔らかい筆（B）</span>
+          <span class="metricLabel">現在のツール</span>
+          <span class="metricVal" id="mToolVal">柔らかいブラシ（B）</span>
         </span>
         <span class="metricItem">
           <span class="metricLabel">対象</span>
@@ -1980,7 +1980,7 @@
                         ><span class="dirtyDot" aria-hidden="true"></span>未保存</span
                       >
                     </div>
-                    <div class="topSub" id="docMetaSub">1920 × 1280 · 透過あり · 筆と修正</div>
+                    <div class="topSub" id="docMetaSub">1920 × 1280 · 透過あり · ブラシと修正</div>
                   </div>
                 </div>
 
@@ -2012,7 +2012,7 @@
                     type="button"
                     class="topPillBtn"
                     id="resetCanvasBtn"
-                    aria-label="絵を戻す"
+                    aria-label="画像を戻す"
                     title="描画したデモ内容を初期状態へ戻す"
                   >
                     <svg
@@ -2029,7 +2029,7 @@
                       <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
                       <path d="M3 3v5h5" />
                     </svg>
-                    <span>絵を戻す</span>
+                    <span>画像を戻す</span>
                   </button>
                   <div class="saveGroup">
                     <button type="button" class="saveMainBtn" id="saveMainBtn">保存</button>
@@ -2050,7 +2050,7 @@
                 id="leftToolRail"
                 role="toolbar"
                 aria-orientation="vertical"
-                aria-label="画像編集の道具（12 枠）"
+                aria-label="画像編集のツール（12 枠）"
               ></nav>
 
               <!-- 視覚採寸ガイド（トグル時のみ） -->
@@ -2072,11 +2072,11 @@
                 <div class="stagePill" id="statusBanner" role="status" hidden></div>
               </div>
 
-              <!-- M22 案 L4 フローティング編集面（調整レイヤー選択時） -->
+              <!-- M22 案 L4 フローティング編集パネル（調整レイヤー選択時） -->
               <aside
                 class="floatingEditor"
                 id="floatingEditor"
-                aria-label="調整レイヤーの編集面"
+                aria-label="調整レイヤーの編集パネル"
                 hidden
               >
                 <div class="floatHead">
@@ -2085,7 +2085,7 @@
                     type="button"
                     class="iconBtnSm"
                     id="floatCloseBtn"
-                    aria-label="編集面を閉じる（Esc）"
+                    aria-label="編集パネルを閉じる（Esc）"
                   >
                     <svg
                       width="14"
@@ -2130,7 +2130,7 @@
                     </div>
                   </div>
                   <p class="mutedDesc">
-                    調整レイヤーは非破壊で上層に重なり、下層の「背景」「画像レイヤー」「画素レイヤー」への筆・修正結果へ即座に反映されます。
+                    調整レイヤーは非破壊で上層に重なり、下層の「背景」「画像レイヤー」「画素レイヤー」へのブラシ・修正結果へ即座に反映されます。
                   </p>
                 </div>
               </aside>
@@ -2139,7 +2139,7 @@
               <div class="stageStatus" id="stageStatus">
                 <span id="coordsText">X 960 Y 640</span>
               </div>
-              <div class="capsule" id="bottomCapsule" role="region" aria-label="道具の設定"></div>
+              <div class="capsule" id="bottomCapsule" role="region" aria-label="ツールの設定"></div>
               <div class="zoomCapsule" role="group" aria-label="表示倍率">
                 <button type="button" class="zoomBtn" id="zoomOutBtn" aria-label="縮小">
                   <svg
@@ -2269,7 +2269,7 @@
                 aria-labelledby="tabOpsBtn"
                 hidden
               >
-                <ul class="opsList" id="opsList" aria-label="筆と修正の履歴"></ul>
+                <ul class="opsList" id="opsList" aria-label="ブラシと修正の履歴"></ul>
               </div>
 
               <div class="panelFooter">
@@ -2280,12 +2280,12 @@
           </div>
 
           <!-- ポップオーバー群（ライブ DOM 再取得・Escape 閉じ対応） -->
-          <div class="popover" id="toolGroupPopover" role="menu" aria-label="組の道具" hidden></div>
+          <div class="popover" id="toolGroupPopover" role="menu" aria-label="グループのツール" hidden></div>
           <div
             class="popover popoverCard"
             id="detailPopover"
             role="dialog"
-            aria-label="道具の詳細設定"
+            aria-label="ツールの詳細設定"
             hidden
           ></div>
           <div
@@ -2321,11 +2321,11 @@
         <div class="specBox">
           <h3>2. 下部カプセル＋［詳細 ▾］＆ 960pt 退避</h3>
           <p class="mutedDesc">
-            1280 × 800 では選択時の［覆い］(Q) を併置しても全ツール 1 行 578px
+            1280 × 800 では選択時の［オーバーレイ］(Q) を併置しても全ツール 1 行 578px
             以内（柔らかい消しゴムの硬さ・グラデーションの 64×64 ブルーノイズディザ等は［詳細
             ▾］に集約）。960 × 600 狭幅時は
             <code class="inlineKbd">bottom: 54px</code>
-            へ自動退避＋折り返しでステータス・ズーム・案 L4 編集面と重なりません。
+            へ自動退避＋折り返しでステータス・ズーム・案 L4 編集パネルと重なりません。
           </p>
         </div>
         <div class="specBox">
@@ -2520,8 +2520,8 @@
         polygon: { id: 'polygon', name: '多角形選択', key: '⇧L', isBrush: false },
         wand: { id: 'wand', name: '自動選択', key: 'W', isBrush: false },
         colorRange: { id: 'colorRange', name: '色域選択', key: '⇧W', isBrush: false },
-        selectBrush: { id: 'selectBrush', name: '筆で選ぶ', key: '⇧W', isBrush: true },
-        softBrush: { id: 'softBrush', name: '柔らかい筆', key: 'B', isBrush: true },
+        selectBrush: { id: 'selectBrush', name: 'ブラシで選ぶ', key: '⇧W', isBrush: true },
+        softBrush: { id: 'softBrush', name: '柔らかいブラシ', key: 'B', isBrush: true },
         pixelPen: { id: 'pixelPen', name: 'ペン（ドット絵）', key: '⇧B', isBrush: true },
         eraser: { id: 'eraser', name: '消しゴム', key: 'E', isBrush: true },
         fill: { id: 'fill', name: '塗りつぶし', key: 'G', isBrush: false },
@@ -2545,7 +2545,7 @@
         { sep: true },
         { id: 'selShape', label: '図形選択', tools: ['rect', 'ellipse'] },
         { id: 'selPath', label: 'パス選択', tools: ['lasso', 'polygon'] },
-        { id: 'selSmart', label: '色・筆選択', tools: ['wand', 'colorRange', 'selectBrush'] },
+        { id: 'selSmart', label: '色・ブラシ選択', tools: ['wand', 'colorRange', 'selectBrush'] },
         { sep: true },
         { id: 'brushGrp', label: 'ブラシ', tools: ['softBrush', 'pixelPen'] },
         { id: 'eraser', label: '消しゴム', tools: ['eraser'] },
@@ -2789,7 +2789,7 @@
         ctx.fillStyle = sun;
         ctx.fillRect(0, 0, IMG_W, IMG_H);
 
-        // 遠景の山
+        // 遠景のピーク
         ctx.fillStyle = '#25273b';
         ctx.beginPath();
         ctx.moveTo(0, IMG_H * 0.63);
@@ -3448,7 +3448,7 @@
         const darkCol = resolveCssColor('--selection-stroke-dark');
         const accentCol = resolveCssColor('--accent');
 
-        // 1) 選択範囲共存デモ（動く点線＋覆い表示）
+        // 1) 選択範囲共存デモ（動く点線＋オーバーレイ表示）
         if (state.selectionOn) {
           const sx = box.x + box.w * 0.5;
           const sy = box.y + box.h * 0.48;
@@ -3591,7 +3591,7 @@
           ctx.restore();
         }
 
-        // 6) 実寸ブラシ輪郭（--selection-stroke-dark + --selection-stroke-light 2 重輪郭 ＋ 内側硬さ核 R_in 破線）
+        // 6) 実寸ブラシ輪郭（--selection-stroke-dark + --selection-stroke-light 2 重輪郭 ＋ 内側硬さカーネル R_in 破線）
         const toolDef = TOOLS[state.tool];
         if (toolDef?.isBrush && !isEraserBlocked()) {
           const px = state.pointer.inside ? state.pointer.lx : box.x + state.pointer.nx * box.w;
@@ -3630,7 +3630,7 @@
 
             ctx.save();
             drawOutline(rOut, false);
-            // hardness < 100% のときは内側に硬さ核 R_in の破線円／四角を表示
+            // hardness < 100% のときは内側に硬さカーネル R_in の破線円／四角を表示
             if (!isDot && state.brush.hardness < 100 && state.brush.hardness > 0) {
               const rIn = rOut * (state.brush.hardness / 100);
               if (rIn >= 2.5) drawOutline(rIn, true);
@@ -3700,7 +3700,7 @@
       }
 
       // =========================================================================
-      // 8. 左端 12 枠ツールレール（実高 462px）＆組ポップオーバー
+      // 8. 左端 12 枠ツールレール（実高 462px）＆グループポップオーバー
       // =========================================================================
       function activeToolForSlot(slot) {
         if (slot.tools.length === 1) return slot.tools[0];
@@ -3821,7 +3821,7 @@
       }
 
       // =========================================================================
-      // 9. 下部ガラスカプセル（全 M23 ツール専用構成＋［詳細 ▾］＋［覆い］Q 共存）
+      // 9. 下部ガラスカプセル（全 M23 ツール専用構成＋［詳細 ▾］＋［オーバーレイ］Q 共存）
       // =========================================================================
       function gradientCssString() {
         const stops = state.gradient.stops
@@ -3958,9 +3958,9 @@
           mainItems = `<span class="capHint">${td.name}（${td.key}）：左レールのブラシ・グラデーション・修復・修正ブラシを選ぶと M23 設定が表示されます</span>`;
         }
 
-        // 選択範囲共存トグル ON 時は右端に［覆い］(Q) を同居させる
+        // 選択範囲共存トグル ON 時は右端に［オーバーレイ］(Q) を同居させる
         const overlayTail = state.selectionOn
-          ? `<span class="capDivider" aria-hidden="true"></span><button type="button" class="capBtn" id="capOverlayBtn" aria-pressed="${state.overlayOn}" title="覆い表示（Q）">${ICONS.overlay}<span>覆い</span><span class="capKbd">Q</span></button>`
+          ? `<span class="capDivider" aria-hidden="true"></span><button type="button" class="capBtn" id="capOverlayBtn" aria-pressed="${state.overlayOn}" title="オーバーレイ表示（Q）">${ICONS.overlay}<span>オーバーレイ</span><span class="capKbd">Q</span></button>`
           : '';
 
         cap.innerHTML = `<div class="capsuleRow">${mainItems}${overlayTail}</div>`;
@@ -4253,7 +4253,7 @@
         if (isGrad) {
           body += `
             <div class="switchRow">
-              <label for="detDitherSw">64×64 ブルーノイズディザ（帯を消す）</label>
+              <label for="detDitherSw">64×64 ブルーノイズディザ（バンディングを抑える）</label>
               <button type="button" class="switchBtn" id="detDitherSw" role="switch" aria-checked="${state.gradient.dither}" aria-label="64×64 ブルーノイズディザ"></button>
             </div>
             <div class="fieldRow">
@@ -4274,8 +4274,8 @@
           }
           body += `
             <div class="switchRow">
-              <span>筆の形</span>
-              <div class="segSmall" role="group" aria-label="筆の形">
+              <span>ブラシの形</span>
+              <div class="segSmall" role="group" aria-label="ブラシの形">
                 <button type="button" data-det-shape="circle" aria-pressed="${b.shape === 'circle'}">円</button>
                 <button type="button" data-det-shape="square" aria-pressed="${b.shape === 'square'}">四角</button>
               </div>
@@ -4523,7 +4523,7 @@
             </button>
           </div>
           <div class="gradEditorBarWrap">
-            <button type="button" class="gradEditorBar" id="gradEditorBar" aria-label="帯をクリックまたは Enter でカラーストップを追加" title="バーをクリックしてカラーストップを追加">
+            <button type="button" class="gradEditorBar" id="gradEditorBar" aria-label="バーをクリックまたは Enter でカラーストップを追加" title="バーをクリックしてカラーストップを追加">
               <span class="gradEditorBarFill" id="gradEditorBarFill" style="background:${gradientCssString()}"></span>
             </button>
             <div class="gradStopPins" id="gradStopPins">
@@ -4556,7 +4556,7 @@
             <button type="button" class="smallBtn" data-gpreset="rainbow">虹</button>
             <button type="button" class="smallBtn" id="gradRevBtn">反転</button>
           </div>
-          <p class="mutedDesc">帯をクリックして点を追加（最大 32 点）、下のピンをドラッグで位置調整できます。</p>
+          <p class="mutedDesc">バーをクリックして点を追加（最大 32 点）、下のピンをドラッグで位置調整できます。</p>
         `;
 
         document.getElementById('gradPopCloseBtn').onclick = () => closeAllPopovers();
@@ -4772,7 +4772,7 @@
               : l.kind === 'image'
                 ? 'PSD 展開／配置画像 · 非破壊修正可'
                 : l.kind === 'pixel'
-                  ? '透明下地 · 筆・グラデ・消しゴム対応'
+                  ? '透明下地 · ブラシ・グラデ・消しゴム対応'
                   : `露出 ${state.adjExposure >= 0 ? '+' : ''}${state.adjExposure.toFixed(2)} EV`;
 
           const editBtn =
@@ -4833,11 +4833,11 @@
           };
         }
 
-        // 操作タブ（筆と修正の履歴）
+        // 操作タブ（ブラシと修正の履歴）
         const opsList = document.getElementById('opsList');
         if (state.actionLog.length === 0) {
           opsList.innerHTML =
-            '<li class="opCard"><span class="mutedDesc">キャンバス上で筆・グラデーション・修復を操作すると、筆と修正の履歴が記録されます</span></li>';
+            '<li class="opCard"><span class="mutedDesc">キャンバス上でブラシ・グラデーション・修復を操作すると、ブラシと修正の履歴が記録されます</span></li>';
         } else {
           opsList.innerHTML = state.actionLog
             .map(
@@ -5039,7 +5039,7 @@
       }
 
       // =========================================================================
-      // 13. キャンバス上のライブ操作（筆・グラデハンドル・⌥ソース指定・修復赤マスク）
+      // 13. キャンバス上のライブ操作（ブラシ・グラデハンドル・⌥ソース指定・修復赤マスク）
       // =========================================================================
       const canvasHost = document.getElementById('canvasHost');
       let dragOp = null;
@@ -5172,7 +5172,7 @@
             compositedPixels[p + 1],
             compositedPixels[p + 2],
           );
-          showToast(`色を拾いました（${state.fgColor}）`);
+          showToast(`色を取得しました（${state.fgColor}）`);
           renderBottomCapsule();
           return;
         }
@@ -5301,7 +5301,7 @@
         if (op.kind === 'heal') {
           commitHealTrail(activeHealTrail);
           activeHealTrail = [];
-          showToast(`${TOOLS[op.tool].name}を境界になじませて確定しました（Undo 1 手）`);
+          showToast(`${TOOLS[op.tool].name}を境界になじませて確定しました（Undo 1 操作）`);
         }
         const targetL = state.layers.find((l) => l.id === state.selectedLayerId);
         state.actionLog.unshift({
@@ -5568,7 +5568,7 @@
 
         if (e.metaKey || e.ctrlKey || e.altKey) return;
 
-        // [ / ]・⇧[ / ⇧]：M23 柔らかい筆・修正は適応刻み＆硬さ ±10%、ドットペン／選択筆は ±1／±10、非ブラシは無反応
+        // [ / ]・⇧[ / ⇧]：M23 柔らかいブラシ・修正は適応刻み＆硬さ ±10%、ドットペン／選択筆は ±1／±10、非ブラシは無反応
         const bDir = bracketDir(e);
         if (bDir !== 0) {
           const bKind = bracketKindForTool(state.tool);

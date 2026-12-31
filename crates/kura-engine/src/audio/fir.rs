@@ -1,10 +1,10 @@
 //! 直線位相の FIR（M17 段 7。docs/editing.md §18.6、ADR-239）。式と定数は `audio.eq` v1 の直線位相と一緒に凍結する（変えるなら
-//! 使う操作の版を上げる）。超越関数は `crate::math` だけ、平方根は IEEE の `sqrt`。
+//! 使う操作のバージョンを上げる）。超越関数は `crate::math` だけ、平方根は IEEE の `sqrt`。
 //!
-//! - **長さの梯子**（[`Ladder`]）：タップ数 L = 2^k + 1（k = [`MIN_ORDER`]〜[`MAX_ORDER`]）、重なり保存の FFT の長さ
+//! - **長さのラダー**（[`Ladder`]）：タップ数 L = 2^k + 1（k = [`MIN_ORDER`]〜[`MAX_ORDER`]）、重なり保存の FFT の長さ
 //!   N = 2^(k+1)、出力のブロック B = 2^k、遅れ D = 2^(k−1) = (L − 1)/2。B は音声のチャンク（2^16）を割り切るので、ブロックは
 //!   チャンクをまたがない。k は最も狭い帯域 bw（Hz）から、L ≥ [`LENGTH_FACTOR`]·fs/bw を満たす最小のもの（上限に届いたら
-//!   `capped`。低い帯の形が目標から少しずれる）。
+//!   `capped`。低い帯域の形が目標から少しずれる）。
 //! - **設計**（[`design`]）：目標の振幅（零位相。実数で、2×2 の行列の成分なら負もある）を、N の [`OVERSAMPLE`] 倍の格子の
 //!   ビン 0〜len/2 で標本化して受け、偶の実の列の逆変換で零位相のインパルス h0 を作り、|m| ≤ D に Kaiser の窓
 //!   （β = [`KAISER_BETA`]）を掛けて切る。h[m] と h[−m] は同じ値（ビットまで）。重なり保存に使うスペクトル H は、h を円周の
@@ -19,20 +19,20 @@ use crate::codec::try_vec;
 use crate::error::EngineError;
 use crate::math;
 
-/// 梯子のいちばん短い段（L = 257）。
+/// ラダーのいちばん短い段（L = 257）。
 pub const MIN_ORDER: u32 = 8;
-/// 梯子のいちばん長い段（L = 65,537。48 kHz で遅れ D は 0.68 秒）。
+/// ラダーのいちばん長い段（L = 65,537。48 kHz で遅れ D は 0.68 秒）。
 pub const MAX_ORDER: u32 = 16;
 /// 帯域あたりの長さの係数 C（L ≥ C·fs/bw）。段 7 で測って決めた（48 kHz の代表のバンドで、上限に届かないものは目標との差が
 /// 0.07 dB 以内。ADR-239）。
 pub const LENGTH_FACTOR: f64 = 16.0;
-/// Kaiser の窓の β。段 7 で測って決めた（小さいほど帯の形が鋭く、ノッチも深い。カットの深い所はどの β でも目標の ±4 dB 内。
+/// Kaiser の窓の β。段 7 で測って決めた（小さいほど帯域の形が鋭く、ノッチも深い。カットの深い箇所はどの β でも目標の ±4 dB 内。
 /// ADR-239）。
 pub const KAISER_BETA: f64 = 4.0;
 /// 設計の格子の細かさ（N の何倍で目標を標本化するか。時間の折り返しを窓の外へ押し出す）。
 pub const OVERSAMPLE: usize = 4;
 
-/// 長さの梯子の段（モジュールの説明）。
+/// 長さのラダーの段（モジュールの説明）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Ladder {
     pub order: u32,
@@ -52,7 +52,7 @@ impl Ladder {
         Self::for_bandwidth_with(bw, fs, LENGTH_FACTOR)
     }
 
-    /// [`Self::for_bandwidth`] の係数 C を渡す形（測り）。
+    /// [`Self::for_bandwidth`] の係数 C を渡す形（計測）。
     fn for_bandwidth_with(bw: f64, fs: f64, factor: f64) -> (Self, bool) {
         if !(bw > 0.0 && bw.is_finite() && fs > 0.0 && fs.is_finite()) {
             return (Self::new(MIN_ORDER), false);
@@ -93,7 +93,7 @@ impl Ladder {
     }
 }
 
-/// 設計の格子（ビン 0〜len/2 の ω_k = 2πk/len の cos・sin。目標を標本化する呼び手が使う）。
+/// 設計の格子（ビン 0〜len/2 の ω_k = 2πk/len の cos・sin。目標を標本化する呼び出し側が使う）。
 #[derive(Debug, Clone)]
 pub struct DesignGrid {
     pub ladder: Ladder,
@@ -127,7 +127,7 @@ impl DesignGrid {
         self.len / 2 + 1
     }
 
-    /// ビン `k` の ω（ラジアン / 標本）。
+    /// ビン `k` の ω（ラジアン / サンプル）。
     pub fn omega(&self, k: usize) -> f64 {
         2.0 * std::f64::consts::PI * (k as f64) / (self.len as f64)
     }
@@ -146,7 +146,7 @@ impl DesignGrid {
     }
 }
 
-/// 設計した FIR 1 本（零位相。遅れ D を中心に置いた形で当てる）。
+/// 設計した FIR 1 本（零位相。遅れ D を中心に置いた形で適用する）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fir {
     pub ladder: Ladder,
@@ -197,7 +197,7 @@ pub fn design(target: &[f64], ffts: &DesignFfts) -> Result<Fir, EngineError> {
     design_with(target, ffts, KAISER_BETA)
 }
 
-/// [`design`] の β を渡す形（測り）。
+/// [`design`] の β を渡す形（計測）。
 fn design_with(target: &[f64], ffts: &DesignFfts, beta: f64) -> Result<Fir, EngineError> {
     let ladder = ffts.ladder;
     let len = ladder.design_len();
@@ -309,7 +309,7 @@ mod tests {
             .collect()
     }
 
-    /// 梯子：L = 2^k + 1・N = 2^(k+1)・B = 2^k・D = 2^(k−1)、B は音声のチャンクを割り切る。帯域が狭いほど長く、上限で止まる。
+    /// ラダー：L = 2^k + 1・N = 2^(k+1)・B = 2^k・D = 2^(k−1)、B は音声のチャンクを割り切る。帯域が狭いほど長く、上限で止まる。
     #[test]
     fn the_ladder_follows_the_bandwidth() {
         for order in MIN_ORDER..=MAX_ORDER {
@@ -380,9 +380,9 @@ mod tests {
         assert_eq!(got, vec![-120.0]);
     }
 
-    /// 測り（段 7 の P3。`cargo test -p kura-engine --release --lib audio::fir::tests::measure -- --ignored --nocapture`）：
+    /// 計測（段 7 の P3。`cargo test -p kura-engine --release --lib audio::fir::tests::measure -- --ignored --nocapture`）：
     /// 代表のバンド（48 kHz）ごとに、β と C の組で、段・タップ数・目標との差の最大（20 Hz〜20 kHz の対数の 300 点。目標が
-    /// −40 dB より深い所は見ない）。設計の時間は devtools で測る（エンジンの中では時刻を読まない）。
+    /// −40 dB より深い箇所は見ない）。設計の時間は devtools で測る（エンジンの中では時刻を読まない）。
     #[test]
     #[ignore]
     fn measure() {
@@ -476,7 +476,7 @@ mod tests {
         }
     }
 
-    /// 測り（段 7 の P3）：深い所（カットの止める帯・ノッチの中心）にどこまで届くか（β ごと。C は 16）。
+    /// 計測（段 7 の P3）：深い箇所（カットの止める帯域・ノッチの中心）にどこまで届くか（β ごと。C は 16）。
     #[test]
     #[ignore]
     fn measure_depth() {
@@ -541,7 +541,7 @@ mod tests {
     }
 
     /// 実際の応答は目標に近い（凍結した β・C で、上限に届かない代表のバンド。44.1〜192 kHz で ±0.15 dB。目標が −30 dB より深い
-    /// 所（カットの止める帯・バンドパスの裾）は見ない）。
+    /// 箇所（カットの止める帯域・バンドパスの裾）は見ない）。
     /// H は円周の 0 を中心に置いた h の順変換（虚部はほぼ 0）。
     #[test]
     fn designs_follow_their_targets() {

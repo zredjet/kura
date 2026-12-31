@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_SPECTRUM_COLORS, drawSpectrum, type SpectrumScene } from './drawSpectrum';
 import { freqAxis, specBands } from './spectrumMath';
 
-/** 呼んだ口を書き残す 2D の文脈のまね（プロパティは受けるだけ）。 */
+/** 呼んだ関数を書き残す 2D のコンテキストのまね（プロパティは受けるだけ）。 */
 function recording() {
   const calls: [string, unknown[]][] = [];
   const ctx = new Proxy(

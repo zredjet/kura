@@ -30,12 +30,12 @@ const SHUTDOWN: u8 = 3;
 
 /// ジョブの種類ごとの処理。
 pub trait JobHandler: Send + Sync {
-    /// ジョブを実行する。`ctx.control()` を区切りごとに確かめ、一時停止・中止に応じる。
+    /// ジョブを実行する。`ctx.control()` を区切りごとに確認し、一時停止・中止に応じる。
     fn run(&self, ctx: &JobContext) -> Result<JobEnd>;
 
     /// 待ち・一時停止のまま中止された（`run` を通らずに終わった）ジョブの後始末。状態を canceled にするのと同じ
-    /// トランザクションで呼ぶ（`job` はそのジョブ、`input_json` はその入力）。既定は何もしない（保存のジョブは、積む前に
-    /// 置いた文書の部品の印を置く。M12。一括は残りの対象の行を canceled にする。M14）。
+    /// トランザクションで呼ぶ（`job` はそのジョブ、`input_json` はその入力）。既定は何もしない（保存のジョブは、投入前に
+    /// 置いた文書の部品のフラグを置く。M12。一括は残りの対象の行を canceled にする。M14）。
     fn canceled_while_idle(
         &self,
         _tx: &rusqlite::Connection,
@@ -45,9 +45,9 @@ pub trait JobHandler: Send + Sync {
         Ok(())
     }
 
-    /// 失敗・中止したジョブをもう一度動かす（[`JobManager::retry`]）前の確かめ。状態を queued に戻すのと同じトランザクションで
-    /// 呼び、誤りを返すと戻さない（`job` はそのジョブ、`input_json` はその入力）。既定は何もしない（一括は、同じ一括を戻す
-    /// 一括と重ならないように確かめる。M14 段 5）。
+    /// 失敗・中止したジョブをもう一度動かす（[`JobManager::retry`]）前の確認。状態を queued に戻すのと同じトランザクションで
+    /// 呼び、エラーを返すと戻さない（`job` はそのジョブ、`input_json` はその入力）。既定は何もしない（一括は、同じ一括を戻す
+    /// 一括と重ならないように確認する。M14 段 5）。
     fn check_retry(
         &self,
         _tx: &rusqlite::Connection,
@@ -116,7 +116,7 @@ impl JobContext {
         &self.library
     }
 
-    /// 一時停止・中止の指示を確かめる。
+    /// 一時停止・中止の指示を確認する。
     pub fn control(&self) -> Control {
         match self.control.load(Ordering::Acquire) {
             CANCEL => Control::Cancel,
@@ -171,7 +171,7 @@ impl JobContext {
         Ok(())
     }
 
-    /// 途中経過の印だけを保存し、結果ごと画面へ送る（間引かない。進捗と一言は画面へ送るだけで DB に書かない：再開すると初めから
+    /// 途中経過のフラグだけを保存し、結果ごと画面へ送る（間引かない。進捗と一言は画面へ送るだけで DB に書かない：再開すると初めから
     /// 書き直すジョブでは、DB の進捗が一時停止・再開のイベントで前の回の値に戻してしまう）。
     pub fn mark(&self, result_json: &str, progress: f64, message: &str) -> Result<()> {
         let (id, json) = (self.record.id, result_json.to_string());
@@ -189,12 +189,12 @@ impl JobContext {
         Ok(())
     }
 
-    /// `kind` のジョブが待ち行列になければ積む（取り込みのあとにサムネイルを作る、など）。
+    /// `kind` のジョブが待ち行列になければ投入する（取り込みのあとにサムネイルを作る、など）。
     pub fn ensure_queued(&self, kind: JobKind, input_json: &str) -> Result<Option<JobId>> {
         self.inner.ensure_queued(kind, input_json)
     }
 
-    /// `should_skip(tx)` が偽のときだけ `kind` のジョブを積む（同一 `JobKind` 上で複数ペイロード種別を識別する重複抑止用）。
+    /// `should_skip(tx)` が偽のときだけ `kind` のジョブを投入する（同一 `JobKind` 上で複数ペイロード種別を識別する重複抑止用）。
     pub fn ensure_queued_unless(
         &self,
         kind: JobKind,
@@ -239,8 +239,8 @@ struct Inner {
 }
 
 impl Inner {
-    /// `kind` のジョブが待ち行列になければ積んで、スケジューラを起こす。積んだら ID を返す。登録されていない種類は積まない
-    /// （誰も動かさない行を残さない）。一時停止を守る種類（[`JobKind::keeps_pause`]）は、一時停止中のものがあれば積まない。
+    /// `kind` のジョブが待ち行列になければ投入して、スケジューラを起こす。投入したら ID を返す。登録されていない種類は投入しない
+    /// （誰も動かさない行を残さない）。一時停止を守る種類（[`JobKind::keeps_pause`]）は、一時停止中のものがあれば投入しない。
     fn ensure_queued(&self, kind: JobKind, input_json: &str) -> Result<Option<JobId>> {
         self.ensure_queued_unless(kind, input_json, move |tx| {
             Ok(store::has_state(tx, kind, JobState::Queued)?
@@ -408,7 +408,7 @@ impl JobManager {
     }
 
     /// `before` とジョブの追加を 1 つのトランザクションで行う（保存のジョブは、入力が指す文書の部品を置くのと同じトランザクションで
-    /// 積む。間に GC の部品の片付けが入って、積む前の部品を消さないように。M12 の段 3）。
+    /// 投入する。間に GC の部品の片付けが入って、投入前の部品を消さないように。M12 の段 3）。
     pub fn enqueue_with(
         &self,
         kind: JobKind,
@@ -424,7 +424,7 @@ impl JobManager {
     }
 
     /// ジョブを追加し、同じトランザクションでその ID を使って `after` を行う（一括のジョブは、対象の行をジョブの ID で入れる。
-    /// M14 段 4）。`after` が誤りを返せば、ジョブも積まない。
+    /// M14 段 4）。`after` がエラーを返せば、ジョブも投入しない。
     pub fn enqueue_then(
         &self,
         kind: JobKind,
@@ -440,7 +440,7 @@ impl JobManager {
         Ok(id)
     }
 
-    /// 積んだジョブを知らせて、取り出す側を起こす。
+    /// 投入したジョブを通知して、取り出す側を起こす。
     fn queued(&self, id: JobId, kind: JobKind) {
         self.emit(JobEvent {
             id,
@@ -453,17 +453,17 @@ impl JobManager {
         self.inner.wake.notify_all();
     }
 
-    /// `kind` のジョブが待ち行列にも実行中にもなければ積む（二重起動防止）。積んだら ID を返す。
+    /// `kind` のジョブが待ち行列にも実行中にもなければ投入する（二重起動防止）。投入したら ID を返す。
     pub fn ensure_queued_if_idle(&self, kind: JobKind, input_json: &str) -> Result<Option<JobId>> {
         self.inner.ensure_queued_if_idle(kind, input_json)
     }
 
-    /// `kind` のジョブが待ち行列になければ積む。積んだら ID を返す。
+    /// `kind` のジョブが待ち行列になければ投入する。投入したら ID を返す。
     pub fn ensure_queued(&self, kind: JobKind, input_json: &str) -> Result<Option<JobId>> {
         self.inner.ensure_queued(kind, input_json)
     }
 
-    /// `should_skip(tx)` が偽のときだけ `kind` のジョブを積む（`JobKind::Project` の `Scan` 重複判定など）。
+    /// `should_skip(tx)` が偽のときだけ `kind` のジョブを投入する（`JobKind::Project` の `Scan` 重複判定など）。
     pub fn ensure_queued_unless(
         &self,
         kind: JobKind,
@@ -526,7 +526,7 @@ impl JobManager {
     pub fn retry(&self, id: JobId) -> Result<()> {
         let event = {
             let _sched = self.lock()?;
-            // 種類の処理の確かめ（同じトランザクションで。断られたら戻さない）
+            // 種類の処理の確認（同じトランザクションで。拒否されたら戻さない）
             let gate = self
                 .inner
                 .library
@@ -623,7 +623,7 @@ impl JobManager {
     /// 書き込みまでが済み、DB を読んだときには待ち・実行中が 0 でも、ジョブのスレッドはまだ終わりのイベントを送っていない
     /// ことがある（負荷が高いと起きた。`runs_queued_job_to_done_with_events` の最後のイベントが Running になった）。この順なら、
     /// DB に待ち・実行中がない時点より前に取り出したジョブは、終わりのイベントを送って数を戻すまで数に入っている（取り出しと
-    /// 数の足し上げは同じ錠の中、数を戻すのはイベントを送ったあと）。読めないときは待ちが残っているとみなす。
+    /// 数の足し上げは同じロックの中、数を戻すのはイベントを送ったあと）。読めないときは待ちが残っているとみなす。
     pub fn wait_idle(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
@@ -817,15 +817,15 @@ fn run_worker(inner: &Arc<Inner>, handler: &Arc<dyn JobHandler>, ctx: JobContext
     });
     ctx.log("開始");
 
-    // 処理の panic はジョブの失敗にする（スレッドが黙って終わると、実行中の数と指示の受け口が戻らず、取り出しも終了も止まる。
-    // M14 段 4 の検証の直し）
+    // 処理の panic はジョブの失敗にする（スレッドが通知なしに終わると、実行中の数と指示のハンドラーが戻らず、取り出しも終了も止まる。
+    // M14 段 4 の検証後の修正）
     let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler.run(&ctx)))
     {
         Ok(outcome) => outcome,
         Err(_) => {
             tracing::error!(id, kind = kind.as_str(), "ジョブの処理が panic しました");
             Err(CoreError::Invalid(
-                "ジョブの途中で内部の誤りが起きました".into(),
+                "ジョブの途中で内部エラーが起きました".into(),
             ))
         }
     };
@@ -916,8 +916,8 @@ fn run_worker(inner: &Arc<Inner>, handler: &Arc<dyn JobHandler>, ctx: JobContext
 }
 
 /// 譲ったジョブ：譲る相手が終わったらスケジューラが取り出し直す（一時停止にしない。アプリの終了でも queued のまま）。ただし、
-/// 譲ると決めたあとに受けた中止・一時停止は落とさない：指示の受け口を外して（以後の指示は DB の状態を変える道へ行く）受けた
-/// 指示を読み、同じ錠の中で状態を書く（中止なら、待ちのまま中止したときと同じ後始末。M14 段 4 の検証の直し）。
+/// 譲ると決めたあとに受けた中止・一時停止は落とさない：指示のハンドラーを外して（以後の指示は DB の状態を変える経路へ行く）受けた
+/// 指示を読み、同じロックの中で状態を書く（中止なら、待ちのまま中止したときと同じ後始末。M14 段 4 の検証後の修正）。
 fn yielded(inner: &Arc<Inner>, handler: &Arc<dyn JobHandler>, ctx: &JobContext) -> Result<()> {
     let id = ctx.id();
     let db = inner.library.db();
@@ -1099,7 +1099,7 @@ mod tests {
         done("10")
     }
 
-    /// ジョブが途中経過を保存するまで待つ（30 秒は止まったときの見張り）。
+    /// ジョブが途中経過を保存するまで待つ（30 秒は止まったときの監視）。
     fn wait_saved(jobs: &JobManager, id: JobId) {
         let deadline = Instant::now() + Duration::from_secs(30);
         while jobs.get(id).unwrap().result_json.is_none() {
@@ -1131,7 +1131,7 @@ mod tests {
         assert_eq!(finished.result_json.as_deref(), Some("10"));
     }
 
-    /// 印（`mark`）は途中経過だけを保存し、進捗と一言は画面へ送るだけ：一時停止のイベントも再開の最初のイベントも進捗を持たない。
+    /// フラグ（`mark`）は途中経過だけを保存し、進捗と一言は画面へ送るだけ：一時停止のイベントも再開の最初のイベントも進捗を持たない。
     #[test]
     fn mark_keeps_progress_out_of_the_db() {
         let f = fixture();
@@ -1142,7 +1142,7 @@ mod tests {
                 JobKind::Edit,
                 Box::new(move |ctx: &JobContext| {
                     if first.swap(false, Ordering::SeqCst) {
-                        ctx.mark("印", 0.36, "読みました")?;
+                        ctx.mark("フラグ", 0.36, "読みました")?;
                         return Ok(JobEnd::Paused);
                     }
                     done("終わり")
@@ -1154,7 +1154,7 @@ mod tests {
         assert!(jobs.wait_idle(Duration::from_secs(5)));
         let paused = jobs.get(id).unwrap();
         assert_eq!(paused.state, JobState::Paused);
-        assert_eq!(paused.result_json.as_deref(), Some("印"));
+        assert_eq!(paused.result_json.as_deref(), Some("フラグ"));
         assert_eq!((paused.progress, paused.message.as_deref()), (None, None));
 
         jobs.resume(id).unwrap();
@@ -1198,7 +1198,7 @@ mod tests {
         assert!(record.finished_at.is_some());
     }
 
-    /// 動かずに中止されたジョブの後始末を覚える処理（入力を settings に書く）。
+    /// 動かずに中止されたジョブの後始末を保持する処理（入力を settings に書く）。
     struct Cleanup;
     impl JobHandler for Cleanup {
         fn run(&self, _ctx: &JobContext) -> Result<JobEnd> {
@@ -1297,7 +1297,7 @@ mod tests {
         assert_eq!(jobs.ensure_queued(JobKind::Import, "{}").unwrap(), None);
         jobs.start().unwrap();
         assert!(jobs.wait_idle(Duration::from_secs(5)));
-        // 終わったあとならまた積める
+        // 終わったあとならまた投入できる
         assert!(jobs.ensure_queued(JobKind::Import, "{}").unwrap().is_some());
     }
 
@@ -1328,8 +1328,8 @@ mod tests {
     }
 
     /// `gate` が開いている（真）間は `timed` と同じく `ms` で終わり、閉じていれば開くまで終わらないジョブ（30 秒は止まった
-    /// ときの見張り。5 秒だったときは、負荷が高いと確かめる前に勝手に開くことがありえた）。「動いている間」を時間でなく
-    /// テストが握って確かめる（CI の遅い機械で、確かめる前に終わらないように）。
+    /// ときの監視。5 秒だったときは、負荷が高いと確認する前に勝手に開くことがありえた）。「動いている間」を時間でなく
+    /// テストが保持して確認する（CI の遅い機械で、確認する前に終わらないように）。
     fn gated(
         timeline: &Timeline,
         name: &'static str,
@@ -1389,7 +1389,7 @@ mod tests {
         assert!(started > position(&timeline, "thumbnail-"), "{timeline:?}");
         assert_eq!(jobs.get(analyze).unwrap().state, JobState::Done);
 
-        // 動いている取り込みのあとに積んだ解析も、取り込みが終わるまで待つ（取り込みは門を開けるまで終わらない）
+        // 動いている取り込みのあとに投入した解析も、取り込みが終わるまで待つ（取り込みはゲートを開けるまで終わらない）
         timeline.lock().unwrap().clear();
         open.store(false, Ordering::SeqCst);
         let import = jobs.enqueue(JobKind::Import, "{}".into()).unwrap();
@@ -1410,7 +1410,7 @@ mod tests {
         let runs = Arc::new(AtomicUsize::new(0));
         let r = runs.clone();
         let t = timeline.clone();
-        // 取り込みは、解析が譲ったのを記してから門を開けるまで終わらない（60 ms で終わる取り込みだったときは、解析の
+        // 取り込みは、解析が譲ったのを記してからゲートを開けるまで終わらない（60 ms で終わる取り込みだったときは、解析の
         // スレッドがその間に区切りを迎えないと、譲らずに終わるか、譲る前に取り込みが終わって、負荷で結果が変わった）
         let open = Arc::new(AtomicBool::new(false));
         let o = open.clone();
@@ -1466,7 +1466,7 @@ mod tests {
         assert!(log.contains("譲"), "{log}");
     }
 
-    /// 登録されていない種類（エンジンのないセッションの解析など）は積まない（誰も動かさない行を残さない）。
+    /// 登録されていない種類（エンジンのないセッションの解析など）は投入しない（誰も動かさない行を残さない）。
     #[test]
     fn ensure_queued_ignores_unregistered_kinds() {
         let f = fixture();
@@ -1477,7 +1477,7 @@ mod tests {
         assert!(f.events.lock().unwrap().is_empty());
     }
 
-    /// 利用者が一時停止した解析があれば、取り込みのあとの ensure_queued で新しく積まない（ほかの種類は今のまま積む）。
+    /// 利用者が一時停止した解析があれば、取り込みのあとの ensure_queued で新しく投入しない（ほかの種類は今のまま投入する）。
     #[test]
     fn ensure_queued_respects_a_paused_analyze() {
         let f = fixture();
@@ -1509,7 +1509,7 @@ mod tests {
                 .is_some()
         );
 
-        // 再開したら（待ち行列にあるので）新しくは積まない
+        // 再開したら（待ち行列にあるので）新しくは投入しない
         jobs.resume(id).unwrap();
         assert_eq!(jobs.ensure_queued(JobKind::Analyze, "{}").unwrap(), None);
     }
@@ -1573,7 +1573,7 @@ mod tests {
     }
 
     /// 譲ると決めたあとに受けた中止・一時停止を落とさない（待ちに戻して、あとで勝手に再開しない。中止なら待ちのまま中止した
-    /// ときと同じ後始末を呼ぶ。M14 段 4 の検証の直し）。
+    /// ときと同じ後始末を呼ぶ。M14 段 4 の検証後の修正）。
     #[test]
     fn a_signal_received_while_yielding_is_kept() {
         for (signal, want) in [(CANCEL, JobState::Canceled), (PAUSE, JobState::Paused)] {
@@ -1610,7 +1610,7 @@ mod tests {
         }
     }
 
-    /// 処理が panic したジョブは失敗にし、実行中の数と指示の受け口を戻す（次のジョブが動き、終了も止まらない）。
+    /// 処理が panic したジョブは失敗にし、実行中の数と指示のハンドラーを戻す（次のジョブが動き、終了も止まらない）。
     #[test]
     fn a_panicking_handler_fails_the_job_and_frees_the_slot() {
         let f = fixture();

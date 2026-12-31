@@ -1,9 +1,9 @@
-//! 照らし直しのジョブ（`kind = 'project'`。M15 段 2。docs/data-model.md §4「プロジェクトと使った記録（M15）」、ADR-204）。
+//! 再照合のジョブ（`kind = 'project'`。M15 段 2。docs/data-model.md §4「プロジェクトと使った記録（M15）」、ADR-204）。
 //!
 //! 登録したプロジェクトを順に見て、取り込める形式のファイルを集め（[`walk::walk`]）、500 件ずつ、大きさと更新時刻が前と
-//! 違うものだけハッシュしてから、すべての行を中身の持ち主（今 → 元 → 過去の版 → 持ち出した出力）と照らして書く（止めても
-//! ハッシュした分は残り、次の回で使い直す）。見えなくなったファイルの行は最後まで照らした回だけが消す（使った記録は今あるもの。
-//! 読み切れなかったフォルダの下は消さない）。フォルダが見つからなければ記録を残して `missing` にする。照らしの間に登録を外す・
+//! 違うものだけハッシュしてから、すべての行を内容の持ち主（今 → 元 → 過去のバージョン → 持ち出した出力）と照合して書く（止めても
+//! ハッシュした部分は残り、次の回で使い直す）。見えなくなったファイルの行は最後まで照合した回だけが消す（使った記録は今あるもの。
+//! 読み切れなかったフォルダの下は消さない）。フォルダが見つからなければ記録を残して `missing` にする。照合の間に登録を外す・
 //! 場所を選び直すと、そのプロジェクトは書かずに終える。一時停止・中止・譲るは区切り（64 件か 256 MiB、大きなファイルは 64 MiB
 //! ごと）で止め、次は初めから。
 
@@ -29,21 +29,21 @@ const CHUNK: usize = 500;
 /// 並べてハッシュする件数と合計の大きさの上限（区切りごとに止める指示を見る）。
 const HASH_BATCH: usize = 64;
 const HASH_BATCH_BYTES: u64 = 256 << 20;
-/// 1 つのファイルを読む塊の大きさと、止める指示を見る間隔。
+/// 1 つのファイルを読むチャンクの大きさと、止める指示を見る間隔。
 const READ_CHUNK: usize = 4 << 20;
 const STOP_EVERY: u64 = 64 << 20;
 /// ハッシュに使うスレッドの数の上限（大域の rayon のプールをふさがない専用のプール）。
 const HASH_THREADS: usize = 4;
 
-/// 照らし直しの結果（ジョブの `result_json`）。
+/// 再照合の結果（ジョブの `result_json`）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanResult {
-    /// 照らしたプロジェクトの数（見つからなかったものを含む）。
+    /// 照合したプロジェクトの数（見つからなかったものを含む）。
     pub projects: u64,
     /// フォルダが見つからなかったプロジェクトの数。
     pub missing: u64,
-    /// 照らしたファイルの数。
+    /// 照合したファイルの数。
     pub files: u64,
     /// ハッシュしたファイルの数（大きさか更新時刻が変わったもの・新しいもの）。
     pub hashed: u64,
@@ -55,7 +55,7 @@ pub struct ScanResult {
     pub skipped: u64,
 }
 
-/// 中身 `hash` の持ち主：今 → 元 → 過去の版（取り込みの重複の判定と同じ `find_owner`）→ 持ち出した出力（ID の小さい
+/// 内容 `hash` の持ち主：今 → 元 → 過去のバージョン（取り込みの重複の判定と同じ `find_owner`）→ 持ち出した出力（ID の小さい
 /// アイテム）。アイテムの ID と、何と一致したか（`project_files.matched` の値）。
 pub fn match_hash(conn: &Connection, hash: &[u8; 32]) -> Result<Option<(i64, &'static str)>> {
     if let Some(owner) = find_owner(conn, hash)? {
@@ -75,7 +75,7 @@ pub fn match_hash(conn: &Connection, hash: &[u8; 32]) -> Result<Option<(i64, &'s
     Ok(output.map(|id| (id, "output")))
 }
 
-/// 登録したプロジェクトのジョブ処理（`kind = 'project'`：照らし直し `Scan` と原子的再同期 `SyncApply` を同一直列キューで処理）。
+/// 登録したプロジェクトのジョブ処理（`kind = 'project'`：再照合 `Scan` と原子的再同期 `SyncApply` を同一直列キューで処理）。
 #[derive(Default)]
 pub struct ProjectHandler {
     engine: Option<Arc<EngineServices>>,
@@ -90,7 +90,7 @@ impl std::fmt::Debug for ProjectHandler {
 }
 
 impl ProjectHandler {
-    /// エンジンの部品（変換再同期用。照らし直しのみなら `None`）で作る。
+    /// エンジンの部品（変換再同期用。再照合のみなら `None`）で作る。
     pub fn new(engine: Option<Arc<EngineServices>>) -> Self {
         Self { engine }
     }
@@ -125,7 +125,7 @@ impl ProjectHandler {
             }
         }
         let message = format!(
-            "{} 件のプロジェクトを照らしました（ファイル {}・一致 {}）",
+            "{} 件のプロジェクトを照合しました（ファイル {}・一致 {}）",
             result.projects, result.files, result.matched
         );
         Ok(JobEnd::Done {
@@ -150,13 +150,13 @@ fn halted(ctx: &JobContext) -> bool {
     !matches!(ctx.control(), Control::Continue) || ctx.should_yield()
 }
 
-/// 1 つのプロジェクトの照らしの終わり方。
+/// 1 つのプロジェクトの照合の終わり方。
 enum Step {
     Done,
     Stopped(JobEnd),
 }
 
-/// 照らすプロジェクトの見分け（照らしの間の外す・場所の選び直し・ID の使い回しに気づく）。
+/// 照合するプロジェクトの見分け（照合の間の外す・場所の選び直し・ID の使い回しに気づく）。
 #[derive(Debug, Clone)]
 struct Key {
     id: i64,
@@ -164,7 +164,7 @@ struct Key {
     created_at: i64,
 }
 
-/// 照らす行 1 つ。
+/// 照合する行 1 つ。
 struct Row {
     path: String,
     size: i64,
@@ -172,7 +172,7 @@ struct Row {
     hash: Option<[u8; 32]>,
     /// 前の回の行（大きさ・更新時刻・ハッシュ）。変わったファイルが読めなかったときは、これをそのまま書き戻す（前の結び付きを
     /// 保ち、次の回は大きさか時刻が違うので読み直す。新しい大きさ・時刻と前のハッシュを組にすると、読めるようになっても
-    /// 大きさ・時刻が同じとみなして前のハッシュのまま当たり続けた。PR #1 の Codex のレビューの指摘。M15 段 8）。
+    /// 大きさ・時刻が同じとみなして前のハッシュのまま該当し続けた。PR #1 の Codex のレビューの指摘。M15 段 8）。
     known: Option<(i64, i64, [u8; 32])>,
 }
 
@@ -202,7 +202,7 @@ fn hash_stoppable(
     Ok(Some(*hasher.finalize().as_bytes()))
 }
 
-/// 照らすプロジェクトがまだ同じか（同じ ID・ルート・作った時刻）。
+/// 照合するプロジェクトがまだ同じか（同じ ID・ルート・作った時刻）。
 fn alive(conn: &Connection, key: &Key) -> Result<bool> {
     Ok(conn
         .prepare_cached("SELECT 1 FROM projects WHERE id = ?1 AND root = ?2 AND created_at = ?3")?
@@ -222,7 +222,7 @@ fn mark_missing(ctx: &JobContext, key: &Key, now: i64) -> Result<()> {
     })
 }
 
-/// 塊の中のハッシュのない行を、64 件か 256 MiB ずつ並べてハッシュする（大きなファイルは 1 件ずつ）。止めたら Some。
+/// チャンクの中のハッシュのない行を、64 件か 256 MiB ずつ並べてハッシュする（大きなファイルは 1 件ずつ）。止めたら Some。
 fn hash_rows(
     ctx: &JobContext,
     pool: Option<&rayon::ThreadPool>,
@@ -269,7 +269,7 @@ fn hash_rows(
                     rows[i].hash = Some(h);
                 }
                 Ok(None) => stopped = true,
-                // 照らしの間に消えたファイルは記録しない（前の行は最後に消える）。読めないファイルは前の行のまま残す
+                // 照合の間に消えたファイルは記録しない（前の行は最後に消える）。読めないファイルは前の行のまま残す
                 // （大きさ・時刻も前のもの。`Row::known`）
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                 Err(_) => {
@@ -290,7 +290,7 @@ fn hash_rows(
     None
 }
 
-/// ハッシュのある行を書く（中身の持ち主と照らす）。プロジェクトが変わっていれば書かずに false。一致した数を足す。
+/// ハッシュのある行を書く（内容の持ち主と照合する）。プロジェクトが変わっていれば書かずに false。一致した数を足す。
 fn write_rows(
     ctx: &JobContext,
     key: &Key,
@@ -344,7 +344,7 @@ fn write_rows(
     }
 }
 
-/// 1 つのプロジェクトを照らす。`k`・`total` は全体の進みの位置。
+/// 1 つのプロジェクトを照合する。`k`・`total` は全体の進捗の位置。
 fn scan_one(
     ctx: &JobContext,
     pool: Option<&rayon::ThreadPool>,
@@ -353,7 +353,7 @@ fn scan_one(
     result: &mut ScanResult,
 ) -> Result<Step> {
     let db = ctx.library().db();
-    // ジョブの初めの一覧ではなく、今の行を読む（照らしの前に選び直した・外したものに合わせる）
+    // ジョブの初めの一覧ではなく、今の行を読む（照合の前に選び直した・外したものに合わせる）
     let Ok(p) = db.read(move |c| super::get(c, id)) else {
         return Ok(Step::Done);
     };
@@ -368,9 +368,9 @@ fn scan_one(
             message,
         );
     };
-    progress(0.0, &format!("{} を照らしています", p.name));
+    progress(0.0, &format!("{} を照合しています", p.name));
     let now = now_ms();
-    // この回の印：前の回より必ず大きくする（同じミリ秒で照らし直しても、見えなくなった行を見分けられるように）
+    // この回のフラグ：前の回より必ず大きくする（同じミリ秒で再照合しても、見えなくなった行を見分けられるように）
     let stamp = now.max(p.scanned_at.unwrap_or(0) + 1);
     result.projects += 1;
     let root = Path::new(&p.root);
@@ -395,7 +395,7 @@ fn scan_one(
     };
     let walked = match walk::walk(root, engine, &stop) {
         Ok(Some(w)) => w,
-        // 止めた理由は止めたときに覚えたもの（読み直すと譲る相手が終わっていて「理由なし」になりうる）
+        // 止めた理由は止めたときに保持したもの（読み直すと譲る相手が終わっていて「理由なし」になりうる）
         Ok(None) => return Ok(Step::Stopped(decided.take().unwrap_or(JobEnd::Yield))),
         Err(err) => {
             ctx.log(&format!("{}：フォルダを読めません（{err}）", p.name));
@@ -447,7 +447,7 @@ fn scan_one(
             &format!("{} のファイルを読んでいます", p.name),
         );
         let stopped = hash_rows(ctx, pool, &p.root, chunk, result);
-        // 止めてもハッシュした分は書く（次の回で大きさと時刻で使い直す）
+        // 止めてもハッシュした部分は書く（次の回で大きさと時刻で使い直す）
         if !write_rows(ctx, &key, chunk, stamp, result)? {
             return Ok(Step::Done);
         }
@@ -455,17 +455,17 @@ fn scan_one(
             return Ok(Step::Stopped(end));
         }
     }
-    // 照らしの間にフォルダが外れていたら、見えなかった行を消さずに「見つからない」にする
+    // 照合の間にフォルダが外れていたら、見えなかった行を消さずに「見つからない」にする
     if !root.is_dir() {
         ctx.log(&format!(
-            "{}：照らしの間にフォルダが見つからなくなりました",
+            "{}：照合の間にフォルダが見つからなくなりました",
             p.name
         ));
         result.missing += 1;
         mark_missing(ctx, &key, now)?;
         return Ok(Step::Done);
     }
-    // 見えなくなったファイルの行を消し（読み切れなかったフォルダの下は残す）、照らし終えた印を付ける
+    // 見えなくなったファイルの行を消し（読み切れなかったフォルダの下は残す）、照合し終えたフラグを付ける
     let engine_name = engine.as_str();
     let fin = key.clone();
     let removed = db.write(move |tx| {
@@ -489,7 +489,7 @@ fn scan_one(
         Ok(removed)
     })?;
     result.removed += removed as u64;
-    progress(1.0, &format!("{} を照らしました", p.name));
+    progress(1.0, &format!("{} を照合しました", p.name));
     Ok(Step::Done)
 }
 

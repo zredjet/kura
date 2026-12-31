@@ -136,7 +136,7 @@
   background: var(--stroke-1);
 }
 
-/* 開けなかった理由（M11）：見出し（--danger-text、警告の印）・説明（secondary）・場所（tertiary） */
+/* 開けなかった理由（M11）：見出し（--danger-text、警告のマーク）・説明（secondary）・場所（tertiary） */
 .failure {
   display: flex;
   flex-direction: column;

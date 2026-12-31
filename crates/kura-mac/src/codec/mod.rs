@@ -1,12 +1,12 @@
 //! Platform の段のコーデック（docs/editing.md §9.1・§9.2）：ImageIO の読み取り・AudioToolbox の読み取り・AudioToolbox の
-//! AAC の書き出し。エンジンの backend の trait（`kura_engine::codec::platform`）を Swift の C の口で実装し、adapter で
+//! AAC の書き出し。エンジンの backend の trait（`kura_engine::codec::platform`）を Swift の C API で実装し、adapter で
 //! `Decoder`・`Encoder` にして `CodecSet` に足す。
 //!
-//! - 段は `Tier::Platform`、値の再現を約束しない（読んだ元に初めて保存するとき（保存のジョブが描くのと同じ読み取りから作る。docs/editing.md §9.4）
-//!   にアンカーを作る）。識別子は実装ごとに 1 つ（[`IMAGEIO_DEC`]・[`AUDIOTOOLBOX_DEC`]・[`AAC_AUDIOTOOLBOX_ENC`]）で、版は kura-mac の呼び方とエンジンの変換の約束。
-//!   OS・ImageIO・AudioToolbox の版は記録の `env`（[`MacCaps::image_env`]・[`MacCaps::audio_env`]）に出す。旧版は残さない。
+//! - 段は `Tier::Platform`、値の再現を保証しない（読んだ元に初めて保存するとき（保存のジョブが描くのと同じ読み取りから作る。docs/editing.md §9.4）
+//!   にアンカーを作る）。識別子は実装ごとに 1 つ（[`IMAGEIO_DEC`]・[`AUDIOTOOLBOX_DEC`]・[`AAC_AUDIOTOOLBOX_ENC`]）で、バージョンは kura-mac の呼び方とエンジンの変換の規約。
+//!   OS・ImageIO・AudioToolbox のバージョンは記録の `env`（[`MacCaps::image_env`]・[`MacCaps::audio_env`]）に出す。旧バージョンは残さない。
 //! - 能力（[`codec_caps`]）は起動時に 1 度だけ Swift に問い合わせ、何を登録するかを決める（描画の中で OS に問い合わせない）。
-//! - ABI の版と構造体の形が Swift と合わなければ、Platform のコーデックを登録しない（[`platform_status`] が理由を返す）。
+//! - ABI のバージョンと構造体の形が Swift と合わなければ、Platform のコーデックを登録しない（[`platform_status`] が理由を返す）。
 //! - macOS 以外では能力がなく、どれも空（固定の段だけ）。
 
 pub mod caps;
@@ -45,7 +45,7 @@ pub fn codec_caps() -> Result<Arc<MacCaps>, String> {
             let caps = MacCaps::parse(&json)?;
             if caps.abi != crate::abi::ABI {
                 return Err(format!(
-                    "能力の ABI の版 {} が Rust の {} と違います",
+                    "能力の ABI のバージョン {} が Rust の {} と違います",
                     caps.abi,
                     crate::abi::ABI
                 ));
@@ -108,14 +108,14 @@ pub fn platform_encoders() -> Vec<Arc<dyn Encoder>> {
     }
 }
 
-/// 能力から Platform のエンコーダを組む。AAC の書き手は、AAC-LC のエンコーダとレートの表（書ける組）があるときだけ
+/// 能力から Platform のエンコーダを組む。AAC のライターは、AAC-LC のエンコーダとレートの表（書ける組）があるときだけ
 /// （Swift の問い合わせが失敗して表が空のときに、能力の表が m4a を書けると偽らない）。
 #[cfg(target_os = "macos")]
 fn encoders_for(caps: Arc<MacCaps>) -> Vec<Arc<dyn Encoder>> {
     use kura_engine::codec::platform::PlatformAacEncoder;
     if !caps.aac_writable(aac::AAC_MAX_CHANNELS) {
         tracing::warn!(
-            "AudioToolbox に AAC-LC のエンコーダか書けるレートの表がないので、AAC の書き手を登録しません"
+            "AudioToolbox に AAC-LC のエンコーダか書けるレートの表がないので、AAC のライターを登録しません"
         );
         return Vec::new();
     }
@@ -140,7 +140,7 @@ pub fn codec_set(opts: &PinnedOptions) -> CodecSet {
     set
 }
 
-/// アプリで使う全部の組：固定の段 → Platform（macOS）→ External（ffmpeg。`work_dir` は一時ファイルの置き場。見つからなければ
+/// アプリで使う全部の組：固定の段 → Platform（macOS）→ External（ffmpeg。`work_dir` は一時ファイルの保存場所。見つからなければ
 /// 足さない）。ffmpeg の段を足せないときは警告を残し、足せた段だけの組を返す。
 pub fn full_codec_set(opts: &PinnedOptions, work_dir: &std::path::Path) -> CodecSet {
     let mut set = codec_set(opts);
@@ -172,12 +172,12 @@ pub(crate) mod testutil {
 
     static FFI: RwLock<()> = RwLock::new(());
 
-    /// Swift の大域の数（生きているハンドル・展開の回数）を照らさないテストが取る。
+    /// Swift の大域の数（生きているハンドル・展開の回数）を照合しないテストが取る。
     pub fn shared() -> RwLockReadGuard<'static, ()> {
         FFI.read().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Swift の大域の数を照らすテストが取る（ほかの FFI のテストと同時に走らない）。
+    /// Swift の大域の数を照合するテストが取る（ほかの FFI のテストと同時に走らない）。
     pub fn exclusive() -> RwLockWriteGuard<'static, ()> {
         FFI.write().unwrap_or_else(|e| e.into_inner())
     }
@@ -309,7 +309,7 @@ mod tests {
 
     /// 組んだ CodecSet の能力の表：HEIC・HEIF・AVIF・TIFF・BMP は ImageIO だけが、CMYK の JPEG・PSD は固定の段のあとに
     /// ImageIO が読む。HE-AAC の m4a・ADTS・Ogg Opus・WAV・AIFF の変種は固定の段のあとに AudioToolbox が読み、m4a は
-    /// AudioToolbox の AAC が書く。どれも Platform・再現を約束しない・環境つき。能力は 1 度だけ調べる。
+    /// AudioToolbox の AAC が書く。どれも Platform・再現を保証しない・環境つき。能力は 1 度だけ調べる。
     #[test]
     fn codec_set_registers_the_platform_codecs() {
         let _g = testutil::shared();
@@ -336,7 +336,7 @@ mod tests {
             assert_eq!(r[0].tier, Tier::Pinned, "{f}");
             assert_eq!(r.last().map(|c| c.codec), Some(AUDIOTOOLBOX_DEC), "{f}");
         }
-        // .opus には固定の段の読み手がない
+        // .opus には固定の段のリーダーがない
         assert_eq!(read("opus")[0].codec, AUDIOTOOLBOX_DEC);
         let w = set.format_caps("m4a").unwrap().write;
         assert_eq!(
@@ -348,7 +348,7 @@ mod tests {
         assert_eq!(platform_encoders().len(), 1);
     }
 
-    /// 能力に AAC-LC のエンコーダか書けるレートの表がなければ、AAC の書き手を登録しない（Swift の問い合わせが失敗すると
+    /// 能力に AAC-LC のエンコーダか書けるレートの表がなければ、AAC のライターを登録しない（Swift の問い合わせが失敗すると
     /// 表は空になる。登録すると能力の表が m4a を書けると偽る）。
     #[test]
     fn aac_writer_needs_the_aac_caps() {

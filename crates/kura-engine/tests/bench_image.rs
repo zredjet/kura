@@ -1,7 +1,7 @@
 //! 段 5 の画像の操作と描画のベンチ（docs/editing.md §16）。ふだんは回さない：
 //! `cargo test --release -p kura-engine --test suite bench_image:: -- --ignored --nocapture`
 //!
-//! 筆 1,000 本の文書の大きさも測る（文書の大きさの上限を決めるため。ADR-147）。
+//! ストローク 1,000 本の文書の大きさも測る（文書の大きさの上限を決めるため。ADR-147）。
 //! 時間は操作そのもの（`apply`）で、文書の計画・出力のダイジェストを含まない。
 
 #![allow(
@@ -22,8 +22,8 @@ use kura_engine::value::PixelFormat;
 use kura_engine::{Limits, NoMonitor, Value};
 use serde_json::json;
 
-/// 操作そのものを当てる（文書の計画・メタデータの写し・出力のダイジェストを除く。ダイジェストは 4096² RGBA8 の 64 MiB で
-/// 約 31 ms かかる。行を帯に詰めて足す前は約 55 ms。段 10、M4 Max の release。`tests/cache.rs` の `bench_cache`）。
+/// 操作そのものを適用する（文書の計画・メタデータの写像・出力のダイジェストを除く。ダイジェストは 4096² RGBA8 の 64 MiB で
+/// 約 31 ms かかる。行をバンドに詰めて足す前は約 55 ms。段 10、M4 Max の release。`tests/cache.rs` の `bench_cache`）。
 fn render_value(
     id: &str,
     v: u16,
@@ -173,7 +173,7 @@ fn bench_paint() {
         let actions = strokes(1_000, 50, size);
         let params = json!({ "actions": actions });
         let doc_bytes = serde_json::to_vec(&params).unwrap().len();
-        eprintln!("筆 1,000 本（各 50 点、{label}）の引数の JSON：{doc_bytes} バイト");
+        eprintln!("ストローク 1,000 本（各 50 点、{label}）の引数の JSON：{doc_bytes} バイト");
         time(&format!("paint 1,000 本 全体（{label}）"), || {
             render_value("paint.actions", 1, params.clone(), canvas.clone()).unwrap()
         });

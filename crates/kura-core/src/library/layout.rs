@@ -39,7 +39,7 @@ impl ThumbSize {
     }
 }
 
-/// サムネイルの入れ物（透明のないものは JPEG、透明のあるものは PNG。docs/data-model.md §1）。
+/// サムネイルのコンテナ（透明のないものは JPEG、透明のあるものは PNG。docs/data-model.md §1）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ThumbFormat {
     Jpeg,
@@ -47,7 +47,7 @@ pub enum ThumbFormat {
 }
 
 impl ThumbFormat {
-    /// すべての入れ物（ゴミ箱を空にするときに、どちらも消す）。
+    /// すべてのコンテナ（ゴミ箱を空にするときに、どちらも消す）。
     pub const ALL: [Self; 2] = [Self::Jpeg, Self::Png];
 
     /// 拡張子（`jpg` / `png`）。
@@ -59,7 +59,7 @@ impl ThumbFormat {
     }
 }
 
-/// アニメの帯の形式の版（`anim/ab/<hash>-<版>.png`。形を変えたら上げる）。
+/// アニメのストリップの形式のバージョン（`anim/ab/<hash>-<バージョン>.png`。形を変えたら上げる）。
 pub const ANIM_V: u32 = 1;
 
 /// ライブラリの中に作るフォルダ。
@@ -94,7 +94,7 @@ impl Layout {
         self.root.join("files")
     }
 
-    /// 一時置き場（`staging/`）。
+    /// 一時フォルダ（`staging/`）。
     pub fn staging_dir(&self) -> PathBuf {
         self.root.join("staging")
     }
@@ -148,7 +148,7 @@ impl Layout {
         ))
     }
 
-    /// 音声の波形の段（`peaks/ab/<hash>.peaks`。解析のジョブが書く）。
+    /// 音声の波形のレベル（`peaks/ab/<hash>.peaks`。解析のジョブが書く）。
     pub fn peaks_path(&self, hash_hex: &str) -> PathBuf {
         let a = hash_hex.get(0..2).unwrap_or("00");
         self.root
@@ -157,7 +157,7 @@ impl Layout {
             .join(format!("{hash_hex}.peaks"))
     }
 
-    /// アニメの帯（`anim/ab/<hash>-1.png`。見たときにその場で作る）。
+    /// アニメのストリップ（`anim/ab/<hash>-1.png`。見たときにその場で作る）。
     pub fn anim_path(&self, hash_hex: &str) -> PathBuf {
         let a = hash_hex.get(0..2).unwrap_or("00");
         self.root
@@ -166,7 +166,7 @@ impl Layout {
             .join(format!("{hash_hex}-{ANIM_V}.png"))
     }
 
-    /// 中身から作ったファイルのすべて（サムネイルの jpg・png、ジャケット、プロキシ、波形、アニメの帯）。
+    /// 内容から作ったファイルのすべて（サムネイルの jpg・png、ジャケット、プロキシ、波形、アニメのストリップ）。
     /// 台帳の行を解放したら、実ファイルと一緒に消す。派生のファイルを足したら、ここにも足す。
     pub fn derived_paths(&self, hash_hex: &str) -> Vec<PathBuf> {
         let mut out = Vec::with_capacity(8);

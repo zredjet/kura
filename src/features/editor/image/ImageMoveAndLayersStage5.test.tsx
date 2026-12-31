@@ -520,7 +520,7 @@ describe('M22 段 5：左端縦ツールレール（M23 で 12 枠化）と V �
 // ===== 3. TransformOverlay：移動・単一スロット合流・Escape・8 ハンドル拡大縮小・PassThroughGroup =====
 
 describe('M22 段 5：TransformOverlay ドラッグ・単一スロット合流・Escape・矢印微調整', () => {
-  it('移動ドラッグは単一スロット preview 合流 → pointerup で 1 手確定、移動量 0 は cancelPreview のみ、Escape で確定を抑止する', async () => {
+  it('移動ドラッグは単一スロット preview 合流 → pointerup で 1 操作確定、移動量 0 は cancelPreview のみ、Escape で確定を抑止する', async () => {
     const layer = makeLayer(10, { offset: { x: 10, y: 20 }, width: 80, height: 40 });
     const tree = makeTree([layer]);
     await openLayeredEditor(tree);
@@ -550,7 +550,7 @@ describe('M22 段 5：TransformOverlay ドラッグ・単一スロット合流�
     // 8 ハンドルが揃っている
     expect(overlay.querySelectorAll('[data-pos]')).toHaveLength(8);
 
-    // 1. 飛行中に複数回 pointerMove → 単一スロット最新合流 → 応答後に最新 1 回のみ → pointerUp で 1 手 step 確定
+    // 1. 飛行中に複数回 pointerMove → 単一スロット最新合流 → 応答後に最新 1 回のみ → pointerUp で 1 操作 step 確定
     const first = makeDeferred<EditStepResultDto>();
     const second = makeDeferred<EditStepResultDto>();
     const third = makeDeferred<EditStepResultDto>();
@@ -609,7 +609,7 @@ describe('M22 段 5：TransformOverlay ドラッグ・単一スロット合流�
       { type: 'setLayerTransform', layer: 10, offset: { x: 35, y: 20 }, commitMode: 'preview' },
     ]);
 
-    // pointerUp：2 本目の完了後に commitMode: 'step' で 1 Undo 手確定
+    // pointerUp：2 本目の完了後に commitMode: 'step' で 1 Undo 単位確定
     // M2 回帰：確定 IPC 応答到着前も pendingTransformRect が移動先 (35,20) を保持してスナップバックしない
     fireEvent.pointerUp(box, { pointerId: 1, clientX: sx(45), clientY: sy(36) });
     expect(useImageStore.getState().transformDraft).toBeNull();
@@ -905,7 +905,7 @@ describe('M22 段 5：TransformOverlay ドラッグ・単一スロット合流�
       { type: 'setLayerTransform', layer: 10, delta: { x: 0, y: -10 }, commitMode: 'merge' },
     ]);
 
-    // 右パネル内フォーカス時は移動ツール矢印キー微調整は発火しない（ArrowRight はレイヤー選択移動にも当たらない）
+    // 右パネル内フォーカス時は移動ツール矢印キー微調整は発火しない（ArrowRight はレイヤー選択移動にも該当しない）
     const countBeforePanel = vi.mocked(stepEdit).mock.calls.length;
     panelBtn.focus();
     act(() => {
@@ -922,7 +922,7 @@ describe('M22 段 5：TransformOverlay ドラッグ・単一スロット合流�
     });
     expect(vi.mocked(stepEdit)).toHaveBeenCalledTimes(countBeforePanel);
 
-    // ツール切替で未封印 merge 手を seal する
+    // ツール切替で未封印 merge 編集操作を seal する
     act(() => {
       selectTool('pen');
     });
@@ -1006,7 +1006,7 @@ describe('M22 段 5：下部カプセル X/Y/W/H・比率ロック・補間 Segm
       },
     ]);
 
-    // 補間 Segmented を「最近傍」に切替 → resizeNode !== null なので即 1 手 step で更新
+    // 補間 Segmented を「最近傍」に切替 → resizeNode !== null なので即 1 操作 step で更新
     vi.mocked(stepEdit).mockReset().mockResolvedValue(makeStepResult(tree));
     const interpGroup = screen.getByRole('group', { name: t.layers.interpolation });
     fireEvent.click(
@@ -1085,14 +1085,14 @@ describe('M22 段 5：下部カプセル X/Y/W/H・比率ロック・補間 Segm
       .mockImplementation(() => deferred.promise);
 
     render(<ToolSettings />);
-    // 上段アクション帯と下段移動設定が共存する
+    // 上段アクションバーと下段移動設定が共存する
     expect(screen.getByRole('group', { name: t.selection.actionsLabel })).toBeInTheDocument();
     expect(screen.getByText(t.layers.passThroughMoveHint)).toBeInTheDocument();
     expect(screen.getByLabelText(t.layers.axes.w)).toBeDisabled();
     expect(screen.getByLabelText(t.layers.axes.h)).toBeDisabled();
     expect(screen.getByRole('button', { name: t.layers.aspectLock })).toBeDisabled();
 
-    // M1 回帰：req #1 飛行中に req #2 を積み、req #1 完了・req #2 飛行中に req #3 を入力しても二重 delta にならない
+    // M1 回帰：req #1 飛行中に req #2 を投入し、req #1 完了・req #2 飛行中に req #3 を入力しても二重 delta にならない
     const req1 = makeDeferred<EditStepResultDto>();
     const req2 = makeDeferred<EditStepResultDto>();
     const req3 = makeDeferred<EditStepResultDto>();
@@ -1281,7 +1281,7 @@ describe('M22 段 5：下部カプセル X/Y/W/H・比率ロック・補間 Segm
 // ===== 5. 画素レイヤー描画ルーティング =====
 
 describe('M22 段 5：画素レイヤー描画ルーティングと非レイヤー互換', () => {
-  it('非レイヤー文書（0 ノード・全 standalone）では targetLayer なしで従来どおり背骨末尾へ描画する', async () => {
+  it('非レイヤー文書（0 ノード・全 standalone）では targetLayer なしで従来どおりメインチェーン末尾へ描画する', async () => {
     await openLayeredEditor(makeTree([]));
     selectTool('pen');
     vi.mocked(stepEdit)

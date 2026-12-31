@@ -86,7 +86,7 @@ function unit5(v: number): number {
 }
 
 /**
- * CSS の色の値（見本・つまみの帯に使う。利用者が選んだ色そのもの）。
+ * CSS の色の値（見本・つまみのバーに使う。利用者が選んだ色そのもの）。
  * Display P3 のときは `color(display-p3 r g b)` / `color(display-p3 r g b / a)`（小数 5 桁で 8-bit 256 階調を正確に往復）。
  */
 export function cssColor(rgba: readonly number[], colorSpace: EditColorSpaceDto = 'srgb'): string {
@@ -101,7 +101,7 @@ export function cssColor(rgba: readonly number[], colorSpace: EditColorSpaceDto 
   return `rgba(${byte(r)}, ${byte(g)}, ${byte(b)}, ${Math.round((byte(a) / 255) * 1000) / 1000})`;
 }
 
-/** 色相の帯（0°・60°・…・360° の 7 色）。 */
+/** 色相のバー（0°・60°・…・360° の 7 色）。 */
 export function hueStops(colorSpace: EditColorSpaceDto = 'srgb'): string[] {
   return [0, 60, 120, 180, 240, 300, 360].map((h) =>
     cssColor([...hsvToRgb(h, 1, 1), 255], colorSpace),

@@ -36,14 +36,14 @@ pub(in crate::edit::editor) fn record_doc_commit(
             && *prev_after == before_rev
         {
             if *prev_before == committed.rev {
-                // Merge で 1 つ前の手と同じ中身に戻り、EditSession 側で直前エントリが消滅した
+                // Merge で 1 つ前の編集操作と同じ内容に戻り、EditSession 側で直前エントリが消滅した
                 st.selection.timeline_undo.pop_back();
             } else {
                 *prev_after = committed.rev;
             }
             return;
         }
-        // 防御：万一直前 Doc と突き合わせられなくても、古い rev へ戻った消滅時に偽エントリを積まない
+        // 防御：万一直前 Doc と突き合わせられなくても、古い rev へ戻った消滅時に偽エントリを追加しない
         if committed.rev < before_rev {
             return;
         }
@@ -396,7 +396,7 @@ pub(in crate::edit::editor) fn unified_redo(
 /// - 1 枚画像でなくなった（音声・フレーム列）、または確定した出力 0 の寸法が変わった → 自動クリア。
 /// - `Dim::AtMost` で現在 `rev` の実寸が未確定（`Superseded`・`Failed` 等）のときは次回確定描画までクリアを保留する（M2）。
 /// - 画素を読む選択（`Wand`・`ColorRange`）が有効かつ文書 rev が変わった → 最新出力 0 で再評価。
-/// - 図形・筆のみの選択は寸法不変なら再評価 0 回・同じ `gen` のまま返す。
+/// - 図形・ブラシのみの選択は寸法不変なら再評価 0 回・同じ `gen` のまま返す。
 pub(in crate::edit::editor) fn sync_after_step(
     editor: &Editor,
     st: &mut State,
@@ -413,7 +413,7 @@ pub(in crate::edit::editor) fn sync_after_step(
             return None;
         }
         ImageSizeStatus::UnresolvedAtMost(upper) => {
-            // まだ段 0 描画が確定していない Dim::AtMost rev では寸法不一致と誤認して履歴を消さない（M2）
+            // まだレベル 0 描画が確定していない Dim::AtMost rev では寸法不一致と誤認して履歴を消さない（M2）
             let fallback = st.selection.canvas.unwrap_or(upper);
             return Some(st.selection.summary(
                 fallback,

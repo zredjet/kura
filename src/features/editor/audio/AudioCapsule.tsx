@@ -71,7 +71,7 @@ const TOOL_ICONS: Record<AudioTool, ReactNode> = {
   loop: <RepeatIcon size={16} />,
 };
 
-/** 道具の切り替え（選択 S・切り詰め T・フェード F・ループ R。下のカプセルの上の段）。 */
+/** ツールの切り替え（選択 S・切り詰め T・フェード F・ループ R。下のカプセルの上の段）。 */
 export function AudioToolSwitch() {
   const tool = useAudioStore((s) => s.tool);
   const open = useEditorStore((s) => s.phase === 'open');
@@ -497,20 +497,20 @@ function LoopFields({ rate, frames }: { rate: number; frames: number }) {
 }
 
 /**
- * 下のガラスのカプセル（再生バーの位置）を 2 段にする：上の段に再生の操作と道具の切り替え、下の段に今の道具の欄（時刻
- * の欄は時間で入れ、下に標本の位置。使い方の一言は欄の下の行）。左下・右下の表示と重ならない帯の中に置く。
+ * 下のガラスのカプセル（再生バーの位置）を 2 段にする：上の段に再生の操作とツールの切り替え、下の段に今のツールの欄（時刻
+ * の欄は時間で入れ、下にサンプルの位置。使い方の一言は欄の下の行）。左下・右下の表示と重ならない帯域の中に置く。
  */
 /**
  * スペクトルのときの下の段（M17 段 5）：選んだバンドの読み（文字だけ）と使い方の一言（カプセルの幅は増やさず、一言は
  * その幅で省略する）。面の読み上げ（`aria-describedby`）も同じ読みを使う。
  */
 function SpectrumFields() {
-  // 面が直すバンドの列（サイドチェーンは外して聞かない。M18 段 5）
+  // 面が修正するバンドの列（サイドチェーンは外して聞かない。M18 段 5）
   const { node, sidechain } = useSpectrumEdit();
   const bypass = useAudioStore((s) => s.bypass);
   const editBusy = useAudioEditBusy();
   const audition = useAudioStore((s) => s.view?.audition ?? null);
-  // 外した音を用意している間（長い音声の流し解き。それまでは外していない音を鳴らす）
+  // 外した音を用意している間（長い音声のストリーミング求解。それまでは外していない音を鳴らす）
   const preparing =
     bypass !== null && audition?.node === bypass && audition.phase.type === 'solving'
       ? audition.phase.progress
@@ -549,7 +549,7 @@ function SpectrumFields() {
           {preparing !== null ? ts.bypassPreparing(`${Math.floor(preparing * 100)}%`) : ts.usage}
         </span>
       )}
-      {/* 読み上げは用意している間かどうかだけ（進みの % が変わるたびに読まない） */}
+      {/* 読み上げは用意している間かどうかだけ（進捗の % が変わるたびに読まない） */}
       <span className={styles.srOnly} aria-live="polite">
         {preparing !== null ? ts.bypassPreparingSpoken : ''}
       </span>
@@ -717,7 +717,7 @@ function SpectrogramBandFields({ rate }: { rate: number }) {
   );
 }
 
-/** スペクトログラム面の道具トグル（時間選択 / 帯域選択（消しゴム）、ショートカット E）。 */
+/** スペクトログラム面のツールトグル（時間選択 / 帯域選択（消しゴム）、ショートカット E）。 */
 function SpectrogramToolToggle() {
   const spectroTool = useAudioStore((s) => s.spectroTool);
   const editBusy = useAudioEditBusy();

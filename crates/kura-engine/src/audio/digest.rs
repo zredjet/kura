@@ -1,21 +1,21 @@
 //! `kura-pcm-v1` を区間の順によらず取る（M13 段 2。docs/editing.md §8.6）：[`PcmTreeDigest`]。
 //!
-//! 値のダイジェストは blake3("kura-pcm-v1" の前置き ‖ チャンネル 0 の全標本 ‖ チャンネル 1 … ‖ メタデータ) で、標本は
+//! 値のダイジェストは blake3("kura-pcm-v1" の前置き ‖ チャンネル 0 の全サンプル ‖ チャンネル 1 … ‖ メタデータ) で、サンプルは
 //! チャンネルの順に並ぶ（`audio::stream::PcmDigest`）。流れ（デコード・計画の出力）は窓ごとに全チャンネルを渡すので、
-//! チャンネルの順に足すにはチャンネルの数だけ流し直すことになる。ここでは blake3 の木（hazmat）を使い、各区間のバイト列の
-//! 位置（入力の中のオフセット）を決めて部分木の連鎖値を求め、最後に標準の木の形に組む。式（バイト列）は `PcmDigest` と同じ
-//! なので、ダイジェストはビット単位で同じ（性質テストで照らす）。
+//! チャンネルの順に足すにはチャンネルの数だけ流し直すことになる。ここでは blake3 のツリー（hazmat）を使い、各区間のバイト列の
+//! 位置（入力の中のオフセット）を決めて部分木の連鎖値を求め、最後に標準のツリーの形に組む。式（バイト列）は `PcmDigest` と同じ
+//! なので、ダイジェストはビット単位で同じ（性質テストで照合する）。
 //!
 //! - 入力のバイト列の位置：前置き P = 35 バイト（ドメインの長さ 8 ＋ "kura-pcm-v1" 11 ＋ rate 4 ＋ channels 4 ＋ frames 8）、
-//!   チャンネル c の標本 i は P + 4(cF + i)、メタデータ（長さ 8 ＋ 正規の JSON）は S = P + 4CF から。
-//! - 区間 [a, b) は、1 KiB の塊に揃わない頭と尻を断片（塊ごとの作業列）に入れ、間を揃った 2 の冪の部分木
+//!   チャンネル c のサンプル i は P + 4(cF + i)、メタデータ（長さ 8 ＋ 正規の JSON）は S = P + 4CF から。
+//! - 区間 [a, b) は、1 KiB のチャンクに揃わない先頭と末尾を断片（チャンクごとの作業列）に入れ、間を揃った 2 の冪の部分木
 //!   （`hazmat::max_subtree_len` と残りの長さで決める。並列のために 1 MiB まで）に分けて連鎖値にする。入力の中に収まる揃った
-//!   2 の冪の塊は、全体でなければ必ず標準の木（左に寄せた木）の節になる。断片の塊が埋まれば、その塊も連鎖値にする。
+//!   2 の冪のチャンクは、全体でなければ必ず標準のツリー（左に寄せたツリー）の節になる。断片のチャンクが埋まれば、そのチャンクも連鎖値にする。
 //! - 連鎖値は位置の表（`BTreeMap`）に入れ、隣の同じ大きさの兄弟とすぐまとめる（親が全体になるものはまとめない）。どの節も
-//!   [0, S] の中にあり、全体の長さ L は S ＋ 8 以上なので、`finish` の前に根はできない。
-//! - `finish`：メタデータを足し、残りの断片を塊ごとに連鎖値にして、標準の木を `left_subtree_len` で根から下る（明示の積み上げで。
-//!   再帰しない）。表に（位置, 長さ）があればそれを、なければ二つに割る。根は `merge_subtrees_root`。
-//! - 小さい音声（4CF ≤ 1 MiB）は木を使わず、標本を持って `finish` で `PcmDigest` に通す（L ≤ 1 KiB の端を避ける）。
+//!   [0, S] の中にあり、全体の長さ L は S ＋ 8 以上なので、`finish` の前にルートはできない。
+//! - `finish`：メタデータを足し、残りの断片をチャンクごとに連鎖値にして、標準のツリーを `left_subtree_len` でルートから下る（明示の積み上げで。
+//!   再帰しない）。表に（位置, 長さ）があればそれを、なければ二つに割る。ルートは `merge_subtrees_root`。
+//! - 小さい音声（4CF ≤ 1 MiB）はツリーを使わず、サンプルを持って `finish` で `PcmDigest` に通す（L ≤ 1 KiB の端を避ける）。
 //! - hazmat の関数は使い方を誤ると assert（panic）する。前提は作り方で守り、さらに `push`・`finish` の中を `catch_unwind` で
 //!   包んで `Internal` にする。hazmat はこのファイルの外で使わない（.claude/rules/engine.md）。
 
@@ -34,18 +34,18 @@ use crate::error::EngineError;
 use crate::monitor::{Monitor, NoMonitor};
 use crate::value::AudioMeta;
 
-/// blake3 の塊の長さ（バイト）。
+/// blake3 のチャンクの長さ（バイト）。
 const CHUNK: u64 = blake3::CHUNK_LEN as u64;
 /// 前置きの長さ（ドメインの長さ 8 ＋ "kura-pcm-v1" 11 ＋ rate 4 ＋ channels 4 ＋ frames 8）。
 const PREFIX: u64 = 8 + 11 + 4 + 4 + 8;
-/// 標本をバイト列に変えて足す数（作業列は 256 KiB。値に効かない）。
+/// サンプルをバイト列に変えて足す数（作業列は 256 KiB。値に効かない）。
 const BATCH: usize = 64 * 1024;
-/// 1 つの仕事の部分木の大きさの上限（並列の分け方だけ。値に効かない）。
+/// 1 つの処理の部分木の大きさの上限（並列の分け方だけ。値に効かない）。
 const SUBTREE_MAX: u64 = 1 << 20;
-/// 木を使わない大きさ（標本のバイト数 4CF がこれ以下なら標本を持つ）。
+/// ツリーを使わない大きさ（サンプルのバイト数 4CF がこれ以下ならサンプルを持つ）。
 const SMALL_BYTES: u64 = 1 << 20;
 
-/// 標本を足した区間の表（チャンネルごと。[start, end) を重ならずに持ち、隣り合うものはまとめる）。
+/// サンプルを足した区間の表（チャンネルごと。[start, end) を重ならずに持ち、隣り合うものはまとめる）。
 #[derive(Debug, Clone, Default)]
 struct Covered(BTreeMap<u64, u64>);
 
@@ -85,15 +85,15 @@ impl Covered {
     }
 }
 
-/// 埋めている途中の塊（1 KiB）。
+/// 埋めている途中のチャンク（1 KiB）。
 struct Frag {
     buf: Vec<u8>,
     filled: u64,
 }
 
-/// 区間のバイト列の作り方（標本か、生のバイト列）。
+/// 区間のバイト列の作り方（サンプルか、生のバイト列）。
 enum Piece<'a> {
-    /// 位置 `at` から始まる標本（4 バイトずつ。NaN は 0x7fc00000 にそろえる）。
+    /// 位置 `at` から始まるサンプル（4 バイトずつ。NaN は 0x7fc00000 にそろえる）。
     Samples { at: u64, samples: &'a [f32] },
     /// 位置 `at` から始まる生のバイト列。
     Raw { at: u64, data: &'a [u8] },
@@ -138,11 +138,11 @@ impl Piece<'_> {
     }
 }
 
-/// 木の状態（大きい音声）。
+/// ツリーの状態（大きい音声）。
 struct Tree {
-    /// 連鎖値の表：位置 →（長さ, 連鎖値）。どれも標準の木の節。
+    /// 連鎖値の表：位置 →（長さ, 連鎖値）。どれも標準のツリーの節。
     nodes: BTreeMap<u64, (u64, ChainingValue)>,
-    /// 埋めている途中の塊：塊の番号 → 作業列。
+    /// 埋めている途中のチャンク：チャンクの番号 → 作業列。
     frags: BTreeMap<u64, Frag>,
     /// 全体の長さ（`finish` で決まる。それまでは u64::MAX）。
     total: u64,
@@ -181,7 +181,7 @@ impl Tree {
         }
     }
 
-    /// [x, x + n) のバイト列を塊ごとの断片に足す（埋まった塊は連鎖値にする）。
+    /// [x, x + n) のバイト列をチャンクごとの断片に足す（埋まったチャンクは連鎖値にする）。
     fn add_frag(&mut self, piece: &Piece<'_>, x: u64, n: u64) -> Result<(), EngineError> {
         let end = x + n;
         let mut at = x;
@@ -194,7 +194,7 @@ impl Tree {
         Ok(())
     }
 
-    /// 塊の中の [x, x + n) を足す。
+    /// チャンクの中の [x, x + n) を足す。
     fn add_in_chunk(&mut self, piece: &Piece<'_>, x: u64, n: u64) -> Result<(), EngineError> {
         let k = x / CHUNK;
         let off = (x - k * CHUNK) as usize;
@@ -208,7 +208,7 @@ impl Tree {
         f.filled += n;
         if f.filled > CHUNK {
             return Err(EngineError::Internal(
-                "音声のダイジェストの塊が重なりました".into(),
+                "音声のダイジェストのチャンクが重なりました".into(),
             ));
         }
         let full = f.filled == CHUNK && (k + 1) * CHUNK <= self.total;
@@ -220,7 +220,7 @@ impl Tree {
     }
 }
 
-/// 位置 `pos` の塊（1 KiB 以下）の連鎖値。
+/// 位置 `pos` のチャンク（1 KiB 以下）の連鎖値。
 fn chunk_cv(pos: u64, bytes: &[u8]) -> ChainingValue {
     let mut h = blake3::Hasher::new();
     h.set_input_offset(pos);
@@ -231,7 +231,7 @@ fn chunk_cv(pos: u64, bytes: &[u8]) -> ChainingValue {
 /// バイト列の区間（位置, 長さ）の列。
 type Ranges = Vec<(u64, u64)>;
 
-/// 区間を、頭と尻の断片（[x, x + n) の組）と、揃った部分木（位置, 長さ）に分ける。
+/// 区間を、先頭と末尾の断片（[x, x + n) の組）と、揃った部分木（位置, 長さ）に分ける。
 fn split(a: u64, b: u64) -> (Ranges, Ranges) {
     let first = a.div_ceil(CHUNK) * CHUNK;
     let last = b / CHUNK * CHUNK;
@@ -270,7 +270,7 @@ fn subtree_cv(piece: &Piece<'_>, x: u64, size: u64) -> ChainingValue {
     h.finalize_non_root()
 }
 
-/// 小さい音声の状態（標本を持つ）。
+/// 小さい音声の状態（サンプルを持つ）。
 struct Small {
     planes: Vec<Vec<f32>>,
 }
@@ -280,8 +280,8 @@ enum State {
     Tree(Tree),
 }
 
-/// `kura-pcm-v1` のダイジェストを、区間をどの順に受けても 1 回流すだけで作る（モジュールの説明）。持つ量は、並列の仕事ごとの
-/// 作業列（256 KiB）と連鎖値の表・断片（区間の境ごとに 1 KiB）。小さい音声（4CF ≤ 1 MiB）は標本を持つ。
+/// `kura-pcm-v1` のダイジェストを、区間をどの順に受けても 1 回流すだけで作る（モジュールの説明）。持つ量は、並列の処理ごとの
+/// 作業列（256 KiB）と連鎖値の表・断片（区間の境ごとに 1 KiB）。小さい音声（4CF ≤ 1 MiB）はサンプルを持つ。
 pub struct PcmTreeDigest {
     rate: u32,
     channels: usize,
@@ -295,7 +295,7 @@ fn guarded<T>(f: impl FnOnce() -> Result<T, EngineError>) -> Result<T, EngineErr
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(r) => r,
         Err(_) => Err(EngineError::Internal(
-            "音声のダイジェストの木の組み方を誤りました".into(),
+            "音声のダイジェストのツリーの構築に失敗しました".into(),
         )),
     }
 }
@@ -347,8 +347,8 @@ impl PcmTreeDigest {
         })
     }
 
-    /// 並列の仕事 `tasks` 個で足すときの作業領域の見積もり（バイト）：小さい音声の標本（1 MiB まで）か、仕事ごとの作業列
-    /// （256 KiB）と、連鎖値の表・断片の分。
+    /// 並列の処理 `tasks` 個で足すときの作業領域の見積もり（バイト）：小さい音声のサンプル（1 MiB まで）か、処理ごとの作業列
+    /// （256 KiB）と、連鎖値の表・断片の量。
     pub fn work_bytes(channels: usize, tasks: u64) -> u64 {
         let per_task = (BATCH * 4 + 8) as u64 + 1024;
         SMALL_BYTES
@@ -357,7 +357,7 @@ impl PcmTreeDigest {
             .saturating_add(64 << 10)
     }
 
-    /// 足した区間を確かめて覚える（範囲の外・重なりは `Internal`）。
+    /// 足した区間を確認して保持する（範囲の外・重なりは `Internal`）。
     fn claim(&mut self, ch: usize, start: u64, n: u64) -> Result<(), EngineError> {
         let end = start.checked_add(n);
         let ok = ch < self.channels
@@ -373,17 +373,17 @@ impl PcmTreeDigest {
         }
     }
 
-    /// 標本の位置（バイト）。
+    /// サンプルの位置（バイト）。
     fn sample_pos(&self, ch: usize, start: u64) -> u64 {
         PREFIX + 4 * (ch as u64 * self.frames + start)
     }
 
-    /// チャンネル `ch` のフレーム `start` からの標本を足す（順は問わない。範囲の外・重なりは `Internal`）。
+    /// チャンネル `ch` のフレーム `start` からのサンプルを足す（順は問わない。範囲の外・重なりは `Internal`）。
     pub fn push(&mut self, ch: usize, start: u64, samples: &[f32]) -> Result<(), EngineError> {
         self.push_pieces(&[(ch, start, samples)], None)
     }
 
-    /// フレーム `start` からの全チャンネルの標本（チャンネルの順・同じ長さ）を足す。部分木の連鎖値は `par_blocks` で並列に
+    /// フレーム `start` からの全チャンネルのサンプル（チャンネルの順・同じ長さ）を足す。部分木の連鎖値は `par_blocks` で並列に
     /// 求める（値に効かない）。
     pub fn push_window(
         &mut self,
@@ -446,16 +446,16 @@ impl PcmTreeDigest {
         guarded(|| add_pieces(tree, &located, par))
     }
 
-    /// すべての標本を足したか。
+    /// すべてのサンプルを足したか。
     pub fn is_complete(&self) -> bool {
         self.covered.iter().all(|c| c.covers(self.frames))
     }
 
-    /// 全標本を足したあと、メタデータを足してダイジェストを返す（足りなければ `Internal`）。
+    /// 全サンプルを足したあと、メタデータを足してダイジェストを返す（足りなければ `Internal`）。
     pub fn finish(self, meta: &AudioMeta) -> Result<Digest, EngineError> {
         if !self.is_complete() {
             return Err(EngineError::Internal(format!(
-                "音声のダイジェストの標本が足りません（長さ {}）",
+                "音声のダイジェストのサンプルが足りません（長さ {}）",
                 self.frames
             )));
         }
@@ -483,7 +483,7 @@ impl PcmTreeDigest {
     }
 }
 
-/// 区間を木に足す：断片は表へ、揃った部分木は（`par` があれば並列に）連鎖値にして表へ。
+/// 区間をツリーに足す：断片は表へ、揃った部分木は（`par` があれば並列に）連鎖値にして表へ。
 fn add_pieces(
     tree: &mut Tree,
     pieces: &[Piece<'_>],
@@ -517,7 +517,7 @@ fn add_pieces(
     Ok(())
 }
 
-/// メタデータを足し、残りの塊を連鎖値にして、標準の木を根から下って根を作る。
+/// メタデータを足し、残りのチャンクを連鎖値にして、標準のツリーをルートから下ってルートを作る。
 fn finish_tree(tree: &mut Tree, s: u64, suffix: &[u8], total: u64) -> Result<Digest, EngineError> {
     tree.total = total;
     add_pieces(
@@ -528,14 +528,14 @@ fn finish_tree(tree: &mut Tree, s: u64, suffix: &[u8], total: u64) -> Result<Dig
         }],
         Some(&NoMonitor),
     )?;
-    // 残りの断片（区間の境の塊と、最後の短い塊）：埋まっているはず（最後の塊は短くてよい）
+    // 残りの断片（区間の境のチャンクと、最後の短いチャンク）：埋まっているはず（最後のチャンクは短くてよい）
     let frags = std::mem::take(&mut tree.frags);
     for (k, f) in frags {
         let pos = k * CHUNK;
         let len = CHUNK.min(total - pos);
         if f.filled != len {
             return Err(EngineError::Internal(format!(
-                "音声のダイジェストの塊 {k} が埋まっていません（{} / {len}）",
+                "音声のダイジェストのチャンク {k} が埋まっていません（{} / {len}）",
                 f.filled
             )));
         }
@@ -544,7 +544,8 @@ fn finish_tree(tree: &mut Tree, s: u64, suffix: &[u8], total: u64) -> Result<Dig
     }
     if total <= CHUNK {
         return Err(EngineError::Internal(
-            "音声のダイジェストの木が 1 塊に収まります（小さい音声の道を通るはず）".into(),
+            "音声のダイジェストのツリーが 1 チャンクに収まります（小さい音声の経路を通るはず）"
+                .into(),
         ));
     }
     let left = left_subtree_len(total);
@@ -553,7 +554,7 @@ fn finish_tree(tree: &mut Tree, s: u64, suffix: &[u8], total: u64) -> Result<Dig
     Ok(Digest(*merge_subtrees_root(&l, &r, Mode::Hash).as_bytes()))
 }
 
-/// 標準の木の節 [pos, pos + len) の連鎖値（表になければ二つに割って下る。明示の積み上げで）。
+/// 標準のツリーの節 [pos, pos + len) の連鎖値（表になければ二つに割って下る。明示の積み上げで）。
 fn subtree(tree: &Tree, pos: u64, len: u64) -> Result<ChainingValue, EngineError> {
     enum Task {
         Visit(u64, u64),
@@ -570,7 +571,7 @@ fn subtree(tree: &Tree, pos: u64, len: u64) -> Result<ChainingValue, EngineError
                     vals.push(cv);
                 } else if l <= CHUNK {
                     return Err(EngineError::Internal(format!(
-                        "音声のダイジェストの塊がありません（{p} から {l} バイト）"
+                        "音声のダイジェストのチャンクがありません（{p} から {l} バイト）"
                     )));
                 } else {
                     let left = left_subtree_len(l);
@@ -582,7 +583,7 @@ fn subtree(tree: &Tree, pos: u64, len: u64) -> Result<ChainingValue, EngineError
             Task::Merge => {
                 let (Some(r), Some(l)) = (vals.pop(), vals.pop()) else {
                     return Err(EngineError::Internal(
-                        "音声のダイジェストの木の組み方を誤りました".into(),
+                        "音声のダイジェストのツリーの構築に失敗しました".into(),
                     ));
                 };
                 vals.push(merge_subtrees_non_root(&l, &r, Mode::Hash));
@@ -592,7 +593,7 @@ fn subtree(tree: &Tree, pos: u64, len: u64) -> Result<ChainingValue, EngineError
     match (vals.pop(), vals.is_empty()) {
         (Some(cv), true) => Ok(cv),
         _ => Err(EngineError::Internal(
-            "音声のダイジェストの木の組み方を誤りました".into(),
+            "音声のダイジェストのツリーの構築に失敗しました".into(),
         )),
     }
 }

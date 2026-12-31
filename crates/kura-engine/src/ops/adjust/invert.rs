@@ -1,5 +1,5 @@
 //! `adjust.invert` v1：反転（docs/editing.md §19.2）。`c′ = M − c` の整数の表の操作（`Numeric::Exact`）。アルファは変えない。
-//! グレーはグレーのまま、Indexed8 はパレットの色に当てる。
+//! グレーはグレーのまま、Indexed8 はパレットの色に適用する。
 
 use serde::{Deserialize, Serialize};
 

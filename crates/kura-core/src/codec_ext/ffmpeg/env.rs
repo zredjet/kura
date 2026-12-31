@@ -1,7 +1,7 @@
-//! ffmpeg の環境と能力：版・ライブラリの版・指紋・使えるデコーダ・エンコーダ・分離器・多重化器・LAME のレートと版。
+//! ffmpeg の環境と能力：バージョン・ライブラリのバージョン・指紋・使えるデコーダ・エンコーダ・分離器・多重化器・LAME のレートとバージョン。
 //!
 //! 文字列の読み取りは純粋な関数（手元の ffmpeg 9.0.2 の出力でテストする。Linux でも回る）。`-encoders` などの出力は機械
-//! 向けの約束ではないので寛容に読み、読めない行は飛ばす。検出（プロセスを動かす部分）は起動時と、実行ファイルが
+//! 向けの規約ではないので寛容に読み、読めない行はスキップする。検出（プロセスを動かす部分）は起動時と、実行ファイルが
 //! 変わったとき（大きさ・更新日時）だけ動かし、コーデックの `env()`・`can_decode` は検出の結果だけを見る。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,7 +13,7 @@ use kura_engine::codec::CodecEnv;
 use super::args;
 use crate::tools::{RunError, run_binary, run_capped};
 
-/// 最初の `-version` のあとの問い合わせ 1 回と、LAME の版の調べの時間の上限（既存の `tools::inspect` と同じ）。
+/// 最初の `-version` のあとの問い合わせ 1 回と、LAME のバージョンの調べの時間の上限（既存の `tools::inspect` と同じ）。
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 /// ffmpeg・ffprobe それぞれの最初の問い合わせ（`-version`）の時間の上限（利用者の決定。ADR-242）。macOS は新しく入れた・
 /// 上げた実行ファイルを初回の起動で検査し、そのあいだ子は何も出さない（負荷が高いと 5 秒を超える）ので、その待ちを
@@ -27,15 +27,15 @@ const FINGERPRINT_DOMAIN: &[u8] = b"kura-ffmpeg-env-v1\0";
 /// `-version` から読んだもの。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VersionInfo {
-    /// 1 行目の版（`ffmpeg version 9.0.2 …` の `9.0.2`）。
+    /// 1 行目のバージョン（`ffmpeg version 9.0.2 …` の `9.0.2`）。
     pub version: String,
-    /// ライブラリの実行時の版（`libavcodec` → `63.1.102`）。
+    /// ライブラリの実行時のバージョン（`libavcodec` → `63.1.102`）。
     pub libs: BTreeMap<String, String>,
     /// `-version` の全文の BLAKE3（領域の名前を前置）の先頭 16 桁（configure の行・Homebrew の改訂まで区別する）。
     pub fingerprint: String,
 }
 
-/// `-version` の出力を読む。1 行目に版がなければ `None`。
+/// `-version` の出力を読む。1 行目にバージョンがなければ `None`。
 pub fn parse_version(text: &str) -> Option<VersionInfo> {
     let first = text.lines().find(|l| !l.trim().is_empty())?;
     let words: Vec<&str> = first.split_whitespace().collect();
@@ -54,7 +54,7 @@ pub fn parse_version(text: &str) -> Option<VersionInfo> {
             continue;
         };
         let rest = &line[name.len()..];
-        // 「61.  1.102 / 61.  1.102」の後ろ（実行時の版）
+        // 「61.  1.102 / 61.  1.102」の後ろ（実行時のバージョン）
         let runtime = rest.rsplit('/').next().unwrap_or(rest);
         let v: String = runtime.chars().filter(|c| !c.is_whitespace()).collect();
         if !v.is_empty() && v.chars().all(|c| c.is_ascii_digit() || c == '.') {
@@ -82,7 +82,7 @@ fn after_rule(text: &str) -> impl Iterator<Item = &str> {
         .skip(1)
 }
 
-/// `-encoders`・`-decoders` の出力から、音声で試験的でないものの名前を集める（行頭の 6 文字の旗 `A....D`）。
+/// `-encoders`・`-decoders` の出力から、音声で試験的でないものの名前を集める（行頭の 6 文字のフラグ `A....D`）。
 pub fn parse_codecs(text: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for line in after_rule(text) {
@@ -98,7 +98,7 @@ pub fn parse_codecs(text: &str) -> BTreeSet<String> {
     out
 }
 
-/// `-demuxers`・`-muxers` の出力から、旗 `flag`（`D`・`E`）の付いた形式の名前を集める（`mov,mp4,m4a` はカンマで分ける）。
+/// `-demuxers`・`-muxers` の出力から、フラグ `flag`（`D`・`E`）の付いた形式の名前を集める（`mov,mp4,m4a` はカンマで分ける）。
 pub fn parse_formats(text: &str, flag: char) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for line in after_rule(text) {
@@ -141,7 +141,7 @@ pub fn parse_sample_rates(help: &str) -> Vec<u32> {
         .unwrap_or_default()
 }
 
-/// LAME が書いた MP3 から版の文字列（`LAME4.0` の `4.0`）を探す。
+/// LAME が書いた MP3 からバージョンの文字列（`LAME4.0` の `4.0`）を探す。
 pub fn find_lame_version(mp3: &[u8]) -> Option<String> {
     let mut i = 0;
     while let Some(off) = mp3.get(i..)?.windows(4).position(|w| w == b"LAME") {
@@ -162,7 +162,7 @@ pub fn find_lame_version(mp3: &[u8]) -> Option<String> {
     None
 }
 
-/// 実行ファイルの印（変わったら検出し直す）。
+/// 実行ファイルのフラグ（変わったら検出し直す）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExeStamp {
     pub path: PathBuf,
@@ -171,7 +171,7 @@ pub struct ExeStamp {
 }
 
 impl ExeStamp {
-    /// 今の印（リンクの先で見る）。読めなければ `None`。
+    /// 今のフラグ（リンクの先で見る）。読めなければ `None`。
     pub fn of(path: &Path) -> Option<Self> {
         let real = std::fs::canonicalize(path).ok()?;
         let meta = std::fs::metadata(&real).ok()?;
@@ -187,7 +187,7 @@ impl ExeStamp {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Detected {
     pub info: VersionInfo,
-    /// ffprobe の版（ffmpeg と違うときだけ記録に入れる）。
+    /// ffprobe のバージョン（ffmpeg と違うときだけ記録に入れる）。
     pub ffprobe_version: String,
     /// 音声のデコーダ（試験的でないもの）。
     pub decoders: BTreeSet<String>,
@@ -197,14 +197,14 @@ pub struct Detected {
     pub muxers: BTreeSet<String>,
     /// `libmp3lame` が書けるレート。
     pub lame_rates: Vec<u32>,
-    /// LAME の版（調べられなければ `None`）。
+    /// LAME のバージョン（調べられなければ `None`）。
     pub lame_version: Option<String>,
-    /// 検出したときの ffmpeg・ffprobe の印。
+    /// 検出したときの ffmpeg・ffprobe のフラグ。
     pub stamps: Vec<Option<ExeStamp>>,
 }
 
 impl Detected {
-    /// 記録の環境（道具・版・ライブラリの版・CPU・指紋）。コーデックごとの細目は呼び手が足す。
+    /// 記録の環境（ツール・バージョン・ライブラリのバージョン・CPU・指紋）。コーデックごとの細目は呼び出し側が足す。
     pub fn env(&self) -> CodecEnv {
         let mut env = CodecEnv::new("ffmpeg", self.info.version.clone())
             .with("arch", std::env::consts::ARCH)
@@ -241,7 +241,7 @@ fn query(
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
-/// ffmpeg・ffprobe を問い合わせて、環境と能力を調べる（合わせて 0.2 秒ほど。コーデックの組を作るときと、実行ファイルが
+/// ffmpeg・ffprobe を問い合わせて、環境と能力を調べる（合わせて 0.2 秒ほど。コーデックセットを作るときと、実行ファイルが
 /// 変わったときの検出し直し）。それぞれの最初の問い合わせ（`-version`）は [`FIRST_QUERY_TIMEOUT`]、残りは
 /// [`QUERY_TIMEOUT`] で打ち切る。
 pub fn detect(ffmpeg: &Path, ffprobe: &Path, cwd: &Path) -> Result<Detected, String> {
@@ -256,7 +256,7 @@ pub fn detect(ffmpeg: &Path, ffprobe: &Path, cwd: &Path) -> Result<Detected, Str
 /// 問い合わせ 1 回（実行ファイル・引数・時間の上限 → 標準出力）。
 type Ask<'a> = dyn FnMut(&Path, &[std::ffi::OsString], Duration) -> Result<String, String> + 'a;
 
-/// [`detect`] の手順（問い合わせ `ask` と LAME の版の調べ `lame` を受け取る。テストはプロセスを動かさずに順と上限を見る）。
+/// [`detect`] の手順（問い合わせ `ask` と LAME のバージョンの調べ `lame` を受け取る。テストはプロセスを動かさずに順と上限を見る）。
 fn detect_by(
     ffmpeg: &Path,
     ffprobe: &Path,
@@ -264,10 +264,10 @@ fn detect_by(
     lame: &mut dyn FnMut() -> Option<String>,
 ) -> Result<Detected, String> {
     let version_text = ask(ffmpeg, &args::version(), FIRST_QUERY_TIMEOUT)?;
-    let info = parse_version(&version_text).ok_or("ffmpeg の版を読めません")?;
+    let info = parse_version(&version_text).ok_or("ffmpeg のバージョンを読めません")?;
     let probe_text = ask(ffprobe, &args::version(), FIRST_QUERY_TIMEOUT)?;
     let ffprobe_version = parse_version(&probe_text)
-        .ok_or("ffprobe の版を読めません")?
+        .ok_or("ffprobe のバージョンを読めません")?
         .version;
     let mut listing = |kind: &str| ask(ffmpeg, &args::listing(kind), QUERY_TIMEOUT);
     let decoders = parse_codecs(&listing("decoders")?);
@@ -293,7 +293,7 @@ fn detect_by(
     })
 }
 
-/// 0.2 秒の無音を MP3 にして、LAME の版の文字列を探す（約 20 ms。見つからなければ `None`）。
+/// 0.2 秒の無音を MP3 にして、LAME のバージョンの文字列を探す（約 20 ms。見つからなければ `None`）。
 fn lame_version(ffmpeg: &Path, cwd: &Path) -> Option<String> {
     let budget = crate::tools::Budget {
         max_stdout: QUERY_MAX,
@@ -502,8 +502,8 @@ Exiting with exit code 0
         assert_eq!(find_lame_version(b""), None);
     }
 
-    /// 偽の問い合わせ（9.0.2 の出力。`-encoders` だけ `encoders`）で検出し、問い合わせ（道具・引数・上限の秒）と LAME の
-    /// 版の調べ（`lame`）の順を返す。プロセスは動かさない。
+    /// ダミーの問い合わせ（9.0.2 の出力。`-encoders` だけ `encoders`）で検出し、問い合わせ（ツール・引数・上限の秒）と LAME の
+    /// バージョンの調べ（`lame`）の順を返す。プロセスは動かさない。
     fn detect_logged(encoders: &str) -> (Result<Detected, String>, Vec<String>) {
         let log = std::cell::RefCell::new(Vec::new());
         let r = detect_by(
@@ -538,7 +538,7 @@ Exiting with exit code 0
     }
 
     /// 検出の問い合わせの順と上限（ADR-242）：ffmpeg・ffprobe それぞれの最初の `-version` だけ 30 秒、残りの一覧と LAME の
-    /// 説明は 5 秒。LAME の版は説明のあとに調べ、libmp3lame がなければ説明も版も調べない。最初の問い合わせが失敗したら、
+    /// 説明は 5 秒。LAME のバージョンは説明のあとに調べ、libmp3lame がなければ説明もバージョンも調べない。最初の問い合わせが失敗したら、
     /// そこで止めて先を問い合わせない。プロセスは動かさない。
     #[test]
     fn only_the_first_query_of_each_tool_gets_the_long_limit() {
@@ -567,7 +567,7 @@ Exiting with exit code 0
         assert_eq!(d.lame_rates.len(), 9);
         assert!(d.decoders.contains("libopus") && d.muxers.contains("mp3"));
 
-        // libmp3lame がなければ、LAME の説明も版も調べない
+        // libmp3lame がなければ、LAME の説明もバージョンも調べない
         let without: Vec<&str> = ENCODERS_902
             .lines()
             .filter(|l| !l.contains("libmp3lame"))
@@ -581,7 +581,7 @@ Exiting with exit code 0
         let d = d.unwrap();
         assert!(d.lame_rates.is_empty() && d.lame_version.is_none());
 
-        // 最初の問い合わせが答えなければ、そこで止める（ffprobe も一覧も問い合わせない）
+        // 最初の問い合わせが応答しなければ、そこで止める（ffprobe も一覧も問い合わせない）
         let mut count = 0;
         let r = detect_by(
             Path::new("/x/ffmpeg"),

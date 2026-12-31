@@ -1,5 +1,5 @@
-//! 不透明な範囲。解析 `image.opaque_bounds` の中身で、トリム（`image.trim_alpha`）はここを直接呼ばず、解析を申告して
-//! 結果を受け取る（§11.2。E26 のソースの走査が確かめる）。計画の段階でない値（`sprite.split_grid` が切り出した
+//! 不透明な範囲。解析 `image.opaque_bounds` の内容で、トリム（`image.trim_alpha`）はここを直接呼ばず、解析を申告して
+//! 結果を受け取る（§11.2。E26 のソースの走査が確認する）。計画の段階でない値（`sprite.split_grid` が切り出した
 //! セルの空の判定）には、`opaque_bounds` を部品として使ってよい（E26 の許可の一覧）。
 
 use crate::determinism::par_blocks;
@@ -84,7 +84,7 @@ pub fn union_rect(a: Option<IRect>, b: IRect) -> IRect {
 
 /// フレームの列の不透明な範囲：各フレームの範囲（キャンバスの座標。そのフレームが全部透明とみなす画素なら None）と、
 /// その合併（どれもなければ None）。フレームの外（キャンバスの覆われない部分）は数えない（透明とみなす）。
-/// 透明なフレームの合間で中止を確かめる。解析 `image.opaque_bounds` のフレームの列の中身。トリム（`image.trim_alpha`
+/// 透明なフレームの合間で中止を確認する。解析 `image.opaque_bounds` のフレームの列の内容。トリム（`image.trim_alpha`
 /// の `union`・`perFrame`）は、この結果を解析の申告で受け取る（直接呼ばない。E26）。
 pub fn frames_opaque_bounds(
     fr: &Frames,

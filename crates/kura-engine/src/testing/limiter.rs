@@ -1,6 +1,6 @@
-//! リミッター（`audio.limit` v1）の素朴な参照（M18 段 3。docs/editing.md §18.8、ADR-245）：主の段は全体を先頭から 1 標本ずつ
-//! 順に流し、保つ・箱を出力ごとに数え直す（両端キュー・続けて足す和を使わない）。直す段は全体を順に直してから、ブロックごとに
-//! まとめて下げる（全部の窓を計る。ブロックごとの重なりを使わない）。部品 `audio::limiter` は使わない（補間の窓の関数・近似の
+//! リミッター（`audio.limit` v1）の素朴な参照（M18 段 3。docs/editing.md §18.8、ADR-245）：主の段は全体を先頭から 1 サンプルずつ
+//! 順にストリーミング、最大値の保持・ボックス平均を出力ごとに数え直す（両端キュー・続けて足す和を使わない）。修正する段は全体を順に変換してから、ブロックごとに
+//! まとめて下げる（全部の窓を計測する。ブロックごとの重なりを使わない）。部品 `audio::limiter` は使わない（補間の窓の関数・近似の
 //! 対数と利得・時定数の係数の式は共有の定義をそのまま使う）。
 
 use crate::analysis::loudness::{interpolated_peak, true_peak_coefficients};
@@ -10,7 +10,7 @@ use crate::math;
 use crate::ops::audio::limit::LimitParams;
 use crate::value::Audio;
 
-/// 参照の結果：出力・系列（−y。検出の信号ごと）・直した回数・まとめて下げたブロックの数。
+/// 参照の結果：出力・系列（−y。検出の信号ごと）・修正した回数・まとめて下げたブロックの数。
 #[derive(Debug, Clone)]
 pub struct Reference {
     pub audio: Vec<Vec<f32>>,
@@ -19,7 +19,7 @@ pub struct Reference {
     pub lowered: u64,
 }
 
-/// 全体を順に流した値（`block`・`passes` は直す段のブロックの長さと回数の上限。凍結した値は `audio::limiter::Fix::FROZEN`）。
+/// 全体を順に流した値（`block`・`passes` は修正する段のブロックの長さと回数の上限。凍結した値は `audio::limiter::Fix::FROZEN`）。
 pub fn reference(
     p: &LimitParams,
     a: &Audio,
@@ -36,7 +36,7 @@ pub fn reference(
     })
 }
 
-/// 主の段：出力 z（直す前）と系列（−y）。
+/// 主の段：出力 z（修正する前）と系列（−y）。
 #[allow(clippy::type_complexity)]
 pub fn main_stage(
     p: &LimitParams,
@@ -170,9 +170,9 @@ pub fn main_stage(
     Ok((z, series))
 }
 
-/// 直す段（全体を順に直してから、ブロックごとにまとめて下げる）。`aim` は狙う値の c_t に対する比（凍結した式は
+/// 修正する段（全体を順に変換してから、ブロックごとにまとめて下げる）。`aim` は狙う値の c_t に対する比（凍結した式は
 /// 1 − 2^−13）。
-/// 戻り値は出力・直した回数の最大・まとめて下げたブロックの数。
+/// 戻り値は出力・修正した回数の最大・まとめて下げたブロックの数。
 pub fn fix(
     p: &LimitParams,
     z: &[Vec<f32>],

@@ -35,7 +35,7 @@ fn png_16384_square_round_trips() {
         )
         .unwrap();
     assert_eq!(back.digest().unwrap(), v.digest().unwrap());
-    // 1 辺の上限を 16383 にすると、読む前に断る
+    // 1 辺の上限を 16383 にすると、読む前に拒否する
     let small = Limits {
         max_dim: 16_383,
         ..Limits::default()

@@ -114,7 +114,7 @@ pub struct Scene {
     pub(crate) parts: Vec<Part>,
     pub(crate) materials: Vec<Material>,
     pub(crate) textures: Vec<Texture>,
-    /// 飛ばしたもの（点・線のプリミティブ、外部の画像、読めないテクスチャなど）。
+    /// スキップしたもの（点・線のプリミティブ、外部の画像、読めないテクスチャなど）。
     pub warnings: Vec<String>,
 }
 
@@ -336,7 +336,7 @@ fn decode_texture(
         .ok_or_else(|| EngineError::Unsupported("外部・data: の画像は読みません".into()))?;
     let bytes = gltf::view_bytes(root, bin, view)?;
     let format =
-        sniff(bytes).ok_or_else(|| EngineError::Unsupported("知らない画像の形式です".into()))?;
+        sniff(bytes).ok_or_else(|| EngineError::Unsupported("未知の画像の形式です".into()))?;
     let lim = Limits {
         max_pixels: limits.max_texture_pixels,
         max_frames: 1,
@@ -394,7 +394,7 @@ fn extend_attr<T: Copy>(
 }
 
 /// glb を読んで焼き込む。描けないもの（必須の Draco・スキンなど。[`super::ModelInfo::unsupported`]）は `Unsupported`、
-/// 上限を超えたら `Limit`。読めないプリミティブ・テクスチャは飛ばして `warnings` に書く。
+/// 上限を超えたら `Limit`。読めないプリミティブ・テクスチャはスキップして `warnings` に書く。
 pub fn load_scene(
     bytes: &[u8],
     limits: &ModelLimits,
@@ -403,7 +403,7 @@ pub fn load_scene(
     load_scene_inner(bytes, limits, None, mon)
 }
 
-/// 対話表示パック向け：`max_total_texture_bytes` が `Some` のとき、テクスチャの枚数・総バイト上限超過を警告で飛ばさず `Limit` で返す。
+/// 対話表示パック向け：`max_total_texture_bytes` が `Some` のとき、テクスチャの枚数・総バイト上限超過を警告でスキップせず `Limit` で返す。
 pub(crate) fn load_scene_inner(
     bytes: &[u8],
     limits: &ModelLimits,
@@ -523,7 +523,7 @@ pub(crate) fn load_scene_inner(
                 Ok(()) => {}
                 Err(e @ (EngineError::Limit(_) | EngineError::Canceled)) => return Err(e),
                 Err(e) => scene.warnings.push(format!(
-                    "ノード {} のプリミティブ {k} を飛ばしました: {e}",
+                    "ノード {} のプリミティブ {k} をスキップしました: {e}",
                     inst.node
                 )),
             }
@@ -577,7 +577,7 @@ fn add_primitive(
         .saturating_sub(scene.positions.len() as u64);
     let positions = gltf::read_floats::<3>(root, bin, pos_index, [0.0; 3], room)?;
     let count = positions.len();
-    // 属性は頂点と同じ数だけ（多いものは確保の前に断って、属性なしとして扱う）
+    // 属性は頂点と同じ数だけ（多いものは確保の前に拒否して、属性なしとして扱う）
     let same = count as u64;
     let read_opt = |name: &str| p.attributes.get(name);
     let normals = match read_opt("NORMAL") {
@@ -626,7 +626,7 @@ fn add_primitive(
     if (scene.triangles.len() as u64).saturating_add(n_tris) > limits.max_triangles {
         return Err(EngineError::Limit("三角形が多すぎます".into()));
     }
-    // 三角形にする（帯は奇数番めの向きを戻し、扇は先頭の頂点を共有する）
+    // 三角形にする（バンドは奇数番めの向きを戻し、扇は先頭の頂点を共有する）
     let mut tris: Vec<[u32; 3]> = Vec::new();
     tris.try_reserve_exact(n_tris as usize)
         .map_err(|_| EngineError::Limit("三角形を確保できません".into()))?;
@@ -700,7 +700,7 @@ fn add_primitive(
         .triangles
         .try_reserve(tris.len())
         .map_err(|_| EngineError::Limit("三角形を確保できません".into()))?;
-    // 範囲の外の番号を含むものは捨てる（base + count は u32 に収まることを確かめてある）
+    // 範囲の外の番号を含むものは捨てる（base + count は u32 に収まることを確認してある）
     for t in tris {
         if t.iter().all(|i| *i < count32) {
             scene.triangles.push(Tri {

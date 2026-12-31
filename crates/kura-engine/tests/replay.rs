@@ -1,8 +1,8 @@
-//! 作り直しの見本集（docs/editing.md §8.6 の 1、§17 の E1・E2）。複数のノードの文書を、保存した JSON から読み直して描き、凍結した値と照らす。
+//! 作り直しの見本集（docs/editing.md §8.6 の 1、§17 の E1・E2）。複数のノードの文書を、保存した JSON から読み直して描き、凍結した値と照合する。
 //!
 //! - ファイルは `goldens-replay/replay.jsonl`。1 行に `{"digest","doc","inputs","name"}`（doc は保存した文書の JSON）。
 //! - **追記だけ**（scripts/check-goldens-append-only.sh が見る）。値が変わったら、どの操作・規則が結果を変えたかを調べ、
-//!   操作の版か全体の規則の版（`RULES`）を上げる（§8.4）。
+//!   操作のバージョンか全体の規則のバージョン（`RULES`）を上げる（§8.4）。
 //! - 凍結した行の `doc` が正本。凍結したときのスキーマのまま読み直す（スキーマの移行を通る）。`examples()` は、
 //!   凍結した文書を今のスキーマへ移したものと一致すること、まだ凍結していない見本を足すことだけに使う。
 //! - 足りない行は `KURA_BLESS=1 cargo test -p kura-engine --test replay` で足せる。浮動小数を含む見本は主なターゲット（aarch64-macos）の値。
@@ -185,7 +185,7 @@ fn examples() -> Vec<(&'static str, bool, Graph, Vec<InputGen>)> {
                 },
             }],
         ),
-        // スキーマ 2（規則の版 `rules` を持つ文書）で凍結する見本。上の見本はスキーマ 1 のまま凍結してあり、移行の経路を通る
+        // スキーマ 2（規則のバージョン `rules` を持つ文書）で凍結する見本。上の見本はスキーマ 1 のまま凍結してあり、移行の経路を通る
         (
             "schema2-crop-flip",
             true,
@@ -259,7 +259,7 @@ fn examples() -> Vec<(&'static str, bool, Graph, Vec<InputGen>)> {
                 },
             }],
         ),
-        // M14 段 1：レシピを継いで結び付けた文書（頭の編集＋素材の設定・秒を具体的な値にしたレシピのノード）。版の文書は
+        // M14 段 1：レシピを継いで結び付けた文書（先頭の編集＋素材の設定・秒を具体的な値にしたレシピのノード）。バージョンの文書は
         // 具体的な値だけを持つので、読み直して同じ値になることを凍結する
         (
             "recipe-bound-sheet",
@@ -365,7 +365,7 @@ fn examples() -> Vec<(&'static str, bool, Graph, Vec<InputGen>)> {
                 seed: 31,
             }],
         ),
-        // `paint.actions` v2 の柔らかい筆・柔らかい消しゴム（純整数・M23 段 1）
+        // `paint.actions` v2 の柔らかいブラシ・柔らかい消しゴム（純整数・M23 段 1）
         (
             "paint-actions-v2-soft-stroke",
             true,
@@ -443,7 +443,7 @@ fn bind(node: u32, param: &str, part: Option<RangePart>, from: Source) -> Bindin
     }
 }
 
-/// 左右を返した頭に、「素材の格子（32×32）で切ってコマの時間（120 ms）を付け、3 列に並べ直す」レシピを当てた文書。
+/// 左右を返した先頭に、「素材の格子（32×32）で切ってコマの時間（120 ms）を付け、3 列に並べ直す」レシピを適用した文書。
 fn bound_sheet() -> Graph {
     let engine = Engine::new().unwrap();
     let base = chain(&[("image.flip", 1, json!({ "axis": "horizontal" }), 0, true)]);
@@ -500,8 +500,8 @@ fn bound_sheet() -> Graph {
         .graph
 }
 
-/// 切り抜いて上下を返した頭に、「素材の格子（16×16）で切ってコマの時間（80 ms）を付け、各コマに余白（上 1・右 1・下 2px、
-/// 左は幅の 1/8）を足して 4 列に並べ直す」レシピを当てた文書（80×48 → 15 コマ → 19×19 のコマを 4 列 × 4 行）。
+/// 切り抜いて上下を返した先頭に、「素材の格子（16×16）で切ってコマの時間（80 ms）を付け、各コマに余白（上 1・右 1・下 2px、
+/// 左は幅の 1/8）を足して 4 列に並べ直す」レシピを適用した文書（80×48 → 15 コマ → 19×19 のコマを 4 列 × 4 行）。
 fn bound_sheet_pad() -> Graph {
     let engine = Engine::new().unwrap();
     let base = chain(&[
@@ -572,7 +572,7 @@ fn bound_sheet_pad() -> Graph {
         .instantiate(&base, &recipe, &shapes, &facts)
         .unwrap()
         .graph;
-    // 版の文書は具体的な値だけ（結び付けた格子・コマの時間、相対の指定の余白はそのまま）
+    // バージョンの文書は具体的な値だけ（結び付けた格子・コマの時間、相対の指定の余白はそのまま）
     assert_eq!(g.nodes[2].params["grid"]["cellW"], json!(16));
     assert_eq!(g.nodes[2].params["durationMs"], json!(80));
     assert_eq!(g.nodes[3].op, "image.pad");
@@ -588,13 +588,13 @@ fn bound_sheet_pad() -> Graph {
     g
 }
 
-/// 音量を下げた頭に、「頭 100 ms と終わり 250 ms を切り、50 ms と 80 ms のフェード、全体をループ」のレシピを当てた文書。
+/// 音量を下げた先頭に、「先頭 100 ms と終わり 250 ms を切り、50 ms と 80 ms のフェード、全体をループ」のレシピを適用した文書。
 fn bound_audio() -> Graph {
     let engine = Engine::new().unwrap();
     let base = chain(&[("audio.gain", 1, json!({ "db": -1.5 }), 0, true)]);
     let time = |ms, anchor| Source::Time { ms, anchor };
     let recipe = Recipe::new(
-        "頭と終わりを切ってループ".into(),
+        "先頭と終わりを切ってループ".into(),
         String::new(),
         RecipeKind::Each,
         chain(&[
@@ -676,7 +676,7 @@ fn saved_documents_replay_to_the_frozen_values() {
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
     let mut failures = String::new();
-    // 見本のファイルは 1 つだけ（別のファイルに分けて、照らされない行を作らない）
+    // 見本のファイルは 1 つだけ（別のファイルに分けて、照合されない行を作らない）
     if let Ok(entries) = std::fs::read_dir(dir()) {
         for e in entries {
             let name = e.unwrap().file_name().to_string_lossy().to_string();

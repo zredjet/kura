@@ -1,14 +1,14 @@
 //! W3C Compositing Level 1 / PDF 1.7 の純整数 15 合成モードと Straight Alpha 合成式
 //! （docs/editing.md §22.1・§23.2）。
 //!
-//! - `layer.blend` v2（M22）および `paint.actions` v2（M23）の柔らかい筆・グラデーション・コピースタンプで共有する。
+//! - `layer.blend` v2（M22）および `paint.actions` v2（M23）の柔らかいブラシ・グラデーション・コピースタンプで共有する。
 //! - Aseprite 固有の `imaging/blend.rs`（`aseprite-kura-dec/1`）とは完全に分離し、1 ビットも干渉させない。
 //! - すべて純整数（`u64` 非オーバーフロー、超越関数・浮動小数 0 回、`Numeric::Exact`）で計算し、
 //!   フロントエンド `src/lib/paint.ts` と 1 ビット完全一致する。
 
 use serde::{Deserialize, Serialize};
 
-/// 柔らかい筆・グラデーション・修正道具および `layer.blend` v2 が共有する純整数 15 合成モード
+/// 柔らかいブラシ・グラデーション・修正ツールおよび `layer.blend` v2 が共有する純整数 15 合成モード
 /// （docs/editing.md §22.1・§23.2・ADR-266 D1 案 B1）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

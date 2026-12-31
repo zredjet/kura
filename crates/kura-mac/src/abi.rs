@@ -1,26 +1,26 @@
-//! Platform のコーデックの C の口の型と番号（`swift/Sources/KuraMacC/include/kura_mac_ffi.h` と同じ形）。OS によらない
+//! Platform のコーデックの C API の型と番号（`swift/Sources/KuraMacC/include/kura_mac_ffi.h` と同じ形）。OS によらない
 //! （変換と照合を Linux でもテストする）。関数の宣言と呼び出しは macOS の `bridge`。ヘッダが正本で、ここの構造体・番号と
-//! `bridge` の extern の宣言は、下のテストがヘッダの文字列と照らす。
+//! `bridge` の extern の宣言は、下のテストがヘッダの文字列と照合する。
 
 // macOS 以外では使う側（bridge と backend）がない（Linux ではテストだけが使う）
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use std::mem::{offset_of, size_of};
 
-/// ABI の版（`KURA_FFI_ABI` と同じ値）。
+/// ABI のバージョン（`KURA_FFI_ABI` と同じ値）。
 pub(crate) const ABI: u32 = 7;
 
 /// アルファの扱い（`KURA_ALPHA_*`）。
 pub(crate) const ALPHA_NONE: i32 = 0;
 pub(crate) const ALPHA_STRAIGHT: i32 = 1;
 pub(crate) const ALPHA_PREMULTIPLIED: i32 = 2;
-/// 画像の旗（`KURA_IMG_*`）。CONVERTED・SEQUENCE は調べ物の印（エンジンの adapter には渡す口がない）。
+/// 画像のフラグ（`KURA_IMG_*`）。CONVERTED・SEQUENCE は調べ物のフラグ（エンジンの adapter には渡す API がない）。
 pub(crate) const IMG_HDR: u32 = 1;
 #[allow(dead_code)]
 pub(crate) const IMG_CONVERTED: u32 = 2;
 #[allow(dead_code)]
 pub(crate) const IMG_SEQUENCE: u32 = 4;
-/// 音声の旗（`KURA_AUD_*`）。
+/// 音声のフラグ（`KURA_AUD_*`）。
 pub(crate) const AUD_FLOAT: u32 = 1;
 pub(crate) const AUD_PCM: u32 = 2;
 
@@ -121,7 +121,7 @@ pub(crate) fn rust_layout() -> Vec<i64> {
     v.iter().map(|&n| n as i64).collect()
 }
 
-/// ヘッダ（正本）と Rust の宣言を文字列で照らす（macOS 以外でも回る）。ヘッダは決まった書き方（1 つの宣言は `;` で終わる・
+/// ヘッダ（正本）と Rust の宣言を文字列で照合する（macOS 以外でも回る）。ヘッダは決まった書き方（1 つの宣言は `;` で終わる・
 /// 構造体は `typedef struct 名前 { … } 名前;`・番号は `#define 名前 値`）で書く。
 #[cfg(test)]
 mod tests {
@@ -135,7 +135,7 @@ mod tests {
     const BRIDGE: &str = include_str!("bridge.rs");
     const ABI_RS: &str = include_str!("abi.rs");
 
-    /// 行の注釈（`//`・`///`）を消す。
+    /// 行のコメント（`//`・`///`）を消す。
     fn strip_comments(text: &str) -> String {
         text.lines()
             .map(|l| l.split("//").next().unwrap_or(""))
@@ -174,7 +174,7 @@ mod tests {
             "kura_image_frame" => "ImageFrameC",
             "kura_audio_info" => "AudioInfoC",
             "kura_aac_settings" => "AacSettingsC",
-            other => panic!("知らない C の型です: {other}（{c}）"),
+            other => panic!("未知の C の型です: {other}（{c}）"),
         }
         .to_string();
         while let Some(t) = tokens.next() {
@@ -215,7 +215,7 @@ mod tests {
             .filter(|l| !l.trim_start().starts_with('#'))
             .collect::<Vec<_>>()
             .join(" ");
-        // 構造体の中身を消す
+        // 構造体の内容を消す
         let mut flat = String::new();
         let mut depth = 0;
         for ch in text.chars() {

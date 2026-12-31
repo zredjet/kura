@@ -157,7 +157,7 @@ interface TriageState {
   preset: TriagePreset;
   phase: TriagePhase;
   error: string | null;
-  /** 開始時に固定したスナップショット（裏の一覧の再読込で並べ替えない）。 */
+  /** 開始時に固定したスナップショット（バックグラウンドの一覧の再読込で並べ替えない）。 */
   queue: number[];
   /** 「現在の表示」の開始時点の元エントリ列（折りたたみユニット展開前）。 */
   currentSourceIds: number[];

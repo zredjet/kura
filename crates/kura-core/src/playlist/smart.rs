@@ -35,7 +35,7 @@ pub struct SmartRule {
 }
 
 impl SmartRule {
-    /// 条件の AST。空の条件は飛ばし、何もなければ「すべて」。解析できない条件があれば Invalid。
+    /// 条件の AST。空の条件はスキップし、何もなければ「すべて」。解析できない条件があれば Invalid。
     pub fn expr(&self) -> Result<Expr> {
         let mut parts = Vec::new();
         for clause in self.clauses.iter().filter(|c| !c.trim().is_empty()) {

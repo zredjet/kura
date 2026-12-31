@@ -1,4 +1,4 @@
-//! `kura_codec_caps`（Swift が調べた事実の JSON）を読み、何を登録するか・環境の記録・形式の ID への写しを決める。OS によらない
+//! `kura_codec_caps`（Swift が調べた事実の JSON）を読み、何を登録するか・環境の記録・形式の ID へのコピーを決める。OS によらない
 //! （JSON を与えて Linux でもテストする）。
 
 // macOS 以外では使う側（bridge と backend）がない（Linux ではテストだけが使う）
@@ -35,21 +35,21 @@ pub(crate) const MS_ADPCM: u32 = 0x6D73_0002;
 /// WAV の IMA（DVI）ADPCM（`ms\0\x11`）。
 pub(crate) const DVI_ADPCM: u32 = 0x6D73_0011;
 
-/// AudioFile の入れ物（m4a）。
+/// AudioFile のコンテナ（m4a）。
 pub(crate) const FILE_M4A: u32 = fourcc(b"m4af");
-/// AudioFile の入れ物（ADTS）。
+/// AudioFile のコンテナ（ADTS）。
 pub(crate) const FILE_ADTS: u32 = fourcc(b"adts");
-/// AudioFile の入れ物（Ogg。SDK のヘッダにない口）。
+/// AudioFile のコンテナ（Ogg。SDK のヘッダにない API）。
 pub(crate) const FILE_OGG: u32 = fourcc(b"Oggf");
-/// AudioFile の入れ物（WAV）。
+/// AudioFile のコンテナ（WAV）。
 pub(crate) const FILE_WAVE: u32 = fourcc(b"WAVE");
-/// AudioFile の入れ物（AIFF・AIFC）。
+/// AudioFile のコンテナ（AIFF・AIFC）。
 pub(crate) const FILE_AIFF: u32 = fourcc(b"AIFF");
 pub(crate) const FILE_AIFC: u32 = fourcc(b"AIFC");
 
 /// ImageIO に回す形式と、その形式として受け入れる UTI（CGImageSourceGetType）。HEIC・HEIF は互いの UTI も受ける
-/// （拡張子と中身の brand が食い違うファイルがあるため）。シーケンス（public.heics・public.avis）は Swift がフレームの列として
-/// 読む。JPEG・PSD は固定の段が断った変種（CMYK の JPEG・ZIP の PSD など）だけが来る。
+/// （拡張子と内容の brand が食い違うファイルがあるため）。シーケンス（public.heics・public.avis）は Swift がフレームの列として
+/// 読む。JPEG・PSD は固定の段が拒否した変種（CMYK の JPEG・ZIP の PSD など）だけが来る。
 pub(crate) const IMAGE_ROUTES: &[(&str, &[&str])] = &[
     ("heic", &["public.heic", "public.heics", "public.heif"]),
     ("heif", &["public.heif", "public.heic", "public.heics"]),
@@ -63,18 +63,18 @@ pub(crate) const IMAGE_ROUTES: &[(&str, &[&str])] = &[
 /// AudioToolbox に回す形式。
 pub(crate) struct AudioRoute {
     pub format: &'static str,
-    /// 読める入れ物（どれか 1 つが AudioFile の読める種類にあれば扱う）。
+    /// 読めるコンテナ（どれか 1 つが AudioFile の読める種類にあれば扱う）。
     pub file_types: &'static [u32],
     /// AudioFileOpenWithCallbacks の種類の手掛かり（ADTS だけ。ほかは 0）。
     pub hint: u32,
-    /// 読む中身（AudioToolbox の Ogg Vorbis は先頭を 128 フレーム余分に切るので入れない。MP3・FLAC・ALAC は固定の段）。
+    /// 読む内容（AudioToolbox の Ogg Vorbis は先頭を 128 フレーム余分に切るので入れない。MP3・FLAC・ALAC は固定の段）。
     pub allowed: &'static [u32],
 }
 
 const AAC_FAMILY: &[u32] = &[AAC, AAC_HE, AAC_HE_V2];
 const PCM_FAMILY: &[u32] = &[LPCM, IMA4, ULAW, ALAW, MS_ADPCM, DVI_ADPCM];
 
-/// AudioToolbox に回す形式（m4a・ADTS の HE-AAC と多チャンネルの AAC、Ogg Opus、固定の段が断った WAV・AIFF の変種）。
+/// AudioToolbox に回す形式（m4a・ADTS の HE-AAC と多チャンネルの AAC、Ogg Opus、固定の段が拒否した WAV・AIFF の変種）。
 pub(crate) const AUDIO_ROUTES: &[AudioRoute] = &[
     AudioRoute {
         format: "m4a",
@@ -148,9 +148,9 @@ pub struct AacRate {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MacCaps {
-    /// Swift の ABI の版。
+    /// Swift の ABI のバージョン。
     pub abi: u32,
-    /// OS の版（例 `26.7`）。
+    /// OS のバージョン（例 `26.7`）。
     pub os: String,
     /// OS の build（例 `25G229`）。
     pub build: String,
@@ -160,7 +160,7 @@ pub struct MacCaps {
     /// ImageIO が読める UTI。
     #[serde(default)]
     pub image_read: Vec<String>,
-    /// AudioFile が読める入れ物の FourCC。
+    /// AudioFile が読めるコンテナの FourCC。
     #[serde(default)]
     pub audio_file_read: Vec<u32>,
     /// AudioToolbox のデコーダの FourCC。
@@ -180,7 +180,7 @@ impl MacCaps {
         serde_json::from_slice(json).map_err(|e| format!("能力の JSON を読めません: {e}"))
     }
 
-    /// OS の版の表示（例 `26.7 (25G229)`）。
+    /// OS のバージョンの表示（例 `26.7 (25G229)`）。
     pub fn os_label(&self) -> String {
         if self.build.is_empty() {
             self.os.clone()
@@ -199,12 +199,12 @@ impl MacCaps {
         env
     }
 
-    /// 画像の読み取りの環境の記録（OS・ImageIO・CoreGraphics の版）。
+    /// 画像の読み取りの環境の記録（OS・ImageIO・CoreGraphics のバージョン）。
     pub fn image_env(&self) -> CodecEnv {
         self.env_with(&["imageio", "coregraphics"])
     }
 
-    /// 音声の読み書きの環境の記録（OS・AudioToolbox の版）。
+    /// 音声の読み書きの環境の記録（OS・AudioToolbox のバージョン）。
     pub fn audio_env(&self) -> CodecEnv {
         self.env_with(&["audiotoolbox"])
     }
@@ -215,7 +215,7 @@ impl MacCaps {
             .is_some_and(|utis| utis.iter().any(|u| self.image_read.iter().any(|r| r == u)))
     }
 
-    /// AudioToolbox がこの形式を読めるか（入れ物を読め、許可する中身のどれかのデコーダがある。PCM は常に読める）。
+    /// AudioToolbox がこの形式を読めるか（コンテナを読め、許可する内容のどれかのデコーダがある。PCM は常に読める）。
     pub fn audio_readable(&self, format: &str) -> bool {
         audio_route(format).is_some_and(|r| {
             r.file_types
@@ -233,7 +233,7 @@ impl MacCaps {
     }
 
     /// AAC-LC を、`max_channels` 以下のどれかのレート・チャンネルの数で書けるか（AAC のエンコーダがあり、レートの表に
-    /// 選べるビットレートがある）。偽なら AAC の書き手を登録しない（能力の表が m4a を書けると偽らない）。
+    /// 選べるビットレートがある）。偽なら AAC のライターを登録しない（能力の表が m4a を書けると偽らない）。
     pub fn aac_writable(&self, max_channels: u16) -> bool {
         self.aac_lc.iter().any(|r| {
             r.channels.iter().any(|c| {
@@ -296,7 +296,7 @@ mod tests {
         assert_eq!(MS_ADPCM.to_be_bytes(), [b'm', b's', 0, 2]);
     }
 
-    /// 環境の記録：OS の版と build、アーキテクチャ、部品の版（画像と音声で別）。
+    /// 環境の記録：OS のバージョンと build、アーキテクチャ、部品のバージョン（画像と音声で別）。
     #[test]
     fn envs_carry_os_and_framework_versions() {
         let caps = sample();
@@ -322,7 +322,7 @@ mod tests {
         assert!(!aud.components.contains_key("imageio"));
     }
 
-    /// 読める形式は、経路の UTI・入れ物・中身のデコーダが能力にあるものだけ。
+    /// 読める形式は、経路の UTI・コンテナ・内容のデコーダが能力にあるものだけ。
     #[test]
     fn readable_formats_follow_the_caps() {
         let caps = sample();
@@ -335,7 +335,7 @@ mod tests {
         for f in ["m4a", "ogg", "opus", "wav"] {
             assert!(caps.audio_readable(f), "{f}");
         }
-        // ADTS・AIFF の入れ物がない、MP3 は経路がない
+        // ADTS・AIFF のコンテナがない、MP3 は経路がない
         for f in ["aac", "aiff", "mp3", "flac"] {
             assert!(!caps.audio_readable(f), "{f}");
         }
@@ -361,7 +361,7 @@ mod tests {
         assert!(!no_encoder.aac_supports(48_000, 2));
     }
 
-    /// AAC の書き手を登録するのは、エンコーダがあり、上限以下のチャンネルの数で選べるビットレートがあるときだけ。
+    /// AAC のライターを登録するのは、エンコーダがあり、上限以下のチャンネルの数で選べるビットレートがあるときだけ。
     #[test]
     fn aac_writable_needs_the_encoder_and_the_table() {
         let caps = sample();
@@ -382,7 +382,7 @@ mod tests {
     }
 
     /// 経路のすべての形式は、エンジンの形式の表にあり、画像の経路は画像に、音声の経路は音声に読む形式（表にない形式の経路を
-    /// 足すと、デコーダは登録されても能力の表にも拡張子の判定にも出ず、黙って使われない）。経路は重ならない。
+    /// 足すと、デコーダは登録されても能力の表にも拡張子の判定にも出ず、通知なしに使われない）。経路は重ならない。
     #[test]
     fn routes_are_in_the_format_table() {
         use kura_engine::ValueKind;
@@ -414,7 +414,7 @@ mod tests {
         assert_eq!(ids.len(), n, "経路が重なっています");
     }
 
-    /// 知らない項目は断る（Swift と Rust の食い違いに気づくため）。
+    /// 未知の項目は拒否する（Swift と Rust の食い違いに気づくため）。
     #[test]
     fn unknown_fields_are_rejected() {
         assert!(MacCaps::parse(br#"{"abi":1,"os":"26","build":"x","extra":1}"#).is_err());

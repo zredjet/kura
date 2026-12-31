@@ -1,5 +1,5 @@
 /**
- * 音声エディタのテストの補助（表示の結果・タイル・PCM の偽物と、差し替える時計）。テストからだけ読む。
+ * 音声エディタのテストの補助（表示の結果・タイル・PCM のダミーと、差し替える時計）。テストからだけ読む。
  */
 
 import type { EditAudioView, EditDynamicsDto, EditPeaksInfoDto } from '../../../ipc/edit';
@@ -88,7 +88,7 @@ export function tileBytes(
   return buf;
 }
 
-/** 圧縮量の段の状態（M18 段 5。L/R の 2 系列・恒等の写し）。 */
+/** 圧縮量のレベルの状態（M18 段 5。L/R の 2 系列・恒等のコピー）。 */
 export function dynamicsInfo(over: Partial<EditDynamicsDto> = {}): EditDynamicsDto {
   const frames = over.frames ?? 48_000 * 60;
   return {
@@ -211,7 +211,7 @@ export function fakeClock() {
   };
 }
 
-/** 取る口の偽物（URL ごとに後から応える）。 */
+/** 取る API のダミー（URL ごとに後から応答する）。 */
 export function fakeFetch() {
   const calls: string[] = [];
   const waiting = new Map<
@@ -242,12 +242,12 @@ export function fakeFetch() {
   };
 }
 
-/** 約束の続きを流す。 */
+/** 規約の続きを流す。 */
 export async function settle(): Promise<void> {
   for (let i = 0; i < 6; i++) await Promise.resolve();
 }
 
-/** スペクトルのタイル（`kst1`）のバイト列（列 j・帯 k の u8 を `value(j, k)` に）。 */
+/** スペクトルのタイル（`kst1`）のバイト列（列 j・帯域 k の u8 を `value(j, k)` に）。 */
 export function specTileBytes(t: {
   rate: number;
   n: number;
@@ -256,7 +256,7 @@ export function specTileBytes(t: {
   code: number;
   firstFrame: number;
   frames: number;
-  /** 1 列のフレームの数（時間の縮小の段の f_l。省けば 1）。 */
+  /** 1 列のフレームの数（時間の縮小のレベルの f_l。省けば 1）。 */
   perColumn?: number;
   value: (frame: number, band: number) => number;
 }): ArrayBuffer {

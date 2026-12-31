@@ -1,11 +1,11 @@
 //! 音声のエディタ（M13 段 4。docs/editing.md §12.8・§12.10・§12.12）：開く・表示の範囲・表示の情報・予算。
 //!
-//! - **開く**（[`source`]）：WAV・AIFF・アンカーは遅延の源で開き、全体を読まない（`CodecSet::open_audio_source`）。ほかの形式は
-//!   値が min(64 MiB, 丸ごと読む上限 min(取り置き/2, 512 MiB)) 以下なら丸ごと読み、超えれば作業用のファイル（`WorkPcmStore`）に
-//!   流して書いてから遅延の源で開く（段 4B）。開くときに M11 の試聴の置き場を空にする（試聴が持つ作業用のファイルは、同じ元
+//! - **開く**（[`source`]）：WAV・AIFF・アンカーは遅延のソースで開き、全体を読まない（`CodecSet::open_audio_source`）。ほかの形式は
+//!   値が min(64 MiB, 丸ごと読む上限 min(予約枠/2, 512 MiB)) 以下なら丸ごと読み、超えれば作業用のファイル（`WorkPcmStore`）に
+//!   ストリーミングで書いてから遅延のソースで開く（段 4B）。開くときに M11 の試聴のストアを空にする（試聴が持つ作業用のファイルは、同じ元
 //!   のものだけ開き終えるまで残してエディタが使い回し、違う元のものはその場で手放す）。
 //! - **表示の範囲**（[`view_area`]）：出力の値が [`WHOLE_VIEW_BYTES`] 以下なら全体（中間のノードも `Exact` でキャッシュに
-//!   入り、PCM・波形・計りが手の中で済む）。それより長ければ、フロントが頼む区間（`spans`）だけをチャンクに揃えて、合わせて
+//!   入り、PCM・波形・計測が編集操作の中で済む）。それより長ければ、フロントが要求する区間（`spans`）だけをチャンクに揃えて、合わせて
 //!   [`MAX_VIEW_CHUNKS`] まで。`visible` は描く範囲に入れない。
 //! - **表示の情報**（[`AudioViewInfo`]）：rate・channels・frames・ループ・マーカー・`samplesId`（量子化を含む出力の指紋）・
 //!   変わった区間（出力のフレーム）・公開した表示の値の有効な区間。
@@ -81,9 +81,9 @@ use super::{
 
 /// 出力の値の大きさ（frames × ch × 4）がこれ以下なら、表示の範囲を全体にする（48 kHz ステレオで約 87 秒）。
 pub const WHOLE_VIEW_BYTES: u64 = 32 << 20;
-/// 区間で頼むときのチャンクの数の上限（ステレオで 24 MiB）。超えたら頼んだ順に切る。源の LRU の主の段に収める分と同じ。
+/// 区間で要求するときのチャンクの数の上限（ステレオで 24 MiB）。超えたら要求した順に切る。ソースの LRU の主領域に収める上限と同じ。
 pub const MAX_VIEW_CHUNKS: usize = kura_engine::audio::source::KEPT_VIEW_CHUNKS as usize;
-/// 頼める区間の数の上限。
+/// 要求できる区間の数の上限。
 pub const MAX_VIEW_SPANS: usize = 4;
 
 /// 出力のフレームの区間の変わり。
@@ -116,50 +116,50 @@ pub struct AudioViewInfo {
     /// 今の出力のループ点（終わりは含まない）とマーカー。
     pub loop_range: Option<(u64, u64)>,
     pub markers: Vec<(u64, String)>,
-    /// 出力のポートの指紋（量子化を含む）の先頭 8 バイトの 16 進。同じ標本なら同じ（取り消しで戻る）。
+    /// 出力のポートの指紋（量子化を含む）の先頭 8 バイトの 16 進。同じサンプルなら同じ（取り消しで戻る）。
     pub samples_id: String,
     /// 前回の表示から変わった区間（出力のフレーム）。フロントはこの区間の PCM・波形を捨てる。
     pub changed: ChangedSpans,
     /// ループ点・マーカーなどのメタデータが変わった。
     pub meta_changed: bool,
-    /// 公開した表示の値の有効な区間（`/edit/{s}/{rev}/pcm` で取れる所。チャンクに揃う）。
+    /// 公開した表示の値の有効な区間（`/edit/{s}/{rev}/pcm` で取れる箇所。チャンクに揃う）。
     pub valid: Vec<(u64, u64)>,
-    /// 波形の段の状態（`/edit/{s}/{peaks.rev}/peaks/{bin}/{tile}` で取る）。
+    /// 波形のレベルの状態（`/edit/{s}/{peaks.rev}/peaks/{bin}/{tile}` で取る）。
     pub peaks: peaks::PeaksInfo,
-    /// 出力のフレームを元（文書の入力）のフレームへ写す区分（写せなければ None：聞き比べを出さない）。
+    /// 出力のフレームを元（文書の入力）のフレームへ写像する区分（コピーできなければ None：聞き比べを出さない）。
     pub source_map: Option<Vec<timeline::SourcePiece>>,
     /// 出力につながるノード（入力 → 出力の順）の入力のレート・長さとハンドルの位置。
     pub nodes: Vec<handles::AudioNodeView>,
-    /// ラウドネスの状態（今の `samplesId` で覚えているもの。なければ `Idle`）。
+    /// ラウドネスの状態（今の `samplesId` で保持しているもの。なければ `Idle`）。
     pub loudness: measure::LoudnessState,
-    /// 裏の仕事が残っている（フロントは手が止まったら `work: true` で頼み直す）。
+    /// バックグラウンド処理が残っている（フロントは操作が止まったら `work: true` で再要求する）。
     pub work: bool,
-    /// この `work: true` の頼みでは、誤り・予算の断りのために裏の仕事が 1 チャンクも進まなかった（中止は含めない。`work` が
+    /// この `work: true` の要求では、エラー・予算の拒否のためにバックグラウンド処理が 1 チャンクも進まなかった（中止は含めない。`work` が
     /// 真のときだけ立つ）。フロントは連鎖をやめて待つ。
     pub work_stalled: bool,
-    /// 描いたノード・当たったノードの警告。
+    /// 描いたノード・ヒットしたノードの警告。
     pub warnings: Vec<Issue>,
     pub drawn_nodes: u64,
     /// 描くのにかかった時間（ミリ秒）。
     pub ms: f64,
-    /// 流し解きの進み（0〜1）。頭の文書の流し解きを裏で進めていて、この表示は最後に公開した rev（`rev`）の計画で描いた
-    /// もの（頭より古い）。解き終えると新しい rev の表示になる（M17 段 3。docs/editing.md §18.3）。
+    /// ストリーミング求解の進み（0〜1）。ヘッドの文書のストリーミング求解をバックグラウンドで進めていて、この表示は最後に公開した rev（`rev`）の計画で描いた
+    /// もの（ヘッドより古い）。解き終えると新しい rev の表示になる（M17 段 3。docs/editing.md §18.3）。
     pub solving: Option<f64>,
-    /// 頼んだスペクトルのポートの状態（M17 段 4。`/edit/{s}/spec/{key}/{ch}/0/{chunk}` で取る）。
+    /// 要求したスペクトルのポートの状態（M17 段 4。`/edit/{s}/spec/{key}/{ch}/0/{chunk}` で取る）。
     pub spec: Vec<spec::SpecPortInfo>,
-    /// スペクトログラムの状態（M17 段 8。頼みがない・ポートを解けなければ None。`/edit/{s}/spec/{key}/{ch}/{段}/{タイル}`
+    /// スペクトログラムの状態（M17 段 8。要求がない・ポートを解けなければ None。`/edit/{s}/spec/{key}/{ch}/{レベル}/{タイル}`
     /// で取る）。
     pub spectro: Option<spectro::SpectroInfo>,
-    /// 圧縮量の段の状態（M18 段 5。頼みがない・系列を出さないノードなら None。`/edit/{s}/dyn/{key}/{bin}/{tile}` で取る）。
+    /// 圧縮量のレベルの状態（M18 段 5。要求がない・系列を出さないノードなら None。`/edit/{s}/dyn/{key}/{bin}/{tile}` で取る）。
     pub dynamics: Option<dynamics::DynamicsInfo>,
-    /// 最後に頼んだスペクトルの区間の平均の状態（`edit_spec_average`。値は載せない）。
+    /// 最後に要求したスペクトルの区間の平均の状態（`edit_spec_average`。値は載せない）。
     pub spec_average: Vec<spec_average::SpecAverageStatus>,
     /// 鳴らす音の指紋（M17 段 6。試聴の重ねがなければ `samplesId`。外して聞いている間は試聴の計画の出力の指紋で、
     /// `/edit/{s}/audition/{auditionId}/pcm/{a}-{b}` で取る。デコーダは `kura-edit/1:{auditionId}`）。
     pub audition_id: String,
-    /// 試聴の情報（頼みに試聴があるときだけ）。
+    /// 試聴の情報（要求に試聴があるときだけ）。
     pub audition: Option<audition::AuditionInfo>,
-    /// 元のラウドネス（M17 段 6。`edit_measure` の `input` で計ったもの。計っていなければ `Idle`）。
+    /// 元のラウドネス（M17 段 6。`edit_measure` の `input` で計測したもの。計測していなければ `Idle`）。
     pub input_loudness: measure::LoudnessState,
 }
 
@@ -167,27 +167,27 @@ pub struct AudioViewInfo {
 pub(crate) struct AudioState {
     /// 元（文書の入力）の読み方。
     pub(crate) input: source::InputInfo,
-    /// 波形の段の仕事。
+    /// 波形のレベルの処理。
     pub(crate) peaks: peaks::PeaksJob,
     /// ラウドネスの結果。
     pub(crate) measure: measure::MeasureJob,
     /// 最後の表示の範囲の描画の数（測るための数。[`Editor::audio_counts`]）。
     pub(crate) last_area: AreaStats,
-    /// 最後に公開した rev の計画と、その申告した解析の結果（古い計画の道。M17 段 3）。
+    /// 最後に公開した rev の計画と、その申告した解析の結果（古い計画の経路。M17 段 3）。
     pub(crate) held: Option<solve::Held>,
-    /// 裏で進める流し解き（M17 段 3）。
+    /// バックグラウンドで進めるストリーミング求解（M17 段 3）。
     pub(crate) solve: Option<solve::SolveRun>,
-    /// 最後の表示は握る計画で描いた（頭より古い）。
+    /// 最後の表示は保持用の計画で描いた（ヘッドより古い）。
     pub(crate) stale: bool,
-    /// 誤りが続いて捨てた流し解きの要る鍵の列（その間は錠の中で解く道で描いて誤りを知らせる）。
+    /// エラーが続いて捨てたストリーミング求解の要るキーの列（その間はロックの中で解く経路で描いてエラーを通知する）。
     pub(crate) solve_failed: Option<Vec<kura_engine::render::cache::Fingerprint>>,
-    /// スペクトルのタイルの仕事（M17 段 4）。
+    /// スペクトルのタイルの処理（M17 段 4）。
     pub(crate) spec: spec::SpecJob,
-    /// 圧縮量の段の仕事（M18 段 5）。
+    /// 圧縮量のレベルの処理（M18 段 5）。
     pub(crate) dynamics: dynamics::DynJob,
     /// 試聴の計画（一時的に外して聞く。M17 段 6）。
     pub(crate) audition: audition::AuditionState,
-    /// テスト：次の裏の仕事の区切りを、時間ではなくチャンクの数で区切る（`slice::Limit::Chunks`）。
+    /// テスト：次のバックグラウンド処理の区切りを、時間ではなくチャンクの数で区切る（`slice::Limit::Chunks`）。
     #[cfg(test)]
     pub(crate) script: Option<u64>,
 }
@@ -197,16 +197,16 @@ pub(crate) struct AudioState {
 pub struct AudioCounts {
     /// 最後の表示の範囲の描画の数（描いたチャンク・ノード・全体に落ちた回数など）。
     pub area: AreaStats,
-    /// 元（文書の入力）の源の読みの数（遅延の入力だけ。丸ごと読んだ値は None）。
+    /// 元（文書の入力）のソースの読みの数（遅延の入力だけ。丸ごと読んだ値は None）。
     pub source: Option<SourceStats>,
-    /// キャッシュが持つ量（入力の源の LRU の上限を含む）と、その上限。
+    /// キャッシュが持つ量（入力のソースの LRU の上限を含む）と、その上限。
     pub cache_bytes: u64,
     pub cache_capacity: u64,
-    /// 持ち続ける表示の値・波形の段（`CacheLease::extra`）。
+    /// 持ち続ける表示の値・波形のレベル（`CacheLease::extra`）。
     pub extra: u64,
-    /// キャッシュの分の確保（描いていない間。上限と今の大きさの大きいほう ＋ extra）。
+    /// キャッシュの使用量の確保（描いていない間。上限と今の大きさの大きいほう ＋ extra）。
     pub lease_bytes: u64,
-    /// 裏の仕事で 1 チャンクを流す時間の見積もり（波形の段・計り。区切りの中で流す数を決めるもの。段 7）。
+    /// バックグラウンド処理で 1 チャンクを流す時間の見積もり（波形のレベル・計測。区切りの中で流す数を決めるもの。段 7）。
     pub peaks_chunk: Option<std::time::Duration>,
     pub measure_chunk: Option<std::time::Duration>,
 }
@@ -230,7 +230,7 @@ pub fn is_short(full: &Shape) -> bool {
     })
 }
 
-/// 表示する範囲（モジュールの説明）：短い音声は全体、長い音声は頼んだ区間をチャンクに揃えて [`MAX_VIEW_CHUNKS`] まで。
+/// 表示する範囲（モジュールの説明）：短い音声は全体、長い音声は要求した区間をチャンクに揃えて [`MAX_VIEW_CHUNKS`] まで。
 pub fn view_area(full: &Shape, vp: &AudioViewport) -> Area {
     if is_short(full) {
         return Area::All;
@@ -320,8 +320,8 @@ pub(crate) fn audio_viewport(vp: &Viewport) -> AudioViewport {
 }
 
 impl Editor {
-    /// 今の文書の音声の出力を、表示の範囲（[`view_area`]）だけ描いて公開する（`Editor::render` の音声の枝）。試聴の頼みが
-    /// あれば、その流し解きを表示より先に進め、表示のあとに試聴の値を描いて添える（M17 段 6。[`audition`]）。
+    /// 今の文書の音声の出力を、表示の範囲（[`view_area`]）だけ描いて公開する（`Editor::render` の音声のブランチ）。試聴の要求が
+    /// あれば、そのストリーミング求解を表示より先に進め、表示のあとに試聴の値を描いて添える（M17 段 6。[`audition`]）。
     pub(super) fn render_audio(
         &self,
         st: &mut State,
@@ -338,8 +338,8 @@ impl Editor {
             }));
         }
         let avp = audio_viewport(vp);
-        // 裏の仕事の区切り（`work` の頼みだけ）：試聴の流し解き → 表示の流し解き（操作中でも。解いている間は握る計画の表示を
-        // 先に描いてから）→ 波形の段 → 長い音声の計り（操作中は進めない）の順に 1 つの締め切りを分け合う
+        // バックグラウンド処理の区切り（`work` の要求だけ）：試聴のストリーミング求解 → 表示のストリーミング求解（操作中でも。解いている間は保持用の計画の表示を
+        // 先に描いてから）→ 波形のレベル → 長い音声の計測（操作中は進めない）の順に 1 つの締め切りを分け合う
         let mut limit = avp
             .work
             .then(|| slice::Limit::Deadline(Instant::now() + peaks::WORK_SLICE));
@@ -368,7 +368,7 @@ impl Editor {
             self.attach_audition(st, &mut info, prep, &avp, &full, ticket)
         {
             // 表示はもう公開した（前回の表示も進めた）：取って代わられても表示は返す（捨てると、この表示の `changed` を
-            // フロントが知らないままになる）。試聴は用意している途中として返し、次の頼みで描き直す
+            // フロントが知らないままになる）。試聴は用意している途中として返し、次の要求で描き直す
             if self.cancel.canceled() {
                 return Err(EditorError::Canceled);
             }
@@ -384,7 +384,7 @@ impl Editor {
         Ok(ViewOutcome::Shown(ViewInfo::Audio(info)))
     }
 
-    /// 描いている途中で中止された：閉じたなら Canceled、新しい頼みに取って代わられたなら Superseded。
+    /// 描いている途中で中止された：閉じたなら Canceled、新しい要求に取って代わられたなら Superseded。
     fn interrupted(&self) -> Result<ViewOutcome, EditorError> {
         if self.cancel.canceled() {
             Err(EditorError::Canceled)
@@ -393,7 +393,7 @@ impl Editor {
         }
     }
 
-    /// 表示を描いて公開する（[`Self::render_audio`] の表示の分）。
+    /// 表示を描いて公開する（[`Self::render_audio`] の表示の値）。
     #[allow(clippy::too_many_arguments)]
     fn render_display(
         &self,
@@ -409,12 +409,12 @@ impl Editor {
             return failed(EditorError::Failed("長さの分からない音声です".into()));
         };
         let avp = avp.clone();
-        // M17 段 3：流し解きが重い手は裏の仕事にし、解き終えるまで握る計画で描く
+        // M17 段 3：ストリーミング求解が重い編集操作はバックグラウンド処理にし、解き終えるまで保持用の計画で描く
         if let solve::Gate::Background = self.solve_gate(st, full) {
             let Some(l) = limit.as_mut() else {
                 return self.render_held(st, &avp, ticket, started, false, progress);
             };
-            // 裏の仕事の区切り：握る計画の表示を先に描き（区間が替わると描き直しが重い）、残りの時間で流し解きを進める
+            // バックグラウンド処理の区切り：保持用の計画の表示を先に描き（区間が替わると描き直しが重い）、残りの時間でストリーミング求解を進める
             // （表示の描き直しも区切りの締め切りの内に数える。M18 段 6）。解き終えていれば描かない（今の計画で描く）
             let done_already = st
                 .audio
@@ -426,13 +426,13 @@ impl Editor {
             } else {
                 Some(self.render_held(st, &avp, ticket, started, true, progress)?)
             };
-            // 取って代わられたら流し解きを進めずに返す（次の頼みが続きから進める）
+            // 取って代わられたらストリーミング求解を進めずに返す（次の要求が続きから進める）
             if matches!(held, Some(ViewOutcome::Superseded)) {
                 return Ok(ViewOutcome::Superseded);
             }
             match self.advance_solve(st, l, progress, ticket) {
                 Ok(solve::Advanced::Done) => {
-                    // 解いた結果がキャッシュから消えていれば入れ直す（錠の中で解き直さない）
+                    // 解いた結果がキャッシュから消えていれば入れ直す（ロックの中で解き直さない）
                     self.restore_solved(st);
                 }
                 Ok(solve::Advanced::Failed) => self.fail_solve(st),
@@ -442,8 +442,8 @@ impl Editor {
                         None => self.render_held(st, &avp, ticket, started, true, progress),
                     };
                 }
-                // 握る計画の表示を公開したあとの中断（取って代わられた）は、その表示を返す（呼び手が描いた区間を知る）。
-                // 表示が断られていれば（Failed）、取って代わられたとして返す
+                // 保持用の計画の表示を公開したあとの中断（取って代わられた）は、その表示を返す（呼び出し側が描いた区間を知る）。
+                // 表示が拒否されていれば（Failed）、取って代わられたとして返す
                 Err(_) => {
                     return match held {
                         Some(outcome @ ViewOutcome::Shown(_)) if !self.cancel.canceled() => {
@@ -455,8 +455,8 @@ impl Editor {
             }
         }
         let area = view_area(full, &avp);
-        // M17 段 7：重い核（直線位相）の手は、操作中の手の頼みだけ握る計画で描く（solve の説明。裏の仕事の頼み・手が止まった
-        // 頼みは今の計画で）
+        // M17 段 7：重いカーネル（直線位相）の編集操作は、操作中の編集操作の要求だけ保持用の計画で描く（solve の説明。バックグラウンドの要求・操作が止まった
+        // 要求は今の計画で）
         if avp.interacting && limit.is_none() && self.kernel_gate(st, &area) {
             return self.render_held(st, &avp, ticket, started, false, progress);
         }
@@ -502,7 +502,7 @@ impl Editor {
         if vr.area.fallbacks > 0 {
             tracing::warn!(
                 fallbacks = vr.area.fallbacks,
-                "音声の範囲の描画が全体に落ちました（申告の誤り）"
+                "音声の範囲の描画が全体の描画に切り替わりました（申告のエラー）"
             );
         }
         let id = match self
@@ -526,10 +526,10 @@ impl Editor {
         let changed = ChangedSpans::of(&vr.changed);
         self.publish_audio(rev, vr.view.clone(), id.clone());
         st.view = Some(vr.view.clone());
-        // 公開した計画の申告した解析の結果を握る（次に重い手が来たら、この計画で描き続ける。M17 段 3）
+        // 公開した計画の申告した解析の結果を保持する（次に重い編集操作が来たら、この計画で描き続ける。M17 段 3）
         self.drop_solve(st);
         self.hold_published(st, rev, &id);
-        // スペクトル（M17 段 4）：出力の鍵の移りを覚え、頼まれたタイルを作る（流し解きのあと、波形の段の前）
+        // スペクトル（M17 段 4）：出力のキーの移りを保持し、要求されたタイルを作る（ストリーミング求解のあと、波形のレベルの前）
         if let Some(a) = st.audio.as_mut() {
             let mut key = [0u8; 16];
             key.copy_from_slice(&out_fp.0.0[..16]);
@@ -543,15 +543,15 @@ impl Editor {
         let settled = !avp.interacting && !st.session.is_provisional();
         if let Some(a) = st.audio.as_mut() {
             a.peaks.note(rev, (rate, channels, frames), &changed);
-            // 操作中でない確定の表示で出力が変わったときだけ、前の出力の計りかけを捨てる（ドラッグ中・仮の値の表示では残す。
-            // 取り消して同じ出力に戻れば続きから計る。段 4B の検証の直し）
+            // 操作中でない確定の表示で出力が変わったときだけ、前の出力の計測かけを捨てる（ドラッグ中・仮の値の表示では残す。
+            // 取り消して同じ出力に戻れば続きから計測する。段 4B の検証後の修正）
             if settled {
                 a.measure.retarget(&id);
             }
         }
-        // スペクトログラム（M17 段 8）：波形の段・計りが残っていれば、裏の仕事の区切りの半分を使う
-        // （頼みがあるときだけ切り出し、使い残しは戻す）
-        // 操作中は波形の段・計りを進めないので分けない
+        // スペクトログラム（M17 段 8）：波形のレベル・計測が残っていれば、バックグラウンド処理の区切りの半分を使う
+        // （要求があるときだけ切り出し、使い残しは戻す）
+        // 操作中は波形のレベル・計測を進めないので分けない
         let share = avp.spectro.is_some()
             && !avp.interacting
             && st
@@ -576,7 +576,7 @@ impl Editor {
         if let (Some(l), Some(h)) = (limit.as_mut(), half) {
             l.give_back(h);
         }
-        // 圧縮量の段（M18 段 5）：スペクトログラムと同じく、波形の段・計りが残っていれば区切りの半分を使う
+        // 圧縮量のレベル（M18 段 5）：スペクトログラムと同じく、波形のレベル・計測が残っていれば区切りの半分を使う
         let share = avp.dynamics.is_some()
             && !avp.interacting
             && st
@@ -592,7 +592,7 @@ impl Editor {
         if let (Some(l), Some(h)) = (limit.as_mut(), half) {
             l.give_back(h);
         }
-        // 裏の仕事の区切りの残り（操作中は波形の段・計りを進めない）：波形の段を先に、残った時間で長い音声の計りを進める。
+        // バックグラウンド処理の区切りの残り（操作中は波形のレベル・計測を進めない）：波形のレベルを先に、残った時間で長い音声の計測を進める。
         // 窓の途中でもチャンクごとに締め切りを見る（`slice`）
         if avp.interacting {
             *limit = None;
@@ -678,8 +678,8 @@ impl Editor {
         Ok(ViewOutcome::Shown(ViewInfo::Audio(Box::new(info))))
     }
 
-    /// 流し解きの間の表示（モジュール `solve` の説明）：握る計画（最後に公開した rev）で頼まれた区間を描き、同じ rev で公開
-    /// する。波形の段・計りは進めない（流し解きが先）。`work` はこの頼みが裏の仕事の頼みか（`work_stalled` を立てるため）。
+    /// ストリーミング求解の間の表示（モジュール `solve` の説明）：保持用の計画（最後に公開した rev）で要求された区間を描き、同じ rev で公開
+    /// する。波形のレベル・計測は進めない（ストリーミング求解が先）。`work` はこの要求がバックグラウンドの要求か（`work_stalled` を立てるため）。
     fn render_held(
         &self,
         st: &mut State,
@@ -690,7 +690,7 @@ impl Editor {
         progress: &slice::WorkProgress,
     ) -> Result<ViewOutcome, EditorError> {
         let Some(held) = st.audio.as_ref().and_then(|a| a.held.as_ref()) else {
-            return failed(EditorError::Failed("握る計画がありません".into()));
+            return failed(EditorError::Failed("保持用の計画がありません".into()));
         };
         let (rev, plan, doc, id) = (
             held.rev,
@@ -704,11 +704,11 @@ impl Editor {
             .find(|(o, _)| *o == st.output)
             .map(|(_, s)| s)
         else {
-            return failed(EditorError::Failed("握る計画に出力がありません".into()));
+            return failed(EditorError::Failed("保持用の計画に出力がありません".into()));
         };
         let Some((rate, channels, frames)) = audio_shape(&full) else {
             return failed(EditorError::Failed(
-                "握る計画の出力が音声ではありません".into(),
+                "保持用の計画の出力が音声ではありません".into(),
             ));
         };
         let area = view_area(&full, avp);
@@ -752,7 +752,7 @@ impl Editor {
         let changed = ChangedSpans::of(&vr.changed);
         self.publish_audio(rev, vr.view.clone(), id.clone());
         st.view = Some(vr.view.clone());
-        // スペクトル（握る計画で。手・表示の頼みの分だけ）
+        // スペクトル（保持用の計画で。編集操作・表示の要求の範囲だけ）
         let spec = self.advance_spec(
             st,
             &plan,
@@ -849,8 +849,8 @@ impl Editor {
         Ok(ViewOutcome::Shown(ViewInfo::Audio(Box::new(info))))
     }
 
-    /// 区切りの頭で描いた握る計画の表示（[`Self::render_held`]）に、そのあと進めた流し解きの進みと、進まなかった区切りの
-    /// 知らせ・かかった時間を入れ直す（M18 段 6）。描けなかった結果はそのまま返す。
+    /// 区切りの先頭で描いた保持用の計画の表示（[`Self::render_held`]）に、そのあと進めたストリーミング求解の進みと、進まなかった区切りの
+    /// 通知・かかった時間を入れ直す（M18 段 6）。描けなかった結果はそのまま返す。
     fn held_after_slice(
         &self,
         st: &State,
@@ -896,7 +896,7 @@ impl Editor {
         })
     }
 
-    /// 持ち続ける表示の値（公開した今と直前）・波形の段（公開した 2 つと組んでいる途中のもの）を、エディタの確保の `extra`
+    /// 持ち続ける表示の値（公開した今と直前）・波形のレベル（公開した 2 つと組んでいる途中のもの）を、エディタの確保の `extra`
     /// に入れる（音声だけ）。
     pub(super) fn count_resident(&self, st: &mut State) {
         let peak_bytes = |p: &kura_engine::analysis::audio::peaks::Peaks| {
@@ -923,14 +923,14 @@ impl Editor {
                 .flatten()
                 .map(|(_, v)| v.value().resident_bytes())
                 .fold(0u64, u64::saturating_add);
-            // スペクトルのタイルの置き場（M17 段 4）と圧縮量の段の置き場（M18 段 5）
+            // スペクトルのタイルのストア（M17 段 4）と圧縮量のレベルのストア（M18 段 5）
             views
                 .saturating_add(peaks)
                 .saturating_add(p.spec.bytes())
                 .saturating_add(p.dynamics.bytes())
                 .saturating_add(audition)
         };
-        // 波形の段の作りかけと、スペクトルのチャンク・まとまりの要約（M17 段 4）
+        // 波形のレベルの作りかけと、スペクトルのチャンク・まとまりの要約（M17 段 4）
         let run = st.audio.as_ref().map_or(0, |a| {
             a.peaks
                 .run_bytes()
@@ -939,9 +939,9 @@ impl Editor {
                 .saturating_add(a.spec.groups.0.bytes())
                 .saturating_add(a.spec.params_bytes())
         });
-        // 流し解きの作りかけ（進めている仕事の結果の見積もり）と、解けた結果のうちキャッシュにないもの（仕事だけが持つ。
+        // ストリーミング求解の作りかけ（進めている処理の結果の見積もり）と、解けた結果のうちキャッシュにないもの（処理だけが持つ。
         // キャッシュにあるものはキャッシュが数える）
-        // （表示と試聴の流し解き。M17 段 6）
+        // （表示と試聴のストリーミング求解。M17 段 6）
         let run_bytes = |s: &solve::SolveRun| {
             let finished = s.job.finished();
             let solved = finished.iter().fold(0u64, |a, x| a.saturating_add(x.bytes));
@@ -986,7 +986,7 @@ mod tests {
         }
     }
 
-    /// 短い音声は全体、長い音声は頼んだ区間だけをチャンクに揃えて 48 チャンクまで。空なら Empty。
+    /// 短い音声は全体、長い音声は要求した区間だけをチャンクに揃えて 48 チャンクまで。空なら Empty。
     #[test]
     fn view_area_is_whole_for_short_and_spans_for_long_audio() {
         let c = AUDIO_CHUNK as u64;

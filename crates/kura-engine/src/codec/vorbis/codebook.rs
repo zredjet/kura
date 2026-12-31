@@ -6,11 +6,11 @@
 //! |---|---|---|
 //! | `ov_ilog` | sharedbook.c:35–39 | `vorbis_tables::ov_ilog` と同じ |
 //! | `_float32_unpack` | sharedbook.c:66–80 | `mant = val & 0x1fffff`（double）、符号、`exp = (val & 0x7fe00000) >> 21`、`exp - 20 - 768` を ±63 に止め、`ldexp(mant, exp)`（`crate::math::ldexp`。正確）。戻りは float |
-//! | `_make_words` | sharedbook.c:85–169 | 長さ → 符号語（marker の方法。項目の順に「まだ使われていない最も小さい符号語」）。あふれる木は NULL（→ `Err`）、足りない木も NULL（項目 1 つで長さ 1 の本だけ例外）。最後に符号語のビットを反転（LSb から書くため）。encode では `sparsecount = 0`（長さ 0 の項目にも場所を取る） |
-//! | `_book_maptype1_quantvals` | sharedbook.c:174–209 | `vorbis_tables::book_maptype1_quantvals`（C は pow で見当を付けて整数で確かめ直すので、整数だけで同じ値）。**maptype 0 の本にも呼ぶ**（init_encode が全冊に呼ぶ） |
+//! | `_make_words` | sharedbook.c:85–169 | 長さ → 符号語（marker の方法。項目の順に「まだ使われていない最も小さい符号語」）。あふれるツリーは NULL（→ `Err`）、足りないツリーも NULL（項目 1 つで長さ 1 の本だけ例外）。最後に符号語のビットを反転（LSb から書くため）。encode では `sparsecount = 0`（長さ 0 の項目にも場所を取る） |
+//! | `_book_maptype1_quantvals` | sharedbook.c:174–209 | `vorbis_tables::book_maptype1_quantvals`（C は pow で見当を付けて整数で再確認するので、整数だけで同じ値）。**maptype 0 の本にも呼ぶ**（init_encode が全冊に呼ぶ） |
 //! | `vorbis_book_init_encode` | sharedbook.c:303–317 | `codelist = _make_words(lengthlist, entries, 0)`、`quantvals`、`minval = (int)rint(_float32_unpack(q_min))`、`delta = (int)rint(_float32_unpack(q_delta))` |
 //! | `vorbis_book_encode` | codebook.c:402–410 | `a` が範囲の外なら何も書かずに 0。`codelist[a]` を `lengthlist[a]` ビット書き、長さを返す（codebook.c の `vorbis_oggpack_write` は libogg と同じビット列。bitpack.rs） |
-//! | `local_book_besterror` | res0.c:316–378 | 整数の中心の格子（maptype 1、次元 ≤ 8）で、`a` を格子に丸めて項目の番号を作る（`del != 1` と `== 1` の 2 つの枝）。その項目が使われていなければ（長さ 0）全探索（「vq/ の道具が作った値の並び 0, −1, +1, −2, +2 …」を前提にした `e[]` の進め方）。見つかれば `a -= p`（cascade の次の段は残りを符号化） |
+//! | `local_book_besterror` | res0.c:316–378 | 整数の中心の格子（maptype 1、次元 ≤ 8）で、`a` を格子に丸めて項目の番号を作る（`del != 1` と `== 1` の 2 つのブランチ）。その項目が使われていなければ（長さ 0）全探索（「vq/ のツールが作った値の並び 0, −1, +1, −2, +2 …」を前提にした `e[]` の進め方）。見つかれば `a -= p`（cascade の次の段は残りを符号化） |
 //!
 //! # 移さないもの
 //!
@@ -20,19 +20,19 @@
 //! # 型の対応
 //!
 //! - `static_codebook`（codebook.h:35–55）→ `vorbis_tables::StaticCodebook`（books.bin から `vorbis_tables::unpack` で作る）。
-//!   setup ヘッダの `vorbis_staticbook_pack` は info.rs（books.bin の詰めた形をビットのまま写す）。
+//!   setup ヘッダの `vorbis_staticbook_pack` は info.rs（books.bin の詰めた形をビットのままコピーする）。
 //! - `codebook`（codebook.h:57–79。encode に要る欄だけ）→ [`Codebook`]。`c`（static へのポインタ）は持ち物にする。
 //!
 //! # 移植の注記
 //!
-//! - C の整数のあふれ（未定義）は 2 の補数で折り返す形（`wrapping_*`）に写した（照合用の arm64 の動き）。
+//! - C の整数のあふれ（未定義）は 2 の補数で折り返す形（`wrapping_*`）にコピーした（照合用の arm64 の動き）。
 //! - `local_book_besterror` の全探索の `e[]` の進め方は、最後の項目のあとで `e[dim]` を読み書きする（`while(e[j]>=maxval)
 //!   e[j++]=0;`）。次元 7 以下では配列の中（使われない場所）なので結果に効かない。**次元 8 では C は `e[8]`（配列の外）を
 //!   読み書きする**（未定義の振る舞い）。移植は `e` を 9 個にして同じ進め方をする（`e[8]` は 0 から）。次元 8 の本
-//!   （`_*c*_s_p1_0`。81/6561 項目）は class の条件（mag が ±1 以内・ang が 0）で使われる項目にしか当たらないので、
+//!   （`_*c*_s_p1_0`。81/6561 項目）は class の条件（mag が ±1 以内・ang が 0）で使われる項目にしか該当しないので、
 //!   全探索に入らない（照合でも入らなかった）。
-//! - C は `_make_words` の NULL（木が壊れている）を `vorbis_book_init_encode` で調べないが、移植は `Err` にする（books.bin の
-//!   全冊で木が正しいことをテストで確かめる）。
+//! - C は `_make_words` の NULL（ツリーが壊れている）を `vorbis_book_init_encode` で調べないが、移植は `Err` にする（books.bin の
+//!   全冊でツリーが正しいことをテストで確認する）。
 //!
 //! ライセンス：aoTuV b6.03・libvorbis・libogg の C を移したもの（Copyright (c) 2003-2021 Aoyumi、Copyright (c) 2002-2020
 //! Xiph.org Foundation）。BSD-3-Clause で、条件と免責は同じディレクトリの `LICENSE`（ADR-149）。
@@ -80,7 +80,7 @@ pub(crate) fn float32_unpack(val: i64) -> f32 {
     crate::math::ldexp(mant, exp as i32) as f32
 }
 
-/// `_make_words`（sharedbook.c:85–169）：長さの表から符号語（ビット反転済み）。木があふれる・足りないときは `Err`。
+/// `_make_words`（sharedbook.c:85–169）：長さの表から符号語（ビット反転済み）。ツリーがあふれる・足りないときは `Err`。
 pub(crate) fn make_words(l: &[u8], n: i64, sparsecount: i64) -> Result<Vec<u32>, EngineError> {
     let bad = |why: &str| EngineError::Internal(format!("codebook の長さの表が正しくない：{why}"));
     let n = usize::try_from(n).map_err(|_| bad("項目の数が負"))?;
@@ -110,7 +110,7 @@ pub(crate) fn make_words(l: &[u8], n: i64, sparsecount: i64) -> Result<Vec<u32>,
             // when we claim a node for an entry, we also claim the nodes below it
             if length < 32 && (entry >> length) != 0 {
                 // the lengths must specify an overpopulated tree
-                return Err(bad("木があふれる"));
+                return Err(bad("ツリーがあふれる"));
             }
             *r.get_mut(count)
                 .ok_or_else(|| bad("sparsecount が足りない"))? = entry;
@@ -150,7 +150,7 @@ pub(crate) fn make_words(l: &[u8], n: i64, sparsecount: i64) -> Result<Vec<u32>,
         for (i, &m) in marker.iter().enumerate().skip(1) {
             let mask = (0xffff_ffff_u64 >> (32 - i)) as u32;
             if m & mask != 0 {
-                return Err(bad("木が足りない"));
+                return Err(bad("ツリーが足りない"));
             }
         }
     }
@@ -226,7 +226,7 @@ pub(crate) fn vorbis_book_encode(
 /// `local_book_besterror`（res0.c:316–378）：`a`（dim 個の整数）に最も近い項目の番号。`a` から選んだ格子の値を引く。
 ///
 /// C と同じく、整数の中心の格子（maptype 1、次元 1〜8）を前提にする。前提を満たさない本（次元が 0 か 9 以上・`a` が
-/// 次元より短い・`delta` が 0 で C が 0 で割る）では何もせずに −1 を返す（呼ぶ側の `encodepart` が先に断る）。
+/// 次元より短い・`delta` が 0 で C が 0 で割る）では何もせずに −1 を返す（呼ぶ側の `encodepart` が先に拒否する）。
 pub(crate) fn local_book_besterror(book: &Codebook, a: &mut [i32]) -> i32 {
     let Ok(dim) = usize::try_from(book.dim) else {
         return -1;
@@ -350,7 +350,7 @@ mod tests {
         assert_eq!(make_words(&[1, 0, 1], 3, 0).unwrap(), vec![0, 0, 1]);
         // sparsecount があれば詰める
         assert_eq!(make_words(&[1, 0, 1], 3, 2).unwrap(), vec![0, 1]);
-        // あふれる木・足りない木
+        // あふれるツリー・足りないツリー
         assert!(make_words(&[1, 1, 1], 3, 0).is_err());
         assert!(make_words(&[2, 2, 2], 3, 0).is_err());
         // 項目 1 つで長さ 1 だけは例外
@@ -384,14 +384,14 @@ mod tests {
         );
     }
 
-    /// books.bin の全冊：木が正しく（符号語が作れ）、符号語は接頭語にならず、書いたビット列を読み戻せる。
+    /// books.bin の全冊：ツリーが正しく（符号語が作れ）、符号語は接頭語にならず、書いたビット列を読み戻せる。
     #[test]
     fn every_book_has_prefix_free_codewords_and_roundtrips() {
         for book in all_books() {
             let name = BOOKS[usize::from(book.id.0)].name;
             assert_eq!(book.codelist.len() as i64, book.entries, "{name}");
             assert_eq!(book.used_entries, book.entries, "{name}");
-            // 全部の項目を書き、LSb から 1 ビットずつ読んで木をたどって戻す
+            // 全部の項目を書き、LSb から 1 ビットずつ読んでツリーをたどって戻す
             let mut opb = OggpackBuffer::oggpack_writeinit();
             let mut total = 0usize;
             for a in 0..book.entries as i32 {
@@ -441,7 +441,7 @@ mod tests {
     }
 
     /// VQ の本（maptype 1）は整数の中心の格子で、`local_book_besterror` の全探索の `e[]` の進め方（0, −δ, +δ, −2δ …）が
-    /// 項目の値（`_book_unquantize` の並び）と一致する（C の前提を、すべての本で確かめる）。
+    /// 項目の値（`_book_unquantize` の並び）と一致する（C の前提を、すべての本で確認する）。
     #[test]
     fn vq_books_are_centered_integer_lattices() {
         let mut n = 0;
@@ -490,7 +490,7 @@ mod tests {
     }
 
     /// `local_book_besterror`：本の範囲の中の入力で、選んだ項目は使われる項目、`a` からその項目の値を引き、2 乗誤差は
-    /// 使われる項目の中で最小（格子の丸めで使われる項目に当たればその点、当たらなければ全探索で最初の最小）。
+    /// 使われる項目の中で最小（格子の丸めで使われる項目に該当すればその点、該当しなければ全探索で最初の最小）。
     #[test]
     fn besterror_picks_used_entries_and_subtracts() {
         use rand_chacha::rand_core::Rng;
@@ -545,7 +545,7 @@ mod tests {
                     .collect();
                 check(b, &orig);
             }
-            // 格子の上の使われる点はその点に当たり、残りは 0
+            // 格子の上の使われる点はその点にヒット、残りは 0
             for entry in (0..b.entries as usize)
                 .filter(|&e| b.c.lengthlist[e] > 0)
                 .take(50)
@@ -554,7 +554,7 @@ mod tests {
                 assert_eq!(local_book_besterror(b, &mut a), entry as i32);
                 assert!(a.iter().all(|&x| x == 0));
             }
-            // 使われない項目の値は丸めでその項目に当たるので、全探索に入る
+            // 使われない項目の値は丸めでその項目に該当するので、全探索に入る
             if let Some(unused) = (0..b.entries as usize).find(|&e| b.c.lengthlist[e] == 0) {
                 sparse += 1;
                 check(b, &value_of(b, unused));
@@ -707,7 +707,7 @@ pub(crate) mod testutil {
     }
 
     /// 9 レート × 1・2・3・6・8 チャンネル × q（−1・0・3・5・10）× 5 種の素材の全部（1,125 ケース。0.6 秒、60,000 フレーム
-    /// まで、3 チャンネル以上はその半分）。stereo・uncoupled のすべてのテンプレート（レートの帯）と、短い窓・長い窓の両方に
+    /// まで、3 チャンネル以上はその半分）。stereo・uncoupled のすべてのテンプレート（レートの帯域）と、短い窓・長い窓の両方に
     /// 届く。デバッグのビルドで floor の照合（レベル 2 のダンプ）が約 1 分、residue・パケットの照合が約 35 秒。
     pub(crate) fn cases() -> Vec<Case> {
         const RATES: [u32; 9] = [

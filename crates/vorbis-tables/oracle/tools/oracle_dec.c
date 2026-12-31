@@ -3,7 +3,7 @@
    流れは libvorbis の examples/decoder_example.c と同じ（最初の論理ストリームの 3 つのヘッダ → vorbis_synthesis_init →
    パケットごとに vorbis_synthesis が 0 なら vorbis_synthesis_blockin → vorbis_synthesis_pcmout / vorbis_synthesis_read）。
    連結・多重化は扱わない（照合の入力は 1 つの論理ストリームのファイルだけ）。
-   出力：'KDEC'、チャンネルの数（u32 LE）、レート（u32 LE）、そのあとに標本（f32 のビットを LE で、時刻の順・Vorbis の
+   出力：'KDEC'、チャンネルの数（u32 LE）、レート（u32 LE）、そのあとにサンプル（f32 のビットを LE で、時刻の順・Vorbis の
    チャンネルの順に交互）。 */
 #include <stdio.h>
 #include <stdlib.h>

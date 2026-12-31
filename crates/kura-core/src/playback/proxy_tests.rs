@@ -47,7 +47,7 @@ fn builds_ffmpeg_arguments() {
         "-hide_banner -v error -nostdin -y -i /l/in.mkv -map 0:0 -map 0:1 -c:v copy -c:a copy \
          -sn -dn -strict experimental -movflags +faststart -f mp4 -progress pipe:1 -nostats /l/out.mp4.part"
     );
-    // Safari 向けに HEVC は hvc1 の印を付ける
+    // Safari 向けに HEVC は hvc1 のフラグを付ける
     let hevc = joined(
         ProxyPlan::Make {
             video: Copy,
@@ -158,7 +158,7 @@ fn todo_lookups_use_indexes() {
     }
 }
 
-/// 判定・作成の結果は、読んだときと中身（hash）が同じときだけ書く（保存で中身が変わっていたら書かない。editing.md §14）。
+/// 判定・作成の結果は、読んだときと内容（hash）が同じときだけ書く（保存で内容が変わっていたら書かない。editing.md §14）。
 #[test]
 fn writes_are_guarded_by_the_hash() {
     let conn = crate::db::test_conn();
@@ -266,11 +266,11 @@ fn changed_support_resets_decisions_but_keeps_ready_proxies() {
     assert!(!any_todo(&conn, &[1, 3, 4]).unwrap());
 }
 
-/// 実際の ffmpeg で、mkv（h264 / aac）の入れ替えと ogg（vorbis）の変換を確かめる。ffmpeg がなければ飛ばす。
+/// 実際の ffmpeg で、mkv（h264 / aac）の入れ替えと ogg（vorbis）の変換を確認する。ffmpeg がなければスキップする。
 #[test]
 fn real_ffmpeg_makes_proxies_when_available() {
     let Some(tools) = ProxyTools::detect() else {
-        eprintln!("ffmpeg がないので飛ばします");
+        eprintln!("ffmpeg がないのでスキップします");
         return;
     };
     let dir = tempfile::tempdir().unwrap();
@@ -342,7 +342,7 @@ fn real_ffmpeg_makes_proxies_when_available() {
             .status()
             .unwrap();
         if !status.success() {
-            eprintln!("テスト用のファイルを作れないので飛ばします（{ext}）");
+            eprintln!("テスト用のファイルを作れないのでスキップします（{ext}）");
             return;
         }
         let (kind, ext) = (kind.to_string(), ext.to_string());
@@ -427,11 +427,11 @@ fn real_ffmpeg_makes_proxies_when_available() {
     }
 }
 
-/// 実際の ffmpeg で、読めない映像（avi の mpeg4）を VideoToolbox で変換する。エンコーダがなければ飛ばす。
+/// 実際の ffmpeg で、読めない映像（avi の mpeg4）を VideoToolbox で変換する。エンコーダがなければスキップする。
 #[test]
 fn real_videotoolbox_encodes_when_available() {
     let Some(tools) = ProxyTools::detect() else {
-        eprintln!("ffmpeg がないので飛ばします");
+        eprintln!("ffmpeg がないのでスキップします");
         return;
     };
     let encoders = Command::new(&tools.ffmpeg)
@@ -439,7 +439,7 @@ fn real_videotoolbox_encodes_when_available() {
         .output()
         .unwrap();
     if !String::from_utf8_lossy(&encoders.stdout).contains(VIDEO_ENCODER) {
-        eprintln!("{VIDEO_ENCODER} がないので飛ばします");
+        eprintln!("{VIDEO_ENCODER} がないのでスキップします");
         return;
     }
     let dir = tempfile::tempdir().unwrap();

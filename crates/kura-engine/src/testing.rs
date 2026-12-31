@@ -51,7 +51,7 @@ use crate::render::{Engine, InputValue};
 use crate::testgen::InputGen;
 use crate::value::Value;
 
-/// 例の入力の作り方から、元のハッシュの代わりのダイジェストを作る（種に使う）。
+/// 例の入力の作り方から、元のハッシュの代わりのダイジェストを作る（シードに使う）。
 pub fn source_of(gens: &[InputGen]) -> Result<Digest, EngineError> {
     let bytes = crate::digest::canonical(&gens)?;
     Ok(Hasher::new("kura-testgen-v1")
@@ -59,7 +59,7 @@ pub fn source_of(gens: &[InputGen]) -> Result<Digest, EngineError> {
         .finish())
 }
 
-/// 入力 1 つの文書に操作 1 つ（種 0）をつないだもの。
+/// 入力 1 つの文書に操作 1 つ（シード 0）をつないだもの。
 pub fn single_node_graph(
     op: &str,
     v: u16,
@@ -70,7 +70,7 @@ pub fn single_node_graph(
     Ok(g)
 }
 
-/// 入力 `input_count` 個（0〜N）の文書に操作 1 つ（種 0）をつないだもの（M20 段 1）。
+/// 入力 `input_count` 個（0〜N）の文書に操作 1 つ（シード 0）をつないだもの（M20 段 1）。
 /// `input_count == 1` のときは [`single_node_graph`] と完全に同じ文書を返す。
 pub fn multi_node_graph(
     op: &str,
@@ -126,7 +126,7 @@ pub fn multi_node_graph(
     })
 }
 
-/// 0〜N 個の入力値を文書に当てて、描いた結果をすべて（警告を含めて）返す（M20 段 1）。
+/// 0〜N 個の入力値を文書に適用して、描いた結果をすべて（警告を含めて）返す（M20 段 1）。
 pub fn render_multi_full(
     engine: &Engine,
     graph: &Graph,
@@ -156,7 +156,7 @@ pub fn render_multi_full(
     engine.render(&plan, &inputs, mon)
 }
 
-/// 0〜N 個の入力値を文書に当てて、出力 0 の値を返す（M20 段 1）。
+/// 0〜N 個の入力値を文書に適用して、出力 0 の値を返す（M20 段 1）。
 pub fn render_multi_with(
     engine: &Engine,
     graph: &Graph,
@@ -171,7 +171,7 @@ pub fn render_multi_with(
     Ok(rendered.outputs.swap_remove(0).value)
 }
 
-/// 文書を値に当てて、描いた結果をすべて（警告を含めて）返す。
+/// 文書を値に適用して、描いた結果をすべて（警告を含めて）返す。
 pub fn render_full(
     engine: &Engine,
     graph: &Graph,
@@ -182,7 +182,7 @@ pub fn render_full(
     render_multi_full(engine, graph, &[input], source, mon)
 }
 
-/// 文書を値に当てて、出力 0 の値を返す。
+/// 文書を値に適用して、出力 0 の値を返す。
 pub fn render_with(
     engine: &Engine,
     graph: &Graph,
@@ -193,7 +193,7 @@ pub fn render_with(
     render_multi_with(engine, graph, &[input], source, mon)
 }
 
-/// 操作 1 つを値に当てる（既定のエンジン、元のハッシュは 0）。
+/// 操作 1 つを値に適用する（既定のエンジン、元のハッシュは 0）。
 pub fn render_value(
     op: &str,
     v: u16,
@@ -210,7 +210,7 @@ pub fn render_value(
     )
 }
 
-/// 入力の作り方（0〜N 個）から値を作って、操作 1 つを当てる。
+/// 入力の作り方（0〜N 個）から値を作って、操作 1 つを適用する。
 pub fn render_single(
     op: &str,
     v: u16,
@@ -327,9 +327,9 @@ pub fn fuzz_limits() -> crate::Limits {
     }
 }
 
-/// ファズの対象（`fuzz/` の cargo-fuzz と `tests/fuzz_smoke.rs` が使う）：`data` を `format` の各デコーダ（旧版を含む）で、
-/// 上限を絞って形と中身を読み、読めた値に受け付けるすべての解析を当てる（`fuzz_analyses`）。見つけたい不具合（自前のコードの
-/// panic・形と中身の食い違い・`Internal`）は `Err`、壊れたファイルとしてのエラーと第三者のクレートの panic は `Ok`。
+/// ファズの対象（`fuzz/` の cargo-fuzz と `tests/fuzz_smoke.rs` が使う）：`data` を `format` の各デコーダ（旧バージョンを含む）で、
+/// 上限を絞って形と内容を読み、読めた値に受け付けるすべての解析を適用する（`fuzz_analyses`）。見つけたい不具合（自前のコードの
+/// panic・形と内容の食い違い・`Internal`）は `Err`、壊れたファイルとしてのエラーと第三者のクレートの panic は `Ok`。
 pub fn fuzz_decode(format: &str, data: &[u8]) -> Result<(), String> {
     use std::io::Cursor;
     let limits = fuzz_limits();
@@ -337,14 +337,14 @@ pub fn fuzz_decode(format: &str, data: &[u8]) -> Result<(), String> {
     let opts = crate::doc::DecodeOptions::default();
     for d in set.all_decoders_for(format) {
         let r = catch_own_panic(|| {
-            // 頭で数える読み手の保持の量（M13 段 2 の検証の直し。壊れた頭でも落ちず、必ず終わる）
+            // 先頭で数えるリーダーの保持の量（M13 段 2 の検証後の修正。壊れた先頭でも落ちず、必ず終わる）
             d.held_bytes(&mut Cursor::new(data), format, &limits)?;
             let s = d.shape(&mut Cursor::new(data), format, &opts, &limits)?;
             limits.check(&s).map_err(EngineError::Limit)?;
             let v = d.decode(&mut Cursor::new(data), format, &opts, &limits, &NoMonitor)?;
             if !s.admits(&v.shape()) {
                 return Err(EngineError::Internal(format!(
-                    "{}: 形と中身が違う（{s:?} と {:?}）",
+                    "{}: 形と内容が違う（{s:?} と {:?}）",
                     d.id(),
                     v.shape()
                 )));
@@ -362,8 +362,8 @@ pub fn fuzz_decode(format: &str, data: &[u8]) -> Result<(), String> {
 }
 
 /// ファズの対象（`fuzz/` の `audio_source` と `tests/fuzz_smoke.rs` の `audio_source`。M13 段 1）：バイト列を WAV・AIFF・
-/// アンカーの音声の源として開き、全チャンクを読む。見つけたい不具合（自前のコードの panic・`Internal`・`decode` が通る
-/// のに源で開けない・読めない、源で読めるのに `decode` が通らない（アンカーは値のダイジェストを照らすので除く）、両方
+/// アンカーの音声のソースとして開き、全チャンクを読む。見つけたい不具合（自前のコードの panic・`Internal`・`decode` が通る
+/// のにソースで開けない・読めない、ソースで読めるのに `decode` が通らない（アンカーは値のダイジェストを照合するので除く）、両方
 /// 読めて値（ダイジェスト）が違う）は `Err`、壊れたファイルとしてのエラー・上限は `Ok`。
 pub fn fuzz_audio_source(data: &[u8]) -> Result<(), String> {
     use std::io::Cursor;
@@ -385,14 +385,16 @@ pub fn fuzz_audio_source(data: &[u8]) -> Result<(), String> {
                 Err(EngineError::Internal(m)) => return bad(&m),
                 Err(_) | Ok(None) => {
                     return match decoded {
-                        Ok((Value::Audio(_), _)) if !anchor => bad("decode が通るのに源で開けない"),
+                        Ok((Value::Audio(_), _)) if !anchor => {
+                            bad("decode が通るのにソースで開けない")
+                        }
                         _ => Ok(()),
                     };
                 }
                 Ok(Some(o)) => o,
             };
             let Value::Audio(a) = &opened.value else {
-                return bad("源の値が音声でない");
+                return bad("ソースの値が音声でない");
             };
             let mut read = Ok(());
             'all: for k in 0..a.chunk_count() {
@@ -409,11 +411,11 @@ pub fn fuzz_audio_source(data: &[u8]) -> Result<(), String> {
                     if opened.value.digest()? == v.digest()? {
                         Ok(())
                     } else {
-                        bad("源の値が decode と違う")
+                        bad("ソースの値が decode と違う")
                     }
                 }
-                (Err(_), Ok(_)) => bad("decode が通るのに源で読めない"),
-                (Ok(()), Err(_)) if !anchor => bad("源で読めるのに decode が通らない"),
+                (Err(_), Ok(_)) => bad("decode が通るのにソースで読めない"),
+                (Ok(()), Err(_)) if !anchor => bad("ソースで読めるのに decode が通らない"),
                 _ => Ok(()),
             }
         });
@@ -426,8 +428,8 @@ pub fn fuzz_audio_source(data: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// ファズとテストの SVG の文字のフォント：字の少ない小さなフォント 2 つ（`KuraTest` は A・B・C・あ、`KuraFallback` は D・E・ب。
-/// 書体にない字は代わりのフォントを探す）。集まりはプロセスで 1 度だけ作る。
+/// ファズとテストの SVG の文字のフォント：文字の少ない小さなフォント 2 つ（`KuraTest` は A・B・C・あ、`KuraFallback` は D・E・ب。
+/// 書体にない文字は代わりのフォントを探す）。集まりはプロセスで 1 度だけ作る。
 pub fn fuzz_svg_fonts() -> crate::codec::SvgFonts {
     static FONTS: std::sync::OnceLock<crate::codec::SvgFonts> = std::sync::OnceLock::new();
     FONTS
@@ -448,9 +450,9 @@ pub fn fuzz_svg_fonts() -> crate::codec::SvgFonts {
 }
 
 /// ファズの対象（`fuzz/` の `decode_svg_text` と `tests/fuzz_smoke.rs` の `svg_text`）：文字を含む SVG を、小さなフォント 2 つ
-/// （[`fuzz_svg_fonts`]）を渡した SVG のデコーダで、上限を絞って形と中身を読む。`fuzz_decode` の svg はフォントを渡さないので、
-/// 文字のレイアウト・代わりのフォント・レイアウトの手間の見積もり（M11 の検証 S1）の道を通らない。見つけたい不具合（自前の
-/// コードの panic・形と中身の食い違い・`Internal`）は `Err`、壊れたファイルとしてのエラーと第三者のクレートの panic は `Ok`。
+/// （[`fuzz_svg_fonts`]）を渡した SVG のデコーダで、上限を絞って形と内容を読む。`fuzz_decode` の svg はフォントを渡さないので、
+/// 文字のレイアウト・代わりのフォント・レイアウトの計算コストの見積もり（M11 の検証 S1）の経路を通らない。見つけたい不具合（自前の
+/// コードの panic・形と内容の食い違い・`Internal`）は `Err`、壊れたファイルとしてのエラーと第三者のクレートの panic は `Ok`。
 pub fn fuzz_svg_text(data: &[u8]) -> Result<(), String> {
     use crate::codec::Decoder;
     use std::io::Cursor;
@@ -463,7 +465,7 @@ pub fn fuzz_svg_text(data: &[u8]) -> Result<(), String> {
         let v = d.decode(&mut Cursor::new(data), "svg", &opts, &limits, &NoMonitor)?;
         if !s.admits(&v.shape()) {
             return Err(EngineError::Internal(format!(
-                "{}: 形と中身が違う（{s:?} と {:?}）",
+                "{}: 形と内容が違う（{s:?} と {:?}）",
                 d.id(),
                 v.shape()
             )));
@@ -477,7 +479,7 @@ pub fn fuzz_svg_text(data: &[u8]) -> Result<(), String> {
     }
 }
 
-/// ファズの対象（`fuzz/` の `decode_peaks` と `tests/fuzz_smoke.rs` の `peaks`）：波形の段のバイナリ（`kura-peaks`。
+/// ファズの対象（`fuzz/` の `decode_peaks` と `tests/fuzz_smoke.rs` の `peaks`）：波形のレベルのバイナリ（`kura-peaks`。
 /// kura-core がキャッシュから読み直すときのパーサー）を読む。読めたなら正規の形（書き直すと同じバイト列）であること。
 /// 見つけたい不具合（自前のコードの panic・往復しない・`Internal`）は `Err`、壊れたバイト列としてのエラーは `Ok`。
 pub fn fuzz_peaks(data: &[u8]) -> Result<(), String> {
@@ -588,8 +590,8 @@ pub fn fuzz_inflate(data: &[u8]) -> Result<(), String> {
 }
 
 /// ファズの対象（`fuzz/` の `deflate` と `tests/fuzz_smoke.rs` の `deflate`。M16 段 7）：入力を 3 つの段で圧縮し、自作の展開の
-/// 2 つの受け付け（zlib・fdeflate。fdeflate は完全な符号だけを受け付ける）で元に戻ること、入力を渡す切れ目（入力の頭の
-/// バイトから決める）によらず同じバイト列になることを確かめる。見つけたい不具合（panic・戻らない・切れ目で変わる）は `Err`。
+/// 2 つの受け付け（zlib・fdeflate。fdeflate は完全な符号だけを受け付ける）で元に戻ること、入力を渡す切れ目（入力の先頭の
+/// バイトから決める）によらず同じバイト列になることを確認する。見つけたい不具合（panic・戻らない・切れ目で変わる）は `Err`。
 pub fn fuzz_deflate(data: &[u8]) -> Result<(), String> {
     use crate::codec::zlib::{Deflate, Flavor, Inflate, Level, Options, SliceInput, deflate_zlib};
     let inflate = |z: &[u8], flavor: Flavor| -> Result<Vec<u8>, String> {
@@ -647,8 +649,8 @@ pub fn fuzz_deflate(data: &[u8]) -> Result<(), String> {
     }
 }
 
-/// ファズの対象（`fuzz/` の `png_write` と `tests/fuzz_smoke.rs` の `png_write`。M16 段 7）：入力の頭のバイトで形式・大きさ・
-/// 段・フレームの数・パレット・dpi を決め、残りを画素にした値を PNG・APNG に書いて読み直し、同じ値に戻ることを確かめる。
+/// ファズの対象（`fuzz/` の `png_write` と `tests/fuzz_smoke.rs` の `png_write`。M16 段 7）：入力の先頭のバイトで形式・大きさ・
+/// 段・フレームの数・パレット・dpi を決め、残りを画素にした値を PNG・APNG に書いて読み直し、同じ値に戻ることを確認する。
 /// 見つけたい不具合（panic・書けない・読めない・値が変わる）は `Err`。
 pub fn fuzz_png_write(data: &[u8]) -> Result<(), String> {
     use std::sync::Arc;
@@ -730,9 +732,9 @@ pub fn fuzz_png_write(data: &[u8]) -> Result<(), String> {
     }
 }
 
-/// ファズの対象（`fuzz/` の `lzw` と `tests/fuzz_smoke.rs` の `lzw`。M16 段 8）：入力の頭のバイトで最小の符号の長さを決め、
+/// ファズの対象（`fuzz/` の `lzw` と `tests/fuzz_smoke.rs` の `lzw`。M16 段 8）：入力の先頭のバイトで最小の符号の長さを決め、
 /// 残りを (1) そのまま LZW の流れとして展開し（出力は 4 KiB まで。panic・進まない読みを見つける）、(2) 番号の列として圧縮して
-/// 展開し直すと元に戻ることを、入力を渡す切れ目を変えて確かめる。見つけたい不具合は `Err`。
+/// 展開し直すと元に戻ることを、入力を渡す切れ目を変えて確認する。見つけたい不具合は `Err`。
 pub fn fuzz_lzw(data: &[u8]) -> Result<(), String> {
     use crate::codec::lzw;
     let r = catch_own_panic(|| -> Result<Result<(), String>, EngineError> {
@@ -783,7 +785,7 @@ pub fn fuzz_lzw(data: &[u8]) -> Result<(), String> {
 
 /// ファズの対象（`fuzz/` の `icc` と `tests/fuzz_smoke.rs` の `icc`。M19 段 6・M20 段 6）：
 /// ICC プロファイルの分類・説明文の読み取り（`imaging::icc`）と、Matrix+TRC 解析・小画像の色空間変換
-/// （`imaging::color`）に任意のバイト列を流し、panic・分類関数同士の食い違い・説明文の長さ上限超え・変換失敗を見つける。
+/// （`imaging::color`）に任意のバイト列をストリーミング、panic・分類関数同士の食い違い・説明文の長さ上限超え・変換失敗を見つける。
 pub fn fuzz_icc(data: &[u8]) -> Result<(), String> {
     use crate::imaging::color::{self, ColorSpace};
     use crate::imaging::icc::{self, IccKind};
@@ -891,7 +893,7 @@ pub fn fuzz_model(data: &[u8]) -> Result<(), String> {
             }
             (Ok(i), Ok(_)) if !i.unsupported.is_empty() => {
                 return Err(EngineError::Internal(
-                    "glb: 描けない印があるのに焼き込めた".into(),
+                    "glb: 描けないフラグがあるのに焼き込めた".into(),
                 ));
             }
             _ => {}
@@ -931,10 +933,10 @@ pub fn fuzz_model(data: &[u8]) -> Result<(), String> {
     }
 }
 
-/// ファズで、読めた値に解析を当てる手間の上限（`Estimate::cost`。1 回を速くする）。
+/// ファズで、読めた値に解析を適用する計算コストの上限（`Estimate::cost`。1 回を速くする）。
 const FUZZ_ANALYSIS_COST: u64 = 1 << 24;
 
-/// ファズ：読めた値に、受け付けるすべての解析（今の版・旧版。既定の引数と例の引数）を上限を絞って当てる。
+/// ファズ：読めた値に、受け付けるすべての解析（今のバージョン・旧バージョン。既定の引数と例の引数）を上限を絞って適用する。
 /// 見つけたいのは自前のコードの panic・`Internal`・見積もりを超える結果・往復しない正規の形（どれも `Internal` にする）。
 /// 上限・中止などのエラーは壊れた入力としてのエラーと同じく通す。
 fn fuzz_analyses(v: &Value) -> Result<(), EngineError> {
@@ -1004,7 +1006,7 @@ const FUZZ_ENCODE_MAX_TAGS: usize = 4;
 
 /// 書き出しのファズで試すタグの名前：既知の名前、その別名（大文字・小文字・DESCRIPTION・小文字ちょうどの `cprt`）、
 /// 同じ名前の大文字と小文字（読み取りが別の名前にする `CPRT` と `cprt` を含む）、ENCODER・ループの名前、書けない名前
-/// （`=`・空・ASCII の外）、書かない名前（`vorbis:` でない）。新しい名前は末尾に足す（種の番号の意味を変えない）。
+/// （`=`・空・ASCII の外）、書かない名前（`vorbis:` でない）。新しい名前は末尾に足す（シードの番号の意味を変えない）。
 const FUZZ_TAG_KEYS: [&str; 30] = [
     "title",
     "artist",
@@ -1074,7 +1076,7 @@ pub struct FuzzEncodeMeta {
     pub tags: Vec<(u8, u8)>,
 }
 
-/// 書き出しのファズの入力を、見出しと標本から組む（種を作るときに使う）。`quality` は −1〜10、`rate` は
+/// 書き出しのファズの入力を、見出しとサンプルから組む（シードを作るときに使う）。`quality` は −1〜10、`rate` は
 /// [`FUZZ_ENCODE_RATES`] の番号、`channels` は 1〜9、`frames` は 16,384 まで（大きいものは余りにされる）。メタデータはなし。
 pub fn fuzz_encode_input(
     quality: i64,
@@ -1176,7 +1178,7 @@ fn ogg_comment_entries(bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
             .get(at..at + 27)
             .ok_or("ページの見出しが途中で切れています")?;
         if &head[..4] != b"OggS" {
-            return Err(format!("ページの印がありません（{at}）"));
+            return Err(format!("ページのフラグがありません（{at}）"));
         }
         let n = usize::from(head[26]);
         let lacing = bytes
@@ -1200,7 +1202,7 @@ fn ogg_comment_entries(bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
     }
     let p = packets.get(1).ok_or("コメントヘッダがありません")?;
     if p.get(..7) != Some(b"\x03vorbis".as_slice()) {
-        return Err("コメントヘッダの印がありません".into());
+        return Err("コメントヘッダのフラグがありません".into());
     }
     let mut pos = 7usize;
     let vendor = take_u32(p, &mut pos)?;
@@ -1275,15 +1277,15 @@ fn comment_set(entries: &[(String, String)]) -> Vec<(String, String)> {
 /// | 10 | タグの数（5 の余り：0〜4） |
 /// | 11〜18 | タグ 4 つ分の（名前の番号, 値の番号）（`FUZZ_TAG_KEYS`・`fuzz_tag_value`。重複する名前・長い値・`=` を含む値） |
 ///
-/// 残りを f32 のビット列（小さいエンディアン。NaN・∞・非正規化数・巨大な値を含む）として、インターリーブの標本を順に
-/// 繰り返して埋める。`catch_own_panic` の中で書き、すべてのデコーダ（旧版を含む）で読み直して、長さ・レート・チャンネルが
-/// 元と同じかを確かめる。メタデータは、書いたコメントヘッダを読んで次を確かめる：LOOPSTART・LOOPLENGTH は
+/// 残りを f32 のビット列（小さいエンディアン。NaN・∞・非正規化数・巨大な値を含む）として、インターリーブのサンプルを順に
+/// 繰り返して埋める。`catch_own_panic` の中で書き、すべてのデコーダ（旧バージョンを含む）で読み直して、長さ・レート・チャンネルが
+/// 元と同じかを確認する。メタデータは、書いたコメントヘッダを読んで次を確認する：LOOPSTART・LOOPLENGTH は
 /// `start < end ≤ 長さ` のときだけ正しい値で書く、読み取りが同じタグにまとめる名前（大文字と小文字だけの違い・
 /// DESCRIPTION と COMMENT・小文字ちょうどの `cprt` と COPYRIGHT）が重複しない、ENCODER は `ogg-vorbis-kura-enc/1` が
 /// 1 つだけ、読み直したループ点は書いたものと同じ、読み直したタグを書き直したときのコメントが書いたものと同じ（読み取りが
 /// 同じタグにまとめる名前の違いを除いて）。
-/// 見つけたいもの（自前のコードの panic・`Internal`・書けると答えた形を断る・書けない形を書く・自分の出力を読めない・
-/// 読み直しの形の違い・メタデータの約束の破れ）は `Err`。
+/// 見つけたいもの（自前のコードの panic・`Internal`・書けると応答した形を拒否する・書けない形を書く・自分の出力を読めない・
+/// 読み直しの形の違い・メタデータの規約の破れ）は `Err`。
 pub fn fuzz_encode(format: &str, data: &[u8]) -> Result<(), String> {
     use std::io::Cursor;
     use std::sync::Arc;
@@ -1348,11 +1350,11 @@ pub fn fuzz_encode(format: &str, data: &[u8]) -> Result<(), String> {
         Err(at) => return Err(format!("{name}: 自前のコードの panic（{at}）")),
         Ok(Err(EngineError::Internal(m))) => return Err(format!("{name}: {m}")),
         Ok(Err(e)) if writable => {
-            return Err(format!("{name}: 書けると答えた形を断りました: {e}"));
+            return Err(format!("{name}: 書けると応答した形を拒否しました: {e}"));
         }
         Ok(Err(_)) => return Ok(()),
         Ok(Ok(_)) if !writable => {
-            return Err(format!("{name}: 書けないと答えた形を書きました"));
+            return Err(format!("{name}: 書けないと応答した形を書きました"));
         }
         Ok(Ok(_)) => {}
     }
@@ -1426,7 +1428,7 @@ pub fn fuzz_encode(format: &str, data: &[u8]) -> Result<(), String> {
                 let got = v.shape();
                 if got != shape || !s.admits(&got) {
                     return Err(format!(
-                        "{name} を {} で読み直した形が違う（ヘッダ {s:?}・中身 {got:?}）",
+                        "{name} を {} で読み直した形が違う（ヘッダ {s:?}・内容 {got:?}）",
                         d.id()
                     ));
                 }
@@ -1456,8 +1458,8 @@ pub fn fuzz_encode(format: &str, data: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// 追記だけの引数（`actions` の列）を持つノードを途中で切り、差分の適用（`Op::apply_appended`）が全体を当て直したものと
-/// 同じかを確かめる（E21。実行器の経路の照合は `testing::snapshot` と tests/e4.rs）。違えば `Internal`。
+/// 追記だけの引数（`actions` の列）を持つノードを途中で切り、差分の適用（`Op::apply_appended`）が全体を再適用したものと
+/// 同じかを確認する（E21。実行器の経路の照合は `testing::snapshot` と tests/e4.rs）。違えば `Internal`。
 fn check_appended(
     engine: &Engine,
     node: &crate::doc::Node,
@@ -1480,7 +1482,7 @@ fn check_appended(
     let limits = fuzz_limits();
     for input in inputs {
         let value = input.generate()?;
-        // 推論で手間を見積もり、大きなものは描かない
+        // 推論で計算コストを見積もり、大きなものは描かない
         let g = single_node_graph(&node.op, node.v, node.params.clone())?;
         let shapes = BTreeMap::from([(InputId(0), value.shape())]);
         match engine.compile(&g, &shapes) {
@@ -1500,7 +1502,7 @@ fn check_appended(
         };
         if !same {
             return Err(EngineError::Internal(format!(
-                "{}：差分の適用が全体を当て直したものと違います（差分 {}・全体 {}）",
+                "{}：差分の適用が全体を再適用したものと違います（差分 {}・全体 {}）",
                 node.op,
                 inc.is_some_and(|r| r.is_ok()),
                 whole.is_ok()
@@ -1510,8 +1512,8 @@ fn check_appended(
     Ok(())
 }
 
-/// キャッシュの道（`Engine::render_cached`）を、冷えた・温まった（当たりを描き直して照らす）・小さい上限の 3 通りで描き、
-/// キャッシュなしの道（`plain`）と照らす（E4）。描けたかどうか・出力のダイジェスト・警告（順も）が同じでなければ `Internal`。
+/// キャッシュの経路（`Engine::render_cached`）を、冷えた・温まった（ヒットを描き直して照合する）・小さい上限の 3 通りで描き、
+/// キャッシュなしの経路（`plain`）と照合する（E4）。描けたかどうか・出力のダイジェスト・警告（順も）が同じでなければ `Internal`。
 fn check_cached(
     engine: &Engine,
     plan: &crate::render::Plan,
@@ -1551,7 +1553,7 @@ fn check_cached(
         match (plain, r) {
             (_, Err(EngineError::Internal(m))) => {
                 return Err(EngineError::Internal(format!(
-                    "キャッシュの道（{what}）：{m}"
+                    "キャッシュの経路（{what}）：{m}"
                 )));
             }
             (Ok(p), Ok(c)) => {
@@ -1559,14 +1561,14 @@ fn check_cached(
                 let got: Vec<Option<Digest>> = c.outputs.iter().map(|o| o.digest).collect();
                 if want != got || p.warnings != c.warnings {
                     return Err(EngineError::Internal(format!(
-                        "キャッシュの道（{what}）の値・警告がキャッシュなしと違います"
+                        "キャッシュの経路（{what}）の値・警告がキャッシュなしと違います"
                     )));
                 }
             }
             (Err(_), Err(_)) => {}
             (p, c) => {
                 return Err(EngineError::Internal(format!(
-                    "キャッシュの道（{what}）とキャッシュなしで、描けたかどうかが違います（なし {}・あり {}）",
+                    "キャッシュの経路（{what}）とキャッシュなしで、描けたかどうかが違います（なし {}・あり {}）",
                     p.is_ok(),
                     c.is_ok()
                 )));
@@ -1577,7 +1579,7 @@ fn check_cached(
 }
 
 /// [`fuzz_doc_parts`] の部品の組の入力にする：部品ごとに「種類（0 doc・1 node・2 chunk）1 バイト ‖ 本文の長さ（u32 LE）‖
-/// 本文」を並べ、根（doc の部品）を最後に置く（ファズの種）。
+/// 本文」を並べ、ルート（doc の部品）を最後に置く（ファズのシード）。
 pub fn fuzz_doc_parts_input(parts: &crate::doc_parts::DocParts) -> Vec<u8> {
     use crate::doc_parts::PartKind;
     let mut out = Vec::new();
@@ -1598,10 +1600,10 @@ pub fn fuzz_doc_parts_input(parts: &crate::doc_parts::DocParts) -> Vec<u8> {
 }
 
 /// ファズの対象（`fuzz/` と `tests/fuzz_smoke.rs` の `doc_parts`）：文書の部品（`doc_parts`。DB から読み直すときの外の本文）。
-/// - `{` で始まる入力は文書の JSON として読み、読めたら部品に分けてつなぎ直すと文書の正規の JSON に戻り、分け直しても同じ根に
+/// - `{` で始まる入力は文書の JSON として読み、読めたら部品に分けてつなぎ直すと文書の正規の JSON に戻り、分け直しても同じルートに
 ///   なること。
-/// - ほかは [`fuzz_doc_parts_input`] の形の部品の組として読み（ダイジェストは本文から求める。根は最後の部品）、つなぐ。
-///   つなげたら上限に収まり、それが文書として読めて正規の形のままなら、分け直すと同じ根になること（同じ文書は同じ根）。
+/// - ほかは [`fuzz_doc_parts_input`] の形の部品の組として読み（ダイジェストは本文から求める。ルートは最後の部品）、つなぐ。
+///   つなげたら上限に収まり、それが文書として読めて正規の形のままなら、分け直すと同じルートになること（同じ文書は同じルート）。
 ///
 /// 見つけたい不具合（自前のコードの panic・`Internal`・往復しない）は `Err`、壊れた部品・文書としてのエラーと上限は `Ok`。
 pub fn fuzz_doc_parts(data: &[u8]) -> Result<(), String> {
@@ -1673,12 +1675,12 @@ pub fn fuzz_doc_parts(data: &[u8]) -> Result<(), String> {
             return Ok(());
         };
         if g.to_canonical_json()? != bytes {
-            // 移行・既定値で形が変わる文書（古いスキーマ・省いた項目）は、同じ根の約束の外
+            // 移行・既定値で形が変わる文書（古いスキーマ・省いた項目）は、同じルートの規約の外
             return Ok(());
         }
         match round(&g) {
             Ok(again) if again != root => Err(EngineError::Internal(
-                "doc_parts：つないだ文書を分け直すと別の根になる".into(),
+                "doc_parts：つないだ文書を分け直すと別のルートになる".into(),
             )),
             Ok(_) | Err(EngineError::Limit(_)) => Ok(()),
             Err(e) => Err(e),
@@ -1751,11 +1753,11 @@ pub(crate) fn fuzz_doc_inputs(
     Ok(out)
 }
 
-/// ファズの対象：文書の JSON を読み、形を確かめ、エンジン（上限を絞ったもの）で読み込んで、小さな入力（画像・パレットの画像・
+/// ファズの対象：文書の JSON を読み、形を確認し、エンジン（上限を絞ったもの）で読み込んで、小さな入力（画像・パレットの画像・
 /// フレームの列・音声）で計画を作って描く。見つけたいのは自前のコードの panic と `Internal`（推論と実際の食い違い、
-/// 差分の適用と全体の食い違い、キャッシュの道とキャッシュなしの食い違い・キャッシュの当たりと描き直しの食い違い、
-/// 範囲の描画と全体の食い違い・変わった範囲の推論の外の変化、プレビューの段の計画が作れない・等倍で描けるのに段で描けない・
-/// 段の値が道によって違うことを含む）。
+/// 差分の適用と全体の食い違い、キャッシュの経路とキャッシュなしの食い違い・キャッシュのヒットと描き直しの食い違い、
+/// 範囲の描画と全体の食い違い・変わった範囲の推論の外の変化、プレビューのレベルの計画が作れない・等倍で描けるのに段で描けない・
+/// 段の値が経路によって違うことを含む）。
 pub fn fuzz_document(data: &[u8]) -> Result<(), String> {
     use crate::geom::{IPoint, IRect};
     use crate::testgen::MetaGen;
@@ -1791,7 +1793,7 @@ pub fn fuzz_document(data: &[u8]) -> Result<(), String> {
                 freq: 440,
                 loop_range: None,
             },
-            // メタデータの写し方（格子・ピボット・スライス・ループ点・マーカー）にも届くように
+            // メタデータの写像方法（格子・ピボット・スライス・ループ点・マーカー）にも届くように
             InputGen::WithMeta {
                 base: Box::new(InputGen::Sheet {
                     cols: 3,
@@ -1843,7 +1845,7 @@ pub fn fuzz_document(data: &[u8]) -> Result<(), String> {
             let Ok(plan) = engine.compile(&g, &shapes) else {
                 continue;
             };
-            // 手間の大きな計画は描かない（1 回を速くする）
+            // 計算コストの大きな計画は描かない（1 回を速くする）
             if plan.cost() > 1 << 22 {
                 continue;
             }
@@ -1867,14 +1869,14 @@ pub fn fuzz_document(data: &[u8]) -> Result<(), String> {
             if let Err(EngineError::Internal(m)) = plain {
                 return Err(EngineError::Internal(m));
             }
-            // 段 10・M20 段 8：範囲の描画と全体の描画の照合、変わった範囲の推論の保守性（種は文書のバイト列から）
+            // 段 10・M20 段 8：範囲の描画と全体の描画の照合、変わった範囲の推論の保守性（シードは文書のバイト列から）
             region::check_region_and_delta_multi(
                 &engine,
                 &g,
                 &raw_inputs,
                 crate::determinism::fnv1a64(data),
             )?;
-            // 段 10・M20 段 8：プレビューの段の計画（作れるか段 0 に落ちる。等倍で描けるなら段でも描け、キャッシュの道と範囲の描画で同じ）
+            // 段 10・M20 段 8：プレビューのレベルの計画（作れるかレベル 0 に落ちる。等倍で描けるなら段でも描け、キャッシュの経路と範囲の描画で同じ）
             preview::check_levels(
                 &engine,
                 &plan,
@@ -1898,9 +1900,9 @@ pub fn fuzz_document(data: &[u8]) -> Result<(), String> {
 }
 
 /// ファズの対象：レシピのファイル（`.kurarecipe`。M14 段 1）を上限を絞ったエンジンで読み、読めたなら書いて読み直すと同じ
-/// レシピ・同じ印・同じバイト列になることを照らす。そのうえで決まった頭の文書（空・編集済みの画像・編集済みの音声）・入力の形
-/// （画像・フレームの列・長さの決まった音声・長さの決まらない音声）・素材の設定 2 通り（全部ある・全部ない）で当て
-/// （`Engine::instantiate`）、当てた文書が保存の形にでき、読み直すと同じ文書で、compile を通せる（通らなくても落ちない）こと。
+/// レシピ・同じフラグ・同じバイト列になることを照合する。そのうえで決まった先頭の文書（空・編集済みの画像・編集済みの音声）・入力の形
+/// （画像・フレームの列・長さの決まった音声・長さの決まらない音声）・素材の設定 2 通り（全部ある・全部ない）で適用し
+/// （`Engine::instantiate`）、適用した文書が保存の形にでき、読み直すと同じ文書で、compile を通せる（通らなくても落ちない）こと。
 /// 見つけたいのは自前のコードの panic と `Internal`（往復の食い違いも `Internal` として返す）。
 pub fn fuzz_recipe(data: &[u8]) -> Result<(), String> {
     use crate::ops::audio::set_loop::FrameRange;
@@ -1982,14 +1984,14 @@ pub fn fuzz_recipe(data: &[u8]) -> Result<(), String> {
                     match engine.instantiate(base, &loaded.recipe, &inputs, facts) {
                         Ok(inst) => {
                             let raw = inst.graph.to_canonical_json().map_err(|e| {
-                                internal(format!("当てた文書が保存の形にできません: {e}"))
+                                internal(format!("適用した文書が保存の形にできません: {e}"))
                             })?;
                             let g = engine
                                 .load(&raw)
-                                .map_err(|e| internal(format!("当てた文書が読めません: {e}")))?;
+                                .map_err(|e| internal(format!("適用した文書が読めません: {e}")))?;
                             // 正規の形で比べる（メモリ上の -2.0 と読み直した -2 は同じ文書）
                             if g.to_canonical_json()? != raw {
-                                return Err(internal("当てた文書を読み直すと違います".into()));
+                                return Err(internal("適用した文書を読み直すと違います".into()));
                             }
                             crate::recipe::bound_json(&inst.bound)?;
                             let _ = engine.compile(&g, &inputs);
@@ -2011,9 +2013,9 @@ pub fn fuzz_recipe(data: &[u8]) -> Result<(), String> {
     }
 }
 
-/// 試験だけ：ほかのデコーダを、別の識別子（と退役の印）で包んだもの（M16 段 10）。読み方・段・再現の約束・見積もりはすべて
+/// 試験だけ：ほかのデコーダを、別の識別子（と退役のフラグ）で包んだもの（M16 段 10）。読み方・段・再現の規約・見積もりはすべて
 /// 中のデコーダのまま。kura-core の移し替えのジョブ（`edit::retire`）の試験が、段 10 で外した symphonia の Vorbis の代わりに、
-/// 「後の版で外す旧版の読み手」として使う（`CodecSet::add_legacy_decoder` で足せば `retiring_ids` に出る）。
+/// 「後のバージョンで外す旧バージョンのリーダー」として使う（`CodecSet::add_legacy_decoder` で足せば `retiring_ids` に出る）。
 pub struct RenamedDecoder {
     inner: std::sync::Arc<dyn crate::codec::Decoder>,
     id: &'static str,
@@ -2176,7 +2178,7 @@ impl crate::codec::Decoder for RenamedDecoder {
 mod tests {
     use super::*;
 
-    /// 文書のファズは、描画のノードを途中で切って差分の適用を照らす（例の文書は通る）。
+    /// 文書のファズは、描画のノードを途中で切って差分の適用を照合する（例の文書は通る）。
     #[test]
     fn document_fuzz_checks_appended_paint() {
         let engine = Engine::new().unwrap();
@@ -2212,8 +2214,8 @@ mod tests {
         assert!(checked > 0);
     }
 
-    /// 書き出しのファズ：種の見出しは読み方と合い、書ける形・書けない形（レート・チャンネルの範囲の外）・空の入力・
-    /// 標本のない入力・NaN と ∞ を含む入力のどれも見つけたものにならない。知らない形式は `Err`。
+    /// 書き出しのファズ：シードの見出しは読み方と合い、書ける形・書けない形（レート・チャンネルの範囲の外）・空の入力・
+    /// サンプルのない入力・NaN と ∞ を含む入力のどれも見つけたものにならない。未知の形式は `Err`。
     #[test]
     fn encode_fuzz_accepts_valid_and_out_of_range_shapes() {
         let input = fuzz_encode_input(-1, 3, 9, 40_000, &[0.5]);
@@ -2243,7 +2245,7 @@ mod tests {
             (10, 14, 8, 600, &odd[..]),
             (0, 0, 1, 0, &[][..]),
             (3, 12, 3, 100, &[][..]),
-            // 9 ch・7,999 Hz・192,001 Hz は書けない（断ればよい）
+            // 9 ch・7,999 Hz・192,001 Hz は書けない（拒否すればよい）
             (5, 7, 9, 100, &odd[..]),
             (5, 18, 1, 100, &odd[..]),
             (5, 19, 2, 100, &odd[..]),
@@ -2263,7 +2265,7 @@ mod tests {
 
     /// 書き出しのファズのメタデータ：見出しの読み方（ループ点の 4 つの形・タグの数と番号）と、範囲の中・外のループ点、
     /// 長さ 0・逆向き・u64 の端のループ点、重複する名前・長い値・`=` を含む値のタグのどれも見つけたものにならない
-    /// （書いたコメントのループ点・重複・ENCODER、読み直したループ点、書き直したときのコメントを `fuzz_encode` が照らす）。
+    /// （書いたコメントのループ点・重複・ENCODER、読み直したループ点、書き直したときのコメントを `fuzz_encode` が照合する）。
     #[test]
     fn encode_fuzz_checks_metadata() {
         use crate::value::LoopRange;

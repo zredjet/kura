@@ -1,5 +1,5 @@
-//! 読み口の試験。照合の相手は前の読み手（`png_old`：png クレート 0.18.1）：前の読み手が読めた PNG は、形と値（画素・メタデータ）が
-//! 同じでなければならない（識別子 `png-rs-dec/1`・`/2` を変えないため。利用者の決定）。前の読み手が断ったものを読むのは、記録した
+//! リーダーの試験。照合の相手は前のリーダー（`png_old`：png クレート 0.18.1）：前のリーダーが読めた PNG は、形と値（画素・メタデータ）が
+//! 同じでなければならない（識別子 `png-rs-dec/1`・`/2` を変えないため。利用者の決定）。前のリーダーが拒否したものを読むのは、記録した
 //! 甘さ（png クレートの癖）のときだけ許す。
 
 use std::io::Cursor;
@@ -15,7 +15,7 @@ use crate::limits::Limits;
 use crate::monitor::NoMonitor;
 use crate::testfiles::{ApngFrame, FileGen};
 
-/// 1 つの読み手の結果（形・値のダイジェスト）。誤りは文字列。
+/// 1 つのリーダーの結果（形・値のダイジェスト）。エラーは文字列。
 type Out = (Result<String, String>, Result<String, String>);
 
 fn run(d: &dyn Decoder, data: &[u8], limits: &Limits) -> Out {
@@ -32,16 +32,16 @@ fn run(d: &dyn Decoder, data: &[u8], limits: &Limits) -> Out {
     (shape, value)
 }
 
-/// 照らした数。
+/// 照合した数。
 #[derive(Debug, Default)]
 struct Tally {
     same_ok: usize,
     both_err: usize,
-    /// 前の読み手が断り、新しい読み手が読んだ（甘くした所）。
+    /// 前のリーダーが拒否し、新しいリーダーが読んだ（甘くした箇所）。
     lenient: usize,
 }
 
-/// 前の読み手と新しい読み手を照らす（v2 と v1 の両方）。前に読めたものは同じ形・値でなければ失敗。
+/// 前のリーダーと新しいリーダーを照合する（v2 と v1 の両方）。前に読めたものは同じ形・値でなければ失敗。
 fn compare(data: &[u8], limits: &Limits, what: &str, t: &mut Tally) {
     for (new, old) in [
         (&PngCodec as &dyn Decoder, &OldPng as &dyn Decoder),
@@ -57,7 +57,7 @@ fn compare(data: &[u8], limits: &Limits, what: &str, t: &mut Tally) {
                 }
                 (Err(e), Ok(_)) => {
                     panic!(
-                        "{what}（{}・{part}）：前は読めたが新しい読み手が断った：{e}",
+                        "{what}（{}・{part}）：前は読めたが新しいリーダーが拒否した：{e}",
                         new.id()
                     )
                 }
@@ -189,7 +189,7 @@ fn random_apng(rng: &mut ChaCha8Rng) -> FileGen {
     }
 }
 
-/// PNG をチャンクの並びに分ける（署名のあと。型・中身・CRC）。
+/// PNG をチャンクの並びに分ける（署名のあと。型・内容・CRC）。
 fn chunks_of(data: &[u8]) -> Vec<([u8; 4], Vec<u8>, u32)> {
     let mut out = Vec::new();
     let mut at = 8;
@@ -223,7 +223,7 @@ fn crc_of(kind: &[u8; 4], body: &[u8]) -> u32 {
     zlib::crc32_update(zlib::crc32(kind), body)
 }
 
-/// チャンクの層で壊す（CRC は直すか、わざと誤らせる）。
+/// チャンクの層で壊す（CRC は修正するか、わざと誤らせる）。
 fn mutate(rng: &mut ChaCha8Rng, data: &[u8]) -> Vec<u8> {
     let r = |rng: &mut ChaCha8Rng, n: u32| rng.next_u32() % n.max(1);
     let mut c = chunks_of(data);
@@ -245,7 +245,7 @@ fn mutate(rng: &mut ChaCha8Rng, data: &[u8]) -> Vec<u8> {
                     c.insert(i + 1, (*b"IDAT", b, cb));
                 }
             }
-            // 知らない補助チャンクを差し込む
+            // 未知の補助チャンクを差し込む
             1 => {
                 let at = r(rng, n - 1) as usize + 1;
                 let body: Vec<u8> = (0..r(rng, 40)).map(|_| r(rng, 256) as u8).collect();
@@ -284,7 +284,7 @@ fn mutate(rng: &mut ChaCha8Rng, data: &[u8]) -> Vec<u8> {
                 let cut = r(rng, out.len() as u32) as usize;
                 return out[..cut].to_vec();
             }
-            // チャンクの中身の 1 バイトを差し替え（CRC を直す・直さない）
+            // チャンクの内容の 1 バイトを差し替え（CRC を修正する・修正しない）
             7 => {
                 let i = r(rng, n) as usize;
                 if !c[i].1.is_empty() {
@@ -311,7 +311,7 @@ fn mutate(rng: &mut ChaCha8Rng, data: &[u8]) -> Vec<u8> {
                     c.swap(i, i + 1);
                 }
             }
-            // 補助チャンクの長さを変える（中身を足す・削る）
+            // 補助チャンクの長さを変える（内容を足す・削る）
             10 => {
                 let anc: Vec<usize> = (0..c.len()).filter(|&i| c[i].0[0] & 0x20 != 0).collect();
                 if !anc.is_empty() {
@@ -324,7 +324,7 @@ fn mutate(rng: &mut ChaCha8Rng, data: &[u8]) -> Vec<u8> {
                     c[i].2 = crc_of(&c[i].0, &c[i].1);
                 }
             }
-            // IDAT の zlib の Adler-32 を壊す（CRC は直す）
+            // IDAT の zlib の Adler-32 を壊す（CRC は修正する）
             _ => {
                 if let Some(i) = c.iter().rposition(|x| &x.0 == b"IDAT") {
                     if let Some(last) = c[i].1.last_mut() {
@@ -338,7 +338,7 @@ fn mutate(rng: &mut ChaCha8Rng, data: &[u8]) -> Vec<u8> {
     assemble(&c)
 }
 
-/// 正しい PNG・APNG を前の読み手と照らす（既定の上限と、ICC・テキストに効く小さな上限）。
+/// 正しい PNG・APNG を前のリーダーと照合する（既定の上限と、ICC・テキストに効く小さな上限）。
 #[test]
 fn valid_pngs_match_the_png_crate() {
     let mut rng = crate::determinism::rng(601);
@@ -362,7 +362,7 @@ fn valid_pngs_match_the_png_crate() {
     assert!(t.same_ok > n * 2, "{t:?}");
 }
 
-/// 壊した PNG・APNG を前の読み手と照らす：前に読めたものは同じ値。
+/// 壊した PNG・APNG を前のリーダーと照合する：前に読めたものは同じ値。
 #[test]
 fn damaged_pngs_match_the_png_crate() {
     let mut rng = crate::determinism::rng(602);
@@ -382,7 +382,7 @@ fn damaged_pngs_match_the_png_crate() {
 }
 
 /// 展開の形：静止画の最後の IDAT の CRC・Adler-32・後ろのごみ・IEND のなさは見ない（png クレートと同じ）。2 つの IDAT の 1 つ目の
-/// CRC の誤りは、2 つ目を使えば壊れたファイル。
+/// CRC のエラーは、2 つ目を使えば壊れたファイル。
 #[test]
 fn crc_of_the_last_idat_is_only_checked_when_used() {
     let g = FileGen::Png {
@@ -412,7 +412,7 @@ fn crc_of_the_last_idat_is_only_checked_when_used() {
             .unwrap(),
         base
     );
-    // 2 つに分けて 1 つ目の CRC を誤らせる：2 つ目を使うので断る
+    // 2 つに分けて 1 つ目の CRC を誤らせる：2 つ目を使うので拒否する
     let body = c[i].1.clone();
     let half = body.len() / 2;
     let (a, b) = (body[..half].to_vec(), body[half..].to_vec());
@@ -424,8 +424,8 @@ fn crc_of_the_last_idat_is_only_checked_when_used() {
     assert!(run(&OldPng, &assemble(&c), &Limits::default()).1.is_err());
 }
 
-/// IDAT をどこで 2 つに分け、1 つ目の CRC を誤らせても、前の読み手と同じ（2 つ目のデータを展開に使うときだけ断る）。インターレースと
-/// 非インターレース、Paeth の多い絵とそうでない絵で、分け目をすべて試す。
+/// IDAT をどこで 2 つに分け、1 つ目の CRC を誤らせても、前のリーダーと同じ（2 つ目のデータを展開に使うときだけ拒否する）。インターレースと
+/// 非インターレース、Paeth の多い画像とそうでない画像で、分け目をすべて試す。
 #[test]
 fn idat_crc_boundaries_match_the_png_crate() {
     let mut t = Tally::default();
@@ -466,8 +466,8 @@ fn idat_crc_boundaries_match_the_png_crate() {
     assert!(t.same_ok > 0 && t.both_err > 0, "{t:?}");
 }
 
-/// 最後のフレームの後ろにある壊れた fdAT（番号の誤り・短すぎる）は、要る行が揃えば読まない（前の読み手と同じく読める）。途中の
-/// フレームのあとなら、次のフレームへ進むときに断る（前の読み手と同じ）。
+/// 最後のフレームの後ろにある壊れた fdAT（番号のエラー・短すぎる）は、要る行が揃えば読まない（前のリーダーと同じく読める）。途中の
+/// フレームのあとなら、次のフレームへ進むときに拒否する（前のリーダーと同じ）。
 #[test]
 fn broken_fdat_after_the_needed_data_matches_the_png_crate() {
     let mut t = Tally::default();
@@ -517,15 +517,15 @@ fn broken_fdat_after_the_needed_data_matches_the_png_crate() {
             );
         }
     }
-    // 最後のフレームのあとの 2 つは読め、途中のあとの 2 つは断る（v2 の値。v1 は既定の画像だけなのでどれも読める）
+    // 最後のフレームのあとの 2 つは読め、途中のあとの 2 つは拒否する（v2 の値。v1 は既定の画像だけなのでどれも読める）
     assert!(t.same_ok >= 4 && t.both_err >= 2, "{t:?}");
 }
 
-/// コーパス（手で回す。`KURA_PNG_CORPUS=<フォルダ> cargo test --release -p kura-engine --lib png_corpus -- --ignored --nocapture`）：
-/// フォルダの下の .png・.apng をすべて、前の読み手と照らす（前に読めたものは同じ形・値）。読みの時間の合計も比べる。
+/// コーパス（手動で実行する。`KURA_PNG_CORPUS=<フォルダ> cargo test --release -p kura-engine --lib png_corpus -- --ignored --nocapture`）：
+/// フォルダの下の .png・.apng をすべて、前のリーダーと照合する（前に読めたものは同じ形・値）。読みの時間の合計も比べる。
 #[test]
 #[ignore]
-// 手で回す確かめ：フォルダの場所（環境変数）と時間を読む。値には効かない
+// 手動で実行する確認：フォルダの場所（環境変数）と時間を読む。値には効かない
 #[allow(clippy::disallowed_methods)]
 fn png_corpus_matches_the_png_crate() {
     let Ok(root) = std::env::var("KURA_PNG_CORPUS") else {
@@ -583,11 +583,11 @@ fn png_corpus_matches_the_png_crate() {
     );
 }
 
-/// 速さ（手で回す。`KURA_PNG_CORPUS=<フォルダ> cargo test --release -p kura-engine --lib png_speed -- --ignored --nocapture`）：
-/// コーパスの大きい順に 400 本をメモリに読み、新しい読み手と前の読み手で `KURA_PNG_ROUNDS`（既定 3）回ずつ読む。
+/// 速さ（手動で実行する。`KURA_PNG_CORPUS=<フォルダ> cargo test --release -p kura-engine --lib png_speed -- --ignored --nocapture`）：
+/// コーパスの大きい順に 400 本をメモリに読み、新しいリーダーと前のリーダーで `KURA_PNG_ROUNDS`（既定 3）回ずつ読む。
 #[test]
 #[ignore]
-// 手で回す確かめ：フォルダの場所（環境変数）と時間を読む。値には効かない
+// 手動で実行する確認：フォルダの場所（環境変数）と時間を読む。値には効かない
 #[allow(clippy::disallowed_methods)]
 fn png_speed_against_the_png_crate() {
     let Ok(root) = std::env::var("KURA_PNG_CORPUS") else {
@@ -640,10 +640,10 @@ fn png_speed_against_the_png_crate() {
     }
 }
 
-/// 速さ（手で回す）：一括の計測（NFR-14）と同じドット絵の PNG 1,000 件を、新しい読み手と前の読み手で読む。
+/// 速さ（手動で実行する）：一括の計測（NFR-14）と同じドット絵の PNG 1,000 件を、新しいリーダーと前のリーダーで読む。
 #[test]
 #[ignore]
-// 手で回す確かめ：フォルダの場所（環境変数）と時間を読む。値には効かない
+// 手動で実行する確認：フォルダの場所（環境変数）と時間を読む。値には効かない
 #[allow(clippy::disallowed_methods)]
 fn png_speed_on_sprites() {
     let set = crate::codec::CodecSet::pinned();

@@ -77,7 +77,7 @@ function QueuePanel() {
   const playlist = queue?.playlist ?? null;
   const count = queue?.itemIds.length ?? 0;
 
-  // このセッションで表示時間を変えていれば、画像の分を置き換えて数える
+  // このセッションで表示時間を変えていれば、画像の部分を置き換えて数える
   let total = queue?.totalMs ?? 0;
   if (queue && snapshot.imageOverridden) {
     for (const ms of queue.imageDurationMs) {
@@ -157,7 +157,7 @@ function QueuePanel() {
   );
 }
 
-/** キュー（仮想スクロール）。再生済みの行は薄く、今の行に印。ユニット単位ならユニットごとに折りたたむ。 */
+/** キュー（仮想スクロール）。再生済みの行は薄く、今の行にマーク。ユニット単位ならユニットごとに折りたたむ。 */
 function QueueList() {
   const queue = usePlayerStore((s) => s.queue);
   const index = usePlayerStore((s) => s.snapshot.index);
@@ -181,7 +181,7 @@ function QueueList() {
     estimateSize: (i) => (rows[i]?.kind === 'group' ? GROUP_ROW : ROW),
     overscan: 6,
   });
-  // 行数が同じでも見出しと曲の並びが変わる（並べ直す・畳む）ので、高さを測り直す
+  // 行数が同じでも見出しと曲の並びが変わる（並べ直す・畳む）ので、高さを再計測する
   useEffect(() => {
     virtualizer.measure();
   }, [rows, virtualizer]);

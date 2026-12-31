@@ -47,9 +47,9 @@ const EQ_FIELDS: ParamFieldOverrides = {
 };
 
 /*
- * 音声エディタの殻に置く部品（design.md §3.1 の「音声エディタ」の案文。M13 の段 6）：名前の下の一行、左下のカーソル・
- * 選択の時刻と標本の位置（波形の段を作り直している間の一言はその上）、右下の表示の幅、右パネルの「操作」（ラウドネス・
- * 出力の形式・失うもの）。波形の面は `WaveStage`、下のカプセル（再生の操作・道具の切り替え・道具の欄）は `AudioCapsule`。
+ * 音声エディタのシェルに置く部品（design.md §3.1 の「音声エディタ」の案文。M13 の段 6）：名前の下の一行、左下のカーソル・
+ * 選択の時刻とサンプルの位置（波形のレベルを作り直している間の一言はその上）、右下の表示の幅、右パネルの「操作」（ラウドネス・
+ * 出力の形式・失うもの）。波形の面は `WaveStage`、下のカプセル（再生の操作・ツールの切り替え・ツールの欄）は `AudioCapsule`。
  */
 
 const t = ja.editor.audio;
@@ -58,7 +58,7 @@ const t = ja.editor.audio;
 const FACES: readonly AudioFace[] = AUDIO_FACES;
 
 /**
- * 上部の中央：表示の切り替え「波形｜スペクトル｜スペクトログラム」（⌘1・⌘2・⌘3。ADR-232 の ADR-177 の改訂）。道具の切り替えは、
+ * 上部の中央：表示の切り替え「波形｜スペクトル｜スペクトログラム」（⌘1・⌘2・⌘3。ADR-232 の ADR-177 の改訂）。ツールの切り替えは、
  * 欄と並べて下のカプセルの上の段に置く（`AudioToolSwitch`）。
  */
 export function AudioTopTools() {
@@ -97,7 +97,7 @@ function lossyFormat(format: string | null): boolean {
   return capsOf(format)?.lossless === false;
 }
 
-/** 「48 kHz · 24 ビット · ステレオ · 3:12.500 · WAV」（レート・チャンネル・長さは今の出力、ビットは元。「未保存」は名前の横の印）。 */
+/** 「48 kHz · 24 ビット · ステレオ · 3:12.500 · WAV」（レート・チャンネル・長さは今の出力、ビットは元。「未保存」は名前の横のマーク）。 */
 export function AudioMeta() {
   const view = useAudioStore((s) => s.view);
   const source = useAudioStore((s) => s.source);
@@ -135,7 +135,7 @@ function SpectrumRange() {
   );
 }
 
-/** 左下のカーソル・選択の時刻と標本の位置、右下の表示の幅と − ＋。 */
+/** 左下のカーソル・選択の時刻とサンプルの位置、右下の表示の幅と − ＋。 */
 export function AudioStatus() {
   const open = useEditorStore((s) => s.phase === 'open');
   const rate = useAudioStore((s) => s.view?.rate ?? 0);
@@ -160,14 +160,14 @@ export function AudioStatus() {
       : t.cursorAt(timeText(cursor, rate), formatCount(cursor));
   return (
     <>
-      {/* 左下：カーソル・選択の時刻。波形の段を作り直している間の一言はその上の行（カプセルと重ならない幅に収める） */}
+      {/* 左下：カーソル・選択の時刻。波形のレベルを作り直している間の一言はその上の行（カプセルと重ならない幅に収める） */}
       <div className={styles.corner}>
         {solving !== null ? (
           <span className={`${styles.cornerPill} ${styles.cornerStatus}`} aria-live="polite">
             {t.solving(`${Math.floor(solving * 100)}%`)}
           </span>
         ) : spectro?.building ? (
-          // スペクトログラムの見えている所を作っている間（M17 段 8。前の絵を出し続ける）
+          // スペクトログラムの見えている部分を作っている間（M17 段 8。前の画像を出し続ける）
           <span className={`${styles.cornerPill} ${styles.cornerStatus}`} aria-live="off">
             {t.spectrogram.building(`${spectro.percent}%`)}
           </span>
@@ -275,7 +275,7 @@ export function FormatLosses({ format }: { format: EditWritableFormatDto }) {
   return <LossItems losses={useLosses(format)} format={format.format} />;
 }
 
-/** 右パネルの「操作」（標本の引数は時間の欄。ラウドネス・出力の形式・失うもの）。 */
+/** 右パネルの「操作」（サンプルの引数は時間の欄。ラウドネス・出力の形式・失うもの）。 */
 export function AudioOps() {
   const nodes = useAudioStore((s) => s.view?.nodes);
   const time = useMemo<ParamTime>(

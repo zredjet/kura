@@ -1,17 +1,17 @@
 /**
- * 描いている最中の仮の筆・柔らかい筆・グラデーション（docs/editing.md §10・§23.2・§23.3）。
+ * 描いている最中の仮のストローク・柔らかいブラシ・グラデーション（docs/editing.md §10・§23.2・§23.3）。
  *
- * - `StrokeBuilder`：ドット絵ペン・ドット消しゴムの仮の筆。`src/lib/paint.ts` の `path`・`footprint` で道を求め直し、
- *   増えた画素だけを `plot` に渡す。置いた画素の和はエンジンの `strokePixels` と同じ（stroke.test.ts が照らす）。
- * - `SoftStrokeBuilder`：M23 柔らかい筆・柔らかい消しゴムの仮の筆。`1/256 px` 固定小数点座標を `PulledStringStabilizer`
+ * - `StrokeBuilder`：ドット絵ペン・ドット消しゴムの仮のストローク。`src/lib/paint.ts` の `path`・`footprint` で経路を求め直し、
+ *   増えた画素だけを `plot` に渡す。置いた画素の和はエンジンの `strokePixels` と同じ（stroke.test.ts が照合する）。
+ * - `SoftStrokeBuilder`：M23 柔らかいブラシ・柔らかい消しゴムの仮のストローク。`1/256 px` 固定小数点座標を `PulledStringStabilizer`
  *   で安定化し、`softStrokeDabs`（`carryRem`・`skipFirst` 引き継ぎ）・`softBrushRadii`・`dabCoverage` と疎な `256×256`
  *   `Uint16Array` 累積マスクで 60fps 仮描画する（単クリックでも始点 1 ダブ保証、エンジン `apply_soft_stroke` と 1 ビット同一規則）。
  * - `GradientOverlay`：M23 グラデーションのドラッグ中 60fps ライブ仮描画。`applyGradientRgba8`（凍結 64×64 ブルーノイズ共有）
  *   と整数 15 合成モードで描画し、確定後は `OverlayTracker` により Rust タイル到着まで 0 ms フリッカーなしで引き継ぐ。
- * - `StrokeOverlay`：仮の画素を 256 の区画ごとの RGBA の帯（色）と覆い（アルファ）に持つ。描き方は重ねる（色を
- *   source-over または整数 15 合成モード）・置き換え（覆いで destination-out してから色）・消しゴム（覆いで destination-out）・
+ * - `StrokeOverlay`：仮の画素を 256 の区画ごとの RGBA のバー（色）とオーバーレイ（アルファ）に持つ。描き方は重ねる（色を
+ *   source-over または整数 15 合成モード）・置き換え（オーバーレイで destination-out してから色）・消しゴム（オーバーレイで destination-out）・
  *   `eraseGuide`（レイヤー文書での非破壊仮軌跡：背景をくり抜かずに表示）。
- * - `OverlayTracker`：仮の筆・グラデーションの寿命管理。
+ * - `OverlayTracker`：仮のストローク・グラデーションの寿命管理。
  */
 
 import {
@@ -32,7 +32,7 @@ import {
 } from '../../../lib/paint';
 import type { Rect } from './viewMath';
 
-/** 描画の色（RGBA8 のストレート。パレットの画像はスポイトで拾った番号）。 */
+/** 描画の色（RGBA8 のストレート。パレットの画像はスポイトで取得した番号）。 */
 export interface PaintColor {
   rgba: [number, number, number, number];
   index: number | null;
@@ -41,7 +41,7 @@ export interface PaintColor {
 export type StrokeTool = 'pen' | 'eraser';
 export type Blend = 'over' | 'replace';
 
-/** 1 本の筆（ドット絵ペン／ドット消しゴム）の条件。 */
+/** 1 本のブラシ（ドット絵ペン／ドット消しゴム）の条件。 */
 export interface StrokeSpec {
   tool: StrokeTool;
   /** ペンの色（消しゴムは null）。 */
@@ -59,10 +59,10 @@ export interface StrokeSpec {
   layered?: boolean;
 }
 
-/** 1 本の柔らかい筆／柔らかい消しゴムの条件（M23 段 5）。 */
+/** 1 本の柔らかいブラシ／柔らかい消しゴムの条件（M23 段 5）。 */
 export interface SoftStrokeSpec {
   tool: 'brush' | 'eraser';
-  /** 筆の色（消しゴムは null）。 */
+  /** ブラシの色（消しゴムは null）。 */
   color: PaintColor | null;
   /** 合成モード（消しゴム時は `'normal'`）。 */
   blend: SoftBlendMode;
@@ -102,7 +102,7 @@ export interface GradientSpec {
   bounds: Rect;
 }
 
-/** 点を足しながら道と画素を求める（ドット絵ペン／ドット消しゴム）。 */
+/** 点を足しながら経路と画素を求める（ドット絵ペン／ドット消しゴム）。 */
 export class StrokeBuilder {
   readonly points: Point[] = [];
   private placed = 0;
@@ -116,7 +116,7 @@ export class StrokeBuilder {
     this.stamp = footprint(spec.brush);
   }
 
-  /** 点を足す（前と同じ点なら何もしない）。新しく置いた道の点の数を返す。 */
+  /** 点を足す（前と同じ点なら何もしない）。新しく置いた経路の点の数を返す。 */
   add(p: Point): number {
     const last = this.points[this.points.length - 1];
     if (last && last[0] === p[0] && last[1] === p[1]) return 0;
@@ -129,7 +129,7 @@ export class StrokeBuilder {
     return this.place(true);
   }
 
-  /** 求め直した道（テスト用）。 */
+  /** 求め直した軌跡（テスト用）。 */
   get pathPoints(): readonly Point[] {
     return this.trail;
   }
@@ -152,7 +152,7 @@ export class StrokeBuilder {
 }
 
 /**
- * 柔らかい筆・柔らかい消しゴムの進行中ビルダー（M23 段 5）。
+ * 柔らかいブラシ・柔らかい消しゴムの進行中ビルダー（M23 段 5）。
  * - `PulledStringStabilizer` で手ぶれ補正しつつ、`softStrokeDabs`（`carryRem`/`skipFirst` 引き継ぎ）で
  *   増分ダブのみを `StrokeOverlay` へスタンプする。
  * - 単クリック（移動量 `<= R_stab`）でも必ず始点 1 点 `[P_0]`・1 ダブを保証する。
@@ -238,16 +238,16 @@ export interface OverlayChunk {
   readonly cy: number;
   /** 色（RGBA のストレート。置いた画素だけ）。 */
   readonly color: Uint8ClampedArray;
-  /** 覆い（置いた画素のアルファ `0..=255`）。 */
+  /** オーバーレイ（置いた画素のアルファ `0..=255`）。 */
   readonly mask: Uint8ClampedArray;
-  /** 中身が変わるたびに増える（描く側が貼り直す）。 */
+  /** 内容が変わるたびに増える（描く側が貼り直す）。 */
   version: number;
 }
 
-/** 仮の筆の描き方（`eraseGuide` はレイヤー文書での消しゴム仮軌跡：背景をくり抜かずに表示）。 */
+/** 仮のストロークの描き方（`eraseGuide` はレイヤー文書での消しゴム仮軌跡：背景をくり抜かずに表示）。 */
 export type OverlayMode = 'over' | 'replace' | 'erase' | 'eraseGuide';
 
-/** 筆の条件から描き方を決める。 */
+/** ブラシの条件から描き方を決める。 */
 export function overlayMode(
   spec: Pick<StrokeSpec, 'tool' | 'blend' | 'indexed' | 'layered'>,
 ): OverlayMode {
@@ -256,18 +256,18 @@ export function overlayMode(
   return spec.blend === 'replace' || spec.indexed ? 'replace' : 'over';
 }
 
-/** 柔らかい筆／柔らかい消しゴムの描き方を決める。 */
+/** 柔らかいブラシ／柔らかい消しゴムの描き方を決める。 */
 export function softOverlayMode(spec: Pick<SoftStrokeSpec, 'tool' | 'layered'>): OverlayMode {
   if (spec.tool === 'eraser') return spec.layered ? 'eraseGuide' : 'erase';
   return 'over';
 }
 
-/** 仮の画素（ハード筆・柔らかい筆・柔らかい消しゴム共用）。 */
+/** 仮の画素（ハードブラシ・柔らかいブラシ・柔らかい消しゴム共用）。 */
 export class StrokeOverlay {
   readonly kind = 'stroke' as const;
   readonly chunks = new Map<string, OverlayChunk>();
   readonly mode: OverlayMode;
-  /** 柔らかい筆の合成モード（通常は `'normal'`）。 */
+  /** 柔らかいブラシの合成モード（通常は `'normal'`）。 */
   readonly softBlend: SoftBlendMode;
   private readonly rgba: readonly [number, number, number, number];
   /** 柔らかい筆用の疎な `256×256` `u16` 累積マスク（`0..=65535`）。 */
@@ -305,7 +305,7 @@ export class StrokeOverlay {
   }
 
   /**
-   * 柔らかい筆・柔らかい消しゴムのダブ群を疎 `256×256` `Uint16Array` 累積マスクへ反映し、
+   * 柔らかいブラシ・柔らかい消しゴムのダブ群を疎 `256×256` `Uint16Array` 累積マスクへ反映し、
    * エンジン `apply_soft_stroke` と 1 ビット同一の `aEff` を `color` / `mask` へ書き込む。
    * `colorAlpha === null` のときは消しゴム扱い（色アルファ乗算なし）。
    */
@@ -465,18 +465,18 @@ export class GradientOverlay {
 
 export type CanvasOverlay = StrokeOverlay | GradientOverlay;
 
-/** 送った・送る仮の筆またはグラデーション。 */
+/** 送った・送る仮のストロークまたはグラデーション。 */
 export interface PendingStroke {
   readonly overlay: CanvasOverlay;
   /** 送った要求の通し番号（まだ送っていなければ null）。 */
   seq: number | null;
-  /** 要求の中の手の位置。 */
+  /** 要求の中の編集操作の位置。 */
   index: number | null;
-  /** 解き終えるのを待つタイルの鍵と、待つ rev（表示が届く前は null）。 */
+  /** 解き終えるのを待つタイルのキーと、待つ rev（表示が届く前は null）。 */
   waiting: Map<string, number> | null;
 }
 
-/** 仮の筆・グラデーションの寿命管理。どれも描き直しが要れば true を返す。 */
+/** 仮のストローク・グラデーションの寿命管理。どれも描き直しが要れば true を返す。 */
 export class OverlayTracker {
   active: CanvasOverlay | null = null;
   readonly pending: PendingStroke[] = [];
@@ -485,14 +485,14 @@ export class OverlayTracker {
     this.active = overlay;
   }
 
-  /** 描いている筆・グラデーションをやめる（送らない）。 */
+  /** 描いているブラシ・グラデーションをやめる（送らない）。 */
   cancel(): boolean {
     const had = this.active !== null;
     this.active = null;
     return had;
   }
 
-  /** 描き終えた筆・グラデーションを、送るのを待つものにする。 */
+  /** 描き終えたブラシ・グラデーションを、送るのを待つものにする。 */
   commit(): PendingStroke | null {
     if (!this.active) return null;
     const p: PendingStroke = { overlay: this.active, seq: null, index: null, waiting: null };
@@ -506,18 +506,18 @@ export class OverlayTracker {
     return this.drop((p) => p === target);
   }
 
-  /** 送った（要求の通し番号と手の位置）。 */
+  /** 送った（要求の通し番号と編集操作の位置）。 */
   sent(p: PendingStroke, seq: number, index: number): void {
     p.seq = seq;
     p.index = index;
   }
 
-  /** 要求 `seq` の `index` 番目の手で断られた（それより後の手は当たっていない）。 */
+  /** 要求 `seq` の `index` 番目の編集操作で拒否された（それより後の編集操作は適用されていない）。 */
   rejected(seq: number, index: number): boolean {
     return this.drop((p) => p.seq === seq && (p.index ?? 0) >= index);
   }
 
-  /** 要求 `seq` が失敗した・表示が描けなかった（その要求までに送った筆を外す）。 */
+  /** 要求 `seq` が失敗した・表示が描けなかった（その要求までに送ったブラシを外す）。 */
   failed(seq: number): boolean {
     return this.drop((p) => p.seq !== null && p.seq <= seq);
   }
@@ -530,7 +530,7 @@ export class OverlayTracker {
     return this.drop((p) => p.waiting !== null && p.waiting.size === 0);
   }
 
-  /** タイル `key` の rev `rev` の絵を解き終えた（か、その rev で読めなかった）。 */
+  /** タイル `key` の rev `rev` の画像を解き終えた（か、その rev で読めなかった）。 */
   tileReady(key: string, rev: number): boolean {
     for (const p of this.pending) {
       if (p.waiting?.get(key) === rev) p.waiting.delete(key);
@@ -583,7 +583,7 @@ function colorJson(color: PaintColor, indexed: boolean): { rgba: number[] } | { 
   return indexed && color.index !== null ? { index: color.index } : { rgba: [...color.rgba] };
 }
 
-/** 筆 1 本の動作（`paint.actions` の要素。docs/editing.md §10）。 */
+/** ストローク 1 本の動作（`paint.actions` の要素。docs/editing.md §10）。 */
 export function strokeAction(spec: StrokeSpec, points: readonly Point[]) {
   const pen = spec.tool === 'pen';
   return {
@@ -598,7 +598,7 @@ export function strokeAction(spec: StrokeSpec, points: readonly Point[]) {
   };
 }
 
-/** 柔らかい筆／柔らかい消しゴム 1 本の動作（`paint.actions` v2。docs/editing.md §23.2）。 */
+/** 柔らかいブラシ／柔らかい消しゴム 1 本の動作（`paint.actions` v2。docs/editing.md §23.2）。 */
 export function softStrokeAction(spec: SoftStrokeSpec, points: readonly Point[]) {
   const isBrush = spec.tool === 'brush';
   return {

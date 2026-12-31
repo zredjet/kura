@@ -1,11 +1,11 @@
 /**
  * スペクトルの面のポインタ（M17 段 5。docs/design.md「音声エディタのスペクトルとダイナミクス」のスペクトルの面）。
  *
- * - 点のドラッグで周波数と利得（⌥ の間は 1/10 の速さ。押し離ししたらその点で錨を置き直す：ADR-230）、選んだ点の左右の印の
+ * - 点のドラッグで周波数と利得（⌥ の間は 1/10 の速さ。押し離ししたらその点で錨を置き直す：ADR-230）、選んだ点の左右のマーカーの
  *   ドラッグで Q。動いてから preview を送り、離したら commitPreview（esc でやめる）。ドラッグの間は操作中（`interacting`）。
- * - 選んだ点の上のホイールで Q（トラックパッドで点の上を通っただけでは手にしない）。
+ * - 選んだ点の上のホイールで Q（トラックパッドで点の上を通っただけでは編集操作にしない）。
  * - 空きのダブルクリックでベル（押した位置の周波数・利得、Q は既定）、点のダブルクリックでバンドを消す。
- * - 山の印からのドラッグで、その周波数にベル（Q 4。縦で利得）。イコライザがなければ、離したときに足す（P5）。
+ * - ピークのマーカーからのドラッグで、その周波数にベル（Q 4。縦で利得）。イコライザがなければ、離したときに足す（P5）。
  * - 右クリックで型・チャンネル・オン／オフ。
  * 座標は面の要素の中の CSS px。
  */
@@ -42,9 +42,9 @@ const ts = ja.editor.audio.spectrum;
 
 /** 動いたとみなす距離（CSS px）。 */
 const MOVE_PX = 3;
-/** 山の印をつかめる距離（CSS px）。 */
+/** ピークのマーカーをつかめる距離（CSS px）。 */
 const PEAK_PX = 8;
-/** 山から作るベルの Q。 */
+/** ピークから作るベルの Q。 */
 export const PEAK_Q = 4;
 /** ホイール 1 目盛り（100 px）の Q の倍率。 */
 const WHEEL_Q_STEP = 1.1;
@@ -52,7 +52,7 @@ const WHEEL_Q_STEP = 1.1;
 interface Drag {
   kind: 'point' | 'qLo' | 'qHi' | 'peak';
   band: number;
-  /** イコライザのノード（山から作る間にまだなければ null）。 */
+  /** イコライザのノード（ピークから作る間にまだなければ null）。 */
   node: number | null;
   /** 錨（⌥ を押し離ししたら置き直す）：ポインタの位置と、その時のバンド。 */
   anchor: { x: number; y: number; band: EqBand };
@@ -77,7 +77,7 @@ function dragged(d: Drag, x: number, y: number): EqBand {
   const b = a.band;
   if (!c) return b;
   if (d.kind === 'qLo' || d.kind === 'qHi') {
-    // 錨の時の印の周波数から、動いた量（オクターブ）だけ動かす（印をつかんだ所が印の上でなくても飛ばない）
+    // 錨の時のマーカーの周波数から、動いた量（オクターブ）だけ動かす（マーカーをつかんだ位置がマーカーの上でなくても飛ばない）
     const h = qHandles(b);
     const from = h ? (d.kind === 'qLo' ? h.lo : h.hi) : b.freq;
     const f = from * Math.pow(2, (x - a.x) * k * c.octPerPx());
@@ -91,7 +91,7 @@ function dragged(d: Drag, x: number, y: number): EqBand {
 }
 
 export const SPECTRUM_POINTER = {
-  /** 押した（手を始めたら真）。 */
+  /** 押した（編集操作を始めたら真）。 */
   down(e: { altKey: boolean }, x: number, y: number): boolean {
     if (isAudioEditBusy()) return false;
     const c = spectrumController();
@@ -124,7 +124,7 @@ export const SPECTRUM_POINTER = {
         kind: 'peak',
         band: bands.length - 1,
         node: target?.node ?? null,
-        // 錨は押した所（山の印から少し離れて押しても、動かし始めで飛ばない）
+        // 錨は押した位置（ピークのマーカーから少し離れて押しても、動かし始めで飛ばない）
         anchor: { x, y, band },
         fine: e.altKey,
         moved: false,
@@ -137,7 +137,7 @@ export const SPECTRUM_POINTER = {
     return false;
   },
 
-  /** 面の内側（目盛りの外の帯でない所）か。空きの手（ダブルクリックでベル）はここだけ。 */
+  /** 面の内側（目盛りの外の帯域でない部分）か。空きの編集操作（ダブルクリックでベル）はここだけ。 */
   inside(x: number, y: number): boolean {
     const c = spectrumController();
     if (!c) return false;
@@ -180,7 +180,7 @@ export const SPECTRUM_POINTER = {
       return;
     }
     if (!d.moved) {
-      // 山を押しただけ：何もしない（点を押しただけなら選んだだけ）
+      // ピークを押しただけ：何もしない（点を押しただけなら選んだだけ）
       return;
     }
     setAudioDragging(false);
@@ -224,7 +224,7 @@ export const SPECTRUM_POINTER = {
     setEqBand(bands.length - 1);
   },
 
-  /** ホイール：選んだ点の上なら Q（手にしたら真）。 */
+  /** ホイール：選んだ点の上なら Q（編集操作にしたら真）。 */
   wheel(dy: number, x: number, y: number): boolean {
     if (isAudioEditBusy()) return false;
     const c = spectrumController();
@@ -266,7 +266,7 @@ export const SPECTRUM_POINTER = {
           onSelect: () => put(withType(b, type)),
         })),
       },
-      // サイドチェーンのフィルタはチャンネルを選ばない（エンジンは 1 チャンネルとして当てる。M18 段 5）
+      // サイドチェーンのフィルタはチャンネルを選ばない（エンジンは 1 チャンネルとして適用する。M18 段 5）
       ...(target.param === 'sidechain'
         ? []
         : [

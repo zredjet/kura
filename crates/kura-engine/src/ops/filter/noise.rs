@@ -35,7 +35,7 @@ const IRWIN_HALL_MEAN: i128 = 8_589_934_590;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct NoiseParams {
-    /// 量（0〜100、小数。既定 10）。プレビュー段 k では `2^k` で割る。
+    /// 量（0〜100、小数。既定 10）。プレビューレベル k では `2^k` で割る。
     pub amount: f64,
     /// モノクロ（真：R・G・B に同じ値、グレーはグレーのまま。偽：チャンネル別に別の値、グレーは RGB に広げる）。既定 真。
     pub monochrome: bool,
@@ -445,7 +445,7 @@ mod tests {
         }
     }
 
-    /// 中間灰色画像に当てたノイズの標準偏差が `0.25 · (amount / 100) · M` に一致する。
+    /// 中間灰色画像に適用したノイズの標準偏差が `0.25 · (amount / 100) · M` に一致する。
     #[test]
     fn noise_standard_deviation_matches_formula() {
         // 16 ビット中央値（32768）なら飽和せず標準偏差を精密に測れる

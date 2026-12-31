@@ -25,7 +25,7 @@ import {
 const BINS = [256, 1024, 4096, 16384, 65536];
 
 describe('フレームと x', () => {
-  it('見ている区間を幅に写し、戻すと同じ', () => {
+  it('見ている区間を幅にコピーし、戻すと同じ', () => {
     const w = { start: 1000, span: 4000 };
     expect(frameToX(1000, w, 800)).toBe(0);
     expect(frameToX(5000, w, 800)).toBe(800);
@@ -51,7 +51,7 @@ describe('ズームとパン', () => {
     const w = { start: 1000, span: 48_000 };
     expect(zoomAround(w, 0.001, 2000, total, 10)).toEqual({ start: 0, span: total });
     expect(zoomAround(w, 1e9, 2000, total, 10).span).toBe(10);
-    // 頭の手前に出ない
+    // 先頭の手前に出ない
     expect(zoomAround({ start: 0, span: 1000 }, 0.5, 0, total, 10).start).toBe(0);
     // 不正な倍率は区間をそのまま（収めるだけ）
     expect(zoomAround(w, Number.NaN, 0, total, 10)).toEqual(w);
@@ -78,7 +78,7 @@ describe('ズームとパン', () => {
 });
 
 describe('再生位置を追う', () => {
-  it('中なら動かさず、外へ出たらそこを頭に 1 画面ぶん飛ぶ（尾では収める）', () => {
+  it('中なら動かさず、外へ出たらそこを先頭に 1 画面ぶん飛ぶ（末尾では収める）', () => {
     const w = { start: 0, span: 1000 };
     expect(followPlayhead(w, 999, 10_000)).toBe(w);
     expect(followPlayhead(w, 1000, 10_000)).toEqual({ start: 1000, span: 1000 });
@@ -125,8 +125,8 @@ describe('目盛り', () => {
   });
 });
 
-describe('段を選ぶ', () => {
-  it('1 列に 1〜4 ビンの最も粗い段（M11 の pickLevel と同じ規則）', () => {
+describe('レベルを選ぶ', () => {
+  it('1 列に 1〜4 ビンの最も粗いレベル（M11 の pickLevel と同じ規則）', () => {
     // 1 列 1000 フレーム → 256 のビンなら 3.9 ビン、1024 なら 0.98（足りない）→ 256
     expect(pickBin(BINS, 1_000_000, 1000)).toBe(256);
     // 1 列 5000 フレーム → 4096
@@ -139,7 +139,7 @@ describe('段を選ぶ', () => {
     expect(pickBin(BINS, 255_000, 1000)).toBeNull();
     expect(pickBin(BINS, 256_000, 1000)).toBe(256);
     expect(pickBin([], 1e6, 100)).toBeNull();
-    // 細かい段がない（長い音声をライブラリの段で仮に出している）：持っている最も細かい段で描き、PCM は 256 未満だけ
+    // 細かいレベルがない（長い音声をライブラリのレベルで仮に出している）：持っている最も細かいレベルで描き、PCM は 256 未満だけ
     expect(pickBin([4096, 16384, 65536], 1_000_000, 1000)).toBe(4096);
     expect(pickBin([4096, 16384, 65536], 255_000, 1000)).toBeNull();
     expect(pickBin(BINS, 1e6, 0)).toBeNull();
@@ -147,7 +147,7 @@ describe('段を選ぶ', () => {
 });
 
 describe('縦の割り付け', () => {
-  it('上から目盛り 20・全体図 24・チャンネルの段を等分', () => {
+  it('上から目盛り 20・全体図 24・チャンネルのレベルを等分', () => {
     const l = laneLayout(244, 2, 20, 24);
     expect(l.ruler).toEqual({ y: 0, h: 20 });
     expect(l.overview).toEqual({ y: 20, h: 24 });
@@ -177,7 +177,7 @@ describe('当たり判定', () => {
     selection: null,
   };
 
-  it('ループの旗（目盛りの段）> フェードのハンドル > 切り詰めの端 > 選択の端', () => {
+  it('ループのマーカー（目盛りのレベル）> フェードのハンドル > 切り詰めの端 > 選択の端', () => {
     const all: HitScene = {
       ...base,
       loop: { start: 100, end: 600 },
@@ -193,7 +193,7 @@ describe('当たり判定', () => {
     expect(hitTest(300, 120, all)).toEqual({ kind: 'lanes' });
   });
 
-  it('全体図・目盛り・段・外', () => {
+  it('全体図・目盛り・レベル・外', () => {
     expect(hitTest(10, 30, base)).toEqual({ kind: 'overview' });
     expect(hitTest(10, 5, base)).toEqual({ kind: 'ruler' });
     expect(hitTest(10, 100, base)).toEqual({ kind: 'lanes' });
@@ -208,7 +208,7 @@ describe('当たり判定', () => {
 });
 
 describe('全体図', () => {
-  it('押した所が見ている区間の中央になる（端で止まる）', () => {
+  it('押した位置が見ている区間の中央になる（端で止まる）', () => {
     const w = { start: 0, span: 100 };
     expect(overviewStart(500, 1000, w, 1000)).toBe(450);
     expect(overviewStart(0, 1000, w, 1000)).toBe(0);
@@ -217,7 +217,7 @@ describe('全体図', () => {
 });
 
 describe('フェードの曲線の点', () => {
-  it('下流がない（見かけの始まり 0）：出力の頭のゲインは 0 で、三角の位置で 1', () => {
+  it('下流がない（見かけの始まり 0）：出力の先頭のゲインは 0 で、三角の位置で 1', () => {
     const pts = fadeCurvePoints(0, 4800, true, 48_000, 'linear', 4);
     expect(pts).toEqual([
       { frame: 0, gain: 0 },
@@ -228,7 +228,7 @@ describe('フェードの曲線の点', () => {
     ]);
   });
 
-  it('見かけの始まりが負（下流で頭を切った）：出力の頭で切り、頭のゲインは 0 にならない', () => {
+  it('見かけの始まりが負（下流で先頭を切った）：出力の先頭で切り、先頭のゲインは 0 にならない', () => {
     const pts = fadeCurvePoints(-1000, 2000, true, 10_000, 'linear', 3);
     expect(pts[0]?.frame).toBe(0);
     expect(pts[0]?.gain).toBeCloseTo(1 / 3, 12);
@@ -256,7 +256,7 @@ describe('フェードの曲線の点', () => {
     ]);
   });
 
-  it('見かけの始まり・終わりが null（写せない）・出力に写る所がない・長さ 0 なら描かない', () => {
+  it('見かけの始まり・終わりが null（コピーできない）・出力に写る箇所がない・長さ 0 なら描かない', () => {
     expect(fadeCurvePoints(null, 2000, true, 10_000, 'linear', 4)).toEqual([]);
     expect(fadeCurvePoints(9000, null, false, 10_000, 'linear', 4)).toEqual([]);
     expect(fadeCurvePoints(0, 0, true, 10_000, 'linear', 4)).toEqual([]);

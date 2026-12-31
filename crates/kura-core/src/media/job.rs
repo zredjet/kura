@@ -1,17 +1,17 @@
 //! サムネイルのジョブ。`thumb_state = 'pending'` のアイテムを新しい順に少しずつ取り出し、なくなったら `'stale'`（作り方が
-//! 変わったので、今の絵を出したまま作り直すもの）を取り出す。メディア情報が足りなければ読み、形式ごとの道（[`thumb_route`]）で
+//! 変わったので、今の画像を出したまま作り直すもの）を取り出す。メディア情報が足りなければ読み、形式ごとの経路（[`thumb_route`]）で
 //! サムネイル（s / l。透明があれば PNG、なければ JPEG）と音楽のジャケットを作る。
 //!
-//! - エンジンの道（png・gif・webp・aseprite・psd・svg・glb）は [`EngineThumbs`]（一括の予算と一括のプール）で描き、読めないもの・
-//!   大きすぎるものは ImageIO の道へ回す。OS の道（ImageIO・CoreText・AVFoundation・ffmpeg）はサムネイルのプール
+//! - エンジンの経路（png・gif・webp・aseprite・psd・svg・glb）は [`EngineThumbs`]（一括の予算と一括のプール）で描き、読めないもの・
+//!   大きすぎるものは ImageIO の経路へ回す。OS の経路（ImageIO・CoreText・AVFoundation・ffmpeg）はサムネイルのプール
 //!   （`kura-thumb-*`）で並べて作る。サムネイルのプールの中ではエンジンを呼ばない。
-//! - 書くときは `thumb_rev` を +1 し（URL の `?r=`）、UPDATE は `AND hash = ?`（読んだあとに中身が変わっていたら書かない）。
-//!   書いたら、ほかの形式の古いファイルを消す。stale のものを作り直せなかったときは、前の絵のまま ready に戻す。
-//! - 作る前に作っているアイテムの印を付け、結果と同じトランザクションで消す（[`inflight`]。OS のデコーダで落ちたときに、
+//! - 書くときは `thumb_rev` を +1 し（URL の `?r=`）、UPDATE は `AND hash = ?`（読んだあとに内容が変わっていたら書かない）。
+//!   書いたら、ほかの形式の古いファイルを消す。stale のものを作り直せなかったときは、前の画像のまま ready に戻す。
+//! - 作る前に作っているアイテムのフラグを付け、結果と同じトランザクションで消す（[`inflight`]。OS のデコーダで落ちたときに、
 //!   同じファイルで落ち続けないように）。前回落ちたときにまとめて作っていたものは、先に 1 件ずつ作る。
-//! - SVG の働き手を使えない（起動できない・別のビルド。M11 の 3 回目の確認 W2）ときは、そのアイテムを失敗にせず（pending・
-//!   stale のまま）、その回のほかの結果を書いてから、ジョブをその場で失敗にして止める（同じアイテムを拾い続けない。次に
-//!   ジョブが積まれたとき（ライブラリを開く・取り込むなど）にやり直す）。
+//! - SVG のワーカーを使えない（起動できない・別のビルド。M11 の 3 回目の確認 W2）ときは、そのアイテムを失敗にせず（pending・
+//!   stale のまま）、その回のほかの結果を書いてから、ジョブをその場で失敗にして止める（同じアイテムを取得し続けない。次に
+//!   ジョブが投入されたとき（ライブラリを開く・取り込むなど）にやり直す）。
 //!
 //! 進み具合はアイテムごとの thumb_state そのもの（強制終了しても、続きは pending・stale のものから）。
 
@@ -51,7 +51,7 @@ struct Pending {
     duration_ms: Option<i64>,
     /// items.codec_info があるか（フォント・3D の情報を読んだか）。
     has_codec_info: bool,
-    /// 作り方が変わったので作り直すもの（今の絵がある）。
+    /// 作り方が変わったので作り直すもの（今の画像がある）。
     stale: bool,
 }
 
@@ -87,7 +87,7 @@ enum Done {
     Failed(String),
     /// 中止・一時停止で作らなかった（何も書かない）。
     Skipped,
-    /// SVG の働き手を使えないので作らなかった（何も書かない。pending・stale のまま。ジョブを止める。理由）。
+    /// SVG のワーカーを使えないので作らなかった（何も書かない。pending・stale のまま。ジョブを止める。理由）。
     Unavailable(String),
 }
 
@@ -132,7 +132,7 @@ pub struct ThumbnailHandler {
 }
 
 impl ThumbnailHandler {
-    /// `backend` でサムネイルを作る。並列数は CPU コア数。エンジンなし（画像はすべて ImageIO の道、3D は情報だけ）。
+    /// `backend` でサムネイルを作る。並列数は CPU コア数。エンジンなし（画像はすべて ImageIO の経路、3D は情報だけ）。
     pub fn new(backend: Arc<dyn MediaBackend>) -> Self {
         let threads = std::thread::available_parallelism()
             .map(|n| n.get())
@@ -145,7 +145,7 @@ impl ThumbnailHandler {
         }
     }
 
-    /// エンジンの道に使う、ライブラリのエンジンの部品（実行の場とコーデックの組は、エンジンの道のアイテムに最初に出会ったときに
+    /// エンジンの経路に使う、ライブラリのエンジンの部品（実行コンテキストとコーデックセットは、エンジンの経路のアイテムに最初に出会ったときに
     /// 作る）。None ならエンジンを使わない。
     pub fn with_engine(mut self, engine: Option<Arc<EngineServices>>) -> Self {
         self.engine = engine;
@@ -158,7 +158,7 @@ impl ThumbnailHandler {
         self
     }
 
-    /// エンジンの道の同時の確保の上限を変える（テスト・計測用。既定は 256 MiB）。
+    /// エンジンの経路の同時の確保の上限を変える（テスト・計測用。既定は 256 MiB）。
     pub fn with_engine_cap(mut self, cap: u64) -> Self {
         self.engine_cap = cap.max(1);
         self
@@ -174,7 +174,7 @@ impl Monitor for JobMonitor<'_> {
     }
 }
 
-/// エンジンの道を、最初に使うときに作る（ライブラリを開いただけでは作らない）。
+/// エンジンの経路を、最初に使うときに作る（ライブラリを開いただけでは作らない）。
 struct EngineSlot<'a> {
     services: Option<&'a Arc<EngineServices>>,
     cap: u64,
@@ -189,7 +189,7 @@ impl EngineSlot<'_> {
                 .and_then(|services| match EngineThumbs::new(services) {
                     Ok(thumbs) => Some(thumbs.with_cap(self.cap)),
                     Err(err) => {
-                        tracing::warn!(%err, "エンジンの道を使えないので、画像は ImageIO の道で作ります");
+                        tracing::warn!(%err, "エンジンの経路を使えないので、画像は ImageIO の経路で作ります");
                         None
                     }
                 });
@@ -228,7 +228,7 @@ impl JobHandler for ThumbnailHandler {
                     });
                 }
             }
-            // 前回落ちたときにまとめて作っていたもの（疑わしいもの）を、先に 1 件ずつ作る（1 件だけの印を付けて）
+            // 前回落ちたときにまとめて作っていたもの（疑わしいもの）を、先に 1 件ずつ作る（1 件だけのフラグを付けて）
             let suspect = library
                 .db()
                 .read(|conn| Ok(inflight::suspects(conn)?.first().copied()))?;
@@ -266,7 +266,7 @@ impl JobHandler for ThumbnailHandler {
                     ctx.log(&format!("アイテム {}: {error}", outcome.id));
                 }
             }
-            // SVG の働き手を使えない：その回のほかの結果は書き、ジョブを止める（同じアイテムを拾い続けない）
+            // SVG のワーカーを使えない：その回のほかの結果は書き、ジョブを止める（同じアイテムを取得し続けない）
             let unavailable = outcomes.iter().find_map(|o| match &o.done {
                 Done::Unavailable(why) => Some((o.id, why.clone())),
                 _ => None,
@@ -311,7 +311,7 @@ impl JobHandler for ThumbnailHandler {
 }
 
 impl ThumbnailHandler {
-    /// 取り出したものを道ごとに作る（DB には触らない）：エンジンの道を先に（ジョブのスレッドで見積もり、一括のプールで描く）、
+    /// 取り出したものを経路ごとに作る（DB には触らない）：エンジンの経路を先に（ジョブのスレッドで見積もり、一括のプールで描く）、
     /// 残りと ImageIO へ回したものをサムネイルのプールで並べて。
     fn process(
         &self,
@@ -378,7 +378,7 @@ impl ThumbnailHandler {
     }
 }
 
-/// エンジンの道の 1 件。
+/// エンジンの経路の 1 件。
 fn engine_job(layout: &Layout, item: &Pending) -> EngineJob {
     let what = match item.route() {
         ThumbRoute::Model => EngineWhat::Model,
@@ -393,7 +393,7 @@ fn engine_job(layout: &Layout, item: &Pending) -> EngineJob {
     }
 }
 
-/// エンジンの道の結果を、アイテムの結果にする。ImageIO の道へ回すものは Err（理由）。
+/// エンジンの経路の結果を、アイテムの結果にする。ImageIO の経路へ回すものは Err（理由）。
 fn engine_outcome(item: &Pending, result: EngineDone) -> std::result::Result<Outcome, String> {
     let format = format_id(&item.ext.to_ascii_lowercase()).map(str::to_string);
     let model_info = |model: Option<Box<ModelInfo>>| {
@@ -429,7 +429,7 @@ fn engine_outcome(item: &Pending, result: EngineDone) -> std::result::Result<Out
     })
 }
 
-/// エンジンがないときの 3D：情報だけ読み（kura-engine の読み手。プールは使わない）、サムネイルは作らない。
+/// エンジンがないときの 3D：情報だけ読み（kura-engine の読み取り側。プールは使わない）、サムネイルは作らない。
 fn model_without_engine(layout: &Layout, item: &Pending) -> Outcome {
     let path = layout.content_path(&item.hash, &item.ext);
     let info = glb_info(&path, &ModelLimits::default())
@@ -453,7 +453,7 @@ fn summary(done: u64, failed: u64) -> String {
 const COLUMNS: &str =
     "id, hash, ext, kind, width, height, duration_ms, codec_info IS NOT NULL, thumb_state";
 
-/// 行を読む。知らない種類（DB の CHECK が外れていたなど）は画像として描かず、失敗の結果にして返す（同じ行を拾い直さない）。
+/// 行を読む。未知の種類（DB の CHECK が外れていたなど）は画像として描かず、失敗の結果にして返す（同じ行を再取得しない）。
 fn read_rows(
     stmt: &mut rusqlite::CachedStatement<'_>,
     params: impl rusqlite::Params,
@@ -482,7 +482,7 @@ fn read_rows(
                 stale,
                 info: None,
                 done: Done::Failed(format!(
-                    "知らない種類「{kind}」なので、サムネイルを作りません"
+                    "未知の種類「{kind}」なので、サムネイルを作りません"
                 )),
                 note: None,
             });
@@ -552,23 +552,23 @@ fn has_work(conn: &Connection) -> Result<bool> {
     Ok(any || !inflight::suspects(conn)?.is_empty())
 }
 
-/// ライブラリを開くとき（ジョブを動かす前に。library/session.rs から呼ぶ）：前回落ちたときの印を片付け（[`inflight::recover`]）、
-/// サムネイルの作り方の指紋を照らして、変わった形式を作り直すものにする（[`sync_plan`]）。作るものがあれば true
-/// （サムネイルのジョブを積む）。失敗はログに出して先へ進む。
+/// ライブラリを開くとき（ジョブを動かす前に。library/session.rs から呼ぶ）：前回落ちたときのフラグを片付け（[`inflight::recover`]）、
+/// サムネイルの作り方の指紋を照合して、変わった形式を作り直すものにする（[`sync_plan`]）。作るものがあれば true
+/// （サムネイルのジョブを投入する）。失敗はログに出して先へ進む。
 pub fn prepare_on_open(db: &Db) -> bool {
     if let Err(err) = db.write(|tx| inflight::recover(tx)) {
-        tracing::warn!(%err, "サムネイルの途中の印を片付けられませんでした");
+        tracing::warn!(%err, "サムネイルの途中のフラグを片付けられませんでした");
     }
     if let Err(err) = db.write(|tx| sync_plan(tx)) {
-        tracing::warn!(%err, "サムネイルの作り方の指紋を照らせませんでした");
+        tracing::warn!(%err, "サムネイルの作り方の指紋を照合できませんでした");
     }
     db.read(has_work).unwrap_or_else(|err| {
-        tracing::warn!(%err, "サムネイルを作るものがあるか確かめられませんでした");
+        tracing::warn!(%err, "サムネイルを作るものがあるか確認できませんでした");
         true
     })
 }
 
-/// OS の道の 1 件を作る（DB には触らない）。
+/// OS の経路の 1 件を作る（DB には触らない）。
 fn process_os(
     layout: &Layout,
     backend: &dyn MediaBackend,
@@ -600,7 +600,7 @@ fn process_os(
         ThumbRoute::Audio => backend.audio_artwork(&src, &layout.art_path(&hash_hex), &targets),
         ThumbRoute::Font => backend.font_thumbnails(&src, &targets).map(Some),
         ThumbRoute::Model => Err(MediaError::Failed(
-            "3D はエンジンの道で作ります（内部の誤り）".into(),
+            "3D はエンジンの経路で作ります（内部エラー）".into(),
         )),
     };
     match result {
@@ -616,8 +616,8 @@ fn process_os(
     }
 }
 
-/// 結果を書く。読めたメディア情報は空の列だけ埋める。書いたら thumb_rev を +1。作り直し（stale）を作れなかったときは、前の絵の
-/// まま ready に戻す。どれも、読んだときと中身（ハッシュ）が同じときだけ書く。
+/// 結果を書く。読めたメディア情報は空の列だけ埋める。書いたら thumb_rev を +1。作り直し（stale）を作れなかったときは、前の画像の
+/// まま ready に戻す。どれも、読んだときと内容（ハッシュ）が同じときだけ書く。
 fn apply(tx: &Connection, outcomes: &[Outcome]) -> Result<()> {
     let now = now_ms();
     let mut stmt = tx.prepare_cached(
@@ -669,7 +669,7 @@ mod tests {
     use crate::media::{FontInfo, NoBackend};
     use crate::settings;
 
-    /// 種類・拡張子・既知のメタデータを指定してアイテムと実ファイル（中身 `bytes`）を入れる。
+    /// 種類・拡張子・既知のメタデータを指定してアイテムと実ファイル（内容 `bytes`）を入れる。
     fn add_bytes(
         lib: &Library,
         id: i64,
@@ -734,7 +734,7 @@ mod tests {
         run_with(lib, ThumbnailHandler::new(Arc::new(FakeBackend)))
     }
 
-    /// 固定の段のコーデックの組と、予算 1 GiB の小さな実行の場（偽の工場の 64 MiB では 3D の見積もりが収まらない）。
+    /// 固定の段のコーデックセットと、予算 1 GiB の小さな実行コンテキスト（ダミーの工場の 64 MiB では 3D の見積もりが収まらない）。
     struct Factory;
 
     impl crate::edit::EngineFactory for Factory {
@@ -844,7 +844,7 @@ mod tests {
         assert!(lib.layout().thumb_path(&hex1, ThumbSize::Large).is_file());
         assert!(lib.layout().art_path(&hex(&[3u8; 32])).is_file());
         assert_eq!(lib.db().read(count_remaining).unwrap(), 0);
-        assert_eq!(inflight_now(&lib), None, "途中の印を消していない");
+        assert_eq!(inflight_now(&lib), None, "途中のフラグを消していない");
     }
 
     fn pending(ext: &str, kind: MediaKind) -> Pending {
@@ -866,7 +866,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let lib = Library::create(&dir.path().join("L")).unwrap();
         let layout = lib.layout().clone();
-        // 偽物はパスに「noart」を含む音楽をジャケットなしとする。失敗ではないので理由は残さない
+        // ダミーはパスに「noart」を含む音楽をジャケットなしとする。失敗ではないので理由は残さない
         let noart = process_os(
             &layout,
             &FakeBackend,
@@ -886,7 +886,7 @@ mod tests {
         assert!(unsupported.error().is_some());
     }
 
-    /// 知らない種類（DB の CHECK を外して入れたもの）を画像として描かない。失敗にして理由を残し、同じ行を拾い直さない。
+    /// 未知の種類（DB の CHECK を外して入れたもの）を画像として描かない。失敗にして理由を残し、同じ行を再取得しない。
     #[test]
     fn unknown_kind_is_not_treated_as_image() {
         let dir = tempfile::tempdir().unwrap();
@@ -907,7 +907,7 @@ mod tests {
         assert!(last_log(&jobs).contains("sticker"), "{}", last_log(&jobs));
     }
 
-    /// 決定 9・plan defaults 4：フォントは CoreText の道（偽物）で PNG の見本、情報（書体名・字の数）は codec_info の `font`。
+    /// 決定 9・plan defaults 4：フォントは CoreText の経路（ダミー）で PNG の見本、情報（書体名・文字数）は codec_info の `font`。
     /// 3D はエンジンの描画で PNG、情報は codec_info の `model`。どちらも幅・高さは空のまま、プロキシは作らない。エンジンが
     /// なければ 3D は情報だけ（作れなかったもの）。
     #[test]
@@ -931,7 +931,7 @@ mod tests {
         assert_eq!((state.as_str(), width), ("ready", None));
         let json: serde_json::Value = serde_json::from_str(&codec.unwrap()).unwrap();
         assert_eq!(json["codec"], "ttf");
-        assert_eq!(json["font"]["family"], "偽の書体");
+        assert_eq!(json["font"]["family"], "ダミーの書体");
         assert_eq!(json["font"]["glyphs"], 42);
         assert!(targets(&lib, 1).files(ThumbFormat::Png).1.is_file());
 
@@ -968,8 +968,8 @@ mod tests {
         assert_eq!(proxy, vec!["not_needed"; 3]);
     }
 
-    /// エンジンの道：png は kura-engine で描き（透明があれば PNG）、読めた幅・高さを空欄（と 0。ImageIO は SVG を 0×0 と読む）
-    /// に入れる。エンジンで読めないものは ImageIO の道（偽物は JPEG）へ回し、理由をログに残す。
+    /// エンジンの経路：png は kura-engine で描き（透明があれば PNG）、読めた幅・高さを空欄（と 0。ImageIO は SVG を 0×0 と読む）
+    /// に入れる。エンジンで読めないものは ImageIO の経路（ダミーは JPEG）へ回し、理由をログに残す。
     #[test]
     fn engine_route_fills_the_size_and_falls_back_to_imageio() {
         let dir = tempfile::tempdir().unwrap();
@@ -1010,17 +1010,17 @@ mod tests {
         assert_eq!(codec.as_deref(), Some(r#"{"codec":"png"}"#));
         let (l, s) = targets(&lib, 1).files(ThumbFormat::Png);
         assert!(l.is_file() && s.is_file());
-        // 読めない png は ImageIO の道（偽物）で作り、偽物の情報が入る
+        // 読めない png は ImageIO の経路（ダミー）で作り、ダミーの情報が入る
         assert_eq!(row(&lib, 2).0, "ready");
         assert_eq!(row(&lib, 2).1, Some(1600));
         assert!(targets(&lib, 2).files(ThumbFormat::Jpeg).0.is_file());
         assert!(!targets(&lib, 2).files(ThumbFormat::Png).0.exists());
         assert!(last_log(&jobs).contains("ImageIO"), "{}", last_log(&jobs));
-        // 拡張子が gif でも中身が png なら、エンジンは読めずに ImageIO へ回す
+        // 拡張子が gif でも内容が png なら、エンジンは読めずに ImageIO へ回す
         assert_eq!(row(&lib, 3).0, "ready");
     }
 
-    /// SVG を `worker` の働き手で読む組（固定の段）と、予算 1 GiB の小さな実行の場。
+    /// SVG を `worker` のワーカーで読む組（固定の段）と、予算 1 GiB の小さな実行コンテキスト。
     struct WorkerFactory {
         worker: crate::codec_ext::svg_worker::WorkerCommand,
     }
@@ -1041,8 +1041,8 @@ mod tests {
         }
     }
 
-    /// M11 の 3 回目の確認 W2：SVG の働き手を使えない（動かしたまま移した・別のビルドに置き換えた）ときは、その SVG を
-    /// 失敗にせず（pending・stale のまま）、その回のほかの結果は書いて、ジョブを失敗にして止める。次に積めばやり直す。
+    /// M11 の 3 回目の確認 W2：SVG のワーカーを使えない（動かしたまま移した・別のビルドに置き換えた）ときは、その SVG を
+    /// 失敗にせず（pending・stale のまま）、その回のほかの結果は書いて、ジョブを失敗にして止める。次に投入すればやり直す。
     #[test]
     fn an_unavailable_svg_worker_leaves_items_waiting_and_stops_the_job() {
         use crate::codec_ext::svg_worker::{WORKER_ARG, WorkerCommand};
@@ -1087,12 +1087,12 @@ mod tests {
                 "{}",
                 last_log(&jobs)
             );
-            // 同じ回のほかのもの（エンジンの道の png・OS の道の jpg）は書く
+            // 同じ回のほかのもの（エンジンの経路の png・OS の経路の jpg）は書く
             assert_eq!(row(&lib, 3).0, "ready");
             assert_eq!(row(&lib, 1).0, "ready");
-            assert_eq!(inflight_now(&lib), None, "途中の印を消していない");
+            assert_eq!(inflight_now(&lib), None, "途中のフラグを消していない");
         }
-        // 作り直し（stale）の SVG も、今の絵のまま stale に残す
+        // 作り直し（stale）の SVG も、今の画像のまま stale に残す
         sql(
             &lib,
             "UPDATE items SET thumb_state = 'stale', thumb_rev = 4 WHERE id = 2",
@@ -1101,7 +1101,7 @@ mod tests {
         assert_eq!((row(&lib, 2).0.as_str(), rev(&lib, 2)), ("stale", 4));
     }
 
-    /// 偽物を包んで、呼ばれた順・そのときの途中の印・失敗させるアイテムを覚える。
+    /// ダミーを包んで、呼ばれた順・そのときの途中のフラグ・失敗させるアイテムを保持する。
     struct Recording {
         lib: Arc<Library>,
         calls: Mutex<Vec<(i64, Option<Inflight>)>>,
@@ -1179,7 +1179,7 @@ mod tests {
     }
 
     /// plan tests 12：stale は pending のあとに作り直し、ready・thumb_rev+1 になる。別の形式の古いファイルは消える。作り直せ
-    /// なかった stale は、前の絵のまま ready に戻す（thumb_rev は変えない）。
+    /// なかった stale は、前の画像のまま ready に戻す（thumb_rev は変えない）。
     #[test]
     fn stale_thumbs_stay_visible_and_are_rebuilt() {
         let dir = tempfile::tempdir().unwrap();
@@ -1212,7 +1212,7 @@ mod tests {
             "古い形式のファイルが残っている"
         );
         assert_eq!((row(&lib, 2).0.as_str(), rev(&lib, 2)), ("ready", 1));
-        // 作り直せなかった stale は前の絵のまま
+        // 作り直せなかった stale は前の画像のまま
         assert_eq!((row(&lib, 3).0.as_str(), rev(&lib, 3)), ("ready", 3));
         assert_eq!(
             std::fs::read(targets(&lib, 3).files(ThumbFormat::Jpeg).0).unwrap(),
@@ -1221,7 +1221,7 @@ mod tests {
         assert_eq!(lib.db().read(count_remaining).unwrap(), 0);
     }
 
-    /// 書き込みは、読んだときとハッシュが同じときだけ（読んだあとに中身が変わっていたら書かない）。
+    /// 書き込みは、読んだときとハッシュが同じときだけ（読んだあとに内容が変わっていたら書かない）。
     #[test]
     fn writes_are_guarded_by_the_hash() {
         let conn = crate::db::test_conn();
@@ -1295,7 +1295,7 @@ mod tests {
         }
     }
 
-    /// critic 8：OS のデコーダを呼ぶ前に、作っているアイテム（まとめての印）を付け、書いたら消す。
+    /// critic 8：OS のデコーダを呼ぶ前に、作っているアイテム（まとめてのフラグ）を付け、書いたら消す。
     #[test]
     fn items_are_marked_before_calling_the_decoders() {
         let dir = tempfile::tempdir().unwrap();
@@ -1308,14 +1308,14 @@ mod tests {
         let calls = backend.calls();
         assert_eq!(calls.len(), 3);
         for (id, mark) in calls {
-            let mark = mark.unwrap_or_else(|| panic!("{id} の印がない"));
+            let mark = mark.unwrap_or_else(|| panic!("{id} のフラグがない"));
             assert!(!mark.solo);
             assert!(mark.ids.contains(&id), "{mark:?}");
         }
         assert_eq!(inflight_now(&lib), None);
     }
 
-    /// critic 8：前回落ちたときにまとめて作っていたもの（疑わしいもの）は、先に 1 件ずつ、1 件だけの印で作る。作り終えた・
+    /// critic 8：前回落ちたときにまとめて作っていたもの（疑わしいもの）は、先に 1 件ずつ、1 件だけのフラグで作る。作り終えた・
     /// もう作らないものは疑わしいものから外す。
     #[test]
     fn suspects_are_retried_one_by_one() {
@@ -1371,7 +1371,7 @@ mod tests {
         session
     }
 
-    /// critic 8（開く道）：1 件だけの印が残っていれば、そのアイテムは作らずに failed にして先へ進む。まとめての印なら、1 件ずつ
+    /// critic 8（開く経路）：1 件だけのフラグが残っていれば、そのアイテムは作らずに failed にして先へ進む。まとめてのフラグなら、1 件ずつ
     /// 作り直す（失敗にしない）。
     #[test]
     fn opening_after_a_crash_fails_only_the_item_that_crashed() {
@@ -1409,7 +1409,7 @@ mod tests {
         assert!(lib.db().read(inflight::suspects).unwrap().is_empty());
     }
 
-    /// plan defaults 20（開く道）：作り方の指紋のないライブラリ（M10 まで）を開くと、作り方が変わった形式（png）の ready を
+    /// plan defaults 20（開く経路）：作り方の指紋のないライブラリ（M10 まで）を開くと、作り方が変わった形式（png）の ready を
     /// stale にして作り直す（thumb_rev+1）。jpeg はそのまま。指紋を記録するので、次に開いても作り直さない。
     #[test]
     fn opening_rebuilds_formats_whose_way_changed() {

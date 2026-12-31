@@ -52,7 +52,7 @@ afterEach(() => {
 });
 
 describe('EditorCanvas の色空間切替ライフサイクル', () => {
-  it('colorSpace が display-p3 → srgb へ替わると canvas を再マウントし、進行中の筆も安全に解除する', () => {
+  it('colorSpace が display-p3 → srgb へ替わると canvas を再マウントし、進行中のブラシも安全に解除する', () => {
     const view = (colorSpace: 'display-p3' | 'srgb') => ({
       rev: 1,
       level: 0,
@@ -75,7 +75,7 @@ describe('EditorCanvas の色空間切替ライフサイクル', () => {
     expect(firstCanvas).not.toBeNull();
     expect(fakeController.attach).toHaveBeenCalledTimes(1);
 
-    // 色空間切替で <canvas key={colorSpace} /> が再マウントされ、描画中の筆が解除される
+    // 色空間切替で <canvas key={colorSpace} /> が再マウントされ、描画中のブラシが解除される
     act(() => {
       imageStoreMod.useImageStore.setState({ view: view('srgb') });
     });

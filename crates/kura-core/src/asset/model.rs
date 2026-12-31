@@ -4,7 +4,7 @@
 //!   `KMSH` v1 バイナリパックを生成する。上限超過時は `ModelServeError::TooLarge`（HTTP 413）。
 //! - `/model/{hash}/orbit`：[`serve_orbit`] が `ViewDir::Orbit` で任意の `(yaw, pitch, w)` を
 //!   決定的にソフトウェア描画し PNG にして返す（Option A フォールバック）。
-//! - `item_model_details_get`：[`inspect_details`] が JSON 塊だけからメッシュ・材質・アニメーション・
+//! - `item_model_details_get`：[`inspect_details`] が JSON チャンクだけからメッシュ・材質・アニメーション・
 //!   拡張機能・対話可否をオンデマンドで返す（DB マイグレーション不要）。
 
 use std::fs::File;
@@ -29,9 +29,9 @@ use crate::edit::EngineServices;
 use crate::library::Layout;
 use crate::serve::{ModelSource, model_source};
 
-/// glb の見出し（12 バイト）と最初の塊の見出し（8 バイト）。
+/// glb の見出し（12 バイト）と最初のチャンクの見出し（8 バイト）。
 const GLB_HEAD: usize = 20;
-/// glb の JSON の塊の種類（"JSON"）。
+/// glb の JSON のチャンクの種類（"JSON"）。
 const CHUNK_JSON: u32 = 0x4E4F_534A;
 
 /// `KMSH` バイナリパックの形式版（HTTP ヘッダ `X-Kura-Mesh-Version`）。
@@ -72,7 +72,7 @@ pub enum ModelServeError {
 }
 
 impl ModelServeError {
-    /// HTTP ステータスコードへ写す。
+    /// HTTP ステータスコードへコピーする。
     pub fn status(&self) -> u16 {
         match self {
             Self::NotFound(_) => 404,
@@ -172,7 +172,7 @@ fn open_glb_head(
         let total = (GLB_HEAD as u64).saturating_add(len);
         if total > source_len {
             return Err(ModelServeError::Failed(
-                "JSON の塊がファイルを超えます".into(),
+                "JSON のチャンクがファイルを超えます".into(),
             ));
         }
         len
@@ -188,7 +188,7 @@ fn open_glb_head(
     })
 }
 
-/// 見出しと JSON の塊だけを読み（BIN は読まない）、`estimate_glb_json_heap` で見積もった確保量を
+/// 見出しと JSON のチャンクだけを読み（BIN は読まない）、`estimate_glb_json_heap` で見積もった確保量を
 /// `serde_json` 実行前に `MemoryBudget` へ計上する。
 fn read_json_chunk_leased(
     glb: &mut GlbHead,
@@ -204,7 +204,7 @@ fn read_json_chunk_leased(
         return Ok((bytes, lease));
     }
     let total_usize = usize::try_from(total)
-        .map_err(|_| ModelServeError::Failed("JSON の塊がファイルを超えます".into()))?;
+        .map_err(|_| ModelServeError::Failed("JSON のチャンクがファイルを超えます".into()))?;
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(total_usize)
@@ -216,7 +216,7 @@ fn read_json_chunk_leased(
         .map_err(|e| ModelServeError::Failed(e.to_string()))?;
     if bytes.len() != total_usize {
         return Err(ModelServeError::Failed(
-            "JSON の塊が途中で切れています".into(),
+            "JSON のチャンクが途中で切れています".into(),
         ));
     }
     let total_u32 = u32::try_from(total)
@@ -257,7 +257,7 @@ fn lookup_glb(layout: &Layout, hash: &str) -> Result<std::path::PathBuf, ModelSe
 }
 
 /// オンデマンドで `.glb` の詳細情報（メッシュ・材質・アニメーション・拡張機能・対話可否）を読む。
-/// 見出しと JSON の塊だけを読み（BIN は読まない）、実ファイルサイズ `source_len` で対話上限を判定する。
+/// 見出しと JSON のチャンクだけを読み（BIN は読まない）、実ファイルサイズ `source_len` で対話上限を判定する。
 pub fn inspect_details(
     engine: &EngineServices,
     layout: &Layout,

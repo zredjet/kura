@@ -16,9 +16,9 @@ use kura_core::time::now_ms;
 /// `bench import --src <dir> [--threads N] [--out <dir>]` / `bench backup --library <path>` /
 /// `bench edit …`（編集のベンチ。`bench_edit`）/ `bench migrate …`（マイグレーション。`bench_migrate`）/
 /// `bench analyze …`（解析のジョブ。`bench_analyze`）/ `bench thumbs-job --src <dir> …`（サムネイルのジョブ。`bench_thumbs`）/
-/// `bench svg-worker …`（SVG の働き手の手間。`bench_svg`）/ `bench editor …`・`bench save …`（M12 のアプリの道：エディタの
-/// 1 手とタイル、保存のジョブの全体。`bench_app`）/ `bench batch …`（M14 の一括加工のジョブの通しと E4。`bench_app::batch`）/
-/// `bench project …`（M15 のプロジェクトの照らし直し。`bench_project`）。
+/// `bench svg-worker …`（SVG のワーカーの計算コスト。`bench_svg`）/ `bench editor …`・`bench save …`（M12 のアプリの経路：エディタの
+/// 1 操作とタイル、保存のジョブの全体。`bench_app`）/ `bench batch …`（M14 の一括加工のジョブの通しと E4。`bench_app::batch`）/
+/// `bench project …`（M15 のプロジェクトの再照合。`bench_project`）。
 pub fn run(args: &[String]) -> Result<(), String> {
     if args.first().map(String::as_str) == Some("edit") {
         return crate::bench_edit::run(&args[1..]);
@@ -137,7 +137,7 @@ fn thumbs(src: &std::path::Path, threads: Option<usize>) -> Result<(), String> {
 /// 取り込みの速さ（NFR-05：ディスクの速度が上限になり、ハッシュが詰まらないこと）。
 ///
 /// 新しいライブラリを `--out`（既定は `--src` と同じ場所。同じボリュームならクローン）に作り、`--src` を
-/// アプリと同じ取り込みのジョブで入れる。同じファイルをハッシュだけした速さも出す。測り終えたらライブラリを消す。
+/// アプリと同じ取り込みのジョブで入れる。同じファイルをハッシュだけした速さも出す。計測し終えたらライブラリを消す。
 fn import(
     src: &std::path::Path,
     threads: Option<usize>,
@@ -271,7 +271,7 @@ fn query(path: &std::path::Path, fake_facts: bool) -> Result<(), String> {
             audios,
             settings,
             ms = started.elapsed().as_secs_f64() * 1000.0,
-            "擬似の事実を入れました（測り終えたら消します）"
+            "擬似の事実を入れました（計測し終えたら消します）"
         );
         let measured = crate::bench_facts::search(db, &ctx);
         crate::bench_facts::remove(db)?;

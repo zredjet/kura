@@ -36,8 +36,8 @@ interface LibraryState {
   /** 前回のライブラリが見つからなかったときの場所。 */
   missingPath: string | null;
   /**
-   * 前回のライブラリ（か `KURA_LIBRARY`）を開けなかった理由と場所（新しい版の Kura のライブラリ・空き容量・
-   * バックアップの失敗・新しい版にできない、など。M11）。
+   * 前回のライブラリ（か `KURA_LIBRARY`）を開けなかった理由と場所（新しいバージョンの Kura のライブラリ・空き容量・
+   * バックアップの失敗・新しいバージョンにできない、など。M11）。
    */
   restoreError: { path: string | null; error: AppError } | null;
   /** ライブラリの開く／作成／切り替え処理が進行中か（二重起動防止）。 */
@@ -111,7 +111,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     }
   },
   restore: () => {
-    // 開発時は StrictMode で effect が 2 回走る。同じライブラリを並べて 2 回開くと、DB を新しい版にする前の
+    // 開発時は StrictMode で effect が 2 回走る。同じライブラリを並べて 2 回開くと、DB を新しいバージョンにする前の
     // バックアップがぶつかって両方失敗する（実測）ので、開いている途中ならそれを待ち、開き終えたら何もしない
     if (restoring) {
       return restoring;
@@ -218,11 +218,11 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
 }));
 
-/** 前回のライブラリを開く（`restore` の中身）。 */
+/** 前回のライブラリを開く（`restore` の内容）。 */
 async function restoreOnce(
   set: (partial: Partial<LibraryState> | ((state: LibraryState) => Partial<LibraryState>)) => void,
 ): Promise<void> {
-  // 開く途中で DB を新しい版にするときの知らせを落とさないよう、受け取りを始めてから開く
+  // 開く途中で DB を新しいバージョンにするときの通知を落とさないよう、受け取りを始めてから開く
   await watchUpgrades();
   try {
     const result = await restoreLibrary();
@@ -270,13 +270,13 @@ async function followFailedSwitch(
     return;
   } catch (probe) {
     if (!isIpcError(probe, 'NotFound')) {
-      console.warn('ライブラリが開いているかを確かめられませんでした', probe);
+      console.warn('ライブラリが開いているかを確認できませんでした', probe);
       return;
     }
   }
   resetForLibrary();
-  // 設定のシートは LibraryScreen の中にあり、初回の画面ではシートごと外れる。開いた印を残すと、次に開いたライブラリで
-  // いきなり出る（M11 の確かめ F1。シートのライブラリのタブから切り替えたとき）
+  // 設定のシートは LibraryScreen の中にあり、初回の画面ではシートごと外れる。開いたマークを残すと、次に開いたライブラリで
+  // いきなり出る（M11 の確認 F1。シートのライブラリのタブから切り替えたとき）
   useSettingsStore.getState().close();
   set({
     status: 'none',

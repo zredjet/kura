@@ -90,7 +90,7 @@ describe('tooltipLeft', () => {
     expect(tooltipLeft(395, 400, 60)).toBe(370);
   });
 
-  it('幅が足りなければ真ん中', () => {
+  it('幅が足りなければ中央', () => {
     expect(tooltipLeft(5, 40, 60)).toBe(20);
   });
 });
@@ -98,14 +98,14 @@ describe('tooltipLeft', () => {
 describe('frameStepTarget', () => {
   const F = 1000 / 24; // 41.666…
 
-  it('次・前のコマの真ん中へ', () => {
+  it('次・前のコマの中央へ', () => {
     // 10 コマ目の中ほど
     const pos = 10.3 * F;
     expect(frameStepTarget(pos, F, 1, null)).toBeCloseTo(11.5 * F, 6);
     expect(frameStepTarget(pos, F, -1, null)).toBeCloseTo(9.5 * F, 6);
   });
 
-  it('続けて押しても 1 コマずつ進む（真ん中から真ん中へ）', () => {
+  it('続けて押しても 1 コマずつ進む（中央から中央へ）', () => {
     let pos = 0;
     for (let i = 0; i < 5; i++) {
       pos = frameStepTarget(pos, F, 1, null);

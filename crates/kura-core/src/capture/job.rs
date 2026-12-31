@@ -29,7 +29,7 @@ use crate::{CoreError, Result};
 /// Chrome の DevTools の準備を待つ時間。
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// キャプチャの入力（jobs.input_json）。ルールは積んだときの内容を写して持つ。
+/// キャプチャの入力（jobs.input_json）。ルールは投入時の内容をコピーして持つ。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptureInput {
@@ -123,7 +123,7 @@ pub fn register_png(
         meta: meta.clone(),
     };
     let job_id = job.as_ref().map_or(0, |(id, _)| *id);
-    // files/ に置いてから DB に書き終えるまで、ゴミ箱を空にする処理を待たせる（同じ中身を消されないように）
+    // files/ に置いてから DB に書き終えるまで、ゴミ箱を空にする処理を待たせる（同じ内容を消されないように）
     let _ingest = library.ingest_guard();
     let placed = place_all(
         library.db(),
@@ -240,7 +240,7 @@ impl CaptureHandler {
                 "http:// か https:// の URL だけ撮れます".into(),
             ));
         }
-        // ルールを直してから再試行したときのために、今のルールを使う（消されていれば積んだときの写し）
+        // ルールを修正してから再試行したときのために、今のルールを使う（消されていれば投入時のコピー）
         let rule = ctx
             .library()
             .db()
@@ -248,7 +248,7 @@ impl CaptureHandler {
             .unwrap_or_else(|_| input.rule.clone());
         if profile_in_use(&input.profile_dir) {
             return Err(CoreError::Tool(
-                "ログイン用の Chrome が開いているあいだは、裏での撮影ができません。キャプチャの欄の「このページを撮る」を使うか、閉じてから再試行してください".into(),
+                "ログイン用の Chrome が開いているあいだは、バックグラウンドでの撮影ができません。キャプチャの欄の「このページを撮る」を使うか、閉じてから再試行してください".into(),
             ));
         }
         let chrome =
@@ -312,7 +312,7 @@ impl CaptureHandler {
     }
 }
 
-/// キャプチャを積む。
+/// キャプチャを投入する。
 pub fn start_capture(jobs: &JobManager, input: &CaptureInput) -> Result<JobId> {
     jobs.enqueue(JobKind::Capture, serde_json::to_string(input)?)
 }

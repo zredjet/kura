@@ -1,14 +1,14 @@
-//! 戻らないことがある OS の呼び出し（ImageIO の展開）を、専用のスレッドで時間切れつきで行う。OS によらない（偽の仕事で
+//! 戻らないことがある OS の呼び出し（ImageIO の展開）を、専用のスレッドで時間切れつきで行う。OS によらない（ダミーの処理で
 //! Linux でもテストする）。
 //!
-//! - 壊れた HEIC で、ImageIO の展開（`kura_img_begin` の `CGDataProviderCopyData`。中の VideoToolbox が XPC の返事を
+//! - 壊れた HEIC で、ImageIO の展開（`kura_img_begin` の `CGDataProviderCopyData`。中の VideoToolbox が XPC の応答を
 //!   待つ）が戻らなくなることがある（Apple 側の不具合。同じファイルで `sips` も止まる）。同じプロセスで動かすという決定は
 //!   そのままにして、呼び出しを専用のスレッドで行い、呼び出し側は [`POLL`] ごとに中止を見ながら待つ。
-//! - 時間切れか中止のときは、スレッドを待たずに見捨てて戻る。仕事が持つもの（Swift のハンドル）は呼び出し側では閉じない
-//!   （呼び出しの途中のハンドルを別のスレッドから閉じると未定義動作）。仕事があとで戻ったら、スレッドの中で落とす（閉じる）。
-//!   戻らなければ、スレッド・ハンドル・入力の写しは漏れたまま。
-//! - 見捨てて、まだ戻っていないスレッドの数に上限（`max_stalled`）を設ける。達したら新しい呼び出しを断る（呼び出し側は
-//!   Platform の段を断り、次の段へ回す）。
+//! - 時間切れか中止のときは、スレッドを待たずに見捨てて戻る。処理が持つもの（Swift のハンドル）は呼び出し側では閉じない
+//!   （呼び出しの途中のハンドルを別のスレッドから閉じると未定義動作）。処理があとで戻ったら、スレッドの中で落とす（閉じる）。
+//!   戻らなければ、スレッド・ハンドル・入力のコピーは漏れたまま。
+//! - 見捨てて、まだ戻っていないスレッドの数に上限（`max_stalled`）を設ける。達したら新しい呼び出しを拒否する（呼び出し側は
+//!   Platform の段を拒否し、次の段へ回す）。
 
 // macOS 以外では使う側（ImageIO の backend）がない（Linux ではテストだけが使う）
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use kura_engine::Monitor;
 use kura_engine::monitor::CancelFlag;
 
-/// 待つあいだに中止を確かめる間隔。
+/// 待つあいだに中止を確認する間隔。
 pub(crate) const POLL: Duration = Duration::from_millis(20);
 
 /// 見捨てた呼び出しで戻らなかった理由。
@@ -29,23 +29,23 @@ pub(crate) const POLL: Duration = Duration::from_millis(20);
 pub(crate) enum Stop {
     /// 時間切れ（上限の時間）。スレッドを見捨てた。
     TimedOut(Duration),
-    /// 中止を頼まれた。スレッドを見捨てた（呼び出し前に頼まれていたら、スレッドを作っていない）。
+    /// 中止を要求された。スレッドを見捨てた（呼び出し前に要求されていたら、スレッドを作っていない）。
     Canceled,
     /// 見捨てて戻っていないスレッドが上限（この数）に達しているので、呼ばなかった。
     Exhausted(usize),
     /// スレッドを作れなかった（呼ばなかった）。
     Spawn(String),
-    /// 仕事が panic した（持ち物はスレッドの中で落ちた）。
+    /// 処理が panic した（持ち物はスレッドの中で落ちた）。
     Panicked,
 }
 
-/// 見張り（見捨てたスレッドの数を数える。プロセスで 1 つ、テストでは別に作る）。
+/// 監視（見捨てたスレッドの数を数える。プロセスで 1 つ、テストでは別に作る）。
 pub(crate) struct Watchdog {
     stalled: AtomicUsize,
     max_stalled: usize,
 }
 
-/// 仕事の結果の受け渡し。
+/// 処理の結果の受け渡し。
 enum Slot<T> {
     Waiting,
     Done(std::thread::Result<T>),
@@ -55,11 +55,11 @@ enum Slot<T> {
 struct Shared<T> {
     slot: Mutex<Slot<T>>,
     ready: Condvar,
-    /// 見捨てたときに立てる（仕事の中で止められる所が見る）。
+    /// 見捨てたときに立てる（処理の中で止められる箇所が見る）。
     cancel: CancelFlag,
 }
 
-/// 毒の入った Mutex も中身を使う（どちらの側も、中身を壊れたまま残す途中で panic しない）。
+/// 毒の入った Mutex も内容を使う（どちらの側も、内容を壊れたまま残す途中で panic しない）。
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -78,7 +78,7 @@ impl Watchdog {
         self.stalled.load(Ordering::Acquire)
     }
 
-    /// 上限に達していればその数（呼ぶ前に確かめるだけなので、同時に呼ぶと、呼んだ数だけ上限を超えて見捨てることがある）。
+    /// 上限に達していればその数（呼ぶ前に確認するだけなので、同時に呼ぶと、呼んだ数だけ上限を超えて見捨てることがある）。
     pub(crate) fn exhausted(&self) -> Option<usize> {
         let n = self.stalled();
         (n >= self.max_stalled).then_some(n)
@@ -86,7 +86,7 @@ impl Watchdog {
 
     /// `work` を専用のスレッド（名前 `name`）で呼び、戻った値を返す。`limit` までに戻らないか、`mon` が中止を返したら、
     /// スレッドを見捨てて `Stop` を返す。`work` には、見捨てたときに中止を返す Monitor を渡す。`work` が持つものは、
-    /// 戻ったときにスレッドの中で落ちる（見捨てたあとでも）。上限に達しているか、呼ぶ前に中止を頼まれていれば呼ばない
+    /// 戻ったときにスレッドの中で落ちる（見捨てたあとでも）。上限に達しているか、呼ぶ前に中止を要求されていれば呼ばない
     /// （`work` はここで落ちる）。
     pub(crate) fn run<T, F>(
         &'static self,
@@ -129,8 +129,8 @@ impl Watchdog {
             .map_err(|e| Stop::Spawn(e.to_string()))?;
         let deadline = Instant::now().checked_add(limit);
         let mut slot = lock(&shared.slot);
-        // 待つ → 戻っていれば値 → 時間切れ・中止なら見捨てる、を繰り返す（すぐ戻る仕事では中止を尋ねない）。判断と
-        // 見捨てる印は、仕事が結果を置くのと同じ鍵の中で行う（数え漏れを作らない）
+        // 待つ → 戻っていれば値 → 時間切れ・中止なら見捨てる、を繰り返す（すぐ戻る処理では中止を尋ねない）。判断と
+        // 見捨てるフラグは、処理が結果を置くのと同じキーの中で行う（数え漏れを作らない）
         loop {
             let now = Instant::now();
             let wait = deadline.map_or(POLL, |d| d.saturating_duration_since(now).min(POLL));
@@ -173,12 +173,12 @@ mod tests {
 
     use super::*;
 
-    /// テストごとの見張り（プロセスの数を汚さない）。
+    /// テストごとの監視（プロセスの数を汚さない）。
     fn watchdog(max: usize) -> &'static Watchdog {
         Box::leak(Box::new(Watchdog::new(max)))
     }
 
-    /// 落ちたことを知らせる持ち物（ハンドルの代わり）。
+    /// 落ちたことを通知する持ち物（ハンドルの代わり）。
     struct Token(Arc<AtomicBool>);
     impl Drop for Token {
         fn drop(&mut self) {
@@ -208,8 +208,8 @@ mod tests {
         assert_eq!(w.stalled(), 0);
     }
 
-    /// 時間切れ：待たずに戻り、スレッドを見捨てる（持ち物は落とさない）。仕事があとで戻ると、スレッドの中で持ち物を落とし、
-    /// 数が戻る。見捨てた仕事には中止が見える。
+    /// 時間切れ：待たずに戻り、スレッドを見捨てる（持ち物は落とさない）。処理があとで戻ると、スレッドの中で持ち物を落とし、
+    /// 数が戻る。見捨てた処理には中止が見える。
     #[test]
     fn times_out_and_abandons_the_thread() {
         let w = watchdog(4);
@@ -237,7 +237,7 @@ mod tests {
         assert!(dropped.load(Ordering::SeqCst));
     }
 
-    /// 中止：時間切れを待たずに見捨てて戻る。呼ぶ前に頼まれていればスレッドを作らない。
+    /// 中止：時間切れを待たずに見捨てて戻る。呼ぶ前に要求されていればスレッドを作らない。
     #[test]
     fn cancel_abandons_without_waiting_for_the_limit() {
         let w = watchdog(4);
@@ -270,7 +270,7 @@ mod tests {
         assert!(!ran.load(Ordering::SeqCst));
     }
 
-    /// 見捨てたスレッドが上限に達したら呼ばない（仕事はその場で落ちる）。1 本戻れば、また呼べる。
+    /// 見捨てたスレッドが上限に達したら呼ばない（処理はその場で落ちる）。1 本戻れば、また呼べる。
     #[test]
     fn refuses_when_too_many_threads_are_stalled() {
         let w = watchdog(2);
@@ -302,7 +302,7 @@ mod tests {
         wait_until("数が戻らない", || w.stalled() == 0);
     }
 
-    /// 仕事の panic は Panicked になり、数は増えない（持ち物はスレッドの中で落ちる）。
+    /// 処理の panic は Panicked になり、数は増えない（持ち物はスレッドの中で落ちる）。
     #[test]
     fn panics_in_the_work_are_reported() {
         let w = watchdog(1);
@@ -310,7 +310,7 @@ mod tests {
         let token = Token(dropped.clone());
         let got: Result<(), Stop> = w.run("t", Duration::from_secs(10), &NoMonitor, move |_| {
             let _token = token;
-            panic!("仕事の panic");
+            panic!("処理の panic");
         });
         assert_eq!(got, Err(Stop::Panicked));
         assert!(dropped.load(Ordering::SeqCst));

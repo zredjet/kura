@@ -1,32 +1,32 @@
 //! ファズの対象 `dyn_args`（M18 段 6。`fuzz/` の cargo-fuzz と `tests/fuzz_smoke.rs` の `dyn_args`）：ダイナミクスの操作
 //! （コンプ `audio.compress` v1・リミッター `audio.limit` v1・ダイナミック EQ `audio.eq` v2 の動くバンド。docs/editing.md
-//! §18.8）の引数だけを変異させて、短い音声に当てる。[`super::eq_args`] と同じ型。
+//! §18.8）の引数だけを変異させて、短い音声に適用する。[`super::eq_args`] と同じ型。
 //!
-//! 入力のバイト列は、見出し（[`DYN_ARGS_HEADER`] バイト。[`DynArgsHead`]。頭の 12 バイトは [`EqArgsHead`] と同じ並びで、
+//! 入力のバイト列は、見出し（[`DYN_ARGS_HEADER`] バイト。[`DynArgsHead`]。先頭の 12 バイトは [`EqArgsHead`] と同じ並びで、
 //! 13 バイト目が操作）と本文。本文が `{` で始まれば引数の JSON そのもの、ほかは操作ごとの記録から引数の JSON の本文を
 //! 組み立てる（[`params_text`]。凍結した範囲の中・端・すぐ外・NaN・`1e999` のような JSON にない字句・型の違い・項目の
-//! 省き・知らない項目を含む）：
-//! - コンプ：[`COMPRESS_RECORD`] バイトの記録（スタイル clean・punch・opto と知らない綴り、検出 peak・rms と知らない綴り、
-//!   数の引数 11 個（比は数・`"inf"`・端）、M/S、項目を省く印）と、残りを 8 バイトずつのサイドチェーンのバンド
-//!   （[`EqArgsBand`]。動き（`dynamic`）を持つものは凍結した v1 の契約として断られる）。
-//! - リミッター：[`LIMIT_RECORD`] バイトの記録（ceilingDb・inputGainDb・lookaheadMs・releaseMs・link と、項目を省く印）。
+//! 省き・未知の項目を含む）：
+//! - コンプ：[`COMPRESS_RECORD`] バイトの記録（スタイル clean・punch・opto と未知の綴り、検出 peak・rms と未知の綴り、
+//!   数の引数 11 個（比は数・`"inf"`・端）、M/S、項目を省くフラグ）と、残りを 8 バイトずつのサイドチェーンのバンド
+//!   （[`EqArgsBand`]。動き（`dynamic`）を持つものは凍結した v1 の契約として拒否される）。
+//! - リミッター：[`LIMIT_RECORD`] バイトの記録（ceilingDb・inputGainDb・lookaheadMs・releaseMs・link と、項目を省くフラグ）。
 //! - イコライザ：見出しの `mode` で位相と出力の利得（[`EqArgsHead::mode`] と同じ）、本文を [`EQ_DYN_BAND`] バイトずつの
-//!   バンド（8 バイトの [`EqArgsBand`] と、入れ子の `dynamic` の 5 つの数・省く印・`null`・知らない項目）。
+//!   バンド（8 バイトの [`EqArgsBand`] と、入れ子の `dynamic` の 5 つの数・省くフラグ・`null`・未知の項目）。
 //!
 //! 音声はレート 8〜768 kHz・1〜3 チャンネル・0〜6,000 フレーム（ときどき状態の表の格子をまたぐ長さ）で、形・大きさ・
 //! NaN と ±∞ を見出しで決める（[`eq_args_signal`]）。本文は生のまま 1 ノードの文書に差し込み、`Engine::load` から通す。
 //!
-//! 確かめること（[`check_dyn_text`]。見つけたい不具合は `Err`）：
+//! 確認すること（[`check_dyn_text`]。見つけたい不具合は `Err`）：
 //! - 範囲の外は検証で弾かれる：本文が JSON として読め、凍結した範囲（[`COMPRESS_RANGES`]・[`LIMIT_RANGES`]・
 //!   [`DYNAMIC_RANGES`]・バンドの列。引数の記述 `OpParams::schema` と別に docs/editing.md §18.6・§18.8 から書いたもの）の
-//!   外の値・型の違う値・知らない項目・知らない綴りがあるのに、読み込みと compile が通れば不具合（[`out_of_frozen_range`]）。
+//!   外の値・型の違う値・未知の項目・未知の綴りがあるのに、読み込みと compile が通れば不具合（[`out_of_frozen_range`]）。
 //! - 落ちない・値が有限：描いた値の形が入力と同じ。有限な入力の位置は NaN にならず、利得の上限から f32 にあふれえない
-//!   大きさなら有限。有限でない入力の位置は、状態を運ぶ核なら元の値のまま。
+//!   大きさなら有限。有限でない入力の位置は、状態を運ぶカーネルなら元の値のまま。
 //! - 2 回で同じ（決定的）：新しいエンジンで描き直しても、値（ビット）と警告が同じ。
-//! - 区間の切り方によらない（E18）：核を 2 つの区切り・組を一度に描く口・単独の区間で描いた値が実行器とビット一致。
+//! - 区間の切り方によらない（E18）：カーネルを 2 つの区切り・組を一度に描く API・単独の区間で描いた値が実行器とビット一致。
 //! - 表示だけの系列（圧縮量）：数が申告（`series_layout`）と同じで、有限、区切って描いても同じ。コンプ・リミッターは 0 以下
 //!   （コンプは −range 以上）、動く EQ は ±60 dB の内。
-//! - 確保の山（[`HeapMeter`] を渡したときだけ）が見積もり ＋ [`EQ_HEAP_SLACK`] の内。
+//! - 確保のピーク（[`HeapMeter`] を渡したときだけ）が見積もり ＋ [`EQ_HEAP_SLACK`] の内。
 
 use std::collections::BTreeMap;
 
@@ -64,7 +64,7 @@ pub const LIMIT_RECORD: usize = 8;
 /// イコライザのバンド 1 つのバイト数（[`EqArgsBand`] の 8 バイトと、動きの 6 バイト）。
 pub const EQ_DYN_BAND: usize = 14;
 
-/// コンプの数の引数の凍結した範囲（docs/editing.md §18.8。引数の記述と別に書き、範囲の外が断られることを照らす）。
+/// コンプの数の引数の凍結した範囲（docs/editing.md §18.8。引数の記述と別に書き、範囲の外が拒否されることを照合する）。
 /// 記録の 2 バイト目からこの順。比は数の範囲で、ほかに `"inf"` を受け付ける。
 pub const COMPRESS_RANGES: [(&str, f64, f64); 11] = [
     ("thresholdDb", -60.0, 0.0),
@@ -80,7 +80,7 @@ pub const COMPRESS_RANGES: [(&str, f64, f64); 11] = [
     ("gainDb", -24.0, 24.0),
 ];
 
-/// リミッターの引数の凍結した範囲（記録の頭からこの順）。
+/// リミッターの引数の凍結した範囲（記録の先頭からこの順）。
 pub const LIMIT_RANGES: [(&str, f64, f64); 5] = [
     ("ceilingDb", -30.0, 0.0),
     ("inputGainDb", 0.0, 24.0),
@@ -89,7 +89,7 @@ pub const LIMIT_RANGES: [(&str, f64, f64); 5] = [
     ("link", 0.0, 100.0),
 ];
 
-/// イコライザのバンドの動き（`dynamic`）の凍結した範囲（動きの記録の頭からこの順）。
+/// イコライザのバンドの動き（`dynamic`）の凍結した範囲（動きの記録の先頭からこの順）。
 pub const DYNAMIC_RANGES: [(&str, f64, f64); 5] = [
     ("thresholdDb", -60.0, 0.0),
     ("rangeDb", -30.0, 30.0),
@@ -137,7 +137,7 @@ impl DynOp {
         }
     }
 
-    /// 操作の今の版。
+    /// 操作の今のバージョン。
     pub fn version(self) -> u16 {
         match self {
             Self::Compress => Compress::VERSION,
@@ -146,7 +146,7 @@ impl DynOp {
         }
     }
 
-    /// 文書の型の引数（差し替える印）。
+    /// 文書の型の引数（差し替えるフラグ）。
     fn template(self) -> serde_json::Value {
         match self {
             Self::Eq => serde_json::json!({ "bands": [] }),
@@ -155,7 +155,7 @@ impl DynOp {
     }
 }
 
-/// 見出し（[`DYN_ARGS_HEADER`] バイト。足りない分は 0）。
+/// 見出し（[`DYN_ARGS_HEADER`] バイト。不足分は 0）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DynArgsHead {
     /// レート・チャンネル・長さ・信号・区切り・単独で描く区間・イコライザの位相と出力の利得（[`EqArgsHead`] と同じ）。
@@ -173,7 +173,7 @@ impl DynArgsHead {
         b
     }
 
-    /// バイト列の頭から読む（足りない分は 0）。
+    /// バイト列の先頭から読む（不足分は 0）。
     pub fn read(data: &[u8]) -> Self {
         Self {
             eq: EqArgsHead::read(data),
@@ -237,8 +237,8 @@ fn ratio_piece(code: u8) -> Piece {
 }
 
 /// コンプの記録（[`COMPRESS_RECORD`] バイト）：0 スタイル（値 mod 4。3 は知らない綴り）・1 検出（値 mod 3。2 は知らない綴り）・
-/// 2〜12 [`COMPRESS_RANGES`] の数（比は [`ratio_piece`]）・13 旗（0 ビット M/S、1 ビット M/S を数 1 で書く、2 ビット知らない
-/// 項目、3 ビット sidechain を `null`）・14〜15 省く印（u16。ビット 0〜12 は記録の同じ番号の項目、13 は M/S、14 は
+/// 2〜12 [`COMPRESS_RANGES`] の数（比は [`ratio_piece`]）・13 フラグ（0 ビット M/S、1 ビット M/S を数 1 で書く、2 ビット知らない
+/// 項目、3 ビット sidechain を `null`）・14〜15 省くフラグ（u16。ビット 0〜12 は記録の同じ番号の項目、13 は M/S、14 は
 /// sidechain）。残りは 8 バイトずつのサイドチェーンのバンド。
 fn compress_text(body: &[u8], rate: f64) -> String {
     let at = |i: usize| body.get(i).copied().unwrap_or(0);
@@ -306,7 +306,7 @@ fn compress_text(body: &[u8], rate: f64) -> String {
     out
 }
 
-/// リミッターの記録（[`LIMIT_RECORD`] バイト）：0〜4 [`LIMIT_RANGES`] の数・5 省く印（ビット 0〜4）・6 旗（0 ビット知らない
+/// リミッターの記録（[`LIMIT_RECORD`] バイト）：0〜4 [`LIMIT_RANGES`] の数・5 省くフラグ（ビット 0〜4）・6 フラグ（0 ビット知らない
 /// 項目、1 ビット持たない引数 `mix`）。残りは使わない。
 fn limit_text(body: &[u8], rate: f64) -> String {
     let at = |i: usize| body.get(i).copied().unwrap_or(0);
@@ -330,7 +330,7 @@ fn limit_text(body: &[u8], rate: f64) -> String {
     out
 }
 
-/// 動き 1 つ（6 バイト）：0〜4 [`DYNAMIC_RANGES`] の数・5 旗（ビット 0〜4 は同じ番号の項目を省く、5 ビット知らない項目、
+/// 動き 1 つ（6 バイト）：0〜4 [`DYNAMIC_RANGES`] の数・5 フラグ（ビット 0〜4 は同じ番号の項目を省く、5 ビット未知の項目、
 /// 6 ビット `null`、7 ビット動きを書かない）。
 fn dynamic_text(d: &[u8], rate: f64) -> Option<String> {
     let at = |i: usize| d.get(i).copied().unwrap_or(0);
@@ -356,7 +356,7 @@ fn dynamic_text(d: &[u8], rate: f64) -> Option<String> {
     Some(out)
 }
 
-/// イコライザ：見出しの `mode` の下位 2 ビットが位相（省く・`minimum`・`linear`・知らない綴り）、上位 6 ビットが出力の利得
+/// イコライザ：見出しの `mode` の下位 2 ビットが位相（省く・`minimum`・`linear`・未知の綴り）、上位 6 ビットが出力の利得
 /// （0〜47 は −30〜+30 dB、48〜63 は ±30 の端の表）。本文は [`EQ_DYN_BAND`] バイトずつのバンド。
 fn eq_text(head: &EqArgsHead, body: &[u8], rate: f64) -> String {
     let mut out = String::new();
@@ -472,9 +472,9 @@ const BAND_SLOPES: [f64; 8] = [6.0, 12.0, 18.0, 24.0, 36.0, 48.0, 72.0, 96.0];
 const BAND_LIMIT: usize = 24;
 const SECTION_LIMIT: u64 = 48;
 
-/// バンドの列（`sidechain`・`bands`）の凍結した範囲の外の最初のもの（`dynamic` は `movable` の所だけ。動かせるのは
-/// ベル・シェルフ、動かせない所は `null` も外）。`linear` は直線位相のイコライザ（オンで幅が 0 でない動きは外。幅を書かなければ
-/// 既定の −6）。`at` は誤りの名前の頭。
+/// バンドの列（`sidechain`・`bands`）の凍結した範囲の外の最初のもの（`dynamic` は `movable` の箇所だけ。動かせるのは
+/// ベル・シェルフ、動かせない部分は `null` も外）。`linear` は直線位相のイコライザ（オンで幅が 0 でない動きは外。幅を書かなければ
+/// 既定の −6）。`at` はエラーの名前の先頭。
 fn bad_bands(list: &serde_json::Value, movable: bool, linear: bool, at: &str) -> Option<String> {
     let Some(list) = list.as_array() else {
         return Some(format!("{at}（列でない）"));
@@ -515,7 +515,7 @@ fn bad_bands(list: &serde_json::Value, movable: bool, linear: bool, at: &str) ->
         }
         if let Some(d) = b.get("dynamic") {
             if !movable {
-                return Some(name("dynamic（動きを持てない所）"));
+                return Some(name("dynamic（動きを持てない部分）"));
             }
             if !d.is_null() {
                 if !matches!(kind, Some("bell" | "lowShelf" | "highShelf")) {
@@ -554,8 +554,8 @@ fn bad_bands(list: &serde_json::Value, movable: bool, linear: bool, at: &str) ->
 }
 
 /// 引数の JSON `v` が凍結した範囲の外の値を持てば、その項目の名前。範囲（[`COMPRESS_RANGES`]・[`LIMIT_RANGES`]・
-/// [`DYNAMIC_RANGES`]・バンドの列）と、型の違う値・知らない項目・知らない綴り（スタイル・検出・位相・バンドの型と
-/// チャンネル）・凍結した契約に入れない項目（リミッターの `mix` など。知らない項目として）を見る。引数の記述
+/// [`DYNAMIC_RANGES`]・バンドの列）と、型の違う値・未知の項目・未知の綴り（スタイル・検出・位相・バンドの型と
+/// チャンネル）・凍結した契約に入れない項目（リミッターの `mix` など。未知の項目として）を見る。引数の記述
 /// （`OpParams::schema`）とは別に、docs/editing.md の凍結した引数から書いたもの。
 pub fn out_of_frozen_range(op: DynOp, v: &serde_json::Value) -> Option<String> {
     match op {
@@ -618,7 +618,7 @@ pub fn out_of_frozen_range(op: DynOp, v: &serde_json::Value) -> Option<String> {
 /// [`check_dyn_text`] の結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DynOutcome {
-    /// 読み込み・compile が断った。
+    /// 読み込み・compile が拒否した。
     Refused,
     /// 状態の表を使わずに描いた（コンプの何も変えない引数・利得だけ、段のないイコライザ）。
     Plain,
@@ -633,7 +633,7 @@ pub enum DynOutcome {
 }
 
 impl DynOutcome {
-    /// 状態を運ぶ核で描くか（有限でない入力の位置は元の値のまま）。
+    /// 状態を運ぶカーネルで描くか（有限でない入力の位置は元の値のまま）。
     fn stateful(self) -> bool {
         !matches!(self, Self::Refused | Self::Plain)
     }
@@ -646,7 +646,7 @@ enum Parsed {
     Eq(EqParams, eq::Resolved),
 }
 
-/// 1 ノードの文書に本文を差し込んで読み込む（文書の形が変わるもの・断るものは None）。
+/// 1 ノードの文書に本文を差し込んで読み込む（文書の形が変わるもの・拒否するものは None）。
 fn load_single(engine: &Engine, op: DynOp, params: &[u8]) -> Result<Option<Graph>, EngineError> {
     let internal = |m: String| EngineError::Internal(format!("{}：{m}", op.id()));
     let mut template = Graph::new_single();
@@ -657,7 +657,7 @@ fn load_single(engine: &Engine, op: DynOp, params: &[u8]) -> Result<Option<Graph
     let at = canon
         .windows(mark.len())
         .position(|w| w == mark.as_slice())
-        .ok_or_else(|| internal("文書の型に引数の印がありません".into()))?;
+        .ok_or_else(|| internal("文書の型に引数のフラグがありません".into()))?;
     let head = at + br#""params":"#.len();
     let mut raw = Vec::with_capacity(canon.len() + params.len());
     raw.extend_from_slice(&canon[..head]);
@@ -699,7 +699,7 @@ fn render_once(
     ))
 }
 
-/// ダイナミクスの操作 `op` の引数 `params`（JSON）を音声 `input` に当てて確かめる（モジュールの説明）。`chunks` は核を順に
+/// ダイナミクスの操作 `op` の引数 `params`（JSON）を音声 `input` に適用して確認する（モジュールの説明）。`chunks` はカーネルを順に
 /// 描く区切り 2 つ、`sub` は単独で描く区間（長さに止める）。見つけた不具合は `Err`（`Internal`）。
 pub fn check_dyn(
     engine: &Engine,
@@ -715,7 +715,7 @@ pub fn check_dyn(
     check_dyn_text(engine, op, &text, input, chunks, sub, heap)
 }
 
-/// [`check_dyn`] の、引数の JSON の本文 `params`（生のバイト列）を 1 ノードの文書に差し込み、エンジンの読み込みから通す版。
+/// [`check_dyn`] の、引数の JSON の本文 `params`（生のバイト列）を 1 ノードの文書に差し込み、エンジンの読み込みから通すバージョン。
 #[allow(clippy::too_many_lines)]
 pub fn check_dyn_text(
     engine: &Engine,
@@ -738,7 +738,7 @@ pub fn check_dyn_text(
     let Ok(plan) = engine.compile(&g, &shapes) else {
         return Ok(DynOutcome::Refused);
     };
-    // 範囲の外は検証で弾かれる（JSON として読めるときだけ。読めない字句は読み込みが断っている）
+    // 範囲の外は検証で弾かれる（JSON として読めるときだけ。読めない字句は読み込みが拒否している）
     if let Some(key) = serde_json::from_slice::<serde_json::Value>(params)
         .ok()
         .and_then(|v| out_of_frozen_range(op, &v))
@@ -764,7 +764,7 @@ pub fn check_dyn_text(
         DynOp::Eq => {
             let p: EqParams = serde_json::from_value(params.clone()).map_err(read_err)?;
             let r = eq::resolve(&p, rate, channels).map_err(|e| {
-                internal(format!("compile を通った引数を推論の扱いが断ります: {e}"))
+                internal(format!("compile を通った引数を推論の扱いが拒否します: {e}"))
             })?;
             Parsed::Eq(p, r)
         }
@@ -793,7 +793,7 @@ pub fn check_dyn_text(
         Parsed::Eq(..) => DynOutcome::EqStatic,
     };
 
-    // 見積もりと描画（確保の山を測る。入力の値は測る前からあるので見積もりにも入れない）
+    // 見積もりと描画（確保のピークを測る。入力の値は測る前からあるので見積もりにも入れない）
     let tasks = heap.map_or(1, |h| h.tasks());
     let spec = EstimateSpec::new(tasks).all_inputs(&plan, Source::Held);
     let est = engine.estimate(&plan, &spec, None)?;
@@ -806,7 +806,7 @@ pub fn check_dyn_text(
         let used = h.peak().saturating_sub(base);
         if used > est.render.saturating_add(EQ_HEAP_SLACK) {
             return Err(internal(format!(
-                "描く間の確保の山 {used} バイトが見積もり {} バイト（＋{EQ_HEAP_SLACK}）を超えました（{outcome:?}・{} スレッド）",
+                "描く間の確保のピーク {used} バイトが見積もり {} バイト（＋{EQ_HEAP_SLACK}）を超えました（{outcome:?}・{} スレッド）",
                 est.render, tasks
             )));
         }
@@ -826,7 +826,7 @@ pub fn check_dyn_text(
     let ins = audio.to_planes()?;
     let outs = out.to_planes()?;
 
-    // 値：有限な入力は NaN にならない（あふれえない大きさなら有限）。有限でない入力は、状態を運ぶ核なら元の値のまま
+    // 値：有限な入力は NaN にならない（あふれえない大きさなら有限）。有限でない入力は、状態を運ぶカーネルなら元の値のまま
     let peak_in = ins
         .iter()
         .flat_map(|p| p.iter())
@@ -875,7 +875,7 @@ pub fn check_dyn_text(
     let again = Engine::with_limits(engine.limits().clone())?;
     let plan2 = again
         .compile(&g, &shapes)
-        .map_err(|e| internal(format!("2 回めの compile が断りました: {e:?}")))?;
+        .map_err(|e| internal(format!("2 回めの compile が拒否しました: {e:?}")))?;
     let (out2, warnings2) = render_once(&again, &plan2, input)
         .map_err(|e| internal(format!("2 回めが描けません: {e}")))?;
     let Value::Audio(out2) = &out2 else {
@@ -898,29 +898,29 @@ pub fn check_dyn_text(
         )));
     }
 
-    // E18：核を区切って描いても実行器の描画とビット一致
+    // E18：カーネルを区切って描いても実行器の描画とビット一致
     let reg = engine
         .registry()
         .get(op.id(), op.version())
         .ok_or_else(|| internal("登録表にありません".into()))?;
     let any = reg
         .parse(&params)
-        .map_err(|e| internal(format!("compile を通った引数を parse が断ります: {e}")))?;
+        .map_err(|e| internal(format!("compile を通った引数を parse が拒否します: {e}")))?;
     let limits = crate::Limits::default();
     let make_kernel = |reg: &dyn crate::op::DynOp| {
         let any = reg
             .parse(&params)
-            .map_err(|e| internal(format!("compile を通った引数を parse が断ります: {e}")))?;
+            .map_err(|e| internal(format!("compile を通った引数を parse が拒否します: {e}")))?;
         let mut cx = ApplyCx::new(&NoMonitor, &limits, node.seed, crate::doc::RULES);
         match reg.audio_kernel(any.as_ref(), &[input], &mut cx) {
             Some(Ok(k)) => Ok(k),
-            Some(Err(e)) => Err(internal(format!("核が作れません: {e}"))),
-            None => Err(internal("核がありません".into())),
+            Some(Err(e)) => Err(internal(format!("カーネルが作れません: {e}"))),
+            None => Err(internal("カーネルがありません".into())),
         }
     };
     let kernel = make_kernel(reg.as_ref())?;
     if (kernel.rate(), kernel.channels(), kernel.frames()) != (rate, channels, len as u64) {
-        return Err(internal("核の形が入力と違います".into()));
+        return Err(internal("カーネルの形が入力と違います".into()));
     }
     check_chunked(kernel.as_ref(), &outs, chunks, sub)
         .map_err(|m| internal(format!("{m}（{outcome:?}）")))?;
@@ -932,7 +932,7 @@ pub fn check_dyn_text(
     let lanes = channels / w;
     if declared != sw * lanes {
         return Err(internal(format!(
-            "系列の申告 {declared} 本が核の {sw} × {lanes} 組と違います（{outcome:?}）"
+            "系列の申告 {declared} 本がカーネルの {sw} × {lanes} 組と違います（{outcome:?}）"
         )));
     }
     if sw > 0 {
@@ -948,7 +948,7 @@ pub fn check_dyn_text(
         };
         let step = chunks[1].max(1);
         let kerr = |e: EngineError| internal(format!("系列が描けません: {e}"));
-        // 2 回めのエンジン（値の決定性と同じ）の核でも系列が同じ
+        // 2 回めのエンジン（値の決定性と同じ）のカーネルでも系列が同じ
         let reg2 = again
             .registry()
             .get(op.id(), op.version())
@@ -1007,7 +1007,7 @@ pub fn fuzz_dyn_args(data: &[u8]) -> Result<(), String> {
     fuzz_dyn_args_with(data, None)
 }
 
-/// [`fuzz_dyn_args`] の、確保の山を `heap` で測る版（cargo-fuzz の対象）。
+/// [`fuzz_dyn_args`] の、確保のピークを `heap` で測るバージョン（cargo-fuzz の対象）。
 pub fn fuzz_dyn_args_with(data: &[u8], heap: Option<&dyn HeapMeter>) -> Result<(), String> {
     let r = super::catch_own_panic(|| dyn_args_case(data, heap).map(|_| ()));
     match r {
@@ -1030,7 +1030,7 @@ pub fn dyn_args_case(data: &[u8], heap: Option<&dyn HeapMeter>) -> Result<DynOut
     let engine = Engine::with_limits(super::fuzz_limits())?;
     let frames = head.eq.frame_count();
     // 長い音声で 1 フレームずつ描くと遅いので、短い区切りは伸ばす（リミッターは区間ごとに覆うブロック（K ＋ 前後の V）を
-    // 直し直すので、もっと伸ばす。2,048 フレームを超えたら 257 以上：1 フレームずつでは ASan の下で 1 件 10 秒を超えた）
+    // 修正し直すので、もっと伸ばす。2,048 フレームを超えたら 257 以上：1 フレームずつでは ASan の下で 1 件 10 秒を超えた）
     let least = match (head.op(), frames) {
         (DynOp::Limit, 8_193..) => 16_381,
         (DynOp::Limit, 2_049..) => 257,
@@ -1059,7 +1059,7 @@ pub fn dyn_args_input(head: &DynArgsHead, body: &[u8]) -> Vec<u8> {
 }
 
 /// 確保を測る前に 1 度ずつ流す入力（48 kHz ステレオ 1,000 フレームのコンプ・リミッター・動くバンド。描くプール・パニックの
-/// 受け手の初めの確保を、測る山に入れない）。
+/// 受け手の初めの確保を、測るピークに入れない）。
 pub fn dyn_args_warm_inputs() -> Vec<Vec<u8>> {
     let head = |op: DynOp, mode: u8| DynArgsHead {
         eq: EqArgsHead {
@@ -1096,7 +1096,7 @@ pub fn dyn_args_warm_inputs() -> Vec<Vec<u8>> {
 /// コンプの記録（既定の中ほどの値。`set` の（番号, 値）で書き換える）。
 fn compress_record(set: &[(usize, u8)]) -> Vec<u8> {
     // スタイル clean・検出 peak・しきい値 約 −30・比 約 7.5（1 + 99·(0x5A/0xDF)³）・ニー 6・range 60・attack・release・
-    // hold 0・先読み 0・リンク 100・mix 100・出力の利得 約 +0.1 dB、旗なし、省く印なし
+    // hold 0・先読み 0・リンク 100・mix 100・出力の利得 約 +0.1 dB、フラグなし、省くフラグなし
     let mut r = vec![
         0, 0, 0x78, 0x5A, 0x14, 0xEF, 0x30, 0x40, 0, 0, 0xEF, 0xEF, 0x78, 0, 0, 0,
     ];
@@ -1115,8 +1115,8 @@ fn eq_band(b: EqArgsBand, d: [u8; 6]) -> Vec<u8> {
     v
 }
 
-/// 種：操作の例の引数（JSON の本文。見出しを替えて）と、凍結した範囲の端・外を 1 つずつ突く記録、スタイル・検出・比 ∞・
-/// M/S・サイドチェーン・長い音声・NaN と ±∞ の標本・上限を超えるバンドの数。
+/// シード：操作の例の引数（JSON の本文。見出しを替えて）と、凍結した範囲の端・外を 1 つずつ突く記録、スタイル・検出・比 ∞・
+/// M/S・サイドチェーン・長い音声・NaN と ±∞ のサンプル・上限を超えるバンドの数。
 #[allow(clippy::too_many_lines)]
 pub fn dyn_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
     let head =
@@ -1169,7 +1169,7 @@ pub fn dyn_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
         }
     }
 
-    // コンプ：スタイル 4 つ × 検出 3 つ（知らない綴りは断る）、比 ∞
+    // コンプ：スタイル 4 つ × 検出 3 つ（未知の綴りは拒否する）、比 ∞
     let comp = |set: &[(usize, u8)], channels: u8, frames: u16, signal: u8| {
         dyn_args_input(
             &head(DynOp::Compress, 48_000, channels, frames, signal, 0x32, 0),
@@ -1183,13 +1183,13 @@ pub fn dyn_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
     }
     seeds.push(comp(&[(3, 0xE0), (0, 1)], 1, 2_000, 0));
     seeds.push(comp(&[(3, 0xE7), (0, 2), (2, 0xC0)], 0, 2_000, 0));
-    // 数の引数 11 個の端の表を 1 つずつ（ほかは範囲の中。受け付ける端も断る端も）
+    // 数の引数 11 個の端の表を 1 つずつ（ほかは範囲の中。受け付ける端も拒否する端も）
     for i in 0..COMPRESS_RANGES.len() {
         for k in 0..16u8 {
             seeds.push(comp(&[(2 + i, 0xF0 | k)], 1, 500, 0));
         }
     }
-    // M/S（ステレオ・モノラル・3 チャンネル）・M/S を数で書く・知らない項目・sidechain を null・項目をすべて省く
+    // M/S（ステレオ・モノラル・3 チャンネル）・M/S を数で書く・未知の項目・sidechain を null・項目をすべて省く
     for channels in 0..3u8 {
         seeds.push(comp(&[(13, 0x01), (0, 2)], channels, 2_000, 0));
     }
@@ -1207,8 +1207,8 @@ pub fn dyn_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
     seeds.push(comp(&[(11, 0xF0)], 1, 1_000, 0));
     seeds.push(comp(&[(3, 0), (12, 0xF0), (11, 0x70)], 1, 1_000, 0));
     seeds.push(comp(&[(5, 0xF0)], 1, 1_000, 0));
-    // サイドチェーン：ローカット・ベル・ハイシェルフ（M/S と NaN の標本・長い音声）、ナイキストちょうどのローカット（断る）、
-    // 動きを持つバンド（凍結した v1 の契約として断る）、25 本（断る）
+    // サイドチェーン：ローカット・ベル・ハイシェルフ（M/S と NaN のサンプル・長い音声）、ナイキストちょうどのローカット（拒否する）、
+    // 動きを持つバンド（凍結した v1 の契約として拒否する）、25 本（拒否する）
     let side = |kind: u8, hz: f64, gain: u8, slope: u8, channel: u8| {
         EqArgsBand {
             kind,
@@ -1260,12 +1260,12 @@ pub fn dyn_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
         &head(DynOp::Compress, 48_000, 1, 500, 0, 0x11, 0),
         &many,
     ));
-    // パンチ・オプトで比 ∞・ニー 72・長い音声（状態の表の格子をまたぐ）と NaN・±∞ の標本
+    // パンチ・オプトで比 ∞・ニー 72・長い音声（状態の表の格子をまたぐ）と NaN・±∞ のサンプル
     seeds.push(comp(&[(0, 1), (3, 0xE0), (4, 0xF1)], 1, 1_000, 0x80));
     seeds.push(comp(&[(0, 2), (1, 1), (9, 0x40)], 2, 4_000, 0x41));
 
-    // リミッター：数の引数 5 個の端の表を 1 つずつ、項目を省く・知らない項目・持たない引数、上限 −30・入力の利得 24・
-    // 先読み 0 と 20 ms（768 kHz）・release 1 ms、リンク 0・50・100（1〜3 チャンネル）、長い音声と NaN・±∞ の標本
+    // リミッター：数の引数 5 個の端の表を 1 つずつ、項目を省く・未知の項目・持たない引数、上限 −30・入力の利得 24・
+    // 先読み 0 と 20 ms（768 kHz）・release 1 ms、リンク 0・50・100（1〜3 チャンネル）、長い音声と NaN・±∞ のサンプル
     let lim_record = |set: &[(usize, u8)]| {
         let mut r = vec![0xC0u8, 0x80, 0x60, 0x50, 0xEF, 0, 0, 0];
         for &(i, v) in set {
@@ -1303,8 +1303,8 @@ pub fn dyn_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
     seeds.push(lim(&[(1, 0xA0)], 48_000, 0, 1_000, 0x80));
     seeds.push(lim(&[(1, 0xA0)], 96_000, 2, 4_000, 0x46));
 
-    // イコライザ：動きの数 5 個の端の表を 1 つずつ（ベル）、動きを省く・null・知らない項目・書かない、動かせない型の動き
-    // （断る）、幅 0（動かない）、M/S の動くバンド、直線位相の動くバンド（断る）、24 本・25 本、長い音声と NaN・±∞ の標本
+    // イコライザ：動きの数 5 個の端の表を 1 つずつ（ベル）、動きを省く・null・未知の項目・書かない、動かせない型の動き
+    // （拒否する）、幅 0（動かない）、M/S の動くバンド、直線位相の動くバンド（拒否する）、24 本・25 本、長い音声と NaN・±∞ のサンプル
     let bell = EqArgsBand {
         freq: freq_code(1_000.0),
         gain: 0x90,
@@ -1488,11 +1488,11 @@ pub fn random_limit_params(r: &mut ChaCha8Rng) -> serde_json::Value {
     })
 }
 
-/// チャンネル（系列）ごとの標本の列。
+/// チャンネル（系列）ごとのサンプルの列。
 pub type Planes = Vec<Vec<f32>>;
 
-/// 操作 `op` の引数 `params` を音声 `input` に当てた核で、全体の出力と表示だけの系列（組の順に、組ごとの系列を並べたもの）を
-/// 描く（M18 段 6 の性質テスト。核は実行器と同じ口 `Op::audio_kernel` で作る）。
+/// 操作 `op` の引数 `params` を音声 `input` に適用したカーネルで、全体の出力と表示だけの系列（組の順に、組ごとの系列を並べたもの）を
+/// 描く（M18 段 6 の性質テスト。カーネルは実行器と同じ API `Op::audio_kernel` で作る）。
 pub fn render_kernel(
     op: DynOp,
     params: &serde_json::Value,
@@ -1508,7 +1508,7 @@ pub fn render_kernel(
     let mut cx = ApplyCx::new(&NoMonitor, &limits, 0, crate::doc::RULES);
     let kernel = reg
         .audio_kernel(any.as_ref(), &[input], &mut cx)
-        .ok_or_else(|| EngineError::Internal(format!("{} の核がありません", op.id())))??;
+        .ok_or_else(|| EngineError::Internal(format!("{} のカーネルがありません", op.id())))??;
     let meta = match input {
         Value::Audio(a) => a.meta.clone(),
         _ => return Err(EngineError::Internal("入力が音声ではありません".into())),

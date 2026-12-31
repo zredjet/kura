@@ -1,17 +1,17 @@
 //! 音声の範囲の描画（M13 段 1。docs/editing.md §12.5）：`render_area`（area.rs）の音声の部品。
 //!
-//! - 音声の範囲を持つノード（[`Engine::audio_regional`]）：有効で、出力と入力 0 が音声で、`Op::audio_reach`（核が入力 0 の
+//! - 音声の範囲を持つノード（[`Engine::audio_regional`]）：有効で、出力と入力 0 が音声で、`Op::audio_reach`（カーネルが入力 0 の
 //!   どこを読むか）が `Global` でないもの。申告した解析（normalize のラウドネス）は先に解く（キャッシュ・入力が完全な値なら
-//!   そのまま当てる）。
-//! - 要る区間は出力のチャンク（`AUDIO_CHUNK`）に揃え（[`round_to_chunks`]）、`audio_reach` で入力 0 へ写す。前から描くときは、
-//!   揃えた区間に掛かるチャンクだけを核で描き（`audio::render_chunks`。ずらした写しは入力の実体を共有）、ほかのチャンクは
+//!   そのまま適用する）。
+//! - 要る区間は出力のチャンク（`AUDIO_CHUNK`）に揃え（[`round_to_chunks`]）、`audio_reach` で入力 0 へコピーする。前から描くときは、
+//!   揃えた区間に掛かるチャンクだけをカーネルで描き（`audio::render_chunks`。ずらしたコピーは入力の実体を共有）、ほかのチャンクは
 //!   前の値のもの（継ぎはぎ）か無効にする。
-//! - 部分の値はキャッシュに入れない。全体を描いたノードは `render_cached` の外れの道と同じ（由来 Exact で入れる）。
-//! - 申告した解析の入力が部分の値でキャッシュにもなければ、入力のポートを窓ごとに描いて流れの解析（`Analysis::stream`）で
-//!   解く（流し解き。結果はキャッシュに入れる）。
+//! - 部分の値はキャッシュに入れない。全体を描いたノードは `render_cached` の外れの経路と同じ（由来 Exact で入れる）。
+//! - 申告した解析の入力が部分の値でキャッシュにもなければ、入力のポートを窓ごとに描いてストリームの解析（`Analysis::stream`）で
+//!   解く（ストリーミング求解。結果はキャッシュに入れる）。
 //! - 流れ（[`Engine::stream_audio`]）：出力を `STREAM_CHUNKS` チャンクの窓ごとに描いて `AudioSink` に渡す。
 //!   [`Engine::digest_audio_output`] は 1 回流してダイジェストを取る（`audio::digest::PcmTreeDigest`）。
-//! - 何度でも区間を選んで流せる出力（[`Engine::output_stream`]・[`OutputStream`]。M13 段 3）：流し解きの結果を呼び出しを
+//! - 何度でも区間を選んで流せる出力（[`Engine::output_stream`]・[`OutputStream`]。M13 段 3）：ストリーミング求解の結果を呼び出しを
 //!   またいで持ち、警告を（ノード・符号・文で重複を除いて）計画の順に集める。保存の `Encoder::encode_stream` が読む。
 
 use std::collections::BTreeMap;
@@ -35,8 +35,8 @@ use crate::op::{Applied, ApplyCx};
 use crate::shape::{Dim, Shape};
 use crate::value::{AUDIO_CHUNK, Audio, AudioMeta, ChunkSet, Value};
 
-/// 要る範囲を、出力の音声のチャンクの格子に広げる：区間 [a, b) を [⌊a/C⌋·C, ⌈b/C⌉·C) ∩ [0, n) に（核はチャンクごとに描くので、
-/// 入力に要る区間はチャンクの区間から逆写しする）。`All` は長さが決まっていれば全区間に開く。画素の範囲は `All`。
+/// 要る範囲を、出力の音声のチャンクの格子に広げる：区間 [a, b) を [⌊a/C⌋·C, ⌈b/C⌉·C) ∩ [0, n) に（カーネルはチャンクごとに描くので、
+/// 入力に要る区間はチャンクの区間から逆写像する）。`All` は長さが決まっていれば全区間に開く。画素の範囲は `All`。
 pub(super) fn round_to_chunks(area: &Area, shape: &Shape) -> Area {
     let Shape::Audio { frames, .. } = shape else {
         return area.clone();
@@ -63,7 +63,7 @@ pub(super) fn round_to_chunks(area: &Area, shape: &Shape) -> Area {
     }
 }
 
-/// チャンクに揃えた区間を、両側へ 1 チャンクずつ広げる（[0, n) で切る。見積もりだけ：流れの間の窓は、要る区間の揃い方が
+/// チャンクに揃えた区間を、両側へ 1 チャンクずつ広げる（[0, n) で切る。見積もりだけ：ストリームの間の窓は、要る区間の揃い方が
 /// 窓ごとに違い、同じ長さでも 1 チャンク多く掛かりうる。広げた区間で数えれば、どの窓よりも少なくならない）。
 pub(super) fn pad_chunks(area: &Area, shape: &Shape) -> Area {
     let (Area::Samples(spans), Shape::Audio { frames, .. }) = (area, shape) else {
@@ -77,7 +77,7 @@ pub(super) fn pad_chunks(area: &Area, shape: &Shape) -> Area {
     Area::samples(out)
 }
 
-/// 長さの決まった音声の形か（流し解きは長さの決まったポートだけを流す）。
+/// 長さの決まった音声の形か（ストリーミング求解は長さの決まったポートだけを流す）。
 fn exact_audio(shape: &Shape) -> bool {
     matches!(
         shape,
@@ -159,16 +159,16 @@ pub(super) struct AudioRun {
     pub map_warnings: Vec<Issue>,
     /// 描いたチャンクの数（番号の数）。
     pub drawn: u64,
-    /// 入力の実体を共有したチャンクの数（ずらした写し）。
+    /// 入力の実体を共有したチャンクの数（ずらしたコピー）。
     pub shared: u64,
 }
 
 impl Engine {
-    /// 出力 `output` の範囲 `area` を描く核の重さの見込み（ns。M17 段 7）：範囲の描画と同じ後ろからの走査
-    /// （`region_needs`。キャッシュに当たるノードで止める）で描くノードと要る範囲を集め、重い核（`Op::kernel_ns_per_frame`・
-    /// `Op::kernel_setup_ns` が正）のノードごとに、核を作る固定の時間 ＋ ns / フレーム × 描くフレーム（要る区間をチャンクに
+    /// 出力 `output` の範囲 `area` を描くカーネルの重さの見込み（ns。M17 段 7）：範囲の描画と同じ後ろからの走査
+    /// （`region_needs`。キャッシュにヒットするノードで止める）で描くノードと要る範囲を集め、重いカーネル（`Op::kernel_ns_per_frame`・
+    /// `Op::kernel_setup_ns` が正）のノードごとに、カーネルを作る固定の時間 ＋ ns / フレーム × 描くフレーム（要る区間をチャンクに
     /// 揃えた長さ。範囲を持たないノードは全体）を足す。
-    /// 呼び手（エディタ）が、操作中の手を握る計画で描くかを決めるのに使う（値に効かない。キャッシュの使った順は変えない）。
+    /// 呼び出し側（エディタ）が、操作中の編集操作を保持用の計画で描くかを決めるのに使う（値に効かない。キャッシュの使った順は変えない）。
     pub fn kernel_render_ns(
         &self,
         plan: &Plan,
@@ -251,8 +251,8 @@ impl Engine {
         Ok(reach != Reach::Global)
     }
 
-    /// 申告した解析を、範囲の描画の前に解けるか（キャッシュにあるか、入力のポートが完全な値（計画の入力・キャッシュに当たる
-    /// ノード）か、入力を流して解ける（`Analysis::stream`。流し解き）か）。解けなければ、そのノードは全体で描く。
+    /// 申告した解析を、範囲の描画の前に解けるか（キャッシュにあるか、入力のポートが完全な値（計画の入力・キャッシュにヒットする
+    /// ノード）か、入力をストリーミングで解ける（`Analysis::stream`。ストリーミング求解）か）。解けなければ、そのノードは全体で描く。
     pub(super) fn needs_ready(
         &self,
         cx: &PassCx<'_>,
@@ -271,7 +271,7 @@ impl Engine {
             if cx.port_complete(cache, r) || cache.contains_analysis(&key) {
                 continue;
             }
-            // 流し解きは長さの決まったポートだけ（`stream_port` が断る形を、流せるものとして数えない）
+            // ストリーミング求解は長さの決まったポートだけ（`stream_port` が拒否する形を、流せるものとして数えない）
             let streamable = match cx.shapes.port(r) {
                 Some(shape) if exact_audio(&shape) => self
                     .solvable(need)?
@@ -286,7 +286,7 @@ impl Engine {
         Ok(true)
     }
 
-    /// 申告した解析がどれも、入力の形で流して解けるか（キャッシュを見ない見積もりの判定。流せる解析は、範囲の描画で
+    /// 申告した解析がどれも、入力の形でストリーミングで解けるか（キャッシュを見ない見積もりの判定。流せる解析は、範囲の描画で
     /// いつも解ける）。
     pub(super) fn needs_streamable(
         &self,
@@ -313,8 +313,8 @@ impl Engine {
 
     /// 音声の範囲を持つノード 1 つを、`rounded`（出力のチャンクに揃えた区間）のチャンクだけ描く（`draw` があれば、そのチャンク
     /// だけ。継ぎはぎの出力のノードが、前の値と共有するチャンクを描き直さないように集合で渡す）。全体の描画と同じ `apply_node`
-    /// を通る（写し方の確かめ・メタデータの写しは同じ）。申告した解析は先に解く（流し解きした結果 → キャッシュ → 入力が完全な
-    /// 値なら解いて入れる）。核のメタデータ（`meta()`、なければ入力 0 のもの）を付けて描き、写し方は実行器が当て直す。
+    /// を通る（コピー方法の確認・メタデータの写像は同じ）。申告した解析は先に解く（ストリーミング求解した結果 → キャッシュ → 入力が完全な
+    /// 値なら解いて入れる）。カーネルのメタデータ（`meta()`、なければ入力 0 のもの）を付けて描き、コピー方法は実行器が再適用する。
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run_audio_region(
         &self,
@@ -335,10 +335,10 @@ impl Engine {
             node_seed(node, &cx.source),
             cx.plan.rules,
         );
-        // 描くチャンクがない（継ぎはぎで前の値とすべて共有する・頼んだ区間がない）ノードで、申告した解析がこの描画の表にも
-        // キャッシュにもない（解くには入力を流すか値に当てる）ときは、解かず、核も作らない（上流の手で表の入力が変わっても、
-        // 表示の外なら長い入力を流し直さない。M17 段 1）。メタデータを写す操作で、出力の形が入力 0 と同じときだけ（メタデータは
-        // 入力 0 のもの。このノードの警告は出ない：警告は描いたノードの分だけ）。解析が手元にあれば、核を作って警告を出す
+        // 描くチャンクがない（継ぎはぎで前の値とすべて共有する・要求した区間がない）ノードで、申告した解析がこの描画の表にも
+        // キャッシュにもない（解くには入力を流すか値に適用する）ときは、解かず、カーネルも作らない（上流の編集操作で表の入力が変わっても、
+        // 表示の外なら長い入力を流し直さない。M17 段 1）。メタデータをコピーする操作で、出力の形が入力 0 と同じときだけ（メタデータは
+        // 入力 0 のもの。このノードの警告は出ない：警告は描いたノードの範囲だけ）。解析が手元にあれば、カーネルを作って警告を出す
         if let Some(blank) = blank_region(node, ins, rounded, draw)
             && !self.needs_at_hand(cx, cache, node, presolved)?
         {
@@ -366,15 +366,15 @@ impl Engine {
                     } else if let Some(out) = cache.get_analysis(&key) {
                         out
                     } else {
-                        // 入力が部分の値：入力のポートを窓ごとに流して解く（流し解き）
+                        // 入力が部分の値：入力のポートを窓ごとにストリーミングで解く（ストリーミング求解）
                         let r = node.inputs.get(need.input).ok_or_else(|| {
                             EngineError::Internal("解析する入力のポートがありません".into())
                         })?;
                         self.presolve(cx, cache, r, need, a.as_ref(), presolved, stats, mon)
                             .map_err(|e| e.at(node.id))?
                     };
-                    // どの道で得た結果も、この描画の中の表に入れる（キャッシュの上限が 0 か追い出されても、下流の流し解きの
-                    // 窓ごとに同じ計測を解き直さない。検証の直し）
+                    // どの経路で得た結果も、この描画の中の表に入れる（キャッシュの上限が 0 か追い出されても、下流のストリーミング求解の
+                    // 窓ごとに同じ計測を解き直さない。検証後の修正）
                     presolved.insert(key, out.clone());
                     out
                 };
@@ -400,7 +400,7 @@ impl Engine {
             apply_node(cx.plan.rules, node, ins, &mut acx, &mut |refs, _, kcx| {
                 let k = node.op.audio_kernel(params, refs, kcx).ok_or_else(|| {
                     EngineError::Internal(format!(
-                        "{} は音声を出すのに核を返しませんでした",
+                        "{} は音声を出すのにカーネルを返しませんでした",
                         node.op.id()
                     ))
                 })??;
@@ -430,7 +430,7 @@ impl Engine {
             .map_err(|e| e.at(node.id))?;
         if acx.analyses_solved_in_place() != 0 {
             return Err(EngineError::Internal(format!(
-                "{} が先に解いていない解析を使いました（needs と核の食い違い）",
+                "{} が先に解いていない解析を使いました（needs とカーネルの食い違い）",
                 node.op.id()
             )));
         }
@@ -467,13 +467,13 @@ impl crate::audio::AudioKernel for Blank {
 
     fn render(&self, _ch: usize, _start: u64, _out: &mut [f32]) -> Result<(), EngineError> {
         Err(EngineError::Internal(
-            "描くチャンクのないノードの核を描こうとしました".into(),
+            "描くチャンクのないノードのカーネルを描こうとしました".into(),
         ))
     }
 }
 
-/// 申告した解析のある音声の範囲のノードで、描くチャンクがなく、メタデータを写す操作（`MetaAccess::Map`）で出力の形が入力 0 と
-/// 同じなら、その形（解析を解かず、核を作らずに、前の値のチャンクか無効なチャンクだけの値を作る）。
+/// 申告した解析のある音声の範囲のノードで、描くチャンクがなく、メタデータをコピーする操作（`MetaAccess::Map`）で出力の形が入力 0 と
+/// 同じなら、その形（解析を解かず、カーネルを作らずに、前の値のチャンクか無効なチャンクだけの値を作る）。
 pub(super) fn blank_region(
     node: &PlannedNode,
     ins: &[Value],
@@ -531,7 +531,7 @@ impl Engine {
         Ok(true)
     }
 
-    /// [`blank_region`] のノードを描く（前の値のチャンクを共有し、ほかは無効。メタデータは入力 0 のものを写す）。
+    /// [`blank_region`] のノードを描く（前の値のチャンクを共有し、ほかは無効。メタデータは入力 0 のものをコピーする）。
     fn blank_audio_region(
         &self,
         cx: &PassCx<'_>,
@@ -580,17 +580,17 @@ impl Engine {
     }
 }
 
-/// 流れの数（[`Engine::stream_audio`] の 1 回の分）。
+/// 流れの数（[`Engine::stream_audio`] の 1 回の量）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StreamStats {
     /// 描いて渡した窓の数。
     pub windows: u64,
-    /// 窓の範囲の描画の数の和（流し解きの入れ子を含む）。
+    /// 窓の範囲の描画の数の和（ストリーミング求解の入れ子を含む）。
     pub area: AreaStats,
 }
 
-/// 流し解きの途中の流れ（描画の中の流し解きと、区切りで進める仕事 `PresolveJob` が同じものを使う。M17 段 3）：解析の流れ・
-/// 流れの形とメタデータ（最初の窓で決まる）・受け手が食べ終えた位置（フレーム）。
+/// ストリーミング求解の途中の流れ（描画の中のストリーミング求解と、区切りで進める処理 `PresolveJob` が同じものを使う。M17 段 3）：解析の流れ・
+/// ストリームの形とメタデータ（最初の窓で決まる）・受け手が消費し終えた位置（フレーム）。
 pub(super) struct Solving {
     pub stream: Box<dyn AudioStream>,
     pub info: Option<StreamInfo>,
@@ -598,12 +598,12 @@ pub(super) struct Solving {
 }
 
 impl Solving {
-    /// 流し終えた流れの終わり（長さとメタデータ）。
+    /// 流し終えたストリームの終わり（長さとメタデータ）。
     fn end(&self) -> Result<StreamEnd, EngineError> {
         let info = self
             .info
             .as_ref()
-            .ok_or_else(|| EngineError::Internal("流し解きの流れが始まっていません".into()))?;
+            .ok_or_else(|| EngineError::Internal("ストリーミング求解が始まっていません".into()))?;
         Ok(StreamEnd {
             frames: info.frames,
             meta: info.meta.clone(),
@@ -611,8 +611,8 @@ impl Solving {
     }
 }
 
-/// 流れを解析に渡す包み（流し解き）。`begin` の形とメタデータを覚え、食べ終えた位置を進める。`atomic` なら `feed` に中止
-/// しない監視を渡す（区切りで進める仕事：窓を描く側だけが中止を見るので、受け手の状態は窓の境でしか止まらず、続きから
+/// 流れを解析に渡す包み（ストリーミング求解）。`begin` の形とメタデータを保持し、消費し終えた位置を進める。`atomic` なら `feed` に中止
+/// しない監視を渡す（区切りで進める処理：窓を描く側だけが中止を見るので、受け手の状態は窓の境でしか止まらず、続きから
 /// 流せる。`TableBuilder::feed` は中止で一部の組だけ進むため。M17 段 3）。
 struct AnalysisFeed<'a> {
     solving: &'a mut Solving,
@@ -648,7 +648,7 @@ impl AudioSink for AnalysisFeed<'_> {
     }
 }
 
-/// 流れの窓をダイジェストに足す包み（[`Engine::digest_audio_output`]。区間の順によらない木のダイジェスト）。
+/// ストリームの窓をダイジェストに足す包み（[`Engine::digest_audio_output`]。区間の順によらないツリーのダイジェスト）。
 struct WindowDigest {
     digest: PcmTreeDigest,
     meta: Option<AudioMeta>,
@@ -675,8 +675,8 @@ impl AudioSink for WindowDigest {
 }
 
 impl Engine {
-    /// 申告した解析 `need` を、入力のポート `r` を窓ごとに流して解く（流し解き。入力が部分の値でキャッシュにもないとき）。
-    /// 結果はキャッシュに入れる（大きさは解析の見積もり）。区切りで進める仕事（`PresolveJob`）と同じ実装（`start_solving`・
+    /// 申告した解析 `need` を、入力のポート `r` を窓ごとにストリーミングで解く（ストリーミング求解。入力が部分の値でキャッシュにもないとき）。
+    /// 結果はキャッシュに入れる（大きさは解析の見積もり）。区切りで進める処理（`PresolveJob`）と同じ実装（`start_solving`・
     /// `solve_port`・`finish_solving`）を、全体を 1 回で流す形で通る。
     #[allow(clippy::too_many_arguments)]
     fn presolve(
@@ -715,8 +715,8 @@ impl Engine {
         Ok(out)
     }
 
-    /// ポート `r` の `spans`（None は全体）を流して `solving` に食わせる（流し解きの本体。`atomic` は [`AnalysisFeed`]）。
-    /// 中止・誤りで止まっても、食べ終えた位置（`solving.pos`）は渡し終えた窓の終わりまで進んでいる。
+    /// ポート `r` の `spans`（None は全体）を流して `solving` に食わせる（ストリーミング求解の本体。`atomic` は [`AnalysisFeed`]）。
+    /// 中止・エラーで止まっても、消費し終えた位置（`solving.pos`）は渡し終えた窓の終わりまで進んでいる。
     #[allow(clippy::too_many_arguments)]
     pub(super) fn solve_port(
         &self,
@@ -743,7 +743,7 @@ impl Engine {
     }
 
     /// 流し終えた流れを結果にしてキャッシュに入れる（大きさは解析の見積もり）。`finish` には中止しない監視を渡す（終わりの
-    /// 残りの格子の分だけで軽い。途中で止めると流れを失うため）。
+    /// 残りの格子の範囲だけで軽い。途中で止めると流れを失うため）。
     #[allow(clippy::too_many_arguments)]
     pub(super) fn finish_solving(
         &self,
@@ -769,7 +769,7 @@ impl Engine {
     /// ポート `port`（形 `shape`。長さが決まっていること）の値を、`spans` に掛かるチャンク（None は全体）の窓ごとに描いて
     /// `sink` に渡す。窓は `port_pass`（前の値なし）で描き、依存の外を読んだ窓は全体で描き直す。`quantize` があれば窓ごとに
     /// 量子化する（乱数は絶対位置なので全体と同じ）。`info` があれば最初にそれで `begin` し、なければメタデータは最初の窓
-    /// （窓がなければ空の範囲の描画）の値のもの。`warnings` があれば、描いたノード・当たったノードの警告を足す。
+    /// （窓がなければ空の範囲の描画）の値のもの。`warnings` があれば、描いたノード・ヒットしたノードの警告を足す。
     #[allow(clippy::too_many_arguments)]
     pub(super) fn stream_port(
         &self,
@@ -862,7 +862,7 @@ impl Engine {
         sink.finish()
     }
 
-    /// 流れの窓 1 つ（`area`）を描いた音声（量子化を当てたもの）。系列の流れ（`render/series.rs`）も入力の窓を描くのに使う。
+    /// ストリームの窓 1 つ（`area`）を描いた音声（量子化を適用したもの）。系列の流れ（`render/series.rs`）も入力の窓を描くのに使う。
     #[allow(clippy::too_many_arguments)]
     pub(super) fn window_value(
         &self,
@@ -921,7 +921,7 @@ impl Engine {
                             Err(PassError::Engine(e)) => return Err(e),
                             Err(_) => {
                                 return Err(EngineError::Internal(
-                                    "流れの窓を全体で描き直せませんでした".into(),
+                                    "ストリームの窓を全体で描き直せませんでした".into(),
                                 ));
                             }
                         }
@@ -929,7 +929,7 @@ impl Engine {
                     Err(PassError::Engine(e)) => return Err(e),
                     Err(PassError::Rebase) => {
                         return Err(EngineError::Internal(
-                            "前の値なしの流れの窓で前の値の違いを断りました".into(),
+                            "前の値なしのストリームの窓で前の値の違いを拒否しました".into(),
                         ));
                     }
                 };
@@ -955,8 +955,8 @@ impl Engine {
     }
 
     /// 計画の出力 `output` を、`spans` に掛かるチャンク（None は全体）の窓（`STREAM_CHUNKS` チャンク）ごとに描いて `sink` に
-    /// 渡す（M13 段 1。段 2 の解析・段 3 の保存が乗る口）。窓は頭から順・重ならず、範囲の描画（前の値なし）で描いて渡したら
-    /// 手放す（持つ量は窓 1 つ × 生きているノード ＋ 源の LRU。長さによらない）。量子化した出力は窓ごとに量子化する。
+    /// 渡す（M13 段 1。段 2 の解析・段 3 の保存が乗る API）。窓は先頭から順・重ならず、範囲の描画（前の値なし）で描いて渡したら
+    /// 手放す（持つ量は窓 1 つ × 生きているノード ＋ ソースの LRU。長さによらない）。量子化した出力は窓ごとに量子化する。
     /// メタデータはどの窓でも同じ。値は `render` の出力と同じ（E39）。長さの分からない出力は `Unsupported`。
     #[allow(clippy::too_many_arguments)]
     pub fn stream_audio(
@@ -976,7 +976,7 @@ impl Engine {
         }
         if plan.level != 0 {
             return Err(EngineError::Unsupported(
-                "縮小の段の計画は流せません（等倍の計画で描きます）".into(),
+                "縮小のレベルの計画は流せません（等倍の計画で描きます）".into(),
             ));
         }
         cache.bind_engine(self.token)?;
@@ -1009,7 +1009,7 @@ impl Engine {
     }
 
     /// 計画の出力 `output` の値のダイジェスト（`kura-pcm-v1`。`render` の出力の `Value::digest` と同じ）を、出力を 1 回流して
-    /// 取る（区間の順によらない木のダイジェスト `PcmTreeDigest`。全体を持たない）。段 3 の保存とテストのための口。
+    /// 取る（区間の順によらないツリーのダイジェスト `PcmTreeDigest`。全体を持たない）。段 3 の保存とテストのための API。
     pub fn digest_audio_output(
         &self,
         plan: &Plan,
@@ -1043,7 +1043,7 @@ impl Engine {
     }
 }
 
-/// 申告した解析 `need` の流し解きを始める（入力の形 `shape`。流せなければ内部の誤り）。
+/// 申告した解析 `need` のストリーミング求解を始める（入力の形 `shape`。流せなければ内部エラー）。
 pub(super) fn start_solving(
     a: &dyn DynAnalysis,
     need: &Need,
@@ -1051,7 +1051,7 @@ pub(super) fn start_solving(
 ) -> Result<Solving, EngineError> {
     let stream = a.stream_any(&need.params, shape)?.ok_or_else(|| {
         EngineError::Internal(format!(
-            "解析 {} は入力を流して解けません（範囲の描画の判定の誤り）",
+            "解析 {} は入力をストリーミングで解けません（範囲の描画の判定のエラー）",
             need.id
         ))
     })?;
@@ -1062,7 +1062,7 @@ pub(super) fn start_solving(
     })
 }
 
-/// ポート `r` を入力にした申告した解析 `need` の鍵（`analysis_fingerprint`）。
+/// ポート `r` を入力にした申告した解析 `need` のキー（`analysis_fingerprint`）。
 pub(super) fn port_analysis_key(
     cx: &PassCx<'_>,
     r: &PortRef,
@@ -1086,8 +1086,8 @@ fn merge_warnings(out: &mut Vec<Issue>, w: Vec<Issue>) {
 }
 
 /// 計画の出力を、何度でも区間を選んで流せる生産者（M13 段 3。[`Engine::output_stream`]）。窓は `stream_audio` と同じく
-/// 範囲の描画（前の値なし）で描いて渡したら手放す。流し解きの結果（`Presolved`）を `produce` の呼び出しをまたいで持つので、
-/// 区間ごとに何度呼んでも（Ogg Vorbis の後ろ向きの窓ごとの呼び出しでも）流し解きは 1 回で済む。形とメタデータ（`info`）は
+/// 範囲の描画（前の値なし）で描いて渡したら手放す。ストリーミング求解の結果（`Presolved`）を `produce` の呼び出しをまたいで持つので、
+/// 区間ごとに何度呼んでも（Ogg Vorbis の後ろ向きの窓ごとの呼び出しでも）ストリーミング求解は 1 回で済む。形とメタデータ（`info`）は
 /// 作るときに空の範囲の窓から求める。値は `render` の出力と同じ（E39・E43）。
 pub struct OutputStream<'a> {
     engine: &'a Engine,
@@ -1159,9 +1159,9 @@ impl crate::audio::stream::AudioProducer for OutputStream<'_> {
 
 impl Engine {
     /// 計画の出力 `output` を、何度でも区間を選んで流せる生産者にする（M13 段 3。保存の `Encoder::encode_stream` が読む）。
-    /// 形とメタデータは空の範囲の窓を描いて求める（範囲を持つノードは標本を描かない。申告した解析が手元にないノードは解かずに
-    /// 通すので（M17 段 1）、流し解きは最初の窓を流すときに起き、結果は呼び出しをまたいで持ち越す）。
-    /// 長さの分からない出力・縮小の段の計画は `Unsupported`（`stream_audio` と同じ）。
+    /// 形とメタデータは空の範囲の窓を描いて求める（範囲を持つノードはサンプルを描かない。申告した解析が手元にないノードは解かずに
+    /// 通すので（M17 段 1）、ストリーミング求解は最初の窓を流すときに起き、結果は呼び出しをまたいで持ち越す）。
+    /// 長さの分からない出力・縮小のレベルの計画は `Unsupported`（`stream_audio` と同じ）。
     pub fn output_stream<'a>(
         &'a self,
         plan: &'a Plan,
@@ -1177,7 +1177,7 @@ impl Engine {
         }
         if plan.level != 0 {
             return Err(EngineError::Unsupported(
-                "縮小の段の計画は流せません（等倍の計画で描きます）".into(),
+                "縮小のレベルの計画は流せません（等倍の計画で描きます）".into(),
             ));
         }
         cache.bind_engine(self.token)?;
@@ -1239,7 +1239,7 @@ impl Engine {
 }
 
 /// 音声の継ぎはぎで描くチャンクと前の値から共有するチャンク：`keep = valid(base) ∩ need − changed`、`draw = need − keep`
-/// （M13 段 1。docs/editing.md §12.5）。音声は頼んだ区間の外の前の値のチャンクを持ち越さない（表示の値は頼んだ区間だけ）。
+/// （M13 段 1。docs/editing.md §12.5）。音声は要求した区間の外の前の値のチャンクを持ち越さない（表示の値は要求した区間だけ）。
 /// 前の値の長さが今（`frames`）と違えば、両方にあって長さが同じチャンクだけを共有する（最後の半端なチャンクは描き直す）。
 pub(super) fn patch_target_audio(
     base: &Audio,
@@ -1261,7 +1261,7 @@ pub(super) fn patch_target_audio(
 }
 
 impl PassCx<'_> {
-    /// ポートの値が完全な値になるか（計画の入力か、外したノードを通り抜けた先がキャッシュに当たる有効なノード）。
+    /// ポートの値が完全な値になるか（計画の入力か、外したノードを通り抜けた先がキャッシュにヒットする有効なノード）。
     pub(super) fn port_complete(&self, cache: &NodeCache, r: &PortRef) -> bool {
         let mut at = *r;
         loop {

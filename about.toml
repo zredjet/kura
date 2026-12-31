@@ -25,7 +25,7 @@ ignore-dev-dependencies = true
 # Rich Felker ほか、musl の数学の部分の Sun Microsystems ほか）を足した 1 つのファイルで、cargo-about はこれを MIT の本文と
 # 認められず、著作権者の欄が空の雛形（`Copyright (c) <year> <copyright holders>`）を載せてしまう。MIT の許諾の本文と著作権の表示の
 # 2 か所を切り出して載せる（一覧には libm の MIT の節が 2 つ並ぶ）。checksum は切り出した範囲（start の始まりから end の
-# 終わりまで）の SHA-256。libm の版を上げて LICENSE.txt が変わると cargo-about は警告だけで雛形に戻すので、
+# 終わりまで）の SHA-256。libm のバージョンを上げて LICENSE.txt が変わると cargo-about は警告だけで雛形に戻すので、
 # scripts/third-party-licenses.mjs がそれを止める。段 9 から kura-core・kura-mac が kura-engine に依存し、libm は .app の依存に入った。
 [libm.clarify]
 license = "MIT"

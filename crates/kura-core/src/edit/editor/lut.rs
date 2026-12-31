@@ -3,7 +3,7 @@
 //! - `.cube` は `import::format_id` や `FORMATS` には登録せず、ライブラリ素材 `items` にはしない。
 //! - 読み込みは絶対パス・通常ファイル・非シンボリックリンク（`O_NOFOLLOW | O_NONBLOCK`）・
 //!   `Limits::max_lut_bytes` 上限・事前 `MemoryBudget` 予約を検証し、`EINTR` を再試行して読んだうえで
-//!   `CubeCodec` で厳密復号してクラッシュ安全に CAS＋`blobs` 台帳へ登録し、1 Undo 手で
+//!   `CubeCodec` で厳密復号してクラッシュ安全に CAS＋`blobs` 台帳へ登録し、1 Undo 単位で
 //!   `InputRole::Fixed`＋`adjust.lut_3d` を追加する。
 //! - 書き出しは明示的な 13 操作ホワイトリスト（`kura_engine::lut_export`）を通過した場合のみ、
 //!   書き出し先事前検証・キャッシュ退避・実ピーク予算予約のうえで合成 `Rgb16` 格子画像を実描画し、
@@ -345,7 +345,7 @@ pub(super) fn write_cube_atomic_at(
     Ok(dest)
 }
 
-/// `.cube` 3D LUT ファイルを文書に添付する一時固定資源として読み込み、`adjust.lut_3d` ノードを 1 Undo 手で追加する。
+/// `.cube` 3D LUT ファイルを文書に添付する一時固定資源として読み込み、`adjust.lut_3d` ノードを 1 Undo 単位で追加する。
 pub fn attach_lut_3d(
     env: &EditorEnv<'_>,
     session: &str,
@@ -368,7 +368,7 @@ pub fn attach_lut_3d(
         editor.sync_save(env, st, &mut pre_notices);
         if st.needs_reopen {
             return Err(EditorError::Conflict(
-                "版に戻したので、エディタを開き直してください".into(),
+                "バージョンに戻したので、エディタを開き直してください".into(),
             ));
         }
         if st.audio.is_some() {
@@ -385,7 +385,7 @@ pub fn attach_lut_3d(
         editor.runtime.preview(|e| e.limits().clone())
     };
 
-    // 錠の外で事前検証・予算確保・安全読込・厳密復号・クラッシュ安全 CAS 登録を行う
+    // ロックの外で事前検証・予算確保・安全読込・厳密復号・クラッシュ安全 CAS 登録を行う
     let (file, file_len) = stat_cube_file_safe(path, limits.max_lut_bytes)?;
     let work_bytes = editor.codecs.shape_work_bytes(CUBE_FORMAT, file_len);
     let decode_lease = editor
@@ -439,7 +439,7 @@ pub fn attach_lut_3d(
         if st.needs_reopen {
             rollback_db(created_new_blob);
             return Err(EditorError::Conflict(
-                "版に戻したので、エディタを開き直してください".into(),
+                "バージョンに戻したので、エディタを開き直してください".into(),
             ));
         }
         if st.audio.is_some() {
@@ -577,7 +577,7 @@ pub fn attach_lut_3d(
             ));
         }
 
-        // Redo 枝の切り捨て等で履歴全体から参照されなくなった一時固定ブロブを即座に回収する
+        // Redo ブランチの切り捨て等で履歴全体から参照されなくなった一時固定ブロブを即座に回収する
         layers::merge::reap_stale_ephemeral_blobs(env.library, st);
 
         let draft_wants_head = !editor.autosave.is_off()
@@ -655,7 +655,7 @@ pub fn check_lut_exportable(
     editor.sync_save(env, st, &mut notices);
     if st.needs_reopen {
         return Err(EditorError::Conflict(
-            "版に戻したので、エディタを開き直してください".into(),
+            "バージョンに戻したので、エディタを開き直してください".into(),
         ));
     }
     if st.session.is_provisional() {
@@ -713,7 +713,7 @@ pub fn export_lut_cube(
         editor.sync_save(env, st, &mut notices);
         if st.needs_reopen {
             return Err(EditorError::Conflict(
-                "版に戻したので、エディタを開き直してください".into(),
+                "バージョンに戻したので、エディタを開き直してください".into(),
             ));
         }
         if st.audio.is_some() {

@@ -64,22 +64,22 @@ describe('Tile（素材の表示）', () => {
     expect(container.querySelector('img')).toHaveAttribute('data-checker');
   });
 
-  it('アニメの画像は右下に「重なったコマ」の印とコマの数', () => {
+  it('アニメの画像は右下に「重なったコマ」のマークとコマの数', () => {
     tile({ kind: 'image', ext: 'gif', animated: true, frameCount: 8 });
     expect(screen.getByText(m.frames('8'))).toBeInTheDocument();
   });
 
-  it('コマの数が分からないアニメは印だけ（説明は「アニメ」）', () => {
+  it('コマの数が分からないアニメはマークだけ（説明は「アニメ」）', () => {
     const { container } = tile({ animated: true, frameCount: null });
     expect(container.querySelector(`[title="${m.animated}"]`)).not.toBeNull();
   });
 
-  it('アニメでない画像には印を出さない', () => {
+  it('アニメでない画像にはマークを出さない', () => {
     tile({ animated: false, frameCount: 1 });
     expect(screen.queryByText(m.frames('1'))).toBeNull();
   });
 
-  it('ループ点のある音声は長さの前に繰り返しの印。読み上げは「ループあり」', () => {
+  it('ループ点のある音声は長さの前に繰り返しのマーク。読み上げは「ループあり」', () => {
     const { container } = tile({
       kind: 'audio',
       ext: 'ogg',
@@ -91,7 +91,7 @@ describe('Tile（素材の表示）', () => {
     expect(screen.getByRole('button').getAttribute('aria-label')).toContain(m.loop);
   });
 
-  it('ループのない音声には印を出さない', () => {
+  it('ループのない音声にはマークを出さない', () => {
     const { container } = tile({ kind: 'audio', ext: 'wav', durationMs: 4_000 });
     expect(container.querySelector(`[title="${m.loop}"]`)).toBeNull();
     expect(screen.getByRole('button').getAttribute('aria-label')).not.toContain(m.loop);
@@ -104,7 +104,7 @@ describe('Tile（素材の表示）', () => {
     expect(screen.getByText(ja.kinds.font)).toBeInTheDocument();
   });
 
-  it('サムネイルのない 3D は種類の絵', () => {
+  it('サムネイルのない 3D は種類の画像', () => {
     const { container } = tile({ kind: 'model', ext: 'glb', thumbState: 'failed' });
     expect(container.querySelector('img')).toBeNull();
     expect(container.querySelector('[data-kind="model"][aria-hidden="true"]')).not.toBeNull();
@@ -112,7 +112,7 @@ describe('Tile（素材の表示）', () => {
   });
 
   describe('音声の波形（M13 段 5）', () => {
-    // 確かめた結果は URL ごとに覚えるので、場合ごとに別のハッシュにする
+    // 確認した結果は URL ごとに保持するので、場合ごとに別のハッシュにする
     const hashOf = (n: number) => n.toString(16).padStart(64, '0');
     const waveOf = (hash: string) => `kura://localhost/wave/${hash}/1`;
     const decorative = (c: HTMLElement) => c.querySelector('svg[viewBox="0 0 120 24"]');
@@ -121,7 +121,7 @@ describe('Tile（素材の表示）', () => {
     const song = (hash: string, over: Partial<ItemSummaryDto> = {}) =>
       tile({ kind: 'audio', ext: 'mp3', hash, thumbState: 'failed', durationMs: 4_000, ...over });
 
-    it('ジャケットのない解析済みの音声は実波形を mask で出し、最初の 1 回だけ同じ URL を確かめる', () => {
+    it('ジャケットのない解析済みの音声は実波形を mask で出し、最初の 1 回だけ同じ URL を確認する', () => {
       const hash = hashOf(1);
       const { container } = song(hash);
       expect(mask(container)?.getAttribute('style')).toContain(`url("${waveOf(hash)}")`);
@@ -132,7 +132,7 @@ describe('Tile（素材の表示）', () => {
       expect(screen.getByText(ja.kinds.audio)).toBeInTheDocument();
     });
 
-    it('読めたら覚えて、作り直したタイルは mask だけ（確かめの要求を出さない）', () => {
+    it('読めたら保持して、作り直したタイルは mask だけ（確認の要求を出さない）', () => {
       const hash = hashOf(2);
       const first = song(hash);
       const img = probe(first.container);
@@ -144,7 +144,7 @@ describe('Tile（素材の表示）', () => {
       expect(probe(again.container)).toBeNull();
     });
 
-    it('読めなければ（段のファイルがない）飾りの波形に戻り、作り直したタイルも要求を出さない', () => {
+    it('読めなければ（レベルのファイルがない）飾りの波形に戻り、作り直したタイルも要求を出さない', () => {
       const hash = hashOf(3);
       const first = song(hash);
       fireEvent.error(probe(first.container) as HTMLImageElement);
@@ -231,7 +231,7 @@ describe('Tile（素材の表示）', () => {
     });
   });
 
-  it('ユニットの表紙も作り直し中の絵を rev 付きで出し、透過なら市松模様', () => {
+  it('ユニットの表紙も作り直し中の画像を rev 付きで出し、透過なら市松模様', () => {
     const unit = {
       id: 3,
       kind: 'set',

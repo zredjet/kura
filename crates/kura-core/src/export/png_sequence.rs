@@ -47,7 +47,7 @@ pub const MAX_SEQUENCE_FRAMES: usize = 2_000;
 /// コマの表示時間が 0 ms または未設定のときに使う既定値（ms）。
 pub const DEFAULT_FRAME_DURATION_MS: u32 = 100;
 
-/// JSON サイドカーのスキーマ版。
+/// JSON サイドカーのスキーマバージョン。
 pub const SIDECAR_SCHEMA_VERSION: u32 = 1;
 
 /// ゼロ埋め桁数の範囲。
@@ -888,7 +888,7 @@ fn build_grid_plan(
     ))
 }
 
-/// 書き出し前の形から上限とメモリ見積もりを確かめる（デコード前に極端な格子を遮断する）。
+/// 書き出し前の形から上限とメモリ見積もりを確認する（デコード前に極端な格子を遮断する）。
 fn precheck_shape(shape: &Shape, mode: &PngSequenceMode, grid: Option<&GridSetting>) -> Result<()> {
     let side = |d: Dim| {
         u32::try_from(d.max()).map_err(|_| CoreError::TooLarge(format!("{} 画素", d.max())))
@@ -1528,7 +1528,7 @@ pub(crate) fn export_item_with_hook(
     )?;
 
     let hash = parse_hex32(&item.hash)
-        .ok_or_else(|| CoreError::NotFound(format!("アイテム {} の中身", item.item_id)))?;
+        .ok_or_else(|| CoreError::NotFound(format!("アイテム {} の内容", item.item_id)))?;
     let source = layout.content_path(&hash, &item.ext);
     let file_len = std::fs::metadata(&source)
         .map_err(|_| CoreError::NotFound(source.display().to_string()))?

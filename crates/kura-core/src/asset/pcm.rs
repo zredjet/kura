@@ -1,31 +1,31 @@
 //! 試聴の PCM（kura:// の `/pcm/{hash}/{start}-{end}`。M11 の決定 8・critic 18。docs/architecture.md §4）。
 //!
-//! - 元をエンジンのコーデックの組（ライブラリの [`EngineServices`]。解析と同じ組）で読み、フレームの半開区間
-//!   `[start, end)` を WAV にして返す。並び（RIFF・fmt・kura・data）と kura チャンク（版 1）は
+//! - 元をエンジンのコーデックセット（ライブラリの [`EngineServices`]。解析と同じ組）で読み、フレームの半開区間
+//!   `[start, end)` を WAV にして返す。並び（RIFF・fmt・kura・data）と kura チャンク（バージョン 1）は
 //!   `tests/vectors/pcm/wav.json`（TS の `src/lib/asset/wav.ts` と共有）が正。
 //! - kura チャンクには、この PCM を読んだのと同じ読み取りのループ点・フレーム数・デコーダの識別子を入れる。試聴は DB の値
 //!   ではなくこれを使う（解析のときとデコーダが変わっていても、継ぎ目が PCM とずれない）。
-//! - 元が 16 ビット以下の整数で、区間の標本がすべて 16 ビットの格子の上にあれば 16 ビット（値は同じ）、ほかは 32 ビット
+//! - 元が 16 ビット以下の整数で、区間のサンプルがすべて 16 ビットの格子の上にあれば 16 ビット（値は同じ）、ほかは 32 ビット
 //!   浮動小数で書く（非可逆の形式は 16 ビットと名乗っても格子の上にないので浮動小数になる）。
-//! - 読んだ結果は (ライブラリ, ハッシュ, デコーダの識別子) で直近の 1 件だけ覚える（[`PcmCache`]。試聴は前奏と本体・継ぎ目の
-//!   前後を続けて取るので、2 回目からは読まない）。覚えている間は予算（対話）を持ち、使わずに 60 秒たつと捨てる。置き場は
-//!   ライブラリごと（[`EngineServices::pcm_cache`]。覚えた確保はそのライブラリの予算のもの）で、ライブラリを閉じると手放す
+//! - 読んだ結果は (ライブラリ, ハッシュ, デコーダの識別子) で直近の 1 件だけ保持する（[`PcmCache`]。試聴は前奏と本体・継ぎ目の
+//!   前後を続けて取るので、2 回目からは読まない）。保持している間は予算（対話）を持ち、使わずに 60 秒たつと捨てる。ストアは
+//!   ライブラリごと（[`EngineServices::pcm_cache`]。保持した確保はそのライブラリの予算のもの）で、ライブラリを閉じると手放す
 //!   （M11 の検証 E2）。
-//! - WAV・AIFF（`CodecSet::open_audio_source` が開けるもの）は、全体を読まずに源（チャンクを読むときにファイルから読む遅延の
-//!   値。M13 段 4）として覚え、予算は源の LRU の上限だけを持つ（値は丸ごと読んだものと同じ）。ほかの形式は、形を段ごとに
-//!   その段で形を読む分を対話の枠で確保してから読み（`read_shape_staged`。形を読むのにファイル全体・埋め込みの画像を読む段が
-//!   あるので、予算の外で読まない。段 4B の検証の直し）、値が
-//!   `work_threshold`（min(64 MiB, 丸ごと読む上限)）以下なら丸ごと読み、超えればエディタと同じ鍵の作業用のファイル
-//!   （`WorkPcmStore`。エディタが開いていれば同じファイルを使い回す）を遅延の源で開いて覚える（M13 段 4B。作る間の予算は
-//!   エディタと同じく段ごとの見積もりで、対話の枠で待たずに確保する）。覚えている間は作業用のファイルの参照を持つ。
+//! - WAV・AIFF（`CodecSet::open_audio_source` が開けるもの）は、全体を読まずにソース（チャンクを読むときにファイルから読む遅延の
+//!   値。M13 段 4）としてキャッシュ、予算はソースの LRU の上限だけを持つ（値は丸ごと読んだものと同じ）。ほかの形式は、形を段ごとに
+//!   その段で形の読み取りに必要な量を対話の枠で確保してから読み（`read_shape_staged`。形を読むのにファイル全体・埋め込みの画像を読む段が
+//!   あるので、予算の外で読まない。段 4B の検証後の修正）、値が
+//!   `work_threshold`（min(64 MiB, 丸ごと読む上限)）以下なら丸ごと読み、超えればエディタと同じキーの作業用のファイル
+//!   （`WorkPcmStore`。エディタが開いていれば同じファイルを使い回す）を遅延のソースで開いて保持する（M13 段 4B。作る間の予算は
+//!   エディタと同じく段ごとの見積もりで、対話の枠で待たずに確保する）。保持している間は作業用のファイルの参照を持つ。
 //!   値・kura チャンク（ループ点・フレーム数・デコーダの識別子）は丸ごと読んだものと同じ。[`PcmCache::decodes`] は「開いた
 //!   （読んだ）数」。
-//! - ジョブにしない（利用者がその場で待つ短い表示の用意。決定 8）。呼び手が `spawn_blocking` で呼ぶ。予算は対話
+//! - ジョブにしない（利用者がその場で待つ短い表示の用意。決定 8）。呼び出し側が `spawn_blocking` で呼ぶ。予算は対話
 //!   （`Class::Interactive`。待たない）で、足りなければ 503。範囲が音声の外か、浮動小数で 64 MiB を超える長さは 416。
 //!   読むのはエンジンのプレビューのプールの中（`EngineRuntime::preview`）。
-//! - 中止（M13 段 7）：読む（形の読み・丸ごと読み・作業用のファイル作り）見張りは、ライブラリの開いている間だけ有効な中止の
-//!   印（[`EngineServices::closing`]。ライブラリを閉じる・切り替えるときに立つ）。閉じたら止めて、作りかけの `.part` を消し、
-//!   覚えずに [`PcmError::Canceled`]（409）を返す。閉じたあとに届いた要求は読まない。応えを捨てただけ（試聴を止めた）では
+//! - 中止（M13 段 7）：読む（形の読み・丸ごと読み・作業用のファイル作り）監視は、ライブラリの開いている間だけ有効な中止の
+//!   フラグ（[`EngineServices::closing`]。ライブラリを閉じる・切り替えるときに立つ）。閉じたら止めて、作りかけの `.part` を消し、
+//!   保持せずに [`PcmError::Canceled`]（409）を返す。閉じたあとに届いた要求は読まない。応答を捨てただけ（試聴を止めた）では
 //!   止めない（作り終えた作業用のファイルはエディタ・次の試聴が使う）。
 
 use std::path::{Path, PathBuf};
@@ -47,19 +47,19 @@ use crate::edit::editor::EditorError;
 use crate::edit::editor::audio::source::{self as audio_source, WorkRef};
 use crate::serve::PcmSource;
 
-/// kura チャンクの並びの版。
+/// kura チャンクの並びのバージョン。
 pub const KURA_CHUNK_VERSION: u16 = 1;
 
 /// 1 回の応答の上限（浮動小数にしたときのバイト数。フロントの `PCM_MAX_BYTES` と同じ）。
 pub const MAX_PCM_BYTES: u64 = 64 << 20;
 
-/// デコーダの識別子のバイト数の上限（フロントの読み手と同じ）。
+/// デコーダの識別子のバイト数の上限（フロントの読み取り側と同じ）。
 pub const MAX_DECODER_ID_BYTES: usize = 255;
 
-/// 読んだ結果を使わずに覚えておく時間。
+/// 読んだ結果を使わずに保持しておく時間。
 pub const CACHE_TTL: Duration = Duration::from_secs(60);
 
-/// WAV の標本の形式。
+/// WAV のサンプルの形式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SampleFormat {
     /// 16 ビットの整数（形式 1）。
@@ -68,7 +68,7 @@ pub enum SampleFormat {
     F32,
 }
 
-/// kura チャンクの中身。
+/// kura チャンクの内容。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KuraChunk<'a> {
     /// 応答の先頭が、元の音声の何フレーム目か。
@@ -96,17 +96,17 @@ pub enum PcmError {
     /// メモリの予算が空いていない（少し待てば通りうる）。
     #[error("メモリの予算が空いていません（{0}）")]
     Busy(String),
-    /// エンジンを使えない（ライブラリを開いていない・実行の場を作れない）。
+    /// エンジンを使えない（ライブラリを開いていない・実行コンテキストを作れない）。
     #[error("エンジンを使えません（{0}）")]
     Unavailable(String),
-    /// ディスクの空きが足りず、長い音声の作業用のファイルを作れない（丸ごと読みにも落とせない。M13 段 4B の検証の直し）。
+    /// ディスクの空きが足りず、長い音声の作業用のファイルを作れない（丸ごと読みにも落とせない。M13 段 4B の検証後の修正）。
     /// 文言は「ディスクの空き容量が足りません…」で始まる。
     #[error("{0}")]
     NoSpace(String),
     /// 読めない・書けない。
     #[error("試聴の PCM を作れませんでした（{0}）")]
     Failed(String),
-    /// ライブラリを閉じた・切り替えたので、読むのをやめた（作業用のファイルの書きかけは消した。M13 段 7。中止の写しは
+    /// ライブラリを閉じた・切り替えたので、読むのをやめた（作業用のファイルの書きかけは消した。M13 段 7。中止のコピーは
     /// エディタ・ジョブと同じく競合（`EditorError::Canceled`・`CoreError::Canceled` の IPC の code は `Conflict`））。
     #[error("ライブラリを閉じたので、試聴の PCM を作るのをやめました")]
     Canceled,
@@ -136,7 +136,7 @@ impl PcmError {
     }
 }
 
-/// 書く形式を決める：元が 16 ビット以下の整数で、すべての標本が 16 ビットの格子の上にある（16 ビットで書いて読むと同じ
+/// 書く形式を決める：元が 16 ビット以下の整数で、すべてのサンプルが 16 ビットの格子の上にある（16 ビットで書いて読むと同じ
 /// 値に戻る）なら 16 ビット、ほかは浮動小数。
 pub fn sample_format(source: Option<&AudioSource>, planes: &[&[f32]]) -> SampleFormat {
     let small_int = source.is_some_and(|s| !s.float && s.bits <= 16);
@@ -163,7 +163,7 @@ pub fn wav_len(frames: u64, channels: u64, format: SampleFormat, decoder_len: us
     };
     let kura = (KURA_FIXED + decoder_len) as u64;
     let data = frames.saturating_mul(channels).saturating_mul(size);
-    // RIFF・WAVE（12）、fmt（8 + 16）、kura（8 + 中身 + 詰め物）、data（8 + 中身）
+    // RIFF・WAVE（12）、fmt（8 + 16）、kura（8 + 内容 + 詰め物）、data（8 + 内容）
     12u64
         .saturating_add(24)
         .saturating_add(8 + kura + (kura & 1))
@@ -171,7 +171,7 @@ pub fn wav_len(frames: u64, channels: u64, format: SampleFormat, decoder_len: us
         .saturating_add(data)
 }
 
-/// WAV を書く（並びはモジュールの説明と `tests/vectors/pcm/wav.json`）。`planes` はチャンネルごとの同じ長さの標本。
+/// WAV を書く（並びはモジュールの説明と `tests/vectors/pcm/wav.json`）。`planes` はチャンネルごとの同じ長さのサンプル。
 pub fn write_wav(
     planes: &[&[f32]],
     rate: u32,
@@ -246,17 +246,17 @@ pub fn write_wav(
     Ok(out)
 }
 
-/// 覚えている読み取りの結果（1 件）。
+/// 保持している読み取りの結果（1 件）。
 struct Entry {
     root: PathBuf,
     hash: String,
     /// 読んだデコーダの識別子（`DecodeStamp::codec`）。
     decoder: String,
-    /// 読んだときのコーデックの組（ツールの場所を変えて組が作り直されたら、デコーダの識別子で照らし直す）。
+    /// 読んだときのコーデックセット（ツールの場所を変えて組が作り直されたら、デコーダの識別子で再照合する）。
     codecs: Weak<CodecSet>,
     audio: Arc<Audio>,
     last_used: Instant,
-    /// 覚えている値の分の予算（対話）。捨てると返る。
+    /// 保持している値の予算（対話）。捨てると返る。
     _lease: Lease,
     /// 作業用のファイル（直接読めない形式の長い音声。捨てると参照が減る）。
     work: Option<WorkRef>,
@@ -265,15 +265,15 @@ struct Entry {
 #[derive(Default)]
 struct CacheState {
     entry: Option<Entry>,
-    /// TTL を見張るスレッドが動いているか。
+    /// TTL を監視するスレッドが動いているか。
     reaper: bool,
 }
 
-/// 読んだ結果を 1 件だけ覚える置き場（ライブラリごとに 1 つ。[`EngineServices`] が持ち、閉じるときに空にする）。
+/// 読んだ結果を 1 件だけ保持するストア（ライブラリごとに 1 つ。[`EngineServices`] が持ち、閉じるときに空にする）。
 pub struct PcmCache {
     ttl: Duration,
     state: Mutex<CacheState>,
-    /// 見張りのスレッドを起こす（覚えたもの・捨てたものが変わったとき）。
+    /// 監視のスレッドを起動する（保持したもの・捨てたものが変わったとき）。
     wake: Condvar,
     /// 読むのを 1 つずつにする（前奏と本体を並んで要求されても、2 つ目は 1 つ目が読んだものを使う）。
     reading: Mutex<()>,
@@ -281,7 +281,7 @@ pub struct PcmCache {
 }
 
 impl PcmCache {
-    /// `ttl` だけ使われなければ捨てる置き場を作る。
+    /// `ttl` だけ使われなければ捨てるストアを作る。
     pub fn new(ttl: Duration) -> Arc<Self> {
         Arc::new(Self {
             ttl,
@@ -296,7 +296,7 @@ impl PcmCache {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// 覚えているもの（ハッシュ, デコーダの識別子）。診断とテスト用。
+    /// 保持しているもの（ハッシュ, デコーダの識別子）。診断とテスト用。
     pub fn cached(&self) -> Option<(String, String)> {
         self.lock()
             .entry
@@ -304,24 +304,24 @@ impl PcmCache {
             .map(|e| (e.hash.clone(), e.decoder.clone()))
     }
 
-    /// 元を読んだ回数（覚えていたものを使った回数は数えない）。診断とテスト用。
+    /// 元を読んだ回数（保持していたものを使った回数は数えない）。診断とテスト用。
     pub fn decodes(&self) -> u64 {
         self.decodes.load(Ordering::Relaxed)
     }
 
-    /// 覚えているものが作業用のファイルから開いたものなら、その参照（エディタを開く間に試聴の置き場を空にしても、同じ元の
+    /// 保持しているものが作業用のファイルから開いたものなら、その参照（エディタを開く間に試聴のストアを空にしても、同じ元の
     /// ファイルを消さずに使い回すため）。
     pub(crate) fn work(&self) -> Option<WorkRef> {
         self.lock().entry.as_ref().and_then(|e| e.work.clone())
     }
 
-    /// 覚えているものを手放す（ライブラリを閉じるときなど）。
+    /// 保持しているものを手放す（ライブラリを閉じるときなど）。
     pub fn clear(&self) {
         self.lock().entry = None;
         self.wake.notify_all();
     }
 
-    /// 覚えているものを使う。`decoder` が None なら、同じコーデックの組で読んだものだけ（同じ組なら同じデコーダを選ぶ）。
+    /// 保持しているものを使う。`decoder` が None なら、同じコーデックセットで読んだものだけ（同じ組なら同じデコーダを選ぶ）。
     /// Some なら、そのデコーダで読んだものを（組が作り直されていても）使い、組を今のものにする。
     fn lookup(
         &self,
@@ -345,7 +345,7 @@ impl PcmCache {
         Some((entry.audio.clone(), entry.decoder.clone()))
     }
 
-    /// 覚える（前のものは捨てる）。TTL の見張りがいなければ起こす。
+    /// 保持する（前のものは捨てる）。TTL の監視がいなければ起こす。
     fn store(self: &Arc<Self>, entry: Entry) {
         let mut state = self.lock();
         state.entry = Some(entry);
@@ -357,7 +357,7 @@ impl PcmCache {
             {
                 Ok(_) => state.reaper = true,
                 Err(err) => {
-                    tracing::warn!(%err, "試聴の PCM の見張りを起こせないので、覚えずにおきます");
+                    tracing::warn!(%err, "試聴の PCM の監視を起動できないので、保持せずにおきます");
                     state.entry = None;
                 }
             }
@@ -366,7 +366,7 @@ impl PcmCache {
     }
 }
 
-/// TTL の見張り：覚えたものが `ttl` のあいだ使われなければ捨てる。覚えたものがなくなれば終わる（次に覚えたときにまた起こす）。
+/// TTL の監視：保持したものが `ttl` のあいだ使われなければ捨てる。保持したものがなくなれば終わる（次に保持したときにまた起こす）。
 fn reap(weak: &Weak<PcmCache>) {
     loop {
         let Some(cache) = weak.upgrade() else {
@@ -406,7 +406,7 @@ pub(crate) fn acquire(budget: &Arc<MemoryBudget>, bytes: u64) -> Result<Lease, P
     }
 }
 
-/// 読みの誤りを試聴の誤りに（中止は [`PcmError::Canceled`]、ほかは 500）。
+/// 読みのエラーを試聴のエラーに（中止は [`PcmError::Canceled`]、ほかは 500）。
 fn engine_failed(err: EngineError) -> PcmError {
     if matches!(err.root(), EngineError::Canceled) {
         return PcmError::Canceled;
@@ -414,7 +414,7 @@ fn engine_failed(err: EngineError) -> PcmError {
     PcmError::Failed(err.to_string())
 }
 
-/// 元の音声（覚えていればそれ、なければ読んで覚える）と、読んだデコーダの識別子。
+/// 元の音声（保持していればそれ、なければ読んで保持する）と、読んだデコーダの識別子。
 fn audio_of(
     cache: &Arc<PcmCache>,
     engine: &EngineServices,
@@ -440,7 +440,7 @@ fn audio_of(
     let len = std::fs::metadata(&source.path)
         .map_err(|_| PcmError::NotFound)?
         .len();
-    // WAV・AIFF：固定の段の見出しだけを読み、源として開く（全体を読まない。予算は源の LRU の上限）
+    // WAV・AIFF：固定の段の見出しだけを読み、ソースとして開く（全体を読まない。予算はソースの LRU の上限）
     if audio_source::opens_as_source(&codecs, source.format)
         && let Some(found) = source_of(
             cache,
@@ -454,8 +454,8 @@ fn audio_of(
     {
         return Ok(found);
     }
-    // 直接読めない形式（と源で開けない WAV・AIFF の変種）：形は段ごとに確保して読み（予算の外で読まない。段 4B の検証の
-    // 直し）、長ければ作業用のファイル、短ければ丸ごと読む
+    // 直接読めない形式（とソースで開けない WAV・AIFF の変種）：形は段ごとに確保して読み（予算の外で読まない。段 4B の検証の
+    // 修正）、長ければ作業用のファイル、短ければ丸ごと読む
     let work = Work {
         cache,
         codecs: &codecs,
@@ -469,8 +469,8 @@ fn audio_of(
     work.decoded_of(len)
 }
 
-/// WAV・AIFF を源として開いて覚える。源で開けない変種・長さの分からないものは None（呼び手が読む）。形の読みは固定の段の見出し
-/// だけ（確保しない）で、その段が読めない変種の形は後ろの段に読ませない（呼び手が段ごとに確保して読む。予算の外で読まない）。
+/// WAV・AIFF をソースとして開いて保持する。ソースで開けない変種・長さの分からないものは None（呼び出し側が読む）。形の読みは固定の段の見出し
+/// だけ（確保しない）で、その段が読めない変種の形は後ろの段に読ませない（呼び出し側が段ごとに確保して読む。予算の外で読まない）。
 fn source_of(
     cache: &Arc<PcmCache>,
     codecs: &Arc<CodecSet>,
@@ -503,7 +503,7 @@ fn source_of(
             Err(PcmError::NotFound)
         };
     };
-    // 覚えるのは 1 件だけ：開く前に前のものを手放す（メモリと予算を返す）
+    // 保持するのは 1 件だけ：開く前に前のものを手放す（メモリと予算を返す）
     cache.clear();
     let lru = audio_source::lru_bytes(
         runtime.preview_threads(),
@@ -523,7 +523,12 @@ fn source_of(
     let lease = acquire(runtime.budget(), lru)?;
     cache.decodes.fetch_add(1, Ordering::Relaxed);
     let decoder = opened.decoder.to_string();
-    tracing::debug!(hash, decoder, frames, "試聴の PCM の元を源として開きました");
+    tracing::debug!(
+        hash,
+        decoder,
+        frames,
+        "試聴の PCM の元をソースとして開きました"
+    );
     cache.store(Entry {
         root: root.to_path_buf(),
         hash: hash.to_string(),
@@ -537,7 +542,7 @@ fn source_of(
     Ok(Some((audio, decoder)))
 }
 
-/// 作業用のファイルを作る・開く誤り（エディタの誤り）を試聴の誤りに（予算は 503、中止は 409、ほかは 500）。
+/// 作業用のファイルを作る・開くエラー（エディタのエラー）を試聴のエラーに（予算は 503、中止は 409、ほかは 500）。
 fn work_failed(err: EditorError) -> PcmError {
     match err {
         EditorError::Busy(m) | EditorError::TooLarge(m) => PcmError::Busy(m),
@@ -546,7 +551,7 @@ fn work_failed(err: EditorError) -> PcmError {
     }
 }
 
-/// 直接読めない形式を読んで覚える材料。
+/// 直接読めない形式を読んで保持する材料。
 struct Work<'a> {
     cache: &'a Arc<PcmCache>,
     codecs: &'a Arc<CodecSet>,
@@ -555,12 +560,12 @@ struct Work<'a> {
     root: &'a Path,
     hash: &'a str,
     source: &'a PcmSource,
-    /// ライブラリの開いている間だけ有効な中止の印（[`EngineServices::closing`]。読む間の見張り）。
+    /// ライブラリの開いている間だけ有効な中止のフラグ（[`EngineServices::closing`]。読む間の監視）。
     closing: &'a dyn Monitor,
 }
 
 impl Work<'_> {
-    /// ライブラリを閉じたなら中止（覚える前に確かめる。読み終えた値・作業用のファイルの参照は落とす）。
+    /// ライブラリを閉じたなら中止（保持する前に確認する。読み終えた値・作業用のファイルの参照は落とす）。
     fn check_open(&self) -> Result<(), PcmError> {
         if self.closing.canceled() {
             return Err(PcmError::Canceled);
@@ -568,8 +573,8 @@ impl Work<'_> {
         Ok(())
     }
 
-    /// 形を段ごとに確保して読み（`read_shape_staged`）、値が `work_threshold` を超えれば作業用のファイル（エディタと同じ鍵。
-    /// エディタが開いていれば同じファイル）を源として開き、超えなければ丸ごと読んで覚える。同じ鍵の作業用のファイルが
+    /// 形を段ごとに確保して読み（`read_shape_staged`）、値が `work_threshold` を超えれば作業用のファイル（エディタと同じキー。
+    /// エディタが開いていれば同じファイル）をソースとして開き、超えなければ丸ごと読んで保持する。同じキーの作業用のファイルが
     /// あれば、形を読まずに使い回す（作られるのは長いものだけ）。`len` は元のファイルの長さ。
     fn decoded_of(&self, len: u64) -> Result<(Arc<Audio>, String), PcmError> {
         let (opts, limits) = (DecodeOptions::default(), Limits::default());
@@ -602,7 +607,7 @@ impl Work<'_> {
         if !matches!(shape, Shape::Audio { .. }) {
             return Err(PcmError::NotFound);
         }
-        // 覚えるのは 1 件だけ：読む前に前のものを手放す（メモリと予算を返す）
+        // 保持するのは 1 件だけ：読む前に前のものを手放す（メモリと予算を返す）
         self.cache.clear();
         if shape.value_bytes() > audio_source::work_threshold(self.runtime.budget().total()) {
             return match audio_source::make_work(&cx, shape, stage) {
@@ -646,7 +651,7 @@ impl Work<'_> {
             )
     }
 
-    /// 丸ごと読んで覚える（M11 の道。`lease` は [`Work::whole_need`] の確保で、読み終えたら覚えている値の分に縮める）。
+    /// 丸ごと読んで保持する（M11 の経路。`lease` は [`Work::whole_need`] の確保で、読み終えたら保持している値のサイズに縮める）。
     fn remember_whole(&self, mut lease: Lease) -> Result<(Arc<Audio>, String), PcmError> {
         let (opts, limits) = (DecodeOptions::default(), Limits::default());
         let started = Instant::now();
@@ -667,7 +672,7 @@ impl Work<'_> {
         let Value::Audio(audio) = value else {
             return Err(PcmError::NotFound);
         };
-        // 読み終えたら、覚えている値の分だけを持ち続ける
+        // 読み終えたら、保持している値の範囲だけを持ち続ける
         let held = Value::Audio(audio.clone()).shape().value_bytes();
         if let Err(err) = lease.shrink_to(held.min(lease.bytes())) {
             tracing::warn!(%err, "試聴の PCM の予算を縮められませんでした");
@@ -692,13 +697,13 @@ impl Work<'_> {
         Ok((audio, stamp.codec))
     }
 
-    /// 作業用のファイルを源として開いて覚える（予算は源の LRU の上限。覚えている間は作業用のファイルの参照を持つ）。
+    /// 作業用のファイルをソースとして開いて保持する（予算はソースの LRU の上限。保持している間は作業用のファイルの参照を持つ）。
     fn remember_work(
         &self,
         handle: crate::edit::work_pcm::WorkHandle,
         started: Instant,
     ) -> Result<(Arc<Audio>, String), PcmError> {
-        // 閉じたなら覚えない（参照を落とせば、ほかに使い手がなければ消える）
+        // 閉じたなら保持しない（参照を落とせば、ほかに利用側がなければ消える）
         self.check_open()?;
         let limits = Limits::default();
         let opened = audio_source::open_work(
@@ -745,8 +750,8 @@ impl Work<'_> {
     }
 }
 
-/// `/pcm/{hash}/{start}-{end}` の WAV を作る（ブロックする。呼び手が `spawn_blocking` で呼ぶ）。読んだ結果は、そのライブラリの
-/// 置き場（[`EngineServices::pcm_cache`]）に覚える。`root` はライブラリのフォルダ。
+/// `/pcm/{hash}/{start}-{end}` の WAV を作る（ブロックする。呼び出し側が `spawn_blocking` で呼ぶ）。読んだ結果は、そのライブラリの
+/// ストア（[`EngineServices::pcm_cache`]）に保持する。`root` はライブラリのフォルダ。
 pub fn serve(
     engine: &EngineServices,
     root: &Path,
@@ -758,7 +763,7 @@ pub fn serve(
     serve_with(engine.pcm_cache(), engine, root, hash, source, start, end)
 }
 
-/// [`serve`] を、置き場 `cache` を指定して（テストで TTL を変える）。
+/// [`serve`] を、ストア `cache` を指定して（テストで TTL を変える）。
 pub(crate) fn serve_with(
     cache: &Arc<PcmCache>,
     engine: &EngineServices,
@@ -785,14 +790,14 @@ pub(crate) fn serve_with(
     let runtime = engine
         .runtime()
         .map_err(|err| PcmError::Unavailable(err.to_string()))?;
-    // 区間をチャンネルごとの連続した列に写す（写した分も予算で数える。応答を渡したら返す）
+    // 区間をチャンネルごとの連続した列に写像する（コピーした部分も予算で数える。応答を渡したら返す）
     let _copy = acquire(runtime.budget(), floats)?;
     let owned = audio
         .read_planes(from, to)
         .map_err(|err| PcmError::Failed(err.to_string()))?;
     let planes: Vec<&[f32]> = owned.iter().map(Vec::as_slice).collect();
     let format = sample_format(audio.meta.source.as_ref(), &planes);
-    // 書く間の分も予算で数える（応答を渡したら返す）
+    // 書く間の部分も予算で数える（応答を渡したら返す）
     let _writing = acquire(
         runtime.budget(),
         wav_len(end - start, channels, format, decoder.len()),
@@ -830,7 +835,7 @@ mod tests {
     use crate::edit::{EngineFactory, RuntimeConfig};
     use crate::library::{Layout, parse_hex32};
 
-    /// 予算を決められる偽のファクトリ（固定の段だけの組。Linux でも回る）。
+    /// 予算を決められるダミーのファクトリ（固定の段だけの組。Linux でも回る）。
     struct Factory {
         budget: u64,
     }
@@ -939,7 +944,7 @@ mod tests {
         }
     }
 
-    /// 書き手は TS と共有のベクタ（tests/vectors/pcm/wav.json）とバイト列まで一致する。
+    /// 書き込み側は TS と共有のベクタ（tests/vectors/pcm/wav.json）とバイト列まで一致する。
     #[test]
     fn wav_writer_matches_the_shared_vectors() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/pcm/wav.json");
@@ -985,7 +990,7 @@ mod tests {
         }
     }
 
-    /// 書く前に断るもの：チャンネル 0・長さがそろわない・長すぎるデコーダの識別子。
+    /// 書く前に拒否するもの：チャンネル 0・長さがそろわない・長すぎるデコーダの識別子。
     #[test]
     fn wav_writer_refuses_malformed_input() {
         let a = [0.0f32; 4];
@@ -1006,7 +1011,7 @@ mod tests {
         assert!(write_wav(&[&a], 44_100, SampleFormat::F32, &info).is_err());
     }
 
-    /// 16 ビットは、元が 16 ビット以下の整数で、どの標本も 16 ビットで書いて読むと同じ値に戻るときだけ。
+    /// 16 ビットは、元が 16 ビット以下の整数で、どのサンプルも 16 ビットで書いて読むと同じ値に戻るときだけ。
     #[test]
     fn sample_format_is_i16_only_when_the_values_stay_the_same() {
         let int16 = AudioSource {
@@ -1038,8 +1043,8 @@ mod tests {
         }
     }
 
-    /// WAV・AIFF は全体を読まずに源として覚える（覚えた値は中身を持たず、読んだチャンクだけを源の LRU が持つ）。区間の値は
-    /// 丸ごと読んだものと同じ。予算は値の大きさで頭打ちの LRU の上限だけ（M13 段 4）。
+    /// WAV・AIFF は全体を読まずにソースとして保持する（保持した値は内容を持たず、読んだチャンクだけをソースの LRU が持つ）。区間の値は
+    /// 丸ごと読んだものと同じ。予算は値の大きさで上限の LRU の上限だけ（M13 段 4）。
     #[test]
     fn wav_and_aiff_are_opened_as_sources() {
         let dir = tempfile::tempdir().unwrap();
@@ -1057,7 +1062,7 @@ mod tests {
         {
             let state = cache.lock();
             let entry = state.entry.as_ref().unwrap();
-            assert_eq!(entry.audio.resident_bytes(), 0, "源の参照だけ");
+            assert_eq!(entry.audio.resident_bytes(), 0, "ソースの参照だけ");
             assert!(entry._lease.bytes() <= frames as u64 * 2 * 4);
         }
         // AIFF も同じ
@@ -1107,7 +1112,7 @@ mod tests {
         // フレーム 100 の左は 100、右は −100
         assert_eq!(i16::from_le_bytes([p.data[0], p.data[1]]), 100);
         assert_eq!(i16::from_le_bytes([p.data[2], p.data[3]]), -100);
-        // 浮動小数の元は浮動小数（ビットそのまま）。ループ点がなければ印なし
+        // 浮動小数の元は浮動小数（ビットそのまま）。ループ点がなければフラグなし
         let (h2, source2) = place(&layout, 2, ramp(1_000, 22_050, None), 0);
         let p = parse(&serve_with(&cache, &engine, dir.path(), &h2, &source2, 0, 1_000).unwrap());
         assert_eq!((p.tag, p.rate, p.looped), (3, 22_050, None));
@@ -1117,7 +1122,7 @@ mod tests {
         );
     }
 
-    /// 範囲が音声の外・浮動小数で 64 MiB を超える長さは 416（読んだものは覚えたまま）。
+    /// 範囲が音声の外・浮動小数で 64 MiB を超える長さは 416（読んだものは保持したまま）。
     #[test]
     fn out_of_range_and_too_long_are_416() {
         let dir = tempfile::tempdir().unwrap();
@@ -1154,7 +1159,7 @@ mod tests {
         assert!(serve_with(&cache, &big, dir.path(), &h2, &source2, 0, frames as u64).is_ok());
     }
 
-    /// 同じ元は 1 回だけ読む（前奏と本体を続けて取っても）。別の元を読むと前のものを捨てる（覚えるのは 1 件だけ）。
+    /// 同じ元は 1 回だけ読む（前奏と本体を続けて取っても）。別の元を読むと前のものを捨てる（保持するのは 1 件だけ）。
     #[test]
     fn the_same_source_is_read_once_and_a_new_one_replaces_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -1169,7 +1174,7 @@ mod tests {
         assert_eq!(cache.decodes(), 1);
         assert_eq!(cache.cached(), Some((h1.clone(), "wav-kura-dec/1".into())));
         let used = engine.runtime().unwrap().budget().used().unwrap();
-        assert_eq!(used, 4_000 * 2 * 4, "覚えている間は値の分の予算を持つ");
+        assert_eq!(used, 4_000 * 2 * 4, "保持している間は値の予算を持つ");
         serve_with(&cache, &engine, dir.path(), &h2, &s2, 0, 10).unwrap();
         assert_eq!(cache.decodes(), 2);
         assert_eq!(cache.cached(), Some((h2, "wav-kura-dec/1".into())));
@@ -1189,7 +1194,7 @@ mod tests {
         assert_eq!(cache.decodes(), 4);
     }
 
-    /// 検証 E2：試聴の PCM の置き場はライブラリごと。ライブラリを閉じたら（エンジンの部品を捨てたら）、覚えていた音声と
+    /// 検証 E2：試聴の PCM のストアはライブラリごと。ライブラリを閉じたら（エンジンの部品を捨てたら）、保持していた音声と
     /// その予算の確保をすぐ手放し、次に開いたライブラリ（同じフォルダでも）は前のものを使わずに自分の予算で読み直す
     /// （予算が 2 つにならない）。
     #[test]
@@ -1210,7 +1215,7 @@ mod tests {
             "閉じたライブラリの予算を持ち続けた"
         );
         assert_eq!(cache_a.cached(), None, "閉じたライブラリの音声を持ち続けた");
-        // 同じフォルダを開き直す：前の置き場を使わず、自分の予算で読み直す
+        // 同じフォルダを開き直す：前のストアを使わず、自分の予算で読み直す
         let a2 = engine(64 << 20);
         assert_eq!(a2.pcm_cache().cached(), None);
         serve(&a2, dir.path(), &h, &source, 0, 10).unwrap();
@@ -1219,7 +1224,7 @@ mod tests {
             a2.runtime().unwrap().budget().used().unwrap(),
             100_000 * 2 * 4
         );
-        // 別のライブラリの部品は別の置き場
+        // 別のライブラリの部品は別のストア
         let b = engine(64 << 20);
         assert!(!Arc::ptr_eq(a2.pcm_cache(), b.pcm_cache()));
         assert_eq!(b.runtime().unwrap().budget().used().unwrap(), 0);
@@ -1250,7 +1255,7 @@ mod tests {
         assert!(serve_with(&cache, &engine, dir.path(), &h, &source, 0, 10).is_ok());
     }
 
-    /// 使わずに TTL がたつと、覚えていたものと予算を手放す。
+    /// 使わずに TTL がたつと、保持していたものと予算を手放す。
     #[test]
     fn the_cache_forgets_after_its_ttl() {
         let dir = tempfile::tempdir().unwrap();
@@ -1271,7 +1276,7 @@ mod tests {
     }
 
     /// 測る（`cargo test --release -p kura-core measure_pcm -- --ignored --nocapture`）：3 分の 44.1kHz ステレオを、
-    /// WAV（16 ビット）・FLAC・Ogg Vorbis で置き、最初の要求（読む＋書く）と 2 回目（覚えたもの）の時間。
+    /// WAV（16 ビット）・FLAC・Ogg Vorbis で置き、最初の要求（読む＋書く）と 2 回目（保持したもの）の時間。
     #[test]
     #[ignore = "時間を測るだけ（release で回す）"]
     fn measure_pcm() {

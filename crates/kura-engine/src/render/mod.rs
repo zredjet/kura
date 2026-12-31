@@ -1,19 +1,19 @@
-//! 実行器（docs/editing.md §12）。文書を検証・推論して計画にし（compile）、元の値に当てる（render）。
+//! 実行器（docs/editing.md §12）。文書を検証・推論して計画にし（compile）、元の値に適用する（render）。
 //!
-//! - load：文書を読み、スキーマ・知らない操作・新しすぎる版を確かめる（E8）。
-//! - compile：形の正しさ → 操作の版の解決（旧版・移行）→ 引数の読み込みと範囲 → 形の推論 → 上限。描かない。
-//! - render：入力の値を計画の形と上限に照らしてから、ノードを順に実行する。フレームの列への持ち上げと、
-//!   メタデータの写しはここで行う。実際の形・写し方が推論と合わなければ内部の誤り（操作の不具合）として止める。
-//!   使い終えた中間の値は、最後の使い手のあとで落とす。進捗は推論の手間（`Inferred::cost`）の累積で出す。
+//! - load：文書を読み、スキーマ・未対応の操作・新しすぎるバージョンを確認する（E8）。
+//! - compile：形の正しさ → 操作のバージョンの解決（旧バージョン・移行）→ 引数の読み込みと範囲 → 形の推論 → 上限。描かない。
+//! - render：入力の値を計画の形と上限に照合してから、ノードを順に実行する。フレームの列への持ち上げと、
+//!   メタデータの写像はここで行う。実際の形・コピー方法が推論と合わなければ内部エラー（操作の不具合）として止める。
+//!   使い終えた中間の値は、最後の利用側のあとで落とす。進捗は推論の計算コスト（`Inferred::cost`）の累積で出す。
 //! - render_cached（cache.rs）：ノードのキャッシュを引きながら描く（段 10。値は render と同じ）。
 //! - compile_snapshot と差分の適用（incremental.rs）：セッションのスナップショットから前の計画との差分で計画を作り、
-//!   追記だけの引数は前の出力に足した分だけ当てる（段 10。計画と値は compile・render と同じ）。
+//!   追記だけの引数は前の出力に追加分だけ適用する（段 10。計画と値は compile・render と同じ）。
 //! - estimate（estimate.rs）：描く前のメモリの見積もりと、予算の確保（段 10。値には効かない）。
 //! - 範囲（region.rs）・変わった範囲（delta.rs）・範囲の描画（area.rs の render_area）：段 10。
 //! - エディタの表示の経路（view.rs の render_view）：変わった範囲を推論し、前の表示の値に変わったタイルだけを描き直して
 //!   継ぎはぎする（段 10。値は表示にだけ使う）。
-//! - プレビューの段（preview.rs の plan_level）：等倍の計画から、継ぎ目までを等倍のまま共有し、後ろを段の形で推論し直した
-//!   計画を作る（段 10。段の値は近似で、`render`・`render_with_solver` は段の計画を断る）。
+//! - プレビューのレベル（preview.rs の plan_level）：等倍の計画から、継ぎ目までを等倍のまま共有し、後ろを段の形で推論し直した
+//!   計画を作る（段 10。段の値は近似で、`render`・`render_with_solver` はレベルの計画を拒否する）。
 
 pub mod area;
 pub mod audio;
@@ -70,20 +70,20 @@ fn next_engine_token() -> u64 {
     NEXT_ENGINE.fetch_add(1, Ordering::Relaxed)
 }
 
-/// 文書の入力に結び付ける値。`source` は元のファイルの中身のハッシュ（乱数の種に使う）。
+/// 文書の入力に結び付ける値。`source` は元のファイルの内容のハッシュ（乱数のシードに使う）。
 #[derive(Debug, Clone)]
 pub struct InputValue {
     pub value: Value,
     pub source: Digest,
 }
 
-/// 計画の中のノード 1 つ。計画どうし（版の違う計画・プレビューの段）で `Arc` のまま共有する。
+/// 計画の中のノード 1 つ。計画どうし（バージョンの違う計画・プレビューのレベル）で `Arc` のまま共有する。
 #[derive(Clone)]
 struct PlannedNode {
     id: NodeId,
     op: Arc<dyn DynOp>,
     params: Arc<AnyParams>,
-    /// ノードの鍵（`op::node_key`。操作 ID・文書の版・引数の指紋・種・有効か）。キャッシュの指紋の静的な部分。
+    /// ノードのキー（`op::node_key`。操作 ID・文書のバージョン・引数の指紋・シード・有効か）。キャッシュの指紋の静的な部分。
     key: Digest,
     inputs: Vec<PortRef>,
     seed: u64,
@@ -93,14 +93,14 @@ struct PlannedNode {
     /// 描く前に解く解析（操作の申告。§11.2）。外したノードと持ち上げたノードは空。
     needs: Vec<Need>,
     /// 各解析を解く元のポート（`needs` と同じ長さ）。等倍のノードは `inputs[need.input]`、
-    /// プレビュー段の `ScaledFullAnalysis` ノードは継ぎ目の等倍ポート（`seam_port`）を指す。
+    /// プレビューレベルの `ScaledFullAnalysis` ノードは継ぎ目の等倍ポート（`seam_port`）を指す。
     need_ports: Vec<PortRef>,
-    /// 出力の値の解像度の段（0 は等倍。プレビューの段の計画の、継ぎ目の縮小とその後ろのノードが 1〜を持つ）。キャッシュの
+    /// 出力の値の解像度のレベル（0 は等倍。プレビューのレベルの計画の、継ぎ目の縮小とその後ろのノードが 1〜を持つ）。キャッシュの
     /// 指紋に入る（継ぎ目までのノードは等倍の計画と同じ指紋になる）。
     level: u8,
 }
 
-/// 同一ファイルを指す複数入力スロットを識別する鍵（`EstimateSpec` の `file_len` 重複排除用。M22 段 3）。
+/// 同一ファイルを指す複数入力スロットを識別するキー（`EstimateSpec` の `file_len` 重複排除用。M22 段 3）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum InputFileKey {
     /// アイテムの元ファイル（複数 `InputRole::Primary` スロットで共有）。
@@ -112,7 +112,7 @@ pub(crate) enum InputFileKey {
 /// 検証と推論を済ませた計画。
 #[derive(Clone)]
 pub struct Plan {
-    /// 文書の全体の規則の版（メタデータの写し方を選ぶ。§8.4）。
+    /// 文書の全体の規則のバージョン（メタデータの写像方法を選ぶ。§8.4）。
     rules: u32,
     inputs: BTreeMap<InputId, Shape>,
     /// 各入力スロットが共有するファイル実体（`Primary`・`Fixed(hash)`）。
@@ -120,11 +120,11 @@ pub struct Plan {
     nodes: Vec<Arc<PlannedNode>>,
     outputs: Vec<(OutputId, PortRef, Shape, Option<Quantize>)>,
     primary: Option<InputId>,
-    /// ノード i を描いたあとに落としてよい値（最後の使い手が i のもの。出力が使う値は落とさない）。`nodes` と同じ長さ。
+    /// ノード i を描いたあとに落としてよい値（最後の利用側が i のもの。出力が使う値は落とさない）。`nodes` と同じ長さ。
     release: Vec<Vec<NodeId>>,
-    /// 解像度の段（0 は等倍。プレビューの段の計画が 1〜を持つ）。キャッシュの指紋に入る。
+    /// 解像度のレベル（0 は等倍。プレビューのレベルの計画が 1〜を持つ）。キャッシュの指紋に入る。
     level: u8,
-    /// 計画を作ったエンジンの通し番号（`render_cached` は別のエンジンの計画を断る）。
+    /// 計画を作ったエンジンの通し番号（`render_cached` は別のエンジンの計画を拒否する）。
     engine: u64,
     /// 計画の元のスナップショット（`compile_snapshot` で作った計画だけ。次の差分の計画が追記を見分けるのに使う）。
     source: Option<crate::session::Snapshot>,
@@ -161,7 +161,7 @@ impl Plan {
             .map(|n| n.inferred.shape)
     }
 
-    /// ノードの推論の写し方（入力 0 → 出力の `SpaceMap`・`TimeMap`。外したノードは `Identity`。M14 段 1 のレシピの結び付けが、
+    /// ノードの推論のコピー方法（入力 0 → 出力の `SpaceMap`・`TimeMap`。外したノードは `Identity`。M14 段 1 のレシピの結び付けが、
     /// 素材の設定の座標・時刻が動かないかを見るのに使う）。ないノードは None。
     pub fn node_maps(&self, id: NodeId) -> Option<(SpaceMap, TimeMap)> {
         self.nodes
@@ -170,7 +170,7 @@ impl Plan {
             .map(|n| (n.inferred.space.clone(), n.inferred.time.clone()))
     }
 
-    /// `ids` のノードの写し方を 1 度の走査で（[`Plan::node_maps`] の多くのノードの版。ないノードは入らない）。
+    /// `ids` のノードのコピー方法を 1 度の走査で（[`Plan::node_maps`] の多くのノードのバージョン。ないノードは入らない）。
     pub fn nodes_maps(
         &self,
         ids: &std::collections::BTreeSet<NodeId>,
@@ -190,7 +190,7 @@ impl Plan {
             .map(|n| n.needs.as_slice())
     }
 
-    /// 見積もりの手間の合計。
+    /// 見積もりの計算コストの合計。
     pub fn cost(&self) -> u64 {
         self.nodes
             .iter()
@@ -198,7 +198,7 @@ impl Plan {
             .fold(0, u64::saturating_add)
     }
 
-    /// ノードの鍵（`op::node_key`。キャッシュの指紋の静的な部分）。
+    /// ノードのキー（`op::node_key`。キャッシュの指紋の静的な部分）。
     pub fn node_key(&self, id: NodeId) -> Option<Digest> {
         self.nodes.iter().find(|n| n.id == id).map(|n| n.key)
     }
@@ -208,7 +208,7 @@ impl Plan {
         self.inputs.keys().copied().collect()
     }
 
-    /// 計画に含まれるすべての合成 `Downscale` 継ぎ目ノードの ID（計画の順。段 0 は空）。
+    /// 計画に含まれるすべての合成 `Downscale` 継ぎ目ノードの ID（計画の順。レベル 0 は空）。
     pub fn seam_node_ids(&self) -> Vec<NodeId> {
         self.nodes
             .iter()
@@ -217,7 +217,7 @@ impl Plan {
             .collect()
     }
 
-    /// 解像度の段（0 は等倍）。
+    /// 解像度のレベル（0 は等倍）。
     pub fn level(&self) -> u8 {
         self.level
     }
@@ -238,7 +238,7 @@ impl Plan {
             .map(|n| n.inputs.as_slice())
     }
 
-    /// 指定したノードのプレビュー段（0 は等倍、1〜MAX_LEVEL は縮小段）。
+    /// 指定したノードのプレビューレベル（0 は等倍、1〜MAX_LEVEL は縮小段）。
     pub fn node_level(&self, id: NodeId) -> Option<u8> {
         self.nodes.iter().find(|n| n.id == id).map(|n| n.level)
     }
@@ -248,13 +248,13 @@ impl Plan {
         self.nodes.iter().find(|n| n.id == id).map(|n| n.op.id())
     }
 
-    /// ノード i を描いたあとに落とす値の ID（最後の使い手の表。テストと、計画を作り直す実行器が照らす）。
+    /// ノード i を描いたあとに落とす値の ID（最後の利用側の表。テストと、計画を作り直す実行器が照合する）。
     pub fn released_after(&self, index: usize) -> &[NodeId] {
         self.release.get(index).map_or(&[], Vec::as_slice)
     }
 
-    /// 出力 `output` の時間の写しの連鎖（M13 段 4。エディタのハンドル・元への写し）：出力のポートから各ノードの入力 0 を
-    /// 逆にたどり、文書の入力に着いたら、入力 → 出力の順に並べて返す（出力が入力そのものなら空）。外したノードの写しは
+    /// 出力 `output` の時間の写像の連鎖（M13 段 4。エディタのハンドル・元への写像）：出力のポートから各ノードの入力 0 を
+    /// 逆にたどり、文書の入力に着いたら、入力 → 出力の順に並べて返す（出力が入力そのものなら空）。外したノードのコピーは
     /// `Identity`（計画の推論のまま）。出力がない・入力のないノードに着いた・ノードが見つからなければ None。
     pub fn time_chain(&self, output: OutputId) -> Option<Vec<TimeLink>> {
         let (_, mut at, _, _) = *self.outputs.iter().find(|o| o.0 == output)?;
@@ -287,14 +287,14 @@ impl Plan {
         None
     }
 
-    /// 出力 `output` の空間の写しの連鎖（M19 段 7。比較ビューポート写像・WB スポイトの逆写像）：出力のポートから各ノードの
-    /// 入力 0 を逆にたどり、文書の入力に着いたら入力 → 出力の順に並べて返す（出力が入力そのものなら空）。外したノードの写しは
+    /// 出力 `output` の空間の写像の連鎖（M19 段 7。比較ビューポート写像・WB スポイトの逆写像）：出力のポートから各ノードの
+    /// 入力 0 を逆にたどり、文書の入力に着いたら入力 → 出力の順に並べて返す（出力が入力そのものなら空）。外したノードのコピーは
     /// `Identity`。出力がない・入力のないノードに着いた・ノードが見つからなければ None。
     pub fn space_chain(&self, output: OutputId) -> Option<Vec<SpaceLink>> {
         self.space_chain_inner(output, false)
     }
 
-    /// 出力 `output` の背骨の空間の写しの連鎖（M22 段 3。レイヤー展開文書の座標逆写像・比較写像・選択範囲適用）：
+    /// 出力 `output` のメインチェーンの空間の写像の連鎖（M22 段 3。レイヤー展開文書の座標逆写像・比較写像・選択範囲適用）：
     /// [`Plan::space_chain`] と同じく出力のポートから各ノードの入力 0 を逆にたどるが、0 入力の `image.blank`
     /// （レイヤー文書のキャンバス下地）に到達したときも、そのノードをキャンバス起点（`links` 外）として終端し
     /// 起点側 → 出力側の連鎖を返す。出力がない・`image.blank` 以外の 0 入力ノードに着いた・ノードが見つからなければ None。
@@ -302,9 +302,9 @@ impl Plan {
         self.space_chain_inner(output, true)
     }
 
-    /// 出力 `output` の背骨（入力 0 連鎖、`image.blank` 下地起点を含む）上に、
+    /// 出力 `output` のメインチェーン（入力 0 連鎖、`image.blank` 下地起点を含む）上に、
     /// 座標系・素材設定を非可逆にリセットする有効な操作（`SpaceMap::Reset`）が 1 つでも含まれるか（M24 段 4）。
-    /// レイヤー枝内（`inputs[1]` 側）の `SpaceMap::Reset` は背骨合流 `layer.blend`（`SpaceMap::Identity`）で
+    /// レイヤーブランチ内（`inputs[1]` 側）の `SpaceMap::Reset` はメインチェーン合流 `layer.blend`（`SpaceMap::Identity`）で
     /// 遮断されるため偽のまま保たれる。
     pub fn has_space_reset(&self, output: OutputId) -> bool {
         self.spine_space_chain(output).is_some_and(|links| {
@@ -355,14 +355,14 @@ impl Plan {
     }
 }
 
-/// 空間の写しの連鎖の 1 つ（[`Plan::space_chain`]）：ノードと、その入力 0 から出力への空間の写し。
+/// 空間の写像の連鎖の 1 つ（[`Plan::space_chain`]）：ノードと、その入力 0 から出力への空間の写像。
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpaceLink {
     pub node: NodeId,
     /// 操作の ID。
     pub op: String,
     pub enabled: bool,
-    /// 入力 0 → 出力の空間の写し（外したノードは `Identity`）。
+    /// 入力 0 → 出力の空間の写像（外したノードは `Identity`）。
     pub space: SpaceMap,
     /// 入力 0 の形。
     pub input: Shape,
@@ -370,14 +370,14 @@ pub struct SpaceLink {
     pub output: Shape,
 }
 
-/// 時間の写しの連鎖の 1 つ（[`Plan::time_chain`]）：ノードと、その入力 0 から出力への時間の写し。
+/// 時間の写像の連鎖の 1 つ（[`Plan::time_chain`]）：ノードと、その入力 0 から出力への時間の写像。
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimeLink {
     pub node: NodeId,
     /// 操作の ID。
     pub op: String,
     pub enabled: bool,
-    /// 入力 0 → 出力の時間の写し（外したノードは `Identity`）。
+    /// 入力 0 → 出力の時間の写像（外したノードは `Identity`）。
     pub time: TimeMap,
     /// 入力 0 の形。
     pub input: Shape,
@@ -388,10 +388,10 @@ pub struct TimeLink {
 /// 計画のノード列を決定的な深さ優先トポロジ順（後行順）へ正規化する（M20 段 4。docs/editing.md §20.4）。
 ///
 /// - 各出力の参照ポートから始め、各ノードの依存ポート順（`inputs`・`need_ports`）に深さ優先で遡って後行順に並べる。
-/// - 外部 JSON が幅優先順（全枝を先に並べて最後に `layer.blend` を並べる）であっても、各枝のノード列が合流ノードの
-///   直前に連続配置されるため、`release_schedule` が枝ごとに中間ラスタを即座に解放し `estimate.peak` を $O(1)$ に抑える。
-/// - 線形の鎖・既に DFS 順の文書では元の並びと完全に一致する。出力から到達できないノードは末尾へ元の順で残す。
-/// - 深い鎖（上限 10,000 ノード）でもスタックあふれしないよう明示的な反復スタックで実装する。
+/// - 外部 JSON が幅優先順（全枝を先に並べて最後に `layer.blend` を並べる）であっても、各ブランチのノード列が合流ノードの
+///   直前に連続配置されるため、`release_schedule` がブランチごとに中間ラスタを即座に解放し `estimate.peak` を $O(1)$ に抑える。
+/// - 線形のチェーン・既に DFS 順の文書では元の並びと完全に一致する。出力から到達できないノードは末尾へ元の順で残す。
+/// - 深いチェーン（上限 10,000 ノード）でもスタックあふれしないよう明示的な反復スタックで実装する。
 fn dfs_order(
     nodes: Vec<Arc<PlannedNode>>,
     outputs: &[(OutputId, PortRef, Shape, Option<Quantize>)],
@@ -452,8 +452,8 @@ fn dfs_order(
     order.into_iter().filter_map(|i| slots[i].take()).collect()
 }
 
-/// 最後の使い手の表：ノード i を描いたあとに落としてよい値。出力が使う値は落とさない。どこからも使われない値は、
-/// 描いた直後に落とす。入力（`PortRef::Input`）は呼び手が持つので数えない。
+/// 最後の利用側の表：ノード i を描いたあとに落としてよい値。出力が使う値は落とさない。どこからも使われない値は、
+/// 描いた直後に落とす。入力（`PortRef::Input`）は呼び出し側が持つので数えない。
 fn release_schedule(
     nodes: &[Arc<PlannedNode>],
     outputs: &[(OutputId, PortRef, Shape, Option<Quantize>)],
@@ -521,8 +521,8 @@ impl Engine {
         Self::with_limits(Limits::default())
     }
 
-    /// 上限を指定したエンジン。`with_registries` の確かめに加えて、今の版の操作が申告する解析が、どれもその解析の
-    /// 今の版であることを確かめる（`check_current_needs`）。
+    /// 上限を指定したエンジン。`with_registries` の確認に加えて、今のバージョンの操作が申告する解析が、どれもその解析の
+    /// 今のバージョンであることを確認する（`check_current_needs`）。
     pub fn with_limits(limits: Limits) -> Result<Self, EngineError> {
         let registry = crate::ops::registry().map_err(EngineError::Internal)?;
         let analyses = crate::analysis::registry().map_err(EngineError::Internal)?;
@@ -530,8 +530,8 @@ impl Engine {
         Self::with_registries(registry, analyses, limits)
     }
 
-    /// 登録表を指定したエンジン（版の契約のテストで、試験用の操作を入れるときに使う）。解析はすべてのもの。
-    /// 操作の申告は確かめない（計画を作るときに、申告した解析が登録されているかを確かめる）。
+    /// 登録表を指定したエンジン（バージョンの契約のテストで、試験用の操作を入れるときに使う）。解析はすべてのもの。
+    /// 操作の申告は確認しない（計画を作るときに、申告した解析が登録されているかを確認する）。
     pub fn with_registry(registry: Registry, limits: Limits) -> Self {
         Self {
             registry,
@@ -542,8 +542,8 @@ impl Engine {
     }
 
     /// 操作と解析の登録表を指定したエンジン。操作が申告しうる解析（`Op::NEEDS`）がすべて登録されていること
-    /// （旧版の操作が使う旧版の解析を含む）を確かめる。今の版の操作が解析の今の版を申告しているか
-    /// （`check_current_needs`）は確かめない（試験用の登録表は、申告の誤りを試すために旧版を申告する操作を入れる）。
+    /// （旧バージョンの操作が使う旧バージョンの解析を含む）を確認する。今のバージョンの操作が解析の今のバージョンを申告しているか
+    /// （`check_current_needs`）は確認しない（試験用の登録表は、申告のエラーを試すために旧バージョンを申告する操作を入れる）。
     pub fn with_registries(
         registry: Registry,
         analyses: AnalysisRegistry,
@@ -568,12 +568,12 @@ impl Engine {
         &self.analyses
     }
 
-    /// 解析のカタログ（今の版で、内部用でないもの）。
+    /// 解析のカタログ（今のバージョンで、内部用でないもの）。
     pub fn analysis_catalog(&self) -> Vec<AnalysisDescriptor> {
         self.analyses.catalog()
     }
 
-    /// 解析する（型付き）。`analyze_dyn` と同じ道で確かめる：引数を正規の形にして記述の範囲を確かめ（範囲の外・
+    /// 解析する（型付き）。`analyze_dyn` と同じ経路で確認する：引数を正規の形にして記述の範囲を確認（範囲の外・
     /// 読めない引数は `Invalid`）、受け付けない種類は `Invalid`、上限を超える値・結果は解く前に `Limit`。解くのは
     /// 正規の形から読み直した引数（`analyze_dyn`・操作の申告と同じ値）。
     pub fn analyze<A: Analysis>(
@@ -595,7 +595,7 @@ impl Engine {
         )
     }
 
-    /// 解析する（ID・版・引数の JSON から。kura-core のジョブ・ゴールデン・devtools）。結果は正規の形。
+    /// 解析する（ID・バージョン・引数の JSON から。kura-core のジョブ・ゴールデン・devtools）。結果は正規の形。
     pub fn analyze_dyn(
         &self,
         req: &AnalysisRequest,
@@ -650,7 +650,7 @@ impl Engine {
         out
     }
 
-    /// 解く前の確かめ（`analyze`・`analyze_dyn` が同じ順に通る）：引数を読んで正規の形にし（既定値・範囲・知らない
+    /// 解く前の確認（`analyze`・`analyze_dyn` が同じ順に通る）：引数を読んで正規の形にし（既定値・範囲・知らない
     /// 項目）、受け付ける種類か、値が上限に収まるか、結果が上限に収まる見込みかを見る。返すのは正規の引数。
     fn prepare(
         &self,
@@ -681,7 +681,7 @@ impl Engine {
         Ok(params)
     }
 
-    /// 操作の申告（`Op::needs`）を確かめる：`NEEDS` にあり、登録されていて、その入力の種類を受け付け、引数が正規の形で、
+    /// 操作の申告（`Op::needs`）を確認する：`NEEDS` にあり、登録されていて、その入力の種類を受け付け、引数が正規の形で、
     /// 結果が上限に収まる見込みであること。
     fn plan_needs(
         &self,
@@ -730,7 +730,7 @@ impl Engine {
         &self.limits
     }
 
-    /// 文書を読む（スキーマの移行を含む）。知らない操作・新しすぎる版・移せない版はここでエラーにする（E8）。
+    /// 文書を読む（スキーマの移行を含む）。未対応の操作・新しすぎるバージョン・移せないバージョンはここでエラーにする（E8）。
     pub fn load(&self, raw: &[u8]) -> Result<Graph, EngineError> {
         let g = doc::load(raw)?;
         let mut issues = Issues::none();
@@ -794,7 +794,7 @@ impl Engine {
         })
     }
 
-    /// 文書の入力の形を確かめる（ある・上限に収まる。compile の最初の段）。
+    /// 文書の入力の形を確認する（ある・上限に収まる。compile の最初の段）。
     fn plan_inputs(
         &self,
         slots: &[InputSlot],
@@ -816,8 +816,8 @@ impl Engine {
         Ok(inputs)
     }
 
-    /// ノードの（操作, 版, 引数）を実装に結び付けて引数を読み、ノードの鍵を求める（compile のノードの 1 段目）。`key` が
-    /// あればそれを鍵にする（セッションが同じ式で求めたもの。引数の指紋を求め直さない）。
+    /// ノードの（操作, バージョン, 引数）を実装に結び付けて引数を読み、ノードのキーを求める（compile のノードの 1 段目）。`key` が
+    /// あればそれをキーにする（セッションが同じ式で求めたもの。引数の指紋を求め直さない）。
     fn resolve_node(&self, node: &doc::Node, key: Option<Digest>) -> Result<ResolvedNode, Issues> {
         let at = |i: Issues| i.at(node.id);
         // 引数は resolve の中で正規の JSON に往復させてある（migrate にも往復させたものが渡る）
@@ -829,7 +829,7 @@ impl Engine {
         let key = match key {
             Some(key) => key,
             None => {
-                // ノードの鍵は、文書に書いた（操作, 版, 引数の正規の形）から作る（セッションが同じ式で求める）。移した版は
+                // ノードのキーは、文書に書いた（操作, バージョン, 引数の正規の形）から作る（セッションが同じ式で求める）。移したバージョンは
                 // 移す前の引数で数える。追記だけの配列の名前は、解決した実装の引数の記述で決める
                 let doc_params = if migrated {
                     crate::op::canonical_params(&node.params)
@@ -868,11 +868,11 @@ impl Engine {
         if !lifted {
             return Ok((false, op.infer(params, in_shapes, cx).map_err(at)?));
         }
-        // キャンバスいっぱいのフレームの列だけ、各フレームに当てる（トリムしたフレームはキャンバスの座標の扱いが決まっていない）
+        // キャンバスいっぱいのフレームの列だけ、各フレームに適用する（トリムしたフレームはキャンバスの座標の扱いが決まっていない）
         let Some(frame) = in_shapes[0].frame_image() else {
             return Err(one(
                 IssueCode::BadInput,
-                "トリムしたフレームの列には、この操作を当てられません",
+                "トリムしたフレームの列には、この操作を適用できません",
             ));
         };
         let mut frame_inputs = in_shapes.to_vec();
@@ -886,12 +886,12 @@ impl Engine {
         else {
             return Err(one(
                 IssueCode::BadInput,
-                "フレームの列に当てられない操作です",
+                "フレームの列に適用できない操作です",
             ));
         };
-        // 出力の大きさが中身で決まる操作は、フレームごとに大きさが変わりうるので持ち上げない。
+        // 出力の大きさが内容で決まる操作は、フレームごとに大きさが変わりうるので持ち上げない。
         // 判定は「入力の大きさを決めた形（上限の値）で推論し直しても、出力に AtMost が残るか」で行う
-        // （軸ごとに比べると、軸を入れ替える回転や、もう一方の軸で決まる自動の軸を誤って断るため）
+        // （軸ごとに比べると、軸を入れ替える回転や、もう一方の軸で決まる自動の軸を誤って拒否するため）
         let content_dependent = if fw.exact().is_some() && fh.exact().is_some() {
             w.exact().is_none() || h.exact().is_none()
         } else {
@@ -908,14 +908,14 @@ impl Engine {
                     Shape::Image { w, h, .. } => w.exact().is_none() || h.exact().is_none(),
                     _ => true,
                 },
-                // 上限の大きさでは断られる操作は、実行で各フレームの大きさがそろうかを確かめる
+                // 上限の大きさでは拒否される操作は、実行で各フレームの大きさがそろうかを確認する
                 Err(_) => false,
             }
         };
         if content_dependent {
             return Err(one(
                 IssueCode::BadInput,
-                "出力の大きさが中身で決まる操作は、フレームの列に当てられません",
+                "出力の大きさが内容で決まる操作は、フレームの列に適用できません",
             ));
         }
         Ok((
@@ -945,7 +945,7 @@ impl Engine {
         self.finish_node_with_need_shapes(parts, lifted, inferred, in_shapes, in_shapes)
     }
 
-    /// `finish_node` の本体（`need_shapes` は解析を申告する先の形：等倍では `in_shapes`、プレビュー段の
+    /// `finish_node` の本体（`need_shapes` は解析を申告する先の形：等倍では `in_shapes`、プレビューレベルの
     /// `ScaledFullAnalysis` では等倍の入力の形）。
     fn finish_node_with_need_shapes(
         &self,
@@ -1007,8 +1007,8 @@ impl Engine {
         })
     }
 
-    /// 計画を入力に当てて描く。入力の値は計画の形と上限に照らしてから使う。操作が申告した解析は、各ノードを描く前に解く。
-    /// 保存・一括の道で、縮小の段の計画は断る。
+    /// 計画を入力に適用して描く。入力の値は計画の形と上限に照合してから使う。操作が申告した解析は、各ノードを描く前に解く。
+    /// 保存・一括の経路で、縮小のレベルの計画は拒否する。
     pub fn render(
         &self,
         plan: &Plan,
@@ -1018,8 +1018,8 @@ impl Engine {
         self.render_with_solver(plan, inputs, mon, &Solve)
     }
 
-    /// 描く（申告された解析を `solver` で解く。テストの記録と差し替えに使う。キャッシュは `render_cached` の道で引く）。
-    /// 縮小の段の計画（`plan_level`）は断る（`Unsupported`。段の値は保存・一括に使わない）。
+    /// 描く（申告された解析を `solver` で解く。テストの記録と差し替えに使う。キャッシュは `render_cached` の経路で引く）。
+    /// 縮小のレベルの計画（`plan_level`）は拒否する（`Unsupported`。段の値は保存・一括に使わない）。
     pub fn render_with_solver(
         &self,
         plan: &Plan,
@@ -1027,10 +1027,10 @@ impl Engine {
         mon: &dyn Monitor,
         solver: &dyn Solver,
     ) -> Result<Rendered, EngineError> {
-        // 縮小の段の値は近似なので、保存・一括（この道）には使わない（render_cached・render_area で描く）
+        // 縮小のレベルの値は近似なので、保存・一括（この経路）には使わない（render_cached・render_area で描く）
         if plan.level != 0 {
             return Err(EngineError::Unsupported(
-                "縮小の段の計画は保存・一括に使えません（等倍の計画で描きます）".into(),
+                "縮小のレベルの計画は保存・一括に使えません（等倍の計画で描きます）".into(),
             ));
         }
         if inputs.len() != plan.inputs.len() {
@@ -1102,7 +1102,7 @@ impl Engine {
         Ok(Rendered { outputs, warnings })
     }
 
-    /// 入力の値を計画に照らす：ある・形が計画の推論と合う・上限に収まる（数は呼び手が照らす）。
+    /// 入力の値を計画に照合する：ある・形が計画の推論と合う・上限に収まる（数は呼び出し側が照合する）。
     fn check_inputs<'v>(
         &self,
         plan: &Plan,
@@ -1121,8 +1121,8 @@ impl Engine {
         Ok(())
     }
 
-    /// 有効なノード 1 つを描く：申告した解析を `solve` で解いて文脈に入れ、操作を当ててメタデータを写す。
-    /// 操作が申告していない解析をその場で解いたら内部の誤り。`render` と `render_cached` が同じ道を通る。
+    /// 有効なノード 1 つを描く：申告した解析を `solve` で解いてコンテキストに入れ、操作を適用してメタデータをコピーする。
+    /// 操作が申告していない解析をその場で解いたら内部エラー。`render` と `render_cached` が同じ経路を通る。
     #[allow(clippy::too_many_arguments)]
     fn run_node(
         &self,
@@ -1143,14 +1143,14 @@ impl Engine {
                     .all(|r| plan.port_level(r) == Some(0));
             if !all_full {
                 return Err(EngineError::Internal(format!(
-                    "{} が縮小の段の値に解析を当てようとしました",
+                    "{} が縮小のレベルの値に解析を適用しようとしました",
                     node.op.id()
                 )));
             }
         }
         let mut cx = ApplyCx::new(mon, &self.limits, node_seed(node, source), plan.rules)
             .with_working_color_space(plan.working_color_space);
-        // 申告した解析を先に解く（render_cached では、need_ports の等倍指紋 × ID × 版 × 引数で引いたキャッシュから。
+        // 申告した解析を先に解く（render_cached では、need_ports の等倍指紋 × ID × バージョン × 引数で引いたキャッシュから。
         // preload は Op::apply が実際に受け取る ins[need.input]（段 k なら縮小段の値）に紐づけて登録する）
         for (k, need) in node.needs.iter().enumerate() {
             let a = self.solvable(need)?;
@@ -1170,7 +1170,7 @@ impl Engine {
                 node.op.apply(node.params.as_ref(), refs, cx)
             })
             .map_err(|e| e.at(node.id))?;
-        // 申告（needs）と、操作が実際に使った解析が食い違えば操作の不具合（キャッシュの鍵が作れない）
+        // 申告（needs）と、操作が実際に使った解析が食い違えば操作の不具合（キャッシュのキーが作れない）
         if cx.analyses_solved_in_place() != 0 {
             return Err(EngineError::Internal(format!(
                 "{} が先に解いていない解析を使いました（needs と apply の食い違い）",
@@ -1185,7 +1185,7 @@ impl Engine {
         })
     }
 
-    /// 申告した解析の実装（計画を作ったときに確かめてある）。
+    /// 申告した解析の実装（計画を作ったときに確認してある）。
     fn solvable(&self, need: &Need) -> Result<Arc<dyn DynAnalysis>, EngineError> {
         self.analyses.get(need.id, need.v).ok_or_else(|| {
             EngineError::Internal(format!("解析 {} v{} がありません", need.id, need.v))
@@ -1194,16 +1194,16 @@ impl Engine {
 }
 
 /// 操作の呼び方（[`apply_node`] に渡す）：入力（持ち上げたときは入力 0 をそのフレームの画像にしたもの）と、持ち上げたときの
-/// フレームの番号（持ち上げないなら None）を受けて操作を当てる。全体の描画は `Op::apply`、範囲の描画（area.rs）はフレームごとの
+/// フレームの番号（持ち上げないなら None）を受けて操作を適用する。全体の描画は `Op::apply`、範囲の描画（area.rs）はフレームごとの
 /// タイルと前の値で `Op::apply_region`。
 type ApplyFn<'a> = dyn FnMut(&[&Value], Option<usize>, &mut ApplyCx<'_>) -> Result<crate::op::Applied, EngineError>
     + 'a;
 
-/// [`apply_node`] の戻り値（出力値・任意の随伴状態・メタデータ写し警告）。
+/// [`apply_node`] の戻り値（出力値・任意の随伴状態・メタデータコピー警告）。
 type AppliedNode = (Value, Option<Arc<dyn OpState>>, Vec<Issue>);
 
-/// ノード 1 つを実行し、メタデータを写す（全体の描画と範囲の描画が同じ道を通る：持ち上げ・写し方の確かめ・メタデータの
-/// 写し。操作の呼び方だけを `call` で替える）。返すのは値・随伴状態（持ち上げ時は `None`）・写したときの警告。
+/// ノード 1 つを実行し、メタデータをコピーする（全体の描画と範囲の描画が同じ経路を通る：持ち上げ・コピー方法の確認・メタデータの
+/// コピー。操作の呼び方だけを `call` で替える）。返すのは値・随伴状態（持ち上げ時は `None`）・コピーしたときの警告。
 fn apply_node(
     rules: u32,
     node: &PlannedNode,
@@ -1219,17 +1219,17 @@ fn apply_node(
                 "持ち上げの入力がフレームの列ではありません".into(),
             ));
         };
-        // 推論で「分からない」だった列は、実行のときにキャンバスいっぱいか確かめる
+        // 推論で「分からない」だった列は、実行のときにキャンバスいっぱいか確認する
         if !frames.is_full() {
             return Err(bad_input(
-                "トリムしたフレームの列には、この操作を当てられません",
+                "トリムしたフレームの列には、この操作を適用できません",
             ));
         }
         let mut out: Vec<(Raster, u32)> = Vec::with_capacity(frames.frames().len());
         let mut space = None;
         for (i, f) in frames.frames().iter().enumerate() {
             cx.check()?;
-            // 各フレームは、フレームの列のメタデータを持った 1 枚の画像として当てる（単体の画像と同じ見え方にする）
+            // 各フレームは、フレームの列のメタデータを持った 1 枚の画像として適用する（単体の画像と同じ見え方にする）
             let single = Value::Image(Arc::new(Image {
                 px: f.px.clone(),
                 meta: frames.meta.clone(),
@@ -1253,14 +1253,14 @@ fn apply_node(
                 applied.space,
                 &SpaceMap::Unknown,
             )?;
-            // 結果は 1 つのキャンバスにそろう必要がある。フレームごとに大きさや写し方が変わる操作は当てられない
+            // 結果は 1 つのキャンバスにそろう必要がある。フレームごとに大きさやコピー方法が変わる操作は適用できない
             // （推論で大きさが決まらない入力では、描くまで分からない）
             match &space {
                 None => space = Some(actual),
                 Some(s) if *s == actual => {}
                 Some(_) => {
                     return Err(bad_input(format!(
-                        "{} の結果がフレームごとに違う形になるので、フレームの列には当てられません",
+                        "{} の結果がフレームごとに違う形になるので、フレームの列には適用できません",
                         node.op.id()
                     )));
                 }
@@ -1269,7 +1269,7 @@ fn apply_node(
                 && (first.width() != img.px.width() || first.height() != img.px.height())
             {
                 return Err(bad_input(format!(
-                    "{} の結果がフレームごとに違う大きさになるので、フレームの列には当てられません",
+                    "{} の結果がフレームごとに違う大きさになるので、フレームの列には適用できません",
                     node.op.id()
                 )));
             }
@@ -1328,13 +1328,13 @@ fn op_shapes(node: &PlannedNode, in_shapes: &[Shape]) -> Vec<Shape> {
     s
 }
 
-/// 実装に結び付けたノード（実装・読んだ引数・ノードの鍵）。
+/// 実装に結び付けたノード（実装・読んだ引数・ノードのキー）。
 type ResolvedNode = (Arc<dyn DynOp>, Arc<AnyParams>, Digest);
 
 /// 計画の出力 1 つ（ID・読む値・形・量子化）。
 type PlanOutput = (OutputId, PortRef, Shape, Option<Quantize>);
 
-/// 計画のノードを作る材料（`compile` と `compile_snapshot` が同じ道で作る）。
+/// 計画のノードを作る材料（`compile` と `compile_snapshot` が同じ経路で作る）。
 struct NodeParts {
     id: NodeId,
     op: Arc<dyn DynOp>,
@@ -1374,7 +1374,7 @@ fn node_in_shapes(
         })
 }
 
-/// 出力の形を引き、量子化を確かめる（compile の最後の段）。量子化は音声の出力だけ、知っている版・ビット数だけ。
+/// 出力の形を引き、量子化を確認する（compile の最後の段）。量子化は音声の出力だけ、知っているバージョン・ビット数だけ。
 fn plan_outputs(
     specs: &[OutputSpec],
     shapes: &BTreeMap<NodeId, Shape>,
@@ -1391,7 +1391,7 @@ fn plan_outputs(
         if q.v != QUANTIZE_VERSION {
             return Err(bad(
                 IssueCode::UnknownVersion,
-                "出力の量子化の版を知りません",
+                "出力の量子化のバージョンは未対応です",
             ));
         }
         if !matches!(q.bits, 8 | 16 | 24) {
@@ -1410,7 +1410,7 @@ fn plan_outputs(
     Ok(outputs)
 }
 
-/// 主の入力（乱数の種の元）。
+/// 主の入力（乱数のシードの元）。
 fn primary_input(slots: &[InputSlot]) -> Option<InputId> {
     slots
         .iter()
@@ -1434,7 +1434,7 @@ fn input_files_of(slots: &[InputSlot]) -> BTreeMap<InputId, InputFileKey> {
     map
 }
 
-/// 操作が申告しうる解析（`Op::NEEDS`）が、すべて登録されていること（旧版・退役した操作が使う解析の旧版も含む）。
+/// 操作が申告しうる解析（`Op::NEEDS`）が、すべて登録されていること（旧バージョン・退役した操作が使う解析の旧バージョンも含む）。
 fn check_needs(ops: &Registry, analyses: &AnalysisRegistry) -> Result<(), String> {
     for op in ops.all() {
         for (id, v) in op.static_needs() {
@@ -1450,10 +1450,10 @@ fn check_needs(ops: &Registry, analyses: &AnalysisRegistry) -> Result<(), String
     Ok(())
 }
 
-/// 今の版の操作が申告しうる解析（`Op::NEEDS`）が、どれもその解析の今の版であること（旧版・退役した操作は除く。
-/// それらは申告した旧版の解析で描き続ける）。申告される解析の版を上げて旧版を `legacy` に残したのに、操作の版を
-/// 上げずに旧版を申告し続けると、カタログ・`analyze_dyn` の既定（今の版）で表示する値と、操作が使う値が黙って
-/// ずれる（§11.2・E26）。操作の版を上げて、新しい版で今の版の解析を申告する（旧い版の操作は `legacy` に）。
+/// 今のバージョンの操作が申告しうる解析（`Op::NEEDS`）が、どれもその解析の今のバージョンであること（旧バージョン・退役した操作は除く。
+/// それらは申告した旧バージョンの解析で描き続ける）。申告される解析のバージョンを上げて旧バージョンを `legacy` に残したのに、操作のバージョンを
+/// 上げずに旧バージョンを申告し続けると、カタログ・`analyze_dyn` の既定（今のバージョン）で表示する値と、操作が使う値が通知なしに
+/// ずれる（§11.2・E26）。操作のバージョンを上げて、新しいバージョンで今のバージョンの解析を申告する（古いバージョンの操作は `legacy` に）。
 fn check_current_needs(ops: &Registry, analyses: &AnalysisRegistry) -> Result<(), String> {
     for op in ops.current() {
         for (id, v) in op.static_needs() {
@@ -1462,8 +1462,8 @@ fn check_current_needs(ops: &Registry, analyses: &AnalysisRegistry) -> Result<()
                 cur => {
                     let cur = cur.map_or_else(|| "なし".to_string(), |c| format!("v{c}"));
                     return Err(format!(
-                        "今の版の操作 {} v{} が申告する解析 {id} v{v} は、その解析の今の版（{cur}）ではありません\
-                         （解析の版を上げたら、操作の版も上げて今の版を申告する）",
+                        "今のバージョンの操作 {} v{} が申告する解析 {id} v{v} は、その解析の今のバージョン（{cur}）ではありません\
+                         （解析のバージョンを上げたら、操作のバージョンも上げて今のバージョンを申告する）",
                         op.id(),
                         op.version()
                     ));
@@ -1474,7 +1474,7 @@ fn check_current_needs(ops: &Registry, analyses: &AnalysisRegistry) -> Result<()
     Ok(())
 }
 
-/// 推論の写し方と、実行が返した写し方を合わせる（E9）。推論が Unknown なら実行の値が必要。
+/// 推論のコピー方法と、実行が返したコピー方法を合わせる（E9）。推論が Unknown なら実行の値が必要。
 /// そうでなければ、実行の値は無いか推論と同じであること。
 fn settle<T: Clone + PartialEq + std::fmt::Debug>(
     op: &str,
@@ -1509,7 +1509,7 @@ fn image_meta_and_size(v: &Value) -> Option<(&crate::value::ImageMeta, Size)> {
     }
 }
 
-/// 入力 0 のメタデータを、文書の規則の版の写し方で写して出力に付ける（版の選び方は `mapping::map_*_for`）。
+/// 入力 0 のメタデータを、文書の規則のバージョンのコピー方法でコピーして出力に付ける（バージョンの選び方は `mapping::map_*_for`）。
 fn with_mapped_meta(
     rules: u32,
     out: Value,
@@ -1540,7 +1540,7 @@ fn with_mapped_meta(
     })
 }
 
-/// 申告した解析を解く口（`render` は `Solver`、`render_cached` はキャッシュ。`Option<&Value>` はキャッシュ当たり・
+/// 申告した解析を解く API（`render` は `Solver`、`render_cached` はキャッシュ。`Option<&Value>` はキャッシュヒット・
 /// `!verify` の高速パスで等倍の上流値を作らないとき None になる）。
 type SolveFn<'a> = dyn FnMut(
         usize,
@@ -1551,7 +1551,7 @@ type SolveFn<'a> = dyn FnMut(
     ) -> Result<AnyOutput, EngineError>
     + 'a;
 
-/// 有効なノード 1 つを描いた結果。警告は、操作の警告とメタデータを写したときの警告を分けて持つ（並びは操作 → 写し）。
+/// 有効なノード 1 つを描いた結果。警告は、操作の警告とメタデータをコピーしたときの警告を分けて持つ（並びは操作 → コピー）。
 struct NodeRun {
     value: Value,
     state: Option<Arc<dyn OpState>>,
@@ -1559,7 +1559,7 @@ struct NodeRun {
     map_warnings: Vec<Issue>,
 }
 
-/// ノードの操作に渡す種（ノードの種・元のハッシュ・操作の ID から。§8.2）。
+/// ノードの操作に渡すシード（ノードのシード・元のハッシュ・操作の ID から。§8.2）。
 fn node_seed(node: &PlannedNode, source: &Digest) -> u64 {
     determinism::seed(node.seed, &source.0, node.op.id())
 }
@@ -1577,7 +1577,7 @@ fn node_inputs(
         .ok_or_else(|| EngineError::Internal("入力の値がありません".into()))
 }
 
-/// 申告した解析の入力ポートの値（キャッシュに当たった高速パスで上流を省いたポートは None）。
+/// 申告した解析の入力ポートの値（キャッシュにヒットした高速パスで上流を省いたポートは None）。
 fn node_need_values(
     node: &PlannedNode,
     values: &BTreeMap<NodeId, Value>,
@@ -1589,7 +1589,7 @@ fn node_need_values(
         .collect()
 }
 
-/// 外したノードは入力 0 だけをそのまま通す（2 つ目以降の入力枝は参照しない。M20 段 1）。
+/// 外したノードは入力 0 だけをそのまま通す（2 つ目以降の入力ブランチは参照しない。M20 段 1）。
 fn pass_through_port(
     node: &PlannedNode,
     values: &BTreeMap<NodeId, Value>,
@@ -1617,7 +1617,7 @@ fn check_node_shape(node: &PlannedNode, out: &Value) -> Result<(), EngineError> 
     }
 }
 
-/// 入力境界の作業色空間変換（キャッシュなし：`render` の道。M20 段 6）。
+/// 入力境界の作業色空間変換（キャッシュなし：`render` の経路。M20 段 6）。
 fn prepare_inputs_direct(
     plan: &Plan,
     inputs: &BTreeMap<InputId, InputValue>,
@@ -1647,7 +1647,7 @@ fn prepare_inputs_direct(
     Ok((out, warnings))
 }
 
-/// 入力境界の作業色空間変換（`NodeCache` 利用：`render_cached`・`render_area` の道。M20 段 6）。
+/// 入力境界の作業色空間変換（`NodeCache` 利用：`render_cached`・`render_area` の経路。M20 段 6）。
 /// 変換が必要な入力は派生指紋で `NodeCache` から引き、未キャッシュかつ `needed` に含まれない入力の画素変換は省く
 /// （ただし変換不能 ICC の警告判定は O(1) で全入力に対して行い、`render` と警告をそろえる）。
 pub(super) fn prepare_inputs_cached(
@@ -1719,7 +1719,7 @@ fn push_warnings(warnings: &mut Vec<Issue>, node: NodeId, node_warnings: Vec<Iss
     }
 }
 
-/// 進捗：推論の手間（`Inferred::cost`）の累積を、計画の手間の合計に対して出す（単調に増え、最後は合計）。
+/// 進捗：推論の計算コスト（`Inferred::cost`）の累積を、計画の計算コストの合計に対して出す（単調に増え、最後は合計）。
 struct Progress<'a> {
     mon: &'a dyn Monitor,
     done: u64,
@@ -1743,7 +1743,7 @@ impl<'a> Progress<'a> {
     }
 }
 
-/// 形の推論の段階で `Dim` が決まっているかを確かめる補助。
+/// 形の推論の段階で `Dim` が決まっているかを確認する補助。
 pub fn exact_size(w: Dim, h: Dim) -> Option<Size> {
     Some(Size {
         w: u32::try_from(w.exact()?).ok()?,
@@ -1761,8 +1761,8 @@ mod tests {
     use crate::analysis::{AnalysisExample, Estimate};
     use crate::op::Numeric;
 
-    /// 試験用：`image.opaque_bounds` の版を上げたもの（docs の手順で解析の版を上げた形。値は v1 と同じでよい。
-    /// 版の検査だけに使う）。
+    /// 試験用：`image.opaque_bounds` のバージョンを上げたもの（docs の手順で解析のバージョンを上げた形。値は v1 と同じでよい。
+    /// バージョンの検査だけに使う）。
     struct OpaqueBoundsV2;
 
     impl Analysis for OpaqueBoundsV2 {
@@ -1790,8 +1790,8 @@ mod tests {
         }
     }
 
-    /// 今の版の操作は、申告する解析の今の版を指す（検証で、opaque_bounds の版を上げて v1 を legacy に残すと、
-    /// 今の版の image.trim_alpha v1 が旧版で切り続け、表示（v2）とずれても、どのテストも落ちなかった）。
+    /// 今のバージョンの操作は、申告する解析の今のバージョンを指す（検証で、opaque_bounds のバージョンを上げて v1 を legacy に残すと、
+    /// 今のバージョンの image.trim_alpha v1 が旧バージョンで切り続け、表示（v2）とずれても、どのテストも落ちなかった）。
     #[test]
     fn current_ops_declare_the_current_analyses() {
         let ops = crate::ops::registry().unwrap();
@@ -1799,14 +1799,14 @@ mod tests {
         check_needs(&ops, &analyses).unwrap();
         check_current_needs(&ops, &analyses).unwrap();
         assert!(Engine::new().is_ok());
-        // 申告している今の版の操作がある（検査が空回りしていない）
+        // 申告している今のバージョンの操作がある（検査が空回りしていない）
         assert!(
             ops.current()
                 .iter()
                 .any(|o| o.static_needs().contains(&("image.opaque_bounds", 1)))
         );
-        // 解析の版を上げて旧版を legacy に残す：登録はそろっている（check_needs は通る）が、今の版の操作が
-        // 旧版を申告し続けるので断る
+        // 解析のバージョンを上げて旧バージョンを legacy に残す：登録はそろっている（check_needs は通る）が、今のバージョンの操作が
+        // 旧バージョンを申告し続けるので拒否する
         let mut bumped = AnalysisRegistry::empty();
         bumped.add_current::<OpaqueBoundsV2>().unwrap();
         bumped.add_legacy::<OpaqueBounds>().unwrap();
@@ -1836,7 +1836,7 @@ mod tests {
             "{err}"
         );
         assert!(err.contains("（v2）"), "{err}");
-        // 申告される解析に今の版がない（旧版だけ）ときも断る
+        // 申告される解析に今のバージョンがない（旧バージョンだけ）ときも拒否する
         let mut only_legacy = AnalysisRegistry::empty();
         only_legacy.add_legacy::<OpaqueBounds>().unwrap();
         only_legacy
@@ -1861,7 +1861,7 @@ mod tests {
         check_needs(&ops, &only_legacy).unwrap();
         let err = check_current_needs(&ops, &only_legacy).unwrap_err();
         assert!(err.contains("（なし）"), "{err}");
-        // 旧版・退役した操作は旧版の解析を申告してよい（同じ操作を旧版・退役として入れると通る）
+        // 旧バージョン・退役した操作は旧バージョンの解析を申告してよい（同じ操作を旧バージョン・退役として入れると通る）
         let mut old_ops = Registry::empty();
         old_ops
             .add_legacy::<crate::ops::image::trim_alpha::TrimAlpha>()
@@ -1872,7 +1872,7 @@ mod tests {
         check_needs(&old_ops, &only_legacy).unwrap();
         check_current_needs(&old_ops, &bumped).unwrap();
         check_current_needs(&old_ops, &only_legacy).unwrap();
-        // 確かめは Engine::new の道（with_limits）でだけ行う。試験用の登録表を渡す with_registries は通す
+        // 確認は Engine::new の経路（with_limits）でだけ行う。試験用の登録表を渡す with_registries は通す
         assert!(Engine::with_registries(ops, bumped, Limits::default()).is_ok());
     }
 
@@ -1900,7 +1900,7 @@ mod tests {
         )])
     }
 
-    /// 最後の使い手の表：値はいちばん後ろの使い手のあとで落とす。出力が使う値は落とさず、どこからも使わない値は描いた直後に落とす。
+    /// 最後の利用側の表：値はいちばん後ろの利用側のあとで落とす。出力が使う値は落とさず、どこからも使わない値は描いた直後に落とす。
     #[test]
     fn release_schedule_drops_after_the_last_use() {
         let engine = Engine::new().unwrap();
@@ -1915,7 +1915,7 @@ mod tests {
         assert_eq!(plan.released_after(0), &[] as &[NodeId]);
         assert_eq!(plan.released_after(1), &[NodeId(1)]);
         assert_eq!(plan.released_after(2), &[NodeId(2)]);
-        // 枝分かれ：1 を 2 と 3 が使い、2 は使われない。DFS 正規化で到達可能な [1, 3] が先、未到達の 2 が末尾に並ぶ
+        // 分岐：1 を 2 と 3 が使い、2 は使われない。DFS 正規化で到達可能な [1, 3] が先、未到達の 2 が末尾に並ぶ
         g.nodes = vec![node(1, input), node(2, n(1)), node(3, n(1))];
         g.outputs[0].from = n(3);
         let mut out1 = g.outputs[0].clone();
@@ -2001,8 +2001,8 @@ mod tests {
         }
     }
 
-    /// 3 段の鎖で、使い終えた中間の値は描き終える前に落ちる（3 段目を描くとき、1 段目の値はもうない）。
-    /// 進捗は推論の手間の累積で、単調に増え、最後は合計になる。
+    /// 3 段のチェーンで、使い終えた中間の値は描き終える前に落ちる（3 段目を描くとき、1 段目の値はもうない）。
+    /// 進捗は推論の計算コストの累積で、単調に増え、最後は合計になる。
     #[test]
     fn intermediate_values_drop_early_and_progress_adds_up() {
         let mut registry = Registry::empty();

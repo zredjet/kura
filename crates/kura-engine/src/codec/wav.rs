@@ -1,7 +1,7 @@
 //! WAV（自作。Pinned）。
 //!
 //! - 読む：PCM の 8/16/24/32 ビットと浮動小数の 32/64 ビット（`WAVE_FORMAT_EXTENSIBLE` を含む）。
-//!   `smpl` の最初のループをループ点（終わりは含まない形に直す）、`cue ` と `LIST adtl` の `labl` をマーカー、
+//!   `smpl` の最初のループをループ点（終わりは含まない形に変換する）、`cue ` と `LIST adtl` の `labl` をマーカー、
 //!   `LIST INFO` をタグにする。メタデータのチャンクは大きすぎれば読まない（展開や巨大な確保を避ける）。
 //! - 書く：PCM の 8/16/24/32 ビットか浮動小数の 32 ビット。整数への丸めは偶数への丸めで、範囲で止める（ディザはしない）。
 //!   int16・int24 を読んで同じビット数で書くと、ビット単位で元に戻る（E17）。
@@ -30,9 +30,9 @@ use crate::value::{Audio, AudioMeta, AudioSource, LoopRange, Marker, Value};
 /// WAV の読み書き。
 pub struct WavCodec;
 
-/// 読み取りの約束の版（読む値が変わる変更は上げ、旧版を残す。§9.1）。
+/// 読み取りの規約のバージョン（読む値が変わる変更は上げ、旧バージョンを残す。§9.1）。
 pub const DEC_ID: &str = "wav-kura-dec/1";
-/// 書き出しの約束の版（書くバイト列が変わる変更は上げる。§9.1）。
+/// 書き出しの規約のバージョン（書くバイト列が変わる変更は上げる。§9.1）。
 const ENC_ID: &str = "wav-kura-enc/1";
 /// メタデータのチャンクとして読む大きさの上限。
 const META_CHUNK_MAX: u32 = 1 << 20;
@@ -106,7 +106,7 @@ fn add_label(
     }
 }
 
-/// チャンクを順に読み、ヘッダとメタデータを集める（標本は読まない）。
+/// チャンクを順に読み、ヘッダとメタデータを集める（サンプルは読まない）。
 /// 名前・タグとして読む 1 つの文字列の長さの上限（バイト）。
 const TEXT_MAX: usize = 4_096;
 
@@ -217,7 +217,7 @@ fn parse(src: &mut dyn ReadSeek, limits: &Limits) -> Result<Header, EngineError>
                 let loops = u32_at(&b, 28);
                 if loops > 0 && b.len() >= 36 + 24 {
                     let (start, end) = (u32_at(&b, 36 + 8), u32_at(&b, 36 + 12));
-                    // smpl の終わりは含む。値では含まない形に直す
+                    // smpl の終わりは含む。値では含まない形に変換する
                     if end >= start {
                         meta.loop_range = Some(LoopRange {
                             start: u64::from(start),
@@ -362,7 +362,7 @@ impl Decoder for WavCodec {
         true
     }
 
-    /// 読みの塊（16,384 フレーム）のバイト列と平面の分。
+    /// 読みのチャンク（16,384 フレーム）のバイト列と平面の使用量。
     fn stream_work_bytes(&self, _format: &str, shape: &Shape, _len: u64) -> u64 {
         stream_read_bytes(shape)
     }
@@ -381,7 +381,7 @@ impl Decoder for WavCodec {
     }
 }
 
-/// WAV・AIFF を流して読むときの読みの塊の作業領域（16,384 フレーム × チャンネル ×（標本の幅 8 ＋ 平面 4）。WAV の 64 ビットの
+/// WAV・AIFF をストリーミングで読むときの読みのチャンクの作業領域（16,384 フレーム × チャンネル ×（サンプルの幅 8 ＋ 平面 4）。WAV の 64 ビットの
 /// 浮動小数を上限に）。
 pub(crate) fn stream_read_bytes(shape: &Shape) -> u64 {
     let Shape::Audio { channels, .. } = shape else {
@@ -390,7 +390,7 @@ pub(crate) fn stream_read_bytes(shape: &Shape) -> u64 {
     16_384u64 * u64::from(*channels) * 12
 }
 
-/// data を 16,384 フレームずつ順に読んで `out` に渡す（`decode`・`decode_stream` が通る。値は源（`open_source`）とも同じ）。
+/// data を 16,384 フレームずつ順に読んで `out` に渡す（`decode`・`decode_stream` が通る。値はソース（`open_source`）とも同じ）。
 fn decode_into(
     src: &mut dyn ReadSeek,
     limits: &Limits,
@@ -431,7 +431,7 @@ fn decode_into(
         let n = (frames - done).min(chunk_frames);
         let bytes = &mut buf[..n * block];
         read_exact_or(src, bytes, "data チャンク")?;
-        // 標本の変換は音声の源（open_source）と同じ関数を通る
+        // サンプルの変換は音声のソース（open_source）と同じ関数を通る
         layout.decode_frames(bytes, &mut planes)?;
         let views: Vec<&[f32]> = planes.iter().map(Vec::as_slice).collect();
         out.push_frames(&views)?;
@@ -441,7 +441,7 @@ fn decode_into(
 }
 
 impl Header {
-    /// data の標本の配置（8 ビットは符号なし、ほかは符号付きのリトルエンディアン。浮動小数の 32・64 ビット）。
+    /// data のサンプルの配置（8 ビットは符号なし、ほかは符号付きのリトルエンディアン。浮動小数の 32・64 ビット）。
     fn layout(&self) -> PcmLayout {
         let encoding = match (self.bits, self.float) {
             (8, false) => SampleEncoding::U8,
@@ -458,9 +458,9 @@ impl Header {
     }
 }
 
-/// WAV を音声の源として開く（M13 段 1）：ヘッダとメタデータを読み、標本は読むときにチャンクごとにシークして読む遅延の値に
-/// する（開くときに全体を読まない）。値は `decode` と同じ（同じヘッダの読み・同じ標本の変換）。読めない形式（この
-/// デコーダが `Unsupported` を返すもの）は None（呼び手は作業用のファイルへ回す）。`lru_bytes` は源の LRU の上限。
+/// WAV を音声のソースとして開く（M13 段 1）：ヘッダとメタデータを読み、サンプルは読むときにチャンクごとにシークして読む遅延の値に
+/// する（開くときに全体を読まない）。値は `decode` と同じ（同じヘッダの読み・同じサンプルの変換）。読めない形式（この
+/// デコーダが `Unsupported` を返すもの）は None（呼び出し側は作業用のファイルへ回す）。`lru_bytes` はソースの LRU の上限。
 pub fn open_source(
     opener: &Opener,
     limits: &Limits,
@@ -490,7 +490,7 @@ pub fn open_source(
     }))
 }
 
-/// 長さを切り詰められる書き先（作業用の f32 WAV を書き直すとき、前の中身を捨てる）。
+/// 長さを切り詰められる書き先（作業用の f32 WAV を書き直すとき、前の内容を捨てる）。
 pub trait SetLen {
     /// 長さを `len` バイトにする。
     fn set_len(&mut self, len: u64) -> std::io::Result<()>;
@@ -517,15 +517,15 @@ impl SetLen for std::io::Cursor<Vec<u8>> {
     }
 }
 
-/// 作業用の f32 WAV の書き手（M13 段 2。docs/editing.md §9.11）：流れのデコード（`DecodeSink`）を、アンカーの中と同じ並びの
-/// f32 の WAV（2 チャンネル以下は形式 3、3 チャンネル以上は拡張形式で既定のマスク）に書く。`begin` で頭から書き直し
+/// 作業用の f32 WAV のライター（M13 段 2。docs/editing.md §9.11）：流れのデコード（`DecodeSink`）を、アンカーの中と同じ並びの
+/// f32 の WAV（2 チャンネル以下は形式 3、3 チャンネル以上は拡張形式で既定のマスク）に書く。`begin` で先頭から書き直し
 /// （大きさ 0 のヘッダ）、`feed` でインターリーブの f32 LE（ビットはそのまま）を 1 MiB の作業列を通して書き、`end` で
 /// data と RIFF の大きさを書き直す。このあと `anchor::seal_wav` で封をすれば、`anchor::write` と同じバイト列のアンカーになる。
 pub struct F32WavWriter<W: Write + Seek + SetLen + Send> {
     out: W,
     channels: usize,
     rate: u32,
-    /// data の中身の始まり（ヘッダの長さ）。
+    /// data の内容の始まり（ヘッダの長さ）。
     data_start: u64,
     /// 書いたフレームの数。
     frames: u64,
@@ -552,7 +552,7 @@ impl<W: Write + Seek + SetLen + Send> F32WavWriter<W> {
         }
     }
 
-    /// 書き終えた流れの終わり（長さとメタデータ。`end` のあと。`anchor::seal_wav` にメタデータを渡す）。
+    /// 書き終えたストリームの終わり（長さとメタデータ。`end` のあと。`anchor::seal_wav` にメタデータを渡す）。
     pub fn stream_end(&self) -> Option<&StreamEnd> {
         self.end.as_ref()
     }
@@ -641,7 +641,7 @@ impl<W: Write + Seek + SetLen + Send> DecodeSink for F32WavWriter<W> {
         self.frames = 0;
         self.done = false;
         self.end = None;
-        // 形の上限で RIFF に収まるかを先に確かめる
+        // 形の上限で RIFF に収まるかを先に確認する
         let bound = info
             .frames
             .max()
@@ -764,7 +764,7 @@ impl Encoder for WavCodec {
                 "WAV には音声だけを書けます".into(),
             ));
         };
-        // 値も流して書く口を通る（実装は 1 つ。シークしない）
+        // 値もストリーミングで書く API を通る（実装は 1 つ。シークしない）
         let mut src = ValueProducer::new(a);
         self.encode_stream(&mut src, format, opts, &mut NoSeek::new(out), mon)
     }
@@ -782,7 +782,7 @@ impl Encoder for WavCodec {
         PackSink::work_bytes(channels).saturating_add(64 << 10)
     }
 
-    /// 長さ・メタデータは流れの形で分かるので、ヘッダ（fmt・data の大きさ・RIFF の大きさ）を先に書き、窓を量子化して
+    /// 長さ・メタデータはストリームの形で分かるので、ヘッダ（fmt・data の大きさ・RIFF の大きさ）を先に書き、窓を量子化して
     /// 書き、最後に smpl・cue・LIST を書く（シークしない）。
     fn encode_stream(
         &self,
@@ -977,11 +977,11 @@ mod tests {
             .0
     }
 
-    /// 整数の標本を読んで同じビット数で書くと、ビット単位で元に戻る（E17）。ループ点・マーカー・タグも往復する（E20）。
+    /// 整数のサンプルを読んで同じビット数で書くと、ビット単位で元に戻る（E17）。ループ点・マーカー・タグも往復する（E20）。
     #[test]
     fn integer_round_trips_are_exact_and_keep_metadata() {
         for (bits, channels) in [(8u16, 1u16), (16, 2), (24, 2), (32, 1), (16, 6)] {
-            // 整数の標本を直接作った WAV（メタデータ付き）
+            // 整数のサンプルを直接作った WAV（メタデータ付き）
             let frames = 1_001u64;
             let mut r = crate::determinism::rng(u64::from(bits));
             use rand_chacha::rand_core::Rng;
@@ -1281,7 +1281,7 @@ mod tests {
         );
     }
 
-    /// 上限を超えるサンプルレートは読む段階で断り、書くときもあふれずにエラーにする。
+    /// 上限を超えるサンプルレートは読む段階で拒否し、書くときもあふれずにエラーにする。
     #[test]
     fn extreme_rates_are_rejected_without_overflow() {
         use crate::testfiles::FileGen;

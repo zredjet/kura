@@ -27,7 +27,7 @@ pub const DEFAULT_IMAGE_DURATION_MS: i64 = 8000;
 /// 一度に要約を取れる件数。
 pub const MAX_SUMMARIES: usize = 200;
 
-/// グリッドの一覧でユニットを表す ID の印（`0x8000_0000 | unit_id`。docs/architecture.md §3）。
+/// グリッドの一覧でユニットを表す ID のフラグ（`0x8000_0000 | unit_id`。docs/architecture.md §3）。
 pub const LIST_FLAG: u32 = 0x8000_0000;
 
 /// 所属するユニット。
@@ -195,7 +195,7 @@ fn load_snapshot(conn: &Connection, defs: &[&UnitDef]) -> Result<MemberSnapshot>
     load_member_snapshot(conn, item_ids, &folders)
 }
 
-/// アイテムとフォルダ（`(folder_id, recursive)`）の中身を解決するためのデータを読む（プレイリストでも使う）。
+/// アイテムとフォルダ（`(folder_id, recursive)`）の内容を解決するためのデータを読む（プレイリストでも使う）。
 pub(crate) fn load_member_snapshot(
     conn: &Connection,
     mut item_ids: HashSet<i64>,
@@ -213,7 +213,7 @@ pub(crate) fn load_member_snapshot(
                 snap.children.entry(parent).or_default().push(id);
             }
         }
-        // 参照フォルダ（recursive なら子孫も）の中身だけを読む。たどるのは参照ごと、読むのは 1 回ずつ
+        // 参照フォルダ（recursive なら子孫も）の内容だけを読む。たどるのは参照ごと、読むのは 1 回ずつ
         let mut wanted: Vec<i64> = Vec::new();
         let mut loaded: HashSet<i64> = HashSet::new();
         for &(folder_id, recursive) in folders {
@@ -383,7 +383,7 @@ fn summary_of(conn: &Connection, row: &UnitRow) -> Result<(UnitSummary, Vec<i64>
     Ok((summary, members))
 }
 
-/// 見えている分のユニットの要約を、渡した ID の順で返す（見つからない ID は飛ばす）。
+/// 表示範囲のユニットの要約を、渡した ID の順で返す（見つからない ID はスキップする）。
 pub fn summaries(conn: &Connection, ids: &[i64]) -> Result<Vec<UnitSummary>> {
     if ids.len() > MAX_SUMMARIES {
         return Err(CoreError::Invalid(format!(
@@ -964,7 +964,7 @@ mod tests {
         add_items(&conn, unit, &[5, 1, 4], 1).unwrap();
         assert_eq!(members(&conn, unit).unwrap(), vec![1, 2, 5, 4]);
 
-        // 名前順にしてから手で並べ替えると manual に戻る
+        // 名前順にしてから手動で並べ替えると manual に戻る
         update(
             &conn,
             unit,
@@ -1234,7 +1234,7 @@ mod tests {
     }
 
     /// 表紙もアイテムの概要（items.rs の SUMMARY）と同じく、サムネイルの作り直しの回数・解析の進み具合・透過・ドット絵の
-    /// 実効値を持つ（作り直したサムネイルを古いキャッシュから出さない、表紙にも市松模様と最近傍を当てる）。
+    /// 実効値を持つ（作り直したサムネイルを古いキャッシュから出さない、表紙にも市松模様と最近傍を適用する）。
     #[test]
     fn cover_carries_the_thumb_rev_and_the_tile_facts() {
         use crate::analysis::facts::{FACTS_V, MediaFacts, PIXEL_RULE};
@@ -1279,7 +1279,7 @@ mod tests {
             (c.analysis_state, c.alpha, c.pixel_art),
             (AnalysisState::Ready, Some(Alpha::Partial), true)
         );
-        // 設定が自動の判定に勝つ（アイテムの概要と同じ値）
+        // 設定が自動の判定より優先される（アイテムの概要と同じ値）
         let set = |value: Change<bool>| {
             let patch = SettingsPatch {
                 pixel_art: Some(value),

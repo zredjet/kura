@@ -1,25 +1,25 @@
 //! スペクトルのタイル（M17 段 4。docs/editing.md §18.4・§12.12・§12.13）。
 //!
-//! 式は kura-engine の `audio::spec`（`kura-spec/1`）にあり、ここはタイルを作って配る部品（波形の段と同じ置き方）。
+//! 式は kura-engine の `audio::spec`（`kura-spec/1`）にあり、ここはタイルを作って配る部品（波形のレベルと同じ置き方）。
 //!
-//! - 表示の頼み（`AudioViewport::spec`。2 つまで：前と後）が、ポート（ノードの入力・出力。なければ出力）・チャンネル・出力の
-//!   フレームの区間を指す。表示の計画（流し解きの間は握る計画）で、そのポートの区間に掛かるチャンクのタイルを作る。区間は
-//!   出力のフレームで受け、時間の写しでポートのフレームに写す（応えに写しの区分を返す）。
-//! - 作ったタイルは公開の置き場（`SpecStore`。`Published` の中、16 MiB の LRU）に置き、配信（`/edit/{s}/spec/{key}/{ch}/{段}/{番号}`）
-//!   はそれを読んで束ねるだけ（描かない・状態の錠を待たない）。置き場はチャンクごと・時間の縮小の段（M17 段 8。
+//! - 表示の要求（`AudioViewport::spec`。2 つまで：前と後）が、ポート（ノードの入力・出力。なければ出力）・チャンネル・出力の
+//!   フレームの区間を指す。表示の計画（ストリーミング求解の間は保持用の計画）で、そのポートの区間に掛かるチャンクのタイルを作る。区間は
+//!   出力のフレームで受け、時間の写像でポートのフレームに写像する（応答に写像の区分を返す）。
+//! - 作ったタイルは公開のストア（`SpecStore`。`Published` の中、16 MiB の LRU）に置き、配信（`/edit/{s}/spec/{key}/{ch}/{レベル}/{番号}`）
+//!   はそれを読んでまとめるだけ（描かない・状態のロックを待たない）。ストアはチャンクごと・時間の縮小のレベル（M17 段 8。
 //!   `kura-spec/1` の段 l の 1 列は f_l フレーム）ごとの列で持ち、段 l のタイル t はチャンク [t·f_l, (t+1)·f_l) の列を
-//!   束ねたもの（1 チャンクのフレームの数ぶんの列。段 0 はチャンク 1 つ）。鍵はポートの指紋の頭 16 バイトとチャンネルと段と
-//!   チャンクで、中身は変わらない（immutable）。1 つでも欠けていれば（追い出された・作っていない）404 で、フロントは頼み直す。
-//! - 1 回の頼みで作る量：裏の仕事の頼み（`work`）は区切りの締め切りの残りで（流し解きのあと、波形の段の前）、ほかの頼み
-//!   （手・表示）は `INLINE_CHUNKS` チャンクまで。操作中は向きが出力のポート（手ごとに鍵が変わる「後」）は作らない（画面は
-//!   前 ＋ 曲線で描く）。残りは `pending` で知らせ、フロントは裏の仕事を頼む。
-//! - ポートは [`Port`]（`Editor::resolve_port`）：文書の出力か、出力の時間の写しの連鎖（`Plan::time_chain`）にあるノードの
-//!   入力 0・出力。鍵はポートの指紋（`Engine::fingerprints`・`Engine::port_fingerprint`）、写しはポートより下流の連鎖の
-//!   `source_map`。文書の出力の標本は、公開した表示の値が覆っていればそこから読み、覆っていなければ出力を区間で流す
+//!   まとめたもの（1 チャンクのフレームの数ぶんの列。レベル 0 はチャンク 1 つ）。キーはポートの指紋の先頭 16 バイトとチャンネルとレベルと
+//!   チャンクで、内容は変わらない（immutable）。1 つでも欠けていれば（追い出された・作っていない）404 で、フロントは再要求する。
+//! - 1 回の要求で作る量：バックグラウンドの要求（`work`）は区切りの締め切りの残りで（ストリーミング求解のあと、波形のレベルの前）、ほかの要求
+//!   （編集操作・表示）は `INLINE_CHUNKS` チャンクまで。操作中は向きが出力のポート（編集操作ごとにキーが変わる「後」）は作らない（画面は
+//!   前 ＋ 曲線で描く）。残りは `pending` で通知、フロントはバックグラウンド処理を要求する。
+//! - ポートは [`Port`]（`Editor::resolve_port`）：文書の出力か、出力の時間の写像の連鎖（`Plan::time_chain`）にあるノードの
+//!   入力 0・出力。キーはポートの指紋（`Engine::fingerprints`・`Engine::port_fingerprint`）、コピーはポートより下流の連鎖の
+//!   `source_map`。文書の出力のサンプルは、公開した表示の値が覆っていればそこから読み、覆っていなければ出力を区間で流す
 //!   （`stream_audio`）。ノードのポートは `Engine::stream_node_port` で流す（ポートに届く申告した解析が手元になければ
-//!   断られるので、作らずに `pending` のまま）。どちらも読みは源の LRU に入れず、窓の前後 2N を足す。
-//! - 部分の作り直し：文書の出力は「タイルを作った鍵」からの変わった区間を貯め（形が変われば全体）、新しい鍵では、貯めた
-//!   区間 ±(4N − hop) に掛からないチャンクのタイルを前の鍵から写す（値は同じ）。ノードのポートは作り直す。
+//!   拒否されるので、作らずに `pending` のまま）。どちらも読みはソースの LRU に入れず、窓の前後 2N を足す。
+//! - 部分の作り直し：文書の出力は「タイルを作ったキー」からの変わった区間を貯め（形が変われば全体）、新しいキーでは、貯めた
+//!   区間 ±(4N − hop) に掛からないチャンクのタイルを前のキーからコピーする（値は同じ）。ノードのポートは作り直す。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -46,20 +46,20 @@ use super::spectro::SpectroJob;
 use super::timeline::{self, SourcePiece};
 use super::{ChangedSpans, audio_shape};
 
-/// 公開の置き場の上限（バイト）。
+/// 公開のストアの上限（バイト）。
 pub const SPEC_STORE_BYTES: u64 = 16 << 20;
-/// 1 回の頼みのポートの数（前と後）。
+/// 1 回の要求のポートの数（前と後）。
 pub const MAX_SPEC_PORTS: usize = 2;
-/// 裏の仕事でない頼み（手・表示）で作るチャンクの数。
+/// バックグラウンド処理でない要求（編集操作・表示）で作るチャンクの数。
 pub const INLINE_CHUNKS: u64 = 2;
 /// 1 回のまとまりで作るチャンクの数の上限。
 const MAX_GROUP_CHUNKS: u64 = 8;
-/// 1 回のまとまりの一時の作業領域（流した標本と帯の値の行）の上限（バイト）。まとまりのチャンクの数をこれで切る。取り置きには
+/// 1 回のまとまりの一時の作業領域（流したサンプルと帯域の値の行）の上限（バイト）。まとまりのチャンクの数をこれで切る。予約枠には
 /// 数えない（区切りの中だけで持つ）。
 pub const WORK_BYTES: u64 = 8 << 20;
 
-/// 1 つのポートの 1 回の頼みで受け付けるチャンクの数：置き場の半分をポートの数で分けた量に入るタイルの数（頼みの順で切る）。
-/// 頼んだタイルが、同じ頼みで作るほかのタイルに追い出されないようにする。
+/// 1 つのポートの 1 回の要求で受け付けるチャンクの数：ストアの半分をポートの数で分けた量に入るタイルの数（要求の順で切る）。
+/// 要求したタイルが、同じ要求で作るほかのタイルに追い出されないようにする。
 pub fn max_chunks(p: &SpecParams) -> u64 {
     let tile = TILE_HEADER as u64 + p.frames_per_chunk() * p.bands().len() as u64;
     (SPEC_STORE_BYTES / 2 / MAX_SPEC_PORTS as u64 / tile.max(1)).max(1)
@@ -71,9 +71,9 @@ pub fn group_chunks(p: &SpecParams, channels: u16) -> u64 {
     let planes = u64::from(channels) * AUDIO_CHUNK as u64 * 4;
     (WORK_BYTES / rows.saturating_add(planes).max(1)).clamp(1, MAX_GROUP_CHUNKS)
 }
-/// タイルの形式の印。
+/// タイルの形式のマジックナンバー。
 pub const TILE_MAGIC: &[u8; 4] = b"kst1";
-/// タイルの頭の長さ（バイト）。
+/// タイルのヘッダの長さ（バイト）。
 pub const TILE_HEADER: usize = 40;
 
 /// ポートの向き。
@@ -85,7 +85,7 @@ pub enum SpecSide {
     Output,
 }
 
-/// スペクトルの頼み 1 つ。
+/// スペクトルの要求 1 つ。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpecRequest {
     /// ノード（None は文書の出力）。
@@ -102,32 +102,32 @@ pub struct SpecPortInfo {
     pub node: Option<NodeId>,
     pub side: SpecSide,
     pub channel: SpecChannel,
-    /// ポートの鍵（指紋の頭 16 バイトの 16 進。配信の URL に入れる）。
+    /// ポートのキー（指紋の先頭 16 バイトの 16 進。配信の URL に入れる）。
     pub key: String,
     /// ポートのレート・長さ（フレーム）。
     pub rate: u32,
     pub frames: u64,
-    /// 式の窓の大きさ・hop・帯の数（`kura-spec/1`）。
+    /// 式の窓の大きさ・hop・帯域の数（`kura-spec/1`）。
     pub n: u32,
     pub hop: u32,
     pub bands: u32,
-    /// 出力のフレーム → ポートのフレームの写しの区分（`in` がポート）。
+    /// 出力のフレーム → ポートのフレームの写像の区分（`in` がポート）。
     pub map: Vec<SourcePiece>,
-    /// 1 回の頼みで受け付けるチャンクの数（[`max_chunks`]。超えた分は頼みの順で切り、`ready`・`pending` に入らない）。
+    /// 1 回の要求で受け付けるチャンクの数（[`max_chunks`]。超過分は要求の順で切り、`ready`・`pending` に入らない）。
     pub max_chunks: u64,
-    /// 置き場にあるチャンクの区間（チャンクの番号の半開区間）。
+    /// ストアにあるチャンクの区間（チャンクの番号の半開区間）。
     pub ready: Vec<(u64, u64)>,
-    /// 頼んだ区間のうち、まだ作っていないチャンクがある。
+    /// 要求した区間のうち、まだ作っていないチャンクがある。
     pub pending: bool,
 }
 
-/// チャンクの鍵：（ポートの鍵, チャンネルの符号, チャンク）（チャンクの要約）。
+/// チャンクのキー：（ポートのキー, チャンネルの符号, チャンク）（チャンクの要約）。
 pub(crate) type TileKey = ([u8; 16], u16, u64);
 
-/// 置き場の鍵：（ポートの鍵, チャンネルの符号, 段, チャンク）。中身はそのチャンクの段の列（列 × 帯の u8。頭なし）。
+/// ストアのキー：（ポートのキー, チャンネルの符号, レベル, チャンク）。内容はそのチャンクのレベルの列（列 × 帯域の u8。先頭なし）。
 pub(crate) type LevelKey = ([u8; 16], u16, u8, u64);
 
-/// 置き場が覚えるポートの形（配るときにタイルの頭を書き、束ねる範囲を決める）。
+/// ストアが保持するポートの形（配るときにタイルの先頭を書き、まとめる範囲を決める）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PortMeta {
     pub(crate) rate: u32,
@@ -139,7 +139,7 @@ pub(crate) struct PortMeta {
 }
 
 impl PortMeta {
-    /// 式 `p` で長さ `len`（標本）のポート。
+    /// 式 `p` で長さ `len`（サンプル）のポート。
     pub(crate) fn of(p: &SpecParams, len: u64) -> Self {
         Self {
             rate: p.rate(),
@@ -161,19 +161,19 @@ impl PortMeta {
     }
 }
 
-/// 置き場が形を覚えるポートの数。
+/// ストアが形を保持するポートの数。
 const MAX_PORT_METAS: usize = 16;
 
-/// 置き場の 1 項目の、列のほかの量（2 つの BTreeMap の項目・`Arc` の頭・確保の丸め。見積もり。段 3 の列は 491 バイトなので、
+/// ストアの 1 項目の、列のほかの量（2 つの BTreeMap の項目・`Arc` の先頭・確保の丸め。見積もり。段 3 の列は 491 バイトなので、
 /// 数えないと量を 3〜4 割少なく数える）。
 const ENTRY_OVERHEAD: u64 = 160;
 
-/// 置き場の 1 項目の量（列 ＋ [`ENTRY_OVERHEAD`]）。
+/// ストアの 1 項目の量（列 ＋ [`ENTRY_OVERHEAD`]）。
 fn entry_bytes(columns: &[u8]) -> u64 {
     columns.len() as u64 + ENTRY_OVERHEAD
 }
 
-/// 公開の置き場（`Published` の中。配信は錠を待たずにここを読む）。使った順の LRU。
+/// 公開のストア（`Published` の中。配信はロックを待たずにここを読む）。使った順の LRU。
 #[derive(Default)]
 pub(crate) struct SpecStore {
     tiles: BTreeMap<LevelKey, (u64, Arc<Vec<u8>>)>,
@@ -185,7 +185,7 @@ pub(crate) struct SpecStore {
 }
 
 impl SpecStore {
-    /// チャンクの段の列（使った順を新しくする）。
+    /// チャンクのレベルの列（使った順を新しくする）。
     pub(crate) fn get(&mut self, key: &LevelKey) -> Option<Arc<Vec<u8>>> {
         let (old, bytes) = self.tiles.get(key).map(|(t, b)| (*t, b.clone()))?;
         self.order.remove(&old);
@@ -201,7 +201,7 @@ impl SpecStore {
         self.tiles.contains_key(key)
     }
 
-    /// ポートの形を覚える（新しいものとして）。
+    /// ポートの形を保持する（新しいものとして）。
     pub(crate) fn note_port(&mut self, key: [u8; 16], meta: PortMeta) {
         self.ports.retain(|(k, _)| *k != key);
         self.ports.push((key, meta));
@@ -210,12 +210,12 @@ impl SpecStore {
         }
     }
 
-    /// 覚えているポートの形。
+    /// 保持しているポートの形。
     pub(crate) fn port(&self, key: &[u8; 16]) -> Option<PortMeta> {
         self.ports.iter().find(|(k, _)| k == key).map(|(_, m)| *m)
     }
 
-    /// 段 `level` のタイル `tile` のバイト列（`kst1`）：束ねるチャンクの列がすべて置き場にあるときだけ。
+    /// 段 `level` のタイル `tile` のバイト列（`kst1`）：まとめるチャンクの列がすべてストアにあるときだけ。
     pub(crate) fn tile(
         &mut self,
         key: &[u8; 16],
@@ -265,7 +265,7 @@ impl SpecStore {
     }
 }
 
-/// チャンネルの符号（タイルの頭と鍵）：番号はそのまま、M = 0xFFFD、S = 0xFFFE、和 = 0xFFFF。
+/// チャンネルの符号（タイルの先頭とキー）：番号はそのまま、M = 0xFFFD、S = 0xFFFE、和 = 0xFFFF。
 pub fn chan_code(c: SpecChannel) -> u16 {
     match c {
         SpecChannel::Index(i) => i.min(0xFFFC),
@@ -300,12 +300,12 @@ pub fn parse_chan_token(s: &str) -> Option<SpecChannel> {
     }
 }
 
-/// ポートの鍵の 16 進（32 字）。
+/// ポートのキーの 16 進（32 文字）。
 pub fn key_hex(key: &[u8; 16]) -> String {
     crate::library::hex(key)
 }
 
-/// 16 進（32 字・小文字）を鍵に。
+/// 16 進（32 文字・小文字）をキーに。
 pub fn parse_key_hex(s: &str) -> Option<[u8; 16]> {
     if s.len() != 32
         || !s
@@ -321,7 +321,7 @@ pub fn parse_key_hex(s: &str) -> Option<[u8; 16]> {
     Some(out)
 }
 
-/// 段 `level` のタイル `tile` が束ねるチャンクの区間 [t·f_l, (t+1)·f_l)（長さで切る。段の外・長さの外は None）。
+/// 段 `level` のタイル `tile` がまとめるチャンクの区間 [t·f_l, (t+1)·f_l)（長さで切る。レベルの外・長さの外は None）。
 fn tile_chunks(meta: &PortMeta, level: u8, tile: u64) -> Option<(u64, u64)> {
     let f = level_frames_for(meta.per_chunk(), level)?;
     let c0 = tile.checked_mul(f)?;
@@ -329,9 +329,9 @@ fn tile_chunks(meta: &PortMeta, level: u8, tile: u64) -> Option<(u64, u64)> {
     (c0 < total).then(|| (c0, c0.saturating_add(f).min(total)))
 }
 
-/// タイルの頭（`kst1`。リトルエンディアン）：印・式の番号（u16）・チャンネルの符号（u16）・レート（u32）・N（u32）・
-/// hop（u32）・帯の数（u16）・1 列のフレーム数（u16。段 l で f_l）・最初のフレームの番号（u64）・列の数（u32）・予約（u32 の 0）。
-/// 続けて列 × 帯の u8（列が外）。
+/// タイルの先頭（`kst1`。リトルエンディアン）：フラグ・式の番号（u16）・チャンネルの符号（u16）・レート（u32）・N（u32）・
+/// hop（u32）・帯域の数（u16）・1 列のフレーム数（u16。段 l で f_l）・最初のフレームの番号（u64）・列の数（u32）・予約（u32 の 0）。
+/// 続けて列 × 帯域の u8（列が外）。
 fn tile_header(meta: &PortMeta, code: u16, per_column: u16, first: u64, columns: u32) -> Vec<u8> {
     let mut out = Vec::with_capacity(TILE_HEADER);
     out.extend_from_slice(TILE_MAGIC);
@@ -348,7 +348,7 @@ fn tile_header(meta: &PortMeta, code: u16, per_column: u16, first: u64, columns:
     out
 }
 
-/// 段 0 のタイル（チャンク 1 つ。`kst1`）のバイト列。
+/// レベル 0 のタイル（チャンク 1 つ。`kst1`）のバイト列。
 pub fn tile_bytes(p: &SpecParams, chan: SpecChannel, chunk: &SpecChunk) -> Vec<u8> {
     let meta = PortMeta::of(p, 0);
     let mut out = tile_header(&meta, chan_code(chan), 1, chunk.first_frame, chunk.frames);
@@ -356,7 +356,7 @@ pub fn tile_bytes(p: &SpecParams, chan: SpecChannel, chunk: &SpecChunk) -> Vec<u
     out
 }
 
-/// チャンク `chunk` の段 `level` の列（段 0 は `data`）。
+/// チャンク `chunk` の段 `level` の列（レベル 0 は `data`）。
 fn level_columns(chunk: &SpecChunk, level: u8) -> Option<&[u8]> {
     match level {
         0 => Some(&chunk.data),
@@ -364,7 +364,7 @@ fn level_columns(chunk: &SpecChunk, level: u8) -> Option<&[u8]> {
     }
 }
 
-/// 変わった区間（タイルを作った鍵から）。
+/// 変わった区間（タイルを作ったキーから）。
 #[derive(Debug, Clone, PartialEq)]
 enum Dirty {
     All,
@@ -393,27 +393,27 @@ impl Dirty {
     }
 }
 
-/// 部分の作り直しで、変わった区間の前後に足す量（4N − hop。長い窓が掛かる所）。
+/// 部分の作り直しで、変わった区間の前後に足す量（4N − hop。長い窓が掛かる箇所）。
 fn lineage_pad(params: &SpecParams) -> u64 {
     (params.n() * kura_engine::audio::spec::LONG - params.hop()) as u64
 }
 
-/// 出力のポートの鍵の移り（部分の作り直し）。
+/// 出力のポートのキーの移り（部分の作り直し）。
 #[derive(Debug, Clone)]
 struct Lineage {
-    /// タイルを作った鍵と、その鍵からの変わった区間（新しい順。[`MAX_BASES`] まで）。前の元も残すのは、拡大して編集し
-    /// （作ったのは見えている所だけ）、全体に戻したときに、頼んだチャンクの外の列を前の元から写すため。
+    /// タイルを作ったキーと、そのキーからの変わった区間（新しい順。[`MAX_BASES`] まで）。前の元も残すのは、拡大して編集し
+    /// （作ったのは見えている部分だけ）、全体に戻したときに、要求したチャンクの外の列を前の元からコピーするため。
     bases: Vec<([u8; 16], Dirty)>,
-    /// 今の鍵。
+    /// 今のキー。
     cur: [u8; 16],
     /// 今の形（レート・チャンネル・長さ）。
     shape: (u32, u16, u64),
 }
 
-/// 鍵の移りが覚える、タイルを作った鍵の数。
+/// キーの移りが保持する、タイルを作ったキーの数。
 const MAX_BASES: usize = 4;
 
-/// セッションのスペクトルの仕事（`AudioState`）。
+/// セッションのスペクトルの処理（`AudioState`）。
 #[derive(Default)]
 pub(crate) struct SpecJob {
     params: BTreeMap<u32, Arc<SpecParams>>,
@@ -426,15 +426,15 @@ pub(crate) struct SpecJob {
     pub(crate) groups: GroupStore,
     /// 区間の平均の予約と結果。
     pub(crate) average: AverageJob,
-    /// 前の頼みのポート・チャンネルごとの鍵（操作中に、鍵が変わったポートを作らないため。同じポートの L と R を別に
-    /// 頼んでも、どちらも前の頼みと比べる）。
+    /// 前の要求のポート・チャンネルごとのキー（操作中に、キーが変わったポートを作らないため。同じポートの L と R を別に
+    /// 要求しても、どちらも前の要求と比べる）。
     last_keys: Vec<(Option<NodeId>, SpecSide, SpecChannel, [u8; 16])>,
-    /// スペクトログラムの仕事（M17 段 8）。
+    /// スペクトログラムの処理（M17 段 8）。
     pub(crate) spectro: SpectroJob,
 }
 
 impl SpecJob {
-    /// 持っている式の表のバイト数（取り置きに数える）。
+    /// 持っている式の表のバイト数（予約枠に数える）。
     pub(crate) fn params_bytes(&self) -> u64 {
         self.params
             .values()
@@ -442,7 +442,7 @@ impl SpecJob {
             .fold(0, u64::saturating_add)
     }
 
-    /// ポート・チャンネルの前の鍵を `key` に替え、前の鍵と同じだったか（初めてなら偽）。
+    /// ポート・チャンネルの前のキーを `key` に替え、前のキーと同じだったか（初めてなら偽）。
     fn same_key(
         &mut self,
         node: Option<NodeId>,
@@ -480,8 +480,8 @@ impl SpecJob {
         Ok(p)
     }
 
-    /// 出力を公開した（鍵 `key`・形 `shape`（レート・チャンネル・長さ）、前の表示からの変わった区間 `changed`）。レートか
-    /// チャンネルが変われば全体、長さが変われば前と今の長さの間も変わったとする（尾のチャンクの窓は長さの外を 0 で読む）。
+    /// 出力を公開した（キー `key`・形 `shape`（レート・チャンネル・長さ）、前の表示からの変わった区間 `changed`）。レートか
+    /// チャンネルが変われば全体、長さが変われば前と今の長さの間も変わったとする（末尾のチャンクの窓は長さの外を 0 で読む）。
     pub(crate) fn note_output(
         &mut self,
         key: [u8; 16],
@@ -553,7 +553,7 @@ impl AudioSink for Collect {
     }
 }
 
-/// 頼んだ区間（ポートのフレーム）に掛かるチャンクを、頼みの順に重ねずに並べる（長さ `frames` の内）。
+/// 要求した区間（ポートのフレーム）に掛かるチャンクを、要求の順に重ねずに並べる（長さ `frames` の内）。
 fn wanted_chunks(spans: &[(u64, u64)], frames: u64) -> Vec<u64> {
     let size = AUDIO_CHUNK as u64;
     let (mut out, mut seen) = (Vec::new(), BTreeSet::new());
@@ -585,25 +585,25 @@ pub(super) fn runs(mut chunks: Vec<u64>) -> Vec<(u64, u64)> {
     out
 }
 
-/// 頼みのポート（文書の出力か、ノードの入力 0・出力）を今の計画で解いたもの。
+/// 要求のポート（文書の出力か、ノードの入力 0・出力）を今の計画で解いたもの。
 #[derive(Debug, Clone)]
 pub(crate) struct Port {
     pub(crate) node: Option<NodeId>,
     pub(crate) side: SpecSide,
     /// 見積もりのポート（ノードのとき）。
     pub(super) port_ref: Option<PortRef>,
-    /// ポートの鍵（指紋の頭 16 バイト）。
+    /// ポートのキー（指紋の先頭 16 バイト）。
     pub(crate) key: [u8; 16],
     pub(crate) rate: u32,
     pub(crate) channels: u16,
     /// ポートの長さ（フレーム）。
     pub(crate) frames: u64,
-    /// 出力のフレーム → ポートのフレームの写しの区分。
+    /// 出力のフレーム → ポートのフレームの写像の区分。
     pub(crate) map: Vec<SourcePiece>,
 }
 
 impl Port {
-    /// 出力のフレームの区間の列を、ポートのフレームの区間の列に写す（区分の中は比で写し、頭は切り捨て・終わりは切り上げ）。
+    /// 出力のフレームの区間の列を、ポートのフレームの区間の列に写像する（区分の中は比でコピーし、先頭は切り捨て・終わりは切り上げ）。
     pub(crate) fn to_port(&self, spans: &[(u64, u64)]) -> Vec<(u64, u64)> {
         let mut out = Vec::new();
         for &(a, b) in spans {
@@ -639,8 +639,8 @@ impl From<SpecSide> for PortSide {
 }
 
 impl Editor {
-    /// 頼みのポートを計画 `plan` で解く：ノードがなければ文書の出力（向きは出力だけ）、あればそのノードの入力 0・出力（出力の
-    /// 時間の写しの連鎖にあるノードだけ）。写せない（`Unknown`・`Reset`）・長さの分からないポートは None。
+    /// 要求のポートを計画 `plan` で解く：ノードがなければ文書の出力（向きは出力だけ）、あればそのノードの入力 0・出力（出力の
+    /// 時間の写像の連鎖にあるノードだけ）。コピーできない（`Unknown`・`Reset`）・長さの分からないポートは None。
     pub(in crate::edit::editor) fn resolve_port(
         &self,
         st: &State,
@@ -713,7 +713,7 @@ impl Editor {
         })
     }
 
-    /// ポートに届く申告した解析がすべて手元にあるか（なければ流すと断られる・錠の中で流し解く）。
+    /// ポートに届く申告した解析がすべて手元にあるか（なければ流すと拒否される・ロックの中でストリーミングで求解する）。
     pub(in crate::edit::editor) fn port_solved(
         &self,
         st: &State,
@@ -729,8 +729,8 @@ impl Editor {
         missing.is_ok_and(|m| !m.unstreamable && m.tasks.is_empty())
     }
 
-    /// 表示の頼みのスペクトル（モジュールの説明）：`plan` は表示の計画、`shown` はその表示の値。`limit` は裏の仕事の区切り
-    /// （None は手・表示の頼み）。頼みのポートの状態を返す。
+    /// 表示の要求のスペクトル（モジュールの説明）：`plan` は表示の計画、`shown` はその表示の値。`limit` はバックグラウンド処理の区切り
+    /// （None は編集操作・表示の要求）。要求のポートの状態を返す。
     #[allow(clippy::too_many_arguments)]
     pub(in crate::edit::editor) fn advance_spec(
         &self,
@@ -783,12 +783,12 @@ impl Editor {
         let key = port.key;
         let code = chan_code(req.channel);
         let params = st.audio.as_mut()?.spec.params(port.rate).ok()?;
-        // 置き場に収まる数まで（頼みの順で切る）
+        // ストアに収まる数まで（要求の順で切る）
         let cap = max_chunks(&params);
         let mut wanted = wanted_chunks(&port.to_port(&req.spans), port.frames);
         wanted.truncate(usize::try_from(cap).unwrap_or(usize::MAX));
         let group = group_chunks(&params, port.channels);
-        // 操作中は、前の頼みから鍵が変わったポート（ドラッグしているノードより下流。後は手ごとに変わる）を作らない（画面は
+        // 操作中は、前の要求からキーが変わったポート（ドラッグしているノードより下流。後は編集操作ごとに変わる）を作らない（画面は
         // 前 ＋ 曲線で描く）
         let same_key = st
             .audio
@@ -796,7 +796,7 @@ impl Editor {
             .spec
             .same_key(req.node, req.side, req.channel, key);
         let may_build = !avp.interacting || same_key;
-        // 部分の作り直し（文書の出力だけ）：前の鍵のタイルのうち、変わった区間に掛からないものを写す
+        // 部分の作り直し（文書の出力だけ）：前のキーのタイルのうち、変わった区間に掛からないものをコピーする
         self.inherit_tiles(st, &port, &params, &[code], &wanted, 0..1);
         let missing: Vec<u64> = {
             let p = self.lock_published();
@@ -848,7 +848,7 @@ impl Editor {
                 }
                 Err(e) if matches!(e.root(), EngineError::Canceled) => break,
                 Err(err) => {
-                    // ポートに届く申告した解析がまだない（流し解きの前）ときは断られる。ほかは知らせる
+                    // ポートに届く申告した解析がまだない（ストリーミング求解の前）ときは拒否される。ほかは通知する
                     if !matches!(err.root(), EngineError::Unsupported(_)) {
                         tracing::warn!(%err, "スペクトルのタイルを作れません");
                     }
@@ -860,8 +860,8 @@ impl Editor {
         if built_any {
             Self::rebase_lineage(st, &port);
         }
-        // 置き場と照らして決める（作ったあとに追い出されたものは作っていないのと同じ）。配信が引けるよう、ポートの形を
-        // 新しいものとして覚え直す（ほかのポートの形に追い出されていても、列が残っていれば配れる）
+        // ストアと照合して決める（作ったあとに追い出されたものは作っていないのと同じ）。配信が引けるよう、ポートの形を
+        // 新しいものとして再保持する（ほかのポートの形に追い出されていても、列が残っていれば配れる）
         let (ready, pending) = {
             let mut p = self.lock_published();
             p.spec.note_port(key, PortMeta::of(&params, port.frames));
@@ -890,9 +890,9 @@ impl Editor {
         })
     }
 
-    /// 部分の作り直し（文書の出力だけ）：タイルを作った鍵の列のうち、変わった区間 ±(4N − hop) に掛からないチャンク `chunks`
-    /// のものを、今の鍵へ写す（チャンネルの符号 `codes`・段 `levels`。値は同じ）。今の鍵の形も覚える（前の鍵の形は長さが
-    /// 違うことがあるので写さない。写しだけで作らない手が続いても、配信が形を引ける）。
+    /// 部分の作り直し（文書の出力だけ）：タイルを作ったキーの列のうち、変わった区間 ±(4N − hop) に掛からないチャンク `chunks`
+    /// のものを、今のキーへコピーする（チャンネルの符号 `codes`・段 `levels`。値は同じ）。今のキーの形も保持する（前のキーの形は長さが
+    /// 違うことがあるのでコピーしない。コピーだけで作らない編集操作が続いても、配信が形を引ける）。
     pub(super) fn inherit_tiles(
         &self,
         st: &State,
@@ -939,8 +939,8 @@ impl Editor {
         }
     }
 
-    /// 文書の出力のポートでタイルを作った：その鍵を部分の作り直しの新しい元にする（前の元は [`MAX_BASES`] まで残し、頼んだ
-    /// チャンクの外の列はそこから写す）。
+    /// 文書の出力のポートでタイルを作った：そのキーを部分の作り直しの新しい元にする（前の元は [`MAX_BASES`] まで残し、要求した
+    /// チャンクの外の列はそこからコピーする）。
     pub(super) fn rebase_lineage(st: &mut State, port: &Port) {
         if port.node.is_some() {
             return;
@@ -957,7 +957,7 @@ impl Editor {
         }
     }
 
-    /// ポートのチャンク [c0, c1) のタイルを作って公開の置き場に入れ、チャンクの要約を覚える。
+    /// ポートのチャンク [c0, c1) のタイルを作って公開のストアに入れ、チャンクの要約を保持する。
     #[allow(clippy::too_many_arguments)]
     fn build_tiles(
         &self,
@@ -985,8 +985,8 @@ impl Editor {
         Ok(())
     }
 
-    /// ポートの標本の区間 [a, b)（チャンネル × 区間）：文書の出力は [`Self::output_samples`]、ノードのポートは区間で流す
-    /// （`Engine::stream_node_port`。ポートに届く申告した解析が手元になければ `Unsupported`。読みは源の LRU に入れない）。
+    /// ポートのサンプルの区間 [a, b)（チャンネル × 区間）：文書の出力は [`Self::output_samples`]、ノードのポートは区間で流す
+    /// （`Engine::stream_node_port`。ポートに届く申告した解析が手元になければ `Unsupported`。読みはソースの LRU に入れない）。
     #[allow(clippy::too_many_arguments)]
     pub(super) fn port_samples(
         &self,
@@ -1041,7 +1041,7 @@ impl Editor {
         Ok(sink.planes)
     }
 
-    /// 作ったチャンクの要約を覚え、`levels` の段の列を公開の置き場に入れる（None は入れない）。
+    /// 作ったチャンクの要約を保持し、`levels` のレベルの列を公開のストアに入れる（None は入れない）。
     pub(super) fn keep_chunks(
         &self,
         st: &mut State,
@@ -1073,8 +1073,8 @@ impl Editor {
         }
     }
 
-    /// 出力の標本の区間 [a, b)（チャンネル × 区間）：`shown`（公開した表示の値）が覆っていればそこから、なければ出力を
-    /// 区間で流す（読みは源の LRU に入れない）。
+    /// 出力のサンプルの区間 [a, b)（チャンネル × 区間）：`shown`（公開した表示の値）が覆っていればそこから、なければ出力を
+    /// 区間で流す（読みはソースの LRU に入れない）。
     pub(super) fn output_samples(
         &self,
         st: &mut State,
@@ -1105,7 +1105,7 @@ impl Editor {
             }
             return Ok(planes);
         }
-        // 出力に届く申告した解析が手元になければ流さない（描画の中の流し解きで、錠の中で入力の全体を流すため。ノードの
+        // 出力に届く申告した解析が手元になければ流さない（描画の中のストリーミング求解で、ロックの中で入力の全体を流すため。ノードの
         // ポートの `stream_node_port` と同じ守り）
         let missing = self
             .runtime
@@ -1141,7 +1141,7 @@ impl Editor {
         Ok(sink.planes)
     }
 
-    /// 公開の置き場の段 `level` のタイル `tile`（配信用。束ねるチャンクが 1 つでもなければ None）。
+    /// 公開のストアの段 `level` のタイル `tile`（配信用。まとめるチャンクが 1 つでもなければ None）。
     pub fn published_spec(
         &self,
         key: &[u8; 16],
@@ -1155,7 +1155,7 @@ impl Editor {
     }
 }
 
-/// 配信（`/edit/{s}/spec/{key}/{ch}/{段}/{番号}`）：公開したチャンクの列を束ねたタイルのバイト列。
+/// 配信（`/edit/{s}/spec/{key}/{ch}/{レベル}/{番号}`）：公開したチャンクの列をまとめたタイルのバイト列。
 pub fn serve_spec(
     engine: &crate::edit::EngineServices,
     session: &str,
@@ -1168,7 +1168,7 @@ pub fn serve_spec(
     let editor = engine
         .editor_for(session)
         .ok_or_else(|| TileError::NotFound(format!("エディタ {session}")))?;
-    let key = parse_key_hex(key).ok_or_else(|| TileError::NotFound(format!("鍵 {key}")))?;
+    let key = parse_key_hex(key).ok_or_else(|| TileError::NotFound(format!("キー {key}")))?;
     let chan = parse_chan_token(channel)
         .ok_or_else(|| TileError::NotFound(format!("チャンネル {channel}")))?;
     editor
@@ -1180,7 +1180,7 @@ pub fn serve_spec(
 mod tests {
     use super::*;
 
-    /// チャンネルの綴りと符号・鍵の 16 進は往復する。読めない綴りは断る。
+    /// チャンネルの綴りと符号・キーの 16 進は往復する。読めない綴りは拒否する。
     #[test]
     fn tokens_round_trip() {
         for c in [
@@ -1203,7 +1203,7 @@ mod tests {
         assert_eq!(parse_key_hex(&"A".repeat(32)), None, "大文字は読まない");
     }
 
-    /// 置き場は上限を超えたら古い順に追い出し、引くと新しくなる。
+    /// ストアは上限を超えたら古い順に追い出し、引くと新しくなる。
     #[test]
     fn store_is_an_lru() {
         let mut s = SpecStore::default();
@@ -1257,8 +1257,8 @@ mod tests {
         }
     }
 
-    /// 段つきのタイルは、置き場のチャンクの列を束ねたもので、共有のベクタ（`tests/vectors/edit/spec_tile_levels.json`。
-    /// フロントの読み手と照らす）と同じ。束ねるチャンクが 1 つでも欠けていれば、段の外・長さの外・形を知らないポートは None。
+    /// レベルつきのタイルは、ストアのチャンクの列をまとめたもので、共有のベクタ（`tests/vectors/edit/spec_tile_levels.json`。
+    /// フロントの読み取り側と照合する）と同じ。まとめるチャンクが 1 つでも欠けていれば、レベルの外・長さの外・形を知らないポートは None。
     #[test]
     fn level_tiles_match_the_shared_vector() {
         let raw = include_str!("../../../../tests/vectors/edit/spec_tile_levels.json");
@@ -1309,7 +1309,7 @@ mod tests {
             }
             let bytes = store.tile(&key, code, level, n("tile")).unwrap();
             assert_eq!(crate::library::hex(&bytes), t["hex"].as_str().unwrap());
-            // ほかの段・チャンネル・長さの外・段の外はない
+            // ほかのレベル・チャンネル・長さの外・レベルの外はない
             assert_eq!(store.tile(&key, code, level + 1, n("tile")), None);
             assert_eq!(store.tile(&key, code ^ 1, level, n("tile")), None);
             assert_eq!(store.tile(&key, code, level, meta.chunks()), None);
@@ -1320,7 +1320,7 @@ mod tests {
         }
     }
 
-    /// 帯の端は共有のベクタ（`tests/vectors/edit/spec_bands.json`。フロントの帯の表と照らす）と同じ。
+    /// 帯域の端は共有のベクタ（`tests/vectors/edit/spec_bands.json`。フロントの帯域の表と照合する）と同じ。
     #[test]
     fn bands_match_the_shared_vector() {
         let raw = include_str!("../../../../tests/vectors/edit/spec_bands.json");
@@ -1342,7 +1342,7 @@ mod tests {
         }
     }
 
-    /// 頼んだ区間のチャンクは頼みの順に重ねずに、長さで切る。半開区間にまとめる。
+    /// 要求した区間のチャンクは要求の順に重ねずに、長さで切る。半開区間にまとめる。
     #[test]
     fn chunks_and_runs() {
         let c = AUDIO_CHUNK as u64;

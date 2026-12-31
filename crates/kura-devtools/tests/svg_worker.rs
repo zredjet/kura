@@ -1,4 +1,4 @@
-//! kura-devtools の実行ファイル（`main.rs`）が SVG の働き手として動く（決定 23）：`--kura-svg-worker` で起動するとログも始めずに、
+//! kura-devtools の実行ファイル（`main.rs`）が SVG のワーカーとして動く（決定 23）：`--kura-svg-worker` で起動するとログも始めずに、
 //! アプリと同じ固定の段の SVG のデコーダ（システムのフォント）で読み、プロセスの中で読んだのと同じ値・読み取りの記録・
 //! エラーを返す。
 
@@ -25,8 +25,8 @@ fn the_devtools_binary_reads_svg_like_the_in_process_decoder() {
     let opts = kura_mac::pinned_options();
     let local = CodecSet::pinned_with(&opts);
     let mut remote = CodecSet::pinned_with(&opts);
-    // ビルドしたばかりの実行ファイルの最初の起動は、重い環境で 1 秒を超えることがある。値の一致を確かめるので、時間で
-    // 止まらないように上限を長くする（時間の上限は kura-core の tests/svg_worker.rs が確かめる）
+    // ビルドしたばかりの実行ファイルの最初の起動は、重い環境で 1 秒を超えることがある。値の一致を確認するので、時間で
+    // 止まらないように上限を長くする（時間の上限は kura-core の tests/svg_worker.rs が確認する）
     let long = Duration::from_secs(120);
     let worker = || {
         WorkerCommand::new(
@@ -61,8 +61,8 @@ fn the_devtools_binary_reads_svg_like_the_in_process_decoder() {
             (a, b) => panic!("{i}: {a:?} と {b:?}"),
         }
     }
-    // 親と設定（ビルドの印）が違えば、働き手は読まずに断り、親は一時的な誤りにする（M11 の 3 回目の確認 W2）。macOS では
-    // 働き手がシステムのフォントを持つので、フォントなしの親とは印が違う
+    // 親と設定（ビルド識別子）が違えば、ワーカーは読まずに拒否し、親は一時的なエラーにする（M11 の 3 回目の確認 W2）。macOS では
+    // ワーカーがシステムのフォントを持つので、フォントなしの親とはフラグが違う
     if opts.svg_fonts.is_some() {
         let mut other = CodecSet::pinned();
         let no_fonts = kura_engine::codec::PinnedOptions::default();

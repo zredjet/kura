@@ -296,8 +296,8 @@ afterEach(async () => {
 
 // ===== 1. 左端縦ツールレール 12 枠・7 組・形式別無効化・自動既定切替 =====
 
-describe('M23 段 5：左端縦ガラスツールレール 12 枠・7 組ポップオーバー・自動既定切替', () => {
-  it('12 枠＋区切り線 2 本＋7 組ポップオーバー（修正ブラシは 質感／明暗・彩度 の 2 群区切り）を備え、装飾 SVG はすべて aria-hidden', async () => {
+describe('M23 段 5：左端縦ガラスツールレール 12 枠・7 グループポップオーバー・自動既定切替', () => {
+  it('12 枠＋区切り線 2 本＋7 グループポップオーバー（修正ブラシは 質感／明暗・彩度 の 2 群区切り）を備え、装飾 SVG はすべて aria-hidden', async () => {
     await openImageEditor();
     const { container } = render(<ImageToolRail />);
     const rail = container.querySelector('[data-editor-rail]')!;
@@ -309,7 +309,7 @@ describe('M23 段 5：左端縦ガラスツールレール 12 枠・7 組ポッ�
       expect(svg).toHaveAttribute('aria-hidden', 'true');
     }
 
-    // 修正・修復組を右クリック展開 → 修復・スタンプ 3 種＋区切り線＋質感 3 種＋区切り線＋明暗・彩度 3 種（計 9 種。案 R-A1）
+    // 修正・修復グループを右クリック展開 → 修復・スタンプ 3 種＋区切り線＋質感 3 種＋区切り線＋明暗・彩度 3 種（計 9 種。案 R-A1）
     const retouchBtn = rail.querySelector<HTMLButtonElement>('[data-tool-group="retouch"]')!;
     fireEvent.contextMenu(retouchBtn);
     const menu = screen.getByRole('menu', { name: t.toolGroups.retouch });
@@ -327,7 +327,7 @@ describe('M23 段 5：左端縦ガラスツールレール 12 枠・7 組ポッ�
     expect(screen.queryByRole('menu', { name: t.toolGroups.retouch })).toBeNull();
   });
 
-  it('ブラシ組は長押し 320ms・キーボード（Space / ArrowDown / Home / End / Escape）で操作できフォーカス復帰する', async () => {
+  it('ブラシグループは長押し 320ms・キーボード（Space / ArrowDown / Home / End / Escape）で操作できフォーカス復帰する', async () => {
     vi.useFakeTimers();
     await openImageEditor();
     render(<ImageToolRail />);
@@ -359,7 +359,7 @@ describe('M23 段 5：左端縦ガラスツールレール 12 枠・7 組ポッ�
     expect(document.activeElement).toBe(brushBtn);
   });
 
-  it('開く時の自動既定：通常写真は柔らかい筆、ドット絵および Indexed8 はペン（ドット絵）', async () => {
+  it('開く時の自動既定：通常写真は柔らかいブラシ、ドット絵および Indexed8 はペン（ドット絵）', async () => {
     await openImageEditor({ pixelArt: false, format: 'rgba8' });
     expect(useToolStore.getState().tool).toBe('softBrush');
     await closeEditor();
@@ -373,7 +373,7 @@ describe('M23 段 5：左端縦ガラスツールレール 12 枠・7 組ポッ�
   });
 
   it('Indexed8・Gray8・不透明背景（rootHasAlpha=false）の無効化と案内・フォールバックが仕様どおり動く', async () => {
-    // 1. Indexed8：統合された修正・修復組全体が無効、ブラシ組内の柔らかい筆・塗り組内のグラデーションも無効（キーボード移動は有効項目へ着地）
+    // 1. Indexed8：統合された修正・修復グループ全体が無効、ブラシグループ内の柔らかいブラシ・塗り組内のグラデーションも無効（キーボード移動は有効項目へ着地）
     await openImageEditor({ format: 'indexed8' });
     const { rerender, unmount } = render(<ImageToolRail />);
     const retouchBtn = document.querySelector<HTMLButtonElement>('[data-tool-group="retouch"]')!;
@@ -383,7 +383,7 @@ describe('M23 段 5：左端縦ガラスツールレール 12 枠・7 組ポッ�
     const brushBtn = document.querySelector<HTMLButtonElement>('[data-tool-group="brush"]')!;
     fireEvent.keyDown(brushBtn, { key: 'ArrowDown' });
     const brushMenu = screen.getByRole('menu', { name: t.toolGroups.brush });
-    const softItem = within(brushMenu).getByRole('menuitemradio', { name: /柔らかい筆/ });
+    const softItem = within(brushMenu).getByRole('menuitemradio', { name: /柔らかいブラシ/ });
     const penItem = within(brushMenu).getByRole('menuitemradio', { name: /ドットペン/ });
     expect(softItem).toBeDisabled();
     expect(softItem).toHaveAttribute('title', t.brush.indexedSoftBrushUnavailable);
@@ -427,7 +427,7 @@ describe('M23 段 5：左端縦ガラスツールレール 12 枠・7 組ポッ�
     act(() => selectTool('eraser'));
     expect(useToolStore.getState().tool).toBe('eraser');
 
-    // 不透明背景へ戻すと消しゴムから柔らかい筆へ自動フォールバック
+    // 不透明背景へ戻すと消しゴムから柔らかいブラシへ自動フォールバック
     act(() => selectLayer(null));
     expect(useToolStore.getState().tool).toBe('softBrush');
     void rerender;
@@ -451,10 +451,10 @@ describe('M23 段 5：[ / ]・⇧[ / ⇧] 厳密 3 分岐と ⌥ 一時スポイ
     expect(adaptiveBrushStep(500, 1)).toBe(512);
   });
 
-  it('① M23 柔らかい筆・修正、② ドット絵ペン／ドット消しゴム／筆で選ぶ、③ 非ブラシ道具の 3 分岐を厳守する', async () => {
+  it('① M23 柔らかいブラシ・修正、② ドット絵ペン／ドット消しゴム／ブラシで選ぶ、③ 非ブラシツールの 3 分岐を厳守する', async () => {
     await openImageEditor();
 
-    // ① M23 柔らかい筆（JIS Backslash 含む）
+    // ① M23 柔らかいブラシ（JIS Backslash 含む）
     useToolStore.setState({ tool: 'softBrush', softSize: 30, softHardness: 50, size: 4 });
     expect(press(']', { code: 'Backslash' })).toBe(true);
     expect(useToolStore.getState().softSize).toBe(35);
@@ -474,7 +474,7 @@ describe('M23 段 5：[ / ]・⇧[ / ⇧] 厳密 3 分岐と ⌥ 一時スポイ
     expect(press('}', { shiftKey: true, code: 'BracketRight' })).toBe(true);
     expect(useToolStore.getState().size).toBe(16);
 
-    // ③ 非ブラシ道具（move / hand / fill / gradient / eyedropper）は消費しつつ全パラメータ無変更
+    // ③ 非ブラシツール（move / hand / fill / gradient / eyedropper）は消費しつつ全パラメータ無変更
     for (const nonBrush of [
       'move',
       'hand',
@@ -499,7 +499,7 @@ describe('M23 段 5：[ / ]・⇧[ / ⇧] 厳密 3 分岐と ⌥ 一時スポイ
       expect(st.selectBrushSize).toBe(12);
     }
 
-    // ⌥ 一時スポイト：柔らかい筆・グラデーションは効き、修復ブラシ・コピースタンプ・指先では効かない
+    // ⌥ 一時スポイト：柔らかいブラシ・グラデーションは効き、修復ブラシ・コピースタンプ・指先では効かない
     useToolStore.setState({ tool: 'softBrush' });
     press('Alt', { altKey: true });
     expect(useImageStore.getState().temporary).toBe('eyedropper');
@@ -572,10 +572,10 @@ describe('M23 段 5：実寸ブラシ輪郭カーソル（BrushCursorOverlay）'
   });
 });
 
-// ===== 4. 柔らかい筆・グラデーションのコミット・キャンセル・drawScene カスタム合成 =====
+// ===== 4. 柔らかいブラシ・グラデーションのコミット・キャンセル・drawScene カスタム合成 =====
 
-describe('M23 段 5：柔らかい筆・グラデーション送信／キャンセルと drawScene 15 合成・非二重シフト', () => {
-  it('柔らかい筆は EditPaintTargetDto 付きで PaintAction::SoftStroke を確定し、Esc で 0 汚染キャンセルする', async () => {
+describe('M23 段 5：柔らかいブラシ・グラデーション送信／キャンセルと drawScene 15 合成・非二重シフト', () => {
+  it('柔らかいブラシは EditPaintTargetDto 付きで PaintAction::SoftStroke を確定し、Esc で 0 汚染キャンセルする', async () => {
     const imgLayer = makeLayer(25, { kind: 'image', width: 200, height: 120 });
     const tree = makeTree([imgLayer]);
     await openImageEditor({ layers: tree });
@@ -623,7 +623,7 @@ describe('M23 段 5：柔らかい筆・グラデーション送信／キャン�
     expect(stepEdit).not.toHaveBeenCalled();
   });
 
-  it('グラデーションはドラッグ中 GradientOverlay 表示・⇧ 45° スナップ・pointerup 確定、0 長・Esc・道具切替で安全キャンセル', async () => {
+  it('グラデーションはドラッグ中 GradientOverlay 表示・⇧ 45° スナップ・pointerup 確定、0 長・Esc・ツール切替で安全キャンセル', async () => {
     const tree = makeTree([makeLayer(10)]);
     await openImageEditor({ layers: tree });
     selectLayer(null); // 背景ターゲット
@@ -689,7 +689,7 @@ describe('M23 段 5：柔らかい筆・グラデーション送信／キャン�
     expect(useImageStore.getState().gradientDraft).toBeNull();
     expect(stepEdit).not.toHaveBeenCalled();
 
-    // 道具切替でもキャンセル
+    // ツール切替でもキャンセル
     act(() => {
       expect(gradientStart([20 * 256, 20 * 256])).toBe(true);
       selectTool('hand');
@@ -875,11 +875,11 @@ describe('M23 段 5：柔らかい筆・グラデーション送信／キャン�
 // ===== 5. 下部カプセル・［詳細 ▾］・グラデーションストップ編集ポップオーバー =====
 
 describe('M23 段 5：下部カプセル・［詳細 ▾］ポップオーバー・GradientStopPopover', () => {
-  it('柔らかい筆・消しゴム（柔らかい／ドット）・修復／修正・グラデーションのカプセルと［詳細 ▾］ポップオーバーが動く', async () => {
+  it('柔らかいブラシ・消しゴム（柔らかい／ドット）・修復／修正・グラデーションのカプセルと［詳細 ▾］ポップオーバーが動く', async () => {
     await openImageEditor();
     const { rerender } = render(<ToolSettings />);
 
-    // 柔らかい筆：既定値（docs/editing.md §23.2：24 / 80 / 15）と大きさ・硬さ・不透明度・［詳細 ▾］
+    // 柔らかいブラシ：既定値（docs/editing.md §23.2：24 / 80 / 15）と大きさ・硬さ・不透明度・［詳細 ▾］
     expect(screen.getByRole('spinbutton', { name: t.brush.size })).toHaveValue(24);
     expect(screen.getByRole('spinbutton', { name: t.brush.hardness })).toHaveValue(80);
     expect(screen.getByRole('spinbutton', { name: t.brush.opacity })).toHaveValue(100);
@@ -971,7 +971,7 @@ describe('M23 段 5：下部カプセル・［詳細 ▾］ポップオーバー
     const delBtn = within(pop).getByRole('button', { name: t.brush.gradientDeleteStop });
     expect(delBtn).toBeDisabled();
 
-    // 帯クリックで中央付近にストップ追加（2 → 3 点）
+    // バークリックで中央付近にストップ追加（2 → 3 点）
     const addBar = within(pop).getByRole('button', { name: t.brush.gradientAddBarLabel });
     addBar.getBoundingClientRect = () =>
       ({
@@ -1131,13 +1131,13 @@ describe('M23 段 5：下部カプセル・［詳細 ▾］ポップオーバー
     expect(useToolStore.getState().tool).not.toBe('eraser');
     expect(useNoticeStore.getState().message).toBe(t.brush.opaqueLayerEraserUnavailable);
 
-    // 2. Indexed8 画像レイヤー選択：柔らかい筆からドットペンへ自動退避、修正・修復組も無効化
+    // 2. Indexed8 画像レイヤー選択：柔らかいブラシからドットペンへ自動退避、修正・修復グループも無効化
     act(() => selectLayer(31));
     expect(useToolStore.getState().tool).toBe('pen');
     rerender(<ImageToolRail />);
     expect(document.querySelector<HTMLButtonElement>('[data-tool-group="retouch"]')).toBeDisabled();
 
-    // 3. Gray8 画像レイヤー選択：スポンジ自動退避、有彩色の柔らかい筆・グラデーションを仮描画開始前に拒否（色は黙って変えない）
+    // 3. Gray8 画像レイヤー選択：スポンジ自動退避、有彩色の柔らかいブラシ・グラデーションを仮描画開始前に拒否（色は通知なしに変えない）
     act(() => selectLayer(30));
     act(() => selectTool('sponge'));
     expect(useToolStore.getState().tool).toBe('sponge');
@@ -1154,7 +1154,7 @@ describe('M23 段 5：下部カプセル・［詳細 ▾］ポップオーバー
     expect(useToolStore.getState().color.rgba).toEqual([255, 40, 20, 255]);
     expect(useImageStore.getState().drawing).toBe(false);
 
-    // 無彩色なら Gray8 画像レイヤーへ柔らかい筆が通る
+    // 無彩色なら Gray8 画像レイヤーへ柔らかいブラシが通る
     useToolStore.setState({ color: { rgba: [120, 120, 120, 255], index: null } });
     expect(softStrokeStart([10 * 256, 10 * 256], false)).toBe(true);
     strokeCancel();

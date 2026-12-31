@@ -23,7 +23,7 @@ export interface TextRangeSliderProps {
   onCancel: (startValue: number) => void;
   /** キーボード `merge` 終了時の `seal`。 */
   onSeal: () => void;
-  /** ドラッグ中／確定待ちの最新値を親へ知らせる（横の数値表示・単位表示同期用）。 */
+  /** ドラッグ中／確定待ちの最新値を親へ通知する（横の数値表示・単位表示同期用）。 */
   onShownChange?: (shownValue: number | null) => void;
 }
 
@@ -31,7 +31,7 @@ export interface TextRangeSliderProps {
  * 文字パラメータ共通レンジスライダー（M25 段 5。`LayerOpacityControl` 同型の堅牢なドラッグ制御）。
  *
  * - ポインタドラッグ中は `window` の `pointerup`/`pointercancel`/`blur` を capture 捕捉し、`registerParamDrag` で
- *   `Escape` キャンセルを優先受領する（親ポップオーバーや L4 編集面ごと閉じない）。
+ *   `Escape` キャンセルを優先受領する（親ポップオーバーや L4 編集パネルごと閉じない）。
  * - 実際に値が動いた（`sent === true`）ときのみ `onCommit` / `onCancel` を発火し、枠外離しやアンマウントでも
  *   未確定プレビュー・未封印 `merge` を残さない。
  */

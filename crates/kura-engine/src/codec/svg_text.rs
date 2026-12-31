@@ -1,23 +1,23 @@
-//! SVG の文字のレイアウトの手間の見積もり（M11 の検証 S1）。
+//! SVG の文字のレイアウトの計算コストの見積もり（M11 の検証 S1）。
 //!
-//! usvg は文字の塊（位置を付けた字から次に位置を付けた字の前まで）ごとに、塊の字の数の 2 乗の手間をかけ
-//! （字ごとに塊の先頭から字の位置を数え直す `code_point_at`）、塊の中の文字の並び（span）ごとに塊を丸ごと形にし直し、
-//! 字を探すフォントがなければ集まりのすべての書体を調べる。木を作る `usvg::Tree::from_str` は中止を見ないので、入る前に断る。
+//! usvg は文字のチャンク（位置を付けた文字から次に位置を付けた文字の前まで）ごとに、チャンクの文字数の 2 乗の計算コストをかけ
+//! （文字ごとにチャンクの先頭から文字の位置を数え直す `code_point_at`）、チャンクの中の文字の並び（span）ごとにチャンクを丸ごと形にし直し、
+//! 文字を探すフォントがなければ集まりのすべての書体を調べる。ツリーを作る `usvg::Tree::from_str` は中止を見ないので、入る前に拒否する。
 //!
-//! - [`text_cost`]：`<text>` 1 つの手間を、XML の木から保守的に見積もる（塊は usvg より長く・span は多めに数える）。
-//!   `codec::svg::analyze` が `<use>` の展開・参照ごとの複製・marker の頂点ごとの複製を掛けて合計し、[`MAX_TEXT_WORK`] で断る。
-//! - [`font_resolver`]：フォントを選ぶ・代わりのフォントを探す手間は書体の数で決まるので、usvg の既定の選び方をそのまま呼び、
-//!   呼ぶたびに残りの手間から引く。尽きたら選ばずに印を立て、木を作り終えたら `Limit` にする（[`TextGuard`]）。
-//! - textPath は、字ごとに path の区間をたどり、弧長を変形の拡大に応じた精度で求める（拡大の幾何平均が f32 であふれると精度が
-//!   0 になり、区間ごとに 2²⁰ 回の分割になる）。そこで path の区間の数 × 字の数を手間に入れ、textPath に至る変形の拡大の上限
-//!   （[`own_scale`] の積）を [`MAX_TEXT_PATH_SCALE`] で断る。弧長の逆引きは、精度が区間の長さに比べて f64 の刻みに近づくと
+//! - [`text_cost`]：`<text>` 1 つの計算コストを、XML のツリーから保守的に見積もる（チャンクは usvg より長く・span は多めに数える）。
+//!   `codec::svg::analyze` が `<use>` の展開・参照ごとの複製・marker の頂点ごとの複製を掛けて合計し、[`MAX_TEXT_WORK`] で拒否する。
+//! - [`font_resolver`]：フォントを選ぶ・代わりのフォントを探す計算コストは書体の数で決まるので、usvg の既定の選び方をそのまま呼び、
+//!   呼ぶたびに残りの計算コストから引く。尽きたら選ばずにフラグを立て、ツリーを作り終えたら `Limit` にする（[`TextGuard`]）。
+//! - textPath は、文字ごとに path の区間をたどり、弧長を変形の拡大に応じた精度で求める（拡大の幾何平均が f32 であふれると精度が
+//!   0 になり、区間ごとに 2²⁰ 回の分割になる）。そこで path の区間の数 × 文字数を計算コストに入れ、textPath に至る変形の拡大の上限
+//!   （[`own_scale`] の積）を [`MAX_TEXT_PATH_SCALE`] で拒否する。弧長の逆引きは、精度が区間の長さに比べて f64 の刻みに近づくと
 //!   終わらない（検証のあとの確認 R1）ので、精度の比の上限（12 × 拡大の上限 × 参照先の座標の上限 [`shape_extent`]）も
-//!   [`MAX_TEXT_PATH_RANGE`] で断る。
+//!   [`MAX_TEXT_PATH_RANGE`] で拒否する。
 //!
-//! 手間の単位は、M4 Max の release で測った時間（ns）の目安。上限 [`MAX_TEXT_WORK`] は 1 件 100 ms ほど
-//! （ラテン文字なら、1 つの塊は約 5,000 字、100 字ずつの text は合わせて約 3 万字、1 字ずつの span の塊は約 600 字。
-//! 和文は 10 字のラベルで約 450 個）。字ごとの手間は文字の種類で大きく違う（輪郭の込み入った字・アラビア文字の字形の
-//! 組み立て・左右の向きの混在）ので、字を 3 つの組（[`class_of`]）に分けて、組ごとに測った最悪の値で数える。
+//! 計算コストの単位は、M4 Max の release で測った時間（ns）の目安。上限 [`MAX_TEXT_WORK`] は 1 件 100 ms ほど
+//! （ラテン文字なら、1 つのチャンクは約 5,000 文字、100 文字ずつの text は合わせて約 3 万字、1 文字ずつの span のチャンクは約 600 文字。
+//! 和文は 10 文字のラベルで約 450 個）。文字ごとの計算コストは文字の種類で大きく違う（輪郭の込み入った文字・アラビア文字の字形の
+//! 組み立て・左右の向きの混在）ので、文字を 3 つの組（[`class_of`]）に分けて、組ごとに測った最悪の値で数える。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -30,53 +30,53 @@ type SvgNode<'a, 'i> = usvg::roxmltree::Node<'a, 'i>;
 /// SVG の名前空間。
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 
-/// 文字のレイアウトの手間の上限（1 件 100 ms ほど）。
+/// 文字のレイアウトの計算コストの上限（1 件 100 ms ほど）。
 pub(crate) const MAX_TEXT_WORK: u64 = 100_000_000;
-/// `<text>` 1 つごと（塊を作る・字を並べる・輪郭を作る。フォントを選ぶ分は [`font_resolver`] で数える）。
-/// 1 字の `<text>` 4 万個で 1 個 17 µs（フォントを選ぶ分を含む）。
+/// `<text>` 1 つごと（チャンクを作る・文字を並べる・輪郭を作る。フォントを選ぶ分は [`font_resolver`] で数える）。
+/// 1 文字の `<text>` 4 万個で 1 個 17 µs（フォントを選ぶ分を含む）。
 const TEXT_ELEMENT_WORK: u64 = 8_192;
-/// 字ごと（形・輪郭・木の節・描く）の手間を、字の組（[`Class`]）ごとに。測った最悪（10 字の text に分けて読む）：
+/// 文字ごと（形・輪郭・ツリーの節・描く）の計算コストを、文字の組（[`Class`]）ごとに。測った最悪（10 文字の text に分けて読む）：
 /// ラテン文字・ギリシャ文字・キリル文字・結合文字の重なり 2.2 µs、和文・記号・絵文字 4〜18 µs（「龘」）、
 /// そのほか（アラビア文字 32 µs・「﷽」35 µs・楔形文字 20 µs）。
 const CHAR_WORK: [u64; 3] = [2_560, 20_480, 40_960];
-/// 塊の字の数の 2 乗の係数（'a' の 1 つの塊の 8,000 字で 183 ms＝2.9 ns、'あ' で 2.7 ns）。`textLength` があると
-/// 塊のバイト数 × 字の数の走査が足される（0.34 ns）ので、塊の手間は 字の数 × (3 × 字の数 + バイト数 ÷ 2)。
+/// チャンクの文字数の 2 乗の係数（'a' の 1 つのチャンクの 8,000 文字で 183 ms＝2.9 ns、'あ' で 2.7 ns）。`textLength` があると
+/// チャンクのバイト数 × 文字数の走査が足される（0.34 ns）ので、チャンクの計算コストは 文字数 × (3 × 文字数 + バイト数 ÷ 2)。
 const QUAD_WORK: u64 = 3;
-/// 塊の span の数 × 字の数の係数を、塊の中のいちばん重い字の組ごとに（span ごとに塊を丸ごと形にし直し、字の並びを
-/// たどる）。測った最悪（1 字の span の塊）：ラテン文字 205 ns（span ごとに違うフォントで 234 ns）、和文・記号・絵文字
-/// 352〜446 ns、そのほか（アラビア文字の字形の組み立て 8.5 µs、左書きとアラビア文字を 1 字ずつ交互に並べた向きの並び
+/// チャンクの span の数 × 文字数の係数を、チャンクの中のいちばん重い文字の組ごとに（span ごとにチャンクを丸ごと形にし直し、文字の並びを
+/// たどる）。測った最悪（1 文字の span のチャンク）：ラテン文字 205 ns（span ごとに違うフォントで 234 ns）、和文・記号・絵文字
+/// 352〜446 ns、そのほか（アラビア文字の字形の組み立て 8.5 µs、左書きとアラビア文字を 1 文字ずつ交互に並べた向きの並び
 /// 29.5 µs）。
 const SHAPE_WORK: [u64; 3] = [256, 512, 32_768];
-/// textPath の中の字ごとの、path の区間ごとの手間（区間の弧長と、残りの字の位置との照合）。
+/// textPath の中の文字ごとの、path の区間ごとの計算コスト（区間の弧長と、残りの文字の位置との照合）。
 const PATH_SEGMENT_WORK: u64 = 2_048;
 /// フォントを選ぶ 1 回ごと（読み込みと指標）。
 const SELECT_FONT_WORK: u64 = 8_192;
-/// フォントを選ぶときの、書体名 × 書体ごとの手間（fontdb の query は 1 組 1.5 ns）。
+/// フォントを選ぶときの、書体名 × 書体ごとの計算コスト（fontdb の query は 1 組 1.5 ns）。
 const FAMILY_FACE_WORK: u64 = 2;
-/// 代わりのフォントを探すときの、書体ごとの手間（字を持つかを cmap で調べる。どの書体にもない字で 787 書体を 118 µs）。
+/// 代わりのフォントを探すときの、書体ごとの計算コスト（文字を持つかを cmap で調べる。どの書体にもない文字で 787 書体を 118 µs）。
 const FALLBACK_FACE_WORK: u64 = 160;
 
 /// textPath に至る変形の拡大の上限。usvg は弧長の精度を 0.5 ÷ 拡大 にし、拡大の幾何平均が f32 であふれる（約 1.8×10¹⁹）と
-/// 精度が 0 になって区間ごとに 2²⁰ 回分ける（10²¹ の拡大で区間 1 つに 94 ms、曲線 4 つ・100 字で 5 分を超えた）。
-/// 10¹² の拡大では区間 1 万の path に 1,000 字で 9 ms だった。ふつうの SVG の拡大は 10³ ほど。
+/// 精度が 0 になって区間ごとに 2²⁰ 回分ける（10²¹ の拡大で区間 1 つに 94 ms、曲線 4 つ・100 文字で 5 分を超えた）。
+/// 10¹² の拡大では区間 1 万の path に 1,000 文字で 9 ms だった。ふつうの SVG の拡大は 10³ ほど。
 pub(crate) const MAX_TEXT_PATH_SCALE: f64 = 1e12;
 /// textPath の弧長の精度の比（参照先の区間の長さ ÷ usvg の精度 `0.5 ÷ max(拡大, 1)`）の上限。kurbo の弧長の逆引き
-/// （`inv_arclen`。usvg が字ごとに呼ぶ）は、精度 ÷ 区間の長さ が f64 の刻み（2⁻⁵²）に近づくと区間が縮まず、2⁻⁶³ を下回ると
+/// （`inv_arclen`。usvg が文字ごとに呼ぶ）は、精度 ÷ 区間の長さ が f64 の刻み（2⁻⁵²）に近づくと区間が縮まず、2⁻⁶³ を下回ると
 /// 分ける回数の計算（`1 << n`）が折り返して、どちらも終わらない（検証のあとの確認 R1。M4 Max の release で、比が 7×10¹⁶ を
 /// 超えると止まった）。比は 12 × 拡大の上限 × 参照先の座標の上限（[`shape_extent`]。区間の長さは制御点の折れ線の長さ
-/// 6 × 座標の上限 以下）で見積もる。10¹⁴ は止まり始める比の 1/180 で、比が 10¹⁵ までなら区間 1,000・字 3,000 でも時間は
-/// 比によらなかった（字の塊の 2 乗の手間で決まる）。
+/// 6 × 座標の上限 以下）で見積もる。10¹⁴ は止まり始める比の 1/180 で、比が 10¹⁵ までなら区間 1,000・文字 3,000 でも時間は
+/// 比によらなかった（文字のチャンクの 2 乗の計算コストで決まる）。
 pub(crate) const MAX_TEXT_PATH_RANGE: f64 = 1e14;
 /// 精度の比の見積もりの係数（区間の長さ ≤ 6 × 座標の上限、精度 = 0.5 ÷ 拡大）。
 pub(crate) const TEXT_PATH_RANGE_FACTOR: f64 = 12.0;
-/// 表示の領域の大きさの下限の上限（viewBox の幅・高さと、数だけの長さは 10⁹ まで）。単位のある長さで広がる分は
+/// 表示の領域の大きさの下限の上限（viewBox の幅・高さと、数だけの長さは 10⁹ まで）。単位のある長さで広がる部分は
 /// [`viewport_size`] で足す。
 pub(crate) const UNKNOWN_VIEWPORT: f64 = 1e9;
 
-/// 字の組（手間の重さ）。0：ラテン文字など、1：和文・記号・絵文字、2：そのほか。
+/// 文字の組（計算コストの重さ）。0：ラテン文字など、1：和文・記号・絵文字、2：そのほか。
 type Class = usize;
 
-/// 字の組。0 はラテン文字（拡張を含む）・ギリシャ文字・キリル文字・結合文字・一般の句読点（向きを変える制御文字を除く）、
+/// 文字の組。0 はラテン文字（拡張を含む）・ギリシャ文字・キリル文字・結合文字・一般の句読点（向きを変える制御文字を除く）、
 /// 1 は記号・CJK（漢字・かな・ハングル・全角）・絵文字、2 はそのほか（アラビア文字・インドの文字など字形の組み立ての
 /// 重いもの、向きを変える制御文字、まれな文字）。
 pub(crate) fn class_of(c: char) -> Class {
@@ -97,21 +97,21 @@ pub(crate) fn class_of(c: char) -> Class {
 /// `<text>` 1 つの見積もり。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct TextCost {
-    /// 手間（[`MAX_TEXT_WORK`] と同じ単位）。
+    /// 計算コスト（[`MAX_TEXT_WORK`] と同じ単位）。
     pub work: u64,
-    /// いちばん重い塊を 1 度形にし直す手間（代わりのフォントが見つかると、usvg は塊を丸ごと形にし直す）。
+    /// いちばん重いチャンクを 1 度形にし直す計算コスト（代わりのフォントが見つかると、usvg はチャンクを丸ごと形にし直す）。
     pub reshape: u64,
 }
 
-/// 文字の塊（usvg の `TextChunk` を多めに数えたもの）。
+/// 文字のチャンク（usvg の `TextChunk` を多めに数えたもの）。
 #[derive(Default)]
 struct Chunk {
     chars: u64,
     bytes: u64,
     spans: u64,
-    /// 塊の中のいちばん重い字の組。
+    /// チャンクの中のいちばん重い文字の組。
     class: Class,
-    /// textPath の中の字を含むなら、その path の区間の数（いちばん多いもの）。
+    /// textPath の中の文字を含むなら、その path の区間の数（いちばん多いもの）。
     path: u64,
 }
 
@@ -122,7 +122,7 @@ impl Chunk {
                 .saturating_mul(self.chars)
                 .saturating_add(self.bytes / 2),
         );
-        // textPath の塊は、字の位置を数え直す 2 乗の走査が 2 回ある
+        // textPath のチャンクは、文字の位置を数え直す 2 乗の走査が 2 回ある
         let quad = if self.path > 0 {
             quad.saturating_add(
                 self.chars
@@ -140,7 +140,7 @@ impl Chunk {
         quad.saturating_add(shape).saturating_add(path)
     }
 
-    /// 塊を 1 度形にし直す手間。
+    /// チャンクを 1 度形にし直す計算コスト。
     fn reshape(&self) -> u64 {
         self.chars
             .saturating_mul(SHAPE_WORK.get(self.class).copied().unwrap_or(u64::MAX))
@@ -167,8 +167,8 @@ fn plain_number(t: &str) -> bool {
         && digits.bytes().filter(|b| *b == b'.').count() <= 1
 }
 
-/// usvg がこの要素の最初の字で塊を分けると言い切れるか：SVG の text・tspan で、x か y のリストの最初が素直な数。
-/// 言い切れないものは分けない（塊を長く数える側に倒す）。
+/// usvg がこの要素の最初の文字でチャンクを分けると言い切れるか：SVG の text・tspan で、x か y のリストの最初が素直な数。
+/// 言い切れないものは分けない（チャンクを長く数える側に倒す）。
 fn positioned(n: &SvgNode<'_, '_>) -> bool {
     n.is_element()
         && n.tag_name().namespace() == Some(SVG_NS)
@@ -182,11 +182,11 @@ fn positioned(n: &SvgNode<'_, '_>) -> bool {
         })
 }
 
-/// `<text>` 1 つ（`t`）の手間を見積もる。`path_segments` は textPath の参照する図形の区間の数（参照できなければ 0）。
+/// `<text>` 1 つ（`t`）の計算コストを見積もる。`path_segments` は textPath の参照する図形の区間の数（参照できなければ 0）。
 ///
-/// 塊は `<text>` の始まりと、位置を付けた text・tspan（[`positioned`]）の最初の字で分ける。位置を付けた要素の最初の文字の節が
+/// チャンクは `<text>` の始まりと、位置を付けた text・tspan（[`positioned`]）の最初の文字で分ける。位置を付けた要素の最初の文字の節が
 /// 空白だけなら（usvg が空白を詰めて消すことがあるので）分けない。textPath の前後では分けない。リストの 2 つめ以降の位置でも
-/// 分けない。どれも塊を usvg より長く数える側（2 乗の和・span × 字の数は、塊をつなぐと増える）。字の数は空白を詰める前の数。
+/// 分けない。どれもチャンクを usvg より長く数える側（2 乗の和・span × 文字数は、チャンクをつなぐと増える）。文字数は空白を詰める前の数。
 pub(crate) fn text_cost(
     t: &SvgNode<'_, '_>,
     path_segments: &dyn Fn(&SvgNode<'_, '_>) -> u64,
@@ -194,7 +194,7 @@ pub(crate) fn text_cost(
     let mut work = TEXT_ELEMENT_WORK;
     let mut reshape = 0u64;
     let mut cur = Chunk::default();
-    // 位置を付けた要素で、まだ最初の字が来ていないもの（要素の番号）
+    // 位置を付けた要素で、まだ最初の文字が来ていないもの（要素の番号）
     let mut pending: BTreeSet<usize> = BTreeSet::new();
     // textPath ごとの参照先の区間の数（同じ textPath の中の文字の節ごとに path を数え直さない）
     let mut segments: BTreeMap<usize, u64> = BTreeMap::new();
@@ -247,8 +247,8 @@ pub(crate) fn text_cost(
     TextCost { work, reshape }
 }
 
-/// 図形を usvg が path に直したときの区間の数の見積もり（textPath の参照先）。弧・円・楕円・角丸は半径に応じた数の曲線に
-/// 直るので（数の絶対値は 10⁹ まで）、弧を含む path は数の数 × 16、円・楕円・矩形は 256 とみなす。path に直せない要素は 0。
+/// 図形を usvg が path に変換したときの区間の数の見積もり（textPath の参照先）。弧・円・楕円・角丸は半径に応じた数の曲線に
+/// 直るので（数の絶対値は 10⁹ まで）、弧を含む path は数の数 × 16、円・楕円・矩形は 256 とみなす。path に変換できない要素は 0。
 pub(crate) fn path_segments(n: &SvgNode<'_, '_>) -> u64 {
     let numbers = |s: &str| {
         s.split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E')))
@@ -280,7 +280,7 @@ type TransformFn<'a> = (&'a str, Vec<f64>);
 
 /// 変形のリストを usvg（svgtypes 0.16 の `TransformListParser`）と同じ文法で読む：空白・名前（英数字と `-`・`_`）・空白・
 /// `(`・数のリスト（[`argument_list`]）・`)`、関数のあとに空白とコンマ 1 つまで。読めなければ None（usvg は変形のリスト
-/// 全体を読めないものとして、変形なしで描く）。名前と数の個数は [`transform_parts`] が確かめる。
+/// 全体を読めないものとして、変形なしで描く）。名前と数の個数は [`transform_parts`] が確認する。
 fn transform_list(v: &str) -> Option<Vec<TransformFn<'_>>> {
     let b = v.as_bytes();
     let space = |k: usize| b.get(k).is_some_and(|c| is_xml_space(char::from(*c)));
@@ -379,7 +379,7 @@ fn transform_parts(v: &str) -> Option<TransformParts<'_>> {
 /// 「ありうる」とする。拡大の上限の積 `s` が 1 未満のときだけ呼ぶ（合成の誤差は 関数の数 × 2⁻⁵² × s 以下で、10⁻⁶ に比べて
 /// 十分小さい）。
 fn may_be_invalid(list: &[TransformFn<'_>], t: f64) -> bool {
-    // 線形の部分 [a b c d]（点 (x, y) を (a x + c y, b x + d y) に写す）
+    // 線形の部分 [a b c d]（点 (x, y) を (a x + c y, b x + d y) にコピーする）
     let mut m = [1.0f64, 0.0, 0.0, 1.0];
     for (name, nums) in list {
         let at = |k: usize| nums.get(k).copied().unwrap_or(0.0);
@@ -420,7 +420,7 @@ pub(crate) fn transform_scale(v: &str) -> f64 {
     })
 }
 
-/// 変形のリストが点 p を写す先の大きさの上限 `s × |p| + t` の (s, t)（左の関数ほど外側。|p| は長さ）。読めなければ無限大。
+/// 変形のリストが点 p をコピーする先の大きさの上限 `s × |p| + t` の (s, t)（左の関数ほど外側。|p| は長さ）。読めなければ無限大。
 /// 1 より小さい拡大はそのまま使う（座標を小さくする）が、usvg が無効として変形なしに置き換えうる変形（拡大がほぼ 0。
 /// [`may_be_invalid`]）では、変形なしの (1, 0) も含むように s を 1 にする。
 pub(crate) fn transform_bound(v: &str) -> (f64, f64) {
@@ -574,7 +574,7 @@ enum Token {
 }
 
 /// 値の中の数（SVG の数の書き方：符号・数字・小数点・指数）と、数の外の英字（指数の e・E を除く。path の命令）と、そのほかの
-/// バイトを順に `f` に渡す。どの枝でも 1 バイト以上進む。
+/// バイトを順に `f` に渡す。どのブランチでも 1 バイト以上進む。
 fn scan_numbers(v: &str, mut f: impl FnMut(Token)) {
     let b = v.as_bytes();
     let digit = |k: usize| b.get(k).is_some_and(u8::is_ascii_digit);
@@ -629,7 +629,7 @@ fn scan_numbers(v: &str, mut f: impl FnMut(Token)) {
 
 /// textPath の参照先の図形が usvg で path になったときの、点（制御点を含む）の座標の大きさの上限（その図形自身の transform と
 /// transform-origin を含む。祖先の変形は usvg も使わない）。path・rect・circle・ellipse・line・polyline・polygon のほかは
-/// path にならない（textPath は字を並べない）ので 0。長さの割合は `viewport` の割合、CSS の transform は無限大。
+/// path にならない（textPath は文字を並べない）ので 0。長さの割合は `viewport` の割合、CSS の transform は無限大。
 pub(crate) fn shape_extent(n: &SvgNode<'_, '_>, viewport: f64, css_transform: bool) -> f64 {
     let len = |name: &str| attr(n, name).map_or(0.0, |v| length_bound(v, viewport));
     let geometry = match n.tag_name().name() {
@@ -679,7 +679,7 @@ fn view_box_scale(n: &SvgNode<'_, '_>, viewport: f64) -> f64 {
     }
 }
 
-/// 根の svg の大きさの上限（幅と高さの大きい方）。どちらもなければ None（usvg は viewBox の大きさで描くので拡大しない）。
+/// ルートの svg の大きさの上限（幅と高さの大きい方）。どちらもなければ None（usvg は viewBox の大きさで描くので拡大しない）。
 /// 割合は viewBox の長い辺の割合（usvg と同じ）、em・ex・読めない値は無限大。
 fn root_viewport(n: &SvgNode<'_, '_>) -> Option<f64> {
     let vb = attr(n, "viewBox").map_or(100.0, |v| {
@@ -704,7 +704,7 @@ fn root_viewport(n: &SvgNode<'_, '_>) -> Option<f64> {
 /// [`own_scale`] が文書全体から受け取るもの。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ScaleContext {
-    /// `<style>` に transform が書かれている（どの要素にも当たりうる）。
+    /// `<style>` に transform が書かれている（どの要素にも該当しうる）。
     pub css_transform: bool,
     /// 表示の領域（入れ子の svg・use の symbol・pattern のタイル）の大きさの上限（[`viewport_size`] の最大と
     /// [`UNKNOWN_VIEWPORT`] の大きい方）。
@@ -713,7 +713,7 @@ pub(crate) struct ScaleContext {
     pub pattern_view_box: f64,
 }
 
-/// pattern の viewBox の拡大の上限（受け継がない分）。[`ScaleContext::pattern_view_box`] を作るのに使う。
+/// pattern の viewBox の拡大の上限（受け継がない値）。[`ScaleContext::pattern_view_box`] を作るのに使う。
 pub(crate) fn pattern_view_box_scale(n: &SvgNode<'_, '_>, viewport: f64) -> f64 {
     if n.tag_name().name() == "pattern" {
         view_box_scale(n, viewport)
@@ -722,8 +722,8 @@ pub(crate) fn pattern_view_box_scale(n: &SvgNode<'_, '_>, viewport: f64) -> f64 
     }
 }
 
-/// 要素がその中身の文字のレイアウトに掛ける拡大の上限（transform・pattern の patternTransform と viewBox・svg と symbol の
-/// viewBox）。中身の単位が objectBoundingBox の pattern・clipPath・mask は無限大（mask の中身は、マスクする要素の外接矩形の
+/// 要素がその内容の文字のレイアウトに掛ける拡大の上限（transform・pattern の patternTransform と viewBox・svg と symbol の
+/// viewBox）。内容の単位が objectBoundingBox の pattern・clipPath・mask は無限大（mask の内容は、マスクする要素の外接矩形の
 /// 大きさで並べる。外接矩形は中の変形と座標で大きくできるので上限が決まらない。検証のあとの確認 R1）。
 pub(crate) fn own_scale(n: &SvgNode<'_, '_>, is_root: bool, cx: &ScaleContext) -> f64 {
     if cx.css_transform || attr(n, "style").is_some_and(|s| s.contains("transform")) {
@@ -755,14 +755,14 @@ pub(crate) fn own_scale(n: &SvgNode<'_, '_>, is_root: bool, cx: &ScaleContext) -
     s
 }
 
-/// 文字のレイアウトの残りの手間（フォントを選ぶ・代わりを探す分）。尽きたら印を立てる。
+/// 文字のレイアウトの残りの計算コスト（フォントを選ぶ・代わりを探すコスト）。尽きたらフラグを立てる。
 pub(crate) struct TextGuard {
     left: AtomicU64,
     over: AtomicBool,
 }
 
 impl TextGuard {
-    /// 残り `left` の手間で始める。
+    /// 残り `left` の計算コストで始める。
     pub(crate) fn new(left: u64) -> Self {
         Self {
             left: AtomicU64::new(left),
@@ -770,7 +770,7 @@ impl TextGuard {
         }
     }
 
-    /// `n` を引く。足りなければ印を立てて偽（以後はいつも偽）。
+    /// `n` を引く。足りなければフラグを立てて偽（以後はいつも偽）。
     fn spend(&self, n: u64) -> bool {
         if self.over.load(Ordering::Relaxed) {
             return false;
@@ -784,12 +784,12 @@ impl TextGuard {
         true
     }
 
-    /// 手間が尽きたか。
+    /// 計算コストが尽きたか。
     pub(crate) fn over(&self) -> bool {
         self.over.load(Ordering::Relaxed)
     }
 
-    /// 残りの手間（尽きていれば 0）。木を作ったあと、描く前の見積もり（文字の輪郭の描き直し）に渡す。
+    /// 残りの計算コスト（尽きていれば 0）。ツリーを作ったあと、描く前の見積もり（文字の輪郭の描き直し）に渡す。
     pub(crate) fn left(&self) -> u64 {
         if self.over() {
             0
@@ -799,17 +799,17 @@ impl TextGuard {
     }
 }
 
-/// 代わりのフォントの選び方の覚え（字と、使ったフォントの並び → 選んだもの）。
+/// 代わりのフォントの選び方のキャッシュ（文字と、使ったフォントの並び → 選んだもの）。
 type FallbackMemo =
     std::sync::Mutex<BTreeMap<(char, Vec<usvg::fontdb::ID>), Option<usvg::fontdb::ID>>>;
 
-/// usvg の既定のフォントの選び方を、呼ぶたびに `guard` から手間を引いて呼ぶ。尽きたら選ばない（文字を描かない。呼び手は
-/// 木を作り終えたら `guard.over()` を見て断る）。`faces` は集まりの書体の数、`reshape` はいちばん重い塊を 1 度形にし直す
-/// 手間（代わりのフォントが見つかると塊を丸ごと形にし直す）。
+/// usvg の既定のフォントの選び方を、呼ぶたびに `guard` から計算コストを引いて呼ぶ。尽きたら選ばない（文字を描かない。呼び出し側は
+/// ツリーを作り終えたら `guard.over()` を見て拒否する）。`faces` は集まりの書体の数、`reshape` はいちばん重いチャンクを 1 度形にし直す
+/// 計算コスト（代わりのフォントが見つかるとチャンクを丸ごと形にし直す）。
 ///
-/// 代わりのフォントの選び方は、同じ字・同じ使ったフォントの並びなら同じ答えになる（集まりは木を作るあいだ変わらない）ので、
-/// 1 つの木の中で覚えて、2 度目からは調べずに同じ答えを返す（手間も引かない。結果は既定の選び方と同じ）。ラベルの多い和文の
-/// 図では、同じ字で代わりを探すことが多い。
+/// 代わりのフォントの選び方は、同じ文字・同じ使ったフォントの並びなら同じ結果になる（集まりはツリーを作るあいだ変わらない）ので、
+/// 1 つのツリーの中で保持して、2 度目からは調べずに同じ結果を返す（計算コストも引かない。結果は既定の選び方と同じ）。ラベルの多い和文の
+/// 図では、同じ文字で代わりを探すことが多い。
 pub(crate) fn font_resolver(
     guard: Arc<TextGuard>,
     faces: u64,
@@ -832,7 +832,7 @@ pub(crate) fn font_resolver(
         }),
         select_fallback: Box::new(move |c, used, db| {
             let key = (c, used.to_vec());
-            // 見つかれば塊を形にし直すので、その分は覚えた答えでも引く
+            // 見つかればチャンクを形にし直すので、その部分は保持した結果でも引く
             if let Some(hit) = memo.lock().ok().and_then(|m| m.get(&key).copied()) {
                 return match hit {
                     Some(id) if guard.spend(reshape) => Some(id),
@@ -882,7 +882,7 @@ mod tests {
         format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">{body}</svg>"#)
     }
 
-    /// 1 つの塊は字の数の 2 乗で、位置を付けた tspan で分けると 1 次になる。
+    /// 1 つのチャンクは文字数の 2 乗で、位置を付けた tspan で分けると 1 次になる。
     #[test]
     fn long_chunks_cost_quadratically() {
         let one = |n: usize| cost(&wrap(&format!("<text>{}</text>", "a".repeat(n))));
@@ -894,12 +894,12 @@ mod tests {
         )));
         assert_eq!(lines.reshape, 10 * SHAPE_WORK[0]);
         assert!(lines.work.saturating_mul(3) < one(2000).work);
-        // 上限の目安：'a' の 1 つの塊は約 5,000 字まで
+        // 上限の目安：'a' の 1 つのチャンクは約 5,000 文字まで
         assert!(one(4_800).work < MAX_TEXT_WORK);
         assert!(one(5_500).work > MAX_TEXT_WORK);
     }
 
-    /// 分けると言い切れない所（空白だけの最初の節・空の tspan・指数や単位のある位置・textPath・text 以外の要素の x）では
+    /// 分けると言い切れない部分（空白だけの最初の節・空の tspan・指数や単位のある位置・textPath・text 以外の要素の x）では
     /// 分けない。
     #[test]
     fn uncertain_splits_keep_the_chunk_long() {
@@ -915,7 +915,7 @@ mod tests {
         assert_eq!(same(format!(r#"{a}<tspan y="-1.5">{a}</tspan>"#)), 100);
     }
 
-    /// span の数 × 塊の字の数、textPath の区間の数 × 字の数を数える。
+    /// span の数 × チャンクの文字数、textPath の区間の数 × 文字数を数える。
     #[test]
     fn spans_and_text_paths_add_work() {
         let spans = cost(&wrap(&format!(
@@ -931,7 +931,7 @@ mod tests {
         assert!(tp.work >= 10_000 * 10 * PATH_SEGMENT_WORK);
     }
 
-    /// 長い path を参照する textPath の中の多くの文字の節でも、path の区間は textPath ごとに 1 度だけ数える（数える手間が
+    /// 長い path を参照する textPath の中の多くの文字の節でも、path の区間は textPath ごとに 1 度だけ数える（数える計算コストが
     /// 節の数 × path の長さにならない）。
     #[test]
     fn text_path_segments_are_counted_once_per_text_path() {
@@ -958,7 +958,7 @@ mod tests {
         assert!(c.work > MAX_TEXT_WORK);
     }
 
-    /// 字の組ごとの手間：アラビア文字を 1 字含む塊は、塊の字すべてを重い組で形にし直す。和文のラベルは 450 個ほど読める。
+    /// 文字の組ごとの計算コスト：アラビア文字を 1 字含むチャンクは、チャンクの文字すべてを重い組で形にし直す。和文のラベルは 450 個ほど読める。
     #[test]
     fn heavy_scripts_cost_more() {
         assert_eq!(class_of('a'), 0);
@@ -1039,7 +1039,7 @@ mod tests {
         assert_eq!(transform_bound("scale(1e-3)"), (1e-3, 0.0));
         assert_eq!(transform_bound("rotate(30) scale(0.5)"), (0.5, 0.0));
         // ただし usvg は拡大がほぼ 0 の変形（f32 の行の長さが 1.2 × 10⁻⁷ 以下）を無効として変形なしに置き換えるので、
-        // 変形なしの (1, 0) も含める（2 回目の確認 S6 の続きで見つけた穴：直す前は (1e-8, 0) と見積もり、祖先の拡大 10¹¹ と
+        // 変形なしの (1, 0) も含める（2 回目の確認 S6 の続きで見つけた穴：修正する前は (1e-8, 0) と見積もり、祖先の拡大 10¹¹ と
         // 座標 10⁹ の参照先が弧長の精度の見積もりを通って止まった）
         assert_eq!(transform_bound("scale(1e-9)"), (1.0, 0.0));
         assert_eq!(transform_bound("scale(1e-8) translate(5)").0, 1.0);
@@ -1086,7 +1086,7 @@ mod tests {
             4.0,
             "T は続く間だけ"
         );
-        // 区切りのない弧の印（01）は大きな数として読む（小さく読み違えない）
+        // 区切りのない弧のフラグ（01）は大きな数として読む（小さく読み違えない）
         assert!(path_extent("M0 0 a25 25 0 0150 50") >= (25.0 + 25.0 + 50.0 + 50.0) * 4.0);
         let shape = |s: &str| {
             let text = format!(r#"<svg xmlns="http://www.w3.org/2000/svg">{s}</svg>"#);
@@ -1102,7 +1102,7 @@ mod tests {
             shape(r#"<path id="p" d="M0 0 L5 6" transform="scale(1e9) scale(1e9)"/>"#),
             24e18
         );
-        // 参照先の path の区切りのない transform（S6：直す前は無限大で、ふつうの textPath の SVG を断った）
+        // 参照先の path の区切りのない transform（S6：修正する前は無限大で、ふつうの textPath の SVG を拒否した）
         assert_eq!(
             shape(r#"<path id="p" d="M0 0 L5 6" transform="translate(10-5)"/>"#),
             24.0 + 15.0

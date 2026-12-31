@@ -1,20 +1,20 @@
-//! プレビューの段の受け入れテスト（段 10。docs/editing.md §12.7・§17 の E32、ADR-154 (8)）。
+//! プレビューのレベルの受け入れテスト（段 10。docs/editing.md §12.7・§17 の E32、ADR-154 (8)）。
 //!
-//! - level0_equals_render：段 0（求めたものと、落ちたもの）は `Engine::render` とビット単位で同じ。
+//! - level0_equals_render：レベル 0（求めたものと、落ちたもの）は `Engine::render` とビット単位で同じ。
 //! - preview_deterministic：段 1〜3 の値は 1・3・16 スレッドのプールで同じ（照合のためにテストの中で取るだけで、ゴールデンには
 //!   入れない）。範囲の描画も同じ。
-//! - prefix_before_switch_is_exact：等倍でしか描けない操作（paint・trim）を含む鎖で、継ぎ目までの等倍の値が、全体の描画の
-//!   同じノードとビット単位で同じ（計画のノードを共有し、キャッシュの当たりを描き直して照らす）。
+//! - prefix_before_switch_is_exact：等倍でしか描けない操作（paint・trim）を含むチェーンで、継ぎ目までの等倍の値が、全体の描画の
+//!   同じノードとビット単位で同じ（計画のノードを共有し、キャッシュのヒットを描き直して照合する）。
 //! - scaled_params_infer：Scaled・Skip の操作のすべての例で、段 1〜3 の引数が推論を通り、Px の引数が縮んでいる。
 //! - preview_shape_close・preview_approximates：段 k の大きさは ⌈等倍/2^k⌉ から縮めたノードの数以内、写真らしい入力では
 //!   等倍を縮めたものとの差が小さい（画素を動かす操作・色を混ぜない変換・box は最大 2 以内。グレー・bilinear・Lanczos は
 //!   別の上限。PSNR 40 dB 以上）。
-//! - choose_level_rules・random_chains_plan_or_fall_back（段 0 の計画が通るなら段 k の計画も通るか段 0 に落ちる）・
-//!   level_values_are_not_for_saving（段の値は保存・解析・スポイト・ダイジェストに使えない）・
-//!   level_plans_estimate_and_admit（見積もりと予算の照らしが段の計画にも効く）・seam_is_downscaled_once・
+//! - choose_level_rules・random_chains_plan_or_fall_back（レベル 0 の計画が通るなら段 k の計画も通るかレベル 0 に落ちる）・
+//!   level_values_are_not_for_saving（レベルの値は保存・解析・スポイト・ダイジェストに使えない）・
+//!   level_plans_estimate_and_admit（見積もりと予算の照合がレベルの計画にも効く）・seam_is_downscaled_once・
 //!   seam_rescales_only_changed_tiles・skip_ops_write_metadata_in_level_coordinates・fallback_reasons・
-//!   fallback_reasons_of_level_nodes（試験用の操作で、段の推論が通らない Scaled・解析を申告する Scaled・段の推論が通らない
-//!   Skip の道を通す）。
+//!   fallback_reasons_of_level_nodes（試験用の操作で、レベルの推論が通らない Scaled・解析を申告する Scaled・レベルの推論が通らない
+//!   Skip の経路を通す）。
 
 // テストの補助関数は #[test] の外にあるので、テストと同じく unwrap などを許す（clippy.toml の allow-*-in-tests が届かない）
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -65,7 +65,7 @@ fn pool(n: usize) -> rayon::ThreadPool {
         .unwrap()
 }
 
-/// 入力 1 つの線形の鎖。
+/// 入力 1 つの線形のチェーン。
 fn chain(ops: &[(&str, serde_json::Value)]) -> Graph {
     let mut g = Graph::new_single();
     for (i, (op, p)) in ops.iter().enumerate() {
@@ -105,7 +105,7 @@ fn compile(engine: &Engine, g: &Graph, v: &Value) -> Plan {
         .unwrap()
 }
 
-/// 筆 1 本の描画の引数。
+/// ストローク 1 本の描画の引数。
 fn stroke(points: &[(i64, i64)], size: u8, color: [u8; 4]) -> serde_json::Value {
     let pts = points
         .iter()
@@ -119,7 +119,7 @@ fn photo(w: u32, h: u32) -> InputGen {
     InputGen::Photo { w, h, seed: 5 }
 }
 
-/// 段の計画をキャッシュの道で描いた出力 0 の値（ダイジェストなし）。
+/// レベルの計画をキャッシュの経路で描いた出力 0 の値（ダイジェストなし）。
 fn render_level(
     engine: &Engine,
     plan: &Plan,
@@ -140,7 +140,7 @@ fn render_level(
         .value
 }
 
-/// 写真の鎖の例（どれも段 1〜3 の計画になる）。
+/// 写真のチェーンの例（どれも段 1〜3 の計画になる）。
 fn photo_chains() -> Vec<(&'static str, Graph)> {
     vec![
         (
@@ -195,7 +195,7 @@ fn photo_chains() -> Vec<(&'static str, Graph)> {
     ]
 }
 
-/// 段 0（求めたもの）は `render` と同じ。段 0 に落ちた計画は等倍の計画の写しで、やはり `render` と同じ。
+/// レベル 0（求めたもの）は `render` と同じ。レベル 0 に落ちた計画は等倍の計画のコピーで、やはり `render` と同じ。
 #[test]
 fn level0_equals_render() {
     let engine = engine();
@@ -230,7 +230,7 @@ fn level0_equals_render() {
             .unwrap();
         assert_eq!(again.outputs[0].digest, want.outputs[0].digest, "{name}");
     }
-    // 段 0 に落ちる計画（Indexed8 の値・フレームの列・音声）
+    // レベル 0 に落ちる計画（Indexed8 の値・フレームの列・音声）
     let fallbacks = [
         (
             InputGen::Noise {
@@ -283,7 +283,7 @@ fn level0_equals_render() {
     }
 }
 
-/// 段 1〜3 の値は、1・3・16 スレッドのプールで同じ（キャッシュの道と範囲の描画）。
+/// 段 1〜3 の値は、1・3・16 スレッドのプールで同じ（キャッシュの経路と範囲の描画）。
 #[test]
 fn preview_deterministic() {
     let engine = engine();
@@ -343,9 +343,9 @@ fn clip(r: IRect, v: &Value) -> IRect {
     IRect::new(r.x, r.y, w, h)
 }
 
-/// 等倍でしか描けない操作（paint・trim）を含む鎖で、継ぎ目までの等倍の値は全体の描画の同じノードとビット単位で同じ：
-/// 段の計画は継ぎ目までのノードを等倍の計画と共有し（同じ指紋）、段の計画で描いたキャッシュに、継ぎ目までの等倍の文書が
-/// 当たりを描き直して照らしても通る。
+/// 等倍でしか描けない操作（paint・trim）を含むチェーンで、継ぎ目までの等倍の値は全体の描画の同じノードとビット単位で同じ：
+/// レベルの計画は継ぎ目までのノードを等倍の計画と共有し（同じ指紋）、レベルの計画で描いたキャッシュに、継ぎ目までの等倍の文書が
+/// ヒットを描き直して照合しても通る。
 #[test]
 fn prefix_before_switch_is_exact() {
     let engine = engine();
@@ -399,7 +399,7 @@ fn prefix_before_switch_is_exact() {
                 &NoMonitor,
             )
             .unwrap();
-        // 継ぎ目までの文書（出力は継ぎ目）を、同じキャッシュで当たりを照らしながら描く
+        // 継ぎ目までの文書（出力は継ぎ目）を、同じキャッシュでヒットを照合しながら描く
         let mut prefix = chain(&ops[..3]);
         prefix.outputs[0].from = kura_engine::doc::PortRef::Node { id: seam_id };
         let prefix_plan = compile(&engine, &prefix, &v);
@@ -424,7 +424,7 @@ fn prefix_before_switch_is_exact() {
     }
 }
 
-/// 操作に渡す段の入力の形（0〜N 入力。持ち上げる操作のフレームの列は入力 0 をフレームの画像の形。段 0 は等倍の形）。
+/// 操作に渡すレベルの入力の形（0〜N 入力。持ち上げる操作のフレームの列は入力 0 をフレームの画像の形。レベル 0 は等倍の形）。
 fn level_op_shapes_all(op: &dyn DynOp, inputs: &[Shape], level: u8) -> Vec<Shape> {
     let mut out: Vec<Shape> = inputs.iter().map(|s| level_shape(s, level)).collect();
     if op.signature().lift == Lift::PerFrame
@@ -473,7 +473,7 @@ fn px_shrunk(orig: &serde_json::Value, got: &serde_json::Value, level: u8, what:
     }
 }
 
-/// Scaled・Skip の操作のすべての例で、段 1〜3 の引数が段の入力の形で推論を通り、Px の引数が縮んでいる（縮め忘れを捕まえる）。
+/// Scaled・Skip の操作のすべての例で、段 1〜3 の引数がレベルの入力の形で推論を通り、Px の引数が縮んでいる（縮め忘れを捕まえる）。
 #[test]
 fn scaled_params_infer() {
     let engine = engine();
@@ -506,7 +506,7 @@ fn scaled_params_infer() {
                 let what = format!("{} {} 段 {level}", op.id(), ex.name);
                 let scaled_inferred = match op.infer(scaled.as_ref(), &ins, &cx) {
                     Ok(inf) => inf,
-                    Err(e) => panic!("{what}：段の引数が推論を通りません（{e:?}）"),
+                    Err(e) => panic!("{what}：レベルの引数が推論を通りません（{e:?}）"),
                 };
                 let got = op.params_json(scaled.as_ref()).unwrap();
                 // 隠し引数 `scaleLevel` で等倍レイアウト座標のまま直接 2^-k 縮小ラスタライズする操作
@@ -597,13 +597,13 @@ fn scaled_params_infer() {
         "filter.vignette",
         "filter.noise",
     ] {
-        assert!(ops_seen.contains(&want), "{want} の例を照らしていません");
+        assert!(ops_seen.contains(&want), "{want} の例を照合していません");
     }
     assert!(px_seen > 30, "{px_seen}");
 }
 
-/// 大きさが中身で決まる入力（trim の後ろ）の image.pad で、負の余白は段でも描ける（等倍で 1 px 以上残るなら、段 1〜3 でも
-/// 残る。床で丸めると削る量が等倍の比より大きくなり、段で幅 0 になって描けなかった）。正負を混ぜた余白でも同じ。
+/// 大きさが内容で決まる入力（trim の後ろ）の image.pad で、負の余白はレベルでも描ける（等倍で 1 px 以上残るなら、段 1〜3 でも
+/// 残る。床で丸めると削る量が等倍の比より大きくなり、レベルで幅 0 になって描けなかった）。正負を混ぜた余白でも同じ。
 #[test]
 fn pad_after_trim_draws_at_every_level() {
     let engine = engine();
@@ -663,7 +663,7 @@ fn pad_after_trim_draws_at_every_level() {
     }
 }
 
-/// 縮小しない（比が 1 以下の）操作だけのランダムな鎖（大きさの近さを見るため）。
+/// 縮小しない（比が 1 以下の）操作だけのランダムなチェーン（大きさの近さを見るため）。
 fn shrinking_chain(r: &mut ChaCha8Rng, engine: &Engine, input: &Shape, len: usize) -> Graph {
     let mut g = Graph::new_single();
     let shapes = BTreeMap::from([(InputId(0), *input)]);
@@ -770,7 +770,7 @@ fn preview_shape_close() {
             assert_eq!(lp.fallback, None, "{g:?}");
             let scaled = g.nodes.iter().filter(|n| n.enabled).count() as u64;
             let Shape::Image { w: lw, h: lh, .. } = lp.plan.output_shapes()[0].1 else {
-                panic!("段の出力が画像ではありません");
+                panic!("レベルの出力が画像ではありません");
             };
             for (full, got) in [(fw, lw), (fh, lh)] {
                 let want = level_size(full.max(), level);
@@ -787,23 +787,23 @@ fn preview_shape_close() {
     assert!(checked >= 150, "{checked}");
 }
 
-/// 写真らしい入力に、反転・回転・2^k に揃えた切り抜きとキャンバス・形式の変換（Indexed8 以外）・リサイズ・画像の調整を当てると、段 1・2 の
+/// 写真らしい入力に、反転・回転・2^k に揃えた切り抜きとキャンバス・形式の変換（Indexed8 以外）・リサイズ・画像の調整を適用すると、段 1・2 の
 /// 値と、等倍の値を縮めたもの（`downscale`）との差は小さい（近似の程度。testgen の Photo 640×424 で測った値を添える）：
 /// - 画素を動かすだけの操作・色を混ぜない形式の変換・box は最大 2 以内（実測 0〜1）。
 /// - グレーへの変換は符号化された値のまま輝度を取る（`pixels::luma`）ので、線形光で縮めるのと順を入れ替えると色の境で差が出る
-///   （最大 8 で見張る。実測 5〜6・PSNR 54 dB）。
-/// - bilinear・Lanczos は 2 画素より広い重みで、縮めてから当てるのと当ててから縮めるのとで鋭い境の値が違う（最大 32 で見張る。
+///   （最大 8 で監視する。実測 5〜6・PSNR 54 dB）。
+/// - bilinear・Lanczos は 2 画素より広い重みで、縮めてから適用するのと適用してから縮めるのとで鋭い境の値が違う（最大 32 で監視する。
 ///   実測 11〜19・PSNR 42.5〜48.7 dB）。
 /// - 画像の調整（M19 段 1）は値の曲線なので、縮めるのと順を入れ替えると色の境で差が出る。トーン・レベル・カーブ・反転は
 ///   符号化された値の曲線で、線形光で縮める平均と食い違い、曲線の傾きが大きいほど差も大きい。露出は線形光で掛けるので
-///   平均とは入れ替えられるが、1 で切る所（白飛び）で差が出る（反転 24・露出 32・トーン 40・カーブ 48・レベル 64 で見張る。実測は反転 19〜20・露出 23〜26・
+///   平均とは入れ替えられるが、1 で切る位置（白飛び）で差が出る（反転 24・露出 32・トーン 40・カーブ 48・レベル 64 で監視する。実測は反転 19〜20・露出 23〜26・
 ///   トーン 31・カーブ 31〜34・レベル 51、PSNR 42.2〜51.4 dB）。ポスタリゼーション・しきい値は値が飛ぶ（境の 1 の差が
-///   段の幅になる）ので、画素の差の上限に意味がなく、ここに入れない（段の値は段の解像度で正しく n 段・2 値になる。
+///   レベルの幅になる）ので、画素の差の上限に意味がなく、ここに入れない（レベルの値はレベルの解像度で正しく n レベル・2 値になる。
 ///   `scaled_params_infer` が推論の一致を見る）。
 /// - 段 2 の色の調整（M19 段 2）も同じ理由で差が出る。線形光の表のホワイトバランスと、ほぼ線形のカラーバランス・
-///   チャンネルミキサーは小さく、色相彩度明度は彩度を上げると、自然な彩度は F_max で倍率を抑える所（色ごとに倍率が
+///   チャンネルミキサーは小さく、色相彩度明度は彩度を上げると、自然な彩度は F_max で倍率を抑える箇所（色ごとに倍率が
 ///   変わる）で差が大きい（ホワイトバランス 16・色相彩度明度 48・色付け 24・自然な彩度 80・カラーバランス 16・
-///   チャンネルミキサー 16 で見張る。実測はそれぞれ 7〜9・35〜36・15〜17・52〜62・9・7〜8、PSNR 41.0〜55.9 dB）。
+///   チャンネルミキサー 16 で監視する。実測はそれぞれ 7〜9・35〜36・15〜17・52〜62・9・7〜8、PSNR 41.0〜55.9 dB）。
 /// - 段 3 の効果（M19 段 3）：ぼかしは半径を 2^k で割る（実測 3〜6、PSNR 46.7〜54.1 dB）、アンシャープマスクは高周波の
 ///   強調（実測 26、PSNR 44.5〜46.4 dB）、ビネットは滑らかな乗算（実測 1、PSNR 56.5〜57.5 dB）。ノイズは別のテストで
 ///   標準偏差を比べる（`preview_noise_matches_stddev`）。
@@ -1027,8 +1027,8 @@ fn preview_approximates() {
     }
 }
 
-/// E32（ノイズ）：段の値は段の座標で別の乱数を引くため画素差でなく標準偏差で比べる（docs/editing.md §19.1）。
-/// 等倍の一様な灰色に当てたノイズを box で段 k へ縮めた標準偏差と、段 k で `amount / 2^k` を当てた標準偏差が近いこと。
+/// E32（ノイズ）：レベルの値はレベルの座標で別の乱数を引くため画素差でなく標準偏差で比べる（docs/editing.md §19.1）。
+/// 等倍の一様な灰色に適用したノイズを box で段 k へ縮めた標準偏差と、段 k で `amount / 2^k` を適用した標準偏差が近いこと。
 #[test]
 fn preview_noise_matches_stddev() {
     let engine = engine();
@@ -1088,7 +1088,7 @@ fn preview_noise_matches_stddev() {
 }
 
 /// M19 段 3（docs/editing.md §19.1）：`filter.unsharp_mask` の下限半径 `0.1` がプレビュー段 3 で `0.0125 < 0.1` に
-/// 縮んでも、`Engine::plan_level` が段 0 へ落ちず（`fallback == None`）そのまま描画できること。
+/// 縮んでも、`Engine::plan_level` がレベル 0 へ落ちず（`fallback == None`）そのまま描画できること。
 #[test]
 fn unsharp_mask_min_radius_plans_and_renders_at_level3() {
     let engine = engine();
@@ -1144,7 +1144,7 @@ fn rotate_preview_preserves_identity_and_at_most() {
         assert_eq!(j["filter"], json!("bilinear"), "{angle} {canvas}: {j}");
     }
 
-    // ±90° crop は段の出力大きさを等倍と揃えるため size を注入する
+    // ±90° crop はレベルの出力大きさを等倍と揃えるため size を注入する
     let p90 = op
         .parse(&json!({ "angle": 90.0, "canvas": "crop", "filter": "lanczos3" }))
         .unwrap();
@@ -1185,7 +1185,7 @@ fn rotate_preview_preserves_identity_and_at_most() {
 
 /// E32（回転）：`image.rotate`（`crop` / `keep` / `expand` × `bilinear` / `lanczos3`）の段 1・2 の近似精度。
 /// `keep` / `expand` は斜め境界に透明（α = 0〜極小）が生まれるため、非乗算 RGB の生バイトではなく見た目どおりの
-/// 乗算済み（黒下地合成の RGB、および α）で比べて PSNR と最大差を確かめる。
+/// 乗算済み（黒下地合成の RGB、および α）で比べて PSNR と最大差を確認する。
 #[test]
 fn preview_rotate_approximates() {
     let engine = engine();
@@ -1321,8 +1321,8 @@ fn preview_rotate_approximates() {
     }
 }
 
-/// 段の選び方：ドット絵の指定・Indexed8・フレームの列・音声・大きさの決まっていない形は 0。写真は、各軸が need を下回らない
-/// 最も粗い段（上限 3）。
+/// レベルの選び方：ドット絵の指定・Indexed8・フレームの列・音声・大きさの決まっていない形は 0。写真は、各軸が need を下回らない
+/// 最も粗いレベル（上限 3）。
 #[test]
 fn choose_level_rules() {
     let img = |w: u64, h: u64, fmt| Shape::Image {
@@ -1378,8 +1378,8 @@ fn choose_level_rules() {
     assert_eq!(choose_level(&at_most, need(10, 10), none), 0);
 }
 
-/// ランダムな文書（random_docs の生成器の鎖）で、段 0 の計画が通るなら、段 1〜3 の計画も通るか段 0 に落ちる。段の計画は
-/// 等倍で描けるなら描け、キャッシュの道と範囲の描画で同じ値になる（`testing::preview::check_levels`）。段 1〜3 の値は
+/// ランダムな文書（random_docs の生成器のチェーン）で、レベル 0 の計画が通るなら、段 1〜3 の計画も通るかレベル 0 に落ちる。レベルの計画は
+/// 等倍で描けるなら描け、キャッシュの経路と範囲の描画で同じ値になる（`testing::preview::check_levels`）。段 1〜3 の値は
 /// 1 と 16 スレッドで同じ。
 #[test]
 fn random_chains_plan_or_fall_back() {
@@ -1401,7 +1401,7 @@ fn random_chains_plan_or_fall_back() {
         let one = pool(3)
             .install(|| check_levels(&engine, &plan, &inputs, full_ok, case))
             .unwrap_or_else(|e| panic!("{case}：{e}（{make:?} {g:?}）"));
-        // 段の値はスレッドの数によらない（1 と 16 スレッド）
+        // レベルの値はスレッドの数によらない（1 と 16 スレッド）
         for level in 1..=MAX_LEVEL {
             let lp = engine.plan_level(&plan, level).unwrap();
             if lp.fallback.is_some() || !full_ok {
@@ -1423,9 +1423,9 @@ fn random_chains_plan_or_fall_back() {
     }
 }
 
-/// 段の値は保存・解析・スポイト・ダイジェストに使えない：保存・一括の道（`render`・`render_with_solver`）とダイジェストを取る
-/// `render_cached`・`spoit` は段の計画を断り、範囲の描画の結果は由来 `Scaled`（等倍の値として取り出せない）。解析を申告する
-/// ノード（trim）は継ぎ目より前に入り、解析は等倍の値で解く（等倍の計画と同じ鍵で当たる）。
+/// レベルの値は保存・解析・スポイト・ダイジェストに使えない：保存・一括の経路（`render`・`render_with_solver`）とダイジェストを取る
+/// `render_cached`・`spoit` はレベルの計画を拒否し、範囲の描画の結果は由来 `Scaled`（等倍の値として取り出せない）。解析を申告する
+/// ノード（trim）は継ぎ目より前に入り、解析は等倍の値で解く（等倍の計画と同じキーでヒットする）。
 #[test]
 fn level_values_are_not_for_saving() {
     let engine = engine();
@@ -1452,7 +1452,7 @@ fn level_values_are_not_for_saving() {
     let unsupported = |r: Result<_, EngineError>, what: &str| match r {
         Err(EngineError::Unsupported(_)) => {}
         Err(e) => panic!("{what}：{e}"),
-        Ok(_) => panic!("{what}：段の計画を断りませんでした"),
+        Ok(_) => panic!("{what}：レベルの計画を拒否しませんでした"),
     };
     unsupported(
         engine
@@ -1503,7 +1503,7 @@ fn level_values_are_not_for_saving() {
         .unwrap();
     assert_eq!(area.value.origin(), Origin::Scaled);
     assert!(area.value.exact().is_none());
-    // 解析：段の計画の継ぎ目の後ろには解析を申告するノードがない。等倍で描いたあとなら、段の計画は解析を解かずに当たる
+    // 解析：レベルの計画の継ぎ目の後ろには解析を申告するノードがない。等倍で描いたあとなら、レベルの計画は解析を解かずにヒットする
     for id in lp.plan.node_ids() {
         let needs = lp.plan.node_needs(id).unwrap();
         if id == g.nodes[1].id {
@@ -1531,7 +1531,7 @@ fn level_values_are_not_for_saving() {
             &NoMonitor,
         )
         .unwrap();
-    // trim_alpha（継ぎ目）が当たり、その上流の resize は不要なのでスキップして SEAM_NODE・flip だけ描く
+    // trim_alpha（継ぎ目）がヒット、その上流の resize は不要なのでスキップして SEAM_NODE・flip だけ描く
     assert_eq!(
         (r.stats.analysis_solved, r.stats.hits, r.stats.misses),
         (0, 1, 2)
@@ -1540,8 +1540,8 @@ fn level_values_are_not_for_saving() {
     assert_eq!(r.changed.level, 2);
 }
 
-/// 見積もりと予算の照らしが段の計画にも効く：継ぎ目の縮小のノードは段の値と box の作業領域を数え、キャッシュに当たる
-/// ノードは 0。24MP で全体に効く鎖（反転・描いてから縮小）では、段の見積もりは等倍の見積もりより小さい。エディタの確保
+/// 見積もりと予算の照合がレベルの計画にも効く：継ぎ目の縮小のノードはレベルの値と box の作業領域を数え、キャッシュにヒットする
+/// ノードは 0。24MP で全体に効くチェーン（反転・描いてから縮小）では、レベルの見積もりは等倍の見積もりより小さい。エディタの確保
 /// （`admit_cached`）は通り、予算が足りなければ描く前に `Limit`。
 #[test]
 fn level_plans_estimate_and_admit() {
@@ -1577,7 +1577,7 @@ fn level_plans_estimate_and_admit() {
         assert!(seam.work > 0, "{name}");
         // 入力・継ぎ目の値・出力は同時に生きる
         assert!(est.peak >= v.shape().value_bytes() + level_bytes, "{name}");
-        // 温まったキャッシュでは当たるノードを数えない
+        // 温まったキャッシュではヒットするノードを数えない
         let mut cache = NodeCache::new(1 << 30);
         engine
             .render_cached(
@@ -1634,12 +1634,12 @@ fn level_plans_estimate_and_admit() {
     }
 }
 
-/// 有効なノードなら true（外したノードは当たりを数えない）。
+/// 有効なノードなら true（外したノードはヒットを数えない）。
 fn n_enabled(plan: &Plan, id: NodeId) -> bool {
     plan.node_inferred(id).is_some_and(|i| i.cost > 0)
 }
 
-/// 段の計画は継ぎ目の値（段の入力）を 1 度だけ縮め、後ろのノードの引数を変えても縮め直さない（キャッシュに当たる）。
+/// レベルの計画は継ぎ目の値（レベルの入力）を 1 度だけ縮め、後ろのノードの引数を変えても縮め直さない（キャッシュにヒットする）。
 #[test]
 fn seam_is_downscaled_once() {
     let engine = engine();
@@ -1666,13 +1666,13 @@ fn seam_is_downscaled_once() {
                 &NoMonitor,
             )
             .unwrap();
-        // 1 回目は縮小・反転・切り抜きを描く。2 回目からは反転に当たって上流の縮小はスキップし、切り抜きだけを描く
+        // 1 回目は縮小・反転・切り抜きを描く。2 回目からは反転にヒットして上流の縮小はスキップし、切り抜きだけを描く
         let want = if i == 0 { (0, 3) } else { (1, 1) };
         assert_eq!((r.stats.hits, r.stats.misses), want, "{x}");
     }
 }
 
-/// 継ぎ目の値（等倍の描画）が一部だけ変わったら、継ぎ目の縮小は変わったタイルだけを縮め直す（筆を足したとき）。値は
+/// 継ぎ目の値（等倍の描画）が一部だけ変わったら、継ぎ目の縮小は変わったタイルだけを縮め直す（ブラシを足したとき）。値は
 /// まっさらなキャッシュで描いたもの・全体を縮め直したもの（`verify_hits`）と同じ。
 #[test]
 fn seam_rescales_only_changed_tiles() {
@@ -1719,8 +1719,8 @@ fn seam_rescales_only_changed_tiles() {
     }
 }
 
-/// Skip の操作（meta.*）は画素を描かずに、メタデータを段の座標で書く（docs/editing.md §12.7）：格子は 2^k で割り切れれば
-/// 縮め、割り切れなければ消す。ピボットは段の座標に縮める。画素は前のノードの値をそのまま共有する。
+/// Skip の操作（meta.*）は画素を描かずに、メタデータをレベルの座標で書く（docs/editing.md §12.7）：格子は 2^k で割り切れれば
+/// 縮め、割り切れなければ消す。ピボットはレベルの座標に縮める。画素は前のノードの値をそのまま共有する。
 #[test]
 fn skip_ops_write_metadata_in_level_coordinates() {
     let engine = engine();
@@ -1740,7 +1740,7 @@ fn skip_ops_write_metadata_in_level_coordinates() {
         assert_eq!(meta.grid.map(|g| (g.cell_w, g.cell_h)), grid, "{level}");
         assert_eq!(meta.pivot, Some(pivot), "{level}");
     }
-    // 割り切れない格子は段では消える（等倍の値には残る）
+    // 割り切れない格子はレベルでは消える（等倍の値には残る）
     let odd = chain(&[(
         "meta.set_grid",
         json!({"grid": {"cellW": 6, "cellH": 6, "offsetX": 0, "offsetY": 0, "gapX": 0, "gapY": 0}}),
@@ -1756,8 +1756,8 @@ fn skip_ops_write_metadata_in_level_coordinates() {
 }
 
 /// 落ちる理由：継ぎ目の値が Indexed8（写真を Indexed8 にしてから番号の色を替える。palette.replace は Indexed8 しか受け付けない
-/// ので、段の推論より先に継ぎ目の convert の値で落ちる）・線形でない文書。段の推論が通らない Scaled・解析を申告する Scaled・
-/// 段の推論が通らない Skip は、今の登録表の操作では届かないので `fallback_reasons_of_level_nodes`（試験用の操作）で確かめる。
+/// ので、レベルの推論より先に継ぎ目の convert の値で落ちる）・線形でない文書。レベルの推論が通らない Scaled・解析を申告する Scaled・
+/// レベルの推論が通らない Skip は、今の登録表の操作では届かないので `fallback_reasons_of_level_nodes`（試験用の操作）で確認する。
 #[test]
 fn fallback_reasons() {
     let engine = engine();
@@ -1775,7 +1775,7 @@ fn fallback_reasons() {
     let plan = compile(&engine, &g, &v);
     let lp = engine.plan_level(&plan, 1).unwrap();
     assert_eq!(lp.fallback, Some(LevelFallback::Indexed(g.nodes[0].id)));
-    // 2 つ目の出力のある文書は量子化なしの単一画像出力でないため NotImage で段 0 に落ちる
+    // 2 つ目の出力のある文書は量子化なしの単一画像出力でないため NotImage でレベル 0 に落ちる
     let mut two = chain(&[("image.flip", json!({"axis": "horizontal"}))]);
     let mut out = two.outputs[0].clone();
     out.id = OutputId(1);
@@ -1785,7 +1785,7 @@ fn fallback_reasons() {
         engine.plan_level(&plan, 1).unwrap().fallback,
         Some(LevelFallback::NotImage(SEAM_NODE))
     );
-    // 段の上限を超える段・段の計画からの段の計画は断る
+    // 段の上限を超えるレベル・レベルの計画からのレベルの計画は拒否する
     let plan = compile(
         &engine,
         &chain(&[("image.flip", json!({"axis": "vertical"}))]),
@@ -1800,7 +1800,7 @@ fn fallback_reasons() {
         engine.plan_level(&lp.plan, 1),
         Err(EngineError::Unsupported(_))
     ));
-    // 別のエンジンの計画は内部の誤り
+    // 別のエンジンの計画は内部エラー
     let other = Engine::new().unwrap();
     assert!(matches!(
         other.plan_level(&plan, 1),
@@ -1812,9 +1812,9 @@ fn fallback_reasons() {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProbeParams {
-    /// 推論が通る入力の幅の下限（段の入力の幅がこれより狭いと推論が通らない）。
+    /// 推論が通る入力の幅の下限（レベルの入力の幅がこれより狭いと推論が通らない）。
     min: u64,
-    /// 段で `Skip`（偽なら `Scaled`）。
+    /// レベルで `Skip`（偽なら `Scaled`）。
     skip: bool,
     /// 解析（image.opaque_bounds）を申告する。
     analysis: bool,
@@ -1841,7 +1841,7 @@ impl OpParams for ProbeParams {
     }
 }
 
-/// `test.level_probe`：値をそのまま返す。幅が `min` より狭い入力では推論が通らない（段の幅でだけ通らない形を作る）。段では
+/// `test.level_probe`：値をそのまま返す。幅が `min` より狭い入力では推論が通らない（レベルの幅でだけ通らない形を作る）。レベルでは
 /// `skip` なら Skip、そうでなければ Scaled（引数は縮めない）。`analysis` なら解析を申告する。
 struct LevelProbe;
 
@@ -1906,10 +1906,10 @@ impl Op for LevelProbe {
     }
 }
 
-/// E32（§12.7）：段 0 に落ちる理由のうち、段の形で推論が通らない Scaled（`Infer`）と、解析を申告する Scaled（`Analysis`）。
-/// 落ちた計画は等倍の計画の写しで、`render` と同じ値。Skip の操作は、段の形で推論が通らなければ段の計画で外したもの
-/// （入力 0 の指紋・手間 0）になり、その操作のない鎖の段の計画と同じ値で描ける。今の登録表の操作ではこの道に届かない
-/// （palette.replace は Indexed8 で先に落ち、set_grid・set_pivot の段の引数はいつも推論を通る）ので、試験用の操作で通す。
+/// E32（§12.7）：レベル 0 に落ちる理由のうち、レベルの形で推論が通らない Scaled（`Infer`）と、解析を申告する Scaled（`Analysis`）。
+/// 落ちた計画は等倍の計画のコピーで、`render` と同じ値。Skip の操作は、レベルの形で推論が通らなければレベルの計画で外したもの
+/// （入力 0 の指紋・計算コスト 0）になり、その操作のないチェーンのレベルの計画と同じ値で描ける。今の登録表の操作ではこの経路に届かない
+/// （palette.replace は Indexed8 で先に落ち、set_grid・set_pivot のレベルの引数はいつも推論を通る）ので、試験用の操作で通す。
 #[test]
 fn fallback_reasons_of_level_nodes() {
     let mut registry = kura_engine::ops::registry().unwrap();
@@ -1930,7 +1930,7 @@ fn fallback_reasons_of_level_nodes() {
         )
     };
     let flip = ("image.flip", json!({ "axis": "horizontal" }));
-    // 段の形で推論が通らない Scaled（等倍の幅 120 なら通り、段 1 の 60 では通らない）
+    // レベルの形で推論が通らない Scaled（等倍の幅 120 なら通り、段 1 の 60 では通らない）
     let g = chain(&[flip.clone(), probe(100, false, false)]);
     let plan = compile(&engine, &g, &v);
     let lp = engine.plan_level(&plan, 1).unwrap();
@@ -1939,7 +1939,7 @@ fn fallback_reasons_of_level_nodes() {
             assert_eq!(*node, g.nodes[1].id);
             assert!(!issues.0.is_empty());
         }
-        other => panic!("段の推論で落ちていない: {other:?}"),
+        other => panic!("レベルの推論で落ちていない: {other:?}"),
     }
     assert_eq!(lp.plan.level(), 0);
     let want = engine
@@ -1947,7 +1947,7 @@ fn fallback_reasons_of_level_nodes() {
         .unwrap();
     let got = render_level(&engine, &lp.plan, &inputs);
     assert_eq!(got, want.outputs[0].value);
-    // 段の幅でも通る下限なら段の計画になる（落ちた理由は下限だけ）
+    // レベルの幅でも通る下限ならレベルの計画になる（落ちた理由は下限だけ）
     let ok = compile(
         &engine,
         &chain(&[flip.clone(), probe(60, false, false)]),
@@ -1969,7 +1969,7 @@ fn fallback_reasons_of_level_nodes() {
         render_level(&engine, &lp.plan, &inputs),
         want.outputs[0].value
     );
-    // 段の形で推論が通らない Skip は、段の計画で外したもの
+    // レベルの形で推論が通らない Skip は、レベルの計画で外したもの
     let g = chain(&[flip.clone(), probe(100, true, false)]);
     let plan = compile(&engine, &g, &v);
     let without = compile(&engine, &chain(std::slice::from_ref(&flip)), &v);
@@ -1989,7 +1989,7 @@ fn fallback_reasons_of_level_nodes() {
         assert_eq!(
             lp.plan.cost(),
             base.plan.cost(),
-            "{level}：外したノードの手間は 0"
+            "{level}：外したノードの計算コストは 0"
         );
         assert_eq!(
             render_level(&engine, &lp.plan, &inputs),
@@ -2041,7 +2041,7 @@ fn scaled_full_analysis_topologies_cache_and_estimate() {
         )
         .unwrap();
     assert_eq!(r_full.stats.analysis_solved, 1);
-    // 同じキャッシュで段 2 を描く：ヒストグラムは等倍指紋で当たり 0 回解き直し！
+    // 同じキャッシュで段 2 を描く：ヒストグラムは等倍指紋でヒット 0 回解き直し！
     let r_lv = engine
         .render_cached(
             &lp_head.plan,
@@ -2100,7 +2100,7 @@ fn scaled_full_analysis_topologies_cache_and_estimate() {
         )
         .unwrap();
     assert_eq!(first.stats.analysis_solved, 1);
-    // clip をドラッグ（focus = auto_levels）：SEAM_NODE もヒストグラムも当たり！
+    // clip をドラッグ（focus = auto_levels）：SEAM_NODE もヒストグラムもヒット！
     let opts_focus = RenderOptions {
         focus: Some(g2.nodes[1].id),
         ..Default::default()

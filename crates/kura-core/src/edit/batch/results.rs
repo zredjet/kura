@@ -1,5 +1,5 @@
 //! 一括の結果（M14 段 5。docs/editing.md §14.2「結果」）：結果のシートが出す、向き・レシピ・状態と理由ごとの群（アイテムは ID の
-//! 列だけ）・別名で作ったアイテム・元に戻せるか（[`result`]）と、見えている分だけの 1 件ずつの理由（[`rows`]）。
+//! 列だけ）・別名で作ったアイテム・元に戻せるか（[`result`]）と、表示範囲だけの 1 件ずつの理由（[`rows`]）。
 
 use rusqlite::{OptionalExtension, params};
 
@@ -8,7 +8,7 @@ use crate::db::Db;
 use crate::jobs::{JobId, JobState};
 use crate::{CoreError, Result};
 
-/// 結果の群の状態の並び（当てた → 変わらない → 同じ中身 → 飛ばした → 失敗 → 中止 → 待ち）。
+/// 結果の群の状態の並び（適用した → 変わらない → 同じ内容 → スキップした → 失敗 → 中止 → 待ち）。
 const STATES: [&str; 7] = [
     "saved",
     "unchanged",
@@ -46,11 +46,11 @@ pub struct BatchResult {
     pub job: JobId,
     pub state: JobState,
     pub action: BatchAction,
-    /// 当てたレシピの名前（積んだときの写し。元に戻す一括は None）。
+    /// 適用したレシピの名前（投入時のコピー。元に戻す一括は None）。
     pub recipe: Option<String>,
-    /// 積んだときのレシピの記号 ML 入力スロット（やり直し確認シート用。M32a）。
+    /// 投入時のレシピの記号 ML 入力スロット（やり直し確認シート用。M32a）。
     pub ml_inputs: Vec<kura_engine::recipe::MlInputSlot>,
-    /// 積んだときのレシピの事前解析ステップ（やり直し確認シート用。M32a）。
+    /// 投入時のレシピの事前解析ステップ（やり直し確認シート用。M32a）。
     pub pre_steps: Vec<kura_engine::recipe::PreAnalysisStep>,
     pub include_drafts: bool,
     /// 対象の行の数。
@@ -60,7 +60,7 @@ pub struct BatchResult {
     /// 別名で作ったアイテム（行の順。消えたものは除く）。
     pub created: Vec<i64>,
     pub undo: UndoInfo,
-    /// ジョブの警告（N → 1 で ICC の違う絵を sRGB とみなした、など。ジョブの結果の `warnings`）。
+    /// ジョブの警告（N → 1 で ICC の違う画像を sRGB とみなした、など。ジョブの結果の `warnings`）。
     pub warnings: Vec<String>,
 }
 
@@ -68,7 +68,7 @@ pub struct BatchResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResultGroup {
     pub state: String,
-    /// 理由の code（当てた・変わらないは None）。
+    /// 理由の code（適用した・変わらないは None）。
     pub code: Option<String>,
     /// 対象のアイテム（行の順）。
     pub items: Vec<i64>,
@@ -77,9 +77,9 @@ pub struct ResultGroup {
 /// 元に戻せるか。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct UndoInfo {
-    /// この一括を元に戻す一括（古い順）。
+    /// この一括処理を元に戻す一括（古い順）。
     pub by: Vec<JobId>,
-    /// 元に戻せる件数（終わった一括の、中身を変えて、まだ戻していない行。元に戻す一括そのもの・終わっていない一括・戻す一括が
+    /// 元に戻せる件数（終わった一括の、内容を変えて、まだ戻していない行。元に戻す一括そのもの・終わっていない一括・戻す一括が
     /// 終わっていないときは 0）。
     pub available: i64,
 }
@@ -92,7 +92,7 @@ pub struct BatchRow {
     pub state: String,
     pub code: Option<String>,
     pub message: Option<String>,
-    /// 足した版（`item_versions.id`）。
+    /// 足したバージョン（`item_versions.id`）。
     pub version_id: Option<i64>,
     /// 別名で作ったアイテム。
     pub out_item_id: Option<i64>,
@@ -133,7 +133,7 @@ pub fn result(db: &Db, job: JobId) -> Result<BatchResult> {
             })
             .unwrap_or_default();
         let state = JobState::parse(&state)
-            .ok_or_else(|| CoreError::Invalid(format!("ジョブ {job} の状態 {state} を知りません")))?;
+            .ok_or_else(|| CoreError::Invalid(format!("ジョブ {job} の状態 {state} は未対応です")))?;
         let mut groups: Vec<ResultGroup> = Vec::new();
         let mut created = Vec::new();
         let mut total = 0i64;

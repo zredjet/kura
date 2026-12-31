@@ -35,7 +35,7 @@ function clampAboveAnchor(anchor: DOMRect, w: number, estH: number): { left: num
  * ゆがみ（Y）下部カプセルの `［詳細 ▾］` ガラスポップオーバー（M24 段 6。承認モック `ImageTransform.html` 準拠）。
  *
  * 硬さ（0..100%）・間隔（1..500%）・渦の向き（時計回り｜反時計）・端の扱い（端を引き延ばす｜透明）・
- * 補間（なめらか｜標準）・区切り＋`［すべてリセット］`（現在対象の全 `image.liquify` ストロークを 1 手 Undo で消去）。
+ * 補間（なめらか｜標準）・区切り＋`［すべてリセット］`（現在対象の全 `image.liquify` ストロークを 1 回の Undo で消去）。
  */
 export function LiquifyDetailPopover() {
   const hardness = useToolStore((s) => s.liquifyHardness);

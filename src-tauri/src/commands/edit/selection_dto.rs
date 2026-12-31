@@ -409,7 +409,7 @@ impl From<SelectionOpOutcome> for EditSelectionResultDto {
     }
 }
 
-/// 確定済みマスク枝プレビューの情報（M21 段 4・段 6。タイルは `/edit/{session}/mask/{key}/{level}/{tx}/{ty}`）。
+/// 確定済みマスクブランチプレビューの情報（M21 段 4・段 6。タイルは `/edit/{session}/mask/{key}/{level}/{tx}/{ty}`）。
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EditMaskViewDto {

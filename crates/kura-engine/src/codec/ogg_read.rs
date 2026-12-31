@@ -1,24 +1,24 @@
-//! Ogg の読み口（RFC 3533。M16 段 2・ADR-217）：最初の Vorbis の論理ストリームのパケットを順に返す（M16 段 10 から、
+//! Ogg のリーダー（RFC 3533。M16 段 2・ADR-217）：最初の Vorbis の論理ストリームのパケットを順に返す（M16 段 10 から、
 //! Platform・External の段のタグを読むために、Vorbis・Opus・FLAC の最初の論理ストリームも選べる：[`OggReader::open_selecting`]・
 //! [`tags`]。下の説明の「Vorbis」は、そのときは選んだ論理ストリーム）。
 //!
-//! libogg（framing.c）の移植ではなく、正しいファイルで libogg と同じパケット・グラニュール・旗を返す自前の実装。違うのは
-//! 壊れたファイルの扱いだけ（libogg は飛ばして読み、ここは断る。ADR-217 (2)）。
+//! libogg（framing.c）の移植ではなく、正しいファイルで libogg と同じパケット・グラニュール・フラグを返す自前の実装。違うのは
+//! 壊れたファイルの扱いだけ（libogg はスキップして読み、ここは拒否する。ADR-217 (2)）。
 //!
-//! - 頭が `OggS` でなければ `Unsupported`（Ogg ではない）。最初の BOS のページの組に Vorbis の論理ストリーム（BOS のページの
+//! - 先頭が `OggS` でなければ `Unsupported`（Ogg ではない）。最初の BOS のページの組に Vorbis の論理ストリーム（BOS のページの
 //!   パケットが識別ヘッダ `\x01vorbis` で始まるもの）がなければ `Unsupported`（Opus・Ogg の FLAC などは次の段へ）。Vorbis が
 //!   2 つ以上あれば最初のもの。
-//! - 壊れたページは壊れたファイル（`Decode`）：CRC-32 が合わない、版が 0 でない、Vorbis のページの番号が 1 ずつ増えない、
-//!   続きの旗と前のページの終わりが合わない、ファイルがページの途中で終わる、パケットが途中で切れたまま終わる、Vorbis の論理
-//!   ストリームが終わる前にページの頭（`OggS`）でないものが来る。
-//! - パケットの旗とグラニュールは libogg と同じ：BOS のページの最初のパケットに b_o_s、ページで終わる最後のパケットにページの
+//! - 壊れたページは壊れたファイル（`Decode`）：CRC-32 が合わない、バージョンが 0 でない、Vorbis のページの番号が 1 ずつ増えない、
+//!   続きのフラグと前のページの終わりが合わない、ファイルがページの途中で終わる、パケットが途中で切れたまま終わる、Vorbis の論理
+//!   ストリームが終わる前にページのヘッダ（`OggS`）でないものが来る。
+//! - パケットのフラグとグラニュールは libogg と同じ：BOS のページの最初のパケットに b_o_s、ページで終わる最後のパケットにページの
 //!   グラニュール（ほかは −1）、EOS のページで終わる最後のパケットに e_o_s。
-//! - 多重化（Theora などと）：Vorbis でない論理ストリームのページは CRC を照らして読み飛ばす。
+//! - 多重化（Theora などと）：Vorbis でない論理ストリームのページは CRC を照合して読み飛ばす。
 //! - Vorbis の論理ストリームの終わり（EOS）のあと：残りのページを見て、新しい BOS があれば連結として `Unsupported`（次の段へ。
 //!   ADR-217 (3)）。`OggS` でないもの（ID3v1 など）・壊れたページが来たらそこで見るのをやめる。EOS のないまま終わる
-//!   ファイル（流しの録音など）は、最後のページまでを読む（libvorbis と同じく終わりの切り取りはしない）。
+//!   ファイル（ストリーミングの録音など）は、最後のページまでを読む（libvorbis と同じく終わりの切り取りはしない）。
 //!   BOS の組のあとに新しい BOS が来る（EOS の前でも）のも連結。
-//! - パケットは [`MAX_PACKET`] まで（それを超えるものは `Limit`）。中止はページごとと、読み口を補うたびに見る。
+//! - パケットは [`MAX_PACKET`] まで（それを超えるものは `Limit`）。中止はページごとと、リーダーを補うたびに見る。
 
 use std::collections::VecDeque;
 
@@ -65,12 +65,12 @@ impl Page {
     }
 }
 
-/// 選ぶ論理ストリーム（BOS のページの最初のパケットの頭で見分ける）。
+/// 選ぶ論理ストリーム（BOS のページの最初のパケットの先頭で見分ける）。
 #[derive(Clone, Copy)]
 pub(crate) struct Select {
-    /// 識別のパケットの頭がこの論理ストリームのものか。
+    /// 識別のパケットのヘッダがこの論理ストリームのものか。
     pub first: fn(&[u8]) -> bool,
-    /// 見つからないときの言葉（「Ogg の中身が … ではありません」）。
+    /// 見つからないときの言葉（「Ogg の内容が … ではありません」）。
     pub name: &'static str,
 }
 
@@ -83,7 +83,7 @@ pub(crate) const VORBIS: Select = Select {
 /// 次に来るもの。
 enum Next {
     Page(Page),
-    /// ページの頭（`OggS`）でないもの。
+    /// ページのヘッダ（`OggS`）でないもの。
     NotOgg,
     End,
 }
@@ -123,7 +123,7 @@ impl<'a> OggReader<'a> {
         codec: &'static str,
         select: Select,
     ) -> Result<Self, EngineError> {
-        let not_it = format!("Ogg の中身が {} ではありません", select.name);
+        let not_it = format!("Ogg の内容が {} ではありません", select.name);
         let input = Input::new(media, mon, codec)?;
         let mut r = Self {
             input,
@@ -144,7 +144,7 @@ impl<'a> OggReader<'a> {
                 Next::NotOgg if chosen.is_none() && r.input.pos == 0 => {
                     return Err(r.unsupported("Ogg ではありません"));
                 }
-                Next::NotOgg => return Err(r.broken("ページの頭がありません")),
+                Next::NotOgg => return Err(r.broken("ページのヘッダがありません")),
                 Next::End => break,
             };
             if !page.bos() {
@@ -191,7 +191,7 @@ impl<'a> OggReader<'a> {
         self.take(first)
     }
 
-    /// 次のページを読む（ページの頭でなければ `NotOgg`、ファイルの終わりなら `End`）。CRC が合わない・途中で切れたページは誤り。
+    /// 次のページを読む（ページの先頭でなければ `NotOgg`、ファイルの終わりなら `End`）。CRC が合わない・途中で切れたページはエラー。
     fn next_page(&mut self) -> Result<Next, EngineError> {
         if self.input.mon.canceled() {
             return Err(EngineError::Canceled);
@@ -206,7 +206,7 @@ impl<'a> OggReader<'a> {
         let mut h = [0u8; HEADER_LEN];
         self.input.read_exact(&mut h)?;
         if h[4] != 0 {
-            return Err(self.broken("版が 0 ではありません"));
+            return Err(self.broken("バージョンが 0 ではありません"));
         }
         let flags = h[5];
         let granule = i64::from_le_bytes([h[6], h[7], h[8], h[9], h[10], h[11], h[12], h[13]]);
@@ -243,7 +243,7 @@ impl<'a> OggReader<'a> {
         }
         self.next_seq = page.seq.wrapping_add(1);
         if page.continued() != self.open {
-            return Err(self.broken("続きの旗と前のページの終わりが合いません"));
+            return Err(self.broken("続きのフラグと前のページの終わりが合いません"));
         }
         let first_new = self.queue.len();
         let mut off = 0usize;
@@ -313,7 +313,7 @@ impl<'a> OggReader<'a> {
                         );
                     }
                 }
-                Next::NotOgg => return Err(self.broken("ページの頭がありません")),
+                Next::NotOgg => return Err(self.broken("ページのヘッダがありません")),
                 Next::End => {
                     if self.open {
                         return Err(self.broken("最後のパケットが途中で切れています"));
@@ -359,13 +359,13 @@ const TAGGED: Select = Select {
     name: "Vorbis・Opus・FLAC",
 };
 
-/// Ogg の FLAC の頭のパケットの数の上限（識別のパケットの数を書かない（0）ファイルで、メタデータの箱を探すのをやめる数）。
+/// Ogg の FLACのヘッダのパケットの数の上限（識別のパケットの数を書かない（0）ファイルで、メタデータのブロックを探すのをやめる数）。
 const FLAC_HEADER_PACKETS: usize = 1_024;
 
 /// 最初の BOS の組の Vorbis・Opus・FLAC の論理ストリームの最初のもののタグ（キー, 値。出た順）を読む（M16 段 10。Platform・
 /// External の段が読んだ ogg・opus のタグ。`platform::audio`）。コメントは Vorbis は 2 つ目のパケット（`\x03vorbis`）、Opus は
-/// 2 つ目のパケット（`OpusTags`）、FLAC は頭のパケットの VORBIS_COMMENT の箱。名前の扱いは FLAC と同じ（`flac_read::comment_tag`）。
-/// コメントがなければ空。中身の音声のパケットは読まない（後ろの連結・壊れたページは見ない）。タグにするコメントは `max` 個
+/// 2 つ目のパケット（`OpusTags`）、FLAC は先頭のパケットの VORBIS_COMMENT のブロック。名前の扱いは FLAC と同じ（`flac_read::comment_tag`）。
+/// コメントがなければ空。内容の音声のパケットは読まない（後ろの連結・壊れたページは見ない）。タグにするコメントは `max` 個
 /// まで（それより後ろは読まない。小さなコメントを数百万並べたパケットで、タグの列が大きくなりすぎないように）。
 pub(crate) fn tags(
     media: &mut Media<'_>,
@@ -382,7 +382,7 @@ pub(crate) fn tags(
         p.data.starts_with(head).then_some(head.len())
     };
     if first.data.starts_with(b"\x7fFLAC") {
-        // 識別のパケット（0x7F FLAC・版・頭のパケットの数・fLaC・STREAMINFO）のあとの頭のパケットが、メタデータの箱 1 つずつ
+        // 識別のパケット（0x7F FLAC・バージョン・先頭のパケットの数・fLaC・STREAMINFO）のあとの先頭のパケットが、メタデータのブロック 1 つずつ
         let count = first
             .data
             .get(7..9)
@@ -399,7 +399,7 @@ pub(crate) fn tags(
             let Some(&head) = p.data.first() else {
                 break;
             };
-            // 0xFF は音声のフレーム（頭のパケットの終わり）
+            // 0xFF は音声のフレーム（先頭のパケットの終わり）
             if head == 0xff {
                 break;
             }
@@ -460,7 +460,7 @@ mod tests {
         Ok(out)
     }
 
-    /// Vorbis の BOS に見える頭のパケットと、いくつかのパケットを書いた論理ストリーム。
+    /// Vorbis の BOS に見える先頭のパケットと、いくつかのパケットを書いた論理ストリーム。
     fn stream(serial: u32, packets: &[Vec<u8>], granules: &[i64]) -> Vec<u8> {
         let mut w = OggWriter::with_serial(serial);
         for (i, p) in packets.iter().enumerate() {
@@ -484,7 +484,7 @@ mod tests {
         (0..n).map(|i| i as i64 * 100).collect()
     }
 
-    /// libogg の規則でページからパケットの旗とグラニュールを付ける（照合の相手。ogg.rs の試験の切り出しを使う）。
+    /// libogg の規則でページからパケットのフラグとグラニュールを付ける（照合の相手。ogg.rs の試験の切り出しを使う）。
     fn expected(bytes: &[u8]) -> Vec<OggPacket> {
         let pg = pages(bytes);
         let pk = packets(&pg);
@@ -568,7 +568,7 @@ mod tests {
         b.push(0);
         b.extend_from_slice(&data[page_starts[3]..]);
         assert!(matches!(read_all(&b), Err(EngineError::Decode { .. })));
-        // 頭が Ogg でない・Vorbis でない
+        // 先頭が Ogg でない・Vorbis でない
         assert!(matches!(
             read_all(b"RIFF...."),
             Err(EngineError::Unsupported(_))
@@ -627,7 +627,7 @@ mod tests {
             }
         }
         assert_eq!(read_all(&mux).unwrap(), want);
-        // 版の違うページ・壊した CRC を付け直したページ（形は読めるが番号が飛ぶ）
+        // バージョンの違うページ・壊した CRC を付け直したページ（形は読めるが番号が飛ぶ）
         let mut b = data.clone();
         b[4] = 1;
         page_checksum_set(&mut b[..27 + vp[0].lacing.len() + vp[0].body.len()]);

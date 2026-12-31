@@ -3,13 +3,13 @@
 //! 詰める規則は libvorbis の `vorbis_staticbook_pack`（codebook.c:158–273）と同じ、読む規則は
 //! `vorbis_staticbook_unpack`（codebook.c:277–399）と同じ（エンコーダが使う範囲の検査だけ）。
 //! books.bin は C の `vorbis_staticbook_pack` が詰めたもので、ここで読んで詰め直すとビット単位で同じになる
-//! （テストで全冊を確かめる）。整数だけで決まる。
+//! （テストで全冊を確認する）。整数だけで決まる。
 
 use std::fmt;
 
 use crate::types::BookId;
 
-/// `static_codebook`（codebook.h）の写し。`allocedp`（メモリの持ち主の印）は持たない。
+/// `static_codebook`（codebook.h）のコピー。`allocedp`（メモリの持ち主のフラグ）は持たない。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StaticCodebook {
     /// C の `long dim`。
@@ -50,7 +50,7 @@ pub const fn ov_ilog(v: u32) -> i32 {
 }
 
 /// libvorbis の `_book_maptype1_quantvals`（sharedbook.c:174–209）と同じ値：`vals^dim <= entries` となる最大の
-/// `vals`。C は `pow` で初めの見当を付けてから整数で確かめ直すので、答えは整数だけで決まる（ここは整数だけ）。
+/// `vals`。C は `pow` で初めの見当を付けてから整数で再確認するので、結果は整数だけで決まる（ここは整数だけ）。
 pub fn book_maptype1_quantvals(entries: i64, dim: i64) -> i64 {
     if entries < 1 || dim < 1 {
         return 0;
@@ -124,7 +124,7 @@ impl BitReader<'_> {
 
 fn unpack_from(r: &mut BitReader<'_>) -> Result<StaticCodebook, UnpackError> {
     if r.read(24)? != 0x56_4342 {
-        return Err(UnpackError("同期の印が違う"));
+        return Err(UnpackError("同期パターンが違う"));
     }
     let dim = r.read(16)? as i64;
     let entries = r.read(24)? as i64;
@@ -178,7 +178,7 @@ fn unpack_from(r: &mut BitReader<'_>) -> Result<StaticCodebook, UnpackError> {
                 quantlist.push(r.read(q_quant as u32)? as i64);
             }
         }
-        _ => return Err(UnpackError("知らない maptype")),
+        _ => return Err(UnpackError("未知の maptype")),
     }
     Ok(StaticCodebook {
         dim,
@@ -286,7 +286,7 @@ pub fn pack(c: &StaticCodebook, w: &mut BitWriter) -> Result<(), UnpackError> {
                 w.write(q.unsigned_abs(), c.q_quant as u32);
             }
         }
-        _ => return Err(UnpackError("知らない maptype")),
+        _ => return Err(UnpackError("未知の maptype")),
     }
     Ok(())
 }

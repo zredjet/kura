@@ -5,8 +5,8 @@ import { useDragStore } from './dragState';
 import styles from './DragGhost.module.css';
 
 /**
- * ドラッグ中にポインタの横に出す印（「3 項目」・フォルダ名）。タイル・リストの行を落とし先のない所で動かしているときは、
- * 窓の外へ出すと持ち出せることと持ち出し先を 2 行目に添える（M15 段 6。design.md §3.1）。
+ * ドラッグ中にポインタの横に出すマーク（「3 項目」・フォルダ名）。タイル・リストの行を落とし先のない部分で動かしているときは、
+ * ウインドウの外へ出すと持ち出せることと持ち出し先を 2 行目に添える（M15 段 6。design.md §3.1）。
  */
 export function DragGhost() {
   const payload = useDragStore((s) => s.payload);
@@ -15,7 +15,7 @@ export function DragGhost() {
   const label = useDragStore((s) => s.label);
   const target = useDragStore((s) => s.target);
   const project = useProjectStore((s) => effectiveTarget(s.list, s.target));
-  // ゴミ箱の中は持ち出せない（ドラッグアウトが断る）ので添えない
+  // ゴミ箱の中は持ち出せない（ドラッグアウトが拒否する）ので添えない
   const trash = useViewStore((s) => s.view.kind === 'trash');
   if (!payload) {
     return null;

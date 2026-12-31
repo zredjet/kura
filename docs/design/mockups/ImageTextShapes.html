@@ -6,7 +6,7 @@
     <title>画像エディタ M25（文字と図形・レイヤー効果）の画面モックアップ — Kura</title>
     <style>
       /*
-       * docs/design/tokens.css のフォールバック写し（単体ファイルで開いても崩れないように。
+       * docs/design/tokens.css のフォールバックコピー（単体ファイルで開いても崩れないように。
        * 直後の <link href="../tokens.css"> が正本として優先されます）。
        */
       :root {
@@ -870,7 +870,7 @@
         white-space: nowrap;
       }
 
-      /* ===== 組フライアウト（位置はボタン実座標から JS で動的算出・上下クランプ） ===== */
+      /* ===== グループフライアウト（位置はボタン実座標から JS で動的算出・上下クランプ） ===== */
       .railPopover {
         position: absolute;
         left: 64px;
@@ -1538,7 +1538,7 @@
         border-top: 1px solid var(--stroke-1);
       }
 
-      /* ===== 案 L4 フローティング・ガラス編集面（幅 300px・右パネル左隣） ===== */
+      /* ===== 案 L4 フローティング・ガラス編集パネル（幅 300px・右パネル左隣） ===== */
       .floatingEditor {
         position: absolute;
         right: var(--space-3);
@@ -1948,11 +1948,11 @@
       <div class="docGroup">
         <label class="docToggle">
           <input type="checkbox" id="chkFloat" checked />
-          フローティング編集面
+          フローティング編集パネル
         </label>
         <label class="docToggle">
           <input type="checkbox" id="chkMaskOverlay" />
-          選択範囲あり・覆い (Q)
+          選択範囲あり・オーバーレイ (Q)
         </label>
         <label class="docToggle">
           <input type="checkbox" id="chkReduceTrans" />
@@ -2088,11 +2088,11 @@
                 type="button"
                 class="railTool"
                 id="railMoveNav"
-                aria-label="移動・変形・ナビ組（V / H / ⌘T / ワープ / Y）"
+                aria-label="移動・変形・ナビグループ（V / H / ⌘T / ワープ / Y）"
                 aria-pressed="false"
                 aria-haspopup="menu"
                 aria-expanded="false"
-                title="移動・変形・ナビ組"
+                title="移動・変形・ナビグループ"
               >
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M5 3l14 9-6.5 1.5L10 20 5 3z" />
@@ -2105,11 +2105,11 @@
                 type="button"
                 class="railTool"
                 id="railCropPersp"
-                aria-label="切り抜き・遠近組（C / ⇧C）"
+                aria-label="切り抜き・遠近グループ（C / ⇧C）"
                 aria-pressed="false"
                 aria-haspopup="menu"
                 aria-expanded="false"
-                title="切り抜き・遠近組"
+                title="切り抜き・遠近グループ"
               >
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M6 2v14a2 2 0 0 0 2 2h14" />
@@ -2127,11 +2127,11 @@
                 type="button"
                 class="railTool"
                 id="railSelShape"
-                aria-label="図形選択組（M / ⇧M）"
+                aria-label="図形選択グループ（M / ⇧M）"
                 aria-pressed="false"
                 aria-haspopup="menu"
                 aria-expanded="false"
-                title="図形選択組"
+                title="図形選択グループ"
               >
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-dasharray="3 2.5" stroke-linecap="round" aria-hidden="true">
                   <rect x="4" y="5" width="16" height="14" rx="2" />
@@ -2144,11 +2144,11 @@
                 type="button"
                 class="railTool"
                 id="railSelPath"
-                aria-label="パス選択組（L / ⇧L）"
+                aria-label="パス選択グループ（L / ⇧L）"
                 aria-pressed="false"
                 aria-haspopup="menu"
                 aria-expanded="false"
-                title="パス選択組"
+                title="パス選択グループ"
               >
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M7 17c-3-1.5-4-5-2-8s7-4 11-2 4 6 1 9-7 3-10 1z" />
@@ -2162,11 +2162,11 @@
                 type="button"
                 class="railTool"
                 id="railSelColor"
-                aria-label="色・筆選択組（W / ⇧W）"
+                aria-label="色・ブラシ選択グループ（W / ⇧W）"
                 aria-pressed="false"
                 aria-haspopup="menu"
                 aria-expanded="false"
-                title="色・筆選択組"
+                title="色・ブラシ選択グループ"
               >
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M15 4l5 5L8 21l-5-5L15 4z" />
@@ -2184,11 +2184,11 @@
                 type="button"
                 class="railTool"
                 id="railBrush"
-                aria-label="ブラシ組（柔らかい筆 B / ドットペン ⇧B）"
+                aria-label="ブラシグループ（柔らかいブラシ B / ドットペン ⇧B）"
                 aria-pressed="false"
                 aria-haspopup="menu"
                 aria-expanded="false"
-                title="ブラシ組（柔らかい筆 / ドットペン）"
+                title="ブラシグループ（柔らかいブラシ / ドットペン）"
               >
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M18.5 3.5l2 2L11 15l-3 1 1-3 9.5-9.5z" />
@@ -2215,11 +2215,11 @@
                 type="button"
                 class="railTool"
                 id="railFillGrad"
-                aria-label="塗り・グラデ組（G / ⇧G）"
+                aria-label="塗り・グラデグループ（G / ⇧G）"
                 aria-pressed="false"
                 aria-haspopup="menu"
                 aria-expanded="false"
-                title="塗り・グラデ組"
+                title="塗り・グラデグループ"
               >
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M19 11l-8-8-7 7 8 8 7-7z" />
@@ -2233,11 +2233,11 @@
                 type="button"
                 class="railTool"
                 id="railRetouchAll"
-                aria-label="修正・修復組（J / S / R / O・3 群統合）"
+                aria-label="修正・修復グループ（J / S / R / O・3 群統合）"
                 aria-pressed="false"
                 aria-haspopup="menu"
                 aria-expanded="false"
-                title="修正・修復組（3 群統合）"
+                title="修正・修復グループ（3 群統合）"
               >
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <rect x="3" y="9" width="18" height="6" rx="3" transform="rotate(-45 12 12)" />
@@ -2265,11 +2265,11 @@
                 type="button"
                 class="railTool"
                 id="railShapePen"
-                aria-label="図形・パス組（図形 7 種 U / ベクターペン P）"
+                aria-label="図形・パスグループ（図形 7 種 U / ベクターペン P）"
                 aria-pressed="false"
                 aria-haspopup="menu"
                 aria-expanded="false"
-                title="図形・パス組 (U / P)"
+                title="図形・パスグループ (U / P)"
               >
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <rect x="4" y="4" width="10" height="10" rx="2" />
@@ -2294,11 +2294,11 @@
               </button>
             </nav>
 
-            <!-- 左ツールレール全組フライアウト（共通動的コンテナ） -->
-            <div class="railPopover" id="railFlyout" role="menu" aria-label="ツール組メニュー" hidden></div>
+            <!-- 左ツールレール全グループフライアウト（共通動的コンテナ） -->
+            <div class="railPopover" id="railFlyout" role="menu" aria-label="ツールグループメニュー" hidden></div>
 
             <!-- 下部カプセル上のポップオーバー（詳細・フォントピッカー） -->
-            <div class="capPopover" id="detailPopover" role="dialog" aria-label="道具の詳細設定" hidden></div>
+            <div class="capPopover" id="detailPopover" role="dialog" aria-label="ツールの詳細設定" hidden></div>
             <div class="capPopover fontPopover" id="fontPopover" role="dialog" aria-label="フォントピッカー" hidden></div>
 
             <!-- 左下ステータス -->
@@ -2306,7 +2306,7 @@
 
             <!-- 下部ガラスカプセル -->
             <div class="capsule" id="capsule">
-              <!-- 上段：選択範囲がある間だけ出す選択アクション帯（ToolSettings.tsx 実寸準拠） -->
+              <!-- 上段：選択範囲がある間だけ出す選択アクションバー（ToolSettings.tsx 実寸準拠） -->
               <div class="capsuleRow actionRow" id="actionRow" role="group" aria-label="選択範囲の操作" hidden>
                 <button type="button" class="capBtn" data-sel-act="調整・効果">調整・効果 ▾</button>
                 <button type="button" class="capBtn" data-sel-act="塗る">塗る</button>
@@ -2382,15 +2382,15 @@
                 <span class="maskToggleWrap" data-mask-toggle-wrap hidden>
                   <span class="capSep" aria-hidden="true"></span>
                   <span class="overlayGroup">
-                    <button type="button" class="capBtn" data-mask-toggle aria-pressed="false" aria-label="選択の覆い表示を切り替え（Q）">
+                    <button type="button" class="capBtn" data-mask-toggle aria-pressed="false" aria-label="選択のオーバーレイ表示を切り替え（Q）">
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <rect x="4" y="4" width="16" height="16" rx="2.5" />
                         <circle cx="12" cy="12" r="4" fill="currentColor" fill-opacity="0.28" />
                       </svg>
-                      <span>覆い</span>
+                      <span>オーバーレイ</span>
                       <span class="capKbd" aria-hidden="true">Q</span>
                     </button>
-                    <button type="button" class="overlayToneBtn" data-mask-tone aria-label="覆いの色調を切り替え" aria-pressed="false">
+                    <button type="button" class="overlayToneBtn" data-mask-tone aria-label="オーバーレイの色調を切り替え" aria-pressed="false">
                       <span class="overlayToneDot" data-tone="red"></span>
                     </button>
                   </span>
@@ -2444,15 +2444,15 @@
                 <span class="maskToggleWrap" data-mask-toggle-wrap hidden>
                   <span class="capSep" aria-hidden="true"></span>
                   <span class="overlayGroup">
-                    <button type="button" class="capBtn" data-mask-toggle aria-pressed="false" aria-label="選択の覆い表示を切り替え（Q）">
+                    <button type="button" class="capBtn" data-mask-toggle aria-pressed="false" aria-label="選択のオーバーレイ表示を切り替え（Q）">
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <rect x="4" y="4" width="16" height="16" rx="2.5" />
                         <circle cx="12" cy="12" r="4" fill="currentColor" fill-opacity="0.28" />
                       </svg>
-                      <span>覆い</span>
+                      <span>オーバーレイ</span>
                       <span class="capKbd" aria-hidden="true">Q</span>
                     </button>
-                    <button type="button" class="overlayToneBtn" data-mask-tone aria-label="覆いの色調を切り替え" aria-pressed="false">
+                    <button type="button" class="overlayToneBtn" data-mask-tone aria-label="オーバーレイの色調を切り替え" aria-pressed="false">
                       <span class="overlayToneDot" data-tone="red"></span>
                     </button>
                   </span>
@@ -2500,15 +2500,15 @@
                 <span class="maskToggleWrap" data-mask-toggle-wrap hidden>
                   <span class="capSep" aria-hidden="true"></span>
                   <span class="overlayGroup">
-                    <button type="button" class="capBtn" data-mask-toggle aria-pressed="false" aria-label="選択の覆い表示を切り替え（Q）">
+                    <button type="button" class="capBtn" data-mask-toggle aria-pressed="false" aria-label="選択のオーバーレイ表示を切り替え（Q）">
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <rect x="4" y="4" width="16" height="16" rx="2.5" />
                         <circle cx="12" cy="12" r="4" fill="currentColor" fill-opacity="0.28" />
                       </svg>
-                      <span>覆い</span>
+                      <span>オーバーレイ</span>
                       <span class="capKbd" aria-hidden="true">Q</span>
                     </button>
-                    <button type="button" class="overlayToneBtn" data-mask-tone aria-label="覆いの色調を切り替え" aria-pressed="false">
+                    <button type="button" class="overlayToneBtn" data-mask-tone aria-label="オーバーレイの色調を切り替え" aria-pressed="false">
                       <span class="overlayToneDot" data-tone="red"></span>
                     </button>
                   </span>
@@ -2529,15 +2529,15 @@
                 <span class="maskToggleWrap" data-mask-toggle-wrap hidden>
                   <span class="capSep" aria-hidden="true"></span>
                   <span class="overlayGroup">
-                    <button type="button" class="capBtn" data-mask-toggle aria-pressed="false" aria-label="選択の覆い表示を切り替え（Q）">
+                    <button type="button" class="capBtn" data-mask-toggle aria-pressed="false" aria-label="選択のオーバーレイ表示を切り替え（Q）">
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <rect x="4" y="4" width="16" height="16" rx="2.5" />
                         <circle cx="12" cy="12" r="4" fill="currentColor" fill-opacity="0.28" />
                       </svg>
-                      <span>覆い</span>
+                      <span>オーバーレイ</span>
                       <span class="capKbd" aria-hidden="true">Q</span>
                     </button>
-                    <button type="button" class="overlayToneBtn" data-mask-tone aria-label="覆いの色調を切り替え" aria-pressed="false">
+                    <button type="button" class="overlayToneBtn" data-mask-tone aria-label="オーバーレイの色調を切り替え" aria-pressed="false">
                       <span class="overlayToneDot" data-tone="red"></span>
                     </button>
                   </span>
@@ -2552,18 +2552,18 @@
               <button type="button" class="zoomBtn" aria-label="拡大">＋</button>
             </div>
 
-            <!-- 案 L4：右パネル左隣の幅 300px フローティング・ガラス編集面 -->
-            <aside class="floatingEditor" id="floatingEditor" aria-label="レイヤー詳細・効果編集面">
+            <!-- 案 L4：右パネル左隣の幅 300px フローティング・ガラス編集パネル -->
+            <aside class="floatingEditor" id="floatingEditor" aria-label="レイヤー詳細・効果編集パネル">
               <div class="floatHead">
                 <span class="floatTitle" id="floatTitle">文字「夕暮れの海辺」</span>
-                <button type="button" class="floatClose" id="btnCloseFloat" aria-label="編集面を閉じる">
+                <button type="button" class="floatClose" id="btnCloseFloat" aria-label="編集パネルを閉じる">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
                     <path d="M18 6L6 18M6 6l12 12" />
                   </svg>
                 </button>
               </div>
               <div class="floatTabsWrap">
-                <div class="floatTabs" id="floatTabs" role="tablist" aria-label="編集面の切り替え"></div>
+                <div class="floatTabs" id="floatTabs" role="tablist" aria-label="編集パネルの切り替え"></div>
               </div>
               <div class="floatBody" id="floatBody"></div>
             </aside>
@@ -2596,7 +2596,7 @@
 
             <div class="layerList" id="panelOpsList" hidden>
               <div class="noteBox">
-                「操作」タブでは背骨上の合流ノードと枝内操作（文字描画・図形描画・レイヤー効果）の並びと出力形式を確認できます。
+                「操作」タブではメインチェーン上の合流ノードとブランチ内操作（文字描画・図形描画・レイヤー効果）の並びと出力形式を確認できます。
               </div>
             </div>
 
@@ -2938,13 +2938,13 @@
           },
           selColor: {
             el: document.getElementById('railSelColor'),
-            title: '色・筆選択',
+            title: '色・ブラシ選択',
             sections: [
               {
                 items: [
                   { id: 'selWand', label: '自動選択', kbd: 'W' },
                   { id: 'selColorRange', label: '色域選択', kbd: '⇧W' },
-                  { id: 'selBrush', label: '筆で選ぶ', kbd: '⇧W' },
+                  { id: 'selBrush', label: 'ブラシで選ぶ', kbd: '⇧W' },
                 ],
               },
             ],
@@ -2955,7 +2955,7 @@
             sections: [
               {
                 items: [
-                  { id: 'softBrush', label: '柔らかい筆', kbd: 'B' },
+                  { id: 'softBrush', label: '柔らかいブラシ', kbd: 'B' },
                   { id: 'dotPen', label: 'ドットペン', kbd: '⇧B' },
                 ],
               },
@@ -3729,7 +3729,7 @@
             renderWithEffects(drawP, drawPOut, bx);
           }
 
-          // 選択覆いプレビュー（Q）
+          // 選択オーバーレイプレビュー（Q）
           if (state.showMaskOverlay) {
             ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
             ctx.fillStyle =
@@ -4542,7 +4542,7 @@
           positionCapPopover(detailPopover);
         }
 
-        // ===== フローティング編集面描画（調整レイヤーは［調整｜マスク］・スライダー連続ドラッグ保護） =====
+        // ===== フローティング編集パネル描画（調整レイヤーは［調整｜マスク］・スライダー連続ドラッグ保護） =====
         function renderFloatingEditor() {
           // 狭窓 960×600 でワイドなカプセルポップオーバーが開く間は一時退避し、閉じたら自動復帰する
           const yieldForNarrowCapPop =
@@ -4727,7 +4727,7 @@
           } else if (state.floatTab === 'mask') {
             floatBody.innerHTML = `
               <div class="noteBox">
-                レイヤーマスク：選択範囲からマスクを追加し、境界のぼかし・広げる／狭める・筆で直すをそのまま適用できます。
+                レイヤーマスク：選択範囲からマスクを追加し、境界のぼかし・広げる／狭める・ブラシで直すをそのまま適用できます。
               </div>
             `;
           } else if (state.selectedLayer === 'text') {
@@ -4740,7 +4740,7 @@
                 </div>
                 <div class="detailRow">
                   <span class="capLabel">組み方向</span>
-                  <div class="seg" role="group" aria-label="編集面の組み方向">
+                  <div class="seg" role="group" aria-label="編集パネルの組み方向">
                     <button type="button" class="segBtn" data-fl-wmode="horizontal" aria-pressed="${state.textWritingMode === 'horizontal'}">横書き</button>
                     <button type="button" class="segBtn" data-fl-wmode="vertical" aria-pressed="${state.textWritingMode === 'vertical'}">縦書き</button>
                   </div>
@@ -4818,7 +4818,7 @@
                 </div>
                 <div class="detailRow">
                   <span class="capLabel">線の配置</span>
-                  <div class="seg" role="group" aria-label="編集面の線配置">
+                  <div class="seg" role="group" aria-label="編集パネルの線配置">
                     ${['center', 'inside', 'outside']
                       .map(
                         (al) =>
@@ -4865,7 +4865,7 @@
           } else {
             floatBody.innerHTML = `
               <div class="noteBox">
-                トーンカーブ（調整レイヤー）：フローティング編集面から調整・マスクを編集できます（調整レイヤーはレイヤー効果の対象外です）。
+                トーンカーブ（調整レイヤー）：フローティング編集パネルから調整・マスクを編集できます（調整レイヤーはレイヤー効果の対象外です）。
               </div>
             `;
           }
@@ -4982,7 +4982,7 @@
           });
         }
 
-        // ===== 組フライアウト描画＋実座標上下クランプ＋メニューキーボード操作 =====
+        // ===== グループフライアウト描画＋実座標上下クランプ＋メニューキーボード操作 =====
         let focusRailFlyoutOnNextRender = false;
 
         function renderRailFlyout() {
@@ -5111,7 +5111,7 @@
             g.el.setAttribute('aria-expanded', String(state.openPopover === `rail:${k}`));
           });
 
-          // 上段：選択範囲がある間だけ出す選択アクション帯（実寸再現）
+          // 上段：選択範囲がある間だけ出す選択アクションバー（実寸再現）
           actionRow.hidden = !state.showMaskOverlay;
 
           // 下部カプセル行切替
@@ -5144,7 +5144,7 @@
           document.getElementById('dotPenStroke').dataset.swatch = state.penStroke;
           setInputValueIfIdle(document.getElementById('inpPenStrokeW'), String(state.penStrokeWidth));
 
-          // 選択覆いトグル
+          // 選択オーバーレイトグル
           document.querySelectorAll('[data-mask-toggle-wrap]').forEach((el) => {
             el.hidden = !state.showMaskOverlay;
           });
@@ -5186,7 +5186,7 @@
           renderLayerList();
           renderFloatingEditor();
 
-          // フローティング編集面の下端退避と上部バナー退避を先に確定する
+          // フローティング編集パネルの下端退避と上部バナー退避を先に確定する
           const capBaseBottom = state.viewport === 960 ? 54 : 20;
           const capH = capsule.offsetHeight || 46;
           const safeBottom = capBaseBottom + capH + 10;
@@ -5300,9 +5300,9 @@
           if (rowOverflow) issues.push('1280カプセル行横溢れ');
           if (!floatingEditor.hidden) {
             const flR = floatingEditor.getBoundingClientRect();
-            if (intersects(flR, capR)) issues.push('編集面⇔カプセル衝突');
-            if (intersects(flR, zoomR)) issues.push('編集面⇔ズーム衝突');
-            if (!bannerStack.hidden && intersects(flR, bannerR)) issues.push('編集面⇔バナー衝突');
+            if (intersects(flR, capR)) issues.push('編集パネル⇔カプセル衝突');
+            if (intersects(flR, zoomR)) issues.push('編集パネル⇔ズーム衝突');
+            if (!bannerStack.hidden && intersects(flR, bannerR)) issues.push('編集パネル⇔バナー衝突');
           }
           if (state.viewport === 1280 && capW > 540) {
             issues.push(`1280カプセル幅超過(${capW}px>540)`);
@@ -5313,7 +5313,7 @@
 
           const flR = !floatingEditor.hidden ? floatingEditor.getBoundingClientRect() : null;
           for (const [label, el] of [
-            ['左組フライアウト', railFlyout],
+            ['左グループフライアウト', railFlyout],
             ['詳細ポップオーバー', detailPopover],
             ['フォントピッカー', fontPopover],
           ]) {
@@ -5334,7 +5334,7 @@
                 issues.push(`${label}⇔カプセル衝突`);
               }
               if (flR && intersects(pR, flR)) {
-                issues.push(`${label}⇔編集面衝突`);
+                issues.push(`${label}⇔編集パネル衝突`);
               }
               if (!bannerStack.hidden && intersects(pR, bannerR)) {
                 issues.push(`${label}⇔バナー衝突`);
@@ -5400,7 +5400,7 @@
           const lines = [];
           let totalIssues = 0;
 
-          // 1. 状態マトリクス 32 ケース（Q=ON は 2 段アクション帯＋覆い表示込み）
+          // 1. 状態マトリクス 32 ケース（Q=ON は 2 段アクションバー＋オーバーレイ表示込み）
           state.openPopover = null;
           for (const vp of viewports) {
             for (const s of scenarios) {
@@ -5423,7 +5423,7 @@
             }
           }
 
-          // 2. ポップオーバー 4 種＋左レール全 9 組フライアウト × 両解像度（L4=ON 込み・計 26 ケース）
+          // 2. ポップオーバー 4 種＋左レール全 9 グループフライアウト × 両解像度（L4=ON 込み・計 26 ケース）
           const popCases = [
             { sc: 'text', pop: 'font', label: 'pop:font' },
             { sc: 'text', pop: 'detail', label: 'pop:detail-text' },
@@ -5456,7 +5456,7 @@
             }
           }
 
-          // 3. Q=ON（上段アクション帯 2 段カプセル）＋L4=ON＋ポップオーバー／主要フライアウト（両解像度・計 12 ケース）
+          // 3. Q=ON（上段アクションバー 2 段カプセル）＋L4=ON＋ポップオーバー／主要フライアウト（両解像度・計 12 ケース）
           const qPopCases = [
             { sc: 'text', pop: 'font', label: 'Q+pop:font' },
             { sc: 'text', pop: 'detail', label: 'Q+pop:detail-txt' },
@@ -5557,7 +5557,7 @@
         });
         document.getElementById('btnAuditAll').addEventListener('click', runLayoutAudit);
 
-        // 選択アクション帯ボタン
+        // 選択アクションバーボタン
         actionRow.querySelectorAll('[data-sel-act]').forEach((b) => {
           b.addEventListener('click', () => {
             const act = b.dataset.selAct;
@@ -5571,7 +5571,7 @@
           });
         });
 
-        // 左ツールレール組ボタン結線（320ms 長押し＋holdFired 二重トグル防止＋キーボード初期フォーカス）
+        // 左ツールレールグループボタン結線（320ms 長押し＋holdFired 二重トグル防止＋キーボード初期フォーカス）
         function wireRailGroupButton(btnEl, popKey) {
           let holdTimer = null;
           let holdFired = false;
@@ -5773,7 +5773,7 @@
           syncUI();
         });
 
-        // 選択覆い・右パネル切替・フッター追加バー（docs/design.md:181 準拠）
+        // 選択オーバーレイ・右パネル切替・フッター追加バー（docs/design.md:181 準拠）
         document.querySelectorAll('[data-mask-toggle]').forEach((b) => {
           b.addEventListener('click', () => {
             state.showMaskOverlay = !state.showMaskOverlay;

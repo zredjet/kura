@@ -1,4 +1,4 @@
-//! ライセンスの表（M15 段 1。docs/data-model.md §4「ライセンスとクレジット（M15）」）。既定の行（`builtin` に鍵）は名前と印を
+//! ライセンスの表（M15 段 1。docs/data-model.md §4「ライセンスとクレジット（M15）」）。既定の行（`builtin` にキー）は名前とフラグを
 //! 変えられず消せない。利用者が足した行は変えられ、消すと使っていたアイテムは未設定に戻る（`ON DELETE SET NULL`。ADR-202 の
 //! 段 1 の決定 4）。
 
@@ -15,7 +15,7 @@ pub const MAX_NAME_CHARS: usize = 200;
 #[derive(Debug, Clone, PartialEq)]
 pub struct License {
     pub id: i64,
-    /// 既定の行の鍵（`cc-by-4.0` など）。利用者が足した行は None。
+    /// 既定の行のキー（`cc-by-4.0` など）。利用者が足した行は None。
     pub builtin: Option<String>,
     pub name: String,
     pub spdx: Option<String>,
@@ -32,7 +32,7 @@ pub struct License {
     pub updated_at: i64,
 }
 
-/// 足す・変えるときの中身。
+/// 足す・変えるときの内容。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LicenseInput {
     pub name: String,
@@ -45,7 +45,7 @@ pub struct LicenseInput {
     pub note: Option<String>,
 }
 
-/// 整えた中身（名前は NFC で前後の空白を除いたもの）。
+/// 整えた内容（名前は NFC で前後の空白を除いたもの）。
 struct Clean {
     name: String,
     spdx: Option<String>,
@@ -138,7 +138,7 @@ pub fn get(conn: &Connection, id: i64) -> Result<License> {
 }
 
 /// 同じ名前（大文字小文字を問わない。ASCII 以外も Rust の小文字で比べる。索引の NOCASE は ASCII だけの守り）の行がほかに
-/// あれば断る。ライセンスは少ないので全部を読んで比べる。
+/// あれば拒否する。ライセンスは少ないので全部を読んで比べる。
 fn check_name(conn: &Connection, name: &str, except: Option<i64>) -> Result<()> {
     let folded = name.to_lowercase();
     let mut stmt = conn.prepare_cached("SELECT id, name FROM licenses")?;
@@ -154,7 +154,7 @@ fn check_name(conn: &Connection, name: &str, except: Option<i64>) -> Result<()> 
     Ok(())
 }
 
-/// 利用者のライセンスを足す（並びの最後）。ID を返す。
+/// 利用者のライセンスを追加する（並びの最後）。ID を返す。
 pub fn create(conn: &Connection, input: &LicenseInput, now: i64) -> Result<i64> {
     let c = clean_input(input)?;
     check_name(conn, &c.name, None)?;
@@ -177,7 +177,7 @@ pub fn create(conn: &Connection, input: &LicenseInput, now: i64) -> Result<i64> 
     Ok(conn.last_insert_rowid())
 }
 
-/// 既定の行なら断る。
+/// 既定の行なら拒否する。
 fn editable(conn: &Connection, id: i64, verb: &str) -> Result<()> {
     let l = get(conn, id)?;
     if l.builtin.is_some() {
@@ -189,7 +189,7 @@ fn editable(conn: &Connection, id: i64, verb: &str) -> Result<()> {
     Ok(())
 }
 
-/// 利用者のライセンスを変える（既定の行は断る）。
+/// 利用者のライセンスを変える（既定の行は拒否する）。
 pub fn update(conn: &Connection, id: i64, input: &LicenseInput, now: i64) -> Result<()> {
     editable(conn, id, "変えられ")?;
     let c = clean_input(input)?;
@@ -214,7 +214,7 @@ pub fn update(conn: &Connection, id: i64, input: &LicenseInput, now: i64) -> Res
     Ok(())
 }
 
-/// 利用者のライセンスを消す（既定の行は断る）。使っていたアイテムは未設定に戻る。未設定に戻した件数を返す。
+/// 利用者のライセンスを消す（既定の行は拒否する）。使っていたアイテムは未設定に戻る。未設定に戻した件数を返す。
 pub fn delete(conn: &Connection, id: i64) -> Result<i64> {
     editable(conn, id, "消せ")?;
     let used = get(conn, id)?.items;
@@ -314,7 +314,7 @@ mod tests {
                 "{bad}"
             );
         }
-        // 変える：自分の名前のままは通り、ほかの名前とぶつかれば断る
+        // 変える：自分の名前のままは通り、ほかの名前とぶつかれば拒否する
         let mut changed = input("魔王魂 利用規約");
         changed.attribution = Attribution::Required;
         update(&conn, id, &changed, 9).unwrap();

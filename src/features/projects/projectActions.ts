@@ -32,7 +32,7 @@ async function reload(): Promise<void> {
   bumpRevision();
 }
 
-/** フォルダを選んでプロジェクトとして登録し、その一覧を開く（照らし直しは Rust が積む）。 */
+/** フォルダを選んでプロジェクトとして登録し、その一覧を開く（再照合は Rust が投入する）。 */
 export async function addProjectAction(): Promise<void> {
   const path = await pickProjectFolder(t.pickTitle);
   if (!path) return;
@@ -69,7 +69,7 @@ export async function renameProjectWithPrompt(project: ProjectDto): Promise<void
   if (name !== null) await renameProjectTo(project.id, name);
 }
 
-/** 場所を選び直す（使った記録は残し、照らし直す）。 */
+/** 場所を選び直す（使った記録は残し、再照合する）。 */
 export async function relocateProjectAction(project: ProjectDto): Promise<void> {
   const path = await pickProjectFolder(t.relocateTitle(project.name));
   if (!path) return;
@@ -81,7 +81,7 @@ export async function relocateProjectAction(project: ProjectDto): Promise<void> 
   }
 }
 
-/** 確かめてから登録を外す（開いていた一覧は「すべて」へ）。 */
+/** 確認してから登録を外す（開いていた一覧は「すべて」へ）。 */
 export async function removeProjectWithConfirm(project: ProjectDto): Promise<void> {
   const ok = await askConfirm({
     title: t.removeTitle,
@@ -101,7 +101,7 @@ export async function removeProjectWithConfirm(project: ProjectDto): Promise<voi
   }
 }
 
-/** 登録したプロジェクト全部の照らし直しを積む。 */
+/** 登録したプロジェクト全部の再照合を投入する。 */
 export async function scanProjectsAction(): Promise<void> {
   try {
     await scanProjects();
@@ -133,7 +133,7 @@ export function revealProject(project: ProjectDto): void {
 export function projectMenu(project: ProjectDto, rename: () => void): MenuEntry[] {
   const target = useProjectStore.getState().target;
   const chosen = target?.chosen === project.id;
-  // 選んでいないが登録が 1 つなので持ち出し先（外せない。ADR-207 (1)・段 6 の検証の直し）
+  // 選んでいないが登録が 1 つなので持ち出し先（外せない。ADR-207 (1)・段 6 の検証後の修正）
   const implicit = !chosen && target?.effective === project.id;
   return [
     implicit

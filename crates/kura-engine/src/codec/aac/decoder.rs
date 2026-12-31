@@ -1,9 +1,9 @@
 //! AAC-LC の raw_data_block のデコード（ISO/IEC 14496-3 4.4・4.6）：要素（SCE・CPE・LFE・DSE・PCE・FIL・END）、ICS（ics_info・
 //! section・scalefactor・pulse・TNS・スペクトル）、逆量子化、PNS・M/S・intensity・TNS、フィルタバンク。
 //!
-//! 道具の順は ISO と同じ：逆量子化 → PNS → M/S → intensity → TNS → フィルタバンク。PNS の雑音は ChaCha8（ADR-220 (3)。
-//! 決まった種から流れの頭から順に使う）。M/S は両方のチャンネルの帯が普通の符号表（1〜11）のときだけ、PNS の帯は M/S の
-//! 印があれば両方のチャンネルに同じ乱数の並びを使う（ISO 4.6.13.3）。
+//! ツールの順は ISO と同じ：逆量子化 → PNS → M/S → intensity → TNS → フィルタバンク。PNS の雑音は ChaCha8（ADR-220 (3)。
+//! 決まったシードから流れの先頭から順に使う）。M/S は両方のチャンネルのバンドが普通の符号表（1〜11）のときだけ、PNS のバンドは M/S の
+//! フラグがあれば両方のチャンネルに同じ乱数の並びを使う（ISO 4.6.13.3）。
 
 use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::Rng;
@@ -25,32 +25,32 @@ const INTENSITY_HCB: u8 = 15;
 /// LC の TNS の次数の上限（長い窓・短い窓）。
 const TNS_MAX_ORDER_LONG: usize = 12;
 const TNS_MAX_ORDER_SHORT: usize = 7;
-/// PNS の雑音の種（決まった値）。
+/// PNS の雑音のシード（決まった値）。
 const PNS_SEED: u64 = 0x6161_632d_706e_7331;
 
-/// PNS の雑音の源。
+/// PNS の雑音のソース。
 // 小さな変種は試験だけ（本番は ChaCha8 だけなので、包まずに持つ）
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum Noise {
-    /// ChaCha8（ADR-220 (3)）。M/S の印のある帯で両方とも雑音なら、同じ並びを使う（ISO 4.6.13.3）。値は帯ごとに、乱数の
-    /// バイト列（`fill_bytes`）の 1 バイト b ごとに 2b − 255（−255〜255 の奇数で、平均がちょうど 0）。帯ごとにエネルギーで
-    /// 正規化するので大きさは効かず、ChaCha8 のブロックを作る手間が小さく、2 乗の和は整数でちょうど求まる。
+    /// ChaCha8（ADR-220 (3)）。M/S のフラグのあるバンドで両方とも雑音なら、同じ並びを使う（ISO 4.6.13.3）。値はバンドごとに、乱数の
+    /// バイト列（`fill_bytes`）の 1 バイト b ごとに 2b − 255（−255〜255 の奇数で、平均がちょうど 0）。バンドごとにエネルギーで
+    /// 正規化するので大きさは効かず、ChaCha8 のブロックを作る計算コストが小さく、2 乗の和は整数でちょうど求まる。
     ChaCha(ChaCha8Rng),
-    /// 試験だけ：ffmpeg（9.0 の浮動小数の読み手）と同じ LCG（状態をそのまま `i32` にした値）。チャンネルをまたいで 1 つの
-    /// 並びを順に使い、M/S の印のある帯も別の並び（ffmpeg の形。PNS の帯まで ffmpeg と波形で照らすため）。
+    /// 試験だけ：ffmpeg（9.0 の浮動小数のリーダー）と同じ LCG（状態をそのまま `i32` にした値）。チャンネルをまたいで 1 つの
+    /// 並びを順に使い、M/S のフラグのあるバンドも別の並び（ffmpeg の形。PNS のバンドまで ffmpeg と波形で照合するため）。
     #[cfg(test)]
     Ffmpeg(u32),
 }
 
 impl Noise {
-    /// 帯 `dst` に雑音の生の値を書き、その 2 乗の和を返す。
+    /// バンド `dst` に雑音の生の値を書き、その 2 乗の和を返す。
     fn fill(&mut self, dst: &mut [f32]) -> f64 {
         match self {
             Self::ChaCha(r) => {
                 let mut bytes = [0u8; 1024];
                 let bytes = &mut bytes[..dst.len().min(1024)];
                 r.fill_bytes(bytes);
-                // x² ≤ 65,025 で、帯（1,024 まで）の和も u32 に収まる
+                // x² ≤ 65,025 で、バンド（1,024 まで）の和も u32 に収まる
                 let mut energy = 0u32;
                 for (v, b) in dst.iter_mut().zip(bytes.iter()) {
                     let x = 2 * i32::from(*b) - 255;
@@ -81,7 +81,7 @@ impl Noise {
     }
 }
 
-/// 配置（channel_configuration 1〜7）ごとの要素の並びと、書く面（kura の並び：WAV のチャンネルの印の順）。
+/// 配置（channel_configuration 1〜7）ごとの要素の並びと、書く面（kura の並び：WAV のチャンネルのフラグの順）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Slot {
     Sce(usize),
@@ -136,7 +136,7 @@ struct TnsFilter {
 struct Ics {
     info: Info,
     band_type: [[u8; 64]; 8],
-    /// スケールファクター・雑音のエネルギー・intensity の位置（帯の種類で意味が違う）。
+    /// スケールファクター・雑音のエネルギー・intensity の位置（バンドの種類で意味が違う）。
     sf: [[i32; 64]; 8],
     /// 窓ごとの TNS の濾波器（数と並び）。
     tns: [[TnsFilter; 4]; 8],
@@ -178,7 +178,7 @@ pub(crate) struct AacDecoder {
     states: Vec<Channel>,
     pub(crate) noise: Noise,
     ics: [Box<Ics>; 2],
-    /// 出す標本（面 × 1024）。
+    /// 出すサンプル（面 × 1024）。
     pub planes: Vec<Vec<f32>>,
     /// x^(4/3)（0〜8191）。
     pow43: Vec<f32>,
@@ -220,7 +220,7 @@ impl AacDecoder {
         })
     }
 
-    /// 1 つの raw_data_block を読み、1,024 フレームを [`AacDecoder::planes`] に書く。SBR の拡張（帯域の中の HE-AAC の印）・
+    /// 1 つの raw_data_block を読み、1,024 フレームを [`AacDecoder::planes`] に書く。SBR の拡張（帯域の中の HE-AAC のフラグ）・
     /// CCE・配置と合わない要素の並びは `Unsupported`、壊れたものは `Decode`。
     pub fn decode(&mut self, packet: &[u8]) -> Result<usize, EngineError> {
         let mut bits = Bits::new(packet);
@@ -379,7 +379,7 @@ struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    /// 窓の帯の区切り（長い窓か短い窓）。
+    /// 窓のバンドの区切り（長い窓か短い窓）。
     fn swb(&self, info: &Info) -> &'static [usize] {
         if info.short() {
             self.swb_short
@@ -419,12 +419,12 @@ impl Ctx<'_> {
             }
         }
         if info.max_sfb > self.swb(&info).len() - 1 {
-            return Err(decode_err("max_sfb が帯の数を超えます"));
+            return Err(decode_err("max_sfb がバンドの数を超えます"));
         }
         Ok(info)
     }
 
-    /// individual_channel_stream（common_window なら `common` の ics_info）。スペクトルは逆量子化まで（PNS の帯は 0）。
+    /// individual_channel_stream（common_window なら `common` の ics_info）。スペクトルは逆量子化まで（PNS のバンドは 0）。
     fn ics(
         &self,
         bits: &mut Bits<'_>,
@@ -514,7 +514,7 @@ impl Ctx<'_> {
             let start = bits.read(6)? as usize;
             let mut k = *swb
                 .get(start)
-                .ok_or_else(|| decode_err("pulse の帯が範囲の外です"))?;
+                .ok_or_else(|| decode_err("pulse のバンドが範囲の外です"))?;
             for p in pulses.iter_mut().take(n_pulse) {
                 k += bits.read(5)? as usize;
                 let amp = bits.read(4)? as i32;
@@ -586,7 +586,7 @@ impl Ctx<'_> {
                 "gain control（SSR）のある AAC は次の段で読みます",
             ));
         }
-        // spectral_data（窓の組ごとに、帯ごとに組の窓を順に）。pulse がなければ（ほとんど）読みながら逆量子化まで、あれば
+        // spectral_data（窓の組ごとに、バンドごとに組の窓を順に）。pulse がなければ（ほとんど）読みながら逆量子化まで、あれば
         // 量子化した値に pulse を足してから
         let (pow43, gains) = (self.pow43, self.gain);
         let dequant = |gain: f32| {
@@ -647,7 +647,7 @@ impl Ctx<'_> {
             }
             win0 += info.group_len[g];
         }
-        // pulse を量子化した値に足す（普通の帯だけ。0 は − 側）
+        // pulse を量子化した値に足す（普通のバンドだけ。0 は − 側）
         for &(k, amp) in pulses.iter().take(n_pulse) {
             let sfb = swb.iter().rposition(|o| *o <= k).unwrap_or(0);
             if sfb < info.max_sfb && (1..=11).contains(&ics.band_type[0][sfb]) {
@@ -677,7 +677,7 @@ impl Ctx<'_> {
     }
 }
 
-/// 帯 `out` の符号語を表 `book` で読み、値（escape まで読んだ量子化した値）を 1 つずつ `put` に渡す（`escape` は表 11）。
+/// バンド `out` の符号語を表 `book` で読み、値（escape まで読んだ量子化した値）を 1 つずつ `put` に渡す（`escape` は表 11）。
 /// 符号語と符号のビット（符号なしの表の 0 でない値ごとに 1 ビット）は、手元に持つ 64 ビットの窓から読み（符号語は 19 ビット、
 /// 符号は 4 ビットまで。窓の残りが 32 ビットを切ったら詰め直す）、値は記号と符号のビットの組の表から引く。
 fn spectral<T>(
@@ -689,7 +689,7 @@ fn spectral<T>(
 ) -> Result<(), EngineError> {
     let dim = book.dim;
     if !out.len().is_multiple_of(dim) {
-        return Err(decode_err("符号語が帯の終わりを越えます"));
+        return Err(decode_err("符号語がバンドの終わりを越えます"));
     }
     let total = bits.total();
     let mut pos = bits.pos();
@@ -720,7 +720,7 @@ fn spectral<T>(
             .values(sym as usize, signs)
             .ok_or_else(|| decode_err("ハフマンの符号が正しくありません"))?;
         if escape && (v[0].unsigned_abs() == 16 || v[1].unsigned_abs() == 16) {
-            // escape は一般の読み手で
+            // escape は一般のリーダーで
             bits.set_pos(pos);
             for (d, x) in dst.iter_mut().zip(v) {
                 let mut q = i32::from(*x);
@@ -751,7 +751,7 @@ fn spectral<T>(
     Ok(())
 }
 
-/// PNS（雑音の帯）。`r` があれば CPE で、M/S の印のある帯で両方とも雑音なら同じ乱数の並びを使う。帯の値は
+/// PNS（雑音のバンド）。`r` があれば CPE で、M/S のフラグのあるバンドで両方とも雑音なら同じ乱数の並びを使う。バンドの値は
 /// 生の雑音 × (2^(nrg/4) / √(2 乗の和))（ISO 4.6.13.3。掛ける数は f64 で求めて f32 に丸める）。
 fn pns(ctx: &Ctx<'_>, l: &mut Ics, mut r: Option<&mut Ics>, rng: &mut Noise, ms: &[[bool; 64]; 8]) {
     let correlated = rng.correlated();
@@ -759,7 +759,7 @@ fn pns(ctx: &Ctx<'_>, l: &mut Ics, mut r: Option<&mut Ics>, rng: &mut Noise, ms:
     let swb = ctx.swb(&info);
     let win_len = if info.short() { 128 } else { 1024 };
     let mut buf = [0f32; 1024];
-    // 2^(nrg/4)（普通の帯の利得の表 2^((sf − 100)/4) と同じ式なので、その値）。壊れた入力で範囲を外れた nrg は、ffmpeg と
+    // 2^(nrg/4)（普通のバンドの利得の表 2^((sf − 100)/4) と同じ式なので、その値）。壊れた入力で範囲を外れた nrg は、ffmpeg と
     // 同じく −100〜155 に収める（倍率を有限にする。正しいファイルはこの範囲）
     let level = |nrg: i32| {
         let i = (nrg.clamp(-100, 155) + 100) as usize;
@@ -785,7 +785,7 @@ fn pns(ctx: &Ctx<'_>, l: &mut Ics, mut r: Option<&mut Ics>, rng: &mut Noise, ms:
                 continue;
             }
             let (lo, hi) = (swb[sfb], swb[sfb + 1]);
-            // CPE で M/S の印があり、右も雑音なら同じ並び
+            // CPE で M/S のフラグがあり、右も雑音なら同じ並び
             let mut both = r
                 .as_deref_mut()
                 .filter(|r| correlated && ms_g[sfb] && r.band_type[g][sfb] == NOISE_HCB);
@@ -809,7 +809,7 @@ fn pns(ctx: &Ctx<'_>, l: &mut Ics, mut r: Option<&mut Ics>, rng: &mut Noise, ms:
         }
         win0 += info.group_len[g];
     }
-    // 右の残りの雑音の帯（左と同じ並びにしなかったもの）
+    // 右の残りの雑音のバンド（左と同じ並びにしなかったもの）
     if let Some(r) = r {
         let info = r.info;
         let swb = ctx.swb(&info);
@@ -839,7 +839,7 @@ fn pns(ctx: &Ctx<'_>, l: &mut Ics, mut r: Option<&mut Ics>, rng: &mut Noise, ms:
     }
 }
 
-/// M/S（両方の帯が普通の符号表のときだけ）。
+/// M/S（両方のバンドが普通の符号表のときだけ）。
 fn mid_side(ctx: &Ctx<'_>, l: &mut Ics, r: &mut Ics, ms: &[[bool; 64]; 8]) {
     let info = l.info;
     let swb = ctx.swb(&info);
@@ -864,7 +864,7 @@ fn mid_side(ctx: &Ctx<'_>, l: &mut Ics, r: &mut Ics, ms: &[[bool; 64]; 8]) {
     }
 }
 
-/// intensity（右の帯が intensity の符号表のとき、左から作る）。
+/// intensity（右のバンドが intensity の符号表のとき、左から作る）。
 fn intensity(ctx: &Ctx<'_>, l: &Ics, r: &mut Ics, ms: &[[bool; 64]; 8], ms_mask: bool) {
     let info = r.info;
     let swb = ctx.swb(&info);
@@ -987,7 +987,7 @@ mod tests {
         }
     }
 
-    /// MSB から書くビットの書き手（試験の raw_data_block を組む）。
+    /// MSB から書くビットのライター（試験の raw_data_block を組む）。
     #[derive(Default)]
     struct W {
         out: Vec<u8>,
@@ -1010,8 +1010,8 @@ mod tests {
         }
     }
 
-    /// モノラルの SCE（長い窓・max_sfb 1・帯 0 は符号表 0）。`zero_section` なら、その前に符号表 1・長さ 0 の区間を置く
-    /// （構文では許される。前の symphonia・ffmpeg も読む。見直しの指摘）。
+    /// モノラルの SCE（長い窓・max_sfb 1・バンド 0 は符号表 0）。`zero_section` なら、その前に符号表 1・長さ 0 の区間を置く
+    /// （構文では許される。前の symphonia・ffmpeg も読む。レビューの指摘）。
     fn silent_sce(w: &mut W, zero_section: bool) {
         w.put(0, 3).put(0, 4).put(100, 8); // SCE・tag・global_gain
         w.put(0, 1).put(0, 2).put(0, 1).put(1, 6).put(0, 1); // ics_info
@@ -1032,7 +1032,7 @@ mod tests {
             assert_eq!(dec.decode(&w.out).unwrap(), 1024, "{zero_section}");
             assert!(dec.planes[0][..1024].iter().all(|v| *v == 0.0));
         }
-        // FIL の count = 15・esc_count = 0（cnt = 14。esc_count − 1 であふれない。見直しの指摘）
+        // FIL の count = 15・esc_count = 0（cnt = 14。esc_count − 1 であふれない。レビューの指摘）
         let mut w = W::default();
         silent_sce(&mut w, false);
         w.put(6, 3).put(15, 4).put(0, 8).put(0, 4);

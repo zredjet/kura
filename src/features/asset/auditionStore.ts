@@ -1,6 +1,6 @@
 /**
  * ループの試聴の状態と操作（design.md §3.1「ループの試聴」・§6 の L）。素材の欄のボタン・L のキー・メニューの
- * 「ループを試聴」が同じ口を通す。一度に 1 つだけで、始めるとプレーヤーを一時停止し、効果音を止める。
+ * 「ループを試聴」が同じ関数を通す。一度に 1 つだけで、始めるとプレーヤーを一時停止し、効果音を止める。
  * クイックルック中は始めない（クイックルックは自分の `<audio>` で鳴らす。効果音の即再生と同じ条件。決定 13）。
  * 逆に、プレーヤーが鳴り始めたら（シアターの再生ボタンなど）試聴を止める（重ねない）。素材の欄が消えたら、その欄の
  * アイテムの試聴を止める（AssetSection。シアターの情報のパネルにも出るので、止める操作が画面に残らないように）。
@@ -65,7 +65,7 @@ export interface AuditionTarget {
 
 /**
  * 試聴できない理由（できるなら null）。音声でないもの・解析の事実（レート・チャンネル）がないもの・作れない
- * レート（3〜384kHz の外。文脈を元のレートで作れないので補間になる）。
+ * レート（3〜384kHz の外。コンテキストを元のレートで作れないので補間になる）。
  */
 export function auditionBlocker(asset: AssetDto): string | null {
   if (asset.kind !== 'audio') {
@@ -100,7 +100,7 @@ export function auditionTarget(asset: AssetDto): AuditionTarget | null {
 const recent = new Map<number, AssetDto>();
 const RECENT_MAX = 16;
 
-/** 読んだ素材の欄を覚える（useAssetData が呼ぶ）。 */
+/** 読んだ素材の欄を保持する（useAssetData が呼ぶ）。 */
 export function rememberAsset(asset: AssetDto): void {
   recent.delete(asset.itemId);
   recent.set(asset.itemId, asset);
@@ -111,7 +111,7 @@ export function rememberAsset(asset: AssetDto): void {
   }
 }
 
-/** 覚えている素材の欄。 */
+/** 保持している素材の欄。 */
 export function recentAsset(itemId: number): AssetDto | undefined {
   return recent.get(itemId);
 }
@@ -130,7 +130,7 @@ function quickLookOpen(): boolean {
 }
 
 /**
- * 試聴できなかった理由の知らせ。混んでいる（/pcm の 503・Busy）・Rust の失敗（日本語の message）のほかは、HTTP の番号や
+ * 試聴できなかった理由の通知。混んでいる（/pcm の 503・Busy）・Rust の失敗（日本語の message）のほかは、HTTP の番号や
  * WebKit の英語の message を出さずに分かる言葉にする（/pcm の 404 はファイルがない、416 は範囲の外、507 は空き不足）。
  */
 function failureText(error: unknown): string {
@@ -154,7 +154,7 @@ function failureText(error: unknown): string {
 }
 
 /**
- * 試聴を始める。キー・クリックの処理の中から呼ぶ（文脈の resume を、取る前に呼ぶため）。
+ * 試聴を始める。キー・クリックの処理の中から呼ぶ（コンテキストの resume を、取る前に呼ぶため）。
  * 長さ・ループ点は /pcm の応答（同じ読み取り）で決める（試聴の設定が長さに収まればそれ、なければファイルのループ点、
  * それもなければ全体を回す）。
  * クイックルック中は何もしない（素材の欄を読んでいる間にクイックルックを開いたときも）。
@@ -188,7 +188,7 @@ export function startAudition(target: AuditionTarget, fromStart = false): void {
         return;
       }
       useAuditionStore.setState(IDLE);
-      // ライブラリを閉じた・切り替えた中止（/pcm の 409。ADR-185）は読めなかったのではないので知らせない
+      // ライブラリを閉じた・切り替えた中止（/pcm の 409。ADR-185）は読めなかったのではないので通知しない
       if (
         out.status === 'failed' &&
         out.error instanceof MediaHttpError &&
@@ -210,7 +210,7 @@ export function stopAudition(): void {
  * 試聴のループの設定を保存したあと（試聴のループのシート。design.md §3.1）：そのアイテムを試聴中なら、読み直した素材の欄の
  * 区間で鳴らし直す（ファイルのループ点に戻したならファイルのループ点か全体）。鳴らし方は読み終えたときのもの（継ぎ目の手前
  * から・［はじめから］）。試聴していなければ何もしない。読み終える前に止めた・ほかのアイテムへ移ったら鳴らさない。読み直せ
- * なければ、前の区間を鳴らし続けずに止める。試聴中の文脈は動いているので、クリックの処理の外（読み直しの応え）から始めてよい。
+ * なければ、前の区間を鳴らし続けずに止める。試聴中のコンテキストは動いているので、クリックの処理の外（読み直しの応答）から始めてよい。
  */
 export function restartAudition(itemId: number): void {
   const isAuditioning = () => {

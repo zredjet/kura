@@ -120,7 +120,7 @@ describe('コマの長さと時間軸', () => {
     expect(frameAt(tr, 95)).toEqual({ frame: 2, step: 3 });
   });
 
-  it('1ms のコマが続いても全体の時間は正しい（16ms の刻みで飛ばすだけ）', () => {
+  it('1ms のコマが続いても全体の時間は正しい（16ms の刻みでスキップするだけ）', () => {
     const tr = track(new Array<number>(100).fill(1));
     expect(tr.period).toBe(100);
     expect(frameAt(tr, 16).frame).toBe(16);
@@ -216,7 +216,7 @@ describe('格子のセル（エンジンと共有のベクタ。sprite.split_gri
     expect(gridCells(2 ** 32 - 1, 2 ** 32 - 1, one)).toHaveLength(MAX_FRAMES);
   });
 
-  it('帯の中のコマの位置（行ごとに左から cols 個ずつ）', () => {
+  it('バーの中のコマの位置（行ごとに左から cols 個ずつ）', () => {
     expect(stripCell(0, 4, 32, 24)).toEqual({ x: 0, y: 0 });
     expect(stripCell(5, 4, 32, 24)).toEqual({ x: 32, y: 24 });
     expect(stripCell(3, 1, 32, 24)).toEqual({ x: 0, y: 72 });

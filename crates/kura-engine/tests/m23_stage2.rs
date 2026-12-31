@@ -1607,7 +1607,7 @@ fn e77_6_e18_e21_e25_e31_e32_multithread_appended_cancel_view_preview() {
 
 /// 4096² RGBA8・3 スレッドの全面線形／円形／角度グラデーション実測（NFR-12 ≤ 25 ms 確認用）。
 #[test]
-#[ignore = "測り（--release -- --ignored --nocapture）"]
+#[ignore = "計測（--release -- --ignored --nocapture）"]
 #[allow(clippy::disallowed_methods)]
 fn bench_gradient_4096() {
     use std::time::Instant;

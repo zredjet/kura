@@ -2,7 +2,7 @@
 //!
 //! - ワイルドカード（`adjust.*` 等）を使わず、13 個の純粋点演算のみを [`LUT_EXPORT_ALLOWLIST`] で列挙する。
 //! - 空間依存・解析依存・複数レイヤー・描画・マスク・画像変形などの有効ノードが 1 つでも含まれる場合は
-//!   黙って飛ばさず、`check_lut_exportable` がブロックしている操作 ID を返す。
+//!   通知なしにスキップせず、`check_lut_exportable` がブロックしている操作 ID を返す。
 //! - 実際のグラフを合成 `Rgb16` 恒等格子画像（`size × size²`）に対して `engine.render` で評価するため、
 //!   連鎖した `adjust.lut_3d` や `working_color_space` を含めてエディタの実描画と 1 ビット整合する。
 
@@ -131,7 +131,7 @@ fn prune_disabled_for_export(graph: &Graph) -> Result<Graph, Vec<String>> {
 
 /// グラフを `.cube` 3D LUT として書き出せるか検査する。
 ///
-/// 先に無効（`enabled == false`）なノード・未到達枝を刈ってから、到達可能なノードのみを
+/// 先に無効（`enabled == false`）なノード・未到達ブランチを刈ってから、到達可能なノードのみを
 /// [`LUT_EXPORT_ALLOWLIST`] と照合する。非許可操作があれば重複を除いて出現順に返す。
 pub fn check_lut_exportable(graph: &Graph) -> Result<(), Vec<String>> {
     let pruned = prune_disabled_for_export(graph)?;

@@ -13,7 +13,7 @@ import {
 } from './bindings';
 import { unwrap } from './result';
 
-/** 1 件のレシピ（文書・結び付け・ML 入力・事前解析・旧版の印）。 */
+/** 1 件のレシピ（文書・結び付け・ML 入力・事前解析・旧バージョンのマーク）。 */
 export type RecipeDto = RecipeDto_Serialize;
 /** 作る・差し替えるときに渡す結び付け。 */
 export type RecipeBinding = Binding_Deserialize;
@@ -55,7 +55,7 @@ export interface RecipePick {
   preSteps?: PreAnalysisStepInput[];
 }
 
-/** エディタの頭の文書からレシピを作る（レシピとして保存…）。ID を返す。 */
+/** エディタの先頭の文書からレシピを作る（レシピとして保存…）。ID を返す。 */
 export function createRecipe(name: string, description: string, pick: RecipePick): Promise<number> {
   return unwrap(
     commands.recipeCreate(
@@ -70,7 +70,7 @@ export function createRecipe(name: string, description: string, pick: RecipePick
   );
 }
 
-/** レシピの中身をエディタの頭の文書から作り直して差し替える（見本で編集の保存。ID・名前・説明・並びはそのまま）。 */
+/** レシピの内容をエディタの先頭の文書から作り直して差し替える（見本で編集の保存。ID・名前・説明・並びはそのまま）。 */
 export function replaceRecipe(id: number, pick: RecipePick): Promise<null> {
   return unwrap(
     commands.recipeReplace(
@@ -104,7 +104,7 @@ export function duplicateRecipe(id: number): Promise<number> {
   return unwrap(commands.recipeDuplicate(id));
 }
 
-/** すぐ消す（画面は確かめてから）。 */
+/** すぐ消す（画面は確認してから）。 */
 export function deleteRecipe(id: number): Promise<null> {
   return unwrap(commands.recipeDelete(id));
 }
@@ -114,7 +114,7 @@ export function exportRecipe(id: number, path: string): Promise<null> {
   return unwrap(commands.recipeExport(id, path));
 }
 
-/** `.kurarecipe` を読み込んで足す（開くダイアログで選んだ絶対パス）。旧版の操作を含めば `notes` に印。 */
+/** `.kurarecipe` を読み込んで足す（開くダイアログで選んだ絶対パス）。旧バージョンの操作を含めば `notes` にマーク。 */
 export function importRecipe(path: string): Promise<RecipeImportedDto> {
   return unwrap(commands.recipeImport(path));
 }

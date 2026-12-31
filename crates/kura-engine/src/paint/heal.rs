@@ -18,7 +18,7 @@ use crate::paint::soft_brush::{
 };
 use crate::value::{PixelFormat, Raster, TILE};
 
-/// 修復ブラシの筆跡外接矩形の面積上限（`1024 × 1024 = 1,048,576` 画素。docs/editing.md §23.4）。
+/// 修復ブラシのストローク外接矩形の面積上限（`1024 × 1024 = 1,048,576` 画素。docs/editing.md §23.4）。
 pub const MAX_HEAL_BBOX_AREA: u64 = 1_048_576;
 
 /// V-cycle の最大段数（最粗格子 `max(w, h) <= 8` まで動的に降りる）。
@@ -62,7 +62,7 @@ pub fn heal_work_bytes(points: &[IPoint], brush: SoftBrush, w: u64, h: u64) -> u
     heal_bbox_area(points, brush, w, h).saturating_mul(64)
 }
 
-/// 修復ブラシ 1 回の手間見積もり（`MAX_PAINT_WORK` で検査）。
+/// 修復ブラシ 1 回の計算コスト見積もり（`MAX_PAINT_WORK` で検査）。
 pub fn heal_work(points: &[IPoint], brush: SoftBrush, w: u64, h: u64) -> u64 {
     let base = crate::paint::soft_brush::soft_stroke_work(points, brush, w, h);
     let area = heal_bbox_area(points, brush, w, h);
@@ -270,7 +270,7 @@ fn choose_spot_guidance(
 ///
 /// 各軸の間引きは `0, 2, 4, ..., 2*(cw-2), fw-1` を選び、最外周境界（Dirichlet/Neumann）を
 /// 常に粗格子の終端ノードへ一致させる。これにより `i < w - 1` は `i * s`、`i == w - 1` は
-/// `max_coord` の閉形式で座標が一意に決まり、補助配列ゼロバイトで任意の非 2 べき寸法・
+/// `max_coord` の閉形式で座標が一意に規則、補助配列ゼロバイトで任意の非 2 べき寸法・
 /// 異方性間引きを 2 次精度で収束させる。
 struct MgLevel {
     w: usize,

@@ -136,7 +136,7 @@ pub(super) fn child() {
     let opts = (case.opts)();
     let path = Path::new(&file);
     pool.install(|| {
-        // 基準はファイルに触れる前まで（形を読むのに全体を読む形式（aseprite）の分も、読む段に入れる）
+        // 基準はファイルに触れる前まで（形を読むのに全体を読む形式（aseprite）の部分も、読む段に入れる）
         if stage == "base" {
             return;
         }

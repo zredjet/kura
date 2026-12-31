@@ -1,9 +1,9 @@
-//! 文書を内容アドレスの部品で DB に置く・読む（`edit_objects`・`edit_edges`。docs/data-model.md §4「保存と版（M12）」、
+//! 文書を内容アドレスの部品で DB に置く・読む（`edit_objects`・`edit_edges`。docs/data-model.md §4「保存とバージョン（M12）」、
 //! 部品の形は docs/editing.md §4.4 と `kura_engine::doc_parts`）。
 //!
-//! 同じ中身の部品は 1 行だけ持つ（筆を足した版どうしで前の切れ目とほかのノードを共有する）。読むときは根から 2 段の子を
-//! 1 つの再帰の問い合わせで集め、エンジンの `doc_parts::join` で本文からダイジェストを求め直して照らしてつなぐ。部品の行は
-//! 消さない（どの版・下書きからも参照されない部品の片付けは段 3 の GC）。
+//! 同じ内容の部品は 1 行だけ持つ（ブラシを足したバージョンどうしで前の切れ目とほかのノードを共有する）。読むときはルートから 2 段の子を
+//! 1 つの再帰の問い合わせで集め、エンジンの `doc_parts::join` で本文からダイジェストを求め直して照合してつなぐ。部品の行は
+//! 消さない（どのバージョン・下書きからも参照されない部品の片付けは段 3 の GC）。
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -14,8 +14,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::from_engine;
 use crate::{CoreError, Result};
 
-/// 文書の部品を DB に置き、根（doc の部品）の行の ID を返す（呼び手のトランザクションの中で）。子から順に入れ、すでにある部品は
-/// そのまま使う（`ON CONFLICT(digest) DO NOTHING`）。新しく入れた親の分だけ辺を足す（同じダイジェストの部品は同じ本文・
+/// 文書の部品を DB に置き、ルート（doc の部品）の行の ID を返す（呼び出し側のトランザクションの中で）。子から順に入れ、すでにある部品は
+/// そのまま使う（`ON CONFLICT(digest) DO NOTHING`）。新しく入れた親の範囲だけ辺を足す（同じダイジェストの部品は同じ本文・
 /// 同じ子なので、すでにある部品の辺はもうある）。
 pub fn put_doc(tx: &Connection, parts: &DocParts, now: i64) -> Result<i64> {
     let mut insert = tx.prepare_cached(
@@ -50,15 +50,15 @@ pub fn put_doc(tx: &Connection, parts: &DocParts, now: i64) -> Result<i64> {
             edge.execute(params![id, ord, child_id])?;
         }
     }
-    ids.get(&parts.root)
-        .copied()
-        .ok_or_else(|| CoreError::Invalid(format!("文書の根 {} が部品にありません", parts.root)))
+    ids.get(&parts.root).copied().ok_or_else(|| {
+        CoreError::Invalid(format!("文書のルート {} が部品にありません", parts.root))
+    })
 }
 
-/// 根の行 `doc_id` から部品を集めてつなぎ、文書の正規の JSON のバイト列を返す。部品がない・壊れていれば Invalid
-/// （根の行がなければ NotFound）、大きすぎれば TooLarge。
+/// ルートの行 `doc_id` から部品を集めてつなぎ、文書の正規の JSON のバイト列を返す。部品がない・壊れていれば Invalid
+/// （ルートの行がなければ NotFound）、大きすぎれば TooLarge。
 pub fn load_doc_bytes(conn: &Connection, doc_id: i64) -> Result<Vec<u8>> {
-    // 根（深さ 0）・ノード（1）・切れ目（2）。UNION で同じ部品は 1 度だけ
+    // ルート（深さ 0）・ノード（1）・切れ目（2）。UNION で同じ部品は 1 度だけ
     let mut stmt = conn.prepare_cached(
         "WITH RECURSIVE t(id, depth) AS (
            SELECT ?1, 0
@@ -86,7 +86,7 @@ pub fn load_doc_bytes(conn: &Connection, doc_id: i64) -> Result<Vec<u8>> {
                 ))
             })?;
         let kind = PartKind::parse(&kind).ok_or_else(|| {
-            CoreError::Invalid(format!("文書の部品 {id} の種類 {kind} を知りません"))
+            CoreError::Invalid(format!("文書の部品 {id} の種類 {kind} は未対応です"))
         })?;
         if id == doc_id {
             root = Some(digest);
@@ -98,7 +98,7 @@ pub fn load_doc_bytes(conn: &Connection, doc_id: i64) -> Result<Vec<u8>> {
     doc_parts::join(&root, &parts).map_err(|e| from_engine("文書の部品をつなげません", e))
 }
 
-/// 根の行 `doc_id` の文書を読む（つないだバイト列を `Engine::load` に通す。スキーマの移行と、知らない操作・版の確かめを含む）。
+/// ルートの行 `doc_id` の文書を読む（つないだバイト列を `Engine::load` に通す。スキーマの移行と、未対応の操作・バージョンの確認を含む）。
 pub fn load_doc(conn: &Connection, engine: &Engine, doc_id: i64) -> Result<Graph> {
     let bytes = load_doc_bytes(conn, doc_id)?;
     engine
@@ -106,7 +106,7 @@ pub fn load_doc(conn: &Connection, engine: &Engine, doc_id: i64) -> Result<Graph
         .map_err(|e| from_engine("文書を読めません", e))
 }
 
-/// 根のダイジェストから、DB に置いた文書（doc の部品）の行の ID を引く（なければ None）。
+/// ルートのダイジェストから、DB に置いた文書（doc の部品）の行の ID を引く（なければ None）。
 pub fn doc_id_by_digest(conn: &Connection, digest: &Digest) -> Result<Option<i64>> {
     let mut stmt =
         conn.prepare_cached("SELECT id FROM edit_objects WHERE digest = ?1 AND kind = 'doc'")?;
@@ -157,7 +157,7 @@ mod tests {
                 g.to_canonical_json().unwrap()
             );
             assert_eq!(load_doc(&conn, &engine, id).unwrap(), g);
-            // 同じ文書を置き直しても行は増えず、同じ根
+            // 同じ文書を置き直しても行は増えず、同じルート
             let objects = count(&conn, "edit_objects");
             assert_eq!(put_doc(&conn, &parts, 2).unwrap(), id);
             assert_eq!(count(&conn, "edit_objects"), objects);
@@ -170,8 +170,8 @@ mod tests {
         assert!(violations_empty(&conn));
     }
 
-    /// 筆を足した版どうしで部品を共有する：200 本 → 210 本で新しく書くのは、最後の切れ目・描画のノード・根の 3 行と、
-    /// 新しいノード（切れ目 4 つ）と根（ノード 2 つ）の辺だけ。
+    /// ブラシを足したバージョンどうしで部品を共有する：200 本 → 210 本で新しく書くのは、最後の切れ目・描画のノード・ルートの 3 行と、
+    /// 新しいノード（切れ目 4 つ）とルート（ノード 2 つ）の辺だけ。
     #[test]
     fn appending_ten_strokes_writes_only_the_last_chunk_the_node_and_the_root() {
         let conn = test_conn();
@@ -198,7 +198,7 @@ mod tests {
         );
     }
 
-    /// 同じ切れ目を 2 回参照するノード（同じ動作を 130 個：切れ目 0 と 1 が同じ中身）も、置いて読み直せる。辺は ord ごとに
+    /// 同じ切れ目を 2 回参照するノード（同じ動作を 130 個：切れ目 0 と 1 が同じ内容）も、置いて読み直せる。辺は ord ごとに
     /// 1 行（ord 0・1 が同じ子）、部品は 1 行だけで、置き直しても行は増えない。
     #[test]
     fn a_node_that_refers_to_the_same_chunk_twice_round_trips() {
@@ -240,7 +240,7 @@ mod tests {
         );
         assert_eq!(edges[0].1, edges[1].1, "切れ目 0 と 1 は同じ部品");
         assert_ne!(edges[1].1, edges[2].1);
-        // 部品は根・ノード・切れ目 2 つ（同じ中身の切れ目は 1 行）
+        // 部品はルート・ノード・切れ目 2 つ（同じ内容の切れ目は 1 行）
         assert_eq!(count(&conn, "edit_objects"), 4);
         // (b) 読み直すと同じ文書
         assert_eq!(
@@ -248,7 +248,7 @@ mod tests {
             g.to_canonical_json().unwrap()
         );
         assert_eq!(load_doc(&conn, &engine, id).unwrap(), g);
-        // (c) 置き直しても行は増えず、同じ根
+        // (c) 置き直しても行は増えず、同じルート
         let (objects, all_edges) = (count(&conn, "edit_objects"), count(&conn, "edit_edges"));
         assert_eq!(put_doc(&conn, &parts, 2).unwrap(), id);
         assert_eq!(
@@ -259,7 +259,7 @@ mod tests {
         assert!(violations_empty(&conn));
     }
 
-    /// DB の部品が壊れていれば（本文の書き換え・知らない種類・足りない辺）、つながずに Invalid。
+    /// DB の部品が壊れていれば（本文の書き換え・未知の種類・足りない辺）、つながずに Invalid。
     #[test]
     fn damaged_rows_are_refused() {
         let conn = test_conn();
@@ -276,7 +276,7 @@ mod tests {
 
         let conn = test_conn();
         let id = put_doc(&conn, &split(&doc_with(130)).unwrap(), 1).unwrap();
-        // 知らない種類は CHECK が断る（DB の外で書き換えられたものは読むときに断る）
+        // 未知の種類は CHECK が拒否する（DB の外で書き換えられたものは読むときに拒否する）
         assert!(
             conn.execute("UPDATE edit_objects SET kind = 'blob' WHERE id = ?1", [id])
                 .is_err()

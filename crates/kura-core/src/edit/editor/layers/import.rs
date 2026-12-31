@@ -1,14 +1,14 @@
-//! PSD・1 コマ Aseprite のレイヤー構造を Kura の背骨・枝 DAG（§22.3 標準形）へ展開する
+//! PSD・1 コマ Aseprite のレイヤー構造を Kura のメインチェーン・ブランチ DAG（§22.3 標準形）へ展開する
 //! （M22 段 3。docs/editing.md §22.4・§17 E74）。
 //!
 //! - 各画像レイヤーは元ファイル自身を [`DecodeOptions::layer`] で指す [`InputRole::Primary`] スロットとして
 //!   展開し、コピー増や固定素材ブロブ複製を作らない。
 //! - 空矩形の画素レイヤーは `image.blank`（`Tile::Zero`・ヒープ 0 B）の `Pixel` レイヤーとして展開し、
 //!   名前・階層・可視・マスク・クリッピング構造を保ったままそのまま描画可能にする。
-//! - クリッピング（`clipping == 1`）は §22.3 の座標不変条件（疎なキャンバス `B0` ＋ `L0_place` ＋ `atop` 子鎖）へ
+//! - クリッピング（`clipping == 1`）は §22.3 の座標不変条件（疎なキャンバス `B0` ＋ `L0_place` ＋ `atop` 子チェーン）へ
 //!   正規化し、先頭孤立や通過グループ直後の不正クリッピングは通常 `over` へ安全フォールバックする。
 //! - アクティブな PSD ユーザーマスク（`-2`）は `Primary(Mask)` → 恒等 `mask.refine(0, 0, false)`（O(1) 共有）
-//!   経由で `layer.blend.inputs[2]` へ接続し、M21 マスクタブの拡張・ぼかし・反転・筆修正とシームレスに連動させる。
+//!   経由で `layer.blend.inputs[2]` へ接続し、M21 マスクタブの拡張・ぼかし・反転・ブラシ修正とシームレスに連動させる。
 
 use std::path::Path;
 
@@ -44,7 +44,7 @@ pub struct LayerImportWarning {
 
 /// エディタ初回展開の結果（§22.3 標準形の文書グラフ＋未対応要素警告一覧）。
 pub struct UnfoldedLayers {
-    /// §22.3 標準形へ展開した編集グラフ（背骨＋レイヤー／グループ／マスク枝）。
+    /// §22.3 標準形へ展開した編集グラフ（メインチェーン＋レイヤー／グループ／マスクブランチ）。
     pub graph: Graph,
     /// PSD 読み込み時にスキップ・代替された未対応要素の警告一覧。
     pub warnings: Vec<LayerImportWarning>,
@@ -340,7 +340,7 @@ impl GraphBuilder {
                 channel: LayerChannel::Mask,
             }),
         })?;
-        // 恒等 mask.refine(0, 0, false) は実行時 O(1) 共有かつ右パネルのマスクタブ編集・筆修正と連動する
+        // 恒等 mask.refine(0, 0, false) は実行時 O(1) 共有かつ右パネルのマスクタブ編集・ブラシ修正と連動する
         let params = serde_json::to_value(RefineParams::default())
             .map_err(|e| EditorError::Failed(format!("mask.refine の引数を作れません: {e}")))?;
         let refine_id = self.push_node(
@@ -405,7 +405,7 @@ impl GraphBuilder {
             ImportItem::Group {
                 pass_through: true, ..
             } => Err(EditorError::Failed(
-                "通過グループは独立枝として展開できません".into(),
+                "通過グループは独立ブランチとして展開できません".into(),
             )),
         }
     }
@@ -431,7 +431,7 @@ impl GraphBuilder {
                 }
             }
             if clip_end > i + 1 {
-                // §22.3 クリッピング標準形：疎な B0 ＋ L0_place(offset) ＋ atop 子鎖 → 外側 ClippedBase
+                // §22.3 クリッピング標準形：疎な B0 ＋ L0_place(offset) ＋ atop 子チェーン → 外側 ClippedBase
                 if depth >= MAX_LAYER_DEPTH {
                     return Err(EditorError::TooLarge(format!(
                         "クリッピングの入れ子が深すぎます（上限 {MAX_LAYER_DEPTH} 段）"

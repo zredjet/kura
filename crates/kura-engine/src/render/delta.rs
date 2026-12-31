@@ -2,12 +2,12 @@
 //!
 //! 2 段で求める：
 //! 1. 描く前の推論（[`Engine::delta`]）：前後の計画を NodeId で対応させ、ノードごとに変わりうる範囲を保守的に求める。
-//!    新しい・消えたノード、操作の ID・版、入力のつなぎ、種、規則・段、元、推論した形が違えば全体。外す・入れるは
-//!    `effect`、引数の違いは `param_change`、上流の違いは `Reach::forward` で写す（引数と上流の両方が変われば和。三角不等式）。
-//!    上流の全体は、画素だけの変化と分かる形（Indexed8 以外）のときだけ入力の矩形に開いて写す（Indexed8 はパレットだけが
+//!    新しい・消えたノード、操作の ID・バージョン、入力のつなぎ、シード、規則・段、元、推論した形が違えば全体。外す・入れるは
+//!    `effect`、引数の違いは `param_change`、上流の違いは `Reach::forward` でコピーする（引数と上流の両方が変われば和。三角不等式）。
+//!    上流の全体は、画素だけの変化と分かる形（Indexed8 以外）のときだけ入力の矩形に開いてコピーする（Indexed8 はパレットだけが
 //!    変わりうるので全体のまま）。
 //! 2. 描いたあとの絞り込み（[`refine`]）：手元に持っている前の出力の値と今の値のタイルを `Arc::ptr_eq` で比べ、
-//!    共有したままのタイル（前の値で有効なもの）を外す（番地を覚えて比べない。前の値がなければ推論のまま。docs/editing.md §12.6）。報告の単位は
+//!    共有したままのタイル（前の値で有効なもの）を外す（番地を保持して比べない。前の値がなければ推論のまま。docs/editing.md §12.6）。報告の単位は
 //!    [`VIEW_TILE`]。
 //!
 //! `render_cached` は前回の計画・入力の指紋・出力の値を [`NodeCache`] に持ち、結果に [`Changed`] を付ける。
@@ -60,7 +60,7 @@ impl OutputChange {
 /// `render_cached` の、前回の描画から変わった範囲。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Changed {
-    /// 解像度の段（0 は等倍）。
+    /// 解像度のレベル（0 は等倍）。
     pub level: u8,
     /// 出力ごとの変わった範囲（計画の出力の順）。
     pub per_output: Vec<(OutputId, OutputChange)>,
@@ -139,7 +139,7 @@ pub(super) fn infer(
     next: &Plan,
     next_in: &BTreeMap<InputId, (Fingerprint, Digest)>,
 ) -> Result<Delta, EngineError> {
-    // 規則・段・エンジン・作業色空間が違えば、メタデータの写し方・値の大きさ・登録表・入力境界の色が違いうる
+    // 規則・段・エンジン・作業色空間が違えば、メタデータの写像方法・値の大きさ・登録表・入力境界の色が違いうる
     if prev.rules != next.rules
         || prev.level != next.level
         || prev.engine != next.engine
@@ -147,7 +147,7 @@ pub(super) fn infer(
     {
         return Ok(everything(next));
     }
-    // 元（主の入力の中身のハッシュ）は、すべてのノードの種に入る
+    // 元（主の入力の内容のハッシュ）は、すべてのノードのシードに入る
     let source = |plan: &Plan, ins: &BTreeMap<InputId, (Fingerprint, Digest)>| {
         plan.primary.and_then(|id| ins.get(&id)).map(|v| v.1)
     };
@@ -224,11 +224,11 @@ fn lifted(node: &PlannedNode, in_shapes: &[Shape], area: Area) -> Area {
     }
 }
 
-/// 各入力ポートの上流の範囲 `ins` を、ポートごとの申告（`Op::reach_for`）で前へ写した和集合（M20 段 2）。
+/// 各入力ポートの上流の範囲 `ins` を、ポートごとの申告（`Op::reach_for`）で順方向に写像した和集合（M20 段 2）。
 ///
-/// 上流の `All` は「画素の外（パレット）まで変わったかもしれない」を含む。入力の矩形に開いて写す（位置を写す申告で、広げた
+/// 上流の `All` は「画素の外（パレット）まで変わったかもしれない」を含む。入力の矩形に開いてコピーする（位置を写像する申告で、広げた
 /// キャンバスの縁などを外す）のは、画素だけの変化と分かるとき（[`pixels_only`]）に限り、ほかは `All` のまま（段 10 の検証の
-/// D2。docs/editing.md §12.6：上流でパレットだけが変わると、canvas の縁の番号・出力のパレットも変わるのに、入力を写した矩形
+/// D2。docs/editing.md §12.6：上流でパレットだけが変わると、canvas の縁の番号・出力のパレットも変わるのに、入力を写像した矩形
 /// だけになっていた）。ただし `Reach::Empty` はその入力ポートに一切依らない申告なので、入力が変わっても `Empty`。
 fn forward(node: &PlannedNode, ins: &[Area], in_shapes: &[Shape]) -> Result<Area, EngineError> {
     if ins.iter().all(Area::is_empty) {
@@ -258,8 +258,8 @@ fn forward(node: &PlannedNode, ins: &[Area], in_shapes: &[Shape]) -> Result<Area
     Ok(out)
 }
 
-/// 形が同じ値どうしの違いが、画素（標本）だけに限られる形なら true。形（大きさ・形式・フレームの数・キャンバスいっぱいか）は
-/// `node_delta` が前後で同じことを確かめている。パレットは形に現れないので、Indexed8 は形が同じでもパレットだけが違いうる
+/// 形が同じ値どうしの違いが、画素（サンプル）だけに限られる形なら true。形（大きさ・形式・フレームの数・キャンバスいっぱいか）は
+/// `node_delta` が前後で同じことを確認している。パレットは形に現れないので、Indexed8 は形が同じでもパレットだけが違いうる
 /// （false）。メタデータの違いは画素の範囲に入れない（`meta_changed` で別に報告する）。
 fn pixels_only(s: &Shape) -> bool {
     match s {
@@ -286,7 +286,7 @@ fn node_delta(
         && p.inferred.shape == n.inferred.shape
         && prev_in_shapes == Some(in_shapes);
     if !same_frame {
-        // 音声の長さだけが変わる手（同じ操作・同じつなぎで、形の違いが音声の長さだけ）は、尻の区間と操作の申告に絞る
+        // 音声の長さだけが変わる編集操作（同じ操作・同じつなぎで、形の違いが音声の長さだけ）は、末尾の区間と操作の申告に絞る
         let length_only = p.op.id() == n.op.id()
             && p.op.version() == n.op.version()
             && p.inputs == n.inputs
@@ -350,9 +350,9 @@ pub(super) fn audio_length_only(a: &Shape, b: &Shape) -> bool {
     }
 }
 
-/// 音声の長さだけが変わる手の範囲（M13 段 1。docs/editing.md §12.6）：(a) 自分の尻 [min(旧長さ, 新長さ), max(…))（新しい長さの
+/// 音声の長さだけが変わる編集操作の範囲（M13 段 1。docs/editing.md §12.6）：(a) 自分の尻 [min(旧長さ, 新長さ), max(…))（新しい長さの
 /// 外にはみ出してよい。縮めたとき、下流の resample が読む位置を含めるため）∪ (b) 操作の申告（`Op::audio_length_change`。None
-/// は全体）∪ (c) 上流の範囲を前へ写したもの。外したままのノードは入力をそのまま通す（(a) ∪ 上流）。外す・入れるは全体。
+/// は全体）∪ (c) 上流の範囲を順方向に写像したもの。外したままのノードは入力をそのまま通す（(a) ∪ 上流）。外す・入れるは全体。
 fn length_delta(
     p: &PlannedNode,
     n: &PlannedNode,
@@ -432,7 +432,7 @@ fn refine_audio(a: &Audio, b: &Audio, inferred: &Area) -> OutputChange {
 }
 
 /// 描いたあとの絞り込み：前の出力 `prev` と今の出力 `next` のタイルを `Arc::ptr_eq` で比べ、共有したままのタイル（前の値で
-/// 有効で、同じ実体）を推論 `inferred` から外したもの（報告するタイルは、中身が変わったタイルと前の値で無効だったタイルを含み、
+/// 有効で、同じ実体）を推論 `inferred` から外したもの（報告するタイルは、内容が変わったタイルと前の値で無効だったタイルを含み、
 /// 推論の範囲の中にある）。形・形式・パレット・フレームの位置が違えば `All`。
 pub fn refine(prev: &Value, next: &Value, inferred: &Area) -> OutputChange {
     if inferred.is_empty() {
@@ -528,7 +528,7 @@ pub(super) fn same_meta(a: &Value, b: &Value) -> bool {
     }
 }
 
-/// `render_cached` のあと：前回の描画から変わった範囲を求め、今回の描画を前回として覚える。
+/// `render_cached` のあと：前回の描画から変わった範囲を求め、今回の描画を前回として保持する。
 pub(crate) fn track(
     plan: &Plan,
     inputs: &BTreeMap<InputId, FingerprintedInput>,

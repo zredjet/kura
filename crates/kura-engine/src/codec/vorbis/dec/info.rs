@@ -4,7 +4,7 @@
 //! |---|---|
 //! | [`unpack_info`] | info.c:237–270 `_vorbis_unpack_info` |
 //! | [`unpack_comment`] | info.c:273–319 `_vorbis_unpack_comment`（SSE でない経路。`_v_readstring` は 54–58） |
-//! | [`unpack_books`] | info.c:323–397 `_vorbis_unpack_books`（codebook の表の量を予算で確かめる。`codebook` の「表の量」） |
+//! | [`unpack_books`] | info.c:323–397 `_vorbis_unpack_books`（codebook の表の量を予算で確認する。`codebook` の「表の量」） |
 //! | [`floor0_unpack`] | floor0.c:69–97 |
 //! | [`floor1_unpack`] | floor1.c:119–180（`icomp` の `qsort` は重なりを見るだけなので並べ替えの種類によらない） |
 //! | [`res0_unpack`] | res0.c:191–253（`icount` は 151–158） |
@@ -12,7 +12,7 @@
 //! | [`Headers::headerin`] | info.c:430–498 `vorbis_synthesis_headerin` |
 //!
 //! 定数は codec_internal.h・backends.h のとおり：`VI_TIMEB` 1、`VI_FLOORB` 2、`VI_RESB` 3、`VI_MAPB` 1、`VI_WINDOWB` 1。
-//! 誤り（C の `OV_EBADHEADER`・`OV_ENOTVORBIS`）は `Decode`（壊れたファイル。ADR-217 (2)）。
+//! エラー（C の `OV_EBADHEADER`・`OV_ENOTVORBIS`）は `Decode`（壊れたファイル。ADR-217 (2)）。
 
 use vorbis_tables::{
     StaticCodebook, VIF_CLASS, VIF_PARTS, VIF_POSIT, VorbisInfoFloor1, VorbisInfoMapping0,
@@ -71,7 +71,7 @@ pub(crate) struct Setup {
     pub table_bytes: TableBytes,
 }
 
-/// `_v_readstring`（info.c:54–58）：`bytes` バイトを 8 ビットずつ読む（終わりを越えた分は C と同じく −1 の下位 8 ビット）。
+/// `_v_readstring`（info.c:54–58）：`bytes` バイトを 8 ビットずつ読む（終わりを越えた部分は C と同じく −1 の下位 8 ビット）。
 fn readstring(opb: &mut OggpackReader<'_>, bytes: i32) -> Vec<u8> {
     (0..bytes.max(0)).map(|_| opb.read(8) as u8).collect()
 }
@@ -80,7 +80,7 @@ fn readstring(opb: &mut OggpackReader<'_>, bytes: i32) -> Vec<u8> {
 pub(crate) fn unpack_info(opb: &mut OggpackReader<'_>) -> Result<IdHeader, EngineError> {
     let version = opb.read(32) as i32;
     if version != 0 {
-        return Err(bad_header("識別ヘッダの版が 0 ではありません"));
+        return Err(bad_header("識別ヘッダのバージョンが 0 ではありません"));
     }
     let channels = opb.read(8) as i32;
     let rate = opb.read(32);
@@ -106,7 +106,7 @@ pub(crate) fn unpack_info(opb: &mut OggpackReader<'_>) -> Result<IdHeader, Engin
     }
     // EOP check
     if opb.read(1) != 1 {
-        return Err(bad_header("識別ヘッダの終わりの印がありません"));
+        return Err(bad_header("識別ヘッダの終わりのフラグがありません"));
     }
     Ok(IdHeader {
         channels,
@@ -427,7 +427,7 @@ pub(crate) fn mapping0_unpack(
 }
 
 /// `_vorbis_unpack_books`（info.c:323–397）。codebook ごとに表の量（`book_bytes`）を足し、`table_budget` を超えれば
-/// `Unsupported`（確保の前に確かめる）。
+/// `Unsupported`（確保の前に確認する）。
 pub(crate) fn unpack_books(
     channels: i32,
     opb: &mut OggpackReader<'_>,

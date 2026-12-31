@@ -1,11 +1,11 @@
 //! `bench query --library <path> --fake-facts`：素材の事実のフィールド（透過・ループ・ラウドネスなど。M11）で
 //! 検索する速さを測る（NFR-03 の 50ms。docs/search-query.md §3）。
 //!
-//! - 画像・音声のアイテムに、擬似の事実（`media_facts`）と素材の設定（`asset_settings`。ドット絵と格子）を入れてから測り、
+//! - 画像・音声のアイテムに、擬似の事実（`media_facts`）と素材の設定（`asset_settings`。ドット絵と格子）を入れてから計測、
 //!   終わったら消す。
 //!   擬似の行は `media_facts.decoder = 'kura-devtools-fake'`・`asset_settings.updated_at = 1` で見分ける。
-//! - 本物の解析の結果・素材の設定があるライブラリでは断る（seed の写しに使う）。
-//! - 値はシード付きの ChaCha8 で決める（同じライブラリなら毎回同じ事実）。解析の進み（`analysis_state`）は変えないので、
+//! - 本物の解析の結果・素材の設定があるライブラリでは拒否する（seed のコピーに使う）。
+//! - 値はシード付きの ChaCha8 で決める（同じライブラリなら毎回同じ事実）。解析の進捗（`analysis_state`）は変えないので、
 //!   「未解析 N 件」は seed のまま（画像・音声がすべて pending）の、いちばん重い場合を測る。
 
 use std::time::{Duration, Instant};
@@ -16,11 +16,11 @@ use kura_core::query::{QueryContext, check_db, parse};
 use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
 
-/// 擬似の事実の印（`media_facts.decoder`）。
+/// 擬似の事実のフラグ（`media_facts.decoder`）。
 const FAKE_DECODER: &str = "kura-devtools-fake";
-/// 擬似の素材の設定の印（`asset_settings.updated_at`）。
+/// 擬似の素材の設定のフラグ（`asset_settings.updated_at`）。
 const FAKE_AT: i64 = 1;
-/// 擬似の格子の設定（`asset_settings.grid_json` の版 1。16px のセルをすべて使う）。
+/// 擬似の格子の設定（`asset_settings.grid_json` のバージョン 1。16px のセルをすべて使う）。
 const FAKE_GRID: &str =
     r#"{"v":1,"cellW":16,"cellH":16,"offsetX":0,"offsetY":0,"gapX":0,"gapY":0,"count":null}"#;
 /// 1 トランザクションで入れる件数（.claude/rules/database.md）。
@@ -45,7 +45,7 @@ pub fn insert(db: &Db) -> Result<(usize, usize, usize), String> {
         .map_err(|e| e.to_string())?;
     if real > 0 {
         return Err(format!(
-            "本物の解析の結果か素材の設定が {real} 件あるので --fake-facts は使えません（seed の写しに使ってください）"
+            "本物の解析の結果か素材の設定が {real} 件あるので --fake-facts は使えません（seed のコピーに使ってください）"
         ));
     }
     remove(db)?;
@@ -103,7 +103,7 @@ pub fn insert(db: &Db) -> Result<(usize, usize, usize), String> {
                 rate: Some([44_100, 48_000, 96_000][roll(&mut rng, 3) as usize]),
                 bits: (!lossy).then(|| [16, 24][roll(&mut rng, 2) as usize]),
                 channels: Some(1 + i64::from(roll(&mut rng, 2))),
-                // 5% は短くて計れない
+                // 5% は短くて計測できない
                 loudness: (roll(&mut rng, 20) != 0)
                     .then(|| -30.0 + f64::from(roll(&mut rng, 24_000)) / 1000.0),
                 peak: Some(-12.0 + f64::from(roll(&mut rng, 12_000)) / 1000.0),
@@ -194,7 +194,7 @@ fn median(mut runs: Vec<Duration>) -> f64 {
     runs[runs.len() / 2].as_secs_f64() * 1000.0
 }
 
-/// 事実のフィールドで検索する速さ（一覧の ID・パレットの件数と未解析の件数）。どれかが 50ms を超えたら知らせる。
+/// 事実のフィールドで検索する速さ（一覧の ID・パレットの件数と未解析の件数）。どれかが 50ms を超えたら通知する。
 pub fn search(db: &Db, ctx: &QueryContext) -> Result<(), String> {
     let cases = [
         "透過:あり",

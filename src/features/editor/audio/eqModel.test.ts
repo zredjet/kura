@@ -90,7 +90,7 @@ describe('イコライザの引数を画面で扱う', () => {
     const notch = withType(b, 'notch');
     expect('dynamic' in notch).toBe(false);
     expect(notch.q).toBe(10);
-    // 型だけ書き換えた（`dynamic` が残った）バンドでも、動かせない型なら `dynamic` を書き出さない（Rust は断る）
+    // 型だけ書き換えた（`dynamic` が残った）バンドでも、動かせない型なら `dynamic` を書き出さない（Rust は拒否する）
     const stale = bandsJson([{ ...b, type: 'lowCut' }]) as unknown as Record<string, unknown>[];
     expect('dynamic' in (stale[0] ?? {})).toBe(false);
   });
@@ -132,7 +132,7 @@ describe('イコライザの引数を画面で扱う', () => {
     expect(bandPoint({ ...newBell(2_000, 3), type: 'tilt' })).toEqual({ freq: 2_000, db: 3 });
   });
 
-  it('Q と帯の幅は往復し、Q の印を動かすと Q が変わる（Q を使わない型は印なし）', () => {
+  it('Q と帯域の幅は往復し、Q のマーカーを動かすと Q が変わる（Q を使わない型はマーカーなし）', () => {
     expect(qOfBandwidth(bandwidthOct(2))).toBeCloseTo(2, 9);
     const b = newBell(1_000, 0, 1.4);
     const h = qHandles(b);
@@ -159,7 +159,7 @@ describe('イコライザの引数を画面で扱う', () => {
     expect(approxCompatible([{ ...moving, enabled: false }], { type: 'sum' })).toBe(true);
   });
 
-  it('ソロの帯（M17 段 6）：ベル・ノッチ・バンドパスは中心と Q、シェルフ・カットは境で 1 オクターブ、チルトはなし', () => {
+  it('ソロの帯域（M17 段 6）：ベル・ノッチ・バンドパスは中心と Q、シェルフ・カットは境で 1 オクターブ、チルトはなし', () => {
     const bell = newBell(2_800, -5, 6);
     expect(soloBandOf(bell)).toEqual({ freq: 2_800, q: 6 });
     expect(soloBandOf({ ...bell, type: 'notch' })).toEqual({ freq: 2_800, q: 6 });

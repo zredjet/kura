@@ -1,15 +1,15 @@
-//! 下書き（`edit_drafts`。docs/editing.md §12.12・§14.1 の S17、docs/data-model.md §4「保存と版（M12）」）。
+//! 下書き（`edit_drafts`。docs/editing.md §12.12・§14.1 の S17、docs/data-model.md §4「保存とバージョン（M12）」）。
 //!
-//! 下書きの形式は作らない：エディタの頭の文書（内容アドレスの部品。`edit::store`）と、その文書の土台（開いたときの今と頭の
-//! 版。保存の [`Base`]）だけを持つ。アイテムごとに 1 つ。アプリが落ちても、開き直すと同じ文書（同じ根）に戻せる。
+//! 下書きの形式は作らない：エディタのヘッドの文書（内容アドレスの部品。`edit::store`）と、その文書の土台（開いたときの今と先頭の
+//! バージョン。保存の [`Base`]）だけを持つ。アイテムごとに 1 つ。アプリが落ちても、開き直すと同じ文書（同じルート）に戻せる。
 //!
 //! - 開くとき（[`open`]）、土台が今と同じで、土台を待っている保存のジョブ（`after_job`）が動いていなければ `fresh`。偽なら、
 //!   下書きを置いたあとに別の保存でアイテムが変わったので、その土台で保存すると Conflict になる（利用者に選ばせる）。
-//! - エディタが保存を積んだあとも編集を続けて置いた下書きは、`after_job` にそのジョブを書く（土台はそのジョブの結果）。
+//! - エディタが保存を投入したあとも編集を続けて置いた下書きは、`after_job` にそのジョブを書く（土台はそのジョブの結果）。
 //!   保存のジョブのトランザクション 2 が [`settle_after_save`] で、保存した文書と同じ下書きを消し、`after_job` が自分の
-//!   下書きは土台を新しい頭に付け替える。ジョブがもうコミットしていれば、置くときに付け替える（[`save`]）。
-//! - アイテムを消すと下書きも消える（CASCADE）。下書きを置き換える・捨てると前の文書の部品が孤立しうるので、GC の部品の印
-//!   （`gc::mark_parts`）を置く（片付けるのは段 3 の GC。ゴミ箱を空にする処理は、消したアイテムの分をその場で片付ける）。
+//!   下書きは土台を新しいヘッドに付け替える。ジョブがもうコミットしていれば、置くときに付け替える（[`save`]）。
+//! - アイテムを消すと下書きも消える（CASCADE）。下書きを置き換える・捨てると前の文書の部品が孤立しうるので、GC の部品のフラグ
+//!   （`gc::mark_parts`）を置く（片付けるのは段 3 の GC。ゴミ箱を空にする処理は、消したアイテムのものをその場で片付ける）。
 
 use kura_engine::doc::InputRole as DocRole;
 use kura_engine::doc_parts::{DocParts, split};
@@ -27,12 +27,12 @@ use crate::{CoreError, Result};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Draft {
     pub item_id: i64,
-    /// 文書の根の部品の行と、そのダイジェスト。
+    /// 文書のルートの部品の行と、そのダイジェスト。
     pub doc_id: i64,
     pub doc: Digest,
-    /// 文書の土台（開いたときの今と頭の版）。
+    /// 文書の土台（開いたときの今とヘッドのバージョン）。
     pub base: Base,
-    /// 土台を待っている保存のジョブ（そのジョブがコミットすると、土台がその版に付け替わる）。
+    /// 土台を待っている保存のジョブ（そのジョブがコミットすると、土台がそのバージョンに付け替わる）。
     pub after_job: Option<i64>,
     pub updated_at: i64,
 }
@@ -42,7 +42,7 @@ pub struct Draft {
 pub struct OpenedDraft {
     /// 文書（`Engine::load` を通したもの。古いスキーマは移してある）。
     pub graph: Graph,
-    /// 置いたときの根のダイジェスト。
+    /// 置いたときのルートのダイジェスト。
     pub doc: Digest,
     pub base: Base,
     /// 土台が今と同じで、待っている保存のジョブがない（このまま保存できる）。
@@ -91,8 +91,8 @@ pub(crate) fn draft_blobs(conn: &Connection, item_id: i64) -> Result<Vec<(i64, [
     Ok(out)
 }
 
-/// 下書きを置く（アイテムごとに 1 つ。前のものは置き換える）。文書を部品に分けて DB に置き、根のダイジェストを返す。
-/// `after_job` は、エディタが積んだ保存のジョブ（`base` はそのジョブの土台）。そのジョブがもうコミットしていれば、置くときに
+/// 下書きを置く（アイテムごとに 1 つ。前のものは置き換える）。文書を部品に分けて DB に置き、ルートのダイジェストを返す。
+/// `after_job` は、エディタが投入した保存のジョブ（`base` はそのジョブの土台）。そのジョブがもうコミットしていれば、置くときに
 /// 付け替える（保存した文書と同じなら下書きを置かない）。アイテムがなければ NotFound。固定素材を含む場合は `edit_draft_blobs`
 /// も同期する（ファイルの解放までその場で行うには [`save_in`] を使う）。
 pub fn save(
@@ -109,8 +109,8 @@ pub fn save(
     Ok(root)
 }
 
-/// ライブラリ上で下書きを置く（[`save`] に加え、前の下書きだけが参照していた固定素材ブロブが外れたら台帳の門の中で
-/// 予告・解放・実ファイル削除まで行う）。常に `ingest_exclusive()` の中で旧参照を確かめるので、並行する下書き保存や
+/// ライブラリ上で下書きを置く（[`save`] に加え、前の下書きだけが参照していた固定素材ブロブが外れたら台帳のゲートの中で
+/// 予告・解放・実ファイル削除まで行う）。常に `ingest_exclusive()` の中で旧参照を確認するので、並行する下書き保存や
 /// ゴミ箱空にしとの TOCTOU で孤立ブロブを残さない。
 pub fn save_in(
     library: &Library,
@@ -193,7 +193,7 @@ pub fn save_in(
     Ok(root)
 }
 
-/// [`save`] の DB の側（呼び手のトランザクションの中で）。前の下書きから外れた固定素材のハッシュ一覧を返す。
+/// [`save`] の DB の側（呼び出し側のトランザクションの中で）。前の下書きから外れた固定素材のハッシュ一覧を返す。
 fn put_draft(
     tx: &Connection,
     item_id: i64,
@@ -214,7 +214,7 @@ fn put_draft(
     }
     let old_blobs = draft_blobs(tx, item_id)?;
     let doc_id = store::put_doc(tx, parts, now)?;
-    // 前の下書きの文書と違えば、前の文書の部品が孤立しうる（GC の部品の印）
+    // 前の下書きの文書と違えば、前の文書の部品が孤立しうる（GC の部品のフラグ）
     let previous: Option<i64> = tx
         .prepare_cached("SELECT doc_id FROM edit_drafts WHERE item_id = ?1")?
         .query_row([item_id], |r| r.get(0))
@@ -227,7 +227,7 @@ fn put_draft(
         && let Some(v) = versions::by_job(tx, job)?
     {
         // 待っていた保存がもうコミットした（settle_after_save より後に置いた）：同じ文書なら保存していない変更はないので
-        // 置かない。違えば、その版を土台にする（別名で保存なら版は新しいアイテムのもので、このアイテムの今は変わらない
+        // 置かない。違えば、そのバージョンを土台にする（別名で保存ならバージョンは新しいアイテムのもので、このアイテムの今は変わらない
         // ので土台はそのまま）
         if saved_doc_of(tx, &v)? == Some(doc_id) {
             tx.prepare_cached("DELETE FROM edit_drafts WHERE item_id = ?1")?
@@ -318,7 +318,7 @@ pub fn get(conn: &Connection, item_id: i64) -> Result<Option<Draft>> {
     }))
 }
 
-/// 下書きがこのまま保存できるか：アイテムがゴミ箱になく、土台が今（`items.hash`）と頭の版に等しく、待っている保存のジョブ
+/// 下書きがこのまま保存できるか：アイテムがゴミ箱になく、土台が今（`items.hash`）とヘッドのバージョンに等しく、待っている保存のジョブ
 /// （`after_job`）が動いていない（待ち・実行中・一時停止でない）。
 pub fn is_fresh(conn: &Connection, draft: &Draft) -> Result<bool> {
     let Some(head) = versions::head(conn, draft.item_id)? else {
@@ -363,7 +363,7 @@ pub fn open(db: &Db, runtime: &EngineRuntime, item_id: i64) -> Result<Option<Ope
     }))
 }
 
-/// 下書きを捨てる（あったら真）。部品の行は残り、段 3 の GC が片付ける（部品の印を置く）。固定素材の参照解放まで
+/// 下書きを捨てる（あったら真）。部品の行は残り、段 3 の GC が片付ける（部品のフラグを置く）。固定素材の参照解放まで
 /// その場で行うには [`discard_in`] を使う。
 pub fn discard(db: &Db, item_id: i64) -> Result<bool> {
     let n = db.write(move |tx| {
@@ -378,8 +378,8 @@ pub fn discard(db: &Db, item_id: i64) -> Result<bool> {
     Ok(n > 0)
 }
 
-/// ライブラリ上で下書きを捨てる（[`discard`] に加え、この下書きだけが参照していた固定素材ブロブがあれば台帳の門の中で
-/// 予告・解放・実ファイル削除まで行う）。常に `ingest_exclusive()` の中で旧参照を確かめるので TOCTOU が起きない。
+/// ライブラリ上で下書きを捨てる（[`discard`] に加え、この下書きだけが参照していた固定素材ブロブがあれば台帳のゲートの中で
+/// 予告・解放・実ファイル削除まで行う）。常に `ingest_exclusive()` の中で旧参照を確認するので TOCTOU が起きない。
 pub fn discard_in(library: &Library, item_id: i64) -> Result<bool> {
     let db = library.db();
     let _gate = library.ingest_exclusive();
@@ -452,14 +452,14 @@ pub fn discard_in(library: &Library, item_id: i64) -> Result<bool> {
     Ok(removed)
 }
 
-/// 空の文書（版 0 と、版 0 に戻した版の文書）の根の行（DB になければ None。下書きが空の文書なら、その行がある）。
+/// 空の文書（バージョン 0 と、バージョン 0 に戻したバージョンの文書）のルートの行（DB になければ None。下書きが空の文書なら、その行がある）。
 pub(crate) fn empty_doc_id(conn: &Connection) -> Result<Option<i64>> {
     let parts = split(&Graph::new_single())
         .map_err(|e| from_engine("空の文書を部品に分けられません", e))?;
     store::doc_id_by_digest(conn, &parts.root)
 }
 
-/// 版が保存した文書の根の行（文書のない版（版 0・版 0 に戻した版）は空の文書）。
+/// バージョンが保存した文書のルートの行（文書のないバージョン（バージョン 0・バージョン 0 に戻したバージョン）は空の文書）。
 fn saved_doc_of(conn: &Connection, v: &versions::Version) -> Result<Option<i64>> {
     match v.doc_id {
         Some(doc) => Ok(Some(doc)),
@@ -468,9 +468,9 @@ fn saved_doc_of(conn: &Connection, v: &versions::Version) -> Result<Option<i64>>
 }
 
 /// 保存のジョブ `job` のトランザクション 2 で呼ぶ：アイテムの下書きが保存した文書（`saved_doc_id`）と同じで、どのジョブも
-/// 待っていないか `job` を待っていたなら消す。`job` を待っていた下書き（保存を積んだあとも編集を続けたもの）は、土台を
-/// 新しい頭 `new_base` に付け替える。ほかの下書き（別の保存の前に置いたもの）は残す（開くと fresh が偽）。
-/// 下書きを削除したときは、CASCADE で消えた `edit_draft_blobs` のハッシュ一覧を返す（呼び手が同じトランザクションで
+/// 待っていないか `job` を待っていたなら消す。`job` を待っていた下書き（保存を投入したあとも編集を続けたもの）は、土台を
+/// 新しいヘッド `new_base` に付け替える。ほかの下書き（別の保存の前に置いたもの）は残す（開くと fresh が偽）。
+/// 下書きを削除したときは、CASCADE で消えた `edit_draft_blobs` のハッシュ一覧を返す（呼び出し側が同じトランザクションで
 /// `ledger::release` を通す）。
 pub(crate) fn settle_after_save(
     tx: &Connection,
@@ -491,7 +491,7 @@ pub(crate) fn settle_after_save(
         if n > 0 {
             dropped.extend(old.into_iter().map(|(_, h, _)| h));
         }
-        // 版 0 に戻したときの空の文書は、どの版も指さない（版 0 の文書は NULL）ので孤立しうる
+        // バージョン 0 に戻したときの空の文書は、どのバージョンも指さない（バージョン 0 の文書は NULL）ので孤立しうる
         let held: bool = tx
             .prepare_cached("SELECT EXISTS (SELECT 1 FROM item_versions WHERE doc_id = ?1)")?
             .query_row([doc_id], |r| r.get(0))?;
@@ -563,17 +563,17 @@ mod tests {
         assert_eq!(
             (moved.base, moved.after_job),
             (base([9; 32], 1), None),
-            "このジョブを待っていた下書きは新しい頭の上"
+            "このジョブを待っていた下書きは新しいヘッドの上"
         );
         let kept = get(&conn, d).unwrap().unwrap();
         assert_eq!((kept.base, kept.after_job), (base([4; 32], 0), Some(8)));
-        // 文書のない版（元に戻した版）では消さず、付け替えだけ
+        // 文書のないバージョン（元に戻したバージョン）では消さず、付け替えだけ
         insert_draft(&conn, a, saved, base([1; 32], 0), Some(5));
         settle_after_save(&conn, a, None, 5, base([1; 32], 2)).unwrap();
         assert_eq!(get(&conn, a).unwrap().unwrap().base, base([1; 32], 2));
     }
 
-    /// fresh：土台が今と頭の版に等しく、ゴミ箱になく、待っている保存のジョブが動いていない。
+    /// fresh：土台が今とヘッドのバージョンに等しく、ゴミ箱になく、待っている保存のジョブが動いていない。
     #[test]
     fn freshness_follows_the_head_and_the_waited_job() {
         let conn = test_conn();
@@ -608,7 +608,7 @@ mod tests {
             ..draft.clone()
         };
         assert!(is_fresh(&conn, &gone).unwrap());
-        // 版が足された・ゴミ箱に入れられた
+        // バージョンが足された・ゴミ箱に入れられた
         insert_version(&conn, a, 0, [1; 32], "hold", None);
         insert_version(&conn, a, 1, [1; 32], "hold", None);
         assert!(!is_fresh(&conn, &draft).unwrap());
@@ -622,7 +622,7 @@ mod tests {
         assert!(!is_fresh(&conn, &moved).unwrap());
     }
 
-    /// 待っていた保存がもうコミットしていれば、置くときに付け替える：上書き・版に戻すならその版を土台に、別名で保存（版は
+    /// 待っていた保存がもうコミットしていれば、置くときに付け替える：上書き・バージョンに戻すならそのバージョンを土台に、別名で保存（バージョンは
     /// 新しいアイテムのもの）なら土台はそのまま。どちらも保存した文書と同じなら置かない。ないアイテムは NotFound。
     #[test]
     fn saving_after_the_waited_job_committed_settles_at_once() {
@@ -642,7 +642,7 @@ mod tests {
         .unwrap();
         let parts = |g: &Graph| split(g).unwrap();
         let editing = doc("vertical");
-        // 上書き（ジョブ 7）のあと：版 1 が土台
+        // 上書き（ジョブ 7）のあと：バージョン 1 が土台
         put_draft(
             &conn,
             a,
@@ -655,7 +655,7 @@ mod tests {
         .unwrap();
         let d = get(&conn, a).unwrap().unwrap();
         assert_eq!((d.base, d.after_job), (base([1; 32], 1), None));
-        // 別名で保存（ジョブ 8 の版は b のもの）のあと：a の土台はそのまま
+        // 別名で保存（ジョブ 8 のバージョンは b のもの）のあと：a の土台はそのまま
         put_draft(
             &conn,
             a,
@@ -668,7 +668,7 @@ mod tests {
         .unwrap();
         let d = get(&conn, a).unwrap().unwrap();
         assert_eq!((d.base, d.after_job), (base([5; 32], 0), None));
-        // 保存した文書（テストの版の文書は空の文書）と同じなら置かない
+        // 保存した文書（テストのバージョンの文書は空の文書）と同じなら置かない
         put_draft(
             &conn,
             a,

@@ -1,7 +1,7 @@
 //! `image.transform` v1：自由変形（拡大縮小・回転・傾け・遠近。M24 段 1。docs/editing.md §24.1）。
 //!
 //! - 入力矩形 `[0, W] × [0, H]` の 4 隅（左上・右上・右下・左下）を正規化座標 `corners: [[f64; 2]; 4]` へ
-//!   写す閉形式ホモグラフィを純 IEEE-754 `f64` 四則のみで算出し、`imaging::warp` の共有線形光畳み込み核で描く。
+//!   コピーする閉形式ホモグラフィを純 IEEE-754 `f64` 四則のみで算出し、`imaging::warp` の共有線形光畳み込みカーネルで描く。
 //! - 厳密凸四角形（鏡像反転を含む、全辺長 `≥ 1e-4`・連続外積同符号かつ絶対値 `> 1e-7`・座標 `[-4.0, 5.0]`）のみ受理し、
 //!   凹・自己交差・3 点共線・極小面積は `infer` で事前拒否する。
 //! - 重心符号正規化（$w_c > 0$）後の消失線裏側（$w \le 10^{-6} \cdot w_c$）は `outside: clamp` を含めて一律
@@ -56,7 +56,7 @@ pub struct TransformParams {
     pub outside: OutsideFill,
     /// 補間フィルタ（既定 `lanczos3`）。
     pub filter: WarpFilter,
-    /// プレビュー段用の出力矩形（原点＋大きさ。画面には出さない。既定 `null`）。
+    /// プレビューレベル用の出力矩形（原点＋大きさ。画面には出さない。既定 `null`）。
     #[serde(rename = "previewBounds")]
     pub preview_bounds: Option<IRect>,
 }

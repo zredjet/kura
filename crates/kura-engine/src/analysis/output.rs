@@ -1,6 +1,6 @@
 //! 解析の結果の正規の形（docs/editing.md §11）。
 //!
-//! - 結果の型は `AnalysisOutput` を実装する。既定は正規の JSON（`json_output!`）。波形の段のような大きな数の列だけは
+//! - 結果の型は `AnalysisOutput` を実装する。既定は正規の JSON（`json_output!`）。波形のレベルのような大きな数の列だけは
 //!   バイナリにしてよい（`Encoding::Binary`）。正規の形のバイト列が、ダイジェスト・ゴールデン・DB の値になる。
 //! - 正規の JSON は有限でない数を書けない（`digest::canonical` がエラーにする）。小数で NaN・±∞ になりうる欄は `Real`
 //!   （有限は数、NaN は `"nan"`、+∞ は `"inf"`、−∞ は `"-inf"`）、値がないときに理由を示したい欄は `Reasoned`
@@ -23,7 +23,7 @@ use crate::error::EngineError;
 pub enum Encoding {
     /// 正規の JSON（`digest::canonical`）。
     Json,
-    /// 解析が決めたバイナリの並び（波形の段）。
+    /// 解析が決めたバイナリの並び（波形のレベル）。
     Binary,
 }
 
@@ -61,7 +61,7 @@ pub fn json_from_canonical<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Engin
     })
 }
 
-/// 結果を正規の JSON で表す型に `AnalysisOutput` を付ける（型は `Serialize`・`Deserialize`、知らない項目を拒む）。
+/// 結果を正規の JSON で表す型に `AnalysisOutput` を付ける（型は `Serialize`・`Deserialize`、未知の項目を拒否する）。
 #[macro_export]
 macro_rules! json_output {
     ($($t:ty),* $(,)?) => {$(
@@ -78,7 +78,7 @@ macro_rules! json_output {
 }
 
 /// 有限でない値も持てる小数。正規の JSON では、有限は数（-0 は 0）、NaN は `"nan"`、+∞ は `"inf"`、−∞ は `"-inf"`。
-/// 比較は値で行い、NaN どうしは等しいとみなす（-0 と 0 も等しい）。TS の型は手で書く（`number | "nan" | "inf" | "-inf"`。
+/// 比較は値で行い、NaN どうしは等しいとみなす（-0 と 0 も等しい）。TS の型は手動で書く（`number | "nan" | "inf" | "-inf"`。
 /// `Serialize` が手書きなので derive できない）。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Real(pub f64);
@@ -155,14 +155,14 @@ impl<'de> Deserialize<'de> for Real {
 
 /// 値か、値がない理由。`R` は理由の列挙（単位の variant だけ。`#[serde(rename_all = "camelCase")]` で名前を文字列にする。
 /// `"value"` という名前の理由は使えない）。正規の JSON では、値は `{"kind":"value","v":…}`、理由は `{"kind":"<理由>"}`。
-/// 「計れない（短い・レートが低い）」と「無音」のように、表示で分けたい理由を型で持つ（`Real` の −∞ だけでは区別できない）。
+/// 「計測できない（短い・レートが低い）」と「無音」のように、表示で分けたい理由を型で持つ（`Real` の −∞ だけでは区別できない）。
 ///
-/// TS に出すとき（tauri-specta）：`Serialize`・`Deserialize` を手で書いているので、derive した型はこの形にならない。
-/// 型は手で書く。判別子 `kind` の合併型で、値の枝と、理由ごとの枝（`R` の variant を camelCase にした文字列）を並べる：
+/// TS に出すとき（tauri-specta）：`Serialize`・`Deserialize` を手動で書いているので、derive した型はこの形にならない。
+/// 型は手動で書く。判別子 `kind` の合併型で、値のブランチと、理由ごとのブランチ（`R` の variant を camelCase にした文字列）を並べる：
 /// `{ kind: "value"; v: T } | { kind: "<理由 1>" } | { kind: "<理由 2>" } | …`。`audio.loudness` の `Level`
 /// （`Reasoned<f64, Unmeasured>`）なら `{ kind: "value"; v: number } | { kind: "tooShort" } | { kind: "silent" } |
 /// { kind: "belowGate" } | { kind: "lowRate" } | { kind: "nonFinite" }`。`v` が `Real` のときは
-/// `number | "nan" | "inf" | "-inf"`（`Real` も手書きの `Serialize` なので、同じく手で書く）。
+/// `number | "nan" | "inf" | "-inf"`（`Real` も手書きの `Serialize` なので、同じく手動で書く）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reasoned<T, R> {
     /// 値。

@@ -1,5 +1,5 @@
-//! 解析の適合テスト（docs/editing.md §17 の E1・E24・E25 の解析版と、正規の形・引数・受け付ける種類の約束）。
-//! 登録したすべての解析（今の版・旧版）のすべての例に、何もしなくても当たる。
+//! 解析の適合テスト（docs/editing.md §17 の E1・E24・E25 の解析版と、正規の形・引数・受け付ける種類の規約）。
+//! 登録したすべての解析（今のバージョン・旧バージョン）のすべての例に、何もしなくても該当する。
 
 // テストの補助関数は #[test] の外にあるので、テストと同じく unwrap などを許す（clippy.toml の allow-*-in-tests が届かない）
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -15,10 +15,10 @@ use kura_engine::value::PixelFormat;
 use kura_engine::{EngineError, IssueCode, Limits, NoMonitor, Shape, Value, ValueKind};
 use serde_json::json;
 
-/// 適合の網のエンジン：今の登録表に、試験の状態を運ぶ操作と状態の表の解析（内部用・バイナリの結果。M17 段 1）を足したもの。
+/// 適合のテスト群のエンジン：今の登録表に、試験の状態を運ぶ操作と状態の表の解析（内部用・バイナリの結果。M17 段 1）を足したもの。
 fn engine() -> Engine {
     kura_engine::testing::stateful::engine()
-        .expect("登録表が作れること（同じ解析・版が 2 つない、申告した解析がある）")
+        .expect("登録表が作れること（同じ解析・バージョンが 2 つない、申告した解析がある）")
 }
 
 fn request(a: &Arc<dyn DynAnalysis>, params: &serde_json::Value) -> AnalysisRequest {
@@ -106,10 +106,10 @@ fn analyses_are_deterministic_bounded_and_round_trip() {
             a.id(),
             ex.name
         );
-        // 型付きの口に戻しても同じ
+        // 型付きの API に戻しても同じ
         let back = a.decode_any(&out.output).unwrap();
         assert_eq!(a.encode_any(&back).unwrap(), out.output);
-        // ダイジェストは版で変わる
+        // ダイジェストはバージョンで変わる
         assert_ne!(out.digest().unwrap(), {
             let mut other = out.clone();
             other.version += 1;
@@ -118,19 +118,19 @@ fn analyses_are_deterministic_bounded_and_round_trip() {
     });
 }
 
-/// E24（解析）：解析の途中でも中止できる。入口の確認だけでなく、解析の中で中止を確かめていること。
+/// E24（解析）：解析の途中でも中止できる。入口の確認だけでなく、解析の中で中止を確認していること。
 #[test]
 fn analyses_can_be_canceled_inside() {
     each_example(|engine, a, ex, v| {
         let counter = CancelAfter::new(0);
         run(engine, a, ex, v, &counter).unwrap();
         let calls = counter.calls();
-        // 手間が 0 と見積もる解析（アルファのない画像の不透明な範囲など）は、入口の確認だけでよい
+        // 計算コストが 0 と見積もる解析（アルファのない画像の不透明な範囲など）は、入口の確認だけでよい
         let cost = a.estimate(&ex.params, &v.shape()).unwrap().cost;
         let least = if cost == 0 { 1 } else { 2 };
         assert!(
             calls >= least,
-            "{} {}：解析の中で中止を確かめていません（{calls} 回・手間 {cost}）",
+            "{} {}：解析の中で中止を確認していません（{calls} 回・計算コスト {cost}）",
             a.id(),
             ex.name
         );
@@ -216,7 +216,7 @@ fn limits_are_checked_before_analyzing() {
     });
 }
 
-/// 引数：記述の key と serde のフィールド名が同じ、足りない項目は既定値、知らない項目は拒む、例の引数は正規の形。
+/// 引数：記述の key と serde のフィールド名が同じ、足りない項目は既定値、未知の項目は拒否する、例の引数は正規の形。
 #[test]
 fn params_take_defaults_and_reject_unknown_keys() {
     let engine = engine();
@@ -261,7 +261,7 @@ fn params_take_defaults_and_reject_unknown_keys() {
                 ex.name
             );
         }
-        // 範囲の外も拒む（記述にある範囲）
+        // 範囲の外も拒否する（記述にある範囲）
         for spec in a.schema().params {
             if let kura_engine::op::ParamKind::Int { max, .. } = spec.kind {
                 let mut over = defaults.clone();
@@ -280,7 +280,7 @@ fn params_take_defaults_and_reject_unknown_keys() {
     }
 }
 
-/// 受け付けない種類の値は `Invalid`（落ちない）。知らない解析・版も `Invalid`。
+/// 受け付けない種類の値は `Invalid`（落ちない）。未知の解析・バージョンも `Invalid`。
 #[test]
 fn unaccepted_kinds_and_unknown_analyses_are_rejected() {
     let engine = engine();
@@ -353,7 +353,7 @@ fn unaccepted_kinds_and_unknown_analyses_are_rejected() {
     );
 }
 
-/// カタログ：今の版の内部用でない解析だけ。内部用はカタログに出ない。
+/// カタログ：今のバージョンの内部用でない解析だけ。内部用はカタログに出ない。
 #[test]
 fn the_catalog_hides_internal_analyses() {
     let engine = engine();

@@ -1,9 +1,9 @@
-//! 子の起動の鍵（`tools::spawn`・`tools::status`。M11 の 3 回目の確認 W1）を本物の子プロセスで確かめる。
+//! 子の起動のキー（`tools::spawn`・`tools::status`。M11 の 3 回目の確認 W1）を本物の子プロセスで確認する。
 //!
-//! macOS の std はパイプを `pipe()` で作ってから別の呼び出しで FD_CLOEXEC を付けるので、鍵がないと、その間に別のスレッドが
+//! macOS の std はパイプを `pipe()` で作ってから別の呼び出しで FD_CLOEXEC を付けるので、キーがないと、その間に別のスレッドが
 //! 起動した子がパイプの端を受け継ぐ。パイプ付きの子を並べて起動しながら、別のスレッドで起動した子に自分の開いている
 //! ファイル記述子（`/dev/fd`）を数えさせ、ほかの起動のパイプの端を受け継いでいないことを見る（lsof を使わない）。
-//! ほかのテストの起動（鍵を通らない）と混ざらないように、このファイルだけの実行ファイルにする。
+//! ほかのテストの起動（キーを通らない）と混ざらないように、このファイルだけの実行ファイルにする。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -35,7 +35,7 @@ fn open_fds_of_a_child() -> usize {
     out.lines().filter(|l| !l.trim().is_empty()).count()
 }
 
-/// パイプ付きの子を並べて起動していても、鍵を通して起動した子は、ほかの起動のパイプの端を受け継がない。
+/// パイプ付きの子を並べて起動していても、キーを通して起動した子は、ほかの起動のパイプの端を受け継がない。
 #[test]
 fn children_do_not_inherit_pipes_of_other_spawns() {
     let baseline = open_fds_of_a_child();

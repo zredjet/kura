@@ -18,7 +18,7 @@ vi.mock('./audio/audioKind', () => ({ AUDIO_EDITOR: { adapter: 'audio-adapter' }
 
 const item = (kind: ItemSummaryDto['kind']) => ({ id: 3, kind }) as ItemSummaryDto;
 
-describe('openEditor（開く口。M13 の段 6 の G9）', () => {
+describe('openEditor（開く API。M13 の段 6 の G9）', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });

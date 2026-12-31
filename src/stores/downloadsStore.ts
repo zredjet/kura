@@ -93,7 +93,7 @@ interface DownloadsState {
   jobs: DownloadJobDto[];
   loaded: boolean;
   load: () => Promise<void>;
-  /** 進捗イベントを反映する（知らないジョブ・状態の変わり目は読み直す）。 */
+  /** 進捗イベントを反映する（未知のジョブ・状態の変わり目は読み直す）。 */
   apply: (event: JobProgress) => void;
   /** ライブラリを切り替えたときに、前のライブラリの一覧・読み直し予定・進行中の読み込み結果を捨てる。 */
   resetForLibrary: () => void;

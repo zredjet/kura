@@ -6,17 +6,17 @@
 //! `malloc_zone_pressure_relief` では返らず、切る設定（環境変数）は文書にない。
 //!
 //! そこで [`LARGE`] 以上の確保だけを `mmap` で直接取り、解放したら `munmap` で返す。それより小さいもの（エンジンの
-//! 256² のタイル、音声のブロックなど）は今までどおり `System`（libmalloc）。どちらの道かは大きさと揃えだけで決まる
+//! 256² のタイル、音声のブロックなど）は今までどおり `System`（libmalloc）。どちらの経路かは大きさと揃えだけで決まる
 //! （解放・取り直しのときも同じ `Layout` が渡るので、目印を持たずに済む）。`mmap` の領域は 0 で埋まっているので、
 //! 0 で埋めた確保は書かずに済む。macOS 以外は `System` をそのまま使う。
 //!
 //! [`LARGE`] より小さいものの抱え込み（音声のチャンクなど）は、確保器ではなく libmalloc の設定 [`SPACE_EFFICIENT_ENV`] で返させる
 //! （M13 段 7。ADR-183）。libmalloc が起動のときに環境変数を読むので、アプリは Info.plist の `LSEnvironment` で渡し、kura-devtools は
-//! 付けて自分を起こし直す。
+//! 付けて自分を再起動する。
 //!
-//! 確保の量を数える目印（kura-core の `svg_worker::AllocMeter`）を持つ。SVG の働き手（アプリ自身を `--kura-svg-worker` 付きで
-//! 起動した子）だけが数え始めて上限を付け、超える確保を断る（ヌルを返す。ADR-164 (4)）。アプリの本体では数えず、確保ごとに
-//! 旗を 1 度読むだけ。
+//! 確保の量を数える目印（kura-core の `svg_worker::AllocMeter`）を持つ。SVG のワーカー（アプリ自身を `--kura-svg-worker` 付きで
+//! 起動した子）だけが数え始めて上限を付け、超える確保を拒否する（ヌルを返す。ADR-164 (4)）。アプリの本体では数えず、確保ごとに
+//! フラグを 1 度読むだけ。
 
 use std::alloc::{GlobalAlloc, Layout, System};
 
@@ -26,10 +26,10 @@ use kura_core::codec_ext::svg_worker::AllocMeter;
 pub const LARGE: usize = 1 << 20;
 
 /// libmalloc に解放した領域をすぐ OS へ返させる環境変数（値は `1`。`man malloc` にない設定で、効かなくなっても動きは変わらず
-/// メモリが増えるだけ。`mem_smoke` が見積もりとの照らしで気づく）。起動のときに読まれるので、走り出してからは変えられない。
+/// メモリが増えるだけ。`mem_smoke` が見積もりとの照合で気づく）。起動のときに読まれるので、走り出してからは変えられない。
 pub const SPACE_EFFICIENT_ENV: &str = "MallocSpaceEfficient";
 
-/// 大きな確保を OS へすぐ返す確保器（確保の量を数える目印つき）。
+/// 大きな確保を OS へすぐ返す確保器（確保の量を数える目フラグ付き）。
 #[derive(Debug, Default)]
 pub struct ReturningAllocator {
     meter: AllocMeter,
@@ -43,7 +43,7 @@ impl ReturningAllocator {
         }
     }
 
-    /// 確保の量を数える目印（SVG の働き手の `svg_worker::serve` に渡す）。
+    /// 確保の量を数える目印（SVG のワーカーの `svg_worker::serve` に渡す）。
     pub fn meter(&self) -> &AllocMeter {
         &self.meter
     }
@@ -57,7 +57,7 @@ impl ReturningAllocator {
         if imp::is_large(&layout) {
             return imp::map(layout.size());
         }
-        // SAFETY: GlobalAlloc の約束（大きさ 0 でない Layout）を呼び手が守る
+        // SAFETY: GlobalAlloc の規約（大きさ 0 でない Layout）を呼び出し側が守る
         unsafe { System.alloc(layout) }
     }
 
@@ -101,8 +101,8 @@ impl ReturningAllocator {
                 return std::ptr::null_mut();
             };
             if imp::is_large(&layout) || imp::is_large(&new_layout) {
-                // 道が変わりうるので、新しく取って写し、古いものを返す
-                // SAFETY: new_layout は大きさ 0 でない（new_size は呼び手の約束で 0 でない）
+                // 経路が変わりうるので、新しく取ってコピーし、古いものを返す
+                // SAFETY: new_layout は大きさ 0 でない（new_size は呼び出し側の規約で 0 でない）
                 let fresh = unsafe { self.raw_alloc(new_layout) };
                 if !fresh.is_null() {
                     // SAFETY: 両方とも少なくとも min(古い大きさ, 新しい大きさ) の長さがあり、重ならない
@@ -114,7 +114,7 @@ impl ReturningAllocator {
                 return fresh;
             }
         }
-        // SAFETY: 古い・新しいどちらも System の道
+        // SAFETY: 古い・新しいどちらも System の経路
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }
@@ -131,7 +131,7 @@ mod imp {
         usize::try_from(size).unwrap_or(16_384).max(4_096)
     }
 
-    /// `mmap` の道を使う確保か（大きさと揃えだけで決める）。
+    /// `mmap` の経路を使う確保か（大きさと揃えだけで決める）。
     pub fn is_large(layout: &Layout) -> bool {
         layout.size() >= LARGE && layout.align() <= page()
     }
@@ -171,7 +171,7 @@ mod imp {
     /// `p` は同じ `size` で [`map`] が返したもので、まだ返していないこと。
     pub unsafe fn unmap(p: *mut u8, size: usize) {
         if let Some(len) = rounded(size) {
-            // SAFETY: 呼び手の約束どおり、map が作った長さ len の領域
+            // SAFETY: 呼び出し側の規約どおり、map が作った長さ len の領域
             unsafe {
                 libc::munmap(p.cast(), len);
             }
@@ -179,16 +179,16 @@ mod imp {
     }
 }
 
-// SAFETY: 大きな確保は `mmap` が返すページ揃えの新しい領域（揃えはページ以下のときだけこの道）、ほかは `System` に任せる。
-// 解放・取り直しは確保と同じ `Layout` で道を選ぶので、`System` の領域を `munmap` したり、その逆をしたりしない。目印は
-// その前後で量を数えるだけで、上限で断るときは領域に触れずにヌルを返す（GlobalAlloc の約束どおりの失敗。取り直しなら古い
+// SAFETY: 大きな確保は `mmap` が返すページ揃えの新しい領域（揃えはページ以下のときだけこの経路）、ほかは `System` に任せる。
+// 解放・取り直しは確保と同じ `Layout` で経路を選ぶので、`System` の領域を `munmap` したり、その逆をしたりしない。目印は
+// その前後で量を数えるだけで、上限で拒否するときは領域に触れずにヌルを返す（GlobalAlloc の規約どおりの失敗。取り直しなら古い
 // 領域はそのまま）。
 unsafe impl GlobalAlloc for ReturningAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if !self.meter.charge(layout.size()) {
             return std::ptr::null_mut();
         }
-        // SAFETY: 呼び手の約束をそのまま渡す
+        // SAFETY: 呼び出し側の規約をそのまま渡す
         let p = unsafe { self.raw_alloc(layout) };
         if p.is_null() {
             self.meter.refund(layout.size());
@@ -215,7 +215,7 @@ unsafe impl GlobalAlloc for ReturningAllocator {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        // 新しい大きさを数えてから取り直し、できたら古い大きさを返す（大きな確保の道は写すあいだ両方を持つ）
+        // 新しい大きさを数えてから取り直し、できたら古い大きさを返す（大きな確保の経路はコピーするあいだ両方を持つ）
         if !self.meter.charge(new_size) {
             return std::ptr::null_mut();
         }
@@ -257,7 +257,7 @@ mod tests {
         unsafe { info.assume_init() }.ri_phys_footprint
     }
 
-    /// 大小どちらの道も、書いた値を読め、0 で埋めた確保は 0 で、揃えを守る。
+    /// 大小どちらの経路も、書いた値を読め、0 で埋めた確保は 0 で、揃えを守る。
     #[test]
     fn both_ways_hold_their_values_and_alignment() {
         for (size, align) in [
@@ -266,7 +266,7 @@ mod tests {
             (LARGE, 16),
             (LARGE + 1, 64),
             (3 * LARGE + 7, 4_096),
-            (LARGE, 1 << 20), // ページより大きな揃えは System の道
+            (LARGE, 1 << 20), // ページより大きな揃えは System の経路
         ] {
             let l = layout(size, align);
             // SAFETY: 大きさ 0 でない Layout で取り、同じ Layout で返す
@@ -293,7 +293,7 @@ mod tests {
         }
     }
 
-    /// 取り直しは、道をまたいでも（小 → 大 → 小）中身を保つ。
+    /// 取り直しは、経路をまたいでも（小 → 大 → 小）内容を保つ。
     #[test]
     fn realloc_keeps_the_contents_across_the_threshold() {
         let sizes = [1_000, LARGE - 8, LARGE, 5 * LARGE, 2 * LARGE + 3, 4_000, 10];
@@ -349,8 +349,8 @@ mod tests {
         }
     }
 
-    /// 目印が数え始めたら（SVG の働き手）、大小どちらの道も確保の総量を数え、上限を超える確保・取り直しを断る（取り直しを
-    /// 断っても古い領域はそのまま）。数え始める前は何も数えない（アプリの本体）。
+    /// 目印が数え始めたら（SVG のワーカー）、大小どちらの経路も確保の総量を数え、上限を超える確保・取り直しを拒否する（取り直しを
+    /// 拒否しても古い領域はそのまま）。数え始める前は何も数えない（アプリの本体）。
     #[test]
     fn the_meter_caps_allocations_only_once_started() {
         let a = ReturningAllocator::new();
@@ -368,7 +368,7 @@ mod tests {
             assert!(!p.is_null());
             *p.add(LARGE - 1) = 7;
             assert_eq!(a.meter().used(), big.size() as u64);
-            // 上限を超える大きな確保・取り直しは断る
+            // 上限を超える大きな確保・取り直しは拒否する
             assert!(a.alloc(layout(3 * LARGE, 16)).is_null());
             assert!(a.alloc_zeroed(layout(3 * LARGE, 16)).is_null());
             assert!(a.realloc(p, big, 5 * LARGE).is_null());
@@ -378,7 +378,7 @@ mod tests {
             let q = a.alloc(small);
             assert!(!q.is_null());
             assert_eq!(a.meter().used(), big.size() as u64 + 1_008);
-            // 縮める取り直しは通り（写すあいだは両方を数える）、量は新しい大きさになる
+            // 縮める取り直しは通り（コピーするあいだは両方を数える）、量は新しい大きさになる
             let p = a.realloc(p, big, LARGE);
             assert!(!p.is_null());
             assert_eq!(*p.add(LARGE - 1), 7);

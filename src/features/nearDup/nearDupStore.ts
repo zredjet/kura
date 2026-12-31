@@ -416,7 +416,7 @@ export const useNearDupStore = create<NearDupState>((set, get) => ({
         return;
       }
       const active = isActive(get, openSeq, sessionSeq);
-      // オーバーレイ閉鎖後に完了した場合でも、必ずキャッシュ無効化と裏の一覧更新を行う
+      // オーバーレイ閉鎖後に完了した場合でも、必ずキャッシュ無効化とバックグラウンドの一覧更新を行う
       invalidateAfterMutation(itemIds, !active);
       if (!active) {
         return;

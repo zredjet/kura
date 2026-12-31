@@ -1,13 +1,13 @@
-//! AAC-LC のデコーダの口（`m4a-aac-kura-dec/1`・`aac-adts-kura-dec/1`）。入れ物は m4a（`codec::mp4_read`）と ADTS
+//! AAC-LC のデコーダの API（`m4a-aac-kura-dec/1`・`aac-adts-kura-dec/1`）。コンテナは m4a（`codec::mp4_read`）と ADTS
 //! （[`super::adts`]）。
 //!
-//! 形・切り取り・長さの決め方は前の symphonia の読み手（M16 段 10 で外した `lossy.rs` の AAC。`m4a-aac-symphonia-dec/2`・
+//! 形・切り取り・長さの決め方は前の symphonia のリーダー（M16 段 10 で外した `lossy.rs` の AAC。`m4a-aac-symphonia-dec/2`・
 //! `aac-adts-symphonia-dec/2`）と同じ：
 //! - 形は上限（`AtMost`）。m4a は priming を自前で切る：iTunSMPB（Apple）があればそれ、なければ MP4 の elst（ffmpeg）の
 //!   最初の空でない編集（`common::Media::mp4_edit`）。どちらもなければ切らない。ADTS は切らない。
-//! - HE-AAC：AudioSpecificConfig の明示の印は開くときに、帯域の中の印（SBR の fill 要素）は形を決めるときに最初の
-//!   [`SBR_PROBE_PACKETS`] パケットを読んで、読むときは見つけた所で `Unsupported`（次の段の AudioToolbox・ffmpeg へ）。
-//! - 標本は f32（NaN は `common::canonical_nan` でそろえる）。元の形式は 16 ビットの整数とみなす。タグは MP4 の 7 つのキー。
+//! - HE-AAC：AudioSpecificConfig の明示のフラグは開くときに、帯域の中のフラグ（SBR の fill 要素）は形を決めるときに最初の
+//!   [`SBR_PROBE_PACKETS`] パケットを読んで、読むときは見つけた箇所で `Unsupported`（次の段の AudioToolbox・ffmpeg へ）。
+//! - サンプルは f32（NaN は `common::canonical_nan` でそろえる）。元の形式は 16 ビットの整数とみなす。タグは MP4 の 7 つのキー。
 
 use std::io::BufReader;
 use std::path::Path;
@@ -28,14 +28,14 @@ use crate::monitor::{Monitor, NoMonitor};
 use crate::shape::{Dim, Shape};
 use crate::value::{AudioSource, Value};
 
-/// 形を決めるときに、SBR の拡張を探す AAC のパケットの数（先頭から。前の読み手と同じ）。
+/// 形を決めるときに、SBR の拡張を探す AAC のパケットの数（先頭から。前のリーダーと同じ）。
 const SBR_PROBE_PACKETS: usize = 16;
 
 /// m4a のサンプルの大きさの上限の、チャンネルごとの分（AAC のフレームは 1 チャンネル 6,144 ビット = 768 バイトまで。
 /// 余裕をみて 8 KiB）。超えるものは作業領域の見積もりの外なので `Limit`。
 const PACKET_PER_CHANNEL: u64 = 8 << 10;
 
-/// どの入れ物か。
+/// どのコンテナか。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     M4a,
@@ -59,7 +59,7 @@ impl AacCodec {
     }
 }
 
-/// 誤りの識別子をこの読み手のものにする（中の部品は m4a の識別子で作る）。
+/// エラーの識別子をこのリーダーのものにする（中の部品は m4a の識別子で作る）。
 fn own(e: EngineError, id: &str) -> EngineError {
     match e {
         EngineError::Decode { message, .. } => EngineError::Decode {
@@ -116,7 +116,7 @@ impl AacCodec {
             Kind::M4a => {
                 let mut t = mp4_read::open(media, mon, M4A_ID, Want::Aac)?;
                 if t.cookie.is_empty() {
-                    // esds に DecoderSpecificInfo がない（前の symphonia は入れ物のレートとチャンネルで LC とみなした）。
+                    // esds に DecoderSpecificInfo がない（前の symphonia はコンテナのレートとチャンネルで LC とみなした）。
                     // 形を決めきれないので次の段へ
                     return Err(super::unsupported(
                         "AudioSpecificConfig のない m4a の AAC は次の段で読みます",
@@ -142,14 +142,14 @@ impl AacCodec {
         Ok(Opened { packets, cfg, tags })
     }
 
-    /// 開いて HE-AAC の帯域の中の印を探し、長さと切り取りを決める。
+    /// 開いて HE-AAC の帯域の中のフラグを探し、長さと切り取りを決める。
     fn probe(
         &self,
         media: &mut Media<'_>,
         limits: &Limits,
         mon: &dyn Monitor,
     ) -> Result<Probe, EngineError> {
-        // 帯域の中の SBR の印（最初の数パケット。読めなくなったら、見たところまでで答える）
+        // 帯域の中の SBR のフラグ（最初の数パケット。読めなくなったら、見たところまでで応答する）
         {
             let mut o = self.open(media, limits, mon)?;
             let mut dec = AacDecoder::new(o.cfg)?;
@@ -196,7 +196,7 @@ impl AacCodec {
                     Some(t) => Some(t),
                     None => media.mp4_edit(cfg.rate)?,
                 };
-                // 切り取りの長さは中身より長いと言っても信じない（出うる長さで抑える）
+                // 切り取りの長さは内容より長いと言っても信じない（出うる長さで抑える）
                 let bound = trim.map_or(counted.saturating_add(4_096), |(_, len)| {
                     len.min(counted.saturating_add(4_096))
                 });
@@ -214,7 +214,7 @@ impl AacCodec {
         })
     }
 
-    /// 読んで標本を `out` に渡す（`decode`・`decode_stream` が通る）。
+    /// 読んでサンプルを `out` に渡す（`decode`・`decode_stream` が通る）。
     fn decode_media(
         &self,
         media: &mut Media<'_>,
@@ -235,7 +235,7 @@ impl AacCodec {
             (Dim::AtMost(_), Some((start, len))) => len.min(p.counted.saturating_sub(start)),
             (Dim::AtMost(_), None) => p.counted,
         };
-        // タグは開き直した読み口のものを使う（2 つを同時に持たない。`held_bytes` は 1 つ分）
+        // タグは開き直したリーダーのものを使う（2 つを同時に持たない。`held_bytes` は 1 つ分）
         p.tags = Vec::new();
         let mut o = self.open(media, limits, mon)?;
         out.begin(DecodeInfo {
@@ -403,7 +403,7 @@ impl Decoder for AacCodec {
         true
     }
 
-    /// 前の symphonia の見積もりのまま（読み口の 4 MiB と、8,192 フレーム × 8 バイト × チャンネル）。自作の読み手は
+    /// 前の symphonia の見積もりのまま（リーダーの 4 MiB と、8,192 フレーム × 8 バイト × チャンネル）。自作のリーダーは
     /// チャンネルごとに 1,024 フレームの面・重ね合わせと、ICS 2 つ・フィルタバンクの作業列（どれも数十 KiB）を持つ。
     fn stream_work_bytes(&self, _format: &str, shape: &Shape, _len: u64) -> u64 {
         let Shape::Audio { channels, .. } = shape else {
@@ -412,7 +412,7 @@ impl Decoder for AacCodec {
         (4 << 20) + 8_192 * u64::from(*channels) * 8
     }
 
-    /// m4a は読み手が持つ表とタグ（`codec::held::mp4` の自作の読み手の数え方）、ADTS は読み手の緩衝だけ。
+    /// m4a はリーダーが持つ表とタグ（`codec::held::mp4` の自作のリーダーの数え方）、ADTS はリーダーの緩衝だけ。
     fn held_bytes(
         &self,
         src: &mut dyn ReadSeek,

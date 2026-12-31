@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from './Icon';
 
-/** ゆがみ（画像エディタの道具：筆で画素を押し広げて変形する。M24 段 5）。 */
+/** ゆがみ（画像エディタのツール：ブラシで画素を押し広げて変形する。M24 段 5）。 */
 export function LiquifyIcon(props: IconProps) {
   return (
     <Icon {...props}>

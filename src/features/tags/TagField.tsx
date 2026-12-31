@@ -17,7 +17,7 @@ interface TagFieldProps {
   exclude?: ReadonlySet<number>;
   /** 既存のタグだけを選ばせる（親タグなど）。 */
   existingOnly?: boolean;
-  /** T キーでここに移るための印。 */
+  /** T キーでここに移るためのマーク。 */
   focusKey?: string;
   /** マウント直後に入力欄へフォーカスを移す（トリアージのポップオーバー用）。 */
   focusOnMount?: boolean;

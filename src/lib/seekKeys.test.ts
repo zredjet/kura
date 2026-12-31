@@ -70,7 +70,7 @@ describe('applySeekAction', () => {
     expect(t.seek).toHaveBeenCalledWith(60_000 - END_GUARD_MS);
   });
 
-  it('コマ送りは止めてから、コマが分かればコマの真ん中へ、分からなければ 0.1 秒', () => {
+  it('コマ送りは止めてから、コマが分かればコマの中央へ、分からなければ 0.1 秒', () => {
     let t = target({ pos: 1_000, frameMs: () => 40 });
     applySeekAction({ kind: 'frame', dir: 1 }, t);
     expect(t.pause).toHaveBeenCalled();

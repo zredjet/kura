@@ -45,7 +45,7 @@ function type(label: string, text: string) {
   fireEvent.blur(input);
 }
 
-describe('区間の確かめ', () => {
+describe('区間の確認', () => {
   it('0 ≤ 始め < 終わり ≤ 長さ（長さが分からなければ終わりは見ない）', () => {
     expect(checkAuditionLoop(0, FRAMES, FRAMES, R)).toBeNull();
     expect(checkAuditionLoop(10, 20, null, R)).toBeNull();
@@ -84,7 +84,7 @@ describe('試聴のループのシート', () => {
     await waitFor(() => expect(screen.getByText('0:00.000 – 1:40.000')).toBeInTheDocument());
   });
 
-  it('区間を指定：始め・終わりを m:ss.mmm で出し、標本の位置を添える（初めはファイルのループ点）', () => {
+  it('区間を指定：始め・終わりを m:ss.mmm で出し、サンプルの位置を添える（初めはファイルのループ点）', () => {
     open();
     fireEvent.click(choice(t.auditionLoopCustom));
     expect(screen.getByLabelText(t.auditionLoopStart)).toHaveValue('0:04.200');
@@ -101,7 +101,7 @@ describe('試聴のループのシート', () => {
     expect(screen.getByText(t.auditionLoopLength('0:03.000'))).toBeInTheDocument();
   });
 
-  it('時刻を入れると標本の位置が変わり、保存で区間を送って閉じ、読み直す', async () => {
+  it('時刻を入れるとサンプルの位置が変わり、保存で区間を送って閉じ、読み直す', async () => {
     const { onClose, onSaved } = open();
     fireEvent.click(choice(t.auditionLoopCustom));
     type(t.auditionLoopStart, '0:10');
@@ -120,7 +120,7 @@ describe('試聴のループのシート', () => {
     expect(onSaved).toHaveBeenCalled();
   });
 
-  it('始め ≥ 終わり・長さを超える終わりは理由を出し、保存を押せない', async () => {
+  it('開始 ≥ 終了・長さを超える終了は理由を出し、保存を押せない', async () => {
     open();
     await act(async () => undefined);
     fireEvent.click(choice(t.auditionLoopCustom));
@@ -136,7 +136,7 @@ describe('試聴のループのシート', () => {
     expect(save()).toBeEnabled();
   });
 
-  it('画面に出ている長さをそのまま終わりに打つと、ちょうど長さになる（ミリ秒への丸めで長さを超えて断られない）', async () => {
+  it('画面に出ている長さをそのまま終わりに打つと、ちょうど長さになる（ミリ秒への丸めで長さを超えて拒否されない）', async () => {
     // 4,410,030 フレームは 100.00068 秒で「1:40.001」と出る。打つと 4,410,044 と読むが、同じ時刻の文字なので長さに寄せる
     const length = 4_410_030;
     open(plainAsset(), async () => length);
@@ -174,7 +174,7 @@ describe('試聴のループのシート', () => {
     expect(save()).toBeEnabled();
   });
 
-  it('長さは /pcm の応答を正とする（解析の長さより短ければ、応答の長さで確かめる）', async () => {
+  it('長さは /pcm の応答を正とする（解析の長さより短ければ、応答の長さで確認する）', async () => {
     const probe = vi.fn(async () => R * 60);
     open(audioAsset(), probe);
     expect(probe).toHaveBeenCalledWith('cd'.repeat(32));
@@ -185,7 +185,7 @@ describe('試聴のループのシート', () => {
     expect(save()).toBeDisabled();
   });
 
-  it('応答を読めなければ解析の長さで確かめる', async () => {
+  it('応答を読めなければ解析の長さで確認する', async () => {
     open(audioAsset(), async () => {
       throw new Error('503');
     });
@@ -235,7 +235,7 @@ describe('試聴のループのシート', () => {
     expect(screen.getByText(t.auditionLoopLength('1:40.000'))).toBeInTheDocument();
     expect(save()).toBeEnabled();
 
-    // もう一度断られたあと、終わりの欄で問題のある値にする：今の理由を出す
+    // もう一度拒否されたあと、終わりの欄で問題のある値にする：今の理由を出す
     vi.mocked(setAssetSettings).mockRejectedValueOnce(new Error('長さを超えています'));
     fireEvent.click(save());
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('長さを超えています'));
@@ -244,7 +244,7 @@ describe('試聴のループのシート', () => {
     expect(save()).toBeDisabled();
   });
 
-  it('断られたあと、打ち直しても値が変わらなければ理由は残る', async () => {
+  it('拒否されたあと、打ち直しても値が変わらなければ理由は残る', async () => {
     vi.mocked(setAssetSettings).mockRejectedValueOnce(new Error('長さを超えています'));
     open(withAuditionLoop(audioAsset(), R, R * 2));
     await act(async () => undefined);

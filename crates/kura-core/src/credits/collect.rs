@@ -1,10 +1,10 @@
 //! クレジットを集める（M15 段 1。docs/data-model.md §4「ライセンスとクレジット（M15）」、ADR-202）。
 //!
 //! 使ったアイテムごとに、自分と来歴の元（別名の `item_derivations`・N → 1 の `item_sources`。元の元もたどる）を見て、
-//! ライセンスのあるクレジットを (ライセンス・作品・作者・出典・表記の文) の鍵でまとめる（同じ素材集の 100 件も、別名で写した
+//! ライセンスのあるクレジットを (ライセンス・作品・作者・出典・表記の文) のキーでまとめる（同じ素材集の 100 件も、別名でコピーした
 //! クレジットも 1 行。段 1 の決定 2）。来歴の元がなくライセンスも未設定のアイテムは「未設定」、元のアイテムが消えて来歴を
-//! たどれないアイテムは「元が消えた」として返す（一覧の警告の節。黙って落とさない）。出典はクレジットの URL、なければ
-//! アイテムの取り込み元の URL。並べ方は呼び手が決め（[`collect`] はライセンスの並び → 鍵の順）、集め方は [`assemble`]
+//! たどれないアイテムは「元が消えた」として返す（一覧の警告の節。通知なしに落とさない）。出典はクレジットの URL、なければ
+//! アイテムの取り込み元の URL。並べ方は呼び出し側が決め（[`collect`] はライセンスの並び → キーの順）、集め方は [`assemble`]
 //! （DB に触れない）。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension};
 use super::licenses::{self, License};
 use crate::error::Result;
 
-/// ライセンスのあるクレジットの鍵（同じ鍵のクレジットは 1 行にまとめる）。
+/// ライセンスのあるクレジットのキー（同じキーのクレジットは 1 行にまとめる）。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CreditKey {
     pub license_id: i64,
@@ -53,7 +53,7 @@ pub struct Flagged {
     pub used: Vec<i64>,
 }
 
-/// 集めた結果（行は鍵の順）。
+/// 集めた結果（行はキーの順）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Assembled {
     pub lines: Vec<CreditLine>,
@@ -64,7 +64,7 @@ pub struct Assembled {
 }
 
 /// 使ったアイテム `used` から来歴をたどってクレジットを集める（DB に触れない）。`nodes` にないアイテムは、使ったものなら
-/// 飛ばし、元なら消えた元とみなす。
+/// スキップ、元なら消えた元とみなす。
 pub fn assemble(nodes: &BTreeMap<i64, Node>, used: &[i64]) -> Assembled {
     let mut lines: BTreeMap<CreditKey, (BTreeSet<i64>, BTreeSet<i64>)> = BTreeMap::new();
     let mut unset: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
@@ -122,7 +122,7 @@ pub fn assemble(nodes: &BTreeMap<i64, Node>, used: &[i64]) -> Assembled {
     }
 }
 
-/// 集めたクレジット（行はライセンスの並び → 鍵の順）。
+/// 集めたクレジット（行はライセンスの並び → キーの順）。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Credits {
     pub lines: Vec<CreditLine>,
@@ -197,7 +197,7 @@ pub fn collect(conn: &Connection, used: &[i64]) -> Result<Credits> {
     let all = licenses::list(conn)?;
     let order: BTreeMap<i64, usize> = all.iter().enumerate().map(|(k, l)| (l.id, k)).collect();
     let mut lines = assembled.lines;
-    // ライセンスの並び → 鍵の順（assemble は鍵の順なので、並べ替えは安定）
+    // ライセンスの並び → キーの順（assemble はキーの順なので、並べ替えは安定）
     lines.sort_by_key(|l| order.get(&l.key.license_id).copied().unwrap_or(usize::MAX));
     let used_licenses: BTreeSet<i64> = lines.iter().map(|l| l.key.license_id).collect();
     Ok(Credits {
@@ -237,8 +237,8 @@ mod tests {
 
     #[test]
     fn same_credits_collapse_and_provenance_is_followed() {
-        // 1・2・3：同じ素材集（同じ鍵）。4：1 の別名（写した同じ鍵）。5：別のライセンスに変えた 1 の別名。
-        // 6：N → 1 のシート（元は 2 と 7、消えた元 1 つ）。7：未設定の根。8：使わない
+        // 1・2・3：同じ素材集（同じキー）。4：1 の別名（コピーした同じキー）。5：別のライセンスに変えた 1 の別名。
+        // 6：N → 1 のシート（元は 2 と 7、消えた元 1 つ）。7：未設定のルート。8：使わない
         let nodes: BTreeMap<i64, Node> = [
             (1, node(Some(key(2, "もりの")), &[])),
             (2, node(Some(key(2, "もりの")), &[])),
@@ -344,7 +344,7 @@ mod tests {
         };
         set(&[1, 2], by, "もりの");
         set(&[3], cc0, "ケニー");
-        // 4 は 1 の別名（写したクレジット）、5 は 2・3 と消えた元からの N → 1 のシート、6 は未設定
+        // 4 は 1 の別名（コピーしたクレジット）、5 は 2・3 と消えた元からの N → 1 のシート、6 は未設定
         item::copy(&conn, 1, 4, 2).unwrap();
         conn.execute_batch(
             "INSERT INTO item_derivations (item_id, source_item_id, source_version, source_hash, created_at)
@@ -417,7 +417,7 @@ mod tests {
         .unwrap();
         let got = collect(&conn, &[3]).unwrap();
         assert_eq!(got.lines[0].key.url.as_deref(), Some("https://kenney.nl"));
-        // 元のアイテムを消すと、別名は自分の（写した）クレジットだけになり、元が消えたことを知らせる
+        // 元のアイテムを消すと、別名は自分の（コピーした）クレジットだけになり、元が消えたことを通知する
         conn.execute("DELETE FROM items WHERE id = 1", []).unwrap();
         let got = collect(&conn, &[4]).unwrap();
         assert_eq!(got.lines.len(), 1);

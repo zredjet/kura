@@ -1,8 +1,8 @@
 import { open, save } from '@tauri-apps/plugin-dialog';
 
 /**
- * 取り込める拡張子（docs/architecture.md §6。kura-engine の形式の表 `FORMATS` と同じ。dialogs.test.ts で照らす）。
- * `.ase` は選べるが、Aseprite でない中身（Adobe の色見本）は取り込みで対象外になる。
+ * 取り込める拡張子（docs/architecture.md §6。kura-engine の形式の表 `FORMATS` と同じ。dialogs.test.ts で照合する）。
+ * `.ase` は選べるが、Aseprite でない内容（Adobe の色見本）は取り込みで対象外になる。
  */
 export const MEDIA_EXTENSIONS = [
   // 画像

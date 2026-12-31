@@ -6,13 +6,13 @@
 //! | `/art/{hash}` | 音楽のジャケット |
 //! | `/file/{hash}` | 元ファイル |
 //! | `/play/{hash}` | 再生用：プロキシがあればプロキシ、なければ元ファイル |
-//! | `/peaks/{hash}` | 波形の段（`peaks/ab/<hash>.peaks`。解析のジョブが書く） |
+//! | `/peaks/{hash}` | 波形のレベル（`peaks/ab/<hash>.peaks`。解析のジョブが書く） |
 //! | `/pcm/{hash}/{start}-{end}` | 試聴用の PCM（WAV。その場で作る。[`crate::asset::pcm`]。元は [`pcm_source`]） |
-//! | `/anim/{hash}/{版}` | アニメの帯（`anim/ab/<hash>-<版>.png`。`item_anim_get` が書く。[`crate::asset::anim`]） |
-//! | `/wave/{hash}/{版}` | グリッドの実波形（棒のアルファの PNG。波形の段からその場で作る。[`crate::asset::wave`]。M13） |
-//! | `/edit/{session}/{rev}/{段}/{frame}/{tx}/{ty}` | エディタの表示のタイル（M12。RGBA8 の行、`{ty}.png` なら PNG。その場で表示の値から作る。[`crate::edit::editor::tile`]） |
+//! | `/anim/{hash}/{バージョン}` | アニメのストリップ（`anim/ab/<hash>-<バージョン>.png`。`item_anim_get` が書く。[`crate::asset::anim`]） |
+//! | `/wave/{hash}/{バージョン}` | グリッドの実波形（棒のアルファの PNG。波形のレベルからその場で作る。[`crate::asset::wave`]。M13） |
+//! | `/edit/{session}/{rev}/{レベル}/{frame}/{tx}/{ty}` | エディタの表示のタイル（M12。RGBA8 の行、`{ty}.png` なら PNG。その場で表示の値から作る。[`crate::edit::editor::tile`]） |
 //!
-//! 受け付け（WebView のラベル・Origin・メソッド）と応答のヘッダ・CSP の確かめは [`access`]。
+//! 受け付け（WebView のラベル・Origin・メソッド）と応答のヘッダ・CSP の確認は [`access`]。
 
 pub mod access;
 
@@ -50,7 +50,7 @@ pub enum Route {
     Play {
         hash: String,
     },
-    /// 波形の段（`kura-peaks`）。
+    /// 波形のレベル（`kura-peaks`）。
     Peaks {
         hash: String,
     },
@@ -60,12 +60,12 @@ pub enum Route {
         start: u64,
         end: u64,
     },
-    /// アニメの帯の PNG。`version` は帯の並べ方の版（1 から）。
+    /// アニメのストリップの PNG。`version` はバンドの並べ方のバージョン（1 から）。
     Anim {
         hash: String,
         version: u32,
     },
-    /// グリッドの実波形の PNG（M13）。`version` は形の版（1 から。今の版でなければ作る側が 404）。
+    /// グリッドの実波形の PNG（M13）。`version` は形のバージョン（1 から。今のバージョンでなければ作る側が 404）。
     Wave {
         hash: String,
         version: u32,
@@ -79,7 +79,7 @@ pub enum Route {
         hash: String,
     },
     /// エディタの表示のタイル（M12）：セッション・文書の番号・段（0〜3）・フレーム・タイルの位置（1 辺 256、フレームの画像の
-    /// 座標）。`png` なら PNG、ほかは行を詰めた RGBA8。(セッション, rev, 段, フレーム, タイル) の中身は変わらない。
+    /// 座標）。`png` なら PNG、ほかは行を詰めた RGBA8。(セッション, rev, 段, フレーム, タイル) の内容は変わらない。
     Edit {
         session: String,
         rev: u64,
@@ -90,7 +90,7 @@ pub enum Route {
         png: bool,
     },
     /// 画像エディタの比較表示のタイル（M19 段 7）：`/edit/{session}/compare/{key}/{level}/{frame}/{tx}/{ty}[.png|.rgba]`。
-    /// `key` は比較対象の出力指紋の先頭 8 バイトの小文字 16 進（16 文字）。中身は不変（immutable）。
+    /// `key` は比較対象の出力指紋の先頭 8 バイトの小文字 16 進（16 文字）。内容は不変（immutable）。
     EditCompare {
         session: String,
         key: String,
@@ -101,7 +101,7 @@ pub enum Route {
         png: bool,
     },
     /// 画像エディタの選択範囲マスクタイル（M21 段 4）：`/edit/{session}/selection/{gen}/{level}/{tx}/{ty}`。
-    /// 生 `Gray8`（1 辺 256、最大 64 KiB）。`generation` は単調増加の世代で中身は不変（immutable）。
+    /// 生 `Gray8`（1 辺 256、最大 64 KiB）。`generation` は単調増加の世代で内容は不変（immutable）。
     EditSelection {
         session: String,
         generation: u64,
@@ -109,7 +109,7 @@ pub enum Route {
         tx: u32,
         ty: u32,
     },
-    /// 画像エディタの確定済みマスク枝タイル（M21 段 4・段 6）：`/edit/{session}/mask/{key}/{level}/{tx}/{ty}`。
+    /// 画像エディタの確定済みマスクブランチタイル（M21 段 4・段 6）：`/edit/{session}/mask/{key}/{level}/{tx}/{ty}`。
     /// `key` はマスクポートの出力指紋の先頭 8 バイトの小文字 16 進（16 文字）。生 `Gray8`・不変（immutable）。
     EditMask {
         session: String,
@@ -119,7 +119,7 @@ pub enum Route {
         ty: u32,
     },
     /// 画像エディタのレイヤーサムネイルタイル（M22 段 2）：`/edit/{session}/layer/{key}/{level}/{tx}/{ty}`。
-    /// `key` はレイヤー枝出力指紋の先頭 8 バイトの小文字 16 進（16 文字）。生 RGBA8・不変（immutable）。
+    /// `key` はレイヤーブランチ出力指紋の先頭 8 バイトの小文字 16 進（16 文字）。生 RGBA8・不変（immutable）。
     EditLayer {
         session: String,
         key: String,
@@ -148,17 +148,17 @@ pub enum Route {
         start: u64,
         end: u64,
     },
-    /// 音声のエディタの波形の段のタイル：公開した段の世代 `rev`（表示の情報の `peaks.rev`。文書の rev ではない）の段 `bin`
-    /// （1 ビンのフレーム数）のタイル `tile`（1,024 ビンずつ）。(セッション, 世代, 段, タイル) の中身は変わらない。
+    /// 音声のエディタの波形のレベルのタイル：公開したレベルの世代 `rev`（表示の情報の `peaks.rev`。文書の rev ではない）の段 `bin`
+    /// （1 ビンのフレーム数）のタイル `tile`（1,024 ビンずつ）。(セッション, 世代, 段, タイル) の内容は変わらない。
     EditPeaks {
         session: String,
-        /// 段の世代。
+        /// レベルの世代。
         rev: u64,
         bin: u32,
         tile: u32,
     },
-    /// 音声のエディタのスペクトルのタイル（M17 段 4・8）：ポートの鍵（32 字の 16 進）・チャンネル（`0` から・`m`・`s`・`sum`）・
-    /// 時間の縮小の段（0〜[`MAX_SPEC_LEVEL`]）・タイルの番号（段 0 はチャンク）。(セッション, 鍵, チャンネル, 段, 番号) の中身は
+    /// 音声のエディタのスペクトルのタイル（M17 段 4・8）：ポートのキー（32 文字の 16 進）・チャンネル（`0` から・`m`・`s`・`sum`）・
+    /// 時間の縮小のレベル（0〜[`MAX_SPEC_LEVEL`]）・タイルの番号（レベル 0 はチャンク）。(セッション, キー, チャンネル, 段, 番号) の内容は
     /// 変わらない。
     EditSpec {
         session: String,
@@ -167,8 +167,8 @@ pub enum Route {
         level: u8,
         tile: u64,
     },
-    /// 音声のエディタの圧縮量の段のタイル（M18 段 5）：ノードの出力のポートの鍵（32 字の 16 進）・段のビン（
-    /// `DYN_BINS` のどれか）・タイルの番号（1,024 列ずつ）。(セッション, 鍵, ビン, 番号) の中身は変わらない。
+    /// 音声のエディタの圧縮量のレベルのタイル（M18 段 5）：ノードの出力のポートのキー（32 文字の 16 進）・レベルのビン（
+    /// `DYN_BINS` のどれか）・タイルの番号（1,024 列ずつ）。(セッション, キー, ビン, 番号) の内容は変わらない。
     EditDyn {
         session: String,
         key: String,
@@ -177,14 +177,14 @@ pub enum Route {
     },
 }
 
-/// スペクトルのタイルの段の上限（`kura-spec/1` の段は 1 チャンクのフレームの数で決まり、多くて 6。読める綴りの上限）。
+/// スペクトルのタイルのレベルの上限（`kura-spec/1` の段は 1 チャンクのフレームの数で規則、多くて 6。読める綴りの上限）。
 pub const MAX_SPEC_LEVEL: u8 = 15;
 
-/// 中身が変わらないものの `Cache-Control`。
+/// 内容が変わらないものの `Cache-Control`。
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 
 impl Route {
-    /// 中身が変わらないもの（ハッシュ名のサムネイル・ジャケット・波形の段・アニメの帯・実波形・エディタのタイル）。長く
+    /// 内容が変わらないもの（ハッシュ名のサムネイル・ジャケット・波形のレベル・アニメのストリップ・実波形・エディタのタイル）。長く
     /// キャッシュしてよい。
     pub fn immutable(&self) -> bool {
         matches!(
@@ -271,7 +271,7 @@ pub fn parse_route(path: &str) -> Option<Route> {
     }
 }
 
-/// `/edit/{session}/{rev}/{段}/{frame}/{tx}/{ty}`（`{ty}` は `.png`・`.rgba` を付けてよい）、`/edit/{session}/{rev}/pcm/{a}-{b}`、
+/// `/edit/{session}/{rev}/{レベル}/{frame}/{tx}/{ty}`（`{ty}` は `.png`・`.rgba` を付けてよい）、`/edit/{session}/{rev}/pcm/{a}-{b}`、
 /// `/edit/{session}/input/pcm/{a}-{b}` の `edit` より後を読む。セッションは小文字の 16 進（1〜64 文字）、段は 0〜[`MAX_LEVEL`]、
 /// ほかは符号・空白のない 10 進（あふれたら None）。段は 10 進なので `input`・`pcm` と綴りは重ならない。
 fn parse_edit<'a>(mut parts: impl Iterator<Item = &'a str>) -> Option<Route> {
@@ -282,7 +282,7 @@ fn parse_edit<'a>(mut parts: impl Iterator<Item = &'a str>) -> Option<Route> {
         crate::edit::editor::audio::spec::parse_key_hex(key)?;
         let channel = parts.next()?;
         crate::edit::editor::audio::spec::parse_chan_token(channel)?;
-        // 段と番号は頭に 0 を付けない（immutable なので、同じ中身を指す別の URL を作らない。チャンネルの綴りと揃える）
+        // 段と番号は先頭に 0 を付けない（immutable なので、同じ内容を指す別の URL を作らない。チャンネルの綴りと揃える）
         let canonical = |t: &str| parse_decimal(t).filter(|_| t.len() == 1 || !t.starts_with('0'));
         let level = u8::try_from(canonical(parts.next()?)?)
             .ok()
@@ -302,7 +302,7 @@ fn parse_edit<'a>(mut parts: impl Iterator<Item = &'a str>) -> Option<Route> {
     if second == "dyn" {
         let key = parts.next()?;
         crate::edit::editor::audio::spec::parse_key_hex(key)?;
-        // ビンと番号は頭に 0 を付けない（同じ中身を指す別の URL を作らない）
+        // ビンと番号は先頭に 0 を付けない（同じ内容を指す別の URL を作らない）
         let canonical = |t: &str| parse_decimal(t).filter(|_| t.len() == 1 || !t.starts_with('0'));
         let bin = u32::try_from(canonical(parts.next()?)?)
             .ok()
@@ -521,9 +521,9 @@ pub fn resolve(layout: &Layout, route: &Route) -> Option<PathBuf> {
         Route::Thumb { hash, size } => return thumb_file(layout, hash, *size),
         Route::Art { hash } => layout.art_path(hash),
         Route::File { hash } => find_content(layout, hash)?,
-        // 波形の段（解析のジョブが書く）。解析していなければ 404
+        // 波形のレベル（解析のジョブが書く）。解析していなければ 404
         Route::Peaks { hash } => layout.peaks_path(hash),
-        // アニメの帯（item_anim_get が書く）。並べ方の版が今のものだけ（古い版は残さない）
+        // アニメのストリップ（item_anim_get が書く）。並べ方のバージョンが今のものだけ（古いバージョンは残さない）
         Route::Anim { hash, version } if *version == ANIM_V => layout.anim_path(hash),
         Route::Anim { .. }
         | Route::Pcm { .. }
@@ -592,7 +592,7 @@ pub enum ModelSource {
 }
 
 /// `/model/{hash}/mesh`・`/model/{hash}/orbit` で配信してよいハッシュか（アクティブライブラリの DB に
-/// `kind = 'model'` として登録済みのものだけ許可し、ディスク上の未登録・孤立ファイルは 404 で断る）。
+/// `kind = 'model'` として登録済みのものだけ許可し、ディスク上の未登録・孤立ファイルは 404 で拒否する）。
 pub fn is_registered_model_hash(conn: &rusqlite::Connection, hash: &str) -> bool {
     let Some(bytes) = crate::library::parse_hex32(hash) else {
         return false;
@@ -839,7 +839,7 @@ mod tests {
                 version: 1
             })
         );
-        // 実波形：形の版は 1 以上（今の版でないものは作る側が 404）
+        // 実波形：形のバージョンは 1 以上（今のバージョンでないものは作る側が 404）
         assert_eq!(
             parse_route(&format!("/wave/{HASH}/1")),
             Some(Route::Wave {
@@ -1044,7 +1044,7 @@ mod tests {
         ] {
             assert_eq!(parse_route(bad), None, "{bad}");
         }
-        // スペクトルのタイル（M17 段 4）：鍵は小文字の 16 進 32 字、チャンネルは番号・m・s・sum
+        // スペクトルのタイル（M17 段 4）：キーは小文字の 16 進 32 文字、チャンネルは番号・m・s・sum
         let key = "0123456789abcdef0123456789abcdef";
         for (ch, level, tile) in [
             ("0", 0, 0),
@@ -1086,7 +1086,7 @@ mod tests {
         ] {
             assert_eq!(parse_route(&bad), None, "{bad}");
         }
-        // 圧縮量の段のタイル（M18 段 5）：ビンは段のどれか、番号は頭に 0 を付けない
+        // 圧縮量のレベルのタイル（M18 段 5）：ビンは段のどれか、番号は先頭に 0 を付けない
         for (bin, tile) in [(256u32, 0u64), (65_536, 12)] {
             let route = parse_route(&format!("/edit/3fa9c0de/dyn/{key}/{bin}/{tile}")).unwrap();
             assert_eq!(
@@ -1123,7 +1123,7 @@ mod tests {
         std::fs::write(path, bytes).unwrap();
     }
 
-    /// 波形の段と帯は、作ってあれば派生のファイルを返す（作るのは解析のジョブと item_anim_get）。帯は今の版だけ。
+    /// 波形のレベルとバンドは、作ってあれば派生のファイルを返す（作るのは解析のジョブと item_anim_get）。バンドは今のバージョンだけ。
     /// PCM はファイルではない（その場で作る。[`pcm_source`]）。
     #[test]
     fn peaks_and_anim_resolve_to_their_derived_files() {
@@ -1145,15 +1145,15 @@ mod tests {
         assert_eq!(
             resolve(&layout, &wave),
             None,
-            "実波形は段のファイルから毎回作る"
+            "実波形はレベルのファイルから毎回作る"
         );
-        // 帯の版が違えば（古い・新しい並べ方）404
+        // バンドのバージョンが違えば（古い・新しい並べ方）404
         let other = parse_route(&format!("/anim/{HASH}/2")).unwrap();
         assert_eq!(resolve(&layout, &other), None);
         assert_eq!(
             content_type(&layout.anim_path(HASH)),
             "image/png",
-            "帯は PNG"
+            "バンドは PNG"
         );
     }
 
@@ -1359,7 +1359,7 @@ mod tests {
             "/edit/3fa9c0de/selection/1/0/0/0.png",      // 拡張子不可
             "/edit/3fa9c0de/selection/1/0/0",            // 足りない
             "/edit/3fa9c0de/selection/1/0/0/0/0",        // 多い
-            "/edit/3fa9c0de/mask/0123456789abcde/0/0/0", // 鍵は 16 桁
+            "/edit/3fa9c0de/mask/0123456789abcde/0/0/0", // キーは 16 桁
             "/edit/3fa9c0de/mask/0123456789ABCDEF/0/0/0",
             "/edit/3fa9c0de/mask/0123456789abcdef/4/0/0",
             "/edit/3fa9c0de/mask/0123456789abcdef/0/01/0",

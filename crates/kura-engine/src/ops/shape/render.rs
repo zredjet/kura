@@ -308,7 +308,7 @@ pub struct ShapeRenderParams {
     pub fill: VectorFill,
     /// 線設定（`None` は線なし）。
     pub stroke: Option<VectorStroke>,
-    /// 隠しプレビュー段（`0..=3`、`Preview::Scaled` 用）。
+    /// 隠しプレビューレベル（`0..=3`、`Preview::Scaled` 用）。
     pub scale_level: u8,
 }
 
@@ -1454,7 +1454,7 @@ impl Op for ShapeRender {
             EngineError::Invalid(i) => i,
             other => Issues::one(Issue::error(IssueCode::TooLarge, other.to_string())),
         })?;
-        // 等倍・縮小段とも Limits::check を通し、段 0 と段 k の上限判定を完全対称にする
+        // 等倍・縮小段とも Limits::check を通し、レベル 0 と段 k の上限判定を完全対称にする
         let full_shape = Shape::Image {
             w: Dim::Exact(u64::from(bounds.full_width)),
             h: Dim::Exact(u64::from(bounds.full_height)),

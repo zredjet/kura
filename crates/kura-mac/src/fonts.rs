@@ -1,15 +1,15 @@
 //! SVG の文字を描くシステムのフォント（M11 の決定 12）。
 //!
 //! - `/System/Library/Fonts` とその `Supplemental` の ttf・otf・ttc を、読み取り専用の私的な写像（mmap）で開き、エンジンの
-//!   `SvgFonts` に入れ物（`FontSource`）として渡す。中身をヒープに写さない（全部を読むと約 840 MB。写せば、触った頁だけが
-//!   常駐し、ファイルに戻せる頁なのでメモリが足りなくなれば OS が捨てる）。
-//! - 写すのは読み取り専用のボリュームにあるファイルだけ（システムのボリュームは封をした読み取り専用で、写したあとに中身が
-//!   変わらない）。書き換えうるボリュームのファイルは、写したあとに縮められると読むときに SIGBUS で落ちるので、ヒープに読む。
+//!   `SvgFonts` にコンテナ（`FontSource`）として渡す。内容をヒープにコピーしない（全部を読むと約 840 MB。コピーすれば、触ったページだけが
+//!   常駐し、ファイルに戻せるページなのでメモリが足りなくなれば OS が捨てる）。
+//! - コピーするのは読み取り専用のボリュームにあるファイルだけ（システムのボリュームは封をした読み取り専用で、コピーしたあとに内容が
+//!   変わらない）。書き換えうるボリュームのファイルは、コピーしたあとに縮められると読むときに SIGBUS で落ちるので、ヒープに読む。
 //! - 集まりはプロセスで 1 つ（`system_svg_fonts`）。文字を含む SVG を初めて読むときに作る（`SvgFonts::lazy`）。解析・
 //!   サムネイル・アニメ・エディタ（M12）で共通に使う（`pinned_options` を `codec_set`・`full_codec_set` に渡す）。
 //! - 総称の書体は WebKit の macOS の既定に合わせる（serif = Times、sans-serif = Helvetica、monospace = Courier、
 //!   cursive = Apple Chancery、fantasy = Papyrus）。
-//! - unsafe は、このファイルの `map` の中（mmap・munmap・写した領域をスライスとして見る・Send と Sync・fstatfs）だけ。
+//! - unsafe は、このファイルの `map` の中（mmap・munmap・写像した領域をスライスとして見る・Send と Sync・fstatfs）だけ。
 
 #[cfg(target_os = "macos")]
 use std::collections::BTreeMap;
@@ -29,7 +29,7 @@ pub const SYSTEM_FONT_DIRS: [&str; 2] = [
     "/System/Library/Fonts/Supplemental",
 ];
 
-/// 入れ物にする拡張子（小文字で比べる）。
+/// コンテナにする拡張子（小文字で比べる）。
 const FONT_EXTS: [&str; 3] = ["ttf", "otf", "ttc"];
 
 /// 1 ファイルの上限（いちばん大きい Apple Color Emoji.ttc で約 190 MB）。
@@ -77,8 +77,8 @@ pub fn pinned_options() -> PinnedOptions {
     }
 }
 
-/// フォルダ（入れ子は見ない）の ttf・otf・ttc を開いて入れ物にする（名前はファイルのパス）。シンボリックリンク・
-/// 開けないもの・大きすぎるものは飛ばす。
+/// フォルダ（入れ子は見ない）の ttf・otf・ttc を開いてコンテナにする（名前はファイルのパス）。シンボリックリンク・
+/// 開けないもの・大きすぎるものはスキップする。
 pub fn font_sources(dirs: &[PathBuf]) -> Vec<FontSource> {
     let mut paths: Vec<PathBuf> = dirs
         .iter()
@@ -108,7 +108,7 @@ pub fn font_sources(dirs: &[PathBuf]) -> Vec<FontSource> {
         .collect()
 }
 
-/// フォントのファイルを開く。読み取り専用のボリュームなら写し（真）、そうでなければヒープに読む（偽）。
+/// フォントのファイルを開く。読み取り専用のボリュームならコピー（真）、そうでなければヒープに読む（偽）。
 fn open_font(path: &Path) -> std::io::Result<(FontBytes, bool)> {
     let file = std::fs::File::open(path)?;
     let len = file.metadata()?.len();
@@ -150,10 +150,10 @@ mod map {
     unsafe impl Sync for Mapped {}
 
     impl Mapped {
-        /// `file` の先頭から `len` バイトを写す（`len` はファイルの大きさ、0 でない）。
+        /// `file` の先頭から `len` バイトをコピーする（`len` はファイルの大きさ、0 でない）。
         pub(super) fn new(file: &File, len: u64) -> std::io::Result<Self> {
             let len = usize::try_from(len).map_err(std::io::Error::other)?;
-            // SAFETY: 開いている fd を、アドレスを任せて読み取り専用・私的に写す。失敗は MAP_FAILED で返る（下で確かめる）。
+            // SAFETY: 開いている fd を、アドレスを任せて読み取り専用・私的にコピーする。失敗は MAP_FAILED で返る（下で確認する）。
             // 写像は fd を閉じても残る。
             let ptr = unsafe {
                 libc::mmap(
@@ -176,15 +176,15 @@ mod map {
 
     impl AsRef<[u8]> for Mapped {
         fn as_ref(&self) -> &[u8] {
-            // SAFETY: ptr から len バイトは、この値が生きているあいだ写してあり（Drop まで解かない）、読み取り専用で誰も書かない。
-            // 写したのは読み取り専用のボリュームのファイルなので、中身が縮んで SIGBUS になることもない。
+            // SAFETY: ptr から len バイトは、この値が生きているあいだコピーしてあり（Drop まで解かない）、読み取り専用で誰も書かない。
+            // コピーしたのは読み取り専用のボリュームのファイルなので、内容が縮んで SIGBUS になることもない。
             unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
         }
     }
 
     impl Drop for Mapped {
         fn drop(&mut self) {
-            // SAFETY: new で写した領域を、ちょうどその大きさで 1 度だけ解く。
+            // SAFETY: new で写像した領域を、ちょうどその大きさで 1 度だけ解く。
             unsafe {
                 libc::munmap(self.ptr.as_ptr().cast(), self.len);
             }
@@ -194,7 +194,7 @@ mod map {
     /// `file` のあるボリュームが読み取り専用か（fstatfs の MNT_RDONLY）。
     pub(super) fn read_only_volume(file: &File) -> std::io::Result<bool> {
         let mut st = std::mem::MaybeUninit::<libc::statfs>::zeroed();
-        // SAFETY: 開いている fd と、書き込み先の statfs の領域を渡す。成功（0）したときだけ中身を読む。
+        // SAFETY: 開いている fd と、書き込み先の statfs の領域を渡す。成功（0）したときだけ内容を読む。
         let rc = unsafe { libc::fstatfs(file.as_raw_fd(), st.as_mut_ptr()) };
         if rc != 0 {
             return Err(std::io::Error::last_os_error());
@@ -465,7 +465,7 @@ mod tests {
         SYSTEM_FONT_DIRS.iter().map(PathBuf::from).collect()
     }
 
-    /// システムのフォントは写し、中身はファイルと同じ。書き換えうるボリューム（一時フォルダ）のファイルはヒープに読む。
+    /// システムのフォントはコピーし、内容はファイルと同じ。書き換えうるボリューム（一時フォルダ）のファイルはヒープに読む。
     #[test]
     fn system_fonts_are_mapped_and_others_are_read() {
         let geneva = Path::new("/System/Library/Fonts/Geneva.ttf");
@@ -507,7 +507,7 @@ mod tests {
         assert_eq!(names, ["a.otf", "b.TTF"]);
     }
 
-    /// 決定 12：システムのフォントを写して渡すと、日本語と英字の文字を含む SVG を描ける。総称の書体はどれも集まりにある。
+    /// 決定 12：システムのフォントをコピーして渡すと、日本語と英字の文字を含む SVG を描ける。総称の書体はどれも集まりにある。
     #[test]
     fn system_fonts_draw_svg_text() {
         let fonts = system_svg_fonts().unwrap();
@@ -525,8 +525,8 @@ mod tests {
                 .filter(|(x, y)| rgba[((y * 200 + x) * 4 + 3) as usize] > 128)
                 .count()
         };
-        assert!(ink(4, 140) > 500, "日本語の字が描かれていない");
-        assert!(ink(150, 200) > 100, "総称の書体の字が描かれていない");
+        assert!(ink(4, 140) > 500, "日本語の文字が描かれていない");
+        assert!(ink(150, 200) > 100, "総称の書体の文字が描かれていない");
         assert!(fonts.is_built());
         let r = fonts.report();
         assert!(r.faces > 300, "{r:?}");
@@ -557,7 +557,7 @@ mod tests {
     }
 
     /// メモリの増え方を測る（`cargo test -p kura-mac --release fonts::tests::measure -- --ignored --nocapture`）。
-    /// 写す道とヒープに読む道を、同じプロセスで順に測る（写す道を先に）。
+    /// コピーする経路とヒープに読む経路を、同じプロセスで順に測る（コピーする経路を先に）。
     #[test]
     #[ignore]
     fn measure_font_memory() {
@@ -595,8 +595,12 @@ mod tests {
             let drawn = footprint();
             let r = fonts.report();
             eprintln!(
-                "{}: 書体 {}・入れ物 {}（{:.0} MiB）・作る {:?}／フットプリント +{:.1} MiB（作った後）+{:.1} MiB（描いた後）・常駐 +{:.1} MiB（描いた後）",
-                if heap { "ヒープに読む" } else { "写す" },
+                "{}: 書体 {}・コンテナ {}（{:.0} MiB）・作る {:?}／フットプリント +{:.1} MiB（作った後）+{:.1} MiB（描いた後）・常駐 +{:.1} MiB（描いた後）",
+                if heap {
+                    "ヒープに読む"
+                } else {
+                    "コピーする"
+                },
                 r.faces,
                 r.sources,
                 mib(r.bytes),

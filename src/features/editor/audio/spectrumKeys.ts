@@ -5,7 +5,7 @@
  * 傾き、ノッチ・バンドパスは Q）、⇧ で大きく（×4）・⌥ で細かく（÷5）、⌫ で選んだバンドを消す、[ ] で前・次のバンド。
  * バンドを選んでいないときの ←→↑↓⌫ は何もしない（面の外のカーソル移動に落とさない）。
  * バンドの表の行にフォーカスがあるとき：↑ ↓ でバンドを移り、⌫ でバンドを消す（操作は消さない）。
- * キーの手のあとだけ、選んだバンドの読みを `aria-live` に出す。
+ * キーの編集操作のあとだけ、選んだバンドの読みを `aria-live` に出す。
  */
 
 import { EQ_LIMITS } from '../../../ipc/edit';
@@ -20,10 +20,10 @@ import {
 import { bandSummary } from './EqBandsField';
 import { type EqBand, clampFreq, clampGain, clampQ, hasGain, soloBandOf } from './eqModel';
 
-/** 面・行の印（キーの行き先の見分け）。 */
+/** 面・行のマーカー（キーの行き先の見分け）。 */
 export const FACE_ATTR = 'data-spectrum-face';
 export const ROW_ATTR = 'data-eq-band-row';
-/** ［＋ バンドを足す］の印（行を消したあとのフォーカスの行き先）。 */
+/** ［＋ バンドを追加する］のマーカー（行を消したあとのフォーカスの行き先）。 */
 export const ADD_ATTR = 'data-eq-band-add';
 
 /** 1 回のキーの量（⇧ ×4・⌥ ÷5）。 */
@@ -31,7 +31,7 @@ function scale(e: { shiftKey: boolean; altKey: boolean }): number {
   return e.shiftKey ? 4 : e.altKey ? 0.2 : 1;
 }
 
-/** キーの手のあとに読み上げる（`SpectrumStage` の `aria-live` が読む）。 */
+/** キーの編集操作のあとに読み上げる（`SpectrumStage` の `aria-live` が読む）。 */
 function announce(bands: readonly EqBand[], band: number | null): void {
   const b = band === null ? undefined : bands[band];
   useAudioStore.setState({ eqAnnounce: b && band !== null ? bandSummary(b, band) : '' });
@@ -72,7 +72,7 @@ export function spectrumKeyUp(e: KeyboardEvent): boolean {
 }
 
 /**
- * 面・行のキー（取ったら真、面・行の外なら null）。`audioKeys` の `down` が、⌥ を核へ回す前に呼ぶ。
+ * 面・行のキー（取ったら真、面・行の外なら null）。`audioKeys` の `down` が、⌥ をカーネルへ回す前に呼ぶ。
  */
 export function spectrumKey(e: KeyboardEvent, key: string): boolean | null {
   const target = e.target instanceof Element ? e.target : null;
@@ -94,8 +94,8 @@ export function spectrumKey(e: KeyboardEvent, key: string): boolean | null {
       setEqBand(null);
       sendEqBands(eq.node, next, 'set');
       announce(next, null);
-      // フォーカスを残った行（なければ［＋ バンドを足す］）へ移す（消えた行と一緒にフォーカスが本文へ落ちると、次の ⌫ が
-      // 核の「操作を消す」になる）
+      // フォーカスを残った行（なければ［＋ バンドを追加する］）へ移す（消えた行と一緒にフォーカスが本文へ落ちると、次の ⌫ が
+      // カーネルの「操作を消す」になる）
       const list = row.closest('[role="list"]');
       const to = Math.min(i, next.length - 1);
       const field = list?.parentElement ?? null;
@@ -115,7 +115,7 @@ export function spectrumKey(e: KeyboardEvent, key: string): boolean | null {
     return true;
   }
   // 面
-  // Q を押している間、選んだバンドの帯だけを鳴らす（M17 段 6。修飾キーなし・繰り返しは見ない。離すのは `spectrumKeyUp`）
+  // Q を押している間、選んだバンドの帯域だけを鳴らす（M17 段 6。修飾キーなし・繰り返しは見ない。離すのは `spectrumKeyUp`）
   if (key === 'q') {
     const b = sel === null ? undefined : bands[sel];
     if (!e.repeat && !e.shiftKey && !e.altKey && b && soloBandOf(b)) setSoloHeld(true);

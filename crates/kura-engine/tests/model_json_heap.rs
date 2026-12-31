@@ -1,8 +1,8 @@
 //! glb の JSON を読むときの確保（M11 の検証 S3）。数える確保器（このテストのバイナリだけの `#[global_allocator]`）で、
-//! `read_info`・`load_scene` の確保の山を測る。
+//! `read_info`・`load_scene` の確保のピークを測る。
 //!
 //! - 配列の要素・文字列・名前の並びを serde が組み立てると、JSON の 5〜20 倍を確保していた（32 MiB の JSON で 650 MiB）。
-//!   形の上限（値の数・オブジェクトの数）を超えるものは serde に渡す前に断り、読めたものの山は情報の見積もり
+//!   形の上限（値の数・オブジェクトの数）を超えるものは serde に渡す前に拒否し、読めたもののピークは情報の見積もり
 //!   （`ModelInfo::json_heap`。サムネイルの予算の見積もり `estimate_load_bytes` に入る）以下で、64 MiB に収まること。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -20,7 +20,7 @@ static PEAK: AtomicUsize = AtomicUsize::new(0);
 // SAFETY: System にそのまま渡し、成功した確保の大きさを数えるだけ。
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        // SAFETY: 呼び手の約束をそのまま System に渡す。
+        // SAFETY: 呼び出し側の規約をそのまま System に渡す。
         let p = unsafe { System.alloc(l) };
         if !p.is_null() {
             let c = CUR.fetch_add(l.size(), Ordering::Relaxed) + l.size();
@@ -29,12 +29,12 @@ unsafe impl GlobalAlloc for Counting {
         p
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        // SAFETY: 呼び手の約束をそのまま System に渡す。
+        // SAFETY: 呼び出し側の規約をそのまま System に渡す。
         unsafe { System.dealloc(p, l) };
         CUR.fetch_sub(l.size(), Ordering::Relaxed);
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-        // SAFETY: 呼び手の約束をそのまま System に渡す。
+        // SAFETY: 呼び出し側の規約をそのまま System に渡す。
         let q = unsafe { System.realloc(p, l, n) };
         if !q.is_null() {
             if n > l.size() {
@@ -98,7 +98,7 @@ fn patterns(target: usize) -> Vec<(&'static str, String)> {
     let all = usize::MAX;
     vec![
         (
-            "extensionsUsed の 1 字",
+            "extensionsUsed の 1 文字",
             fill(
                 &format!(r#"{asset},"extensionsUsed":["#),
                 &|_| r#""a""#.into(),
@@ -178,7 +178,7 @@ fn patterns(target: usize) -> Vec<(&'static str, String)> {
             ),
         ),
         (
-            // M11 の確かめ R2：違う n の TEXCOORD_n（BTreeMap に入れる。並べる順に増える n は節が 6/11 ずつ埋まる）
+            // M11 の確認 R2：違う n の TEXCOORD_n（BTreeMap に入れる。並べる順に増える n は節が 6/11 ずつ埋まる）
             "attributes の TEXCOORD_n",
             fill(
                 &format!(r#"{asset},"meshes":[{{"primitives":[{{"attributes":{{"#),
@@ -265,7 +265,7 @@ fn patterns(target: usize) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// `f` を呼ぶあいだの確保の山（呼ぶ前からの増え方）。
+/// `f` を呼ぶあいだの確保のピーク（呼ぶ前からの増え方）。
 fn peak_of<T>(f: impl FnOnce() -> T) -> (T, usize) {
     let base = CUR.load(Ordering::Relaxed);
     PEAK.store(base, Ordering::Relaxed);
@@ -273,7 +273,7 @@ fn peak_of<T>(f: impl FnOnce() -> T) -> (T, usize) {
     (r, PEAK.load(Ordering::Relaxed).saturating_sub(base))
 }
 
-/// 検証 S3：どの形でも、JSON を読む確保の山は 64 MiB 以下。
+/// 検証 S3：どの形でも、JSON を読む確保のピークは 64 MiB 以下。
 #[test]
 fn json_allocations_are_bounded() {
     let limits = ModelLimits::default();
@@ -283,23 +283,23 @@ fn json_allocations_are_bounded() {
         let (info, peak) = peak_of(|| read_info(&bytes, &limits));
         assert!(
             peak <= 64 << 20,
-            "{name}: read_info の確保の山 {peak} バイト（JSON {} バイト）",
+            "{name}: read_info の確保のピーク {peak} バイト（JSON {} バイト）",
             bytes.len()
         );
         if let Ok(info) = &info {
             assert!(
                 peak as u64 <= info.json_heap,
-                "{name}: 確保の山 {peak} バイトが見積もり {} を超える",
+                "{name}: 確保のピーク {peak} バイトが見積もり {} を超える",
                 info.json_heap
             );
         }
         let (_, scene_peak) = peak_of(|| load_scene(&bytes, &limits, &NoMonitor));
         assert!(
             scene_peak <= 64 << 20,
-            "{name}: load_scene の確保の山 {scene_peak} バイト"
+            "{name}: load_scene の確保のピーク {scene_peak} バイト"
         );
         eprintln!(
-            "{name}: JSON {} バイト・山 {peak}・{:?}",
+            "{name}: JSON {} バイト・ピーク {peak}・{:?}",
             bytes.len(),
             info.as_ref().map(|_| ()).map_err(|e| e.to_string())
         );

@@ -1,10 +1,10 @@
-//! Platform・External の偽物（Linux でも回るテスト用。kura-core・kura-mac のテストも使ってよい）。
+//! Platform・External のダミー（Linux でも回るテスト用。kura-core・kura-mac のテストも使ってよい）。
 //!
 //! - [`FakePlatformDecoder`]：段（既定 Platform）・識別子・形式・値・読み方（安定・読むたびに変わる・失敗）・環境を選べる
 //!   デコーダ。E29（記録との食い違いの検出・アンカーからの作り直し）と、段の順のテストに使う。
 //! - [`FakePlatformEncoder`]：能力の表・段の順のテスト用のエンコーダ。
-//! - [`FakeImageBackend`]・[`FakeAudioBackend`]・[`FakeAacBackend`]：`codec::platform` の backend の偽物。adapter の
-//!   画素・PCM・中止・上限・壊れた形を、OS なしで確かめる。開いた数・閉じた数・帯・読み書きの回数を数える。
+//! - [`FakeImageBackend`]・[`FakeAudioBackend`]・[`FakeAacBackend`]：`codec::platform` の backend のダミー。adapter の
+//!   画素・PCM・中止・上限・壊れた形を、OS なしで確認する。開いた数・閉じた数・バンド・読み書きの回数を数える。
 //!
 //! テスト用の補助だが本番のビルドにも入る（`pub mod testing`）ので、ここでも panic しない。
 
@@ -28,30 +28,30 @@ use crate::shape::Shape;
 use crate::testgen::InputGen;
 use crate::value::{Audio, AudioSource, Frame, Frames, PixelFormat, Raster, Value};
 
-// ---- 偽の Platform のデコーダ・エンコーダ ----
+// ---- ダミーの Platform のデコーダ・エンコーダ ----
 
-/// 偽のデコーダの読み方。
+/// ダミーのデコーダの読み方。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FakeRead {
     /// いつも同じ値（同じ OS で読み直したとき）。
     Stable,
-    /// 読むたびに値が変わる（OS の更新・HE-AAC の揺れを写す）：n 回目（0 から）の読み取りは、最初の標本のビット列に n を
+    /// 読むたびに値が変わる（OS の更新・HE-AAC の揺れをコピーする）：n 回目（0 から）の読み取りは、最初のサンプルのビット列に n を
     /// 足す（画像は最初の画素の最初のバイトに n を足す。256 回ごとに同じ値に戻る。パレットの画像は色の数で割った余り）。
     DriftPerRead,
     /// 失敗する。
     Fail(FakeFailure),
 }
 
-/// 偽のデコーダの失敗のしかた。
+/// ダミーのデコーダの失敗のしかた。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FakeFailure {
     /// 形の段階で `Unsupported`（次の段へ回る）。
     Unsupported,
-    /// 形は読めるが、中身で `Decode`（壊れたファイル）。
+    /// 形は読めるが、内容で `Decode`（壊れたファイル）。
     Decode,
 }
 
-/// 偽の Platform（か External）のデコーダ。値は `input` の作り方で決まり、入力のバイト列は（`max_value_bytes` まで）読むが
+/// ダミーの Platform（か External）のデコーダ。値は `input` の作り方で規則、入力のバイト列は（`max_value_bytes` まで）読むが
 /// 値には使わない。`decode` を呼んだ回数を数える（`shape` は数えない）。
 pub struct FakePlatformDecoder {
     id: &'static str,
@@ -106,7 +106,7 @@ impl FakePlatformDecoder {
         self
     }
 
-    /// 段を変える（External の偽物にするとき）。どの段でも `reproducible()` は偽。
+    /// 段を変える（External のダミーにするとき）。どの段でも `reproducible()` は偽。
     pub fn with_tier(mut self, tier: Tier) -> Self {
         self.tier = tier;
         self
@@ -228,14 +228,14 @@ impl Decoder for FakePlatformDecoder {
             ))),
             FakeRead::Fail(FakeFailure::Decode) => Err(EngineError::Decode {
                 codec: self.id.to_string(),
-                message: "偽の読み取りの失敗".into(),
+                message: "ダミーの読み取りの失敗".into(),
             }),
             _ => self.value_for(n),
         }
     }
 }
 
-/// 偽の Platform（か External）のエンコーダ。形式の表の値の種類を受け付け、値のダイジェスト（32 バイト）を書く。
+/// ダミーの Platform（か External）のエンコーダ。形式の表の値の種類を受け付け、値のダイジェスト（32 バイト）を書く。
 pub struct FakePlatformEncoder {
     id: &'static str,
     tier: Tier,
@@ -311,9 +311,9 @@ impl Encoder for FakePlatformEncoder {
     }
 }
 
-// ---- backend の偽物 ----
+// ---- backend のダミー ----
 
-/// 偽の backend が数えるもの。
+/// ダミーの backend が数えるもの。
 #[derive(Debug, Default)]
 pub struct FakeCounters {
     /// 開いた数。
@@ -322,7 +322,7 @@ pub struct FakeCounters {
     pub closes: AtomicU64,
     /// 画像の展開（`begin`）の数。
     pub begins: AtomicU64,
-    /// 画像の帯（`read_rows`）の数。
+    /// 画像のバンド（`read_rows`）の数。
     pub bands: AtomicU64,
     /// 音声の読み取り（`read`）の数。
     pub reads: AtomicU64,
@@ -334,7 +334,7 @@ fn add(c: &AtomicU64) -> u64 {
     c.fetch_add(1, Ordering::SeqCst)
 }
 
-/// 偽の画像（backend が「展開した」画素。アルファの扱いのまま）。
+/// ダミーの画像（backend が「展開した」画素。アルファの扱いのまま）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct FakeImage {
     pub width: u32,
@@ -368,7 +368,7 @@ impl FakeImage {
     }
 }
 
-/// 偽の画像の backend の失敗のしかた。
+/// ダミーの画像の backend の失敗のしかた。
 #[derive(Debug, Clone, PartialEq)]
 pub enum ImageFault {
     /// 開くときに失敗する。
@@ -379,13 +379,13 @@ pub enum ImageFault {
     DecodedSize(u32, u32),
     /// 展開した形式が開いたときと違う。
     DecodedFormat(PixelFormat),
-    /// `n` 回目（0 から）の帯で失敗する。
+    /// `n` 回目（0 から）のバンドで失敗する。
     Band(u64, BackendError),
     /// ICC の長さを偽って申告する。
     IccLength(u64),
 }
 
-/// 偽の画像の backend（`codec::platform::ImageBackend`）。
+/// ダミーの画像の backend（`codec::platform::ImageBackend`）。
 pub struct FakeImageBackend {
     pub id: &'static str,
     pub formats: Vec<&'static str>,
@@ -419,7 +419,7 @@ impl FakeImageBackend {
     }
 }
 
-/// 偽の画像の backend のハンドル。
+/// ダミーの画像の backend のハンドル。
 pub struct FakeImageHandle {
     image: FakeImage,
     faults: Vec<ImageFault>,
@@ -539,7 +539,7 @@ impl ImageHandle for FakeImageHandle {
         }
         let i = self
             .begun
-            .ok_or_else(|| BackendError::Invalid("展開する前に帯を読みました".into()))?;
+            .ok_or_else(|| BackendError::Invalid("展開する前にバンドを読みました".into()))?;
         let want_row = (self.image.width as usize).checked_mul(self.image.format.bytes_per_pixel());
         let len = (rows as usize).checked_mul(row_bytes);
         let end_row = y0.checked_add(rows);
@@ -547,7 +547,9 @@ impl ImageHandle for FakeImageHandle {
             || len != Some(out.len())
             || end_row.is_none_or(|e| e > self.image.height)
         {
-            return Err(BackendError::Invalid("帯の範囲・長さが合いません".into()));
+            return Err(BackendError::Invalid(
+                "バンドの範囲・長さが合いません".into(),
+            ));
         }
         let start = (y0 as usize).saturating_mul(row_bytes);
         let src = self
@@ -575,7 +577,9 @@ fn copy_exact(src: Option<&[u8]>, out: &mut [u8]) -> Result<(), BackendError> {
             out.copy_from_slice(s);
             Ok(())
         }
-        _ => Err(BackendError::Invalid("写す先の長さが合いません".into())),
+        _ => Err(BackendError::Invalid(
+            "コピーする先の長さが合いません".into(),
+        )),
     }
 }
 
@@ -605,7 +609,7 @@ pub fn premultiply_rows(fmt: PixelFormat, buf: &mut [u8]) {
     }
 }
 
-/// 偽の音声（backend が「デコードした」PCM）。
+/// ダミーの音声（backend が「デコードした」PCM）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct FakeAudio {
     pub rate: u32,
@@ -636,18 +640,18 @@ impl FakeAudio {
     }
 }
 
-/// 偽の音声の backend の失敗のしかた。
+/// ダミーの音声の backend の失敗のしかた。
 #[derive(Debug, Clone, PartialEq)]
 pub enum AudioFault {
     /// 開くときに失敗する。
     Open(BackendError),
     /// `n` 回目（0 から）の読み取りで失敗する。
     Read(u64, BackendError),
-    /// 求めた数より多く書いたと答える（約束違反）。
+    /// 求めた数より多く書いたと応答する（規約違反）。
     Overrun,
 }
 
-/// 偽の音声の backend（`codec::platform::AudioBackend`）。
+/// ダミーの音声の backend（`codec::platform::AudioBackend`）。
 pub struct FakeAudioBackend {
     pub id: &'static str,
     pub formats: Vec<&'static str>,
@@ -681,7 +685,7 @@ impl FakeAudioBackend {
     }
 }
 
-/// 偽の音声の backend のハンドル。
+/// ダミーの音声の backend のハンドル。
 pub struct FakeAudioHandle {
     audio: FakeAudio,
     faults: Vec<AudioFault>,
@@ -772,7 +776,7 @@ impl AudioHandle for FakeAudioHandle {
         for (dst, src) in planes.iter_mut().zip(&self.audio.planes) {
             let s = src
                 .get(self.pos..self.pos + n)
-                .ok_or_else(|| BackendError::Invalid("標本が足りません".into()))?;
+                .ok_or_else(|| BackendError::Invalid("サンプルが足りません".into()))?;
             dst[..n].copy_from_slice(s);
         }
         self.pos += n;
@@ -780,7 +784,7 @@ impl AudioHandle for FakeAudioHandle {
     }
 }
 
-/// 偽の AAC の backend の失敗のしかた。
+/// ダミーの AAC の backend の失敗のしかた。
 #[derive(Debug, Clone, PartialEq)]
 pub enum AacFault {
     /// 開くときに失敗する。
@@ -795,8 +799,8 @@ pub enum AacFault {
     Broken,
 }
 
-/// 偽の AAC の backend（`codec::platform::AacBackend`）。出力は [`fake_m4a`] の形（時刻は 0 でない値）で、mdat に
-/// 受け取った PCM（[`fake_m4a_payload`] で読める）を入れる。最後に開いたときの設定を覚える。
+/// ダミーの AAC の backend（`codec::platform::AacBackend`）。出力は [`fake_m4a`] の形（時刻は 0 でない値）で、mdat に
+/// 受け取った PCM（[`fake_m4a_payload`] で読める）を入れる。最後に開いたときの設定を保持する。
 pub struct FakeAacBackend {
     pub id: &'static str,
     /// 書けるレート。
@@ -850,7 +854,7 @@ impl FakeAacBackend {
     }
 }
 
-/// 偽の AAC の backend のハンドル。
+/// ダミーの AAC の backend のハンドル。
 pub struct FakeAacHandle {
     settings: AacSettings,
     max_out: u64,
@@ -959,7 +963,7 @@ impl AacHandle for FakeAacHandle {
     }
 }
 
-/// 箱を 1 つ書く。
+/// ボックスを 1 つ書く。
 fn mp4_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
     let mut b = Vec::with_capacity(8 + body.len());
     b.extend_from_slice(&((8 + body.len()) as u32).to_be_bytes());
@@ -968,8 +972,8 @@ fn mp4_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
     b
 }
 
-/// テスト用の小さな m4a の形：ftyp、64 ビットの大きさの free、moov（mvhd 版 0・trak（tkhd 版 0・mdia（mdhd 版 1・hdlr））、
-/// 大きさ 0（終わりまで）の mdat（中身は `payload`）。作成・変更の時刻はどれも `time`（版 1 は上下の 32 ビットとも）。
+/// テスト用の小さな m4a の形：ftyp、64 ビットの大きさの free、moov（mvhd バージョン 0・trak（tkhd バージョン 0・mdia（mdhd バージョン 1・hdlr））、
+/// 大きさ 0（終わりまで）の mdat（内容は `payload`）。作成・変更の時刻はどれも `time`（バージョン 1 は上下の 32 ビットとも）。
 pub fn fake_m4a(payload: &[u8], time: u32) -> Vec<u8> {
     let t = time.to_be_bytes();
     let full = |version: u8, times: &[u8], rest: usize| {
@@ -1155,7 +1159,7 @@ mod tests {
             read(&broken, "m4a"),
             Err(EngineError::Decode { .. })
         ));
-        // 「識別子の版が変わった環境」：/2 だけの組では、/1 の記録で読み直せない
+        // 「識別子のバージョンが変わった環境」：/2 だけの組では、/1 の記録で読み直せない
         let mut newer = CodecSet::default();
         newer
             .add_decoder(Arc::new(FakePlatformDecoder::new(
@@ -1177,7 +1181,7 @@ mod tests {
         ));
     }
 
-    /// 偽の m4a の形と、中身の読み戻し。
+    /// ダミーの m4a の形と、内容の読み戻し。
     #[test]
     fn fake_m4a_round_trips_payload() {
         let mut h = FakeAacBackend::new()

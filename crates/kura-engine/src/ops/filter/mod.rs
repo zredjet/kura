@@ -31,7 +31,7 @@ const INPUTS: &[PortSpec] = &[PortSpec {
     optional: false,
 }];
 
-/// 効果の記述（入力 1 つ・各フレームに持ち上げる・メタデータを写す）。
+/// 効果の記述（入力 1 つ・各フレームに持ち上げる・メタデータをコピーする）。
 pub fn signature(numeric: Numeric) -> Signature {
     Signature {
         inputs: INPUTS,
@@ -93,12 +93,12 @@ pub fn wrap_image(px: Raster, meta: ImageMeta) -> Value {
     Value::Image(Arc::new(Image { px, meta }))
 }
 
-/// プレビュー段 `level` の縮小倍率 `2^level`（f64）。
+/// プレビューレベル `level` の縮小倍率 `2^level`（f64）。
 pub fn level_divisor(level: u8) -> f64 {
     f64::from(1u32 << u32::from(level.min(30)))
 }
 
-/// 正の小数引数をプレビュー段 `level` で `2^level` で割る。元の値が正なら、サブノーマルのアンダーフローで
+/// 正の小数引数をプレビューレベル `level` で `2^level` で割る。元の値が正なら、サブノーマルのアンダーフローで
 /// `0.0`（恒等）へ反転しないよう最小の正値 `f64::from_bits(1)` で下止めする。
 pub fn scale_positive(v: f64, level: u8) -> f64 {
     if v > 0.0 {

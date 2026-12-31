@@ -1,14 +1,14 @@
-//! 表示用ヒストグラム・粗い段全体描画の共通基盤・［自動］補正ステップ（M19 段 5。docs/editing.md §19.3）。
+//! 表示用ヒストグラム・粗いレベル全体描画の共通基盤・［自動］補正ステップ（M19 段 5。docs/editing.md §19.3）。
 //!
 //! - [`coarse_level_for_long_edge`]：長辺が指定画素（表示用ヒストグラムは 512 px、段 7 の傾き提案は 1,024 px）を
-//!   下回らない最も粗いプレビュー段を選ぶ（`Indexed8`・フレームの列・音声・大きさ未確定は 0）。
+//!   下回らない最も粗いプレビューレベルを選ぶ（`Indexed8`・フレームの列・音声・大きさ未確定は 0）。
 //! - [`render_coarse_whole`]：ビューポートに切り抜かれていない出力全体（または任意ノードの入力 0 全体）を
-//!   粗い段で `render_area` により描画する共通ヘルパ。`admit_preview` は必ずプールの外で確保し、
+//!   粗いレベルで `render_area` により描画する共通ヘルパ。`admit_preview` は必ずプールの外で確保し、
 //!   すべての `Downscale` 継ぎ目ノードの `cache.last` を Drop ガードで保護してキャンバスの差分再縮小との干渉を防ぐ。
 //! - [`auto_adjust_step`]：`Step::AutoAdjust { node }` の実体。対象ノードの入力 0 を等倍で解析（キャッシュ優先・
 //!   ミス時のみ上流だけへ切り詰めた前段計画を `render_area(Area::All)` で描画して `PartialValue::exact()` を経由し、
 //!   `cache.last`・`focus` ピンを壊さない）し、`adjust.levels` / `adjust.white_balance` の引数を通常の
-//!   `Edit::SetParams`（取り消し 1 手）で書き込む。
+//!   `Edit::SetParams`（取り消し 1 操作）で書き込む。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -45,7 +45,7 @@ pub(super) const HISTOGRAM_LRU: usize = 16;
 /// `image.histogram` のキャッシュ見積もりバイト数（`Histogram::estimate` と合わせる）。
 const HISTOGRAM_CACHE_BYTES: u64 = 24_576;
 
-/// 表示用ヒストグラムおよび粗い段全体描画の対象（M19 段 5・段 7）。
+/// 表示用ヒストグラムおよび粗いレベル全体描画の対象（M19 段 5・段 7）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HistogramTarget {
     /// 文書の出力全体。
@@ -88,7 +88,7 @@ impl DisplayHistogram {
     }
 }
 
-/// 粗い段描画・比較描画ですべての `Downscale` 継ぎ目ノードの `cache.last` を必ず元の状態へ戻す Drop ガード（M20 段 3）。
+/// 粗いレベル描画・比較描画ですべての `Downscale` 継ぎ目ノードの `cache.last` を必ず元の状態へ戻す Drop ガード（M20 段 3）。
 /// キャッシュに既に記録されている継ぎ目と、今回の計画が含む継ぎ目の和集合を退避し、
 /// もとが無かった（`None`）継ぎ目も Drop 時に取り除いてキャンバスの差分再縮小との干渉を防ぐ。
 pub(super) struct SeamLastGuard<'a> {
@@ -124,8 +124,8 @@ impl Drop for SeamLastGuard<'_> {
     }
 }
 
-/// 長辺が `min_long_edge` px・短辺が `min_short_edge` px を下回らない最も粗いプレビュー段（0..=`MAX_LEVEL`）。
-/// `Indexed8`・フレームの列・音声・大きさ未確定の形は段 0。
+/// 長辺が `min_long_edge` px・短辺が `min_short_edge` px を下回らない最も粗いプレビューレベル（0..=`MAX_LEVEL`）。
+/// `Indexed8`・フレームの列・音声・大きさ未確定の形はレベル 0。
 pub(super) fn coarse_level_for_edges(full: &Shape, min_long_edge: u32, min_short_edge: u32) -> u8 {
     let Shape::Image {
         w: Dim::Exact(w),
@@ -150,14 +150,14 @@ pub(super) fn coarse_level_for_edges(full: &Shape, min_long_edge: u32, min_short
     0
 }
 
-/// 長辺が `min_long_edge` px を下回らない最も粗いプレビュー段（0..=`MAX_LEVEL`）。
-/// `Indexed8`・フレームの列・音声・大きさ未確定の形は段 0（`choose_level` の両軸判定と異なり、横長・縦長でも長辺で選ぶ）。
+/// 長辺が `min_long_edge` px を下回らない最も粗いプレビューレベル（0..=`MAX_LEVEL`）。
+/// `Indexed8`・フレームの列・音声・大きさ未確定の形はレベル 0（`choose_level` の両軸判定と異なり、横長・縦長でも長辺で選ぶ）。
 pub fn coarse_level_for_long_edge(full: &Shape, min_long_edge: u32) -> u8 {
     coarse_level_for_edges(full, min_long_edge, 1)
 }
 
 /// ポート `port` から到達可能な上流ノードと到達可能な入力（主入力は種共有のため常に残す）だけに切り詰めた
-/// 前段計画をコンパイルする（等倍。M20 段 3 の複数入力・枝分かれ DAG 対応）。
+/// 前段計画をコンパイルする（等倍。M20 段 3 の複数入力・分岐 DAG 対応）。
 /// 下流ノードや未到達の固定素材を残すと `EstimateSpec` が余計な操作・入力を合算するため必ず絞る。
 pub(super) fn compile_port_plan(
     editor: &Editor,
@@ -261,7 +261,7 @@ pub(super) fn admit_err(
     }
 }
 
-/// 粗い段の計画と出力指紋・対象範囲（1 回だけ計算してキャッシュ参照と描画で共有する）。
+/// 粗いレベルの計画と出力指紋・対象範囲（1 回だけ計算してキャッシュ参照と描画で共有する）。
 struct CoarsePlan {
     lp: LevelPlan,
     out_fp: Fingerprint,
@@ -338,7 +338,7 @@ fn prepare_coarse(
     let lp = editor
         .runtime
         .preview(|e| e.plan_level(&base_plan, want))
-        .map_err(|e| EditorError::from_engine("粗い段の計画を作れません", e))?;
+        .map_err(|e| EditorError::from_engine("粗いレベルの計画を作れません", e))?;
     let lp_inputs = plan_inputs(&lp.plan, &st.inputs);
     let fps = editor
         .runtime
@@ -400,12 +400,12 @@ fn render_prepared_coarse(
             .preview(|e| e.render_area(&prepared.lp.plan, &lp_inputs, guard.cache, &req, None, mon))
     };
     settle(st);
-    let ar = rendered.map_err(|e| EditorError::from_engine("粗い段を描けません", e))?;
+    let ar = rendered.map_err(|e| EditorError::from_engine("粗いレベルを描けません", e))?;
     Ok(ar.value)
 }
 
 /// 出力全体（またはノードの入力 0 全体）を、長辺が `min_long_edge` px・短辺が `min_short_edge` px 以上になる
-/// 最も粗い段で描く共通ヘルパ（`(値, 段, 出力指紋, 実際に描いたフレーム番号)`）。
+/// 最も粗いレベルで描く共通ヘルパ（`(値, 段, 出力指紋, 実際に描いたフレーム番号)`）。
 /// 必ずプールの外から呼び、`admit_preview` をプール外で行う。
 pub(super) fn render_coarse_whole_min_short(
     editor: &Editor,
@@ -426,7 +426,7 @@ pub(super) fn render_coarse_whole_min_short(
     ))
 }
 
-/// 出力全体（またはノードの入力 0 全体）を、長辺が `min_long_edge` px 以上になる最も粗い段で描く共通ヘルパ。
+/// 出力全体（またはノードの入力 0 全体）を、長辺が `min_long_edge` px 以上になる最も粗いレベルで描く共通ヘルパ。
 /// 必ずプールの外から呼び、`admit_preview` をプール外で行う。
 #[cfg(test)]
 pub(super) fn render_coarse_whole(
@@ -488,7 +488,7 @@ pub(super) fn histogram_with_monitor(
     let level = prepared.lp.plan.level();
     let ef = prepared.effective_frame;
     let key = (prepared.out_fp, level, ef);
-    // LRU キャッシュ当たり（同じ対象ポート指紋・段・フレームなら 0 ms で返し、最近使った印として末尾へ移す）
+    // LRU キャッシュヒット（同じ対象ポート指紋・段・フレームなら 0 ms で返し、最近使ったフラグとして末尾へ移す）
     if let Some(pos) = st.histograms.iter().position(|(k, _)| *k == key) {
         let entry = st.histograms.remove(pos);
         let res = DisplayHistogram::from_output(rev, ef, node, &entry.1);
@@ -526,12 +526,12 @@ pub(super) fn histogram_with_monitor(
 }
 
 /// `Step::AutoAdjust { node }` の実体（プール外から呼ぶ）：
-/// 1. 対象ノードが `adjust.levels` / `adjust.white_balance` かつ入力 0 が 1 枚の画像であることを確かめる。
+/// 1. 対象ノードが `adjust.levels` / `adjust.white_balance` かつ入力 0 が 1 枚の画像であることを確認する。
 ///    グレー入力の `adjust.white_balance` は等倍ヒストグラムを取らずに恒等 `(0.0, 0.0)` へ短絡する。
 /// 2. 入力 0 の等倍指紋で解析キャッシュ（`image.histogram` v1）を引き、ミスなら直接入力／キャッシュ値／上流だけへ
 ///    切り詰めた前段計画の `render_area(Area::All)`（`admit_preview` はプール外、結果は `PartialValue::exact()` の
 ///    型バリアを通して `count_raster` で集計）で等倍解析してキャッシュへ登録する。
-/// 3. 純粋関数で求めた引数を通常の `Edit::SetParams`（取り消し 1 手）で確定する。
+/// 3. 純粋関数で求めた引数を通常の `Edit::SetParams`（取り消し 1 操作）で確定する。
 pub(super) fn auto_adjust_step(
     editor: &Editor,
     st: &mut State,
@@ -545,7 +545,7 @@ pub(super) fn auto_adjust_step(
         .map(|n| n.op.to_string())
         .ok_or_else(|| {
             EditorError::from_engine(
-                "手を当てられません",
+                "編集操作を適用できません",
                 EngineError::Invalid(kura_engine::Issues::one(kura_engine::Issue::error(
                     kura_engine::IssueCode::BadInput,
                     format!("ノード {} がありません", node.0),
@@ -554,7 +554,7 @@ pub(super) fn auto_adjust_step(
         })?;
     if op_id != "adjust.levels" && op_id != "adjust.white_balance" {
         return Err(EditorError::from_engine(
-            "手を当てられません",
+            "編集操作を適用できません",
             EngineError::Unsupported(format!("{op_id} は［自動］補正に対応していません")),
         ));
     }
@@ -565,7 +565,9 @@ pub(super) fn auto_adjust_step(
         editor
             .runtime
             .preview(|e| e.compile_snapshot(&head, &head_shapes, Some(&st.plan)))
-            .map_err(|e| EditorError::from_engine("手を当てられません", EngineError::Invalid(e)))?
+            .map_err(|e| {
+                EditorError::from_engine("編集操作を適用できません", EngineError::Invalid(e))
+            })?
     };
     let in_port = head_plan
         .node_inputs(node)
@@ -575,7 +577,7 @@ pub(super) fn auto_adjust_step(
         .ok_or_else(|| EditorError::Failed("ノードの入力 0 の形がありません".into()))?;
     let Shape::Image { fmt, .. } = in_shape else {
         return Err(EditorError::from_engine(
-            "手を当てられません",
+            "編集操作を適用できません",
             EngineError::Unsupported("［自動］補正は 1 枚の画像にだけ使えます".into()),
         ));
     };
@@ -595,22 +597,22 @@ pub(super) fn auto_adjust_step(
                 commit_doc_checked(e, st, Edit::SetParams { node, params }, CommitMode::Step)
             })
             .map(|c| c.created)
-            .map_err(|e| EditorError::from_engine("手を当てられません", e));
+            .map_err(|e| EditorError::from_engine("編集操作を適用できません", e));
     }
 
     let head_inputs = st.plan_inputs(&head_plan);
     let fps = editor
         .runtime
         .preview(|e| e.fingerprints(&head_plan, &head_inputs))
-        .map_err(|e| EditorError::from_engine("手を当てられません", e))?;
+        .map_err(|e| EditorError::from_engine("編集操作を適用できません", e))?;
     let in_fp = port_fingerprint(&fps, in_port)
         .ok_or_else(|| EditorError::Failed("入力 0 の指紋がありません".into()))?;
     let params_json = serde_json::to_value(NoParams {})
         .map_err(|e| EditorError::Failed(format!("引数を直列化できません: {e}")))?;
     let hist_key = analysis_fingerprint(in_fp, Histogram::ID, Histogram::VERSION, &params_json)
-        .map_err(|e| EditorError::from_engine("手を当てられません", e))?;
+        .map_err(|e| EditorError::from_engine("編集操作を適用できません", e))?;
 
-    // 1. 解析キャッシュ当たり（0 ms）
+    // 1. 解析キャッシュヒット（0 ms）
     let hist: HistogramOutput = if let Some(cached) = st.cache.peek_analysis(&hist_key) {
         cached
             .downcast_ref::<HistogramOutput>()
@@ -680,7 +682,7 @@ pub(super) fn auto_adjust_step(
         .runtime
         .preview(|e| commit_doc_checked(e, st, Edit::SetParams { node, params }, CommitMode::Step))
         .map(|c| c.created)
-        .map_err(|e| EditorError::from_engine("手を当てられません", e))
+        .map_err(|e| EditorError::from_engine("編集操作を適用できません", e))
 }
 
 #[cfg(test)]
@@ -699,21 +701,21 @@ mod tests {
         };
         assert_eq!(coarse_level_for_long_edge(&photo, 512), 3);
         assert_eq!(coarse_level_for_long_edge(&photo, 1024), 2);
-        // 横長パノラマ (4000×600)：choose_level(512, 512) だと短辺 600 で段 0 に落ちるが、長辺判定では段 2 (1000×150)
+        // 横長パノラマ (4000×600)：choose_level(512, 512) だと短辺 600 でレベル 0 に落ちるが、長辺判定では段 2 (1000×150)
         let pano = Shape::Image {
             w: Dim::Exact(4000),
             h: Dim::Exact(600),
             fmt: PixelFormat::Rgb8,
         };
         assert_eq!(coarse_level_for_long_edge(&pano, 512), 2);
-        // 小さい画像 (800×600)：段 1 で 400×300 (< 512) なので段 0
+        // 小さい画像 (800×600)：段 1 で 400×300 (< 512) なのでレベル 0
         let small = Shape::Image {
             w: Dim::Exact(800),
             h: Dim::Exact(600),
             fmt: PixelFormat::Rgb8,
         };
         assert_eq!(coarse_level_for_long_edge(&small, 512), 0);
-        // Indexed8・Frames・AtMost は常に段 0
+        // Indexed8・Frames・AtMost は常にレベル 0
         let indexed = Shape::Image {
             w: Dim::Exact(4000),
             h: Dim::Exact(4000),
@@ -734,7 +736,7 @@ mod tests {
             fmt: PixelFormat::Rgb8,
         };
         assert_eq!(coarse_level_for_long_edge(&at_most, 512), 0);
-        // 短辺下限あり：2048×12 は min_short=8 で段 1 (1024×6) へ落とさず段 0 を維持する
+        // 短辺下限あり：2048×12 は min_short=8 で段 1 (1024×6) へ落とさずレベル 0 を維持する
         let narrow = Shape::Image {
             w: Dim::Exact(2048),
             h: Dim::Exact(12),

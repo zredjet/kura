@@ -114,7 +114,7 @@ fn add_png_item(lib: &Library, bytes: &[u8], w: i64, h: i64) -> i64 {
             tx.execute(
                 "INSERT INTO items (hash, ext, kind, mime, size_bytes, width, height, title, original_name, original_path,
                                     source_site, imported_at, updated_at, thumb_state, proxy_state, analysis_state)
-                 VALUES (?1, 'png', 'image', 'image/png', ?2, ?3, ?4, '絵', '絵.png', '/src/絵.png', 'local', 1, 1,
+                 VALUES (?1, 'png', 'image', 'image/png', ?2, ?3, ?4, '絵', '画像.png', '/src/画像.png', 'local', 1, 1,
                          'ready', 'not_needed', 'ready')",
                 params![&hash[..], size, w, h],
             )?;
@@ -293,7 +293,7 @@ fn render_direct(png: &[u8], g: &Graph) -> Value {
         .value
 }
 
-/// 1. 選択作成（図形・パス・自動選択・色域・筆・足す／引く／重なり・整える仮／確定／取消・全選択・反転・解除）が
+/// 1. 選択作成（図形・パス・自動選択・色域・ブラシ・足す／引く／重なり・整える仮／確定／取消・全選択・反転・解除）が
 ///    `EditSession` を一切汚さず、`/edit/{session}/selection/{gen}/{level}/{tx}/{ty}` で `Gray8` を配り、`Tile::Zero` は 404 になる。
 #[test]
 fn selection_ops_do_not_mutate_session_and_serve_gray8_tiles_with_zero_tile_404() {
@@ -468,7 +468,7 @@ fn selection_ops_do_not_mutate_session_and_serve_gray8_tiles_with_zero_tile_404(
     );
     assert_eq!(r5.bounds, Some(IRect::new(160, 0, 160, 320)));
 
-    // 筆で選ぶ（追加＋減算）
+    // ブラシで選ぶ（追加＋減算）
     let r6 = env.sel(
         s,
         SelectionOp::Paint {
@@ -831,7 +831,7 @@ fn selection_apply_four_hands_mid_insertion_and_guards() {
         );
     }
 
-    // Refine 付き選択を ApplySelectionAdjust で当てても mask.refine が二重にならない（ちょうど 1 個）
+    // Refine 付き選択を ApplySelectionAdjust で適用しても mask.refine が二重にならない（ちょうど 1 個）
     env.sel(
         s,
         SelectionOp::Refine {
@@ -864,7 +864,7 @@ fn selection_apply_four_hands_mid_insertion_and_guards() {
         "layer.blend"
     );
 
-    // 背骨の途中（at = Some(0)：既存のマスク付きダイヤモンドの手前）へ ApplySelectionFill を差し込む
+    // メインチェーンの途中（at = Some(0)：既存のマスク付きダイヤモンドの手前）へ ApplySelectionFill を差し込む
     env.sel(s, rect_op(5, 5, 20, 20, SelectionCombineMode::Replace));
     let fill = env.step(
         s,
@@ -931,7 +931,7 @@ fn selection_apply_four_hands_mid_insertion_and_guards() {
     );
     assert!(bad_mid.rejected.is_some());
 
-    // 2. 非矩形（楕円）での ApplySelectionCrop → 反転 mask.refine + mask.erase + image.crop（1 手 Undo・RGBA8 昇格）
+    // 2. 非矩形（楕円）での ApplySelectionCrop → 反転 mask.refine + mask.erase + image.crop（1 回の Undo・RGBA8 昇格）
     let opened3 = env.open(id);
     let s3 = &opened3.session;
     env.sel(
@@ -980,7 +980,7 @@ fn node_summary_inputs_and_diamond_transparent_tools() {
     let opened = env.open(id);
     let s = &opened.session;
 
-    // マスク付き adjust.levels（右半分のみ）とマスク付き adjust.white_balance（全面寄り）を積み、さらに後ろに image.crop(10, 10, 80, 70) を積む
+    // マスク付き adjust.levels（右半分のみ）とマスク付き adjust.white_balance（全面寄り）を投入し、さらに後ろに image.crop(10, 10, 80, 70) を投入する
     env.sel(s, rect_op(60, 0, 60, 100, SelectionCombineMode::Replace));
     let lv_out = env.step(
         s,
@@ -1027,7 +1027,7 @@ fn node_summary_inputs_and_diamond_transparent_tools() {
         .unwrap()
         .id;
 
-    // 後ろに crop(10, 10, 80, 70) を積む
+    // 後ろに crop(10, 10, 80, 70) を投入する
     let cropped = env.step(
         s,
         vec![Step::Commit {
@@ -1059,7 +1059,7 @@ fn node_summary_inputs_and_diamond_transparent_tools() {
     let auto_lv = env.step(s, vec![Step::AutoAdjust { node: lv_op_id }]);
     assert!(auto_lv.rejected.is_none());
 
-    // 2. マスク付き adjust.white_balance への［グレー点スポイト］（出力座標 (10, 10) → crop 前 (20, 20) の暖色 [180,140,100] を拾う）
+    // 2. マスク付き adjust.white_balance への［グレー点スポイト］（出力座標 (10, 10) → crop 前 (20, 20) の暖色 [180,140,100] を取得する）
     let wb_pick = env.step(
         s,
         vec![Step::WhiteBalancePick {
@@ -1142,7 +1142,7 @@ fn node_summary_inputs_and_diamond_transparent_tools() {
     assert_eq!(cb_node_info.out_format.as_deref(), Some("rgb8"));
 }
 
-/// 6. 段 6 向け確定マスク口：`mask_view`（`Gray16 → Gray8` 変換込み）・`LoadFromNode`・`PaintNodeMask`・`RemoveNodeMask`。
+/// 6. 段 6 向け確定マスク API：`mask_view`（`Gray16 → Gray8` 変換込み）・`LoadFromNode`・`PaintNodeMask`・`RemoveNodeMask`。
 #[test]
 fn stage6_confirmed_mask_view_load_paint_and_remove_mask() {
     let env = SelEnv::new();
@@ -1196,7 +1196,7 @@ fn stage6_confirmed_mask_view_load_paint_and_remove_mask() {
     assert_eq!(reloaded.bounds, Some(IRect::new(10, 10, 40, 30)));
     env.sel(s, SelectionOp::Clear);
 
-    // 3. PaintNodeMask（［筆で直す］）：1 本目で mask.paint を挿入、2 本目で既存 mask.paint へ追記
+    // 3. PaintNodeMask（［ブラシで直す］）：1 本目で mask.paint を挿入、2 本目で既存 mask.paint へ追記
     let p1 = env.step(
         s,
         vec![Step::PaintNodeMask {
@@ -1227,7 +1227,7 @@ fn stage6_confirmed_mask_view_load_paint_and_remove_mask() {
     let paint_node = g_p2.nodes.iter().find(|n| n.op == "mask.paint").unwrap();
     assert_eq!(paint_node.params["actions"].as_array().unwrap().len(), 2);
 
-    // 反転した mask.refine に対して PaintNodeMask(Add) すると、反転後の手前ではなく後ろへ mask.paint → 新 mask.refine が積まれ、
+    // 反転した mask.refine に対して PaintNodeMask(Add) すると、反転後の手前ではなく後ろへ mask.paint → 新 mask.refine が投入され、
     // 塗った箇所 (90, 70) が本当にマスク 255 になる
     let refine_id = g_p2
         .nodes
@@ -1305,14 +1305,14 @@ fn stage6_confirmed_mask_view_load_paint_and_remove_mask() {
     .unwrap();
     assert_eq!(b16.len(), 100 * 80);
 
-    // 5. RemoveNodeMask（［マスクを外す］）：layer.blend とマスク枝を回収し adjust.exposure を背骨へ 1 Undo 手で昇格
+    // 5. RemoveNodeMask（［マスクを外す］）：layer.blend とマスクブランチを回収し adjust.exposure をメインチェーンへ 1 Undo 単位で昇格
     let removed = env.step(s, vec![Step::RemoveNodeMask { node: blend_id }]);
     assert!(removed.rejected.is_none());
     let g_rm = head_graph(&env.env(), s).unwrap();
     assert_eq!(g_rm.nodes.len(), 1);
     assert_eq!(g_rm.nodes[0].op, "adjust.exposure");
     assert_eq!(removed.created, vec![g_rm.nodes[0].id]);
-    // 1 手 Undo で元のマスク付きダイヤモンドへ戻る
+    // 1 回の Undo で元のマスク付きダイヤモンドへ戻る
     let back = env.step(s, vec![Step::UnifiedUndo]);
     assert!(back.doc.order.contains(&blend_id));
 
@@ -1410,7 +1410,7 @@ fn selection_apply_save_matches_e4_and_close_releases_all() {
     let actual = decode_png(&saved_bytes);
     assert_eq!(actual.digest().unwrap(), expected.digest().unwrap());
 
-    // 閉じると公開選択マスクは 404 になり、取り置き・確保が 0 に戻る
+    // 閉じると公開選択マスクは 404 になり、予約枠・確保が 0 に戻る
     close(&env.engine, s);
     assert_eq!(
         tile::serve_selection(
@@ -1433,7 +1433,7 @@ fn selection_apply_save_matches_e4_and_close_releases_all() {
     assert_eq!(usage.standing, 0);
 }
 
-/// 8. ロック非競合配信（`Editor::state` の錠を握ったままでも `serve_selection`・`serve_mask` が即座に返る）と、
+/// 8. ロック非競合配信（`Editor::state` のロックを保持したままでも `serve_selection`・`serve_mask` が即座に返る）と、
 ///    縮小表示段（`level > 0`）での選択プレビュー → `ApplySelectionCrop` の等倍厳密外接矩形切り抜き。
 #[test]
 fn selection_and_mask_tile_serving_never_waits_for_state_lock_and_zoomed_crop_uses_exact_level0() {
@@ -1479,7 +1479,7 @@ fn selection_and_mask_tile_serving_never_waits_for_state_lock_and_zoomed_crop_us
     assert_eq!(sel.canvas, (256, 128));
     assert_eq!(sel.tiles, vec![[0, 0]]);
 
-    // 状態の錠を握ったまま別スレッド（あるいは同一スレッド）から serve_selection が即座に 200 を返す（デッドロックしない）
+    // 状態のロックを保持したまま別スレッド（あるいは同一スレッド）から serve_selection が即座に 200 を返す（デッドロックしない）
     let editor = env.engine.editor_for(s).unwrap();
     {
         let _state_guard = editor.lock_state();
@@ -1497,7 +1497,7 @@ fn selection_and_mask_tile_serving_never_waits_for_state_lock_and_zoomed_crop_us
         assert_eq!(bytes.len(), 256 * 128);
     }
 
-    // 縮小表示のまま ApplySelectionCrop しても段 0（等倍）の厳密な外接矩形 (101, 53, 199, 97) で切り抜かれる
+    // 縮小表示のまま ApplySelectionCrop してもレベル 0（等倍）の厳密な外接矩形 (101, 53, 199, 97) で切り抜かれる
     let cropped = env.step(s, vec![Step::ApplySelectionCrop]);
     assert!(cropped.rejected.is_none());
     let g = head_graph(&env.env(), s).unwrap();
@@ -1510,8 +1510,8 @@ fn selection_and_mask_tile_serving_never_waits_for_state_lock_and_zoomed_crop_us
 
 /// 9. C1 回帰：統合 `⌘Z`/`⇧⌘Z` タイムラインと `EditSession` 履歴の 4 経路完全一致。
 ///    ① Undo 後の新規 Step（Redo 切り捨てで `history_len` 不変でも誤合体しない）
-///    ② `CommitMode::Merge` で初期値へ戻して消滅したときに偽エントリを積まない
-///    ③ `Merge 1 → 選択操作 → Merge 2` で `st.session.seal()` により分離され逆順に 1 手ずつ戻る
+///    ② `CommitMode::Merge` で初期値へ戻して消滅したときに偽エントリを追加しない
+///    ③ `Merge 1 → 選択操作 → Merge 2` で `st.session.seal()` により分離され逆順に 1 操作ずつ戻る
 ///    ④ `add_fixed_item` と `save(..., Some(format))` の形式変更コミットも統合履歴へ乗る
 #[test]
 fn c1_unified_timeline_stays_in_sync_across_redo_cut_merge_revert_seal_and_aux_commits() {
@@ -1564,7 +1564,7 @@ fn c1_unified_timeline_stays_in_sync_across_redo_cut_merge_revert_seal_and_aux_c
     assert!(r3.status.head > r2.status.head);
     let u1 = env.step(s, vec![Step::UnifiedUndo]);
     assert_eq!(u1.status.head, r2.status.head);
-    // Redo 枝を切って新規 Step4 を積む（history_len は 4 のまま変わらないが別手）
+    // Redo ブランチを切って新規 Step4 を投入する（history_len は 4 のまま変わらないが別手）
     let r4 = env.step(
         s,
         vec![Step::Commit {
@@ -1634,7 +1634,7 @@ fn c1_unified_timeline_stays_in_sync_across_redo_cut_merge_revert_seal_and_aux_c
     let after_undo = env.step(s, vec![Step::UnifiedUndo]);
     assert_eq!(after_undo.status.head, 0);
 
-    // ③ Merge 1 → 選択操作 → Merge 2 で seal が効き、逆順に 1 手ずつ戻る
+    // ③ Merge 1 → 選択操作 → Merge 2 で seal が効き、逆順に 1 操作ずつ戻る
     let s0 = env.step(
         s,
         vec![Step::Commit {
@@ -1748,7 +1748,7 @@ fn c2_published_masks_budget_accounting_32mib_cap_and_relieve_without_cache_entr
         st.cache.bytes()
     };
 
-    // 1. 段 0（Exact）選択マスクは register_external で st.cache に計上され、Clear で 0 B リークなく戻る
+    // 1. レベル 0（Exact）選択マスクは register_external で st.cache に計上され、Clear で 0 B リークなく戻る
     let s1 = env.sel(s, rect_op(0, 0, 512, 512, SelectionCombineMode::Replace));
     let after_s1 = {
         let g = editor.lock_state();
@@ -1756,7 +1756,7 @@ fn c2_published_masks_budget_accounting_32mib_cap_and_relieve_without_cache_entr
     };
     assert!(
         after_s1 >= baseline_bytes + 512 * 512,
-        "段 0 選択マスクが外部値として計上される: baseline={baseline_bytes}, after={after_s1}"
+        "レベル 0 選択マスクが外部値として計上される: baseline={baseline_bytes}, after={after_s1}"
     );
     let _s2 = env.sel(s, rect_op(0, 0, 256, 256, SelectionCombineMode::Replace));
     let _s3 = env.sel(s, rect_op(0, 0, 128, 128, SelectionCombineMode::Replace));
@@ -1848,7 +1848,7 @@ fn c2_published_masks_budget_accounting_32mib_cap_and_relieve_without_cache_entr
                 value: m1,
             },
         );
-        // 同一 (NodeId(10), level=0) に別の鍵で公開 → 古い鍵は置換され 1 件のまま
+        // 同一 (NodeId(10), level=0) に別のキーで公開 → 古いキーは置換され 1 件のまま
         let m1_new = make_big_mask(20);
         editor.publish_mask(
             st,
@@ -1886,7 +1886,7 @@ fn c2_published_masks_budget_accounting_32mib_cap_and_relieve_without_cache_entr
     }
 
     // 4. relieve() の早期リターンバグ回帰：st.cache.entries が 0（st.cache.bytes <= inputs_only.bytes に近い状態）でも、
-    //    保存が駐車中（parked > 0）なら Published.masks と selection_before が必ず解放される
+    //    保存が待機中（parked > 0）なら Published.masks と selection_before が必ず解放される
     env.sel(s, rect_op(0, 0, 64, 64, SelectionCombineMode::Replace));
     env.sel(s, rect_op(64, 64, 64, 64, SelectionCombineMode::Replace));
     assert!(editor.lock_published().selection_before.is_some());
@@ -1908,7 +1908,7 @@ fn c2_published_masks_budget_accounting_32mib_cap_and_relieve_without_cache_entr
     // parked > 0 になるまで待機
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while budget.usage().unwrap().parked == 0 {
-        assert!(std::time::Instant::now() < deadline, "bulk が駐車しません");
+        assert!(std::time::Instant::now() < deadline, "bulk が待機しません");
         std::thread::sleep(Duration::from_millis(5));
     }
 
@@ -2089,7 +2089,7 @@ fn c3_confirmed_selection_op_never_superseded_while_preview_and_view_are_superse
 }
 
 /// 12. M1 回帰：途中挿入（`at < backbone.len()`）は段 3 の `BackboneUnit` 排他消費検証を通し、
-///     非単位の共有分岐点を無断書き換えせず `Invalid` で拒否し、標準ダイヤモンド直前は 1 手で全 `entry_ports` を張り替える。
+///     非単位の共有分岐点を無断書き換えせず `Invalid` で拒否し、標準ダイヤモンド直前は 1 操作で全 `entry_ports` を張り替える。
 #[test]
 fn m1_mid_insertion_enforces_backbone_unit_exclusive_consumer() {
     let env = SelEnv::new();
@@ -2100,7 +2100,7 @@ fn m1_mid_insertion_enforces_backbone_unit_exclusive_consumer() {
 
     // 非単位共有分岐点を含むグラフ：
     // Input(0) -> Exp1(1) -> Exp2(2) -> Blend(4, prev=Exp2(2), top=Blur(3, in=Exp1(1)))
-    // ここで at = 1（Exp1 と Exp2 の間）では、Node(1) が Exp2(2) だけでなく別枝 Blur(3) からも参照されている
+    // ここで at = 1（Exp1 と Exp2 の間）では、Node(1) が Exp2(2) だけでなく別ブランチ Blur(3) からも参照されている
     let r1 = env.step(
         s,
         vec![Step::Commit {
@@ -2292,7 +2292,7 @@ fn m2_trim_alpha_atmost_restores_selection_on_unified_undo_and_defers_clear_on_s
     let opened = env.open(id);
     let s = &opened.session;
 
-    // image.trim_alpha を積む → 実寸 48×40 が resolved_sizes に記録される
+    // image.trim_alpha を投入する → 実寸 48×40 が resolved_sizes に記録される
     let trimmed = env.step(
         s,
         vec![Step::Commit {
@@ -2339,7 +2339,7 @@ fn m2_trim_alpha_atmost_restores_selection_on_unified_undo_and_defers_clear_on_s
     assert_eq!(restored.full, (48, 40));
     assert_eq!(restored.bounds, Some(IRect::new(4, 4, 20, 16)));
 
-    // Superseded シミュレーション：新 rev を積んで render 未完了（resolved_sizes なし）のまま sync_after_step を呼んでも
+    // Superseded シミュレーション：新 rev を投入して render 未完了（resolved_sizes なし）のまま sync_after_step を呼んでも
     // 選択範囲も選択履歴も誤消去されない
     let editor = env.engine.editor_for(s).unwrap();
     {
@@ -2632,7 +2632,7 @@ fn m21_stage6_paint_node_mask_rejects_downstream_geometry_and_step_paint_appends
     let opened = env.open(id);
     let s = &opened.session;
 
-    // 1. マスク付き調整を 1 単位追加（ノード数 4、背骨単位数 1）
+    // 1. マスク付き調整を 1 単位追加（ノード数 4、メインチェーン単位数 1）
     env.sel(s, rect_op(10, 10, 30, 20, SelectionCombineMode::Replace));
     let applied = env.step(
         s,
@@ -2647,7 +2647,7 @@ fn m21_stage6_paint_node_mask_rejects_downstream_geometry_and_step_paint_appends
     let blend_id = applied.created[0];
     assert_eq!(head_graph(&env.env(), s).unwrap().nodes.len(), 4);
 
-    // 2. C2：マスク付き調整がある文書で Step::Paint（ペン・塗りつぶし）を実行しても BadGraph にならず背骨末尾へ追加＆追記される
+    // 2. C2：マスク付き調整がある文書で Step::Paint（ペン・塗りつぶし）を実行しても BadGraph にならずメインチェーン末尾へ追加＆追記される
     let stroke = |x: i64, y: i64| {
         serde_json::to_value(kura_engine::paint::PaintAction::Stroke {
             tool: kura_engine::paint::Tool::Pen,
@@ -2701,7 +2701,7 @@ fn m21_stage6_paint_node_mask_rejects_downstream_geometry_and_step_paint_appends
     );
     assert!(
         p2.rejected.is_none(),
-        "連続 Step::Paint は既存背骨末尾 paint.actions へ追記される: {:?}",
+        "連続 Step::Paint は既存メインチェーン末尾 paint.actions へ追記される: {:?}",
         p2.rejected
     );
     let g_after_p2 = head_graph(&env.env(), s).unwrap();

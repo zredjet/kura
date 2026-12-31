@@ -1,5 +1,5 @@
 //! レシピ（M14 段 3。docs/editing.md §4.3、docs/data-model.md §4「一括加工（M14）」、ADR-190・192）：一覧・1 件・エディタの文書から
-//! 作る・中身を差し替える・名前・説明・並べ替え・複製・消す・`.kurarecipe` の書き出しと読み込み。ロジックは
+//! 作る・内容を差し替える・名前・説明・並べ替え・複製・消す・`.kurarecipe` の書き出しと読み込み。ロジックは
 //! `kura_core::edit::recipes`。
 
 use std::io::{Read, Write};
@@ -65,7 +65,7 @@ impl From<RecipeSummary> for RecipeSummaryDto {
     }
 }
 
-/// 1 件のレシピ（文書・結び付け・ML 入力・事前解析・旧版の印）。
+/// 1 件のレシピ（文書・結び付け・ML 入力・事前解析・旧バージョンのフラグ）。
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RecipeDto {
@@ -80,9 +80,9 @@ pub struct RecipeDto {
     pub ml_inputs: Vec<MlInputSlot>,
     /// 事前解析ステップ（`schema: 2`。なければ空）。
     pub pre_steps: Vec<PreAnalysisStep>,
-    /// 今の版でない操作のノード（旧版・移す版・退役した版）。
+    /// 今のバージョンでない操作のノード（旧バージョン・移すバージョン・退役したバージョン）。
     pub notes: Vec<RecipeNote>,
-    /// 今の Kura では当てられない理由（あれば当てる画面は断る）。
+    /// 今の Kura では適用できない理由（あれば適用する画面は拒否する）。
     pub problem: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
@@ -107,7 +107,7 @@ impl From<StoredRecipe> for RecipeDto {
     }
 }
 
-/// 読み込んだレシピ（足した ID と、旧版の操作の印。印があれば画面が「古い版の操作を含みます」を出す）。
+/// 読み込んだレシピ（足した ID と、旧バージョンの操作のフラグ。フラグがあれば画面が「古いバージョンの操作を含みます」を出す）。
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RecipeImportedDto {
@@ -161,7 +161,7 @@ impl From<StarterRecipeMeta> for StarterRecipeMetaDto {
     }
 }
 
-/// このライブラリのエンジンの実行の場（エンジンを使わないライブラリなら断る）。
+/// このライブラリのエンジンの実行コンテキスト（エンジンを使わないライブラリなら拒否する）。
 fn runtime_of(session: &LibrarySession) -> Result<Arc<EngineRuntime>, AppError> {
     let engine = session.engine().ok_or_else(|| {
         AppError::new(
@@ -172,7 +172,7 @@ fn runtime_of(session: &LibrarySession) -> Result<Arc<EngineRuntime>, AppError> 
     Ok(engine.runtime()?.clone())
 }
 
-/// エディタの頭の文書を読んで、選んだものを作る（`f` に渡す）。
+/// エディタの先頭の文書を読んで、選んだものを作る（`f` に渡す）。
 /// 見本編集でバインディング解決された未編集パラメータは元の見本リテラルへ復元される（ADR-200）。
 fn with_editor_pick<T>(
     session: &LibrarySession,
@@ -223,7 +223,7 @@ pub async fn recipe_get(state: State<'_, AppState>, id: i64) -> Result<RecipeDto
     .await
 }
 
-/// エディタ（`session`）の頭の文書からレシピを作る（`keep` のノードだけを含める。`withFormat` が偽なら出力は「元と同じ」。
+/// エディタ（`session`）の先頭の文書からレシピを作る（`keep` のノードだけを含める。`withFormat` が偽なら出力は「元と同じ」。
 /// 結び付けはエディタの文書のノードで指す）。ID を返す。
 #[tauri::command]
 #[specta::specta]
@@ -262,7 +262,7 @@ pub async fn recipe_create(
     .await
 }
 
-/// レシピ `id` の中身（文書・結び付け・ML 入力・事前解析）を、エディタ（`session`）の頭の文書から作り直して差し替える（ID・名前・説明・並びは
+/// レシピ `id` の内容（文書・結び付け・ML 入力・事前解析）を、エディタ（`session`）の先頭の文書から作り直して差し替える（ID・名前・説明・並びは
 /// そのまま。見本で編集の保存）。
 #[tauri::command]
 #[specta::specta]
@@ -350,7 +350,7 @@ pub async fn recipe_duplicate(state: State<'_, AppState>, id: i64) -> Result<i64
     .await
 }
 
-/// すぐ消す（画面は確かめてから。動いている一括はジョブの入力の写しで続く）。
+/// すぐ消す（画面は確認してから。動いている一括はジョブの入力のコピーで続く）。
 #[tauri::command]
 #[specta::specta]
 pub async fn recipe_delete(state: State<'_, AppState>, id: i64) -> Result<(), AppError> {
@@ -364,7 +364,7 @@ pub async fn recipe_delete(state: State<'_, AppState>, id: i64) -> Result<(), Ap
     .await
 }
 
-/// このライブラリの場所（パスの確かめに使う。シンボリックリンクをたどったもの）。
+/// このライブラリの場所（パスの確認に使う。シンボリックリンクをたどったもの）。
 fn library_root(session: &LibrarySession) -> Result<PathBuf, AppError> {
     session
         .library()
@@ -374,8 +374,8 @@ fn library_root(session: &LibrarySession) -> Result<PathBuf, AppError> {
         .map_err(|e| AppError::internal(e.to_string()))
 }
 
-/// 書き出し・読み込みのパス：絶対パスで、ライブラリ（`root`。たどったもの）の外。親のフォルダはたどって確かめ、もうある名前は
-/// リンクをたどった先も確かめる（ライブラリの中を指すシンボリックリンクを選んでも、ライブラリのファイルに触れない）。
+/// 書き出し・読み込みのパス：絶対パスで、ライブラリ（`root`。たどったもの）の外。親のフォルダはたどって確認、もうある名前は
+/// リンクをたどった先も確認する（ライブラリの中を指すシンボリックリンクを選んでも、ライブラリのファイルに触れない）。
 fn outside_library(root: &Path, path: &str) -> Result<PathBuf, AppError> {
     let path = PathBuf::from(path);
     if !path.is_absolute() || path.file_name().is_none() {
@@ -432,7 +432,7 @@ fn write_replacing(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     written
 }
 
-/// 通常のファイル `path` を `max` バイトまで読む（FIFO・デバイスは開く前に断る。大きければ読み切らずに TooLarge）。
+/// 通常のファイル `path` を `max` バイトまで読む（FIFO・デバイスは開く前に拒否する。大きければ読み切らずに TooLarge）。
 fn read_limited(path: &Path, max: usize) -> Result<Vec<u8>, AppError> {
     let io = |e: std::io::Error| {
         AppError::new(
@@ -550,7 +550,7 @@ mod tests {
         (d, root, out)
     }
 
-    /// ライブラリの外の絶対パスだけを受け付ける（相対・ライブラリの中・ライブラリの中を指すリンク・フォルダのないものは断る）。
+    /// ライブラリの外の絶対パスだけを受け付ける（相対・ライブラリの中・ライブラリの中を指すリンク・フォルダのないものは拒否する）。
     #[test]
     fn paths_must_be_outside_the_library() {
         let (_d, root, out) = dirs();
@@ -587,7 +587,7 @@ mod tests {
         assert_eq!(names.len(), 2, "一時ファイルが残っている");
     }
 
-    /// 読み込みは通常のファイルだけを上限まで読む（大きいもの・フォルダ・FIFO は読み切らずに断り、FIFO で止まらない）。
+    /// 読み込みは通常のファイルだけを上限まで読む（大きいもの・フォルダ・FIFO は読み切らずに拒否し、FIFO で止まらない）。
     #[test]
     fn reading_is_limited_to_regular_files() {
         let (_d, _root, out) = dirs();

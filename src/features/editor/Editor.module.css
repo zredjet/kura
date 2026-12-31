@@ -1,7 +1,7 @@
 /*
  * エディタ共通シェル・共有プリミティブ（design.md §3.1「画像エディタ」）：
  * 舞台・キャンバスホスト・上部バー・下部カプセル骨格・共有ボタン／数値欄／引数欄・
- * 保存・ダイアログシート・L4 フローティング編集面シェルを定義する。
+ * 保存・ダイアログシート・L4 フローティング編集パネルシェルを定義する。
  * ドメイン固有のスタイルは `OpsPanel.module.css` および `image/*.module.css` へ分割している。
  * `.floatingEditor` の子孫セレクタは禁止（L4 疎結合不変条件）。
  */
@@ -49,7 +49,7 @@
   height: calc(var(--space-6) * 5);
 }
 
-/* キャンバスの区域は開いたときにフォーカスを受けるが、区域いっぱいの輪は出さない（道具のキーを受けるための置き場所） */
+/* キャンバスの区域は開いたときにフォーカスを受けるが、区域いっぱいの輪は出さない（ツールのキーを受けるための置き場所） */
 
 .stage:focus-visible {
   box-shadow: none;
@@ -148,7 +148,7 @@
   touch-action: none;
 }
 
-/* 開いた直後の仮の絵（大きいサムネイル。タイルが出そろったら外す） */
+/* 開いた直後の仮の画像（大きいサムネイル。タイルが出そろったら外す） */
 
 .placeholder {
   position: absolute;
@@ -244,7 +244,7 @@
   gap: 1px;
 }
 
-/* 名前と「● 未保存」の印（名前は印を残して省略する） */
+/* 名前と「● 未保存」のマーク（名前はマークを残して省略する） */
 
 .nameRow {
   display: flex;
@@ -342,7 +342,7 @@
   bottom: var(--space-5);
   transform: translateX(-50%);
   z-index: 9;
-  /* 右下の倍率（約 130px）と重ならないよう、真ん中に置いたまま両側を同じだけ空ける */
+  /* 右下の倍率（約 130px）と重ならないよう、中央に置いたまま両側を同じだけ空ける */
   max-width: calc(100% - (var(--space-4) + 150px) * 2);
   display: flex;
   flex-direction: column;
@@ -775,7 +775,7 @@
   color: var(--text-tertiary);
 }
 
-/* 長い引数名（カラーバランスなど）が操作の塊を押しつぶさないよう、直接並ぶ行だけ折り返す */
+/* 長い引数名（カラーバランスなど）が操作のチャンクを押しつぶさないよう、直接並ぶ行だけ折り返す */
 
 .paramRow:has(> .paramControls) > .paramLabel {
   flex: 0 1 auto;
@@ -916,7 +916,7 @@
   color: var(--danger-text);
 }
 
-/* 書き出しの名前・後ろの描画の知らせ（12px tertiary） */
+/* 書き出しの名前・後ろの描画の通知（12px tertiary） */
 
 .note {
   margin: 0;
@@ -1013,7 +1013,7 @@
   color: var(--text-on-media);
 }
 
-/* ===== シート（Dialog の中身。Overlays.module.css と同じ見出し・本文・ボタンの並び） ===== */
+/* ===== シート（Dialog の内容。Overlays.module.css と同じ見出し・本文・ボタンの並び） ===== */
 
 .sheetTitle {
   margin: 0;
@@ -1070,7 +1070,7 @@
   gap: var(--space-1-5);
 }
 
-/* 形式を選ぶシート（保存が書けない形式で断られたとき。M13）：書ける形式のラジオの並び */
+/* 形式を選ぶシート（保存が書けない形式で拒否されたとき。M13）：書ける形式のラジオの並び */
 
 .formatChoices {
   display: flex;
@@ -1130,7 +1130,7 @@
   box-shadow: var(--focus-ring);
 }
 
-/* 版の一覧（文字だけ。新しい順） */
+/* バージョンの一覧（文字だけ。新しい順） */
 
 .versionList {
   display: flex;
@@ -1383,7 +1383,7 @@
   padding: 0 var(--space-2);
 }
 
-/* ===== 案 L4：右パネル左隣のフローティング・ガラス編集面（幅 300px = --w-inspector。M22 段 6） ===== */
+/* ===== 案 L4：右パネル左隣のフローティング・ガラス編集パネル（幅 300px = --w-inspector。M22 段 6） ===== */
 
 .floatingEditor {
   position: absolute;
@@ -1676,7 +1676,7 @@
 
 /* 最小窓幅 960pt（`.stage ≈ 590px`）での非衝突規則（docs/design.md §3.1・ImageBrushRetouch.html）：
  * 左下ステータス（.coords）・右下ズーム（.zoom）の上端より上へ下部カプセルを上げ、
- * 案 L4 フローティング編集面（.floatingEditor）と待機表示（.opening）も連動退避させる。 */
+ * 案 L4 フローティング編集パネル（.floatingEditor）と待機表示（.opening）も連動退避させる。 */
 
 @media (max-width: 1120px) {
   .capsule {

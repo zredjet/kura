@@ -323,7 +323,7 @@ pub(super) fn m25_text_shapes_doc(
         None,
     );
 
-    // 2. 横書き日英混在 40 字ボックス（可変フォント軸＋補助フォールバック）＋効果
+    // 2. 横書き日英混在 40 文字ボックス（可変フォント軸＋補助フォールバック）＋効果
     let text_anchor = IPoint {
         x: i64::from(w / 10),
         y: i64::from(h / 10),
@@ -492,7 +492,7 @@ pub(super) fn m25_text_shapes_doc(
 
 /// M25 段 7 共通：固定フォント＋横／縦文字＋図形＋4 種レイヤー効果文書を `EditorPath`＋`EngineRuntime` で開き、
 /// 段 `level` 初期描画 → 文字更新 → 効果 4 種更新（`effects_pad` 同期）→ 図形更新 → 等倍（100% ズーム）描画後に
-/// クローズし、予算使用量・取り置きとも 0 へ復帰することを検証する。
+/// クローズし、予算使用量・予約枠とも 0 へ復帰することを検証する。
 pub(super) fn run_m25_layered_editor_flow(
     rt: &kura_core::edit::EngineRuntime,
     bg_val: Value,
@@ -681,7 +681,7 @@ pub(super) fn run_m25_layered_editor_flow(
         })?;
         render_lv(&mut ed, &mut lease, &mut max_need, level)?;
 
-        // 5. 等倍（100% ズーム、段 0）表示まで通して解放を検証する
+        // 5. 等倍（100% ズーム、レベル 0）表示まで通して解放を検証する
         if level > 0 {
             render_lv(&mut ed, &mut lease, &mut max_need, 0)?;
         }
@@ -724,7 +724,7 @@ pub(super) fn m25_text_shapes_small_smoke() {
     assert_eq!(used_after, 0, "エディタ終了後に予算使用量が戻っていません");
     assert_eq!(
         reserved_after, 0,
-        "エディタ終了後に取り置きが解放されていません"
+        "エディタ終了後に予約枠が解放されていません"
     );
 
     // 2. 通し保存経路
@@ -998,9 +998,9 @@ pub(super) fn m25_text_shapes_child() {
 
 /// M25 段 7（NFR-17・E90）：24MP 写真（6000×4000）に対する通し保存
 /// （固定フォント素材＋横／縦文字＋大判図形＋4 種同時レイヤー効果）および
-/// 24MP レイヤーエディタ（段 2 編集 3 手＋100% 等倍ズーム）の実測メモリフットプリントが
+/// 24MP レイヤーエディタ（段 2 編集 3 操作＋100% 等倍ズーム）の実測メモリフットプリントが
 /// 4 GiB 予算内かつ `見積もり × 1.25 + 4 MiB` 以下であり、
-/// クローズ後に予算使用量・取り置きとも 0 へ復帰し、
+/// クローズ後に予算使用量・予約枠とも 0 へ復帰し、
 /// 狭予算 128 MiB では落ちずに `EngineError::Limit` となることを検証する。
 /// `MallocSpaceEfficient=1 cargo test --release -p kura-devtools mem_smoke::tests::photo_24mp_m25_text_shapes_stays_within_budget -- --ignored --nocapture`
 pub(super) fn photo_24mp_m25_text_shapes_stays_within_budget() {
@@ -1084,14 +1084,14 @@ pub(super) fn photo_24mp_m25_text_shapes_stays_within_budget() {
         assert_eq!(got["used_after"].as_u64(), Some(0));
     }
 
-    // 2. 24MP レイヤーエディタ（段 2 編集 3 手＋100% 等倍ズーム）
+    // 2. 24MP レイヤーエディタ（段 2 編集 3 操作＋100% 等倍ズーム）
     {
         let (peak, got) = run("editor-layered", 4 * GIB).unwrap();
         let used = peak.saturating_sub(base);
         let max_need = got["max_need"].as_u64().unwrap_or(0);
         let limit = bound(max_need);
         eprintln!(
-            "24MP 文字・図形・効果レイヤーエディタ（段 2 編集 3 手＋等倍ズーム、予算 4 GiB）: 通し {:.1} MiB（基準 {:.1} MiB）・見積最大 {:.1} MiB・上限 {:.1} MiB・終了後使用/取り置き {}/{} B・{:.2} 秒",
+            "24MP 文字・図形・効果レイヤーエディタ（段 2 編集 3 操作＋等倍ズーム、予算 4 GiB）: 通し {:.1} MiB（基準 {:.1} MiB）・見積最大 {:.1} MiB・上限 {:.1} MiB・終了後使用/予約枠 {}/{} B・{:.2} 秒",
             mib(used),
             mib(base),
             mib(max_need),

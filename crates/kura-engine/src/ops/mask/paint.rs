@@ -1,8 +1,8 @@
-//! `mask.paint` v1：筆で `Gray8` / `Gray16` マスクに足し引きする（M21 段 1。docs/editing.md §21.2）。
+//! `mask.paint` v1：ブラシで `Gray8` / `Gray16` マスクに足し引きする（M21 段 1。docs/editing.md §21.2）。
 //!
 //! - 入力は `Gray8` または `Gray16` の 1 枚画像のみ（新規筆マスクは `mask.shape(kind = "empty", ref = base) → mask.paint`
-//!   で構成し、背骨画像を直接繋がないことで `full_set` 汚染を防ぐ）。
-//! - `paint::stroke`（ブレゼンハム線＋筆スタンプ和集合）・`ChunkedList`・`AppendItems`・`parse_appended`・
+//!   で構成し、メインチェーン画像を直接繋がないことで `full_set` 汚染を防ぐ）。
+//! - `paint::stroke`（ブレゼンハム線＋ブラシスタンプ和集合）・`ChunkedList`・`AppendItems`・`parse_appended`・
 //!   `infer_appended`・`apply_appended`・`MAX_PAINT_WORK`・`work_bytes` を `paint.actions` と共有する。
 //! - 減算などで全バイト 0 に戻ったタイルは自動で `Tile::Zero` へ再圧縮する。
 
@@ -34,7 +34,7 @@ use crate::shape::{Shape, ValueKind};
 use crate::testgen::InputGen;
 use crate::value::{Image, PixelFormat, TILE, Value};
 
-/// マスク筆の足し引き。
+/// マスクブラシの足し引き。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MaskPaintMode {
@@ -46,7 +46,7 @@ fn default_mask_value() -> u8 {
     255
 }
 
-/// マスク筆の 1 ストローク動作。
+/// マスクブラシの 1 ストローク動作。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MaskPaintAction {
@@ -62,7 +62,7 @@ impl MaskPaintAction {
     /// 引数の検証。
     pub fn check(&self) -> Result<(), String> {
         if self.brush.size == 0 {
-            return Err("筆の大きさは 1 以上にします".into());
+            return Err("ブラシの大きさは 1 以上にします".into());
         }
         if self.points.0.is_empty() {
             return Err("ストロークに点がありません".into());
@@ -70,7 +70,7 @@ impl MaskPaintAction {
         Ok(())
     }
 
-    /// 手間の見積もり（`PaintAction::Stroke::work` と同式）。
+    /// 計算コストの見積もり（`PaintAction::Stroke::work` と同式）。
     pub fn work(&self, w: u64, h: u64) -> u64 {
         let stamp = path_len_bound(&self.points.0).saturating_mul(footprint_len(self.brush));
         let clip = IRect::new(
@@ -94,14 +94,14 @@ impl MaskPaintAction {
     }
 }
 
-/// 64 要素チャンク共有のマスク筆動作列。
+/// 64 要素チャンク共有のマスクブラシ動作列。
 pub type MaskActionList = ChunkedList<MaskPaintAction>;
 
 /// 引数。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MaskPaintParams {
-    /// マスク筆の動作の列（64 要素チャンク共有、JSON では配列）。
+    /// マスクブラシの動作の列（64 要素チャンク共有、JSON では配列）。
     #[serde(default)]
     pub actions: MaskActionList,
 }
@@ -114,7 +114,7 @@ impl OpParams for MaskPaintParams {
     }
 }
 
-/// 筆でマスクに足し引きする。
+/// ブラシでマスクに足し引きする。
 pub struct MaskPaint;
 
 const INPUTS: &[PortSpec] = &[PortSpec::required("mask", &[ValueKind::Image])];
@@ -134,7 +134,7 @@ fn check_actions<'a>(
                 Issue::error(
                     IssueCode::TooLarge,
                     format!(
-                        "描画の手間が大きすぎます（動作 {i} まで。点が遠すぎるか、筆が多すぎます）"
+                        "描画の計算コストが大きすぎます（動作 {i} まで。点が遠すぎるか、ブラシが多すぎます）"
                     ),
                 )
                 .param("actions"),

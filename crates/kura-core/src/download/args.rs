@@ -1,4 +1,4 @@
-//! 外部ツールに渡す引数を組み立てる（引数は yt-dlp 2026.08・gallery-dl 1.32 の `--help` で確かめた）。
+//! 外部ツールに渡す引数を組み立てる（引数は yt-dlp 2026.08・gallery-dl 1.32 の `--help` で確認した）。
 //!
 //! 進捗とできたファイルは、`KURA` で始まるタブ区切りの行として標準出力に出させ、`progress` で読む。
 
@@ -85,7 +85,7 @@ pub struct RunPaths {
     pub deno: Option<PathBuf>,
 }
 
-/// 進捗の行の印（タブ区切りの先頭）。
+/// 進捗の行のフラグ（タブ区切りの先頭）。
 pub const MARK: &str = "KURA";
 
 /// yt-dlp の引数（ツールのパスは含めない）。
@@ -119,7 +119,7 @@ pub fn ytdlp_args(
         ),
         "--print",
         &format!("after_move:{MARK}\tfile\t%(filepath)s"),
-        // --print は表示を止めるので戻す（取得済みで飛ばした行「has already been recorded in the archive」を読むため）
+        // --print は表示を止めるので戻す（取得済みでスキップした行「has already been recorded in the archive」を読むため）
         "--no-quiet",
         "-o",
         "%(id)s.%(ext)s",
@@ -212,7 +212,7 @@ pub fn archive_file(archives_dir: &Path, tool: Tool) -> PathBuf {
 }
 
 /// 再ダウンロードで使う空の記録（作業フォルダの中。`.` で始まるので取り込みの対象にならない）。
-/// 一時停止から再開したときは、ここまでに取ったものを飛ばす。
+/// 一時停止から再開したときは、ここまでに取ったものをスキップする。
 pub fn redownload_archive_file(work_dir: &Path, tool: Tool) -> PathBuf {
     work_dir.join(match tool {
         Tool::YtDlp => ".kura-archive.txt",

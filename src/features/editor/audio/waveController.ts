@@ -1,32 +1,32 @@
 /**
  * 音声エディタの波形の面の制御（React の外。M13 の段 6。設計 §2.4、docs/editing.md §12.13）。
  *
- * - 1 枚の `<canvas>` に、上から目盛り・全体図・チャンネルの段を描く（描く関数は `drawWave.ts`。差し込める）。再生位置は
+ * - 1 枚の `<canvas>` に、上から目盛り・全体図・チャンネルのレベルを描く（描く関数は `drawWave.ts`。差し込める）。再生位置は
  *   canvas の上の要素を `transform` で動かすので、ここでは描かない（`xOf` で位置だけ出す）。
  * - 描く範囲：見ている区間（小数のフレーム）と、幅 × DPR の列の数から 1 列のフレーム数を出す。256 以上なら `pickBin` で
- *   選んだ段のタイルで描き、足りないタイルは粗い段で埋めてから取りに行く（鍵ごとに 1 本、今の `peaks.rev` の URL で）。
- *   256 未満は PCM で描く：見えている区間をチャンクにそろえてビューポートの `spans` に入れて頼み、結果の `valid` に
- *   入ったチャンクを `/edit/{s}/{rev}/pcm/{a}-{b}` で取る（`kura` チャンクの頭・長さ・デコーダ `kura-edit/1:{samplesId}`
- *   を確かめる）。届くまでは最も細かい段で描く。
- * - 取れなかった PCM のチャンクは印を付け、期限（1 秒から倍々で 8 秒まで）が来たら取り直す（503 の Busy もある）。
+ *   選んだレベルのタイルで描き、足りないタイルは粗いレベルで埋めてから取りに行く（キーごとに 1 本、今の `peaks.rev` の URL で）。
+ *   256 未満は PCM で描く：見えている区間をチャンクにそろえてビューポートの `spans` に入れて要求し、結果の `valid` に
+ *   入ったチャンクを `/edit/{s}/{rev}/pcm/{a}-{b}` で取る（`kura` チャンクの先頭・長さ・デコーダ `kura-edit/1:{samplesId}`
+ *   を確認する）。届くまでは最も細かいレベルで描く。
+ * - 取れなかった PCM のチャンクはマークを付け、期限（1 秒から倍々で 8 秒まで）が来たら取り直す（503 の Busy もある）。
  * - 表示の結果を受けたら：`changed` に掛かる PCM のチャンクを捨て、`peaks.changed` に掛かるタイルを捨てる。
- *   `peaks.pending` か `work` が真なら（ラウドネスを計っている間も：`setExtraWork`）、手が止まって 150 ms たったら
- *   `work: true` で頼み直す（同じビューポートでも送る）。そのあと仕事が残っている間は、その頼みの応えが届いたら次のタスク
- *   で次を頼む（連鎖。1 本ずつ）。手・ズーム・パン・再生の頼み・ドラッグが来たら連鎖をやめ、また手が止まって 150 ms から
+ *   `peaks.pending` か `work` が真なら（ラウドネスを計測している間も：`setExtraWork`）、操作が止まって 150 ms たったら
+ *   `work: true` で再要求する（同じビューポートでも送る）。そのあと処理が残っている間は、その要求の応答が届いたら次のタスク
+ *   で次を要求する（連鎖。1 本ずつ）。編集操作・ズーム・パン・再生の要求・ドラッグが来たら連鎖をやめ、また操作が止まって 150 ms から
  *   始める（`noteSent`・`setWindow`・`setPlaybackSpans`・`setInteracting`）。
- *   応えが「進まなかった」（`workStalled`。源が読めない・予算が空いていない）なら連鎖をやめて待ち（`stallWaitMs`。150 ms、
+ *   応答が「進まなかった」（`workStalled`。ソースが読めない・予算が空いていない）なら連鎖をやめて待ち（`stallWaitMs`。150 ms、
  *   続けば 1 秒から倍々に 8 秒まで）、進めば連鎖と待ちを元に戻す。
- * - ズーム・パンで描き直すのは `requestAnimationFrame` の 1 回だけ（汚れたときだけ）。止まって 150 ms で今の区間を頼み直す。
+ * - ズーム・パンで描き直すのは `requestAnimationFrame` の 1 回だけ（汚れたときだけ）。止まって 150 ms で今の区間を再要求する。
  *   列ごとの [min, max] は使い回す型付きの配列に入れる。
- * - 公開されている段の長さが今の出力と違う間（尾を作り直している）は、重なる所だけ描く（段の長さで切る）。レートが
- *   違う間（レートを変えた直後）は、段を時刻で写して描き、タイルも時刻で写した区間で選ぶ。
- * - スペクトログラムの面（M17 段 8。`setSpectrogram`）：段の中身は下に敷いた canvas（`SpectrogramController`）が描き、ここは
- *   目盛り・全体図・選択・旗・カーソルと、段の周波数の目盛り・名前だけを描く。段の数はスペクトログラムのチャンネルの数。見えて
- *   いる区間の段と PCM は取らない（全体図の最も粗い段だけ）。頼みに `spectro` を載せ、描くたびに `onRender` で下の面に同じ
+ * - 公開されているレベルの長さが今の出力と違う間（末尾を作り直している）は、重なる部分だけ描く（レベルの長さで切る）。レートが
+ *   違う間（レートを変えた直後）は、レベルを時刻でコピーして描き、タイルも時刻で写像した区間で選ぶ。
+ * - スペクトログラムの面（M17 段 8。`setSpectrogram`）：レベルの内容は下に敷いた canvas（`SpectrogramController`）が描き、ここは
+ *   目盛り・全体図・選択・マーカー・カーソルと、レベルの周波数の目盛り・名前だけを描く。レベルの数はスペクトログラムのチャンネルの数。見えて
+ *   いる区間のレベルと PCM は取らない（全体図の最も粗いレベルだけ）。要求に `spectro` を載せ、描くたびに `onRender` で下の面に同じ
  *   窓と割り付けを渡す。
- * - 圧縮量の重ね（M18 段 5。`setDynamics`）：頼みに `dynamics` を載せ、届いた段（`DynamicsFeed`）から、コンプレッサー・
- *   リミッターを選んでいる波形の面では列ごと・段ごとの最も深い量を場面の `gr` に入れる（描くのは `drawWave`）。メーター・
- *   ダイナミック EQ の今の利得も同じ段を読む（`dyn.sampleAt`）。
+ * - 圧縮量の重ね（M18 段 5。`setDynamics`）：要求に `dynamics` を載せ、届いたレベル（`DynamicsFeed`）から、コンプレッサー・
+ *   リミッターを選んでいる波形の面では列ごと・レベルごとの最も深い量を場面の `gr` に入れる（描くのは `drawWave`）。メーター・
+ *   ダイナミック EQ の今の利得も同じレベルを読む（`dyn.sampleAt`）。
  * - 描く関数・取得・時計は差し込める（テスト）。
  */
 
@@ -91,11 +91,11 @@ import {
   zoomAround,
 } from './waveMath';
 
-/** 止まってから頼み直すまで（ms）。 */
+/** 止まってから再要求するまで（ms）。 */
 export const WAVE_IDLE_MS = 150;
 
 /**
- * 裏の仕事が `count` 回続けて進まなかった応えのあとの待ち（ms）：1 回目は手が止まったときと同じ 150 ms、続けば PCM の取り直しと
+ * バックグラウンド処理が `count` 回続けて進まなかった応答のあとの待ち（ms）：1 回目は操作が止まったときと同じ 150 ms、続けば PCM の取り直しと
  * 同じく 1 秒から倍々に 8 秒まで。
  */
 export function stallWaitMs(count: number): number {
@@ -113,7 +113,7 @@ export const ZOOM_STEP = 2;
 const PLAYBACK_RESERVE_CHUNKS = 4;
 /** ビューポートの `spans` の数の上限（Rust の `MAX_VIEW_SPANS`）。 */
 const MAX_SPANS = 4;
-/** 出力の PCM の kura チャンクのデコーダの頭（Rust の `EDIT_DECODER_PREFIX`）。 */
+/** 出力の PCM の kura チャンクのデコーダの先頭（Rust の `EDIT_DECODER_PREFIX`）。 */
 export const EDIT_DECODER_PREFIX = 'kura-edit/1:';
 
 /** 面の外側の余白（CSS px。上部と下のカプセルを避ける）。 */
@@ -137,9 +137,9 @@ export interface WaveColors {
   label: string;
   overviewWindow: string;
   overviewFrame: string;
-  /** メディアの上の文字（スペクトログラムの段の周波数と名前。M17 段 8）。 */
+  /** メディアの上の文字（スペクトログラムのレベルの周波数と名前。M17 段 8）。 */
   mediaText: string;
-  /** 圧縮量の重ねの塗り・目盛りの線・最も深い所の印の縁（M18 段 5）。 */
+  /** 圧縮量の重ねの塗り・目盛りの線・最も深い箇所のマークの縁（M18 段 5）。 */
   grFill: string;
   grTick: string;
   markerRing: string;
@@ -176,22 +176,22 @@ export interface WaveOverlay {
     handles: boolean;
   } | null;
   loop: FrameSpan | null;
-  /** ループの旗をつかめるか（ループの道具）。 */
+  /** ループのマーカーをつかめるか（ループのツール）。 */
   loopFlags: boolean;
   markers: readonly EditMarkerDto[];
   /** スペクトログラム上の 2D 帯域選択（適用前のライブ矩形。M34a）。 */
   bandSelection?: BandEditSelection | null;
   /** 既存 `audio.band_edit` ノードの帯域領域一覧（スペクトログラム上に薄く重ねる。M34a）。 */
   bandRegions?: readonly BandEditRegion[];
-  /** スペクトログラムの現在のチャンネル表示モード（L/R・M/S 段の対応付け用。M34a）。 */
+  /** スペクトログラムの現在のチャンネル表示モード（L/R・M/S レベルの対応付け用。M34a）。 */
   bandChannelsMode?: EditSpectroChannelsDto;
 }
 
-/** スペクトログラムの段の目盛り（M17 段 8。段の中身は描かず、周波数とチャンネルの名前だけ）。 */
+/** スペクトログラムのレベルの目盛り（M17 段 8。レベルの内容は描かず、周波数とチャンネルの名前だけ）。 */
 export interface SpectroLabels {
-  /** 段の名前（右上。段の数）。 */
+  /** レベルの名前（右上。レベルの数）。 */
   names: readonly string[];
-  /** 帯の数とポートのナイキスト（Hz）：周波数の目盛りの位置。 */
+  /** 帯域の数とポートのナイキスト（Hz）：周波数の目盛りの位置。 */
   bands: number;
   nyquist: number;
 }
@@ -210,18 +210,18 @@ export const EMPTY_OVERLAY: WaveOverlay = {
 
 /** 圧縮量の重ね（M18 段 5。各段の上から下へ、波形の後ろに描く）。 */
 export interface WaveGr {
-  /** 列 → 段の最も深い量（dB。0 以下）と、埋めた列。 */
+  /** 列 → レベルの最も深い量（dB。0 以下）と、埋めた列。 */
   values: Float32Array;
   has: Uint8Array;
   /** 尺（dB）：段の高さの `GR_HEIGHT` の割合がこの深さ。 */
   scale: GrScale;
-  /** 札に添える言葉（どの段にも系列の最も深い量を描くとき。チャンネルごとなら null）。 */
+  /** ラベルに添える言葉（どのレベルにも系列の最も深い量を描くとき。チャンネルごとなら null）。 */
   note: 'midSide' | 'channels' | null;
-  /** 見えている範囲の最も深い所（印と吹き出し）。 */
+  /** 見えている範囲の最も深い箇所（マークと吹き出し）。 */
   deepest: GrDeepest | null;
 }
 
-/** 1 回の描画の中身。 */
+/** 1 回の描画の内容。 */
 export interface WaveScene {
   /** canvas の大きさ（装置の画素）と比。 */
   width: number;
@@ -234,13 +234,13 @@ export interface WaveScene {
   total: number;
   rate: number;
   channels: number;
-  /** 段の列（装置の画素 1 列ずつ。列 → チャンネル → [min, max]）と、埋めた列。 */
+  /** レベルの列（装置の画素 1 列ずつ。列 → チャンネル → [min, max]）と、埋めた列。 */
   columns: number;
   lanes: Float32Array;
   has: Uint8Array;
-  /** 何で描いたか（段・PCM・まだない）。 */
+  /** 何で描いたか（レベル・PCM・まだない）。 */
   mode: 'peaks' | 'pcm' | 'empty';
-  /** 標本の点（1 フレームが 8 装置画素を超えたとき。チャンネルごと、`pointsStart` からのフレーム）。 */
+  /** サンプルの点（1 フレームが 8 装置画素を超えたとき。チャンネルごと、`pointsStart` からのフレーム）。 */
   points: Float32Array[] | null;
   pointsStart: number;
   /** 全体図の列（装置の画素 1 列ずつ）。 */
@@ -251,7 +251,7 @@ export interface WaveScene {
   overlay: WaveOverlay;
   colors: WaveColors;
   metrics: WaveMetrics;
-  /** スペクトログラムの面なら段の目盛り（段の中身を描かない）。 */
+  /** スペクトログラムの面ならレベルの目盛り（レベルの内容を描かない）。 */
   spectro: SpectroLabels | null;
   /** 圧縮量の重ね（出さなければ null）。 */
   gr: WaveGr | null;
@@ -259,7 +259,7 @@ export interface WaveScene {
 
 export type DrawWave = (canvas: HTMLCanvasElement, scene: WaveScene) => void;
 
-/** 取る口（kura:// の本体）。404 は `WaveHttpError`。 */
+/** 取る API（kura:// の本体）。404 は `WaveHttpError`。 */
 export type FetchBytes = (url: string) => Promise<ArrayBuffer>;
 
 /** kura:// の応答が 2xx でなかった。 */
@@ -300,9 +300,9 @@ export const realScheduler: WaveScheduler = {
 /** ストアへ送る表示の情報。 */
 export interface WaveInfo {
   window: WaveWindow;
-  /** 波形の段を作り直している（古い段を出している・まだない）。 */
+  /** 波形のレベルを作り直している（古いレベルを出している・まだない）。 */
   pending: boolean;
-  /** 段がまだ一度も届いていない。 */
+  /** レベルがまだ一度も届いていない。 */
   building: boolean;
 }
 
@@ -318,13 +318,13 @@ export interface WaveOptions {
   /** 時計（ms。取れなかった PCM を取り直すまでの期限）。 */
   now?(): number;
   onInfo?(info: WaveInfo): void;
-  /** 表示の範囲を頼む（`force` は同じビューポートでも送る：裏の仕事）。 */
+  /** 表示の範囲を要求する（`force` は同じビューポートでも送る：バックグラウンド処理）。 */
   onIdle?(viewport: EditAudioViewport, force: boolean): void;
   /** 描いた（スペクトログラムの面が同じ描く時刻に同じ窓で描く。M17 段 8）。 */
   onRender?(scene: WaveScene): void;
-  /** 圧縮量の段が届いた・替わった（メーター・スペクトルの面が描き直す。M18 段 5）。 */
+  /** 圧縮量のレベルが届いた・替わった（メーター・スペクトルの面が描き直す。M18 段 5）。 */
   onDynamics?(): void;
-  /** 圧縮量のタイルが置き場から追い出されていた（表示を頼み直す）。 */
+  /** 圧縮量のタイルがストアから追い出されていた（表示を再要求する）。 */
   onDynStale?(): void;
 }
 
@@ -360,7 +360,7 @@ interface Shape {
   frames: number;
 }
 
-/** 読んでいるもの（鍵 → 世代）。 */
+/** 読んでいるもの（キー → 世代）。 */
 interface Loading {
   epoch: number;
 }
@@ -379,38 +379,38 @@ export class WaveController {
   private overlay: WaveOverlay = EMPTY_OVERLAY;
   private extraSpans: EditSpanDto[] = [];
   private interacting = false;
-  /** 頭の文書の流し解きを裏で進めている（表示は頭より古い。M17 段 3）：操作中でも、手が止まったら裏の仕事を頼む。 */
+  /** ヘッドの文書のストリーミング求解をバックグラウンドで進めている（表示はヘッドより古い。M17 段 3）：操作中でも、操作が止まったらバックグラウンド処理を要求する。 */
   private solving = false;
   private focusNode: number | null = null;
   private frameId: number | null = null;
   private idleId: number | null = null;
-  /** 連鎖の次の頼み（次のタスク）。 */
+  /** 連鎖の次の要求（次のタスク）。 */
   private chainId: number | null = null;
   /**
-   * 連鎖している（手が止まって 150 ms で `work: true` を頼み、そのあとほかの頼み・手が出ていない）。真の間は、`work: true`
-   * の頼みの応えが届いたら次のタスクで次を頼む。
+   * 連鎖している（操作が止まって 150 ms で `work: true` を要求し、そのあとほかの要求・編集操作が出ていない）。真の間は、`work: true`
+   * の要求の応答が届いたら次のタスクで次を要求する。
    */
   private chaining = false;
   private workWanted = false;
-  /** 裏の仕事の頼みの応えが続けて進まなかった数（進めば 0）。 */
+  /** バックグラウンドの要求の応答が続けて進まなかった数（進めば 0）。 */
   private stalls = 0;
-  /** 表示の結果のほかに残っている裏の仕事の理由（長い音声のラウドネス・スペクトルの区間の平均を計っている）。 */
+  /** 表示の結果のほかに残っているバックグラウンド処理の理由（長い音声のラウドネス・スペクトルの区間の平均を計測している）。 */
   private readonly extraReasons = new Set<string>();
-  /** スペクトルの面の頼み（M17 段 5。null なら送らない：波形のときは今までと同じ頼み）。 */
+  /** スペクトルの面の要求（M17 段 5。null なら送らない：波形のときは今までと同じ要求）。 */
   private spec: EditSpecRequestDto[] | null = null;
   /** 一時的に外して聞くノード（M17 段 6）。 */
   private auditionBypass: number | null = null;
-  /** 細い波形の帯（スペクトルの面の上。曲の全体・1 段にまとめる・ズームしない）と、入る前の区間。 */
+  /** 細い波形のバー（スペクトルの面の上。曲の全体・1 レベルにまとめる・ズームしない）と、入る前の区間。 */
   private strip = false;
   private beforeStrip: { w: WaveWindow; fit: boolean } | null = null;
-  /** スペクトログラムの面の段の目盛りと頼み（M17 段 8）。 */
+  /** スペクトログラムの面のレベルの目盛りと要求（M17 段 8）。 */
   private spectroLabels: SpectroLabels | null = null;
   private spectroReq: EditSpectroRequestDto | null = null;
   /** 圧縮量を波形に重ねるか（コンプレッサー・リミッターを選んでいる波形の面。M18 段 5）。 */
   private grOverlay = false;
   private grValues = new Float32Array(0);
   private grHas = new Uint8Array(0);
-  /** 前の鍵の重ね（新しい鍵の列がない所を埋める）。 */
+  /** 前のキーの重ね（新しいキーの列がない部分を埋める）。 */
   private grPrevValues = new Float32Array(0);
   private grPrevHas = new Uint8Array(0);
   private stripLanes = new Float32Array(0);
@@ -425,7 +425,7 @@ export class WaveController {
   private retryId: number | null = null;
   private retryAt = Number.POSITIVE_INFINITY;
   private readonly now: () => number;
-  /** 波形の段・PCM を捨てた回数（読んでいる途中のものが古くなったかを見る）。 */
+  /** 波形のレベル・PCM を捨てた回数（読んでいる途中のものが古くなったかを見る）。 */
   private tileEpoch = 0;
   private pcmEpoch = 0;
   private disposed = false;
@@ -440,7 +440,7 @@ export class WaveController {
   private readonly scheduler: WaveScheduler;
   readonly pcm: PcmChunkCache;
   readonly tiles: PeakTileCache;
-  /** 圧縮量の段（M18 段 5）。 */
+  /** 圧縮量のレベル（M18 段 5）。 */
   readonly dyn: DynamicsFeed;
   colors: WaveColors;
   metrics: WaveMetrics;
@@ -534,8 +534,8 @@ export class WaveController {
   }
 
   /**
-   * 一時的に外して聞くノード（M17 段 6）：頼みに `audition` を載せる（外した音を再生の先読みの区間で描いてもらう。表示の
-   * 区間はそのまま：外した音を解いている間は表示の音を鳴らす）。替わったらすぐ頼む。
+   * 一時的に外して聞くノード（M17 段 6）：要求に `audition` を載せる（外した音を再生の先読みの区間で描いてもらう。表示の
+   * 区間はそのまま：外した音を解いている間は表示の音を鳴らす）。替わったらすぐ要求する。
    */
   setAudition(bypass: number | null): void {
     if (this.auditionBypass === bypass) return;
@@ -553,26 +553,26 @@ export class WaveController {
       );
     if (same) return;
     this.extraSpans = [...spans];
-    // 再生の頼みを先にする（裏の仕事の続きは、また 150 ms から）。流し解きの間は、再生の頼みでも流し解きを進める（再生が
+    // 再生の要求を先にする（バックグラウンド処理の続きは、また 150 ms から）。ストリーミング求解の間は、再生の要求でもストリーミング求解を進める（再生が
     // 続くと連鎖が切れ続けるため）
     this.breakChain();
     this.options.onIdle?.({ ...this.viewport(), work: this.solving }, false);
   }
 
-  /** 操作中（ドラッグの途中。波形の段を直さない・裏の仕事をしない）。 */
+  /** 操作中（ドラッグの途中。波形のレベルを修正しない・バックグラウンド処理をしない）。 */
   setInteracting(on: boolean): void {
     if (this.interacting === on) return;
     this.interacting = on;
     if (on) {
       this.stopChain();
-      // 流し解きは操作中でも進める（押したまま止めて聴けば新しい音に替わる）
+      // ストリーミング求解は操作中でも進める（押したまま止めて聴けば新しい音に替わる）
       if (this.solving) this.scheduleIdle();
     } else this.scheduleIdle();
   }
 
   /**
-   * 表示の結果のほかに残っている裏の仕事（長い音声のラウドネスを計っている。計りは edit_view { work: true } の区切りで
-   * だけ進む）。真の間は、表示の work が偽でも、手が止まって 150 ms で work: true を頼み、応えのたびに続ける。
+   * 表示の結果のほかに残っているバックグラウンド処理（長い音声のラウドネスを計測している。計測は edit_view { work: true } の区切りで
+   * だけ進む）。真の間は、表示の work が偽でも、操作が止まって 150 ms で work: true を要求し、応答のたびに続ける。
    */
   setExtraWork(on: boolean, reason = 'loudness'): void {
     if (this.extraReasons.has(reason) === on) return;
@@ -580,25 +580,25 @@ export class WaveController {
     else this.extraReasons.delete(reason);
     this.workWanted =
       (this.view?.work ?? false) || (this.peaks?.pending ?? false) || this.extraWork;
-    // 連鎖している間は、届く応えが続ける（同時に 2 本頼まない）
+    // 連鎖している間は、届く応答が続ける（同時に 2 本要求しない）
     if (this.workWanted && !this.chaining) this.scheduleIdle();
   }
 
   /**
-   * 要求を送った（核の `sent`。`work` は、手を含まない `work: true` の頼み＝裏の仕事の頼みか）。ほかの要求（手・再生・
-   * 表示の頼み）が出たら、そちらが先なので連鎖をやめ、また手が止まって 150 ms から始める。
+   * 要求を送った（カーネルの `sent`。`work` は、編集操作を含まない `work: true` の要求＝バックグラウンドの要求か）。ほかの要求（編集操作・再生・
+   * 表示の要求）が出たら、そちらが先なので連鎖をやめ、また操作が止まって 150 ms から始める。
    */
   noteSent(work: boolean): void {
     if (this.disposed || work) return;
     this.breakChain();
   }
 
-  /** 表示できなかった・要求が通らなかった：連鎖をやめる（次の手・ズームなどのあとに 150 ms から始める）。 */
+  /** 表示できなかった・要求が通らなかった：連鎖をやめる（次の編集操作・ズームなどのあとに 150 ms から始める）。 */
   viewFailed(): void {
     this.stopChain();
   }
 
-  /** 表示の結果のほかに残っている裏の仕事があるか。 */
+  /** 表示の結果のほかに残っているバックグラウンド処理があるか。 */
   private get extraWork(): boolean {
     return this.extraReasons.size > 0;
   }
@@ -609,8 +609,8 @@ export class WaveController {
   }
 
   /**
-   * スペクトルの面の頼み（M17 段 5）：手・再生・裏の仕事のすべての頼みに載せる（Rust は頼みに入った spec でしかタイルを
-   * 作らない）。変わったら止まって 150 ms で頼む。null なら載せない。
+   * スペクトルの面の要求（M17 段 5）：編集操作・再生・バックグラウンド処理のすべての要求に載せる（Rust は要求に入った spec でしかタイルを
+   * 作らない）。変わったら止まって 150 ms で要求する。null なら載せない。
    */
   setSpec(spec: EditSpecRequestDto[] | null): void {
     if (JSON.stringify(spec) === JSON.stringify(this.spec)) return;
@@ -619,8 +619,8 @@ export class WaveController {
   }
 
   /**
-   * 細い波形の帯にする（スペクトルの面の上。M17 段 5）：曲の全体を 1 段にまとめて描き、ズーム・パンしない。見えている区間は
-   * 全体を頼み、PCM の区間は頼まない。戻すと前の区間に戻る。
+   * 細い波形のバーにする（スペクトルの面の上。M17 段 5）：曲の全体を 1 レベルにまとめて描き、ズーム・パンしない。見えている区間は
+   * 全体を要求し、PCM の区間は要求しない。戻すと前の区間に戻る。
    */
   setStrip(on: boolean): void {
     if (this.strip === on) return;
@@ -638,7 +638,7 @@ export class WaveController {
     this.changed(true);
   }
 
-  /** 細い波形の帯か。 */
+  /** 細い波形のバーか。 */
   get stripMode(): boolean {
     return this.strip;
   }
@@ -649,8 +649,8 @@ export class WaveController {
   }
 
   /**
-   * スペクトログラムの面にする（M17 段 8）：段の中身を描かず、段の数は `labels.names` の数。見えている区間の段と PCM は取らない
-   * （全体図の最も粗い段だけ）。null で波形に戻す。
+   * スペクトログラムの面にする（M17 段 8）：レベルの内容を描かず、レベルの数は `labels.names` の数。見えている区間のレベルと PCM は取らない
+   * （全体図の最も粗いレベルだけ）。null で波形に戻す。
    */
   setSpectrogram(labels: SpectroLabels | null): void {
     if (JSON.stringify(labels) === JSON.stringify(this.spectroLabels)) return;
@@ -658,7 +658,7 @@ export class WaveController {
     this.spectroLabels = labels === null ? null : { ...labels, names: [...labels.names] };
     this.invalidate();
     if (toggled) {
-      // PCM の区間を頼む・頼まないが替わる
+      // PCM の区間を要求する・要求しないが替わる
       this.pump();
       if (!this.interacting || this.solving) this.scheduleIdle();
     }
@@ -670,7 +670,7 @@ export class WaveController {
   }
 
   /**
-   * スペクトログラムの頼み（M17 段 8）：手・再生・裏の仕事のすべての頼みに載せる。変わったら止まって 150 ms で頼む。null なら
+   * スペクトログラムの要求（M17 段 8）：編集操作・再生・バックグラウンド処理のすべての要求に載せる。変わったら止まって 150 ms で要求する。null なら
    * 載せない。
    */
   setSpectro(req: EditSpectroRequestDto | null): void {
@@ -680,8 +680,8 @@ export class WaveController {
   }
 
   /**
-   * 圧縮量の段（M18 段 5）：頼むノード（null なら頼まない）・作り始める所（出力のフレーム）・波形に重ねるか。ノードか作り
-   * 始める所が替わったら止まって 150 ms で頼む。
+   * 圧縮量のレベル（M18 段 5）：要求するノード（null なら要求しない）・作り始め位置（出力のフレーム）・波形に重ねるか。ノードか作り
+   * 始め位置が替わったら止まって 150 ms で要求する。
    */
   setDynamics(req: { node: number | null; anchor: number | null; overlay: boolean }): void {
     const nodeChanged = this.dyn.setNode(req.node);
@@ -771,7 +771,7 @@ export class WaveController {
     });
   }
 
-  /** 面の中の y（CSS px）が含まれるスペクトログラム段の位置（CSS px）を返す。 */
+  /** 面の中の y（CSS px）が含まれるスペクトログラムレベルの位置（CSS px）を返す。 */
   spectroLaneAt(y: number): { index: number; top: number; height: number } | null {
     const inner = this.inner();
     const layout = this.layout();
@@ -784,7 +784,7 @@ export class WaveController {
     return null;
   }
 
-  /** 指定段番号 `index` の最新のスペクトログラム段ジオメトリ（リサイズ後も追従）。 */
+  /** 指定段番号 `index` の最新のスペクトログラムレベルジオメトリ（リサイズ後も追従）。 */
   spectroLane(index: number): { index: number; top: number; height: number } | null {
     const inner = this.inner();
     const layout = this.layout();
@@ -841,7 +841,7 @@ export class WaveController {
     return true;
   }
 
-  /** 区間を替える（`user` なら止まってから頼み直す）。 */
+  /** 区間を替える（`user` なら止まってから再要求する）。 */
   setWindow(w: WaveWindow, user: boolean): void {
     const next = clampWindow(w, this.total);
     if (sameWindow(next, this.w)) return;
@@ -854,7 +854,7 @@ export class WaveController {
     this.invalidate();
     this.pump();
     if (user) {
-      // ズーム・パンを先にする（止まって 150 ms で今の区間を頼み、裏の仕事もそこから続ける）
+      // ズーム・パンを先にする（止まって 150 ms で今の区間を要求し、バックグラウンド処理もそこから続ける）
       this.stopChain();
       this.scheduleIdle();
     }
@@ -873,7 +873,7 @@ export class WaveController {
           }
         : null;
     const spans: EditSpanDto[] = [...this.extraSpans];
-    // 細い波形の帯（スペクトルの面）では、拡大の PCM の区間は頼まない
+    // 細い波形のバー（スペクトルの面）では、拡大の PCM の区間は要求しない
     if (visible && this.pcmMode() && !this.strip) {
       const aligned = alignSpan(visible.start, visible.end, total);
       if (aligned) spans.push(aligned);
@@ -886,7 +886,7 @@ export class WaveController {
       focus: this.focusNode,
       work: false,
     };
-    // spec・spectro・audition は頼むときだけ載せる（今までと同じ頼み：同じものを送らない比べが崩れない）
+    // spec・spectro・audition は要求するときだけ載せる（今までと同じ要求：同じものを送らない比べが崩れない）
     const withSpec = this.spec ? { ...vp, spec: this.spec } : vp;
     const withSpectro = this.spectroReq ? { ...withSpec, spectro: this.spectroReq } : withSpec;
     const dynamics = this.dyn.request(this.inner().w);
@@ -900,8 +900,8 @@ export class WaveController {
   }
 
   /**
-   * 表示の結果を受ける（`requestedWork` は、その結果の要求が裏の仕事の頼み（`work: true`）だったか。連鎖を続けるのは
-   * その応えだけ）。
+   * 表示の結果を受ける（`requestedWork` は、その結果の要求がバックグラウンドの要求（`work: true`）だったか。連鎖を続けるのは
+   * その応答だけ）。
    */
   applyView(view: EditAudioView, requestedWork = false): void {
     if (this.disposed) return;
@@ -921,7 +921,7 @@ export class WaveController {
       this.loadingPcm.clear();
       this.failedPcm.clear();
     }
-    // 波形の段：前に返した段から変わった区間のタイルを捨てる
+    // 波形のレベル：前に返したレベルから変わった区間のタイルを捨てる
     const peaks = view.peaks;
     if (peaks.changed.type === 'all' || peaks.changed.spans.length > 0) {
       this.tiles.invalidate(peaks.changed, peaks.tileBins || TILE_BINS);
@@ -935,24 +935,24 @@ export class WaveController {
       this.w = this.fitMode ? fitView(shape.frames) : clampWindow(this.w, shape.frames);
     }
     this.workWanted = view.work || peaks.pending || this.extraWork;
-    // 裏の仕事の頼みの応えだけが、進んだかを知らせる（ほかの要求の応えでは数えない）
+    // バックグラウンドの要求の応答だけが、進んだかを通知する（ほかの要求の応答では数えない）
     const stalled = requestedWork && view.workStalled;
     if (requestedWork) this.stalls = stalled ? this.stalls + 1 : 0;
     this.emitInfo();
     this.pump();
     this.invalidate();
     if (!this.workWanted) {
-      // 仕事がなくなった（手の応えの中で直し切ったときも）：進まなかった数も戻す（次の最初の待ちは 150 ms）
+      // 処理がなくなった（編集操作の応答の中で直し切ったときも）：進まなかった数も戻す（次の最初の待ちは 150 ms）
       this.stalls = 0;
       this.stopChain();
     } else if (this.chaining) {
       if (stalled) {
-        // 進まない間は、応えの速さで頼み続けない（待ってから頼み直す。手・ズーム・再生が来たらそちらを先にする）
+        // 進まない間は、応答の速さで要求し続けない（待ってから再要求する。編集操作・ズーム・再生が来たらそちらを先にする）
         this.stopChain();
         this.scheduleIdle(stallWaitMs(this.stalls));
       } else if (requestedWork) {
-        // 連鎖の頼みの応えなら、次のタスクで次を頼む（応えの直後に核が送る、ためていた手・表示の頼みを先にする。それが
-        // 出たら `noteSent` が連鎖をやめる）。ほかの要求の応えなら、そのあとに出る連鎖の頼みの応えを待つ
+        // 連鎖の要求の応答しなら、次のタスクで次を要求する（応答の直後にカーネルが送る、ためていた編集操作・表示の要求を先にする。それが
+        // 出たら `noteSent` が連鎖をやめる）。ほかの要求の応答しなら、そのあとに出る連鎖の要求の応答を待つ
         this.scheduleChain();
       }
     } else {
@@ -960,7 +960,7 @@ export class WaveController {
     }
   }
 
-  /** 止まって `ms`（既定は 150 ms）で頼み直す（裏の仕事が残っていれば `work: true` で、同じでも送り、連鎖を始める）。 */
+  /** 止まって `ms`（既定は 150 ms）で再要求する（バックグラウンド処理が残っていれば `work: true` で、同じでも送り、連鎖を始める）。 */
   private scheduleIdle(ms: number = WAVE_IDLE_MS): void {
     if (this.idleId !== null) this.scheduler.cancelLater(this.idleId);
     this.idleId = this.scheduler.later(() => {
@@ -969,7 +969,7 @@ export class WaveController {
       if (this.interacting && !this.solving) return;
       const vp = this.viewport();
       if (this.workWanted) {
-        // 送るとすぐ核の `sent` が `noteSent` を呼ぶので、先に連鎖に入る
+        // 送るとすぐカーネルの `sent` が `noteSent` を呼ぶので、先に連鎖に入る
         this.chaining = true;
         this.options.onIdle?.({ ...vp, work: true }, true);
       } else {
@@ -978,7 +978,7 @@ export class WaveController {
     }, ms);
   }
 
-  /** 連鎖の次の頼みを次のタスクで出す（それまでに仕事がなくなった・ドラッグが始まったら出さない）。 */
+  /** 連鎖の次の要求を次のタスクで出す（それまでに処理がなくなった・ドラッグが始まったら出さない）。 */
   private scheduleChain(): void {
     if (this.chainId !== null) return;
     this.chainId = this.scheduler.later(() => {
@@ -992,14 +992,14 @@ export class WaveController {
     }, 0);
   }
 
-  /** 連鎖をやめる（待っている次の頼みも出さない）。 */
+  /** 連鎖をやめる（待っている次の要求も出さない）。 */
   private stopChain(): void {
     this.chaining = false;
     if (this.chainId !== null) this.scheduler.cancelLater(this.chainId);
     this.chainId = null;
   }
 
-  /** ほかの頼みが先に出た：連鎖をやめ、仕事が残っていれば手が止まって 150 ms から始め直す。 */
+  /** ほかの要求が先に出た：連鎖をやめ、処理が残っていれば操作が止まって 150 ms から始め直す。 */
   private breakChain(): void {
     this.stopChain();
     if (this.workWanted) this.scheduleIdle();
@@ -1016,8 +1016,8 @@ export class WaveController {
   }
 
   /**
-   * 見えているチャンク（と再生の先読みの分）が PCM の表の上限に収まるか。収まらなければ（多チャンネルを広い画面で深く
-   * 拡大した）、追い出しと取り直しが止まらなくなるので段で描く。
+   * 見えているチャンク（と再生の先読みの範囲）が PCM の表の上限に収まるか。収まらなければ（多チャンネルを広い画面で深く
+   * 拡大した）、追い出しと取り直しが止まらなくなるのでレベルで描く。
    */
   private pcmFits(): boolean {
     const first = chunkOf(this.w.start);
@@ -1027,8 +1027,8 @@ export class WaveController {
   }
 
   /**
-   * 段のフレーム ÷ 出力のフレーム。公開されている段のレートが今の出力と違う間（レートを変えた直後、長い音声の段を作り
-   * 直している）は、段を時刻で写して描く・選ぶ（フレームの番号のまま描くと縮んで尾が平らになる）。同じなら 1。
+   * レベルのフレーム ÷ 出力のフレーム。公開されているレベルのレートが今の出力と違う間（レートを変えた直後、長い音声のレベルを作り
+   * 修正している）は、レベルを時刻でコピーして描く・選ぶ（フレームの番号のまま描くと縮んで末尾が平らになる）。同じなら 1。
    */
   private peaksScale(): number {
     const peaks = this.peaks;
@@ -1036,11 +1036,11 @@ export class WaveController {
     return peaks && peaks.rate > 0 && rate > 0 && peaks.rate !== rate ? peaks.rate / rate : 1;
   }
 
-  /** 選んだ段（PCM で描く・段がなければ null）と、試す順の段。 */
+  /** 選んだレベル（PCM で描く・レベルがなければ null）と、試す順のレベル。 */
   private binsToTry(): { chosen: number | null; order: number[] } {
     const bins = this.peaks?.bins ?? [];
     const columns = Math.max(1, Math.round(this.inner().w * this.dpr));
-    // PCM で描くかは出力のフレームで決め（表に収まらない拡大は段）、段は段のフレーム（時刻で写した区間）で選ぶ
+    // PCM で描くかは出力のフレームで決め（表に収まらない拡大はレベル）、レベルはレベルのフレーム（時刻で写像した区間）で選ぶ
     const chosen = this.pcmMode()
       ? null
       : pickBin(bins, this.w.span * this.peaksScale(), columns, 0);
@@ -1048,7 +1048,7 @@ export class WaveController {
     return { chosen, order: bins.slice(at) };
   }
 
-  /** 足りないタイル・PCM を取りに行く（全体図の最も粗い段 → 見ている区間の段 → PCM の順）。 */
+  /** 足りないタイル・PCM を取りに行く（全体図の最も粗いレベル → 見ている区間の段 → PCM の順）。 */
   private pump(): void {
     if (this.disposed || !this.session) return;
     this.dyn.pump(this.w);
@@ -1063,7 +1063,7 @@ export class WaveController {
         for (let t = a; t < b; t++) wants.push([coarsest, t]);
       }
       const { chosen, order } = this.binsToTry();
-      // PCM で描くときも、届くまで埋める最も細かい段を取る（スペクトログラムの面は全体図の段だけ）
+      // PCM で描くときも、届くまで埋める最も細かいレベルを取る（スペクトログラムの面は全体図のレベルだけ）
       const bin = chosen ?? order[0];
       if (!this.spectroLabels && bin !== undefined && bin !== coarsest) {
         const k = this.peaksScale();
@@ -1111,7 +1111,7 @@ export class WaveController {
     this.fetch(url)
       .then((buf) => {
         if (this.disposed || this.loadingTiles.get(key) !== mark) return;
-        // 読んでいる間に段が替わった・捨てられたら使わない（今の rev で取り直す）
+        // 読んでいる間にレベルが替わった・捨てられたら使わない（今の rev で取り直す）
         if (mark.epoch !== this.tileEpoch || this.peaks?.rev !== rev) return;
         const parsed = parseTile(buf);
         if (!parsed || parsed.bin !== bin || parsed.tile !== tile) {
@@ -1181,13 +1181,13 @@ export class WaveController {
       });
   }
 
-  /** PCM を取れなかった：印を付け、期限が来たら取り直す（503 の Busy のような一時的な失敗があるため）。 */
+  /** PCM を取れなかった：マークを付け、期限が来たら取り直す（503 の Busy のような一時的な失敗があるため）。 */
   private pcmFailed(key: string): void {
     this.failedPcm.fail(key);
     this.retryIn(this.failedPcm.waitOf(key) ?? FAIL_RETRY_MS);
   }
 
-  /** `ms` 後に足りないものを取りに行く（もっと早く頼んであればそのまま）。 */
+  /** `ms` 後に足りないものを取りに行く（もっと早く要求してあればそのまま）。 */
   private retryIn(ms: number): void {
     const at = this.now() + ms;
     if (this.retryId !== null) {
@@ -1204,7 +1204,7 @@ export class WaveController {
 
   // ===== 描く =====
 
-  /** 描き直しを頼む（次の描く時刻に 1 回）。 */
+  /** 描き直しを要求する（次の描く時刻に 1 回）。 */
   invalidate(): void {
     if (this.disposed || this.frameId !== null) return;
     this.frameId = this.scheduler.frame(() => {
@@ -1222,7 +1222,7 @@ export class WaveController {
     if (c.height !== h) c.height = h;
   }
 
-  /** 今の描画の中身（テストでも呼ぶ）。 */
+  /** 今の描画の内容（テストでも呼ぶ）。 */
   scene(): WaveScene {
     const inner = this.inner();
     const layout = this.layout();
@@ -1248,11 +1248,11 @@ export class WaveController {
       peaks !== null && peaks.rev !== null && peaks.channels === channels && peaks.frames > 0;
     if (peaksOk && peaks) {
       const { chosen, order } = this.binsToTry();
-      // 段のフレームで読む（レートが違う間は時刻で写す）。公開されている段の長さが今の出力と違う間は、重なる所だけ描く
+      // レベルのフレームで読む（レートが違う間は時刻でコピーする）。公開されているレベルの長さが今の出力と違う間は、重なる部分だけ描く
       const k = this.peaksScale();
       const frames = Math.min(peaks.frames, Math.round(total * k));
       if (this.spectroLabels) {
-        // スペクトログラムの面：段の中身は下の canvas（全体図だけ埋める）
+        // スペクトログラムの面：レベルの内容は下の canvas（全体図だけ埋める）
       } else if (chosen === null && this.view) {
         mode = 'pcm';
         const filled = fillPcmColumns(
@@ -1267,7 +1267,7 @@ export class WaveController {
           this.lanes,
           this.has,
         );
-        // 届くまでは最も細かい段で描く
+        // 届くまでは最も細かいレベルで描く
         if (filled < columns) this.fillMissingFromPeaks(order, frames, columns, channels, k);
       } else {
         mode = 'peaks';
@@ -1301,7 +1301,7 @@ export class WaveController {
         this.overviewHas,
       );
     } else if (this.view && total > 0 && this.pcmMode()) {
-      // 段がまだない短い音声の拡大：PCM で描く
+      // レベルがまだない短い音声の拡大：PCM で描く
       mode = 'pcm';
       fillPcmColumns(
         {
@@ -1316,7 +1316,7 @@ export class WaveController {
         this.has,
       );
     }
-    // 1 フレームが 8 装置画素を超えたら標本の点
+    // 1 フレームが 8 装置画素を超えたらサンプルの点
     if (mode === 'pcm' && columns > 0 && columns / this.w.span > SAMPLE_POINTS_PX) {
       const pts = this.samplePoints(channels);
       if (pts) {
@@ -1325,7 +1325,7 @@ export class WaveController {
       }
     }
     this.lastMode = mode;
-    // 細い波形の帯：チャンネルを 1 段にまとめる（列ごとに最小・最大）
+    // 細い波形のバー：チャンネルを 1 レベルにまとめる（列ごとに最小・最大）
     let lanes = this.lanes;
     let has = this.has;
     let shownChannels = channels;
@@ -1377,7 +1377,7 @@ export class WaveController {
     };
   }
 
-  /** 圧縮量の重ね（波形の面でコンプレッサー・リミッターを選んでいて、段が届いていれば）。 */
+  /** 圧縮量の重ね（波形の面でコンプレッサー・リミッターを選んでいて、レベルが届いていれば）。 */
   private grScene(columns: number, lanes: number): WaveGr | null {
     const info = this.dyn.state;
     if (!this.grOverlay || !info || this.strip || this.spectroLabels || columns <= 0) return null;
@@ -1403,7 +1403,7 @@ export class WaveController {
         has,
       );
     let deepest = fill(info, this.grValues, this.grHas);
-    // 新しい鍵の列がない所は前の鍵の絵で埋める（作っている間・操作中）
+    // 新しいキーの列がない部分は前のキーの画像で埋める（作っている間・操作中）
     const prev = this.dyn.previous;
     if (prev && this.grHas.subarray(0, columns).includes(0)) {
       if (this.grPrevValues.length < size) this.grPrevValues = new Float32Array(size);
@@ -1431,7 +1431,7 @@ export class WaveController {
     };
   }
 
-  /** PCM で埋められなかった列を段で埋める（`k` は段のフレーム ÷ 出力のフレーム）。 */
+  /** PCM で埋められなかった列をレベルで埋める（`k` はレベルのフレーム ÷ 出力のフレーム）。 */
   private fillMissingFromPeaks(
     order: number[],
     frames: number,
@@ -1465,7 +1465,7 @@ export class WaveController {
     }
   }
 
-  /** 見ている区間の標本（チャンネルごと。チャンクがそろっていなければ null）。 */
+  /** 見ている区間のサンプル（チャンネルごと。チャンクがそろっていなければ null）。 */
   private samplePoints(channels: number): { start: number; points: Float32Array[] } | null {
     const start = Math.max(0, Math.floor(this.w.start));
     const end = Math.min(this.total, Math.ceil(this.w.start + this.w.span) + 1);

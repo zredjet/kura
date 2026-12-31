@@ -1,8 +1,8 @@
 /**
- * 素材の音の口（アプリに 1 つ）：ループの試聴（Audition）と効果音の即再生（SfxPlayer）が、元のレートごとの文脈
- * （ContextPool）を分け合う。文脈は使うときに作り、ライブラリの画面を離れるときに `closeAudio` で閉じる。
- * エディタの再生（M13）も同じ文脈を使い、鳴らしている間は `holdAudio` で使い終えたときの片付けを止める（文脈ごとの
- * 使用中の印は `ContextPool.hold`）。
+ * 素材の音の関数（アプリに 1 つ）：ループの試聴（Audition）と効果音の即再生（SfxPlayer）が、元のレートごとのコンテキスト
+ * （ContextPool）を分け合う。コンテキストは使うときに作り、ライブラリの画面を離れるときに `closeAudio` で閉じる。
+ * エディタの再生（M13）も同じコンテキストを使い、鳴らしている間は `holdAudio` で使い終えたときの片付けを止める（コンテキストごとの
+ * 使用中のマークは `ContextPool.hold`）。
  */
 
 import { pcmUrl, playUrl } from '../../ipc/media';
@@ -34,7 +34,7 @@ async function fetchBytes(url: string): Promise<ArrayBuffer> {
 
 /**
  * 試聴と同じ読み取りの長さ（フレーム）：/pcm の先頭の 1 フレームの応答の kura チャンクの total（試聴のループのシートが
- * 区間を確かめるのに使う。試聴の `Audition.startProbed` と同じ取り方）。応答を読めなければ null、取れなければ失敗。
+ * 区間を確認するのに使う。試聴の `Audition.startProbed` と同じ取り方）。応答を読めなければ null、取れなければ失敗。
  */
 export async function probeFrames(hash: string): Promise<number | null> {
   return readPcmWav(await fetchBytes(pcmUrl(hash, 0, 1)))?.info.total ?? null;
@@ -43,7 +43,7 @@ export async function probeFrames(hash: string): Promise<number | null> {
 /** 試聴を始めたときに呼ぶもの（dev の継ぎ目の自己点検。VITE_KURA_CHECK=1 のときだけ読み込む）。 */
 let seamHook: ((scheduled: ScheduledAudition) => void) | null = null;
 
-// 通常のビルドでは import.meta.env.VITE_KURA_CHECK が undefined に置き換わり、この枝ごと消える
+// 通常のビルドでは import.meta.env.VITE_KURA_CHECK が undefined に置き換わり、このブランチごと消える
 if (import.meta.env.VITE_KURA_CHECK === '1') {
   void import('../../dev/seamCheck').then(
     (m) => {
@@ -67,7 +67,7 @@ function volume(): number {
   return usePlayerStore.getState().prefs.volume / 100;
 }
 
-/** 音の口（初めて使うときに作る。文脈はまだ作らない）。 */
+/** 音の関数（初めて使うときに作る。コンテキストはまだ作らない）。 */
 export function audioRuntime(): AudioRuntime {
   if (runtime) {
     return runtime;
@@ -92,15 +92,15 @@ export function onAuditionStopped(listener: () => void): void {
   auditionStopped = listener;
 }
 
-/** 最後に鳴らしてから、使っていない文脈を閉じるまでの時間（効果音は 10 秒以下なので鳴り終えている）。 */
+/** 最後に鳴らしてから、使っていないコンテキストを閉じるまでの時間（効果音は 10 秒以下なので鳴り終えている）。 */
 export const IDLE_CLOSE_MS = 15_000;
 let idleTimer: ReturnType<typeof setTimeout> | null = null;
-/** 文脈を使っている持ち主の数（エディタの再生。`holdAudio`）。 */
+/** コンテキストを使っている持ち主の数（エディタの再生。`holdAudio`）。 */
 let holders = 0;
 
 /**
- * 鳴らしたことを知らせる（試聴を始めた・効果音を鳴らした）。そのあと IDLE_CLOSE_MS のあいだ何も鳴らさず、試聴も
- * していなければ、文脈をすべて閉じる（使い終えたら閉じる。次に鳴らすときにまた作る）。`holdAudio` の印がある間も
+ * 鳴らしたことを通知する（試聴を始めた・効果音を鳴らした）。そのあと IDLE_CLOSE_MS のあいだ何も鳴らさず、試聴も
+ * していなければ、コンテキストをすべて閉じる（使い終えたら閉じる。次に鳴らすときにまた作る）。`holdAudio` のマークがある間も
  * 閉じない。
  */
 export function touchAudio(): void {
@@ -121,7 +121,7 @@ export function touchAudio(): void {
 }
 
 /**
- * 文脈を使っている印を立てる（エディタの再生が鳴らし始めたとき。戻り値で外す。外したら、そこから IDLE_CLOSE_MS で
+ * コンテキストを使っているマークを立てる（エディタの再生が鳴らし始めたとき。戻り値で外す。外したら、そこから IDLE_CLOSE_MS で
  * 使い終えたときの片付けをする）。2 回呼んでも 1 回だけ外す。
  */
 export function holdAudio(): () => void {
@@ -138,7 +138,7 @@ export function holdAudio(): () => void {
   };
 }
 
-/** 音を止め、文脈をすべて閉じる（ライブラリの画面を離れるとき）。 */
+/** 音を止め、コンテキストをすべて閉じる（ライブラリの画面を離れるとき）。 */
 export function closeAudio(): void {
   if (idleTimer !== null) {
     clearTimeout(idleTimer);
@@ -152,7 +152,7 @@ export function closeAudio(): void {
   runtime.pool.closeAll();
 }
 
-/** テストで偽物の口に差し替える（null で元に戻す）。 */
+/** テストでダミーの関数に差し替える（null で元に戻す）。 */
 export function setAudioRuntimeForTest(next: AudioRuntime | null): void {
   runtime = next;
 }

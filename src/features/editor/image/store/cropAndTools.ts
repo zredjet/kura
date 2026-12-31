@@ -1,5 +1,5 @@
 /**
- * 切り抜きセッション・道具切替／グループ巡回・マスク覆いトーン・フォーカス同期。
+ * 切り抜きセッション・ツール切替／グループ巡回・マスクオーバーレイトーン・フォーカス同期。
  */
 
 import type { EditStepDto } from '../../../../ipc/edit';
@@ -46,7 +46,7 @@ import {
 // ===== 切り抜き =====
 
 /**
- * 切り抜きの道具を選ぶ：選んだ切り抜き（なければ最後の切り抜き）を直す。なければ末尾に足す枠。直す切り抜きの後ろに有効な
+ * 切り抜きのツールを選ぶ：選んだ切り抜き（なければ最後の切り抜き）を修正する。なければ末尾に足す枠。修正する切り抜きの後ろに有効な
  * 幾何の操作があれば、枠は出さずにその切り抜きを選んで引数パネルで直す（仮に無効にしても表示がその入力にならない）。
  */
 export function startCrop(): void {
@@ -129,7 +129,7 @@ export function startCrop(): void {
   }
 }
 
-/** 切り抜きを終える（仮の値を捨て、道具を戻す）。`steps` があれば続けて送る。 */
+/** 切り抜きを終える（仮の値を捨て、ツールを戻す）。`steps` があれば続けて送る。 */
 function endCrop(steps: EditStepDto[] = [], selectCreated = false): void {
   const crop = useImageStore.getState().crop;
   if (!crop) return;
@@ -164,7 +164,7 @@ function endCrop(steps: EditStepDto[] = [], selectCreated = false): void {
   img?.ctx.syncPending();
 }
 
-/** 切り抜きをやめる（esc・ほかの道具・ほかの手）。 */
+/** 切り抜きをやめる（esc・ほかのツール・ほかの編集操作）。 */
 export function cancelCrop(): void {
   endCrop();
 }
@@ -218,7 +218,7 @@ export function nudgeCropRect(key: string, shift: boolean): boolean {
   return true;
 }
 
-/** 道具を選ぶ（切り抜きは枠を出す。ほかの道具を選んだら切り抜き・WB スポイト・仮選択・変形・進行中描画／グラデをやめる）。 */
+/** ツールを選ぶ（切り抜きは枠を出す。ほかのツールを選んだら切り抜き・WB スポイト・仮選択・変形・進行中描画／グラデをやめる）。 */
 export function selectTool(tool: EditorTool): void {
   const s = useImageStore.getState();
   if (s.mlBusy !== null) {
@@ -339,7 +339,7 @@ export function selectTool(tool: EditorTool): void {
   if (tool === 'text') {
     void ensureLibraryFonts();
   }
-  // 筆で選ぶへ入ったら覆い表示を自動 ON、別の道具へ出たら自動 ON 分だけ OFF へ戻す
+  // ブラシで選ぶへ入ったらオーバーレイ表示を自動 ON、別のツールへ出たら自動 ON 分だけ OFF へ戻す
   if (tool === 'selectBrush' && prev !== 'selectBrush') {
     if (!useImageStore.getState().maskOverlay) {
       useImageStore.setState({ maskOverlay: true, maskOverlayAuto: true });
@@ -351,7 +351,7 @@ export function selectTool(tool: EditorTool): void {
   }
 }
 
-/** 左ツールレールのブラシ組を選ぶ（`B` で直近、`⇧B` で 柔らかい筆 ⇔ ペン切替）。 */
+/** 左ツールレールのブラシグループを選ぶ（`B` で直近、`⇧B` で 柔らかいブラシ ⇔ ペン切替）。 */
 export function activateBrushGroup(cycle: boolean): void {
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
@@ -421,7 +421,7 @@ export function activateHealGroup(cycle: boolean): void {
   else tools.setTool(next);
 }
 
-/** 左ツールレールの図形・パス組の図形 7 種を選ぶ（`U` で直近図形、`⇧U` で 7 種巡回。M25 段 5）。 */
+/** 左ツールレールの図形・パスグループの図形 7 種を選ぶ（`U` で直近図形、`⇧U` で 7 種巡回。M25 段 5）。 */
 export function activateVectorShapeTool(cycle: boolean): void {
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
@@ -438,7 +438,7 @@ export function activateVectorShapeTool(cycle: boolean): void {
   else tools.setTool(next);
 }
 
-/** 左ツールレールの修正ブラシ組（`R`/`⇧R`：質感 3 種、`O`/`⇧O`：明暗・彩度 3 種）を選ぶ。 */
+/** 左ツールレールの修正ブラシグループ（`R`/`⇧R`：質感 3 種、`O`/`⇧O`：明暗・彩度 3 種）を選ぶ。 */
 export function activateRetouchSubgroup(subgroup: 'texture' | 'tone', cycle: boolean): void {
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
@@ -469,7 +469,7 @@ export function activateRetouchSubgroup(subgroup: 'texture' | 'tone', cycle: boo
   else tools.setTool(next);
 }
 
-/** 左ツールレールの選択組を選ぶ（`cycle` が真なら組内の次の道具へ回す：⇧M・⇧L・⇧W）。 */
+/** 左ツールレールの選択グループを選ぶ（`cycle` が真なら組内の次のツールへ回す：⇧M・⇧L・⇧W）。 */
 export function activateSelectionToolGroup(group: SelectionToolGroup, cycle: boolean): void {
   const s = useImageStore.getState();
   if (s.mlBusy !== null) return;
@@ -494,7 +494,7 @@ export function activateSelectionToolGroup(group: SelectionToolGroup, cycle: boo
   else tools.setTool(next);
 }
 
-/** 覆い表示（Q）を切り替える（手動切替なので自動戻し印は外す）。 */
+/** オーバーレイ表示（Q）を切り替える（手動切替なので自動戻しマークは外す）。 */
 export function toggleMaskOverlay(): void {
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
@@ -502,7 +502,7 @@ export function toggleMaskOverlay(): void {
   useImageStore.setState({ maskOverlay: !s.maskOverlay, maskOverlayAuto: false });
 }
 
-/** 覆い表示の色調（半透明赤 `--mask-overlay` ⇔ 無彩色暗幕 `--mask-overlay-scrim`）を切り替える。 */
+/** オーバーレイ表示の色調（半透明赤 `--mask-overlay` ⇔ 無彩色暗幕 `--mask-overlay-scrim`）を切り替える。 */
 export function toggleMaskOverlayTone(): void {
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
@@ -510,7 +510,7 @@ export function toggleMaskOverlayTone(): void {
   useImageStore.setState({ maskOverlayTone: s.maskOverlayTone === 'red' ? 'scrim' : 'red' });
 }
 
-/** 覆い表示の色調を設定する。 */
+/** オーバーレイ表示の色調を設定する。 */
 export function setMaskOverlayTone(tone: MaskOverlayTone): void {
   if (useImageStore.getState().maskOverlayTone !== tone) {
     useImageStore.setState({ maskOverlayTone: tone });

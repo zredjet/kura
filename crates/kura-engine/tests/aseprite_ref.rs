@@ -1,8 +1,8 @@
-//! aseprite の合成を、別の実装（asefile。Aseprite の blend_funcs.cpp の Rust への移植）と照らす（docs/editing.md §9）。
+//! aseprite の合成を、別の実装（asefile。Aseprite の blend_funcs.cpp の Rust への移植）と照合する（docs/editing.md §9）。
 //!
-//! 自前の書き手（testfiles::FileGen::Aseprite）でランダムな絵を作り、自前のデコーダと asefile の両方で読んで、
-//! 各フレームの RGBA が一致することを確かめる。asefile が扱わないもの（グループの別の合成・z-index・背景の層・タイルの反転）は
-//! 入れない（それらは src/codec/aseprite.rs のテストで確かめる）。
+//! 自前のライター（testfiles::FileGen::Aseprite）でランダムな画像を作り、自前のデコーダと asefile の両方で読んで、
+//! 各フレームの RGBA が一致することを確認する。asefile が扱わないもの（グループの別の合成・z-index・背景の層・タイルの反転）は
+//! 入れない（それらは src/codec/aseprite.rs のテストで確認する）。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 

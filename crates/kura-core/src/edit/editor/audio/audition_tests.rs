@@ -1,6 +1,6 @@
 //! 試聴だけの重ね（M17 段 6。docs/editing.md §18.7）：一時的に外して聞く音（試聴の計画）。文書・rev・取り消しの列を変えず、
 //! 外した音はそのノードを外した文書の全体の描画と同じ。外したノードを動かしても `auditionId` は変わらない。長い音声で重い
-//! 流し解きが要るときは、表示より先に解き、それまで外していない音（`auditionId` は `samplesId`）。
+//! ストリーミング求解が要るときは、表示より先に解き、それまで外していない音（`auditionId` は `samplesId`）。
 
 use kura_engine::Graph;
 use kura_engine::doc::NodeId;
@@ -14,7 +14,7 @@ use super::session_tests::*;
 use crate::asset::pcm::PcmError;
 use crate::edit::editor::{AudioViewInfo, AudioViewport, CommitMode, Edit, Step, Viewport};
 
-/// 区間 `spans` を描き、ノード `node` を外した音も同じ区間で頼む要求。
+/// 区間 `spans` を描き、ノード `node` を外した音も同じ区間で要求する要求。
 fn bypass(node: u32, spans: &[(u64, u64)], work: bool) -> Viewport {
     Viewport::Audio(AudioViewport {
         spans: spans.to_vec(),
@@ -40,7 +40,7 @@ fn only_gain(db: f64) -> Graph {
     g
 }
 
-/// 公開した試聴の値（`id`）の区間 [a, b) が、全体の描画 `want` と標本ごとに同じ。
+/// 公開した試聴の値（`id`）の区間 [a, b) が、全体の描画 `want` とサンプルごとに同じ。
 fn same_audition(env: &Env, s: &str, id: &str, a: u64, b: u64, want: &kura_engine::value::Audio) {
     let value = env
         .editor(s)
@@ -64,7 +64,7 @@ fn phase(info: &AudioViewInfo) -> AuditionPhase {
 
 /// 短い音声：外した音は、そのノードを外した文書の全体の描画と同じで、文書・rev・取り消しの列は変わらない。PCM は
 /// `/edit/{s}/audition/{id}/pcm` で取れ、デコーダは `kura-edit/1:{auditionId}`。外したノードの引数を変えても `auditionId` は
-/// 変わらず、ほかのノードを変えると変わる。頼みに試聴がなくなれば `auditionId` は `samplesId` に戻り、試聴の値は片付く。
+/// 変わらず、ほかのノードを変えると変わる。要求に試聴がなくなれば `auditionId` は `samplesId` に戻り、試聴の値は片付く。
 #[test]
 fn bypass_plays_the_doc_without_the_node_and_leaves_the_doc_alone() {
     let env = Env::new();
@@ -97,7 +97,7 @@ fn bypass_plays_the_doc_without_the_node_and_leaves_the_doc_alone() {
     assert_eq!(info.audition.as_ref().unwrap().node, NodeId(2));
     let want = rendered(&bytes, "wav", &only_gain(-3.0));
     same_audition(&env, &s, &info.audition_id, 0, frames, &want);
-    // 配信（区間の PCM とデコーダ）・範囲の外は 416・知らない id は 404
+    // 配信（区間の PCM とデコーダ）・範囲の外は 416・未知の id は 404
     let w =
         parse_wav(&serve_audition_pcm(&env.engine, &s, &info.audition_id, C, 2 * C + 5).unwrap());
     assert_eq!(
@@ -195,7 +195,7 @@ fn bypass_falls_back_to_the_shown_sound_when_it_cannot_change_it() {
     assert_eq!(info.audition.as_ref().unwrap().valid, info.valid);
 }
 
-/// 外して聞いても、出力のラウドネスの結果（`samplesId` で覚える）は「計っています…」に戻らない。
+/// 外して聞いても、出力のラウドネスの結果（`samplesId` で保持する）は「計測しています…」に戻らない。
 #[test]
 fn bypass_keeps_the_loudness_of_the_shown_sound() {
     let env = Env::new();
@@ -215,7 +215,7 @@ fn bypass_keeps_the_loudness_of_the_shown_sound() {
     assert_eq!(info.loudness, measured);
 }
 
-/// 長い音声（出力が 32 MiB を超える）で、表示も試聴も流し解きが要るとき：裏の仕事の区切りは試聴に先に渡し、試聴が解き終えるまで `auditionId` は
+/// 長い音声（出力が 32 MiB を超える）で、表示も試聴もストリーミング求解が要るとき：バックグラウンド処理の区切りは試聴に先に渡し、試聴が解き終えるまで `auditionId` は
 /// `samplesId`（外していない音）。試聴が先に解き終え、そのあと表示も解き終える。外した音は全体の描画と同じ。
 #[test]
 fn long_audio_solves_the_audition_first() {
@@ -332,7 +332,7 @@ fn audition_values_count_in_the_lease() {
     assert!(after < with, "やめると戻る：{plain} → {with} → {after}");
 }
 
-/// 次の裏の仕事の区切りを、時間ではなくチャンクの数 `n` で区切る。
+/// 次のバックグラウンド処理の区切りを、時間ではなくチャンクの数 `n` で区切る。
 fn script(env: &Env, s: &str, n: u64) {
     env.editor(s)
         .lock_state()
@@ -344,7 +344,7 @@ fn script(env: &Env, s: &str, n: u64) {
         .script = Some(n);
 }
 
-/// 全体の描画に当てたラウドネス（正）。
+/// 全体の描画に適用したラウドネス（正）。
 fn whole_loudness(bytes: &[u8], graph: &Graph) -> super::measure::LoudnessValues {
     use kura_engine::analysis::NoParams;
     use kura_engine::analysis::audio::loudness::LoudnessAnalysis;
@@ -363,13 +363,13 @@ fn whole_loudness(bytes: &[u8], graph: &Graph) -> super::measure::LoudnessValues
 fn ready(state: &super::measure::LoudnessState) -> super::measure::LoudnessValues {
     match state {
         super::measure::LoudnessState::Ready { values, .. } => values.clone(),
-        other => panic!("計れていない：{other:?}"),
+        other => panic!("計測できていない：{other:?}"),
     }
 }
 
-/// 短い音声（M17 段 6 の音量を合わせて聞く）：元（全部のノードを外した計画）と外して聞く音をその場で計り、どちらも全体の
-/// 描画に当てた解析と同じ。元の id は編集しても変わらず（計り直さない）、表示の情報の `inputLoudness`・`audition.loudness`
-/// に載る。外して聞いていなければ外して聞く音は計れない。
+/// 短い音声（M17 段 6 の音量を合わせて聞く）：元（全部のノードを外した計画）と外して聞く音をその場で計測し、どちらも全体の
+/// 描画に適用した解析と同じ。元の id は編集しても変わらず（再計測しない）、表示の情報の `inputLoudness`・`audition.loudness`
+/// に載る。外して聞いていなければ外して聞く音は計測できない。
 #[test]
 fn input_and_audition_loudness_are_measured_on_request() {
     use super::measure::{MeasureTarget, measure_target};
@@ -393,7 +393,7 @@ fn input_and_audition_loudness_are_measured_on_request() {
     let input = measure_target(&env.env(), &s, MeasureTarget::Input).unwrap();
     let want_input = whole_loudness(&bytes, &Graph::new_single());
     assert_eq!(ready(&input), want_input);
-    // 編集しても元は同じ（覚えた結果を返す）
+    // 編集しても元は同じ（保持した結果を返す）
     env.step(&s, vec![set(1, json!({ "db": -9.0 }))], &spans(&[]));
     assert_eq!(
         measure_target(&env.env(), &s, MeasureTarget::Input).unwrap(),
@@ -409,8 +409,8 @@ fn input_and_audition_loudness_are_measured_on_request() {
     assert_eq!(info.audition.as_ref().unwrap().loudness, audition);
 }
 
-/// 長い音声：元・外して聞く音の計りは予約して裏の仕事で進め（出力の計りと別に持つ）、表示の出力が替わっても捨てない。
-/// 結果は全体の描画に当てた解析と同じ。
+/// 長い音声：元・外して聞く音の計測は予約してバックグラウンド処理で進め（出力の計測と別に持つ）、表示の出力が替わっても捨てない。
+/// 結果は全体の描画に適用した解析と同じ。
 #[test]
 fn long_input_loudness_runs_beside_the_output() {
     use super::measure::{LoudnessState, MeasureTarget, measure, measure_target};
@@ -438,15 +438,15 @@ fn long_input_loudness_runs_beside_the_output() {
         measure_target(&env.env(), &s, MeasureTarget::Input).unwrap(),
         LoudnessState::Measuring { .. }
     ));
-    // 出力を替えて（確定の表示）出力の計りかけは捨てても、元の計りかけは残る
+    // 出力を替えて（確定の表示）出力の計測かけは捨てても、元の計測かけは残る
     let out = env.step(&s, vec![set(1, json!({ "db": -5.0 }))], &idle);
     let info = shown_audio(&out.view);
     assert!(matches!(
         info.input_loudness,
         LoudnessState::Measuring { .. }
     ));
-    assert_eq!(info.loudness, LoudnessState::Idle, "出力の計りかけは捨てる");
-    assert!(info.work, "元を計っている間は裏の仕事がある");
+    assert_eq!(info.loudness, LoudnessState::Idle, "出力の計測かけは捨てる");
+    assert!(info.work, "元を計測している間はバックグラウンド処理がある");
     let mut got = None;
     for _ in 0..1_000 {
         let out = env.step(&s, Vec::new(), &work);
@@ -456,7 +456,7 @@ fn long_input_loudness_runs_beside_the_output() {
             break;
         }
     }
-    let got = got.expect("元を計り終えない");
+    let got = got.expect("元を計測し終えない");
     assert_eq!(ready(&got), whole_loudness(&bytes, &Graph::new_single()));
 }
 
@@ -496,8 +496,8 @@ fn bypassing_a_node_disabled_in_the_doc_clears_the_audition_values() {
     ));
 }
 
-/// 長い音声：止まっていて描く区間がない間も、解き終えた試聴の計画の解析は握る（表示の描画に追い出されない）。外して聞く
-/// のをやめたら、握ったものを戻し、外して聞く音の計りかけも捨てる（裏の仕事を残さない）。
+/// 長い音声：止まっていて描く区間がない間も、解き終えた試聴の計画の解析は保持する（表示の描画に追い出されない）。外して聞く
+/// のをやめたら、保持したものを戻し、外して聞く音の計測かけも捨てる（バックグラウンド処理を残さない）。
 #[test]
 fn long_audition_pins_its_tables_and_cleans_up_when_it_ends() {
     use super::measure::{LoudnessState, MeasureTarget, measure_target};
@@ -532,7 +532,7 @@ fn long_audition_pins_its_tables_and_cleans_up_when_it_ends() {
             break;
         }
     }
-    // gain を外す（試聴は gain なしの入力で EQ の表を解く）。区間は頼まない（止まっている）
+    // gain を外す（試聴は gain なしの入力で EQ の表を解く）。区間は要求しない（止まっている）
     let mut ready = None;
     for _ in 0..200 {
         script(&env, &s, 60);
@@ -559,11 +559,11 @@ fn long_audition_pins_its_tables_and_cleans_up_when_it_ends() {
             .map(|(k, _, _)| *k)
             .collect();
         let external = st.cache.external_analysis_keys();
-        assert!(!tables.is_empty(), "試聴の表を握る");
+        assert!(!tables.is_empty(), "試聴の表を保持する");
         assert!(tables.iter().all(|k| external.contains(k)));
         tables
     };
-    // 外して聞く音の計りを予約してから、外して聞くのをやめる
+    // 外して聞く音の計測を予約してから、外して聞くのをやめる
     assert!(matches!(
         measure_target(&env.env(), &s, MeasureTarget::Audition).unwrap(),
         LoudnessState::Measuring { .. }
@@ -575,7 +575,7 @@ fn long_audition_pins_its_tables_and_cleans_up_when_it_ends() {
     assert!(a.audition.tables.is_empty());
     assert!(
         !a.measure.has_work(&ready.samples_id),
-        "外して聞く音の計りかけは捨てる"
+        "外して聞く音の計測かけは捨てる"
     );
     let external = st.cache.external_analysis_keys();
     let held: Vec<_> = a
@@ -587,6 +587,6 @@ fn long_audition_pins_its_tables_and_cleans_up_when_it_ends() {
         pinned
             .iter()
             .all(|k| !external.contains(k) || held.contains(k)),
-        "表示が握っていないものは戻す"
+        "表示が保持していないものは戻す"
     );
 }

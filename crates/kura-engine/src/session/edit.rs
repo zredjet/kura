@@ -1,14 +1,14 @@
-//! 手を確定した頭に当てる（段 10・M20 段 5）。検証は変えたところだけで行う。
+//! 編集操作を確定したヘッドに適用する（段 10・M20 段 5）。検証は変えたところだけで行う。
 //!
 //! - 形（`Graph::check_structure` と同じ規則）：足すノードの ID は `next_id` から払い出し（`< MAX_USER_NODE_ID`）、
-//!   既存線形 3 手（`AddNode`・`RemoveNode`・`MoveNode`）は背骨（出力 0 から入力 0 をたどる主鎖）に対する操作として扱い、
+//!   既存線形 3 操作（`AddNode`・`RemoveNode`・`MoveNode`）はメインチェーン（出力 0 から入力 0 をたどる主チェーン）に対する操作として扱い、
 //!   DAG 構造手（`InsertSubgraph`・`RemoveSubgraph`・`RewireNode`・`AddInput`・`RemoveUnusedInputs`）と合わせて
 //!   非循環検査および決定的な深さ優先トポロジ順（DFS 順）への整列を保証する。
-//! - 読み直せること（E8）：変えたノードの（操作, 版, 引数）が実装に結び付くこと。その版の実装があれば正規の形の引数で
+//! - 読み直せること（E8）：変えたノードの（操作, バージョン, 引数）が実装に結び付くこと。そのバージョンの実装があれば正規の形の引数で
 //!   必ず通るので、移行するノードだけ `Registry::resolve` に通す。
-//! - 大きさと深さ（E25）：変えた値を文書の中と同じ深さで数え、文書全体の長さを差分で求めて `MAX_DOC_BYTES` と照らす。
+//! - 大きさと深さ（E25）：変えた値を文書の中と同じ深さで数え、文書全体の長さを差分で求めて `MAX_DOC_BYTES` と照合する。
 //!
-//! 誤りの順は、参照の実装（文書を写して全体を確かめる）と同じ：形 → 値の深さ・大きさ → 文書の大きさ → 読み直せること。
+//! エラーの順は、参照の実装（文書をコピーして全体を確認する）と同じ：形 → 値の深さ・大きさ → 文書の大きさ → 読み直せること。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -32,7 +32,7 @@ use super::snapshot::{
 };
 use super::{Edit, SubgraphPort, SubgraphSplice};
 
-/// 手を当てた結果（検証を済ませたもの）。何も変えなければ `snap` は元のスナップショットの写し。
+/// 編集操作を適用した結果（検証を済ませたもの）。何も変えなければ `snap` は元のスナップショットのコピー。
 pub(crate) struct Outcome {
     pub(crate) snap: Snapshot,
     pub(crate) created: Option<NodeId>,
@@ -69,7 +69,7 @@ fn bad_input(id: NodeId, message: &str) -> EngineError {
     ))
 }
 
-/// 値を、文書の中で `depth` 段の入れ子の中にあるものとして確かめ（深さ・大きさ）、正規の形にする。
+/// 値を、文書の中で `depth` 段の入れ子の中にあるものとして確認（深さ・大きさ）、正規の形にする。
 /// 深さを先に数えるので、深すぎる値で正規化の再帰があふれない。
 fn canonical(
     value: &Value,
@@ -86,7 +86,7 @@ fn canonical(
     Ok((canon, len))
 }
 
-/// ノードが実装に結び付くか（E8）。その版の実装があれば、正規の形の引数は必ず通る。なければ移行を試す。
+/// ノードが実装に結び付くか（E8）。そのバージョンの実装があれば、正規の形の引数は必ず通る。なければ移行を試す。
 fn check_resolvable(reg: &Registry, node: &SNode) -> Result<(), EngineError> {
     if reg.get(&node.op, node.v).is_some() {
         return Ok(());
@@ -96,8 +96,8 @@ fn check_resolvable(reg: &Registry, node: &SNode) -> Result<(), EngineError> {
         .map_err(|i| EngineError::Invalid(Issues::one(i.at(node.id))))
 }
 
-/// 実装を消した古い版（[`OpStatus::Migrated`]）のノードを、今の版と移した正規の引数のノードにする（結果は同じ。引数の手と
-/// 足す手を当てる前に。docs/editing.md §8.4。M18 段 4）。今の版・旧版・退役した版はそのまま（`None`）。
+/// 実装を消した古いバージョン（[`OpStatus::Migrated`]）のノードを、今のバージョンと移した正規の引数のノードにする（結果は同じ。引数の編集操作と
+/// 足す編集操作を適用する前に。docs/editing.md §8.4。M18 段 4）。今のバージョン・旧バージョン・退役したバージョンはそのまま（`None`）。
 fn upgraded(reg: &Registry, node: &SNode) -> Result<Option<SNode>, EngineError> {
     let Ok(OpStatus::Migrated { current }) = reg.status(&node.op, node.v) else {
         return Ok(None);
@@ -121,7 +121,7 @@ fn upgraded(reg: &Registry, node: &SNode) -> Result<Option<SNode>, EngineError> 
     .map(Some)
 }
 
-/// 頭とノードからスナップショットを作り、文書の大きさを確かめる。
+/// 先頭とノードからスナップショットを作り、文書の大きさを確認する。
 fn sized(head: Arc<Head>, nodes: Vec<Arc<SNode>>) -> Result<Snapshot, EngineError> {
     let snap = Snapshot::from_parts(head, nodes);
     if snap.encoded_len() > MAX_DOC_BYTES {
@@ -133,7 +133,7 @@ fn sized(head: Arc<Head>, nodes: Vec<Arc<SNode>>) -> Result<Snapshot, EngineErro
     Ok(snap)
 }
 
-/// `i` 番目のノードを替えたスナップショット（中身が同じなら元の写し）。`reg` があれば読み直せることも確かめる。
+/// `i` 番目のノードを替えたスナップショット（内容が同じなら元のコピー）。`reg` があれば読み直せることも確認する。
 fn replace_node(
     cur: &Snapshot,
     i: usize,
@@ -174,7 +174,7 @@ fn apply_order(nodes: Vec<Arc<SNode>>, order: Vec<usize>) -> Vec<Arc<SNode>> {
     order.into_iter().filter_map(|i| slots[i].take()).collect()
 }
 
-/// `Snapshot` の全ノード参照ビュー（`doc` の背骨単位ヘルパーへ渡す用）。
+/// `Snapshot` の全ノード参照ビュー（`doc` のメインチェーン単位ヘルパーへ渡す用）。
 fn snapshot_refs(cur: &Snapshot) -> Vec<(NodeId, &str, &[PortRef])> {
     cur.nodes
         .iter()
@@ -208,14 +208,14 @@ fn collect_rewired_inputs(
     updated
 }
 
-/// 背骨（出力 0 から各ノードの入力 0 をたどって文書の入力に着く主鎖）を
+/// メインチェーン（出力 0 から各ノードの入力 0 をたどって文書の入力に着く主チェーン）を
 /// `(起点の文書の入力ポート, 起点側 → 出力 0 側のノード ID 列)` で返す。
 fn backbone_chain(cur: &Snapshot) -> Result<(PortRef, Vec<NodeId>), EngineError> {
     let refs = snapshot_refs(cur);
     backbone_chain_refs(&cur.head.inputs, &refs, &cur.head.outputs)
 }
 
-/// `next_id` と出力 0 の from を替えた頭（同じなら元の頭を共有する）。
+/// `next_id` と出力 0 の from を替えた先頭（同じなら元の先頭を共有する）。
 fn head_with(cur: &Arc<Head>, next_id: u32, out0: PortRef) -> Result<Arc<Head>, EngineError> {
     if cur.next_id == next_id && cur.outputs.first().map(|o| o.from) == Some(out0) {
         return Ok(cur.clone());
@@ -245,8 +245,8 @@ fn canonical_format(format: &FormatChoice) -> Result<FormatChoice, EngineError> 
     })
 }
 
-/// 文書からスナップショットを作る（開くとき・置き換え）。形・大きさ・深さ・読み直せること（E8）を全体で確かめる。
-/// `reuse` があれば、中身が同じノード・頭はその `Arc` を共有する。
+/// 文書からスナップショットを作る（開くとき・置き換え）。形・大きさ・深さ・読み直せること（E8）を全体で確認する。
+/// `reuse` があれば、内容が同じノード・先頭はその `Arc` を共有する。
 pub(crate) fn from_graph(
     engine: &Engine,
     g: &Graph,
@@ -264,7 +264,7 @@ pub(crate) fn from_graph(
     }
     canonical_len_within(g, MAX_DOC_BYTES).map_err(too_large)?;
     let reg = engine.registry();
-    // 読み直せること（E8。`Engine::load` と同じくすべてのノードの指摘を集める）。引数は 1 度だけ正規の形にし、その版の実装が
+    // 読み直せること（E8。`Engine::load` と同じくすべてのノードの指摘を集める）。引数は 1 度だけ正規の形にし、そのバージョンの実装が
     // あればそれで通る（`resolve` も正規の形にするだけ）。なければ移行を試す
     let mut issues = Issues::none();
     let mut canonical = Vec::with_capacity(g.nodes.len());
@@ -393,7 +393,7 @@ fn apply_param_fields(
     }
 }
 
-/// 手を確定した頭 `cur` に当てる。断ったら誤りを返す（`cur` は変えない）。
+/// 編集操作を確定したヘッド `cur` に適用する。拒否したらエラーを返す（`cur` は変えない）。
 pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outcome, EngineError> {
     let reg = engine.registry();
     match edit {
@@ -568,7 +568,7 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
             let (source, chain) = backbone_chain(cur)?;
             if *at > chain.len() {
                 return Err(bad_graph(format!(
-                    "足す位置（{at}）が背骨の外です（背骨は {} 個）",
+                    "足す位置（{at}）がメインチェーンの外です（メインチェーンは {} 個）",
                     chain.len()
                 )));
             }
@@ -607,7 +607,7 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
             new_inputs.push(prev);
             new_inputs.extend(extra_inputs.iter().copied());
 
-            // 形（BackboneUnit 検証・循環検査・DFS 順）を canonical(params) より先に確かめる
+            // 形（BackboneUnit 検証・循環検査・DFS 順）を canonical(params) より先に確認する
             let mut rewires: BTreeMap<(NodeId, usize), PortRef> = BTreeMap::new();
             let mut outputs = cur.head.outputs.clone();
             if *at < chain.len() {
@@ -645,7 +645,7 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
                 None,
                 p,
             )?;
-            // 実装を消した古い版を指したら、今の版で足す
+            // 実装を消した古いバージョンを指したら、今のバージョンで足す
             let node = Arc::new(upgraded(reg, &built)?.unwrap_or(built));
             let mut nodes = Vec::with_capacity(cur.nodes.len() + 1);
             for n in cur.nodes.iter() {
@@ -677,7 +677,7 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
             }
             let Some(pos) = chain.iter().position(|id| *id == *node) else {
                 return Err(bad_graph(format!(
-                    "ノード {} は背骨にないため RemoveNode では消せません",
+                    "ノード {} はメインチェーンにないため RemoveNode では消せません",
                     node.0
                 )));
             };
@@ -735,13 +735,13 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
             }
             let Some(from_pos) = chain.iter().position(|id| *id == *node) else {
                 return Err(bad_graph(format!(
-                    "ノード {} は背骨にないため MoveNode では動かせません",
+                    "ノード {} はメインチェーンにないため MoveNode では動かせません",
                     node.0
                 )));
             };
             if *to >= chain.len() {
                 return Err(bad_graph(format!(
-                    "動かす先（{to}）が背骨の外です（背骨は {} 個）",
+                    "動かす先（{to}）がメインチェーンの外です（メインチェーンは {} 個）",
                     chain.len()
                 )));
             }
@@ -962,7 +962,7 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
                 }
             };
 
-            // 形（循環検査・DFS 順）を canonical(params) より先に確かめる
+            // 形（循環検査・DFS 順）を canonical(params) より先に確認する
             let order = {
                 let mut specs: Vec<(NodeId, &[PortRef])> =
                     Vec::with_capacity(cur.nodes.len() + spec_nodes.len());

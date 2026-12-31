@@ -1,4 +1,4 @@
-//! テストの補助：偽の ffmpeg・ffprobe（sh のスクリプト。Linux でも回る）と、実物の ffmpeg を探す口。
+//! テストの補助：ダミーの ffmpeg・ffprobe（sh のスクリプト。Linux でも回る）と、実物の ffmpeg を探す API。
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -21,18 +21,18 @@ fn write_script(path: &Path, body: &str) {
     std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
 }
 
-/// [`warm`] が 1 本を待つ上限（検査の待ちには十分に長く、`-version` で抜けない偽物を書いたときに止まり続けないため）。
+/// [`warm`] が 1 本を待つ上限（検査の待ちには十分に長く、`-version` で抜けないダミーを書いたときに止まり続けないため）。
 const WARM_LIMIT: Duration = Duration::from_secs(120);
 
-/// 書いた・書き換えた偽の道具を 1 回ずつ起動し（並べて起動してから）、すべて終わるまで待つ（引数は `-version`。偽の
-/// ffmpeg・ffprobe は版を答えて終わり、ほかの偽物は本体を 1 回動かす）。
+/// 書いた・書き換えたダミーのツールを 1 回ずつ起動し（並べて起動してから）、すべて終わるまで待つ（引数は `-version`。ダミーの
+/// ffmpeg・ffprobe はバージョンを応答して終わり、ほかのダミーは本体を 1 回動かす）。
 ///
 /// macOS は新しく書いた実行ファイルを初回の起動で検査し、そのあいだ子は何も出さない（ふだん 0.1 秒、負荷が高いと数秒、
 /// 長いと 10 秒を超える。同じファイルの 2 回目からは 10 ms ほど）。検出の問い合わせは時間で打ち切るので（最初の
 /// `-version` は 30 秒、残りは 5 秒。`env` の `FIRST_QUERY_TIMEOUT`・`QUERY_TIMEOUT`）、検査の待ちをテストの中の
 /// 問い合わせに持ち込まないように、上限の大きいここで先に済ませる。
-/// 起動は本番と同じ起動の鍵を通し、書いた直後の ETXTBSY はやり直す（`tools::spawn_retrying`）。終わり方は見ない
-/// （失敗する偽物もある）。[`WARM_LIMIT`] を過ぎても終わらなければ止めて失敗にする。
+/// 起動は本番と同じ起動のキーを通し、書いた直後の ETXTBSY はやり直す（`tools::spawn_retrying`）。終わり方は見ない
+/// （失敗するダミーもある）。[`WARM_LIMIT`] を過ぎても終わらなければ止めて失敗にする。
 pub(crate) fn warm(paths: &[&Path]) {
     let started = Instant::now();
     let mut children: Vec<_> = paths
@@ -55,7 +55,7 @@ pub(crate) fn warm(paths: &[&Path]) {
                 let _ = child.kill();
                 let _ = child.wait();
                 panic!(
-                    "{} が {} 秒で終わりません（`-version` で抜けない偽物？）",
+                    "{} が {} 秒で終わりません（`-version` で抜けないダミー？）",
                     p.display(),
                     WARM_LIMIT.as_secs()
                 );
@@ -70,7 +70,7 @@ pub(crate) fn sq(p: &Path) -> String {
     format!("'{}'", p.display().to_string().replace('\'', r"'\''"))
 }
 
-/// 偽の ffmpeg・ffprobe の置き場所。
+/// ダミーの ffmpeg・ffprobe の置き場所。
 pub(crate) struct FakeTools {
     pub dir: tempfile::TempDir,
     pub ffmpeg: PathBuf,
@@ -79,8 +79,8 @@ pub(crate) struct FakeTools {
 }
 
 impl FakeTools {
-    /// 問い合わせ（`-version`・一覧・`-h encoder=`・LAME の版）には 9.0.2 の出力で答え、読み取り（`pipe:1` への WAV）は
-    /// `decode_body`、書き出し（`file:` の MP3）は `encode_body`（`$out` が出力のパス）を動かす偽物。ffprobe は
+    /// 問い合わせ（`-version`・一覧・`-h encoder=`・LAME のバージョン）には 9.0.2 の出力で応答し、読み取り（`pipe:1` への WAV）は
+    /// `decode_body`、書き出し（`file:` の MP3）は `encode_body`（`$out` が出力のパス）を動かすダミー。ffprobe は
     /// `probe_body` を動かす。
     pub(crate) fn new(probe_body: &str, decode_body: &str, encode_body: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -149,7 +149,7 @@ esac
         }
     }
 
-    /// この偽物を検出したコーデック。
+    /// このダミーを検出したコーデック。
     pub(crate) fn codecs(&self) -> FfmpegCodecs {
         FfmpegCodecs::detect_at(&self.ffmpeg, &self.ffprobe, &self.work).unwrap()
     }

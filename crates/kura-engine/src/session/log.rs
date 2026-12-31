@@ -1,8 +1,8 @@
 //! 追記だけの配列（段 10。`paint.actions` の動作など、`ParamKind::Strokes` の引数）。
 //!
 //! - 要素は正規の形（`op::canonical_params` に往復させたもの）で、1 つずつ `Arc` で持つ。
-//! - 64 個ずつの切れ目を `Arc` で持ち、追記した版どうしで前の切れ目を共有する（1 手で写すのは最後の切れ目と切れ目の列だけ）。
-//! - 連鎖のダイジェスト（`op::append_chain`）を足した分だけ求め直す。追記で作っても、全体から作っても同じ値。
+//! - 64 個ずつの切れ目を `Arc` で持ち、追記したバージョンどうしで前の切れ目を共有する（1 操作でコピーするのは最後の切れ目と切れ目の列だけ）。
+//! - 連鎖のダイジェスト（`op::append_chain`）を追加分だけ求め直す。追記で作っても、全体から作っても同じ値。
 
 use std::fmt;
 use std::sync::Arc;
@@ -28,7 +28,7 @@ struct Chunk {
     items: Vec<Item>,
 }
 
-/// 追記だけの配列。中身を変えずに写すのは軽い（切れ目の `Arc` を写すだけ）。
+/// 追記だけの配列。内容を変えずにコピーするのは軽い（切れ目の `Arc` をコピーするだけ）。
 #[derive(Clone)]
 pub struct AppendLog {
     chunks: Vec<Arc<Chunk>>,
@@ -74,7 +74,7 @@ impl AppendLog {
         self.count == 0
     }
 
-    /// 連鎖のダイジェスト（`op::append_chain` を先頭から順に当てたもの）。
+    /// 連鎖のダイジェスト（`op::append_chain` を先頭から順に適用したもの）。
     pub fn chain(&self) -> Digest {
         self.chain
     }
@@ -109,7 +109,7 @@ impl AppendLog {
             .flat_map(|c| c.items.iter().map(|it| it.value.as_ref()))
     }
 
-    /// `from` 番目から後ろの要素を返す（追記した分だけを読むとき）。
+    /// `from` 番目から後ろの要素を返す（追記分だけを読むとき）。
     pub fn iter_from(&self, from: usize) -> impl Iterator<Item = &Value> + '_ {
         let start = from / CHUNK;
         let skip = from % CHUNK;
@@ -120,13 +120,13 @@ impl AppendLog {
             .skip(skip)
     }
 
-    /// 要素を写した配列（保存の形にするとき）。
+    /// 要素をコピーした配列（保存の形にするとき）。
     pub fn to_vec(&self) -> Vec<Value> {
         self.iter().cloned().collect()
     }
 
     /// 要素を足した新しい配列（`self` は変えない。前の切れ目は共有する）。`items` は正規の形の値と、その正規の JSON の
-    /// 長さの組（呼び手が確かめたもの）。
+    /// 長さの組（呼び出し側が確認したもの）。
     pub(crate) fn extend(
         &self,
         items: impl IntoIterator<Item = (Value, usize)>,
@@ -141,7 +141,7 @@ impl AppendLog {
                 value: Arc::new(value),
                 len,
             };
-            // 最後の切れ目に空きがあれば、その写しに足す（共有している切れ目は書き換えない）
+            // 最後の切れ目に空きがあれば、そのコピーに足す（共有している切れ目は書き換えない）
             let open = match tail.as_mut() {
                 Some(t) => t,
                 None => {
@@ -174,7 +174,7 @@ impl AppendLog {
         Ok(out)
     }
 
-    /// `older` と共有している先頭の要素の数（切れ目と要素の `Arc` の同一性で見る。中身が同じでも共有していなければ数えない）。
+    /// `older` と共有している先頭の要素の数（切れ目と要素の `Arc` の同一性で見る。内容が同じでも共有していなければ数えない）。
     pub fn shared_prefix(&self, older: &AppendLog) -> usize {
         let mut n = 0usize;
         for (a, b) in self.chunks.iter().zip(&older.chunks) {
@@ -194,7 +194,7 @@ impl AppendLog {
         n
     }
 
-    /// `older` と共有していない分の見積もり（バイト）：共有していない要素の正規の JSON の長さと、写した切れ目・切れ目の列の
+    /// `older` と共有していない部分の見積もり（バイト）：共有していない要素の正規の JSON の長さと、写像した切れ目・切れ目の列の
     /// 番地の分（要素 1 つ 16 バイト、切れ目 1 つ 8 バイト）。履歴の上限に使う（アロケータの値ではなく決定的な見積もり）。
     pub(crate) fn unshared_bytes(&self, older: &AppendLog) -> u64 {
         let mut bytes = (self.chunks.len() as u64).saturating_mul(8);
@@ -263,7 +263,7 @@ mod tests {
         assert_eq!(step.chain(), chain);
     }
 
-    /// 足しても前の版は変わらず、満ちた切れ目は共有する。共有している先頭の数と、共有していない分の見積もり。
+    /// 足しても前のバージョンは変わらず、満ちた切れ目は共有する。共有している先頭の数と、共有していない部分の見積もり。
     #[test]
     fn appending_shares_full_chunks() {
         let a = AppendLog::new().extend((0..CHUNK + 10).map(item)).unwrap();
@@ -274,10 +274,10 @@ mod tests {
         assert_eq!(b.shared_prefix(&a), a.len());
         assert_eq!(a.shared_prefix(&b), a.len());
         let (_, len) = item(1000);
-        // 写した最後の切れ目（11 要素）の番地と、切れ目の列の番地と、新しい要素の長さ
+        // コピーした最後の切れ目（11 要素）の番地と、切れ目の列の番地と、新しい要素の長さ
         assert_eq!(b.unshared_bytes(&a), 2 * 8 + 11 * 16 + len as u64);
         assert_eq!(a.unshared_bytes(&a), 2 * 8);
-        // 中身が同じでも、別に作った配列は共有しない
+        // 内容が同じでも、別に作った配列は共有しない
         let c = AppendLog::new().extend((0..CHUNK + 10).map(item)).unwrap();
         assert_eq!(c.chain(), a.chain());
         assert_eq!(c.shared_prefix(&a), 0);

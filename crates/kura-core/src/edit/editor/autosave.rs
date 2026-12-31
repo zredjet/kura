@@ -1,10 +1,10 @@
 //! 下書きを置くスレッド（docs/editing.md §12.12「下書き」。エディタごとに 1 つ）。
 //!
-//! - エディタは頭が変わるたび（確定・取り消し・やり直し）に、置く中身（頭の文書のスナップショット・土台・待っている保存の
-//!   ジョブ）か「捨てる」を頼む。頼みは最新の 1 つだけを持つ（古いものは置かない）。
+//! - エディタはヘッドが変わるたび（確定・取り消し・やり直し）に、置く内容（ヘッドの文書のスナップショット・土台・待っている保存の
+//!   ジョブ）か「捨てる」を要求する。要求は最新の 1 つだけを持つ（古いものは置かない）。
 //! - 置くのは前に置いてから [`INTERVAL`] たってから（間引き）。文書を保存の形にして部品に分けて DB に書く（`drafts::save`）
-//!   のはこのスレッドで、1 手の往復に載せない（5 万本の筆の文書の `to_graph` は約 24 ms）。
-//! - エディタを閉じるときは、待っている頼みをすぐ置いてから止める（[`Autosave::close`]）。アプリが落ちても、最後に置いた
+//!   のはこのスレッドで、1 操作の往復に載せない（5 万本のブラシの文書の `to_graph` は約 24 ms）。
+//! - エディタを閉じるときは、待っている要求をすぐ置いてから止める（[`Autosave::close`]）。アプリが落ちても、最後に置いた
 //!   下書きから開き直せる（S17）。
 
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -20,15 +20,15 @@ use crate::library::Library;
 /// 下書きを置く間隔の下限。
 pub const INTERVAL: Duration = Duration::from_secs(3);
 
-/// 置く頼み。
+/// 置く要求し。
 pub(super) enum DraftJob {
-    /// 頭の文書（`snapshot`）と土台を置く。`after_job` はエディタが積んだ保存のジョブ（`base` はその土台）。
+    /// ヘッドの文書（`snapshot`）と土台を置く。`after_job` はエディタが投入した保存のジョブ（`base` はその土台）。
     Put {
         snapshot: Snapshot,
         base: Base,
         after_job: Option<i64>,
     },
-    /// 下書きを捨てる（保存した頭に戻った）。
+    /// 下書きを捨てる（保存したヘッドに戻った）。
     Discard,
 }
 
@@ -53,7 +53,7 @@ type Shared = Arc<(Mutex<Queue>, Condvar)>;
 pub(super) struct Autosave {
     shared: Shared,
     thread: Mutex<Option<JoinHandle<()>>>,
-    /// スレッドを起こせなかったときに、その場で書くためのもの。
+    /// スレッドを起動できなかったときに、その場で書くためのもの。
     library: Arc<Library>,
     item_id: i64,
     threaded: bool,
@@ -62,7 +62,7 @@ pub(super) struct Autosave {
 }
 
 impl Autosave {
-    /// アイテム `item_id` の下書きを置くスレッドを起こす（間隔は `interval`）。スレッドを起こせなければ、頼んだときにその場で
+    /// アイテム `item_id` の下書きを置くスレッドを起動する（間隔は `interval`）。スレッドを起動できなければ、要求したときにその場で
     /// 書く。
     pub(super) fn start(library: Arc<Library>, item_id: i64, interval: Duration) -> Self {
         let shared: Shared = Arc::new((Mutex::new(Queue::default()), Condvar::new()));
@@ -71,7 +71,7 @@ impl Autosave {
             .name("kura-edit-draft".into())
             .spawn(move || run(&worker, &lib, item_id, interval))
             .map_err(
-                |err| tracing::warn!(%err, "下書きのスレッドを起こせません（その場で書きます）"),
+                |err| tracing::warn!(%err, "下書きのスレッドを起動できません（その場で書きます）"),
             )
             .ok();
         Self {
@@ -84,7 +84,7 @@ impl Autosave {
         }
     }
 
-    /// 下書きを置かないもの（レシピの見本のモード：見本のアイテムの下書きに触れない。スレッドは起こさない）。
+    /// 下書きを置かないもの（レシピの見本のモード：見本のアイテムの下書きに触れない。スレッドは起動しない）。
     pub(super) fn off(library: Arc<Library>, item_id: i64) -> Self {
         Self {
             shared: Arc::new((Mutex::new(Queue::default()), Condvar::new())),
@@ -105,7 +105,7 @@ impl Autosave {
         self.shared.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// 頼む（前の頼みは置き換える）。
+    /// 要求する（前の要求は置き換える）。
     pub(super) fn request(&self, job: DraftJob) {
         if self.off {
             return;
@@ -147,7 +147,7 @@ impl Autosave {
         q.write_gen > start_gen && q.last_write_ok
     }
 
-    /// 待っている頼みを取り消す（下書きを捨てる前）。
+    /// 待っている要求を取り消す（下書きを捨てる前）。
     pub(super) fn cancel_pending(&self) {
         let mut q = self.lock();
         q.pending = None;
@@ -161,7 +161,7 @@ impl Autosave {
         }
     }
 
-    /// 待っている頼みをすぐ書き、書き終えるまで待つ（テスト用）。
+    /// 待っている要求をすぐ書き、書き終えるまで待つ（テスト用）。
     #[cfg(test)]
     pub(super) fn flush(&self) {
         let mut q = self.lock();
@@ -180,7 +180,7 @@ impl Autosave {
         q.flush = false;
     }
 
-    /// 待っている頼みを書いてから止める（2 回目からは何もしない）。
+    /// 待っている要求を書いてから止める（2 回目からは何もしない）。
     pub(super) fn close(&self) {
         let handle = self
             .thread
@@ -274,7 +274,7 @@ mod tests {
     use kura_engine::session::{EditSession, HistoryLimits};
     use kura_engine::{Digest, Engine, Graph};
 
-    /// 頭の文書のスナップショット（反転を `n` 個）。
+    /// ヘッドの文書のスナップショット（反転を `n` 個）。
     fn snapshot(engine: &Engine, n: usize) -> Snapshot {
         let mut g = Graph::new_single();
         for _ in 0..n {
@@ -300,8 +300,8 @@ mod tests {
             .map(|d| d.doc)
     }
 
-    /// 間引き（間隔 1 時間）：1 回目の頼みはすぐ置き、間隔の中の 2 回目・3 回目は置かずに最新の 1 つだけを持つ。閉じると待っている
-    /// 最新の頼みを置いてから止まり（S17 の前提：閉じても最後の下書きが残る）、閉じたあとの頼みは何もしない。
+    /// 間引き（間隔 1 時間）：1 回目の要求はすぐ置き、間隔の中の 2 回目・3 回目は置かずに最新の 1 つだけを持つ。閉じると待っている
+    /// 最新の要求を置いてから止まり（S17 の前提：閉じても最後の下書きが残る）、閉じたあとの要求は何もしない。
     #[test]
     fn requests_are_thinned_and_the_last_one_is_written_on_close() {
         let dir = tempfile::tempdir().unwrap();
@@ -331,15 +331,15 @@ mod tests {
         autosave.request(put(1));
         let deadline = Instant::now() + Duration::from_secs(30);
         while draft_root(&library, item) != Some(root(1)) {
-            assert!(Instant::now() < deadline, "1 回目の頼みが置かれません");
+            assert!(Instant::now() < deadline, "1 回目の要求が置かれません");
             std::thread::sleep(Duration::from_millis(5));
         }
-        // 間隔の中の頼みは置かない（最新の 1 つだけを持つ）
+        // 間隔の中の要求は置かない（最新の 1 つだけを持つ）
         autosave.request(put(2));
         autosave.request(put(3));
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(draft_root(&library, item), Some(root(1)));
-        // 閉じると、待っている最新の頼みを置いてから止まる
+        // 閉じると、待っている最新の要求を置いてから止まる
         autosave.close();
         assert_eq!(draft_root(&library, item), Some(root(3)));
         assert!(
@@ -348,9 +348,9 @@ mod tests {
                 .read(|c| crate::edit::store::doc_id_by_digest(c, &root(2)))
                 .unwrap()
                 .is_none(),
-            "置き換えた頼みは書かない"
+            "置き換えた要求は書かない"
         );
-        // 閉じたあとの頼みは何もしない（2 回閉じても何もしない）
+        // 閉じたあとの要求は何もしない（2 回閉じても何もしない）
         autosave.request(DraftJob::Discard);
         autosave.close();
         std::thread::sleep(Duration::from_millis(50));

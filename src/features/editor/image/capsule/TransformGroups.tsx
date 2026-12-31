@@ -479,7 +479,7 @@ const LIQUIFY_ICONS: Record<LiquifySubtool, ReactNode> = {
   reconstruct: <LiquifyReconstructIcon size={14} />,
 };
 
-/** ゆがみ（Y）の下部ガラスカプセル（5 道具アイコンセグメント・大きさ・強さ・［詳細 ▾］。M24 段 6）。 */
+/** ゆがみ（Y）の下部ガラスカプセル（5 ツールアイコンセグメント・大きさ・強さ・［詳細 ▾］。M24 段 6）。 */
 export function LiquifyGroup() {
   const subtool = useToolStore((s) => s.liquifySubtool);
   const size = useToolStore((s) => s.liquifySize);

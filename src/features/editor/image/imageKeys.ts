@@ -2,28 +2,28 @@
  * 画像エディタのキー（design.md §6 の「画像エディタ」の列。種類によらないキーは `../editorKeys.ts`）。
  *
  * メニューが送ったキー（離したキーが来ない、あるいはライブラリ向けの「ループを試聴（L）」等）では、
- * 押している間だけの道具・比較・1 文字ツールキーを起動しない。
+ * 押している間だけのツール・比較・1 文字ツールキーを起動しない。
  *
  * | キー | 動き |
  * |---|---|
  * | V・Y・C / ⇧C・H・I | 移動・ゆがみ・切り抜き／遠近の補正・手のひら・スポイト |
  * | ⌘T | 自由変形を開始（選択あり時は選択範囲内の画素を 1 単位として変形） |
- * | M / ⇧M・L / ⇧L・W / ⇧W | 図形選択・パス選択・色と筆選択（⇧ で組内サイクル） |
- * | B / ⇧B・E・G / ⇧G | 柔らかい筆／ペン・消しゴム・塗りつぶし／グラデーション |
+ * | M / ⇧M・L / ⇧L・W / ⇧W | 図形選択・パス選択・色とブラシ選択（⇧ で組内サイクル） |
+ * | B / ⇧B・E・G / ⇧G | 柔らかいブラシ／ペン・消しゴム・塗りつぶし／グラデーション |
  * | J / ⇧J・S・R / ⇧R・O / ⇧O | スポット修復／修復ブラシ・コピースタンプ・指先／ぼかし／シャープ・覆い焼き／焼き込み／スポンジ |
  * | 移動ツールの間（キャンバス側）：矢印（⇧ で 10px） | 選択レイヤーを 1px / 10px 移動（`merge`） |
- * | Q | 覆い表示切替 |
+ * | Q | オーバーレイ表示切替 |
  * | ⌘A・⌘D・⇧⌘I | すべて選択・選択解除・選択範囲を反転（⌘I 情報パネルと非衝突） |
  * | 自由変形・ワープ・遠近の補正の間：矢印（⇧ で 10px）・↵・esc | 枠／制御点／ピン／スライダーを動かす・適用・ドラッグ中ロールバック／やめる |
  * | 切り抜きの間：矢印（⇧ で 10px）・↵・esc | 枠を動かす・切り抜く・やめる |
  * | Space（押している間） | 手のひら |
- * | ⌥（押している間） | スポイト（柔らかい筆・ペン・消しゴム・塗りつぶし・グラデーション時。選択道具・修正道具中は各道具優先） |
- * | [ ] / ⇧[ ⇧]（JIS/US 安全・比較 `\`/`¥`/`IntlYen` 非衝突） | M23 柔らかい筆・修正・ゆがみ：適応刻み＆硬さ ±10%／ドットペン・ドット消しゴム・筆で選ぶ：±1／±10／非ブラシ：無反応 |
+ * | ⌥（押している間） | スポイト（柔らかいブラシ・ペン・消しゴム・塗りつぶし・グラデーション時。選択ツール・修正ツール中は各ツール優先） |
+ * | [ ] / ⇧[ ⇧]（JIS/US 安全・比較 `\`/`¥`/`IntlYen` 非衝突） | M23 柔らかいブラシ・修正・ゆがみ：適応刻み＆硬さ ±10%／ドットペン・ドット消しゴム・ブラシで選ぶ：±1／±10／非ブラシ：無反応 |
  * | ← → | 前・次のコマ（アニメの画像） |
  * | ⌘0・⌘1・⌘+・⌘− | 全体を表示・100%・拡大・縮小（表示メニューの項目もこのキー） |
  * | ⌘R | 定規の表示切替 |
  * | ⌫ | ① 文字入力 → ② 多角形 1 点戻し → ③ `data-key-owner` → ④ 右パネル内フォーカス時は操作削除 → ⑤ キャンバス＆選択あり時は選択範囲を消す |
- * | esc | 比較中 →（ポップオーバーは各部品）→ 作成中パス／グラデ／変形・遠近ドラッグ 1 段ロールバック → 描画・修正・ゆがみストリーミング中止 → WB・切り抜き・自由変形・ワープ・遠近の補正 → L4 編集面 → 選択範囲解除 → 閉じる |
+ * | esc | 比較中 →（ポップオーバーは各部品）→ 作成中パス／グラデ／変形・遠近ドラッグ 1 段ロールバック → 描画・修正・ゆがみストリーミング中止 → WB・切り抜き・自由変形・ワープ・遠近の補正 → L4 編集パネル → 選択範囲解除 → 閉じる |
  */
 
 import { isKeyControl, isReplayed } from '../../../lib/keys';
@@ -142,11 +142,11 @@ const SELECTION_GROUP_KEYS: Record<string, SelectionToolGroup> = {
   w: 'colorBrush',
 };
 
-/** ⌥ で一時的にスポイトにする道具（選択道具は ⌥＝引く、修復・コピースタンプは ⌥＝ソース指定を優先するため含めない）。 */
+/** ⌥ で一時的にスポイトにするツール（選択ツールは ⌥＝引く、修復・コピースタンプは ⌥＝ソース指定を優先するため含めない）。 */
 const PAINTING: readonly EditorTool[] = ['softBrush', 'pen', 'eraser', 'fill', 'gradient'];
 
 /**
- * 筆の大きさ／硬さのキー（[ は −1、] は +1、ほかは 0）。⇧ を押すと `key` は { } になる（US・JIS とも）。
+ * ブラシの大きさ／硬さのキー（[ は −1、] は +1、ほかは 0）。⇧ を押すと `key` は { } になる（US・JIS とも）。
  * `key` が括弧でない配列では、キーの位置（`code`）で見る。
  */
 function bracketOf(e: KeyboardEvent, key: string): number {
@@ -157,7 +157,7 @@ function bracketOf(e: KeyboardEvent, key: string): number {
   return 0;
 }
 
-/** イベントの発生元または現在のフォーカスが右パネルまたは案 L4 フローティング編集面の中にあるか（⌫ 優先順位④・S-M1）。 */
+/** イベントの発生元または現在のフォーカスが右パネルまたは案 L4 フローティング編集パネルの中にあるか（⌫ 優先順位④・S-M1）。 */
 function isInSidePanel(target: EventTarget | null): boolean {
   const selector = '[data-editor-panel], [data-editor-floating]';
   if (target instanceof Element && target.closest(selector) !== null) return true;
@@ -610,8 +610,8 @@ function down(e: KeyboardEvent, key: string): boolean | null {
     }
     if (!e.altKey && nudgeCropRect(key, e.shiftKey)) return true;
   }
-  // 押している間だけの道具（メニューが送ったキーでは替えない：離したキーが来ず、戻らなくなる）
-  // 確定済みマスク筆編集（［筆で直す］）中は ⌥＝減算ブラシを優先するためスポイトにしない
+  // 押している間だけのツール（メニューが送ったキーでは替えない：離したキーが来ず、戻らなくなる）
+  // 確定済みマスクブラシ編集（［ブラシで直す］）中は ⌥＝減算ブラシを優先するためスポイトにしない
   // コピースタンプ／修復ブラシ中は ⌥＝ソース指定モード（スポイトへ切り替えない）
   if (key === 'Alt') {
     if (isReplayed(e)) return false;
@@ -659,9 +659,9 @@ function down(e: KeyboardEvent, key: string): boolean | null {
       }
       return null;
     }
-    // 確定済みマスク筆編集（［筆で直す］）・自由変形／ワープ・遠近の補正中にキャンバス側で ⌫ を押しても操作削除や選択消去へ誤爆させない
+    // 確定済みマスクブラシ編集（［ブラシで直す］）・自由変形／ワープ・遠近の補正中にキャンバス側で ⌫ を押しても操作削除や選択消去へ誤爆させない
     if (s.maskPaintMode || s.freeTransform || s.perspective) return true;
-    // M25 段 6：ベクターペン（P）で選択中のアンカー点がある間はレイヤー削除ではなくアンカー点のみ 1 手削除する
+    // M25 段 6：ベクターペン（P）で選択中のアンカー点がある間はレイヤー削除ではなくアンカー点のみ 1 操作削除する
     if (
       useToolStore.getState().tool === 'vectorPen' &&
       !s.crop &&
@@ -682,17 +682,17 @@ function down(e: KeyboardEvent, key: string): boolean | null {
     return null;
   }
 
-  // メニュー再送（ライブラリ向け「ループを試聴（L）」等）の 1 文字キーでは選択道具・覆い表示・M23 道具を起動しない
+  // メニュー再送（ライブラリ向け「ループを試聴（L）」等）の 1 文字キーでは選択ツール・オーバーレイ表示・M23 ツールを起動しない
   if (key.length === 1 && isReplayed(e)) return false;
 
-  // 選択道具 3 組（M/⇧M・L/⇧L・W/⇧W）
+  // 選択ツール 3 組（M/⇧M・L/⇧L・W/⇧W）
   const selGroup = SELECTION_GROUP_KEYS[key];
   if (selGroup) {
     activateSelectionToolGroup(selGroup, e.shiftKey);
     return true;
   }
 
-  // 覆い表示切替（Q）：筆編集モード中は赤⇔暗幕の色調切替、確定マスク覆い表示中は覆い解除、通常時は選択覆い切替
+  // オーバーレイ表示切替（Q）：ブラシ編集モード中は赤⇔暗幕の色調切替、確定マスクオーバーレイ表示中はオーバーレイ解除、通常時は選択オーバーレイ切替
   if (key === 'q' && !e.shiftKey) {
     if (s.maskPaintMode !== null) {
       toggleMaskOverlayTone();
@@ -762,9 +762,9 @@ function down(e: KeyboardEvent, key: string): boolean | null {
   }
 
   // [ / ]・⇧[ / ⇧] 厳密 3 分岐（JIS/US 安全・比較 `\`/`¥`/`IntlYen` 非衝突）：
-  // ① M23 柔らかい筆・柔らかい消しゴム・修復／スタンプ・修正 6 種：[ / ] 適応刻み・⇧[ / ⇧] 硬さ ±10%
-  // ② ドット絵ペン・ドット消しゴム・筆で選ぶ・マスク筆編集：[ / ] ±1・⇧[ / ⇧] ±10
-  // ③ 非ブラシ道具：無反応（値を一切変えず、背後のプレイヤーにも漏らさない）
+  // ① M23 柔らかいブラシ・柔らかい消しゴム・修復／スタンプ・修正 6 種：[ / ] 適応刻み・⇧[ / ⇧] 硬さ ±10%
+  // ② ドット絵ペン・ドット消しゴム・ブラシで選ぶ・マスクブラシ編集：[ / ] ±1・⇧[ / ⇧] ±10
+  // ③ 非ブラシツール：無反応（値を一切変えず、背後のプレイヤーにも漏らさない）
   const bracket = bracketOf(e, key);
   if (bracket !== 0) {
     const tools = useToolStore.getState();
@@ -792,7 +792,7 @@ function down(e: KeyboardEvent, key: string): boolean | null {
     return true;
   }
 
-  // 移動ツール時のキャンバス側矢印キー 1px / ⇧10px 微調整（右パネル内フォーカス時は核へ回す）
+  // 移動ツール時のキャンバス側矢印キー 1px / ⇧10px 微調整（右パネル内フォーカス時はカーネルへ回す）
   const shownTool = s.temporary ?? useToolStore.getState().tool;
   const multiFrame = isMultiFrameImage(s.view, useEditorStore.getState().source);
   if (
@@ -828,7 +828,7 @@ function down(e: KeyboardEvent, key: string): boolean | null {
   }
 }
 
-/** キーを離したとき（押している間だけの道具・比較表示を戻す）。 */
+/** キーを離したとき（押している間だけのツール・比較表示を戻す）。 */
 function up(e: KeyboardEvent): boolean {
   const s = useImageStore.getState();
   if (s.compare?.source === 'key' && isCompareHoldKeyUp(e)) {

@@ -1,6 +1,6 @@
 //! 再生キュー（docs/playlists.md §5.1 の Slot 列）。
 //!
-//! キューは `playlist::resolve` と `playlist::build_queue`（選択から作るその場のキューも、エントリの列にして同じ道を通る。
+//! キューは `playlist::resolve` と `playlist::build_queue`（選択から作るその場のキューも、エントリの列にして同じ経路を通る。
 //! フォント・3D は `resolve` が除く）で作る。ここはスロットの型と、キューの長さだけを持つ。
 
 use rusqlite::{Connection, OptionalExtension};

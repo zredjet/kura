@@ -1,4 +1,4 @@
-//! 共有ホモグラフィ・線形光畳み込み核（M24 段 1。docs/editing.md §5.2・§24.1・§24.2・§19.5）。
+//! 共有ホモグラフィ・線形光畳み込みカーネル（M24 段 1。docs/editing.md §5.2・§24.1・§24.2・§19.5）。
 //!
 //! - `image.rotate`・`image.transform`・`image.perspective`・`image.warp`・`image.liquify` で
 //!   線形光乗算済み `f32` 畳み込み（`bilinear`・`lanczos3`）と最近傍（`nearest`）、および
@@ -49,7 +49,7 @@ pub enum WarpFilter {
 }
 
 impl WarpFilter {
-    /// フィルタ核の半径（`Reach`・タイル切り出し用）。
+    /// フィルタカーネルの半径（`Reach`・タイル切り出し用）。
     pub fn radius(self) -> u32 {
         match self {
             Self::Nearest => 0,
@@ -279,7 +279,7 @@ fn normalize_sign_at(mut m: [[f64; 3]; 3], cx: f64, cy: f64) -> Option<([[f64; 3
 
 /// 画素座標間の射影変換（逆写像＋順写像＋重心符号正規化済み分母）。
 ///
-/// - 描画時の逆写像：`eval_inv(ox, oy)` は出力連続座標 `(ox, oy)` を入力連続座標 `(sx, sy)` へ写す。
+/// - 描画時の逆写像：`eval_inv(ox, oy)` は出力連続座標 `(ox, oy)` を入力連続座標 `(sx, sy)` へコピーする。
 ///   $w \le 10^{-6} \cdot w_c$（消失線裏側）は `None` を返す。
 /// - `Reach::Transform` 用：`inv_px`（出力画素 → 入力画素）と `fwd_px`（入力画素 → 出力画素）を保持する。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -301,7 +301,7 @@ pub struct Homography {
 }
 
 impl Homography {
-    /// 入力矩形 `[0, iw] × [0, ih]` の 4 隅を出力ローカル座標 `q[0..4]` へ写すホモグラフィを構築する
+    /// 入力矩形 `[0, iw] × [0, ih]` の 4 隅を出力ローカル座標 `q[0..4]` へコピーするホモグラフィを構築する
     /// （`image.transform` および `image.perspective` の `sliders` モード用）。
     pub fn from_forward_quad(q: &[[f64; 2]; 4], iw: f64, ih: f64) -> Option<Self> {
         if !iw.is_finite() || !ih.is_finite() || iw <= 0.0 || ih <= 0.0 {

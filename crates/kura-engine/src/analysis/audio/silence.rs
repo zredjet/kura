@@ -6,12 +6,12 @@
 //! - `content`：最初と最後の「音あり」のフレームの [start, end)（end は最後の音ありのフレーム + 1）。全部が無音
 //!   （長さ 0 を含む）なら null。`lead` = start、`trail` = frames − end（null なら どちらも frames）。将来の「無音の
 //!   トリム」は同じ解析を同じ引数で申告して `content` で切る（E26。段 8 では「`content` で `audio.trim` すると、もう一度
-//!   解析した余白が 0」を確かめる）。
-//! - クリップ：`clipRuns` は 16 ビットの格子（`codec::pcm::quantize(x, 16)`。波形の段と同じ）の同じ端（32,767 か
-//!   −32,768）に 3 標本以上続く列の数（チャンネルごとに数えて足す。Audacity の既定と同じ 3。1・2 標本だけ端に触れるのは
+//!   解析した余白が 0」を確認する）。
+//! - クリップ：`clipRuns` は 16 ビットの格子（`codec::pcm::quantize(x, 16)`。波形のレベルと同じ）の同じ端（32,767 か
+//!   −32,768）に 3 サンプル以上続く列の数（チャンネルごとに数えて足す。Audacity の既定と同じ 3。1・2 サンプルだけ端に触れるのは
 //!   ピークをそろえた音声でふつうに起きるので数えない。正の端と負の端が交互なら続きにしない。NaN は 0 で列を切る）。
-//!   `overs` は |x| > 1 の有限の標本の数（整数で書き出すと割れる）、`nonFinite` は NaN・±∞ の標本の数。
-//! - 並列はチャンネルごと（チャンネルの中は直列。65,536 標本ごとに中止を確かめる）。
+//!   `overs` は |x| > 1 の有限のサンプルの数（整数で書き出すと割れる）、`nonFinite` は NaN・±∞ のサンプルの数。
+//! - 並列はチャンネルごと（チャンネルの中は直列。65,536 サンプルごとに中止を確認する）。
 //! - 閾値の dB → 倍率が浮動小数（crate::math）なので `Numeric::Float`。比べるのは f64 の比較だけ。
 
 use serde::{Deserialize, Serialize};
@@ -37,7 +37,7 @@ pub struct SilenceParams {
 
 /// 閾値の既定（dBFS）。
 pub const DEFAULT_THRESHOLD_DB: f64 = -60.0;
-/// クリップの列とみなす長さ（標本）。
+/// クリップの列とみなす長さ（サンプル）。
 pub const CLIP_RUN: u64 = 3;
 
 impl Default for SilenceParams {
@@ -77,11 +77,11 @@ pub struct SilenceReport {
     pub lead: u64,
     /// 後ろの無音（フレーム。frames − content の end。null なら frames）。
     pub trail: u64,
-    /// 16 ビットの格子の同じ端に 3 標本以上続く列の数（チャンネルの合計）。
+    /// 16 ビットの格子の同じ端に 3 サンプル以上続く列の数（チャンネルの合計）。
     pub clip_runs: u64,
-    /// |x| > 1 の有限の標本の数（チャンネルの合計）。
+    /// |x| > 1 の有限のサンプルの数（チャンネルの合計）。
     pub overs: u64,
-    /// NaN・±∞ の標本の数（チャンネルの合計）。
+    /// NaN・±∞ のサンプルの数（チャンネルの合計）。
     pub non_finite: u64,
 }
 crate::json_output!(SilenceReport);
@@ -98,11 +98,11 @@ struct ChannelState {
     /// 続いている端の列の長さと、その端（1・−1・0）。
     run: u64,
     side: i8,
-    /// 走査した標本の数（次の標本の位置）。
+    /// 走査したサンプルの数（次のサンプルの位置）。
     i: u64,
 }
 
-/// 中止を確かめる間隔（標本）。
+/// 中止を確認する間隔（サンプル）。
 const CHECK_EVERY: u64 = 1 << 16;
 
 /// 16 ビットの格子の正の端に写る最小より小さい値：`pcm::quantize(x, 16) == 32_767` ⇔ x > 32,766.5 / 32,768
@@ -112,7 +112,7 @@ const TOP: f32 = 65_533.0 / 65_536.0;
 const BOTTOM: f32 = -65_535.0 / 65_536.0;
 
 /// 16 ビットの格子の端：正の端 1、負の端 −1、ほか 0（`pcm::quantize(x, 16)` が 32,767・−32,768 か。NaN は 0）。
-/// 標本ごとに丸めずに、同じ境で比べる（テストで `quantize` と照らす）。
+/// サンプルごとに丸めずに、同じ境で比べる（テストで `quantize` と照合する）。
 fn rail(x: f32) -> i8 {
     if x > TOP {
         1
@@ -124,7 +124,7 @@ fn rail(x: f32) -> i8 {
 }
 
 impl ChannelState {
-    /// 続きの標本 `x` を数える（閾値 `t`。位置 `CHECK_EVERY` ごとに中止を確かめる）。
+    /// 続きのサンプル `x` を数える（閾値 `t`。位置 `CHECK_EVERY` ごとに中止を確認する）。
     fn scan(&mut self, x: &[f32], t: f64, cx: &AnalyzeCx<'_>) -> Result<(), EngineError> {
         for v in x {
             if self.i.is_multiple_of(CHECK_EVERY) {
@@ -287,7 +287,7 @@ impl Analysis for SilenceAnalysis {
     type Params = SilenceParams;
     type Output = SilenceReport;
 
-    /// 流れ（M13 段 2）：長さによらない状態で流して解ける（`scan` と同じ）。
+    /// 流れ（M13 段 2）：長さによらない状態でストリーミングで解ける（`scan` と同じ）。
     fn stream(p: &SilenceParams, input: &Shape) -> Option<Box<dyn AudioStream>> {
         let Shape::Audio {
             channels, frames, ..
@@ -386,7 +386,7 @@ impl Analysis for SilenceAnalysis {
                     seed: 72,
                 },
             },
-            // 閾値 0 dBFS：|x| > 1 の標本だけが音あり（乱数の音声は [−1, 1) なので全部が無音）
+            // 閾値 0 dBFS：|x| > 1 のサンプルだけが音あり（乱数の音声は [−1, 1) なので全部が無音）
             AnalysisExample {
                 name: "zero-db-threshold",
                 params: at(0.0),
@@ -400,7 +400,7 @@ impl Analysis for SilenceAnalysis {
                     meta: MetaGen::default(),
                 },
             },
-            // NaN は無音（前の無音の中の NaN は余白を縮めない）、±∞ は音あり（後ろの無音の中の +∞ の 3 標本が content を
+            // NaN は無音（前の無音の中の NaN は余白を縮めない）、±∞ は音あり（後ろの無音の中の +∞ の 3 サンプルが content を
             // 延ばし、16 ビットの格子の端の列になる）。nonFinite に数え、overs には数えない
             AnalysisExample {
                 name: "non-finite-edges",
@@ -438,7 +438,7 @@ impl Analysis for SilenceAnalysis {
                     ],
                 },
             },
-            // 音声のチャンク（65,536 フレーム。M13）の境を 2 つまたぐ長さ：無音と音の境と、クリップの列（+∞ の 3 標本）が
+            // 音声のチャンク（65,536 フレーム。M13）の境を 2 つまたぐ長さ：無音と音の境と、クリップの列（+∞ の 3 サンプル）が
             // チャンクの境に掛かる
             AnalysisExample {
                 name: "crosses-audio-chunks",
@@ -622,7 +622,7 @@ mod tests {
         assert_eq!((r.content, r.lead, r.trail, r.frames), (None, 0, 0, 0));
     }
 
-    /// クリップ：3 標本の列は 1 つ、2 標本は数えない、4 標本も 1 つ、正と負の交互は数えない、NaN は列を切る。
+    /// クリップ：3 サンプルの列は 1 つ、2 サンプルは数えない、4 サンプルも 1 つ、正と負の交互は数えない、NaN は列を切る。
     /// 端は 16 ビットの格子（16・24 ビットの元の最大値・−1.0・1 を超える値・+∞）。
     #[test]
     fn clip_runs_and_overs() {
@@ -647,7 +647,7 @@ mod tests {
         assert_eq!((r.clip_runs, r.overs), (2, 3));
     }
 
-    /// 例の値を直接確かめる（ゴールデンに凍結する前に）：NaN は無音、±∞ は音あり・端の列、nonFinite に数えて overs に
+    /// 例の値を直接確認する（ゴールデンに凍結する前に）：NaN は無音、±∞ は音あり・端の列、nonFinite に数えて overs に
     /// 数えない。総当たりの参照とも同じ。
     #[test]
     fn non_finite_examples() {

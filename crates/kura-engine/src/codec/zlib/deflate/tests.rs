@@ -1,4 +1,4 @@
-//! deflate の圧縮の試験。展開は自作（`inflate_exact`）と miniz_oxide の両方で照らす。
+//! deflate の圧縮の試験。展開は自作（`inflate_exact`）と miniz_oxide の両方で照合する。
 
 use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::Rng;
@@ -8,7 +8,7 @@ use crate::codec::zlib::inflate_exact;
 
 const LEVELS: [Level; 3] = [Level::Fast, Level::Balanced, Level::High];
 
-/// いろいろな中身（雑音・繰り返し・文字・0 の列・遠い写し・PNG の行のような差分）。
+/// いろいろな内容（雑音・繰り返し・文字・0 の列・遠いコピー・PNG の行のような差分）。
 fn sample(rng: &mut ChaCha8Rng, len: usize) -> Vec<u8> {
     let mut v = Vec::with_capacity(len);
     while v.len() < len {
@@ -26,7 +26,7 @@ fn sample(rng: &mut ChaCha8Rng, len: usize) -> Vec<u8> {
             }
             3 => v.extend((0..n).map(|i| b"the quick brown fox "[i % 20])),
             4 => {
-                // 小さい差分（フィルタを当てた行のような値）
+                // 小さい差分（フィルタを適用した行のような値）
                 v.extend((0..n).map(|_| {
                     let r = rng.next_u32();
                     if r.is_multiple_of(3) {
@@ -117,7 +117,7 @@ fn noise_is_stored() {
     let data: Vec<u8> = (0..400_000).map(|_| rng.next_u32() as u8).collect();
     for level in LEVELS {
         let z = check_round_trip(&data, level, "雑音");
-        // 頭 2・Adler 4・ブロック（記号 16,384 個）ごとに 5 バイト
+        // 先頭 2・Adler 4・ブロック（記号 16,384 個）ごとに 5 バイト
         assert!(
             z.len() <= data.len() + data.len() / 16_384 * 5 + 64,
             "{level:?} {}",
@@ -214,7 +214,7 @@ fn huffman_lengths_are_limited_and_complete() {
     }
 }
 
-/// 制限のない最小冗長の長さは、ハフマンの木（頻度の和の比べ）と同じ総ビット数になる。
+/// 制限のない最小冗長の長さは、ハフマンのツリー（頻度の和の比べ）と同じ総ビット数になる。
 #[test]
 fn huffman_lengths_are_optimal_without_the_limit() {
     let mut rng = crate::determinism::rng(7);

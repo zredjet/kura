@@ -42,7 +42,7 @@ const WHOLE: EditImageViewport = {
   focus: null,
 };
 
-/** 手で進める時計。 */
+/** 編集操作で進める時計。 */
 function fakeScheduler() {
   const frames: (() => void)[] = [];
   const timers = new Map<number, { cb: () => void; ms: number }>();
@@ -78,7 +78,7 @@ interface FakeBitmap extends TileBitmap {
   close: Mock<() => void>;
 }
 
-/** 読み込みを手で返す偽物。 */
+/** 読み込みを編集操作で返すダミー。 */
 function fakeLoader() {
   const pending = new Map<
     string,
@@ -149,11 +149,11 @@ describe('表示の結果とタイル', () => {
       url(1, 0, 1, 1),
       url(1, 0, 2, 1),
     ]);
-    // 右端・下端のタイルは小さい（RGBA8 の長さの確かめに使う）
+    // 右端・下端のタイルは小さい（RGBA8 の長さの確認に使う）
     expect(loader.load).toHaveBeenCalledWith(url(1, 0, 2, 1), 'rgba', 88, 44, 'srgb');
   });
 
-  it('変わったタイルだけを、その rev で取り直す（ほかは同じ URL・持っている絵のまま）', async () => {
+  it('変わったタイルだけを、その rev で取り直す（ほかは同じ URL・持っている画像のまま）', async () => {
     const { c, loader } = setup();
     c.applyView(view(), 0, WHOLE);
     for (const u of [...loader.urls]) await loader.resolve(u);
@@ -166,13 +166,13 @@ describe('表示の結果とタイル', () => {
     expect(loader.urls).toEqual([url(2, 0, 1, 0)]);
   });
 
-  it('要求した範囲の外のタイルは取りに行かない（有効でない。止まったら範囲を広げて頼み直す）', () => {
+  it('要求した範囲の外のタイルは取りに行かない（有効でない。止まったら範囲を広げて再要求する）', () => {
     const { c, loader } = setup();
     c.applyView(view(), 0, { ...WHOLE, rect: { x: 0, y: 0, w: 100, h: 100 } });
     expect(loader.urls).toEqual([url(1, 0, 0, 0)]);
   });
 
-  it('古い rev の URL が 404 なら、今の表示の rev で取り直す（中身は同じ）', async () => {
+  it('古い rev の URL が 404 なら、今の表示の rev で取り直す（内容は同じ）', async () => {
     const { c, loader } = setup();
     c.applyView(view(), 0, { ...WHOLE, rect: { x: 0, y: 0, w: 100, h: 100 } });
     await loader.resolve(url(1, 0, 0, 0));
@@ -221,7 +221,7 @@ describe('表示の結果とタイル', () => {
     expect(c.tiles.get('0/0/1/0')?.rev).toBe(11);
   });
 
-  it('描く中身：見えているタイルを画像の矩形の中に、拡大は最近傍で。市松模様は透明を持てる形式だけ', async () => {
+  it('描く内容：見えているタイルを画像の矩形の中に、拡大は最近傍で。市松模様は透明を持てる形式だけ', async () => {
     const { c, loader, clock, scenes } = setup();
     c.attach({ canvas: document.createElement('canvas'), checker: null });
     c.applyView(view(), 0, WHOLE);
@@ -236,7 +236,7 @@ describe('表示の結果とタイル', () => {
     expect(c.scene().checker).toBeNull();
   });
 
-  it('見えているタイルが出そろったら一度だけ ready を知らせる', async () => {
+  it('見えているタイルが出そろったら一度だけ ready を通知する', async () => {
     const { c, loader, onInfo } = setup();
     c.applyView(view(), 0, WHOLE);
     expect(c.scene().tiles).toHaveLength(0);
@@ -245,7 +245,7 @@ describe('表示の結果とタイル', () => {
     expect(onInfo).toHaveBeenLastCalledWith(expect.objectContaining({ ready: true }));
   });
 
-  it('段が替わった直後は、前の段のタイルで足りない所を埋める（その段の古い絵は出さない）', async () => {
+  it('レベルが替わった直後は、前のレベルのタイルで足りない部分を埋める（そのレベルの古い画像は出さない）', async () => {
     const { c, loader } = setup({ w: 4000, h: 2000 });
     const big = (over: Partial<EditImageView>) =>
       view({
@@ -275,7 +275,7 @@ describe('表示の結果とタイル', () => {
     expect(scene.tiles.every((t) => t.clip !== null)).toBe(true);
   });
 
-  it('段を替えたあとに rev が進んだら（中身が変わったら）、前の段のタイルで埋めない', async () => {
+  it('レベルを替えたあとに rev が進んだら（内容が変わったら）、前のレベルのタイルで埋めない', async () => {
     const { c, loader } = setup({ w: 4000, h: 2000 });
     const big = (over: Partial<EditImageView>) =>
       view({
@@ -301,13 +301,13 @@ describe('表示の結果とタイル', () => {
     c.setZoom(1);
     c.applyView(big({}), 1, WHOLE);
     expect(c.scene().tiles.some((t) => t.clip !== null)).toBe(true);
-    // 反転のように全体が変わった：段 2 の絵は編集の前の中身
+    // 反転のように全体が変わった：段 2 の画像は編集の前の内容
     c.applyView(big({ rev: 5 }), 2, WHOLE);
     c.panBy(-300, -200);
     expect(c.scene().tiles).toHaveLength(0);
   });
 
-  it('同じ段でも形が変わったら（all で大きさが違う）、その段の古い絵は出さない', async () => {
+  it('同じレベルでも形が変わったら（all で大きさが違う）、そのレベルの古い画像は出さない', async () => {
     const { c, loader } = setup();
     c.applyView(view(), 0, WHOLE);
     const old: FakeBitmap[] = [];
@@ -328,7 +328,7 @@ describe('表示の結果とタイル', () => {
     expect(old.every((b) => b.close.mock.calls.length === 1)).toBe(true);
   });
 
-  it('同じ形の all（中身だけが変わった）では、新しい絵が届くまで古い絵を出す', async () => {
+  it('同じ形の all（内容だけが変わった）では、新しい画像が届くまで古い画像を出す', async () => {
     const { c, loader } = setup();
     c.applyView(view(), 0, WHOLE);
     for (const u of [...loader.urls]) await loader.resolve(u);
@@ -336,7 +336,7 @@ describe('表示の結果とタイル', () => {
     expect(c.scene().tiles).toHaveLength(6);
   });
 
-  it('閉じたら絵をすべて close し、あとから届いた絵も close する', async () => {
+  it('閉じたら画像をすべて close し、あとから届いた画像も close する', async () => {
     const { c, loader } = setup();
     c.applyView(view(), 0, WHOLE);
     const first = await loader.resolve(url(1, 0, 0, 0));
@@ -347,8 +347,8 @@ describe('表示の結果とタイル', () => {
   });
 });
 
-describe('ズーム・パンと頼み直し', () => {
-  it('止まって 100ms で、見えている範囲と倍率 × DPR を頼み直す', () => {
+describe('ズーム・パンと再要求', () => {
+  it('止まって 100ms で、見えている範囲と倍率 × DPR を再要求する', () => {
     const { c, clock, onIdle } = setup({ dpr: 2, w: 4000, h: 3000 });
     c.setZoom(1);
     c.panBy(-10, 0);
@@ -380,7 +380,7 @@ describe('ズーム・パンと頼み直し', () => {
     expect(c.fitting).toBe(true);
   });
 
-  it('表示の結果で画像が小さくなったら（切り抜いた）、収め直した倍率で止まってから頼み直す', () => {
+  it('表示の結果で画像が小さくなったら（切り抜いた）、収め直した倍率で止まってから再要求する', () => {
     const { c, clock, onIdle } = setup({ dpr: 2, w: 4000, h: 3000 });
     const sized = (w: number, h: number, over: Partial<EditImageView> = {}) =>
       view({
@@ -404,7 +404,7 @@ describe('ズーム・パンと頼み直し', () => {
     expect(vp.scale).toBe(c.zoom * 2);
   });
 
-  it('収めていない表示で見ていた範囲が新しい画像の外になったら、新しい画像の中を頼み直す', () => {
+  it('収めていない表示で見ていた範囲が新しい画像の外になったら、新しい画像の中を再要求する', () => {
     const { c, clock, onIdle } = setup({ w: 4000, h: 3000 });
     const sized = (w: number, h: number, over: Partial<EditImageView> = {}) =>
       view({
@@ -431,21 +431,21 @@ describe('ズーム・パンと頼み直し', () => {
     expect(rect.y + rect.h).toBeLessThanOrEqual(750);
   });
 
-  it('開いた直後（表示の前）の大きさの置き直しでは頼み直さない', () => {
+  it('開いた直後（表示の前）の大きさの置き直しでは再要求しない', () => {
     const { c, clock, onIdle } = setup();
     c.setImage({ w: 1200, h: 600, pixelArt: false });
     expect(clock.timers.size).toBe(0);
     expect(onIdle).not.toHaveBeenCalled();
   });
 
-  it('フレームを替えたらすぐ頼み直す', () => {
+  it('フレームを替えたらすぐ再要求する', () => {
     const { c, onIdle } = setup();
     c.setFrame(2);
     expect(onIdle).toHaveBeenCalledWith(expect.objectContaining({ frame: 2 }));
   });
 });
 
-describe('仮の筆', () => {
+describe('仮のストローク', () => {
   const spec = {
     tool: 'pen' as const,
     color: { rgba: [255, 0, 0, 255] as [number, number, number, number], index: null },
@@ -481,14 +481,14 @@ describe('仮の筆', () => {
     expect(c.scene().overlays).toHaveLength(0);
   });
 
-  it('同じタイルを rev 6・rev 7 で：rev 6 が届いても rev 7 を待つ筆は外さず、rev 7 を読み終えてから外す', async () => {
+  it('同じタイルを rev 6・rev 7 で：rev 6 が届いても rev 7 を待つブラシは外さず、rev 7 を読み終えてから外す', async () => {
     const { c, loader } = setup();
     c.applyView(view(), 0, WHOLE);
     for (const u of [...loader.urls]) await loader.resolve(u);
     const draw = (seq: number, at: [number, number]) => {
       c.beginStroke(spec, at);
       const done = c.endStroke();
-      if (!done) throw new Error('筆がない');
+      if (!done) throw new Error('ブラシがない');
       c.strokeSent(done.pending, seq, 0);
     };
     const changed = (rev: number) =>
@@ -498,7 +498,7 @@ describe('仮の筆', () => {
     expect(loader.urls).toContain(url(6, 0, 0, 0));
     draw(6, [2, 2]);
     c.applyView(changed(7), 6, WHOLE);
-    // 鍵ごとに 1 本：rev 6 を読み終えるまで rev 7 は読まない（届く順が入れ替わらない）
+    // キーごとに 1 本：rev 6 を読み終えるまで rev 7 は読まない（届く順が入れ替わらない）
     expect(loader.urls).not.toContain(url(7, 0, 0, 0));
     await loader.resolve(url(6, 0, 0, 0));
     expect(c.scene().overlays).toHaveLength(2);
@@ -509,7 +509,7 @@ describe('仮の筆', () => {
     expect(c.tiles.get('0/0/0/0')?.rev).toBe(7);
   });
 
-  it('取り消しで rev が戻ったあとに届いた先の rev の絵は、今の絵を上書きしない', async () => {
+  it('取り消しで rev が戻ったあとに届いた先の rev の画像は、今の画像を上書きしない', async () => {
     const { c, loader } = setup();
     c.applyView(view(), 0, WHOLE);
     for (const u of [...loader.urls]) await loader.resolve(u);
@@ -522,14 +522,14 @@ describe('仮の筆', () => {
     expect(c.tiles.get('0/0/0/0')?.rev).toBe(1);
   });
 
-  it('断られた・やめた筆はすぐ外す', () => {
+  it('拒否された・やめたブラシはすぐ外す', () => {
     const { c } = setup();
     c.beginStroke(spec, [1, 1]);
     expect(c.cancelStroke()).toBe(true);
     expect(c.scene().overlays).toHaveLength(0);
     c.beginStroke(spec, [1, 1]);
     const done = c.endStroke();
-    if (!done) throw new Error('筆がない');
+    if (!done) throw new Error('ブラシがない');
     c.strokeSent(done.pending, 4, 0);
     c.onRejected(4, 0);
     expect(c.scene().overlays).toHaveLength(0);

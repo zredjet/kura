@@ -1,4 +1,4 @@
-//! 1 ブロック → 1 パケット（`lib/mapping0.c` の `mapping0_forward`。VBR・SSE でない枝）と、aoTuV のブロックをまたぐ状態。
+//! 1 ブロック → 1 パケット（`lib/mapping0.c` の `mapping0_forward`。VBR・SSE でないブランチ）と、aoTuV のブロックをまたぐ状態。
 //!
 //! # 移す C：`mapping0_forward`（mapping0.c:738–1322）
 //!
@@ -24,11 +24,11 @@
 //! 5. パケット（1200–1315。VBR は k = PACKETBLOBS/2 の 1 回だけ）：`0`（1 ビット）、mode（`modebits` ビット）、長い窓なら
 //!    lW・nW（各 1 ビット）、チャンネルごとに `floor1_encode`（nonzero と ilogmask）、`_vp_couple_quantize_normalize(k, …,
 //!    epeak, npeak, …, sliding_lowpass[W][k], ch, lowpass_residue)`、submap ごとに residue の class と forward（1271–1295。class の
-//!    前と forward の前の 2 回、nonzero の束と iwork の束を作り直す）、**aoTuV の窓の状態の更新（1297–1305：impadnum・lW_no・
+//!    前と forward の前の 2 回、nonzero のバンドルと iwork のバンドルを作り直す）、**aoTuV の窓の状態の更新（1297–1305：impadnum・lW_no・
 //!    lW_block_mode。[`AotuvWindowState::next`]）**。
 //!
 //! - `scale_dB`・`logfft`・`logmdct` の `+ .345` は double の定数（float に double を足して float に入れる）。
-//! - `#if 0` の解析の出力、`ANALYSIS` の枝は移さない。
+//! - `#if 0` の解析の出力、`ANALYSIS` のブランチは移さない。
 //!
 //! # aoTuV のブロックをまたぐ状態（[`AotuvState`]）
 //!
@@ -39,17 +39,17 @@
 //! # 段に分ける（mod.rs の移植の規則 12）
 //!
 //! `mapping0_forward` を、ブロックをまたぐ値の前後で分けた。直列の `mapping0_forward`（テストの基準）は、これらを C と同じ値になる
-//! 順に続けて呼ぶだけ。並列の書き出し（encoder.rs）は段 1・段 3 をブロックごとに並列に、段 0′・段 2 を直列に回す。
+//! 順に続けて呼ぶだけ。並列の書き出し（encoder.rs）は段 1・段 3 をブロックごとに並列に、レベル 0′・段 2 を直列に回す。
 //!
-//! - 段 0′ [`AotuvWindowState::next`]：aoTuV の窓の状態（block_mode の列だけで決まる。1297–1305）。
+//! - レベル 0′ [`AotuvWindowState::next`]：aoTuV の窓の状態（block_mode の列だけで決まる。1297–1305）。
 //! - 段 1 [`mapping0_analyze`]：上の 2（M2 の poste・窓・MDCT・FFT・logfft・local_ampmax）と、3 のうち `logmdct`（そのチャンネルの
-//!   MDCT だけで決まり、M1 で MDCT を書き換える前に作る。C と同じ値）。前のブロックの段 1〜3 に依らない（窓の状態は段 0′）。
+//!   MDCT だけで規則、M1 で MDCT を書き換える前に作る。C と同じ値）。前のブロックの段 1〜3 に依らない（窓の状態はレベル 0′）。
 //! - 段 2 [`mapping0_ampmax`]：`global_ampmax` を `local_ampmax` でチャンネルの順に更新する（C の 902 行。比較の形のまま）。
 //!   [`mapping0_lowcomp`]：M5 の lowcomp を進める（970–975。前の値とこのブロックの logmdct だけ）。[`mapping0_lastmdct`]：
-//!   このブロックが読む lastmdct（先頭 n/2 個）を写し、M3 SET lastmdct（psy.c:4461–4501）で進める（このブロックの logmdct・
-//!   block_mode・nW だけ。C では `_vp_offset_and_mix` の最後で進めるが、間で lastmdct を読む所はないので同じ値）。
+//!   このブロックが読む lastmdct（先頭 n/2 個）をコピーし、M3 SET lastmdct（psy.c:4461–4501）で進める（このブロックの logmdct・
+//!   block_mode・nW だけ。C では `_vp_offset_and_mix` の最後で進めるが、間で lastmdct を読む箇所はないので同じ値）。
 //! - 段 3 [`mapping0_encode`]：3 の残り（noise・tone・offset_and_mix・floor1_fit）と 5（パケット）。`global_ampmax`・lowcomp・
-//!   lastmdct の写しは段 2 の値。tempmdct（M3）だけは前のブロックの段 3 に依る（26 kHz 以上の impulse の続き）ので、呼ぶ側が
+//!   lastmdct のコピーは段 2 の値。tempmdct（M3）だけは前のブロックの段 3 に依る（26 kHz 以上の impulse の続き）ので、呼ぶ側が
 //!   ブロックの順に渡す（encoder.rs）。
 //!
 //! # 移さないもの
@@ -100,7 +100,7 @@ pub(crate) fn block_mode_of(blocktype: i32, w: i64) -> i32 {
 }
 
 /// aoTuV の窓の状態（`private_state` の `lW_block_mode`・`lW_no`・`impadnum`。codec_internal.h:90–92）。ブロックの
-/// `block_mode` の列だけで決まる（書き出しは段 0 の計画のあとに直列に作る）。初めは 0（`_vds_shared_init` の calloc と
+/// `block_mode` の列だけで決まる（書き出しはレベル 0 の計画のあとに直列に作る）。初めは 0（`_vds_shared_init` の calloc と
 /// block.c:317）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct AotuvWindowState {
@@ -138,7 +138,7 @@ impl AotuvWindowState {
 }
 
 /// aoTuV が `private_state` に持つブロックをまたぐ状態（codec_internal.h:85–92。block.c:313–317 で 0 に初期化）。
-/// 直列の C の形（`mapping0_forward`）はこれを 1 つ持って進める。並列の書き出し（encoder.rs）は窓の状態を段 0、lowcomp・lastmdct を
+/// 直列の C の形（`mapping0_forward`）はこれを 1 つ持って進める。並列の書き出し（encoder.rs）は窓の状態をレベル 0、lowcomp・lastmdct を
 /// 段 2、tempmdct を段 3 で進める（値は同じ）。
 #[derive(Debug, Clone, Default)]
 pub(crate) struct AotuvState {
@@ -170,7 +170,7 @@ pub(crate) struct Analysis {
     /// チャンネルごとに n 個：前半は logfft、後半は logmdct（C の `vb->pcm[i]` の使い方と同じ。C は段 3 で前半を logmask に使い回すが、
     /// 段 3 は別の領域に書くので、段 1 の結果は書き換えない）。
     pub spec: Vec<Vec<f32>>,
-    /// チャンネルごとに n/2 個：MDCT（C の `gmdct`。段 3 は M1 で書き換える写しを作る）。
+    /// チャンネルごとに n/2 個：MDCT（C の `gmdct`。段 3 は M1 で書き換えるコピーを作る）。
     pub gmdct: Vec<Vec<f32>>,
     /// チャンネルごと：C の `local_ampmax`（0 以下）。
     pub local_ampmax: Vec<f32>,
@@ -185,7 +185,7 @@ fn wi(w: i64) -> usize {
 
 /// 段 1（mapping0.c:783–902 と 936–950）：`pcm`（チャンネルごとに `blocksizes[W]` 個。この関数が持ち、logfft・logmdct の
 /// 領域に使い回す）から、M2 の poste・窓・MDCT・FFT・logfft・local_ampmax・logmdct。`lw_block_mode` は aoTuV の窓の状態
-/// （前のブロックの block_mode。段 0 の計画から決まる）。
+/// （前のブロックの block_mode。レベル 0 の計画から決まる）。
 pub(crate) fn mapping0_analyze(
     vd: &VorbisDspState,
     lw: i64,
@@ -312,7 +312,7 @@ pub(crate) fn mapping0_lowcomp(
     Ok(())
 }
 
-/// 段 2 の M3・M9 の lastmdct：チャンネルごとに、このブロックが読む lastmdct（前のブロックまでの値の先頭 n/2 個）を写して返し、
+/// 段 2 の M3・M9 の lastmdct：チャンネルごとに、このブロックが読む lastmdct（前のブロックまでの値の先頭 n/2 個）をコピーして返し、
 /// `lastmdct`（C の `b->mblock`）をこのブロックの logmdct で進める（`_vp_offset_and_mix` の最後の M3 SET lastmdct と同じ。
 /// 進めるのは `mdctbuf_flag` が 1（26 kHz 以上。VBR は bit_managed = 0・offset_select = 1）のときだけ）。
 pub(crate) fn mapping0_lastmdct(
@@ -349,7 +349,7 @@ pub(crate) fn mapping0_lastmdct(
 /// `a` は段 1 の結果（読むだけ。並列の書き出しはブロックごとに共有の結果から呼ぶ）、`global_ampmax` は段 2 の値、`window` は
 /// このブロックの前の aoTuV の窓の状態、`lowcomp` は段 2 で進めたこのブロックの M5 の値。`lastmdct`（チャンネルごと。先頭 n/2 個は
 /// 前のブロックまでの値。`_vp_offset_and_mix` が最後にこのブロックの値で書き換える）と `tempmdct`（チャンネルごと。M3 が読み書き
-/// する。impulse のブロックだけが触る）は C の `b->mblock`・`b->tblock` に当たる。
+/// する。impulse のブロックだけが触る）は C の `b->mblock`・`b->tblock` に該当する。
 pub(crate) fn mapping0_encode(
     vd: &VorbisDspState,
     lw: i64,
@@ -422,7 +422,7 @@ pub(crate) fn mapping0_encode(
         lowpass_residue = (lowpass_residue / np + 1) * np;
     }
 
-    // gmdct は M1（offset_and_mix）が書き換え、量子化が読む。段 1 の結果は書き換えないので写す
+    // gmdct は M1（offset_and_mix）が書き換え、量子化が読む。段 1 の結果は書き換えないのでコピーする
     let mut gmdct: Vec<Vec<f32>> = a.gmdct.clone();
     let mut epeak: Vec<Vec<f32>> = vec![vec![0.0_f32; half]; channels];
     // C は n/2/partition 個（n/2 は partition の倍数）
@@ -690,7 +690,7 @@ pub(crate) fn mapping0_forward(
         &mut vb.opb,
     );
     st.window = window.next(block_mode_of(vb.blocktype, vb.w));
-    // blockout が次のブロックの pcm を書く領域として返す（中身は書き直される）
+    // blockout が次のブロックの pcm を書く領域として返す（内容は書き直される）
     vb.pcm = a.spec;
     res
 }

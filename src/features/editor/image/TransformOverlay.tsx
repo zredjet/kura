@@ -67,12 +67,12 @@ function formatSigned(n: number): string {
 /**
  * 移動ツール（V）のバウンディングボックス・8 ハンドル・吹き出しオーバーレイ（M22 段 5。docs/design.md §3.1）。
  *
- * - `shownTool === 'move'`（一時手のひら・比較ホールド・複数フレーム・切り抜き・WB スポイト・マスク筆編集中は非表示）のとき、
+ * - `shownTool === 'move'`（一時手のひら・比較ホールド・複数フレーム・切り抜き・WB スポイト・マスクブラシ編集中は非表示）のとき、
  *   選択中レイヤーのキャンバス外接矩形へ `1px solid var(--accent)` 枠と 8 ハンドルを描く。
  * - 非ドラッグ時は枠外を透過（`pointer-events: none`）して枠外ホバー・パン・座標表示を邪魔せず、
  *   枠内ドラッグで移動・8 ハンドルドラッグで軸平行拡大縮小を行う（`docs/design.md` L174）。
  * - `PassThroughGroup` は 8 リサイズハンドルを出さず移動のみ許可する（`delta` 送信）。
- * - ドラッグ中は `previewLayerTransformDrag` の単一スロット最新合流で仮表示し、`pointerup` で 1 Undo 手確定
+ * - ドラッグ中は `previewLayerTransformDrag` の単一スロット最新合流で仮表示し、`pointerup` で 1 Undo 単位確定
  *   （応答到着までは `pendingTransformRect` でスナップバック防止、移動量 0 なら `cancelPreview`）、
  *   `Escape` / `pointercancel` / アンマウント時は `cancelPreview` のみ送る。
  */

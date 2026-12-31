@@ -342,7 +342,7 @@ describe('M34b: ループ点探索・シームレスループ作成', () => {
     }
   });
 
-  it('最適ループ点を探すが headRev 一致時に 1 Undo 手で適用し、高相関時は直線曲線を既定選択する', async () => {
+  it('最適ループ点を探すが headRev 一致時に 1 Undo 単位で適用し、高相関時は直線曲線を既定選択する', async () => {
     setupLoopState();
     findLoopPointsMock.mockResolvedValueOnce({
       start: 12_120,
@@ -390,7 +390,7 @@ describe('M34b: ループ点探索・シームレスループ作成', () => {
     );
     expect(pushEditorStepsMock).not.toHaveBeenCalled();
 
-    // 位置が変わらない場合は冗長な Undo 手を積まず no-op 通知する
+    // 位置が変わらない場合は冗長な Undo 単位を投入せず no-op 通知する
     pushEditorStepsMock.mockClear();
     useNoticeStore.getState().clear();
     findLoopPointsMock.mockResolvedValueOnce({
@@ -431,7 +431,7 @@ describe('M34b: ループ点探索・シームレスループ作成', () => {
     await waitFor(() => expect(useNoticeStore.getState().message).toContain('100%'));
   });
 
-  it('探索中に選択が変わった場合は応答を破棄し、拒否された手では成功通知を出さない', async () => {
+  it('探索中に選択が変わった場合は応答を破棄し、拒否された編集操作では成功通知を出さない', async () => {
     setupLoopState({ loop: null, selection: { start: 10_000, end: 50_000 } });
     let resolveSnap!: (v: unknown) => void;
     findLoopPointsMock.mockReturnValueOnce(
@@ -452,7 +452,7 @@ describe('M34b: ループ点探索・シームレスループ作成', () => {
     );
     expect(pushEditorStepsMock).not.toHaveBeenCalled();
 
-    // 拒否された手では成功通知を出さない
+    // 拒否された編集操作では成功通知を出さない
     cleanup();
     setupLoopState();
     useNoticeStore.getState().clear();
@@ -498,7 +498,7 @@ describe('M34b: ループ点探索・シームレスループ作成', () => {
     fireEvent.change(fadeInput, { target: { value: '80' } });
     fireEvent.click(screen.getByRole('button', { name: ja.editor.audio.loopCrossfade.linear }));
     const createBtn = screen.getByRole('button', { name: ja.editor.audio.loopCrossfade.button });
-    // 高速二重クリックでも 1 手しか積まない
+    // 高速二重クリックでも 1 操作しか投入しない
     fireEvent.click(createBtn);
     fireEvent.click(createBtn);
     expect(pushEditorStepsMock).toHaveBeenCalledTimes(1);

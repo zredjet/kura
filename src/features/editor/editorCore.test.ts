@@ -1,6 +1,6 @@
 /**
- * エディタの核を偽のアダプタで試す（M13 の段 6a。画像の部分を通さずに、核の口だけで開く・手・結果・閉じるが回ることの
- * 裏付け。音声のアダプタもこの口で差し込む）。
+ * エディタのカーネルをダミーのアダプタで試す（M13 の段 6a。画像の部分を通さずに、カーネルの関数だけで開く・編集操作・結果・閉じるが回ることの
+ * 裏付け。音声のアダプタもこの関数で差し込む）。
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -44,7 +44,7 @@ vi.mock('../../ipc/edit', async (importOriginal) => ({
   discardEditDraft: vi.fn(async () => true),
 }));
 
-/** 種類によらない核の試し：画像でないアイテム（音声）でも、アダプタの口だけで回る。 */
+/** 種類によらないカーネルの試し：画像でないアイテム（音声）でも、アダプタの関数だけで回る。 */
 const AUDIO = {
   id: 9,
   hash: 'cd'.repeat(32),
@@ -133,7 +133,7 @@ function opened(session: string, over: Partial<EditStepResultDto> = {}) {
   } as unknown as Awaited<ReturnType<typeof openEdit>>;
 }
 
-/** 偽のアダプタ（呼ばれた口を順に書き残す）。 */
+/** ダミーのアダプタ（呼ばれた関数を順に書き残す）。 */
 interface FakeAdapter extends EditorAdapter<string> {
   log: string[];
   ctx: EditorAdapterContext<string>;
@@ -177,7 +177,7 @@ function fakeKind(over: Partial<EditorAdapter<string>> = {}) {
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-/** 開いて、開いたあとの頼み直しを流し、書き残しを空にする。 */
+/** 開いて、開いたあとの再要求をストリーミング、書き残しを空にする。 */
 async function openFake(over: Partial<EditorAdapter<string>> = {}): Promise<FakeAdapter> {
   const { factory, made } = fakeKind(over);
   vi.mocked(openEdit).mockResolvedValueOnce(opened('aa01'));
@@ -209,8 +209,8 @@ afterEach(() => {
   closeEditor();
 });
 
-describe('核と種類ごとのアダプタ', () => {
-  it('開く：アダプタの見積もりで edit_open を呼び、begin → initialViewport → opened → 結果の順。開いたらアダプタの今の表示の要求で頼み直す', async () => {
+describe('カーネルと種類ごとのアダプタ', () => {
+  it('開く：アダプタの見積もりで edit_open を呼び、begin → initialViewport → opened → 結果の順。開いたらアダプタの今の表示の要求で再要求する', async () => {
     const { factory, made } = fakeKind();
     vi.mocked(openEdit).mockResolvedValueOnce(opened('aa01'));
     const pending = openEditorAs(factory, AUDIO);
@@ -228,7 +228,7 @@ describe('核と種類ごとのアダプタ', () => {
       'opened:aa01',
       'view:0:1:fixed',
       'settle:3',
-      // 見積もりと違うので頼み直す
+      // 見積もりと違うので再要求する
       'sent:1:',
       'view:1:1:fixed',
       'settle:3',
@@ -242,7 +242,7 @@ describe('核と種類ごとのアダプタ', () => {
     expect(viewEdit).toHaveBeenCalledWith('aa01', viewport(1));
   });
 
-  // M13 段 6：音声の裏の仕事（波形の段の作り直し）の頼み直しは、同じビューポートでも送る
+  // M13 段 6：音声のバックグラウンド処理（波形のレベルの作り直し）の再要求は、同じビューポートでも送る
   it('アダプタの requestView は同じビューポートなら送らず、force なら送る', async () => {
     const adapter = await openFake();
     adapter.ctx.requestView(viewport(1));
@@ -254,7 +254,7 @@ describe('核と種類ごとのアダプタ', () => {
     expect(viewEdit).toHaveBeenCalledWith('aa01', viewport(1));
   });
 
-  it('手の結果：送るときに印つきで sent、断られたら onRejected → applyView → settle（acked・指摘・知らせは核）', async () => {
+  it('編集操作の結果：送るときにマークつきで sent、拒否されたら onRejected → applyView → settle（acked・指摘・通知はカーネル）', async () => {
     const adapter = await openFake();
     vi.mocked(stepEdit).mockResolvedValueOnce(
       result({
@@ -286,7 +286,7 @@ describe('核と種類ごとのアダプタ', () => {
     expect(useEditorStore.getState().acked).toBe(1);
   });
 
-  it('表示できなければ onFailed → settle で、失敗は核が持つ。要求そのものが通らなければ onFailed だけ', async () => {
+  it('表示できなければ onFailed → settle で、失敗はカーネルが持つ。要求そのものが通らなければ onFailed だけ', async () => {
     const adapter = await openFake();
     vi.mocked(stepEdit).mockResolvedValueOnce(
       result({
@@ -312,7 +312,7 @@ describe('核と種類ごとのアダプタ', () => {
     expect(useEditorStore.getState().failure).toMatchObject({ kind: 'request', code: 'NotFound' });
   });
 
-  it('核の手（右パネル）も先に beforeSteps を呼ぶ。send は呼ばず、selectCreated なら足したノードを選ぶ', async () => {
+  it('カーネルの編集操作（右パネル）も先に beforeSteps を呼ぶ。send は呼ばず、selectCreated なら足したノードを選ぶ', async () => {
     const adapter = await openFake();
     setNodeEnabled(3, false);
     await flush();
@@ -378,7 +378,7 @@ describe('核と種類ごとのアダプタ', () => {
     ]);
   });
 
-  it('取って代わられたら、アダプタの今の表示の要求で頼み直す（続けて 2 回まで）', async () => {
+  it('取って代わられたら、アダプタの今の表示の要求で再要求する（続けて 2 回まで）', async () => {
     await openFake();
     vi.mocked(viewEdit).mockImplementation(async () => result({ view: { type: 'superseded' } }));
     refreshEditorView();
@@ -393,7 +393,7 @@ describe('核と種類ごとのアダプタ', () => {
     ]);
   });
 
-  it('閉じたら dispose(閉じる)・edit_close。開き直したら前のアダプタは dispose(開き直し) で、前の口は何もしない', async () => {
+  it('閉じたら dispose(閉じる)・edit_close。開き直したら前のアダプタは dispose(開き直し) で、前の関数は何もしない', async () => {
     const first = await openFake();
     const { factory, made } = fakeKind();
     vi.mocked(openEdit).mockResolvedValueOnce(opened('bb02'));
@@ -413,7 +413,7 @@ describe('核と種類ごとのアダプタ', () => {
     expect(useEditorStore.getState()).toMatchObject({ phase: 'closed', kind: null, item: null });
   });
 
-  // F15・docs の検証の直し：開いている途中（セッションがまだない）に閉じたら、Rust の開く途中を止める
+  // F15・docs の検証後の修正：開いている途中（セッションがまだない）に閉じたら、Rust の開く途中を止める
   it('開いている途中に閉じると edit_cancel_open でそのアイテムの開く途中を止め、止められて返った Conflict は失敗にしない', async () => {
     const { factory, made } = fakeKind();
     let rejectOpen: (e: unknown) => void = () => undefined;
@@ -467,7 +467,7 @@ describe('核と種類ごとのアダプタ', () => {
     expect(useEditorStore.getState()).toMatchObject({ phase: 'open', session: 'ee05' });
   });
 
-  it('開く途中を止めた直後に開き直すと、止めの応えを待ってから edit_open を送る（遅れた止めで新しい開く途中を止めない）', async () => {
+  it('開く途中を止めた直後に開き直すと、止めの応答を待ってから edit_open を送る（遅れた止めで新しい開く途中を止めない）', async () => {
     const { factory } = fakeKind();
     vi.mocked(openEdit).mockReturnValueOnce(new Promise(() => undefined));
     void openEditorAs(factory, AUDIO);
@@ -487,7 +487,7 @@ describe('核と種類ごとのアダプタ', () => {
     expect(useEditorStore.getState()).toMatchObject({ phase: 'open', session: 'ff06' });
   });
 
-  it('開き直す（下書きから・版に戻したあと）は、最後に開いた種類の口で開く', async () => {
+  it('開き直す（下書きから・バージョンに戻したあと）は、最後に開いた種類の関数で開く', async () => {
     const { factory, made } = fakeKind();
     vi.mocked(openEdit).mockResolvedValueOnce(opened('aa01'));
     await openEditorAs(factory, AUDIO);

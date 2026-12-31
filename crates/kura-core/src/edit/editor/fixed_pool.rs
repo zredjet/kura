@@ -36,18 +36,18 @@ pub fn add_fixed_input(
     let options_digest = anchors::options_digest(&decode)?;
     let key = (Digest(hash), options_digest);
 
-    // 既にプールにあるか軽く確認（なければ錠の外で読む）。音声セッションは即座に拒否する
+    // 既にプールにあるか軽く確認（なければロックの外で読む）。音声セッションは即座に拒否する
     let already_pooled = {
         let guard = editor.lock_state();
         let st = guard.as_ref().ok_or(EditorError::NoSession)?;
         if st.needs_reopen {
             return Err(EditorError::Conflict(
-                "版に戻したので、エディタを開き直してください".into(),
+                "バージョンに戻したので、エディタを開き直してください".into(),
             ));
         }
         if st.audio.is_some() {
             return Err(EditorError::Invalid {
-                message: "音声のエディタには固定の素材を足せません".into(),
+                message: "音声のエディタには固定の素材を追加できません".into(),
                 issues: Vec::new(),
             });
         }
@@ -104,12 +104,12 @@ pub fn add_fixed_input(
     let st = guard.as_mut().ok_or(EditorError::NoSession)?;
     if st.needs_reopen {
         return Err(EditorError::Conflict(
-            "版に戻したので、エディタを開き直してください".into(),
+            "バージョンに戻したので、エディタを開き直してください".into(),
         ));
     }
     if st.audio.is_some() {
         return Err(EditorError::Invalid {
-            message: "音声のエディタには固定の素材を足せません".into(),
+            message: "音声のエディタには固定の素材を追加できません".into(),
             issues: Vec::new(),
         });
     }
@@ -127,7 +127,7 @@ pub fn add_fixed_input(
         .get(&key)
         .map(|f| f.shape)
         .ok_or_else(|| EditorError::Failed("固定の素材プールに値がありません".into()))?;
-    // §20.6：作業色空間が自動選定の Srgb で、追加する固定素材が広色域なら同じ 1 Undo 手の中で DisplayP3 へ自動引き上げする
+    // §20.6：作業色空間が自動選定の Srgb で、追加する固定素材が広色域なら同じ 1 Undo 単位の中で DisplayP3 へ自動引き上げする
     let promote_working_color_space = if !st.explicit_color_space
         && st.session.head().working_color_space() == Some(WorkingColorSpace::Srgb)
         && let Some(loaded) = st.fixed_pool.get(&key)
@@ -155,7 +155,7 @@ pub fn add_fixed_input(
             st.cache.unregister_external(&removed.input.value);
             let _ = st.lease.settle(&mut st.cache);
         }
-        return Err(EditorError::from_engine("固定の素材を足せません", err));
+        return Err(EditorError::from_engine("固定の素材を追加できません", err));
     }
     let input_id = st
         .session
@@ -207,7 +207,7 @@ pub fn add_fixed_input(
     })
 }
 
-/// アイテム `item_id` の今の中身を固定の素材としてエディタへ足す（[`add_fixed_input`] のアイテム版）。
+/// アイテム `item_id` の今の内容を固定の素材としてエディタへ足す（[`add_fixed_input`] のアイテムバージョン）。
 pub fn add_fixed_item(
     env: &EditorEnv<'_>,
     session: &str,
@@ -249,7 +249,7 @@ pub(super) fn register_fixed_external(
 }
 
 /// セッション履歴（`session.referenced_inputs()`）および選択範囲（`selection.referenced_fixed_hashes()`）
-/// のいずれからも参照されなくなった ML 固定素材の `BlobPin` を外して返す（解放は必ず `State` 錠の外で行う）。
+/// のいずれからも参照されなくなった ML 固定素材の `BlobPin` を外して返す（解放は必ず `State` ロックの外で行う）。
 /// 当該ハッシュが `fixed_pool` に残っていれば同時に `unregister_external` ＋精算して RAM も回収する（M26 段 3）。
 pub(super) fn sync_ml_pins(st: &mut State) -> Vec<crate::library::BlobPin> {
     if st.ml_pins.is_empty() {
@@ -296,7 +296,7 @@ pub(super) fn sync_ml_pins(st: &mut State) -> Vec<crate::library::BlobPin> {
     evicted
 }
 
-/// `State` 錠を解放した**外**で退避済み `BlobPin` を drop し、1 件以上外れた場合は未参照 ML 固定素材を即回収する（M26 段 3）。
+/// `State` ロックを解放した**外**で退避済み `BlobPin` を drop し、1 件以上外れた場合は未参照 ML 固定素材を即回収する（M26 段 3）。
 pub(super) fn drop_ml_pins_outside_lock(library: &Library, pins: Vec<crate::library::BlobPin>) {
     if pins.is_empty() {
         return;

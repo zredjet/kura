@@ -1,7 +1,7 @@
 //! 操作の trait と登録表（docs/editing.md §7）。
 //!
 //! 操作を 1 つ足すときは `ops/<分類>/<名前>.rs` を作って `Op` を実装し、`ops/mod.rs` の `register_ops!` に 1 行足す。
-//! メタデータは自分で写さず、`infer` で `SpaceMap`・`TimeMap` を申告する（エンジンが写す）。
+//! メタデータは自分でコピーせず、`infer` で `SpaceMap`・`TimeMap` を申告する（エンジンがコピーする）。
 
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -90,7 +90,7 @@ pub enum ParamKind {
     FixedRect,
     /// 固定小数点（単位 `1/256 px`）の閉じたサブパス列（`FixedPointList` 文字列の配列。最大 1,024 サブパス・総頂点 262,144。M21 段 1。`mask.shape`）。
     FixedPath,
-    /// マスク筆の追記動作の列（`[{mode, value, brush, points}, …]`。追記で増える。M21 段 1。`mask.paint`）。
+    /// マスクブラシの追記動作の列（`[{mode, value, brush, points}, …]`。追記で増える。M21 段 1。`mask.paint`）。
     MaskStrokes,
     /// 正規化 4 隅座標（`[[x, y]; 4]`、`TL, TR, BR, BL`。M24 段 1。`image.transform`・`image.perspective`）。
     Quad,
@@ -150,7 +150,7 @@ pub enum Unit {
 /// 引数を表示する条件（docs/editing.md §7.2 の「表示の条件」）：同じ操作の列挙の引数 `key` の値が `values` のどれかのとき
 /// だけ、この引数を出す（例：`image.convert` の `colors`・`dither` は `format` が `indexed8` のときだけ）。値の検証・既定値には
 /// 効かない（出さない引数も文書に書いたまま読み、既定値を持つ）。条件の引数は同じ記述の `Enum` で、値はその列挙の中
-/// （適合テストで確かめる）。
+/// （適合テストで確認する）。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -159,7 +159,7 @@ pub struct Visible {
     pub values: &'static [&'static str],
 }
 
-/// 引数の値が元（見本）によるか（M14 段 1。レシピを作る画面が印を付ける。結果には効かないので、直しても操作の版は上げない）。
+/// 引数の値が元（見本）によるか（M14 段 1。レシピを作る画面がフラグを付ける。結果には効かないので、修正しても操作のバージョンは上げない）。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -168,7 +168,7 @@ pub enum Origin {
     Free,
     /// 比で書ける（`Length`・`Margin`・`CanvasLength`）。px で書けば絶対の値（意図して決めた大きさのこともある）。
     Ratio,
-    /// 元の座標・長さで書いた値（矩形・点・区間・標本の数・描いたもの・パレットの番号・格子）。ほかのアイテムでは合わないことがある。
+    /// 元の座標・長さで書いた値（矩形・点・区間・サンプルの数・描いたもの・パレットの番号・格子）。ほかのアイテムでは合わないことがある。
     Source,
 }
 
@@ -185,11 +185,11 @@ pub enum BindKind {
     Loop,
     /// 素材の設定のコマの時間（単位 ms の `ParamKind::Int` の引数）。
     FrameMs,
-    /// 秒（ノードの入力のレートでフレームに直す。単位 samples の `ParamKind::Int` か `ParamKind::FrameRange` の片方）。
+    /// 秒（ノードの入力のレートでフレームに変換する。単位 samples の `ParamKind::Int` か `ParamKind::FrameRange` の片方）。
     Time,
 }
 
-/// 引数 1 つの記述。`key` は serde のフィールド名と一致させる（適合テストで確かめる）。文言は ja.ts で `key` から引く。
+/// 引数 1 つの記述。`key` は serde のフィールド名と一致させる（適合テストで確認する）。文言は ja.ts で `key` から引く。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -264,8 +264,8 @@ impl ParamSchema {
     }
 
     /// 追記だけの配列の引数（[`ParamKind::Strokes`]・[`ParamKind::MaskStrokes`]・[`ParamKind::LiquifyStrokes`]）の名前
-    /// （段 10・M21 段 1・M24 段 3。セッションと実行器が、追記した分だけを読み・指紋を求め直し・差分で当てる）。
-    /// ない、または 2 つ以上あれば `None`（差分の口を使わない）。
+    /// （段 10・M21 段 1・M24 段 3。セッションと実行器が、追記分だけを読み・指紋を求め直し・差分で適用する）。
+    /// ない、または 2 つ以上あれば `None`（差分の API を使わない）。
     pub fn append_field(&self) -> Option<&'static str> {
         let mut found = self.params.iter().filter(|p| {
             matches!(
@@ -306,7 +306,7 @@ impl ParamSchema {
                     .as_f64()
                     .is_some_and(|n| !n.is_finite() || n < *min || n > *max),
                 ParamKind::Enum { values } => v.as_str().is_some_and(|s| !values.contains(&s)),
-                // 区間は 0 ≤ start < end ≤ 2^40（後の計算であふれないよう読み込みで断る）
+                // 区間は 0 ≤ start < end ≤ 2^40（後の計算であふれないよう読み込みで拒否する）
                 ParamKind::FrameRange => {
                     !v.is_null() && {
                         let get = |k: &str| v.get(k).and_then(serde_json::Value::as_u64);
@@ -318,7 +318,7 @@ impl ParamSchema {
                         }
                     }
                 }
-                // 座標は ±2^31 まで（それより大きい値は、後の計算であふれないよう読み込みで断る）
+                // 座標は ±2^31 まで（それより大きい値は、後の計算であふれないよう読み込みで拒否する）
                 ParamKind::Rect | ParamKind::Point => {
                     ["x", "y"].iter().any(|k| {
                         v.get(k)
@@ -330,7 +330,7 @@ impl ParamSchema {
                             .is_some_and(|n| n > crate::geom::COORD_LIMIT as u64)
                     })
                 }
-                // 大きさの w・h は 2^31 まで（null は素通し。0 や max_dim 超えは推論で断る）
+                // 大きさの w・h は 2^31 まで（null は素通し。0 や max_dim 超えは推論で拒否する）
                 ParamKind::Size => {
                     !v.is_null()
                         && ["w", "h"].iter().any(|k| {
@@ -419,7 +419,7 @@ impl ParamSchema {
         issues
     }
 
-    /// 厳しく確かめる（書き出しの設定など、serde の型を通さない引数に使う）：知らないキー・型の違い・範囲の外。
+    /// 厳しく確認する（書き出しの設定など、serde の型を通さない引数に使う）：未知のキー・型の違い・範囲の外。
     pub fn validate(&self, raw: &serde_json::Value) -> Issues {
         let mut issues = Issues::none();
         let Some(map) = raw.as_object() else {
@@ -432,7 +432,7 @@ impl ParamSchema {
         for key in map.keys() {
             if !self.params.iter().any(|p| p.key == key) {
                 issues.push(
-                    Issue::error(IssueCode::BadParams, format!("知らない設定です（{key}）"))
+                    Issue::error(IssueCode::BadParams, format!("未知の設定です（{key}）"))
                         .param(key.clone()),
                 );
             }
@@ -517,7 +517,7 @@ pub trait OpParams:
     fn schema() -> ParamSchema;
 }
 
-/// 入力の口の記述。
+/// 入力の API の記述。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct PortSpec {
@@ -547,14 +547,14 @@ impl PortSpec {
     }
 }
 
-/// 画像の操作をフレームの列に当てる方法。
+/// 画像の操作をフレームの列に適用する方法。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Lift {
     /// 持ち上げない（受け付ける種類だけ）。
     None,
-    /// フレームの列なら、各フレームに同じ操作を当てる（出力の大きさは推論で決まること）。
+    /// フレームの列なら、各フレームに同じ操作を適用する（出力の大きさは推論で決まること）。
     PerFrame,
 }
 
@@ -574,7 +574,7 @@ pub enum Numeric {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MetaAccess {
-    /// エンジンが `SpaceMap`・`TimeMap` で写す（ふつう）。
+    /// エンジンが `SpaceMap`・`TimeMap` でコピーする（ふつう）。
     Map,
     /// 操作が自分で書く（格子・ループ点を設定する操作）。
     Write,
@@ -596,17 +596,17 @@ pub struct Inferred {
     pub shape: Shape,
     pub space: SpaceMap,
     pub time: TimeMap,
-    /// 見積もりの手間（画素・フレームの数）。進捗と予約に使う。
+    /// 見積もりの計算コスト（画素・フレームの数）。進捗と予約に使う。
     pub cost: u64,
 }
 
 /// 描く間に、入力と出力の値のほかに使う作業領域の見積もり（バイト。§12 のメモリの予算。[`Op::work_bytes`]）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Work {
-    /// 描く間に 1 つだけ持つ分（色の表・重みの表・描いている途中の平面など）。
+    /// 描く間に 1 つだけ持つ量（色の表・重みの表・描いている途中の平面など）。
     pub shared: u64,
-    /// 並列の仕事（`par_blocks` の 1 ブロック・1 タイル）が 1 つごとに持つ分。同時に動く仕事の数（プールのスレッドの数。
-    /// 呼び手が知っている）を掛けて足す。
+    /// 並列の処理（`par_blocks` の 1 ブロック・1 タイル）が 1 つごとに持つ量。同時に動く処理の数（プールのスレッドの数。
+    /// 呼び出し側が知っている）を掛けて足す。
     pub per_task: u64,
 }
 
@@ -625,7 +625,7 @@ impl Work {
         }
     }
 
-    /// 同時に `tasks` 個の仕事が動くときの合計（あふれは `u64::MAX` に飽和する）。
+    /// 同時に `tasks` 個の処理が動くときの合計（あふれは `u64::MAX` に飽和する）。
     pub fn total(self, tasks: u64) -> u64 {
         self.shared
             .saturating_add(self.per_task.saturating_mul(tasks))
@@ -655,8 +655,8 @@ impl dyn OpState {
     }
 }
 
-/// 実行の結果。`space`・`time` は実際の写し方：推論が `Unknown` なら必ず返し、そうでなければ返さないか、推論と同じものを返す
-/// （実行器が確かめ、食い違えば内部の誤りにする。E9）。`state` は追記差分適用でキャッシュへ随伴保持する任意の内部状態（既定 `None`）。
+/// 実行の結果。`space`・`time` は実際のコピー方法：推論が `Unknown` なら必ず返し、そうでなければ返さないか、推論と同じものを返す
+/// （実行器が確認し、食い違えば内部エラーにする。E9）。`state` は追記差分適用でキャッシュへ随伴保持する任意の内部状態（既定 `None`）。
 #[derive(Clone)]
 pub struct Applied {
     pub value: Value,
@@ -678,7 +678,7 @@ impl Debug for Applied {
 }
 
 impl Applied {
-    /// 写し方を推論のままにする結果。
+    /// コピー方法を推論のままにする結果。
     pub fn value(value: Value) -> Self {
         Self {
             value,
@@ -689,19 +689,19 @@ impl Applied {
     }
 }
 
-/// 推論に渡す文脈。
+/// 推論に渡すコンテキスト。
 pub struct InferCx<'a> {
     pub limits: &'a Limits,
 }
 
-/// 実行に渡す文脈。中止の確認・乱数・警告・申告した解析の結果はここを通す。作るのは `ApplyCx::new`。
+/// 実行に渡すコンテキスト。中止の確認・乱数・警告・申告した解析の結果はここを通す。作るのは `ApplyCx::new`。
 pub struct ApplyCx<'a> {
     pub mon: &'a dyn Monitor,
     pub limits: &'a Limits,
-    /// この操作の種（ノードの種・元のハッシュ・操作の ID から作ったもの）。
+    /// この操作のシード（ノードのシード・元のハッシュ・操作の ID から作ったもの）。
     pub seed: u64,
-    /// 文書の全体の規則の版（`doc::Graph::rules`）。メタデータを自分で書く操作（`MetaAccess::Write`）が座標を写すときは、
-    /// `mapping::map_image_meta_for` にこれを渡して、文書の規則の写し方を使う（§8.4）。
+    /// 文書の全体の規則のバージョン（`doc::Graph::rules`）。メタデータを自分で書く操作（`MetaAccess::Write`）が座標を写像するときは、
+    /// `mapping::map_image_meta_for` にこれを渡して、文書の規則のコピー方法を使う（§8.4）。
     pub rules: u32,
     /// 文書の作業色空間（`doc::Graph::working_color_space`。M33b `adjust.lut_3d` が参照）。
     pub working_color_space: Option<crate::doc::WorkingColorSpace>,
@@ -713,7 +713,7 @@ pub struct ApplyCx<'a> {
 }
 
 impl<'a> ApplyCx<'a> {
-    /// 文脈を作る（先に解いた解析は空）。
+    /// コンテキストを作る（先に解いた解析は空）。
     pub fn new(mon: &'a dyn Monitor, limits: &'a Limits, seed: u64, rules: u32) -> Self {
         Self {
             mon,
@@ -727,15 +727,15 @@ impl<'a> ApplyCx<'a> {
         }
     }
 
-    /// 文書の作業色空間を文脈へ設定する。
+    /// 文書の作業色空間をコンテキストへ設定する。
     pub fn with_working_color_space(mut self, ws: Option<crate::doc::WorkingColorSpace>) -> Self {
         self.working_color_space = ws;
         self
     }
 
     /// 申告した解析の結果（入力 `input` の値 `v` を、引数 `p` で解いたもの）。実行器が先に解いていればそれを、
-    /// なければその場で同じ関数で解いて覚える（操作を直接呼ぶテスト・核の照合でも同じ値になる）。
-    /// （ID, 版）が操作の `NEEDS` になければ内部の誤り（申告せずに使うと、解析の版上げで操作の結果が黙って変わるため）。
+    /// なければその場で同じ関数で解いて保持する（操作を直接呼ぶテスト・カーネルの照合でも同じ値になる）。
+    /// （ID, バージョン）が操作の `NEEDS` になければ内部エラー（申告せずに使うと、解析のバージョンの更新で操作の結果が通知なしに変わるため）。
     pub fn analysis<A: Analysis>(
         &mut self,
         input: usize,
@@ -756,13 +756,13 @@ impl<'a> ApplyCx<'a> {
         self.analyses.get_or_run::<A>(input, v, p, &cx)
     }
 
-    /// 実行器が先に解いた結果を入れる（`v` と同じ実体の値に対してだけ使われる。テストが、部分の値の入力の核に全体で解いた
+    /// 実行器が先に解いた結果を入れる（`v` と同じ実体の値に対してだけ使われる。テストが、部分の値の入力のカーネルに全体で解いた
     /// 結果を渡すのにも使う）。
     pub fn preload(&mut self, need: &Need, v: &Value, out: AnyOutput) -> Result<(), EngineError> {
         self.analyses.insert(need, v, out)
     }
 
-    /// 先に解いた結果がなく、その場で解いた解析の数（実行器が描いたあとに確かめる）。
+    /// 先に解いた結果がなく、その場で解いた解析の数（実行器が描いたあとに確認する）。
     pub fn analyses_solved_in_place(&self) -> usize {
         self.analyses.in_place()
     }
@@ -771,7 +771,7 @@ impl<'a> ApplyCx<'a> {
     fn declare(&mut self, needs: &'static [(&'static str, u16)]) {
         self.declared = needs;
     }
-    /// 中止を頼まれていればエラーにする。
+    /// 中止を要求されていればエラーにする。
     pub fn check(&self) -> Result<(), EngineError> {
         if self.mon.canceled() {
             Err(EngineError::Canceled)
@@ -805,15 +805,15 @@ pub trait Op: Send + Sync + 'static {
     const ID: &'static str;
     const VERSION: u16;
     type Params: OpParams;
-    /// 申告しうる解析の（ID, 版）（§11.2）。操作の版ごとに固定する（申告する解析の版を上げるなら操作の版も上げる）。
-    /// `Engine::new` が、すべてが登録されている（旧版の操作が使う旧版の解析を含む）ことと、今の版の操作の申告が
-    /// どれも解析の今の版であることを確かめる。
+    /// 申告しうる解析の（ID, バージョン）（§11.2）。操作のバージョンごとに固定する（申告する解析のバージョンを上げるなら操作のバージョンも上げる）。
+    /// `Engine::new` が、すべてが登録されている（旧バージョンの操作が使う旧バージョンの解析を含む）ことと、今のバージョンの操作の申告が
+    /// どれも解析の今のバージョンであることを確認する。
     /// フレームに持ち上げる操作（`Lift::PerFrame`）は申告できない。
     const NEEDS: &'static [(&'static str, u16)] = &[];
 
     /// 入力の種類と数、持ち上げ方、数値の性質、メタデータの扱い。
     fn signature() -> Signature;
-    /// 形の推論とメタデータの写し方。描かない。意味の検証（矩形が入力の中にあるか）もここで行う。
+    /// 形の推論とメタデータの写像方法。描かない。意味の検証（矩形が入力の中にあるか）もここで行う。
     fn infer(p: &Self::Params, inputs: &[Shape], cx: &InferCx<'_>) -> Result<Inferred, Issues>;
     /// 実際に計算する。
     fn apply(
@@ -822,7 +822,7 @@ pub trait Op: Send + Sync + 'static {
         cx: &mut ApplyCx<'_>,
     ) -> Result<Applied, EngineError>;
     /// この引数・入力の形で、実行器に先に解いてほしい解析（描かない。`NEEDS` にあるものだけ）。`apply` は
-    /// `ApplyCx::analysis` で、ここで返したのと同じ（入力・ID・版・引数）の結果を受け取る。食い違うと実行器が内部の誤りにする。
+    /// `ApplyCx::analysis` で、ここで返したのと同じ（入力・ID・バージョン・引数）の結果を受け取る。食い違うと実行器が内部エラーにする。
     fn needs(_p: &Self::Params, _inputs: &[Shape]) -> Result<Vec<Need>, Issues> {
         Ok(Vec::new())
     }
@@ -838,42 +838,42 @@ pub trait Op: Send + Sync + 'static {
     fn output_bytes(_p: &Self::Params, _inputs: &[Shape], out: &Shape) -> u64 {
         out.value_bytes()
     }
-    /// 音声の核の描く重さの見込み（出力の 1 フレーム（全チャンネル）あたりの ns。M4 Max・release・プール 3 スレッドの実測から。
-    /// M17 段 7）。呼び手（エディタ）が、操作中の手を握る計画で描くかを決めるのに使う（[`crate::render::Engine::kernel_render_ns`]）。
-    /// 値に効かない。既定は 0（軽い）。区間ごとに FFT を回すような重い核だけが上書きする。
+    /// 音声のカーネルの描く重さの見込み（出力の 1 フレーム（全チャンネル）あたりの ns。M4 Max・release・プール 3 スレッドの実測から。
+    /// M17 段 7）。呼び出し側（エディタ）が、操作中の編集操作を保持用の計画で描くかを決めるのに使う（[`crate::render::Engine::kernel_render_ns`]）。
+    /// 値に効かない。既定は 0（軽い）。区間ごとに FFT を回すような重いカーネルだけが上書きする。
     fn kernel_ns_per_frame(_p: &Self::Params, _inputs: &[Shape]) -> f64 {
         0.0
     }
-    /// 音声の核を作る固定の時間の見込み（ns。描くフレームによらない前計算。M17 段 7）。前計算を覚えていて今は掛からないなら 0。
+    /// 音声のカーネルを作る固定の時間の見込み（ns。描くフレームによらない前計算。M17 段 7）。前計算を保持していて今は掛からないなら 0。
     /// 値に効かない。既定は 0。
     fn kernel_setup_ns(_p: &Self::Params, _inputs: &[Shape]) -> f64 {
         0.0
     }
-    /// 表示だけの系列の並び（M18 段 5。docs/editing.md §18.8）：系列 i が表すもの（[`SeriesSlot`]）。数は核の
-    /// [`crate::audio::AudioKernel::series_width`] × 組の数。見積もり（`EstimateSpec::series_area`）が核を作らずに系列の
-    /// 平面を数えるのに使い、`Engine::stream_node_series` が核の系列の数がこれの長さと同じことを確かめる（違えば内部の
-    /// 誤り）。画面は並びで段（L/R か M/S か）・バンドを選ぶ。`inputs` は `infer` に渡すのと同じ形。値に効かない。既定は空
+    /// 表示だけの系列の並び（M18 段 5。docs/editing.md §18.8）：系列 i が表すもの（[`SeriesSlot`]）。数はカーネルの
+    /// [`crate::audio::AudioKernel::series_width`] × 組の数。見積もり（`EstimateSpec::series_area`）がカーネルを作らずに系列の
+    /// 平面を数えるのに使い、`Engine::stream_node_series` がカーネルの系列の数がこれの長さと同じことを確認する（違えば内部の
+    /// エラー）。画面は並びで段（L/R か M/S か）・バンドを選ぶ。`inputs` は `infer` に渡すのと同じ形。値に効かない。既定は空
     /// （系列を出さない）。
     fn series_layout(_p: &Self::Params, _inputs: &[Shape]) -> Vec<SeriesSlot> {
         Vec::new()
     }
-    /// 実装を消した古い版 `from` の引数を、結果を変えずにこの版へ移す。移せなければ理由を返す。
-    /// 呼ばれるのは、`from` より新しい実装のある版のうち、この版がいちばん古いとき（すぐ上の版）。
+    /// 実装を消した古いバージョン `from` の引数を、結果を変えずにこのバージョンへ移す。移せなければ理由を返す。
+    /// 呼ばれるのは、`from` より新しい実装のあるバージョンのうち、このバージョンがいちばん古いとき（すぐ上のバージョン）。
     fn migrate(from: u16, _raw: serde_json::Value) -> Result<serde_json::Value, String> {
-        Err(format!("版 {from} からは移せません"))
+        Err(format!("バージョン {from} からは移せません"))
     }
     /// 適合テストとゴールデンの例（1 つ以上）。
     fn examples() -> Vec<Example<Self::Params>>;
     /// この引数で描くときの数値の性質（既定は `signature().numeric`）。最近傍のリサイズのように、
-    /// 引数によって整数だけで済む操作が `Exact` を返すと、その例のゴールデンはすべてのターゲットで照らす。
+    /// 引数によって整数だけで済む操作が `Exact` を返すと、その例のゴールデンはすべてのターゲットで照合する。
     fn numeric_for(_p: &Self::Params) -> Numeric {
         Self::signature().numeric
     }
     /// 追記だけの引数（描画）の差分の適用：`prev_out` が引数 `prev` の出力のとき、引数 `p` の出力を返す。
-    /// `p` が `prev` に追記したものでなければ None（全体を当て直す）。結果は `apply` で全体を当て直したものと
-    /// ビット単位で同じであること（E21。docs/editing.md §10）。警告は足した分だけを出す（前の分は実行器が前回の警告を
-    /// 前に足す）。実行器（`render_cached`）は、メタデータを写す操作（`MetaAccess::Map`）で写し方が恒等（`Identity`）の
-    /// ときだけ、前回の描画の出力（メタデータを写したあとの値。写す前の値と同じ）を `prev_out` に渡して使う。
+    /// `p` が `prev` に追記したものでなければ None（全体を再適用する）。結果は `apply` で全体を再適用したものと
+    /// ビット単位で同じであること（E21。docs/editing.md §10）。警告は追加分だけを出す（前の部分は実行器が前回の警告を
+    /// 前に足す）。実行器（`render_cached`）は、メタデータをコピーする操作（`MetaAccess::Map`）でコピー方法が恒等（`Identity`）の
+    /// ときだけ、前回の描画の出力（メタデータをコピーしたあとの値。コピーする前の値と同じ）を `prev_out` に渡して使う。
     fn apply_appended(
         _prev: &Self::Params,
         _prev_out: &Value,
@@ -895,7 +895,7 @@ pub trait Op: Send + Sync + 'static {
     ) -> Option<Result<Applied, EngineError>> {
         Self::apply_appended(prev, prev_out, p, cx)
     }
-    /// 音声を出す操作の「核」：前計算を 1 度だけして、出力の区間を描く純粋な関数にしたもの（docs/editing.md §5.3）。
+    /// 音声を出す操作の「カーネル」：前計算を 1 度だけして、出力の区間を描く純粋な関数にしたもの（docs/editing.md §5.3）。
     /// 音声を出す操作は実装し、`apply` もこれを `audio::render_all` で描く。区間ごとに描いても値が同じ（E18）。
     /// 音声を出さない操作は None。
     fn audio_kernel(
@@ -906,8 +906,8 @@ pub trait Op: Send + Sync + 'static {
         None
     }
     /// 追記だけの引数の読み込み（段 10。`Engine::compile_snapshot` がセッションの追記に使う）：読んだ引数 `prev` の追記だけの
-    /// 配列 `field` に、正規の形の要素 `items` を足した引数を、足した分だけ読んで作る。結果（読めない要素の指摘も）は、
-    /// 足したあとの引数の JSON を `DynOp::parse` で読んだものと同じであること。足した分だけで読めなければ None（全体を読む）。
+    /// 配列 `field` に、正規の形の要素 `items` を足した引数を、追加分だけ読んで作る。結果（読めない要素の指摘も）は、
+    /// 足したあとの引数の JSON を `DynOp::parse` で読んだものと同じであること。追加分だけで読めなければ None（全体を読む）。
     fn parse_appended(
         _prev: &Self::Params,
         _field: &str,
@@ -916,7 +916,7 @@ pub trait Op: Send + Sync + 'static {
         None
     }
     /// 追記だけの引数の推論（段 10）：`prev_inferred` が同じ入力の形での `prev` の推論の結果のとき、`p`（`prev` に追記したもの）の
-    /// 推論を、足した分だけで求める。結果（指摘も）は `infer` と同じであること。`p` が `prev` への追記でない、または足した分
+    /// 推論を、追加分だけで求める。結果（指摘も）は `infer` と同じであること。`p` が `prev` への追記でない、または追加分
     /// だけで求められなければ None（全体を推論する）。
     fn infer_appended(
         _prev: &Self::Params,
@@ -930,10 +930,10 @@ pub trait Op: Send + Sync + 'static {
 
     // 段 10：範囲と変わった範囲（render/region.rs・delta.rs・area.rs）。どれも既定のままで正しく、遅くなるだけ。
 
-    /// 範囲の描画（`apply_region`）を実装した操作は true。偽の操作と、いずれかの入力ポートの `reach_for` が `Global` の引数では、
+    /// 範囲の描画（`apply_region`）を実装した操作は true。ダミーの操作と、いずれかの入力ポートの `reach_for` が `Global` の引数では、
     /// 実行器は全体を描く（入力も全体で）。真の操作は、全入力ポートの `reach_for` が `Global` でない引数で `apply_region` が必ず Some を返すこと。
     const REGION: bool = false;
-    /// 出力が入力 0 のどこに依るか（範囲の描画の逆写しと、変わった範囲を前へ写すのに使う。保守的であること）。`inputs` は
+    /// 出力が入力 0 のどこに依るか（範囲の描画の逆写像と、変わった範囲を順方向に写像するのに使う。保守的であること）。`inputs` は
     /// `infer` に渡すのと同じ形（持ち上げる操作はフレームの画像の形）。多入力操作で 2 つ目以降の入力も絞る場合は
     /// [`Op::reach_for`] を上書きする。既定は `Reach::Global`。
     fn reach(_p: &Self::Params, _inputs: &[Shape]) -> Reach {
@@ -948,8 +948,8 @@ pub trait Op: Send + Sync + 'static {
             Reach::Global
         }
     }
-    /// 音声の核の `render` が入力 0 のどこを読むか（M13 段 1。音声の範囲の描画の逆写しに使う。申告した解析は先に解いた
-    /// 前提で、核が直に読む区間だけ。大きめでよく、小さすぎてはいけない）。`reach`（変わった範囲を前へ写すのに使う。計測を
+    /// 音声のカーネルの `render` が入力 0 のどこを読むか（M13 段 1。音声の範囲の描画の逆写像に使う。申告した解析は先に解いた
+    /// 前提で、カーネルが直に読む区間だけ。大きめでよく、小さすぎてはいけない）。`reach`（変わった範囲を順方向に写像するのに使う。計測を
     /// 通して全体に依るなら `Global`）とは別で、normalize は `reach` が全体・`audio_reach` が同じ位置。長さの分からない形では
     /// `Global` を返してよい（そのノードは全体で描く）。既定は `reach`。
     fn audio_reach(p: &Self::Params, inputs: &[Shape]) -> Reach {
@@ -964,9 +964,9 @@ pub trait Op: Send + Sync + 'static {
     fn effect(_p: &Self::Params, _inputs: &[Shape]) -> Area {
         Area::All
     }
-    /// 音声の長さだけが変わる手（M13 段 1。トリムの終わりなど）：引数が `old`→`new`、入力の形が `old_in`→`new_in`（レート・
+    /// 音声の長さだけが変わる編集操作（M13 段 1。トリムの終わりなど）：引数が `old`→`new`、入力の形が `old_in`→`new_in`（レート・
     /// チャンネルが同じで長さだけが違いうる）のとき、出力の変わりうる範囲のうち、この操作が足す分（出力の座標。新しい長さの
-    /// 外にはみ出してよい）。実行器はこれに、出力の尻（新旧の長さの間）と上流の範囲を前へ写したものを足す。None は全体
+    /// 外にはみ出してよい）。実行器はこれに、出力の尻（新旧の長さの間）と上流の範囲を順方向に写像したものを足す。None は全体
     /// （既定）。保守的であること。
     fn audio_length_change(
         _old: &Self::Params,
@@ -977,8 +977,8 @@ pub trait Op: Send + Sync + 'static {
         None
     }
     /// 範囲の描画：`tiles` のタイル（フレームごと。値のタイル）だけを `apply` と同じ値で描き、ほかのタイルは `base`（前の出力。
-    /// 大きさ・形式・パレットが同じ）のタイルを共有するか、無効なタイル（読むと誤り）にする。各入力ポートは `reach_for` の逆写しで求めた
-    /// 範囲（`tiles` の矩形から）を覆うタイルだけが有効で、その外を読むと誤りになる。メタデータ・写し方・警告は `apply` と
+    /// 大きさ・形式・パレットが同じ）のタイルを共有するか、無効なタイル（読むとエラー）にする。各入力ポートは `reach_for` の逆写像で求めた
+    /// 範囲（`tiles` の矩形から）を覆うタイルだけが有効で、その外を読むとエラーになる。メタデータ・コピー方法・警告は `apply` と
     /// 同じにする（範囲によらない）。持ち上げる操作は 1 フレームずつ呼ばれる。実装しない操作は None（既定）。
     fn apply_region(
         _p: &Self::Params,
@@ -990,10 +990,10 @@ pub trait Op: Send + Sync + 'static {
         None
     }
 
-    // 段 10：プレビューの段（render/preview.rs）。既定のままで正しく、等倍で描く（鎖の継ぎ目になる）だけ。
+    // 段 10：プレビューのレベル（render/preview.rs）。既定のままで正しく、等倍で描く（チェーンの継ぎ目になる）だけ。
 
-    /// プレビューの段での扱い（`Preview::Scaled`：引数を段に縮めて描ける、`Preview::ScaledFullAnalysis`：入力 0 の解析だけを
-    /// 等倍の継ぎ目ポートで解き適用は段 k の値で行う、`Preview::Skip`：画素を描かずメタデータを段の座標で書く）。
+    /// プレビューのレベルでの扱い（`Preview::Scaled`：引数を段に縮めて描ける、`Preview::ScaledFullAnalysis`：入力 0 の解析だけを
+    /// 等倍の継ぎ目ポートで解き適用は段 k の値で行う、`Preview::Skip`：画素を描かずメタデータをレベルの座標で書く）。
     /// 既定は `Preview::FullOnly`（等倍でしか描けない。ここまでを等倍で描き、出力を縮めてから後ろを段で描く）。
     fn preview(_p: &Self::Params) -> Preview {
         Preview::FullOnly
@@ -1001,7 +1001,7 @@ pub trait Op: Send + Sync + 'static {
     /// 引数を段 `level`（1〜3。各軸 1/2^level）に縮めたもの（`preview` が Scaled・ScaledFullAnalysis・Skip のときだけ呼ぶ）。`inputs` は段の入力の形、
     /// `full` は等倍の計画での同じノードの入力の形（どちらも `infer` に渡すのと同じ形）。矩形を入力の中に収める必要のある操作は、
     /// 段の入力に収める（clamp。docs/editing.md §7.1）。大きさを決める操作は、等倍の出力の大きさの ⌈n/2^level⌉ を目指す。
-    /// 結果は段の形で推論し直す（通らなければ Scaled・ScaledFullAnalysis は計画を段 0 に落とし、Skip はこのノードを外す）。既定は同じ引数。
+    /// 結果は段の形で推論し直す（通らなければ Scaled・ScaledFullAnalysis は計画をレベル 0 に落とし、Skip はこのノードを外す）。既定は同じ引数。
     fn preview_params(
         p: &Self::Params,
         _level: u8,
@@ -1043,9 +1043,9 @@ pub trait DynOp: Send + Sync {
         inputs: &[Shape],
         out: &Shape,
     ) -> Result<u64, EngineError>;
-    /// 音声の核の描く重さの見込み（`Op::kernel_ns_per_frame`）。
+    /// 音声のカーネルの描く重さの見込み（`Op::kernel_ns_per_frame`）。
     fn kernel_ns_per_frame(&self, p: &AnyParams, inputs: &[Shape]) -> Result<f64, EngineError>;
-    /// 音声の核を作る固定の時間の見込み（`Op::kernel_setup_ns`）。
+    /// 音声のカーネルを作る固定の時間の見込み（`Op::kernel_setup_ns`）。
     fn kernel_setup_ns(&self, p: &AnyParams, inputs: &[Shape]) -> Result<f64, EngineError>;
     /// 表示だけの系列の並び（`Op::series_layout`）。
     fn series_layout(
@@ -1057,7 +1057,7 @@ pub trait DynOp: Send + Sync {
     fn series_count(&self, p: &AnyParams, inputs: &[Shape]) -> Result<usize, EngineError> {
         Ok(self.series_layout(p, inputs)?.len())
     }
-    /// 引数を読み、範囲を確かめる。
+    /// 引数を読み、範囲を確認する。
     fn parse(&self, raw: &serde_json::Value) -> Result<Box<AnyParams>, Issues>;
     /// 読んだ引数を JSON に戻す（往復のテスト用）。
     fn params_json(&self, p: &AnyParams) -> Result<serde_json::Value, EngineError>;
@@ -1090,7 +1090,7 @@ pub trait DynOp: Send + Sync {
         p: &AnyParams,
         cx: &mut ApplyCx<'_>,
     ) -> Option<Result<Applied, EngineError>>;
-    /// 音声の核（`Op::audio_kernel`）。
+    /// 音声のカーネル（`Op::audio_kernel`）。
     fn audio_kernel(
         &self,
         p: &AnyParams,
@@ -1120,7 +1120,7 @@ pub trait DynOp: Send + Sync {
     /// 出力が入力ポート `port` のどこに依るか（`Op::reach_for`）。
     fn reach_for(&self, p: &AnyParams, inputs: &[Shape], port: usize)
     -> Result<Reach, EngineError>;
-    /// 音声の核が入力 0 のどこを読むか（`Op::audio_reach`）。
+    /// 音声のカーネルが入力 0 のどこを読むか（`Op::audio_reach`）。
     fn audio_reach(&self, p: &AnyParams, inputs: &[Shape]) -> Result<Reach, EngineError>;
     /// 引数を変えたときに出力が変わりうる範囲（`Op::param_change`）。
     fn param_change(
@@ -1131,7 +1131,7 @@ pub trait DynOp: Send + Sync {
     ) -> Result<Area, EngineError>;
     /// 出力が入力 0 と違いうる範囲（`Op::effect`）。
     fn effect(&self, p: &AnyParams, inputs: &[Shape]) -> Result<Area, EngineError>;
-    /// 音声の長さだけが変わる手の範囲（`Op::audio_length_change`）。
+    /// 音声の長さだけが変わる編集操作の範囲（`Op::audio_length_change`）。
     fn audio_length_change(
         &self,
         old: &AnyParams,
@@ -1148,7 +1148,7 @@ pub trait DynOp: Send + Sync {
         base: Option<&Value>,
         cx: &mut ApplyCx<'_>,
     ) -> Option<Result<Applied, EngineError>>;
-    /// プレビューの段での扱い（`Op::preview`）。
+    /// プレビューのレベルでの扱い（`Op::preview`）。
     fn preview(&self, p: &AnyParams) -> Result<Preview, EngineError>;
     /// 引数を段に縮めたもの（`Op::preview_params`）。
     fn preview_params(
@@ -1452,12 +1452,12 @@ impl<O: Op> DynOp for OpEntry<O> {
     }
 }
 
-/// 操作を登録表の外で型を消した形にする（プレビューの段の継ぎ目の縮小など、実行器が計画の中にだけ置く操作）。
+/// 操作を登録表の外で型を消した形にする（プレビューのレベルの継ぎ目の縮小など、実行器が計画の中にだけ置く操作）。
 pub(crate) fn entry<O: Op>() -> Arc<dyn DynOp> {
     Arc::new(OpEntry::<O>(PhantomData))
 }
 
-/// 型の違う引数を渡された誤りを、推論・読み込みの指摘にする。
+/// 型の違う引数を渡されたエラーを、推論・読み込みの指摘にする。
 fn bad_typed_params(e: EngineError) -> Issues {
     Issues::one(Issue::error(IssueCode::BadParams, e.to_string()))
 }
@@ -1479,16 +1479,16 @@ pub struct OpDescriptor {
     pub version: u16,
     pub signature: Signature,
     pub schema: ParamSchema,
-    /// 今の版の実装へ引数を移して描く古い版（[`OpStatus::Migrated`]。結果は同じ。小さい順）。エディタはこの版のノードを
-    /// 今の版の欄で直せる（引数の手を確定すると今の版に上がる。docs/editing.md §8.4。M18 段 4）。
+    /// 今のバージョンの実装へ引数を移して描く古いバージョン（[`OpStatus::Migrated`]。結果は同じ。小さい順）。エディタはこのバージョンのノードを
+    /// 今のバージョンの欄で直せる（引数の編集操作を確定すると今のバージョンに上がる。docs/editing.md §8.4。M18 段 4）。
     pub migrated: Vec<u16>,
 }
 
-/// 版の解決の結果。どちらも、正規の JSON に往復させた引数を持つ。
+/// バージョンの解決の結果。どちらも、正規の JSON に往復させた引数を持つ。
 pub enum Resolved {
-    /// その版の実装がある（今の版か旧版）。
+    /// そのバージョンの実装がある（今のバージョンか旧バージョン）。
     Direct(Arc<dyn DynOp>, serde_json::Value),
-    /// 実装のない古い版：すぐ上の実装のある版（旧版のこともある）へ移した引数と、その版の実装。
+    /// 実装のない古いバージョン：すぐ上の実装のあるバージョン（旧バージョンのこともある）へ移した引数と、そのバージョンの実装。
     Migrated(Arc<dyn DynOp>, serde_json::Value),
 }
 
@@ -1515,7 +1515,7 @@ pub fn append_chain_start() -> Digest {
     Hasher::new(APPEND_DOMAIN).finish()
 }
 
-/// 追記だけの配列の連鎖に要素を 1 つ足す（`blake3(ドメイン ‖ 前 ‖ 要素の正規の JSON)`）。要素を足した分だけ求め直せる。
+/// 追記だけの配列の連鎖に要素を 1 つ足す（`blake3(ドメイン ‖ 前 ‖ 要素の正規の JSON)`）。要素を追加分だけ求め直せる。
 pub fn append_chain(prev: Digest, item: &serde_json::Value) -> Result<Digest, EngineError> {
     let bytes = crate::digest::canonical_json(item)?;
     Ok(Hasher::new(APPEND_DOMAIN)
@@ -1524,12 +1524,12 @@ pub fn append_chain(prev: Digest, item: &serde_json::Value) -> Result<Digest, En
         .finish())
 }
 
-/// 引数の指紋（段 10。ノードのキャッシュとセッションの鍵。メモリの中だけで使い、保存しない。版をまたいで保つ約束もない）。
+/// 引数の指紋（段 10。ノードのキャッシュとセッションのキー。メモリの中だけで使い、保存しない。バージョンをまたいで保つ規約もない）。
 ///
 /// `canonical` は正規の形の引数（`Registry::resolve` が返すもの）。追記だけの配列（[`ParamSchema::append_field`]）が
 /// あれば、その配列を要素ごとの連鎖（[`append_chain`]）にし、残りの項目の正規の JSON と、要素の数と合わせる。ほかは
 /// 正規の JSON をそのまま。同じ文書からは、実行器（compile）でもセッションでも同じ指紋になる。既定値を書いたかどうかの
-/// ような書き方の違いは別の指紋になる（キャッシュが外れるだけで、誤りにはならない）。
+/// ような書き方の違いは別の指紋になる（キャッシュが外れるだけで、エラーにはならない）。
 pub fn params_digest(
     schema: &ParamSchema,
     canonical: &serde_json::Value,
@@ -1551,7 +1551,7 @@ pub fn params_digest(
 }
 
 /// 追記だけの配列をすでに連鎖にしたときの引数の指紋（[`params_digest`] と同じ値。追記のたびに全部を求め直さないため）。
-/// `canonical` の `field` の中身は読まない。
+/// `canonical` の `field` の内容は読まない。
 pub fn params_digest_with_chain(
     canonical: &serde_json::Value,
     field: &str,
@@ -1577,8 +1577,8 @@ pub fn params_digest_with_chain(
         .finish())
 }
 
-/// ノードの鍵（段 10）：操作 ID・文書に書いた版・引数の指紋（[`params_digest`]。文書に書いた引数の正規の形から）・種・
-/// 有効か。ノード ID と入力は含めない（ID は継ぎ足しでずれ、入力は実行器の指紋が足す）。同じ登録表なら、鍵が同じノードは
+/// ノードのキー（段 10）：操作 ID・文書に書いたバージョン・引数の指紋（[`params_digest`]。文書に書いた引数の正規の形から）・シード・
+/// 有効か。ノード ID と入力は含めない（ID は末尾に連結しでずれ、入力は実行器の指紋が足す）。同じ登録表なら、キーが同じノードは
 /// 同じ実装・同じ引数に解決される。セッションと実行器が同じ式で求める。メモリの中だけで使う。
 pub fn node_key(op: &str, v: u16, params: &Digest, seed: u64, enabled: bool) -> Digest {
     Hasher::new("kura-node-key-v1")
@@ -1590,24 +1590,24 @@ pub fn node_key(op: &str, v: u16, params: &Digest, seed: u64, enabled: bool) -> 
         .finish()
 }
 
-/// 文書のノードの（操作, 版）が、この登録表でどう描かれるか（docs/editing.md §8.4。M14 段 1）。レシピの読み込みの印・
+/// 文書のノードの（操作, バージョン）が、この登録表でどう描かれるか（docs/editing.md §8.4。M14 段 1）。レシピの読み込みのフラグ・
 /// 事前チェックが使う。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase", tag = "type")]
 pub enum OpStatus {
-    /// 今の版。
+    /// 今のバージョン。
     Current,
-    /// 実装のない古い版で、今の版の実装へ引数を移して描く（結果は同じ。E7）。
+    /// 実装のない古いバージョンで、今のバージョンの実装へ引数を移して描く（結果は同じ。E7）。
     Migrated { current: u16 },
-    /// 結果を変えた旧版（またはそこへ移す古い版）の実装 `uses` で描く。今の版 `current` とは結果が違いうる（E6）。
+    /// 結果を変えた旧バージョン（またはそこへ移す古いバージョン）の実装 `uses` で描く。今のバージョン `current` とは結果が違いうる（E6）。
     Legacy { uses: u16, current: u16 },
     /// なくした操作（カタログにない）。実装 `uses` で描く。
     Retired { uses: u16 },
 }
 
 impl OpStatus {
-    /// 文書に書いた版 `v` のノードを描く実装の版（`Registry::resolve` が選ぶもの）。
+    /// 文書に書いたバージョン `v` のノードを描く実装のバージョン（`Registry::resolve` が選ぶもの）。
     pub fn uses(self, v: u16) -> u16 {
         match self {
             Self::Current => v,
@@ -1617,7 +1617,7 @@ impl OpStatus {
     }
 }
 
-/// 操作の登録表。（操作 ID, 版）→ 実装。旧版（legacy）も入れる。
+/// 操作の登録表。（操作 ID, バージョン）→ 実装。旧バージョン（legacy）も入れる。
 #[derive(Default)]
 pub struct Registry {
     ops: BTreeMap<(&'static str, u16), Arc<dyn DynOp>>,
@@ -1630,29 +1630,29 @@ impl Registry {
         Self::default()
     }
 
-    /// 今の版の操作を足す。同じ ID の今の版が 2 つある・今の版より上の旧版があればエラー。
+    /// 今のバージョンの操作を足す。同じ ID の今のバージョンが 2 つある・今のバージョンより上の旧バージョンがあればエラー。
     pub fn add_current<O: Op>(&mut self) -> Result<(), String> {
         if self.versions(O::ID).iter().any(|v| *v > O::VERSION) {
             return Err(format!(
-                "{} の今の版 {} より上の旧版があります",
+                "{} の今のバージョン {} より上の旧バージョンがあります",
                 O::ID,
                 O::VERSION
             ));
         }
         if self.current.insert(O::ID, O::VERSION).is_some() {
-            return Err(format!("{} の今の版が 2 つあります", O::ID));
+            return Err(format!("{} の今のバージョンが 2 つあります", O::ID));
         }
         self.insert::<O>()
     }
 
-    /// 結果を変えた旧版の操作を足す（新しく作れないが、作り直しに使う）。旧版の版は今の版より小さいこと（§8.4。
-    /// 「今の版より上なら新しすぎる」を成り立たせる）。
+    /// 結果を変えた旧バージョンの操作を足す（新しく作れないが、作り直しに使う）。旧バージョンは今のバージョンより小さいこと（§8.4。
+    /// 「今のバージョンより上なら新しすぎる」を成り立たせる）。
     pub fn add_legacy<O: Op>(&mut self) -> Result<(), String> {
         if let Some(current) = self.current_version(O::ID)
             && O::VERSION >= current
         {
             return Err(format!(
-                "{} の旧版 {} が今の版 {current} より小さくありません",
+                "{} の旧バージョン {} が今のバージョン {current} より小さくありません",
                 O::ID,
                 O::VERSION
             ));
@@ -1660,11 +1660,11 @@ impl Registry {
         self.insert::<O>()
     }
 
-    /// なくした操作の最後の版を足す（カタログに出さず新しく作れないが、作り直しには使い、古い版の移行先にもなる。§8.4）。
+    /// なくした操作の最後のバージョンを足す（カタログに出さず新しく作れないが、作り直しには使い、古いバージョンの移行先にもなる。§8.4）。
     pub fn add_retired<O: Op>(&mut self) -> Result<(), String> {
         if self.current.contains_key(O::ID) {
             return Err(format!(
-                "{} は今の版があるので、なくした操作にできません",
+                "{} は今のバージョンがあるので、なくした操作にできません",
                 O::ID
             ));
         }
@@ -1712,17 +1712,21 @@ impl Registry {
             .insert((O::ID, O::VERSION), Arc::new(OpEntry::<O>(PhantomData)))
             .is_some()
         {
-            return Err(format!("{} の版 {} が 2 つあります", O::ID, O::VERSION));
+            return Err(format!(
+                "{} のバージョン {} が 2 つあります",
+                O::ID,
+                O::VERSION
+            ));
         }
         Ok(())
     }
 
-    /// 今の版の番号。
+    /// 今のバージョンの番号。
     pub fn current_version(&self, id: &str) -> Option<u16> {
         self.current.get(id).copied()
     }
 
-    /// その操作の、実装のある版（旧版を含む）を古い順に。
+    /// その操作の、実装のあるバージョン（旧バージョンを含む）を古い順に。
     pub fn versions(&self, id: &str) -> Vec<u16> {
         self.ops
             .keys()
@@ -1731,7 +1735,7 @@ impl Registry {
             .collect()
     }
 
-    /// その操作のその版の実装。
+    /// その操作のそのバージョンの実装。
     pub(crate) fn get(&self, id: &str, v: u16) -> Option<Arc<dyn DynOp>> {
         self.ops
             .iter()
@@ -1739,11 +1743,11 @@ impl Registry {
             .map(|(_, i)| i.clone())
     }
 
-    /// ノードの（操作, 版, 引数）を実装に結び付ける（docs/editing.md §8.4）。
+    /// ノードの（操作, バージョン, 引数）を実装に結び付ける（docs/editing.md §8.4）。
     /// - 引数はまず正規の JSON に往復させる（メモリ上の 16.0・-0.0 と、保存して読み直した 16・0 を同じ引数にする。`migrate` にもこれを渡す）。
-    /// - その版の実装（今の版か旧版）があればそれを使う。
-    /// - なければ、すぐ上の実装のある版の `migrate` で引数を移し、その版の実装で描く（旧版を経由する鎖も表せる）。
-    /// - 知らない操作・実装のある最新の版より新しい版・移せない版はエラー（なくした操作も、実装が残っていれば作り直せる）。
+    /// - そのバージョンの実装（今のバージョンか旧バージョン）があればそれを使う。
+    /// - なければ、すぐ上の実装のあるバージョンの `migrate` で引数を移し、そのバージョンの実装で描く（旧バージョンを経由するチェーンも表せる）。
+    /// - 未対応の操作・実装のある最新のバージョンより新しいバージョン・移せないバージョンはエラー（なくした操作も、実装が残っていれば作り直せる）。
     pub fn resolve(&self, op: &str, v: u16, params: &serde_json::Value) -> Result<Resolved, Issue> {
         let params = canonical_params(params)?;
         if let Some(imp) = self.get(op, v) {
@@ -1753,13 +1757,13 @@ impl Registry {
         let Some(max) = versions.iter().max().copied() else {
             return Err(Issue::error(
                 IssueCode::UnknownOp,
-                format!("知らない操作です（{op}）"),
+                format!("未対応の操作です（{op}）"),
             ));
         };
         if v > max {
             return Err(Issue::error(
                 IssueCode::UnknownVersion,
-                format!("{op} の版 {v} はこの版の Kura より新しい"),
+                format!("{op} のバージョン {v} はこのバージョンの Kura より新しい"),
             ));
         }
         let Some(imp) = versions
@@ -1769,40 +1773,40 @@ impl Registry {
         else {
             return Err(Issue::error(
                 IssueCode::UnknownOp,
-                format!("知らない操作です（{op}）"),
+                format!("未対応の操作です（{op}）"),
             ));
         };
         match imp.migrate(v, params) {
             Ok(moved) => Ok(Resolved::Migrated(imp, canonical_params(&moved)?)),
             Err(why) => Err(Issue::error(
                 IssueCode::UnknownVersion,
-                format!("{op} の版 {v} を移せません: {why}"),
+                format!("{op} のバージョン {v} を移せません: {why}"),
             )),
         }
     }
 
-    /// 文書のノードの（操作, 版）がこの登録表でどう描かれるか（[`OpStatus`]。docs/editing.md §8.4）。使う実装は `resolve`
-    /// と同じ（その版の実装か、すぐ上の実装のある版）。それが今の版なら `Current`（版も同じ）か `Migrated`、今の版でなければ
-    /// `Legacy`、今の版がなければ `Retired`。知らない操作は `UnknownOp`、実装のある最大の版より上は `UnknownVersion`。
-    /// 「移せない版」（`migrate` が断るもの）は引数を見ないと分からないので、ここでは分からない（`resolve` が断る）。
+    /// 文書のノードの（操作, バージョン）がこの登録表でどう描かれるか（[`OpStatus`]。docs/editing.md §8.4）。使う実装は `resolve`
+    /// と同じ（そのバージョンの実装か、すぐ上の実装のあるバージョン）。それが今のバージョンなら `Current`（バージョンも同じ）か `Migrated`、今のバージョンでなければ
+    /// `Legacy`、今のバージョンがなければ `Retired`。未対応の操作は `UnknownOp`、実装のある最大のバージョンより上は `UnknownVersion`。
+    /// 「移せないバージョン」（`migrate` が拒否するもの）は引数を見ないと分からないので、ここでは分からない（`resolve` が拒否する）。
     pub fn status(&self, op: &str, v: u16) -> Result<OpStatus, Issue> {
         let versions = self.versions(op);
         let Some(max) = versions.iter().max().copied() else {
             return Err(Issue::error(
                 IssueCode::UnknownOp,
-                format!("知らない操作です（{op}）"),
+                format!("未対応の操作です（{op}）"),
             ));
         };
         if v > max {
             return Err(Issue::error(
                 IssueCode::UnknownVersion,
-                format!("{op} の版 {v} はこの版の Kura より新しい"),
+                format!("{op} のバージョン {v} はこのバージョンの Kura より新しい"),
             ));
         }
         let Some(uses) = versions.into_iter().find(|ver| *ver >= v) else {
             return Err(Issue::error(
                 IssueCode::UnknownOp,
-                format!("知らない操作です（{op}）"),
+                format!("未対応の操作です（{op}）"),
             ));
         };
         Ok(match self.current_version(op) {
@@ -1813,7 +1817,7 @@ impl Registry {
         })
     }
 
-    /// `resolve` が（操作, 版）に使う実装：その版の実装か、なければすぐ上の実装のある版のもの（引数は移さない）。
+    /// `resolve` が（操作, バージョン）に使う実装：そのバージョンの実装か、なければすぐ上の実装のあるバージョンのもの（引数は移さない）。
     fn implementation(&self, op: &str, v: u16) -> Option<Arc<dyn DynOp>> {
         self.get(op, v).or_else(|| {
             let next = self.versions(op).into_iter().find(|ver| *ver > v)?;
@@ -1822,13 +1826,13 @@ impl Registry {
     }
 
     /// 追記だけの配列の引数の名前（[`ParamSchema::append_field`]。段 10）。`resolve` が使う実装の記述から引く
-    /// （セッションと実行器が同じ記述で引数の指紋を求めるため）。知らない操作・新しすぎる版は None。
+    /// （セッションと実行器が同じ記述で引数の指紋を求めるため）。未対応の操作・新しすぎるバージョンは None。
     pub fn append_field(&self, op: &str, v: u16) -> Option<&'static str> {
         self.implementation(op, v)?.schema().append_field()
     }
 
-    /// 文書のノードの鍵（[`node_key`]。引数の指紋は、文書に書いた引数の正規の形を `resolve` が使う実装の記述で
-    /// [`params_digest`] にしたもの）。セッション（`session`）と実行器の鍵の基準。知らない操作は記述なしで求める。
+    /// 文書のノードのキー（[`node_key`]。引数の指紋は、文書に書いた引数の正規の形を `resolve` が使う実装の記述で
+    /// [`params_digest`] にしたもの）。セッション（`session`）と実行器のキーの基準。未対応の操作は記述なしで求める。
     pub fn doc_node_key(&self, node: &crate::doc::Node) -> Result<Digest, EngineError> {
         let canonical = canonical_params(&node.params)
             .map_err(|i| EngineError::Invalid(Issues::one(i.at(node.id))))?;
@@ -1840,7 +1844,7 @@ impl Registry {
         Ok(node_key(&node.op, node.v, &params, node.seed, node.enabled))
     }
 
-    /// 今の版の操作。
+    /// 今のバージョンの操作。
     pub fn current(&self) -> Vec<Arc<dyn DynOp>> {
         self.ops
             .iter()
@@ -1849,12 +1853,12 @@ impl Registry {
             .collect()
     }
 
-    /// すべての実装（旧版を含む）。
+    /// すべての実装（旧バージョンを含む）。
     pub fn all(&self) -> Vec<Arc<dyn DynOp>> {
         self.ops.values().cloned().collect()
     }
 
-    /// UI のカタログ（今の版だけ）。
+    /// UI のカタログ（今のバージョンだけ）。
     pub fn catalog(&self) -> Vec<OpDescriptor> {
         self.current()
             .iter()
@@ -1896,7 +1900,7 @@ pub fn spec(
     }
 }
 
-/// 推論の補助：入力の数と種類を確かめる（持ち上げは呼ぶ側が済ませている）。
+/// 推論の補助：入力の数と種類を確認する（持ち上げは呼ぶ側が済ませている）。
 /// 末尾の任意入力ポート（`PortSpec.optional`）は省略できる（M20 段 1）。
 pub fn expect_inputs(inputs: &[Shape], sig: &Signature) -> Result<(), Issues> {
     let required = sig.inputs.iter().filter(|p| !p.optional).count();
@@ -1950,7 +1954,7 @@ mod tests {
         ParamSchema { params }
     }
 
-    /// ノードの鍵は、操作・版・引数・種・有効かのどれを変えても変わる。
+    /// ノードのキーは、操作・バージョン・引数・シード・有効かのどれを変えても変わる。
     #[test]
     fn node_key_covers_every_part() {
         let p = append_chain_start();
@@ -2085,7 +2089,7 @@ mod tests {
         };
     }
 
-    // v1 は実装を消して v2 へ移す。v2 は結果を変えたので旧版に残す。v3 が今の版（v2 からは移せない）
+    // v1 は実装を消して v2 へ移す。v2 は結果を変えたので旧バージョンに残す。v3 が今のバージョン（v2 からは移せない）
     dummy!(V2, 2, 1);
     dummy!(V3, 3, 0);
 
@@ -2104,7 +2108,7 @@ mod tests {
                 assert_eq!(imp.version(), 2);
                 assert_eq!(moved, serde_json::json!({ "x": 4 }));
             }
-            _ => panic!("v1 は v2（旧版）へ移るはず"),
+            _ => panic!("v1 は v2（旧バージョン）へ移るはず"),
         }
         assert!(
             matches!(r.resolve("test.dummy", 2, &serde_json::json!({})), Ok(Resolved::Direct(i, _)) if i.version() == 2)
@@ -2123,7 +2127,7 @@ mod tests {
         );
     }
 
-    /// なくした操作：今の版を外しても、なくした版（v3）と移行（v1 → v2 旧版）で作り直せる。カタログには出ない。
+    /// なくした操作：今のバージョンを外しても、なくしたバージョン（v3）と移行（v1 → v2 旧バージョン）で作り直せる。カタログには出ない。
     #[test]
     fn retired_ops_still_replay() {
         let mut r = Registry::empty();
@@ -2187,8 +2191,8 @@ mod tests {
         }
     }
 
-    /// 旧版を見分ける口（E52 の単体の側）：今の版・実装を消して今の版へ移す版・旧版・旧版へ移す古い版・退役した版・
-    /// 知らない操作・新しすぎる版。使う実装の版は `resolve` が選ぶものと同じ。
+    /// 旧バージョンを見分ける API（E52 の単体の側）：今のバージョン・実装を消して今のバージョンへ移すバージョン・旧バージョン・旧バージョンへ移す古いバージョン・退役したバージョン・
+    /// 未対応の操作・新しすぎるバージョン。使う実装のバージョンは `resolve` が選ぶものと同じ。
     #[test]
     fn status_tells_how_each_version_is_drawn() {
         let r = table();
@@ -2200,7 +2204,7 @@ mod tests {
                 current: 3
             })
         );
-        // v1 は実装がなく、旧版 v2 へ移す
+        // v1 は実装がなく、旧バージョン v2 へ移す
         assert_eq!(
             r.status("test.dummy", 1),
             Ok(OpStatus::Legacy {
@@ -2208,7 +2212,7 @@ mod tests {
                 current: 3
             })
         );
-        // 移せない版（v2 の migrate が v0 を断る）は引数を見ないと分からないので、使う実装の版だけを返す
+        // 移せないバージョン（v2 の migrate が v0 を拒否する）は引数を見ないと分からないので、使う実装のバージョンだけを返す
         assert_eq!(
             r.status("test.dummy", 0),
             Ok(OpStatus::Legacy {
@@ -2218,7 +2222,7 @@ mod tests {
         );
         assert!(matches!(r.status("test.dummy", 4), Err(i) if i.code == IssueCode::UnknownVersion));
         assert!(matches!(r.status("test.none", 1), Err(i) if i.code == IssueCode::UnknownOp));
-        // 旧版がなければ、古い版は今の版へ移す（結果は同じ）
+        // 旧バージョンがなければ、古いバージョンは今のバージョンへ移す（結果は同じ）
         let mut only = Registry::empty();
         only.add_current::<V3>().unwrap();
         assert_eq!(
@@ -2230,7 +2234,7 @@ mod tests {
             Ok(OpStatus::Migrated { current: 3 })
         );
         assert_eq!(only.status("test.dummy", 3), Ok(OpStatus::Current));
-        // 退役した操作：今の版がない
+        // 退役した操作：今のバージョンがない
         let mut gone = Registry::empty();
         gone.add_retired::<V3>().unwrap();
         gone.add_legacy::<V2>().unwrap();
@@ -2249,7 +2253,7 @@ mod tests {
         assert!(
             matches!(gone.status("test.dummy", 4), Err(i) if i.code == IssueCode::UnknownVersion)
         );
-        // 使う実装の版は resolve と同じ
+        // 使う実装のバージョンは resolve と同じ
         for reg in [&r, &only, &gone] {
             for v in 0..=5u16 {
                 let resolved = match reg.resolve("test.dummy", v, &serde_json::json!({ "old": 1 }))
@@ -2266,7 +2270,7 @@ mod tests {
                 }
             }
         }
-        // JSON の形（取り込みの画面とレシピの印）
+        // JSON の形（取り込みの画面とレシピのフラグ）
         assert_eq!(
             serde_json::to_value([
                 OpStatus::Current,
@@ -2287,7 +2291,7 @@ mod tests {
         );
     }
 
-    /// 同じ ID の旧版の版は今の版より小さい（どちらの順に足しても断る）。これで「今の版より上なら新しすぎる」が成り立つ。
+    /// 同じ ID の旧バージョンは今のバージョンより小さい（どちらの順に足しても拒否する）。これで「今のバージョンより上なら新しすぎる」が成り立つ。
     #[test]
     fn legacy_versions_must_be_below_the_current_one() {
         let mut r = Registry::empty();
@@ -2296,7 +2300,7 @@ mod tests {
         let mut r = Registry::empty();
         r.add_legacy::<V3>().unwrap();
         assert!(r.add_current::<V2>().is_err());
-        // 下の旧版は足せる
+        // 下の旧バージョンは足せる
         let mut r = Registry::empty();
         r.add_current::<V3>().unwrap();
         assert!(r.add_legacy::<V2>().is_ok());
@@ -2470,7 +2474,7 @@ mod tests {
         assert!(ParamSchema::default().param("a").is_none());
     }
 
-    /// 余白の px は ±2^31 の中だけ（比・知らない形・null は型の読みに任せる）。キャンバスの長さは操作の検証で見る。
+    /// 余白の px は ±2^31 の中だけ（比・未知の形・null は型の読みに任せる）。キャンバスの長さは操作の検証で見る。
     #[test]
     fn margin_px_out_of_range_is_rejected() {
         let schema = ParamSchema {
@@ -2528,7 +2532,7 @@ mod tests {
         }
     }
 
-    /// コンプレッサーの比（M18 段 2）：範囲の中の有限の数か "inf" だけを通し、型の確かめは数と文字列。記述の JSON は
+    /// コンプレッサーの比（M18 段 2）：範囲の中の有限の数か "inf" だけを通し、型の確認は数と文字列。記述の JSON は
     /// `{"type": "compressionRatio", min, max, step}`。
     #[test]
     fn compression_ratio_is_a_number_in_range_or_inf() {
@@ -2550,7 +2554,7 @@ mod tests {
             serde_json::json!({ "ratio": 4.5 }),
             serde_json::json!({ "ratio": 100.0 }),
             serde_json::json!({ "ratio": "inf" }),
-            // 型の違いは serde の読みに任せる（validate の型の確かめで断る）
+            // 型の違いは serde の読みに任せる（validate の型の確認で拒否する）
             serde_json::json!({ "ratio": true }),
         ] {
             assert!(schema.check_ranges(&ok).is_empty(), "{ok}");
@@ -2601,7 +2605,7 @@ mod tests {
         );
     }
 
-    /// 記述の JSON の形（bindings の `EDIT_OPS` に出る形）：`origin` は小文字の文字列、`binds` は camelCase の文字列の配列、
+    /// 記述の JSON の形（bindings の `EDIT_OPS` に出る形）：`origin` は小文字列、`binds` は camelCase の文字列の配列、
     /// 新しい引数の種類は `{"type": "margin"}`・`{"type": "canvasLength"}`。
     #[test]
     fn descriptor_json_carries_origin_and_binds() {
@@ -2669,7 +2673,7 @@ mod tests {
         );
     }
 
-    /// 本物の登録表のすべての版の記述が `origin`・`binds` を JSON に持つ（印は `tests/param_origin.rs` の E53 が確かめる）。
+    /// 本物の登録表のすべてのバージョンの記述が `origin`・`binds` を JSON に持つ（フラグは `tests/param_origin.rs` の E53 が確認する）。
     /// 既定値の引数（文書に書く値）は記述を足しても変わらない。
     #[test]
     fn registered_descriptors_serialize_the_new_fields() {

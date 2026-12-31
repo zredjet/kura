@@ -1,17 +1,17 @@
-//! ffmpeg・ffprobe の引数を組む純粋な関数。引数は識別子の約束に入る（変えたら識別子の版を上げる。`tests` の引数の
-//! ゴールデンが見張る）。
+//! ffmpeg・ffprobe の引数を組む純粋な関数。引数は識別子の規約に入る（変えたら識別子のバージョンを上げる。`tests` の引数の
+//! ゴールデンが検証する）。
 //!
 //! 守り（docs/editing.md §13 の安全）：
 //! - プロトコルは入力・出力ごとに `-protocol_whitelist` で 1 つに絞る。読み取り（[`probe`]・[`decode`]）は入力が `file`
 //!   （パスは `file:<絶対パス>`。`:` を含む名前をプロトコルと読ませない）、[`decode`] の出力が `pipe`（標準出力の WAV）。
 //!   MP3 の書き出し（[`mp3_encode`]）は入力が `pipe`（標準入力の f32le）、出力が `file`（作業フォルダの一時ファイル）。
-//!   LAME の版を調べる書き出し（[`lame_probe`]。検出のときだけ）は入力・出力とも `pipe`。
+//!   LAME のバージョンを調べる書き出し（[`lame_probe`]。検出のときだけ）は入力・出力とも `pipe`。
 //! - 分離器とデコーダを `-f`・`-c:a` で強制し（推測させない）、同じ名前を `-format_whitelist`・`-codec_whitelist` に置く
 //!   （HLS・concat などは名前が合わないので開けない）。
-//! - 読み取りの出力は `pcm_f32le` の WAV を標準出力へ（ヘッダから実際のレート・チャンネルを読む）。メタデータ・章は写さず、
-//!   `+bitexact` で版の文字列を書かない。
+//! - 読み取りの出力は `pcm_f32le` の WAV を標準出力へ（ヘッダから実際のレート・チャンネルを読む）。メタデータ・章はコピーせず、
+//!   `+bitexact` でバージョンの文字列を書かない。
 //! - 書き出しは入力と出力の `-ar`・`-ch_layout` を同じにし `-sample_fmt fltp` を明示する（明示しないと ffmpeg は 96 kHz を
-//!   48 kHz に、3 チャンネルを 2 チャンネルに黙って変える）。既定の値も明示する（ffmpeg の既定が変わっても同じ約束で
+//!   48 kHz に、3 チャンネルを 2 チャンネルに通知なしに変える）。既定の値も明示する（ffmpeg の既定が変わっても同じ規約で
 //!   呼ぶため）。ID3 は書かない。出力はシークできるファイル（Xing/LAME のフレームを書かせ、gapless の長さを残す）。
 
 use std::ffi::OsString;
@@ -183,7 +183,7 @@ pub fn mp3_encode(rate: u32, layout: &str, mode: Mp3Rate, out: &Path) -> Vec<OsS
     a
 }
 
-/// 版（`-version`）。
+/// バージョン（`-version`）。
 pub fn version() -> Vec<OsString> {
     os(&["-hide_banner", "-version"])
 }
@@ -198,7 +198,7 @@ pub fn encoder_help(name: &str) -> Vec<OsString> {
     os(&["-hide_banner", "-h", &format!("encoder={name}")])
 }
 
-/// LAME の版を調べるための書き出し（標準入力の 0.2 秒の無音を標準出力の MP3 へ。LAME は空いたビットに版の文字列を詰める）。
+/// LAME のバージョンを調べるための書き出し（標準入力の 0.2 秒の無音を標準出力の MP3 へ。LAME は空いたビットにバージョンの文字列を詰める）。
 pub fn lame_probe() -> Vec<OsString> {
     os(&[
         "-hide_banner",
@@ -245,7 +245,7 @@ pub fn lame_probe() -> Vec<OsString> {
     ])
 }
 
-/// LAME の版を調べる入力（0.2 秒・44.1 kHz・モノラルの無音の f32le）。
+/// LAME のバージョンを調べる入力（0.2 秒・44.1 kHz・モノラルの無音の f32le）。
 pub const LAME_PROBE_BYTES: usize = 8_820 * 4;
 
 #[cfg(test)]
@@ -258,7 +258,7 @@ mod tests {
     use crate::codec_ext::ffmpeg::env::{Detected, parse_version};
     use crate::codec_ext::ffmpeg::{KINDS, env};
 
-    /// 引数のゴールデンの置き場所（識別子ごとに 1 ファイル。追記だけ：識別子の版を上げたら新しいファイルを足し、古い
+    /// 引数のゴールデンの置き場所（識別子ごとに 1 ファイル。追記だけ：識別子のバージョンを上げたら新しいファイルを足し、古い
     /// ファイルは消さない）。
     fn golden_dir() -> PathBuf {
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/goldens-ffmpeg-args"))
@@ -306,7 +306,7 @@ mod tests {
         }
     }
 
-    /// 識別子ごとの代表の引数（読み取り：ffprobe と、中身ごとのデコーダの候補すべて。書き出し：レートの 3 つの版 × 1・2
+    /// 識別子ごとの代表の引数（読み取り：ffprobe と、内容ごとのデコーダの候補すべて。書き出し：レートの 3 つのバージョン × 1・2
     /// チャンネル × CBR の既定・VBR の既定）。
     fn cases() -> BTreeMap<&'static str, String> {
         let d = all_decoders();
@@ -349,7 +349,7 @@ mod tests {
         out
     }
 
-    /// 引数は識別子の約束：変えたら識別子の版を上げる（ゴールデンが合わなければ落ちる）。新しい識別子のゴールデンは
+    /// 引数は識別子の規約：変えたら識別子のバージョンを上げる（ゴールデンが合わなければ落ちる）。新しい識別子のゴールデンは
     /// `KURA_BLESS_FFMPEG_ARGS=1` で作る（あるファイルは書き換えない）。
     #[test]
     fn arguments_are_frozen_per_codec_id() {
@@ -360,7 +360,7 @@ mod tests {
             match std::fs::read_to_string(&file) {
                 Ok(old) => assert!(
                     old == text,
-                    "{id} の引数が変わりました。識別子の版を上げて、新しいゴールデンを足してください（古いファイルは消さない）\n--- 記録\n{old}\n--- 今\n{text}"
+                    "{id} の引数が変わりました。識別子のバージョンを上げて、新しいゴールデンを足してください（古いファイルは消さない）\n--- 記録\n{old}\n--- 今\n{text}"
                 ),
                 Err(_) if bless => {
                     std::fs::create_dir_all(&dir).unwrap();
@@ -374,7 +374,7 @@ mod tests {
         }
     }
 
-    /// 守りの引数が必ずある（ゴールデンとは別に、意味で確かめる）。
+    /// 守りの引数が必ずある（ゴールデンとは別に、意味で確認する）。
     #[test]
     fn guards_are_always_present() {
         let has = |a: &[OsString], pair: [&str; 2]| {

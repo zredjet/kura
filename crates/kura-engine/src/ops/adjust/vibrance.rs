@@ -51,7 +51,7 @@ impl OpParams for VibranceParams {
 }
 
 impl VibranceParams {
-    /// 画素の色（符号化された値 0〜1）に当てる。
+    /// 画素の色（符号化された値 0〜1）に適用する。
     pub fn map(&self, v: [f64; 3]) -> [f64; 3] {
         let tv = self.vibrance / 100.0;
         let ts = self.saturation / 100.0;

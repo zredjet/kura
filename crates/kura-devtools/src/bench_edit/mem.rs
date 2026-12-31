@@ -1,10 +1,10 @@
-//! NFR-17（編集のメモリが予算を超えない。超える入力は落ちずにエラー）：自分を子プロセスとして `/usr/bin/time -l` で起こし
-//! （`bench edit --child mem:<ケース>`）、peak memory footprint から基準（実行の場を作るだけの子。保存のケースはアプリの
-//! コーデックの組も作る子。文書・セッションの履歴は実測の側に入る）を引いた量を、予算と見積もり（保存は `admit_bulk` の
-//! 見積もり、エディタは描く間の確保の最大）と比べる。unsafe もアロケータの差し替えも使わない（mem_smoke.rs と同じ測り方。
-//! あちらは小さな入力で見積もりの倍率を CI で見張る）。
+//! NFR-17（編集のメモリが予算を超えない。超える入力は落ちずにエラー）：自分を子プロセスとして `/usr/bin/time -l` で起動し
+//! （`bench edit --child mem:<ケース>`）、peak memory footprint から基準（実行コンテキストを作るだけの子。保存のケースはアプリの
+//! コーデックセットも作る子。文書・セッションの履歴は実測の側に入る）を引いた量を、予算と見積もり（保存は `admit_bulk` の
+//! 見積もり、エディタは描く間の確保の最大）と比べる。unsafe もアロケータの差し替えも使わない（mem_smoke.rs と同じ計測方法。
+//! あちらは小さな入力で見積もりの倍率を CI で監視する）。
 //!
-//! ケース：`save`（保存の通し）・`editor`（筆の文書のエディタ）は既定の予算で収まること、`save-limit`・`editor-limit` は
+//! ケース：`save`（保存の通し）・`editor`（ブラシの文書のエディタ）は既定の予算で収まること、`save-limit`・`editor-limit` は
 //! 小さい予算で落ちずに Limit になること。子は結果を 1 行の JSON で標準出力に書く。
 
 use std::path::{Path, PathBuf};
@@ -49,7 +49,7 @@ fn read_count(stderr: &str, name: &str) -> Option<u64> {
         .and_then(|n| n.parse().ok())
 }
 
-/// 子を起こして結果とピークを読む。`/usr/bin/time` が使えない・peak memory footprint を出さないなら、ピークは None。
+/// 子を起動して結果とピークを読む。`/usr/bin/time` が使えない・peak memory footprint を出さないなら、ピークは None。
 fn spawn(
     exe: &Path,
     opts: &Opts,
@@ -82,7 +82,7 @@ fn spawn(
                 None,
                 None,
                 false,
-                format!("/usr/bin/time を起こせません: {e}"),
+                format!("/usr/bin/time を起動できません: {e}"),
             ));
         }
     };
@@ -116,7 +116,7 @@ pub(super) fn memory(ctx: &mut Ctx) -> Result<(), String> {
     let z = ctx.sizes.clone();
     let (p, b) = (ctx.opts.preview_threads, ctx.opts.bulk_threads);
     let load = load1();
-    // 基準：実行の場を作るだけの子（エディタ）と、アプリのコーデックの組も作る子（保存）
+    // 基準：実行コンテキストを作るだけの子（エディタ）と、アプリのコーデックセットも作る子（保存）
     let (_, base, _, base_err) = spawn(&exe, &ctx.opts, "base", budget, &photo)?;
     let (_, base_codecs, _, _) = spawn(&exe, &ctx.opts, "base-codecs", budget, &photo)?;
     let cases: [(&str, u64, usize, String); 4] = [
@@ -134,7 +134,7 @@ pub(super) fn memory(ctx: &mut Ctx) -> Result<(), String> {
             budget,
             p,
             format!(
-                "筆の文書のエディタ（{0}²・前の筆 {1} 本 ＋ 8px を {2} 本、キャッシュの確保つき）",
+                "ブラシの文書のエディタ（{0}²・前のストローク {1} 本 ＋ 8px を {2} 本、キャッシュの確保つき）",
                 z.mem_canvas, z.mem_prior, z.mem_strokes
             ),
         ),
@@ -291,7 +291,7 @@ pub(super) fn child(opts: &Opts, spec: &str) -> Result<(), String> {
             Ok(())
         }
         "base-codecs" => {
-            // 保存の子と同じ準備（アプリのコーデックの組を作る）まで
+            // 保存の子と同じ準備（アプリのコーデックセットを作る）まで
             let codecs = kura_mac::full_codec_set(
                 &kura_mac::pinned_options(),
                 &std::env::temp_dir().join("kura-bench-edit-codec"),
@@ -308,7 +308,7 @@ pub(super) fn child(opts: &Opts, spec: &str) -> Result<(), String> {
             let format = match opts.format.as_deref() {
                 Some(f) => kura_engine::codec::format_by_id(f)
                     .map(|d| d.id)
-                    .ok_or_else(|| format!("形式 {f} を知りません"))?,
+                    .ok_or_else(|| format!("形式 {f} は未対応です"))?,
                 None => "jpeg",
             };
             let codecs = kura_mac::full_codec_set(
@@ -361,7 +361,7 @@ pub(super) fn child(opts: &Opts, spec: &str) -> Result<(), String> {
             })();
             finish(case, budget, r)
         }
-        other => Err(format!("知らないケースです: {other}")),
+        other => Err(format!("未知のケースです: {other}")),
     }
 }
 

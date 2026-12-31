@@ -1,8 +1,8 @@
-//! アンカーの行（`edit_anchors`。再現を約束しないデコーダで読んだ元を、保存のジョブが可逆形式で残したもの。docs/editing.md
+//! アンカーの行（`edit_anchors`。再現を保証しないデコーダで読んだ元を、保存のジョブが可逆形式で残したもの。docs/editing.md
 //! §9.4、docs/data-model.md §3）。行は「元のファイル × 読み方の設定」ごとに 1 つで、ファイルは台帳 `blobs` の行を指す。
 //!
 //! 保存のジョブ（`edit::save`）が最初の保存で作り（[`insert`]）、以後の保存・作り直しはアンカーから読む（[`find`]）。ゴミ箱を
-//! 空にするときは、どの版の入力からも参照されなくなった行を片付ける（[`sweep_unreferenced`]）。
+//! 空にするときは、どのバージョンの入力からも参照されなくなった行を片付ける（[`sweep_unreferenced`]）。
 
 use kura_engine::Digest;
 use kura_engine::codec::DecodeStamp;
@@ -16,19 +16,19 @@ use crate::{CoreError, Result};
 
 /// 読み方の設定のダイジェストのドメイン。
 const OPTIONS_DOMAIN: &str = "kura-decode-options-v1";
-/// 移したアンカー（退役する読み手の記録のアンカー。M16 段 5）の鍵のドメイン。
+/// 移したアンカー（退役する読み取り側の記録のアンカー。M16 段 5）のキーのドメイン。
 const RETIRED_DOMAIN: &str = "kura-decode-options-retired-v1";
 
-/// 読み方の設定（`DecodeOptions`）のダイジェスト（正規の JSON の、ドメイン付きの BLAKE3。アンカーの行の鍵の片方）。
+/// 読み方の設定（`DecodeOptions`）のダイジェスト（正規の JSON の、ドメイン付きの BLAKE3。アンカーの行のキーの片方）。
 pub fn options_digest(opts: &DecodeOptions) -> Result<[u8; 32]> {
     let json = canonical(opts).map_err(|e| from_engine("読み方の設定を正規の形にできません", e))?;
     Ok(Hasher::new(OPTIONS_DOMAIN).bytes_with_len(&json).finish().0)
 }
 
-/// 移したアンカーの鍵の片方（`options_digest` の列に入れる）：読み方の設定の正規の JSON と記録の識別子 `codec` の、別の
-/// ドメインの BLAKE3（M16 段 5。docs/editing.md §9.4「退役する読み手の移し替え」）。ふつうの鍵（[`options_digest`]）と
-/// 重ならないので、保存・エディタ・一括が元 × 読み方で探す [`find`] には見つからず（新しい読みは今の読み手で読む）、版の
-/// 入力の `anchor_id` から [`get`] でだけ引ける。同じ元に、今の読み手が再現しない読み（Platform・External）で作るふつうの
+/// 移したアンカーのキーの片方（`options_digest` の列に入れる）：読み方の設定の正規の JSON と記録の識別子 `codec` の、別の
+/// ドメインの BLAKE3（M16 段 5。docs/editing.md §9.4「退役する読み取り側の移し替え」）。ふつうのキー（[`options_digest`]）と
+/// 重ならないので、保存・エディタ・一括が元 × 読み方で探す [`find`] には見つからず（新しい読みは今の読み取り側で読む）、バージョンの
+/// 入力の `anchor_id` から [`get`] でだけ引ける。同じ元に、今の読み取り側が再現しない読み（Platform・External）で作るふつうの
 /// アンカーとも並べて置ける。
 pub fn retired_key(opts: &DecodeOptions, codec: &str) -> Result<[u8; 32]> {
     let json = canonical(opts).map_err(|e| from_engine("読み方の設定を正規の形にできません", e))?;
@@ -43,13 +43,13 @@ pub fn retired_key(opts: &DecodeOptions, codec: &str) -> Result<[u8; 32]> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Anchor {
     pub id: i64,
-    /// 元のファイルの中身。
+    /// 元のファイルの内容。
     pub source_hash: [u8; 32],
     /// 元を読んだ記録（アンカーを読み直した値のダイジェストはこの `value_digest` と同じ）。
     pub decoded: DecodeStamp,
     /// アンカーのファイルの台帳の行。
     pub blob_id: i64,
-    /// アンカーのファイルの中身・拡張子・大きさ（`files/<hash>.<ext>`）。
+    /// アンカーのファイルの内容・拡張子・大きさ（`files/<hash>.<ext>`）。
     pub hash: [u8; 32],
     pub ext: String,
     pub size_bytes: i64,
@@ -103,7 +103,7 @@ pub fn find(
     }))
 }
 
-/// 行の ID でアンカーを引く（版の入力の `anchor_id` から。なければ None）。
+/// 行の ID でアンカーを引く（バージョンの入力の `anchor_id` から。なければ None）。
 pub fn get(conn: &Connection, id: i64) -> Result<Option<Anchor>> {
     let source: Option<(Vec<u8>, Vec<u8>)> = conn
         .prepare_cached("SELECT source_hash, options_digest FROM edit_anchors WHERE id = ?1")?
@@ -114,7 +114,7 @@ pub fn get(conn: &Connection, id: i64) -> Result<Option<Anchor>> {
     };
     let to32 = |v: Vec<u8>| {
         <[u8; 32]>::try_from(v.as_slice()).map_err(|_| {
-            CoreError::Invalid(format!("アンカー {id} の鍵が 32 バイトではありません"))
+            CoreError::Invalid(format!("アンカー {id} のキーが 32 バイトではありません"))
         })
     };
     find(conn, &to32(source)?, &to32(options_digest)?)
@@ -125,18 +125,18 @@ pub(crate) struct NewAnchor<'a> {
     pub source: [u8; 32],
     pub options: &'a DecodeOptions,
     pub decoded: &'a DecodeStamp,
-    /// アンカーのファイルの中身・拡張子・大きさ。
+    /// アンカーのファイルの内容・拡張子・大きさ。
     pub hash: [u8; 32],
     pub ext: &'a str,
     pub size: u64,
     pub now: i64,
-    /// 移したアンカー（鍵を [`retired_key`] にする。M16 段 5 の移し替えのジョブ）。ふつうは偽（鍵は [`options_digest`]）。
+    /// 移したアンカー（キーを [`retired_key`] にする。M16 段 5 の移し替えのジョブ）。ふつうは偽（キーは [`options_digest`]）。
     pub retired: bool,
 }
 
-/// アンカーのファイルを台帳に載せ（`ledger::register`）、行を足して ID を返す（呼び手のトランザクションの中で）。同じ元 ×
+/// アンカーのファイルを台帳に載せ（`ledger::register`）、行を足して ID を返す（呼び出し側のトランザクションの中で）。同じ元 ×
 /// 読み方の設定の行がすでにあれば、同じファイルを指すときだけその行を使い、別のファイルを指していれば Conflict（台帳の行を
-/// 参照されないまま残さない。トランザクションごと戻し、呼び手が置いたファイルを片付ける）。
+/// 参照されないまま残さない。トランザクションごと戻し、呼び出し側が置いたファイルを片付ける）。
 pub(crate) fn insert(tx: &Connection, a: &NewAnchor<'_>) -> Result<i64> {
     let blob = ledger::register(tx, &a.hash, a.ext, a.size, a.now)?;
     let options =
@@ -181,9 +181,9 @@ pub(crate) fn insert(tx: &Connection, a: &NewAnchor<'_>) -> Result<i64> {
     Ok(id)
 }
 
-/// `ids` のアンカーのうち、どの版の入力からも参照されなくなった行を消し、そのファイルの台帳の行の hash を返す（呼び手の
+/// `ids` のアンカーのうち、どのバージョンの入力からも参照されなくなった行を消し、そのファイルの台帳の行の hash を返す（呼び出し側の
 /// トランザクションの中で。hash は `ledger::release` に渡す。台帳の行はほかから参照されていれば残る）。ゴミ箱を空にする処理が、
-/// 版の行を消したあとに呼ぶ（M12 の利用者の決定 6）。
+/// バージョンの行を消したあとに呼ぶ（M12 の利用者の決定 6）。
 pub(crate) fn sweep_unreferenced(tx: &Connection, ids: &[i64]) -> Result<Vec<[u8; 32]>> {
     let mut delete = tx.prepare_cached(
         "DELETE FROM edit_anchors WHERE id = ?1

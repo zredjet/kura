@@ -1,8 +1,8 @@
 /**
- * 音声のハンドルの手（M13 の段 6。設計 §2.6、Rust は `crates/kura-core/src/edit/editor/audio/handles.rs`）。純粋な関数。
+ * 音声のハンドルの編集操作（M13 の段 6。設計 §2.6、Rust は `crates/kura-core/src/edit/editor/audio/handles.rs`）。純粋な関数。
  *
  * - フロントは表示している出力のフレームだけを送る（`{type: 'handle', handle, node, mode}`）。Rust が対象のノードより
- *   下流の時間の写しを逆にたどってノードの座標にし、ノードがあれば引数にし（外していれば有効に戻す）、なければ末尾に足す。
+ *   下流の時間の写像を逆にたどってノードの座標にし、ノードがあれば引数にし（外していれば有効に戻す）、なければ末尾に足す。
  * - ドラッグの途中は `preview`、離したら `commitPreview`（`step`）、やめたら `cancelPreview`。数の欄は `merge` で送り、
  *   Enter・欄を離れたら `seal`。I／O・ボタンは `step`。
  * - 対象のノード：選んだ操作がその種類ならそれ、なければ最後のその種類のノード、なければ null（末尾に足す）。
@@ -18,7 +18,7 @@ import type { EditorDoc } from '../editorStore';
 import type { AudioTool } from './audioStore';
 import type { FrameSpan } from './waveMath';
 
-/** ハンドルの手。 */
+/** ハンドルの編集操作。 */
 export function handleStep(
   handle: EditHandleDto,
   node: number | null,
@@ -27,7 +27,7 @@ export function handleStep(
   return { type: 'handle', handle, node, mode };
 }
 
-/** ドラッグを離した（仮の値を 1 手にする）。 */
+/** ドラッグを離した（仮の値を 1 操作にする）。 */
 export const COMMIT_DRAG: EditStepDto = { type: 'commitPreview', mode: 'step' };
 /** ドラッグをやめた（仮の値を捨てる）。 */
 export const CANCEL_DRAG: EditStepDto = { type: 'cancelPreview' };
@@ -71,8 +71,8 @@ const LOOP_OPS: readonly string[] = ['audio.set_loop', 'audio.loop_crossfade'];
 
 /**
  * ループハンドル（ドラッグ・始め/終わり・消去）の対象ノード：
- * 選択中のノードが有効かつ下流に有効なループ書き手がない場合のみそれを選び、
- * そうでなければ末尾側の有効なループ書き手（なければ null。無効なノードを自動で有効に戻さない）。
+ * 選択中のノードが有効かつ下流に有効なループライターがない場合のみそれを選び、
+ * そうでなければ末尾側の有効なループライター（なければ null。無効なノードを自動で有効に戻さない）。
  */
 export function targetLoopNode(doc: EditorDoc, selected: number | null): number | null {
   let lastEnabled: number | null = null;
@@ -148,7 +148,7 @@ export function viewNode(
   return id === null ? null : (nodes.find((n) => n.id === id) ?? null);
 }
 
-/** ドラッグの手（途中は preview、離したら commitPreview）。 */
+/** ドラッグの編集操作（途中は preview、離したら commitPreview）。 */
 export function dragSteps(
   handle: EditHandleDto,
   node: number | null,
@@ -159,7 +159,7 @@ export function dragSteps(
   return [handleStep(handle, node, 'preview')];
 }
 
-/** I／O で替えるもの（道具ごとの始め・終わり）。 */
+/** I／O で替えるもの（ツールごとの始め・終わり）。 */
 export type InOutTarget =
   | { kind: 'selection'; span: FrameSpan }
   | { kind: 'trim'; span: FrameSpan }
@@ -168,7 +168,7 @@ export type InOutTarget =
   | { kind: 'loop'; span: FrameSpan };
 
 /**
- * I（始め）・O（終わり）：今の道具の始め・終わりを `pos` にする（純粋な関数）。始めが終わりを越えたら、もう一方を全体の
+ * I（始め）・O（終わり）：今のツールの始め・終わりを `pos` にする（純粋な関数）。始めが終わりを越えたら、もう一方を全体の
  * 端に寄せる。替えられなければ null（切り詰めの枠がない）。
  */
 export function inOut(

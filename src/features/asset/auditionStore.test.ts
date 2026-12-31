@@ -48,10 +48,10 @@ const playing = async (): Promise<AuditionOutcome> => ({
   facts: FACTS,
 });
 
-/** 待っている約束をすべて片付ける。 */
+/** 待っている規約をすべて片付ける。 */
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
-describe('試聴の状態と口', () => {
+describe('試聴の状態と関数', () => {
   let fake: ReturnType<typeof fakeRuntime>;
 
   beforeEach(() => {
@@ -120,7 +120,7 @@ describe('試聴の状態と口', () => {
     expect(useAuditionStore.getState()).toMatchObject({ status: 'playing', mode: 'loop' });
   });
 
-  it('試聴の設定の区間があれば対象に入れ、長さ（/pcm の応答）で確かめるよう Audition に渡す（L も同じ）', async () => {
+  it('試聴の設定の区間があれば対象に入れ、長さ（/pcm の応答）で確認するよう Audition に渡す（L も同じ）', async () => {
     const asset = withAuditionLoop(audioAsset(), 44_100, 88_200);
     const target = auditionTarget(asset);
     expect(target?.loop).toEqual([44_100, 88_200]);
@@ -141,7 +141,7 @@ describe('試聴の状態と口', () => {
     );
   });
 
-  it('混んでいて読めなければ（503）知らせのカプセルに「混んでいます…」', async () => {
+  it('混んでいて読めなければ（503）通知のカプセルに「混んでいます…」', async () => {
     fake.audition.startProbed.mockImplementation(async () => ({
       status: 'failed',
       error: new MediaHttpError(503),
@@ -156,11 +156,11 @@ describe('試聴の状態と口', () => {
     expect(notify).toHaveBeenLastCalledWith(t.auditionUnsupported);
   });
 
-  it('/pcm が 2xx でなければ HTTP の番号を出さず、分かる言葉で知らせる（ファイルがない・範囲の外・空き不足・ほか）', async () => {
+  it('/pcm が 2xx でなければ HTTP の番号を出さず、分かる言葉で通知する（ファイルがない・範囲の外・空き不足・ほか）', async () => {
     const cases: [unknown, string][] = [
       [new MediaHttpError(404), t.auditionFailed(t.auditionMissing)],
       [new MediaHttpError(416), t.auditionFailed(t.auditionRange)],
-      // 試聴の PCM を作る一時の置き場の空きが足りない（PcmError::NoSpace）
+      // 試聴の PCM を作る一時のストアの空きが足りない（PcmError::NoSpace）
       [new MediaHttpError(507), t.auditionFailed(t.auditionNoSpace)],
       [new MediaHttpError(500), t.auditionFailed(t.auditionUnreadable)],
       // fetch そのものの失敗（WebKit の英語の message）・応答を読めない
@@ -183,7 +183,7 @@ describe('試聴の状態と口', () => {
     expect(notify).toHaveBeenLastCalledWith(t.auditionFailed('データベースを読めません'));
   });
 
-  it('ライブラリを閉じた・切り替えた中止（/pcm の 409）は知らせず、警告も出さず、止まっただけにする', async () => {
+  it('ライブラリを閉じた・切り替えた中止（/pcm の 409）は通知せず、警告も出さず、止まっただけにする', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     fake.audition.startProbed.mockImplementationOnce(async () => ({
       status: 'failed',
@@ -203,7 +203,7 @@ describe('試聴の状態と口', () => {
     warn.mockRestore();
   });
 
-  it('待つ間に止めたら、あとから鳴り始めの知らせが来ても状態を戻さない', async () => {
+  it('待つ間に止めたら、あとから鳴り始めの通知が来ても状態を戻さない', async () => {
     let resolve: (o: AuditionOutcome) => void = () => undefined;
     fake.audition.startProbed.mockImplementation(
       () => new Promise<AuditionOutcome>((r) => (resolve = r)),
@@ -218,7 +218,7 @@ describe('試聴の状態と口', () => {
   describe('素材の設定を保存したあとの鳴らし直し（restartAudition）', () => {
     const asset = withAuditionLoop(audioAsset(), 44_100, 88_200);
 
-    /** 読み直しの応えを待たせる。 */
+    /** 読み直しの応答を待たせる。 */
     function deferAsset() {
       let resolve: (value: typeof asset) => void = () => undefined;
       let reject: (error: unknown) => void = () => undefined;
@@ -242,7 +242,7 @@ describe('試聴の状態と口', () => {
       expect(fake.audition.startProbed).toHaveBeenCalledTimes(1);
     });
 
-    it('試聴中なら、読み直した区間で同じ鳴らし方で始め直し、覚えている素材の欄も新しくする', async () => {
+    it('試聴中なら、読み直した区間で同じ鳴らし方で始め直し、保持している素材の欄も新しくする', async () => {
       startAudition(auditionTarget(audioAsset())!, true);
       await settle();
       vi.mocked(getAsset).mockResolvedValueOnce(asset);
@@ -296,7 +296,7 @@ describe('試聴の状態と口', () => {
       );
     });
 
-    it('読み直せなければ、前の区間を鳴らし続けずに止めて知らせる', async () => {
+    it('読み直せなければ、前の区間を鳴らし続けずに止めて通知する', async () => {
       startAudition(auditionTarget(audioAsset())!);
       await settle();
       vi.mocked(getAsset).mockRejectedValueOnce(
@@ -309,7 +309,7 @@ describe('試聴の状態と口', () => {
       expect(notify).toHaveBeenCalledWith(t.auditionFailed('データベースを読めません'));
     });
 
-    it('読み直したら試聴できなくなっていれば、止めて理由を知らせる', async () => {
+    it('読み直したら試聴できなくなっていれば、止めて理由を通知する', async () => {
       startAudition(auditionTarget(audioAsset())!);
       await settle();
       vi.mocked(getAsset).mockResolvedValueOnce(
@@ -336,7 +336,7 @@ describe('試聴の状態と口', () => {
     expect(fake.audition.startProbed).toHaveBeenCalledTimes(2);
   });
 
-  it('L：試聴していれば止める。音声なら覚えている素材の欄ですぐ始める', async () => {
+  it('L：試聴していれば止める。音声なら保持している素材の欄ですぐ始める', async () => {
     rememberAsset(audioAsset());
     expect(toggleAuditionKey(2, 'audio')).toBe(true);
     expect(fake.audition.startProbed).toHaveBeenCalledTimes(1);
@@ -349,7 +349,7 @@ describe('試聴の状態と口', () => {
     expect(toggleAuditionKey(null, undefined)).toBe(false);
   });
 
-  it('L：素材の欄を読んでいなければ読んでから始め、試聴できなければ理由を知らせる', async () => {
+  it('L：素材の欄を読んでいなければ読んでから始め、試聴できなければ理由を通知する', async () => {
     vi.mocked(getAsset).mockResolvedValueOnce(audioAsset({ itemId: 7 }));
     expect(toggleAuditionKey(7, 'audio')).toBe(true);
     await settle();

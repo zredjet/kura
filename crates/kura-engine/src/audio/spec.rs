@@ -1,23 +1,23 @@
 //! スペクトルの式 `kura-spec/1`（M17 段 4。docs/editing.md §18.4）。
 //!
-//! 表示だけの式（版をまたいだ値の約束はしない。式を変えたら番号を上げる）。`Analysis` には登録せず、タイルはセッション
+//! 表示だけの式（バージョンをまたいだ値の規約はしない。式を変えたら番号を上げる）。`Analysis` には登録せず、タイルはセッション
 //! （kura-core）の部品が作る。エンジンの規則（`math`・`par_blocks`）には従う。
 //!
 //! - 窓：N = 2^round(log2(レート × 4,096 / 48,000))（256〜16,384）、周期 Hann、hop = N/4。フレーム j の中心は j·hop
-//!   （頭・尾の外の標本は 0）。窓ごとに、窓の中の有効な（長さの内の）標本の平均（直流）を引いてから窓をかける。有限でない
-//!   標本は 0 として食べる。フレームの数は ⌈長さ / hop⌉（中心が長さの内のもの）。
-//! - 低域：上端が 200 Hz 以下の帯は 4N 点の窓（長い窓）。長い窓は 4 フレームに 1 回（中心 4k·hop）とり、間のフレームは
+//!   （先頭・末尾の外のサンプルは 0）。窓ごとに、窓の中の有効な（長さの内の）サンプルの平均（直流）を引いてから窓をかける。有限でない
+//!   サンプルは 0 として処理しる。フレームの数は ⌈長さ / hop⌉（中心が長さの内のもの）。
+//! - 低域：上端が 200 Hz 以下の帯域は 4N 点の窓（長い窓）。長い窓は 4 フレームに 1 回（中心 4k·hop）とり、間のフレームは
 //!   パワーを直線で補う（長い窓の hop は 4N/4 でふつうの重なり）。
 //! - 値はパワー密度で、窓の長さによらない：P_k = |X_k|² × 2/Σw² × 3/N（N は短い窓。振幅 1 の正弦が短い窓のビンの中心で
-//!   0 dB、長い窓では約 +6 dB。白色雑音は 200 Hz の境で段にならない）。
-//! - 帯：20 Hz × 2^(k/48)（1/48 オクターブ）からナイキストまで（最後の帯はナイキストで切る。48 kHz で 491 帯）。帯の値は、中心の周波数が帯に入るビンの P の平均。ビンの
-//!   ない帯は、帯の中心（幾何平均）を挟む 2 つのビンの P を周波数で直線に補う。
+//!   0 dB、長い窓では約 +6 dB。白色雑音は 200 Hz の境でレベルにならない）。
+//! - 帯域：20 Hz × 2^(k/48)（1/48 オクターブ）からナイキストまで（最後の帯域はナイキストで切る。48 kHz で 491 帯域）。帯域の値は、中心の周波数が帯域に入るビンの P の平均。ビンの
+//!   ない帯域は、帯域の中心（幾何平均）を挟む 2 つのビンの P を周波数で直線に補う。
 //! - チャンネル：番号・M = (L+R)/2・S = (L−R)/2（ステレオだけ。L・R の複素スペクトルの和と差から）・和（各チャンネルの
 //!   パワーの和）。
 //! - タイルの量子化：u8 で dB = q/2 − 120（偶数への丸め、範囲の外は端で止める。P ≤ 0 は 0）。
-//! - 時間の縮小の段（M17 段 8。スペクトログラム）：段 l の 1 列は f_l = min(4^l, 1 チャンクのフレームの数) フレーム。列の
+//! - 時間の縮小のレベル（M17 段 8。スペクトログラム）：段 l の 1 列は f_l = min(4^l, 1 チャンクのフレームの数) フレーム。列の
 //!   値は、その列のフレームの P のパワーの平均（フレームの順に足して数で割る）を量子化したもの。列はチャンクの中で閉じる
-//!   ので、区切り方によらない。最後の段は 1 チャンク＝1 列（`quantize(sum / frames)`）。
+//!   ので、区切り方によらない。最後のレベルは 1 チャンク＝1 列（`quantize(sum / frames)`）。
 
 use std::sync::Arc;
 
@@ -31,11 +31,11 @@ use crate::value::AUDIO_CHUNK;
 pub const SPEC_ID: &str = "kura-spec/1";
 /// 式の番号（タイルの形式に入れる）。
 pub const SPEC_VERSION: u16 = 1;
-/// 帯の下端（Hz）。
+/// 帯域の下端（Hz）。
 pub const LOW_HZ: f64 = 20.0;
-/// 1 オクターブの帯の数。
+/// 1 オクターブの帯域の数。
 pub const BANDS_PER_OCTAVE: u32 = 48;
-/// 上端がこれ以下の帯は長い窓（Hz）。
+/// 上端がこれ以下の帯域は長い窓（Hz）。
 pub const LONG_BELOW_HZ: f64 = 200.0;
 /// 長い窓の倍率（長い窓は LONG × N 点、LONG フレームに 1 回）。
 pub const LONG: usize = 4;
@@ -70,7 +70,7 @@ impl SpecChannel {
     }
 }
 
-/// 帯の値の取り方。
+/// 帯域の値の取り方。
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Pick {
     /// ビン [k0, k1) の P の平均。
@@ -79,18 +79,18 @@ enum Pick {
     Lerp(usize, f64),
 }
 
-/// 帯 1 つ。
+/// 帯域 1 つ。
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpecBand {
     /// 下端・上端（Hz）。
     pub lo: f64,
     pub hi: f64,
-    /// 長い窓の帯か。
+    /// 長い窓の帯域か。
     pub long: bool,
     pick: Pick,
 }
 
-/// レート 1 つの式（窓・帯の表・FFT）。作るのは軽くないので、セッションが使い回す。
+/// レート 1 つの式（窓・帯域の表・FFT）。作るのは軽くないので、セッションが使い回す。
 #[derive(Debug, Clone)]
 pub struct SpecParams {
     rate: u32,
@@ -142,7 +142,7 @@ impl SpecParams {
         let long_n = n * LONG;
         let fs = f64::from(rate);
         let nyq = 0.5 * fs;
-        // 帯の端：20·2^(k/48) ≤ ナイキスト
+        // 帯域の端：20·2^(k/48) ≤ ナイキスト
         let mut edges = vec![LOW_HZ];
         loop {
             let k = edges.len() as f64;
@@ -152,7 +152,7 @@ impl SpecParams {
             }
             edges.push(e);
         }
-        // ナイキストまでの端の帯（1/48 オクターブより狭い）
+        // ナイキストまでの端の帯域（1/48 オクターブより狭い）
         if edges.last().is_some_and(|e| *e < nyq) {
             edges.push(nyq);
         }
@@ -206,12 +206,12 @@ impl SpecParams {
         self.hop
     }
 
-    /// 帯。
+    /// 帯域。
     pub fn bands(&self) -> &[SpecBand] {
         &self.bands
     }
 
-    /// 持っている表（帯・窓・FFT の表）のバイト数の見積もり（呼び手の取り置きに数える）。
+    /// 持っている表（帯域・窓・FFT の表）のバイト数の見積もり（呼び出し側の予約枠に数える）。
     pub fn resident_bytes(&self) -> u64 {
         let f64s = self.window.len() + self.long_window.len();
         let fft = self
@@ -221,7 +221,7 @@ impl SpecParams {
         ((self.bands.len() * std::mem::size_of::<SpecBand>() + f64s * 8) as u64).saturating_add(fft)
     }
 
-    /// フレーム [j0, j1) の帯の値（[`Self::frame_bands`]）を求める間の作業領域の見積もり（行と長い窓の行。f64）。
+    /// フレーム [j0, j1) の帯域の値（[`Self::frame_bands`]）を求める間の作業領域の見積もり（行と長い窓の行。f64）。
     pub fn work_bytes(&self, j0: u64, j1: u64) -> u64 {
         let frames = j1.saturating_sub(j0);
         let longs = frames / LONG as u64 + 2;
@@ -241,23 +241,23 @@ impl SpecParams {
         (AUDIO_CHUNK / self.hop) as u64
     }
 
-    /// 時間の縮小の段の数（段 0 を含む。[`levels_for`]）。
+    /// 時間の縮小のレベルの数（レベル 0 を含む。[`levels_for`]）。
     pub fn levels(&self) -> u8 {
         levels_for(self.frames_per_chunk())
     }
 
-    /// 段 `level` の 1 列のフレームの数（段の外は None。[`level_frames_for`]）。
+    /// 段 `level` の 1 列のフレームの数（レベルの外は None。[`level_frames_for`]）。
     pub fn level_frames(&self, level: u8) -> Option<u64> {
         level_frames_for(self.frames_per_chunk(), level)
     }
 
-    /// チャンク [c0, c1) のタイルを作るのに要る標本の区間（長さ `len` の内。前後に長い窓の半分 2N）。
+    /// チャンク [c0, c1) のタイルを作るのに要るサンプルの区間（長さ `len` の内。前後に長い窓の半分 2N）。
     pub fn needed_span(&self, c0: u64, c1: u64, len: u64) -> (u64, u64) {
         let per = self.frames_per_chunk();
         self.frames_span(c0.saturating_mul(per), c1.saturating_mul(per), len)
     }
 
-    /// フレーム [j0, j1) の帯の値（[`Self::frame_bands`]）に要る標本の区間（長さ `len` の内）：長い窓をとる 4 の倍数の
+    /// フレーム [j0, j1) の帯域の値（[`Self::frame_bands`]）に要るサンプルの区間（長さ `len` の内）：長い窓をとる 4 の倍数の
     /// フレーム ⌊j0/4⌋·4 〜 ⌈j1/4⌉·4 の中心の前後 2N。
     pub fn frames_span(&self, j0: u64, j1: u64, len: u64) -> (u64, u64) {
         let (hop, l) = (self.hop as u64, LONG as u64);
@@ -346,7 +346,7 @@ impl SpecParams {
             .collect()
     }
 
-    /// 帯の値（`long` の帯だけ、または短い帯だけ）を `out` に書く。
+    /// 帯域の値（`long` の帯域だけ、または短い帯域だけ）を `out` に書く。
     fn bands_of(&self, p: &[f64], long: bool, out: &mut [f64]) {
         for (b, o) in self.bands.iter().zip(out.iter_mut()) {
             if b.long != long {
@@ -366,7 +366,7 @@ impl SpecParams {
         }
     }
 
-    /// フレーム [j0, j1) の帯の値（P。フレーム × 帯）を求める。`input` は [`Self::frames_span`] の区間を持つこと。
+    /// フレーム [j0, j1) の帯域の値（P。フレーム × 帯域）を求める。`input` は [`Self::frames_span`] の区間を持つこと。
     /// 長い窓は 4 の倍数のフレーム（j1 の次の 4 の倍数まで）でとり、間を直線で補う。フレームは `par_blocks` で並べる。
     pub fn frame_bands(
         &self,
@@ -414,7 +414,7 @@ impl SpecParams {
             let p = self.bin_power(&s, chan, false);
             let mut out = vec![0.0; self.bands.len()];
             self.bands_of(&p, false, &mut out);
-            // 長い帯：前後の長い窓を直線で
+            // 長い帯域：前後の長い窓を直線で
             let k = ((j - l0) / l) as usize;
             let r = (j % l) as f64 / l as f64;
             let (a, b) = (&longs[k], longs.get(k + 1).unwrap_or(&longs[k]));
@@ -432,7 +432,7 @@ impl SpecParams {
     }
 }
 
-/// 帯の値（P）を u8 に量子化する（dB = q/2 − 120。偶数への丸め、範囲の外は端で止める。P ≤ 0・NaN は 0）。
+/// 帯域の値（P）を u8 に量子化する（dB = q/2 − 120。偶数への丸め、範囲の外は端で止める。P ≤ 0・NaN は 0）。
 pub fn quantize(p: f64) -> u8 {
     if p.is_nan() || p <= 0.0 {
         return 0;
@@ -459,7 +459,7 @@ fn level_factor(level: u8, per: u64) -> u64 {
     f.min(per)
 }
 
-/// 1 チャンクのフレームの数が `per` のときの時間の縮小の段の数（段 0 を含む）：f_l = min(4^l, per) が `per` に届く段まで。
+/// 1 チャンクのフレームの数が `per` のときの時間の縮小のレベルの数（レベル 0 を含む）：f_l = min(4^l, per) が `per` に届くレベルまで。
 /// 48 kHz（1 チャンク 64 フレーム）で 4（1・4・16・64）、96 kHz で 4（1・4・16・32）、192 kHz で 3。
 pub fn levels_for(per: u64) -> u8 {
     let per = per.max(1);
@@ -470,12 +470,12 @@ pub fn levels_for(per: u64) -> u8 {
     l + 1
 }
 
-/// 1 チャンクのフレームの数が `per` のときの、段 `level` の 1 列のフレームの数（段の外は None）。
+/// 1 チャンクのフレームの数が `per` のときの、段 `level` の 1 列のフレームの数（レベルの外は None）。
 pub fn level_frames_for(per: u64, level: u8) -> Option<u64> {
     (level < levels_for(per)).then(|| level_factor(level, per.max(1)))
 }
 
-/// 流した標本（チャンネル × 区間）。`start` は planes の頭の絶対位置、`len` はポートの長さ。区間の外は 0（呼び手が
+/// 流したサンプル（チャンネル × 区間）。`start` は planes の先頭の絶対位置、`len` はポートの長さ。区間の外は 0（呼び出し側が
 /// 長さの外を読ませない）。
 #[derive(Debug, Clone)]
 pub struct SpecInput<'a> {
@@ -485,7 +485,7 @@ pub struct SpecInput<'a> {
 }
 
 impl SpecInput<'_> {
-    /// 位置 `pos` の標本（長さの外・区間の外は None：窓で 0 にし、直流の平均に数えない）。有限でない標本は 0。
+    /// 位置 `pos` のサンプル（長さの外・区間の外は None：窓で 0 にし、直流の平均に数えない）。有限でないサンプルは 0。
     fn sample(&self, ch: usize, pos: i64) -> Option<f64> {
         if pos < 0 || pos as u64 >= self.len {
             return None;
@@ -505,13 +505,13 @@ pub struct SpecChunk {
     pub first_frame: u64,
     /// フレームの数（最後のチャンクは少ない）。
     pub frames: u32,
-    /// u8（フレーム × 帯。フレームが外）。
+    /// u8（フレーム × 帯域。フレームが外）。
     pub data: Vec<u8>,
-    /// 帯ごとの P の和（f64。フレームの順に足す）と最大。区間の平均に使う。
+    /// 帯域ごとの P の和（f64。フレームの順に足す）と最大。区間の平均に使う。
     pub sum: Vec<f64>,
     pub max: Vec<f64>,
-    /// 段 1 以降の列（`levels[l − 1]` が段 l。列 × 帯の u8、列が外）。列 i はチャンクのフレーム [i·f_l, (i+1)·f_l) の P の
-    /// 平均（尾の列は短い）。
+    /// 段 1 以降の列（`levels[l − 1]` が段 l。列 × 帯域の u8、列が外）。列 i はチャンクのフレーム [i·f_l, (i+1)·f_l) の P の
+    /// 平均（末尾の列は短い）。
     pub levels: Vec<Vec<u8>>,
 }
 
@@ -573,7 +573,7 @@ impl SpecParams {
     }
 }
 
-/// 行（フレーム × 帯の P）を `f` フレームずつの列にし、列ごとに帯の P の平均（フレームの順に足して数で割る）を量子化する。
+/// 行（フレーム × 帯域の P）を `f` フレームずつの列にし、列ごとに帯域の P の平均（フレームの順に足して数で割る）を量子化する。
 fn reduce_rows(rows: &[Vec<f64>], f: usize, bands: usize) -> Vec<u8> {
     let f = f.max(1);
     let mut out = Vec::with_capacity(rows.len().div_ceil(f) * bands);
@@ -621,7 +621,7 @@ mod tests {
         10.0 * math::log10(p)
     }
 
-    /// 窓の大きさはレートから丸める。帯は 1/48 オクターブで、48 kHz で 491 帯。長い窓の帯は上端 200 Hz 以下。
+    /// 窓の大きさはレートから丸める。帯域は 1/48 オクターブで、48 kHz で 491 帯域。長い窓の帯域は上端 200 Hz 以下。
     #[test]
     fn windows_and_bands() {
         for (rate, n) in [
@@ -651,8 +651,8 @@ mod tests {
         assert_eq!(p.frames(2_049), 3);
     }
 
-    /// 振幅 1 の正弦は、その周波数の帯で短い窓なら約 0 dB（ビンの中心で 0 dB。帯の平均で少し下がる）、ほかの帯ははるかに
-    /// 低い。直流は引くので、直流だけの入力はどの帯も 0（P = 0）。
+    /// 振幅 1 の正弦は、その周波数の帯域で短い窓なら約 0 dB（ビンの中心で 0 dB。帯域の平均で少し下がる）、ほかの帯域ははるかに
+    /// 低い。直流は引くので、直流だけの入力はどの帯域も 0（P = 0）。
     #[test]
     fn sines_and_dc() {
         let rate = 48_000;
@@ -695,7 +695,7 @@ mod tests {
         assert!(rows.iter().flatten().all(|v| *v < 1e-20), "直流は引く");
     }
 
-    /// 白色雑音は 200 Hz の境（長い窓と短い窓）で段にならない（窓の長さによらない密度）。
+    /// 白色雑音は 200 Hz の境（長い窓と短い窓）でレベルにならない（窓の長さによらない密度）。
     #[test]
     fn white_noise_has_no_step_at_the_crossover() {
         let rate = 48_000;
@@ -777,7 +777,7 @@ mod tests {
         );
     }
 
-    /// タイル：持っている区間（needed_span より広くても）・フレームの区切りによらず同じ値。区間の外（頭・尾）は 0。
+    /// タイル：持っている区間（needed_span より広くても）・フレームの区切りによらず同じ値。区間の外（先頭・末尾）は 0。
     /// 最後のチャンクはフレームが少ない。要約の和と最大は量子化の前の P。
     #[test]
     fn chunks_do_not_depend_on_the_slicing() {
@@ -818,8 +818,8 @@ mod tests {
         for k in 0..p.bands().len() {
             let s = rows.iter().fold(0.0, |a, r| a + r[k]);
             let m = rows.iter().fold(0.0f64, |a, r| math::max(a, r[k]));
-            assert_eq!(all[1].sum[k].to_bits(), s.to_bits(), "帯 {k}");
-            assert_eq!(all[1].max[k].to_bits(), m.to_bits(), "帯 {k}");
+            assert_eq!(all[1].sum[k].to_bits(), s.to_bits(), "帯域 {k}");
+            assert_eq!(all[1].max[k].to_bits(), m.to_bits(), "帯域 {k}");
             assert_eq!(all[1].data[k], quantize(rows[0][k]));
         }
         // 4 の倍数でないフレームの区間も、frames_span の区間だけで同じ値（長い窓の補いが区切りによらない）
@@ -849,8 +849,8 @@ mod tests {
         }
     }
 
-    /// 時間の縮小の段：段の数と 1 列のフレームの数はレートで決まり、列はチャンクのフレームの P の平均を量子化したもの
-    /// （尾の列は短い）。いちばん粗い列は `quantize(sum / frames)`。区切り方によらない。
+    /// 時間の縮小のレベル：レベルの数と 1 列のフレームの数はレートで規則、列はチャンクのフレームの P の平均を量子化したもの
+    /// （末尾の列は短い）。いちばん粗い列は `quantize(sum / frames)`。区切り方によらない。
     #[test]
     fn time_levels() {
         let cases = [
@@ -866,10 +866,10 @@ mod tests {
             let got: Vec<u64> = (0..count).map(|l| p.level_frames(l).unwrap()).collect();
             assert_eq!(got, factors, "{rate}");
             assert_eq!(p.level_frames(count), None, "{rate}");
-            // いちばん粗い段は 1 チャンク＝1 列
+            // いちばん粗いレベルは 1 チャンク＝1 列
             assert_eq!(*factors.last().unwrap(), p.frames_per_chunk(), "{rate}");
         }
-        // 48 kHz ステレオ・2 チャンクと少し（尾のチャンクは 1,000 フレーム＝0.98 フレームの列を含む）
+        // 48 kHz ステレオ・2 チャンクと少し（末尾のチャンクは 1,000 フレーム＝0.98 フレームの列を含む）
         let rate = 48_000u32;
         let p = SpecParams::for_rate(rate).unwrap();
         let len = 2 * AUDIO_CHUNK + 1_000;
@@ -905,15 +905,19 @@ mod tests {
                         for k in 0..bands {
                             let s = (a..b).fold(0.0, |acc, j| acc + rows[j as usize][k]);
                             let want = quantize(s / (b - a) as f64);
-                            assert_eq!(got[(i as usize) * bands + k], want, "段 {l} 列 {i} 帯 {k}");
+                            assert_eq!(
+                                got[(i as usize) * bands + k],
+                                want,
+                                "段 {l} 列 {i} 帯域 {k}"
+                            );
                         }
                     }
                 }
-                // いちばん粗い段は 1 チャンク＝1 列で、要約の和から作ったものと同じ
+                // いちばん粗いレベルは 1 チャンク＝1 列で、要約の和から作ったものと同じ
                 let last = c.levels.last().unwrap();
                 assert_eq!(last.len(), bands);
                 for (k, (&q, &sum)) in last.iter().zip(&c.sum).enumerate() {
-                    assert_eq!(q, quantize(sum / f64::from(c.frames)), "帯 {k}");
+                    assert_eq!(q, quantize(sum / f64::from(c.frames)), "帯域 {k}");
                 }
             }
             // 区切り方によらない（1 チャンクずつ、要る区間だけを渡しても同じ）
@@ -965,10 +969,10 @@ mod tests {
         assert_eq!(p.work_bytes(0, 64), (64 + 18) * 491 * 8);
     }
 
-    /// 測り（`--release -- --ignored --nocapture`。`RAYON_NUM_THREADS=3`）：48 kHz ステレオの和で、1 チャンク・8 チャンクの
+    /// 計測（`--release -- --ignored --nocapture`。`RAYON_NUM_THREADS=3`）：48 kHz ステレオの和で、1 チャンク・8 チャンクの
     /// タイルの時間（中央値 5 回）。
     #[test]
-    #[ignore = "測り"]
+    #[ignore = "計測"]
     fn chunk_timings() {
         #![allow(clippy::disallowed_methods)]
         let rate = 48_000;

@@ -1,7 +1,7 @@
 //! 段 10 の範囲の描画と変わった範囲のベンチ（docs/editing.md §16）。ふだんは回さない：
 //! `cargo test --release -p kura-engine --test suite bench_region:: -- --ignored --nocapture`
 //!
-//! 判定の条件（ADR-154 (1)(c)）：プレビューのプールを 3 スレッドにして測り、4・16 スレッドも記録する。時間は表に出すだけで、
+//! 判定の条件（ADR-154 (1)(c)）：プレビューのプールを 3 スレッドにして計測し、4・16 スレッドも記録する。時間は表に出すだけで、
 //! assert するのは正しさだけ（E30）。
 
 #![allow(
@@ -57,7 +57,7 @@ fn pool(n: usize) -> rayon::ThreadPool {
         .unwrap()
 }
 
-/// 4096² の描画の文書で、筆 1 本を足したあとに変わったタイルの数と、判定（変わった範囲の推論 `Engine::delta` と、
+/// 4096² の描画の文書で、ストローク 1 本を足したあとに変わったタイルの数と、判定（変わった範囲の推論 `Engine::delta` と、
 /// タイルの Arc の同一性での絞り込み `refine`）の時間。`render_cached` 全体（ダイジェストなし）も測る。
 #[test]
 #[ignore]
@@ -116,7 +116,7 @@ fn bench_changed_tiles_after_a_stroke() {
                 ));
                 let next = engine.compile(&doc(&actions), &shapes)?;
                 let got = engine.render_cached(&next, &fin, &mut cache, &opts, &NoMonitor)?;
-                // 判定だけを測り直す（推論 ＋ 同一性の絞り込み）
+                // 判定だけを再計測する（推論 ＋ 同一性の絞り込み）
                 let t0 = c();
                 let delta = engine.delta(&plan, &fin, &next, &fin)?;
                 let change = refine(&prev, &got.outputs[0].value, &delta.outputs[0].1);
@@ -131,7 +131,9 @@ fn bench_changed_tiles_after_a_stroke() {
             })
             .unwrap();
             show(
-                &format!("{threads} スレッド：render_cached（筆 1 本の追記、ダイジェストなし）"),
+                &format!(
+                    "{threads} スレッド：render_cached（ストローク 1 本の追記、ダイジェストなし）"
+                ),
                 &render,
             );
             let judge = Stats::from_samples(judge.split_off(3)).unwrap();
@@ -147,7 +149,7 @@ fn bench_changed_tiles_after_a_stroke() {
     }
 }
 
-/// 24MP の写真に局所の操作の鎖（切り抜き → 反転 → 回転 → 平滑な縮小 → 形式の変換）を当て、1 タイル（256²）と画面 1 枚分
+/// 24MP の写真に局所の操作のチェーン（切り抜き → 反転 → 回転 → 平滑な縮小 → 形式の変換）を適用し、1 タイル（256²）と画面 1 枚分
 /// （1920×1080）の範囲の描画の時間（キャッシュは空。入力だけを持つ）。全体の描画とも比べる。
 #[test]
 #[ignore]

@@ -132,7 +132,7 @@ export function withAuditionLoop(asset: AssetDto, start: number, end: number): A
   return { ...asset, settings: { ...asset.settings, loopRange: { start, end } } };
 }
 
-/** 一覧の概要（素材の欄のテストで使う所だけ）。 */
+/** 一覧の概要（素材の欄のテストで使う箇所だけ）。 */
 export function summary(patch: Partial<ItemSummaryDto> = {}): ItemSummaryDto {
   return {
     id: 1,

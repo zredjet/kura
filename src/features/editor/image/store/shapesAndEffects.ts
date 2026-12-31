@@ -203,7 +203,7 @@ export function cancelShapeCreateDraft(): boolean {
   return true;
 }
 
-/** 図形ドラッグ完了時に `Step::AddShapeLayer` を 1 Undo 手で追加し、L4 `図形` タブを自動オープンする。 */
+/** 図形ドラッグ完了時に `Step::AddShapeLayer` を 1 Undo 単位で追加し、L4 `図形` タブを自動オープンする。 */
 export function addShapeLayerFromDrag(params: ShapeRenderParams, anchor: EditPointDto): boolean {
   const img = opened();
   const es = useEditorStore.getState();
@@ -307,7 +307,7 @@ export function sealLayerShape(): void {
   img.ctx.send([{ step: { type: 'seal' } }]);
 }
 
-/** 選択中または指定の図形レイヤーを 1 Undo 手で 3 次ベジェパスへ変換する（`Step::ConvertShapeToPath`）。 */
+/** 選択中または指定の図形レイヤーを 1 Undo 単位で 3 次ベジェパスへ変換する（`Step::ConvertShapeToPath`）。 */
 export function convertSelectedShapeToPath(targetLayerId?: number): boolean {
   const img = opened();
   const es = useEditorStore.getState();
@@ -711,7 +711,7 @@ export function sealLayerEffects(): void {
   img.ctx.send([{ step: { type: 'seal' } }]);
 }
 
-/** 選択レイヤーの `layer.effects` ノードを 1 手 Undo で撤去する（`Step::RemoveLayerEffects`）。 */
+/** 選択レイヤーの `layer.effects` ノードを 1 回の Undo で撤去する（`Step::RemoveLayerEffects`）。 */
 export function removeLayerEffectsFromLayer(layerId: number): boolean {
   const img = opened();
   const es = useEditorStore.getState();
@@ -729,7 +729,7 @@ export function removeLayerEffectsFromLayer(layerId: number): boolean {
 }
 
 /**
- * マスク付きレイヤーを 1 手 Undo で分離グループへ包み、作成された外殻グループを選択して
+ * マスク付きレイヤーを 1 回の Undo で分離グループへ包み、作成された外殻グループを選択して
  * 効果タブのフォーカスを維持する（`Step::WrapMaskedLayerForEffects`）。
  */
 export function wrapMaskedLayerForEffects(layerId: number): boolean {

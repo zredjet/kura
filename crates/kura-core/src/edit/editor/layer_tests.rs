@@ -1,7 +1,7 @@
 //! M22 段 2 結合・受け入れテスト（E73・E33・E4・`unreferenced == 0`）。
 //!
 //! - 4 種レイヤー（画素・画像・調整・分離／通過グループ）と `LayerTree`、既存単独線形操作の 1 手昇格
-//! - `ChainTarget::{Root, Group, Clip}` 鎖編集（追加・複製 0 B 共有・削除・階層跨ぎ移動・循環／深さ 65 拒否・グループ化／解除・通過⇔分離 1 手変換）
+//! - `ChainTarget::{Root, Group, Clip}` チェーン編集（追加・複製 0 B 共有・削除・階層跨ぎ移動・循環／深さ 65 拒否・グループ化／解除・通過⇔分離 1 操作変換）
 //! - クリッピング座標不変条件（`B0`＋`L0_place`＋`atop`）・自動解体・グループ／クリップ内マスク編集（`AddLayerMask`・`RemoveLayerMask`・`PaintNodeMask`・`LoadFromNode`・`mask_view`）
 //! - 画素レイヤー描画ルーティング（累積 `offset` 逆写像・`image.resize` 後下流 `paint.actions` 監査 M1・ロック／非画素拒否）
 //! - 軸平行拡大縮小（`SetMultiParams`）・通過グループ一括移動（`offset`＋`mask.shape` `rect`/`path`、分離グループ子二重移動なし 監査 M5）
@@ -113,7 +113,7 @@ impl LayerEnv {
         let out = self.step(session, steps);
         assert_eq!(
             out.rejected, None,
-            "予期せず手が断られました: {:?}",
+            "予期せず編集操作が拒否されました: {:?}",
             out.rejected
         );
         out
@@ -165,7 +165,7 @@ fn add_png_item(lib: &Library, bytes: &[u8], w: i64, h: i64) -> i64 {
             tx.execute(
                 "INSERT INTO items (hash, ext, kind, mime, size_bytes, width, height, title, original_name, original_path,
                                     source_site, imported_at, updated_at, thumb_state, proxy_state, analysis_state)
-                 VALUES (?1, 'png', 'image', 'image/png', ?2, ?3, ?4, '絵', '絵.png', '/src/絵.png', 'local', 1, 1,
+                 VALUES (?1, 'png', 'image', 'image/png', ?2, ?3, ?4, '絵', '画像.png', '/src/画像.png', 'local', 1, 1,
                          'ready', 'not_needed', 'ready')",
                 params![&hash[..], size, w, h],
             )?;
@@ -309,7 +309,7 @@ fn e73_four_layer_kinds_tree_meta_and_standalone_promotion() {
     assert!(st_layer.standalone);
     assert_eq!(st_layer.op_name.as_deref(), Some("adjust.exposure"));
 
-    // 単独線形操作の合成モード／不透明度を変更 → 1 Undo 手で layer.blend ダイヤモンドへ昇格
+    // 単独線形操作の合成モード／不透明度を変更 → 1 Undo 単位で layer.blend ダイヤモンドへ昇格
     let promoted = env.ok_step(
         s,
         vec![Step::SetLayerBlend {
@@ -532,7 +532,7 @@ fn e73_four_layer_kinds_tree_meta_and_standalone_promotion() {
     assert_consistent(&env.lib);
 }
 
-/// 2. `ChainTarget` 階層操作（複製 0 B 共有・階層跨ぎ移動・循環拒否・深さ 64 許可／65 拒否・グループ化／解除・通過⇔分離 1 手変換）。
+/// 2. `ChainTarget` 階層操作（複製 0 B 共有・階層跨ぎ移動・循環拒否・深さ 64 許可／65 拒否・グループ化／解除・通過⇔分離 1 操作変換）。
 #[test]
 fn e73_chain_target_hierarchy_move_group_ungroup_duplicate_and_depth_limit() {
     let env = LayerEnv::new();
@@ -616,7 +616,7 @@ fn e73_chain_target_hierarchy_move_group_ungroup_duplicate_and_depth_limit() {
     // 移動後の描画結果が (14, 10) に赤を置く
     assert_eq!(env.sample_rgba(s, 14, 10), [255, 0, 0, 255]);
 
-    // 分離グループ → 通過グループ 1 手変換：offset が子へ移され見た目が完全維持される
+    // 分離グループ → 通過グループ 1 操作変換：offset が子へ移され見た目が完全維持される
     let before_pt = env.render_full_rgba(s, 64, 64);
     let to_pt = env.ok_step(
         s,
@@ -637,7 +637,7 @@ fn e73_chain_target_hierarchy_move_group_ungroup_duplicate_and_depth_limit() {
     );
     assert_eq!(env.render_full_rgba(s, 64, 64), before_pt);
 
-    // 通過グループ → 分離グループ 1 手変換
+    // 通過グループ → 分離グループ 1 操作変換
     let back_iso = env.ok_step(
         s,
         vec![Step::SetLayerBlend {
@@ -693,7 +693,7 @@ fn e73_chain_target_hierarchy_move_group_ungroup_duplicate_and_depth_limit() {
     );
     assert_eq!(find_layer(layer_tree(&moved_out), l1_dup).index_in_chain, 0);
 
-    // UngroupLayer（1 手で子レイヤーを親鎖へ展開）
+    // UngroupLayer（1 操作で子レイヤーを親チェーンへ展開）
     let ungrp = env.ok_step(s, vec![Step::UngroupLayer { layer: grp_id }]);
     assert_eq!(find_layer(layer_tree(&ungrp), l1).chain, ChainTarget::Root);
 
@@ -947,7 +947,7 @@ fn e73_clipping_coordinate_invariance_auto_collapse_and_masks() {
     );
     assert!(
         rej_mask.rejected.is_some(),
-        "オフセット付き分離グループ内マスクへのキャンバス筆編集は拒否されるべきです"
+        "オフセット付き分離グループ内マスクへのキャンバスブラシ編集は拒否されるべきです"
     );
     let _ = adj_l;
 
@@ -1008,7 +1008,7 @@ fn e73_pixel_paint_routing_after_resize_and_pass_through_batch_translate() {
     assert_eq!(env.sample_rgba(s, 10, 10), [10, 10, 10, 255]);
 
     // 監査 M1：画素レイヤーを 32×32 に拡大縮小したあと、さらにキャンバス座標 (25, 25) へ緑を描画 →
-    // image.resize の「下流」に新規 paint.actions が積まれ、縮まず正確にキャンバス (25, 25) に緑が載る
+    // image.resize の「下流」に新規 paint.actions が投入され、縮まず正確にキャンバス (25, 25) に緑が載る
     let resized = env.ok_step(
         s,
         vec![Step::SetLayerTransform {
@@ -1040,7 +1040,7 @@ fn e73_pixel_paint_routing_after_resize_and_pass_through_batch_translate() {
     assert_eq!(
         paint2_node.inputs[0],
         PortRef::Node { id: rz_id },
-        "image.resize の下流に新規 paint.actions が積まれるべきです"
+        "image.resize の下流に新規 paint.actions が投入されるべきです"
     );
     assert_eq!(env.sample_rgba(s, 25, 25), [0, 255, 0, 255]);
 
@@ -1124,7 +1124,7 @@ fn e73_pixel_paint_routing_after_resize_and_pass_through_batch_translate() {
         }],
     );
 
-    // 通過グループを delta=(10, 8) で一括移動（1 Undo 手）
+    // 通過グループを delta=(10, 8) で一括移動（1 Undo 単位）
     let shifted = env.ok_step(
         s,
         vec![Step::SetLayerTransform {
@@ -1202,7 +1202,7 @@ fn e73_merge_flatten_1bit_parity_and_ephemeral_blob_strict_gc() {
         16,
     );
 
-    // ===== 経路 1：Display P3 での MergeDown（レイヤー同士）→ 1 ビット一致 → 結合済み画素レイヤーへ直接加筆 → Undo → Redo 枝切り捨て即時 GC =====
+    // ===== 経路 1：Display P3 での MergeDown（レイヤー同士）→ 1 ビット一致 → 結合済み画素レイヤーへ直接加筆 → Undo → Redo ブランチの切り捨て即時 GC =====
     let opened = env.open(bg_p3);
     let s = &opened.session;
     assert_eq!(
@@ -1255,7 +1255,7 @@ fn e73_merge_flatten_1bit_parity_and_ephemeral_blob_strict_gc() {
     // 結合直後に下書きへ即書き込まれ unreferenced == 0 を保つ
     assert_consistent(&env.lib);
 
-    // 結合済み画素レイヤー（InputRole::Fixed 起点）へそのまま筆で描ける
+    // 結合済み画素レイヤー（InputRole::Fixed 起点）へそのままブラシで描ける
     env.ok_step(
         s,
         vec![Step::Paint {
@@ -1270,7 +1270,7 @@ fn e73_merge_flatten_1bit_parity_and_ephemeral_blob_strict_gc() {
     assert_eq!(layer_tree(&env.ok_step(s, Vec::new())).layers.len(), 2);
     assert_consistent(&env.lib);
 
-    // 別編集で Redo 枝を切り捨て → 一時固定ブロブが fixed_pool と DB から即解放される
+    // 別編集で Redo ブランチを切り捨て → 一時固定ブロブが fixed_pool と DB から即解放される
     env.ok_step(
         s,
         vec![Step::SetLayerVisible {
@@ -1283,7 +1283,7 @@ fn e73_merge_flatten_1bit_parity_and_ephemeral_blob_strict_gc() {
         let g = ed.lock_state();
         assert!(
             g.as_ref().unwrap().ephemeral_fixed_blobs.is_empty(),
-            "Redo 枝切り捨て後に一時固定ブロブが解放されていません"
+            "Redo ブランチの切り捨て後に一時固定ブロブが解放されていません"
         );
     }
     assert_consistent(&env.lib);
@@ -1397,7 +1397,7 @@ fn e73_merge_flatten_1bit_parity_and_ephemeral_blob_strict_gc() {
     env.ok_step(s, Vec::new());
     assert_consistent(&env.lib);
 
-    // SaveAs 後にまだ開いているエディタでさらに 1 手足してから上書き保存（ensure_head_ephemeral_blobs_in_db が再登録）
+    // SaveAs 後にまだ開いているエディタでさらに 1 操作足してから上書き保存（ensure_head_ephemeral_blobs_in_db が再登録）
     env.ok_step(
         s,
         vec![Step::Paint {
@@ -1506,7 +1506,7 @@ fn e73_merge_flatten_1bit_parity_and_ephemeral_blob_strict_gc() {
     discard_draft(&env.env(), bg16).unwrap();
     assert_consistent(&env.lib);
 
-    // ===== 経路 6：版戻し（Revert v0）→ ゴミ箱 → ゴミ箱を空にする → 全ブロブ完全解放（unreferenced == 0） =====
+    // ===== 経路 6：バージョンの復元（Revert v0）→ ゴミ箱 → ゴミ箱を空にする → 全ブロブ完全解放（unreferenced == 0） =====
     let opened_rev = env.open(bg_p3);
     let sr = &opened_rev.session;
     let rev_job = save(&env.env(), sr, SaveMode::Revert { to: 0 }, None).unwrap();
@@ -1628,7 +1628,7 @@ fn e73_recipe_mode_rejects_merge_unified_undo_and_legacy_paint_compat() {
     let r1 = env.ok_step(s, vec![Step::UnifiedRedo]);
     assert!(layer_tree(&r1).layers.is_empty());
 
-    // 従来互換：target_layer: None で背骨末尾に paint.actions を積める
+    // 従来互換：target_layer: None でメインチェーン末尾に paint.actions を投入できる
     env.ok_step(
         s,
         vec![Step::Paint {
@@ -1722,7 +1722,7 @@ fn e73_layer_thumb_serve_opaque_zero_lru_relieve_and_lock_free() {
     assert_eq!(blk_rgba.len(), 64 * 64 * 4);
     assert_eq!(&blk_rgba[0..4], &[0, 0, 0, 255]);
 
-    // 3. lock-free 配信：Editor::state の錠を握ったまま別スレッドから serve_layer が待たずに成功する
+    // 3. lock-free 配信：Editor::state のロックを保持したまま別スレッドから serve_layer が待たずに成功する
     let editor = env.engine.editor_for(s).unwrap();
     let _state_lock = editor.lock_state();
     let served_concurrent = std::thread::scope(|scope| {
@@ -1744,11 +1744,11 @@ fn e73_layer_thumb_serve_opaque_zero_lru_relieve_and_lock_free() {
     });
     assert!(
         served_concurrent.is_ok(),
-        "serve_layer は Editor::state の錠を待たない"
+        "serve_layer は Editor::state のロックを待たない"
     );
     drop(_state_lock);
 
-    // 4. 32 MiB LRU 上限と relieve() 優先解放（予算駐車時）
+    // 4. 32 MiB LRU 上限と relieve() 優先解放（予算待ち時）
     {
         let mut guard = editor.lock_state();
         let st = guard.as_mut().unwrap();
@@ -1775,7 +1775,7 @@ fn e73_layer_thumb_serve_opaque_zero_lru_relieve_and_lock_free() {
             "32 MiB 上限で古いサムネイルが追い出されるべきです（件数={pub_len}）"
         );
 
-        // 予算駐車を作って relieve() が公開レイヤーサムネイル LRU を空にすることを検証
+        // 予算待ちを作って relieve() が公開レイヤーサムネイル LRU を空にすることを検証
         let budget = editor.runtime.budget();
         let cancel_bg = Arc::new(kura_engine::monitor::CancelFlag::default());
         let cancel_bg2 = cancel_bg.clone();
@@ -1792,7 +1792,7 @@ fn e73_layer_thumb_serve_opaque_zero_lru_relieve_and_lock_free() {
         }
         assert!(
             budget.usage().map(|u| u.parked).unwrap_or(0) > 0,
-            "予算駐車を再現できませんでした"
+            "予算待ちを再現できませんでした"
         );
         let mut notices = Vec::new();
         editor.relieve(st, &mut notices);
@@ -1810,7 +1810,7 @@ fn e73_layer_thumb_serve_opaque_zero_lru_relieve_and_lock_free() {
 }
 
 /// 回帰 [C1]：`FlattenLayers` で `root_input = Input(1)` となったあと、同じ `Input(1)` を参照する
-/// `ClippedBase` / `IsolatedGroup` / `PassThroughGroup` を移動・モード切替しても内容枝の固定素材入力が破壊されないこと。
+/// `ClippedBase` / `IsolatedGroup` / `PassThroughGroup` を移動・モード切替しても内容ブランチの固定素材入力が破壊されないこと。
 #[test]
 fn e73_reg_c1_extract_unit_preserves_same_fixed_input_after_flatten() {
     let env = LayerEnv::new();
@@ -1942,7 +1942,7 @@ fn e73_reg_c1_extract_unit_preserves_same_fixed_input_after_flatten() {
     );
 
     // 2) IsolatedGroup：先頭（prev == Input(1)）に同じ shared_input を参照する画像レイヤー入りの分離グループを置き、
-    //    青レイヤーの上へ移動＋通過⇔分離モード切替しても内容枝が破壊されないこと
+    //    青レイヤーの上へ移動＋通過⇔分離モード切替しても内容ブランチが破壊されないこと
     let g_iso = env
         .ok_step(
             s,
@@ -2038,7 +2038,7 @@ fn e73_reg_c1_extract_unit_preserves_same_fixed_input_after_flatten() {
 }
 
 /// 回帰 [C2]：`offset != (0, 0)` かつ `resize` 付きの `IsolatedGroup` を `ClippedBase` とし、
-/// そこへクリップされた画素レイヤー `L1` への描画・マスク添付・マスク筆・選択読み戻しが
+/// そこへクリップされた画素レイヤー `L1` への描画・マスク添付・マスクブラシ・選択読み戻しが
 /// キャンバス座標系どおりに動作すること（`G` の `offset` 二重加算や `G.resize` 誤拒否が起きないこと）。
 #[test]
 fn e73_reg_c2_clipped_child_on_shifted_resized_isolated_group_uses_canvas_coords() {
@@ -2212,7 +2212,7 @@ fn e73_reg_c2_clipped_child_on_shifted_resized_isolated_group_uses_canvas_coords
     );
 
     // 4) 選択範囲付き調整レイヤーの挿入：G の内側（ChainTarget::Group(g_id)）は拒否され、
-    //    G のクリップ鎖（ChainTarget::Clip(g_id)）は親（キャンバス）座標系なので許可されること
+    //    G のクリップチェーン（ChainTarget::Clip(g_id)）は親（キャンバス）座標系なので許可されること
     let rej_inner_adj = env.step(
         s,
         vec![Step::AddAdjustmentLayer {
@@ -2786,7 +2786,7 @@ fn e73_reg_m2_ungroup_rejects_resized_isolated_and_promotes_standalone_in_clip()
             }],
         )
         .created[0];
-    // g_clip 内の鎖へ単独ノード adjust.exposure を直接差し込んだ文書を構成する
+    // g_clip 内のチェーンへ単独ノード adjust.exposure を直接差し込んだ文書を構成する
     let standalone_adj_id = {
         let ed = editor_of(&env.env(), s).unwrap();
         let mut guard = ed.lock_state();
@@ -3251,11 +3251,11 @@ fn m23_stage1_soft_stroke_on_offset_pixel_layer_shifts_fixed_points() {
             vec![Step::AddPixelLayer {
                 target: ChainTarget::Root,
                 at: None,
-                name: Some("ソフト筆".into()),
+                name: Some("ソフトブラシ".into()),
             }],
         )
         .created[0];
-    // レイヤーを (+10, +6) 平行移動した状態でキャンバス座標 (24.5, 20.5) に柔らかい筆を打つ
+    // レイヤーを (+10, +6) 平行移動した状態でキャンバス座標 (24.5, 20.5) に柔らかいブラシを打つ
     env.ok_step(
         s,
         vec![Step::SetLayerTransform {
@@ -3296,7 +3296,7 @@ fn m23_stage1_soft_stroke_on_offset_pixel_layer_shifts_fixed_points() {
     assert_eq!(
         env.sample_rgba(s, 24, 20),
         [240, 60, 20, 255],
-        "逆写像後の柔らかい筆がキャンバス座標 (24, 20) へ描かれること"
+        "逆写像後の柔らかいブラシがキャンバス座標 (24, 20) へ描かれること"
     );
     assert_eq!(
         env.sample_rgba(s, 34, 26),
@@ -3807,7 +3807,7 @@ fn m27_2_wrap_masked_layer_for_effects_visual_proof_and_undo_redo() {
         .nodes
         .len();
 
-    // 2. 1 手で分離グループへ包む
+    // 2. 1 操作で分離グループへ包む
     let wrap_out = env.ok_step(&sid, vec![Step::WrapMaskedLayerForEffects { layer: lid }]);
     assert_eq!(wrap_out.created.len(), 1);
     let gid = wrap_out.created[0];
@@ -4634,7 +4634,7 @@ fn m27_2_rejects_pixel_dependent_masks_and_sets_dto_flag() {
         vec![Step::WrapMaskedLayerForEffects { layer: l_upper }],
     );
 
-    // 3. mask.color_range（反転＋合成＋筆追記）マスク付きレイヤー → mask_reads_prev_pixels == true & 拒否
+    // 3. mask.color_range（反転＋合成＋ブラシ追記）マスク付きレイヤー → mask_reads_prev_pixels == true & 拒否
     let l_cr = env
         .ok_step(
             &sid,

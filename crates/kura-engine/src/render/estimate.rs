@@ -1,28 +1,28 @@
-//! メモリの見積もりと予算の照らし（docs/editing.md §12。NFR-17・E25。段 10）。
+//! メモリの見積もりと予算の照合（docs/editing.md §12。NFR-17・E25。段 10）。
 //!
 //! - 見積もり（[`Engine::estimate`]）は描かずに、計画と入力の形（ヘッダから読んだもの）と、読み方・書き方の指定から求める
 //!   純粋な関数。デコードの前に呼べる（一括は、読む前に予算を確保する）。
 //! - 段ごとの量（その段で生きている値と作業領域の最大）：
 //!   - 読む：読み終えた入力 ＋ 読んでいる入力の値 ＋ max(デコーダの作業領域（[`Decoder::work_bytes`]。ファイルの長さを
-//!     渡したら [`Decoder::file_work_bytes`]）, 読み取りの記録のダイジェストの帯)。
-//!   - 描く：入力 ＋ 生きている途中の値（最後の使い手のあとで落ちる。`release_schedule`）＋ 今のノードの出力 ＋ 作業領域
+//!     渡したら [`Decoder::file_work_bytes`]）, 読み取りの記録のダイジェストのバンド)。
+//!   - 描く：入力 ＋ 生きている途中の値（最後の利用側のあとで落ちる。`release_schedule`）＋ 今のノードの出力 ＋ 作業領域
 //!     （[`crate::op::Op::work_bytes`] の `Work::total(並列の数)`。持ち上げたノードはフレームの形で求める）＋ 申告した解析の
-//!     結果。出力の量子化した値とダイジェストの帯もここで数える。
+//!     結果。出力の量子化した値とダイジェストのバンドもここで数える。
 //!   - 書く：入力 ＋ 出力 ＋ エンコーダの作業領域（[`Encoder::work_bytes`]）＋ 書いたバイト列（`CodecSet::encode_bytes` の
 //!     `Vec`。値の 1 倍までとみなす）。
 //! - ピーク ＝ max(読む, 描く ＋ 読む持ち越し, 書く ＋ 読む持ち越し ＋ 描く持ち越し)。段の中で返した領域はその段で使い回すが、
 //!   段をまたぐと使い回さずにプロセスに残るとみなす。読む持ち越しは読む段の作業領域（値を除く）の和、描く持ち越しは描く段の
-//!   最大から描き終えて残る値を引いた分。macOS のアロケータは返した大きな領域を手元に置き（large cache）、ほかの大きさ・ほかの
+//!   最大から描き終えて残る値を引いた量。macOS のアロケータは返した大きな領域を手元に置き（large cache）、ほかの大きさ・ほかの
 //!   スレッドの確保には使い回さない。24MP のプログレッシブの JPEG を読んで回して縮めて書く通し（3 スレッド）で、読む作業領域
 //!   211 MiB のうち約 206 MiB が描く間も残り（`MallocLargeCache=0` で起こすと残らない）、描く段で返した途中の値も書く間に
 //!   残った。docs/editing.md §12.10 の表の通しで、段の最大だけで見積もると 7 行のうち 4 行で実測が見積もりを
 //!   27〜54% 上回り、この式では実測の 1.09〜1.43 倍になった（形からは見分けられないベースラインの JPEG の行は 1.97 倍）。
-//! - 外したノードと、入力をそのまま返す出力は、元と同じ実体として数え直さない。キャッシュに当たるノードは描かないので 0
+//! - 外したノードと、入力をそのまま返す出力は、元と同じ実体として数え直さない。キャッシュにヒットするノードは描かないので 0
 //!   （値はキャッシュが数え、[`CacheLease`] が予算で覆う）。そのほかは共有を見ずに新しい値として数える（多めに見積もる側）。
 //! - 数えないもの：タイル・ブロック 1 つぶんの一時の領域、スレッドのスタック、計画・文書・セッションの履歴（予算の外。
 //!   履歴は `session::HistoryLimits` で別に抑える）。
 //!
-//! 予算の照らし（[`Engine::admit`]・[`Engine::admit_cached`]）：見積もりのピークが予算の全体を超える計画は、何も確保せずに
+//! 予算の照合（[`Engine::admit`]・[`Engine::admit_cached`]）：見積もりのピークが予算の全体を超える計画は、何も確保せずに
 //! `Limit`（操作は 1 つも動かない）。一括は確保できるまで待つ（中止できる）。エディタ（対話）は待たない：足りなければ
 //! キャッシュの固定していないものを追い出してもう一度、それでも足りなければ `Limit`（追い出した値は戻らないが、キャッシュの
 //! 上限と確保は元のまま）。確保は待つことがあるので、スレッドプールの外（ジョブのスレッド・プレビューの輪のスレッド）で行い、
@@ -45,7 +45,7 @@ use crate::value::raster::DIGEST_BAND_BYTES;
 /// 入力の値をどこから得るか（見積もりでの数え方）。
 #[derive(Clone, Copy)]
 pub enum Source<'a> {
-    /// 呼び手が予算の外で数えている値（エディタの入力は `NodeCache::register_external` で数え、[`CacheLease`] が覆う）。
+    /// 呼び出し側が予算の外で数えている値（エディタの入力は `NodeCache::register_external` で数え、[`CacheLease`] が覆う）。
     /// 見積もりに入れない。
     Held,
     /// メモリにある値（合成・テスト）。値だけ数える。
@@ -60,7 +60,7 @@ pub enum Source<'a> {
         decoder: &'a dyn Decoder,
         format: &'a str,
     },
-    /// 遅延の値（チャンクは源の参照。M13 段 3）：値は数えず、源の LRU の上限 `resident` を読む段・描く段・書く段のどれにも
+    /// 遅延の値（チャンクはソースの参照。M13 段 3）：値は数えず、ソースの LRU の上限 `resident` を読む段・描く段・書く段のどれにも
     /// 足す（読む段の作業領域は 0。保存は貸りた入力でも自分で数える）。
     Lazy { resident: u64 },
 }
@@ -119,30 +119,30 @@ pub struct EstimateSpec<'a> {
     pub file_groups: BTreeMap<InputId, u64>,
     /// 出力ごとの書き出し。書いていない出力は書き出さない。
     pub outputs: BTreeMap<OutputId, Sink<'a>>,
-    /// 同時に動く並列の仕事の数（描くプールのスレッドの数。`Work::total` に渡す）。0 は 1 とみなす。
+    /// 同時に動く並列の処理の数（描くプールのスレッドの数。`Work::total` に渡す）。0 は 1 とみなす。
     pub tasks: u64,
-    /// 出力のダイジェストを取るか（帯の作業領域を数える。保存・一括・照合）。
+    /// 出力のダイジェストを取るか（バンドの作業領域を数える。保存・一括・照合）。
     pub digests: bool,
-    /// 範囲の描画（`Engine::render_area`・表示の経路・音声の流れの窓）の見積もり：出力と範囲（M13 段 1）。None は全体の描画。
-    /// 範囲を持つ音声のノードは描くチャンクの分だけ、要らないノードは 0、流し解きは入力の窓 1 つを流す分と解析の結果を数える
+    /// 範囲の描画（`Engine::render_area`・表示の経路・音声のストリームの窓）の見積もり：出力と範囲（M13 段 1）。None は全体の描画。
+    /// 範囲を持つ音声のノードは描くチャンクの範囲だけ、要らないノードは 0、ストリーミング求解は入力の窓 1 つを流す量と解析の結果を数える
     /// （画像は全体のまま。保守的）。
     pub area: Option<(OutputId, crate::render::region::Area)>,
     /// 流れ（`Engine::stream_audio` の全体）の見積もり：出力の窓（`STREAM_CHUNKS` チャンク）1 つを描く間のピークを、どの窓を
-    /// 描いても超えないように数える（M13 段 1 の検証の直し。窓 0 の区間だけの見積もりは、窓ごとの最大ではない）。`area` より
-    /// 先に見る。その出力を書き出すなら（`outputs`）、流して書く量で数える（M13 段 3：窓の出力 ＋ エンコーダの
+    /// 描いても超えないように数える（M13 段 1 の検証後の修正。窓 0 の区間だけの見積もりは、窓ごとの最大ではない）。`area` より
+    /// 先に見る。その出力を書き出すなら（`outputs`）、ストリーミングで書く量で数える（M13 段 3：窓の出力 ＋ エンコーダの
     /// `Encoder::stream_work_bytes` ＋ 値のダイジェストの作業領域 ＋ 遅延の入力の `resident`。書いたバイト列は持たない）。
     pub stream: Option<OutputId>,
-    /// ポートの範囲（流し解きの仕事 `PresolveJob` が、申告したノードの入力のポートを区切りで流す窓。M17 段 3）の見積もり：
-    /// ポートがノードなら、そのノードを `area` だけ描く量（範囲の描画と同じ数え方）、＋ 渡す窓の写し（区間 × チャンネル ×
+    /// ポートの範囲（ストリーミング求解の処理 `PresolveJob` が、申告したノードの入力のポートを区切りで流す窓。M17 段 3）の見積もり：
+    /// ポートがノードなら、そのノードを `area` だけ描く量（範囲の描画と同じ数え方）、＋ 渡す窓のコピー（区間 × チャンネル ×
     /// 4）。`area`・`stream` より先に見て、出力は数えない。
     pub port_area: Option<(PortRef, crate::render::region::Area)>,
     /// 表示だけの系列の範囲（`Engine::stream_node_series` の窓。M18 段 1）の見積もり：ノードを `area` だけ描く量（キャッシュに
-    /// 当たっても数える。系列の流れはノードの核をいつも作るため）＋ 系列の平面（区間 × 申告した系列の数（`Op::series_layout`。
+    /// ヒットしても数える。系列のストリームはノードのカーネルをいつも作るため）＋ 系列の平面（区間 × 申告した系列の数（`Op::series_layout`。
     /// M18 段 5）× 4 の 2 倍：チャンクごとに描いたものと、つないだ平面）。系列を描く間はノードの入力の窓の値も持っているので、
-    /// ノードを描く間の量（入力の値・表・作業領域 ＋ 出力の値の分）に平面を足したものと、ノードの入力を落としたあとの量の
+    /// ノードを描く間の量（入力の値・表・作業領域 ＋ 出力の値の使用量）に平面を足したものと、ノードの入力を落としたあとの量の
     /// 大きいほうを取る。`port_area`・`area`・`stream` より先に見て、出力は数えない。
     pub series: Option<(NodeId, crate::render::region::Area)>,
-    /// 系列の流れに添える平面（[`crate::render::series::SeriesExtras`]。M18 段 5）：入力は窓の写し（区間 × 入力の
+    /// 系列のストリームに添える平面（[`crate::render::series::SeriesExtras`]。M18 段 5）：入力は窓のコピー（区間 × 入力の
     /// チャンネル × 4）、出力は系列と同じく描いたものとつないだもの（区間 × 出力のチャンネル × 4 の 2 倍）を足す。
     pub series_extras: crate::render::series::SeriesExtras,
 }
@@ -160,7 +160,7 @@ impl<'a> EstimateSpec<'a> {
         self
     }
 
-    /// 系列の流れに添える平面（[`EstimateSpec::series_extras`]。M18 段 5）。
+    /// 系列のストリームに添える平面（[`EstimateSpec::series_extras`]。M18 段 5）。
     pub fn series_extras(mut self, extras: crate::render::series::SeriesExtras) -> Self {
         self.series_extras = extras;
         self
@@ -187,7 +187,7 @@ impl<'a> EstimateSpec<'a> {
     }
 
     /// 入力 `id` が属するファイル実体グループを明示する（同じ `group` の複数入力は `file_len` を 1 回だけ計上する。M22 段 3）。
-    /// アンカーファイルと元ファイルが別ファイルに分かれる経路などで、物理パス単位にグループを分けたい呼び手が使う。
+    /// アンカーファイルと元ファイルが別ファイルに分かれる経路などで、物理パス単位にグループを分けたい呼び出し側が使う。
     pub fn input_file_group(mut self, id: InputId, group: u64) -> Self {
         self.file_groups.insert(id, group);
         self
@@ -219,7 +219,7 @@ impl<'a> EstimateSpec<'a> {
         self
     }
 
-    /// 出力 `output` の範囲 `area` だけを描く見積もりにする（範囲の描画・表示の経路）。音声の流れの前の確保は
+    /// 出力 `output` の範囲 `area` だけを描く見積もりにする（範囲の描画・表示の経路）。音声のストリームの前の確保は
     /// [`EstimateSpec::stream`] を使う。
     pub fn area(mut self, output: OutputId, area: crate::render::region::Area) -> Self {
         self.area = Some((output, area));
@@ -240,11 +240,11 @@ impl<'a> EstimateSpec<'a> {
 pub struct NodeEstimate {
     /// ノード。
     pub id: NodeId,
-    /// 新しく作る値のバイト数（外したノード・キャッシュに当たるノードは 0）。
+    /// 新しく作る値のバイト数（外したノード・キャッシュにヒットするノードは 0）。
     pub value: u64,
     /// 作業領域（`Work::total(並列の数)` ＋ 申告した解析の結果）。
     pub work: u64,
-    /// キャッシュに当たる（描かない）。
+    /// キャッシュにヒットする（描かない）。
     pub hit: bool,
     /// このノードを描いている間の量（生きている値 ＋ 出力 ＋ 作業領域）。
     pub at: u64,
@@ -253,7 +253,7 @@ pub struct NodeEstimate {
 /// 計画を描く（読む・書く）間のメモリの見積もり（バイト）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MemoryEstimate {
-    /// ピーク：max(読む, 描く ＋ 読む持ち越し, 書く ＋ 読む持ち越し ＋ 描く持ち越し)。予算に照らす量。
+    /// ピーク：max(読む, 描く ＋ 読む持ち越し, 書く ＋ 読む持ち越し ＋ 描く持ち越し)。予算に照合する量。
     pub peak: u64,
     /// 読む間の最大（読まなければ 0）。
     pub decode: u64,
@@ -261,20 +261,20 @@ pub struct MemoryEstimate {
     pub render: u64,
     /// 書く間の最大（書かなければ 0。持ち越しを含まない）。
     pub encode: u64,
-    /// 読む持ち越し：読む段の作業領域（値を除く）の和。読み終えて返しても、描く・書く間プロセスに残るとみなす分。
+    /// 読む持ち越し：読む段の作業領域（値を除く）の和。読み終えて返しても、描く・書く間プロセスに残るとみなす量。
     pub carried_decode: u64,
-    /// 描く持ち越し：描く段の最大から、描き終えて残る値（`retained`）を引いた分。書く間もプロセスに残るとみなす
+    /// 描く持ち越し：描く段の最大から、描き終えて残る値（`retained`）を引いた量。書く間もプロセスに残るとみなす
     /// （書かなければ数えない）。
     pub carried_render: u64,
-    /// 描き終えたあとも残る値（入力 ＋ 出力。[`Source::Held`] の入力とキャッシュに当たった値は除く）。
+    /// 描き終えたあとも残る値（入力 ＋ 出力。[`Source::Held`] の入力とキャッシュにヒットした値は除く）。
     pub retained: u64,
     /// ノードごと（計画の順）。
     pub nodes: Vec<NodeEstimate>,
-    /// 流して書くときに出力を全体で流す回数（`Encoder::stream_passes`。進捗の重み。流して書かなければ 0。M13 段 3）。
+    /// ストリーミングで書くときに出力を全体で流す回数（`Encoder::stream_passes`。進捗の重み。ストリーミングで書かなければ 0。M13 段 3）。
     pub stream_passes: u32,
 }
 
-/// 見積もりでキャッシュの当たりを引くためのもの（エディタ）。`inputs` は `render_cached` に渡すのと同じもの。
+/// 見積もりでキャッシュのヒットを引くためのもの（エディタ）。`inputs` は `render_cached` に渡すのと同じもの。
 #[derive(Clone, Copy)]
 pub struct CacheProbe<'a> {
     pub cache: &'a NodeCache,
@@ -318,12 +318,12 @@ impl Ledger {
     }
 }
 
-/// ダイジェストの帯の作業領域（値のダイジェストは行を `DIGEST_BAND_BYTES` までの帯に詰めて足す。値より大きくはならない）。
+/// ダイジェストのバンドの作業領域（値のダイジェストは行を `DIGEST_BAND_BYTES` までのバンドに詰めて足す。値より大きくはならない）。
 fn digest_work(shape: &Shape) -> u64 {
     shape.value_bytes().min(DIGEST_BAND_BYTES as u64)
 }
 
-/// 予算の全体を超える見込みの誤り（描く前に断る）。
+/// 予算の全体を超える見込みのエラー（描く前に拒否する）。
 fn over_total(peak: u64, total: u64) -> EngineError {
     EngineError::Limit(format!(
         "メモリの予算を超える見込みです（見積もり {peak} バイト。予算は {total} バイト）"
@@ -533,31 +533,31 @@ fn stream_windows_bound_for(
 /// 範囲の描画の量（[`Engine::estimate`] の `EstimateSpec::area`）。
 #[derive(Default)]
 struct RegionCost {
-    /// 描くノード（要る範囲があり、キャッシュに当たらないもの）。ほかは 0。
+    /// 描くノード（要る範囲があり、キャッシュにヒットしないもの）。ほかは 0。
     drawn: BTreeSet<NodeId>,
     /// 範囲を持つ音声のノードの値の量（ほかは全体の値）。
     bytes: BTreeMap<NodeId, u64>,
-    /// 流し解きの量（入力のポートを窓で描いて流す間の最大 ＋ 解析の結果。核で描く間の量との大きいほうを数える）。
+    /// ストリーミング求解の量（入力のポートを窓で描いて流す間の最大 ＋ 解析の結果。カーネルで描く間の量との大きいほうを数える）。
     presolve: BTreeMap<NodeId, u64>,
     /// 描いたノードが解いて、描画の終わりまで持つ解析の結果（範囲の描画の中の表 `Presolved` が持つ。M17 段 1）：このノードの
-    /// 申告の結果と、その流し解きの中で解いた上流の結果（入れ子）。`render_stage` は鍵ごとに 1 度だけ数え、このノードを
+    /// 申告の結果と、そのストリーミング求解の中で解いた上流の結果（入れ子）。`render_stage` はキーごとに 1 度だけ数え、このノードを
     /// 描いたあとの段に足し続ける（上流の結果は、このノードを描く間にも生きている）。
     held: BTreeMap<NodeId, Held>,
-    /// 流し解きの量（`presolve`）に結果を入れた申告の鍵（このノードのもの）。呼び手の帳簿が先に数えてあれば、その分だけを
-    /// 流し解きの量から引く。
+    /// ストリーミング求解の量（`presolve`）に結果を入れた申告のキー（このノードのもの）。呼び出し側の帳簿が先に数えてあれば、その範囲だけを
+    /// ストリーミング求解の量から引く。
     presolve_keys: BTreeMap<NodeId, Vec<(NodeId, usize)>>,
 }
 
-/// 描画の終わりまで持つ解析の結果：（解析するノード, 申告の番号）→ 結果の見積もりのバイト数。同じ表は同じ鍵になるので、
-/// 入れ子の流し解きで何度出てきても 1 度だけ数える（M17 段 1）。
+/// 描画の終わりまで持つ解析の結果：（解析するノード, 申告の番号）→ 結果の見積もりのバイト数。同じ表は同じキーになるので、
+/// 入れ子のストリーミング求解で何度出てきても 1 度だけ数える（M17 段 1）。
 type Held = BTreeMap<(NodeId, usize), u64>;
 
-/// 流し解きの見積もりの覚え（上流のポートのノード, 長さ, すでに解いてある鍵）→（窓を描いて流す間の最大, その中で解いて
-/// 持つ結果）。流し解きは上流のポートの全体を流すので、外の窓によらない。入れ子の鎖で同じポートを何度も数えないようにする
+/// ストリーミング求解の見積もりのキャッシュ（上流のポートのノード, 長さ, すでに解いてあるキー）→（窓を描いて流す間の最大, その中で解いて
+/// 持つ結果）。ストリーミング求解は上流のポートの全体を流すので、外の窓によらない。入れ子のチェーンで同じポートを何度も数えないようにする
 /// （k 段で 3^k 回にならない。M17 段 1）。
 type PresolveMemo = BTreeMap<(NodeId, u64, Vec<(NodeId, usize)>), (u64, Held)>;
 
-/// キャッシュに当たるもの（描かないノード・量子化した出力の番号・キャッシュにある申告解析）。
+/// キャッシュにヒットするもの（描かないノード・量子化した出力の番号・キャッシュにある申告解析）。
 #[derive(Default)]
 struct Hits {
     nodes: BTreeSet<NodeId>,
@@ -567,7 +567,7 @@ struct Hits {
 
 impl Engine {
     /// 計画を描く（読む・書く）間のメモリの見積もり（描かない）。入力の形は計画のもの（ヘッダから読んだ形で compile して
-    /// おけば、読む前に見積もれる）。`cache` を渡すと、当たるノード（`render_cached` が描かないもの）を引く。
+    /// おけば、読む前に見積もれる）。`cache` を渡すと、ヒットするノード（`render_cached` が描かないもの）を引く。
     pub fn estimate(
         &self,
         plan: &Plan,
@@ -611,11 +611,11 @@ impl Engine {
                 most = Some(e);
             }
         }
-        most.ok_or_else(|| EngineError::Internal("流れの窓の見積もりがありません".into()))
+        most.ok_or_else(|| EngineError::Internal("ストリームの窓の見積もりがありません".into()))
     }
 
     /// [`Engine::estimate`] の本体（`pad` は範囲の描画の見積もりで、出力のノードのほかの要る区間を両側へ 1 チャンク広げる。
-    /// `streamed` は流す出力（書き出すなら流して書く量で数える）。
+    /// `streamed` は流す出力（書き出すならストリーミングで書く量で数える）。
     fn estimate_with(
         &self,
         plan: &Plan,
@@ -628,13 +628,13 @@ impl Engine {
             Some(probe) => self.cache_hits(plan, probe)?,
             None => Hits::default(),
         };
-        // 系列の流れはノードの核をいつも作る（出力がキャッシュにあっても描く）
+        // 系列のストリームはノードのカーネルをいつも作る（出力がキャッシュにあっても描く）
         if let Some((id, _)) = &spec.series {
             hits.nodes.remove(id);
         }
         let tasks = spec.tasks.max(1);
         let mut ledger = Ledger::default();
-        // 読む：入力を順に読む。読み終えた入力は描き終えるまで呼び手が持つ。返した作業領域は残るとみなす（持ち越し）
+        // 読む：入力を順に読む。読み終えた入力は描き終えるまで呼び出し側が持つ。返した作業領域は残るとみなす（持ち越し）
         // 同一ファイル実体を共有する複数入力では `file_len`（ファイル全体読み／表保持分）を 1 回だけ計上する（M22 段 3）
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
         enum FileGroup {
@@ -650,7 +650,7 @@ impl Engine {
             let src = spec.inputs.get(id).copied().unwrap_or(Source::Memory);
             let bytes = match src {
                 Source::Held => 0,
-                // 遅延の値は源の LRU の上限だけを持つ（どの段にも足す）
+                // 遅延の値はソースの LRU の上限だけを持つ（どの段にも足す）
                 Source::Lazy { resident } => resident,
                 _ => shape.value_bytes(),
             };
@@ -714,7 +714,7 @@ impl Engine {
             (Some((id, area)), _, _) | (None, Some((PortRef::Node { id }, area)), _) => {
                 Some(self.node_region(plan, *id, area, &hits, cache, tasks)?)
             }
-            // 計画の入力のポートは描かない（流す窓の写しだけ。下で数える）
+            // 計画の入力のポートは描かない（流す窓のコピーだけ。下で数える）
             (None, Some((PortRef::Input { .. }, _)), _) => Some(RegionCost::default()),
             (None, None, Some((out, area))) => {
                 self.output_region(plan, *out, area, &hits, cache, tasks, pad)?
@@ -745,8 +745,8 @@ impl Engine {
             cache,
             &mut ledger,
         );
-        // 流す出力（`output_stream`）は解いた結果を呼び出しをまたいで持つので、2 つ目からの窓では、表は窓の頭から生きている：
-        // 描く結果をすべて頭から数えておく（保守的。M17 段 1）
+        // 流す出力（`output_stream`）は解いた結果を呼び出しをまたいで持つので、2 つ目からの窓では、表は窓の先頭から生きている：
+        // 描く結果をすべて先頭から数えておく（保守的。M17 段 1）
         let mut pre = BTreeSet::new();
         if let (Some(_), Some(rc)) = (streamed, region.as_ref()) {
             let mut all = Held::new();
@@ -769,9 +769,9 @@ impl Engine {
             tasks,
             &pre,
         )?;
-        // 出力：量子化した値は新しい値（量子化は音声の出力だけ）。範囲の描画は頼んだ区間のチャンクの分だけを量子化する
-        // （入力をそのまま出す出力・外したノードだけの鎖・全体で描いた出力のノードも同じ。render/area.rs の `AudioFinish`）。
-        // ダイジェストは出力ごとに帯を持つ（範囲の描画は頼んだ出力の描いた分だけ）
+        // 出力：量子化した値は新しい値（量子化は音声の出力だけ）。範囲の描画は要求した区間のチャンクの範囲だけを量子化する
+        // （入力をそのまま出す出力・外したノードだけのチェーン・全体で描いた出力のノードも同じ。render/area.rs の `AudioFinish`）。
+        // ダイジェストは出力ごとにバンドを持つ（範囲の描画は要求した出力の描いた範囲だけ）
         if let Some((id, area)) = &spec.series {
             let shapes = super::area::Shapes::of(plan);
             let shape = shapes.port(&PortRef::Node { id: *id });
@@ -783,7 +783,7 @@ impl Engine {
             {
                 let target = super::area::clip_to_canvas(area, &s);
                 let covered = super::audio::covered_frames(&target, frames.max());
-                // 系列の数は操作の申告（核を作らずに決める。M18 段 5）
+                // 系列の数は操作の申告（カーネルを作らずに決める。M18 段 5）
                 let pn = plan.nodes.iter().find(|n| n.id == *id).ok_or_else(|| {
                     EngineError::Internal(format!("見積もりのノード {} はありません", id.0))
                 })?;
@@ -798,8 +798,8 @@ impl Engine {
                     (count as u64).saturating_add(if x.output { u64::from(channels) } else { 0 });
                 let planes = covered.saturating_mul(lanes).saturating_mul(4);
                 let copy = covered.saturating_mul(in_channels).saturating_mul(4);
-                // 帳簿は描いたあとにノードの入力を落としているが、系列の流れは入力の窓の値（核が持つ）を持ったまま、チャンクごと
-                // の系列（と出力）とつないだ平面・入力の写しを同時に持つ：ノードを描く間の量（入力・表・作業領域・出力の値）＋
+                // 帳簿は描いたあとにノードの入力を落としているが、系列のストリームは入力の窓の値（カーネルが持つ）を持ったまま、チャンクごと
+                // の系列（と出力）とつないだ平面・入力のコピーを同時に持つ：ノードを描く間の量（入力・表・作業領域・出力の値）＋
                 // 平面 1 つ分（出力の値はつないだ平面と同じ時に持たない）と、入力を落としたあとの量の大きいほう
                 let at = nodes.iter().find(|n| n.id == *id).map_or(0, |n| n.at);
                 let out_value = covered
@@ -813,9 +813,9 @@ impl Engine {
                 );
             }
         } else if let Some((port, area)) = &spec.port_area {
-            // 流す窓の写し（`read_planes`）と、写す間も持っている窓の値。帳簿は最後の使い手の表どおりにポートのノードの値を
-            // 落としているが、流れはその値を持ったまま写す（出力のポートは表から外れているので、出力の流れでは起きない）。
-            // 新しく作る値ならその大きさ、キャッシュに当たる・外したノード・計画の入力（遅延の源から読む窓）は写しと同じ大きさ
+            // 流す窓のコピー（`read_planes`）と、コピーする間も持っている窓の値。帳簿は最後の利用側の表どおりにポートのノードの値を
+            // 落としているが、流れはその値を持ったままコピーする（出力のポートは表から外れているので、出力の流れでは起きない）。
+            // 新しく作る値ならその大きさ、キャッシュにヒットする・外したノード・計画の入力（遅延のソースから読む窓）はコピーと同じ大きさ
             let shape = super::area::Shapes::of(plan).port(port);
             if let Some(
                 s @ Shape::Audio {
@@ -876,7 +876,7 @@ impl Engine {
             };
             writes = true;
             if streamed == Some(*id) {
-                // 流して書く（M13 段 3）：窓の出力（描く段の残り `retained` に入っている）＋ エンコーダの流れの作業領域 ＋
+                // ストリーミングで書く（M13 段 3）：窓の出力（描く段の残り `retained` に入っている）＋ エンコーダのストリームの作業領域 ＋
                 // 値のダイジェスト（R1）の作業領域。書いたバイト列はファイルへ出すので持たない
                 let (work, passes) = match *sink {
                     Sink::Encode {
@@ -968,7 +968,7 @@ impl Engine {
             .output_bytes(node.params.as_ref(), in_shapes, &node.inferred.shape)
     }
 
-    /// ノードの作業領域：操作の申告（持ち上げたノードはフレームの画像の形で。フレームは順に当てるので 1 フレーム分）を
+    /// ノードの作業領域：操作の申告（持ち上げたノードはフレームの画像の形で。フレームは順に適用するので 1 フレーム分）を
     /// 並列の数で足したものと、申告した解析（キャッシュにないもの。形は `need_ports` の等倍形）の結果の見積もり。
     fn node_work(
         &self,
@@ -1010,8 +1010,8 @@ impl Engine {
         Ok(work)
     }
 
-    /// 描く段の量（読み終えた入力を持った `ledger` から）：計画の順に、描くノードの値と作業領域を足し、最後の使い手のあとで
-    /// 落とす。`region` があれば範囲の描画の量（描かないノードは 0、範囲を持つ音声のノードは描くチャンクの分。流し解きは核で
+    /// 描く段の量（読み終えた入力を持った `ledger` から）：計画の順に、描くノードの値と作業領域を足し、最後の利用側のあとで
+    /// 落とす。`region` があれば範囲の描画の量（描かないノードは 0、範囲を持つ音声のノードは描くチャンクの使用量。ストリーミング求解はカーネルで
     /// 描く前に終わるので、描く間の量との大きいほう）。返すのは段の最大とノードごとの見積もり。
     #[allow(clippy::too_many_arguments)]
     fn render_stage(
@@ -1029,7 +1029,7 @@ impl Engine {
         let mut shapes: BTreeMap<NodeId, Shape> = BTreeMap::new();
         let mut node_buf: BTreeMap<NodeId, usize> = BTreeMap::new();
         let mut nodes = Vec::with_capacity(plan.nodes.len());
-        // 描画の終わりまで持つ解析の結果のうち、もう数えたもの（同じ表を 2 度数えない。`pre` は呼び手の帳簿が数えてある鍵）
+        // 描画の終わりまで持つ解析の結果のうち、もう数えたもの（同じ表を 2 度数えない。`pre` は呼び出し側の帳簿が数えてあるキー）
         let mut counted: BTreeSet<(NodeId, usize)> = pre.clone();
         let buf_of = |node_buf: &BTreeMap<NodeId, usize>, r: &PortRef| match r {
             PortRef::Input { id } => input_buf.get(id).copied(),
@@ -1070,13 +1070,13 @@ impl Engine {
                     &empty,
                 ),
             };
-            // 流し解きの中で解いた上流の結果で、まだ数えていないもの（このノードの結果は作業領域に数えてある）
+            // ストリーミング求解の中で解いた上流の結果で、まだ数えていないもの（このノードの結果は作業領域に数えてある）
             let inner = held
                 .iter()
                 .filter(|(k, _)| k.0 != node.id && !counted.contains(k))
                 .fold(0u64, |a, (_, b)| a.saturating_add(*b));
-            // このノードの結果が呼び手の帳簿で先に数えてある（流す出力・入れ子の窓）なら、作業領域（すべての申告の結果を含む）
-            // からはその分を、流し解きの項からは流して解く申告の分だけを引く（同じ表を 2 度数えない）
+            // このノードの結果が呼び出し側の帳簿で先に数えてある（流す出力・入れ子の窓）なら、作業領域（すべての申告の結果を含む）
+            // からはその部分を、ストリーミング求解の項からはストリーミングで解く申告の範囲だけを引く（同じ表を 2 度数えない）
             let own_pre = held
                 .iter()
                 .filter(|(k, _)| k.0 == node.id && pre.contains(k))
@@ -1093,7 +1093,7 @@ impl Engine {
                 work.saturating_sub(own_pre),
                 presolve.saturating_sub(streamed_pre),
             );
-            // 流し解きは核で描く前に終わる（入力の窓を流す間の最大と、描く間の最大の大きいほう）。描く間も、流し解きの中で
+            // ストリーミング求解はカーネルで描く前に終わる（入力の窓を流す間の最大と、描く間の最大の大きいほう）。描く間も、ストリーミング求解の中で
             // 解いた上流の結果は生きている
             let at = ledger.live.saturating_add(
                 value
@@ -1123,7 +1123,7 @@ impl Engine {
                     ledger.release(*b);
                 }
             }
-            // 解いた結果は描画の終わりまで持つ（落とさない。鍵ごとに 1 度だけ）
+            // 解いた結果は描画の終わりまで持つ（落とさない。キーごとに 1 度だけ）
             let mut keep = 0u64;
             for (k, b) in held {
                 if counted.insert(*k) {
@@ -1219,8 +1219,8 @@ impl Engine {
     }
 
     /// 範囲の描画の量（`region_needs` と同じ走査を、値なしで）：描くノード、範囲を持つ音声のノードの値の量（描くチャンクの
-    /// 長さの和 × チャンネル × 4）、流し解きの量（入力のポートを窓 `STREAM_CHUNKS` チャンクで描く間の、どの窓でも超えない
-    /// 最大 ＋ 解析の結果）。`pad` なら、出力のノードのほかの要る区間を両側へ 1 チャンク広げて数える（流れの間の窓を覆う）。
+    /// 長さの和 × チャンネル × 4）、ストリーミング求解の量（入力のポートを窓 `STREAM_CHUNKS` チャンクで描く間の、どの窓でも超えない
+    /// 最大 ＋ 解析の結果）。`pad` なら、出力のノードのほかの要る区間を両側へ 1 チャンク広げて数える（ストリームの間の窓を覆う）。
     #[allow(clippy::too_many_arguments)]
     fn region_cost(
         &self,
@@ -1266,10 +1266,10 @@ impl Engine {
                 .collect(),
             ..RegionCost::default()
         };
-        // 描いた値が完全な値になるか（範囲の描画の前から描く道 `port_pass` と同じ判定）：外したノードは入力 0 のまま、当たりは
+        // 描いた値が完全な値になるか（範囲の描画の前から描く経路 `port_pass` と同じ判定）：外したノードは入力 0 のまま、ヒットは
         // 完全、音声の範囲を持つノードはすべてのチャンクが要り入力がどれも完全なら全体で描く、範囲を持たないノードは全体で描く
         // （入力が部分の値なら全体で描き直す）。画像の範囲を持つノードは部分の値とみなす（音声の解析の入力にならない）。
-        // 流し解きは、申告した解析の入力がここで部分の値になるときだけ起きる（入力が完全なら値に当てて解く）。広げて数える
+        // ストリーミング求解は、申告した解析の入力がここで部分の値になるときだけ起きる（入力が完全なら値に適用して解く）。広げて数える
         // ときは、範囲を持つノードを部分の値とみなす（広げた区間がすべてのチャンクを覆っても、実際の窓では覆わないことがある）
         let mut complete: BTreeMap<NodeId, bool> = BTreeMap::new();
         for node in plan.nodes.iter().filter(|n| walk.need.contains_key(&n.id)) {
@@ -1299,7 +1299,7 @@ impl Engine {
             };
             complete.insert(node.id, c);
         }
-        // 描くノードが解く申告の結果は、どの道（流し解き・値に当てる・全体で描く）でもこの描画の表に入り、終わりまで持つ
+        // 描くノードが解く申告の結果は、どの経路（ストリーミング求解・値に適用する・全体で描く）でもこの描画の表に入り、終わりまで持つ
         for id in &rc.drawn {
             let Some(node) = index.get(id).filter(|n| n.enabled) else {
                 continue;
@@ -1318,9 +1318,9 @@ impl Engine {
                 rc.held.entry(*id).or_default().insert((*id, k), bytes);
             }
         }
-        // 先に解いてある鍵：呼び手の段で解いたもの（`outside`）と、計画の順で前にある描くノードが解いたもの（範囲の描画は
+        // 先に解いてあるキー：呼び出し側の段で解いたもの（`outside`）と、計画の順で前にある描くノードが解いたもの（範囲の描画は
         // 計画の順に描き、描くノードは申告を解いてこの描画の表に入れる。描く区間がなく解かないことのあるノード
-        // （`blank_region`）は入れない）。流し解きの窓の中では、それらを解き直さず、呼び手の帳簿が数えてある
+        // （`blank_region`）は入れない）。ストリーミング求解の窓の中では、それらを解き直さず、呼び出し側の帳簿が数えてある
         let mut solved = outside.clone();
         for planned in &plan.nodes {
             let id = &planned.id;
@@ -1346,7 +1346,7 @@ impl Engine {
                         *id,
                         frames.saturating_mul(u64::from(channels)).saturating_mul(4),
                     );
-                    // 流し解き：入力が部分の値で、解析がキャッシュにないもの
+                    // ストリーミング求解：入力が部分の値で、解析がキャッシュにないもの
                     let mut extra = 0u64;
                     let mut inner_all = Held::new();
                     for (k, need) in node.needs.iter().enumerate() {
@@ -1473,7 +1473,7 @@ impl Engine {
                     }
                 }
             }
-            // このノードが解いた鍵（描くノードで、区間があるか全体で描くもの）
+            // このノードが解いたキー（描くノードで、区間があるか全体で描くもの）
             if rc.drawn.contains(id) && planned.enabled && !planned.needs.is_empty() {
                 let solves = match (walk.regional.get(id), planned.inferred.shape) {
                     (
@@ -1497,7 +1497,7 @@ impl Engine {
         Ok(rc)
     }
 
-    /// キャッシュに当たるもの（有効なノードの値と、量子化した出力）。別のエンジンの計画は `Internal`。
+    /// キャッシュにヒットするもの（有効なノードの値と、量子化した出力）。別のエンジンの計画は `Internal`。
     fn cache_hits(&self, plan: &Plan, probe: CacheProbe<'_>) -> Result<Hits, EngineError> {
         if plan.engine != self.token {
             return Err(EngineError::Internal(
@@ -1534,7 +1534,7 @@ impl Engine {
 
     /// 描く前に予算を確保する（§12）。見積もりが予算の全体を超えれば、何も確保せずに `Limit`（操作は 1 つも動かない）。
     /// 一括は確保できるまで待つ（`mon` の中止で `Canceled`。使用量は変えない）。対話は待たない（今すぐ確保できなければ
-    /// `Limit`。キャッシュを追い出して確かめ直すのは [`Engine::admit_cached`]）。プールの外で呼び、返したものを描き終えるまで持つ。
+    /// `Limit`。キャッシュを追い出して再確認するのは [`Engine::admit_cached`]）。プールの外で呼び、返したものを描き終えるまで持つ。
     pub fn admit(
         &self,
         plan: &Plan,
@@ -1551,12 +1551,12 @@ impl Engine {
         Ok(Admission { estimate, lease })
     }
 
-    /// エディタ（対話）の確保：キャッシュの当たりを引いて見積もり、`held` を「キャッシュの分 ＋ ピーク」まで待たずに伸ばす。
+    /// エディタ（対話）の確保：キャッシュのヒットを引いて見積もり、`held` を「キャッシュの使用量 ＋ ピーク」まで待たずに伸ばす。
     /// 伸ばせなければ、キャッシュの固定していないものを古い順に追い出して上限を下げ、見積もり直してもう一度（通ったら、
-    /// `held` を「下げた上限の分 ＋ ピーク」に合わせる）。追い出せるものがなくなっても足りなければ `Limit`：追い出した値は
+    /// `held` を「下げた上限の減少量 ＋ ピーク」に合わせる）。追い出せるものがなくなっても足りなければ `Limit`：追い出した値は
     /// 戻らないが、キャッシュの上限と `held` は呼ぶ前のままにする（Limit のあとに settle を呼ばなくても、上限が下がったまま
     /// 残らない。追い出したあとの見積もりが予算の全体を超えたときも同じ）。最初の見積もりが予算の全体を超えれば、何も
-    /// 変えずに `Limit`。描いたあとは [`CacheLease::settle`] で伸ばした分を返す。`spec` の入力はふつう [`Source::Held`]（入力は `register_external` でキャッシュが数える）。
+    /// 変えずに `Limit`。描いたあとは [`CacheLease::settle`] で伸ばした部分を返す。`spec` の入力はふつう [`Source::Held`]（入力は `register_external` でキャッシュが数える）。
     pub fn admit_cached(
         &self,
         plan: &Plan,
@@ -1569,7 +1569,7 @@ impl Engine {
         // Limit のときに戻す上限（確保は通るまで縮めないので、そのまま残る）
         let start_capacity = cache.capacity();
         let mut lowered = false;
-        // 空きを読んでから伸ばすまでの間に、ほかの確保が空きを返したときだけ、追い出さずに確かめ直す（回数を限る）
+        // 空きを読んでから伸ばすまでの間に、ほかの確保が空きを返したときだけ、追い出さずに再確認する（回数を限る）
         let mut recheck = 0;
         loop {
             let estimate = self.estimate(plan, spec, Some(CacheProbe { cache, inputs }))?;
@@ -1579,19 +1579,19 @@ impl Engine {
                 }
                 return Err(over_total(estimate.peak, total));
             }
-            // 持ち続ける表示の分（`CacheLease::extra`）もキャッシュの分に足す
+            // 持ち続ける表示の分（`CacheLease::extra`）もキャッシュの使用量に足す
             let base = cache_floor(cache);
             let need = base
                 .saturating_add(held.extra)
                 .saturating_add(estimate.peak);
             if need <= total && held.lease.try_grow_to(need)? {
                 if lowered {
-                    // 上限を下げて通った：確保を「下げた上限の分 ＋ ピーク」まで返す（今の確保が need 以上で通ったとき）
+                    // 上限を下げて通った：確保を「下げた上限の減少量 ＋ ピーク」まで返す（今の確保が need 以上で通ったとき）
                     held.lease.shrink_to(need)?;
                 }
                 return Ok(estimate);
             }
-            // 足りない：今すぐ持てる量（今の確保 ＋ 予算の空き）からピークを引いた分まで、キャッシュの上限を下げる
+            // 足りない：今すぐ持てる量（今の確保 ＋ 予算の空き）からピークを引いた量まで、キャッシュの上限を下げる
             let reach = held.lease.bytes().saturating_add(held.free()?);
             let target = reach
                 .saturating_sub(estimate.peak)
@@ -1612,8 +1612,8 @@ impl Engine {
                     estimate.peak
                 )));
             }
-            // 追い出した当たりの分は、見積もり直しで外れとして数える（確保はまだ縮めない：Limit のときに元のまま残すため。
-            // 確保は上限の分より大きいままなので、次の try_grow_to は下がった need に対して確かめる）
+            // 追い出したヒットの部分は、見積もり直しで外れとして数える（確保はまだ縮めない：Limit のときに元のまま残すため。
+            // 確保は上限の分より大きいままなので、次の try_grow_to は下がった need に対して確認する）
         }
     }
 }
@@ -1729,10 +1729,10 @@ fn account_working_color_inputs(
     }
 }
 
-/// [`Engine::admit_cached`] が、空きの読み違い（ほかのスレッドの確保・返却と重なったとき）で確かめ直す回数の上限。
+/// [`Engine::admit_cached`] が、空きの読み違い（ほかのスレッドの確保・返却と重なったとき）で再確認する回数の上限。
 const RECHECKS: u32 = 3;
 
-/// キャッシュの分の確保に要る量：上限（描く間に入れうる量）と今の大きさ（固定と外の値で上限を超えうる）の大きいほう。
+/// キャッシュの使用量の確保に要る量：上限（描く間に入れうる量）と今の大きさ（固定と外の値で上限を超えうる）の大きいほう。
 fn cache_floor(cache: &NodeCache) -> u64 {
     cache.capacity().max(cache.bytes())
 }
@@ -1740,28 +1740,28 @@ fn cache_floor(cache: &NodeCache) -> u64 {
 /// 描く前に確保した予算（[`Engine::admit`]）。描き終えるまで持ち、落とすと返す。
 #[derive(Debug)]
 pub struct Admission {
-    /// 照らした見積もり。
+    /// 照合した見積もり。
     pub estimate: MemoryEstimate,
-    /// 確保（見積もりのピークの分）。
+    /// 確保（見積もりのピークの量）。
     pub lease: Lease,
 }
 
-/// エディタのキャッシュの分の確保（§12：キャッシュの値と入力も予算に数える）。確保は、描いていない間はキャッシュの上限と
-/// 今の大きさの大きいほう、描く間は [`Engine::admit_cached`] がそれに見積もりのピークを足した分まで伸ばす。対話の確保なので
-/// 待たない。描いていない間の分は、手の合間も持ち続ける対話として予算に申告する（`settle`。一括の駐車の条件に入る。描く間
-/// だけ伸ばす分は入れない）。エディタを開いている間の取り置き（`MemoryBudget::set_reserved`）は呼び手が決める。
+/// エディタのキャッシュの使用量の確保（§12：キャッシュの値と入力も予算に数える）。確保は、描いていない間はキャッシュの上限と
+/// 今の大きさの大きいほう、描く間は [`Engine::admit_cached`] がそれに見積もりのピークを追加分まで伸ばす。対話の確保なので
+/// 待たない。描いていない間の部分は、操作の合間も持ち続ける対話として予算に申告する（`settle`。一括の待機の条件に入る。描く間
+/// だけ伸ばす分は入れない）。エディタを開いている間の予約枠（`MemoryBudget::set_reserved`）は呼び出し側が決める。
 pub struct CacheLease {
     budget: Arc<MemoryBudget>,
     lease: Lease,
     /// 望むキャッシュの上限（予算が空いていれば、ここまで戻す）。
     want: u64,
-    /// キャッシュの外で持ち続ける分（M13 段 4：音声のエディタの公開した表示の値・波形の段。[`CacheLease::set_extra`]）。
+    /// キャッシュの外で保持量（M13 段 4：音声のエディタの公開した表示の値・波形のレベル。[`CacheLease::set_extra`]）。
     extra: u64,
 }
 
 impl CacheLease {
-    /// エディタを開くとき：キャッシュの上限を `want`（ふつうは取り置きの量）にして、その分を対話で確保する。待たない：
-    /// 予算が空いていなければ、空いている分まで上限を下げる（描いたあとの [`CacheLease::settle`] で戻す）。
+    /// エディタを開くとき：キャッシュの上限を `want`（ふつうは予約枠の量）にして、その部分を対話で確保する。待たない：
+    /// 予算が空いていなければ、空き容量まで上限を下げる（描いたあとの [`CacheLease::settle`] で戻す）。
     pub fn open(
         budget: &Arc<MemoryBudget>,
         cache: &mut NodeCache,
@@ -1790,13 +1790,13 @@ impl CacheLease {
         self.want
     }
 
-    /// キャッシュの外で持ち続ける分（バイト）。
+    /// キャッシュの外で保持量（バイト）。
     pub fn extra(&self) -> u64 {
         self.extra
     }
 
-    /// キャッシュの外で持ち続ける分を `bytes` にする（M13 段 4。音声のエディタが公開した表示の値と波形の段）。確保は
-    /// 描いていない間も「キャッシュの分 ＋ extra」になり（足りなければキャッシュの上限を下げる）、`admit_cached` も extra を
+    /// キャッシュの外で保持量を `bytes` にする（M13 段 4。音声のエディタが公開した表示の値と波形のレベル）。確保は
+    /// 描いていない間も「キャッシュの使用量 ＋ extra」になり（足りなければキャッシュの上限を下げる）、`admit_cached` も extra を
     /// 足して伸ばす。持ち続ける対話の申告にも入る。効くのは次の [`CacheLease::settle`] から。
     pub fn set_extra(&mut self, bytes: u64) {
         self.extra = bytes;
@@ -1816,10 +1816,10 @@ impl CacheLease {
         self.lease.set_standing(standing)
     }
 
-    /// 描いたあと・外の値を足したあと：確保をキャッシュの分（上限と今の大きさの大きいほう）に戻す。上限が望む量より
-    /// 小さければ、予算の空きの分まで戻す（待たない）。固定した値と外の値（入力）だけで予算に収まらなければ、確保できる
-    /// だけ確保して `Limit`（開くときなら、エディタを開けない）。戻した確保は手の合間も持ち続ける対話として予算に申告する
-    /// （`Lease::set_standing`。取り置きを超えていれば、それを超える一括は駐車して後ろの一括を塞がない）。
+    /// 描いたあと・外の値を足したあと：確保をキャッシュの使用量（上限と今の大きさの大きいほう）に戻す。上限が望む量より
+    /// 小さければ、予算の空きまで戻す（待たない）。固定した値と外の値（入力）だけで予算に収まらなければ、確保できる
+    /// だけ確保して `Limit`（開くときなら、エディタを開けない）。戻した確保は操作の合間も持ち続ける対話として予算に申告する
+    /// （`Lease::set_standing`。予約枠を超えていれば、それを超える一括は待機して後ろの一括を塞がない）。
     pub fn settle(&mut self, cache: &mut NodeCache) -> Result<(), EngineError> {
         let r = self.fit(cache);
         let standing = self.lease.bytes();
@@ -1827,7 +1827,7 @@ impl CacheLease {
         r.and(marked)
     }
 
-    /// 確保をキャッシュの分に戻す（[`CacheLease::settle`] の本体）。
+    /// 確保をキャッシュの使用量に戻す（[`CacheLease::settle`] の本体）。
     fn fit(&mut self, cache: &mut NodeCache) -> Result<(), EngineError> {
         let total = self.budget.total();
         let extra = self.extra;

@@ -19,10 +19,10 @@ pub(super) const BUDGET_ENV: &str = "KURA_MEM_SMOKE_BUDGET";
 /// 一括の煙のテストのアイテムの数。
 pub(super) const BATCH_ITEMS: usize = 1000;
 
-/// 子プロセス（一括加工）：`base` はライブラリを開いて実行の場とコーデックの組を作るだけ。`run` は全部のアイテムに、上書き・
+/// 子プロセス（一括加工）：`base` はライブラリを開いて実行コンテキストとコーデックセットを作るだけ。`run` は全部のアイテムに、上書き・
 /// 別名ならライブラリのレシピ（ID のいちばん小さいもの。画像は「トリム・4 倍」、音声は「コンプ → リミッター」）の一括を、
-/// `merge` ならスプライトシートの一括を積み、一括のジョブが終わるまで予算の一括の
-/// 使用量を 2 ms ごとに見て最大を覚える（終わったらすぐ終える。後のジョブは待たない）。1 行の JSON で標準出力に書く。
+/// `merge` ならスプライトシートの一括を投入し、一括のジョブが終わるまで予算の一括の
+/// 使用量を 2 ms ごとに見て最大を保持する（終わったらすぐ終える。後のジョブは待たない）。1 行の JSON で標準出力に書く。
 pub(super) fn batch_child() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -74,7 +74,7 @@ pub(super) fn batch_child() {
             Ok((items, recipe))
         })
         .unwrap();
-    // 予算の一括の使用量の最大を見張る
+    // 予算の一括の使用量の最大を監視する
     let stop = Arc::new(AtomicBool::new(false));
     let max_bulk = Arc::new(AtomicU64::new(0));
     let max_waiting = Arc::new(AtomicU64::new(0));
@@ -170,9 +170,9 @@ pub(super) fn batch_child() {
 /// 一括のケースで見込む結果。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Expect {
-    /// 全部当てる（小さな予算でも待って当てる）。通しのメモリを予算 × 1.25 ＋ 4 MiB と比べる。
+    /// 全部適用する（小さな予算でも待って適用する）。通しのメモリを予算 × 1.25 ＋ 4 MiB と比べる。
     AllSaved,
-    /// 予算に入るものは当て、入らないものは落ちずに TooLarge で失敗する（予算に依らない一括の固定の分（DB・行・
+    /// 予算に入るものは適用し、入らないものは落ちずに TooLarge で失敗する（予算に依らない一括の固定の分（DB・行・
     /// スレッド）があるので、通しのメモリは予算と比べない）。
     SomeTooLarge,
     /// 全部が落ちずに TooLarge で失敗する。
@@ -180,7 +180,7 @@ pub(super) enum Expect {
 }
 
 /// 一括のケース：向き・予算・見込む結果と、予算が足りずに待つはずか。予算で数えた使用量が予算を超えないのは予算の
-/// 仕組みが守る不変条件なので、それに加えて、一括が予算を通って確保したこと（当てるケース）と待ったことを確かめる。
+/// 仕組みが守る不変条件なので、それに加えて、一括が予算を通って確保したこと（適用するケース）と待ったことを確認する。
 pub(super) struct BatchCase {
     mode: &'static str,
     budget: u64,
@@ -188,11 +188,11 @@ pub(super) struct BatchCase {
     waits: bool,
 }
 
-/// M14 段 8（NFR-17。利用者の決定 3）：ドット絵の PNG 1,000 件（bench batch・NFR-14 と同じ絵）をアプリの取り込みのジョブで
-/// 入れ、レシピ「トリム・4 倍」を足したライブラリを作り、ケースごとに写して子プロセスで一括を回す（`batch_child`）。
+/// M14 段 8（NFR-17。利用者の決定 3）：ドット絵の PNG 1,000 件（bench batch・NFR-14 と同じ画像）をアプリの取り込みのジョブで
+/// 入れ、レシピ「トリム・4 倍」を足したライブラリを作り、ケースごとにコピーして子プロセスで一括を回す（`batch_child`）。
 /// 子が見た予算の一括の使用量が予算を超えない。小さな予算でも待って全部当て（上書き・別名 128 MiB。N → 1 の 1 枚の
 /// シート（1,000 コマ・8192² ほど）はアプリの予算の上限 4 GiB）、ピークから基準を引いた量が予算 × 1.25 ＋ 4 MiB 以下。
-/// 入らない予算では落ちずに TooLarge で失敗する（上書き 1 MiB は小さな絵だけ当て、N → 1 64 MiB は全部失敗）。重い（1,000 件を書いて取り込む）ので、ふだんは回さない：
+/// 入らない予算では落ちずに TooLarge で失敗する（上書き 1 MiB は小さな画像だけ適用、N → 1 64 MiB は全部失敗）。重い（1,000 件を書いて取り込む）ので、ふだんは回さない：
 /// `cargo test --release -p kura-devtools mem_smoke::tests::batch_1000 -- --ignored --nocapture`。
 pub(super) fn batch_1000_stays_within_the_budget() {
     use crate::bench_app::batch::{RECIPE_NAME, insert_recipe, write_inputs};
@@ -260,7 +260,7 @@ pub(super) fn batch_1000_stays_within_the_budget() {
 
 /// M18 段 6（NFR-17 の一括のメモリ。利用者の決定 Q3）：10 秒・48 kHz ステレオの WAV 1,000 件（bench batch --audio と同じ
 /// 音）をアプリの取り込みのジョブで入れ、レシピ「コンプ → リミッター」を足したライブラリを作り、上書きと別名の一括を
-/// 子プロセスで回す（`batch_child`）。子が見た予算の一括の使用量が予算を超えず、128 MiB でも全部当て、ピークから基準を
+/// 子プロセスで回す（`batch_child`）。子が見た予算の一括の使用量が予算を超えず、128 MiB でも全部適用、ピークから基準を
 /// 引いた量が予算 × 1.25 ＋ 4 MiB 以下。重いので、ふだんは回さない：
 /// `cargo test --release -p kura-devtools mem_smoke::tests::batch_audio_1000 -- --ignored --nocapture`。
 pub(super) fn batch_audio_1000_stays_within_the_budget() {
@@ -310,8 +310,8 @@ pub(super) fn batch_audio_1000_stays_within_the_budget() {
     assert!(failed.is_empty(), "{failed:?}");
 }
 
-/// ケースごとに `template` を `dir` へ写して子プロセスで一括を回し（`batch_child`）、外れたものを返す。`/usr/bin/time -l` が
-/// 使えなければ、そこで止めてそれまでの外れを返す。`tag` は記録の行の頭。
+/// ケースごとに `template` を `dir` へコピーして子プロセスで一括を回し（`batch_child`）、外れたものを返す。`/usr/bin/time -l` が
+/// 使えなければ、そこで止めてそれまでの外れを返す。`tag` は記録の行の先頭。
 pub(super) fn run_batch_cases(
     tag: &str,
     dir: &Path,
@@ -321,7 +321,7 @@ pub(super) fn run_batch_cases(
     let exe = std::env::current_exe().unwrap();
     let mut failed = Vec::new();
     for (k, case) in cases.iter().enumerate() {
-        // ケースごとにライブラリを写す（APFS のクローン）
+        // ケースごとにライブラリをコピーする（APFS のクローン）
         let lib = dir.join(format!("case{k}.kuralib"));
         let ok = Command::new("cp")
             .arg("-cR")
@@ -330,7 +330,7 @@ pub(super) fn run_batch_cases(
             .status()
             .unwrap()
             .success();
-        assert!(ok, "ライブラリを写せません");
+        assert!(ok, "ライブラリをコピーできません");
         let run = |stage: &str| -> Option<(u64, serde_json::Value)> {
             let out = time_l()
                 .arg(&exe)
@@ -371,8 +371,8 @@ pub(super) fn run_batch_cases(
         let max_bulk = got["max_bulk_bytes"].as_u64().unwrap_or(0);
         let counts = &got["result"]["counts"];
         let n = |k: &str| counts[k].as_u64().unwrap_or(0);
-        // 当てた行：N → 1 は 1 本の単位で、行は saved（作った）か existing（同じ中身のシートがあった）。1 件ずつの一括は
-        // saved だけ（写したライブラリは毎回まっさらなので、existing は出ないはず）
+        // 適用した行：N → 1 は 1 本の単位で、行は saved（作った）か existing（同じ内容のシートがあった）。1 件ずつの一括は
+        // saved だけ（コピーしたライブラリは毎回まっさらなので、existing は出ないはず）
         let saved = if case.mode == "merge" {
             n("saved") + n("existing")
         } else {
@@ -382,7 +382,7 @@ pub(super) fn run_batch_cases(
         let label = format!("{}（予算 {:.0} MiB）", case.mode, mib(case.budget));
         eprintln!(
             "{tag} {label}: 通し {:.1} MiB（予算 × 1.25 ＋ 4 MiB を {:+.1} MiB）・予算の一括の使用量の最大 {:.1} MiB・\
-             待った要求の最大 {max_waiting}・基準 {:.1} MiB・{} {}・当てた {saved}・失敗 {}（{}）・{:.2} 秒",
+             待った要求の最大 {max_waiting}・基準 {:.1} MiB・{} {}・適用した {saved}・失敗 {}（{}）・{:.2} 秒",
             mib(used),
             (used as f64 - bound(case.budget) as f64) / MIB as f64,
             mib(max_bulk),
@@ -419,7 +419,7 @@ pub(super) fn run_batch_cases(
         let too_large_only = codes == vec![json!("TooLarge")];
         match case.expect {
             Expect::AllSaved if saved != items => {
-                failed.push(format!("{label}: 当てた行が {saved} / {items}"));
+                failed.push(format!("{label}: 適用した行が {saved} / {items}"));
             }
             Expect::SomeTooLarge
                 if saved + n("failed") != items
@@ -428,7 +428,7 @@ pub(super) fn run_batch_cases(
                     || !too_large_only =>
             {
                 failed.push(format!(
-                    "{label}: 入るものを当て、ほかが TooLarge で失敗しない（当てた {saved}・失敗 {}・{codes:?}）",
+                    "{label}: 入るものを適用し、ほかが TooLarge で失敗しない（適用した {saved}・失敗 {}・{codes:?}）",
                     n("failed")
                 ));
             }

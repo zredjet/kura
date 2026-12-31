@@ -71,7 +71,7 @@ export const DEFAULT_BAND_EDIT_DRAFT: BandEditDraft = {
   channel: 'all',
 };
 
-/** スペクトログラムの段内 Y 座標（CSS px）を周波数（Hz）へ厳密逆変換する（1/48 オクターブ対数）。 */
+/** スペクトログラムのレベル内 Y 座標（CSS px）を周波数（Hz）へ厳密逆変換する（1/48 オクターブ対数）。 */
 export function yToSpectroFreq(
   y: number,
   laneTop: number,
@@ -85,7 +85,7 @@ export function yToSpectroFreq(
   return Math.min(nyquist, 20 * 2 ** ((at * bands) / 48));
 }
 
-/** 周波数（Hz）をスペクトログラムの段内 Y 座標（CSS px）へ変換する（`yToSpectroFreq` の順写像）。 */
+/** 周波数（Hz）をスペクトログラムのレベル内 Y 座標（CSS px）へ変換する（`yToSpectroFreq` の順写像）。 */
 export function spectroFreqToY(
   freq: number,
   laneTop: number,

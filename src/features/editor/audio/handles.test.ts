@@ -31,7 +31,7 @@ function doc(nodes: Partial<EditNodeDto>[]): EditorDoc {
   };
 }
 
-describe('ハンドルの手', () => {
+describe('ハンドルの編集操作', () => {
   it('表示している出力のフレームを整数にして送る', () => {
     expect(handleStep(trimHandle({ start: 10.4, end: 99.6 }), 3, 'step')).toEqual({
       type: 'handle',
@@ -77,7 +77,7 @@ describe('I／O', () => {
     loop: { start: 200, end: 400 },
   };
 
-  it('道具ごとの始め・終わりを位置にする（越えたらもう一方を端に寄せる）', () => {
+  it('ツールごとの始め・終わりを位置にする（越えたらもう一方を端に寄せる）', () => {
     expect(inOut('select', 'in', 150, now)).toEqual({
       kind: 'selection',
       span: { start: 150, end: 300 },
@@ -114,7 +114,7 @@ describe('I／O', () => {
   });
 });
 
-describe('切り詰めの道具の決め方', () => {
+describe('切り詰めのツールの決め方', () => {
   it('切り詰めがなければ、全体の枠で末尾に足す', () => {
     const b = beginTrim(doc([{ id: 1, op: 'audio.gain' }]), null, [], 1000);
     expect(b).toEqual({
@@ -124,9 +124,9 @@ describe('切り詰めの道具の決め方', () => {
     });
   });
 
-  it('有効な切り詰めは仮に無効にして入力を表示し、その表示の印の位置に枠（長さも入力が届いてから）', () => {
+  it('有効な切り詰めは仮に無効にして入力を表示し、その表示のマーカーの位置に枠（長さも入力が届いてから）', () => {
     const d = doc([{ id: 5, op: 'audio.trim' }]);
-    // 外す前の表示の印（後ろの操作で写せなければ null）では決めない
+    // 外す前の表示のマーカー（後ろの操作で写像できなければ null）では決めない
     for (const marks of [{ type: 'trim' as const, start: 100, end: 900 }, null]) {
       const nodes = [
         {
@@ -145,7 +145,7 @@ describe('切り詰めの道具の決め方', () => {
         preview: { type: 'preview', edit: { type: 'setEnabled', node: 5, enabled: false } },
       });
     }
-    // 外した表示が届いたら、その印の位置で、その長さに収める
+    // 外した表示が届いたら、そのマーカーの位置で、その長さに収める
     const pending = { node: 5, start: 0, end: 800, bounds: null, previewed: true };
     const off5 = {
       id: 5,
@@ -171,7 +171,7 @@ describe('切り詰めの道具の決め方', () => {
     });
   });
 
-  it('外してある切り詰めの印が null（後ろの操作で写せない）なら引数パネルで直す', () => {
+  it('外してある切り詰めのマーカーが null（後ろの操作で写像できない）なら引数パネルで直す', () => {
     const d = doc([{ id: 5, op: 'audio.trim', enabled: false }]);
     const nodes = [
       {
@@ -187,7 +187,7 @@ describe('切り詰めの道具の決め方', () => {
     expect(beginTrim(d, 5, nodes, 2000)).toEqual({ kind: 'params', node: 5 });
   });
 
-  it('枠を収め、↵ で送る手（全体の新しい枠は何も足さない）', () => {
+  it('枠を収め、↵ で送る編集操作（全体の新しい枠は何も足さない）', () => {
     expect(clampTrim(-5, 5000, 1000)).toEqual({ start: 0, end: 1000 });
     expect(clampTrim(500, 400, 1000)).toEqual({ start: 500, end: 501 });
     expect(
