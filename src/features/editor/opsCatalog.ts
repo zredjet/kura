@@ -121,16 +121,33 @@ export function editableSpec(
 }
 
 /**
+ * フレームの列（アニメーション画像）を受け付けられる 1 入力操作か。
+ * `frames` を直接受ける操作、または `image` を受けて `Lift::PerFrame` で各フレームへ持ち上げられる操作のみ true。
+ */
+export function opSupportsFrames(op: OpDescriptor): boolean {
+  const required = op.signature.inputs.filter((p) => !p.optional);
+  if (required.length !== 1) return false;
+  const accepts = required[0]?.accepts ?? [];
+  return (
+    accepts.includes('frames') || (accepts.includes('image') && op.signature.lift === 'perFrame')
+  );
+}
+
+/**
  * その種類のエディタで足せる操作（必須入力がちょうど 1 つで、最初の入力が種類の入力のどれかを受けるもの。
  * 画像は画像かフレームの列。0 入力の `image.blank` や 2 入力の `layer.blend` は線形の追加メニューに出さない。M20 段 1）。
+ * `options.frames` が true（アニメーション画像）のときは、`Lift::None` の画像専用操作（`adjust.dehaze` 等）を除外する（M33a）。
  */
 export function addableOps(
   kind: EditorKind,
   catalog: readonly OpDescriptor[] = EDIT_CATALOG,
+  options?: { frames?: boolean },
 ): { category: OpCategory; ops: OpDescriptor[] }[] {
   const inputs = opInputsOf(kind);
+  const framesOnly = kind === 'image' && Boolean(options?.frames);
   const ops = catalog.filter((o) => {
     if (HIDDEN_IN_LINEAR_MENU.includes(o.id) || o.id.startsWith('mask.')) return false;
+    if (framesOnly) return opSupportsFrames(o);
     const required = o.signature.inputs.filter((p) => !p.optional);
     return required.length === 1 && (required[0]?.accepts.some((k) => inputs.includes(k)) ?? false);
   });

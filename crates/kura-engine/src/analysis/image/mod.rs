@@ -17,6 +17,7 @@
 
 pub mod alpha;
 pub mod colors;
+pub mod dehaze_atmos;
 pub mod histogram;
 pub mod opaque_bounds;
 pub mod perceptual;
@@ -32,6 +33,7 @@ crate::analysis::register_analyses! {
     current: [
         alpha::Alpha,
         colors::Colors,
+        dehaze_atmos::DehazeAtmos,
         histogram::Histogram,
         opaque_bounds::OpaqueBounds,
         pixel_scale::PixelScale,

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { ja } from '../../i18n/ja';
 import { EDIT_CATALOG, type EditNodeDto, type ParamSpec } from '../../ipc/edit';
+import type { RecipeSummaryDto } from '../../ipc/recipes';
+import { isImagePresetRecipe } from './image/PresetPopover';
 import {
   canvasDefault,
   makeCanvasLength,
@@ -22,8 +24,10 @@ import {
   isParamVisible,
   makeColor,
   makeLength,
+  maskableAdjustOps,
   numberRange,
   opCategory,
+  opSupportsFrames,
   editableSpec,
   opSpec,
   readColor,
@@ -141,6 +145,31 @@ describe('引数の欄の種類', () => {
     ).toBe('100 %');
     expect(t.ops['adjust.auto_levels']?.name).toBe('自動レベル補正');
     expect(t.ops['adjust.auto_white_balance']?.name).toBe('自動ホワイトバランス');
+  });
+
+  it('局所トーン・かすみの除去（M33a）：調整分類・追加メニュー・マスク付き調整に載り文言とスライダー設定が揃う', () => {
+    expect(opCategory('adjust.local_tone')).toBe('adjust');
+    expect(opCategory('adjust.dehaze')).toBe('adjust');
+    const imageIds = addableOps('image').flatMap((g) => g.ops.map((o) => o.id));
+    expect(imageIds).toContain('adjust.local_tone');
+    expect(imageIds).toContain('adjust.dehaze');
+    const maskIds = maskableAdjustOps().flatMap((g) => g.ops.map((o) => o.id));
+    expect(maskIds).toContain('adjust.local_tone');
+    expect(maskIds).toContain('adjust.dehaze');
+    for (const key of ['clarity', 'shadows', 'highlights', 'radius']) {
+      expect(controlFor(param('adjust.local_tone', key))).toBe('number');
+      expect(numberRange(param('adjust.local_tone', key)).slider).toBe(true);
+    }
+    for (const key of ['amount', 'radius']) {
+      expect(controlFor(param('adjust.dehaze', key))).toBe('number');
+      expect(numberRange(param('adjust.dehaze', key)).slider).toBe(true);
+    }
+    expect(valueSummary('adjust.local_tone', param('adjust.local_tone', 'radius'), 16)).toBe(
+      '16 px',
+    );
+    expect(valueSummary('adjust.dehaze', param('adjust.dehaze', 'radius'), 16)).toBe('16 px');
+    expect(t.ops['adjust.local_tone']?.name).toBe('局所トーン');
+    expect(t.ops['adjust.dehaze']?.name).toBe('かすみの除去');
   });
 
   it('コンプレッサーの比は数か ∞ の欄（「4:1」「∞:1」）。パンチでは先読みを出さない', () => {
@@ -676,5 +705,56 @@ describe('移せる古い版（M18 段 4）', () => {
     expect(editableSpec('audio.eq', 3)).toBeNull();
     expect(editableSpec('audio.gain', 0)).toBeNull();
     expect(editableSpec('no.such', 1)).toBeNull();
+  });
+});
+
+describe('アニメーション（Frames）での Lift::None 画像専用操作の除外（M33a）', () => {
+  it('静止画では局所トーンとかすみの除去の両方を出し、アニメーションでは adjust.dehaze 等の Lift::None 画像専用操作を除外する', () => {
+    expect(opSupportsFrames(spec('adjust.local_tone'))).toBe(true);
+    expect(opSupportsFrames(spec('adjust.dehaze'))).toBe(false);
+    expect(opSupportsFrames(spec('adjust.auto_levels'))).toBe(false);
+    expect(opSupportsFrames(spec('adjust.auto_white_balance'))).toBe(false);
+    expect(opSupportsFrames(spec('image.rotate'))).toBe(false);
+    expect(opSupportsFrames(spec('sprite.split_grid'))).toBe(false);
+    expect(opSupportsFrames(spec('sprite.pack_grid'))).toBe(true);
+    expect(opSupportsFrames(spec('image.convert'))).toBe(true);
+
+    const stillIds = addableOps('image').flatMap((g) => g.ops.map((o) => o.id));
+    expect(stillIds).toContain('adjust.local_tone');
+    expect(stillIds).toContain('adjust.dehaze');
+
+    const framesIds = addableOps('image', undefined, { frames: true }).flatMap((g) =>
+      g.ops.map((o) => o.id),
+    );
+    expect(framesIds).toContain('adjust.local_tone');
+    expect(framesIds).toContain('sprite.pack_grid');
+    expect(framesIds).not.toContain('adjust.dehaze');
+    expect(framesIds).not.toContain('adjust.auto_levels');
+    expect(framesIds).not.toContain('adjust.auto_white_balance');
+    expect(framesIds).not.toContain('image.rotate');
+    expect(framesIds).not.toContain('sprite.split_grid');
+
+    const baseRecipe: RecipeSummaryDto = {
+      id: 1,
+      name: 'テスト',
+      description: '',
+      kind: 'each',
+      nodes: 2,
+      ops: ['adjust.local_tone'],
+      bindings: 0,
+      mlInputs: [],
+      preSteps: [],
+      createdAt: 0,
+      updatedAt: 0,
+    };
+    const dehazeRecipe: RecipeSummaryDto = {
+      ...baseRecipe,
+      id: 2,
+      ops: ['adjust.local_tone', 'adjust.dehaze'],
+    };
+    expect(isImagePresetRecipe(baseRecipe, { frames: false })).toBe(true);
+    expect(isImagePresetRecipe(baseRecipe, { frames: true })).toBe(true);
+    expect(isImagePresetRecipe(dehazeRecipe, { frames: false })).toBe(true);
+    expect(isImagePresetRecipe(dehazeRecipe, { frames: true })).toBe(false);
   });
 });

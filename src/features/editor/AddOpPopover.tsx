@@ -48,15 +48,20 @@ export function AddOpPopover({
   opBadge,
   hasActiveSelection = false,
   onAddWithSelection,
+  isFrames,
 }: {
   opBadge?: (opId: string) => string | null;
   /** いま画面に空でない選択範囲があるか（画像エディタのみ true）。 */
   hasActiveSelection?: boolean;
   /** 選択範囲をマスクとして操作を追加するハンドラ。 */
   onAddWithSelection?: (opId: string) => void;
+  /** アニメーション（複数フレーム）文書を開いているか。未指定時は `source.kind === 'frames'` を使う。 */
+  isFrames?: boolean;
 }) {
   const openEditor = useEditorStore((s) => s.phase === 'open');
   const kind = useEditorStore((s) => s.kind);
+  const sourceKind = useEditorStore((s) => s.source?.kind ?? null);
+  const frames = isFrames ?? sourceKind === 'frames';
   const [open, setOpen] = useState(false);
   const [useSelectionMask, setUseSelectionMask] = useState(true);
   const [pos, setPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
@@ -69,7 +74,7 @@ export function AddOpPopover({
   const showMaskBanner = kind === 'image' && hasActiveSelection && onAddWithSelection !== undefined;
 
   const groups = useMemo(() => {
-    const raw = (kind ? addableOps(kind) : [])
+    const raw = (kind ? addableOps(kind, undefined, { frames }) : [])
       .map((g) => ({
         category: g.category,
         ops: g.ops.filter((o) => o.id !== 'paint.actions'),
@@ -81,7 +86,7 @@ export function AddOpPopover({
       return i >= 0 ? i : IMAGE_CATEGORY_ORDER.length;
     };
     return [...raw].sort((a, b) => rank(a.category) - rank(b.category));
-  }, [kind]);
+  }, [kind, frames]);
 
   const [activeCategory, setActiveCategory] = useState<OpCategory | null>(null);
   const effectiveCategory =

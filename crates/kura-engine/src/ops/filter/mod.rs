@@ -7,6 +7,7 @@
 
 pub(crate) mod blur_core;
 pub mod gaussian_blur;
+pub(crate) mod guided_core;
 pub mod noise;
 pub mod unsharp_mask;
 pub mod vignette;

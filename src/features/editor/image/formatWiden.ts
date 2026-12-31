@@ -103,6 +103,8 @@ const GRAY_WIDENING_OPS: ReadonlySet<string> = new Set([
 
 /** `Indexed8` 入力を `Rgba8` へ広げうる操作（`image.convert` 除く。`kura-engine` の `smooth_format` 実装に一致）。 */
 const INDEXED_WIDENING_OPS: ReadonlySet<string> = new Set([
+  'adjust.dehaze',
+  'adjust.local_tone',
   'filter.gaussian_blur',
   'filter.unsharp_mask',
   'filter.vignette',

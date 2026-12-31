@@ -404,10 +404,11 @@ export function ImageOps() {
       colorSpace={colorSpace}
       extraWarnings={extraWarnings}
       top={withTopHist ? <HistogramBox /> : undefined}
-      headerActions={!isRecipeMode ? <PresetPopover /> : undefined}
+      headerActions={!isRecipeMode ? <PresetPopover isFrames={multiFrame} /> : undefined}
       addOpBadge={addOpBadge}
       hasActiveSelection={hasActiveSelection}
       onAddWithSelection={onAddWithSelection}
+      isFrames={multiFrame}
       nodeBadge={nodeBadge}
       nodeNote={nodeNote}
       renderMaskThumb={renderMaskThumb}

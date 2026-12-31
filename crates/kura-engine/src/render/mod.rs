@@ -1812,6 +1812,9 @@ mod tests {
         bumped
             .add_current::<crate::analysis::image::histogram::Histogram>()
             .unwrap();
+        bumped
+            .add_current::<crate::analysis::image::dehaze_atmos::DehazeAtmos>()
+            .unwrap();
         bumped.add_current::<LoudnessGating>().unwrap();
         bumped
             .add_current::<crate::analysis::audio::eq_state::EqState>()
@@ -1837,6 +1840,9 @@ mod tests {
         only_legacy.add_legacy::<OpaqueBounds>().unwrap();
         only_legacy
             .add_current::<crate::analysis::image::histogram::Histogram>()
+            .unwrap();
+        only_legacy
+            .add_current::<crate::analysis::image::dehaze_atmos::DehazeAtmos>()
             .unwrap();
         only_legacy.add_current::<LoudnessGating>().unwrap();
         only_legacy
