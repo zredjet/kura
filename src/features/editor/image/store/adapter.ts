@@ -618,7 +618,7 @@ function createImageAdapter(
       // SpaceMap::Reset 2 層通知（M24 段 6）：
       // 通常画像・非 reset 編集では不要な getAsset IPC を一切発火させず、初めて spaceReset === true になった時点で
       // 1 回だけ DB 素材設定（格子・ピボット）を遅延取得する。トーストはプレビュー中・起動直後既存下書きでは出さず、
-      // 確定手で false → true へ初遷移かつ素材設定／メタデータ消失があるときのみ 1 回通知する。
+      // 確定した編集操作で false → true へ初遷移かつ素材設定／メタデータ消失があるときのみ 1 回通知する。
       const isReset = Boolean(summary.spaceReset);
       if (isReset && !img.assetSettingsPromise && img.itemId !== null) {
         const targetId = img.itemId;

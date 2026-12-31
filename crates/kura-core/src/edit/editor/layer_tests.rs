@@ -1,6 +1,6 @@
 //! M22 段 2 結合・受け入れテスト（E73・E33・E4・`unreferenced == 0`）。
 //!
-//! - 4 種レイヤー（画素・画像・調整・分離／通過グループ）と `LayerTree`、既存単独線形操作の 1 手昇格
+//! - 4 種レイヤー（画素・画像・調整・分離／通過グループ）と `LayerTree`、既存単独線形操作の 1 操作昇格
 //! - `ChainTarget::{Root, Group, Clip}` チェーン編集（追加・複製 0 B 共有・削除・階層跨ぎ移動・循環／深さ 65 拒否・グループ化／解除・通過⇔分離 1 操作変換）
 //! - クリッピング座標不変条件（`B0`＋`L0_place`＋`atop`）・自動解体・グループ／クリップ内マスク編集（`AddLayerMask`・`RemoveLayerMask`・`PaintNodeMask`・`LoadFromNode`・`mask_view`）
 //! - 画素レイヤー描画ルーティング（累積 `offset` 逆写像・`image.resize` 後下流 `paint.actions` 監査 M1・ロック／非画素拒否）
@@ -265,7 +265,7 @@ fn find_layer(tree: &LayerTree, id: NodeId) -> &LayerSummary {
         .unwrap_or_else(|| panic!("レイヤー {} が見つかりません", id.0))
 }
 
-/// 1. 4 種レイヤー・`LayerTree`・既存単独線形操作の 1 手昇格・`SetLayerMeta` 0 タイル再描画・ロック保護・可視切替。
+/// 1. 4 種レイヤー・`LayerTree`・既存単独線形操作の 1 操作昇格・`SetLayerMeta` 0 タイル再描画・ロック保護・可視切替。
 #[test]
 fn e73_four_layer_kinds_tree_meta_and_standalone_promotion() {
     let env = LayerEnv::new();

@@ -122,7 +122,7 @@ pub const PAIRS: &[Pair] = &[
 /// 対のない解析（どの操作とも意味の対を持たないもの）と理由。
 pub const UNPAIRED: &[(&str, &str)] = &[(
     "audio.peaks",
-    "波形の表示だけ（操作と対にならない）。段の一致・16 ビットの格子・バイナリの並びは analysis::audio::peaks と tests/audio_analysis.rs で確認する",
+    "波形の表示だけ（操作と対にならない）。レベルの一致・16 ビットの格子・バイナリの並びは analysis::audio::peaks と tests/audio_analysis.rs で確認する",
 )];
 
 /// ダミーの値の作り方（操作が申告する解析ごとに、結果の欄ごと。JSON の結果は欄の一覧が結果の欄と同じであること）。

@@ -486,7 +486,7 @@ fn first_fp(
     fps.nodes[&g.nodes[0].id]
 }
 
-/// E4・E26：指紋は、シード・元・有効か・引数・実装のバージョン・入力（値と順）・規則・段のどれを変えても変わる。ノード ID（末尾への連結で
+/// E4・E26：指紋は、シード・元・有効か・引数・実装のバージョン・入力（値と順）・規則・レベルのどれを変えても変わる。ノード ID（末尾への連結で
 /// ずれるもの）と JSON の書き方（空白・キーの順）では変わらない。外したノードの指紋は入力 0 の指紋。
 #[test]
 fn fingerprint_components() {
@@ -621,7 +621,7 @@ fn fingerprint_components() {
     swapped.nodes[0].inputs.reverse();
     assert_ne!(ab, first_fp(&te, &swapped, &both));
 
-    // 規則・段（式の要素。計画は今の規則・等倍しか作らないので式で確認する）
+    // 規則・レベル（式の要素。計画は今の規則・等倍しか作らないので式で確認する）
     let key = Digest([3; 32]);
     let ins = [Fingerprint(Digest([4; 32])), Fingerprint(Digest([5; 32]))];
     let f = node_fingerprint(&key, 1, 9, 0, &ins);

@@ -627,7 +627,7 @@ fn selection_rejects_audio_and_frames_without_panic() {
     ));
 }
 
-/// 3. 選択履歴 32 手上限・統合 `⌘Z`/`⇧⌘Z` の 3 ケース・寸法変更自動クリア・色系選択のライブ再評価。
+/// 3. 選択履歴 32 操作上限・統合 `⌘Z`/`⇧⌘Z` の 3 ケース・寸法変更自動クリア・色系選択のライブ再評価。
 #[test]
 fn selection_history_32_steps_unified_undo_three_cases_and_auto_clear() {
     let env = SelEnv::new();
@@ -688,7 +688,7 @@ fn selection_history_32_steps_unified_undo_three_cases_and_auto_clear() {
     // 幾何選択なので露出変更で再計算されず同じ gen を維持
     assert_eq!(exp_out.selection.as_ref().unwrap().generation, before_gen);
     let u3 = env.step(s, vec![Step::UnifiedUndo]);
-    assert!(u3.doc.order.is_empty(), "文書編集が先に 1 手戻る");
+    assert!(u3.doc.order.is_empty(), "文書編集が先に 1 操作戻る");
     assert!(u3.selection.as_ref().unwrap().active, "選択範囲は維持");
     assert_eq!(
         u3.selection.as_ref().unwrap().bounds,
@@ -1564,7 +1564,7 @@ fn c1_unified_timeline_stays_in_sync_across_redo_cut_merge_revert_seal_and_aux_c
     assert!(r3.status.head > r2.status.head);
     let u1 = env.step(s, vec![Step::UnifiedUndo]);
     assert_eq!(u1.status.head, r2.status.head);
-    // Redo ブランチを切って新規 Step4 を投入する（history_len は 4 のまま変わらないが別手）
+    // Redo ブランチを切って新規 Step4 を投入する（history_len は 4 のまま変わらないが別の編集操作）
     let r4 = env.step(
         s,
         vec![Step::Commit {

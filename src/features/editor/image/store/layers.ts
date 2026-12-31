@@ -437,7 +437,7 @@ export function closeFloatingEditor(): boolean {
   return true;
 }
 
-// ===== レイヤー合成モード・不透明度（単一スロット preview 合流）＆ 構造編集手（M22 段 6） =====
+// ===== レイヤー合成モード・不透明度（単一スロット preview 合流）＆ 構造の編集操作（M22 段 6） =====
 
 export function flushBlendPreview(img: ImageRuntime): void {
   if (img.blendPreviewInFlight) return;
@@ -970,7 +970,7 @@ export function cancelLayerTransformDrag(): boolean {
   return true;
 }
 
-/** 矢印キーや下部カプセルの `merge` 変形手を封印する（`seal`）。 */
+/** 矢印キーや下部カプセルの `merge` 変形の編集操作を封印する（`seal`）。 */
 export function sealLayerTransform(): void {
   const img = opened();
   if (!img || !img.transformMergePending) return;
@@ -1116,7 +1116,7 @@ export function applyLayerTransformFields(patch: {
   return true;
 }
 
-/** 下部カプセルの補間切替：設定を記憶し、既に `resizeNode` を持つ選択レイヤーなら即 1 手更新する。 */
+/** 下部カプセルの補間切替：設定を記憶し、既に `resizeNode` を持つ選択レイヤーなら即 1 操作更新する。 */
 export function setLayerInterpolation(interpolation: EditLayerInterpolationDto): void {
   useToolStore.getState().setTransformInterpolation(interpolation);
   const s = useImageStore.getState();

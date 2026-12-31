@@ -265,7 +265,7 @@ fn compressed(env: &Env, frames: u64, seed: u64) -> (String, Vec<u8>, Graph) {
 }
 
 /// ストリーミング求解（コンプの状態の表）を終えるまで、圧縮量のレベルを要求せずにバックグラウンド処理を進める。ストリーミング求解の間の表示は、前の rev の
-/// 保持用の計画で描くので、足したノードの段は出ない（None）。
+/// 保持用の計画で描くので、足したノードのレベルは出ない（None）。
 fn finish_solving(env: &Env, s: &str, visible: (u64, u64)) {
     let r = req(2, 4, None);
     let probe = dynamics_or_none(env, s, &vp(visible, r, false, false));
@@ -296,7 +296,7 @@ fn dynamics_or_none(env: &Env, s: &str, view: &Viewport) -> Option<DynamicsInfo>
     if a.dynamics.is_none() {
         assert!(
             a.solving.is_some(),
-            "ストリーミング求解の間でないのに段の状態がない"
+            "ストリーミング求解の間でないのにレベルの状態がない"
         );
     }
     a.dynamics.clone()
@@ -314,7 +314,7 @@ fn dynamics_tiles_match_the_whole_stream() {
     let want = want(&bytes, &g, NodeId(2));
     assert_eq!(want.count, 2);
     assert!(want.extent().0 < -300, "圧縮が掛かっていない");
-    // 全体を 4 画素で：段 4（65,536）のタイル 0。メーターはタイル 1・2（チャンク 4〜11）
+    // 全体を 4 画素で：レベル 4（65,536）のタイル 0。メーターはタイル 1・2（チャンク 4〜11）
     let visible = (0, frames);
     finish_solving(&env, &s, visible);
     let base = streams(&env, &s);
@@ -369,7 +369,10 @@ fn dynamics_tiles_match_the_whole_stream() {
     }
     // 曲の全体はいちばん粗いレベルだけで作る：ビン 16,384 のタイル 0（チャンク 0〜12）は、メーターのチャンク（4〜11）の分しか
     // ないので欠ける
-    assert!(served(&env, &s, &info.key, 16_384, 0).is_none(), "途中の段");
+    assert!(
+        served(&env, &s, &info.key, 16_384, 0).is_none(),
+        "途中のレベル"
+    );
     assert!(
         served(&env, &s, &info.key, 256, 0).is_none(),
         "作っていない"
@@ -378,7 +381,7 @@ fn dynamics_tiles_match_the_whole_stream() {
         served(&env, &s, &info.key, 1_024, 0).is_none(),
         "欠けたチャンク"
     );
-    assert!(served(&env, &s, &info.key, 300, 0).is_none(), "ない段");
+    assert!(served(&env, &s, &info.key, 300, 0).is_none(), "ないレベル");
     assert!(
         served(&env, &s, "0123456789abcdef0123456789abcdef", 65_536, 0).is_none(),
         "未知のキー"

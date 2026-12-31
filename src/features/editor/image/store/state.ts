@@ -91,9 +91,9 @@ export interface FreeTransformSession {
   corners: Quad;
   /** 回転中心ピボット（キャンバスピクセル座標）。 */
   pivotCanvas: Vec2;
-  /** セッション開始時の自由変形四隅（未変更確定時の 0 手判定用）。 */
+  /** セッション開始時の自由変形四隅（未変更確定時の 0 操作の判定用）。 */
   initialCorners: Quad;
-  /** セッション開始時のワープ制御点（未変更確定時の 0 手判定用）。 */
+  /** セッション開始時のワープ制御点（未変更確定時の 0 操作の判定用）。 */
   initialWarp: { cols: number; rows: number; points: [number, number][] } | null;
   /** ワープ制御格子の列数（既定 3）。 */
   warpCols: number;
@@ -144,7 +144,7 @@ export interface PerspectiveSession {
   filter: EditWarpFilterDto;
   /** 4 点モードで選択中のピン（`0..=3`、未選択は 4 点全体移動）。 */
   selectedPin: number | null;
-  /** セッション開始時の初期値（未変更確定時の 0 手判定用）。 */
+  /** セッション開始時の初期値（未変更確定時の 0 操作の判定用）。 */
   initial: {
     mode: EditPerspectiveModeDto;
     vertical: number;

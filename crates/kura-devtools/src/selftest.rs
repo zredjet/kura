@@ -485,7 +485,7 @@ fn wav() -> (Vec<u8>, Vec<i16>) {
     (out, samples)
 }
 
-/// サンプルから `kura-peaks` バージョン 1（256・1,024 の 2 段）を作る。
+/// サンプルから `kura-peaks` バージョン 1（256・1,024 の 2 レベル）を作る。
 fn peaks(samples: &[i16]) -> Result<Vec<u8>, String> {
     let level = |bin: usize| PeakLevel {
         bin: bin as u32,

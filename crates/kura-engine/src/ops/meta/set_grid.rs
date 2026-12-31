@@ -194,7 +194,7 @@ impl Op for SetGrid {
         Some(splice_value(inputs[0], tiles, base).and_then(|v| Self::apply(p, &[&v], cx)))
     }
 
-    // 段 10：プレビューのレベル（docs/editing.md §12.7）。画素は描かず、格子をレベルの座標で書く（2^k で割り切れない・段の入力に
+    // 段 10：プレビューのレベル（docs/editing.md §12.7）。画素は描かず、格子をレベルの座標で書く（2^k で割り切れない・レベルの入力に
     // 収まらない格子は消す）
     fn preview(_p: &SetGridParams) -> Preview {
         Preview::Skip

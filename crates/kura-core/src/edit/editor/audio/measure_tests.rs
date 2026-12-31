@@ -41,7 +41,7 @@ fn same_bits(got: &LoudnessValues, want: &LoudnessValues) {
     assert_eq!(got.loudness_reason, want.loudness_reason);
 }
 
-/// バックグラウンド処理の区切りを、計測が済むまで要求する。段が残っている区切りでは計測が進まない（波形のレベルが先）。
+/// バックグラウンド処理の区切りを、計測が済むまで要求する。レベルが残っている区切りでは計測が進まない（波形のレベルが先）。
 fn work_until_measured(env: &Env, s: &str, work: &Viewport) -> (LoudnessState, usize) {
     let mut last = 0.0;
     for calls in 1..=1_000 {

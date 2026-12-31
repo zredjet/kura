@@ -37,9 +37,9 @@ pub enum Step {
     Commit(Edit, CommitMode),
     /// 仮の値を確定する。
     CommitPreview(CommitMode),
-    /// 1 手戻す。
+    /// 1 操作戻す。
     Undo,
-    /// 1 手進める。
+    /// 1 操作進める。
     Redo,
 }
 

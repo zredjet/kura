@@ -157,7 +157,7 @@ describe('縦の割り付け', () => {
     ]);
   });
 
-  it('多チャンネルは 1 段 24px 以上（入らなければはみ出す）', () => {
+  it('多チャンネルは 1 レーン 24px 以上（入らなければはみ出す）', () => {
     const l = laneLayout(100, 6, 20, 24);
     expect(l.lanes.every((b) => b.h === MIN_LANE)).toBe(true);
     expect(l.lanes).toHaveLength(6);

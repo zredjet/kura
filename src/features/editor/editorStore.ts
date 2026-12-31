@@ -1162,7 +1162,7 @@ export function setNodeEnabled(id: number, enabled: boolean): void {
   pushSteps(enableSteps(id, enabled).map((step) => ({ step })));
 }
 
-/** 操作を消す（メインチェーン単位代表ノードを渡しプライベートブランチごと 1 手回収。選んでいたら次・前の単位を選ぶ）。 */
+/** 操作を消す（メインチェーン単位代表ノードを渡しプライベートブランチごと 1 操作回収。選んでいたら次・前の単位を選ぶ）。 */
 export function removeNode(id: number): void {
   const { doc, selected, mlBusy, lutBusy } = useEditorStore.getState();
   if (mlBusy || lutBusy || !doc.order.includes(id)) return;

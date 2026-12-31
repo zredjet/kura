@@ -98,7 +98,7 @@ function setup() {
   c.attach(document.createElement('canvas'));
   c.resize(1000, 400, 1);
   c.setSession(SESSION);
-  // 窓は出力の 0〜10 チャンク、幅 1000 px、段 2 つ
+  // 窓は出力の 0〜10 チャンク、幅 1000 px、レーン 2 つ
   c.setGeometry({
     inner: { x: 0, y: 0, w: 1000, h: 400 },
     lanes: [

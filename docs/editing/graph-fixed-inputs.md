@@ -82,7 +82,7 @@ M20（分岐の文書と固定の素材・UI なし）で作るものの仕様�
 ### 20.3 プレビューのレベル（`plan_level`）の分岐 DAG 対応（段 3）
 
 - **`LevelFallback::NotLinear` の撤廃**：
-  - `Engine::plan_level` の「主入力 1 つ・出力 1 つ・各ノードの入力が直前の 1 つ」の制限を外し、複数入力（`Primary`＋`Fixed`）・0 入力ノード（`image.blank`）・合流ノード（`layer.blend`）・ダイヤモンド構造（マスク付き調整 `blend(下, op(下), mask)`）を含む一般の DAG を段 1〜3 で計画できるようにする（出力は従来どおり量子化しない 1 枚の画像出力 1 つを前提とし、音声・量子化・複数出力は `NotImage` 等でレベル 0 に落とす）。
+  - `Engine::plan_level` の「主入力 1 つ・出力 1 つ・各ノードの入力が直前の 1 つ」の制限を外し、複数入力（`Primary`＋`Fixed`）・0 入力ノード（`image.blank`）・合流ノード（`layer.blend`）・ダイヤモンド構造（マスク付き調整 `blend(下, op(下), mask)`）を含む一般の DAG をレベル 1〜3 で計画できるようにする（出力は従来どおり量子化しない 1 枚の画像出力 1 つを前提とし、音声・量子化・複数出力は `NotImage` 等でレベル 0 に落とす）。
 - **複数 `Downscale` 継ぎ目の非衝突設計**：
   - ブランチごとに継ぎ目が入りうるため、単一定数 `SEAM_NODE = NodeId(u32::MAX)` だけでは複数継ぎ目を表せない。また `u32::MAX - k` のような単純減算は、外部 JSON が `next_id == u32::MAX` 付近のノード ID を持つ文書と衝突するおそれがある。
   - **対策**：
@@ -94,7 +94,7 @@ M20（分岐の文書と固定の素材・UI なし）で作るものの仕様�
     1. **パス 1（`full_set` の決定）**：等倍の計画（位相順）で、以下をすべて等倍必須集合 `full_set`（ポート集合：入力＋ノード）に入れる：
        - 有効な `Preview::FullOnly` ノードと、そのすべての祖先ポート。
        - 有効かつ解析を申告する `Preview::ScaledFullAnalysis` ノードの解析入力ポート（`need_ports` が指す上流ポート）と、そのすべての祖先ポート。
-       - 段 1 以上で推論できない・`Preview::Scaled` で解析を申告する等、フォールバック条件の事前検査対象。
+       - レベル 1 以上で推論できない・`Preview::Scaled` で解析を申告する等、フォールバック条件の事前検査対象。
        - （帰結：自動補正レイヤーの直下にある `base` 側の合成チェーンは `full_set` に入り等倍で評価される。自動補正の引数ドラッグ時は解析キャッシュ＋共有継ぎ目ヒットで高速パスに入り、上流変更時は等倍再計算で NFR-11 対象外となる点は M19 段 5 と一貫する。）
     2. **パス 2（共有継ぎ目挿入とレベル k 構築）**：`full_set` 内のノードは等倍のまま共有し、`full_set` のポート `P` が `full_set` 外（レベル k で描くノード）から参照される**境界出力ポート `P` ごとに、`Downscale` 継ぎ目ノードを高々 1 つだけ生成・共有**する（同じ `base` を複数ノードがレベル k で読むダイヤモンドでも縮小は 1 回だけ）。`full_set` 外のノードは、レベル k 入力の形と等倍入力の形を渡して `preview_params`・再推論を行う（`ScaledFullAnalysis` の `need_ports` は元の等倍ポート `P` をそのまま指す）。
 - **ブランチ別 `Indexed8` の扱い**：
@@ -111,7 +111,7 @@ M20（分岐の文書と固定の素材・UI なし）で作るものの仕様�
   - **メモリ圧迫の安全弁（確定）**：レベル 1〜3 の縮小計画ではキャッシュ上限の 75%（24MP レベル 2 は 1 枚約 6 MiB のため 10〜20 レイヤー分すべてが余裕で収まる）、レベル 0（等倍、24MP RGBA8 で 1 枚 96 MiB）ではキャッシュ上限の 50% を追加ピンの安全弁とし、`focus` に最も近い合流点（ポート番号昇順＝メインチェーン優先）から固定して、超過する追加ピンは張らない（既存の `focus` 自身の入出力・解析ピンは常に最優先）。`unpin_after` でも描画後の実チャンク量に対して安全弁を再評価するため、疎なゼロタイルを含む層は実バイト数（数 MiB／0 B）で正確に計上される。
 - **DFS トポロジ順と `estimate.peak` の抑制（`render/mod.rs`・`render/incremental.rs`・`render/preview.rs`・`render/estimate.rs`・`session`）**：
   - DAG のノード配列を幅優先（すべてのブランチの中間ラスタを先に作り、最後に `layer.blend` を並べる）にすると、`release_schedule` が全枝の中間値を合流まで解放できず、`estimate.peak` がレイヤー数 $L$ に比例して $O(L)$ 爆発する（24MP 10 レイヤーで 1 GiB 超）。
-  - **標準順序（深さ優先・合流直前配置）**：`compile`・`compile_snapshot`・`plan_level` が `dfs_order`（明示的反復スタックの後行順 DFS）で計画ノード列を決定的に正規化し、さらに `EditSession` の DAG 構造手（§20.5）も DFS 順で文書を生成する（`Primary → spine_op → [branch_1_nodes] → blend_1 → [branch_2_nodes] → blend_2 → ...`）。合流ノード直前でブランチを消費し `release_schedule` で即座に中間ラスタを落とすため、生きている中間値は常に「メインチェーンの現在値 1 枚＋現在評価中のブランチ 1 本分」の $O(1)$ に収まる（疎なゼロタイルにより空／部分レイヤーは実メモリも極小）。
+  - **標準順序（深さ優先・合流直前配置）**：`compile`・`compile_snapshot`・`plan_level` が `dfs_order`（明示的反復スタックの後行順 DFS）で計画ノード列を決定的に正規化し、さらに `EditSession` の DAG 構造の編集操作（§20.5）も DFS 順で文書を生成する（`Primary → spine_op → [branch_1_nodes] → blend_1 → [branch_2_nodes] → blend_2 → ...`）。合流ノード直前でブランチを消費し `release_schedule` で即座に中間ラスタを落とすため、生きている中間値は常に「メインチェーンの現在値 1 枚＋現在評価中のブランチ 1 本分」の $O(1)$ に収まる（疎なゼロタイルにより空／部分レイヤーは実メモリも極小）。
   - 見積もり（`estimate.rs`・`Op::output_bytes`）は、全バイト 0 の `image.blank` を 0 B として扱い、`CacheProbe` ヒット済みのメインチェーンノードと合わせて過大な `TooLarge` 誤拒否と実測超過の両方を防ぐ。
 - **エディタの予約枠（`budget::default_reserved`）の見直し（確定：現行 `min(1 GiB, 予算 / 2)` を維持）**：
   - 段 4 の 24MP 実測（§20.10）により、24MP 10 レイヤー RGBA8 でキャッシュ 150.9〜158.3 MiB・20 レイヤー RGBA8 で 211.2〜218.5 MiB・24MP フルサイズ固定素材 3 枚追加（外部入力計 343.3 MiB）でも 425.6〜432.9 MiB（すべて 1,024 MiB 枠内・追い出し 0 件、8 GB Mac 予算 2 GiB でも `admit_cached` 通過）に収まることを確認したため、8 GB Mac の保存／一括予算を圧迫しないよう現行の `min(1 GiB, 予算 / 2)` を維持する。
@@ -120,7 +120,7 @@ M20（分岐の文書と固定の素材・UI なし）で作るものの仕様�
 
 - **既存線形 3 操作のメインチェーン互換維持**：
   - 既存の `Edit::AddNode`・`RemoveNode`・`MoveNode` は、分岐のある文書でも**メインチェーン（主入力 `Primary` から各ノードの入力 0 をたどって出力 0 へ至る主チェーン）に対する操作**として一般化する（ブランチに属するノードをメインチェーンとして誤削除・誤接続しない。ブランチを持つ `layer.blend` の `MoveNode` は、そのブランチごと合流直前の DFS 順を保ってメインチェーン上を移動する）。これにより既存の線形 UI・既存テスト（E33・E4）がそのまま動作する。
-- **最小 DAG 構造手（`Edit` へ追加。1 操作＝1 Undo 単位）**：
+- **最小 DAG 構造の編集操作（`Edit` へ追加。1 操作＝1 Undo 単位）**：
   - M21（マスク付き調整のダイヤモンドを 1 操作で差し込む）・M22（レイヤー追加・共有メインチェーンを消さないプライベート部分木削除・レイヤー順移動・マスク付け替え）・固定入力管理を `Edit::Replace` に頼らず差分計画（`compile_snapshot`）と安全検証の上で 1 Undo 単位として実行できるよう、次の最小プリミティブを `Edit`（serde `camelCase`・`specta` 対応）に追加する：
     1. **`InsertSubgraph`**：新規ノード列（`nodes: Vec<SubgraphNode>`。入力は `SubgraphPort::{Input, Node, New}` で既存ポートおよび配列内相対添字を記述）と、任意のつなぎ先（`splice: Option<SubgraphSplice>`。`Output`・`NodeInput`［末尾添字なら任意ポート追加］・`ReplaceConsumers`［この編集操作で足す新規ノード以外の全既存消費先を差し替え］の 3 種）を 1 操作で挿入し、反復 3 色 DFS で循環を検証して DFS 順へ整列する。`Committed.created` につなぎ先（なければ末尾）のルート／合流ノード ID を返す。
     2. **`RemoveSubgraph`**：指定ノード（`node`）を削除し、必要なら下流参照を `replacement: Option<PortRef>` へつなぎ直したうえで（参照が残るのに `replacement: None` なら `BadGraph`）、対象ノードの厳密な祖先のうち**他から参照されなくなったプライベートな上流枝ノードだけ**を逆位相順 1 パスで回収する（共有メインチェーン・共有ブランチ・無関係ノードは絶対に消さない）。
@@ -268,7 +268,7 @@ M20（分岐の文書と固定の素材・UI なし）で作るものの仕様�
   - `LevelFallback::NotLinear` を撤廃し（複数出力・量子化は `LevelFallback::NotImage(SEAM_NODE)`）、`LevelPlan` に `seams: Vec<(PortRef, NodeId)>`（単一継ぎ目互換補助 `seam` は維持）、`Plan` に `seam_node_ids()`・`input_ids()` を追加した。
   - 出力から到達可能なノードのみを対象に、パス 1 で `FullOnly`・`ScaledFullAnalysis` の `need_ports`・中間 `Indexed8`／非画像ノードをシードとして逆位相順 1 走査で `full_set` を上向き閉包し、パス 2 で `SeamBuilder` により境界ポートごとに共有 `Downscale` を高々 1 個だけ挿入する。無効ノードの `pass()` も変換済み `mapped_inputs` 全体を保持し、有効／無効切替時の `delta` 整合を保った。
   - ブランチ別 `Indexed8`：最終出力が `Indexed8` の経路は `LevelFallback::Indexed` でレベル 0 に落とし、中間ブランチの `Indexed8` ノード（`palette.replace` 等）は `full_set` に残して等倍評価したのち非 `Indexed8` 合流境界の `Downscale`（`smooth_format(Indexed8) == Rgba8`）でレベル k へ展開することで、大きな `Rgb8` メインチェーンがレベル 0 へ落ちないようにした。
-  - `testing::preview::check_levels` を複数継ぎ目の全等倍祖先検証へ拡張し、受け入れテスト `tests/m20_stage3.rs`（E65。ランダム分岐 DAG 60 件 × 3 段 = 180 描画で異常・フォールバック 0 件）を追加した。
+  - `testing::preview::check_levels` を複数継ぎ目の全等倍祖先検証へ拡張し、受け入れテスト `tests/m20_stage3.rs`（E65。ランダム分岐 DAG 60 件 × 3 レベル = 180 描画で異常・フォールバック 0 件）を追加した。
 - **エディタ複数継ぎ目保護と部分計画入力射影（`render/cache.rs`・`kura-core/src/edit/editor/{view,histogram,image_tools,tests}.rs`）**：
   - `NodeCache::seam_last_ids()` を追加し、`SeamLastGuard::new(cache, &plan.seam_node_ids())` が `cache.seam_last_ids()` と今回計画の継ぎ目の和集合を退避・復元するように一般化した（`compare_view` の `render_view` → `unpin_after` でもメインキャンバスの第 2 継ぎ目以降が消されないことを単体テストで検証）。
   - `compile_port_plan` が到達可能な入力スロット（主入力は種共有のため常に残す）へ絞り、共通ヘルパ `plan_inputs` で `histogram`・`auto_apply_node`・`compare_view`・`pick_white_balance` の入力マップを計画の `input_ids()` へ射影するよう整合させた。`fallback_name` から `NotLinear` を削除した。
@@ -297,14 +297,14 @@ M20（分岐の文書と固定の素材・UI なし）で作るものの仕様�
 - **既存線形 3 操作のメインチェーン互換一般化（`crates/kura-engine/src/session/edit.rs`）**：
   - `backbone_chain`（出力 0 から入力 0 をたどって文書の入力に着く主チェーンを $O(N \log N)$ で抽出）と、反復 3 色 DFS による非再帰循環検査＋決定的 DFS トポロジ順整列 `topo_dfs_indices`／`reorder_snodes` を導入した。
   - `AddNode`・`RemoveNode`・`MoveNode` は分岐文書でもメインチェーンに対して互換動作し、ブランチ付き `layer.blend` の `MoveNode` はブランチノード列ごと合流直前の DFS 順で移動する。0 入力根文書・メインチェーン外ノード・他枝やダイヤモンド子孫から参照されるノードの削除・循環を生む移動はすべて `IssueCode::BadGraph` で無汚染拒否する。
-- **最小 DAG 構造手 5 種とバインディング同期（`session/{mod,edit,snapshot}.rs`・`src/ipc/bindings.ts`）**：
+- **最小 DAG 構造の編集操作 5 種とバインディング同期（`session/{mod,edit,snapshot}.rs`・`src/ipc/bindings.ts`）**：
   - `SubgraphPort::{Input, Node, New}`・`SubgraphNode`・`SubgraphSplice::{Output, NodeInput, ReplaceConsumers}` と、`Edit::{InsertSubgraph, RemoveSubgraph, RewireNode, AddInput, RemoveUnusedInputs}`（すべて serde `camelCase`・`deny_unknown_fields`・`specta::Type`）を追加した。
   - `Committed.created_input: Option<InputId>` と `Snapshot::find_input` を追加し、`export_bindings` で `src/ipc/bindings.ts` を同期した。
-  - どの構造手も未変更ノードの `Arc<SNode>` を共有し、差分計画 `Engine::compile_snapshot` で `Arc<PlannedNode>` 共有および `NodeCache` ヒットが維持されることを確認した。
+  - どの構造の編集操作も未変更ノードの `Arc<SNode>` を共有し、差分計画 `Engine::compile_snapshot` で `Arc<PlannedNode>` 共有および `NodeCache` ヒットが維持されることを確認した。
 - **受け入れ・性質テスト（`tests/m20_stage5.rs`・`tests/session.rs`・`tests/e4.rs`）**：
   - E67（`tests/m20_stage5.rs` 5 本）：レイヤーブランチ追加・ブランチ上 `AppendItems`/`SetParam`・メインチェーン 3 操作・マスク任意ポート着脱・レイヤー順入れ替え・M21 マスク付き調整ダイヤモンドの 1 操作挿入／1 回の Undo・`RemoveSubgraph` 共有保護・`AddInput`/`RemoveUnusedInputs`（`Primary` 絶対保護）と Undo/Redo・不正操作および型不一致 `preview_if` 無汚染拒否・ブランチ上巨大 `paint.actions` の `Arc<SNode>`/`Arc<PlannedNode>` 共有を検証した。
   - E33（`tests/session.rs`）：素朴参照モデルとランダム生成を全 14 操作・分岐 DAG へ拡張し、16 シード × 180 操作＝2,880 操作で全操作の `ok`・`invalid`・`noop`・`limit` 網羅と 100% 一致を確認した。
-  - E4（`tests/e4.rs` `editor_path_matches_batch_path_on_branching_dag_edits`）：4 キャッシュ上限（0・4 KiB・64 KiB・1 GiB）× 45 操作の分岐 DAG ランダム編集列で、エディタ経路（3 スレッド・差分計画・キャッシュ）と一括経路（別エンジン `load → compile → render`・1/8 スレッド）の計画・ダイジェスト・警告・PNG 書き出しバイト列が全手一致することを確認した。
+  - E4（`tests/e4.rs` `editor_path_matches_batch_path_on_branching_dag_edits`）：4 キャッシュ上限（0・4 KiB・64 KiB・1 GiB）× 45 操作の分岐 DAG ランダム編集列で、エディタ経路（3 スレッド・差分計画・キャッシュ）と一括経路（別エンジン `load → compile → render`・1/8 スレッド）の計画・ダイジェスト・警告・PNG 書き出しバイト列がすべての編集操作で一致することを確認した。
 
 **段 6（色の管理：ICC 行列＋TRC 変換と作業の色空間）**（2026-12-20。ADR-260）：
 
@@ -338,7 +338,7 @@ M20（分岐の文書と固定の素材・UI なし）で作るものの仕様�
   - `Edit::AddInput` に任意の `promote_working_color_space` を追加して広色域固定素材追加による `Srgb → DisplayP3` 自動昇格を 1 Undo 単位へ統合し（`reuse_existing` 再利用 noop 時は昇格なし、`bindings.ts`・E33 参照モデル同期）、`EditSession::referenced_inputs` で履歴全体（Undo・現在・Redo・仮の値）の入力スロットを列挙できるようにした。
   - `editor::State` に `fixed_pool: BTreeMap<(Digest, [u8; 32]), LoadedFixed>`・`explicit_color_space`（`finish_open` でも既存保存版・下書きの明示 `Srgb` を自動復元）・`shapes_for`・`sync_inputs_for_current`・`plan_inputs` を実装し、`open` 時の既存版・下書き `Fixed` 読み込みから、`editor::add_fixed_input`・`editor::add_fixed_item`（音声セッション拒否・対話予算確保・`register_fixed_external` による `TooLarge`/`Busy` 厳密判定とロールバック）・`editor::prune_fixed_pool`（`referenced_inputs` により履歴内素材を保持し履歴外のみ解放）・閉鎖時の外部入力解放まで一貫させた。`render`・`sample`・`histogram`・`compare_view`・`auto_adjust`・`white_balance`・`save` の全経路が現在の `plan.inputs` 射影を通る。
 - **受け入れテスト S25〜S29 と実機 SIGKILL `crash-loop --fixed`（`edit/fixed_tests.rs`・`kura-devtools/src/crash_loop.rs`）**：
-  - `kura-core/src/edit/fixed_tests.rs` に S25〜S29（9 テスト：上書き／別名／GC 後バージョンの復元／4 段強制終了復帰・全参照消滅経路・`SaveAs`／`settle_after_save`／`Tx1::Existing` 冪等復帰・最古バックアップ考慮 `cutoff` ＆ `check_retry`・`Fixed` アンカー／OS デコーダなし再構築／`edit::retire`／TOCTOU・同ハッシュ別拡張子再取り込み＆`Recipe` 拒否維持・エディタ固定素材プール一連動作＆1 手昇格／履歴保護 `prune_fixed_pool`／予算・音声ガード）を実装し、全件 `assert_consistent`（`unreferenced == 0`）通過を確認した。
+  - `kura-core/src/edit/fixed_tests.rs` に S25〜S29（9 テスト：上書き／別名／GC 後バージョンの復元／4 段強制終了復帰・全参照消滅経路・`SaveAs`／`settle_after_save`／`Tx1::Existing` 冪等復帰・最古バックアップ考慮 `cutoff` ＆ `check_retry`・`Fixed` アンカー／OS デコーダなし再構築／`edit::retire`／TOCTOU・同ハッシュ別拡張子再取り込み＆`Recipe` 拒否維持・エディタ固定素材プール一連動作＆1 操作昇格／履歴保護 `prune_fixed_pool`／予算・音声ガード）を実装し、全件 `assert_consistent`（`unreferenced == 0`）通過を確認した。
   - `kura-devtools edit crash-loop --fixed`（固定素材 `stamp.png` の元アイテムをゴミ箱から空にした状態で `layer.blend` 保存・下書き・バージョンの復元・+8 日 GC を反復しつつ子プロセスを SIGKILL し、さらに `stale_job_blobs == 0` を検査）をリリースビルドで 20 回完走（`mismatches: 0`・`childExitedEarly: 0`・総バージョン数 146・バージョンの復元 37・GC 解放 144・保存ジョブ 145・GC ジョブ 74）。
 
 **段 8（計測・NFR 確定・ファズ・締め）**（2026-12-20。ADR-261）：

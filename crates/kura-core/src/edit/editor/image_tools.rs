@@ -1,7 +1,7 @@
 //! 画像エディタの段 7 バックエンド機能（M19 段 7。docs/editing.md §19.7）：
 //!
 //! - B1 比較表示（[`compare_view`]）：通常表示・`EditSession` と完全に分離した読み取り専用経路。
-//! - B3 ホワイトバランス［グレー点スポイト］（[`white_balance_pick_step`]）：ノード入力を等倍サンプルし線形光逆算で 1 手反映。
+//! - B3 ホワイトバランス［グレー点スポイト］（[`white_balance_pick_step`]）：ノード入力を等倍サンプルし線形光逆算で 1 操作反映。
 //! - B4 傾き・回転［水平を提案］（[`detect_horizon`]）：段 5 粗いレベル描画 → 中立灰合成 RGBX8 → ロック解放後に OS 非依存トレイトで検出。
 //! - B5 プリセット適用（[`apply_preset_step`]）：`doc::compose_at(..., KeepBase)`＋既存 `Edit::Replace`（1 回の Undo）。
 //! - B6 ノード形式遷移・逆写像可否（[`build_node_infos`]）：`Plan::spine_space_chain` からエンジン正本で導出。

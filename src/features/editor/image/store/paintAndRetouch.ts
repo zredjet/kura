@@ -983,7 +983,7 @@ export function gradientMove(rawFixed: Point, shift: boolean): void {
   }
 }
 
-/** グラデーションドラッグを確定して `PaintAction::Gradient` を 1 手送信する。 */
+/** グラデーションドラッグを確定して `PaintAction::Gradient` を 1 操作送信する。 */
 export function gradientEnd(): void {
   const img = live();
   if (!img) return;

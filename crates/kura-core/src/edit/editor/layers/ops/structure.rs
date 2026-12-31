@@ -506,7 +506,7 @@ pub(in crate::edit::editor) fn remove_layer(
     commit_graph_replace(editor, st, g, Vec::new())
 }
 
-/// `Step::DuplicateLayer`：指定レイヤーを直上へ 1 手複製する（`InputRole::Fixed` は 0 B 共有）。
+/// `Step::DuplicateLayer`：指定レイヤーを直上へ 1 操作複製する（`InputRole::Fixed` は 0 B 共有）。
 pub(in crate::edit::editor) fn duplicate_layer(
     editor: &Editor,
     st: &mut State,

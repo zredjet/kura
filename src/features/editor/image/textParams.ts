@@ -380,7 +380,7 @@ export function serializeTextRenderParams(p: TextRenderParams): Record<string, J
   return out;
 }
 
-/** 2 つの `TextRenderParams` が正規化後に完全一致するか（未変更確定時の 0 手判定）。 */
+/** 2 つの `TextRenderParams` が正規化後に完全一致するか（未変更確定時の 0 操作の判定）。 */
 export function sameTextRenderParams(a: TextRenderParams, b: TextRenderParams): boolean {
   return (
     JSON.stringify(serializeTextRenderParams(a)) === JSON.stringify(serializeTextRenderParams(b))

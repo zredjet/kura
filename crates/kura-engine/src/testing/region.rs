@@ -1156,7 +1156,7 @@ pub fn random_dag(
     g
 }
 
-/// 分岐 DAG の 1 手編集（トポロジを維持したまま `layer.blend` の不透明度・位置・有効化、
+/// 分岐 DAG の 1 操作編集（トポロジを維持したまま `layer.blend` の不透明度・位置・有効化、
 /// 各ブランチの `paint.actions` ブラシ追記、`image.blank` の色、単一入力ノードの引数・有効化を変える）。
 fn random_dag_edit_once(
     engine: &Engine,

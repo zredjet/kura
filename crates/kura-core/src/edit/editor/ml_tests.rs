@@ -944,13 +944,13 @@ fn e92_1_fixed_mask_selection_combine_refine_paint_transform_load_and_pin() {
     assert_clean_ml_ledger(&env.lib);
 }
 
-/// E92-2：背景への 1 手非破壊「背景を削除」（平坦 8bit・既存単独操作あり・背景プリアンブル＋上層あり・
+/// E92-2：背景への 1 操作非破壊「背景を削除」（平坦 8bit・既存単独操作あり・背景プリアンブル＋上層あり・
 /// 16bit `rgba16` 昇格・1 回の Undo・透明下地再実行拒否）。
 #[test]
 fn e92_2_background_remove_bg_flat_standalone_preamble_8bit_and_16bit_undo() {
     let env = M26Env::new(FakeMode::DistinctByGenerator);
 
-    // A. 平坦 8bit 写真 → 1 手昇格（image.blank rgba8 + 最下層「背景」LayerKind::Image + ML マスク）・1 回の Undo
+    // A. 平坦 8bit 写真 → 1 操作昇格（image.blank rgba8 + 最下層「背景」LayerKind::Image + ML マスク）・1 回の Undo
     let (id8, _) = env.add_solid_rgb_png(32, 24, [200, 100, 50], "flat8");
     let opened = env.open_img(id8);
     let s = opened.session.clone();
@@ -2431,7 +2431,7 @@ fn e92_9_gc_all_three_paths_close_discard_prune_empty_trash_and_gc_job_with_pin_
     close(&env.engine, &o1.session);
     assert_clean_ml_ledger(&env.lib);
 
-    // 経路 1b：ml_remove_background（下書き保存）→ Undo＋別手で履歴から脱落 → prune_fixed_pool → discard_in
+    // 経路 1b：ml_remove_background（下書き保存）→ Undo＋別の編集操作で履歴から脱落 → prune_fixed_pool → discard_in
     let o2 = env.open_img(id1);
     let _ = ml_remove_background(
         &env.env(),

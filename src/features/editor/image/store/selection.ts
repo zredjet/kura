@@ -41,7 +41,7 @@ import {
   useImageStore,
 } from './state';
 
-// ===== 選択範囲（M21 段 5：セッション外 SelectionState との直列化同期・適用手） =====
+// ===== 選択範囲（M21 段 5：セッション外 SelectionState との直列化同期・適用の編集操作） =====
 
 function isPreviewSelectionOp(op: EditSelectionOpDto): boolean {
   if (op.type === 'view') return true;

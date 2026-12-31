@@ -658,7 +658,7 @@ describe('M25 段 6：図形 7 種・ベクターペン（P）・L4 図形／効
     expect(sentSteps()).toHaveLength(0);
   });
 
-  it('既存図形のキャンバスハンドル：nw リサイズ 1 手原子 anchorDelta・角丸／星内径・矢印終点 ⇧ 45°・Escape ロールバック', async () => {
+  it('既存図形のキャンバスハンドル：nw リサイズ 1 操作原子 anchorDelta・角丸／星内径・矢印終点 ⇧ 45°・Escape ロールバック', async () => {
     const rrParams = parseShapeRenderParams({
       shape: { kind: 'roundedRect', width: 200, height: 120, radius: 16 },
       fill: { kind: 'solid', color: [255, 255, 255, 255] },
@@ -689,7 +689,7 @@ describe('M25 段 6：図形 7 種・ベクターペン（P）・L4 図形／効
     setIdentityViewport(overlay);
     view.rerender(<ShapeOverlay />);
 
-    // 1. nw ハンドルドラッグ → preview → step で anchorDelta: { x: -20, y: -10 } + width: 220, height: 130 を 1 手送信
+    // 1. nw ハンドルドラッグ → preview → step で anchorDelta: { x: -20, y: -10 } + width: 220, height: 130 を 1 操作送信
     const nwBtn = view.container.querySelector('[data-shape-handle="nw"]') as HTMLButtonElement;
     fireEvent.pointerDown(nwBtn, { pointerId: 1, button: 0, clientX: 100, clientY: 100 });
     fireEvent.pointerMove(nwBtn, { pointerId: 1, clientX: 80, clientY: 90 });

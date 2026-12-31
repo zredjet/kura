@@ -1785,7 +1785,7 @@ fn fallback_reasons() {
         engine.plan_level(&plan, 1).unwrap().fallback,
         Some(LevelFallback::NotImage(SEAM_NODE))
     );
-    // 段の上限を超えるレベル・レベルの計画からのレベルの計画は拒否する
+    // レベルの上限を超えるレベル・レベルの計画からのレベルの計画は拒否する
     let plan = compile(
         &engine,
         &chain(&[("image.flip", json!({"axis": "vertical"}))]),

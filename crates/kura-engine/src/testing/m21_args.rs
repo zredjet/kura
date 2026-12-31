@@ -1206,7 +1206,7 @@ pub fn out_of_frozen_range(op: M21Op, v: &serde_json::Value) -> Option<String> {
 pub enum M21Outcome {
     /// 読み込み・compile・上限検査が拒否した。
     Refused,
-    /// 描画・決定性・キャッシュ一致・範囲一致・段 1/2・`apply_appended` の全検査を通過した。
+    /// 描画・決定性・キャッシュ一致・範囲一致・レベル 1/2・`apply_appended` の全検査を通過した。
     Rendered,
 }
 
@@ -1550,7 +1550,7 @@ pub fn check_m21_text(
         }
     }
 
-    // 4b. Reach::Empty ダミーキャリア経路（adjust.exposure → mask.shape(empty) → mask.paint の段 1/2）
+    // 4b. Reach::Empty ダミーキャリア経路（adjust.exposure → mask.shape(empty) → mask.paint のレベル 1/2）
     if (head.flags & 2) != 0
         && matches!(op, M21Op::Shape | M21Op::Paint)
         && let Some(Shape::Image { fmt, .. }) = shapes.get(&InputId(0))

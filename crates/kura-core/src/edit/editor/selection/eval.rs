@@ -524,7 +524,7 @@ pub(in crate::edit::editor) struct EvaluatedSelection {
     pub(super) tiles: Vec<[u32; 2]>,
 }
 
-/// 選択式木 `expr` を指定段 `want_level` で評価する。
+/// 選択式木 `expr` を指定したレベル `want_level` で評価する。
 /// 予算確保（`admit_preview`）は必ずプレビュープールの外で行い、`SeamLastGuard` で通常表示の継ぎ目を保護する。
 pub(in crate::edit::editor) fn evaluate_selection_expr(
     editor: &Editor,
@@ -749,7 +749,7 @@ fn selection_op_locked(
                     });
                     st.selection.current = Some(prov);
                 }
-                // 直前に同じ段で評価済みなら再評価せずそのまま確定できる
+                // 直前に同じレベルで評価済みなら再評価せずそのまま確定できる
                 if st
                     .selection
                     .eval

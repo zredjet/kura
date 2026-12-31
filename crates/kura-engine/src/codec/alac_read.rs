@@ -77,7 +77,7 @@ pub(crate) struct Cookie {
 }
 
 impl Cookie {
-    /// 24 か 48 バイト（`frma`・`alac` の 12 バイトの先頭があればこの順に 1 回ずつ剥がす）。
+    /// 24 か 48 バイト（`frma`・`alac` の 12 バイトのヘッダがあればこの順に 1 回ずつ剥がす）。
     pub fn parse(buf: &[u8]) -> Result<Self, EngineError> {
         if buf.len() < 24 {
             return Err(unsupported("magic cookie が短すぎます"));

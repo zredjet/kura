@@ -592,14 +592,14 @@ describe('M23 段 6：streamGen 割り込み打切り＆0 汚染取消', () => {
     expect(stepEdit).toHaveBeenCalledTimes(2);
   });
 
-  it('M3 回帰：ドラッグ中の ⌘Z/⇧⌘Z は adapter.busy() でブロックされ前の確定手を壊さず、Escape / ツール切替 / pointercancel / チャンク 2 拒否で cancelPreview 破棄される', async () => {
+  it('M3 回帰：ドラッグ中の ⌘Z/⇧⌘Z は adapter.busy() でブロックされ前の確定した編集操作を壊さず、Escape / ツール切替 / pointercancel / チャンク 2 拒否で cancelPreview 破棄される', async () => {
     await openTestEditor();
     selectTool('blur');
     render(<EditorCanvas />);
     const canvas = screen.getByRole('img') as HTMLCanvasElement;
     setupCanvasGeometry(canvas);
 
-    // 1) アクティブドラッグ中の Undo / Redo はブロックされ、unifiedUndo は送信されない（前の確定手を巻き戻さない）
+    // 1) アクティブドラッグ中の Undo / Redo はブロックされ、unifiedUndo は送信されない（前の確定した編集操作を巻き戻さない）
     const d1 = deferred<EditStepResultDto>();
     const d2 = deferred<EditStepResultDto>();
     vi.mocked(stepEdit).mockReturnValueOnce(d1.promise).mockReturnValueOnce(d2.promise);

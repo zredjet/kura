@@ -1022,7 +1022,7 @@ pub(crate) fn check_exclusive_backbone_consumer(
 
 /// メインチェーン添字 `at`（`0..backbone.len()`）の途中境界で、`base_port` の全消費先が直後 `BackboneUnit` の
 /// `entry_ports` と完全一致すること（単一出力・直後単位の健全性・他枝／孤立ノード／別出力への非共有）を検証し、
-/// 挿入起点となる `base_port` を返す（`SubgraphSplice::ReplaceConsumers` による安全な 1 手途中挿入用。M21 段 4）。
+/// 挿入起点となる `base_port` を返す（`SubgraphSplice::ReplaceConsumers` による安全な 1 操作途中挿入用。M21 段 4）。
 pub fn check_backbone_insert_exclusive(graph: &Graph, at: usize) -> Result<PortRef, EngineError> {
     let bad =
         |msg: String| EngineError::Invalid(Issues::one(Issue::error(IssueCode::BadGraph, msg)));

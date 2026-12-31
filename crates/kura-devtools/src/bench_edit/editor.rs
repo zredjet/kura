@@ -1236,7 +1236,7 @@ mod tests {
     }
 
     /// M23 段 7（E80）：全 M23 ベンチケース（柔らかいブラシ 2・グラデーション 3・修正 10・修復 3＝計 18 ケース）が
-    /// 編集操作ごとに `apply_appended`（`appended == 1`）・段フォールバックなし・厳密一意な出力画素ダイジェスト
+    /// 編集操作ごとに `apply_appended`（`appended == 1`）・レベルのフォールバックなし・厳密一意な出力画素ダイジェスト
     /// （空振り 0 件）であることを常時検証する。
     #[test]
     fn m23_paint_cases_produce_unique_non_noop_digests_and_appended_path() {

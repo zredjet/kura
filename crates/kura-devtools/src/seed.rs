@@ -243,7 +243,7 @@ fn write_jpeg(path: &Path, w: u32, h: u32, palette: usize) -> Result<(), String>
         .map_err(|e| e.to_string())
 }
 
-/// 波形のレベルのひな形を書く（[`PEAK_TEMPLATE_SECONDS`] の長さごとに 1 つ。段は解析と同じ引数 `peaks_params`）。
+/// 波形のレベルのひな形を書く（[`PEAK_TEMPLATE_SECONDS`] の長さごとに 1 つ。レベルは解析と同じ引数 `peaks_params`）。
 fn make_peak_templates(dir: &Path) -> Result<Vec<PathBuf>, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     PEAK_TEMPLATE_SECONDS
@@ -258,8 +258,8 @@ fn make_peak_templates(dir: &Path) -> Result<Vec<PathBuf>, String> {
         .collect()
 }
 
-/// `frames` フレーム（44.1 kHz ステレオ）のダミーの波形のレベル（`kura-peaks` バージョン 1）。段は解析のジョブと同じ（`peaks_params`）で、
-/// 最も細かいレベルだけを乱数で作り（8〜23 の区間ごとの大きさ × 前後のフェード × ビンごとのゆらぎ）、上の段は 4 ビンずつの
+/// `frames` フレーム（44.1 kHz ステレオ）のダミーの波形のレベル（`kura-peaks` バージョン 1）。レベルは解析のジョブと同じ（`peaks_params`）で、
+/// 最も細かいレベルだけを乱数で作り（8〜23 の区間ごとの大きさ × 前後のフェード × ビンごとのゆらぎ）、上のレベルは 4 ビンずつの
 /// min の min・max の max（エンジンの規則と同じ）。
 fn fake_peaks(frames: u64, seed: u64) -> Result<Vec<u8>, String> {
     let params = peaks_params(frames);
@@ -268,7 +268,7 @@ fn fake_peaks(frames: u64, seed: u64) -> Result<Vec<u8>, String> {
             .get(key)
             .and_then(serde_json::Value::as_u64)
             .and_then(|b| u32::try_from(b).ok())
-            .ok_or_else(|| format!("段の引数 {key} がありません"))
+            .ok_or_else(|| format!("レベルの引数 {key} がありません"))
     };
     let (finest, coarsest) = (bin_of("finest")?, bin_of("coarsest")?);
     let bins: Vec<u32> = PEAK_BINS
@@ -953,7 +953,10 @@ mod tests {
             assert!(layout.thumb_path(&hash_hex, ThumbSize::Small).exists());
             assert!(layout.thumb_path(&hash_hex, ThumbSize::Large).exists());
             assert_eq!(layout.art_path(&hash_hex).exists(), kind == "audio");
-            assert!(!layout.peaks_path(&hash_hex).exists(), "解析待ちに段はない");
+            assert!(
+                !layout.peaks_path(&hash_hex).exists(),
+                "解析待ちにレベルはない"
+            );
         }
         assert!(!layout.staging_dir().join("seed-templates").exists());
     }
@@ -1001,7 +1004,7 @@ mod tests {
     }
 
     /// グリッドの実波形の計測用（M13 段 5）：`--audio 100 --no-art --analysis ready` は、すべて音楽で、ジャケット・
-    /// サムネイルのファイルがなく（thumb_state は failed）、解析済みで、波形のレベルのファイルがある（`/wave` が読む段を読める）。
+    /// サムネイルのファイルがなく（thumb_state は failed）、解析済みで、波形のレベルのファイルがある（`/wave` が読むレベルを読める）。
     #[test]
     fn seeds_audio_without_art_and_with_peaks() {
         use kura_core::asset::wave::{BARS, read_level};
@@ -1051,7 +1054,7 @@ mod tests {
         assert!(run(&["--audio".into(), "x".into()]).is_err());
     }
 
-    /// ダミーの段は解析の引数どおりの段を持ち、上の段は下の段の 4 ビンずつの min・max（エンジンの読み取り側が受け付ける）。
+    /// ダミーのレベルは解析の引数どおりのレベルを持ち、上のレベルは下のレベルの 4 ビンずつの min・max（エンジンの読み取り側が受け付ける）。
     #[test]
     fn fake_peaks_follow_the_analysis_levels() {
         for (seconds, want) in [

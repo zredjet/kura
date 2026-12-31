@@ -9,7 +9,7 @@ use kura_engine::render::view::View;
 use super::{Editor, Shown, State, layers, selection, settle};
 
 impl Editor {
-    /// 表示した今か直前の表示のうち、rev と段が同じものの値（配信用。なければ None）。
+    /// 表示した今か直前の表示のうち、rev とレベルが同じものの値（配信用。なければ None）。
     pub fn published_value(&self, rev: u64, level: u8) -> Option<PartialValue> {
         self.published_value_with_wcs(rev, level).map(|(v, _)| v)
     }
@@ -46,7 +46,7 @@ impl Editor {
         });
     }
 
-    /// 音声の表示を公開する（段は 0）。
+    /// 音声の表示を公開する（レベルは 0）。
     pub(super) fn publish_audio(&self, rev: u64, view: View, samples_id: String) {
         let mut p = self.lock_published();
         p.before = p.now.take();

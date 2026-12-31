@@ -481,7 +481,7 @@ pub enum Step {
     ConvertShapeToPath {
         layer: NodeId,
     },
-    /// レイヤー効果（`layer.effects` v1）を追加・更新する（`effects_pad` 差分を 1 手原子補償。M25 段 4）。
+    /// レイヤー効果（`layer.effects` v1）を追加・更新する（`effects_pad` 差分を 1 操作原子補償。M25 段 4）。
     SetLayerEffects {
         layer: NodeId,
         params: Json,
@@ -617,7 +617,7 @@ pub struct Opened {
     /// 元のファイルの形式の ID（`versions::original` の拡張子の形式。出力の形式の `Keep` が書く形式で、アイテムの今の拡張子
     /// とは違うことがある：HEIC の元を PNG で保存したあとなど）。
     pub original_format: String,
-    /// ドット絵として表示する（DB の実効値。段は 0、拡大は最近傍）。
+    /// ドット絵として表示する（DB の実効値。レベルは 0、拡大は最近傍）。
     pub pixel_art: bool,
     pub draft: DraftInfo,
     /// 開いたときの状態・文書（全体）・表示。

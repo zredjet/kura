@@ -1446,7 +1446,7 @@ describe('M26 段 4（E93）：非同期結果（empty / canceled / superseded /
 });
 
 describe('M26 段 4（E93）：L4 マスクタブ由来チップ・stale カード・マスク作り直し・狭窓 960×600 非衝突', () => {
-  it('L4 マスクタブに由来チップと stale 警告カードを表示し、［マスクを作り直す］で 1 手再生成（L4 開いたまま stale 解除）＆ロック時無効を守る', async () => {
+  it('L4 マスクタブに由来チップと stale 警告カードを表示し、［マスクを作り直す］で 1 操作再生成（L4 開いたまま stale 解除）＆ロック時無効を守る', async () => {
     const staleLayer = makeLayer(25, {
       kind: 'image',
       name: 'ポートレート',

@@ -1536,11 +1536,11 @@ pub fn check_m19_text(
                 &NoMonitor,
             ) && !matches!(e, EngineError::Limit(_))
             {
-                return Err(internal(format!("段 1 の描画が失敗しました: {e}")));
+                return Err(internal(format!("レベル 1 の描画が失敗しました: {e}")));
             }
         }
         Err(EngineError::Limit(_)) => {}
-        Err(e) => return Err(internal(format!("段 1 の計画が失敗しました: {e}"))),
+        Err(e) => return Err(internal(format!("レベル 1 の計画が失敗しました: {e}"))),
     }
 
     Ok(M19Outcome::Rendered)

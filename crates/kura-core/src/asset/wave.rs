@@ -34,10 +34,10 @@ use crate::library::Layout;
 /// 形のバージョン（`/wave/{hash}/{バージョン}`）。棒の数・大きさ・描き方を変えたら上げる（フロントの `src/ipc/media.ts` の `WAVE_V` も）。
 pub const WAVE_V: u32 = 1;
 
-/// 棒の数（飾りの波形の 30 本より細かく、タイルの最小の段 110px（枠の幅 90px）でも棒と隙間が 1px 弱ずつ残る数）。
+/// 棒の数（飾りの波形の 30 本より細かく、タイルの最小の段階 110px（枠の幅 90px）でも棒と隙間が 1px 弱ずつ残る数）。
 pub const BARS: usize = 48;
 
-/// タイルの最大の一辺（CSS px）：グリッドの大きさのレベル（`src/stores/viewStore.ts` の `ROW_HEIGHTS`）の最大。
+/// タイルの最大の一辺（CSS px）：グリッドの大きさの段階（`src/stores/viewStore.ts` の `ROW_HEIGHTS`）の最大。
 const TILE_MAX_CSS: u32 = 300;
 /// 装置の画素の比（Retina の画面）。
 const DPR: u32 = 2;

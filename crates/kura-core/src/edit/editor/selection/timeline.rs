@@ -15,7 +15,7 @@ use super::state::{
 
 // ===== 統合 `⌘Z` / `⇧⌘Z` タイムラインと、編集ステップ後の選択同期 =====
 
-/// 通常の文書確定後に `Committed` の正確な結果（`noop` / `merged` / 初期値戻し消滅 / 新規手）を統合タイムラインへ記録する（C1）。
+/// 通常の文書確定後に `Committed` の正確な結果（`noop` / `merged` / 初期値戻し消滅 / 新しい編集操作）を統合タイムラインへ記録する（C1）。
 pub(in crate::edit::editor) fn record_doc_commit(
     st: &mut State,
     before_rev: Rev,

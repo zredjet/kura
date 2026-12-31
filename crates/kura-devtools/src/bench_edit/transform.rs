@@ -489,7 +489,7 @@ fn build_cases(w: u32, h: u32) -> Result<Vec<TransformCase>, String> {
     // ゆがみブラシ直径：24MP では 64px（要件指定）、--quick 小寸では 16px
     let liq_size: u16 = if w >= 1000 { 64 } else { 16 };
 
-    // 7. ゆがみ push 16 点チャンク追記（初期 1 ストロークあり → 全測定手が apply_appended_with_inputs）
+    // 7. ゆがみ push 16 点チャンク追記（初期 1 ストロークあり → 全計測対象の編集操作が apply_appended_with_inputs）
     let mut g_liq_push = Graph::new_single();
     let seed_push = liquify_chunk(w, h, LiquifyTool::Push, 0, liq_size, 75);
     let n_liq_push = push_node(

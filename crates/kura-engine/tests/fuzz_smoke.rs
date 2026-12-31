@@ -1466,7 +1466,7 @@ fn eq_seed_params() -> [serde_json::Value; 2] {
     [minimum, linear]
 }
 
-/// 波形のレベルのバイナリのシード：5 段・一部の段・1 段・長さ 0。
+/// 波形のレベルのバイナリのシード：5 レベル・一部のレベル・1 レベル・長さ 0。
 fn peak_seeds() -> Vec<Vec<u8>> {
     let engine = kura_engine::Engine::new().unwrap();
     let audio = |frames, channels| {

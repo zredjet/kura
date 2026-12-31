@@ -140,7 +140,7 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
 ### 19.7 画面（段 7。2026-12-20 実装、ADR-258）
 
 - 承認モック（`docs/design/mockups/ImageAdjust.html`）と design.md §3.1・§6 に沿って実装した。
-- **右パネル案 A（インライン・アコーディオン型、画像・音声共通）**：上部固定（画像エディタはスリム出力ヒストグラム［既定展開・1 行折りたたみ・`kura.editor.histogramOpen` 保持・折りたたみ中は `edit_histogram` を呼ばない］＋見出し「操作」・［すべて畳む］＋分類 2 列ポップオーバー［操作を追加］・画像通常時のみ［プリセット］）、中央単一スクロール（排他 1 件展開、重複 `<h3>` 廃止、既定値変化時の 1 操作［リセット］、4px ポインタドラッグ 1 手並べ替え、フォーカス移動は `selectedBy === 'key'` のみ）、下部固定（出力の形式）。
+- **右パネル案 A（インライン・アコーディオン型、画像・音声共通）**：上部固定（画像エディタはスリム出力ヒストグラム［既定展開・1 行折りたたみ・`kura.editor.histogramOpen` 保持・折りたたみ中は `edit_histogram` を呼ばない］＋見出し「操作」・［すべて畳む］＋分類 2 列ポップオーバー［操作を追加］・画像通常時のみ［プリセット］）、中央単一スクロール（排他 1 件展開、重複 `<h3>` 廃止、既定値変化時の 1 操作［リセット］、4px ポインタドラッグ 1 操作並べ替え、フォーカス移動は `selectedBy === 'key'` のみ）、下部固定（出力の形式）。
 - **6 種の専用調整・回転部品**：`adjust.curves`（Fritsch–Carlson 単調 3 次補間、ノード入力背景ヒストグラム、2〜16 点、0–255 整数欄、他点 `f64` 非再量子化）・`adjust.levels`（`u = 0.5^gamma`、出力反転可、ノード入力背景ヒストグラム、［自動］、他欄 `f64` 非再量子化）・`adjust.color_balance`（3 階調タブ＋色付きスライダー＋輝度を保つ）・`adjust.channel_mixer`（モノクロ切替＋出力タブ＋合計 % 表示）・`adjust.white_balance`（［グレー点スポイト］＋［自動］＋`0.1` 刻みスライダー）・`image.rotate`（Apple Vision `VNDetectHorizonRequest` による［水平を提案］＋`0.1°` 角度＋ドラッグ中 3×3 水平確認グリッド）。すべてのドラッグを `cancelParamDrag()` に統合した。
 - **非破壊のホールド比較**：通常表示・`RequestQueue`・メインタイル表から完全に独立した IPC `edit_compare_view(session, viewport, target: Original | NodeInput(node))` と専用配信 `/edit/{session}/compare/{key}/{level}/{frame}/{tx}/{ty}[.png]` で描画する。`Plan::space_chain` から導出した `ImageCompareMapping`（`EditCompareMappingDto { scaleX, scaleY, offsetX, offsetY }`）により、`crop`/`pad`/`canvas`/`fit_canvas`/非等方含む `resize` でも被写体が 1 px もずれず、解除時は `compareTiles.clear()` のみで 0 ms で通常表示へ戻る。キーは `\` / `¥`（`IntlYen`）・`⇧\` / `⇧¥`（JIS の `]`/`}` 誤爆を厳密除外）。
 - **ホワイトバランス［グレー点スポイト］**：`Step::WhiteBalancePick { node, frame, x, y, in_node_space }` を追加し、出力座標を `Plan::space_chain` でノード入力へ逆写像（下流が逆写像不能 `mappableFromOutput == false` のときは自動でノード入力比較表示へ切替し `in_node_space = true`）して等倍 1 画素の線形 RGB から `white_balance::solve_gray_point` で色温度・色かぶりを 1 操作で設定する。
@@ -173,7 +173,7 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
 - 回転の大きさの丸め・90° の倍数の中心の揃え方・`Reach::Rotate` の形・`size` を画面に出さないフラグ → 段 4 で凍結した（`crop` = `floor`・`expand` = `ceil`・`abs_cos_sin` 対称化・`anchor_offset(outer, inner, 1)`・`Reach::Rotate`・`ParamSpec.hidden`。§19.5・§19.10・ADR-255）
 - 自動の操作のプレビューの形（案 1 か案 2）→ 段 5 で案 1（`Preview::ScaledFullAnalysis`・単一継ぎ目・`need_ports`）に決めて実装した（§12.7・§19.3・§19.10・ADR-256）
 - P3 の PNG のタイルの扱い → 段 6 で、既定の RGBA8 タイルは `ImageData('display-p3') → createImageBitmap` を採用し、`.png` タイルも `display_color_space == DisplayP3` のとき元 ICC を `iCCP` に埋め込む形に決めて実装した（§19.6・§19.10・ADR-257）
-- 元と比べるキー、プリセットの足し方（末尾への連結の広げ方か新しい編集操作か）と保存の場所 → 段 7 で、比較キーは `\` / `¥`（`IntlYen`）・`⇧\` / `⇧¥`（JIS の `]`/`}` 除外、ホールド比較のみ）、プリセットは既存の画像 `each` レシピ（`edit_recipes`）を `doc::compose_at`＋`Edit::Replace` による `Step::ApplyPreset` で選択直後へ 1 手差し込む形に決めて実装した（§4.3・§19.7・§19.10・ADR-258）。
+- 元と比べるキー、プリセットの足し方（末尾への連結の広げ方か新しい編集操作か）と保存の場所 → 段 7 で、比較キーは `\` / `¥`（`IntlYen`）・`⇧\` / `⇧¥`（JIS の `]`/`}` 除外、ホールド比較のみ）、プリセットは既存の画像 `each` レシピ（`edit_recipes`）を `doc::compose_at`＋`Edit::Replace` による `Step::ApplyPreset` で選択直後へ 1 操作差し込む形に決めて実装した（§4.3・§19.7・§19.10・ADR-258）。
 
 危うい箇所：
 
@@ -194,12 +194,12 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
 - **引数の種類**：`ParamKind::Levels`（`{inBlack, inWhite, gamma, outBlack, outWhite}`。範囲は読み込みで見る：`ops::adjust::levels::out_of_range`）・`ParamKind::Curve`（`[[x, y], …]`。`curves::out_of_range`。型の確認は配列）・`Unit::Ev`。E53 の表には `free` として載せた（§19.1）。フロントの欄は、レベルが 5 つの小数の欄（ない項目は既定値で埋めて送る。`LevelsParam`）、カーブは点の数だけ（点を動かす欄は段 7）。「操作を追加」の分類に「画像の調整」を足した（画像の変換の次）。
 - **実測**（M4 Max・release。`tests/bench_preview.rs` の `bench_adjust_param_change`。24MP の写真に 露出 → トーン → レベル（R も変える）→ カーブ → ポスタリゼーション のチェーン、1 つの引数を変えて描き直す。エンジンの中、p50／p95 ms、3 スレッド。load average 9.8〜19.6 の中で測った）：
 
-| 深さ・段 | 先頭（露出）を変える＝チェーンの 5 つを描き直す | 最後（ポスタリゼーション）だけ |
+| 深さ・レベル | 先頭（露出）を変える＝チェーンの 5 つを描き直す | 最後（ポスタリゼーション）だけ |
 |---|---|---|
-| 8 ビット・段 2 | 3.50／3.58 | 0.75／0.81 |
-| 16 ビット・段 2（表を作る時間を含む） | 8.91／9.61 | 1.07／1.13 |
-| 8 ビット・段 1 | 13.43／13.54 | 2.72／2.91 |
-| 16 ビット・段 1 | 22.72／24.54 | 3.75／4.03 |
+| 8 ビット・レベル 2 | 3.50／3.58 | 0.75／0.81 |
+| 16 ビット・レベル 2（表を作る時間を含む） | 8.91／9.61 | 1.07／1.13 |
+| 8 ビット・レベル 1 | 13.43／13.54 | 2.72／2.91 |
+| 16 ビット・レベル 1 | 22.72／24.54 | 3.75／4.03 |
 | 8 ビット・レベル 0（等倍。参考） | 53.0（最大 57.8。10 回） | 10.6 |
 | 16 ビット・レベル 0（等倍。参考） | 75.7（最大 77.3。10 回） | 14.4 |
 
@@ -220,42 +220,42 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
 - **プレビューのレベルの近さ**（E32 の `preview_approximates`。レベル 1・2 の最大の差）：ホワイトバランス 7〜9・色相彩度明度 35〜36・色付け 15〜17・自然な彩度 52〜62・カラーバランス 9・チャンネルミキサー 7〜8（PSNR 41.0〜55.9 dB）。自然な彩度は F_max で色ごとに倍率が変わる部分で差が大きい。
 - **実測**（M4 Max・release。`tests/bench_preview.rs` の `bench_color_param_change`。24MP の写真に 露出 → トーン → カーブ → ホワイトバランス → 色相彩度明度 → 自然な彩度 → カラーバランス → チャンネルミキサー の 8 つのチェーン、1 つの引数を変えて描き直す。エンジンの中、p50／p95 ms、3 スレッド。計測の開始の 1 分の load average 3.7）：
 
-| 深さ・段 | 先頭（露出）を変える＝8 つを描き直す | 色相彩度明度から後ろの 4 つ | 最後（チャンネルミキサー）だけ |
+| 深さ・レベル | 先頭（露出）を変える＝8 つを描き直す | 色相彩度明度から後ろの 4 つ | 最後（チャンネルミキサー）だけ |
 |---|---|---|---|
-| 8 ビット・段 2 | 17.75／18.32 | 14.17／14.76 | 1.97／2.07 |
-| 16 ビット・段 2 | 21.71／22.14 | 14.48／15.24 | 2.18／2.24 |
-| 8 ビット・段 1（参考） | 68.18／71.28 | 55.28／56.13 | 7.62／7.80 |
-| 16 ビット・段 1（参考） | 75.39／76.51 | 57.48／57.94 | 8.61／8.84 |
+| 8 ビット・レベル 2 | 17.75／18.32 | 14.17／14.76 | 1.97／2.07 |
+| 16 ビット・レベル 2 | 21.71／22.14 | 14.48／15.24 | 2.18／2.24 |
+| 8 ビット・レベル 1（参考） | 68.18／71.28 | 55.28／56.13 | 7.62／7.80 |
+| 16 ビット・レベル 1（参考） | 75.39／76.51 | 57.48／57.94 | 8.61／8.84 |
 
-  24MP のレベル 2 は、16 ビットの 8 つのチェーンでも NFR-11 のエンジンの中（p95 25 ms）に収まる。余裕は約 3 ms なので、段 3 でビネットを足した典型のチェーン（§19.9）を再計測する。段 2 で 1 つの操作が足す時間（p50 の差。8 ビット）は、自然な彩度が約 6 ms でいちばん長く、色相彩度明度が約 3 ms、カラーバランスが約 3 ms、チャンネルミキサーが約 2 ms、表の操作は 1 ms 前後。段 1（拡大して見るとき）は 1 つのチェーンに色を混ぜる操作を重ねると 25 ms を大きく超える。
+  24MP のレベル 2 は、16 ビットの 8 つのチェーンでも NFR-11 のエンジンの中（p95 25 ms）に収まる。余裕は約 3 ms なので、段 3 でビネットを足した典型のチェーン（§19.9）を再計測する。レベル 2 で 1 つの操作が足す時間（p50 の差。8 ビット）は、自然な彩度が約 6 ms でいちばん長く、色相彩度明度が約 3 ms、カラーバランスが約 3 ms、チャンネルミキサーが約 2 ms、表の操作は 1 ms 前後。レベル 1（拡大して見るとき）は 1 つのチェーンに色を混ぜる操作を重ねると 25 ms を大きく超える。
 
 **段 3（効果）**（2026-12-19。ADR-254）：
 
 - **部品と描き方**：
   - `Reach::Neighborhood { rx, ry }`（`render::region`）：サイズに依らず（`Dim::AtMost` でも動作）矩形を上下 ±ry・左右 ±rx だけ対称に拡大し、u32 あふれ時は `Rects::whole()` へ保守的にフォールバックする。
-  - `ops::filter::blur_core`（`filter.gaussian_blur` と `filter.unsharp_mask` で共有）：乗算済み固定小数 `2^24`（`u32`）・和 `u64`（乗算逆数による厳密一致除算）。端の画素の延長は入力の段で行い、ボックスぼかしの 3 回は延長した値へそのまま適用する（偶数の `d` の左右半画素寄せが端でも打ち消し、`σ = 2` の境で本物のガウスと連続し、窓・バンドの分け方に依らない）。実支持半径 `r ≤ 64` は 1 タイルごと、`r > 64` は要求タイルのみで構成した最大 2 タイル列（512 px 幅）の縦帯に分け（`Raster::from_ready_tiles`）、縦方向は 3 段の流しリングバッファ（最大 σ=250・Rgba でも 1 処理あたり 11,702,272 B = 約 11.2 MiB、画像高さに依らない）で処理する。冒頭で `pick` 格子・`base` の寸法・形式と中止を検証し、`work_bytes` を両操作で申告し、大型確保は `try_reserve_exact` で失敗時に `Limit` を返す。
+  - `ops::filter::blur_core`（`filter.gaussian_blur` と `filter.unsharp_mask` で共有）：乗算済み固定小数 `2^24`（`u32`）・和 `u64`（乗算逆数による厳密一致除算）。端の画素の延長は入力のレベルで行い、ボックスぼかしの 3 回は延長した値へそのまま適用する（偶数の `d` の左右半画素寄せが端でも打ち消し、`σ = 2` の境で本物のガウスと連続し、窓・バンドの分け方に依らない）。実支持半径 `r ≤ 64` は 1 タイルごと、`r > 64` は要求タイルのみで構成した最大 2 タイル列（512 px 幅）の縦帯に分け（`Raster::from_ready_tiles`）、縦方向は 3 段の流しリングバッファ（最大 σ=250・Rgba でも 1 処理あたり 11,702,272 B = 約 11.2 MiB、画像高さに依らない）で処理する。冒頭で `pick` 格子・`base` の寸法・形式と中止を検証し、`work_bytes` を両操作で申告し、大型確保は `try_reserve_exact` で失敗時に `Limit` を返す。
   - `imaging::linear::Tables::encode`：8 ビットは 4,096 バケット（8 KiB）、16 ビットは 1,024 分割の区分線形推定表（4 KiB）＋ `enc` 照合で、全 `f32` 値（しきい値 ±1 ULP・特殊値・100 万点）について `encode(l, &t.enc)` とビット単位で一致する高速化を入れた。
   - `filter.vignette`：列・行ごとの `|u|^p`・`|w|^p` 表を事前計算し、滑らか補間は仕様式どおり真の除算 `(d - e0) / (e1 - e0)` を使い、`s ≤ s_lo`（`e = 0` で入力コピー）・`s ≥ s_hi`（`e = 1`）の安全余裕 `1e-12` による短絡で素朴式とビット単位で一致する（`feather = 17`・`33` 等の非 2 冪を含む）。
   - `filter.noise`：`K = 1_859_775_393`（`0x6ed9_eba1`）、`rng_at(seed, y, x·k)` を行区間の先頭で 1 回作って順に読む。極小 `amount > 0`（プレビューの粗いレベル等で量子化振幅 `A == 0` になる場合やサブノーマル値が `preview_params` で 0 に落ちるのを `scale_positive` で防ぐ場合を含む）でも推論どおり形式を広げて返す。
   - 警告：`ColorSpaceAssumed` は段 1・2（露出・ホワイトバランス）とそろえて段 3 では出さず、段 6（§19.6）で一括して見直す。
   - UI：「操作を追加」の分類に「画像の効果」（`filter`）を「画像の調整」の直後に追加（`opsCatalog.ts`・`ja.ts`・`bindings.ts`）。
 - **凍結した定数**（2026-12-19、利用者の決定）：ビネットの `m0 = 0.4〜1.4`・`f0 = 0.05〜1.5`・`p = 2 + 6|r|`、ノイズの標準偏差 `0.25·amount/100`・`K = 1_859_775_393`（`0x6ed9_eba1`）、ぼかしの固定小数 `2^24`・本物のガウスとの境 `σ = 2.0` はすべて計画（§19.4）の案のまま凍結した。
-- **プレビューのレベルの近さ**（E32 の `preview_approximates`・`preview_noise_matches_stddev`。段 1・2）：
+- **プレビューのレベルの近さ**（E32 の `preview_approximates`・`preview_noise_matches_stddev`。レベル 1・2）：
   - ガウスぼかし（r=8・r=3）：最大の差 3〜6、PSNR 46.7〜54.1 dB。
   - アンシャープマスク（amount 120・r=4）：最大の差 26、PSNR 44.5〜46.4 dB。
   - ビネット（amount −60 r=0・amount +50 r=−60）：最大の差 1、PSNR 56.5〜57.5 dB。
-  - ノイズ（amount 32、mono / color）：標準偏差の相対誤差 0.39〜0.65%（段 1：10.19 vs 10.14 / 10.17 vs 10.13、段 2：5.10 vs 5.08 / 5.10 vs 5.06）。
+  - ノイズ（amount 32、mono / color）：標準偏差の相対誤差 0.39〜0.65%（レベル 1：10.19 vs 10.14 / 10.17 vs 10.13、レベル 2：5.10 vs 5.08 / 5.10 vs 5.06）。
 - **メモリの煙の実測**（M4 Max・release。`kura-devtools` の `mem_smoke`、3 スレッド、`bound = est × 1.25 + 4 MiB`）：
   - `jpeg-blur-unsharp-png`（1536×1024・σ=100 ぼかし → r=100 アンシャープ → PNG fast。常時ケース）：読む 9.2 MiB（見積もり 18.0）・通し実測 **23.7 MiB**（見積もりピーク 48.2 MiB：描く 23.7・書く 20.0・持ち越し 13.5＋14.7・基準 2.4 MiB）。
   - `jpeg-24mp-blur250-jpeg`（24MP Rgb8・σ=250 → JPEG）：読む 138.5 MiB（見積もり 274.7）・通し実測 **209.5 MiB**（見積もりピーク 643.1 MiB：描く 162.4・書く 412.0・持ち越し 206.0＋25.1・基準 2.4 MiB）。
   - `jpeg-24mp-rgba-blur250-png`（24MP Rgba8・σ=250 → PNG fast）：読む 138.4 MiB（見積もり 274.7）・通し実測 **276.7 MiB**（見積もりピーク 589.3 MiB：描く 285.3・書く 258.3・持ち越し 206.0＋125.0・基準 2.4 MiB）。
 - **実測：効果単体（24MP・レベル 2、3 スレッド、p50／p95 ms）**（M4 Max・release。`tests/bench_preview.rs` の `bench_filter_effects`。`Est16`＋ビネット真の除算適用後、load average 5.36）：
 
-| 効果 | 8 ビット・段 2（3 スレッド） | 16 ビット・段 2（3 スレッド） | 備考 |
+| 効果 | 8 ビット・レベル 2（3 スレッド） | 16 ビット・レベル 2（3 スレッド） | 備考 |
 |---|---|---|---|
 | ガウスぼかし σ=2 | 5.56／6.10 | 13.08／13.55 | NFR-11（25 ms）内 |
 | ガウスぼかし σ=50 | 8.45／8.88 | 16.35／16.89 | NFR-11 内 |
-| ガウスぼかし σ=250（段 2 で 62.5） | 8.77／9.26 | 16.56／17.27 | `rgba8` も 10.84／11.49 ms（すべて NFR-11 内） |
+| ガウスぼかし σ=250（レベル 2 で 62.5） | 8.77／9.26 | 16.56／17.27 | `rgba8` も 10.84／11.49 ms（すべて NFR-11 内） |
 | アンシャープマスク r=1 | 3.71／4.27 | 3.61／3.75 | NFR-11 内 |
 | アンシャープマスク r=20 | 6.59／6.96 | 6.36／6.70 | NFR-11 内 |
 | アンシャープマスク r=250 | 8.83／9.04 | 7.51／8.32 | NFR-11 内 |
@@ -304,9 +304,9 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
   - `Dim::AtMost` 入力の `crop` 非単調性には保守推論 `Dim::AtMost(w.max()) × Dim::AtMost(h.max())`（`apply` で `clamp(1, W/H)`）、極端アスペクト比 `expand` には `apply`/`apply_region` 冒頭の `cx.limits.check`、小入力＋大 `size` にはクランプ後有効矩形のみの `try_reserve_exact` 確保で防御。
   - 警告：`ColorSpaceAssumed` は段 1〜3 とそろえて段 4 では出さず段 6 で一括見直し。
   - UI（最小欄）：`src/ipc/bindings.ts` 更新、`opsCatalog.ts` の `isParamVisible` で `spec.hidden` を除外、`OpsPanel.tsx` で表示引数に含まれない `i.param` の検証エラーをノードの `role="alert"` に表示（非表示引数エラーの無音消失を防止）、`src/i18n/ja.ts` で `image.rotate90` を「90° 回転」、`image.rotate` を「傾き・回転」とした。傾きの提案（Vision）は段 5／段 7 以降へ送った。
-- **プレビューのレベルの近さ**（E32：`tests/preview.rs` の `preview_approximates`・`preview_rotate_approximates`。`Photo 640×424`、段 1・2）：
+- **プレビューのレベルの近さ**（E32：`tests/preview.rs` の `preview_approximates`・`preview_rotate_approximates`。`Photo 640×424`、レベル 1・2）：
   - `crop/bilinear`（12.5°、`491×325`）：最大の差 27〜30、PSNR 40.2〜41.3 dB。
-  - `crop/lanczos3`（12.5°、`491×325`、段 1 以上は `bilinear`）：最大の差 31〜32、PSNR 39.9〜40.3 dB（等倍高さ `325 ≡ 1 (mod 4)` の `ceil` 端数とフィルタ切替の合算）。
+  - `crop/lanczos3`（12.5°、`491×325`、レベル 1 以上は `bilinear`）：最大の差 31〜32、PSNR 39.9〜40.3 dB（等倍高さ `325 ≡ 1 (mod 4)` の `ceil` 端数とフィルタ切替の合算）。
   - `keep`（−18.5°、`640×424`、乗算済み RGB＋α）：`bilinear` 差 23〜25・PSNR 45.4〜47.3 dB、`lanczos3` 差 28〜29・PSNR 44.7〜45.0 dB。
   - `expand`（15.0°、`728×576`、乗算済み RGB＋α）：`bilinear` 差 25〜27・PSNR 47.0〜48.6 dB、`lanczos3` 差 25〜31・PSNR 46.2〜46.4 dB。
 - **メモリの煙の実測**（M4 Max・release。`kura-devtools` の `mem_smoke`、3 スレッド、`bound = est × 1.25 + 4 MiB`）：
@@ -315,20 +315,20 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
   - `jpeg-24mp-rotate-expand-png`（24MP Rgb8・15.0° `expand` `lanczos3` → PNG fast）：読む 138.4 MiB（見積もり 274.7）・通し実測 **183.5 MiB**（見積もりピーク 571.1 MiB：描く 217.4・書く 357.5・持ち越し 206.0＋7.6・基準 2.4 MiB）。
 - **実測：24MP 回転プレビュー（レベル 2・レベル 1、p50／p95 ms）**（M4 Max・release。`tests/bench_preview.rs` の `bench_rotate_preview_24mp`。12.5° ↔ 12.7° ドラッグ、load average 6.91）：
 
-| 深さ・段・回転 | 3 スレッド | 4 スレッド | 16 スレッド | 備考 |
+| 深さ・レベル・回転 | 3 スレッド | 4 スレッド | 16 スレッド | 備考 |
 |---|---|---|---|---|
-| 8 ビット・段 2・`crop` `lanczos3`（→`bilinear`） | 6.18／8.32 | 4.30／5.40 | 2.18／2.48 | NFR-11（25 ms）内 |
-| 8 ビット・段 2・`crop` `bilinear` | 6.53／9.24 | 4.32／5.41 | 2.09／2.44 | NFR-11 内 |
-| 8 ビット・段 2・`crop` `nearest` | 1.24／1.61 | 0.92／1.09 | 0.50／0.59 | NFR-11 内 |
-| 8 ビット・段 2・`keep` `lanczos3`（→`bilinear`） | 9.06／9.40 | 7.23／7.72 | 2.66／2.79 | NFR-11 内 |
-| 8 ビット・段 2・`expand` `lanczos3`（→`bilinear`） | 10.41／10.85 | 8.23／8.77 | 2.91／3.06 | NFR-11 内 |
-| 16 ビット・段 2・`crop` `lanczos3`（→`bilinear`） | 11.45／15.75 | 8.91／10.80 | 3.84／4.16 | NFR-11 内 |
-| 16 ビット・段 2・`crop` `bilinear` | 12.92／18.65 | 8.85／10.79 | 3.89／4.27 | NFR-11 内 |
-| 16 ビット・段 2・`crop` `nearest` | 1.26／1.74 | 1.08／1.26 | 0.67／0.77 | NFR-11 内 |
-| 16 ビット・段 2・`keep` `lanczos3`（→`bilinear`） | 17.78／18.64 | 13.99／14.48 | 5.33／5.71 | NFR-11 内 |
-| 16 ビット・段 2・`expand` `lanczos3`（→`bilinear`） | 20.26／23.85 | 15.73／17.14 | 5.99／6.59 | NFR-11 内 |
-| 8 ビット・段 1・`crop` / `keep` / `expand`（参考・10 回 p50） | 22.74 / 35.47 / 40.67 | — | — | `nearest`: 4.44 ms |
-| 16 ビット・段 1・`crop` / `keep` / `expand`（参考・10 回 p50） | 44.97 / 70.56 / 80.66 | — | — | `nearest`: 5.16 ms |
+| 8 ビット・レベル 2・`crop` `lanczos3`（→`bilinear`） | 6.18／8.32 | 4.30／5.40 | 2.18／2.48 | NFR-11（25 ms）内 |
+| 8 ビット・レベル 2・`crop` `bilinear` | 6.53／9.24 | 4.32／5.41 | 2.09／2.44 | NFR-11 内 |
+| 8 ビット・レベル 2・`crop` `nearest` | 1.24／1.61 | 0.92／1.09 | 0.50／0.59 | NFR-11 内 |
+| 8 ビット・レベル 2・`keep` `lanczos3`（→`bilinear`） | 9.06／9.40 | 7.23／7.72 | 2.66／2.79 | NFR-11 内 |
+| 8 ビット・レベル 2・`expand` `lanczos3`（→`bilinear`） | 10.41／10.85 | 8.23／8.77 | 2.91／3.06 | NFR-11 内 |
+| 16 ビット・レベル 2・`crop` `lanczos3`（→`bilinear`） | 11.45／15.75 | 8.91／10.80 | 3.84／4.16 | NFR-11 内 |
+| 16 ビット・レベル 2・`crop` `bilinear` | 12.92／18.65 | 8.85／10.79 | 3.89／4.27 | NFR-11 内 |
+| 16 ビット・レベル 2・`crop` `nearest` | 1.26／1.74 | 1.08／1.26 | 0.67／0.77 | NFR-11 内 |
+| 16 ビット・レベル 2・`keep` `lanczos3`（→`bilinear`） | 17.78／18.64 | 13.99／14.48 | 5.33／5.71 | NFR-11 内 |
+| 16 ビット・レベル 2・`expand` `lanczos3`（→`bilinear`） | 20.26／23.85 | 15.73／17.14 | 5.99／6.59 | NFR-11 内 |
+| 8 ビット・レベル 1・`crop` / `keep` / `expand`（参考・10 回 p50） | 22.74 / 35.47 / 40.67 | — | — | `nearest`: 4.44 ms |
+| 16 ビット・レベル 1・`crop` / `keep` / `expand`（参考・10 回 p50） | 44.97 / 70.56 / 80.66 | — | — | `nearest`: 5.16 ms |
 
   8 ビット・16 ビットとも全キャンバス（`crop`・`keep`・`expand`）・全フィルタで 3 スレッド NFR-11（25 ms）内を達成した。
 
@@ -358,7 +358,7 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
   - **エディタ統合（`kura-core`・`src-tauri`・フロント）**：
     - ［自動］（A）は `Step::AutoAdjust { node }` として `edit_step` / `RequestQueue` に統合（`Editor::run` で rayon プール外から `admit_preview` を確保し、`outside_the_pools` を厳守）。入力 0 は解析キャッシュ → 入力直読み/`peek_value` → 部分計画の `render_area(&prefix_plan, ..., Area::All)` で取得（下流の `cache.last` や `focus` ピンを破壊しない）し、`Edit::SetParams` の 1 操作（Undo 1 操作）として確定する（`adjust.levels` は `master` のみ設定し `red`・`green`・`blue` を既定恒等へ戻す）。
     - 表示用ヒストグラムは IPC `edit_histogram(session, frame)`（`EditHistogramDto { rev, frame, r, g, b, y, count }`）を追加。`coarse_level_for_long_edge(full, 512)` で長辺 ≥ 512 px の最も粗いレベルを選び、段 7 の傾き提案とも共有できる内部基盤 `render_coarse_whole`（`CoarseTarget::{Output, NodeInput}`）が `render_area(..., Area::whole_frame(frame))` で描画しつつ `SEAM_NODE` の `cache.last` を `take_last`/`restore_last` で保護する。`Latest` は supersede せず自身のキャンセルを監視して中断時は `null` を返し、`State::histograms` に最大 8 件キャッシュする。フロントは `imageStore.ts` でアイドル時に取得し古い `rev`/`frame` を破棄、`ImageParts.tsx` で 1 枚の画像の `adjust.levels`・`adjust.white_balance` に［自動］ボタンを追加した（本格ヒストグラム UI と Vision 傾き提案は段 7 のモック承認へ送る）。
-- **プレビューのレベルの近さ**（E32：`tests/preview.rs` の `preview_approximates`。`Photo 640×424`、段 1・2）：
+- **プレビューのレベルの近さ**（E32：`tests/preview.rs` の `preview_approximates`。`Photo 640×424`、レベル 1・2）：
   - `adjust.auto_levels`（`clip: 1.0, perChannel: false`）：最大の差 23 / 21、PSNR 50.0 / 48.0 dB（上限 32）。
   - `adjust.auto_levels`（`clip: 1.0, perChannel: true`）：最大の差 16 / 18、PSNR 53.2 / 52.7 dB（上限 32）。
   - `adjust.auto_white_balance`（`amount: 100.0`）：最大の差 13 / 11、PSNR 54.6 / 54.3 dB（上限 16）。
@@ -368,12 +368,12 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
 |---|---|---|---|---|
 | 8 ビット `image.histogram`（等倍） | 10.24／10.36 | 7.90／8.31 | 2.84／3.07 | 30 回 |
 | 16 ビット `image.histogram`（等倍） | 13.21／13.40 | 10.02／10.28 | 3.74／4.15 | 30 回 |
-| 表示用ヒストグラム `count_raster`（段 3: 750×500） | 0.20／0.26 | 0.20／0.20 | 0.16／0.21 | 30 回 |
-| 8 ビット 段 2 `auto_levels` 引数変更（チェーン `exposure → auto → tone`） | 1.84／1.97 | 1.27／1.36 | 0.79／1.02 | NFR-11（25 ms）内 |
-| 8 ビット 段 2 `auto_white_balance` 引数変更（チェーン `exposure → auto → tone`） | 1.82／1.93 | 1.44／1.55 | 0.77／0.95 | NFR-11 内 |
-| 16 ビット 段 2 `auto_levels` 引数変更（チェーン `exposure → auto → tone`） | 3.10／3.50 | 2.33／2.48 | 1.41／1.61 | NFR-11 内 |
-| 16 ビット 段 2 `auto_white_balance` 引数変更（チェーン `exposure → auto → tone`） | 5.17／5.36 | 3.70／3.79 | 2.37／3.25 | NFR-11 内 |
-| 8 ビット 段 2 上流 `exposure` 変更 → `auto_levels`（記録） | 86.38／89.11 | 65.73／70.29 | 22.86／23.70 | 10 回（p50／最大）。NFR-11 対象外 |
+| 表示用ヒストグラム `count_raster`（レベル 3: 750×500） | 0.20／0.26 | 0.20／0.20 | 0.16／0.21 | 30 回 |
+| 8 ビット レベル 2 `auto_levels` 引数変更（チェーン `exposure → auto → tone`） | 1.84／1.97 | 1.27／1.36 | 0.79／1.02 | NFR-11（25 ms）内 |
+| 8 ビット レベル 2 `auto_white_balance` 引数変更（チェーン `exposure → auto → tone`） | 1.82／1.93 | 1.44／1.55 | 0.77／0.95 | NFR-11 内 |
+| 16 ビット レベル 2 `auto_levels` 引数変更（チェーン `exposure → auto → tone`） | 3.10／3.50 | 2.33／2.48 | 1.41／1.61 | NFR-11 内 |
+| 16 ビット レベル 2 `auto_white_balance` 引数変更（チェーン `exposure → auto → tone`） | 5.17／5.36 | 3.70／3.79 | 2.37／3.25 | NFR-11 内 |
+| 8 ビット レベル 2 上流 `exposure` 変更 → `auto_levels`（記録） | 86.38／89.11 | 65.73／70.29 | 22.86／23.70 | 10 回（p50／最大）。NFR-11 対象外 |
 
   案 1 により、自動補正の引数ドラッグは 8 ビット・16 ビットとも 3 スレッドで p95 1.9〜5.4 ms と NFR-11（25 ms）を十分な余裕で達成した。一方、上流操作を変更すると等倍再描画＋等倍ヒストグラム＋`SEAM_NODE` 再縮小が走るため 3 スレッド 86.4 ms となり、§19.9 の計画どおり NFR-11 対象外として記録する。
 
@@ -402,7 +402,7 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
   - `kura-mac`（`src/horizon.rs`・`swift/Sources/KuraMac/Horizon.swift`、`MacHorizonDetector`）に Apple Vision `VNDetectHorizonRequest` による水平線検出 FFI を実装し、macOS 26 実機テスト（傾斜画像で角度検出＋非水平画像で `None`）を通過した。
   - `kura-core::edit::editor`（`image_tools.rs`・`histogram.rs`・`view.rs`・`tile.rs`・`mod.rs`）に独立キャッシュ付き比較表示 `compare_view`（`/edit/{session}/compare/{key}/{level}/{frame}/{tx}/{ty}[.png]`、`ImageCompareMapping`）、`histogram` の `CoarseTarget::{Output, NodeInput}` 対応、`detect_horizon`、`Step::WhiteBalancePick`（`white_balance_pick_step`）、`Step::ApplyPreset`（`apply_preset_step`：`doc::compose_at`＋`Edit::Replace`）、`EditImageViewDto.nodes`（`build_node_infos`）、`RecipeSummaryDto.ops` を追加し、`src-tauri` IPC と `src/ipc/bindings.ts` へ配線した。
 - **フロントエンド（`src/features/editor/**`・`src/features/recipes/SaveRecipeSheet.tsx`・`src/lib/keys.ts`・`src/styles/tokens.css`）**：
-  - `OpsPanel.tsx` / `Editor.module.css` を画像・音声共通の**案 A（インライン・アコーディオン型）**へ刷新（上部固定・中央単一スクロール・下部固定、重複 `<h3>` 廃止、1 操作［リセット］、4px ポインタドラッグ 1 手並べ替え、`selectedBy === 'key'` 限定フォーカス移動）。
+  - `OpsPanel.tsx` / `Editor.module.css` を画像・音声共通の**案 A（インライン・アコーディオン型）**へ刷新（上部固定・中央単一スクロール・下部固定、重複 `<h3>` 廃止、1 操作［リセット］、4px ポインタドラッグ 1 操作並べ替え、`selectedBy === 'key'` 限定フォーカス移動）。
   - `src/features/editor/image/widgets/` に `HistogramBox`（`kura.editor.histogramOpen` 保持、折りたたみ時 IPC 抑止）と 6 種の専用部品（`CurvesEditor`＋`curvesMath.ts`・`LevelsEditor`・`ColorBalanceEditor`・`ChannelMixerEditor`・`WhiteBalanceEditor`・`RotateEditor`）を実装し、`paramSend.ts` の `cancelParamDrag()` へ全ドラッグを統合、M6（他点・他欄 `f64` 非再量子化）・M3（出力／ノード入力ヒストグラム独立管理・supersede 自動再試行）を徹底した。
   - `CanvasController`・`imageStore.ts`・`imageKeys.ts`・`ImageParts.tsx`・`EditorCanvas.tsx`・`ToolSettings.tsx` に非破壊ホールド比較（独立 `compareTiles`・軸ごと `scaleX`/`scaleY`・解除時 0 ms 復元・JIS `]`/`}` 厳密除外・`data-key-owner` キー保護）・WB スポイト（逆写像不能時の自動ノード入力切替）・回転 3×3 水平確認グリッド・形式拡張バッジ（`formatWiden.ts`）・分類 2 列 `AddOpPopover`・`PresetPopover`（レシピ見本モード非表示）・`SaveRecipeSheet` `presetDefaults` を実装した。
   - `docs/design/mockups/ImageAdjust.html` を案 A アコーディオン・ホールド比較一本化へ同期し、全フロントエンド単体テスト・lint・typecheck・format 検証を通過した。

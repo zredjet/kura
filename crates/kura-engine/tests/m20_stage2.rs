@@ -840,7 +840,7 @@ fn render_area_with_partial_global_input_branch() {
 }
 
 /// E64-5：多入力 `Engine::delta` の健全性と締まり具合（`top`/`mask`/`base` 局所編集・
-/// `opacity`/`offset`/`enabled` 変更・形式変化・`Indexed8` パレット変化・複合手・継ぎはぎ一致）。
+/// `opacity`/`offset`/`enabled` 変更・形式変化・`Indexed8` パレット変化・複合の編集操作・継ぎはぎ一致）。
 #[test]
 fn delta_multi_input_sound_and_tight_for_branch_edits() {
     let engine = engine();
@@ -1088,7 +1088,7 @@ fn delta_multi_input_sound_and_tight_for_branch_edits() {
     );
     assert!(empty_area.is_empty(), "opacity=0 は空: {empty_area:?}");
 
-    // 8. 複合手：offset 移動＋opacity=0＋top ブラシ塗りを 1 操作で同時に変えても健全
+    // 8. 複合の編集操作：offset 移動＋opacity=0＋top ブラシ塗りを 1 操作で同時に変えても健全
     let g_combo = build(
         vec![],
         vec![stroke_rgba(15, 15, 7, [255, 255, 0, 255])],
@@ -1098,7 +1098,7 @@ fn delta_multi_input_sound_and_tight_for_branch_edits() {
         true,
     );
     check_pair(
-        "複合手（offset+opacity=0+topブラシ）",
+        "複合の編集操作（offset+opacity=0+topブラシ）",
         &g0,
         &g_combo,
         true,

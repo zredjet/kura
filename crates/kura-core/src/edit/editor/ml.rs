@@ -4681,7 +4681,7 @@ pub fn ml_sam_select_with_op(
         ResolvedMask::Superseded => return Ok(MlSelectOutcome::Superseded),
     };
 
-    // Phase 4: State ロック再取得 → fixed_pool & ml_pins 登録 → 基準選択 S0 へ 1 手合成
+    // Phase 4: State ロック再取得 → fixed_pool & ml_pins 登録 → 基準選択 S0 へ 1 操作合成
     let mut redundant_pins: Vec<BlobPin> = Vec::new();
     let mut unused_pin: Option<BlobPin> = None;
     let mut evicted_pins: Vec<BlobPin> = Vec::new();

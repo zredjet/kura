@@ -1313,7 +1313,7 @@ fn e88_9_bench_24mp_stage2_all_four_effects_preview() {
         .unwrap();
     });
 
-    // 1 手計測：毎回異なる (blur, offset_x) でキャッシュ外れさせつつ 4 効果同時適用＋24MP 背景合成（15 回）
+    // 1 操作計測：毎回異なる (blur, offset_x) でキャッシュ外れさせつつ 4 効果同時適用＋24MP 背景合成（15 回）
     let mut times_ms = Vec::with_capacity(15);
     for i in 0..15u16 {
         let gi = make_graph(16 + i * 2, 16 + i32::from(i) * 4);

@@ -47,7 +47,7 @@ pub const PINNED_KEY: &str = "analysis.pinned";
 pub const READ_ID: &str = "kura.read";
 /// 読み取りの記録のバージョン。
 pub const READ_V: u16 = 1;
-/// 波形の最も細かいレベルのビンの数の上限（5 分の 44.1 kHz で 4,096 フレームの段＝約 34 KB）。
+/// 波形の最も細かいレベルのビンの数の上限（5 分の 44.1 kHz で 4,096 フレームのレベル＝約 34 KB）。
 pub const PEAKS_MAX_BINS: u64 = 4_096;
 /// 読まずに形式から事実を書く形式（決定 5：透過なし・色数は計測しない（NULL）・ドット絵でない・1 コマ。読むと 24MP で 1 件
 /// 100〜166 ms かかるため。`facts::from_format`）。
@@ -536,7 +536,7 @@ mod tests {
         );
     }
 
-    /// 波形のレベル：最も細かいレベルはビンが 4,096 以下になる段（5 分の 44.1 kHz で 4,096 フレームのレベル）、粗い方は 65,536。
+    /// 波形のレベル：最も細かいレベルはビンが 4,096 以下になるレベル（5 分の 44.1 kHz で 4,096 フレームのレベル）、粗い方は 65,536。
     #[test]
     fn peaks_levels_follow_the_length() {
         let p = |frames: u64| {

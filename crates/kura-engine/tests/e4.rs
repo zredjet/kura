@@ -674,7 +674,7 @@ fn random_step(
     }
 }
 
-/// 計画の比べる内容：各ノードの（ID・推論・申告・キー）、出力の形、最後の利用側、計算コストの合計、段。
+/// 計画の比べる内容：各ノードの（ID・推論・申告・キー）、出力の形、最後の利用側、計算コストの合計、レベル。
 type Summary = (
     Vec<(NodeId, Inferred, Vec<Need>, Option<Digest>)>,
     Vec<(OutputId, Shape)>,
@@ -2429,7 +2429,7 @@ fn editor_path_matches_batch_path_on_branching_dag_edits() {
 /// M21 段 3（E4・E71）：マスク付き調整ダイヤモンド・`mask.fill`・`mask.erase` の `BackboneUnit` 編集
 /// （`AddNode`/`MoveNode`/`RemoveNode`/`SetParam`/`Undo`/`Redo`）で、エディタ経路（`compile_snapshot`＋
 /// `render_cached`・キャッシュ上限 0 / 64 KiB / 16 MiB・3 スレッド）と一括経路（正規 JSON 往復 →
-/// `load`/`compile`/`render`・1 / 16 スレッド）の計画・警告・出力ダイジェスト・PNG バイト列が全手で一致する。
+/// `load`/`compile`/`render`・1 / 16 スレッド）の計画・警告・出力ダイジェスト・PNG バイト列がすべての編集操作で一致する。
 #[test]
 fn editor_path_matches_batch_path_on_m21_backbone_unit_edits() {
     let editor_engine = Engine::new().unwrap();

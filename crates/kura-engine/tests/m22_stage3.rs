@@ -1953,7 +1953,7 @@ fn e74_7_multi_primary_remove_unused_inputs_and_recipe_from_doc() {
     assert_eq!(r_blank.graph.inputs[0].id, InputId(0));
     assert_eq!(r_blank.graph.inputs[0].decode, DecodeOptions::default());
 
-    // 5. Undo で InputId(0) が復活し、さらにもう 1 手戻すと初期の InputId(0, 1, 2) に戻る
+    // 5. Undo で InputId(0) が復活し、さらにもう 1 操作戻すと初期の InputId(0, 1, 2) に戻る
     s.undo().unwrap();
     s.undo().unwrap();
     s.undo().unwrap();

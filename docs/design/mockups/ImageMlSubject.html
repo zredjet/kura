@@ -1986,7 +1986,7 @@
         時は <code>アンチエイリアス</code> のみ残し <code>shapeHint</code> 省略で <code>≤ 540px</code>）、②
         右パネル上部スリムヒストグラム＋<code>.blendActionGroup</code> 4 ボタンを維持した不透明度直下
         <code>［背景を削除］</code> クイック行（透明 <code>image.blank</code> ＋最下層
-        <code>LayerKind::Image</code> 1 手昇格）、③ 別プロセス <code>--kura-ml-worker</code> 推論中の進捗＆
+        <code>LayerKind::Image</code> 1 操作昇格）、③ 別プロセス <code>--kura-ml-worker</code> 推論中の進捗＆
         <code>［中止］(Esc)</code>、④ 上流編集後の L4 <code>マスク</code> タブ
         <code>［マスクを作り直す］</code>、⑤ 未検出トーストを実寸（<code>1280×800</code>・<code>960×600</code>）で確認できます。
       </p>
@@ -2919,7 +2919,7 @@
         <h2>非破壊切り抜き＆明示の作り直し</h2>
         <p>
           「背景を削除」は元画像を壊さず透明 <code>image.blank</code> ＋最下層 <code>LayerKind::Image</code>＋ML
-          マスクへ 1 手昇格（<code>⌘Z</code> 1 操作復帰、通常保存・GC 照合でも ICC/EXIF 継承）。上流編集時も自動再計算せず、L4
+          マスクへ 1 操作昇格（<code>⌘Z</code> 1 操作復帰、通常保存・GC 照合でも ICC/EXIF 継承）。上流編集時も自動再計算せず、L4
           <code>マスク</code> タブの <code>［マスクを作り直す］</code> 押下時のみルートの <code>Fixed</code> を 1 操作で差し替えます。
         </p>
       </article>

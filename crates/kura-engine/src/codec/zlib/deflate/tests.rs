@@ -117,7 +117,7 @@ fn noise_is_stored() {
     let data: Vec<u8> = (0..400_000).map(|_| rng.next_u32() as u8).collect();
     for level in LEVELS {
         let z = check_round_trip(&data, level, "雑音");
-        // 先頭 2・Adler 4・ブロック（記号 16,384 個）ごとに 5 バイト
+        // ヘッダ 2・Adler 4・ブロック（記号 16,384 個）ごとに 5 バイト
         assert!(
             z.len() <= data.len() + data.len() / 16_384 * 5 + 64,
             "{level:?} {}",

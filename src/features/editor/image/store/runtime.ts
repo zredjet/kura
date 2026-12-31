@@ -152,15 +152,15 @@ export interface ImageRuntime {
   transformPreviewInFlight: boolean;
   /** 飛行中の変形プレビュー要求の通し番号。 */
   transformPreviewFlyingSeq: number | null;
-  /** 変形プレビュー世代（確定・キャンセル・別手で進める）。 */
+  /** 変形プレビュー世代（確定・キャンセル・別の編集操作で進める）。 */
   transformPreviewGen: number;
   /** 進行中ドラッグで 1 回以上 `SetLayerTransform(preview)` を送ったか。 */
   transformHasPreviewed: boolean;
-  /** 矢印キー・数値欄の `merge` 変形手が未封印か。 */
+  /** 矢印キー・数値欄の `merge` 変形の編集操作が未封印か。 */
   transformMergePending: boolean;
   /** 確定／merge 変形操作の送信世代番号（最新送信の応答完了時のみ `pendingTransformRect` を解放する）。 */
   transformCommitSeq: number;
-  /** 飛行中の確定／merge 変形手を含む要求の `(req.seq, commitSeq)`。 */
+  /** 飛行中の確定／merge 変形の編集操作を含む要求の `(req.seq, commitSeq)`。 */
   transformCommitFlying: { reqSeq: number; commitSeq: number } | null;
   /** 未送信の最新自由変形／ワープ仮更新（単一スロット最新合流。M24 段 5）。 */
   pendingFreeTransformPreview: { step: EditStepDto; gen: number } | null;
@@ -168,7 +168,7 @@ export interface ImageRuntime {
   freeTransformPreviewInFlight: boolean;
   /** 飛行中の自由変形／ワープ仮更新要求の通し番号。 */
   freeTransformPreviewFlyingSeq: number | null;
-  /** 自由変形／ワープ仮更新の世代番号（確定・取消・切替・別手で単調増加）。 */
+  /** 自由変形／ワープ仮更新の世代番号（確定・取消・切替・別の編集操作で単調増加）。 */
   freeTransformPreviewGen: number;
   /** 現セッションで 1 回以上 Rust へ自由変形／ワープ仮更新を送ったか。 */
   freeTransformHasPreviewed: boolean;
@@ -180,7 +180,7 @@ export interface ImageRuntime {
   perspectivePreviewInFlight: boolean;
   /** 飛行中の遠近の補正仮更新要求の通し番号。 */
   perspectivePreviewFlyingSeq: number | null;
-  /** 遠近の補正仮更新の世代番号（確定・取消・切替・別手で単調増加）。 */
+  /** 遠近の補正仮更新の世代番号（確定・取消・切替・別の編集操作で単調増加）。 */
   perspectivePreviewGen: number;
   /** 現セッションで 1 回以上 Rust へ遠近の補正仮更新を送ったか。 */
   perspectiveHasPreviewed: boolean;
@@ -224,7 +224,7 @@ export interface ImageRuntime {
   textPreviewInFlight: boolean;
   /** 飛行中の文字仮更新要求の通し番号。 */
   textPreviewFlyingSeq: number | null;
-  /** 文字仮更新世代（確定・取消・別手で単調増加）。 */
+  /** 文字仮更新世代（確定・取消・別の編集操作で単調増加）。 */
   textPreviewGen: number;
   /** 現セッションで 1 回以上 Rust へ文字仮更新を送ったか。 */
   textHasPreviewed: boolean;
@@ -238,7 +238,7 @@ export interface ImageRuntime {
   shapePreviewInFlight: boolean;
   /** 飛行中の図形仮更新要求の通し番号。 */
   shapePreviewFlyingSeq: number | null;
-  /** 図形仮更新世代（確定・取消・別手で単調増加）。 */
+  /** 図形仮更新世代（確定・取消・別の編集操作で単調増加）。 */
   shapePreviewGen: number;
   /** 現セッションで 1 回以上 Rust へ図形仮更新を送ったか。 */
   shapeHasPreviewed: boolean;
@@ -252,7 +252,7 @@ export interface ImageRuntime {
   effectsPreviewInFlight: boolean;
   /** 飛行中の効果仮更新要求の通し番号。 */
   effectsPreviewFlyingSeq: number | null;
-  /** 効果仮更新世代（確定・取消・別手で単調増加）。 */
+  /** 効果仮更新世代（確定・取消・別の編集操作で単調増加）。 */
   effectsPreviewGen: number;
   /** 現セッションで 1 回以上 Rust へ効果仮更新を送ったか。 */
   effectsHasPreviewed: boolean;

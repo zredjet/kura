@@ -1163,7 +1163,7 @@ impl Run<'_> {
     }
 }
 
-/// 最も細かいレベルから作った波形のレベルの結果を、引数 `want`（正規の形にする前の `peaks_params`）の段に合わせる
+/// 最も細かいレベルから作った波形のレベルの結果を、引数 `want`（正規の形にする前の `peaks_params`）のレベルに合わせる
 /// （`Peaks::coarsen`。細かいレベルを落とすだけで、サンプルから `compute(want)` したものと同じ）。引数が同じならそのまま。
 fn coarsen_peaks(
     registry: &AnalysisRegistry,

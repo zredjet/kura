@@ -2,7 +2,7 @@
 //!
 //! - 形（`Graph::check_structure` と同じ規則）：足すノードの ID は `next_id` から払い出し（`< MAX_USER_NODE_ID`）、
 //!   既存線形 3 操作（`AddNode`・`RemoveNode`・`MoveNode`）はメインチェーン（出力 0 から入力 0 をたどる主チェーン）に対する操作として扱い、
-//!   DAG 構造手（`InsertSubgraph`・`RemoveSubgraph`・`RewireNode`・`AddInput`・`RemoveUnusedInputs`）と合わせて
+//!   DAG 構造の編集操作（`InsertSubgraph`・`RemoveSubgraph`・`RewireNode`・`AddInput`・`RemoveUnusedInputs`）と合わせて
 //!   非循環検査および決定的な深さ優先トポロジ順（DFS 順）への整列を保証する。
 //! - 読み直せること（E8）：変えたノードの（操作, バージョン, 引数）が実装に結び付くこと。そのバージョンの実装があれば正規の形の引数で
 //!   必ず通るので、移行するノードだけ `Registry::resolve` に通す。

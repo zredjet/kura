@@ -1,6 +1,6 @@
 //! M20 段 5 受け入れテスト（docs/editing.md §20.5・§17 E67）：
 //! - 既存線形 3 操作（`AddNode`/`RemoveNode`/`MoveNode`）のメインチェーン互換とダイヤモンド安全検査
-//! - 最小 DAG 構造手（`InsertSubgraph`/`RemoveSubgraph`/`RewireNode`/`AddInput`/`RemoveUnusedInputs`）
+//! - 最小 DAG 構造の編集操作（`InsertSubgraph`/`RemoveSubgraph`/`RewireNode`/`AddInput`/`RemoveUnusedInputs`）
 //! - 1 回の Undo/Redo・差分計画（`compile_snapshot`）の `Arc<SNode>` / `Arc<PlannedNode>` 共有・不正操作の無汚染拒否
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -284,7 +284,7 @@ fn e67_layer_branch_insert_edit_backbone_and_layer_reorder() {
         vec![blank1, paint1, blend1, exp]
     );
 
-    // 4. 既存 blend1 の任意ポート 2（mask）へマスクブランチを NodeInput splice で 1 手追加
+    // 4. 既存 blend1 の任意ポート 2（mask）へマスクブランチを NodeInput splice で 1 操作追加
     let mask_paint = sess
         .commit(
             &engine,

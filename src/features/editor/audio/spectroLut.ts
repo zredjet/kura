@@ -4,7 +4,7 @@
  * - 色はトークン `--spectro-0`〜`--spectro-4` の 5 レベル（無彩色の明るさのレベル。アクセントを含めない）。レベルの間は直線で補う。
  * - 強さ（タイルの u8。dB = q/2 − 120）は、下限（−60・−90・−120 dB。既定 −90）を `--spectro-0`、0 dB を `--spectro-4` に
  *   直線で写像する。下限より下は `--spectro-0`、0 dB を超えたら `--spectro-4`。傾きの補正はかけない。
- * - 塗るのはフロント：256 レベルの表（`buildSpectroLut`）を作り、タイル 1 枚を幅 = 列・高さ = 帯域の画素にする（`paintSpecTile`。
+ * - 塗るのはフロント：256 段階の表（`buildSpectroLut`）を作り、タイル 1 枚を幅 = 列・高さ = 帯域の画素にする（`paintSpecTile`。
  *   上の行が高い帯域）。下限・色を替えても Rust のタイルは作り直さない。
  */
 
@@ -44,7 +44,7 @@ export function spectroLevel(q: number, floor: number): number {
 }
 
 /**
- * 256 レベルの色の表（u8 の値 → 色。`Uint32Array` の 1 要素が ImageData の 1 画素のバイトの並びのまま）。段 `stops` は暗い順で
+ * 256 段階の色の表（u8 の値 → 色。`Uint32Array` の 1 要素が ImageData の 1 画素のバイトの並びのまま）。段 `stops` は暗い順で
  * 2 つ以上。
  */
 export function buildSpectroLut(stops: readonly Rgba[], floor: number): Uint32Array {

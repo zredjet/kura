@@ -701,7 +701,7 @@ impl EditSession {
         self.open_merge = None;
     }
 
-    /// 1 手戻す（仮の値を捨て、区切ってから）。戻った先の番号、戻れなければ None。
+    /// 1 操作戻す（仮の値を捨て、区切ってから）。戻った先の番号、戻れなければ None。
     pub fn undo(&mut self) -> Option<Rev> {
         self.discard_provisional();
         self.open_merge = None;
@@ -712,7 +712,7 @@ impl EditSession {
         Some(self.head_rev())
     }
 
-    /// 1 手進める（仮の値を捨て、区切ってから）。進んだ先の番号、進めなければ None。
+    /// 1 操作進める（仮の値を捨て、区切ってから）。進んだ先の番号、進めなければ None。
     pub fn redo(&mut self) -> Option<Rev> {
         self.discard_provisional();
         self.open_merge = None;

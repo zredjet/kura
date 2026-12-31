@@ -818,7 +818,7 @@ pub(super) fn bench(ctx: &mut Ctx) -> Result<(), String> {
 
         let mut ed = AudioEditor::open(&session, item, frames)?;
         ed.setup()?;
-        // 足す編集操作（全体に効く）のあとのバックグラウンド処理：開いたときの土台（ライブラリの段）から作り直す
+        // 足す編集操作（全体に効く）のあとのバックグラウンド処理：開いたときの土台（ライブラリのレベル）から作り直す
         settled(
             ctx,
             &mut ed,

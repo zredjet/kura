@@ -1302,10 +1302,10 @@ fn e89_4_layer_effects_0_drift_toggle_remove_and_disallowed_targets() {
     let redo_clear = env.ok_step(&sid, vec![Step::Redo]);
     assert_eq!(find_layer(&redo_clear, lid).offset, body_offset);
     assert!(!find_layer(&redo_clear, lid).effects_enabled);
-    // 後続の RemoveNode テストのため、非ゼロ pad 状態（stroke のみ）へ 1 手戻しておく
+    // 後続の RemoveNode テストのため、非ゼロ pad 状態（stroke のみ）へ 1 操作戻しておく
     env.ok_step(&sid, vec![Step::Undo]);
 
-    // 7. 操作タブからの Edit::RemoveNode(fx_id) でも 1 手撤去＆offset 復元＆0px ドリフト
+    // 7. 操作タブからの Edit::RemoveNode(fx_id) でも 1 操作撤去＆offset 復元＆0px ドリフト
     let rm_out = env.ok_step(
         &sid,
         vec![Step::Commit {

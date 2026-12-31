@@ -519,7 +519,7 @@ pub enum EditStepDto {
     ConvertShapeToPath {
         layer: u32,
     },
-    /// レイヤー効果（`layer.effects` v1）を追加・更新する（`effects_pad` 差分を 1 手原子補償。M25 段 4）。
+    /// レイヤー効果（`layer.effects` v1）を追加・更新する（`effects_pad` 差分を 1 操作原子補償。M25 段 4）。
     SetLayerEffects {
         layer: u32,
         #[specta(type = JsonValue)]

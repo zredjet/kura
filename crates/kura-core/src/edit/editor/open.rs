@@ -924,7 +924,7 @@ fn finish_open(
     };
     if let (Some(a), Some(input)) = (&st.audio, st.inputs.get(&InputId(0))) {
         editor.lock_published().input = Some((input.value.clone(), a.input.decoder.clone()));
-        // 土台は最初の世代（下書きから開いて編集操作があれば、修正し終えるまでの仮の段）
+        // 土台は最初の世代（下書きから開いて編集操作があれば、修正し終えるまでの仮のレベル）
         if let Some((generation, base)) = a.peaks.shown() {
             editor.publish_peaks(generation, base);
         }
@@ -980,7 +980,7 @@ fn lend_audio_input(editor: &Editor, parts: &OpenParts, st: &State) {
     }
 }
 
-/// 波形のレベルの土台（ライブラリの解析の段）：ヘッドが元（バージョン 0）・入力の記録の値のダイジェストが事実の行と同じ・出力に量子化が
+/// 波形のレベルの土台（ライブラリの解析のレベル）：ヘッドが元（バージョン 0）・入力の記録の値のダイジェストが事実の行と同じ・出力に量子化が
 /// ない、をすべて満たせば、レベルのファイル（長い音声は粗いレベルだけのことがある。`audio::peaks::read_base`）と、空の文書から
 /// 今の文書までに変わった区間（`Engine::delta`）。ほかは None。
 fn audio_base(

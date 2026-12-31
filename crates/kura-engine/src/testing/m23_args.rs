@@ -1888,7 +1888,7 @@ fn run_preview_continue_session_case(
                 }
             }
             5 => {
-                // commit_preview（Step または Merge）：preview_continue_if 経由時は merge == None で履歴が 1 手増える
+                // commit_preview（Step または Merge）：preview_continue_if 経由時は merge == None で履歴が 1 操作増える
                 if session.is_provisional() {
                     let len_before = session.history_len();
                     let can_grow = len_before < session.limits().max_steps && !session.can_redo();

@@ -1001,7 +1001,7 @@ describe('出力の形式の行：この環境で書けない形式（M13 段 7�
       vi.mocked(listEditFormats).mockResolvedValueOnce(rowsWith(mp3));
     const mp3Row = () =>
       useEditorStore.getState().writableFormats?.find((r) => r.format === 'mp3')?.available;
-    /** 1 手送って結果を受ける（既定は確定の結果）。 */
+    /** 1 操作送って結果を受ける（既定は確定の結果）。 */
     async function hand(over: Partial<EditStepResultDto> = {}) {
       vi.mocked(stepEdit).mockImplementationOnce(async () => result(over));
       act(() => {

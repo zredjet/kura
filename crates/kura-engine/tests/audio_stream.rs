@@ -667,7 +667,7 @@ fn presolved_measurement_equals_run() {
 }
 
 /// E40：波形のレベルの部分更新をストリームに載せた `Patcher` は、変わった区間（推論）のチャンクだけを流して、新しい出力を `compute`
-/// したものと同じ段を組む。フェードの長さ・ゲインの編集操作と、`finest`／`coarsest` の組で。
+/// したものと同じレベルを組む。フェードの長さ・ゲインの編集操作と、`finest`／`coarsest` の組で。
 #[test]
 fn patcher_equals_compute() {
     use kura_engine::analysis::audio::peaks::{Patcher, PeaksParams, compute};

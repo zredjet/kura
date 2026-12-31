@@ -490,7 +490,7 @@ describe('M24 段 6：遠近の補正（⇧C）', () => {
     expect(screen.getByRole('button', { name: t.transform.apply })).toBeInTheDocument();
   });
 
-  it('T2: sliders ライブ仮更新・詳細ポップオーバー（縦横比／余白／補間／リセット）・未変更 0 手閉じ・Enter 1 操作確定', async () => {
+  it('T2: sliders ライブ仮更新・詳細ポップオーバー（縦横比／余白／補間／リセット）・未変更なら 0 操作で閉じる・Enter 1 操作確定', async () => {
     await openTestDoc(null, []);
     render(
       <div data-editor-stage="" tabIndex={-1}>
@@ -1355,7 +1355,7 @@ describe('M24 段 6：SpaceMap::Reset 2 層通知 UI', () => {
     expect(vi.mocked(getAsset)).toHaveBeenCalledTimes(1);
     expect(useNoticeStore.getState().message).toBeNull();
 
-    // 確定手（provisional: false, spaceReset: false → true）でトーストがちょうど 1 回発火
+    // 確定した編集操作（provisional: false, spaceReset: false → true）でトーストがちょうど 1 回発火
     vi.mocked(stepEdit).mockImplementationOnce(async () =>
       makeStepResult(tree, nodes, {
         rev: rev++,

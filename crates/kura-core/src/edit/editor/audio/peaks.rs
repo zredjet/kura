@@ -18,7 +18,7 @@
 //!   新しい世代で公開し、それまでは前のレベルを出す（`pending`）。流せない（ソースの読みのエラー・予算の拒否）ときは組みかけを残して
 //!   止め、次の区切りで続きから試す（進捗は戻らないので、読めない間は 1 チャンクも進まず、表示の情報の `work_stalled` が立つ）。
 //!   warn は失敗が続く間は最初の 1 回だけ（流せたら数え直す）。
-//! - **予算**：公開した段 2 つと組んでいるレベルの部分を、表示の値と一緒に `CacheLease::extra` で数える。
+//! - **予算**：公開したレベル 2 つと組んでいるレベルの部分を、表示の値と一緒に `CacheLease::extra` で数える。
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -581,7 +581,7 @@ fn library_params(frames: u64) -> Option<PeaksParams> {
     serde_json::from_value(crate::analysis::plan::peaks_params(frames)).ok()
 }
 
-/// ライブラリの解析のレベルのファイルを土台として読む。段の並びがエディタのレベル（`PeaksParams::default()`）か、解析のジョブが
+/// ライブラリの解析のレベルのファイルを土台として読む。レベルの並びがエディタのレベル（`PeaksParams::default()`）か、解析のジョブが
 /// その長さに書くレベル（[`library_params`]。既定のレベルの列の後ろ寄りの一部）で、入力の形と同じときだけ。ほかは None。
 pub(crate) fn read_base(
     path: &std::path::Path,

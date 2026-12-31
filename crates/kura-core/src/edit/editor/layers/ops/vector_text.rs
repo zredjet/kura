@@ -237,7 +237,7 @@ fn text_params_to_updates(
     Ok(updates)
 }
 
-/// `Step::AddTextLayer`：文字レイヤー（`text.render` v1＋`layer.blend` v2、`InputRole::Fixed` フォント）を 1 手追加する（M25 段 4）。
+/// `Step::AddTextLayer`：文字レイヤー（`text.render` v1＋`layer.blend` v2、`InputRole::Fixed` フォント）を 1 操作追加する（M25 段 4）。
 #[allow(clippy::too_many_arguments)]
 pub(in crate::edit::editor) fn add_text_layer(
     env: &EditorEnv<'_>,
@@ -359,7 +359,7 @@ pub(in crate::edit::editor) fn update_text_layer(
     let prev_metrics = text_layout_metrics(&prev_params, &prev_fonts, &limits)
         .map_err(|e| EditorError::from_engine("現在の文字レイアウトを計算できません", e))?;
 
-    // フォント入れ替えなし：O(1) SetMultiParams で text.render 引数と offset 差分を 1 手原子更新
+    // フォント入れ替えなし：O(1) SetMultiParams で text.render 引数と offset 差分を 1 操作原子更新
     let Some(new_font_ids) = font_item_ids else {
         let next_metrics = text_layout_metrics(&next_params, &prev_fonts, &limits)
             .map_err(|e| EditorError::from_engine("文字レイヤーのレイアウトを計算できません", e))?;
@@ -456,7 +456,7 @@ pub(in crate::edit::editor) fn update_text_layer(
     res
 }
 
-/// `Step::AddShapeLayer`：図形レイヤー（`shape.render` v1＋`layer.blend` v2）を 1 手追加する（M25 段 4）。
+/// `Step::AddShapeLayer`：図形レイヤー（`shape.render` v1＋`layer.blend` v2）を 1 操作追加する（M25 段 4）。
 pub(in crate::edit::editor) fn add_shape_layer(
     editor: &Editor,
     st: &mut State,
@@ -710,7 +710,7 @@ fn outer_offset_for_effects_pad(
     }
 }
 
-/// `Step::SetLayerEffects`：レイヤー効果（`layer.effects` v1）を追加・更新し `effects_pad` 差分を 1 手原子補償する（M25 段 4）。
+/// `Step::SetLayerEffects`：レイヤー効果（`layer.effects` v1）を追加・更新し `effects_pad` 差分を 1 操作原子補償する（M25 段 4）。
 pub(in crate::edit::editor) fn set_layer_effects(
     editor: &Editor,
     st: &mut State,
@@ -762,7 +762,7 @@ pub(in crate::edit::editor) fn set_layer_effects(
             .find(|n| n.id == fx_id)
             .is_some_and(|n| n.enabled);
         if fx_enabled {
-            // 有効な既存 layer.effects あり：O(1) SetMultiParams で効果引数＋外側 blend.offset を 1 手原子更新
+            // 有効な既存 layer.effects あり：O(1) SetMultiParams で効果引数＋外側 blend.offset を 1 操作原子更新
             let updates = vec![
                 NodeParamUpdate {
                     node: fx_id,

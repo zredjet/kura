@@ -250,7 +250,7 @@ impl From<MlSelectOutcome> for EditMlSelectOutcomeDto {
 pub enum EditMlStepOutcomeDto {
     /// マスクを 1 操作で適用し、最新の表示・文書差分を返した。
     Applied {
-        /// 1 手適用後のステップ結果。
+        /// 1 操作適用後のステップ結果。
         result: Box<EditStepResultDto>,
     },
     /// 被写体／人物が見つからなかった（文書・台帳は無変更）。

@@ -1377,7 +1377,7 @@ describe('自動補正と表示用ヒストグラム（M19 段 5）', () => {
   });
 });
 
-describe('選択範囲の直列化・適用手・統合履歴同期（M21 段 5）', () => {
+describe('選択範囲の直列化・適用の編集操作・統合履歴同期（M21 段 5）', () => {
   const activeSel = (over: Partial<EditSelectionDto> = {}): EditSelectionDto => ({
     active: true,
     provisional: false,
@@ -1408,7 +1408,7 @@ describe('選択範囲の直列化・適用手・統合履歴同期（M21 段 5�
     vi.mocked(selectionOpEdit).mockClear();
   });
 
-  it('確定 edit_selection_op の完了前に送った edit_step（unifiedUndo / 適用手）は追い越さず FIFO 直列化される', async () => {
+  it('確定 edit_selection_op の完了前に送った edit_step（unifiedUndo / 適用の編集操作）は追い越さず FIFO 直列化される', async () => {
     const order: string[] = [];
     let resolveSel!: (v: EditSelectionResultDto) => void;
     vi.mocked(selectionOpEdit).mockImplementationOnce(

@@ -322,7 +322,7 @@ pub(crate) struct SpectrumRun {
     pub tile_most: u64,
     /// スペクトログラムの全体（幅 1,200 px・チャンネルを分ける）の最初の要求の往復。
     pub spectro_first: u64,
-    /// 全体をバックグラウンド処理で作り終えるまでの時間・区切りの回数・1 回の最大・段・1 列のフレーム数。
+    /// 全体をバックグラウンド処理で作り終えるまでの時間・区切りの回数・1 回の最大・レベル・1 列のフレーム数。
     pub spectro: u64,
     pub spectro_calls: u32,
     pub spectro_most: u64,

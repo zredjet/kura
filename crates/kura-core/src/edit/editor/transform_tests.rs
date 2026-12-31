@@ -1148,7 +1148,7 @@ fn e84_2_liquify_streaming_cancel_undo_offset_isolation_and_tight_budget() {
             stream: true,
         }],
     );
-    // 続く UnifiedUndo は仮値を捨てて直前の確定手を取り消す（パニック・残存なし）
+    // 続く UnifiedUndo は仮値を捨てて直前の確定した編集操作を取り消す（パニック・残存なし）
     let u2 = env.ok_step(s, vec![Step::UnifiedUndo]);
     assert!(!u2.status.provisional);
     assert!(u2.status.head < after_card_head);
@@ -1429,7 +1429,7 @@ fn e84_3_selection_mask_and_layer_mask_transform_warp_keep_gray8() {
 }
 
 /// E84-4：選択画素切抜 1 単位ダイヤモンド（平坦文書・背景・オフセット付き画像／画素レイヤー、
-/// `doc.rs` 移動／削除特例ゼロ、`layers/tree.rs` 非誤分類、1 手統合 Undo で選択復元）。
+/// `doc.rs` 移動／削除特例ゼロ、`layers/tree.rs` 非誤分類、1 操作統合 Undo で選択復元）。
 #[test]
 fn e84_4_selected_pixels_transform_one_unit_diamond_and_offset_layer() {
     let env = TransformEnv::new();
@@ -1642,7 +1642,7 @@ fn e84_4_selected_pixels_transform_one_unit_diamond_and_offset_layer() {
         let g_rem = head_graph(&env.env(), s).unwrap();
         assert!(g_rem.nodes.iter().all(|n| n.id != out_id));
         assert!(g_rem.nodes.iter().any(|n| n.id == exp_id));
-        // 3 手戻してから UnifiedUndo 1 回で SelectionTransform 確定前へ戻り、選択範囲も復元されること
+        // 3 操作戻してから UnifiedUndo 1 回で SelectionTransform 確定前へ戻り、選択範囲も復元されること
         for _ in 0..3 {
             env.ok_step(s, vec![Step::UnifiedUndo]);
         }

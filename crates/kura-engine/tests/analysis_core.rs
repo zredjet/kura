@@ -181,7 +181,7 @@ fn typed_and_dynamic_analyses_check_the_same_way() {
     assert_eq!(issue_code(&r), IssueCode::OutOfRange);
     let r = both::<SilenceAnalysis>(&engine, &audio, &SilenceParams { threshold_db: 6.0 });
     assert_eq!(issue_code(&r), IssueCode::OutOfRange);
-    // 段の順が逆（範囲の中の値どうしの食い違い）
+    // レベルの順が逆（範囲の中の値どうしの食い違い）
     let r = both::<PeaksAnalysis>(
         &engine,
         &audio,

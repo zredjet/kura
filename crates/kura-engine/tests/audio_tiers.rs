@@ -176,7 +176,7 @@ fn with_later_tier() -> CodecSet {
 }
 
 /// 帯域の中だけに SBR のフラグがある HE-AAC（ADTS・ASC にフラグのない m4a）と、ASC に明示のフラグがある m4a を、固定の段は形の段階で
-/// 拒否（`Unsupported`）、後の段が読む。修正する前は、ADTS とフラグのない m4a を固定の段が SBR を捨てて 22,050 Hz の LC の芯
+/// 拒否し（`Unsupported`）、後の段が読む。修正する前は、ADTS とフラグのない m4a を固定の段が SBR を捨てて 22,050 Hz の LC の芯
 /// として読み、後の段（AudioToolbox・ffmpeg）に届かなかった（段 9 の検証の T5）。
 #[test]
 fn in_band_he_aac_falls_through_to_later_tiers() {

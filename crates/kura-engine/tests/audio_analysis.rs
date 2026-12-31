@@ -228,8 +228,8 @@ fn loop_points_round_trip_through_the_codecs() {
     assert!(r.range.is_some());
 }
 
-/// 波形のレベルをエンジンの API から：正規の形はバイナリ（kura-peaks）で、段の表は ⌈N/B⌉、16 ビットの WAV に書いた値の段は
-/// 書く前の値の段と同じ（どちらも同じ 16 ビットの格子）。
+/// 波形のレベルをエンジンの API から：正規の形はバイナリ（kura-peaks）で、レベルの表は ⌈N/B⌉、16 ビットの WAV に書いた値のレベルは
+/// 書く前の値のレベルと同じ（どちらも同じ 16 ビットの格子）。
 #[test]
 fn peaks_through_the_engine_and_a_16_bit_wav() {
     let engine = Engine::new().unwrap();
@@ -263,7 +263,7 @@ fn peaks_through_the_engine_and_a_16_bit_wav() {
         .analyze::<PeaksAnalysis>(&wav, &PeaksParams::default(), &NoMonitor)
         .unwrap();
     assert_eq!(q.levels, p.levels);
-    // 範囲 [a, b) のビンは段ごとに連続したバイト列（ビンが外側・チャンネルが内側）
+    // 範囲 [a, b) のビンはレベルごとに連続したバイト列（ビンが外側・チャンネルが内側）
     let at = 32 + 24 * 5;
     let first = i16::from_le_bytes([out.output[at], out.output[at + 1]]);
     assert_eq!(Some(first), p.get(0, 0, 0).map(|(lo, _)| lo));

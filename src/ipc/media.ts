@@ -87,7 +87,7 @@ const SESSION_ID = /^[0-9a-f]{1,64}$/;
  * エディタの表示のタイル（docs/editing.md §12.13。immutable）：`/edit/{session}/{rev}/{level}/{frame}/{tx}/{ty}`。
  * タイルは 1 辺 256・フレームの画像の座標（右端・下端は小さい）。`rev` はそのタイルが最後に変わった番号（変わらない
  * タイルは同じ URL のまま）。Rust が応答するのは、エディタが表示した今か直前の表示の rev・レベルで、そのタイルが有効なときだけ。
- * 数は 0 以上の整数、段は 0〜3、セッションは小文字の 16 進（そうでなければ RangeError）。
+ * 数は 0 以上の整数、レベルは 0〜3、セッションは小文字の 16 進（そうでなければ RangeError）。
  */
 export function editTileUrl(
   session: string,

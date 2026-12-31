@@ -485,7 +485,7 @@ pub(super) fn collapse_clipped_base_if_empty(
     Ok(())
 }
 
-/// 既存 M19/M21 の単独線形調整・効果ノード `node_id` を `layer.blend` v2 ダイヤモンドへ 1 手昇格する。
+/// 既存 M19/M21 の単独線形調整・効果ノード `node_id` を `layer.blend` v2 ダイヤモンドへ 1 操作昇格する。
 pub(super) fn promote_standalone_to_blend(
     g: &mut Graph,
     output: OutputId,

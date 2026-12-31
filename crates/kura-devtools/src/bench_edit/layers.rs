@@ -2001,7 +2001,7 @@ mod tests {
                 );
                 assert!(
                     digests.insert(view_digest(out.rendered.view.value())),
-                    "{}: i={i} の出力画像ダイジェストが初期状態または過去手と重複しました（空振り合成）",
+                    "{}: i={i} の出力画像ダイジェストが初期状態または過去の編集操作と重複しました（空振り合成）",
                     pc.case
                 );
                 if let Some(want) = pc.expect_max_misses {
