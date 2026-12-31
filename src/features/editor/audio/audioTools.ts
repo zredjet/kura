@@ -13,19 +13,21 @@
  */
 
 import { ja } from '../../../i18n/ja';
-import { type EditStepDto, snapEdit } from '../../../ipc/edit';
+import { type EditStepDto, findLoopPointsEdit, snapEdit } from '../../../ipc/edit';
 import { notify } from '../../../stores/noticeStore';
-import { pushEditorSteps, useEditorStore } from '../editorStore';
+import { onEditorResult, pushEditorSteps, useEditorStore, whenEditorSettled } from '../editorStore';
 import {
   type AudioEditorState,
   type AudioTool,
   audioController,
   audioPlayer,
   audioPlayhead,
+  bumpLoopIntent,
   cancelTrim,
   endTrim,
   fadeNodeOf,
   followLoopAudition,
+  loopIntentGen,
   openedAudio,
   overlayOf,
   setAudioDragging,
@@ -55,10 +57,13 @@ import {
   handleStep,
   inOut,
   loopHandle,
+  reusableLoopCrossfadeNode,
   SEAL,
+  targetLoopNode,
   targetNode,
   trimHandle,
 } from './handles';
+import { timeText } from './timeText';
 import { beginTrim, clampTrim, confirmTrimSteps } from './trim';
 import type { FrameSpan } from './waveMath';
 
@@ -75,9 +80,32 @@ function total(): number {
   return state().view?.frames ?? 0;
 }
 
-/** エディタ全体または無音自動トリムの排他処理中か。 */
+/** エディタ全体または無音自動トリム・ループ点探索の排他処理中か。 */
 function isEditBusy(): boolean {
-  return useEditorStore.getState().mlBusy || state().autoTrimBusy;
+  const s = state();
+  return useEditorStore.getState().mlBusy || s.autoTrimBusy || s.loopSnapBusy;
+}
+
+/** 手を送って確定結果を待つ（受理されたら `'accepted'`、拒否／未応答は `'rejected'`、送信不可は `'notSent'`）。 */
+function awaitStepOutcome(push: () => boolean): Promise<'accepted' | 'rejected' | 'notSent'> {
+  let sawResult = false;
+  let rejected = false;
+  const unsub = onEditorResult((result, hadSteps) => {
+    if (!hadSteps) return;
+    sawResult = true;
+    if (result.rejected) rejected = true;
+  });
+  const sent = push();
+  if (!sent) {
+    unsub();
+    return Promise.resolve('notSent');
+  }
+  return whenEditorSettled()
+    .then(() => {
+      if (!sawResult) return 'rejected' as const;
+      return rejected ? ('rejected' as const) : ('accepted' as const);
+    })
+    .finally(unsub);
 }
 
 /** 手を送る（開いていなければ false）。 */
@@ -171,8 +199,10 @@ export function selectionToLoop(): void {
   const sel = state().selection;
   if (!sel || sel.end <= sel.start) return;
   const editor = useEditorStore.getState();
-  const node = targetNode(editor.doc, editor.selected, 'audio.set_loop');
-  send([handleStep(loopHandle(sel), node, 'step')], node === null);
+  const node = targetLoopNode(editor.doc, editor.selected);
+  if (send([handleStep(loopHandle(sel), node, 'step')], node === null)) {
+    bumpLoopIntent();
+  }
 }
 
 // ===== フェード・ループ（数の欄・ボタン） =====
@@ -193,11 +223,13 @@ export function setFade(
 }
 
 /** ループの区間を数の欄から（merge）。 */
-export function setLoop(span: FrameSpan, mode: 'merge' | 'step' = 'merge'): void {
-  if (span.end <= span.start) return;
+export function setLoop(span: FrameSpan, mode: 'merge' | 'step' = 'merge'): boolean {
+  if (span.end <= span.start) return false;
   const editor = useEditorStore.getState();
-  const node = targetNode(editor.doc, editor.selected, 'audio.set_loop');
-  send([handleStep(loopHandle(span), node, mode)], node === null);
+  const node = targetLoopNode(editor.doc, editor.selected);
+  const ok = send([handleStep(loopHandle(span), node, mode)], node === null);
+  if (ok) bumpLoopIntent();
+  return ok;
 }
 
 /** 数の欄のまとめを閉じる（Enter・欄を離れた）。 */
@@ -208,9 +240,219 @@ export function sealHandle(): void {
 /** ［ループ点を消す］。 */
 export function clearLoop(): void {
   const editor = useEditorStore.getState();
-  const node = targetNode(editor.doc, editor.selected, 'audio.set_loop');
+  const node = targetLoopNode(editor.doc, editor.selected);
   if (node === null && !state().view?.loop) return;
-  send([handleStep(loopHandle(null), node, 'step')], node === null);
+  if (send([handleStep(loopHandle(null), node, 'step')], node === null)) {
+    bumpLoopIntent();
+  }
+}
+
+let loopSnapGen = 0;
+let loopCurveHintSeq = 0;
+let loopCrossfadeGen = 0;
+let loopCrossfadeSubmitting = false;
+
+/** 現在のループまたは選択区間を起点に、最適ループ点を探索して 1 Undo 手で吸着する（M34b）。 */
+export async function findOptimalLoopPoints(): Promise<boolean> {
+  const rt = openedAudio();
+  const s = state();
+  const ed = useEditorStore.getState();
+  if (
+    !rt ||
+    !s.view ||
+    s.view.solving !== null ||
+    s.loopSnapBusy ||
+    loopCrossfadeSubmitting ||
+    isEditBusy() ||
+    ed.phase !== 'open' ||
+    ed.pendingSteps ||
+    ed.lutBusy ||
+    ed.status?.saving != null ||
+    ed.status?.needsReopen ||
+    ed.status?.provisional
+  ) {
+    return false;
+  }
+  const session = rt.ctx.session();
+  const headRev = ed.status?.head;
+  if (!session || headRev == null) return false;
+  const loop = s.local && 'loop' in s.local ? (s.local.loop ?? null) : s.view.loop;
+  const span = loop ?? s.selection;
+  if (!span || span.end <= span.start) return false;
+  const spanKind: 'loop' | 'selection' = loop ? 'loop' : 'selection';
+  const startSpan = { start: Math.round(span.start), end: Math.round(span.end) };
+  const targetNodeId = targetLoopNode(ed.doc, ed.selected);
+  const intent = loopIntentGen();
+  const rate = s.view.rate;
+  const gen = ++loopSnapGen;
+  useAudioStore.setState({ loopSnapBusy: true });
+  try {
+    const got = await findLoopPointsEdit(session, startSpan.start, startSpan.end, null);
+    if (gen !== loopSnapGen || openedAudio() !== rt || rt.ctx.session() !== session) {
+      return false;
+    }
+    const afterEd = useEditorStore.getState();
+    const afterS = state();
+    const afterLoop = afterS.view
+      ? afterS.local && 'loop' in afterS.local
+        ? (afterS.local.loop ?? null)
+        : afterS.view.loop
+      : null;
+    const afterSpan = afterLoop ?? afterS.selection;
+    const afterSpanKind: 'loop' | 'selection' = afterLoop ? 'loop' : 'selection';
+    const afterTargetNodeId = targetLoopNode(afterEd.doc, afterEd.selected);
+    if (
+      afterEd.phase !== 'open' ||
+      afterEd.pendingSteps ||
+      afterEd.lutBusy ||
+      afterEd.mlBusy ||
+      afterEd.status?.saving != null ||
+      afterEd.status?.needsReopen ||
+      afterEd.status?.provisional ||
+      afterEd.status?.head !== got.headRev ||
+      got.headRev !== headRev ||
+      !afterS.view ||
+      afterS.view.solving !== null ||
+      afterS.autoTrimBusy ||
+      loopIntentGen() !== intent ||
+      afterSpanKind !== spanKind ||
+      !afterSpan ||
+      Math.round(afterSpan.start) !== startSpan.start ||
+      Math.round(afterSpan.end) !== startSpan.end ||
+      afterTargetNodeId !== targetNodeId
+    ) {
+      notify(t.loopSnap.stale);
+      return false;
+    }
+    if (got.end <= got.start) return false;
+    const corr =
+      typeof got.correlation === 'number' && Number.isFinite(got.correlation) ? got.correlation : 0;
+    if (spanKind === 'loop' && got.start === startSpan.start && got.end === startSpan.end) {
+      if (corr >= 0.85) {
+        useAudioStore.setState({
+          loopCurveHint: { curve: 'linear', seq: ++loopCurveHintSeq },
+        });
+      }
+      notify(t.loopSnap.unchanged);
+      return false;
+    }
+    const outcome = await awaitStepOutcome(() => {
+      const nowEd = useEditorStore.getState();
+      const nowS = state();
+      if (nowEd.mlBusy || nowEd.lutBusy || nowS.autoTrimBusy) return false;
+      return pushEditorSteps(
+        [handleStep(loopHandle({ start: got.start, end: got.end }), targetNodeId, 'step')],
+        { selectCreated: targetNodeId === null },
+      );
+    });
+    if (gen !== loopSnapGen || openedAudio() !== rt || outcome !== 'accepted') {
+      return false;
+    }
+    bumpLoopIntent();
+    if (corr >= 0.85) {
+      useAudioStore.setState({
+        loopCurveHint: { curve: 'linear', seq: ++loopCurveHintSeq },
+      });
+    }
+    const pct = `${Math.round(Math.max(0, Math.min(1, corr)) * 100)}%`;
+    notify(t.loopSnap.applied(timeText(got.start, rate), timeText(got.end, rate), pct));
+    return true;
+  } catch (err) {
+    if (gen !== loopSnapGen || openedAudio() !== rt) return false;
+    const message =
+      err && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
+        ? err.message
+        : String(err);
+    notify(t.loopSnap.failed(message));
+    return false;
+  } finally {
+    if (gen === loopSnapGen) {
+      useAudioStore.setState({ loopSnapBusy: false });
+    }
+  }
+}
+
+/**
+ * 現在のループ（または選択区間）からシームレスループ（`audio.loop_crossfade` v1）を 1 Undo 手で作成・更新する（M34b）。
+ * 下流に有効な `audio.set_loop` や非恒等の `audio.trim`・`audio.resample` がない末尾側の有効な
+ * `audio.loop_crossfade` があれば更新し、なければ末尾へ新規追加する。
+ */
+export function createSeamlessLoop(fadeMs: number, curve: 'equalPower' | 'linear'): boolean {
+  const rt = openedAudio();
+  const s = state();
+  const ed = useEditorStore.getState();
+  if (
+    !rt ||
+    !s.view ||
+    s.view.solving !== null ||
+    loopCrossfadeSubmitting ||
+    isEditBusy() ||
+    ed.phase !== 'open' ||
+    ed.pendingSteps ||
+    ed.lutBusy ||
+    ed.status?.saving != null ||
+    ed.status?.needsReopen ||
+    ed.status?.provisional
+  ) {
+    return false;
+  }
+  const loop = s.local && 'loop' in s.local ? (s.local.loop ?? null) : s.view.loop;
+  const span = loop ?? s.selection;
+  if (!span || span.end <= span.start) return false;
+  const safeFadeMs = Number.isFinite(fadeMs) ? Math.min(10_000, Math.max(0, fadeMs)) : 50;
+  const params = {
+    loop: { start: Math.round(span.start), end: Math.round(span.end) },
+    fadeMs: safeFadeMs,
+    curve,
+  };
+  const curveLabel = curve === 'equalPower' ? t.loopCrossfade.equalPower : t.loopCrossfade.linear;
+  const existing = reusableLoopCrossfadeNode(ed.doc, s.view, s.source?.rate);
+  const steps: EditStepDto[] =
+    existing !== null
+      ? [
+          {
+            type: 'commit',
+            edit: { type: 'setParams', node: existing, params },
+            mode: 'step',
+          },
+        ]
+      : [
+          {
+            type: 'commit',
+            edit: {
+              type: 'addNode',
+              at: ed.doc.order.length,
+              op: 'audio.loop_crossfade',
+              v: 1,
+              params,
+              seed: null,
+              extraInputs: [],
+            },
+            mode: 'step',
+          },
+        ];
+  const gen = ++loopCrossfadeGen;
+  loopCrossfadeSubmitting = true;
+  let dispatched = false;
+  void awaitStepOutcome(() => {
+    dispatched = send(steps, existing === null);
+    return dispatched;
+  })
+    .then((outcome) => {
+      if (gen !== loopCrossfadeGen || openedAudio() !== rt || outcome !== 'accepted') return;
+      bumpLoopIntent();
+      notify(
+        existing !== null
+          ? t.loopCrossfade.updated(safeFadeMs, curveLabel)
+          : t.loopCrossfade.applied(safeFadeMs, curveLabel),
+      );
+    })
+    .finally(() => {
+      if (gen === loopCrossfadeGen) {
+        loopCrossfadeSubmitting = false;
+      }
+    });
+  return dispatched;
 }
 
 /** ゼロ交差に吸着するか。 */
@@ -427,7 +669,7 @@ export const AUDIO_POINTER: WavePointer = {
         settlePendingLoop();
         const loop = overlayOf(state()).loop;
         if (!loop) return false;
-        const node = targetNode(editor.doc, editor.selected, 'audio.set_loop');
+        const node = targetLoopNode(editor.doc, editor.selected);
         drag = { kind: 'loop', edge: hit.edge, node, anchor: f, span: loop, moved: false };
         setAudioDragging(true);
         return true;
@@ -447,7 +689,7 @@ export const AUDIO_POINTER: WavePointer = {
       case 'ruler':
         if (s.tool === 'loop') {
           settlePendingLoop();
-          const node = targetNode(editor.doc, editor.selected, 'audio.set_loop');
+          const node = targetLoopNode(editor.doc, editor.selected);
           drag = {
             kind: 'loop',
             edge: 'new',
@@ -712,6 +954,13 @@ export function resetAudioDrag(): void {
   drag = null;
   finishing = null;
   loopGen++;
+  loopSnapGen++;
+  loopCrossfadeGen++;
+  loopCrossfadeSubmitting = false;
+  bumpLoopIntent();
+  if (useAudioStore.getState().loopSnapBusy) {
+    useAudioStore.setState({ loopSnapBusy: false });
+  }
 }
 
 /** フェードの対象の長さ（右パネル・カプセルの欄）。 */

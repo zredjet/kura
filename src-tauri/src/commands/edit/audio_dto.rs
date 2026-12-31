@@ -1047,6 +1047,16 @@ pub struct EditSnapDto {
     pub found: bool,
 }
 
+/// スマート・ループ点探索の結果（M34b）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditLoopSnapDto {
+    pub start: u64,
+    pub end: u64,
+    pub correlation: f64,
+    pub head_rev: u64,
+}
+
 /// イコライザの曲線のバンド 1 つ（M17 段 2）。
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]

@@ -582,7 +582,7 @@ describe('足す操作', () => {
   it('音声のエディタは音声の操作だけを「時間」「音量・チャンネル・レート」に分ける', () => {
     const groups = addableOps('audio');
     expect(groups.map((g) => [g.category, g.ops.map((o) => o.id).sort()])).toEqual([
-      ['audioTime', ['audio.fade', 'audio.set_loop', 'audio.trim']],
+      ['audioTime', ['audio.fade', 'audio.loop_crossfade', 'audio.set_loop', 'audio.trim']],
       [
         'audioSignal',
         [

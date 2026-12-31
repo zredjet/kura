@@ -803,6 +803,342 @@ pub(super) fn audio_60min_eq_save_stays_within_n() {
     assert!(failed.is_empty(), "{failed:?}");
 }
 
+// ---- M34b：60 分のシームレスループクロスフェード保存（流して書く） ----
+
+pub(super) const LOOP_XFADE_CASE: &str = "audio-60min-loop-crossfade";
+pub(super) const LOOP_XFADE_DONE_MARK: &str = "audio-60min-loop-crossfade:verified";
+
+fn loop_crossfade_graph() -> Graph {
+    let r = AUDIO_RATE;
+    single_node_graph(
+        "audio.loop_crossfade",
+        1,
+        json!({
+            "loop": { "start": 5 * 60 * r, "end": 55 * 60 * r },
+            "fadeMs": 500.0,
+            "curve": "equalPower"
+        }),
+    )
+    .unwrap()
+}
+
+fn verify_loop_crossfade_wav(path: &Path) {
+    use kura_engine::testing::source::SyntheticSource;
+    use kura_engine::value::{Audio, AudioMeta};
+    use std::f64::consts::FRAC_PI_2;
+    use std::io::{Read, Seek, SeekFrom};
+    use std::sync::Arc;
+
+    let frames = AUDIO_SECONDS * AUDIO_RATE;
+    let r = AUDIO_RATE;
+    let loop_start = 5 * 60 * r;
+    let loop_end = 55 * 60 * r;
+    let fade = 24_000u64; // 500 ms @ 48 kHz
+
+    let mut f = std::fs::File::open(path).unwrap();
+    let mut riff = [0u8; 12];
+    f.read_exact(&mut riff).unwrap();
+    assert_eq!(&riff[0..4], b"RIFF");
+    assert_eq!(&riff[8..12], b"WAVE");
+
+    let mut fmt: Option<(u16, u16, u32, u16, u16)> = None;
+    let mut data: Option<(u64, u64)> = None;
+    let mut smpl_loop: Option<(u64, u64)> = None;
+    let file_len = f.metadata().unwrap().len();
+    while f.stream_position().unwrap() + 8 <= file_len {
+        let mut hdr = [0u8; 8];
+        if f.read_exact(&mut hdr).is_err() {
+            break;
+        }
+        let id = [hdr[0], hdr[1], hdr[2], hdr[3]];
+        let size = u64::from(u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]));
+        let body = f.stream_position().unwrap();
+        let next = body.saturating_add(size).saturating_add(size & 1);
+        match &id {
+            b"fmt " => {
+                let mut b = vec![0u8; size.min(64) as usize];
+                f.read_exact(&mut b).unwrap();
+                let tag = u16::from_le_bytes([b[0], b[1]]);
+                let ch = u16::from_le_bytes([b[2], b[3]]);
+                let sr = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+                let align = u16::from_le_bytes([b[12], b[13]]);
+                let bits = u16::from_le_bytes([b[14], b[15]]);
+                fmt = Some((tag, ch, sr, align, bits));
+            }
+            b"data" => {
+                data = Some((body, size));
+            }
+            b"smpl" if size >= 60 => {
+                let mut b = vec![0u8; 60];
+                f.read_exact(&mut b).unwrap();
+                let num_loops = u32::from_le_bytes([b[28], b[29], b[30], b[31]]);
+                if num_loops > 0 {
+                    let s = u32::from_le_bytes([b[44], b[45], b[46], b[47]]);
+                    let e = u32::from_le_bytes([b[48], b[49], b[50], b[51]]);
+                    smpl_loop = Some((u64::from(s), u64::from(e) + 1));
+                }
+            }
+            _ => {}
+        }
+        f.seek(SeekFrom::Start(next)).unwrap();
+    }
+
+    let (tag, ch, sr, block_align, bits) = fmt.expect("WAV fmt chunk missing");
+    let (data_off, data_len) = data.expect("WAV data chunk missing");
+    assert_eq!(ch, 2, "{LOOP_XFADE_CASE}: expected stereo");
+    assert_eq!(sr, AUDIO_RATE as u32, "{LOOP_XFADE_CASE}: expected 48 kHz");
+    assert_eq!(data_len % u64::from(block_align), 0);
+    let got_frames = data_len / u64::from(block_align);
+    assert_eq!(
+        got_frames, frames,
+        "{LOOP_XFADE_CASE}: expected {frames} frames, got {got_frames}"
+    );
+    assert_eq!(
+        smpl_loop,
+        Some((loop_start, loop_end)),
+        "{LOOP_XFADE_CASE}: smpl loop mismatch"
+    );
+
+    let is_float = tag == 3;
+    let bps = usize::from(bits / 8);
+    let tol = match (bits, is_float) {
+        (8, false) => 1.0 / 100.0,
+        (16, false) => 1.0 / 16_384.0,
+        (24, false) => 1.0 / 4_194_304.0,
+        _ => 1e-5,
+    };
+    let read_wav_sample = |file: &mut std::fs::File, frame: u64, c: usize| -> f64 {
+        let pos = data_off + frame * u64::from(block_align) + (c * bps) as u64;
+        file.seek(SeekFrom::Start(pos)).unwrap();
+        let mut buf = [0u8; 4];
+        file.read_exact(&mut buf[..bps]).unwrap();
+        match (bits, is_float) {
+            (8, false) => (f64::from(buf[0]) - 128.0) / 128.0,
+            (16, false) => f64::from(i16::from_le_bytes([buf[0], buf[1]])) / 32_768.0,
+            (24, false) => {
+                let signed = i32::from_le_bytes([0, buf[0], buf[1], buf[2]]) >> 8;
+                f64::from(signed) / 8_388_608.0
+            }
+            (32, false) => {
+                f64::from(i32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]])) / 2_147_483_648.0
+            }
+            (32, true) => f64::from(f32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]])),
+            other => panic!("unsupported WAV sample format: {other:?}"),
+        }
+    };
+
+    let src = Audio::from_source(
+        Arc::new(SyntheticSource::new(AUDIO_RATE as u32, 2, frames, 7, MIB)),
+        AudioMeta::default(),
+    )
+    .unwrap();
+    let fade_start = loop_end - fade;
+    let mut max_delta_from_tail = 0.0f64;
+    let mut checked = 0usize;
+    for i in [0u64, 1, 1_000, 12_000, fade - 2, fade - 1] {
+        let u = (i as f64 + 0.5) / fade as f64;
+        let angle = FRAC_PI_2 * u;
+        let w_in = kura_engine::math::sin(angle);
+        let w_out = kura_engine::math::cos(angle);
+        for c in 0..2 {
+            let mut tail = [0f32; 1];
+            let mut donor = [0f32; 1];
+            src.read(c, fade_start + i, &mut tail).unwrap();
+            src.read(c, loop_start - fade + i, &mut donor).unwrap();
+            let expected = f64::from(tail[0]) * w_out + f64::from(donor[0]) * w_in;
+            let actual = read_wav_sample(&mut f, fade_start + i, c);
+            assert!(
+                (actual - expected).abs() <= tol,
+                "{LOOP_XFADE_CASE}: mismatch at i={i} ch={c}: actual={actual} expected={expected} tol={tol}"
+            );
+            let delta = (actual - f64::from(tail[0])).abs();
+            if delta > max_delta_from_tail {
+                max_delta_from_tail = delta;
+            }
+            checked += 1;
+        }
+    }
+    assert!(
+        max_delta_from_tail > 0.05,
+        "{LOOP_XFADE_CASE}: output tail looks untouched (max_delta={max_delta_from_tail})"
+    );
+    eprintln!(
+        "{LOOP_XFADE_DONE_MARK} frames={got_frames} loop={loop_start}..{loop_end} checked={checked} max_delta={max_delta_from_tail:.4}"
+    );
+}
+
+fn loop_crossfade_estimate(format: &str, opts: &serde_json::Value) -> u64 {
+    let frames = AUDIO_SECONDS * AUDIO_RATE;
+    let engine = Engine::new().unwrap();
+    let codecs = CodecSet::pinned();
+    let shape = kura_engine::Shape::Audio {
+        rate: AUDIO_RATE as u32,
+        channels: 2,
+        frames: kura_engine::Dim::Exact(frames),
+    };
+    let plan = engine
+        .compile(
+            &loop_crossfade_graph(),
+            &BTreeMap::from([(InputId(0), shape)]),
+        )
+        .unwrap();
+    let spec = EstimateSpec::new(TASKS as u64)
+        .stream(OutputId(0))
+        .digests(true)
+        .input(
+            InputId(0),
+            Source::Lazy {
+                resident: AUDIO_LRU,
+            },
+        )
+        .output(
+            OutputId(0),
+            Sink::Encode {
+                codecs: &codecs,
+                format,
+                opts,
+            },
+        );
+    engine.estimate(&plan, &spec, None).unwrap().peak
+}
+
+fn loop_crossfade_flow(format: &str, opts: &serde_json::Value, out: &Path) -> (u64, u64) {
+    use kura_engine::render::cache::{Fingerprint, FingerprintedInput, NodeCache};
+    use kura_engine::testing::source::SyntheticSource;
+    use kura_engine::value::{Audio, AudioMeta};
+    use std::io::Write;
+    use std::sync::Arc;
+    let frames = AUDIO_SECONDS * AUDIO_RATE;
+    let engine = Engine::new().unwrap();
+    let codecs = CodecSet::pinned();
+    let src = Arc::new(SyntheticSource::new(
+        AUDIO_RATE as u32,
+        2,
+        frames,
+        7,
+        AUDIO_LRU,
+    ));
+    let value = Value::Audio(Arc::new(
+        Audio::from_source(src, AudioMeta::default()).unwrap(),
+    ));
+    let shapes = BTreeMap::from([(InputId(0), value.shape())]);
+    let inputs = BTreeMap::from([(
+        InputId(0),
+        FingerprintedInput {
+            value,
+            source: Digest([1; 32]),
+            fingerprint: Fingerprint(Digest([2; 32])),
+        },
+    )]);
+    let plan = engine.compile(&loop_crossfade_graph(), &shapes).unwrap();
+    let mut cache = NodeCache::new(0);
+    let mut stream = engine
+        .output_stream(&plan, &inputs, &mut cache, OutputId(0), &NoMonitor)
+        .unwrap();
+    let mut file = std::io::BufWriter::new(std::fs::File::create(out).unwrap());
+    let se = codecs
+        .encode_stream(&mut stream, format, opts, &mut file, &NoMonitor)
+        .unwrap();
+    file.flush().unwrap();
+    (se.bytes, stream.stats().area.fallbacks)
+}
+
+pub(super) fn loop_crossfade_child() {
+    let Ok(spec) = std::env::var(CASE_ENV) else {
+        return;
+    };
+    let Some((name, stage)) = spec.split_once(':') else {
+        return;
+    };
+    if name != LOOP_XFADE_CASE || stage == "base" {
+        return;
+    }
+    let path = std::path::PathBuf::from(std::env::var(FILE_ENV).unwrap());
+    let format = std::env::var(FORMAT_ENV).unwrap_or_else(|_| "wav".into());
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(TASKS)
+        .build()
+        .unwrap();
+    let t = std::time::Instant::now();
+    let (bytes, fallbacks) =
+        pool.install(|| loop_crossfade_flow(&format, &save_opts(&format), &path));
+    assert_eq!(fallbacks, 0, "{LOOP_XFADE_CASE}: fallbacks must be 0");
+    if format == "wav" {
+        verify_loop_crossfade_wav(&path);
+    }
+    eprintln!(
+        "{name}・{format}: {bytes} バイト・fallbacks={fallbacks}・{:.2} 秒",
+        t.elapsed().as_secs_f64()
+    );
+}
+
+pub(super) fn audio_60min_loop_crossfade_save_stays_within_n() {
+    let dir = tempfile::tempdir().unwrap();
+    let format = "wav";
+    let est = loop_crossfade_estimate(format, &save_opts(format));
+    let path = dir.path().join("loop-xfade.wav");
+    let exe = std::env::current_exe().unwrap();
+    let run = |stage: &str| -> Option<(u64, String)> {
+        let out = time_l()
+            .arg(&exe)
+            .args([
+                "--exact",
+                "mem_smoke::tests::loop_crossfade_child",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+                "-q",
+            ])
+            .env(CASE_ENV, format!("{LOOP_XFADE_CASE}:{stage}"))
+            .env(FILE_ENV, &path)
+            .env(FORMAT_ENV, format)
+            .output()
+            .ok()?;
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{stage}: {stderr}");
+        if stage == "run" {
+            assert!(
+                stderr.contains(LOOP_XFADE_DONE_MARK),
+                "{LOOP_XFADE_CASE}: missing completion marker in child output: {stderr}"
+            );
+        }
+        let footprint = stderr
+            .lines()
+            .find(|l| l.contains("peak memory footprint"))
+            .and_then(|l| l.split_whitespace().next())
+            .and_then(|n| n.parse().ok())?;
+        Some((footprint, stderr))
+    };
+    let (Some((base, _)), Some((peak, log))) = (run("base"), run("run")) else {
+        eprintln!(
+            "/usr/bin/time -l が使えないので、ループクロスフェード保存の煙テストを見送ります"
+        );
+        return;
+    };
+    let used = peak.saturating_sub(base);
+    let line = log
+        .lines()
+        .find(|l| l.contains(LOOP_XFADE_CASE))
+        .unwrap_or("")
+        .to_string();
+    eprintln!(
+        "{LOOP_XFADE_CASE}・{format}: 通し {:.1} MiB（N {:.1}・見積もり {:.1}）・bound {:.1} MiB・基準 {:.1} MiB・{line}",
+        mib(used),
+        mib(SAVE_N),
+        mib(est),
+        mib(bound(est)),
+        mib(base),
+    );
+    assert!(
+        used <= SAVE_N,
+        "{LOOP_XFADE_CASE}: 実測 {used} バイト > N {SAVE_N}"
+    );
+    assert!(
+        used <= bound(est),
+        "{LOOP_XFADE_CASE}: 実測 {used} バイト > 見積もり {est} × 1.25 ＋ 4 MiB"
+    );
+}
+
 // ---- M13 段 4C（F15）：60 分の音声のエディタの 1 手（kura-core のエディタの道） ----
 
 /// 子プロセスに渡すエディタのケース。

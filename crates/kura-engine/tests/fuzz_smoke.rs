@@ -508,6 +508,7 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
     let [m25_text_fx_doc, m25_shape_fx_doc] = m25_seed_docs();
     let m33a_tone_dehaze_doc = m33a_seed_doc();
     let m34a_band_edit_doc = m34a_seed_doc();
+    let m34b_loop_crossfade_doc = m34b_seed_doc();
     vec![
         (
             "png",
@@ -683,6 +684,7 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 m25_shape_fx_doc.to_canonical_json().unwrap(),
                 m33a_tone_dehaze_doc.to_canonical_json().unwrap(),
                 m34a_band_edit_doc.to_canonical_json().unwrap(),
+                m34b_loop_crossfade_doc.to_canonical_json().unwrap(),
             ],
         ),
         // M12 の段 2：文書の部品（DB から読み直す外の本文。cargo-fuzz の対象も doc_parts）。文書の JSON と、部品の組
@@ -713,6 +715,7 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 &m25_shape_fx_doc,
                 &m33a_tone_dehaze_doc,
                 &m34a_band_edit_doc,
+                &m34b_loop_crossfade_doc,
             ]),
         ),
         // 波形の段のバイナリ（kura-peaks。解析 audio.peaks の正規の形。cargo-fuzz の対象は decode_peaks）
@@ -5263,5 +5266,42 @@ fn m34a_seeds_pass_their_targets() {
     assert_eq!(m34a_recipes.len(), 1);
     for s in &m34a_recipes {
         fuzz_recipe(s).unwrap();
+    }
+}
+
+/// M34b の文書種（シームレスループクロスフェード）。
+fn m34b_seed_doc() -> Graph {
+    let mut g = Graph::new_single();
+    g.push_linear(
+        "audio.loop_crossfade",
+        1,
+        json!({
+            "loop": { "start": 2000, "end": 8000 },
+            "fadeMs": 50.0,
+            "curve": "equalPower"
+        }),
+        0,
+    )
+    .unwrap();
+    g
+}
+
+/// `document`・`doc_parts` の M34b（`audio.loop_crossfade`）種がそれぞれの対象の確かめを通る。
+#[test]
+fn m34b_seeds_pass_their_targets() {
+    let all = targets();
+    let get = |name: &str| {
+        all.iter()
+            .find(|(t, _)| *t == name)
+            .map(|(_, s)| s.clone())
+            .unwrap()
+    };
+    let m34b_docs: Vec<Vec<u8>> = get("document")
+        .into_iter()
+        .filter(|s| String::from_utf8_lossy(s).contains("\"audio.loop_crossfade\""))
+        .collect();
+    assert_eq!(m34b_docs.len(), 1);
+    for s in &m34b_docs {
+        fuzz_document(s).unwrap();
     }
 }

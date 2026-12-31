@@ -347,6 +347,189 @@ fn stream_windows_bound(frames: u64) -> Vec<(crate::render::region::Area, bool)>
     }
 }
 
+/// 1 ノードあたり保持する `Reach::Segments` 副セグメント区間の上限。
+const MAX_SECONDARY_SPANS: usize = 256;
+
+/// 副セグメント区間をソート・重複排除し、上限超過時は全クリップ区間 `(0, node_frames)` を分離したうえで
+/// 重なり・隣接および最小ギャップの隣接組を統合して `MAX_SECONDARY_SPANS` 以下へ抑える。
+fn cap_secondary_spans(spans: &mut Vec<(u64, u64)>, node_frames: u64) {
+    spans.sort();
+    spans.dedup();
+    if spans.len() <= MAX_SECONDARY_SPANS {
+        return;
+    }
+    let full = (0, node_frames);
+    let has_full = node_frames > 0 && spans.contains(&full);
+    if has_full {
+        spans.retain(|&s| s != full);
+    }
+    let cap = MAX_SECONDARY_SPANS - usize::from(has_full);
+    let mut merged: Vec<(u64, u64)> = Vec::with_capacity(spans.len());
+    for &(lo, hi) in spans.iter() {
+        if let Some(last) = merged.last_mut()
+            && lo <= last.1
+        {
+            last.1 = last.1.max(hi);
+        } else {
+            merged.push((lo, hi));
+        }
+    }
+    while merged.len() > cap && merged.len() > 1 {
+        let mut best_i = 0;
+        let mut best_gap = u64::MAX;
+        for i in 0..merged.len() - 1 {
+            let gap = merged[i + 1].0.saturating_sub(merged[i].1);
+            if gap < best_gap {
+                best_gap = gap;
+                best_i = i;
+            }
+        }
+        merged[best_i].1 = merged[best_i].1.max(merged[best_i + 1].1);
+        merged.remove(best_i + 1);
+    }
+    if has_full {
+        merged.push(full);
+        merged.sort();
+        merged.dedup();
+    }
+    *spans = merged;
+}
+
+/// 計画内の `Reach::Segments` の副セグメント（`audio.loop_crossfade` のドナー重ね等）が中央の窓に
+/// あっても見積もりが過小にならないよう、該当区間へ掛かる窓も候補に加える。
+fn stream_windows_bound_for(
+    plan: &Plan,
+    target: Option<NodeId>,
+    frames: u64,
+) -> Result<Vec<(crate::render::region::Area, bool)>, EngineError> {
+    use crate::render::region::{Area, Reach};
+    let mut windows = stream_windows_bound(frames);
+    let Some(target_id) = target else {
+        return Ok(windows);
+    };
+    let w = (crate::audio::stream::STREAM_CHUNKS * crate::value::AUDIO_CHUNK) as u64;
+    let count = frames.div_ceil(w);
+    if count <= 3 {
+        return Ok(windows);
+    }
+    let shapes = super::area::Shapes::of(plan);
+    let mut secondary: BTreeMap<NodeId, Vec<(u64, u64)>> = BTreeMap::new();
+    for node in &plan.nodes {
+        let Shape::Audio {
+            frames: node_frames_dim,
+            ..
+        } = node.inferred.shape
+        else {
+            if node.id == target_id {
+                break;
+            }
+            continue;
+        };
+        let node_frames = node_frames_dim.max();
+        let mut spans: Vec<(u64, u64)> = Vec::new();
+        if !node.enabled {
+            if let Some(PortRef::Node { id }) = node.inputs.first()
+                && let Some(prev) = secondary.get(id)
+            {
+                spans.extend_from_slice(prev);
+            }
+        } else {
+            let in_shapes = shapes.inputs_of(node)?;
+            let op_in = super::op_shapes(node, &in_shapes);
+            let reach = node.op.audio_reach(node.params.as_ref(), &op_in)?;
+            if let Reach::Segments(segs) = &reach {
+                for seg in segs.iter().skip(1) {
+                    let len = seg.src_end.saturating_sub(seg.src_start);
+                    if len > 0 {
+                        let lo = seg.dst_start.min(node_frames);
+                        let hi = seg.dst_start.saturating_add(len).min(node_frames);
+                        if lo < hi {
+                            spans.push((lo, hi));
+                        }
+                    }
+                }
+            }
+            if let Some(PortRef::Node { id }) = node.inputs.first()
+                && let Some(prev) = secondary.get(id)
+                && let Some(in_shape) = op_in.first()
+            {
+                for &(a, b) in prev {
+                    match &reach {
+                        Reach::Aligned {
+                            grid,
+                            before,
+                            lead,
+                            after,
+                            frames: rf,
+                        } => {
+                            // 窓の逆像 [a - after, ceil_to(b + lead, grid) + before) のみに制限し、
+                            // IIR 等の前方伝播でファイル末尾まで膨らむのを防ぐ。
+                            let g = (*grid).max(1);
+                            let lo = a.saturating_sub(*after).min(*rf).min(node_frames);
+                            let hi = b
+                                .saturating_add(*lead)
+                                .div_ceil(g)
+                                .saturating_mul(g)
+                                .saturating_add(*before)
+                                .min(*rf)
+                                .min(node_frames);
+                            if lo < hi {
+                                spans.push((lo, hi));
+                            }
+                        }
+                        _ => {
+                            let mapped = reach.forward_in(&Area::span(a, b), in_shape);
+                            match mapped {
+                                Area::Samples(ms) => {
+                                    for &(ma, mb) in ms.spans() {
+                                        let lo = ma.min(node_frames);
+                                        let hi = mb.min(node_frames);
+                                        if lo < hi {
+                                            spans.push((lo, hi));
+                                        }
+                                    }
+                                }
+                                Area::All if node_frames > 0 => spans.push((0, node_frames)),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !spans.is_empty() {
+            cap_secondary_spans(&mut spans, node_frames);
+            secondary.insert(node.id, spans);
+        }
+        if node.id == target_id {
+            break;
+        }
+    }
+    let Some(target_spans) = secondary.get(&target_id) else {
+        return Ok(windows);
+    };
+    let mut seen: BTreeSet<u64> = [0, 1, count - 1].into_iter().collect();
+    let span = |k: u64| Area::span(k * w, (k.saturating_add(1) * w).min(frames));
+    let mut add_span = |a: u64, b: u64| {
+        let a = a.min(frames);
+        let b = b.min(frames);
+        if a >= b {
+            return;
+        }
+        let k0 = (a / w).min(count - 1);
+        let k_end = ((b - 1) / w).min(count - 1);
+        for k in [k0, (k0 + 1).min(k_end), k_end] {
+            if seen.insert(k) {
+                windows.push((span(k), k > 0 && k + 1 < count));
+            }
+        }
+    };
+    for &(a, b) in target_spans {
+        add_span(a, b);
+    }
+    Ok(windows)
+}
+
 /// 範囲の描画の量（[`Engine::estimate`] の `EstimateSpec::area`）。
 #[derive(Default)]
 struct RegionCost {
@@ -398,8 +581,14 @@ impl Engine {
             return self.estimate_with(plan, spec, cache, false, None);
         };
         // 流れ：どの窓を描いても超えない見積もり（窓の候補ごとの見積もりの、ピークの最大）
-        let frames = match plan.outputs.iter().find(|o| o.0 == out) {
-            Some((_, _, Shape::Audio { frames, .. }, _)) => frames.max(),
+        let (from, frames) = match plan.outputs.iter().find(|o| o.0 == out) {
+            Some((_, from, Shape::Audio { frames, .. }, _)) => (
+                match from {
+                    PortRef::Node { id } => Some(*id),
+                    PortRef::Input { .. } => None,
+                },
+                frames.max(),
+            ),
             Some(_) => {
                 return Err(EngineError::Unsupported(
                     "音声でない出力は流せません".into(),
@@ -413,7 +602,7 @@ impl Engine {
             }
         };
         let mut most: Option<MemoryEstimate> = None;
-        for (window, pad) in stream_windows_bound(frames) {
+        for (window, pad) in stream_windows_bound_for(plan, from, frames)? {
             let mut one = spec.clone();
             one.stream = None;
             one.area = Some((out, window));
@@ -1218,7 +1407,9 @@ impl Engine {
                                     // 窓 0 の区間だけでは窓ごとの最大にならない（縮めるリサンプルでは、間の窓が上流のノードごとに
                                     // 1 チャンク多く掛かる）ので、どの窓でも超えない数え方（`stream_windows_bound`）の最大
                                     let (mut most, mut inner_held) = (0u64, Held::new());
-                                    for (window, pad) in stream_windows_bound(m) {
+                                    for (window, pad) in
+                                        stream_windows_bound_for(plan, Some(*up), m)?
+                                    {
                                         let inner = self.region_cost(
                                             plan,
                                             *up,
@@ -1676,5 +1867,284 @@ impl std::fmt::Debug for CacheLease {
             .field("want", &self.want)
             .field("extra", &self.extra)
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::stream::STREAM_CHUNKS;
+    use crate::doc::Graph;
+    use crate::shape::Dim;
+    use crate::value::AUDIO_CHUNK;
+    use serde_json::json;
+
+    #[test]
+    fn stream_windows_bound_samples_overlapping_crossfades() {
+        let engine = Engine::new().unwrap();
+        let w = (STREAM_CHUNKS * AUDIO_CHUNK) as u64;
+        let rate = 384_000u32;
+        let frames = 26 * w;
+        let shape = Shape::Audio {
+            rate,
+            channels: 2,
+            frames: Dim::Exact(frames),
+        };
+        let fade_ms = (3 * w) as f64 * 1000.0 / f64::from(rate);
+        let mut g = Graph::new_single();
+        g.push_linear("audio.gain", 1, json!({ "db": -1.0 }), 1)
+            .unwrap();
+        g.push_linear(
+            "audio.loop_crossfade",
+            1,
+            json!({
+                "loop": { "start": 5 * w, "end": 23 * w },
+                "fadeMs": fade_ms,
+                "curve": "equalPower",
+            }),
+            2,
+        )
+        .unwrap();
+        g.push_linear(
+            "audio.loop_crossfade",
+            1,
+            json!({
+                "loop": { "start": 13 * w, "end": 25 * w },
+                "fadeMs": fade_ms,
+                "curve": "equalPower",
+            }),
+            3,
+        )
+        .unwrap();
+        let plan = engine
+            .compile(&g, &BTreeMap::from([(InputId(0), shape)]))
+            .unwrap();
+        let from = match plan.outputs[0].1 {
+            PortRef::Node { id } => Some(id),
+            PortRef::Input { .. } => None,
+        };
+        let cands = stream_windows_bound_for(&plan, from, frames).unwrap();
+        let win22_start = 22 * w;
+        let win22_end = 23 * w;
+        assert!(
+            cands
+                .iter()
+                .any(|(area, _)| *area == crate::render::region::Area::span(win22_start, win22_end)),
+            "expected window 22 in candidates: {cands:?}"
+        );
+        let stream_est = engine
+            .estimate(
+                &plan,
+                &EstimateSpec::new(3)
+                    .stream(OutputId(0))
+                    .input(InputId(0), Source::Lazy { resident: 64 << 20 }),
+                None,
+            )
+            .unwrap()
+            .peak;
+        let win22_est = engine
+            .estimate(
+                &plan,
+                &EstimateSpec::new(3)
+                    .area(
+                        OutputId(0),
+                        crate::render::region::Area::span(win22_start, win22_end),
+                    )
+                    .input(InputId(0), Source::Lazy { resident: 64 << 20 }),
+                None,
+            )
+            .unwrap()
+            .peak;
+        assert!(
+            stream_est >= win22_est,
+            "stream_est ({stream_est}) must be >= window 22 est ({win22_est})"
+        );
+    }
+
+    #[test]
+    fn stream_windows_bound_keeps_aligned_eq_chain_bounded() {
+        let engine = Engine::new().unwrap();
+        let w = (STREAM_CHUNKS * AUDIO_CHUNK) as u64;
+        let rate = 48_000u32;
+        let frames = 90 * w;
+        let shape = Shape::Audio {
+            rate,
+            channels: 2,
+            frames: Dim::Exact(frames),
+        };
+        let mut g = Graph::new_single();
+        g.push_linear("audio.gain", 1, json!({ "db": -1.0 }), 1)
+            .unwrap();
+        g.push_linear(
+            "audio.loop_crossfade",
+            1,
+            json!({
+                "loop": { "start": 2 * w, "end": 4 * w + 100 },
+                "fadeMs": 1.0,
+                "curve": "equalPower",
+            }),
+            2,
+        )
+        .unwrap();
+        g.push_linear(
+            "audio.eq",
+            2,
+            json!({
+                "bands": [{
+                    "type": "bell",
+                    "freq": 1000.0,
+                    "gainDb": 3.0,
+                    "q": 1.0,
+                    "slope": 12,
+                    "channel": "all",
+                    "enabled": true
+                }],
+                "phase": "minimum",
+                "gainDb": 0.0
+            }),
+            3,
+        )
+        .unwrap();
+        g.push_linear(
+            "audio.loop_crossfade",
+            1,
+            json!({
+                "loop": { "start": 20 * w, "end": 82 * w + 480_000 },
+                "fadeMs": 10_000.0,
+                "curve": "equalPower",
+            }),
+            4,
+        )
+        .unwrap();
+        let plan = engine
+            .compile(&g, &BTreeMap::from([(InputId(0), shape)]))
+            .unwrap();
+        let from = match plan.outputs[0].1 {
+            PortRef::Node { id } => Some(id),
+            PortRef::Input { .. } => None,
+        };
+        let cands = stream_windows_bound_for(&plan, from, frames).unwrap();
+        let win82_start = 82 * w;
+        let win82_end = 83 * w;
+        assert!(
+            cands
+                .iter()
+                .any(|(area, _)| *area == crate::render::region::Area::span(win82_start, win82_end)),
+            "expected window 82 in candidates: {cands:?}"
+        );
+        let stream_est = engine
+            .estimate(
+                &plan,
+                &EstimateSpec::new(3)
+                    .stream(OutputId(0))
+                    .input(InputId(0), Source::Lazy { resident: 64 << 20 }),
+                None,
+            )
+            .unwrap()
+            .peak;
+        let win82_est = engine
+            .estimate(
+                &plan,
+                &EstimateSpec::new(3)
+                    .area(
+                        OutputId(0),
+                        crate::render::region::Area::span(win82_start, win82_end),
+                    )
+                    .input(InputId(0), Source::Lazy { resident: 64 << 20 }),
+                None,
+            )
+            .unwrap()
+            .peak;
+        assert!(
+            stream_est >= win82_est,
+            "stream_est ({stream_est}) must be >= window 82 est ({win82_est})"
+        );
+    }
+
+    #[test]
+    fn cap_secondary_spans_preserves_full_clip_separately_and_bounds_len() {
+        let node_frames = 10_000u64;
+        let mut spans: Vec<(u64, u64)> = (0..500u64).map(|i| (i * 10, i * 10 + 4)).collect();
+        spans.push((0, node_frames));
+        cap_secondary_spans(&mut spans, node_frames);
+        assert!(spans.len() <= MAX_SECONDARY_SPANS, "len={}", spans.len());
+        assert!(spans.contains(&(0, node_frames)));
+        // 全クリップ区間に狭い区間が飲み込まれないこと
+        assert!(spans.iter().any(|&(a, b)| (a, b) != (0, node_frames)));
+    }
+
+    #[test]
+    fn stream_windows_bound_handles_chained_doubling_crossfades() {
+        let engine = Engine::new().unwrap();
+        let w = (STREAM_CHUNKS * AUDIO_CHUNK) as u64;
+        let rate = 384_000u32;
+        let frames = 6 * w;
+        let shape = Shape::Audio {
+            rate,
+            channels: 2,
+            frames: Dim::Exact(frames),
+        };
+        let mut g = Graph::new_single();
+        let base = 200_000u64;
+        let mut id = 1u64;
+        // 40 個の独立した副セグメント区間を [base, base + 240) に配置
+        for i in 0..40u64 {
+            let fade = 3u64;
+            let fade_ms = fade as f64 * 1000.0 / f64::from(rate);
+            g.push_linear(
+                "audio.loop_crossfade",
+                1,
+                json!({
+                    "loop": { "start": 100 + i * 6, "end": base + i * 6 + fade },
+                    "fadeMs": fade_ms,
+                    "curve": "equalPower",
+                }),
+                id,
+            )
+            .unwrap();
+            id += 1;
+        }
+        // 9 個の倍増ノード（未制限なら 40 × 2^9 = 20,480 区間）
+        let mut span_w = 240u64;
+        for _ in 0..9 {
+            let fade = span_w;
+            let fade_ms = fade as f64 * 1000.0 / f64::from(rate);
+            g.push_linear(
+                "audio.loop_crossfade",
+                1,
+                json!({
+                    "loop": { "start": base + span_w, "end": base + 3 * span_w },
+                    "fadeMs": fade_ms,
+                    "curve": "equalPower",
+                }),
+                id,
+            )
+            .unwrap();
+            id += 1;
+            span_w *= 3;
+        }
+        let plan = engine
+            .compile(&g, &BTreeMap::from([(InputId(0), shape)]))
+            .unwrap();
+        let from = match plan.outputs[0].1 {
+            PortRef::Node { id } => Some(id),
+            PortRef::Input { .. } => None,
+        };
+        let cands = stream_windows_bound_for(&plan, from, frames).unwrap();
+        assert!(
+            cands.len() <= 3 * MAX_SECONDARY_SPANS + 3,
+            "unbounded candidate windows: {}",
+            cands.len()
+        );
+        let est = engine
+            .estimate(
+                &plan,
+                &EstimateSpec::new(3)
+                    .stream(OutputId(0))
+                    .input(InputId(0), Source::Lazy { resident: 64 << 20 }),
+                None,
+            )
+            .unwrap();
+        assert!(est.peak > 0);
     }
 }

@@ -74,8 +74,13 @@ const CATEGORY_ORDER: readonly OpCategory[] = [
   'other',
 ];
 
-/** 音声の時間の操作（切り詰め・フェード・ループ点）。 */
-const AUDIO_TIME_OPS: readonly string[] = ['audio.trim', 'audio.fade', 'audio.set_loop'];
+/** 音声の時間の操作（切り詰め・フェード・ループ点・ループクロスフェード）。 */
+const AUDIO_TIME_OPS: readonly string[] = [
+  'audio.trim',
+  'audio.fade',
+  'audio.set_loop',
+  'audio.loop_crossfade',
+];
 /** 線形追加メニューへ出さない操作（色空間変換 UI・レイヤー効果は専用面から操作する）。 */
 const HIDDEN_IN_LINEAR_MENU: readonly string[] = ['color.convert', 'layer.effects'];
 

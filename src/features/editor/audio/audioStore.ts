@@ -327,6 +327,10 @@ export interface AudioEditorState {
   matchOn: boolean;
   /** 無音自動トリムの実行中フラグ（二重実行・操作競合の抑止。M27 段 3）。 */
   autoTrimBusy: boolean;
+  /** 最適ループ点探索の実行中フラグ（M34b）。 */
+  loopSnapBusy: boolean;
+  /** スマートループ点探索で高相関時に提案する曲線既定（M34b。利用者はいつでも切替可）。 */
+  loopCurveHint: { curve: 'equalPower' | 'linear'; seq: number } | null;
   /**
    * 合わせている様子（押してある間だけ）：鳴らす音ごとの下げる量（dB）と、比べる音を計っているか。
    */
@@ -383,6 +387,8 @@ function initialState(
     soloHeld: false,
     matchOn: keep?.matchOn ?? false,
     autoTrimBusy: false,
+    loopSnapBusy: false,
+    loopCurveHint: null,
     matchInfo: null,
     spectrum: keep?.spectrum ?? loadSpectrumSettings(),
     spectrogram: keep?.spectrogram ?? loadSpectroSettings(),
@@ -746,9 +752,10 @@ export function endSidechainEdit(): void {
   useAudioStore.setState({ sidechainEdit: null, eqBand: null, eqLocal: null });
 }
 
-/** 音声エディタ全体の排他処理中か（無音自動トリム走査中・ML 処理中）。 */
+/** 音声エディタ全体の排他処理中か（無音自動トリム走査中・ループ点探索中・ML 処理中）。 */
 export function isAudioEditBusy(): boolean {
-  return useEditorStore.getState().mlBusy || useAudioStore.getState().autoTrimBusy;
+  const s = useAudioStore.getState();
+  return useEditorStore.getState().mlBusy || s.autoTrimBusy || s.loopSnapBusy;
 }
 
 /** EQ マッチの起動・適用を抑止すべき状態か（編集中ビジー・保存中・開き直し待ち・仮値プレビュー中）。 */
@@ -1861,7 +1868,8 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     beforeSteps() {
       if (useAudioStore.getState().trim) cancelTrim();
     },
-    busy: () => rt.dragging || useAudioStore.getState().autoTrimBusy,
+    busy: () =>
+      rt.dragging || useAudioStore.getState().autoTrimBusy || useAudioStore.getState().loopSnapBusy,
     newParams: (desc) => defaultParams(desc, null),
     dispose(closing) {
       checkHook?.detach?.(controller);
@@ -2434,6 +2442,18 @@ export function cursorToEdge(end: boolean): void {
   live()?.controller.follow(Math.max(0, useAudioStore.getState().cursor - 1));
 }
 
+let loopIntentCounter = 0;
+
+/** ループ探索の意図（選択・ループ・ドラッグ）が変わったときに世代を進める（M34b）。 */
+export function bumpLoopIntent(): void {
+  loopIntentCounter++;
+}
+
+/** 現在のループ意図世代。 */
+export function loopIntentGen(): number {
+  return loopIntentCounter;
+}
+
 /** 選択を替える（空・逆なら外す）。 */
 export function setSelection(span: FrameSpan | null): void {
   const total = totalFrames();
@@ -2443,6 +2463,7 @@ export function setSelection(span: FrameSpan | null): void {
       : null;
   const now = useAudioStore.getState().selection;
   if (now === next || (now && next && now.start === next.start && now.end === next.end)) return;
+  bumpLoopIntent();
   useAudioStore.setState({ selection: next && next.end > next.start ? next : null });
 }
 
@@ -2474,6 +2495,7 @@ export function audioZoom(dir: number): void {
 export function setAudioDragging(on: boolean): void {
   const rt = live();
   if (!rt) return;
+  if (on) bumpLoopIntent();
   rt.dragging = on;
   rt.controller.setInteracting(on);
   rt.spectrum.setInteracting(on);
@@ -2481,6 +2503,15 @@ export function setAudioDragging(on: boolean): void {
 
 /** ドラッグの途中の手元の値。 */
 export function setAudioLocal(local: AudioLocal | null): void {
+  const prev = useAudioStore.getState().local;
+  const prevLoop = prev && 'loop' in prev ? prev.loop : undefined;
+  const nextLoop = local && 'loop' in local ? local.loop : undefined;
+  if (
+    prevLoop !== nextLoop &&
+    (!prevLoop || !nextLoop || prevLoop.start !== nextLoop.start || prevLoop.end !== nextLoop.end)
+  ) {
+    bumpLoopIntent();
+  }
   useAudioStore.setState({ local });
 }
 

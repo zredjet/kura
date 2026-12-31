@@ -172,6 +172,15 @@ export const editorOps = {
         link: 'チャンネルのリンク',
       },
     },
+    'audio.loop_crossfade': {
+      name: 'ループクロスフェード',
+      params: {
+        loop: 'ループの区間',
+        fadeMs: 'クロスフェード長',
+        curve: '曲線',
+      },
+      values: { curve: { equalPower: '等パワー', linear: '直線' } },
+    },
     'audio.mono': { name: 'モノラル', params: {} },
     'audio.normalize': {
       name: 'ラウドネスをそろえる',

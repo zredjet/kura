@@ -68,6 +68,7 @@ const NO_RESET_OPS: ReadonlySet<string> = new Set([
   'paint.actions',
   'audio.trim',
   'audio.set_loop',
+  'audio.loop_crossfade',
   'audio.band_edit',
 ]);
 

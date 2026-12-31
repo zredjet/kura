@@ -27,7 +27,7 @@ pub use audio_dto::{
     EditAudioViewportDto, EditAuditionDto, EditAuditionPhaseDto, EditAuditionRequestDto,
     EditDbRangeDto, EditDynamicsDto, EditDynamicsRequestDto, EditEqBandCurveDto, EditEqCurveDto,
     EditEqCurveRequestDto, EditEqFirDto, EditEqMatchReferenceDto, EditEqMatchRequestDto,
-    EditEqMatchResultDto, EditLoudnessDto, EditLoudnessStateDto, EditMarkerDto,
+    EditEqMatchResultDto, EditLoopSnapDto, EditLoudnessDto, EditLoudnessStateDto, EditMarkerDto,
     EditMeasureTargetDto, EditPeaksInfoDto, EditSeriesSignalDto, EditSeriesSlotDto, EditSnapDto,
     EditSourcePieceDto, EditSpecAverageDto, EditSpecAveragePhaseDto, EditSpecAverageRequestDto,
     EditSpecAverageStatusDto, EditSpecChannelDto, EditSpecPortDto, EditSpecRequestDto,
@@ -358,6 +358,30 @@ pub async fn edit_snap(
         Ok(EditSnapDto {
             frame: s.frame,
             found: s.found,
+        })
+    })
+    .await
+}
+
+/// 音声のエディタ：確定済みの出力から相互相関＋ゼロ交差でシームレスなループ点を探索する（M34b）。
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_find_loop_points(
+    state: State<'_, AppState>,
+    session: String,
+    start: u64,
+    end: u64,
+    radius_frames: Option<u64>,
+) -> Result<EditLoopSnapDto, AppError> {
+    let lib = state.session()?;
+    blocking(move || {
+        let env = EditorEnv::of(&lib)?;
+        let found = editor::find_seamless_loop_points(&env, &session, start, end, radius_frames)?;
+        Ok(EditLoopSnapDto {
+            start: found.start,
+            end: found.end,
+            correlation: found.correlation,
+            head_rev: found.head_rev,
         })
     })
     .await

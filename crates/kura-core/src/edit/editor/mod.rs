@@ -95,6 +95,7 @@ pub use audio::eq_match::{
     EqMatchResult, HARD_MAX_GAIN_DB, MAX_MAX_BANDS, MIN_MAX_BANDS, cancel_eq_match,
     compute_eq_match,
 };
+pub use audio::snap::{FoundLoopPoints, LOOP_SNAP_MAX_RADIUS, find_seamless_loop_points};
 pub use audio::{AudioViewInfo, ChangedSpans};
 pub use fixed_pool::{add_fixed_input, add_fixed_item, prune_fixed_pool};
 pub use histogram::{DisplayHistogram, HistogramTarget, histogram, histogram_target};

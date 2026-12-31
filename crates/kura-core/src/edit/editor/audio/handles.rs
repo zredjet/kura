@@ -10,6 +10,7 @@
 //!   三角の位置（`in_end`・`out_start`）に加えて、曲線を引くための見かけの始まり・終わり（[`fade_marks`]）。
 
 use kura_engine::doc::NodeId;
+use kura_engine::mapping::TimeMap;
 use kura_engine::render::TimeLink;
 use kura_engine::session::{CommitMode, Edit, ParamsView, Snapshot};
 use kura_engine::{Engine, EngineError, Issue, IssueCode, Issues};
@@ -117,6 +118,36 @@ fn merged(base: Json, patch: Json) -> Json {
     }
 }
 
+/// ループ区間を下流の写しで写す（`TimeMap::map_audio_meta` と同じ切り詰め規則）。
+fn forward_loop_range(down: &[TimeLink], start: u64, end: u64) -> Option<(u64, u64)> {
+    let mut range = (start, end);
+    for link in down {
+        let out_frames = rate_frames(&link.output).map(|(_, n)| n)?;
+        if matches!(link.time, TimeMap::Unknown | TimeMap::Reset) {
+            return None;
+        }
+        let mapped = match &link.time {
+            TimeMap::Segments { segs } => segs.iter().find_map(|s| {
+                let (a, b) = (range.0.max(s.src_start), range.1.min(s.src_end));
+                if a >= b {
+                    return None;
+                }
+                let ms = s.dst_start.checked_add(a - s.src_start)?;
+                let me = s.dst_start.checked_add(b - s.src_start)?;
+                Some((ms, me))
+            }),
+            _ => link.time.pos(range.0).zip(link.time.pos_end(range.1)),
+        };
+        let (ms, me) = mapped?;
+        let me = me.min(out_frames);
+        if ms >= out_frames || ms >= me {
+            return None;
+        }
+        range = (ms, me);
+    }
+    Some(range)
+}
+
 const UNMAPPABLE: &str = "後ろの操作で時間が写せないので、ハンドルでは直せません";
 
 /// ハンドルの位置（出力のフレーム）を、下流の写し `down` を逆にたどってノードの座標の引数にする。`in_frames` はノードの
@@ -185,8 +216,22 @@ fn handle_params(
                 return Err(invalid("ループの始めは終わりより前にします"));
             }
             let cur = now.get("loop").filter(|l| l.is_object());
-            let s = start_of(start, cur.and_then(|l| num(l, "start")))?;
-            let e = end_of(end, cur.and_then(|l| num(l, "end")))?;
+            let cur_s = cur.and_then(|l| num(l, "start"));
+            let cur_e = cur.and_then(|l| num(l, "end"));
+            let mapped_cur = cur_s
+                .zip(cur_e)
+                .and_then(|(cs, ce)| forward_loop_range(down, cs, ce));
+            let s = match (cur_s, mapped_cur) {
+                (Some(cs), Some((ms, _))) if ms == start => Ok(cs),
+                _ => start_of(start, cur_s),
+            }?;
+            let e = match (cur_e, mapped_cur) {
+                (Some(ce), Some((_, me))) if me == end => Ok(ce),
+                _ => end_of(end, cur_e),
+            }?;
+            if s >= e {
+                return Err(invalid("ループの始めは終わりより前にします"));
+            }
             json!({ "loop": { "start": s, "end": e } })
         }
     })
@@ -237,7 +282,11 @@ pub fn handle_edit(
     let view = head
         .node(id)
         .ok_or_else(|| invalid(format!("ノード {} はありません", id.0)))?;
-    if view.op != op {
+    let accepts_op = match handle {
+        Handle::Loop { .. } => view.op == "audio.set_loop" || view.op == "audio.loop_crossfade",
+        _ => view.op == op,
+    };
+    if !accepts_op {
         return Err(invalid(format!("このノードは {op} ではありません")));
     }
     let enabled = view.enabled;
@@ -315,12 +364,10 @@ pub fn node_views(chain: &[TimeLink], head: &Snapshot) -> Vec<AudioNodeView> {
                     num("fadeIn").unwrap_or(0),
                     num("fadeOut").unwrap_or(0),
                 )),
-                "audio.set_loop" => p.get("loop").and_then(|r| {
+                "audio.set_loop" | "audio.loop_crossfade" => p.get("loop").and_then(|r| {
                     let (s, e) = (r.get("start")?.as_u64()?, r.get("end")?.as_u64()?);
-                    Some(Marks::Loop {
-                        start: forward(down, s)?,
-                        end: forward_end(down, e)?,
-                    })
+                    let (start, end) = forward_loop_range(down, s, e)?;
+                    Some(Marks::Loop { start, end })
                 }),
                 "audio.band_edit" => source_map(down, &l.input).map(|map| Marks::BandEdit { map }),
                 _ => None,

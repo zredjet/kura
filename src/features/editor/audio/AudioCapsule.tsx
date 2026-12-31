@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { type ReactNode, useState } from 'react';
 
 import { FadeIcon } from '../../../components/icons/FadeIcon';
 import { RepeatIcon } from '../../../components/icons/RepeatIcon';
@@ -45,7 +45,9 @@ import { EqMatchDialog } from './EqMatchDialog';
 import {
   clearLoop,
   confirmTrim,
+  createSeamlessLoop,
   fadeLengths,
+  findOptimalLoopPoints,
   sealHandle,
   selectAudioTool,
   selectionToLoop,
@@ -56,7 +58,7 @@ import {
   setTrimFrame,
 } from './audioTools';
 import { bandSummary, useEqBands } from './EqBandsField';
-import { targetNode } from './handles';
+import { reusableLoopCrossfadeNode, targetNode } from './handles';
 import { TimeField } from './TimeField';
 import { Transport } from './Transport';
 
@@ -97,11 +99,12 @@ export function AudioToolSwitch() {
   );
 }
 
-/** 音声エディタ全体の排他処理中か（無音自動トリム走査中など）。 */
+/** 音声エディタ全体の排他処理中か（無音自動トリム走査中・ループ点探索中など）。 */
 function useAudioEditBusy(): boolean {
   const mlBusy = useEditorStore((s) => s.mlBusy);
   const autoTrimBusy = useAudioStore((s) => s.autoTrimBusy);
-  return mlBusy || autoTrimBusy;
+  const loopSnapBusy = useAudioStore((s) => s.loopSnapBusy);
+  return mlBusy || autoTrimBusy || loopSnapBusy;
 }
 
 /** 無音自動トリムボタンの実行可否・処理中状態（M27 段 3）。 */
@@ -291,13 +294,108 @@ function FadeFields({ rate, frames }: { rate: number; frames: number }) {
   );
 }
 
-/** ループ：始め・終わり、［ループ点を消す］、「ゼロ交差に吸着」。 */
+/** クロスフェード長の下書き文字列を数値へ解析する（空・範囲外・非有限は null）。 */
+function parseFadeMsDraft(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (trimmed === '') return null;
+  const v = Number(trimmed);
+  if (!Number.isFinite(v) || v < 0 || v > 10_000) return null;
+  return v;
+}
+
+/** ループ：始め・終わり、［ループ点を消す］、「ゼロ交差に吸着」、［最適ループ点を探す］、［シームレスループを作成］。 */
 function LoopFields({ rate, frames }: { rate: number; frames: number }) {
   const loop = useAudioStore((s) =>
     s.local && 'loop' in s.local ? (s.local.loop ?? null) : (s.view?.loop ?? null),
   );
+  const selection = useAudioStore((s) => s.selection);
+  const view = useAudioStore((s) => s.view);
+  const sourceRate = useAudioStore((s) => s.source?.rate);
+  const solving = useAudioStore((s) => s.view?.solving ?? null);
   const snap = useAudioStore((s) => s.snapZero);
+  const loopSnapBusy = useAudioStore((s) => s.loopSnapBusy);
+  const loopCurveHint = useAudioStore((s) => s.loopCurveHint);
   const editBusy = useAudioEditBusy();
+  const phase = useEditorStore((s) => s.phase);
+  const pendingSteps = useEditorStore((s) => s.pendingSteps);
+  const lutBusy = useEditorStore((s) => s.lutBusy);
+  const saving = useEditorStore((s) => s.status?.saving != null);
+  const needsReopen = useEditorStore((s) => s.status?.needsReopen === true);
+  const provisional = useEditorStore((s) => s.status?.provisional === true);
+  const doc = useEditorStore((s) => s.doc);
+  const reusableId = reusableLoopCrossfadeNode(doc, view, sourceRate);
+  const reusableParams = reusableId === null ? null : doc.nodes[reusableId]?.params;
+  const reusableFadeMs =
+    reusableParams &&
+    typeof reusableParams === 'object' &&
+    !Array.isArray(reusableParams) &&
+    typeof reusableParams.fadeMs === 'number' &&
+    Number.isFinite(reusableParams.fadeMs)
+      ? Math.min(10_000, Math.max(0, reusableParams.fadeMs))
+      : 50;
+  const reusableCurve: 'equalPower' | 'linear' =
+    reusableParams &&
+    typeof reusableParams === 'object' &&
+    !Array.isArray(reusableParams) &&
+    reusableParams.curve === 'linear'
+      ? 'linear'
+      : 'equalPower';
+  const syncKey = reusableId === null ? 'none' : `${reusableId}:${reusableFadeMs}:${reusableCurve}`;
+
+  const [fadeMsText, setFadeMsText] = useState<string>(() =>
+    reusableId !== null ? String(reusableFadeMs) : '50',
+  );
+  const [lastValidFadeMs, setLastValidFadeMs] = useState<number>(() =>
+    reusableId !== null ? reusableFadeMs : 50,
+  );
+  const [curve, setCurve] = useState<'equalPower' | 'linear'>(() =>
+    reusableId !== null ? reusableCurve : 'equalPower',
+  );
+  const [prevSyncKey, setPrevSyncKey] = useState<string>(syncKey);
+  if (prevSyncKey !== syncKey) {
+    setPrevSyncKey(syncKey);
+    if (reusableId !== null) {
+      setFadeMsText(String(reusableFadeMs));
+      setLastValidFadeMs(reusableFadeMs);
+      setCurve(reusableCurve);
+    }
+  }
+  const [prevHintSeq, setPrevHintSeq] = useState<number>(loopCurveHint?.seq ?? 0);
+  if (loopCurveHint && loopCurveHint.seq !== prevHintSeq) {
+    setPrevHintSeq(loopCurveHint.seq);
+    setCurve(loopCurveHint.curve);
+  }
+
+  const parsedFadeMs = parseFadeMsDraft(fadeMsText);
+  const activeSpan = loop ?? (selection && selection.end > selection.start ? selection : null);
+  const blocked =
+    phase !== 'open' ||
+    editBusy ||
+    pendingSteps ||
+    lutBusy ||
+    saving ||
+    needsReopen ||
+    provisional ||
+    solving !== null;
+  const fadeFrames =
+    rate > 0 && parsedFadeMs !== null && parsedFadeMs > 0
+      ? Math.floor((parsedFadeMs * rate) / 1000 + 0.5)
+      : 0;
+  const halfLoop = activeSpan ? Math.floor((activeSpan.end - activeSpan.start) / 2) : 0;
+  const shortIntro = activeSpan !== null && activeSpan.start < fadeFrames;
+  const shortLoop = activeSpan !== null && halfLoop < fadeFrames;
+  const loopWarn =
+    activeSpan && fadeFrames > 0
+      ? activeSpan.start === 0
+        ? t.loopCrossfade.hintStartZero
+        : shortIntro && shortLoop
+          ? t.loopCrossfade.hintShortBoth
+          : shortIntro
+            ? t.loopCrossfade.hintShortIntro
+            : shortLoop
+              ? t.loopCrossfade.hintShortLoop
+              : null
+      : null;
   return (
     <>
       <TimeField
@@ -305,7 +403,7 @@ function LoopFields({ rate, frames }: { rate: number; frames: number }) {
         frames={loop?.start ?? null}
         rate={rate}
         max={frames - 1}
-        disabled={editBusy}
+        disabled={editBusy || loopSnapBusy}
         onValue={(f) => setLoop({ start: f, end: Math.max(f + 1, loop?.end ?? frames) })}
         onSeal={sealHandle}
       />
@@ -315,23 +413,85 @@ function LoopFields({ rate, frames }: { rate: number; frames: number }) {
         rate={rate}
         min={1}
         max={frames}
-        disabled={editBusy}
+        disabled={editBusy || loopSnapBusy}
         onValue={(f) => setLoop({ start: Math.min(f - 1, loop?.start ?? 0), end: f })}
         onSeal={sealHandle}
       />
       <button
         type="button"
         className={editorStyles.pill}
-        disabled={!loop || editBusy}
+        disabled={!loop || editBusy || loopSnapBusy}
         onClick={clearLoop}
       >
         {t.loopClear}
       </button>
       <label className={editorStyles.switchLabel}>
-        <Switch checked={snap} disabled={editBusy} onChange={setSnapZero} />
+        <Switch checked={snap} disabled={editBusy || loopSnapBusy} onChange={setSnapZero} />
         {t.snapZero}
       </label>
-      {!loop && <span className={styles.toolHint}>{t.loopHint}</span>}
+      <button
+        type="button"
+        className={editorStyles.pill}
+        data-loop-snap-find=""
+        disabled={!activeSpan || blocked || loopSnapBusy}
+        onClick={() => void findOptimalLoopPoints()}
+      >
+        {loopSnapBusy ? t.loopSnap.busy : t.loopSnap.button}
+      </button>
+      <div className={styles.loopXfadeGroup}>
+        <label className={styles.bandField}>
+          <span>{t.loopCrossfade.fadeMs}</span>
+          <input
+            className={styles.bandNumber}
+            type="number"
+            min={0}
+            max={10000}
+            step={1}
+            value={fadeMsText}
+            aria-label={t.loopCrossfade.fadeMs}
+            disabled={editBusy || loopSnapBusy}
+            onChange={(e) => {
+              const raw = e.target.value;
+              setFadeMsText(raw);
+              const parsed = parseFadeMsDraft(raw);
+              if (parsed !== null) {
+                setLastValidFadeMs(parsed);
+              }
+            }}
+            onBlur={() => {
+              if (parseFadeMsDraft(fadeMsText) === null) {
+                setFadeMsText(String(lastValidFadeMs));
+              }
+            }}
+          />
+          <span>ms</span>
+        </label>
+        <Segmented
+          label={t.loopCrossfade.curve}
+          value={curve}
+          disabled={editBusy || loopSnapBusy}
+          options={[
+            { value: 'equalPower', label: t.loopCrossfade.equalPower },
+            { value: 'linear', label: t.loopCrossfade.linear },
+          ]}
+          onChange={(v) => setCurve(v as 'equalPower' | 'linear')}
+        />
+        <button
+          type="button"
+          className={`${editorStyles.pill} ${editorStyles.pillPrimary}`}
+          data-loop-crossfade-create=""
+          disabled={!activeSpan || blocked || loopSnapBusy || parsedFadeMs === null}
+          onClick={() => {
+            if (parsedFadeMs !== null) {
+              createSeamlessLoop(parsedFadeMs, curve);
+            }
+          }}
+        >
+          {t.loopCrossfade.button}
+        </button>
+      </div>
+      {loopWarn && <span className={styles.loopHintWarn}>{loopWarn}</span>}
+      {!loop && !loopWarn && <span className={styles.toolHint}>{t.loopHint}</span>}
     </>
   );
 }
