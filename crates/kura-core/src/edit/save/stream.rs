@@ -1,20 +1,20 @@
-//! 保存の流れ（M13 段 3。docs/editing.md §14）：音声を値に組まずに、遅延の入力（アンカー・WAV/AIFF の源・作業用の PCM）から
-//! 計画の出力を窓ごとに描き、エンコーダが流して書く（`Engine::output_stream` → `CodecSet::encode_stream`）。
+//! ストリーミング保存（M13 段 3。docs/editing.md §14）：音声を値に組まずに、遅延の入力（アンカー・WAV/AIFF のソース・作業用の PCM）から
+//! 計画の出力を窓ごとに描き、エンコーダがストリーミングで書く（`Engine::output_stream` → `CodecSet::encode_stream`）。
 //!
-//! 1. 入力（[`read_input`]）：アンカーがあれば `anchor::verify_stream` で照らしてから源として開く（使えなければ元を記録の
-//!    デコーダで読み直す）。元から読むときは、WAV・AIFF で `open_audio_source` が開ければ源にして照らしの回でダイジェストを
-//!    取り、ほかは作業用の PCM（`WorkPcmStore::ensure`。段ごとに形を読んで見積もり、形を読めた段で流して読む）にして、封の
-//!    記録を元の読み取りの記録にする。OS のデコーダを通りうるなら `decoding` の印を立てて読む。
-//! 2. 計画：遅延の値の形で compile し、流して書く見積もり（`EstimateSpec::stream`・`Source::Lazy`）で確保する。
-//! 3. アンカーの昇格：再現しない読み（Platform・External）なら、作業用のファイルを staging に写し（`reflink_or_copy`）、
-//!    `verify_stream` で照らしてアンカーにする（値を書き直さない。封をしたファイルは `anchor::write` と同じバイト列）。
+//! 1. 入力（[`read_input`]）：アンカーがあれば `anchor::verify_stream` で照合してからソースとして開く（使えなければ元を記録の
+//!    デコーダで読み直す）。元から読むときは、WAV・AIFF で `open_audio_source` が開ければソースにして照合の回でダイジェストを
+//!    取り、ほかは作業用の PCM（`WorkPcmStore::ensure`。段ごとに形を読んで見積もり、形を読めた段でストリーミングで読む）にして、封の
+//!    記録を元の読み取りの記録にする。OS のデコーダを通りうるなら `decoding` のフラグを立てて読む。
+//! 2. 計画：遅延の値の形で compile し、ストリーミングで書く見積もり（`EstimateSpec::stream`・`Source::Lazy`）で確保する。
+//! 3. アンカーの昇格：再現しない読み（Platform・External）なら、作業用のファイルを staging にコピーし（`reflink_or_copy`）、
+//!    `verify_stream` で照合してアンカーにする（値を書き直さない。封をしたファイルは `anchor::write` と同じバイト列）。
 //! 4. 描いて書く：一括のプールで `output_stream` を `encode_stream` に流し、.part を `sync_all`。
 //! 5. R2：.part を 1 回読んで、生の BLAKE3（台帳）と `kura-file-v1`（書き出しの記録）を取る。
 //!
-//! 進捗はパスの重み（入力 1（作業用のファイル・源の照らしの回、アンカーなら照らしの回 0.5）・書く回 × 1・昇格の照らし 0.5・R2 の
-//! 読み直し 0.25）で数え、どの回も受け手を包んでフレーム（R2 はバイト）を数えて今の回の割合として知らせる。割合は 0.05〜0.9
-//! （コミットの「保存しています」0.9 まで）で、送った割合より下げない（M13 段 3 の検証の直し）。
-//! 一時停止で止めるときは作業用のファイルを残す印を立て、再開は初めから（`ensure` が残っているものを使い回す）。
+//! 進捗はパスの重み（入力 1（作業用のファイル・ソースの照合の回、アンカーなら照合の回 0.5）・書く回 × 1・昇格の照合 0.5・R2 の
+//! 読み直し 0.25）で数え、どの回も受け手を包んでフレーム（R2 はバイト）を数えて今の回の割合として通知する。割合は 0.05〜0.9
+//! （コミットの「保存しています」0.9 まで）で、送った割合より下げない（M13 段 3 の検証後の修正）。
+//! 一時停止で止めるときは作業用のファイルを残すフラグを立て、再開は初めから（`ensure` が残っているものを使い回す）。
 
 use std::collections::BTreeSet;
 
@@ -34,10 +34,10 @@ use super::*;
 use crate::edit::EngineRuntime;
 use crate::edit::work_pcm::{WorkHandle, WorkKey, ensure_estimate};
 
-/// 保存で源の LRU に許す量の上限（エディタと同じ 64 MiB。音声の全体がそれより小さければ全体）。
+/// 保存でソースの LRU に許す量の上限（エディタと同じ 64 MiB。音声の全体がそれより小さければ全体）。
 const LRU_MAX: u64 = 64 << 20;
 
-/// 流して書くか：音声で、出力の形式の書き手が流して書ける（代表の形 48 kHz ステレオで選んだ書き手）。
+/// ストリーミングで書くか：音声で、出力の形式のライターがストリーミングで書ける（代表の形 48 kHz ステレオで選んだライター）。
 pub(crate) fn applies(codecs: &CodecSet, kind: MediaKind, out_format: &str) -> bool {
     kind == MediaKind::Audio
         && codecs.encode_streams(
@@ -50,7 +50,7 @@ pub(crate) fn applies(codecs: &CodecSet, kind: MediaKind, out_format: &str) -> b
         )
 }
 
-/// 源の LRU の上限：min(64 MiB, 音声の全体（チャンクに切り上げ）)。並列の仕事 `tasks` 個が 1 チャンクずつ持てる量は下回らない。
+/// ソースの LRU の上限：min(64 MiB, 音声の全体（チャンクに切り上げ）)。並列の処理 `tasks` 個が 1 チャンクずつ持てる量は下回らない。
 pub(crate) fn lru_bytes(shape: &Shape, tasks: usize) -> u64 {
     let Shape::Audio {
         channels, frames, ..
@@ -68,7 +68,7 @@ pub(crate) fn lru_bytes(shape: &Shape, tasks: usize) -> u64 {
         .max((tasks.max(1) as u64).saturating_mul(chunk))
 }
 
-/// ファイル `path` を開く閉包（源の読み口）。
+/// ファイル `path` を開く閉包（ソースのリーダー）。
 pub(super) fn path_opener(path: &Path) -> Opener {
     let path = path.to_path_buf();
     Arc::new(move || {
@@ -77,12 +77,12 @@ pub(super) fn path_opener(path: &Path) -> Opener {
     })
 }
 
-/// 流して読む入力（遅延の値と、その読み取りの記録）。
+/// ストリーミングで読む入力（遅延の値と、その読み取りの記録）。
 pub(crate) struct StreamInput {
     pub value: Value,
     pub decoded: DecodeStamp,
     pub(super) anchor: AnchorUse,
-    /// 源の LRU の上限（見積もりの `Source::Lazy`）。
+    /// ソースの LRU の上限（見積もりの `Source::Lazy`）。
     pub resident: u64,
 }
 
@@ -91,17 +91,17 @@ pub(crate) struct Passes<'a> {
     ctx: &'a dyn UnitCx,
     total: f64,
     done: f64,
-    /// 送るか（保存・版に戻すは真。GC の照合は偽：GC は自分の進捗を送る。M13 段 3 の検証の直し）。
+    /// 送るか（保存・バージョンに戻すは真。GC の照合は偽：GC は自分の進捗を送る。M13 段 3 の検証後の修正）。
     send: bool,
     /// これまでに出した割合（f64 のビット。負でない f64 はビットの順が値の順。下げない）。
     last: std::sync::atomic::AtomicU64,
-    /// テストの割り込み（流れの途中の段）。
+    /// テストの割り込み（ストリームの途中の段）。
     #[cfg(test)]
     engine: &'a EngineServices,
 }
 
 impl<'a> Passes<'a> {
-    /// 重みの和 `total` で始める（`send` が真なら `cx` のジョブに知らせる）。
+    /// 重みの和 `total` で始める（`send` が真なら `cx` のジョブに通知する）。
     pub(crate) fn new(cx: &StreamCx<'a>, total: f64, send: bool) -> Self {
         Self {
             ctx: cx.ctx,
@@ -114,14 +114,14 @@ impl<'a> Passes<'a> {
         }
     }
 
-    /// テストの割り込み（流れの途中の段 `stage`）。
+    /// テストの割り込み（ストリームの途中の段 `stage`）。
     #[cfg(test)]
     fn at(&self, stage: super::Stage) {
         self.engine.at(stage);
     }
 
     /// 今の回（重み `weight`）の進み `frac`（0〜1）の割合（0.05〜0.9。コミットの 0.9 を超えない）。これまでに出した割合より
-    /// 下げない（覚える）。
+    /// 下げない（保持する）。
     pub(super) fn value(&self, weight: f64, frac: f64) -> f64 {
         let p = (self.done + weight * frac.clamp(0.0, 1.0)) / self.total;
         let v = 0.05 + 0.85 * p.clamp(0.0, 1.0);
@@ -131,7 +131,7 @@ impl<'a> Passes<'a> {
         v.max(f64::from_bits(prev))
     }
 
-    /// 今の回（重み `weight`）の進み `frac`（0〜1）を知らせる。
+    /// 今の回（重み `weight`）の進み `frac`（0〜1）を通知する。
     pub(super) fn report(&self, weight: f64, frac: f64, message: &str) {
         if !self.send {
             return;
@@ -145,7 +145,7 @@ impl<'a> Passes<'a> {
     }
 }
 
-/// 生産者を包み、流れたフレームを数えて進み具合を知らせる（`passes` 回の書く回をまとめて 1 つの重み `weight` で）。
+/// 生産者を包み、流れたフレームを数えて進み具合を通知する（`passes` 回の書く回をまとめて 1 つの重み `weight` で）。
 struct Counting<'p, 'a> {
     inner: &'p mut dyn AudioProducer,
     passes: &'p Passes<'a>,
@@ -222,7 +222,7 @@ impl AudioProducer for Counting<'_, '_> {
     }
 }
 
-/// 今の回の進み具合の知らせ先（`passes` の重み `weight` の回、文言 `message`）。
+/// 今の回の進み具合の通知先（`passes` の重み `weight` の回、文言 `message`）。
 #[derive(Clone, Copy)]
 pub(super) struct Pass<'p, 'a> {
     pub passes: &'p Passes<'a>,
@@ -238,7 +238,7 @@ impl Pass<'_, '_> {
     }
 }
 
-/// 流れの窓を値のダイジェストに足す受け手（照らしの回。流れたフレームを数えて今の回の割合として知らせる）。
+/// ストリームの窓を値のダイジェストに足す受け手（照合の回。流れたフレームを数えて今の回の割合として通知する）。
 struct DigestOnly<'p, 'a> {
     digest: Option<PcmTreeDigest>,
     frames: u64,
@@ -260,7 +260,7 @@ impl AudioSink for DigestOnly<'_, '_> {
     ) -> std::result::Result<(), EngineError> {
         match &mut self.digest {
             Some(d) => d.push_window(start, planes, mon)?,
-            None => return Err(EngineError::Internal("照らしの回が始まっていません".into())),
+            None => return Err(EngineError::Internal("照合の回が始まっていません".into())),
         }
         let n = planes.first().map_or(0, |p| p.len()) as u64;
         if let Some(pass) = &self.pass {
@@ -274,7 +274,7 @@ impl AudioSink for DigestOnly<'_, '_> {
     }
 }
 
-/// 遅延の値 `value` を 1 回流して値のダイジェストを取る（照らしの回。進み具合を `pass` に知らせる）。
+/// 遅延の値 `value` を 1 回流して値のダイジェストを取る（照合の回。進み具合を `pass` に通知する）。
 fn digest_value(
     value: &Value,
     mon: &dyn Monitor,
@@ -290,11 +290,11 @@ fn digest_value(
     };
     stream_value(a, None, &mut sink, mon)?;
     sink.digest
-        .ok_or_else(|| EngineError::Internal("照らしの回を流していません".into()))?
+        .ok_or_else(|| EngineError::Internal("照合の回を流していません".into()))?
         .finish(&a.meta)
 }
 
-/// 照らしの回（`anchor::verify_stream`。窓ごとに `progress` を呼ぶ）の進み具合を今の回の割合として知らせる中止の口。
+/// 照合の回（`anchor::verify_stream`。窓ごとに `progress` を呼ぶ）の進み具合を今の回の割合として通知する中止の API。
 struct PassMonitor<'p, 'a> {
     inner: &'p dyn Monitor,
     pass: Pass<'p, 'a>,
@@ -310,7 +310,7 @@ impl Monitor for PassMonitor<'_, '_> {
     }
 }
 
-/// 作業用の PCM を作る回の受け手を包み、読んだフレームを数えて今の回の割合として知らせる（長さが上限しか分からない形は
+/// 作業用の PCM を作る回の受け手を包み、読んだフレームを数えて今の回の割合として通知する（長さが上限しか分からない形は
 /// 見込みの長さで）。
 struct CountingDecode<'s, 'p, 'a> {
     inner: &'s mut dyn DecodeSink,
@@ -341,9 +341,9 @@ impl DecodeSink for CountingDecode<'_, '_, '_> {
     }
 }
 
-/// 源として開いた WAV・AIFF の値 `value` を照らしの回で流してダイジェストを取り、決めた LRU `resident` で源を開き直した値
-/// （LRU が空）と返す（開き直しは見出しを読むだけ）。照らしの回で埋めた LRU（最大 `resident`）を、計画の確保を待つ間に予算の
-/// 外で持たない（M13 段 3 の検証の直し）。
+/// ソースとして開いた WAV・AIFF の値 `value` を照合の回で流してダイジェストを取り、決めた LRU `resident` でソースを開き直した値
+/// （LRU が空）と返す（開き直しは見出しを読むだけ）。照合の回で埋めた LRU（最大 `resident`）を、計画の確保を待つ間に予算の
+/// 外で持たない（M13 段 3 の検証後の修正）。
 #[allow(clippy::too_many_arguments)]
 fn verify_source(
     codecs: &CodecSet,
@@ -364,7 +364,7 @@ fn verify_source(
     Ok((reopened.value, digest))
 }
 
-/// 照らしの回の作業領域（窓 1 つ ＋ ダイジェスト ＋ 源の LRU）。
+/// 照合の回の作業領域（窓 1 つ ＋ ダイジェスト ＋ ソースの LRU）。
 pub(crate) fn verify_bytes(shape: &Shape, tasks: u64, resident: u64) -> u64 {
     let Shape::Audio {
         channels, frames, ..
@@ -382,7 +382,7 @@ pub(crate) fn verify_bytes(shape: &Shape, tasks: u64, resident: u64) -> u64 {
         .saturating_add(resident)
 }
 
-/// 流して読むのに使うもの（1 つのジョブの間は同じ）。
+/// ストリーミングで読むのに使うもの（1 つのジョブの間は同じ）。
 pub(crate) struct StreamCx<'a> {
     pub ctx: &'a dyn UnitCx,
     pub runtime: &'a EngineRuntime,
@@ -395,7 +395,7 @@ pub(crate) struct StreamCx<'a> {
     pub opts: &'a DecodeOptions,
     pub limits: &'a Limits,
     pub mon: &'a UnitMonitor<'a>,
-    /// 予算の枠（ジョブは一括で待つ。ドラッグアウトは対話で待たずに、足りなければ断る。M15 段 5）。
+    /// 予算の枠（ジョブは一括で待つ。ドラッグアウトは対話で待たずに、足りなければ拒否する。M15 段 5）。
     pub class: Class,
 }
 
@@ -428,8 +428,8 @@ impl StreamCx<'_> {
 }
 
 /// 元をデコーダ `decoder`（None は段の順）で作業用の PCM にする（あれば使い回す）。段ごとに形を読んで見積もりを確保し直し、
-/// 形を読めた段で流して読む（その段が `Unsupported` なら次の段の形を読み直す。M13 段 2 の検証の直しと同じ考え方）。読む
-/// 進み具合を `pass` に知らせる。
+/// 形を読めた段でストリーミングで読む（その段が `Unsupported` なら次の段の形を読み直す。M13 段 2 の検証後の修正と同じ考え方）。読む
+/// 進み具合を `pass` に通知する。
 fn ensure_work(
     cx: &StreamCx<'_>,
     decoder: Option<&Arc<dyn Decoder>>,
@@ -457,7 +457,7 @@ fn ensure_work(
     );
     let mut after: Option<&'static str> = None;
     loop {
-        // 形を読む（段ごとに、その段で形を読む分を確保し直す）
+        // 形を読む（段ごとに、その段で形の読み取りに必要な量を確保し直す）
         let mut lease = None;
         let mut stopped = None;
         let read = match decoder {
@@ -514,7 +514,7 @@ fn ensure_work(
             None => {}
         }
         let (shape, stage) = go!(cx.ctx, "元の大きさを読めません", read);
-        // 流して読む段の見積もり（形を読む分も覆う）で確保し直す
+        // ストリーミングで読む段の見積もり（形の読み取りに必要な量も覆う）で確保し直す
         drop(lease);
         let need = ensure_estimate(
             codecs.stage_stream_work_bytes(&stage, format, &shape, len),
@@ -564,11 +564,11 @@ fn ensure_work(
     }
 }
 
-/// 元を読んだもの（遅延の値・読み取りの記録・作業用の PCM・源の LRU）。
+/// 元を読んだもの（遅延の値・読み取りの記録・作業用の PCM・ソースの LRU）。
 type SourceRead = (Value, DecodeStamp, Option<WorkHandle>, u64);
 
-/// 元を読む（デコーダ `decoder`。None は段の順）：WAV・AIFF で源として開ければ源にして照らしの回で記録を作り、ほかは作業用の
-/// PCM にする。返すのは（遅延の値・読み取りの記録・作業用の PCM・源の LRU）。進捗はこの読みを重み `weight` の 1 回で数える。
+/// 元を読む（デコーダ `decoder`。None は段の順）：WAV・AIFF でソースとして開ければソースにして照合の回で記録を作り、ほかは作業用の
+/// PCM にする。返すのは（遅延の値・読み取りの記録・作業用の PCM・ソースの LRU）。進捗はこの読みを重み `weight` の 1 回で数える。
 fn read_source(
     cx: &StreamCx<'_>,
     decoder: Option<&Arc<dyn Decoder>>,
@@ -577,7 +577,7 @@ fn read_source(
 ) -> Result<Flow<SourceRead>> {
     let tasks = cx.runtime.bulk_threads();
     let opener = path_opener(cx.original);
-    // WAV・AIFF：段の最初が自前の読み手なら源として開ける（記録の識別子が同じときだけ）
+    // WAV・AIFF：段の最初が自前の読み取り側ならソースとして開ける（記録の識別子が同じときだけ）
     let first = cx
         .codecs
         .decoders_for(cx.format)
@@ -591,7 +591,7 @@ fn read_source(
         });
         let opened = match probe {
             Ok(o) => o,
-            // 開けない WAV（読み手が扱わない変種）は作業用の PCM へ回す
+            // 開けない WAV（読み取り側が扱わない変種）は作業用の PCM へ回す
             Err(EngineError::Unsupported(_)) => None,
             Err(e) => return Err(from_engine("元を開けません", e)),
         };
@@ -609,7 +609,7 @@ fn read_source(
                 .codecs
                 .decoder_by_id(opened.decoder)
                 .cloned()
-                .ok_or_else(|| CoreError::Invalid("源のデコーダがありません".into()))?;
+                .ok_or_else(|| CoreError::Invalid("ソースのデコーダがありません".into()))?;
             let _lease = match cx.acquire(verify_bytes(&shape, tasks as u64, resident))? {
                 Flow::Go(l) => l,
                 Flow::Stop(end) => return Ok(Flow::Stop(end)),
@@ -617,7 +617,7 @@ fn read_source(
             let pass = Pass {
                 passes,
                 weight,
-                message: "元を照らしています",
+                message: "元を照合しています",
             };
             passes.report(weight, 0.0, pass.message);
             let mon = cx.mon;
@@ -648,7 +648,7 @@ fn read_source(
             return Ok(Flow::Go((value, decoded, None, resident)));
         }
     }
-    // それ以外：作業用の PCM（OS のデコーダを通りうるなら、読み終えるまで印を保つ）
+    // それ以外：作業用の PCM（OS のデコーダを通りうるなら、読み終えるまでフラグを保つ）
     let platform = match decoder {
         Some(d) => d.tier() == Tier::Platform,
         None => cx
@@ -663,7 +663,7 @@ fn read_source(
         message: "作業用のファイルに読んでいます",
     };
     passes.report(weight, 0.0, pass.message);
-    // OS のデコーダの印の割合も今の回のもの（進捗を戻さない）
+    // OS のデコーダのフラグの割合も今の回のもの（進捗を戻さない）
     let work = read::while_decoding_at(
         cx.ctx,
         platform,
@@ -686,7 +686,7 @@ fn read_source(
     Ok(Flow::Go((opened.value, decoded, Some(work), resident)))
 }
 
-/// 何を読むか：段の順（アンカーがまだない保存）か、記録の読み取り `decoded` に合う入力（アンカーがある保存・版に戻す作り直し・
+/// 何を読むか：段の順（アンカーがまだない保存）か、記録の読み取り `decoded` に合う入力（アンカーがある保存・バージョンに戻す作り直し・
 /// GC の照合。`platform` が偽なら、記録のデコーダが OS のものなら読まない）。
 #[derive(Clone, Copy)]
 pub(crate) enum Want<'a> {
@@ -706,7 +706,7 @@ pub(crate) enum StreamRead {
 }
 
 impl StreamRead {
-    /// 保存・版に戻すの扱い：読めない・違うはどちらも Mismatch（docs/editing.md §14「作り直しの照合の決まり」）。
+    /// 保存・バージョンに戻すの扱い：読めない・違うはどちらも Mismatch（docs/editing.md §14「作り直しの照合の規則」）。
     pub(crate) fn or_mismatch(self) -> Result<StreamInput> {
         match self {
             Self::Read(input) => Ok(input),
@@ -715,9 +715,9 @@ impl StreamRead {
     }
 }
 
-/// 段 1：入力を得る。アンカー `found` があれば記録と照らしてから源として開き、使えなければ元を記録の識別子のデコーダで読み
-/// 直して値を記録と照らす（知らせを `warnings` に足す。`read::read_recorded_input` と同じ分かれ方）。段の順なら元を段の順に
-/// 読む。作業用の PCM を作ったら `slot` に入れる（呼び手が一時停止のときに残す印を立てる）。`cant` は何ができないかの言葉。
+/// 段 1：入力を得る。アンカー `found` があれば記録と照合してからソースとして開き、使えなければ元を記録の識別子のデコーダで読み
+/// 直して値を記録と照合する（通知を `warnings` に足す。`read::read_recorded_input` と同じ分かれ方）。段の順なら元を段の順に
+/// 読む。作業用の PCM を作ったら `slot` に入れる（呼び出し側が一時停止のときに残すフラグを立てる）。`cant` は何ができないかの言葉。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn read_input(
     cx: &StreamCx<'_>,
@@ -745,11 +745,11 @@ pub(crate) fn read_input(
     };
     let mut unusable: Option<(Anchor, String)> = None;
     if let Some(a) = found {
-        // アンカーから：記録と照らしてから源として開く
+        // アンカーから：記録と照合してからソースとして開く
         let path = cx.layout.content_path(&a.hash, &a.ext);
         let opener = path_opener(&path);
         let (limits, mon) = (cx.limits, cx.mon);
-        // 照らしの回の量（`verify_stream` の源の LRU 32 MiB ＋ 窓 ＋ ダイジェスト）。見出しを読めなければ照らしで断る
+        // 照合の回の量（`verify_stream` のソースの LRU 32 MiB ＋ 窓 ＋ ダイジェスト）。見出しを読めなければ照合で拒否する
         let shape = File::open(&path)
             .map_err(EngineError::from)
             .and_then(|f| anchor::shape(&mut BufReader::new(f), limits))
@@ -764,7 +764,7 @@ pub(crate) fn read_input(
         let pass = Pass {
             passes,
             weight: 0.5,
-            message: "元の読み取りを照らしています",
+            message: "元の読み取りを照合しています",
         };
         passes.report(0.5, 0.0, pass.message);
         let checked = cx.runtime.bulk(|_| {
@@ -779,7 +779,7 @@ pub(crate) fn read_input(
         passes.finish(0.5);
         match checked {
             Ok((value, resident)) => {
-                // 入力の重み 1 の残り（読み直さなかった分）
+                // 入力の重み 1 の残り（読み直さなかった重み）
                 passes.finish(0.5);
                 return Ok(Flow::Go(StreamRead::Read(StreamInput {
                     value,
@@ -790,7 +790,7 @@ pub(crate) fn read_input(
             }
             Err(e) if matches!(e.root(), EngineError::Canceled) => match stop_end(cx.ctx) {
                 Some(end) => return Ok(Flow::Stop(end)),
-                None => return Err(from_engine("元の読み取りを照らせません", e)),
+                None => return Err(from_engine("元の読み取りを照合できません", e)),
             },
             Err(e) => {
                 warnings.push(format!("アンカーが使えないので、元を読み直しました（{e}）"));
@@ -802,7 +802,7 @@ pub(crate) fn read_input(
         Some((_, why)) => format!("（アンカーも使えません：{why}）"),
         None => String::new(),
     };
-    // 元を記録の識別子のデコーダで読み直し、値を記録と照らす
+    // 元を記録の識別子のデコーダで読み直し、値を記録と照合する
     let Some(decoder) = cx
         .codecs
         .decoder_by_id(&decoded.codec)
@@ -820,7 +820,7 @@ pub(crate) fn read_input(
             decoded.codec
         ))));
     }
-    // 入力の重み 1 のうち、アンカーを照らした回の残り
+    // 入力の重み 1 のうち、アンカーを照合した回の残り
     let weight = if unusable.is_some() { 0.5 } else { 1.0 };
     let read = match read_source(cx, Some(&decoder), passes, weight)? {
         Flow::Go(r) => r,
@@ -846,8 +846,8 @@ pub(crate) fn read_input(
     })))
 }
 
-/// 値 `value` が参照する源の LRU が持ちうる量の和（源 1 つにつき、LRU の上限と源の全体の中身の小さいほうを 1 回。LRU は読んだ
-/// チャンクの中身の大きさで数え、上限を超えない。源を参照しない値は 0）。
+/// 値 `value` が参照するソースの LRU が持ちうる量の和（ソース 1 つにつき、LRU の上限とソースの全体の内容の小さいほうを 1 回。LRU は読んだ
+/// チャンクの内容の大きさで数え、上限を超えない。ソースを参照しない値は 0）。
 fn source_resident(value: &Value) -> u64 {
     let Value::Audio(a) = value else {
         return 0;
@@ -875,7 +875,7 @@ fn source_resident(value: &Value) -> u64 {
 type Borrowed = (StreamInput, Option<WorkHandle>);
 
 /// エディタが貸している入力を借りる（M13 段 3。`EngineServices::borrow_input`）：同じアイテム・元・読み方のものがあれば、
-/// 照らしていなければ照らしの回で値を記録と照らし（違えば使わない）、アンカーに昇格する読み（再現しない読み）なのに作業用の
+/// 照合していなければ照合の回で値を記録と照合し（違えば使わない）、アンカーに昇格する読み（再現しない読み）なのに作業用の
 /// PCM がなければ使わない。昇格する読みでも、保存のときのアンカー `found` が同じ記録なら昇格せずにそのアンカーを使う。
 /// 使えれば（入力・作業用の PCM）。
 pub(super) fn borrowed(
@@ -894,8 +894,8 @@ pub(super) fn borrowed(
     };
     let anchor = match &lent.anchor {
         // 貸し出しは開いたときのまま（アンカーなし）でも、同じエディタからの前の保存が同じ記録のアンカーを作っていれば、昇格を
-        // やり直さずにそれを使う（値は記録と照らし済みの作業用のファイルで、同じ記録のアンカーを指すだけなので照らし直さない。
-        // M13 段 4C の検証の直し）
+        // やり直さずにそれを使う（値は記録と照合済みの作業用のファイルで、同じ記録のアンカーを指すだけなので再照合しない。
+        // M13 段 4C の検証後の修正）
         crate::edit::services::LentAnchor::None => match found {
             Some(a) if anchor::needs_anchor(&lent.decoded) && a.decoded == lent.decoded => {
                 AnchorUse::Existing(a.clone())
@@ -913,9 +913,9 @@ pub(super) fn borrowed(
     }
     let tasks = cx.runtime.bulk_threads();
     let shape = lent.value.shape();
-    // 貸した値の源の LRU は貸し手（エディタ）の式の上限で開いている（多チャンネル・多コアでは保存の式より大きい）。保存が流して
-    // 読む間に源の LRU はその上限まで埋まり、エディタが先に閉じれば二重に数えた分も外れるので、上限どおりに数える（M13 段 4C の
-    // 検証の直し）
+    // 貸した値のソースの LRU は貸し出し側（エディタ）の式の上限で開いている（多チャンネル・多コアでは保存の式より大きい）。保存が流して
+    // 読む間にソースの LRU はその上限まで埋まり、エディタが先に閉じれば二重に数えた部分も外れるので、上限どおりに数える（M13 段 4C の
+    // 検証後の修正）
     let resident = lru_bytes(&shape, tasks).max(source_resident(&lent.value));
     if !lent.verified {
         let _lease = match cx.acquire(verify_bytes(&shape, tasks as u64, resident))? {
@@ -925,7 +925,7 @@ pub(super) fn borrowed(
         let pass = Pass {
             passes,
             weight: 1.0,
-            message: "元の読み取りを照らしています",
+            message: "元の読み取りを照合しています",
         };
         passes.report(1.0, 0.0, pass.message);
         let mon = cx.mon;
@@ -935,9 +935,9 @@ pub(super) fn borrowed(
             Ok(d) => d,
             Err(e) if matches!(e.root(), EngineError::Canceled) => match stop_end(cx.ctx) {
                 Some(end) => return Ok(Flow::Stop(end)),
-                None => return Err(from_engine("元の読み取りを照らせません", e)),
+                None => return Err(from_engine("元の読み取りを照合できません", e)),
             },
-            // 照らせない貸しものは使わない（ふつうに読む）
+            // 照合できない貸しものは使わない（ふつうに読む）
             Err(_) => return Ok(Flow::Go(None)),
         };
         if got != lent.decoded.value_digest {
@@ -956,7 +956,7 @@ pub(super) fn borrowed(
     ))))
 }
 
-/// 段 3：作業用の PCM をアンカーに昇格する（staging に写して照らす。照らしの進み具合を `pass` に知らせる）。
+/// 段 3：作業用の PCM をアンカーに昇格する（staging にコピーして照合する。照合の進み具合を `pass` に通知する）。
 pub(super) fn promote(
     cx: &StreamCx<'_>,
     work: &WorkHandle,
@@ -995,7 +995,7 @@ pub(super) struct Written {
     pub warnings: Vec<String>,
 }
 
-/// 段 4：計画の出力を流して `part` に書き、`sync_all` する（`encoder` があればその識別子の書き手で）。
+/// 段 4：計画の出力を流して `part` に書き、`sync_all` する（`encoder` があればその識別子のライターで）。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn write_output(
     cx: &StreamCx<'_>,
@@ -1061,7 +1061,7 @@ pub(super) fn hash_part(
     mon: &dyn Monitor,
 ) -> Result<([u8; 32], Digest, u64)> {
     use std::io::Read;
-    const MESSAGE: &str = "書いたものを確かめています";
+    const MESSAGE: &str = "書いたものを確認しています";
     let len = std::fs::metadata(path)?.len();
     passes.report(0.25, 0.0, MESSAGE);
     let mut read = 0u64;
@@ -1101,19 +1101,19 @@ mod tests {
 
     use super::*;
 
-    /// 源の読みの数（チャンク 0 の源の統計）。
+    /// ソースの読みの数（チャンク 0 のソースの統計）。
     fn source_reads(value: &Value) -> u64 {
         let Value::Audio(a) = value else {
             panic!("音声ではない");
         };
         match a.chunk(0, 0).unwrap() {
             Chunk::Source(r) => r.src.stats().reads + r.src.stats().hits,
-            _ => panic!("源ではない"),
+            _ => panic!("ソースではない"),
         }
     }
 
-    /// 照らしの回のあと、決めた LRU で源を開き直して返す（照らしの回で埋めた LRU を持ったまま計画の確保を待たない。M13 段 3
-    /// の検証の直し #10）。ダイジェストは丸ごと読んだ値と同じ。
+    /// 照合の回のあと、決めた LRU でソースを開き直して返す（照合の回で埋めた LRU を持ったまま計画の確保を待たない。M13 段 3
+    /// の検証後の修正 #10）。ダイジェストは丸ごと読んだ値と同じ。
     #[test]
     fn verified_source_comes_back_with_an_empty_lru() {
         let codecs = CodecSet::pinned();
@@ -1152,11 +1152,7 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(
-            source_reads(&value),
-            0,
-            "照らしの回の LRU を持ったまま返した"
-        );
+        assert_eq!(source_reads(&value), 0, "照合の回の LRU を持ったまま返した");
         let (whole, _) = codecs
             .decode(
                 &mut std::io::Cursor::new(&bytes),
@@ -1170,8 +1166,8 @@ mod tests {
         assert_eq!(value.digest().unwrap(), digest);
     }
 
-    /// 値の源の LRU は源 1 つにつき 1 回数える（全チャンネル・全チャンクが同じ源を指しても 1 回）。数えるのは LRU の上限と
-    /// 源の全体の中身の小さいほう。中身を持つ値は 0。
+    /// 値のソースの LRU はソース 1 つにつき 1 回数える（全チャンネル・全チャンクが同じソースを指しても 1 回）。数えるのは LRU の上限と
+    /// ソースの全体の内容の小さいほう。内容を持つ値は 0。
     #[test]
     fn source_resident_counts_each_source_once() {
         let codecs = CodecSet::pinned();
@@ -1216,6 +1212,10 @@ mod tests {
             whole,
             "全体が上限より小さい"
         );
-        assert_eq!(source_resident(&v), 0, "中身を持つ値は源の LRU を持たない");
+        assert_eq!(
+            source_resident(&v),
+            0,
+            "内容を持つ値はソースの LRU を持たない"
+        );
     }
 }

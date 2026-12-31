@@ -8,11 +8,11 @@
 //! - E83-3: 全 6 モード動作・重ね塗り累積ボケゼロ・`reconstruct` 1 ビット復元＆全ゼロタイル `None` 再圧縮
 //! - E83-4: チャンク分割（0 ダブ微小チャンク・`push` `prevDab`・`carryRem`）⇔ 単一ストローク E21 1 ビット一致・
 //!   `parse_appended`/`infer_appended` 一致・厳密検証拒否・DoS `TooLarge`・キャンセル E24/E25
-//! - E83-5: `Preview::Scaled` で `strokes` `Arc` 共有 $O(1)$・小ブラシ `size = 1..=7` の段 2 維持・
-//!   段 2 ストリーミング追記・`param_change` 局所化
+//! - E83-5: `Preview::Scaled` で `strokes` `Arc` 共有 $O(1)$・小ブラシ `size = 1..=7` のレベル 2 維持・
+//!   レベル 2 ストリーミング追記・`param_change` 局所化
 //! - E83-6: 全 9 形式 × 1/3/16 スレッド決定性 E1・`Frames` 持ち上げ（`Lift::PerFrame`）・`work_bytes`・
 //!   E33 ランダム `EditSession`（`AppendItems` 含む）
-//! - `#[ignore]` 24MP（6000×4000）段 2・3 スレッド `--release` ストリーミング 1 チャンク実測（NFR-11 `p95 ≤ 25 ms`）
+//! - `#[ignore]` 24MP（6000×4000）レベル 2・3 スレッド `--release` ストリーミング 1 チャンク実測（NFR-11 `p95 ≤ 25 ms`）
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -1215,8 +1215,8 @@ fn e83_4_chunk_splitting_e21_appended_parse_infer_validation_and_cancel() {
     ));
 }
 
-/// E83-5：`Preview::Scaled` で `strokes` `Arc` 共有 $O(1)$・小ブラシ `size = 1..=7` の段 2 維持・
-/// 段 2 ストリーミング追記・`param_change` 局所化。
+/// E83-5：`Preview::Scaled` で `strokes` `Arc` 共有 $O(1)$・小ブラシ `size = 1..=7` のレベル 2 維持・
+/// レベル 2 ストリーミング追記・`param_change` 局所化。
 #[test]
 fn e83_5_preview_scaled_arc_sharing_small_brushes_and_param_change() {
     let eng = engine();
@@ -1254,7 +1254,7 @@ fn e83_5_preview_scaled_arc_sharing_small_brushes_and_param_change() {
         );
     }
 
-    // 2. 小ブラシ size = 1..=7 + skipFirst + 最大合法 carryRem でも段 1..=3 が段 0 へ落ちない
+    // 2. 小ブラシ size = 1..=7 + skipFirst + 最大合法 carryRem でもレベル 1..=3 がレベル 0 へ落ちない
     for size in 1u16..=7 {
         let step = liquify_dab_step(size, 15);
         let s0 = make_stroke(LiquifyTool::Push, size, 50, 80, 15, &[(40, 40), (60, 40)]);
@@ -1275,7 +1275,7 @@ fn e83_5_preview_scaled_arc_sharing_small_brushes_and_param_change() {
             let lp = eng.plan_level(&plan, level).unwrap();
             assert!(
                 lp.fallback.is_none(),
-                "size={size} level={level} で段 0 フォールバックしてはならない: {:?}",
+                "size={size} level={level} でレベル 0 フォールバックしてはならない: {:?}",
                 lp.fallback
             );
             assert_eq!(lp.plan.level(), level);
@@ -1300,7 +1300,7 @@ fn e83_5_preview_scaled_arc_sharing_small_brushes_and_param_change() {
         }
     }
 
-    // 3. 段 2 でのストリーミング追記（AppendItems → compile_snapshot → plan_level(2) → render_cached）
+    // 3. レベル 2 でのストリーミング追記（AppendItems → compile_snapshot → plan_level(2) → render_cached）
     let mut g = Graph::new_single();
     let nid = g.push_linear("image.liquify", 1, json!({}), 0).unwrap();
     let mut sess =
@@ -1382,7 +1382,7 @@ fn e83_5_preview_scaled_arc_sharing_small_brushes_and_param_change() {
         .unwrap();
     assert_eq!(
         r1.stats.appended, 1,
-        "段 2 ストリーミングでも apply_appended_with_inputs が発動"
+        "レベル 2 ストリーミングでも apply_appended_with_inputs が発動"
     );
 
     // 4. param_change の局所化とフォールバック規則
@@ -1716,7 +1716,7 @@ fn e83_6_all_9_formats_threads_frames_lift_work_bytes_and_random_session() {
     let _ = (OutputId(0), PortRef::Input { id: InputId(0) });
 }
 
-/// 24MP（6000×4000）段 2・3 スレッド `--release` で `image.liquify` ストリーミング 1 チャンク
+/// 24MP（6000×4000）レベル 2・3 スレッド `--release` で `image.liquify` ストリーミング 1 チャンク
 /// （64px・16 点 `AppendItems`）のレイテンシを実測し、NFR-11（`p95 ≤ 25 ms`）および `stats.appended == 1` を検証する。
 #[test]
 #[ignore]
@@ -1792,7 +1792,7 @@ fn bench_m24_stage3_24mp_level2_nfr11() {
             .render_cached(&lp0.plan, &cin, &mut cache, &opts, &NoMonitor)
             .unwrap();
 
-        // 30 チャンク連続ストリーミング（各チャンク 16 点、1 チャンク移動距離 ~90 px 等倍 = ~22.5 px 段 2）
+        // 30 チャンク連続ストリーミング（各チャンク 16 点、1 チャンク移動距離 ~90 px 等倍 = ~22.5 px レベル 2）
         let mut cur_x = 1240i64;
         let mut cur_y = 1210i64;
         let mut samples_ms = Vec::with_capacity(30);

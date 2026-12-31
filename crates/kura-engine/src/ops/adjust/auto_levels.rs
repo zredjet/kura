@@ -1,10 +1,10 @@
 //! `adjust.auto_levels` v1：自動レベル（docs/editing.md §19.3）。
 //!
 //! - 解析 `image.histogram` v1 を申告し（§11.2）、純粋関数 [`auto_levels_params`] で [`LevelsParams`] を求めて
-//!   符号化値の LUT で当てる（`gamma` は常に 1.0）。
+//!   符号化値の LUT で適用する（`gamma` は常に 1.0）。
 //! - 1 枚の画像だけを受け付け（`Lift::None`）、グレー入力はグレーのまま保つ（R = G = B = Y のため `perChannel: true`
 //!   でも全チャンネル同じ写像になる）。Indexed8 はパレットのみ書き換え、形式を保つ。
-//! - プレビューの段は [`Preview::ScaledFullAnalysis`]（等倍入力で解析し、段 k の画素へ LUT を当てる）。
+//! - プレビューのレベルは [`Preview::ScaledFullAnalysis`]（等倍入力で解析し、レベル k の画素へ LUT を適用する）。
 
 use std::sync::Arc;
 
@@ -332,7 +332,7 @@ mod tests {
     #[test]
     fn exact_basis_point_boundaries() {
         let mut h = HistogramOutput::default();
-        // 10,000 画素：箱 10 に 10 個（ちょうど 0.1%）、箱 20 に 1 個、箱 230 に 1 個、箱 240 に 10 個、残り箱 128
+        // 10,000 画素：ビン 10 に 10 個（ちょうど 0.1%）、ビン 20 に 1 個、ビン 230 に 1 個、ビン 240 に 10 個、残りビン 128
         h.y[10] = 10;
         h.y[20] = 1;
         h.y[128] = 9_978;
@@ -340,14 +340,14 @@ mod tests {
         h.y[240] = 10;
         h.count = 10_000;
         // clip = 0.1% → clip_bp = 10 → threshold = 100_000
-        // 箱 10 累計 10 → 10 * 10_000 = 100_000 は > 100_000 でない → 箱 20 が b_lo
-        // 箱 240 累計 10 → 100_000 は > 100_000 でない → 箱 230 が b_hi
+        // ビン 10 累計 10 → 10 * 10_000 = 100_000 は > 100_000 でない → ビン 20 が b_lo
+        // ビン 240 累計 10 → 100_000 は > 100_000 でない → ビン 230 が b_hi
         let p = auto_levels_params(&h, 0.1, false);
         assert_eq!(p.master.in_black, 20.0 / 255.0);
         assert_eq!(p.master.in_white, 230.0 / 255.0);
         assert_eq!(p.master.gamma, 1.0);
         assert!(p.red.is_default() && p.green.is_default() && p.blue.is_default());
-        // clip = 0.0% → threshold = 0 → 箱 10 と箱 240
+        // clip = 0.0% → threshold = 0 → ビン 10 とビン 240
         let p0 = auto_levels_params(&h, 0.0, false);
         assert_eq!(p0.master.in_black, 10.0 / 255.0);
         assert_eq!(p0.master.in_white, 240.0 / 255.0);

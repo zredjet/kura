@@ -491,7 +491,7 @@ fn decode_tools(map: &Map<String, Value>) -> BTreeMap<String, PathBuf> {
                 out.insert(k.clone(), path);
             }
             Err(err) => {
-                tracing::warn!(field = "tools", tool = k, %err, "不正なツール設定を飛ばします");
+                tracing::warn!(field = "tools", tool = k, %err, "不正なツール設定をスキップします");
             }
         }
     }
@@ -518,7 +518,7 @@ fn decode_download_prefs(map: &Map<String, Value>) -> DownloadPrefs {
             .filter_map(|item| match serde_json::from_value::<DownloadRule>(item.clone()) {
                 Ok(rule) => Some(rule),
                 Err(err) => {
-                    tracing::warn!(field = "download.rules", %err, "不正な取得規則を飛ばします");
+                    tracing::warn!(field = "download.rules", %err, "不正な取得規則をスキップします");
                     None
                 }
             })
@@ -556,7 +556,7 @@ fn decode_recent_libraries(map: &Map<String, Value>) -> Vec<RecentLibrary> {
                     tracing::warn!(
                         field = "recentLibraries",
                         %err,
-                        "不正な最近開いたライブラリ項目を飛ばします"
+                        "不正な最近開いたライブラリ項目をスキップします"
                     );
                     None
                 }

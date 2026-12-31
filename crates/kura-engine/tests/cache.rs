@@ -1,6 +1,6 @@
 //! ノードのキャッシュ（docs/editing.md §12、§17 の E1・E4・E24・E26、NFR-16・NFR-17）。
 //!
-//! キャッシュの道（`Engine::render_cached`）が、キャッシュなしの正（`Engine::render`）と同じ値・警告を出すこと、指紋が値を
+//! キャッシュの経路（`Engine::render_cached`）が、キャッシュなしの正（`Engine::render`）と同じ値・警告を出すこと、指紋が値を
 //! 変えるものをすべて含み、変えないもの（ノード ID・JSON の書き方）を含まないこと、数え方・固定・追い出し・エンジンへの縛り。
 
 // テストの補助関数は #[test] の外にあるので、テストと同じく unwrap などを許す（clippy.toml の allow-*-in-tests が届かない）
@@ -137,7 +137,7 @@ fn each_example(mut f: impl FnMut(&Engine, &Arc<dyn DynOp>, &DynExample)) {
 }
 
 /// E1・E4・NFR-16：登録されたすべての操作の例で、キャッシュなし・冷えた・温まった・上限 0・小さい上限の 5 通りの値と警告
-/// （順も）が同じ。温まった描画は必ず当たる。温まったものは当たりを描き直して照らす（指紋の抜けを見つける）。
+/// （順も）が同じ。温まった描画は必ずヒットする。温まったものはヒットを描き直して照合する（指紋の抜けを見つける）。
 #[test]
 fn every_example_is_the_same_with_and_without_the_cache() {
     let mut checked = 0;
@@ -188,7 +188,7 @@ fn every_example_is_the_same_with_and_without_the_cache() {
     assert!(checked > 80, "{checked}");
 }
 
-/// E1・NFR-16：スレッド数（1・3・16）で値が変わらない（キャッシュの道も、プールの中で描く。重いものだけ）。
+/// E1・NFR-16：スレッド数（1・3・16）で値が変わらない（キャッシュの経路も、プールの中で描く。重いものだけ）。
 #[test]
 fn cached_renders_do_not_depend_on_threads() {
     let heavy = heavy_examples(6);
@@ -224,7 +224,7 @@ fn version_of(engine: &Engine, op: &str) -> u16 {
     engine.registry().current_version(op).unwrap()
 }
 
-/// 手間の大きい今の版の例（操作 ID と例）。
+/// 計算コストの大きい今のバージョンの例（操作 ID と例）。
 fn heavy_examples(n: usize) -> Vec<(&'static str, DynExample)> {
     let engine = engine();
     let mut all: Vec<(u64, &'static str, DynExample)> = Vec::new();
@@ -295,7 +295,7 @@ fn two_pools_render_the_same() {
     }
 }
 
-// ---- 試験用の操作（版の違い・入力の順） ----
+// ---- 試験用の操作（バージョンの違い・入力の順） ----
 
 const IMAGE_IN: &[PortSpec] = &[PortSpec {
     name: "image",
@@ -355,9 +355,9 @@ fn same_shape(inputs: &[Shape]) -> Result<Inferred, Issues> {
     })
 }
 
-/// `test.add` v1：画素に `add` を足す（旧版）。
+/// `test.add` v1：画素に `add` を足す（旧バージョン）。
 struct AddV1;
-/// `test.add` v2：画素に `add` の 2 倍を足す（今の版）。
+/// `test.add` v2：画素に `add` の 2 倍を足す（今のバージョン）。
 struct AddV2;
 
 impl Op for AddV1 {
@@ -419,7 +419,7 @@ impl OpParams for NoParams {
     }
 }
 
-/// `test.first`：入力 2 つのうち 1 つ目を返す（入力の順が指紋に入ることの確かめ）。
+/// `test.first`：入力 2 つのうち 1 つ目を返す（入力の順が指紋に入ることの確認）。
 struct First;
 
 impl Op for First {
@@ -486,7 +486,7 @@ fn first_fp(
     fps.nodes[&g.nodes[0].id]
 }
 
-/// E4・E26：指紋は、種・元・有効か・引数・実装の版・入力（値と順）・規則・段のどれを変えても変わる。ノード ID（継ぎ足しで
+/// E4・E26：指紋は、シード・元・有効か・引数・実装のバージョン・入力（値と順）・規則・レベルのどれを変えても変わる。ノード ID（末尾への連結で
 /// ずれるもの）と JSON の書き方（空白・キーの順）では変わらない。外したノードの指紋は入力 0 の指紋。
 #[test]
 fn fingerprint_components() {
@@ -501,10 +501,10 @@ fn fingerprint_components() {
     };
     let base = first_fp(&engine, &flip("horizontal", 5), &inputs);
     assert_eq!(base, first_fp(&engine, &flip("horizontal", 5), &inputs));
-    // 種・引数
+    // シード・引数
     assert_ne!(base, first_fp(&engine, &flip("horizontal", 6), &inputs));
     assert_ne!(base, first_fp(&engine, &flip("vertical", 5), &inputs));
-    // 元（派生した種に入る）・入力の値
+    // 元（派生したシードに入る）・入力の値
     assert_ne!(
         base,
         first_fp(
@@ -533,7 +533,7 @@ fn fingerprint_components() {
     moved.outputs[0].from = PortRef::Node { id: NodeId(41) };
     moved.next_id = 42;
     assert_eq!(base, first_fp(&engine, &moved, &inputs));
-    // 継ぎ足し（compose）で ID がずれても、同じ位置の同じノードは同じ
+    // 末尾への連結（compose）で ID がずれても、同じ位置の同じノードは同じ
     let mut recipe = Graph::new_single();
     recipe
         .push_linear("image.flip", 1, json!({"axis": "vertical"}), 9)
@@ -561,7 +561,7 @@ fn fingerprint_components() {
     g.nodes[0].params = serde_json::from_str(r#"{ "axis" : "horizontal" }"#).unwrap();
     assert_eq!(base, first_fp(&engine, &g, &inputs));
 
-    // 実装の版（旧版 v1 と今の版 v2）
+    // 実装のバージョン（旧バージョン v1 と今のバージョン v2）
     let te = test_engine();
     let add = |v: u16| {
         let mut g = Graph::new_single();
@@ -571,14 +571,14 @@ fn fingerprint_components() {
     let v1 = first_fp(&te, &add(1), &inputs);
     let v2 = first_fp(&te, &add(2), &inputs);
     assert_ne!(v1, v2);
-    // 版で値も違う（指紋が違わなければ、旧版の値が今の版に当たってしまう）
+    // バージョンで値も違う（指紋が違わなければ、旧バージョンの値が今のバージョンにヒットしてしまう）
     let p1 = te.compile(&add(1), &shapes_of(&inputs)).unwrap();
     let p2 = te.compile(&add(2), &shapes_of(&inputs)).unwrap();
     assert_ne!(
         plain(&te, &p1, &inputs).unwrap().outputs[0].digest,
         plain(&te, &p2, &inputs).unwrap().outputs[0].digest
     );
-    // 同じ版を同じ値で描けば当たり、版を変えれば外れる
+    // 同じバージョンを同じ値で描けばヒットし、バージョンを変えれば外れる
     let mut cache = NodeCache::new(1 << 30);
     cached(&te, &p1, &inputs, &mut cache, false).unwrap();
     assert_eq!(
@@ -621,7 +621,7 @@ fn fingerprint_components() {
     swapped.nodes[0].inputs.reverse();
     assert_ne!(ab, first_fp(&te, &swapped, &both));
 
-    // 規則・段（式の要素。計画は今の規則・等倍しか作らないので式で確かめる）
+    // 規則・レベル（式の要素。計画は今の規則・等倍しか作らないので式で確認する）
     let key = Digest([3; 32]);
     let ins = [Fingerprint(Digest([4; 32])), Fingerprint(Digest([5; 32]))];
     let f = node_fingerprint(&key, 1, 9, 0, &ins);
@@ -634,7 +634,7 @@ fn fingerprint_components() {
     assert_eq!(plan.level(), 0);
 }
 
-/// 量子化した出力の指紋は、量子化の引数と元で変わる（量子化の値はキャッシュで当たっても同じ）。
+/// 量子化した出力の指紋は、量子化の引数と元で変わる（量子化の値はキャッシュでヒットしても同じ）。
 #[test]
 fn quantized_outputs_have_their_own_fingerprint() {
     let engine = engine();
@@ -665,7 +665,7 @@ fn quantized_outputs_have_their_own_fingerprint() {
         let want = plain(&engine, &plan, &inputs).unwrap();
         for _ in 0..2 {
             let r = cached(&engine, &plan, &inputs, &mut cache, true).unwrap();
-            assert_same(&want, &r, &format!("量子化の種 {seed}"));
+            assert_same(&want, &r, &format!("量子化のシード {seed}"));
         }
         let fps = engine.fingerprints(&plan, &inputs).unwrap();
         assert_ne!(fps.outputs[0].1, fps.nodes[&NodeId(1)]);
@@ -680,7 +680,7 @@ fn quantized_outputs_have_their_own_fingerprint() {
     );
 }
 
-/// E4：警告を出す例は、当たっても同じ警告を同じ順に出す。警告を出すノードが当たり、後ろのノードが外れる鎖でも同じ。
+/// E4：警告を出す例は、ヒットしても同じ警告を同じ順に出す。警告を出すノードがヒットし、後ろのノードが外れるチェーンでも同じ。
 #[test]
 fn warnings_are_replayed_on_hits() {
     let mut with_warnings = 0;
@@ -701,7 +701,7 @@ fn warnings_are_replayed_on_hits() {
         let warm = cached(engine, &plan, &inputs, &mut cache, false).unwrap();
         assert_eq!(warm.stats.hits, 1, "{what}");
         assert_same(&want, &warm, &what);
-        // 後ろに外れるノードを足す：前のノードは当たって警告を再生し、後ろは描く
+        // 後ろに外れるノードを足す：前のノードはヒットして警告を再生し、後ろは描く
         let Some(tail) = tail_for(&plan.output_shapes()[0].1) else {
             return;
         };
@@ -732,8 +732,8 @@ fn tail_for(shape: &Shape) -> Option<(&'static str, Vec<serde_json::Value>)> {
     }
 }
 
-/// E24：途中（k 回目の確かめ）で止めると Canceled で、出力は出ない。そのあと、残った項目は描き直したものと一致し
-/// （verify_hits）、次の描画はキャッシュなしと同じ。鎖は例のノードの後ろに 1 つ足したもの（前段の値が残りうる）。
+/// E24：途中（k 回目の確認）で止めると Canceled で、出力は出ない。そのあと、残った項目は描き直したものと一致し
+/// （verify_hits）、次の描画はキャッシュなしと同じ。チェーンは例のノードの後ろに 1 つ足したもの（前段の値が残りうる）。
 #[test]
 fn cancel_keeps_the_cache_consistent() {
     each_example(|engine, op, ex| {
@@ -782,8 +782,8 @@ fn cancel_keeps_the_cache_consistent() {
     });
 }
 
-/// 指紋の抜けを見つける口：わざと違う値を入れておくと、verify_hits が `Internal` を返す（照らさなければ、その値が当たる）。
-/// 由来が `Exact` でない項目は当たりに使わない。
+/// 指紋の抜けを見つける API：わざと違う値を入れておくと、verify_hits が `Internal` を返す（照合しなければ、その値がヒットする）。
+/// 由来が `Exact` でない項目はヒットに使わない。
 #[test]
 fn verify_hits_detects_a_wrong_entry() {
     let engine = engine();
@@ -795,7 +795,7 @@ fn verify_hits_detects_a_wrong_entry() {
     let want = plain(&engine, &plan, &inputs).unwrap();
     let fp = engine.fingerprints(&plan, &inputs).unwrap().nodes[&NodeId(1)];
     let wrong = gray(300, 20, 6);
-    // 由来が継ぎはぎ・部分の値は当たりに使わない
+    // 由来が継ぎはぎ・部分の値はヒットに使わない
     for origin in [Origin::Patched, Origin::Partial] {
         let mut cache = NodeCache::new(1 << 30);
         assert!(cache.insert_raw(fp, wrong.clone(), origin));
@@ -814,7 +814,7 @@ fn verify_hits_detects_a_wrong_entry() {
     }
 }
 
-/// 安全：1 つのキャッシュは 1 つのエンジンでだけ使う。別のエンジンの計画も断る。
+/// 安全：1 つのキャッシュは 1 つのエンジンでだけ使う。別のエンジンの計画も拒否する。
 #[test]
 fn a_cache_is_bound_to_one_engine() {
     let a = engine();
@@ -839,7 +839,7 @@ fn a_cache_is_bound_to_one_engine() {
     // 捨てれば別のエンジンで使える
     cache.clear();
     assert!(cached(&b, &plan_b, &inputs, &mut cache, false).is_ok());
-    // キャッシュなしの道は計画を縛らない（値も型も変えない）
+    // キャッシュなしの経路は計画を縛らない（値も型も変えない）
     assert!(plain(&b, &plan_a, &inputs).is_ok());
 }
 
@@ -860,7 +860,7 @@ fn stroke(x: i64, y: i64) -> serde_json::Value {
 }
 
 /// NFR-17：共有した実体は 1 度だけ数える（同じ値を 100 回入れても 1 つ分、メタデータだけ変える操作は入力と共有、
-/// 筆の値は触れたタイルの分だけ）。上限を超えたら、固定していないものを使った順に追い出し、固定（focus の入力と出力）は残る。
+/// ブラシの値は触れたタイルの範囲だけ）。上限を超えたら、固定していないものを使った順に追い出し、固定（focus の入力と出力）は残る。
 #[test]
 fn shared_tiles_are_counted_once_and_pins_survive() {
     let engine = engine();
@@ -891,7 +891,7 @@ fn shared_tiles_are_counted_once_and_pins_survive() {
     }
     assert_eq!(cache.len(), 20);
     assert_eq!(cache.bytes(), one);
-    // 筆：触れたタイルの分だけ増える（1 本目は 1 タイル。2 本目を足した値は、1 本目の値に差分の適用で描くので、1 本目の
+    // ブラシ：触れたタイルの範囲だけ増える（1 本目は 1 タイル。2 本目を足した値は、1 本目の値に差分の適用で描くので、1 本目の
     // タイルを共有して 1 タイルだけ増える）
     let paint = |actions: Vec<serde_json::Value>| {
         let mut g = Graph::new_single();
@@ -920,7 +920,7 @@ fn shared_tiles_are_counted_once_and_pins_survive() {
     assert_eq!(second.stats.appended, 1);
     assert_eq!(cache.bytes(), before + 2 * tile);
 
-    // 追い出しと固定：反転 5 つの鎖（各ノードの値は 1 つ分）に、上限 3 つ分。focus を 2 番目にする
+    // 追い出しと固定：反転 5 つのチェーン（各ノードの値は 1 つ分）に、上限 3 つ分。focus を 2 番目にする
     let mut cache = NodeCache::new(3 * one);
     let mut g = Graph::new_single();
     for i in 0..5 {
@@ -950,7 +950,7 @@ fn shared_tiles_are_counted_once_and_pins_survive() {
     // 上限を下げても固定は残る
     assert_eq!(cache.shrink_to(0), 2 * one);
     assert!(cache.contains(&fp(0)) && cache.contains(&fp(1)) && !cache.contains(&fp(4)));
-    // 次の描画は当たり 2・外れ 3 で、値はキャッシュなしと同じ
+    // 次の描画はヒット 2・外れ 3 で、値はキャッシュなしと同じ
     let r = cached(&engine, &plan, &inputs, &mut cache, true).unwrap();
     assert_eq!((r.stats.hits, r.stats.misses), (2, 3));
     assert_same(&want, &r, "固定のあと");
@@ -958,7 +958,7 @@ fn shared_tiles_are_counted_once_and_pins_survive() {
     assert!(cache.pins().is_empty());
 }
 
-/// E26・NFR-11：normalize の目標だけを変えると、2 回目は解析を解かない（同じ入力の指紋・ID・版・引数の鍵で当たる）。
+/// E26・NFR-11：normalize の目標だけを変えると、2 回目は解析を解かない（同じ入力の指紋・ID・バージョン・引数のキーでヒットする）。
 /// 値はキャッシュなしと同じ。
 #[test]
 fn analyses_are_reused_when_only_params_change() {
@@ -992,9 +992,9 @@ fn analyses_are_reused_when_only_params_change() {
         assert_same(&want, &r, &format!("目標 {target}"));
         solved.push((r.stats.analysis_solved, r.stats.analysis_hits, r.stats.hits));
     }
-    // 1 回目は解く。2 回目（目標だけ変えた）は解析が当たってノードは描く。3 回目はノードごと当たる
+    // 1 回目は解く。2 回目（目標だけ変えた）は解析がヒットしてノードは描く。3 回目はノードごとヒットする
     assert_eq!(solved, vec![(1, 0, 0), (0, 1, 0), (0, 0, 1)]);
-    // verify_hits なら当たった解析も解き直して照らす
+    // verify_hits ならヒットした解析も解き直して照合する
     let plan = engine.compile(&doc(-18.0), &shapes_of(&inputs)).unwrap();
     let r = cached(&engine, &plan, &inputs, &mut cache, true).unwrap();
     assert_eq!((r.stats.analysis_hits, r.stats.verified), (1, 1));
@@ -1016,7 +1016,7 @@ fn analyses_are_reused_when_only_params_change() {
     assert_eq!((r.stats.analysis_solved, r.stats.analysis_hits), (1, 0));
 }
 
-/// 出力のダイジェストを取らない描画（プレビュー）は、ダイジェストを返さない。取る描画は出力の指紋ごとに覚えて使い回す。
+/// 出力のダイジェストを取らない描画（プレビュー）は、ダイジェストを返さない。取る描画は出力の指紋ごとに保持して使い回す。
 #[test]
 fn digests_are_optional_and_remembered() {
     let engine = engine();
@@ -1045,7 +1045,7 @@ fn digests_are_optional_and_remembered() {
         a.outputs[0].fingerprint,
         engine.fingerprints(&plan, &inputs).unwrap().outputs[0].1
     );
-    // 前回の描画（差分の適用に使う入れ物）：入力・出力の指紋と規則を覚える
+    // 前回の描画（差分の適用に使うコンテナ）：入力・出力の指紋と規則を保持する
     let last = cache.last(NodeId(1)).unwrap();
     assert_eq!(last.output, a.outputs[0].fingerprint);
     assert_eq!(last.inputs, vec![inputs[&InputId(0)].fingerprint]);
@@ -1053,11 +1053,11 @@ fn digests_are_optional_and_remembered() {
     assert_eq!(last.op.id(), "image.flip");
 }
 
-/// 速さ（ふだんは回さない。release で手で回す）：
+/// 速さ（ふだんは回さない。release で手動で実行する）：
 /// `cargo test --release -p kura-engine --test suite cache::bench_cache -- --ignored --nocapture`
 ///
-/// - 帯に詰めたダイジェスト（今の `Value::digest`）と、行をタイルごとに足す旧い足し方（4096² RGBA8・24MP RGB8）
-/// - 4096² RGBA8 の反転 20 個の鎖：キャッシュなし（ダイジェスト込み）・冷えた（ダイジェストなし／あり）・温まった（同じ）・
+/// - バンドに詰めたダイジェスト（今の `Value::digest`）と、行をタイルごとに足す以前の足し方（4096² RGBA8・24MP RGB8）
+/// - 4096² RGBA8 の反転 20 個のチェーン：キャッシュなし（ダイジェスト込み）・冷えた（ダイジェストなし／あり）・温まった（同じ）・
 ///   最後のノードだけを変えたとき・指紋だけ
 #[test]
 #[ignore]
@@ -1085,7 +1085,7 @@ fn bench_cache() {
         let v = InputGen::Noise { w, h, fmt, seed: 1 }.generate().unwrap();
         let Value::Image(img) = &v else { panic!() };
         let px = &img.px;
-        // 旧い足し方：行ごとに、横のタイルの分を順に足す（値は同じ）
+        // 以前の足し方：行ごとに、横のタイルの使用量を順に足す（値は同じ）
         let old = || {
             let mut b = blake3::Hasher::new();
             let bpp = px.bpp();
@@ -1107,7 +1107,7 @@ fn bench_cache() {
             std::hint::black_box(v.digest().unwrap());
         });
         eprintln!(
-            "ダイジェスト {w}×{h} {fmt:?}：行ごと {t_old:.1} ms・帯 {t_new:.1} ms（値 {} MB）",
+            "ダイジェスト {w}×{h} {fmt:?}：行ごと {t_old:.1} ms・バンド {t_new:.1} ms（値 {} MB）",
             w as usize * h as usize * fmt.bytes_per_pixel() / 1_000_000
         );
     }
@@ -1169,7 +1169,7 @@ fn bench_cache() {
             .unwrap();
         assert_eq!(r.stats.digest_hits, 1);
     });
-    // 最後のノードを毎回新しい切り抜きにする（文書を作り直して compile する手間を含む。前の 19 個は当たる）
+    // 最後のノードを毎回新しい切り抜きにする（文書を作り直して compile する計算コストを含む。前の 19 個はヒットする）
     let mut x = 0;
     let t_last = time(10, &mut || {
         x += 1;

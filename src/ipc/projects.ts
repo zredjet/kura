@@ -67,7 +67,7 @@ export function listProjects(): Promise<ProjectDto[]> {
 }
 
 /**
- * フォルダをプロジェクトとして登録し、照らし直しを積む（`name` が null ならフォルダの名前）。
+ * フォルダをプロジェクトとして登録し、再照合を投入する（`name` が null ならフォルダの名前）。
  * ほかのプロジェクトと重なれば `Conflict`、ライブラリの中・外側は `Invalid`。
  */
 export function addProject(path: string, name: string | null = null): Promise<ProjectDto> {
@@ -79,7 +79,7 @@ export function renameProject(id: number, name: string): Promise<null> {
   return unwrap(commands.projectRename(id, name));
 }
 
-/** 場所を選び直し（使った記録は残す）、照らし直しを積む。 */
+/** 場所を選び直し（使った記録は残す）、再照合を投入する。 */
 export function relocateProject(id: number, path: string): Promise<ProjectDto> {
   return unwrap(commands.projectRelocate(id, path));
 }
@@ -89,7 +89,7 @@ export function removeProject(id: number): Promise<null> {
   return unwrap(commands.projectRemove(id));
 }
 
-/** 登録したプロジェクト全部の照らし直しを積む（待っているものがあれば null）。 */
+/** 登録したプロジェクト全部の再照合を投入する（待っているものがあれば null）。 */
 export function scanProjects(): Promise<number | null> {
   return unwrap(commands.projectsScan());
 }
@@ -141,7 +141,7 @@ export function projectSyncUnlink(
   return unwrap(commands.projectSyncUnlink(projectId, relPath, sessionId));
 }
 
-/** 所有済み同期リンクに対して原子的再同期ジョブ（`JobKind::Project`）を積む（M31b）。 */
+/** 所有済み同期リンクに対して原子的再同期ジョブ（`JobKind::Project`）を投入する（M31b）。 */
 export function projectSyncApply(
   request: ProjectSyncApplyRequestDto,
   sessionId: number | null = null,

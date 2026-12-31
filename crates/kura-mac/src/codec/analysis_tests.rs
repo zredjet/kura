@@ -1,7 +1,7 @@
 //! 解析のジョブ（kura-core）を Platform の段（ImageIO）で動かすテスト（決定 15：HEIC・HEIF の透過）。
 //!
 //! アプリと同じく、固定の段に ImageIO・AudioToolbox を足した組で解析のジョブを 1 本動かし、事実（素材の欄の値）と検索の
-//! 一致を確かめる。ライブラリは一時フォルダに作る。
+//! 一致を確認する。ライブラリは一時フォルダに作る。
 
 use std::path::Path;
 use std::sync::Arc;
@@ -36,12 +36,12 @@ impl EngineFactory for MacFactory {
     }
 }
 
-/// 中身 `bytes`・拡張子 `ext` のアイテムを ID `id` で入れる（解析を待つ画像）。
+/// 内容 `bytes`・拡張子 `ext` のアイテムを ID `id` で入れる（解析を待つ画像）。
 fn add(library: &Library, id: i64, ext: &str, bytes: &[u8]) {
     add_kind(library, id, "image", ext, bytes);
 }
 
-/// 中身 `bytes`・種類 `kind`・拡張子 `ext` のアイテムを ID `id` で入れる（解析を待つもの）。
+/// 内容 `bytes`・種類 `kind`・拡張子 `ext` のアイテムを ID `id` で入れる（解析を待つもの）。
 fn add_kind(library: &Library, id: i64, kind: &str, ext: &str, bytes: &[u8]) {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join(format!("src.{ext}"));
@@ -87,8 +87,8 @@ fn search(library: &Library, text: &str) -> Vec<u32> {
 }
 
 /// 完了条件（決定 15）：アルファのある HEIC（`heic-alpha-48x32.heic`）は見出しで透過ありと分かり、ImageIO で読んで解析する
-/// （透過あり（二値か半透明）・色数を計る・デコーダは imageio-dec/1。検索の「透過:あり」に入る）。不透明な HEIC・HEIC の
-/// シーケンス・JPEG は今のまま読まずに形式から書く（透過なし・色数は計らない・デコーダなし。ImageIO の展開は 1 回だけ）。
+/// （透過あり（二値か半透明）・色数を計測する・デコーダは imageio-dec/1。検索の「透過:あり」に入る）。不透明な HEIC・HEIC の
+/// シーケンス・JPEG は今のまま読まずに形式から書く（透過なし・色数は計測しない・デコーダなし。ImageIO の展開は 1 回だけ）。
 #[test]
 fn heic_with_alpha_is_analyzed_through_imageio() {
     let _g = exclusive();
@@ -115,7 +115,7 @@ fn heic_with_alpha_is_analyzed_through_imageio() {
         sink,
     )
     .unwrap();
-    // 組と実行の場は先に作る（展開の回数を照らす前に）
+    // 組と実行コンテキストは先に作る（展開の回数を照合する前に）
     engine.runtime().unwrap();
     let _codecs = engine.codecs();
     let (live, decodes) = stats();
@@ -168,7 +168,7 @@ fn heic_with_alpha_is_analyzed_through_imageio() {
     jobs.shutdown();
 }
 
-/// M13 段 2 の検証の直し：アプリの組（AudioToolbox が WAV・AIFF も読む）でも、長い WAV・AIFF は前の段の固定のデコーダの
+/// M13 段 2 の検証後の修正：アプリのコーデックセット（AudioToolbox が WAV・AIFF も読む）でも、長い WAV・AIFF は前の段の固定のデコーダの
 /// 見積もりで解く（前は後ろの段の AudioToolbox がファイルの長さで見積もり、Limits の中の長い WAV・AIFF が too_large に
 /// なった）。予算 24 MiB（1 件の上限 12 MiB）で、10 分・8 kHz モノの 16 ビットの WAV・AIFF（9.6 MB）が ready になり、
 /// デコーダは固定の段。

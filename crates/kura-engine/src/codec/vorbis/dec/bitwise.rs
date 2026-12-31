@@ -1,12 +1,12 @@
-//! パケットのビットの読み手（LSb から）。libogg の bitwise.c の読み（`oggpack_readinit`・`oggpack_look`（試験だけ）・
+//! パケットのビットのリーダー（LSb から）。libogg の bitwise.c の読み（`oggpack_readinit`・`oggpack_look`（試験だけ）・
 //! `oggpack_read`・`oggpack_read1`・`oggpack_bytes`・`oggpack_bits`。ogg_vendor/src/bitwise.c:258–508。`oggpack_adv` は
 //! 読み取りの経路が使わないので移さない）と、aoTuV の
 //! codebook.c の覗き（`vorbis_oggpack_look`・`vorbis_oggpack_adv`。codebook.c:114–155。codebook の復号だけが使う）。
 //!
 //! 型：C の `oggpack_buffer` の `endbyte`・`storage` は `long`（i64）、`endbit` は `int`（i32）。`ptr` は `endbyte` から
-//! 決まるので持たない（あふれたあとの `ptr = NULL` は、どの読みも範囲の確かめで −1 を返す形で写る）。
+//! 決まるので持たない（あふれたあとの `ptr = NULL` は、どの読みも範囲の確認で −1 を返す形で写る）。
 //!
-//! 違い：C はどの枝も範囲の外を読まない（確かめてから読む）が、移植はバイトを `get` で読み、範囲の外は 0 にする（届かない）。
+//! 違い：C はどのブランチも範囲の外を読まない（確認してから読む）が、移植はバイトを `get` で読み、範囲の外は 0 にする（届かない）。
 
 /// `mask[]`（bitwise.c:27–34）。
 const MASK: [u64; 33] = {
@@ -46,7 +46,7 @@ impl<'a> OggpackReader<'a> {
             .map_or(0, |b| u64::from(*b))
     }
 
-    /// 今の位置から（C の `ret=b->ptr[0]>>b->endbit; …`）`bits`（endbit を足した数）ビット分を集める。呼び手はどれも
+    /// 今の位置から（C の `ret=b->ptr[0]>>b->endbit; …`）`bits`（endbit を足した数）ビット分を集める。呼び出し側はどれも
     /// 求めた幅（`bits − endbit` ≤ 32）で切るので、8 バイトが範囲の内なら 8 バイトをまとめて読んで `endbit` だけずらす
     /// （切ったあとの値は C の集め方と同じ。集めないバイトは切る幅の外）。
     fn gather(&self, bits: i32) -> u64 {
@@ -147,7 +147,7 @@ impl<'a> OggpackReader<'a> {
         self.endbyte * 8 + i64::from(self.endbit)
     }
 
-    /// aoTuV の `vorbis_oggpack_look`（codebook.c:114–147。SSE・MSVC でない経路）：範囲の確かめが libogg と違う。
+    /// aoTuV の `vorbis_oggpack_look`（codebook.c:114–147。SSE・MSVC でない経路）：範囲の確認が libogg と違う。
     pub fn vlook(&self, bits: i32) -> i64 {
         let m = MASK[bits.clamp(0, 32) as usize];
         let bits = bits + self.endbit;
@@ -159,7 +159,7 @@ impl<'a> OggpackReader<'a> {
     }
 
     /// パケットの終わりまで 8 バイト以上あれば、今の位置からの 8 バイト（リトルエンディアン）を `endbit` だけずらした語
-    /// （下位の 57 ビット以上が有効）。このとき [`OggpackReader::vlook`] の範囲の確かめは、32 ビットまでのどの幅でも通る
+    /// （下位の 57 ビット以上が有効）。このとき [`OggpackReader::vlook`] の範囲の確認は、32 ビットまでのどの幅でも通る
     /// （`endbyte + 4 < storage`）ので、`vlook(bits)` は語の下位 `bits` ビットと同じ。
     #[inline]
     pub fn peek_word(&self) -> Option<u64> {
@@ -168,7 +168,7 @@ impl<'a> OggpackReader<'a> {
         Some(u64::from_le_bytes(*w) >> self.endbit as u32)
     }
 
-    /// aoTuV の `vorbis_oggpack_adv`（codebook.c:149–154）：範囲を確かめずに進める。
+    /// aoTuV の `vorbis_oggpack_adv`（codebook.c:149–154）：範囲を確認せずに進める。
     #[inline]
     pub fn vadv(&mut self, bits: i32) {
         let bits = bits + self.endbit;
@@ -177,12 +177,12 @@ impl<'a> OggpackReader<'a> {
     }
 }
 
-/// codebook の復号のループで使う覗きの窓：読み手の今の位置からのビットを語（`cache`）に持ち、覗くたびにパケットを読み直さない。
+/// codebook の復号のループで使う覗きの窓：リーダーの今の位置からのビットを語（`cache`）に持ち、覗くたびにパケットを読み直さない。
 ///
 /// 位置 `P`（ビット）の次の `n` ビットが `cache` の下位 `n` ビット（`n = next·8 − P`。`next` までのバイトは読み終えた）。
 /// どのビットもパケットの内から読んだもの（`cache` の `n` より上のビットは、そこにある本当のビットか 0。読み足すときに
 /// 本当のビットを OR するので、どちらでも同じ値になる）。`n` が 32 以上なら、aoTuV の覗き（[`OggpackReader::vlook`]）は
-/// 32 ビットまでのどの幅でも範囲の確かめを通り（`P + bits ≤ storage·8`）、覗いた値は `cache` の下位のビットと同じ。
+/// 32 ビットまでのどの幅でも範囲の確認を通り（`P + bits ≤ storage·8`）、覗いた値は `cache` の下位のビットと同じ。
 pub(crate) struct Window<'a> {
     buf: &'a [u8],
     next: usize,
@@ -191,7 +191,7 @@ pub(crate) struct Window<'a> {
 }
 
 impl<'a> Window<'a> {
-    /// 読み手の今の位置から開く（8 バイト読めなければ None）。
+    /// リーダーの今の位置から開く（8 バイト読めなければ None）。
     #[inline]
     pub fn open(r: &OggpackReader<'a>) -> Option<Self> {
         let i = usize::try_from(r.endbyte).ok()?;
@@ -206,7 +206,7 @@ impl<'a> Window<'a> {
         })
     }
 
-    /// 32 ビット以上あるようにする（読み足す 8 バイトがパケットの内になければ偽。そのときは読み手に戻して C の形で読む）。
+    /// 32 ビット以上あるようにする（読み足す 8 バイトがパケットの内になければ偽。そのときはリーダーに戻して C の形で読む）。
     #[inline]
     pub fn fill(&mut self) -> bool {
         if self.n >= 32 {
@@ -233,7 +233,7 @@ impl<'a> Window<'a> {
         self.cache
     }
 
-    /// `k` ビット進める（`k` は 32 以下。[`Window::fill`] が真のあとに、`n` を超えない分だけ呼ぶ）。
+    /// `k` ビット進める（`k` は 32 以下。[`Window::fill`] が真のあとに、`n` を超えない数だけ呼ぶ）。
     #[inline]
     pub fn consume(&mut self, k: u32) {
         let k = k.min(self.n);
@@ -241,7 +241,7 @@ impl<'a> Window<'a> {
         self.n -= k;
     }
 
-    /// 読み手を窓の位置に戻す。
+    /// リーダーを窓の位置に戻す。
     #[inline]
     pub fn close(&self, r: &mut OggpackReader<'_>) {
         let p = self.next as i64 * 8 - i64::from(self.n);
@@ -255,7 +255,7 @@ mod tests {
     use super::*;
     use crate::codec::vorbis::bitpack::OggpackBuffer;
 
-    /// 書き手（移植済みの `oggpack_write`）で書いたものを読み戻す。
+    /// ライター（移植済みの `oggpack_write`）で書いたものを読み戻す。
     #[test]
     fn reads_back_what_the_writer_wrote() {
         let mut w = OggpackBuffer::oggpack_writeinit();

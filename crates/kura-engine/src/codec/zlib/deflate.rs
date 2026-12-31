@@ -2,19 +2,19 @@
 //!
 //! 段（[`Level`]）はどれも凍結した式で、同じ入力と段なら同じバイト列になる（入力を渡す切れ目にもよらない。解く位置は
 //! 先読みが [`LOOKAHEAD`] あるところまで（`High` は 1 ブロック分が揃うまで）で、ブロックの区切りは記号と元のバイトの数で
-//! 決める）。式を変えるときは、書く側（`png-kura-enc/N`）の版を上げる。
+//! 決める）。式を変えるときは、書く側（`png-kura-enc/N`）のバージョンを上げる。
 //! - `Fast`：一致を探さない。前のバイトと同じバイトが [`RUN_MIN`] 個以上続くところだけを距離 1 の一致にし、ほかは文字の並び
 //!   （ブロックごとの動的ハフマン。文字と長さの符号は 12 ビットまで（4 つの文字を 1 度に書く））。ハッシュの表を持たない。
-//! - `Balanced`：zlib の `deflate_slow` と同じ意味の遅延の一致（3 バイトのハッシュの鎖・good・lazy・nice。[`Params`]）。
+//! - `Balanced`：zlib の `deflate_slow` と同じ意味の遅延の一致（3 バイトのハッシュのチェーン・good・lazy・nice。[`Params`]）。
 //! - `High`：最適に近い解き方（`parse_optimal`）。ブロックごとに各位置の一致の候補を集め、費用の模型で動的計画法で選び、
 //!   選んだ記号の頻度で費用を作り直して解き直す。
 //! - 位置は 32 ビットの絶対位置で持ち、距離を引き算で出して窓（32 KiB）の中だけを候補にする（表を作り直さずに古い入力を
-//!   捨てられる。4 GiB を超えて回っても、候補はバイトを比べて確かめる）。
+//!   捨てられる。4 GiB を超えて回っても、候補はバイトを比べて確認する）。
 //! - ブロックは記号が [`BLOCK_SYMS`] 個か元のバイトが [`BLOCK_RAW`] になったら閉じ（`High` は `Params::opt_block` ずつ）、
 //!   動的・固定・stored のうち最も短いもの（同じなら動的・固定・stored の順に先のもの）で書く。動的の符号は長さを 15 ビット
 //!   （符号長の符号は 7 ビット）に抑えたハフマン符号（Moffat–Katajainen の最小冗長の長さを、miniz と同じ手順で上限に
 //!   収める。並べ替えは頻度と記号の番号で決める）。符号の長さの列は、文字と長さの表と距離の表を続けた 1 つの列として
-//!   16・17・18 で詰める。使う記号が 2 つ未満の表は、zlib と同じく使わない記号を足して 2 つにする（どの読み手も受け付ける
+//!   16・17・18 で詰める。使う記号が 2 つ未満の表は、zlib と同じく使わない記号を足して 2 つにする（どのリーダーも受け付ける
 //!   完全な符号にする）。
 
 use super::{
@@ -51,7 +51,7 @@ const SLIDE: usize = 256 * 1024;
 const OPT_BLOCK_MAX: usize = 1 << 17;
 const _: () = assert!(Params::of(Level::High).opt_block <= OPT_BLOCK_MAX);
 
-/// 窓の長さの上限：窓、閉じていないブロックの元（一致がはみ出す分を含む）、まだ捨てない分、解いていない入力（先読みと
+/// 窓の長さの上限：窓、閉じていないブロックの元（一致がはみ出す部分を含む）、まだ捨てない部分、解いていない入力（先読みと
 /// `High` の 1 ブロック）、一度に足す入力、詰め物。
 const BUF_MAX: usize =
     WINDOW + BLOCK_RAW + MAX_MATCH + SLIDE + LOOKAHEAD + OPT_BLOCK_MAX + CHUNK + PAD;
@@ -62,9 +62,9 @@ const WMASK: usize = WINDOW - 1;
 /// 一致の探し方（zlib の `configuration_table` と同じ意味の数）。
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Params {
-    /// 鎖をたどる数の上限。
+    /// チェーンをたどる数の上限。
     chain: u32,
-    /// 前の一致がこれ以上なら、鎖を 1/4 にする。
+    /// 前の一致がこれ以上なら、チェーンを 1/4 にする。
     good: usize,
     /// 前の一致がこれ以上なら、次の位置で探さない。
     lazy: usize,
@@ -249,7 +249,7 @@ pub(crate) fn huff_lengths(freq: &[u32], limit: u32, lens: &mut [u8]) {
         i += 1;
     }
     if syms.len() < 2 {
-        // 記号が 1 つしかない表（呼び手は使わない）
+        // 記号が 1 つしかない表（呼び出し側は使わない）
         if let Some(&(_, s)) = syms.first() {
             lens[s as usize] = 1;
         }
@@ -431,7 +431,7 @@ pub struct Deflate {
     end: usize,
     /// `buf[0]` の絶対位置。
     base: u64,
-    /// 流れの最初の絶対位置。
+    /// ストリームの最初の絶対位置。
     origin: u64,
     /// 次に解く位置（`buf` の中）。
     pos: usize,
@@ -457,7 +457,7 @@ pub struct Deflate {
 }
 
 /// 記号：上の 1 ビットが立っていれば一致（距離 − 1 を 8 ビット目から、長さ − 3 を下位 8 ビット）、次のビットが立って
-/// いれば文字の並び（下位 30 ビットが長さ。中身は窓のブロックの元から読む）、どちらもなければ文字（下位 8 ビット）。
+/// いれば文字の並び（下位 30 ビットが長さ。内容は窓のブロックの元から読む）、どちらもなければ文字（下位 8 ビット）。
 const MATCH_FLAG: u32 = 0x8000_0000;
 const SPAN_FLAG: u32 = 0x4000_0000;
 /// 文字の並びの記号 1 つの長さの上限。
@@ -516,7 +516,7 @@ fn count_bytes(t: &mut [[u32; 256]; 4], data: &[u8]) {
 }
 
 impl Deflate {
-    /// 段 `level` の圧縮器（zlib の頭を書いた状態）。
+    /// 圧縮レベル `level` の圧縮器（zlib のヘッダを書いた状態）。
     pub fn new(level: Level) -> Self {
         Self::with_base(level, 0)
     }
@@ -532,7 +532,7 @@ impl Deflate {
         d
     }
 
-    /// 絶対位置を `base` から数える圧縮器（試験で 32 ビットの位置が回るところを確かめる。値には効かない）。
+    /// 絶対位置を `base` から数える圧縮器（試験で 32 ビットの位置が回るところを確認する。値には効かない）。
     pub(crate) fn with_base(level: Level, base: u64) -> Self {
         let params = Params::of(level);
         #[cfg(test)]
@@ -627,9 +627,9 @@ impl Deflate {
         &mut self.bits.out
     }
 
-    /// 段 `level` の圧縮器が入力 `total` バイトで持つ領域の上限（バイト。`with_hint` で作ったとき。書いたバイト
-    /// （[`Deflate::output`]）は呼び手が取り出す分なので含めない）：窓（[`BUF_MAX`] か入力の全部）、ハッシュの表、記号、
-    /// 頻度の表と、`High` の解き方の作業領域（1 ブロック。位置ごとの候補は鎖の長さまで）。
+    /// 圧縮レベル `level` の圧縮器が入力 `total` バイトで持つ領域の上限（バイト。`with_hint` で作ったとき。書いたバイト
+    /// （[`Deflate::output`]）は呼び出し側が取り出す分なので含めない）：窓（[`BUF_MAX`] か入力の全部）、ハッシュの表、記号、
+    /// 頻度の表と、`High` の解き方の作業領域（1 ブロック。位置ごとの候補はチェーンの長さまで）。
     pub(crate) fn held_bytes(level: Level, total: u64) -> u64 {
         let p = Params::of(level);
         let buf = (BUF_MAX as u64).min(total.saturating_add(PAD as u64));
@@ -680,7 +680,7 @@ impl Deflate {
             self.end.saturating_sub(LOOKAHEAD)
         };
         if self.params.optimal > 0 {
-            // 最適に近い解き方：OPT_BLOCK バイトずつ（揃うまで待つ。終わりは残り）を 1 つのブロックにする。流れの最後の
+            // 最適に近い解き方：OPT_BLOCK バイトずつ（揃うまで待つ。終わりは残り）を 1 つのブロックにする。ストリームの最後の
             // ブロックは `finish` が閉じる
             let block = self.params.opt_block;
             while self.pos < self.end && (fin || self.pos + block <= limit) {
@@ -764,7 +764,7 @@ impl Deflate {
         max
     }
 
-    /// 位置 `p` の最長の一致（`best` より長いものだけ。鎖を `chain` までたどる）。`cand` は鎖の先頭。
+    /// 位置 `p` の最長の一致（`best` より長いものだけ。チェーンを `chain` までたどる）。`cand` はチェーンの先頭。
     #[inline(always)]
     fn longest(&self, p: usize, cand: u32, chain: u32, best: usize) -> (usize, usize) {
         let max = MAX_MATCH.min(self.end - p);
@@ -811,7 +811,7 @@ impl Deflate {
         // 文字の並びは呼ぶ切れ目をまたいで続ける（記号の数が入力を渡す切れ目によらないように）
         let mut span = self.span;
         if self.base + q as u64 == self.origin && q < stop {
-            // 流れの最初のバイトには前がない
+            // ストリームの最初のバイトには前がない
             q += 1;
         }
         while q < stop && self.syms.len() < self.params.block_syms {
@@ -859,7 +859,7 @@ impl Deflate {
     }
 
     /// 最適に近い解き方（`High`）：位置 `pos` から `n` バイトのブロックで、各位置の一致の候補（長さごとに最も近い距離）を
-    /// 鎖で集め、費用の模型（ビット）で終わりから最小の費用の選びを決める（動的計画法）。費用は、最初は文字の頻度から作った
+    /// チェーンで集め、費用の模型（ビット）で終わりから最小の費用の選びを決める（動的計画法）。費用は、最初は文字の頻度から作った
     /// 符号の長さと固定の長さ・距離の符号の長さで、選んだ記号の頻度から作り直して `optimal` 回解く。一致はブロックの中で
     /// 終わる。費用が同じなら、文字・短い一致の順に先のもの。
     fn parse_optimal(&mut self, n: usize) {
@@ -869,7 +869,7 @@ impl Deflate {
         let mut opt = std::mem::take(&mut self.opt);
         opt.start.clear();
         opt.cands.clear();
-        // 位置ごとの候補は鎖の長さまで（領域の見積もりと同じ上限を先に取る。倍々に伸ばさない。空にしたあとなので
+        // 位置ごとの候補はチェーンの長さまで（領域の見積もりと同じ上限を先に取る。倍々に伸ばさない。空にしたあとなので
         // `reserve_exact` は容量をこの長さ以上にする）
         opt.cands.reserve_exact(n * pr.chain as usize);
         opt.start.reserve_exact(n + 1);
@@ -1190,9 +1190,9 @@ impl Deflate {
     /// `len` バイトを stored のブロック（65,535 バイトずつ）で書くビット数（今のビットの位置から）。
     fn stored_bits(&self, len: usize) -> u64 {
         let blocks = len.div_ceil(65_535).max(1) as u64;
-        // 最初のブロック：頭の 3 ビットのあとバイトの境目まで詰める
+        // 最初のブロック：先頭の 3 ビットのあとバイトの境目まで詰める
         let first_pad = u64::from((8 - (self.bits.n + 3) % 8) % 8);
-        // 2 つ目からは境目から始まるので、頭の 3 ビットと 5 ビットの詰め物
+        // 2 つ目からは境目から始まるので、先頭の 3 ビットと 5 ビットの詰め物
         (3 + first_pad) + (blocks - 1) * 8 + blocks * 32 + 8 * len as u64
     }
 
@@ -1344,7 +1344,7 @@ fn costs_of(freq: &[u32], limit: u32, out: &mut [u32]) {
     }
 }
 
-/// `data` を段 `level` の zlib にする。
+/// `data` をレベル `level` の zlib にする。
 pub fn deflate_zlib(data: &[u8], level: Level) -> Vec<u8> {
     let mut d = Deflate::new(level);
     d.write(data);

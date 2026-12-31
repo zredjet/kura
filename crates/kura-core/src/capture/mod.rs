@@ -1,4 +1,4 @@
-//! キャプチャ（docs/architecture.md §10）。ルール・URL パターン・撮影の手順は Chrome がなくても確かめられるように分け、
+//! キャプチャ（docs/architecture.md §10）。ルール・URL パターン・撮影の手順は Chrome がなくても確認できるように分け、
 //! ジョブが Chrome の起動・DevTools への接続・登録を順に行う。
 
 pub mod cdp;

@@ -5,8 +5,8 @@
 //! 1. 形の確認（`OggVorbisEncoder::can_encode` と同じ範囲。直接呼ばれたときのために `Unsupported`）。
 //! 2. 入力：Vorbis の並びへ（`super::ORDER`）。NaN は 0、±∞ は ±1（[`sanitize`]。照合用のエンコーダにも同じ値を渡す）。
 //! 3. `setup::vorbis_encode_init_vbr(ch, rate, q as f32 / 10.0)`。
-//! 4. コメント（[`comment_list`]。E28 の約束）と `info::vorbis_analysis_headerout` で 3 つのヘッダ。コメントのパケットが
-//!    16 MiB（`1 << 24`）以上なら `Unsupported`（symphonia の Ogg の読み口がパケットを 16 MiB までしか読まない。FLAC の
+//! 4. コメント（[`comment_list`]。E28 の規約）と `info::vorbis_analysis_headerout` で 3 つのヘッダ。コメントのパケットが
+//!    16 MiB（`1 << 24`）以上なら `Unsupported`（symphonia の Ogg のリーダーがパケットを 16 MiB までしか読まない。FLAC の
 //!    meta_block と同じ上限）。
 //! 5. `block::vorbis_analysis_init`、全入力を `vorbis_analysis_buffer(N)` に書いて `wrote(N)`、`wrote(0)`
 //!    （N = 0 なら `wrote(0)` だけ）。1〜5 は [`prepare`]。
@@ -15,31 +15,31 @@
 //!      グラニュール・PCM の位置）。C の `vorbis_analysis_blockout` の順のまま。
 //!    - 区間（[`segment_blocks`] ブロック）ごとに、段 0′（aoTuV の窓の状態 `AotuvWindowState`。block_mode の列だけ）を直列 →
 //!      段 1（`mapping0_analyze`：M2 の poste・窓・MDCT・FFT・logfft・logmdct・local_ampmax）を `par_blocks` → 段 2（ampmax の
-//!      再帰。block.c:657–659 と mapping0.c:900–902・1184。M5 の lowcomp。M3・M9 の lastmdct を写して進める）を直列 → 段 3
+//!      再帰。block.c:657–659 と mapping0.c:900–902・1184。M5 の lowcomp。M3・M9 の lastmdct をコピーして進める）を直列 → 段 3
 //!      （`mapping0_encode`：心理モデル・floor・coupling・residue・パケット）を `par_blocks`。
 //!    - ブロックをまたぐ状態（mod.rs の規則 12 の表）：ampmax のスカラー 2 つ（C の `g->ampmax` と `vbi->ampmax`）、aoTuV の窓の
 //!      状態、lowcomp、lastmdct は段 0′・段 2 が運び、段 3 はその値を読むだけ。M3 の tempmdct だけは前のブロックの段 3 に依る
-//!      （26 kHz 以上で、前も impulse の impulse のブロック）ので、段 3 は続いた impulse のブロックを 1 つの仕事として順に回す
-//!      （`stage3_units`。区間の最初の仕事は前の区間の最後の tempmdct を引き継ぐ）。`par_blocks` は添字の順に集めるので、結果は
-//!      スレッド数・区間の大きさによらない（このファイルのテストと照合で確かめる）。メモリは区間ずつ（全体の段 1 の結果を持たない）。
-//!    - 直列の `vorbis_analysis_blockout` → `vorbis_analysis`（C の形）と同じパケットになる（テストで照らす）。
-//!    - 中止（[`Monitor::canceled`]。確かめるだけで値は変わらない）：pcm の確保の前、入力の写し（[`COPY_CHUNK`] フレーム
-//!      ごと）、前の外挿の自己相関（`par_blocks` の仕事ごとと、各和の `block::CANCEL_SAMPLES` 標本ごと）、計画（envelope の
+//!      （26 kHz 以上で、前も impulse の impulse のブロック）ので、段 3 は続いた impulse のブロックを 1 つの処理として順に回す
+//!      （`stage3_units`。区間の最初の処理は前の区間の最後の tempmdct を引き継ぐ）。`par_blocks` は添字の順に集めるので、結果は
+//!      スレッド数・区間の大きさによらない（このファイルのテストと照合で確認する）。メモリは区間ずつ（全体の段 1 の結果を持たない）。
+//!    - 直列の `vorbis_analysis_blockout` → `vorbis_analysis`（C の形）と同じパケットになる（テストで照合する）。
+//!    - 中止（[`Monitor::canceled`]。確認するだけで値は変わらない）：pcm の確保の前、入力のコピー（[`COPY_CHUNK`] フレーム
+//!      ごと）、前の外挿の自己相関（`par_blocks` の処理ごとと、各和の `block::CANCEL_SAMPLES` サンプルごと）、計画（envelope の
 //!      探索の `envelope::CANCEL_STEPS` 歩ごと。入力を一度に渡すので最初の計画が入力の全体の envelope を求める。ほかに計画
 //!      [`CANCEL_EVERY`] 個ごと）、ブロックの解析（`par_blocks` がブロックごと）、シリアル番号のダイジェスト（前と後と、
-//!      `value::DIGEST_CHUNK` 標本の塊ごと。値は `Value::digest` と同じ）、mux（音声パケット [`MUX_CANCEL_EVERY`] 個ごと）。
-//!      48 kHz ステレオ・q5 を Apple Silicon（負荷 9〜14）で測ると、確かめの間隔の最大は pcm の確保（入力と同じ大きさを 0 で
+//!      `value::DIGEST_CHUNK` サンプルのチャンクごと。値は `Value::digest` と同じ）、mux（音声パケット [`MUX_CANCEL_EVERY`] 個ごと）。
+//!      48 kHz ステレオ・q5 を Apple Silicon（負荷 9〜14）で測ると、確認の間隔の最大は pcm の確保（入力と同じ大きさを 0 で
 //!      埋める）で、30 分で約 35 ms、3 時間（既定の `Limits` の上限）で約 0.2 秒。ほかの間隔は 30 分で 4 ms まで、3 時間で
-//!      25 ms まで（mux の前の `page_plan`）。最初から頼んだ中止は 1 ms 未満で戻る。途中で頼んだ中止は、次の確かめまでの
+//!      25 ms まで（mux の前の `page_plan`）。最初から要求した中止は 1 ms 未満で戻る。途中で要求した中止は、次の確認までの
 //!      時間に、書きかけのパケットの列などを捨てる時間（30 分で 2〜11 ms、3 時間で 13〜60 ms）を足したころに戻る。最後の
-//!      確かめのあと（mux の残りの 511 パケットまでと片付け。30 分で約 13 ms、3 時間で約 60 ms）に頼んだ中止は効かず、`Ok` が返る。
+//!      確認のあと（mux の残りの 511 パケットまでと片付け。30 分で約 13 ms、3 時間で約 60 ms）に要求した中止は効かず、`Ok` が返る。
 //! 7. Ogg（[`mux`]。codec/ogg.rs）：シリアル番号（[`serial_of`]）、ページの規則（A1〜A7・A6′・A10）、グラニュール（c_k、最後は N）。
 //!
 //! 「パケットの列 → Ogg」（[`mux`]・[`page_plan`]・[`packet_window`]）は音声の生成（block・mapping0）から独立していて、
 //! 照合用のエンコーダのパケットでそのまま試せる（このファイルのテスト）。
 //!
-//! 流して書く形（M13 段 3。`stream.rs`）は、この一度に渡す形（/1 の正）とバイト単位で同じものを、生産者を後ろ向き・前向きの
-//! 2 回流して書く。ブロックの解析は同じ [`BlockAnalyzer`]（区間をまたぐ状態を運ぶもの）を区間ごとに回す。
+//! ストリーミングで書く形（M13 段 3。`stream.rs`）は、この一度に渡す形（/1 の正）とバイト単位で同じものを、生産者を後ろ向き・前向きの
+//! 2 回ストリーミングで書く。ブロックの解析は同じ [`BlockAnalyzer`]（区間をまたぐ状態を運ぶもの）を区間ごとに回す。
 //!
 //! # 決まっていること
 //!
@@ -50,14 +50,14 @@
 //! - 空の音声（N = 0）も書く（libvorbis と同じく、短いブロック 1 つ・全チャンネルの floor を「使わない」の 1 パケット。
 //!   グラニュール 0・EOS）。
 //! - シリアル番号（A10）：`BLAKE3("kura-ogg-serial-v1" のドメイン ‖ 入力の値のダイジェスト（`Value::digest`、
-//!   `kura-pcm-v1`。標本・レート・メタデータ）‖ 長さ付きの設定の正規の JSON（`{"quality":q}`。既定を埋めた実際の値）)` の
+//!   `kura-pcm-v1`。サンプル・レート・メタデータ）‖ 長さ付きの設定の正規の JSON（`{"quality":q}`。既定を埋めた実際の値）)` の
 //!   先頭 4 バイト（リトルエンディアン）。同じ値・同じ設定なら同じ番号、違う音を連結（chain）しても番号がまず重ならない。
 //! - ページの閉じ方（[`page_plan`]）：識別ヘッダのあとで閉じる（A1）、コメントのあとでは閉じない（setup を同じページに
-//!   続ける。A2）、setup のあとで閉じる（A2・A3）、最初の音声パケットのあとで閉じる（A4）、「長いブロックで次の旗が短い」
-//!   パケットのあとでは閉じない（A5）、最後の音声パケットの前で閉じる（A6′。前のパケットが A5 に当たるときは A5 を優先）、
+//!   続ける。A2）、setup のあとで閉じる（A2・A3）、最初の音声パケットのあとで閉じる（A4）、「長いブロックで次のフラグが短い」
+//!   パケットのあとでは閉じない（A5）、最後の音声パケットの前で閉じる（A6′。前のパケットが A5 に該当するときは A5 を優先）、
 //!   最後の音声パケットで EOS（A6）、ほかは本体が `PAGE_FILL` 以上で閉じる。
-//! - グラニュール（A7）：パケットの最初のバイトの mode と旗から窓の大きさを読み、c_0 = 0、c_k = c_{k−1} + n_{k−1}/4 + n_k/4。
-//!   最後の音声パケットのページは N。block が付けた `OggPacket::granulepos` は使わない（同じ値になる。照合のテストで確かめる）。
+//! - グラニュール（A7）：パケットの最初のバイトの mode とフラグから窓の大きさを読み、c_0 = 0、c_k = c_{k−1} + n_{k−1}/4 + n_k/4。
+//!   最後の音声パケットのページは N。block が付けた `OggPacket::granulepos` は使わない（同じ値になる。照合のテストで確認する）。
 //!
 //! ライセンス：aoTuV b6.03・libvorbis・libogg の C を移したもの（Copyright (c) 2003-2021 Aoyumi、Copyright (c) 2002-2020
 //! Xiph.org Foundation）。BSD-3-Clause で、条件と免責は同じディレクトリの `LICENSE`（ADR-149）。
@@ -79,20 +79,20 @@ use crate::error::EngineError;
 use crate::monitor::Monitor;
 use crate::value::{Audio, AudioMeta};
 
-/// コメントのパケットの上限（バイト。この大きさ以上は `Unsupported`）。symphonia の Ogg の読み口が読めるパケットの大きさ。
+/// コメントのパケットの上限（バイト。この大きさ以上は `Unsupported`）。symphonia の Ogg のリーダーが読めるパケットの大きさ。
 pub(crate) const COMMENT_MAX: usize = 1 << 24;
 
 /// 書けるフレーム数の上限。C の `int` の作業長（block.c の `pcm_current + vals * 2` など）があふれない範囲
 /// （48 kHz でおよそ 6 時間）。
 pub(crate) const FRAMES_MAX: usize = (1 << 30) - (1 << 16);
 
-/// 中止を確かめる間隔（計画の数）。
+/// 中止を確認する間隔（計画の数）。
 const CANCEL_EVERY: usize = 32;
 
-/// [`mux`] で中止を確かめる間隔（音声パケットの数。確かめるだけで値は変わらない）。
+/// [`mux`] で中止を確認する間隔（音声パケットの数。確認するだけで値は変わらない）。
 pub(crate) const MUX_CANCEL_EVERY: usize = 512;
 
-/// シリアル番号のハッシュのドメイン（変えるとバイト列が変わる。エンコーダの版を上げる）。
+/// シリアル番号のハッシュのドメイン（変えるとバイト列が変わる。エンコーダのバージョンを上げる）。
 const SERIAL_DOMAIN: &str = "kura-ogg-serial-v1";
 
 /// 値を Ogg Vorbis のバイト列にする（`quality` は −1〜10）。書けない形（チャンネル・レート・品質・長さが範囲の外、
@@ -103,8 +103,8 @@ pub(crate) fn encode(
     mon: &dyn Monitor,
 ) -> Result<Vec<u8>, EngineError> {
     let e = encode_packets(audio, quality, mon)?;
-    // 7. Ogg（シリアル番号のダイジェストは入力の全体を 1 スレッドで読むので、その前と後と、ダイジェストの塊ごとに中止を
-    // 確かめる。mux は MUX_CANCEL_EVERY パケットごと）
+    // 7. Ogg（シリアル番号のダイジェストは入力の全体を 1 スレッドで読むので、その前と後と、ダイジェストのチャンクごとに中止を
+    // 確認する。mux は MUX_CANCEL_EVERY パケットごと）
     if mon.canceled() {
         return Err(EngineError::Canceled);
     }
@@ -148,7 +148,7 @@ pub(crate) fn encode_packets(
 }
 
 /// [`encode_packets`] の区間の大きさ（ブロックの数）を決められる形（`None` は [`segment_blocks`]。結果は区間の大きさに
-/// よらない：テストが確かめる）。
+/// よらない：テストが確認する）。
 pub(crate) fn encode_packets_with(
     audio: &Audio,
     quality: i64,
@@ -186,8 +186,8 @@ pub(crate) struct Prepared {
     pub vd: VorbisDspState,
 }
 
-/// 流れの 1〜5（冒頭）：形の確認・設定・ヘッダ・全入力を一度に渡す。入力の写し（[`write_vorbis_channel`]）と前の外挿
-/// （`block::vorbis_analysis_wrote`）の中で `mon` の中止を確かめる。
+/// 流れの 1〜5（冒頭）：形の確認・設定・ヘッダ・全入力を一度に渡す。入力のコピー（[`write_vorbis_channel`]）と前の外挿
+/// （`block::vorbis_analysis_wrote`）の中で `mon` の中止を確認する。
 pub(crate) fn prepare(
     audio: &Audio,
     quality: i64,
@@ -233,8 +233,8 @@ pub(crate) fn prepare(
         ));
     }
 
-    // 5. 全入力を一度に渡す（Vorbis の並び・NaN と ±∞ を直した値）。pcm の確保（入力と同じ大きさを 0 で埋める）の前にも
-    // 中止を確かめる
+    // 5. 全入力を一度に渡す（Vorbis の並び・NaN と ±∞ を修正した値）。pcm の確保（入力と同じ大きさを 0 で埋める）の前にも
+    // 中止を確認する
     if mon.canceled() {
         return Err(EngineError::Canceled);
     }
@@ -259,12 +259,12 @@ pub(crate) fn prepare(
     Ok(Prepared { headers, vd })
 }
 
-/// 入力の写しで中止を確かめる間隔（フレームの数。確かめるだけで値は変わらない）。
+/// 入力のコピーで中止を確認する間隔（フレームの数。確認するだけで値は変わらない）。
 pub(crate) const COPY_CHUNK: usize = 1 << 17;
 
-/// Vorbis のチャンネル `i` の符号化する値を `dst` に写す：kura の planes（WAV の並び）の `order[i]` 番を [`sanitize`] した
+/// Vorbis のチャンネル `i` の符号化する値を `dst` にコピーする：kura の planes（WAV の並び）の `order[i]` 番を [`sanitize`] した
 /// もの（`order` は [`vorbis_order`]）。[`prepare`] が dsp の pcm に書く値で、テストの [`vorbis_planes`] も同じ関数を通る。
-/// [`COPY_CHUNK`] フレームごとに `mon` の中止を確かめる。
+/// [`COPY_CHUNK`] フレームごとに `mon` の中止を確認する。
 fn write_vorbis_channel(
     audio: &Audio,
     order: &[usize],
@@ -302,8 +302,8 @@ pub(crate) fn blockflags_of(vd: &VorbisDspState) -> Vec<bool> {
         .collect()
 }
 
-/// 区間の大きさの目安（区間のブロックの標本 × チャンネルの数の上限）。速さとメモリのためだけの値で、結果に効かない。
-/// 段 1 の結果は 1 標本あたり 1.5 個の f32 なので、区間の中間はおよそ 12 MB まで（ほかに段 3 の作業領域とパケット）。
+/// 区間の大きさの目安（区間のブロックのサンプル × チャンネルの数の上限）。速さとメモリのためだけの値で、結果に効かない。
+/// 段 1 の結果は 1 サンプルあたり 1.5 個の f32 なので、区間の中間はおよそ 12 MB まで（ほかに段 3 の作業領域とパケット）。
 const SEGMENT_SAMPLES: usize = 1 << 21;
 
 /// 区間のブロックの数（長い窓 `long` × チャンネルの数で [`SEGMENT_SAMPLES`] を割ったもの。1 以上）。
@@ -325,10 +325,10 @@ struct Carried {
     lastmdct: Vec<Vec<f32>>,
 }
 
-/// 段 3 の仕事の分け方：M3 の tempmdct を引き継ぐのは「前も impulse の impulse のブロック」だけ（psy.c の set_m3p：
+/// 段 3 の処理の分け方：M3 の tempmdct を引き継ぐのは「前も impulse の impulse のブロック」だけ（psy.c の set_m3p：
 /// `lW_block_mode == 0` なら前の tempmdct から、ほかは lastmdct から作り直す。impulse でないブロックは触らない）なので、
-/// 続いた impulse のブロックを 1 つの仕事（順に回す）にまとめ、ほかは 1 ブロックずつにする。26 kHz 未満は M3 を使わない
-/// （`mdctbuf_flag` が 0）ので 1 ブロックずつ。区間の最初の仕事は前の区間の最後の tempmdct を引き継ぐ。
+/// 続いた impulse のブロックを 1 つの処理（順に回す）にまとめ、ほかは 1 ブロックずつにする。26 kHz 未満は M3 を使わない
+/// （`mdctbuf_flag` が 0）ので 1 ブロックずつ。区間の最初の処理は前の区間の最後の tempmdct を引き継ぐ。
 fn stage3_units(
     chunk: &[BlockPlan],
     windows: &[AotuvWindowState],
@@ -440,14 +440,14 @@ impl BlockAnalyzer {
         let units = stage3_units(chunk, &windows, self.m3);
         let carry_in = &st.tempmdct;
         let out = par_blocks(units.len(), mon, |u| {
-            let (s, e) = *units.get(u).ok_or_else(|| internal("段 3 の仕事"))?;
-            // 最初の仕事だけが前の区間の tempmdct を引き継ぐ（ほかの仕事の最初のブロックは tempmdct を読まない）
+            let (s, e) = *units.get(u).ok_or_else(|| internal("段 3 の処理"))?;
+            // 最初の処理だけが前の区間の tempmdct を引き継ぐ（ほかの処理の最初のブロックは tempmdct を読まない）
             let mut temp = if u == 0 {
                 carry_in.clone()
             } else {
                 vec![vec![0.0_f32; TEMPMDCT_LEN]; channels]
             };
-            // lastmdct の作業領域（先頭 n/2 個に段 2 の値を写す。そこより後ろは読まれない）
+            // lastmdct の作業領域（先頭 n/2 個に段 2 の値をコピーする。そこより後ろは読まれない）
             let mut last = vec![vec![0.0_f32; LASTMDCT_LEN]; channels];
             let mut pk = Vec::with_capacity(e - s);
             for k in s..e {
@@ -489,7 +489,7 @@ impl BlockAnalyzer {
         let mut packets = Vec::with_capacity(chunk.len());
         for (pk, temp) in out {
             packets.extend(pk);
-            // 次の区間へ：最後の仕事の tempmdct（最後のブロックが impulse でなければ次は読まない）
+            // 次の区間へ：最後の処理の tempmdct（最後のブロックが impulse でなければ次は読まない）
             st.tempmdct = temp;
         }
         Ok(packets)
@@ -500,7 +500,7 @@ pub(crate) fn internal(what: &str) -> EngineError {
     EngineError::Internal(format!("Ogg Vorbis の書き出し：{what}が正しくありません"))
 }
 
-/// 入力の標本を符号化できる値にする：NaN は 0、±∞ は ±1、ほかはそのまま（−0 も、1 を超える有限の値もそのまま）。
+/// 入力のサンプルを符号化できる値にする：NaN は 0、±∞ は ±1、ほかはそのまま（−0 も、1 を超える有限の値もそのまま）。
 pub(crate) fn sanitize(x: f32) -> f32 {
     if x.is_nan() {
         0.0
@@ -559,7 +559,7 @@ pub(crate) fn comment_list(meta: &AudioMeta, frames: u64) -> Vec<(String, String
 }
 
 /// シリアル番号（A10。冒頭の「決まっていること」）：入力の値のダイジェストと設定の正規の JSON から。ダイジェストは
-/// `Value::digest` と同じ値で、その塊（`value::DIGEST_CHUNK` 標本）ごとに `mon` の中止を確かめる。
+/// `Value::digest` と同じ値で、そのチャンク（`value::DIGEST_CHUNK` サンプル）ごとに `mon` の中止を確認する。
 pub(crate) fn serial_of(
     audio: &Audio,
     quality: i64,
@@ -575,7 +575,7 @@ pub(crate) fn serial_of(
     serial_from_digest(&digest, quality)
 }
 
-/// シリアル番号を入力の値のダイジェスト `digest`（`kura-pcm-v1`）から作る（[`serial_of`] の後半。流して書く形は後ろ向きの
+/// シリアル番号を入力の値のダイジェスト `digest`（`kura-pcm-v1`）から作る（[`serial_of`] の後半。ストリーミングで書く形は後ろ向きの
 /// 回で流したダイジェストから。M13 段 3）。
 pub(crate) fn serial_from_digest(
     digest: &crate::digest::Digest,
@@ -589,27 +589,27 @@ pub(crate) fn serial_from_digest(
     Ok(u32::from_le_bytes([d.0[0], d.0[1], d.0[2], d.0[3]]))
 }
 
-/// 音声パケットの窓（Vorbis I §4.3.1 の頭：種類 1 ビット・mode・長いブロックなら前と次の窓の旗）。
+/// 音声パケットの窓（Vorbis I §4.3.1 の先頭：種類 1 ビット・mode・長いブロックなら前と次の窓のフラグ）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PacketWindow {
     /// mode の番号。
     pub mode: usize,
     /// 長いブロック（mode の blockflag）。
     pub long: bool,
-    /// 前の窓の旗（長いブロックだけ。短いブロックは偽）。
+    /// 前の窓のフラグ（長いブロックだけ。短いブロックは偽）。
     pub prev_long: bool,
-    /// 次の窓の旗（長いブロックだけ。短いブロックは偽）。
+    /// 次の窓のフラグ（長いブロックだけ。短いブロックは偽）。
     pub next_long: bool,
 }
 
 impl PacketWindow {
-    /// 「長いブロックで次の窓の旗が短い」（A5 の対象）。
+    /// 「長いブロックで次の窓のフラグが短い」（A5 の対象）。
     pub fn long_to_short(self) -> bool {
         self.long && !self.next_long
     }
 }
 
-/// 音声パケットの最初のビットから mode と窓の旗を読む。`mode_bits` は `ov_ilog(modes - 1)`（mode は 64 個までなので 0〜6）、
+/// 音声パケットの最初のビットから mode と窓のフラグを読む。`mode_bits` は `ov_ilog(modes - 1)`（mode は 64 個までなので 0〜6）、
 /// `blockflags` は mode ごとの blockflag。音声パケットでない（最初のビットが 1）・短すぎる・mode が範囲の外なら None。
 /// ビットは各バイトの最下位から読む（Vorbis I §2）。
 pub(crate) fn packet_window(
@@ -652,7 +652,7 @@ pub(crate) fn packet_window(
 pub(crate) struct PagePlan {
     /// パケットの窓。
     pub window: PacketWindow,
-    /// 窓の中心 c_k（そこまでにデコーダが返す標本の数）。
+    /// 窓の中心 c_k（そこまでにデコーダが返すサンプルの数）。
     pub center: i64,
     /// このパケットで終わるページのグラニュール（c_k。最後のパケットは N）。
     pub granule: i64,
@@ -662,8 +662,8 @@ pub(crate) struct PagePlan {
     pub flush: Flush,
 }
 
-/// 音声パケットの列から、ページのグラニュールと閉じ方を決める（冒頭の「決まっていること」）。長いブロックの前後の窓の旗が
-/// 実際の隣のブロックの大きさと合わない（グラニュールの c_k は窓の大きさの列から決まるので、旗と食い違うとデコーダの
+/// 音声パケットの列から、ページのグラニュールと閉じ方を決める（冒頭の「決まっていること」）。長いブロックの前後の窓のフラグが
+/// 実際の隣のブロックの大きさと合わない（グラニュールの c_k は窓の大きさの列から決まるので、フラグと食い違うとデコーダの
 /// 数える長さと合わなくなる）、N が最後のパケットの範囲にない（c_{K−2} < N ≤ c_{K−1}、K = 1 なら N = 0）なら `Internal`。
 pub(crate) fn page_plan(
     packets: &[OggPacket],
@@ -687,7 +687,7 @@ pub(crate) fn page_plan(
         .iter()
         .map(|p| {
             packet_window(&p.packet, mode_bits, blockflags)
-                .ok_or_else(|| internal("音声パケットの頭"))
+                .ok_or_else(|| internal("音声パケットの先頭"))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let size = |w: &PacketWindow| blocksizes[usize::from(w.long)];
@@ -697,12 +697,12 @@ pub(crate) fn page_plan(
     for (k, w) in windows.iter().enumerate() {
         if k > 0 {
             let prev = &windows[k - 1];
-            // 長いブロックの前後の窓の旗は、実際の隣のブロックの大きさと一致する（最初の前・最後の次は問わない）
+            // 長いブロックの前後の窓のフラグは、実際の隣のブロックの大きさと一致する（最初の前・最後の次は問わない）
             if w.long && w.prev_long != prev.long {
-                return Err(internal("長いブロックの前の窓の旗"));
+                return Err(internal("長いブロックの前の窓のフラグ"));
             }
             if prev.long && prev.next_long != w.long {
-                return Err(internal("長いブロックの次の窓の旗"));
+                return Err(internal("長いブロックの次の窓のフラグ"));
             }
             c += size(prev) / 4 + size(w) / 4;
         }
@@ -718,8 +718,8 @@ pub(crate) fn page_plan(
     if !covered {
         return Err(internal("最後のパケットとフレーム数"));
     }
-    // A6′：最後のページの前で閉じるパケット。ふつうは最後のひとつ前、それが A5 に当たるならもうひとつ前
-    // （最後のページは「長・次は短」と最後のパケットの 2 つ。そのひとつ前のパケットは次が長いので A5 に当たらない）
+    // A6′：最後のページの前で閉じるパケット。ふつうは最後のひとつ前、それが A5 に該当するならもうひとつ前
+    // （最後のページは「長・次は短」と最後のパケットの 2 つ。そのひとつ前のパケットは次が長いので A5 に該当しない）
     let before_last = match count {
         1 => None,
         2 => Some(0),
@@ -757,7 +757,7 @@ pub(crate) fn page_plan(
 
 /// ヘッダと音声パケットを Ogg のページにする（codec/ogg.rs の規則）。`blockflags` は mode ごとの blockflag（パケットの mode
 /// から窓の大きさを引くため）、`blocksizes` は短・長の窓の大きさ、`total` は総フレーム数 N（最後のページのグラニュール）。
-/// 音声パケットを [`MUX_CANCEL_EVERY`] 個書くごとに `mon` の中止を確かめる（確かめる数は ⌊パケットの数 / MUX_CANCEL_EVERY⌋）。
+/// 音声パケットを [`MUX_CANCEL_EVERY`] 個書くごとに `mon` の中止を確認する（確認する数は ⌊パケットの数 / MUX_CANCEL_EVERY⌋）。
 pub(crate) fn mux(
     headers: &[OggPacket; 3],
     packets: &[OggPacket],
@@ -771,7 +771,7 @@ pub(crate) fn mux(
     let mut w = OggWriter::with_serial(serial);
     // A1：識別ヘッダだけで 1 ページ目（BOS）
     w.packet(&headers[0].packet, 0, false, Flush::After)?;
-    // A2：コメントは 2 ページ目の頭から、setup を同じページに続け、setup で閉じる（A3：音声は新しいページから）
+    // A2：コメントは 2 ページ目の先頭から、setup を同じページに続け、setup で閉じる（A3：音声は新しいページから）
     w.packet(&headers[1].packet, 0, false, Flush::Never)?;
     w.packet(&headers[2].packet, 0, false, Flush::After)?;
     for (k, (p, pl)) in packets.iter().zip(&plan).enumerate() {
@@ -810,7 +810,7 @@ mod tests {
         Audio::new(rate, planes.into_iter().map(Arc::new).collect(), meta).unwrap()
     }
 
-    /// mode と窓の旗から音声パケットを作る（頭のビットだけ正しく、残りはでたらめ）。
+    /// mode と窓のフラグから音声パケットを作る（先頭のビットだけ正しく、残りはでたらめ）。
     fn fake_packet(w: PacketWindow, mode_bits: u32, len: usize, r: &mut impl Rng) -> Vec<u8> {
         let salt = r.next_u32();
         let mut p: Vec<u8> = (0..len.max(1) as u32)
@@ -837,7 +837,7 @@ mod tests {
         p
     }
 
-    /// 長短の並び（true が長い）から、窓の旗を隣の実際の大きさで付けた窓の列（最後の次は長い）。
+    /// 長短の並び（true が長い）から、窓のフラグを隣の実際の大きさで付けた窓の列（最後の次は長い）。
     fn windows_of(longs: &[bool]) -> Vec<PacketWindow> {
         longs
             .iter()
@@ -890,7 +890,7 @@ mod tests {
     }
 
     /// lewton の音声パケットの出力の長さ（audio.rs:1060–1137：`right_win_start − left_win_start`。最初のパケットは捨てる）を
-    /// 窓の旗から計算したもの（照合用のエンコーダのない CI で使う。照合のテストでは本物の lewton の出力を使う）。
+    /// 窓のフラグから計算したもの（照合用のエンコーダのない CI で使う。照合のテストでは本物の lewton の出力を使う）。
     fn lewton_model_outs(windows: &[PacketWindow], blocksizes: [i64; 2]) -> Vec<u64> {
         let rws = |w: &PacketWindow| {
             let n = blocksizes[usize::from(w.long)];
@@ -915,8 +915,8 @@ mod tests {
             .collect()
     }
 
-    /// lewton の `OggStreamReader`（inside_ogg.rs:140–205）の末尾の切り詰めを写したもの：音声パケットごとの lewton の出力の
-    /// 長さ `outs` と Ogg のページから、読み口が返す総数を出す（ogg 0.8 の `last_in_page`・`last_in_stream`・`absgp_page`）。
+    /// lewton の `OggStreamReader`（inside_ogg.rs:140–205）の末尾の切り詰めを移植したもの：音声パケットごとの lewton の出力の
+    /// 長さ `outs` と Ogg のページから、リーダーが返す総数を出す（ogg 0.8 の `last_in_page`・`last_in_stream`・`absgp_page`）。
     fn lewton_reader_total(outs: &[u64], ps: &[Page], spans: &[(usize, usize)]) -> u64 {
         let mut cur: Option<u64> = None;
         let mut total = 0u64;
@@ -945,7 +945,7 @@ mod tests {
         total
     }
 
-    /// パケットごとの、そのパケットが終わったページの本体の頭からパケットの終わりまでの大きさ（そこで閉じたなら、閉じた
+    /// パケットごとの、そのパケットが終わったページの本体の先頭からパケットの終わりまでの大きさ（そこで閉じたなら、閉じた
     /// ときのページの本体の大きさ）。
     fn packet_end_offsets(ps: &[Page]) -> Vec<usize> {
         let mut out = Vec::new();
@@ -961,7 +961,7 @@ mod tests {
         out
     }
 
-    /// ページの規則（ogg.rs の A1〜A7・A6′・PAGE_FILL）を、実装と別に書き下して確かめる。`bodies` は 3 つのヘッダと
+    /// ページの規則（ogg.rs の A1〜A7・A6′・PAGE_FILL）を、実装と別に書き下して確認する。`bodies` は 3 つのヘッダと
     /// 音声パケットの本体（ビット単位で同じに戻ること）。読み直したページと、パケットごとの（始まり, 終わり）のページを返す。
     fn check_page_rules(
         bytes: &[u8],
@@ -986,7 +986,7 @@ mod tests {
             .map(|b| packet_window(b, mode_bits, blockflags).unwrap())
             .collect();
         let centers = centers_of(&windows, blocksizes);
-        // ページごとの、そこで終わる最後のパケット。パケットごとの、終わったページの本体の頭からその終わりまでの大きさ
+        // ページごとの、そこで終わる最後のパケット。パケットごとの、終わったページの本体の先頭からその終わりまでの大きさ
         let mut last_on_page: Vec<Option<usize>> = vec![None; ps.len()];
         let end_offset = packet_end_offsets(&ps);
         for (j, (_, end)) in spans.iter().enumerate() {
@@ -1027,7 +1027,7 @@ mod tests {
         assert_eq!(ps[0].flags, FLAG_BOS, "{name}");
         assert_eq!(spans[0], (0, 0), "{name}");
         assert!(closed_after(&ps, &spans, 0), "{name}：A1");
-        // A2：コメントは 2 ページ目の頭から、setup でページを閉じる
+        // A2：コメントは 2 ページ目の先頭から、setup でページを閉じる
         assert_eq!(spans[1].0, 1, "{name}：A2");
         assert_eq!(ps[1].flags & FLAG_CONTINUED, 0, "{name}");
         assert!(closed_after(&ps, &spans, 2), "{name}：A2（setup で閉じる）");
@@ -1153,7 +1153,7 @@ mod tests {
 
     /// Vorbis の並び：1〜8 チャンネルのすべてで、Vorbis のチャンネル i に入る kura の plane が、WAV の並びと
     /// Vorbis I §4.3.9 の並びを独立に書いた表（[`WAV_LAYOUT`]・[`VORBIS_LAYOUT`]）から決まるものと同じ（`ORDER` と
-    /// 実際の [`vorbis_planes`] の両方）。値は sanitize 済み。範囲の外は断る。
+    /// 実際の [`vorbis_planes`] の両方）。値は sanitize 済み。範囲の外は拒否する。
     #[test]
     fn planes_follow_the_vorbis_order() {
         for n in 1..=8usize {
@@ -1265,14 +1265,14 @@ mod tests {
         assert!(!((entry.len() & 0xFF) as u8).is_ascii_digit());
     }
 
-    /// シリアル番号：同じ値・設定なら同じ、標本・メタデータ・品質・レートが違えば変わる。式を凍結する。
+    /// シリアル番号：同じ値・設定なら同じ、サンプル・メタデータ・品質・レートが違えば変わる。式を凍結する。
     #[test]
     fn serial_is_deterministic_and_content_addressed() {
         let planes = || vec![vec![0.25f32, -0.5, 0.0]; 2];
         let base = audio_of(44_100, planes(), AudioMeta::default());
         let s = serial_of(&base, 5, &NoMonitor).unwrap();
         assert_eq!(s, serial_of(&base.clone(), 5, &NoMonitor).unwrap());
-        // 凍結：式（ドメイン・ダイジェスト・正規の JSON）を変えるとこの値が変わる（エンコーダの版を上げる）
+        // 凍結：式（ドメイン・ダイジェスト・正規の JSON）を変えるとこの値が変わる（エンコーダのバージョンを上げる）
         let d = Value::Audio(Arc::new(base.clone())).digest().unwrap();
         let mut h = Hasher::new("kura-ogg-serial-v1");
         h.raw(&d.0).bytes_with_len(br#"{"quality":5}"#);
@@ -1303,7 +1303,7 @@ mod tests {
         }
     }
 
-    /// パケットの頭の読み取り：種類のビット、mode（0〜6 ビット）、長いブロックだけ前後の旗。
+    /// パケットのヘッダの読み取り：種類のビット、mode（0〜6 ビット）、長いブロックだけ前後のフラグ。
     #[test]
     fn packet_window_reads_mode_and_flags() {
         let two = [false, true];
@@ -1328,7 +1328,7 @@ mod tests {
             packet_window(&[0b0000_1010, 0xff], 1, &two),
             w(1, true, false, true)
         );
-        // 短いブロックは旗を読まない（後ろのビットは何でもよい）
+        // 短いブロックはフラグを読まない（後ろのビットは何でもよい）
         assert_eq!(
             packet_window(&[0b1111_1100], 1, &two),
             w(0, false, false, false)
@@ -1345,7 +1345,7 @@ mod tests {
             packet_window(&[0b0000_0110], 2, &[false, true, false]),
             None
         );
-        // 6 ビットの mode（64 個）：旗は 2 バイト目にまたがる
+        // 6 ビットの mode（64 個）：フラグは 2 バイト目にまたがる
         let mut flags = vec![false; 64];
         flags[45] = true;
         let p = [(45u8 << 1) | 0x80, 0b0000_0001];
@@ -1353,7 +1353,7 @@ mod tests {
         assert_eq!(packet_window(&p[..1], 6, &flags), None);
     }
 
-    /// 合成したパケットの列（長短の並び・大きさ・N をいろいろ）で、ページの規則が守られ、lewton の読み口の数え方の写しで
+    /// 合成したパケットの列（長短の並び・大きさ・N をいろいろ）で、ページの規則が守られ、lewton のリーダーの数え方のコピーで
     /// 長さがちょうど N になる。
     #[test]
     fn mux_follows_page_rules_on_synthetic_streams() {
@@ -1447,7 +1447,7 @@ mod tests {
                             total as u64,
                             &name,
                         );
-                        // lewton の読み口の数え方の写しで長さ N。「長・次は短」のあとの短いブロックで終わり、最後の詰め物が
+                        // lewton のリーダーの数え方のコピーで長さ N。「長・次は短」のあとの短いブロックで終わり、最後の詰め物が
                         // lewton の余分より大きいときは、どのページの割り方でも合わせられない（数えるだけ）
                         let outs = lewton_model_outs(&windows, blocksizes);
                         let got = lewton_reader_total(&outs, &ps, &spans);
@@ -1458,7 +1458,7 @@ mod tests {
                         {
                             unavoidable += 1;
                         } else {
-                            assert_eq!(got, total as u64, "{name}：lewton の読み口の長さ");
+                            assert_eq!(got, total as u64, "{name}：lewton のリーダーの長さ");
                         }
                         cases += 1;
                     }
@@ -1470,19 +1470,19 @@ mod tests {
     }
 
     /// E28 のページの規則を実際の書き出しで：[`check_page_rules`]（A1〜A7・A6′・PAGE_FILL・グラニュール。実装と別に
-    /// 書き下したもの）を、次の 2 種類の入力に当てる。
+    /// 書き下したもの）を、次の 2 種類の入力に適用する。
     /// - 「長いブロックで次が短い」パケットが途中にも最後の前にも出る入力：22,050 Hz の 1 kHz の正弦（`Signal::Sine`）の
-    ///   真ん中に 8 標本のクリック（±0.45）を足したもので、長さを探して見つけた組（真ん中のクリックの前が「長・次は短」、
+    ///   中央に 8 サンプルのクリック（±0.45）を足したもので、長さを探して見つけた組（中央のクリックの前が「長・次は短」、
     ///   終わりの外挿で最後の前も「長・次は短」になる。窓の列はチャンネルの数によらない：どのチャンネルも同じ値なので）。
-    ///   計画（[`page_plan`]）が A5 の途中の枝（保留して閉じない）と A6′ の A5 の枝（最後のページを「長・次は短」と最後の
-    ///   パケットの 2 つにする）を通り、書いたページもそのとおりであること、途中のページが PAGE_FILL で閉じたことを確かめる。
-    ///   この入力では「長・次は短」のところでページの本体が PAGE_FILL に届かないので、A5 の途中の枝は書くバイト列を変えない
-    ///   （その枝を守るのは計画の値の検査と、下の雑音の入力）。「長・次は短」が最後の前に来る入力は少ない（探した範囲：
+    ///   計画（[`page_plan`]）が A5 の途中のブランチ（保留して閉じない）と A6′ の A5 のブランチ（最後のページを「長・次は短」と最後の
+    ///   パケットの 2 つにする）を通り、書いたページもそのとおりであること、途中のページが PAGE_FILL で閉じたことを確認する。
+    ///   この入力では「長・次は短」のところでページの本体が PAGE_FILL に届かないので、A5 の途中のブランチは書くバイト列を変えない
+    ///   （そのブランチを守るのは計画の値の検査と、下の雑音の入力）。「長・次は短」が最後の前に来る入力は少ない（探した範囲：
     ///   `oracle::signal` の正弦・音楽・雑音・衝撃・Bursts × 8 レート × 1〜3 ch × q −1・0・3・5・10 × 100〜9,000 フレーム、
     ///   ほかに 0.5〜1.5 秒の音楽・衝撃・Bursts。見つかったのは 22,050 Hz の正弦だけ）。
-    /// - A5 の途中の枝が書くバイト列を変える入力：コーデックのゴールデンと同じ雑音（`InputGen::AudioNoise` の 4 つ。A5 の
-    ///   途中の枝を外すと、どれもバイト列が変わる）。「長・次は短」のパケットのところで本体が PAGE_FILL 以上になったのに
-    ///   閉じなかったページがあることを、計画を見ずにページの側で確かめる（A5 を外すと check_page_rules の A5 の検査が落ちる）。
+    /// - A5 の途中のブランチが書くバイト列を変える入力：コーデックのゴールデンと同じ雑音（`InputGen::AudioNoise` の 4 つ。A5 の
+    ///   途中のブランチを外すと、どれもバイト列が変わる）。「長・次は短」のパケットのところで本体が PAGE_FILL 以上になったのに
+    ///   閉じなかったページがあることを、計画を見ずにページの側で確認する（A5 を外すと check_page_rules の A5 の検査が落ちる）。
     #[test]
     fn e28_page_rules_hold_on_real_output() {
         let mon = crate::monitor::NoMonitor;
@@ -1517,13 +1517,13 @@ mod tests {
             let plan = page_plan(&e.packets, &e.blockflags, e.blocksizes, frames as u64).unwrap();
             let count = plan.len();
             let audio_at = |k: usize| k + 3;
-            // A6′ の A5 の枝：最後の前が「長・次は短」なので、その前（count − 3）で閉じ、最後のページは 2 つのパケット
+            // A6′ の A5 のブランチ：最後の前が「長・次は短」なので、その前（count − 3）で閉じ、最後のページは 2 つのパケット
             assert!(plan[count - 2].window.long_to_short(), "{name}");
             assert_eq!(plan[count - 2].flush, Flush::Never, "{name}");
             assert_eq!(plan[count - 3].flush, Flush::After, "{name}");
             assert!(closed_after(&ps, &spans, audio_at(count - 3)), "{name}");
             assert_eq!(spans[audio_at(count - 2)].0, ps.len() - 1, "{name}");
-            // A5 の途中の枝：最後の前より前の「長・次は短」のあとでは閉じない
+            // A5 の途中のブランチ：最後の前より前の「長・次は短」のあとでは閉じない
             let mids: Vec<usize> = (1..count - 2)
                 .filter(|&k| plan[k].window.long_to_short())
                 .collect();
@@ -1566,7 +1566,7 @@ mod tests {
             let Value::Audio(audio) = value else {
                 panic!("音声でない")
             };
-            let name = format!("雑音 {rate} Hz・{ch} ch・q{q}・{frames} フレーム・種 {seed}");
+            let name = format!("雑音 {rate} Hz・{ch} ch・q{q}・{frames} フレーム・シード {seed}");
             let bytes = encode(&audio, q, &mon).unwrap();
             let e = encode_packets(&audio, q, &mon).unwrap();
             let mut bodies: Vec<Vec<u8>> = e.headers.iter().map(|h| h.packet.clone()).collect();
@@ -1628,7 +1628,7 @@ mod tests {
         assert!(ps.iter().all(|p| p.serial == 9));
     }
 
-    /// 音声パケットの列がおかしいとき（なし・旗が隣と合わない・N が最後のパケットの範囲の外・ヘッダが混ざる・設定が
+    /// 音声パケットの列がおかしいとき（なし・フラグが隣と合わない・N が最後のパケットの範囲の外・ヘッダが混ざる・設定が
     /// おかしい）は Internal。
     #[test]
     fn mux_rejects_inconsistent_streams() {
@@ -1672,7 +1672,7 @@ mod tests {
         let one = windows_of(&[false]);
         assert!(mux(&headers, &mk(&one), &flags, bs, 0, 1, &NoMonitor).is_ok());
         assert!(bad(mux(&headers, &mk(&one), &flags, bs, 1, 1, &NoMonitor)));
-        // 旗が隣と合わない
+        // フラグが隣と合わない
         let mut wrong = good.clone();
         wrong[1].prev_long = true;
         assert!(bad(mux(
@@ -1695,7 +1695,7 @@ mod tests {
             1,
             &NoMonitor
         )));
-        // ヘッダのような頭・mode の表・ブロックの大きさがおかしい
+        // ヘッダのような先頭・mode の表・ブロックの大きさがおかしい
         let mut pk = mk(&good);
         pk[1].packet[0] |= 1;
         assert!(bad(mux(&headers, &pk, &flags, bs, n, 1, &NoMonitor)));
@@ -1792,7 +1792,7 @@ mod tests {
         assert_eq!(segment_blocks(0, 0), SEGMENT_SAMPLES);
     }
 
-    /// 中止：書き出しの途中で中止を頼まれたら `Canceled`。
+    /// 中止：書き出しの途中で中止を要求されたら `Canceled`。
     #[test]
     fn encode_can_be_canceled() {
         let flag = crate::monitor::CancelFlag::default();
@@ -1812,7 +1812,7 @@ mod tests {
         assert!(after.calls() >= 40);
     }
 
-    /// 安く作れる長い入力（雑音のような値。`oracle::signal` は sin を標本ごとに呼ぶのでデバッグのビルドでは遅い）。
+    /// 安く作れる長い入力（雑音のような値。`oracle::signal` は sin をサンプルごとに呼ぶのでデバッグのビルドでは遅い）。
     fn cheap_audio(rate: u32, ch: usize, frames: usize) -> Audio {
         let planes = (0..ch)
             .map(|c| {
@@ -1830,17 +1830,17 @@ mod tests {
         audio_of(rate, planes, AudioMeta::default())
     }
 
-    /// 中止が早く効く：入力を一度に渡すので、写し・前の外挿（入力の全体の自己相関）・最初の計画（入力の全体の
-    /// envelope）が長い入力では秒の単位になる。その中でも入力の長さに比例した回数だけ中止を確かめ、頼まれていれば途中で
+    /// 中止が早く効く：入力を一度に渡すので、コピー・前の外挿（入力の全体の自己相関）・最初の計画（入力の全体の
+    /// envelope）が長い入力では秒の単位になる。その中でも入力の長さに比例した回数だけ中止を確認し、要求されていれば途中で
     /// `Canceled` を返す（時間ではなく `canceled()` の呼び出しの数で見る）。[`prepare`] が呼ぶ数は入力と設定で決まるので
-    /// 等式で確かめる：確かめの場所（pcm の確保の前・写しの [`COPY_CHUNK`] フレームごと・前の外挿の `par_blocks` の仕事
-    /// ごと・その和の `block::CANCEL_SAMPLES` 標本ごと）のどれか 1 つが抜けても数が合わない。
+    /// 等式で確認する：確認の場所（pcm の確保の前・コピーの [`COPY_CHUNK`] フレームごと・前の外挿の `par_blocks` の処理
+    /// ごと・その和の `block::CANCEL_SAMPLES` サンプルごと）のどれか 1 つが抜けても数が合わない。
     #[test]
     fn cancel_is_seen_inside_prepare_and_the_first_plan() {
         use crate::monitor::CancelAfter;
         let (rate, ch, frames) = (44_100u32, 2usize, 44_100 * 20);
         let audio = cheap_audio(rate, ch, frames);
-        // 最初から中止：prepare も encode も最初の確かめ（pcm の確保の前）で戻る
+        // 最初から中止：prepare も encode も最初の確認（pcm の確保の前）で戻る
         let first = CancelAfter::new(1);
         assert!(matches!(
             prepare(&audio, 5, &first),
@@ -1854,10 +1854,10 @@ mod tests {
         ));
         assert_eq!(first.calls(), 1);
 
-        // prepare が canceled() を呼ぶ数：確保の前の 1 回 ＋ 写し（チャンネルごとに COPY_CHUNK フレームずつ）＋ 前の外挿の
-        // par_blocks の仕事（チャンネル × 17 のずれ）ごとに 1 回 ＋ ずれ j の和（長さは作業長 − j）を CANCEL_SAMPLES 標本
+        // prepare が canceled() を呼ぶ数：確保の前の 1 回 ＋ コピー（チャンネルごとに COPY_CHUNK フレームずつ）＋ 前の外挿の
+        // par_blocks の処理（チャンネル × 17 のずれ）ごとに 1 回 ＋ ずれ j の和（長さは作業長 − j）を CANCEL_SAMPLES サンプル
         // ずつに区切った数（切り上げ）。前の外挿の作業長は入力の全体（pcm_current − centerW = frames）。wrote(0) では
-        // 前の外挿を済ませているので確かめない
+        // 前の外挿を済ませているので確認しない
         const LAGS: usize = 17;
         let prealloc = 1usize;
         let copy = ch * frames.div_ceil(COPY_CHUNK);
@@ -1872,23 +1872,23 @@ mod tests {
         assert_eq!(
             count.calls() as usize,
             prealloc + copy + jobs + sums,
-            "確保の前 {prealloc}・写し {copy}・前の外挿の仕事 {jobs}・和の区切り {sums}"
+            "確保の前 {prealloc}・コピー {copy}・前の外挿の処理 {jobs}・和の区切り {sums}"
         );
-        // 写しの最後の確かめで中止を頼むと、前の外挿（並列の仕事）に入らずに、ちょうどそこで戻る
+        // コピーの最後の確認で中止を要求すると、前の外挿（並列の処理）に入らずに、ちょうどそこで戻る
         let end_of_copy = CancelAfter::new((prealloc + copy) as u64);
         assert!(matches!(
             prepare(&audio, 5, &end_of_copy),
             Err(EngineError::Canceled)
         ));
         assert_eq!(end_of_copy.calls() as usize, prealloc + copy);
-        // 前の外挿の途中で中止を頼むと、そこで Canceled（写しが終わったあと、自己相関の最初の仕事の中）
+        // 前の外挿の途中で中止を要求すると、そこで Canceled（コピーが終わったあと、自己相関の最初の処理の中）
         let mid = CancelAfter::new((prealloc + copy + 2) as u64);
         assert!(matches!(
             prepare(&audio, 5, &mid),
             Err(EngineError::Canceled)
         ));
 
-        // 最初の計画は入力の全体の envelope を 1 回で求め、その中で envelope::CANCEL_STEPS 歩ごとに確かめる
+        // 最初の計画は入力の全体の envelope を 1 回で求め、その中で envelope::CANCEL_STEPS 歩ごとに確認する
         let steps = (frames / 64) as i32;
         let count = CancelAfter::new(0);
         assert!(
@@ -1901,7 +1901,7 @@ mod tests {
             "{} 回",
             count.calls()
         );
-        // 最初の計画の途中（2 回目の確かめ。入力の 3 分の 1 ほどのところ）で中止を頼むと、計画が Canceled を返す
+        // 最初の計画の途中（2 回目の確認。入力の 3 分の 1 ほどのところ）で中止を要求すると、計画が Canceled を返す
         let Prepared { mut vd, .. } = prepare(&audio, 5, &NoMonitor).unwrap();
         let stop = CancelAfter::new(2);
         assert!(matches!(
@@ -1911,10 +1911,10 @@ mod tests {
         assert_eq!(stop.calls(), 2);
     }
 
-    /// 書き出しの終わり：シリアル番号（入力の全体のダイジェスト）の前と後と、ダイジェストの塊（`value::DIGEST_CHUNK`
-    /// 標本）ごとに中止を確かめ、mux は音声パケット [`MUX_CANCEL_EVERY`] 個ごとに確かめる。encode が encode_packets より
+    /// 書き出しの終わり：シリアル番号（入力の全体のダイジェスト）の前と後と、ダイジェストのチャンク（`value::DIGEST_CHUNK`
+    /// サンプル）ごとに中止を確認し、mux は音声パケット [`MUX_CANCEL_EVERY`] 個ごとに確認する。encode が encode_packets より
     /// 多く呼ぶ数は入力と設定で決まる（2 ＋ チャンネル × ceil(フレーム数 / DIGEST_CHUNK) ＋ ⌊パケットの数 /
-    /// MUX_CANCEL_EVERY⌋）。ダイジェストの途中で頼んだ中止は、ダイジェストの終わりを待たずにそこで戻る。
+    /// MUX_CANCEL_EVERY⌋）。ダイジェストの途中で要求した中止は、ダイジェストの終わりを待たずにそこで戻る。
     #[test]
     fn cancel_is_seen_around_and_inside_the_serial_digest() {
         use crate::monitor::CancelAfter;
@@ -1932,8 +1932,8 @@ mod tests {
             b.calls() as usize,
             before as usize + 2 + digest_chunks + e.packets.len() / MUX_CANCEL_EVERY
         );
-        // ダイジェストの前の確かめ・最初のチャンネルの最後の塊・後の確かめで頼んだ中止は、どれもちょうどそこで戻る
-        // （ダイジェストは直列なので、呼ぶ数が頼んだ回数と同じ）
+        // ダイジェストの前の確認・最初のチャンネルの最後のチャンク・後の確認で要求した中止は、どれもちょうどそこで戻る
+        // （ダイジェストは直列なので、呼ぶ数が要求した回数と同じ）
         for k in [
             before + 1,
             before + 1 + frames.div_ceil(DIGEST_CHUNK) as u64,
@@ -1948,8 +1948,8 @@ mod tests {
         }
     }
 
-    /// mux の中止：音声パケットを [`MUX_CANCEL_EVERY`] 個書くごとに確かめ、頼まれていればそこで `Canceled`（書き終えて
-    /// からではなく）。確かめるだけで、書くバイト列は変わらない。
+    /// mux の中止：音声パケットを [`MUX_CANCEL_EVERY`] 個書くごとに確認し、要求されていればそこで `Canceled`（書き終えて
+    /// からではなく）。確認するだけで、書くバイト列は変わらない。
     #[test]
     fn mux_checks_cancel_every_few_hundred_packets() {
         use crate::monitor::CancelAfter;
@@ -1996,7 +1996,7 @@ mod tests {
         out
     }
 
-    /// 非有限の標本の規則（冒頭の流れの 2。変えるとバイト列が変わる）：実際の書き出し（[`prepare`] の経路）
+    /// 非有限のサンプルの規則（冒頭の流れの 2。変えるとバイト列が変わる）：実際の書き出し（[`prepare`] の経路）
     /// で、NaN（−NaN・ペイロード付きの NaN も）と ±∞ を含む入力と、それを 0・±1 に置き換えた入力が、シリアル番号と CRC
     /// （シリアル番号は入力のダイジェストから決まるので違う）を除いてバイト一致する。1 を超える有限の値は切らない
     /// （1.5 と 1.0 は違うバイト列）。
@@ -2100,7 +2100,7 @@ mod tests {
         planes
     }
 
-    /// kura の Ogg Vorbis の読み取り（固定の組の今の読み手。M16 段 2 から自作の `ogg-vorbis-kura-dec/1`）で読む。
+    /// kura の Ogg Vorbis の読み取り（固定のセットの今のリーダー。M16 段 2 から自作の `ogg-vorbis-kura-dec/1`）で読む。
     fn decode_kura(bytes: &[u8]) -> Arc<Audio> {
         let (v, _) = crate::codec::CodecSet::pinned()
             .decode(
@@ -2141,7 +2141,7 @@ mod tests {
         (outs, planes)
     }
 
-    /// 照合の記録（範囲に届いたかを確かめる）。
+    /// 照合の記録（範囲に届いたかを確認する）。
     #[derive(Debug, Default)]
     struct Stats {
         cases: usize,
@@ -2152,7 +2152,7 @@ mod tests {
         stereo: usize,
         uncoupled: usize,
         a5_before_last: usize,
-        /// lewton の読み口の長さが N にならず、それがページの割り方で避けられない場合（あってはならない：各テストが空を確かめる）。
+        /// lewton のリーダーの長さが N にならず、それがページの割り方で避けられない場合（あってはならない：各テストが空を確認する）。
         unavoidable: Vec<String>,
         lacing_full: usize,
         pages: usize,
@@ -2170,7 +2170,7 @@ mod tests {
         dump: bool,
     }
 
-    /// 照合用のエンコーダのパケットを自分の mux で Ogg にし、規則・グラニュール・ダンプの窓・デコーダの長さを確かめる。
+    /// 照合用のエンコーダのパケットを自分の mux で Ogg にし、規則・グラニュール・ダンプの窓・デコーダの長さを確認する。
     /// （Ogg のバイト列, lewton の planes（Vorbis の並び・N で切ったもの））を返す。照合用のエンコーダがなければ None。
     fn run_case(c: Case, stats: &mut Stats) -> Option<(Vec<u8>, Vec<Vec<f32>>)> {
         let Case {
@@ -2222,7 +2222,7 @@ mod tests {
             })
             .collect();
         let plan = page_plan(&audio, &blockflags, blocksizes, frames as u64).unwrap();
-        // グラニュール：libvorbis のパケットの granulepos と、窓の旗から数えた c_k（最後は N）が同じ
+        // グラニュール：libvorbis のパケットの granulepos と、窓のフラグから数えた c_k（最後は N）が同じ
         for (k, (p, pl)) in audio.iter().zip(&plan).enumerate() {
             assert_eq!(p.granulepos, pl.granule, "{name}：音声 {k} のグラニュール");
             assert_eq!(p.e_o_s, pl.eos, "{name}：音声 {k} の EOS");
@@ -2235,7 +2235,7 @@ mod tests {
                 stats.long_to_short += 1;
             }
         }
-        // ダンプの窓（BLCK：W・lW・nW・block_mode・granulepos）と、パケットの頭から読んだ窓が同じ
+        // ダンプの窓（BLCK：W・lW・nW・block_mode・granulepos）と、パケットの先頭から読んだ窓が同じ
         if let Some(d) = &dmp {
             assert_eq!(d.blocks.len(), audio.len(), "{name}");
             for (k, pl) in plan.iter().enumerate() {
@@ -2303,7 +2303,7 @@ mod tests {
             p.truncate(frames);
         }
         // 値：kura の読み取り（planes は kura の並び＝WAV）と lewton（Vorbis の並び）が、すべてのチャンネルの数で 1e-4 以内
-        // （3 チャンネル以上（uncoupled）も。M16 段 2 までは symphonia の直した写しで読んでいた）
+        // （3 チャンネル以上（uncoupled）も。M16 段 2 までは symphonia の直したコピーで読んでいた）
         for c in 0..ch {
             let d = sym.to_planes().unwrap()[ORDER[ch - 1][c]]
                 .iter()
@@ -2315,9 +2315,9 @@ mod tests {
                 "{name}：チャンネル {c} で kura の読み取りと lewton の差 {d}"
             );
         }
-        // lewton の読み口（OggStreamReader）の数え方の写しでも N。合わないなら、ページの割り方で避けられない場合
+        // lewton のリーダー（OggStreamReader）の数え方のコピーでも N。合わないなら、ページの割り方で避けられない場合
         // （「長・次は短」のあとの短いブロックで終わり、最後の詰め物が lewton の余分より大きい）だけを記録し、それも
-        // 各テストの最後で 0 件であることを確かめる（今の照合の入力では起きない）
+        // 各テストの最後で 0 件であることを確認する（今の照合の入力では起きない）
         let reader = lewton_reader_total(&outs, &ps, &spans);
         if reader != frames as u64 {
             let k = count - 2;
@@ -2325,7 +2325,7 @@ mod tests {
             let unavoidable = count >= 3
                 && plan[k].window.long_to_short()
                 && (frames as i64) - plan[k].center < extra;
-            assert!(unavoidable, "{name}：lewton の読み口の長さ {reader}");
+            assert!(unavoidable, "{name}：lewton のリーダーの長さ {reader}");
             stats.unavoidable.push(format!("{name}：{reader}"));
         }
         stats.cases += 1;

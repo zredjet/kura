@@ -89,7 +89,7 @@ pub fn check_db(db: &Db, text: &str, view: ItemView, ctx: &QueryContext) -> Resu
         std::thread::scope(|scope| {
             let unanalyzed = scope.spawn(|| db.read(|conn| count_unanalyzed(conn, &query, ctx)));
             let counts = db.read(|conn| count_kinds(conn, &query, ctx));
-            // 数える側の panic は、順に数えたときと同じく呼び手へ伝える
+            // 数える側の panic は、順に数えたときと同じく呼び出し側へ伝える
             let unanalyzed = unanalyzed
                 .join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic));

@@ -1,15 +1,15 @@
 //! GIF の LZW（M16 段 8。ADR-225）。符号は下位のビットから詰め、clear と end の符号を持ち、符号の幅は 2〜12 ビット。
 //!
-//! 展開（[`Decoder`]）は weezl 0.1.12（前の gif クレートの中の展開）が読めた流れを同じ値で読む：最初の clear は省いてよい
-//! （始めから表がある）、clear のあと最初の符号は表にある符号だけ（次の番号以上は誤り）、ほかの符号は次の番号まで（次の番号は
+//! 展開（[`Decoder`]）は weezl 0.1.12（前の gif クレートの中の展開）が読めたストリームを同じ値で読む：最初の clear は省いてよい
+//! （始めから表がある）、clear のあと最初の符号は表にある符号だけ（次の番号以上はエラー）、ほかの符号は次の番号まで（次の番号は
 //! 前の文字列＋その最初のバイト）。項目を足したあと次の番号が今の幅を超えたら幅を広げ（12 まで）、表が満ちたら（4,096）
 //! clear まで項目を足さずに読み続ける。end のあとは読まない。出力が満ちたら次の符号を読まない（weezl は入力の切れ目によって
-//! もう 1 つ読んで誤りにすることがあった。読めたものは同じ値）。
+//! もう 1 つ読んでエラーにすることがあった。読めたものは同じ値）。
 //!
 //! 圧縮（[`encode`]）は凍結した式（`gif-kura-enc/1` の一部）：先頭に clear を書き、表に続きがなくなったら今の符号を書いて
-//! 新しい項目を足す。読み手から見た次の番号（書いた符号の数から決まる）が今の幅を超えたら幅を広げ、表が満ちた（4,096 項目）
-//! らすぐ clear を書いて表を作り直す（利用者の決定。前の書き手 weezl と同じ時点）。最後の符号のあと、読み手が足す項目で
-//! 幅が広がるならそれを当てて end を書き、バイトの境目まで 0 で詰める。
+//! 新しい項目を足す。リーダーから見た次の番号（書いた符号の数から決まる）が今の幅を超えたら幅を広げ、表が満ちた（4,096 項目）
+//! らすぐ clear を書いて表を作り直す（利用者の決定。前のライター weezl と同じ時点）。最後の符号のあと、リーダーが足す項目で
+//! 幅が広がるならそれを適用して end を書き、バイトの境目まで 0 で詰める。
 
 /// 符号の幅の上限。
 pub(crate) const MAX_BITS: u32 = 12;
@@ -118,7 +118,7 @@ pub(crate) fn encode(data: &[u8], min_size: u32, out: &mut Vec<u8>) -> bool {
     let mut dict = Dict::new();
     let mut bits = BitOut { out, acc: 0, n: 0 };
     let mut width = min_size + 1;
-    // 次に足す番号（読み手が今の符号を読んだあとの次の番号と同じ）
+    // 次に足す番号（リーダーが今の符号を読んだあとの次の番号と同じ）
     let mut next = u32::from(end) + 1;
     bits.put(clear, width);
     let Some((&first, rest)) = data.split_first() else {
@@ -133,7 +133,7 @@ pub(crate) fn encode(data: &[u8], min_size: u32, out: &mut Vec<u8>) -> bool {
             continue;
         }
         bits.put(prefix, width);
-        // 読み手はこの符号で項目を足し（clear の直後の符号でなければ）、次の番号が幅を超えたら広げる
+        // リーダーはこの符号で項目を足し（clear の直後の符号でなければ）、次の番号が幅を超えたら広げる
         if next >= 1 << width && width < MAX_BITS {
             width += 1;
         }
@@ -158,12 +158,12 @@ pub(crate) fn encode(data: &[u8], min_size: u32, out: &mut Vec<u8>) -> bool {
     true
 }
 
-/// 展開の誤り（表にない符号）。
+/// 展開のエラー（表にない符号）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct InvalidCode;
 
-/// LZW の展開。入力を少しずつ渡し（[`Decoder::feed`]）、出力の置き場が満ちるか end で止まる。置き場に入りきらなかった
-/// 文字列の残りは覚えておき、次の呼び出しの置き場の頭に書く（行ずつの置き場で読める）。
+/// LZW の展開。入力を少しずつ渡し（[`Decoder::feed`]）、出力のストアが満ちるか end で止まる。ストアに入りきらなかった
+/// 文字列の残りは保持しておき、次の呼び出しのストアの先頭に書く（行ずつのストアで読める）。
 pub(crate) struct Decoder {
     min_size: u32,
     clear: u32,
@@ -230,7 +230,7 @@ impl Decoder {
         self.pending.is_some()
     }
 
-    /// 符号 `code` の文字列の `skip` バイト目からを `out[*at..]` に入る分だけ書く。入りきらなければ残りを覚える。
+    /// 符号 `code` の文字列の `skip` バイト目からを `out[*at..]` に入る範囲だけ書く。入りきらなければ残りを保持する。
     fn put(&mut self, code: u32, skip: usize, out: &mut [u8], at: &mut usize) {
         let n = usize::from(self.len[code as usize]);
         let k = (n - skip).min(out.len() - *at);
@@ -249,7 +249,7 @@ impl Decoder {
     }
 
     /// 入力 `inp` を読み、`out[*at..]` に画素を書く。出力が満ちるか end か入力の終わりで止まり、読んだ入力のバイト数を返す
-    /// （満ちたら残りの入力は読まない）。表にない符号は誤り。
+    /// （満ちたら残りの入力は読まない）。表にない符号はエラー。
     pub(crate) fn feed(
         &mut self,
         inp: &[u8],

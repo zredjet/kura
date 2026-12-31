@@ -260,7 +260,7 @@ export function FreeTransformOverlay() {
     }
     if (e.button !== 0) return;
     selectGuide(null);
-    // macOS WebKit：右パネル／L4 編集面残留フォーカスを舞台へ戻し矢印微調整を有効化
+    // macOS WebKit：右パネル／L4 編集パネル残留フォーカスを舞台へ戻し矢印微調整を有効化
     layerRef.current?.closest<HTMLElement>('[data-editor-stage]')?.focus({ preventScroll: true });
 
     const target = e.target as HTMLElement | null;

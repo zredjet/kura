@@ -5,14 +5,14 @@
 //!   RGB（8/16 → Rgb8/Rgb16）。透明があれば GrayA*・Rgba*。CMYK・Lab・マルチチャンネル・ダブルトーン・32 ビットは
 //!   色の変換が要るので `Unsupported`（次の段へ回す）。
 //! - 圧縮：なし・RLE（PackBits。行の大きさちょうどに展開）。合成済みの画像の ZIP・予測付きの ZIP は、ツールによって
-//!   流れの分け方が違い（全チャンネルで 1 つ・チャンネルごと）確かめる相手もないので `Unsupported`（次の段へ）。
+//!   ストリームの分け方が違い（全チャンネルで 1 つ・チャンネルごと）確認する相手もないので `Unsupported`（次の段へ）。
 //! - 透明：層の数が負、または全体の追加の情報に Mtrn・Mt16・Mt32 があるときだけ、色の次のチャンネルを合成のアルファにする
 //!   （それ以外の余分なチャンネルは保存した選択範囲なので使わない）。
 //! - Photoshop は、透明があるとき合成済みの色を白で下塗りして保存する（`c = s·a/M + (M − a)`）。ほかのツール（ImageMagick など）は
 //!   下塗りしないことがある。下塗りした色なら、どの画素・どの色でも `c ≥ M − a` が成り立つので、それが全部の画素で成り立つときだけ
 //!   `s = (c − (M − a))·M / a` を四捨五入して戻す（a = 0 なら 0。M はチャンネルの最大）。ほかはそのまま使う。
-//! - 層があって合成済みの画像が本物でない（版の情報のリソース 1057 の hasRealMergedData が偽）ときは `Unsupported`。
-//! - 解像度（1005）・ICC（1039）・EXIF（1058）を運ぶ。画素は表示のとおりに保存されているので向きは当てず、EXIF の向きは 1 にする。
+//! - 層があって合成済みの画像が本物でない（バージョンの情報のリソース 1057 の hasRealMergedData が偽）ときは `Unsupported`。
+//! - 解像度（1005）・ICC（1039）・EXIF（1058）を運ぶ。画素は表示のとおりに保存されているので向きは適用せず、EXIF の向きは 1 にする。
 //!   インデックスの透明の番号（1047）はパレットのアルファを 0 にする。
 
 use std::fs::File;
@@ -88,7 +88,7 @@ struct Header {
     meta: ImageMeta,
     /// 画像のデータの始まり。
     data_at: u64,
-    /// ファイルの長さ（確保の前に、残りの長さと照らす）。
+    /// ファイルの長さ（確保の前に、残りの長さと照合する）。
     file_len: u64,
 }
 
@@ -102,7 +102,7 @@ fn header(src: &mut dyn ReadSeek, limits: &Limits) -> Result<Header, EngineError
     let psb = match be16(&h[4..]) {
         1 => false,
         2 => true,
-        v => return Err(err(format!("版 {v} は読めません"))),
+        v => return Err(err(format!("バージョン {v} は読めません"))),
     };
     let channels = be16(&h[12..]);
     let (height, width) = (be32(&h[14..]), be32(&h[18..]));
@@ -196,7 +196,7 @@ fn header(src: &mut dyn ReadSeek, limits: &Limits) -> Result<Header, EngineError
             let d = read_exact(src, size as usize)?;
             match id {
                 1005 if d.len() >= 16 => {
-                    // 16.16 の固定小数点。単位 2（1 センチあたり）はインチに直す
+                    // 16.16 の固定小数点。単位 2（1 センチあたり）はインチに変換する
                     let dpi = |fixed: u32, unit: u16| -> u32 {
                         let v = u64::from(fixed);
                         let per_inch = if unit == 2 { v * 254 / 100 } else { v };
@@ -252,14 +252,14 @@ fn header(src: &mut dyn ReadSeek, limits: &Limits) -> Result<Header, EngineError
             u64::from(be32(&read_exact(src, 4)?))
         };
         let li_start = src.stream_position()?;
-        // 長さは、使う前に残りの長さと照らす（あふれない）
+        // 長さは、使う前に残りの長さと照合する（あふれない）
         if li_len > lm_end.saturating_sub(li_start) {
             return Err(err("層の情報の長さが正しくありません"));
         }
         if li_len >= 2 {
             layer_count = be16(&read_exact(src, 2)?) as i16;
         }
-        // 全体のマスクの情報を飛ばして、追加の情報を見る
+        // 全体のマスクの情報をスキップして、追加の情報を見る
         let gm_at = li_start
             .checked_add(
                 li_len
@@ -281,7 +281,7 @@ fn header(src: &mut dyn ReadSeek, limits: &Limits) -> Result<Header, EngineError
                 if matches!(&key, b"Mtrn" | b"Mt16" | b"Mt32") {
                     merged_transparency = true;
                 }
-                // PSB で長さが 8 バイトの鍵
+                // PSB で長さが 8 バイトのキー
                 let wide = psb
                     && matches!(
                         &key,
@@ -860,7 +860,7 @@ mod tests {
                 })
                 .unwrap(),
             );
-            // 戻した色は、下塗りの前の色と（四捨五入の分だけ）近い。アルファが 0 の画素は色も 0
+            // 戻した色は、下塗りの前の色と（四捨五入の範囲だけ）近い。アルファが 0 の画素は色も 0
             let rows = |i: &Image| -> Vec<u32> {
                 let r = i.px.to_rows().unwrap();
                 if depth == 16 {
@@ -948,7 +948,7 @@ mod tests {
         );
     }
 
-    /// 壊れたファイルは、自前のコードで落ちずにエラー（直接呼ぶ）。読めたときは形と中身が一致する。
+    /// 壊れたファイルは、自前のコードで落ちずにエラー（直接呼ぶ）。読めたときは形と内容が一致する。
     #[test]
     fn broken_files_are_errors() {
         use rand_chacha::rand_core::Rng;

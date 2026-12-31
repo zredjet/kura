@@ -1,20 +1,20 @@
 //! `audio.eq` v1 の直線位相（M17 段 7。docs/editing.md §18.6、ADR-239）。式は v1 の直線位相として凍結する。
 //!
-//! - **設計**（[`LinearEq`]。核を作るときに、覚えになければ 1 度だけ）：推論を通したバンドの列（`eq::resolve`）の最も狭い帯域
-//!   から長さの梯子の段を決め（`audio::fir::Ladder`）、設計の格子のビンごとに目標の振幅を求めて FIR を作る
+//! - **設計**（[`LinearEq`]。カーネルを作るときに、キャッシュになければ 1 度だけ）：推論を通したバンドの列（`eq::resolve`）の最も狭い帯域
+//!   から長さのラダーの段を決め（`audio::fir::Ladder`）、設計の格子のビンごとに目標の振幅を求めて FIR を作る
 //!   （`audio::fir::design`）。目標は各バンドの段の振幅（零位相）を列の順に掛けたもの。M/S のバンドがあるステレオは、領域を
 //!   替える T = [[½,½],[½,−½]] と T⁻¹ = [[1,1],[1,−1]] も含めてビンごとの 2×2 の実の行列の積にし、4 本の FIR（出力 c =
-//!   Σ_i h_ci ∗ 入力 i）を作る。ほかはチャンネルごとに、当てるバンドの並びが同じなら同じ FIR を分け合い、どのバンドも当たらない
+//!   Σ_i h_ci ∗ 入力 i）を作る。ほかはチャンネルごとに、適用するバンドの並びが同じなら同じ FIR を分け合い、どのバンドも該当しない
 //!   チャンネルは FIR を作らず出力の利得だけを掛ける（最小位相と同じ値）。出力の利得は目標に掛ける。
-//! - **設計の覚え**（[`designed`]）：設計は引数・レート・チャンネルだけで決まる純粋な関数なので、新しいものから 4 つ・合わせて
-//!   16 MiB までをプロセスで覚える（値に効かない。予算の外）。範囲の描画の値はキャッシュに残らないので、表示・先読み・
-//!   スペクトル・試聴・握る計画の頼みのたびに核を作り直す（k = 16 の M/S の設計は 34 ms。release）。
-//! - **核**（[`LinearKernel`]）：重なり保存。出力のブロック j（[jB, (j+1)B)。絶対位置 0 に結ぶ）は、入力の窓
+//! - **設計のキャッシュ**（[`designed`]）：設計は引数・レート・チャンネルだけで決まる純粋な関数なので、新しいものから 4 つ・合わせて
+//!   16 MiB までをプロセスで保持する（値に効かない。予算の外）。範囲の描画の値はキャッシュに残らないので、表示・先読み・
+//!   スペクトル・試聴・保持用の計画の要求のたびにカーネルを作り直す（k = 16 の M/S の設計は 34 ms。release）。
+//! - **カーネル**（[`LinearKernel`]）：重なり保存。出力のブロック j（[jB, (j+1)B)。絶対位置 0 に結ぶ）は、入力の窓
 //!   [jB − D, (j+1)B + D)（長さ N。0 より前と長さの外は 0）を順変換して H を掛け、逆変換した [D, D + B) を取る。ブロックの値は
-//!   j だけで決まるので、区間の切り方によらず同じ値。組ごとに最後に描いたブロックを覚え（値に効かない。錠は計算の間は
-//!   持たない）、組を一度に描く口はブロックごとに組の全チャンネルへ写す（M/S の組で FFT を 2 回回さない）。
-//! - 有限でない標本は窓の中で 0 として通し、その位置の出力は元の値（最小位相と同じ見え方）。状態の表がなく範囲の描画で入力の
-//!   全体を知れないので、`NonFiniteSamples` の警告は出さない（核と `apply` の警告をそろえる）。
+//!   j だけで決まるので、区間の切り方によらず同じ値。組ごとに最後に描いたブロックをキャッシュし（値に効かない。ロックは計算の間は
+//!   持たない）、組を一度に描く API はブロックごとに組の全チャンネルへコピーする（M/S の組で FFT を 2 回回さない）。
+//! - 有限でないサンプルは窓の中で 0 として通し、その位置の出力は元の値（最小位相と同じ見え方）。状態の表がなく範囲の描画で入力の
+//!   全体を知れないので、`NonFiniteSamples` の警告は出さない（カーネルと `apply` の警告をそろえる）。
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -27,7 +27,7 @@ use crate::op::Work;
 use crate::ops::audio::eq::{Resolved, Target};
 use crate::value::Audio;
 
-/// 推論を通したバンドの列の長さの梯子の段（最も狭い帯域から）と、上限に届いたか。
+/// 推論を通したバンドの列の長さのラダーの段（最も狭い帯域から）と、上限に届いたか。
 pub fn ladder_of(r: &Resolved, rate: u32) -> (Ladder, bool) {
     let fs = f64::from(rate.max(1));
     let bw = r
@@ -43,7 +43,7 @@ pub fn width_of(r: &Resolved, channels: usize) -> usize {
     if r.has_ms() && channels == 2 { 2 } else { 1 }
 }
 
-/// 組の幅 1 のとき、チャンネル `c` に当てるバンドの番号の並び（列の順）。
+/// 組の幅 1 のとき、チャンネル `c` に適用するバンドの番号の並び（列の順）。
 fn channel_key(r: &Resolved, c: usize) -> Vec<usize> {
     r.bands
         .iter()
@@ -57,7 +57,7 @@ fn channel_key(r: &Resolved, c: usize) -> Vec<usize> {
         .collect()
 }
 
-/// 作る FIR の本数（組の幅 2 は 4 本、幅 1 は当てるバンドの並びの違うチャンネルの数。どのバンドも当たらないチャンネルは数えない）。
+/// 作る FIR の本数（組の幅 2 は 4 本、幅 1 は適用するバンドの並びの違うチャンネルの数。どのバンドも該当しないチャンネルは数えない）。
 fn fir_count(r: &Resolved, channels: usize) -> usize {
     if width_of(r, channels) == 2 {
         return 4;
@@ -72,24 +72,24 @@ fn fir_count(r: &Resolved, channels: usize) -> usize {
     keys.len()
 }
 
-/// 組ごとの列の束（H か FIR。幅 1 は 1 本、幅 2 は 4 本）。
+/// 組ごとの列のバンドル（H か FIR。幅 1 は 1 本、幅 2 は 4 本）。
 type Lanes = Arc<Vec<Vec<f64>>>;
 
 /// 直線位相の設計（モジュールの説明）。
 pub struct LinearEq {
     pub ladder: Ladder,
-    /// 長さの上限に届いた（低い帯の形が目標から少しずれる）。
+    /// 長さの上限に届いた（低い帯域の形が目標から少しずれる）。
     pub capped: bool,
     channels: usize,
     width: usize,
-    /// 出力の利得の倍率（どのバンドも当たらないチャンネルに掛ける）。
+    /// 出力の利得の倍率（どのバンドも該当しないチャンネルに掛ける）。
     gain: f64,
-    /// 組ごとの H（幅 1 は [H]、幅 2 は [H00, H01, H10, H11]）。None はどのバンドも当たらない組（利得だけ）。
+    /// 組ごとの H（幅 1 は [H]、幅 2 は [H00, H01, H10, H11]）。None はどのバンドも該当しない組（利得だけ）。
     lanes: Vec<Option<Lanes>>,
     /// 組ごとの FIR（h[0]〜h[D]。H と同じ並び。テストと曲線）。
     taps: Vec<Option<Lanes>>,
     fft: RealFft,
-    /// 持っている量（H・FIR・FFT の表。分け合う列は 1 回だけ数える。設計の覚えの上限に使う）。
+    /// 持っている量（H・FIR・FFT の表。分け合う列は 1 回だけ数える。設計のキャッシュの上限に使う）。
     bytes: u64,
 }
 
@@ -108,7 +108,7 @@ fn fir_bytes(fir: &Fir) -> u64 {
 }
 
 impl LinearEq {
-    /// 推論を通したバンドの列 `r`（段のあるもの）・チャンネル数・出力の利得の倍率 `gain`・レートから設計する（覚えを通すなら
+    /// 推論を通したバンドの列 `r`（段のあるもの）・チャンネル数・出力の利得の倍率 `gain`・レートから設計する（キャッシュを通すなら
     /// [`designed`]）。
     pub fn new(r: &Resolved, channels: usize, gain: f64, rate: u32) -> Result<Self, EngineError> {
         let (ladder, capped) = ladder_of(r, rate);
@@ -179,7 +179,7 @@ impl LinearEq {
             lanes.push(Some(Arc::new(spectra)));
             taps.push(Some(Arc::new(hs)));
         } else {
-            // チャンネルごと：当てるバンドの並びが同じなら分け合う。どのバンドも当たらなければ利得だけ
+            // チャンネルごと：適用するバンドの並びが同じなら分け合う。どのバンドも該当しなければ利得だけ
             let mut keys: Vec<Vec<usize>> = Vec::new();
             let mut made: Vec<(Lanes, Lanes)> = Vec::new();
             for c in 0..channels {
@@ -232,7 +232,7 @@ impl LinearEq {
         self.width
     }
 
-    /// 組 `lane` の FIR（h[0]〜h[D]。幅 2 は [h00, h01, h10, h11]）。どのバンドも当たらない組（利得だけ）・ない組は None。
+    /// 組 `lane` の FIR（h[0]〜h[D]。幅 2 は [h00, h01, h10, h11]）。どのバンドも該当しない組（利得だけ）・ない組は None。
     pub fn taps(&self, lane: usize) -> Option<&[Vec<f64>]> {
         self.taps
             .get(lane)
@@ -246,12 +246,12 @@ impl LinearEq {
     }
 }
 
-/// 設計の覚えの数の上限。
+/// 設計のキャッシュの数の上限。
 const MEMO_COUNT: usize = 4;
-/// 設計の覚えの量の上限（新しい 1 つはこれを超えても持つ）。
+/// 設計のキャッシュの量の上限（新しい 1 つはこれを超えても持つ）。
 const MEMO_BYTES: u64 = 16 << 20;
 
-/// 設計の覚え（モジュールの説明。新しいものほど後ろ。数・量の上限を持つ）。
+/// 設計のキャッシュ（モジュールの説明。新しいものほど後ろ。数・量の上限を持つ）。
 struct DesignMemo {
     entries: Vec<(Vec<u64>, Arc<LinearEq>)>,
     count: usize,
@@ -267,7 +267,7 @@ impl DesignMemo {
         }
     }
 
-    /// 鍵 `key` の設計（当たれば新しい側へ移す）。
+    /// キー `key` の設計（該当すれば新しい側へ移す）。
     fn get(&mut self, key: &[u64]) -> Option<Arc<LinearEq>> {
         let at = self.entries.iter().position(|(k, _)| k.as_slice() == key)?;
         let hit = self.entries.remove(at);
@@ -276,7 +276,7 @@ impl DesignMemo {
         Some(eq)
     }
 
-    /// 鍵 `key` を持っているか（使った順は変えない）。
+    /// キー `key` を持っているか（使った順は変えない）。
     fn contains(&self, key: &[u64]) -> bool {
         self.entries.iter().any(|(k, _)| k.as_slice() == key)
     }
@@ -301,10 +301,10 @@ impl DesignMemo {
     }
 }
 
-/// プロセスの設計の覚え（値に効かない）。
+/// プロセスの設計のキャッシュ（値に効かない）。
 static DESIGNS: Mutex<DesignMemo> = Mutex::new(DesignMemo::new(MEMO_COUNT, MEMO_BYTES));
 
-/// 設計の鍵：設計を決めるものすべて（レート・チャンネル数・利得・バンドごとの当てる信号・帯域・段の係数のビット）。
+/// 設計のキー：設計を決めるものすべて（レート・チャンネル数・利得・バンドごとの適用する信号・帯域・段の係数のビット）。
 fn design_key(r: &Resolved, channels: usize, gain: f64, rate: u32) -> Vec<u64> {
     let mut k = Vec::with_capacity(4 + r.bands.len() * 8);
     k.extend([
@@ -334,7 +334,7 @@ fn design_key(r: &Resolved, channels: usize, gain: f64, rate: u32) -> Vec<u64> {
     k
 }
 
-/// 覚えを通した設計（モジュールの説明。値は [`LinearEq::new`] と同じ）。
+/// キャッシュを通した設計（モジュールの説明。値は [`LinearEq::new`] と同じ）。
 pub fn designed(
     r: &Resolved,
     channels: usize,
@@ -349,7 +349,7 @@ pub fn designed(
     {
         return Ok(eq);
     }
-    // 設計の間は錠を持たない（同じ鍵を 2 つの仕事が同時に設計しても、同じ値で先のものが残る）
+    // 設計の間はロックを持たない（同じキーを 2 つの処理が同時に設計しても、同じ値で先のものが残る）
     let eq = Arc::new(LinearEq::new(r, channels, gain, rate)?);
     DESIGNS
         .lock()
@@ -358,7 +358,7 @@ pub fn designed(
     Ok(eq)
 }
 
-/// 核を作る固定の時間の見込み（ns。`Op::kernel_setup_ns`）：覚えにあれば 0、なければ 100 ns × 2^k × (1 + FIR の本数)
+/// カーネルを作る固定の時間の見込み（ns。`Op::kernel_setup_ns`）：キャッシュにあれば 0、なければ 100 ns × 2^k × (1 + FIR の本数)
 /// （`tests/stateful.rs` の `eq_linear_design_timings`：48 kHz、release で k = 12・14・16 の FIR 1 本が 0.69・2.87・13.1 ms、
 /// M/S の 4 本が 1.56・7.29・33.7 ms）。
 pub fn setup_ns(r: &Resolved, channels: usize, gain: f64, rate: u32) -> f64 {
@@ -375,7 +375,7 @@ pub fn setup_ns(r: &Resolved, channels: usize, gain: f64, rate: u32) -> f64 {
 }
 
 /// 曲線の合成（`eq::curve`）：全バンドの目標（チャンネルは分けない）に出力の利得 `gain` を掛けた FIR の、周波数 `freqs`（Hz）
-/// ごとの実際の応答（dB。`biquad::MIN_DB` で止める）と、長さの梯子の段・上限に届いたか。
+/// ごとの実際の応答（dB。`biquad::MIN_DB` で止める）と、長さのラダーの段・上限に届いたか。
 pub fn total_response(
     r: &Resolved,
     rate: u32,
@@ -404,8 +404,8 @@ pub fn total_response(
     Ok((db, ladder, capped))
 }
 
-/// 直線位相の作業領域の見積もり（`Op::work_bytes`）：仕事ごとに入力の窓（組のチャンネルごとの f32 と、f64 1 本）・スペクトル・
-/// 逆変換・FFT の作業列・ブロックの出力、共有に H・FFT の表・覚え・設計の一時の領域。
+/// 直線位相の作業領域の見積もり（`Op::work_bytes`）：処理ごとに入力の窓（組のチャンネルごとの f32 と、f64 1 本）・スペクトル・
+/// 逆変換・FFT の作業列・ブロックの出力、共有に H・FFT の表・キャッシュ・設計の一時の領域。
 pub fn linear_work(ladder: Ladder, channels: usize, width: usize) -> Work {
     let n = ladder.fft_len() as u64;
     let half = n / 2 + 1;
@@ -432,7 +432,7 @@ pub fn linear_work(ladder: Ladder, channels: usize, width: usize) -> Work {
 /// 組のブロック（ブロックの番号と、組のチャンネルごとの B 個の出力）。
 type Block = (u64, Arc<Vec<Vec<f32>>>);
 
-/// 直線位相の核（モジュールの説明）。
+/// 直線位相のカーネル（モジュールの説明）。
 pub struct LinearKernel {
     audio: Arc<Audio>,
     eq: Arc<LinearEq>,
@@ -449,7 +449,7 @@ impl LinearKernel {
         }
     }
 
-    /// 組 `lane` のブロック `j`（覚えていればそれ、なければ描いて覚える）。
+    /// 組 `lane` のブロック `j`（保持していればそれ、なければ描いて保持する）。
     fn block(
         &self,
         lane: usize,
@@ -490,7 +490,7 @@ impl LinearKernel {
         };
         let mut work = FftWork::default();
         let mut spectra: Vec<(Vec<f64>, Vec<f64>)> = Vec::with_capacity(w);
-        // 組のチャンネルごとの読んだ窓（有限でない標本の位置に元の値を戻すのに使う）
+        // 組のチャンネルごとの読んだ窓（有限でないサンプルの位置に元の値を戻すのに使う）
         let mut raws: Vec<Vec<f32>> = Vec::with_capacity(w);
         let mut x = try_vec(n, 0f64)?;
         for i in 0..w {
@@ -533,7 +533,7 @@ impl LinearKernel {
     }
 
     /// 組 `lane` の [start, start + len) を、組のチャンネルごとの `outs`（`only` なら組のそのチャンネルだけ）に書く。ブロックは
-    /// 1 回ずつ描いて全チャンネルへ写す。どのバンドも当たらない組は入力に利得だけを掛ける（有限でない標本は元の値）。
+    /// 1 回ずつ描いて全チャンネルへコピーする。どのバンドも該当しない組は入力に利得だけを掛ける（有限でないサンプルは元の値）。
     fn fill(
         &self,
         lane: usize,
@@ -673,7 +673,7 @@ mod tests {
     }
 
     /// 直線位相のすべての例で、出力が設計した FIR の時間領域の素直な畳み込み（出力 c = Σ_i h_ci ∗ 入力 i。有限でない
-    /// 標本は 0、その位置は元の値）と合う。位置は 0・D・B±1・C±1・終わりと、全体に散らした点。段がなければ入力のまま。
+    /// サンプルは 0、その位置は元の値）と合う。位置は 0・D・B±1・C±1・終わりと、全体に散らした点。段がなければ入力のまま。
     #[test]
     fn linear_matches_direct_convolution() {
         let engine = crate::Engine::new().unwrap();
@@ -731,7 +731,7 @@ mod tests {
                     }
                     let (lane, ci) = (c / w, c % w);
                     let Some(taps) = eq.taps(lane) else {
-                        // どのバンドも当たらない組：利得だけ（最小位相と同じ値）
+                        // どのバンドも該当しない組：利得だけ（最小位相と同じ値）
                         let gain = crate::math::db_to_gain(ex.params.gain_db);
                         assert_eq!(
                             got[c][t].to_bits(),
@@ -765,8 +765,8 @@ mod tests {
         assert!(checked >= 8, "{checked}");
     }
 
-    /// 設計の覚え：当たれば新しい側へ移し、数・量の上限を超えたら古いものから落とす（足したものは量の上限を超えても残す）。
-    /// 覚えを通した設計は、通さない設計とビットまで同じ。
+    /// 設計のキャッシュ：該当すれば新しい側へ移し、数・量の上限を超えたら古いものから落とす（足したものは量の上限を超えても残す）。
+    /// キャッシュを通した設計は、通さない設計とビットまで同じ。
     #[test]
     fn the_design_memo_keeps_the_newest() {
         let p = |freq: f64| linear(vec![band(BandType::Bell, freq, 3.0, 1.0)], 0.0);
@@ -794,16 +794,16 @@ mod tests {
         let (k4, e4) = make(1_600.0);
         small.put(k4.clone(), e4);
         assert!(!small.contains(&k1) && small.contains(&k4));
-        // 覚えを通した設計は同じ値
+        // キャッシュを通した設計は同じ値
         let r = resolve(&p(1_000.0), 8_000, 1).unwrap();
         let via = designed(&r, 1, 1.0, 8_000).unwrap();
         assert_eq!(via.taps(0), e1.taps(0));
-        // 段の係数・利得が違えば鍵も違う
+        // 段の係数・利得が違えばキーも違う
         assert_ne!(design_key(&r, 1, 0.5, 8_000), k1);
         assert_ne!(design_key(&r, 2, 1.0, 8_000), k1);
     }
 
-    /// M/S のバンド：中央（L = R）だけ・横（L = −R）だけの入力で、M のバンドは中央にだけ、S のバンドは横にだけ当たる
+    /// M/S のバンド：中央（L = R）だけ・横（L = −R）だけの入力で、M のバンドは中央にだけ、S のバンドは横にだけ該当する
     /// （行列の合成が M/S の領域の行き来と合う）。
     #[test]
     fn mid_and_side_bands_act_on_their_signal() {

@@ -87,7 +87,7 @@ impl OpParams for WhiteBalanceParams {
 }
 
 impl WhiteBalanceParams {
-    /// 線形光に掛ける (R, G, B) の倍率 `g_c / n`（0 の引数は冪を飛ばして利得 1）。
+    /// 線形光に掛ける (R, G, B) の倍率 `g_c / n`（0 の引数は冪をスキップして利得 1）。
     pub fn factors(&self) -> [f64; 3] {
         let tt = self.temperature / 100.0;
         let tu = self.tint / 100.0;

@@ -1,23 +1,23 @@
-//! エンジンの部品（実行の場とコーデックの組）を、開いているライブラリごとに 1 つ持つ（M11。docs/editing.md §12）。
+//! エンジンの部品（実行コンテキストとコーデックセット）を、開いているライブラリごとに 1 つ持つ（M11。docs/editing.md §12）。
 //!
-//! - 解析・エンジンのサムネイル（ジョブ）・試聴の PCM・アニメの帯（その場の読み取り）が、同じ実行の場（プレビューと一括の
-//!   2 つのプールとメモリの予算。[`EngineRuntime`]）と、同じコーデックの組（[`CodecSet`]）を使う。
+//! - 解析・エンジンのサムネイル（ジョブ）・試聴の PCM・アニメのストリップ（その場の読み取り）が、同じ実行コンテキスト（プレビューと一括の
+//!   2 つのプールとメモリの予算。[`EngineRuntime`]）と、同じコーデックセット（[`CodecSet`]）を使う。
 //! - どちらも最初に使うときに、使うスレッド（ジョブ・IPC の `spawn_blocking`）で作る。ライブラリを開くだけでは作らない
-//!   （NFR-01 の起動の道に載せない。プールのスレッドと ffmpeg の問い合わせは、使うまで起こさない）。
+//!   （NFR-01 の起動の経路に載せない。プールのスレッドと ffmpeg の問い合わせは、使うまで起こさない）。
 //! - 作る関数（[`EngineFactory`]）はアプリが外から渡す。kura-core は OS を知らない（物理メモリ・ImageIO・AudioToolbox・
-//!   システムのフォントは kura-mac）。テストは偽のファクトリで Linux でも回る。
-//! - ライブラリごとに作る（ライブラリを切り替えたら別物）。コーデックの組の ffmpeg の一時ファイルの置き場は、そのライブラリの
+//!   システムのフォントは kura-mac）。テストはダミーのファクトリで Linux でも回る。
+//! - ライブラリごとに作る（ライブラリを切り替えたら別物）。コーデックセットの ffmpeg の一時ファイルの保存場所は、そのライブラリの
 //!   `staging/engine`（開くときの掃除で消える）。
-//! - 外部ツールの場所を変えたら（`tools_set_path`）コーデックの組を作り直す（[`EngineServices::reload_codecs`]。ffmpeg を
-//!   探し直す）。使っている途中の組（`Arc`）は使い終わるまで生きる。実行の場は作り直さない（予算を 2 つにしない。プールも
-//!   ツールに依らない）。そのため、実行の場は `OnceLock`、コーデックの組は作り直せる置き場に持つ。
-//! - 試聴の PCM の読んだ結果の置き場（[`PcmCache`]。覚えている間はこの実行の場の予算を持つ）もライブラリごとに持ち、閉じる
+//! - 外部ツールの場所を変えたら（`tools_set_path`）コーデックセットを作り直す（[`EngineServices::reload_codecs`]。ffmpeg を
+//!   探し直す）。使っている途中の組（`Arc`）は使い終わるまで生きる。実行コンテキストは作り直さない（予算を 2 つにしない。プールも
+//!   ツールに依らない）。そのため、実行コンテキストは `OnceLock`、コーデックセットは作り直せるストアに持つ。
+//! - 試聴の PCM の読んだ結果のストア（[`PcmCache`]。保持している間はこの実行コンテキストの予算を持つ）もライブラリごとに持ち、閉じる
 //!   （部品を捨てる）ときにすぐ手放す（M11 の検証 E2：アプリに 1 つだと、前のライブラリの音声と予算の確保を TTL まで持ち続け、
 //!   新しいライブラリの予算はそれを数えなかった）。
-//! - ライブラリの開いている間だけ有効な中止の印（[`EngineServices::closing`]。M13 段 7）：閉じる・切り替えるときに
+//! - ライブラリの開いている間だけ有効な中止のフラグ（[`EngineServices::closing`]。M13 段 7）：閉じる・切り替えるときに
 //!   [`EngineServices::begin_close`] で立て（`LibrarySession::close` の最初。部品を捨てるときも）、戻さない（部品はライブラリ
-//!   ごとに作り直す）。試聴の `/pcm` の作業用のファイル作りなど、ジョブでないその場の用意が見張りに使い、閉じたら止まる
-//!   （作りかけの `.part` は消える）。エディタの開く途中の中止（`editor::cancel_open`・`close_editor`）とは別の道。
+//!   ごとに作り直す）。試聴の `/pcm` の作業用のファイル作りなど、ジョブでないその場の用意が監視に使い、閉じたら止まる
+//!   （作りかけの `.part` は消える）。エディタの開く途中の中止（`editor::cancel_open`・`close_editor`）とは別の経路。
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -38,15 +38,15 @@ use crate::Result;
 use crate::asset::pcm::{CACHE_TTL, PcmCache};
 use crate::library::upgrade::FreeSpaceFn;
 
-/// ffmpeg の段の一時ファイルの置き場（ライブラリの `staging/` の下の名前）。
+/// ffmpeg の段の一時ファイルの保存場所（ライブラリの `staging/` の下の名前）。
 pub const ENGINE_WORK_DIR: &str = "engine";
 
-/// エンジンの部品を作る口。アプリ（src-tauri・kura-devtools）が kura-mac で実装して渡す。どちらも最初に使うときに 1 回だけ
-/// 呼ばれる（コーデックの組は、ツールの場所を変えたあとにもう一度）。
+/// エンジンの部品を作る API。アプリ（src-tauri・kura-devtools）が kura-mac で実装して渡す。どちらも最初に使うときに 1 回だけ
+/// 呼ばれる（コーデックセットは、ツールの場所を変えたあとにもう一度）。
 pub trait EngineFactory: Send + Sync {
-    /// 実行の場の設定（物理メモリなど）。
+    /// 実行コンテキストの設定（物理メモリなど）。
     fn runtime_config(&self) -> RuntimeConfig;
-    /// コーデックの組（固定の段 → Platform → ffmpeg）。`work_dir` は ffmpeg の一時ファイルの置き場。呼ぶたびに外部ツールを
+    /// コーデックセット（固定の段 → Platform → ffmpeg）。`work_dir` は ffmpeg の一時ファイルの保存場所。呼ぶたびに外部ツールを
     /// 探し直す（設定で指定した場所を含む）。
     fn codecs(&self, work_dir: &Path) -> CodecSet;
     /// 一括加工のファイルの耐久の取り方（M14 段 4。ADR-190 (2)・ADR-193）。既定は 1 件ずつ `sync_all` で区切りは何もしない
@@ -59,7 +59,7 @@ pub trait EngineFactory: Send + Sync {
     fn horizon_detector(&self) -> Option<Arc<dyn HorizonDetector>> {
         None
     }
-    /// 別プロセス働き手 `--kura-ml-worker` を駆動する ML マスク生成器（M26 段 3。`src-tauri` は `ProcessMlMaskProvider::own_exe`）。
+    /// 別プロセスワーカー `--kura-ml-worker` を駆動する ML マスク生成器（M26 段 3。`src-tauri` は `ProcessMlMaskProvider::own_exe`）。
     /// 既定は `None`（OS 非依存テスト・既定ファクトリ用）。
     fn ml_mask_provider(&self) -> Option<Arc<dyn crate::ml_worker::MlMaskProvider>> {
         None
@@ -92,7 +92,7 @@ pub trait HorizonDetector: Send + Sync {
 }
 
 /// ファイルの耐久の取り方（一括加工。M14 段 4）：1 件ずつは安い同期で置き、まとまりのコミットの前に 1 回だけ区切りの同期を
-/// 取る。区切りの同期のあとにコミットするので、DB が中身の永続になっていないファイルを指すことはない。
+/// 取る。区切りの同期のあとにコミットするので、DB が内容の永続になっていないファイルを指すことはない。
 pub trait Durability: Send + Sync {
     /// 1 つのファイルを同期する（1 件ずつ。ドライブのキャッシュまで流さなくてよい）。
     fn sync_file(&self, file: &std::fs::File) -> std::io::Result<()>;
@@ -118,21 +118,21 @@ pub struct EngineServices {
     factory: Arc<dyn EngineFactory>,
     work_dir: PathBuf,
     runtime: OnceLock<Arc<EngineRuntime>>,
-    /// 実行の場を作るのを 1 つにする（同時に使い始めても、プールを 2 回作らない）。
+    /// 実行コンテキストを作るのを 1 つにする（同時に使い始めても、プールを 2 回作らない）。
     runtime_init: Mutex<()>,
-    /// コーデックの組（作り直せるように `OnceLock` ではなく置き場にする。作る間は錠を持ち、2 回作らない）。
+    /// コーデックセット（作り直せるように `OnceLock` ではなくストアにする。作る間はロックを持ち、2 回作らない）。
     codecs: Mutex<Option<Arc<CodecSet>>>,
-    /// 試聴の PCM の読んだ結果の置き場（このライブラリの分。見張りのスレッドは覚えたときだけ起きる）。
+    /// 試聴の PCM の読んだ結果のストア（このライブラリのもの。監視のスレッドは保持したときだけ起きる）。
     pcm: Arc<PcmCache>,
     /// 開いているエディタ（ライブラリに 1 つ。M12。kura:// の `/edit` もここから引く）。
     editor: Mutex<Option<Arc<Editor>>>,
-    /// エディタの取り置きの持ち主（エディタどうしで共有し、外すのは持ち主だけ）。
+    /// エディタの予約枠の持ち主（エディタどうしで共有し、外すのは持ち主だけ）。
     reservation: Arc<Reservation>,
-    /// 作業用の PCM の置き場（`staging/pcm`。M13 段 2）。
+    /// 作業用の PCM のストア（`staging/pcm`。M13 段 2）。
     work_pcm: Arc<WorkPcmStore>,
     /// エディタが保存に貸している入力（エディタのセッションごと。M13 段 3）。
     lent: Mutex<BTreeMap<String, LentInput>>,
-    /// ライブラリの開いている間だけ有効な中止の印（閉じる・切り替えるときに立てる。M13 段 7）。
+    /// ライブラリの開いている間だけ有効な中止のフラグ（閉じる・切り替えるときに立てる。M13 段 7）。
     closing: CancelFlag,
     /// 水平線検出器（ファクトリから遅延取得。M19 段 7）。
     horizon: OnceLock<Option<Arc<dyn HorizonDetector>>>,
@@ -144,7 +144,7 @@ pub struct EngineServices {
     ml_arbiter: Arc<MlArbiter>,
     /// `staging/sam2-emb/` 埋め込みキャッシュのライフサイクル調停（H3：最後のエディタ終了かつ進行中 SAM 操作 0 のときだけ片付ける）。
     sam2_cache_gate: Mutex<Sam2CacheGate>,
-    /// テストの割り込み（保存の流れの途中の段。保存のジョブの割り込みと同じもの。M13 段 3 の検証の直し）。
+    /// テストの割り込み（保存のストリームの途中の段。保存のジョブの割り込みと同じもの。M13 段 3 の検証後の修正）。
     #[cfg(test)]
     hook: Mutex<Option<crate::edit::save::Hook>>,
 }
@@ -175,7 +175,7 @@ impl Drop for Sam2CacheUseGuard {
         gate.in_flight_ops = gate.in_flight_ops.saturating_sub(1);
         if gate.in_flight_ops == 0 && gate.editors.is_empty() && gate.clear_pending {
             gate.clear_pending = false;
-            // M-R1: リーフ錠 `sam2_cache_gate` を保持したまま掃除し、
+            // M-R1: リーフロック `sam2_cache_gate` を保持したまま掃除し、
             //       新セッション登録・キャッシュ利用との TOCTOU 競合を塞ぐ。
             crate::ml_worker::sam2::clear_embedding_cache(&self.staging_dir);
         }
@@ -194,30 +194,30 @@ pub enum LentAnchor {
 }
 
 /// エディタが保存に貸す入力（M13 段 3。docs/editing.md §14）：同じ元・同じ読み方なら、エディタの遅延の値と保存が読む値は同じ
-/// なので、保存は元を読み直さずにこれを使う。`verified` が偽（遅延のアンカーで、まだ値を照らしていない）なら、保存が照らしの
+/// なので、保存は元を読み直さずにこれを使う。`verified` が偽（遅延のアンカーで、まだ値を照合していない）なら、保存が照合の
 /// 回を回す（違えば元を読み直す）。作業用の PCM の参照を持つ（貸している間は消えない）。
 #[derive(Clone)]
 pub struct LentInput {
     pub item_id: i64,
-    /// 元の中身。
+    /// 元の内容。
     pub source: [u8; 32],
     /// 読み方の設定のダイジェスト（`anchors::options_digest`）。
     pub options_digest: Digest,
     /// 元の形式。
     pub format: String,
-    /// 遅延の値（チャンクは源の参照）。
+    /// 遅延の値（チャンクはソースの参照）。
     pub value: Value,
     /// 元を読んだ記録（アンカーから読んだときはアンカーの元の読み取りの記録）。
     pub decoded: DecodeStamp,
     pub anchor: LentAnchor,
-    /// 作業用の PCM（Platform・External などで読んだとき。保存がアンカーに昇格するときに写す）。
+    /// 作業用の PCM（Platform・External などで読んだとき。保存がアンカーに昇格するときにコピーする）。
     pub work: Option<WorkHandle>,
-    /// 値を記録と照らし済みか。
+    /// 値を記録と照合済みか。
     pub verified: bool,
 }
 
 impl EngineServices {
-    /// ファクトリと一時ファイルの置き場から作る（まだ何も作らない）。
+    /// ファクトリと一時ファイルの保存場所から作る（まだ何も作らない）。
     pub fn new(factory: Arc<dyn EngineFactory>, work_dir: PathBuf) -> Self {
         // 作業用の PCM は staging/engine の隣（staging/pcm）
         let pcm_dir = work_dir
@@ -294,7 +294,7 @@ impl EngineServices {
         if gate.editors.is_empty() {
             if gate.in_flight_ops == 0 {
                 gate.clear_pending = false;
-                // M-R1: リーフ錠 `sam2_cache_gate` を保持したまま掃除し、
+                // M-R1: リーフロック `sam2_cache_gate` を保持したまま掃除し、
                 //       新セッション登録・キャッシュ利用との TOCTOU 競合を塞ぐ。
                 crate::ml_worker::sam2::clear_embedding_cache(staging_dir);
             } else {
@@ -320,25 +320,25 @@ impl EngineServices {
         }
     }
 
-    /// ライブラリを閉じる・切り替える：中止の印（[`EngineServices::closing`]）を立てる。試聴の `/pcm` の作業用のファイル作り
+    /// ライブラリを閉じる・切り替える：中止のフラグ（[`EngineServices::closing`]）を立てる。試聴の `/pcm` の作業用のファイル作り
     /// などが止まる（作りかけの `.part` は消える）。立てたら戻さない。`LibrarySession::close` が最初に呼ぶ。
     pub fn begin_close(&self) {
         self.closing.cancel();
     }
 
-    /// ライブラリの開いている間だけ有効な中止の印（[`EngineServices::begin_close`] で立つ）。ジョブでないその場の用意（試聴の
-    /// `/pcm`）が見張りに渡す。
+    /// ライブラリの開いている間だけ有効な中止のフラグ（[`EngineServices::begin_close`] で立つ）。ジョブでないその場の用意（試聴の
+    /// `/pcm`）が監視に渡す。
     pub fn closing(&self) -> &dyn Monitor {
         &self.closing
     }
 
-    /// テストの割り込みを入れる（保存の流れの途中の段で呼ぶ）。
+    /// テストの割り込みを入れる（保存のストリームの途中の段で呼ぶ）。
     #[cfg(test)]
     pub(crate) fn set_hook(&self, hook: Option<crate::edit::save::Hook>) {
         *self.hook.lock().unwrap_or_else(PoisonError::into_inner) = hook;
     }
 
-    /// テストの割り込み（保存の流れの途中の段 `stage`）。
+    /// テストの割り込み（保存のストリームの途中の段 `stage`）。
     #[cfg(test)]
     pub(crate) fn at(&self, stage: crate::edit::save::Stage) {
         let hook = self
@@ -361,13 +361,13 @@ impl EngineServices {
         self.lent_slot().insert(editor.to_string(), input);
     }
 
-    /// エディタ（セッション `editor`）が貸していた入力を引き上げる（閉じるとき。保存が借りている写しはそのまま使える）。
+    /// エディタ（セッション `editor`）が貸していた入力を引き上げる（閉じるとき。保存が借りているコピーはそのまま使える）。
     pub fn withdraw_input(&self, editor: &str) {
         let taken = self.lent_slot().remove(editor);
         drop(taken);
     }
 
-    /// 保存が入力を借りる：アイテム `item_id`・元 `source`・読み方 `options` が同じ貸しものがあれば、その写し（作業用の PCM の
+    /// 保存が入力を借りる：アイテム `item_id`・元 `source`・読み方 `options` が同じ貸しものがあれば、そのコピー（作業用の PCM の
     /// 参照も増える）。
     pub(crate) fn borrow_input(
         &self,
@@ -381,7 +381,7 @@ impl EngineServices {
             .cloned()
     }
 
-    /// エディタの取り置きの持ち主（エディタを作るときに渡す）。
+    /// エディタの予約枠の持ち主（エディタを作るときに渡す）。
     pub(crate) fn reservation(&self) -> Arc<Reservation> {
         self.reservation.clone()
     }
@@ -403,9 +403,9 @@ impl EngineServices {
             .cloned()
     }
 
-    /// エディタの置き場の錠を持ったまま、開いている（開く途中を含む）アイテムを渡して `f` を呼ぶ（一括を積むとき：開いている
-    /// アイテムを読んでから行を入れ終えるまで、エディタを置かせない。エディタは置いたあとに、待っている保存・一括を確かめ直す。
-    /// M14 段 4 の検証の直し）。
+    /// エディタのストアのロックを持ったまま、開いている（開く途中を含む）アイテムを渡して `f` を呼ぶ（一括を投入するとき：開いている
+    /// アイテムを読んでから行を入れ終えるまで、エディタを置かせない。エディタは置いたあとに、待っている保存・一括を再確認する。
+    /// M14 段 4 の検証後の修正）。
     pub(crate) fn with_open_item<T>(&self, f: impl FnOnce(Option<i64>) -> T) -> T {
         let slot = self.editor_slot();
         let open = slot.as_ref().map(|e| e.item_id());
@@ -420,7 +420,7 @@ impl EngineServices {
         }
     }
 
-    /// エディタを置き場から外す（`session` を渡せば、そのセッションのときだけ）。閉じるのは呼び手（`Editor::shutdown`）。
+    /// エディタをストアから外す（`session` を渡せば、そのセッションのときだけ）。閉じるのは呼び出し側（`Editor::shutdown`）。
     pub(crate) fn take_editor(&self, session: Option<&str>) -> Option<Arc<Editor>> {
         let mut slot = self.editor_slot();
         match session {
@@ -429,8 +429,8 @@ impl EngineServices {
         }
     }
 
-    /// アイテム `item_id` を開いている途中のエディタを置き場から外す（開き終えたもの・別のアイテムなら None。開く途中の
-    /// 中止 `editor::cancel_open`）。閉じるのは呼び手。
+    /// アイテム `item_id` を開いている途中のエディタをストアから外す（開き終えたもの・別のアイテムなら None。開く途中の
+    /// 中止 `editor::cancel_open`）。閉じるのは呼び出し側。
     pub(crate) fn take_opening(&self, item_id: i64) -> Option<Arc<Editor>> {
         let mut slot = self.editor_slot();
         if slot
@@ -444,34 +444,34 @@ impl EngineServices {
     }
 
     /// 開いているエディタを閉じる（エディタを閉じる・ライブラリを閉じる・切り替える・終了のどれでも同じ：中止 → キャッシュ
-    /// を空に → 確保を落とす → 取り置きを 0。docs/editing.md §12.10）。
+    /// を空に → 確保を落とす → 予約枠を 0。docs/editing.md §12.10）。
     pub fn close_editor(&self) {
         if let Some(editor) = self.take_editor(None) {
             editor.shutdown();
         }
     }
 
-    /// 試聴の PCM の読んだ結果の置き場（このライブラリの分）。
+    /// 試聴の PCM の読んだ結果のストア（このライブラリのもの）。
     pub fn pcm_cache(&self) -> &Arc<PcmCache> {
         &self.pcm
     }
 
-    /// 作業用の PCM の置き場（`staging/pcm`。M13 段 2）。
+    /// 作業用の PCM のストア（`staging/pcm`。M13 段 2）。
     pub fn work_pcm(&self) -> &Arc<WorkPcmStore> {
         &self.work_pcm
     }
 
-    /// 作業用の PCM の置き場の空きを測る関数（ライブラリを開くとき。kura-mac の `volume_capacity`）。
+    /// 作業用の PCM のストアの空きを測る関数（ライブラリを開くとき。kura-mac の `volume_capacity`）。
     pub fn set_free_space(&self, f: Option<Arc<FreeSpaceFn>>) {
         self.work_pcm.set_free_space(f);
     }
 
-    /// ffmpeg の段の一時ファイルの置き場（そのライブラリの `staging/engine`）。
+    /// ffmpeg の段の一時ファイルの保存場所（そのライブラリの `staging/engine`）。
     pub fn work_dir(&self) -> &Path {
         &self.work_dir
     }
 
-    /// 実行の場（2 つのプールと予算）。最初に呼んだときに作る。編集のプールの中から呼ばない。
+    /// 実行コンテキスト（2 つのプールと予算）。最初に呼んだときに作る。編集のプールの中から呼ばない。
     pub fn runtime(&self) -> Result<&Arc<EngineRuntime>> {
         if let Some(runtime) = self.runtime.get() {
             return Ok(runtime);
@@ -490,7 +490,7 @@ impl EngineServices {
             bulk_threads = runtime.bulk_threads(),
             budget_bytes = runtime.budget().total(),
             ms = started.elapsed().as_secs_f64() * 1000.0,
-            "エンジンの実行の場を作りました"
+            "エンジンの実行コンテキストを作りました"
         );
         Ok(self.runtime.get_or_init(|| runtime))
     }
@@ -500,7 +500,7 @@ impl EngineServices {
         self.factory.durability()
     }
 
-    /// コーデックの組。最初に呼んだとき（とツールの場所を変えたあと）に作る。ffmpeg を探して問い合わせるので、ジョブか
+    /// コーデックセット。最初に呼んだとき（とツールの場所を変えたあと）に作る。ffmpeg を探して問い合わせるので、ジョブか
     /// `spawn_blocking` のスレッドで呼ぶ。
     pub fn codecs(&self) -> Arc<CodecSet> {
         let mut slot = self.codecs.lock().unwrap_or_else(PoisonError::into_inner);
@@ -512,13 +512,13 @@ impl EngineServices {
         tracing::info!(
             work_dir = %self.work_dir.display(),
             ms = started.elapsed().as_secs_f64() * 1000.0,
-            "エンジンのコーデックの組を作りました"
+            "エンジンのコーデックセットを作りました"
         );
         *slot = Some(set.clone());
         set
     }
 
-    /// 外部ツールの場所が変わった：コーデックの組を捨て、次に使うときに作り直す（使っている途中の組はそのまま使える）。
+    /// 外部ツールの場所が変わった：コーデックセットを捨て、次に使うときに作り直す（使っている途中の組はそのまま使える）。
     pub fn reload_codecs(&self) {
         let old = self
             .codecs
@@ -527,17 +527,17 @@ impl EngineServices {
             .take();
         if old.is_some() {
             tracing::info!(
-                "外部ツールの場所が変わったので、エンジンのコーデックの組を作り直します"
+                "外部ツールの場所が変わったので、エンジンのコーデックセットを作り直します"
             );
         }
     }
 
-    /// 実行の場を作ってあるか（作らずに見る。診断とテスト用）。
+    /// 実行コンテキストを作ってあるか（作らずに見る。診断とテスト用）。
     pub fn runtime_if_built(&self) -> Option<&Arc<EngineRuntime>> {
         self.runtime.get()
     }
 
-    /// コーデックの組を作ってあるか（作らずに見る。診断とテスト用）。
+    /// コーデックセットを作ってあるか（作らずに見る。診断とテスト用）。
     pub fn codecs_if_built(&self) -> Option<Arc<CodecSet>> {
         self.codecs
             .lock()
@@ -547,8 +547,8 @@ impl EngineServices {
 }
 
 impl Drop for EngineServices {
-    /// 閉じるとき：試聴の PCM で覚えていた音声と予算の確保をすぐ手放す（TTL の見張りは置き場への強い参照を持って待つので、
-    /// 置き場が捨てられるのを待たずに空にする）。
+    /// 閉じるとき：試聴の PCM で保持していた音声と予算の確保をすぐ手放す（TTL の監視はストアへの強い参照を持って待つので、
+    /// ストアが捨てられるのを待たずに空にする）。
     fn drop(&mut self) {
         self.begin_close();
         self.close_editor();
@@ -680,7 +680,7 @@ impl MlArbiter {
     }
 }
 
-/// [`MlArbiter::acquire`] で取得した排他実行枠（ドロップ時に待機スレッドを起こす）。
+/// [`MlArbiter::acquire`] で取得した排他実行枠（ドロップ時に待機スレッドを起動する）。
 pub struct MlSlotGuard<'a> {
     arbiter: &'a MlArbiter,
 }
@@ -697,15 +697,15 @@ impl Drop for MlSlotGuard<'_> {
     }
 }
 
-/// テスト用の偽のファクトリ（Linux でも回る：固定の段だけの組と、小さな実行の場）。
+/// テスト用のダミーのファクトリ（Linux でも回る：固定の段だけの組と、小さな実行コンテキスト）。
 #[cfg(test)]
 pub(crate) mod fake {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
 
-    /// 呼ばれた回数と、渡された一時ファイルの置き場を覚える。コーデックの組は既定で固定の段だけ、[`FakeEngineFactory::with_codecs`]
-    /// で作ったものは置き場の組の写し（テストが中身を入れ替え、`EngineServices::reload_codecs` で作り直させる）。
+    /// 呼ばれた回数と、渡された一時ファイルの保存場所を保持する。コーデックセットは既定で固定の段だけ、[`FakeEngineFactory::with_codecs`]
+    /// で作ったものはストアの組のコピー（テストが内容を入れ替え、`EngineServices::reload_codecs` で作り直させる）。
     #[derive(Default)]
     pub struct FakeEngineFactory {
         runtimes: AtomicUsize,
@@ -718,7 +718,7 @@ pub(crate) mod fake {
     }
 
     impl FakeEngineFactory {
-        /// コーデックの組を `codecs` の写しにする（偽の Platform のデコーダを足した組など）。
+        /// コーデックセットを `codecs` のコピーにする（ダミーの Platform のデコーダを足した組など）。
         pub fn with_codecs(codecs: Arc<Mutex<CodecSet>>) -> Self {
             Self {
                 codecs: Some(codecs),
@@ -741,17 +741,17 @@ pub(crate) mod fake {
             self
         }
 
-        /// 実行の場の設定を作った回数。
+        /// 実行コンテキストの設定を作った回数。
         pub fn runtimes(&self) -> usize {
             self.runtimes.load(Ordering::SeqCst)
         }
 
-        /// コーデックの組を作った回数。
+        /// コーデックセットを作った回数。
         pub fn codec_builds(&self) -> usize {
             self.work_dirs().len()
         }
 
-        /// コーデックの組を作るときに渡された置き場（順に）。
+        /// コーデックセットを作るときに渡されたストア（順に）。
         pub fn work_dirs(&self) -> Vec<PathBuf> {
             self.work_dirs.lock().unwrap().clone()
         }
@@ -812,7 +812,7 @@ mod tests {
         assert_eq!((factory.runtimes(), factory.codec_builds()), (1, 1));
     }
 
-    /// ツールの場所を変えたら、コーデックの組だけを作り直す（実行の場はそのまま。使っていた組もそのまま使える）。
+    /// ツールの場所を変えたら、コーデックセットだけを作り直す（実行コンテキストはそのまま。使っていた組もそのまま使える）。
     #[test]
     fn reloading_rebuilds_codecs_and_keeps_the_runtime() {
         let (factory, services) = services();
@@ -831,7 +831,7 @@ mod tests {
         assert!(!before.capabilities().is_empty(), "前の組も使える");
     }
 
-    /// 同時に使い始めても、実行の場とコーデックの組は 1 回だけ作る。
+    /// 同時に使い始めても、実行コンテキストとコーデックセットは 1 回だけ作る。
     #[test]
     fn concurrent_first_use_builds_once() {
         let (factory, services) = services();
@@ -849,7 +849,7 @@ mod tests {
     }
 
     /// M32a：優先調停キュー `MlArbiter` は `Interactive` を待機中の `Bulk` より先に通し、
-    /// `Bulk` は `Busy` で即失敗せず待機し、中止印が立ったら速やかに `Canceled` を返す。
+    /// `Bulk` は `Busy` で即失敗せず待機し、中止フラグが立ったら速やかに `Canceled` を返す。
     #[test]
     fn ml_arbiter_prioritizes_interactive_and_cancels_waiting_bulk() {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -898,7 +898,7 @@ mod tests {
         }
         std::thread::sleep(Duration::from_millis(20));
 
-        // もう 1 つの Bulk は待機中に中止印を立てると即座に Canceled で抜ける
+        // もう 1 つの Bulk は待機中に中止フラグを立てると即座に Canceled で抜ける
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let a3 = arbiter.clone();
         let cf = cancel_flag.clone();
@@ -925,7 +925,7 @@ mod tests {
     }
 
     /// M32a tri-review #9 / L1：1 回目の `mon.canceled()` は通過させ、待機ループ内の 2 回目（`WaiterGuard` 生存中）で
-    /// panic しても mutex を握っていないため自己デッドロックせず待機列も正常回収される。
+    /// panic しても mutex を保持していないため自己デッドロックせず待機列も正常回収される。
     #[test]
     fn ml_arbiter_canceled_panic_does_not_deadlock() {
         use std::sync::atomic::{AtomicUsize, Ordering};

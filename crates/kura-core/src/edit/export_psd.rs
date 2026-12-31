@@ -6,7 +6,7 @@
 //!   その位置の適用後出力（`layer.blend` ラップ済みなら `op_chain(prev)` 本体）を画素レイヤーへ焼き込み、
 //!   元の合成モード・不透明度・ユーザーマスク `-2`・クリッピング・可視フラグをそのまま付与する。
 //! - キャンバス幾何変換（`image.crop`・`image.rotate90`・`image.resize` 等）やアルファ減少型単独操作
-//!   （`mask.erase`・`mask.fill(replace)` 等）が親背骨上にある場合は、最後のバリア位置までの合成結果を
+//!   （`mask.erase`・`mask.fill(replace)` 等）が親メインチェーン上にある場合は、最後のバリア位置までの合成結果を
 //!   下地 `"背景"` レイヤーへ焼き込み、その上流／下流の座標不整合やアルファ二重加算を防ぐ。
 //! - メモリ予算（NFR-17）：各レイヤー部分木を 1 つずつ評価→即座にトリム＋PackBits RLE 圧縮→非圧縮
 //!   `Raster` 解放とし、圧縮済みチャンネル蓄積量と各部分木評価ピークのすべてを `MemoryBudget` へ計上する。
@@ -584,15 +584,15 @@ fn resolve_output_meta(
     meta
 }
 
-/// 通常保存（`save.rs`）・版照合（`verify_version`）・版戻し（`Revert`）で共有する出力 `ImageMeta` 決定的補完
+/// 通常保存（`save.rs`）・バージョン照合（`verify_version`）・バージョンの復元（`Revert`）で共有する出力 `ImageMeta` 決定的補完
 /// （M26 段 3。docs/editing.md §26.4・ADR-272）。
 ///
-/// 「背景を削除」等で親背骨の起点が透明 `image.blank` へ昇格すると、`layer.blend` の出力 `meta` が
+/// 「背景を削除」等で親メインチェーンの起点が透明 `image.blank` へ昇格すると、`layer.blend` の出力 `meta` が
 /// `ImageMeta::default()` となる。出力 0 の入力 0 連鎖が有効な `image.blank` へ到達する静止画に限り、
 /// `working_color_space` と先頭 `Primary` 入力（`decode.layer.is_none()` 優先）から欠落している
 /// Display P3 ICC・EXIF・DPI を決定的に補完した `Value::Image` を返す。
 /// 空間座標に依存する `grid` / `pivot` / `slices` は、出力寸法が `Primary` と同寸であり、かつ
-/// ① 親背骨 `plan.spine_space_chain(output)` の全有効リンクが `SpaceMap::Identity`、かつ
+/// ① 親メインチェーン `plan.spine_space_chain(output)` の全有効リンクが `SpaceMap::Identity`、かつ
 /// ② `Primary` から最下層背景 `layer.blend`（`composite == Over` かつ `offset == (0, 0)`）に至る
 /// 経路の全有効ノードも `SpaceMap::Identity` である場合に限り継承する（同寸幾何変換・背景移動時の過剰復活を防止）。
 /// 補完によって `meta` が変化しなかった場合は `None` を返す（通常編集や無メタデータ画像では `output_meta_resolved = false` のまま不変）。
@@ -696,7 +696,7 @@ pub(crate) fn resolve_save_output_meta(
 }
 
 /// `Primary`（`primary_id`）の空間座標系に紐づく `grid` / `pivot` / `slices` を安全に継承できるか判定する：
-/// ① 親背骨 `plan.spine_space_chain(output)` の全有効リンクが `SpaceMap::Identity`、かつ
+/// ① 親メインチェーン `plan.spine_space_chain(output)` の全有効リンクが `SpaceMap::Identity`、かつ
 /// ② 最下層有効背景 `layer.blend`（`Over`・`offset == (0, 0)`）の `inputs[1]` から `primary_id` への経路上の
 ///    全有効ノードが `SpaceMap::Identity`（かつ非 `layer.blend`）であること。
 fn can_inherit_spatial_meta(
@@ -958,7 +958,7 @@ impl LayerExportCx<'_> {
 
     /// 単独ノードまたは `SelectionTransform`（`composite = "mix"` の切り抜き穴あき置換）が、
     /// 下流との座標・アルファ整合のため焼き込みバリア（下地 `"背景"` へ統合）となるべきかを判定する
-    /// （親背骨・グループ内子鎖のどちらにも適用可能）。
+    /// （親メインチェーン・グループ内子チェーンのどちらにも適用可能）。
     fn is_standalone_barrier(&self, layer: &ParsedLayer, by_id: &BTreeMap<NodeId, &Node>) -> bool {
         if !layer.visible {
             return false;
@@ -1021,7 +1021,7 @@ impl LayerExportCx<'_> {
             && !self.port_has_alpha(PortRef::Node { id: layer.id })
     }
 
-    /// ルート要素 `root_lid`（およびその配下の全可視グループ・クリップ子鎖、明示スタック走査）に
+    /// ルート要素 `root_lid`（およびその配下の全可視グループ・クリップ子チェーン、明示スタック走査）に
     /// 焼き込みバリア該当の単独操作が 1 つでも含まれるかを判定する（監査 C2）。
     fn subtree_has_barrier(
         &self,
@@ -1227,7 +1227,7 @@ impl LayerExportCx<'_> {
                         self.sync_rle_lease()?;
                         continue;
                     }
-                    // クリッピング基底なら、自分（＋グループ本体）の出力直後にクリップ子鎖を出力するよう先に積む
+                    // クリッピング基底なら、自分（＋グループ本体）の出力直後にクリップ子チェーンを出力するよう先に投入する
                     if layer.clipped_base
                         && let Some(clip_ch) = parsed.chain(ChainTarget::Clip(lid))
                         && !clip_ch.items.is_empty()
@@ -1300,7 +1300,7 @@ impl LayerExportCx<'_> {
                         }
                         LayerKind::IsolatedGroup => {
                             // 移動・リサイズ済み分離グループは PSD グループに offset/scale 表現がないため
-                            // 枝出力を画素レイヤーへ焼き込んで 1 ビット完全再現する
+                            // ブランチ出力を画素レイヤーへ焼き込んで 1 ビット完全再現する
                             let offset = offset_to_i32(layer.offset)?;
                             let branch_img = match layer.branch_tail {
                                 Some(bp) => Some(self.render_port(bp, None)?),
@@ -1361,7 +1361,7 @@ impl LayerExportCx<'_> {
                                 continue;
                             }
                             // ADR-249 (7) 承認案 E1：
-                            // 調整本体枝 `op_chain(prev)`（`node.inputs[1]`）を画素レイヤーへ焼き込み、
+                            // 調整本体ブランチ `op_chain(prev)`（`node.inputs[1]`）を画素レイヤーへ焼き込み、
                             // 元の合成モード・不透明度・ユーザーマスク・クリッピング・可視フラグをそのまま付与する
                             let top_port = by_id
                                 .get(&lid)
@@ -1499,7 +1499,7 @@ impl Monitor for ExportJobMonitor<'_> {
 
 /// ライブラリ書き出しジョブから 1 アイテムをレイヤー付き PSD として staging へ書き出す（M22 段 4）。
 ///
-/// - 現行版（頭）がレイヤー文書を持つ場合はそのレイヤー構造・固定素材・調整焼き込みをすべて保つ。
+/// - 現行版（ヘッド）がレイヤー文書を持つ場合はそのレイヤー構造・固定素材・調整焼き込みをすべて保つ。
 /// - 未編集の 1 コマ多層 Aseprite はレイヤー展開して書き出す。
 /// - 通常の 1 枚画像（PNG・JPEG 等）も 1 レイヤー PSD として安全に書き出す（複数選択一括対応）。
 pub(crate) fn export_item_to_psd_staged(
@@ -1533,7 +1533,7 @@ pub(crate) fn export_item_to_psd_staged(
         Control::Continue => None,
     };
 
-    // 文書なし（未編集の版 0、または版 0 へ戻した現行版）の 1 コマ Aseprite / PSD なら
+    // 文書なし（未編集のバージョン 0、またはバージョン 0 へ戻した現行版）の 1 コマ Aseprite / PSD なら
     // レイヤー展開グラフへ変換して書き出す（監査 M3：head.version によらず head_doc_id.is_none() で統一）
     let head_doc_id = library
         .db()
@@ -1655,7 +1655,7 @@ fn aseprite_is_single_frame_header(path: &Path) -> bool {
     magic == 0xA5E0 && frames == 1
 }
 
-/// DB ロック解放後に、候補の未編集（または版 0 戻し）PSD / 1 コマ Aseprite ファイルが
+/// DB ロック解放後に、候補の未編集（またはバージョン 0 戻し）PSD / 1 コマ Aseprite ファイルが
 /// レイヤー構造を持つかをメモリ予算管理下で検査する（監査 M1）。
 pub(crate) fn file_candidate_has_layers(
     path: &Path,

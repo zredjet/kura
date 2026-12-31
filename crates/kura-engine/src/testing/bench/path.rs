@@ -1,18 +1,18 @@
 //! ベンチの 2 つの経路（E30・NFR-11・12・16。docs/editing.md §12）。
 //!
-//! - エディタの経路（[`EditorPath`]）：`EditSession` の手 → `Engine::compile_snapshot`（前の計画から差分で）→ 描画。描画は 2 つ：
+//! - エディタの経路（[`EditorPath`]）：`EditSession` の編集操作 → `Engine::compile_snapshot`（前の計画から差分で）→ 描画。描画は 2 つ：
 //!   - 表示の経路（[`EditorPath::render_view`]・[`EditorPath::render_preview`]・[`EditorPath::show`]。NFR-11・12 で測るもの）：
-//!     段の計画（`Engine::plan_level`。段 0 は今の計画）→ `Engine::render_view`（前回の表示から変わった範囲を推論し、変わった
+//!     レベルの計画（`Engine::plan_level`。レベル 0 は今の計画）→ `Engine::render_view`（前回の表示から変わった範囲を推論し、変わった
 //!     タイルだけを描き直して継ぎはぎする。変わったタイルの一覧を作る）。等倍の全体の値は作らない。
 //!   - 等倍の全体（[`EditorPath::render`]・[`EditorPath::step`]・[`EditorPath::digests`]）：`Engine::render_cached`（キャッシュ・
 //!     差分の適用・変わった範囲）。NFR-16 の照合（ダイジェスト）に使う。
 //!
-//!   M12 のエディタと同じ流れで、予算の確保（`admit_cached`）は呼び手が手の適用（[`EditorPath::apply`]）・段の計画
-//!   （[`EditorPath::plan_view`]）と描画の間に挟む（kura-core の `EngineRuntime::admit_preview` はプールの外で呼ぶため、段を
+//!   M12 のエディタと同じ手順で、予算の確保（`admit_cached`）は呼び出し側が編集操作の適用（[`EditorPath::apply`]）・レベルの計画
+//!   （[`EditorPath::plan_view`]）と描画の間に挟む（kura-core の `EngineRuntime::admit_preview` はプールの外で呼ぶため、レベルを
 //!   分けてある）。
 //! - 一括の経路（[`bulk_render`]）：正規の JSON → `Engine::load` → `compile` → `render`（キャッシュなし）。E4・NFR-16 の比べる相手。
 //!
-//! スレッドのプールは呼び手が作って `install` する（エンジンはプールを作らない）。時計も呼び手が渡す（`super::measure`）。
+//! スレッドのプールは呼び出し側が作って `install` する（エンジンはプールを作らない）。時計も呼び出し側が渡す（`super::measure`）。
 
 use std::collections::BTreeMap;
 
@@ -28,7 +28,7 @@ use crate::session::{CommitMode, Edit, EditSession, HistoryLimits, Rev, Snapshot
 use crate::shape::Shape;
 use crate::value::Value;
 
-/// エディタの手 1 つ。
+/// エディタの編集操作 1 つ。
 #[derive(Debug, Clone)]
 pub enum Step {
     /// 仮の値（スライダーを動かしている間・ドラッグの途中）。
@@ -37,18 +37,18 @@ pub enum Step {
     Commit(Edit, CommitMode),
     /// 仮の値を確定する。
     CommitPreview(CommitMode),
-    /// 1 手戻す。
+    /// 1 操作戻す。
     Undo,
-    /// 1 手進める。
+    /// 1 操作進める。
     Redo,
 }
 
 /// 表示の経路で描いた結果（[`EditorPath::render_view`]・[`EditorPath::render_preview`]）。
 #[derive(Debug)]
 pub struct LevelRender {
-    /// 実際に描いた段（段の計画にできなければ 0）。
+    /// 実際に描いたレベル（レベルの計画にできなければ 0）。
     pub level: u8,
-    /// 段 0 に落ちた理由（段の計画にできたか、段 0 を求めたときは None）。
+    /// レベル 0 に落ちた理由（レベルの計画にできたか、レベル 0 を求めたときは None）。
     pub fallback: Option<LevelFallback>,
     /// 表示の経路の結果（表示の値・変わったタイルの一覧・キャッシュと範囲の描画の数）。
     pub rendered: ViewRender,
@@ -64,7 +64,7 @@ pub struct EditorPath {
     focus: Option<NodeId>,
     /// 表示する出力（文書の最初の出力）。
     output: OutputId,
-    /// 表示する段の計画（[`EditorPath::plan_view`]。手を当てたら捨てる）。
+    /// 表示するレベルの計画（[`EditorPath::plan_view`]。編集操作を適用したら捨てる）。
     view_plan: Option<LevelPlan>,
     /// 前回の表示（表示の経路の前の値）。
     view: Option<View>,
@@ -107,8 +107,8 @@ impl EditorPath {
         })
     }
 
-    /// 手を当てて、今の文書の計画を前の計画から差分で作る（描かない）。戻った・進んだ先、確定した・仮の値の番号を返す。
-    /// 戻せない・進めないときは `Invalid` ではなく `Internal`（ベンチの手順の誤り）。
+    /// 編集操作を適用して、今の文書の計画を前の計画から差分で作る（描かない）。戻った・進んだ先、確定した・仮の値の番号を返す。
+    /// 戻せない・進めないときは `Invalid` ではなく `Internal`（ベンチの手順のエラー）。
     pub fn apply(&mut self, engine: &Engine, step: Step) -> Result<Rev, EngineError> {
         let rev = match step {
             Step::Preview(edit) => self.session.preview(engine, edit)?,
@@ -117,11 +117,11 @@ impl EditorPath {
             Step::Undo => self
                 .session
                 .undo()
-                .ok_or_else(|| EngineError::Internal("戻せる手がありません".into()))?,
+                .ok_or_else(|| EngineError::Internal("戻せる編集操作がありません".into()))?,
             Step::Redo => self
                 .session
                 .redo()
-                .ok_or_else(|| EngineError::Internal("進める手がありません".into()))?,
+                .ok_or_else(|| EngineError::Internal("進める編集操作がありません".into()))?,
         };
         self.plan =
             engine.compile_snapshot(self.session.current(), &self.shapes, Some(&self.plan))?;
@@ -145,14 +145,14 @@ impl EditorPath {
         engine.render_cached(&self.plan, &self.inputs, &mut self.cache, &opts, mon)
     }
 
-    /// 手を当てて描く（プレビュー：ダイジェストなし）。
+    /// 編集操作を適用して描く（プレビュー：ダイジェストなし）。
     pub fn step(&mut self, engine: &Engine, step: Step) -> Result<CachedRender, EngineError> {
         self.apply(engine, step)?;
         self.render(engine, false, &NoMonitor)
     }
 
-    /// 表示する段 `level` の計画を作る（`Engine::plan_level`。段 0 は今の計画のまま）。描く前の予算の確保
-    /// （[`EditorPath::view_parts`]）と表示の経路（[`EditorPath::render_view`]）が使う。実際に描く段を返す（段の計画に
+    /// 表示するレベル `level` の計画を作る（`Engine::plan_level`。レベル 0 は今の計画のまま）。描く前の予算の確保
+    /// （[`EditorPath::view_parts`]）と表示の経路（[`EditorPath::render_view`]）が使う。実際に描くレベルを返す（レベルの計画に
     /// できなければ 0）。
     pub fn plan_view(&mut self, engine: &Engine, level: u8) -> Result<u8, EngineError> {
         let lp = engine.plan_level(&self.plan, level)?;
@@ -161,7 +161,7 @@ impl EditorPath {
         Ok(actual)
     }
 
-    /// 表示の経路で描く：[`EditorPath::plan_view`] の計画（なければ今の計画の段 0）を、前回の表示から変わったタイルだけ
+    /// 表示の経路で描く：[`EditorPath::plan_view`] の計画（なければ今の計画のレベル 0）を、前回の表示から変わったタイルだけ
     /// 描き直す（`Engine::render_view`。出力は文書の最初の出力の全体、focus は開いたときのノード）。描けたら前回の表示を
     /// 入れ替える。
     pub fn render_view(
@@ -192,8 +192,8 @@ impl EditorPath {
         })
     }
 
-    /// プレビューの段 `level` で、表示の経路で描く（[`EditorPath::plan_view`] → [`EditorPath::render_view`]。NFR-11 の写真は
-    /// 段 [`super::cases::PHOTO_LEVEL`]）。返す [`LevelRender::level`] が実際に描いた段で、呼び手は `level` と違えば
+    /// プレビューのレベル `level` で、表示の経路で描く（[`EditorPath::plan_view`] → [`EditorPath::render_view`]。NFR-11 の写真は
+    /// レベル [`super::cases::PHOTO_LEVEL`]）。返す [`LevelRender::level`] が実際に描いたレベルで、呼び出し側は `level` と違えば
     /// [`super::PHOTO_FALLBACK`] を表に出す。
     pub fn render_preview(
         &mut self,
@@ -204,7 +204,7 @@ impl EditorPath {
         self.render_view(engine, &NoMonitor)
     }
 
-    /// 手を当てて、段 `level` で表示の経路で描く（[`EditorPath::apply`] → [`EditorPath::render_preview`]）。
+    /// 編集操作を適用して、レベル `level` で表示の経路で描く（[`EditorPath::apply`] → [`EditorPath::render_preview`]）。
     pub fn show(
         &mut self,
         engine: &Engine,
@@ -303,7 +303,7 @@ pub fn single_input(
     )]))
 }
 
-/// 指紋の付いた入力から、キャッシュなしの道（`Engine::render`）に渡す入力を作る（値は共有する）。
+/// 指紋の付いた入力から、キャッシュなしの経路（`Engine::render`）に渡す入力を作る（値は共有する）。
 pub fn plain_inputs(
     inputs: &BTreeMap<InputId, FingerprintedInput>,
 ) -> BTreeMap<InputId, InputValue> {
@@ -347,7 +347,7 @@ fn unique_bytes<'a>(values: impl IntoIterator<Item = &'a Value>) -> u64 {
 
 /// 描いた値で数えた、描く間に生きている値のバイト数の最大（入力を含む。共有した実体は 1 度だけ。NFR-17 の「見積もりが
 /// 実際以上」の実際）。すべてのノードを出力にした文書を描いて値を得て（値は出力の数に依らない）、元の文書の計画の最後の
-/// 使い手の表の時点で落とす。作業領域・読み書きは数えない（それは bench edit が子プロセスのピークで測る）。
+/// 利用側の表の時点で落とす。作業領域・読み書きは数えない（それは bench edit が子プロセスのピークで測る）。
 pub fn live_peak(
     engine: &Engine,
     graph: &Graph,
@@ -431,8 +431,8 @@ mod tests {
             .collect()
     }
 
-    /// 仮の値・確定・取り消し・やり直しのどの手のあとも、エディタの経路のダイジェストが一括の経路と同じ。番号はセッションの
-    /// とおりで、戻せない手は `Internal`。
+    /// 仮の値・確定・取り消し・やり直しのどの編集操作のあとも、エディタの経路のダイジェストが一括の経路と同じ。番号はセッションの
+    /// とおりで、戻せない編集操作は `Internal`。
     #[test]
     fn editor_path_follows_the_session_and_matches_bulk() {
         let engine = Engine::new().unwrap();
@@ -474,7 +474,7 @@ mod tests {
         assert_eq!(ed.session().history_len(), 3);
         // 入力はキャッシュの外の値として数えている
         assert!(ed.cache().bytes() >= 40 * 30 * 4);
-        // 表示の経路：段 2 の計画で描き、段 0 に戻すと全体を描き直す。予算の確保に渡すのは表示する計画
+        // 表示の経路：レベル 2 の計画で描き、レベル 0 に戻すと全体を描き直す。予算の確保に渡すのは表示する計画
         let lv = ed.render_preview(&engine, 2).unwrap();
         assert_eq!((lv.level, lv.fallback.clone()), (2, None));
         let (plan, inputs, cache) = ed.view_parts();
@@ -491,13 +491,13 @@ mod tests {
             shown.digest().unwrap(),
             full.outputs[0].value.digest().unwrap()
         );
-        // 手を当てると段の計画を捨てる（表示の経路は等倍に戻る）
+        // 編集操作を適用するとレベルの計画を捨てる（表示の経路は等倍に戻る）
         let lv = ed.show(&engine, Step::Redo, 0).unwrap();
         assert_eq!(lv.level, 0);
         assert_eq!(ed.view_parts().0.level(), 0);
     }
 
-    /// 生きている値の最大：反転の鎖は入力・前の値・今の値の 3 つ分（使い終えた値は落とす）。値を共有する操作は数え直さない。
+    /// 生きている値の最大：反転のチェーンは入力・前の値・今の値の 3 つ分（使い終えた値は落とす）。値を共有する操作は数え直さない。
     #[test]
     fn live_peak_counts_live_values_once() {
         let engine = Engine::new().unwrap();

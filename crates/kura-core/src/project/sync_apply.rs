@@ -58,7 +58,7 @@ pub const SYNC_TEMP_PREFIX: &str = ".kura-sync-";
 pub const SYNC_TEMP_SUFFIX: &str = ".part";
 const MAX_TEMP_NAME_LEN: usize = 128;
 
-/// ストリーミングコピー・ハッシュ計算の塊サイズ（64 KiB）と中断確認間隔（4 MiB）。
+/// ストリーミングコピー・ハッシュ計算のチャンクサイズ（64 KiB）と中断確認間隔（4 MiB）。
 const IO_CHUNK_BYTES: usize = 64 * 1024;
 const CANCEL_CHECK_INTERVAL: usize = 4 * 1024 * 1024;
 
@@ -1074,7 +1074,7 @@ fn stream_copy_and_hash(
     Ok(Some((*hasher.finalize().as_bytes(), total)))
 }
 
-/// 所有済み同期リンクに対して原子的再同期ジョブ（`JobKind::Project`）を積む。
+/// 所有済み同期リンクに対して原子的再同期ジョブ（`JobKind::Project`）を投入する。
 ///
 /// - すべての対象がライブな `project_sync_links` 行（`ownership IN ('export', 'adopted')`）かつ
 ///   指定されたリンク世代（`expected_link_id` / `expected_item_id` / `expected_link_updated_at`）と一致すること、
@@ -2760,7 +2760,7 @@ fn apply_one_target(
     let expected_new_hash = payload.expected_hash();
     let actual_source_hash = payload.source_hash();
 
-    // 変換後の中身がすでにディスクと完全一致していれば、ディスク書込を省いて DB のみ更新する（mtime 保護）。
+    // 変換後の内容がすでにディスクと完全一致していれば、ディスク書込を省いて DB のみ更新する（mtime 保護）。
     // ただし変換中に外部変更・消失・シンボリックリンク差し替え・ルート変更・並行取り込みが起きていないか直前再検証する。
     if let Some((disk_hash, stat)) = pre_disk
         && disk_hash == expected_new_hash
@@ -3946,7 +3946,7 @@ mod tests {
             b"hero-v2-updated"
         );
 
-        // サイドカー（.meta / .import / .uid）は中身・inode・mtime が 100% 無傷
+        // サイドカー（.meta / .import / .uid）は内容・inode・mtime が 100% 無傷
         for (rel, before, expected_bytes) in [
             (
                 "sprites/hero.png.meta",
@@ -5168,7 +5168,7 @@ mod tests {
         );
         env.update_item(item_id, "png", b"v2");
 
-        // SyncApply を待機状態で積む（シリアライズ契約が {"op":"syncApply",...} であることを確認）
+        // SyncApply を待機状態で投入する（シリアライズ契約が {"op":"syncApply",...} であることを確認）
         let sync_q = queue_sync_apply(
             env.library.db(),
             &env.jobs,
@@ -5180,7 +5180,7 @@ mod tests {
         let val: serde_json::Value = serde_json::from_str(&sync_rec.input_json).unwrap();
         assert_eq!(val["op"], "syncApply");
 
-        // SyncApply 待機中でも queue_scan は Scan ジョブを落とさずに積む！
+        // SyncApply 待機中でも queue_scan は Scan ジョブを落とさずに投入する！
         let scan1 = queue_scan(&env.jobs).unwrap();
         assert!(
             scan1.is_some(),

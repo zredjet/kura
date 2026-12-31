@@ -438,7 +438,7 @@ export function previewTextBoxDrag(nextExtent: number): void {
 
 /**
  * ボックス文字の幅／高さハンドルドラッグ完了（`boxDragSnapshot` を閉じ、ライブ `preview` を維持）。
- * 未確定本文・書式とともに `commitTextEdit()` で 1 手確定し、`Escape` でセッション全体を安全に巻き戻せる契約を守る。
+ * 未確定本文・書式とともに `commitTextEdit()` で 1 操作確定し、`Escape` でセッション全体を安全に巻き戻せる契約を守る。
  */
 export function commitTextBoxDrag(): void {
   const cur = useImageStore.getState().textEdit;
@@ -468,7 +468,7 @@ export function cancelTextBoxDrag(): boolean {
   return true;
 }
 
-/** インライン文字編集を確定する（新規空文字はゴミレイヤーを作らず破棄、新規非空は 1 手 `addTextLayer`、既存は変更時のみ 1 手 `updateTextLayer(step)`）。 */
+/** インライン文字編集を確定する（新規空文字はゴミレイヤーを作らず破棄、新規非空は 1 操作 `addTextLayer`、既存は変更時のみ 1 操作 `updateTextLayer(step)`）。 */
 export function commitTextEdit(): boolean {
   const s = useImageStore.getState();
   const cur = s.textEdit;
@@ -587,7 +587,7 @@ export function previewLayerText(
 
 /**
  * L4「文字」タブまたは下部カプセルから既存文字レイヤーへ `merge` / `step` 確定更新を送る。
- * 送出した手チケット（`acked` 照合用）を返す（インライン編集中や未送出時は `null`）。
+ * 送出した操作チケット（`acked` 照合用）を返す（インライン編集中や未送出時は `null`）。
  */
 export function commitLayerText(
   layerId: number,

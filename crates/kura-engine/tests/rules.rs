@@ -1,10 +1,10 @@
-//! 規則の走査（docs/editing.md §8.2・§12、NFR-16）。clippy.toml で禁じられないもの（テストが使う口）を、src のソースを読んで確かめる。
+//! 規則の走査（docs/editing.md §8.2・§12、NFR-16）。clippy.toml で禁じられないもの（テストが使う API）を、src のソースを読んで確認する。
 //!
 //! - エンジンはスレッドプールを作らない：`ThreadPoolBuilder`・`.install(`・`::install`（UFCS の `ThreadPool::install(&pool, ..)`
 //!   など）・`build_global` は src（テストのモジュールを除く）にない。
-//!   プールは呼び手（kura-core の EngineRuntime）が作り、エンジンは呼ばれたスレッドのプールで `par_blocks` を回す。
+//!   プールは呼び出し側（kura-core の EngineRuntime）が作り、エンジンは呼ばれたスレッドのプールで `par_blocks` を回す。
 //! - 本番のコードは音声の全体を連続した列にしない：`.to_planes(` は src（テストのモジュールと `testing` を除く）にない（M13）。
-//! - blake3 の hazmat（木の連鎖値を直に扱う口）は `audio/digest.rs` の外で使わない（M13 段 2）。
+//! - blake3 の hazmat（ツリーの連鎖値を直に扱う API）は `audio/digest.rs` の外で使わない（M13 段 2）。
 
 // テストの補助関数は #[test] の外にあるので、テストと同じく unwrap などを許す（clippy.toml の allow-*-in-tests が届かない）
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -22,7 +22,7 @@ const POOL_TOKENS: &[&str] = &[
     "build_global",
 ];
 
-/// ソースから、コメント・文字列・文字の中身を空白にしたもの（行は保つ）。
+/// ソースから、コメント・文字列・文字の内容を空白にしたもの（行は保つ）。
 fn strip_comments_and_strings(src: &str) -> String {
     let b: Vec<char> = src.chars().collect();
     let mut out = String::with_capacity(src.len());
@@ -123,7 +123,7 @@ fn word_at(b: &[char], i: usize) -> (usize, String) {
     (i + w.chars().count(), w)
 }
 
-/// `b[i]` から始まる属性 `#[…]` の終わり（`]` の次）と、中身（空白を除く）。
+/// `b[i]` から始まる属性 `#[…]` の終わり（`]` の次）と、内容（空白を除く）。
 fn attribute_at(b: &[char], i: usize) -> Option<(usize, String)> {
     if b.get(i) != Some(&'#') {
         return None;
@@ -149,7 +149,7 @@ fn attribute_at(b: &[char], i: usize) -> Option<(usize, String)> {
     None
 }
 
-/// テストのモジュール：`#[cfg(test)]`・続く属性・可視性のあとの `mod <名前>` が、中身つき（`{ … }`）なら
+/// テストのモジュール：`#[cfg(test)]`・続く属性・可視性のあとの `mod <名前>` が、内容つき（`{ … }`）なら
 /// `Inline(終わりの位置)`、別のファイル（`;`）なら `File(名前, 終わりの位置)`。
 enum TestModule {
     Inline(usize),
@@ -202,7 +202,7 @@ fn test_module_at(b: &[char], i: usize) -> Option<TestModule> {
     }
 }
 
-/// コメント・文字列とテストのモジュール（中身つき）を除いたコードと、別のファイルのテストのモジュールの名前。
+/// コメント・文字列とテストのモジュール（内容つき）を除いたコードと、別のファイルのテストのモジュールの名前。
 fn code_of(src: &str) -> (String, Vec<String>) {
     let stripped = strip_comments_and_strings(src);
     let b: Vec<char> = stripped.chars().collect();
@@ -304,7 +304,7 @@ fn engine_src_creates_no_pools() {
     let found = find_outside_tests(&src, POOL_TOKENS);
     assert!(
         found.is_empty(),
-        "エンジンの src がスレッドプールを作っています（呼び手の EngineRuntime に任せる）:\n{}",
+        "エンジンの src がスレッドプールを作っています（呼び出し側の EngineRuntime に任せる）:\n{}",
         found.join("\n")
     );
     // 走査が空回りしていない：テストのモジュールの中には実際にある
@@ -321,7 +321,7 @@ fn engine_src_creates_no_pools() {
 }
 
 /// M13 段 1（E36）：本番のコードは音声の全体を連続した列にしない（`Audio::to_planes` はテストと短い音声だけ。長い音声を
-/// 丸ごと写すと、チャンクの共有・遅延の源の意味がなくなる）。src のテストのモジュールの外と、テストの補助（`testing`）の外に
+/// 丸ごとコピーすると、チャンクの共有・遅延のソースの意味がなくなる）。src のテストのモジュールの外と、テストの補助（`testing`）の外に
 /// `.to_planes(` がない。読むときは `read`・`chunk_data`・`for_each_chunk`・`read_planes`（区間）を使う。
 #[test]
 fn engine_src_does_not_flatten_audio() {
@@ -347,8 +347,8 @@ fn engine_src_does_not_flatten_audio() {
     assert!(code.contains(".to_planes("));
 }
 
-/// M13 段 2：blake3 の hazmat（使い方を誤ると別の木のダイジェストになる口）は `audio/digest.rs`（`PcmTreeDigest`。`PcmDigest`
-/// との性質テストで照らす）の外で使わない。
+/// M13 段 2：blake3 の hazmat（使い方を誤ると別のツリーのダイジェストになる API）は `audio/digest.rs`（`PcmTreeDigest`。`PcmDigest`
+/// との性質テストで照合する）の外で使わない。
 #[test]
 fn hazmat_stays_in_the_tree_digest() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -368,7 +368,7 @@ fn hazmat_stays_in_the_tree_digest() {
     );
 }
 
-/// 走査は、コード・テストでない関数の中のものを見つけ、コメント・文字列・テストのモジュール（中身つき・別のファイル）は除く。
+/// 走査は、コード・テストでない関数の中のものを見つけ、コメント・文字列・テストのモジュール（内容つき・別のファイル）は除く。
 #[test]
 fn pool_scan_sees_code_and_skips_tests() {
     let found = |src: &str| {

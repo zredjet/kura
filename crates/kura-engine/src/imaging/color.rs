@@ -644,7 +644,7 @@ fn parse_trc(tag: &[u8]) -> Option<Trc> {
         }
         _ => return None,
     };
-    // 全区間 [0, 1] で有限かつ妥当範囲に収まることを解析的に検証（標本点をすり抜ける破損・負底 para を入口で拒否）
+    // 全区間 [0, 1] で有限かつ妥当範囲に収まることを解析的に検証（サンプル点をすり抜ける破損・負底 para を入口で拒否）
     if !validate_trc(&trc) {
         return None;
     }
@@ -652,7 +652,7 @@ fn parse_trc(tag: &[u8]) -> Option<Trc> {
 }
 
 /// 任意の `x ∈ [0, 1]` に対して `Trc::eval(x)` が `Some`（有限かつ `[-0.05, 1.05]` 内）になることを解析的に検証する。
-/// 標本チェックをすり抜けて `build_lut` で失敗する区分 `para`（`funcType 3/4` 等）を入口で確実に拒否する。
+/// サンプルチェックをすり抜けて `build_lut` で失敗する区分 `para`（`funcType 3/4` 等）を入口で確実に拒否する。
 fn validate_trc(trc: &Trc) -> bool {
     // `eval` の許容範囲 `[-0.05, 1.05]` に対し丸め誤差（ULP）の余裕を残した境界
     let in_range = |y: f64| y.is_finite() && (-0.049..=1.049).contains(&y);

@@ -83,7 +83,7 @@ impl From<NameRuleDto> for NameRule {
     }
 }
 
-/// 画像・音声の書く形式（`original` はそのまま写す（M9）、`playable` は変えない（書けない形式は PNG・Ogg Vorbis に変える）、
+/// 画像・音声の書く形式（`original` はそのままコピーする（M9）、`playable` は変えない（書けない形式は PNG・Ogg Vorbis に変える）、
 /// `to` はその形式）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -122,7 +122,7 @@ pub struct ExportOptionsDto {
     pub audio: FormatTargetDto,
     /// `kura-export.json` を添える。
     pub manifest: bool,
-    /// 登録したプロジェクトの中へ書き出す（書き出し先がその中であることを確かめ、終わったら照らし直す）。
+    /// 登録したプロジェクトの中へ書き出す（書き出し先がその中であることを確認し、終わったら再照合する）。
     pub project: Option<i64>,
 }
 
@@ -178,7 +178,7 @@ pub struct ExportFormatsDto {
     pub audio: Vec<String>,
 }
 
-/// 書き出す名前の見本の 1 件。
+/// 書き出す名前のプレビューの 1 件。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewNameDto {
@@ -215,7 +215,7 @@ fn writable_formats(
 }
 
 /// 書き出しで選べる形式（画像・音声。形式の表の順）。
-/// `entries`（一覧の ID・ユニットは印付き）を渡したとき、その中にレイヤー文書持ちの画像アイテムが
+/// `entries`（一覧の ID・ユニットはフラグ付き）を渡したとき、その中にレイヤー文書持ちの画像アイテムが
 /// 1 件でもあれば画像形式一覧へレイヤー付き PSD（`"psd"`）を追加する（M22 段 4）。
 #[tauri::command]
 #[specta::specta]
@@ -263,8 +263,8 @@ pub struct ExportPreviewDto {
     pub total: u32,
 }
 
-/// 選んだもの（一覧の ID。ユニットは印付き）の書き出す名前と形式の見本。書き出しのジョブと同じ並び・番号・ユニットの
-/// フォルダ（名前は `フォルダ/名前`）で、先頭の 50 件と件数（M15 段 6 の検証の直し）。
+/// 選んだもの（一覧の ID。ユニットはフラグ付き）の書き出す名前と形式の見本。書き出しのジョブと同じ並び・番号・ユニットの
+/// フォルダ（名前は `フォルダ/名前`）で、先頭の 50 件と件数（M15 段 6 の検証後の修正）。
 #[tauri::command]
 #[specta::specta]
 pub async fn export_preview(
@@ -292,9 +292,9 @@ pub async fn export_preview(
     .await
 }
 
-/// 選んだもの（一覧の ID。ユニットは印付き）を `dest` に書き出すジョブを積む。
+/// 選んだもの（一覧の ID。ユニットはフラグ付き）を `dest` に書き出すジョブを投入する。
 /// 書き出し先はあるフォルダで、ライブラリの中は受け付けない。`options` が null なら M9 と同じ（元の名前・形式はそのまま・
-/// JSON を添える）。`options.project` があれば、書き出し先がそのプロジェクトのフォルダの中であることを確かめる。
+/// JSON を添える）。`options.project` があれば、書き出し先がそのプロジェクトのフォルダの中であることを確認する。
 #[tauri::command]
 #[specta::specta]
 pub async fn export_start(

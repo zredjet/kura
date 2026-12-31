@@ -16,7 +16,7 @@ function isOverlaidByModal(): boolean {
 }
 
 /**
- * トリアージ表示中のキーボード操作（ADR-117：⌘Z の複数手履歴は持たず、直前 1 操作のトースト Undo と
+ * トリアージ表示中のキーボード操作（ADR-117：⌘Z の複数操作履歴は持たず、直前 1 操作のトースト Undo と
  * セッション内の `←` 戻りだけを提供する）。処理したら true。
  */
 export function handleTriageKey(e: KeyboardEvent): boolean {

@@ -1,7 +1,7 @@
-//! 段 10 のプレビューの段のベンチ（NFR-11。docs/editing.md §16）。ふだんは回さない：
+//! 段 10 のプレビューのレベルのベンチ（NFR-11。docs/editing.md §16）。ふだんは回さない：
 //! `cargo test --release -p kura-engine --test suite bench_preview:: -- --ignored --nocapture --test-threads 1`
 //!
-//! 判定の条件（ADR-154 (1)(c)）：プレビューのプールを 3 スレッドにして測り、4・16 スレッドも記録する。「エンジンの中」は
+//! 判定の条件（ADR-154 (1)(c)）：プレビューのプールを 3 スレッドにして計測し、4・16 スレッドも記録する。「エンジンの中」は
 //! 編集（文書）を受けてから、プレビューの値と変わったタイルの一覧ができるまで：compile → plan_level → render_cached
 //! （ダイジェストなし。結果の `changed` が変わったタイル）。毎回、前の文書でキャッシュを温めてから（測らない）、引数を 1 つ
 //! 変えた文書を描く（変えたノードから後ろを描く）。時間は表に出すだけで、assert するのは正しさだけ（E30）。
@@ -66,8 +66,8 @@ fn chain(ops: &[(&str, serde_json::Value)]) -> Graph {
     g
 }
 
-/// 1 回分：前の文書 `before` でキャッシュを温め（測らない）、`after` を段 `level` で描く時間（compile → plan_level →
-/// render_cached）。返すのは時間と出力の値。`min_hits` は当たるはずのノードの数の下限（上流が温まっていることの確かめ）。
+/// 1 回分：前の文書 `before` でキャッシュを温め（測らない）、`after` をレベル `level` で描く時間（compile → plan_level →
+/// render_cached）。返すのは時間と出力の値。`min_hits` はヒットするはずのノードの数の下限（上流が温まっていることの確認）。
 fn once(
     engine: &Engine,
     inputs: &BTreeMap<InputId, FingerprintedInput>,
@@ -95,7 +95,7 @@ fn once(
     let end = clock();
     let total_nodes = lp.plan.node_ids().len() as u64;
     if level > 0 && min_hits > 0 {
-        assert!(r.stats.hits >= 1, "上流が当たっていません");
+        assert!(r.stats.hits >= 1, "上流がヒットしていません");
         assert!(
             r.stats.misses <= total_nodes.saturating_sub(min_hits),
             "上流が描き直されています: misses={} total={} min_hits={}",
@@ -104,14 +104,14 @@ fn once(
             min_hits
         );
     } else {
-        assert!(r.stats.hits >= min_hits, "上流が当たっていません");
+        assert!(r.stats.hits >= min_hits, "上流がヒットしていません");
     }
     assert!(r.outputs[0].digest.is_none());
     (end - start, r.outputs[0].value.clone())
 }
 
-/// NFR-11 の写真の経路：24MP（testgen の Photo）の鎖（切り抜き → 90° 回転 → Lanczos → キャンバス → 形式の変換）で、
-/// 段 2（1/4）と段 1（1/2）で、1 つの操作の引数を変えて描き直す時間（3・4・16 スレッド）。
+/// NFR-11 の写真の経路：24MP（testgen の Photo）のチェーン（切り抜き → 90° 回転 → Lanczos → キャンバス → 形式の変換）で、
+/// レベル 2（1/4）とレベル 1（1/2）で、1 つの操作の引数を変えて描き直す時間（3・4・16 スレッド）。
 #[test]
 #[ignore]
 fn bench_photo_param_change() {
@@ -157,7 +157,7 @@ fn bench_photo_param_change() {
     };
     let names = ["crop", "rotate90", "resize(lanczos)", "canvas", "convert"];
     eprintln!("load average: {}", load());
-    eprintln!("| 段・操作・スレッド | p50 ms | p95 ms | 最大 ms | 回数 |");
+    eprintln!("| レベル・操作・スレッド | p50 ms | p95 ms | 最大 ms | 回数 |");
     eprintln!("|---|---|---|---|---|");
     for level in [2u8, 1] {
         for threads in [3, 4, 16] {
@@ -194,14 +194,14 @@ fn bench_photo_param_change() {
                     }
                 }
                 let s = Stats::from_samples(samples).unwrap();
-                row(&format!("段 {level}・{name}・{threads}"), &s);
+                row(&format!("レベル {level}・{name}・{threads}"), &s);
             }
         }
     }
 }
 
-/// M19 段 1 の調整の鎖（NFR-11）：24MP の写真（8 ビット、または先頭で Rgb16 に変換した 16 ビット）に、露出 → トーン →
-/// レベル → カーブ → ポスタリゼーションをつなぎ、1 つの調整の引数を変えて段 2・1・0 で描き直す時間（3・4・16 スレッド）。
+/// M19 段 1 の調整のチェーン（NFR-11）：24MP の写真（8 ビット、または先頭で Rgb16 に変換した 16 ビット）に、露出 → トーン →
+/// レベル → カーブ → ポスタリゼーションをつなぎ、1 つの調整の引数を変えてレベル 2・1・0 で描き直す時間（3・4・16 スレッド）。
 /// 16 ビットは表（65,536 の項目）を作る時間を含む。
 #[test]
 #[ignore]
@@ -246,7 +246,7 @@ fn bench_adjust_param_change() {
     };
     let names = ["exposure", "tone", "levels", "curves", "posterize"];
     eprintln!("load average: {}", load());
-    eprintln!("| 深さ・段・操作・スレッド | p50 ms | p95 ms | 最大 ms | 回数 |");
+    eprintln!("| 深さ・レベル・操作・スレッド | p50 ms | p95 ms | 最大 ms | 回数 |");
     eprintln!("|---|---|---|---|---|");
     for sixteen in [false, true] {
         let depth = if sixteen { "16 bit" } else { "8 bit" };
@@ -267,7 +267,7 @@ fn bench_adjust_param_change() {
                                 &doc(sixteen, i, !alt),
                                 &doc(sixteen, i, alt),
                                 level,
-                                // 段 1・2 は縮めた入力のノードも当たる
+                                // レベル 1・2 は縮めた入力のノードもヒットする
                                 head + i as u64 + u64::from(level > 0),
                                 &clock,
                             )
@@ -277,16 +277,16 @@ fn bench_adjust_param_change() {
                         }
                     }
                     let s = Stats::from_samples(samples).unwrap();
-                    row(&format!("{depth}・段 {level}・{name}・{threads}"), &s);
+                    row(&format!("{depth}・レベル {level}・{name}・{threads}"), &s);
                 }
             }
         }
     }
 }
 
-/// M19 段 2 の色の調整を重ねた鎖（NFR-11。docs/editing.md §19.9 の典型の鎖のうち段 2 までにある分）：24MP の写真（8 ビット、
+/// M19 段 2 の色の調整を重ねたチェーン（NFR-11。docs/editing.md §19.9 の典型のチェーンのうち段 2 までにある操作）：24MP の写真（8 ビット、
 /// または先頭で Rgb16 に変換した 16 ビット）に、露出 → トーン → カーブ → ホワイトバランス → 色相彩度明度 → 自然な彩度 →
-/// カラーバランス → チャンネルミキサーをつなぎ、1 つの調整の引数を変えて段 2・1 で描き直す時間（3・4・16 スレッド）。
+/// カラーバランス → チャンネルミキサーをつなぎ、1 つの調整の引数を変えてレベル 2・1 で描き直す時間（3・4・16 スレッド）。
 #[test]
 #[ignore]
 fn bench_color_param_change() {
@@ -350,7 +350,7 @@ fn bench_color_param_change() {
         "channel_mixer",
     ];
     eprintln!("load average: {}", load());
-    eprintln!("| 深さ・段・操作・スレッド | p50 ms | p95 ms | 最大 ms | 回数 |");
+    eprintln!("| 深さ・レベル・操作・スレッド | p50 ms | p95 ms | 最大 ms | 回数 |");
     eprintln!("|---|---|---|---|---|");
     for sixteen in [false, true] {
         let depth = if sixteen { "16 bit" } else { "8 bit" };
@@ -370,7 +370,7 @@ fn bench_color_param_change() {
                                 &doc(sixteen, i, !alt),
                                 &doc(sixteen, i, alt),
                                 level,
-                                // 縮めた入力のノードも当たる
+                                // 縮めた入力のノードもヒットする
                                 head + i as u64 + 1,
                                 &clock,
                             )
@@ -380,7 +380,7 @@ fn bench_color_param_change() {
                         }
                     }
                     let s = Stats::from_samples(samples).unwrap();
-                    row(&format!("{depth}・段 {level}・{name}・{threads}"), &s);
+                    row(&format!("{depth}・レベル {level}・{name}・{threads}"), &s);
                 }
             }
         }
@@ -390,7 +390,7 @@ fn bench_color_param_change() {
 /// 引数の 2 つの値（偽・真）の文書を作る。
 type DocFn = Box<dyn Fn(bool) -> Graph>;
 
-/// 2048² のドット絵の段 0（等倍）：palette.replace・convert（Indexed8 へ）・canvas・最近傍の ×2・trim・split の引数を変えて
+/// 2048² のドット絵のレベル 0（等倍）：palette.replace・convert（Indexed8 へ）・canvas・最近傍の ×2・trim・split の引数を変えて
 /// 描き直す時間（3・4・16 スレッド）。
 #[test]
 #[ignore]
@@ -482,7 +482,7 @@ fn bench_pixel_art_level0() {
         ),
     ];
     eprintln!("load average: {}", load());
-    eprintln!("| 操作・スレッド（段 0・2048²） | p50 ms | p95 ms | 最大 ms | 回数 |");
+    eprintln!("| 操作・スレッド（レベル 0・2048²） | p50 ms | p95 ms | 最大 ms | 回数 |");
     eprintln!("|---|---|---|---|---|");
     for threads in [3, 4, 16] {
         let p = pool(threads);
@@ -505,7 +505,7 @@ fn bench_pixel_art_level0() {
             row(&format!("{name}・{threads}"), &s);
         }
     }
-    // 正しさ：段 0 のキャッシュの道は、キャッシュなしの道と同じ値
+    // 正しさ：レベル 0 のキャッシュの経路は、キャッシュなしの経路と同じ値
     for (_, input, doc) in &cases {
         let g = doc(false);
         let shapes = BTreeMap::from([(InputId(0), input.shape())]);
@@ -544,7 +544,7 @@ fn bench_pixel_art_level0() {
     }
 }
 
-/// 継ぎ目の縮小：24MP を段 1〜3 に縮める時間（全体）と、24MP に筆を描いてから段 2 で描く鎖（描画 → 反転）で筆 1 本（500 点・
+/// 継ぎ目の縮小：24MP をレベル 1〜3 に縮める時間（全体）と、24MP にブラシを描いてからレベル 2 で描くチェーン（描画 → 反転）でストローク 1 本（500 点・
 /// 8px）を足したときの時間（描画は差分の適用、継ぎ目の縮小は変わったタイルだけ。`CacheStats::rescaled`）。3・4・16 スレッド。
 #[test]
 #[ignore]
@@ -572,9 +572,9 @@ fn bench_seam_downscale_and_stroke() {
                 })
                 .unwrap()
             });
-            row(&format!("24MP を段 {level} に縮める・{threads}"), &s);
+            row(&format!("24MP をレベル {level} に縮める・{threads}"), &s);
         }
-        // 筆を足していく（毎回 1 本）。キャッシュは使い続ける（エディタと同じ）
+        // ブラシを足していく（毎回 1 本）。キャッシュは使い続ける（エディタと同じ）
         let mut actions = Vec::new();
         let mut cache = NodeCache::new(4 << 30);
         let mut samples = Vec::with_capacity(RUNS);
@@ -613,14 +613,14 @@ fn bench_seam_downscale_and_stroke() {
         );
         let s = Stats::from_samples(samples).unwrap();
         row(
-            &format!("24MP の描画に筆 1 本（段 2・compile 込み）・{threads}"),
+            &format!("24MP の描画にストローク 1 本（レベル 2・compile 込み）・{threads}"),
             &s,
         );
     }
 }
 
 /// M19 段 3 の効果単体（NFR-11・docs/editing.md §19.9）：24MP の写真（8 ビット・16 ビット、ぼかし σ=250 は Rgba8 も）
-/// に効果 4 操作を単体で当て、引数を変えて段 2（と段 1）で描き直す時間（3・4・16 スレッド）。
+/// に効果 4 操作を単体で適用し、引数を変えてレベル 2（とレベル 1）で描き直す時間（3・4・16 スレッド）。
 #[test]
 #[ignore]
 fn bench_filter_effects() {
@@ -834,7 +834,7 @@ fn bench_filter_effects() {
     ];
 
     eprintln!("load average: {}", load());
-    eprintln!("| 深さ・段・効果・スレッド | p50 ms | p95 ms | 最大 ms | 回数 |");
+    eprintln!("| 深さ・レベル・効果・スレッド | p50 ms | p95 ms | 最大 ms | 回数 |");
     eprintln!("|---|---|---|---|---|");
     for level in [2u8, 1] {
         let runs = if level == 2 { RUNS } else { 10 };
@@ -858,7 +858,7 @@ fn bench_filter_effects() {
                 }
                 let s = Stats::from_samples(samples).unwrap();
                 row(
-                    &format!("{}・段 {level}・{name}・{threads}", kind.label()),
+                    &format!("{}・レベル {level}・{name}・{threads}", kind.label()),
                     &s,
                 );
             }
@@ -866,11 +866,11 @@ fn bench_filter_effects() {
     }
 }
 
-/// M19 段 3 の典型の鎖（docs/editing.md §19.9）：
-/// 1) 典型 6 操作鎖（露出 → トーン → カーブ → 色相彩度明度 → 自然な彩度 → ビネット。roundness=0 と roundness=-50）
-/// 2) 参考 9 操作鎖（段 2 の 8 操作鎖 ＋ ビネット）
+/// M19 段 3 の典型のチェーン（docs/editing.md §19.9）：
+/// 1) 典型 6 操作チェーン（露出 → トーン → カーブ → 色相彩度明度 → 自然な彩度 → ビネット。roundness=0 と roundness=-50）
+/// 2) 参考 9 操作チェーン（段 2 の 8 操作チェーン ＋ ビネット）
 ///
-/// 先頭（露出）と末尾（ビネット）を変えたときの段 2・段 1 の時間（3・4・16 スレッド）。
+/// 先頭（露出）と末尾（ビネット）を変えたときのレベル 2・レベル 1 の時間（3・4・16 スレッド）。
 #[test]
 #[ignore]
 fn bench_typical_chain_m19() {
@@ -974,7 +974,7 @@ fn bench_typical_chain_m19() {
     };
 
     eprintln!("load average: {}", load());
-    eprintln!("| 深さ・段・鎖・手・スレッド | p50 ms | p95 ms | 最大 ms | 回数 |");
+    eprintln!("| 深さ・レベル・チェーン・編集操作・スレッド | p50 ms | p95 ms | 最大 ms | 回数 |");
     eprintln!("|---|---|---|---|---|");
     for sixteen in [false, true] {
         let depth = if sixteen { "16 bit" } else { "8 bit" };
@@ -1022,7 +1022,7 @@ fn bench_typical_chain_m19() {
                         }
                     }
                     let s = Stats::from_samples(samples).unwrap();
-                    row(&format!("{depth}・段 {level}・{label}・{threads}"), &s);
+                    row(&format!("{depth}・レベル {level}・{label}・{threads}"), &s);
                 }
             }
         }
@@ -1030,7 +1030,7 @@ fn bench_typical_chain_m19() {
 }
 
 /// M19 段 3 の保存（等倍 24MP。docs/editing.md §19.9）：24MP の写真にぼかし σ=50・σ=250、アンシャープ r=50・r=250、
-/// ビネット、ノイズを段 0（等倍）で描く時間（3・4・16 スレッド）。
+/// ビネット、ノイズをレベル 0（等倍）で描く時間（3・4・16 スレッド）。
 #[test]
 #[ignore]
 fn bench_filter_save_24mp() {
@@ -1168,8 +1168,8 @@ fn bench_filter_save_24mp() {
 }
 
 /// M19 段 4 のプレビュー（NFR-11・docs/editing.md §19.5 / §19.9）：24MP の写真（8 ビット・16 ビット）に
-/// `image.rotate` を当て、角度をドラッグ（12.5° ↔ 12.7°）して段 2・段 1 で描き直す時間（3・4・16 スレッド）。
-/// `lanczos3` は段 1 以上で `bilinear` に降りるため、実測で `bilinear` と同等になることも合わせて確認する。
+/// `image.rotate` を適用し、角度をドラッグ（12.5° ↔ 12.7°）してレベル 2・レベル 1 で描き直す時間（3・4・16 スレッド）。
+/// `lanczos3` はレベル 1 以上で `bilinear` に降りるため、実測で `bilinear` と同等になることも合わせて確認する。
 #[test]
 #[ignore]
 fn bench_rotate_preview_24mp() {
@@ -1204,7 +1204,7 @@ fn bench_rotate_preview_24mp() {
     ];
 
     eprintln!("load average: {}", load());
-    eprintln!("| 深さ・段・回転・スレッド | p50 ms | p95 ms | 最大 ms | 回数 |");
+    eprintln!("| 深さ・レベル・回転・スレッド | p50 ms | p95 ms | 最大 ms | 回数 |");
     eprintln!("|---|---|---|---|---|");
     for sixteen in [false, true] {
         let depth = if sixteen { "16 bit" } else { "8 bit" };
@@ -1229,7 +1229,7 @@ fn bench_rotate_preview_24mp() {
                         }
                     }
                     let s = Stats::from_samples(samples).unwrap();
-                    row(&format!("{depth}・段 {level}・{label}・{threads}"), &s);
+                    row(&format!("{depth}・レベル {level}・{label}・{threads}"), &s);
                 }
             }
         }
@@ -1237,7 +1237,7 @@ fn bench_rotate_preview_24mp() {
 }
 
 /// M19 段 4 の保存（等倍 24MP。docs/editing.md §19.5 / §19.9）：24MP の写真（8 bit・16 bit・rgba8）に
-/// `image.rotate`（12.5°、`crop`/`keep`/`expand` × `lanczos3`/`bilinear`/`nearest`）を段 0 で描く時間（3・4・16 スレッド）。
+/// `image.rotate`（12.5°、`crop`/`keep`/`expand` × `lanczos3`/`bilinear`/`nearest`）をレベル 0 で描く時間（3・4・16 スレッド）。
 #[test]
 #[ignore]
 fn bench_rotate_save_24mp() {
@@ -1362,10 +1362,10 @@ fn bench_rotate_save_24mp() {
 
 /// M19 段 5（案 1 `Preview::ScaledFullAnalysis`・NFR-11・24MP ヒストグラム解析）：
 /// 1. 24MP（Rgb8 / Rgb16）の `image.histogram` 解析時間（3・4・16 スレッド）。
-/// 2. 24MP 段 2 の鎖 `exposure -> auto_levels / auto_white_balance -> tone` で、
-///    自動操作の引数変更（NFR-11 対象：ヒストグラム・SEAM_NODE ともキャッシュ当たり）と
+/// 2. 24MP レベル 2 のチェーン `exposure -> auto_levels / auto_white_balance -> tone` で、
+///    自動操作の引数変更（NFR-11 対象：ヒストグラム・SEAM_NODE ともキャッシュヒット）と
 ///    上流 `exposure` 変更（NFR-11 対象外：等倍上流＋ヒストグラム＋SEAM_NODE 再縮小）を測る。
-/// 3. 24MP 段 3（750×500）の表示用ヒストグラム集計時間。
+/// 3. 24MP レベル 3（750×500）の表示用ヒストグラム集計時間。
 #[test]
 #[ignore]
 fn bench_auto_adjust_preview_24mp() {
@@ -1425,11 +1425,11 @@ fn bench_auto_adjust_preview_24mp() {
         }
     }
 
-    // 段 3 (750×500) 表示用ヒストグラム集計
+    // レベル 3 (750×500) 表示用ヒストグラム集計
     let Value::Image(img8) = &rgb8 else { panic!() };
     let lv3 = downscale(&img8.px, 3, &NoMonitor, None).unwrap();
     eprintln!(
-        "\n| 表示用ヒストグラム（段 3: 750×500）・スレッド | p50 ms | p95 ms | 最大 ms | 回数 |"
+        "\n| 表示用ヒストグラム（レベル 3: 750×500）・スレッド | p50 ms | p95 ms | 最大 ms | 回数 |"
     );
     eprintln!("|---|---|---|---|---|");
     for threads in [3, 4, 16] {
@@ -1437,11 +1437,11 @@ fn bench_auto_adjust_preview_24mp() {
         let s = p
             .install(|| measure(&clk, WARMUP, RUNS, |_| count_raster(&lv3, &NoMonitor)))
             .unwrap();
-        row(&format!("段 3 count_raster・{threads}"), &s);
+        row(&format!("レベル 3 count_raster・{threads}"), &s);
     }
 
-    // 24MP 段 2：自動操作の引数変更（NFR-11）と上流変更（対象外）
-    eprintln!("\n| 24MP 段 2 自動補正（案 1）・スレッド | p50 ms | p95 ms | 最大 ms | 回数 |");
+    // 24MP レベル 2：自動操作の引数変更（NFR-11）と上流変更（対象外）
+    eprintln!("\n| 24MP レベル 2 自動補正（案 1）・スレッド | p50 ms | p95 ms | 最大 ms | 回数 |");
     eprintln!("|---|---|---|---|---|");
     let doc_al = |ev: f64, clip: f64| {
         chain(&[
@@ -1467,7 +1467,7 @@ fn bench_auto_adjust_preview_24mp() {
             let shapes: BTreeMap<InputId, _> =
                 inputs.iter().map(|(k, v)| (*k, v.value.shape())).collect();
 
-            // (a) auto_levels 引数変更（NFR-11：SEAM_NODE＋ヒストグラム当たり）
+            // (a) auto_levels 引数変更（NFR-11：SEAM_NODE＋ヒストグラムヒット）
             let mut cache = NodeCache::new(4 << 30);
             let warm = engine.compile(&doc_al(0.3, 0.05), &shapes).unwrap();
             let lp = engine.plan_level(&warm, 2).unwrap();
@@ -1505,7 +1505,7 @@ fn bench_auto_adjust_preview_24mp() {
                 &Stats::from_samples(samples).unwrap(),
             );
 
-            // (b) auto_white_balance 引数変更（NFR-11：SEAM_NODE＋ヒストグラム当たり）
+            // (b) auto_white_balance 引数変更（NFR-11：SEAM_NODE＋ヒストグラムヒット）
             let mut cache = NodeCache::new(4 << 30);
             let warm = engine.compile(&doc_wb(0.3, 5.0), &shapes).unwrap();
             let lp = engine.plan_level(&warm, 2).unwrap();

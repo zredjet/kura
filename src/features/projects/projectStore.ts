@@ -3,7 +3,7 @@ import { create } from 'zustand';
 import { dragOutTarget, type DragOutTargetDto } from '../../ipc/dragout';
 import { listProjects, type ProjectDto } from '../../ipc/projects';
 
-/** 登録したプロジェクトと持ち出し先（サイドバーの節・一覧の見出し・ドラッグの印。M15 段 6）。 */
+/** 登録したプロジェクトと持ち出し先（サイドバーの節・一覧の見出し・ドラッグのマーク。M15 段 6）。 */
 interface ProjectState {
   list: ProjectDto[];
   /** 持ち出し先（選んだもの・名前と形式に使うもの）。読む前は null。 */

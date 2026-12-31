@@ -4,39 +4,39 @@
 //!   再開だけ待つ。`--close-after-ms` は N ms 待ってジョブの途中でライブラリを閉じ、閉じるのにかかった時間を出す）
 //! - `download --library <path> <url>...`：アプリと同じジョブで取得してライブラリに入れる（M7 の確認用）
 //! - `check --library <path>`：件数と整合性（DB とファイルの食い違い）を表示する
-//! - `retired --library <path> [--again]`：退役する読み手と外した読み手（M16 段 10 で外した symphonia の Vorbis・AAC。
-//!   `kura_core::edit::retire::watched_ids`）で読んだ版の入力のうち、アンカーのないものの数（記録の識別子 × 版のファイルの状態
-//!   ごと）・移し終えた印・移したアンカーの数と大きさ・最後の移し替えのジョブの結果を出す（M16 段 5。アプリを閉じてから回す。DB を
-//!   読み取り専用で開き、ジョブもマイグレーションも動かさない）。残りがあれば失敗で終わる（段 10 の前に 0 を確かめた。外した読み手
-//!   の残りは作り直せない版）。`--again` は先に移し終えた印を消す（ライブラリを開いてロックを取る。次にアプリで開くと移し替えの
-//!   ジョブをまた積む。元や記録を直したあとのやり直しに）
+//! - `retired --library <path> [--again]`：退役する読み取り側と外した読み取り側（M16 段 10 で外した symphonia の Vorbis・AAC。
+//!   `kura_core::edit::retire::watched_ids`）で読んだバージョンの入力のうち、アンカーのないものの数（記録の識別子 × バージョンのファイルの状態
+//!   ごと）・移し終えたフラグ・移したアンカーの数と大きさ・最後の移し替えのジョブの結果を出す（M16 段 5。アプリを閉じてから回す。DB を
+//!   読み取り専用で開き、ジョブもマイグレーションも動かさない）。残りがあれば失敗で終わる（段 10 の前に 0 を確認した。外した読み取り側
+//!   の残りは作り直せないバージョン）。`--again` は先に移し終えたフラグを消す（ライブラリを開いてロックを取る。次にアプリで開くと移し替えの
+//!   ジョブをまた投入する。元や記録を修正したあとのやり直しに）
 //! - `seed --items <件数> --out <path> [--analysis pending|ready] [--audio <百分率>] [--no-art]`：ダミーライブラリを作る
-//!   （グリッドと起動時間の計測用。`--analysis ready` は画像・音声に偽の事実を入れて解析済みにし、音声には波形の段のファイルも
+//!   （グリッドと起動時間の計測用。`--analysis ready` は画像・音声にダミーの事実を入れて解析済みにし、音声には波形のレベルのファイルも
 //!   置く。`--audio` は音楽の割合、`--no-art` は音楽にジャケットを付けない（グリッドの実波形の計測。`seed` の冒頭））
 //! - `assets --out <dir>`：形式の表の画像・フォント・3D の行ごとの見本と、動画・音声の見本を書く（M11 の形式の網羅。
 //!   `assets` の冒頭）
-//! - `selftest-library --out <path> [--web <dir>] [--font <ttf>]`：kura:// と CSP を実機で確かめるライブラリ
+//! - `selftest-library --out <path> [--web <dir>] [--font <ttf>]`：kura:// と CSP を実機で確認するライブラリ
 //!   （`VITE_KURA_SELFTEST=1` のフロントが試す。`selftest` の冒頭）
 //! - `bench query --library <path> [--fake-facts]`：一覧の取得の速さを測る（`--fake-facts` は素材の事実の擬似の行を
-//!   入れて、透過・ループ・ラウドネスなどの検索も測り、終わったら消す。`bench_facts` の冒頭）
+//!   入れて、透過・ループ・ラウドネスなどの検索も計測し、終わったら消す。`bench_facts` の冒頭）
 //! - `bench thumbs --src <画像のフォルダ> [--threads N]`：画像サムネイルの速さを測る（NFR-04）
 //! - `bench thumbs-job --src <dir> [--threads N] [--engine-cap MiB] [--no-engine] [--out <dir>]`：サムネイルのジョブ
-//!   （道の割り振り・エンジンの道の予算込み）の速さを測る（NFR-04。M11。`bench_thumbs` の冒頭）
+//!   （経路の割り振り・エンジンの経路の予算込み）の速さを測る（NFR-04。M11。`bench_thumbs` の冒頭）
 //! - `bench migrate (--library <path> | --items <件数> [--history]) [--runs 3]`：マイグレーションの時間と照合
 //!   （docs/data-model.md §5。`bench_migrate` の冒頭）
-//! - `bench svg-worker [--src <dir>] [--limit N] [--parallel N] [--spawns N]`：SVG の働き手（別のプロセスで読む。決定 23）の
-//!   子の起動の手間と、ふつうの SVG をプロセスの中と働き手で読んだ時間・結果の一致（`bench_svg` の冒頭）
+//! - `bench svg-worker [--src <dir>] [--limit N] [--parallel N] [--spawns N]`：SVG のワーカー（別のプロセスで読む。決定 23）の
+//!   子の起動の計算コストと、ふつうの SVG をプロセスの中とワーカーで読んだ時間・結果の一致（`bench_svg` の冒頭）
 //! - `bench analyze --kind image|audio [--limit N] [--src <dir>] [--json <file>]`：解析のジョブの件数/秒・1 件の
 //!   p50・p95・ピークのメモリ（`bench_analyze` の冒頭）
 //! - `bench edit [--quick] [--threads 3,4,16] [--photo <file>] [--json <file>] [--markdown <file>] …`：編集の性能
 //!   （NFR-11〜17。`bench_edit` の冒頭）
-//! - `edit shape --in <file>` / `edit render --doc <文書.json> --in <file> --out <file>`：編集のエンジンを手で確かめる（docs/editing.md）
+//! - `edit shape --in <file>` / `edit render --doc <文書.json> --in <file> --out <file>`：編集のエンジンを手動で確認する（docs/editing.md）
 //! - `edit crash-loop --library <新しい場所> [--runs 50] [--seed 1] [--audio-minutes 0] [--batch [N]]`：保存を繰り返す子を SIGKILL しては開き直し、食い違いを数える
-//!   （M12。`--batch` は一括加工のジョブを落とし、どのアイテムもちょうど 1 回だけ当てたかを確かめる。M14。`crash_loop` の冒頭）
+//!   （M12。`--batch` は一括加工のジョブを落とし、どのアイテムもちょうど 1 回だけ適用したかを確認する。M14。`crash_loop` の冒頭）
 //! - `vorbis-quality --out <dir> [--quick] [--input <file>]... [--reference <音>/<ラベル>=<ogg>]...`：
 //!   自作の Ogg Vorbis のエンコーダの品質を記録する（M10 段 7。`vorbis_quality` の冒頭）
 
-/// アプリと同じ確保器（大きな確保を OS へすぐ返す。計測をアプリに合わせる。SVG の働き手のときだけ確保の上限を付ける）。
+/// アプリと同じ確保器（大きな確保を OS へすぐ返す。計測をアプリに合わせる。SVG のワーカーのときだけ確保の上限を付ける）。
 #[global_allocator]
 static ALLOC: kura_mac::ReturningAllocator = kura_mac::ReturningAllocator::new();
 
@@ -74,9 +74,9 @@ const USAGE: &str = "使い方: kura-devtools import --library <path> [--create]
                      retired --library <path> [--again] | \
                      vorbis-quality --out <dir> [--quick] [--input <file>]... [--reference <音>/<ラベル>=<ogg>]...";
 
-/// アプリと同じ libmalloc の設定（アプリは Info.plist の `LSEnvironment`。ADR-183）で動くように、なければ付けて自分を起こし直す
+/// アプリと同じ libmalloc の設定（アプリは Info.plist の `LSEnvironment`。ADR-183）で動くように、なければ付けて自分を再起動する
 /// （libmalloc は起動のときに読むので、走り出してからは変えられない。計測をアプリに合わせる）。比べるときは値を `0` にして起動
-/// する。起こし直せなければ理由を返し、そのまま続ける（戻ってくるのは起こし直せなかったときだけ）。
+/// する。再起動できなければ理由を返し、そのまま続ける（戻ってくるのは再起動できなかったときだけ）。
 #[cfg(unix)]
 fn with_app_malloc() -> Option<std::io::Error> {
     use std::os::unix::process::CommandExt;
@@ -101,11 +101,11 @@ fn with_app_malloc() -> Option<std::io::Error> {
 }
 
 fn main() -> ExitCode {
-    // SVG の働き手として起動された（アプリと同じ組で SVG を読むとき、自分を `--kura-svg-worker` 付きで起動する。決定 23）
+    // SVG のワーカーとして起動された（アプリと同じ組で SVG を読むとき、自分を `--kura-svg-worker` 付きで起動する。決定 23）
     if svg_worker::is_worker_invocation() {
         return svg_worker::serve(&kura_mac::pinned_options(), ALLOC.meter());
     }
-    // ML の働き手として起動された（`--kura-ml-worker`。M26 段 2・ADR-272）
+    // ML のワーカーとして起動された（`--kura-ml-worker`。M26 段 2・ADR-272）
     if kura_core::ml_worker::is_worker_invocation() {
         return kura_core::ml_worker::serve(&kura_mac::VisionMlBackend, ALLOC.meter());
     }
@@ -115,7 +115,7 @@ fn main() -> ExitCode {
         .with_target(false)
         .init();
     if let Some(err) = restart_failed {
-        tracing::warn!("アプリと同じ確保の設定で起こし直せません: {err}");
+        tracing::warn!("アプリと同じ確保の設定で起動し直せません: {err}");
     }
 
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -145,7 +145,7 @@ struct Args {
     library: PathBuf,
     create: bool,
     sources: Vec<PathBuf>,
-    /// 取り込みを積んでからこれだけ待ってライブラリを閉じ、閉じるのにかかった時間を出す（終わるのを待たない）。
+    /// 取り込みを投入してからこれだけ待ってライブラリを閉じ、閉じるのにかかった時間を出す（終わるのを待たない）。
     close_after: Option<Duration>,
 }
 
@@ -176,7 +176,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
     })
 }
 
-/// アプリ（src-tauri の `MacEngineFactory`）と同じエンジンの部品の作り方：物理メモリは kura-mac、コーデックの組は
+/// アプリ（src-tauri の `MacEngineFactory`）と同じエンジンの部品の作り方：物理メモリは kura-mac、コーデックセットは
 /// [`app_codecs`]。
 struct MacEngineFactory;
 
@@ -197,29 +197,29 @@ impl EngineFactory for MacEngineFactory {
     }
 }
 
-/// アプリと同じコーデックの組：固定の段（SVG の文字はシステムのフォント）→ macOS → ffmpeg。SVG は自分を働き手として起動した
-/// 別のプロセスで読む（決定 23。`svg_worker`）。`work_dir` は ffmpeg の一時ファイルの置き場。
+/// アプリと同じコーデックセット：固定の段（SVG の文字はシステムのフォント）→ macOS → ffmpeg。SVG は自分をワーカーとして起動した
+/// 別のプロセスで読む（決定 23。`svg_worker`）。`work_dir` は ffmpeg の一時ファイルの保存場所。
 pub(crate) fn app_codecs(work_dir: &std::path::Path) -> CodecSet {
     let opts = kura_mac::pinned_options();
     let mut set = kura_mac::full_codec_set(&opts, work_dir);
     if let Some(cmd) = svg_worker_command()
         && let Err(e) = svg_worker::install(&mut set, &opts, cmd)
     {
-        tracing::error!("SVG の働き手を組めません: {e}");
+        tracing::error!("SVG のワーカーを準備できません: {e}");
     }
     set
 }
 
-/// SVG の働き手を起動するコマンド：自分の実行ファイル（`--kura-svg-worker` 付き。起動のたびに kura-mac の
+/// SVG のワーカーを起動するコマンド：自分の実行ファイル（`--kura-svg-worker` 付き。起動のたびに kura-mac の
 /// `current_executable` で今の場所を求める）。
 #[cfg(not(test))]
 fn svg_worker_command() -> Option<WorkerCommand> {
     Some(WorkerCommand::own_exe(kura_mac::current_executable))
 }
 
-/// テストのハーネス（`target/<profile>/deps/kura_devtools-…`）は働き手になれないので、cargo が隣に作る実行ファイル
+/// テストのハーネス（`target/<profile>/deps/kura_devtools-…`）はワーカーになれないので、cargo が隣に作る実行ファイル
 /// （`target/<profile>/kura-devtools`。結合テスト `tests/svg_worker.rs` が使うので `cargo test -p kura-devtools` で作られる）を
-/// 働き手にする。なければ（単体テストだけを組んだとき）SVG はプロセスの中で読む。渡す前に、プロセスで 1 度だけ温める
+/// ワーカーにする。なければ（単体テストだけを組んだとき）SVG はプロセスの中で読む。渡す前に、プロセスで 1 度だけ温める
 /// （[`warm_up_svg_worker`]）。
 #[cfg(test)]
 fn svg_worker_command() -> Option<WorkerCommand> {
@@ -231,23 +231,23 @@ fn svg_worker_command() -> Option<WorkerCommand> {
     }
     WARMED.call_once(|| {
         if let Err(e) = warm_up_svg_worker(&bin) {
-            tracing::warn!("SVG の働き手を温められません（そのまま使います）: {e}");
+            tracing::warn!("SVG のワーカーを温められません（そのまま使います）: {e}");
         }
     });
     Some(WorkerCommand::new(bin, [svg_worker::WORKER_ARG]))
 }
 
-/// テストの働き手を温めるのを待つ上限（kura-core と結合テストの `tests/svg_worker.rs` が値の一致を確かめるときの上限と同じ）。
+/// テストのワーカーを温めるのを待つ上限（kura-core と結合テストの `tests/svg_worker.rs` が値の一致を確認するときの上限と同じ）。
 #[cfg(test)]
 const WARM_UP_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// テストの働き手 `bin` を、頼みを送らずに 1 度起こして終わるのを待つ（頼みが読めないエラーを返してすぐ終わる）。
+/// テストのワーカー `bin` を、要求を送らずに 1 度起動して終わるのを待つ（要求が読めないエラーを返してすぐ終わる）。
 ///
-/// macOS は、新しい実行ファイル（ビルドし直すたびに新しくなる）を最初に起動するとき、動かす前に確かめる。このデバッグの
-/// 実行ファイルで約 1 秒、確かめはシステムで 1 つずつなので、ほかのビルド・テストが新しい実行ファイルを起動していると
-/// その数だけ待つ（6 つ同時で 3〜8 秒）。待つのは起動（`spawn`）が戻ったあとなので、働き手の時間の上限（形は 2 秒）に
+/// macOS は、新しい実行ファイル（ビルドし直すたびに新しくなる）を最初に起動するとき、動かす前に確認する。このデバッグの
+/// 実行ファイルで約 1 秒、確認はシステムで 1 つずつなので、ほかのビルド・テストが新しい実行ファイルを起動していると
+/// その数だけ待つ（6 つ同時で 3〜8 秒）。待つのは起動（`spawn`）が戻ったあとなので、ワーカーの時間の上限（形は 2 秒）に
 /// 数えられ、最初に読む SVG が「SVG を読むのに時間がかかりすぎます」で失敗になる（`assets` の形式の網羅のテストの
-/// text.svg。全体の実行でときどき落ちた）。アプリの働き手は動いている自分の実行ファイルなので、この待ちはない。時間の
+/// text.svg。全体の実行でときどき落ちた）。アプリのワーカーは動いている自分の実行ファイルなので、この待ちはない。時間の
 /// 上限はアプリと同じのまま、ここで最初の起動を済ませる（kura-core の `tests/svg_worker.rs` も、時間を測る前に温める）。
 #[cfg(test)]
 fn warm_up_svg_worker(bin: &std::path::Path) -> Result<(), String> {
@@ -257,7 +257,7 @@ fn warm_up_svg_worker(bin: &std::path::Path) -> Result<(), String> {
         .map_err(|e| format!("{} を起動できません: {e}", bin.display()))?;
     if !out.status.success() || out.stdout.is_empty() {
         return Err(format!(
-            "{} が答えずに終わりました（{}）",
+            "{} が応答せずに終わりました（{}）",
             bin.display(),
             out.status
         ));
@@ -265,7 +265,7 @@ fn warm_up_svg_worker(bin: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-/// アプリと同じ渡しもの（メディアの実装・エンジンの部品・DB を新しい版にするときの空きの確かめ）。知らせはログに出す。
+/// アプリと同じ渡しもの（メディアの実装・エンジンの部品・DB を新しいバージョンにするときの空きの確認）。通知はログに出す。
 fn services() -> Services {
     Services::new(kura_mac::media_backend())
         .with_engine(Arc::new(MacEngineFactory))
@@ -305,7 +305,7 @@ fn download(args: &[String]) -> Result<(), String> {
             redownload: false,
         };
         let id = start_download(session.jobs(), &input).map_err(|e| e.to_string())?;
-        tracing::info!(id, url = %url.display(), "ダウンロードを積みました");
+        tracing::info!(id, url = %url.display(), "ダウンロードを投入しました");
     }
     if !session.jobs().wait_idle(Duration::from_secs(3600)) {
         return Err("1 時間待っても終わりませんでした".into());
@@ -352,11 +352,11 @@ fn import(args: &[String]) -> Result<(), String> {
             options: ImportOptions::default(),
         };
         let id = start_import(session.jobs(), &input).map_err(|e| e.to_string())?;
-        tracing::info!(id, "取り込みを積みました");
+        tracing::info!(id, "取り込みを投入しました");
     }
     session.wait_ready();
     if let Some(after) = args.close_after {
-        // 動いているジョブ（サムネイル・解析が SVG の働き手を待っているところなど）の途中で閉じる
+        // 動いているジョブ（サムネイル・解析が SVG のワーカーを待っているところなど）の途中で閉じる
         std::thread::sleep(after);
         let started = std::time::Instant::now();
         drop(session);
@@ -399,8 +399,8 @@ fn check(args: &[String]) -> Result<(), String> {
     report(&session)
 }
 
-/// 退役する読み手・外した読み手で読んだ、アンカーのない版の入力を数える（M16 段 5・10。`kura_core::edit::retire::remaining_in`）。
-/// `--again` は先に移し終えた印を消す（`retire::forget`）。残りがあれば失敗で終わる。
+/// 退役する読み取り側・外した読み取り側で読んだ、アンカーのないバージョンの入力を数える（M16 段 5・10。`kura_core::edit::retire::remaining_in`）。
+/// `--again` は先に移し終えたフラグを消す（`retire::forget`）。残りがあれば失敗で終わる。
 fn retired(args: &[String]) -> Result<(), String> {
     let again = args.iter().any(|a| a == "--again");
     let rest: Vec<String> = args.iter().filter(|a| *a != "--again").cloned().collect();
@@ -410,14 +410,14 @@ fn retired(args: &[String]) -> Result<(), String> {
         kura_core::edit::retire::forget(lib.db()).map_err(|e| e.to_string())?;
         drop(lib);
         tracing::info!(
-            "移し終えた印を消しました（次にアプリで開くと、移し替えのジョブをまた積みます）"
+            "移し終えたフラグを消しました（次にアプリで開くと、移し替えのジョブをまた投入します）"
         );
     }
     let ids = kura_core::edit::retire::watched_ids();
     let left =
         kura_core::edit::retire::remaining_in(&args.library, &ids).map_err(|e| e.to_string())?;
     let json = serde_json::to_string_pretty(&left).map_err(|e| e.to_string())?;
-    tracing::info!("退役する読み手の移し替え：\n{json}");
+    tracing::info!("退役する読み取り側の移し替え：\n{json}");
     let gone: u64 = left
         .by_codec
         .iter()
@@ -425,16 +425,16 @@ fn retired(args: &[String]) -> Result<(), String> {
         .map(|(_, states)| states.values().sum::<u64>())
         .sum();
     if left.total == 0 {
-        tracing::info!("アンカーのない旧版の読み取りは残っていません");
+        tracing::info!("アンカーのない旧バージョンの読み取りは残っていません");
         Ok(())
     } else if gone > 0 {
         Err(format!(
-            "外した読み手で読んだ、アンカーのない版の入力が {gone} 件あります（このアプリでは作り直せません：DecoderGone。外す前の版のアプリで移し替えのジョブを回す必要がありました）。退役する読み手の残りは {} 件",
+            "外した読み取り側で読んだ、アンカーのないバージョンの入力が {gone} 件あります（このアプリでは作り直せません：DecoderGone。外す前のバージョンのアプリで移し替えのジョブを回す必要がありました）。退役する読み取り側の残りは {} 件",
             left.total - gone
         ))
     } else {
         Err(format!(
-            "アンカーのない旧版の読み取りが {} 件残っています（アプリで開いて移し替えのジョブを回し、移せないものは理由をジョブのログで確かめてください。直したあとは --again）",
+            "アンカーのない旧バージョンの読み取りが {} 件残っています（アプリで開いて移し替えのジョブを回し、移せないものは理由をジョブのログで確認してください。修正したあとは --again）",
             left.total
         ))
     }
@@ -467,8 +467,8 @@ mod tests {
 
     use super::*;
 
-    /// 開く道はアプリと同じ部品を渡す：エンジンはライブラリごとに、使うまで作らない。作ると、予算は物理メモリから決まり、
-    /// コーデックの組は macOS の段と、システムのフォント（文字を含む SVG を読める）を持つ。
+    /// 開く経路はアプリと同じ部品を渡す：エンジンはライブラリごとに、使うまで作らない。作ると、予算は物理メモリから決まり、
+    /// コーデックセットは macOS の段と、システムのフォント（文字を含む SVG を読める）を持つ。
     #[test]
     fn sessions_get_the_same_engine_as_the_app() {
         let dir = tempfile::tempdir().unwrap();
@@ -503,7 +503,7 @@ mod tests {
                 heic.read
             );
             let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40"><text x="4" y="30" font-family="sans-serif" font-size="24">Kq</text></svg>"##;
-            // 働き手はアプリと同じ時間の上限で読む。ビルドしたばかりの働き手の最初の起動の待ち（ワークスペースのテストで
+            // ワーカーはアプリと同じ時間の上限で読む。ビルドしたばかりのワーカーの最初の起動の待ち（ワークスペースのテストで
             // 時間切れになった原因）は、組を作るときに済ませてある（`warm_up_svg_worker`）
             let (value, _) = codecs
                 .decode(
@@ -518,8 +518,8 @@ mod tests {
         }
     }
 
-    /// テストの働き手を温めると、頼みのない働き手が答えて終わるのを待つ（隣の実行ファイルがあるとき。単体テストだけを組んだ
-    /// ときは働き手がないので確かめない）。働き手でないもの（答えを書かずに終わる）・起動できないものは誤りにする。
+    /// テストのワーカーを温めると、要求のないワーカーが応答して終わるのを待つ（隣の実行ファイルがあるとき。単体テストだけを組んだ
+    /// ときはワーカーがないので確認しない）。ワーカーでないもの（結果を書かずに終わる）・起動できないものはエラーにする。
     #[test]
     fn warming_up_the_test_worker_waits_for_its_answer() {
         let exe = std::env::current_exe().unwrap();
@@ -534,7 +534,7 @@ mod tests {
             warm_up_svg_worker(&bin).unwrap();
         }
         let err = warm_up_svg_worker(std::path::Path::new("/usr/bin/true")).unwrap_err();
-        assert!(err.contains("答えずに終わりました"), "{err}");
+        assert!(err.contains("応答せずに終わりました"), "{err}");
         let err =
             warm_up_svg_worker(std::path::Path::new("/nonexistent/kura-devtools")).unwrap_err();
         assert!(err.contains("起動できません"), "{err}");

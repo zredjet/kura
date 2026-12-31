@@ -5,8 +5,8 @@
 //!   `size == None` で `expand` の `±90°`・全 `canvas` の `±180°` は `image.rotate90` と画素・形式・メタデータ
 //!   （`SpaceMap::Affine`）とも完全に一致する。`0°`（`size == None`）は入力をそのまま返す（タイル共有）。
 //!   `±90°` の `crop`/`keep` や `size` 指定時の中心揃えは `geom::anchor_offset(outer, inner, 1)` で凍結する。
-//! - 任意の角度は `crate::math` の `sin`/`cos` で逆写しを行う（`Numeric::Float`）。
-//!   - `nearest`：逆に写した点を含む画素 1 つ（`⌊x⌋, ⌊y⌋`）。
+//! - 任意の角度は `crate::math` の `sin`/`cos` で逆写像を行う（`Numeric::Float`）。
+//!   - `nearest`：逆に写像した点を含む画素 1 つ（`⌊x⌋, ⌊y⌋`）。
 //!   - `bilinear`・`lanczos3`：線形光の乗算済み `f32`（`imaging::linear::tables` の `dec` と `Tables::encode`）で
 //!     横→縦の順に 2 次元分離畳み込みを行う。`lanczos3` は `f > 0.5` の折り返し（対称・桁落ち回避）と
 //!     軸ごと 3 回の三角関数（`sin(πg)`・`sin(πg/3)`・`cos(πg/3)`）の加法定理で重みを凍結する。
@@ -16,7 +16,7 @@
 //!   - `keep`：`W × H`。画像の外は透明 `(0, 0, 0, 0)` として畳む。
 //!   - `expand`：`max(1, ⌈W|cos θ| + H|sin θ|⌉) × max(1, ⌈W|sin θ| + H|cos θ|⌉)`（`ceil`）。画像の外は透明として畳む。
 //! - 隠し引数 `size`（`Option<Size>`、`hidden: true`、`Origin::Source`）：指定時はその大きさで中心揃えにする
-//!   （プレビュー段 `k ≥ 1` で等倍出力の `⌈n/2^k⌉` を指定するために用いる。段 1 以上では `lanczos3` を `bilinear` へ替える）。
+//!   （プレビューレベル `k ≥ 1` で等倍出力の `⌈n/2^k⌉` を指定するために用いる。レベル 1 以上では `lanczos3` を `bilinear` へ替える）。
 
 use std::sync::Arc;
 
@@ -61,7 +61,7 @@ pub enum RotateFilter {
 }
 
 impl RotateFilter {
-    /// `Reach::Rotate`・タイル切り出し用の核の半径。
+    /// `Reach::Rotate`・タイル切り出し用のカーネルの半径。
     fn radius(self) -> u32 {
         match self {
             Self::Nearest => 0,
@@ -94,7 +94,7 @@ pub struct RotateParams {
     pub canvas: RotateCanvas,
     /// 補間（既定 `bilinear`）。
     pub filter: RotateFilter,
-    /// 出力の大きさの固定指定（プレビュー段用。画面には出さない。既定 `null`）。
+    /// 出力の大きさの固定指定（プレビューレベル用。画面には出さない。既定 `null`）。
     pub size: Option<Size>,
 }
 
@@ -325,7 +325,7 @@ pub fn inverse_point(
     Some((sx, sy))
 }
 
-/// 確定した入力大きさ `(iw, ih)` に対する出力大きさ `(ow, oh)`（上限は呼び手が確認する）。
+/// 確定した入力大きさ `(iw, ih)` に対する出力大きさ `(ow, oh)`（上限は呼び出し側が確認する）。
 pub(crate) fn out_size_exact(p: &RotateParams, iw: u64, ih: u64) -> (u64, u64) {
     if let Some(s) = p.size {
         return (u64::from(s.w), u64::from(s.h));
@@ -653,7 +653,7 @@ fn rotate_arbitrary(
 
         let out_row = t.w as usize * out_bpp;
 
-        // 最近傍は線形光へ変換せず、読んだ raw から直接写す
+        // 最近傍は線形光へ変換せず、読んだ raw から直接コピーする
         if filter == RotateFilter::Nearest {
             if !clamp_edge {
                 out.fill(0);
@@ -978,7 +978,7 @@ fn rotate_arbitrary(
     }
 }
 
-/// 全体の描画と範囲の描画の共通本体（値・写し方・上限チェックを共有）。
+/// 全体の描画と範囲の描画の共通本体（値・写像方法・上限チェックを共有）。
 fn rotate_value(
     p: &RotateParams,
     inputs: &[&Value],
@@ -1155,7 +1155,7 @@ impl Op for Rotate {
         let Some(Shape::Image { w, h, fmt }) = inputs.first().copied() else {
             return Work::ZERO;
         };
-        // 45° 回転で 256×256 タイルを逆写しした最大切り出し窓の 1 辺：⌈256√2⌉ + 2(r + 1) + 2
+        // 45° 回転で 256×256 タイルを逆写像した最大切り出し窓の 1 辺：⌈256√2⌉ + 2(r + 1) + 2
         let r = u64::from(p.filter.radius());
         let max_side = 363u64
             .saturating_add(2 * (r + 1))
@@ -1389,7 +1389,7 @@ impl Op for Rotate {
             RotateFilter::Lanczos3 => RotateFilter::Bilinear,
             other => other,
         };
-        // 90° 倍数かつ size なしのうち、±90° crop 以外は段入力から自然に ⌈等倍/2^k⌉ になるため size: None を維持
+        // 90° 倍数かつ size なしのうち、±90° crop 以外はレベル入力から自然に ⌈等倍/2^k⌉ になるため size: None を維持
         if p.size.is_none()
             && let Some(ra) = right_angle(p.angle)
             && !(matches!(ra, RightAngle::Cw90 | RightAngle::Ccw90)
@@ -1749,7 +1749,7 @@ mod tests {
         );
     }
 
-    /// 極端なアスペクト比 `32768×1` の `45° expand`（23171×23171 = 5.37億画素）が `infer`・`apply` とも上限で断られる。
+    /// 極端なアスペクト比 `32768×1` の `45° expand`（23171×23171 = 5.37億画素）が `infer`・`apply` とも上限で拒否される。
     #[test]
     fn extreme_aspect_expand_rejected_by_limits() {
         let limits = Limits::default();
@@ -1768,7 +1768,7 @@ mod tests {
         let issues = Rotate::infer(&p, &[shape], &cx).unwrap_err();
         assert_eq!(issues.0[0].code, IssueCode::TooLarge);
 
-        // 直接 apply を厳しい上限で呼んでも確保前に Limit で断る
+        // 直接 apply を厳しい上限で呼んでも確保前に Limit で拒否する
         let small = InputGen::Noise {
             w: 20,
             h: 1,
@@ -2004,7 +2004,7 @@ mod tests {
         assert_eq!(got_at.size, Some(Size { w: 51, h: 26 }));
     }
 
-    /// 範囲外・不正 `size`（0 や範囲外角度）・フレーム列入力を断る。
+    /// 範囲外・不正 `size`（0 や範囲外角度）・フレーム列入力を拒否する。
     #[test]
     fn rejects_invalid_params_and_frames() {
         let img = InputGen::Noise {

@@ -1,16 +1,16 @@
 //! FLAC（読み書きとも自作。どちらも Pinned で整数だけ）。
 //!
 //! - 読む（`flac-symphonia-dec/1`。M16 段 1 で symphonia から自作の `flac_read` に替えた。値は同じなので識別子はそのまま。
-//!   ADR-216）：STREAMINFO の MD5 を照らし、合わなければ壊れたファイル。標本は 32 ビットに左詰めした整数を
-//!   `pcm::int_to_f32(v, 32)`（WAV・AIFF と同じ値）。元の形式のビット数は入れ物の幅（8・16・24・32）。Vorbis コメントの
+//!   ADR-216）：STREAMINFO の MD5 を照合し、合わなければ壊れたファイル。サンプルは 32 ビットに左詰めした整数を
+//!   `pcm::int_to_f32(v, 32)`（WAV・AIFF と同じ値）。元の形式のビット数はコンテナの幅（8・16・24・32）。Vorbis コメントの
 //!   タグ・LOOPSTART・LOOPLENGTH を読む（`common::meta_from_tags`）。
 //! - 書く（`flac-kura-enc/1`。ADR-148）：8・16・24 ビットの整数（`pcm::quantize`）、1〜8 チャンネル、レートは 1〜655,350 Hz。
 //!   ブロックは 4,096 フレームの固定（最後だけ短い。STREAMINFO の最小・最大のブロックは 4,096）。サブフレームは定数・生・固定の予測子 0〜4 から最小のビット数のものを
 //!   選び（下位の 0 のビット（wasted bits）も使う）、残差は分割ライス（分割の次数 0〜8。パラメタは平均から見積もって
 //!   前後を正確に比べる。14 を超えれば RICE2）。ステレオは独立・左と差・差と右・中央と差の 4 通りから最小を選ぶ。
 //!   どれも整数だけで決まるので、すべてのターゲットで同じバイト列（R2）。フレームは互いに独立なので並列に作り、番号の順に
-//!   並べる。STREAMINFO には最小・最大のブロック（最後のブロックを除く）とフレームの大きさ、総フレーム数、標本の MD5
-//!   （リトルエンディアンの入れ物の幅で並べたもの）を書く。VORBIS_COMMENT（vendor は "kura"）にタグと LOOPSTART・
+//!   並べる。STREAMINFO には最小・最大のブロック（最後のブロックを除く）とフレームの大きさ、総フレーム数、サンプルの MD5
+//!   （リトルエンディアンのコンテナの幅で並べたもの）を書く。VORBIS_COMMENT（vendor は "kura"）にタグと LOOPSTART・
 //!   LOOPLENGTH を書く。SEEKTABLE・PADDING は書かない。
 
 use std::io::{BufReader, Write};
@@ -37,7 +37,7 @@ use crate::value::{AudioSource, Value};
 /// FLAC の読み書き。
 pub struct FlacCodec;
 
-/// 書き出しの約束の版。
+/// 書き出しの規約のバージョン。
 const ENC_ID: &str = "flac-kura-enc/1";
 /// ブロックの大きさ（フレーム）。
 const BLOCK: usize = 4_096;
@@ -149,8 +149,8 @@ impl Decoder for FlacCodec {
         true
     }
 
-    /// 読み口の作業領域（前の symphonia の読み口の 4 MiB のまま見込む。今の自作の読み手は 64 KiB）と、1 フレーム（65,535
-    /// フレームまで）の標本の写し（i32 と f32）。読み手が持つメタデータは [`Decoder::held_bytes`] で数える。
+    /// リーダーの作業領域（前の symphonia のリーダーの 4 MiB のまま見込む。今の自作のリーダーは 64 KiB）と、1 フレーム（65,535
+    /// フレームまで）のサンプルのコピー（i32 と f32）。リーダーが持つメタデータは [`Decoder::held_bytes`] で数える。
     fn stream_work_bytes(&self, _format: &str, shape: &Shape, _len: u64) -> u64 {
         let Shape::Audio { channels, .. } = shape else {
             return 0;
@@ -158,8 +158,8 @@ impl Decoder for FlacCodec {
         (4 << 20) + 65_536 * u64::from(*channels) * 8
     }
 
-    /// 読み手が開くときに読んで持ち続けるメタデータの箱（`codec::held`。前の symphonia の読み手が持った PICTURE・
-    /// APPLICATION・VORBIS_COMMENT などの見積もりのまま。今の自作の読み手が持つのは VORBIS_COMMENT のタグだけなので多め）。
+    /// リーダーが開くときに読んで持ち続けるメタデータのブロック（`codec::held`。前の symphonia のリーダーが持った PICTURE・
+    /// APPLICATION・VORBIS_COMMENT などの見積もりのまま。今の自作のリーダーが持つのは VORBIS_COMMENT のタグだけなので多め）。
     fn held_bytes(
         &self,
         src: &mut dyn ReadSeek,
@@ -201,8 +201,8 @@ fn shape_of(p: &Probe) -> Shape {
     }
 }
 
-/// FLAC を読んで標本を `out` に渡す（`decode`・`decode_stream` が通る）。STREAMINFO の MD5 は最後に照らす（合わなければ、
-/// 渡した標本はすべて無効：`DecodeSink` の約束）。
+/// FLAC を読んでサンプルを `out` に渡す（`decode`・`decode_stream` が通る）。STREAMINFO の MD5 は最後に照合する（合わなければ、
+/// 渡したサンプルはすべて無効：`DecodeSink` の規約）。
 fn decode_media(
     media: &mut Media<'_>,
     limits: &Limits,
@@ -231,7 +231,7 @@ fn decode_media(
     out.end(meta)
 }
 
-/// ビットの書き手（上位のビットから）。
+/// ビットのライター（上位のビットから）。
 struct Bits {
     buf: Vec<u8>,
     acc: u64,
@@ -573,7 +573,7 @@ fn size_code(bps: u32) -> u64 {
     }
 }
 
-/// 1 フレーム（フレームの番号 `no`、各チャンネルの標本 `xs`）のバイト列。
+/// 1 フレーム（フレームの番号 `no`、各チャンネルのサンプル `xs`）のバイト列。
 fn frame(no: u64, xs: &[Vec<i64>], rate: u32, bps: u32) -> Vec<u8> {
     let nch = xs.len();
     let n = xs[0].len();
@@ -739,7 +739,7 @@ impl Encoder for FlacCodec {
                 "FLAC には音声だけを書けます".into(),
             ));
         };
-        // 値も流して書く口を通る（実装は 1 つ）。最後に STREAMINFO を直すのでメモリに書いてから写す（フレームを全部持つ
+        // 値もストリーミングで書く API を通る（実装は 1 つ）。最後に STREAMINFO を修正するのでメモリに書いてからコピーする（フレームを全部持つ
         // のは前と同じ量）
         let mut src = ValueProducer::new(a);
         let mut buf = std::io::Cursor::new(Vec::new());
@@ -752,7 +752,7 @@ impl Encoder for FlacCodec {
         format == "flac"
     }
 
-    /// 窓 1 つ（`stream::WINDOW_FRAMES` フレーム）の量子化した標本（i64）と書いたフレーム（入れ物の幅まで）、MD5 の作業列。
+    /// 窓 1 つ（`stream::WINDOW_FRAMES` フレーム）の量子化したサンプル（i64）と書いたフレーム（コンテナの幅まで）、MD5 の作業列。
     fn stream_work_bytes(&self, _format: &str, shape: &Shape, _opts: &serde_json::Value) -> u64 {
         let (channels, frames) = match shape {
             Shape::Audio {
@@ -770,7 +770,7 @@ impl Encoder for FlacCodec {
 
     /// `fLaC` ＋ STREAMINFO（最小・最大のフレームの大きさと MD5 は仮の 0）＋ VORBIS_COMMENT を書き、窓ごとに `par_blocks` で
     /// ブロック（4,096。チャンクの約数なので窓の境はブロックの境）のフレームを作って順に書き、MD5 も窓ごとに足す。最後に
-    /// STREAMINFO へ戻って直し、終わりへ戻る（値を書くときと同じバイト列）。
+    /// STREAMINFO へ戻って修正し、終わりへ戻る（値を書くときと同じバイト列）。
     fn encode_stream(
         &self,
         src: &mut dyn AudioProducer,
@@ -849,7 +849,7 @@ impl Encoder for FlacCodec {
         src.produce(None, &mut sink, mon)?;
         if sink.next != total64 {
             return Err(EngineError::Internal(format!(
-                "流した長さが形と違います（{} / {total64}）",
+                "ストリームの長さが形と違います（{} / {total64}）",
                 sink.next
             )));
         }
@@ -863,7 +863,7 @@ impl Encoder for FlacCodec {
         } = sink;
         let digest = md5.finalize();
         let si = streaminfo(if min_fs == u32::MAX { 0 } else { min_fs }, max_fs, &digest);
-        // STREAMINFO の本体は fLaC（4）とブロックの頭（4）のあと
+        // STREAMINFO の本体は fLaC（4）とブロックのヘッダ（4）のあと
         out.seek(std::io::SeekFrom::Start(origin + 8))?;
         out.write_all(&si)?;
         let end = origin + head.len() as u64 + written;
@@ -872,7 +872,7 @@ impl Encoder for FlacCodec {
     }
 }
 
-/// 流れの窓をフレームにして書く受け手（[`FlacCodec`] の `encode_stream`）。
+/// ストリームの窓をフレームにして書く受け手（[`FlacCodec`] の `encode_stream`）。
 struct FlacSink<'o> {
     out: &'o mut dyn WriteSeek,
     bits: u16,
@@ -889,7 +889,7 @@ impl crate::audio::stream::AudioSink for FlacSink<'_> {
     fn begin(&mut self, info: &crate::audio::stream::StreamInfo) -> Result<(), EngineError> {
         if info.channels != self.nch {
             return Err(EngineError::Internal(
-                "書く流れのチャンネルの数が違います".into(),
+                "書くストリームのチャンネルの数が違います".into(),
             ));
         }
         self.next = 0;
@@ -904,7 +904,7 @@ impl crate::audio::stream::AudioSink for FlacSink<'_> {
     ) -> Result<(), EngineError> {
         if start != self.next || !start.is_multiple_of(BLOCK as u64) || planes.len() != self.nch {
             return Err(EngineError::Internal(format!(
-                "書く流れの窓が続いていないかブロックに揃っていません（{start} から。次は {}）",
+                "書くストリームの窓が続いていないかブロックに揃っていません（{start} から。次は {}）",
                 self.next
             )));
         }
@@ -929,7 +929,7 @@ impl crate::audio::stream::AudioSink for FlacSink<'_> {
             self.max_fs = self.max_fs.max(n);
         }
         drop(frames);
-        // 標本の MD5（入れ物の幅のリトルエンディアンを、フレームの順・チャンネルの順に）
+        // サンプルの MD5（コンテナの幅のリトルエンディアンを、フレームの順・チャンネルの順に）
         let bytes = usize::from(bits / 8);
         let mut buf = Vec::with_capacity(BLOCK * self.nch * bytes);
         let mut i = 0usize;

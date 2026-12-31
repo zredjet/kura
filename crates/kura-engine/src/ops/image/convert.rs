@@ -188,8 +188,8 @@ fn pixels_of(input: &Shape) -> (u64, u64) {
     }
 }
 
-/// 推論で上限と照らす Indexed8 への作業領域（段 4 からの式。変えると断る入力が変わるので凍結する）：1 フレームの RGBA と
-/// 色の並び（8 バイト／画素）と、全フレームの色の表と併合の写し（最大で全画素の数 × 32 バイト）。
+/// 推論で上限と照合する Indexed8 への作業領域（段 4 からの式。変えると拒否する入力が変わるので凍結する）：1 フレームの RGBA と
+/// 色の並び（8 バイト／画素）と、全フレームの色の表と併合のコピー（最大で全画素の数 × 32 バイト）。
 fn infer_work(input: &Shape) -> u64 {
     let (frame_px, frames) = pixels_of(input);
     let colors = frame_px.saturating_mul(frames).min(1 << 32);
@@ -199,12 +199,12 @@ fn infer_work(input: &Shape) -> u64 {
 }
 
 /// メモリの予算に使う Indexed8 への作業領域（`apply` が実際に持つものの上限。`infer_work` 以上）。違う色の数は最大で
-/// 全画素の数（2³² で頭打ち）とみなす。
-/// - 1 フレームあたり 16 バイト／画素：RGBA8 の写し 2 つ（`convert_raster` と `to_rows`。8）、色の並び（4）とその並べ替えの
+/// 全画素の数（2³² で上限）とみなす。
+/// - 1 フレームあたり 16 バイト／画素：RGBA8 のコピー 2 つ（`convert_raster` と `to_rows`。8）、色の並び（4）とその並べ替えの
 ///   作業（4）。
-/// - 色あたり：色の表（`(u32, u64)` の 16 バイト。1 つずつ伸ばすので容量は最大 2 倍で 32）、メディアンカットの最初の写し（16）、
-///   箱を分けるたびに右の半分を新しく持つ分（分け方の段ごとに 8。段の数は ⌈log2 colors⌉ ≤ 8）。
-/// - フレームの列：フレームごとの表を併合する間の写し（色あたり 32）。
+/// - 色あたり：色の表（`(u32, u64)` の 16 バイト。1 つずつ伸ばすので容量は最大 2 倍で 32）、メディアンカットの最初のコピー（16）、
+///   ボックスを分けるたびに右の半分を新しく持つ量（分け方の段ごとに 8。段の数は ⌈log2 colors⌉ ≤ 8）。
+/// - フレームの列：フレームごとの表を併合する間のコピー（色あたり 32）。
 ///
 /// 実測（2048² の乱数の Rgb8 を 256 色・誤差拡散。values 調査と段 10 で同じ）は、入力 12 MiB に対してピーク 418〜419 MB
 /// （入力と出力の値を引いた作業領域は 381 MiB）。この式は 512 MiB（約 1.3 倍）。`infer_work` は 160 MiB で、実測の約 1/2.4
@@ -247,7 +247,7 @@ impl Op for Convert {
 
     fn infer(p: &ConvertParams, inputs: &[Shape], cx: &InferCx<'_>) -> Result<Inferred, Issues> {
         expect_inputs(inputs, &Self::signature())?;
-        // Indexed8 へは作業領域が要る。上限（max_value_bytes）を超えるなら描く前に断る（式は `infer_work`。メモリの予算の
+        // Indexed8 へは作業領域が要る。上限（max_value_bytes）を超えるなら描く前に拒否する（式は `infer_work`。メモリの予算の
         // 見積もりは、実測に合わせた `work_bytes` で、こちらより大きい）
         if p.format == PixelFormat::Indexed8 {
             let work = infer_work(&inputs[0]);
@@ -293,7 +293,7 @@ impl Op for Convert {
     }
 
     fn work_bytes(p: &ConvertParams, inputs: &[Shape], _out: &Shape) -> Work {
-        // Indexed8 以外は 1 タイルずつ写すだけ（タイル 1 枚ぶんの一時の領域は数えない）
+        // Indexed8 以外は 1 タイルずつコピーするだけ（タイル 1 枚ぶんの一時の領域は数えない）
         match inputs.first() {
             Some(input) if p.format == PixelFormat::Indexed8 => {
                 Work::shared(indexed_work(input, p.colors))
@@ -331,7 +331,7 @@ impl Op for Convert {
             let rgba = rgba8_rows(px, mon)?;
             parts.push(histogram(&rgba, mon)?);
         }
-        // 木の形で併合する（フレームの数の 2 乗にならないように）
+        // ツリーの形で併合する（フレームの数の 2 乗にならないように）
         let hist = merge_all(parts, mon)?;
         cx.check()?;
         let palette = palette_for(&hist, colors, mon)?;
@@ -519,7 +519,7 @@ impl Op for Convert {
         )
     }
 
-    // 段 10：プレビューの段。Indexed8 へは等倍だけ（パレットの番号の意味を等倍と同じに保つ。減色は全体に依る）
+    // 段 10：プレビューのレベル。Indexed8 へは等倍だけ（パレットの番号の意味を等倍と同じに保つ。減色は全体に依る）
     fn preview(p: &ConvertParams) -> Preview {
         if p.format == PixelFormat::Indexed8 {
             Preview::FullOnly
@@ -601,7 +601,7 @@ mod tests {
         assert!(pal.unwrap().colors.len() <= 5);
     }
 
-    /// 予算の見積もり（work_bytes）は、推論で上限と照らす式以上。Indexed8 以外は 0。値の実測（2048² を 256 色）より大きい。
+    /// 予算の見積もり（work_bytes）は、推論で上限と照合する式以上。Indexed8 以外は 0。値の実測（2048² を 256 色）より大きい。
     #[test]
     fn work_covers_the_infer_formula_and_the_measurement() {
         use crate::shape::{Dim, Fullness};

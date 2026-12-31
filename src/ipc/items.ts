@@ -30,7 +30,7 @@ export type {
   TriageSnapshotDto,
 };
 
-/** 一覧でユニットを表す ID の印（`LIST_FLAG | unitId`。docs/architecture.md §3）。 */
+/** 一覧でユニットを表す ID のフラグ（`LIST_FLAG | unitId`。docs/architecture.md §3）。 */
 export const LIST_FLAG = 0x8000_0000;
 
 /** 一覧の ID がユニットか。 */
@@ -157,7 +157,7 @@ export async function queryIds(
   return parseIdList(buffer);
 }
 
-/** 見えている分の詳細（最大 200 件）。 */
+/** 表示範囲の詳細（最大 200 件）。 */
 export function getItems(ids: number[]): Promise<ItemSummaryDto[]> {
   return unwrap(commands.itemsGet(ids));
 }

@@ -112,7 +112,7 @@ mod tests {
         std::fs::write(path, bytes).unwrap();
     }
 
-    /// ライブラリに中身 `bytes` のアイテムを直接入れる。
+    /// ライブラリに内容 `bytes` のアイテムを直接入れる。
     fn add_existing(library: &Library, bytes: &'static [u8]) {
         let hash = *blake3::hash(bytes).as_bytes();
         let path = library.layout().content_path(&hash, "jpg");
@@ -153,7 +153,7 @@ mod tests {
         write(&src.join("dup-of-library.jpg"), b"already in library");
         write(&src.join("鎌倉/a.png"), b"aaaa");
         write(&src.join("鎌倉/a-copy.png"), b"aaaa"); // 取り込みの中で重なる
-        write(&src.join("鎌倉/b.png"), b"bbbb"); // サイズは同じだが中身が違う
+        write(&src.join("鎌倉/b.png"), b"bbbb"); // サイズは同じだが内容が違う
         write(&src.join("鎌倉/clip.mov"), b"movie!");
         write(&src.join("song.flac"), b"flac");
         write(&src.join("notes.txt"), b"skip");

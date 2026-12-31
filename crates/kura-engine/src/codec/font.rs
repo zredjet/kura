@@ -627,7 +627,7 @@ fn validate_faces_with_skrifa(
             }
             let font = FontRef::from_index(bytes, i)
                 .map_err(|e| decode_err(format!("フォント face {i} の解析に失敗しました: {e}")))?;
-            // 必須テーブル（head / maxp / cmap）の存在と解析可能性を確かめる
+            // 必須テーブル（head / maxp / cmap）の存在と解析可能性を確認する
             let _ = font
                 .head()
                 .map_err(|e| decode_err(format!("face {i} の head テーブルが不正です: {e}")))?;

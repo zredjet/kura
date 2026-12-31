@@ -10,7 +10,7 @@ import { type Rect, screenToImage, toScreen } from './viewMath';
 
 const t = ja.editor;
 
-/** つかんだ所と、つかんだ時の枠・点（画像の座標）。 */
+/** つかんだ位置と、つかんだ時の枠・点（画像の座標）。 */
 interface Grab {
   id: number;
   handle: CropHandle | 'new';

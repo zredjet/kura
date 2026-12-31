@@ -1,10 +1,10 @@
 //! 描画の動作の列（段 10。`paint.actions` の型付きの引数 `PaintParams::actions`）。追記だけで増える。
 //!
-//! - 動作は 1 つずつ `Arc` で持ち、64 個ずつの切れ目を `Arc` で持つ。追記した版は前の版の切れ目を共有するので、追記は
-//!   O(足した分 ＋ 切れ目の数) で済み、前の動作（点の列）を写さない（docs/editing.md §15「点の多いペン」）。
-//! - 前の版への追記かどうか（`appended_since`）は、共有している切れ目・動作を `Arc` の同一性で飛ばし、共有していない
-//!   ところだけ中身を比べる。追記で作った版どうしなら O(切れ目の数 ＋ 64)。別々に作った列は全部を比べる（値は同じ）。
-//! - JSON では動作の配列（`Vec<PaintAction>` と同じ書き方・読み方・誤りの文言）。
+//! - 動作は 1 つずつ `Arc` で持ち、64 個ずつの切れ目を `Arc` で持つ。追記したバージョンは前のバージョンの切れ目を共有するので、追記は
+//!   O(追加分 ＋ 切れ目の数) で済み、前の動作（点の列）をコピーしない（docs/editing.md §15「点の多いペン」）。
+//! - 前のバージョンへの追記かどうか（`appended_since`）は、共有している切れ目・動作を `Arc` の同一性でスキップし、共有していない
+//!   ところだけ内容を比べる。追記で作ったバージョンどうしなら O(切れ目の数 ＋ 64)。別々に作った列は全部を比べる（値は同じ）。
+//! - JSON では動作の配列（`Vec<PaintAction>` と同じ書き方・読み方・エラーの文言）。
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -19,7 +19,7 @@ use super::PaintAction;
 /// 切れ目 1 つの動作の数。
 pub const CHUNK: usize = 64;
 
-/// 追記だけで増える 64 要素チャンク共有列。写すのは軽い（切れ目の `Arc` を写すだけ）。
+/// 追記だけで増える 64 要素チャンク共有列。コピーするのは軽い（切れ目の `Arc` をコピーするだけ）。
 /// 最後の切れ目のほかは、どれも `CHUNK` 個ちょうど。
 pub struct ChunkedList<T> {
     chunks: Vec<Arc<Vec<Arc<T>>>>,
@@ -76,7 +76,7 @@ impl<T> ChunkedList<T> {
         self.iter_from(0)
     }
 
-    /// `from` 番目から後ろの動作を返す（追記した分だけを読むとき）。
+    /// `from` 番目から後ろの動作を返す（追記分だけを読むとき）。
     pub fn iter_from(&self, from: usize) -> impl Iterator<Item = &T> + '_ {
         self.chunks
             .iter()
@@ -85,7 +85,7 @@ impl<T> ChunkedList<T> {
             .skip(from % CHUNK)
     }
 
-    /// 動作を写した `Vec`。
+    /// 動作をコピーした `Vec`。
     pub fn to_vec(&self) -> Vec<T>
     where
         T: Clone,
@@ -93,7 +93,7 @@ impl<T> ChunkedList<T> {
         self.iter().cloned().collect()
     }
 
-    /// 末尾に動作を足す（最後の切れ目を共有していれば、その切れ目だけを写す）。
+    /// 末尾に動作を足す（最後の切れ目を共有していれば、その切れ目だけをコピーする）。
     pub fn push(&mut self, action: T) {
         let item = Arc::new(action);
         match self.chunks.last_mut() {
@@ -107,8 +107,8 @@ impl<T> ChunkedList<T> {
         self.len += 1;
     }
 
-    /// `self` が `prev` の後ろに動作を足したもの（`prev` と同じものを含む）なら、足した分の始まり（`prev.len()`）。
-    /// 共有している切れ目・動作は中身を比べない。
+    /// `self` が `prev` の後ろに動作を足したもの（`prev` と同じものを含む）なら、追加分の始まり（`prev.len()`）。
+    /// 共有している切れ目・動作は内容を比べない。
     pub fn appended_since(&self, prev: &Self) -> Option<usize>
     where
         T: PartialEq,
@@ -181,7 +181,7 @@ impl<'de, T: DeserializeOwned> Deserialize<'de> for ChunkedList<T> {
         impl<'de, T: DeserializeOwned> Visitor<'de> for ListVisitor<T> {
             type Value = ChunkedList<T>;
 
-            // `Vec` の読み方と同じ文言（誤りの指摘を変えない）
+            // `Vec` の読み方と同じ文言（エラーの指摘を変えない）
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("a sequence")
             }
@@ -248,8 +248,8 @@ mod tests {
         }
     }
 
-    /// 追記した版は前の版の満ちた切れ目を共有し、前の版は変わらない。追記かどうかは共有していれば中身を比べずに分かり、
-    /// 別々に作った同じ中身の列でも同じ答えになる。
+    /// 追記したバージョンは前のバージョンの満ちた切れ目を共有し、前のバージョンは変わらない。追記かどうかは共有していれば内容を比べずに分かり、
+    /// 別々に作った同じ内容の列でも同じ結果になる。
     #[test]
     fn appending_shares_chunks_and_detects_prefixes() {
         let base = ActionList::from((0..130).map(fill).collect::<Vec<_>>());
@@ -265,7 +265,7 @@ mod tests {
         assert_eq!(base.appended_since(&more), None);
         assert_eq!(more.appended_since(&more), Some(132));
         assert_eq!(more.appended_since(&ActionList::new()), Some(0));
-        // 別々に作った列（中身で比べる）
+        // 別々に作った列（内容で比べる）
         let fresh = ActionList::from((0..130).map(fill).collect::<Vec<_>>());
         assert_eq!(more.appended_since(&fresh), Some(130));
         let mut other: Vec<PaintAction> = (0..130).map(fill).collect();

@@ -272,7 +272,7 @@ fn e15_metadata_follows_the_space_maps() {
             .iter()
             .any(|w| w.code == IssueCode::MetadataDropped)
     );
-    // トリム：中身で決まる写し方（実行が返す平行移動）
+    // トリム：内容で決まる写像方法（実行が返す平行移動）
     let sprite = InputGen::Sprite {
         w: 20,
         h: 20,
@@ -347,7 +347,7 @@ fn e23_sample_matches_the_rendered_pixels() {
     assert_eq!(sample(&out, 0, 0, 0).unwrap().index, Some(2));
     assert!(sample(&out, 0, 4, 0).is_none());
     assert!(sample(&out, 1, 0, 0).is_none());
-    // 16 ビットは四捨五入で 8 ビットに。トリムしたフレームはキャンバスの座標で拾う
+    // 16 ビットは四捨五入で 8 ビットに。トリムしたフレームはキャンバスの座標で取得する
     let px = Raster::from_rows(
         1,
         1,
@@ -438,7 +438,7 @@ fn e14_split_then_pack_across_formats_and_grids() {
             }
         }
     }
-    // 透明な色のないパレットで fill null：塗る部分があれば透明な色が足される（パレットが変わることを知らせる規則）
+    // 透明な色のないパレットで fill null：塗る部分があれば透明な色が足される（パレットが変わることを通知する規則）
     let opaque = indexed_value(
         8,
         3,
@@ -503,7 +503,7 @@ fn pack_grid_places_trimmed_frames_and_fills() {
 }
 
 /// 持ち上げ：大きさの決まらないフレームの列（合併のトリムのあと）にも、出力の大きさが入力で決まる操作
-/// （90° 回転・自動の軸のリサイズ・キャンバス）は持ち上げられ、各フレームに当てた結果と同じになる。
+/// （90° 回転・自動の軸のリサイズ・キャンバス）は持ち上げられ、各フレームに適用した結果と同じになる。
 #[test]
 fn lifting_works_on_at_most_frames() {
     let engine = Engine::new().unwrap();
@@ -575,7 +575,7 @@ fn render_errors_carry_the_node() {
     )
     .unwrap_err();
     assert_eq!(e.node(), Some(kura_engine::NodeId(2)), "{e:?}");
-    // 実行でしか分からない描画の誤りには、何番目の動作かも付く
+    // 実行でしか分からない描画のエラーには、何番目の動作かも付く
     let stroke = |color: serde_json::Value| {
         json!({ "type": "stroke", "tool": "pen", "color": color, "blend": "replace",
                 "brush": { "shape": "square", "size": 1 }, "pixelPerfect": false, "frame": 0,
@@ -591,7 +591,7 @@ fn render_errors_carry_the_node() {
     )
     .unwrap_err();
     assert!(e.to_string().contains("動作 299："), "{e}");
-    // トリムしたフレームの列に持ち上げられない操作は、実行でノード付きで断る
+    // トリムしたフレームの列に持ち上げられない操作は、実行でノード付きで拒否する
     let mut g = kura_engine::doc::Graph::new_single();
     g.push_linear(
         "image.trim_alpha",
@@ -602,7 +602,7 @@ fn render_errors_carry_the_node() {
     .unwrap();
     g.push_linear("image.flip", 1, json!({ "axis": "horizontal" }), 0)
         .unwrap();
-    // 透明な余白のあるフレーム（トリムで大きさが変わる。推論では分からないので、実行で断る）
+    // 透明な余白のあるフレーム（トリムで大きさが変わる。推論では分からないので、実行で拒否する）
     let Value::Image(sprite) = InputGen::Sprite {
         w: 6,
         h: 5,
@@ -625,7 +625,7 @@ fn render_errors_carry_the_node() {
     assert_eq!(e.node(), Some(kura_engine::NodeId(2)), "{e:?}");
 }
 
-/// 塗りつぶしの起点：範囲の外（±2^31 を超える）は読み込みで断り、トリムしたフレームの外は何もしない（あふれない）。
+/// 塗りつぶしの起点：範囲の外（±2^31 を超える）は読み込みで拒否し、トリムしたフレームの外は何もしない（あふれない）。
 #[test]
 fn fill_origin_outside_is_safe() {
     let frames = InputGen::TrimmedFrames {
@@ -829,7 +829,7 @@ fn smooth_resize_same_size_and_icc_warning() {
     );
 }
 
-/// 描画の手間：塗りつぶしは画像の画素の数で数え、上限を超える文書は推論で断る。
+/// 描画の計算コスト：塗りつぶしは画像の画素の数で数え、上限を超える文書は推論で拒否する。
 #[test]
 fn paint_work_counts_fills_by_pixels() {
     let engine = Engine::new().unwrap();
@@ -866,7 +866,7 @@ fn paint_work_counts_fills_by_pixels() {
     );
 }
 
-/// 差分の適用を、型を消した口（登録表の DynOp）から呼んでも、全体を当て直したものと同じ。
+/// 差分の適用を、型を消した API（登録表の DynOp）から呼んでも、全体を再適用したものと同じ。
 #[test]
 fn appended_paint_through_the_registry() {
     let engine = Engine::new().unwrap();
@@ -1140,7 +1140,7 @@ fn linear_light_ops_color_space_assumed_warning() {
             assert_eq!(count_assumed(&ar.warnings), 1, "{op_id} render_area");
         }
 
-        // 5. plan_level（段 1）でも段 0 と同じく 1 回
+        // 5. plan_level（レベル 1）でもレベル 0 と同じく 1 回
         let lp1 = engine.plan_level(&plan, 1).unwrap();
         let mut cache = NodeCache::new(1 << 24);
         let r1 = engine

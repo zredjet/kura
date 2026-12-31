@@ -39,7 +39,7 @@ fn map_coreml_backend_err(e: kura_engine::codec::platform::BackendError) -> MlBa
 }
 
 /// Apple Vision（`VNGenerateForegroundInstanceMaskRequest` / `VNGeneratePersonSegmentationRequest`）と
-/// Core ML LaMa512（`.cpuAndGPU` 固定）を駆動する [`MlBackend`] 実装。別プロセス働き手 `--kura-ml-worker` 内でのみ実行する。
+/// Core ML LaMa512（`.cpuAndGPU` 固定）を駆動する [`MlBackend`] 実装。別プロセスワーカー `--kura-ml-worker` 内でのみ実行する。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct VisionMlBackend;
 

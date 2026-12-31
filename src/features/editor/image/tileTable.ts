@@ -1,15 +1,15 @@
 /**
  * エディタのタイルの表（React の外。docs/editing.md §12.13）。
  *
- * - **rev の表**：各タイルを「最後に変わった rev」で指す。結果の `changed` が `all` なら、その段のタイルはすべてその rev、
+ * - **rev の表**：各タイルを「最後に変わった rev」で指す。結果の `changed` が `all` なら、そのレベルのタイルはすべてその rev、
  *   `tiles` なら挙がったタイルだけをその rev にする（変わらないタイルは同じ URL のまま。undo は前の rev を返すので、
- *   前に取ったものがそのまま当たる）。
- * - **解いた絵**（ImageBitmap）を LRU で持つ。バイトの上限（既定 64 MiB）を超えたら、見えていないものから古い順に
+ *   前に取ったものがそのまま該当する）。
+ * - **解いた画像**（ImageBitmap）を LRU で持つ。バイトの上限（既定 64 MiB）を超えたら、見えていないものから古い順に
  *   `close` して捨てる。閉じたらすべて `close` する。
  * - 読み込みの状態（読み込み中・失敗した rev）も持つ（同じものを二重に取りに行かない・404 を繰り返さない）。
- *   読み込みは鍵ごとに 1 本だけ（別の rev を読んでいる間は、終わるのを待ってから今の rev を読む。届く順が入れ替わらない）。
- * - 届いた絵がそのタイルの今の rev でなく、今の rev の絵をもう持っていれば捨てる（undo で rev が戻ったあとに、前に頼んだ
- *   別の rev が届いたとき）。今の rev の絵がなければ、前の絵より新しいので出す（今の rev が届くまで）。
+ *   読み込みはキーごとに 1 本だけ（別の rev を読んでいる間は、終わるのを待ってから今の rev を読む。届く順が入れ替わらない）。
+ * - 届いた画像がそのタイルの今の rev でなく、今の rev の画像をもう持っていれば捨てる（undo で rev が戻ったあとに、前に要求した
+ *   別の rev が届いたとき）。今の rev の画像がなければ、前の画像より新しいので出す（今の rev が届くまで）。
  */
 
 /** 解いたタイル（ImageBitmap など。`close` で手放す）。 */
@@ -22,7 +22,7 @@ export interface TileBitmap {
 /** フロントが持つタイルのバイトの上限。 */
 export const TILE_BUDGET = 64 * 1024 * 1024;
 
-/** タイルの鍵（段・フレーム・位置）。 */
+/** タイルのキー（レベル・フレーム・位置）。 */
 export function tileKey(level: number, frame: number, tx: number, ty: number): string {
   return `${level}/${frame}/${tx}/${ty}`;
 }
@@ -37,7 +37,7 @@ interface Entry<B extends TileBitmap> {
 }
 
 export class TileTable<B extends TileBitmap = TileBitmap> {
-  /** 段ごとの「すべて」の rev（`changed: all`）。 */
+  /** レベルごとの「すべて」の rev（`changed: all`）。 */
   private readonly base = new Map<number, number>();
   /** そのあとに変わったタイルの rev。 */
   private readonly changed = new Map<string, number>();
@@ -47,19 +47,19 @@ export class TileTable<B extends TileBitmap = TileBitmap> {
 
   constructor(readonly budget = TILE_BUDGET) {}
 
-  /** 持っている絵のバイト数。 */
+  /** 持っている画像のバイト数。 */
   get bytes(): number {
     return this.total;
   }
 
-  /** 持っている絵の数。 */
+  /** 持っている画像の数。 */
   get count(): number {
     let n = 0;
     for (const e of this.entries.values()) if (e.bitmap) n++;
     return n;
   }
 
-  /** 段 `level` のタイルがすべて rev `rev` で変わった（最初の表示・段や形が変わった）。 */
+  /** レベル `level` のタイルがすべて rev `rev` で変わった（最初の表示・レベルや形が変わった）。 */
   markAll(level: number, rev: number): void {
     const prefix = `${level}/`;
     for (const key of [...this.changed.keys()]) {
@@ -83,13 +83,13 @@ export class TileTable<B extends TileBitmap = TileBitmap> {
     return this.changed.get(tileKey(level, frame, tx, ty)) ?? this.base.get(level) ?? null;
   }
 
-  /** 鍵 `key` のタイルが最後に変わった rev（まだ知らなければ null）。 */
+  /** キー `key` のタイルが最後に変わった rev（まだ知らなければ null）。 */
   revOf(key: string): number | null {
     const level = Number(key.slice(0, key.indexOf('/')));
     return this.changed.get(key) ?? this.base.get(level) ?? null;
   }
 
-  /** 持っている絵（古い rev のものも返す。使った順を進める）。 */
+  /** 持っている画像（古い rev のものも返す。使った順を進める）。 */
   get(key: string): { bitmap: B; rev: number } | null {
     const e = this.entries.get(key);
     if (!e?.bitmap || e.bitmapRev === null) return null;
@@ -97,7 +97,7 @@ export class TileTable<B extends TileBitmap = TileBitmap> {
     return { bitmap: e.bitmap, rev: e.bitmapRev };
   }
 
-  /** rev `rev` の絵を持っているか。 */
+  /** rev `rev` の画像を持っているか。 */
   holds(key: string, rev: number): boolean {
     const e = this.entries.get(key);
     return e?.bitmap != null && e.bitmapRev === rev;
@@ -109,7 +109,7 @@ export class TileTable<B extends TileBitmap = TileBitmap> {
   }
 
   /**
-   * rev `rev` の絵を取りに行くべきか（もう持っている・その rev で失敗した・どれかの rev を読み込み中なら偽。読み込み中なら
+   * rev `rev` の画像を取りに行くべきか（もう持っている・その rev で失敗した・どれかの rev を読み込み中なら偽。読み込み中なら
    * 終わってから今の rev を読む）。
    */
   needsLoad(key: string, rev: number): boolean {
@@ -129,7 +129,7 @@ export class TileTable<B extends TileBitmap = TileBitmap> {
   }
 
   /**
-   * 読めた（前の絵は閉じる）。今の rev でなく、今の rev の絵をもう持っていれば、届いた絵を閉じて捨てる。持ったら true。
+   * 読めた（前の画像は閉じる）。今の rev でなく、今の rev の画像をもう持っていれば、届いた画像を閉じて捨てる。持ったら true。
    */
   finishLoad(key: string, rev: number, bitmap: B): boolean {
     const e = this.entry(key);
@@ -152,7 +152,7 @@ export class TileTable<B extends TileBitmap = TileBitmap> {
     return true;
   }
 
-  /** 読み込みをやめた（失敗の印は付けない）。 */
+  /** 読み込みをやめた（失敗のフラグは付けない）。 */
   cancelLoad(key: string, rev: number): void {
     const e = this.entries.get(key);
     if (e?.loadingRev === rev) e.loadingRev = null;
@@ -165,14 +165,14 @@ export class TileTable<B extends TileBitmap = TileBitmap> {
     e.failedRev = rev;
   }
 
-  /** 失敗の印を消す（新しい表示が来たら取り直してよい）。 */
+  /** 失敗のフラグを消す（新しい表示が来たら取り直してよい）。 */
   clearFailures(): void {
     for (const e of this.entries.values()) e.failedRev = null;
   }
 
   /**
-   * 段 `level` の絵のうち rev `rev` でないものを捨てる（段を替えて戻ってきたとき、ずっと前の中身を出さずに前の段の
-   * タイルで埋めるため）。読み込み中の印は残す。
+   * レベル `level` の画像のうち rev `rev` でないものを捨てる（レベルを替えて戻ってきたとき、ずっと前の内容を出さずに前のレベルの
+   * タイルで埋めるため）。読み込み中のフラグは残す。
    */
   dropStale(level: number, rev: number): void {
     const prefix = `${level}/`;
@@ -186,7 +186,7 @@ export class TileTable<B extends TileBitmap = TileBitmap> {
     }
   }
 
-  /** 上限を超えていれば、`keep`（見えているタイル）でないものから古い順に捨てる。捨てた鍵を返す。 */
+  /** 上限を超えていれば、`keep`（見えているタイル）でないものから古い順に捨てる。捨てたキーを返す。 */
   evict(keep: ReadonlySet<string>): string[] {
     const dropped: string[] = [];
     if (this.total <= this.budget) return dropped;
@@ -209,7 +209,7 @@ export class TileTable<B extends TileBitmap = TileBitmap> {
     return dropped;
   }
 
-  /** すべて捨てる（絵は close）。 */
+  /** すべて捨てる（画像は close）。 */
   clear(): void {
     for (const e of this.entries.values()) e.bitmap?.close();
     this.entries.clear();

@@ -1,4 +1,4 @@
-//! 柔らかい筆・柔らかい消しゴムの純整数規則（M23 段 1。docs/editing.md §23.2・ADR-266）。
+//! 柔らかいブラシ・柔らかい消しゴムの純整数規則（M23 段 1。docs/editing.md §23.2・ADR-266）。
 //!
 //! - 座標系は `1/256 px` 固定小数点（[`crate::paint::FixedPointList`]）。
 //! - ダブ配置・形（円／四角）・硬さ smoothstep・疎な `256×256` `u16` 累積マスク `acc`・
@@ -19,53 +19,53 @@ use crate::paint::stroke::BrushShape;
 use crate::paint::{FixedPointList, PaintColor};
 use crate::value::{PixelFormat, Raster, TILE};
 
-/// 柔らかい筆の大きさの最大値（px）。
+/// 柔らかいブラシの大きさの最大値（px）。
 pub const MAX_SOFT_BRUSH_SIZE: u16 = 512;
 
-/// 柔らかい筆の間隔の最大値（%）。
+/// 柔らかいブラシの間隔の最大値（%）。
 pub const MAX_SOFT_BRUSH_SPACING: u16 = 500;
 
-/// 柔らかい筆のダブ間隔の下限（`1/256 px`、`= 0.25 px`）。
+/// 柔らかいブラシのダブ間隔の下限（`1/256 px`、`= 0.25 px`）。
 pub const MIN_DAB_STEP: u64 = 64;
 
-/// 柔らかい筆の道具の種類（docs/editing.md §23.2）。
+/// 柔らかいブラシのツールの種類（docs/editing.md §23.2）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SoftTool {
-    /// 柔らかい筆（整数 15 合成モード対応）。
+    /// 柔らかいブラシ（整数 15 合成モード対応）。
     Brush,
     /// 柔らかい消しゴム（アルファ減衰＋完全透明化画素 `[0, 0, 0, 0]` 正規化）。
     Eraser,
 }
 
-/// 柔らかい筆の形状と間隔の設定（docs/editing.md §23.2）。
+/// 柔らかいブラシの形状と間隔の設定（docs/editing.md §23.2）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SoftBrush {
-    /// 筆の形（円・四角）。
+    /// ブラシの形（円・四角）。
     pub shape: BrushShape,
-    /// 筆の直径（`1..=512` px）。
+    /// ブラシの直径（`1..=512` px）。
     pub size: u16,
-    /// 筆の硬さ（`0..=100` %。`100` でも幅 `1.0 px` の滑らかな AA 縁を持つ）。
+    /// ブラシの硬さ（`0..=100` %。`100` でも幅 `1.0 px` の滑らかな AA 縁を持つ）。
     pub hardness: u8,
     /// ダブ間隔（`1..=500` %。`size` に対する割合）。
     pub spacing: u16,
 }
 
 impl SoftBrush {
-    /// 筆の設定が許容範囲内かを確かめる。
+    /// ブラシの設定が許容範囲内かを確認する。
     pub fn check(self) -> Result<(), String> {
         if self.size == 0 || self.size > MAX_SOFT_BRUSH_SIZE {
             return Err(format!(
-                "柔らかい筆の大きさは 1〜{MAX_SOFT_BRUSH_SIZE} にします"
+                "柔らかいブラシの大きさは 1〜{MAX_SOFT_BRUSH_SIZE} にします"
             ));
         }
         if self.hardness > 100 {
-            return Err("柔らかい筆の硬さは 0〜100 にします".into());
+            return Err("柔らかいブラシの硬さは 0〜100 にします".into());
         }
         if self.spacing == 0 || self.spacing > MAX_SOFT_BRUSH_SPACING {
             return Err(format!(
-                "柔らかい筆の間隔は 1〜{MAX_SOFT_BRUSH_SPACING} にします"
+                "柔らかいブラシの間隔は 1〜{MAX_SOFT_BRUSH_SPACING} にします"
             ));
         }
         Ok(())
@@ -187,7 +187,7 @@ fn coverage_from_dist(dist: u64, r_in: u64, r_out: u64, span: u64) -> u16 {
     ((t * t * (3 * M - 2 * t) + HALF_M2) / M2) as u16
 }
 
-/// 柔らかい筆ストロークのダブ総数の厳密上限（`!skip_first` 時の正確なダブ数）。
+/// 柔らかいブラシストロークのダブ総数の厳密上限（`!skip_first` 時の正確なダブ数）。
 pub fn dabs_bound(points: &[IPoint], step: u64) -> u64 {
     if points.is_empty() || step == 0 {
         return 0;
@@ -202,7 +202,7 @@ pub fn dabs_bound(points: &[IPoint], step: u64) -> u64 {
     1u64.saturating_add(u64::try_from(extra).unwrap_or(u64::MAX))
 }
 
-/// 柔らかい筆の点列が触れうる画素の厳密外接矩形（`clip` で切る。画像の外だけなら `None`）。
+/// 柔らかいブラシの点列が触れうる画素の厳密外接矩形（`clip` で切る。画像の外だけなら `None`）。
 pub fn soft_stroke_bounds(points: &[IPoint], brush: SoftBrush, clip: IRect) -> Option<IRect> {
     if points.is_empty() || clip.w == 0 || clip.h == 0 {
         return None;
@@ -235,7 +235,7 @@ pub fn soft_stroke_bounds(points: &[IPoint], brush: SoftBrush, clip: IRect) -> O
     ))
 }
 
-/// 柔らかい筆 1 本の手間見積もり（ダブ単価下限 `max((size + 2)^2, 64)`。docs/editing.md §23.2）。
+/// 柔らかいストローク 1 本の計算コスト見積もり（ダブ単価下限 `max((size + 2)^2, 64)`。docs/editing.md §23.2）。
 pub fn soft_stroke_work(points: &[IPoint], brush: SoftBrush, w: u64, h: u64) -> u64 {
     let step = dab_step(brush);
     let dabs = dabs_bound(points, step);
@@ -254,7 +254,7 @@ pub fn soft_stroke_work(points: &[IPoint], brush: SoftBrush, w: u64, h: u64) -> 
     stamp.saturating_add(bbox_area / 4).saturating_add(tiles)
 }
 
-/// 柔らかい筆 1 本の作業領域見積もり（疎 `u16` 累積タイル上限＋点列バイト。docs/editing.md §23.2・E25）。
+/// 柔らかいストローク 1 本の作業領域見積もり（疎 `u16` 累積タイル上限＋点列バイト。docs/editing.md §23.2・E25）。
 pub fn soft_stroke_work_bytes(points: &[IPoint], brush: SoftBrush, w: u64, h: u64) -> u64 {
     const POINT_BYTES: u64 = 16;
     const TILE_U16_BYTES: u64 = 256 * 256 * 2; // 131_072 B
@@ -295,7 +295,7 @@ pub fn check_soft_stroke(
 ) -> Result<(), String> {
     if fmt == PixelFormat::Indexed8 {
         return Err(
-            "パレットの画像では柔らかい筆を使えません（先に RGBA8 へ変換するか、ペンを使ってください）"
+            "パレットの画像では柔らかいブラシを使えません（先に RGBA8 へ変換するか、ペンを使ってください）"
                 .into(),
         );
     }
@@ -325,9 +325,9 @@ pub fn check_soft_stroke(
             color_bytes(with_alpha(fmt), c).map(|_| ())
         }
         (SoftTool::Brush, Some(PaintColor::Index(_))) => {
-            Err("柔らかい筆の色は RGBA で指定します".into())
+            Err("柔らかいブラシの色は RGBA で指定します".into())
         }
-        (SoftTool::Brush, None) => Err("柔らかい筆には色が要ります".into()),
+        (SoftTool::Brush, None) => Err("柔らかいブラシには色が要ります".into()),
         (SoftTool::Eraser, Some(_)) => Err("柔らかい消しゴムに色は指定しません".into()),
         (SoftTool::Eraser, None) if blend != SoftBlendMode::Normal => {
             Err("柔らかい消しゴムの合成モードは normal のみです".into())
@@ -357,12 +357,12 @@ fn effective_alpha_for_depth(acc: u16, o16: u64, color_a: u8, is_16: bool) -> u6
 fn alloc_acc_tile(len: usize) -> Result<Vec<u16>, EngineError> {
     let mut buf = Vec::new();
     buf.try_reserve_exact(len)
-        .map_err(|_| EngineError::Limit("柔らかい筆の作業領域を確保できません".into()))?;
+        .map_err(|_| EngineError::Limit("柔らかいブラシの作業領域を確保できません".into()))?;
     buf.resize(len, 0u16);
     Ok(buf)
 }
 
-/// 柔らかい筆／柔らかい消しゴム 1 動作を `Raster` へ適用する（docs/editing.md §23.2）。
+/// 柔らかいブラシ／柔らかい消しゴム 1 動作を `Raster` へ適用する（docs/editing.md §23.2）。
 #[allow(clippy::too_many_arguments)]
 pub fn apply_soft_stroke(
     px: &mut Raster,
@@ -382,7 +382,7 @@ pub fn apply_soft_stroke(
     let fmt = px.format();
     if fmt == PixelFormat::Indexed8 {
         return Err(EngineError::Unsupported(
-            "パレットの画像では柔らかい筆を使えません".into(),
+            "パレットの画像では柔らかいブラシを使えません".into(),
         ));
     }
     let rgba = match (tool, color) {
@@ -396,14 +396,14 @@ pub fn apply_soft_stroke(
         (SoftTool::Eraser, None) => {
             if !fmt.has_alpha() {
                 return Err(EngineError::Internal(
-                    "アルファのない形式に柔らかい消しゴムを当てようとしました".into(),
+                    "アルファのない形式に柔らかい消しゴムを適用しようとしました".into(),
                 ));
             }
             [0, 0, 0, 255]
         }
         _ => {
             return Err(EngineError::Internal(
-                "柔らかい筆の道具と色の組が不正です".into(),
+                "柔らかいブラシのツールと色の組が不正です".into(),
             ));
         }
     };
@@ -466,7 +466,7 @@ pub fn apply_soft_stroke(
                 let lx0 = x0.max(tr_x);
                 let lx1 = x1.min(tr_x + tr_w - 1);
 
-                // 円の角で 1 画素も当たらないタイルは遅延確保を避ける
+                // 円の角で 1 画素も該当しないタイルは遅延確保を避ける
                 let mut tile_buf = acc.get_mut(&(tx, ty));
                 for py in ly0..=ly1 {
                     let dy = (i128::from(py) * 256 + 128).abs_diff(lcy) as u64;
@@ -680,7 +680,7 @@ fn composite_tile(
             }
             _ => {
                 return Err(EngineError::Internal(
-                    "アルファのない形式に柔らかい消しゴムを当てようとしました".into(),
+                    "アルファのない形式に柔らかい消しゴムを適用しようとしました".into(),
                 ));
             }
         },
@@ -854,7 +854,7 @@ fn composite_tile(
                 }
                 PixelFormat::Indexed8 => {
                     return Err(EngineError::Unsupported(
-                        "パレットの画像では柔らかい筆を使えません".into(),
+                        "パレットの画像では柔らかいブラシを使えません".into(),
                     ));
                 }
             }

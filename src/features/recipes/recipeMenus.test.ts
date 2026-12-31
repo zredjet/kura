@@ -47,14 +47,14 @@ describe('recipeMenus', () => {
     useRecipeStore.setState({ list: [] });
   });
 
-  it('当てられるもの：画像・音声・ユニット（読んでいない項目も当てる側）', () => {
+  it('適用できるもの：画像・音声・ユニット（読んでいない項目も適用する側）', () => {
     expect(hasApplicable([3])).toBe(false);
     expect(hasApplicable([3, 4])).toBe(true);
     expect(hasApplicable([(LIST_FLAG | 2) >>> 0])).toBe(true);
     expect(hasApplicable([99])).toBe(true);
   });
 
-  it('レシピを当てる ▸：1 件ずつのレシピを 8 件までと「レシピを選ぶ…」', () => {
+  it('レシピを適用する ▸：1 件ずつのレシピを 8 件までと「レシピを選ぶ…」', () => {
     useRecipeStore.setState({
       list: [
         recipe(1),

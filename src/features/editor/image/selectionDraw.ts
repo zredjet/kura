@@ -30,7 +30,7 @@ export const POLYGON_CLOSE_RADIUS_PX = 8;
 /** 選択マスクタイルの同時取得上限（メインタイル `MAX_LOADS = 6` と揃える）。 */
 export const MAX_MASK_TILE_LOADS = 6;
 
-/** `(tx, ty)` を 32bit SMI 整数キーへ写すストライド（最大画像幅 16384px / 256 = 64 に対し十分な余裕）。 */
+/** `(tx, ty)` を 32bit SMI 整数キーへ変換するストライド（最大画像幅 16384px / 256 = 64 に対し十分な余裕）。 */
 const TILE_KEY_STRIDE = 65536;
 
 function tileKeyOf(tx: number, ty: number): number {
@@ -60,7 +60,7 @@ export type MaskTileGrid = Pick<
   'width' | 'height' | 'level' | 'tile' | 'tiles' | 'empty'
 >;
 
-/** ラン結合済み輪郭線分 `[x0, y0, x1, y1]`（段の画素座標）。 */
+/** ラン結合済み輪郭線分 `[x0, y0, x1, y1]`（レベルの画素座標）。 */
 export type ContourSegment = readonly [number, number, number, number];
 
 /** CSS の `rgb(...)` / `rgba(...)` / `#rrggbb` を `[r, g, b, a(0..1)]` に分解する（未解決・不正値は null）。 */
@@ -134,7 +134,7 @@ export function resolveSelectionColors(el: Element): SelectionOverlayColors {
   }
 }
 
-/** タイルの大きさ（段の画素。右端・下端は小さい）。 */
+/** タイルの大きさ（レベルの画素。右端・下端は小さい）。 */
 export function maskTileSize(
   width: number,
   height: number,
@@ -337,7 +337,7 @@ export function extractMaskContours(
   return out;
 }
 
-/** 生 `Gray8` タイルから保護領域側（`255 - v`）の覆い表示キャンバスを作る。 */
+/** 生 `Gray8` タイルから保護領域側（`255 - v`）のオーバーレイ表示キャンバスを作る。 */
 function buildOverlayTileCanvas(
   buf: Uint8Array,
   tw: number,
@@ -435,7 +435,7 @@ export class SelectionTileCache {
   }
 
   /**
-   * 選択の世代・段・ビューポートに合わせてキャッシュを同期し、
+   * 選択の世代・レベル・ビューポートに合わせてキャッシュを同期し、
    * 表示範囲＋周囲 1 タイル環の未取得非空タイルを最大同時 6 本で取得する。
    */
   sync(
@@ -602,7 +602,7 @@ export class SelectionTileCache {
     return out;
   }
 
-  /** 覆い表示用のオフスクリーンタイルキャンバスを返す（色トークンが変われば再構築）。 */
+  /** オーバーレイ表示用のオフスクリーンタイルキャンバスを返す（色トークンが変われば再構築）。 */
   overlayTile(
     grid: Pick<MaskTileGrid, 'width' | 'height' | 'tile'>,
     tx: number,
@@ -710,10 +710,10 @@ export interface DrawSelectionOverlayArgs {
   selection: EditSelectionDto | null;
   draft: SelectionDraft | null;
   maskOverlay: boolean;
-  /** 覆い表示の色調（既定 `'red'`：`--mask-overlay`、`'scrim'`：`--mask-overlay-scrim`）。 */
+  /** オーバーレイ表示の色調（既定 `'red'`：`--mask-overlay`、`'scrim'`：`--mask-overlay-scrim`）。 */
   maskOverlayTone?: MaskOverlayTone;
   cache: SelectionTileCache;
-  /** 確定済みマスク付き操作のキャンバス覆い表示（M21 段 6。指定時は選択範囲より優先して覆いを描く）。 */
+  /** 確定済みマスク付き操作のキャンバスオーバーレイ表示（M21 段 6。指定時は選択範囲より優先してオーバーレイを描く）。 */
   nodeMaskView?: EditMaskViewDto | null;
   nodeMaskCache?: SelectionTileCache | null;
   colors: SelectionOverlayColors;
@@ -722,7 +722,7 @@ export interface DrawSelectionOverlayArgs {
 }
 
 /**
- * 専用オーバーレイ `<canvas>` へ、保護側の覆い表示・確定済み選択の動く点線・作成中の仮選択を描画する。
+ * 専用オーバーレイ `<canvas>` へ、保護側のオーバーレイ表示・確定済み選択の動く点線・作成中の仮選択を描画する。
  */
 export function drawSelectionOverlay(args: DrawSelectionOverlayArgs): void {
   const {
@@ -761,7 +761,7 @@ export function drawSelectionOverlay(args: DrawSelectionOverlayArgs): void {
   const overlayCss = maskOverlayTone === 'scrim' ? colors.scrim : colors.overlay;
   const overlayRgba = maskOverlayTone === 'scrim' ? colors.scrimRgba : colors.overlayRgba;
 
-  // 1. 覆い表示（確定済み操作の［キャンバスに覆いを表示］／［筆で直す］、または選択範囲の Q 覆い表示）
+  // 1. オーバーレイ表示（確定済み操作の［キャンバスにオーバーレイを表示］／［ブラシで修正］、または選択範囲の Q オーバーレイ表示）
   const drawGridOverlay = (grid: MaskTileGrid | null, gridCache: SelectionTileCache) => {
     ctx.save();
     ctx.beginPath();
@@ -810,7 +810,7 @@ export function drawSelectionOverlay(args: DrawSelectionOverlayArgs): void {
     drawGridOverlay(activeSel, cache);
   }
 
-  // 2. 確定済み選択範囲の白黒 2 重破線（表示範囲内タイルだけを描画。確定マスク覆い表示中は背後の点線を抑止する）
+  // 2. 確定済み選択範囲の白黒 2 重破線（表示範囲内タイルだけを描画。確定マスクオーバーレイ表示中は背後の点線を抑止する）
   if (activeSel && visRange && !nodeMaskView) {
     const step = 2 ** activeSel.level;
     const toDevX = (lx: number) => {

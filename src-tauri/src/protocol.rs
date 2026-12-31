@@ -1,11 +1,11 @@
 //! `kura://localhost/...` のカスタムプロトコル（docs/architecture.md §4）。
-//! サムネイル・ジャケット・元ファイル・再生用ファイル・波形の段・アニメの帯を返す。Range は 1 区間・1 回 4MB まで。
+//! サムネイル・ジャケット・元ファイル・再生用ファイル・波形のレベル・アニメのストリップを返す。Range は 1 区間・1 回 4MB まで。
 //! 試聴の PCM（`/pcm`）はその場で WAV にして返す（kura-core の `asset::pcm`。ジョブにしない。決定 8）。
 //! エディタの表示のタイル（`/edit`。M12）は、エディタが表示した今か直前の値からその場で作る（kura-core の `edit::editor::tile`）。
-//! グリッドの実波形（`/wave`。M13）は、波形の段のファイルからその場で棒の PNG にする（kura-core の `asset::wave`）。
+//! グリッドの実波形（`/wave`。M13）は、波形のレベルのファイルからその場で棒の PNG にする（kura-core の `asset::wave`）。
 //!
 //! 受け付けの判定（WebView のラベル・Origin・メソッド）と応答のヘッダは kura-core の `serve::access`
-//! （§4.1。CI で回す純粋な関数）が決め、ここは HTTP の型に写すだけ。
+//! （§4.1。CI で回す純粋な関数）が決め、ここは HTTP の型に変換するだけ。
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -34,14 +34,14 @@ use crate::state::AppState;
 pub enum Gate {
     /// 読んで返す（呼ぶ側で spawn_blocking して [`respond`] を呼ぶ）。
     Serve { head: bool },
-    /// この応答で終える（断る・事前確認）。ファイルには触れていない。
+    /// この応答で終える（拒否する・事前確認）。ファイルには触れていない。
     Done(Response<Vec<u8>>),
 }
 
 /// 受け付けの判定（ファイルに触る前。spawn_blocking の前に呼ぶ）。`label` は要求を出した WebView。
 pub fn gate(label: &str, request: &Request<Vec<u8>>, origin: &AppOrigin) -> Gate {
     let method = request.method().as_str();
-    // 読めない Origin（ASCII でないなど）はアプリの origin と違うものとして断る
+    // 読めない Origin（ASCII でないなど）はアプリの origin と違うものとして拒否する
     let request_origin = request
         .headers()
         .get(header::ORIGIN)
@@ -75,7 +75,7 @@ pub fn gate(label: &str, request: &Request<Vec<u8>>, origin: &AppOrigin) -> Gate
         origin = request_origin.unwrap_or("-"),
         status = response.status().as_u16(),
         acao = acao_of(&response),
-        "kura://（受け付けで答えました）"
+        "kura://（受付時に応答しました）"
     );
     Gate::Done(response)
 }
@@ -89,7 +89,7 @@ fn acao_of(response: &Response<Vec<u8>>) -> &str {
         .unwrap_or("-")
 }
 
-/// 受け付けた要求（main から）に答える（ファイルを開くのでブロックする。呼ぶ側で spawn_blocking する）。
+/// 受け付けた要求（main から）に応答する（ファイルを開くのでブロックする。呼ぶ側で spawn_blocking する）。
 pub fn respond(
     app: &AppHandle,
     request: &Request<Vec<u8>>,
@@ -128,7 +128,7 @@ struct Served<'a> {
     db: Option<&'a kura_core::db::Db>,
 }
 
-/// ライブラリ（開いていなければ None で 503）から答え、main への応答のヘッダを付ける。
+/// ライブラリ（開いていなければ None で 503）から応答し、main への応答のヘッダを付ける。
 fn reply(
     served: Option<&Served<'_>>,
     request: &Request<Vec<u8>>,
@@ -153,7 +153,7 @@ fn range_of(request: &Request<Vec<u8>>) -> Option<&str> {
         .and_then(|value| value.to_str().ok())
 }
 
-/// パスの中身を返す（ヘッダの飾りは呼ぶ側）。
+/// パスの内容を返す（ヘッダの飾りは呼ぶ側）。
 fn answer(
     served: Option<&Served<'_>>,
     path: &str,
@@ -265,7 +265,7 @@ fn answer(
                 head,
             ),
             Err(err) => {
-                tracing::debug!(%err, "kura:// のエディタの波形の段を返せません");
+                tracing::debug!(%err, "kura:// のエディタの波形のレベルを返せません");
                 empty(
                     StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
                 )
@@ -410,7 +410,7 @@ fn answer(
 /// 試聴の PCM（WAV）をその場で作って返す（Range は見ない。範囲はパスのフレームで決まる）。音声がなければ 404、エンジンが
 /// なければ・予算が空いていなければ 503、範囲が音声の外・長すぎれば 416、ディスクの空きが足りず長い音声の作業用の
 /// ファイルを作れなければ 507、読んでいる途中にライブラリを閉じた・切り替えたら 409（`AppState::close` →
-/// `LibrarySession::close` が中止の印を立てる。M13 段 7）。状態は `PcmError::status` をそのまま返す。本文はない。
+/// `LibrarySession::close` が中止のフラグを立てる。M13 段 7）。状態は `PcmError::status` をそのまま返す。本文はない。
 fn pcm_response(
     served: &Served<'_>,
     hash: &str,
@@ -425,7 +425,7 @@ fn pcm_response(
     let Some(engine) = served.engine else {
         return empty(StatusCode::SERVICE_UNAVAILABLE);
     };
-    // 読んだ結果は、そのライブラリの置き場に覚える（閉じると手放す。M11 の検証 E2）
+    // 読んだ結果は、そのライブラリのストアに保持する（閉じると手放す。M11 の検証 E2）
     let body = match pcm::serve(engine, served.layout.root(), hash, &source, start, end) {
         Ok(body) => body,
         Err(err) => {
@@ -438,7 +438,7 @@ fn pcm_response(
     bytes_response(body, "audio/wav", cache_control, head)
 }
 
-/// その場で作った PCM（エディタの `/edit/…/pcm/…`）の応答：誤りは状態（404・416・503・500）に写す。
+/// その場で作った PCM（エディタの `/edit/…/pcm/…`）の応答：エラーは状態（404・416・503・500）に変換する。
 fn pcm_body_response(
     body: Result<Vec<u8>, pcm::PcmError>,
     cache_control: Option<&str>,
@@ -453,7 +453,7 @@ fn pcm_body_response(
     }
 }
 
-/// その場で作った中身の 200 の応答（`Content-Type`・`Content-Length`・`Cache-Control`。HEAD は本文を付けない）。
+/// その場で作った内容の 200 の応答（`Content-Type`・`Content-Length`・`Cache-Control`。HEAD は本文を付けない）。
 fn bytes_response(
     body: Vec<u8>,
     content_type: &str,
@@ -472,8 +472,8 @@ fn bytes_response(
         .unwrap_or_else(|_| empty(StatusCode::INTERNAL_SERVER_ERROR))
 }
 
-/// グリッドの実波形（棒のアルファの PNG）をその場で作って返す（Range は見ない）。段のファイルがない・形の版が違えば 404、
-/// エンジンがなければ 503、段のファイルが壊れていれば 500。中身は (ハッシュ, 形の版) で決まるので immutable。
+/// グリッドの実波形（棒のアルファの PNG）をその場で作って返す（Range は見ない）。レベルのファイルがない・形のバージョンが違えば 404、
+/// エンジンがなければ 503、レベルのファイルが壊れていれば 500。内容は (ハッシュ, 形のバージョン) で決まるので immutable。
 fn wave_response(
     served: &Served<'_>,
     hash: &str,
@@ -562,8 +562,8 @@ fn model_orbit_response(
     bytes_response(body, "image/png", cache_control, head)
 }
 
-/// エディタの表示のタイル（RGBA8 の行か PNG）をその場で作って返す（Range は見ない）。表示した今か直前の rev・段の有効な
-/// タイルでなければ 404、エンジンがなければ 503。中身は (セッション, rev, 段, フレーム, タイル) で決まるので immutable。
+/// エディタの表示のタイル（RGBA8 の行か PNG）をその場で作って返す（Range は見ない）。表示した今か直前の rev・レベルの有効な
+/// タイルでなければ 404、エンジンがなければ 503。内容は (セッション, rev, レベル, フレーム, タイル) で決まるので immutable。
 fn edit_response(
     served: &Served<'_>,
     req: &TileRequest<'_>,
@@ -642,7 +642,7 @@ fn edit_selection_response(
     bytes_response(body, "application/octet-stream", cache_control, head)
 }
 
-/// 画像エディタの確定済みマスク枝タイル（`/edit/{session}/mask/{key}/{level}/{tx}/{ty}`）を生 `Gray8` で返す。
+/// 画像エディタの確定済みマスクブランチタイル（`/edit/{session}/mask/{key}/{level}/{tx}/{ty}`）を生 `Gray8` で返す。
 fn edit_mask_response(
     served: &Served<'_>,
     req: &MaskTileRequest<'_>,
@@ -810,7 +810,7 @@ mod tests {
         StatusCode,
     );
 
-    /// main への応答に付くヘッダを確かめる。
+    /// main への応答に付くヘッダを確認する。
     fn assert_decorated(r: &Response<Vec<u8>>, origin: &AppOrigin, what: &str) {
         assert_eq!(
             header_of(r, "access-control-allow-origin").as_deref(),
@@ -834,7 +834,7 @@ mod tests {
         );
     }
 
-    /// ライブラリの形のフォルダに、中身 `0123456789` の mp4 と小さいサムネイルを置く。
+    /// ライブラリの形のフォルダに、内容 `0123456789` の mp4 と小さいサムネイルを置く。
     fn library() -> (tempfile::TempDir, Layout) {
         let dir = tempfile::tempdir().unwrap();
         let layout = Layout::new(dir.path());
@@ -948,7 +948,7 @@ mod tests {
                 StatusCode::RANGE_NOT_SATISFIABLE,
             ),
             (
-                "404（ない中身）",
+                "404（ない内容）",
                 Some(&layout),
                 request("GET", &format!("/file/{}", "0".repeat(64)), &[]),
                 StatusCode::NOT_FOUND,
@@ -999,7 +999,7 @@ mod tests {
         assert_decorated(&r, &origin, "500");
     }
 
-    /// 予算を決められる偽のファクトリ（固定の段だけのコーデックの組）。
+    /// 予算を決められるダミーのファクトリ（固定の段だけのコーデックセット）。
     struct Factory;
 
     impl kura_core::edit::EngineFactory for Factory {
@@ -1040,7 +1040,7 @@ mod tests {
     }
 
     /// 試聴の PCM はその場で WAV にして返す（no-store）。範囲の外は 416、エンジンがなければ 503、音声がなければ 404。
-    /// 波形の段と帯は作ってあれば immutable で返す。どの応答にも 4 つのヘッダ。
+    /// 波形のレベルとストリップは作ってあれば immutable で返す。どの応答にも 4 つのヘッダ。
     #[test]
     fn pcm_peaks_and_anim_are_served_and_errors_carry_the_headers() {
         let (_dir, layout) = library();
@@ -1113,7 +1113,7 @@ mod tests {
                 StatusCode::NOT_FOUND,
             ),
             (
-                "404（帯はまだ）",
+                "404（ストリップはまだ）",
                 &with,
                 format!("/anim/{HASH}/1"),
                 StatusCode::NOT_FOUND,
@@ -1142,7 +1142,7 @@ mod tests {
         }
     }
 
-    /// グリッドの実波形（/wave）：段のファイルがあれば棒の PNG（image/png・immutable）。段のファイルがない・形の版が違えば
+    /// グリッドの実波形（/wave）：レベルのファイルがあれば棒の PNG（image/png・immutable）。レベルのファイルがない・形のバージョンが違えば
     /// 404、壊れていれば 500、エンジンがなければ 503。どの応答にも 4 つのヘッダ。main でない WebView は受け付けで 403。
     #[test]
     fn wave_is_drawn_from_the_peaks_file() {
@@ -1173,11 +1173,11 @@ mod tests {
         assert_eq!(
             missing.status(),
             StatusCode::NOT_FOUND,
-            "段のファイルはまだ"
+            "レベルのファイルはまだ"
         );
         assert_decorated(&missing, &origin, "wave 404");
 
-        // 60 ビン・モノラルの段（65,536 フレーム/ビン）
+        // 60 ビン・モノラルのレベル（65,536 フレーム/ビン）
         let peaks = Peaks {
             rate: 44_100,
             channels: 1,
@@ -1211,7 +1211,7 @@ mod tests {
 
         for (what, served, path, status) in [
             (
-                "404（形の版が違う）",
+                "404（形のバージョンが違う）",
                 &with,
                 format!("/wave/{HASH}/2"),
                 StatusCode::NOT_FOUND,
@@ -1237,15 +1237,15 @@ mod tests {
         let broken = get(&with, path.clone());
         assert_eq!(broken.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_decorated(&broken, &origin, "wave 500");
-        // main でない WebView は受け付けで断る
+        // main でない WebView は受け付けで拒否する
         let Gate::Done(r) = gate("capture-browser", &request("GET", &path, &[]), &origin) else {
             panic!("ほかの WebView の /wave を受け付けました");
         };
         assert_eq!(r.status(), StatusCode::FORBIDDEN);
     }
 
-    /// エディタのタイル（/edit）：開いたエディタが表示した rev・段の有効なタイルは 200（RGBA8 の行と PNG。immutable）、古い
-    /// rev・違う段・範囲の外・知らないセッション・読めない綴りは 404、エンジンがなければ 503。どの応答にも 4 つのヘッダ。
+    /// エディタのタイル（/edit）：開いたエディタが表示した rev・レベルの有効なタイルは 200（RGBA8 の行と PNG。immutable）、古い
+    /// rev・違うレベル・範囲の外・未知のセッション・読めない綴りは 404、エンジンがなければ 503。どの応答にも 4 つのヘッダ。
     /// main でない WebView は受け付けで 403（ファイルにもエディタにも触らない）。
     #[test]
     fn edit_tiles_are_served_from_the_open_editor() {
@@ -1359,7 +1359,7 @@ mod tests {
                 StatusCode::NOT_FOUND,
             ),
             (
-                "違う段",
+                "違うレベル",
                 &with,
                 format!("/edit/{s}/{rev}/1/0/0/0"),
                 StatusCode::NOT_FOUND,
@@ -1371,7 +1371,7 @@ mod tests {
                 StatusCode::NOT_FOUND,
             ),
             (
-                "知らないセッション",
+                "未知のセッション",
                 &with,
                 format!("/edit/abc/{rev}/0/0/0/0"),
                 StatusCode::NOT_FOUND,
@@ -1393,7 +1393,7 @@ mod tests {
             assert_eq!(r.status(), status, "{what}");
             assert_decorated(&r, &origin, what);
         }
-        // main でない WebView は受け付けで断る
+        // main でない WebView は受け付けで拒否する
         let req = request("GET", &format!("/edit/{s}/{rev}/0/0/0/0"), &[]);
         let Gate::Done(r) = gate("capture-browser", &req, &origin) else {
             panic!("ほかの WebView の /edit を受け付けました");
@@ -1407,7 +1407,7 @@ mod tests {
     }
 
     /// 音声のエディタの PCM（M13 段 4。/edit/{s}/{rev}/pcm・/edit/{s}/input/pcm）：公開した rev の区間は 200（audio/wav・
-    /// no-store）、古い rev・知らないセッションは 404、範囲の外は 416、エンジンがなければ 503、閉じると 404。どの応答にも
+    /// no-store）、古い rev・未知のセッションは 404、範囲の外は 416、エンジンがなければ 503、閉じると 404。どの応答にも
     /// 4 つのヘッダ。main でない WebView は受け付けで 403。
     #[test]
     fn edit_audio_routes_are_served_from_the_open_editor() {
@@ -1487,7 +1487,7 @@ mod tests {
         )
         .unwrap();
         let rev = out.status.rev;
-        // 波形の段の URL の番号は段の世代（表示の情報の peaks.rev。文書の rev ではない）
+        // 波形のレベルの URL の番号はレベルの世代（表示の情報の peaks.rev。文書の rev ではない）
         let generation = match &out.view {
             ViewOutcome::Shown(ViewInfo::Audio(info)) => info.peaks.rev.unwrap(),
             other => panic!("音声を表示できませんでした: {other:?}"),
@@ -1513,7 +1513,7 @@ mod tests {
             assert_eq!(&r.body()[..4], b"RIFF");
             assert_decorated(&r, &origin, &path);
         }
-        // 波形の段のタイル（immutable）
+        // 波形のレベルのタイル（immutable）
         let peaks = get(&with, format!("/edit/{s}/{generation}/peaks/256/0"));
         assert_eq!(peaks.status(), StatusCode::OK);
         assert_eq!(&peaks.body()[..4], b"kpt1");
@@ -1535,7 +1535,7 @@ mod tests {
         ] {
             assert_eq!(get(&with, path.clone()).status(), status, "{path}");
         }
-        // スペクトルのタイル（M17 段 4。immutable）：表示の頼みの spec で作ったものだけ
+        // スペクトルのタイル（M17 段 4。immutable）：表示の要求の spec で作ったものだけ
         let spec_vp = Viewport::Audio(editor::AudioViewport {
             spec: vec![editor::audio::spec::SpecRequest {
                 node: None,
@@ -1578,7 +1578,7 @@ mod tests {
             format!("/edit/abc/spec/{key}/sum/0/0"),
             format!("/edit/{s}/spec/{key}/sum/0/00"),
             format!("/edit/{s}/spec/{key}/sum/00/0"),
-            // 段の入らない古い形
+            // レベルの入らない古い形
             format!("/edit/{s}/spec/{key}/sum/0"),
         ] {
             assert_eq!(
@@ -1629,7 +1629,7 @@ mod tests {
                 StatusCode::RANGE_NOT_SATISFIABLE,
             ),
             (
-                "知らないセッション",
+                "未知のセッション",
                 &with,
                 format!("/edit/abc/{rev}/pcm/0-10"),
                 StatusCode::NOT_FOUND,
@@ -1807,7 +1807,7 @@ mod tests {
         }
     }
 
-    /// 選択範囲マスクタイル（`/edit/{s}/selection/{gen}/{level}/{tx}/{ty}`）と確定マスク枝タイル（`/edit/{s}/mask/{key}/{level}/{tx}/{ty}`）：
+    /// 選択範囲マスクタイル（`/edit/{s}/selection/{gen}/{level}/{tx}/{ty}`）と確定マスクブランチタイル（`/edit/{s}/mask/{key}/{level}/{tx}/{ty}`）：
     /// 非空タイルは 200（`application/octet-stream`・`immutable`・§4.1 の 4 ヘッダ・HEAD 対応）、`Tile::Zero`・古い世代・範囲外・
     /// 未知セッション・閉鎖後は 404、エンジンなしは 503、main 以外の WebView は 403。
     #[test]
@@ -1963,7 +1963,7 @@ mod tests {
                 StatusCode::NOT_FOUND,
             ),
             (
-                "違う段",
+                "違うレベル",
                 &with,
                 format!("/edit/{s}/selection/{g}/1/0/0"),
                 StatusCode::NOT_FOUND,
@@ -1999,7 +1999,7 @@ mod tests {
         };
         assert_eq!(r.status(), StatusCode::FORBIDDEN);
 
-        // 選択を適用して確定マスク枝の /edit/{s}/mask/{key}/{level}/{tx}/{ty} も検証
+        // 選択を適用して確定マスクブランチの /edit/{s}/mask/{key}/{level}/{tx}/{ty} も検証
         let applied = editor::step(
             &env,
             &s,

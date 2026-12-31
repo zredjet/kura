@@ -43,7 +43,7 @@ function SkipGroups({ groups }: { groups: PrecheckGroupDto[] }) {
   );
 }
 
-/** 確かめの結果。 */
+/** 確認の結果。 */
 function PrecheckBody({ precheck }: { precheck: BatchPrecheckDto }) {
   const starting = useApplyStore((s) => s.starting);
   const skipped = precheck.skips.reduce((n, g) => n + g.items.length, 0);
@@ -153,8 +153,8 @@ function PrecheckBody({ precheck }: { precheck: BatchPrecheckDto }) {
 }
 
 /**
- * レシピを当てるシート（M14 段 7。幅 600px）：保存のしかた（上書き｜別名で保存・名前の型）、確かめの進み（中止できる）、
- * 当てられる・当てられない（理由ごと）・確かめきれなかったもの・書く形式と形の例・失うもの・読む値の例・ディスクの目安。
+ * レシピを適用するシート（M14 段 7。幅 600px）：保存のしかた（上書き｜別名で保存・名前の型）、確認の進み（中止できる）、
+ * 適用できる・適用できない（理由ごと）・確認しきれなかったもの・書く形式と形の例・失うもの・読む値の例・ディスクの目安。
  */
 export function ApplySheet() {
   const phase = useApplyStore((s) => s.phase);

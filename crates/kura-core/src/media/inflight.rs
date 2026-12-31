@@ -1,22 +1,22 @@
-//! サムネイルを作っている途中の印（critic 8・決定の「OS のデコーダで落ちたとき」）。
+//! サムネイルを作っている途中のフラグ（critic 8・決定の「OS のデコーダで落ちたとき」）。
 //!
 //! OS のデコーダ（ImageIO・CoreText・AVFoundation）とエンジンの Platform の段はアプリのプロセスの中で動くので（ADR-153）、
 //! 壊れたファイルでプロセスごと落ちることがある。何もしないと、次の起動で同じアイテムをまた読んで落ち続ける。
 //!
 //! - 作る前に、作っているアイテムを settings の [`INFLIGHT_KEY`] に書く（1 回の取り出し 64 件をまとめて 1 回。並べて作るので、
 //!   どれで落ちたかは分からない）。結果を書くトランザクションで消す。
-//! - 次に開いたときに印が残っていれば（[`recover`]）、まとめての印のアイテムは「疑わしいもの」（[`SUSPECTS_KEY`]）にする。
-//!   サムネイルのジョブは、疑わしいものを先に 1 件ずつ、1 件だけの印を付けて作る（ほかのアイテムを巻き込まない）。
-//! - 1 件だけの印が残っていれば、それが落ちたアイテム：pending は failed に、stale は ready に戻して（作り直す前の絵を出したまま）
+//! - 次に開いたときにフラグが残っていれば（[`recover`]）、まとめてのフラグのアイテムは「疑わしいもの」（[`SUSPECTS_KEY`]）にする。
+//!   サムネイルのジョブは、疑わしいものを先に 1 件ずつ、1 件だけのフラグを付けて作る（ほかのアイテムを巻き込まない）。
+//! - 1 件だけのフラグが残っていれば、それが落ちたアイテム：pending は failed に、stale は ready に戻して（作り直す前の画像を出したまま）
 //!   先へ進む。同じファイルで落ちるのは多くても 2 回。
 //!
-//! 取り込み・ダウンロード・キャプチャでメディア情報を読む probe（ImageIO・AVFoundation・CoreText）にも、同じ 2 段の印を付ける
+//! 取り込み・ダウンロード・キャプチャでメディア情報を読む probe（ImageIO・AVFoundation・CoreText）にも、同じ 2 段のフラグを付ける
 //! （[`ProbeBatch`]。M11 の検証 S2）。ファイルはまだアイテムでないので、取り込み元のパス（取り込みの再開・ダウンロードの
-//! やり直しで同じになる）で覚え、ジョブごとに印を持つ（取り込みとダウンロードが同時に読むことがある）。コピー・ハッシュ・
-//! 配置と probe を 1 つの並列の段で続けて行えるように、印はバッチの前に 1 回だけ書く。次に開いたときに（[`recover`]）、
-//! まとめての印のファイルは [`PROBE_SUSPECTS_KEY`]（1 件ずつ読み直す）に、1 件だけの印のファイルは [`PROBE_CRASHED_KEY`]
+//! やり直しで同じになる）で保持し、ジョブごとにフラグを持つ（取り込みとダウンロードが同時に読むことがある）。コピー・ハッシュ・
+//! 配置と probe を 1 つの並列の段で続けて行えるように、フラグはバッチの前に 1 回だけ書く。次に開いたときに（[`recover`]）、
+//! まとめてのマーカーファイルは [`PROBE_SUSPECTS_KEY`]（1 件ずつ読み直す）に、1 件だけのマーカーファイルは [`PROBE_CRASHED_KEY`]
 //! （もう読まない。入れるアイテムはサムネイルを作れなかったものにする）にする。読んだ結果を DB に書くトランザクションで、
-//! 印と覚えを片付ける（[`settle_probes`]）。
+//! フラグとキャッシュを片付ける（[`settle_probes`]）。
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -36,7 +36,7 @@ pub const INFLIGHT_KEY: &str = "thumbs.inflight";
 /// settings のキー：前回落ちたときにまとめて作っていたアイテム（1 件ずつ作り直す）。
 pub const SUSPECTS_KEY: &str = "thumbs.suspects";
 
-/// 作っている途中の印。
+/// 作っている途中のフラグ。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Inflight {
     /// 1 件だけを作っている（落ちたらこのアイテムが原因）。
@@ -44,7 +44,7 @@ pub struct Inflight {
     pub ids: Vec<i64>,
 }
 
-/// 作る前に印を付ける。
+/// 作る前にフラグを付ける。
 pub fn mark(tx: &Connection, ids: &[i64], solo: bool) -> Result<()> {
     settings::set(
         tx,
@@ -56,7 +56,7 @@ pub fn mark(tx: &Connection, ids: &[i64], solo: bool) -> Result<()> {
     )
 }
 
-/// 結果を書いたら印を消す（結果と同じトランザクションで）。
+/// 結果を書いたらフラグを消す（結果と同じトランザクションで）。
 pub fn clear(tx: &Connection) -> Result<()> {
     let mut stmt = tx.prepare_cached("DELETE FROM settings WHERE key = ?1")?;
     stmt.execute([INFLIGHT_KEY])?;
@@ -89,7 +89,7 @@ pub struct Recovered {
     pub suspects: usize,
 }
 
-/// 開くとき（ジョブを動かす前に）：前回落ちたときの印を片付ける（サムネイルと、取り込みなどの probe の印
+/// 開くとき（ジョブを動かす前に）：前回落ちたときのフラグを片付ける（サムネイルと、取り込みなどの probe のフラグ
 /// [`recover_probes`]）。
 pub fn recover(tx: &Connection) -> Result<Recovered> {
     recover_probes(tx)?;
@@ -140,15 +140,15 @@ pub fn recover(tx: &Connection) -> Result<Recovered> {
     Ok(out)
 }
 
-// ---- 取り込み・ダウンロード・キャプチャの probe の印（M11 の検証 S2） ----
+// ---- 取り込み・ダウンロード・キャプチャの probe のフラグ（M11 の検証 S2） ----
 
-/// settings のキー：メディア情報を読んでいる途中のファイル（ジョブごとの印 [`ProbeMark`] の並び）。
+/// settings のキー：メディア情報を読んでいる途中のファイル（ジョブごとのフラグ [`ProbeMark`] の並び）。
 pub const PROBE_INFLIGHT_KEY: &str = "probe.inflight";
 /// settings のキー：前回落ちたときにまとめて読んでいたファイル（取り込み元のパス。1 件ずつ読み直す）。
 pub const PROBE_SUSPECTS_KEY: &str = "probe.suspects";
 /// settings のキー：1 件だけで読んでいて落ちたファイル（取り込み元のパス。もう読まない）。
 pub const PROBE_CRASHED_KEY: &str = "probe.crashed";
-/// 疑わしいもの・落ちたものとして覚えておく数の上限（入れずに終わったジョブの分が残り続けないように、古いものから捨てる）。
+/// 疑わしいもの・落ちたものとして保持しておく数の上限（入れずに終わったジョブの部分が残り続けないように、古いものから捨てる）。
 const MAX_PROBE_MEMO: usize = 4_096;
 
 /// 1 つのジョブが読んでいる途中のファイル。
@@ -161,7 +161,7 @@ pub struct ProbeMark {
     pub paths: Vec<String>,
 }
 
-/// probe の印で覚えるファイルの名前（取り込み元のパス。文字にできない部分は置き換える。同じパスなら同じ名前）。
+/// probe のフラグで保持するファイルの名前（取り込み元のパス。文字にできない部分は置き換える。同じパスなら同じ名前）。
 pub fn probe_key(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
@@ -171,7 +171,7 @@ pub fn probe_key(path: &Path) -> String {
 pub enum ProbeWay {
     /// まとめて（並べて）読む。
     Together,
-    /// 前回まとめて読んでいて落ちたので、あとで 1 件だけの印を付けて読む。
+    /// 前回まとめて読んでいて落ちたので、あとで 1 件だけのフラグを付けて読む。
     Alone,
     /// 前回 1 件だけで読んでいて落ちたので、読まない。
     Skip,
@@ -181,7 +181,7 @@ fn str_list(conn: &Connection, key: &str) -> Result<Vec<String>> {
     Ok(settings::get(conn, key)?.unwrap_or_default())
 }
 
-/// 覚えの並びを書く（空なら消す。多すぎれば古いものから捨てる）。
+/// キャッシュの並びを書く（空なら消す。多すぎれば古いものから捨てる）。
 fn set_str_list(tx: &Connection, key: &str, mut list: Vec<String>) -> Result<()> {
     if list.is_empty() {
         let mut stmt = tx.prepare_cached("DELETE FROM settings WHERE key = ?1")?;
@@ -208,7 +208,7 @@ fn set_marks(tx: &Connection, marks: &[ProbeMark]) -> Result<()> {
     }
 }
 
-/// 読む前に、ジョブ `job` の印を付ける（前の印と置き換える。ほかのジョブの印は残す）。
+/// 読む前に、ジョブ `job` のフラグを付ける（前のフラグと置き換える。ほかのジョブのフラグは残す）。
 pub fn mark_probe(tx: &Connection, job: i64, paths: &[String], solo: bool) -> Result<()> {
     let mut all = marks(tx)?;
     all.retain(|m| m.job != job);
@@ -220,7 +220,7 @@ pub fn mark_probe(tx: &Connection, job: i64, paths: &[String], solo: bool) -> Re
     set_marks(tx, &all)
 }
 
-/// 1 回分（バッチ）の probe：読み方を決め、まとめて読むものの印を付けてある。
+/// 1 回分（バッチ）の probe：読み方を決め、まとめて読むもののフラグを付けてある。
 pub struct ProbeBatch {
     job: i64,
     suspects: BTreeSet<String>,
@@ -228,8 +228,8 @@ pub struct ProbeBatch {
 }
 
 impl ProbeBatch {
-    /// バッチの前に：ジョブ `job` が読むかもしれないファイル `paths`（[`probe_key`]）のうち、まとめて読むものの印を付けて
-    /// コミットする（DB の読み 1 回と書き 1 回）。印のあとで、コピー・ハッシュ・配置と probe を並べて行ってよい。
+    /// バッチの前に：ジョブ `job` が読むかもしれないファイル `paths`（[`probe_key`]）のうち、まとめて読むもののフラグを付けて
+    /// コミットする（DB の読み 1 回と書き 1 回）。フラグのあとで、コピー・ハッシュ・配置と probe を並べて行ってよい。
     pub fn begin(db: &Db, job: i64, paths: Vec<String>) -> Result<Self> {
         let (suspects, crashed) = db.read(|c| {
             Ok((
@@ -280,7 +280,7 @@ impl ProbeBatch {
         }
     }
 
-    /// 並べて読む段のあとで：前回まとめて読んでいて落ちたファイルを、1 件だけの印を付けてから読む。
+    /// 並べて読む段のあとで：前回まとめて読んでいて落ちたファイルを、1 件だけのフラグを付けてから読む。
     pub fn probe_alone(
         &self,
         db: &Db,
@@ -295,8 +295,8 @@ impl ProbeBatch {
     }
 }
 
-/// 読んだ結果を DB に書くトランザクションで：ジョブ `job` の印を消し、入れたファイル `done`（[`probe_key`]）を疑わしいもの・
-/// 落ちたものの覚えから外す（落ちたものは、入れるアイテムをサムネイルを作れなかったものにしてある）。
+/// 読んだ結果を DB に書くトランザクションで：ジョブ `job` のフラグを消し、入れたファイル `done`（[`probe_key`]）を疑わしいもの・
+/// 落ちたもののキャッシュから外す（落ちたものは、入れるアイテムをサムネイルを作れなかったものにしてある）。
 pub fn settle_probes(tx: &Connection, job: i64, done: &[String]) -> Result<()> {
     let mut all = marks(tx)?;
     let before = all.len();
@@ -321,8 +321,8 @@ pub fn settle_probes(tx: &Connection, job: i64, done: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// 前回落ちたときの probe の印を片付ける（開くとき、ジョブを動かす前に）：まとめての印のファイルは疑わしいものに、
-/// 1 件だけの印のファイルは落ちたものにする。(疑わしいものに足した数, 落ちたものに足した数) を返す。
+/// 前回落ちたときの probe のフラグを片付ける（開くとき、ジョブを動かす前に）：まとめてのマーカーファイルは疑わしいものに、
+/// 1 件だけのマーカーファイルは落ちたものにする。(疑わしいものに足した数, 落ちたものに足した数) を返す。
 pub fn recover_probes(tx: &Connection) -> Result<(usize, usize)> {
     let all = marks(tx)?;
     if all.is_empty() {
@@ -364,7 +364,7 @@ pub fn recover_probes(tx: &Connection) -> Result<(usize, usize)> {
 }
 
 /// 前回このファイルを読んでいて落ちた（[`ProbeWay::Skip`]）アイテムを、サムネイルを作れなかったものにする（サムネイルの
-/// ジョブも同じ OS のデコーダで読んで落ちないように。作り終えた絵は変えない）。
+/// ジョブも同じ OS のデコーダで読んで落ちないように。作り終えた画像は変えない）。
 pub fn fail_crashed_thumb(tx: &Connection, item_id: i64) -> Result<()> {
     let mut stmt = tx.prepare_cached(
         "UPDATE items SET thumb_state = 'failed', updated_at = ?2
@@ -396,7 +396,7 @@ mod tests {
         .unwrap()
     }
 
-    /// 印がなければ何もしない。まとめての印は疑わしいもの（前からのものと合わせる）にして、アイテムは変えない。
+    /// フラグがなければ何もしない。まとめてのフラグは疑わしいもの（前からのものと合わせる）にして、アイテムは変えない。
     #[test]
     fn a_batch_mark_left_behind_becomes_suspects() {
         let conn = test_conn();
@@ -432,7 +432,7 @@ mod tests {
         );
     }
 
-    /// 1 件だけの印が残っていれば、そのアイテムで落ちた：pending は failed に、stale は作り直す前の絵（ready）に戻す。
+    /// 1 件だけのフラグが残っていれば、そのアイテムで落ちた：pending は failed に、stale は作り直す前の画像（ready）に戻す。
     /// 作り終えていたもの（ready）は変えない。疑わしいものからも外す。
     #[test]
     fn a_solo_mark_left_behind_fails_that_item() {
@@ -482,15 +482,15 @@ mod tests {
         keys.iter().map(|key| batch.way(key)).collect()
     }
 
-    /// 検証 S2：まとめての印は疑わしいもの（1 件ずつ読む）に、1 件だけの印は落ちたもの（もう読まない）にし、印を消す。
-    /// 入れたら覚えから外す。ほかのジョブの印は残す。
+    /// 検証 S2：まとめてのフラグは疑わしいもの（1 件ずつ読む）に、1 件だけのフラグは落ちたもの（もう読まない）にし、フラグを消す。
+    /// 入れたらキャッシュから外す。ほかのジョブのフラグは残す。
     #[test]
     fn probe_marks_become_suspects_or_crashed() {
         let conn = test_conn();
         assert_eq!(recover_probes(&conn).unwrap(), (0, 0));
         mark_probe(&conn, 1, &[k(1), k(2)], false).unwrap();
         mark_probe(&conn, 2, &[k(3)], true).unwrap();
-        // 同じジョブの印は置き換える
+        // 同じジョブのフラグは置き換える
         mark_probe(&conn, 1, &[k(1), k(2)], false).unwrap();
         assert_eq!(marks(&conn).unwrap().len(), 2);
         assert_eq!(recover(&conn).unwrap(), Recovered::default());
@@ -512,7 +512,7 @@ mod tests {
             ways(&conn, &[k(1), k(2), k(4)]),
             vec![ProbeWay::Skip, ProbeWay::Alone, ProbeWay::Alone]
         );
-        // 入れたら外す。印はそのジョブのものだけ消す
+        // 入れたら外す。フラグはそのジョブのものだけ消す
         mark_probe(&conn, 7, &[k(2)], true).unwrap();
         mark_probe(&conn, 8, &[k(9)], false).unwrap();
         settle_probes(&conn, 7, &[k(1), k(2), k(3)]).unwrap();
@@ -532,7 +532,7 @@ mod tests {
         );
     }
 
-    /// 覚えは上限の数まで（古いものから捨てる）。
+    /// キャッシュは上限の数まで（古いものから捨てる）。
     #[test]
     fn probe_memos_are_bounded() {
         let conn = test_conn();
@@ -543,7 +543,7 @@ mod tests {
         assert_eq!(kept.first(), many.get(10));
     }
 
-    /// 落ちたもののサムネイルは、作っていなければ作れなかったものにする（作り終えた絵は変えない）。
+    /// 落ちたもののサムネイルは、作っていなければ作れなかったものにする（作り終えた画像は変えない）。
     #[test]
     fn crashed_items_fail_their_pending_thumbnail() {
         let conn = test_conn();

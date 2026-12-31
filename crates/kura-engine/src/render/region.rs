@@ -8,7 +8,7 @@
 //! - タイルの集合は 1 辺を持つ：範囲の描画は値のタイル（[`TILE`]。並列の分け方）、変わった範囲の報告は [`VIEW_TILE`]
 //!   （配信の単位。値は同じ 256 だが意味が別なので、別の定数にする）。
 //! - 範囲だけを描いた値は、描かなかったタイルを無効にした値（`Raster` の無効なタイル。読むと記録され、`read_rect` は失敗する。
-//!   docs/editing.md §5.2）。ダイジェストを取れず（`Value::digest` が断る）、ノードのキャッシュに入らない。外へは
+//!   docs/editing.md §5.2）。ダイジェストを取れず（`Value::digest` が拒否する）、ノードのキャッシュに入らない。外へは
 //!   [`PartialValue`] で渡す。
 
 use std::collections::BTreeMap;
@@ -29,7 +29,7 @@ use crate::value::{
 /// 配信と変わった範囲の報告の単位（タイルの 1 辺）。値は [`TILE`] と同じだが、意味が別（`TILE` は並列の分け方）。
 pub const VIEW_TILE: u32 = 256;
 
-/// 1 フレームの矩形の数の上限（超えたら外接矩形に畳む。保守的なまま、手間を一定に抑える）。
+/// 1 フレームの矩形の数の上限（超えたら外接矩形に畳む。保守的なまま、計算コストを一定に抑える）。
 pub const MAX_RECTS: usize = 64;
 
 /// 音声の区間の数の上限（超えたら全体を覆う 1 つの区間に畳む）。
@@ -61,7 +61,7 @@ fn covers(outer: &IRect, inner: &IRect) -> bool {
         && outer.bottom() >= inner.bottom()
 }
 
-/// 2 つの矩形の外接矩形（大きさは u32 で頭打ち）。
+/// 2 つの矩形の外接矩形（大きさは u32 で上限）。
 fn hull(a: &IRect, b: &IRect) -> IRect {
     let (x0, y0) = (a.x.min(b.x), a.y.min(b.y));
     let (x1, y1) = (a.right().max(b.right()), a.bottom().max(b.bottom()));
@@ -148,7 +148,7 @@ impl Rects {
         }
     }
 
-    /// 矩形の並びの外接矩形（空・フレーム全体は None）。幅・高さは u32 で頭打ちになる（遠く離れた矩形の並びでは、すべてを
+    /// 矩形の並びの外接矩形（空・フレーム全体は None）。幅・高さは u32 で上限に達する（遠く離れた矩形の並びでは、すべてを
     /// 覆うとは限らない）。
     pub fn bounds(&self) -> Option<IRect> {
         let first = self.list.first()?;
@@ -367,7 +367,7 @@ impl Area {
         }
     }
 
-    /// 形の分かる値について、`All` をフレームごとの全体・音声の全区間に開いたもの（逆写し・前へ写すときに大きさを使えるように）。
+    /// 形の分かる値について、`All` をフレームごとの全体・音声の全区間に開いたもの（逆写像・順方向に写像するときに大きさを使えるように）。
     /// フレームの数・長さが決まっていなければ `All` のまま。
     pub fn expand(&self, shape: &Shape) -> Area {
         if !self.is_all() {
@@ -390,7 +390,7 @@ impl Area {
         }
     }
 
-    /// フレームごとに当てる操作（`Lift::PerFrame`）の、1 フレームの画像の範囲（フレーム 0）を、`count` 枚のフレームの列に
+    /// フレームごとに適用する操作（`Lift::PerFrame`）の、1 フレームの画像の範囲（フレーム 0）を、`count` 枚のフレームの列に
     /// 広げたもの（どのフレームにも同じ範囲）。数が決まっていなければ `All`。
     pub fn lift(&self, count: Dim) -> Area {
         let Self::Pixels(map) = self else {
@@ -645,7 +645,7 @@ pub struct WarpReachData {
     pub cols: u8,
     /// 制御格子の行数（`1..=8`）。
     pub rows: u8,
-    /// フィルタ核の半径（nearest: 0・bilinear: 1・lanczos3: 3）。
+    /// フィルタカーネルの半径（nearest: 0・bilinear: 1・lanczos3: 3）。
     pub radius: u32,
     /// 端延長（`OutsideFill::Clamp`）か。
     pub clamp_edge: bool,
@@ -677,7 +677,7 @@ pub enum Reach {
     /// 同じフレームの同じ位置の画素だけに依る。
     Same,
     /// 近傍の畳み込み（ぼかし・アンシャープマスクなど）：出力の画素 (x, y) は入力の [x − rx, x + rx] × [y − ry, y + ry] に依る。
-    /// 逆写し・前へ写すのどちらも矩形を ±rx・±ry だけ広げる（画像の外は端の画素を延ばすので、縁のタイルも画像の中に切るだけで保守的）。
+    /// 逆写像・順方向に写像するのどちらも矩形を ±rx・±ry だけ広げる（画像の外は端の画素を延ばすので、縁のタイルも画像の中に切るだけで保守的）。
     Neighborhood { rx: u32, ry: u32 },
     /// 軸に沿った単位の写像（平行移動・反転・90° の回転）：出力の点 p は入力の `m⁻¹(p)` に依る。`m` は入力から出力へ
     /// （`SpaceMap::Affine` と同じ向き）。入力の外に写る出力の画素（キャンバスの広げた部分）はどこにも依らない。
@@ -692,9 +692,9 @@ pub enum Reach {
         in_size: Size,
         out_size: Size,
     },
-    /// 任意の角度の回転（`image.rotate`。M19 段 4）：出力の矩形の 4 隅を逆回転し、核の半径 `radius`
+    /// 任意の角度の回転（`image.rotate`。M19 段 4）：出力の矩形の 4 隅を逆回転し、カーネルの半径 `radius`
     /// （nearest: 0・bilinear: 1・lanczos3: 3）と丸めの余裕を足す。`clamp_edge` が真（`crop`）のときは
-    /// 画像の外を端の画素へクランプするため、外に出たタイルも端の画素を含め、前へ写すときは入力の 4 辺に触れる
+    /// 画像の外を端の画素へクランプするため、外に出たタイルも端の画素を含め、順方向に写像するときは入力の 4 辺に触れる
     /// 変更を出力全体へ保守的に広げる。
     Rotate {
         angle: f64,
@@ -704,7 +704,7 @@ pub enum Reach {
         out_size: Size,
     },
     /// ホモグラフィ変形（`image.transform`・`image.perspective`。M24 段 1）：出力画素→入力画素の逆写像 `inv` と
-    /// 入力画素→出力画素の順写像 `fwd`（どちらも重心符号正規化済み分母 `w_center > 0`）で 4 隅を写し、核の半径
+    /// 入力画素→出力画素の順写像 `fwd`（どちらも重心符号正規化済み分母 `w_center > 0`）で 4 隅を写像し、カーネルの半径
     /// `radius` と丸めの余裕を足す。1 隅でも消失線裏側（`w <= 1e-6 * w_center`）に落ちる場合は全面へ保守フォールバックする。
     Transform {
         inv: [[f64; 3]; 3],
@@ -717,10 +717,10 @@ pub enum Reach {
         out_size: Size,
     },
     /// 制御格子ワープ（`image.warp`。M24 段 2）：出力タイルバケット内三角形の Newton 変位マージン拡張後
-    /// 入力範囲（`backward`）およびフィルタ半径先行拡張＋交差セル Bézier 凸包（`forward`）で保守的に写す。
+    /// 入力範囲（`backward`）およびフィルタ半径先行拡張＋交差セル Bézier 凸包（`forward`）で保守的に写像する。
     Warp(Arc<WarpReachData>),
     /// レイヤー効果（`layer.effects`。M25 段 3）：非対称パディング平行移動 `(pad_left, pad_top)` と
-    /// 各有効効果の厳密ハロー和 `(halo_left, halo_top, halo_right, halo_bottom)` で逆写し・前写しを厳密に行う。
+    /// 各有効効果の厳密ハロー和 `(halo_left, halo_top, halo_right, halo_bottom)` で逆写像・順写像を厳密に行う。
     Effects {
         pad_left: u32,
         pad_top: u32,
@@ -738,12 +738,12 @@ pub enum Reach {
     /// 音声：多相 FIR の窓（`audio::resample`。`(l, m)` は比、`h` はタップの数の半分）。
     Rate { l: u64, m: u64, h: u64 },
     /// 音声：状態を運ぶ操作（M17 段 1。docs/editing.md §18.2）。出力 [a, b) は入力 [0, b + after) に依り、入力 [a, b) が
-    /// 変わると出力 [a − after, n) が変わりうる（`after` は先読み）。`frames` は入力と出力の長さ（同じ。時間の写しは恒等）で、
+    /// 変わると出力 [a − after, n) が変わりうる（`after` は先読み）。`frames` は入力と出力の長さ（同じ。時間の写像は恒等）で、
     /// どちらの向きも [0, frames) で切る。
     Prefix { after: u64, frames: u64 },
-    /// 音声：状態の表を使う核の読み（`Op::audio_reach`）。出力 [a, b) を描くのに入力
+    /// 音声：状態の表を使うカーネルの読み（`Op::audio_reach`）。出力 [a, b) を描くのに入力
     /// [⌊(a − before)/grid⌋·grid − lead, b + after) を読む（表の格子 `grid` の境から流し、処理が先読みより長い過去を読むなら
-    /// 境より前を `lead` だけ読む。M18 段 3）。前へ写すのは [a − after, n)（保守的）。`grid` は表の格子で、`AUDIO_CHUNK` の
+    /// 境より前を `lead` だけ読む。M18 段 3）。順方向に写像するのは [a − after, n)（保守的）。`grid` は表の格子で、`AUDIO_CHUNK` の
     /// 倍数であることに頼らない（0 は 1 とみなす）。
     Aligned {
         grid: u64,
@@ -764,7 +764,7 @@ pub enum Reach {
 }
 
 impl Reach {
-    /// 逆写し：出力の範囲 `out` を描くのに要る入力の範囲（範囲の描画）。`out` の `All` は、呼び手が `Area::expand` で
+    /// 逆写像：出力の範囲 `out` を描くのに要る入力の範囲（範囲の描画）。`out` の `All` は、呼び出し側が `Area::expand` で
     /// 開いておくと狭く求まる（開いていなければ `All`）。
     pub fn backward(&self, out: &Area) -> Area {
         if out.is_empty() {
@@ -896,7 +896,7 @@ impl Reach {
         }
     }
 
-    /// 位置を写す申告（Affine・Resample・Segments・Rate・Prefix・Aligned・Window）なら true（`All` を開いてから写すと狭く
+    /// 位置を写像する申告（Affine・Resample・Segments・Rate・Prefix・Aligned・Window）なら true（`All` を開いてから写像すると狭く
     /// 求まるもの）。型を足したら、どちらかに入れる（網羅の match）。
     fn maps_positions(&self) -> bool {
         match self {
@@ -919,7 +919,7 @@ impl Reach {
         }
     }
 
-    /// [`Reach::backward`] の、出力の形 `out_shape` で `All` を開いてから写す版（位置を写さない申告は `All` のまま）。
+    /// [`Reach::backward`] の、出力の形 `out_shape` で `All` を開いてから写像するバージョン（位置を写像しない申告は `All` のまま）。
     pub fn backward_in(&self, out: &Area, out_shape: &Shape) -> Area {
         if self.maps_positions() {
             self.backward(&out.expand(out_shape))
@@ -928,7 +928,7 @@ impl Reach {
         }
     }
 
-    /// [`Reach::forward`] の、対象入力ポートの形 `in_shape` で `All` を開いてから写す版（位置を写さない申告は `All` のまま）。
+    /// [`Reach::forward`] の、対象入力ポートの形 `in_shape` で `All` を開いてから写像するバージョン（位置を写像しない申告は `All` のまま）。
     pub fn forward_in(&self, d: &Area, in_shape: &Shape) -> Area {
         if self.maps_positions() {
             self.forward(&d.expand(in_shape))
@@ -937,7 +937,7 @@ impl Reach {
         }
     }
 
-    /// 前へ写す：入力の範囲 `d` が変わったとき、出力の変わりうる範囲（変わった範囲の伝播）。`All` は `Area::expand` で
+    /// 順方向に写像する：入力の範囲 `d` が変わったとき、出力の変わりうる範囲（変わった範囲の伝播）。`All` は `Area::expand` で
     /// 開いておくと狭く求まる。
     pub fn forward(&self, d: &Area) -> Area {
         if d.is_empty() {
@@ -1131,7 +1131,7 @@ fn rotate_box_bounds(
     (min_x, max_x, min_y, max_y)
 }
 
-/// `Reach::Rotate` の逆写し：出力矩形 `r` を描くのに要る入力の矩形（保守的）。写せなければ None（`Area::All`）。
+/// `Reach::Rotate` の逆写像：出力矩形 `r` を描くのに要る入力の矩形（保守的）。写像できなければ None（`Area::All`）。
 pub(crate) fn rotate_backward_rect(
     r: IRect,
     angle: f64,
@@ -1189,7 +1189,7 @@ pub(crate) fn rotate_backward_rect(
     ))
 }
 
-/// `Reach::Rotate` の前へ写し：入力の変更矩形 `r` により出力が変わりうる矩形（保守的）。写せなければ None（`Area::All`）。
+/// `Reach::Rotate` の順方向に写像し：入力の変更矩形 `r` により出力が変わりうる矩形（保守的）。写像できなければ None（`Area::All`）。
 fn rotate_forward_rect(
     r: IRect,
     angle: f64,
@@ -1248,7 +1248,7 @@ enum BoxProj {
     Fallback,
 }
 
-/// 連続矩形 `[x0, x1] × [y0, y1]` の 4 隅をホモグラフィ行列 `m`（重心正分母 `w_center`）で写した外接範囲。
+/// 連続矩形 `[x0, x1] × [y0, y1]` の 4 隅をホモグラフィ行列 `m`（重心正分母 `w_center`）で写像した外接範囲。
 fn transform_box_bounds(
     (x0, x1): (f64, f64),
     (y0, y1): (f64, f64),
@@ -1328,7 +1328,7 @@ fn clamp_ceil_i64(v: f64, lo: i64, hi: i64) -> Option<i64> {
     }
 }
 
-/// `Reach::Transform` の逆写し：出力矩形 `r` を描くのに要る入力の矩形（保守的）。
+/// `Reach::Transform` の逆写像：出力矩形 `r` を描くのに要る入力の矩形（保守的）。
 ///
 /// 1 隅でも消失線裏側へ落ちる場合は入力全体 `size_rect(in_size)` へ保守フォールバックする。
 pub(crate) fn transform_backward_rect(
@@ -1400,10 +1400,10 @@ pub(crate) fn transform_backward_rect(
     ))
 }
 
-/// `Reach::Transform` の前へ写し：入力の変更矩形 `r` により出力が変わりうる矩形（保守的）。
+/// `Reach::Transform` の順方向に写像し：入力の変更矩形 `r` により出力が変わりうる矩形（保守的）。
 ///
 /// 1. `clamp_edge` が真かつ `r` が入力 4 辺のいずれかに接する場合は出力全体へ保守フォールバックする。
-/// 2. それ以外は入力変更矩形をフィルタ半径 `±(radius + 1)` 拡張した 4 隅を `fwd` で前写しし、
+/// 2. それ以外は入力変更矩形をフィルタ半径 `±(radius + 1)` 拡張した 4 隅を `fwd` で順写像し、
 ///    1 隅でも順写像の消失線裏側（`w_fwd <= 1e-6 * fwd_w_center`）に落ちれば出力全体へ保守フォールバックする。
 fn transform_forward_rect(
     r: IRect,
@@ -1455,7 +1455,7 @@ fn transform_forward_rect(
     ))
 }
 
-/// `Reach::Warp` の逆写し：出力矩形 `r` を描くのに要る入力の矩形（保守的）。
+/// `Reach::Warp` の逆写像：出力矩形 `r` を描くのに要る入力の矩形（保守的）。
 ///
 /// 対象タイルバケット内の全三角形のうち `r`（`±1.5 px` 拡張）と交差する三角形の
 /// Newton 変位マージン込み入力範囲を合併し、さらにフィルタ半径 `±(R + 1)` を加える。
@@ -1590,7 +1590,7 @@ pub(crate) fn warp_backward_rect(r: IRect, data: &WarpReachData) -> Option<IRect
     ))
 }
 
-/// `Reach::Warp` の前へ写し：入力の変更矩形 `r` により出力が変わりうる矩形（保守的）。
+/// `Reach::Warp` の順方向に写像し：入力の変更矩形 `r` により出力が変わりうる矩形（保守的）。
 ///
 /// 1. `clamp_edge` が真かつ `r` が入力 4 辺のいずれかに接する場合は出力全体へ保守フォールバックする。
 /// 2. それ以外は入力変更矩形 `r` を先にフィルタ半径 `±(R + 1)` 拡張してから各セルの入力矩形と交差判定し、
@@ -1684,7 +1684,7 @@ fn warp_forward_rect(r: IRect, data: &WarpReachData) -> Option<IRect> {
     ))
 }
 
-/// `Reach::Effects` の逆写し：出力矩形 `r` を描くのに要る入力の矩形（保守的）。
+/// `Reach::Effects` の逆写像：出力矩形 `r` を描くのに要る入力の矩形（保守的）。
 #[allow(clippy::too_many_arguments)]
 fn effects_backward_rect(
     r: IRect,
@@ -1728,7 +1728,7 @@ fn effects_backward_rect(
     ))
 }
 
-/// `Reach::Effects` の前へ写し：入力の変更矩形 `r` により出力が変わりうる矩形（保守的）。
+/// `Reach::Effects` の順方向に写像し：入力の変更矩形 `r` により出力が変わりうる矩形（保守的）。
 #[allow(clippy::too_many_arguments)]
 fn effects_forward_rect(
     r: IRect,
@@ -1810,8 +1810,8 @@ fn expand_pixels(area: &Area, rx: u32, ry: u32) -> Area {
     Area::pixels(out)
 }
 
-/// 画素の範囲を、フレームごと・矩形ごとに写す（`from` の大きさで切ってから `f` で写し、`to` の大きさで切る）。
-/// `f` が None（写せない）なら `All`。フレーム全体は `from` の矩形として写す。
+/// 画素の範囲を、フレームごと・矩形ごとに写像する（`from` の大きさで切ってから `f` で写像し、`to` の大きさで切る）。
+/// `f` が None（写像できない）なら `All`。フレーム全体は `from` の矩形として写像する。
 fn map_pixels(area: &Area, from: Size, to: Size, f: impl Fn(IRect) -> Option<IRect>) -> Area {
     let Area::Pixels(map) = area else {
         return match area {
@@ -1836,7 +1836,7 @@ fn map_pixels(area: &Area, from: Size, to: Size, f: impl Fn(IRect) -> Option<IRe
     Area::pixels(out)
 }
 
-/// 音声の区間を写す（`f` が写した区間を足す）。画素の範囲は `All`。
+/// 音声の区間を写像する（`f` が写像した区間を足す）。画素の範囲は `All`。
 fn map_spans(area: &Area, f: impl Fn(u64, u64, &mut Spans)) -> Area {
     match area {
         Area::Samples(spans) => {
@@ -1969,12 +1969,12 @@ pub fn map_rasters_region(
             )?)))
         }
         Value::Audio(_) | Value::Font(_) | Value::Lut(_) => Err(EngineError::Internal(
-            "画像・フレーム以外には画素の範囲の描画を当てられません".into(),
+            "画像・フレーム以外には画素の範囲の描画を適用できません".into(),
         )),
     }
 }
 
-/// 範囲の描画の補助：画素をそのまま使う操作（メタデータ・パレットだけを変えるもの）の、描くタイルの中身を入力から共有した
+/// 範囲の描画の補助：画素をそのまま使う操作（メタデータ・パレットだけを変えるもの）の、描くタイルの内容を入力から共有した
 /// 値（ほかは前の値のタイルか無効なタイル。[`Raster::splice`]）。
 pub fn splice_value(
     src: &Value,
@@ -1986,7 +1986,7 @@ pub fn splice_value(
     })
 }
 
-/// 値の範囲 `area` に重なるタイルを無効にした値（中身は共有したまま。継ぎはぎの前の値から、変わった範囲を外すのに使う）。
+/// 値の範囲 `area` に重なるタイルを無効にした値（内容は共有したまま。継ぎはぎの前の値から、変わった範囲を外すのに使う）。
 pub fn invalidate(v: &Value, area: &Area) -> Result<Value, EngineError> {
     if area.is_empty() {
         return Ok(v.clone());
@@ -1995,7 +1995,7 @@ pub fn invalidate(v: &Value, area: &Area) -> Result<Value, EngineError> {
     map_rasters_region(v, &tiles, None, |_, px, pick, _| Ok(px.invalidate(pick)))
 }
 
-/// 範囲だけを描いた値（`Engine::render_area` の結果）。描かなかったタイルは無効で、読むと誤り（`Internal`）になる。
+/// 範囲だけを描いた値（`Engine::render_area` の結果）。描かなかったタイルは無効で、読むとエラー（`Internal`）になる。
 /// ダイジェストを取れず、保存・一括・解析に使わない（全体の値が要るときは `exact` で、由来が `Exact` のものだけを取り出す）。
 #[derive(Debug, Clone)]
 pub struct PartialValue {
@@ -2021,7 +2021,7 @@ impl PartialValue {
     }
 
     /// 由来（`Exact` は等倍で全体を描いた値、`Patched` は前の値に継ぎはぎした値、`Partial` は範囲だけを描いた値、`Scaled` は
-    /// プレビューの段の計画で描いた値。`Exact` のほかは配信にだけ使う）。
+    /// プレビューのレベルの計画で描いた値。`Exact` のほかは配信にだけ使う）。
     pub fn origin(&self) -> Origin {
         self.origin
     }
@@ -2051,7 +2051,7 @@ impl PartialValue {
         frames_of(&self.value).len()
     }
 
-    // 配信の口（M12 が kura:// でタイル・メタデータを出すのに使う。読むだけで、保存の道に渡せる値は返さない）
+    // 配信の API（M12 が kura:// でタイル・メタデータを出すのに使う。読むだけで、保存の経路に渡せる値は返さない）
 
     /// 画素の形式（フレームの列は全フレームで同じ）。音声は None。
     pub fn format(&self) -> Option<PixelFormat> {
@@ -2135,10 +2135,10 @@ impl PartialValue {
         })
     }
 
-    // 音声の配信の口（M13 段 1。読むだけで、保存の道に渡せる値は返さない）
+    // 音声の配信の API（M13 段 1。読むだけで、保存の経路に渡せる値は返さない）
 
     /// 音声の有効なチャンクの番号（画像は None）。区間（`Spans`）にすると 64 個を超えたときに外接の区間へ畳まれ、無効な
-    /// チャンクまで有効と報告してしまうので、集合で返す（区間が要るなら `render::audio::chunk_spans`。M13 段 1 の検証の直し）。
+    /// チャンクまで有効と報告してしまうので、集合で返す（区間が要るなら `render::audio::chunk_spans`。M13 段 1 の検証後の修正）。
     pub fn audio_valid(&self) -> Option<crate::value::ChunkSet> {
         match &self.value {
             Value::Audio(a) => Some(a.valid_chunks()),
@@ -2146,8 +2146,8 @@ impl PartialValue {
         }
     }
 
-    /// 音声のチャンネル `ch` のフレーム `start` から `out.len()` 個を写す（長さの外は 0）。描いていない区間に掛かれば誤り
-    /// （`Internal`。読んだ印は立てない）。画像は誤り。
+    /// 音声のチャンネル `ch` のフレーム `start` から `out.len()` 個をコピーする（長さの外は 0）。描いていない区間に掛かればエラー
+    /// （`Internal`。読んだフラグは立てない）。画像はエラー。
     pub fn audio_read(&self, ch: usize, start: u64, out: &mut [f32]) -> Result<(), EngineError> {
         let a = self.audio()?;
         let end = start.saturating_add(out.len() as u64);
@@ -2159,8 +2159,8 @@ impl PartialValue {
         a.read(ch, start, out)
     }
 
-    /// 音声のチャンネル `ch` のチャンク `k` の中身（写さずに借りる）。描いていないチャンク・範囲の外は誤り（読んだ印は
-    /// 立てない）。画像は誤り。
+    /// 音声のチャンネル `ch` のチャンク `k` の内容（コピーせずに借りる）。描いていないチャンク・範囲の外はエラー（読んだフラグは
+    /// 立てない）。画像はエラー。
     pub fn audio_chunk(
         &self,
         ch: usize,
@@ -2183,8 +2183,8 @@ impl PartialValue {
         }
     }
 
-    /// 中身を持つチャンク・タイルのバイト数（音声は有効なチャンクの中身。源の参照は数えない。画像は有効なタイル）。
-    /// エディタが表示の値を持ち続ける分を予算に申告するのに使う。
+    /// 内容を持つチャンク・タイルのバイト数（音声は有効なチャンクの内容。ソースの参照は数えない。画像は有効なタイル）。
+    /// エディタが表示の値を保持量を予算に申告するのに使う。
     pub fn resident_bytes(&self) -> u64 {
         match &self.value {
             Value::Audio(a) => a.resident_bytes(),
@@ -2204,7 +2204,7 @@ impl PartialValue {
         }
     }
 
-    /// タイルの中身（フレームの画像の座標のタイル）。無効なタイル・範囲の外は誤り。
+    /// タイルの内容（フレームの画像の座標のタイル）。無効なタイル・範囲の外はエラー。
     pub fn tile(&self, frame: u32, tx: u32, ty: u32) -> Result<&[u8], EngineError> {
         let px = self.raster(frame)?;
         if tx >= px.tiles_x() || ty >= px.tiles_y() || px.is_hole(tx, ty) {
@@ -2226,12 +2226,12 @@ impl PartialValue {
         px.is_zero_tile(tx, ty)
     }
 
-    /// 矩形（フレームの画像の座標）の画素を、行を詰めて `out` に写す。無効なタイルに掛かれば誤り。
+    /// 矩形（フレームの画像の座標）の画素を、行を詰めて `out` にコピーする。無効なタイルに掛かればエラー。
     pub fn read_rect(&self, frame: u32, rect: IRect, out: &mut [u8]) -> Result<(), EngineError> {
         self.raster(frame)?.read_rect(rect, out)
     }
 
-    /// スポイト：1 画素（キャンバスの座標）を拾う。画像の外なら None。無効なタイルの画素は誤り。
+    /// スポイト：1 画素（キャンバスの座標）を取得する。画像の外なら None。無効なタイルの画素はエラー。
     pub fn sample(&self, frame: u32, x: i64, y: i64) -> Result<Option<Sample>, EngineError> {
         let Some(r) = self.frame_rect(frame) else {
             return Ok(None);
@@ -2243,7 +2243,7 @@ impl PartialValue {
         let (lx, ly) = ((x - r.x) as u32, (y - r.y) as u32);
         if px.is_hole(lx / TILE, ly / TILE) {
             return Err(EngineError::Internal(format!(
-                "範囲だけを描いた値の、描いていない画素（フレーム {frame}・{x},{y}）を拾おうとしました"
+                "範囲だけを描いた値の、描いていない画素（フレーム {frame}・{x},{y}）を取得しようとしました"
             )));
         }
         Ok(crate::paint::sample(&self.value, frame, x, y))
@@ -2266,13 +2266,13 @@ impl PartialValue {
     }
 }
 
-/// 継ぎはぎの前の値（`Engine::render_area` に渡す）：前の版の出力と、そこから変わりうる範囲（`Engine::delta` の推論）。
+/// 継ぎはぎの前の値（`Engine::render_area` に渡す）：前のバージョンの出力と、そこから変わりうる範囲（`Engine::delta` の推論）。
 /// 変わりうる範囲の外のタイルは前の値を使い、中だけを描き直す（推論が保守的なら、全体を描いたものと同じ）。
 #[derive(Debug, Clone, Copy)]
 pub struct Base<'a> {
-    /// 前の版のこの出力の値。
+    /// 前のバージョンのこの出力の値。
     pub value: &'a PartialValue,
-    /// 前の版から変わりうる範囲（キャンバスの座標）。
+    /// 前のバージョンから変わりうる範囲（キャンバスの座標）。
     pub changed: &'a Area,
 }
 
@@ -2466,7 +2466,7 @@ mod tests {
         assert!(trim.forward(&Area::span(0, 100)).is_empty());
     }
 
-    /// M17 段 1 の 3 つの型の式（docs/editing.md §18.2 の表）を、決まった値で確かめる。
+    /// M17 段 1 の 3 つの型の式（docs/editing.md §18.2 の表）を、決まった値で確認する。
     #[test]
     fn stateful_reaches_follow_the_table() {
         let n = 100_000;
@@ -2510,7 +2510,7 @@ mod tests {
             aligned.forward(&Area::span(20_000, 20_010)),
             Area::span(19_995, n)
         );
-        // lead は格子の境より前を読む（M18 段 3）。前の写しは変わらない
+        // lead は格子の境より前を読む（M18 段 3）。前の写像は変わらない
         let led = Reach::Aligned {
             grid: 3 * 4_096,
             before: 100,
@@ -2576,7 +2576,7 @@ mod tests {
         };
         assert!(!far.backward(&Area::span(5, 6)).is_empty());
         assert!(!far.forward(&Area::span(5, 6)).is_empty());
-        // 位置を写す申告なので、`All` は長さで開いてから写す
+        // 位置を写像する申告なので、`All` は長さで開いてから写像する
         let shape = Shape::Audio {
             rate: 48_000,
             channels: 2,
@@ -2586,9 +2586,9 @@ mod tests {
         assert_eq!(window.forward_in(&Area::All, &shape), Area::span(0, n));
     }
 
-    /// M17 段 1：`Prefix`・`Aligned`・`Window` の逆写しと前の写しが、出力の位置ごとの素朴な依存の区間を覆い、[0, n) の中に
-    /// ある。格子・揃えに 1・C を割り切らない値（3·4,096）・C・C より大きい値（2C）を含める（実行器は頼みをチャンクに揃えて
-    /// から写すので、C を割り切る値だけでは式の穴が見えない。docs/editing.md §18.2）。
+    /// M17 段 1：`Prefix`・`Aligned`・`Window` の逆写像と前の写像が、出力の位置ごとの素朴な依存の区間を覆い、[0, n) の中に
+    /// ある。格子・揃えに 1・C を割り切らない値（3·4,096）・C・C より大きい値（2C）を含める（実行器は要求をチャンクに揃えて
+    /// からコピーするので、C を割り切る値だけでは式の穴が見えない。docs/editing.md §18.2）。
     #[test]
     fn stateful_reaches_cover_the_dependencies() {
         use rand_chacha::rand_core::Rng;
@@ -2661,7 +2661,7 @@ mod tests {
                     }
                     let area = Area::samples(area);
                     for (k, reach) in reaches.iter().enumerate() {
-                        // 逆写し：頼んだ区間の出力の位置ごとの依存を覆う
+                        // 逆写像：要求した区間の出力の位置ごとの依存を覆う
                         let back = reach.backward(&area);
                         assert!(inside(&back, n), "{reach:?} {spans:?} → {back:?}");
                         for (a, b) in &spans {
@@ -2669,11 +2669,11 @@ mod tests {
                                 let (lo, hi) = dep(k, i);
                                 assert!(
                                     covered(&back, lo, hi),
-                                    "{reach:?} の逆写しが出力 {i} の依存 [{lo}, {hi}) を覆わない（{spans:?} → {back:?}）"
+                                    "{reach:?} の逆写像が出力 {i} の依存 [{lo}, {hi}) を覆わない（{spans:?} → {back:?}）"
                                 );
                             }
                         }
-                        // 前の写し：変わった入力の区間に依存が掛かる出力の位置をすべて含む
+                        // 前の写像：変わった入力の区間に依存が掛かる出力の位置をすべて含む
                         let fwd = reach.forward(&area);
                         assert!(inside(&fwd, n), "{reach:?} {spans:?} → {fwd:?}");
                         for i in 0..n {
@@ -2682,7 +2682,7 @@ mod tests {
                             if hit {
                                 assert!(
                                     covered(&fwd, i, i + 1),
-                                    "{reach:?} の前の写しが出力 {i}（依存 [{lo}, {hi})）を含まない（{spans:?} → {fwd:?}）"
+                                    "{reach:?} の前の写像が出力 {i}（依存 [{lo}, {hi})）を含まない（{spans:?} → {fwd:?}）"
                                 );
                             }
                         }
@@ -2712,7 +2712,7 @@ mod tests {
         assert!(p.sample(0, 900, 2).unwrap().is_none());
         assert!(p.covers(&Area::rect(0, IRect::new(0, 0, 256, 256))));
         assert!(!p.covers(&Area::rect(0, IRect::new(0, 0, 257, 1))));
-        // 無効なタイルを選んで共有しようとすると誤り（読んだことになる）
+        // 無効なタイルを選んで共有しようとするとエラー（読んだことになる）
         let Value::Image(img) = &hole else { panic!() };
         let mut pick = Tiles::none(600, 300, TILE);
         pick.insert(1, 0);

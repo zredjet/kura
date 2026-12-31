@@ -1,6 +1,6 @@
 //! Core ML `LaMa512` 内容に応じた修復の決定的クロップ・リサイズ・パッチ合成（M32b-2。ADR-289）。
 //!
-//! macOS Swift バックエンド（`kura-mac`）と OS 非依存テスト働き手（`kura-ml-worker`）および
+//! macOS Swift バックエンド（`kura-mac`）と OS 非依存テストワーカー（`kura-ml-worker`）および
 //! エディタ側キャッシュキー算出（`edit::editor::ml`）がこの同一実装を共有するため、
 //! 幾何・前処理・出力形式の食い違いが起きない。
 //!
@@ -587,7 +587,7 @@ mod tests {
             Some([0, 0, 200, 150])
         );
 
-        // 大画像上の小マスクは 512×512 正方形文脈ウィンドウをマスク中心に配置
+        // 大画像上の小マスクは 512×512 正方形文脈ウインドウをマスク中心に配置
         let (w, h) = (1200u32, 900u32);
         let mut large = vec![0u8; (w * h) as usize];
         large[(400 * w + 600) as usize] = 255;
@@ -893,7 +893,7 @@ mod tests {
                 let idx = (y * w + x) as usize;
                 let off = idx * 4;
                 if x < 24 {
-                    // 完全透明・黒 RGB（黒滲み源）
+                    // 完全透明・黒 RGB（黒滲みソース）
                     rgba[off + 3] = 0;
                 } else {
                     rgba[off] = 240;

@@ -24,13 +24,13 @@ export const editorAudio = {
   bypassUnavailable: 'この操作は外して聞けません',
   /** 音量を合わせて聞く（M17 段 6）。 */
   match: '音量を合わせて聞く',
-  matchMeasuring: 'ラウドネスを計っています…',
+  matchMeasuring: 'ラウドネスを計測しています…',
   matchEven: '音量はそろっています',
-  matchUnmeasured: '計れない音（無音など）があるので合わせていません',
+  matchUnmeasured: '計測できない音（無音など）があるので合わせていません',
   matchLowered: (who: string, db: string) => `${who}を ${db} 下げています`,
   matchWho: { source: '元', edited: '編集後', audition: '外した音' },
   playFailed: (reason: string) => `再生できませんでした：${reason}`,
-  pcmUnavailable: '音の標本を取れませんでした',
+  pcmUnavailable: '音のサンプルを取れませんでした',
   noLoop: 'ループ点がありません',
   // 切り詰め
   trimHint: '端をドラッグして範囲を決め、↵ で切り詰めます',
@@ -38,9 +38,9 @@ export const editorAudio = {
   trimConfirm: '切り詰める（↵）',
   trimWaiting: '切り詰める前の音声を表示しています…',
   trimUseParams:
-    'この切り詰めの後ろに時間を変える操作があるので、枠では直せません。右の欄で範囲を直してください',
-  start: '始め',
-  end: '終わり',
+    'この切り詰めの後ろに時間を変える操作があるので、枠では修正できません。右の欄で範囲を修正してください',
+  start: '開始',
+  end: '終了',
   // フェード・ループ
   fadeIn: 'フェードイン',
   fadeOut: 'フェードアウト',
@@ -87,21 +87,21 @@ export const editorAudio = {
   autoTrimNoChange: '前後に削る無音が見つかりませんでした',
   autoTrimFailed: (reason: string) => `無音の自動トリムに失敗しました：${reason}`,
   fadeHint: '上の角の三角をドラッグして長さを決めます',
-  loopHint: '目盛りの旗をドラッグしてループの区間を決めます',
+  loopHint: '目盛りのマーカーをドラッグしてループの区間を決めます',
   // 時刻と状況
-  samples: (n: string) => `${n} 標本`,
+  samples: (n: string) => `${n} サンプル`,
   width: (time: string) => `表示 ${time}`,
-  cursorAt: (time: string, samples: string) => `${time}（${samples} 標本）`,
+  cursorAt: (time: string, samples: string) => `${time}（${samples} サンプル）`,
   selectionAt: (from: string, to: string, length: string) => `${from} – ${to}（${length}）`,
   peaksPending: '波形を更新しています…',
-  /** 長い音声の流し解きの間（M17 段 3。表示は前の内容のまま、新しい音に替わるまでの進み）。 */
+  /** 長い音声のストリーミング求解の間（M17 段 3。表示は前の内容のまま、新しい音に替わるまでの進み）。 */
   solving: (percent: string) => `変更を反映しています… ${percent}`,
   peaksBuilding: '波形を作っています…',
   timeField: (label: string) => `${label}（分:秒.ミリ秒）`,
   badTime: '「1:02.345」の形で入れてください',
   // ラウドネス
   loudnessTitle: 'ラウドネス',
-  measuring: '計っています…',
+  measuring: '計測しています…',
   target: '目標',
   targets: [
     { value: -23, label: '−23 LUFS（放送）' },
@@ -112,18 +112,18 @@ export const editorAudio = {
   diff: (d: string) => `目標との差 ${d} LU`,
   normalizeTarget: '正規化の目標',
   alignToTarget: 'この目標にそろえる',
-  measureFailed: (m: string) => `ラウドネスを計れませんでした：${m}`,
+  measureFailed: (m: string) => `ラウドネスを計測できませんでした：${m}`,
   // 失うもの
   losses: '保存で失うもの',
   lossLoop: (fmt: string) => `${fmt} ではループ点を保存できません`,
   lossMarkers: (fmt: string) => `${fmt} ではマーカーを保存できません`,
   lossLossy: (fmt: string) => `${fmt} は非可逆なので、保存すると音がわずかに変わります`,
-  lossBits: (fmt: string) => `${fmt} では 16 ビットより細かい標本を保存できません`,
+  lossBits: (fmt: string) => `${fmt} では 16 ビットより細かいサンプルを保存できません`,
   // 形式を選ぶシートの文言は画像と共通（ja.editor の formatUnavailableTitle など）
   // 素材の設定
   assetSettingsCheckAudio:
-    '長さが変わりました。試聴のループが新しい長さに合っているか確かめてください',
-  /** チャンネルの段の左上の印（モノラルは出さない。ステレオは L・R、3 つ目からは番号）。 */
+    '長さが変わりました。試聴のループが新しい長さに合っているか確認してください',
+  /** チャンネルのレーンの左上のラベル（モノラルは出さない。ステレオは L・R、3 つ目からは番号）。 */
   channelLabel: (i: number, channels: number) =>
     channels <= 1 ? '' : i === 0 ? 'L' : i === 1 ? 'R' : String(i + 1),
   zoomIn: '拡大（⌘+）',
@@ -133,7 +133,7 @@ export const editorAudio = {
   eqPhase: {
     ringing: (time: string) =>
       `直線位相：音の前に最大 ${time}の揺れ（前のリンギング）が出ることがあります。遅れは補っています`,
-    capped: '長さの上限に届いたので、低い帯の形が目標から少しずれます',
+    capped: '長さの上限に届いたので、低い帯域の形が目標から少しずれます',
     seconds: (s: string) => `${s} 秒`,
     millis: (ms: number) => `${ms} ミリ秒`,
   },
@@ -146,10 +146,10 @@ export const editorAudio = {
     /** 面の読み上げ（`title` はアイテムの名前）。 */
     of: (title: string) => `${title}のスペクトログラム`,
     face: 'スペクトログラム',
-    /** 左下：見えている所のタイルを作っている間。 */
+    /** 左下：見えている部分のタイルを作っている間。 */
     building: (percent: string) => `スペクトログラムを作っています… ${percent}`,
-    /** 面の右上の札。 */
-    port: '見る所',
+    /** 面の右上のラベル。 */
+    port: '表示対象',
     portOutput: '出力',
     portSide: { input: '前', output: '後' },
     portOf: (name: string, side: 'input' | 'output') =>
@@ -161,23 +161,23 @@ export const editorAudio = {
     floor: '下限',
     floorValue: (v: number) => `下限 ${v < 0 ? '−' : ''}${Math.abs(v)} dB`,
     floorChoice: (v: number) => `${v < 0 ? '−' : ''}${Math.abs(v)} dB`,
-    /** 色の凡例（「−90」［色の帯］「0 dB」）。 */
+    /** 色の凡例（「−90」［色のバー］「0 dB」）。 */
     legendLow: (v: number) => `${v < 0 ? '−' : ''}${Math.abs(v)}`,
     legendHigh: '0 dB',
     legendLabel: (v: number) => `色の凡例：${v < 0 ? '−' : ''}${Math.abs(v)} dB から 0 dB`,
-    /** 段の左の周波数の目盛り（Hz。1000 から k）。 */
+    /** レーンの左の周波数の目盛り（Hz。1000 から k）。 */
     freqLabel: (f: number) => (f >= 1000 ? `${f / 1000}k` : String(f)),
   },
   // ダイナミクス（M18 段 5）
   dynamics: {
-    /** 波形の段の右上の札（圧縮量の重ね）。 */
+    /** 波形のレーンの右上のラベル（圧縮量の重ね）。 */
     grLabel: '圧縮量',
-    /** 札に添える（どの段にも系列の最も深い量を描くとき）。 */
+    /** ラベルに添える（どのレーンにも系列の最も深い量を描くとき）。 */
     grLabelWith: (note: 'midSide' | 'channels') =>
       `圧縮量（${note === 'midSide' ? 'M/S の深いほう' : 'チャンネルの深いほう'}）`,
     /** 重ねの目盛り（「−6」）。 */
     grTick: (db: number) => `−${db}`,
-    /** 見えている範囲の最も深い所の吹き出し（`db` は「4.9」、`time` は時刻）。 */
+    /** 見えている範囲の最も深い箇所の吹き出し（`db` は「4.9」、`time` は時刻）。 */
     grDeepest: (db: string) => `圧縮量 最大 −${db} dB`,
     grVisible: '（見えている範囲）',
     /** 負の数は「−」（dB の値。小数 1 桁）。 */
@@ -214,7 +214,7 @@ export const editorAudio = {
     analyzerPlaying: 'アナライザ：再生位置',
     analyzerAverage: 'アナライザ：選択の平均',
     analyzerCursor: 'アナライザ：カーソルの位置',
-    measuring: '平均を計っています…',
+    measuring: '平均を計測しています…',
     /** 右下：周波数の範囲。 */
     freqRange: (lo: string, hi: string) => `${lo} – ${hi}`,
     legend: { post: '後', pre: '前', hold: '最大の保持', output: '出力', input: '入力' },
@@ -263,7 +263,7 @@ export const editorAudio = {
     bandReading: (n: number, detail: string) =>
       detail ? `バンド ${n}` + '　' + detail : `バンド ${n}`,
     bandEnabled: (n: number) => `バンド ${n} を有効にする`,
-    addBand: 'バンドを足す',
+    addBand: 'バンドを追加',
     bandsFull: (n: number) => `バンドは ${n} までです`,
     removeBand: 'バンドを消す',
     freq: '周波数（Hz）',
@@ -282,13 +282,13 @@ export const editorAudio = {
     dynamicRatio: '比',
     noBand: 'バンドを選んでいません',
     usage:
-      '空きをダブルクリックでベルを足し、山からドラッグで作ります。Q を押している間は選んだバンドだけを鳴らします。外して聞いても文書は変えません',
+      '何もない場所をダブルクリックするとベルを追加し、ピークからドラッグするとバンドを作ります。Q を押している間は選んだバンドだけを鳴らします。外して聞いても文書は変えません',
     /** 試聴だけの重ね（M17 段 6）。 */
     bypass: '一時的に外して聞く',
     bypassPreparing: (percent: string) => `外した音を用意しています… ${percent}`,
     bypassPreparingSpoken: '外した音を用意しています。用意できるまでは外していない音を鳴らします',
     solo: 'ソロで聞く',
-    soloHint: 'このバンドの帯だけを鳴らします（面で Q を押している間も）',
+    soloHint: 'このバンドの帯域だけを鳴らします（面で Q を押している間も）',
     soloSpectrumOnly: 'スペクトルの面で使えます（⌘2）',
   },
   // EQ マッチ（M34a。0 新エンジン操作、`audio.eq` v2 バンドへフィット）
@@ -326,7 +326,7 @@ export const editorAudio = {
   },
   // スペクトログラム帯域選択・帯域消しゴム（M34a。`audio.band_edit` v1）
   bandEdit: {
-    toolLabel: 'スペクトログラムの道具',
+    toolLabel: 'スペクトログラムのツール',
     toolTime: '時間選択',
     toolBand: '帯域選択（消しゴム）',
     toolBandShort: '帯域選択',

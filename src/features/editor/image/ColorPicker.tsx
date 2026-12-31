@@ -46,7 +46,7 @@ export function Swatch({
   );
 }
 
-/** 帯つきのつまみ（色相・彩度・明るさ・不透明度）。 */
+/** バーつきのつまみ（色相・彩度・明るさ・不透明度）。 */
 function Slider({
   label,
   value,

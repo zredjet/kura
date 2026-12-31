@@ -1,6 +1,6 @@
-//! SVG（resvg・usvg。版は `=` で固定。`svg-resvg-dec/1`）。書き出しはしない。
+//! SVG（resvg・usvg。バージョンは `=` で固定。`svg-resvg-dec/1`）。書き出しはしない。
 //!
-//! - resvg は中で std の三角関数（OS の libm）を使うので、同じ環境では同じ値だが、OS の版で変わりうる。そこで
+//! - resvg は中で std の三角関数（OS の libm）を使うので、同じ環境では同じ値だが、OS のバージョンで変わりうる。そこで
 //!   `reproducible()` を偽にして、初めて保存するとき（保存のジョブが描くのと同じ読み取りから作る。docs/editing.md §9.4）
 //!   に、読み取った値を可逆形式で残す（アンカー）。
 //! - 大きさは SVG の幅・高さ（ユーザー単位、96 dpi）を切り上げた画素。Rgba8（乗算済みの値を戻したもの）。
@@ -10,15 +10,15 @@
 //! - 文字は、渡したフォント（`SvgCodec::with_svg_fonts`。`fonts::SvgFonts`）だけで描く。フォントを渡していないのに文字が
 //!   あれば `Unsupported`。遅れて作る集まり（`SvgFonts::lazy`）は、文字のある SVG を読むときに初めて作る。
 //! - 展開爆弾を避けるため、usvg に渡す前に、ファイルの大きさ・DTD の実体の展開の大きさ・要素の数・`<use>` の展開・
-//!   marker の頂点ごとの複製を見積もって断る。DTD は引用符・注釈を区別して読み、パラメタ実体・外部の実体・
-//!   マークアップや参照を含む実体は断る（`Unsupported`）。入れ子の marker も断る。
+//!   marker の頂点ごとの複製を見積もって拒否する。DTD は引用符・コメントを区別して読み、パラメタ実体・外部の実体・
+//!   マークアップや参照を含む実体は拒否する（`Unsupported`）。入れ子の marker も拒否する。
 //! - roxmltree・usvg は入れ子の深さだけ再帰し、スタックを使い切ると受け止められずに落ちる。そこで XML を読む前に、
-//!   生のバイト列で入れ子の深さを数えて 64 段で断り、参照（use・url(#…)・祖先から受け継ぐ fill・stroke・marker・CSS の規則）を
-//!   展開した高さも 64 段で断る（`MAX_DEPTH`）。参照の輪（pattern の中身が受け継いだ fill で自分を描き直す、など）も断る。
-//!   描く時間は中止できない（resvg を途中で止める口がない）。木を作る段（usvg）も、見積もりの前に時間を使う形がある。
-//!   そこでアプリ（サムネイル・解析・アニメの帯。M12 のエディタも）は、このデコーダを同じ識別子のまま kura-core の
+//!   生のバイト列で入れ子の深さを数えて 64 段で拒否し、参照（use・url(#…)・祖先から受け継ぐ fill・stroke・marker・CSS の規則）を
+//!   展開した高さも 64 段で拒否する（`MAX_DEPTH`）。循環参照（pattern の内容が受け継いだ fill で自分を描き直す、など）も拒否する。
+//!   描く時間は中止できない（resvg を途中で止める API がない）。ツリーを作る段（usvg）も、見積もりの前に時間を使う形がある。
+//!   そこでアプリ（サムネイル・解析・アニメのストリップ。M12 のエディタも）は、このデコーダを同じ識別子のまま kura-core の
 //!   `svg_worker`（アプリ自身を引数付きで起動した別のプロセスで、このデコーダを動かす）に差し替え、時間の上限で子を止める
-//!   （決定 23）。ここの見積もりは、速く断る前段として残し、見積もりの口（[`PlanHook`]）で働き手に渡す（働き手は子の確保の
+//!   （決定 23）。ここの見積もりは、速く拒否する前段として残し、見積もりの API（[`PlanHook`]）でワーカーに渡す（ワーカーは子の確保の
 //!   上限を見積もりに合わせて決める。ADR-164 (4)）。
 
 use std::io::SeekFrom;
@@ -40,17 +40,17 @@ use crate::value::{Image, ImageMeta, PixelFormat, Raster, Value};
 
 /// 読み取りの識別子（別のプロセスで読む kura-core の `svg_worker` も、この識別子のまま差し替える）。
 pub const DEC_ID: &str = "svg-resvg-dec/1";
-/// 読む SVG の大きさの上限（バイト）。別のプロセスで読むときも、親がこれで先に断る（子のメモリは予算の外なので）。
+/// 読む SVG の大きさの上限（バイト）。別のプロセスで読むときも、親がこれで先に拒否する（子のメモリは予算の外なので）。
 pub const MAX_SOURCE: u64 = 16 << 20;
 
-/// 読む SVG の大きさ（バイト）を上限で確かめる（超えたら `Limit`）。
+/// 読む SVG の大きさ（バイト）を上限で確認する（超えたら `Limit`）。
 pub fn check_source_len(len: u64) -> Result<(), EngineError> {
     if len > MAX_SOURCE {
         return Err(EngineError::Limit("SVG が大きすぎます".into()));
     }
     Ok(())
 }
-/// DTD の実体を展開したあとの文字の数の上限。
+/// DTD の実体を展開したあとの文字数の上限。
 const MAX_EXPANDED: u64 = 64 << 20;
 /// 要素の数（`<use>` の展開を含む）の上限。
 const MAX_ELEMENTS: u64 = 1 << 21;
@@ -67,19 +67,19 @@ fn err(e: impl std::fmt::Display) -> EngineError {
     }
 }
 
-/// 読むときの見積もり（見積もりの口 [`PlanHook`] に渡す）。
+/// 読むときの見積もり（見積もりの API [`PlanHook`] に渡す）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Plan {
-    /// 前段の見積もり（実体・入れ子・要素の数・文字の手間）を通ったあと、usvg で木を作る前（形でも値でも）。
+    /// 前段の見積もり（実体・入れ子・要素の数・文字の計算コスト）を通ったあと、usvg でツリーを作る前（形でも値でも）。
     Tree(TreePlan),
     /// 描く前の見積もりを通ったあと、キャンバスを確保する前（値を読むときだけ）。
     Render(RenderPlan),
 }
 
-/// 木を作る前の見積もり。
+/// ツリーを作る前の見積もり。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TreePlan {
-    /// DTD の実体を展開したあとの文字の数（バイト。実体がなければ SVG のバイト数）。
+    /// DTD の実体を展開したあとの文字数（バイト。実体がなければ SVG のバイト数）。
     pub text_bytes: u64,
     /// `<use>` の展開・marker の頂点ごとの複製を含めた要素の数（上限 `MAX_ELEMENTS`）。
     pub elements: u64,
@@ -93,16 +93,16 @@ pub struct RenderPlan {
     /// 描くキャンバスの高さ（画素）。
     pub height: u32,
     /// 描くあいだに同時に持つ一時の画像（層・mask・clip・フィルタの結果・pattern のタイル）のバイト数の見積もりのいちばん
-    /// 大きいもの（resvg と同じ大きさで数える。キャンバスとその写しは入れない）。
+    /// 大きいもの（resvg と同じ大きさで数える。キャンバスとそのコピーは入れない）。
     pub scratch_bytes: u64,
 }
 
-/// 見積もりの口：木を作る前（[`Plan::Tree`]。形でも値でも）と、描く前（[`Plan::Render`]。値を読むときだけ）に 1 度ずつ、
-/// 見積もりを通ったあとで呼ぶ（その前に断るときは呼ばない）。kura-core の SVG の働き手（別のプロセス）が、子の確保の上限を
+/// 見積もりの API：ツリーを作る前（[`Plan::Tree`]。形でも値でも）と、描く前（[`Plan::Render`]。値を読むときだけ）に 1 度ずつ、
+/// 見積もりを通ったあとで呼ぶ（その前に拒否するときは呼ばない）。kura-core の SVG のワーカー（別のプロセス）が、子の確保の上限を
 /// 見積もりに合わせて広げるのに使う。値には効かない。
 pub type PlanHook = Arc<dyn Fn(&Plan) + Send + Sync>;
 
-/// SVG の読み取り。文字を描くフォントと、見積もりの口を持てる。
+/// SVG の読み取り。文字を描くフォントと、見積もりの API を持てる。
 #[derive(Clone, Default)]
 pub struct SvgCodec {
     fonts: Option<SvgFonts>,
@@ -111,7 +111,7 @@ pub struct SvgCodec {
 
 impl SvgCodec {
     /// 固定の段の設定（`PinnedOptions` の SVG のフォント）から作る（`CodecSet::pinned_with` と、同じデコーダを別のプロセスで
-    /// 動かす kura-core の働き手が使う）。
+    /// 動かす kura-core のワーカーが使う）。
     pub fn pinned(opts: &PinnedOptions) -> Self {
         match &opts.svg_fonts {
             Some(fonts) => Self::with_svg_fonts(fonts.clone()),
@@ -119,13 +119,13 @@ impl SvgCodec {
         }
     }
 
-    /// 見積もりの口を付ける（[`PlanHook`]）。
+    /// 見積もりの API を付ける（[`PlanHook`]）。
     pub fn with_plan_hook(mut self, hook: PlanHook) -> Self {
         self.plan_hook = Some(hook);
         self
     }
 
-    /// 見積もりの口を呼ぶ。
+    /// 見積もりの API を呼ぶ。
     fn planned(&self, plan: Plan) {
         if let Some(hook) = &self.plan_hook {
             hook(&plan);
@@ -137,7 +137,7 @@ impl SvgCodec {
         Self::with_svg_fonts(SvgFonts::from_database(fonts))
     }
 
-    /// 文字を描くフォントの入れ物を渡す（kura-mac が OS のフォントのファイルを mmap して渡す）。
+    /// 文字を描くフォントのコンテナを渡す（kura-mac が OS のフォントのファイルを mmap して渡す）。
     pub fn with_svg_fonts(fonts: SvgFonts) -> Self {
         Self {
             fonts: Some(fonts),
@@ -179,8 +179,8 @@ fn read_source(src: &mut dyn ReadSeek) -> Result<String, EngineError> {
     String::from_utf8(b).map_err(|_| err("UTF-8 ではありません"))
 }
 
-/// 前置き（XML の宣言・注釈・PI・空白）の後に DOCTYPE があれば、その内部サブセットと、本文の始まりを返す。
-/// 引用符・注釈・PI の中の `[`・`]`・`>` は区切りとして扱わない。
+/// 前置き（XML の宣言・コメント・PI・空白）の後に DOCTYPE があれば、その内部サブセットと、本文の始まりを返す。
+/// 引用符・コメント・PI の中の `[`・`]`・`>` は区切りとして扱わない。
 fn internal_subset(text: &str) -> Result<Option<(&str, usize)>, EngineError> {
     // バイト列で走査する（多バイト文字の途中で文字列を切らないように）。区切りはどれも ASCII なので、
     // 返す位置は必ず文字の境目になる。
@@ -200,7 +200,7 @@ fn internal_subset(text: &str) -> Result<Option<(&str, usize)>, EngineError> {
         if at(i, b"<?") {
             i = find(i, b"?>").ok_or_else(|| err("処理命令が閉じていません"))? + 2;
         } else if at(i, b"<!--") {
-            i = find(i + 4, b"-->").ok_or_else(|| err("注釈が閉じていません"))? + 3;
+            i = find(i + 4, b"-->").ok_or_else(|| err("コメントが閉じていません"))? + 3;
         } else if at(i, b"<!DOCTYPE") {
             break;
         } else {
@@ -228,7 +228,7 @@ fn internal_subset(text: &str) -> Result<Option<(&str, usize)>, EngineError> {
     let mut k = start;
     while k < b.len() {
         if at(k, b"<!--") {
-            k = find(k + 4, b"-->").ok_or_else(|| err("注釈が閉じていません"))? + 3;
+            k = find(k + 4, b"-->").ok_or_else(|| err("コメントが閉じていません"))? + 3;
             continue;
         }
         if at(k, b"<?") {
@@ -259,7 +259,7 @@ fn internal_subset(text: &str) -> Result<Option<(&str, usize)>, EngineError> {
     Err(err("DOCTYPE が閉じていません"))
 }
 
-/// 内部サブセットの実体の宣言を読む。パラメタ実体・外部の実体・マークアップを含む値・入れ子の参照は断る
+/// 内部サブセットの実体の宣言を読む。パラメタ実体・外部の実体・マークアップを含む値・入れ子の参照は拒否する
 /// （展開の大きさを、本文の参照の数 × 値の長さで正しく見積もれるものだけを読む）。
 fn entities(subset: &str) -> Result<Vec<(String, usize)>, EngineError> {
     let b = subset.as_bytes();
@@ -269,7 +269,10 @@ fn entities(subset: &str) -> Result<Vec<(String, usize)>, EngineError> {
     while k < b.len() {
         let rest = &subset[k..];
         if let Some(r) = rest.strip_prefix("<!--") {
-            k += r.find("-->").ok_or_else(|| err("注釈が閉じていません"))? + 7;
+            k += r
+                .find("-->")
+                .ok_or_else(|| err("コメントが閉じていません"))?
+                + 7;
         } else if let Some(r) = rest.strip_prefix("<?") {
             k += r
                 .find("?>")
@@ -306,7 +309,7 @@ fn entities(subset: &str) -> Result<Vec<(String, usize)>, EngineError> {
                 .ok_or_else(|| err("ENTITY が閉じていません"))?;
             k = subset.len() - after.len() + close + 1;
         } else if rest.starts_with("<!") {
-            // ELEMENT・ATTLIST・NOTATION は引用符を見ながら '>' まで飛ばす
+            // ELEMENT・ATTLIST・NOTATION は引用符を見ながら '>' までスキップする
             let mut e = 2;
             let mut quote: Option<u8> = None;
             let rb = rest.as_bytes();
@@ -330,7 +333,7 @@ fn entities(subset: &str) -> Result<Vec<(String, usize)>, EngineError> {
     Ok(out)
 }
 
-/// DTD の実体を展開したときの文字の数を見積もり、上限を超えれば断る。通ったら見積もった数（実体がなければ `text` の
+/// DTD の実体を展開したときの文字数を見積もり、上限を超えれば拒否する。通ったら見積もった数（実体がなければ `text` の
 /// バイト数）を返す。
 fn check_entities(text: &str) -> Result<u64, EngineError> {
     let Some((subset, body_at)) = internal_subset(text)? else {
@@ -389,9 +392,9 @@ fn marker_refs<'a>(n: &usvg::roxmltree::Node<'a, '_>) -> Vec<&'a str> {
     out
 }
 
-/// XML を読む前に、生のバイト列で要素の入れ子の深さを数え、`MAX_DEPTH` を超えれば断る。
+/// XML を読む前に、生のバイト列で要素の入れ子の深さを数え、`MAX_DEPTH` を超えれば拒否する。
 /// roxmltree・usvg は入れ子の深さだけ再帰するので、深すぎる文書はスタックを使い切って落ちる（受け止められない）。
-/// 注釈・CDATA・PI は飛ばし、タグの中の引用符の中の `>` は区切りにしない。壊れた文書では多めに数える（断る側に倒れる）。
+/// コメント・CDATA・PI はスキップし、タグの中の引用符の中の `>` は区切りにしない。壊れた文書では多めに数える（拒否する側に倒れる）。
 fn check_depth(text: &str) -> Result<(), EngineError> {
     let b = text.as_bytes();
     let start = internal_subset(text)?.map_or(0, |(_, body)| body);
@@ -435,7 +438,7 @@ fn check_depth(text: &str) -> Result<(), EngineError> {
         if rest.starts_with(b"</") {
             depth = depth.saturating_sub(1);
         } else if !rest.starts_with(b"<!") {
-            // 中身のない要素（`<x/>`）も 1 段に数える（参照を展開した高さの数え方とそろえる）
+            // 内容のない要素（`<x/>`）も 1 段に数える（参照を展開した高さの数え方とそろえる）
             if depth + 1 > MAX_DEPTH {
                 return Err(EngineError::Unsupported(format!(
                     "入れ子が {MAX_DEPTH} 段より深い SVG は読めません"
@@ -450,14 +453,14 @@ fn check_depth(text: &str) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// 数として読む値の絶対値の上限。usvg は弧・円・楕円・角丸を、半径の大きさに応じた数の曲線に直すので、極端な半径で時間が
+/// 数として読む値の絶対値の上限。usvg は弧・円・楕円・角丸を、半径の大きさに応じた数の曲線に変換するので、極端な半径で時間が
 /// かかる（半径 10^30 の弧 1 つで 6 秒を超え、ファズの遅い入力は半径 10^37 の楕円だった）。描く前の見積もり（`check_render`）
-/// より前の usvg の木を作る段で起きるので、XML を読んだところで断る。ふつうの SVG の数は、地図の座標でも 10^8 より小さい。
+/// より前の usvg のツリーを作る段で起きるので、XML を読んだところで拒否する。ふつうの SVG の数は、地図の座標でも 10^8 より小さい。
 const MAX_NUMBER: f64 = 1e9;
 /// SVG の名前空間（usvg はこの名前空間の要素だけを読む）。
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 
-/// 属性・宣言の値の中の数の絶対値が `MAX_NUMBER` を超えれば断る。色（`#` に続く英数字）と `url(…)` の中は読まない。
+/// 属性・宣言の値の中の数の絶対値が `MAX_NUMBER` を超えれば拒否する。色（`#` に続く英数字）と `url(…)` の中は読まない。
 /// 識別子の中の数字（`a1e30` など）は数として読まない（path のデータは命令の文字に数が続くので、`path_data` で区別する）。
 fn check_numbers(v: &str, path_data: bool) -> Result<(), EngineError> {
     let b = v.as_bytes();
@@ -551,7 +554,7 @@ fn url_ids(v: &str) -> Vec<&str> {
     out
 }
 
-/// 受け継がれる性質（ある要素に書くと、その中身にも効くもの）。
+/// 受け継がれる性質（ある要素に書くと、その内容にも効くもの）。
 fn inheritable(prop: &str) -> bool {
     // usvg（simplecss）が名前をどう読むか（`*fill` のような古い書き方・大文字）に頼らないように、受け継がない参照と分かるもの
     // （clip-path・mask・filter）のほかは、受け継ぐとみなす（見積もりの辺を多めに取る。検証で `*fill` の輪の見逃しを見つけた）
@@ -576,22 +579,22 @@ const MAX_CSS_RULES: usize = 4_096;
 /// セレクタの部分（結合子でつないだもの）の数の上限。simplecss は結合子の数だけ再帰するので、長い連鎖でスタックを使い切る
 /// （検証で、`g+g+…` の 11,000 段であふれた）。ふつうの CSS は数段。
 const MAX_SELECTOR_PARTS: usize = 32;
-/// CSS の手間の上限。usvg はすべてのセレクタをすべての要素に照らし（セレクタの数 × 要素の数。ふつうの SVG は数百 × 数万ほど）、
-/// 子孫・`~` の結合子では祖先・兄弟をさかのぼって後戻りし（文書の深さ・兄弟の数の、結合子の数の乗）、当たった規則と style 属性の
-/// 宣言を、宣言の数の 2 乗の手間で書き込む（検証で、1 つの規則の 8 万の宣言に 47 秒を測った）。これらの合計を抑える。
+/// CSS の計算コストの上限。usvg はすべてのセレクタをすべての要素に照合し（セレクタの数 × 要素の数。ふつうの SVG は数百 × 数万ほど）、
+/// 子孫・`~` の結合子では祖先・兄弟をさかのぼって後戻りし（文書の深さ・兄弟の数の、結合子の数の乗）、該当した規則と style 属性の
+/// 宣言を、宣言の数の 2 乗の計算コストで書き込む（検証で、1 つの規則の 8 万の宣言に 47 秒を測った）。これらの合計を抑える。
 const MAX_CSS_MATCHES: u64 = 1 << 27;
-/// usvg が参照ごとに中身を複製して作る要素の数の上限（単位が objectBoundingBox の pattern・clipPath・mask と filter）。
-/// 複製は入れ子で掛け算になり、木を作る時間は数より速く伸びる（2^18 ほどで十数秒を測った）ので、要素の数の上限より小さくする。
+/// usvg が参照ごとに内容を複製して作る要素の数の上限（単位が objectBoundingBox の pattern・clipPath・mask と filter）。
+/// 複製は入れ子で掛け算になり、ツリーを作る時間は数より速く伸びる（2^18 ほどで十数秒を測った）ので、要素の数の上限より小さくする。
 const MAX_CLONES: u64 = 1 << 17;
-/// 辺の種類：数に入れない（輪と高さだけ）・数に入れる（子・use の展開）・複製として数える（usvg が参照ごとに中身を複製する）。
+/// 辺の種類：数に入れない（輪と高さだけ）・数に入れる（子・use の展開）・複製として数える（usvg が参照ごとに内容を複製する）。
 const EDGE_LINK: u8 = 0;
 const EDGE_COUNT: u8 = 1;
 const EDGE_CLONE: u8 = 2;
-/// 参照の見積もりの手間（要素ごとの参照と辺の数の合計）の上限。ふつうは要素の数の数倍。中身を持つ要素は祖先の参照も
+/// 参照の見積もりの計算コスト（要素ごとの参照と辺の数の合計）の上限。ふつうは要素の数の数倍。内容を持つ要素は祖先の参照も
 /// 辺にするので、深い入れ子に参照の多い要素を重ねると増える。
 const MAX_ANALYZE_WORK: u64 = 1 << 24;
 
-/// CSS の注釈（`/* … */`）を空白 1 つに置き換える（引用符の中は残す）。`<style>` の本文と `style` 属性の両方に使う。
+/// CSS のコメント（`/* … */`）を空白 1 つに置き換える（引用符の中は残す）。`<style>` の本文と `style` 属性の両方に使う。
 fn strip_css_comments(text: &str) -> String {
     let mut clean = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -630,7 +633,7 @@ fn strip_css_comments(text: &str) -> String {
     clean
 }
 
-/// CSS を (セレクタ, 宣言の並び) の組に分ける。注釈は取り除き、引用符の中の `{`・`}`・`;`・`/*` は区切りにしない
+/// CSS を (セレクタ, 宣言の並び) の組に分ける。コメントは取り除き、引用符の中の `{`・`}`・`;`・`/*` は区切りにしない
 /// （usvg が使う simplecss と同じ区切り方。読めない形は、区切りの外の残りとして捨てずにセレクタ「*」の宣言に回す）。
 fn css_blocks(text: &str) -> Vec<(String, String)> {
     let clean = strip_css_comments(text);
@@ -682,14 +685,14 @@ fn css_blocks(text: &str) -> Vec<(String, String)> {
             }
         }
     }
-    // 閉じていない規則・入れ子の規則（@media など）の中身も、どの要素にも当たりうるものとして残す
+    // 閉じていない規則・入れ子の規則（@media など）の内容も、どの要素にも該当しうるものとして残す
     if !body.trim().is_empty() || !sel.trim().is_empty() {
         out.push(("*".into(), format!("{sel};{body}")));
     }
     out
 }
 
-/// 単純なセレクタ：(要素名, `.` か `#`, 名前)。None は複雑なセレクタ（どの要素にも当たりうるとみなす）。
+/// 単純なセレクタ：(要素名, `.` か `#`, 名前)。None は複雑なセレクタ（どの要素にも該当しうるとみなす）。
 fn simple_selector(s: &str) -> Option<(Option<String>, Option<char>, String)> {
     let s = s.trim();
     let ident = |t: &str| {
@@ -717,20 +720,20 @@ fn simple_selector(s: &str) -> Option<(Option<String>, Option<char>, String)> {
 /// CSS の規則の参照の索引。単純なセレクタは要素名・クラス・id で引き、複雑なセレクタの参照は `global` に集める。
 #[derive(Default)]
 struct Css {
-    /// (要素名の条件, 参照の並び) を、引く鍵ごとに。
+    /// (要素名の条件, 参照の並び) を、引くキーごとに。
     by_tag: std::collections::BTreeMap<String, Vec<(Option<String>, usize)>>,
     by_class: std::collections::BTreeMap<String, Vec<(Option<String>, usize)>>,
     by_id: std::collections::BTreeMap<String, Vec<(Option<String>, usize)>>,
     refs: Vec<Vec<(String, String)>>,
-    /// 複雑なセレクタの規則の参照（どの要素にも当たりうる）。
+    /// 複雑なセレクタの規則の参照（どの要素にも該当しうる）。
     global: Vec<(String, String)>,
-    /// セレクタの数（参照のない規則も。usvg が要素ごとに照らす数）。
+    /// セレクタの数（参照のない規則も。usvg が要素ごとに照合する数）。
     selectors: u64,
-    /// セレクタごとの (当たる要素の見積もりの鍵, 規則の宣言の数)。参照のない規則も。
+    /// セレクタごとの (該当する要素の見積もりのキー, 規則の宣言の数)。参照のない規則も。
     costs: Vec<(SelKind, u64)>,
 }
 
-/// セレクタの当たる要素の見積もりの鍵：単純なもの（要素名・クラス・id。その要素の数）か、複雑なもの（すべての要素。
+/// セレクタの該当する要素の見積もりのキー：単純なもの（要素名・クラス・id。その要素の数）か、複雑なもの（すべての要素。
 /// 子孫の結合子と `~` の数）。
 enum SelKind {
     Tag(String),
@@ -866,7 +869,7 @@ impl Css {
         Ok(())
     }
 
-    /// 要素に当たる単純なセレクタの規則（`refs` の番号）。
+    /// 要素に該当する単純なセレクタの規則（`refs` の番号）。
     fn rules_for(&self, n: &SvgNode<'_, '_>) -> Vec<usize> {
         let tag = n.tag_name().name();
         let mut hits: Vec<usize> = Vec::new();
@@ -892,14 +895,14 @@ impl Css {
     }
 }
 
-/// 要素の数（`<use>` の参照先と、marker の頂点ごとの複製を足したもの）・参照を展開した入れ子の高さ・参照の輪・文字の
-/// レイアウトの手間（`svg_text`）を見積もる。文字の要素があるかも返す。木を再帰でたどらない（深い文書で自分のスタックを
+/// 要素の数（`<use>` の参照先と、marker の頂点ごとの複製を足したもの）・参照を展開した入れ子の高さ・循環参照・文字の
+/// レイアウトの計算コスト（`svg_text`）を見積もる。文字の要素があるかも返す。ツリーを再帰でたどらない（深い文書で自分のスタックを
 /// 使い切らないように）。
 ///
-/// 辺は、子要素・`<use>` の参照先（数にも入れる）・ほかの href・`url(#…)` で参照する中身を持つ要素
-/// （pattern・marker・clipPath・mask・filter）。中身を持つ要素は、祖先の受け継がれる性質（fill・stroke・marker）の参照も辺にする
-/// （中身がその参照を受け継いで、自分を描き直し続けるため。usvg はこの輪を見つけられずにスタックを使い切る）。
-/// CSS の規則の参照は、当たる要素の属性と同じに扱う。
+/// 辺は、子要素・`<use>` の参照先（数にも入れる）・ほかの href・`url(#…)` で参照する内容を持つ要素
+/// （pattern・marker・clipPath・mask・filter）。内容を持つ要素は、祖先の受け継がれる性質（fill・stroke・marker）の参照も辺にする
+/// （内容がその参照を受け継いで、自分を描き直し続けるため。usvg はこの輪を見つけられずにスタックを使い切る）。
+/// CSS の規則の参照は、該当する要素の属性と同じに扱う。
 fn check_elements(text: &str) -> Result<Facts, EngineError> {
     let opt = usvg::roxmltree::ParsingOptions {
         allow_dtd: true,
@@ -915,14 +918,14 @@ fn check_elements(text: &str) -> Result<Facts, EngineError> {
 
 type SvgNode<'a, 'i> = usvg::roxmltree::Node<'a, 'i>;
 
-/// usvg に渡す前に XML の木から分かったこと。
+/// usvg に渡す前に XML のツリーから分かったこと。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Facts {
     /// 文字の要素（text・tspan・textPath）があるか。
     has_text: bool,
-    /// 文字のレイアウトの手間の見積もり（`<use>` の展開・参照ごとの複製・marker の複製を掛けたもの。フォントを選ぶ分は除く）。
+    /// 文字のレイアウトの計算コストの見積もり（`<use>` の展開・参照ごとの複製・marker の複製を掛けたもの。フォントを選ぶ分は除く）。
     text_work: u64,
-    /// いちばん重い文字の塊を 1 度形にし直す手間（代わりのフォントが見つかったとき）。
+    /// いちばん重い文字のチャンクを 1 度形にし直す計算コスト（代わりのフォントが見つかったとき）。
     reshape: u64,
     /// `<use>` の展開・参照ごとの複製・marker の頂点ごとの複製を含めた要素の数。
     elements: u64,
@@ -940,19 +943,19 @@ fn href_id(v: &str) -> Option<&str> {
 struct Index<'a, 'i> {
     by_id: std::collections::BTreeMap<&'a str, Vec<SvgNode<'a, 'i>>>,
     css: Css,
-    /// 要素ごとの、参照する中身を持つ要素（pattern・marker など）と、その参照が受け継がれる性質か。
+    /// 要素ごとの、参照する内容を持つ要素（pattern・marker など）と、その参照が受け継がれる性質か。
     /// 要素の番号（roxmltree の NodeId）で引く。先に 1 度だけ解いておく（祖先の参照を見直すたびに解かない）。
     refs: Vec<Vec<(bool, SvgNode<'a, 'i>)>>,
     /// 要素ごとの、受け継ぐ参照（自分と祖先の fill・stroke・marker）の表の番号（`lists` の位置）。
     inh: Vec<usize>,
     /// 受け継ぐ参照の表。0 は空。自分の参照を持たない要素は親の表を指す。
     lists: Vec<Vec<SvgNode<'a, 'i>>>,
-    /// これまでの見積もりの手間（`MAX_ANALYZE_WORK` まで）。
+    /// これまでの見積もりの計算コスト（`MAX_ANALYZE_WORK` まで）。
     work: std::cell::Cell<u64>,
 }
 
 impl<'a, 'i> Index<'a, 'i> {
-    /// 手間を足す。上限を超えたら `Limit`。
+    /// 計算コストを足す。上限を超えたら `Limit`。
     fn spend(&self, n: u64) -> Result<(), EngineError> {
         self.work.set(self.work.get().saturating_add(n));
         if self.work.get() > MAX_ANALYZE_WORK {
@@ -961,8 +964,8 @@ impl<'a, 'i> Index<'a, 'i> {
         Ok(())
     }
 
-    /// 要素が直接持つ参照（属性と、当たる CSS の規則）のうち、中身を持つ要素への参照を解く。
-    /// 参照先（同じ id の要素すべて）は、積む前に手間に数える（参照の数 × 同じ id の要素の数で膨らむ形を、確保の前に断る）。
+    /// 要素が直接持つ参照（属性と、該当する CSS の規則）のうち、内容を持つ要素への参照を解く。
+    /// 参照先（同じ id の要素すべて）は、投入前に計算コストに数える（参照の数 × 同じ id の要素の数で膨らむ形を、確保の前に拒否する）。
     fn resolve(&self, n: &SvgNode<'a, 'i>) -> Result<Vec<(bool, SvgNode<'a, 'i>)>, EngineError> {
         let mut out: Vec<(bool, SvgNode<'a, 'i>)> = Vec::new();
         let budget = MAX_ANALYZE_WORK.saturating_sub(self.work.get());
@@ -1036,7 +1039,7 @@ impl<'a, 'i> Index<'a, 'i> {
         Self::referable(n) || n.tag_name().name() == "symbol"
     }
 
-    /// 塗り・線（受け継ぐ fill・stroke・marker）を自分で使う要素。use は、複製した中身が受け継ぐ。
+    /// 塗り・線（受け継ぐ fill・stroke・marker）を自分で使う要素。use は、複製した内容が受け継ぐ。
     fn paints(n: &SvgNode<'_, '_>) -> bool {
         matches!(
             n.tag_name().name(),
@@ -1054,7 +1057,7 @@ impl<'a, 'i> Index<'a, 'i> {
         )
     }
 
-    /// usvg がこの要素を、参照する要素ごとに中身ごと複製するか（単位が objectBoundingBox のとき。pattern は href の先の
+    /// usvg がこの要素を、参照する要素ごとに内容ごと複製するか（単位が objectBoundingBox のとき。pattern は href の先の
     /// 属性も受け継ぐ）。決めかねるもの（href の先が 1 つに決まらないなど）は複製するとみなす。
     fn cloned_per_use(&self, t: &SvgNode<'a, 'i>) -> bool {
         let attr = |n: &SvgNode<'a, 'i>, name: &str| -> Option<&'a str> {
@@ -1105,11 +1108,11 @@ impl<'a, 'i> Index<'a, 'i> {
         }
     }
 
-    /// 辺：(先, 種類)。見積もりの手間が上限を超えたら `Limit`。
+    /// 辺：(先, 種類)。見積もりの計算コストが上限を超えたら `Limit`。
     ///
-    /// - 子要素（数に入れる）。`<use>`・`<feImage>` の参照先（自分の所に作るので数に入れる）、ほかの href（数に入れない）。
-    /// - 自分に当たる clip-path・mask・filter（受け継がない参照）。
-    /// - 受け継ぐ参照（自分と祖先の fill・stroke・marker）：塗る要素は使う。中身を持つ要素は、中身が受け継いで自分を描き直す輪を
+    /// - 子要素（数に入れる）。`<use>`・`<feImage>` の参照先（自分の箇所に作るので数に入れる）、ほかの href（数に入れない）。
+    /// - 自分に該当する clip-path・mask・filter（受け継がない参照）。
+    /// - 受け継ぐ参照（自分と祖先の fill・stroke・marker）：塗る要素は使う。内容を持つ要素は、内容が受け継いで自分を描き直す輪を
     ///   見つけるために辺にする（数に入れない。usvg はこの輪を見つけられずにスタックを使い切る）。
     fn successors(&self, n: SvgNode<'a, 'i>) -> Result<Vec<(SvgNode<'a, 'i>, u8)>, EngineError> {
         let mut out: Vec<(SvgNode<'a, 'i>, u8)> = n
@@ -1161,7 +1164,7 @@ fn analyze(doc: &usvg::roxmltree::Document<'_>) -> Result<Facts, EngineError> {
     let mut viewport = svg_text::UNKNOWN_VIEWPORT;
     let mut count = 0usize;
     let mut elements = 0u64;
-    // CSS の手間の見積もりに使う：要素名・クラスごとの数、文書の深さ・兄弟の最大数、style 属性の宣言の手間
+    // CSS の計算コストの見積もりに使う：要素名・クラスごとの数、文書の深さ・兄弟の最大数、style 属性の宣言の計算コスト
     let mut tags: std::collections::BTreeMap<&str, u64> = std::collections::BTreeMap::new();
     let mut classes: std::collections::BTreeMap<&str, u64> = std::collections::BTreeMap::new();
     let (mut max_depth, mut max_siblings, mut style_cost) = (1u64, 1u64, 0u64);
@@ -1221,7 +1224,7 @@ fn analyze(doc: &usvg::roxmltree::Document<'_>) -> Result<Facts, EngineError> {
             "CSS の規則と要素が多すぎる SVG は読めません".into(),
         ));
     }
-    // 当たる要素ごとに宣言の数の 2 乗（規則を読む分の 1 回も足す）、複雑なセレクタはすべての要素で後戻りの照合
+    // 該当する要素ごとに宣言の数の 2 乗（規則の読み取りの 1 回も足す）、複雑なセレクタはすべての要素で後戻りの照合
     let mut css_cost = style_cost;
     for (kind, decls) in &index.css.costs {
         let matched = match kind {
@@ -1232,7 +1235,7 @@ fn analyze(doc: &usvg::roxmltree::Document<'_>) -> Result<Facts, EngineError> {
                 descendants,
                 siblings,
             } => {
-                // simplecss は結合子ごとに祖先（兄弟）を 1 つずつ試して残りを照らすので、試す並びは順に選ぶ組み合わせの数
+                // simplecss は結合子ごとに祖先（兄弟）を 1 つずつ試して残りを照合するので、試す並びは順に選ぶ組み合わせの数
                 let backtrack =
                     choose(max_depth, *descendants).saturating_mul(choose(max_siblings, *siblings));
                 css_cost = css_cost.saturating_add(elements.saturating_mul(backtrack));
@@ -1247,7 +1250,7 @@ fn analyze(doc: &usvg::roxmltree::Document<'_>) -> Result<Facts, EngineError> {
     }
     if css_cost > MAX_CSS_MATCHES {
         return Err(EngineError::Limit(
-            "CSS を当てる手間が大きすぎる SVG は読めません".into(),
+            "CSS を適用する計算コストが大きすぎる SVG は読めません".into(),
         ));
     }
     let mut refs = vec![Vec::new(); count];
@@ -1294,7 +1297,7 @@ fn analyze(doc: &usvg::roxmltree::Document<'_>) -> Result<Facts, EngineError> {
             "path" | "polyline" | "polygon" | "line"
         )
     };
-    // marker の中で marker を使う SVG は断る（複製が段の数の指数で増える）
+    // marker の中で marker を使う SVG は拒否する（複製が段の数の指数で増える）
     for m in doc
         .descendants()
         .filter(|n| n.is_element() && n.tag_name().name() == "marker")
@@ -1308,8 +1311,8 @@ fn analyze(doc: &usvg::roxmltree::Document<'_>) -> Result<Facts, EngineError> {
             ));
         }
     }
-    // 複雑なセレクタの規則はどの要素にも当たりうるので、その参照先が中身を持てば、中身の要素からも自分への参照になる（輪）。
-    // 中身を href の先から借りるもの（中身のない pattern が別の pattern を指す）も同じ
+    // 複雑なセレクタの規則はどの要素にも該当しうるので、その参照先が内容を持てば、内容の要素からも自分への参照になる（輪）。
+    // 内容を href の先から借りるもの（内容のない pattern が別の pattern を指す）も同じ
     for (_, id) in &index.css.global {
         if index.targets(id).any(|t| {
             Index::referable(&t)
@@ -1317,12 +1320,12 @@ fn analyze(doc: &usvg::roxmltree::Document<'_>) -> Result<Facts, EngineError> {
                     || t.attributes().any(|a| a.name() == "href"))
         }) {
             return Err(EngineError::Unsupported(
-                "複雑なセレクタの CSS で中身のある pattern・marker などを参照する SVG は読めません"
+                "複雑なセレクタの CSS で内容のある pattern・marker などを参照する SVG は読めません"
                     .into(),
             ));
         }
     }
-    // marker の中の textPath は断る（頂点ごとに複製され、拡大は線の太さで決まる）
+    // marker の中の textPath は拒否する（頂点ごとに複製され、拡大は線の太さで決まる）
     let marker_text_path = doc
         .descendants()
         .filter(|n| n.is_element() && n.tag_name().name() == "marker")
@@ -1335,7 +1338,7 @@ fn analyze(doc: &usvg::roxmltree::Document<'_>) -> Result<Facts, EngineError> {
             "marker の中に textPath を含む SVG は読めません".into(),
         ));
     }
-    // `<text>` ごとの文字のレイアウトの手間（svg_text）。textPath の参照先は、同じ id の図形の区間の数のいちばん多いもの
+    // `<text>` ごとの文字のレイアウトの計算コスト（svg_text）。textPath の参照先は、同じ id の図形の区間の数のいちばん多いもの
     // （id ごとに 1 度だけ数える。多くの textPath が長い path を参照しても、path を数え直さない）
     let seg_memo: std::cell::RefCell<std::collections::BTreeMap<String, u64>> =
         std::cell::RefCell::new(std::collections::BTreeMap::new());
@@ -1400,8 +1403,8 @@ fn analyze(doc: &usvg::roxmltree::Document<'_>) -> Result<Facts, EngineError> {
         reshape = reshape.max(c.reshape);
     }
     // 帰りがけの順に、要素の数（use の展開と参照ごとの複製を含む）・複製で作る要素の数・高さ（参照の展開を含む）・文字の
-    // レイアウトの手間（同じ）・textPath に至る変形の拡大の上限（参照の先のいちばん大きいもの × 自分の拡大）と、textPath の
-    // 弧長の精度の比の上限（12 × 参照先の座標の上限から始めて、同じく拡大を掛ける。1 より小さい拡大は 1）を求める。輪は断る
+    // レイアウトの計算コスト（同じ）・textPath に至る変形の拡大の上限（参照の先のいちばん大きいもの × 自分の拡大）と、textPath の
+    // 弧長の精度の比の上限（12 × 参照先の座標の上限から始めて、同じく拡大を掛ける。1 より小さい拡大は 1）を求める。輪は拒否する
     let mut text_work = vec![0u64; count];
     let mut path_scale = vec![0f64; count];
     let mut path_range = vec![0f64; count];
@@ -1513,7 +1516,7 @@ fn analyze(doc: &usvg::roxmltree::Document<'_>) -> Result<Facts, EngineError> {
             "textPath の拡大と参照する図形の座標が大きすぎる（弧長の精度が足りない）SVG は読めません".into(),
         ));
     }
-    // marker の複製：頂点の数 × marker の中身の大きさ（CSS で付くものは、いちばん大きい marker とみなす）。文字の手間も同じ
+    // marker の複製：頂点の数 × marker の内容の大きさ（CSS で付くものは、いちばん大きい marker とみなす）。文字の計算コストも同じ
     let markers: Vec<SvgNode<'_, '_>> = doc
         .descendants()
         .filter(|n| n.is_element() && n.tag_name().name() == "marker")
@@ -1552,18 +1555,18 @@ fn analyze(doc: &usvg::roxmltree::Document<'_>) -> Result<Facts, EngineError> {
     })
 }
 
-/// 文字のレイアウトの手間が上限を超えるときのエラー。
+/// 文字のレイアウトの計算コストが上限を超えるときのエラー。
 fn text_limit() -> EngineError {
-    EngineError::Limit("文字が多すぎる（並べる手間が大きすぎる）SVG は読めません".into())
+    EngineError::Limit("文字が多すぎる（並べる計算コストが大きすぎる）SVG は読めません".into())
 }
 
 impl SvgCodec {
-    /// 木と、文字の手間の残り（描く前の見積もりで、文字の輪郭の描き直しに使う）。
+    /// ツリーと、文字の計算コストの残り（描く前の見積もりで、文字の輪郭の描き直しに使う）。
     fn tree(&self, text: &str) -> Result<(usvg::Tree, u64), EngineError> {
         self.tree_within(text, svg_text::MAX_TEXT_WORK)
     }
 
-    /// 文字のレイアウトの手間を `max_text_work` までにして木を作る（テストは小さな上限で、フォントを選ぶ分の見張りを確かめる）。
+    /// 文字のレイアウトの計算コストを `max_text_work` までにしてツリーを作る（テストは小さな上限で、フォントを選ぶ分の監視を確認する）。
     fn tree_within(
         &self,
         text: &str,
@@ -1580,7 +1583,7 @@ impl SvgCodec {
             text_bytes,
             elements: facts.elements,
         }));
-        // フォントを選ぶ・代わりを探す手間は書体の数で決まる。残りの手間から引き、尽きたら選ばずに断る（svg_text）
+        // フォントを選ぶ・代わりを探す計算コストは書体の数で決まる。残りの計算コストから引き、尽きたら選ばずに拒否する（svg_text）
         let guard = Arc::new(svg_text::TextGuard::new(
             max_text_work.saturating_sub(facts.text_work),
         ));
@@ -1589,7 +1592,7 @@ impl SvgCodec {
         } else {
             usvg::FontResolver::default()
         };
-        // <image> の参照（data でも外部でも）は、この段では描かない。見つけたら印を立てて、読み取りを断る
+        // <image> の参照（data でも外部でも）は、この段では描かない。見つけたらフラグを立てて、読み取りを拒否する
         let images = Arc::new(AtomicBool::new(false));
         let (a, b) = (images.clone(), images.clone());
         let opt = usvg::Options {
@@ -1614,26 +1617,26 @@ impl SvgCodec {
         }
         if images.load(Ordering::Relaxed) {
             return Err(EngineError::Unsupported(
-                "画像（埋め込みの SVG・ラスター画像・外部のファイル）を含む SVG は、この段では読めません".into(),
+                "画像（埋め込みの SVG・ラスター画像・外部のファイル）を含む SVG は、まだ読み込めません".into(),
             ));
         }
         Ok((tree, guard.left()))
     }
 }
 
-/// 描く手間（画素の数で数える）の下限の上限。キャンバスが大きければ、その 64 倍まで許す。
+/// 描く計算コスト（画素の数で数える）の下限の上限。キャンバスが大きければ、その 64 倍まで許す。
 const MAX_RENDER_WORK: u64 = 1 << 32;
-/// 描く前にたどる要素の数の上限（pattern の中身は参照ごとにたどり直す）。
+/// 描く前にたどる要素の数の上限（pattern の内容は参照ごとにたどり直す）。
 const MAX_RENDER_NODES: u64 = 1 << 22;
 /// 変形のあとの座標（キャンバスの画素）の上限。tiny-skia は巨大な曲線を描くのに時間がかかる（半径 10^37 の楕円で 1 秒を超える。
 /// ファズで見つけた）。ふつうの SVG の座標は、はみ出すものでもキャンバスの数倍ほど。
 const MAX_EXTENT: f32 = 1e8;
 
-/// 図形の点ごとの描く手間（辺を作る・並べ替える。画素と同じ単位で、M4 Max の release の 1 ns ほど）。検証のあとの確認 R3：
-/// 小さな字の輪郭を pattern に描くと 1 点 21 ns、和文 32 ns（行の分を除く）。直す前は 1 点 1 単位で、文字の pattern を
+/// 図形の点ごとの描く計算コスト（辺を作る・並べ替える。画素と同じ単位で、M4 Max の release の 1 ns ほど）。検証のあとの確認 R3：
+/// 小さな文字の輪郭を pattern に描くと 1 点 21 ns、和文 32 ns（行のコストを除く）。修正する前は 1 点 1 単位で、文字の pattern を
 /// 2,000 回参照して 12 秒、大きな曲線の pattern を 4 万回参照して 13 分かかるものを受け付けていた。
 const POINT_WORK: u64 = 20;
-/// 辺が覆う行ごとの手間（tiny-skia は 1 行を縦に 4 つに分けて辺を進める）。タイルいっぱいの曲線で、区間の制御点の縦の幅 ×
+/// 辺が覆う行ごとの計算コスト（tiny-skia は 1 行を縦に 4 つに分けて辺を進める）。タイルいっぱいの曲線で、区間の制御点の縦の幅 ×
 /// 次数（直線 1・2 次 2・3 次 3）の 1 行あたり 2.8〜3.4 ns。
 const ROW_WORK: u64 = 4;
 /// 線（stroke）は外形の両側と継ぎ目を描く：塗りの点と行の 4 倍と、区間ごとに継ぎ目の点と線の太さの行を足す（太さ 8 の
@@ -1646,14 +1649,14 @@ const JOIN_POINTS: u64 = 8;
 const DASH_POINTS: u64 = 4;
 const MAX_DASHES: f64 = 1e6;
 
-/// 描く前にたどる木の項目（グループか図形）。変形・根からの道筋で同時に生きる一時の画像のバイト数・描く面の大きさ（画素）・
-/// 文字の輪郭の 2 度目からの描き直しか と組にして積む。
+/// 描く前にたどるツリーの項目（グループか図形）。変形・ルートからの道筋で同時に生きる一時の画像のバイト数・描く面の大きさ（画素）・
+/// 文字の輪郭の 2 度目からの描き直しか と組にして追加する。
 enum Visit<'t> {
     Group(&'t usvg::Group),
     Node(&'t usvg::Node),
 }
 
-/// 積む項目：(たどるもの, 変形, 同時に生きる一時の画像のバイト数, 描く面の大きさ, 文字の輪郭の描き直しか)。
+/// 追加する項目：(たどるもの, 変形, 同時に生きる一時の画像のバイト数, 描く面の大きさ, 文字の輪郭の描き直しか)。
 type Visiting<'t> = (Visit<'t>, tiny_skia::Transform, u64, (u64, u64), bool);
 
 /// path の、変形によらない数（参照ごとに数え直さないように、path ごとに 1 度だけ求める）。
@@ -1719,7 +1722,7 @@ fn path_stats(p: &tiny_skia::Path) -> PathStats {
     st
 }
 
-/// 浮動小数の手間を整数にする（無限・NaN は u64 の最大）。
+/// 浮動小数の計算コストを整数にする（無限・NaN は u64 の最大）。
 fn work_of(x: f64) -> u64 {
     if x.is_finite() && x >= 0.0 {
         crate::math::min(x, u64::MAX as f64) as u64
@@ -1728,7 +1731,7 @@ fn work_of(x: f64) -> u64 {
     }
 }
 
-/// path を 1 度描く手間（点と辺が覆う行。面積は別に数える）。`ts` は描くときの変形、`surf_h` は描く面の高さ（画素）。
+/// path を 1 度描く計算コスト（点と辺が覆う行。面積は別に数える）。`ts` は描くときの変形、`surf_h` は描く面の高さ（画素）。
 fn path_work(path: &usvg::Path, st: &PathStats, ts: tiny_skia::Transform, surf_h: u64) -> u64 {
     // 変形の拡大の上限（行列のフロベニウスのノルム）
     let s = [ts.sx, ts.kx, ts.ky, ts.sy]
@@ -1777,9 +1780,9 @@ fn radius_px(v: f32, scale: f32) -> u64 {
     }
 }
 
-/// フィルタのプリミティブ 1 つの手間（層の大きさ `lw × lh` 画素、変形の倍率 `sx・sy`）。resvg の実装の回る数に合わせる：
+/// フィルタのプリミティブ 1 つの計算コスト（層の大きさ `lw × lh` 画素、変形の倍率 `sx・sy`）。resvg の実装の回る数に合わせる：
 /// feMorphology は画素ごとに半径の矩形を、feTurbulence はオクターブの数だけ、feConvolveMatrix は行列の大きさだけ回り、
-/// ぼかしは行・列ごとに半径の分を足す。
+/// ぼかしは行・列ごとに半径の部分を足す。
 fn primitive_work(p: &usvg::filter::Primitive, lw: u64, lh: u64, sx: f32, sy: f32) -> u64 {
     use usvg::filter::Kind;
     let r = lw.saturating_mul(lh);
@@ -1820,16 +1823,16 @@ fn primitive_work(p: &usvg::filter::Primitive, lw: u64, lh: u64, sx: f32, sy: f3
 }
 
 /// 描く前の資源の見積もり。resvg の描き方（`render_group`・`fill_path`・`render_pattern_pixmap`・`filter::apply`・mask・clip）に
-/// 合わせて木をたどり、次を断る（`Unsupported`。ほかの段のデコーダなら読めるかもしれない）：
-/// (1) 根からの道筋ごとに同時に生きる一時の画像（層・mask と clip の画像・フィルタの結果・pattern のタイル）の合計が、絶対の予算
+/// 合わせてツリーをたどり、次を拒否する（`Unsupported`。ほかの段のデコーダなら読めるかもしれない）：
+/// (1) ルートからの道筋ごとに同時に生きる一時の画像（層・mask と clip の画像・フィルタの結果・pattern のタイル）の合計が、絶対の予算
 /// （`limits.max_value_bytes`）を超えるもの。resvg の層は 1 枚がキャンバスの 25 倍（(-2w,-2h,5w,5h)）まで広がり、入れ子の層は
 /// 同時に生きる。フィルタはプリミティブの結果をすべて最後まで持ち、pattern のタイルには上限がない。
-/// (2) 描く手間（画素の数：図形の外接矩形と描く面の小さい方・層の合成・フィルタのプリミティブ。図形の点と辺が覆う行・線・
-/// 破線（[`path_work`]））の合計が上限を超えるもの。resvg の描画は途中で止められないので、手間で時間を抑える。
+/// (2) 描く計算コスト（画素の数：図形の外接矩形と描く面の小さい方・層の合成・フィルタのプリミティブ。図形の点と辺が覆う行・線・
+/// 破線（[`path_work`]））の合計が上限を超えるもの。resvg の描画は途中で止められないので、計算コストで時間を抑える。
 /// (3) 変形のあとの座標が `MAX_EXTENT` を超える図形。
-/// 木（mask・clipPath・フィルタの feImage・文字の輪郭・pattern の中身も。pattern・mask・clip は参照ごとに）は再帰せずにたどる。
-/// 変形の倍率は平行移動によらないので、層のずらしは見ない。文字の輪郭を 2 度目から描き直す手間は、文字のレイアウトの残りの
-/// 手間 `text_left` から引き、尽きたら `Limit`（文字の手間の上限の 1 件 100 ms ほどに入れる。検証のあとの確認 R3）。
+/// ツリー（mask・clipPath・フィルタの feImage・文字の輪郭・pattern の内容も。pattern・mask・clip は参照ごとに）は再帰せずにたどる。
+/// 変形の倍率は平行移動によらないので、層のずらしは見ない。文字の輪郭を 2 度目から描き直す計算コストは、文字のレイアウトの残りの
+/// 計算コスト `text_left` から引き、尽きたら `Limit`（文字の計算コストの上限の 1 件 100 ms ほどに入れる。検証のあとの確認 R3）。
 /// 通ったら、(1) の同時に生きる一時の画像のいちばん大きい合計（バイト）を返す（[`RenderPlan::scratch_bytes`]）。
 fn check_render(
     tree: &usvg::Tree,
@@ -1849,7 +1852,7 @@ fn check_render(
     let mut work = 0u64;
     // 同時に生きる一時の画像のいちばん大きい合計
     let mut peak = 0u64;
-    // 文字の輪郭の 2 度目からの描き直しの手間（文字の手間の残り `text_left` から引く）
+    // 文字の輪郭の 2 度目からの描き直しの計算コスト（文字の計算コストの残り `text_left` から引く）
     let mut text_redraw = 0u64;
     // 見た文字（2 度目からは描き直し）と、path ごとの変形によらない数。参照で共有される節を見分けるだけなので
     // 番地で引く（結果は番地によらない）
@@ -1892,7 +1895,7 @@ fn check_render(
                         clip = c.clip_path();
                     }
                     let masks = inner.len() as u64;
-                    // フィルタは順に当て、1 つのフィルタの中ではプリミティブの結果（と元の画像・アルファ）をすべて持つ
+                    // フィルタは順に適用し、1 つのフィルタの中ではプリミティブの結果（と元の画像・アルファ）をすべて持つ
                     let (sx, sy) = ts.get_scale();
                     let mut filter_bytes = 0u64;
                     for f in g.filters() {
@@ -1915,7 +1918,7 @@ fn check_render(
                     peak = peak.max(live);
                     work = work.saturating_add(layer.saturating_mul(masks + 1));
                     surf = (lw, lh);
-                    // mask・clip・feImage の中身は、層と同じ道筋（同じ一時の画像を持ったまま）で描く
+                    // mask・clip・feImage の内容は、層と同じ道筋（同じ一時の画像を持ったまま）で描く
                     for (root, t) in inner {
                         stack.push((Visit::Group(root), t, live, surf, redraw));
                     }
@@ -1929,8 +1932,8 @@ fn check_render(
                     stack.push((Visit::Group(g.as_ref()), parent, live, surf, redraw))
                 }
                 usvg::Node::Text(text) => {
-                    // 文字の輪郭を 1 度描く分は、字ごとの手間（svg_text の CHAR_WORK）に入っている。pattern・clipPath・
-                    // mask の中身として 2 度目からたどるものは描き直し
+                    // 文字の輪郭を 1 度描くコストは、文字ごとの計算コスト（svg_text の CHAR_WORK）に入っている。pattern・clipPath・
+                    // mask の内容として 2 度目からたどるものは描き直し
                     let again = !seen_text.insert(std::ptr::from_ref(text.as_ref()) as usize);
                     stack.push((
                         Visit::Group(text.flattened()),
@@ -1977,7 +1980,7 @@ fn check_render(
                     ];
                     for paint in paints.into_iter().flatten() {
                         if let usvg::Paint::Pattern(pat) = paint {
-                            // タイル：pattern の矩形 × 変形の倍率（resvg の render_pattern_pixmap と同じ）。外側のタイルを持ったまま中身を描く
+                            // タイル：pattern の矩形 × 変形の倍率（resvg の render_pattern_pixmap と同じ）。外側のタイルを持ったまま内容を描く
                             let (sx, sy) = ts.pre_concat(pat.transform()).get_scale();
                             let r = pat.rect();
                             let (tw, th) = (
@@ -2013,7 +2016,7 @@ fn check_render(
             },
         }
         if work > max_work {
-            return Err(too_much("描く手間"));
+            return Err(too_much("描く計算コスト"));
         }
     }
     Ok(peak)
@@ -2131,10 +2134,10 @@ mod tests {
         Ok(v)
     }
 
-    /// 見積もりの口：前段の見積もりを通ったら木を作る前に（形でも値でも）、描く前の見積もりを通ったらキャンバスを確保する前に
-    /// （値だけ）1 度ずつ、見積もりを渡す（実体を展開したあとの文字の数・use を展開した要素の数／大きさと同時に持つ一時の画像
-    /// （層・mask・フィルタ・pattern のタイル）のいちばん大きい合計）。その前に断るときは呼ばない。kura-core の SVG の働き手が、
-    /// 子の確保の上限を見積もりに合わせて広げるのに使う。値は口がなくても同じ。
+    /// 見積もりの API：前段の見積もりを通ったらツリーを作る前に（形でも値でも）、描く前の見積もりを通ったらキャンバスを確保する前に
+    /// （値だけ）1 度ずつ、見積もりを渡す（実体を展開したあとの文字数・use を展開した要素の数／大きさと同時に持つ一時の画像
+    /// （層・mask・フィルタ・pattern のタイル）のいちばん大きい合計）。その前に拒否するときは呼ばない。kura-core の SVG のワーカーが、
+    /// 子の確保の上限を見積もりに合わせて広げるのに使う。値は API がなくても同じ。
     #[test]
     fn the_plan_hook_sees_the_estimates_before_building_and_drawing() {
         let seen: Arc<std::sync::Mutex<Vec<Plan>>> = Arc::default();
@@ -2168,7 +2171,7 @@ mod tests {
         let uses = svg(
             r##"<defs><g id="a"><rect width="2" height="2"/><rect x="3" width="2" height="2"/></g></defs><use href="#a"/><use href="#a" y="4"/><use href="#a" y="8"/>"##,
         );
-        // DTD の実体は展開した文字の数で数える
+        // DTD の実体は展開した文字数で数える
         let entity = format!(
             r##"<!DOCTYPE svg [<!ENTITY c "#ff0000">]>{}"##,
             svg(
@@ -2179,7 +2182,7 @@ mod tests {
             let v = read(&hooked, body).unwrap();
             assert_eq!(v, read(&SvgCodec::default(), body).unwrap());
         }
-        // 形を読むときは木を作る前だけ。描く前に断る（大きすぎる）ときは描く前を呼ばず、木を作る前に断る（文字）ときは呼ばない
+        // 形を読むときはツリーを作る前だけ。描く前に拒否する（大きすぎる）ときは描く前を呼ばず、ツリーを作る前に拒否する（文字）ときは呼ばない
         hooked
             .shape(
                 &mut Cursor::new(group.as_bytes().to_vec()),
@@ -2204,7 +2207,7 @@ mod tests {
                 scratch_bytes,
             })
         };
-        // 実体の見積もりは、参照の文字を残したまま中身を足す（多めの側）
+        // 実体の見積もりは、参照の文字を残したまま内容を足す（多めの側）
         let expanded = Plan::Tree(TreePlan {
             text_bytes: (entity.len() + 2 * "#ff0000".len()) as u64,
             elements: 3,
@@ -2284,8 +2287,8 @@ mod tests {
         }]
     }
 
-    /// 決定 12：フォントの入れ物（バイト列を共有で受ける）を渡すと、文字を含む SVG を描く。字は正方形（x 0.1〜0.7 em・
-    /// 高さ 0.7 em）なので、16px の「AB」は (2..11, 4..15) と (18..27, 4..15) あたりが塗られ、字の間は透明。
+    /// 決定 12：フォントのコンテナ（バイト列を共有で受ける）を渡すと、文字を含む SVG を描く。文字は正方形（x 0.1〜0.7 em・
+    /// 高さ 0.7 em）なので、16px の「AB」は (2..11, 4..15) と (18..27, 4..15) あたりが塗られ、文字の間は透明。
     #[test]
     fn text_is_drawn_with_font_sources() {
         let c = SvgCodec::with_svg_fonts(SvgFonts::new(
@@ -2299,10 +2302,10 @@ mod tests {
         let alpha = |x, y| img.px.pixel(x, y).unwrap()[3];
         assert_eq!(alpha(6, 10), 255, "A の中");
         assert_eq!(alpha(22, 10), 255, "B の中");
-        assert_eq!(alpha(14, 10), 0, "字の間");
-        assert_eq!(alpha(6, 1), 0, "字の上");
-        assert_eq!(alpha(36, 10), 0, "字の後ろ");
-        // 総称の書体名でも、名前のない書体でもなく、知らない書体名なら fontdb が最初の書体で代える（今の resvg の振る舞い）
+        assert_eq!(alpha(14, 10), 0, "文字の間");
+        assert_eq!(alpha(6, 1), 0, "文字の上");
+        assert_eq!(alpha(36, 10), 0, "文字の後ろ");
+        // 総称の書体名でも、名前のない書体でもなく、未知の書体名なら fontdb が最初の書体で代える（今の resvg の振る舞い）
         assert!(decode_with(&c, &svg.replace("KuraTest", "NoSuchFont")).is_ok());
     }
 
@@ -2328,7 +2331,7 @@ mod tests {
         decode_with(&c, text).unwrap();
         decode_with(&c, text).unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        // 入れ物がひとつも読めなければ、文字のある SVG は読まない
+        // コンテナがひとつも読めなければ、文字のある SVG は読まない
         let empty = SvgCodec::with_svg_fonts(SvgFonts::lazy(
             crate::codec::fonts::GenericFamilies::default(),
             Vec::new,
@@ -2352,19 +2355,19 @@ mod tests {
         )
     }
 
-    /// 検証 S1：文字の塊の長さの 2 乗でかかるレイアウト（usvg は中止を見ない）を、usvg に入る前に断る。1 つの長い塊・
-    /// 多くの text・use で増やした text・2 乗にならない形のどれでも、手間の合計で決める。ふつうの量の文字は読む。
+    /// 検証 S1：文字のチャンクの長さの 2 乗でかかるレイアウト（usvg は中止を見ない）を、usvg に入る前に拒否する。1 つの長いチャンク・
+    /// 多くの text・use で増やした text・2 乗にならない形のどれでも、計算コストの合計で決める。ふつうの量の文字は読む。
     #[test]
     fn text_layout_work_is_refused_before_usvg() {
         let c = text_codec();
         let limit =
             |body: &str| matches!(decode_with(&c, &text_svg(body)), Err(EngineError::Limit(_)));
-        // 1 つの塊（'a' で約 5,000 字まで）
+        // 1 つのチャンク（'a' で約 5,000 文字まで）
         assert!(limit(&format!(
             "<text y=\"1\">{}</text>",
             "A".repeat(6_000)
         )));
-        // 100 字ずつの text（合わせて約 3.5 万字まで）
+        // 100 文字ずつの text（合わせて約 3.5 万字まで）
         let line = format!("<text y=\"1\">{}</text>", "AB".repeat(50));
         assert!(limit(&line.repeat(400)));
         // defs の text を use で増やす
@@ -2373,12 +2376,12 @@ mod tests {
             "A".repeat(1_000),
             r##"<use href="#t"/>"##.repeat(400)
         )));
-        // 1 字ずつの tspan（span ごとに塊を形にし直す）
+        // 1 文字ずつの tspan（span ごとにチャンクを形にし直す）
         assert!(limit(&format!(
             "<text y=\"1\">{}</text>",
             "<tspan>A</tspan>".repeat(1_000)
         )));
-        // ふつうの量：100 字のラベル 200 個、位置を付けた行の長い段落
+        // ふつうの量：100 文字のラベル 200 個、位置を付けた行の長い段落
         assert!(decode_with(&c, &text_svg(&line.repeat(200))).is_ok());
         let para = format!(
             "<text>{}</text>",
@@ -2389,7 +2392,7 @@ mod tests {
         assert!(decode_with(&c, &text_svg(&para)).is_ok());
     }
 
-    /// 検証 S1：フォントを選ぶ・代わりのフォントを探す手間（書体の数で決まる）は、木を作りながら残りの手間から引き、尽きたら
+    /// 検証 S1：フォントを選ぶ・代わりのフォントを探す計算コスト（書体の数で決まる）は、ツリーを作りながら残りの計算コストから引き、尽きたら
     /// 選ばずに `Limit` にする。
     #[test]
     fn font_selection_is_charged_while_building() {
@@ -2403,7 +2406,7 @@ mod tests {
             Err(EngineError::Limit(_))
         ));
         assert!(c.tree_within(&svg, facts.text_work + 1_000_000).is_ok());
-        // 'C' は書体にない字：代わりを探す分（書体の数 × 160 ＋ 塊の字の数 × 256）も数える
+        // 'C' は書体にない文字：代わりを探すコスト（書体の数 × 160 ＋ チャンクの文字数 × 256）も数える
         let missing = text_svg(r#"<text y="1">ACCC</text>"#);
         let facts = check_elements(&missing).unwrap();
         assert!(matches!(
@@ -2411,8 +2414,8 @@ mod tests {
             Err(EngineError::Limit(_))
         ));
         assert!(c.tree_within(&missing, facts.text_work + 20_000).is_ok());
-        // 同じ字・同じフォントで代わりを探すのは 1 度だけ数える（10 個の text：フォントを選ぶ 10 回 × 8,196 ＋ 代わりを
-        // 探す 1 回 1,184。覚えなければ 10 回で 93,800）
+        // 同じ文字・同じフォントで代わりを探すのは 1 度だけ数える（10 個の text：フォントを選ぶ 10 回 × 8,196 ＋ 代わりを
+        // 探す 1 回 1,184。保持しなければ 10 回で 93,800）
         let ten = text_svg(&r#"<text y="1">ACCC</text>"#.repeat(10));
         let facts = check_elements(&ten).unwrap();
         assert!(c.tree_within(&ten, facts.text_work + 83_200).is_ok());
@@ -2422,8 +2425,8 @@ mod tests {
         ));
     }
 
-    /// 検証 S1：textPath は字ごとに path をたどり、拡大が大きいと弧長を求める精度が上がって止まらなくなる（10²¹ で区間
-    /// 1 つに 94 ms、曲線 4 つで 5 分を超えた）。区間の数 × 字の数を数え、textPath に至る変形の拡大の上限で断る。
+    /// 検証 S1：textPath は文字ごとに path をたどり、拡大が大きいと弧長を求める精度が上がって止まらなくなる（10²¹ で区間
+    /// 1 つに 94 ms、曲線 4 つで 5 分を超えた）。区間の数 × 文字数を数え、textPath に至る変形の拡大の上限で拒否する。
     #[test]
     fn text_paths_are_bounded() {
         let c = text_codec();
@@ -2465,8 +2468,8 @@ mod tests {
     }
 
     /// 検証のあとの確認 R1：弧長の精度の比（参照先の区間の長さ ÷ usvg の精度 0.5 ÷ 拡大）が f64 で足りなくなる形は、
-    /// usvg に入る前（XML の木の見積もり）に断る。直す前は、どれも kurbo の弧長の逆引きが終わらずに止まった（拡大の積に
-    /// 参照先の transform と座標の大きさが入っていなかった）。見積もれない大きさ（em・100% を超える割合・transform-origin）も断る。
+    /// usvg に入る前（XML のツリーの見積もり）に拒否する。修正する前は、どれも kurbo の弧長の逆引きが終わらずに止まった（拡大の積に
+    /// 参照先の transform と座標の大きさが入っていなかった）。見積もれない大きさ（em・100% を超える割合・transform-origin）も拒否する。
     #[test]
     fn text_path_precision_is_bounded() {
         let c = text_codec();
@@ -2499,7 +2502,7 @@ mod tests {
                 ),
                 &format!(r#"<g transform="scale(1e3)">{tp}</g>"#),
             ),
-            // mask の中身が objectBoundingBox：中身の拡大はマスクする要素の外接矩形（中で拡大した図形で大きくできる）
+            // mask の内容が objectBoundingBox：内容の拡大はマスクする要素の外接矩形（中で拡大した図形で大きくできる）
             doc(
                 &format!(
                     r#"<path id="p" d="{curve}"/><mask id="m" maskContentUnits="objectBoundingBox">{tp}</mask>"#
@@ -2557,7 +2560,7 @@ mod tests {
                 &format!(r#"<g transform="scale(1e3)">{tp}</g>"#),
             ),
             // 2 回目の確認 S6 の続き：参照先の path の拡大がほぼ 0 の transform は、usvg が無効として変形なしに置き換える
-            // （直す前は 10⁻⁸ 倍と見積もって通し、kurbo の弧長の逆引きで止まった。debug では `1 << n` のあふれで panic）
+            // （修正する前は 10⁻⁸ 倍と見積もって通し、kurbo の弧長の逆引きで止まった。debug では `1 << n` のあふれで panic）
             doc(
                 r#"<path id="p" transform="scale(1e-8)" d="M0 0 C1e9 2e8 3e8 4e8 5e8 6e8"/>"#,
                 &format!(r#"<g transform="scale(1e6) scale(1e5)">{tp}</g>"#),
@@ -2594,8 +2597,8 @@ mod tests {
             assert!(decode_with(&c, svg).is_ok(), "{svg}");
         }
         // 2 回目の確認 S6：空白を省いた transform（svgo などが出す。数を符号・2 つ目の小数点で区切る）を参照先の path・
-        // 祖先・text に書いた形も読み、空白で区切った形と同じ絵になる（直す前は、参照先の path の形を「弧長の精度が足りない」、
-        // 祖先・text の形を「textPath を大きく拡大する」で断った）
+        // 祖先・text に書いた形も読み、空白で区切った形と同じ画像になる（修正する前は、参照先の path の形を「弧長の精度が足りない」、
+        // 祖先・text の形を「textPath を大きく拡大する」で拒否した）
         let curve_doc = |path_tf: &str, g_tf: &str, text_tf: &str| {
             format!(
                 r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100" font-family="KuraTest" font-size="12"><path id="a" fill="none" transform="{path_tf}" d="M10 80c40-50 140-50 180 0"/><g transform="{g_tf}"><text transform="{text_tf}"><textPath href="#a">ABBA BAAB</textPath></text></g></svg>"##
@@ -2624,12 +2627,12 @@ mod tests {
         }
     }
 
-    /// 展開爆弾：入れ子の実体・実体の値の中の '>'・注釈の中の偽の DOCTYPE・use・marker の鎖・頂点の多い marker・巨大な大きさ。
+    /// 展開爆弾：入れ子の実体・実体の値の中の '>'・コメントの中のダミーの DOCTYPE・use・marker のチェーン・頂点の多い marker・巨大な大きさ。
     #[test]
     fn expansion_bombs_are_refused() {
         let a = "a".repeat(1_000);
         let refs = |n: usize, name: &str| format!("&{name};").repeat(n);
-        // 入れ子の実体はそれ自体を断る
+        // 入れ子の実体はそれ自体を拒否する
         let nested = format!(
             r#"<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY a "{a}"><!ENTITY b "&a;&a;">]><svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><desc>&b;</desc></svg>"#
         );
@@ -2641,7 +2644,7 @@ mod tests {
             r = refs(1_000, "a")
         );
         assert!(matches!(decode(&gt), Err(EngineError::Limit(_))));
-        // 注釈の中の偽の DOCTYPE に惑わされない
+        // コメントの中のダミーの DOCTYPE に惑わされない
         let fake = format!(
             r#"<?xml version="1.0"?><!-- <!DOCTYPE x []> --><!DOCTYPE svg [<!ENTITY a "{big}">]><svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><desc>{r}</desc></svg>"#,
             big = "x".repeat(100_000),
@@ -2675,7 +2678,7 @@ mod tests {
         assert!(matches!(decode(&uses), Err(EngineError::Limit(_))));
         let selfref = r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1" height="1"><g id="a"><use xlink:href="#a"/></g></svg>"##;
         assert!(decode(selfref).is_err());
-        // marker の鎖（marker の中で marker を使う）
+        // marker のチェーン（marker の中で marker を使う）
         let chain = r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs><marker id="m1"><path d="M0 0 L1 1 L2 2" marker-mid="url(#m2)"/></marker><marker id="m2"><rect width="1" height="1"/></marker></defs><path d="M0 0 L5 5 L9 9" marker-mid="url(#m1)"/></svg>"##;
         assert!(matches!(decode(chain), Err(EngineError::Unsupported(_))));
         // 頂点の多いパス × 大きな marker
@@ -2715,7 +2718,7 @@ mod tests {
         s
     }
 
-    /// 入れ子の深さ：64 段（根の svg と葉の rect を含む）までは読め、それより深いものは XML を読む前に断る
+    /// 入れ子の深さ：64 段（ルートの svg とリーフの rect を含む）までは読め、それより深いものは XML を読む前に拒否する
     /// （roxmltree・usvg はスタックを使い切って落ちるため。このテストは 2 MiB のテストのスレッドで、デバッグのビルドで走る）。
     #[test]
     fn deep_nesting_is_refused_before_parsing() {
@@ -2724,12 +2727,12 @@ mod tests {
             decode(&nested(63)),
             Err(EngineError::Unsupported(_))
         ));
-        // roxmltree が落ちる深さでも、落ちずに断る
+        // roxmltree が落ちる深さでも、落ちずに拒否する
         assert!(matches!(
             decode(&nested(100_000)),
             Err(EngineError::Unsupported(_))
         ));
-        // 注釈・CDATA・引用符の中の '<'・'>' は数えない
+        // コメント・CDATA・引用符の中の '<'・'>' は数えない
         let tricky = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><!-- {} --><desc><![CDATA[{}]]></desc><g id="a>b"/></svg>"#,
             "<g>".repeat(1_000),
@@ -2750,8 +2753,8 @@ mod tests {
         assert!(matches!(decode(&chain), Err(EngineError::Unsupported(_))));
     }
 
-    /// 参照の輪：根の fill が pattern を指すと、pattern の中身がそれを受け継いで自分を描き直し続ける（ファズで見つけた。
-    /// usvg はスタックを使い切って落ちる）。CSS で受け継ぐ形も断る。輪にならない CSS の参照（Illustrator の書き出し）は読む。
+    /// 循環参照：ルートの fill が pattern を指すと、pattern の内容がそれを受け継いで自分を描き直し続ける（ファズで見つけた。
+    /// usvg はスタックを使い切って落ちる）。CSS で受け継ぐ形も拒否する。輪にならない CSS の参照（Illustrator の書き出し）は読む。
     #[test]
     fn reference_cycles_are_refused() {
         let x = r#"xmlns="http://www.w3.org/2000/svg" width="8" height="6""#;
@@ -2795,7 +2798,7 @@ mod tests {
         }
     }
 
-    /// pattern のタイルが大きすぎるもの（ファズで見つけた。外接矩形の比の巨大なタイル）は、描く前に断る。
+    /// pattern のタイルが大きすぎるもの（ファズで見つけた。外接矩形の比の巨大なタイル）は、描く前に拒否する。
     #[test]
     fn huge_pattern_tiles_are_refused() {
         let x = r#"xmlns="http://www.w3.org/2000/svg" width="16" height="12" viewBox="0 0 8 6""#;
@@ -2809,7 +2812,7 @@ mod tests {
             r##"<svg {x}><defs><pattern id="q" width="40000" height="40000" patternUnits="userSpaceOnUse"><rect width="1" height="1"/></pattern><pattern id="p" width="2" height="2" patternUnits="userSpaceOnUse"><rect width="2" height="2" fill="url(#q)"/></pattern></defs><rect width="8" height="6" fill="url(#p)"/></svg>"##
         );
         assert!(tile(&nested));
-        // フィルタの feImage の中身・mask の中身の pattern も
+        // フィルタの feImage の内容・mask の内容の pattern も
         let pat = r#"<pattern id="p" width="3" height="2"><rect width="1" height="1"/></pattern>"#;
         let big = r#"<ellipse id="e" cx="4" cy="3" rx="46666" ry="46666" fill="url(#p)"/>"#;
         let fe = format!(
@@ -2826,9 +2829,9 @@ mod tests {
         assert!(decode(&fine).is_ok());
     }
 
-    /// 描く前の資源の見積もり：同時に生きる一時の画像と描く手間の上限で、資源の爆弾を描く前に断る（検証で見つけた形）。
+    /// 描く前の資源の見積もり：同時に生きる一時の画像と描く計算コストの上限で、資源の爆弾を描く前に拒否する（検証で見つけた形）。
     #[test]
-    #[allow(clippy::disallowed_methods)] // 断るまでの時間（描かずに断ること）を確かめるだけ
+    #[allow(clippy::disallowed_methods)] // 拒否するまでの時間（描かずに拒否すること）を確認するだけ
     fn render_budget_refuses_resource_bombs() {
         let refused = |svg: &str| {
             let t = std::time::Instant::now();
@@ -2861,7 +2864,7 @@ mod tests {
             r#"<g opacity=".5"><rect x="-1e6" y="-1e6" width="2e6" height="2e6"/></g>"#,
         );
         assert!(refused(&layer));
-        // 手間：feMorphology は画素ごとに半径の矩形を、feTurbulence はオクターブの数だけ、ぼかしは半径の分だけ回る
+        // 計算コスト：feMorphology は画素ごとに半径の矩形を、feTurbulence はオクターブの数だけ、ぼかしは半径の範囲だけ回る
         for prim in [
             r#"<feMorphology radius="1e6"/>"#,
             r#"<feTurbulence baseFrequency=".05" numOctaves="4000000000"/>"#,
@@ -2915,9 +2918,9 @@ mod tests {
         assert!(decode(&fine).is_ok());
     }
 
-    /// 検証のあとの確認 R3：pattern・clipPath・mask（userSpaceOnUse）の中身は参照ごとに描き直すので、描く前の見積もりは
-    /// 図形の点と辺が覆う行を参照ごとに、時間に合う重みで数える。文字の輪郭の描き直し（2 度目から）は文字の手間（1 件 100 ms
-    /// ほど。決定 20）に入れる。破線は 1 本ずつ数える。直す前は点を 1 点 1 単位で数え、どれも受け付けていた。
+    /// 検証のあとの確認 R3：pattern・clipPath・mask（userSpaceOnUse）の内容は参照ごとに描き直すので、描く前の見積もりは
+    /// 図形の点と辺が覆う行を参照ごとに、時間に合う重みで数える。文字の輪郭の描き直し（2 度目から）は文字の計算コスト（1 件 100 ms
+    /// ほど。決定 20）に入れる。破線は 1 本ずつ数える。修正する前は点を 1 点 1 単位で数え、どれも受け付けていた。
     #[test]
     fn redrawn_points_are_charged_per_reference() {
         let c = text_codec();
@@ -2962,7 +2965,7 @@ mod tests {
                 &doc(1)[..200]
             );
         }
-        // 文字のない大きな曲線（タイルいっぱい）の pattern を多く参照（直す前は 4 万参照で 13 分）
+        // 文字のない大きな曲線（タイルいっぱい）の pattern を多く参照（修正する前は 4 万参照で 13 分）
         let curves = " C64 0 0 64 64 64 C0 64 64 0 0 0".repeat(2_000);
         let big = |refs: usize| {
             format!(
@@ -2973,7 +2976,7 @@ mod tests {
         assert!(decode(&big(4)).is_ok());
         assert!(matches!(
             shape(&big(3_000)),
-            Err(EngineError::Unsupported(m)) if m.contains("描く手間")
+            Err(EngineError::Unsupported(m)) if m.contains("描く計算コスト")
         ));
         // 細かい破線（1 本の path が数十万本の破線になる）
         let dashes = |n: usize| {
@@ -2986,14 +2989,14 @@ mod tests {
         assert!(shape(&dashes(1)).is_ok());
         assert!(matches!(
             shape(&dashes(1_000)),
-            Err(EngineError::Unsupported(m)) if m.contains("描く手間")
+            Err(EngineError::Unsupported(m)) if m.contains("描く計算コスト")
         ));
     }
 
-    /// 極端に大きな数（usvg が弧・円を細かい曲線に直して時間がかかる）は XML を読んだところで断る。色・id・参照・名前の中の
+    /// 極端に大きな数（usvg が弧・円を細かい曲線に変換して時間がかかる）は XML を読んだところで拒否する。色・id・参照・名前の中の
     /// 数字は数として読まない。
     #[test]
-    #[allow(clippy::disallowed_methods)] // 断るまでの時間（描かずに断ること）を確かめるだけ
+    #[allow(clippy::disallowed_methods)] // 拒否するまでの時間（描かずに拒否すること）を確認するだけ
     fn huge_numbers_are_refused_before_usvg() {
         for v in [
             "M0 0 A 1e30 1e30 0 1 1 1e30 0",
@@ -3016,7 +3019,7 @@ mod tests {
         ] {
             assert!(check_numbers(v, v.starts_with('M')).is_ok(), "{v}");
         }
-        // どんな並びでも終わる（ファズで見つけた無限ループ：数字のあとの `+`）。英数字と記号のすべての 3 文字の並びで確かめる
+        // どんな並びでも終わる（ファズで見つけた無限ループ：数字のあとの `+`）。英数字と記号のすべての 3 文字の並びで確認する
         let alphabet = b"0a.+-e#u(lr)E ,";
         for &x in alphabet {
             for &y in alphabet {
@@ -3043,9 +3046,9 @@ mod tests {
         assert!(decode(&names).is_ok());
     }
 
-    /// usvg が参照ごとに中身を複製する pattern（単位が objectBoundingBox）の入れ子は、木を作る前に断る（指数に増える）。
+    /// usvg が参照ごとに内容を複製する pattern（単位が objectBoundingBox）の入れ子は、ツリーを作る前に拒否する（指数に増える）。
     #[test]
-    #[allow(clippy::disallowed_methods)] // 断るまでの時間（描かずに断ること）を確かめるだけ
+    #[allow(clippy::disallowed_methods)] // 拒否するまでの時間（描かずに拒否すること）を確認するだけ
     fn nested_pattern_clones_are_refused_before_usvg() {
         let x = r#"xmlns="http://www.w3.org/2000/svg" width="8" height="8""#;
         let mut defs = String::from(
@@ -3086,13 +3089,13 @@ mod tests {
         assert!(decode(&shallow).is_ok());
     }
 
-    /// CSS の照合と宣言の手間（検証で見つけた形）は、usvg に渡す前に断る。ふつうの CSS は読める。
+    /// CSS の照合と宣言の計算コスト（検証で見つけた形）は、usvg に渡す前に拒否する。ふつうの CSS は読める。
     #[test]
-    #[allow(clippy::disallowed_methods)] // 断るまでの時間（usvg に渡さずに断ること）を確かめるだけ
+    #[allow(clippy::disallowed_methods)] // 拒否するまでの時間（usvg に渡さずに拒否すること）を確認するだけ
     fn css_costs_are_bounded() {
         let x = r#"xmlns="http://www.w3.org/2000/svg" width="8" height="8""#;
-        // 上限で断る形は単独のデバッグのビルドで 1 つ 0.5 秒ほど。同じテストのバイナリの重いテスト（段 7 の Vorbis の照合など）と
-        // 並ぶと数倍に延びるので、閾値は 10 秒にする。断らなかったときの形（宣言の数の 2 乗・組み合わせの数の後戻り）は数分かかる。
+        // 上限で拒否する形は単独のデバッグのビルドで 1 つ 0.5 秒ほど。同じテストのバイナリの重いテスト（段 7 の Vorbis の照合など）と
+        // 並ぶと数倍に延びるので、閾値は 10 秒にする。拒否しなかったときの形（宣言の数の 2 乗・組み合わせの数の後戻り）は数分かかる。
         let quick = |svg: &str| {
             let t = std::time::Instant::now();
             let r = decode(svg);
@@ -3124,7 +3127,7 @@ mod tests {
             "fill:url(#p);".repeat(3_000)
         );
         let _ = quick(&dup);
-        // 1 つの規則・style 属性の宣言が多い（usvg は宣言の数の 2 乗の手間）
+        // 1 つの規則・style 属性の宣言が多い（usvg は宣言の数の 2 乗の計算コスト）
         let decls = format!(
             "<svg {x}><style>g{{{}}}</style><g/></svg>",
             "opacity:1;".repeat(80_000)
@@ -3154,7 +3157,7 @@ mod tests {
         assert_eq!(choose(61, 6), 55_525_372);
     }
 
-    /// usvg が CSS をすべての要素に照らす手間（セレクタの数 × 要素の数）と、自前の参照の見積もりの手間に上限がある。
+    /// usvg が CSS をすべての要素に照合する計算コスト（セレクタの数 × 要素の数）と、自前の参照の見積もりの計算コストに上限がある。
     #[test]
     fn css_and_reference_work_is_bounded() {
         let x = r#"xmlns="http://www.w3.org/2000/svg" width="4" height="4""#;
@@ -3164,7 +3167,7 @@ mod tests {
             "<g/>".repeat(12_000)
         );
         assert!(matches!(decode(&many), Err(EngineError::Limit(_))));
-        // 深い入れ子のどの段にも参照の多い規則が当たり、その中に図形が並ぶ（図形はどれも受け継いだ参照をすべて使う）
+        // 深い入れ子のどの段にも参照の多い規則が一致し、その中に図形が並ぶ（図形はどれも受け継いだ参照をすべて使う）
         let rules: String = (0..4_000)
             .map(|i| format!("g{{fill:url(#p{i})}}"))
             .collect();
@@ -3178,7 +3181,7 @@ mod tests {
             "</g>".repeat(60)
         );
         assert!(matches!(decode(&deep), Err(EngineError::Limit(_))));
-        // 参照先のない規則は、いくつ重なっても手間にならない
+        // 参照先のない規則は、いくつ重なっても計算コストにならない
         let dangling = format!(
             "<svg {x}><style>{rules}</style>{}{}{}</svg>",
             "<g>".repeat(60),
@@ -3195,7 +3198,7 @@ mod tests {
         assert!(decode(&fine).is_ok());
     }
 
-    /// 参照の解き方を usvg より広く取る：href の空白・名前空間、同じ id の重複、xml:id、CSS の注釈・引用符・@media の中の規則。
+    /// 参照の解き方を usvg より広く取る：href の空白・名前空間、同じ id の重複、xml:id、CSS のコメント・引用符・@media の中の規則。
     #[test]
     fn reference_resolution_covers_what_usvg_follows() {
         let x = r#"xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="8" height="6""#;
@@ -3207,13 +3210,13 @@ mod tests {
             format!(
                 r##"<svg {x}><style>svg{{*fill:url(#p)}}</style><defs><pattern id="p" width="2" height="2" patternUnits="userSpaceOnUse"><rect width="1" height="1"/></pattern></defs><rect width="8" height="6"/></svg>"##
             ),
-            // 複雑なセレクタの参照先が、中身を href の先から借りる
+            // 複雑なセレクタの参照先が、内容を href の先から借りる
             format!(
                 r##"<svg {x}><style>svg rect{{fill:url(#p)}}</style><defs><pattern id="p" xlink:href="#q"/><pattern id="q" width="2" height="2" patternUnits="userSpaceOnUse"><rect width="1" height="1"/></pattern></defs><rect width="8" height="6"/></svg>"##
             ),
             // href の前の空白（usvg は " #a" も a として解く）
             format!(r##"<svg {x}><g id="a"><use href=" #a"/></g></svg>"##),
-            // 名前空間の違う href を並べても、どれかが輪なら断る
+            // 名前空間の違う href を並べても、どれかが輪なら拒否する
             format!(
                 r##"<svg {x}><g id="a"><use xlink:href="#b" href="#a"/></g><rect id="b"/></svg>"##
             ),
@@ -3225,11 +3228,11 @@ mod tests {
             format!(
                 r##"<svg {x}><defs><pattern xml:id="q" width="2" height="2"><rect width="1" height="1" fill="url(#q)"/></pattern></defs><rect width="8" height="6" fill="url(#q)"/></svg>"##
             ),
-            // 注釈の中の '}' のあとの受け継ぐ参照
+            // コメントの中の '}' のあとの受け継ぐ参照
             format!(
                 r##"<svg {x}><style>svg {{ /* }} */ fill: url(#p) }}</style><pattern id="p" width="2" height="2"><rect width="1" height="1"/></pattern></svg>"##
             ),
-            // style 属性の中の注釈
+            // style 属性の中のコメント
             format!(
                 r##"<svg {x} style="/**/fill: url(#p)"><pattern id="p" width="2" height="2"><rect width="1" height="1"/></pattern></svg>"##
             ),
@@ -3246,7 +3249,7 @@ mod tests {
             );
         }
         let fine = [
-            // 引用符の中の '}'・注釈のある、輪にならない CSS
+            // 引用符の中の '}'・コメントのある、輪にならない CSS
             format!(
                 r##"<svg {x}><style>/* a }} b */ .st0 {{ fill: url("#g") }} .st1{{font-family:"a}}b"}}</style><defs><linearGradient id="g"><stop offset="0" stop-color="#f00"/></linearGradient></defs><rect class="st0 st1" width="8" height="6"/></svg>"##
             ),
@@ -3254,7 +3257,7 @@ mod tests {
             format!(
                 r##"<svg {x}><defs><symbol id="s"><rect width="2" height="2"/></symbol></defs><use href="#s"/><use xlink:href="#s" x="3"/></svg>"##
             ),
-            // gradient の href の鎖
+            // gradient の href のチェーン
             format!(
                 r##"<svg {x}><defs><linearGradient id="a"><stop offset="0" stop-color="#f00"/></linearGradient><linearGradient id="b" href="#a"/></defs><rect width="8" height="6" fill="url(#b)"/></svg>"##
             ),
@@ -3262,7 +3265,7 @@ mod tests {
         for doc in fine {
             assert!(decode(&doc).is_ok(), "{doc}");
         }
-        // 参照を含む CSS の規則が多すぎるものは断る
+        // 参照を含む CSS の規則が多すぎるものは拒否する
         let mut many = format!(r#"<svg {x}><style>"#);
         for i in 0..5_000 {
             many.push_str(&format!(".c{i}{{fill:url(#g)}}"));

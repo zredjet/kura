@@ -1,33 +1,33 @@
-//! アンカー（docs/editing.md §9.4、ADR-135）：再現を約束しないデコーダ（Platform・External と、固定の段でも OS の libm を
-//! 使う SVG など）で読んだ値を、固定の段のデコーダで同じ値に読み戻せる可逆の入れ物に残したもの。作り直し・エディタは
-//! アンカーを元として読む（OS・ffmpeg が変わっても、版どうしの土台が変わらない）。
+//! アンカー（docs/editing.md §9.4、ADR-135）：再現を保証しないデコーダ（Platform・External と、固定の段でも OS の libm を
+//! 使う SVG など）で読んだ値を、固定の段のデコーダで同じ値に読み戻せる可逆のコンテナに残したもの。作り直し・エディタは
+//! アンカーを元として読む（OS・ffmpeg が変わっても、バージョンどうしの土台が変わらない）。
 //!
-//! - 入れ物：画像とフレームの列は標準の PNG・APNG（値の形式のまま。Indexed8 は PLTE＋tRNS、16 ビットはそのまま。ICC は
+//! - コンテナ：画像とフレームの列は標準の PNG・APNG（値の形式のまま。Indexed8 は PLTE＋tRNS、16 ビットはそのまま。ICC は
 //!   iCCP。APNG は dispose NONE・blend SOURCE のキャンバスいっぱいのフレーム）に私用のチャンク `kuRa`（ヘッダ。IDAT の前）と
 //!   `kuEx`（EXIF の生のバイト列。あるときだけ）を足したもの。音声は f32 の WAV（3 チャンネル以上は拡張形式）に私用の
-//!   チャンク `kura`（ヘッダ。data のあと。RIFF の大きさに含める）を足したもの。外のツールでも画素・標本は開ける。
-//!   eXIf・テキスト・pHYs・smpl・cue・INFO は書かない（読み手が向きを画素に当てるなど、値が変わるため）。
-//! - ヘッダ：私用のチャンクの中身は「BLAKE3（`kura-anchor-header-v1`、長さ付きの JSON）32 バイト ‖ 正規の JSON」。JSON は
-//!   [`AnchorHeader`]（版 `v`・書いたもの・中のデコーダの識別子・元の読み取りの記録・元のハッシュ・形式・読み方の設定・
-//!   メタデータの正確な値・表示時間・繰り返し）。読み手は、ダイジェスト・正規の形（知らない項目・書き方の揺れを拒む）を
-//!   確かめてから使う。
-//! - 約束（`anchor-kura-enc/1`・`anchor-kura-dec/1`）：書いたものを読むと、元の読み取りの記録の値のダイジェスト
-//!   （`DecodeStamp.value_digest`）と同じ値になる。書くときは値のダイジェストが記録と同じことを確かめ、読むたびにヘッダの
-//!   記録と照らす（合わなければ [`Mismatch::AnchorBroken`]）。作るときは [`verify`] で読み直して照らす（[`write_verified`]
-//!   はメモリで書いて読み直す）。バイト列（R2）は約束しない（圧縮・書き方は版を上げずに変えてよい）。
-//! - 中の画素・標本は、ヘッダに書いた識別子の固定のデコーダ（`png-rs-dec/2`・`wav-kura-dec/1`）で読み、メタデータ（ICC は
+//!   チャンク `kura`（ヘッダ。data のあと。RIFF の大きさに含める）を足したもの。外のツールでも画素・サンプルは開ける。
+//!   eXIf・テキスト・pHYs・smpl・cue・INFO は書かない（リーダーが向きを画素に適用するなど、値が変わるため）。
+//! - ヘッダ：私用のチャンクの内容は「BLAKE3（`kura-anchor-header-v1`、長さ付きの JSON）32 バイト ‖ 正規の JSON」。JSON は
+//!   [`AnchorHeader`]（バージョン `v`・書いたもの・中のデコーダの識別子・元の読み取りの記録・元のハッシュ・形式・読み方の設定・
+//!   メタデータの正確な値・表示時間・繰り返し）。リーダーは、ダイジェスト・正規の形（未知の項目・書き方の揺れを拒否する）を
+//!   確認してから使う。
+//! - 規約（`anchor-kura-enc/1`・`anchor-kura-dec/1`）：書いたものを読むと、元の読み取りの記録の値のダイジェスト
+//!   （`DecodeStamp.value_digest`）と同じ値になる。書くときは値のダイジェストが記録と同じことを確認し、読むたびにヘッダの
+//!   記録と照合する（合わなければ [`Mismatch::AnchorBroken`]）。作るときは [`verify`] で読み直して照合する（[`write_verified`]
+//!   はメモリで書いて読み直す）。バイト列（R2）は保証しない（圧縮・書き方はバージョンを上げずに変えてよい）。
+//! - 中の画素・サンプルは、ヘッダに書いた識別子の固定のデコーダ（`png-rs-dec/2`・`wav-kura-dec/1`）で読み、メタデータ（ICC は
 //!   iCCP から、EXIF は `kuEx`、ほかはヘッダ）と表示時間・繰り返しをヘッダの値で置き換える。アンカーに書いたことのある
-//!   識別子（[`BODY_DECODERS`]）は凍結し、そのデコーダは旧版として永久に残す（§8.4）。
-//! - ヘッダの形を変えるときは `v` を上げ、読み手は古い `v` も読み続ける（アンカーは消えない）。知らない `v`・知らない中の
+//!   識別子（[`BODY_DECODERS`]）は凍結し、そのデコーダは旧バージョンとして永久に残す（§8.4）。
+//! - ヘッダの形を変えるときは `v` を上げ、リーダーは古い `v` も読み続ける（アンカーは消えない）。未知の `v`・未知の中の
 //!   デコーダは `Unsupported`（新しい Kura のアンカー）。
-//! - 断るもの：キャンバスいっぱいでないフレームの列（`Unsupported`。どのデコーダもキャンバスいっぱいに合成する）、上限を
+//! - 拒否するもの：キャンバスいっぱいでないフレームの列（`Unsupported`。どのデコーダもキャンバスいっぱいに合成する）、上限を
 //!   超える値・メタデータ（`Limit`）、4 GiB を超える WAV（`Limit`）。浮動小数の画素の形式は値にない（足すときは `v` を上げて
-//!   入れ物を増やす。形式の `match` が網羅でないと組み立てが通らない）。
-//! - 中止：書くのは PNG は行の帯ごと（自作の書き手 `png_write` の fast の段で、帯ずつ読んで流すので、値と同じ大きさの写しを
+//!   コンテナを増やす。形式の `match` が網羅でないと組み立てが通らない）。
+//! - 中止：書くのは PNG は行のバンドごと（自作のライター `png_write` の fast の段で、バンドずつ読んで流すので、値と同じ大きさのコピーを
 //!   作らない。M16 段 7 から）、音声は 16,384 フレームごと。読むのは中のデコーダ（PNG は 256 行・WAV は 16,384 フレームごと）と、
-//!   音声のダイジェストの塊ごとに確かめる。
+//!   音声のダイジェストのチャンクごとに確認する。
 //! - 形式の表（`FORMATS`）には載せない内部の形式 [`FORMAT`]（`"anchor"`）。`CodecSet::pinned()` が [`AnchorDecoder`] を持つ
-//!   （`decode_with`・ファズ・ゴールデンを同じ口で使うため）。書き出しは `Encoder` にしない（元の読み取りの記録を渡す口が
+//!   （`decode_with`・ファズ・ゴールデンを同じ API で使うため）。書き出しは `Encoder` にしない（元の読み取りの記録を渡す API が
 //!   ないため。[`write`] を直接呼ぶ）。
 
 use std::io::{BufReader, SeekFrom, Write};
@@ -49,15 +49,15 @@ use crate::monitor::Monitor;
 use crate::shape::{Fullness, Shape};
 use crate::value::{Audio, AudioMeta, Frame, Frames, Image, ImageMeta, Raster, Value};
 
-/// 書き出しの約束の版（値だけの約束。ヘッダの形・中のデコーダの選び方・チャンクの意味を変えるときに上げる）。
+/// 書き出しの規約のバージョン（値だけの規約。ヘッダの形・中のデコーダの選び方・チャンクの意味を変えるときに上げる）。
 pub const ENC_ID: &str = "anchor-kura-enc/1";
-/// 読み取りの約束の版（ヘッダの `v` で読み分ける）。
+/// 読み取りの規約のバージョン（ヘッダの `v` で読み分ける）。
 pub const DEC_ID: &str = "anchor-kura-dec/1";
 /// 形式の表に載せない内部の形式の名前（`CodecSet::decoders_for("anchor")` だけが返す）。
 pub const FORMAT: &str = "anchor";
-/// 今書くヘッダの版。
+/// 今書くヘッダのバージョン。
 pub const HEADER_VERSION: u32 = 1;
-/// アンカーの中の画素・標本のデコーダとして書いたことのある識別子（凍結。消さない。そのデコーダを永久に残す）。
+/// アンカーの中の画素・サンプルのデコーダとして書いたことのある識別子（凍結。消さない。そのデコーダを永久に残す）。
 pub const BODY_DECODERS: [&str; 2] = ["png-rs-dec/2", "wav-kura-dec/1"];
 
 /// PNG のヘッダのチャンク（補助・私用・予約・コピーしてよい）。
@@ -70,25 +70,25 @@ const WAV_HEADER: [u8; 4] = *b"kura";
 const HEADER_DOMAIN: &str = "kura-anchor-header-v1";
 /// ヘッダの前に置くダイジェストの長さ。
 const HEADER_DIGEST_LEN: usize = 32;
-/// WAV を書くときに中止を確かめるフレームの数。
+/// WAV を書くときに中止を確認するフレームの数。
 const CHUNK_FRAMES: usize = 16_384;
-/// WAV を書くときの作業領域の上限（チャンネルが多いときは塊のフレームを減らす）。
+/// WAV を書くときの作業領域の上限（チャンネルが多いときはチャンクのフレームを減らす）。
 const CHUNK_BYTES: usize = 1 << 20;
 /// PNG のチャンクの長さの上限（PNG の仕様。2³¹ − 1）。
 const PNG_CHUNK_MAX: u32 = 0x7FFF_FFFF;
 /// PNG の署名。
 const PNG_SIGNATURE: [u8; 8] = *b"\x89PNG\r\n\x1a\n";
 
-/// 読み取りの記録がアンカーを要するか（再現を約束しないデコーダで読んだ）。
+/// 読み取りの記録がアンカーを要するか（再現を保証しないデコーダで読んだ）。
 pub fn needs_anchor(d: &DecodeStamp) -> bool {
     !d.reproducible
 }
 
-/// アンカーを書くときの文脈（kura-core が版の入力の記録から渡す。`RecordedInput::anchor_context`）。照合と調べ物のための
+/// アンカーを書くときの文脈（kura-core がバージョンの入力の記録から渡す。`RecordedInput::anchor_context`）。照合と調べ物のための
 /// もので、値には効かない。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AnchorContext {
-    /// 元のファイルの中身のハッシュ（あれば、作り直しでアンカーと元の組を照らす）。
+    /// 元のファイルの内容のハッシュ（あれば、作り直しでアンカーと元の組を照合する）。
     pub source: Option<Digest>,
     /// 元の形式の ID（`heic` など）。
     pub format: Option<String>,
@@ -96,19 +96,19 @@ pub struct AnchorContext {
     pub options: DecodeOptions,
 }
 
-/// アンカーのヘッダ（私用のチャンクの正規の JSON）。知らない項目は拒む。
+/// アンカーのヘッダ（私用のチャンクの正規の JSON）。未知の項目は拒否する。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AnchorHeader {
-    /// ヘッダの版（[`HEADER_VERSION`]）。
+    /// ヘッダのバージョン（[`HEADER_VERSION`]）。
     pub v: u32,
     /// 書いたもの（[`ENC_ID`]）。
     pub anchor: String,
-    /// 中の画素・標本のデコーダの識別子（[`BODY_DECODERS`] のどれか）。
+    /// 中の画素・サンプルのデコーダの識別子（[`BODY_DECODERS`] のどれか）。
     pub body: String,
     /// 元を読んだ記録（読み直した値のダイジェストはこの `value_digest` と同じ）。
     pub decoded: DecodeStamp,
-    /// 元のファイルの中身のハッシュ。
+    /// 元のファイルの内容のハッシュ。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Digest>,
     /// 元の形式の ID。
@@ -120,7 +120,7 @@ pub struct AnchorHeader {
     pub content: AnchorContent,
 }
 
-/// 値の種類ごとの中身（メタデータの正確な値。ICC・EXIF はチャンクにあるかだけ）。
+/// 値の種類ごとの内容（メタデータの正確な値。ICC・EXIF はチャンクにあるかだけ）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
     rename_all = "camelCase",
@@ -183,7 +183,7 @@ fn broken(reason: impl Into<String>) -> EngineError {
     })
 }
 
-/// 値のダイジェスト（音声は塊ごとに中止を確かめる）。
+/// 値のダイジェスト（音声はチャンクごとに中止を確認する）。
 fn value_digest(v: &Value, mon: &dyn Monitor) -> Result<Digest, EngineError> {
     let check = || {
         if mon.canceled() {
@@ -201,7 +201,7 @@ fn value_digest(v: &Value, mon: &dyn Monitor) -> Result<Digest, EngineError> {
     }
 }
 
-/// ヘッダを私用のチャンクの中身（ダイジェスト ‖ 正規の JSON）にする。
+/// ヘッダを私用のチャンクの内容（ダイジェスト ‖ 正規の JSON）にする。
 fn header_payload(h: &AnchorHeader) -> Result<Vec<u8>, EngineError> {
     let json = canonical(h)?;
     let d = Hasher::new(HEADER_DOMAIN).bytes_with_len(&json).finish();
@@ -222,7 +222,7 @@ fn bare(meta: &ImageMeta) -> ImageMeta {
     }
 }
 
-/// 中のデコーダの識別子（今の版）。
+/// 中のデコーダの識別子（今のバージョン）。
 fn png_body() -> &'static str {
     Decoder::id(&png::PngCodec)
 }
@@ -231,7 +231,7 @@ fn wav_body() -> &'static str {
     Decoder::id(&wav::WavCodec)
 }
 
-/// 識別子の中のデコーダ（凍結した一覧 [`BODY_DECODERS`] にあるものを、今の版と旧版から）。
+/// 識別子の中のデコーダ（凍結した一覧 [`BODY_DECODERS`] にあるものを、今のバージョンと旧バージョンから）。
 fn body_decoder(id: &str) -> Option<Arc<dyn Decoder>> {
     if !BODY_DECODERS.contains(&id) {
         return None;
@@ -243,9 +243,9 @@ fn body_decoder(id: &str) -> Option<Arc<dyn Decoder>> {
 
 /// 値をアンカーとして `out` に書き、書いた結果を返す。
 ///
-/// - 値のダイジェストが `decoded.value_digest` と違えば書かない（`Internal`：呼び手が別の値を渡した）。
-/// - 値の形・メタデータ（ヘッダ・EXIF・ICC の合計）が `limits` を超えれば `Limit`（読み手が同じ上限で読めるように）。
-/// - 読み直しの確認は呼び手が [`verify`] で行う（ステージングのファイルから。メモリなら [`write_verified`]）。
+/// - 値のダイジェストが `decoded.value_digest` と違えば書かない（`Internal`：呼び出し側が別の値を渡した）。
+/// - 値の形・メタデータ（ヘッダ・EXIF・ICC の合計）が `limits` を超えれば `Limit`（リーダーが同じ上限で読めるように）。
+/// - 読み直しの確認は呼び出し側が [`verify`] で行う（ステージングのファイルから。メモリなら [`write_verified`]）。
 pub fn write(
     v: &Value,
     decoded: &DecodeStamp,
@@ -378,7 +378,7 @@ pub fn write(
     })
 }
 
-/// メモリにアンカーを書き、読み直して元の読み取りの記録と照らしてから返す（作るときの確認込み。小さな値・テスト用）。
+/// メモリにアンカーを書き、読み直して元の読み取りの記録と照合してから返す（作るときの確認込み。小さな値・テスト用）。
 pub fn write_verified(
     v: &Value,
     decoded: &DecodeStamp,
@@ -394,8 +394,8 @@ pub fn write_verified(
 
 /// アンカーを書いて読み直す（[`write`] → [`verify`]）間に、値のほかに使う作業領域の見積もり（バイト。§12 のメモリの予算。
 /// 書いたバイト列の置き場所は含めない）。読み直す間は読み直した値（値の 1 倍。§9.4 の「値の 2 倍」）を持つ。書く間は、
-/// 画像・フレームの列は PNG の書き手（`fast`）の作業領域（`PngCodec` の `work_bytes`。行の帯ずつ流すので小さいが、定まった
-/// 分があるので小さい値では値より大きい）、音声は塊ごとに流すので小さい。
+/// 画像・フレームの列は PNG のライター（`fast`）の作業領域（`PngCodec` の `work_bytes`。行のバンドずつ流すので小さいが、定まった
+/// 分があるので小さい値では値より大きい）、音声はチャンクごとに流すので小さい。
 pub fn work_bytes(shape: &Shape) -> u64 {
     let value = crate::budget::value_bytes(shape);
     match shape {
@@ -409,8 +409,8 @@ pub fn work_bytes(shape: &Shape) -> u64 {
     }
 }
 
-/// アンカーを読む。ヘッダの記録の値のダイジェストと照らし、合わなければ [`Mismatch::AnchorBroken`]。
-/// 壊れた・切れた・ヘッダのない・別の値のアンカーも `AnchorBroken`、新しい Kura のアンカー（知らない `v`・中のデコーダ）は
+/// アンカーを読む。ヘッダの記録の値のダイジェストと照合し、合わなければ [`Mismatch::AnchorBroken`]。
+/// 壊れた・切れた・ヘッダのない・別の値のアンカーも `AnchorBroken`、新しい Kura のアンカー（未知の `v`・中のデコーダ）は
 /// `Unsupported`、上限・中止はそのまま返す。
 pub fn read(
     src: &mut dyn ReadSeek,
@@ -434,7 +434,7 @@ pub fn read(
     })
     .map_err(body_err)?;
     if !shape.admits(&raw.shape()) {
-        return Err(broken("中身の形がヘッダと合いません"));
+        return Err(broken("内容の形がヘッダと合いません"));
     }
     let Parsed { header, exif, .. } = p;
     let value = assemble(raw, &header, exif)?;
@@ -455,7 +455,7 @@ pub fn read(
     })
 }
 
-/// ファイルのアンカーを読む（[`read`] のパスの版）。ないファイルは [`Mismatch::AnchorBroken`]。
+/// ファイルのアンカーを読む（[`read`] のパスのバージョン）。ないファイルは [`Mismatch::AnchorBroken`]。
 pub fn read_path(
     path: &Path,
     limits: &Limits,
@@ -471,7 +471,7 @@ pub fn read_path(
     read(&mut BufReader::new(file), limits, mon)
 }
 
-/// 書いたアンカーを読み直し、元の読み取りの記録（`expect`。[`write`] に渡したもの）とすべて同じか照らす（作るときに必ず呼ぶ）。
+/// 書いたアンカーを読み直し、元の読み取りの記録（`expect`。[`write`] に渡したもの）とすべて同じか照合する（作るときに必ず呼ぶ）。
 pub fn verify(
     src: &mut dyn ReadSeek,
     expect: &DecodeStamp,
@@ -485,9 +485,9 @@ pub fn verify(
     Ok(r.header)
 }
 
-/// 音声のアンカーを源として開く（M13 段 1。`CodecSet::open_audio_source`）：ヘッダを読んで確かめ（ダイジェスト・正規の形）、
+/// 音声のアンカーをソースとして開く（M13 段 1。`CodecSet::open_audio_source`）：ヘッダを読んで確認し（ダイジェスト・正規の形）、
 /// 中の f32 WAV を遅延の値にして、メタデータをヘッダの値に置き換える。記録した元の読み取り（`recorded`）を返す。
-/// 開くときに全体を読まないので、値のダイジェストとヘッダの記録はここでは照らさない（保存の流れで照らす。docs/editing.md
+/// 開くときに全体を読まないので、値のダイジェストとヘッダの記録はここでは照合しない（ストリーミング保存で照合する。docs/editing.md
 /// §9.11）。画像のアンカーは None。
 pub fn open_source(
     opener: &crate::audio::source::Opener,
@@ -509,7 +509,7 @@ pub fn open_source(
         .map_err(body_err)?
         .ok_or_else(|| broken("中の WAV を読めません"))?;
     let Value::Audio(a) = inner.value else {
-        return Err(broken("中身の種類がヘッダと合いません"));
+        return Err(broken("内容の種類がヘッダと合いません"));
     };
     Ok(Some(crate::codec::OpenedSource {
         value: Value::Audio(Arc::new(a.with_meta(meta.clone()))),
@@ -519,9 +519,9 @@ pub fn open_source(
 }
 
 /// 作業用の f32 WAV（`wav::F32WavWriter` が書いたもの。data は `data_end` で終わる）に封をしてアンカーにする（M13 段 2）：
-/// data のあとに `kura` チャンク（[`write`] と同じヘッダ。中身はメタデータ `meta`）を足し、RIFF の大きさを直す。封をした
-/// ファイルは、同じ値を [`write`] で書いたものとバイト単位で同じ（E42）。値のダイジェストは照らさない（ここには値がない）
-/// ので、使う前に [`verify_stream`] で照らす。メタデータの上限は [`write`] と同じに確かめる。
+/// data のあとに `kura` チャンク（[`write`] と同じヘッダ。内容はメタデータ `meta`）を足し、RIFF の大きさを修正する。封をした
+/// ファイルは、同じ値を [`write`] で書いたものとバイト単位で同じ（E42）。値のダイジェストは照合しない（ここには値がない）
+/// ので、使う前に [`verify_stream`] で照合する。メタデータの上限は [`write`] と同じに確認する。
 pub fn seal_wav<W: Write + std::io::Seek>(
     out: &mut W,
     data_end: u64,
@@ -575,12 +575,12 @@ pub fn seal_wav<W: Write + std::io::Seek>(
     })
 }
 
-/// [`verify_stream`] が源の LRU に置く上限（バイト。窓 1 つ分をステレオで 4 つ）。
+/// [`verify_stream`] がソースの LRU に置く上限（バイト。窓 1 つ分をステレオで 4 つ）。
 const VERIFY_LRU: u64 = 32 << 20;
 
-/// 音声のアンカーを流して照らす（M13 段 2）：[`open_source`] で開き、遅延の値を窓ごとに流して値のダイジェスト
-/// （`PcmTreeDigest`）を取り、ヘッダの記録・`expect` と照らす。[`verify`] と違い値を丸ごと持たない（持つのは源の LRU と
-/// 窓の分）。合わなければ [`Mismatch::AnchorBroken`]。
+/// 音声のアンカーを流して照合する（M13 段 2）：[`open_source`] で開き、遅延の値を窓ごとに流して値のダイジェスト
+/// （`PcmTreeDigest`）を取り、ヘッダの記録・`expect` と照合する。[`verify`] と違い値を丸ごと持たない（持つのはソースの LRU と
+/// 窓の範囲）。合わなければ [`Mismatch::AnchorBroken`]。
 pub fn verify_stream(
     opener: &crate::audio::source::Opener,
     expect: &DecodeStamp,
@@ -597,7 +597,7 @@ pub fn verify_stream(
     let opened = open_source(opener, limits, VERIFY_LRU)?
         .ok_or_else(|| broken("音声のアンカーではありません"))?;
     let Value::Audio(a) = &opened.value else {
-        return Err(broken("中身の種類がヘッダと合いません"));
+        return Err(broken("内容の種類がヘッダと合いません"));
     };
     let mut sink = DigestSink {
         digest: crate::audio::digest::PcmTreeDigest::new(
@@ -615,7 +615,7 @@ pub fn verify_stream(
     Ok(header)
 }
 
-/// 流れの窓をダイジェストに足す受け手（[`verify_stream`]。窓ごとに `mon.progress(読んだフレーム, 全体)` を知らせる）。
+/// ストリームの窓をダイジェストに足す受け手（[`verify_stream`]。窓ごとに `mon.progress(読んだフレーム, 全体)` を通知する）。
 struct DigestSink {
     digest: crate::audio::digest::PcmTreeDigest,
     frames: u64,
@@ -690,7 +690,7 @@ impl Decoder for AnchorDecoder {
 
 // ---- 読み取り ----
 
-/// 入れ物の種類。
+/// コンテナの種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Container {
     Png,
@@ -718,7 +718,7 @@ struct Parsed {
 }
 
 impl Parsed {
-    /// 中のデコーダに渡す上限（メタデータの予算から、ヘッダと EXIF に使った分を引く）。
+    /// 中のデコーダに渡す上限（メタデータの予算から、ヘッダと EXIF に使った部分を引く）。
     fn rest(&self, limits: &Limits) -> Limits {
         Limits {
             max_meta_bytes: limits.max_meta_bytes.saturating_sub(self.used),
@@ -727,7 +727,7 @@ impl Parsed {
     }
 }
 
-/// 中のデコーダの誤りを、アンカーの誤りにする（壊れたファイルとしての誤りは `AnchorBroken`。上限・中止などはそのまま）。
+/// 中のデコーダのエラーを、アンカーのエラーにする（壊れたファイルとしてのエラーは `AnchorBroken`。上限・中止などはそのまま）。
 fn body_err(e: EngineError) -> EngineError {
     match e {
         EngineError::Decode { codec, message } => broken(format!("{codec}: {message}")),
@@ -744,7 +744,7 @@ fn body_err(e: EngineError) -> EngineError {
     }
 }
 
-/// 中のデコーダで形を読み、ヘッダと合うか確かめる。
+/// 中のデコーダで形を読み、ヘッダと合うか確認する。
 fn body_shape(src: &mut dyn ReadSeek, p: &Parsed, rest: &Limits) -> Result<Shape, EngineError> {
     src.rewind()?;
     let body = p.body.clone();
@@ -761,12 +761,12 @@ fn body_shape(src: &mut dyn ReadSeek, p: &Parsed, rest: &Limits) -> Result<Shape
         _ => false,
     };
     if !ok {
-        return Err(broken("中身の種類・フレームの数がヘッダと合いません"));
+        return Err(broken("内容の種類・フレームの数がヘッダと合いません"));
     }
     Ok(shape)
 }
 
-/// 読み口の読み取りの誤り（途中で切れた）を `AnchorBroken` にする。
+/// リーダーの読み取りのエラー（途中で切れた）を `AnchorBroken` にする。
 fn read_exact(src: &mut dyn ReadSeek, buf: &mut [u8], what: &str) -> Result<(), EngineError> {
     src.read_exact(buf).map_err(|e| match e.kind() {
         std::io::ErrorKind::UnexpectedEof => broken(format!("{what}が途中で切れています")),
@@ -774,7 +774,7 @@ fn read_exact(src: &mut dyn ReadSeek, buf: &mut [u8], what: &str) -> Result<(), 
     })
 }
 
-/// 私用のチャンクの中身を、予算の中で読む。
+/// 私用のチャンクの内容を、予算の中で読む。
 fn read_body(
     src: &mut dyn ReadSeek,
     len: u64,
@@ -794,7 +794,7 @@ fn read_body(
     Ok(b)
 }
 
-/// 入れ物を見分け、ヘッダ（と EXIF）を読んで確かめる。
+/// コンテナを見分け、ヘッダ（と EXIF）を読んで確認する。
 fn parse(src: &mut dyn ReadSeek, limits: &Limits) -> Result<Parsed, EngineError> {
     src.rewind()?;
     let mut sig = [0u8; 12];
@@ -822,7 +822,7 @@ fn parse(src: &mut dyn ReadSeek, limits: &Limits) -> Result<Parsed, EngineError>
         ))
     })?;
     if !body.can_decode(container.format()) {
-        return Err(broken("中のデコーダが入れ物と合いません"));
+        return Err(broken("中のデコーダがコンテナと合いません"));
     }
     let image_flags = match &header.content {
         AnchorContent::Image { exif, .. } if container == Container::Png => Some(*exif),
@@ -841,7 +841,7 @@ fn parse(src: &mut dyn ReadSeek, limits: &Limits) -> Result<Parsed, EngineError>
             Some(*exif)
         }
         AnchorContent::Audio { .. } if container == Container::Wav => None,
-        _ => return Err(broken("値の種類が入れ物と合いません")),
+        _ => return Err(broken("値の種類がコンテナと合いません")),
     };
     if let Some(flag) = image_flags
         && flag != exif.is_some()
@@ -871,7 +871,7 @@ fn read_up_to(src: &mut dyn ReadSeek, buf: &mut [u8]) -> Result<usize, EngineErr
     Ok(n)
 }
 
-/// ヘッダの中身（ダイジェスト ‖ 正規の JSON）を読んで確かめる。
+/// ヘッダの内容（ダイジェスト ‖ 正規の JSON）を読んで確認する。
 fn parse_header(payload: &[u8]) -> Result<AnchorHeader, EngineError> {
     let Some((d, json)) = payload.split_at_checked(HEADER_DIGEST_LEN) else {
         return Err(broken("ヘッダが短すぎます"));
@@ -879,21 +879,21 @@ fn parse_header(payload: &[u8]) -> Result<AnchorHeader, EngineError> {
     if Hasher::new(HEADER_DOMAIN).bytes_with_len(json).finish().0 != d {
         return Err(broken("ヘッダが壊れています（ダイジェストが合いません）"));
     }
-    // 版を先に見る（新しい版のヘッダは、今の型では知らない項目を持ちうる）
+    // バージョンを先に見る（新しいバージョンのヘッダは、今の型では知らない項目を持ちうる）
     let raw: serde_json::Value = serde_json::from_slice(json)
         .map_err(|e| broken(format!("ヘッダの JSON が読めません: {e}")))?;
     match raw.get("v").and_then(serde_json::Value::as_u64) {
         Some(v) if v == u64::from(HEADER_VERSION) => {}
         Some(v) => {
             return Err(EngineError::Unsupported(format!(
-                "アンカーのヘッダの版 {v} は読めません（新しい Kura のアンカー）"
+                "アンカーのヘッダのバージョン {v} は読めません（新しい Kura のアンカー）"
             )));
         }
-        None => return Err(broken("ヘッダに版がありません")),
+        None => return Err(broken("ヘッダにバージョンがありません")),
     }
     let header: AnchorHeader = serde_json::from_value(raw)
         .map_err(|e| broken(format!("ヘッダの形が正しくありません: {e}")))?;
-    // 正規の形で書き直して同じバイト列か（知らない項目・書き方の揺れ・入れ子の深さを拒む）
+    // 正規の形で書き直して同じバイト列か（未知の項目・書き方の揺れ・入れ子の深さを拒否する）
     if canonical(&header).map_err(|e| broken(format!("ヘッダを正規の形にできません: {e}")))? != json
     {
         return Err(broken("ヘッダが正規の形ではありません"));
@@ -901,7 +901,7 @@ fn parse_header(payload: &[u8]) -> Result<AnchorHeader, EngineError> {
     Ok(header)
 }
 
-/// PNG のチャンクの並びを IDAT（か IEND）まで読み、`kuRa`・`kuEx` の中身を返す（CRC を確かめる）。
+/// PNG のチャンクの並びを IDAT（か IEND）まで読み、`kuRa`・`kuEx` の内容を返す（CRC を確認する）。
 fn scan_png(
     src: &mut dyn ReadSeek,
     budget: &mut u64,
@@ -940,7 +940,7 @@ fn scan_png(
                 *slot = Some(body);
             }
             _ => {
-                // 中身と CRC を読み飛ばす（壊れていれば、中のデコーダが CRC で断る）
+                // 内容と CRC を読み飛ばす（壊れていれば、中のデコーダが CRC で拒否する）
                 src.seek(SeekFrom::Current(i64::from(len) + 4))?;
             }
         }
@@ -948,7 +948,7 @@ fn scan_png(
     Err(broken("チャンクが多すぎます"))
 }
 
-/// WAV のチャンクの並びを読み、`kura` の中身を返す。
+/// WAV のチャンクの並びを読み、`kura` の内容を返す。
 fn scan_wav(src: &mut dyn ReadSeek, budget: &mut u64) -> Result<Vec<u8>, EngineError> {
     let file_len = src.seek(SeekFrom::End(0))?;
     let mut pos = 12u64;
@@ -1043,7 +1043,7 @@ fn assemble(
         (Value::Audio(a), AnchorContent::Audio { meta }) => {
             Value::Audio(Arc::new(a.with_meta(meta.clone())))
         }
-        _ => return Err(broken("中身の種類がヘッダと合いません")),
+        _ => return Err(broken("内容の種類がヘッダと合いません")),
     })
 }
 
@@ -1067,13 +1067,13 @@ impl Write for Counting<'_> {
     }
 }
 
-/// fcTL の表示時間（外のツールのため。値の表示時間はヘッダ）。65,535 ms を超える分は詰める。
+/// fcTL の表示時間（外のツールのため。値の表示時間はヘッダ）。65,535 ms を超える部分は詰める。
 fn png_delay(ms: u32) -> (u16, u16) {
     (u16::try_from(ms).unwrap_or(u16::MAX), 1000)
 }
 
-/// PNG（`plays` が `None` なら `frames` の最初の 1 枚の画像、`Some` なら APNG）を書く（自作の書き手 `png_write` の fast の段。
-/// M16 段 7 から。前は png クレート）。私用のチャンクは IDAT の前に置く。行の帯ずつ読んで流し、帯ごとに中止を確かめ、進捗を
+/// PNG（`plays` が `None` なら `frames` の最初の 1 枚の画像、`Some` なら APNG）を書く（自作のライター `png_write` の fast の段。
+/// M16 段 7 から。前は png クレート）。私用のチャンクは IDAT の前に置く。行のバンドずつ読んで流し、バンドごとに中止を確認し、進捗を
 /// 送る（APNG はフレームごと）。
 fn write_png(
     frames: &[(&Raster, u32)],
@@ -1102,8 +1102,8 @@ fn write_png(
     Ok(())
 }
 
-/// f32 の WAV（3 チャンネル以上は拡張形式）を書き、data のあとにヘッダのチャンクを置く。標本は `CHUNK_FRAMES` ずつ書き、
-/// 塊ごとに中止を確かめる。RIFF に収まらない（4 GiB を超える）ものは `Limit`。
+/// f32 の WAV（3 チャンネル以上は拡張形式）を書き、data のあとにヘッダのチャンクを置く。サンプルは `CHUNK_FRAMES` ずつ書き、
+/// チャンクごとに中止を確認する。RIFF に収まらない（4 GiB を超える）ものは `Limit`。
 fn write_wav(
     a: &Audio,
     payload: &[u8],
@@ -1161,7 +1161,7 @@ fn write_wav(
     out.write_all(&head)?;
     let ch = usize::from(channels);
     let n_frames = a.frames();
-    // 塊は CHUNK_FRAMES フレームか、作業領域の上限（チャンネルが多いとき）まで
+    // チャンクは CHUNK_FRAMES フレームか、作業領域の上限（チャンネルが多いとき）まで
     let chunk = (CHUNK_BYTES / usize::from(block_align)).clamp(1, CHUNK_FRAMES);
     let mut buf = try_vec(chunk * ch * 4, 0u8)?;
     let mut win = try_vec(chunk.min(n_frames), 0f32)?;
@@ -1216,7 +1216,7 @@ const CRC_TABLE: [u32; 256] = {
     t
 };
 
-/// PNG のチャンクの CRC（種類 ‖ 中身）。
+/// PNG のチャンクの CRC（種類 ‖ 内容）。
 fn crc32(kind: &[u8; 4], data: &[u8]) -> u32 {
     let mut c = 0xFFFF_FFFFu32;
     for b in kind.iter().chain(data) {
@@ -1306,7 +1306,7 @@ mod tests {
     }
 
     /// すべての画素の形式で、メタデータ（ICC・向き 6 の EXIF・NUL や日本語のテキスト・空のキー・格子・ピボット・スライス・
-    /// タグ・DPI）まで値のダイジェストが往復する。外のツール（固定の PNG の読み手）でも同じ画素に読める。
+    /// タグ・DPI）まで値のダイジェストが往復する。外のツール（固定の PNG のリーダー）でも同じ画素に読める。
     #[test]
     fn every_pixel_format_round_trips_with_metadata() {
         for fmt in PixelFormat::ALL {
@@ -1325,7 +1325,7 @@ mod tests {
             }));
             let (bytes, r) = round_trip(&v);
             assert_eq!(r.value, v, "{fmt:?}");
-            // 外のツールとしての読み取り：PNG として読むと同じ画素（EXIF の向きは当たらない）
+            // 外のツールとしての読み取り：PNG として読むと同じ画素（EXIF の向きは該当しない）
             let (png, _) = CodecSet::pinned()
                 .decode(
                     &mut Cursor::new(&bytes),
@@ -1438,7 +1438,7 @@ mod tests {
             let a = Audio::new(48_000, planes, meta).unwrap();
             let v = Value::Audio(Arc::new(a));
             let (bytes, r) = round_trip(&v);
-            // 標本はビット単位で同じ（NaN のビット列も）
+            // サンプルはビット単位で同じ（NaN のビット列も）
             let (Value::Audio(x), Value::Audio(y)) = (&r.value, &v) else {
                 panic!()
             };
@@ -1582,7 +1582,7 @@ mod tests {
         ));
     }
 
-    /// 書くのも読むのも、帯・塊ごとに中止できる。
+    /// 書くのも読むのも、バンド・チャンクごとに中止できる。
     #[test]
     fn writing_and_reading_can_be_canceled() {
         let img = InputGen::Noise {
@@ -1636,7 +1636,7 @@ mod tests {
         }
     }
 
-    /// 壊れたアンカーは `AnchorBroken`（ヘッダ・CRC・画素・切り詰め・別の記録・ヘッダのないファイル）。新しい版は `Unsupported`。
+    /// 壊れたアンカーは `AnchorBroken`（ヘッダ・CRC・画素・切り詰め・別の記録・ヘッダのないファイル）。新しいバージョンは `Unsupported`。
     #[test]
     fn broken_anchors_are_detected() {
         let v = InputGen::WithMeta {
@@ -1678,11 +1678,11 @@ mod tests {
         let mut b = bytes.clone();
         b[find(b"kuEx") + 6] ^= 1;
         assert!(is_broken(&b));
-        // 画素（IDAT の中身。PNG の CRC で断る）
+        // 画素（IDAT の内容。PNG の CRC で拒否する）
         let mut b = bytes.clone();
         b[find(b"IDAT") + 10] ^= 1;
         assert!(is_broken(&b));
-        // 切り詰め（見出し・ヘッダ・画素の途中。値に効かない末尾の IEND の欠けは、値をダイジェストで照らすので問わない）
+        // 切り詰め（見出し・ヘッダ・画素の途中。値に効かない末尾の IEND の欠けは、値をダイジェストで照合するので問わない）
         for cut in [10, 40, find(b"kuRa") + 20, find(b"IDAT") + 20] {
             assert!(is_broken(&bytes[..cut]), "{cut}");
         }
@@ -1706,7 +1706,7 @@ mod tests {
             ),
             Err(EngineError::Mismatch(Mismatch::AnchorBroken { .. }))
         ));
-        // ヘッダをダイジェスト・CRC ごと書き直した（記録の値のダイジェストを変えた）アンカー：読み直した値と照らして落ちる
+        // ヘッダをダイジェスト・CRC ごと書き直した（記録の値のダイジェストを変えた）アンカー：読み直した値と照合して落ちる
         let mut h = parse(&mut Cursor::new(&bytes), &Limits::default())
             .unwrap()
             .header;
@@ -1715,7 +1715,7 @@ mod tests {
             &bytes,
             &header_payload(&h).unwrap()
         )));
-        // 版 2 のヘッダは新しい Kura のアンカー
+        // バージョン 2 のヘッダは新しい Kura のアンカー
         let mut j: serde_json::Value = serde_json::to_value(&h).unwrap();
         j["v"] = serde_json::json!(2);
         j["future"] = serde_json::json!(true);
@@ -1734,7 +1734,7 @@ mod tests {
             ),
             Err(EngineError::Unsupported(_))
         ));
-        // 版 1 に知らない項目を足したもの・正規でない書き方は壊れたもの
+        // バージョン 1 に未知の項目を足したもの・正規でない書き方は壊れたもの
         j["v"] = serde_json::json!(1);
         let json = crate::digest::canonical_json(&j).unwrap();
         let mut payload = Hasher::new(HEADER_DOMAIN)
@@ -1754,7 +1754,7 @@ mod tests {
         assert!(is_broken(&replace_png_header(&bytes, &payload)));
     }
 
-    /// テスト用：PNG の `kuRa` の中身を差し替える（CRC も付け直す）。
+    /// テスト用：PNG の `kuRa` の内容を差し替える（CRC も付け直す）。
     fn replace_png_header(bytes: &[u8], payload: &[u8]) -> Vec<u8> {
         let at = bytes.windows(4).position(|w| w == b"kuRa").unwrap() - 4;
         let len = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
@@ -1767,7 +1767,7 @@ mod tests {
         out
     }
 
-    /// 中のデコーダの識別子：今書くものは凍結した一覧にあり、一覧のすべてを固定の段の組（旧版を含む）が持つ。
+    /// 中のデコーダの識別子：今書くものは凍結した一覧にあり、一覧のすべてを固定の段のセット（旧バージョンを含む）が持つ。
     #[test]
     fn body_decoders_are_frozen_and_kept() {
         assert!(BODY_DECODERS.contains(&png_body()));
@@ -1778,7 +1778,7 @@ mod tests {
             assert_eq!(body_decoder(id).map(|d| d.id()), Some(id));
         }
         assert!(body_decoder("png-rs-dec/99").is_none());
-        // 一覧にない識別子（今ある旧版でも）は中のデコーダにしない
+        // 一覧にない識別子（今ある旧バージョンでも）は中のデコーダにしない
         assert!(body_decoder("png-rs-dec/1").is_none());
     }
 

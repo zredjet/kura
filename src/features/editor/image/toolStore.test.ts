@@ -14,7 +14,7 @@ const c = (r: number, index: number | null = null) => ({
   index,
 });
 
-describe('道具の設定', () => {
+describe('ツールの設定', () => {
   it('最近の色は先頭に置き、同じ色は 1 つ、8 色まで', () => {
     let recent = [c(1), c(2)];
     recent = pushRecent(recent, c(2));
@@ -26,7 +26,7 @@ describe('道具の設定', () => {
     expect(pushRecent([c(5, 1)], c(5, 2))).toHaveLength(2);
   });
 
-  it('保存した設定は項目ごとに確かめ、だめなものは既定にする', () => {
+  it('保存した設定は項目ごとに確認し、だめなものは既定にする', () => {
     expect(parseSettings(null)).toEqual(DEFAULT_TOOLS);
     expect(parseSettings('{')).toEqual(DEFAULT_TOOLS);
     const s = parseSettings(
@@ -94,7 +94,7 @@ describe('道具の設定', () => {
     });
   });
 
-  it('選択道具を選ぶとその組の直近記憶も更新し、選択筆の大きさを 1〜255 に収める', () => {
+  it('選択ツールを選ぶとその組の直近記憶も更新し、選択筆の大きさを 1〜255 に収める', () => {
     useToolStore.setState({ ...DEFAULT_TOOLS });
     useToolStore.getState().setTool('selectPolygon');
     expect(useToolStore.getState().selectionGroups.path).toBe('selectPolygon');
@@ -123,7 +123,7 @@ describe('道具の設定', () => {
     expect(useToolStore.getState().recent).toEqual([c(200)]);
   });
 
-  it('筆の大きさは 1〜255 に収める', () => {
+  it('ブラシの大きさは 1〜255 に収める', () => {
     useToolStore.setState({ ...DEFAULT_TOOLS });
     useToolStore.getState().stepSize(-5);
     expect(useToolStore.getState().size).toBe(1);

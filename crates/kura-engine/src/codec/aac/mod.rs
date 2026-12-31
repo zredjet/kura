@@ -1,19 +1,19 @@
 //! AAC-LC の読み取り（自作。`m4a-aac-kura-dec/1`・`aac-adts-kura-dec/1`。M16 段 4・ADR-216・ADR-220）。
 //!
-//! ISO/IEC 14496-3 の AAC-LC（object type 2・1,024 フレーム）を、仕様から自作した読み手で読む。表は `aac-tables`
-//! （symphonia の符号表と帯の区切りを値を変えずに写したもの）。配置（channel_configuration）1〜7（モノラル〜7.1）を読み、
-//! kura の並び（WAV のチャンネルの印の順：FL FR FC LFE BL BR FLC FRC）に置く。SBR・PS（HE-AAC）・CCE・PCE で決める配置・
+//! ISO/IEC 14496-3 の AAC-LC（object type 2・1,024 フレーム）を、仕様から自作したリーダーで読む。表は `aac-tables`
+//! （symphonia の符号表とバンドの区切りを値を変えずにコピーしたもの）。配置（channel_configuration）1〜7（モノラル〜7.1）を読み、
+//! kura の並び（WAV のチャンネルのフラグの順：FL FR FC LFE BL BR FLC FRC）に置く。SBR・PS（HE-AAC）・CCE・PCE で決める配置・
 //! AAC-LC でない object type・960 フレームは `Unsupported`（次の段へ）。壊れたものは `Decode`。
 //!
-//! | ファイル | 中身 |
+//! | ファイル | 内容 |
 //! |---|---|
-//! | [`config`] | AudioSpecificConfig・ADTS の頭から読む形 |
-//! | [`bits`] | MSB から読むビットの読み手 |
+//! | [`config`] | AudioSpecificConfig・ADTS の先頭から読む形 |
+//! | [`bits`] | MSB から読むビットのリーダー |
 //! | [`huffman`] | ハフマンの引き表（2 段） |
 //! | [`decoder`] | raw_data_block・ICS・逆量子化・PNS・M/S・intensity・TNS |
 //! | [`filterbank`] | 窓・逆 MDCT・重ね合わせ |
-//! | [`adts`] | ADTS の読み口 |
-//! | [`read`] | デコーダの口（形・切り取り・HE-AAC の印・m4a と ADTS） |
+//! | [`adts`] | ADTS のリーダー |
+//! | [`read`] | デコーダの API（形・切り取り・HE-AAC のフラグ・m4a と ADTS） |
 
 pub(crate) mod adts;
 pub(crate) mod bits;
@@ -25,12 +25,12 @@ pub mod read;
 
 use crate::error::EngineError;
 
-/// MP4 の中の AAC-LC の読み取りの約束の版。
+/// MP4 の中の AAC-LC の読み取りの規約のバージョン。
 pub(crate) const M4A_ID: &str = "m4a-aac-kura-dec/1";
-/// ADTS の AAC-LC の読み取りの約束の版。
+/// ADTS の AAC-LC の読み取りの規約のバージョン。
 pub(crate) const ADTS_ID: &str = "aac-adts-kura-dec/1";
 
-/// 壊れたストリームの誤り（どちらの入れ物でも同じ文言。識別子は呼び手が付け直す）。
+/// 壊れたストリームのエラー（どちらのコンテナでも同じ文言。識別子は呼び出し側が付け直す）。
 pub(crate) fn decode_err(message: impl Into<String>) -> EngineError {
     EngineError::Decode {
         codec: M4A_ID.to_string(),
@@ -55,7 +55,7 @@ mod tests {
         std::fs::read(format!("{}/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
     }
 
-    /// 自作の読み口（m4a は `mp4_read`、ほかは ADTS）でパケットを取り出し、自作のデコーダ（雑音の源は `noise`。None なら
+    /// 自作のリーダー（m4a は `mp4_read`、ほかは ADTS）でパケットを取り出し、自作のデコーダ（雑音のソースは `noise`。None なら
     /// 既定の ChaCha8）で読んだ面（priming も切らない）。
     fn raw(name: &str, noise: Option<decoder::Noise>) -> Vec<Vec<f32>> {
         let data = fixture(name);
@@ -91,8 +91,8 @@ mod tests {
         planes
     }
 
-    /// 自作のデコーダ（雑音の源 `noise`）の標本を、ffmpeg の読み取りの参照（16 ビットの FLAC）と照らす（信号 / 誤差）。
-    /// 頭の `skip` フレーム（priming）を飛ばし、参照の長さだけ比べる。参照が 16 ビットの端に張り付いた標本は比べない。
+    /// 自作のデコーダ（雑音のソース `noise`）のサンプルを、ffmpeg の読み取りの参照（16 ビットの FLAC）と照合する（信号 / 誤差）。
+    /// 先頭の `skip` フレーム（priming）をスキップし、参照の長さだけ比べる。参照が 16 ビットの端に張り付いたサンプルは比べない。
     fn snr_against_ffmpeg(name: &str, noise: decoder::Noise, reference: &str, skip: usize) -> f64 {
         let planes = raw(name, Some(noise));
         let (v, _) = crate::codec::CodecSet::pinned()
@@ -123,9 +123,9 @@ mod tests {
         10.0 * crate::math::log10(sig / crate::math::max(err, 1e-300))
     }
 
-    /// PNS の帯まで ffmpeg と同じ雑音（試験だけの [`decoder::Noise::Ffmpeg`]）にすれば、ffmpeg が書いた PNS のある
+    /// PNS のバンドまで ffmpeg と同じ雑音（試験だけの [`decoder::Noise::Ffmpeg`]）にすれば、ffmpeg が書いた PNS のある
     /// ファイルも ffmpeg の読み取りと 16 ビットの丸めの差まで一致する（約 86 dB。ffmpeg 9.0 の f32 の読み取りとは 135.8 dB。
-    /// PNS の帯の雑音の大きさ・帯の並び・窓の扱いの確かめ）。ChaCha8 の雑音では、PNS の帯の分だけ離れる。
+    /// PNS のバンドの雑音の大きさ・バンドの並び・窓の扱いの確認）。ChaCha8 の雑音では、PNS のバンドの範囲だけ離れる。
     #[test]
     fn pns_matches_ffmpeg_with_its_noise() {
         for (name, reference, skip) in [
@@ -142,7 +142,7 @@ mod tests {
             );
             eprintln!("{name}: ffmpeg の雑音で {same:.1} dB（ChaCha8 では {chacha:.1} dB）");
             assert!(same > 80.0, "{name}: {same:.1} dB");
-            assert!(chacha < 70.0, "{name}: PNS の帯がない？ {chacha:.1} dB");
+            assert!(chacha < 70.0, "{name}: PNS のバンドがない？ {chacha:.1} dB");
         }
     }
 
@@ -177,7 +177,7 @@ mod tests {
         }
     }
 
-    /// 面の全体のパワースペクトルを、1 kHz ごとの帯に足したもの（`rate` Hz）。
+    /// 面の全体のパワースペクトルを、1 kHz ごとのバンドに足したもの（`rate` Hz）。
     fn band_energies(p: &[f32], rate: f64) -> Vec<f64> {
         let n = p.len().next_power_of_two();
         let mut re: Vec<f64> = p.iter().map(|v| f64::from(*v)).collect();
@@ -192,16 +192,16 @@ mod tests {
         bands
     }
 
-    /// ChaCha8 の雑音（本番）の PNS の帯は、ffmpeg と同じ雑音で読んだ値と、1 kHz ごとの帯のエネルギーが近い（ADR-220 (2)：
-    /// 雑音の並びは違っても、帯ごとの大きさは同じ）。ffmpeg と同じ雑音の値は、上の試験で ffmpeg の読み取りと照らしてある。
-    /// 全体のエネルギーの 1e-9 に満たない帯は比べない（右の 10〜16 kHz の雑音の帯は −53〜−68 dB で、差は 0.35 dB まで。
+    /// ChaCha8 の雑音（本番）の PNS のバンドは、ffmpeg と同じ雑音で読んだ値と、1 kHz ごとのバンドのエネルギーが近い（ADR-220 (2)：
+    /// 雑音の並びは違っても、バンドごとの大きさは同じ）。ffmpeg と同じ雑音の値は、上の試験で ffmpeg の読み取りと照合してある。
+    /// 全体のエネルギーの 1e-9 に満たないバンドは比べない（右の 10〜16 kHz の雑音のバンドは −53〜−68 dB で、差は 0.35 dB まで。
     /// 切り方を変えると 1.4 dB ほどまで揺れるので、許す差は 3 dB）。
     #[test]
     fn chacha_noise_keeps_the_band_energies() {
         for name in ["aac-lc-ffmpeg.m4a", "aac-lc.aac"] {
             let ours = raw(name, None);
             let theirs = raw(name, Some(decoder::Noise::Ffmpeg(0x1f2e_3d4c)));
-            assert_ne!(ours, theirs, "{name}：PNS の帯がない");
+            assert_ne!(ours, theirs, "{name}：PNS のバンドがない");
             let mut worst = 0f64;
             for (a, b) in ours.iter().zip(&theirs) {
                 assert_eq!(a.len(), b.len(), "{name}");
@@ -213,15 +213,15 @@ mod tests {
                     }
                     let db = 10.0 * crate::math::log10(x / y);
                     worst = crate::math::max(worst, db.abs());
-                    assert!(db.abs() < 3.0, "{name}：{k} kHz の帯 {db:+.2} dB");
+                    assert!(db.abs() < 3.0, "{name}：{k} kHz のバンド {db:+.2} dB");
                 }
             }
-            eprintln!("{name}：帯のエネルギーの差は最大 {worst:.2} dB");
+            eprintln!("{name}：バンドのエネルギーの差は最大 {worst:.2} dB");
         }
     }
 
-    /// 壊したファイル（乱数で数バイトを変える・切る。m4a と ADTS のフィクスチャ）を自作の読み手で読んでも panic せず、必ず
-    /// 終わり、誤りは壊れたファイル・扱わない形・上限のどれか（`Internal` にしない）。形を答えたら値はその形に収まり、
+    /// 壊したファイル（乱数で数バイトを変える・切る。m4a と ADTS のフィクスチャ）を自作のリーダーで読んでも panic せず、必ず
+    /// 終わり、エラーは壊れたファイル・扱わない形・上限のどれか（`Internal` にしない）。形を応答したら値はその形に収まり、
     /// ダイジェストを取れる。
     #[test]
     fn broken_files_are_refused_or_read() {
@@ -250,7 +250,7 @@ mod tests {
             let (format, seed) = &seeds[(rng.next_u32() as usize) % seeds.len()];
             let mut b = seed.clone();
             for _ in 0..1 + rng.next_u32() % 6 {
-                // 箱の頭・ADTS の頭の多い前のほうを多めに
+                // ボックスのヘッダ・ADTS のヘッダの多い前のほうを多めに
                 let span = if rng.next_u32().is_multiple_of(2) {
                     b.len().min(4_096)
                 } else {
@@ -298,7 +298,7 @@ mod tests {
                 }
             }
         }
-        eprintln!("読めた {read}・断った {refused}");
+        eprintln!("読めた {read}・拒否した {refused}");
         assert!(read > 100 && refused > 100, "{read} {refused}");
     }
 }

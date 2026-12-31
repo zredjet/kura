@@ -20,7 +20,7 @@ vi.mock('../editorStore', async (importOriginal) => ({
   sendParams: vi.fn(() => 1),
 }));
 
-/** 圧縮量の段の受け手（店の `subscribeDynamics`。段が届いた・替わったことをテストから知らせる）。 */
+/** 圧縮量のレベルの受け手（店の `subscribeDynamics`。レベルが届いた・替わったことをテストから通知する）。 */
 const dynListeners = vi.hoisted(() => new Set<() => void>());
 
 vi.mock('./audioStore', async (importOriginal) => ({
@@ -34,7 +34,7 @@ vi.mock('./audioStore', async (importOriginal) => ({
   },
 }));
 
-/** 段が届いた・替わった（店の `onDynamics`）。 */
+/** レベルが届いた・替わった（店の `onDynamics`）。 */
 function dynChanged() {
   for (const f of [...dynListeners]) f();
 }
@@ -83,7 +83,7 @@ function tick() {
 }
 
 describe('ダイナミクスの見出し（M18 段 5）', () => {
-  it('見出しの置き場：コンプレッサーはスタイルの下、リミッターは欄の前。ほかの操作では出さない', () => {
+  it('見出しのストア：コンプレッサーはスタイルの下、リミッターは欄の前。ほかの操作では出さない', () => {
     expect(dynamicsHeaderAfter('audio.compress')).toBe('style');
     expect(dynamicsHeaderAfter('audio.limit')).toBeNull();
     setDoc('audio.gain', { db: 0 });
@@ -147,7 +147,7 @@ describe('ダイナミクスの見出し（M18 段 5）', () => {
     // 右の端を 3 dB 右へ：幅は 2 × 3 dB 広がる
     expect(sendParam).toHaveBeenLastCalledWith(5, 'kneeDb', { kind: 'drag', value: 12 });
     fireEvent.pointerUp(curve, { pointerId: 3 });
-    // 押しただけ（動かさない）なら手を送らない
+    // 押しただけ（動かさない）なら編集操作を送らない
     vi.mocked(sendParam).mockClear();
     fireEvent.pointerDown(hi, { button: 0, pointerId: 4, clientX: k0, clientY: 60 });
     fireEvent.pointerUp(curve, { pointerId: 4 });
@@ -186,7 +186,7 @@ describe('ダイナミクスの見出し（M18 段 5）', () => {
     fireEvent.pointerUp(curve, { pointerId: 1 });
   });
 
-  it('リミッター：点を左右で入力の利得、上下で上限（2 つの引数を 1 つの手で）', () => {
+  it('リミッター：点を左右で入力の利得、上下で上限（2 つの引数を 1 つの編集操作で）', () => {
     setDoc('audio.limit', { ceilingDb: -1, inputGainDb: 0 });
     const { container } = render(<DynamicsHeader node={5} op="audio.limit" />);
     const curve = screen.getByRole('img', { name: d.curveLimit('−1.0', '0.0') });
@@ -205,7 +205,7 @@ describe('ダイナミクスの見出し（M18 段 5）', () => {
     expect(sendParams).toHaveBeenLastCalledWith(5, {}, 'release');
   });
 
-  it('メーター：段がなければ「—」。列が届いたら入力・出力・圧縮量の値と高さ、曲線の点を出す', () => {
+  it('メーター：レベルがなければ「—」。列が届いたら入力・出力・圧縮量の値と高さ、曲線の点を出す', () => {
     setDoc('audio.compress', { thresholdDb: -18, ratio: 4, kneeDb: 0 });
     const sample: DynSample = { series: [-4.5, -1, -2, 0], input: -6, output: -10.5, bin: 256 };
     const dyn = { target: 5, state: { key: 'k' }, sampleAt: vi.fn(() => sample) };
@@ -222,7 +222,7 @@ describe('ダイナミクスの見出し（M18 段 5）', () => {
     expect(point.getAttribute('visibility')).toBe('visible');
     // 静的な曲線の上：−6 dB の入力は −18 + 12/4 = −15 dB
     expect(Number(point.getAttribute('cy'))).toBeCloseTo(SIZE - px(-15), 1);
-    // 頼むノードが違えば読まない（頼むノードが替わると段の知らせが来る）
+    // 要求するノードが違えば読まない（要求するノードが替わるとレベルの通知が来る）
     vi.mocked(audioController).mockReturnValue({ dyn: { ...dyn, target: 7 } } as never);
     dynChanged();
     tick();
@@ -230,7 +230,7 @@ describe('ダイナミクスの見出し（M18 段 5）', () => {
     expect(point.getAttribute('visibility')).toBe('hidden');
   });
 
-  it('描く時刻のループは鳴らしている間だけ回し、止まっている間はカーソル・再生・段が替わったときだけ 1 回読む（M18 段 6）', () => {
+  it('描く時刻のループは鳴らしている間だけ回し、止まっている間はカーソル・再生・レベルが替わったときだけ 1 回読む（M18 段 6）', () => {
     setDoc('audio.compress', { thresholdDb: -18, ratio: 4, kneeDb: 0 });
     useAudioStore.setState({ cursor: 0, play: { status: 'idle', mode: 'cursor' } });
     const at = (frame: number): DynSample => ({
@@ -247,7 +247,7 @@ describe('ダイナミクスの見出し（M18 段 5）', () => {
     const meters = screen.getByRole('group', { name: d.meters });
     tick();
     expect(meters).toHaveAccessibleName(d.meterLabel('−6.0', '−9.0', '0.0'));
-    // 止まっていて何も替わらなければ、次の描く時刻を頼まない
+    // 止まっていて何も替わらなければ、次の描く時刻を要求しない
     expect(frames).toHaveLength(0);
     act(() => useAudioStore.setState({ cursor: 3 }));
     expect(frames).toHaveLength(1);
@@ -259,7 +259,7 @@ describe('ダイナミクスの見出し（M18 段 5）', () => {
     expect(sampleAt).toHaveBeenLastCalledWith(4);
     expect(meters).toHaveAccessibleName(d.meterLabel('−6.0', '−9.0', '−4.0'));
     expect(frames).toHaveLength(0);
-    // 段が届いた（止まっていても読み直す）
+    // レベルが届いた（止まっていても読み直す）
     sampleAt.mockClear();
     dynChanged();
     tick();

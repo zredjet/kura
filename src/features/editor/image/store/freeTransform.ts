@@ -67,7 +67,7 @@ import {
   useImageStore,
 } from './state';
 
-/** 自由変形（`mode = 'free'`）またはワープ（`mode = 'warp'`）を現在の選択レイヤー／背景／背骨で開始する。 */
+/** 自由変形（`mode = 'free'`）またはワープ（`mode = 'warp'`）を現在の選択レイヤー／背景／メインチェーンで開始する。 */
 export function startFreeTransform(mode: FreeTransformMode = 'free'): boolean {
   if (useImageStore.getState().mlBusy !== null) return false;
   const cur = useImageStore.getState().freeTransform;
@@ -93,7 +93,7 @@ export function startFreeTransform(mode: FreeTransformMode = 'free'): boolean {
   return true;
 }
 
-/** `⌘T` ショートカット／メニュー「自由変形」：選択範囲があれば選択画素変形、なければレイヤー／背景／背骨の自由変形を開く。 */
+/** `⌘T` ショートカット／メニュー「自由変形」：選択範囲があれば選択画素変形、なければレイヤー／背景／メインチェーンの自由変形を開く。 */
 export function startFreeTransformFromShortcut(): boolean {
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
@@ -114,7 +114,7 @@ export function startFreeTransformFromShortcut(): boolean {
   return startFreeTransform('free');
 }
 
-/** 選択範囲の中身を自由変形する（選択アクション帯 `［変形］`・`Step::TransformSelectedPixels`）。 */
+/** 選択範囲の内容を自由変形する（選択アクションバー `［変形］`・`Step::TransformSelectedPixels`）。 */
 export function startSelectionPixelsTransform(): boolean {
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
@@ -778,7 +778,7 @@ export function nudgeFreeTransform(key: string, shift: boolean): boolean {
   return true;
 }
 
-/** 自由変形／ワープを 1 手 Undo で確定する（`［適用］`・`↵`）。未変更なら 0 手で静かに閉じる。 */
+/** 自由変形／ワープを 1 回の Undo で確定する（`［適用］`・`↵`）。未変更なら 0 操作で静かに閉じる。 */
 export function confirmFreeTransform(): boolean {
   const ft = useImageStore.getState().freeTransform;
   if (!ft) return false;
@@ -793,7 +793,7 @@ export function confirmFreeTransform(): boolean {
     return false;
   }
 
-  // セッション終了（覆い復元・道具復帰・プレビュー世代更新）
+  // セッション終了（オーバーレイ復元・ツール復帰・プレビュー世代更新）
   const patch: Partial<ImageEditorState> = { freeTransform: null, activeSnapLines: [] };
   if (
     ft.target.kind === 'nodeMask' &&
@@ -829,7 +829,7 @@ export function confirmFreeTransform(): boolean {
   return true;
 }
 
-/** 自由変形／ワープを中止し、送信済み仮更新があれば `cancelPreview` で 0 汚染破棄する（`［やめる］`・`esc`・道具切替・レイヤー切替・`beforeSteps`）。 */
+/** 自由変形／ワープを中止し、送信済み仮更新があれば `cancelPreview` で 0 汚染破棄する（`［やめる］`・`esc`・ツール切替・レイヤー切替・`beforeSteps`）。 */
 export function cancelFreeTransform(): boolean {
   const ft = useImageStore.getState().freeTransform;
   const img = live();

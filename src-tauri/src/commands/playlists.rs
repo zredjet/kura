@@ -147,7 +147,7 @@ pub async fn playlist_set_granularity(
     .await
 }
 
-/// 中身：エントリごとの行と、展開したアイテムの列。
+/// 内容：エントリごとの行と、展開したアイテムの列。
 #[tauri::command]
 #[specta::specta]
 pub async fn playlist_contents(

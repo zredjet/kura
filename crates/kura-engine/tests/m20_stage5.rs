@@ -1,7 +1,7 @@
 //! M20 段 5 受け入れテスト（docs/editing.md §20.5・§17 E67）：
-//! - 既存線形 3 手（`AddNode`/`RemoveNode`/`MoveNode`）の背骨互換とダイヤモンド安全検査
-//! - 最小 DAG 構造手（`InsertSubgraph`/`RemoveSubgraph`/`RewireNode`/`AddInput`/`RemoveUnusedInputs`）
-//! - 1 手 Undo/Redo・差分計画（`compile_snapshot`）の `Arc<SNode>` / `Arc<PlannedNode>` 共有・不正操作の無汚染拒否
+//! - 既存線形 3 操作（`AddNode`/`RemoveNode`/`MoveNode`）のメインチェーン互換とダイヤモンド安全検査
+//! - 最小 DAG 構造の編集操作（`InsertSubgraph`/`RemoveSubgraph`/`RewireNode`/`AddInput`/`RemoveUnusedInputs`）
+//! - 1 回の Undo/Redo・差分計画（`compile_snapshot`）の `Arc<SNode>` / `Arc<PlannedNode>` 共有・不正操作の無汚染拒否
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -102,9 +102,9 @@ fn node_ids(g: &Graph) -> Vec<NodeId> {
     g.nodes.iter().map(|n| n.id).collect()
 }
 
-/// E67-1：レイヤー枝の `InsertSubgraph` → 枝上の `AppendItems`/`SetParam` →
-/// 背骨への既存線形 `AddNode`/`MoveNode`/`RemoveNode` → マスクの `NodeInput` 追加と `RewireNode` 着脱 →
-/// 背骨 `MoveNode` によるレイヤー順入れ替え（DFS 順維持）。
+/// E67-1：レイヤーブランチの `InsertSubgraph` → ブランチ上の `AppendItems`/`SetParam` →
+/// メインチェーンへの既存線形 `AddNode`/`MoveNode`/`RemoveNode` → マスクの `NodeInput` 追加と `RewireNode` 着脱 →
+/// メインチェーン `MoveNode` によるレイヤー順入れ替え（DFS 順維持）。
 #[test]
 fn e67_layer_branch_insert_edit_backbone_and_layer_reorder() {
     let engine = engine();
@@ -129,7 +129,7 @@ fn e67_layer_branch_insert_edit_backbone_and_layer_reorder() {
     let mut sess =
         EditSession::open(&engine, &g0, Digest([9; 32]), HistoryLimits::default()).unwrap();
 
-    // 1. レイヤー 1（blank -> paint -> layer.blend）を 1 手で Output(0) へ挿入
+    // 1. レイヤー 1（blank -> paint -> layer.blend）を 1 操作で Output(0) へ挿入
     let c1 = sess
         .commit(
             &engine,
@@ -178,10 +178,10 @@ fn e67_layer_branch_insert_edit_backbone_and_layer_reorder() {
     assert_eq!(
         node_ids(&sess.head().to_graph()),
         vec![exp, blank1, paint1, blend1],
-        "DFS トポロジ順（背骨 exp → 枝 blank1, paint1 → 合流 blend1）に並ぶこと"
+        "DFS トポロジ順（メインチェーン exp → ブランチ blank1, paint1 → 合流 blend1）に並ぶこと"
     );
 
-    // 2. 枝のノードへ AppendItems / SetParam を当て、compile_snapshot + render_cached == compile + render を確認
+    // 2. ブランチのノードへ AppendItems / SetParam を適用し、compile_snapshot + render_cached == compile + render を確認
     let prev_plan = engine.compile_snapshot(sess.head(), &shapes, None).unwrap();
     sess.commit(
         &engine,
@@ -225,7 +225,7 @@ fn e67_layer_branch_insert_edit_backbone_and_layer_reorder() {
         render_digest(&engine, &sess.head().to_graph(), &plain_in)
     );
 
-    // 3. 枝がある文書のまま、背骨へ既存線形 AddNode / MoveNode / RemoveNode を実行
+    // 3. ブランチがある文書のまま、メインチェーンへ既存線形 AddNode / MoveNode / RemoveNode を実行
     let before_backbone = sess.head().clone();
     let flip = sess
         .commit(
@@ -249,10 +249,10 @@ fn e67_layer_branch_insert_edit_backbone_and_layer_reorder() {
     );
     assert!(
         sess.head().shares_node(&before_backbone, paint1),
-        "背骨 AddNode で枝の paint1 は Arc 共有のまま"
+        "メインチェーン AddNode でブランチの paint1 は Arc 共有のまま"
     );
 
-    // MoveNode で blend1（枝付き）を背骨の先頭（index 0: flip の前）へ動かす → 枝も合流直前へ移動！
+    // MoveNode で blend1（ブランチ付き）をメインチェーンの先頭（index 0: flip の前）へ動かす → ブランチも合流直前へ移動！
     sess.commit(
         &engine,
         Edit::MoveNode {
@@ -265,7 +265,7 @@ fn e67_layer_branch_insert_edit_backbone_and_layer_reorder() {
     assert_eq!(
         node_ids(&sess.head().to_graph()),
         vec![blank1, paint1, blend1, flip, exp],
-        "MoveNode で blend1 と一緒に枝（blank1, paint1）が合流直前の DFS 順で移動する"
+        "MoveNode で blend1 と一緒にブランチ（blank1, paint1）が合流直前の DFS 順で移動する"
     );
     assert!(sess.head().shares_node(&before_backbone, paint1));
     assert_eq!(
@@ -276,7 +276,7 @@ fn e67_layer_branch_insert_edit_backbone_and_layer_reorder() {
         ]
     );
 
-    // RemoveNode で背骨の flip を消す
+    // RemoveNode でメインチェーンの flip を消す
     sess.commit(&engine, Edit::RemoveNode { node: flip }, CommitMode::Step)
         .unwrap();
     assert_eq!(
@@ -284,7 +284,7 @@ fn e67_layer_branch_insert_edit_backbone_and_layer_reorder() {
         vec![blank1, paint1, blend1, exp]
     );
 
-    // 4. 既存 blend1 の任意ポート 2（mask）へマスク枝を NodeInput splice で 1 手追加
+    // 4. 既存 blend1 の任意ポート 2（mask）へマスクブランチを NodeInput splice で 1 操作追加
     let mask_paint = sess
         .commit(
             &engine,
@@ -346,7 +346,7 @@ fn e67_layer_branch_insert_edit_backbone_and_layer_reorder() {
         .unwrap();
     assert!(noop.noop);
 
-    // RewireNode でマスクを外し、描画結果が変わることを確かめて再接続すると一致する
+    // RewireNode でマスクを外し、描画結果が変わることを確認して再接続すると一致する
     sess.commit(
         &engine,
         Edit::RewireNode {
@@ -379,7 +379,7 @@ fn e67_layer_branch_insert_edit_backbone_and_layer_reorder() {
         render_digest(&engine, &sess.head().to_graph(), &plain_in),
         with_mask_digest
     );
-    // マスク枝も DFS 順で blend1 の直前にある
+    // マスクブランチも DFS 順で blend1 の直前にある
     let ids = node_ids(&sess.head().to_graph());
     assert!(
         ids.iter().position(|&x| x == mask_blank).unwrap()
@@ -432,7 +432,7 @@ fn e67_layer_branch_insert_edit_backbone_and_layer_reorder() {
         .created
         .unwrap();
     let order_before = render_digest(&engine, &sess.head().to_graph(), &plain_in);
-    // 背骨は [blend1, exp, blend2] → blend2 を先頭（index 0）へ移動
+    // メインチェーンは [blend1, exp, blend2] → blend2 を先頭（index 0）へ移動
     sess.commit(
         &engine,
         Edit::MoveNode {
@@ -452,8 +452,8 @@ fn e67_layer_branch_insert_edit_backbone_and_layer_reorder() {
     );
 }
 
-/// E67-2：M21 マスク付き調整ダイヤモンドの 1 手挿入・1 手 Undo・分岐点保護・`RemoveSubgraph` による
-/// 共有背骨・共有枝・無関係ノードを壊さないプライベート上流枝の一括削除。
+/// E67-2：M21 マスク付き調整ダイヤモンドの 1 操作挿入・1 回の Undo・分岐点保護・`RemoveSubgraph` による
+/// 共有メインチェーン・共有ブランチ・無関係ノードを壊さないプライベート上流枝の一括削除。
 #[test]
 fn e67_m21_masked_adjustment_diamond_insert_undo_and_remove_subgraph() {
     let engine = engine();
@@ -476,7 +476,7 @@ fn e67_m21_masked_adjustment_diamond_insert_undo_and_remove_subgraph() {
     let mut sess =
         EditSession::open(&engine, &g0, Digest([9; 32]), HistoryLimits::default()).unwrap();
 
-    // 無関係な独立ノード（splice: None）を 1 つ置いておき、後で RemoveSubgraph が巻き込まないことも確かめる
+    // 無関係な独立ノード（splice: None）を 1 つ置いておき、後で RemoveSubgraph が巻き込まないことも確認する
     let detached = sess
         .commit(
             &engine,
@@ -499,7 +499,7 @@ fn e67_m21_masked_adjustment_diamond_insert_undo_and_remove_subgraph() {
     let before_diamond_json = sess.head().to_canonical_json().unwrap();
     let before_diamond_digest = render_digest(&engine, &sess.head().to_graph(), &plain_in);
 
-    // M21 ダイヤモンドを spine_exp と tail_flip の間へ 1 手で差し込む（ReplaceConsumers 経路）
+    // M21 ダイヤモンドを spine_exp と tail_flip の間へ 1 操作で差し込む（ReplaceConsumers 経路）
     let blend = sess
         .commit(
             &engine,
@@ -630,8 +630,8 @@ fn e67_m21_masked_adjustment_diamond_insert_undo_and_remove_subgraph() {
     sess.undo().unwrap();
     assert_eq!(sess.head().to_canonical_json().unwrap(), diamond_json);
 
-    // RemoveSubgraph でダイヤモンド（blend + tone + mask_paint + mask_blank）を 1 手で削除：
-    // 共有背骨 spine_exp・下流 tail_flip・無関係な detached はそのまま残る！
+    // RemoveSubgraph でダイヤモンド（blend + tone + mask_paint + mask_blank）を 1 操作で削除：
+    // 共有メインチェーン spine_exp・下流 tail_flip・無関係な detached はそのまま残る！
     let before_rm = sess.head().clone();
     sess.commit(
         &engine,
@@ -643,7 +643,10 @@ fn e67_m21_masked_adjustment_diamond_insert_undo_and_remove_subgraph() {
     )
     .unwrap();
     let after_ids = node_ids(&sess.head().to_graph());
-    assert!(after_ids.contains(&spine_exp), "共有背骨 spine_exp は残る");
+    assert!(
+        after_ids.contains(&spine_exp),
+        "共有メインチェーン spine_exp は残る"
+    );
     assert!(after_ids.contains(&tail_flip), "下流 tail_flip は残る");
     assert!(
         after_ids.contains(&detached),
@@ -652,7 +655,7 @@ fn e67_m21_masked_adjustment_diamond_insert_undo_and_remove_subgraph() {
     for gone in [blend, tone, mask_blank, mask_paint] {
         assert!(
             !after_ids.contains(&gone),
-            "プライベート枝 {gone:?} は回収される"
+            "プライベートブランチ {gone:?} は回収される"
         );
     }
     assert_eq!(
@@ -668,7 +671,7 @@ fn e67_m21_masked_adjustment_diamond_insert_undo_and_remove_subgraph() {
     assert_eq!(sess.head().to_canonical_json().unwrap(), diamond_json);
     assert!(sess.head().shares_node(&before_rm, mask_paint));
 
-    // 2 つの layer.blend が同じ枝ノードを共有しているとき、片方を RemoveSubgraph しても共有枝は消さない
+    // 2 つの layer.blend が同じブランチノードを共有しているとき、片方を RemoveSubgraph しても共有ブランチは消さない
     let shared_branch = sess
         .commit(
             &engine,
@@ -764,9 +767,12 @@ fn e67_m21_masked_adjustment_diamond_insert_undo_and_remove_subgraph() {
     assert!(remaining.contains(&blend_b));
     assert!(
         remaining.contains(&shared_branch),
-        "他レイヤーから参照中の共有枝は消さない"
+        "他レイヤーから参照中の共有ブランチは消さない"
     );
-    assert!(remaining.contains(&shared_blank), "共有枝の祖先も消さない");
+    assert!(
+        remaining.contains(&shared_blank),
+        "共有ブランチの祖先も消さない"
+    );
     // 次に blend_b も消すと初めて shared_branch と shared_blank が一括回収される
     sess.commit(
         &engine,
@@ -990,7 +996,7 @@ fn e67_fixed_inputs_add_reuse_remove_unused_and_undo_redo() {
     assert_eq!(invalid_code(&err_max_in), Some(IssueCode::TooLarge));
 }
 
-/// E67-4：不正な DAG 操作（閉路・枝ノードの RemoveNode/MoveNode・0 入力背骨・Primary 追加・
+/// E67-4：不正な DAG 操作（閉路・ブランチノードの RemoveNode/MoveNode・0 入力メインチェーン・Primary 追加・
 /// 参照中ノードの replacement なし削除・MAX_USER_NODE_ID 超過・max_nodes 超過・型不一致 preview_if）が
 /// 状態を 1 ビットも汚さずに拒否されること。
 #[test]
@@ -1042,7 +1048,7 @@ fn e67_invalid_dag_edits_refused_without_corrupting_state() {
         .unwrap();
     let blank = NodeId(blend.0 - 1);
 
-    // 仮の値を 1 つ置いておき、後続の拒否で仮の値すら壊れないことも確かめる
+    // 仮の値を 1 つ置いておき、後続の拒否で仮の値すら壊れないことも確認する
     sess.preview(
         &engine,
         Edit::SetParam {
@@ -1060,7 +1066,7 @@ fn e67_invalid_dag_edits_refused_without_corrupting_state() {
     );
 
     let bad_cases: Vec<(Edit, IssueCode)> = vec![
-        // 枝ノードを背骨の RemoveNode / MoveNode で触る
+        // ブランチノードをメインチェーンの RemoveNode / MoveNode で触る
         (Edit::RemoveNode { node: blank }, IssueCode::BadGraph),
         (Edit::MoveNode { node: blank, to: 0 }, IssueCode::BadGraph),
         // RewireNode：自己参照・閉路・存在しないポート・無効 0 入力化
@@ -1217,7 +1223,7 @@ fn e67_invalid_dag_edits_refused_without_corrupting_state() {
                 sess.history_len(),
             ),
             saved_state,
-            "拒否された手 {edit:?} でセッション状態が 1 ビットも変わらないこと"
+            "拒否された編集操作 {edit:?} でセッション状態が 1 ビットも変わらないこと"
         );
     }
 
@@ -1274,9 +1280,9 @@ fn e67_invalid_dag_edits_refused_without_corrupting_state() {
         .unwrap_err();
     assert_eq!(invalid_code(&err_empty), Some(IssueCode::BadInput));
 
-    // 0 入力の `image.blank` が背骨の根にある文書（M22 段 3 レイヤー展開文書）：
+    // 0 入力の `image.blank` がメインチェーンのルートにある文書（M22 段 3 レイヤー展開文書）：
     // `image.blank` 自体（NodeId(1)）の RemoveNode / MoveNode は引き続き BadGraph で保護され、
-    // AddNode はキャンバス起点直後へ安全に挿入できる。非 `image.blank` の 0 入力根は 3 手すべて BadGraph。
+    // AddNode はキャンバス起点直後へ安全に挿入できる。非 `image.blank` の 0 入力根は 3 操作すべて BadGraph。
     let mut g_blank = Graph::new_single();
     g_blank.nodes.push(kura_engine::Node {
         id: NodeId(1),
@@ -1445,7 +1451,7 @@ fn e67_invalid_dag_edits_refused_without_corrupting_state() {
     assert_eq!(invalid_code(&err_lim), Some(IssueCode::TooLarge));
 }
 
-/// E67-5：枝上の巨大な `paint.actions`（複数 `AppendLog` チャンク）が、他枝の追加・移動・削除・入力管理を
+/// E67-5：ブランチ上の巨大な `paint.actions`（複数 `AppendLog` チャンク）が、他枝の追加・移動・削除・入力管理を
 /// 繰り返しても `Snapshot::shares_node`（`Arc<SNode>`）と `Plan::shares_node`（`Arc<PlannedNode>`）の
 /// 両方で共有され続け、`NodeCache` ヒットも保たれること。
 #[test]
@@ -1539,7 +1545,7 @@ fn e67_arc_sharing_and_incremental_plan_reuse_across_branch_edits() {
     let paint_fp = fps0.nodes[&huge_paint];
     assert!(cache.contains(&paint_fp));
 
-    // レイヤー 2 追加 → 背骨フィルタ追加 → 入力スロット追加/掃除 → レイヤー 2 削除
+    // レイヤー 2 追加 → メインチェーンフィルタ追加 → 入力スロット追加/掃除 → レイヤー 2 削除
     let blend2 = sess
         .commit(
             &engine,
@@ -1581,7 +1587,7 @@ fn e67_arc_sharing_and_incremental_plan_reuse_across_branch_edits() {
     assert!(sess.head().shares_node(&snap0, huge_paint));
     assert!(plan1.shares_node(&plan0, huge_paint));
 
-    // 背骨へフィルタ追加（blend1 と blend2 の間）
+    // メインチェーンへフィルタ追加（blend1 と blend2 の間）
     sess.commit(
         &engine,
         Edit::AddNode {
@@ -1601,7 +1607,7 @@ fn e67_arc_sharing_and_incremental_plan_reuse_across_branch_edits() {
     assert!(sess.head().shares_node(&snap0, huge_paint));
     assert!(plan2.shares_node(&plan0, huge_paint));
 
-    // レイヤー 2 を RemoveSubgraph で削除してもレイヤー 1 の huge_paint は Arc 共有＋キャッシュ当たり！
+    // レイヤー 2 を RemoveSubgraph で削除してもレイヤー 1 の huge_paint は Arc 共有＋キャッシュヒット！
     let prev_node = sess.head().node(blend2).unwrap().inputs[0];
     sess.commit(
         &engine,
@@ -1629,6 +1635,6 @@ fn e67_arc_sharing_and_incremental_plan_reuse_across_branch_edits() {
         .unwrap();
     assert!(
         r3.stats.hits >= 1 && cache.contains(&paint_fp),
-        "他枝の追加・削除後も huge_paint がキャッシュ当たりを維持する"
+        "他枝の追加・削除後も huge_paint がキャッシュヒットを維持する"
     );
 }

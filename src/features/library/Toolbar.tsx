@@ -51,7 +51,7 @@ interface ToolbarProps {
 }
 
 /**
- * 画面上部のツールバー（Main.dc.html）。ウィンドウのドラッグ領域を兼ねる。
+ * 画面上部のツールバー（Main.dc.html）。ウインドウのドラッグ領域を兼ねる。
  */
 export function Toolbar({
   title,

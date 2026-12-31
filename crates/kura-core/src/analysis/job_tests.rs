@@ -1,4 +1,4 @@
-//! 解析のジョブのテスト（plan.md の tests 11）。固定の段のコーデックと小さな実行の場で、Linux でも回る。
+//! 解析のジョブのテスト（plan.md の tests 11）。固定の段のコーデックと小さな実行コンテキストで、Linux でも回る。
 
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -29,7 +29,7 @@ const WAIT: Duration = Duration::from_secs(30);
 
 type Hook = Arc<dyn Fn(&str) + Send + Sync>;
 
-/// 読んだファイル（中身のハッシュの 16 進）を順に記録し、読む前にフックを呼ぶデコーダ（中身は包んだデコーダで読む）。
+/// 読んだファイル（内容のハッシュの 16 進）を順に記録し、読む前にフックを呼ぶデコーダ（内容は包んだデコーダで読む）。
 struct Watching {
     inner: Arc<dyn Decoder>,
     log: Arc<Mutex<Vec<String>>>,
@@ -147,7 +147,7 @@ impl Decoder for Watching {
         self.inner
             .decode_stream(src, format, opts, limits, shape, out, mon)
     }
-    /// 流して読む（音声の解析のジョブ。M13 段 2）も、読んだものとして記録してフックを呼ぶ。
+    /// ストリーミングで読む（音声の解析のジョブ。M13 段 2）も、読んだものとして記録してフックを呼ぶ。
     fn decode_stream_file(
         &self,
         path: &Path,
@@ -171,7 +171,7 @@ impl Decoder for Watching {
     }
 }
 
-/// 決まったコーデックの組と予算を返すファクトリ。
+/// 決まったコーデックセットと予算を返すファクトリ。
 struct TestFactory {
     codecs: CodecSet,
     budget: u64,
@@ -234,7 +234,7 @@ impl Env {
         Self::with(|log, _| watched_set(log, None, Vec::new()), 64 << 20)
     }
 
-    /// コーデックの組を `make(記録, ライブラリ)` で作る。
+    /// コーデックセットを `make(記録, ライブラリ)` で作る。
     fn with(
         make: impl FnOnce(&Arc<Mutex<Vec<String>>>, &Arc<Library>) -> CodecSet,
         budget: u64,
@@ -272,7 +272,7 @@ impl Env {
         }
     }
 
-    /// 中身 `body` のアイテムを入れる（ハッシュは中身から。新しい順は ID の大きい順）。中身のハッシュの 16 進を返す。
+    /// 内容 `body` のアイテムを入れる（ハッシュは内容から。新しい順は ID の大きい順）。内容のハッシュの 16 進を返す。
     fn add(&self, id: i64, kind: &str, ext: &str, body: &[u8]) -> String {
         let hash = *blake3::hash(body).as_bytes();
         let path = self.library.layout().content_path(&hash, ext);
@@ -294,7 +294,7 @@ impl Env {
         hex(&hash)
     }
 
-    /// 解析のジョブを積んで、終わるまで待つ。最後の解析のジョブを返す。
+    /// 解析のジョブを投入して、終わるまで待つ。最後の解析のジョブを返す。
     fn run(&self) -> JobRecord {
         self.run_within(WAIT)
     }
@@ -329,14 +329,14 @@ impl Env {
             .unwrap()
     }
 
-    /// 中身 `hash_hex` の事実の列 `col`。
+    /// 内容 `hash_hex` の事実の列 `col`。
     fn fact<T: rusqlite::types::FromSql + Send + 'static>(&self, hash_hex: &str, col: &str) -> T {
         self.query(&format!(
             "SELECT f.{col} FROM media_facts f JOIN blobs b ON b.id = f.blob_id WHERE hex(b.hash) = upper('{hash_hex}')"
         ))
     }
 
-    /// 中身を読んだもの（順に）。
+    /// 内容を読んだもの（順に）。
     fn reads(&self) -> Vec<String> {
         self.log
             .lock()
@@ -347,7 +347,7 @@ impl Env {
             .collect()
     }
 
-    /// ヘッダを読もうとした回数（中身を読む前に失敗したものも数える）。
+    /// ヘッダを読もうとした回数（内容を読む前に失敗したものも数える）。
     fn tries(&self) -> usize {
         self.log
             .lock()
@@ -461,7 +461,7 @@ fn analyzes_newest_first_and_marks_ready() {
     assert_eq!(env.fact::<i64>(&noise, "alpha"), 2);
     assert_eq!(env.fact::<i64>(&noise, "colors"), 257);
     assert_eq!(env.fact::<i64>(&noise, "pixel_art"), 0);
-    // 音声：ループ点・レート・深さ・波形の段
+    // 音声：ループ点・レート・深さ・波形のレベル
     assert_eq!(env.fact::<i64>(&song, "has_loop"), 1);
     assert_eq!(
         (
@@ -474,7 +474,7 @@ fn analyzes_newest_first_and_marks_ready() {
     assert_eq!(env.fact::<i64>(&song, "channels"), 1);
     assert!(env.fact::<Option<f64>>(&song, "loudness").is_some());
     assert!(env.library.layout().peaks_path(&song).is_file());
-    // JPEG：読まずに形式から（透過なし・色数は計らない・ドット絵でない・デコーダなし）
+    // JPEG：読まずに形式から（透過なし・色数は計測しない・ドット絵でない・デコーダなし）
     assert_eq!(env.fact::<i64>(&photo, "alpha"), 0);
     assert_eq!(env.fact::<Option<i64>>(&photo, "colors"), None);
     assert_eq!(env.fact::<i64>(&photo, "pixel_art"), 0);
@@ -516,7 +516,7 @@ fn prioritized_items_go_first() {
     assert_eq!(env.reads(), [a, c, b]);
 }
 
-/// 中止したら、解いていた 1 件と残りは pending のまま（書きためた分は書く）。書く前に落ちても（書き込みの失敗）pending のまま。
+/// 中止したら、解いていた 1 件と残りは pending のまま（書きためたものは書く）。書く前に落ちても（書き込みの失敗）pending のまま。
 #[test]
 fn cancel_or_crash_leaves_items_pending() {
     let manager: Arc<OnceLock<Arc<JobManager>>> = Arc::new(OnceLock::new());
@@ -524,7 +524,7 @@ fn cancel_or_crash_leaves_items_pending() {
     let reads = Arc::new(AtomicUsize::new(0));
     let r = reads.clone();
     let hook: Hook = Arc::new(move |_| {
-        // 2 件目を読んでいる途中で中止を頼む
+        // 2 件目を読んでいる途中で中止を要求する
         if r.fetch_add(1, Ordering::SeqCst) == 1
             && let Some(jobs) = slot.get()
         {
@@ -569,8 +569,8 @@ fn cancel_or_crash_leaves_items_pending() {
     );
 }
 
-/// 音声を流して解いている途中で中止すると、解いていたものは捨てて pending のまま（流れのデコード・解析の扇の中止。
-/// M13 段 2 の検証の直し）。前に解いたものは書く。
+/// 音声をストリーミングで解いている途中で中止すると、解いていたものは捨てて pending のまま（ストリーミングデコード・解析のファンアウトの中止。
+/// M13 段 2 の検証後の修正）。前に解いたものは書く。
 #[test]
 fn cancel_while_streaming_audio_leaves_it_pending() {
     let manager: Arc<OnceLock<Arc<JobManager>>> = Arc::new(OnceLock::new());
@@ -578,7 +578,7 @@ fn cancel_while_streaming_audio_leaves_it_pending() {
     let reads = Arc::new(AtomicUsize::new(0));
     let r = reads.clone();
     let hook: Hook = Arc::new(move |_| {
-        // 2 件目を流して読む前に中止を頼む（流れの中で見張りが中止を見る）
+        // 2 件目をストリーミングで読む前に中止を要求する（ストリームの中で監視が中止を見る）
         if r.fetch_add(1, Ordering::SeqCst) == 1
             && let Some(jobs) = slot.get()
         {
@@ -611,7 +611,7 @@ fn cancel_while_streaming_audio_leaves_it_pending() {
     );
 }
 
-/// 同じ中身の結果がそろっていれば、読まずに使う（読み取りの記録の列も変えない）。
+/// 同じ内容の結果がそろっていれば、読まずに使う（読み取りの記録の列も変えない）。
 #[test]
 fn same_content_results_are_reused_without_decoding() {
     let env = Env::new();
@@ -636,7 +636,7 @@ fn same_content_results_are_reused_without_decoding() {
     );
     assert_eq!(result_json(&record)["reused"].as_u64(), Some(2));
 
-    // 波形の段のファイルがなくなっていたら、読み直して作る
+    // 波形のレベルのファイルがなくなっていたら、読み直して作る
     std::fs::remove_file(env.library.layout().peaks_path(&song)).unwrap();
     env.exec("UPDATE items SET analysis_state = 'pending'");
     env.run();
@@ -644,7 +644,7 @@ fn same_content_results_are_reused_without_decoding() {
     assert!(env.library.layout().peaks_path(&song).is_file());
 }
 
-/// 起動のスレッドの `sync_plan` で、前の指紋を置いてから今の指紋と比べる（前の版の Kura から更新した起動の代わり）。
+/// 起動のスレッドの `sync_plan` で、前の指紋を置いてから今の指紋と比べる（前のバージョンの Kura から更新した起動の代わり）。
 fn sync_from(env: &Env, older: PlanFingerprint) -> store::PlanSync {
     let current = PlanFingerprint::current(&kura_engine::analysis::registry().unwrap()).unwrap();
     let old_json = older.to_canonical().unwrap();
@@ -661,7 +661,7 @@ fn sync_from(env: &Env, older: PlanFingerprint) -> store::PlanSync {
         .unwrap()
 }
 
-/// デコーダの識別子が変わって pending に戻したもの（前の組のデコーダで読んだもの）は、同じ中身の結果がそろっていても使い回さず、
+/// デコーダの識別子が変わって pending に戻したもの（前の組のデコーダで読んだもの）は、同じ内容の結果がそろっていても使い回さず、
 /// 今のデコーダで読み直す（E1。docs/data-model.md「解析の読み書き」の「デコーダの識別子が変わったときだけ解き直す」）。
 #[test]
 fn a_decoder_change_rereads_instead_of_reusing_old_results() {
@@ -670,7 +670,7 @@ fn a_decoder_change_rereads_instead_of_reusing_old_results() {
     env.run();
     assert_eq!(env.reads().len(), 1);
     let now: String = env.fact(&img, "decoder");
-    // 前の実行は、今の組にない古いデコーダ（png-rs-dec/0）で読んだことにする（kura の更新でデコーダの版を上げたとき）
+    // 前の実行は、現在のセットにない古いデコーダ（png-rs-dec/0）で読んだことにする（kura の更新でデコーダのバージョンを上げたとき）
     env.exec(&format!(
         "UPDATE media_facts SET decoder = 'png-rs-dec/0';
          UPDATE settings SET value = replace(value, '{now}', 'png-rs-dec/0') WHERE key = 'analysis.decoders';"
@@ -684,7 +684,7 @@ fn a_decoder_change_rereads_instead_of_reusing_old_results() {
     assert_eq!(env.reads().len(), 2, "読み直したあとは読まない");
 }
 
-/// 投影の版が上がったら（古い行）、読まずに結果の表から作り直し、作り直しの印を消す。
+/// 投影のバージョンが上がったら（古い行）、読まずに結果の表から作り直し、作り直しのフラグを消す。
 #[test]
 fn facts_version_bump_reprojects_without_decoding() {
     let env = Env::new();
@@ -692,7 +692,7 @@ fn facts_version_bump_reprojects_without_decoding() {
     let photo = env.add(2, "image", "jpg", b"jpeg");
     env.run();
     assert_eq!(env.reads().len(), 1);
-    // 前の版の Kura の投影（facts_v 0）で書いた行
+    // 前のバージョンの Kura の投影（facts_v 0）で書いた行
     env.exec("UPDATE media_facts SET facts_v = 0, pixel_art = NULL, alpha = NULL, colors = NULL, frame_count = NULL");
     let current = PlanFingerprint::current(&kura_engine::analysis::registry().unwrap()).unwrap();
     let mut older = current.clone();
@@ -705,7 +705,7 @@ fn facts_version_bump_reprojects_without_decoding() {
     assert_eq!(
         env.query::<i64>("SELECT count(*) FROM settings WHERE key = 'analysis.reproject'"),
         0,
-        "作り直し終えたら印を消す"
+        "作り直し終えたらフラグを消す"
     );
     let again = env.run();
     assert_eq!(result_json(&again)["reprojected"].as_u64(), Some(0));
@@ -729,7 +729,7 @@ fn facts_version_bump_reprojects_without_decoding() {
     assert_eq!(env.state(1), "ready");
 }
 
-/// 投影の古い行の走査は、起動のスレッドが計画の指紋（投影の版・ドット絵の規則）の変化を見たときだけ。変わっていなければ、
+/// 投影の古い行の走査は、起動のスレッドが計画の指紋（投影のバージョン・ドット絵の規則）の変化を見たときだけ。変わっていなければ、
 /// ジョブは動くたびに事実の表を走査しない（D3）。
 #[test]
 fn reprojection_waits_for_the_projection_to_change() {
@@ -742,7 +742,7 @@ fn reprojection_waits_for_the_projection_to_change() {
     assert_eq!(env.fact::<i64>(&img, "facts_v"), 0);
 }
 
-/// 読めないものは失敗を記録し、指紋が変わるか頼まれるまで読み直さない。
+/// 読めないものは失敗を記録し、指紋が変わるか要求されるまで読み直さない。
 #[test]
 fn failure_is_recorded_and_not_retried_until_fingerprint_changes() {
     let env = Env::new();
@@ -756,7 +756,7 @@ fn failure_is_recorded_and_not_retried_until_fingerprint_changes() {
     assert_eq!(env.tries(), tried, "失敗したものは読み直さない");
     assert_eq!(env.state(1), "failed");
 
-    // 画像の解析の版が変わった（起動のスレッドの sync_plan）
+    // 画像の解析のバージョンが変わった（起動のスレッドの sync_plan）
     let registry = kura_engine::analysis::registry().unwrap();
     let current = PlanFingerprint::current(&registry).unwrap();
     let mut older = current.clone();
@@ -784,7 +784,7 @@ fn failure_is_recorded_and_not_retried_until_fingerprint_changes() {
     assert_eq!(env.tries(), tried + 1);
     assert_eq!(env.state(1), "failed");
 
-    // 利用者が頼んだ（retry_analysis）
+    // 利用者が要求した（retry_analysis）
     env.library
         .db()
         .write(|tx| store::retry_failed(tx, &[1]))
@@ -793,13 +793,13 @@ fn failure_is_recorded_and_not_retried_until_fingerprint_changes() {
     assert_eq!(env.tries(), tried + 2);
 }
 
-/// 固定の段の SVG のデコーダを、`/bin/sh -c script` の偽の働き手（時間の上限 `ms`）に頼む形に差し替えた組。
+/// 固定の段の SVG のデコーダを、`/bin/sh -c script` のダミーのワーカー（時間の上限 `ms`）に要求する形に差し替えた組。
 fn svg_worker_set(log: &Arc<Mutex<Vec<String>>>, script: &str, ms: u64) -> CodecSet {
     use crate::codec_ext::svg_worker::WorkerCommand;
     svg_worker_set_with(log, WorkerCommand::new("/bin/sh", ["-c", script]), ms)
 }
 
-/// 固定の段の SVG のデコーダを、`worker` の働き手（時間の上限 `ms`）に頼む形に差し替えた組。
+/// 固定の段の SVG のデコーダを、`worker` のワーカー（時間の上限 `ms`）に要求する形に差し替えた組。
 fn svg_worker_set_with(
     log: &Arc<Mutex<Vec<String>>>,
     worker: crate::codec_ext::svg_worker::WorkerCommand,
@@ -873,9 +873,9 @@ fn svg_worker_time_limits_fail_the_item_and_cancel_stops_the_child() {
     assert_eq!(env.state(1), "pending");
 }
 
-/// M11 の 3 回目の確認 W2：SVG の働き手を使えない（別のビルド・起動できない）のはアイテムのせいではない。そのアイテムは
-/// 失敗にせず（pending のまま）、書きためた分を書いて処理中の印を消し、ジョブを失敗にしてその場で止める（同じアイテムを
-/// 拾い続けない）。次にジョブを積めばやり直す（1 回の実行で働き手を 1 回だけ起動する）。
+/// M11 の 3 回目の確認 W2：SVG のワーカーを使えない（別のビルド・起動できない）のはアイテムのせいではない。そのアイテムは
+/// 失敗にせず（pending のまま）、書きためたものを書いて処理中のフラグを消し、ジョブを失敗にしてその場で止める（同じアイテムを
+/// 取得し続けない）。次にジョブを投入すればやり直す（1 回の実行でワーカーを 1 回だけ起動する）。
 #[test]
 fn an_unavailable_svg_worker_leaves_the_item_pending_and_stops_the_job() {
     use crate::codec_ext::svg_worker::{WORKER_ARG, WorkerCommand};
@@ -886,7 +886,7 @@ fn an_unavailable_svg_worker_leaves_the_item_pending_and_stops_the_job() {
             .map(|t| t.lines().count())
             .unwrap_or(0)
     };
-    // 前の版のやり取り（版 1）で答える働き手（動かしたまま置き換えた前のビルド）
+    // 前のバージョンのやり取り（バージョン 1）で応答するワーカー（動かしたまま置き換えた前のビルド）
     let script = format!(
         r"echo x >> '{}'; cat >/dev/null; printf 'KURASVG<\001\000\000\000\000\000\000\000'",
         count.display()
@@ -900,18 +900,18 @@ fn an_unavailable_svg_worker_leaves_the_item_pending_and_stops_the_job() {
         assert_eq!(record.state, JobState::Failed, "{round}");
         let message = record.message.unwrap_or_default();
         assert!(
-            message.contains("SVG を読む働き手") && message.contains("解析を止めました"),
+            message.contains("SVG を読むワーカー") && message.contains("解析を止めました"),
             "{message}"
         );
         assert_eq!(record.error_code.as_deref(), Some("ToolFailed"));
         assert_eq!(env.state(2), "pending", "{round}: 失敗にしない");
-        assert_eq!(env.state(3), "ready", "{round}: 先に解いた分は書く");
+        assert_eq!(env.state(3), "ready", "{round}: 先に解いた部分は書く");
         assert_eq!(env.state(1), "pending", "{round}: その場で止める");
         assert_eq!(spawned(), round, "1 回の実行で起動は 1 回");
         let mark: i64 = env.query(&format!(
             "SELECT COUNT(*) FROM settings WHERE key = '{INFLIGHT_KEY}'"
         ));
-        assert_eq!(mark, 0, "処理中の印を消す");
+        assert_eq!(mark, 0, "処理中のフラグを消す");
     }
     let facts: i64 = env.query(&format!(
         "SELECT COUNT(*) FROM media_facts f JOIN blobs b ON b.id = f.blob_id WHERE hex(b.hash) = upper('{svg}')"
@@ -970,7 +970,7 @@ fn too_large_fails_without_acquiring() {
     assert_eq!(runtime.budget().used().unwrap(), 0);
 }
 
-/// 波形の段のファイルは DB に書く前に置く（書き込みが失敗してもファイルはあり、アイテムは pending のまま）。
+/// 波形のレベルのファイルは DB に書く前に置く（書き込みが失敗してもファイルはあり、アイテムは pending のまま）。
 #[test]
 fn peaks_file_written_before_commit() {
     let env = Env::new();
@@ -1005,7 +1005,7 @@ fn peaks_file_written_before_commit() {
         (encoding.as_str(), output_len, has_output),
         ("binary", bytes.len() as i64, false)
     );
-    // 置き場の一時ファイルは残さない
+    // ストアの一時ファイルは残さない
     let leftovers: Vec<_> = std::fs::read_dir(env.library.layout().staging_dir())
         .unwrap()
         .filter_map(|e| e.ok())
@@ -1014,7 +1014,7 @@ fn peaks_file_written_before_commit() {
     assert!(leftovers.is_empty());
 }
 
-/// OS のデコーダ（Platform の段）で読むときは、読む前に処理中の印を付けてコミットし、書いたら消す。前の実行が印を残して
+/// OS のデコーダ（Platform の段）で読むときは、読む前に処理中のフラグを付けてコミットし、書いたら消す。前の実行がフラグを残して
 /// 終わっていたら（読んでいる途中で落ちた）、そのアイテムを failed（crashed）にして先へ進む。
 #[test]
 fn os_decoder_marks_the_item_before_reading_and_a_crash_fails_it() {
@@ -1060,14 +1060,14 @@ fn os_decoder_marks_the_item_before_reading_and_a_crash_fails_it() {
         .iter()
         .map(|m| m.as_deref().and_then(|j| serde_json::from_str(j).ok()))
         .collect();
-    assert_eq!(marks[0], None, "固定の段では印を付けない");
+    assert_eq!(marks[0], None, "固定の段ではフラグを付けない");
     assert_eq!(
         marks[1],
         Some(Inflight {
             id: 1,
             hash: bmp.clone()
         }),
-        "OS のデコーダで読む前に印をコミットしている"
+        "OS のデコーダで読む前にフラグをコミットしている"
     );
     assert_eq!(
         env.query::<i64>("SELECT count(*) FROM settings WHERE key = 'analysis.inflight'"),
@@ -1112,9 +1112,9 @@ fn os_decoder_marks_the_item_before_reading_and_a_crash_fails_it() {
     );
 }
 
-/// M11 の確かめ C1：印を付けるかは、コーデックの組にその形式の Platform のデコーダがあるかで決める（どの段が読むかは読む前に
-/// 分からない）。アプリの組では、固定の段が先に読む形式（WAV・AIFF・Ogg・m4a・PSD など）の後ろの段に AudioToolbox・ImageIO が
-/// あるので、それらも読む前に印を付け、強制終了ならその 1 件は crashed になる（docs/data-model.md §4「解析の読み書き」）。
+/// M11 の確認 C1：フラグを付けるかは、コーデックセットにその形式の Platform のデコーダがあるかで決める（どの段が読むかは読む前に
+/// 分からない）。アプリのコーデックセットでは、固定の段が先に読む形式（WAV・AIFF・Ogg・m4a・PSD など）の後ろの段に AudioToolbox・ImageIO が
+/// あるので、それらも読む前にフラグを付け、強制終了ならその 1 件は crashed になる（docs/data-model.md §4「解析の読み書き」）。
 #[test]
 fn the_mark_covers_formats_a_platform_decoder_could_read_even_when_a_fixed_stage_reads_them() {
     let seen: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
@@ -1136,7 +1136,7 @@ fn the_mark_covers_formats_a_platform_decoder_could_read_even_when_a_fixed_stage
                     .unwrap();
                 s.lock().unwrap().push(mark);
             });
-            // png の後ろの段に偽の OS のデコーダを置く（読むのは前の段の固定の png）
+            // png の後ろの段にダミーの OS のデコーダを置く（読むのは前の段の固定の png）
             let fake = FakePlatformDecoder::new(
                 "fake-imageio-dec/1",
                 &["png"],
@@ -1165,7 +1165,7 @@ fn the_mark_covers_formats_a_platform_decoder_could_read_even_when_a_fixed_stage
             id: 1,
             hash: pngh.clone()
         })],
-        "固定の段が読む形式でも、組に OS のデコーダがあれば読む前に印をコミットしている"
+        "固定の段が読む形式でも、組に OS のデコーダがあれば読む前にフラグをコミットしている"
     );
     assert!(
         env.fact::<String>(&pngh, "decoder")
@@ -1179,7 +1179,7 @@ fn the_mark_covers_formats_a_platform_decoder_could_read_even_when_a_fixed_stage
     );
 }
 
-/// OS のデコーダで読んだあとに落ちずに失敗した（波形の段を書けない）ときは、処理中の印を消してジョブを失敗にする
+/// OS のデコーダで読んだあとに落ちずに失敗した（波形のレベルを書けない）ときは、処理中のフラグを消してジョブを失敗にする
 /// （次に動いたときに crashed と取り違えない。アイテムは pending のまま）。
 #[test]
 fn an_error_after_marking_clears_the_mark() {
@@ -1201,7 +1201,7 @@ fn an_error_after_marking_clears_the_mark() {
         64 << 20,
     );
     let song = env.add(1, "audio", "opus", b"OggS fake opus");
-    // 波形の段の置き場を塞ぐ
+    // 波形のレベルのストアを塞ぐ
     let peaks_dir = env
         .library
         .layout()
@@ -1227,7 +1227,7 @@ fn an_error_after_marking_clears_the_mark() {
     );
 }
 
-/// 知らない種類（DB の CHECK を外して入れたもの）・知らない拡張子は読まずに failed（unsupported）にし、ほかは止めずに解く。
+/// 未知の種類（DB の CHECK を外して入れたもの）・未知の拡張子は読まずに failed（unsupported）にし、ほかは止めずに解く。
 #[test]
 fn unknown_kinds_and_formats_fail_without_stopping() {
     let env = Env::new();
@@ -1247,8 +1247,8 @@ fn unknown_kinds_and_formats_fail_without_stopping() {
 }
 
 /// 読み取りの記録は結果の表に kura.read として残り、読まずに計画を立てるのに使う。
-/// 解析のジョブが書いた格子の推定（`image.sprite_grid`）を、素材の欄（`asset::get`）が同じ形で読む（書き手と読み手。
-/// 格子のシートの「推定を使う」。M12）。コマの数は中身のあるセルの数（末尾の 2 つが空）。透過も 256 色以下でもない
+/// 解析のジョブが書いた格子の推定（`image.sprite_grid`）を、素材の欄（`asset::get`）が同じ形で読む（書き込み側と読み取り側。
+/// 格子のシートの「推定を使う」。M12）。コマの数は内容のあるセルの数（末尾の 2 つが空）。透過も 256 色以下でもない
 /// 写真は段 2 に入らないので推定がない。
 #[test]
 fn the_sprite_grid_written_by_the_job_is_the_asset_grid_estimate() {
@@ -1326,7 +1326,7 @@ fn read_record_is_kept_with_the_results() {
     ));
 }
 
-/// HEIC・HEIF の偽の OS のデコーダ（段は Platform。決定 15 のテスト）：中身の先頭が `ALPHA` ならアルファのある形（読むと
+/// HEIC・HEIF のダミーの OS のデコーダ（段は Platform。決定 15 のテスト）：内容の先頭が `ALPHA` ならアルファのある形（読むと
 /// 二値の透過のスプライト）、`BROKEN` なら見出しも読めない（壊れたファイル）、ほかは不透明な形（読むと不透明な乱数）。
 /// 見出し（形）を読む前に `on_shape` を呼ぶ。
 struct FakeHeif {
@@ -1426,7 +1426,7 @@ fn search(env: &Env, text: &str) -> Vec<u32> {
     ids
 }
 
-/// 見出し（形）を読んだもの（中身のハッシュの 16 進。順に）。
+/// 見出し（形）を読んだもの（内容のハッシュの 16 進。順に）。
 fn headers(env: &Env) -> Vec<String> {
     env.log
         .lock()
@@ -1436,7 +1436,7 @@ fn headers(env: &Env) -> Vec<String> {
         .collect()
 }
 
-/// 固定の段の JPEG のデコーダと、見出しを読む前に処理中の印を記録する偽の HEIC・HEIF のデコーダを足した環境。
+/// 固定の段の JPEG のデコーダと、見出しを読む前に処理中のフラグを記録するダミーの HEIC・HEIF のデコーダを足した環境。
 fn heif_env(seen: &Arc<Mutex<Vec<Option<Inflight>>>>) -> Env {
     let s = seen.clone();
     Env::with(
@@ -1473,8 +1473,8 @@ fn heif_env(seen: &Arc<Mutex<Vec<Option<Inflight>>>>) -> Env {
 }
 
 /// 決定 15：HEIC・HEIF は見出しだけを読み、アルファを持つものだけを読んで解析する（透過・色数・ドット絵。検索の
-/// `透過:あり` に入る）。ほかの HEIC・HEIF と、見出しを読めないものは読まずに形式から書く（透過なし・色数は計らない・
-/// デコーダなし）。JPEG は見出しも読まない。見出しは OS のデコーダで読むので、読む前に処理中の印をコミットする。
+/// `透過:あり` に入る）。ほかの HEIC・HEIF と、見出しを読めないものは読まずに形式から書く（透過なし・色数は計測しない・
+/// デコーダなし）。JPEG は見出しも読まない。見出しは OS のデコーダで読むので、読む前に処理中のフラグをコミットする。
 #[test]
 fn heic_with_alpha_is_read_and_other_photos_come_from_the_format() {
     let seen: Arc<Mutex<Vec<Option<Inflight>>>> = Arc::default();
@@ -1535,7 +1535,7 @@ fn heic_with_alpha_is_read_and_other_photos_come_from_the_format() {
     assert_eq!(search(&env, "透過:あり"), [1]);
     assert_eq!(search(&env, "透過:なし"), [2, 3, 4, 5]);
 
-    // 見出しを読む前に、そのアイテムの処理中の印がコミットされている（読む前の見出しも、アルファのある HEIC を読む中の
+    // 見出しを読む前に、そのアイテムの処理中のフラグがコミットされている（読む前の見出しも、アルファのある HEIC を読む中の
     // 見出しも）。終えたら消す
     let seen = seen.lock().unwrap().clone();
     let hash_of = |id: i64| match id {
@@ -1546,7 +1546,7 @@ fn heic_with_alpha_is_read_and_other_photos_come_from_the_format() {
     };
     assert!(seen.len() >= 4, "{seen:?}");
     for mark in &seen {
-        let mark = mark.as_ref().expect("見出しを読む前に印がある");
+        let mark = mark.as_ref().expect("見出しを読む前にフラグがある");
         assert_eq!(mark.hash, hash_of(mark.id));
     }
     assert_eq!(
@@ -1630,7 +1630,7 @@ fn a_plan_change_rechecks_heic_written_from_the_format() {
     assert_eq!(env.fact::<i64>(&opaque, "alpha"), 0);
     assert_eq!(search(&env, "透過:あり"), [1]);
 
-    // 投影の版が上がった：読まずに作り直す（読んだ HEIC は結果の表から、見出しで決めたものと JPEG は形式から）
+    // 投影のバージョンが上がった：読まずに作り直す（読んだ HEIC は結果の表から、見出しで決めたものと JPEG は形式から）
     env.exec(
         "UPDATE media_facts SET facts_v = 0, alpha = NULL, colors = NULL, pixel_art = NULL, frame_count = NULL",
     );
@@ -1649,9 +1649,9 @@ fn a_plan_change_rechecks_heic_written_from_the_format() {
     }
 }
 
-/// M13 段 2：音声は流して解き、結果の行（正規の形）・事実・読み取りの記録・値のダイジェストが、値に読んで `analyze_many` した
-/// 参照と同じ（WAV・AIFF・FLAC・Ogg Vorbis・m4a（ALAC・AAC）・MP3。長さが上限しか分からない MP3・AAC は波形の段を
-/// 最も細かい段から作って終わりの長さの引数に合わせる）。値を組んで読まない（`decode_file` を呼ばない）。
+/// M13 段 2：音声はストリーミングで解き、結果の行（正規の形）・事実・読み取りの記録・値のダイジェストが、値に読んで `analyze_many` した
+/// 参照と同じ（WAV・AIFF・FLAC・Ogg Vorbis・m4a（ALAC・AAC）・MP3。長さが上限しか分からない MP3・AAC は波形のレベルを
+/// 最も細かいレベルから作って終わりの長さの引数に合わせる）。値を組んで読まない（`decode_file` を呼ばない）。
 #[test]
 fn streamed_results_equal_whole_results() {
     use super::facts::ReadRecord;
@@ -1782,13 +1782,13 @@ fn streamed_results_equal_whole_results() {
     }
 }
 
-/// M13 段 2：長い音声も流して解く。10 分の合成の WAV（8 kHz モノラル）を実際に流し、事実が値の長さで書かれる。値の 3 倍の
-/// 見積もり（前の上限）を超える予算の小さな場でも、流れの見積もりは長さによらないので解ける。
+/// M13 段 2：長い音声もストリーミングで解く。10 分の合成の WAV（8 kHz モノラル）を実際に流し、事実が値の長さで書かれる。値の 3 倍の
+/// 見積もり（前の上限）を超える予算の小さな場でも、ストリームの見積もりは長さによらないので解ける。
 #[test]
 fn long_audio_is_analyzed_by_streaming() {
     let frames = 8_000 * 600;
     let body = wav(frames, None);
-    // 値は 19 MB（f32）。予算 24 MiB（1 件の上限は 12 MiB）では値を持って解けないが、流れなら収まる
+    // 値は 19 MB（f32）。予算 24 MiB（1 件の上限は 12 MiB）では値を持って解けないが、ストリーミングなら収まる
     let env = Env::with(|log, _| watched_set(log, None, Vec::new()), 24 << 20);
     let hash = env.add(1, "audio", "wav", &body);
     let job = env.run();
@@ -1802,7 +1802,7 @@ fn long_audio_is_analyzed_by_streaming() {
     assert!(env.reads().contains(&hash));
 }
 
-/// 形は WAV の固定の段と同じに読むが、流して読むと `Unsupported` を返す段（後ろの段へ回るときの見積もりのテスト）。
+/// 形は WAV の固定の段と同じに読むが、ストリーミングで読むと `Unsupported` を返す段（後ろの段へ回るときの見積もりのテスト）。
 struct RefusingStream(Arc<dyn Decoder>);
 
 impl Decoder for RefusingStream {
@@ -1832,7 +1832,7 @@ impl Decoder for RefusingStream {
         _limits: &Limits,
         _mon: &dyn Monitor,
     ) -> Result<Value, EngineError> {
-        Err(EngineError::Unsupported("この段では読まない".into()))
+        Err(EngineError::Unsupported("まだ対応していない".into()))
     }
     fn streams(&self, _format: &str) -> bool {
         true
@@ -1847,11 +1847,11 @@ impl Decoder for RefusingStream {
         _out: &mut kura_engine::codec::DecodeOut<'_>,
         _mon: &dyn Monitor,
     ) -> Result<(), EngineError> {
-        Err(EngineError::Unsupported("この段では読まない".into()))
+        Err(EngineError::Unsupported("まだ対応していない".into()))
     }
 }
 
-/// M13 段 2 の検証の直し：形を読んだ段が流して読む途中で `Unsupported` を返したら、次の段で形を読み直し、その段の見積もりで
+/// M13 段 2 の検証後の修正：形を読んだ段がストリーミングで読む途中で `Unsupported` を返したら、次の段で形を読み直し、その段の見積もりで
 /// 確保し直して解く（`decode_stream_path` が次の段へ回るのと同じ。読み取りの記録は次の段のもの）。
 #[test]
 fn a_stage_refusing_the_stream_falls_through_to_the_next_stage() {
@@ -1880,8 +1880,8 @@ fn a_stage_refusing_the_stream_falls_through_to_the_next_stage() {
     assert!(env.reads().contains(&hash));
 }
 
-/// M13 段 2 の検証の直し：アプリの組（AudioToolbox が WAV・AIFF も読む）と同じく、後ろの段に WAV も読む Platform の音声
-/// デコーダ（形を読むのも流して読むのもファイルの長さで見積もる）を置いても、WAV は実際に読む前の段（固定の WAV）の
+/// M13 段 2 の検証後の修正：アプリのコーデックセット（AudioToolbox が WAV・AIFF も読む）と同じく、後ろの段に WAV も読む Platform の音声
+/// デコーダ（形を読むのもストリーミングで読むのもファイルの長さで見積もる）を置いても、WAV は実際に読む前の段（固定の WAV）の
 /// 見積もりで解く。予算 24 MiB（1 件の上限 12 MiB）で 10 分・20 分の WAV（9.6 MB・19.2 MB）が ready になり、読む間に確保
 /// している量はファイルの長さによらない（前は後ろの段の長さで見積もり、どちらも too_large だった）。
 #[test]
@@ -1924,7 +1924,7 @@ fn a_later_platform_stage_does_not_size_the_wav_estimate() {
     );
     let short = env.add(1, "audio", "wav", &wav(8_000 * 600, None));
     let long = env.add(2, "audio", "wav", &wav(8_000 * 1_200, None));
-    // 30 分ぶんの標本をデバッグのビルドで解くので、全体のテストの重い中では 30 秒を超えることがある
+    // 30 分ぶんのサンプルをデバッグのビルドで解くので、全体のテストの重い中では 30 秒を超えることがある
     let job = env.run_within(Duration::from_secs(180));
     assert_eq!(job.state, JobState::Done, "{:?}", job.message);
     for (id, hash) in [(1, &short), (2, &long)] {
@@ -1933,7 +1933,7 @@ fn a_later_platform_stage_does_not_size_the_wav_estimate() {
     }
     let used = used.lock().unwrap().clone();
     assert_eq!(used.len(), 2, "{used:?}");
-    // 2 つの長さの差は 9.6 MB。確保の差は波形の段の結果の見積もりだけ（1 MiB 未満）
+    // 2 つの長さの差は 9.6 MB。確保の差は波形のレベルの結果の見積もりだけ（1 MiB 未満）
     assert!(
         used[0].abs_diff(used[1]) < 1 << 20 && used.iter().all(|&u| u <= 12 << 20),
         "確保が長さで伸びた：{used:?}"

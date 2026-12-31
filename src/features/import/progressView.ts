@@ -59,7 +59,7 @@ export function progressView(job: JobProgress): ProgressView {
       if (result && result.failed > 0) {
         parts.push(t.failures(formatCount(result.failed)));
       }
-      // 拡張子は対応しているが中身が違うもの（Aseprite でない .ase など。M11 より前の結果にはない）
+      // 拡張子は対応しているが内容が違うもの（Aseprite でない .ase など。M11 より前の結果にはない）
       if (result?.rejected && result.rejected.length > 0) {
         parts.push(t.rejected(formatCount(result.rejected.length)));
       }
@@ -91,7 +91,7 @@ export function progressView(job: JobProgress): ProgressView {
 }
 
 /**
- * 保存のジョブ（`kind = 'edit'`）。終わったらカプセルから消すので、終わった状態は持たない（知らせはエディタの保存の流れ）。待っている
+ * 保存のジョブ（`kind = 'edit'`）。終わったらカプセルから消すので、終わった状態は持たない（通知はエディタの保存の流れ）。待っている
  * 間も止められる（待ちのジョブは一時停止の指示でそのまま一時停止になる）。
  */
 export function saveProgressView(job: SaveJob): ProgressView {

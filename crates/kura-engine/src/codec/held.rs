@@ -1,27 +1,27 @@
-//! 読み手が音声でない部分で持つ量を、ファイルの頭だけを見て安く数える（M13 段 2 の検証の直し。[`Held`]）。
+//! リーダーが音声でない部分で持つ量を、ファイルのヘッダだけを見て安く数える（M13 段 2 の検証後の修正。[`Held`]）。
 //!
-//! 読み手は、開くときにタグ・箱・頭のパケットを読み込み、読み終えるまで持ち続ける（Ogg の頭のパケットのコメントと
-//! METADATA_BLOCK_PICTURE、m4a のサンプルの表と 7 つのキーのタグ。M16 段 1 の自作の FLAC の読み手は VORBIS_COMMENT のタグだけで、
-//! PICTURE・APPLICATION・SEEKTABLE・CUESHEET は読み飛ばす。前の symphonia の読み手（段 10 で外した）は m4a の moov と ilst の
+//! リーダーは、開くときにタグ・ボックス・先頭のパケットを読み込み、読み終えるまで持ち続ける（Ogg のヘッダのパケットのコメントと
+//! METADATA_BLOCK_PICTURE、m4a のサンプルの表と 7 つのキーのタグ。M16 段 1 の自作の FLAC のリーダーは VORBIS_COMMENT のタグだけで、
+//! PICTURE・APPLICATION・SEEKTABLE・CUESHEET は読み飛ばす。前の symphonia のリーダー（段 10 で外した）は m4a の moov と ilst の
 //! covr も持った）。
-//! 形を読む間・流して読む間の作業領域の見積もり（`CodecSet::shape_path_staged`・`stage_stream_work_bytes`）に、ここで数えた量を
-//! 足す。数えるのは箱・ページの頭と、数を決める数バイトだけ（中身は読まずにシークで飛ばす。Ogg の頭のページは CRC を照らす
+//! 形を読む間・ストリーミングで読む間の作業領域の見積もり（`CodecSet::shape_path_staged`・`stage_stream_work_bytes`）に、ここで数えた量を
+//! 足す。数えるのはボックス・ページのヘッダと、数を決める数バイトだけ（内容は読まずにシークで飛ばす。Ogg のヘッダのページは CRC を照合する
 //! ために読むが、確保は 1 ページ分だけ）。
 //!
-//! 量は実測（数える確保器。realloc は写す間に前と新しい領域を両方持つと数える。tests/stream_held.rs・kura-devtools の
+//! 量は実測（数える確保器。realloc はコピーする間に前と新しい領域を両方持つと数える。tests/stream_held.rs・kura-devtools の
 //! mem_smoke）に合わせた上からの見積もり：
-//! - コメント・タグの中身：[`TEXT_FACTOR`] 倍（Ogg はパケットを組み立てる写し、文字はタグとその写しを持つ）。
+//! - コメント・タグの内容：[`TEXT_FACTOR`] 倍（Ogg はパケットを組み立てるコピー、文字はタグとそのコピーを持つ）。
 //! - コメント・タグ 1 つあたり [`ITEM_COST`]（タグの構造と小さな確保）。数はコメントの数の欄を、残りの長さで入りうる数
 //!   （1 つ 4 バイト以上）で抑える。
-//! - m4a（[`mp4`]）：サンプルの表・moof の中身とタグの値（[`mp4`] の説明）。FLAC の VORBIS_COMMENT は箱の 1 倍（読む間だけ）と
+//! - m4a（[`mp4`]）：サンプルの表・moof の内容とタグの値（[`mp4`] の説明）。FLAC の VORBIS_COMMENT はブロックの 1 倍（読む間だけ）と
 //!   タグ（読めない UTF-8 を置き換えると最大 3 倍）で、コメントの倍率の内。
-//! - 読み手そのものの緩衝（[`READER`]）。
-//! - Vorbis の codebook の表：自作の読み手の `vorbis::dec::codebook::setup_table_bytes` で、setup の静的な表は開いている間
-//!   （形を読む間も）、復号の表は流して読む間だけ。setup が [`SETUP_MAX`] を超えて組み立てられないときは、読み口が受け付ける
+//! - リーダーそのものの緩衝（[`READER`]）。
+//! - Vorbis の codebook の表：自作のリーダーの `vorbis::dec::codebook::setup_table_bytes` で、setup の静的な表は開いている間
+//!   （形を読む間も）、復号の表はストリーミングで読む間だけ。setup が [`SETUP_MAX`] を超えて組み立てられないときは、リーダーが受け付ける
 //!   上限（`min(max_value_bytes, 256 MiB)`）とみなす。
 //!
-//! 数えられない頭（壊れた箱・違う形式）は、そこまでの量を返す（読み手はそこで断るか、読み飛ばしたところで止まる）。
-//! I/O の誤りだけを返す。
+//! 数えられないヘッダ（壊れたボックス・違う形式）は、そこまでの量を返す（リーダーはそこで拒否するか、読み飛ばしたところで止まる）。
+//! I/O のエラーだけを返す。
 
 use std::io::SeekFrom;
 
@@ -29,20 +29,20 @@ use crate::codec::ReadSeek;
 use crate::error::EngineError;
 use crate::limits::Limits;
 
-/// 読み手が音声でない部分で持つ量（バイト。[`crate::codec::Decoder::held_bytes`]）。
+/// リーダーが音声でない部分で持つ量（バイト。[`crate::codec::Decoder::held_bytes`]）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Held {
-    /// 開いた読み手が持ち続ける量（形を読む間も、流して読む間も）。
+    /// 開いたリーダーが持ち続ける量（形を読む間も、ストリーミングで読む間も）。
     pub open: u64,
-    /// 流して読む間だけ、それに足して持つ量（デコーダの表。Vorbis の codebook のうち、`stream_work_bytes` が見込む分を
-    /// 超える分）。
+    /// ストリーミングで読む間だけ、それに足して持つ量（デコーダの表。Vorbis の codebook のうち、`stream_work_bytes` が見込む量を
+    /// 超える量）。
     pub decode: u64,
 }
 
-/// 自作の Vorbis の読み手（`ogg-vorbis-kura-dec/1`。`vorbis::dec::codebook::setup_table_bytes`）の codebook の表の量
-/// （開いている間、流して読む間）。setup の静的な表は開いている間（[`Held::open`]）、復号の表は流して読む間だけ
+/// 自作の Vorbis のリーダー（`ogg-vorbis-kura-dec/1`。`vorbis::dec::codebook::setup_table_bytes`）の codebook の表の量
+/// （開いている間、ストリーミングで読む間）。setup の静的な表は開いている間（[`Held::open`]）、復号の表はストリーミングで読む間だけ
 /// （[`Held::decode`]）。setup（組み立てられなければ None）を数えられなければ、上限 `worst` の全部を開いている間に持つと
-/// みなす（読み手は表の量の和を上限で断るので、持つのは上限まで）。
+/// みなす（リーダーは表の量の和を上限で拒否するので、持つのは上限まで）。
 fn vorbis_tables(setup: Option<&[u8]>, worst: u64) -> (u64, u64) {
     match setup {
         Some(setup) => crate::codec::vorbis::dec::codebook::setup_table_bytes(setup)
@@ -51,21 +51,21 @@ fn vorbis_tables(setup: Option<&[u8]>, worst: u64) -> (u64, u64) {
     }
 }
 
-/// 読み手そのものの緩衝（読み口の緩衝・Ogg のページ・パケットの組み立て）。
+/// リーダーそのものの緩衝（リーダーの緩衝・Ogg のページ・パケットの組み立て）。
 pub(crate) const READER: u64 = 1 << 20;
 /// コメント・タグ 1 つあたりの量。
 pub(crate) const ITEM_COST: u64 = 256;
-/// Vorbis コメント（FLAC・Ogg）の中身の倍率。
+/// Vorbis コメント（FLAC・Ogg）の内容の倍率。
 pub(crate) const TEXT_FACTOR: u64 = 6;
 /// Vorbis の setup を組み立てて表の大きさを見積もる上限（これを超える setup は表を上限とみなす）。正しく作られた
 /// ファイルの setup は数 KB。
 pub(crate) const SETUP_MAX: usize = 1 << 20;
-/// Ogg のパケットの頭として残す長さ（コメントの数の欄を探す）。
+/// Ogg のパケットのヘッダとして残す長さ（コメントの数の欄を探す）。
 const PACKET_HEAD: usize = 64 << 10;
-/// 読み飛ばしをシークでなく読んで捨てる長さの上限（小さな箱が続くときに、緩衝を捨てるシークを繰り返さない）。
+/// 読み飛ばしをシークでなく読んで捨てる長さの上限（小さなボックスが続くときに、緩衝を捨てるシークを繰り返さない）。
 const SKIP_BY_READ: u64 = 64 << 10;
 
-/// 持ち続ける量と、読む間だけ持つ量（箱を 1 つずつ読むので、その最大）。
+/// 持ち続ける量と、読む間だけ持つ量（ボックスを 1 つずつ読むので、その最大）。
 #[derive(Default)]
 struct Peak {
     keep: u64,
@@ -83,7 +83,7 @@ impl Peak {
     }
 }
 
-/// 位置を数えながら読む口（小さな読み飛ばしは読んで捨てる）。
+/// 位置を数えながら読む API（小さな読み飛ばしは読んで捨てる）。
 struct Walk<'a> {
     src: &'a mut dyn ReadSeek,
     pos: u64,
@@ -150,7 +150,7 @@ impl<'a> Walk<'a> {
 }
 
 /// Vorbis コメント（ベンダーの長さ・ベンダー・コメントの数・コメントの列。リトルエンディアン）の数を、`len` バイトの
-/// 中身に入りうる数で抑えて返す。`w` はコメントの頭（ベンダーの長さの前）にあり、`end` は中身の終わり。
+/// 内容に入りうる数で抑えて返す。`w` はコメントの先頭（ベンダーの長さの前）にあり、`end` は内容の終わり。
 fn comment_count(w: &mut Walk<'_>, end: u64) -> Result<u64, EngineError> {
     let Some(vendor) = w.u32_le()? else {
         return Ok(0);
@@ -166,8 +166,8 @@ fn comment_count(w: &mut Walk<'_>, end: u64) -> Result<u64, EngineError> {
     Ok(u64::from(count).min(end.saturating_sub(w.pos) / 4))
 }
 
-/// FLAC（自作の読み手 `codec::flac_read` がメタデータの箱を読む順に、`last` の箱まで）。持つのは VORBIS_COMMENT（箱を
-/// ちょうどの大きさの 1 つの領域に読み、タグに写す）だけで、ほかの箱は読み飛ばす（M16 段 1。前の symphonia の読み手は
+/// FLAC（自作のリーダー `codec::flac_read` がメタデータブロックを読む順に、`last` のブロックまで）。持つのは VORBIS_COMMENT（ブロックを
+/// ちょうどの大きさの 1 つの領域に読み、タグにコピーする）だけで、ほかのボックスは読み飛ばす（M16 段 1。前の symphonia のリーダーは
 /// PICTURE・APPLICATION・SEEKTABLE・CUESHEET も持っていた）。
 pub(crate) fn flac(src: &mut dyn ReadSeek) -> Result<Held, EngineError> {
     let mut w = Walk::new(src)?;
@@ -188,7 +188,7 @@ pub(crate) fn flac(src: &mut dyn ReadSeek) -> Result<Held, EngineError> {
         if end > w.len {
             break;
         }
-        // VORBIS_COMMENT（箱を 1 つの領域に読んでタグに写す）。ほかの箱は読み飛ばす（持たない）
+        // VORBIS_COMMENT（ボックスを 1 つの領域に読んでタグにコピーする）。ほかのボックスは読み飛ばす（持たない）
         if kind == 4 {
             let n = comment_count(&mut w, end)?;
             peak.add(
@@ -208,16 +208,16 @@ pub(crate) fn flac(src: &mut dyn ReadSeek) -> Result<Held, EngineError> {
     })
 }
 
-/// 自作の読み手が読むタグの 1 つの値の上限（UTF-16 の 2 倍と頭）。
+/// 自作のリーダーが読むタグの 1 つの値の上限（UTF-16 の 2 倍と先頭）。
 const TAG_VALUE: u64 = 2 * 4_096 + 16;
-/// moof の大きさに対する、自作の読み手が持つ trun の量の倍率（trun 1 つ 16 バイト以上に `Run` 48 バイト、列の伸び 2 倍、
-/// サンプルごとの値の写し、読み込む領域）。
+/// moof の大きさに対する、自作のリーダーが持つ trun の量の倍率（trun 1 つ 16 バイト以上に `Run` 48 バイト、列の伸び 2 倍、
+/// サンプルごとの値のコピー、読み込む領域）。
 const MOOF_FACTOR: u64 = 10;
 
-/// m4a（自作の読み手 `codec::mp4_read`。ALAC・AAC）：サンプルの表（stts・stsc・stsz・stco・co64）を 3 倍（読み込む領域と、
+/// m4a（自作のリーダー `codec::mp4_read`。ALAC・AAC）：サンプルの表（stts・stsc・stsz・stco・co64）を 3 倍（読み込む領域と、
 /// 位置を u64 にした表）、stz2 を 9 倍（4 ビットの項目を u32 にすると 8 倍）。どのトラックを選ぶかは数えないので、すべての
-/// trak の分。7 つのキーのタグの値は 1 つ `min(3 × 長さ, 4,096)`（不正な UTF-8 の置き換えで 3 倍まで伸び、4,096 を
-/// 超えるものは持たない）と [`ITEM_COST`]、読む間の写しに [`TAG_VALUE`] の 2 つ分。mdat の前に続く moof の大きさの和の
+/// trak の量。7 つのキーのタグの値は 1 つ `min(3 × 長さ, 4,096)`（不正な UTF-8 の置き換えで 3 倍まで伸び、4,096 を
+/// 超えるものは持たない）と [`ITEM_COST`]、読む間のコピーに [`TAG_VALUE`] の 2 つ分。mdat の前に続く moof の大きさの和の
 /// 最大を [`MOOF_FACTOR`] 倍。covr・ほかのタグ・mdat は読まない。
 pub(crate) fn mp4(src: &mut dyn ReadSeek) -> Result<Held, EngineError> {
     let mut w = Walk::new(src)?;
@@ -257,7 +257,7 @@ pub(crate) fn mp4(src: &mut dyn ReadSeek) -> Result<Held, EngineError> {
         open: READER
             .saturating_add(tables)
             .saturating_add(tags)
-            // タグを読む間の写し（生の値と置き換えた文字列。タグがあるときだけ）
+            // タグを読む間のコピー（生の値と置き換えた文字列。タグがあるときだけ）
             .saturating_add(if tags > 0 {
                 TAG_VALUE.saturating_mul(2)
             } else {
@@ -288,7 +288,7 @@ fn trak_tables(w: &mut Walk<'_>, s: u64, e: u64) -> Result<u64, EngineError> {
     Ok(total)
 }
 
-/// meta の中の ilst の、自作の読み手が読む 7 つのキーのタグの量。
+/// meta の中の ilst の、自作のリーダーが読む 7 つのキーのタグの量。
 fn kura_tags(w: &mut Walk<'_>, s: u64, e: u64) -> Result<u64, EngineError> {
     let mut total = 0u64;
     let mut meta = Boxes::new(s.saturating_add(4).min(e), e);
@@ -317,8 +317,8 @@ fn kura_tags(w: &mut Walk<'_>, s: u64, e: u64) -> Result<u64, EngineError> {
     Ok(total)
 }
 
-/// `[at, end)` の箱を頭だけ読んでたどる（symphonia の `AtomIterator` と同じ形：大きさ 0 は範囲の終わりまで、1 は 64 ビット。
-/// 壊れた箱で止まる）。
+/// `[at, end)` のボックスをヘッダだけ読んでたどる（symphonia の `AtomIterator` と同じ形：大きさ 0 は範囲の終わりまで、1 は 64 ビット。
+/// 壊れたボックスで止まる）。
 struct Boxes {
     at: u64,
     end: u64,
@@ -363,7 +363,7 @@ impl Boxes {
     }
 }
 
-/// Ogg の論理ストリームの対応（0 番のパケットの頭で決める）。
+/// Ogg の論理ストリームの対応（0 番のパケットの先頭で決める）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mapping {
     Vorbis,
@@ -372,7 +372,7 @@ enum Mapping {
     Other,
 }
 
-/// 論理ストリームごとのパケットの組み立て（頭だけを残す）。
+/// 論理ストリームごとのパケットの組み立て（先頭だけを残す）。
 struct Stream {
     serial: u32,
     mapping: Mapping,
@@ -380,21 +380,21 @@ struct Stream {
     index: u32,
     /// 今のパケットのここまでの長さ。
     len: u64,
-    /// 今のパケットの頭（[`PACKET_HEAD`] まで。Vorbis の setup は [`SETUP_MAX`] まで）。
+    /// 今のパケットのヘッダ（[`PACKET_HEAD`] まで。Vorbis の setup は [`SETUP_MAX`] まで）。
     head: Vec<u8>,
 }
 
-/// Ogg の頭で数えたもの。
+/// Ogg のヘッダで数えたもの。
 #[derive(Default)]
 struct OggCount {
-    /// 最初の Vorbis の論理ストリーム（自作の読み手が読むもの）。
+    /// 最初の Vorbis の論理ストリーム（自作のリーダーが読むもの）。
     vorbis_serial: Option<u32>,
-    /// その setup を数え終えた（自作の読み手は、ここまでの頭を読んで開く）。
+    /// その setup を数え終えた（自作のリーダーは、ここまでのヘッダを読んで開く）。
     vorbis_setup_done: bool,
     comments: u64,
     /// Vorbis の codebook の表のうち、開いている間に持つ量の見積もりの最大。
     open_tables: u64,
-    /// Vorbis の codebook の表のうち、流して読む間だけ持つ量の見積もりの最大。
+    /// Vorbis の codebook の表のうち、ストリーミングで読む間だけ持つ量の見積もりの最大。
     tables: u64,
 }
 
@@ -419,7 +419,7 @@ impl Stream {
         let head = std::mem::take(&mut self.head);
         let len = self.len;
         if self.index == 0 {
-            // 自作の読み手（`codec::ogg_read`・`vorbis::dec::info::unpack_info`）は識別ヘッダの長さを見ない
+            // 自作のリーダー（`codec::ogg_read`・`vorbis::dec::info::unpack_info`）は識別ヘッダの長さを見ない
             self.mapping = if head.starts_with(b"\x01vorbis") {
                 count.vorbis_serial.get_or_insert(self.serial);
                 Mapping::Vorbis
@@ -461,7 +461,7 @@ impl Stream {
     }
 }
 
-/// パケットの頭 `head`（全体の長さ `len`）の `at` から始まる Vorbis コメントの数（入りうる数で抑える）。頭に数の欄が
+/// パケットの先頭 `head`（全体の長さ `len`）の `at` から始まる Vorbis コメントの数（入りうる数で抑える）。先頭に数の欄が
 /// なければ、入りうる数の上限。
 fn head_comment_count(head: &[u8], at: usize, len: u64) -> u64 {
     let read = |i: usize| -> Option<u32> {
@@ -482,10 +482,10 @@ fn head_comment_count(head: &[u8], at: usize, len: u64) -> u64 {
     }
 }
 
-/// Ogg（自作の読み手 `codec::ogg_read` が頭のパケットを組み立てるまでに読むページ：最初の Vorbis の setup を読み終える
-/// まで。BOS の組が終わっても Vorbis がなければそこまで。捕まえの印 `OggS` を探して、合わないページは読み飛ばす）。Vorbis の
-/// codebook の表は、開いている間の分を `open` に、流して読む間だけの分を `decode` に足す（デコーダが `stream_work_bytes` の
-/// 見込みの分を `decode` から引く）。
+/// Ogg（自作のリーダー `codec::ogg_read` が先頭のパケットを組み立てるまでに読むページ：最初の Vorbis の setup を読み終える
+/// まで。BOS の組が終わっても Vorbis がなければそこまで。キャプチャパターン `OggS` を探して、合わないページは読み飛ばす）。Vorbis の
+/// codebook の表は、開いている間の部分を `open` に、ストリーミングで読む間だけの部分を `decode` に足す（デコーダが `stream_work_bytes` の
+/// 見込みの部分を `decode` から引く）。
 pub(crate) fn ogg(src: &mut dyn ReadSeek, limits: &Limits) -> Result<Held, EngineError> {
     let mut w = Walk::new(src)?;
     let mut bytes = 0u64;
@@ -493,7 +493,7 @@ pub(crate) fn ogg(src: &mut dyn ReadSeek, limits: &Limits) -> Result<Held, Engin
     let mut streams: Vec<Stream> = Vec::new();
     let mut page = Vec::new();
     loop {
-        // 捕まえの印を探す
+        // キャプチャパターンを探す
         if !sync(&mut w)? {
             break;
         }
@@ -519,7 +519,7 @@ pub(crate) fn ogg(src: &mut dyn ReadSeek, limits: &Limits) -> Result<Held, Engin
         let crc = u32::from_le_bytes([h[22], h[23], h[24], h[25]]);
         page[22..26].fill(0);
         if h[4] != 0 || crate::codec::ogg::crc32(&page) != crc {
-            // 合わないページ：印の次から探し直す
+            // 合わないページ：マジックナンバーの次から探し直す
             w.goto(at + 4)?;
             continue;
         }
@@ -551,8 +551,8 @@ pub(crate) fn ogg(src: &mut dyn ReadSeek, limits: &Limits) -> Result<Held, Engin
                 }
             }
         }
-        // 最初の Vorbis の setup を読み終えるまで（グラニュールは見ない）。BOS の組が終わっても Vorbis がなければ、読み手は
-        // そこで断る
+        // 最初の Vorbis の setup を読み終えるまで（グラニュールは見ない）。BOS の組が終わっても Vorbis がなければ、リーダーは
+        // そこで拒否する
         if count.vorbis_setup_done || (!first && count.vorbis_serial.is_none()) {
             break;
         }
@@ -567,7 +567,7 @@ pub(crate) fn ogg(src: &mut dyn ReadSeek, limits: &Limits) -> Result<Held, Engin
     })
 }
 
-/// 次の捕まえの印 `OggS` の頭へ進む（なければ偽。終わりまで読む）。64 KiB ずつ読んで探す。
+/// 次のキャプチャパターン `OggS` の先頭へ進む（なければ偽。終わりまで読む）。64 KiB ずつ読んで探す。
 fn sync(w: &mut Walk<'_>) -> Result<bool, EngineError> {
     let mut buf = vec![0u8; 64 << 10];
     let mut kept = 0usize;
@@ -584,7 +584,7 @@ fn sync(w: &mut Walk<'_>) -> Result<bool, EngineError> {
             w.goto(base + i as u64)?;
             return Ok(true);
         }
-        // 印が読んだ境をまたぐことがあるので、末尾の 3 バイトを残す
+        // フラグが読んだ境をまたぐことがあるので、末尾の 3 バイトを残す
         let k = filled.min(3);
         buf.copy_within(filled - k..filled, 0);
         base += (filled - k) as u64;
@@ -608,7 +608,7 @@ mod tests {
         .unwrap()
     }
 
-    /// 画像やタグのない小さなファイルは、読み手の緩衝とわずかな箱だけ。
+    /// 画像やタグのない小さなファイルは、リーダーの緩衝とわずかなボックスだけ。
     #[test]
     fn plain_files_hold_little() {
         let limits = Limits::default();
@@ -632,7 +632,7 @@ mod tests {
         assert!(h.decode > 0 && h.decode < 8 << 20, "{h:?}");
     }
 
-    /// 自作の読み手が開くときに読む頭（識別ヘッダが 30 バイトでない・頭のページのグラニュールが 0 でない）でも、setup の
+    /// 自作のリーダーが開くときに読むヘッダ（識別ヘッダが 30 バイトでない・先頭のページのグラニュールが 0 でない）でも、setup の
     /// codebook の表を数える（ordered の 2^22 項目の codebook。setup は数十バイト）。前の symphonia の数え方はどちらも数えな
     /// かった。
     #[test]
@@ -690,13 +690,13 @@ mod tests {
         for (name, bytes) in [
             ("30 バイト", file(&ident, 0)),
             ("31 バイト", file(&long, 0)),
-            ("頭のグラニュール 1", file(&ident, 1)),
+            ("先頭のグラニュール 1", file(&ident, 1)),
         ] {
             let h = ogg(&mut Cursor::new(&bytes), &limits).unwrap();
             assert!(h.open >= READER + tables.setup, "{name}: {h:?}");
             assert_eq!(h.decode, tables.decode, "{name}: {h:?}");
         }
-        // Vorbis のない BOS の組が終わったら（BOS でないページが来たら）、そのあとは見ない（自作の読み手はそこで断る。
+        // Vorbis のない BOS の組が終わったら（BOS でないページが来たら）、そのあとは見ない（自作のリーダーはそこで拒否する。
         // あとの Vorbis は連結）。同じ BOS の組にある Vorbis は読む（多重化）
         let opus_head = page(9, 0, 0x02, 0, &[b"OpusHead\x01\x02\0\0\x80\xbb\0\0\0\0\0"]);
         let mut muxed = opus_head.clone();
@@ -710,7 +710,7 @@ mod tests {
         assert_eq!(h.decode, 0, "{h:?}");
     }
 
-    /// 違う形式・空・壊れた頭でも、落ちずに読み手の緩衝だけを返す。
+    /// 違う形式・空・壊れたヘッダでも、落ちずにリーダーの緩衝だけを返す。
     #[test]
     fn foreign_bytes_count_nothing() {
         let limits = Limits::default();

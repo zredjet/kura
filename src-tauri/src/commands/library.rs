@@ -16,7 +16,7 @@ use crate::state::{AppState, LibraryTarget, event_sink};
 /// 計測などで、設定を書き換えずに開くライブラリを指定する環境変数。
 const LIBRARY_ENV: &str = "KURA_LIBRARY";
 
-/// ライブラリを置く場所を確かめる（拡張子の補完、既存のライブラリか、同期フォルダの中か）。
+/// ライブラリを置く場所を確認する（拡張子の補完、既存のライブラリか、同期フォルダの中か）。
 #[tauri::command]
 #[specta::specta]
 pub async fn library_check_location(
@@ -46,7 +46,7 @@ pub async fn library_create(app: AppHandle, path: String) -> Result<LibraryInfoD
     .await
 }
 
-/// 既存のライブラリを開く。新しい版にするときは、始まり・終わり・失敗をイベント `library://upgrade` で知らせる。開けなければ
+/// 既存のライブラリを開く。新しいバージョンにするときは、始まり・終わり・失敗をイベント `library://upgrade` で通知する。開けなければ
 /// 理由の種類（`LibraryTooNew`・`NoSpace`・`BackupFailed`・`UpgradeFailed`・`LibraryInUse` など）と説明を返す。ほかのアプリが
 /// 開いているライブラリへの切り替え（`LibraryInUse`）では、今のライブラリは開いたまま。
 #[tauri::command]
@@ -70,13 +70,13 @@ pub async fn library_open(app: AppHandle, path: String) -> Result<LibraryInfoDto
 
 /// 起動時に前回のライブラリ（`KURA_LIBRARY` があればそれ）を開く。前回の場所が見つからなければ `info` も `error` も空で、
 /// 前回の場所だけ返す。開けなければ `error` に理由（`library_open` と同じ種類）を入れて返す（失敗にはしない）。
-/// 新しい版にするときは、始まり・終わり・失敗をイベント `library://upgrade` で知らせる。
+/// 新しいバージョンにするときは、始まり・終わり・失敗をイベント `library://upgrade` で通知する。
 #[tauri::command]
 #[specta::specta]
 pub async fn library_restore(app: AppHandle) -> Result<LibraryRestoreDto, AppError> {
     blocking(move || {
         let state = app.state::<AppState>();
-        // 開いているかを確かめてから開くまでを 1 つの鍵で（StrictMode などで並んで呼ばれても、開くのは 1 回）
+        // 開いているかを確認してから開くまでを 1 つのロックで（StrictMode などで並んで呼ばれても、開くのは 1 回）
         let _opening = state.opening();
         // 計測用：環境変数 KURA_LIBRARY のライブラリを、設定を書き換えずに開く
         if let Some(path) = std::env::var_os(LIBRARY_ENV).filter(|_| state.current().is_none()) {
@@ -104,7 +104,7 @@ pub async fn library_restore(app: AppHandle) -> Result<LibraryRestoreDto, AppErr
     .await
 }
 
-/// 起動時に `path` のライブラリを開く（呼び手が [`AppState::opening`] の鍵を持っている）。開けなければ理由を `error` に
+/// 起動時に `path` のライブラリを開く（呼び出し側が [`AppState::opening`] のロックを持っている）。開けなければ理由を `error` に
 /// 入れて返す。
 fn restore_from(
     app: &AppHandle,
@@ -140,8 +140,8 @@ fn restore_from(
     }
 }
 
-/// 開いたことをログに残す。DB を新しい版にした回（更新後の初回）は `upgraded` と時間を付ける（NFR-01 は 2 回目以降で
-/// 測り、初回はその外として分けて記録する。docs/requirements.md）。
+/// 開いたことをログに残す。DB を新しいバージョンにした回（更新後の初回）は `upgraded` と時間を付ける（NFR-01 は 2 回目以降で
+/// 計測し、初回はその外として分けて記録する。docs/requirements.md）。
 fn log_opened(session: &LibrarySession, what: &str) {
     let report = session.library().migration();
     tracing::info!(
@@ -272,8 +272,8 @@ pub async fn library_cache_usage(
         .await
 }
 
-/// 整合性チェックをいま行う（DB にあってファイルがないもの・ファイルがあって DB にないものを数え、台帳の行の ID の写し
-/// `items.blob_id` の食い違いを直す。起動時の分は同じ `check_integrity`）。
+/// 整合性チェックをいま行う（DB にあってファイルがないもの・ファイルがあって DB にないものを数え、台帳の行の ID のコピー
+/// `items.blob_id` の食い違いを修正する。起動時の部分は同じ `check_integrity`）。
 #[tauri::command]
 #[specta::specta]
 pub async fn library_check(state: State<'_, AppState>) -> Result<IntegrityDto, AppError> {

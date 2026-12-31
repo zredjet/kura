@@ -42,7 +42,7 @@ use super::state::{
     image_size_status, require_single_image,
 };
 
-/// 選択範囲の式木に新しい葉を `combine` モードで組み合わせる。
+/// 選択範囲の式木に新しいリーフを `combine` モードで組み合わせる。
 fn combine_expr(
     cur: Option<SelectionExpr>,
     leaf: SelectionExpr,
@@ -200,8 +200,8 @@ fn resolve_fixed_for_eval(
 }
 
 /// 選択式木 `expr` を評価するためのグラフ・入力・形を組む。
-/// - 画素を読まない式（図形・筆・元ファイルマスク・固定マスクのみ）：0 B ダミー入力の極小グラフ（必要なら `primary_pool`/`fixed_pool` から追加）。
-/// - 画素を読む式（`Wand`・`ColorRange` を含む）：現在の文書グラフの末尾へ式木を継ぎ足す（主入力・固定素材・作業色空間を継承）。
+/// - 画素を読まない式（図形・ブラシ・元ファイルマスク・固定マスクのみ）：0 B ダミー入力の極小グラフ（必要なら `primary_pool`/`fixed_pool` から追加）。
+/// - 画素を読む式（`Wand`・`ColorRange` を含む）：現在の文書グラフの末尾へ式木を末尾に連結する（主入力・固定素材・作業色空間を継承）。
 fn build_selection_eval_graph(
     st: &State,
     expr: &SelectionExpr,
@@ -524,7 +524,7 @@ pub(in crate::edit::editor) struct EvaluatedSelection {
     pub(super) tiles: Vec<[u32; 2]>,
 }
 
-/// 選択式木 `expr` を指定段 `want_level` で評価する。
+/// 選択式木 `expr` を指定したレベル `want_level` で評価する。
 /// 予算確保（`admit_preview`）は必ずプレビュープールの外で行い、`SeamLastGuard` で通常表示の継ぎ目を保護する。
 pub(in crate::edit::editor) fn evaluate_selection_expr(
     editor: &Editor,
@@ -549,7 +549,7 @@ pub(in crate::edit::editor) fn evaluate_selection_expr(
     let lp = editor
         .runtime
         .preview(|e| e.plan_level(&plan, want_level))
-        .map_err(|e| EditorError::from_engine("選択範囲の段の計画を作れません", e))?;
+        .map_err(|e| EditorError::from_engine("選択範囲のレベルの計画を作れません", e))?;
     let level = lp.plan.level();
     let lp_inputs = plan_inputs(&lp.plan, &eval.inputs);
     let spec = EstimateSpec::new(0).all_inputs(&lp.plan, Source::Held);
@@ -646,14 +646,14 @@ pub(super) fn parse_mask_paint_actions(
 ) -> Result<Vec<MaskPaintAction>, EditorError> {
     if raw.is_empty() {
         return Err(EditorError::Invalid {
-            message: "筆の動作がありません".into(),
+            message: "ブラシの動作がありません".into(),
             issues: Vec::new(),
         });
     }
     let mut actions = Vec::with_capacity(raw.len());
     for v in raw {
         let a: MaskPaintAction = serde_json::from_value(v).map_err(|e| EditorError::Invalid {
-            message: format!("マスク筆の引数が正しくありません：{e}"),
+            message: format!("マスクブラシの引数が正しくありません：{e}"),
             issues: Vec::new(),
         })?;
         a.check().map_err(|msg| EditorError::Invalid {
@@ -749,7 +749,7 @@ fn selection_op_locked(
                     });
                     st.selection.current = Some(prov);
                 }
-                // 直前に同じ段で評価済みなら再評価せずそのまま確定できる
+                // 直前に同じレベルで評価済みなら再評価せずそのまま確定できる
                 if st
                     .selection
                     .eval
@@ -931,7 +931,7 @@ fn selection_op_locked(
                     actions,
                 }),
                 None => {
-                    // 空選択への減算ストロークのみなら空のまま（無意味なノードを積まない）
+                    // 空選択への減算ストロークのみなら空のまま（無意味なノードを追加しない）
                     if actions.iter().all(|a| a.mode == MaskPaintMode::Subtract) {
                         None
                     } else {

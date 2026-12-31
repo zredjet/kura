@@ -1,20 +1,20 @@
 import { create } from 'zustand';
 
-/** 知らせを出しておく時間（ms）。取り消しのボタンがあるときは長め。 */
+/** 通知を出しておく時間（ms）。取り消しのボタンがあるときは長め。 */
 const SHOW_MS = 4000;
 const SHOW_WITH_ACTION_MS = 8000;
 
-/** 知らせに付けるボタン（「元に戻す」など）。 */
+/** 通知に付けるボタン（「元に戻す」など）。 */
 export interface NoticeAction {
   label: string;
   run: () => void;
 }
 
 interface NoticeState {
-  /** 画面下に出す一行（操作の失敗・完了の知らせ）。 */
+  /** 画面下に出す一行（操作の失敗・完了の通知）。 */
   message: string | null;
   action: NoticeAction | null;
-  /** 何回目の知らせか（同じ文言でも出し直すため）。 */
+  /** 何回目の通知か（同じ文言でも出し直すため）。 */
   serial: number;
   show: (message: string, action?: NoticeAction) => void;
   clear: () => void;
@@ -42,7 +42,7 @@ export const useNoticeStore = create<NoticeState>((set, get) => ({
   clear: () => set({ message: null, action: null }),
 }));
 
-/** 知らせを出す（`action` は「元に戻す」などのボタン）。 */
+/** 通知を出す（`action` は「元に戻す」などのボタン）。 */
 export function notify(message: string, action?: NoticeAction): void {
   useNoticeStore.getState().show(message, action);
 }

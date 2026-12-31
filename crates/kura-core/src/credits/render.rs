@@ -1,5 +1,5 @@
 //! クレジットの一覧を文にする（M15 段 4。ADR-202 (2)・ADR-206）。[`super::collect::Credits`] を、ライセンスごとの見出しと
-//! 表記の行、要確認の節（ライセンスが未設定・元のアイテムが消えた・記入が足りない・プロジェクトを照らし終えていない）の、
+//! 表記の行、要確認の節（ライセンスが未設定・元のアイテムが消えた・記入が足りない・プロジェクトを照合し終えていない）の、
 //! テキストか Markdown にする。言葉は日本語か英語（段 4 の決定 1）。表記が必要なものと要確認の節はいつも載り、任意・不要は
 //! 選ぶ（段 4 の決定 4）。同じライセンスの中で文が同じ行は 1 つにまとめる。DB に触れない（[`list`] と [`write`] を除く）。
 
@@ -26,12 +26,12 @@ pub enum TextFormat {
     Text,
 }
 
-/// プロジェクトの照らし直しの様子（一覧が欠けているかもしれないとき。段 4 の検証の直し・利用者の決定）。
+/// プロジェクトの再照合の様子（一覧が欠けているかもしれないとき。段 4 の検証後の修正・利用者の決定）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectNote {
-    /// まだ一度も照らし終えていない。
+    /// まだ一度も照合し終えていない。
     NotScanned,
-    /// 最後の照らしでフォルダが見つからなかった（前の記録で作った）。
+    /// 最後の照合でフォルダが見つからなかった（前の記録で作った）。
     Missing,
 }
 
@@ -48,7 +48,7 @@ pub struct RenderOptions {
     pub list_items: bool,
     /// 見出しに添える名前（プロジェクトの名前など）。
     pub title: Option<String>,
-    /// プロジェクトの照らし直しの様子（[`list`] が入れる）。
+    /// プロジェクトの再照合の様子（[`list`] が入れる）。
     pub project: Option<ProjectNote>,
 }
 
@@ -75,7 +75,7 @@ pub struct Rendered {
     /// 載せなかった行の数（任意・不要）。
     pub omitted_optional: usize,
     pub omitted_none: usize,
-    /// 要確認の件数（未設定・元が消えた・記入が足りないの素材の数と、プロジェクトの照らしの 1 件）。
+    /// 要確認の件数（未設定・元が消えた・記入が足りないの素材の数と、プロジェクトの照合の 1 件）。
     pub warnings: usize,
 }
 
@@ -99,7 +99,7 @@ fn words(lang: Lang) -> Words {
             unset: "ライセンスが未設定",
             lost: "元のアイテムが消えて、来歴をたどれない",
             incomplete: "表記が必要なのに、作者・作品・表記の文がない",
-            not_scanned: "プロジェクトをまだ照らし終えていないので、使っている素材が欠けていることがあります",
+            not_scanned: "プロジェクトをまだ照合し終えていないので、使っている素材が欠けていることがあります",
             missing: "プロジェクトのフォルダが見つからないので、前の記録で作りました",
             empty: "載せるクレジットはありません。",
         },
@@ -116,7 +116,7 @@ fn words(lang: Lang) -> Words {
     }
 }
 
-/// ライセンスの見出しの名前（既定の行のうち日本語の名前のものは、英語の一覧では英語の名前。段 4 の検証の直し・利用者の決定）。
+/// ライセンスの見出しの名前（既定の行のうち日本語の名前のものは、英語の一覧では英語の名前。段 4 の検証後の修正・利用者の決定）。
 fn license_name(license: &License, lang: Lang) -> &str {
     match (lang, license.builtin.as_deref()) {
         (Lang::En, Some("public-domain")) => "Public domain",
@@ -125,7 +125,7 @@ fn license_name(license: &License, lang: Lang) -> &str {
     }
 }
 
-/// Markdown の記号を逃がす（強調・リンク・表・HTML の記号と、行の頭の `-`・`+`・`数字.`・`数字)`。改行・制御文字は空白）。
+/// Markdown の記号を逃がす（強調・リンク・表・HTML の記号と、行の先頭の `-`・`+`・`数字.`・`数字)`。改行・制御文字は空白）。
 fn md(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -141,7 +141,7 @@ fn md(text: &str) -> String {
         }
         out.push(c);
     }
-    // 行の頭の `#`（見出し）・`-`・`+` と `数字.`・`数字)` を見出し・箇条書きにしない
+    // 行の先頭の `#`（見出し）・`-`・`+` と `数字.`・`数字)` を見出し・箇条書きにしない
     if out.starts_with('-') || out.starts_with('+') || out.starts_with('#') {
         out.insert(0, '\\');
     }
@@ -303,7 +303,7 @@ pub fn render(credits: &Credits, names: &BTreeMap<i64, String>, opts: &RenderOpt
         TextFormat::Text => text.push_str(&format!("{title}\n")),
     }
     let licenses: BTreeMap<i64, &License> = credits.licenses.iter().map(|l| (l.id, l)).collect();
-    // ライセンスごとに（credits.lines はライセンスの並び → 鍵の順）、同じ文の行は 1 つにまとめる
+    // ライセンスごとに（credits.lines はライセンスの並び → キーの順）、同じ文の行は 1 つにまとめる
     let mut groups: Vec<(&License, Vec<Merged>)> = Vec::new();
     let mut incomplete_items: Vec<i64> = Vec::new();
     for line in &credits.lines {
@@ -315,7 +315,7 @@ pub fn render(credits: &Credits, names: &BTreeMap<i64, String>, opts: &RenderOpt
             Attribution::Optional => opts.include_optional,
             Attribution::None => opts.include_none,
         };
-        // 記入が足りないのは、そのクレジットを持つアイテム（来歴の元を含む。直す相手）
+        // 記入が足りないのは、そのクレジットを持つアイテム（来歴の元を含む。修正する相手）
         if license.attribution == Attribution::Required && incomplete(&line.key) {
             incomplete_items.extend(line.items.iter().copied());
         }
@@ -461,7 +461,7 @@ pub struct CreditPreview {
 }
 
 /// 1 件のアイテムの表記の見本（来歴の元をたどる。テキスト。未設定・元が消えたものは行に載せず数える。M15 段 6・段 6 の
-/// 検証の直し：来歴の要確認も知らせる）。
+/// 検証後の修正：来歴の要確認も通知する）。
 pub fn preview(conn: &rusqlite::Connection, item: i64, lang: Lang) -> crate::Result<CreditPreview> {
     let credits = super::collect::collect(conn, &[item])?;
     let mut lines: Vec<String> = Vec::new();
@@ -479,7 +479,7 @@ pub fn preview(conn: &rusqlite::Connection, item: i64, lang: Lang) -> crate::Res
     })
 }
 
-/// 範囲の素材のクレジットを集めて一覧にする（プロジェクトなら見出しに名前を添え、照らし終えていない・フォルダが見つからない
+/// 範囲の素材のクレジットを集めて一覧にする（プロジェクトなら見出しに名前を添え、照合し終えていない・フォルダが見つからない
 /// ときは要確認に出す。`opts.title` があればそれ）。
 pub fn list(
     conn: &rusqlite::Connection,
@@ -520,7 +520,7 @@ pub fn list(
 }
 
 /// 一覧をファイルに書く（同じフォルダの毎回違う名前の一時ファイルを新しく作って書いてから名前を替える。保存のダイアログで
-/// 選んだ所なので、あれば置き換える）。ライブラリの中は断る。
+/// 選んだ箇所なので、あれば置き換える）。ライブラリの中は拒否する。
 pub fn write(
     path: &std::path::Path,
     text: &str,
@@ -803,7 +803,7 @@ Attribution required but author, work and credit text are missing:
             "# クレジット\n\n載せるクレジットはありません。\n"
         );
         assert_eq!(empty.lines, 0);
-        // 行の頭の数字と点・かっこは番号付きの箇条書きにしない。制御文字は空白
+        // 行の先頭の数字と点・かっこは番号付きの箇条書きにしない。制御文字は空白
         assert_eq!(md("01. Opening"), "01\\. Opening");
         assert_eq!(md("1) BGM"), "1\\) BGM");
         assert_eq!(md("2024年"), "2024年");
@@ -1023,8 +1023,8 @@ mod db_tests {
         assert!(list(&conn, &Scope::Project(99), &opts).is_err());
     }
 
-    /// 完了条件：プロジェクトが使う派生のアイテム（別名で写したクレジットと、N → 1 のシート）から、来歴の元の表記が必要な
-    /// クレジットまで一覧に載る。照らし終えていないプロジェクトは要確認に出る。
+    /// 完了条件：プロジェクトが使う派生のアイテム（別名でコピーしたクレジットと、N → 1 のシート）から、来歴の元の表記が必要な
+    /// クレジットまで一覧に載る。照合し終えていないプロジェクトは要確認に出る。
     #[test]
     fn project_lists_reach_required_credits_through_provenance() {
         let conn = test_conn();
@@ -1069,9 +1069,9 @@ mod db_tests {
         assert!(got.text.contains("- もりの\n"), "{}", got.text);
         assert!(got.text.contains("- ケニー\n"), "{}", got.text);
         assert_eq!(got.lines, 2);
-        // まだ照らし終えていない
+        // まだ照合し終えていない
         assert!(
-            got.text.contains("プロジェクトをまだ照らし終えていない"),
+            got.text.contains("プロジェクトをまだ照合し終えていない"),
             "{}",
             got.text
         );
@@ -1103,7 +1103,7 @@ mod db_tests {
         let long = dir.path().join(format!("{}.md", "あ".repeat(82)));
         write(&long, "long", &lib).unwrap();
         assert_eq!(std::fs::read_to_string(&long).unwrap(), "long");
-        // 並んで書いても混ざらない（どちらかの中身そのまま）
+        // 並んで書いても混ざらない（どちらかの内容そのまま）
         let both = dir.path().join("BOTH.md");
         let (a, b) = ("a".repeat(100_000), "b".repeat(100_000));
         std::thread::scope(|s| {

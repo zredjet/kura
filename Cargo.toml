@@ -36,8 +36,8 @@ walkdir = "2.5"
 unicode-normalization = "0.1"
 # ダウンロードの規則（URL の正規表現。docs/decisions.md）
 regex = "1.13"
-# キャプチャ：撮影結果の base64 を PNG に戻す・WebSocket の握手の鍵（docs/decisions.md）。DevTools の WebSocket は M16 段 9 から
-# 自作（kura-core の capture/ws.rs。ADR-226）で、tungstenite は kura-core の試験の偽のサーバー（dev 依存）だけ
+# キャプチャ：撮影結果の base64 を PNG に戻す・WebSocket のハンドシェイクのキー（docs/decisions.md）。DevTools の WebSocket は M16 段 9 から
+# 自作（kura-core の capture/ws.rs。ADR-226）で、tungstenite は kura-core の試験のダミーのサーバー（dev 依存）だけ
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 base64 = "0.22"
 tempfile = "3"
@@ -51,9 +51,9 @@ proptest = "1.12"
 tauri = "2.12"
 tauri-build = "2.7"
 tauri-plugin-dialog = "2.8"
-# ログイン用の Chrome を見ながら撮るキー（⌃⌥⌘C。出たばかりの版は避けて固定する。docs/decisions.md）
+# ログイン用の Chrome を見ながら撮るキー（⌃⌥⌘C。出たばかりのバージョンは避けて固定する。docs/decisions.md）
 tauri-plugin-global-shortcut = "=2.4.0"
-# tauri-specta はまだ RC のため版を固定する（ADR-16）
+# tauri-specta はまだ RC のためバージョンを固定する（ADR-16）
 specta = "=2.0.0-rc.25"
 specta-typescript = "=0.0.12"
 tauri-specta = { version = "=2.0.0-rc.25", features = ["derive", "typescript"] }

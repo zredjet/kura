@@ -2,8 +2,8 @@
 //!
 //! - 引数はバンドの列だけ（状態に効く引数。出力の利得と、段を作らないバンド（オフ・0 dB）は入れないので、それらを
 //!   動かしても表を解き直さない）。推論の扱い（ナイキスト・チャンネル）は操作と同じ `ops::audio::eq::resolve` を入力の
-//!   形で当てる。
-//! - 結果は状態の表（`audio::state::StateTable`。正規の形 `kura-state` 版 1、格子 `STATE_GRID`）。表は頭から順に流して
+//!   形で適用する。
+//! - 結果は状態の表（`audio::state::StateTable`。正規の形 `kura-state` バージョン 1、格子 `STATE_GRID`）。表は先頭から順に流して
 //!   作る（`run` と `stream` が同じ実装）。操作が申告するので凍結する（`goldens-analysis/audio.eq_state/`）。
 
 use std::sync::Arc;
@@ -65,7 +65,7 @@ impl OpParams for EqStateParams {
     }
 }
 
-/// 処理を作る（推論で断る引数・音声でない形は誤り）。
+/// 処理を作る（推論で拒否する引数・音声でない形はエラー）。
 fn machine(p: &EqStateParams, rate: u32, channels: usize) -> Result<EqMachine, EngineError> {
     let r = resolve(&p.eq(), rate, channels).map_err(EngineError::Invalid)?;
     Ok(EqMachine::new(&r, channels, 1.0))
@@ -121,7 +121,7 @@ impl Analysis for EqState {
             .collect()
     }
 
-    /// 段 2 の実測の式（docs/editing.md §18.5 の「手ごとに正で描く境」）：12 + S·(1.5 + S/16) ns / フレーム（S は推論のあとの
+    /// 段 2 の実測の式（docs/editing.md §18.5 の「編集操作ごとに正で描く境」）：12 + S·(1.5 + S/16) ns / フレーム（S は推論のあとの
     /// 2 次の段の数。M/S の組（幅 2）は 2 倍に数える）。
     fn solve_ns_per_frame(p: &EqStateParams, input: &Shape) -> f64 {
         let Shape::Audio { rate, channels, .. } = *input else {

@@ -3,11 +3,11 @@
  *
  * - 見ている区間（`WaveWindow`）は出力のフレームの小数の区間 `[start, start + span)`。x は面の中の CSS px。
  * - ズームはポインタ（の下のフレーム）を中心にし、全体より広げない・1 フレームを `MAX_PX_PER_FRAME` px より大きくしない。
- * - 再生位置が見ている区間の外へ出たら、そこを頭にして 1 画面ぶん飛ぶ（滑らかなスクロールはしない）。
+ * - 再生位置が見ている区間の外へ出たら、そこを先頭にして 1 画面ぶん飛ぶ（滑らかなスクロールはしない）。
  * - 目盛りは 1 ms〜10 分のきりのよい刻みから、文字が重ならない最も細かいものを選ぶ。
- * - 段（ビン）は M11 の `pickLevel`（`src/lib/asset/peaks.ts`）と同じ規則で、1 列に 1〜4 ビン。1 列が最も細かい段の
+ * - レベル（ビン）は M11 の `pickLevel`（`src/lib/asset/peaks.ts`）と同じ規則で、1 列に 1〜4 ビン。1 列が最も細かいレベルの
  *   ビン（256 フレーム）より細かければ PCM で描く（null）。
- * - 当たり判定の順：ループの旗 > フェードのハンドル > 切り詰めの端 > 選択の端 > 全体図 > 目盛り > 空き。
+ * - 当たり判定の順：ループのマーカー > フェードのハンドル > 切り詰めの端 > 選択の端 > 全体図 > 目盛り > 空き。
  */
 
 /** 見ている区間（出力のフレーム。小数）。 */
@@ -18,7 +18,7 @@ export interface WaveWindow {
 
 /** 1 フレームを描く大きさの上限（CSS px）。 */
 export const MAX_PX_PER_FRAME = 64;
-/** 1 フレームの大きさがこれを超えたら標本の点も描く（装置の画素）。 */
+/** 1 フレームの大きさがこれを超えたらサンプルの点も描く（装置の画素）。 */
 export const SAMPLE_POINTS_PX = 8;
 /** 目盛りの刻みの間隔の下限（CSS px）。 */
 export const TICK_MIN_PX = 72;
@@ -26,9 +26,9 @@ export const TICK_MIN_PX = 72;
 export const TICK_STEPS: readonly number[] = [
   0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600,
 ];
-/** チャンネルの段の高さの下限（CSS px）。 */
+/** チャンネルのレーンの高さの下限（CSS px）。 */
 export const MIN_LANE = 24;
-/** 当たり判定の幅（CSS px。端・旗）。 */
+/** 当たり判定の幅（CSS px。端・マーカー）。 */
 export const HIT_PX = 6;
 /** フェードの三角のハンドルの大きさ（CSS px）。 */
 export const FADE_HANDLE_PX = 10;
@@ -40,10 +40,10 @@ export interface FadePoint {
 }
 
 /**
- * フェードの曲線の点。フェードは見かけの始まり `from` から見かけの終わり `to`（出力のフレーム。下流で頭・終わりを
+ * フェードの曲線の点。フェードは見かけの始まり `from` から見かけの終わり `to`（出力のフレーム。下流で先頭・終わりを
  * 切られていれば出力の範囲の外もある）に掛かり、`rising`（フェードイン）なら from で 0・to で 1、そうでなければ
  * from で 1・to で 0。形は `equalPower` なら sin(πu/2)、ほかは直線（u は見かけの区間で測る）。出力の範囲 [0, total] で
- * 切った区間を `steps` 等分した点を返す。端が null（写せない）・切った区間が空なら空（曲線を描かない）。
+ * 切った区間を `steps` 等分した点を返す。端が null（写像できない）・切った区間が空なら空（曲線を描かない）。
  */
 export function fadeCurvePoints(
   from: number | null,
@@ -87,7 +87,7 @@ export function fitView(total: number): WaveWindow {
   return { start: 0, span: Math.max(1, total) };
 }
 
-/** 区間を全体の中に収める（長さは全体まで、頭は 0 以上で尾が全体を越えない）。 */
+/** 区間を全体の中に収める（長さは全体まで、先頭は 0 以上で末尾が全体を越えない）。 */
 export function clampWindow(w: WaveWindow, total: number): WaveWindow {
   const t = Math.max(1, total);
   const span = Number.isFinite(w.span) && w.span > 0 ? Math.min(w.span, t) : t;
@@ -127,7 +127,7 @@ export function sameWindow(a: WaveWindow, b: WaveWindow): boolean {
   return a.start === b.start && a.span === b.span;
 }
 
-/** 再生位置 `pos` が区間の外なら、そこを頭にして 1 画面ぶん飛ぶ（中なら同じものを返す）。 */
+/** 再生位置 `pos` が区間の外なら、そこを先頭にして 1 画面ぶん飛ぶ（中なら同じものを返す）。 */
 export function followPlayhead(w: WaveWindow, pos: number, total: number): WaveWindow {
   if (pos >= w.start && pos < w.start + w.span) return w;
   return clampWindow({ start: pos, span: w.span }, total);
@@ -178,13 +178,13 @@ export function rulerTicks(w: WaveWindow, width: number, rate: number): Tick[] {
   return out;
 }
 
-/** 1 列がこのフレーム数より細かければ PCM で描く（段の最も細かいビン。Rust の `PEAK_BINS[0]`）。 */
+/** 1 列がこのフレーム数より細かければ PCM で描く（レベルの最も細かいビン。Rust の `PEAK_BINS[0]`）。 */
 export const PCM_BELOW = 256;
 
 /**
- * 描く段のビンのフレーム数：区間 `span` を `columns` 列に描くとき、ビンの数が列の数以上の段のうち最も粗いもの（なければ
- * 持っている最も細かい段）。1 列が `pcmBelow`（256）フレームより細かければ null（PCM で描く）。`bins` は細かい順で、
- * 結果の `peaks.bins` にある段だけから選ぶ（長い音声をライブラリの段で仮に出している間は粗い段しかないことがある）。
+ * 描くレベルのビンのフレーム数：区間 `span` を `columns` 列に描くとき、ビンの数が列の数以上のレベルのうち最も粗いもの（なければ
+ * 持っている最も細かいレベル）。1 列が `pcmBelow`（256）フレームより細かければ null（PCM で描く）。`bins` は細かい順で、
+ * 結果の `peaks.bins` にあるレベルだけから選ぶ（長い音声をライブラリのレベルで仮に出している間は粗いレベルしかないことがある）。
  */
 export function pickBin(
   bins: readonly number[],
@@ -202,13 +202,13 @@ export function pickBin(
   return best;
 }
 
-/** 縦の帯（CSS px）。 */
+/** 縦の領域（CSS px）。 */
 export interface Band {
   y: number;
   h: number;
 }
 
-/** 面の縦の割り付け：上から目盛り・全体図・チャンネルの段。 */
+/** 面の縦の割り付け：上から目盛り・全体図・チャンネルのレーン。 */
 export interface LaneLayout {
   ruler: Band;
   overview: Band;
@@ -216,7 +216,7 @@ export interface LaneLayout {
 }
 
 /**
- * 縦の割り付け（`height` は面の中の描く高さ）。チャンネルの段は残りを等分し、1 段は `MIN_LANE` px 以上（入らなければ
+ * 縦の割り付け（`height` は面の中の描く高さ）。チャンネルのレーンは残りを等分し、1 レーンは `MIN_LANE` px 以上（入らなければ
  * 下にはみ出す）。
  */
 export function laneLayout(
@@ -319,7 +319,7 @@ export function hitTest(x: number, y: number, s: HitScene): HitTarget {
   return { kind: 'empty' };
 }
 
-/** 全体図の x（0〜width）を、見ている区間の中央がそこに来る頭のフレームにする。 */
+/** 全体図の x（0〜width）を、見ている区間の中央がそこに来る先頭のフレームにする。 */
 export function overviewStart(x: number, width: number, w: WaveWindow, total: number): number {
   const center = width > 0 ? (Math.min(Math.max(0, x), width) / width) * total : 0;
   return clampWindow({ start: center - w.span / 2, span: w.span }, total).start;

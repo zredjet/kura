@@ -111,7 +111,7 @@ export async function renamePlaylist(id: number, name: string): Promise<void> {
   }
 }
 
-/** 確かめてから削除する。開いていればライブラリに戻り、再生していれば止める。 */
+/** 確認してから削除する。開いていればライブラリに戻り、再生していれば止める。 */
 export async function deletePlaylistWithConfirm(playlist: PlaylistSummaryDto): Promise<void> {
   const t = ja.playlistMenu;
   const ok = await askConfirm({

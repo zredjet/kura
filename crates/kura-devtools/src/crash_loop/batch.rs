@@ -1,17 +1,17 @@
 //! 一括加工を本当に落とす試験（M14 段 4。`edit crash-loop --batch [N] [--save-as]`。docs/editing.md §14「一括加工」、
 //! ADR-190・192・193）：一括のジョブ（`JobKind::Batch`。`kura_core::edit::batch`）が、何度 SIGKILL されても、どのアイテムも
-//! ちょうど 1 回だけ処理することを確かめる。向きは上書き（既定）と別名（`--save-as`。名前の型は既定の
+//! ちょうど 1 回だけ処理することを確認する。向きは上書き（既定）と別名（`--save-as`。名前の型は既定の
 //! `DEFAULT_SAVE_AS_NAME`「{名前} のコピー」）。
 //!
-//! 1. `--library` の場所に新しいライブラリを作る（もう何かあれば断る）。ドット絵の PNG を N 個（種 1, 2, …。元の中身・期待する
-//!    結果の中身がほかと重なる種は飛ばす）アプリと同じ取り込みのジョブで入れ、レシピ「トリム・4 倍」（`image.trim_alpha` →
-//!    `image.resize` 4 倍・nearest。NFR-14 と同じ手）を 1 つ DB に足す（`edit::recipes::insert`。`recipes::get` で当てられる
-//!    ことも確かめる）。アイテムごとに、固定の段のコーデックとエンジンで 1 回当てた結果の中身（期待する頭）を先に求めておく。
+//! 1. `--library` の場所に新しいライブラリを作る（もう何かあれば拒否する）。ドット絵の PNG を N 個（シード 1, 2, …。元の内容・期待する
+//!    結果の内容がほかと重なるシードはスキップする）アプリと同じ取り込みのジョブで入れ、レシピ「トリム・4 倍」（`image.trim_alpha` →
+//!    `image.resize` 4 倍・nearest。NFR-14 と同じ編集操作）を 1 つ DB に足す（`edit::recipes::insert`。`recipes::get` で適用できる
+//!    ことも確認する）。アイテムごとに、固定の段のコーデックとエンジンで 1 回適用した結果の内容（期待するヘッド）を先に求めておく。
 //! 2. 回ごとに子（`edit crash-loop-child --batch [--save-as]`）を起こす。子はアプリと同じ渡しもの（MacEngineFactory：アプリと
-//!    同じコーデックの組・`MacDurability`。GC の時計は保存の子と同じく 8 日進める）で開き、一括のジョブがなければ全件に上書き
-//!    （`--save-as` なら別名）の一括を積み（`start_batch`。下書きは含めない）、あれば開いたときに再開したジョブが動くに任せる。
+//!    同じコーデックセット・`MacDurability`。GC の時計は保存の子と同じく 8 日進める）で開き、一括のジョブがなければ全件に上書き
+//!    （`--save-as` なら別名）の一括を投入し（`start_batch`。下書きは含めない）、あれば開いたときに再開したジョブが動くに任せる。
 //!    ジョブが動き終えたら子は終わる。親は ChaCha8 で決めた `--min-ms`〜`--max-ms` 待って SIGKILL する。一括は速い（debug の
-//!    組み立てでも、子を起こしてから最初のコミットまで約 200〜250 ms、そのあと 1,000 件を約 1.6〜1.8 秒。別名も上書きと
+//!    組み立てでも、子を起動してから最初のコミットまで約 200〜250 ms、そのあと 1,000 件を約 1.6〜1.8 秒。別名も上書きと
 //!    ほぼ同じ速さ）。コミットは 32 件のまとまりごとなので、1 回に進む行は落とす時刻に対して段になる（約 300 ms で 64 行、
 //!    約 360 ms で 96 行）。1,000 件・30 回なら `--min-ms 200 --max-ms 330` くらいで落とす時刻が一括の初め・中・終わりに
 //!    散らばる（`--max-ms` を広げると早い回で終わり、残りの回は終わったあとに落とす。390 では 15〜20 回目で終わった）。
@@ -19,23 +19,23 @@
 //!    ライブラリを開かずに見てから、エンジンの部品を渡さずに開き直す（ロック → staging の掃除 → 予告の照合 → 整合性チェック →
 //!    ジョブの再開。一括の処理を登録しないので、一括のジョブは待ちに戻るだけで親では進まない。続けるのは次の子）。動くジョブ
 //!    （サムネイル）が終わるのを待って食い違いを数える。どちらの向きでも：開いたときと終わったあとの整合性、台帳のファイルの
-//!    中身と hash、版の不変条件（`edit::versions::check_invariants`）、予告の行、staging のファイル、失敗した一括・保存・GC の
+//!    内容と hash、バージョンの不変条件（`edit::versions::check_invariants`）、予告の行、staging のファイル、失敗した一括・保存・GC の
 //!    ジョブ、一括のジョブが 2 本以上・行の数が N でない、failed・skipped・existing・canceled の行（別名では unchanged も）、
-//!    一括の版（`item_versions` の version > 0 で job_id が空）が 2 つ以上のアイテム、前の回までに済んだ行が済んでいない・
-//!    別の版（別名では別のコピー）を指す。
-//!    - 上書き：アイテムの数が N でない、saved・unchanged なのに version_id がそのアイテムの一括の版（記録の `batch.job` が
-//!      このジョブで、土台の次の版）を指さない行、pending なのに一括の版があるアイテム、ほかの状態なのに一括の版がある
-//!      アイテム、頭の中身が期待と違うアイテム（済んだ行は 1 回当てた結果、pending と積む前は元）。
-//!    - 別名：元のアイテムに一括の版がある・頭の中身が元と違う。saved の行の out_item_id が空・ないアイテム・元のアイテムを
-//!      指す、2 行以上が同じコピーを指す、指すコピーの頭が 1 回当てた結果と違う・版 0 が行の元と違う（コピーの版 0 は元の
-//!      アイテムの元を共有する）、version_id がそのコピーの一括の版（版 1・記録の `batch.job` がこのジョブ）を指さない。
-//!      コピー（元でないアイテム）の数が saved の行の数と違う、どの saved の行も指さないコピー（孤立したコピー）、版 0 が
+//!    一括のバージョン（`item_versions` の version > 0 で job_id が空）が 2 つ以上のアイテム、前の回までに済んだ行が済んでいない・
+//!    別のバージョン（別名では別のコピー）を指す。
+//!    - 上書き：アイテムの数が N でない、saved・unchanged なのに version_id がそのアイテムの一括のバージョン（記録の `batch.job` が
+//!      このジョブで、土台の次のバージョン）を指さない行、pending なのに一括のバージョンがあるアイテム、ほかの状態なのに一括のバージョンがある
+//!      アイテム、ヘッドの内容が期待と違うアイテム（済んだ行は 1 回適用した結果、pending と投入前は元）。
+//!    - 別名：元のアイテムに一括のバージョンがある・ヘッドの内容が元と違う。saved の行の out_item_id が空・ないアイテム・元のアイテムを
+//!      指す、2 行以上が同じコピーを指す、指すコピーのヘッドが 1 回適用した結果と違う・バージョン 0 が行の元と違う（コピーのバージョン 0 は元の
+//!      アイテムの元を共有する）、version_id がそのコピーの一括のバージョン（バージョン 1・記録の `batch.job` がこのジョブ）を指さない。
+//!      コピー（元でないアイテム）の数が saved の行の数と違う、どの saved の行も指さないコピー（孤立したコピー）、バージョン 0 が
 //!      どの元とも違うコピー、コピーが 2 つ以上ある元、pending なのにコピーがある元、アイテムの数が N ＋ saved の行でない。
 //!
 //!    食い違いは種類ごとに 1 件と数える（文に数と先頭の例を書く）。
-//! 4. 最後の回のあと、アプリと同じ渡しもので開き直して一括を終わらせ（ジョブが動き終えるまで待つ）、同じ確かめに加えて、
-//!    一括のジョブが done・行がすべて saved・一括の版がちょうど 1 つのアイテムが N 個（別名ではコピーがちょうど N 個で、
-//!    どれも一括の版がちょうど 1 つ）・動いているジョブがない、を求める。
+//! 4. 最後の回のあと、アプリと同じ渡しもので開き直して一括を終わらせ（ジョブが動き終えるまで待つ）、同じ確認に加えて、
+//!    一括のジョブが done・行がすべて saved・一括のバージョンがちょうど 1 つのアイテムが N 個（別名ではコピーがちょうど N 個で、
+//!    どれも一括のバージョンがちょうど 1 つ）・動いているジョブがない、を求める。
 //! 5. 結果を 1 つの JSON で標準出力に書く（向き `batchMode`、落とした段の散らばり `atCrash`、回ごとの `perRun`、合計
 //!    `totals`）。食い違いがあれば失敗で終わる。子のログは `<ライブラリ>.crash-loop.log` に足す。
 
@@ -66,7 +66,7 @@ use super::{
     GC_SHIFT_MS, H, Opts, SETTLE, W, blob_issues, count, crash_once, files_under, log_path, quiet,
 };
 
-/// レシピの名前（NFR-14 と同じ手）。
+/// レシピの名前（NFR-14 と同じ編集操作）。
 const RECIPE_NAME: &str = "トリム・4 倍";
 
 /// 食い違いの文に載せる例の数。
@@ -74,10 +74,10 @@ const EXAMPLES: usize = 10;
 
 type Hash = [u8; 32];
 
-/// 作ったライブラリと、アイテムごとの元・期待する頭の中身。
+/// 作ったライブラリと、アイテムごとの元・期待するヘッドの内容。
 struct Fixture {
     root: PathBuf,
-    /// アイテム（元）→ (元の中身, レシピを 1 回当てた中身)。
+    /// アイテム（元）→ (元の内容, レシピを 1 回適用した内容)。
     items: BTreeMap<i64, (Hash, Hash)>,
     /// 別名の一括（`--save-as`）。偽なら上書き。
     save_as: bool,
@@ -228,7 +228,7 @@ fn recipe_graph() -> Result<Graph, String> {
     Ok(g)
 }
 
-/// ドット絵の PNG（固定の段で書いたもの。種 `seed`）。
+/// ドット絵の PNG（固定の段で書いたもの。シード `seed`）。
 fn sprite_png(codecs: &CodecSet, seed: u64) -> Result<Vec<u8>, String> {
     let value = InputGen::PixelSprite {
         w: W,
@@ -244,7 +244,7 @@ fn sprite_png(codecs: &CodecSet, seed: u64) -> Result<Vec<u8>, String> {
         .map_err(|e| e.to_string())
 }
 
-/// 一括の外で、PNG に文書を 1 回当てて PNG に書いたバイト列（一括の上書き・別名の出力と同じになるはずのもの）。
+/// 一括の外で、PNG に文書を 1 回適用して PNG に書いたバイト列（一括の上書き・別名の出力と同じになるはずのもの）。
 fn render_once(
     engine: &Engine,
     codecs: &CodecSet,
@@ -278,7 +278,7 @@ fn render_once(
         .map_err(|e| e.to_string())
 }
 
-/// 新しいライブラリを作り、ドット絵の PNG を `n` 個取り込んで、レシピを 1 つ足す（`save_as` は確かめ方の向き）。
+/// 新しいライブラリを作り、ドット絵の PNG を `n` 個取り込んで、レシピを 1 つ足す（`save_as` は確認方法の向き）。
 fn create_library(path: &Path, n: usize, save_as: bool) -> Result<Fixture, String> {
     let root = kura_core::library::normalize_library_path(path);
     if path.exists() || root.exists() {
@@ -296,7 +296,7 @@ fn create_library(path: &Path, n: usize, save_as: bool) -> Result<Fixture, Strin
     let graph = recipe_graph()?;
     let engine = Engine::new().map_err(|e| e.to_string())?;
     let pinned = CodecSet::pinned();
-    // 元の中身 → 1 回当てた中身（元・結果のどちらもほかと重ならない種だけ使う。同じ中身は取り込みでまとまり、結果が重なると
+    // 元の内容 → 1 回適用した内容（元・結果のどちらもほかと重ならないシードだけ使う。同じ内容は取り込みでまとまり、結果が重なると
     // 一括が existing にする）
     let mut expected: BTreeMap<Hash, Hash> = BTreeMap::new();
     let mut seen: BTreeSet<Hash> = BTreeSet::new();
@@ -318,7 +318,7 @@ fn create_library(path: &Path, n: usize, save_as: bool) -> Result<Fixture, Strin
             .map_err(|e| e.to_string())?;
     }
     if skipped > 0 {
-        tracing::info!(skipped, "中身が重なる種を飛ばしました");
+        tracing::info!(skipped, "内容が重なるシードをスキップしました");
     }
     let id = start_import(
         session.jobs(),
@@ -356,7 +356,7 @@ fn create_library(path: &Path, n: usize, save_as: bool) -> Result<Fixture, Strin
         .map_err(|e| e.to_string())?;
     let stored = recipes::get(lib.db(), runtime, recipe_id).map_err(|e| e.to_string())?;
     if let Some(why) = stored.problem {
-        return Err(format!("レシピを当てられません: {why}"));
+        return Err(format!("レシピを適用できません: {why}"));
     }
     let rows: Vec<(i64, Vec<u8>)> = lib
         .db()
@@ -390,9 +390,9 @@ fn create_library(path: &Path, n: usize, save_as: bool) -> Result<Fixture, Strin
 /// 落とした段。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
-    /// 一括のジョブを積む前（積むトランザクションのコミットの前）。
+    /// 一括のジョブを投入前（投入するトランザクションのコミットの前）。
     BeforeStart,
-    /// 積んだが、まだ 1 件も済んでいない。
+    /// 投入したが、まだ 1 件も済んでいない。
     Start,
     /// 途中（済んだ行が 1/3 未満・2/3 未満・それ以上）。
     Early,
@@ -420,7 +420,7 @@ impl Phase {
         }
     }
 
-    /// 一括の途中（積んだあと・ジョブが終わる前）か。
+    /// 一括の途中（投入したあと・ジョブが終わる前）か。
     fn mid_batch(self) -> bool {
         matches!(
             self,
@@ -431,7 +431,7 @@ impl Phase {
 
 /// 落とした直後（開き直す前）の様子。
 struct AtCrash {
-    /// 一括のジョブの状態（なければ積む前）。
+    /// 一括のジョブの状態（なければ投入前）。
     job: Option<String>,
     /// pending の行。
     pending: i64,
@@ -542,7 +542,7 @@ enum Reopen {
     Finish,
 }
 
-/// 一括の行（順、アイテム、状態、版、別名で作ったアイテム、理由）。
+/// 一括の行（順、アイテム、状態、バージョン、別名で作ったアイテム、理由）。
 struct Row {
     ord: i64,
     item: i64,
@@ -552,7 +552,7 @@ struct Row {
     code: Option<String>,
 }
 
-/// 開き直して確かめた結果。
+/// 開き直して確認した結果。
 struct Check {
     open: [u64; 3],
     after: [u64; 3],
@@ -565,22 +565,22 @@ struct Check {
     rows: Vec<Row>,
     /// 行の状態ごとの数。
     states: BTreeMap<String, i64>,
-    /// アイテム → 一括の版の数（1 つ以上のものだけ）。
+    /// アイテム → 一括のバージョンの数（1 つ以上のものだけ）。
     batch_versions_of: BTreeMap<i64, i64>,
-    /// saved・unchanged なのに、version_id がそのアイテム（別名では out_item_id のコピー）の一括の版を指さない行のアイテム。
+    /// saved・unchanged なのに、version_id がそのアイテム（別名では out_item_id のコピー）の一括のバージョンを指さない行のアイテム。
     dangling: Vec<i64>,
-    /// アイテム → 今の中身。
+    /// アイテム → 今の内容。
     heads: BTreeMap<i64, Hash>,
-    /// 済んだ（saved・unchanged）行：アイテム → (版, 別名で作ったアイテム)（次の回に同じであること）。
+    /// 済んだ（saved・unchanged）行：アイテム → (バージョン, 別名で作ったアイテム)（次の回に同じであること）。
     saved: BTreeMap<i64, (Option<i64>, Option<i64>)>,
-    /// 元でないアイテム（別名で作ったコピー）→ その版 0 の中身（コピーの版 0 は元のアイテムの元を共有する）。
+    /// 元でないアイテム（別名で作ったコピー）→ そのバージョン 0 の内容（コピーのバージョン 0 は元のアイテムの元を共有する）。
     copies: BTreeMap<i64, Option<Hash>>,
     /// 失敗した一括・保存・GC のジョブ（種類 → 数）。
     failed_jobs: BTreeMap<String, i64>,
     /// 動き終えていない一括・保存・GC のジョブ。
     live_jobs: i64,
     batch_versions: i64,
-    /// 一括の版がちょうど 1 つのアイテム。
+    /// 一括のバージョンがちょうど 1 つのアイテム。
     one_version: i64,
     versions: i64,
     items: i64,
@@ -605,7 +605,7 @@ impl Check {
         self.states.get(state).copied().unwrap_or(0)
     }
 
-    /// どの回にも求める食い違いの文（`saved_before` は前の回までに済んだ行）。向きで分かれる確かめは
+    /// どの回にも求める食い違いの文（`saved_before` は前の回までに済んだ行）。向きで分かれる確認は
     /// [`Self::overwrite_issues`]・[`Self::save_as_issues`]。
     fn issues(
         &self,
@@ -644,7 +644,7 @@ impl Check {
         if !self.batch_jobs.is_empty() && self.rows.len() != n {
             out.push(format!("一括の行が {} 行（{n} 行のはず）", self.rows.len()));
         }
-        // 来ないはずの終わりの状態（元・結果が重なる種は除いたので existing も来ない。別名は unchanged にならない）
+        // 来ないはずの終わりの状態（元・結果が重なるシードは除いたので existing も来ない。別名は unchanged にならない）
         let bad_states: &[&str] = if fx.save_as {
             &["failed", "skipped", "existing", "canceled", "unchanged"]
         } else {
@@ -680,7 +680,7 @@ impl Check {
             .collect();
         if !doubled.is_empty() {
             out.push(format!(
-                "一括の版が 2 つ以上のアイテムが {} 個：{}",
+                "一括のバージョンが 2 つ以上のアイテムが {} 個：{}",
                 doubled.len(),
                 examples(&doubled)
             ));
@@ -690,7 +690,7 @@ impl Check {
         } else {
             self.overwrite_issues(fx, &mut out);
         }
-        // 前の回までに済んだ行は、済んだまま同じ版（別名では同じコピー）を指す
+        // 前の回までに済んだ行は、済んだまま同じバージョン（別名では同じコピー）を指す
         let changed: Vec<i64> = saved_before
             .iter()
             .filter(|(item, was)| self.saved.get(item) != Some(was))
@@ -698,9 +698,9 @@ impl Check {
             .collect();
         if !changed.is_empty() {
             let what = if fx.save_as {
-                "別の版・コピー"
+                "別のバージョン・コピー"
             } else {
-                "別の版"
+                "別のバージョン"
             };
             out.push(format!(
                 "前の回に済んだ行が、済んでいないか{what}を指しています：{} 行（アイテム {}）",
@@ -711,8 +711,8 @@ impl Check {
         out
     }
 
-    /// 上書きの確かめ：アイテムの数は N のまま、済んだ行はそのアイテムの一括の版を指し、一括の版は済んだ行のアイテムにだけ
-    /// あり、頭の中身は済んだ行なら 1 回当てた結果・pending と積む前なら元。
+    /// 上書きの確認：アイテムの数は N のまま、済んだ行はそのアイテムの一括のバージョンを指し、一括のバージョンは済んだ行のアイテムにだけ
+    /// あり、ヘッドの内容は済んだ行なら 1 回適用した結果・pending と投入前なら元。
     fn overwrite_issues(&self, fx: &Fixture, out: &mut Vec<String>) {
         let n = fx.items.len();
         if usize::try_from(self.items).ok() != Some(n) {
@@ -720,7 +720,7 @@ impl Check {
         }
         if !self.dangling.is_empty() {
             out.push(format!(
-                "済んだ行なのに、version_id がそのアイテムの一括の版を指しません：{} 行（アイテム {}）",
+                "済んだ行なのに、version_id がそのアイテムの一括のバージョンを指しません：{} 行（アイテム {}）",
                 self.dangling.len(),
                 examples(&self.dangling)
             ));
@@ -740,7 +740,7 @@ impl Check {
         let pending = versioned(&|s| s == "pending");
         if !pending.is_empty() {
             out.push(format!(
-                "行が pending なのに一括の版があるアイテムが {} 個：{}",
+                "行が pending なのに一括のバージョンがあるアイテムが {} 個：{}",
                 pending.len(),
                 examples(&pending)
             ));
@@ -748,12 +748,12 @@ impl Check {
         let other = versioned(&|s| !matches!(s, "pending" | "saved" | "unchanged"));
         if !other.is_empty() {
             out.push(format!(
-                "行が済んでいない（saved・unchanged・pending でない、か行がない）のに一括の版があるアイテムが {} 個：{}",
+                "行が済んでいない（saved・unchanged・pending でない、か行がない）のに一括のバージョンがあるアイテムが {} 個：{}",
                 other.len(),
                 examples(&other)
             ));
         }
-        // 頭の中身：済んだ行は 1 回当てた結果、pending と積む前は元
+        // ヘッドの内容：済んだ行は 1 回適用した結果、pending と投入前は元
         let mut wrong = Vec::new();
         for (item, (original, once)) in &fx.items {
             let want = match state_of.get(item).copied() {
@@ -764,22 +764,22 @@ impl Check {
             match self.heads.get(item) {
                 Some(head) if head == want => {}
                 Some(head) if head == original => wrong.push(format!("{item}（元のまま）")),
-                Some(head) if head == once => wrong.push(format!("{item}（当てた結果）")),
+                Some(head) if head == once => wrong.push(format!("{item}（適用した結果）")),
                 Some(_) => wrong.push(format!("{item}（どちらでもない）")),
                 None => wrong.push(format!("{item}（ない）")),
             }
         }
         if !wrong.is_empty() {
             out.push(format!(
-                "頭の中身が期待と違うアイテムが {} 個：{}",
+                "ヘッドの内容が期待と違うアイテムが {} 個：{}",
                 wrong.len(),
                 examples(&wrong)
             ));
         }
     }
 
-    /// 別名の確かめ：元のアイテムは変わらない（一括の版がない・頭は元のまま）。saved の行の out_item_id は、それぞれ別の、
-    /// 存在するコピーを指し、その頭は 1 回当てた結果・版 0 は行の元・version_id はその版 1。コピー（元でないアイテム）は
+    /// 別名の確認：元のアイテムは変わらない（一括のバージョンがない・ヘッドは元のまま）。saved の行の out_item_id は、それぞれ別の、
+    /// 存在するコピーを指し、そのヘッドは 1 回適用した結果・バージョン 0 は行の元・version_id はそのバージョン 1。コピー（元でないアイテム）は
     /// saved の行と同じ数で、どれも saved の行が指し、どの元にも 1 つまで、pending の元にはない。アイテムの数は N ＋ saved の行。
     fn save_as_issues(&self, fx: &Fixture, out: &mut Vec<String>) {
         let n = fx.items.len();
@@ -800,7 +800,7 @@ impl Check {
             .collect();
         if !touched.is_empty() {
             out.push(format!(
-                "元のアイテムに一括の版があります：{} 個：{}",
+                "元のアイテムに一括のバージョンがあります：{} 個：{}",
                 touched.len(),
                 examples(&touched)
             ));
@@ -809,21 +809,21 @@ impl Check {
         for (item, (original, once)) in &fx.items {
             match self.heads.get(item) {
                 Some(head) if head == original => {}
-                Some(head) if head == once => changed.push(format!("{item}（当てた結果）")),
+                Some(head) if head == once => changed.push(format!("{item}（適用した結果）")),
                 Some(_) => changed.push(format!("{item}（どちらでもない）")),
                 None => changed.push(format!("{item}（ない）")),
             }
         }
         if !changed.is_empty() {
             out.push(format!(
-                "元のアイテムの頭の中身が元と違います：{} 個：{}",
+                "元のアイテムのヘッドの内容が元と違います：{} 個：{}",
                 changed.len(),
                 examples(&changed)
             ));
         }
         if !self.dangling.is_empty() {
             out.push(format!(
-                "saved の行なのに、version_id が out_item_id のコピーの一括の版（版 1）を指しません：{} 行（アイテム {}）",
+                "saved の行なのに、version_id が out_item_id のコピーの一括のバージョン（バージョン 1）を指しません：{} 行（アイテム {}）",
                 self.dangling.len(),
                 examples(&self.dangling)
             ));
@@ -872,8 +872,11 @@ impl Check {
                 &originals,
                 "saved の行の out_item_id が元のアイテムを指します",
             ),
-            (&wrong_head, "コピーの頭の中身が 1 回当てた結果と違います"),
-            (&wrong_source, "コピーの版 0 が行の元と違います"),
+            (
+                &wrong_head,
+                "コピーのヘッドの内容が 1 回適用した結果と違います",
+            ),
+            (&wrong_source, "コピーのバージョン 0 が行の元と違います"),
         ] {
             if !list.is_empty() {
                 out.push(format!(
@@ -930,7 +933,7 @@ impl Check {
         }
         if !unknown.is_empty() {
             out.push(format!(
-                "版 0 がどの元とも違うコピーが {} 個：{}",
+                "バージョン 0 がどの元とも違うコピーが {} 個：{}",
                 unknown.len(),
                 examples(&unknown)
             ));
@@ -977,7 +980,7 @@ impl Check {
         if saved != n {
             out.push(format!("saved の行が {saved} 行（{n} 行のはず）"));
         }
-        // 別名：コピーがちょうど N 個（一括の版を持つのはコピーだけ）
+        // 別名：コピーがちょうど N 個（一括のバージョンを持つのはコピーだけ）
         let holder = if fx.save_as {
             let copies = i64::try_from(self.copies.len()).unwrap_or(i64::MAX);
             if copies != n {
@@ -989,7 +992,7 @@ impl Check {
         };
         if self.one_version != n {
             out.push(format!(
-                "一括の版がちょうど 1 つの{holder}が {} 個（{n} 個のはず）",
+                "一括のバージョンがちょうど 1 つの{holder}が {} 個（{n} 個のはず）",
                 self.one_version
             ));
         }
@@ -1003,7 +1006,7 @@ impl Check {
     }
 }
 
-/// 開き直し（`how`）、動くジョブが終わるのを待って確かめる。
+/// 開き直し（`how`）、動くジョブが終わるのを待って確認する。
 fn verify(fx: &Fixture, how: Reopen) -> Result<Check, String> {
     let services = match how {
         Reopen::Hold => Services::new(kura_mac::media_backend()),
@@ -1064,7 +1067,7 @@ fn verify(fx: &Fixture, how: Reopen) -> Result<Check, String> {
     )?
     .into_iter()
     .collect();
-    // 上書き：そのアイテムの土台の次の版。別名：out_item_id のコピーの版 1（版 0 は元を共有する）
+    // 上書き：そのアイテムの土台の次のバージョン。別名：out_item_id のコピーのバージョン 1（バージョン 0 は元を共有する）
     let dangling_sql = if fx.save_as {
         "SELECT b.item_id FROM batch_items b
           WHERE b.state IN ('saved', 'unchanged') AND NOT EXISTS (
@@ -1158,7 +1161,7 @@ fn read_rows<T>(
 }
 
 /// `edit crash-loop-child --batch [--save-as]`（子）：一括のジョブがなければ全件に上書き（`save_as` なら既定の名前の型で
-/// 別名）の一括を積み、あれば開いたときに再開したものが動くに任せる。ジョブが動き終えたら終わる（たいていはその前に親が
+/// 別名）の一括を投入し、あれば開いたときに再開したものが動くに任せる。ジョブが動き終えたら終わる（たいていはその前に親が
 /// SIGKILL する）。GC の時計だけ 8 日進めて開く。
 pub(super) fn child(library: &Path, seed: u64, save_as: bool) -> Result<(), String> {
     let services = crate::services().with_gc_clock(GcClock::shifted(GC_SHIFT_MS));
@@ -1187,10 +1190,10 @@ pub(super) fn child(library: &Path, seed: u64, save_as: bool) -> Result<(), Stri
                 include_drafts: false,
             },
         )
-        .map_err(|e| format!("一括を積めません: {e}"))?;
-        tracing::info!(id, seed, save_as, "一括を積みました");
+        .map_err(|e| format!("一括を投入できません: {e}"))?;
+        tracing::info!(id, seed, save_as, "一括を投入しました");
     } else {
-        tracing::info!(seed, "積んであった一括を再開します");
+        tracing::info!(seed, "投入してあった一括を再開します");
     }
     if !session.jobs().wait_idle(SETTLE) {
         return Err("一括が動き終えません".into());
@@ -1226,7 +1229,7 @@ mod tests {
         }
     }
 
-    /// 落とした段：積む前・1 件も済んでいない・済んだ行の割合で前／中／後・行は済んだがジョブが終わる前・終わったあと。
+    /// 落とした段：投入前・1 件も済んでいない・済んだ行の割合で前／中／後・行は済んだがジョブが終わる前・終わったあと。
     #[test]
     fn phases_split_the_batch_into_thirds() {
         let n = 1_000;
@@ -1253,13 +1256,13 @@ mod tests {
         [k; 32]
     }
 
-    /// アイテム 1..=3（元は 10 + k、1 回当てた結果は 20 + k）と、`states` の行・一括の版・頭のある確かめの結果（上書き）。
+    /// アイテム 1..=3（元は 10 + k、1 回適用した結果は 20 + k）と、`states` の行・一括のバージョン・ヘッドのある確認の結果（上書き）。
     fn sample(states: [&str; 3]) -> (Fixture, Check) {
         sample_in(states, false)
     }
 
-    /// [`sample`] の向きを選べるもの。別名（`save_as`）では、saved の行の元 k にコピー 10 + k（頭は 1 回当てた結果・版 0 は
-    /// 元・一括の版 1 つ）があり、行の out_item_id が指す。元の頭は元のまま。
+    /// [`sample`] の向きを選べるもの。別名（`save_as`）では、saved の行の元 k にコピー 10 + k（ヘッドは 1 回適用した結果・バージョン 0 は
+    /// 元・一括のバージョン 1 つ）があり、行の out_item_id が指す。元のヘッドは元のまま。
     fn sample_in(states: [&str; 3], save_as: bool) -> (Fixture, Check) {
         let fx = Fixture {
             root: PathBuf::from("/nonexistent"),
@@ -1346,7 +1349,7 @@ mod tests {
         issues.iter().any(|i| i.contains(needle))
     }
 
-    /// 途中の様子として正しいもの（済んだ行は版を 1 つ指し、頭は 1 回当てた結果。pending の頭は元）は食い違い 0。
+    /// 途中の様子として正しいもの（済んだ行はバージョンを 1 つ指し、ヘッドは 1 回適用した結果。pending のヘッドは元）は食い違い 0。
     #[test]
     fn a_consistent_midway_state_has_no_issues() {
         let (fx, check) = sample(["saved", "pending", "pending"]);
@@ -1360,46 +1363,52 @@ mod tests {
         assert!(has(&last, "ちょうど 1 つのアイテムが 1 個"), "{last:?}");
     }
 
-    /// 2 回当てた（版が 2 つ・頭がどちらでもない）、版があるのに pending、済んだ行が消えた・版を指し替えた、版を指さない行、
+    /// 2 回適用した（バージョンが 2 つ・ヘッドがどちらでもない）、バージョンがあるのに pending、済んだ行が消えた・バージョンを指し替えた、バージョンを指さない行、
     /// failed の行を数える。
     #[test]
     fn issues_catch_double_application_and_lost_rows() {
         let (fx, mut check) = sample(["saved", "pending", "pending"]);
-        // アイテム 1 に 2 回当てた
+        // アイテム 1 に 2 回適用した
         check.batch_versions_of.insert(1, 2);
         check.heads.insert(1, hash(99));
-        // アイテム 2 は版も頭も当てたのに、行は pending のまま
+        // アイテム 2 はバージョンもヘッドも適用したのに、行は pending のまま
         check.batch_versions_of.insert(2, 1);
         check.heads.insert(2, hash(22));
         let issues = check.issues(&fx, &BTreeMap::new());
         assert!(
-            has(&issues, "一括の版が 2 つ以上のアイテムが 1 個：1（2 個）"),
+            has(
+                &issues,
+                "一括のバージョンが 2 つ以上のアイテムが 1 個：1（2 個）"
+            ),
             "{issues:?}"
         );
         assert!(
-            has(&issues, "pending なのに一括の版があるアイテムが 1 個：2"),
+            has(
+                &issues,
+                "pending なのに一括のバージョンがあるアイテムが 1 個：2"
+            ),
             "{issues:?}"
         );
         assert!(
-            has(&issues, "頭の中身が期待と違うアイテムが 2 個"),
+            has(&issues, "ヘッドの内容が期待と違うアイテムが 2 個"),
             "{issues:?}"
         );
         assert!(has(&issues, "1（どちらでもない）"), "{issues:?}");
-        assert!(has(&issues, "2（当てた結果）"), "{issues:?}");
+        assert!(has(&issues, "2（適用した結果）"), "{issues:?}");
 
-        // 前の回に済んだ行が pending に戻った・別の版を指す
+        // 前の回に済んだ行が pending に戻った・別のバージョンを指す
         let (fx, check) = sample(["saved", "pending", "pending"]);
         let before = BTreeMap::from([(1, (Some(555), None)), (3, (Some(103), None))]);
         let issues = check.issues(&fx, &before);
         assert!(
             has(
                 &issues,
-                "前の回に済んだ行が、済んでいないか別の版を指しています：2 行（アイテム 1、3）"
+                "前の回に済んだ行が、済んでいないか別のバージョンを指しています：2 行（アイテム 1、3）"
             ),
             "{issues:?}"
         );
 
-        // 版を指さない saved の行・failed の行・失敗したジョブ・2 本目の一括
+        // バージョンを指さない saved の行・failed の行・失敗したジョブ・2 本目の一括
         let (fx, mut check) = sample(["saved", "failed", "pending"]);
         check.dangling.push(1);
         check.rows[1].code = Some("Io".into());
@@ -1409,7 +1418,7 @@ mod tests {
         assert!(
             has(
                 &issues,
-                "version_id がそのアイテムの一括の版を指しません：1 行"
+                "version_id がそのアイテムの一括のバージョンを指しません：1 行"
             ),
             "{issues:?}"
         );
@@ -1421,7 +1430,7 @@ mod tests {
         assert!(has(&issues, "一括のジョブが 2 本"), "{issues:?}");
     }
 
-    /// 最後：ジョブが done・行がすべて saved・どのアイテムも一括の版がちょうど 1 つなら食い違い 0。
+    /// 最後：ジョブが done・行がすべて saved・どのアイテムも一括のバージョンがちょうど 1 つなら食い違い 0。
     #[test]
     fn the_final_state_needs_every_row_saved_once() {
         let (fx, mut check) = sample(["saved", "saved", "saved"]);
@@ -1445,7 +1454,7 @@ mod tests {
         assert!(has(&last, "saved の行が 1 行"), "{last:?}");
         assert!(has(&last, "コピーが 1 個（3 個のはず）"), "{last:?}");
         assert!(has(&last, "ちょうど 1 つのコピーが 1 個"), "{last:?}");
-        // 上書きの確かめを当てると、元の頭が元のまま・アイテムが多い、になる（向きで確かめが分かれている）
+        // 上書きの確認を適用すると、元のヘッドが元のまま・アイテムが多い、になる（向きで確認が分かれている）
         let overwrite = Fixture {
             save_as: false,
             ..fx
@@ -1455,11 +1464,11 @@ mod tests {
         assert!(has(&issues, "1（元のまま）"), "{issues:?}");
     }
 
-    /// 別名：元が変わった（頭・一括の版）、pending の元のコピー・孤立したコピー・2 つ目のコピー、行の指すコピーがない・
-    /// 元を指す・2 行が同じコピーを指す・頭や版 0 が違う、unchanged の行、版を指さない行、前の回と違うコピーを数える。
+    /// 別名：元が変わった（ヘッド・一括のバージョン）、pending の元のコピー・孤立したコピー・2 つ目のコピー、行の指すコピーがない・
+    /// 元を指す・2 行が同じコピーを指す・ヘッドやバージョン 0 が違う、unchanged の行、バージョンを指さない行、前の回と違うコピーを数える。
     #[test]
     fn save_as_issues_catch_changed_originals_and_stray_copies() {
-        // 元のアイテム 1 に当ててしまった（頭が当てた結果・一括の版がある）
+        // 元のアイテム 1 に適用してしまった（ヘッドが適用した結果・一括のバージョンがある）
         let (fx, mut check) = sample_in(["saved", "pending", "pending"], true);
         check.heads.insert(1, hash(21));
         check.batch_versions_of.insert(1, 1);
@@ -1467,12 +1476,12 @@ mod tests {
         assert!(
             has(
                 &issues,
-                "元のアイテムの頭の中身が元と違います：1 個：1（当てた結果）"
+                "元のアイテムのヘッドの内容が元と違います：1 個：1（適用した結果）"
             ),
             "{issues:?}"
         );
         assert!(
-            has(&issues, "元のアイテムに一括の版があります：1 個：1"),
+            has(&issues, "元のアイテムに一括のバージョンがあります：1 個：1"),
             "{issues:?}"
         );
 
@@ -1532,7 +1541,7 @@ mod tests {
         );
         assert!(has(&issues, "孤立したコピー）が 3 個"), "{issues:?}");
 
-        // 2 行が同じコピーを指す・コピーの頭がどちらでもない・版 0 が別の元・unchanged の行・版を指さない行
+        // 2 行が同じコピーを指す・コピーのヘッドがどちらでもない・バージョン 0 が別の元・unchanged の行・バージョンを指さない行
         let (fx, mut check) = sample_in(["saved", "saved", "unchanged"], true);
         check.rows[1].out_item = Some(11);
         check.heads.insert(11, hash(99));
@@ -1549,14 +1558,14 @@ mod tests {
         assert!(
             has(
                 &issues,
-                "コピーの頭の中身が 1 回当てた結果と違います：2 行（アイテム 1（→ 11。どちらでもない）、2（→ 11。どちらでもない））"
+                "コピーのヘッドの内容が 1 回適用した結果と違います：2 行（アイテム 1（→ 11。どちらでもない）、2（→ 11。どちらでもない））"
             ),
             "{issues:?}"
         );
         assert!(
             has(
                 &issues,
-                "コピーの版 0 が行の元と違います：1 行（アイテム 2（→ 11））"
+                "コピーのバージョン 0 が行の元と違います：1 行（アイテム 2（→ 11））"
             ),
             "{issues:?}"
         );
@@ -1568,7 +1577,7 @@ mod tests {
         assert!(
             has(
                 &issues,
-                "out_item_id のコピーの一括の版（版 1）を指しません：1 行（アイテム 2）"
+                "out_item_id のコピーの一括のバージョン（バージョン 1）を指しません：1 行（アイテム 2）"
             ),
             "{issues:?}"
         );
@@ -1580,13 +1589,13 @@ mod tests {
         assert!(
             has(
                 &issues,
-                "前の回に済んだ行が、済んでいないか別の版・コピーを指しています：2 行（アイテム 1、2）"
+                "前の回に済んだ行が、済んでいないか別のバージョン・コピーを指しています：2 行（アイテム 1、2）"
             ),
             "{issues:?}"
         );
     }
 
-    /// 別名の最後：ジョブが done・行がすべて saved・コピーがちょうど N 個で、どれも一括の版がちょうど 1 つなら食い違い 0。
+    /// 別名の最後：ジョブが done・行がすべて saved・コピーがちょうど N 個で、どれも一括のバージョンがちょうど 1 つなら食い違い 0。
     #[test]
     fn the_final_save_as_state_needs_one_copy_per_original() {
         let (fx, mut check) = sample_in(["saved", "saved", "saved"], true);
@@ -1608,7 +1617,7 @@ mod tests {
         assert_eq!(examples(&[1, 2]), "1、2");
     }
 
-    /// レシピの文書は、トリム → 4 倍で、ドット絵を当てると幅・高さが 4 の倍数で元より大きくなる（もう 1 回当てると変わる）。
+    /// レシピの文書は、トリム → 4 倍で、ドット絵を適用すると幅・高さが 4 の倍数で元より大きくなる（もう 1 回適用すると変わる）。
     #[test]
     fn the_recipe_trims_and_scales_by_four() {
         let graph = recipe_graph().unwrap();
@@ -1633,7 +1642,7 @@ mod tests {
         let (s1, s2) = (shape(&once), shape(&twice));
         assert_ne!(
             s1, s2,
-            "2 回当てると形が変わる（二重に当てたことが中身で分かる）"
+            "2 回適用すると形が変わる（二重に適用したことが内容で分かる）"
         );
         assert_ne!(once, png);
     }

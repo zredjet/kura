@@ -1,20 +1,20 @@
 /**
  * エディタのキャンバスの制御（React の外。docs/editing.md §12.8・§12.13）。
  *
- * - 1 枚の `<canvas>` に、kura:// の 256 のタイルを解いた絵（ImageBitmap）を `drawImage` で描く。拡大は最近傍、
+ * - 1 枚の `<canvas>` に、kura:// の 256 のタイルを解いた画像（ImageBitmap）を `drawImage` で描く。拡大は最近傍、
  *   装置の画素で 1 倍未満の縮小は補間。ドット絵は装置の画素の整数倍に吸着する（`viewMath`）。
- * - ズーム・パンはここで描き直し、Zustand には倍率の表示（と、絵が出そろったか）だけを間引いて送る（`onInfo`）。
- *   止まって 100ms たったら、表示する範囲と倍率を頼み直す（`onIdle`。段は Rust が決める）。それまでは今の段のタイルを
- *   広げて・縮めて見せ、段が替わった直後（中身が同じ rev の間だけ）は前の段のタイルで足りない所を埋める。表示の結果で
- *   画像の大きさが変わって変換が変わったとき（切り抜いた・収め直した）も、止まったら頼み直す。
+ * - ズーム・パンはここで描き直し、Zustand には倍率の表示（と、画像が出そろったか）だけを間引いて送る（`onInfo`）。
+ *   止まって 100ms たったら、表示する範囲と倍率を再要求する（`onIdle`。レベルは Rust が決める）。それまでは今のレベルのタイルを
+ *   広げて・縮めて見せ、レベルが替わった直後（内容が同じ rev の間だけ）は前のレベルのタイルで足りない部分を埋める。表示の結果で
+ *   画像の大きさが変わって変換が変わったとき（切り抜いた・収め直した）も、止まったら再要求する。
  * - タイルは「最後に変わった rev」で指す（`TileTable`）。表示の結果を受けたら、見えていて、要求した範囲の中にある
- *   タイルのうち、その rev の絵を持っていないものだけを取りに行く（鍵ごとに 1 本。古い rev の絵が新しい絵を上書き
- *   しない）。古い rev の URL が 404 なら（WebKit も覚えていない）、そのとき表示している rev で取り直す（変わっていない
- *   ので中身は同じ）。形（大きさ・フレームの矩形）が変わったら、その段の古い絵は出さない。
- * - 仮の筆（`stroke.ts`）を上に重ね、要求の結果の rev のタイルを解き終えたら外す（古い rev の絵では外さない）。
+ *   タイルのうち、その rev の画像を持っていないものだけを取りに行く（キーごとに 1 本。古い rev の画像が新しい画像を上書き
+ *   しない）。古い rev の URL が 404 なら（WebKit も保持していない）、そのとき表示している rev で取り直す（変わっていない
+ *   ので内容は同じ）。形（大きさ・フレームの矩形）が変わったら、そのレベルの古い画像は出さない。
+ * - 仮のストローク（`stroke.ts`）を上に重ね、要求の結果の rev のタイルを解き終えたら外す（古い rev の画像では外さない）。
  * - 市松模様（透明を持てる形式のとき常に）は canvas の下の要素に敷く（画面に固定した模様を画像の矩形で切る）。
- *   消しゴム・置き換えの仮の筆は canvas を destination-out で抜くので、下の模様が見える。
- * - 描く関数・タイルを読む口・時計は差し込める（テスト）。閉じたら（`dispose`）絵をすべて close する。
+ *   消しゴム・置き換えの仮のストロークは canvas を destination-out で抜くので、下の模様が見える。
+ * - 描く関数・タイルを読む API・時計は差し込める（テスト）。閉じたら（`dispose`）画像をすべて close する。
  */
 
 import type {
@@ -89,9 +89,9 @@ import {
   zoomPercent,
 } from './viewMath';
 
-/** 止まってから頼み直すまで（ms）。 */
+/** 止まってから再要求するまで（ms）。 */
 export const IDLE_MS = 100;
-/** 頼む範囲を面の外へ広げる量（CSS px。少し動かしてもすぐ見えるように）。 */
+/** 要求する範囲を面の外へ広げる量（CSS px。少し動かしてもすぐ見えるように）。 */
 export const VIEW_MARGIN = 128;
 /** 同時に読むタイルの数。 */
 const MAX_LOADS = 6;
@@ -104,11 +104,11 @@ export interface DrawTile {
   dw: number;
   dh: number;
   smoothing: boolean;
-  /** この矩形の中だけに描く（前の段のタイルで埋めるとき）。 */
+  /** この矩形の中だけに描く（前のレベルのタイルで埋めるとき）。 */
   clip: Rect | null;
 }
 
-/** 描く仮の筆の区画（装置の画素）。 */
+/** 描く仮のストロークの区画（装置の画素）。 */
 export interface DrawChunk {
   chunk: OverlayChunk;
   dx: number;
@@ -120,7 +120,7 @@ export interface DrawChunk {
 export interface DrawOverlay {
   kind?: 'stroke';
   mode: OverlayMode;
-  /** 柔らかい筆の合成モード（既定 `'normal'`）。 */
+  /** 柔らかいブラシの合成モード（既定 `'normal'`）。 */
   softBlend?: SoftBlendMode;
   /** 縮めて見ているときだけ補間（細い線が消えないように）。 */
   smoothing: boolean;
@@ -142,7 +142,7 @@ export interface DrawGradientOverlay {
 
 export type SceneOverlay = DrawOverlay | DrawGradientOverlay;
 
-/** 1 回の描画の中身。 */
+/** 1 回の描画の内容。 */
 export interface Scene {
   /** canvas の大きさ（装置の画素）。 */
   width: number;
@@ -191,9 +191,9 @@ const realScheduler: Scheduler = {
 export interface ControllerInfo {
   zoom: number;
   level: number | null;
-  /** 見えているタイルの絵が一度出そろったか（開いた直後の仮の絵を外す）。 */
+  /** 見えているタイルの画像が一度出そろったか（開いた直後の仮の画像を外す）。 */
   ready: boolean;
-  /** 画像の画面の矩形（CSS px。仮の絵を置く）。 */
+  /** 画像の画面の矩形（CSS px。仮の画像を置く）。 */
   imageRect: Rect | null;
 }
 
@@ -204,7 +204,7 @@ export interface ControllerOptions {
   format?: EditTileFormat;
   budget?: number;
   onInfo?: (info: ControllerInfo) => void;
-  /** 止まってから 100ms：表示の範囲を頼み直す。 */
+  /** 止まってから 100ms：表示の範囲を再要求する。 */
   onIdle?: (viewport: EditImageViewport) => void;
 }
 
@@ -292,13 +292,13 @@ function sameShape(a: EditImageView, b: EditImageView): boolean {
   );
 }
 
-/** 筆を描き終えた結果（送る動作と、その仮の筆）。 */
+/** ブラシを描き終えた結果（送る動作と、その仮のストローク）。 */
 export interface FinishedStroke {
   action: ReturnType<typeof strokeAction>;
   pending: PendingStroke;
 }
 
-/** 柔らかい筆／柔らかい消しゴムを描き終えた結果。 */
+/** 柔らかいブラシ／柔らかい消しゴムを描き終えた結果。 */
 export interface FinishedSoftStroke {
   action: ReturnType<typeof softStrokeAction>;
   pending: PendingStroke;
@@ -325,7 +325,7 @@ export class CanvasController {
   private alpha = false;
   private view: EditImageView | null = null;
   private shown: { level: number; frame: number; range: TileRange | null } | null = null;
-  /** 前の段のタイルで埋める段と、その段を表示していたときの中身の rev（rev が進んだら使わない）。 */
+  /** 前のレベルのタイルで埋めるレベルと、そのレベルを表示していたときの内容の rev（rev が進んだら使わない）。 */
   private fallback: { level: number; rev: number } | null = null;
   private t: Transform = { zoom: 1, ox: 0, oy: 0 };
   private rawZoom = 1;
@@ -429,7 +429,7 @@ export class CanvasController {
 
   /**
    * 画像の形（大きさが変わったら、全体を表示しているときは収め直す）。表示のあとに大きさ・変換が変わったら、止まって
-   * から今の範囲・倍率で頼み直す（段は新しい大きさと倍率で選び直す。前の要求の範囲は新しい画像の外かもしれない）。
+   * から今の範囲・倍率で再要求する（レベルは新しい大きさと倍率で選び直す。前の要求の範囲は新しい画像の外かもしれない）。
    */
   setImage(model: ImageModel): void {
     const prev = this.image;
@@ -449,7 +449,7 @@ export class CanvasController {
     this.invalidate();
   }
 
-  /** 表示しているフレームを替える（すぐ頼み直す）。 */
+  /** 表示しているフレームを替える（すぐ再要求する）。 */
   setFrame(frame: number): void {
     if (frame === this.frame) return;
     this.frame = frame;
@@ -656,7 +656,7 @@ export class CanvasController {
 
   /**
    * 表示の結果を受ける（`requested` はその要求のビューポート）。rev の表を進め、見えているタイルを取りに行き、
-   * その要求までの仮の筆に、解き終えるのを待つタイルを渡す。
+   * その要求までの仮のストロークに、解き終えるのを待つタイルを渡す。
    */
   applyView(view: EditImageView, seq: number, requested: EditImageViewport): void {
     if (this.disposed) return;
@@ -669,12 +669,12 @@ export class CanvasController {
       this.tiles.clear();
       this.fallback = null;
     } else if (prev && levelChanged) {
-      // 前の段のタイルで埋めるのは、その段を表示していたときと中身が同じ rev の間だけ
+      // 前のレベルのタイルで埋めるのは、そのレベルを表示していたときと内容が同じ rev の間だけ
       this.fallback = { level: prev.level, rev: prev.rev };
     }
     if (colorSpaceChanged || view.changed.type === 'all') {
       this.tiles.markAll(view.level, view.rev);
-      // 段を替えた・形が変わったとき、その段に前から残っている古い絵は出さない（形が変わると位置が合わない）
+      // レベルを替えた・形が変わったとき、そのレベルに前から残っている古い画像は出さない（形が変わると位置が合わない）
       if (levelChanged || (prev && !sameShape(prev, view))) {
         this.tiles.dropStale(view.level, view.rev);
       }
@@ -702,7 +702,7 @@ export class CanvasController {
     this.invalidate();
   }
 
-  /** 要求 `seq` の `index` 番目の手が断られた。 */
+  /** 要求 `seq` の `index` 番目の編集操作が拒否された。 */
   onRejected(seq: number, index: number): void {
     if (this.overlays.rejected(seq, index)) this.invalidate();
   }
@@ -712,14 +712,14 @@ export class CanvasController {
     if (this.overlays.failed(seq)) this.invalidate();
   }
 
-  // ===== 筆・柔らかい筆・グラデーション =====
+  // ===== ブラシ・柔らかいブラシ・グラデーション =====
 
-  /** 描いている途中か（ハード筆・柔らかい筆・修復ブラシ赤マスク仮描画）。 */
+  /** 描いている途中か（ハードブラシ・柔らかいブラシ・修復ブラシ赤マスク仮描画）。 */
   get drawing(): boolean {
     return this.builder !== null || this.softBuilder !== null || this.healBuilder !== null;
   }
 
-  /** 柔らかい筆／柔らかい消しゴムを描いている途中か。 */
+  /** 柔らかいブラシ／柔らかい消しゴムを描いている途中か。 */
   get drawingSoft(): boolean {
     return this.softBuilder !== null;
   }
@@ -739,7 +739,7 @@ export class CanvasController {
     return this.softBuilder?.anchorPoint ?? this.healBuilder?.anchorPoint ?? null;
   }
 
-  /** 筆を描き始める。 */
+  /** ブラシを描き始める。 */
   beginStroke(spec: StrokeSpec, at: Point): void {
     this.cancelStroke();
     this.cancelGradient();
@@ -764,7 +764,7 @@ export class CanvasController {
     if (n > 0) this.invalidate();
   }
 
-  /** 描き終える（送る動作と仮の筆。描いていなければ null）。 */
+  /** 描き終える（送る動作と仮のストローク。描いていなければ null）。 */
   endStroke(): FinishedStroke | null {
     const b = this.builder;
     if (!b) return null;
@@ -778,7 +778,7 @@ export class CanvasController {
     return { action: strokeAction(b.spec, b.points), pending };
   }
 
-  /** 柔らかい筆／柔らかい消しゴムを描き始める（`atFixed` は `1/256 px`）。 */
+  /** 柔らかいブラシ／柔らかい消しゴムを描き始める（`atFixed` は `1/256 px`）。 */
   beginSoftStroke(spec: SoftStrokeSpec, atFixed: Point, shiftFrom: Point | null = null): void {
     this.cancelStroke();
     this.cancelGradient();
@@ -799,7 +799,7 @@ export class CanvasController {
     this.invalidate();
   }
 
-  /** 柔らかい筆に `1/256 px` 固定小数点座標を足す。 */
+  /** 柔らかいブラシに `1/256 px` 固定小数点座標を足す。 */
   extendSoftStroke(fixedPoints: readonly Point[]): void {
     const b = this.softBuilder;
     if (!b) return;
@@ -808,7 +808,7 @@ export class CanvasController {
     if (dabs > 0) this.invalidate();
   }
 
-  /** 柔らかい筆／柔らかい消しゴムを描き終える。 */
+  /** 柔らかいブラシ／柔らかい消しゴムを描き終える。 */
   endSoftStroke(): FinishedSoftStroke | null {
     const b = this.softBuilder;
     if (!b) return null;
@@ -855,7 +855,7 @@ export class CanvasController {
     return { action: b.finish(), pending };
   }
 
-  /** 描いている筆（ハード／柔らかい／修復マスク）をやめる（送らない）。やめたら true。 */
+  /** 描いているブラシ（ハード／柔らかい／修復マスク）をやめる（送らない）。やめたら true。 */
   cancelStroke(): boolean {
     if (!this.builder && !this.softBuilder && !this.healBuilder) return false;
     this.builder = null;
@@ -918,17 +918,17 @@ export class CanvasController {
     return this.overlays.overlays().length;
   }
 
-  /** ⇧クリックの直線の始まり（そのフレームで最後に描いた筆の終わり）。 */
+  /** ⇧クリックの直線の始まり（そのフレームで最後に描いたブラシの終わり）。 */
   lineStart(frame: number): Point | null {
     return this.lastEnd?.frame === frame ? this.lastEnd.point : null;
   }
 
-  /** 柔らかい筆の ⇧クリック直線の始まり（`1/256 px`）。 */
+  /** 柔らかいブラシの ⇧クリック直線の始まり（`1/256 px`）。 */
   fixedLineStart(frame: number): Point | null {
     return this.lastFixedEnd?.frame === frame ? this.lastFixedEnd.point : null;
   }
 
-  /** 仮の筆を送った。 */
+  /** 仮のストロークを送った。 */
   strokeSent(p: PendingStroke, seq: number, index: number): void {
     this.overlays.sent(p, seq, index);
   }
@@ -970,7 +970,7 @@ export class CanvasController {
 
   // ===== 片付け =====
 
-  /** 閉じる（絵をすべて close。以後は何もしない）。 */
+  /** 閉じる（画像をすべて close。以後は何もしない）。 */
   dispose(): void {
     this.listeners.clear();
     this.disposed = true;
@@ -993,7 +993,7 @@ export class CanvasController {
     this.surfaces = null;
   }
 
-  /** 次の描画を頼む（同じフレームの中では 1 回）。 */
+  /** 次の描画を要求する（同じフレームの中では 1 回）。 */
   invalidate(): void {
     if (this.disposed || this.frameId !== null) return;
     this.frameId = this.scheduler.frame(() => {
@@ -1002,12 +1002,12 @@ export class CanvasController {
     });
   }
 
-  /** 今すぐ描く中身（テスト用）。 */
+  /** 今すぐ描く内容（テスト用）。 */
   scene(): Scene {
     return this.build();
   }
 
-  // ===== 中身 =====
+  // ===== 内容 =====
 
   private sizeCanvas(): void {
     const canvas = this.surfaces?.canvas;
@@ -1041,7 +1041,7 @@ export class CanvasController {
     return snapOffset(clampTransform(t, this.stage, img), this.dpr);
   }
 
-  /** 変換が変わった：抑えて描き直し、止まったら頼み直す。 */
+  /** 変換が変わった：抑えて描き直し、止まったら再要求する。 */
   private transformed(): void {
     this.t = this.settle(this.t);
     this.emitInfo();
@@ -1196,8 +1196,8 @@ export class CanvasController {
   }
 
   /**
-   * 見えていて要求した範囲の中にあり、最後に変わった rev の絵を持っていないタイルを取りに行く（同時に `MAX_LOADS` まで。
-   * 鍵ごとに 1 本で、別の rev を読んでいる間は待つ）。まだその rev の絵を解き終えていないタイルの鍵と rev を返す
+   * 見えていて要求した範囲の中にあり、最後に変わった rev の画像を持っていないタイルを取りに行く（同時に `MAX_LOADS` まで。
+   * キーごとに 1 本で、別の rev を読んでいる間は待つ）。まだその rev の画像を解き終えていないタイルのキーと rev を返す
    * （その rev で読めなかったものは待たない）。
    */
   private pump(): Map<string, number> {
@@ -1256,8 +1256,8 @@ export class CanvasController {
     }
     first
       .catch((error: unknown) => {
-        // 古い rev は Rust がもう配らない（今と直前の表示だけ。WebKit も覚えていなかった）。タイルがその rev のまま
-        // 変わっていなければ、いま表示している rev で同じ中身を取る（読んでいる間に表示が進んでいれば、進んだ先の rev）
+        // 古い rev は Rust がもう配らない（今と直前の表示だけ。WebKit も保持していなかった）。タイルがその rev のまま
+        // 変わっていなければ、いま表示している rev で同じ内容を取る（読んでいる間に表示が進んでいれば、進んだ先の rev）
         if (
           error instanceof TileHttpError &&
           error.status === 404 &&
@@ -1301,7 +1301,7 @@ export class CanvasController {
       );
   }
 
-  /** タイル `key` の rev `rev` の読み込みが終わった（その rev を待つ仮の筆を外し、続きを読む）。 */
+  /** タイル `key` の rev `rev` の読み込みが終わった（その rev を待つ仮のストロークを外し、続きを読む）。 */
   private arrived(key: string, rev: number): void {
     this.overlays.tileReady(key, rev);
     this.invalidate();
@@ -1465,8 +1465,8 @@ export class CanvasController {
   }
 
   /**
-   * 段が替わった直後：足りないタイルの所を、前の段のタイルで埋める（1 枚の画像のときだけ）。前の段を表示していた
-   * ときから中身が変わった（rev が違う）なら使わない。その段のタイルの今の rev の絵だけを使う。
+   * レベルが替わった直後：足りないタイルの箇所を、前のレベルのタイルで埋める（1 枚の画像のときだけ）。前のレベルを表示していた
+   * ときから内容が変わった（rev が違う）なら使わない。そのレベルのタイルの今の rev の画像だけを使う。
    */
   private fillFromFallback(
     scene: Scene,
@@ -1515,7 +1515,7 @@ export class CanvasController {
       zoomPercent(this.t.zoom),
       level,
       this.ready,
-      // 仮の絵を置く矩形は、絵が出そろうまでだけ追う
+      // 仮の画像を置く矩形は、画像が出そろうまでだけ追う
       !this.ready && rect ? [rect.x, rect.y, rect.w, rect.h].map(Math.round).join(',') : '',
     ].join('|');
     if (key === this.infoKey) return;

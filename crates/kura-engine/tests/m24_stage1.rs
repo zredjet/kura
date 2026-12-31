@@ -1,4 +1,4 @@
-//! M24 段 1（E81）：共有ホモグラフィ・線形光畳み込み核（`imaging/warp.rs`）・自由変形 `image.transform` v1・
+//! M24 段 1（E81）：共有ホモグラフィ・線形光畳み込みカーネル（`imaging/warp.rs`）・自由変形 `image.transform` v1・
 //! 遠近の補正 `image.perspective` v1 の受け入れテスト。
 //!
 //! docs/editing.md §17 E81・§24.1・§24.2・ADR-268 の不変条件を検証する：
@@ -13,7 +13,7 @@
 //! - E81-5: `SpaceMap::Reset`＋`IssueCode::MetadataDropped`（格子・ピボット・スライス消失と恒等時保持）、
 //!   全 9 画素形式×1/3/16 スレッド決定性（E1）・`Frames` 持ち上げ・`work_bytes` 有界性
 //! - E81-6: `Reach::Transform` による範囲描画（`fallbacks == 0`）・`Engine::delta`（内部局所編集 vs 端延長波及）・
-//!   `previewBounds` の `scale_point`＋`scale_len` 段 1〜3 整合と E32 近似確認
+//!   `previewBounds` の `scale_point`＋`scale_len` レベル 1〜3 整合と E32 近似確認
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -933,7 +933,7 @@ fn e81_5_spacemap_reset_metadata_dropped_and_all_9_formats() {
     assert_eq!(wb.per_task, (MAX_WINDOW_PIXELS as u64) * (8 + 16));
 }
 
-/// E81-6：`Reach::Transform` 範囲描画（`fallbacks == 0`）・`Engine::delta`・`previewBounds` 段 1〜3 整合・E32。
+/// E81-6：`Reach::Transform` 範囲描画（`fallbacks == 0`）・`Engine::delta`・`previewBounds` レベル 1〜3 整合・E32。
 #[test]
 fn e81_6_reach_transform_region_delta_and_preview_bounds_alignment() {
     let eng = engine();
@@ -1123,7 +1123,7 @@ fn e81_6_reach_transform_region_delta_and_preview_bounds_alignment() {
         other => panic!("全面を期待: {other:?}"),
     }
 
-    // 3. previewBounds の scale_point＋scale_len 整合（段 1〜3）と E32 check_levels
+    // 3. previewBounds の scale_point＋scale_len 整合（レベル 1〜3）と E32 check_levels
     let tx_expand = TransformParams {
         corners: [
             [-0.125, -0.0625],
@@ -1158,7 +1158,7 @@ fn e81_6_reach_transform_region_delta_and_preview_bounds_alignment() {
             scale_len(foh as u32, level),
         );
         assert_eq!(scaled.preview_bounds, Some(want_pb));
-        // 段 k 上での 4 隅ローカル座標と等倍ローカル座標 / 2^k の差は <= 0.5 段 px
+        // レベル k 上での 4 隅ローカル座標と等倍ローカル座標 / 2^k の差は <= 0.5 レベル px
         let factor = f64::from(1u32 << level);
         let (lw, lh) = ((640 >> level) as f64, (480 >> level) as f64);
         for &[cx, cy] in &tx_expand.corners {
@@ -1168,12 +1168,12 @@ fn e81_6_reach_transform_region_delta_and_preview_bounds_alignment() {
             let lvl_ly = cy * lh - want_pb.y as f64;
             assert!(
                 (lvl_lx - full_lx).abs() <= 0.5 + 1e-9 && (lvl_ly - full_ly).abs() <= 0.5 + 1e-9,
-                "段 {level} 隅位置ズレ過大: ({lvl_lx},{lvl_ly}) vs ({full_lx},{full_ly})"
+                "レベル {level} 隅位置ズレ過大: ({lvl_lx},{lvl_ly}) vs ({full_lx},{full_ly})"
             );
         }
     }
 
-    // E32: check_levels で段 1〜3 の計画・決定性・等倍との近似を確認
+    // E32: check_levels でレベル 1〜3 の計画・決定性・等倍との近似を確認
     for (op, params) in [
         (
             "image.transform",
@@ -1220,12 +1220,12 @@ fn e81_6_reach_transform_region_delta_and_preview_bounds_alignment() {
             .compile(&g, &BTreeMap::from([(InputId(0), photo.shape())]))
             .unwrap();
         let _ = check_levels(&eng, &plan0, &photo_fin, true, 100).unwrap();
-        // 段 2 の出力が実際に等倍の縮小と一致することを確認（フォールバックなし）
+        // レベル 2 の出力が実際に等倍の縮小と一致することを確認（フォールバックなし）
         let lp = eng.plan_level(&plan0, 2).unwrap();
         assert_eq!(
             lp.plan.level(),
             2,
-            "{op} は段 2 に乗ること: {:?}",
+            "{op} はレベル 2 に乗ること: {:?}",
             lp.fallback
         );
         let full_v = render_with(&eng, &g, photo.clone(), Digest([9u8; 32]), &NoMonitor).unwrap();
@@ -1241,7 +1241,7 @@ fn e81_6_reach_transform_region_delta_and_preview_bounds_alignment() {
     let _ = NodeId(0);
 }
 
-/// 24MP（6000×4000）段 2・3 スレッド `--release` の予備実測（NFR-11: p95 ≤ 25 ms）。
+/// 24MP（6000×4000）レベル 2・3 スレッド `--release` の予備実測（NFR-11: p95 ≤ 25 ms）。
 ///
 /// 実行例：`cargo test --release -p kura-engine --test suite m24_stage1::bench_m24_stage1_24mp_level2_nfr11 -- --ignored --nocapture`
 #[test]
@@ -1306,7 +1306,7 @@ fn bench_m24_stage1_24mp_level2_nfr11() {
         let g0 = single_node_graph(op, 1, base_params.clone()).unwrap();
         let plan0 = eng.compile(&g0, &shapes).unwrap();
         let lp0 = eng.plan_level(&plan0, 2).unwrap();
-        assert_eq!(lp0.plan.level(), 2, "{label}: 段 2 に乗ること");
+        assert_eq!(lp0.plan.level(), 2, "{label}: レベル 2 に乗ること");
 
         let mut cache = NodeCache::new(1 << 30);
         // 継ぎ目（Downscale）をキャッシュへ温める
@@ -1323,7 +1323,7 @@ fn bench_m24_stage1_24mp_level2_nfr11() {
 
         let mut samples = Vec::new();
         for iter in 1..=18usize {
-            // 毎回わずかに引数を変えてドラッグ操作を模擬（継ぎ目キャッシュは当たり、変形ノード本体のみ再描画）
+            // 毎回わずかに引数を変えてドラッグ操作を模擬（継ぎ目キャッシュはヒットし、変形ノード本体のみ再描画）
             let delta = (iter as f64) * 0.001;
             let params = match *op {
                 "image.transform" => json!({
@@ -1365,9 +1365,9 @@ fn bench_m24_stage1_24mp_level2_nfr11() {
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             assert_eq!(
                 res.stats.misses, 1,
-                "{label}: 継ぎ目が当たり変形ノード 1 個のみ再描画"
+                "{label}: 継ぎ目がヒット変形ノード 1 個のみ再描画"
             );
-            assert_eq!(res.stats.hits, 1, "{label}: 継ぎ目がキャッシュ当たり");
+            assert_eq!(res.stats.hits, 1, "{label}: 継ぎ目がキャッシュヒット");
             if iter > 3 {
                 samples.push(ms);
             }

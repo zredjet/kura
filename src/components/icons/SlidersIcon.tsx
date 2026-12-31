@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from './Icon';
 
-/** 調整・編集スライダー（調整レイヤーサムネイル・L4 編集面トグル。M22 段 6）。 */
+/** 調整・編集スライダー（調整レイヤーサムネイル・L4 編集パネルトグル。M22 段 6）。 */
 export function SlidersIcon(props: IconProps) {
   return (
     <Icon {...props}>

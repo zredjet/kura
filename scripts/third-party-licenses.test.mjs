@@ -21,7 +21,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const registry = 'registry+https://github.com/rust-lang/crates.io-index';
 
 describe('crateLabel', () => {
-  it('crates.io の依存は名前と版だけ', () => {
+  it('crates.io の依存は名前とバージョンだけ', () => {
     const crate = {
       name: 'blake3',
       version: '1.8.7',
@@ -31,8 +31,8 @@ describe('crateLabel', () => {
     expect(crateLabel(crate, root)).toBe('blake3 1.8.7');
   });
 
-  it('third_party/ の写し（path の依存）には改変とソースの在り処を添える', () => {
-    // 今のリポジトリに写しはない（M16 段 10 で symphonia の写しを外した）ので、写しのあるリポジトリの形を一時のディレクトリに作る
+  it('third_party/ のコピー（path の依存）には改変とソースの在り処を添える', () => {
+    // 今のリポジトリにコピーはない（M16 段 10 で symphonia のコピーを外した）ので、コピーのあるリポジトリの形を一時のディレクトリに作る
     const repo = mkdtempSync(join(tmpdir(), 'kura-licenses-'));
     writeFileSync(
       join(repo, 'Cargo.toml'),
@@ -55,7 +55,7 @@ describe('crateLabel', () => {
     );
   });
 
-  it('crates.io の同じ名前・版でも、出どころが registry なら注記しない', () => {
+  it('crates.io の同じ名前・バージョンでも、出どころが registry なら注記しない', () => {
     const crate = {
       name: 'symphonia-codec-vorbis',
       version: '0.6.1',
@@ -65,7 +65,7 @@ describe('crateLabel', () => {
     expect(crateLabel(crate, root)).toBe('symphonia-codec-vorbis 0.6.1');
   });
 
-  it('third_party/ の外の path の依存（自前のクレート）は名前と版だけ', () => {
+  it('third_party/ の外の path の依存（自前のクレート）は名前とバージョンだけ', () => {
     const crate = {
       name: 'vorbis-tables',
       version: '0.1.0',
@@ -75,7 +75,7 @@ describe('crateLabel', () => {
     expect(crateLabel(crate, root)).toBe('vorbis-tables 0.1.0');
   });
 
-  it('crates/ の下の MPL-2.0 の自前のクレート（symphonia の表の写し）にはソースの在り処を添える', () => {
+  it('crates/ の下の MPL-2.0 の自前のクレート（symphonia の表のコピー）にはソースの在り処を添える', () => {
     const crate = {
       name: 'aac-tables',
       version: '0.2.0',
@@ -91,7 +91,7 @@ describe('crateLabel', () => {
     );
   });
 
-  it('リポジトリの外の third_party/ は写しとみなさない', () => {
+  it('リポジトリの外の third_party/ はコピーとみなさない', () => {
     const crate = {
       name: 'x',
       version: '1.0.0',
@@ -101,7 +101,7 @@ describe('crateLabel', () => {
     expect(crateLabel(crate, root)).toBe('x 1.0.0');
   });
 
-  it('third_party/ の下の入れ子のクレートは写しの根ではないので注記しない', () => {
+  it('third_party/ の下の入れ子のクレートはコピーのルートではないので注記しない', () => {
     const crate = {
       name: 'y',
       version: '1.0.0',
@@ -111,7 +111,7 @@ describe('crateLabel', () => {
     expect(crateLabel(crate, root)).toBe('y 1.0.0');
   });
 
-  it('写しに KURA.md がなければ止める（誤った注記を書かない）', () => {
+  it('コピーに KURA.md がなければ止める（誤った注記を書かない）', () => {
     const crate = {
       name: 'no-such-copy',
       version: '0.0.1',
@@ -179,7 +179,7 @@ describe('clarifiedCrates', () => {
     expect([...clarifiedCrates(toml)]).toEqual(['libm', 'ring_x-y']);
   });
 
-  it('リポジトリの about.toml は libm と、本文を拾われないクレートの本文を指定している', () => {
+  it('リポジトリの about.toml は libm と、本文を取得されないクレートの本文を指定している', () => {
     const names = clarifiedCrates(readFileSync(join(root, 'about.toml'), 'utf8'));
     for (const name of ['libm', 'tauri-plugin-dialog', 'blake3', 'dpi', 'dunce']) {
       expect(names.has(name)).toBe(true);
@@ -188,7 +188,7 @@ describe('clarifiedCrates', () => {
 });
 
 describe('upstreamTexts', () => {
-  it('リポジトリの写しは SHA-256 が合い、UPSTREAM_TEXTS のすべての版の本文を返す', () => {
+  it('リポジトリのコピーは SHA-256 が合い、UPSTREAM_TEXTS のすべてのバージョンの本文を返す', () => {
     const texts = upstreamTexts(root);
     expect(Object.keys(texts)).toEqual(Object.keys(UPSTREAM_TEXTS));
     // objc2 の MIT だけのクレートには、Steven Sheldon の表示と作者の表示の 2 つの本文を載せる
@@ -213,7 +213,7 @@ describe('upstreamTexts', () => {
     expect([...usedPaths].sort()).toEqual(Object.keys(UPSTREAM_FILES).sort());
   });
 
-  it('写しの SHA-256 が合わない・ファイルがない・UPSTREAM_FILES にない場所なら止める', () => {
+  it('コピーの SHA-256 が合わない・ファイルがない・UPSTREAM_FILES にない場所なら止める', () => {
     const path = 'objc2-ee9a7ada/LICENSE-MIT.txt';
     const texts = { 'objc2 0.6.5': { MIT: [path] } };
     const wrong = { [path]: { ...UPSTREAM_FILES[path], sha256: '0'.repeat(64) } };
@@ -298,7 +298,7 @@ describe('rustGroups', () => {
     ]);
   });
 
-  it('kura-engine の BSD-3-Clause は、本文がほかと違っても自分の節で載る（黙って消えない）', () => {
+  it('kura-engine の BSD-3-Clause は、本文がほかと違っても自分の節で載る（通知なしに消えない）', () => {
     const about = {
       licenses: [
         license('BSD-3-Clause', 'aotuv + libogg', [own('kura-engine')]),
@@ -326,11 +326,11 @@ describe('rustGroups', () => {
     );
   });
 
-  it('本文を指定していないクレートの雛形も、写しがなければ止める', () => {
+  it('本文を指定していないクレートの雛形も、コピーがなければ止める', () => {
     const other = { licenses: [license('MIT', 'template', [dep('specta', '2.0.0')], null)] };
     expect(() => rustGroups(other, options)).toThrow('specta 2.0.0 の MIT：');
     expect(() => rustGroups(other, options)).toThrow('UPSTREAM_TEXTS');
-    // 写しはライセンスごと：同じクレートでもほかのライセンスの写ししかなければ止める
+    // コピーはライセンスごと：同じクレートでもほかのライセンスのコピーしかなければ止める
     const otherId = { ...options, upstream: { 'specta 2.0.0': { 'Apache-2.0': ['apache'] } } };
     expect(() => rustGroups(other, otherId)).toThrow('specta 2.0.0 の MIT：');
   });
@@ -340,7 +340,7 @@ describe('rustGroups', () => {
     expect(shape(sortGroups(rustGroups(about, options)))).toEqual([]);
   });
 
-  it('雛形の節のクレートを、上流の本文の写しの節に移す（1 つのクレートに写しが 2 つなら 2 つの節）', () => {
+  it('雛形の節のクレートを、上流の本文のコピーの節に移す（1 つのクレートにコピーが 2 つなら 2 つの節）', () => {
     const about = {
       licenses: [
         license(
@@ -361,7 +361,7 @@ describe('rustGroups', () => {
     ]);
   });
 
-  it('写しの本文と書き出す本文が同じ節があれば、そこにまとめる', () => {
+  it('コピーの本文と書き出す本文が同じ節があれば、そこにまとめる', () => {
     const about = {
       licenses: [
         license('BSD-3-Clause', 'dropbox', [dep('alloc-no-stdlib', '3.0.0')]),
@@ -388,7 +388,7 @@ describe('rustGroups', () => {
     ]);
   });
 
-  it('使われなかった写しがあれば止める（依存の版が変わった、cargo-about が本文を見つけた）', () => {
+  it('使われなかったコピーがあれば止める（依存のバージョンが変わった、cargo-about が本文を見つけた）', () => {
     const upstream = { 'objc2 0.6.4': { MIT: ['marquart'] } };
     const bumped = { licenses: [license('MIT', 'mit', [dep('blake3', '1.8.7')])] };
     expect(() => rustGroups(bumped, { ...options, upstream })).toThrow('objc2 0.6.4 の MIT');

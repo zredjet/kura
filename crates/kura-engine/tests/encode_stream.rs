@@ -1,10 +1,10 @@
-//! 流れの書き出しの受け入れテスト（M13 段 3。docs/editing.md §17 の E43）。
+//! ストリームの書き出しの受け入れテスト（M13 段 3。docs/editing.md §17 の E43）。
 //!
-//! - streamed_encode_equals_encode_bytes：ランダムな音声の文書（量子化・normalize の流し解きを含む）と決まった長さ（0・1・31・
+//! - streamed_encode_equals_encode_bytes：ランダムな音声の文書（量子化・normalize のストリーミング求解を含む）と決まった長さ（0・1・31・
 //!   33・ブロック・チャンク・窓の境の前後）で、`CodecSet::encode_stream(Engine::output_stream)` のバイト列・記録が
 //!   `encode_bytes(render の値)` と同じ。値のダイジェストが `render` のダイジェストと同じ。警告が同じ。
 //! - value_producer_streams_like_encode：値の生産者（`ValueProducer`）を窓 1 チャンクずつに縛っても同じバイト列。
-//! - streaming_needs_a_full_pass：全体を 1 度も流さずに書き終えたエンコーダは `Internal`。流して書けないエンコーダは `Unsupported`。
+//! - streaming_needs_a_full_pass：全体を 1 度も流さずに書き終えたエンコーダは `Internal`。ストリーミングで書けないエンコーダは `Unsupported`。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -28,7 +28,7 @@ use serde_json::json;
 
 const C: u64 = AUDIO_CHUNK as u64;
 
-/// 書き出しの組（形式・設定）。Ogg Vorbis の流して書く形は後ろ向き・前向きの 2 回流す（一度に渡す形が /1 の正。品質の
+/// 書き出しの組（形式・設定）。Ogg Vorbis のストリーミングで書く形は後ろ向き・前向きの 2 回流す（一度に渡す形が /1 の正。品質の
 /// 範囲と細かい窓・区間は `codec::vorbis::stream_tests` が見る）。
 fn targets() -> Vec<(&'static str, serde_json::Value)> {
     vec![
@@ -80,7 +80,7 @@ fn render(engine: &Engine, plan: &Plan, input: &Value, source: Digest) -> Option
     })
 }
 
-/// 1 つの文書・入力を、組ごとに流して書いたものと値を書いたもので照らす。照らした組の数を返す。
+/// 1 つの文書・入力を、組ごとにストリーミングで書いたものと値を書いたもので照合する。照合した組の数を返す。
 fn check_doc(
     engine: &Engine,
     codecs: &CodecSet,
@@ -132,7 +132,7 @@ fn check_doc(
                 assert_eq!(
                     std::mem::discriminant(&a),
                     std::mem::discriminant(&b),
-                    "{what} {format} {opts}：誤りの種類が違う（{a} と {b}）"
+                    "{what} {format} {opts}：エラーの種類が違う（{a} と {b}）"
                 );
             }
             (a, b) => panic!(
@@ -145,7 +145,7 @@ fn check_doc(
     n
 }
 
-/// E43：ランダムな音声の文書と決まった長さで、流して書いたものが値を書いたものと同じ。
+/// E43：ランダムな音声の文書と決まった長さで、ストリーミングで書いたものが値を書いたものと同じ。
 #[test]
 fn streamed_encode_equals_encode_bytes() {
     let engine = Engine::new().unwrap();
@@ -167,7 +167,7 @@ fn streamed_encode_equals_encode_bytes() {
             &format!("ランダム {case}"),
         );
     }
-    // 決まった長さ（0・1・31・33・ブロック・チャンク・窓の境の前後）：ゲイン → フェード → 正規化（流し解き）、量子化つき
+    // 決まった長さ（0・1・31・33・ブロック・チャンク・窓の境の前後）：ゲイン → フェード → 正規化（ストリーミング求解）、量子化つき
     for (k, frames) in [0u64, 1, 31, 33, 4_095, 4_097, C - 1, C + 1, 16 * C + 5]
         .into_iter()
         .enumerate()
@@ -226,9 +226,9 @@ fn streamed_encode_equals_encode_bytes() {
     assert!(checked > 150, "{checked}");
 }
 
-/// E43（M17 段 1）：試験の状態を運ぶ操作（状態の表を流して解き、表から区間を描く核）を混ぜたランダムな文書と、決まった
-/// 長さの鎖（状態を運ぶ操作 2 つ。格子 C と 3·4,096・先読み・リンク）で、流して書いたもの（WAV・FLAC・Ogg Vorbis の 2 回の
-/// 流し）が値を書いたものと同じ。
+/// E43（M17 段 1）：試験の状態を運ぶ操作（状態の表をストリーミングで解き、表から区間を描くカーネル）を混ぜたランダムな文書と、決まった
+/// 長さのチェーン（状態を運ぶ操作 2 つ。格子 C と 3·4,096・先読み・リンク）で、ストリーミングで書いたもの（WAV・FLAC・Ogg Vorbis の 2 回の
+/// ストリーミング）が値を書いたものと同じ。
 #[test]
 fn stateful_streamed_encode_equals_encode_bytes() {
     let engine = kura_engine::testing::stateful::engine().unwrap();
@@ -340,7 +340,7 @@ impl AudioProducer for OneChunk<'_> {
     }
 }
 
-/// 内側の流れの begin・finish を呼び手へ渡さず、窓だけを渡す包み。
+/// 内側のストリームの begin・finish を呼び出し側へ渡さず、窓だけを渡す包み。
 struct Forward<'s> {
     sink: &'s mut dyn AudioSink,
     begun: bool,
@@ -430,7 +430,7 @@ fn value_producer_streams_like_encode() {
     }
 }
 
-/// 全体を 1 度も流さずに書き終えたら `Internal`（偽のエンコーダ）。流して書けない書き手は `Unsupported`。
+/// 全体を 1 度も流さずに書き終えたら `Internal`（ダミーのエンコーダ）。ストリーミングで書けないライターは `Unsupported`。
 #[test]
 fn streaming_needs_a_full_pass() {
     use kura_engine::codec::{Encoder, MetaCaps, Tier, WriteSeek};
@@ -475,7 +475,7 @@ fn streaming_needs_a_full_pass() {
             _out: &mut dyn WriteSeek,
             mon: &dyn Monitor,
         ) -> Result<u64, EngineError> {
-            // 頭のチャンクだけ流す
+            // 先頭のチャンクだけ流す
             struct Drop0;
             impl AudioSink for Drop0 {
                 fn begin(&mut self, _: &StreamInfo) -> Result<(), EngineError> {
@@ -521,7 +521,7 @@ fn streaming_needs_a_full_pass() {
         )
         .unwrap_err();
     assert!(matches!(err, EngineError::Internal(_)), "{err}");
-    // 流して書けない書き手（PNG の形式には音声を書けない）
+    // ストリーミングで書けないライター（PNG の形式には音声を書けない）
     let err = CodecSet::pinned()
         .encode_stream(
             &mut ValueProducer::new(&a),

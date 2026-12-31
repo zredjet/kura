@@ -33,7 +33,7 @@ describe('種類の表（ITEM_KINDS）', () => {
     expect(container.querySelector('svg')?.childElementCount ?? 0).toBeGreaterThan(0);
   });
 
-  it('アイコンは種類ごとに違う絵', () => {
+  it('アイコンは種類ごとに違う画像', () => {
     const drawn = KIND_ORDER.map(
       (kind) => render(createElement(KindIcon, { kind })).container.innerHTML,
     );
@@ -59,7 +59,7 @@ describe('種類の表（ITEM_KINDS）', () => {
     expect(KIND_ORDER.filter((k) => needsProxy(k))).toEqual(['video', 'audio']);
   });
 
-  it('知らない値は種類でなく、ラベルは空', () => {
+  it('未知の値は種類でなく、ラベルは空', () => {
     expect(isItemKind('image')).toBe(true);
     expect(isItemKind('sticker')).toBe(false);
     expect(isItemKind(null)).toBe(false);

@@ -1,15 +1,15 @@
 //! マイグレーションの時間と照合（`bench migrate`。docs/data-model.md §5）。
 //!
-//! - `--library <path>`：既存のライブラリの DB（`library.sqlite` と `-wal`）を写して開く（seed で作った前の版のライブラリなど）。
-//!   元のライブラリには触らない（読むのも写しから）。
+//! - `--library <path>`：既存のライブラリの DB（`library.sqlite` と `-wal`）をコピーして開く（seed で作った前のバージョンのライブラリなど）。
+//!   元のライブラリには触らない（読むのもコピーから）。
 //! - `--items <件数> [--history]`：スキーマ 6 の DB を合成する（画像 7 割・動画 2 割・音声 1 割、ゴミ箱 1%、タグ 1 件あたり約 2.5、
 //!   フォルダ・ユニット）。`--history` で再生の記録（1 件あたり 2）・プレイリストのエントリ 1 万・取得元 1 万も入れる。
 //! - `--runs <回数>`（既定 3）・`--work <dir>`（既定は一時フォルダ。終わったら消す）・`--json <file>`（1 回ごとの結果を JSON の行で足す）。
 //!
-//! 毎回、写しを `Library::open` で開き（当てる前のバックアップ → マイグレーション → `wal_checkpoint(TRUNCATE)`）、
-//! MigrationReport の時間と、DB・WAL の大きさを出す。続けて同じ写しを開き直す時間（更新後の 2 回目）も出す。
-//! 最後の写しで、表ごとの行数（写す前と同じ）・`foreign_key_check` が空・FTS の照合（rank=1）・`quick_check`・
-//! 台帳と items の 1 対 1 を確かめ、どれかが外れたら失敗にする。
+//! 毎回、コピーを `Library::open` で開き（適用する前のバックアップ → マイグレーション → `wal_checkpoint(TRUNCATE)`）、
+//! MigrationReport の時間と、DB・WAL の大きさを出す。続けて同じコピーを開き直す時間（更新後の 2 回目）も出す。
+//! 最後のコピーで、表ごとの行数（コピーする前と同じ）・`foreign_key_check` が空・FTS の照合（rank=1）・`quick_check`・
+//! 台帳と items の 1 対 1 を確認し、どれかが外れたら失敗にする。
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -21,7 +21,7 @@ use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
 use rusqlite::{Connection, params};
 
-/// 合成する DB のスキーマの版（この版の列で行を入れる）。
+/// 合成する DB のスキーマのバージョン（このバージョンの列で行を入れる）。
 const SYNTH_VERSION: usize = 6;
 /// 1 トランザクションで入れる件数。
 const CHUNK: usize = 5_000;
@@ -98,7 +98,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     };
 
-    // 写す前の行数（写しを数える。元は WAL ごと残す）
+    // コピーする前の行数（コピーを数える。元は WAL ごと残す）
     let counted = work.join("counted");
     std::fs::create_dir_all(&counted).map_err(|e| e.to_string())?;
     copy_db(&source, &counted)?;
@@ -196,7 +196,7 @@ fn append_line(path: &Path, line: &str) -> Result<(), String> {
     writeln!(file, "{line}").map_err(|e| e.to_string())
 }
 
-/// ライブラリのフォルダ `from` の DB（`library.sqlite` と、あれば `-wal`）を `to` に写す（-shm は開くときに作り直される）。
+/// ライブラリのフォルダ `from` の DB（`library.sqlite` と、あれば `-wal`）を `to` にコピーする（-shm は開くときに作り直される）。
 fn copy_db(from: &Path, to: &Path) -> Result<(), String> {
     let db = kura_core::library::DB_FILE;
     let main = from.join(db);
@@ -215,7 +215,7 @@ fn copy_db(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// 写す前の表ごとの行数と版。
+/// コピーする前の表ごとの行数とバージョン。
 struct Counts {
     version: usize,
     tables: BTreeMap<String, i64>,
@@ -253,7 +253,7 @@ fn counts_of(conn: &Connection) -> Result<BTreeMap<String, i64>, String> {
     Ok(out)
 }
 
-/// 当てたあとの照合。どれかが外れたら失敗にする。
+/// 適用したあとの照合。どれかが外れたら失敗にする。
 fn verify(path: &Path, before: &Counts, from: usize) -> Result<(), String> {
     let conn = Connection::open(path).map_err(|e| e.to_string())?;
     conn.execute_batch("PRAGMA foreign_keys = ON;")
@@ -625,7 +625,7 @@ mod tests {
                 .contains_key("0007_blobs_and_kinds")
         );
         assert_eq!(lines[0]["walMb"], 0.0);
-        // 合成した DB にはすべての表に行がある（作り直しで子が残ることを確かめられる）
+        // 合成した DB にはすべての表に行がある（作り直しで子が残ることを確認できる）
         let counts = table_counts(&work.join("counted").join("library.sqlite")).unwrap();
         for (table, n) in &counts.tables {
             assert!(*n > 0, "{table} が空");

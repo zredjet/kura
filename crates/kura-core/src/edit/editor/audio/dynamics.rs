@@ -1,29 +1,29 @@
-//! 圧縮量の段（M18 段 5。docs/editing.md §18.8・§12.12、docs/design.md「ダイナミクス」）。
+//! 圧縮量のレベル（M18 段 5。docs/editing.md §18.8・§12.12、docs/design.md「ダイナミクス」）。
 //!
-//! ノードの表示だけの系列（コンプ・リミッターの圧縮量、ダイナミック EQ の当てている利得の差）と、ノードの入力・出力の水準を、
-//! 波形の段と同じビン（[`DYN_BINS`]。256〜65,536 フレーム）の列に縮めて配る。画面は波形に圧縮量を重ね、メーター（入力・
+//! ノードの表示だけの系列（コンプ・リミッターの圧縮量、ダイナミック EQ の適用している利得の差）と、ノードの入力・出力の水準を、
+//! 波形のレベルと同じビン（[`DYN_BINS`]。256〜65,536 フレーム）の列に縮めて配る。画面は波形に圧縮量を重ね、メーター（入力・
 //! 出力・圧縮量）と伝達の曲線の点、ダイナミック EQ の今の利得を、再生位置（止まっていればカーソル）の列から読む。
 //!
-//! - 表示の頼み（`AudioViewport::dynamics`）が、ノード（出力の時間の写しの連鎖にあるもの。`Editor::resolve_port` の出力）・
-//!   面の幅（CSS の画素）・作り始める所（出力のフレーム）を指す。
+//! - 表示の要求（`AudioViewport::dynamics`）が、ノード（出力の時間の写像の連鎖にあるもの。`Editor::resolve_port` の出力）・
+//!   面の幅（CSS の画素）・作り始め位置（出力のフレーム）を指す。
 //! - 列（[`DynColumns`]）：1 列は系列ごとの最も低い値・最も高い値（0.01 dB の i16。圧縮量は 0 以下）と、入力・出力の
-//!   チャンネルの最大の |標本| の dBFS（0.01 dB の i16。無音は [`SILENT`]）。幅は 2 × 系列の数 ＋ 2。段 0 はビン 256 の
-//!   列で、上の段は下の段の 4 列ずつ（低いほうの最小・高いほうの最大・水準の最大）。
+//!   チャンネルの最大の |サンプル| の dBFS（0.01 dB の i16。無音は [`SILENT`]）。幅は 2 × 系列の数 ＋ 2。レベル 0 はビン 256 の
+//!   列で、上のレベルは下のレベルの 4 列ずつ（低いほうの最小・高いほうの最大・水準の最大）。
 //! - 流し：チャンクの区間（続いた欠け。[`MAX_GROUP_CHUNKS`] まで）ごとに `Engine::stream_node_series_with`（入力・出力を
 //!   添える）で 1 回だけ流す（予算は `EstimateSpec::series_area` ＋ `series_extras`）。ノードに届く申告した解析がまだなければ
-//!   断られるので、作らずに `pending` のまま（出力の前解きが解く。スペクトログラムと同じ）。
-//! - 置き場（[`DynStore`]。`Published` の中、[`DYN_STORE_BYTES`] の LRU）はチャンク（65,536 フレーム）ごと・段ごとの列で
-//!   持ち、段 l のタイル t（1,024 列。[`DYN_TILE_BINS`]）は、そのチャンクの列を束ねたもの。鍵はノードの出力のポートの指紋の
-//!   頭 16 バイト（系列は引数と入力だけで決まるので、出力のポートの鍵が中身を決める）で、中身は変わらない（immutable）。
-//!   1 つでも欠けていれば 404（作っていない・追い出された・閉じた）。スペクトルの置き場とは分ける（列の形が違い、表示の
+//!   拒否されるので、作らずに `pending` のまま（出力の前解きが解く。スペクトログラムと同じ）。
+//! - ストア（[`DynStore`]。`Published` の中、[`DYN_STORE_BYTES`] の LRU）はチャンク（65,536 フレーム）ごと・レベルごとの列で
+//!   持ち、レベル l のタイル t（1,024 列。[`DYN_TILE_BINS`]）は、そのチャンクの列をまとめたもの。キーはノードの出力のポートの指紋の
+//!   先頭 16 バイト（系列は引数と入力だけで決まるので、出力のポートのキーが内容を決める）で、内容は変わらない（immutable）。
+//!   1 つでも欠けていれば 404（作っていない・追い出された・閉じた）。スペクトルのストアとは分ける（列の形が違い、表示の
 //!   重ねは別の面と同時に出る）。
-//! - 作る順：作り始める所のビン 256 のタイルとその次（メーター）→ 見えている区間を「1 画素に 1 列以上」の最も粗い段で、
-//!   作り始める所に近いタイルから → 曲の全体をいちばん粗い段で（尺を決める全体の最も深い量のため。チャンクの要約
-//!   [`DynJob`] は置き場の外に鍵ごと（[`EXTENT_KEYS`] まで）持ち、追い出されても・ノードを選び替えて戻っても尺は変わらず、
-//!   全体を流し直さない）。メーターは置き場の 1/4、見えている区間は 1/2 までに収める（収まらなければ粗くする・遠いタイルを
-//!   切る）。1 回の頼みで作る量は、裏の仕事なら区切りの締め切りまで（1 回の流しは [`MAX_GROUP_CHUNKS`] まで）、ほかの頼みは
-//!   [`INLINE_CHUNKS`] チャンクまで。操作中は、前の頼みから鍵が変わったノードを作らない（画面は前の鍵の絵の
-//!   まま）。鍵が変われば作り直す（部分の作り直しはしない）。
+//! - 作る順：作り始め位置のビン 256 のタイルとその次（メーター）→ 見えている区間を「1 画素に 1 列以上」の最も粗いレベルで、
+//!   作り始め位置に近いタイルから → 曲の全体をいちばん粗いレベルで（尺を決める全体の最も深い量のため。チャンクの要約
+//!   [`DynJob`] はストアの外にキーごと（[`EXTENT_KEYS`] まで）持ち、追い出されても・ノードを選び替えて戻っても尺は変わらず、
+//!   全体を流し直さない）。メーターはストアの 1/4、見えている区間は 1/2 までに収める（収まらなければ粗くする・遠いタイルを
+//!   切る）。1 回の要求で作る量は、バックグラウンド処理なら区切りの締め切りまで（1 回のストリーミングは [`MAX_GROUP_CHUNKS`] まで）、ほかの要求は
+//!   [`INLINE_CHUNKS`] チャンクまで。操作中は、前の要求からキーが変わったノードを作らない（画面は前のキーの画像の
+//!   まま）。キーが変われば作り直す（部分の作り直しはしない）。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -47,44 +47,44 @@ use super::slice::{Limit, Pace, WorkProgress};
 use super::spec::{SpecSide, key_hex, parse_key_hex, runs};
 use super::timeline::SourcePiece;
 
-/// 段のビン（フレーム。波形の段と同じ）。
+/// レベルのビン（フレーム。波形のレベルと同じ）。
 pub const DYN_BINS: [u32; 5] = PEAK_BINS;
 /// タイル 1 枚の列の数。
 pub const DYN_TILE_BINS: u32 = 1_024;
-/// 公開の置き場の上限（バイト）。
+/// 公開のストアの上限（バイト）。
 pub const DYN_STORE_BYTES: u64 = 8 << 20;
-/// タイルの形式の印。
+/// タイルの形式のマジックナンバー。
 pub const DYN_TILE_MAGIC: &[u8; 4] = b"kdy1";
-/// タイルの頭の長さ（バイト）。
+/// タイルのヘッダの長さ（バイト）。
 pub const DYN_TILE_HEADER: usize = 32;
-/// 無音（|標本| がすべて 0）の水準。
+/// 無音（|サンプル| がすべて 0）の水準。
 pub const SILENT: i16 = i16::MIN;
-/// 裏の仕事でない頼み（手・表示）で作るチャンクの数。
+/// バックグラウンド処理でない要求（編集操作・表示）で作るチャンクの数。
 pub const INLINE_CHUNKS: u64 = 1;
-/// 1 回の流しで作るチャンクの数の上限。
+/// 1 回のストリーミングで作るチャンクの数の上限。
 pub const MAX_GROUP_CHUNKS: u64 = 4;
-/// チャンクの要約を持つ鍵の数（60 分で 1 つ約 130 KB）。
+/// チャンクの要約を持つキーの数（60 分で 1 つ約 130 KB）。
 pub const EXTENT_KEYS: usize = 4;
-/// いちばん粗い段。
+/// いちばん粗いレベル。
 const TOP: u8 = (DYN_BINS.len() - 1) as u8;
 /// 1 チャンクのフレームの数。
 const C: u64 = AUDIO_CHUNK as u64;
 
-/// 圧縮量の段の頼み。
+/// 圧縮量のレベルの要求。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DynamicsRequest {
     pub node: NodeId,
-    /// 面の幅（CSS の画素。段を選ぶ。0 は 1 として扱う）。
+    /// 面の幅（CSS の画素。レベルを選ぶ。0 は 1 として扱う）。
     pub width: u32,
-    /// 作り始める所（再生位置か、止まっていればカーソル。出力のフレーム）。None は見えている区間の頭から。
+    /// 作り始め位置（再生位置か、止まっていればカーソル。出力のフレーム）。None は見えている区間の先頭から。
     pub anchor: Option<u64>,
 }
 
-/// 圧縮量の段の状態（表示の情報）。
+/// 圧縮量のレベルの状態（表示の情報）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct DynamicsInfo {
     pub node: NodeId,
-    /// ノードの出力のポートの鍵（指紋の頭 16 バイトの 16 進。配信の URL に入れる）。
+    /// ノードの出力のポートのキー（指紋の先頭 16 バイトの 16 進。配信の URL に入れる）。
     pub key: String,
     /// ノードの出力のレート・長さ（フレーム）。
     pub rate: u32,
@@ -94,15 +94,15 @@ pub struct DynamicsInfo {
     pub out_channels: u16,
     /// 系列の並び（系列 i が表すもの。`Engine::series_layout`）。
     pub layout: Vec<SeriesSlot>,
-    /// 出力のフレーム → ノードの出力のフレームの写しの区分（`in` がノードの出力）。
+    /// 出力のフレーム → ノードの出力のフレームの写像の区分（`in` がノードの出力）。
     pub map: Vec<SourcePiece>,
-    /// 見えている区間のために選んだ段のビン（フレーム）。
+    /// 見えている区間のために選んだレベルのビン（フレーム）。
     pub bin: u32,
-    /// 置き場にある、選んだ段のタイルの番号の区間（半開）。
+    /// ストアにある、選んだレベルのタイルの番号の区間（半開）。
     pub ready: Vec<(u64, u64)>,
-    /// 置き場にある、ビン 256 のタイルの番号の区間（メーターのために作り始める所の近くを作る）。
+    /// ストアにある、ビン 256 のタイルの番号の区間（メーターのために作り始め位置の近くを作る）。
     pub fine: Vec<(u64, u64)>,
-    /// 頼んだタイルのうち、まだ作っていないものがある（曲の全体の粗い段を含む）。
+    /// 要求したタイルのうち、まだ作っていないものがある（曲の全体の粗いレベルを含む）。
     pub pending: bool,
     /// 曲の全体のうち作ったチャンクの、系列の最も低い値・最も高い値（0.01 dB。作っていなければ None）と、全体を作ったか。
     pub extent: Option<(i16, i16)>,
@@ -113,18 +113,18 @@ pub struct DynamicsInfo {
 type Extent = (i16, i16);
 /// チャンクごとの要約。
 type ChunkExtents = BTreeMap<u64, Extent>;
-/// 1 チャンクの段ごとの列のバイト列と要約。
+/// 1 チャンクのレベルごとの列のバイト列と要約。
 type ChunkCols = (u64, Vec<(u8, Vec<u8>)>, Option<Extent>);
 
-/// セッションの圧縮量の段の仕事（`AudioState` の中）。
+/// セッションの圧縮量のレベルの処理（`AudioState` の中）。
 #[derive(Default)]
 pub(crate) struct DynJob {
     /// 1 チャンクを作る速さ。
     pub(crate) pace: Pace,
-    /// 前の頼みのノードとその鍵（操作中に、鍵が変わったノードを作らないため）。
+    /// 前の要求のノードとそのキー（操作中に、キーが変わったノードを作らないため）。
     last: Option<(NodeId, [u8; 16])>,
-    /// 鍵ごとのチャンクの要約（系列の最も低い値・最も高い値）と使った刻み。[`EXTENT_KEYS`] を超えたら長く使っていない
-    /// 鍵から捨てる（ノードを選び替える・取り消しで前の鍵に戻るとき、曲の全体を流し直さない）。
+    /// キーごとのチャンクの要約（系列の最も低い値・最も高い値）と使った刻み。[`EXTENT_KEYS`] を超えたら長く使っていない
+    /// キーから捨てる（ノードを選び替える・取り消しで前のキーに戻るとき、曲の全体を流し直さない）。
     extent: BTreeMap<[u8; 16], (u64, ChunkExtents)>,
     /// 要約を使った順の刻み。
     extent_tick: u64,
@@ -136,7 +136,7 @@ pub(crate) struct DynJob {
 }
 
 impl DynJob {
-    /// ノードの前の鍵を `key` に替え、前の頼みと同じノードで同じ鍵だったか（初めて・ほかのノードなら偽）。
+    /// ノードの前のキーを `key` に替え、前の要求と同じノードで同じキーだったか（初めて・ほかのノードなら偽）。
     fn same_key(&mut self, node: NodeId, key: [u8; 16]) -> bool {
         let same = self.last == Some((node, key));
         self.last = Some((node, key));
@@ -148,7 +148,7 @@ impl DynJob {
         self.extent.values().map(|(_, m)| m.len() as u64 * 48).sum()
     }
 
-    /// 鍵 `key` のチャンクの要約（使ったものにする。なければ空で足し、多ければ長く使っていない鍵を捨てる）。
+    /// キー `key` のチャンクの要約（使ったものにする。なければ空で足し、多ければ長く使っていないキーを捨てる）。
     fn extent_for(&mut self, key: [u8; 16]) -> &mut ChunkExtents {
         self.extent_tick += 1;
         let tick = self.extent_tick;
@@ -176,7 +176,7 @@ pub fn centi_db(db: f64) -> i16 {
     (db * 100.0).round().clamp(-32_767.0, 32_767.0) as i16
 }
 
-/// 最大の |標本| の dBFS（0.01 dB の i16。0・NaN は [`SILENT`]、∞ は上限）。
+/// 最大の |サンプル| の dBFS（0.01 dB の i16。0・NaN は [`SILENT`]、∞ は上限）。
 pub fn level_db(peak: f32) -> i16 {
     if peak.is_nan() || peak <= 0.0 {
         return SILENT;
@@ -184,14 +184,14 @@ pub fn level_db(peak: f32) -> i16 {
     centi_db(20.0 * f64::from(peak).log10())
 }
 
-/// 段 `level` の 1 チャンクの列の数（256 → 256 列、65,536 → 1 列）。
+/// レベル `level` の 1 チャンクの列の数（256 → 256 列、65,536 → 1 列）。
 pub fn columns_per_chunk(level: u8) -> u64 {
     DYN_BINS
         .get(usize::from(level))
         .map_or(1, |b| C / u64::from(*b))
 }
 
-/// 段 `level` のタイル 1 枚が束ねるチャンクの数。
+/// レベル `level` のタイル 1 枚がまとめるチャンクの数。
 pub fn chunks_per_tile(level: u8) -> u64 {
     (u64::from(DYN_TILE_BINS) / columns_per_chunk(level).max(1)).max(1)
 }
@@ -234,7 +234,7 @@ impl DynColumns {
         out.push(level_db(peak(output)));
     }
 
-    /// 下の段の列 `cols` の 4 列ずつを縮めた上の段（低いほうは最小・高いほうと水準は最大。端の半端は残りだけで）。
+    /// 下のレベルの列 `cols` の 4 列ずつを縮めた上のレベル（低いほうは最小・高いほうと水準は最大。端の半端は残りだけで）。
     pub fn reduce(&self, cols: &[i16]) -> Vec<i16> {
         let w = self.width.max(1);
         let n = cols.len() / w;
@@ -277,8 +277,8 @@ impl DynColumns {
 /// 縮めの並びの数（8 本の並びで最小・最大を取り、最後に合わせる。最小・最大は順によらない）。
 const LANES: usize = 8;
 
-/// 平面の最小・最大（NaN は飛ばす：`f32::min`・`max` は NaN でない側を返す。値がなければ (∞, −∞)）。M18 段 6 で、
-/// NaN を除く `filter` の 1 つずつの回りを、並びで縮める形にした（値は同じ。曲の全体の段の時間の約 15% だった）。
+/// 平面の最小・最大（NaN はスキップする：`f32::min`・`max` は NaN でない側を返す。値がなければ (∞, −∞)）。M18 段 6 で、
+/// NaN を除く `filter` の 1 つずつの回りを、並びで縮める形にした（値は同じ。曲の全体のレベルの時間の約 15% だった）。
 fn min_max(p: &[f32]) -> (f32, f32) {
     let mut lo = [f32::INFINITY; LANES];
     let mut hi = [f32::NEG_INFINITY; LANES];
@@ -301,7 +301,7 @@ fn min_max(p: &[f32]) -> (f32, f32) {
     (a, b)
 }
 
-/// 平面の最大の |標本|（NaN は飛ばす。値がなければ 0）。
+/// 平面の最大の |サンプル|（NaN はスキップする。値がなければ 0）。
 fn abs_peak(p: &[f32]) -> f32 {
     let mut m = [0f32; LANES];
     let (whole, rest) = p.as_chunks::<LANES>();
@@ -326,7 +326,7 @@ fn le_bytes(vals: &[i16]) -> Vec<u8> {
     out
 }
 
-/// タイルの頭（リトルエンディアン。`crates/kura-core/tests/vectors/edit/dyn_tile.json` が正）：`"kdy1"`・u16 幅（1 列の値の
+/// タイルのヘッダ（リトルエンディアン。`crates/kura-core/tests/vectors/edit/dyn_tile.json` が正）：`"kdy1"`・u16 幅（1 列の値の
 /// 数）・u16 0・u32 bin・u32 tile・u32 列の数・u32 0・u64 frames（ノードの出力の長さ）。続けて列の数 × 幅 × i16。
 pub fn tile_header(width: u16, bin: u32, tile: u32, columns: u32, frames: u64) -> Vec<u8> {
     let mut out = Vec::with_capacity(DYN_TILE_HEADER);
@@ -341,16 +341,16 @@ pub fn tile_header(width: u16, bin: u32, tile: u32, columns: u32, frames: u64) -
     out
 }
 
-/// 置き場の鍵（ポートの鍵・段・チャンク）。
+/// ストアのキー（ポートのキー・レベル・チャンク）。
 type DynKey = ([u8; 16], u8, u64);
 
-/// 置き場の 1 項目の、列のほかの量（見積もり。スペクトルの置き場と同じ）。
+/// ストアの 1 項目の、列のほかの量（見積もり。スペクトルのストアと同じ）。
 const ENTRY_OVERHEAD: u64 = 160;
 
-/// 置き場が形を覚えるポートの数。
+/// ストアが形を保持するポートの数。
 const MAX_PORTS: usize = 8;
 
-/// 公開の置き場（`Published` の中。配信は錠を待たずにここを読む）。使った順の LRU。
+/// 公開のストア（`Published` の中。配信はロックを待たずにここを読む）。使った順の LRU。
 #[derive(Default)]
 pub(crate) struct DynStore {
     tiles: BTreeMap<DynKey, (u64, Arc<Vec<u8>>)>,
@@ -366,7 +366,7 @@ impl DynStore {
         self.tiles.contains_key(key)
     }
 
-    /// ポートの形を覚える（新しいものとして）。
+    /// ポートの形を保持する（新しいものとして）。
     pub(crate) fn note_port(&mut self, key: [u8; 16], frames: u64, width: u16) {
         self.ports.retain(|(k, _, _)| *k != key);
         self.ports.push((key, frames, width));
@@ -375,7 +375,7 @@ impl DynStore {
         }
     }
 
-    /// 置き場にあれば使ったことにして真。
+    /// ストアにあれば使ったことにして真。
     pub(crate) fn touch(&mut self, key: &DynKey) -> bool {
         self.get(key).is_some()
     }
@@ -403,7 +403,7 @@ impl DynStore {
         Some(bytes)
     }
 
-    /// 段 `level` のタイル `tile` のバイト列（`kdy1`）：束ねるチャンクの列がすべて置き場にあるときだけ。
+    /// レベル `level` のタイル `tile` のバイト列（`kdy1`）：まとめるチャンクの列がすべてストアにあるときだけ。
     pub(crate) fn tile(&mut self, key: &[u8; 16], level: u8, tile: u64) -> Option<Vec<u8>> {
         let (_, frames, width) = *self.ports.iter().find(|(k, _, _)| k == key)?;
         let bin = *DYN_BINS.get(usize::from(level))?;
@@ -454,7 +454,7 @@ impl DynStore {
     }
 }
 
-/// 段 `level` のタイル `tile` が束ねるチャンクの区間（長さ `frames` で切る。外なら None）。
+/// レベル `level` のタイル `tile` がまとめるチャンクの区間（長さ `frames` で切る。外なら None）。
 fn tile_chunks(frames: u64, level: u8, tile: u64) -> Option<(u64, u64)> {
     let per = chunks_per_tile(level);
     let c0 = tile.checked_mul(per)?;
@@ -462,7 +462,7 @@ fn tile_chunks(frames: u64, level: u8, tile: u64) -> Option<(u64, u64)> {
     (c0 < total).then(|| (c0, c0.saturating_add(per).min(total)))
 }
 
-/// 段を選ぶ：1 列のフレーム × 幅 `width` が区間の長さ `span` 以下の、最も粗い段（段 0 でも収まらなければ 0）。
+/// レベルを選ぶ：1 列のフレーム × 幅 `width` が区間の長さ `span` 以下の、最も粗いレベル（レベル 0 でも収まらなければ 0）。
 pub fn pick_level(span: u64, width: u32) -> u8 {
     let width = u64::from(width.max(1));
     let mut level = 0;
@@ -476,7 +476,7 @@ pub fn pick_level(span: u64, width: u32) -> u8 {
     level
 }
 
-/// 区間（ノードの出力のフレームの区間の列）に掛かる段 `level` のタイル（チャンクの数 `total` の内）を、タイル `from` に近い
+/// 区間（ノードの出力のフレームの区間の列）に掛かるレベル `level` のタイル（チャンクの数 `total` の内）を、タイル `from` に近い
 /// 順に並べる（同じ近さは前を先に）。
 fn tiles_near(spans: &[(u64, u64)], level: u8, total: u64, from: u64) -> Vec<u64> {
     let per = chunks_per_tile(level);
@@ -493,21 +493,21 @@ fn tiles_near(spans: &[(u64, u64)], level: u8, total: u64, from: u64) -> Vec<u64
     out
 }
 
-/// 1 チャンクの段 `level` 以上の列の量（バイト。置き場に入れる分）。
+/// 1 チャンクのレベル `level` 以上の列の量（バイト。ストアに入れる量）。
 fn chunk_bytes(cols: DynColumns, level: u8) -> u64 {
     (level..=TOP)
         .map(|l| columns_per_chunk(l) * cols.width as u64 * 2 + ENTRY_OVERHEAD)
         .sum()
 }
 
-/// 系列の流れを受け取り、ビン 256 の列にする受け手（窓はチャンクに揃って続くこと）。
+/// 系列のストリームを受け取り、ビン 256 の列にする受け手（窓はチャンクに揃って続くこと）。
 struct DynSink {
     cols: DynColumns,
     in_channels: usize,
     out_channels: usize,
-    /// 次に来る窓の頭（フレーム）。
+    /// 次に来る窓の先頭（フレーム）。
     next: u64,
-    /// 段 0 の列（列の順 × 幅）。
+    /// レベル 0 の列（列の順 × 幅）。
     data: Vec<i16>,
 }
 
@@ -515,7 +515,7 @@ impl AudioSink for DynSink {
     fn begin(&mut self, info: &StreamInfo) -> Result<(), EngineError> {
         if info.channels != self.cols.count + self.in_channels + self.out_channels {
             return Err(EngineError::Internal(
-                "系列の流れのチャンネルの数が並びと違います".into(),
+                "系列のストリームのチャンネルの数が並びと違います".into(),
             ));
         }
         Ok(())
@@ -542,7 +542,7 @@ impl AudioSink for DynSink {
         }
         let (count, inc) = (self.cols.count, self.in_channels);
         let mut a = 0;
-        // ビンごとの切り口の並び（窓の中で使い回す）
+        // ビンごとのスライスの並び（窓の中で使い回す）
         let mut cut: Vec<&[f32]> = Vec::with_capacity(planes.len());
         while a < n {
             let b = (a + bin).min(n);
@@ -562,7 +562,7 @@ impl AudioSink for DynSink {
     }
 }
 
-/// 段 0 の列（チャンク c0 から続く）を、チャンクごとに段 `levels` の列のバイト列と要約にする。
+/// レベル 0 の列（チャンク c0 から続く）を、チャンクごとにレベル `levels` の列のバイト列と要約にする。
 fn split_chunks(
     cols: DynColumns,
     data: &[i16],
@@ -589,8 +589,8 @@ fn split_chunks(
 }
 
 impl Editor {
-    /// 表示の頼みの圧縮量の段（モジュールの説明）：`plan` は表示の計画、`out_frames` は出力の長さ。`limit` は裏の仕事の
-    /// 区切り（None は手・表示の頼み）。頼みがない・ノードを解けない・系列を出さないノードなら None（フロントは重ねない）。
+    /// 表示の要求の圧縮量のレベル（モジュールの説明）：`plan` は表示の計画、`out_frames` は出力の長さ。`limit` はバックグラウンド処理の
+    /// 区切り（None は編集操作・表示の要求）。要求がない・ノードを解けない・系列を出さないノードなら None（フロントは重ねない）。
     #[allow(clippy::too_many_arguments)]
     pub(in crate::edit::editor) fn advance_dynamics(
         &self,
@@ -616,7 +616,7 @@ impl Editor {
         let width = u16::try_from(cols.width).ok()?;
         let total = port.frames.div_ceil(C);
         let key = port.key;
-        // 見えている区間と作り始める所をノードの出力に写す
+        // 見えている区間と作り始め位置をノードの出力に写像する
         let spans = port.to_port(&[avp.visible.unwrap_or((0, out_frames))]);
         let from = req
             .anchor
@@ -625,7 +625,7 @@ impl Editor {
             .map_or(0, |s| s.0);
         let span: u64 = spans.iter().map(|(a, b)| b.saturating_sub(*a)).sum();
         let mut level = pick_level(span, req.width);
-        // 頼む量が置き場の半分を超えれば粗くする（いちばん粗い段でも超えれば遠いタイルを切る）
+        // 要求する量がストアの半分を超えれば粗くする（いちばん粗いレベルでも超えれば遠いタイルを切る）
         let budget = DYN_STORE_BYTES / 2;
         let tiles = loop {
             let mut t = tiles_near(&spans, level, total, from / C / chunks_per_tile(level));
@@ -642,7 +642,7 @@ impl Editor {
             let per = chunks_per_tile(l);
             t.saturating_mul(per)..t.saturating_add(1).saturating_mul(per).min(total)
         };
-        // メーター：作り始める所のビン 256 のタイルとその次（置き場の 1/4 まで。見えている区間の半分と合わせて置き場に
+        // メーター：作り始め位置のビン 256 のタイルとその次（ストアの 1/4 まで。見えている区間の半分と合わせてストアに
         // 収め、追い出しと作り直しを繰り返さない）
         let fine_tile = from / C / chunks_per_tile(0);
         let fine_bytes = chunks_per_tile(0).saturating_mul(chunk_bytes(cols, 0));
@@ -651,7 +651,7 @@ impl Editor {
             .filter(|t| t.saturating_mul(chunks_per_tile(0)) < total)
             .take(usize::try_from(DYN_STORE_BYTES / 4 / fine_bytes.max(1)).unwrap_or(usize::MAX))
             .collect();
-        // 作る順：（チャンク, 段, 曲の全体の要約のためか）。全体の分は要約があれば足り、置き場から追い出されていても
+        // 作る順：（チャンク, レベル, 曲の全体の要約のためか）。全体の値は要約があれば足り、ストアから追い出されていても
         // 作り直さない
         let mut order: Vec<(u64, u8, bool)> = Vec::new();
         for &t in &fine {
@@ -660,7 +660,7 @@ impl Editor {
         for &t in &tiles {
             order.extend(chunks_of(level, t).map(|c| (c, level, false)));
         }
-        // 作り始める所に近い順。続いたチャンクを 1 回で流せるよう、MAX_GROUP_CHUNKS ずつの組で近い順に、組の中は前から
+        // 作り始め位置に近い順。続いたチャンクを 1 回で流せるよう、MAX_GROUP_CHUNKS ずつの組で近い順に、組の中は前から
         let from_group = from / C / MAX_GROUP_CHUNKS;
         let mut coarse: Vec<u64> = (0..total).collect();
         coarse.sort_by_key(|c| ((c / MAX_GROUP_CHUNKS).abs_diff(from_group), *c));
@@ -671,7 +671,7 @@ impl Editor {
             let mut p = self.lock_published();
             p.dynamics.note_port(key, port.frames, width);
         }
-        // 置き場にあるものは使ったことにする（作る間に、これから使うものを追い出さない）
+        // ストアにあるものは使ったことにする（作る間に、これから使うものを追い出さない）
         let have = |this: &Self, st: &mut State, c: u64, l: u8, whole: bool| -> bool {
             if whole {
                 return st
@@ -681,7 +681,7 @@ impl Editor {
             }
             this.lock_published().dynamics.touch(&(key, l, c))
         };
-        // 欠けたもの（同じチャンクは細かい段の頼みにまとめる）
+        // 欠けたもの（同じチャンクは細かいレベルの要求にまとめる）
         let mut need: BTreeMap<u64, u8> = BTreeMap::new();
         let mut seq: Vec<u64> = Vec::new();
         for &(c, l, whole) in &order {
@@ -718,7 +718,7 @@ impl Editor {
             if want == 0 {
                 break;
             }
-            // 先頭から続いた、同じ段の欠けを want まで
+            // 先頭から続いた、同じレベルの欠けを want まで
             let mut c1 = c0 + 1;
             while c1 - c0 < want && need.get(&c1) == Some(&l0) {
                 c1 += 1;
@@ -744,9 +744,9 @@ impl Editor {
                 }
                 Err(e) if matches!(e.root(), EngineError::Canceled) => break,
                 Err(err) => {
-                    // ノードに届く申告した解析がまだない（流し解きの前）ときは断られる。ほかは知らせる
+                    // ノードに届く申告した解析がまだない（ストリーミング求解の前）ときは拒否される。ほかは通知する
                     if !matches!(err.root(), EngineError::Unsupported(_)) {
-                        tracing::warn!(%err, "圧縮量の段を作れません");
+                        tracing::warn!(%err, "圧縮量のレベルを作れません");
                     }
                     progress.blocked = true;
                     break;
@@ -754,7 +754,7 @@ impl Editor {
             }
             i += 1;
         }
-        // 置き場と照らして決める（作ったあとに追い出されたものは作っていないのと同じ）
+        // ストアと照合して決める（作ったあとに追い出されたものは作っていないのと同じ）
         let ready_of = |this: &Self, l: u8, list: &[u64]| -> Vec<(u64, u64)> {
             let p = this.lock_published();
             runs(
@@ -798,7 +798,7 @@ impl Editor {
         })
     }
 
-    /// ノードのチャンク [c0, c1) を 1 回だけ流し（入力・出力を添える）、段 `level` 以上の列を置き場に、要約を仕事に入れる。
+    /// ノードのチャンク [c0, c1) を 1 回だけ流し（入力・出力を添える）、レベル `level` 以上の列をストアに、要約を処理に入れる。
     #[allow(clippy::too_many_arguments)]
     fn build_dynamics(
         &self,
@@ -830,7 +830,7 @@ impl Editor {
                 .admit_preview(plan, spec, &st.inputs, &mut st.cache, &mut st.lease)
         {
             settle(st);
-            return Err(EngineError::Limit(format!("圧縮量の段の確保：{e}")));
+            return Err(EngineError::Limit(format!("圧縮量のレベルの確保：{e}")));
         }
         let mut sink = DynSink {
             cols,
@@ -862,7 +862,9 @@ impl Editor {
             au.dynamics.streams += 1;
         }
         if sink.next != b {
-            return Err(EngineError::Internal("系列の流れが区間を覆いません".into()));
+            return Err(EngineError::Internal(
+                "系列のストリームが区間を覆いません".into(),
+            ));
         }
         let key = port.key;
         let parts = split_chunks(cols, &sink.data, c0, level..=TOP);
@@ -885,14 +887,14 @@ impl Editor {
         Ok(())
     }
 
-    /// 公開した圧縮量の段のタイル（錠を待たない）。
+    /// 公開した圧縮量のレベルのタイル（ロックを待たない）。
     pub fn published_dynamics(&self, key: &[u8; 16], bin: u32, tile: u64) -> Option<Vec<u8>> {
         let level = u8::try_from(DYN_BINS.iter().position(|b| *b == bin)?).ok()?;
         self.lock_published().dynamics.tile(key, level, tile)
     }
 }
 
-/// 配信（`/edit/{s}/dyn/{key}/{bin}/{tile}`）：公開したチャンクの列を束ねたタイルのバイト列。
+/// 配信（`/edit/{s}/dyn/{key}/{bin}/{tile}`）：公開したチャンクの列をまとめたタイルのバイト列。
 pub fn serve_dynamics(
     engine: &crate::edit::EngineServices,
     session: &str,
@@ -903,7 +905,7 @@ pub fn serve_dynamics(
     let editor = engine
         .editor_for(session)
         .ok_or_else(|| TileError::NotFound(format!("エディタ {session}")))?;
-    let key = parse_key_hex(key).ok_or_else(|| TileError::NotFound(format!("鍵 {key}")))?;
+    let key = parse_key_hex(key).ok_or_else(|| TileError::NotFound(format!("キー {key}")))?;
     editor
         .published_dynamics(&key, bin, tile)
         .ok_or_else(|| TileError::NotFound(format!("圧縮量のタイル {bin}/{tile}")))
@@ -913,7 +915,7 @@ pub fn serve_dynamics(
 mod tests {
     use super::*;
 
-    /// dB の写し：0.01 dB に丸めて ±327.67 に止める。水準の 0・NaN は無音、∞ は上限。
+    /// dB の変換：0.01 dB に丸めて ±327.67 に止める。水準の 0・NaN は無音、∞ は上限。
     #[test]
     fn decibels_round_to_hundredths() {
         assert_eq!(centi_db(-4.876), -488);
@@ -927,7 +929,7 @@ mod tests {
         assert_eq!(level_db(f32::INFINITY), 32_767);
     }
 
-    /// 1 列：系列ごとの最小・最大（NaN は飛ばす）、入力・出力のチャンネルの最大の |標本|。
+    /// 1 列：系列ごとの最小・最大（NaN はスキップする）、入力・出力のチャンネルの最大の |サンプル|。
     #[test]
     fn columns_hold_the_extremes_and_levels() {
         let cols = DynColumns::new(2);
@@ -948,7 +950,7 @@ mod tests {
         assert_eq!(out, vec![0, 0, 0, 0, SILENT, SILENT]);
     }
 
-    /// 並びで縮めた最小・最大・最大の |標本| は、NaN を飛ばして 1 つずつ見たものと同じ列になる（長さ 0〜40 で半端を通し、
+    /// 並びで縮めた最小・最大・最大の |サンプル| は、NaN をスキップして 1 つずつ見たものと同じ列になる（長さ 0〜40 で半端を通し、
     /// NaN・±∞・−0 を混ぜる。M18 段 6）。
     #[test]
     fn lane_reductions_match_the_plain_loop() {
@@ -996,7 +998,7 @@ mod tests {
         }
     }
 
-    /// 上の段：4 列ずつの低いほうの最小・高いほうと水準の最大（端の半端は残りだけで）。
+    /// 上のレベル：4 列ずつの低いほうの最小・高いほうと水準の最大（端の半端は残りだけで）。
     #[test]
     fn upper_levels_reduce_four_columns() {
         let cols = DynColumns::new(1);
@@ -1012,7 +1014,7 @@ mod tests {
         assert_eq!(DynColumns::new(0).extent(&[0, 0]), None);
     }
 
-    /// 段の大きさ：段 0 のタイルは 4 チャンク・段 4 は 1,024 チャンク。段は 1 画素に 1 列以上の最も粗いもの。
+    /// レベルの大きさ：レベル 0 のタイルは 4 チャンク・レベル 4 は 1,024 チャンク。レベルは 1 画素に 1 列以上の最も粗いもの。
     #[test]
     fn levels_and_tiles() {
         assert_eq!(columns_per_chunk(0), 256);
@@ -1023,13 +1025,13 @@ mod tests {
         assert_eq!(pick_level(1_000 * 1_024, 1_000), 1);
         assert_eq!(pick_level(1_000 * 70_000, 1_000), TOP);
         assert_eq!(pick_level(10, 0), 0);
-        // 区間 [5C, 13C) の段 0 のタイル（4 チャンクずつ）を、タイル 2 に近い順に
+        // 区間 [5C, 13C) のレベル 0 のタイル（4 チャンクずつ）を、タイル 2 に近い順に
         assert_eq!(tiles_near(&[(5 * C, 13 * C)], 0, 100, 2), vec![2, 1, 3]);
         assert_eq!(tile_chunks(10 * C + 1, 0, 2), Some((8, 11)));
         assert_eq!(tile_chunks(10 * C, 0, 3), None);
     }
 
-    /// 受け手：続いた窓をビン 256 の列にし、チャンクごとに段の列へ分ける（最後のチャンクは半端）。
+    /// 受け手：続いた窓をビン 256 の列にし、チャンクごとにレベルの列へ分ける（最後のチャンクは半端）。
     #[test]
     fn sink_splits_into_chunks() {
         let cols = DynColumns::new(1);
@@ -1062,7 +1064,7 @@ mod tests {
         assert_eq!(parts[0].0, 7);
         let levels: Vec<u8> = parts[0].1.iter().map(|(l, _)| *l).collect();
         assert_eq!(levels, vec![3, 4]);
-        // 段 3（16,384）は 4 列、段 4 は 1 列。半端なチャンクは 1 列ずつ
+        // レベル 3（16,384）は 4 列、レベル 4 は 1 列。半端なチャンクは 1 列ずつ
         assert_eq!(parts[0].1[0].1.len(), 4 * cols.width * 2);
         assert_eq!(parts[1].1[1].1.len(), cols.width * 2);
         assert_eq!(parts[0].2, Some((-255, 0)));
@@ -1103,7 +1105,7 @@ mod tests {
         }
     }
 
-    /// 置き場：束ねるチャンクがそろえばタイル、1 つでも欠ければ None。上限で古いものから追い出す。
+    /// ストア：まとめるチャンクがそろえばタイル、1 つでも欠ければ None。上限で古いものから追い出す。
     #[test]
     fn store_serves_whole_tiles_only() {
         let mut s = DynStore::default();

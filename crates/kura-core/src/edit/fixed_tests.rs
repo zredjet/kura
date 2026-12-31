@@ -1,7 +1,7 @@
-//! 固定の素材（`InputRole::Fixed`）の永続化・GC・保存・版戻し・アンカー・退役移行・エディタ固定素材プールの受け入れテスト
+//! 固定の素材（`InputRole::Fixed`）の永続化・GC・保存・バージョンの復元・アンカー・退役移行・エディタ固定素材プールの受け入れテスト
 //! （M20 段 7。docs/editing.md §20.7〜§20.8 の S25〜S29）。
 //! どのテストも終わりに `assert_consistent`（整合性 `missing == orphan == unreferenced == 0`・予告 0・staging 空・
-//! 版の不変条件 0・ジョブ停止）で締める。
+//! バージョンの不変条件 0・ジョブ停止）で締める。
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -176,8 +176,8 @@ fn blob_id_of(lib: &Library, hash: &[u8; 32]) -> i64 {
         .unwrap()
 }
 
-/// S25：固定素材（複数 `InputRole::Fixed`）を含む上書き・別名保存・版戻し（元アイテムをゴミ箱から空にし、GC で
-/// 版ファイルを消した後の再構築）。`item_version_inputs` の `blob_id` 記録、版戻しバイト一致、別名保存の既存一致
+/// S25：固定素材（複数 `InputRole::Fixed`）を含む上書き・別名保存・バージョンの復元（元アイテムをゴミ箱から空にし、GC で
+/// バージョンファイルを消した後の再構築）。`item_version_inputs` の `blob_id` 記録、バージョンの復元バイト一致、別名保存の既存一致
 /// （`Tx1::Existing`）での `edit_job_blobs` 即時解放も検証する。
 #[test]
 fn s25_fixed_input_overwrite_save_as_and_revert_after_gc() {
@@ -190,7 +190,7 @@ fn s25_fixed_input_overwrite_save_as_and_revert_after_gc() {
     let blob_b = blob_id_of(&env.lib, &hash_b);
     let blob_c = blob_id_of(&env.lib, &hash_c);
 
-    // 版 1：A の上に B・C を合成して上書き
+    // バージョン 1：A の上に B・C を合成して上書き
     let g1 = blend_doc(&[(hash_b, 0.75, 4, 3), (hash_c, 0.5, 10, 6)]);
     let want_v1 = render_multi_png(
         &[
@@ -234,7 +234,7 @@ fn s25_fixed_input_overwrite_save_as_and_revert_after_gc() {
         (2, InputRole::Fixed, hash_c, Some(blob_c))
     );
 
-    // 版 2：別パラメータで上書き（版 1 が waiting になる）
+    // バージョン 2：別パラメータで上書き（バージョン 1 が waiting になる）
     let g2 = blend_doc(&[(hash_b, 0.3, 1, 1), (hash_c, 0.9, 6, 4)]);
     let want_v2 = render_multi_png(
         &[
@@ -269,7 +269,7 @@ fn s25_fixed_input_overwrite_save_as_and_revert_after_gc() {
     assert_eq!(d_ins.len(), 2);
     assert_eq!(d_ins[1].blob_id, Some(blob_b));
 
-    // 元スタンプアイテム B・C をゴミ箱から完全削除しても、A・D の版が参照するのでブロブとファイルは残る
+    // 元スタンプアイテム B・C をゴミ箱から完全削除しても、A・D のバージョンが参照するのでブロブとファイルは残る
     trash_and_empty(&env.lib, &[b, c]);
     assert!(blob_exists(&env.lib, &hash_b));
     assert!(blob_exists(&env.lib, &hash_c));
@@ -277,7 +277,7 @@ fn s25_fixed_input_overwrite_save_as_and_revert_after_gc() {
     assert!(env.lib.layout().content_path(&hash_c, "png").is_file());
     super::save_tests::assert_consistent(&env.lib);
 
-    // 8 日 GC で版 1 の出力ファイルを照合・解放する（固定素材 B・C のファイルを使って照合に成功する！）
+    // 8 日 GC でバージョン 1 の出力ファイルを照合・解放する（固定素材 B・C のファイルを使って照合に成功する！）
     gc_version(&env, a, 1);
     let v1_after_gc = versions_of(&env.lib, a)
         .into_iter()
@@ -286,7 +286,7 @@ fn s25_fixed_input_overwrite_save_as_and_revert_after_gc() {
     assert_eq!(v1_after_gc.file_state, FileState::Released);
     assert!(v1_after_gc.file_blob_id.is_none());
 
-    // 版 1 へ戻す：元アイテム B・C はもうないが、固定素材ブロブから完全再構築してバイト一致する
+    // バージョン 1 へ戻す：元アイテム B・C はもうないが、固定素材ブロブから完全再構築してバイト一致する
     let reverted = env.revert(a, 1);
     assert_done(&reverted);
     assert_eq!(result_of(&reverted)["revert"]["rebuilt"], json!(true));
@@ -299,7 +299,7 @@ fn s25_fixed_input_overwrite_save_as_and_revert_after_gc() {
     assert_eq!(inputs_of(&env.lib, v3.id)[1].blob_id, Some(blob_b));
     assert_eq!(inputs_of(&env.lib, v3.id)[2].blob_id, Some(blob_c));
 
-    // SaveAs が既存一致（Tx1::Existing）で版を足さずに終わるとき：そのジョブの edit_job_blobs が掃除される
+    // SaveAs が既存一致（Tx1::Existing）でバージョンを足さずに終わるとき：そのジョブの edit_job_blobs が掃除される
     // （opacity=0.0 で固定素材 E を足した文書 → 出力が A の元 hash_a と一致 → existing）
     let (e_item, hash_e, _) = env.png(99);
     let g_existing = blend_doc(&[(hash_e, 0.0, 0, 0)]);
@@ -317,10 +317,10 @@ fn s25_fixed_input_overwrite_save_as_and_revert_after_gc() {
 /// S26：固定素材の保護と、最後の参照が消える全経路での即時・GC 解放（`unreferenced == 0` 厳守）：
 /// (a) 参照側アイテムのゴミ箱空にし、(b1) 下書き破棄（`discard_in`）、(b2) 下書き更新で固定素材が外れる（`save_in`）、
 /// (b3) 下書きのみ持つ参照側アイテムのゴミ箱空にし、(d) 失敗・中止保存ジョブの 7 日保護と 7 日後 GC 掃除、
-/// (e) `gc::SHARED` が他アイテムの固定素材として使われている消し待ち版のファイルを消さないこと。
+/// (e) `gc::SHARED` が他アイテムの固定素材として使われている削除待ちバージョンのファイルを消さないこと。
 #[test]
 fn s26_fixed_asset_protection_and_exact_gc_across_all_drop_paths() {
-    // (a) 版参照 → 参照側アイテムのゴミ箱空にしで解放
+    // (a) バージョン参照 → 参照側アイテムのゴミ箱空にしで解放
     {
         let env = Env::new();
         let (a, _, _) = env.png(10);
@@ -459,12 +459,12 @@ fn s26_fixed_asset_protection_and_exact_gc_across_all_drop_paths() {
         super::save_tests::assert_consistent(&env.lib);
     }
 
-    // (e) gc::SHARED：他アイテムの固定素材として参照されている消し待ち版は、GC で released になってもファイルが消えない
+    // (e) gc::SHARED：他アイテムの固定素材として参照されている削除待ちバージョンは、GC で released になってもファイルが消えない
     {
         let env = Env::new();
         let (a, _, _) = env.png(50);
         let (x, _, _) = env.png(51);
-        // A に版 1 を作り、その出力ハッシュ H1 を取る
+        // A にバージョン 1 を作り、その出力ハッシュ H1 を取る
         assert_done(&env.overwrite(
             a,
             super::save_tests::doc(&[super::save_tests::flip("horizontal")], None),
@@ -472,7 +472,7 @@ fn s26_fixed_asset_protection_and_exact_gc_across_all_drop_paths() {
         let h1 = head(&env.lib, a).hash;
         // X が H1 を固定素材として保存する
         assert_done(&env.overwrite(x, blend_doc(&[(h1, 0.5, 0, 0)])));
-        // A に版 2 を作って版 1 を waiting にし、8 日 GC を回す
+        // A にバージョン 2 を作ってバージョン 1 を waiting にし、8 日 GC を回す
         assert_done(&env.overwrite(
             a,
             super::save_tests::doc(&[super::save_tests::flip("vertical")], None),
@@ -488,11 +488,11 @@ fn s26_fixed_asset_protection_and_exact_gc_across_all_drop_paths() {
 }
 
 /// S27：(a) 固定素材に再現しない Platform デコーダ（偽 HEIC）を使ったときのアンカー作成と、OS デコーダなし・元削除後の
-/// 再構築、(b) 退役する読み手（`edit::retire`）の固定素材画像入力への適用、(c) `versions::check_invariants` の `fixed`
+/// 再構築、(b) 退役する読み取り側（`edit::retire`）の固定素材画像入力への適用、(c) `versions::check_invariants` の `fixed`
 /// 検査、(d) 保存ステップ 6 の TOCTOU（描画中に固定素材または固定素材アンカーが消えたら Conflict）。
 #[test]
 fn s27_fixed_anchors_retire_invariants_and_toctou() {
-    // (a) 固定素材の Platform デコーダ → アンカー作成 → 元アイテム削除＆OS デコーダ除去 → GC 後版戻し再構築
+    // (a) 固定素材の Platform デコーダ → アンカー作成 → 元アイテム削除＆OS デコーダ除去 → GC 後バージョンの復元再構築
     {
         let dec = heic_decoder(false);
         let shared = heic_codecs(&dec);
@@ -535,7 +535,7 @@ fn s27_fixed_anchors_retire_invariants_and_toctou() {
         env.engine.reload_codecs();
         assert!(env.engine.codecs().decoders_for("heic").is_empty());
 
-        // 8 日 GC で版 1 のファイルを照合・解放し、版 1 へ戻す → OS デコーダなしでも固定素材アンカーから完全再構築！
+        // 8 日 GC でバージョン 1 のファイルを照合・解放し、バージョン 1 へ戻す → OS デコーダなしでも固定素材アンカーから完全再構築！
         gc_version(&env, a, 1);
         let rev = env.revert(a, 1);
         assert_done(&rev);
@@ -545,7 +545,7 @@ fn s27_fixed_anchors_retire_invariants_and_toctou() {
         super::save_tests::assert_consistent(&env.lib);
     }
 
-    // (b) 退役する読み手（edit::retire）の固定素材画像入力への適用
+    // (b) 退役する読み取り側（edit::retire）の固定素材画像入力への適用
     {
         const RETIRING_PNG: &str = "png-retiring-test-dec/1";
         let renamed_png = |retiring: bool| -> Arc<dyn Decoder> {
@@ -582,7 +582,7 @@ fn s27_fixed_anchors_retire_invariants_and_toctou() {
         trash_and_empty(&env.lib, &[b]);
         gc_version(&env, a, 1);
 
-        // 今の組（固定の組＋退役 PNG を legacy 登録）へ差し替えて retire ジョブを実行
+        // 今の組（固定のセット＋退役 PNG を legacy 登録）へ差し替えて retire ジョブを実行
         let mut now_set = CodecSet::pinned();
         now_set.add_legacy_decoder(renamed_png(true)).unwrap();
         *shared.lock().unwrap() = now_set;
@@ -598,11 +598,11 @@ fn s27_fixed_anchors_retire_invariants_and_toctou() {
             json!(2),
             "主入力＋固定素材の 2 アンカー: {res}"
         );
-        assert_eq!(res["linked"], json!(4), "版 1・2 × 2 入力: {res}");
+        assert_eq!(res["linked"], json!(4), "バージョン 1・2 × 2 入力: {res}");
         assert_eq!(res["failed"], json!(0), "{res}");
         super::save_tests::assert_consistent(&env.lib);
 
-        // 退役読み手を完全に外し（PNG 読み手なし・アンカー読み手だけ）、版 1 へ戻すと移したアンカーから完全再構築！
+        // 退役読み取り側を完全に外し（PNG 読み取り側なし・アンカー読み取り側だけ）、バージョン 1 へ戻すと移したアンカーから完全再構築！
         let mut anchor_only = CodecSet::default();
         anchor_only
             .add_decoder(
@@ -687,7 +687,7 @@ fn s27_fixed_anchors_retire_invariants_and_toctou() {
         super::save_tests::assert_consistent(&env.lib);
     }
 
-    // (d) TOCTOU：描画完了後・ステップ 6（門取得）の前に固定素材ブロブが消えたら Conflict で安全に失敗する
+    // (d) TOCTOU：描画完了後・ステップ 6（ゲート取得）の前に固定素材ブロブが消えたら Conflict で安全に失敗する
     {
         let fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let target_b = Arc::new(Mutex::new(None::<i64>));
@@ -773,7 +773,7 @@ fn s27_fixed_anchors_retire_invariants_and_toctou() {
         let (a, _, _) = env.png(68);
         let bytes_heic = png_sized(12, 12, 69);
         let (_b_heic, hash_heic) = add_item(&env.lib, &bytes_heic, "heic", "固定HEIC2");
-        // 版 1 で固定素材アンカーを作成
+        // バージョン 1 で固定素材アンカーを作成
         assert_done(&env.overwrite(a, blend_doc(&[(hash_heic, 0.7, 1, 1)])));
         let v1_id = versions_of(&env.lib, a)
             .into_iter()
@@ -781,7 +781,7 @@ fn s27_fixed_anchors_retire_invariants_and_toctou() {
             .unwrap()
             .id;
         let aid = inputs_of(&env.lib, v1_id)[1].anchor_id.unwrap();
-        // 版 2 の保存で既存アンカーから読んだ直後にアンカーが消える → Conflict
+        // バージョン 2 の保存で既存アンカーから読んだ直後にアンカーが消える → Conflict
         *anchor_id_slot.lock().unwrap() = Some(aid);
         let rec2 = env.overwrite(a, blend_doc(&[(hash_heic, 0.3, 2, 2)]));
         assert_conflict(&rec2);
@@ -793,7 +793,7 @@ fn s27_fixed_anchors_retire_invariants_and_toctou() {
             "{:?}",
             rec2.message
         );
-        assert_eq!(versions_of(&env.lib, a).len(), 2); // 版 0・1 のまま
+        assert_eq!(versions_of(&env.lib, a).len(), 2); // バージョン 0・1 のまま
         super::save_tests::assert_consistent(&env.lib);
     }
 }
@@ -897,7 +897,7 @@ fn s28_reimport_same_hash_different_ext_and_recipe_rejects_fixed() {
 
 /// S29：エディタの固定素材プール貫通テスト（`add_fixed_item` / `add_fixed_input`、Display P3 広色域の自動引き上げ、
 /// `layer.blend`・`view`・`sample`・`histogram`・`compare_view`・`AutoAdjust`・`Undo`/`Redo`・`RemoveUnusedInputs`・
-/// `prune_fixed_pool`・下書き自動保存→閉じて予算 0 確認→元アイテム削除→下書きから再オープン→保存→GC→版戻し）。
+/// `prune_fixed_pool`・下書き自動保存→閉じて予算 0 確認→元アイテム削除→下書きから再オープン→保存→GC→バージョンの復元）。
 #[test]
 fn s29_editor_fixed_pool_end_to_end() {
     let env = Env::new();
@@ -1103,7 +1103,7 @@ fn s29_editor_fixed_pool_end_to_end() {
         (0, 0, 0)
     );
 
-    // 10. もう 1 版重ねて 8 日 GC → 版 1 へ戻して完全一致！
+    // 10. もう 1 版重ねて 8 日 GC → バージョン 1 へ戻して完全一致！
     assert_done(&env.overwrite(
         a,
         super::save_tests::doc(&[super::save_tests::flip("vertical")], None),
@@ -1116,7 +1116,7 @@ fn s29_editor_fixed_pool_end_to_end() {
 }
 
 /// 固定素材＋固定素材アンカーを伴う保存の 4 段強制終了（AfterRender・AfterAnnounce・AfterPlace・AfterCommit）から
-/// 開き直して食い違い 0・版ちょうど 1 つ・`edit_job_blobs` 0 行で回復する（S9 の固定素材版）。
+/// 開き直して食い違い 0・バージョンちょうど 1 つ・`edit_job_blobs` 0 行で回復する（S9 の固定素材版）。
 #[test]
 fn s25_crash_at_each_stage_with_fixed_inputs_and_anchor_recovers() {
     for fault in [
@@ -1165,10 +1165,10 @@ fn s25_crash_at_each_stage_with_fixed_inputs_and_anchor_recovers() {
 ///     既に消えた固定素材を読み直して `Failed(NotFound)` にならず、途中経過の `committed.outcome == "existing"` から
 ///     冪等に `Done` 復帰すること。
 /// (3) 下書きなし／下書きありで元固定素材アイテムをゴミ箱から空にした状態で `SaveAs`（新アイテム作成）が通ったとき、
-///     新アイテムの版 1 が固定素材を継承し、A の下書きは `settle_after_save` で掃除され `unreferenced == 0`、
+///     新アイテムのバージョン 1 が固定素材を継承し、A の下書きは `settle_after_save` で掃除され `unreferenced == 0`、
 ///     さらに新アイテムをゴミ箱から空にすると固定素材が解放・実ファイル削除されること。
 /// (4) `commit_overwrite` / `commit_save_as` / `revert_reuse` で `edit_job_blobs` や `settle_after_save` で消えた
-///     下書きの `edit_draft_blobs` が版側に引き継がれない場合でも、台帳の門の中で `'delete'` 予告→`ledger::release`→
+///     下書きの `edit_draft_blobs` がバージョン側に引き継がれない場合でも、台帳のゲートの中で `'delete'` 予告→`ledger::release`→
 ///     実ファイル削除→予告消去が通り `unreferenced == 0` となること。
 #[test]
 fn s26_save_as_and_settle_after_save_release_fixed_blobs_and_existing_crash_idempotent() {
@@ -1179,7 +1179,7 @@ fn s26_save_as_and_settle_after_save_release_fixed_blobs_and_existing_crash_idem
         let (f, hash_f, _) = env.png(102);
         // opacity = 0.0 の blend → 出力が A の元と同じになり SaveAs が Tx1::Existing で終わる
         let g_ex = blend_doc(&[(hash_f, 0.0, 0, 0)]);
-        // 保存ジョブを積む直後に F をゴミ箱から空にするため、一時的にジョブを一時停止した状態で積む
+        // 保存ジョブを投入する直後に F をゴミ箱から空にするため、一時的にジョブを一時停止した状態で投入する
         let job = env.start(
             a,
             base_of(&env.lib, a),
@@ -1199,10 +1199,10 @@ fn s26_save_as_and_settle_after_save_release_fixed_blobs_and_existing_crash_idem
         assert!(!env.lib.layout().content_path(&hash_f, "png").exists());
         super::save_tests::assert_consistent(&env.lib);
 
-        // もう 1 回：先に edit_job_blobs が単独保護になる状態を作る（一時停止した別ジョブで積んだ直後に F2 を完全削除）
+        // もう 1 回：先に edit_job_blobs が単独保護になる状態を作る（一時停止した別ジョブで投入した直後に F2 を完全削除）
         let (f2, hash_f2, _) = env.png(103);
         let g_ex2 = blend_doc(&[(hash_f2, 0.0, 0, 0)]);
-        // まず保存ジョブを積み、確実に実行される前に pause は競合しうるため、
+        // まず保存ジョブを投入し、確実に実行される前に pause は競合しうるため、
         // 既存の一時停止ジョブをダミーで先行させて確実にキュー上で止める
         let blocker = env
             .lib
@@ -1247,7 +1247,7 @@ fn s26_save_as_and_settle_after_save_release_fixed_blobs_and_existing_crash_idem
         let (a, _, _) = env.png(104);
         let (f, hash_f, _) = env.png(105);
         let g_ex = blend_doc(&[(hash_f, 0.0, 0, 0)]);
-        // まずジョブを DB に積み、実行させずにクラッシュ再開用の別セッションへ渡すため、
+        // まずジョブを DB に投入し、実行させずにクラッシュ再開用の別セッションへ渡すため、
         // JobManager を止めてから start_save は使えないので、pause 状態にしてから F を空にする
         let job = env.start(
             a,
@@ -1356,7 +1356,7 @@ fn s26_save_as_and_settle_after_save_release_fixed_blobs_and_existing_crash_idem
         if !with_draft {
             trash_and_empty(&env.lib, &[f]);
         }
-        // 新アイテム B の版 1 が固定素材を継承しており、A の下書きも settle_after_save で掃除済み
+        // 新アイテム B のバージョン 1 が固定素材を継承しており、A の下書きも settle_after_save で掃除済み
         assert!(blob_exists(&env.lib, &hash_f));
         assert!(env.lib.db().read(|c| drafts::get(c, a)).unwrap().is_none());
         assert_eq!(count(&env.lib, "SELECT count(*) FROM edit_draft_blobs"), 0);
@@ -1370,7 +1370,7 @@ fn s26_save_as_and_settle_after_save_release_fixed_blobs_and_existing_crash_idem
         super::save_tests::assert_consistent(&env.lib);
     }
 
-    // --- (4) settle_after_save / commit_save_as で版に引き継がれない edit_draft_blobs が消えた場合の解放 ---
+    // --- (4) settle_after_save / commit_save_as でバージョンに引き継がれない edit_draft_blobs が消えた場合の解放 ---
     {
         let env = Env::new();
         let (a, _, _) = env.png(120);
@@ -1393,7 +1393,7 @@ fn s26_save_as_and_settle_after_save_release_fixed_blobs_and_existing_crash_idem
         assert!(blob_exists(&env.lib, &hash_f));
         assert!(env.lib.layout().content_path(&hash_f, "png").is_file());
 
-        // 別名保存で A の下書きが settle_after_save により消されると、版に引き継がれない F が即座に解放・削除される
+        // 別名保存で A の下書きが settle_after_save により消されると、バージョンに引き継がれない F が即座に解放・削除される
         let rec = env.save_as(a, g_plain, "下書き解放テスト", "draft-settle-release");
         assert_done(&rec);
         assert!(env.lib.db().read(|c| drafts::get(c, a)).unwrap().is_none());
@@ -1439,7 +1439,7 @@ fn s26_gc_job_blobs_respects_oldest_backup_cutoff_and_check_retry_restores_prote
             .unwrap();
 
         // 失敗時刻より前のバックアップが存在する間は、30 日後でも GC は edit_job_blobs と F を消さない（Major M1）
-        // （失敗保存が置いた gc.parts 印を外した状態では due 自体も false になることも確認）
+        // （失敗保存が置いた gc.parts フラグを外した状態では due 自体も false になることも確認）
         env.lib
             .db()
             .write(|tx| {
@@ -1506,7 +1506,7 @@ fn s26_gc_job_blobs_respects_oldest_backup_cutoff_and_check_retry_restores_prote
         );
         assert_eq!(env.jobs.get(failed_alive).unwrap().state, JobState::Failed);
 
-        // 文書部品が別の版や下書きで生き残っていて、固定素材 F1 も生存している場合は check_retry が
+        // 文書部品が別のバージョンや下書きで生き残っていて、固定素材 F1 も生存している場合は check_retry が
         // edit_job_blobs を再登録して保護を復活させる！
         let (a3, _, _) = env.png(135);
         let (f2, hash_f2, _) = env.png(136);
@@ -1532,7 +1532,7 @@ fn s26_gc_job_blobs_respects_oldest_backup_cutoff_and_check_retry_restores_prote
             .unwrap();
         assert_done(&env.gc_at(Some(finished2 + 8 * DAY)));
         assert_eq!(count(&env.lib, "SELECT count(*) FROM edit_job_blobs"), 0);
-        // check_retry を直接呼んで edit_job_blobs が復活することを確かめる
+        // check_retry を直接呼んで edit_job_blobs が復活することを確認する
         let input_json = env.jobs.get(failed_with_doc).unwrap().input_json;
         let handler = EditHandler::new(env.engine.clone());
         env.lib
@@ -1560,15 +1560,15 @@ fn s26_gc_job_blobs_respects_oldest_backup_cutoff_and_check_retry_restores_prote
 }
 
 /// 回帰テスト（Critical C1 ＋ Major M2 ＋ Major M3 ＋ Minor 2）：
-/// (1) 広色域固定素材追加による `Srgb → DisplayP3` 昇格が 1 Undo 手で完結し、再追加 noop では昇格しないこと。
+/// (1) 広色域固定素材追加による `Srgb → DisplayP3` 昇格が 1 Undo 単位で完結し、再追加 noop では昇格しないこと。
 /// (2) 広色域入力を含む文書で明示的に `Srgb` を保存→再オープンすると `explicit_color_space` が復元され、
 ///     別の広色域固定素材を追加しても勝手に `DisplayP3` へ上書きされないこと。
 /// (3) `prune_fixed_pool` が Undo/Redo 履歴内の固定素材を解放せず（元アイテム削除後でも `Step::Undo` で正常描画）、
-///     履歴外（Redo 枝切り捨て後）になって初めて解放すること。
+///     履歴外（Redo ブランチの切り捨て後）になって初めて解放すること。
 /// (4) 総予算を超える固定素材追加が `EditorError::TooLarge` を返し、音声セッションでは `EditorError::Invalid` で拒否されること。
 #[test]
 fn s29_editor_fixed_pool_undo_prune_color_space_budget_and_audio_guards() {
-    // --- (1) 1 Undo 手の広色域昇格 ＋ (2) 明示 Srgb 再オープン保護 ＋ (3) prune_fixed_pool 履歴保護 ---
+    // --- (1) 1 Undo 単位の広色域昇格 ＋ (2) 明示 Srgb 再オープン保護 ＋ (3) prune_fixed_pool 履歴保護 ---
     {
         let env = Env::new();
         let (a, _, _) = env.png(140);
@@ -1606,7 +1606,7 @@ fn s29_editor_fixed_pool_undo_prune_color_space_budget_and_audio_guards() {
             Some(WorkingColorSpace::Srgb)
         );
 
-        // Display P3 固定素材を追加 → 1 手でスロット追加＋DisplayP3 昇格
+        // Display P3 固定素材を追加 → 1 操作でスロット追加＋DisplayP3 昇格
         let added =
             editor::add_fixed_input(&eenv, &sid, hash_p1, DecodeOptions::default()).unwrap();
         assert_eq!(added.input_id, InputId(1));
@@ -1665,9 +1665,9 @@ fn s29_editor_fixed_pool_undo_prune_color_space_budget_and_audio_guards() {
         assert!(matches!(back_to_p1.view, ViewOutcome::Shown(_)));
         assert_eq!(editor::head_graph(&eenv, &sid).unwrap().inputs.len(), 2);
 
-        // さらに 1 手 Undo して P1 追加前へ戻り、別の手を積んで Redo 枝を切り捨てると P1 は履歴全体から消える
+        // さらに 1 回の Undo して P1 追加前へ戻り、別の編集操作を追加して Redo ブランチを切り捨てると P1 は履歴全体から消える
         editor::step(&eenv, &sid, vec![Step::Undo], &vp).unwrap();
-        assert_eq!(editor::prune_fixed_pool(&eenv, &sid).unwrap(), 0); // まだ Redo 枝に残る
+        assert_eq!(editor::prune_fixed_pool(&eenv, &sid).unwrap(), 0); // まだ Redo ブランチに残る
         editor::step(
             &eenv,
             &sid,
@@ -1692,7 +1692,7 @@ fn s29_editor_fixed_pool_undo_prune_color_space_budget_and_audio_guards() {
         drafts::discard_in(&env.lib, a).unwrap();
 
         // Major M2（再オープンでの explicit_color_space 復元）：
-        // Display P3 元画像を明示的に Srgb へ変更して保存 → 再オープン後に別の P3 固定素材を足しても Srgb のまま！
+        // Display P3 元画像を明示的に Srgb へ変更して保存 → 再オープン後に別の P3 固定素材を追加しても Srgb のまま！
         let p3_base_bytes = display_p3_png(16, 16, 143);
         let (p3_item, _) = add_item(&env.lib, &p3_base_bytes, "png", "P3元画像");
         let op = editor::open(
@@ -1751,7 +1751,7 @@ fn s29_editor_fixed_pool_undo_prune_color_space_budget_and_audio_guards() {
                 .unwrap()
                 .working_color_space,
             Some(WorkingColorSpace::Srgb),
-            "明示 Srgb で保存した文書を再オープン後に P3 固定素材を足しても勝手に DisplayP3 へ上書きしない"
+            "明示 Srgb で保存した文書を再オープン後に P3 固定素材を追加しても勝手に DisplayP3 へ上書きしない"
         );
         editor::close(&env.engine, &op2.session);
         drafts::discard_in(&env.lib, p3_item).unwrap();

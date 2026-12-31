@@ -1,32 +1,32 @@
-//! `image.sprite_grid` v1（**表示だけ**の推定。操作は申告しない。版を上げたら旧版の実装を消して `dropped` に載せてよい）：
+//! `image.sprite_grid` v1（**表示だけ**の推定。操作は申告しない。バージョンを上げたら旧バージョンの実装を消して `dropped` に載せてよい）：
 //! スプライトシートの規則的な格子を、空の溝（透明か、四隅と同じ背景色）から推定する。
 //!
 //! 定義（凍結する）：
 //! - 受けるのは 1 枚の画像だけ（フレームの列は受けない。フレームの外の扱いは持たない）。
 //! - **空**：画像に透明な画素（アルファ 0。Indexed8 はパレットのアルファ 0）が 1 つでもあれば透明な画素。なければ、
 //!   四隅の画素の生の値（Indexed8 はパレットの色）が同じならその値の画素（`background` は `color`。色は 8 ビットの色）。
-//!   どちらでもなければ推定しない（`background` は `none`、`best` は null）。空でない画素を**中身**と呼ぶ。
-//! - 軸ごとに分けて解く（縦も同じ）。`occ[x]` は列 x の中身の画素の数、`cut[x]`（1 ≤ x < 幅）は x − 1 と x のあいだを
-//!   切ってよいか（列 x − 1 の中身と、列 x の同じ行・上下 1 行の中身が隣り合う行がない＝ 8 連結でまたがない）。
+//!   どちらでもなければ推定しない（`background` は `none`、`best` は null）。空でない画素を**内容**と呼ぶ。
+//! - 軸ごとに分けて解く（縦も同じ）。`occ[x]` は列 x の内容の画素の数、`cut[x]`（1 ≤ x < 幅）は x − 1 と x のあいだを
+//!   切ってよいか（列 x − 1 の内容と、列 x の同じ行・上下 1 行の内容が隣り合う行がない＝ 8 連結でまたがない）。
 //! - 周期 P（2 ≤ P ≤ min(幅 − 1, `MAX_PERIOD`)。間隔のある 2 つのセルでは P が幅の半分を超える）ごとに、列を P で
-//!   畳んだ中身 `F[j] = Σ occ[x ≡ j]` から 2 種類の格子を作る：
+//!   畳んだ内容 `F[j] = Σ occ[x ≡ j]` から 2 種類の格子を作る：
 //!   (a) 詰めた格子：F が 0 の剰余の、輪で最も長い連なり（同じ長さなら始まりの小さいもの）を間隔 g、残りをセル
 //!   c = P − g、セルの始まりの剰余を offset にする。(b) 周期の格子（間隔 0）：すべての x ≡ o で `cut[x]` が真の剰余 o
-//!   ごとに (o, P, 0)。格子が成り立つのは、セルが 1 つ以上画像に入り（`sprite.split_grid` と同じ数え方）、中身が
-//!   すべてセルの中にあり（余白・間隔・余りに中身がない）、間隔 0 なら内側の境目がすべて `cut` のとき。
-//! - 選び方（整数の辞書順。↓ は大きいほど先）：周期ごとに（中身のあるセルの数 ↓、セルの数、当てはまり方（0 余白なし・
-//!   1 前後の余白が同じ・2 ほか）、表し方（詰めた格子のセルが「いっぱい」＝中身がセルの両端の列に接するセルが中身の
-//!   あるセルの半分以上なら詰めた格子を先に、でなければ周期の格子を先に）、offset）で 1 つ。周期をまたいで（中身のある
+//!   ごとに (o, P, 0)。格子が成り立つのは、セルが 1 つ以上画像に入り（`sprite.split_grid` と同じ数え方）、内容が
+//!   すべてセルの中にあり（余白・間隔・余りに内容がない）、間隔 0 なら内側の境目がすべて `cut` のとき。
+//! - 選び方（整数の辞書順。↓ は大きいほど先）：周期ごとに（内容のあるセルの数 ↓、セルの数、当てはまり方（0 余白なし・
+//!   1 前後の余白が同じ・2 ほか）、表し方（詰めた格子のセルが「いっぱい」＝内容がセルの両端の列に接するセルが内容の
+//!   あるセルの半分以上なら詰めた格子を先に、でなければ周期の格子を先に）、offset）で 1 つ。周期をまたいで（内容のある
 //!   セルの数 ↓、セルの数、整った余白か（当てはまり方が 0・1 なら先）、畳んだときの空の割合 g / P ↓、当てはまり方、
-//!   offset、詰めた中身の幅 P − g、P）で並べる（`rank`）。中身のあるセルが 2 つ以上のものだけを使い、なければその軸は分けない
+//!   offset、詰めた内容の幅 P − g、P）で並べる（`rank`）。内容のあるセルが 2 つ以上のものだけを使い、なければその軸は分けない
 //!   （offset 0・セルは全体・間隔 0）。
-//! - 2 軸を合わせる：両軸の最上位（中身のあるセル・セルの数・当てはまり方が最良と同じもの）に同じ周期があれば、
+//! - 2 軸を合わせる：両軸の最上位（内容のあるセル・セルの数・当てはまり方が最良と同じもの）に同じ周期があれば、
 //!   正方形のセルを選ぶ。`alternatives` は、片方の軸だけを次の順位の格子に替えたもの（横・縦を交互に。`MAX_ALTERNATIVES`
 //!   まで）。
-//! - 溝から両軸とも分けられず、長い辺が短い辺のちょうど m 倍（m ≥ 2）で、長い辺の向きのどの列にも中身があれば
-//!   （溝のない帯）、短い辺の正方形の格子を `source: "square"` の候補にする（確からしさは低い）。
-//! - どの候補も、`sprite.split_grid` の `grid` にそのまま渡せて、中身の画素を 1 つも落とさない（中身はすべてセルの中）。
-//!   `filled` はセル（2 次元）のうち中身のあるものの数（透明が空なら `split_grid` の `skipEmpty` で残るセルの数）。
+//! - 溝から両軸とも分けられず、長い辺が短い辺のちょうど m 倍（m ≥ 2）で、長い辺の向きのどの列にも内容があれば
+//!   （溝のないストリップ）、短い辺の正方形の格子を `source: "square"` の候補にする（確からしさは低い）。
+//! - どの候補も、`sprite.split_grid` の `grid` にそのまま渡せて、内容の画素を 1 つも落とさない（内容はすべてセルの中）。
+//!   `filled` はセル（2 次元）のうち内容のあるものの数（透明が空なら `split_grid` の `skipEmpty` で残るセルの数）。
 //! - 不規則な配置（詰め込んだアトラス）・溝のないタイルセットは見つけない（null）。
 //! - 整数だけ（`Numeric::Exact`）。走査はタイルごとに並列（隣の 1 画素を読む）、当てはめは周期ごとに並列。
 
@@ -83,7 +83,7 @@ pub enum GridFit {
 pub enum GridSource {
     /// 空の溝から。
     Gutter,
-    /// 溝のない帯を短い辺の正方形で切る（確からしさは低い）。
+    /// 溝のないストリップを短い辺の正方形で切る（確からしさは低い）。
     Square,
 }
 
@@ -95,7 +95,7 @@ pub struct GridGuess {
     pub grid: GridParam,
     pub cols: u32,
     pub rows: u32,
-    /// 中身のあるセルの数。
+    /// 内容のあるセルの数。
     pub filled: u32,
     pub fit: GridFit,
     pub source: GridSource,
@@ -117,14 +117,14 @@ crate::json_output!(SpriteGridOutput);
 enum Empty {
     /// アルファのバイトの位置と 16 ビットか（透明が空）。
     Alpha { at: usize, wide: bool },
-    /// 生の値の鍵（`raw_key`）がこれと同じ画素が空。
+    /// 生の値のキー（`raw_key`）がこれと同じ画素が空。
     Raw(u64),
     /// Indexed8：番号ごとに空か。
     Table(Vec<bool>),
 }
 
 impl Empty {
-    /// 画素を並べた `src` の中身の印（1 が中身）を `out` に書く（形式の分岐はループの外）。
+    /// 画素を並べた `src` の内容のフラグ（1 が内容）を `out` に書く（形式の分岐はループの外）。
     fn mask(&self, src: &[u8], bpp: usize, out: &mut Vec<u8>) {
         out.clear();
         match self {
@@ -215,16 +215,16 @@ fn find_empty(
     Ok(Some((empty, GridBackground::Color { rgba })))
 }
 
-/// 軸ごとの中身の数と、切れない境目。
+/// 軸ごとの内容の数と、切れない境目。
 struct Axes {
     occ_x: Vec<u64>,
     occ_y: Vec<u64>,
-    /// `blocked_x[x]`：x − 1 と x のあいだを切れない（8 連結で中身がまたぐ）。
+    /// `blocked_x[x]`：x − 1 と x のあいだを切れない（8 連結で内容がまたぐ）。
     blocked_x: Vec<bool>,
     blocked_y: Vec<bool>,
 }
 
-/// タイルとその周りの 1 画素の中身の印（1 が中身）。周りに 1 画素ずつ足した (tw + 2) × (th + 2) の並びで、
+/// タイルとその周りの 1 画素の内容のフラグ（1 が内容）。周りに 1 画素ずつ足した (tw + 2) × (th + 2) の並びで、
 /// 画像の外は 0。タイルの画素 (xx, yy) は `(yy + 1)·(tw + 2) + xx + 1`。
 fn padded_mask(px: &Raster, r: IRect, empty: &Empty) -> Result<Vec<u8>, EngineError> {
     let (iw, ih) = (i64::from(px.width()), i64::from(px.height()));
@@ -276,11 +276,11 @@ fn scan_axes(px: &Raster, empty: &Empty, cx: &AnalyzeCx<'_>) -> Result<Axes, Eng
                 }
                 count += 1;
                 ox[xx] += 1;
-                // 左の列（xx − 1）の同じ行・上下 1 行に中身があれば、xx の左の境目は切れない
+                // 左の列（xx − 1）の同じ行・上下 1 行に内容があれば、xx の左の境目は切れない
                 if !bx[xx] && (above[xx] | here[xx] | below[xx]) != 0 {
                     bx[xx] = true;
                 }
-                // 上の行（yy − 1）の左右 1 列に中身があれば、yy の上の境目は切れない
+                // 上の行（yy − 1）の左右 1 列に内容があれば、yy の上の境目は切れない
                 top_blocked |= (above[xx] | above[xx + 1] | above[xx + 2]) != 0;
             }
             oy[yy] = count;
@@ -325,9 +325,9 @@ struct AxisFit {
     gap: u32,
     /// セルの数。
     n: u32,
-    /// 中身のあるセルの数（この軸に射影して）。
+    /// 内容のあるセルの数（この軸に射影して）。
     filled: u32,
-    /// 詰めた中身の幅（P − 最も長い空の連なり）。
+    /// 詰めた内容の幅（P − 最も長い空の連なり）。
     span: u32,
     /// 0 余白なし・1 前後の余白が同じ・2 ほか。
     class: u8,
@@ -341,7 +341,7 @@ impl AxisFit {
     }
 }
 
-/// 軸の中身の数の累積和（`sum(a, b)` は [a, b) の和）。
+/// 軸の内容の数の累積和（`sum(a, b)` は [a, b) の和）。
 struct Prefix(Vec<u64>);
 
 impl Prefix {
@@ -369,7 +369,7 @@ impl Prefix {
     }
 }
 
-/// 格子 (o, c, g) を確かめる。成り立てば `AxisFit`。
+/// 格子 (o, c, g) を確認する。成り立てば `AxisFit`。
 fn eval_fit(
     pre: &Prefix,
     blocked: &[bool],
@@ -385,7 +385,7 @@ fn eval_fit(
     let p = u64::from(c) + u64::from(g);
     let (o64, c64) = (u64::from(o), u64::from(c));
     let last_end = o64 + (n - 1) * p + c64;
-    // 余白・余りに中身があれば成り立たない（先に O(1) で）
+    // 余白・余りに内容があれば成り立たない（先に O(1) で）
     if pre.sum(0, o64) != 0 || pre.sum(last_end, len) != 0 {
         return None;
     }
@@ -507,13 +507,13 @@ fn best_for_period(occ: &[u64], blocked: &[bool], pre: &Prefix, p: u32) -> Optio
         .min_by_key(|f| (Reverse(f.filled), f.n, f.class, f.rep, f.offset))
 }
 
-/// 周期をまたいだ順位：中身のあるセルの数 ↓、セルの数、整った余白か（当てはまり方が「余白なし」か「前後が同じ」なら
-/// 先）、畳んだときの空の割合 (P − span) / P ↓（中身の位置が周期でそろっているほど大きい。整数の掛け算で比べる）、
-/// 当てはまり方、offset、詰めた中身の幅、周期。周期ごとに 1 つなので全順序。
+/// 周期をまたいだ順位：内容のあるセルの数 ↓、セルの数、整った余白か（当てはまり方が「余白なし」か「前後が同じ」なら
+/// 先）、畳んだときの空の割合 (P − span) / P ↓（内容の位置が周期でそろっているほど大きい。整数の掛け算で比べる）、
+/// 当てはまり方、offset、詰めた内容の幅、周期。周期ごとに 1 つなので全順序。
 ///
 /// 整った余白を空の割合より先に見るのは、セルの少ない軸で「ずれた周期」（48 の格子に対する 47・49）が、空の割合で
-/// たまたま勝つため。空の割合を当てはまり方の細かい順より先に見るのは、余白と間隔の釣り合いでたまたま画像を
-/// ちょうど割り切る周期（間隔 2・余白 3 の 4 列で 15）より、中身がそろう本当の周期（14）を選ぶため。
+/// たまたま優先されるため。空の割合を当てはまり方の細かい順より先に見るのは、余白と間隔の釣り合いでたまたま画像を
+/// ちょうど割り切る周期（間隔 2・余白 3 の 4 列で 15）より、内容がそろう本当の周期（14）を選ぶため。
 fn rank(a: &AxisFit, b: &AxisFit) -> std::cmp::Ordering {
     let empty = |f: &AxisFit| u64::from(f.period().saturating_sub(f.span));
     let loose = |f: &AxisFit| f.class > 1;
@@ -617,7 +617,7 @@ fn cell_index(v: u64, offset: u32, cell: u32, gap: u32, n: u32) -> Option<u32> {
     (i < u64::from(n) && at < u64::from(cell)).then_some(i as u32)
 }
 
-/// 候補ごとに、中身のあるセルの数を数える（タイルごとに触れたセルの印を作り、全体の印に論理和で足す）。
+/// 候補ごとに、内容のあるセルの数を数える（タイルごとに触れたセルのフラグを作り、全体のフラグに論理和で足す）。
 fn count_filled(
     px: &Raster,
     empty: &Empty,
@@ -628,7 +628,7 @@ fn count_filled(
         return Ok(());
     }
     let bpp = px.bpp();
-    // 候補ごと・タイルごとの印：（左上のセル (i0, j0)、セルの数 (ni, nj)、印）
+    // 候補ごと・タイルごとのフラグ：（左上のセル (i0, j0)、セルの数 (ni, nj)、フラグ）
     type Window = Option<(u32, u32, u32, u32, Vec<u64>)>;
     let parts: Vec<Vec<Window>> = cx.par_blocks(tile_count(px), |t| {
         let (r, tile) = tile_at(px, t);
@@ -722,7 +722,7 @@ fn count_filled(
     Ok(())
 }
 
-/// 溝のない帯の正方形の格子（両軸とも溝から分けられないとき）。
+/// 溝のないストリップの正方形の格子（両軸とも溝から分けられないとき）。
 fn square_strip(axes: &Axes, w: u32, h: u32) -> Option<GridGuess> {
     let (long, short, occ) = if w >= h {
         (w, h, &axes.occ_x)
@@ -776,13 +776,13 @@ impl Analysis for SpriteGrid {
             alternatives: Vec::new(),
         };
         let found = find_empty(px, cx)?;
-        // 透明を持たない形式は空を決めるのに画素を走査しないので、ここでも中止を確かめる
+        // 透明を持たない形式は空を決めるのに画素を走査しないので、ここでも中止を確認する
         cx.check()?;
         let Some((empty, background)) = found else {
             return Ok(nothing(GridBackground::None));
         };
         let axes = scan_axes(px, &empty, cx)?;
-        // 中身のあるセルが 2 つ以上の格子だけ（1 つのスプライトを空のセルと並べて「分けた」とはしない）
+        // 内容のあるセルが 2 つ以上の格子だけ（1 つのスプライトを空のセルと並べて「分けた」とはしない）
         let lx: Vec<AxisFit> = fit_axis(&axes.occ_x, &axes.blocked_x, cx)?
             .into_iter()
             .filter(|f| f.filled >= 2)
@@ -983,7 +983,7 @@ mod tests {
         fit_axis(occ, blocked, &cx).unwrap()
     }
 
-    /// 中身が続く列のあいだは切れない（隣り合う列の両方に中身がある）とした `blocked`。
+    /// 内容が続く列のあいだは切れない（隣り合う列の両方に内容がある）とした `blocked`。
     fn contiguous(occ: &[u64]) -> Vec<bool> {
         (0..occ.len())
             .map(|x| x >= 1 && occ[x - 1] > 0 && occ[x] > 0)
@@ -992,7 +992,7 @@ mod tests {
 
     #[test]
     fn one_axis_fits_gutters_and_periods() {
-        // 長さ 19：セル 4・間隔 1・余白 0（位置 0..4, 5..9, 10..14, 15..19）。中身はセルいっぱい
+        // 長さ 19：セル 4・間隔 1・余白 0（位置 0..4, 5..9, 10..14, 15..19）。内容はセルいっぱい
         let mut occ = vec![0u64; 19];
         for s in [0, 5, 10, 15] {
             for v in &mut occ[s..s + 4] {
@@ -1011,7 +1011,7 @@ mod tests {
             ),
             (0, 4, 1, 4, 4, 0)
         );
-        // 間隔 0 で、中身がセルの内側だけ（1..4）：周期 5 の周期の格子（余白なしの offset 0）
+        // 間隔 0 で、内容がセルの内側だけ（1..4）：周期 5 の周期の格子（余白なしの offset 0）
         let mut occ = vec![0u64; 20];
         for s in [0, 5, 10, 15] {
             for v in &mut occ[s + 1..s + 4] {
@@ -1023,16 +1023,16 @@ mod tests {
             (fits[0].offset, fits[0].cell, fits[0].gap, fits[0].filled),
             (0, 5, 0, 4)
         );
-        // 切れない境目をまたぐ周期の格子は作らない（中身が隙間なく続く）
+        // 切れない境目をまたぐ周期の格子は作らない（内容が隙間なく続く）
         let occ = vec![1u64; 20];
         let mut blocked = vec![true; 20];
         blocked[0] = false;
         assert!(fit(&occ, &blocked).iter().all(|f| f.n < 2));
-        // 中身がない
+        // 内容がない
         assert!(fit(&[0; 10], &[false; 10]).is_empty());
     }
 
-    /// 値を直接確かめる（ゴールデンに凍結する前に）。
+    /// 値を直接確認する（ゴールデンに凍結する前に）。
     #[test]
     fn guesses_the_generated_sheets() {
         // 余白は前後で同じ（TexturePacker の Border Padding のように）
@@ -1056,7 +1056,7 @@ mod tests {
             .generate()
             .unwrap()
         };
-        // RPG 風（間隔 0・中身はセルの内側で大きさがばらばら）：周期の格子でセルそのもの
+        // RPG 風（間隔 0・内容はセルの内側で大きさがばらばら）：周期の格子でセルそのもの
         let out = run::<SpriteGrid>(&NoParams {}, &sheet(4, 3, 12, 0, 0, None, false));
         assert_eq!(out.background, GridBackground::Transparent);
         let best = out.best.unwrap();
@@ -1076,7 +1076,7 @@ mod tests {
             (best.source, best.fit),
             (GridSource::Gutter, GridFit::Exact)
         );
-        // 間隔と余白があり、中身がセルの縁に届かない：周期 14 で同じスプライトに分ける（セルの縁は画素から決まらない
+        // 間隔と余白があり、内容がセルの縁に届かない：周期 14 で同じスプライトに分ける（セルの縁は画素から決まらない
         // ので、周期の格子で間隔の中を切る）
         let out = run::<SpriteGrid>(&NoParams {}, &sheet(4, 3, 12, 2, 3, None, false));
         let best = out.best.unwrap();
@@ -1144,7 +1144,7 @@ mod tests {
         );
         let best = out.best.unwrap();
         assert_eq!((best.cols, best.rows), (4, 2));
-        // 溝のない帯（横は隙間なく続き、上下に透明な行がある 30×6）は正方形
+        // 溝のないストリップ（横は隙間なく続き、上下に透明な行がある 30×6）は正方形
         let strip = InputGen::SpriteSheet {
             cols: 5,
             rows: 1,
@@ -1171,7 +1171,7 @@ mod tests {
             (6, 6, 5, 1)
         );
         assert_eq!(best.filled, 5);
-        // 四隅が違う不透明な絵は推定しない
+        // 四隅が違う不透明な画像は推定しない
         let out = run::<SpriteGrid>(
             &NoParams {},
             &InputGen::Sheet {

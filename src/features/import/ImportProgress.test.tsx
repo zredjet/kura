@@ -180,7 +180,7 @@ describe('ImportProgress：保存のジョブ', () => {
     expect(screen.getAllByRole('group')).toHaveLength(2);
   });
 
-  it('ミニプレーヤーがあれば、その上に積む', () => {
+  it('ミニプレーヤーがあれば、その上に投入する', () => {
     const { container } = render(<ImportProgress raised />);
     act(() => track({ state: 'paused' }));
     expect(container.firstElementChild).toHaveAttribute('data-raised');

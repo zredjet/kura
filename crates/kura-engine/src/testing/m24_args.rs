@@ -69,7 +69,7 @@ const ALL_FORMATS: [PixelFormat; 9] = [
 /// 補間フィルタ JSON 名 3 種。
 const FILTERS: [&str; 3] = ["nearest", "bilinear", "lanczos3"];
 
-/// ゆがみ道具 JSON 名 6 種。
+/// ゆがみツール JSON 名 6 種。
 const LIQUIFY_TOOLS: [&str; 6] = [
     "push",
     "twirlCw",
@@ -88,7 +88,7 @@ pub enum M24Case {
     Perspective,
     /// `image.warp` v1（制御格子ワープ・`1..=8` 格子・プリセット・折り返し・`previewBounds`/`previewLevel`）。
     Warp,
-    /// `image.liquify` v1（ゆがみ 6 道具・0 ダブ微小チャンク分割 E21・`OpState` キャッシュ退避フォールバック・`scaleLevel`）。
+    /// `image.liquify` v1（ゆがみ 6 ツール・0 ダブ微小チャンク分割 E21・`OpState` キャッシュ退避フォールバック・`scaleLevel`）。
     Liquify,
     /// `SelectionTransform` 外殻 `mix` ダイヤモンドおよび `SpaceMap::Reset` メタデータ破棄契約。
     SelectionAndMeta,
@@ -143,7 +143,7 @@ pub struct M24ArgsHead {
     pub w: u8,
     /// 高さ（1〜24 px。複数タイル境界時は 260）。
     pub h: u8,
-    /// 絵柄種別（0: 乱数、1: 全ゼロ `Tile::Zero`、2: 市松、3: 帯グラデ）。
+    /// 絵柄種別（0: 乱数、1: 全ゼロ `Tile::Zero`、2: 市松、3: バンドグラデ）。
     pub pattern: u8,
     /// 乱数種。
     pub seed: u8,
@@ -152,7 +152,7 @@ pub struct M24ArgsHead {
     /// フラグ（bit 0: `enabled = false`、bit 1: 補助切替、bit 2: `(flags & 0x74) == 0x04` で `260×260` 複数タイル境界、
     /// bit 3: `image.liquify` の 0 ダブ微小チャンク分割 E21 ＆小容量キャッシュ `OpState` 退避フォールバック検査）。
     pub flags: u8,
-    /// 補助バイト 0（モード・道具など）。
+    /// 補助バイト 0（モード・ツールなど）。
     pub aux0: u8,
     /// 補助バイト 1（キャンバス・外側・フィルタなど）。
     pub aux1: u8,
@@ -163,7 +163,7 @@ pub struct M24ArgsHead {
 }
 
 impl M24ArgsHead {
-    /// 先頭 12 バイトから読む（短い分は 0）。
+    /// 先頭 12 バイトから読む（足りないバイトは 0）。
     pub fn read(data: &[u8]) -> Self {
         let g = |i: usize| data.get(i).copied().unwrap_or(0);
         Self {
@@ -217,10 +217,10 @@ impl M24ArgsHead {
     }
 }
 
-/// 検査結果（種の網羅テストで `Passed` / `Refused` の両側到達を確認する）。
+/// 検査結果（シードの網羅テストで `Passed` / `Refused` の両側到達を確認する）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum M24Outcome {
-    /// 受理され、全不変条件・決定性・範囲描画・プレビュー段・キャッシュ退避を通過した。
+    /// 受理され、全不変条件・決定性・範囲描画・プレビューレベル・キャッシュ退避を通過した。
     Passed,
     /// 仕様どおり検証エラー（`Invalid` / `Unsupported` / `Limit` / `TooLarge` 等）で拒否された。
     Refused,
@@ -234,7 +234,7 @@ fn fuzz_engine() -> Result<Engine, EngineError> {
     })
 }
 
-/// 入力画素の生成（乱数・全ゼロ `Tile::Zero`・市松・帯グラデ）。
+/// 入力画素の生成（乱数・全ゼロ `Tile::Zero`・市松・バンドグラデ）。
 fn make_image(
     fmt: PixelFormat,
     w: u32,
@@ -1101,7 +1101,7 @@ fn verify_single_op(
                 )?;
                 if ra_chain.stats.fallbacks != 0 {
                     return Err(EngineError::Internal(format!(
-                        "{op}: 上流穴あき鎖の render_area で fallbacks={} が発生しました",
+                        "{op}: 上流穴あきチェーンの render_area で fallbacks={} が発生しました",
                         ra_chain.stats.fallbacks
                     )));
                 }
@@ -1111,14 +1111,14 @@ fn verify_single_op(
                 ra_chain.value.read_rect(0, rect, &mut c_area)?;
                 if c_full != c_area {
                     return Err(EngineError::Internal(format!(
-                        "{op}: 上流穴あき鎖の render_area({rect:?}) が全量 render と一致しません"
+                        "{op}: 上流穴あきチェーンの render_area({rect:?}) が全量 render と一致しません"
                     )));
                 }
             }
         }
     }
 
-    // 縮小プレビュー段 1・段 2（plan_level）がパニックせず通ること（出力が制限を超える縮小は拒否許容）
+    // 縮小プレビューレベル 1・レベル 2（plan_level）がパニックせず通ること（出力が制限を超える縮小は拒否許容）
     for lv in [1u8, 2u8] {
         let lp = match engine.plan_level(&plan, lv) {
             Ok(lp) => lp,
@@ -1338,7 +1338,7 @@ fn build_warp_params(head: &M24ArgsHead, w: u32, h: u32, body: &[u8]) -> J {
             (f64::from(at(0)) - 128.0) / 128.0,
         ),
         5 => {
-            // 折り返し・自己重なりセル（z-order 最後勝ちの決定性確認）
+            // 折り返し・自己重なりセル（z-order 最後優先の決定性確認）
             let mut pts = uniform_warp_grid(safe_c, safe_r);
             let len = pts.len();
             if len >= 4 {
@@ -1740,7 +1740,7 @@ fn run_liquify_chunk_and_eviction_case(
     let d_full = full.outputs[0].value.digest()?;
 
     // 1. 通常キャッシュ（32 MiB）での追記ストリーミング（chunk1 → 0ダブ chunk2 → chunk3）が
-    //    毎手 apply_appended_with_inputs（stats.appended == 1）を通り、1 括描画と 1 ビット一致すること
+    //    編集操作ごとに apply_appended_with_inputs（stats.appended == 1）を通り、1 括描画と 1 ビット一致すること
     let fp_ins = BTreeMap::from([(InputId(0), FingerprintedInput::new(val, src)?)]);
     let opts = RenderOptions {
         digests: true,
@@ -2354,7 +2354,7 @@ pub fn m24_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
         br#"{"cols":1,"rows":1,"points":[[0.0,0.0],[1.0,0.0],[1.0,1.0],[0.0,1.0]],"canvas":"keep","filter":"nearest"}"#,
     ));
 
-    // 4. image.liquify：6 道具＋0 ダブ微小チャンク分割 E21＆小容量キャッシュ退避＋260×260＋拒否＋生 JSON
+    // 4. image.liquify：6 ツール＋0 ダブ微小チャンク分割 E21＆小容量キャッシュ退避＋260×260＋拒否＋生 JSON
     for tool in 0..6u8 {
         seeds.push(pack(
             M24ArgsHead {

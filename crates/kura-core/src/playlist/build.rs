@@ -70,7 +70,7 @@ pub fn representative_kind(kinds: impl Iterator<Item = MediaKind>) -> u8 {
     best
 }
 
-/// ユニット内シャッフルのシード（§5.5）：`splitmix64(seed ^ fnv1a64(正規化した鍵))`。
+/// ユニット内シャッフルのシード（§5.5）：`splitmix64(seed ^ fnv1a64(正規化したキー))`。
 pub fn unit_seed(seed: u64, key: UnitKey) -> u64 {
     let normalized = match key {
         UnitKey::Unit(id) => format!("u:{id}"),

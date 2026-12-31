@@ -8,7 +8,7 @@ import { MultiInspector } from './MultiInspector';
 import { UnitInspector } from './UnitInspector';
 
 /**
- * インスペクタ（Main.dc.html）。選んでいるものに合わせて中身を変える：
+ * インスペクタ（Main.dc.html）。選んでいるものに合わせて内容を変える：
  * 1 件のアイテム・ユニットのタイル・複数選択。ユニットの中で何も選んでいなければそのユニット。
  */
 export function Inspector() {

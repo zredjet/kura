@@ -1,4 +1,4 @@
-//! 仮想フォルダ（docs/data-model.md「仮想フォルダ」）：木の読み取り・件数・作成・改名・色・移動・削除・アイテムの所属。
+//! 仮想フォルダ（docs/data-model.md「仮想フォルダ」）：ツリーの読み取り・件数・作成・改名・色・移動・削除・アイテムの所属。
 
 use std::collections::HashMap;
 
@@ -13,7 +13,7 @@ pub const COLORS: [&str; 4] = ["blue", "violet", "amber", "teal"];
 /// 並び順の間隔がこれより狭くなったら振り直す。
 const MIN_GAP: f64 = 1e-9;
 
-/// 色の名前を確かめる（なしは None）。
+/// 色の名前を確認する（なしは None）。
 pub fn check_color(color: Option<&str>) -> Result<Option<String>> {
     match color {
         None => Ok(None),
@@ -34,7 +34,7 @@ pub struct FolderNode {
     pub unit_id: Option<i64>,
 }
 
-/// すべての仮想フォルダ（親 → 並び順）。木はフロントで組み立てる。
+/// すべての仮想フォルダ（親 → 並び順）。ツリーはフロントで組み立てる。
 pub fn tree(conn: &Connection) -> Result<Vec<FolderNode>> {
     let mut units: HashMap<i64, i64> = HashMap::new();
     {
@@ -168,7 +168,7 @@ fn ensure_exists(conn: &Connection, id: i64) -> Result<()> {
     }
 }
 
-/// 同じ親の下に同じ名前のフォルダがないことを確かめる（`except` は自分自身）。
+/// 同じ親の下に同じ名前のフォルダがないことを確認する（`except` は自分自身）。
 fn ensure_unique(
     conn: &Connection,
     parent: Option<i64>,

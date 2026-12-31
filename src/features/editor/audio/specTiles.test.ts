@@ -83,12 +83,12 @@ describe('スペクトルのタイル（kst1）', () => {
     ).toBe(t.token);
   });
 
-  it.each(levels.tiles)('段つきの共有のベクタ 段 $level・$tile を読む', (t) => {
+  it.each(levels.tiles)('レベルつきの共有のベクタ レベル $level・$tile を読む', (t) => {
     const got = parseEditSpecTile(bytesOf(t.hex));
     if (!got) throw new Error('読めません');
     expect([got.level, got.perColumn, got.chunk]).toEqual([t.level, t.perColumn, t.tile]);
     expect([got.firstFrame, got.frames, got.bands]).toEqual([t.firstFrame, t.columns, t.bands]);
-    // 列 j は束ねたチャンクの順：チャンク c の中の列 i（チャンクごとに ⌈フレーム数 / f⌉ 列）
+    // 列 j はまとめたチャンクの順：チャンク c の中の列 i（チャンクごとに ⌈フレーム数 / f⌉ 列）
     const perChunk = 65_536 / t.hop;
     const full = perChunk / t.perColumn;
     for (let j = 0; j < got.frames; j++) {
@@ -101,7 +101,7 @@ describe('スペクトルのタイル（kst1）', () => {
     expect(levelFrames(perChunk, t.level)).toBe(t.perColumn);
   });
 
-  it('段の数と 1 列のフレームの数（Rust の levels_for・level_frames_for）', () => {
+  it('レベルの数と 1 列のフレームの数（Rust の levels_for・level_frames_for）', () => {
     expect([16, 32, 64, 512].map(levelCount)).toEqual([3, 4, 4, 6]);
     expect([0, 1, 2, 3, 4].map((l) => levelFrames(64, l))).toEqual([1, 4, 16, 64, null]);
     expect([0, 1, 2, 3].map((l) => levelFrames(32, l))).toEqual([1, 4, 16, 32]);
@@ -110,15 +110,15 @@ describe('スペクトルのタイル（kst1）', () => {
     expect(levelFrames(64, 0.5)).toBeNull();
   });
 
-  it('段つきのタイルの壊れたものは読まない', () => {
+  it('レベルつきのタイルの壊れたものは読まない', () => {
     const t = levels.tiles[0];
     if (!t) throw new Error('ベクタが空です');
     const bad: ArrayBuffer[] = [
-      // どの段にも当たらない 1 列のフレームの数
+      // どのレベルにも該当しない 1 列のフレームの数
       mutate(t.hex, 22, (v) => v.setUint16(0, 2, true)),
       mutate(t.hex, 22, (v) => v.setUint16(0, 128, true)),
       mutate(t.hex, 22, (v) => v.setUint16(0, 0, true)),
-      // 最初のフレームがタイルの頭（f × 1 チャンクのフレーム数の倍数）でない
+      // 最初のフレームがタイルの先頭（f × 1 チャンクのフレーム数の倍数）でない
       mutate(t.hex, 24, (v) => v.setBigUint64(0, 64n, true)),
     ];
     for (const buf of bad) expect(parseEditSpecTile(buf)).toBeNull();
@@ -144,10 +144,10 @@ describe('スペクトルのタイル（kst1）', () => {
     for (const buf of bad) expect(parseEditSpecTile(buf)).toBeNull();
   });
 
-  it('確かめは 1 つずつ効く（ほかの確かめに隠れない）', () => {
+  it('確認は 1 つずつ効く（ほかの確認に隠れない）', () => {
     const t = vector.tiles[0];
     if (!t) throw new Error('ベクタが空です');
-    // 列の数 0（頭だけで長さはちょうど）
+    // 列の数 0（先頭だけで長さはちょうど）
     const empty = bytesOf(t.hex).slice(0, SPEC_TILE_HEADER);
     new DataView(empty).setUint32(32, 0, true);
     expect(parseEditSpecTile(empty)).toBeNull();
@@ -162,7 +162,7 @@ describe('スペクトルのタイル（kst1）', () => {
     expect(parseEditSpecTile(many)).toBeNull();
   });
 
-  it('dB・チャンクの範囲・置き場の区間', () => {
+  it('dB・チャンクの範囲・ストアの区間', () => {
     expect(specDb(0)).toBe(-120);
     expect(specDb(240)).toBe(0);
     expect(specDb(255)).toBe(7.5);

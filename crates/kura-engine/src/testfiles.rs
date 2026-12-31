@@ -38,7 +38,7 @@ pub enum FileGen {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         exif: Option<Vec<u8>>,
     },
-    /// APNG（8 ビット。`color` は 2 RGB・3 パレット・6 RGBA）。フレームの中身は位置とフレームの番号から決める。
+    /// APNG（8 ビット。`color` は 2 RGB・3 パレット・6 RGBA）。フレームの内容は位置とフレームの番号から決める。
     Apng {
         w: u32,
         h: u32,
@@ -66,7 +66,7 @@ pub enum FileGen {
         frames: Vec<GifFrame>,
         seed: u64,
     },
-    /// aseprite（仕様どおりの自前の書き手）。画素は位置・フレーム・層から決める。
+    /// aseprite（仕様どおりの自前のライター）。画素は位置・フレーム・層から決める。
     Aseprite {
         w: u16,
         h: u16,
@@ -87,7 +87,7 @@ pub enum FileGen {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         opaque_palette: bool,
     },
-    /// PSD・PSB の合成済みの画像（仕様どおりの自前の書き手）。画素は位置とチャンネルから決める。
+    /// PSD・PSB の合成済みの画像（仕様どおりの自前のライター）。画素は位置とチャンネルから決める。
     Psd(PsdGen),
     /// 他のツールで作って置いたファイル（`crates/kura-engine/fixtures/<path>`。作り方は fixtures/README.md）。
     /// 形式は拡張子から決める。ファイルは消さない・変えない（追記だけの検査が見る）。
@@ -112,8 +112,8 @@ pub enum FileGen {
         unknown_size: bool,
         seed: u64,
     },
-    /// アンカー（`codec::anchor`。段 9）：`input` の値を、偽の Platform のデコーダ（`fake-platform-dec/1`・既定の環境）で
-    /// 読んだ記録として書いたもの。形式は `anchor`。その場の書き手で書いて読み直すので、読んだ値は作り方の値と必ず同じ
+    /// アンカー（`codec::anchor`。段 9）：`input` の値を、ダミーの Platform のデコーダ（`fake-platform-dec/1`・既定の環境）で
+    /// 読んだ記録として書いたもの。形式は `anchor`。その場のライターで書いて読み直すので、読んだ値は作り方の値と必ず同じ
     /// （デコーダのゴールデンは値の作り方を守るだけ。決まったバイト列からの読み取りは凍結したアンカーのフィクスチャで守る）。
     Anchor { input: crate::testgen::InputGen },
     /// 決定的な純 Rust 合成テストフォントファイル（TTF / TTC / WOFF 1.0。M25 段 1）。
@@ -157,7 +157,7 @@ pub struct AseCel {
     pub w: u16,
     pub h: u16,
     pub link: u16,
-    /// タイルマップで反転の印を立てるか。
+    /// タイルマップで反転のフラグを立てるか。
     #[serde(default)]
     pub flip: bool,
 }
@@ -405,7 +405,7 @@ impl FileGen {
     }
 }
 
-/// アンカーのバイト列（`FileGen::Anchor`）。書いて読み直して照らしたもの。
+/// アンカーのバイト列（`FileGen::Anchor`）。書いて読み直して照合したもの。
 fn anchor_bytes(input: &crate::testgen::InputGen) -> Result<Vec<u8>, EngineError> {
     use crate::codec::anchor::{AnchorContext, write_verified};
     let v = input.generate()?;
@@ -452,8 +452,8 @@ fn adler32(bytes: &[u8]) -> u32 {
     (b << 16) | a
 }
 
-/// 小さな TrueType のフォント（SVG の文字のテスト用。M11）。`chars`（BMP の字）のそれぞれに、送り幅 1,000・
-/// 塗りつぶした正方形（x 100〜700・y 0〜700。1 em = 1,000）の字を当てる。表は cmap（形式 4）・glyf・head・hhea・hmtx・
+/// 小さな TrueType のフォント（SVG の文字のテスト用。M11）。`chars`（BMP の文字）のそれぞれに、送り幅 1,000・
+/// 塗りつぶした正方形（x 100〜700・y 0〜700。1 em = 1,000）の文字を適用する。表は cmap（形式 4）・glyf・head・hhea・hmtx・
 /// loca・maxp・name（書体名 `family`・スタイル Regular）・post。`chars` は重ならないこと（並べ替えて使う）。
 pub fn tiny_ttf(family: &str, chars: &[char]) -> Vec<u8> {
     let be16 = |v: &mut Vec<u8>, x: u16| v.extend_from_slice(&x.to_be_bytes());
@@ -528,7 +528,7 @@ pub fn tiny_ttf(family: &str, chars: &[char]) -> Vec<u8> {
     for v in [4u16, 1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0] {
         be16(&mut maxp, v);
     }
-    // cmap：Windows の Unicode BMP（3, 1）の形式 4。字ごとに 1 つの区間と、終わりの 0xFFFF
+    // cmap：Windows の Unicode BMP（3, 1）の形式 4。文字ごとに 1 つの区間と、終わりの 0xFFFF
     let seg = codes.len() as u16 + 1;
     let mut sub = Vec::new();
     let mut ends: Vec<u16> = codes.clone();
@@ -1030,7 +1030,7 @@ fn aseprite_bytes(
         }
     };
     let zlib = |d: &[u8]| crate::codec::zlib::store_zlib(d);
-    // 画素の値（流れはフレームと層、位置は画素の番号）
+    // 画素の値（ストリームはフレームと層、位置は画素の番号）
     let pixel = |stream: u64, i: u64| -> Vec<u8> {
         let mut r =
             determinism::rng_at(determinism::splitmix64(seed ^ stream), 0, u128::from(i) * 4);

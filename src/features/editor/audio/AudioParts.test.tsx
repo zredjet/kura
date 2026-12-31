@@ -130,7 +130,7 @@ afterEach(() => {
 });
 
 describe('音声エディタの画面', () => {
-  it('上部に名前と「● 未保存」の印・「48 kHz · 16 ビット · ステレオ · 0:02.000 · WAV」・道具、下に再生と選択の欄、左下にカーソル、右下に表示の幅', () => {
+  it('上部に名前と「● 未保存」のマーク・「48 kHz · 16 ビット · ステレオ · 0:02.000 · WAV」・ツール、下に再生と選択の欄、左下にカーソル、右下に表示の幅', () => {
     openState();
     render(<Editor />);
     expect(screen.getByRole('region', { name: a.label })).toBeInTheDocument();
@@ -152,7 +152,7 @@ describe('音声エディタの画面', () => {
     expect(screen.getByText(a.width('0:10.000'))).toBeInTheDocument();
   });
 
-  it('下のカプセルは 2 段：上の段に再生の操作と道具の切り替え、下の段に今の道具の欄（ボタンは短い文、読み上げは長い文）', () => {
+  it('下のカプセルは 2 段：上の段に再生の操作とツールの切り替え、下の段に今のツールの欄（ボタンは短い文、読み上げは長い文）', () => {
     openState();
     render(<Editor />);
     const capsule = screen.getByRole('toolbar', { name: t.toolSettings });
@@ -162,7 +162,7 @@ describe('音声エディタの画面', () => {
       within(top as HTMLElement).getByRole('group', { name: a.transport }),
     ).toBeInTheDocument();
     expect(within(top as HTMLElement).getByRole('group', { name: t.tools })).toBeInTheDocument();
-    // 道具の切り替えは上部ではなくカプセルに 1 つだけ
+    // ツールの切り替えは上部ではなくカプセルに 1 つだけ
     expect(screen.getAllByRole('group', { name: t.tools })).toHaveLength(1);
     const toTrim = within(fields as HTMLElement).getByRole('button', { name: a.selectionToTrim });
     expect(toTrim).toHaveTextContent(a.selectionToTrimShort);
@@ -172,7 +172,7 @@ describe('音声エディタの画面', () => {
     ).toHaveTextContent(a.selectionToLoopShort);
   });
 
-  it('道具を替えると、カプセルの欄が替わる（切り詰め・フェード・ループ）', () => {
+  it('ツールを替えると、カプセルの欄が替わる（切り詰め・フェード・ループ）', () => {
     openState();
     render(<Editor />);
     fireEvent.click(screen.getByRole('button', { name: t.withKey(a.toolNames.loop, 'R') }));
@@ -193,7 +193,7 @@ describe('音声エディタの画面', () => {
     expect(screen.getByText(a.trimHint)).toBeInTheDocument();
   });
 
-  it('波形の段を作り直している間は「波形を更新しています…」、選択があれば選択の時刻', () => {
+  it('波形のレベルを作り直している間は「波形を更新しています…」、選択があれば選択の時刻', () => {
     openState();
     useAudioStore.setState({ peaksPending: true, selection: { start: 0, end: 24_000 } });
     render(<Editor />);
@@ -201,7 +201,7 @@ describe('音声エディタの画面', () => {
     expect(screen.getByText(a.selectionAt('0:00.000', '0:00.500', '0:00.500'))).toBeInTheDocument();
   });
 
-  it('流し解きの間は「変更を反映しています… n%」を波形の札より先に出す（M17 段 3）', () => {
+  it('ストリーミング求解の間は「変更を反映しています… n%」を波形のラベルより先に出す（M17 段 3）', () => {
     openState();
     const view = useAudioStore.getState().view;
     useAudioStore.setState({
@@ -237,7 +237,7 @@ describe('音声エディタの画面', () => {
     expect(screen.getByText(a.lossLossy('MP3'))).toBeInTheDocument();
   });
 
-  it('計る前（開いてすぐ計りを頼むので、まだ値が届いていない）も「計っています…」で、そろえるボタンは押せない', () => {
+  it('計測する前（開いてすぐ計測を要求するので、まだ値が届いていない）も「計測しています…」で、そろえるボタンは押せない', () => {
     openState();
     render(<Editor />);
     const section = screen.getByRole('region', { name: a.loudnessTitle });
@@ -246,7 +246,7 @@ describe('音声エディタの画面', () => {
   });
 
   it.each(['silent', 'tooShort'])(
-    '計り終えても積分ラウドネスを計れなければ（%s）、理由を出して［この目標にそろえる］は押せない',
+    '計測し終えても積分ラウドネスを計測できなければ（%s）、理由を出して［この目標にそろえる］は押せない',
     (reason) => {
       openState();
       useAudioStore.setState({
@@ -284,7 +284,7 @@ describe('音声エディタの画面', () => {
     expect(screen.queryByText(/16 ビット/)).toBeNull();
   });
 
-  it('正規化の操作があれば、その目標を出して選択を止める・計っている間は前の値に「計っています…」', () => {
+  it('正規化の操作があれば、その目標を出して選択を止める・計測している間は前の値に「計測しています…」', () => {
     openState([node(4, 'audio.normalize', { target: -16, peakLimit: null })]);
     useAudioStore.setState({
       loudness: {
@@ -329,7 +329,7 @@ describe('音声エディタの画面', () => {
 });
 
 describe('引数の時刻の欄', () => {
-  it('標本の引数は時刻の欄（下に標本の位置）、区間は始め・終わりの 2 つ', () => {
+  it('サンプルの引数は時刻の欄（下にサンプルの位置）、区間は始め・終わりの 2 つ', () => {
     openState([
       node(5, 'audio.trim', { start: 48_000, end: null }),
       node(6, 'audio.set_loop', { loop: { start: 0, end: 4800 } }),
@@ -488,7 +488,7 @@ describe('スペクトログラムの面（M17 段 8）', () => {
     expect(screen.getByRole('img', { name: a.spectrogram.of('loop.wav') })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: a.zoomIn })).toBeInTheDocument();
     expect(screen.queryByText(a.spectrum.analyzerCursor)).toBeNull();
-    // 道具は選択なので、下の段は選択の欄（切り詰める・ループにする）
+    // ツールは選択なので、下の段は選択の欄（切り詰める・ループにする）
     expect(screen.getByRole('button', { name: a.selectionToLoop })).toBeInTheDocument();
     act(() =>
       useAudioStore.setState({
@@ -505,7 +505,7 @@ describe('スペクトログラムの面（M17 段 8）', () => {
     expect(screen.getByText(a.spectrogram.building('42%'))).toBeInTheDocument();
   });
 
-  it('右上の札：見る所（出力・操作 ▸ 前｜後）・チャンネル・下限と、押せない色の凡例', () => {
+  it('右上のラベル：表示対象（出力・操作 ▸ 前｜後）・チャンネル・下限と、押せない色の凡例', () => {
     openState([node(5, 'audio.eq'), node(6, 'audio.gain')]);
     useAudioStore.setState({ face: 'spectrogram', spectroPort: { node: null, side: 'output' } });
     render(<Editor />);
@@ -570,7 +570,7 @@ describe('スペクトログラムの面（M17 段 8）', () => {
     );
   });
 
-  it('モノラルはチャンネルの札を押せない', () => {
+  it('モノラルはチャンネルのラベルを押せない', () => {
     openState();
     useAudioStore.setState({
       face: 'spectrogram',
@@ -587,7 +587,7 @@ describe('スペクトログラムの面（M17 段 8）', () => {
 });
 
 describe('イコライザのバンドの表とキー（M17 段 5）', () => {
-  // v1 のノード（M18 段 4 で実装を消して v2 へ移す古い版）：欄は今の版の記述で出る（`editableSpec`）。手を確定すると Rust が
+  // v1 のノード（M18 段 4 で実装を消して v2 へ移す古いバージョン）：欄は今のバージョンの記述で出る（`editableSpec`）。編集操作を確定すると Rust が
   // v2 に上げる
   const eqNode = (bands: unknown[]): EditNodeDto =>
     ({
@@ -622,7 +622,7 @@ describe('イコライザのバンドの表とキー（M17 段 5）', () => {
     useAudioStore.setState({ eqBand: null, eqLocal: null, eqAnnounce: '' });
   });
 
-  it('右パネル：「n バンドのうち m が有効」・行（押すと選ぶ）・オンのスイッチ・バンドを足す・選んだバンドの欄・位相の欄（M17 段 7）', () => {
+  it('右パネル：「n バンドのうち m が有効」・行（押すと選ぶ）・オンのスイッチ・バンドを追加・選んだバンドの欄・位相の欄（M17 段 7）', () => {
     openState([eqNode([bell(1_000, -5), bell(4_000, 3, false)])]);
     useEditorStore.setState({ selected: 5 });
     render(<Editor />);
@@ -735,7 +735,7 @@ describe('イコライザのバンドの表とキー（M17 段 5）', () => {
     expect(useAudioStore.getState().eqBand).toBe(1);
   });
 
-  it('⌫ はバンドだけを消し、イコライザの操作は消さない。行の ⌫ のあとフォーカスは残りの行（なければ［＋ バンドを足す］）へ', async () => {
+  it('⌫ はバンドだけを消し、イコライザの操作は消さない。行の ⌫ のあとフォーカスは残りの行（なければ［＋ バンドを追加］）へ', async () => {
     openState([eqNode([bell(1_000, 0), bell(4_000, 0)])]);
     useEditorStore.setState({ selected: 5 });
     useAudioStore.setState({ face: 'spectrum' });
@@ -812,7 +812,7 @@ describe('イコライザのバンドの表とキー（M17 段 5）', () => {
     expect(useAudioStore.getState().soloHeld).toBe(false);
   });
 
-  it('聞き比べの隣の［音量を合わせて聞く］（M17 段 6）：押すたびに切り替え、下げている量か計っていることを読み上げに添える', () => {
+  it('聞き比べの隣の［音量を合わせて聞く］（M17 段 6）：押すたびに切り替え、下げている量か計測していることを読み上げに添える', () => {
     openState();
     useAudioStore.setState({ matchOn: false, matchInfo: null });
     render(<Editor />);
@@ -840,7 +840,7 @@ describe('イコライザのバンドの表とキー（M17 段 5）', () => {
       }),
     );
     expect(button).toHaveAccessibleDescription(a.matchMeasuring);
-    // 計れない音（無音など）があって合わせられない：計っているとは言わない
+    // 計測できない音（無音など）があって合わせられない：計測しているとは言わない
     act(() =>
       useAudioStore.setState({
         matchInfo: { source: 0, edited: 0, bypassing: false, pending: false, unmeasured: true },

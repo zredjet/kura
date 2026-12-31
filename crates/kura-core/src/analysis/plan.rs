@@ -3,13 +3,13 @@
 //! - 種類と形式から、読んで解析するか（[`Plan::Read`]）、読まずに形式から事実を書くか（[`Plan::FromFormat`]。JPEG）、
 //!   見出し（画素を展開しない読み取り）でアルファを持つものだけを読むか（[`Plan::ByHeader`]。HEIC・HEIF。決定 15）、
 //!   解析しないか（[`Plan::NotNeeded`]。動画・フォント・3D）を決める。
-//! - 読むときの要求は 2 段：段 1 は値の種類だけで決まり（画像は透過・色数・倍率、音声はラウドネス・ループ・無音・波形の段）、
-//!   段 2 は段 1 の結果で決める（スプライトの格子の推定は、1 枚の画像で透過があるか 256 色以下のときだけ）。波形の段は長さから
-//!   決める（最も細かい段はビンが [`PEAKS_MAX_BINS`] 以下になる段。粗い方は 65,536 まで）。
+//! - 読むときの要求は 2 段：段 1 は値の種類だけで決まり（画像は透過・色数・倍率、音声はラウドネス・ループ・無音・波形のレベル）、
+//!   段 2 は段 1 の結果で決める（スプライトの格子の推定は、1 枚の画像で透過があるか 256 色以下のときだけ）。波形のレベルは長さから
+//!   決める（最も細かいレベルはビンが [`PEAKS_MAX_BINS`] 以下になるレベル。粗い方は 65,536 まで）。
 //! - 計画の指紋（[`PlanFingerprint`]。settings の `analysis.plan`）は起動のスレッドで比べ、変わった種類だけ pending に戻す。
 //!   形式ごとの扱い（読む以外のもの）が変わったら、その形式のものだけを戻す（決定 15 で HEIC・HEIF の見出しを見直す）。
-//!   デコーダの指紋（[`DecoderFingerprint`]。`analysis.decoders`）はコーデックの組が要るので、解析のジョブが組を作ったときに
-//!   比べる（起動の道でコーデックの組を作らない）。
+//!   デコーダの指紋（[`DecoderFingerprint`]。`analysis.decoders`）はコーデックセットが要るので、解析のジョブが組を作ったときに
+//!   比べる（起動の経路でコーデックセットを作らない）。
 
 use std::collections::BTreeMap;
 
@@ -34,22 +34,22 @@ use super::facts::{FACTS_V, PIXEL_RULE, ReadRecord};
 use crate::import::MediaKind;
 use crate::{CoreError, Result};
 
-/// 計画の決め方の版（要求の選び方・段 2 の条件・波形の段の決め方を変えたら上げる。上げると画像・音声をすべて解き直す）。
+/// 計画の決め方のバージョン（要求の選び方・段 2 の条件・波形のレベルの決め方を変えたら上げる。上げると画像・音声をすべて解き直す）。
 pub const PLAN_V: u32 = 1;
 /// 計画の指紋を置く settings のキー。
 pub const PLAN_KEY: &str = "analysis.plan";
 /// 解析した形式ごとのデコーダの指紋を置く settings のキー（解析のジョブが比べる）。
 pub const DECODERS_KEY: &str = "analysis.decoders";
 /// 固定の段のデコーダだけの指紋を置く settings のキー（起動のスレッドが `CodecSet::pinned()` から作って比べ、変わっていれば
-/// 解析のジョブを積む。ジョブが全体の指紋 [`DECODERS_KEY`] を比べて読み直す。M16 段 5）。
+/// 解析のジョブを投入する。ジョブが全体の指紋 [`DECODERS_KEY`] を比べて読み直す。M16 段 5）。
 pub const PINNED_KEY: &str = "analysis.pinned";
 /// 読み取りの記録（kura-core の ID。値の種類・大きさ・長さ。投影と、読まずに計画を立てるのに使う）を置く結果の ID。
 pub const READ_ID: &str = "kura.read";
-/// 読み取りの記録の版。
+/// 読み取りの記録のバージョン。
 pub const READ_V: u16 = 1;
-/// 波形の最も細かい段のビンの数の上限（5 分の 44.1 kHz で 4,096 フレームの段＝約 34 KB）。
+/// 波形の最も細かいレベルのビンの数の上限（5 分の 44.1 kHz で 4,096 フレームのレベル＝約 34 KB）。
 pub const PEAKS_MAX_BINS: u64 = 4_096;
-/// 読まずに形式から事実を書く形式（決定 5：透過なし・色数は計らない（NULL）・ドット絵でない・1 コマ。読むと 24MP で 1 件
+/// 読まずに形式から事実を書く形式（決定 5：透過なし・色数は計測しない（NULL）・ドット絵でない・1 コマ。読むと 24MP で 1 件
 /// 100〜166 ms かかるため。`facts::from_format`）。
 pub const FROM_FORMAT: [&str; 1] = ["jpeg"];
 /// 見出しで決める形式（決定 15）：画素を展開しない読み取り（Platform の段の形。ImageIO の `CGImage` の属性）でアルファを
@@ -63,7 +63,7 @@ pub const GRID_MAX_COLORS: u16 = 256;
 pub enum Plan {
     /// 解析しない（動画・フォント・3D。analysis_state は not_needed）。
     NotNeeded,
-    /// 読まずに形式から事実を書く（JPEG：透過なし・色数は計らない・ドット絵でない）。
+    /// 読まずに形式から事実を書く（JPEG：透過なし・色数は計測しない・ドット絵でない）。
     FromFormat,
     /// 見出しを読み、アルファを持つ形（[`read_after_header`]）なら読んで解析し、ほかは読まずに形式から書く（HEIC・HEIF。
     /// 決定 15）。
@@ -117,7 +117,7 @@ fn request<A: Analysis>(params: serde_json::Value) -> AnalysisRequest {
     }
 }
 
-/// 段 1：読んだ値に当てる解析（値の種類と、音声は長さで決まる）。
+/// 段 1：読んだ値に適用する解析（値の種類と、音声は長さで決まる）。
 pub fn stage1(read: &ReadRecord) -> Vec<AnalysisRequest> {
     match read {
         ReadRecord::Image { .. } | ReadRecord::Frames { .. } => vec![
@@ -135,9 +135,9 @@ pub fn stage1(read: &ReadRecord) -> Vec<AnalysisRequest> {
     }
 }
 
-/// 流して解く音声の段 1 の要求（M13 段 2）：形から仮の読み取りの記録を作って [`stage1`] を呼ぶ。長さが上限しか分からない形
-/// （`AtMost`）は、波形の段を最も細かい段（256）から作って、終わりの長さの引数（[`peaks_params`]）に `Peaks::coarsen` で
-/// 合わせる（細かい段を落とすだけで `compute` と同じ）。音声でない形は空。
+/// ストリーミングで解く音声の段 1 の要求（M13 段 2）：形から仮の読み取りの記録を作って [`stage1`] を呼ぶ。長さが上限しか分からない形
+/// （`AtMost`）は、波形のレベルを最も細かいレベル（256）から作って、終わりの長さの引数（[`peaks_params`]）に `Peaks::coarsen` で
+/// 合わせる（細かいレベルを落とすだけで `compute` と同じ）。音声でない形は空。
 pub fn stream_requests(shape: &Shape) -> Vec<AnalysisRequest> {
     let Shape::Audio {
         rate,
@@ -184,8 +184,8 @@ pub fn stage2(
     }
 }
 
-/// 波形の段の引数：最も細かい段は、ビンの数が [`PEAKS_MAX_BINS`] 以下になる最も細かい段（どれも超えれば最も粗い段）、
-/// 最も粗い段は 65,536 フレーム。
+/// 波形のレベルの引数：最も細かいレベルは、ビンの数が [`PEAKS_MAX_BINS`] 以下になる最も細かいレベル（どれも超えれば最も粗いレベル）、
+/// 最も粗いレベルは 65,536 フレーム。
 pub fn peaks_params(frames: u64) -> serde_json::Value {
     let coarsest = PEAK_BINS[PEAK_BINS.len() - 1];
     let finest = PEAK_BINS
@@ -196,7 +196,7 @@ pub fn peaks_params(frames: u64) -> serde_json::Value {
     json!({ "finest": finest, "coarsest": coarsest })
 }
 
-/// 解析した要求の鍵：ID・版・正規の引数（既定値を補って正規の JSON にしたもの）。結果の行と照らすのに使う。
+/// 解析した要求のキー：ID・バージョン・正規の引数（既定値を補って正規の JSON にしたもの）。結果の行と照合するのに使う。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct RequestKey {
     pub id: String,
@@ -205,7 +205,7 @@ pub struct RequestKey {
     pub params: String,
 }
 
-/// 要求を鍵にする（引数を登録表で正規の形にする）。知らない ID・版、読めない引数は誤り。
+/// 要求をキーにする（引数を登録表で正規の形にする）。未知の ID・バージョン、読めない引数はエラー。
 pub fn request_key(registry: &AnalysisRegistry, req: &AnalysisRequest) -> Result<RequestKey> {
     let a = registry
         .resolve(&req.id, req.v)
@@ -236,7 +236,7 @@ pub struct PlanFingerprint {
     pub facts_v: i64,
     pub pixel_rule: i64,
     pub read_v: u16,
-    /// 種類（image・audio）ごとの解析：ID → (版, 既定の引数の正規の形)。音声の波形の段の引数は長さで決まるので、ここは
+    /// 種類（image・audio）ごとの解析：ID → (バージョン, 既定の引数の正規の形)。音声の波形のレベルの引数は長さで決まるので、ここは
     /// 既定の引数（決め方は `plan_v`）。
     pub kinds: BTreeMap<String, BTreeMap<String, (u16, String)>>,
     /// 画像・音声の形式のうち、読む（`read`）以外の扱いのもの：形式 → 扱いの名前（[`Plan::name`]）。決定 15 より前の指紋には
@@ -295,7 +295,7 @@ fn template(kind: MediaKind) -> Vec<AnalysisRequest> {
 pub const ANALYZED_KINDS: [MediaKind; 2] = [MediaKind::Image, MediaKind::Audio];
 
 impl PlanFingerprint {
-    /// 今の計画の指紋（エンジンの登録表で、各解析の今の版と既定の引数の正規の形を引く）。
+    /// 今の計画の指紋（エンジンの登録表で、各解析の今のバージョンと既定の引数の正規の形を引く）。
     pub fn current(registry: &AnalysisRegistry) -> Result<Self> {
         let mut kinds = BTreeMap::new();
         for kind in ANALYZED_KINDS {
@@ -316,7 +316,7 @@ impl PlanFingerprint {
         })
     }
 
-    /// 正規の JSON（settings に置く形。同じ中身なら同じバイト列）。
+    /// 正規の JSON（settings に置く形。同じ内容なら同じバイト列）。
     pub fn to_canonical(&self) -> Result<String> {
         canonical_string(&serde_json::to_value(self)?)
     }
@@ -368,7 +368,7 @@ impl PlanFingerprint {
 pub struct DecoderFingerprint(pub BTreeMap<String, Vec<String>>);
 
 impl DecoderFingerprint {
-    /// コーデックの組から作る（形式の表の画像・音声のうち、読んで解析する形式と、見出しで決める形式）。
+    /// コーデックセットから作る（形式の表の画像・音声のうち、読んで解析する形式と、見出しで決める形式）。
     pub fn of(codecs: &CodecSet) -> Self {
         let mut map = BTreeMap::new();
         for f in FORMATS {
@@ -495,7 +495,7 @@ mod tests {
             ]
         );
         for r in stage1(&audio).iter().chain(stage1(&image()).iter()) {
-            assert!(r.v.is_some(), "版を決めて頼む: {}", r.id);
+            assert!(r.v.is_some(), "バージョンを決めて要求する: {}", r.id);
         }
 
         let alpha = |kind| AlphaOutput {
@@ -536,7 +536,7 @@ mod tests {
         );
     }
 
-    /// 波形の段：最も細かい段はビンが 4,096 以下になる段（5 分の 44.1 kHz で 4,096 フレームの段）、粗い方は 65,536。
+    /// 波形のレベル：最も細かいレベルはビンが 4,096 以下になるレベル（5 分の 44.1 kHz で 4,096 フレームのレベル）、粗い方は 65,536。
     #[test]
     fn peaks_levels_follow_the_length() {
         let p = |frames: u64| {
@@ -559,7 +559,7 @@ mod tests {
         }
     }
 
-    /// 指紋は正規の JSON で、同じ中身なら同じバイト列（凍結した形と照らす）。版を上げた種類だけ解き直す。
+    /// 指紋は正規の JSON で、同じ内容なら同じバイト列（凍結した形と照合する）。バージョンを上げた種類だけ解き直す。
     #[test]
     fn fingerprint_is_canonical_and_stable() {
         let registry = registry().unwrap();

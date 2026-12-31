@@ -26,7 +26,7 @@ function setDoc(op: string, params: Record<string, unknown>, extra: number[] = [
   });
 }
 
-/** 圧縮量の段を頼んでいる波形の面（点検が読む所だけ）。 */
+/** 圧縮量のレベルを要求している波形の面（点検が読む箇所だけ）。 */
 const controller = {
   total: 48_000 * 3_600,
   rate: 48_000,
@@ -86,12 +86,12 @@ describe('ダイナミクスの点検（edit-dynamics。M18 段 6）', () => {
     // 確定せずにやめる
     expect(calls.at(-1)).toEqual([5, '', { kind: 'cancel' }]);
     expect(calls.some((c) => c[2].kind === 'release')).toBe(false);
-    // 測りの口は外す
+    // 計測の関数は外す
     expect(dynamicsProbe.curve).toBeNull();
     expect(dynamicsProbe.draw).toBeNull();
   });
 
-  it('リミッター：点をドラッグする（2 つの引数を 1 つの手で）。最後はやめる', async () => {
+  it('リミッター：点をドラッグする（2 つの引数を 1 つの編集操作で）。最後はやめる', async () => {
     setDoc('audio.limit', { ceilingDb: -1, inputGainDb: 6 });
     render(<DynamicsHeader node={5} op="audio.limit" />);
     const r = (await runDynamicsBench(

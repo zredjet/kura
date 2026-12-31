@@ -258,7 +258,7 @@ export function squareGrid(input: GridInput): Layout {
 
 /**
  * ↑↓ で移る先：`index` の行の上（`dir` = -1）か下（+1）のタイルの行で、横の位置がいちばん近いもの。
- * 見出しは飛ばす。上・下に行がなければ null。`widthsOf` は行の中の各タイルの幅。
+ * 見出しはスキップする。上・下に行がなければ null。`widthsOf` は行の中の各タイルの幅。
  */
 export function verticalNeighbor(
   layout: Layout,

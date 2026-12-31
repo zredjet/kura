@@ -1,29 +1,29 @@
 //! 過渡の検出と窓の長短（`lib/envelope.c`。aoTuV の 12 帯域）。
 //!
-//! # 移す C（SSE でない枝）
+//! # 移す C（SSE でないブランチ）
 //!
 //! | 関数 | 行 | 備考 |
 //! |---|---|---|
 //! | `_ve_envelope_init` | 42–85 | winlength 128・searchstep 64・`minenergy = preecho_minenergy`・`cursor = blocksizes[1]/2`・`storage = 128`。MDCT 128（mdct.rs）。窓 `t = sin(i/(n-1.)*M_PI); win = t*t`（double の sin を float にしてから float の積。62–63 の `#else` の側）。帯域は `vorbis_tables::BAND_BEGIN`・`BAND_END`（12 帯域。aoTuV の追加 5 帯域を含む）、帯域の窓 `sin((i+.5)/n*M_PI)`（float）と `total`（float に足し、`1./total`） |
-//! | `_ve_amp` | 101–562 | SSE でない枝：窓を掛ける（173–175）、MDCT（その場）、DC 近くの広がり（180–202。`temp = v0*v0 + .7*v1*v1 + .2*v2*v2` は double を含む式、`nearDC` の 15 の輪、`decay *= 1./(VE_NEARDC+1)`、`decay = todB(&decay)*.5 - 15.f`）、2 本ずつ dB（430–438。`decay -= 8.`）、帯域ごと（444–559。SSE でない 519–522）に重み付き平均 → 過去 `stretch` 窓の max・min と比べて前エコー（ret 1|4）・後エコー（ret 2） |
-//! | `_ve_envelope_search` | 569–681 | `first = current/searchstep`、`last = pcm_current/searchstep - VE_WIN`、mark の大きさを広げる、各 j で stretch を進め、チャンネルごとに `_ve_amp`、印を付ける。`testW` まで cursor を進め、印があれば 0（次は短い）か 1、データが足りなければ −1 |
-//! | `_ve_envelope_mark` | 683–707 | 今の窓の範囲に印があるか（impulse か padding か） |
+//! | `_ve_amp` | 101–562 | SSE でないブランチ：窓を掛ける（173–175）、MDCT（その場）、DC 近くの広がり（180–202。`temp = v0*v0 + .7*v1*v1 + .2*v2*v2` は double を含む式、`nearDC` の 15 の輪、`decay *= 1./(VE_NEARDC+1)`、`decay = todB(&decay)*.5 - 15.f`）、2 本ずつ dB（430–438。`decay -= 8.`）、帯域ごと（444–559。SSE でない 519–522）に重み付き平均 → 過去 `stretch` 窓の max・min と比べて前エコー（ret 1|4）・後エコー（ret 2） |
+//! | `_ve_envelope_search` | 569–681 | `first = current/searchstep`、`last = pcm_current/searchstep - VE_WIN`、mark の大きさを広げる、各 j で stretch を進め、チャンネルごとに `_ve_amp`、フラグを付ける。`testW` まで cursor を進め、フラグがあれば 0（次は短い）か 1、データが足りなければ −1 |
+//! | `_ve_envelope_mark` | 683–707 | 今の窓の範囲にフラグがあるか（impulse か padding か） |
 //! | `_ve_envelope_shift` | 709–728 | mark を `shift/searchstep` だけずらし、current・curmark・cursor を引く |
 //!
-//! - `max`・`min` は os.h のマクロ（`((x)<(y)?(y):(x))`）のまま比較で写す（534–541）。`stretch = max(VE_MINSTRETCH, stretch/2)` は int。
+//! - `max`・`min` は os.h のマクロ（`((x)<(y)?(y):(x))`）のまま比較で移植する（534–541）。`stretch = max(VE_MINSTRETCH, stretch/2)` は int。
 //! - `penalty = stretch_penalty - (stretch/2 - VE_MINSTRETCH)`（float と int）を 0〜stretch_penalty に止める。
-//! - 12 帯域すべてを見る（aoTuV の「envelope の 12 帯域」は移す。7 帯域にする ABL(ENV) の枝は作らない）。
+//! - 12 帯域すべてを見る（aoTuV の「envelope の 12 帯域」は移す。7 帯域にする ABL(ENV) のブランチは作らない）。
 //! - 閾値 `gi->preecho_thresh[j]`・`postecho_thresh[j]` は setup.rs が先頭 4 帯域だけ補間したもの。
 //! - 中止（kura の追加）：`_ve_envelope_search` の j のループで [`CANCEL_STEPS`] 歩ごとに `Monitor::canceled` を見て、
-//!   頼まれていれば `Canceled` を返す（値は変わらない。中止した状態は捨てる）。
+//!   要求されていれば `Canceled` を返す（値は変わらない。中止した状態は捨てる）。
 //!
 //! 入力を一度に渡す形でも、C と同じ位置の数（current・cursor・curmark は blockout の `_ve_envelope_shift` でずれる）を
-//! 保てばよい。ずらさずに絶対の位置で持つなら、すべての比較・割り算が同じ値になることを確かめる（`/ searchstep` の切り捨ては
+//! 保てばよい。ずらさずに絶対の位置で持つなら、すべての比較・割り算が同じ値になることを確認する（`/ searchstep` の切り捨ては
 //! 64 の倍数のずらしでは変わらない）。
 //!
 //! # 移さないもの
 //!
-//! SSE の枝（116–117・133–171・207–429・449–518）、`#if 0` の解析の出力、`_ve_envelope_clear`。
+//! SSE のブランチ（116–117・133–171・207–429・449–518）、`#if 0` の解析の出力、`_ve_envelope_clear`。
 //!
 //! # 型の対応
 //!
@@ -33,7 +33,7 @@
 //! # 移植の補足（位置の持ち方）
 //!
 //! - `current`・`curmark`・`cursor`・`storage` は C と同じ値（C の座標。`_ve_envelope_shift` で C と同じに引く。`curmark` が
-//!   負になったら止まる所も C のとおり）。比較・割り算はすべて C と同じ式・同じ値で行う。
+//!   負になったら止まる位置も C のとおり）。比較・割り算はすべて C と同じ式・同じ値で行う。
 //! - `mark` は動かさない：C の `mark[k]` は `mark[mark_base + k]`。`_ve_envelope_shift` の `memmove` は `mark_base` に
 //!   `shift/searchstep` を足すことで同じにする（O(N²) の memmove をしない）。C の memmove で動かない後ろの残り（古い値）は
 //!   ここでは 0 になるが、C も読む前に `mark[j+VE_POST]=0` で書き直す（読むのは `current/searchstep + 1` まで）ので結果は同じ。
@@ -54,7 +54,7 @@ use crate::error::EngineError;
 use crate::math;
 use crate::monitor::Monitor;
 
-/// `_ve_envelope_search` の j のループで中止を確かめる間隔（歩数。1 歩は searchstep = 64 標本 × チャンネル。確かめるだけで
+/// `_ve_envelope_search` の j のループで中止を確認する間隔（歩数。1 歩は searchstep = 64 サンプル × チャンネル。確認するだけで
 /// 値は変わらない）。入力を一度に渡すので最初の探索は入力の全体を 1 回で回る（48 kHz ステレオの 3 時間で数秒）。
 pub(crate) const CANCEL_STEPS: i32 = 2048;
 
@@ -109,7 +109,7 @@ pub(crate) struct EnvelopeLookup {
     /// `ch * VE_BANDS` 個。
     pub filter: Vec<EnvelopeFilterState>,
     pub stretch: i32,
-    /// 印（C の `mark[k]` は `mark[mark_base + k]`。長さは `mark_base + storage` 以上）。
+    /// フラグ（C の `mark[k]` は `mark[mark_base + k]`。長さは `mark_base + storage` 以上）。
     pub mark: Vec<i32>,
     /// C の `mark` の先頭の位置（`_ve_envelope_shift` で動かした数の和。kura の追加）。
     pub mark_base: usize,
@@ -186,8 +186,8 @@ impl AmpScratch {
     }
 }
 
-/// `_ve_amp`（envelope.c:101–562）：1 窓（128 個の PCM）を見て、前エコー・後エコーの印（ビット 1・2・4）を返す。
-/// `filters` はそのチャンネルの `VE_BANDS` 個。大きさは [`lookup_is_valid`] で確かめてから呼ぶ。
+/// `_ve_amp`（envelope.c:101–562）：1 窓（128 個の PCM）を見て、前エコー・後エコーのフラグ（ビット 1・2・4）を返す。
+/// `filters` はそのチャンネルの `VE_BANDS` 個。大きさは [`lookup_is_valid`] で確認してから呼ぶ。
 fn ve_amp(
     ve: &EnvelopeLookup,
     gi: &VorbisInfoPsyGlobal,
@@ -258,7 +258,7 @@ fn ve_amp(
         decay = (f64::from(todb(decay)) * 0.5 - f64::from(15.0_f32)) as f32;
     }
 
-    // perform spreading and limiting, also smooth the spectrum（SSE でない枝 431–438）
+    // perform spreading and limiting, also smooth the spectrum（SSE でないブランチ 431–438）
     let mut i = 0;
     while i < n / 2 {
         let mut val = vec[i] * vec[i] + vec[i + 1] * vec[i + 1];
@@ -279,7 +279,7 @@ fn ve_amp(
     for (j, (b, f)) in bands.iter().zip(filters.iter_mut()).enumerate() {
         let mut acc = 0.0_f32;
 
-        // accumulate amplitude（SSE でない枝 520–521）
+        // accumulate amplitude（SSE でないブランチ 520–521）
         let begin = b.begin as usize;
         for (k, w) in b.window.iter().enumerate().take(b.end as usize) {
             acc += vec[k + begin] * *w;
@@ -367,8 +367,8 @@ fn lookup_is_valid(ve: &EnvelopeLookup) -> bool {
                 .saturating_add(usize::try_from(ve.storage).unwrap_or(usize::MAX))
 }
 
-/// 流して書く形で、もう読まない印（`mark_base` より前。どの読み書きも `mark[mark_base + k]`（k ≥ 0）だけ）を落とす
-/// （M13 段 3。60 分の 48 kHz で約 11 MB になる印を持ち続けない。値は変わらない）。
+/// ストリーミングで書く形で、もう読まないフラグ（`mark_base` より前。どの読み書きも `mark[mark_base + k]`（k ≥ 0）だけ）を落とす
+/// （M13 段 3。60 分の 48 kHz で約 11 MB になるフラグを持ち続けない。値は変わらない）。
 pub(crate) fn ve_envelope_trim(e: &mut EnvelopeLookup) {
     let k = e.mark_base.min(e.mark.len());
     e.mark.drain(..k);
@@ -386,12 +386,12 @@ fn mark_index(ve: &EnvelopeLookup, k: i64) -> Result<usize, EngineError> {
 }
 
 /// `_ve_envelope_search`（envelope.c:569–681）：次の窓が長い（1）・短い（0）・まだ決まらない（−1）。j のループの
-/// [`CANCEL_STEPS`] 歩ごとに `mon` の中止を確かめる（頼まれていれば `Canceled`）。
+/// [`CANCEL_STEPS`] 歩ごとに `mon` の中止を確認する（要求されていれば `Canceled`）。
 pub(crate) fn ve_envelope_search(
     v: &mut VorbisDspState,
     mon: &dyn Monitor,
 ) -> Result<i64, EngineError> {
-    // pcm の中の添字（流して書く形は前を落とすので、絶対の位置から pcm_origin を引く。M13 段 3）
+    // pcm の中の添字（ストリーミングで書く形は前を落とすので、絶対の位置から pcm_origin を引く。M13 段 3）
     let base = v.rel(v.pcm_base)?;
     let vi = &v.vi;
     let ci = &vi.codec_setup;
@@ -513,7 +513,7 @@ pub(crate) fn ve_envelope_search(
     Ok(-1)
 }
 
-/// `_ve_envelope_mark`（envelope.c:683–707）：今の短い窓が impulse（印がある）か。
+/// `_ve_envelope_mark`（envelope.c:683–707）：今の短い窓が impulse（フラグがある）か。
 pub(crate) fn ve_envelope_mark(v: &VorbisDspState) -> Result<bool, EngineError> {
     let ve = &v.backend_state.ve;
     let bs = v.vi.codec_setup.blocksizes;
@@ -609,7 +609,7 @@ mod tests {
         assert_eq!(e.mark.len(), 128);
         assert_eq!(e.filter.len(), 24);
         assert_eq!(e.minenergy, -80.0);
-        // sin² の窓は両端 0 近く、真ん中で 1 近く、ほぼ左右対称
+        // sin² の窓は両端 0 近く、中央で 1 近く、ほぼ左右対称
         assert_eq!(e.mdct_win[0], 0.0);
         assert!(e.mdct_win[127] < 1e-30);
         for i in 0..128 {
@@ -624,7 +624,7 @@ mod tests {
         }
     }
 
-    /// 無音では前エコーの印が付かず、急な立ち上がりでは前エコーの印（1|4）が付く。同じ入力なら同じ結果。
+    /// 無音では前エコーのフラグが付かず、急な立ち上がりでは前エコーのフラグ（1|4）が付く。同じ入力なら同じ結果。
     /// （C と同じく `ampbuf` は 0 から始まるので、最初の数窓は無音でも後エコー（2）が付く。）
     #[test]
     fn amp_detects_an_attack() {

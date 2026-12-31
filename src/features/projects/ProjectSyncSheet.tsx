@@ -292,7 +292,7 @@ function SheetContent({ projectId }: { projectId: number }) {
     if (item.isImportSource) return;
     const st = useProjectSyncStore.getState();
     if (st.busyPath !== null || st.syncApplying) return;
-    // 確認ダイアログ表示中のプロジェクト切替・ライブラリ切替を検知できるよう事前に控えを取る
+    // 確認ダイアログ表示中のプロジェクト切替・ライブラリ切替を検知できるよう事前に記録する
     const scope = captureConfirmScope(projectId);
     const ok = await askConfirm({
       title: t.adoptConfirmTitle,

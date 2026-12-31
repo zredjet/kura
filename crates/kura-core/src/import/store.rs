@@ -36,18 +36,18 @@ pub struct NewItem<'a> {
     pub now: i64,
 }
 
-/// 同じ中身の持ち主のアイテムで、その中身がどれに当たるか。
+/// 同じ内容の持ち主のアイテムで、その内容がどれに該当するか。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OwnerRole {
     /// 今（`items.hash`）。
     Current,
-    /// 元（版 0）。
+    /// 元（バージョン 0）。
     Original,
-    /// 過去の版（猶予中・消えたものを含む）。
+    /// 過去のバージョン（猶予中・消えたものを含む）。
     Past { version: i64 },
 }
 
-/// 同じ中身の持ち主（取り込み・ダウンロード・キャプチャの重複の判定。docs/editing.md §14）。
+/// 同じ内容の持ち主（取り込み・ダウンロード・キャプチャの重複の判定。docs/editing.md §14）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Owner {
     pub id: i64,
@@ -57,9 +57,9 @@ pub struct Owner {
     pub role: OwnerRole,
 }
 
-/// 中身 `hash` の持ち主を、今 → 元 → 過去の版の順に探す（ゴミ箱のアイテムも）。同じ中身を元に持つアイテムが複数あれば
-/// ID の小さい方、過去の版だけなら ID の小さいアイテムの新しい版。どちらの問い合わせも索引で引く（items は hash の一意の
-/// 索引、版は出力のハッシュの索引）。
+/// 内容 `hash` の持ち主を、今 → 元 → 過去のバージョンの順に探す（ゴミ箱のアイテムも）。同じ内容を元に持つアイテムが複数あれば
+/// ID の小さい方、過去のバージョンだけなら ID の小さいアイテムの新しいバージョン。どちらの問い合わせも索引で引く（items は hash の一意の
+/// 索引、バージョンは出力のハッシュの索引）。
 pub fn find_owner(conn: &Connection, hash: &[u8; 32]) -> Result<Option<Owner>> {
     if let Some(item) = find_by_hash(conn, hash)? {
         return Ok(Some(Owner {
@@ -92,7 +92,7 @@ pub fn find_owner(conn: &Connection, hash: &[u8; 32]) -> Result<Option<Owner>> {
         .optional()?)
 }
 
-/// ハッシュでアイテム（今の中身）を探す。重複の判定には、元・過去の版も見る [`find_owner`] を使う。
+/// ハッシュでアイテム（今の内容）を探す。重複の判定には、元・過去のバージョンも見る [`find_owner`] を使う。
 pub fn find_by_hash(conn: &Connection, hash: &[u8; 32]) -> Result<Option<ExistingItem>> {
     let mut stmt =
         conn.prepare_cached("SELECT id, ext, trashed_at IS NOT NULL FROM items WHERE hash = ?1")?;
@@ -284,7 +284,7 @@ mod tests {
     }
 
     /// フォント・3D はプロキシを作らず（not_needed）、解析もしない（not_needed）。種類ごとの状態は `MediaKind` の
-    /// 性質と同じ（`items_proxy_av` に当たらない）。
+    /// 性質と同じ（`items_proxy_av` に該当しない）。
     #[test]
     fn fonts_and_models_are_not_proxied() {
         let conn = test_conn();
@@ -321,18 +321,18 @@ mod tests {
         }
     }
 
-    /// 持ち主は今 → 元 → 過去の版の順。元が複数なら ID の小さいアイテム、過去の版だけなら ID の小さいアイテムの新しい版。
+    /// 持ち主は今 → 元 → 過去のバージョンの順。元が複数なら ID の小さいアイテム、過去のバージョンだけなら ID の小さいアイテムの新しいバージョン。
     #[test]
     fn find_owner_looks_at_current_then_original_then_past_versions() {
         use crate::edit::testing::{insert_item as item, insert_version};
         let conn = test_conn();
         let (a, b) = (item(&conn, 1, [1; 32]), item(&conn, 2, [2; 32]));
-        // A：元 [10]・版 1 [11]（消えた）・版 2 [12]（猶予中）・版 3 は今 [1]
+        // A：元 [10]・バージョン 1 [11]（消えた）・バージョン 2 [12]（猶予中）・バージョン 3 は今 [1]
         insert_version(&conn, a, 0, [10; 32], "hold", None);
         insert_version(&conn, a, 1, [11; 32], "released", None);
         insert_version(&conn, a, 2, [12; 32], "waiting", None);
         insert_version(&conn, a, 3, [1; 32], "hold", None);
-        // B：A から別名で保存（版 0 は A の元 [10]）・版 1 は A の版 2 と同じ中身 [12]・版 2 は今 [2]
+        // B：A から別名で保存（バージョン 0 は A の元 [10]）・バージョン 1 は A のバージョン 2 と同じ内容 [12]・バージョン 2 は今 [2]
         insert_version(&conn, b, 0, [10; 32], "hold", None);
         insert_version(&conn, b, 1, [12; 32], "waiting", None);
         insert_version(&conn, b, 2, [2; 32], "hold", None);

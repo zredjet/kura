@@ -193,8 +193,8 @@ fn clamp_warp_to_limits(
     }
 }
 
-/// `Step::SetLayerFreeTransform`：平坦背骨・背景・画素／画像／分離グループへの自由変形（`image.transform` v1）。
-/// 枝末尾が同種の `image.transform` なら `SetMultiParams` で `offset` と同時再編集し、`base_offset = current_offset - prev_expand_origin`
+/// `Step::SetLayerFreeTransform`：平坦メインチェーン・背景・画素／画像／分離グループへの自由変形（`image.transform` v1）。
+/// ブランチ末尾が同種の `image.transform` なら `SetMultiParams` で `offset` と同時再編集し、`base_offset = current_offset - prev_expand_origin`
 /// で移動後の再変形でも 1px もドリフトさせない。
 #[allow(clippy::too_many_arguments)]
 pub(in crate::edit::editor) fn set_layer_free_transform(
@@ -503,11 +503,13 @@ pub(in crate::edit::editor) fn set_layer_free_transform(
             let branch_tail = layer
                 .content_tail
                 .or(layer.branch_tail)
-                .ok_or_else(|| EditorError::Failed("レイヤーの枝出力がありません".into()))?;
+                .ok_or_else(|| EditorError::Failed("レイヤーのブランチ出力がありません".into()))?;
             let (cons_node, cons_port) = layer
                 .content_consumer
                 .or(layer.branch_consumer)
-                .ok_or_else(|| EditorError::Failed("レイヤーの枝接続先がありません".into()))?;
+                .ok_or_else(|| {
+                    EditorError::Failed("レイヤーのブランチ接続先がありません".into())
+                })?;
             let (iw, ih, in_fmt) = resolve_port_image_dims_and_fmt(
                 &g_head,
                 &head_plan,
@@ -558,8 +560,8 @@ pub(in crate::edit::editor) fn set_layer_free_transform(
     }
 }
 
-/// `Step::SetLayerWarp`：平坦背骨・背景・画素／画像／分離グループへの制御格子ワープ（`image.warp` v1）。
-/// 枝末尾が同種の `image.warp` なら `SetMultiParams` で `offset` と同時再編集し、`base_offset` でドリフトを 0 に保つ。
+/// `Step::SetLayerWarp`：平坦メインチェーン・背景・画素／画像／分離グループへの制御格子ワープ（`image.warp` v1）。
+/// ブランチ末尾が同種の `image.warp` なら `SetMultiParams` で `offset` と同時再編集し、`base_offset` でドリフトを 0 に保つ。
 #[allow(clippy::too_many_arguments)]
 pub(in crate::edit::editor) fn set_layer_warp(
     editor: &Editor,
@@ -908,11 +910,13 @@ pub(in crate::edit::editor) fn set_layer_warp(
             let branch_tail = layer
                 .content_tail
                 .or(layer.branch_tail)
-                .ok_or_else(|| EditorError::Failed("レイヤーの枝出力がありません".into()))?;
+                .ok_or_else(|| EditorError::Failed("レイヤーのブランチ出力がありません".into()))?;
             let (cons_node, cons_port) = layer
                 .content_consumer
                 .or(layer.branch_consumer)
-                .ok_or_else(|| EditorError::Failed("レイヤーの枝接続先がありません".into()))?;
+                .ok_or_else(|| {
+                    EditorError::Failed("レイヤーのブランチ接続先がありません".into())
+                })?;
             let (iw, ih, in_fmt) = resolve_port_image_dims_and_fmt(
                 &g_head,
                 &head_plan,

@@ -1,4 +1,4 @@
-//! プロセスの実行ファイルの今の場所（SVG の働き手を起動するたびに求める。M11 の 3 回目の確認 W2）。
+//! プロセスの実行ファイルの今の場所（SVG のワーカーを起動するたびに求める。M11 の 3 回目の確認 W2）。
 //!
 //! - `std::env::current_exe` は macOS では起動したときのパス（`_NSGetExecutablePath`）を返し、動いているアプリを移す・改名すると
 //!   古い場所を指したままになる。ここは libc の `proc_pidpath`（カーネルが今の実行ファイルの vnode から作るパス）で、改名・
@@ -66,7 +66,7 @@ mod tests {
         assert!(executable_path(u32::MAX).is_err());
     }
 
-    /// 長く生きるだけのテスト（`a_renamed_folder_is_followed` が、このテストの実行ファイルの写しで子として起動する）。
+    /// 長く生きるだけのテスト（`a_renamed_folder_is_followed` が、このテストの実行ファイルのコピーで子として起動する）。
     #[test]
     #[ignore = "a_renamed_folder_is_followed が子として起動する"]
     fn sleeper() {
@@ -74,7 +74,7 @@ mod tests {
     }
 
     /// 動いているプロセスのフォルダを改名すると、新しい場所を返す（`std::env::current_exe` は起動したときのパスのまま）。
-    /// 子は、このテストの実行ファイルの写しで `sleeper` だけを動かす（OS の実行ファイルの写しは署名で止められうる）。
+    /// 子は、このテストの実行ファイルのコピーで `sleeper` だけを動かす（OS の実行ファイルのコピーは署名で止められうる）。
     #[test]
     fn a_renamed_folder_is_followed() {
         let dir = tempfile::tempdir().unwrap();

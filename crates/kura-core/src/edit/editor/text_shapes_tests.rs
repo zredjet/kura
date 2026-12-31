@@ -158,7 +158,7 @@ impl M25Env {
         let out = self.step(session, steps);
         assert_eq!(
             out.rejected, None,
-            "予期せず手が断られました: {:?}",
+            "予期せず編集操作が拒否されました: {:?}",
             out.rejected
         );
         out
@@ -168,7 +168,7 @@ impl M25Env {
         let out = self.step_vp(session, steps, vp);
         assert_eq!(
             out.rejected, None,
-            "予期せず手が断られました: {:?}",
+            "予期せず編集操作が拒否されました: {:?}",
             out.rejected
         );
         out
@@ -546,7 +546,7 @@ fn e89_1_import_font_file_dedup_security_and_library_list() {
     assert_consistent(&env.lib);
 }
 
-/// E89-2：文字レイヤーの追加・冷キャッシュ＆縮小段プレビュー時の `Dim::AtMost` 実寸解決・
+/// E89-2：文字レイヤーの追加・冷キャッシュ＆縮小レベルプレビュー時の `Dim::AtMost` 実寸解決・
 /// 移動／自由変形／ワープ連携・0 ドリフト再編集・フォント差し替え・保存＆再オープン 1 ビット一致。
 #[test]
 fn e89_2_text_layer_cold_cache_atmost_dims_transform_warp_and_0_drift_edit() {
@@ -557,7 +557,7 @@ fn e89_2_text_layer_cold_cache_atmost_dims_transform_warp_and_0_drift_edit() {
         env.import_preset_font(font_dir.path(), "Fallback.ttf", FontPreset::FallbackExtra);
     let img_id = env.add_png("canvas.png", 320, 240, [240, 240, 240, 255]);
 
-    // 段 2 縮小プレビュー（冷キャッシュ・interacting: true）のビューポートで開いて操作する
+    // レベル 2 縮小プレビュー（冷キャッシュ・interacting: true）のビューポートで開いて操作する
     let scaled_vp = Viewport::Image(ImageViewport {
         frame: 0,
         rect: None,
@@ -816,7 +816,7 @@ fn e89_2_text_layer_cold_cache_atmost_dims_transform_warp_and_0_drift_edit() {
     assert_consistent(&env.lib);
 }
 
-/// E89-3：図形レイヤーの追加・0 ドリフト更新・`ConvertShapeToPath` 1 ビット完全一致と 1 手 Undo。
+/// E89-3：図形レイヤーの追加・0 ドリフト更新・`ConvertShapeToPath` 1 ビット完全一致と 1 回の Undo。
 #[test]
 fn e89_3_shape_layer_add_update_0_drift_and_convert_to_path_1bit() {
     let env = M25Env::new();
@@ -905,7 +905,7 @@ fn e89_3_shape_layer_add_update_0_drift_and_convert_to_path_1bit() {
         "外側線拡幅後もアンカーは 0px ドリフト"
     );
 
-    // M25 段 6：anchor_delta 指定で左上ハンドルリサイズ相当のオフセット＋形状更新を 1 Undo 手で原子適用・復元
+    // M25 段 6：anchor_delta 指定で左上ハンドルリサイズ相当のオフセット＋形状更新を 1 Undo 単位で原子適用・復元
     let delta_out = env.ok_step(
         &sid,
         vec![Step::UpdateShapeLayer {
@@ -928,10 +928,10 @@ fn e89_3_shape_layer_add_update_0_drift_and_convert_to_path_1bit() {
     assert_eq!(
         find_layer(&undo_delta, lid).offset,
         s2.offset,
-        "1 手 Undo で anchor_delta 更新前のオフセットへ復元されること"
+        "1 回の Undo で anchor_delta 更新前のオフセットへ復元されること"
     );
 
-    // ConvertShapeToPath：変換前後で 1 ビット完全一致・1 手 Undo で元プリミティブへ復帰
+    // ConvertShapeToPath：変換前後で 1 ビット完全一致・1 回の Undo で元プリミティブへ復帰
     let px_before = env.render_full_rgba(&sid, 240, 200);
     env.ok_step(&sid, vec![Step::ConvertShapeToPath { layer: lid }]);
     let px_after = env.render_full_rgba(&sid, 240, 200);
@@ -1169,7 +1169,7 @@ fn e89_4_layer_effects_0_drift_toggle_remove_and_disallowed_targets() {
     assert_eq!(env.sample_rgba(&sid, 60, 40), [220, 30, 30, 255]);
     assert_eq!(env.sample_rgba(&sid, 59, 40), [255, 255, 255, 255]);
 
-    // 1 手 Undo で即座に有効＋補償済み offset へ戻る
+    // 1 回の Undo で即座に有効＋補償済み offset へ戻る
     let undo_on = env.ok_step(&sid, vec![Step::Undo]);
     let s_undo_on = find_layer(&undo_on, lid);
     assert!(s_undo_on.effects_enabled);
@@ -1265,7 +1265,7 @@ fn e89_4_layer_effects_0_drift_toggle_remove_and_disallowed_targets() {
     );
     assert_eq!(env.sample_rgba(&sid, 61, 41), [220, 30, 30, 255]);
 
-    //     (b) SetParams({}) 全リセットで全効果解除＋offset が body_offset へ 0 ドリフト復帰＋1 手 Undo/Redo 往復
+    //     (b) SetParams({}) 全リセットで全効果解除＋offset が body_offset へ 0 ドリフト復帰＋1 回の Undo/Redo 往復
     let setp_clear = env.ok_step(
         &sid,
         vec![Step::Commit {
@@ -1302,10 +1302,10 @@ fn e89_4_layer_effects_0_drift_toggle_remove_and_disallowed_targets() {
     let redo_clear = env.ok_step(&sid, vec![Step::Redo]);
     assert_eq!(find_layer(&redo_clear, lid).offset, body_offset);
     assert!(!find_layer(&redo_clear, lid).effects_enabled);
-    // 後続の RemoveNode テストのため、非ゼロ pad 状態（stroke のみ）へ 1 手戻しておく
+    // 後続の RemoveNode テストのため、非ゼロ pad 状態（stroke のみ）へ 1 操作戻しておく
     env.ok_step(&sid, vec![Step::Undo]);
 
-    // 7. 操作タブからの Edit::RemoveNode(fx_id) でも 1 手撤去＆offset 復元＆0px ドリフト
+    // 7. 操作タブからの Edit::RemoveNode(fx_id) でも 1 操作撤去＆offset 復元＆0px ドリフト
     let rm_out = env.ok_step(
         &sid,
         vec![Step::Commit {
@@ -1321,7 +1321,7 @@ fn e89_4_layer_effects_0_drift_toggle_remove_and_disallowed_targets() {
     assert_eq!(env.sample_rgba(&sid, 60, 40), [220, 30, 30, 255]);
     assert_eq!(env.sample_rgba(&sid, 59, 40), [255, 255, 255, 255]);
 
-    // 1 手 Undo で効果が戻り、続けて Step::RemoveLayerEffects で再度外せる
+    // 1 回の Undo で効果が戻り、続けて Step::RemoveLayerEffects で再度外せる
     env.ok_step(&sid, vec![Step::Undo]);
     let rm2_out = env.ok_step(&sid, vec![Step::RemoveLayerEffects { layer: lid }]);
     assert_eq!(find_layer(&rm2_out, lid).effects_node, None);
@@ -1777,7 +1777,7 @@ fn e89_6_clipped_base_layer_effects_and_promotion_collapse_0_drift() {
         ChainTarget::Clip(text_base)
     );
 
-    // D&D MoveLayer で既存の図形レイヤー（base_id）のクリッピング鎖へ直接移動
+    // D&D MoveLayer で既存の図形レイヤー（base_id）のクリッピングチェーンへ直接移動
     let move_to_shape = env.ok_step(
         &sid,
         vec![Step::MoveLayer {
@@ -2184,7 +2184,7 @@ fn e89_8_recipe_e4_shape_effects_different_size_batch_and_text_fixed_rejection()
         .unwrap();
     let batch_png = env.head_blob_bytes(batch_copy_id);
 
-    // 3. 同じ 180x140 画像を別ライブラリのエディタで直接開いて同じ図形＋効果を当てて上書き保存 → 1 バイト一致
+    // 3. 同じ 180x140 画像を別ライブラリのエディタで直接開いて同じ図形＋効果を適用して上書き保存 → 1 バイト一致
     //    （同一ライブラリ内では完全一致ハッシュが重複検査で弾かれるため独立ライブラリで厳密照合）
     let env_direct = M25Env::new();
     let direct_large_id = env_direct.add_png("large.png", 180, 140, [210, 220, 230, 255]);

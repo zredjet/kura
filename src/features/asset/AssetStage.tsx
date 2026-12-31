@@ -21,7 +21,7 @@ import type { AssetData } from './useAssetData';
 
 const t = ja.asset;
 
-/** FontFace を作る口（テストで偽物にする。jsdom には FontFace がない）。 */
+/** FontFace を作る API（テストでダミーにする。jsdom には FontFace がない）。 */
 export interface FontLoader {
   load(family: string, url: string): Promise<{ release(): void }>;
 }
@@ -184,7 +184,7 @@ function enqueueAnimTagWrite(sessionSeq: number, itemId: number, entry: AnimTagW
         }
         const next = queue.pending;
         if (next) {
-          // 既に新しい選択が積まれているので失敗した古い要求のロールバックは行わず次を確定する
+          // 既に新しい選択が投入されているので失敗した古い要求のロールバックは行わず次を確定する
           queue.pending = null;
           run(next);
           return;
@@ -325,7 +325,7 @@ export function QuickLookAnim({
 
 /**
  * インスペクタのプレビューを置き換えるもの（アニメ・フォントの見本）。置き換えないときは null（今のプレビューの枠の
- * まま。帯を作れない・フォントを読めないときもサムネイルに戻る）。
+ * まま。ストリップを作れない・フォントを読めないときもサムネイルに戻る）。
  */
 export function useAssetStage(
   data: AssetData,

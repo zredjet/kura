@@ -1,7 +1,7 @@
 //! `filter.gaussian_blur` v1：ガウスぼかし（docs/editing.md §19.4）。
 //!
 //! 線形光の乗算済みを固定小数（`2^24` 倍・`u32`）にして分離畳み込みを行い（`σ ≥ 2` は W3C `feGaussianBlur` の
-//! 3 回箱ぼかし、`0 < σ < 2` は本物のガウス核）、アルファで割って `imaging::linear::encode` で戻す。
+//! 3 回ボックスぼかし、`0 < σ < 2` は本物のガウスカーネル）、アルファで割って `imaging::linear::encode` で戻す。
 //! 半径 0 は入力をそのまま返す。グレーはグレーのまま、`Indexed8` は `Rgba8` になる。
 
 use serde::{Deserialize, Serialize};
@@ -287,7 +287,7 @@ mod tests {
         apply_blur_value(p, inputs, &mut cx, region).unwrap()
     }
 
-    /// 一様な不透明画像は、ガウス核（σ<2）でも 3 回箱ぼかし（σ≥2・大半径含む）でも変わらない。
+    /// 一様な不透明画像は、ガウスカーネル（σ<2）でも 3 回ボックスぼかし（σ≥2・大半径含む）でも変わらない。
     #[test]
     fn uniform_opaque_image_is_unchanged() {
         let cases: &[(PixelFormat, [u8; 4])] = &[
@@ -372,7 +372,7 @@ mod tests {
         assert_eq!(img_rev.px.pixel(1, 0).unwrap()[0], left);
     }
 
-    /// 大半径（縦帯経路 r > 64）での部分タイル範囲描画（単一・穴あき縦列・L 字・複数列）が、全体描画とビット単位で一致する。
+    /// 大半径（縦帯経路 r > 64）での部分タイル範囲描画（単一・穴あき縦列・L 文字・複数列）が、全体描画とビット単位で一致する。
     #[test]
     fn large_radius_strip_region_matches_full_render() {
         let (w, h) = (600u32, 780u32); // 3×4 タイル

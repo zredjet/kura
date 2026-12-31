@@ -67,7 +67,7 @@ pub const MIN_VALID_BANDS: usize = 8;
 pub const DROP_BAND_EPS_DB: f64 = 0.25;
 /// 無効（マスクされた）帯域へ 0 dB 側へ引き戻す弱い正則化重み（シェルフ・低 Q ベルの無音帯域暴走を抑える）。
 const MASKED_BAND_WEIGHT: f64 = 0.05;
-/// 1/3 オクターブ平滑化の片側半径（48 帯/oct ÷ 3 ÷ 2 = 8 帯）。
+/// 1/3 オクターブ平滑化の片側半径（48 帯域/oct ÷ 3 ÷ 2 = 8 帯域）。
 const SMOOTH_HALF_BANDS: usize = 8;
 /// ストリーミング解析で 1 度に計算する STFT フレーム数の単位（4 の倍数）。
 const STREAM_SPEC_BATCH: u64 = 64;
@@ -135,7 +135,7 @@ pub(crate) struct BandPowerProfile {
     pub frames: u64,
 }
 
-/// 外部音声ファイルの一意な識別子（開いた FD の `fstat` から取得。キャッシュ鍵に使う）。
+/// 外部音声ファイルの一意な識別子（開いた FD の `fstat` から取得。キャッシュキーに使う）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ExternalFileKey {
     pub dev: u64,
@@ -259,7 +259,7 @@ fn file_key_from_meta(meta: &std::fs::Metadata) -> ExternalFileKey {
     }
 }
 
-/// 外部音声ファイルを安全に事前検証し、検証済みの開いた `File` ハンドルとメタデータ鍵を返す
+/// 外部音声ファイルを安全に事前検証し、検証済みの開いた `File` ハンドルとメタデータキーを返す
 /// （絶対パス・非シンボリックリンク・通常ファイル・Unix は `O_NOFOLLOW | O_NONBLOCK`）。
 pub(crate) fn validate_external_audio_file(path: &Path) -> Result<ValidatedAudioFile, EditorError> {
     if !path.is_absolute() || path.file_name().is_none() {
@@ -1383,7 +1383,7 @@ impl Editor {
             let st = guard.as_ref().ok_or(EditorError::NoSession)?;
             if st.needs_reopen {
                 return Err(EditorError::Conflict(
-                    "版に戻したので、エディタを開き直してください".into(),
+                    "バージョンに戻したので、エディタを開き直してください".into(),
                 ));
             }
             if st.audio.is_none() {
@@ -2547,7 +2547,7 @@ mod tests {
 
     /// 先行要求の上書き中止・`cancel_eq_match`・プロファイルキャッシュヒット・
     /// provisional 拒否・未解決ポート無条件拒否・`audio.normalize` 直前挿入点整合・
-    /// 無効 `audio.eq` への 1 Undo 手 `Step::ApplyEqMatch`・`Marks::BandEdit` 写像を一括検証する。
+    /// 無効 `audio.eq` への 1 Undo 単位 `Step::ApplyEqMatch`・`Marks::BandEdit` 写像を一括検証する。
     #[test]
     fn editor_guards_cancel_cache_normalize_insertion_and_atomic_apply() {
         use super::super::session_tests::{Env, add_audio, encode};
@@ -2760,7 +2760,7 @@ mod tests {
             matches!(unsolved_err, EditorError::Busy(_)),
             "未解決上流ではリファレンス読込前に Busy を返すべき: {unsolved_err:?}"
         );
-        // normalize を消して、無効化した audio.eq へ Step::ApplyEqMatch を 1 Undo 手で当てるテスト
+        // normalize を消して、無効化した audio.eq へ Step::ApplyEqMatch を 1 Undo 単位で適用するテスト
         env.step(
             &session,
             vec![

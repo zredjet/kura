@@ -1,8 +1,8 @@
-//! kura:// の受け付けと応答のヘッダ、CSP の確かめ（docs/architecture.md §4.1）。
+//! kura:// の受け付けと応答のヘッダ、CSP の確認（docs/architecture.md §4.1）。
 //!
-//! Tauri に依らない純粋な関数にして、CI（Linux）で回す。src-tauri はこれを HTTP の型に写すだけ。
+//! Tauri に依らない純粋な関数にして、CI（Linux）で回す。src-tauri はこれを HTTP の型に変換するだけ。
 
-/// kura:// を受け付ける WebView のラベル（メインウィンドウ）。
+/// kura:// を受け付ける WebView のラベル（メインウインドウ）。
 pub const MAIN_WEBVIEW: &str = "main";
 
 /// `tauri build` のページの origin（macOS）。
@@ -109,9 +109,9 @@ pub fn origin_of(url: &str) -> Option<String> {
 pub enum Admit {
     /// 読んで返す（`head` なら本体なし）。
     Serve { head: bool },
-    /// 事前確認（OPTIONS）に 204 で答える。
+    /// 事前確認（OPTIONS）に 204 で応答する。
     Preflight,
-    /// 断る。`cors` が偽ならヘッダを付けない（main 以外の WebView）。
+    /// 拒否する。`cors` が偽ならヘッダを付けない（main 以外の WebView）。
     Reject { status: u16, cors: bool },
 }
 
@@ -173,7 +173,7 @@ const IPC_SOURCES: [&str; 2] = ["ipc:", "http://ipc.localhost"];
 /// どの指令にも入れない（広げすぎ）もの。
 const FORBIDDEN_SOURCES: [&str; 4] = ["blob:", "data:", "*", "'unsafe-eval'"];
 
-/// CSP（tauri.conf.json の `app.security.csp`）が kura:// の読み方に足りているかを確かめ、足りない点を返す。
+/// CSP（tauri.conf.json の `app.security.csp`）が kura:// の読み方に足りているかを確認し、足りない点を返す。
 ///
 /// 見ること（docs/architecture.md §4.1）：img・media・connect・font の各 src に `kura:`、connect-src に
 /// `ipc:`・`http://ipc.localhost`、object-src・frame-src が `'none'` だけ、どの指令にも `blob:`・`data:`・

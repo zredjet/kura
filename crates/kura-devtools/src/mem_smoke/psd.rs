@@ -64,7 +64,7 @@ pub(super) fn psd_multilayer_graph(w: u32, h: u32, pairs: usize) -> Graph {
 
     for i in 0..pairs {
         let seed_base = (i as u64 + 1) * 200;
-        // 1. 疎な画素レイヤー（全面 Tile::Zero → 一部筆跡）
+        // 1. 疎な画素レイヤー（全面 Tile::Zero → 一部ストローク）
         let blk = push_node(
             &mut g,
             "image.blank",
@@ -843,7 +843,7 @@ pub(super) fn generate_m22_verify_sample() {
             let mut g =
                 (115.0 * (1.0 - v) + 92.0 * v + 90.0 * u * (1.0 - v)).clamp(0.0, 255.0) as u8;
             let mut b = (75.0 * (1.0 - v) + 185.0 * v + 45.0 * (1.0 - u)).clamp(0.0, 255.0) as u8;
-            // 下部にカラー参照パッチ帯を配置
+            // 下部にカラー参照パッチバンドを配置
             if (710..770).contains(&y) && (40..1160).contains(&x) {
                 let band = ((x - 40) / 140) % 8;
                 let patch = match band {
@@ -1129,7 +1129,7 @@ pub(super) fn generate_m22_verify_sample() {
     );
     spine = PortRef::Node { id: l_adj };
 
-    // 層 4：クリッピングマスク鎖（円形メダリオン基底＋オーバーレイ縞＋カラー塗り）
+    // 層 4：クリッピングマスクチェーン（円形メダリオン基底＋オーバーレイ縞＋カラー塗り）
     let clip_b0 = push(
         &mut g,
         "image.blank",
@@ -1521,7 +1521,7 @@ pub(super) fn generate_m22_verify_sample() {
     let limits = rt.bulk(|e| e.limits().clone());
     let doc = psd::inspect_layers_path(&psd_path, &limits)
         .unwrap()
-        .expect("書き出したサンプル PSD のレイヤー木を読める");
+        .expect("書き出したサンプル PSD のレイヤーツリーを読める");
     let (back_rendered, _, _, _, slots, _) =
         run_psd_unfold_and_render(&rt, &codecs, &psd_path).unwrap();
     let (png_decoded, _) = codecs

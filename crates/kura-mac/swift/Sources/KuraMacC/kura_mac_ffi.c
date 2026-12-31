@@ -1,5 +1,5 @@
 // C のターゲットに 1 つは要るソース。型と関数のプロトタイプのヘッダ（include/kura_mac_ffi.h。関数の定義は Swift の
-// @_cdecl）を Swift に渡すために置き、構造体の大きさを確かめる。
+// @_cdecl）を Swift に渡すために置き、構造体の大きさを確認する。
 #include "kura_mac_ffi.h"
 
 _Static_assert(sizeof(kura_image_info) == 48, "kura_image_info の大きさ");

@@ -1,12 +1,12 @@
 /**
- * 偽の Web Audio（テストで共有する。jsdom に AudioContext がないので、`src/lib/assetAudio.ts` の差し替えられる口
- * `ContextLike` を満たす偽物で回す）。M11 の試聴のテスト（`assetAudio.test.ts`）から移した（M13 の段 6。エディタの再生の
+ * ダミーの Web Audio（テストで共有する。jsdom に AudioContext がないので、`src/lib/assetAudio.ts` の差し替えられる関数
+ * `ContextLike` を満たすダミーで回す）。M11 の試聴のテスト（`assetAudio.test.ts`）から移した（M13 の段 6。エディタの再生の
  * テストも使う）。
  *
- * - `loopStart`・`loopEnd` に触ったら投げて `touched` に残す（試聴もエディタの再生も使わない約束を見張る）。
+ * - `loopStart`・`loopEnd` に触ったら投げて `touched` に残す（試聴もエディタの再生も使わない規約を監視する）。
  * - 音量の時刻つきの変化（`setValueAtTime`・`linearRampToValueAtTime`）は `sets`・`ramps` に残す（交差フェードの傾き）。
- * - バッファに写した標本は `channels` に残す（継ぎ目・切り出しを照らす）。
- * - 文脈の時刻 `currentTime` はテストが進める。
+ * - バッファにコピーしたサンプルは `channels` に残す（継ぎ目・切り出しを照合する）。
+ * - コンテキストの時刻 `currentTime` はテストが進める。
  */
 
 import type {
@@ -28,7 +28,7 @@ export interface FakeSource extends SourceLike {
 }
 
 export interface FakeBuffer extends BufferLike {
-  /** 写した標本（チャンネルごと）。 */
+  /** コピーしたサンプル（チャンネルごと）。 */
   channels: Float32Array[];
 }
 
@@ -56,7 +56,7 @@ export interface FakeBiquad extends BiquadLike {
 }
 
 export interface FakeContext extends ContextLike {
-  /** 文脈の時刻（テストが進める）。 */
+  /** コンテキストの時刻（テストが進める）。 */
   currentTime: number;
   requested: number | undefined;
   sources: FakeSource[];
@@ -69,7 +69,7 @@ export interface FakeContext extends ContextLike {
 }
 
 /**
- * 偽の文脈を作る口。`honor` が偽なら、頼んだレートではなく 48kHz で作る（作れなかった環境のまね）。`log` に
+ * ダミーのコンテキストを作る API。`honor` が偽なら、要求したレートではなく 48kHz で作る（作れなかった環境のまね）。`log` に
  * `create:{rate}`・`resume`・`decode:{bytes}` を残す。
  */
 export function fakeFactory(log: string[] = [], honor = true) {

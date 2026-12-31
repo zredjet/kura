@@ -142,7 +142,11 @@ impl PsdEnv {
 
     fn ok_step(&self, session: &str, steps: Vec<Step>) -> crate::edit::editor::StepOutcome {
         let out = step(&self.env(), session, steps, &Viewport::whole()).unwrap();
-        assert_eq!(out.rejected, None, "手が断られました: {:?}", out.rejected);
+        assert_eq!(
+            out.rejected, None,
+            "編集操作が拒否されました: {:?}",
+            out.rejected
+        );
         out
     }
 }
@@ -758,7 +762,7 @@ fn e75_core_library_export_layered_psd_mixed_and_has_layered_items() {
     assert!(!has(&[item_b]));
     assert!(has(&[item_c]));
 
-    // Item A へ画素レイヤー＋調整レイヤーを加えて上書き保存（版 1 は平坦 PNG だが文書にレイヤー木を保持！）
+    // Item A へ画素レイヤー＋調整レイヤーを加えて上書き保存（バージョン 1 は平坦 PNG だが文書にレイヤーツリーを保持！）
     let opened = open(
         &env.env(),
         &OpenRequest {
@@ -810,7 +814,7 @@ fn e75_core_library_export_layered_psd_mixed_and_has_layered_items() {
     env.wait_done(saved.job);
     close(&env.engine, s);
 
-    // 上書き後（頭ファイル自体は PNG）でも Item A はレイヤー文書持ちとして判定される！
+    // 上書き後（ヘッドファイル自体は PNG）でも Item A はレイヤー文書持ちとして判定される！
     assert!(has(&[item_a]));
     assert!(!has(&[item_b]));
     assert!(has(&[item_b, item_a]));
@@ -1091,7 +1095,7 @@ fn e75_core_c1b_editor_export_psd_evicts_reclaimable_cache_under_tight_budget() 
     .unwrap();
     let s = &opened.session;
 
-    // 複数レイヤー＋調整を積んでプレビューキャッシュを充填する
+    // 複数レイヤー＋調整を投入してプレビューキャッシュを充填する
     let mut steps = Vec::new();
     for i in 0..3 {
         steps.push(Step::AddAdjustmentLayer {
@@ -1127,7 +1131,7 @@ fn e75_core_c1b_editor_export_psd_evicts_reclaimable_cache_under_tight_budget() 
     let ref_img = render_editor_head(&env, s);
     close(&env.engine, s);
 
-    // 4 層 PSD の再読込検証は標準予算環境で行い、狭予算で書き出した PSD の 1 ビット完全一致を確かめる
+    // 4 層 PSD の再読込検証は標準予算環境で行い、狭予算で書き出した PSD の 1 ビット完全一致を確認する
     let verify_env = PsdEnv::new();
     let psd_bytes = std::fs::read(&out_psd).unwrap();
     let re = verify_env.add_item("psd", &psd_bytes, 512, 384, "re_tight_editor");
@@ -1335,7 +1339,7 @@ fn e75_core_c2_grouped_standalone_barriers_preserve_exact_pixels() {
     assert_consistent(&env.lib);
 }
 
-/// 監査 M1 + M3 回帰：1 コマ多層 Aseprite を編集保存（v1）してから版 0 へ戻した（v2, `doc_id = None`）
+/// 監査 M1 + M3 回帰：1 コマ多層 Aseprite を編集保存（v1）してからバージョン 0 へ戻した（v2, `doc_id = None`）
 /// 状態でも、`has_layered_items` が `true` を返しライブラリ書き出しが多層 PSD として展開出力すること、
 /// および 2 コマ Aseprite アニメは 128 バイトヘッダ判定で `false` となること。
 #[test]
@@ -1412,7 +1416,7 @@ fn e75_core_m1_m3_reverted_v0_aseprite_and_multiframe_header_check() {
     assert!(!has_layered_items(&env.lib, Some(&env.engine), &[item_2f]).unwrap());
     assert!(has_layered_items(&env.lib, Some(&env.engine), &[item_1f]).unwrap());
 
-    // 1 コマ Aseprite を開いて平坦 1 枚編集（adjust.invert のみ）で v1 上書き保存 → 版 0 へ戻す（v2, doc_id = None）
+    // 1 コマ Aseprite を開いて平坦 1 枚編集（adjust.invert のみ）で v1 上書き保存 → バージョン 0 へ戻す（v2, doc_id = None）
     let opened = open(
         &env.env(),
         &OpenRequest {
@@ -1453,7 +1457,7 @@ fn e75_core_m1_m3_reverted_v0_aseprite_and_multiframe_header_check() {
     // v1 は layer.blend なしの線形 PNG 保存なので false
     assert!(!has_layered_items(&env.lib, Some(&env.engine), &[item_1f]).unwrap());
 
-    // 版 0 へ戻す（v2: head.version == 2, head.doc_id == None）
+    // バージョン 0 へ戻す（v2: head.version == 2, head.doc_id == None）
     let reverted = save(&env.env(), s, SaveMode::Revert { to: 0 }, None).unwrap();
     env.wait_done(reverted.job);
     close(&env.engine, s);
@@ -1464,10 +1468,10 @@ fn e75_core_m1_m3_reverted_v0_aseprite_and_multiframe_header_check() {
         .read(|c| crate::edit::versions::head(c, item_1f))
         .unwrap()
         .unwrap();
-    assert!(head.version >= 2, "版 0 戻し後は head.version >= 2");
+    assert!(head.version >= 2, "バージョン 0 戻し後は head.version >= 2");
     assert!(
         has_layered_items(&env.lib, Some(&env.engine), &[item_1f]).unwrap(),
-        "版 0 戻し後の 1 コマ多層 Aseprite はレイヤーありと判定される"
+        "バージョン 0 戻し後の 1 コマ多層 Aseprite はレイヤーありと判定される"
     );
 
     // ライブラリ書き出しで 2 層 PSD として展開出力されること（平坦 1 層にならないこと）
@@ -1490,7 +1494,7 @@ fn e75_core_m1_m3_reverted_v0_aseprite_and_multiframe_header_check() {
     let psd_bytes = std::fs::read(out_dir.path().join("ase_revert_1f.psd")).unwrap();
     let doc = psd::inspect_layers(&mut Cursor::new(&psd_bytes), &Limits::default())
         .unwrap()
-        .expect("版 0 戻し Aseprite は多層 PSD として書き出される");
+        .expect("バージョン 0 戻し Aseprite は多層 PSD として書き出される");
     assert_eq!(doc.nodes.len(), 2);
     assert_consistent(&env.lib);
 }

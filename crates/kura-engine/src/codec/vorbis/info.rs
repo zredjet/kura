@@ -7,18 +7,18 @@
 //! | `vorbis_info_init` | info.c:183–186 | 0 で埋めた `vorbis_info` と `codec_setup_info` |
 //! | `vorbis_info_blocksize` | info.c:177–180 | |
 //! | `_v_writestring` | info.c:47–52 | 1 バイトずつ 8 ビットで |
-//! | `_vorbis_pack_info` | info.c:500–526 | 識別ヘッダ（30 バイト）：種類 1・`vorbis`・版 0（32）・チャンネル（8）・レート（32）・bitrate の上・名目・下（各 32。名目は `setting_to_approx_bitrate`、上下は 0）・`ov_ilog(blocksizes[0]-1)`（4）・`ov_ilog(blocksizes[1]-1)`（4）・1（1） |
-//! | `_vorbis_pack_comment` | info.c:528–556 | **kura の版**：vendor は `ENCODE_VENDOR_STRING` でなく呼ぶ側が渡す（kura の書き出しは [`super::VENDOR`]＝`"kura"`。照合用のエンコーダの既定は空）。項目も呼ぶ側が渡し、並びのまま `KEY=value`（`vorbis_comment_add_tag` と同じ形）で書く（E28 の並び）。形は C と同じ（種類 3・`vorbis`・vendor の長さ（32）と本体・項目の数（32）・各項目の長さ（32）と本体・1（1））。長さが 32 ビットに収まらなければ `Unsupported`（16 MiB の上限は encoder.rs が見る） |
+//! | `_vorbis_pack_info` | info.c:500–526 | 識別ヘッダ（30 バイト）：種類 1・`vorbis`・バージョン 0（32）・チャンネル（8）・レート（32）・bitrate の上・名目・下（各 32。名目は `setting_to_approx_bitrate`、上下は 0）・`ov_ilog(blocksizes[0]-1)`（4）・`ov_ilog(blocksizes[1]-1)`（4）・1（1） |
+//! | `_vorbis_pack_comment` | info.c:528–556 | **kura のバージョン**：vendor は `ENCODE_VENDOR_STRING` でなく呼ぶ側が渡す（kura の書き出しは [`super::VENDOR`]＝`"kura"`。照合用のエンコーダの既定は空）。項目も呼ぶ側が渡し、並びのまま `KEY=value`（`vorbis_comment_add_tag` と同じ形）で書く（E28 の並び）。形は C と同じ（種類 3・`vorbis`・vendor の長さ（32）と本体・項目の数（32）・各項目の長さ（32）と本体・1（1））。長さが 32 ビットに収まらなければ `Unsupported`（16 MiB の上限は encoder.rs が見る） |
 //! | `_vorbis_pack_books` | info.c:558–612 | setup ヘッダ：種類 5・`vorbis`・`books-1`（8）・各 codebook・time（6 ビットの 0 と 16 ビットの 0）・floor・residue・mapping・mode・1（1） |
 //! | `vorbis_analysis_headerout` | info.c:638–717 | 3 つのパケット（packetno 0・1・2、granulepos 0、最初だけ b_o_s） |
-//! | `vorbis_staticbook_pack` | codebook.c:158–273 | books.bin の詰めた形（`vorbis_tables::packed`）を、記録したビット数だけビットのまま写す（C が詰めたものそのもの。vorbis-tables のテストで、読んで詰め直すと同じになることを全冊確かめた） |
+//! | `vorbis_staticbook_pack` | codebook.c:158–273 | books.bin の詰めた形（`vorbis_tables::packed`）を、記録したビット数だけビットのままコピーする（C が詰めたものそのもの。vorbis-tables のテストで、読んで詰め直すと同じになることを全冊確認した） |
 //! | `floor1_pack` | floor1.c:77–113 | partitions（5）・class（4）・class ごとに dim−1（3）・subs（2）・book（8）・subbook+1（8 × 2^subs）・mult−1（2）・rangebits = `ov_ilog(postlist[1]-1)`（4）・ポスト（rangebits） |
 //! | `icount` | res0.c:151–158 | |
-//! | `res0_pack` | res0.c:161–188 | begin・end・grouping−1（各 24）・partitions−1（6）・groupbook（8）・secondstages（3 ビット + 1 ビットの旗 + 5 ビット、または 4 ビット）・booklist（8 × 立っているビットの数の和） |
+//! | `res0_pack` | res0.c:161–188 | begin・end・grouping−1（各 24）・partitions−1（6）・groupbook（8）・secondstages（3 ビット + 1 ビットのフラグ + 5 ビット、または 4 ビット）・booklist（8 × 立っているビットの数の和） |
 //! | `mapping0_pack` | mapping0.c:51–92 | submaps・coupling（mag・ang は `ov_ilog(channels-1)` ビット）・予約 2 ビット・chmux・submap ごとの time（8）・floor（8）・residue（8） |
 //!
 //! ヘッダの識別・setup は照合用のエンコーダのものとビット単位で同じになる。コメントは vendor とタグが違うだけで、同じ vendor
-//! （照合用の既定は空、または `oracle_enc --vendor`）・タグなしなら同じになる（テストで確かめた）。
+//! （照合用の既定は空、または `oracle_enc --vendor`）・タグなしなら同じになる（テストで確認した）。
 //!
 //! C の `oggpack_write(opb, value, bits)` の `value` は `unsigned long`（負の `int`・`long` は 2 の補数のビット列の下位
 //! `bits` ビット）。移植は [`write`] で同じにする。
@@ -78,10 +78,10 @@ pub(crate) struct CodecSetupInfo {
     pub map_type: Vec<i32>,
     pub map_param: Vec<VorbisInfoMapping0>,
     pub floor_type: Vec<i32>,
-    /// テンプレートの写し（`class_book`・`class_subbook` は全体の book の番号に足し直したもの。vorbisenc.c:209–216）。
+    /// テンプレートのコピー（`class_book`・`class_subbook` は全体の book の番号に足し直したもの。vorbisenc.c:209–216）。
     pub floor_param: Vec<VorbisInfoFloor1>,
     pub residue_type: Vec<i32>,
-    /// テンプレートの写し（grouping・secondstages・groupbook・booklist・end を埋めたもの。vorbisenc.c:493–627）。
+    /// テンプレートのコピー（grouping・secondstages・groupbook・booklist・end を埋めたもの。vorbisenc.c:493–627）。
     pub residue_param: Vec<VorbisInfoResidue0>,
     /// C の `static_codebook *book_param[256]`（`books` 個）。
     pub book_param: Vec<BookId>,
@@ -175,7 +175,7 @@ fn vorbis_pack_info(opb: &mut OggpackBuffer, vi: &VorbisInfo) -> Result<(), Engi
     Ok(())
 }
 
-/// `_vorbis_pack_comment`（info.c:528–556）の kura の版：vendor と項目（`KEY=value`。並びのまま）を書く。
+/// `_vorbis_pack_comment`（info.c:528–556）の kura のバージョン：vendor と項目（`KEY=value`。並びのまま）を書く。
 fn vorbis_pack_comment(
     opb: &mut OggpackBuffer,
     vendor: &str,
@@ -290,7 +290,7 @@ fn vorbis_pack_books(opb: &mut OggpackBuffer, vi: &VorbisInfo) -> Result<(), Eng
     Ok(())
 }
 
-/// 書いたパケット（C の `ogg_packet`。b_o_s は Ogg の書き手が最初のパケットに付ける）。
+/// 書いたパケット（C の `ogg_packet`。b_o_s は Ogg のライターが最初のパケットに付ける）。
 fn packet(opb: &OggpackBuffer, packetno: i64) -> OggPacket {
     OggPacket {
         packet: opb.oggpack_get_buffer().to_vec(),
@@ -329,7 +329,7 @@ pub(crate) fn vorbis_analysis_headerout(
     Ok([op, op_comm, op_code])
 }
 
-/// `vorbis_staticbook_pack`（codebook.c:158–273）：books.bin の詰めた形をビットのまま写す。
+/// `vorbis_staticbook_pack`（codebook.c:158–273）：books.bin の詰めた形をビットのままコピーする。
 fn vorbis_staticbook_pack(c: BookId, opb: &mut OggpackBuffer) -> Result<(), EngineError> {
     let (bytes, bits) =
         packed(c).ok_or_else(|| bad_setup(&format!("codebook {} がありません", c.0)))?;
@@ -517,7 +517,7 @@ mod tests {
         vorbis_analysis_headerout(vi, vendor, comments).unwrap()
     }
 
-    /// Vorbis I の読み方（LSb から）で読む小さな読み手（ヘッダの形を仕様どおりに読み戻して確かめる）。
+    /// Vorbis I の読み方（LSb から）で読む小さなリーダー（ヘッダの形を仕様どおりに読み戻して確認する）。
     struct Reader<'a> {
         data: &'a [u8],
         pos: usize,
@@ -545,7 +545,7 @@ mod tests {
         }
     }
 
-    /// 識別ヘッダを仕様（Vorbis I §4.2.2）のとおりに読み、`vi` の値と照らす。
+    /// 識別ヘッダを仕様（Vorbis I §4.2.2）のとおりに読み、`vi` の値と照合する。
     fn check_ident(p: &[u8], vi: &VorbisInfo) {
         assert_eq!(p.len(), 30);
         let mut r = Reader { data: p, pos: 0 };
@@ -563,13 +563,13 @@ mod tests {
         assert_eq!(r.pos, 30 * 8 - 7);
     }
 
-    /// setup ヘッダを仕様（Vorbis I §4.2.4）のとおりに読み、`vi` の codebook・floor・residue・mapping・mode と照らす。
+    /// setup ヘッダを仕様（Vorbis I §4.2.4）のとおりに読み、`vi` の codebook・floor・residue・mapping・mode と照合する。
     fn check_setup(p: &[u8], vi: &VorbisInfo) {
         let ci = &vi.codec_setup;
         let mut r = Reader { data: p, pos: 0 };
         assert_eq!(r.read(8), 5);
         assert_eq!(r.bytes(6), b"vorbis");
-        // codebook：同期の印と、books.bin の詰めた形そのもの
+        // codebook：同期パターンと、books.bin の詰めた形そのもの
         assert_eq!(r.int(8) + 1, ci.books);
         for id in &ci.book_param {
             let b = BOOKS[usize::from(id.0)];
@@ -751,7 +751,7 @@ mod tests {
         }
         want.push(1);
         assert_eq!(comment.packet, want);
-        // setup ヘッダの頭（種類 5・`vorbis`・book の数 − 1）
+        // setup ヘッダの先頭（種類 5・`vorbis`・book の数 − 1）
         assert_eq!(&setup.packet[..7], &[5, b'v', b'o', b'r', b'b', b'i', b's']);
         assert_eq!(setup.packet[7], (vi.codec_setup.books - 1) as u8);
         // 同じ引数なら同じバイト列
@@ -763,7 +763,7 @@ mod tests {
         let x = setup_of(96_000, 6, -1);
         let [ident, ..] = headers(&x, "", &[]);
         assert_eq!(&ident.packet[20..24], &(-6i32).to_le_bytes());
-        // 書けない設定は誤り
+        // 書けない設定はエラー
         let mut bad = vi.clone();
         bad.codec_setup.blocksizes = [32, 32];
         assert!(vorbis_analysis_headerout(&bad, "", &[]).is_err());

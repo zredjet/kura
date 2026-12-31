@@ -1,5 +1,5 @@
 #!/bin/sh
-# kura-engine の結果に効く依存で、ターゲットや実装で値・バイト列を変えうる feature が有効になっていないかを確かめる
+# kura-engine の結果に効く依存で、ターゲットや実装で値・バイト列を変えうる feature が有効になっていないかを確認する
 # （docs/editing.md §8.2）。エンジンを動かすバイナリ（kura-devtools・アプリ）でも、ワークスペースの他のクレートと
 # feature が合わさって解決されるので、パッケージごとに見る。
 # - zune-jpeg の neon・x86・portable_simd（既定の feature に入っている）、jpeg-encoder の simd（SIMD の経路）

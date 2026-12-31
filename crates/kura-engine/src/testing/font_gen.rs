@@ -169,7 +169,7 @@ fn make_geometric_glyph(seed: u32, advance_w: u16, bold_expand: i16) -> GlyphSpe
             ]
         }
         _ => {
-            // 外枠＋内側小抜き（口 / O 系）
+            // 外枠＋内側小抜き（API / O 系）
             let inner_pad = stem.max(60);
             if x1 - x0 > inner_pad * 2 + 20 && top_y - bot_y > inner_pad * 2 + 20 {
                 vec![

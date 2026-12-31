@@ -84,7 +84,7 @@ describe('AddPanel', () => {
     expect(screen.getByText(/「動画」は .* にダウンロードしています。/)).toBeTruthy();
     expect(enqueueDownload).not.toHaveBeenCalled();
 
-    // キャンセルなら積まず、URL は残す
+    // キャンセルなら投入せず、URL は残す
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: ja.common.cancel }));
     });

@@ -1,12 +1,12 @@
-//! ハンドルの便宜の手とノードの印（M13 段 4。docs/editing.md §12.12）。
+//! ハンドルの便宜の編集操作とノードのマーカー（M13 段 4。docs/editing.md §12.12）。
 //!
-//! - **手**（[`handle_edit`]）：フロントは表示している出力のフレームだけを送る。対象のノードより下流の時間の写しを逆にたどって
-//!   ノードの座標へ写し、ノードの引数にする（切り詰めの下流の写しは、呼び手が対象を外した計画の連鎖を渡す）。ノードがあれば `SetParams`（今の引数に重ねる。外していれば有効にして 1 手にする
-//!   ため、外したノードは文書ごとの `Replace`。呼び手はまとめの鍵を `SetParams` と同じにする）、なければ末尾に `AddNode`
-//!   （末尾なので下流の写しはなく、値はそのまま引数）。
-//!   写せなければ `Invalid`。
-//! - **印**（[`node_views`]）：連鎖のノードごとの入力のレート・長さと、引数の位置を下流の写しで出力のフレームに写したもの
-//!   （trim は自分の写しを当てない：切り詰めの道具はこのノードを仮に外して入力を出している間に枠を出すため）。フェードは
+//! - **編集操作**（[`handle_edit`]）：フロントは表示している出力のフレームだけを送る。対象のノードより下流の時間の写像を逆にたどって
+//!   ノードの座標へ写像し、ノードの引数にする（切り詰めの下流の写像は、呼び出し側が対象を外した計画の連鎖を渡す）。ノードがあれば `SetParams`（今の引数に重ねる。外していれば有効にして 1 操作にする
+//!   ため、外したノードは文書ごとの `Replace`。呼び出し側はまとめのキーを `SetParams` と同じにする）、なければ末尾に `AddNode`
+//!   （末尾なので下流の写像はなく、値はそのまま引数）。
+//!   写像できなければ `Invalid`。
+//! - **マーカー**（[`node_views`]）：連鎖のノードごとの入力のレート・長さと、引数の位置を下流の写像で出力のフレームに写像したもの
+//!   （trim は自分の写像を適用しない：切り詰めのツールはこのノードを仮に外して入力を出している間に枠を出すため）。フェードは
 //!   三角の位置（`in_end`・`out_start`）に加えて、曲線を引くための見かけの始まり・終わり（[`fade_marks`]）。
 
 use kura_engine::doc::NodeId;
@@ -45,16 +45,16 @@ impl Handle {
     }
 }
 
-/// ハンドルの手の当て方。
+/// ハンドルの編集操作の適用方法。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandleMode {
     /// 仮の値（ドラッグの途中）。
     Preview,
-    /// 確定する（`Merge` で同じノードの続く手を 1 手に）。
+    /// 確定する（`Merge` で同じノードの続く編集操作を 1 操作に）。
     Commit(CommitMode),
 }
 
-/// ノードの印（出力のフレーム）。
+/// ノードのマーカー（出力のフレーム）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Marks {
     Trim {
@@ -62,7 +62,7 @@ pub enum Marks {
         end: u64,
     },
     /// フェード。`in_end`・`out_start` は三角（ハンドル）の位置。`in_start`・`out_end` は曲線を引く見かけの始まり・終わり
-    /// （符号つき。下流で頭・終わりを切られていれば出力の範囲の外）。どれも長さ 0・写せなければ None。
+    /// （符号つき。下流で先頭・終わりを切られていれば出力の範囲の外）。どれも長さ 0・写像できなければ None。
     Fade {
         in_start: Option<i64>,
         in_end: Option<u64>,
@@ -73,13 +73,13 @@ pub enum Marks {
         start: u64,
         end: u64,
     },
-    /// 帯域編集ノードの入力座標を出力フレームへ写す区分列（下流の `audio.trim` / `audio.resample` を反映）。
+    /// 帯域編集ノードの入力座標を出力フレームへ写像する区分列（下流の `audio.trim` / `audio.resample` を反映）。
     BandEdit {
         map: Vec<SourcePiece>,
     },
 }
 
-/// 連鎖のノード 1 つの表示（引数の欄で時間と標本を変換するのに使う）。
+/// 連鎖のノード 1 つの表示（引数の欄で時間とサンプルを変換するのに使う）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioNodeView {
     pub id: NodeId,
@@ -89,7 +89,7 @@ pub struct AudioNodeView {
     pub in_rate: u32,
     pub in_frames: u64,
     pub in_channels: u16,
-    /// 引数の位置を出力のフレームに写したもの（写せない・印のない操作は None）。
+    /// 引数の位置を出力のフレームに写像したもの（写像できない・マーカーのない操作は None）。
     pub marks: Option<Marks>,
 }
 
@@ -118,7 +118,7 @@ fn merged(base: Json, patch: Json) -> Json {
     }
 }
 
-/// ループ区間を下流の写しで写す（`TimeMap::map_audio_meta` と同じ切り詰め規則）。
+/// ループ区間を下流の写像で変換する（`TimeMap::map_audio_meta` と同じ切り詰め規則）。
 fn forward_loop_range(down: &[TimeLink], start: u64, end: u64) -> Option<(u64, u64)> {
     let mut range = (start, end);
     for link in down {
@@ -148,17 +148,17 @@ fn forward_loop_range(down: &[TimeLink], start: u64, end: u64) -> Option<(u64, u
     Some(range)
 }
 
-const UNMAPPABLE: &str = "後ろの操作で時間が写せないので、ハンドルでは直せません";
+const UNMAPPABLE: &str = "後ろの操作で時間の対応が決まらないため、ハンドルでは変更できません";
 
-/// ハンドルの位置（出力のフレーム）を、下流の写し `down` を逆にたどってノードの座標の引数にする。`in_frames` はノードの
-/// 入力の長さ、`now` はノードの今の引数（頭の文書。末尾に足すときは null）。
+/// ハンドルの位置（出力のフレーム）を、下流の写像 `down` を逆にたどってノードの座標の引数にする。`in_frames` はノードの
+/// 入力の長さ、`now` はノードの今の引数（ヘッドの文書。末尾に足すときは null）。
 ///
-/// - 動かさなかった側（今の引数を下流で写した位置、つまり印と同じ値）は今の引数のまま（往復の丸めでずらさない）。
-/// - 区間の終わり（trim の end・ループの end・フェードインの終わり）は `back_end` で戻す。入力の終わりを下流で写した位置
+/// - 動かさなかった側（今の引数を下流で写像した位置、つまりマーカーと同じ値）は今の引数のまま（往復の丸めでずらさない）。
+/// - 区間の終わり（trim の end・ループの end・フェードインの終わり）は `back_end` で戻す。入力の終わりを下流で写像した位置
 ///   （`forward_end(in_frames)`。出力の終わり）以上なら入力の終わりにする（trim は end: null）。下げるレートの往復は、
 ///   入力の長さを超えたり手前に戻ったりするため。
-/// - フェードを消す手（フェードインの終わりが出力の頭 0、フェードアウトの始めが出力の終わり以上）は写さずに 0 にする。
-///   下流に trim があると、出力の頭・終わりちょうどは写した先の区間の外になり戻せないため。
+/// - フェードを消す編集操作（フェードインの終わりが出力の先頭 0、フェードアウトの始めが出力の終わり以上）は写像せずに 0 にする。
+///   下流に trim があると、出力の先頭・終わりちょうどは写像した先の区間の外になり戻せないため。
 fn handle_params(
     handle: &Handle,
     down: &[TimeLink],
@@ -199,10 +199,10 @@ fn handle_params(
             }
             json!({ "start": s, "end": (e != in_frames).then_some(e) })
         }
-        // フェードを消す（出力の頭・終わりまで寄せた）
+        // フェードを消す（出力の先頭・終わりまで寄せた）
         Handle::FadeIn { end: 0 } => json!({ "fadeIn": 0 }),
         Handle::FadeOut { start } if at_out_end(start) => json!({ "fadeOut": 0 }),
-        // フェードインの長さは区間の終わり（含まない位置）なので、印（forward_end）と対になる back_end で戻す
+        // フェードインの長さは区間の終わり（含まない位置）なので、マーカー（forward_end）と対になる back_end で戻す
         Handle::FadeIn { end } => json!({ "fadeIn": end_of(end, None)?.min(in_frames) }),
         Handle::FadeOut { start } => {
             let s = back(start)?;
@@ -251,8 +251,8 @@ fn fresh_params(handle: &Handle, frames: u64) -> Result<Json, EngineError> {
     ))
 }
 
-/// ハンドルの手を `Edit` にする（モジュールの説明）。`chain` は時間の写しの連鎖（切り詰めは今の文書で対象を外した計画の
-/// もの、ほかは今の計画のもの）、`output` は今の出力の形、`head` は確定した頭の文書。
+/// ハンドルの編集操作を `Edit` にする（モジュールの説明）。`chain` は時間の写像の連鎖（切り詰めは今の文書で対象を外した計画の
+/// もの、ほかは今の計画のもの）、`output` は今の出力の形、`head` は確定したヘッドの文書。
 pub fn handle_edit(
     e: &Engine,
     chain: &[TimeLink],
@@ -303,7 +303,7 @@ pub fn handle_edit(
     if enabled {
         return Ok(Edit::SetParams { node: id, params });
     }
-    // 外したノード：引数と有効を 1 手で替える
+    // 外したノード：引数と有効を 1 操作で替える
     let mut graph = head.to_graph();
     let n = graph
         .nodes
@@ -315,13 +315,13 @@ pub fn handle_edit(
     Ok(Edit::Replace { graph })
 }
 
-/// フェードの印。`down` はノードより下流の写し、`in_frames` はノードの入力の長さ（フェードは時間を変えないので出力の長さも同じ）。
+/// フェードのマーカー。`down` はノードより下流の写像、`in_frames` はノードの入力の長さ（フェードは時間を変えないので出力の長さも同じ）。
 ///
-/// - 三角：`in_end` は `fadeIn`（入力の長さで切る）を `forward_end`、`out_start` は `in_frames − fadeOut` を `forward` で写す
-///   （手の写し方と対）。
+/// - 三角：`in_end` は `fadeIn`（入力の長さで切る）を `forward_end`、`out_start` は `in_frames − fadeOut` を `forward` で写像する
+///   （編集操作の写像方法と対）。
 /// - 見かけの始まり `in_start`・終わり `out_end`：フェードインの区間 `[0, fadeIn)`（フェードアウトは `[in_frames − fadeOut,
-///   in_frames)`）の出力に写る部分の写しを 1 本の直線で延ばし、入力の 0（入力の終わり）を写した位置（[`forward_line`]）。
-///   三角が写せないとき・区間が継ぎ目にかかるときは None（フロントは曲線を描かない）。
+///   in_frames)`）の出力に写る部分の写像を 1 本の直線で延ばし、入力の 0（入力の終わり）を写像した位置（[`forward_line`]）。
+///   三角が写像できないとき・区間が継ぎ目にかかるときは None（フロントは曲線を描かない）。
 pub fn fade_marks(down: &[TimeLink], in_frames: u64, fade_in: u64, fade_out: u64) -> Marks {
     let fin = fade_in.min(in_frames);
     let out_from = in_frames.saturating_sub(fade_out);
@@ -419,7 +419,7 @@ mod tests {
         }
     }
 
-    /// 下流がなければ、見かけの始まりは 0・終わりは入力の長さ（三角と同じ所から曲線を引く今までの描き方と同じ）。長さ 0 は None。
+    /// 下流がなければ、見かけの始まりは 0・終わりは入力の長さ（三角と同じ位置から曲線を引く今までの描き方と同じ）。長さ 0 は None。
     #[test]
     fn fade_marks_without_downstream() {
         assert_eq!(
@@ -442,8 +442,8 @@ mod tests {
         );
     }
 
-    /// フェードの区間の出力に写る部分が継ぎ目にかかる（真ん中を抜いて継ぐ）・写しが分からないと、見かけの始まり・終わりは
-    /// None（三角はそれぞれ写せれば出す）。
+    /// フェードの区間の出力に写る部分が継ぎ目にかかる（中央を抜いて継ぐ）・写像が分からないと、見かけの始まり・終わりは
+    /// None（三角はそれぞれ写像できれば出す）。
     #[test]
     fn fade_marks_refuse_seams_and_unknown_maps() {
         // [0, 1,000) と [2,000, 10,000) を継ぐ：フェードイン [0, 3,000) は継ぎ目にかかる。フェードアウト [8,000, 10,000) は 1 本
@@ -468,7 +468,7 @@ mod tests {
                 out_end: None,
             }
         );
-        // 写しが分からない：三角も見かけの位置も None
+        // 写像が分からない：三角も見かけの位置も None
         for time in [TimeMap::Unknown, TimeMap::Reset] {
             let l = TimeLink {
                 node: NodeId(9),

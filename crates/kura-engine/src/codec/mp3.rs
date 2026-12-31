@@ -2,19 +2,19 @@
 //!
 //! - nanomp3 は minimp3 とビット単位で一致する純 Rust の実装で、libm を使わない（SIMD の feature は外す）。
 //!   MPEG-1/2/2.5 の layer 3 を読む（layer 1・2 は feature を入れないので読まない）。
-//! - 長さは開くときに決め、形はその上限（`AtMost`）にする。上限は、見つかったフレームの標本の数の和（ファイルの中身
+//! - 長さは開くときに決め、形はその上限（`AtMost`）にする。上限は、見つかったフレームのサンプルの数の和（ファイルの内容
 //!   から出うる長さ）と、Xing・Info（LAME・Lavc）のタグの値（エンコーダの遅延と詰め物を切った長さ。nanomp3 はこのとき
 //!   走査しない）の小さいほう。タグのフレームの数が 0（途中で止まった ffmpeg の出力など）なら長さは分からないものとし、
 //!   タグがなければ nanomp3 の全体の走査の値。途中で切れたファイル（タグより短い）は短く読む。上限を超えて出てくれば
 //!   壊れたファイルとして扱う。途中でモノとステレオが切り替わるもの・レートが変わるものは読まない。
 //! - layer 3 だけを読む。最初のフレームが layer 1・2（MP2 など）なら `Unsupported`（次の段へ。nanomp3 は layer 1・2 の
-//!   feature を入れないと、標本を出さずにエラーにもしない）。
+//!   feature を入れないと、サンプルを出さずにエラーにもしない）。
 //! - 最後の完全なフレーム（`nanomp3::frames` は、はみ出すフレームを返さない）の終わりまでを読む。途中で切れた最後の
 //!   フレームや末尾のゴミを、nanomp3 は「形式が変わった」エラーにするので（minimp3 と同じ）、切れたダウンロードが
 //!   読めなくならないように前もって外す。ただし free format（ビットレート 0）は、`nanomp3::frames` が最後の 2 フレームを
-//!   見つけられないので切らない（上限にはその 2 フレームの分を足す）。
-//! - 標本は nanomp3 の f32（合成の値 / 32768）。タグ（ID3）は読まない（段 6。ADR-148）。
-//! - 流して読む（M13 段 2）：ファイルは今どおり全体を読んで持ち（nanomp3 にフレームを読み口から読む公開の口がない）、標本を
+//!   見つけられないので切らない（上限にはその 2 フレームの長さを足す）。
+//! - サンプルは nanomp3 の f32（合成の値 / 32768）。タグ（ID3）は読まない（段 6。ADR-148）。
+//! - ストリーミングで読む（M13 段 2）：ファイルは今どおり全体を読んで持ち（nanomp3 にフレームをリーダーから読む公開の API がない）、サンプルを
 //!   フレームごとに流す（値は持たない）。形を読むのにも全体を読むので、`shape_work_bytes` は長さ。見込みの長さは形の上限。
 
 use crate::codec::common::read_all;
@@ -30,7 +30,7 @@ use crate::value::{AudioMeta, AudioSource, Value};
 /// MP3 の読み取り。
 pub struct Mp3Codec;
 
-/// 読み取りの約束の版。
+/// 読み取りの規約のバージョン。
 const DEC_ID: &str = "mp3-nanomp3-dec/1";
 
 fn err(message: impl Into<String>) -> EngineError {
@@ -60,7 +60,7 @@ fn open<'a>(all: &'a [u8], limits: &Limits) -> Result<Opened<'a>, EngineError> {
         )));
     }
     let free = first.bitrate_kbps == 0;
-    // 中身から出うる長さ（Xing・Info のフレームも数えるので、出る長さを下回らない）と、最後の完全なフレームの終わり
+    // 内容から出うる長さ（Xing・Info のフレームも数えるので、出る長さを下回らない）と、最後の完全なフレームの終わり
     let (mut scan, mut end) = (0u64, 0usize);
     for f in nanomp3::frames(all) {
         scan = scan.saturating_add(f.samples as u64);
@@ -140,7 +140,7 @@ impl Decoder for Mp3Codec {
         true
     }
 
-    /// ファイル全体（長さ `len`）と 1 フレームの写し（1 MiB を見込む）。
+    /// ファイル全体（長さ `len`）と 1 フレームのコピー（1 MiB を見込む）。
     fn stream_work_bytes(&self, _format: &str, _shape: &Shape, len: u64) -> u64 {
         len.saturating_add(1 << 20)
     }
@@ -164,7 +164,7 @@ impl Decoder for Mp3Codec {
     }
 }
 
-/// ファイル全体を読み、フレームごとの標本を `out` に渡す（`decode`・`decode_stream` が通る）。
+/// ファイル全体を読み、フレームごとのサンプルを `out` に渡す（`decode`・`decode_stream` が通る）。
 fn decode_into(
     src: &mut dyn ReadSeek,
     limits: &Limits,
@@ -186,7 +186,7 @@ fn decode_into(
         })
         .map_err(EngineError::Limit)?;
     let ch = usize::from(channels);
-    // 上限は中身から出うる長さ以下なので、そのまま見込みにしてよい
+    // 上限は内容から出うる長さ以下なので、そのまま見込みにしてよい
     out.begin(DecodeInfo {
         rate,
         channels: ch,

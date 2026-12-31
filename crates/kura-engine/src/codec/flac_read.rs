@@ -1,40 +1,40 @@
-//! FLAC の読み取り（自作。RFC 9639。M16 段 1・ADR-216）。`flac.rs` の `flac-symphonia-dec/1` の中身。
+//! FLAC の読み取り（自作。RFC 9639。M16 段 1・ADR-216）。`flac.rs` の `flac-symphonia-dec/1` の内容。
 //!
-//! 標本の値は仕様で 1 つに決まるので、前の symphonia 0.6.1 の FLAC と同じ値になる（識別子は変えない。ADR-216 (2)）。
-//! 受け付ける範囲と値に効く細部も symphonia に合わせた（段 1〜9 は下のテストで symphonia と 1 つずつ照らし、段 10 で
+//! サンプルの値は仕様で 1 つに決まるので、前の symphonia 0.6.1 の FLAC と同じ値になる（識別子は変えない。ADR-216 (2)）。
+//! 受け付ける範囲と値に効く細部も symphonia に合わせた（段 1〜9 は下のテストで symphonia と 1 つずつ照合し、段 10 で
 //! symphonia を外したときに、その結果を凍結した。`Frozen`）：
-//! - 頭が `fLaC` でなければ `Unsupported`（ID3v2 の付いた FLAC などを次の段へ回す）。LPC の係数のずらしが負なら `Unsupported`。
+//! - 先頭が `fLaC` でなければ `Unsupported`（ID3v2 の付いた FLAC などを次の段へ回す）。LPC の係数のずらしが負なら `Unsupported`。
 //! - STREAMINFO：34 バイト、ブロックの最小・最大は 16 以上で最小 ≤ 最大、フレームの最小・最大は両方 0 でなければ最小 ≤ 最大、
-//!   レート 1〜655,350、ビット数 4〜32。2 つあれば壊れたファイル。総フレーム数 0 は「不明」、MD5 が 0 なら照らさない。
-//! - VORBIS_COMMENT（いくつあっても出た順に）：コメントを UTF-8 として読み（読めない所は U+FFFD）、最初の `=` で名前と値に
+//!   レート 1〜655,350、ビット数 4〜32。2 つあれば壊れたファイル。総フレーム数 0 は「不明」、MD5 が 0 なら照合しない。
+//! - VORBIS_COMMENT（いくつあっても出た順に）：コメントを UTF-8 として読み（読めない部分は U+FFFD）、最初の `=` で名前と値に
 //!   分け、名前は 0x20〜0x7E の文字だけを残す。`=` のないもの、名前が CHAPTER＋数字 3 つで始まるもの（章）、
-//!   METADATA_BLOCK_PICTURE・COVERART（画像。大文字と小文字を区別しない）はタグにしない。箱の中で切れていれば壊れたファイル。
-//!   ほかの箱（PICTURE・SEEKTABLE・APPLICATION・CUESHEET・PADDING・知らない種類）は読み飛ばし、持たない（symphonia は
-//!   中身が壊れていれば断ったが、値に効かないので受け付ける）。
-//! - 最後の箱のあと、最初のフレームの頭（同期・頭の CRC-8・STREAMINFO との照合が通るもの）まで読み飛ばす。
-//! - フレームの頭の照合（symphonia の strict check）：レート・ビット数は書いてあれば STREAMINFO と同じ、ブロックは STREAMINFO の
+//!   METADATA_BLOCK_PICTURE・COVERART（画像。大文字と小文字を区別しない）はタグにしない。ブロックの中で切れていれば壊れたファイル。
+//!   ほかのブロック（PICTURE・SEEKTABLE・APPLICATION・CUESHEET・PADDING・未知の種類）は読み飛ばし、持たない（symphonia は
+//!   内容が壊れていれば拒否したが、値に効かないので受け付ける）。
+//! - 最後のブロックのあと、最初のフレームのヘッダ（同期・ヘッダの CRC-8・STREAMINFO との照合が通るもの）まで読み飛ばす。
+//! - フレームのヘッダの照合（symphonia の strict check）：レート・ビット数は書いてあれば STREAMINFO と同じ、ブロックは STREAMINFO の
 //!   最大以下、チャンネルの数は STREAMINFO と同じ、番号は STREAMINFO のブロックの最小 = 最大なら固定（フレームの番号）・違えば
-//!   可変（標本の番号）で、2 つ前のフレームの番号より大きいか 0（[`fits`]）。同期の 2 バイト目の予約のビットは見ない。
-//! - CRC-16 はふつう詰め物の直後の 2 バイト。そこで合わなければ、symphonia と同じく、次のフレームの頭（かファイルの終わり）の
-//!   直前の 2 バイトで照らす（フレームの中の余分なバイトを受け付ける。最初の区切りだけ）。合わなければ壊れたファイル。
+//!   可変（サンプルの番号）で、2 つ前のフレームの番号より大きいか 0（[`fits`]）。同期の 2 バイト目の予約のビットは見ない。
+//! - CRC-16 はふつう詰め物の直後の 2 バイト。そこで合わなければ、symphonia と同じく、次のフレームのヘッダ（かファイルの終わり）の
+//!   直前の 2 バイトで照合する（フレームの中の余分なバイトを受け付ける。最初の区切りだけ）。合わなければ壊れたファイル。
 //! - フレームは前のフレームの終わりのすぐあとに続く。
-//!   - 総フレーム数が分かるとき：そこまで読んだら止め、そのあとがフレームの頭なら「ヘッダより長い」、そうでなければ ID3v1
-//!     などの余分なデータとして読み飛ばす（symphonia は最後のフレームを捨てて「ヘッダより短い」で断っていた）。届く前に
-//!     フレームの頭でないものが来たら壊れたファイル。
-//!   - 不明なとき：フレームの頭が続く限り読む。読めないフレーム（途中で切れた最後のフレームなど）のあとにフレームの頭が
-//!     なければ、そのフレームを捨てて終わりにする（symphonia と同じ）。フレームの頭でないものが来たら、そのあとにフレームの頭が
-//!     なければ余分なデータとして読み飛ばす。どちらも、あとにフレームの頭があれば壊れたファイル（symphonia は壊れた
-//!     フレームを黙って捨てて読み続けた。総フレーム数も MD5 もない FLAC で値が違うのはこの形だけ）。長さを数えるのにフレームを
-//!     読む（symphonia は数えるだけだった）ので、読めないフレームがあれば形を読む段で断る。
-//! - 演算は symphonia と同じ幅（標本・残差・予測の足し算は i32 の折り返し、LPC の予測の和は i64）。32 ビットのステレオの差の
+//!   - 総フレーム数が分かるとき：そこまで読んだら止め、そのあとがフレームの先頭なら「ヘッダより長い」、そうでなければ ID3v1
+//!     などの余分なデータとして読み飛ばす（symphonia は最後のフレームを捨てて「ヘッダより短い」で拒否していた）。届く前に
+//!     フレームの先頭でないものが来たら壊れたファイル。
+//!   - 不明なとき：フレームのヘッダが続く限り読む。読めないフレーム（途中で切れた最後のフレームなど）のあとにフレームのヘッダが
+//!     なければ、そのフレームを捨てて終わりにする（symphonia と同じ）。フレームの先頭でないものが来たら、そのあとにフレームのヘッダが
+//!     なければ余分なデータとして読み飛ばす。どちらも、あとにフレームのヘッダがあれば壊れたファイル（symphonia は壊れた
+//!     フレームを通知なしに捨てて読み続けた。総フレーム数も MD5 もない FLAC で値が違うのはこの形だけ）。長さを数えるのにフレームを
+//!     読む（symphonia は数えるだけだった）ので、読めないフレームがあれば形を読む段で拒否する。
+//! - 演算は symphonia と同じ幅（サンプル・残差・予測の足し算は i32 の折り返し、LPC の予測の和は i64）。32 ビットのステレオの差の
 //!   チャンネル（33 ビット）だけは i64 で正確に読む（symphonia は差が 0 の定数・次数 0 の固定の予測子などの形だけを正しく
-//!   読めた。その形の値は同じ。中間と差（M/S）で i32 があふれる形は、symphonia の値が誤っていた）。標本は 32 ビットに
+//!   読めた。その形の値は同じ。中間と差（M/S）で i32 があふれる形は、symphonia の値が誤っていた）。サンプルは 32 ビットに
 //!   左詰めし、`pcm::int_to_f32(v, 32)` にする。
-//! - MD5 は左詰めする前の標本を、フレームのビット数の入れ物の幅（1〜4 バイト）のリトルエンディアンで、時刻の順・チャンネルの
+//! - MD5 は左詰めする前のサンプルを、フレームのビット数のコンテナの幅（1〜4 バイト）のリトルエンディアンで、時刻の順・チャンネルの
 //!   順に並べたもの。
 //!
-//! 1 フレームは 16 MiB まで（symphonia と同じ。長い 1 進の列で時間をかけさせない）。中止は読み口を補うたび、フレームごと、
-//! 頭を探して走査する所では 65,536 バイトごとに見る。
+//! 1 フレームは 16 MiB まで（symphonia と同じ。長い 1 進の列で時間をかけさせない）。中止はリーダーを補うたび、フレームごと、
+//! 先頭を探して走査する箇所では 65,536 バイトごとに見る。
 
 use crate::codec::byte_in::Input;
 use crate::codec::common::Media;
@@ -46,11 +46,11 @@ use crate::limits::Limits;
 use crate::monitor::Monitor;
 use crate::shape::{Dim, Shape};
 
-/// 読み取りの約束の版（実装を symphonia から替えても値は同じなので、識別子はそのまま。ADR-216 (2)）。
+/// 読み取りの規約のバージョン（実装を symphonia から替えても値は同じなので、識別子はそのまま。ADR-216 (2)）。
 pub(crate) const DEC_ID: &str = "flac-symphonia-dec/1";
 /// 1 フレームのバイト数の上限（symphonia の `FLAC_MAX_FRAME_SIZE`）。
 const MAX_FRAME_BYTES: usize = 16 << 20;
-/// フレームの頭のバイト数の上限（同期 2・記述 2・番号 7・ブロック 2・レート 2・CRC-8 1）。
+/// フレームのヘッダのバイト数の上限（同期 2・記述 2・番号 7・ブロック 2・レート 2・CRC-8 1）。
 const MAX_HEADER: usize = 16;
 
 fn dec_err(message: impl Into<String>) -> EngineError {
@@ -127,7 +127,7 @@ const fn crc16_slices() -> [[u16; 256]; 8] {
     t
 }
 
-/// CRC-8（多項式 0x07、初期値 0。フレームの頭）。
+/// CRC-8（多項式 0x07、初期値 0。フレームのヘッダ）。
 static CRC8: [u8; 256] = crc8_table();
 /// CRC-16（多項式 0x8005、初期値 0。フレーム全体）。
 static CRC16: [u16; 256] = crc16_table();
@@ -143,7 +143,7 @@ fn crc16_byte(c: u16, b: u8) -> u16 {
     (c << 8) ^ CRC16[usize::from((c >> 8) as u8 ^ b)]
 }
 
-/// バイト列の CRC-16（[`crc16_byte`] を順に当てたものと同じ値。8 バイトずつ表を引く）。
+/// バイト列の CRC-16（[`crc16_byte`] を順に適用したものと同じ値。8 バイトずつ表を引く）。
 fn crc16(data: &[u8]) -> u16 {
     let t = &CRC16_SLICES;
     let (blocks, rest) = data.as_chunks::<8>();
@@ -175,7 +175,7 @@ pub(crate) struct StreamInfo {
     pub bps: u32,
     /// 総フレーム数（0 は不明）。
     pub total: u64,
-    /// 標本の MD5（0 ばかりなら None）。
+    /// サンプルの MD5（0 ばかりなら None）。
     pub md5: Option<[u8; 16]>,
 }
 
@@ -217,7 +217,7 @@ fn parse_streaminfo(b: &[u8; 34]) -> Result<StreamInfo, EngineError> {
     })
 }
 
-/// 名前が CHAPTER＋数字 3 つで始まるか（章の情報。0x20〜0x7E だけに絞った名前に当てる）。
+/// 名前が CHAPTER＋数字 3 つで始まるか（章の情報。0x20〜0x7E だけに絞った名前に割り当てる）。
 fn is_chapter_key(key: &str) -> bool {
     let b = key.as_bytes();
     b.len() >= 10
@@ -227,7 +227,7 @@ fn is_chapter_key(key: &str) -> bool {
 
 /// コメント 1 つをタグにする（タグにしないものは None）。
 ///
-/// 値は 1 度だけ確保する（読めない UTF-8 を置き換えた文字列は、そのまま名前の分を切り落として値にする。持つ量の見積もり
+/// 値は 1 度だけ確保する（読めない UTF-8 を置き換えた文字列は、そのまま名前の部分を切り落として値にする。持つ量の見積もり
 /// `held::flac` の倍率に収めるため）。
 pub(crate) fn comment_tag(data: &[u8]) -> Option<(String, String)> {
     let comment = String::from_utf8_lossy(data);
@@ -252,7 +252,7 @@ pub(crate) fn comment_tag(data: &[u8]) -> Option<(String, String)> {
     Some((key, value))
 }
 
-/// VORBIS_COMMENT の中身（リトルエンディアンの長さ付き）からタグを足す。箱の中で切れていれば壊れたファイル。
+/// VORBIS_COMMENT の内容（リトルエンディアンの長さ付き）からタグを追加する。ブロックの中で切れていれば壊れたファイル。
 fn parse_comments(block: &[u8], tags: &mut Vec<(String, String)>) -> Result<(), EngineError> {
     parse_comments_up_to(block, tags, usize::MAX)
 }
@@ -264,7 +264,7 @@ pub(crate) fn parse_comments_up_to(
     tags: &mut Vec<(String, String)>,
     max: usize,
 ) -> Result<(), EngineError> {
-    let broken = || dec_err("VORBIS_COMMENT が箱の中で切れています");
+    let broken = || dec_err("VORBIS_COMMENT がブロックの中で切れています");
     let mut at = 0usize;
     let u32le = |at: &mut usize| -> Result<u32, EngineError> {
         let b = block.get(*at..*at + 4).ok_or_else(broken)?;
@@ -297,7 +297,7 @@ pub(crate) fn parse_comments_up_to(
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// フレームの頭
+// フレームのヘッダ
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Assign {
@@ -318,19 +318,19 @@ impl Assign {
 
 #[derive(Debug, Clone, Copy)]
 struct FrameHeader {
-    /// 可変のブロック（標本の番号）か。
+    /// 可変のブロック（サンプルの番号）か。
     variable: bool,
-    /// フレームの番号か標本の番号。
+    /// フレームの番号かサンプルの番号。
     seq: u64,
     block: u32,
     rate: Option<u32>,
     bps: Option<u32>,
     assign: Assign,
-    /// 頭のバイト数（CRC-8 を含む）。
+    /// ヘッダのバイト数（CRC-8 を含む）。
     len: usize,
 }
 
-/// フレームの頭を読む（同期・記述・番号・ブロック・レート・ビット数・チャンネル・CRC-8。どれかが合わなければ None）。
+/// フレームのヘッダを読む（同期・記述・番号・ブロック・レート・ビット数・チャンネル・CRC-8。どれかが合わなければ None）。
 fn parse_header(b: &[u8]) -> Option<FrameHeader> {
     let get = |i: usize| b.get(i).copied();
     if get(0)? != 0xff || get(1)? & 0xfc != 0xf8 {
@@ -440,8 +440,8 @@ fn parse_header(b: &[u8]) -> Option<FrameHeader> {
     })
 }
 
-/// フレームの頭が STREAMINFO と前のフレームに合うか（symphonia の strict check）。番号は `last_seq`（なければ 0）より
-/// 大きいか 0。`last_seq` は 2 つ前のフレームの番号（symphonia はフレームの終わりを次の頭で決め、そのときの「前」はまだ
+/// フレームのヘッダが STREAMINFO と前のフレームに合うか（symphonia の strict check）。番号は `last_seq`（なければ 0）より
+/// 大きいか 0。`last_seq` は 2 つ前のフレームの番号（symphonia はフレームの終わりを次のヘッダで決め、そのときの「前」はまだ
 /// 組んでいない今のフレームの 1 つ前なので）。
 fn fits(info: &StreamInfo, h: &FrameHeader, last_seq: Option<u64>) -> bool {
     if h.rate.is_some_and(|r| r != info.rate) || h.bps.is_some_and(|b| b != info.bps) {
@@ -459,7 +459,7 @@ fn fits(info: &StreamInfo, h: &FrameHeader, last_seq: Option<u64>) -> bool {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// ビットの読み手（フレームの中身。8 バイトまで先読みし、終わりに先読みした分を読み口へ返す）
+// ビットのリーダー（フレームの内容。8 バイトまで先読みし、終わりに先読みした部分をリーダーへ返す）
 
 struct Bits<'i, 'a> {
     input: &'i mut Input<'a>,
@@ -477,7 +477,7 @@ impl<'i, 'a> Bits<'i, 'a> {
         }
     }
 
-    /// 57 ビット以上になるまで（読み口が尽きればそこまで）丸ごとのバイトを足す。
+    /// 57 ビット以上になるまで（リーダーが尽きればそこまで）丸ごとのバイトを足す。
     #[inline]
     fn fill(&mut self) -> Result<(), EngineError> {
         if self.input.since_mark() > MAX_FRAME_BYTES {
@@ -568,7 +568,7 @@ impl<'i, 'a> Bits<'i, 'a> {
         Ok((q << k) | r)
     }
 
-    /// バイトの境目までの詰め物を捨て、先読みした丸ごとのバイトを読み口へ返す。
+    /// バイトの境目までの詰め物を捨て、先読みした丸ごとのバイトをリーダーへ返す。
     fn finish(self) {
         self.input.pos -= (self.n / 8) as usize;
     }
@@ -603,7 +603,7 @@ fn read_subframe(
     let bps = frame_bps - wasted;
     if bps > 32 {
         return Err(EngineError::Internal(
-            "33 ビットの標本は read_subframe_wide で読む".into(),
+            "33 ビットのサンプルは read_subframe_wide で読む".into(),
         ));
     }
     match kind {
@@ -704,8 +704,8 @@ fn residual(bits: &mut Bits<'_, '_>, order: usize, buf: &mut [i32]) -> Result<()
 
 /// 固定の予測（次数 1〜4）。C の式 `x[i] = r[i] + 2x[i−1] − x[i−2]` などは、`r` を次数の回だけ順に足し上げたもの（`r` が
 /// 次数の階差）と同じなので、階差を持って回す（足し算は i32 の折り返し：2³² を法とする和なので、i64 で予測してから i32 に
-/// 戻す symphonia の式と同じ値。試験 `fixed_predict_matches_the_direct_form`）。どの階差も前の標本の 1 回の足し算で
-/// 決まるので、標本ごとに掛け算を待たない。
+/// 戻す symphonia の式と同じ値。試験 `fixed_predict_matches_the_direct_form`）。どの階差も前のサンプルの 1 回の足し算で
+/// 決まるので、サンプルごとに掛け算を待たない。
 fn fixed_predict(order: usize, buf: &mut [i32]) {
     match order {
         1 => {
@@ -887,12 +887,12 @@ fn read_subframe_wide(
 /// 次に来るもの。
 enum Next {
     Frame(FrameHeader),
-    /// フレームの頭でないもの。
+    /// フレームのヘッダでないもの。
     Other,
     End,
 }
 
-/// 開いた FLAC（最初のフレームの頭の位置にいる）。
+/// 開いた FLAC（最初のフレームの先頭の位置にいる）。
 pub(crate) struct Reader<'a> {
     pub info: StreamInfo,
     /// Vorbis コメントのタグ（名前, 値）。出た順に。
@@ -900,13 +900,13 @@ pub(crate) struct Reader<'a> {
     input: Input<'a>,
     /// 2 つ前と 1 つ前のフレームの番号（[`fits`] は 2 つ前と比べる）。
     seqs: [Option<u64>; 2],
-    /// 標本の作業列（チャンネルごと）。
+    /// サンプルの作業列（チャンネルごと）。
     planes: Vec<Vec<i32>>,
     /// 32 ビットのステレオの差のチャンネル（33 ビット）の作業列。
     wide: Vec<i64>,
 }
 
-/// 開いて、メタデータの箱を読み、最初のフレームの頭まで進む。チャンネル・レートを上限で確かめる。
+/// 開いて、メタデータのブロックを読み、最初のフレームの先頭まで進む。チャンネル・レートを上限で確認する。
 pub(crate) fn open<'a>(
     media: &'a mut Media<'_>,
     limits: &Limits,
@@ -955,7 +955,7 @@ pub(crate) fn open<'a>(
     if info.rate > limits.max_sample_rate {
         return Err(EngineError::Limit("サンプルレートが大きすぎます".into()));
     }
-    // 最初のフレームの頭まで読み飛ばす（symphonia の resync）
+    // 最初のフレームの先頭まで読み飛ばす（symphonia の resync）
     let mut scanned = 0u32;
     loop {
         scanned = scanned.wrapping_add(1);
@@ -1003,7 +1003,7 @@ impl Reader<'_> {
         })
     }
 
-    /// フレームの頭でないものが来たときに、そのあとにフレームの頭があるか（読み進める）。
+    /// フレームのヘッダでないものが来たときに、そのあとにフレームのヘッダがあるか（読み進める）。
     fn frame_follows(&mut self) -> Result<bool, EngineError> {
         let mut scanned = 0u32;
         loop {
@@ -1020,7 +1020,7 @@ impl Reader<'_> {
         }
     }
 
-    /// 次のフレームの頭（なければ None）。総フレーム数 `total`（0 は不明）と、ここまでの数 `done` で、続きの扱いを決める
+    /// 次のフレームのヘッダ（なければ None）。総フレーム数 `total`（0 は不明）と、ここまでの数 `done` で、続きの扱いを決める
     /// （モジュールの説明）。
     fn next_frame(&mut self, done: u64) -> Result<Option<FrameHeader>, EngineError> {
         let total = self.info.total;
@@ -1046,7 +1046,7 @@ impl Reader<'_> {
         }
     }
 
-    /// フレームを 1 つ読んで、標本（左詰めする前）を `self.planes` に置く。MD5 があれば足す。
+    /// フレームを 1 つ読んで、サンプル（左詰めする前）を `self.planes` に置く。MD5 があれば足す。
     fn read_frame(&mut self, h: &FrameHeader, md5: Option<&mut Md5>) -> Result<usize, EngineError> {
         if self.input.mon.canceled() {
             return Err(EngineError::Canceled);
@@ -1072,7 +1072,7 @@ impl Reader<'_> {
                 .map_err(|_| EngineError::Limit("音声が長すぎます".into()))?;
             self.wide.resize(n, 0);
         }
-        // フレームの頭から CRC-16 の前までを残して読む（CRC-16 は終わりにまとめて求める）
+        // フレームの先頭から CRC-16 の前までを残して読む（CRC-16 は終わりにまとめて求める）
         self.input.mark();
         self.input.advance(h.len);
         let mut bits = Bits::new(&mut self.input);
@@ -1144,9 +1144,9 @@ impl Reader<'_> {
         Ok(n)
     }
 
-    /// サブフレームを読み終えた所（詰め物のあと）から、CRC-16 を照らしてフレームの終わりへ進む。CRC-16 はふつう詰め物の
-    /// 直後の 2 バイトで、そこで合わなければ、symphonia と同じく「次のフレームの頭（同期・頭の CRC-8・照合が通るもの）か
-    /// ファイルの終わりの直前の 2 バイト」を CRC-16 として、合う所を探す（フレームの中の余分なバイトを受け付ける）。
+    /// サブフレームを読み終えた位置（詰め物のあと）から、CRC-16 を照合してフレームの終わりへ進む。CRC-16 はふつう詰め物の
+    /// 直後の 2 バイトで、そこで合わなければ、symphonia と同じく「次のフレームのヘッダ（同期・先頭の CRC-8・照合が通るもの）か
+    /// ファイルの終わりの直前の 2 バイト」を CRC-16 として、合う箇所を探す（フレームの中の余分なバイトを受け付ける）。
     fn frame_end(&mut self) -> Result<(), EngineError> {
         let body = self.input.since_mark();
         if body > MAX_FRAME_BYTES {
@@ -1165,8 +1165,8 @@ impl Reader<'_> {
             self.input.release_at(body + 2);
             return Ok(());
         }
-        // 次の頭か終わりで区切る（symphonia の断片の区切り。比べる番号は、今のフレームの 1 つ前）。最初の区切りだけを見る
-        // （先の区切りまで探すと、偶然 CRC-16 の合う所までのフレームを黙って飛ばしうる）
+        // 次のヘッダか終わりで区切る（symphonia の断片の区切り。比べる番号は、今のフレームの 1 つ前）。最初の区切りだけを見る
+        // （先の区切りまで探すと、偶然 CRC-16 の合う箇所までのフレームを通知なしにスキップしうる）
         let mut end = body + 3;
         let mut scanned = 0u32;
         loop {
@@ -1197,8 +1197,8 @@ impl Reader<'_> {
     }
 
     /// 次のフレームを読む（なければ None。読んだらフレームの長さ）。総フレーム数が不明なとき、読めなかったフレームのあとに
-    /// フレームの頭がなければ、そのフレーム（途中で切れた最後のフレームなど）を捨てて終わりにする（symphonia と同じ。MD5 が
-    /// あれば、照らしたところで合わずに壊れたファイルになる）。あとにフレームの頭があれば壊れたファイル。
+    /// フレームのヘッダがなければ、そのフレーム（途中で切れた最後のフレームなど）を捨てて終わりにする（symphonia と同じ。MD5 が
+    /// あれば、照合したところで合わずに壊れたファイルになる）。あとにフレームのヘッダがあれば壊れたファイル。
     fn next_decoded(
         &mut self,
         done: u64,
@@ -1222,7 +1222,7 @@ impl Reader<'_> {
         }
     }
 
-    /// 読めなかったフレームの頭（残した位置）より後ろに、次のフレームの頭（照合する番号は、そのフレームの 1 つ前）があるか。
+    /// 読めなかったフレームのヘッダ（残した位置）より後ろに、次のフレームのヘッダ（照合する番号は、そのフレームの 1 つ前）があるか。
     fn frame_after_mark(&mut self) -> Result<bool, EngineError> {
         if self.input.keep.is_none() {
             return Ok(true);
@@ -1245,7 +1245,7 @@ impl Reader<'_> {
         }
     }
 
-    /// フレームをたどって長さを数える（総フレーム数が不明なとき。数える量を上限で確かめる）。
+    /// フレームをたどって長さを数える（総フレーム数が不明なとき。数える量を上限で確認する）。
     fn count_frames(&mut self, limits: &Limits) -> Result<u64, EngineError> {
         let mut total = 0u64;
         while let Some((_, n)) = self.next_decoded(total, None)? {
@@ -1261,7 +1261,7 @@ impl Reader<'_> {
         Ok(total)
     }
 
-    /// すべてのフレームを読んで、標本を `out` に渡す（長さは `frames` ちょうど。MD5 があれば最後に照らす）。
+    /// すべてのフレームを読んで、サンプルを `out` に渡す（長さは `frames` ちょうど。MD5 があれば最後に照合する）。
     pub fn decode_all(&mut self, frames: u64, out: &mut DecodeOut<'_>) -> Result<(), EngineError> {
         let mut md5 = self.info.md5.map(|_| Md5::new());
         let mut done = 0u64;
@@ -1294,7 +1294,7 @@ impl Reader<'_> {
     }
 }
 
-/// 左詰めした標本を −1〜1 の f32 にする（`pcm::int_to_f32(v, 32)` と同じ値：あちらは f64 で 2³¹ で割ってから f32 に丸め、
+/// 左詰めしたサンプルを −1〜1 の f32 にする（`pcm::int_to_f32(v, 32)` と同じ値：あちらは f64 で 2³¹ で割ってから f32 に丸め、
 /// こちらは f32 に丸めてから 2⁻³¹ を掛ける。i32 は f64 で正確、2 の累乗で割る・掛けるのは正規の範囲で正確なので、どちらも
 /// `v · 2⁻³¹` を 1 回丸めた値。試験 `full_scale_is_int_to_f32`）。4 つずつの演算にまとめられる。
 #[inline]
@@ -1302,7 +1302,7 @@ fn full_scale(v: i32) -> f32 {
     v as f32 * (1.0 / 2_147_483_648.0)
 }
 
-/// フレームの標本（左詰めする前）を MD5 に足す（入れ物の幅のリトルエンディアン。時刻の順・チャンネルの順）。
+/// フレームのサンプル（左詰めする前）を MD5 に足す（コンテナの幅のリトルエンディアン。時刻の順・チャンネルの順）。
 fn md5_frame(md5: &mut Md5, planes: &[Vec<i32>], n: usize, bps: u32) {
     let width = match bps {
         0 => return,
@@ -1324,7 +1324,7 @@ fn md5_frame(md5: &mut Md5, planes: &[Vec<i32>], n: usize, bps: u32) {
     }
 }
 
-/// 標本 `t0..t1` を、時刻の順・チャンネルの順に `width` バイトのリトルエンディアンで `out` に並べる。多い形（16 ビットの
+/// サンプル `t0..t1` を、時刻の順・チャンネルの順に `width` バイトのリトルエンディアンで `out` に並べる。多い形（16 ビットの
 /// モノラル・ステレオ、24 ビットのステレオ）は時刻の順に 1 つずつ書き、ほかはチャンネルごとに飛び飛びに書く（同じバイト列。
 /// 試験 `packed_frames_are_the_same_bytes`）。
 fn pack_frames(planes: &[Vec<i32>], t0: usize, t1: usize, width: usize, out: &mut [u8]) {
@@ -1414,7 +1414,7 @@ mod tests {
             .map(|(v, _)| v)
     }
 
-    /// 流して読む道（読み口から 64 KiB ずつ）で読んだ値のダイジェスト。
+    /// ストリーミングで読む経路（リーダーから 64 KiB ずつ）で読んだ値のダイジェスト。
     fn new_decode_reader(data: &[u8]) -> Result<Value, EngineError> {
         let limits = Limits::default();
         let mut cur = Cursor::new(data.to_vec());
@@ -1443,23 +1443,23 @@ mod tests {
         }
     }
 
-    /// 自作の読み手の結果を順に畳むもの（M16 段 10。段 1〜9 は前の `flac-symphonia-dec/1` の中身（symphonia 0.6.1 の FLAC）と
-    /// 1 つずつ照らし、symphonia が読めたものは同じ値（総フレーム数も MD5 もないファイルで symphonia が壊れたフレームを黙って
-    /// 捨てたものを除く）・自作が厳しく断るものを数えていた。symphonia を外したあとは、照らし終えた結果（読めたものは値の
-    /// ダイジェスト、読めないものは印）を畳んだダイジェストで凍結し、読む値・読める範囲が変わればここで気づく）。読めたものは
-    /// 流して読む道とも同じ標本。
+    /// 自作のリーダーの結果を順に畳むもの（M16 段 10。段 1〜9 は前の `flac-symphonia-dec/1` の内容（symphonia 0.6.1 の FLAC）と
+    /// 1 つずつ照合し、symphonia が読めたものは同じ値（総フレーム数も MD5 もないファイルで symphonia が壊れたフレームを通知なしに
+    /// 捨てたものを除く）・自作が厳しく拒否するものを数えていた。symphonia を外したあとは、照合し終えた結果（読めたものは値の
+    /// ダイジェスト、読めないものはフラグ）を畳んだダイジェストで凍結し、読む値・読める範囲が変わればここで気づく）。読めたものは
+    /// ストリーミングで読む経路とも同じサンプル。
     #[derive(Default)]
     struct Frozen(crate::codec::frozen::Log);
 
     impl Frozen {
         fn check(&mut self, data: &[u8], what: &str) {
             let new = catch_unwind(AssertUnwindSafe(|| new_decode(data)))
-                .unwrap_or_else(|_| panic!("自作の読み手が panic した：{what}"));
+                .unwrap_or_else(|_| panic!("自作のリーダーが panic した：{what}"));
             self.0.push(&new);
             let Ok(b) = new else {
                 return;
             };
-            // 流して読む道も同じ標本
+            // ストリーミングで読む経路も同じサンプル
             let s = new_decode_reader(data).unwrap();
             let plain = |v: &Value| match v {
                 Value::Audio(a) => (0..a.channels())
@@ -1477,7 +1477,7 @@ mod tests {
                     .iter()
                     .map(|v| v.to_bits())
                     .eq(y.iter().map(|v| v.to_bits()))),
-                "流して読んだ値が違う：{what}"
+                "ストリーミングで読んだ値が違う：{what}"
             );
         }
     }
@@ -1733,7 +1733,7 @@ mod tests {
     ];
     const TABLE_BPS: [(u64, u32); 6] = [(1, 8), (2, 12), (4, 16), (5, 20), (6, 24), (7, 32)];
 
-    /// 仕様のいろいろな枝を通る、正しい FLAC（MD5 なし）。
+    /// 仕様のいろいろなブランチを通る、正しい FLAC（MD5 なし）。
     fn random_stream(r: &mut ChaCha8Rng) -> Vec<u8> {
         let channels = [1usize, 2, 2, 2, 3, 6, 8][below(r, 7) as usize];
         let (bps, bps_code) = if below(r, 3) == 0 {
@@ -1772,7 +1772,7 @@ mod tests {
         let total: u64 = blocks.iter().map(|b| u64::from(*b)).sum();
         let write_total = below(r, 3) != 0;
         let mut out = b"fLaC".to_vec();
-        // 箱（STREAMINFO のほかは任意。最後の箱に印）
+        // ブロック（STREAMINFO のほかは任意。最後のブロックにフラグ）
         let mut blocks_meta: Vec<(u32, Vec<u8>)> = Vec::new();
         let mut si = W::new();
         si.put(u64::from(block_min), 16);
@@ -1911,7 +1911,7 @@ mod tests {
                 put_subframe(r, &mut w, bps + u32::from(side), b as usize);
             }
             w.align();
-            // ときどき、詰め物と CRC-16 のあいだに余分なバイトを入れる（symphonia は CRC-16 を次の頭の直前で照らすので読めた）
+            // ときどき、詰め物と CRC-16 のあいだに余分なバイトを入れる（symphonia は CRC-16 を次のヘッダの直前で照合するので読めた）
             if below(r, 12) == 0 {
                 for _ in 0..1 + below(r, 3) {
                     w.put(below(r, 0xf0), 8);
@@ -1970,7 +1970,7 @@ mod tests {
         assert_eq!(e.0.digest(), FROZEN_ENCODED);
     }
 
-    /// 乱数で作った正しい FLAC（3,000 本。段 1〜9 は symphonia と同じ値を確かめていた）。
+    /// 乱数で作った正しい FLAC（3,000 本。段 1〜9 は symphonia と同じ値を確認していた）。
     #[test]
     fn random_valid_streams_keep_their_values() {
         let mut r = crate::determinism::rng(216);
@@ -1983,14 +1983,14 @@ mod tests {
         assert_eq!(t.0.digest(), FROZEN_RANDOM);
     }
 
-    /// 壊した FLAC（段 1〜9 は symphonia が読めたものを同じ値で読むか厳しく断ることを確かめていた）。
+    /// 壊した FLAC（段 1〜9 は symphonia が読めたものを同じ値で読むか厳しく拒否することを確認していた）。
     #[test]
     fn broken_files_keep_their_outcomes() {
         let mut r = crate::determinism::rng(9_639);
         let mut t = Frozen::default();
         let mut seeds: Vec<Vec<u8>> = (0..200).map(|_| random_stream(&mut r)).collect();
         seeds.extend(encoded().into_iter().map(|(_, d)| d));
-        // フィクスチャの名前の順で頭の 4 つだった（凍結した結果が、あとで足すフィクスチャで変わらないように名前で選ぶ）
+        // フィクスチャの名前の順で先頭の 4 つだった（凍結した結果が、あとで足すフィクスチャで変わらないように名前で選ぶ）
         for name in [
             "aac-lc-3ch.ffmpeg.flac",
             "aac-lc-4ch.ffmpeg.flac",
@@ -2011,7 +2011,7 @@ mod tests {
         assert_eq!(t.0.digest(), FROZEN_BROKEN);
     }
 
-    /// 凍結した結果（[`Frozen`]。M16 段 10 で、symphonia と照らし終えた段 9 の実装で作った）。
+    /// 凍結した結果（[`Frozen`]。M16 段 10 で、symphonia と照合し終えた段 9 の実装で作った）。
     const FROZEN_ENCODED: &str = "af8581b3310ff5ae6166ea3ed86579341f78fdb6e220f96c762afbb5b44f8ba2";
     const FROZEN_RANDOM: &str = "cee69b450f9ea0271dea4f9677b890cf8bb1acc9714fa134a9f78e55cf326c4b";
     const FROZEN_BROKEN: &str = "c9081983edad8e7aa375e9ff3257a3656e24ca5ed6899549c8c38b9694bb46b2";
@@ -2024,7 +2024,7 @@ mod tests {
         si[18..34].fill(0);
     }
 
-    /// 最初のフレームの頭と、2 つめのフレームの頭（固定のブロックの番号 1）。
+    /// 最初のフレームのヘッダと、2 つめのフレームのヘッダ（固定のブロックの番号 1）。
     fn first_two_frames(data: &[u8]) -> (usize, usize) {
         let first = {
             let mut m = Media::Bytes(data);
@@ -2056,7 +2056,7 @@ mod tests {
             let d = &data[..data.len() - cut];
             let b = new_decode(d).unwrap();
             assert!(frames_of(&b) < frames_of(&full), "{cut}");
-            // 途中で切れた最後のフレームを捨てて、前のフレームまでは同じ標本（symphonia と同じ。段 1〜9 は値を照らしていた）
+            // 途中で切れた最後のフレームを捨てて、前のフレームまでは同じサンプル（symphonia と同じ。段 1〜9 は値を照合していた）
             let n = frames_of(&b);
             let (got, all) = (planes(&b), planes(&full));
             assert!(got.iter().zip(&all).all(|(g, f)| g[..] == f[..n]), "{cut}");
@@ -2064,7 +2064,7 @@ mod tests {
         // 総フレーム数があれば、切れたファイルは読まない
         let (_, guarded) = encoded().into_iter().nth(1).unwrap();
         assert!(new_decode(&guarded[..guarded.len() - 7]).is_err());
-        // 壊れたフレームのあとにフレームが続けば、壊れたファイル（symphonia は壊れたフレームを黙って捨てていた）
+        // 壊れたフレームのあとにフレームが続けば、壊れたファイル（symphonia は壊れたフレームを通知なしに捨てていた）
         let (first, second) = first_two_frames(&data);
         let mut broken = data.clone();
         broken[(first + second) / 2] ^= 0x55;
@@ -2075,7 +2075,7 @@ mod tests {
     fn extra_bytes_before_the_crc_are_accepted_like_symphonia() {
         let (_, data) = encoded().into_iter().nth(1).unwrap();
         let (first, second) = first_two_frames(&data);
-        // 1 つめのフレームの CRC-16 の前に 3 バイト足し、CRC-16 を付け直す（標本は同じなので MD5 も合う）
+        // 1 つめのフレームの CRC-16 の前に 3 バイト足し、CRC-16 を付け直す（サンプルは同じなので MD5 も合う）
         let mut frame = data[first..second - 2].to_vec();
         frame.extend_from_slice(&[0x12, 0x00, 0x34]);
         let c = frame.iter().fold(0u16, |c, b| crc16_byte(c, *b));
@@ -2195,7 +2195,7 @@ mod tests {
                 .unwrap()
             });
         }
-        // 左右が同じなら差は 0 の定数（33 ビット）。symphonia の release はこの形を正しく読めていた（段 1〜9 は値を照らした）
+        // 左右が同じなら差は 0 の定数（33 ビット）。symphonia の release はこの形を正しく読めていた（段 1〜9 は値を照合した）
         let same: Vec<i64> = l.clone();
         let data = stereo32(8, &same, &[0; 16], true);
         let v = new_decode(&data).unwrap();
@@ -2205,7 +2205,7 @@ mod tests {
     // -------------------------------------------------------------------------------------------------------
     // 細部
 
-    /// 少しずつしか読ませない読み口（`Bits::fill` の読み口を補う枝を通す）。
+    /// 少しずつしか読ませないリーダー（`Bits::fill` のリーダーを補うブランチを通す）。
     struct Trickle {
         data: Vec<u8>,
         pos: usize,
@@ -2233,9 +2233,9 @@ mod tests {
         }
     }
 
-    /// `Bits::rice` が、`unary` と `read` を順に呼ぶのと同じ値・同じ誤り・同じ先読み（`acc`・`n`）・同じ読み口の位置になる
+    /// `Bits::rice` が、`unary` と `read` を順に呼ぶのと同じ値・同じエラー・同じ先読み（`acc`・`n`）・同じリーダーの位置になる
     /// （ChaCha8 のバイト列：0 のバイトの多さを変えて長い 1 進の数も作る。k は 0〜30。`read` も混ぜる。読み込んだバイト列と、
-    /// 1〜20 バイトずつ補う読み口の両方）。
+    /// 1〜20 バイトずつ補うリーダーの両方）。
     #[test]
     fn rice_reads_like_unary_then_read() {
         let mut r = crate::determinism::rng(67);
@@ -2324,7 +2324,7 @@ mod tests {
     }
 
     /// 速い並べ方（16 ビットのモノラル・ステレオ、24 ビットのステレオ）が、一般の形と同じバイト列（幅 1〜4 × チャンネル
-    /// 1〜8 × 区間、ChaCha8 の標本）。
+    /// 1〜8 × 区間、ChaCha8 のサンプル）。
     #[test]
     fn packed_frames_are_the_same_bytes() {
         let mut r = crate::determinism::rng(53);
@@ -2347,7 +2347,7 @@ mod tests {
 
     /// 固定の予測の前の形（symphonia と同じく予測を i64 で求め、i32 の折り返しで足す）。
     fn fixed_predict_direct(order: usize, buf: &mut [i32]) {
-        // 直前の標本を変数に持って回す（予測は i64、足し算は i32 の折り返し。symphonia と同じ）
+        // 直前のサンプルを変数に持って回す（予測は i64、足し算は i32 の折り返し。symphonia と同じ）
         match order {
             1 => {
                 let Some((first, rest)) = buf.split_first_mut() else {
@@ -2390,7 +2390,7 @@ mod tests {
         }
     }
 
-    /// 階差で回す固定の予測が、前の形と同じ値（次数 0〜5、長さ 0〜40、ChaCha8 の残差と頭の標本。i32 の端の値も混ぜて
+    /// 階差で回す固定の予測が、前の形と同じ値（次数 0〜5、長さ 0〜40、ChaCha8 の残差と先頭のサンプル。i32 の端の値も混ぜて
     /// 折り返しを通す）。
     #[test]
     fn fixed_predict_matches_the_direct_form() {
@@ -2490,7 +2490,7 @@ mod tests {
                 (String::new(), "v".to_string()),
             ]
         );
-        // 箱の中で切れていれば壊れたファイル
+        // ブロックの中で切れていれば壊れたファイル
         assert!(parse_comments(&vc[..vc.len() - 1], &mut Vec::new()).is_err());
     }
 
@@ -2505,7 +2505,7 @@ mod tests {
             new_decode(&tagged).unwrap().digest().unwrap(),
             new_decode(&good).unwrap().digest().unwrap()
         );
-        // フレームのあいだの余分なバイトは壊れたファイル（最初のフレームの頭は 2 つめの箱のあと）
+        // フレームのあいだの余分なバイトは壊れたファイル（最初のフレームのヘッダは 2 つめのブロックのあと）
         let first = {
             let mut m = Media::Bytes(&good);
             let r = open(&mut m, &Limits::default(), &NoMonitor).unwrap();
@@ -2517,7 +2517,7 @@ mod tests {
         let mut gap = good.clone();
         gap.insert(second, 0);
         assert!(new_decode(&gap).is_err());
-        // 頭の目印がなければ次の段へ
+        // 先頭の目印がなければ次の段へ
         assert!(matches!(
             new_decode(&good[4..]),
             Err(EngineError::Unsupported(_))

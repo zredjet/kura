@@ -73,7 +73,7 @@ pub fn out_format(fmt: PixelFormat, fill: Option<[u8; 4]>) -> PixelFormat {
     }
 }
 
-/// 推論の出力の形式（`fill` の色がその形式で塗れるかも確かめる。誤りは引数 `fill`）。`image.pad`・`image.fit_canvas` も使う。
+/// 推論の出力の形式（`fill` の色がその形式で塗れるかも確認する。エラーは引数 `fill`）。`image.pad`・`image.fit_canvas` も使う。
 pub(crate) fn infer_format(fmt: PixelFormat, fill: Option<[u8; 4]>) -> Result<PixelFormat, Issues> {
     let out_fmt = out_format(fmt, fill);
     if let (Some(c), false) = (fill, out_fmt == PixelFormat::Indexed8) {
@@ -82,7 +82,7 @@ pub(crate) fn infer_format(fmt: PixelFormat, fill: Option<[u8; 4]>) -> Result<Pi
     Ok(out_fmt)
 }
 
-/// 新しいキャンバス `rect`（入力の座標）の写し方（入力の左上は出力の (−x, −y)）。`image.pad`・`image.fit_canvas` も使う。
+/// 新しいキャンバス `rect`（入力の座標）の写像方法（入力の左上は出力の (−x, −y)）。`image.pad`・`image.fit_canvas` も使う。
 pub(crate) fn space_of(rect: IRect) -> SpaceMap {
     SpaceMap::Affine {
         m: IntAffine::translate(-rect.x, -rect.y),
@@ -106,7 +106,9 @@ pub fn fill_pixel(
             Some(c) => palette_index(p, c),
         };
         let (p, i) = found.ok_or_else(|| {
-            EngineError::Unsupported("パレットが 256 色でいっぱいなので、塗る色を足せません".into())
+            EngineError::Unsupported(
+                "パレットが 256 色でいっぱいなので、塗る色を追加できません".into(),
+            )
         })?;
         return Ok((vec![i], Some(p)));
     }
@@ -364,7 +366,7 @@ impl Op for Canvas {
         ]
     }
 
-    // 段 10：範囲（平行移動の逆写し。入力の外は fill だけ）・引数を変えたときの範囲・範囲の描画
+    // 段 10：範囲（平行移動の逆写像。入力の外は fill だけ）・引数を変えたときの範囲・範囲の描画
     const REGION: bool = true;
 
     fn reach(p: &CanvasParams, inputs: &[Shape]) -> Reach {
@@ -401,7 +403,7 @@ impl Op for Canvas {
     }
 
     fn effect(p: &CanvasParams, inputs: &[Shape]) -> Area {
-        // 入力と同じ矩形・同じ形式なら、入力をそのまま写すだけ（Indexed8 はパレットに色を足しうるので全体）
+        // 入力と同じ矩形・同じ形式なら、入力をそのままコピーするだけ（Indexed8 はパレットに色を足しうるので全体）
         match (inputs.first(), inputs.first().and_then(exact_image_size)) {
             (Some(Shape::Image { fmt, .. }), Some(size))
                 if *fmt != PixelFormat::Indexed8
@@ -433,7 +435,7 @@ impl Op for Canvas {
         })())
     }
 
-    // 段 10：プレビューの段（矩形を床・天井で縮める。入力の外に出てよいので収めない）
+    // 段 10：プレビューのレベル（矩形を床・天井で縮める。入力の外に出てよいので収めない）
     fn preview(_p: &CanvasParams) -> Preview {
         Preview::Scaled
     }

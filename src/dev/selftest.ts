@@ -15,7 +15,7 @@ import { editTileUrl } from '../ipc/media';
 const K = 'kura://localhost';
 /** 目録の決まった名前（kura-devtools の selftest::MANIFEST_HASH と同じ）。 */
 export const MANIFEST_HASH = '5e1f7e57'.repeat(8);
-/** SVG のスクリプトが動いたときに親へ送る印。 */
+/** SVG のスクリプトが動いたときに親へ送る識別子。 */
 const SVG_SCRIPT_RAN = 'kura-selftest-svg-script-ran';
 
 type Fixture = { hash: string; ext?: string };
@@ -67,7 +67,7 @@ function record(directive: string, blocked: string, source: string, when = durin
   violations.push({ directive, blocked, source, during: when });
 }
 
-/** 違反を集め始める（ReportingObserver の buffered で、読み込む前に起きたものも拾う）。 */
+/** 違反を集め始める（ReportingObserver の buffered で、読み込む前に起きたものも取得する）。 */
 function watchViolations() {
   document.addEventListener('securitypolicyviolation', (e) =>
     record(e.violatedDirective, e.blockedURI, e.sourceFile),
@@ -387,7 +387,7 @@ async function probe(m: Manifest, el: HTMLElement): Promise<Record<string, Check
     const c2bPx = readP3(gC2b);
     const probeC2b = isP3Red(c2bPx);
 
-    // Probe C3: 筆の仮描画経路（256×256 区画 canvas へ putImageData → P3 canvas へ source-over）
+    // Probe C3: ブラシの仮描画経路（256×256 区画 canvas へ putImageData → P3 canvas へ source-over）
     const { c: chunkC, g: chunkG } = makeP3Canvas(4, 4);
     const chunkBuf = new Uint8ClampedArray(4 * 4 * 4);
     // (0,0) 不透明 P3 赤、(1,0) 半透明 P3 赤
@@ -632,7 +632,7 @@ async function probe(m: Manifest, el: HTMLElement): Promise<Record<string, Check
     async () => {
       const url = import.meta.env.VITE_KURA_SELFTEST_F2;
       if (!url) {
-        return { ok: null, detail: 'VITE_KURA_SELFTEST_F2 がないので見送り（手で確かめる）' };
+        return { ok: null, detail: 'VITE_KURA_SELFTEST_F2 がないので見送り（手動で確認する）' };
       }
       const opened = await commands.browserOpen(url);
       await sleep(4000);

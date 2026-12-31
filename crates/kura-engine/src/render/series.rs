@@ -1,21 +1,21 @@
-//! 表示だけの系列を流す口（M18 段 1。docs/editing.md §18.8）：ノードの核が出す系列（ダイナミクスの圧縮量など。出力の値では
-//! なく操作の内部の値）を、出力の流れと同じ窓（`stream_windows`）ごとに描いて渡す。
+//! 表示だけの系列を流す API（M18 段 1。docs/editing.md §18.8）：ノードのカーネルが出す系列（ダイナミクスの圧縮量など。出力の値では
+//! なく操作の内部の値）を、出力のストリームと同じ窓（`stream_windows`）ごとに描いて渡す。
 //!
-//! - 窓ごとに、ノードの入力 0 を、そのノードの `audio_reach` で窓から逆に写した区間だけ範囲の描画で描き
-//!   （`window_value`。上流のノードは今どおりキャッシュを使う）、ノードの核を作って `AudioKernel::render_series` で描く。
-//!   値は核の約束で「表と入力」だけの関数なので、窓の切り方・`spans` によらない。核が依存の外を読んだ窓は、入力の全体で
+//! - 窓ごとに、ノードの入力 0 を、そのノードの `audio_reach` で窓から逆に写像した区間だけ範囲の描画で描き
+//!   （`window_value`。上流のノードは今どおりキャッシュを使う）、ノードのカーネルを作って `AudioKernel::render_series` で描く。
+//!   値はカーネルの規約で「表と入力」だけの関数なので、窓の切り方・`spans` によらない。カーネルが依存の外を読んだ窓は、入力の全体で
 //!   描き直す（遅いだけで正しい）。
 //! - ノードの出力の値は作らず、キャッシュにも入れない（系列は表示だけのもの。§12.5 の「範囲の描画の値を保存・解析に
 //!   使わない」と同じく、系列も保存・一括・ダイジェストに使わない）。
 //! - ノードに届く申告した解析（ノード自身の表を含む）がキャッシュにないときは、流さずに `Unsupported`（`stream_node_port` と
-//!   同じ。先に `missing_port_solves(node, Output)` の仕事を `PresolveJob` で解く）。
-//! - 系列の流れのチャンネルは系列（組 k の i 本目が k·s + i。s は `AudioKernel::series_width`）、レート・長さはノードの出力と
-//!   同じで、メタデータは既定のもの。系列の数は操作が申告した数（`Op::series_layout`。見積もりの約束。核の数と違えば内部の
-//!   誤り。M18 段 5）。系列を出さない操作（核のない操作・何も変えない引数の `Identity`）・外したノード・持ち上げたノード・入力が
+//!   同じ。先に `missing_port_solves(node, Output)` の処理を `PresolveJob` で解く）。
+//! - 系列のストリームのチャンネルは系列（組 k の i 本目が k·s + i。s は `AudioKernel::series_width`）、レート・長さはノードの出力と
+//!   同じで、メタデータは既定のもの。系列の数は操作が申告した数（`Op::series_layout`。見積もりの規約。カーネルの数と違えば内部の
+//!   エラー。M18 段 5）。系列を出さない操作（カーネルのない操作・何も変えない引数の `Identity`）・外したノード・持ち上げたノード・入力が
 //!   1 つでないノード・長さの分からない音声は `Unsupported`。
-//! - 添える平面（[`SeriesExtras`]。M18 段 5）：系列の後ろに、ノードの入力（窓の値をそのまま写したもの）と出力（系列と同じ
-//!   1 回の流しで描いたもの。`AudioKernel::render_lane_with_series`）のチャンネルを順に並べる。メーター（入力・出力の水準）を
-//!   圧縮量と同じ流れで作るため。入力を添えるのは、入力のレート・長さが出力と同じノードだけ（違えば `Unsupported`）。
+//! - 添える平面（[`SeriesExtras`]。M18 段 5）：系列の後ろに、ノードの入力（窓の値をそのままコピーしたもの）と出力（系列と同じ
+//!   1 回のストリーミングで描いたもの。`AudioKernel::render_lane_with_series`）のチャンネルを順に並べる。メーター（入力・出力の水準）を
+//!   圧縮量と同じストリームで作るため。入力を添えるのは、入力のレート・長さが出力と同じノードだけ（違えば `Unsupported`）。
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -37,7 +37,7 @@ use crate::op::ApplyCx;
 use crate::shape::{Dim, Shape};
 use crate::value::{AudioMeta, Value};
 
-/// 系列の流れに添える平面（M18 段 5）：系列の後ろに、ノードの入力（`input`）・出力（`output`）のチャンネルを順に並べる。
+/// 系列のストリームに添える平面（M18 段 5）：系列の後ろに、ノードの入力（`input`）・出力（`output`）のチャンネルを順に並べる。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SeriesExtras {
     /// ノードの入力の値（窓の [s, e)）を添える。
@@ -46,7 +46,7 @@ pub struct SeriesExtras {
     pub output: bool,
 }
 
-/// 系列を描く窓の文脈（窓をまたいで同じもの）。
+/// 系列を描く窓のコンテキスト（窓をまたいで同じもの）。
 struct SeriesNode<'n> {
     node: &'n PlannedNode,
     in_port: PortRef,
@@ -69,7 +69,7 @@ struct SeriesDrawn {
 }
 
 impl Engine {
-    /// 計画のノード `node` の表示だけの系列の並び（M18 段 5。`Op::series_layout`。核を作らない。系列を出さない・外した・
+    /// 計画のノード `node` の表示だけの系列の並び（M18 段 5。`Op::series_layout`。カーネルを作らない。系列を出さない・外した・
     /// 持ち上げたノードは空）。画面が段（L/R か M/S か）・バンドを選ぶのに使う。
     pub fn series_layout(
         &self,
@@ -90,8 +90,8 @@ impl Engine {
     }
 
     /// ノード `node` の表示だけの系列を、`spans` に掛かるチャンク（None は全体）の窓ごとに描いて `sink` に渡す（M18 段 1）。
-    /// 確かめ・窓は [`Engine::stream_node_port`] と同じ。ノードに届く申告した解析がキャッシュにないときは流さずに
-    /// `Unsupported`（先に [`Engine::missing_port_solves`] の `PortSide::Output` の仕事を解く）。ノードの出力はキャッシュに
+    /// 確認・窓は [`Engine::stream_node_port`] と同じ。ノードに届く申告した解析がキャッシュにないときは流さずに
+    /// `Unsupported`（先に [`Engine::missing_port_solves`] の `PortSide::Output` の処理を解く）。ノードの出力はキャッシュに
     /// 入れない。
     #[allow(clippy::too_many_arguments)]
     pub fn stream_node_series(
@@ -116,7 +116,7 @@ impl Engine {
         )
     }
 
-    /// [`Engine::stream_node_series`] に、ノードの入力・出力の平面を添えたもの（M18 段 5。[`SeriesExtras`]）。流れの
+    /// [`Engine::stream_node_series`] に、ノードの入力・出力の平面を添えたもの（M18 段 5。[`SeriesExtras`]）。ストリームの
     /// チャンネルは、系列（申告した数）・入力のチャンネル（`extras.input`）・出力のチャンネル（`extras.output`）の順。
     #[allow(clippy::too_many_arguments)]
     pub fn stream_node_series_with(
@@ -189,11 +189,11 @@ impl Engine {
         let missing = self.missing_from(&cx, cache, PortRef::Node { id: node })?;
         if missing.unstreamable || !missing.tasks.is_empty() {
             return Err(EngineError::Unsupported(format!(
-                "ノード {} の系列を描くのに要る解析がまだ解けていません（先に流し解きの仕事で解きます）",
+                "ノード {} の系列を描くのに要る解析がまだ解けていません（先にストリーミング求解の処理で解きます）",
                 node.0
             )));
         }
-        // 要る結果をこの流れの表に入れる（窓を描く間にキャッシュから追い出されても、窓の中で解き直さない）
+        // 要る結果をこのストリームの表に入れる（窓を描く間にキャッシュから追い出されても、窓の中で解き直さない）
         let mut presolved = Presolved::new();
         for (key, _) in &missing.needed {
             if let Some(out) = cache.peek_analysis(key) {
@@ -219,7 +219,7 @@ impl Engine {
             });
         let mut stats = StreamStats::default();
         let list = stream_windows(frames, spans);
-        // 窓がなくても、系列の数を決めるために空の窓で核を作って始める
+        // 窓がなくても、系列の数を決めるために空の窓でカーネルを作って始める
         let mut begun = false;
         let mut each = |s: u64, e: u64, stats: &mut StreamStats| -> Result<(), EngineError> {
             if mon.canceled() {
@@ -259,7 +259,7 @@ impl Engine {
         Ok(stats)
     }
 
-    /// 系列の窓 [s, e) を描く（系列の順の平面と、添える入力・出力の平面）。核が依存の外を読めば、入力の全体で描き直す。
+    /// 系列の窓 [s, e) を描く（系列の順の平面と、添える入力・出力の平面）。カーネルが依存の外を読めば、入力の全体で描き直す。
     #[allow(clippy::too_many_arguments)]
     fn series_window(
         &self,
@@ -303,12 +303,12 @@ impl Engine {
             let k = match n.op.audio_kernel(n.params.as_ref(), &[&v], &mut acx) {
                 None => {
                     return Err(EngineError::Unsupported(format!(
-                        "{} は核を持たないので系列を出しません",
+                        "{} はカーネルを持たないので系列を出しません",
                         n.op.id()
                     ))
                     .at(n.id));
                 }
-                // 核を作るときに依存の外を読んだ窓も全体で描き直す（`run_audio_region` と同じ）
+                // カーネルを作るときに依存の外を読んだ窓も全体で描き直す（`run_audio_region` と同じ）
                 Some(Err(_)) if !full && input.holes_read() => {
                     stats.fallbacks += 1;
                     full = true;
@@ -340,7 +340,7 @@ impl Engine {
             } else {
                 render_series_span(k.as_ref(), s, e, mon).map(|p| (p, Vec::new()))
             };
-            // 添える入力は窓の値の [s, e) をそのまま写す（依存の外なら、下で全体で描き直す）
+            // 添える入力は窓の値の [s, e) をそのままコピーする（依存の外なら、下で全体で描き直す）
             let read = if sn.extras.input {
                 read_window(&input, sn.in_channels, s, e)
             } else {
@@ -348,7 +348,7 @@ impl Engine {
             };
             if acx.analyses_solved_in_place() != 0 {
                 return Err(EngineError::Internal(format!(
-                    "{} が先に解いていない解析を使いました（needs と核の食い違い）",
+                    "{} が先に解いていない解析を使いました（needs とカーネルの食い違い）",
                     n.op.id()
                 )));
             }
@@ -371,7 +371,7 @@ impl Engine {
     }
 }
 
-/// 窓の値 `input` の [s, e) を、チャンネルの順の平面に写す（範囲の外は 0。無効なチャンクを読めば誤り）。
+/// 窓の値 `input` の [s, e) を、チャンネルの順の平面にコピーする（範囲の外は 0。無効なチャンクを読めばエラー）。
 fn read_window(
     input: &crate::value::Audio,
     channels: usize,

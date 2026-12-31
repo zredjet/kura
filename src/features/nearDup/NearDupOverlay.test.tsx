@@ -299,7 +299,7 @@ describe('NearDupOverlay（M30）', () => {
     });
     expect(screen.getByText('JPG')).toBeInTheDocument();
 
-    // 裏のキー操作（ライブラリ・シアター・トリアージ）が遮断される
+    // 背後のキー操作（ライブラリ・シアター・トリアージ）が遮断される
     useTriageStore.setState({ open: true });
     expect(handleLibraryKey(new KeyboardEvent('keydown', { key: 'a' }))).toBe(false);
     expect(handlePlayerKey(new KeyboardEvent('keydown', { key: ' ' }))).toBe(false);
@@ -493,7 +493,7 @@ describe('NearDupOverlay（M30）', () => {
     expect(useNearDupStore.getState().groups.map((g) => g.groupKey)).toEqual(['phash:10,11']);
   });
 
-  it('閉鎖後に完了した変更操作もキャッシュ無効化と裏の一覧更新を実行する', async () => {
+  it('閉鎖後に完了した変更操作もキャッシュ無効化とバックグラウンドの一覧更新を実行する', async () => {
     const unitDef = deferred<number>();
     mockCreateSetUnit.mockImplementationOnce(() => unitDef.promise);
 

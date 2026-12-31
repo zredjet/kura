@@ -666,7 +666,7 @@ export function resetPerspective(): void {
   }
 }
 
-/** 遠近の補正を 1 手 Undo で確定する（`［適用］`・`↵`）。未変更なら 0 手で静かに閉じる。 */
+/** 遠近の補正を 1 回の Undo で確定する（`［適用］`・`↵`）。未変更なら 0 操作で静かに閉じる。 */
 export function confirmPerspective(): boolean {
   const p = useImageStore.getState().perspective;
   if (!p) return false;
@@ -731,7 +731,7 @@ export function cancelPerspective(): boolean {
 export type LiquifyTargetBlockReason =
   'hidden' | 'locked' | 'adjustment' | 'passThrough' | 'resizedGroup' | 'downstreamGeometry';
 
-/** ゆがみ（Y）の現在対象を判定する（平坦背骨・背景・画素／画像／分離グループを許可）。 */
+/** ゆがみ（Y）の現在対象を判定する（平坦メインチェーン・背景・画素／画像／分離グループを許可）。 */
 export function resolveLiquifyTarget(
   layers: EditLayerTreeDto | null | undefined,
   doc: EditorDoc,
@@ -942,7 +942,7 @@ export function liquifyStreamStart(fixedPt: Point): boolean {
   return img.activeRetouch?.gen === gen;
 }
 
-/** ゆがみドラッグ中の `1/256 px` キャンバス座標列をバッファへ積み、単一 in-flight で合流送出する。 */
+/** ゆがみドラッグ中の `1/256 px` キャンバス座標列をバッファへ追加し、単一 in-flight で合流送出する。 */
 export function liquifyStreamMove(fixedPoints: readonly Point[]): void {
   const img = live();
   const stream = img?.activeRetouch;
@@ -956,7 +956,7 @@ export function liquifyStreamMove(fixedPoints: readonly Point[]): void {
   }
 }
 
-/** ゆがみドラッグを終了して 1 手確定する（`pointerup`・FIFO 終了ゲート経由）。 */
+/** ゆがみドラッグを終了して 1 操作確定する（`pointerup`・FIFO 終了ゲート経由）。 */
 export function liquifyStreamEnd(): void {
   const img = live();
   const stream = img?.activeRetouch;
@@ -1000,7 +1000,7 @@ export function cancelLiquifyStream(): boolean {
   return false;
 }
 
-/** 現在の対象に適用されている `image.liquify` ノードのストロークを 1 手 Undo で全消去する（`［すべてリセット］`）。 */
+/** 現在の対象に適用されている `image.liquify` ノードのストロークを 1 回の Undo で全消去する（`［すべてリセット］`）。 */
 export function resetLiquifyForCurrentTarget(): boolean {
   const img = opened();
   if (!img) return false;

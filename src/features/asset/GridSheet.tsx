@@ -56,7 +56,7 @@ export function formOf(asset: AssetDto): GridForm {
 
 /**
  * 解析の推定（`AssetDto.gridEstimate.grid`）で格子の欄を埋めた入力（コマの長さは今の入力のまま）。使うコマの数は推定の
- * 中身のあるセルの数で、すべてのセルに中身があれば空（すべて）。
+ * 内容のあるセルの数で、すべてのセルに内容があれば空（すべて）。
  */
 export function withEstimate(form: GridForm, grid: AssetGridDto): GridForm {
   return {
@@ -103,7 +103,7 @@ export function parseGridForm(form: GridForm): { grid: AssetGridDto; frameMs: nu
   return { grid: { cellW, cellH, offsetX, offsetY, gapX, gapY, count }, frameMs };
 }
 
-/** 格子を確かめる（画像の大きさが分からなければセルの大きさだけ）。問題がなければ null と、セルの列。 */
+/** 格子を確認する（画像の大きさが分からなければセルの大きさだけ）。問題がなければ null と、セルの列。 */
 export function checkGrid(
   grid: AssetGridDto | null,
   width: number | null,
@@ -210,7 +210,7 @@ interface GridSheetProps {
   onClose: () => void;
   /** 保存した・外した（読み直す）。 */
   onSaved: () => void;
-  /** テスト用：描く関数・画像を読む口・時計・装置の画素の比。 */
+  /** テスト用：描く関数・画像を読む API・時計・装置の画素の比。 */
   draw?: DrawFrame;
   overlay?: DrawOverlay;
   load?: (url: string) => Promise<CanvasImageSource>;
@@ -221,7 +221,7 @@ interface GridSheetProps {
 /**
  * 格子のシート（design.md §3.1「格子のシート」。size="sm"）：上にその場のプレビュー（元の画像に格子の線を重ねた
  * ものと、その格子で回したアニメ）、下に数の入力（2 列）。解析の推定（sprite_grid）があれば入力の上に「推定を使う
- * （16 × 16）」の副ボタン（入力欄を埋めるだけで保存しない。自動では当てない。M12）。左に「格子を外す」（設定がある
+ * （16 × 16）」の副ボタン（入力欄を埋めるだけで保存しない。自動では適用しない。M12）。左に「格子を外す」（設定がある
  * とき）、右に「キャンセル」「保存」。
  */
 export function GridSheet({

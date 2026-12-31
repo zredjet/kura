@@ -87,7 +87,7 @@ function ChipMenu<T extends string>({
   );
 }
 
-/** URL を入れて取得を積む欄（Downloads.dc.html の上の面）。判定の結果と、画質・保存先などの選択。 */
+/** URL を入れて取得を投入する欄（Downloads.dc.html の上の面）。判定の結果と、画質・保存先などの選択。 */
 export function AddPanel() {
   const [url, setUrl] = useState('');
   // 判定の結果（どの URL についてのものか）。入力が変わったら古い結果は使わない
@@ -140,7 +140,7 @@ export function AddPanel() {
   const update = (patch: Partial<DownloadOptionsDto>) =>
     setOptions((o) => (o ? { ...o, ...patch } : o));
 
-  // 判定を待たずに積める（終わっていなければ、押したときに判定する）。ツールがないとわかっているときと、
+  // 判定を待たずに投入できる（終わっていなければ、押したときに判定する）。ツールがないとわかっているときと、
   // URL として読めないときだけ止める
   const toolMissing =
     detection !== null &&

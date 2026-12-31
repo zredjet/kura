@@ -1,6 +1,6 @@
 /**
  * レシピの操作（M14 段 7。サイドバーの節・レシピの画面・項目のメニューから）：名前・複製・削除・並べ替え・`.kurarecipe` の
- * 書き出しと読み込み・見本で編集。失敗は知らせのカプセル。
+ * 書き出しと読み込み・見本で編集。失敗は通知のカプセル。
  */
 
 import { askConfirm, askPick, type PickerOption } from '../../components/Overlay/overlayStore';
@@ -26,7 +26,7 @@ import { useRecipeStore } from './recipeStore';
 
 const t = ja.recipes;
 
-/** 失敗を知らせる。 */
+/** 失敗を通知する。 */
 function fail(error: unknown): void {
   notify(ja.common.failed(error instanceof Error ? error.message : String(error)));
 }
@@ -60,7 +60,7 @@ export async function duplicateRecipeAction(recipe: RecipeSummaryDto): Promise<v
   await refreshRecipes();
 }
 
-/** 確かめてから消す（開いていれば、すべての一覧へ）。 */
+/** 確認してから消す（開いていれば、すべての一覧へ）。 */
 export async function deleteRecipeWithConfirm(recipe: RecipeSummaryDto): Promise<void> {
   const ok = await askConfirm({
     title: ja.recipeMenu.deleteTitle,
@@ -139,8 +139,8 @@ export async function sampleOptions(
 }
 
 /**
- * 見本で編集：見本のアイテムを選んでもらい、その元にレシピを当ててエディタで開く（M14 段 7。保存はレシピへ）。今のエディタは
- * 閉じる確かめを通してから閉じる。
+ * 見本で編集：見本のアイテムを選んでもらい、その元にレシピを適用してエディタで開く（M14 段 7。保存はレシピへ）。今のエディタは
+ * 閉じる確認を通してから閉じる。
  */
 export async function editRecipeWithSample(recipeId: number): Promise<void> {
   let media: RecipeMedia;

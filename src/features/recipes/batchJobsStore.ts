@@ -1,6 +1,6 @@
 /**
  * 一括のジョブ（`kind = 'batch'`。M14 段 7）：グリッドの下のカプセルに出す。進捗のイベントを受け、結果（向き・レシピの名前・
- * 件数）を 1 秒に 1 回まで読み直す。当てたアイテムはタイルの詳細を読み直し、別名で作ったアイテムは一覧を読み直す。
+ * 件数）を 1 秒に 1 回まで読み直す。適用したアイテムはタイルの詳細を読み直し、別名で作ったアイテムは一覧を読み直す。
  * ライブラリを開いた・替えたときに終わっていない一括を読むので、一時停止した一括はアプリを開き直しても残る。
  */
 
@@ -49,7 +49,7 @@ let loadSeq = 0;
 let eventSeq = 0;
 const eventSeqById = new Map<number, number>();
 
-/** 結果から、まだ読み直していない当てたアイテムを取り出す（別名は作ったアイテム）。 */
+/** 結果から、まだ読み直していない適用したアイテムを取り出す（別名は作ったアイテム）。 */
 export function freshlySaved(job: number, result: BatchResultDto): number[] {
   const seen = seenSaved.get(job) ?? new Set<number>();
   seenSaved.set(job, seen);
@@ -87,7 +87,7 @@ async function readResult(id: number): Promise<void> {
   }
 }
 
-/** 結果を読み直す（状態が変わったらすぐ、進みだけなら 1 秒に 1 回まで）。 */
+/** 結果を読み直す（状態が変わったらすぐ、進捗だけなら 1 秒に 1 回まで）。 */
 function scheduleRead(id: number, now: boolean): void {
   const pending = timers.get(id);
   if (now) {

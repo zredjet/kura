@@ -11,7 +11,7 @@ export type Queue = PlayQueueDto;
 /** 繰り返し（オフ・全体・1 曲）。 */
 export type RepeatMode = 'off' | 'all' | 'one';
 
-/** 再生に使う要素の共通部分（HTMLMediaElement をそのまま渡せる。テストでは偽物）。 */
+/** 再生に使う要素の共通部分（HTMLMediaElement をそのまま渡せる。テストではダミー）。 */
 export type MediaPort = Pick<
   HTMLMediaElement,
   | 'src'
@@ -29,7 +29,7 @@ export type MediaPort = Pick<
   | 'removeEventListener'
 >;
 
-/** 時計（テストでは偽のタイマーで動かす）。 */
+/** 時計（テストではダミーのタイマーで動かす）。 */
 export interface Clock {
   now(): number;
   setTimeout(fn: () => void, ms: number): number;
@@ -100,7 +100,7 @@ export interface PlayerSnapshot {
   unitLen: number;
 }
 
-/** コントローラが外とやり取りするもの（テストでは偽物）。 */
+/** コントローラが外とやり取りするもの（テストではダミー）。 */
 export interface ControllerDeps {
   clock: Clock;
   /** BGM 用・先読み用の要素を作る（動画・音楽の要素。タグの名前は種類と同じ）。 */
@@ -111,7 +111,7 @@ export interface ControllerDeps {
   report: (report: SlotReport, sessionId: number | null) => Promise<boolean>;
   /** プロキシを先に作ってもらう。 */
   requestProxies: (ids: number[], force: boolean) => Promise<unknown>;
-  /** 再生用の URL。`attempt` は作り直したプロキシを読み直すための印。 */
+  /** 再生用の URL。`attempt` は作り直したプロキシを読み直すための番号。 */
   playUrl: (hash: string, attempt: number) => string;
   /** 画像を先に decode する。 */
   preloadImage: (url: string) => void;

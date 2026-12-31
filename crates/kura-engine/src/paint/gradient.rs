@@ -1,11 +1,11 @@
-//! グラデーションの道具（線形・円形・角度＋凍結 64×64 ブルーノイズ RPDF ディザ。M23 段 2。docs/editing.md §23.3）。
+//! グラデーションのツール（線形・円形・角度＋凍結 64×64 ブルーノイズ RPDF ディザ。M23 段 2。docs/editing.md §23.3）。
 //!
 //! - 線形（`Linear`）・円形（`Radial`）は純整数（`Numeric::Exact`、`target: "*"`）。
 //! - 角度（`Angular`）のみ純 IEEE-754 `f64` 四則の凍結近似 `crate::math::atan2_approx`（`mul_add`・`libm` 不使用）を使い `Numeric::Float`。
 //! - 多点ストップ（2〜32 個）は 16 ビット乗算済み線形補間し、$a_{16} = 0 \implies [0, 0, 0, 0]$ 正規化で黒フリンジを防ぐ。
 //! - 8 ビット形式のディザは凍結 64×64 Void-and-Cluster 表 `BLUE_NOISE_64` の 1 回引き無偏 RPDF を全色チャンネルへ共通適用し、
 //!   アルファチャンネルは非ディザとする（純黒・純白・全 8 ビットフラット色 0% 斑点、中間値 50.0% 無偏）。
-//! - 合成は `imaging::blend_w3c` の純整数 15 モードを `layer.blend` v2・柔らかい筆と完全共有し、`Raster::update_tiles` でタイル並列実行する。
+//! - 合成は `imaging::blend_w3c` の純整数 15 モードを `layer.blend` v2・柔らかいブラシと完全共有し、`Raster::update_tiles` でタイル並列実行する。
 
 use serde::{Deserialize, Serialize};
 
@@ -332,7 +332,7 @@ pub fn check_gradient(
     Ok(())
 }
 
-/// グラデーション 1 回の手間見積もり（フレーム全体の画素数、`MAX_PAINT_WORK` で検査）。
+/// グラデーション 1 回の計算コスト見積もり（フレーム全体の画素数、`MAX_PAINT_WORK` で検査）。
 pub fn gradient_work(w: u64, h: u64) -> u64 {
     w.saturating_mul(h).max(1)
 }

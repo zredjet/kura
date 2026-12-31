@@ -36,7 +36,7 @@ export function isRgbFormat(fmt: string | null | undefined): boolean {
 
 /**
  * `view.nodes`（`Plan::space_chain` 由来）から、`image.convert` を除く有効ノードのうち
- * 最初に `Gray* → Rgb*` または `Indexed8 → Rgba8` へ広げる 1 背骨単位（代表 `repId`）だけを特定する。
+ * 最初に `Gray* → Rgb*` または `Indexed8 → Rgba8` へ広げる 1 メインチェーン単位（代表 `repId`）だけを特定する。
  */
 export function findFirstWidenNode(
   doc: EditorDoc,
@@ -72,7 +72,7 @@ export function findFirstWidenNode(
 }
 
 /**
- * 「操作を追加」の挿入位置（選択中の背骨単位の直後、未選択は末尾）における入力画素形式を求める。
+ * 「操作を追加」の挿入位置（選択中のメインチェーン単位の直後、未選択は末尾）における入力画素形式を求める。
  */
 export function insertFormatAt(
   selected: number | null,

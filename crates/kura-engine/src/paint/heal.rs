@@ -18,7 +18,7 @@ use crate::paint::soft_brush::{
 };
 use crate::value::{PixelFormat, Raster, TILE};
 
-/// 修復ブラシの筆跡外接矩形の面積上限（`1024 × 1024 = 1,048,576` 画素。docs/editing.md §23.4）。
+/// 修復ブラシのストローク外接矩形の面積上限（`1024 × 1024 = 1,048,576` 画素。docs/editing.md §23.4）。
 pub const MAX_HEAL_BBOX_AREA: u64 = 1_048_576;
 
 /// V-cycle の最大段数（最粗格子 `max(w, h) <= 8` まで動的に降りる）。
@@ -62,7 +62,7 @@ pub fn heal_work_bytes(points: &[IPoint], brush: SoftBrush, w: u64, h: u64) -> u
     heal_bbox_area(points, brush, w, h).saturating_mul(64)
 }
 
-/// 修復ブラシ 1 回の手間見積もり（`MAX_PAINT_WORK` で検査）。
+/// 修復ブラシ 1 回の計算コスト見積もり（`MAX_PAINT_WORK` で検査）。
 pub fn heal_work(points: &[IPoint], brush: SoftBrush, w: u64, h: u64) -> u64 {
     let base = crate::paint::soft_brush::soft_stroke_work(points, brush, w, h);
     let area = heal_bbox_area(points, brush, w, h);
@@ -621,7 +621,7 @@ fn populate_coarse_neighbor_bits(
     }
 }
 
-/// 細格子 `prev` から 1 段粗い `MgLevel` を非一様ノード間引きで構築する。
+/// 細格子 `prev` から 1 段階粗い `MgLevel` を非一様ノード間引きで構築する。
 ///
 /// 粗格子での純 Neumann 特異系（$A_c \mathbf{1} = 0$ による発散）を完全に防ぐため、
 /// 1. 細格子ノードが `FLAG_NEUMANN` のとき間引き軸 `±1` 近傍（最大 3×3）に `FLAG_DIRICHLET`

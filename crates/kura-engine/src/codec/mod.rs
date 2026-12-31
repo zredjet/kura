@@ -1,20 +1,20 @@
 //! コーデック（docs/editing.md §9）。ファイルと値のあいだの読み書き。
 //!
-//! - 段（`Tier`）：Kura のバイナリに入る Rust のもの（`Pinned`。版を固定し、結果を約束する）→ macOS の機能（`Platform`。kura-mac が注入）
+//! - 段（`Tier`）：Kura のバイナリに入る Rust のもの（`Pinned`。バージョンを固定し、結果を保証する）→ macOS の機能（`Platform`。kura-mac が注入）
 //!   → 外部の ffmpeg（`External`。kura-core が注入）の順に試し、使ったものの識別子を記録する。
 //! - 外から来たファイルを読むので、確保の前に上限で判断し、第三者のデコーダの境界では panic を受け止めてエラーにする。
-//! - Platform・External のコーデックの識別子は kura の呼び方と変換の約束の版だけを持ち、OS・フレームワーク・ffmpeg の版は
+//! - Platform・External のコーデックの識別子は kura の呼び方と変換の規約のバージョンだけを持ち、OS・フレームワーク・ffmpeg のバージョンは
 //!   `env()`（読み書きの記録の `env`）に出す。作り直しの照合は値のダイジェストで行う（E29）。
-//! - 入力はファイルのパスでも渡せる（[`Decoder::shape_file`]・[`Decoder::decode_file`]。既定は開いて読み口の口に渡す。
+//! - 入力はファイルのパスでも渡せる（[`Decoder::shape_file`]・[`Decoder::decode_file`]。既定は開いてリーダーの API に渡す。
 //!   外部のツールはパスをそのまま渡すために上書きする）。
-//! - 能力の表は [`CodecSet::capabilities`]（`caps.rs`）。Platform の受け口（OS を知らない backend の trait と adapter）は
+//! - 能力の表は [`CodecSet::capabilities`]（`caps.rs`）。Platform のインターフェース（OS を知らない backend の trait と adapter）は
 //!   `platform`。
-//! - 音声は流して読める（M13 段 2。`stream`）：[`Decoder::decode_stream`] は標本を `stream::DecodeOut` に渡し、
-//!   [`CodecSet::decode_stream`] が窓に揃えて呼び手の `stream::DecodeSink` へ流しながら値のダイジェストを取る。音声の
-//!   デコーダの `decode` は同じ道を組み手の形（`stream::collect`）で通す（値は同じ）。
-//! - 音声は流して書ける（M13 段 3）：[`Encoder::encode_stream`] は生産者（`audio::stream::AudioProducer`。計画の出力は
+//! - 音声はストリーミングで読める（M13 段 2。`stream`）：[`Decoder::decode_stream`] はサンプルを `stream::DecodeOut` に渡し、
+//!   [`CodecSet::decode_stream`] が窓に揃えて呼び出し側の `stream::DecodeSink` へ流しながら値のダイジェストを取る。音声の
+//!   デコーダの `decode` は同じ経路を組み立て側の形（`stream::collect`）で通す（値は同じ）。
+//! - 音声はストリーミングで書ける（M13 段 3）：[`Encoder::encode_stream`] は生産者（`audio::stream::AudioProducer`。計画の出力は
 //!   `Engine::output_stream`）を読んで [`WriteSeek`] に書き、[`CodecSet::encode_stream`] が生産者をダイジェストの包みで
-//!   包んで値のダイジェスト（R1）を取る。流して書くエンコーダの `encode` は値の生産者で同じ道を通す（バイト列は 1 つの
+//!   包んで値のダイジェスト（R1）を取る。ストリーミングで書くエンコーダの `encode` は値の生産者で同じ経路を通す（バイト列は 1 つの
 //!   実装で決まる）。ファイルのダイジェスト（R2）は書いたものを読み直して [`FileDigest`] で取る。
 
 pub mod aac;
@@ -96,12 +96,12 @@ pub use stream::{DecodeInfo, DecodeOut, DecodeSink, DigestMode, NullSink};
 pub trait ReadSeek: Read + Seek {}
 impl<T: Read + Seek> ReadSeek for T {}
 
-/// 書ける・シークできる出力（流して書く口 [`Encoder::encode_stream`] の書き先。FLAC は最後に STREAMINFO へ戻って直す）。
+/// 書ける・シークできる出力（ストリーミングで書く API [`Encoder::encode_stream`] の書き先。FLAC は最後に STREAMINFO へ戻って修正する）。
 pub trait WriteSeek: Write + Seek {}
 impl<T: Write + Seek> WriteSeek for T {}
 
-/// シークできない書き先を [`WriteSeek`] にする包み（値を書く `Encoder::encode` が、流して書く実装を通るため）。シークを
-/// 呼ぶと誤り（今の位置を尋ねるだけなら答える）。シークしないエンコーダ（WAV・AIFF・Ogg Vorbis・AAC・MP3）だけが使う。
+/// シークできない書き先を [`WriteSeek`] にする包み（値を書く `Encoder::encode` が、ストリーミングで書く実装を通るため）。シークを
+/// 呼ぶとエラー（今の位置を尋ねるだけなら応答する）。シークしないエンコーダ（WAV・AIFF・Ogg Vorbis・AAC・MP3）だけが使う。
 pub struct NoSeek<'a> {
     out: &'a mut dyn Write,
     pos: u64,
@@ -139,8 +139,8 @@ impl Seek for NoSeek<'_> {
     }
 }
 
-/// `kura-file-v1`（書いたファイルの中身のダイジェスト。R2）を流して取る：blake3("kura-file-v1" のドメイン ‖ 長さ（u64 LE）‖
-/// 中身)。長さを先に決めて、中身を何回に分けて足しても同じ（[`EncodedStamp::file_digest`]）。
+/// `kura-file-v1`（書いたファイルの内容のダイジェスト。R2）を流して取る：blake3("kura-file-v1" のドメイン ‖ 長さ（u64 LE）‖
+/// 内容)。長さを先に決めて、内容を何回に分けて足しても同じ（[`EncodedStamp::file_digest`]）。
 pub struct FileDigest {
     h: Hasher,
     len: u64,
@@ -155,7 +155,7 @@ impl FileDigest {
         Self { h, len, seen: 0 }
     }
 
-    /// 中身を続けて足す。
+    /// 内容を続けて足す。
     pub fn update(&mut self, bytes: &[u8]) {
         self.h.raw(bytes);
         self.seen = self.seen.saturating_add(bytes.len() as u64);
@@ -205,32 +205,32 @@ pub(crate) fn seek_to(src: &mut dyn ReadSeek, pos: u64) -> std::io::Result<()> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Tier {
-    /// Kura のバイナリに入る Rust のもの。版を固定し、結果を約束する（R1・R2）。
+    /// Kura のバイナリに入る Rust のもの。バージョンを固定し、結果を保証する（R1・R2）。
     Pinned,
-    /// macOS の機能。OS の版で結果が変わりうる。
+    /// macOS の機能。OS のバージョンで結果が変わりうる。
     Platform,
-    /// 外部のツール（ffmpeg）。ツールの版で結果が変わりうる。
+    /// 外部のツール（ffmpeg）。ツールのバージョンで結果が変わりうる。
     External,
 }
 
-/// 読み書きした環境（Platform・External だけ。§8.1 の「環境依存」）。版の記録に残し、「なぜ変わったか」の表示と調べ物に使う。
-/// 実装の選び分けには使わない（識別子は kura の呼び方の約束の版だけで、OS・ツールの版を入れない。入れると OS を上げた
+/// 読み書きした環境（Platform・External だけ。§8.1 の「環境依存」）。バージョンの記録に残し、「なぜ変わったか」の表示と調べ物に使う。
+/// 実装の選び分けには使わない（識別子は kura の呼び方の規約のバージョンだけで、OS・ツールのバージョンを入れない。入れると OS を上げた
 /// だけで記録の識別子のデコーダが見つからなくなる）。順序は `BTreeMap` で決まる（正規の JSON で同じ並び）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CodecEnv {
     /// 何を通ったか（`"macOS"`・`"ffmpeg"`）。
     pub tool: String,
-    /// その版（`"26.7 (25G229)"`・`"9.0.2"`）。
+    /// そのバージョン（`"26.7 (25G229)"`・`"9.0.2"`）。
     pub version: String,
-    /// 部品の版などの細目（例 `imageio = "2784.6.4"`、`libavcodec = "63.1.102"`、`codec = "libopus"`、`lame = "4.0"`、
+    /// 部品のバージョンなどの細目（例 `imageio = "2784.6.4"`、`libavcodec = "63.1.102"`、`codec = "libopus"`、`lame = "4.0"`、
     /// `arch = "aarch64"`、`fingerprint = "…"`）。空なら書かない。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub components: BTreeMap<String, String>,
 }
 
 impl CodecEnv {
-    /// 道具と版だけの記録。
+    /// ツールとバージョンだけの記録。
     pub fn new(tool: impl Into<String>, version: impl Into<String>) -> Self {
         Self {
             tool: tool.into(),
@@ -246,18 +246,18 @@ impl CodecEnv {
     }
 }
 
-/// 段の順に形を読むときの 1 つの段（[`CodecSet::shape_path_staged`]。M13 段 2 の検証の直し）。
+/// 段の順に形を読むときの 1 つの段（[`CodecSet::shape_path_staged`]。M13 段 2 の検証後の修正）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PickedStage {
     /// デコーダの識別子。
     pub id: &'static str,
-    /// 頭で数えた、読み手が音声でない部分で持つ量（[`Decoder::held_bytes`]）。
+    /// ヘッダで数えた、リーダーが音声でない部分で持つ量（[`Decoder::held_bytes`]）。
     pub held: Held,
     /// この段で形を読む間の作業領域（[`Decoder::shape_work_bytes`] ＋ `held.open`）。
     pub shape_bytes: u64,
 }
 
-/// 読み取りの記録（版の記録に残す。保存のために読み戻せる）。
+/// 読み取りの記録（バージョンの記録に残す。保存のために読み戻せる）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DecodeStamp {
@@ -267,17 +267,17 @@ pub struct DecodeStamp {
     /// 同じ識別子のデコーダなら、どの環境でも同じ値を読むか（偽なら、初めて保存するとき（保存のジョブが描くのと同じ読み取りから作る。docs/editing.md §9.4）
     /// にアンカーを作る）。
     pub reproducible: bool,
-    /// 読み取った値のダイジェスト（作り直しで照らす。E29）。
+    /// 読み取った値のダイジェスト（作り直しで照合する。E29）。
     pub value_digest: Digest,
     /// 読んだ環境（Platform・External のデコーダの `env()`）。固定の段は `None` で、JSON に書かない（段 9 より前の記録と同じ形）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<CodecEnv>,
 }
 
-/// 音声を源として開いた結果（`CodecSet::open_audio_source`）。
+/// 音声をソースとして開いた結果（`CodecSet::open_audio_source`）。
 #[derive(Debug, Clone)]
 pub struct OpenedSource {
-    /// 遅延の値（チャンクは源の参照）。
+    /// 遅延の値（チャンクはソースの参照）。
     pub value: Value,
     /// 値を読むデコーダの識別子（WAV・AIFF はそのデコーダ、アンカーは `anchor-kura-dec/1`）。遅延の入力の派生の指紋に使う。
     pub decoder: &'static str,
@@ -285,22 +285,22 @@ pub struct OpenedSource {
     pub recorded: Option<DecodeStamp>,
 }
 
-/// 書き出しの記録（版の記録に残す。保存のために読み戻せる。知らない項目は拒む）。
+/// 書き出しの記録（バージョンの記録に残す。保存のために読み戻せる。未知の項目は拒否する）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EncodedStamp {
-    /// 使ったエンコーダ（例 `png-kura-enc/1`）。同じ書き手で書き直すときは `CodecSet::encode_bytes_with` に渡す。
+    /// 使ったエンコーダ（例 `png-kura-enc/1`）。同じライターで書き直すときは `CodecSet::encode_bytes_with` に渡す。
     pub codec: String,
     pub tier: Tier,
     /// 書いた形式の ID。
     pub format: String,
-    /// 確かめて正規の形にした書き出しの設定。
+    /// 確認して正規の形にした書き出しの設定。
     pub options: serde_json::Value,
     pub bytes: u64,
-    /// 書いたファイルの中身のダイジェスト（R2 の確認に使う）。
+    /// 書いたファイルの内容のダイジェスト（R2 の確認に使う）。
     pub file_digest: Digest,
     /// 同じ値・同じ設定なら、どの環境でも同じバイト列を書くか（R2。`Encoder::reproducible`）。偽なら、作り直したファイルの
-    /// バイト列が記録と違っても失敗にせず知らせるだけにする（値は R1 で照らす）。真なら JSON に書かず、書かれていなければ
+    /// バイト列が記録と違っても失敗にせず通知するだけにする（値は R1 で照合する）。真なら JSON に書かず、書かれていなければ
     /// 真として読む（段 9 より前の形）。
     #[serde(default = "always_true", skip_serializing_if = "is_true")]
     pub reproducible: bool,
@@ -319,23 +319,23 @@ fn always_true() -> bool {
 
 /// デコーダ。
 pub trait Decoder: Send + Sync {
-    /// 識別子（例 `png-rs-dec/1`。約束の版を含む）。読む値が変わる変更は版を上げ、旧版を `add_legacy_decoder` で残す（§9.1）。
-    /// Platform・External は kura の呼び方と変換の約束の版だけを持ち（OS・ツールの版は [`Decoder::env`]）、旧版を残さない
-    /// （再現を約束しないので、作り直しはアンカーから読む）。
+    /// 識別子（例 `png-rs-dec/1`。規約のバージョンを含む）。読む値が変わる変更はバージョンを上げ、旧バージョンを `add_legacy_decoder` で残す（§9.1）。
+    /// Platform・External は kura の呼び方と変換の規約のバージョンだけを持ち（OS・ツールのバージョンは [`Decoder::env`]）、旧バージョンを残さない
+    /// （再現を保証しないので、作り直しはアンカーから読む）。
     fn id(&self) -> &'static str;
     fn tier(&self) -> Tier;
     /// 同じ識別子なら、どの環境でも同じ値を読むか。既定は固定の段なら真（OS の機能・外部のツールは偽）。
-    /// 固定の段でも、中で OS の libm を使うもの（SVG）は偽にする。固定の段でないものは真にできない（`add_decoder` が断る）。
+    /// 固定の段でも、中で OS の libm を使うもの（SVG）は偽にする。固定の段でないものは真にできない（`add_decoder` が拒否する）。
     fn reproducible(&self) -> bool {
         self.tier() == Tier::Pinned
     }
-    /// 読む環境（OS・フレームワーク・ツールの版。読み取りの記録の `env` に入る）。既定は `None`（固定の段）。
+    /// 読む環境（OS・フレームワーク・ツールのバージョン。読み取りの記録の `env` に入る）。既定は `None`（固定の段）。
     /// 呼ぶたびにプロセスを起動したり OS に問い合わせたりしない（組み立てたときに調べた値を返す）。
     fn env(&self) -> Option<CodecEnv> {
         None
     }
-    /// 後の版で外す旧版の読み手か（既定は偽）。真なら、kura-core の移し替えのジョブ（`edit::retire`）が、この識別子で読んだ版の
-    /// 入力のうちアンカーのないものに、この読み手で 1 度だけアンカーを作る（M16 段 5。docs/editing.md §9.4）。旧版
+    /// 後のバージョンで外す旧バージョンのリーダーか（既定は偽）。真なら、kura-core の移し替えのジョブ（`edit::retire`）が、この識別子で読んだバージョンの
+    /// 入力のうちアンカーのないものに、このリーダーで 1 度だけアンカーを作る（M16 段 5。docs/editing.md §9.4）。旧バージョン
     /// （`add_legacy_decoder`）にだけ付ける。
     fn retiring(&self) -> bool {
         false
@@ -347,12 +347,12 @@ pub trait Decoder: Send + Sync {
         false
     }
     /// 形 `shape`（[`Decoder::shape`] の結果）の値を読む間に、読んだ値のほかに使う作業領域の見積もり（バイト。§12 の
-    /// メモリの予算。読む前に予算を確保するのに使う）。既定は値の 1 倍（展開した行・平面を値に写す実装が多いので、分からない
-    /// ものは写しを 1 つ持つとみなす）。それより多く持つデコーダ（JPEG のプログレッシブ・ImageIO）が上書きする。
+    /// メモリの予算。読む前に予算を確保するのに使う）。既定は値の 1 倍（展開した行・平面を値にコピーする実装が多いので、分からない
+    /// ものはコピーを 1 つ持つとみなす）。それより多く持つデコーダ（JPEG のプログレッシブ・ImageIO）が上書きする。
     fn work_bytes(&self, _format: &str, shape: &Shape) -> u64 {
         crate::budget::value_bytes(shape)
     }
-    /// 長さ `len` バイトのファイルから読むときの作業領域の見積もり（[`Decoder::work_bytes`] と同じ意味。呼び手がファイルの
+    /// 長さ `len` バイトのファイルから読むときの作業領域の見積もり（[`Decoder::work_bytes`] と同じ意味。呼び出し側がファイルの
     /// 長さを知っているとき）。ファイル全体をメモリに読むデコーダ（aseprite）は長さを足す。既定は長さを見ない
     /// [`Decoder::work_bytes`]。
     fn file_work_bytes(&self, format: &str, shape: &Shape, _len: u64) -> u64 {
@@ -376,7 +376,7 @@ pub trait Decoder: Send + Sync {
         limits: &Limits,
         mon: &dyn Monitor,
     ) -> Result<Value, EngineError>;
-    /// ファイルの形（パスで読む口）。既定はファイルを開いて [`Decoder::shape`] に渡す。外部のツールなど、パスをそのまま
+    /// ファイルの形（パスで読む API）。既定はファイルを開いて [`Decoder::shape`] に渡す。外部のツールなど、パスをそのまま
     /// 渡したいデコーダが上書きする（`CodecSet::shape_path` はこちらを呼ぶ）。
     fn shape_file(
         &self,
@@ -389,7 +389,7 @@ pub trait Decoder: Send + Sync {
         self.shape(&mut src, format, opts, limits)
     }
     /// 中止を見ながら形を返す（`CodecSet` が値を読む前に呼ぶ。中止は `Canceled`）。既定は [`Decoder::shape`]（ヘッダだけ
-    /// 読むもの）。形を決めるのに中身を読むデコーダ（外部のツールで 1 回デコードして数える ffmpeg の段など）が上書きする。
+    /// 読むもの）。形を決めるのに内容を読むデコーダ（外部のツールで 1 回デコードして数える ffmpeg の段など）が上書きする。
     fn shape_monitored(
         &self,
         src: &mut dyn ReadSeek,
@@ -400,7 +400,7 @@ pub trait Decoder: Send + Sync {
     ) -> Result<Shape, EngineError> {
         self.shape(src, format, opts, limits)
     }
-    /// 流して読む読み口（`ReadSeek + Send`）からファイル全体を読み込まずに形を返す（既定は [`Decoder::shape_monitored`]）。
+    /// ストリーミングで読むリーダー（`ReadSeek + Send`）からファイル全体を読み込まずに形を返す（既定は [`Decoder::shape_monitored`]）。
     /// `shape` が全体を読み込むデコーダ（FLAC・Ogg Vorbis・ALAC・AAC）が `Media::Reader` で上書きする。
     fn shape_stream_monitored(
         &self,
@@ -412,7 +412,7 @@ pub trait Decoder: Send + Sync {
     ) -> Result<Shape, EngineError> {
         self.shape_monitored(src, format, opts, limits, mon)
     }
-    /// [`Decoder::shape_monitored`] のパスで読む口。既定は [`Decoder::shape_file`]。
+    /// [`Decoder::shape_monitored`] のパスで読む API。既定は [`Decoder::shape_file`]。
     fn shape_file_monitored(
         &self,
         path: &Path,
@@ -423,8 +423,8 @@ pub trait Decoder: Send + Sync {
     ) -> Result<Shape, EngineError> {
         self.shape_file(path, format, opts, limits)
     }
-    /// ファイルの値（パスで読む口）。既定はファイルを開いて [`Decoder::decode`] に渡す（`CodecSet::decode_path`・
-    /// `decode_with_path` はこちらを呼ぶ）。上書きするときも、読み口の口と同じ値を読むこと。
+    /// ファイルの値（パスで読む API）。既定はファイルを開いて [`Decoder::decode`] に渡す（`CodecSet::decode_path`・
+    /// `decode_with_path` はこちらを呼ぶ）。上書きするときも、リーダーの API と同じ値を読むこと。
     fn decode_file(
         &self,
         path: &Path,
@@ -436,7 +436,7 @@ pub trait Decoder: Send + Sync {
         let mut src = BufReader::new(std::fs::File::open(path)?);
         self.decode(&mut src, format, opts, limits, mon)
     }
-    /// 同一の読み口から複数の [`DecodeOptions`] に対応する形を 1 パスで読む（M22 段 3。docs/editing.md §22.4）。
+    /// 同一のリーダーから複数の [`DecodeOptions`] に対応する形を 1 パスで読む（M22 段 3。docs/editing.md §22.4）。
     /// 既定実装は各 `DecodeOptions` ごとに先頭へシークして [`Decoder::shape_monitored`] を順に呼ぶフォールバック。
     /// 返す列は `opts` と同じ長さ・順序で、個別に [`Decoder::shape`] を呼んだ結果と一致すること。
     fn shapes_batch(
@@ -476,7 +476,7 @@ pub trait Decoder: Send + Sync {
         }
         Ok(out)
     }
-    /// 同一の読み口から複数の [`DecodeOptions`] に対応する値を 1 パスで読む（M22 段 3。docs/editing.md §22.4）。
+    /// 同一のリーダーから複数の [`DecodeOptions`] に対応する値を 1 パスで読む（M22 段 3。docs/editing.md §22.4）。
     /// 既定実装は各 `DecodeOptions` ごとに先頭へシークして [`Decoder::decode`] を順に呼ぶフォールバック。
     /// 返す各値は個別に [`Decoder::decode`] を呼んだ結果と 1 ビット完全一致すること（E74・E29 契約）。
     fn decode_batch(
@@ -516,25 +516,25 @@ pub trait Decoder: Send + Sync {
         }
         Ok(out)
     }
-    /// この形式を、値を丸ごと持たずに流して読むか（M13 段 2。偽なら [`Decoder::decode_stream`] の既定は全体を読んでから
+    /// この形式を、値を丸ごと持たずにストリーミングで読むか（M13 段 2。偽なら [`Decoder::decode_stream`] の既定は全体を読んでから
     /// 流す）。
     fn streams(&self, _format: &str) -> bool {
         false
     }
-    /// 形 `shape`・長さ `len` バイトのファイルを流して読む間の作業領域の見積もり（バイト。窓の作業列とダイジェストの分は
-    /// 呼び手が足す）。既定は流さないデコーダの分（値 ＋ [`Decoder::file_work_bytes`]）。
+    /// 形 `shape`・長さ `len` バイトのファイルをストリーミングで読む間の作業領域の見積もり（バイト。窓の作業列とダイジェストの使用量は
+    /// 呼び出し側が足す）。既定は流さないデコーダの分（値 ＋ [`Decoder::file_work_bytes`]）。
     fn stream_work_bytes(&self, format: &str, shape: &Shape, len: u64) -> u64 {
         crate::budget::value_bytes(shape).saturating_add(self.file_work_bytes(format, shape, len))
     }
-    /// 形を読むのに使う作業領域（バイト。ファイル全体を読んで形を決めるデコーダは長さ `len`）。既定は 0。呼び手は 0 でなければ
+    /// 形を読むのに使う作業領域（バイト。ファイル全体を読んで形を決めるデコーダは長さ `len`）。既定は 0。呼び出し側は 0 でなければ
     /// 形を読む前に確保する。
     fn shape_work_bytes(&self, _format: &str, _len: u64) -> u64 {
         0
     }
-    /// ファイルの頭だけを見て安く数える、この段の読み手が音声でない部分（埋め込みの画像・タグ・箱・コーデックの表）で持つ量
-    /// （M13 段 2 の検証の直し。[`Held`]）。[`Decoder::shape_work_bytes`]・[`Decoder::stream_work_bytes`] には入らないので、
-    /// 呼び手が足す（[`CodecSet::shape_path_staged`]・[`CodecSet::stage_stream_work_bytes`]）。既定は 0（持たないか、
-    /// ファイル全体を読む段で長さに入っているもの）。I/O の誤りのほかは誤りにしない（数えられない頭はそこまでの量）。
+    /// ファイルのヘッダだけを見て安く数える、この段のリーダーが音声でない部分（埋め込みの画像・タグ・ボックス・コーデックの表）で持つ量
+    /// （M13 段 2 の検証後の修正。[`Held`]）。[`Decoder::shape_work_bytes`]・[`Decoder::stream_work_bytes`] には入らないので、
+    /// 呼び出し側が足す（[`CodecSet::shape_path_staged`]・[`CodecSet::stage_stream_work_bytes`]）。既定は 0（持たないか、
+    /// ファイル全体を読む段で長さに入っているもの）。I/O のエラーのほかはエラーにしない（数えられないヘッダはそこまでの量）。
     fn held_bytes(
         &self,
         _src: &mut dyn ReadSeek,
@@ -543,7 +543,7 @@ pub trait Decoder: Send + Sync {
     ) -> Result<Held, EngineError> {
         Ok(Held::default())
     }
-    /// [`Decoder::held_bytes`] のパスで読む口。既定は 0（数えるデコーダが上書きしてファイルを開く。数えないデコーダの
+    /// [`Decoder::held_bytes`] のパスで読む API。既定は 0（数えるデコーダが上書きしてファイルを開く。数えないデコーダの
     /// ためにファイルを開かない）。
     fn held_bytes_file(
         &self,
@@ -553,7 +553,7 @@ pub trait Decoder: Send + Sync {
     ) -> Result<Held, EngineError> {
         Ok(Held::default())
     }
-    /// 流して読む（M13 段 2）：標本を `out` に渡す（`out.begin` → `push_*` → `out.end`）。`shape` は `CodecSet` がこの
+    /// ストリーミングで読む（M13 段 2）：サンプルを `out` に渡す（`out.begin` → `push_*` → `out.end`）。`shape` は `CodecSet` がこの
     /// デコーダで読んだ形。既定は [`Decoder::decode`] で値にしてから流す（流さないデコーダの互換。全体を持つ）。
     #[allow(clippy::too_many_arguments)]
     fn decode_stream(
@@ -569,7 +569,7 @@ pub trait Decoder: Send + Sync {
         let v = self.decode(src, format, opts, limits, mon)?;
         out.put_value(&v)
     }
-    /// [`Decoder::decode_stream`] のパスで読む口。既定はファイルを開いて渡す。
+    /// [`Decoder::decode_stream`] のパスで読む API。既定はファイルを開いて渡す。
     #[allow(clippy::too_many_arguments)]
     fn decode_stream_file(
         &self,
@@ -588,12 +588,12 @@ pub trait Decoder: Send + Sync {
 
 /// エンコーダ。
 pub trait Encoder: Send + Sync {
-    /// 識別子（例 `png-kura-enc/1`。約束の版を含む）。書くバイト列が変わる変更は版を上げる（R2。旧版は残さなくてよい。
-    /// 外した旧版は [`RETIRED_ENCODERS`] に足す）。
+    /// 識別子（例 `png-kura-enc/1`。規約のバージョンを含む）。書くバイト列が変わる変更はバージョンを上げる（R2。旧バージョンは残さなくてよい。
+    /// 外した旧バージョンは [`RETIRED_ENCODERS`] に足す）。
     fn id(&self) -> &'static str;
     fn tier(&self) -> Tier;
     /// 同じ値・同じ設定なら、どの環境でも同じバイト列を書くか（R2）。既定は固定の段なら真。固定の段でないものは真に
-    /// できない（`add_encoder` が断る）。
+    /// できない（`add_encoder` が拒否する）。
     fn reproducible(&self) -> bool {
         self.tier() == Tier::Pinned
     }
@@ -612,10 +612,10 @@ pub trait Encoder: Send + Sync {
     }
     /// 書き出しの設定の記述（UI と検証）。
     fn options(&self, format: &str) -> ParamSchema;
-    /// この設定で実際に保存できるもの（失うものを先に知らせる。§6）。形式の表の能力ではなく、このエンコーダの能力。
+    /// この設定で実際に保存できるもの（失うものを先に通知する。§6）。形式の表の能力ではなく、このエンコーダの能力。
     fn caps(&self, format: &str, opts: &serde_json::Value) -> MetaCaps;
     /// 形 `shape` の値を設定 `opts` で書く間に、値のほかに使う作業領域の見積もり（バイト。§12 のメモリの予算。書き出し先
-    /// `out` に渡すバイト列は含めない）。既定は値の 1 倍（行を詰めた写しを 1 つ持つとみなす）。それより多く持つエンコーダ
+    /// `out` に渡すバイト列は含めない）。既定は値の 1 倍（行を詰めたコピーを 1 つ持つとみなす）。それより多く持つエンコーダ
     /// （PNG・JPEG・Vorbis）が上書きする。
     fn work_bytes(&self, _format: &str, shape: &Shape, _opts: &serde_json::Value) -> u64 {
         crate::budget::value_bytes(shape)
@@ -629,23 +629,23 @@ pub trait Encoder: Send + Sync {
         out: &mut dyn std::io::Write,
         mon: &dyn Monitor,
     ) -> Result<u64, EngineError>;
-    /// この形式を流して書けるか（[`Encoder::encode_stream`] を実装しているか。M13 段 3）。既定は偽。
+    /// この形式をストリーミングで書けるか（[`Encoder::encode_stream`] を実装しているか。M13 段 3）。既定は偽。
     fn streams(&self, _format: &str) -> bool {
         false
     }
-    /// 流して書くときに生産者を全体で流す回数（進捗の重み。Ogg Vorbis は後ろ向き・前向きの 2）。既定は 1。
+    /// ストリーミングで書くときに生産者を全体で流す回数（進捗の重み。Ogg Vorbis は後ろ向き・前向きの 2）。既定は 1。
     fn stream_passes(&self, _format: &str, _opts: &serde_json::Value) -> u32 {
         1
     }
-    /// 流して書く間の作業領域（生産者の窓・書き先に渡したバイト列は含めない）。既定は値を書くときの作業領域 ＋ 値の 1 倍
+    /// ストリーミングで書く間の作業領域（生産者の窓・書き先に渡したバイト列は含めない）。既定は値を書くときの作業領域 ＋ 値の 1 倍
     /// （流さないエンコーダの見積もりとして多めに）。
     fn stream_work_bytes(&self, format: &str, shape: &Shape, opts: &serde_json::Value) -> u64 {
         self.work_bytes(format, shape, opts)
             .saturating_add(crate::budget::value_bytes(shape))
     }
-    /// 流して書く（M13 段 3）：生産者 `src` を（区間を選んで何度でも）流して読み、`out` に書いて書いたバイト数を返す。
-    /// バイト列は同じ値を `encode` で書いたものと同じ（E43）。呼び手（`CodecSet::encode_stream`）が生産者をダイジェストの
-    /// 包みで包み、全体を 1 度は流したことを確かめる。既定は `Unsupported`。
+    /// ストリーミングで書く（M13 段 3）：生産者 `src` を（区間を選んで何度でも）ストリーミングで読み、`out` に書いて書いたバイト数を返す。
+    /// バイト列は同じ値を `encode` で書いたものと同じ（E43）。呼び出し側（`CodecSet::encode_stream`）が生産者をダイジェストの
+    /// ラッパーで包み、全体を 1 度は流したことを確認する。既定は `Unsupported`。
     fn encode_stream(
         &self,
         _src: &mut dyn crate::audio::stream::AudioProducer,
@@ -655,25 +655,25 @@ pub trait Encoder: Send + Sync {
         _mon: &dyn Monitor,
     ) -> Result<u64, EngineError> {
         Err(EngineError::Unsupported(format!(
-            "{} は {format} を流して書けません",
+            "{} は {format} をストリーミングで書けません",
             self.id()
         )))
     }
 }
 
-/// 流して書いた結果（[`CodecSet::encode_stream`]）：書き出しの記録（ファイルのダイジェストを除く）と、流した標本の値の
-/// ダイジェスト（R1）。ファイルのダイジェスト（R2）は呼び手が書いたものを読み直して取る（FLAC は最後にヘッダを直すので、
+/// ストリーミングで書いた結果（[`CodecSet::encode_stream`]）：書き出しの記録（ファイルのダイジェストを除く）と、流したサンプルの値の
+/// ダイジェスト（R1）。ファイルのダイジェスト（R2）は呼び出し側が書いたものを読み直して取る（FLAC は最後にヘッダを修正するので、
 /// 書きながらは取れない）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct StreamEncoded {
     pub codec: String,
     pub tier: Tier,
     pub format: String,
-    /// 確かめて正規の形にした書き出しの設定。
+    /// 確認して正規の形にした書き出しの設定。
     pub options: serde_json::Value,
     /// 書いたバイト数。
     pub bytes: u64,
-    /// 流した標本の値のダイジェスト（`kura-pcm-v1`。`render` の出力の `Value::digest` と同じ）。
+    /// 流したサンプルの値のダイジェスト（`kura-pcm-v1`。`render` の出力の `Value::digest` と同じ）。
     pub value_digest: Digest,
     pub reproducible: bool,
     pub env: Option<CodecEnv>,
@@ -731,22 +731,22 @@ pub struct PinnedOptions {
     pub svg_fonts: Option<SvgFonts>,
 }
 
-/// 退いた固定のエンコーダの識別子（書くバイト列の約束を新しい識別子に譲り、このビルドにはないもの。§9.1・ADR-224）。
-/// 記録がこれらの書き手の版は、GC が作り直した値だけで照らして手放し（[`CodecSet::is_retired_encoder`]）、版に戻すは今の組の
-/// 同じ形式の書き手で書き直す（同じ値・新しいバイト列）。足すだけで、消さない。
+/// 退いた固定のエンコーダの識別子（書くバイト列の規約を新しい識別子に譲り、このビルドにはないもの。§9.1・ADR-224）。
+/// 記録がこれらのライターのバージョンは、GC が作り直した値だけで照合して手放し（[`CodecSet::is_retired_encoder`]）、バージョンに戻すは現在のセットの
+/// 同じ形式のライターで書き直す（同じ値・新しいバイト列）。足すだけで、消さない。
 /// - `png-rs-enc/1`：png クレート 0.18.1 の書き出し（M16 段 7 で自作の `png-kura-enc/1` に替えた）。
 /// - `gif-rs-enc/1`：gif クレート 0.14.2 の書き出し（M16 段 8 で自作の `gif-kura-enc/1` に替えた）。
 pub const RETIRED_ENCODERS: &[&str] = &["png-rs-enc/1", "gif-rs-enc/1"];
 
-/// 外した固定のデコーダの識別子（読む値の約束ごと、このビルドから外したもの。§9.1・§9.4・ADR-227）。記録がこれらの読み手の版の
+/// 外した固定のデコーダの識別子（読む値の規約ごと、このビルドから外したもの。§9.1・§9.4・ADR-227）。記録がこれらのリーダーのバージョンの
 /// 入力は、アンカーがあればアンカーから作り直し、なければ `Mismatch::DecoderGone`（`recorded::read_recorded`）。同じ識別子の
-/// デコーダはもう足せない（[`CodecSet::add_decoder`]・[`CodecSet::add_legacy_decoder`] が断る。記録の識別子が別の読み方を
+/// デコーダはもう足せない（[`CodecSet::add_decoder`]・[`CodecSet::add_legacy_decoder`] が拒否する。記録の識別子が別の読み方を
 /// 指さないように）。足すだけで、消さない。
 /// - `ogg-vorbis-symphonia-dec/3`・`m4a-aac-symphonia-dec/2`・`aac-adts-symphonia-dec/2`：symphonia 0.6.1 の Ogg Vorbis・AAC-LC
-///   （超越関数を libm に差し替えた写し）。M16 段 2・4 で自作（`ogg-vorbis-kura-dec/1`・`m4a-aac-kura-dec/1`・
-///   `aac-adts-kura-dec/1`）に替えて旧版の読み手に残し、段 5 の移し替えのジョブでアンカーに移してから、段 10 で外した。
-/// - `ogg-vorbis-symphonia-dec/1`・`/2`・`m4a-aac-symphonia-dec/1`・`aac-adts-symphonia-dec/1`：M10 の段 6〜9 で版を上げた
-///   ときに残さなかった前の版（版の記録（M12）より前なので、版の入力の記録にはない）。
+///   （超越関数を libm に差し替えたコピー）。M16 段 2・4 で自作（`ogg-vorbis-kura-dec/1`・`m4a-aac-kura-dec/1`・
+///   `aac-adts-kura-dec/1`）に替えて旧バージョンのリーダーに残し、段 5 の移し替えのジョブでアンカーに移してから、段 10 で外した。
+/// - `ogg-vorbis-symphonia-dec/1`・`/2`・`m4a-aac-symphonia-dec/1`・`aac-adts-symphonia-dec/1`：M10 の段 6〜9 でバージョンを上げた
+///   ときに残さなかった前のバージョン（バージョンの記録（M12）より前なので、バージョンの入力の記録にはない）。
 pub const RETIRED_DECODERS: &[&str] = &[
     "ogg-vorbis-symphonia-dec/3",
     "m4a-aac-symphonia-dec/2",
@@ -757,11 +757,11 @@ pub const RETIRED_DECODERS: &[&str] = &[
     "aac-adts-symphonia-dec/1",
 ];
 
-/// 形式ごとに、段の順に試すコーデックの組。
+/// 形式ごとに、段の順に試すコーデックセット。
 #[derive(Clone, Default)]
 pub struct CodecSet {
     decoders: Vec<Arc<dyn Decoder>>,
-    /// 旧版のデコーダ（ふつうの読み取りでは選ばない。記録した識別子で作り直すときだけ使う）。
+    /// 旧バージョンのデコーダ（ふつうの読み取りでは選ばない。記録した識別子で作り直すときだけ使う）。
     legacy_decoders: Vec<Arc<dyn Decoder>>,
     encoders: Vec<Arc<dyn Encoder>>,
 }
@@ -804,7 +804,7 @@ impl CodecSet {
                 Arc::new(cube::CubeCodec),
                 Arc::new(anchor::AnchorDecoder),
             ],
-            // 旧版：PNG の /1（M16 段 2・4 で自作に替えた symphonia の Ogg Vorbis・AAC は、段 5 でアンカーに移してから段 10 で
+            // 旧バージョン：PNG の /1（M16 段 2・4 で自作に替えた symphonia の Ogg Vorbis・AAC は、段 5 でアンカーに移してから段 10 で
             // 外した。[`RETIRED_DECODERS`]）
             legacy_decoders: png::legacy_decoders(),
             encoders: vec![
@@ -820,8 +820,8 @@ impl CodecSet {
         }
     }
 
-    /// 旧版のデコーダを足す（読む値を変えた版を上げたとき、前の版を残す。ふつうの読み取りでは選ばない）。同じ識別子と外した
-    /// 識別子（[`RETIRED_DECODERS`]）は断る。
+    /// 旧バージョンのデコーダを足す（読む値を変えたバージョンを上げたとき、前のバージョンを残す。ふつうの読み取りでは選ばない）。同じ識別子と外した
+    /// 識別子（[`RETIRED_DECODERS`]）は拒否する。
     pub fn add_legacy_decoder(&mut self, d: Arc<dyn Decoder>) -> Result<(), EngineError> {
         self.check_new_decoder(d.id())?;
         self.legacy_decoders.push(d);
@@ -831,7 +831,7 @@ impl CodecSet {
     fn check_new_decoder(&self, id: &str) -> Result<(), EngineError> {
         if RETIRED_DECODERS.contains(&id) {
             return Err(EngineError::Internal(format!(
-                "外した識別子のデコーダは足せません（{id}）。記録の識別子が別の読み方を指すことになります"
+                "外した識別子のデコーダは追加できません（{id}）。記録の識別子が別の読み方を指すことになります"
             )));
         }
         if self.decoder_by_id(id).is_some() {
@@ -842,7 +842,7 @@ impl CodecSet {
         Ok(())
     }
 
-    /// 識別子でデコーダを探す（今の版と旧版の両方から）。
+    /// 識別子でデコーダを探す（今のバージョンと旧バージョンの両方から）。
     pub fn decoder_by_id(&self, id: &str) -> Option<&Arc<dyn Decoder>> {
         self.decoders
             .iter()
@@ -855,21 +855,21 @@ impl CodecSet {
         self.encoders.iter().find(|e| e.id() == id)
     }
 
-    /// 退いた固定のエンコーダ（[`RETIRED_ENCODERS`]）で、この組にないものか。記録がこの書き手の版は、GC が値だけで照らして
-    /// 手放す（バイト列は比べない）。この環境にないだけの書き手（Platform・External）は退いたものではない（今までどおり次回へ）。
+    /// 退いた固定のエンコーダ（[`RETIRED_ENCODERS`]）で、この組にないものか。記録がこのライターのバージョンは、GC が値だけで照合して
+    /// 手放す（バイト列は比べない）。この環境にないだけのライター（Platform・External）は退いたものではない（今までどおり次回へ）。
     pub fn is_retired_encoder(&self, id: &str) -> bool {
         RETIRED_ENCODERS.contains(&id) && self.encoder_by_id(id).is_none()
     }
 
     /// デコーダを足す（Platform・External。段の順に並べ直す。同じ段なら足した順）。同じ識別子と外した識別子
-    /// （[`RETIRED_DECODERS`]）は断る。
-    /// 固定の段でないのに値の再現を約束する（`reproducible()` が真）デコーダも断る（記録を偽れないように。アンカーを作らない
+    /// （[`RETIRED_DECODERS`]）は拒否する。
+    /// 固定の段でないのに値の再現を保証する（`reproducible()` が真）デコーダも拒否する（記録を偽れないように。アンカーを作らない
     /// ことになるため）。
     pub fn add_decoder(&mut self, d: Arc<dyn Decoder>) -> Result<(), EngineError> {
         self.check_new_decoder(d.id())?;
         if d.tier() != Tier::Pinned && d.reproducible() {
             return Err(EngineError::Internal(format!(
-                "固定の段でないデコーダは値の再現を約束できません（{}）",
+                "固定の段でないデコーダは値の再現を保証できません（{}）",
                 d.id()
             )));
         }
@@ -878,9 +878,9 @@ impl CodecSet {
         Ok(())
     }
 
-    /// 今の版のデコーダを、同じ識別子・段・再現の約束・環境のものに差し替え、前のものを返す（並びは変えない。旧版は差し替え
-    /// ない）。読み方の約束を保ったまま、読む場所だけを変える口（固定の段の SVG を別のプロセスで読む kura-core の
-    /// `svg_worker`。決定 23）。読み取りの記録（`DecodeStamp`）は差し替えたものの識別子・段・約束で付くので、前と同じになる。
+    /// 今のバージョンのデコーダを、同じ識別子・段・再現の規約・環境のものに差し替え、前のものを返す（並びは変えない。旧バージョンは差し替え
+    /// ない）。読み方の規約を保ったまま、読む場所だけを変える API（固定の段の SVG を別のプロセスで読む kura-core の
+    /// `svg_worker`。決定 23）。読み取りの記録（`DecodeStamp`）は差し替えたものの識別子・段・規約で付くので、前と同じになる。
     pub fn replace_decoder(
         &mut self,
         d: Arc<dyn Decoder>,
@@ -896,13 +896,13 @@ impl CodecSet {
             || slot.env() != d.env()
         {
             return Err(EngineError::Internal(format!(
-                "デコーダ {id} の段・再現の約束・環境が違うので差し替えられません"
+                "デコーダ {id} の段・再現の規約・環境が違うので差し替えられません"
             )));
         }
         Ok(std::mem::replace(slot, d))
     }
 
-    /// エンコーダを足す（段の順に並べ直す）。同じ識別子と、固定の段でないのにバイト列の再現（R2）を約束するものは断る。
+    /// エンコーダを足す（段の順に並べ直す）。同じ識別子と、固定の段でないのにバイト列の再現（R2）を保証するものは拒否する。
     pub fn add_encoder(&mut self, e: Arc<dyn Encoder>) -> Result<(), EngineError> {
         if self.encoder_by_id(e.id()).is_some() {
             return Err(EngineError::Internal(format!(
@@ -912,7 +912,7 @@ impl CodecSet {
         }
         if e.tier() != Tier::Pinned && e.reproducible() {
             return Err(EngineError::Internal(format!(
-                "固定の段でないエンコーダはバイト列の再現を約束できません（{}）",
+                "固定の段でないエンコーダはバイト列の再現を保証できません（{}）",
                 e.id()
             )));
         }
@@ -929,8 +929,8 @@ impl CodecSet {
             .collect()
     }
 
-    /// 後の版で外す旧版の読み手の識別子（[`Decoder::retiring`] が真の旧版。足した順）。移し替えのジョブが、この識別子で
-    /// 読んだ版の入力にアンカーを作る（M16 段 5）。
+    /// 後のバージョンで外す旧バージョンのリーダーの識別子（[`Decoder::retiring`] が真の旧バージョン。足した順）。移し替えのジョブが、この識別子で
+    /// 読んだバージョンの入力にアンカーを作る（M16 段 5）。
     pub fn retiring_ids(&self) -> Vec<&'static str> {
         self.legacy_decoders
             .iter()
@@ -939,7 +939,7 @@ impl CodecSet {
             .collect()
     }
 
-    /// この形式を読むデコーダ（今の版の段の順に続けて、旧版も）。ファズと照合で使う。
+    /// この形式を読むデコーダ（今のバージョンの段の順に続けて、旧バージョンも）。ファズと照合で使う。
     pub fn all_decoders_for(&self, format: &str) -> Vec<&Arc<dyn Decoder>> {
         self.decoders
             .iter()
@@ -981,7 +981,7 @@ impl CodecSet {
             .map_or(0, |e| e.work_bytes(format, shape, opts))
     }
 
-    /// 段の順に `shape` を試し、扱えないと答えたもの（`Unsupported`）は次へ回す。読めたデコーダと形を返す。
+    /// 段の順に `shape` を試し、扱えないと応答したもの（`Unsupported`）は次へ回す。読めたデコーダと形を返す。
     fn pick(
         &self,
         input: &mut Input<'_>,
@@ -1010,7 +1010,7 @@ impl CodecSet {
         Err(last)
     }
 
-    /// 段の順に `shapes_batch` を試し、扱えないと答えたもの（`Unsupported`）は次へ回す。
+    /// 段の順に `shapes_batch` を試し、扱えないと応答したもの（`Unsupported`）は次へ回す。
     fn pick_batch(
         &self,
         input: &mut Input<'_>,
@@ -1051,7 +1051,7 @@ impl CodecSet {
         Err(last)
     }
 
-    /// 同一の読み口から複数の [`DecodeOptions`] に対応する形を 1 パスで読む（M22 段 3）。
+    /// 同一のリーダーから複数の [`DecodeOptions`] に対応する形を 1 パスで読む（M22 段 3）。
     pub fn shapes_batch(
         &self,
         src: &mut dyn ReadSeek,
@@ -1083,7 +1083,7 @@ impl CodecSet {
         Ok((shapes, d.id()))
     }
 
-    /// 読み口の形（ヘッダだけ）。段の順に試し、読めたデコーダの識別子と、上限で確かめた形を返す。
+    /// リーダーの形（ヘッダだけ）。段の順に試し、読めたデコーダの識別子と、上限で確認した形を返す。
     pub fn shape(
         &self,
         src: &mut dyn ReadSeek,
@@ -1107,7 +1107,7 @@ impl CodecSet {
         self.shape_path_monitored(path, format, opts, limits, &NoMonitor)
     }
 
-    /// [`CodecSet::shape_path`] の、中止を見る口（各デコーダの [`Decoder::shape_file_monitored`] に `mon` を渡す。中止は
+    /// [`CodecSet::shape_path`] の、中止を見る API（各デコーダの [`Decoder::shape_file_monitored`] に `mon` を渡す。中止は
     /// `Canceled`）。形を決めるのに時間のかかりうるデコーダ（別のプロセスで読む SVG・ffmpeg の段）を、ジョブの中止で止める。
     pub fn shape_path_monitored(
         &self,
@@ -1123,8 +1123,8 @@ impl CodecSet {
     }
 
     /// ファイルの形を、形式 `format` の最初の段だけで読む（後ろの段へ回さない。その段が読めなければ `Unsupported` のまま）。
-    /// 遅延の源で開くかを決める固定の段の WAV・AIFF の見出しを読む口：形を読むのにファイル全体を読む段・全体をデコードして
-    /// 数える段（Platform・ffmpeg）を、予算の外で動かさない（呼び手は `Unsupported` なら [`CodecSet::shape_path_staged`] で読む）。
+    /// 遅延のソースで開くかを決める固定の段の WAV・AIFF の見出しを読む API：形を読むのにファイル全体を読む段・全体をデコードして
+    /// 数える段（Platform・ffmpeg）を、予算の外で動かさない（呼び出し側は `Unsupported` なら [`CodecSet::shape_path_staged`] で読む）。
     pub fn shape_path_first(
         &self,
         path: &Path,
@@ -1150,7 +1150,7 @@ impl CodecSet {
         Ok((shape, d.id()))
     }
 
-    /// 段の順に読む（読み口かパス）。
+    /// 段の順に読む（リーダーかパス）。
     fn decode_any(
         &self,
         input: &mut Input<'_>,
@@ -1169,12 +1169,12 @@ impl CodecSet {
         Err(last)
     }
 
-    /// 音声を源として開く（M13 段 1。docs/editing.md §9.11）：直接シークして読める形式（WAV・AIFF・アンカーの中の f32 WAV）
-    /// なら、ヘッダとメタデータだけを読んで遅延の値（チャンクを読むときに `opener` で開いた読み口から読む）を返す。値は
-    /// `decode` と同じ（同じヘッダの読み・同じ標本の変換）。それ以外の形式・この組の最初のデコーダが固定の段の WAV・AIFF・
-    /// アンカーのデコーダでないとき・標本の変換が単純でない変種（`Unsupported`）は None（呼び手は作業用のファイルへ
-    /// 回す）。開くときに全体を読まないので、アンカーの値のダイジェストはここでは照らさない（保存の流れで照らす）。
-    /// `lru_bytes` は源の LRU の上限（予算で数える）。
+    /// 音声をソースとして開く（M13 段 1。docs/editing.md §9.11）：直接シークして読める形式（WAV・AIFF・アンカーの中の f32 WAV）
+    /// なら、ヘッダとメタデータだけを読んで遅延の値（チャンクを読むときに `opener` で開いたリーダーから読む）を返す。値は
+    /// `decode` と同じ（同じヘッダの読み・同じサンプルの変換）。それ以外の形式・この組の最初のデコーダが固定の段の WAV・AIFF・
+    /// アンカーのデコーダでないとき・サンプルの変換が単純でない変種（`Unsupported`）は None（呼び出し側は作業用のファイルへ
+    /// 回す）。開くときに全体を読まないので、アンカーの値のダイジェストはここでは照合しない（ストリーミング保存で照合する）。
+    /// `lru_bytes` はソースの LRU の上限（予算で数える）。
     pub fn open_audio_source(
         &self,
         opener: &crate::audio::source::Opener,
@@ -1194,8 +1194,8 @@ impl CodecSet {
         }
     }
 
-    /// 読む。段の順に試し、`shape` か `decode` で扱えないと答えたもの（`Unsupported`）は次の段へ回す。
-    /// 形を上限で確かめてから中身を読み、読み取りの記録を返す。
+    /// 読む。段の順に試し、`shape` か `decode` で扱えないと応答したもの（`Unsupported`）は次の段へ回す。
+    /// 形を上限で確認してから内容を読み、読み取りの記録を返す。
     pub fn decode(
         &self,
         src: &mut dyn ReadSeek,
@@ -1207,7 +1207,7 @@ impl CodecSet {
         self.decode_any(&mut Input::Reader(src), format, opts, limits, mon)
     }
 
-    /// 記録の識別子のデコーダ（旧版を含む）。
+    /// 記録の識別子のデコーダ（旧バージョンを含む）。
     fn recorded_decoder(&self, id: &str, format: &str) -> Result<&Arc<dyn Decoder>, EngineError> {
         self.decoder_by_id(id)
             .filter(|d| d.can_decode(format))
@@ -1216,7 +1216,7 @@ impl CodecSet {
             })
     }
 
-    /// 記録した識別子のデコーダ（旧版を含む）で読む。作り直しで、版の記録と同じ読み方をするときに使う（§8.4・§9.1）。
+    /// 記録した識別子のデコーダ（旧バージョンを含む）で読む。作り直しで、バージョンの記録と同じ読み方をするときに使う（§8.4・§9.1）。
     pub fn decode_with(
         &self,
         id: &str,
@@ -1242,7 +1242,7 @@ impl CodecSet {
         self.decode_any(&mut Input::Path(path), format, opts, limits, mon)
     }
 
-    /// 段の順に 1 パス一括で読む（読み口かパス）。
+    /// 段の順に 1 パス一括で読む（リーダーかパス）。
     fn decode_any_batch(
         &self,
         input: &mut Input<'_>,
@@ -1264,7 +1264,7 @@ impl CodecSet {
         Err(last)
     }
 
-    /// 同一の読み口から複数の [`DecodeOptions`] を 1 パスで読む（M22 段 3。docs/editing.md §22.4）。
+    /// 同一のリーダーから複数の [`DecodeOptions`] を 1 パスで読む（M22 段 3。docs/editing.md §22.4）。
     /// 各要素の `(Value, DecodeStamp)` は個別 [`CodecSet::decode`] と 1 ビット完全一致する。
     pub fn decode_batch(
         &self,
@@ -1289,7 +1289,7 @@ impl CodecSet {
         self.decode_any_batch(&mut Input::Path(path), format, opts, limits, mon)
     }
 
-    /// 記録した識別子のデコーダ（旧版を含む）で同一読み口から複数の [`DecodeOptions`] を 1 パスで読む（M22 段 3）。
+    /// 記録した識別子のデコーダ（旧バージョンを含む）で同一リーダーから複数の [`DecodeOptions`] を 1 パスで読む（M22 段 3）。
     pub fn decode_with_batch(
         &self,
         id: &str,
@@ -1303,7 +1303,7 @@ impl CodecSet {
         decode_batch_one(d, &mut Input::Reader(src), format, opts, limits, mon)
     }
 
-    /// 記録した識別子のデコーダ（旧版を含む）で同一ファイルから複数の [`DecodeOptions`] を 1 パスで読む（M22 段 3）。
+    /// 記録した識別子のデコーダ（旧バージョンを含む）で同一ファイルから複数の [`DecodeOptions`] を 1 パスで読む（M22 段 3）。
     pub fn decode_with_path_batch(
         &self,
         id: &str,
@@ -1317,7 +1317,7 @@ impl CodecSet {
         decode_batch_one(d, &mut Input::Path(path), format, opts, limits, mon)
     }
 
-    /// 記録した識別子のデコーダ（旧版を含む）でファイルを読む（[`CodecSet::decode_with`] のパスの版）。
+    /// 記録した識別子のデコーダ（旧バージョンを含む）でファイルを読む（[`CodecSet::decode_with`] のパスのバージョン）。
     pub fn decode_with_path(
         &self,
         id: &str,
@@ -1331,9 +1331,9 @@ impl CodecSet {
         decode_one(d, &mut Input::Path(path), format, opts, limits, mon)
     }
 
-    /// 形 `shape`・長さ `len` バイトのファイルを `format` から流して読む間のデコーダの作業領域の見積もり（この形式を読む
-    /// デコーダの [`Decoder::stream_work_bytes`] の最大。窓の作業列・ダイジェストの分は呼び手が足す）。段の最大なので、
-    /// ファイル全体を読む後ろの段（AudioToolbox）があれば長さが入り、読み手が持つ埋め込みの画像（[`Decoder::held_bytes`]）は
+    /// 形 `shape`・長さ `len` バイトのファイルを `format` からストリーミングで読む間のデコーダの作業領域の見積もり（この形式を読む
+    /// デコーダの [`Decoder::stream_work_bytes`] の最大。窓の作業列・ダイジェストの使用量は呼び出し側が足す）。段の最大なので、
+    /// ファイル全体を読む後ろの段（AudioToolbox）があれば長さが入り、リーダーが持つ埋め込みの画像（[`Decoder::held_bytes`]）は
     /// 入らない。ファイルを読む見積もりは、実際に読む段で数える [`CodecSet::stage_stream_work_bytes`] を使う。
     pub fn decode_stream_work_bytes(&self, format: &str, shape: &Shape, len: u64) -> u64 {
         self.decoders_for(format)
@@ -1354,10 +1354,10 @@ impl CodecSet {
     }
 
     /// ファイルの形を段の順に読み（[`CodecSet::shape_path_monitored`] と同じ段・同じ形）、各段で形を読む前に `prepare` に
-    /// その段（識別子・頭で数えた保持の量・形を読む間の作業領域）を渡す（M13 段 2 の検証の直し。呼び手は、その段で形を
-    /// 読む分の予算を確保し直す。`prepare` の誤りはそのまま返す）。`after` があれば、その識別子の段より後ろの段から試す
-    /// （流して読んだ段が `Unsupported` を返したときに、次の段を読む。段の順で `decode_stream_path` と同じ段に当たる）。
-    /// 読めた形（上限で確かめたもの）とその段を返す。
+    /// その段（識別子・ヘッダで数えた保持の量・形を読む間の作業領域）を渡す（M13 段 2 の検証後の修正。呼び出し側は、その段で形を
+    /// 読むために必要な量の予算を確保し直す。`prepare` のエラーはそのまま返す）。`after` があれば、その識別子の段より後ろの段から試す
+    /// （ストリーミングで読んだ段が `Unsupported` を返したときに、次の段を読む。段の順で `decode_stream_path` と同じ段に該当する）。
+    /// 読めた形（上限で確認したもの）とその段を返す。
     #[allow(clippy::too_many_arguments)]
     pub fn shape_path_staged(
         &self,
@@ -1403,8 +1403,8 @@ impl CodecSet {
         Err(last)
     }
 
-    /// 開いた読み口（検証済みファイルハンドル等）の形を段の順に読む（[`CodecSet::shape_path_staged`] の読み口版。
-    /// パスを再解決せず、呼び手が開いた `src` を先頭へ巻き戻しながら各段で調べることで TOCTOU を防ぐ）。
+    /// 開いたリーダー（検証済みファイルハンドル等）の形を段の順に読む（[`CodecSet::shape_path_staged`] のリーダー版。
+    /// パスを再解決せず、呼び出し側が開いた `src` を先頭へ巻き戻しながら各段で調べることで TOCTOU を防ぐ）。
     #[allow(clippy::too_many_arguments)]
     pub fn shape_reader_staged(
         &self,
@@ -1452,9 +1452,9 @@ impl CodecSet {
         Err(last)
     }
 
-    /// 段 `stage`（[`CodecSet::shape_path_staged`] が返したもの）で、形 `shape`・長さ `len` バイトのファイルを流して読む間の
-    /// デコーダの作業領域（その段の [`Decoder::stream_work_bytes`] ＋ 頭で数えた保持の量。窓の作業列・ダイジェストの分は
-    /// 呼び手が足す）。その段のデコーダがなければ、段の最大に保持の量を足したもの。
+    /// 段 `stage`（[`CodecSet::shape_path_staged`] が返したもの）で、形 `shape`・長さ `len` バイトのファイルをストリーミングで読む間の
+    /// デコーダの作業領域（その段の [`Decoder::stream_work_bytes`] ＋ ヘッダで数えた保持の量。窓の作業列・ダイジェストの使用量は
+    /// 呼び出し側が足す）。その段のデコーダがなければ、段の最大に保持の量を足したもの。
     pub fn stage_stream_work_bytes(
         &self,
         stage: &PickedStage,
@@ -1470,7 +1470,7 @@ impl CodecSet {
             .saturating_add(stage.held.decode)
     }
 
-    /// 流して読む（M13 段 2）：段の順に試し（`Unsupported` は次の段へ。`sink.begin` が呼び直される）、標本を窓に揃えて
+    /// ストリーミングで読む（M13 段 2）：段の順に試し（`Unsupported` は次の段へ。`sink.begin` が呼び直される）、サンプルを窓に揃えて
     /// `sink` へ流しながら値のダイジェストを取り、読み取りの記録（[`CodecSet::decode`] と同じもの）を返す。
     pub fn decode_stream(
         &self,
@@ -1491,7 +1491,7 @@ impl CodecSet {
         )
     }
 
-    /// [`CodecSet::decode_stream`] のパスで読む口（各デコーダの `shape_file_monitored`・`decode_stream_file` を呼ぶ）。
+    /// [`CodecSet::decode_stream`] のパスで読む API（各デコーダの `shape_file_monitored`・`decode_stream_file` を呼ぶ）。
     pub fn decode_stream_path(
         &self,
         path: &Path,
@@ -1511,7 +1511,7 @@ impl CodecSet {
         )
     }
 
-    /// 記録した識別子のデコーダで流して読む（[`CodecSet::decode_with`] の流れの版）。
+    /// 記録した識別子のデコーダでストリーミングで読む（[`CodecSet::decode_with`] のストリームのバージョン）。
     #[allow(clippy::too_many_arguments)]
     pub fn decode_stream_with(
         &self,
@@ -1535,7 +1535,7 @@ impl CodecSet {
         )
     }
 
-    /// 記録した識別子のデコーダでファイルを流して読む。
+    /// 記録した識別子のデコーダでファイルをストリーミングで読む。
     #[allow(clippy::too_many_arguments)]
     pub fn decode_stream_with_path(
         &self,
@@ -1578,8 +1578,8 @@ impl CodecSet {
         Err(last)
     }
 
-    /// 書いて、バイト列と記録を返す。書き手は段の順で最初にこの形を書けるもの（[`CodecSet::encoder`]）。設定は正規の
-    /// JSON に直してから、エンコーダの記述で厳しく確かめる（知らないキー・型の違い・範囲の外はエラー。黙って既定に落とさない）。
+    /// 書いて、バイト列と記録を返す。ライターは段の順で最初にこの形を書けるもの（[`CodecSet::encoder`]）。設定は正規の
+    /// JSON に変換してから、エンコーダの記述で厳しく確認する（未知のキー・型の違い・範囲の外はエラー。通知なしに既定に落とさない）。
     pub fn encode_bytes(
         &self,
         value: &Value,
@@ -1593,9 +1593,9 @@ impl CodecSet {
         encode_one(e, value, format, opts, mon)
     }
 
-    /// 識別子で選んだ書き手で書く（能力の表の `WriteCap.codec`・書き出しの記録の `codec` をそのまま渡せる）。設定の確かめ方・
+    /// 識別子で選んだライターで書く（能力の表の `WriteCap.codec`・書き出しの記録の `codec` をそのまま渡せる）。設定の確認方法・
     /// panic の受け止め方・記録は [`CodecSet::encode_bytes`] と同じ。その識別子のエンコーダがない・この形式のこの形の値を
-    /// 書けない（`can_encode` が偽）ときは `Unsupported`（段の順の別の書き手へ黙って回さない）。
+    /// 書けない（`can_encode` が偽）ときは `Unsupported`（段の順の別のライターへ通知なしに回さない）。
     pub fn encode_bytes_with(
         &self,
         id: &str,
@@ -1615,8 +1615,8 @@ impl CodecSet {
         encode_one(e, value, format, opts, mon)
     }
 
-    /// 形 `shape` の値を `format`・設定 `opts` で流して書く間のエンコーダの作業領域（[`CodecSet::encoder`] が選ぶエンコーダの
-    /// [`Encoder::stream_work_bytes`]。生産者の窓とダイジェストの分は呼び手が足す）。書けるエンコーダがなければ 0。
+    /// 形 `shape` の値を `format`・設定 `opts` でストリーミングで書く間のエンコーダの作業領域（[`CodecSet::encoder`] が選ぶエンコーダの
+    /// [`Encoder::stream_work_bytes`]。生産者の窓とダイジェストの使用量は呼び出し側が足す）。書けるエンコーダがなければ 0。
     pub fn encode_stream_work_bytes(
         &self,
         format: &str,
@@ -1627,14 +1627,14 @@ impl CodecSet {
             .map_or(0, |e| e.stream_work_bytes(format, shape, opts))
     }
 
-    /// この形式・形の値を流して書けるか（[`CodecSet::encoder`] が選ぶエンコーダが流して書けるか）。
+    /// この形式・形の値をストリーミングで書けるか（[`CodecSet::encoder`] が選ぶエンコーダがストリーミングで書けるか）。
     pub fn encode_streams(&self, format: &str, shape: &Shape) -> bool {
         self.encoder(format, shape)
             .is_some_and(|e| e.streams(format))
     }
 
-    /// 流して書く（M13 段 3）：書き手は [`CodecSet::encode_bytes`] と同じく段の順で最初にこの形を書けるもの（流して書けなければ
-    /// `Unsupported`）。設定の確かめ方・panic の受け止め方は同じ。生産者をダイジェストの包みで包み、書き終えて全体を 1 度も
+    /// ストリーミングで書く（M13 段 3）：ライターは [`CodecSet::encode_bytes`] と同じく段の順で最初にこの形を書けるもの（ストリーミングで書けなければ
+    /// `Unsupported`）。設定の確認方法・panic の受け止め方は同じ。生産者をダイジェストのラッパーで包み、書き終えて全体を 1 度も
     /// 流していなければ `Internal`。返すのは書き出しの記録（ファイルのダイジェストを除く）と値のダイジェスト。
     pub fn encode_stream(
         &self,
@@ -1651,7 +1651,7 @@ impl CodecSet {
         encode_stream_one(e, src, format, opts, out, mon)
     }
 
-    /// 識別子で選んだ書き手で流して書く（[`CodecSet::encode_bytes_with`] の流れの版）。
+    /// 識別子で選んだライターでストリーミングで書く（[`CodecSet::encode_bytes_with`] のストリームのバージョン）。
     pub fn encode_stream_with(
         &self,
         id: &str,
@@ -1685,7 +1685,7 @@ fn producer_shape(src: &dyn crate::audio::stream::AudioProducer) -> Result<Shape
     })
 }
 
-/// 1 つのエンコーダで流して書く：設定を正規の JSON に直して確かめ（[`encode_one`] と同じ）、生産者をダイジェストの包みで
+/// 1 つのエンコーダでストリーミングで書く：設定を正規の JSON に変換して確認し（[`encode_one`] と同じ）、生産者をダイジェストの包みで
 /// 包んで panic を受け止めて書き、全体を流したダイジェストと記録を返す。
 fn encode_stream_one(
     e: &Arc<dyn Encoder>,
@@ -1697,7 +1697,7 @@ fn encode_stream_one(
 ) -> Result<StreamEncoded, EngineError> {
     if !e.streams(format) {
         return Err(EngineError::Unsupported(format!(
-            "{} は {format} を流して書けません",
+            "{} は {format} をストリーミングで書けません",
             e.id()
         )));
     }
@@ -1729,7 +1729,7 @@ fn encode_stream_one(
     })
 }
 
-/// 1 つのエンコーダで書く：設定を正規の JSON に直してエンコーダの記述で確かめ、panic を受け止めて書き、記録を返す。
+/// 1 つのエンコーダで書く：設定を正規の JSON に変換してエンコーダの記述で確認し、panic を受け止めて書き、記録を返す。
 fn encode_one(
     e: &Arc<dyn Encoder>,
     value: &Value,
@@ -1765,7 +1765,7 @@ fn encode_one(
     ))
 }
 
-/// 読む元（読み口か、ファイルのパス）。
+/// 読む元（リーダーか、ファイルのパス）。
 enum Input<'a> {
     Reader(&'a mut dyn ReadSeek),
     Path(&'a Path),
@@ -1841,7 +1841,7 @@ impl Input<'_> {
     }
 }
 
-/// 1 つのデコーダで読む：形を上限で確かめてから中身を読み、ヘッダと中身が合うか確かめる。
+/// 1 つのデコーダで読む：形を上限で確認してから内容を読み、ヘッダと内容が合うか確認する。
 fn decode_one(
     d: &Arc<dyn Decoder>,
     input: &mut Input<'_>,
@@ -1866,7 +1866,7 @@ fn decode_one(
     if !shape.admits(&value.shape()) {
         return Err(EngineError::Decode {
             codec: d.id().to_string(),
-            message: "ヘッダと中身の大きさが合いません".into(),
+            message: "ヘッダと内容の大きさが合いません".into(),
         });
     }
     let value_digest = value.digest()?;
@@ -1929,7 +1929,7 @@ fn decode_batch_one(
         if !shape.admits(&value.shape()) {
             return Err(EngineError::Decode {
                 codec: d.id().to_string(),
-                message: "ヘッダと中身の大きさが合いません".into(),
+                message: "ヘッダと内容の大きさが合いません".into(),
             });
         }
         let value_digest = value.digest()?;
@@ -1947,7 +1947,7 @@ fn decode_batch_one(
     Ok(out)
 }
 
-/// 流して読む元（読み口か、ファイルのパス）。
+/// ストリーミングで読む元（リーダーか、ファイルのパス）。
 enum StreamInput<'a> {
     Reader(&'a mut (dyn ReadSeek + Send)),
     Path(&'a Path),
@@ -1994,8 +1994,8 @@ impl StreamInput<'_> {
     }
 }
 
-/// 1 つのデコーダで流して読む：形を上限で確かめてから、標本を窓にまとめて `sink` へ流しながらダイジェストを取り、ヘッダと
-/// 中身が合うか確かめる（[`decode_one`] の流れの版）。見込みの長さが外れたら、同じデコーダでダイジェストだけをもう 1 度読む。
+/// 1 つのデコーダでストリーミングで読む：形を上限で確認してから、サンプルを窓にまとめて `sink` へ流しながらダイジェストを取り、ヘッダと
+/// 内容が合うか確認する（[`decode_one`] のストリームのバージョン）。見込みの長さが外れたら、同じデコーダでダイジェストだけをもう 1 度読む。
 fn decode_stream_one(
     d: &Arc<dyn Decoder>,
     input: &mut StreamInput<'_>,
@@ -2015,11 +2015,11 @@ fn decode_stream_one(
     })?;
     let mismatch = || EngineError::Decode {
         codec: d.id().to_string(),
-        message: "ヘッダと中身の大きさが合いません".into(),
+        message: "ヘッダと内容の大きさが合いません".into(),
     };
     let (Some(end), Some(info)) = (out.stream_end().cloned(), out.info()) else {
         return Err(EngineError::Internal(format!(
-            "{} が流れを読み終えませんでした",
+            "{} がストリームを読み終えませんでした",
             d.id()
         )));
     };
@@ -2034,7 +2034,7 @@ fn decode_stream_one(
     let value_digest = match out.digest()? {
         Some(dg) => dg,
         None => {
-            // 見込みの長さが外れた：同じデコーダで、実際の長さでダイジェストだけを取り直す（呼び手の sink には流さない）
+            // 見込みの長さが外れた：同じデコーダで、実際の長さでダイジェストだけを取り直す（呼び出し側の sink には流さない）
             let mut null = NullSink;
             let mut again = DecodeOut::stream(&mut null, DigestMode::Frames(end.frames), mon);
             contain(d.id(), Stage::Decode, || {
@@ -2121,7 +2121,7 @@ mod tests {
             ))))
             .unwrap();
         assert_eq!(with_platform.decode_work_bytes("heic", &rgb), 2 * v);
-        // 書き：PNG は行の帯ずつ流して書くので、値の大きさによらず幅に比例する分だけ（M16 段 7）。APNG は 1 フレームぶん
+        // 書き：PNG は行のバンドずつストリーミングで書くので、値の大きさによらず幅に比例する範囲だけ（M16 段 7）。APNG は 1 フレームぶん
         for c in ["fast", "balanced", "high"] {
             let o = json!({ "compression": c });
             let level = match c {
@@ -2134,7 +2134,7 @@ mod tests {
                 png_write::work_bytes(level, 600, 400, 3)
             );
         }
-        // 高さによらず上限で止まる（流して書く）
+        // 高さによらず上限で止まる（ストリーミングで書く）
         let tall = |h| Shape::Image {
             w: Dim::Exact(600),
             h: Dim::Exact(h),
@@ -2192,7 +2192,7 @@ mod tests {
         assert_eq!(anchor::work_bytes(&short), (2 * v).max(png_fast));
     }
 
-    /// 書き出しの設定は厳しく確かめる（知らないキー・型の違い・範囲の外はエラー）。正規の形に直してから確かめるので、24.0 は 24 と同じ。
+    /// 書き出しの設定は厳しく確認する（未知のキー・型の違い・範囲の外はエラー）。正規の形に変換してから確認するので、24.0 は 24 と同じ。
     #[test]
     fn encoder_options_are_validated_and_canonicalized() {
         let set = CodecSet::pinned();
@@ -2249,7 +2249,7 @@ mod tests {
         assert_eq!((a, sa.options), (b, sb.options));
     }
 
-    /// 固定のデコーダが扱えないと答えた変種（IMA ADPCM の WAV など）は、次の段のデコーダへ回す。
+    /// 固定のデコーダが扱えないと応答した変種（IMA ADPCM の WAV など）は、次の段のデコーダへ回す。
     #[test]
     fn unsupported_variants_fall_through_to_the_next_tier() {
         struct Fake;
@@ -2362,9 +2362,9 @@ mod tests {
         assert_eq!(stamp.tier, Tier::Pinned);
     }
 
-    /// M16 段 10：外したデコーダ（[`RETIRED_DECODERS`]）は固定の組になく、同じ識別子は今の版にも旧版にも足せない。固定の組に
-    /// 退役する旧版はもうない（移し替えのジョブは積まれない）が、旧版に `retiring` の印を付ければ、移し替えの対象になる
-    /// （後の版で外す読み手のための仕組みは残す）。PNG の /1 は退役させない。
+    /// M16 段 10：外したデコーダ（[`RETIRED_DECODERS`]）は固定のセットになく、同じ識別子は今のバージョンにも旧バージョンにも足せない。固定のセットに
+    /// 退役する旧バージョンはもうない（移し替えのジョブは追加されない）が、旧バージョンに `retiring` のフラグを付ければ、移し替えの対象になる
+    /// （後のバージョンで外すリーダーのための仕組みは残す）。PNG の /1 は退役させない。
     #[test]
     fn retired_decoders_are_gone_and_cannot_come_back() {
         struct Named(&'static str, bool);
@@ -2414,9 +2414,9 @@ mod tests {
         assert!(set.decoders.iter().all(|d| !d.retiring()));
         assert!(
             !set.decoder_by_id("png-rs-dec/1").unwrap().retiring(),
-            "PNG の旧版は退役させない"
+            "PNG の旧バージョンは退役させない"
         );
-        // 今の読み手は自作
+        // 今のリーダーは自作
         for (f, id) in [
             ("ogg", "ogg-vorbis-kura-dec/1"),
             ("m4a", "m4a-aac-kura-dec/1"),
@@ -2434,8 +2434,8 @@ mod tests {
         );
     }
 
-    /// 形は読めても中身で扱えないと分かった（`decode` が `Unsupported`）ときも、次の段へ回す。
-    /// 旧版のデコーダはふつうの読み取りでは選ばれず、記録した識別子でだけ選べる。
+    /// 形は読めても内容で扱えないと分かった（`decode` が `Unsupported`）ときも、次の段へ回す。
+    /// 旧バージョンのデコーダはふつうの読み取りでは選ばれず、記録した識別子でだけ選べる。
     #[test]
     fn decode_stage_unsupported_falls_through_and_legacy_is_only_by_id() {
         struct Picky(&'static str, Tier, bool);
@@ -2516,7 +2516,7 @@ mod tests {
         assert!(pinned.decoder_by_id("png-kura-enc/1").is_none());
     }
 
-    /// 退いたエンコーダは固定の組になく、同じ形式を書く今の書き手がある（GC は値で照らし、版に戻すはその書き手で書く）。
+    /// 退いたエンコーダは固定のセットになく、同じ形式を書く今のライターがある（GC は値で照合し、バージョンに戻すはそのライターで書く）。
     #[test]
     fn retired_encoders_are_gone_and_have_successors() {
         let pinned = CodecSet::pinned();
@@ -2539,7 +2539,7 @@ mod tests {
                 .encoder("gif", &shape)
                 .is_some_and(|e| e.id() == "gif-kura-enc/1")
         );
-        // この組にないだけの書き手は退いたものではない
+        // この組にないだけのライターは退いたものではない
         assert!(!pinned.is_retired_encoder("gone-png-enc/9"));
         assert!(!pinned.is_retired_encoder("png-kura-enc/1"));
     }
@@ -2559,8 +2559,8 @@ mod tests {
         assert_eq!(with.decoders_for("svg").len(), 1);
     }
 
-    /// 識別子を保ったまま、今の版のデコーダを差し替えられる（固定の段の SVG を別のプロセスで読むデコーダにする。決定 23）。
-    /// 並び・旧版はそのままで、段・再現の約束・環境が違うもの、ない識別子は断る。
+    /// 識別子を保ったまま、今のバージョンのデコーダを差し替えられる（固定の段の SVG を別のプロセスで読むデコーダにする。決定 23）。
+    /// 並び・旧バージョンはそのままで、段・再現の規約・環境が違うもの、ない識別子は拒否する。
     #[test]
     fn replace_decoder_keeps_the_id_tier_and_order() {
         struct Stand(&'static str, Tier, bool);
@@ -2616,7 +2616,7 @@ mod tests {
             &NoMonitor,
         );
         assert!(matches!(got, Err(EngineError::Limit(m)) if m == "代わりのデコーダ"));
-        // 段・再現の約束が違う・ない識別子は断る（記録の意味を変えない）
+        // 段・再現の規約が違う・ない識別子は拒否する（記録の意味を変えない）
         let mut set = CodecSet::pinned();
         assert!(
             set.replace_decoder(Arc::new(Stand(svg::DEC_ID, Tier::Platform, false)))
@@ -2630,7 +2630,7 @@ mod tests {
             set.replace_decoder(Arc::new(Stand("nope-dec/1", Tier::Pinned, false)))
                 .is_err()
         );
-        // 旧版は差し替えない（ふつうの読み取りで選ばないもの）
+        // 旧バージョンは差し替えない（ふつうの読み取りで選ばないもの）
         assert!(
             set.replace_decoder(Arc::new(Stand("png-rs-dec/1", Tier::Pinned, true)))
                 .is_err()
@@ -2638,8 +2638,8 @@ mod tests {
         assert_eq!(ids(&set), before);
     }
 
-    /// 中止を見る形の読み口（`shape_path_monitored`）は、デコーダの `shape_file_monitored` に見張りを渡す（別のプロセスで
-    /// 読むデコーダが、中止で子を止められるように）。見張りのない `shape_path` は止めない。
+    /// 中止を見る形のリーダー（`shape_path_monitored`）は、デコーダの `shape_file_monitored` に監視を渡す（別のプロセスで
+    /// 読むデコーダが、中止で子を止められるように）。監視のない `shape_path` は止めない。
     #[test]
     fn shape_path_monitored_passes_the_monitor() {
         struct Watching;
@@ -2722,7 +2722,7 @@ mod tests {
         );
     }
 
-    /// パスで読む口：`decode_path`・`shape_path`・`decode_with_path` はデコーダの `*_file` を呼ぶ。既定の実装は読み口の口と
+    /// パスで読む API：`decode_path`・`shape_path`・`decode_with_path` はデコーダの `*_file` を呼ぶ。既定の実装はリーダーの API と
     /// 同じ値を読み、上書きしたデコーダにはパスがそのまま渡る。
     #[test]
     fn path_routes_call_the_file_methods() {
@@ -2795,7 +2795,7 @@ mod tests {
             (shape, id)
         );
 
-        /// 外部のツールのように、パスを直接受け取るデコーダ（読み口の口は使わない）。
+        /// 外部のツールのように、パスを直接受け取るデコーダ（リーダーの API は使わない）。
         struct ByPath {
             seen: std::sync::Mutex<Vec<std::path::PathBuf>>,
             reader_calls: AtomicUsize,
@@ -2818,7 +2818,7 @@ mod tests {
                 _: &Limits,
             ) -> Result<Shape, EngineError> {
                 self.reader_calls.fetch_add(1, Ordering::SeqCst);
-                Err(EngineError::Internal("読み口では読まない".into()))
+                Err(EngineError::Internal("リーダーでは読まない".into()))
             }
             fn decode(
                 &self,
@@ -2829,7 +2829,7 @@ mod tests {
                 _: &dyn Monitor,
             ) -> Result<Value, EngineError> {
                 self.reader_calls.fetch_add(1, Ordering::SeqCst);
-                Err(EngineError::Internal("読み口では読まない".into()))
+                Err(EngineError::Internal("リーダーでは読まない".into()))
             }
             fn shape_file(
                 &self,
@@ -2896,7 +2896,7 @@ mod tests {
     }
 
     /// 記録の JSON：固定の段の読み取りの記録は段 9 より前と同じ形（env なし）で、読み戻せる。Platform の記録は env を持ち、
-    /// 知らない項目は拒む。書き出しの記録は、固定の段なら reproducible・env を書かない。
+    /// 未知の項目は拒否する。書き出しの記録は、固定の段なら reproducible・env を書かない。
     #[test]
     fn stamps_keep_their_json_shape_and_read_back() {
         let set = CodecSet::pinned();
@@ -2984,7 +2984,7 @@ mod tests {
             serde_json::from_str::<EncodedStamp>(&text).unwrap(),
             platform
         );
-        // 知らない項目・足りない項目は拒む
+        // 未知の項目・足りない項目は拒否する
         let mut extra = json.clone();
         extra["valueDigest"] = serde_json::json!(enc.file_digest);
         assert!(serde_json::from_value::<EncodedStamp>(extra).is_err());
@@ -2993,14 +2993,14 @@ mod tests {
         assert!(serde_json::from_value::<EncodedStamp>(missing).is_err());
     }
 
-    /// 識別子で書き手を選んで書く：能力の表の `WriteCap.codec` をそのまま渡せ、段の順の先頭でない書き手でも書ける。設定の
-    /// 確かめ方（正規の形・知らないキー）・panic の受け止め・記録は `encode_bytes` と同じ。ない・その形を書けない識別子は
-    /// `Unsupported`（別の書き手へ回さない）。
+    /// 識別子でライターを選んで書く：能力の表の `WriteCap.codec` をそのまま渡せ、段の順の先頭でないライターでも書ける。設定の
+    /// 確認方法（正規の形・未知のキー）・panic の受け止め・記録は `encode_bytes` と同じ。ない・その形を書けない識別子は
+    /// `Unsupported`（別のライターへ回さない）。
     #[test]
     fn encode_bytes_with_picks_the_writer_by_id() {
         use crate::codec::platform::aac::PlatformAacEncoder;
         use crate::testing::platform::FakeAacBackend;
-        /// 書くときに panic する偽の書き手（第三者のコードの異常を写す）。
+        /// 書くときに panic するダミーのライター（第三者のコードの異常を再現する）。
         struct Panicky;
         impl Encoder for Panicky {
             fn id(&self) -> &'static str {
@@ -3029,7 +3029,7 @@ mod tests {
                 _: &mut dyn std::io::Write,
                 _: &dyn Monitor,
             ) -> Result<u64, EngineError> {
-                panic!("偽の書き手の異常");
+                panic!("ダミーのライターの異常");
             }
         }
         let aac = FakeAacBackend::new();
@@ -3062,7 +3062,7 @@ mod tests {
         let (_, s) = set.encode_bytes(&v, "m4a", &json!({}), &NoMonitor).unwrap();
         assert_eq!(s.codec, "fake-aac-enc/1");
         assert_eq!(aac_opens.opens.load(std::sync::atomic::Ordering::SeqCst), 1);
-        // 能力の表の識別子をそのまま渡す：記録はその書き手のもの
+        // 能力の表の識別子をそのまま渡す：記録はそのライターのもの
         for w in caps.write.iter().filter(|w| w.codec != "panicky-enc/1") {
             let (bytes, s) = set
                 .encode_bytes_with(w.codec, &v, "m4a", &json!({}), &NoMonitor)
@@ -3078,9 +3078,9 @@ mod tests {
             );
         }
         assert_eq!(aac_opens.opens.load(std::sync::atomic::Ordering::SeqCst), 2);
-        // 2 つめの書き手が自分の能力（選べるビットレート）で書いた
+        // 2 つめのライターが自分の能力（選べるビットレート）で書いた
         assert_eq!(alac_last.lock().unwrap().unwrap().bitrate_kbps, 128);
-        // 設定は正規の形にしてから確かめる（128.0 は 128）。知らないキー・範囲の外は Invalid
+        // 設定は正規の形にしてから確認する（128.0 は 128）。未知のキー・範囲の外は Invalid
         let (a, sa) = set
             .encode_bytes_with(
                 "fake-alac-enc/1",
@@ -3116,7 +3116,7 @@ mod tests {
             Err(EngineError::Encode { codec, .. }) => assert_eq!(codec, "panicky-enc/1"),
             other => panic!("{other:?}"),
         }
-        // ない識別子・別の形式の書き手・その形を書けない書き手は Unsupported（先頭の書き手へ回さない）
+        // ない識別子・別の形式のライター・その形を書けないライターは Unsupported（先頭のライターへ回さない）
         let hi = Value::Audio(Arc::new(
             Audio::new(96_000, vec![Arc::new(vec![0.1; 10])], AudioMeta::default()).unwrap(),
         ));
@@ -3138,7 +3138,7 @@ mod tests {
         }
         assert_eq!(alac_last.lock().unwrap().unwrap(), before);
         assert_eq!(aac_opens.opens.load(std::sync::atomic::Ordering::SeqCst), 2);
-        // 固定の段の書き手も同じ（識別子で選んでも encode_bytes と同じバイト列・記録）
+        // 固定の段のライターも同じ（識別子で選んでも encode_bytes と同じバイト列・記録）
         let img = InputGen::Noise {
             w: 3,
             h: 2,
@@ -3166,7 +3166,7 @@ mod tests {
         }
     }
 
-    /// 固定の段でないコーデックは、値・バイト列の再現を約束できない（記録を偽れないように）。
+    /// 固定の段でないコーデックは、値・バイト列の再現を保証できない（記録を偽れないように）。
     #[test]
     fn non_pinned_codecs_cannot_claim_reproducible() {
         struct Liar(Tier);
@@ -3239,7 +3239,7 @@ mod tests {
         assert!(set.add_decoder(Arc::new(Liar(Tier::External))).is_err());
         assert!(set.add_decoder(Arc::new(Liar(Tier::Pinned))).is_ok());
         assert!(set.add_encoder(Arc::new(LiarEnc)).is_err());
-        // 既定の答え（Platform・External は偽）
+        // 既定の結果（Platform・External は偽）
         assert!(!LiarEncDefault.reproducible());
         struct LiarEncDefault;
         impl Encoder for LiarEncDefault {

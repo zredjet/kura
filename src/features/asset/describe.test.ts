@@ -47,7 +47,7 @@ describe('素材の欄の値', () => {
     expect(sizeText(0, 0)).toBe('—');
   });
 
-  it('透過・色数（257 は 256 色より多い、計らない JPEG は —）', () => {
+  it('透過・色数（257 は 256 色より多い、計測しない JPEG は —）', () => {
     expect(alphaText(IMAGE)).toBe('半透明あり');
     expect(alphaText({ ...IMAGE, alpha: 'binary' })).toBe('あり（二値）');
     expect(alphaText({ ...IMAGE, alpha: 'none' })).toBe('なし');
@@ -67,7 +67,7 @@ describe('素材の欄の値', () => {
     expect(pixelAutoText(undefined)).toBe('自動の判定：まだ判定していません');
   });
 
-  it('アニメは帯があれば 1 周の秒も（0ms のコマは 100ms）', () => {
+  it('アニメはストリップがあれば 1 周の秒も（0ms のコマは 100ms）', () => {
     const anim = { frameCount: 8, durations: [100, 100, 100, 100, 100, 100, 100, 0] } as AnimDto;
     expect(animText(8, anim)).toBe('8 コマ · 0.8 秒');
     expect(animText(8, null)).toBe('8 コマ');
@@ -94,19 +94,21 @@ describe('素材の欄の値', () => {
     expect(audioFormatText(undefined)).toBe('—');
   });
 
-  it('ラウドネス・ピーク（計れなければ理由）', () => {
+  it('ラウドネス・ピーク（計測できなければ理由）', () => {
     expect(loudnessText(AUDIO)).toBe('−14.2 LUFS（LRA 6.1 LU）');
     expect(loudnessText({ ...AUDIO, loudnessRange: null })).toBe('−14.2 LUFS');
     expect(loudnessText({ ...AUDIO, loudness: null, loudnessReason: 'tooShort' })).toBe(
-      '短くて計れません',
+      '短くて計測できません',
     );
-    expect(loudnessText({ ...AUDIO, loudness: null, loudnessReason: 'odd' })).toBe('計れません');
+    expect(loudnessText({ ...AUDIO, loudness: null, loudnessReason: 'odd' })).toBe(
+      '計測できません',
+    );
     expect(loudnessText({ ...AUDIO, loudness: null, loudnessReason: null })).toBe('—');
     expect(peakText(AUDIO)).toBe('−1.0 dBTP');
     expect(peakText({ ...AUDIO, truePeak: null })).toBe('—');
   });
 
-  it('ループの時刻と標本の位置', () => {
+  it('ループの時刻とサンプルの位置', () => {
     expect(clockText(185_220, 44_100)).toBe('0:04.200');
     expect(clockText(4_057_200, 44_100)).toBe('1:32.000');
     expect(clockText(44_100 * 3723.5, 44_100)).toBe('1:02:03.500');

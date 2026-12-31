@@ -1,5 +1,5 @@
 /**
- * 音声のアダプタと状態（M13 の段 6）を偽の IPC・偽の WebAudio・偽の取得で試す。
+ * 音声のアダプタと状態（M13 の段 6）をダミーの IPC・ダミーの WebAudio・ダミーの取得で試す。
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -227,7 +227,7 @@ beforeEach(() => {
     snapshot: { ...usePlayerStore.getState().snapshot, playing: false },
   });
   useNoticeStore.setState({ message: null });
-  // 音量を合わせて聞くはアプリを開いている間覚える：テストごとに戻す
+  // 音量を合わせて聞くはアプリを開いている間保持する：テストごとに戻す
   useAudioStore.setState({ matchOn: false });
 });
 
@@ -239,7 +239,7 @@ afterEach(async () => {
 });
 
 describe('音声のアダプタ', () => {
-  it('開く：空の spans で頼み、元の形・表示の要約を受け、開いたら見ている区間で頼み直す', async () => {
+  it('開く：空の spans で要求し、元の形・表示の要約を受け、開いたら見ている区間で再要求する', async () => {
     await open();
     expect(openEdit).toHaveBeenCalledWith(
       ITEM.id,
@@ -256,7 +256,7 @@ describe('音声のアダプタ', () => {
     );
   });
 
-  it('手の結果の changed に掛かる PCM を捨てる', async () => {
+  it('編集操作の結果の changed に掛かる PCM を捨てる', async () => {
     await open();
     const c = audioController();
     if (!c) throw new Error('面がない');
@@ -272,7 +272,7 @@ describe('音声のアダプタ', () => {
     expect(c.pcm.has(1)).toBe(true);
   });
 
-  it('裏の仕事が残っていれば、手が止まって 150 ms で work: true を頼む（ドラッグの間は頼まない）', async () => {
+  it('バックグラウンド処理が残っていれば、操作が止まって 150 ms で work: true を要求する（ドラッグの間は要求しない）', async () => {
     const busy = view({ work: true, peaks: { pending: true } });
     await open(busy, busy);
     vi.mocked(viewEdit).mockClear();
@@ -282,7 +282,7 @@ describe('音声のアダプタ', () => {
     setAudioDragging(false);
     await flush(WAVE_IDLE_MS);
     expect(viewEdit).toHaveBeenCalledWith(S, expect.objectContaining({ work: true }));
-    // 仕事が終われば頼み直しは止まる
+    // 処理が終われば再要求は止まる
     vi.mocked(viewEdit).mockImplementation(async () => result(view({ work: false })));
     await flush(WAVE_IDLE_MS);
     vi.mocked(viewEdit).mockClear();
@@ -290,10 +290,10 @@ describe('音声のアダプタ', () => {
     expect(viewEdit).not.toHaveBeenCalled();
   });
 
-  describe('裏の仕事の頼みの連鎖', () => {
+  describe('バックグラウンドの要求の連鎖', () => {
     const busy = () => view({ work: true, peaks: { pending: true } });
 
-    /** 応えを後から返す edit_view（届いた順に `answer` で返す）。 */
+    /** 応答を後から返す edit_view（届いた順に `answer` で返す）。 */
     function deferredViews() {
       const waiting: ((r: EditStepResultDto) => void)[] = [];
       vi.mocked(viewEdit).mockImplementation(
@@ -307,7 +307,7 @@ describe('音声のアダプタ', () => {
       };
     }
 
-    it('仕事が残っている間は、応えが届くたびに次を頼む（手が止まって 150 ms の最初のあとは待たない）', async () => {
+    it('処理が残っている間は、応答が届くたびに次を要求する（操作が止まって 150 ms の最初のあとは待たない）', async () => {
       await open(busy(), busy());
       vi.mocked(viewEdit).mockClear();
       let left = 3;
@@ -316,7 +316,7 @@ describe('音声のアダプタ', () => {
       expect(viewEdit).not.toHaveBeenCalled();
       await flush(1);
       await flush(10);
-      // 3 回の仕事の応えのたびに続け、仕事のない応えで止まる
+      // 3 回の処理の応答のたびに続け、処理のない応答で止まる
       expect(viewEdit).toHaveBeenCalledTimes(4);
       for (const [, vp] of vi.mocked(viewEdit).mock.calls) {
         expect(vp).toMatchObject({ type: 'audio', work: true });
@@ -325,7 +325,7 @@ describe('音声のアダプタ', () => {
       expect(viewEdit).toHaveBeenCalledTimes(4);
     });
 
-    it('進まない応え（workStalled）では続けて頼まず、待ってから頼み直す。進めば連鎖に戻る', async () => {
+    it('進まない応答（workStalled）では続けて要求せず、待ってから再要求する。進めば連鎖に戻る', async () => {
       const stuck = () => view({ work: true, workStalled: true, peaks: { pending: true } });
       await open(busy(), busy());
       vi.mocked(viewEdit).mockClear();
@@ -340,13 +340,13 @@ describe('音声のアダプタ', () => {
       expect(viewEdit).toHaveBeenCalledTimes(2);
       await flush(1);
       await flush(10);
-      // 進んだ応えで連鎖に戻り、仕事のない応えで止まる
+      // 進んだ応答で連鎖に戻り、処理のない応答で止まる
       expect(viewEdit).toHaveBeenCalledTimes(4);
       await flush(FAIL_RETRY_MS * 3);
       expect(viewEdit).toHaveBeenCalledTimes(4);
     });
 
-    it('同時に 2 本送らない：応えが届くまで次を頼まない', async () => {
+    it('同時に 2 本送らない：応答が届くまで次を要求しない', async () => {
       await open(busy(), busy());
       vi.mocked(viewEdit).mockClear();
       const io = deferredViews();
@@ -361,13 +361,13 @@ describe('音声のアダプタ', () => {
       expect(viewEdit).toHaveBeenCalledTimes(2);
     });
 
-    it('手が来たらそちらを先に送って連鎖をやめ、手が止まって 150 ms から始め直す', async () => {
+    it('編集操作が来たらそちらを先に送って連鎖をやめ、操作が止まって 150 ms から始め直す', async () => {
       await open(busy(), busy());
       vi.mocked(viewEdit).mockClear();
       const io = deferredViews();
       await flush(WAVE_IDLE_MS);
       expect(viewEdit).toHaveBeenCalledTimes(1);
-      // 頼みの応えを待つ間に手が来た（ためて、応えのあとに送る）
+      // 要求の応答を待つ間に編集操作が来た（ためて、応答のあとに送る）
       vi.mocked(stepEdit).mockImplementation(async () => result(busy()));
       pushEditorSteps([{ type: 'undo' }]);
       expect(stepEdit).not.toHaveBeenCalled();
@@ -399,7 +399,7 @@ describe('音声のアダプタ', () => {
     });
   });
 
-  it('流し解きの間の表示（頭より古い。M17 段 3）では、手元の値を捨てず・計りを頼まない。解き終えた表示で捨てる', async () => {
+  it('ストリーミング求解の間の表示（ヘッドより古い。M17 段 3）では、手元の値を捨てず・計測を要求しない。解き終えた表示で捨てる', async () => {
     vi.mocked(measureEdit).mockClear();
     await open();
     const asked = vi.mocked(measureEdit).mock.calls.length;
@@ -420,12 +420,15 @@ describe('音声のアダプタ', () => {
     expect(useAudioStore.getState().view?.solving).toBeNull();
   });
 
-  it('断られた手のあとは、ドラッグの手元の値をやめて文書の値を出す', async () => {
+  it('拒否された編集操作のあとは、ドラッグの手元の値をやめて文書の値を出す', async () => {
     await open();
     setAudioLocal({ fadeIn: 1234 });
     vi.mocked(stepEdit).mockResolvedValueOnce(
       result(view(), {
-        rejected: { index: 0, problem: { code: 'Invalid', message: '写せません', issues: [] } },
+        rejected: {
+          index: 0,
+          problem: { code: 'Invalid', message: '写像できません', issues: [] },
+        },
       }),
     );
     pushEditorSteps([{ type: 'undo' }]);
@@ -433,7 +436,7 @@ describe('音声のアダプタ', () => {
     expect(useAudioStore.getState().local).toBeNull();
   });
 
-  it('ラウドネス：仮でない結果で今の出力を計っていなければ 1 回だけ頼み、届いた値を出す（仮の結果では頼まない）', async () => {
+  it('ラウドネス：仮でない結果で今の出力を計測していなければ 1 回だけ要求し、届いた値を出す（仮の結果では要求しない）', async () => {
     vi.mocked(measureEdit).mockImplementation(async () => ({
       type: 'ready',
       samplesId: '00112233aabbccdd',
@@ -451,7 +454,7 @@ describe('音声のアダプタ', () => {
       loudness: { type: 'ready' },
       loudnessFresh: true,
     });
-    // 仮の結果（ドラッグの途中）：出力が変わっても頼まない
+    // 仮の結果（ドラッグの途中）：出力が変わっても要求しない
     vi.mocked(stepEdit).mockResolvedValueOnce(
       result(view({ rev: 2, samplesId: 'ffff' }), {
         status: status({ rev: 2, provisional: true }),
@@ -477,7 +480,7 @@ describe('音声のアダプタ', () => {
     }) as const;
   const ID = '00112233aabbccdd';
 
-  it('音量を合わせて聞く（M17 段 6）：初めて押したら元を 1 回だけ計り、大きいほう（編集後）を下げる。押した状態は閉じても覚える', async () => {
+  it('音量を合わせて聞く（M17 段 6）：初めて押したら元を 1 回だけ計測し、大きいほう（編集後）を下げる。押した状態は閉じても保持する', async () => {
     vi.mocked(measureEdit).mockImplementation(async (_s, target) =>
       target === 'input' ? READY('aaaa000000000000', -20) : READY(ID, -14),
     );
@@ -494,7 +497,7 @@ describe('音声のアダプタ', () => {
       pending: false,
       unmeasured: false,
     });
-    // 次の表示が届いても元を頼み直さない
+    // 次の表示が届いても元を再要求しない
     vi.mocked(stepEdit).mockResolvedValueOnce(result(view({ rev: 2 })));
     pushEditorSteps([{ type: 'seal' }]);
     await flush();
@@ -507,7 +510,7 @@ describe('音声のアダプタ', () => {
     expect(useAudioStore.getState().matchOn).toBe(true);
   });
 
-  it('ラウドネス：一時的な誤り（Busy）は確かな失敗として覚えず、あとで頼み直す', async () => {
+  it('ラウドネス：一時的なエラー（Busy）は確かな失敗として保持せず、あとで再要求する', async () => {
     vi.mocked(measureEdit).mockRejectedValue(
       new IpcError({ code: 'Busy', message: '一括が使っています' }),
     );
@@ -516,13 +519,13 @@ describe('音声のアダプタ', () => {
     expect(c0).toBeGreaterThanOrEqual(1);
     expect(useAudioStore.getState().loudness.type).not.toBe('failed');
     expect(useAudioStore.getState().loudnessFresh).toBe(false);
-    // 同じ出力の仮でない結果が届いたら頼み直す
+    // 同じ出力の仮でない結果が届いたら再要求する
     vi.mocked(stepEdit).mockResolvedValueOnce(result(view()));
     pushEditorSteps([{ type: 'seal' }]);
     await flush();
     expect(measureEdit).toHaveBeenCalledTimes(c0 + 1);
     expect(useAudioStore.getState().loudness.type).not.toBe('failed');
-    // 何も届かなくても、少し待って頼み直す
+    // 何も届かなくても、少し待って再要求する
     vi.mocked(measureEdit).mockImplementation(async () => READY(ID));
     await flush(MEASURE_RETRY_MS);
     expect(vi.mocked(measureEdit).mock.calls.length).toBeGreaterThanOrEqual(c0 + 2);
@@ -530,7 +533,7 @@ describe('音声のアダプタ', () => {
       loudness: { type: 'ready' },
       loudnessFresh: true,
     });
-    // 確かな誤りは失敗として出す
+    // 確かなエラーは失敗として出す
     vi.mocked(measureEdit).mockRejectedValueOnce(
       new IpcError({ code: 'TooLarge', message: '大きすぎます' }),
     );
@@ -543,11 +546,11 @@ describe('音声のアダプタ', () => {
     });
   });
 
-  it('ラウドネス：計っている間（Measuring）は前の値を残して古い印にし、Ready が届いたら替える', async () => {
+  it('ラウドネス：計測している間（Measuring）は前の値を残して「古い」フラグを付け、Ready が届いたら替える', async () => {
     vi.mocked(measureEdit).mockImplementation(async () => READY(ID));
     await open();
     expect(useAudioStore.getState().loudness).toEqual(READY(ID));
-    // 出力が変わって計り始めた
+    // 出力が変わって計測し始めた
     vi.mocked(measureEdit).mockImplementation(async () => ({
       type: 'measuring',
       samplesId: 'ffff',
@@ -571,7 +574,7 @@ describe('音声のアダプタ', () => {
     await flush(WAVE_IDLE_MS);
     expect(useAudioStore.getState().loudness).toEqual(READY(ID));
     expect(useAudioStore.getState().loudnessFresh).toBe(false);
-    // 計り終えた
+    // 計測し終えた
     vi.mocked(viewEdit).mockImplementation(async () =>
       result(view({ rev: 2, samplesId: 'ffff', loudness: READY('ffff', -20) })),
     );
@@ -580,13 +583,13 @@ describe('音声のアダプタ', () => {
     expect(useAudioStore.getState().loudnessFresh).toBe(true);
   });
 
-  it('ラウドネス：長い音声で計り始めたら（Measuring）、表示の work が偽でも work: true で頼み続けて計りを進める', async () => {
+  it('ラウドネス：長い音声で計測し始めたら（Measuring）、表示の work が偽でも work: true で要求し続けて計測を進める', async () => {
     vi.mocked(measureEdit).mockImplementation(async () => ({
       type: 'measuring',
       samplesId: ID,
       progress: 0,
     }));
-    // 範囲の小さい手の応え：peaks.pending も work も偽、loudness は Idle
+    // 範囲の小さい編集操作の応答：peaks.pending も work も偽、loudness は Idle
     await open();
     vi.mocked(viewEdit).mockClear();
     vi.mocked(viewEdit).mockImplementation(async () =>
@@ -597,7 +600,7 @@ describe('音声のアダプタ', () => {
     const n = vi.mocked(viewEdit).mock.calls.length;
     await flush(WAVE_IDLE_MS);
     expect(vi.mocked(viewEdit).mock.calls.length).toBeGreaterThan(n);
-    // 計り終えたら頼み直しは止まる
+    // 計測し終えたら再要求は止まる
     vi.mocked(viewEdit).mockImplementation(async () => result(view({ loudness: READY(ID) })));
     await flush(WAVE_IDLE_MS);
     vi.mocked(viewEdit).mockClear();
@@ -606,7 +609,7 @@ describe('音声のアダプタ', () => {
     expect(useAudioStore.getState()).toMatchObject({ loudness: READY(ID), loudnessFresh: true });
   });
 
-  it('ラウドネス：計っている途中に仮の手が入り、戻った表示が計っていなければ（Idle）、頼み直す', async () => {
+  it('ラウドネス：計測している途中に仮の編集操作が入り、戻った表示が計測していなければ（Idle）、再要求する', async () => {
     vi.mocked(measureEdit).mockImplementation(async () => ({
       type: 'measuring',
       samplesId: ID,
@@ -622,7 +625,7 @@ describe('音声のアダプタ', () => {
     );
     pushEditorSteps([{ type: 'preview', edit: { type: 'setEnabled', node: 1, enabled: false } }]);
     await flush();
-    // esc で戻った：A の表示は Idle（Rust が計りかけを捨てた）
+    // esc で戻った：A の表示は Idle（Rust が途中の計測を捨てた）
     vi.mocked(stepEdit).mockResolvedValueOnce(result(view({ rev: 1 })));
     pushEditorSteps([{ type: 'cancelPreview' }]);
     await flush();
@@ -681,7 +684,7 @@ describe('フェードの曲線', () => {
     outputs: [],
   });
 
-  it('外したフェードの曲線は、フェードの道具でそのノードを直しているときだけ描く（ほかは有効なノードの曲線）', async () => {
+  it('外したフェードの曲線は、フェードのツールでそのノードを修正しているときだけ描く（ほかは有効なノードの曲線）', async () => {
     await open(view({ nodes: [fade(1, true, 1000), fade(2, false, 2000)] }));
     useEditorStore.setState({
       doc: doc([
@@ -690,7 +693,7 @@ describe('フェードの曲線', () => {
       ]),
       selected: null,
     });
-    // 選択の道具：最後の（外した）フェードではなく、有効なフェードの曲線
+    // 選択のツール：最後の（外した）フェードではなく、有効なフェードの曲線
     expect(overlayOf(useAudioStore.getState()).fade?.inEnd).toBe(1000);
     // 外したフェードだけ：曲線を描かない
     useEditorStore.setState({ doc: doc([{ id: 2, enabled: false }]) });
@@ -701,12 +704,12 @@ describe('フェードの曲線', () => {
       },
     });
     expect(overlayOf(useAudioStore.getState()).fade).toBeNull();
-    // フェードの道具でそのノードを直している：出す（ハンドルも）
+    // フェードのツールでそのノードを修正している：出す（ハンドルも）
     useAudioStore.setState({ tool: 'fade' });
     expect(overlayOf(useAudioStore.getState()).fade).toMatchObject({ inEnd: 2000, handles: true });
   });
 
-  it('曲線の見かけの始まり・終わりは印のまま渡す（下流で切られると出力の外・写せなければ null）。ノードがなければ 0 と出力の長さ', async () => {
+  it('曲線の見かけの始まり・終わりはマーカーのまま渡す（下流で切られると出力の外・写像できなければ null）。ノードがなければ 0 と出力の長さ', async () => {
     await open(
       view({
         nodes: [
@@ -721,7 +724,7 @@ describe('フェードの曲線', () => {
       outStart: TOTAL - 500,
       outEnd: TOTAL + 700,
     });
-    // 写せない：null のまま（曲線を描かない）。三角の位置は今のまま
+    // 写像できない：null のまま（曲線を描かない）。三角の位置は今のまま
     useAudioStore.setState({
       view: {
         ...(useAudioStore.getState().view as AudioViewSummary),
@@ -734,7 +737,7 @@ describe('フェードの曲線', () => {
       outStart: TOTAL - 500,
       outEnd: null,
     });
-    // フェードのノードがない（フェードの道具で足す）：末尾に足すので 0 と出力の長さ
+    // フェードのノードがない（フェードのツールで足す）：末尾に足すので 0 と出力の長さ
     useEditorStore.setState({ doc: doc([]) });
     useAudioStore.setState({
       tool: 'fade',
@@ -758,7 +761,7 @@ describe('編集中の試聴と排他', () => {
     await flush();
   }
 
-  it('Space：プレーヤーを一時停止・試聴と効果音を止め、出力の PCM を取って鳴らす（文脈に使用中の印）', async () => {
+  it('Space：プレーヤーを一時停止・試聴と効果音を止め、出力の PCM を取って鳴らす（コンテキストに使用中のフラグ）', async () => {
     await open();
     usePlayerStore.setState({
       active: true,
@@ -777,12 +780,12 @@ describe('編集中の試聴と排他', () => {
     expect(ctx?.touched).toEqual([]);
   });
 
-  it('プレーヤーが鳴り始めたら止め、止めた所を新しいカーソルにする', async () => {
+  it('プレーヤーが鳴り始めたら止め、止めた位置を新しいカーソルにする', async () => {
     await open();
     togglePlay();
     await deliver(0);
     const ctx = factory.contexts[0];
-    if (!ctx) throw new Error('文脈がない');
+    if (!ctx) throw new Error('コンテキストがない');
     ctx.currentTime += 0.5;
     usePlayerStore.setState({
       active: true,
@@ -799,7 +802,7 @@ describe('編集中の試聴と排他', () => {
     togglePlay();
     await deliver(0);
     const ctx = factory.contexts[0];
-    if (!ctx) throw new Error('文脈がない');
+    if (!ctx) throw new Error('コンテキストがない');
     ctx.currentTime += 0.2;
     // mono を足した結果：rate・frames は同じで channels だけ 1
     const mono = view({ rev: 2, channels: 1, samplesId: 'aaaa', changed: { type: 'all' } });
@@ -832,13 +835,13 @@ describe('編集中の試聴と排他', () => {
     expect(useAudioStore.getState().play.status).toBe('idle');
   });
 
-  it('形が変わって始め直せない（3 kHz 未満・写せない）ときは止めて知らせ、先読みの区間を外す', async () => {
+  it('形が変わって始め直せない（3 kHz 未満・写像できない）ときは止めて通知し、先読みの区間を外す', async () => {
     await open();
     togglePlay();
     await deliver(0);
     const c = audioController();
     const ctx = factory.contexts[0];
-    if (!c || !ctx) throw new Error('面・文脈がない');
+    if (!c || !ctx) throw new Error('面・コンテキストがない');
     expect(c.viewport().spans.length).toBeGreaterThan(0);
     ctx.currentTime += 0.2;
     // 打っている途中の 2205 Hz の結果
@@ -863,7 +866,7 @@ describe('編集中の試聴と排他', () => {
     await flush();
     togglePlay();
     expect(audioPlayer()?.playing).toBe(true);
-    // 頭を切り詰めて今の位置を写せない：止めて先読みの区間を外す
+    // 先頭を切り詰めて今の位置を写像できない：止めて先読みの区間を外す
     await deliver(0);
     ctx.currentTime += 0.5;
     const cut = view({
@@ -908,7 +911,7 @@ describe('編集中の試聴と排他', () => {
     setSelection({ start: 7000, end: 9000 });
     await answer(selectionToLoop, { start: 7000, end: 9000 }, 4);
     expect(player?.loop).toEqual({ start: 7000, end: 9000 });
-    // I/O（ループの道具）
+    // I/O（ループのツール）
     selectAudioTool('loop');
     await answer(() => setInOut('out'), { start: 7000, end: 8000 }, 5);
     expect(player?.loop).toEqual({ start: 7000, end: 8000 });
@@ -919,7 +922,7 @@ describe('編集中の試聴と排他', () => {
     expect(useAudioStore.getState().play.status).toBe('idle');
   });
 
-  it('ループの試聴：断られた手のあとは、ドラッグの手元の値をやめて文書のループ点で鳴らす', async () => {
+  it('ループの試聴：拒否された編集操作のあとは、ドラッグの手元の値をやめて文書のループ点で鳴らす', async () => {
     await open(view({ loop: { start: 1000, end: 2000 } }));
     toggleLoopAudition();
     const player = audioPlayer();
@@ -928,7 +931,10 @@ describe('編集中の試聴と排他', () => {
     expect(player?.loop).toEqual({ start: 1200, end: 1800 });
     vi.mocked(stepEdit).mockResolvedValueOnce(
       result(view({ loop: { start: 1000, end: 2000 } }), {
-        rejected: { index: 0, problem: { code: 'Invalid', message: '写せません', issues: [] } },
+        rejected: {
+          index: 0,
+          problem: { code: 'Invalid', message: '写像できません', issues: [] },
+        },
       }),
     );
     pushEditorSteps([{ type: 'commitPreview', mode: 'step' }]);
@@ -936,7 +942,7 @@ describe('編集中の試聴と排他', () => {
     expect(player?.loop).toEqual({ start: 1000, end: 2000 });
   });
 
-  it('聞き比べ：写せない位置で B を押しても替わらない（表示も鳴る音も元のまま）。止まったら鳴らした音で写す', async () => {
+  it('聞き比べ：写像できない位置で B を押しても替わらない（表示も鳴る音も元のまま）。止まったら鳴らした音で写像する', async () => {
     // 出力は元の [0, 48000) に切り詰めたもの
     const cut = view({
       frames: 48_000,
@@ -953,7 +959,7 @@ describe('編集中の試聴と排他', () => {
     io.resolve(editInputPcmUrl(S, CHUNK, TOTAL), pcmBytes(1, TOTAL, 2, 'wav-kura-dec/1'));
     await flush();
     const ctx = factory.contexts[0];
-    if (!ctx) throw new Error('文脈がない');
+    if (!ctx) throw new Error('コンテキストがない');
     // 元の 66,000 あたり（切り詰めの外）
     ctx.currentTime += 0.55;
     audioPlayer()?.tick();
@@ -962,14 +968,14 @@ describe('編集中の試聴と排他', () => {
     expect(useAudioStore.getState().ab).toBe('source');
     expect(audioPlayer()?.source).toBe('source');
     expect(useNoticeStore.getState().message).toBe(ja.editor.audio.abUnavailable);
-    // 元の終わりまで鳴ったら、元の位置は出力へ写せないのでカーソルは動かさない
+    // 元の終わりまで鳴ったら、元の位置は出力へ写像できないのでカーソルは動かさない
     ctx.currentTime += 2;
     audioPlayer()?.tick();
     expect(audioPlayer()?.playing).toBe(false);
     expect(useAudioStore.getState().cursor).toBeLessThanOrEqual(48_000);
   });
 
-  it('PCM を取れなかったチャンクは時間をおいて取り直し、続けて 3 回取れなければ止めて知らせる', async () => {
+  it('PCM を取れなかったチャンクは時間をおいて取り直し、続けて 3 回取れなければ止めて通知する', async () => {
     await open();
     togglePlay();
     await deliver(0);
@@ -999,7 +1005,7 @@ describe('編集中の試聴と排他', () => {
     expect(useAudioStore.getState().play.mode).toBe('selection');
     await deliver(0);
     expect(factory.contexts[0]?.sources[0]?.buffer?.length).toBe(1000);
-    // 途中で止めたら止めた所がカーソル
+    // 途中で止めたら止めた位置がカーソル
     togglePlay();
     expect(useAudioStore.getState().play.status).toBe('idle');
     expect(useAudioStore.getState().cursor).toBe(1000);
@@ -1016,7 +1022,7 @@ describe('スペクトルの面（M17 段 5）', () => {
     outputs: [],
   } as never;
 
-  it('スペクトルにすると細い波形の帯になり、頼みに spec（文書の出力の後）が載る。波形に戻すと載らない', async () => {
+  it('スペクトルにすると細い波形のストリップになり、要求に spec（文書の出力の後）が載る。波形に戻すと載らない', async () => {
     await open();
     setAudioFace('spectrum');
     await flush(WAVE_IDLE_MS + 200);
@@ -1051,7 +1057,7 @@ describe('スペクトルの面（M17 段 5）', () => {
     expect(useAudioStore.getState().face).toBe('spectrum');
   });
 
-  it('スペクトルのとき切り詰め・フェード・ループの道具を選ぶと波形に戻る。スペクトルへ替えると道具は選択に戻る', async () => {
+  it('スペクトルのとき切り詰め・フェード・ループのツールを選ぶと波形に戻る。スペクトルへ替えるとツールは選択に戻る', async () => {
     await open();
     selectAudioTool('fade');
     setAudioFace('spectrum');
@@ -1061,7 +1067,7 @@ describe('スペクトルの面（M17 段 5）', () => {
     expect(useAudioStore.getState().tool).toBe('loop');
   });
 
-  it('表示の設定は覚え、選べないチャンネルは和にする', () => {
+  it('表示の設定は保持し、選べないチャンネルは和にする', () => {
     setSpectrumSettings({ fall: 40 });
     expect(loadSpectrumSettings().fall).toBe(40);
     setSpectrumSettings({ fall: 20 });
@@ -1111,7 +1117,7 @@ describe('スペクトログラムの面（M17 段 8）', () => {
     return vp && vp.type === 'audio' ? vp : null;
   };
 
-  it('⌘3 の面にすると頼みに spectro（出力・分ける・カーソルのチャンクから）が載り、段の中身を描かない。波形に戻すと載らない', async () => {
+  it('⌘3 の面にすると要求に spectro（出力・分ける・カーソルのチャンクから）が載り、レーンの内容を描かない。波形に戻すと載らない', async () => {
     await open();
     setCursor(1000);
     setAudioFace('spectrogram');
@@ -1131,7 +1137,7 @@ describe('スペクトログラムの面（M17 段 8）', () => {
     expect(audioController()?.viewport().spectro).toBeUndefined();
   });
 
-  it('切り詰め・フェード・ループの道具を選ぶと波形に戻る。替えると道具は選択に戻る。イコライザを選んでも替わらない', async () => {
+  it('切り詰め・フェード・ループのツールを選ぶと波形に戻る。替えるとツールは選択に戻る。イコライザを選んでも替わらない', async () => {
     await open();
     selectAudioTool('fade');
     setAudioFace('spectrogram');
@@ -1152,7 +1158,7 @@ describe('スペクトログラムの面（M17 段 8）', () => {
     expect(useAudioStore.getState().face).toBe('wave');
   });
 
-  it('応えから札と左下の様子を出す。見ていたノードが消えたら出力に戻す', async () => {
+  it('応答からラベルと左下の様子を出す。見ていたノードが消えたら出力に戻す', async () => {
     const shown = view({ nodes, spectro: spectro() });
     await open(shown, shown);
     setAudioFace('spectrogram');
@@ -1177,7 +1183,7 @@ describe('スペクトログラムの面（M17 段 8）', () => {
     expect(lastViewport()?.spectro).toMatchObject({ node: null, side: 'output' });
   });
 
-  it('チャンネルと下限は覚え、見る所は開き直すと出力に戻る。選べないチャンネルは分けるで頼む', async () => {
+  it('チャンネルと下限は保持し、表示対象は開き直すと出力に戻る。選べないチャンネルは分けるで要求する', async () => {
     setSpectrogramSettings({ channels: { type: 'one', channel: { type: 'mid' } }, floor: -60 });
     expect(loadSpectroSettings()).toEqual({
       channels: { type: 'one', channel: { type: 'mid' } },
@@ -1187,7 +1193,7 @@ describe('スペクトログラムの面（M17 段 8）', () => {
     await open(mono, mono);
     setAudioFace('spectrogram');
     await flush(WAVE_IDLE_MS + 200);
-    // モノラルでは M を選べない：覚えた設定は変えずに、分けるで頼む
+    // モノラルでは M を選べない：保持した設定は変えずに、分けるで要求する
     expect(lastViewport()?.spectro?.channels).toEqual({ type: 'split' });
     expect(useAudioStore.getState().spectrogram.channels).toEqual({
       type: 'one',
@@ -1202,7 +1208,7 @@ describe('スペクトログラムの面（M17 段 8）', () => {
   });
 });
 
-describe('スペクトルの面の点の手（M17 段 5）', () => {
+describe('スペクトルの面の点の編集操作（M17 段 5）', () => {
   const band: EqBand = {
     type: 'bell',
     freq: 1_000,
@@ -1236,7 +1242,7 @@ describe('スペクトルの面の点の手（M17 段 5）', () => {
     if (!c) throw new Error('面がない');
     c.resize(800, 400, 1);
     c.setInsets({ top: 0, left: 0, right: 0, bottom: 0 });
-    // 応えを返さない（送った手は手元の値で土台にする）
+    // 応答を返さない（送った編集操作は手元の値で土台にする）
     vi.mocked(stepEdit).mockImplementation(() => new Promise(() => undefined));
     return c;
   }
@@ -1265,7 +1271,7 @@ describe('スペクトルの面の点の手（M17 段 5）', () => {
     expect(useAudioStore.getState().eqLocal).toBeNull();
   });
 
-  it('ドラッグの間は面も道具も替えない。離したら手の番号つきで手元の値を残し、ドラッグの印を下ろす', async () => {
+  it('ドラッグの間は面もツールも替えない。離したら編集操作の番号つきで手元の値を残し、ドラッグのフラグを下ろす', async () => {
     const c = await openSpectrum(eqDoc([band]));
     const x = c.xOfFreq(1_000);
     const y = c.yOfEqDb(0);
@@ -1308,9 +1314,9 @@ describe('スペクトルの面の点の手（M17 段 5）', () => {
     expect(useAudioStore.getState().eqBand).toBeNull();
   });
 
-  it('一時的に外して聞く（M17 段 6）：面のイコライザを外す頼みをすぐ載せ、手は送らない。もう一度・面を替えるとやめる', async () => {
+  it('一時的に外して聞く（M17 段 6）：面のイコライザを外す要求をすぐ載せ、編集操作は送らない。もう一度・面を替えるとやめる', async () => {
     await openSpectrum(eqDoc([band]));
-    // 表示の応えは文書を変えない（差分の並びを今のまま）
+    // 表示の応答は文書を変えない（差分の並びを今のまま）
     vi.mocked(viewEdit).mockImplementation(async () =>
       result(view(), { doc: { base: 1, order: [5], nodes: [], outputs: null } }),
     );
@@ -1334,7 +1340,7 @@ describe('スペクトルの面の点の手（M17 段 5）', () => {
     expect(useAudioStore.getState().bypass).toBeNull();
   });
 
-  it('外して聞いているノードが外せない（Rust が unavailable を返した）ならやめて知らせる。見るイコライザが替わってもやめる', async () => {
+  it('外して聞いているノードが外せない（Rust が unavailable を返した）ならやめて通知する。見るイコライザが替わってもやめる', async () => {
     await openSpectrum(
       eqDoc(
         [band],
@@ -1350,7 +1356,7 @@ describe('スペクトルの面の点の手（M17 段 5）', () => {
         [5, 6],
       ),
     );
-    // 表示の応えは文書を変えない（差分の並びを今のまま）
+    // 表示の応答は文書を変えない（差分の並びを今のまま）
     const keep = { doc: { base: 1, order: [5, 6], nodes: [], outputs: null } };
     vi.mocked(viewEdit).mockImplementation(async () => result(view(), keep));
     toggleBypass();
@@ -1380,7 +1386,7 @@ describe('スペクトルの面の点の手（M17 段 5）', () => {
     expect(useNoticeStore.getState().message).toBe(ja.editor.audio.bypassUnavailable);
   });
 
-  it('ソロ（M17 段 6）：押してある・Q の間、選んだバンドの帯を再生に渡す（手元の値に付いて行く）。チルト・選びを外す・面を替えると切る', async () => {
+  it('ソロ（M17 段 6）：押してある・Q の間、選んだバンドの帯域を再生に渡す（手元の値に付いて行く）。チルト・選びを外す・面を替えると切る', async () => {
     await openSpectrum(eqDoc([band, { ...band, type: 'lowShelf', freq: 200 }]));
     const player = audioPlayer();
     if (!player) throw new Error('再生がない');
@@ -1420,7 +1426,7 @@ describe('スペクトルの面の点の手（M17 段 5）', () => {
     expect(useAudioStore.getState().soloOn).toBe(false);
   });
 
-  it('選んだ点の上のホイールで Q（応えの前に続けても前の手を土台にする）。点の外では手にしない', async () => {
+  it('選んだ点の上のホイールで Q（応答の前に続けても前の編集操作を土台にする）。点の外では編集操作にしない', async () => {
     const c = await openSpectrum(eqDoc([band]));
     useAudioStore.setState({ eqBand: 0 });
     const x = c.xOfFreq(1_000);
@@ -1456,7 +1462,7 @@ describe('スペクトルの面の点の手（M17 段 5）', () => {
     expect(SPECTRUM_POINTER.contextMenu(10, 10, 5, 5)).toBe(false);
   });
 
-  it('イコライザがなければ、ダブルクリックで正規化の前にイコライザを 1 手で足す（P5・P6）', async () => {
+  it('イコライザがなければ、ダブルクリックで正規化の前にイコライザを 1 操作で足す（P5・P6）', async () => {
     await open();
     useEditorStore.setState({
       doc: {
@@ -1485,7 +1491,7 @@ describe('スペクトルの面の点の手（M17 段 5）', () => {
   });
 });
 
-describe('圧縮量の段を頼むノード（M18 段 5）', () => {
+describe('圧縮量のレベルを要求するノード（M18 段 5）', () => {
   const dynamic = { thresholdDb: -30, rangeDb: -6, attackMs: 10, releaseMs: 100, ratio: 2 };
   const bell = {
     type: 'bell',
@@ -1512,13 +1518,13 @@ describe('圧縮量の段を頼むノード（M18 段 5）', () => {
       outputs: [],
     }) as never;
 
-  it('コンプレッサーを選べば、そのノード（波形の面なら重ねる）。スペクトルの面の動くバンドのあるイコライザも頼む', async () => {
+  it('コンプレッサーを選べば、そのノード（波形の面なら重ねる）。スペクトルの面の動くバンドのあるイコライザも要求する', async () => {
     await open();
     useEditorStore.setState({ doc: docOf([{ ...bell, dynamic }]), selected: 4 });
     expect(dynamicsNode()).toBe(4);
     expect(audioController()?.viewport().dynamics?.node).toBe(4);
     expect(audioController()?.grOverlayMode).toBe(true);
-    // 波形の面でイコライザを選んでも頼まない
+    // 波形の面でイコライザを選んでも要求しない
     useEditorStore.setState({ selected: 5, selectedBy: 'key' });
     expect(dynamicsNode()).toBeNull();
     expect(audioController()?.viewport().dynamics).toBeUndefined();
@@ -1526,13 +1532,13 @@ describe('圧縮量の段を頼むノード（M18 段 5）', () => {
     expect(dynamicsNode()).toBe(5);
     expect(audioController()?.viewport().dynamics?.node).toBe(5);
     expect(audioController()?.grOverlayMode).toBe(false);
-    // 動くバンドがなければ頼まない
+    // 動くバンドがなければ要求しない
     useEditorStore.setState({ doc: docOf([bell]) });
     expect(dynamicsNode()).toBeNull();
     expect(audioController()?.viewport().dynamics).toBeUndefined();
   });
 
-  it('スペクトルの面の今の利得は、頼んでいるイコライザの列（止まっていればカーソル）から読む。ほかのノードの段は読まない', async () => {
+  it('スペクトルの面の今の利得は、要求しているイコライザの列（止まっていればカーソル）から読む。ほかのノードのレベルは読まない', async () => {
     await open();
     useEditorStore.setState({ doc: docOf([{ ...bell, dynamic }]), selected: 5 });
     setAudioFace('spectrum');
@@ -1559,7 +1565,7 @@ describe('圧縮量の段を頼むノード（M18 段 5）', () => {
     // 面のチャンネルは和：バンド 0 の信号で最も大きく動いた量（−2.5 dB）
     const now = () => spec.scene().eqLayer?.points[0]?.now ?? null;
     expect(now()).toBeCloseTo(spec.yOfEqDb(-2.5), 6);
-    // 頼んでいるノードが面のイコライザでなければ読まない
+    // 要求しているノードが面のイコライザでなければ読まない
     useEditorStore.setState({ selected: 4 });
     expect(dynamicsNode()).toBe(4);
     expect(now()).toBeNull();
@@ -1609,7 +1615,7 @@ describe('サイドチェーンをスペクトルで直す（M18 段 5）', () =
     return c;
   }
 
-  it('［スペクトルで直す］：スペクトルの面に移り、頼みの spec はコンプレッサーの入力だけ。面のバンドはサイドチェーン（最小位相・利得 0）', async () => {
+  it('［スペクトルで直す］：スペクトルの面に移り、要求の spec はコンプレッサーの入力だけ。面のバンドはサイドチェーン（最小位相・利得 0）', async () => {
     const c = await openChain();
     expect(useAudioStore.getState()).toMatchObject({ face: 'spectrum', sidechainEdit: 5 });
     expect(c.targetNode).toBe(5);
@@ -1625,7 +1631,7 @@ describe('サイドチェーンをスペクトルで直す（M18 段 5）', () =
     });
   });
 
-  it('面の手は引数 sidechain に送る。右クリックにチャンネルはなく、外して聞く・ソロはない', async () => {
+  it('面の編集操作は引数 sidechain に送る。右クリックにチャンネルはなく、外して聞く・ソロはない', async () => {
     const c = await openChain();
     SPECTRUM_POINTER.doubleClick(c.xOfFreq(3_000), c.yOfEqDb(6));
     await flush();
@@ -1673,13 +1679,13 @@ describe('サイドチェーンをスペクトルで直す（M18 段 5）', () =
       } as never,
     });
     expect(useAudioStore.getState().sidechainEdit).toBeNull();
-    // コンプレッサーでないノードは直さない
+    // コンプレッサーでないノードは修正しない
     editSidechain(6);
     expect(useAudioStore.getState().sidechainEdit).toBeNull();
   });
 });
 
-describe('圧縮量の段の店のつなぎ（M18 段 6）', () => {
+describe('圧縮量のレベルの店のつなぎ（M18 段 6）', () => {
   const KEY = '0123456789abcdef0123456789abcdef';
   const compDoc = {
     order: [4],
@@ -1690,7 +1696,7 @@ describe('圧縮量の段の店のつなぎ（M18 段 6）', () => {
     { outStart: 0, outEnd: frames, inStart: 0, inRate: 48_000, outRate: 48_000 },
   ];
 
-  it('段が届いた・替わったら受け手（右パネルのメーター）に知らせ、スペクトルの面なら描き直す', async () => {
+  it('レベルが届いた・替わったら受け手（右パネルのメーター）に通知し、スペクトルの面なら描き直す', async () => {
     await open();
     useEditorStore.setState({ doc: compDoc, selected: 4 });
     const heard = vi.fn();
@@ -1719,7 +1725,7 @@ describe('圧縮量の段の店のつなぎ（M18 段 6）', () => {
     expect(heard).toHaveBeenCalled();
     expect(invalidate).toHaveBeenCalled();
     expect(dyn.sampleAt(0)?.series[0]).toBe(-3);
-    // 選びを外すと段も外れ、知らせる
+    // 選びを外すとレベルも外れ、通知する
     heard.mockClear();
     useEditorStore.setState({ selected: null });
     expect(heard).toHaveBeenCalled();
@@ -1731,10 +1737,10 @@ describe('圧縮量の段の店のつなぎ（M18 段 6）', () => {
     expect(heard).not.toHaveBeenCalled();
   });
 
-  it('圧縮量のタイルが置き場から追い出されていたら（404）、圧縮量を載せた表示を頼み直す', async () => {
+  it('圧縮量のタイルがストアから追い出されていたら（404）、圧縮量を載せた表示を再要求する', async () => {
     await open();
     useEditorStore.setState({ doc: compDoc, selected: 4 });
-    // 表示の結果は文書のノードを残し、圧縮量の段の状態を載せる
+    // 表示の結果は文書のノードを残し、圧縮量のレベルの状態を載せる
     const info = dynamicsInfo({
       node: 4,
       frames: TOTAL,
@@ -1756,7 +1762,7 @@ describe('圧縮量の段の店のつなぎ（M18 段 6）', () => {
     expect(vp?.type === 'audio' ? vp.dynamics?.node : null).toBe(4);
   });
 
-  it('作り始める所：止まっていればカーソル、鳴らしている間は再生位置。タイル 1 枚をまたいだときだけ替える', async () => {
+  it('作り始め位置：止まっていればカーソル、鳴らしている間は再生位置。タイル 1 枚をまたいだときだけ替える', async () => {
     const LONG = ANCHOR_STEP * 3;
     const long = view({
       frames: LONG,
@@ -1793,7 +1799,7 @@ describe('圧縮量の段の店のつなぎ（M18 段 6）', () => {
     }
     await flush();
     const ctx = factory.contexts[0];
-    if (!ctx) throw new Error('文脈がない');
+    if (!ctx) throw new Error('コンテキストがない');
     // 鳴り始めはまだ同じタイル
     expect(anchor()).toBe(ANCHOR_STEP + 10);
     // 0.2 秒進めると再生位置は次のタイル：先読みの刻み（100 ms）で寄せる

@@ -20,7 +20,7 @@ export type {
   UnitSummaryDto,
 };
 
-/** 見えている分のユニットの要約（最大 200 件）。 */
+/** 表示範囲のユニットの要約（最大 200 件）。 */
 export function getUnits(ids: number[]): Promise<UnitSummaryDto[]> {
   return unwrap(commands.unitsGet(ids));
 }

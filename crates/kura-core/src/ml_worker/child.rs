@@ -1,5 +1,5 @@
-//! 別プロセス ML 働き手（子の側。OS 非依存）：
-//! 1. 要求ヘッダのビルド印・寸法・パスを検証し、`AllocMeter` 上限を設定する。
+//! 別プロセス ML ワーカー（子の側。OS 非依存）：
+//! 1. 要求ヘッダのビルド識別子・寸法・パスを検証し、`AllocMeter` 上限を設定する。
 //! 2. `inputPath` の厳密バイト長（`w * h * 4`）と非シンボリックリンクを確認して `Rgba8` を読む。
 //! 3. [`MlBackend`] で推論を実行した **直後に `input_buf` を明示 `drop()`** してピーク確保を抑える。
 //! 4. 必要なら凍結純整数双線形リサイズで厳密等倍 `Gray8` 化し、全画素 0 なら `Empty` を返す。
@@ -53,7 +53,7 @@ pub fn serve_request(
                 output,
                 stamp,
                 WireErrorCode::Internal,
-                format!("ML 働き手への要求が壊れています: {msg}"),
+                format!("ML ワーカーへの要求が壊れています: {msg}"),
             );
         }
     };
@@ -62,7 +62,7 @@ pub fn serve_request(
             output,
             stamp,
             WireErrorCode::Internal,
-            "ML 働き手の確保器が確保を数えていません（上限なしでは実行しません）",
+            "ML ワーカーの確保器が確保を数えていません（上限なしでは実行しません）",
         );
     }
 
@@ -785,7 +785,7 @@ fn encode_and_write_png(
     let raster = Raster::from_rows(width, height, format, None, &pixels).map_err(|e| {
         (
             WireErrorCode::Failed,
-            format!("{label} Raster を組めません: {e}"),
+            format!("{label} Raster を組み立てられません: {e}"),
         )
     })?;
     drop(pixels);

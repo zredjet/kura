@@ -26,7 +26,7 @@ const info = {
 } as never;
 const tooNew = new IpcError({
   code: 'LibraryTooNew',
-  message: '新しい版の Kura で作られたライブラリです',
+  message: '新しいバージョンの Kura で作られたライブラリです',
 });
 
 describe('サイドバー・設定の「別のライブラリを開く…」「新しいライブラリを作る…」', () => {
@@ -35,7 +35,7 @@ describe('サイドバー・設定の「別のライブラリを開く…」「�
     useLibraryStore.setState({ status: 'open', info });
   });
 
-  it('前のライブラリも閉じて初回の画面に戻ったら、知らせの一行は出さない（画面のカードが理由を出す）', async () => {
+  it('前のライブラリも閉じて初回の画面に戻ったら、通知の一行は出さない（画面のカードが理由を出す）', async () => {
     vi.mocked(pickExistingLibrary).mockResolvedValue('/B.kuralib');
     const open = vi.fn(async () => {
       useLibraryStore.setState({ status: 'none', info: null });
@@ -63,7 +63,7 @@ describe('サイドバー・設定の「別のライブラリを開く…」「�
     expect(notify).not.toHaveBeenCalled();
   });
 
-  it('前のライブラリが開いたままなら、今までどおり知らせの一行', async () => {
+  it('前のライブラリが開いたままなら、今までどおり通知の一行', async () => {
     vi.mocked(pickExistingLibrary).mockResolvedValue('/B.kuralib');
     useLibraryStore.setState({ open: vi.fn(async () => Promise.reject(tooNew)) });
     await openOther();
@@ -127,8 +127,8 @@ describe('サイドバー・設定の「別のライブラリを開く…」「�
     useEditorStore.setState({ phase: 'closed', status: null, sheet: null });
   });
 
-  // M12：ほかのアプリが開いているライブラリへは切り替えず、Rust は今のライブラリを閉じない。知らせの一行に理由を出す
-  it('ほかのアプリが開いているライブラリ（LibraryInUse）なら、今のライブラリのまま知らせの一行', async () => {
+  // M12：ほかのアプリが開いているライブラリへは切り替えず、Rust は今のライブラリを閉じない。通知の一行に理由を出す
+  it('ほかのアプリが開いているライブラリ（LibraryInUse）なら、今のライブラリのまま通知の一行', async () => {
     const inUse = new IpcError({
       code: 'LibraryInUse',
       message:

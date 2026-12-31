@@ -437,7 +437,7 @@ afterEach(() => {
 // 1. 遠近の補正（⇧C、`image.perspective` v1）
 // ============================================================================
 describe('M24 段 6：遠近の補正（⇧C）', () => {
-  it('T1: ⇧C で sliders 確定モードに入り、3×3 ガイド・カプセルを表示し、選択帯／覆いトグル／比較ボタンを抑止する', async () => {
+  it('T1: ⇧C で sliders 確定モードに入り、3×3 ガイド・カプセルを表示し、選択バー／オーバーレイトグル／比較ボタンを抑止する', async () => {
     const nodes: EditNodeDto[] = [
       {
         id: 1,
@@ -462,7 +462,7 @@ describe('M24 段 6：遠近の補正（⇧C）', () => {
       </div>,
     );
 
-    // 選択あり時は通常状態で選択アクション帯・覆いトグル・比較ボタンが有効
+    // 選択あり時は通常状態で選択アクションバー・オーバーレイトグル・比較ボタンが有効
     expect(screen.getByRole('button', { name: t.selection.overlayLabel })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: t.compare.originalLabel })).not.toBeDisabled();
 
@@ -475,7 +475,7 @@ describe('M24 段 6：遠近の補正（⇧C）', () => {
     expect(useImageStore.getState().perspective?.mode).toBe('sliders');
     expect(useToolStore.getState().tool).toBe('perspective');
     expect(container.querySelector('[data-persp-overlay="sliders"]')).not.toBeNull();
-    // 選択アクション帯・覆いトグルは非表示、比較ボタンは両方無効
+    // 選択アクションバー・オーバーレイトグルは非表示、比較ボタンは両方無効
     expect(screen.queryByRole('button', { name: t.selection.overlayLabel })).toBeNull();
     expect(screen.queryByRole('button', { name: t.selection.applyFill })).toBeNull();
     expect(screen.getByRole('button', { name: t.compare.originalLabel })).toBeDisabled();
@@ -490,7 +490,7 @@ describe('M24 段 6：遠近の補正（⇧C）', () => {
     expect(screen.getByRole('button', { name: t.transform.apply })).toBeInTheDocument();
   });
 
-  it('T2: sliders ライブ仮更新・詳細ポップオーバー（縦横比／余白／補間／リセット）・未変更 0 手閉じ・Enter 1 手確定', async () => {
+  it('T2: sliders ライブ仮更新・詳細ポップオーバー（縦横比／余白／補間／リセット）・未変更なら 0 操作で閉じる・Enter 1 操作確定', async () => {
     await openTestDoc(null, []);
     render(
       <div data-editor-stage="" tabIndex={-1}>
@@ -503,7 +503,7 @@ describe('M24 段 6：遠近の補正（⇧C）', () => {
       expect(startPerspective()).toBe(true);
     });
 
-    // 未変更で Enter → 0 手で静かに閉じる
+    // 未変更で Enter → 0 操作で静かに閉じる
     act(() => {
       expect(confirmPerspective()).toBe(true);
     });
@@ -550,7 +550,7 @@ describe('M24 段 6：遠近の補正（⇧C）', () => {
     expect(useImageStore.getState().perspective?.horizontal).toBe(0);
     expect(useImageStore.getState().perspective?.aspect).toBe(0);
     expect(useImageStore.getState().perspective?.canvas).toBe('crop');
-    // ポップオーバーを Esc で閉じてから舞台へフォーカスを戻し、再度値を設定して Enter 確定 → commitMode: 'step' 1 手
+    // ポップオーバーを Esc で閉じてから舞台へフォーカスを戻し、再度値を設定して Enter 確定 → commitMode: 'step' 1 操作
     act(() => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     });
@@ -759,7 +759,7 @@ describe('M24 段 6：遠近の補正（⇧C）', () => {
     expect(useImageStore.getState().perspective).not.toBeNull();
     expect(useImageStore.getState().perspective?.quad[0]).toEqual([0, 0]);
 
-    // 4) ピン 0 を選択した状態で矢印キー ⇧ArrowRight (+10px = 10/600) で微調整 → Enter で 1 手確定
+    // 4) ピン 0 を選択した状態で矢印キー ⇧ArrowRight (+10px = 10/600) で微調整 → Enter で 1 操作確定
     fireEvent.pointerDown(pin0, { button: 0, pointerId: 4, clientX: 0, clientY: 0 });
     fireEvent.pointerUp(overlay, { pointerId: 4 });
     act(() => {
@@ -999,7 +999,7 @@ describe('M24 段 6：ゆがみ（Y）ストリーミング UI', () => {
     }
   });
 
-  it('T7: Y 下部カプセル 5 道具・［詳細 ▾］・[ / ] 5 帯域適応刻み・⇧[ / ⇧] 硬さ ±10%・BrushCursorOverlay 円＋破線核／クロスヘア切替', async () => {
+  it('T7: Y 下部カプセル 5 ツール・［詳細 ▾］・[ / ] 5 帯域適応刻み・⇧[ / ⇧] 硬さ ±10%・BrushCursorOverlay 円＋破線核／クロスヘア切替', async () => {
     await openTestDoc(null, []);
     act(() => {
       useImageStore.setState({ selection: makeActiveSelection() });
@@ -1013,7 +1013,7 @@ describe('M24 段 6：ゆがみ（Y）ストリーミング UI', () => {
       </div>,
     );
 
-    // 下部カプセルに 5 道具アイコンセグメント＋大きさ＋強さ＋詳細＋選択あり時の覆いトグル
+    // 下部カプセルに 5 ツールアイコンセグメント＋大きさ＋強さ＋詳細＋選択あり時のオーバーレイトグル
     const seg = screen.getByRole('group', { name: t.transform.liquifyToolsLabel });
     expect(within(seg).getAllByRole('button')).toHaveLength(5);
     expect(screen.getByRole('button', { name: t.selection.overlayLabel })).toBeInTheDocument();
@@ -1105,7 +1105,7 @@ describe('M24 段 6：ゆがみ（Y）ストリーミング UI', () => {
     expect(container.querySelector('[data-brush-cursor]')).toBeNull();
   });
 
-  it('T8: 単一 in-flight 合流・pointerup 共有 FIFO 終了ゲート・Esc/window blur 0 汚染取消・［すべてリセット］1 手 Undo', async () => {
+  it('T8: 単一 in-flight 合流・pointerup 共有 FIFO 終了ゲート・Esc/window blur 0 汚染取消・［すべてリセット］1 回の Undo', async () => {
     const liquifyNode: EditNodeDto = {
       id: 77,
       op: 'image.liquify',
@@ -1133,7 +1133,7 @@ describe('M24 段 6：ゆがみ（Y）ストリーミング UI', () => {
       expect(liquifyStreamStart([100 * 256, 100 * 256])).toBe(true);
     });
     expect(useImageStore.getState().liquifyStreaming).toBe(true);
-    // 1 チャンク目が in-flight の間に移動を 2 回積む → まだ 2 回目の stepEdit は飛んでいない
+    // 1 チャンク目が in-flight の間に移動を 2 回追加する → まだ 2 回目の stepEdit は飛んでいない
     act(() => {
       liquifyStreamMove([
         [120 * 256, 100 * 256],
@@ -1142,7 +1142,7 @@ describe('M24 段 6：ゆがみ（Y）ストリーミング UI', () => {
     });
     expect(vi.mocked(stepEdit)).toHaveBeenCalledTimes(1);
 
-    // 飛行中のまま pointerup (liquifyStreamEnd) → finishingRetouch ゲート起動、さらに後続操作を積むと FIFO 保留される
+    // 飛行中のまま pointerup (liquifyStreamEnd) → finishingRetouch ゲート起動、さらに後続操作を追加すると FIFO 保留される
     act(() => {
       liquifyStreamEnd();
     });
@@ -1214,7 +1214,7 @@ describe('M24 段 6：ゆがみ（Y）ストリーミング UI', () => {
     );
     expect(cancelLiquifyStream()).toBe(false);
 
-    // 3) ［すべてリセット］→ 1 手 Undo で setParam(strokes: []) を送出
+    // 3) ［すべてリセット］→ 1 回の Undo で setParam(strokes: []) を送出
     vi.mocked(stepEdit).mockClear();
     expect(liquifyTargetNodes(null, useEditorStore.getState().doc, null)).toEqual([77]);
     act(() => {
@@ -1307,7 +1307,7 @@ describe('M24 段 6：ゆがみ（Y）ストリーミング UI', () => {
 // 3. SpaceMap::Reset 2 層通知（右パネル両タブ警告＋初回確定トースト＋英語識別子ゼロ）
 // ============================================================================
 describe('M24 段 6：SpaceMap::Reset 2 層通知 UI', () => {
-  it('T10: 素材設定あり画像で親背骨確定 false → true 時のみトースト 1 回・レイヤー／操作両タブ警告表示・英語識別子ゼロ', async () => {
+  it('T10: 素材設定あり画像で親メインチェーン確定 false → true 時のみトースト 1 回・レイヤー／操作両タブ警告表示・英語識別子ゼロ', async () => {
     const pixelLayer = makeLayer(10, { kind: 'pixel' });
     const tree = makeTree([pixelLayer]);
     const nodes: EditNodeDto[] = [
@@ -1355,7 +1355,7 @@ describe('M24 段 6：SpaceMap::Reset 2 層通知 UI', () => {
     expect(vi.mocked(getAsset)).toHaveBeenCalledTimes(1);
     expect(useNoticeStore.getState().message).toBeNull();
 
-    // 確定手（provisional: false, spaceReset: false → true）でトーストがちょうど 1 回発火
+    // 確定した編集操作（provisional: false, spaceReset: false → true）でトーストがちょうど 1 回発火
     vi.mocked(stepEdit).mockImplementationOnce(async () =>
       makeStepResult(tree, nodes, {
         rev: rev++,
@@ -1413,7 +1413,7 @@ describe('M24 段 6：SpaceMap::Reset 2 層通知 UI', () => {
     );
   });
 
-  it('T11: 通常写真（素材設定なし）・単体レイヤー枝変形（spaceReset=false）・既存下書き再オープンではトースト／警告を出さない', async () => {
+  it('T11: 通常写真（素材設定なし）・単体レイヤーブランチ変形（spaceReset=false）・既存下書き再オープンではトースト／警告を出さない', async () => {
     // 1) 通常写真（assetSettings: false）で spaceReset=true を確定 → トースト・警告ゼロ
     await openTestDoc(null, [], { assetSettings: false });
     let rev = 2;
@@ -1495,7 +1495,7 @@ describe('M24 段 6：SpaceMap::Reset 2 層通知 UI', () => {
     );
   });
 
-  it('T12: getAsset 解決前の Undo による遅延トースト抑止・単体レイヤー枝変形（spaceReset=false）非発火・狭窓 --capsule-dodge-bottom 連動', async () => {
+  it('T12: getAsset 解決前の Undo による遅延トースト抑止・単体レイヤーブランチ変形（spaceReset=false）非発火・狭窓 --capsule-dodge-bottom 連動', async () => {
     // 1) 遅延 getAsset 解決前に spaceReset=false へ戻されたら古いトーストを発火しない
     let resolveAsset!: (v: AssetDto) => void;
     vi.mocked(getAsset).mockImplementationOnce(
@@ -1552,7 +1552,7 @@ describe('M24 段 6：SpaceMap::Reset 2 層通知 UI', () => {
     expect(useNoticeStore.getState().message).toBeNull();
     closeEditor();
 
-    // 2) 単体レイヤー枝変形（spaceReset=false のまま）は assetSettings ありでも警告・トーストを出さない
+    // 2) 単体レイヤーブランチ変形（spaceReset=false のまま）は assetSettings ありでも警告・トーストを出さない
     const layerTree = makeTree([makeLayer(10, { kind: 'pixel' })]);
     await openTestDoc(layerTree, [], { assetSettings: true });
     const { container } = render(
@@ -2179,7 +2179,7 @@ describe('M24 段 6：Round-1 監査回帰テスト', () => {
         }),
     );
 
-    // finishingRetouch を立てた上で新規 sliders プレビューを保留キューへ積む
+    // finishingRetouch を立てた上で新規 sliders プレビューを保留キューへ投入する
     act(() => {
       selectTool('liquify');
       expect(liquifyStreamStart([40 * 256, 40 * 256])).toBe(true);

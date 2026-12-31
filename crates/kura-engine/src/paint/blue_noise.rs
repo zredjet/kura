@@ -107,7 +107,7 @@ mod tests {
         const N: usize = 64;
         const TOTAL: usize = N * N;
 
-        // 1. 低密度 256 点（bn < 16）で隣接塊（距離^2 < 4）が存在しないこと
+        // 1. 低密度 256 点（bn < 16）で隣接チャンク（距離^2 < 4）が存在しないこと
         let mut pts = Vec::with_capacity(256);
         for (y, row) in BLUE_NOISE_64.iter().enumerate() {
             for (x, &v) in row.iter().enumerate() {
@@ -129,7 +129,7 @@ mod tests {
         }
         assert!(
             min_d2 >= 4,
-            "低密度 256 点の最小距離^2 が小さすぎます（塊あり）: {min_d2}"
+            "低密度 256 点の最小距離^2 が小さすぎます（偏りあり）: {min_d2}"
         );
 
         // 2. 2 次元トーラス DFT の放射エネルギースペクトル：低周波（r <= 8）<< 高周波（r >= 20）

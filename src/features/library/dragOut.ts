@@ -1,8 +1,8 @@
 /**
- * ドラッグアウト（M15 段 5。ADR-207）：アプリの中のドラッグ（タイル・リストの行）が窓の外へ出たら、OS のドラッグに切り替える。
- * 名前と形式を整えたファイルは Rust が一時置き場に作り、落とす先にファイルの URL で渡す（Godot・Unity・Finder など）。
- * 窓に戻ってきて Kura 自身に落としても取り込まない（Swift がドラッグのあいだ Kura の窓を落とす先から外し、念のため
- * 一時置き場のファイルのドロップも `isOwnDrop` で見分けて捨てる）。
+ * ドラッグアウト（M15 段 5。ADR-207）：アプリの中のドラッグ（タイル・リストの行）がウインドウの外へ出たら、OS のドラッグに切り替える。
+ * 名前と形式を整えたファイルは Rust が一時フォルダに作り、落とす先にファイルの URL で渡す（Godot・Unity・Finder など）。
+ * ウインドウに戻ってきて Kura 自身に落としても取り込まない（Swift がドラッグのあいだ Kura の窓を落とす先から外し、念のため
+ * 一時フォルダのファイルのドロップも `isOwnDrop` で見分けて捨てる）。
  */
 
 import { isTauri } from '@tauri-apps/api/core';
@@ -13,7 +13,7 @@ import { onDragOutEnded, startDragOut } from '../../ipc/dragout';
 import { formatCount } from '../../lib/format';
 import { notify } from '../../stores/noticeStore';
 
-/** これまでの回の一時置き場のフォルダ（Kura 自身へのドロップを見分ける。開いている間だけ覚える。NFC で持つ）。 */
+/** これまでの回の一時フォルダ（Kura 自身へのドロップを見分ける。開いている間だけ保持する。NFC で持つ）。 */
 const ownDirs = new Set<string>();
 
 /** パスを比べる形にする（macOS の URL は名前を NFD に分解して返すことがある）。 */
@@ -31,7 +31,7 @@ export function outsideWindow(
   return x < 0 || y < 0 || x >= width || y >= height;
 }
 
-/** 落ちてきたパスがすべてドラッグアウトの一時置き場のものか（Kura から出たドラッグが戻ってきた）。 */
+/** 落ちてきたパスがすべてドラッグアウトの一時フォルダのものか（Kura から出たドラッグが戻ってきた）。 */
 export function isOwnDrop(paths: readonly string[]): boolean {
   if (paths.length === 0 || ownDirs.size === 0) {
     return false;
@@ -67,7 +67,7 @@ export async function beginDragOut(ids: readonly number[]): Promise<boolean> {
   }
 }
 
-/** 終わったときに知らせる一言（渡せなかった項目・フォルダの中で作れなかったファイル。なければ null）。 */
+/** 終わったときに通知する一言（渡せなかった項目・フォルダの中で作れなかったファイル。なければ null）。 */
 export function endedMessage(missed: number, incomplete: number): string | null {
   if (missed > 0 && incomplete > 0) {
     return ja.dragOut.missedAndIncomplete(formatCount(missed), formatCount(incomplete));
@@ -81,7 +81,7 @@ export function endedMessage(missed: number, incomplete: number): string | null 
   return null;
 }
 
-/** ドラッグアウトが終わった知らせを受け、渡せなかったものがあれば知らせる（ライブラリの画面）。 */
+/** ドラッグアウトが終わった通知を受け、渡せなかったものがあれば通知する（ライブラリの画面）。 */
 export function useDragOutEvents(): void {
   useEffect(() => {
     if (!isTauri()) {
@@ -90,8 +90,8 @@ export function useDragOutEvents(): void {
     let unlisten: (() => void) | null = null;
     let disposed = false;
     onDragOutEnded((event) => {
-      // 落とす先が求めたのに渡せなかった項目と、渡したフォルダの中で作れなかったファイルを知らせる（求められずに終わった
-      // 回はやめたドラッグなので知らせない）
+      // 落とす先が求めたのに渡せなかった項目と、渡したフォルダの中で作れなかったファイルを通知する（求められずに終わった
+      // 回はやめたドラッグなので通知しない）
       const message = endedMessage(event.missed, event.incomplete);
       if (message) {
         notify(message);
@@ -104,7 +104,7 @@ export function useDragOutEvents(): void {
           unlisten = fn;
         }
       })
-      .catch((error: unknown) => console.warn('ドラッグアウトの知らせを受けられません', error));
+      .catch((error: unknown) => console.warn('ドラッグアウトの通知を受けられません', error));
     return () => {
       disposed = true;
       unlisten?.();
@@ -112,7 +112,7 @@ export function useDragOutEvents(): void {
   }, []);
 }
 
-/** 試験用：覚えた一時置き場を忘れる。 */
+/** 試験用：保持した一時フォルダを忘れる。 */
 export function resetDragOutForTest(): void {
   ownDirs.clear();
 }

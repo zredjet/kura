@@ -1,20 +1,20 @@
 //! Ogg Vorbis の読み取り（自作。`ogg-vorbis-kura-dec/1`。M16 段 2・ADR-217）。
 //!
-//! libvorbis 1.3.7（aoTuV b6.03 に同梱。書き出しの照合用の C と同じ源）の読み取りを、書き出しと同じ規則（`super` の
+//! libvorbis 1.3.7（aoTuV b6.03 に同梱。書き出しの照合用の C と同じソース）の読み取りを、書き出しと同じ規則（`super` の
 //! 「移植の規則」12 か条）で移したもの。正しさの基準は、照合用の C（`crates/vorbis-tables/oracle/` の `oracle_dec`。libogg と
-//! libvorbis で `decoder_example` と同じ流れに読む）と、出した PCM がビット単位で一致すること。
+//! libvorbis で `decoder_example` と同じ手順で読む）と、出した PCM がビット単位で一致すること。
 //!
 //! # 流れ（C の `decoder_example` と同じ）
 //!
 //! ```text
-//! codec::ogg_read::OggReader        Ogg のページ → パケット（libogg と同じパケット・グラニュール・旗。壊れたページは誤り）
+//! codec::ogg_read::OggReader        Ogg のページ → パケット（libogg と同じパケット・グラニュール・フラグ。壊れたページはエラー）
 //! info::Headers::headerin × 3       識別・コメント・setup（info.c の _vorbis_unpack_*）
 //! synth::Dsp::new                   vorbis_synthesis_init（codebook の復号の表、floor・residue の look、MDCT）
 //! 音声のパケットごとに：
 //!   synth::Dsp::synthesis           vorbis_synthesis → mapping0_inverse（floor の inverse1 → residue → coupling → floor の
 //!                                   inverse2 → mdct_backward）
 //!   synth::Dsp::blockin             vorbis_synthesis_blockin（窓の重ね合わせ・グラニュールによる始まりと終わりの切り取り）
-//!   synth::Dsp::pcmout / read       出せる標本を取り出す
+//!   synth::Dsp::pcmout / read       出せるサンプルを取り出す
 //! ```
 //!
 //! # ファイル
@@ -31,14 +31,14 @@
 //!
 //! # kura の側で決めること（照合の対象外）
 //!
-//! - 壊れたファイル（ADR-217 (2)）：音声のパケットが読めない（音声の印でない・mode が正しくない）ものは誤り（C の
-//!   `decoder_example` はそのパケットを飛ばす）。長さ 0 のパケットは C と同じく飛ばす（パケットの番号は進む）。
+//! - 壊れたファイル（ADR-217 (2)）：音声のパケットが読めない（音声のフラグでない・mode が正しくない）ものはエラー（C の
+//!   `decoder_example` はそのパケットをスキップする）。長さ 0 のパケットは C と同じくスキップする（パケットの番号は進む）。
 //!   パケットの中の終わり（floor・residue の途中で切れる）は C と同じく残りを 0 にする（仕様の「終わりの扱い」）。
 //! - チャンネルの並び：Vorbis のチャンネル `i` を kura の `ORDER[n − 1][i]` 番目に置く（書き出しの逆。前の symphonia と同じ）。
 //!   9 チャンネル以上は `Unsupported`（前の symphonia と同じく次の段へ）。
 //! - NaN は `0x7fc00000` にそろえる（`common::canonical_nan`。壊れた入力で出る NaN のビットを環境によらずそろえる）。
 //! - タグは段 1 の FLAC と同じ規則（`flac_read::comment_tag`）。元の形式は 16 ビットの整数とみなす（前と同じ）。
-//! - 形（長さ）は、値を作らずにパケットの頭だけを読んで `blockin` の位置の計算を回して数える（[`synth`] の冒頭）。
+//! - 形（長さ）は、値を作らずにパケットのヘッダだけを読んで `blockin` の位置の計算を回して数える（[`synth`] の冒頭）。
 //!
 //! ライセンス：libvorbis・libogg・aoTuV の C を移したもの（Copyright (c) 2002-2020 Xiph.org Foundation、Copyright (c)
 //! 2003-2021 Aoyumi）。BSD-3-Clause で、条件と免責は `../LICENSE`（ADR-149・ADR-217）。
@@ -72,9 +72,9 @@ use crate::value::AudioSource;
 use info::{Headers, IdHeader};
 use synth::Dsp;
 
-/// 読み取りの約束の版。
+/// 読み取りの規約のバージョン。
 pub(crate) const DEC_ID: &str = "ogg-vorbis-kura-dec/1";
-/// 読み口と作業列のほかに、codebook の表として見込む量（これを超える分は `held_bytes` が setup から `codebook::book_bytes` の
+/// リーダーと作業列のほかに、codebook の表として見込む量（これを超える部分は `held_bytes` が setup から `codebook::book_bytes` の
 /// 和で見積もる。前の symphonia と同じ量）。
 const VORBIS_TABLES: u64 = 32 << 20;
 
@@ -83,7 +83,7 @@ pub(crate) fn table_budget(limits: &Limits) -> u64 {
     limits.max_value_bytes.min(256 << 20)
 }
 
-/// 壊れたヘッダ・パケットの誤り。
+/// 壊れたヘッダ・パケットのエラー。
 pub(crate) fn bad_header(why: &str) -> EngineError {
     EngineError::Decode {
         codec: DEC_ID.to_string(),
@@ -102,8 +102,8 @@ pub(crate) struct VorbisReader<'a> {
     limits: Limits,
 }
 
-/// 開いて 3 つのヘッダを読む。チャンネル・レートを上限で確かめ、codebook の表の大きさ（`codebook::book_bytes` の和）を
-/// [`table_budget`] で断る（確保の前。`Unsupported`）。`with_pcm` が偽なら数えるだけ（復号の表を作らない。`synth` の冒頭）。
+/// 開いて 3 つのヘッダを読む。チャンネル・レートを上限で確認し、codebook の表の大きさ（`codebook::book_bytes` の和）を
+/// [`table_budget`] で拒否する（確保の前。`Unsupported`）。`with_pcm` が偽なら数えるだけ（復号の表を作らない。`synth` の冒頭）。
 pub(crate) fn open<'a>(
     media: &'a mut Media<'_>,
     limits: &Limits,
@@ -125,7 +125,7 @@ pub(crate) fn open<'a>(
     };
     if id.channels > 8 {
         return Err(EngineError::Unsupported(format!(
-            "{DEC_ID}: 9 チャンネル以上の Vorbis は次の段で読みます"
+            "{DEC_ID}: 9 チャンネル以上の Vorbis にはまだ対応していません"
         )));
     }
     if id.channels as u64 > limits.max_channels {
@@ -147,10 +147,10 @@ pub(crate) fn open<'a>(
 }
 
 impl VorbisReader<'_> {
-    /// 音声のパケットを終わりまで回す。`with_pcm` なら、出せる標本ごとに `emit(dsp, n)` を呼ぶ（Vorbis のチャンネルの並び）。
-    /// 出した標本の数を返す。`max` を超えたら `limit` を返す。切り取る前の長さの和（デコードする量）も上限
-    /// （`max_audio_frames`・`max_value_bytes`）で確かめる（グラニュールで長さを 0 近くまで詰めると、形は小さいまま大量の
-    /// パケットを読ませられるため。前の symphonia の読み取りの確かめと同じ数え方）。
+    /// 音声のパケットを終わりまで回す。`with_pcm` なら、出せるサンプルごとに `emit(dsp, n)` を呼ぶ（Vorbis のチャンネルの並び）。
+    /// 出したサンプルの数を返す。`max` を超えたら `limit` を返す。切り取る前の長さの和（デコードする量）も上限
+    /// （`max_audio_frames`・`max_value_bytes`）で確認する（グラニュールで長さを 0 近くまで詰めると、形は小さいまま大量の
+    /// パケットを読ませられるため。前の symphonia の読み取りの確認と同じ数え方）。
     fn run(
         &mut self,
         with_pcm: bool,
@@ -169,7 +169,7 @@ impl VorbisReader<'_> {
         while let Some(p) = self.ogg.next_packet()? {
             let packetno = self.packetno;
             self.packetno += 1;
-            // 長さ 0 のパケットは C と同じく飛ばす
+            // 長さ 0 のパケットは C と同じくスキップする
             if p.data.is_empty() {
                 continue;
             }
@@ -196,7 +196,7 @@ impl VorbisReader<'_> {
         Ok(total)
     }
 
-    /// 長さ（値を作らずに数える。数える量を上限で確かめる）。
+    /// 長さ（値を作らずに数える。数える量を上限で確認する）。
     pub fn count_frames(&mut self, limits: &Limits) -> Result<u64, EngineError> {
         let (rate, channels) = (self.id.rate as u32, self.id.channels as u16);
         let max = limits.max_audio_frames;
@@ -224,7 +224,7 @@ impl VorbisReader<'_> {
         Ok(n)
     }
 
-    /// すべての標本を `out` に渡す（kura のチャンネルの並び。長さは `frames` まで）。
+    /// すべてのサンプルを `out` に渡す（kura のチャンネルの並び。長さは `frames` まで）。
     pub fn decode_all(&mut self, frames: u64, out: &mut DecodeOut<'_>) -> Result<u64, EngineError> {
         let ch = self.id.channels as usize;
         let order: &[usize] = ORDER.get(ch.wrapping_sub(1)).copied().unwrap_or(&[]);
@@ -388,9 +388,9 @@ impl Decoder for VorbisDecoder {
         true
     }
 
-    /// 読み口（64 KiB と 1 ページ）・ブロックの作業列（2 × 8,192 × チャンネル × 4）・出す標本の写し（8,192 × チャンネル × 4）
+    /// リーダー（64 KiB と 1 ページ）・ブロックの作業列（2 × 8,192 × チャンネル × 4）・出すサンプルのコピー（8,192 × チャンネル × 4）
     /// を、前の symphonia の見積もり（4 MiB ＋ 8,192 × チャンネル × 8）のまま多めに見込み、codebook の表を [`VORBIS_TABLES`]
-    /// まで足す（それを超える分は [`Decoder::held_bytes`]）。
+    /// まで足す（それを超える部分は [`Decoder::held_bytes`]）。
     fn stream_work_bytes(&self, _format: &str, shape: &Shape, _len: u64) -> u64 {
         let Shape::Audio { channels, .. } = shape else {
             return 0;
@@ -399,7 +399,7 @@ impl Decoder for VorbisDecoder {
         (4 << 20) + 8_192 * ch * 8 + 8_192 * ch * 12 + VORBIS_TABLES
     }
 
-    /// 頭のパケット（コメント・画像）と、codebook の表のうち [`VORBIS_TABLES`] を超える分（`codec::held`）。
+    /// 先頭のパケット（コメント・画像）と、codebook の表のうち [`VORBIS_TABLES`] を超える部分（`codec::held`）。
     fn held_bytes(
         &self,
         src: &mut dyn ReadSeek,
@@ -452,7 +452,7 @@ mod tests {
         )
     }
 
-    /// 自作の読み手で、Vorbis のチャンネルの並びのまま交互に並べた標本のビット（照合用の C の出力と同じ形）。
+    /// 自作のリーダーで、Vorbis のチャンネルの並びのまま交互に並べたサンプルのビット（照合用の C の出力と同じ形）。
     fn ours_interleaved(data: &[u8]) -> Result<(u32, u32, Vec<u32>), EngineError> {
         let limits = Limits::default();
         let mut media = Media::Bytes(data);
@@ -536,7 +536,7 @@ mod tests {
         out
     }
 
-    /// 値を持たずに数える表の量（`codec::held::ogg` の見積もり）が、読み取りが予算で確かめる量と同じ（フィクスチャと
+    /// 値を持たずに数える表の量（`codec::held::ogg` の見積もり）が、読み取りが予算で確認する量と同じ（フィクスチャと
     /// 書き出しの出力の 1/8）。
     #[test]
     fn table_scan_matches_the_unpack() {
@@ -664,13 +664,13 @@ mod tests {
             assert_eq!(
                 ours.len(),
                 cbits.len(),
-                "{name}：長さ（{} / {} 標本）",
+                "{name}：長さ（{} / {} サンプル）",
                 ours.len(),
                 cbits.len()
             );
             if let Some(i) = ours.iter().zip(&cbits).position(|(a, b)| a != b) {
                 panic!(
-                    "{name}：標本 {i}（フレーム {}・チャンネル {}）が違う：{} / {}",
+                    "{name}：サンプル {i}（フレーム {}・チャンネル {}）が違う：{} / {}",
                     i / ch as usize,
                     i % ch as usize,
                     f32::from_bits(ours[i]),
@@ -685,7 +685,7 @@ mod tests {
     }
 
     /// 上限の試験のために作った細工のフィクスチャ：floor 0 が値のない codebook を使うので、libvorbis（floor0.c:85）と同じく
-    /// 断る（段 2〜9 は、ほかのフィクスチャを前の symphonia の読み取り（/3）とも照らしていた：差の最大 1e-4 未満・同じ長さ・
+    /// 拒否する（段 2〜9 は、ほかのフィクスチャを前の symphonia の読み取り（/3）とも照合していた：差の最大 1e-4 未満・同じ長さ・
     /// 同じタグ。値の正は照合用の C とのビット一致）。
     #[test]
     fn crafted_floor0_fixture_is_refused_like_libvorbis() {

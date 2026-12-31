@@ -1,11 +1,11 @@
-//! 流して読む見積もりが、読み手が持つ音声でない部分（埋め込みの画像・タグ・箱・Vorbis の表）を数えること（M13 段 2 の
-//! 検証の直し。docs/editing.md §12.10）。数える確保器（このテストのバイナリだけの `#[global_allocator]`）で、形を読む段
-//! （`CodecSet::shape_path_staged`。頭で数える分を含む）と流して読む段（`decode_stream_with_path`）の確保の山を測り、
+//! ストリーミングで読む見積もりが、リーダーが持つ音声でない部分（埋め込みの画像・タグ・ボックス・Vorbis の表）を数えること（M13 段 2 の
+//! 検証後の修正。docs/editing.md §12.10）。数える確保器（このテストのバイナリだけの `#[global_allocator]`）で、形を読む段
+//! （`CodecSet::shape_path_staged`。先頭で数える量を含む）とストリーミングで読む段（`decode_stream_with_path`）の確保のピークを計測し、
 //! 段ごとの見積もり（`PickedStage::shape_bytes`、`stage_stream_work_bytes` ＋ 窓 × 2 ＋ ダイジェスト）を下回らないことを
-//! 確かめる。ファイルはフィクスチャに箱・ページ・ilst を足して作る（フィクスチャは変えない）。
+//! 確認する。ファイルはフィクスチャにボックス・ページ・ilst を足して作る（フィクスチャは変えない）。
 //!
-//! 前の見積もりは中身によらない定数で、15 MiB の画像 3 つの FLAC で山 46.5 MiB に対して 9.4 MiB、大きな VQ の codebook を
-//! 足した Vorbis で山 195.7 MiB に対して 39.9 MiB だった。
+//! 前の見積もりは内容によらない定数で、15 MiB の画像 3 つの FLAC でピーク 46.5 MiB に対して 9.4 MiB、大きな VQ の codebook を
+//! 足した Vorbis でピーク 195.7 MiB に対して 39.9 MiB だった。
 
 #![allow(
     clippy::unwrap_used,
@@ -30,7 +30,7 @@ struct Counting;
 static CUR: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 
-/// 山は大域の数え手で測るので、このバイナリのテストは 1 本ずつ回す（並ぶと、ほかのテストの確保が山に混ざる）。
+/// ピークは大域のカウンターで測るので、このバイナリのテストは 1 本ずつ回す（並ぶと、ほかのテストの確保がピークに混ざる）。
 static SERIAL: Mutex<()> = Mutex::new(());
 
 fn serial() -> MutexGuard<'static, ()> {
@@ -45,7 +45,7 @@ fn grow(n: usize) {
 // SAFETY: System にそのまま渡し、成功した確保の大きさを数えるだけ。
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        // SAFETY: 呼び手の約束をそのまま System に渡す。
+        // SAFETY: 呼び出し側の規約をそのまま System に渡す。
         let p = unsafe { System.alloc(l) };
         if !p.is_null() {
             grow(l.size());
@@ -53,7 +53,7 @@ unsafe impl GlobalAlloc for Counting {
         p
     }
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
-        // SAFETY: 呼び手の約束をそのまま System に渡す。
+        // SAFETY: 呼び出し側の規約をそのまま System に渡す。
         let p = unsafe { System.alloc_zeroed(l) };
         if !p.is_null() {
             grow(l.size());
@@ -61,14 +61,14 @@ unsafe impl GlobalAlloc for Counting {
         p
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        // SAFETY: 呼び手の約束をそのまま System に渡す。
+        // SAFETY: 呼び出し側の規約をそのまま System に渡す。
         unsafe { System.dealloc(p, l) };
         CUR.fetch_sub(l.size(), Ordering::Relaxed);
     }
-    /// 伸ばす・縮めるときは、新しい領域に写してから古い領域を返すとみなす（その間は両方を持つ。macOS の大きな確保の
-    /// realloc は写すので、peak memory footprint もそう数える）。
+    /// 伸ばす・縮めるときは、新しい領域にコピーしてから古い領域を返すとみなす（その間は両方を持つ。macOS の大きな確保の
+    /// realloc はコピーするので、peak memory footprint もそう数える）。
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-        // SAFETY: 呼び手の約束をそのまま System に渡す。
+        // SAFETY: 呼び出し側の規約をそのまま System に渡す。
         let q = unsafe { System.realloc(p, l, n) };
         if !q.is_null() {
             grow(n);
@@ -81,7 +81,7 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static A: Counting = Counting;
 
-/// `f` の間の確保の山（呼ぶ前からあるものを除く）。
+/// `f` の間の確保のピーク（呼ぶ前からあるものを除く）。
 fn peak_of<T>(f: impl FnOnce() -> T) -> (T, u64) {
     let base = CUR.load(Ordering::Relaxed);
     PEAK.store(base, Ordering::Relaxed);
@@ -98,12 +98,12 @@ fn fixture(name: &str) -> Vec<u8> {
     .unwrap()
 }
 
-/// 形を読む段・流して読む段の山が見積もりを下回らないことを確かめ、(形の山, 形の見積もり, 流れの山, 流れの見積もり)。
+/// 形を読む段・ストリーミングで読む段のピークが見積もりを下回らないことを確認し、(形のピーク, 形の見積もり, ストリームのピーク, ストリームの見積もり)。
 fn check(name: &str, path: &Path, format: &str) -> (u64, u64, u64, u64) {
     let set = CodecSet::pinned();
     let opts = DecodeOptions::default();
     let limits = Limits::default();
-    // ダイジェストの仕事の数（このテストはグローバルのプールで流す。見積もりの照らしだけで、値には効かない）
+    // ダイジェストの処理の数（このテストはグローバルのプールで流す。見積もりの照合だけで、値には効かない）
     #[allow(clippy::disallowed_methods)]
     let tasks = std::thread::available_parallelism().map_or(4, |n| n.get()) as u64;
     let mut stages: Vec<PickedStage> = Vec::new();
@@ -134,7 +134,7 @@ fn check(name: &str, path: &Path, format: &str) -> (u64, u64, u64, u64) {
     let stamp = r.unwrap();
     assert_eq!(stamp.codec, stage.id, "{name}");
     eprintln!(
-        "{name}: 形 {:.1} MiB（見積もり {:.1}）・流れ {:.1} MiB（見積もり {:.1}）",
+        "{name}: 形 {:.1} MiB（見積もり {:.1}）・ストリーム {:.1} MiB（見積もり {:.1}）",
         mib(shape_peak),
         mib(shape_est),
         mib(stream_peak),
@@ -142,11 +142,11 @@ fn check(name: &str, path: &Path, format: &str) -> (u64, u64, u64, u64) {
     );
     assert!(
         shape_peak <= shape_est,
-        "{name}: 形を読む山 {shape_peak} > 見積もり {shape_est}"
+        "{name}: 形を読むピーク {shape_peak} > 見積もり {shape_est}"
     );
     assert!(
         stream_peak <= stream_est,
-        "{name}: 流して読む山 {stream_peak} > 見積もり {stream_est}"
+        "{name}: ストリーミングで読むピーク {stream_peak} > 見積もり {stream_est}"
     );
     (shape_peak, shape_est, stream_peak, stream_est)
 }
@@ -163,7 +163,7 @@ fn dir() -> PathBuf {
 
 // ---- FLAC ----
 
-/// 1 秒・44.1 kHz ステレオの FLAC の STREAMINFO の後ろに箱 `(種類, 中身)` を差し込む。
+/// 1 秒・44.1 kHz ステレオの FLAC の STREAMINFO の後ろにブロック `(種類, 内容)` を差し込む。
 fn flac_with(blocks: &[(u8, Vec<u8>)]) -> Vec<u8> {
     let v = kura_engine::testgen::InputGen::AudioNoise {
         rate: 44_100,
@@ -196,7 +196,7 @@ fn flac_with(blocks: &[(u8, Vec<u8>)]) -> Vec<u8> {
     f
 }
 
-/// FLAC の PICTURE の中身（PNG・説明 `desc`・画像 `data_len` バイト）。
+/// FLAC の PICTURE の内容（PNG・説明 `desc`・画像 `data_len` バイト）。
 fn picture_body(data_len: usize, desc: &[u8]) -> Vec<u8> {
     let mime = b"image/png";
     let mut body = Vec::new();
@@ -303,7 +303,7 @@ fn write_page(out: &mut Vec<u8>, p: &Page, seq: u32) {
     out.extend_from_slice(&h);
 }
 
-/// フィクスチャの Ogg Vorbis の頭の 3 つのパケットを `edit(識別, コメント, setup)` で差し替え、ページを組み直す。
+/// フィクスチャの Ogg Vorbis の先頭の 3 つのパケットを `edit(識別, コメント, setup)` で差し替え、ページを組み直す。
 fn ogg_with(edit: impl FnOnce(&mut [Vec<u8>; 3])) -> Vec<u8> {
     let b = fixture("ogg-vorbis-ffmpeg.ogg");
     let mut pages = Vec::new();
@@ -378,7 +378,7 @@ fn vorbis_comment_packet(list: &[Vec<u8>]) -> Vec<u8> {
     b
 }
 
-/// LSB から読むビットの読み手・書き手（Vorbis の setup）。
+/// LSB から読むビットのリーダー・ライター（Vorbis の setup）。
 struct Bits {
     b: Vec<u8>,
     at: usize,
@@ -490,7 +490,7 @@ fn add_codebooks(setup: &[u8], extra: u64, book: impl Fn(&mut Bits)) -> Vec<u8> 
 }
 
 /// 表が 16 MiB になる VQ の codebook（疎・使う項目 2・項目 131,072・次元 32・lookup 1）を `extra` 個足す。前の symphonia の
-/// 読み手は項目のぶんの表を作ったが、自作の読み手（libvorbis と同じ）は使う項目のぶんだけ作るので、持つ量は長さの表
+/// リーダーは項目のぶんの表を作ったが、自作のリーダー（libvorbis と同じ）は使う項目のぶんだけ作るので、持つ量は長さの表
 /// （項目ごとに 1 バイト）だけ。
 fn add_big_codebooks(setup: &[u8], extra: u64) -> Vec<u8> {
     add_codebooks(setup, extra, |w| {
@@ -516,7 +516,7 @@ fn add_big_codebooks(setup: &[u8], extra: u64) -> Vec<u8> {
     })
 }
 
-/// 自作の読み手が多く持つ codebook（ordered・長さ 19 が 2^19 個で全部使う・次元 2・lookup 1）を `extra` 個足す。1 冊は数百
+/// 自作のリーダーが多く持つ codebook（ordered・長さ 19 が 2^19 個で全部使う・次元 2・lookup 1）を `extra` 個足す。1 冊は数百
 /// バイトで、表は約 8.5 MiB（値 2^19 × 2 × 4 バイト・符号語と番号と長さ 2^19 × 9 バイト）。
 fn add_ordered_codebooks(setup: &[u8], extra: u64) -> Vec<u8> {
     const ENTRIES: u64 = 1 << 19;
@@ -550,7 +550,7 @@ fn atom(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
     o
 }
 
-/// ffmpeg の AAC の m4a（moov が最後）の moov の後ろに udta/meta/ilst（`(名前, 型, 中身)` のタグ）を足す。
+/// ffmpeg の AAC の m4a（moov が最後）の moov の後ろに udta/meta/ilst（`(名前, 型, 内容)` のタグ）を足す。
 fn m4a_with_tags(tags: &[([u8; 4], u32, Vec<u8>)]) -> Vec<u8> {
     let mut ilst = Vec::new();
     for (name, kind, data) in tags {
@@ -559,7 +559,7 @@ fn m4a_with_tags(tags: &[([u8; 4], u32, Vec<u8>)]) -> Vec<u8> {
     m4a_with_ilst(&ilst)
 }
 
-/// ilst の `data`（型と中身）。
+/// ilst の `data`（型と内容）。
 fn data_atom(kind: u32, data: &[u8]) -> Vec<u8> {
     let mut d = kind.to_be_bytes().to_vec();
     d.extend_from_slice(&[0; 4]);
@@ -577,7 +577,7 @@ fn freeform_item(mean: &[u8], name: &[u8], data: &[Vec<u8>]) -> Vec<u8> {
     atom(b"----", &body)
 }
 
-/// ffmpeg の AAC の m4a（moov が最後）の moov の後ろに、中身が `ilst` の udta/meta/ilst を足す。
+/// ffmpeg の AAC の m4a（moov が最後）の moov の後ろに、内容が `ilst` の udta/meta/ilst を足す。
 fn m4a_with_ilst(ilst: &[u8]) -> Vec<u8> {
     let b = fixture("aac-lc-ffmpeg.m4a");
     let mut hdlr = vec![0u8; 8];
@@ -604,7 +604,7 @@ fn m4a_with_ilst(ilst: &[u8]) -> Vec<u8> {
     f
 }
 
-/// 見積もりが、埋め込みの画像・タグ・箱・Vorbis の表で持つ量を下回らない（M13 段 2 の検証の直し）。
+/// 見積もりが、埋め込みの画像・タグ・ボックス・Vorbis の表で持つ量を下回らない（M13 段 2 の検証後の修正）。
 #[test]
 fn stream_estimates_cover_what_readers_hold() {
     let _serial = serial();
@@ -617,7 +617,7 @@ fn stream_estimates_cover_what_readers_hold() {
         cases.push((name, path, format));
     };
     // FLAC：画像 3 つ（各 8 MiB）・説明の長い画像・base64 の画像のコメント・小さなコメント 20 万・長い文字・シークの表・
-    // APPLICATION（画像・シークの表・APPLICATION は、M16 段 1 の自作の読み手が読み飛ばす。下の `skipped`）
+    // APPLICATION（画像・シークの表・APPLICATION は、M16 段 1 の自作のリーダーが読み飛ばす。下の `skipped`）
     put(
         "flac-pictures",
         flac_with(&[
@@ -659,8 +659,8 @@ fn stream_estimates_cover_what_readers_hold() {
     let mut app = b"kura".to_vec();
     app.resize(mib8, 0);
     put("flac-application", flac_with(&[(2, app)]), "flac");
-    // Ogg Vorbis：base64 の画像・小さなコメント 20 万・長い文字・前の symphonia の表が 64 MiB になる codebook（自作の読み手は
-    // 持たない。下の `skipped`）・自作の読み手の表が 34 MiB になる codebook（`stream_work_bytes` の見込みの 32 MiB を超える）
+    // Ogg Vorbis：base64 の画像・小さなコメント 20 万・長い文字・前の symphonia の表が 64 MiB になる codebook（自作のリーダーは
+    // 持たない。下の `skipped`）・自作のリーダーの表が 34 MiB になる codebook（`stream_work_bytes` の見込みの 32 MiB を超える）
     put(
         "ogg-base64-picture",
         ogg_with(|h| h[1] = vorbis_comment_packet(&[picture_comment(4 << 20)])),
@@ -686,7 +686,7 @@ fn stream_estimates_cover_what_readers_hold() {
         ogg_with(|h| h[2] = add_ordered_codebooks(&h[2], 4)),
         "ogg",
     );
-    // m4a（AAC。M16 段 4 から自作の MP4 の読み口）：covr（8 MiB）・小さなタグ 10 万・長い歌詞
+    // m4a（AAC。M16 段 4 から自作の MP4 のリーダー）：covr（8 MiB）・小さなタグ 10 万・長い歌詞
     put(
         "m4a-covr",
         m4a_with_tags(&[(*b"covr", 14, vec![0x55; mib8])]),
@@ -708,8 +708,8 @@ fn stream_estimates_cover_what_readers_hold() {
         m4a_with_tags(&[(lyr, 1, vec![b'x'; 4 << 20])]),
         "m4a",
     );
-    // 自由形式の iTunSMPB（M16 段 4 の自作の読み口が読む）：項目 10 万と、不正な UTF-8 の長い mean と data 2 万の項目
-    // （見直しの指摘。読み手は項目ごとに最初の値だけを持つ）
+    // 自由形式の iTunSMPB（M16 段 4 の自作のリーダーが読む）：項目 10 万と、不正な UTF-8 の長い mean と data 2 万の項目
+    // （レビューの指摘。リーダーは項目ごとに最初の値だけを持つ）
     let smpb = b" 00000000 00000840 000001C0 0000000000005A00 00000000 00000000".to_vec();
     let many: Vec<u8> = (0..100_000)
         .flat_map(|_| {
@@ -723,7 +723,7 @@ fn stream_estimates_cover_what_readers_hold() {
     put("m4a-itunsmpb-items", m4a_with_ilst(&many), "m4a");
     let wide = freeform_item(&[0xff; 1_300], b"x.iTunSMPB", &vec![vec![b'0'; 8]; 20_000]);
     put("m4a-itunsmpb-data", m4a_with_ilst(&wide), "m4a");
-    // m4a の ALAC（自作の読み手）：小さなタグ 10 万（7 つのキーの 1 つ）・30 万のパケット（大きな stsz）
+    // m4a の ALAC（自作のリーダー）：小さなタグ 10 万（7 つのキーの 1 つ）・30 万のパケット（大きな stsz）
     let cmt_tags: Vec<([u8; 4], u32, Vec<u8>)> = (0..100_000)
         .map(|_| ([0xa9, b'c', b'm', b't'], 1, b"a".to_vec()))
         .collect();
@@ -738,13 +738,13 @@ fn stream_estimates_cover_what_readers_hold() {
         alac_m4a_with(&mono_cookie(), &many, 1, &[], false),
         "m4a",
     );
-    // stz2 の 4 ビットの表（自作の読み手は u32 にして 8 倍で持つ）
+    // stz2 の 4 ビットの表（自作のリーダーは u32 にして 8 倍で持つ）
     put(
         "alac-stz2-4bit",
         alac_m4a_with(&mono_cookie(), &many, 1, &[], true),
         "m4a",
     );
-    // 自作の FLAC の読み手が読み飛ばす箱と、自作の Ogg Vorbis の読み手が使わない項目、自作の MP4 の読み口が読まない
+    // 自作の FLAC のリーダーが読み飛ばすブロックと、自作の Ogg Vorbis のリーダーが使わない項目、自作の MP4 のリーダーが読まない
     // タグ（covr と 7 つのキーのほか。持たない）
     let skipped = [
         "flac-pictures",
@@ -781,7 +781,7 @@ fn stream_estimates_cover_what_readers_hold() {
     }
 }
 
-/// 箱。
+/// ボックス。
 fn mp4_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
     let mut o = u32::try_from(8 + body.len())
         .unwrap()
@@ -792,7 +792,7 @@ fn mp4_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
     o
 }
 
-/// 版と旗のある箱（版 0・旗 0）。
+/// バージョンとフラグのあるボックス（バージョン 0・フラグ 0）。
 fn mp4_full(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
     let mut b = vec![0u8; 4];
     b.extend_from_slice(body);
@@ -804,7 +804,7 @@ fn alac_m4a(cookie: &[u8], packet: &[u8], frames: u32) -> Vec<u8> {
     alac_m4a_with(cookie, &[packet.to_vec()], frames, &[], false)
 }
 
-/// ALAC のパケットの列（どれも `frames` フレーム。1 つの chunk）と、moov/udta/meta/ilst のタグ（箱の種類, data の型, 中身）
+/// ALAC のパケットの列（どれも `frames` フレーム。1 つの chunk）と、moov/udta/meta/ilst のタグ（ボックスの種類, data の型, 内容）
 /// の m4a。
 fn alac_m4a_with(
     cookie: &[u8],
@@ -947,8 +947,8 @@ fn mono_cookie() -> Vec<u8> {
 }
 
 /// ALAC は magic cookie の frame_length 65,536（受け付ける上限）・8 チャンネル・32 ビットの非圧縮のフレームで、デコーダ・
-/// パケット・作業列の山が見積もり（`stream_work_bytes` と `held_bytes`）を下回らない（前は 8,192 フレームで数え、山
-/// 6.25 MiB に対して 4.5 MiB だった。M16 段 3 から自作の MP4 の読み口と ALAC で、m4a のファイルとして流して測る）。
+/// パケット・作業列のピークが見積もり（`stream_work_bytes` と `held_bytes`）を下回らない（前は 8,192 フレームで数え、ピーク
+/// 6.25 MiB に対して 4.5 MiB だった。M16 段 3 から自作の MP4 のリーダーと ALAC で、m4a のファイルとして流して測る）。
 #[test]
 fn alac_largest_frames_fit_the_stream_estimate() {
     let _serial = serial();

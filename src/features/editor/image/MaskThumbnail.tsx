@@ -6,7 +6,7 @@ import { useEditorStore } from '../editorStore';
 import { useImageStore } from './imageStore';
 import { maskTileSize } from './selectionDraw';
 
-/** サムネイル取得の目標長辺（px）。24MP でも粗段 1〜2 タイルで収まる。 */
+/** サムネイル取得の目標長辺（px）。24MP でも粗いレベル 1〜2 タイルで収まる。 */
 const THUMB_MAX_SIDE = 192;
 /** 共有 LRU キャッシュの上限エントリ数。 */
 const MAX_THUMB_CACHE = 64;
@@ -98,7 +98,7 @@ async function fetchMaskThumb(
   });
   if (res.type !== 'shown') return null;
   const view = res.view;
-  // M1：応答の版が要求時の版と異なる場合（superseded／版進行中）は旧 rev キーへ混入させない
+  // M1：応答のバージョンが要求時のバージョンと異なる場合（superseded／バージョン進行中）は旧 rev キーへ混入させない
   if (view.rev !== expectedRev) return null;
   const w = Math.max(1, view.width);
   const h = Math.max(1, view.height);
@@ -216,7 +216,7 @@ function paintMaskThumb(canvas: HTMLCanvasElement, entry: MaskThumbEntry): void 
 
 /**
  * マスク付き操作のグレースケールサムネイル（白＝適用・黒＝保護。M21 段 6 案 3A）：
- * - `row`（24×18px）と `large`（96×64px）で同一 `(session, rev, nodeId)` の粗段タイル取得を共有する。
+ * - `row`（24×18px）と `large`（96×64px）で同一 `(session, rev, nodeId)` の粗いレベルのタイル取得を共有する。
  * - 最大 `MAX_THUMB_CONCURRENCY = 4` 並列に抑え、Rust 側 16 枠 LRU の自己追い出し 404 を防ぐ。
  */
 export function MaskThumbnail({

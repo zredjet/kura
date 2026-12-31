@@ -1,5 +1,5 @@
-//! 整合性チェック（起動時と、設定の「いま確かめる」）。staging の残骸を消し、台帳とファイルの食い違いを数える（自動では
-//! 消さない）。items の台帳の行の ID の写し（`blob_id`。0010）だけは、いま確かめるときに食い違えば直す（検索の正しさに
+//! 整合性チェック（起動時と、設定の「いま確認する」）。staging の残骸を消し、台帳とファイルの食い違いを数える（自動では
+//! 消さない）。items の台帳の行の ID のコピー（`blob_id`。0010）だけは、いま確認するときに食い違えば直す（検索の正しさに
 //! 関わる派生の値。items を全件走査するので起動ごとには走らせない。.claude/rules/database.md）。
 
 use serde::Serialize;
@@ -22,28 +22,28 @@ pub struct IntegrityReport {
     pub orphan_files: u64,
     /// どの表からも参照されない台帳の行の数（ゴミ箱を空にする途中で落ちたなど）。
     pub unreferenced_blobs: u64,
-    /// 台帳の行の ID の写し（`items.blob_id`）が hash の台帳の行と食い違っていて、直したアイテムの数（いま確かめるときだけ
+    /// 台帳の行の ID のコピー（`items.blob_id`）が hash の台帳の行と食い違っていて、修正したアイテムの数（いま確認するときだけ
     /// 数える。ふつうは 0。M12）。
     pub blob_ids_fixed: u64,
-    /// GC の照合が合わずにファイルを残した版（kept）の数（M12 の段 3。問題には数えない。版の表を走査するので、いま確かめる
+    /// GC の照合が合わずにファイルを残したバージョン（kept）の数（M12 の段 3。問題には数えない。バージョンの表を走査するので、いま確認する
     /// ときだけ数え、起動時は None）。
     pub kept_versions: Option<u64>,
-    /// 7 日とバックアップの条件を満たしたのに、まだ消していない消し待ちの版の数（GC がまだ来ていない・今は照らせないもの。
+    /// 7 日とバックアップの条件を満たしたのに、まだ消していない削除待ちのバージョンの数（GC がまだ来ていない・今は照合できないもの。
     /// M12 の段 3。問題には数えない。起動時は GC のジョブの前なので数えず None）。
     pub overdue_versions: Option<u64>,
 }
 
-/// どこまで確かめるか。
+/// どこまで確認するか。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Depth {
     /// 起動時：台帳と `files/` の突き合わせと、参照されない台帳の行。
     Startup,
-    /// 設定の「いま確かめる」：起動時の分に加えて、`items.blob_id` の写しを確かめて直す（items を全件走査する）。
+    /// 設定の「いま確認する」：起動時の確認に加えて、`items.blob_id` のコピーを確認して修正する（items を全件走査する）。
     Full,
 }
 
 /// 整合性チェック：台帳と `files/` の突き合わせ（[`check_files`]）、参照されない台帳の行、`Full` なら `items.blob_id` の
-/// 写しの修理（[`repair_blob_ids`]）と、GC が残した版・7 日を過ぎた消し待ちの版の数（問題には数えない）。`staging_removed` は先に消した staging の残骸の数（起動時。いま確かめるときは 0）。
+/// コピーの修理（[`repair_blob_ids`]）と、GC が残したバージョン・7 日を過ぎた削除待ちのバージョンの数（問題には数えない）。`staging_removed` は先に消した staging の残骸の数（起動時。いま確認するときは 0）。
 pub fn check(
     db: &Db,
     layout: &Layout,
@@ -77,8 +77,8 @@ pub fn check(
 const BLOB_ID_MISMATCH: &str =
     "SELECT i.id FROM items i LEFT JOIN blobs b ON b.id = i.blob_id WHERE b.hash IS NOT i.hash";
 
-/// `items.blob_id`（台帳の行の ID の写し。0010 のトリガが入れる）が hash の台帳の行と食い違うアイテムを直し、直した数を返す。
-/// トリガが写すので食い違わないはずだが、事実の検索とタイルの事実はこの列で引くので、いま確かめるときに直す（items を 1 回
+/// `items.blob_id`（台帳の行の ID のコピー。0010 のトリガが入れる）が hash の台帳の行と食い違うアイテムを修正し、修正した数を返す。
+/// トリガがコピーするので食い違わないはずだが、事実の検索とタイルの事実はこの列で引くので、いま確認するときに修正する（items を 1 回
 /// 走査して台帳を整数の主キーで引く。10 万件で約 10ms。食い違いがあるときだけ書く。全件の走査なので起動ごとには呼ばない）。
 pub fn repair_blob_ids(db: &Db) -> Result<u64> {
     let mismatched: i64 = db.read(|conn| {
@@ -104,7 +104,7 @@ pub fn repair_blob_ids(db: &Db) -> Result<u64> {
     Ok(fixed as u64)
 }
 
-/// `staging/` の中身を消す（取り込み・ダウンロードの書きかけ）。ジョブを動かす前に呼ぶ。
+/// `staging/` の内容を消す（取り込み・ダウンロードの書きかけ）。ジョブを動かす前に呼ぶ。
 /// `keep` の名前のもの（待機中・一時停止中のダウンロードの作業フォルダ）は続きに使うので残す。
 pub fn clean_staging(layout: &Layout, keep: &[String]) -> Result<u64> {
     let dir = layout.staging_dir();
@@ -180,7 +180,7 @@ mod tests {
         std::fs::write(path, "x").unwrap();
     }
 
-    /// いま確かめるとき（`Depth::Full`）だけ、台帳の行の ID の写し（`items.blob_id`）の食い違いを直して数える。起動時は直さない。
+    /// いま確認するとき（`Depth::Full`）だけ、台帳の行の ID のコピー（`items.blob_id`）の食い違いを修正して数える。起動時は修正しない。
     #[test]
     fn full_check_repairs_blob_ids_and_startup_leaves_them() {
         let dir = tempfile::tempdir().unwrap();
@@ -215,7 +215,7 @@ mod tests {
         assert_eq!(broken(&lib), 2);
         let startup = check(lib.db(), lib.layout(), 3, Depth::Startup).unwrap();
         assert_eq!((startup.staging_removed, startup.blob_ids_fixed), (3, 0));
-        // GC が残した版・7 日を過ぎた消し待ちは、起動時には数えない
+        // GC が残したバージョン・7 日を過ぎた削除待ちは、起動時には数えない
         assert_eq!(
             (startup.kept_versions, startup.overdue_versions),
             (None, None)
@@ -233,13 +233,13 @@ mod tests {
         );
         assert_eq!(broken(&lib), 0);
         assert_eq!(repair_blob_ids(lib.db()).unwrap(), 0);
-        // 全件の走査（.claude/rules/database.md の例外：利用者が「いま確かめる」を押したときだけ走る）
+        // 全件の走査（.claude/rules/database.md の例外：利用者が「いま確認する」を押したときだけ走る）
         let plan = lib
             .db()
             .read(|c| Ok(crate::db::query_plan(c, BLOB_ID_MISMATCH)))
             .unwrap();
         assert!(plan.contains("SCAN i"), "{plan}");
-        // kept の数え上げも版の表を走査する（同じ例外。7 日を過ぎた消し待ちは部分索引で引く）
+        // kept の数え上げもバージョンの表を走査する（同じ例外。7 日を過ぎた削除待ちは部分索引で引く）
         let plan = lib
             .db()
             .read(|c| {
@@ -252,7 +252,7 @@ mod tests {
         assert!(plan.contains("SCAN item_versions"), "{plan}");
     }
 
-    /// いま確かめるとき、GC の照合が合わずに残した版（kept）と、7 日を過ぎた消し待ちの版を数える（問題には数えない）。
+    /// いま確認するとき、GC の照合が合わずに残したバージョン（kept）と、7 日を過ぎた削除待ちのバージョンを数える（問題には数えない）。
     #[test]
     fn full_check_counts_kept_and_overdue_versions() {
         use crate::edit::testing::{insert_item, insert_version};
@@ -266,7 +266,7 @@ mod tests {
                 insert_version(tx, a, 2, [12; 32], "waiting", None);
                 insert_version(tx, a, 3, [13; 32], "waiting", None);
                 insert_version(tx, a, 4, [1; 32], "hold", None);
-                // 版 3 は置き換えたばかり（7 日たっていない）
+                // バージョン 3 は置き換えたばかり（7 日たっていない）
                 tx.execute(
                     "UPDATE item_versions SET replaced_at = ?1 WHERE version = 3",
                     [crate::time::now_ms()],

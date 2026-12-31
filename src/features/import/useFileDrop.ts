@@ -36,7 +36,7 @@ function isImportBlocked(): boolean {
 /** ドラッグ＆ドロップのイベントを取り込みの状態に反映する。シート・フォント比較を開いている間と、Kura から出したドラッグは受け付けない。 */
 export function handleDragDrop(payload: DropPayload): void {
   const store = useImportStore.getState();
-  // Kura から出したドラッグ（一時置き場のファイル）が戻ってきたら取り込まない（M15 段 5）
+  // Kura から出したドラッグ（一時フォルダのファイル）が戻ってきたら取り込まない（M15 段 5）
   if ((payload.type === 'enter' || payload.type === 'drop') && isOwnDrop(payload.paths)) {
     if (store.dragging) {
       store.setDragging(false);
@@ -70,7 +70,7 @@ export function handleDragDrop(payload: DropPayload): void {
   }
 }
 
-/** ウィンドウへのドラッグ＆ドロップを受け付ける（docs/architecture.md §11）。 */
+/** ウインドウへのドラッグ＆ドロップを受け付ける（docs/architecture.md §11）。 */
 export function useFileDrop(): void {
   useEffect(() => {
     if (!isTauri()) {

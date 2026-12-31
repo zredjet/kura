@@ -1,19 +1,19 @@
 //! `bench edit` のダイナミクス（M18 段 6。requirements.md の NFR-11 の注・NFR-23〜25、docs/editing.md §18.9。ADR-248）：
 //!
-//! - NFR-11：手ごとに正で描く短い音声（48 kHz ステレオ。長さは手の中で解く境の近く：コンプ 10 秒・リミッター 7 秒・
+//! - NFR-11：編集操作ごとに正で描く短い音声（48 kHz ステレオ。長さは編集操作の中で解く境の近く：コンプ 10 秒・リミッター 7 秒・
 //!   ダイナミック EQ 独立 9 秒・M/S 3 秒。[`short_secs`]）に、コンプ（クリーン）・リミッター・ダイナミック EQ（独立・M/S）を
-//!   1 つずつ足し、しきい値（リミッターは上限）を 1 手変えた往復（手 → 表示の値）の p95。
-//! - NFR-23：手間の大きい音声（5 分・60 分）で、コンプ（クリーン・オプト・パンチ）・リミッター・ダイナミック EQ（独立・M/S。
-//!   8 バンドのうち 4 つ動く）・鎖（8 段の最小位相のイコライザ → コンプ → リミッター）の手から、流し解きを終えて新しい rev の
-//!   表示になるまで（手の往復と、`work: true` を続けて頼んだ区切りの和）。鎖の手は頭のイコライザの利得（3 つの表をすべて
-//!   解き直す）。その間の手の応えと区切りは NFR-20 と同じ形（[`super::eq::solve_with_pans`]。解き終えて新しい rev の表示を
+//!   1 つずつ足し、しきい値（リミッターは上限）を 1 操作変えた往復（編集操作 → 表示の値）の p95。
+//! - NFR-23：計算コストの大きい音声（5 分・60 分）で、コンプ（クリーン・オプト・パンチ）・リミッター・ダイナミック EQ（独立・M/S。
+//!   8 バンドのうち 4 つ動く）・チェーン（8 段の最小位相のイコライザ → コンプ → リミッター）の編集操作から、ストリーミング求解を終えて新しい rev の
+//!   表示になるまで（編集操作の往復と、`work: true` を続けて要求した区切りの和）。チェーンの編集操作は先頭のイコライザの利得（3 つの表をすべて
+//!   解き直す）。その間の編集操作の応答と区切りは NFR-20 と同じ形（[`super::eq::solve_with_pans`]。解き終えて新しい rev の表示を
 //!   描く最後の区切りは判定の外で `-publish` の行に記録する）。
-//! - NFR-24：60 分・48 kHz ステレオの合成の源を FLAC に流して書く時間を、ダイナミクスなし（trim → fade → normalize → gain →
-//!   set_loop）と、8 段の最小位相のイコライザ → コンプ → 正規化 → リミッター の文書で測り、同じ回の差の中央値で判定する
+//! - NFR-24：60 分・48 kHz ステレオの合成のソースを FLAC にストリーミングで書く時間を、ダイナミクスなし（trim → fade → normalize → gain →
+//!   set_loop）と、8 段の最小位相のイコライザ → コンプ → 正規化 → リミッター の文書で計測し、同じ回の差の中央値で判定する
 //!   （40 秒。実測のあとの利用者の決定。イコライザだけ（NFR-22 の文書）との差は記録）。
-//! - NFR-25：コンプ（クリーン）のしきい値の手のあと、流し解きを終えてから圧縮量の段（幅 1,200 px で曲の全体を見る表示）を
-//!   頼み、メーターのタイル（作り始める所のビン 256）が届くまで・曲の全体の段ができるまで・区切りの最大（波形の段・
-//!   ラウドネスの作り直しと区切りを半分ずつ分け合う。手のあとにすぐ頼む形）。波形の作り直しを先に終えてから頼む形（あとで
+//! - NFR-25：コンプ（クリーン）のしきい値の編集操作のあと、ストリーミング求解を終えてから圧縮量のレベル（幅 1,200 px で曲の全体を見る表示）を
+//!   要求し、メーターのタイル（作り始め位置のビン 256）が届くまで・曲の全体のレベルができるまで・区切りの最大（波形のレベル・
+//!   ラウドネスの作り直しと区切りを半分ずつ分け合う。編集操作のあとにすぐ要求する形）。波形の作り直しを先に終えてから要求する形（あとで
 //!   コンプを選んだとき）は記録だけ。
 
 use std::time::Instant;
@@ -35,7 +35,7 @@ fn nanos(t: Instant) -> u64 {
     u64::try_from(t.elapsed().as_nanos()).unwrap_or(u64::MAX)
 }
 
-/// コンプ（`style`・しきい値 `db`。4:1・attack 5 ms・release 80 ms。kura-core の手測りと同じ形）。
+/// コンプ（`style`・しきい値 `db`。4:1・attack 5 ms・release 80 ms。kura-core の手動での計測と同じ形）。
 pub(crate) fn compress_params(style: &str, db: f64) -> J {
     json!({ "style": style, "thresholdDb": db, "ratio": 4.0, "attackMs": 5.0, "releaseMs": 80.0 })
 }
@@ -45,8 +45,8 @@ pub(crate) fn limit_params(db: f64) -> J {
     json!({ "ceilingDb": db, "inputGainDb": 6.0, "lookaheadMs": 5.0, "releaseMs": 100.0, "link": 100.0 })
 }
 
-/// 動く EQ の 8 バンド（kura-engine の `tests/dynamics.rs` の `eq8_dynamic` と同じ形。M18 段 4 の測り）：ローシェルフ・
-/// ベル 6・ハイシェルフのうち 4 つが動く（下げる 3・上げる 1）。`ms` なら動くベル 2 つを M・S に。頭の動くバンドの
+/// 動く EQ の 8 バンド（kura-engine の `tests/dynamics.rs` の `eq8_dynamic` と同じ形。M18 段 4 の計測）：ローシェルフ・
+/// ベル 6・ハイシェルフのうち 4 つが動く（下げる 3・上げる 1）。`ms` なら動くベル 2 つを M・S に。先頭の動くバンドの
 /// しきい値を `t` dB に。レートが低ければ周波数をレートに比例して下げる。
 pub(crate) fn eq_dynamic_params(rate: u32, ms: bool, t: f64) -> J {
     let scale = f64::from(rate) / f64::from(RATE);
@@ -87,25 +87,25 @@ pub(crate) fn eq_dynamic_params(rate: u32, ms: bool, t: f64) -> J {
     json!({ "bands": bands, "phase": "minimum", "gainDb": 0.0 })
 }
 
-/// `i` 回目の手のしきい値（同じ値を続けて当てない）。
+/// `i` 回目の編集操作のしきい値（同じ値を続けて適用しない）。
 fn threshold_of(i: usize) -> f64 {
     -24.0 + 0.01 * (i as f64 + 1.0)
 }
 
-/// `i` 回目の手のリミッターの上限。
+/// `i` 回目の編集操作のリミッターの上限。
 fn ceiling_of(i: usize) -> f64 {
     -1.0 - 0.01 * (i as f64 + 1.0)
 }
 
-/// 測る文書と手（NFR-23）。
+/// 測る文書と編集操作（NFR-23）。
 struct Case {
-    /// 目標のケースの頭（`<key>-settle-<長さ>`）と記録の名前。
+    /// 目標のケースの先頭（`<key>-settle-<長さ>`）と記録の名前。
     key: &'static str,
     name: &'static str,
     what: &'static str,
-    /// set_loop のあとに足すノード（操作・版・引数）。
+    /// set_loop のあとに足すノード（操作・バージョン・引数）。
     nodes: fn(u32) -> Vec<(&'static str, u16, J)>,
-    /// 手を当てるノード（足した順）と、`i` 回目の引数。
+    /// 編集操作を適用するノード（足した順）と、`i` 回目の引数。
     hand: usize,
     params: fn(u32, usize) -> J,
 }
@@ -147,7 +147,7 @@ fn cases() -> [Case; 7] {
         Case {
             key: "eq-dynamic",
             name: "eq-dynamic",
-            what: "ダイナミック EQ（独立。8 バンドのうち 4 つ動く）の頭の動くバンドのしきい値",
+            what: "ダイナミック EQ（独立。8 バンドのうち 4 つ動く）の先頭の動くバンドのしきい値",
             nodes: |r| vec![("audio.eq", 2, eq_dynamic_params(r, false, -30.0))],
             hand: 0,
             params: |r, i| eq_dynamic_params(r, false, -30.0 + 0.01 * (i as f64 + 1.0)),
@@ -155,7 +155,7 @@ fn cases() -> [Case; 7] {
         Case {
             key: "eq-dynamic-ms",
             name: "eq-dynamic-ms",
-            what: "ダイナミック EQ（M/S。8 バンドのうち 4 つ動く）の頭の動くバンドのしきい値",
+            what: "ダイナミック EQ（M/S。8 バンドのうち 4 つ動く）の先頭の動くバンドのしきい値",
             nodes: |r| vec![("audio.eq", 2, eq_dynamic_params(r, true, -30.0))],
             hand: 0,
             params: |r, i| eq_dynamic_params(r, true, -30.0 + 0.01 * (i as f64 + 1.0)),
@@ -163,7 +163,7 @@ fn cases() -> [Case; 7] {
         Case {
             key: "chain",
             name: "chain",
-            what: "鎖（8 段の最小位相のイコライザ → コンプ（クリーン）→ リミッター）の頭のイコライザの利得",
+            what: "チェーン（8 段の最小位相のイコライザ → コンプ（クリーン）→ リミッター）の先頭のイコライザの利得",
             nodes: |r| {
                 vec![
                     ("audio.eq", 1, eq_params(r, 3.0, "minimum")),
@@ -177,7 +177,7 @@ fn cases() -> [Case; 7] {
     ]
 }
 
-/// 入口：選んだ NFR の分だけ回す。
+/// 入口：選んだ NFR の範囲だけ回す。
 pub(super) fn bench(ctx: &mut Ctx) -> Result<(), String> {
     let rate = if ctx.opts.quick {
         ctx.sizes.audio_rate
@@ -208,9 +208,9 @@ fn add_all(
     last.ok_or_else(|| "足すノードがありません".to_string())
 }
 
-/// NFR-11 の短い音声の長さ（秒。48 kHz ステレオ）：手の中で解く境（推定 25 ms。`SYNC_SOLVE_NS`）の近くで、推定が
+/// NFR-11 の短い音声の長さ（秒。48 kHz ステレオ）：編集操作の中で解く境（推定 25 ms。`SYNC_SOLVE_NS`）の近くで、推定が
 /// 22〜25 ms になる長さ（エディタの setup が末尾の 1 秒を trim するので、操作に入るのは 1 秒短い）。M/S は 4 秒（操作に入るのは
-/// 3 秒）でちょうど境の外になるので 3 秒（推定 約 17 ms）。推定は手の時間に合わせた
+/// 3 秒）でちょうど境の外になるので 3 秒（推定 約 17 ms）。推定は編集操作の時間に合わせた
 /// 係数（M18 段 6）で、1 フレームあたりコンプ（クリーン・リンク）約 52 ns・リミッター（リンク・先読み 5 ms）約 76 ns・
 /// ダイナミック EQ（8 バンドのうち 4 つ動く）独立 約 58 ns・M/S 約 172 ns。短い音声で測らないケースは None。
 fn short_secs(name: &str) -> Option<u64> {
@@ -223,11 +223,11 @@ fn short_secs(name: &str) -> Option<u64> {
     }
 }
 
-/// NFR-11：短い音声のダイナミクスの手（コンプ・リミッター・ダイナミック EQ（独立・M/S）。長さはケースごとに [`short_secs`]。`--quick`
+/// NFR-11：短い音声のダイナミクスの編集操作（コンプ・リミッター・ダイナミック EQ（独立・M/S）。長さはケースごとに [`short_secs`]。`--quick`
 /// は `dyn_short_secs`）。
 fn short(ctx: &mut Ctx, rate: u32) -> Result<(), String> {
     let z = ctx.sizes.clone();
-    // 短い音声で測る手（記録の名前・文書・引数）
+    // 短い音声で測る編集操作（記録の名前・文書・引数）
     let all = cases();
     let picked: Vec<&Case> = all
         .iter()
@@ -251,7 +251,7 @@ fn short(ctx: &mut Ctx, rate: u32) -> Result<(), String> {
             let info = add_all(&mut ed, (case.nodes)(rate))?;
             if info.solving.is_some() {
                 return Err(format!(
-                    "{label} の音声の {} が手の中で解けません（境の外）",
+                    "{label} の音声の {} が編集操作の中で解けません（境の外）",
                     case.what
                 ));
             }
@@ -264,7 +264,7 @@ fn short(ctx: &mut Ctx, rate: u32) -> Result<(), String> {
                 let (ns, info) = ed.set_step(case.hand, (case.params)(rate, i))?;
                 if info.solving.is_some() || info.samples_id == before {
                     return Err(format!(
-                        "{} の {i} 回目の手が手の中で効いていません（solving {:?}）",
+                        "{} の {i} 回目の編集操作が、その処理の中で反映されていません（solving {:?}）",
                         case.what, info.solving
                     ));
                 }
@@ -272,7 +272,7 @@ fn short(ctx: &mut Ctx, rate: u32) -> Result<(), String> {
                     samples.push(ns);
                 }
             }
-            let stats = Stats::from_samples(samples).ok_or("手の時間がありません")?;
+            let stats = Stats::from_samples(samples).ok_or("編集操作の時間がありません")?;
             let peak = ed.take_admitted_peak()?;
             let counts = ed.counts()?;
             let mut r = Record::timed(
@@ -281,7 +281,7 @@ fn short(ctx: &mut Ctx, rate: u32) -> Result<(), String> {
                 "preview",
                 &format!("audio-editor-{label}-{}", case.name),
                 &format!(
-                    "音声のエディタ（{label}・{} kHz ステレオ）の 1 手の往復：{}（手の中で状態の表を流し直して全体を描く）",
+                    "音声のエディタ（{label}・{} kHz ステレオ）の 1 操作の往復：{}（編集操作の中で状態の表を流し直して全体を描く）",
                     rate / 1000,
                     case.what
                 ),
@@ -290,7 +290,7 @@ fn short(ctx: &mut Ctx, rate: u32) -> Result<(), String> {
                 judged,
                 load,
             )
-            .with_note("手 → 表示の値（editor::step。IPC・WebKit・PCM の取得を含まない。NFR-11 の全体は 50 ms）");
+            .with_note("編集操作 → 表示の値（editor::step。IPC・WebKit・PCM の取得を含まない。NFR-11 の全体は 50 ms）");
             r.extra = json!({
                 "counts": super::audio::counts_json(&counts),
                 "admitted_peak_bytes": peak,
@@ -303,7 +303,7 @@ fn short(ctx: &mut Ctx, rate: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// NFR-23（と NFR-25）：手間の大きい音声のダイナミクスの手。
+/// NFR-23（と NFR-25）：計算コストの大きい音声のダイナミクスの編集操作。
 fn long(ctx: &mut Ctx, rate: u32) -> Result<(), String> {
     let z = ctx.sizes.clone();
     let (rounds, stage) = (ctx.wants(23), ctx.wants(25));
@@ -313,7 +313,7 @@ fn long(ctx: &mut Ctx, rate: u32) -> Result<(), String> {
         let label = length_label(secs);
         let what = format!("音声のエディタ（{label}・{} kHz ステレオ）", rate / 1000);
         for case in cases() {
-            // 圧縮量の段（NFR-25）はクリーンのコンプで測る
+            // 圧縮量のレベル（NFR-25）はクリーンのコンプで測る
             let stage_here = stage && case.name == "compress-clean";
             if !rounds && !stage_here {
                 continue;
@@ -327,7 +327,7 @@ fn long(ctx: &mut Ctx, rate: u32) -> Result<(), String> {
                 let info = add_all(&mut ed, (case.nodes)(rate))?;
                 if info.solving.is_none() {
                     return Err(format!(
-                        "{label} の音声の {} が裏の仕事になりません（境の内）",
+                        "{label} の音声の {} がバックグラウンド処理になりません（境の内）",
                         case.what
                     ));
                 }
@@ -350,7 +350,7 @@ fn long(ctx: &mut Ctx, rate: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// NFR-23 の回：手から解き終えるまで（[`super::eq`] の NFR-20 と同じ形）。
+/// NFR-23 の回：編集操作から解き終えるまで（[`super::eq`] の NFR-20 と同じ形）。
 #[allow(clippy::too_many_arguments)]
 fn settle_rounds(
     ctx: &mut Ctx,
@@ -374,7 +374,7 @@ fn settle_rounds(
         let (ns, info) = ed.set_step(case.hand, (case.params)(rate, i))?;
         if info.solving.is_none() {
             return Err(format!(
-                "{} の {i} 回目の手が裏の仕事になりません",
+                "{} の {i} 回目の編集操作がバックグラウンド処理になりません",
                 case.what
             ));
         }
@@ -391,26 +391,26 @@ fn settle_rounds(
         if done.solving.is_some() {
             return Err("解き終えていません".into());
         }
-        // 波形の段・ラウドネスの作り直しは次の回の前に終える（測らない）
+        // 波形のレベル・ラウドネスの作り直しは次の回の前に終える（測らない）
         ed.settle(false)?;
     }
     let note = format!(
-        "editor::step の手のあと、work: true を続けて頼んで solving が消えるまで（{n} 回・区切り {calls:?} 回）。\
-         解いている間の手は、引数の手と、区切り 4 回ごとに挟んだパン {pans_n} 回。画面では手が止まって 150 ms で最初を頼む"
+        "editor::step の編集操作のあと、work: true を続けて要求して solving が消えるまで（{n} 回・区切り {calls:?} 回）。\
+         解いている間の編集操作は、引数の編集操作と、区切り 4 回ごとに挟んだパン {pans_n} 回。画面では操作が止まって 150 ms で最初を要求する"
     );
     let settle_case = format!("{}-settle-{len}", case.key);
     let rows: [(&str, String, String, Vec<u64>); 4] = [
         (
             settle_case.as_str(),
             format!("audio-{}-{label}-settle", case.name),
-            format!("{what}：{}の手から、新しい rev の表示まで", case.what),
+            format!("{what}：{}の編集操作から、新しい rev の表示まで", case.what),
             totals,
         ),
         (
             "dyn-step",
             format!("audio-{}-{label}-step", case.name),
             format!(
-                "{what}：{}の手を解き終えるまでの間の手の応え（最後に公開した rev の表示）",
+                "{what}：{}の編集操作を解き終えるまでの間の編集操作の応答（最後に公開した rev の表示）",
                 case.what
             ),
             steps,
@@ -419,7 +419,7 @@ fn settle_rounds(
             "dyn-slice",
             format!("audio-{}-{label}-slice", case.name),
             format!(
-                "{what}：{}の手を解き終えるまでの裏の仕事の 1 回の区切り（最後の区切りを除く）",
+                "{what}：{}の編集操作を解き終えるまでのバックグラウンド処理の 1 回の区切り（最後の区切りを除く）",
                 case.what
             ),
             slices,
@@ -428,7 +428,7 @@ fn settle_rounds(
             "dyn-publish",
             format!("audio-{}-{label}-publish", case.name),
             format!(
-                "{what}：{}の手を解き終えて新しい rev の表示を描く最後の区切り（記録だけ）",
+                "{what}：{}の編集操作を解き終えて新しい rev の表示を描く最後の区切り（記録だけ）",
                 case.what
             ),
             publishes,
@@ -448,17 +448,17 @@ fn settle_rounds(
     Ok(())
 }
 
-/// 圧縮量の段を頼み切った数。
+/// 圧縮量のレベルをすべて要求し終えた数。
 pub(crate) struct StageRun {
     /// メーターのタイルが届くまで（ナノ秒）。
     pub(crate) meter: u64,
-    /// 曲の全体の段ができるまで（ナノ秒）。
+    /// 曲の全体のレベルができるまで（ナノ秒）。
     pub(crate) whole: u64,
     /// 区切り 1 回ずつ（ナノ秒）。
     pub(crate) slices: Vec<u64>,
 }
 
-/// コンプのノード `node` の圧縮量の段を、曲の全体を見る表示（幅 1,200 px）で頼み切る。作り始める所は表示の区間の頭。
+/// コンプのノード `node` の圧縮量のレベルを、曲の全体を見る表示（幅 1,200 px）ですべて要求し終える。作り始め位置は表示の区間の先頭。
 pub(crate) fn drive_stage(
     ed: &mut AudioEditor<'_>,
     node: NodeId,
@@ -480,7 +480,7 @@ pub(crate) fn drive_stage(
             vp.dynamics = Some(r.clone());
         })?;
         slices.push(ns);
-        let d = info.dynamics.ok_or("圧縮量の段の状態がありません")?;
+        let d = info.dynamics.ok_or("圧縮量のレベルの状態がありません")?;
         if meter.is_none()
             && d.fine
                 .iter()
@@ -490,7 +490,7 @@ pub(crate) fn drive_stage(
         }
         if !d.pending {
             if !d.complete {
-                return Err("圧縮量の段を作り終えていません".into());
+                return Err("圧縮量のレベルを作り終えていません".into());
             }
             return Ok(StageRun {
                 meter: meter.ok_or("メーターのタイルができません")?,
@@ -499,14 +499,14 @@ pub(crate) fn drive_stage(
             });
         }
         if slices.len() > 100_000 {
-            return Err("圧縮量の段が終わりません".into());
+            return Err("圧縮量のレベルが終わりません".into());
         }
     }
 }
 
-/// NFR-25 の回：しきい値の手 → 流し解きを終える → すぐ圧縮量の段を頼む（判定）。最後に、波形の作り直しを終えてから
-/// もう 1 度手を当てずに別の幅で頼む形は作らない（同じ鍵の段は置き場に残る）ので、単独の形は次の手のあとに作り直しを
-/// 待ってから頼む（記録）。
+/// NFR-25 の回：しきい値の編集操作 → ストリーミング求解を終える → すぐ圧縮量のレベルを要求する（判定）。最後に、波形の作り直しを終えてから
+/// もう 1 度編集操作を適用せずに別の幅で要求する形は作らない（同じキーのレベルはストアに残る）ので、単独の形は次の編集操作のあとに作り直しを
+/// 待ってから要求する（記録）。
 #[allow(clippy::too_many_arguments)]
 fn stage_rounds(
     ctx: &mut Ctx,
@@ -526,7 +526,7 @@ fn stage_rounds(
     let (mut meter, mut whole, mut slices) = (Vec::new(), Vec::new(), Vec::new());
     let (mut alone_meter, mut alone_whole, mut alone_slices) = (Vec::new(), Vec::new(), Vec::new());
     for i in 0..n {
-        // 手のあと（判定）：解き終えたらすぐ頼む
+        // 編集操作のあと（判定）：解き終えたらすぐ要求する
         let p = (case.params)(rate, 100 + 2 * i);
         ed.set_step(case.hand, p)?;
         let (_, _, done) = solve_with_pans(ed, frames)?;
@@ -535,7 +535,7 @@ fn stage_rounds(
         }
         let run = drive_stage(ed, node, frames)?;
         emit(&format!(
-            "圧縮量の段 {label}・{threads} スレッド・{i} 回目（手のあと）：メーター {:.1} ms・全体 {:.2} 秒・区切り {} 回",
+            "圧縮量のレベル {label}・{threads} スレッド・{i} 回目（編集操作のあと）：メーター {:.1} ms・全体 {:.2} 秒・区切り {} 回",
             run.meter as f64 / 1e6,
             run.whole as f64 / 1e9,
             run.slices.len()
@@ -544,7 +544,7 @@ fn stage_rounds(
         whole.push(run.whole);
         slices.extend(run.slices);
         ed.settle(false)?;
-        // 単独（記録）：手のあと、波形の段・ラウドネスの作り直しを終えてから頼む
+        // 単独（記録）：編集操作のあと、波形のレベル・ラウドネスの作り直しを終えてから要求する
         ed.set_step(case.hand, (case.params)(rate, 101 + 2 * i))?;
         solve_with_pans(ed, frames)?;
         ed.settle(false)?;
@@ -554,7 +554,7 @@ fn stage_rounds(
         alone_slices.extend(run.slices);
         ed.settle(false)?;
     }
-    let note = "コンプ（クリーン）のしきい値の手のあと、流し解きを終えてから、work: true・幅 1,200 px・曲の全体を見る表示で圧縮量の段を頼み切るまで";
+    let note = "コンプ（クリーン）のしきい値の編集操作のあと、ストリーミング求解を終えてから、work: true・幅 1,200 px・曲の全体を見る表示で圧縮量のレベルをすべて要求し終えるまで";
     let whole_case = format!("dyn-whole-{len}");
     let rows: [(&str, bool, String, String, Vec<u64>); 6] = [
         (
@@ -562,7 +562,7 @@ fn stage_rounds(
             judged,
             format!("audio-dyn-{label}-meter"),
             format!(
-                "{what}：手のあと、メーターのタイル（作り始める所のビン 256）が届くまで（波形の作り直しと区切りを分け合う）"
+                "{what}：編集操作のあと、メーターのタイル（作り始め位置のビン 256）が届くまで（波形の作り直しと区切りを分け合う）"
             ),
             meter,
         ),
@@ -571,7 +571,7 @@ fn stage_rounds(
             judged,
             format!("audio-dyn-{label}-whole"),
             format!(
-                "{what}：手のあと、曲の全体の段ができるまで（波形の作り直しと区切りを分け合う）"
+                "{what}：編集操作のあと、曲の全体のレベルができるまで（波形の作り直しと区切りを分け合う）"
             ),
             whole,
         ),
@@ -579,7 +579,9 @@ fn stage_rounds(
             "dyn-slice",
             judged,
             format!("audio-dyn-{label}-slice"),
-            format!("{what}：手のあと、圧縮量の段を作る裏の仕事の 1 回の区切り"),
+            format!(
+                "{what}：編集操作のあと、圧縮量のレベルを作るバックグラウンド処理の 1 回の区切り"
+            ),
             slices,
         ),
         (
@@ -593,7 +595,7 @@ fn stage_rounds(
             whole_case.as_str(),
             false,
             format!("audio-dyn-{label}-alone-whole"),
-            format!("{what}：波形の作り直しのあと、曲の全体の段ができるまで（記録）"),
+            format!("{what}：波形の作り直しのあと、曲の全体のレベルができるまで（記録）"),
             alone_whole,
         ),
         (
@@ -601,7 +603,7 @@ fn stage_rounds(
             false,
             format!("audio-dyn-{label}-alone-slice"),
             format!(
-                "{what}：波形の作り直しのあと、圧縮量の段を作る裏の仕事の 1 回の区切り（記録）"
+                "{what}：波形の作り直しのあと、圧縮量のレベルを作るバックグラウンド処理の 1 回の区切り（記録）"
             ),
             alone_slices,
         ),
@@ -728,7 +730,7 @@ fn save(ctx: &mut Ctx, rate: u32) -> Result<(), String> {
                 .collect()
         };
         let what = format!(
-            "{label}・{} kHz ステレオの合成の源を trim → fade → normalize → gain → set_loop で FLAC に流して書く",
+            "{label}・{} kHz ステレオの合成のソースを trim → fade → normalize → gain → set_loop で FLAC にストリーミングで書く",
             rate / 1000
         );
         let rows: [(&str, bool, String, String, Vec<u64>); 4] = [
@@ -807,7 +809,7 @@ mod tests {
         }
     }
 
-    /// 測る文書（NFR-23 の鎖・NFR-24 の保存）がコンパイルでき、ノードの数が合う。
+    /// 測る文書（NFR-23 のチェーン・NFR-24 の保存）がコンパイルでき、ノードの数が合う。
     #[test]
     fn documents_compile() {
         let engine = Engine::new().unwrap();

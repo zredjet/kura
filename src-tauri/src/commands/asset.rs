@@ -1,8 +1,8 @@
-//! 素材の欄・アニメの帯（M11。docs/architecture.md §3。ロジックは kura-core の `asset`）。
+//! 素材の欄・アニメのストリップ（M11。docs/architecture.md §3。ロジックは kura-core の `asset`）。
 //!
 //! - `item_asset_get`：解析の事実・利用者の設定・実効値・フォントと 3D の情報（DB だけを読む）。
 //! - `item_asset_settings_set`：右クリックの複数の選択にも使う（画像の欄は画像だけ、試聴のループ（M13）は音声だけに付ける）。
-//! - `item_anim_get`：見たものだけ、その場で帯の PNG を作る（ジョブにしない。決定 8）。帯は kura:// の `/anim/{hash}/1`
+//! - `item_anim_get`：見たものだけ、その場でストリップの PNG を作る（ジョブにしない。決定 8）。ストリップは kura:// の `/anim/{hash}/1`
 //!   （`rev` が 0 でなければ `?r={rev}` を付ける）で読む。大きすぎれば `TooLarge`、混んでいれば `Busy`。
 //!
 //! DTO はほかの班の dto.rs の変更とぶつからないよう、このファイルに置く（名前は `Asset`・`Anim` で始める）。
@@ -54,7 +54,7 @@ pub struct AssetSpanDto {
     pub end: u64,
 }
 
-/// 画像の事実（計っていないものは null）。
+/// 画像の事実（計測していないものは null）。
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AssetImageFactsDto {
@@ -75,7 +75,7 @@ pub struct AssetImageFactsDto {
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AssetAudioFactsDto {
-    /// 積分ラウドネス（LUFS）。計れなければ null で `loudnessReason`。
+    /// 積分ラウドネス（LUFS）。計測できなければ null で `loudnessReason`。
     pub loudness: Option<f64>,
     pub loudness_reason: Option<String>,
     /// LRA（LU）。
@@ -91,7 +91,7 @@ pub struct AssetAudioFactsDto {
     /// 非可逆の形式は null。
     pub bits: Option<u32>,
     pub clip_runs: Option<u64>,
-    /// 長さ（フレーム。解析の読み取りの記録 `kura.read` の値。今の版の記録がなければ null）。素材の欄が試聴のループの
+    /// 長さ（フレーム。解析の読み取りの記録 `kura.read` の値。今のバージョンの記録がなければ null）。素材の欄が試聴のループの
     /// 長さ超えを出す・波形のループの区間を選ぶのに使う。試聴は /pcm の kura チャンクの値を使う。
     pub frames: Option<u64>,
 }
@@ -183,11 +183,11 @@ pub struct AssetSettingsDto {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AssetGridEstimateDto {
-    /// 推定の格子（`count` は中身のあるセルの数。すべてのセルに中身があれば null＝すべて）。
+    /// 推定の格子（`count` は内容のあるセルの数。すべてのセルに内容があれば null＝すべて）。
     pub grid: AssetGridDto,
     pub cols: u32,
     pub rows: u32,
-    /// 中身のあるセルの数。
+    /// 内容のあるセルの数。
     pub filled: u32,
 }
 
@@ -199,7 +199,7 @@ pub struct AssetEffectiveDto {
     pub pixel_art: bool,
     /// アニメとして回せるか（コマが 2 つ以上か、格子がある）。
     pub animated: bool,
-    /// コマの数（格子があれば帯で使う数）。
+    /// コマの数（格子があればストリップで使う数）。
     pub frame_count: Option<u32>,
 }
 
@@ -229,11 +229,11 @@ pub struct AssetModelDto {
     pub meshes: Option<u32>,
     /// 大きさ（範囲の max − min。x・y・z の順。glb の単位はメートル）。
     pub size: Option<[f64; 3]>,
-    /// 描けない理由（必須の Draco・meshopt・知らない拡張の名前、`skin`）。空なら描ける。
+    /// 描けない理由（必須の Draco・meshopt・未知の拡張の名前、`skin`）。空なら描ける。
     pub unsupported: Vec<String>,
 }
 
-/// 素材の欄の中身。
+/// 素材の欄の内容。
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AssetDto {
@@ -248,7 +248,7 @@ pub struct AssetDto {
     pub facts: Option<AssetFactsDto>,
     pub settings: AssetSettingsDto,
     pub effective: AssetEffectiveDto,
-    /// 解析の格子の推定（今のエンジンの版の結果で候補があるときだけ。自動では当てない）。
+    /// 解析の格子の推定（今のエンジンのバージョンの結果で候補があるときだけ。自動では適用しない）。
     pub grid_estimate: Option<AssetGridEstimateDto>,
     /// フォントのときだけ。
     pub font: Option<AssetFontDto>,
@@ -450,7 +450,7 @@ impl From<AssetSettingsPatchDto> for SettingsPatch {
     }
 }
 
-/// 素材の欄の中身（DB だけを読む）。
+/// 素材の欄の内容（DB だけを読む）。
 #[tauri::command]
 #[specta::specta]
 pub async fn item_asset_get(
@@ -468,7 +468,7 @@ pub async fn item_asset_get(
     .await
 }
 
-/// 素材の設定を変える（右クリックの複数の選択にも使う。画像の欄は画像だけ、試聴のループは音声だけに付け、ほかは飛ばす）。
+/// 素材の設定を変える（右クリックの複数の選択にも使う。画像の欄は画像だけ、試聴のループは音声だけに付け、ほかはスキップする）。
 /// 変えた数を返す。格子が合わない画像・長さ（解析の読み取りで分かっていれば）を超える試聴のループ・始め ≥ 終わりがあれば、
 /// どれも変えずに `Invalid`。`session_id` 指定時は現在のライブラリセッションと一致しなければ `Conflict`。
 #[tauri::command]
@@ -491,7 +491,7 @@ pub async fn item_asset_settings_set(
     .await
 }
 
-// ===== アニメの帯 =====
+// ===== アニメのストリップ =====
 
 /// タグの再生の向き（`src/lib/asset/timeline.ts` の `Direction`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
@@ -531,15 +531,15 @@ impl From<AnimTag> for AnimTagDto {
     }
 }
 
-/// アニメの帯の情報。帯は `/anim/{hash}/{version}`（`rev` が 0 でなければ `?r={rev}`）。帯の中のコマ f の左上は
+/// アニメのストリップの情報。ストリップは `/anim/{hash}/{version}`（`rev` が 0 でなければ `?r={rev}`）。ストリップの中のコマ f の左上は
 /// `((f % cols) × canvasW, ⌊f / cols⌋ × canvasH)`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AnimDto {
     pub hash: String,
-    /// 帯の並べ方の版（今は 1）。
+    /// ストリップの並べ方のバージョン（今は 1）。
     pub version: u32,
-    /// 格子の帯なら 1 以上（格子を変えると変わる）、ファイルのコマなら 0。
+    /// 格子のストリップなら 1 以上（格子を変えると変わる）、ファイルのコマなら 0。
     pub rev: u32,
     pub canvas_w: u32,
     pub canvas_h: u32,
@@ -583,7 +583,7 @@ impl From<AnimError> for AppError {
     }
 }
 
-/// アニメの帯の情報。帯がまだなければ、その場で作って `anim/ab/<hash>-1.png` に書く（長くても 0.4 秒ほど。ジョブにしない）。
+/// アニメのストリップの情報。ストリップがまだなければ、その場で作って `anim/ab/<hash>-1.png` に書く（長くても 0.4 秒ほど。ジョブにしない）。
 #[tauri::command]
 #[specta::specta]
 pub async fn item_anim_get(state: State<'_, AppState>, item_id: i64) -> Result<AnimDto, AppError> {
@@ -840,14 +840,14 @@ mod tests {
         assert_eq!(SettingsPatch::from(p).loop_range, Some(Change::Clear));
         let p: AssetSettingsPatchDto = serde_json::from_str(r#"{"pixelArt":"no"}"#).unwrap();
         assert_eq!(SettingsPatch::from(p).loop_range, None);
-        // 始め ≥ 終わりは変換では断らず、validate（item_asset_settings_set）で Invalid にする
+        // 始め ≥ 終わりは変換では拒否せず、validate（item_asset_settings_set）で Invalid にする
         let p: AssetSettingsPatchDto =
             serde_json::from_str(r#"{"loopRange":{"set":{"start":5,"end":5}}}"#).unwrap();
         let err = AppError::from(SettingsPatch::from(p).validate().unwrap_err());
         assert_eq!(err.code, AppErrorCode::Invalid);
     }
 
-    /// 帯の情報とタグの向きは timeline.ts と同じ綴り。帯の失敗は画面で分ける code にする。
+    /// ストリップの情報とタグの向きは timeline.ts と同じ綴り。ストリップの失敗は画面で分ける code にする。
     #[test]
     fn anim_dto_and_errors_serialize_for_the_front() {
         let dto = AnimDto::from(AnimInfo {

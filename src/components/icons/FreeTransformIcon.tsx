@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from './Icon';
 
-/** 自由変形（画像エディタの道具：4 隅・4 辺・回転・遠近で変形する。M24 段 5）。 */
+/** 自由変形（画像エディタのツール：4 隅・4 辺・回転・遠近で変形する。M24 段 5）。 */
 export function FreeTransformIcon(props: IconProps) {
   return (
     <Icon {...props}>

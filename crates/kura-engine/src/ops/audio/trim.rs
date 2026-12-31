@@ -1,7 +1,7 @@
 //! `audio.trim` v1：区間 [start, end) を切り出す（フレーム。end が null なら終わりまで）。
 //!
-//! 標本はそのまま写す（整数だけ）。ループ点・マーカーは区間で写す（`TimeMap::Segments`。はみ出たものは詰めるか落として
-//! 警告。§6）。トリムを 2 回するのは、合成した 1 回のトリムと同じ（E16）。区間が空・長さを超えるものは断る。
+//! サンプルはそのままコピーする（整数だけ）。ループ点・マーカーは区間で写像する（`TimeMap::Segments`。はみ出たものは詰めるか落として
+//! 警告。§6）。トリムを 2 回するのは、合成した 1 回のトリムと同じ（E16）。区間が空・長さを超えるものは拒否する。
 
 use std::sync::Arc;
 
@@ -77,7 +77,7 @@ fn bad_range() -> Issues {
     bad_param("end", "区間が空か、音声の長さを超えています")
 }
 
-/// 切り出しの核。
+/// 切り出しのカーネル。
 struct TrimKernel {
     audio: Arc<Audio>,
     start: u64,
@@ -145,7 +145,7 @@ impl Op for Trim {
                 let (start, end) = range(p, n).ok_or_else(bad_range)?;
                 (Dim::Exact(end - start), end)
             }
-            // 長さが分からないときは、上限の長さで区間が成り立つかだけを確かめる（実際は実行で確かめる）
+            // 長さが分からないときは、上限の長さで区間が成り立つかだけを確認する（実際は実行で確認する）
             Dim::AtMost(m) => {
                 let (start, end) = range(p, m).ok_or_else(bad_range)?;
                 (Dim::AtMost(end - start), end)
@@ -259,7 +259,7 @@ impl Op for Trim {
         ]
     }
 
-    // M13 段 1：長さだけが変わる手：始まりが同じなら、新旧の終わりの間（出力の座標）だけ。始まりが違えば全体
+    // M13 段 1：長さだけが変わる編集操作：始まりが同じなら、新旧の終わりの間（出力の座標）だけ。始まりが違えば全体
     fn audio_length_change(
         old: &TrimParams,
         new: &TrimParams,
@@ -285,7 +285,7 @@ impl Op for Trim {
 
     // 段 10：範囲（区間をずらす）
     fn reach(p: &TrimParams, inputs: &[Shape]) -> Reach {
-        // 長さが分からなければ上限の長さで区間を求める（その先には標本がないので保守的）
+        // 長さが分からなければ上限の長さで区間を求める（その先にはサンプルがないので保守的）
         let Some((_, _, frames)) = inputs.first().and_then(audio_shape) else {
             return Reach::Global;
         };

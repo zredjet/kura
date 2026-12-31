@@ -1,13 +1,13 @@
 //! 画像の調整（M19。docs/editing.md §19.1・§19.2）。どれも位置によらない画素ごとの操作で、各フレームに持ち上げ
-//! （`Lift::PerFrame`）、範囲は `Same`、プレビューの段は引数のまま（`Scaled`）、メタデータは保つ。
+//! （`Lift::PerFrame`）、範囲は `Same`、プレビューのレベルは引数のまま（`Scaled`）、メタデータは保つ。
 //!
-//! 共通の約束（[`Adjust`]）：
+//! 共通の規約（[`Adjust`]）：
 //! - 引数が恒等（既定）なら、形式も含めて入力をそのまま返す（推論も入力の形のまま）。
 //! - グレーの入力は、引数がグレーのまま描けるならグレーのまま（R の表・R の値を書く）、そうでなければ RGB に広げる
 //!   （推論で引数から決める。`imaging::lut::widened`）。
-//! - 画素は `imaging::lut`（表の操作は `apply`、画素ごとの関数は `apply_with`）で作る。Indexed8 はパレットの色に当てる。
+//! - 画素は `imaging::lut`（表の操作は `apply`、画素ごとの関数は `apply_with`）で作る。Indexed8 はパレットの色に適用する。
 //! - 画素ごとに色を混ぜる操作（段 2：色相彩度明度・自然な彩度・カラーバランス・チャンネルミキサー）は [`mix`] で、符号化
-//!   された値 `v = c/M` の f64 の関数を当てて `⌊clamp(y)·M + 0.5⌋` に戻す（式を凍結する。ADR-249 (8)）。
+//!   された値 `v = c/M` の f64 の関数を適用して `⌊clamp(y)·M + 0.5⌋` に戻す（式を凍結する。ADR-249 (8)）。
 
 pub mod auto_levels;
 pub mod auto_white_balance;
@@ -47,7 +47,7 @@ const INPUTS: &[PortSpec] = &[PortSpec {
     optional: false,
 }];
 
-/// 調整の記述（入力 1 つ・各フレームに持ち上げる・メタデータを写す）。
+/// 調整の記述（入力 1 つ・各フレームに持ち上げる・メタデータを写像する）。
 pub fn signature(numeric: Numeric) -> Signature {
     Signature {
         inputs: INPUTS,
@@ -59,7 +59,7 @@ pub fn signature(numeric: Numeric) -> Signature {
 
 /// 調整の引数の性質と、画素の作り方。
 pub trait Adjust {
-    /// 操作の ID（誤りの文言に使う）。
+    /// 操作の ID（エラーの文言に使う）。
     const NAME: &'static str;
     /// sRGB の伝達関数で線形光へ往復して計算する操作か（非対応 ICC への警告に使う。§19.6）。
     const LINEAR: bool = false;
@@ -98,7 +98,7 @@ pub fn infer<A: Adjust>(p: &A, inputs: &[Shape], sig: &Signature) -> Result<Infe
     })
 }
 
-/// 当てる（`region` があれば範囲の描画）。恒等の引数は入力をそのまま返す。
+/// 適用する（`region` があれば範囲の描画）。恒等の引数は入力をそのまま返す。
 pub fn apply<A: Adjust>(
     p: &A,
     inputs: &[&Value],
@@ -106,7 +106,7 @@ pub fn apply<A: Adjust>(
     region: Option<(&FrameTiles, Option<&Value>)>,
 ) -> Result<Value, EngineError> {
     if p.identity() {
-        // 画素を作らない近道でも中止を確かめる（E24）
+        // 画素を作らない近道でも中止を確認する（E24）
         if cx.mon.canceled() {
             return Err(EngineError::Canceled);
         }
@@ -143,7 +143,7 @@ pub fn sixteen(src: &Raster) -> bool {
     is_16(src.format())
 }
 
-/// 符号化された値の関数 `f(ch, v)`（ch は 0 = R・1 = G・2 = B、v は 0〜1）の表を作って当てる（`same` なら R の関数を
+/// 符号化された値の関数 `f(ch, v)`（ch は 0 = R・1 = G・2 = B、v は 0〜1）の表を作って適用する（`same` なら R の関数を
 /// 3 つのチャンネルに共有する）。
 pub fn encoded_luts(
     src: &Raster,
@@ -170,7 +170,7 @@ pub fn luma_f(v: [f64; 3]) -> f64 {
 }
 
 /// 画素ごとに色を混ぜる関数 `f`（符号化された値 `c/M` の (R, G, B)（グレーは (v, v, v)）→ 出力の値。範囲の外は切る）を
-/// 当て、`⌊clamp(y)·M + 0.5⌋` で戻す（[`lut::quantize`]。M は形式の深さ、Indexed8 はパレットの 255）。グレーのまま描く
+/// 適用し、`⌊clamp(y)·M + 0.5⌋` で戻す（[`lut::quantize`]。M は形式の深さ、Indexed8 はパレットの 255）。グレーのまま描く
 /// ときは R の値を書く（`lut::apply_with`）。
 pub fn mix(
     src: &Raster,
@@ -313,7 +313,7 @@ mod tests {
         }
     }
 
-    /// 画素を別の形式に写す（グレーを RGB に広げる・パレットを Rgba8 にする。値は変えない）。
+    /// 画素を別の形式に変換する（グレーを RGB に広げる・パレットを Rgba8 にする。値は変えない）。
     fn to_format(img: &Image, fmt: PixelFormat) -> Value {
         let px = &img.px;
         let pal = px.palette().map(|p| p.colors.clone());
@@ -362,7 +362,7 @@ mod tests {
         }
     }
 
-    /// Indexed8 はパレットに当て（番号はそのまま）、Rgba8 に広げてから当てた値と同じ色になる。
+    /// Indexed8 はパレットに適用し（番号はそのまま）、Rgba8 に広げてから適用した値と同じ色になる。
     #[test]
     fn palette_matches_rgba8() {
         let engine = Engine::new().unwrap();
@@ -377,7 +377,7 @@ mod tests {
     }
 
     /// グレーの入力の出力の形式は引数ごとに決めた形式（R・G・B のどれかを変えるレベル・カーブ、色を付ける調整だけ広げる）。
-    /// グレーのまま描いた値も (v, v, v, a) と読んで、RGB に広げてから当てた値と全チャンネルで同じ。ただし色相彩度明度の
+    /// グレーのまま描いた値も (v, v, v, a) と読んで、RGB に広げてから適用した値と全チャンネルで同じ。ただし色相彩度明度の
     /// 行列は f64 では行の和がちょうど 1 にならないので、明度も動かすと、グレーのまま描くときに使わない 2・3 行目の G・B
     /// だけは四捨五入の境で 1 まで違ってよい（§19.1。1 行目の R とアルファ、明度 0 の引数は、どれもちょうど同じ）。
     #[test]
@@ -396,8 +396,8 @@ mod tests {
                 let b = render(&engine, op, &params, to_format(&src, wide));
                 let want = if widens { wide } else { fmt };
                 assert_eq!(a.px.format(), want, "{op} {params} {fmt:?}");
-                // グレーのまま描いた値も (v, v, v, a) と読むので、広げてから当てた値と全チャンネルで同じ
-                // （グレーのままにするのは、広げてから当てると R = G = B になる引数だけ）
+                // グレーのまま描いた値も (v, v, v, a) と読むので、広げてから適用した値と全チャンネルで同じ
+                // （グレーのままにするのは、広げてから適用すると R = G = B になる引数だけ）
                 let gb = u32::from(
                     op == "adjust.hsl"
                         && params.get("hue").is_some()
@@ -412,7 +412,7 @@ mod tests {
         }
     }
 
-    /// 段 2 の操作をエンジンで描いた画素の値（8 ビット）。期待値は §19.2 の式を別の道具（Python）で計算したもの。部品の
+    /// 段 2 の操作をエンジンで描いた画素の値（8 ビット）。期待値は §19.2 の式を別のツール（Python）で計算したもの。部品の
     /// テストとゴールデンでは気づけない、チャンネルの対応（R と B の入れ替わりなど）と画素までの並びを見る。
     #[test]
     fn color_ops_match_independent_values() {

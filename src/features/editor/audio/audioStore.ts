@@ -1,19 +1,19 @@
 /**
  * 音声エディタの表示・再生・選択の状態と操作（M13 の段 6。設計 §2.1〜§2.5、design.md §3.1 の「音声エディタ」の案文）。
  *
- * - 核の `EditorAdapter` を音声で作る（`AUDIO_ADAPTER`）。波形の面は React の外の `WaveController`、編集中の試聴は
+ * - コアの `EditorAdapter` を音声で作る（`AUDIO_ADAPTER`）。波形の面は React の外の `WaveController`、編集中の試聴は
  *   `EditorPlayer`（PCM は `PcmFeed`）。開くたびに作り、閉じたら捨てる。
- * - 画面に出すもの（表示の要約・見ている区間・カーソル・選択・道具・切り詰めの枠・ドラッグの手元の値・再生の状態・
- *   聞き比べ・ラウドネス・波形の段の状態）は Zustand（`useAudioStore`）。文書・状態・保存は核のストア。
- * - 結果 1 つ分の変更はためて、`settle` で 1 回で当てる（画像と同じ）。
- * - 選択は文書に入れない（⌘Z の外）。Space はカーソルから鳴らし、止めた所が新しいカーソル。選択があれば選択の始めから
- *   終わりまで鳴らして止まる（カーソルは動かさない。途中で止めたら止めた所）。
+ * - 画面に出すもの（表示の要約・見ている区間・カーソル・選択・ツール・切り詰めの枠・ドラッグの手元の値・再生の状態・
+ *   聞き比べ・ラウドネス・波形のレベルの状態）は Zustand（`useAudioStore`）。文書・状態・保存はコアのストア。
+ * - 結果 1 つ分の変更はためて、`settle` で 1 回で適用する（画像と同じ）。
+ * - 選択は文書に入れない（⌘Z の外）。Space はカーソルから鳴らし、止めた位置が新しいカーソル。選択があれば選択の始めから
+ *   終わりまで鳴らして止まる（カーソルは動かさない。途中で止めたら止めた位置）。
  * - ほかの音との排他：鳴らし始めたらプレーヤーを一時停止し、試聴・効果音を止める。プレーヤーが鳴り始めたら止める。
- * - ラウドネスは、仮でない結果が届いたときに、今の出力（`samplesId`）を計っていなければ `edit_measure` で頼む。計って
- *   いる間・古い間は前の値を出す（`loudnessFresh` が偽）。長い音声を計っている間（Measuring）は、計りが進むよう
- *   work: true で頼み続ける。一時的な誤り（Busy）は覚えずに頼み直す。
- * - スペクトログラムの面（M17 段 8）：波形の面（`WaveController`）の段の中身を、下に敷いた `SpectrogramController` が描く。
- *   表示の設定（チャンネル・下限）は localStorage、見る所は開いている間だけ覚える。
+ * - ラウドネスは、仮でない結果が届いたときに、今の出力（`samplesId`）を計測していなければ `edit_measure` で要求する。計測して
+ *   いる間・古い間は前の値を出す（`loudnessFresh` が偽）。長い音声を計測している間（Measuring）は、計測が進むよう
+ *   work: true で要求し続ける。一時的なエラー（Busy）は保持せずに再要求する。
+ * - スペクトログラムの面（M17 段 8）：波形の面（`WaveController`）のレーンの内容を、下に敷いた `SpectrogramController` が描く。
+ *   表示の設定（チャンネル・下限）は localStorage、表示対象は開いている間だけ保持する。
  */
 
 import { create } from 'zustand';
@@ -125,7 +125,7 @@ import type { FrameSpan, WaveWindow } from './waveMath';
 
 const t = ja.editor.audio;
 
-/** 道具。 */
+/** ツール。 */
 export type AudioTool = 'select' | 'trim' | 'fade' | 'loop';
 export const AUDIO_TOOLS: readonly AudioTool[] = ['select', 'trim', 'fade', 'loop'];
 
@@ -142,7 +142,7 @@ export interface AudioViewSummary {
   sourceMap: EditSourcePieceDto[] | null;
   nodes: EditAudioNodeDto[];
   /**
-   * 流し解きの進み（0〜1。M17 段 3）。null でなければ、この表示は頭の文書より古い（最後に公開した rev の計画で描いた
+   * ストリーミング求解の進み（0〜1。M17 段 3）。null でなければ、この表示はヘッドの文書より古い（最後に公開した rev の計画で描いた
    * もの）。手元の値・枠をこの表示から戻さず、解き終えた表示を待つ。
    */
   solving: number | null;
@@ -152,7 +152,7 @@ export interface AudioViewSummary {
 
 /** 切り詰めの枠（T）。 */
 export interface AudioTrim {
-  /** 直す切り詰めのノード（null は末尾に足す）。 */
+  /** 修正する切り詰めのノード（null は末尾に足す）。 */
   node: number | null;
   start: number;
   end: number;
@@ -173,10 +173,10 @@ export interface AudioLocal {
 export const AUDIO_FACES = ['wave', 'spectrum', 'spectrogram'] as const;
 export type AudioFace = (typeof AUDIO_FACES)[number];
 
-/** 表示の設定を覚える所（見た目の設定なので localStorage。ライブラリのデータではない）。 */
+/** 表示の設定を保持する箇所（見た目の設定なので localStorage。ライブラリのデータではない）。 */
 const SPECTRUM_SETTINGS_KEY = 'kura.audioSpectrum.v1';
 
-/** 覚えた表示の設定（読めなければ既定）。 */
+/** 保持した表示の設定（読めなければ既定）。 */
 export function loadSpectrumSettings(): SpectrumSettings {
   try {
     const raw = localStorage.getItem(SPECTRUM_SETTINGS_KEY);
@@ -195,7 +195,7 @@ export function loadSpectrumSettings(): SpectrumSettings {
             ? ch
             : d.channel
         : d.channel;
-    // 選べる値だけを受ける（壊れた値で描けない・頼めないことがないように）
+    // 選べる値だけを受ける（壊れた値で描けない・要求できないことがないように）
     const pick = (x: unknown, choices: readonly number[], dv: number) => {
       const n = num(x, dv);
       return choices.includes(n) ? n : dv;
@@ -213,7 +213,7 @@ export function loadSpectrumSettings(): SpectrumSettings {
   }
 }
 
-/** 覚えたスペクトログラムの表示の設定（M17 段 8。読めなければ既定）。 */
+/** 保持したスペクトログラムの表示の設定（M17 段 8。読めなければ既定）。 */
 export function loadSpectroSettings(): SpectroSettings {
   try {
     return parseSpectroSettings(localStorage.getItem(SPECTRO_SETTINGS_KEY));
@@ -226,7 +226,7 @@ function saveSpectroSettings(settings: SpectroSettings): void {
   try {
     localStorage.setItem(SPECTRO_SETTINGS_KEY, JSON.stringify(settings));
   } catch {
-    // 覚えられなくても表示は続ける
+    // 保持できなくても表示は続ける
   }
 }
 
@@ -234,11 +234,11 @@ function saveSpectrumSettings(settings: SpectrumSettings): void {
   try {
     localStorage.setItem(SPECTRUM_SETTINGS_KEY, JSON.stringify(settings));
   } catch {
-    // 覚えられなくても表示は続ける
+    // 保持できなくても表示は続ける
   }
 }
 
-/** スペクトログラムの応えのうち画面に出すもの（見る所とその形・作っている様子。M17 段 8）。 */
+/** スペクトログラムの応答のうち画面に出すもの（表示対象とその形・作っている様子。M17 段 8）。 */
 export interface SpectroState extends PortShapeOf {
   building: boolean;
   percent: number;
@@ -256,7 +256,7 @@ export interface AudioEditorState {
   /** 元の形（開いたときの `source.audio`）。 */
   source: EditAudioSourceDto | null;
   window: WaveWindow;
-  /** 波形の段を作り直している・まだない。 */
+  /** 波形のレベルを作り直している・まだない。 */
   peaksPending: boolean;
   peaksBuilding: boolean;
   cursor: number;
@@ -272,17 +272,17 @@ export interface AudioEditorState {
   loudnessFresh: boolean;
   /** ラウドネスの目標（LUFS。既定 −23）。 */
   loudnessTarget: number;
-  /** ループの旗を離したらゼロ交差に寄せる。 */
+  /** ループのマーカーを離したらゼロ交差に寄せる。 */
   snapZero: boolean;
   /** 舞台の面（波形・スペクトル・スペクトログラム）。 */
   face: AudioFace;
-  /** スペクトログラム面の道具（時間選択 vs 帯域選択・消しゴム。M34a）。 */
+  /** スペクトログラム面のツール（時間選択 vs 帯域選択・消しゴム。M34a）。 */
   spectroTool: 'select' | 'band';
   /** スペクトログラム上の 2D 帯域ドラッグ選択（適用前。M34a）。 */
   bandSelection: BandEditSelection | null;
   /** 帯域選択ツールの現在の減衰・フェザー・チャンネル設定（M34a）。 */
   bandEditDraft: BandEditDraft;
-  /** クリック段からチャンネルを自動設定してよいか（ドロップダウンで手動選択すると false。分割切替・ノード/セッション切替で true に戻す）。 */
+  /** クリックしたレーンからチャンネルを自動設定してよいか（ドロップダウンで手動選択すると false。分割切替・ノード/セッション切替で true に戻す）。 */
   bandChannelAuto: boolean;
   /**
    * 連続適用・連続編集で先の未応答変更が失われないように持つチケット付き手元 `regions`（`eqLocal` と同じ設計。M34a）。
@@ -292,27 +292,27 @@ export interface AudioEditorState {
   eqMatchDialog: { node: number | null } | null;
   /** スペクトルの面の表示の設定。 */
   spectrum: SpectrumSettings;
-  /** スペクトログラムの面の表示の設定（M17 段 8。localStorage に覚える）。 */
+  /** スペクトログラムの面の表示の設定（M17 段 8。localStorage に保持する）。 */
   spectrogram: SpectroSettings;
-  /** スペクトログラムの見る所（開いている間だけ覚える。ノードが消えたら出力）。 */
+  /** スペクトログラムの表示対象（開いている間だけ保持する。ノードが消えたら出力）。 */
   spectroPort: SpectroPort;
-  /** スペクトログラムの応え（札の選択肢・左下の「作っています」。まだなければ null）。 */
+  /** スペクトログラムの応答（ラベルの選択肢・左下の「作っています」。まだなければ null）。 */
   spectroState: SpectroState | null;
   /** 面と右パネルで選んだイコライザのバンド（番号）とポインタを載せたバンド。 */
   eqBand: number | null;
   eqHover: number | null;
   /**
-   * 面でサイドチェーンのフィルタを直しているコンプレッサー（M18 段 5。［スペクトルで直す］で入る。ほかのノードを選ぶ・
+   * 面でサイドチェーンのフィルタを修正しているコンプレッサー（M18 段 5。［スペクトルで直す］で入る。ほかのノードを選ぶ・
    * スペクトルの面を離れる・ノードが消えたらやめる）。
    */
   sidechainEdit: number | null;
   /**
-   * 送ったバンドの列を手元に持つ（応えの前に続けて変えても前の手を土台にする。`ticket` は送った手の番号で、`acked` が
+   * 送ったバンドの列を手元に持つ（応答の前に続けて変えても前の編集操作を土台にする。`ticket` は送った編集操作の番号で、`acked` が
    * それ以上になったら、または文書の値が同じになったらやめる。ドラッグの間は `ticket` が null）。ノードがまだない（足す
-   * 前の山からのドラッグ）ときは `node` が null。
+   * 前のピークからのドラッグ）ときは `node` が null。
    */
   eqLocal: { node: number | null; bands: EqBand[]; ticket: number | null } | null;
-  /** キーの手のあとに読み上げる選んだバンドの読み（面の `aria-live`）。 */
+  /** キーの編集操作のあとに読み上げる選んだバンドの読み（面の `aria-live`）。 */
   eqAnnounce: string;
   /**
    * 一時的に外して聞くノード（M17 段 6。文書に入らない・取り消しの外。スペクトルの面のイコライザだけ。面・見るノードが
@@ -323,7 +323,7 @@ export interface AudioEditorState {
   soloOn: boolean;
   /** スペクトルの面で Q を押している間（M17 段 6）。 */
   soloHeld: boolean;
-  /** 音量を合わせて聞く（M17 段 6。アプリを開いている間だけ覚える。localStorage には置かない）。 */
+  /** 音量を合わせて聞く（M17 段 6。アプリを開いている間だけ保持する。localStorage には置かない）。 */
   matchOn: boolean;
   /** 無音自動トリムの実行中フラグ（二重実行・操作競合の抑止。M27 段 3）。 */
   autoTrimBusy: boolean;
@@ -332,15 +332,15 @@ export interface AudioEditorState {
   /** スマートループ点探索で高相関時に提案する曲線既定（M34b。利用者はいつでも切替可）。 */
   loopCurveHint: { curve: 'equalPower' | 'linear'; seq: number } | null;
   /**
-   * 合わせている様子（押してある間だけ）：鳴らす音ごとの下げる量（dB）と、比べる音を計っているか。
+   * 合わせている様子（押してある間だけ）：鳴らす音ごとの下げる量（dB）と、比べる音を計測しているか。
    */
   matchInfo: {
     source: number;
     edited: number;
     bypassing: boolean;
-    /** 比べる音をまだ計っている（分からない）。 */
+    /** 比べる音をまだ計測している（分からない）。 */
     pending: boolean;
-    /** 計れない音（無音など）があって、比べる音が 2 つそろわない。 */
+    /** 計測できない音（無音など）があって、比べる音が 2 つそろわない。 */
     unmeasured: boolean;
   } | null;
 }
@@ -432,8 +432,8 @@ export function lastNodeOf(
 }
 
 /**
- * 曲線・欄に出すフェードのノード。フェードの道具ではドラッグ・欄が直すのと同じノード（選んだフェード、なければ最後の
- * フェード。外していても：直すと有効に戻る）、ほかの道具では音に効いている有効なノードだけ（対象が外れていれば最後の
+ * 曲線・欄に出すフェードのノード。フェードのツールではドラッグ・欄が修正するのと同じノード（選んだフェード、なければ最後の
+ * フェード。外していても：修正すると有効に戻る）、ほかのツールでは音に効いている有効なノードだけ（対象が外れていれば最後の
  * 有効なフェード）。
  */
 export function fadeNodeOf(s: AudioEditorState): EditAudioNodeDto | null {
@@ -455,11 +455,11 @@ export function overlayOf(s: AudioEditorState): WaveOverlay {
   const marks = fadeNode?.marks?.type === 'fade' ? fadeNode.marks : null;
   const inEnd = s.local?.fadeIn ?? marks?.inEnd ?? 0;
   const outStart = s.local?.fadeOut ?? marks?.outStart ?? total;
-  // 曲線の見かけの始まり・終わり（印のまま。null は写せないので描かない）。ノードがなければ末尾に足す（下流がない）ので
+  // 曲線の見かけの始まり・終わり（マーカーのまま。null は写像できないので描かない）。ノードがなければ末尾に足す（下流がない）ので
   // 0 と出力の長さ
   const inStart = fadeNode === null ? 0 : (marks?.inStart ?? null);
   const outEnd = fadeNode === null ? total : (marks?.outEnd ?? null);
-  // スペクトログラムの面はフェードの曲線を出さない（M17 段 8。F で波形に戻して直す）
+  // スペクトログラムの面はフェードの曲線を出さない（M17 段 8。F で波形に戻して修正する）
   const showFade =
     s.face !== 'spectrogram' &&
     (s.tool === 'fade' || (marks !== null && (inEnd > 0 || outStart < total)));
@@ -535,11 +535,11 @@ interface AudioRuntime {
   feed: PcmFeed;
   player: EditorPlayer;
   patch: Partial<AudioEditorState>;
-  /** `edit_measure` を頼んだ出力（同じものは頼み直さない）。 */
+  /** `edit_measure` を要求した出力（同じものは再要求しない）。 */
   measuredFor: string | null;
-  /** 計っている（Measuring）出力。計り終えるまで work: true で頼み続ける。 */
+  /** 計測している（Measuring）出力。計測し終えるまで work: true で要求し続ける。 */
   measuringFor: string | null;
-  /** 計っていると分かったときに送り終えていた要求の番号（それより後の要求の表示だけで「計りかけを捨てた」とみる）。 */
+  /** 計測していると分かったときに送り終えていた要求の番号（それより後の要求の表示だけで「途中の計測を捨てた」とみる）。 */
   measuringAfter: number;
   /** 最後に送った要求の番号。 */
   lastSentSeq: number;
@@ -549,19 +549,19 @@ interface AudioRuntime {
   /** 無音自動トリムの実行世代（セッション跨ぎ・遅延 finally 解除のガード用。M27 段 3）。 */
   autoTrimSeq: number;
   unsubscribe: () => void;
-  /** 音量を合わせて聞く（M17 段 6）：役ごとの最後に分かったラウドネス・頼んだ計り・鳴らす音ごとの倍率。 */
+  /** 音量を合わせて聞く（M17 段 6）：役ごとの最後に分かったラウドネス・要求した計測・鳴らす音ごとの倍率。 */
   match: MatchState;
 }
 
 /** 音量を合わせて聞くの手元の状態。 */
 interface MatchState {
-  /** 役ごとの最後に分かったラウドネス（undefined はまだ分からない、null は計れない）。 */
+  /** 役ごとの最後に分かったラウドネス（undefined はまだ分からない、null は計測できない）。 */
   levels: { input?: number | null; output?: number | null; audition?: number | null };
-  /** `audition` の値を計った外したノード（替わったら捨てる）。 */
+  /** `audition` の値を計測した外したノード（替わったら捨てる）。 */
   auditionNode: number | null;
-  /** 元の計りを頼んだ。 */
+  /** 元の計測を要求した。 */
   inputAsked: boolean;
-  /** 計りを頼んだ外して聞く音の id。 */
+  /** 計測を要求した外して聞く音の id。 */
   auditionAsked: string | null;
   /** 鳴らす音ごとの倍率。 */
   gains: { source: number; edited: number };
@@ -585,7 +585,7 @@ const realFetch: FetchBytes = async (url) => {
 let fetchImpl: FetchBytes = realFetch;
 let drawImpl = drawWave;
 
-/** テストで取る口・描く関数を差し替える（null で元に戻す）。 */
+/** テストで取る API・描く関数を差し替える（null で元に戻す）。 */
 export function setAudioIoForTest(io: {
   fetch?: FetchBytes | null;
   draw?: typeof drawWave | null;
@@ -596,7 +596,7 @@ export function setAudioIoForTest(io: {
 
 /**
  * 音声エディタの自己点検（dev。`VITE_KURA_CHECK=1` のときだけ読み込む `src/dev/waveCheck.ts`）が受けるもの：継ぎ目
- * （置いた区間）・交差フェード・往復の時間（送った手と表示）・PCM を取る時間・波形の描画。
+ * （置いた区間）・交差フェード・往復の時間（送った編集操作と表示）・PCM を取る時間・波形の描画。
  */
 export interface AudioCheck {
   attach(parts: {
@@ -617,7 +617,7 @@ export interface AudioCheck {
 
 let checkHook: AudioCheck | null = null;
 
-// 通常のビルドでは import.meta.env.VITE_KURA_CHECK が undefined に置き換わり、この枝ごと消える
+// 通常のビルドでは import.meta.env.VITE_KURA_CHECK が undefined に置き換わり、このブランチごと消える
 if (import.meta.env.VITE_KURA_CHECK === '1') {
   void import('../../../dev/waveCheck').then(
     (m) => {
@@ -643,11 +643,11 @@ export function audioController(): WaveController | null {
   return live()?.controller ?? null;
 }
 
-/** 圧縮量の段の受け手（右パネルのメーター・曲線の点。M18 段 6）。 */
+/** 圧縮量のレベルの受け手（右パネルのメーター・曲線の点。M18 段 6）。 */
 const dynListeners = new Set<() => void>();
 
 /**
- * 圧縮量の段が届いた・替わった（タイル・状態・頼むノード）ことを受ける。止まっている間のメーターは、これとカーソルが
+ * 圧縮量のレベルが届いた・替わった（タイル・状態・要求するノード）ことを受ける。止まっている間のメーターは、これとカーソルが
  * 替わったときだけ読み直す（描く時刻のループを回し続けない。M18 段 6）。外す関数を返す。
  */
 export function subscribeDynamics(listener: () => void): () => void {
@@ -667,11 +667,11 @@ export function spectrogramController(): SpectrogramController | null {
   return live()?.spectrogram ?? null;
 }
 
-/** 圧縮量の段を頼む操作（M18 段 5）。 */
+/** 圧縮量のレベルを要求する操作（M18 段 5）。 */
 export const DYNAMICS_OPS: readonly string[] = ['audio.compress', 'audio.limit'];
 
 /**
- * 圧縮量の段を頼むノード：選んだノードがコンプレッサー・リミッターならそれ。そうでなく、スペクトルの面が出すイコライザに
+ * 圧縮量のレベルを要求するノード：選んだノードがコンプレッサー・リミッターならそれ。そうでなく、スペクトルの面が出すイコライザに
  * 動くバンドがあれば、そのイコライザ（輪の中のいま動いている利得）。なければ null。
  */
 export function dynamicsNode(): number | null {
@@ -685,14 +685,14 @@ export function dynamicsNode(): number | null {
   return readEqOf(n?.op, n?.params).bands.some(isMoving) ? edit.node : null;
 }
 
-/** スペクトルの面が直すバンドの列（M18 段 5）：ノードと引数（イコライザの `bands` かコンプレッサーの `sidechain`）。 */
+/** スペクトルの面が修正するバンドの列（M18 段 5）：ノードと引数（イコライザの `bands` かコンプレッサーの `sidechain`）。 */
 export interface SpectrumEdit {
   node: number;
   param: BandsParam;
 }
 
 /**
- * 面が直すバンドの列を決める：サイドチェーンを直しているならそのコンプレッサー、なければ選んだイコライザ、なければ最後の
+ * 面が修正するバンドの列を決める：サイドチェーンを修正しているならそのコンプレッサー、なければ選んだイコライザ、なければ最後の
  * イコライザ（なければ null）。
  */
 export function spectrumEditOf(
@@ -707,18 +707,18 @@ export function spectrumEditOf(
   return node === null ? null : { node, param: 'bands' };
 }
 
-/** 今の面が直すバンドの列。 */
+/** 今の面が修正するバンドの列。 */
 export function spectrumEdit(): SpectrumEdit | null {
   const { doc, selected } = useEditorStore.getState();
   return spectrumEditOf(doc, selected, useAudioStore.getState().sidechainEdit);
 }
 
-/** 面の見るノード（直すバンドの列のノード。なければ null）。 */
+/** 面の見るノード（修正するバンドの列のノード。なければ null）。 */
 export function spectrumTarget(): number | null {
   return spectrumEdit()?.node ?? null;
 }
 
-/** 面が直すバンドの列（React から。ノードと、サイドチェーンか）。 */
+/** 面が修正するバンドの列（React から。ノードと、サイドチェーンか）。 */
 export function useSpectrumEdit(): { node: number | null; sidechain: boolean } {
   const chain = useAudioStore((s) => s.sidechainEdit);
   const node = useEditorStore((e) => spectrumEditOf(e.doc, e.selected, chain)?.node ?? null);
@@ -744,7 +744,7 @@ export function editSidechain(node: number): void {
   setAudioFace('spectrum');
 }
 
-/** サイドチェーンを直すのをやめる（面はスペクトルのまま、見るイコライザに戻る）。 */
+/** サイドチェーンを修正するのをやめる（面はスペクトルのまま、見るイコライザに戻る）。 */
 export function endSidechainEdit(): void {
   if (isAudioEditBusy()) return;
   if (useAudioStore.getState().sidechainEdit === null || live()?.dragging) return;
@@ -783,18 +783,18 @@ export function useEqMatchBlocked(): boolean {
 }
 
 /**
- * 面を替える（スペクトル・スペクトログラムへ替えるときは切り詰め・フェード・ループの道具を片付けて「選択」に戻す。どちらの
+ * 面を替える（スペクトル・スペクトログラムへ替えるときは切り詰め・フェード・ループのツールを片付けて「選択」に戻す。どちらの
  * 面でも切り詰め・フェード・ループは波形に戻して行う）。
  */
 export function setAudioFace(face: AudioFace): void {
   if (isAudioEditBusy()) return;
   const s = useAudioStore.getState();
   if (s.face === face) return;
-  // ドラッグの途中は替えない（面を替えると押した要素が消えて離す手が来ず、ドラッグの印・仮の値が残る）
+  // ドラッグの途中は替えない（面を替えると押した要素が消えて離す編集操作が来ず、ドラッグのフラグ・仮の値が残る）
   if (live()?.dragging) return;
   // 外して聞くのはスペクトルの面のイコライザだけ（M17 段 6）：面を替えたらやめる
   if (s.bypass !== null) useAudioStore.setState({ bypass: null });
-  // サイドチェーンを直すのはスペクトルの面だけ（面を離れたらやめる。M18 段 5）
+  // サイドチェーンを修正するのはスペクトルの面だけ（面を離れたらやめる。M18 段 5）
   if (face !== 'spectrum' && s.sidechainEdit !== null) {
     sealEq();
     useAudioStore.setState({ sidechainEdit: null, eqBand: null, eqLocal: null });
@@ -825,7 +825,7 @@ export function closeEqMatch(): void {
   }
 }
 
-/** スペクトログラム面の道具（時間選択 / 帯域選択）を切り替える（M34a）。 */
+/** スペクトログラム面のツール（時間選択 / 帯域選択）を切り替える（M34a）。 */
 export function setSpectroTool(spectroTool: 'select' | 'band'): void {
   if (isAudioEditBusy()) return;
   const s = useAudioStore.getState();
@@ -836,7 +836,7 @@ export function setSpectroTool(spectroTool: 'select' | 'band'): void {
   });
 }
 
-/** スペクトログラム面の道具をトグルする（E キー。M34a）。 */
+/** スペクトログラム面のツールをトグルする（E キー。M34a）。 */
 export function toggleSpectroTool(): void {
   const cur = useAudioStore.getState().spectroTool;
   setSpectroTool(cur === 'band' ? 'select' : 'band');
@@ -869,7 +869,7 @@ export function setBandEditDraft(
   });
 }
 
-/** `audio.band_edit` ノードの `regions` をチケット付き手元バッファ経由で 1 Undo 手送信する（連続操作ロスト防止。M34a）。 */
+/** `audio.band_edit` ノードの `regions` をチケット付き手元バッファ経由で 1 Undo 単位送信する（連続操作ロスト防止。M34a）。 */
 export function sendBandRegions(node: number, regions: BandEditRegion[]): number | null {
   if (isAudioEditBusy()) return null;
   const ticket = sendParam(node, 'regions', {
@@ -885,7 +885,7 @@ export function sendBandRegions(node: number, regions: BandEditRegion[]): number
 }
 
 /**
- * 現在の 2D 帯域選択を `audio.band_edit` v1 へ 1 Undo 手で適用する（M34a）。
+ * 現在の 2D 帯域選択を `audio.band_edit` v1 へ 1 Undo 単位で適用する（M34a）。
  * 選択中または最新の有効かつ空きのある `audio.band_edit` ノード（下流に時間変換操作がない場合）へ追記し、
  * 無効ノード・64 領域満杯・下流 trim/resample ありの場合は末尾へ新規有効ノードを追加する。
  */
@@ -1012,7 +1012,7 @@ export function useEqPort(): { rate: number; channels: number } {
 }
 
 /**
- * 面が出すイコライザの今の引数（頭の文書 ＋ 手元の値。ノードがなければ null）。サイドチェーンを直しているなら、その
+ * 面が出すイコライザの今の引数（ヘッドの文書 ＋ 手元の値。ノードがなければ null）。サイドチェーンを修正しているなら、その
  * フィルタ（最小位相・利得 0。M18 段 5）。
  */
 export function eqTargetParams(): { node: number; params: EqParams; param: BandsParam } | null {
@@ -1031,7 +1031,7 @@ export function eqTargetParams(): { node: number; params: EqParams; param: Bands
 
 /**
  * イコライザのバンドの列を送る（手元に持つ）。ドラッグの途中は preview、離したら commitPreview、キー・ホイールは merge
- * （同じバンド・同じ項目の続きを 1 手に。替わったら先に seal）、ほかは 1 手。送った手の番号を返す。
+ * （同じバンド・同じ項目の続きを 1 操作に。替わったら先に seal）、ほかは 1 操作。送った編集操作の番号を返す。
  */
 let eqMergeKey: string | null = null;
 export function sendEqBands(
@@ -1069,7 +1069,7 @@ function bandsParam(node: number): BandsParam {
   return bandsParamOf(useEditorStore.getState().doc.nodes[node]?.op);
 }
 
-/** キー・ホイールのまとめを閉じる（バンド・項目が替わった・ポインタの手を始めた・面からフォーカスが出た）。 */
+/** キー・ホイールのまとめを閉じる（バンド・項目が替わった・ポインタの編集操作を始めた・面からフォーカスが出た）。 */
 export function sealEq(): void {
   if (eqMergeKey === null) return;
   eqMergeKey = null;
@@ -1090,8 +1090,8 @@ export function setEqHover(band: number | null): void {
 }
 
 /**
- * イコライザを足す（面のダブルクリック・山からのドラッグで、イコライザがないとき。P5・P6）：正規化があればその前、なければ
- * 末尾に、バンドの列 `bands` で 1 手で足し、足したノードを選ぶ。送信できたか真偽を返す。
+ * イコライザを足す（面のダブルクリック・ピークからのドラッグで、イコライザがないとき。P5・P6）：正規化があればその前、なければ
+ * 末尾に、バンドの列 `bands` で 1 操作で足し、足したノードを選ぶ。送信できたか真偽を返す。
  */
 export function addEqNode(bands: EqBand[]): boolean {
   if (isAudioEditBusy()) return false;
@@ -1114,7 +1114,7 @@ export function addEqNode(bands: EqBand[]): boolean {
 }
 
 /**
- * EQ マッチ結果を既存 `audio.eq` ノードへ 1 Undo 手で適用する（無効ノードは同時に有効化。M34a）。
+ * EQ マッチ結果を既存 `audio.eq` ノードへ 1 Undo 単位で適用する（無効ノードは同時に有効化。M34a）。
  * 送信できたか真偽を返す。
  */
 export function applyEqMatchToNode(node: number, bands: EqBand[]): boolean {
@@ -1132,14 +1132,14 @@ export function applyEqMatchToNode(node: number, bands: EqBand[]): boolean {
   return true;
 }
 
-/** スペクトルの面の表示の設定を替える（覚える）。 */
+/** スペクトルの面の表示の設定を替える（保持する）。 */
 export function setSpectrumSettings(patch: Partial<SpectrumSettings>): void {
   const next = { ...useAudioStore.getState().spectrum, ...patch };
   saveSpectrumSettings(next);
   useAudioStore.setState({ spectrum: next });
 }
 
-/** スペクトログラムの表示の設定を替える（M17 段 8。見た目の設定なので localStorage に覚える）。 */
+/** スペクトログラムの表示の設定を替える（M17 段 8。見た目の設定なので localStorage に保持する）。 */
 export function setSpectrogramSettings(patch: Partial<SpectroSettings>): void {
   const cur = useAudioStore.getState().spectrogram;
   const next = { ...cur, ...patch };
@@ -1152,7 +1152,7 @@ export function setSpectrogramSettings(patch: Partial<SpectroSettings>): void {
   });
 }
 
-/** スペクトログラムの見る所を替える（M17 段 8。開いている間だけ覚える）。 */
+/** スペクトログラムの表示対象を替える（M17 段 8。開いている間だけ保持する）。 */
 export function setSpectroPort(port: SpectroPort): void {
   const now = useAudioStore.getState().spectroPort;
   if (samePort(now, port)) return;
@@ -1183,13 +1183,13 @@ function live(): AudioRuntime | null {
   return current?.ctx.current() ? current : null;
 }
 
-/** 開いていて手を送れる持ち物（セッションがまだなら null）。 */
+/** 開いていて編集操作を送れる持ち物（セッションがまだなら null）。 */
 export function openedAudio(): AudioRuntime | null {
   const rt = live();
   return rt?.ctx.session() ? rt : null;
 }
 
-/** 結果 1 つ分の変更に足す（結果の外なら、すぐ当てる）。 */
+/** 結果 1 つ分の変更に足す（結果の外なら、すぐ適用する）。 */
 function patchState(rt: AudioRuntime, patch: Partial<AudioEditorState>, now: boolean): void {
   if (now) useAudioStore.setState(patch);
   else Object.assign(rt.patch, patch);
@@ -1207,19 +1207,19 @@ function outputInfo(s: AudioEditorState): SourceInfo | null {
   return v ? { rate: v.rate, channels: v.channels, frames: v.frames } : null;
 }
 
-/** 出力の位置を鳴らす音の位置にする（元なら sourceMap で。写せなければ null）。 */
+/** 出力の位置を鳴らす音の位置にする（元なら sourceMap で。写像できなければ null）。 */
 function toPlayPos(s: AudioEditorState, ab: PlaySource, pos: number): number | null {
   if (ab === 'edited') return pos;
   return toSource(pos, s.view?.sourceMap ?? null);
 }
 
-/** 鳴らしている音の位置を出力の位置にする（写せなければ null）。 */
+/** 鳴らしている音の位置を出力の位置にする（写像できなければ null）。 */
 function toOutputPos(s: AudioEditorState, ab: PlaySource, pos: number): number | null {
   if (ab === 'edited') return pos;
   return fromSource(pos, s.view?.sourceMap ?? null);
 }
 
-/** 再生位置（出力のフレーム。鳴らしていない・写せなければ null）。波形の面が描く時刻ごとに読む。 */
+/** 再生位置（出力のフレーム。鳴らしていない・写像できなければ null）。波形の面が描く時刻ごとに読む。 */
 export function audioPlayhead(): number | null {
   const rt = live();
   const pos = rt?.player.position() ?? null;
@@ -1228,7 +1228,7 @@ export function audioPlayhead(): number | null {
   return toOutputPos(s, rt.player.source ?? s.ab, pos);
 }
 
-/** 裏の仕事を進める頼み（音声のビューポートの `work: true`）か。 */
+/** バックグラウンド処理を進める要求（音声のビューポートの `work: true`）か。 */
 function isWorkRequest(viewport: EditViewportDto): boolean {
   return viewport.type === 'audio' && viewport.work;
 }
@@ -1249,7 +1249,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     onIdle: (viewport, force) => {
       if (ctx.current()) ctx.requestView(viewport, force);
     },
-    // 圧縮量の段が届いた（M18 段 5）：止まっていてもスペクトルの面の今の利得・右パネルのメーターと曲線の点を描き直す
+    // 圧縮量のレベルが届いた（M18 段 5）：止まっていてもスペクトルの面の今の利得・右パネルのメーターと曲線の点を描き直す
     onDynamics: () => {
       if (!ctx.current()) return;
       if (useAudioStore.getState().face === 'spectrum') spectrum.invalidate();
@@ -1257,12 +1257,12 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
         try {
           f();
         } catch (e) {
-          // 受け手の誤りで、段の取得（pump）・表示の当てはめを止めない
+          // 受け手のエラーで、レベルの取得（pump）・表示の当てはめを止めない
           console.error(e);
         }
       }
     },
-    // 圧縮量のタイルが置き場から追い出されていた（M18 段 5）：表示を頼み直す
+    // 圧縮量のタイルがストアから追い出されていた（M18 段 5）：表示を再要求する
     onDynStale: () => {
       if (ctx.current()) ctx.requestView(controller.viewport(), true);
     },
@@ -1293,13 +1293,13 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     want: (source, i) => feed.want(source, i),
     need: (source, spans) => {
       if (source !== 'edited') return;
-      // スペクトルの面の頼みも再生の区間（チャンク揃え）にしてから、再生の頼みを出す（波形のときも区間は覚える：
-      // 再生中にスペクトルへ替えたら、すぐ今の区間で頼む）
+      // スペクトルの面の要求も再生の区間（チャンク揃え）にしてから、再生の要求を出す（波形のときも区間は保持する：
+      // 再生中にスペクトルへ替えたら、すぐ今の区間で要求する）
       spectrum.setPlaybackSpans(spans);
       if (useAudioStore.getState().face === 'spectrum') {
         controller.setSpec(spectrum.specRequests());
       }
-      // 圧縮量の段の作り始める所を再生位置に寄せる（タイル 1 枚ごと。M18 段 5）
+      // 圧縮量のレベルの作り始め位置を再生位置に寄せる（タイル 1 枚ごと。M18 段 5）
       syncDynamics();
       controller.setPlaybackSpans(spans);
     },
@@ -1346,13 +1346,13 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
       }
     },
     onFallback: (what) => {
-      // 見ていたノードが消えた：見る所を出力に戻す（結果を受け終えてから当てる）
+      // 見ていたノードが消えた：表示対象を出力に戻す（結果を受け終えてから適用する）
       if (what === 'port') rt.patch.spectroPort = OUTPUT_PORT;
     },
   });
   /**
-   * スペクトログラムの面の入力（見る所・チャンネル・下限・作り始める所・段の目盛り）を渡し、頼みの spectro を替える
-   * （M17 段 8）。チャンネルは見る所のチャンネルの数で選べるものにする（選べなければ分ける。覚えた設定は変えない）。
+   * スペクトログラムの面の入力（表示対象・チャンネル・下限・作り始め位置・レーンの目盛り）を渡し、要求の spectro を替える
+   * （M17 段 8）。チャンネルは表示対象のチャンネルの数で選べるものにする（選べなければ分ける。保持した設定は変えない）。
    */
   const syncSpectrogram = () => {
     const s = useAudioStore.getState();
@@ -1362,7 +1362,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
       return;
     }
     const view = rt.lastView;
-    // 結果を受けている間に出力へ戻した見る所（まだストアに当てていない）を先に見る
+    // 結果を受けている間に出力へ戻した表示対象（まだストアに適用していない）を先に見る
     const port = rt.patch.spectroPort ?? s.spectroPort;
     const output = {
       rate: view?.rate ?? s.source?.rate ?? 48_000,
@@ -1372,7 +1372,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     const channels = usableSpectroChannels(s.spectrogram.channels, shape.channels);
     spectrogram.setPort(port);
     spectrogram.setSettings({ channels, floor: s.spectrogram.floor });
-    // 作り始める所：鳴らしていれば再生位置、止まっていればカーソル
+    // 作り始め位置：鳴らしていれば再生位置、止まっていればカーソル
     spectrogram.setAnchor(s.play.status === 'playing' ? (audioPlayhead() ?? s.cursor) : s.cursor);
     const info = spectrogram.state;
     controller.setSpectrogram({
@@ -1383,8 +1383,8 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     controller.setSpectro(spectrogram.request());
   };
   /**
-   * 圧縮量の段の頼み（M18 段 5）：選んだノードがコンプレッサー・リミッターなら、そのノードを頼み（右パネルのメーター・曲線の
-   * 点も読む）、波形の面なら波形に重ねる。作り始める所は、鳴らしていれば再生位置、止まっていればカーソル。
+   * 圧縮量のレベルの要求（M18 段 5）：選んだノードがコンプレッサー・リミッターなら、そのノードを要求し（右パネルのメーター・曲線の
+   * 点も読む）、波形の面なら波形に重ねる。作り始め位置は、鳴らしていれば再生位置、止まっていればカーソル。
    */
   const syncDynamics = () => {
     const s = useAudioStore.getState();
@@ -1393,7 +1393,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     controller.setDynamics({ node, anchor, overlay: node !== null && s.face === 'wave' });
   };
   /**
-   * ダイナミック EQ のバンドのいま動いている利得（M18 段 5）：スペクトルの面が描くたびに、頼んでいるノードが面のイコライザ
+   * ダイナミック EQ のバンドのいま動いている利得（M18 段 5）：スペクトルの面が描くたびに、要求しているノードが面のイコライザ
    * なら、再生位置（止まっていればカーソル）の列から読む。
    */
   spectrum.setMotion((band) => {
@@ -1407,7 +1407,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     const channel = usableChannel(s.spectrum.channel, eqInputChannels());
     return read ? bandMotion(read.layout, read.sample, band, channel) : null;
   });
-  // スペクトルの面の入力（面・設定・見るノード・止まっているときのカーソルと選択・再生）を制御に渡し、頼みの spec を替える
+  // スペクトルの面の入力（面・設定・見るノード・止まっているときのカーソルと選択・再生）を制御に渡し、要求の spec を替える
   let stillTimer: ReturnType<typeof setTimeout> | null = null;
   /** 見るノードとチャンネル（入力のチャンネル数で選べるもの）を渡す（表示の結果が届くたびにも：上流でチャンネルの数が変わる）。 */
   const syncTarget = () => {
@@ -1441,7 +1441,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
       if (!rt.dragging) applyStill();
       else controller.setSpec(spectrum.specRequests());
     } else {
-      // 選択・カーソルは手が止まってから（ドラッグのたびに平均を頼まない）
+      // 選択・カーソルは操作が止まってから（ドラッグのたびに平均を要求しない）
       stillTimer = setTimeout(() => {
         stillTimer = null;
         if (live() === rt) applyStill();
@@ -1449,8 +1449,8 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
       controller.setSpec(spectrum.specRequests());
     }
   };
-  // イコライザの重ね：頭の文書 ＋ 手元の値の曲線を、引数が変わるたびに求める。頼みは 1 本ずつ（届くまで次を出さず、届いたら
-  // そのときの引数で頼み直す。直線位相は 1 回ごとに FIR を設計するので、ドラッグの間に頼みを積まない。M17 段 7）
+  // イコライザの重ね：ヘッドの文書 ＋ 手元の値の曲線を、引数が変わるたびに求める。要求は 1 本ずつ（届くまで次を出さず、届いたら
+  // そのときの引数で再要求する。直線位相は 1 回ごとに FIR を設計するので、ドラッグの間に要求を投入しない。M17 段 7）
   let curveSeq = 0;
   let curveKey = '';
   let curveBusy = false;
@@ -1511,14 +1511,14 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
         })
         .catch(() => {
           curveBusy = false;
-          // 求められない（引数が断られた）：古い曲線を残さない（点と食い違う）
+          // 求められない（引数が拒否された）：古い曲線を残さない（点と食い違う）
           if (seq !== curveSeq || live() !== rt) return;
           curve = null;
           refreshEq();
         });
     }
     spectrum.setEqModel(model());
-    // 後の出し方：ドラッグ中・流し解きの間・離した直後（後が古い）は「前 ＋ 曲線」（チャンネルが合えば）か、前の後を
+    // 後の出し方：ドラッグ中・ストリーミング求解の間・離した直後（後が古い）は「前 ＋ 曲線」（チャンネルが合えば）か、前の後を
     // 薄く（P9）
     spectrum.setPostPolicy({
       busy: rt.dragging || (view?.solving ?? null) !== null,
@@ -1526,7 +1526,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     });
   };
   /**
-   * ソロ（M17 段 6）：押してある・Q を押している間、スペクトルの面で選んだバンドの帯だけを鳴らす（手元の値に付いて行く）。
+   * ソロ（M17 段 6）：押してある・Q を押している間、スペクトルの面で選んだバンドの帯域だけを鳴らす（手元の値に付いて行く）。
    * 選びを外した・チルトにした・面を替えたら［ソロで聞く］を切る。
    */
   const syncSolo = () => {
@@ -1557,7 +1557,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     ) {
       syncSolo();
     }
-    // 外して聞く（M17 段 6）：頼みに試聴を載せる（すぐ頼む）
+    // 外して聞く（M17 段 6）：要求に試聴を載せる（すぐ要求する）
     if (s.bypass !== before.bypass) controller.setAudition(s.bypass);
     // 音量を合わせて聞く（M17 段 6）
     if (
@@ -1590,7 +1590,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     ) {
       syncSpectrum(false);
     }
-    // スペクトログラム（M17 段 8。細い波形の帯を戻したあとで）
+    // スペクトログラム（M17 段 8。細い波形のストリップを戻したあとで）
     if (
       s.face !== before.face ||
       s.spectrogram !== before.spectrogram ||
@@ -1609,11 +1609,11 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
       syncDynamics();
     }
   });
-  // 選んだ操作・文書が変わったら、フェードの印を出し直し、面の見るノードを決め直す。イコライザをポインタで選んだ・足した
+  // 選んだ操作・文書が変わったら、フェードのマーカーを出し直し、面の見るノードを決め直す。イコライザをポインタで選んだ・足した
   // ときは、波形からスペクトルへ替える（↑↓ でたどって通っただけでは替えない）
   const offEditor = useEditorStore.subscribe((now, before) => {
-    // 手元のバンドの列：送った手の結果が確定したらやめる（ドラッグの間は残す。途中の結果がたまたま同じ値でもやめない：
-    // 続く手が古い文書を土台にしないため。手の番号がない（送れなかった）ときだけ文書と同じでやめる）
+    // 手元のバンドの列：送った編集操作の結果が確定したらやめる（ドラッグの間は残す。途中の結果がたまたま同じ値でもやめない：
+    // 続く編集操作が古い文書を土台にしないため。編集操作の番号がない（送れなかった）ときだけ文書と同じでやめる）
     const local = useAudioStore.getState().eqLocal;
     if (local && local.node !== null && !rt.dragging) {
       const acked = local.ticket !== null && now.acked >= local.ticket;
@@ -1646,7 +1646,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     if (now.selected !== before.selected) {
       useAudioStore.setState({ bandChannelAuto: true });
     }
-    // サイドチェーンを直している：ほかのノードを選んだ・ノードが消えた（コンプレッサーでなくなった）らやめる（M18 段 5）
+    // サイドチェーンを修正している：ほかのノードを選んだ・ノードが消えた（コンプレッサーでなくなった）らやめる（M18 段 5）
     const chain = useAudioStore.getState().sidechainEdit;
     if (
       chain !== null &&
@@ -1737,7 +1737,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     viewport: () => controller.viewport(),
     sent(req) {
       rt.lastSentSeq = req.seq;
-      // 裏の仕事の頼みのほか（手・再生・表示の頼み）が出たら、波形の面が頼みの連鎖をやめる
+      // バックグラウンドの要求のほか（編集操作・再生・表示の要求）が出たら、波形の面が要求の連鎖をやめる
       controller.noteSent(req.steps.length === 0 && isWorkRequest(req.viewport));
       checkHook?.sent?.(
         req.seq,
@@ -1745,7 +1745,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
       );
     },
     onRejected() {
-      // 切り詰める前の音声を表示する仮の値が断られたら、切り詰めをやめる
+      // 切り詰める前の音声を表示する仮の値が拒否されたら、切り詰めをやめる
       const trim = useAudioStore.getState().trim;
       if (trim?.previewed && trim.bounds === null) {
         rt.patch.trim = null;
@@ -1758,13 +1758,13 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     applyView(view, info) {
       if (view.type !== 'audio') return;
       checkHook?.shown?.(info.seq, view);
-      // 流し解きの間の表示（頭より古い。M17 段 3）：波形・PCM・再生は当てるが、手元の値・切り詰めの枠・計りの頼みは
+      // ストリーミング求解の間の表示（ヘッドより古い。M17 段 3）：波形・PCM・再生は適用するが、手元の値・切り詰めの枠・計測の要求は
       // この表示から決めない（解き終えた表示で決める）
       const stale = view.solving !== null;
       const prev = rt.lastView;
       rt.lastView = view;
       const s = useAudioStore.getState();
-      // ラウドネス（計っている間の裏の仕事を、波形の面が頼み直しを決める前に決める）
+      // ラウドネス（計測している間のバックグラウンド処理を、波形の面が再要求を決める前に決める）
       applyLoudness(rt, view, s.loudness, info);
       controller.applyView(view, isWorkRequest(info.viewport));
       spectrum.applyView(view);
@@ -1772,7 +1772,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
         syncTarget();
         controller.setSpec(spectrum.specRequests());
       }
-      // スペクトログラム（M17 段 8）：見る所の形・段・置き場のタイルを受け、札と左下の様子を替える
+      // スペクトログラム（M17 段 8）：表示対象の形・レベル・ストアのタイルを受け、ラベルと左下の様子を替える
       spectrogram.applyView(view);
       syncSpectrogram();
       const spectroState: SpectroState | null = view.spectro
@@ -1789,14 +1789,14 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
       }
       refreshEq();
       feed.setView(view, view.changed);
-      // 外せない（ノードが消えた・外すと形が変わる）：外して聞くのをやめて知らせる（M17 段 6）
+      // 外せない（ノードが消えた・外すと形が変わる）：外して聞くのをやめて通知する（M17 段 6）
       if (view.audition?.phase.type === 'unavailable' && s.bypass === view.audition.node) {
         rt.patch.bypass = null;
         notify(t.bypassUnavailable);
       }
       const summary = summarizeAudioView(view);
       rt.patch.view = summary;
-      // 再生：形が変わったら（切り詰めの始まり・レート・チャンネル数）元を通して位置を写して始め直し、ほかは変わった所
+      // 再生：形が変わったら（切り詰めの始まり・レート・チャンネル数）元を通して位置を写像して始め直し、ほかは変わった部分
       // だけ替える
       if (player.playing && player.source === 'edited' && prev) {
         if (
@@ -1834,8 +1834,8 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
       if (view.channels <= 1 && s.bandEditDraft.channel !== 'all') {
         rt.patch.bandEditDraft = { ...s.bandEditDraft, channel: 'all' };
       }
-      // 切り詰めの枠：その操作の入力（仮に無効にした結果）を表示し終えたら、その表示の印と長さで枠を置く。外した表示
-      // でも写せなければ、枠を出さずに引数パネルで直すよう知らせる（仮の値は結果を受け終えてから捨てる）
+      // 切り詰めの枠：その操作の入力（仮に無効にした結果）を表示し終えたら、その表示のマーカーと長さで枠を置く。外した表示
+      // でも写像できなければ、枠を出さずに引数パネルで直すよう通知する（仮の値は結果を受け終えてから捨てる）
       const trim = s.trim;
       if (!stale && trim && trim.bounds === null && (!trim.previewed || info.provisional)) {
         const framed = trimFrameOf(trim, view.nodes, view.frames);
@@ -1855,7 +1855,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
       if (!stale && !info.provisional && !rt.dragging) rt.patch.local = null;
     },
     onFailed() {
-      // 表示できなかった：前の表示のまま（裏の仕事の頼みの連鎖はやめる）
+      // 表示できなかった：前の表示のまま（バックグラウンドの要求の連鎖はやめる）
       controller.viewFailed();
     },
     settle() {
@@ -1888,7 +1888,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
   };
 }
 
-/** 音声のアダプタの作り方（`editorKinds.ts` が開く口に渡す）。 */
+/** 音声のアダプタの作り方（`editorKinds.ts` が開く API に渡す）。 */
 export const AUDIO_ADAPTER: EditorAdapterFactory = {
   kind: 'audio',
   create: createAudioAdapter,
@@ -1896,12 +1896,12 @@ export const AUDIO_ADAPTER: EditorAdapterFactory = {
 
 // ===== ラウドネス =====
 
-/** 一時的な誤りのあと、計るのを頼み直すまで（ms）。 */
+/** 一時的なエラーのあと、計測するのを再要求するまで（ms）。 */
 export const MEASURE_RETRY_MS = 1000;
 
 /**
- * 出すラウドネス：確かな値（Ready・Failed）は替え、計っている間（Measuring）・計っていない（Idle）は最後に分かった値を
- * 残す（`loudnessFresh` を偽にして tertiary で出す。前の値がなければ Measuring を置いて「計っています…」）。
+ * 出すラウドネス：確かな値（Ready・Failed）は替え、計測している間（Measuring）・計測していない（Idle）は最後に分かった値を
+ * 残す（`loudnessFresh` を偽にして tertiary で出す。前の値がなければ Measuring を置いて「計測しています…」）。
  */
 export function keepLastLoudness(
   known: EditLoudnessStateDto,
@@ -1913,10 +1913,10 @@ export function keepLastLoudness(
 }
 
 /**
- * 表示の結果のラウドネスを当てる。今の出力の確かな値なら出し、計っている間（Measuring）は前の値を残して、計りが
- * 進むよう work: true で頼み続ける（長い音声は edit_view の裏の仕事の区切りでだけ進む）。どちらもなければ、仮でない
- * 結果のときに edit_measure を頼む。計っていたはずの今の出力を表示が計っていない（Idle。Rust が計りかけを捨てた）なら
- * 頼み直す。
+ * 表示の結果のラウドネスを適用する。今の出力の確かな値なら出し、計測している間（Measuring）は前の値を残して、計測が
+ * 進むよう work: true で要求し続ける（長い音声は edit_view のバックグラウンド処理の区切りでだけ進む）。どちらもなければ、仮でない
+ * 結果のときに edit_measure を要求する。計測していたはずの今の出力を表示が計測していない（Idle。Rust が途中の計測を捨てた）なら
+ * 再要求する。
  */
 function applyLoudness(
   rt: AudioRuntime,
@@ -1938,14 +1938,14 @@ function applyLoudness(
     rt.measuringFor = id;
     rt.measuringAfter = Math.max(rt.measuringAfter, info.seq);
   } else if ((known.type === 'ready' || known.type === 'failed') && known.samplesId === id) {
-    // 計った値（edit_measure の応え）が今の出力のもの
+    // 計測した値（edit_measure の応答）が今の出力のもの
     rt.patch.loudnessFresh = true;
     rt.measuringFor = null;
   } else {
     rt.patch.loudnessFresh = false;
-    // 流し解きの間の表示は頭より古いので、その出力の計りは頼まない（解き終えた表示で頼む）
+    // ストリーミング求解の間の表示はヘッドより古いので、その出力の計測は要求しない（解き終えた表示で要求する）
     if (!info.provisional && view.solving === null) {
-      // 計っていると分かったあとに頼んだ表示が、今の出力を計っていない：計りかけを捨てたので頼み直す
+      // 計測していると分かったあとに要求した表示が、今の出力を計測していない：途中の計測を捨てたので再要求する
       if (l.type === 'idle' && rt.measuringFor === id && info.seq > rt.measuringAfter) {
         rt.measuringFor = null;
         rt.measuredFor = null;
@@ -1961,7 +1961,7 @@ function applyLoudness(
 
 // ===== 音量を合わせて聞く（M17 段 6） =====
 
-/** ラウドネスの状態の値（今の id のものでなければ undefined：前の値のまま。計れなければ null）。 */
+/** ラウドネスの状態の値（今の id のものでなければ undefined：前の値のまま。計測できなければ null）。 */
 function loudnessOf(l: EditLoudnessStateDto | undefined, id: string): number | null | undefined {
   if (!l || (l.type !== 'ready' && l.type !== 'failed') || l.samplesId !== id) return undefined;
   if (l.type === 'failed') return null;
@@ -1979,7 +1979,7 @@ function bypassing(view: EditAudioView | null): boolean {
   );
 }
 
-/** 表示の結果から、役ごとの最後に分かったラウドネスを覚える（計り直している間は前の値のまま）。 */
+/** 表示の結果から、役ごとの最後に分かったラウドネスを保持する（再計測している間は前の値のまま）。 */
 function noteMatchLevels(rt: AudioRuntime, view: EditAudioView): void {
   const m = rt.match;
   const out = loudnessOf(view.loudness, view.samplesId);
@@ -2007,15 +2007,15 @@ function noteMatchLevels(rt: AudioRuntime, view: EditAudioView): void {
 }
 
 /**
- * 合わせる量を決めて再生に当てる（押してある間）。比べる音の計りがなければ頼む（元は初めて押したとき、外した音は外して
- * 聞いている間。手の途中・仮の表示では頼まない）。
+ * 合わせる量を決めて再生に適用する（押してある間）。比べる音の計測がなければ要求する（元は初めて押したとき、外した音は外して
+ * 聞いている間。編集操作の途中・仮の表示では要求しない）。
  */
 function syncMatch(rt: AudioRuntime): void {
   const s = useAudioStore.getState();
   const view = rt.lastView;
   const m = rt.match;
   const on = s.matchOn;
-  // 今の出力のラウドネス（右パネルと同じ：表示の結果か edit_measure の応え。計り直している間は前の値のまま）
+  // 今の出力のラウドネス（右パネルと同じ：表示の結果か edit_measure の応答。再計測している間は前の値のまま）
   if (view) {
     const out = loudnessOf(s.loudness, view.samplesId);
     if (out !== undefined) m.levels.output = out;
@@ -2034,7 +2034,7 @@ function syncMatch(rt: AudioRuntime): void {
           }
         })
         .catch(() => {
-          // 頼み直せるようにする（次の表示の結果で）
+          // 再要求できるようにする（次の表示の結果で）
           m.inputAsked = false;
         });
     }
@@ -2072,7 +2072,7 @@ function syncMatch(rt: AudioRuntime): void {
   const changed = gains.source !== m.gains.source || gains.edited !== m.gains.edited;
   m.gains = gains;
   if (changed) rt.player.relevel();
-  // 比べる音：まだ分からない（計っている・計りを待っている）か、計れない音があって 2 つそろわないか
+  // 比べる音：まだ分からない（計測している・計測を待っている）か、計測できない音があって 2 つそろわないか
   const needed = [m.levels.input, m.levels.output, ...(playingBypass ? [m.levels.audition] : [])];
   const pending = needed.some((v) => v === undefined);
   const measurable = needed.filter((v) => typeof v === 'number').length;
@@ -2094,12 +2094,12 @@ export function toggleLoudnessMatch(): void {
   useAudioStore.setState({ matchOn: !useAudioStore.getState().matchOn });
 }
 
-/** 一時的な誤りか（Busy：一括・保存が予算を使っている。IPC の外の誤り）。覚えずにあとで頼み直す。 */
+/** 一時的なエラーか（Busy：一括・保存が予算を使っている。IPC の外のエラー）。保持せずにあとで再要求する。 */
 function transientMeasureError(error: unknown): boolean {
   return !isIpcError(error) || error.code === 'Busy';
 }
 
-/** 今の出力のラウドネスを計る（同じ出力のうちに届いたものだけ出す）。 */
+/** 今の出力のラウドネスを計測する（同じ出力のうちに届いたものだけ出す）。 */
 async function measure(rt: AudioRuntime, samplesId: string): Promise<void> {
   const session = rt.ctx.session();
   if (!session) return;
@@ -2108,7 +2108,7 @@ async function measure(rt: AudioRuntime, samplesId: string): Promise<void> {
     const state = await measureEdit(session);
     if (!current() || state.type === 'idle' || state.samplesId !== samplesId) return;
     if (state.type === 'measuring') {
-      // 長い音声：計りは edit_view { work: true } の区切りでだけ進むので、計り終えるまで頼み続ける
+      // 長い音声：計測は edit_view { work: true } の区切りでだけ進むので、計測し終えるまで要求し続ける
       rt.measuringFor = samplesId;
       rt.measuringAfter = rt.lastSentSeq;
       rt.controller.setExtraWork(true);
@@ -2124,7 +2124,7 @@ async function measure(rt: AudioRuntime, samplesId: string): Promise<void> {
   } catch (error) {
     if (!current()) return;
     if (transientMeasureError(error)) {
-      // 確かな失敗として覚えない：次の仮でない結果か、少し待って頼み直す
+      // 確かな失敗として保持しない：次の仮でない結果か、少し待って再要求する
       rt.measuredFor = null;
       setTimeout(() => {
         if (!current() || rt.measuredFor !== null) return;
@@ -2151,7 +2151,7 @@ function silenceOthers(): void {
   audioRuntime().sfx.stop();
 }
 
-/** 鳴らす（出力の位置で頼む。聞き比べの「元」なら写す）。 */
+/** 鳴らす（出力の位置で要求する。聞き比べの「元」なら写像する）。 */
 function startPlayback(
   rt: AudioRuntime,
   o: { from: number; end?: number | null; loop?: FrameSpan | null; mode: AudioPlayState['mode'] },
@@ -2172,21 +2172,21 @@ function startPlayback(
   useAudioStore.setState({ play: { status: 'playing', mode: o.mode } });
 }
 
-/** 出力の区間の終わり（含まない位置）を鳴らす音の位置にする（元なら最後のフレームを写して 1 足す）。 */
+/** 出力の区間の終わり（含まない位置）を鳴らす音の位置にする（元なら最後のフレームを写像して 1 足す）。 */
 function toPlayEnd(s: AudioEditorState, ab: PlaySource, end: number): number | null {
   if (ab === 'edited') return end;
   const last = toPlayPos(s, ab, Math.max(0, end - 1));
   return last === null ? null : last + 1;
 }
 
-/** 出力のループの区間を鳴らす音の区間にする（写せなければ null）。 */
+/** 出力のループの区間を鳴らす音の区間にする（写像できなければ null）。 */
 function toPlayLoop(s: AudioEditorState, ab: PlaySource, loop: FrameSpan): FrameSpan | null {
   const a = toPlayPos(s, ab, loop.start);
   const b = toPlayEnd(s, ab, loop.end);
   return a === null || b === null ? null : { start: a, end: b };
 }
 
-/** 鳴らす頼み（元なら位置・止める所・ループを写す。写せなければ null）。 */
+/** 鳴らす要求（元なら位置・止める箇所・ループを写像する。写像できなければ null）。 */
 function requestFor(
   s: AudioEditorState,
   ab: PlaySource,
@@ -2206,16 +2206,16 @@ function requestFor(
 }
 
 /**
- * ループの試聴を表示のループ点に合わせる（時刻の欄・I/O・［選択をループにする］・⌘Z・引数パネル・旗のドラッグの取り消し・
- * 断られた手で替わったとき。結果を受け終えるたびと、旗のドラッグを終えたときに呼ぶ）。旗をドラッグしている間（手元の値が
- * ある間）は手元の値で鳴らすので何もしない。ループ点がなくなった・元へ写せなければ止める。
+ * ループの試聴を表示のループ点に合わせる（時刻の欄・I/O・［選択をループにする］・⌘Z・引数パネル・マーカーのドラッグの取り消し・
+ * 拒否された編集操作で替わったとき。結果を受け終えるたびと、マーカーのドラッグを終えたときに呼ぶ）。マーカーをドラッグしている間（手元の値が
+ * ある間）は手元の値で鳴らすので何もしない。ループ点がなくなった・元へ写像できなければ止める。
  */
 function followLoop(rt: AudioRuntime): void {
   const player = rt.player;
   if (!player.playing || !player.looping || rt.dragging) return;
   const s = useAudioStore.getState();
   if (s.local && 'loop' in s.local) return;
-  // 流し解きの間の表示（頭より古い）のループ点には合わせない
+  // ストリーミング求解の間の表示（ヘッドより古い）のループ点には合わせない
   if (s.view?.solving != null) return;
   const loop = s.view?.loop ?? null;
   if (!loop || loop.end <= loop.start) {
@@ -2231,15 +2231,15 @@ function followLoop(rt: AudioRuntime): void {
   player.setLoop(mapped);
 }
 
-/** ループの試聴を表示のループ点に合わせる（旗のドラッグを終えた・やめたとき。`followLoop`）。 */
+/** ループの試聴を表示のループ点に合わせる（マーカーのドラッグを終えた・やめたとき。`followLoop`）。 */
 export function followLoopAudition(): void {
   const rt = live();
   if (rt) followLoop(rt);
 }
 
 /**
- * 形が変わった（レート・長さ・チャンネル数）：元を通して位置を写し、止めてから始め直す。写せない・始め直せない（3 kHz
- * 未満など）なら止めて（始め直せなければ知らせ）、先読みの区間を外す。
+ * 形が変わった（レート・長さ・チャンネル数）：元を通して位置を写像し、止めてから始め直す。写像できない・始め直せない（3 kHz
+ * 未満など）なら止めて（始め直せなければ通知）、先読みの区間を外す。
  */
 function restartAfterReshape(rt: AudioRuntime, prev: EditAudioView, view: EditAudioView): void {
   const pos = rt.player.position();
@@ -2266,13 +2266,13 @@ function restartAfterReshape(rt: AudioRuntime, prev: EditAudioView, view: EditAu
     info: { rate: view.rate, channels: view.channels, frames: view.frames },
   });
   if (out !== 'playing') {
-    // play が断るのはレートが鳴らせないときだけ（3〜384 kHz の外・文脈を作れない）
+    // play が拒否するのはレートが鳴らせないときだけ（3〜384 kHz の外・コンテキストを作れない）
     halt();
     notify(t.rateUnsupported(String(view.rate)));
   }
 }
 
-/** 終わりまで鳴った（選択だけなら、カーソルは動かさない）。位置は鳴らしていた音 `source` で写す。 */
+/** 終わりまで鳴った（選択だけなら、カーソルは動かさない）。位置は鳴らしていた音 `source` で写像する。 */
 function playEnded(pos: number, source: PlaySource): void {
   live()?.controller.setPlaybackSpans([]);
   const s = useAudioStore.getState();
@@ -2283,14 +2283,14 @@ function playEnded(pos: number, source: PlaySource): void {
   });
 }
 
-/** 待っているチャンクを取れないので止まった（知らせて、先読みの区間を外す）。 */
+/** 待っているチャンクを取れないので止まった（通知して、先読みの区間を外す）。 */
 function playFailed(): void {
   live()?.controller.setPlaybackSpans([]);
   useAudioStore.setState({ play: IDLE_PLAY });
   notify(t.playFailed(t.pcmUnavailable));
 }
 
-/** 止める（止めた所を新しいカーソルにする）。 */
+/** 止める（止めた位置を新しいカーソルにする）。 */
 export function stopPlayback(): void {
   const rt = live();
   if (!rt) return;
@@ -2306,7 +2306,7 @@ export function stopPlayback(): void {
   });
 }
 
-/** Space：鳴らす・止める（選択があれば選択だけ。カーソルが終わりにあれば頭から）。 */
+/** Space：鳴らす・止める（選択があれば選択だけ。カーソルが終わりにあれば先頭から）。 */
 export function togglePlay(): void {
   if (isAudioEditBusy()) return;
   const rt = openedAudio();
@@ -2325,7 +2325,7 @@ export function togglePlay(): void {
   startPlayback(rt, { from: s.cursor >= frames ? 0 : s.cursor, mode: 'cursor' });
 }
 
-/** L：ループを試聴する・止める（ループ点がなければ知らせる）。 */
+/** L：ループを試聴する・止める（ループ点がなければ通知する）。 */
 export function toggleLoopAudition(): void {
   if (isAudioEditBusy()) return;
   const rt = openedAudio();
@@ -2344,7 +2344,7 @@ export function toggleLoopAudition(): void {
   startPlayback(rt, { from, loop, mode: 'loop' });
 }
 
-/** 先頭へ（鳴らしていれば頭から鳴らし直す）。 */
+/** 先頭へ（鳴らしていれば先頭から鳴らし直す）。 */
 export function playheadToStart(): void {
   if (isAudioEditBusy()) return;
   const rt = live();
@@ -2371,7 +2371,7 @@ export function toggleAB(): void {
     useAudioStore.setState({ ab: next });
     return;
   }
-  // 鳴らしていれば、替えが成り立ったときだけ表示（ab）を替える。位置は替える時刻に鳴っている位置を写す
+  // 鳴らしていれば、替えが成り立ったときだけ表示（ab）を替える。位置は替える時刻に鳴っている位置を写像する
   const info = next === 'edited' ? outputInfo(s) : sourceInfo(s);
   const loopOut = s.play.mode === 'loop' ? (s.local?.loop ?? s.view.loop) : null;
   const endOut = s.play.mode === 'selection' ? (s.selection?.end ?? null) : null;
@@ -2491,7 +2491,7 @@ export function audioZoom(dir: number): void {
   live()?.controller.zoomStep(dir);
 }
 
-/** ドラッグの途中か（取り消しを止める・波形の段を直さない）。 */
+/** ドラッグの途中か（取り消しを止める・波形のレベルを修正しない）。 */
 export function setAudioDragging(on: boolean): void {
   const rt = live();
   if (!rt) return;
@@ -2517,7 +2517,7 @@ export function setAudioLocal(local: AudioLocal | null): void {
 
 // ===== 切り詰め（状態の片付けだけ。流れは audioTools.ts） =====
 
-/** 切り詰めを終える（仮の値を捨て、道具を選択に戻す）。`steps` があれば続けて送る。 */
+/** 切り詰めを終える（仮の値を捨て、ツールを選択に戻す）。`steps` があれば続けて送る。 */
 export function endTrim(
   steps: Parameters<EditorAdapterContext['send']>[0] = [],
   selectCreated = false,
@@ -2530,19 +2530,19 @@ export function endTrim(
   if (all.length > 0) live()?.ctx.send(all, { selectCreated });
 }
 
-/** 切り詰めをやめる（esc・ほかの道具・ほかの手）。 */
+/** 切り詰めをやめる（esc・ほかのツール・ほかの編集操作）。 */
 export function cancelTrim(): void {
   endTrim();
 }
 
-/** 仮に外した表示でも写せない：仮の値を捨て、その操作を選んで引数パネルで直すよう知らせる。 */
+/** 仮に外した表示でも写像できない：仮の値を捨て、その操作を選んで引数パネルで直すよう通知する。 */
 function trimUnmappable(rt: AudioRuntime, node: number): void {
   rt.ctx.send([{ step: { type: 'cancelPreview' } }]);
   useEditorStore.setState({ selected: node, panel: 'ops' });
   notify(t.trimUseParams);
 }
 
-/** 結果の外で状態に足す（道具の流れ）。 */
+/** 結果の外で状態に足す（ツールの流れ）。 */
 export function patchAudio(patch: Partial<AudioEditorState>): void {
   const rt = live();
   if (rt) patchState(rt, patch, true);
@@ -2559,8 +2559,8 @@ function formatTrimmedDuration(frames: number, rate: number): string {
 }
 
 /**
- * 1 クリック無音自動トリム（M27 段 3）：現在の出力へ流れの `audio.silence` v1 を流し、
- * 前後の無音を `Dim::Exact` な `audio.trim` 1 手として確定する。
+ * 1 クリック無音自動トリム（M27 段 3）：現在の出力へストリームの `audio.silence` v1 を流し、
+ * 前後の無音を `Dim::Exact` な `audio.trim` 1 操作として確定する。
  *
  * - `mlBusy`（エディタ全体排他ゲート）を `whenEditorSettled()` の前から完了まで保持し、
  *   走査中の ⌘Z・⌘S・他操作との競合と `applyExternalResult` の先取り ack を防ぐ。

@@ -60,7 +60,7 @@ function errorMessage(err: unknown): string {
 /**
  * ライブラリから画像レイヤーを追加するモーダルシート（M22 段 5）。
  *
- * - `EditorSheets` 経由で `Dialog` として表示するため、シート排他（`‹` / `⌘W` / 背後の `⌘S`/`⌘Z`/道具キーのブロック、
+ * - `EditorSheets` 経由で `Dialog` として表示するため、シート排他（`‹` / `⌘W` / 背後の `⌘S`/`⌘Z`/ツールキーのブロック、
  *   `Escape` でシートのみ閉じる）をすべて自動継承する。
  * - `queryIds({ kind: 'all' }, { query: buildImagePickerQuery(...) })` で SQLite 側で画像のみに絞り込み、
  *   1 回の `getItems` で初期ページを取得し、残件がある場合は「さらに読み込む」で段階的に追記する。

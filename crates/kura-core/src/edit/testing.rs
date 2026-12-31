@@ -1,5 +1,5 @@
-//! テストの補助：版・アンカーの行を入れる（重複の判定・ゴミ箱を空にする処理・下書き・不変条件の試験に使う）。版の行の不変条件
-//! （版 0 は original、頭は hold、hold・waiting・kept は出力の台帳の行を指す、描いた版は入力 0 を持つ）に沿って入れる。
+//! テストの補助：バージョン・アンカーの行を入れる（重複の判定・ゴミ箱を空にする処理・下書き・不変条件の試験に使う）。バージョンの行の不変条件
+//! （バージョン 0 は original、ヘッドは hold、hold・waiting・kept は出力の台帳の行を指す、描いたバージョンは入力 0 を持つ）に沿って入れる。
 
 use kura_engine::Graph;
 use kura_engine::doc_parts::split;
@@ -31,7 +31,7 @@ pub(crate) fn insert_anchor(conn: &Connection, source: [u8; 32], file: [u8; 32])
     .unwrap()
 }
 
-/// 版の行（出力は png・1 バイト）を入れる。[`insert_version_with`] の短い形。
+/// バージョンの行（出力は png・1 バイト）を入れる。[`insert_version_with`] の短い形。
 pub(crate) fn insert_version(
     conn: &Connection,
     item_id: i64,
@@ -43,7 +43,7 @@ pub(crate) fn insert_version(
     insert_version_with(conn, item_id, version, output, "png", 1, file_state, anchor)
 }
 
-/// 版の行を入れる。版 0 は original、ほかは edit（空の文書の部品を置いて指し、入力 0 の行を持つ）。released でなければ出力の
+/// バージョンの行を入れる。バージョン 0 は original、ほかは edit（空の文書の部品を置いて指し、入力 0 の行を持つ）。released でなければ出力の
 /// 台帳の行を指し（なければ `ledger::register` で載せる）、hold でなければ置き換えの時刻を持つ。`anchor` があれば入力 0 に
 /// アンカーを付ける。
 #[allow(clippy::too_many_arguments)]
@@ -89,7 +89,7 @@ pub(crate) fn insert_version_with(
         )
         .unwrap();
     if version != 0 {
-        // 描いた版は入力 0（元）を持つ（不変条件）。元はアンカーの元か、なければ版 0 の出力
+        // 描いたバージョンは入力 0（元）を持つ（不変条件）。元はアンカーの元か、なければバージョン 0 の出力
         conn.execute(
             "INSERT INTO item_version_inputs (version_id, input, role, source_hash, value_digest, recorded, anchor_id)
              VALUES (?1, 0, 'primary',

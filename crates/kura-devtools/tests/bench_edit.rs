@@ -1,7 +1,7 @@
 //! `kura-devtools bench edit --quick` の煙のテスト（E30。docs/editing.md §16・requirements.md の NFR-11〜17・20〜25）。極小の大きさで
-//! 2 回ずつ回し、すべての NFR のレコードを持つ JSON と、architecture.md §13 の形の Markdown を出すこと、正しさの照らし
-//! （エディタの経路と一括の経路の一致・予算を超える入力の Limit）が通ることと、決めた範囲の外（32px より太い筆・減色とレート変換の
-//! プレビュー）が達成・未達でなく「範囲外」の記録になることを確かめる。debug でも数十秒で回る（macOS の CI）。
+//! 2 回ずつ回し、すべての NFR のレコードを持つ JSON と、architecture.md §13 の形の Markdown を出すこと、正しさの照合
+//! （エディタの経路と一括の経路の一致・予算を超える入力の Limit）が通ることと、決めた範囲の外（32px より太いブラシ・減色とレート変換の
+//! プレビュー）が達成・未達でなく「範囲外」の記録になることを確認する。debug でも数十秒で回る（macOS の CI）。
 //! NFR-17 は子プロセスを `/usr/bin/time -l` で起こすので、それが使えない環境では、そのレコードを見送り（skip）として出す。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -53,9 +53,9 @@ fn quick_writes_a_record_for_every_nfr() {
             ["pass", "fail", "record", "out_of_scope", "skip", "busy"].contains(&verdict),
             "{r}"
         );
-        // 決めた範囲の外（NFR-12 のドット筆 `stroke-*` の 32px より太い筆・M23 修復 128px の参考記録・
+        // 決めた範囲の外（NFR-12 のドットブラシ `stroke-*` の 32px より太いブラシ・M23 修復 128px の参考記録・
         // NFR-11 の減色とレート変換のプレビュー）の時間は、達成・未達にしない（ADR-154・ADR-266・ADR-267。
-        // 同じケースの正しさの照らし（NFR-16）は判定する）
+        // 同じケースの正しさの照合（NFR-16）は判定する）
         let case = r["case"].as_str().unwrap();
         let px = case
             .strip_suffix("px")
@@ -76,7 +76,7 @@ fn quick_writes_a_record_for_every_nfr() {
         } else {
             assert_ne!(verdict, "out_of_scope", "{r}");
         }
-        // 正しさの照らしは、時間と違って debug でも外れない
+        // 正しさの照合は、時間と違って debug でも外れない
         if matches!(r["nfr"].as_u64(), Some(16)) {
             assert_eq!(verdict, "pass", "経路・スレッドで値が食い違いました: {r}");
         }
@@ -92,7 +92,7 @@ fn quick_writes_a_record_for_every_nfr() {
     assert_eq!(
         out_of_scope,
         BTreeSet::from([11, 12]),
-        "範囲外の記録（減色・レート変換のプレビュー・64px の筆）"
+        "範囲外の記録（減色・レート変換のプレビュー・64px のブラシ）"
     );
     // 環境とロードアベレージ
     for key in [
@@ -123,7 +123,7 @@ fn quick_writes_a_record_for_every_nfr() {
     assert!(md.contains("| 範囲外 |"), "{md}");
 }
 
-/// 引数の誤りは使い方を返して失敗する（release でない --quick なしの実行も、説明つきで断る）。
+/// 引数のエラーは使い方を返して失敗する（release でない --quick なしの実行も、説明つきで拒否する）。
 #[test]
 fn bad_arguments_fail_with_usage() {
     let out = Command::new(env!("CARGO_BIN_EXE_kura-devtools"))

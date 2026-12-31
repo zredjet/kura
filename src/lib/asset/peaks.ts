@@ -1,10 +1,10 @@
 /**
- * 波形（docs/design.md §3.1）：`kura://localhost/peaks/{hash}` が返す `kura-peaks` 版 1 を読み、SVG の path にする。
+ * 波形（docs/design.md §3.1）：`kura://localhost/peaks/{hash}` が返す `kura-peaks` バージョン 1 を読み、SVG の path にする。
  * 並びは crates/kura-engine/src/analysis/audio/peaks.rs の冒頭。共有のベクタ（crates/kura-engine/tests/vectors/peaks/）で
- * Rust の `from_canonical` と同じに読む・断ることを照らす。
+ * Rust の `from_canonical` と同じに読む・拒否することを照合する。
  */
 
-/** `kura-peaks` の 1 段。 */
+/** `kura-peaks` の 1 レベル。 */
 export interface PeakLevel {
   /** 1 ビンのフレーム数。 */
   binFrames: number;
@@ -15,12 +15,12 @@ export interface PeakLevel {
 }
 
 export interface Peaks {
-  /** 解析の版（audio.peaks の VERSION）。並びの約束ではないので、読むときに見ない。 */
+  /** 解析のバージョン（audio.peaks の VERSION）。並びの規約ではないので、読むときに見ない。 */
   analysisVersion: number;
   channels: number;
   rate: number;
   frames: number;
-  /** 段（ビンの細かい順）。 */
+  /** レベル（ビンの細かい順）。 */
   levels: PeakLevel[];
 }
 
@@ -33,8 +33,8 @@ const MAX_LEVELS = 16;
 const SAFE = BigInt(Number.MAX_SAFE_INTEGER);
 
 /**
- * `kura-peaks` 版 1 を読む。外から来たバイト列として、magic・並びの版・値の型・段の数・ビンの大きさが増えていくこと・
- * ビンの数・データの位置・詰め物が 0・長さがちょうど・min ≤ max を確かめる（確保の前に長さを照らす）。読めなければ null。
+ * `kura-peaks` バージョン 1 を読む。外から来たバイト列として、magic・並びのバージョン・値の型・レベルの数・ビンの大きさが増えていくこと・
+ * ビンの数・データの位置・詰め物が 0・長さがちょうど・min ≤ max を確認する（確保の前に長さを照合する）。読めなければ null。
  */
 export function parsePeaks(buf: ArrayBuffer): Peaks | null {
   if (buf.byteLength < HEADER) return null;
@@ -66,7 +66,7 @@ export function parsePeaks(buf: ArrayBuffer): Peaks | null {
     const want = (framesBig + b - 1n) / b;
     if (v.getBigUint64(at + 8, true) !== want) return null;
     const bins = Number(want);
-    // 最初の段は表の直後（8 の倍数）、次の段は前の段の終わりを 8 の倍数に切り上げた位置
+    // 最初のレベルは表の直後（8 の倍数）、次のレベルは前のレベルの終わりを 8 の倍数に切り上げた位置
     const aligned = Math.ceil(cursor / 8) * 8;
     if (v.getBigUint64(at + 16, true) !== BigInt(aligned)) return null;
     const len = bins * channels * 2;
@@ -90,8 +90,8 @@ export function parsePeaks(buf: ArrayBuffer): Peaks | null {
 }
 
 /**
- * 描く幅（装置の画素の列の数）に合う段：描く区間 `spanFrames` でのビンの数が列の数以上の段のうち、いちばん粗いもの
- * （なければいちばん細かい段）。
+ * 描く幅（装置の画素の列の数）に合うレベル：描く区間 `spanFrames` でのビンの数が列の数以上のレベルのうち、いちばん粗いもの
+ * （なければいちばん細かいレベル）。
  */
 export function pickLevel(peaks: Peaks, spanFrames: number, pixels: number): PeakLevel | null {
   let best: PeakLevel | null = null;

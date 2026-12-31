@@ -2,7 +2,7 @@
  * 画像の形式の表（M12 の段 5b。M13 の段 6a で `formats.ts` から分けた）。
  *
  * - 形式の ID と拡張子は、エンジンの形式の表（`crates/kura-engine/src/codec/formats.rs` の画像の行。先頭の拡張子が
- *   代表）と同じ。bindings に形式の表の定数がないので、エディタが使う画像の行だけをここに写す。
+ *   代表）と同じ。bindings に形式の表の定数がないので、エディタが使う画像の行だけをここにコピーする。
  * - 保存で書ける形式は docs/editing.md §9.2 の「書く」（PNG・JPEG・GIF・WebP（可逆の 1 枚だけ））。
  */
 
@@ -37,6 +37,6 @@ export const IMAGE_FORMATS = formatTable({
   fallback: FALLBACK_FORMAT,
 });
 
-/** 画像の表の関数（画像だけを扱う所とテストで使う。種類によらない所は `formatsFor` で表を引く）。 */
+/** 画像の表の関数（画像だけを扱う箇所とテストで使う。種類によらない部分は `formatsFor` で表を引く）。 */
 export const { formatOfExt, extOfFormat, canWrite, exportName, effectiveFormat, savedExt } =
   IMAGE_FORMATS;

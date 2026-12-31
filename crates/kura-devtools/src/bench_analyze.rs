@@ -1,8 +1,8 @@
 //! 解析のジョブの速さとメモリ（`bench analyze --kind image|audio [--limit N] [--src <dir>] [--work <dir>] [--json <file>]`）。
 //!
-//! 1. 作業フォルダに新しいライブラリを作り、見本を入れる（`--src` があればそのフォルダの同じ種類のファイルを写し、なければ
-//!    種類ごとの合成の見本を件数ぶん作る。中身はどれも違う：同じ中身の結果は読まずに使うので、測りにならない）。
-//! 2. 自分を子プロセスとして `/usr/bin/time -l` で起こし（`--child`）、アプリと同じエンジンの部品（MacEngineFactory：
+//! 1. 作業フォルダに新しいライブラリを作り、見本を入れる（`--src` があればそのフォルダの同じ種類のファイルをコピーし、なければ
+//!    種類ごとの合成の見本を件数ぶん作る。内容はどれも違う：同じ内容の結果は読まずに使うので、計測にならない）。
+//! 2. 自分を子プロセスとして `/usr/bin/time -l` で起動し（`--child`）、アプリと同じエンジンの部品（MacEngineFactory：
 //!    物理メモリからの予算・固定の段 → macOS → ffmpeg）で解析のジョブを 1 本動かす。見本を作るメモリをピークに入れないため。
 //! 3. 子が書いたジョブの結果（読んで解いた 1 件ごとの時間の p50・p95・最大と、HEIC・HEIF の見出しの読み取りの時間（決定 15。
 //!    `header_*`））と、通しの件数/秒、peak memory footprint を 1 行の JSON で出す（`--json` があれば追記する）。
@@ -211,7 +211,7 @@ fn encode(input: InputGen, format: &str, opts: J) -> Result<Vec<u8>, String> {
         .map_err(|e| e.to_string())
 }
 
-/// 合成の見本 `i` 番（種類ごとに順に回す。種で中身を変える）。
+/// 合成の見本 `i` 番（種類ごとに順に回す。シードで内容を変える）。
 fn synthetic(kind: MediaKind, i: u64) -> Result<(Vec<u8>, &'static str), String> {
     let seed = i + 1;
     match kind {
@@ -308,7 +308,7 @@ fn read_count(stderr: &str, name: &str) -> Option<u64> {
         .and_then(|n| n.parse().ok())
 }
 
-/// 子を起こして、結果の JSON と peak memory footprint を読む（`/usr/bin/time` がなければピークは None）。
+/// 子を起動して、結果の JSON と peak memory footprint を読む（`/usr/bin/time` がなければピークは None）。
 fn spawn(library: &Path) -> Result<(J, Option<u64>), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let child_args = |cmd: &mut Command| {
@@ -320,7 +320,7 @@ fn spawn(library: &Path) -> Result<(J, Option<u64>), String> {
     let out = match timed.output() {
         Ok(out) => out,
         Err(err) => {
-            tracing::warn!(%err, "/usr/bin/time を起こせないので、ピークは測りません");
+            tracing::warn!(%err, "/usr/bin/time を起動できないので、ピークは計測しません");
             let mut plain = Command::new(&exe);
             child_args(&mut plain);
             plain.output().map_err(|e| e.to_string())?
@@ -359,7 +359,7 @@ fn child(path: &Path) -> Result<(), String> {
         sink,
     )
     .map_err(|e| e.to_string())?;
-    // コーデックの組と実行の場は先に作る（ffmpeg を探す時間を測りに入れない）
+    // コーデックセットと実行コンテキストは先に作る（ffmpeg を探す時間を計測に入れない）
     let built = Instant::now();
     engine.runtime().map_err(|e| e.to_string())?;
     let _codecs = engine.codecs();
@@ -415,7 +415,7 @@ fn child(path: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// 合成の見本はどれも中身が違い（同じ中身は読まずに使うので）、形式の表で読める拡張子を持つ。
+    /// 合成の見本はどれも内容が違い（同じ内容は読まずに使うので）、形式の表で読める拡張子を持つ。
     #[test]
     fn synthetic_samples_differ_and_are_readable() {
         let mut hashes = std::collections::BTreeSet::new();

@@ -3,7 +3,7 @@ import { unwrap } from './result';
 
 export type { FolderNodeDto, FolderPatchDto };
 
-/** すべての仮想フォルダ。`withCounts` なら件数（子孫フォルダの分を含む）も付ける。 */
+/** すべての仮想フォルダ。`withCounts` なら件数（子孫フォルダを含む）も付ける。 */
 export function foldersTree(withCounts = false): Promise<FolderNodeDto[]> {
   return unwrap(commands.foldersTree(withCounts));
 }

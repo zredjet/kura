@@ -1,4 +1,4 @@
-//! 一括の NFR（13：保存、14：一括加工、15：解析）と、その NFR-16 の照らし。どれも一括のプール（`EngineRuntime::bulk`）で
+//! 一括の NFR（13：保存、14：一括加工、15：解析）と、その NFR-16 の照合。どれも一括のプール（`EngineRuntime::bulk`）で
 //! 回し、保存は予算の確保（`admit_bulk`。プールの外）を挟む。一括加工（M14 のジョブ）の予算の制御・DB は含めない。
 
 use std::collections::BTreeMap;

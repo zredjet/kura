@@ -7,7 +7,7 @@
 //! - 実効フェード長：`fade = req_fade.min(start).min((end - start) / 2)`。
 //!   - `req_fade > 0 && fade < req_fade` のときは警告（`IssueCode::OutOfRange` / `Severity::Warning`）を
 //!     `apply` と `audio_kernel` の双方で同じように出す。
-//!   - `loop` が `None` または `fade == 0` のときは標本を一切変えず（`WithMeta`、
+//!   - `loop` が `None` または `fade == 0` のときはサンプルを一切変えず（`WithMeta`、
 //!     `passthrough() == Some(0)`、`Reach::SameTime`、`Numeric::Exact`、`Work::ZERO`）、負フレーム読み出しを起こさない。
 //! - 依存範囲：`fade > 0` のときは有界な `Reach::Segments`（全体恒等セグメント＋ドナーセグメント 1 本）を申告し、
 //!   **絶対に `Reach::Global` を返さない**。
@@ -153,7 +153,7 @@ fn effective_fade(r: FrameRange, fade_ms: f64, rate: u32) -> (u64, u64) {
     (req, eff)
 }
 
-/// 非有限標本（NaN・±∞）を 0.0 へ無害化する。
+/// 非有限サンプル（NaN・±∞）を 0.0 へ無害化する。
 #[inline]
 fn clean_sample(s: f32) -> f64 {
     if s.is_finite() { f64::from(s) } else { 0.0 }
@@ -676,7 +676,7 @@ mod tests {
 
             let fade = fade_ms_to_frames(50.0, rate);
             for ch in 0..2 {
-                // intro -> start 接続およびクロスフェード外の全標本がビット完全一致
+                // intro -> start 接続およびクロスフェード外の全サンプルがビット完全一致
                 for i in 0..(end - fade) as usize {
                     assert_eq!(
                         out_planes[ch][i].to_bits(),
@@ -1188,7 +1188,7 @@ mod tests {
             Work::ZERO
         );
 
-        // 1 フレームのループも apply / audio_kernel 双方で標本不変・メタデータ更新
+        // 1 フレームのループも apply / audio_kernel 双方でサンプル不変・メタデータ更新
         let input = sine_audio(48_000, 1, 1_000, 440.0, 0.0);
         let out = render_value(
             LoopCrossfade::ID,

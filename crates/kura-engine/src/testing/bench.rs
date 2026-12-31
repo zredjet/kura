@@ -1,7 +1,7 @@
 //! ベンチの部品（E30。docs/editing.md §16・requirements.md の NFR-11〜17）。`tests/bench_edit.rs` と
 //! `kura-devtools bench edit` が同じものを使う。
 //!
-//! - 時計は呼び手が渡す（kura-engine は時刻を読めない。clippy.toml）。`Instant` からナノ秒の時計を作って [`measure`] に渡す。
+//! - 時計は呼び出し側が渡す（kura-engine は時刻を読めない。clippy.toml）。`Instant` からナノ秒の時計を作って [`measure`] に渡す。
 //! - 統計は最近順位法（昇順に並べた ⌈p·n/100⌉ 番目）。n < 20 は p95 を出さず、最大で判定する（[`Stats::judged`]）。
 //!   慣らしは [`WARMUP`] 回で、測った値に入れない。
 //! - 入力は ChaCha8 と整数だけで作る（`InputGen::Photo`・`InputGen::PixelSprite`・[`walk_stroke`]）ので、機械によらず同じ。
@@ -156,14 +156,14 @@ pub fn measure_prepared<C, T>(
     Stats::from_samples(samples).ok_or_else(|| EngineError::Internal("測った値がありません".into()))
 }
 
-/// 写真のプレビューを縮小の段の計画にできず、等倍（段 0）で描いたときに表に出す注（記録だけにする）。
-pub const PHOTO_FALLBACK: &str = "縮小の段の計画にできず、等倍で描いた（記録だけ）";
+/// 写真のプレビューを縮小のレベルの計画にできず、等倍（レベル 0）で描いたときに表に出す注（記録だけにする）。
+pub const PHOTO_FALLBACK: &str = "縮小のレベルの計画にできず、等倍で描いた（記録だけ）";
 
-/// NFR-12 の目標の範囲の筆の太さの上限（px。requirements.md の NFR-12・ADR-154）。これより太い筆は測っても判定しない
+/// NFR-12 の目標の範囲のブラシの太さの上限（px。requirements.md の NFR-12・ADR-154）。これより太いブラシは測っても判定しない
 /// （範囲外の記録）。
 pub const STROKE_SIZE_LIMIT: u8 = 32;
 
-/// 範囲外の筆（[`STROKE_SIZE_LIMIT`] より太い）の注。
+/// 範囲外のブラシ（[`STROKE_SIZE_LIMIT`] より太い）の注。
 pub const OUT_OF_SCOPE_STROKE: &str = "範囲外（NFR-12 は太さ 32px まで。ADR-154）";
 
 /// 範囲外の減色のプレビュー（NFR-11）の注。
@@ -175,7 +175,7 @@ pub const OUT_OF_SCOPE_RESAMPLE: &str = "範囲外（NFR-11 の対象外。レ�
 /// 自動補正の上流変更のケースの注（NFR-11 の対象外。M19 段 8。docs/editing.md §19.9）。
 pub const OUT_OF_SCOPE_AUTO_UPSTREAM: &str = "範囲外（NFR-11 の対象外。自動補正の上流変更は等倍ヒストグラムを再計算するため記録のみ。docs/editing.md §19.9）";
 
-/// 筆の太さ `size`（px）が NFR-12 の目標の範囲か。
+/// ブラシの太さ `size`（px）が NFR-12 の目標の範囲か。
 pub fn stroke_in_scope(size: u8) -> bool {
     size <= STROKE_SIZE_LIMIT
 }
@@ -217,28 +217,28 @@ const MS: u64 = 1_000_000;
 /// 記録を作らない（判定の表を 1 か所にまとめるために載せる）。NFR-21 の「アナライザと再生位置のずれ 1 hop の内」は時間でない
 /// ので表に載せず、画面の `edit-spectrum` の `offsetHops` で判定する。NFR-20 の区切りは、解き終えて新しい rev の表示を描く
 /// 回を除いて判定し、その回は `bench edit` が別の行（`-publish`）に記録だけする。NFR-22 は 7 秒（M17 段 9 の実測のあとの
-/// 利用者の決定。ADR-241）。NFR-23〜26 は M18 段 6 で足したダイナミクスの目標（ADR-248）：23 は手間の大きい音声のコンプ・
-/// リミッター・ダイナミック EQ・鎖の手（区切りと間の手は NFR-20 と同じ。パンチと鎖は実測のあとの利用者の決定でパンチ 5 分
-/// 1.2 秒・60 分 14 秒、鎖 5 分 3 秒・60 分 30 秒）、24 は保存で増える時間（実測 33.8〜39.4 秒のあとの利用者の決定で 40 秒）、
-/// 25 は圧縮量の段、26 は画面の自己点検で測る（`bench edit` は記録を作らない）。NFR-27 は M19 段 8 で足した 24MP 等倍保存
+/// 利用者の決定。ADR-241）。NFR-23〜26 は M18 段 6 で足したダイナミクスの目標（ADR-248）：23 は計算コストの大きい音声のコンプ・
+/// リミッター・ダイナミック EQ・チェーンの編集操作（区切りと間の編集操作は NFR-20 と同じ。パンチとチェーンは実測のあとの利用者の決定でパンチ 5 分
+/// 1.2 秒・60 分 14 秒、チェーン 5 分 3 秒・60 分 30 秒）、24 は保存で増える時間（実測 33.8〜39.4 秒のあとの利用者の決定で 40 秒）、
+/// 25 は圧縮量のレベル、26 は画面の自己点検で測る（`bench edit` は記録を作らない）。NFR-27 は M19 段 8 で足した 24MP 等倍保存
 /// （JPEG q90）で増える時間の目標（実測のあとの利用者の決定で σ = 50 200 ms・σ = 250 250 ms・回転 12.5° crop Lanczos3
 /// 350 ms。ADR-259）。NFR-28 は M20 段 8 で足した 24MP 多レイヤー等倍保存（JPEG q90）で増える時間の目標（実測のあとの
 /// 利用者の決定で 10 レイヤー標準 500 ms・10 レイヤー＋Display P3 作業色空間＋`color.convert(srgb)` 900 ms・20 レイヤー
-/// 1,000 ms。ADR-261）。M23 段 7 では NFR-12 に柔らかい筆（4096² 32px 15 ms・24MP 段 2 64px 25 ms）・グラデーション
-/// （4096² 25 ms）・修正ストリーミング 1 チャンク（4096² 32px 25 ms・24MP 段 2 64px 25 ms）・修復ブラシ（24MP 段 2
+/// 1,000 ms。ADR-261）。M23 段 7 では NFR-12 に柔らかいブラシ（4096² 32px 15 ms・24MP レベル 2 64px 25 ms）・グラデーション
+/// （4096² 25 ms）・修正ストリーミング 1 チャンク（4096² 32px 25 ms・24MP レベル 2 64px 25 ms）・修復ブラシ（24MP レベル 2
 /// 直径 64px 40 ms）の 6 目標を追加した（ADR-266・ADR-267）。
 pub const TARGETS: [Target; 50] = [
     Target {
         nfr: 11,
         case: "preview",
-        item: "引数を変えてからプレビューの値ができるまで（エンジンの中。24MP は縮小の段、2048² までのドット絵は等倍）",
+        item: "引数を変えてからプレビューの値ができるまで（エンジンの中。24MP は縮小のレベル、2048² までのドット絵は等倍）",
         judge: Judge::P95,
         limit_ns: Some(25 * MS),
     },
     Target {
         nfr: 12,
         case: "stroke",
-        item: "筆 1 本（500 点まで、太さ 32px まで、4096² まで）の確定",
+        item: "ストローク 1 本（500 点まで、太さ 32px まで、4096² まで）の確定",
         judge: Judge::P95,
         limit_ns: Some(8 * MS),
     },
@@ -249,18 +249,18 @@ pub const TARGETS: [Target; 50] = [
         judge: Judge::P95,
         limit_ns: Some(30 * MS),
     },
-    // M23 段 7：柔らかい筆・グラデーション・修正 6 種の追加判定（requirements.md の NFR-12。ADR-266）
+    // M23 段 7：柔らかいブラシ・グラデーション・修正 6 種の追加判定（requirements.md の NFR-12。ADR-266）
     Target {
         nfr: 12,
         case: "soft-stroke-4096-32px",
-        item: "柔らかい筆 1 本（500 点・太さ 32px・硬さ 50%・間隔 15%・流量 60%・不透明度 80%・4096²）の確定",
+        item: "柔らかいストローク 1 本（500 点・太さ 32px・硬さ 50%・間隔 15%・流量 60%・不透明度 80%・4096²）の確定",
         judge: Judge::P95,
         limit_ns: Some(15 * MS),
     },
     Target {
         nfr: 12,
         case: "soft-stroke-24mp-64px",
-        item: "柔らかい筆 1 本（200 点・太さ 64px・硬さ 50%・間隔 15%・24MP 段 2 縮小更新込み）の確定",
+        item: "柔らかいストローク 1 本（200 点・太さ 64px・硬さ 50%・間隔 15%・24MP レベル 2 縮小更新込み）の確定",
         judge: Judge::P95,
         limit_ns: Some(25 * MS),
     },
@@ -281,14 +281,14 @@ pub const TARGETS: [Target; 50] = [
     Target {
         nfr: 12,
         case: "retouch-chunk-24mp-64px",
-        item: "修正ブラシのストリーミング 1 チャンク（16 点・太さ 64px・24MP 段 2 縮小更新込み）",
+        item: "修正ブラシのストリーミング 1 チャンク（16 点・太さ 64px・24MP レベル 2 縮小更新込み）",
         judge: Judge::P95,
         limit_ns: Some(25 * MS),
     },
     Target {
         nfr: 12,
         case: "heal-spot-24mp-64px",
-        item: "修復ブラシ（スポット／ソース・直径 64px・24MP 段 2 縮小更新込み・動的 V-cycle Poisson）",
+        item: "修復ブラシ（スポット／ソース・直径 64px・24MP レベル 2 縮小更新込み・動的 V-cycle Poisson）",
         judge: Judge::P95,
         limit_ns: Some(40 * MS),
     },
@@ -344,28 +344,28 @@ pub const TARGETS: [Target; 50] = [
     Target {
         nfr: 20,
         case: "eq-settle-5min",
-        item: "手間の大きい音声のイコライザの手：手を止めてから新しい音に替わるまで（5 分・8 段の最小位相）",
+        item: "計算コストの大きい音声のイコライザの編集操作：操作を止めてから新しい音に替わるまで（5 分・8 段の最小位相）",
         judge: Judge::Total,
         limit_ns: Some(500 * MS),
     },
     Target {
         nfr: 20,
         case: "eq-settle-60min",
-        item: "手間の大きい音声のイコライザの手：手を止めてから新しい音に替わるまで（60 分・8 段の最小位相）",
+        item: "計算コストの大きい音声のイコライザの編集操作：操作を止めてから新しい音に替わるまで（60 分・8 段の最小位相）",
         judge: Judge::Total,
         limit_ns: Some(5_000 * MS),
     },
     Target {
         nfr: 20,
         case: "eq-step",
-        item: "解き終えるまでの間の手の応え（最後に公開した rev の表示）",
+        item: "解き終えるまでの間の編集操作の応答（最後に公開した rev の表示）",
         judge: Judge::P95,
         limit_ns: Some(25 * MS),
     },
     Target {
         nfr: 20,
         case: "eq-slice",
-        item: "解き終えるまでの裏の仕事の 1 回の区切り（解き終えて新しい rev の表示を描く回は除いて記録する）",
+        item: "解き終えるまでのバックグラウンド処理の 1 回の区切り（解き終えて新しい rev の表示を描く回は除いて記録する）",
         judge: Judge::Total,
         limit_ns: Some(50 * MS),
     },
@@ -386,105 +386,105 @@ pub const TARGETS: [Target; 50] = [
     Target {
         nfr: 22,
         case: "eq-save",
-        item: "60 分の FLAC の保存で、8 段の最小位相のイコライザを含めて増える時間（正規化の前に挟むので、流し解き 1 回と描く 2 回）",
+        item: "60 分の FLAC の保存で、8 段の最小位相のイコライザを含めて増える時間（正規化の前に挟むので、ストリーミング求解 1 回と描く 2 回）",
         judge: Judge::Median,
         limit_ns: Some(7_000 * MS),
     },
     Target {
         nfr: 23,
         case: "compress-settle-5min",
-        item: "手間の大きい音声のコンプ（クリーン・オプト）の手：手を止めてから新しい音に替わるまで（5 分）",
+        item: "計算コストの大きい音声のコンプ（クリーン・オプト）の編集操作：操作を止めてから新しい音に替わるまで（5 分）",
         judge: Judge::Total,
         limit_ns: Some(1_000 * MS),
     },
     Target {
         nfr: 23,
         case: "compress-settle-60min",
-        item: "手間の大きい音声のコンプ（クリーン・オプト）の手：手を止めてから新しい音に替わるまで（60 分）",
+        item: "計算コストの大きい音声のコンプ（クリーン・オプト）の編集操作：操作を止めてから新しい音に替わるまで（60 分）",
         judge: Judge::Total,
         limit_ns: Some(8_000 * MS),
     },
     Target {
         nfr: 23,
         case: "punch-settle-5min",
-        item: "手間の大きい音声のコンプ（パンチ）の手：手を止めてから新しい音に替わるまで（5 分）",
+        item: "計算コストの大きい音声のコンプ（パンチ）の編集操作：操作を止めてから新しい音に替わるまで（5 分）",
         judge: Judge::Total,
         limit_ns: Some(1_200 * MS),
     },
     Target {
         nfr: 23,
         case: "punch-settle-60min",
-        item: "手間の大きい音声のコンプ（パンチ）の手：手を止めてから新しい音に替わるまで（60 分）",
+        item: "計算コストの大きい音声のコンプ（パンチ）の編集操作：操作を止めてから新しい音に替わるまで（60 分）",
         judge: Judge::Total,
         limit_ns: Some(14_000 * MS),
     },
     Target {
         nfr: 23,
         case: "limit-settle-5min",
-        item: "手間の大きい音声のリミッターの手：手を止めてから新しい音に替わるまで（5 分）",
+        item: "計算コストの大きい音声のリミッターの編集操作：操作を止めてから新しい音に替わるまで（5 分）",
         judge: Judge::Total,
         limit_ns: Some(1_500 * MS),
     },
     Target {
         nfr: 23,
         case: "limit-settle-60min",
-        item: "手間の大きい音声のリミッターの手：手を止めてから新しい音に替わるまで（60 分）",
+        item: "計算コストの大きい音声のリミッターの編集操作：操作を止めてから新しい音に替わるまで（60 分）",
         judge: Judge::Total,
         limit_ns: Some(16_000 * MS),
     },
     Target {
         nfr: 23,
         case: "eq-dynamic-settle-5min",
-        item: "手間の大きい音声のダイナミック EQ（独立。8 バンドのうち 4 つ動く）の手：手を止めてから新しい音に替わるまで（5 分）",
+        item: "計算コストの大きい音声のダイナミック EQ（独立。8 バンドのうち 4 つ動く）の編集操作：操作を止めてから新しい音に替わるまで（5 分）",
         judge: Judge::Total,
         limit_ns: Some(1_000 * MS),
     },
     Target {
         nfr: 23,
         case: "eq-dynamic-settle-60min",
-        item: "手間の大きい音声のダイナミック EQ（独立。8 バンドのうち 4 つ動く）の手：手を止めてから新しい音に替わるまで（60 分）",
+        item: "計算コストの大きい音声のダイナミック EQ（独立。8 バンドのうち 4 つ動く）の編集操作：操作を止めてから新しい音に替わるまで（60 分）",
         judge: Judge::Total,
         limit_ns: Some(8_000 * MS),
     },
     Target {
         nfr: 23,
         case: "eq-dynamic-ms-settle-5min",
-        item: "手間の大きい音声のダイナミック EQ（M/S。8 バンドのうち 4 つ動く）の手：手を止めてから新しい音に替わるまで（5 分）",
+        item: "計算コストの大きい音声のダイナミック EQ（M/S。8 バンドのうち 4 つ動く）の編集操作：操作を止めてから新しい音に替わるまで（5 分）",
         judge: Judge::Total,
         limit_ns: Some(1_500 * MS),
     },
     Target {
         nfr: 23,
         case: "eq-dynamic-ms-settle-60min",
-        item: "手間の大きい音声のダイナミック EQ（M/S。8 バンドのうち 4 つ動く）の手：手を止めてから新しい音に替わるまで（60 分）",
+        item: "計算コストの大きい音声のダイナミック EQ（M/S。8 バンドのうち 4 つ動く）の編集操作：操作を止めてから新しい音に替わるまで（60 分）",
         judge: Judge::Total,
         limit_ns: Some(16_000 * MS),
     },
     Target {
         nfr: 23,
         case: "chain-settle-5min",
-        item: "手間の大きい音声の鎖（8 段のイコライザ → コンプ → リミッター）の頭の手：手を止めてから新しい音に替わるまで（5 分）",
+        item: "計算コストの大きい音声のチェーン（8 段のイコライザ → コンプ → リミッター）の先頭の編集操作：操作を止めてから新しい音に替わるまで（5 分）",
         judge: Judge::Total,
         limit_ns: Some(3_000 * MS),
     },
     Target {
         nfr: 23,
         case: "chain-settle-60min",
-        item: "手間の大きい音声の鎖（8 段のイコライザ → コンプ → リミッター）の頭の手：手を止めてから新しい音に替わるまで（60 分）",
+        item: "計算コストの大きい音声のチェーン（8 段のイコライザ → コンプ → リミッター）の先頭の編集操作：操作を止めてから新しい音に替わるまで（60 分）",
         judge: Judge::Total,
         limit_ns: Some(30_000 * MS),
     },
     Target {
         nfr: 23,
         case: "dyn-step",
-        item: "解き終えるまでの間の手の応え（最後に公開した rev の表示）",
+        item: "解き終えるまでの間の編集操作の応答（最後に公開した rev の表示）",
         judge: Judge::P95,
         limit_ns: Some(25 * MS),
     },
     Target {
         nfr: 23,
         case: "dyn-slice",
-        item: "解き終えるまでの裏の仕事の 1 回の区切り（解き終えて新しい rev の表示を描く回は除いて記録する）",
+        item: "解き終えるまでのバックグラウンド処理の 1 回の区切り（解き終えて新しい rev の表示を描く回は除いて記録する）",
         judge: Judge::Total,
         limit_ns: Some(50 * MS),
     },
@@ -498,28 +498,28 @@ pub const TARGETS: [Target; 50] = [
     Target {
         nfr: 25,
         case: "dyn-meter",
-        item: "圧縮量の段：流し解きのあと、メーターのタイル（作り始める所のビン 256）が届くまで",
+        item: "圧縮量のレベル：ストリーミング求解のあと、メーターのタイル（作り始め位置のビン 256）が届くまで",
         judge: Judge::Total,
         limit_ns: Some(100 * MS),
     },
     Target {
         nfr: 25,
         case: "dyn-whole-5min",
-        item: "圧縮量の段：流し解きのあと、曲の全体の段ができるまで（5 分）",
+        item: "圧縮量のレベル：ストリーミング求解のあと、曲の全体のレベルができるまで（5 分）",
         judge: Judge::Total,
         limit_ns: Some(2_000 * MS),
     },
     Target {
         nfr: 25,
         case: "dyn-whole-60min",
-        item: "圧縮量の段：流し解きのあと、曲の全体の段ができるまで（60 分）",
+        item: "圧縮量のレベル：ストリーミング求解のあと、曲の全体のレベルができるまで（60 分）",
         judge: Judge::Total,
         limit_ns: Some(20_000 * MS),
     },
     Target {
         nfr: 25,
         case: "dyn-slice",
-        item: "圧縮量の段を作る裏の仕事の 1 回の区切り",
+        item: "圧縮量のレベルを作るバックグラウンド処理の 1 回の区切り",
         judge: Judge::Total,
         limit_ns: Some(50 * MS),
     },
@@ -614,7 +614,7 @@ pub fn photo(seed: u64) -> InputGen {
 }
 
 /// 一括のドット絵（NFR-14 の入力）：`count` 件のスプライト。大きさは 16〜256 px（縦横それぞれ）、透明な余白つき、Rgba8 と
-/// Indexed8 を交互に（半分ずつ）。大きさと各件の種は `seed` の ChaCha8 で決める。
+/// Indexed8 を交互に（半分ずつ）。大きさと各件のシードは `seed` の ChaCha8 で決める。
 pub fn sprite_batch(count: usize, seed: u64) -> Vec<InputGen> {
     let mut r = determinism::rng_stream(seed, 0x5052);
     (0..count)
@@ -636,7 +636,7 @@ pub fn sprite_batch(count: usize, seed: u64) -> Vec<InputGen> {
         .collect()
 }
 
-/// 筆の点の列（NFR-12）：`w × h` の画像の中で、種から決めた点から始めて、1 歩ごとに縦横それぞれ −`step`〜`step` 画素動く
+/// ブラシの点の列（NFR-12）：`w × h` の画像の中で、シードから決めた点から始めて、1 歩ごとに縦横それぞれ −`step`〜`step` 画素動く
 /// ランダムウォーク（ChaCha8。画像の外に出たら縁で止める）。点は `points` 個（0 なら空）。
 pub fn walk_stroke(seed: u64, points: usize, w: u32, h: u32, step: u32) -> Vec<IPoint> {
     let mut r = determinism::rng_stream(seed, 0x5354);
@@ -661,7 +661,7 @@ pub fn walk_stroke(seed: u64, points: usize, w: u32, h: u32, step: u32) -> Vec<I
     out
 }
 
-/// ペンの筆 1 本（RGBA の画像に重ねる。筆は円、大きさ `size` 画素）。
+/// ペンのストローク 1 本（RGBA の画像に重ねる。ブラシは円、大きさ `size` 画素）。
 pub fn pen(points: Vec<IPoint>, size: u8, pixel_perfect: bool, color: [u8; 4]) -> PaintAction {
     PaintAction::Stroke {
         tool: Tool::Pen,
@@ -929,7 +929,7 @@ mod tests {
         );
         assert_eq!(target(20, "eq-slice").unwrap().judge, Judge::Total);
         assert_eq!(target(22, "eq-save").unwrap().limit_ns, Some(7_000 * MS));
-        // M18 段 6 の目標（requirements.md の NFR-23〜26。docs/editing.md §18.9 の案から、パンチ・鎖・保存は実測のあとの
+        // M18 段 6 の目標（requirements.md の NFR-23〜26。docs/editing.md §18.9 の案から、パンチ・チェーン・保存は実測のあとの
         // 利用者の決定。ADR-248）
         assert_eq!(
             target(23, "punch-settle-60min").unwrap().limit_ns,
@@ -1003,7 +1003,7 @@ mod tests {
                 t.case
             );
         }
-        // 決めた範囲（ADR-154）：筆は太さ 32px まで
+        // 決めた範囲（ADR-154）：ブラシは太さ 32px まで
         assert!(
             target(12, "stroke")
                 .unwrap()
@@ -1014,7 +1014,7 @@ mod tests {
         assert!(!stroke_in_scope(33) && !stroke_in_scope(64));
     }
 
-    /// ワークロードの入力は決定的（同じ種なら同じ。スレッド数によらない）で、記述どおりの形。
+    /// ワークロードの入力は決定的（同じシードなら同じ。スレッド数によらない）で、記述どおりの形。
     #[test]
     fn workloads_are_deterministic() {
         let a = sprite_batch(40, 3);

@@ -71,7 +71,7 @@ function show(item: ItemSummaryDto, data: Partial<AssetData> = {}) {
 describe('QuickLook の素材（M11）', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('アニメの帯があれば画像の代わりに回す。なければ今までどおり画像', () => {
+  it('アニメのストリップがあれば画像の代わりに回す。なければ今までどおり画像', () => {
     const { container, unmount } = show(summary(), {
       asset: imageAsset(),
       anim: { status: 'ready', anim: ANIM },
@@ -85,7 +85,7 @@ describe('QuickLook の素材（M11）', () => {
     expect(still.container.querySelector('img')).not.toBeNull();
   });
 
-  it('アニメの画像は、帯を待つ間・作れないときも元のファイルを <img> に置かない（先頭のコマのサムネイル）', () => {
+  it('アニメの画像は、ストリップを待つ間・作れないときも元のファイルを <img> に置かない（先頭のコマのサムネイル）', () => {
     // <img> に元の GIF・APNG・アニメの WebP を置くと WebKit が自分で回す（prefers-reduced-motion も見ない）
     const gif = summary({ ext: 'gif', animated: true, frameCount: 8 });
     const states: AssetData['anim'][] = [
@@ -129,7 +129,7 @@ describe('QuickLook の素材（M11）', () => {
     expect(screen.getByTestId('waveform')).toHaveAttribute('data-loop', '100-200');
   });
 
-  it('フォントを読めたら見本を出し、読めなければ種類の絵のまま', () => {
+  it('フォントを読めたら見本を出し、読めなければ種類の画像のまま', () => {
     vi.mocked(useFontFace).mockReturnValue('kura-specimen-x');
     show(summary({ kind: 'font' }));
     expect(screen.getByTestId('specimen')).toHaveAttribute('data-family', 'kura-specimen-x');
@@ -147,7 +147,7 @@ describe('QuickLook の素材（M11）', () => {
 describe('QuickLook と画像エディタ', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('エディタを開いている間は描かず（エディタが下に隠れない）、閉じたら開いていた印のまま戻る', () => {
+  it('エディタを開いている間は描かず（エディタが下に隠れない）、閉じたら開いていたフラグのまま戻る', () => {
     const view = show(summary());
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     act(() => useEditorStore.setState({ phase: 'open' }));

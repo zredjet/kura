@@ -1,4 +1,4 @@
-//! DevTools の WebSocket のクライアントの試験。照合の相手は tungstenite のサーバー（dev 依存）と、手で組んだバイト列。
+//! DevTools の WebSocket のクライアントの試験。照合の相手は tungstenite のサーバー（dev 依存）と、手動で組み立てたバイト列。
 
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
@@ -25,7 +25,7 @@ fn rng() -> ChaCha8Rng {
     ChaCha8Rng::from_seed([7; 32])
 }
 
-/// 手で組んだ流れ：読むと、置いた塊を順に返す（`None` の塊は時間切れ）。書いたものは覚える。
+/// 手動で組み立てたストリーム：読むと、置いたチャンクを順に返す（`None` のチャンクは時間切れ）。書いたものは保持する。
 struct Script {
     input: VecDeque<Option<Vec<u8>>>,
     out: Vec<u8>,
@@ -59,7 +59,7 @@ impl Write for Script {
     }
 }
 
-/// 種 `rng()` のクライアントが送る鍵の accept。
+/// シード `rng()` のクライアントが送るキーの accept。
 fn expected_accept() -> String {
     let mut r = rng();
     let mut raw = [0u8; 16];
@@ -104,7 +104,7 @@ fn connect(chunks: Vec<Option<Vec<u8>>>) -> Result<WebSocket<Script>, WsError> {
     )
 }
 
-/// クライアントが書いたフレーム（握手のあと）を読み戻す（マスクを外す）。
+/// クライアントが書いたフレーム（ハンドシェイクのあと）を読み戻す（マスクを外す）。
 fn written_frames(out: &[u8]) -> Vec<(u8, Vec<u8>)> {
     let at = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
     let mut b = &out[at..];
@@ -132,7 +132,7 @@ fn written_frames(out: &[u8]) -> Vec<(u8, Vec<u8>)> {
     v
 }
 
-/// 握手の要求は RFC 6455 の形（GET・Host・Upgrade・Connection・鍵・版 13）。
+/// ハンドシェイクの要求は RFC 6455 の形（GET・Host・Upgrade・Connection・キー・バージョン 13）。
 #[test]
 fn the_handshake_request_has_the_required_fields() {
     let ws = connect(vec![Some(good_head())]).unwrap();
@@ -153,7 +153,7 @@ fn the_handshake_request_has_the_required_fields() {
     assert!(req.ends_with("\r\n\r\n"));
 }
 
-/// 握手の返事が合わなければ断る。
+/// ハンドシェイクの応答が合わなければ拒否する。
 #[test]
 fn bad_handshake_responses_are_refused() {
     let accept = expected_accept();
@@ -172,10 +172,10 @@ fn bad_handshake_responses_are_refused() {
     for c in cases {
         assert!(connect(vec![Some(c.clone().into_bytes())]).is_err(), "{c}");
     }
-    // 頭が長すぎる
+    // ヘッダが長すぎる
     let long = format!("HTTP/1.1 101 x\r\nX: {}\r\n", "a".repeat(20_000));
     assert!(connect(vec![Some(long.into_bytes())]).is_err());
-    // 大文字小文字・Connection の列・頭のあとのフレームは受け付ける
+    // 大文字小文字・Connection の列・ヘッダのあとのフレームは受け付ける
     let mut ok = format!(
         "HTTP/1.1 101 x\r\nupgrade: WebSocket\r\nconnection: keep-alive, upgrade\r\nsec-websocket-accept: {accept}\r\n\r\n"
     )
@@ -274,7 +274,7 @@ fn first_result(body: Vec<u8>) -> Result<Option<Message>, WsError> {
     ws.read()
 }
 
-/// フレームの決まりに反するものは、メッセージを返さずに最初の読みで誤り（文言も照らす）。
+/// フレームの規則に反するものは、メッセージを返さずに最初の読みでエラー（文言も照合する）。
 #[test]
 fn protocol_violations_are_errors() {
     let mut masked = frame(true, 1, b"hi");
@@ -286,7 +286,7 @@ fn protocol_violations_are_errors() {
     huge.extend_from_slice(&((MAX_FRAME as u64) + 1).to_be_bytes());
     let mut msb = vec![0x81, 127];
     msb.extend_from_slice(&(1u64 << 63).to_be_bytes());
-    // 中身なしで頭だけ：16 MiB を名乗る ping は中身をためずに断る
+    // 内容なしでヘッダだけ：16 MiB を名乗る ping は内容をためずに拒否する
     let mut long_ping = vec![0x89, 127];
     long_ping.extend_from_slice(&((MAX_FRAME as u64) - 1).to_be_bytes());
     let cases: Vec<(&str, Vec<u8>, &str)> = vec![
@@ -299,7 +299,7 @@ fn protocol_violations_are_errors() {
             frame(true, 9, &[0; 126]),
             "制御のフレームが長すぎ",
         ),
-        ("頭だけの長い ping", long_ping, "制御のフレームが長すぎ"),
+        ("ヘッダだけの長い ping", long_ping, "制御のフレームが長すぎ"),
         (
             "分割した制御のフレーム",
             frame(false, 9, b"x"),
@@ -335,12 +335,8 @@ fn protocol_violations_are_errors() {
             frame(true, 8, &[3, 232, 0xff]),
             "UTF-8",
         ),
-        (
-            "知らないデータの種類",
-            frame(true, 3, b"x"),
-            "知らないデータ",
-        ),
-        ("知らない制御の種類", frame(true, 11, b"x"), "知らない制御"),
+        ("未知のデータの種類", frame(true, 3, b"x"), "未知のデータ"),
+        ("未知の制御の種類", frame(true, 11, b"x"), "未知の制御"),
     ];
     for (what, body, word) in cases {
         match first_result(body) {
@@ -348,7 +344,7 @@ fn protocol_violations_are_errors() {
             r => panic!("{what}：{r:?}"),
         }
     }
-    // 正しいものは時間切れで None（検査が誤って断っていないこと）
+    // 正しいものは時間切れで None（検査が誤って拒否していないこと）
     assert_eq!(first_result(Vec::new()).unwrap(), None);
     assert_eq!(
         first_result(frame(false, 1, b"a")).unwrap(),
@@ -360,7 +356,7 @@ fn protocol_violations_are_errors() {
     assert!(matches!(ws.read(), Err(WsError::Closed)));
 }
 
-/// close の返事：送ってよい番号はそのまま、1005・1006・999 などは 1002。
+/// close の応答：送ってよい番号はそのまま、1005・1006・999 などは 1002。
 #[test]
 fn close_replies_use_allowed_codes() {
     for (got, want) in [
@@ -391,7 +387,7 @@ fn close_replies_use_allowed_codes() {
     }
 }
 
-/// 同じ名前の頭が重なれば：Connection はどれかに Upgrade があればよく、Accept はどれも合うこと。
+/// 同じ名前のヘッダが重なれば：Connection はどれかに Upgrade があればよく、Accept はどれも合うこと。
 #[test]
 fn repeated_headers_are_read_carefully() {
     let accept = expected_accept();
@@ -403,14 +399,14 @@ fn repeated_headers_are_read_carefully() {
         "HTTP/1.1 101 x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: AAAA\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
     );
     assert!(connect(vec![Some(bad.into_bytes())]).is_err());
-    // Chrome の返事の形
+    // Chrome の応答の形
     let chrome = format!(
         "HTTP/1.1 101 WebSocket Protocol Handshake\r\nUpgrade: WebSocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
     );
     assert!(connect(vec![Some(chrome.into_bytes())]).is_ok());
 }
 
-/// メッセージが 64 MiB を超えれば誤り（分割を継いだ長さで）。メッセージを返す前に断る。
+/// メッセージが 64 MiB を超えればエラー（分割を継いだ長さで）。メッセージを返す前に拒否する。
 #[test]
 fn messages_are_limited() {
     let part = vec![b'a'; MAX_FRAME];
@@ -433,7 +429,7 @@ fn random_bytes_never_panic() {
         let n = (r.next_u32() % 400) as usize;
         let mut body: Vec<u8> = (0..n).map(|_| r.next_u32() as u8).collect();
         if r.next_u32().is_multiple_of(2) && !body.is_empty() {
-            // 頭のビットを読める形に寄せる（マスクなし・予約なし）
+            // ヘッダのビットを読める形に寄せる（マスクなし・予約なし）
             body[0] &= 0x8F;
             if body.len() > 1 {
                 body[1] &= 0x7F;
@@ -453,7 +449,7 @@ fn random_bytes_never_panic() {
     }
 }
 
-/// 本物の tungstenite のサーバーと話す：握手、テキストの行き来、サーバーの分割したメッセージ・ping・close。
+/// 本物の tungstenite のサーバーと話す：ハンドシェイク、テキストの行き来、サーバーの分割したメッセージ・ping・close。
 #[test]
 fn talks_to_a_tungstenite_server() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -493,7 +489,7 @@ fn talks_to_a_tungstenite_server() {
             "{pong:?}"
         );
         ws.close(None).unwrap();
-        // close の返事
+        // close の応答
         let end = ws.read();
         (got, format!("{end:?}"))
     });

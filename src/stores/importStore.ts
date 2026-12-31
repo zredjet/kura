@@ -10,7 +10,7 @@ import {
 type Phase = 'idle' | 'checking' | 'sheet';
 
 interface ImportState {
-  /** ファイルをウィンドウの上でドラッグ中か（重ね表示）。 */
+  /** ファイルをウインドウの上でドラッグ中か（重ね表示）。 */
   dragging: boolean;
   phase: Phase;
   paths: string[];

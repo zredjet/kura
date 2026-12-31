@@ -364,7 +364,7 @@
   background: var(--stroke-2);
 }
 
-/* 道具組ポップオーバー */
+/* ツールグループポップオーバー */
 
 .toolGroupPopover {
   position: fixed;

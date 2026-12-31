@@ -1,7 +1,7 @@
 //! 文書を DB に内容アドレスの部品で置くための分け方とつなぎ方（docs/editing.md §4.4。M12 の段 2）。
 //!
-//! 筆の点の多い文書を版ごとに丸ごと持つと、容量が保存の回数に比例して増える。そこで文書を 3 種類の部品に分け、同じ中身の
-//! 部品は 1 つだけ持つ（追記した版どうしで、前の切れ目とほかのノードを共有する）。形は凍結（`parts_format_is_frozen`。E34）：
+//! ブラシの点の多い文書をバージョンごとに丸ごと持つと、容量が保存の回数に比例して増える。そこで文書を 3 種類の部品に分け、同じ内容の
+//! 部品は 1 つだけ持つ（追記したバージョンどうしで、前の切れ目とほかのノードを共有する）。形は凍結（`parts_format_is_frozen`。E34）：
 //!
 //! | 部品 | 本文 | ドメイン | 子 |
 //! |---|---|---|---|
@@ -12,8 +12,8 @@
 //! - 本文は正規の JSON（`digest::canonical_json`）、ダイジェストは `Hasher::new(<ドメイン>).bytes_with_len(本文)`。
 //! - 切る規則：ノードの `params` の最上位の値のうち、要素が [`PART_CHUNK`] を超える配列を、位置 0 から 64 個ずつ切る。登録表に
 //!   依らない（`Engine` なしで呼べる）。64 個以下の配列は切らない。切れ目の境界は追記だけの配列（`session::log::CHUNK`）と同じ。
-//! - つなぐとき（[`join`]）は、各部品の本文からダイジェストを求め直して照らし、本文が正規の JSON であること・`count` と切れ目の
-//!   数と長さ・殻が `[]` であること・切っていない長い配列がないことを確かめる（同じ文書は必ず同じ根になり、根が同じなら文書も
+//! - つなぐとき（[`join`]）は、各部品の本文からダイジェストを求め直して照合し、本文が正規の JSON であること・`count` と切れ目の
+//!   数と長さ・シェルが `[]` であること・切っていない長い配列がないことを確認する（同じ文書は必ず同じルートになり、ルートが同じなら文書も
 //!   同じ）。壊れていれば `Invalid`（`BadGraph`）。出来たバイト列は文書の読み込み（`Engine::load`）に通して使う。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,20 +24,20 @@ use crate::digest::{Digest, Hasher, canonical_json, canonical_len_within};
 use crate::doc::{Graph, MAX_DOC_BYTES};
 use crate::error::{EngineError, Issue, IssueCode, Issues};
 
-/// 切れ目 1 つの要素の数（凍結。追記だけの配列 `session::log::CHUNK` と同じ値。テストで照らす）。
+/// 切れ目 1 つの要素の数（凍結。追記だけの配列 `session::log::CHUNK` と同じ値。テストで照合する）。
 pub const PART_CHUNK: usize = 64;
 
 /// ノードの部品で、切った引数の切れ目を書く最上位のキー（ノードの型は知らない項目を受け付けないので、項目とぶつからない）。
 const CHUNKS_KEY: &str = "$chunks";
 
-/// つなぐときに読む本文の合計の上限（バイト）。同じ切れ目を何度も参照して膨らませる部品の組を、組み立てる前に断る。
-/// 出来上がる文書は参照した本文の合計より小さいので、上限の文書（`MAX_DOC_BYTES`）に参照の 16 進の分を足しても収まる 2 倍。
+/// つなぐときに読む本文の合計の上限（バイト）。同じ切れ目を何度も参照して膨らませる部品の組を、組み立てる前に拒否する。
+/// 出来上がる文書は参照した本文の合計より小さいので、上限の文書（`MAX_DOC_BYTES`）に参照の 16 進の部分を足しても収まる 2 倍。
 const JOIN_BUDGET: usize = 2 * MAX_DOC_BYTES;
 
 /// 部品の種類（DB の `edit_objects.kind`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PartKind {
-    /// 文書（根）。
+    /// 文書（ルート）。
     Doc,
     /// ノード。
     Node,
@@ -55,7 +55,7 @@ impl PartKind {
         }
     }
 
-    /// DB の名前から戻す（知らない名前は None）。
+    /// DB の名前から戻す（未知の名前は None）。
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "doc" => Some(Self::Doc),
@@ -89,7 +89,7 @@ pub struct Part {
 /// 文書を分けた部品の組。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocParts {
-    /// 根（doc の部品）のダイジェスト。
+    /// ルート（doc の部品）のダイジェスト。
     pub root: Digest,
     /// 子が先に並ぶ（親を書くときには子が書いてある）。同じダイジェストの部品は 1 つだけ。
     pub parts: Vec<Part>,
@@ -100,7 +100,7 @@ pub fn part_digest(kind: PartKind, body: &[u8]) -> Digest {
     Hasher::new(kind.domain()).bytes_with_len(body).finish()
 }
 
-/// 文書を部品に分ける。保存の形（正規の JSON）にできない文書（大きさ・深さ・有限でない数）は、文書の保存と同じく断る。
+/// 文書を部品に分ける。保存の形（正規の JSON）にできない文書（大きさ・深さ・有限でない数）は、文書の保存と同じく拒否する。
 pub fn split(g: &Graph) -> Result<DocParts, EngineError> {
     canonical_len_within(g, MAX_DOC_BYTES).map_err(|e| match e {
         EngineError::Limit(m) => EngineError::Limit(format!("文書を部品に分けられません：{m}")),
@@ -175,7 +175,7 @@ pub fn split(g: &Graph) -> Result<DocParts, EngineError> {
 }
 
 /// 部品をつないで、文書の正規の JSON のバイト列に戻す（`root` から子をたどる。`parts` にほかの部品があってもよい）。
-/// 部品が足りない・種類が違う・本文がダイジェストと合わない・正規の JSON でない・切れ目の数や長さが合わない・殻が `[]` で
+/// 部品が足りない・種類が違う・本文がダイジェストと合わない・正規の JSON でない・切れ目の数や長さが合わない・シェルが `[]` で
 /// ない・切っていない長い配列があれば `Invalid`（`BadGraph`）、大きすぎれば `Limit`。
 pub fn join(
     root: &Digest,
@@ -208,7 +208,7 @@ pub fn join(
             }
         };
         if let Some(Value::Object(params)) = node.get(CHUNKS_KEY_PARAMS) {
-            // 切っていない長い配列は、分けた形として正しくない（同じ文書が別の根になる）
+            // 切っていない長い配列は、分けた形として正しくない（同じ文書が別のルートになる）
             if let Some((name, _)) = params
                 .iter()
                 .find(|(_, v)| matches!(v, Value::Array(a) if a.len() > PART_CHUNK))
@@ -230,7 +230,7 @@ pub fn join(
                     Some(Value::Array(shell)) if shell.is_empty() => *shell = items,
                     _ => {
                         return Err(bad(format!(
-                            "ノードの部品 {digest} の引数 {name} の殻が [] ではありません"
+                            "ノードの部品 {digest} の引数 {name} のシェルが [] ではありません"
                         )));
                     }
                 }
@@ -252,7 +252,7 @@ pub fn join(
 /// ノードの引数のキー。
 const CHUNKS_KEY_PARAMS: &str = "params";
 
-/// 引数 1 つの切れ目を読んで、元の配列に戻す（`count` と切れ目の数・長さを照らす）。
+/// 引数 1 つの切れ目を読んで、元の配列に戻す（`count` と切れ目の数・長さを照合する）。
 fn read_chunks(
     node: &Digest,
     name: &str,
@@ -340,7 +340,7 @@ fn read_object(
     }
 }
 
-/// 部品を 1 つ読む：あること・種類・本文からのダイジェスト・本文が正規の JSON であることを確かめる。
+/// 部品を 1 つ読む：あること・種類・本文からのダイジェスト・本文が正規の JSON であることを確認する。
 fn read_part(
     digest: &Digest,
     kind: PartKind,
@@ -435,7 +435,7 @@ mod tests {
             .collect()
     }
 
-    /// 筆を `strokes` 本持つ描画のノードと、短い引数のノードの文書（スキーマ 3・規則 1 の形を手で組む）。
+    /// ブラシを `strokes` 本持つ描画のノードと、短い引数のノードの文書（スキーマ 3・規則 1 の形を手動で組み立てる）。
     fn doc_with(strokes: usize) -> Graph {
         let actions: Vec<Value> = (0..strokes)
             .map(|i| json!({ "t": "dot", "x": i, "y": i % 7, "c": [255, 0, 0, 255] }))
@@ -508,7 +508,7 @@ mod tests {
             let mut want_loaded = g.clone();
             want_loaded.schema = crate::doc::SCHEMA;
             assert_eq!(crate::doc::load(&joined).unwrap(), want_loaded);
-            // 子が先・同じダイジェストは 1 つ・根は最後
+            // 子が先・同じダイジェストは 1 つ・ルートは最後
             let mut seen = BTreeSet::new();
             for p in &parts.parts {
                 for c in &p.children {
@@ -560,7 +560,7 @@ mod tests {
         );
     }
 
-    /// 追記した版どうしで、前の切れ目を共有する：200 本 → 210 本で新しい部品は最後の切れ目・描画のノード・根だけ。
+    /// 追記したバージョンどうしで、前の切れ目を共有する：200 本 → 210 本で新しい部品は最後の切れ目・描画のノード・ルートだけ。
     #[test]
     fn appending_shares_all_but_the_last_chunk() {
         let before = split(&doc_with(200)).unwrap();
@@ -575,7 +575,7 @@ mod tests {
         assert_eq!(new, vec![PartKind::Chunk, PartKind::Node, PartKind::Doc]);
     }
 
-    /// 部品の形は凍結（E34）。ドメイン・切れ目の長さ・キーの名前・子の並びを変えると、DB に置いた文書と根が合わなくなる。
+    /// 部品の形は凍結（E34）。ドメイン・切れ目の長さ・キーの名前・子の並びを変えると、DB に置いた文書とルートが合わなくなる。
     #[test]
     fn parts_format_is_frozen() {
         let parts = split(&doc_with(130)).unwrap();
@@ -616,7 +616,7 @@ mod tests {
                 }
                 other => panic!("{what}: {other:?}"),
             };
-        // 足りない部品（根・ノード・切れ目）
+        // 足りない部品（ルート・ノード・切れ目）
         for gone in [parts.root, node_digest, chunk_digest] {
             let mut m = map.clone();
             m.remove(&gone);
@@ -630,7 +630,7 @@ mod tests {
         let mut m = map.clone();
         m.get_mut(&chunk_digest).unwrap().0 = PartKind::Node;
         invalid(&m, &parts.root, "種類の違い");
-        // 本文を書き換えて、ダイジェストも合わせ直した部品（count の違い・殻が [] でない・正規でない・切っていない長い配列・
+        // 本文を書き換えて、ダイジェストも合わせ直した部品（count の違い・シェルが [] でない・正規でない・切っていない長い配列・
         // 切れ目の長さの違い）
         let node_body: Value = serde_json::from_slice(&map[&node_digest].1).unwrap();
         let rewrite =
@@ -651,11 +651,11 @@ mod tests {
                 Box::new(|v: &mut Value| v[CHUNKS_KEY]["actions"]["count"] = json!(64)),
             ),
             (
-                "殻が [] でない",
+                "シェルが [] でない",
                 Box::new(|v: &mut Value| v["params"]["actions"] = json!([1])),
             ),
             (
-                "殻がない",
+                "シェルがない",
                 Box::new(|v: &mut Value| {
                     v["params"].as_object_mut().unwrap().remove("actions");
                 }),
@@ -711,7 +711,7 @@ mod tests {
         );
     }
 
-    /// ノードの部品を `body` に差し替え、根もそれを指すように作り直した組。
+    /// ノードの部品を `body` に差し替え、ルートもそれを指すように作り直した組。
     fn node_swap(
         parts: &DocParts,
         map: &BTreeMap<Digest, (PartKind, Vec<u8>)>,
@@ -730,7 +730,7 @@ mod tests {
         (root, m)
     }
 
-    /// ChaCha8 で作った文書を分けてつなぐと戻り、部品を壊すと（足りない・本文を 1 バイト変える・種類を変える）落ちずに断る。
+    /// ChaCha8 で作った文書を分けてつなぐと戻り、部品を壊すと（足りない・本文を 1 バイト変える・種類を変える）落ちずに拒否する。
     #[test]
     fn random_documents_round_trip_and_random_damage_is_refused() {
         let mut r: ChaCha8Rng = crate::determinism::rng(0xD0C5);
@@ -783,7 +783,7 @@ mod tests {
         }
     }
 
-    /// 同じ切れ目を何度も参照して膨らませる組は、組み立てる前に上限で断る。
+    /// 同じ切れ目を何度も参照して膨らませる組は、組み立てる前に上限で拒否する。
     #[test]
     fn amplification_is_limited() {
         let big = Value::Array(

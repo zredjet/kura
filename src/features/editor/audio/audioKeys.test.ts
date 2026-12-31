@@ -60,7 +60,7 @@ describe('音声エディタのキー', () => {
     expect(store.toggleAB).toHaveBeenCalled();
   });
 
-  it('S T F R で道具、I・O で始め・終わり', () => {
+  it('S T F R でツール、I・O で始め・終わり', () => {
     press('s');
     press('t');
     press('F', { shiftKey: false });
@@ -139,7 +139,7 @@ describe('音声エディタのキー', () => {
     expect(editorSelectAll()).toBe(false);
   });
 
-  it('⌘1・⌘2 で波形・スペクトル。スペクトルのときの ⌘0・⌘± は波形の窓を動かさない（M17 段 5）', () => {
+  it('⌘1・⌘2 で波形・スペクトル。スペクトルのときの ⌘0・⌘± は波形の範囲を動かさない（M17 段 5）', () => {
     store.useAudioStore.setState({ face: 'wave' });
     expect(press('2', { metaKey: true, code: 'Digit2' })).toBe(true);
     expect(store.useAudioStore.getState().face).toBe('spectrum');
@@ -165,7 +165,7 @@ describe('音声エディタのキー', () => {
     store.useAudioStore.setState({ face: 'wave' });
   });
 
-  it('メニューが押したことにするキー（T・F・L・Space など）は、道具・再生に届かない', () => {
+  it('メニューが押したことにするキー（T・F・L・Space など）は、ツール・再生に届かない', () => {
     for (const key of ['t', 'f', 'l', ' ', 's', 'r', 'b', 'i', 'o']) {
       const e = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
       markReplayed(e);

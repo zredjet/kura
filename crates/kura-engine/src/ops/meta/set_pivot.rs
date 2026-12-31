@@ -182,11 +182,11 @@ impl Op for SetPivot {
         base: Option<&Value>,
         cx: &mut ApplyCx<'_>,
     ) -> Option<Result<Applied, EngineError>> {
-        // 画素を読まない（メタデータ・パレットだけを変える）ので、描くタイルを入力から共有した値に `apply` を当てる
+        // 画素を読まない（メタデータ・パレットだけを変える）ので、描くタイルを入力から共有した値に `apply` を適用する
         Some(splice_value(inputs[0], tiles, base).and_then(|v| Self::apply(p, &[&v], cx)))
     }
 
-    // 段 10：プレビューの段。画素は描かず、ピボットを段の座標で書く（段の入力に収める。docs/editing.md §12.7）
+    // 段 10：プレビューのレベル。画素は描かず、ピボットをレベルの座標で書く（レベルの入力に収める。docs/editing.md §12.7）
     fn preview(_p: &SetPivotParams) -> Preview {
         Preview::Skip
     }

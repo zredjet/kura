@@ -1,11 +1,11 @@
-//! アンカー（docs/editing.md §9.4。`codec::anchor`）の約束を、外から確かめる。
+//! アンカー（docs/editing.md §9.4。`codec::anchor`）の規約を、外から確認する。
 //!
-//! - 往復：実際のデコーダの値（再現を約束しない SVG と、非可逆の音声の例として Vorbis・AAC）と、ChaCha8 でランダムに作った値（画素の形式・フレームの
+//! - 往復：実際のデコーダの値（再現を保証しない SVG と、非可逆の音声の例として Vorbis・AAC）と、ChaCha8 でランダムに作った値（画素の形式・フレームの
 //!   列・音声・メタデータ）で、`write → verify → read` の値のダイジェストが元の読み取りの記録と同じ。
-//! - 凍結したアンカー（`fixtures/anchor-v1-*`）：版 1 の入れ物を、今の読み手が同じ値に読む（アンカーは消えないので、
-//!   書き手を変えても古いアンカーを読み続ける）。足りなければ `KURA_BLESS=1` で作る（作ったものは変えない）。
+//! - 凍結したアンカー（`fixtures/anchor-v1-*`）：バージョン 1 のコンテナを、今のリーダーが同じ値に読む（アンカーは消えないので、
+//!   ライターを変えても古いアンカーを読み続ける）。足りなければ `KURA_BLESS=1` で作る（作ったものは変えない）。
 //! - ヘッダの形の凍結：書くヘッダの正規の JSON（形を変えるなら `v` を上げる）。
-//! - 壊れた入力：ChaCha8 で崩したアンカーを `testing::fuzz_decode` に通し、自前のコードの panic・`Internal`・形と中身の
+//! - 壊れた入力：ChaCha8 で崩したアンカーを `testing::fuzz_decode` に通し、自前のコードの panic・`Internal`・形と内容の
 //!   食い違いがない。
 //! - 速さと大きさ（ふだんは回さない）：`cargo test --release -p kura-engine --test suite anchor:: -- --ignored --nocapture`
 
@@ -46,7 +46,7 @@ fn fake_stamp(v: &Value) -> DecodeStamp {
     }
 }
 
-/// 書いて読み直し（`write_verified`）、もう一度読んで、値のダイジェストが記録と同じことを確かめる。
+/// 書いて読み直し（`write_verified`）、もう一度読んで、値のダイジェストが記録と同じことを確認する。
 fn round_trip(v: &Value, stamp: &DecodeStamp) -> Vec<u8> {
     let cx = AnchorContext {
         source: Some(Digest([0xAB; 32])),
@@ -70,8 +70,8 @@ fn fixture(name: &str) -> Vec<u8> {
     .unwrap()
 }
 
-/// 実際のデコーダの値（再現を約束しない SVG と、非可逆の音声の例として Vorbis・AAC。読めたものだけ。Vorbis・AAC は段 9 から
-/// 再現でき、アンカーは要らないが、入れ物の往復の例として使う）：アンカーが要るかは記録の `reproducible` の否定で、メタデータ（`source`・`vorbis:` のタグ・ループ点）ごと往復する。
+/// 実際のデコーダの値（再現を保証しない SVG と、非可逆の音声の例として Vorbis・AAC。読めたものだけ。Vorbis・AAC は段 9 から
+/// 再現でき、アンカーは要らないが、コンテナの往復の例として使う）：アンカーが要るかは記録の `reproducible` の否定で、メタデータ（`source`・`vorbis:` のタグ・ループ点）ごと往復する。
 #[test]
 fn real_decoder_values_round_trip() {
     let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30" viewBox="0 0 8 6"><defs><linearGradient id="g"><stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f" stop-opacity="0.3"/></linearGradient></defs><ellipse cx="4" cy="3" rx="3.3" ry="2.1" fill="url(#g)" transform="rotate(17 4 3)"/></svg>"##.to_vec();
@@ -333,9 +333,9 @@ fn frozen_values() -> Vec<(&'static str, Value)> {
 }
 
 /// 段 9 の検証で足した凍結（作り方。変えない）：コーデックのゴールデン（`anchor-kura-dec@1`）の例の形と、まだ凍結して
-/// いなかった入れ物の形（8 ビットのグレー・RGB(A)・GrayA、Gray16・GrayA16、パレットの静止画、EXIF のない画像（`kuEx`
+/// いなかったコンテナの形（8 ビットのグレー・RGB(A)・GrayA、Gray16・GrayA16、パレットの静止画、EXIF のない画像（`kuEx`
 /// なし）、ICC・EXIF つきのフレームの列、2 チャンネル以下の WAV（拡張形式でない）、6 チャンネル、NaN・±∞）。ゴールデンは
-/// 今の書き手で書いて読むので読み手を固定しない。こちらは決まったバイト列から読めることを守る。
+/// 今のライターで書いて読むのでリーダーを固定しない。こちらは決まったバイト列から読めることを守る。
 fn frozen_values_golden_shapes() -> Vec<(&'static str, Value)> {
     // ゴールデンの `rich` と同じメタデータ（ICC・向き 6 の EXIF・テキスト・スライス）
     let rich = MetaGen {
@@ -494,8 +494,8 @@ fn frozen_values_golden_shapes() -> Vec<(&'static str, Value)> {
         .collect()
 }
 
-/// 中の画素・標本が値と同じか（外のツールで開けることの確かめ。固定の PNG・WAV の読み手は私用のチャンクを知らないので、
-/// 向き・テキストなどのヘッダの値は当てない。画素・ICC・標本だけを比べる。NaN はどれも同じとみなす）。
+/// 中の画素・サンプルが値と同じか（外のツールで開けることの確認。固定の PNG・WAV のリーダーは私用のチャンクを知らないので、
+/// 向き・テキストなどのヘッダの値は適用しない。画素・ICC・サンプルだけを比べる。NaN はどれも同じとみなす）。
 fn same_body(plain: &Value, v: &Value) -> bool {
     let same_sample = |a: &f32, b: &f32| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan());
     match (plain, v) {
@@ -530,7 +530,7 @@ fn frozen_stamp(v: &Value) -> DecodeStamp {
     }
 }
 
-/// 版 1 の入れ物（凍結したファイル）を、今の読み手が同じ値に読む。外のツール（固定の PNG・WAV の読み手）でも開ける。
+/// バージョン 1 のコンテナ（凍結したファイル）を、今のリーダーが同じ値に読む。外のツール（固定の PNG・WAV のリーダー）でも開ける。
 #[test]
 fn frozen_v1_anchors_still_read() {
     #[allow(clippy::disallowed_methods)]
@@ -555,7 +555,7 @@ fn frozen_v1_anchors_still_read() {
         }
         let bytes = std::fs::read(&path).unwrap();
         let r = anchor::read(&mut Cursor::new(&bytes), &Limits::default(), &NoMonitor).unwrap();
-        // NaN を含む音声は PartialEq で等しくならないので、ダイジェスト（NaN をそろえる）とメタデータで照らす
+        // NaN を含む音声は PartialEq で等しくならないので、ダイジェスト（NaN をそろえる）とメタデータで照合する
         assert_eq!(r.value.digest().unwrap(), stamp.value_digest, "{name}");
         assert_eq!(r.value.shape(), v.shape(), "{name}");
         assert_eq!(r.header.decoded, stamp, "{name}");
@@ -574,8 +574,11 @@ fn frozen_v1_anchors_still_read() {
             )
             .unwrap();
         assert_eq!(p.kind(), v.kind(), "{name}");
-        assert!(same_body(&p, &v), "{name}：中の画素・標本が値と違います");
-        // 中のデコーダの識別子は凍結した表のもの。アンカーのデコーダ（コーデックの組の口）でも同じ値
+        assert!(
+            same_body(&p, &v),
+            "{name}：中の画素・サンプルが値と違います"
+        );
+        // 中のデコーダの識別子は凍結した表のもの。アンカーのデコーダ（コーデックセットの API）でも同じ値
         assert!(
             anchor::BODY_DECODERS.contains(&r.header.body.as_str()),
             "{name}"
@@ -632,7 +635,7 @@ fn header_shape_is_frozen() {
     assert!(matches!(r.header.content, AnchorContent::Image { .. }));
 }
 
-/// 固定の段の組：アンカーのデコーダは内部の形式 `anchor` だけを読み、能力の表には出ない。`FileGen::Anchor`（コーデックの
+/// 固定の段のセット：アンカーのデコーダは内部の形式 `anchor` だけを読み、能力の表には出ない。`FileGen::Anchor`（コーデックの
 /// ゴールデン）の値は、作り方の値そのもの。
 #[test]
 fn codec_set_has_the_anchor_decoder() {
@@ -680,7 +683,7 @@ fn codec_set_has_the_anchor_decoder() {
 }
 
 /// ChaCha8 で崩したアンカー（バイトの書き換え・挿入・削除・切り詰め）を `fuzz_decode` に通す：自前のコードの panic・
-/// `Internal`・形と中身の食い違いがない。崩したものは、読めないか、読めたら元と同じ値（ヘッダで照らすため）。
+/// `Internal`・形と内容の食い違いがない。崩したものは、読めないか、読めたら元と同じ値（ヘッダで照合するため）。
 #[test]
 fn mutated_anchors_never_panic() {
     let seeds: Vec<Vec<u8>> = frozen_values()
@@ -732,7 +735,7 @@ fn mutated_anchors_never_panic() {
     }
 }
 
-/// 上限：アンカーを読むときも、呼び手の上限（形・メタデータ）で断る。
+/// 上限：アンカーを読むときも、呼び出し側の上限（形・メタデータ）で拒否する。
 #[test]
 fn reading_respects_limits() {
     let (_, v) = frozen_values().remove(0);
@@ -824,7 +827,7 @@ fn bench_anchor_sizes() {
     }
 }
 
-/// 値を作業用の f32 WAV に流して書き、封をしたもの（M13 段 2）。
+/// 値を作業用の f32 WAV にストリーミングで書き、封をしたもの（M13 段 2）。
 fn sealed(v: &Value, stamp: &DecodeStamp, cx: &AnchorContext) -> Vec<u8> {
     use kura_engine::audio::stream::{AudioSink, StreamEnd, StreamInfo, stream_value};
     use kura_engine::codec::DecodeSink;
@@ -853,7 +856,7 @@ fn sealed(v: &Value, stamp: &DecodeStamp, cx: &AnchorContext) -> Vec<u8> {
         }
     }
     let Value::Audio(a) = v else { panic!() };
-    // 前の中身が残る書き先でも、頭から書き直す
+    // 前の内容が残る書き先でも、先頭から書き直す
     let mut w = F32WavWriter::new(Cursor::new(vec![9u8; 100_000]));
     let mut feed = Feed(&mut w, 0);
     stream_value(a, None, &mut feed, &NoMonitor).unwrap();
@@ -872,7 +875,7 @@ fn sealed(v: &Value, stamp: &DecodeStamp, cx: &AnchorContext) -> Vec<u8> {
 }
 
 /// E42（M13 段 2）：封をした作業用の f32 WAV は、同じ値を `anchor::write` で書いたものとバイト単位で同じ。`open_source` で
-/// 読むと同じ値・同じ記録になり、`verify_stream` が通る。標本を壊したアンカー・記録の違うものは `AnchorBroken`。
+/// 読むと同じ値・同じ記録になり、`verify_stream` が通る。サンプルを壊したアンカー・記録の違うものは `AnchorBroken`。
 #[test]
 fn sealed_work_file_equals_anchor_write() {
     use kura_engine::error::Mismatch;
@@ -962,7 +965,7 @@ fn sealed_work_file_equals_anchor_write() {
             anchor::verify_stream(&opener, &other, &Limits::default(), &NoMonitor),
             Err(EngineError::Mismatch(Mismatch::AnchorBroken { .. }))
         ));
-        // 標本を壊したもの（data の頭の標本）
+        // サンプルを壊したもの（data の先頭のサンプル）
         let Value::Audio(a) = &v else { panic!() };
         if a.frames() > 0 {
             let mut broken = bytes.as_ref().clone();
@@ -981,8 +984,8 @@ fn sealed_work_file_equals_anchor_write() {
     }
 }
 
-/// E42（M13 段 2）：流れのデコードを作業用の f32 WAV に書いて、読んだ記録で封をすると、デコードした値を `anchor::write` で
-/// 書いたものと同じバイト列になる（Platform の偽のデコーダの読み取りの記録）。
+/// E42（M13 段 2）：ストリーミングデコードを作業用の f32 WAV に書いて、読んだ記録で封をすると、デコードした値を `anchor::write` で
+/// 書いたものと同じバイト列になる（Platform のダミーのデコーダの読み取りの記録）。
 #[test]
 fn streamed_decode_into_the_work_file_is_an_anchor() {
     use kura_engine::codec::wav::F32WavWriter;

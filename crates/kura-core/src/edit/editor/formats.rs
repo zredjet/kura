@@ -1,23 +1,23 @@
-//! 書ける形式の一覧（M13 段 4C。IPC の `edit_formats`。docs/editing.md §14）：保存が `FormatUnavailable` で断られたときに、
+//! 書ける形式の一覧（M13 段 4C。IPC の `edit_formats`。docs/editing.md §14）：保存が `FormatUnavailable` で拒否されたときに、
 //! フロントが形式を選ぶシート（`EditorSheet` の `format`）に使う。
 //!
 //! - 並びはエンジンの形式の表（`codec/formats.rs` の `FORMATS`）の順で、アイテムの種類（今の出力の形が音声なら音声、ほかは
 //!   画像）の行すべて。書けない形式も `available: false` で並べる（MP3 は ffmpeg がなければ書けない、など）。どの形式を
 //!   選択肢に出すかはフロントの形式の表が決める。
-//! - `available` は `edit::save::writable_formats`（その形式の書き手が今の出力の形を書けるか）。保存できるもの（可逆・ループ
+//! - `available` は `edit::save::writable_formats`（その形式のライターが今の出力の形を書けるか）。保存できるもの（可逆・ループ
 //!   点・マーカー・高いビット）は形式の表の `MetaCaps`。
 //! - `fallback` は、今の出力の形式に書けないときに保存が使う代わりの既定（`edit::save::save_format` と同じ：音声は Ogg Vorbis、
 //!   書けなければ WAV、画像は PNG）。今の出力の形式に書ければ None。
 //! - `current` は、今の出力の形式（`save_format` が解いた形式：`Keep` は元の形式（`versions::original` の拡張子。アイテムの
-//!   今の拡張子ではない）、`To` はその形式）。保存が `FormatUnavailable` で断られた直後なら、断った形式。シートの「MP3 では
-//!   保存できません」に使う（G10 の検証の直し）。
-//! - `missing_tool` は、書けない理由が道具のないことか：外部の道具に頼る形式（今は MP3 の ffmpeg だけ）で、その形式の書き手が
-//!   今の組にないとき道具の名前。書き手はあるが今の出力の形（レート・チャンネル数・大きさ）が合わないとき、外部の道具に
-//!   頼らない形式、書けるときは None（G10 の検証の直し）。
-//! - 確かめは保存のジョブと同じ今のコーデックの組（`EngineServices::codecs`。ツールの場所を変えたら作り直した組）で行う
-//!   （エディタを開いたときの組ではない）。出力は確定した頭の文書（保存するもの）。
-//! - 手のあとに読むので、状態の錠の中で文書全体を compile しない（筆 5 万本で 1 回約 290 ms、その間は手と表示が錠で待つ）。出力の
-//!   形は頭の計画から読む（[`head_shape`]）。
+//!   今の拡張子ではない）、`To` はその形式）。保存が `FormatUnavailable` で拒否された直後なら、拒否した形式。シートの「MP3 では
+//!   保存できません」に使う（G10 の検証後の修正）。
+//! - `missing_tool` は、書けない理由がツールのないことか：外部のツールに頼る形式（今は MP3 の ffmpeg だけ）で、その形式のライターが
+//!   今の組にないときツールの名前。ライターはあるが今の出力の形（レート・チャンネル数・大きさ）が合わないとき、外部のツールに
+//!   頼らない形式、書けるときは None（G10 の検証後の修正）。
+//! - 確認は保存のジョブと同じ今のコーデックセット（`EngineServices::codecs`。ツールの場所を変えたら作り直した組）で行う
+//!   （エディタを開いたときの組ではない）。出力は確定したヘッドの文書（保存するもの）。
+//! - 編集操作のあとに読むので、状態のロックの中で文書全体を compile しない（ストローク 5 万本で 1 回約 290 ms、その間は編集操作と表示がロックで待つ）。出力の
+//!   形はヘッドの計画から読む（[`head_shape`]）。
 
 use kura_engine::codec::CodecSet;
 use kura_engine::codec::formats::{FORMATS, MetaCaps};
@@ -36,9 +36,9 @@ pub struct WritableChoice {
     pub format: String,
     /// 代表の拡張子。
     pub ext: String,
-    /// 今のコーデックの組で、今の出力の形を書けるか。
+    /// 今のコーデックセットで、今の出力の形を書けるか。
     pub available: bool,
-    /// 書けない理由が道具のないことなら、その道具（`"ffmpeg"`）。形が合わない・書けるときは None。
+    /// 書けない理由がツールのないことなら、そのツール（`"ffmpeg"`）。形が合わない・書けるときは None。
     pub missing_tool: Option<&'static str>,
     /// 形式の表の保存できるもの。
     pub caps: MetaCaps,
@@ -48,27 +48,27 @@ pub struct WritableChoice {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditFormats {
     pub formats: Vec<WritableChoice>,
-    /// 今の出力の形式（`Keep` は元の形式、`To` はその形式。保存の確かめが解く形式）。
+    /// 今の出力の形式（`Keep` は元の形式、`To` はその形式。保存の確認が解く形式）。
     pub current: String,
     /// 今の出力の形式に書けないときに保存が使う形式（書ければ None）。
     pub fallback: Option<String>,
 }
 
-/// 書くのに外部の道具が要る形式と、その道具。書き手が組になければ道具がない（MP3 の書き手は
+/// 書くのに外部のツールが要る形式と、そのツール。ライターが組になければツールがない（MP3 のライターは
 /// `codec_ext::ffmpeg::Mp3FfmpegEncoder` だけで、ffmpeg が見つからない・libmp3lame がなければ組に足さない）。
 const TOOL_FORMATS: [(&str, &str); 1] = [("mp3", crate::codec_ext::ffmpeg::TOOL)];
 
-/// 形式 `format` を書けない理由が道具のないことなら、その道具（外部の道具に頼る形式で、書き手が組にない）。
+/// 形式 `format` を書けない理由がツールのないことなら、そのツール（外部のツールに頼る形式で、ライターが組にない）。
 fn missing_tool(codecs: &CodecSet, format: &str) -> Option<&'static str> {
     let &(_, tool) = TOOL_FORMATS.iter().find(|(f, _)| *f == format)?;
     let has_writer = codecs.format_caps(format).is_some_and(|c| c.writable());
     (!has_writer).then_some(tool)
 }
 
-/// 開いているエディタの確定した頭の出力（形式の選びと形）で、書ける形式の一覧を作る（モジュールの説明）。
+/// 開いているエディタの確定したヘッドの出力（形式の選びと形）で、書ける形式の一覧を作る（モジュールの説明）。
 pub fn formats(env: &EditorEnv<'_>, session: &str) -> Result<EditFormats, EditorError> {
     let editor = editor_of(env, session)?;
-    // 組は状態の錠の外で取る（最初に使うときは ffmpeg を探して問い合わせる）
+    // 組は状態のロックの外で取る（最初に使うときは ffmpeg を探して問い合わせる）
     let codecs = env.engine.codecs();
     let source = env
         .library
@@ -91,7 +91,7 @@ pub fn formats(env: &EditorEnv<'_>, session: &str) -> Result<EditFormats, Editor
     Ok(formats_for(&codecs, &choice, source, &shape))
 }
 
-/// 確定した頭の最初の出力の形。今の計画か版ごとの計画が頭のものならそれから読み、なければ（プレビューの途中で覚えていない頭など）
+/// 確定したヘッドの最初の出力の形。今の計画かバージョンごとの計画がヘッドのものならそれから読み、なければ（プレビューの途中で保持していないヘッドなど）
 /// 今の計画からの差分で作る（全体を compile しない）。
 pub(super) fn head_shape(editor: &Editor, st: &State) -> Result<Shape, EditorError> {
     let rev = st.session.head_rev();
@@ -196,7 +196,7 @@ mod tests {
     }
 
     /// A17：ffmpeg がない組では、mp3 の元を元の形式のまま保存できない（mp3 は `available: false`、代わりは ogg）。並びは
-    /// 形式の表の音声の行。保存できるものは形式の表のもの。書ける組（偽の ffmpeg）なら mp3 も書けて、代わりは要らない。
+    /// 形式の表の音声の行。保存できるものは形式の表のもの。書ける組（ダミーの ffmpeg）なら mp3 も書けて、代わりは要らない。
     #[test]
     fn mp3_without_ffmpeg_is_unavailable_and_falls_back_to_ogg() {
         let pinned = CodecSet::pinned();
@@ -236,7 +236,7 @@ mod tests {
     }
 
     /// 今の出力の形式（`current`）は Rust が解いた形式：`Keep` は元の形式（今の拡張子ではない）、`To` はその形式。書けても
-    /// 書けなくても同じ（保存の確かめ `save_format` と同じ）。G10 の検証の直し（#4）。
+    /// 書けなくても同じ（保存の確認 `save_format` と同じ）。G10 の検証後の修正（#4）。
     #[test]
     fn current_is_the_format_the_save_resolves() {
         let pinned = CodecSet::pinned();
@@ -261,8 +261,8 @@ mod tests {
         }
     }
 
-    /// 書けない理由（G10 の検証の直し #5）：MP3 の書き手（ffmpeg）が組になければ `missing_tool` は ffmpeg。書き手はあるが
-    /// 形（96 kHz・88.2 kHz・3 チャンネル以上）が合わなければ None（道具を足しても書けない）。外部の道具に頼らない形式・
+    /// 書けない理由（G10 の検証後の修正 #5）：MP3 のライター（ffmpeg）が組になければ `missing_tool` は ffmpeg。ライターはあるが
+    /// 形（96 kHz・88.2 kHz・3 チャンネル以上）が合わなければ None（ツールを足しても書けない）。外部のツールに頼らない形式・
     /// 書ける形式は None。
     #[test]
     fn missing_tool_tells_a_missing_writer_from_a_shape_it_cannot_write() {
@@ -272,7 +272,7 @@ mod tests {
         for id in ["wav", "aiff", "flac", "m4a", "aac", "ogg", "opus"] {
             assert_eq!(row(&f, id).missing_tool, None, "{id}");
         }
-        // 書き手のない組では、形が MP3 で書けないものでも道具がない（道具を足せば、ほかの形なら書ける）
+        // ライターのない組では、形が MP3 で書けないものでもツールがない（ツールを足せば、ほかの形なら書ける）
         let hi = |rate: u32, channels: u16| Shape::Audio {
             rate,
             channels,
@@ -297,7 +297,7 @@ mod tests {
         }
     }
 
-    /// 代わりの既定は保存の確かめ（`save_format`）と同じ：Ogg Vorbis に書けない形（9 チャンネル）は WAV、画像は PNG。
+    /// 代わりの既定は保存の確認（`save_format`）と同じ：Ogg Vorbis に書けない形（9 チャンネル）は WAV、画像は PNG。
     #[test]
     fn fallback_follows_the_save_check() {
         let pinned = CodecSet::pinned();

@@ -1,5 +1,5 @@
 /**
- * 当てるシート・結果のシート・まとめて 1 つにするシートで使う部品と純粋な関数（M14 段 7）：理由の見出し・形・失うもの・
+ * 適用するシート・結果のシート・まとめて 1 つにするシートで使う部品と純粋な関数（M14 段 7）：理由の見出し・形・失うもの・
  * 読む値の例・先頭のアイテムの名前・一覧で選ぶ。
  */
 
@@ -18,7 +18,7 @@ import styles from './Recipes.module.css';
 
 const t = ja.batch;
 
-/** 理由の見出し（知らない code は Rust の言葉か code のまま）。 */
+/** 理由の見出し（未知の code は Rust の言葉か code のまま）。 */
 export function codeLabel(code: string | null, message?: string | null): string {
   if (code && t.codes[code]) return t.codes[code];
   return message || code || '';
@@ -137,7 +137,7 @@ export function ItemNames({ ids }: { ids: readonly number[] }) {
   );
 }
 
-/** アイテムをすべての一覧で選ぶ（シートは呼び手が閉じる）。 */
+/** アイテムをすべての一覧で選ぶ（シートは呼び出し側が閉じる）。 */
 export function selectInList(ids: readonly number[]): void {
   if (ids.length === 0) return;
   const view = useViewStore.getState();

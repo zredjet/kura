@@ -18,15 +18,15 @@ pub enum CoreError {
     /// この形式・組み合わせは扱えない（書けない出力の形式など。M12 の保存）。
     #[error("扱えません: {0}")]
     Unsupported(String),
-    /// 保存の出力をこの形式に書けない（書き手がない・知らない形式。code は `Unsupported` と同じ。一括は上書きなら
-    /// FormatUnavailable で飛ばし、別名なら代わりの形式で書く。元を読めないときの `Unsupported` と分ける。M14 段 4）。
+    /// 保存の出力をこの形式に書けない（書き込み側がない・未知の形式。code は `Unsupported` と同じ。一括は上書きなら
+    /// FormatUnavailable でスキップし、別名なら代わりの形式で書く。元を読めないときの `Unsupported` と分ける。M14 段 4）。
     #[error("扱えません: {0}")]
     Unwritable(String),
     /// 文書がこの入力に合わない（推論できず描けない・アイテムの種類を変える出力の形式。code は `Invalid` と同じ。一括は
-    /// このアイテムに当てられない手として NotApplicable で飛ばす。元を読めない・壊れているときの `Invalid` と分ける。M14 段 4）。
+    /// このアイテムに適用できない編集操作として NotApplicable でスキップする。元を読めない・壊れているときの `Invalid` と分ける。M14 段 4）。
     #[error("入力が正しくありません: {0}")]
     Unfit(String),
-    /// 記録と食い違う（途中の版を作り直した値が版の記録と合わない・アンカーが壊れているなど。M12 の保存）。
+    /// 記録と食い違う（途中のバージョンを作り直した値がバージョンの記録と合わない・アンカーが壊れているなど。M12 の保存）。
     #[error("記録と食い違います: {0}")]
     Mismatch(String),
     /// 混んでいる（同じアイテムの保存が終わっていないなど。待ってやり直せば通りうる。M12 の保存）。
@@ -41,7 +41,7 @@ pub enum CoreError {
     )]
     NoSpace { needed: u64, available: u64 },
     /// 中止した（ジョブの一時停止・中止の指示で、途中で止めた。作業用の PCM を書く途中など。M13 段 3。ジョブは止め方
-    /// （一時停止・中止）に写す）。
+    /// （一時停止・中止）に変換する）。
     #[error("中止しました")]
     Canceled,
     /// ファイル操作の失敗。
@@ -62,48 +62,48 @@ pub enum CoreError {
     /// 外部ツールが失敗した（画面に出す説明）。
     #[error("{0}")]
     Tool(String),
-    /// ライブラリの DB を新しい版にできなかった（開くのを失敗にする。画面に出す説明）。
+    /// ライブラリの DB を新しいバージョンにできなかった（開くのを失敗にする。画面に出す説明）。
     #[error("{0}")]
     Upgrade(#[from] UpgradeError),
     /// ほかのアプリ（プロセス）が同じライブラリを開いている（ライブラリのロック `library.lock` を取れない。
-    /// `library::LibraryLock`。開く側は何もせずに断る）。
+    /// `library::LibraryLock`。開く側は何もせずに拒否する）。
     #[error(
         "このライブラリはほかのアプリで開かれています。同じライブラリを 2 つのアプリで同時に開くことはできません。もう一方を終了してから開き直してください"
     )]
     LibraryInUse,
 }
 
-/// ライブラリの DB を新しい版にできなかった理由（docs/data-model.md §5）。当てる前に断ったもの（`Newer`・`NoSpace`・
-/// `Backup*`）はライブラリを変えていない。当てる途中の失敗（`Apply*`）は、失敗した 1 つだけが戻り、それより前に当てたものは
-/// 残る（`reached` が `from` より大きければ途中の版）。
+/// ライブラリの DB を新しいバージョンにできなかった理由（docs/data-model.md §5）。適用する前に拒否したもの（`Newer`・`NoSpace`・
+/// `Backup*`）はライブラリを変えていない。適用する途中の失敗（`Apply*`）は、失敗した 1 つだけが戻り、それより前に適用したものは
+/// 残る（`reached` が `from` より大きければ途中のバージョン）。
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum UpgradeError {
-    /// DB の方が新しい（新しい版の Kura で作られた）。
+    /// DB の方が新しい（新しいバージョンの Kura で作られた）。
     #[error(
-        "このライブラリは新しい版の Kura で作られています（スキーマ {found}。この Kura が扱えるのは {supported} まで）。Kura を新しくしてから開いてください"
+        "このライブラリは新しいバージョンの Kura で作られています（スキーマ {found}。この Kura が扱えるのは {supported} まで）。Kura を新しくしてから開いてください"
     )]
     Newer { found: usize, supported: usize },
-    /// 当てる前に確かめた空きが、見積もり（`library::upgrade::space_needed`）に足りない（バックアップも取っていない）。
+    /// 適用する前に確認した空きが、見積もり（`library::upgrade::space_needed`）に足りない（バックアップも取っていない）。
     #[error(
-        "ディスクの空き容量が足りないため、ライブラリを新しい版にできません。あと約 {} MB の空きを作ってから開き直してください（ライブラリは変えていません。要る空きは約 {} MB、いまの空きは約 {} MB）",
+        "ディスクの空き容量が足りないため、ライブラリを新しいバージョンにできません。あと約 {} MB の空きを作ってから開き直してください（ライブラリは変えていません。要る空きは約 {} MB、いまの空きは約 {} MB）",
         megabytes(.needed.saturating_sub(*.available)),
         megabytes(*.needed),
         megabytes(*.available)
     )]
     NoSpace { needed: u64, available: u64 },
-    /// 当てる前のバックアップを作れなかった（ディスクの空きが足りない）。
+    /// 適用する前のバックアップを作れなかった（ディスクの空きが足りない）。
     #[error(
-        "ライブラリを新しい版にする前のバックアップを作れませんでした。ディスクの空き容量が足りません。空きを作ってから開き直してください（ライブラリは変えていません。{detail}）"
+        "ライブラリを新しいバージョンにする前のバックアップを作れませんでした。ディスクの空き容量が足りません。空きを作ってから開き直してください（ライブラリは変えていません。{detail}）"
     )]
     BackupNoSpace { detail: String },
-    /// 当てる前のバックアップを作れなかった。
+    /// 適用する前のバックアップを作れなかった。
     #[error(
-        "ライブラリを新しい版にする前のバックアップを作れませんでした（ライブラリは変えていません。{detail}）"
+        "ライブラリを新しいバージョンにする前のバックアップを作れませんでした（ライブラリは変えていません。{detail}）"
     )]
     Backup { detail: String },
-    /// 当てている途中でディスクの空きが足りなくなった（`migration` は戻した。`from` は当てる前の版、`reached` は今の版）。
+    /// 適用している途中でディスクの空きが足りなくなった（`migration` は戻した。`from` は適用する前のバージョン、`reached` は今のバージョン）。
     #[error(
-        "ディスクの空き容量が足りず、ライブラリを新しい版にできませんでした。空きを作ってから開き直してください（{}）",
+        "ディスクの空き容量が足りず、ライブラリを新しいバージョンにできませんでした。空きを作ってから開き直してください（{}）",
         where_it_stands(*.from, *.reached, .migration, .detail)
     )]
     ApplyNoSpace {
@@ -112,9 +112,9 @@ pub enum UpgradeError {
         from: usize,
         reached: usize,
     },
-    /// 当てられなかった（`migration` は戻した。`from` は当てる前の版、`reached` は今の版）。
+    /// 適用できなかった（`migration` は戻した。`from` は適用する前のバージョン、`reached` は今のバージョン）。
     #[error(
-        "ライブラリを新しい版にできませんでした（{}）",
+        "ライブラリを新しいバージョンにできませんでした（{}）",
         where_it_stands(*.from, *.reached, .migration, .detail)
     )]
     Apply {
@@ -125,20 +125,20 @@ pub enum UpgradeError {
     },
 }
 
-/// 当てる途中で失敗したときの、ライブラリの今の版の説明。前の版から 1 つでも当てていれば、前の版の Kura ではもう開けない
-/// （新しい版のスキーマとして断る）ので、そう言い、当てる前のバックアップの場所を添える。
+/// 適用する途中で失敗したときの、ライブラリの今のバージョンの説明。前のバージョンから 1 つでも適用していれば、前のバージョンの Kura ではもう開けない
+/// （新しいバージョンのスキーマとして拒否する）ので、そう言い、適用する前のバックアップの場所を添える。
 fn where_it_stands(from: usize, reached: usize, migration: &str, detail: &str) -> String {
     if from == 0 {
-        // 新しいライブラリを作っている途中（前の版も当てる前のバックアップもない）
+        // 新しいライブラリを作っている途中（前のバージョンも適用する前のバックアップもない）
         format!(
-            "新しいライブラリを作る途中で止まりました。開き直すと続きを当てます。{migration}：{detail}"
+            "新しいライブラリを作る途中で止まりました。開き直すと続きを適用します。{migration}：{detail}"
         )
     } else if reached > from {
         format!(
-            "途中の版（スキーマ {reached}）まで当てたので、前の版の Kura ではもう開けません。原因を取り除いて開き直すと続きを当てます。当てる前のバックアップがライブラリの backups にあります。{migration}：{detail}"
+            "途中のバージョン（スキーマ {reached}）まで適用したので、前のバージョンの Kura ではもう開けません。原因を取り除いて開き直すと続きを適用します。適用する前のバックアップがライブラリの backups にあります。{migration}：{detail}"
         )
     } else {
-        format!("ライブラリは前の版のまま残っています。{migration}：{detail}")
+        format!("ライブラリは前のバージョンのまま残っています。{migration}：{detail}")
     }
 }
 
@@ -155,7 +155,7 @@ impl UpgradeError {
         }
     }
 
-    /// 当てる前のバックアップの失敗から作る。
+    /// 適用する前のバックアップの失敗から作る。
     pub fn backup(err: &CoreError) -> Self {
         let detail = err.to_string();
         if err.is_no_space() {
@@ -165,7 +165,7 @@ impl UpgradeError {
         }
     }
 
-    /// 当てる失敗から作る（`migration` は失敗したマイグレーションの名前、`from` は当てる前の版、`reached` は失敗したときの版）。
+    /// 適用する失敗から作る（`migration` は失敗したマイグレーションの名前、`from` は適用する前のバージョン、`reached` は失敗したときのバージョン）。
     /// 説明に SQL の本文は入れない（[`CoreError::short`]）。
     pub fn apply(migration: &str, err: &CoreError, from: usize, reached: usize) -> Self {
         let (migration, detail) = (migration.to_string(), err.short());
@@ -335,11 +335,17 @@ mod tests {
             apply.to_string().contains("0007_blobs_and_kinds"),
             "{apply}"
         );
-        assert!(apply.to_string().contains("前の版のまま"), "{apply}");
-        // 途中の版まで当てたら、前の版のままとは言わない
+        assert!(
+            apply.to_string().contains("前のバージョンのまま"),
+            "{apply}"
+        );
+        // 途中のバージョンまで適用したら、前のバージョンのままとは言わない
         let partial = UpgradeError::apply("0009_analysis", &other, 6, 8);
         assert_eq!(partial.kind(), "apply");
-        assert!(!partial.to_string().contains("前の版のまま"), "{partial}");
+        assert!(
+            !partial.to_string().contains("前のバージョンのまま"),
+            "{partial}"
+        );
         assert!(partial.to_string().contains("スキーマ 8"), "{partial}");
         let partial_full = UpgradeError::apply("0009_analysis", &full, 6, 8);
         assert_eq!(partial_full.kind(), "noSpace");
@@ -348,18 +354,18 @@ mod tests {
             "{partial_full}"
         );
         assert!(
-            partial_full.to_string().contains("前の版の Kura"),
+            partial_full.to_string().contains("前のバージョンの Kura"),
             "{partial_full}"
         );
-        // 新しいライブラリ（版 0）は「前の版」・バックアップと言わず、作る途中で止まったと言う（docs/data-model.md §5 の 5・
-        // ADR-156 (4)。M11 の確かめ C3）
+        // 新しいライブラリ（バージョン 0）は「前のバージョン」・バックアップと言わず、作る途中で止まったと言う（docs/data-model.md §5 の 5・
+        // ADR-156 (4)。M11 の確認 C3）
         let fresh = UpgradeError::apply("0009_analysis", &other, 0, 8);
-        assert!(!fresh.to_string().contains("前の版"), "{fresh}");
+        assert!(!fresh.to_string().contains("前のバージョン"), "{fresh}");
         assert!(!fresh.to_string().contains("backups"), "{fresh}");
         assert!(
             fresh
                 .to_string()
-                .contains("新しいライブラリを作る途中で止まりました。開き直すと続きを当てます。0009_analysis："),
+                .contains("新しいライブラリを作る途中で止まりました。開き直すと続きを適用します。0009_analysis："),
             "{fresh}"
         );
         let short = UpgradeError::NoSpace {
@@ -374,6 +380,9 @@ mod tests {
             supported: 9,
         });
         assert_eq!(newer.code(), "Upgrade");
-        assert!(newer.to_string().contains("新しい版の Kura"), "{newer}");
+        assert!(
+            newer.to_string().contains("新しいバージョンの Kura"),
+            "{newer}"
+        );
     }
 }

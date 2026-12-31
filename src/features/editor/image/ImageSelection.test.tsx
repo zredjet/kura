@@ -168,7 +168,7 @@ afterEach(() => {
 });
 
 describe('案 1C：左端縦ガラスツールレール（ImageToolRail）と上部比較バー', () => {
-  it('上部バーは比較カプセルのみになり、左レールに 12 枠（先頭 移動）と 7 道具組（data-key-owner）を置く', () => {
+  it('上部バーは比較カプセルのみになり、左レールに 12 枠（先頭 移動）と 7 ツールグループ（data-key-owner）を置く', () => {
     const { container } = render(
       <>
         <ImageTools />
@@ -196,7 +196,7 @@ describe('案 1C：左端縦ガラスツールレール（ImageToolRail）と上
     }
   });
 
-  it('組ボタンは未選択時クリックで即切替、選択中再クリックでポップオーバー展開・選択記憶する', () => {
+  it('グループボタンは未選択時クリックで即切替、選択中再クリックでポップオーバー展開・選択記憶する', () => {
     render(<ImageToolRail />);
     const shapeBtn = document.querySelector<HTMLButtonElement>('[data-tool-group="shape"]')!;
     // 未選択時クリック → 直近記憶（矩形選択）へ即切替、ポップオーバーは開かない
@@ -204,7 +204,7 @@ describe('案 1C：左端縦ガラスツールレール（ImageToolRail）と上
     expect(useToolStore.getState().tool).toBe('selectRect');
     expect(screen.queryByRole('menu', { name: t.selection.groups.shape })).toBeNull();
 
-    // 選択中の再クリック → ガラス組ポップオーバーを開く
+    // 選択中の再クリック → ガラスグループポップオーバーを開く
     fireEvent.click(shapeBtn);
     const menu = screen.getByRole('menu', { name: t.selection.groups.shape });
     const ellipseItem = within(menu).getByRole('menuitemradio', { name: /楕円選択/ });
@@ -214,7 +214,7 @@ describe('案 1C：左端縦ガラスツールレール（ImageToolRail）と上
     expect(screen.queryByRole('menu', { name: t.selection.groups.shape })).toBeNull();
   });
 
-  it('組ボタンは長押し 320ms・右クリック・キーボード（Space/↓/→）で展開し、Esc で閉じてフォーカス復帰する', () => {
+  it('グループボタンは長押し 320ms・右クリック・キーボード（Space/↓/→）で展開し、Esc で閉じてフォーカス復帰する', () => {
     vi.useFakeTimers();
     render(<ImageToolRail />);
     const pathBtn = document.querySelector<HTMLButtonElement>('[data-tool-group="path"]')!;
@@ -264,7 +264,7 @@ describe('案 1C：左端縦ガラスツールレール（ImageToolRail）と上
     expect(useToolStore.getState().tool).toBe('selectLasso');
   });
 
-  it('複数フレーム画像（ValueKind::Frames）では選択 3 組ボタンを無効化し理由ラベルを添える', () => {
+  it('複数フレーム画像（ValueKind::Frames）では選択 3 グループボタンを無効化し理由ラベルを添える', () => {
     useEditorStore.setState({
       source: { kind: 'frames', width: 64, height: 32, frames: 4, format: 'rgba8', audio: null },
     });
@@ -290,10 +290,10 @@ describe('案 1C：左端縦ガラスツールレール（ImageToolRail）と上
 });
 
 describe('案 2A：下部 2 段ガラスカプセル（ToolSettings）', () => {
-  it('選択範囲がある間だけ上段アクション帯を出し、切り抜き・WB スポイト中は隠す', () => {
+  it('選択範囲がある間だけ上段アクションバーを出し、切り抜き・WB スポイト中は隠す', () => {
     useToolStore.setState({ tool: 'selectRect' });
     const { rerender } = render(<ToolSettings />);
-    // 選択なし：上段アクション帯なし、下段の組み合わせ 4 択と覆いトグルはある
+    // 選択なし：上段アクションバーなし、下段の組み合わせ 4 択とオーバーレイトグルはある
     expect(screen.queryByRole('group', { name: t.selection.actionsLabel })).toBeNull();
     expect(screen.getByRole('group', { name: t.selection.combineLabel })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: t.selection.overlayLabel })).toHaveAttribute(
@@ -305,7 +305,7 @@ describe('案 2A：下部 2 段ガラスカプセル（ToolSettings）', () => {
     fireEvent.click(screen.getByRole('button', { name: t.selection.combine.subtract }));
     expect(useToolStore.getState().selectionCombine).toBe('subtract');
 
-    // 有効な選択範囲が出現 → 上段アクション帯が出る
+    // 有効な選択範囲が出現 → 上段アクションバーが出る
     act(() => {
       imageStoreMod.useImageStore.setState({ selection: ACTIVE_SELECTION });
     });
@@ -325,7 +325,7 @@ describe('案 2A：下部 2 段ガラスカプセル（ToolSettings）', () => {
     fireEvent.click(within(bar).getByRole('button', { name: t.selection.clearLabel }));
     expect(imageStoreMod.clearSelection).toHaveBeenCalledOnce();
 
-    // WB スポイト中はアクション帯を隠す
+    // WB スポイト中はアクションバーを隠す
     act(() => {
       imageStoreMod.useImageStore.setState({ whiteBalancePick: { node: 1, inNodeSpace: false } });
     });
@@ -388,7 +388,7 @@ describe('案 2A：下部 2 段ガラスカプセル（ToolSettings）', () => {
     expect(document.activeElement).toBe(refineBtn);
   });
 
-  it('自動選択は indexed8 で許容差 0 固定・無効になり、筆で選ぶは足す／引く・形・大きさを出す', () => {
+  it('自動選択は indexed8 で許容差 0 固定・無効になり、ブラシで選ぶは足す／引く・形・大きさを出す', () => {
     useToolStore.setState({ tool: 'selectWand', wandTolerance: 40 });
     imageStoreMod.useImageStore.setState({ view: { ...SINGLE_VIEW, format: 'indexed8' } });
     const { rerender } = render(<ToolSettings />);
@@ -424,7 +424,7 @@ describe('案 2A：下部 2 段ガラスカプセル（ToolSettings）', () => {
     fireEvent.blur(crTol);
     expect(imageStoreMod.updateColorRangeSliders).toHaveBeenLastCalledWith(50, 16, false);
 
-    // Major 8: 覆い色調トグル（赤 ⇔ 無彩色暗幕 scrim）が下部カプセルから切り替えられる
+    // Major 8: オーバーレイ色調トグル（赤 ⇔ 無彩色暗幕 scrim）が下部カプセルから切り替えられる
     const toneBtn = screen.getByRole('button', { name: t.selection.overlayToneToScrim });
     expect(toneBtn).toHaveAttribute('aria-pressed', 'false');
     fireEvent.click(toneBtn);
@@ -434,16 +434,16 @@ describe('案 2A：下部 2 段ガラスカプセル（ToolSettings）', () => {
     expect(toneBtn2).toHaveAttribute('aria-pressed', 'true');
   });
 
-  it('筆で選ぶへ入ると覆い表示が自動 ON になり、別道具へ出ると自動分だけ戻る（Q 手動切替は維持）', () => {
+  it('ブラシで選ぶへ入るとオーバーレイ表示が自動 ON になり、別ツールへ出ると自動分だけ戻る（Q 手動切替は維持）', () => {
     imageStoreMod.selectTool('selectBrush');
     expect(imageStoreMod.useImageStore.getState().maskOverlay).toBe(true);
     expect(imageStoreMod.useImageStore.getState().maskOverlayAuto).toBe(true);
 
-    // 別の道具へ出ると自動 ON 分だけ OFF に戻る
+    // 別のツールへ出ると自動 ON 分だけ OFF に戻る
     imageStoreMod.selectTool('selectRect');
     expect(imageStoreMod.useImageStore.getState().maskOverlay).toBe(false);
 
-    // 手動 Q で ON にした場合は筆で選ぶを経由しても ON を維持する
+    // 手動 Q で ON にした場合はブラシで選ぶを経由しても ON を維持する
     imageStoreMod.toggleMaskOverlay();
     expect(imageStoreMod.useImageStore.getState().maskOverlay).toBe(true);
     imageStoreMod.selectTool('selectBrush');
@@ -452,7 +452,7 @@ describe('案 2A：下部 2 段ガラスカプセル（ToolSettings）', () => {
   });
 });
 
-describe('7 選択道具のキャンバスジェスチャ・修飾キー共存・measureInsets.left・WebKit フォーカス同期', () => {
+describe('7 選択ツールのキャンバスジェスチャ・修飾キー共存・measureInsets.left・WebKit フォーカス同期', () => {
   it('measureInsets が左ツールレール幅を left 余白に反映し、キャンバス操作と右パネル行クリックがフォーカスを同期する', () => {
     const exp: EditNodeDto = {
       id: 1,
@@ -598,7 +598,7 @@ describe('7 選択道具のキャンバスジェスチャ・修飾キー共存�
     );
   });
 
-  it('投げ縄・多角形・自動選択・色域選択・筆で選ぶのジェスチャが各確定 API を呼ぶ', () => {
+  it('投げ縄・多角形・自動選択・色域選択・ブラシで選ぶのジェスチャが各確定 API を呼ぶ', () => {
     const { container } = render(<EditorCanvas />);
     const canvas = container.querySelector('canvas')!;
     canvas.setPointerCapture = vi.fn();
@@ -625,7 +625,7 @@ describe('7 選択道具のキャンバスジェスチャ・修飾キー共存�
     fireEvent.pointerDown(canvas, { button: 0, pointerId: 2, clientX: 25, clientY: 5, detail: 0 });
     fireEvent.pointerDown(canvas, { button: 0, pointerId: 2, clientX: 25, clientY: 25, detail: 0 });
     fireEvent.pointerDown(canvas, { button: 0, pointerId: 2, clientX: 25, clientY: 25, detail: 0 });
-    // 同座標の再クリックは重複頂点を積まない
+    // 同座標の再クリックは重複頂点を追加しない
     expect(imageStoreMod.useImageStore.getState().selectionDraft).toEqual(
       expect.objectContaining({
         kind: 'polygon',
@@ -664,7 +664,7 @@ describe('7 選択道具のキャンバスジェスチャ・修飾キー共存�
     fireEvent.pointerDown(canvas, { button: 0, pointerId: 4, clientX: 18, clientY: 22 });
     expect(imageStoreMod.pickColorRangeAt).toHaveBeenCalledWith([18, 22], 'replace');
 
-    // 筆で選ぶ（⌥ 押下開始で一時的に引くモード）
+    // ブラシで選ぶ（⌥ 押下開始で一時的に引くモード）
     useToolStore.setState({
       tool: 'selectBrush',
       selectBrushMode: 'add',
@@ -799,7 +799,7 @@ describe('専用オーバーレイ描画（selectionDraw・SelectionOverlay）',
     expect(incCache.contourRecomputes).toBe(2);
   });
 
-  it('drawSelectionOverlay は白黒 2 重破線・暗幕 scrim 覆い・O(頂点数) 筆プレビューを描画する（M3・Major 8）', () => {
+  it('drawSelectionOverlay は白黒 2 重破線・暗幕 scrim オーバーレイ・O(頂点数) ブラシプレビューを描画する（M3・Major 8）', () => {
     const fillStyles: string[] = [];
     const ctx = {
       setTransform: vi.fn(),
@@ -872,7 +872,7 @@ describe('専用オーバーレイ描画（selectionDraw・SelectionOverlay）',
     expect(ctx.stroke).toHaveBeenCalledTimes(4);
     expect(ctx.setLineDash).toHaveBeenCalledWith([8, 8]);
 
-    // Major 8: maskOverlayTone='scrim' で --mask-overlay-scrim 色を使って覆い表示する
+    // Major 8: maskOverlayTone='scrim' で --mask-overlay-scrim 色を使ってオーバーレイ表示する
     fillStyles.length = 0;
     drawSelectionOverlay({
       ctx,
@@ -1012,7 +1012,7 @@ describe('専用オーバーレイ描画（selectionDraw・SelectionOverlay）',
     expect(imageStoreMod.useImageStore.getState().selection?.active).toBe(true);
     unmount();
 
-    // 4. 筆で選ぶ仮描き単独（選択なし）では 60fps 点線 rAF を回さない
+    // 4. ブラシで選ぶ仮描き単独（選択なし）では 60fps 点線 rAF を回さない
     rafSpy.mockClear();
     imageStoreMod.useImageStore.setState({
       compare: null,

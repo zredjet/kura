@@ -1,5 +1,5 @@
 //! サンプルレート変換の多相 FIR（docs/editing.md §8.3。ADR-138：自前で書く）。式はここで凍結する（変えるなら
-//! `audio.resample` の版を上げる）。
+//! `audio.resample` のバージョンを上げる）。
 //!
 //! - g = gcd(from, to)、L = to / g（相の数）、M = from / g。出力 n の中心の入力の位置 nM/L を、整数の商 i と余り p（相）に
 //!   分ける（u128 で正確に）。
@@ -10,13 +10,13 @@
 //!   窓 w = I0(β·√(1 − x²)) / I0(β)（β = 14.8、|x| ≥ 1 なら 0。I0 は級数）、g = sinc(fc·τ)·w（sinc(u) = sin(πu) / (πu)、
 //!   `math::sin`）。相ごとに Σ_k g（k の順）で割る（直流がちょうど通る）。阻止域は入力・出力の低いほうのナイキストから
 //!   −142 dB 以下、−0.1 dB の点は 0.942·ナイキスト（調べた値。ADR-148）。
-//! - 出力の長さは round_half_even(frames · to / from)（`TimeMap::Rate` の位置の写し方と同じ）。
+//! - 出力の長さは round_half_even(frames · to / from)（`TimeMap::Rate` の位置の写像方法と同じ）。
 
 use crate::error::EngineError;
 use crate::math;
 use crate::monitor::Monitor;
 
-/// 低いほうのレートの標本で数えた核の幅。
+/// 低いほうのレートのサンプルで数えたカーネルの幅。
 pub const KERNEL_WIDTH: u64 = 256;
 /// Kaiser 窓の β。
 pub const BETA: f64 = 14.8;
@@ -70,7 +70,7 @@ pub fn out_frames(frames: u64, from: u32, to: u32) -> Option<u64> {
     u64::try_from(v).ok()
 }
 
-/// 出力の区間 `[n0, n1)` が読む入力の区間（段 10。範囲の逆写しに使う）。`(l, m)` は [`ratio`]、`h` はタップの数の半分。
+/// 出力の区間 `[n0, n1)` が読む入力の区間（段 10。範囲の逆写像に使う）。`(l, m)` は [`ratio`]、`h` はタップの数の半分。
 /// 出力 n は入力 `[⌊nM/L⌋ − h + 1, ⌊nM/L⌋ + h + 1)` を読む（[`Filter::output`]）。0 より前は切る。空なら `(0, 0)`。
 pub fn source_window(l: u64, m: u64, h: u64, n0: u64, n1: u64) -> (u64, u64) {
     if n0 >= n1 || l == 0 {
@@ -82,7 +82,7 @@ pub fn source_window(l: u64, m: u64, h: u64, n0: u64, n1: u64) -> (u64, u64) {
     (lo, hi)
 }
 
-/// 入力の区間 `[a, b)` を読む出力の区間（段 10。変わった区間を前へ写すのに使う。保守的）。空なら `(0, 0)`。
+/// 入力の区間 `[a, b)` を読む出力の区間（段 10。変わった区間を順方向に写像するのに使う。保守的）。空なら `(0, 0)`。
 pub fn dest_window(l: u64, m: u64, h: u64, a: u64, b: u64) -> (u64, u64) {
     if a >= b || m == 0 {
         return (0, 0);
@@ -122,7 +122,7 @@ fn sinc(u: f64) -> f64 {
     }
 }
 
-/// from → to のフィルタを設計する。相ごとに中止を確かめる。
+/// from → to のフィルタを設計する。相ごとに中止を確認する。
 pub fn design(from: u32, to: u32, mon: &dyn Monitor) -> Result<Filter, EngineError> {
     let (l, m) = ratio(from, to);
     let k = taps(from, to);
@@ -169,7 +169,7 @@ pub fn design(from: u32, to: u32, mon: &dyn Monitor) -> Result<Filter, EngineErr
 }
 
 impl Filter {
-    /// 出力 n の値。`win` は入力のチャンネルの `[win_start, win_start + win.len())` を写したもの、`total_len` は入力の
+    /// 出力 n の値。`win` は入力のチャンネルの `[win_start, win_start + win.len())` をコピーしたもの、`total_len` は入力の
     /// 長さ。窓は出力 n が読む入力の範囲（`source_window` を入力の長さで切ったもの）を含むこと（足りなければ `Internal`）。
     /// 値は入力全体を渡したとき（`win_start` = 0・`win` = 入力）と同じ：同じ項を同じ順に足す。
     pub fn output_window(
@@ -186,14 +186,14 @@ impl Filter {
         let base = i as i128 - (h - 1);
         let row = &self.coeffs[p * self.k..(p + 1) * self.k];
         let mut acc = 0f64;
-        // 範囲の外の入力（0）は足しても値が変わらない（acc は +0 から始まるので −0 にならない）ので飛ばす
+        // 範囲の外の入力（0）は足しても値が変わらない（acc は +0 から始まるので −0 にならない）のでスキップする
         let lo = (-base).clamp(0, self.k as i128) as usize;
         let hi = (i128::from(total_len) - base).clamp(0, self.k as i128) as usize;
         if hi <= lo {
             return Ok(0.0);
         }
-        // 読む入力はタップ [lo, hi) に当たる連続の区間：窓に入っているかを 1 度だけ確かめ、タップと窓の切れを並べて足す
-        // （タップごとに位置を確かめない。同じ項を同じ順に足すので値は変わらない）
+        // 読む入力はタップ [lo, hi) に該当する連続の区間：窓に入っているかを 1 度だけ確認し、タップと窓の切れを並べて足す
+        // （タップごとに位置を確認しない。同じ項を同じ順に足すので値は変わらない）
         let xs = usize::try_from(base + lo as i128 - i128::from(win_start))
             .ok()
             .and_then(|s| win.get(s..s.checked_add(hi - lo)?));
@@ -282,8 +282,8 @@ mod tests {
         }
     }
 
-    /// 窓を 1 度だけ確かめる `output_window` は、タップごとに位置を確かめて足す形（M13 段 1 の C3 の形）とビット単位で同じで、
-    /// 窓が出力の読む範囲を欠けば `Internal`（検証の直し：内側のループを速くした）。
+    /// 窓を 1 度だけ確認する `output_window` は、タップごとに位置を確認して足す形（M13 段 1 の C3 の形）とビット単位で同じで、
+    /// 窓が出力の読む範囲を欠けば `Internal`（検証後の修正：内側のループを速くした）。
     #[test]
     fn output_window_equals_the_per_tap_reference() {
         let reference = |f: &Filter, win: &[f32], win_start: u64, total: u64, n: u64| {
@@ -333,7 +333,7 @@ mod tests {
                 let win = &plane[a as usize..b as usize];
                 let got = f.output_window(win, a, total, n).unwrap();
                 assert_eq!(got.to_bits(), want.to_bits(), "{from}→{to} n={n} 窓");
-                // 窓が 1 標本欠ける（読む範囲が空でなければ断る）
+                // 窓が 1 サンプル欠ける（読む範囲が空でなければ拒否する）
                 if a < b {
                     let short = &plane[a as usize + 1..b as usize];
                     assert!(f.output_window(short, a + 1, total, n).is_err());
@@ -346,7 +346,7 @@ mod tests {
     /// 係数の表を凍結する（ダイジェスト）。
     #[test]
     fn table_is_frozen() {
-        // 係数は crate::math（libm を固定）だけで作るので、すべてのターゲットで同じ。変われば SRC の版を上げる
+        // 係数は crate::math（libm を固定）だけで作るので、すべてのターゲットで同じ。変われば SRC のバージョンを上げる
         let digest = |from, to| {
             let f = design(from, to, &NoMonitor).unwrap();
             let mut h = crate::digest::Hasher::new("kura-test-resample");

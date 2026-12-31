@@ -1,23 +1,23 @@
-//! 作業用の PCM の置き場（M13 段 2。docs/editing.md §9.11）：直接シークして読めない形式（FLAC・Ogg・m4a・MP3・Platform・
-//! External）の音声を、流して読んで作業用の f32 WAV（アンカーの形。`wav::F32WavWriter` → `anchor::seal_wav`）に書いて
-//! 置き、保存・エディタ（段 3・4）・作り直し・GC の照合が源として使う（`anchor::open_source`）。
+//! 作業用の PCM のストア（M13 段 2。docs/editing.md §9.11）：直接シークして読めない形式（FLAC・Ogg・m4a・MP3・Platform・
+//! External）の音声を、ストリーミングで読んで作業用の f32 WAV（アンカーの形。`wav::F32WavWriter` → `anchor::seal_wav`）に書いて
+//! 置き、保存・エディタ（段 3・4）・作り直し・GC の照合がソースとして使う（`anchor::open_source`）。
 //!
-//! - 置き場は `staging/pcm/`（`staging/engine` の隣）。名前は `<元のハッシュ 64 桁>-<鍵 16 桁>.wav`。鍵は BLAKE3
+//! - ストアは `staging/pcm/`（`staging/engine` の隣）。名前は `<元のハッシュ 64 桁>-<キー 16 桁>.wav`。キーは BLAKE3
 //!   （`kura-pcm-work-v1` ‖ 形式 ‖ 読み方の設定の正規の JSON ‖ デコーダの識別子か "any"）の先頭 8 バイト。書きかけは
 //!   `.part` に書き、封をしてから改名する（見えている `.wav` はいつも封をし終えたもの）。再起動で消えるので `sync_all` しない。
-//! - DB には記録しない：中身から決まる名前で、ライブラリを開くたびに `staging/` ごと消える（`clean_staging`）。版の記録に
+//! - DB には記録しない：内容から決まる名前で、ライブラリを開くたびに `staging/` ごと消える（`clean_staging`）。バージョンの記録に
 //!   入るのはアンカーに昇格したものだけ（段 3）。
-//! - ディスクの空き：要る量（ヘッダ 84 ＋ 形の上限の標本 ＋ メタデータの上限 16 MiB ＋ 余裕 1 GiB）より空きが少なければ、
-//!   書く前に `CoreError::NoSpace`。空きは置き場の存在するいちばん近い祖先で測る（置き場は最初に書くまでない）。空きが
-//!   分からなければ確かめない。書く途中の ENOSPC は `CoreError::Io`（`is_no_space`）。
-//! - 中止（`mon` の中止・デコーダの `Canceled`）は `CoreError::Canceled`（ジョブは一時停止・中止の止め方に写す。M13 段 3）。
+//! - ディスクの空き：要る量（ヘッダ 84 ＋ 形の上限のサンプル ＋ メタデータの上限 16 MiB ＋ 余裕 1 GiB）より空きが少なければ、
+//!   書く前に `CoreError::NoSpace`。空きはストアの存在するいちばん近い祖先で測る（ストアは最初に書くまでない）。空きが
+//!   分からなければ確認しない。書く途中の ENOSPC は `CoreError::Io`（`is_no_space`）。
+//! - 中止（`mon` の中止・デコーダの `Canceled`）は `CoreError::Canceled`（ジョブは一時停止・中止の止め方に変換する。M13 段 3）。
 //!   書きかけの `.part` は消す。
-//! - 作る段の見積もり（計画なし）は [`ensure_estimate`]：実際に読む段のデコーダの流れの作業領域（`CodecSet::shape_path_staged`
-//!   で形を読めた段の `stage_stream_work_bytes`）＋ 窓の作業列 ＋ 値のダイジェスト ＋ 書き手の作業列。呼び手は段ごとに確保し
-//!   直し、形を読めた段で流して読む（`decode` 閉包に `decode_stream_with_path(段の識別子)`。M13 段 2 の検証の直し）。
-//! - 寿命は参照の数で決める：[`WorkHandle`] を落とすと減り、0 になったら、残す印（[`WorkHandle::retain_on_drop`]。一時停止
-//!   した保存。ほかの使い手がまだ持っていても印は覚えておき、取り直せば外す）がなければすぐ消し、あれば残す期限（30 分）まで残す。残すものの合計は min(8 GiB, 空き / 4) までで、古い順に
-//!   消す（[`WorkPcmStore::sweep`]。残す手放しのたびと、GC のジョブの終わりに当てる）。一時停止したまま中止した保存の分は
+//! - 作る段の見積もり（計画なし）は [`ensure_estimate`]：実際に読む段のデコーダのストリームの作業領域（`CodecSet::shape_path_staged`
+//!   で形を読めた段の `stage_stream_work_bytes`）＋ 窓の作業列 ＋ 値のダイジェスト ＋ ライターの作業列。呼び出し側は段ごとに確保し
+//!   直し、形を読めた段でストリーミングで読む（`decode` 閉包に `decode_stream_with_path(段の識別子)`。M13 段 2 の検証後の修正）。
+//! - 寿命は参照の数で決める：[`WorkHandle`] を落とすと減り、0 になったら、残すフラグ（[`WorkHandle::retain_on_drop`]。一時停止
+//!   した保存。ほかの利用側がまだ持っていてもフラグは保持しておき、取り直せば外す）がなければすぐ消し、あれば残す期限（30 分）まで残す。残すものの合計は min(8 GiB, 空き / 4) までで、古い順に
+//!   消す（[`WorkPcmStore::sweep`]。残す手放しのたびと、GC のジョブの終わりに適用する）。一時停止したまま中止した保存の部分は
 //!   中止の後始末で捨てる（[`WorkPcmStore::discard`]）。ライブラリを閉じるときは全部消す（[`WorkPcmStore::clear`]）。
 
 use std::collections::BTreeMap;
@@ -38,22 +38,22 @@ use kura_engine::{EngineError, Limits, Monitor, Shape};
 use crate::library::upgrade::FreeSpaceFn;
 use crate::{CoreError, Result};
 
-/// 置き場の名前（ライブラリの `staging/` の下）。
+/// ストアの名前（ライブラリの `staging/` の下）。
 pub const WORK_PCM_DIR: &str = "pcm";
 /// 手放したものを残す期限（一時停止した保存の再開を待つ）。
 pub const RETAIN_FOR: Duration = Duration::from_secs(30 * 60);
 /// 残すものの合計の上限（空き / 4 とこれの小さいほう）。
 pub const RETAIN_CAP: u64 = 8 << 30;
-/// 空きの確かめで見込む余裕。
+/// 空きの確認で見込む余裕。
 const SPARE: u64 = 1 << 30;
 /// ヘッダ（RIFF・fmt の拡張形式・data）の大きさ。
 const HEADER: u64 = 44 + 40;
 /// アンカーのヘッダ（メタデータ）の上限の見込み。
 const META: u64 = 16 << 20;
 
-/// 作業用の PCM を作る段の見積もり（計画なし。M13 段 3。docs/editing.md §12.10）：実際に読む段のデコーダの流れの作業領域
-/// `decoder_work`（`CodecSet::stage_stream_work_bytes`。読み手が持つ埋め込みの画像などを含む）＋ 窓の作業列（デコードの窓）
-/// ＋ 値のダイジェスト（一括のプールの仕事 `tasks` 個）＋ 書き手の作業列（`F32WavWriter::work_bytes`）。長さが上限しか
+/// 作業用の PCM を作る段の見積もり（計画なし。M13 段 3。docs/editing.md §12.10）：実際に読む段のデコーダのストリームの作業領域
+/// `decoder_work`（`CodecSet::stage_stream_work_bytes`。読み取り側が持つ埋め込みの画像などを含む）＋ 窓の作業列（デコードの窓）
+/// ＋ 値のダイジェスト（一括のプールの処理 `tasks` 個）＋ ライターの作業列（`F32WavWriter::work_bytes`）。長さが上限しか
 /// 分からない形は上限で数える。
 pub fn ensure_estimate(decoder_work: u64, shape: &Shape, tasks: u64) -> u64 {
     let Shape::Audio {
@@ -74,10 +74,10 @@ pub fn ensure_estimate(decoder_work: u64, shape: &Shape, tasks: u64) -> u64 {
         .saturating_add(F32WavWriter::<File>::work_bytes())
 }
 
-/// 作業用の PCM の鍵（元の中身・形式・読み方・デコーダ）。
+/// 作業用の PCM のキー（元の内容・形式・読み方・デコーダ）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorkKey {
-    /// 元の中身のハッシュ。
+    /// 元の内容のハッシュ。
     pub source: [u8; 32],
     /// 形式の ID。
     pub format: String,
@@ -88,7 +88,7 @@ pub struct WorkKey {
 }
 
 impl WorkKey {
-    /// ファイルの名前（`<元のハッシュ 64 桁>-<鍵 16 桁>.wav`）。
+    /// ファイルの名前（`<元のハッシュ 64 桁>-<キー 16 桁>.wav`）。
     pub fn file_name(&self) -> Result<String> {
         let opts = canonical(&self.options)
             .map_err(|e| CoreError::Invalid(format!("読み方の設定を正規の形にできません: {e}")))?;
@@ -108,7 +108,7 @@ impl WorkKey {
 pub struct WorkPcm {
     /// ファイルの場所。
     pub path: PathBuf,
-    /// 元を読んだ記録（封のヘッダに入っている。値のダイジェストは中の標本のもの）。
+    /// 元を読んだ記録（封のヘッダに入っている。値のダイジェストは中のサンプルのもの）。
     pub decoded: DecodeStamp,
     /// 値の形（長さは実際の長さ）。
     pub shape: Shape,
@@ -116,20 +116,20 @@ pub struct WorkPcm {
     pub bytes: u64,
 }
 
-/// 置き場の 1 項目。
+/// ストアの 1 項目。
 struct Entry {
     pcm: Arc<WorkPcm>,
     refs: usize,
-    /// 手放したあと残す期限（参照が 0 で、残す印があったもの）。
+    /// 手放したあと残す期限（参照が 0 で、残すフラグがあったもの）。
     retained_until: Option<Instant>,
     /// 手放した順（古い順に消すため）。
     released_at: u64,
-    /// 参照が 0 になったら残す（一時停止した保存が手放したとき、ほかの使い手（エディタ・試聴）がまだ持っていても立てる。
-    /// 取り直せば外す。M13 段 3 の検証の直し）。
+    /// 参照が 0 になったら残す（一時停止した保存が手放したとき、ほかの利用側（エディタ・試聴）がまだ持っていても立てる。
+    /// 取り直せば外す。M13 段 3 の検証後の修正）。
     retain_at_zero: bool,
 }
 
-/// 置き場の中身（ハンドルと共有する）。
+/// ストアの内容（ハンドルと共有する）。
 struct Inner {
     dir: PathBuf,
     free_space: Mutex<Option<Arc<FreeSpaceFn>>>,
@@ -137,8 +137,8 @@ struct Inner {
     retain_for: Mutex<Duration>,
     /// 書きかけの名前の通し番号・手放した順の番号。
     seq: AtomicU64,
-    /// 書いている途中の作業用の PCM の分（空きの確かめで、並べて書くほかの分を引く。一括の k 本が同時に書く。M14 段 4 の
-    /// 検証の直し）。
+    /// 書いている途中の作業用の PCM の分（空きの確認で、並べて書くほかの書き込みの量を引く。一括の k 本が同時に書く。M14 段 4 の
+    /// 検証後の修正）。
     writing: AtomicU64,
 }
 
@@ -159,9 +159,9 @@ impl Inner {
         self.entries.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// 置き場のボリュームの空き。置き場はまだないことがある（開くたびの staging の掃除で消え、最初の `ensure` で作る）ので、
-    /// 存在するいちばん近い祖先（同じボリュームの staging かライブラリ）で測る（ないパスでは空きを測れず、確かめずに
-    /// 通ってしまうため。M13 段 2 の検証の直し）。
+    /// ストアのボリュームの空き。ストアはまだないことがある（開くたびの staging の掃除で消え、最初の `ensure` で作る）ので、
+    /// 存在するいちばん近い祖先（同じボリュームの staging かライブラリ）で測る（ないパスでは空きを測れず、確認せずに
+    /// 通ってしまうため。M13 段 2 の検証後の修正）。
     fn free(&self) -> Option<u64> {
         let f = self
             .free_space
@@ -172,8 +172,8 @@ impl Inner {
         f(at)
     }
 
-    /// 参照を 1 つ減らす（0 になったら、残す印がなければ消す。印は参照が残っていても覚えておき、最後の参照で効く）。残したときは、期限と残す上限をその場で当てる（[`Inner::sweep`]。
-    /// GC のジョブを待たない。M13 段 3 の検証の直し）。
+    /// 参照を 1 つ減らす（0 になったら、残すフラグがなければ消す。フラグは参照が残っていても保持しておき、最後の参照で効く）。残したときは、期限と残す上限をその場で適用する（[`Inner::sweep`]。
+    /// GC のジョブを待たない。M13 段 3 の検証後の修正）。
     fn release(&self, name: &str, retain: bool) {
         let remove = {
             let mut entries = self.entries();
@@ -250,7 +250,7 @@ fn remove_file(path: &Path) {
     }
 }
 
-/// 作業用の PCM の置き場（モジュールの説明）。
+/// 作業用の PCM のストア（モジュールの説明）。
 pub struct WorkPcmStore {
     inner: Arc<Inner>,
 }
@@ -269,7 +269,7 @@ impl WorkHandle {
         &self.pcm
     }
 
-    /// 源として開く閉包（`anchor::open_source` に渡す）。
+    /// ソースとして開く閉包（`anchor::open_source` に渡す）。
     pub fn opener(&self) -> kura_engine::audio::source::Opener {
         let path = self.pcm.path.clone();
         Arc::new(move || {
@@ -278,7 +278,7 @@ impl WorkHandle {
         })
     }
 
-    /// 手放したあとも残す期限まで残す（一時停止した保存。再開で作り直さない）。ほかの使い手がまだ持っていれば、最後の参照を
+    /// 手放したあとも残す期限まで残す（一時停止した保存。再開で作り直さない）。ほかの利用側がまだ持っていれば、最後の参照を
     /// 落としたときに残す。
     pub fn retain_on_drop(&mut self) {
         self.retain = true;
@@ -291,7 +291,7 @@ impl Drop for WorkHandle {
     }
 }
 
-/// 写すと参照が 1 つ増える（エディタが保存に入力を貸すとき。M13 段 3）。残す印は写さず、取り直したので置き場の印も外す。
+/// コピーすると参照が 1 つ増える（エディタが保存に入力を貸すとき。M13 段 3）。残すフラグはコピーせず、取り直したのでストアのフラグも外す。
 impl Clone for WorkHandle {
     fn clone(&self) -> Self {
         if let Some(e) = self.inner.entries().get_mut(&self.name) {
@@ -318,7 +318,7 @@ impl Drop for Part {
 }
 
 impl WorkPcmStore {
-    /// 置き場 `dir`（`staging/pcm`）と空きを測る関数で作る（まだ何も作らない）。
+    /// ストア `dir`（`staging/pcm`）と空きを測る関数で作る（まだ何も作らない）。
     pub fn new(dir: PathBuf, free_space: Option<Arc<FreeSpaceFn>>) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -332,7 +332,7 @@ impl WorkPcmStore {
         }
     }
 
-    /// 置き場の場所。
+    /// ストアの場所。
     pub fn dir(&self) -> &Path {
         &self.inner.dir
     }
@@ -384,8 +384,8 @@ impl WorkPcmStore {
         Some(self.handle(&name, e))
     }
 
-    /// ディスクの空きを確かめ、書き終えるまでその分を取っておく（形の上限 `bound` の音声を書く前）。要る空きは、この 1 本と、
-    /// 書いている途中のほかの分と、余裕（ほかの分がすでに書いた所も数えるので、多めに見る）。
+    /// ディスクの空きを確認し、書き終えるまでその部分を取っておく（形の上限 `bound` の音声を書く前）。要る空きは、この 1 本と、
+    /// 書いている途中のほかの書き込みの量と、余裕（ほかの書き込みがすでに書いた箇所も数えるので、多めに見る）。
     fn check_space(&self, bound: &Shape) -> Result<Writing<'_>> {
         let Shape::Audio {
             channels, frames, ..
@@ -415,8 +415,8 @@ impl WorkPcmStore {
         Ok(writing)
     }
 
-    /// 鍵 `key` の作業用の PCM を返す。なければ、`decode`（受け手に流して読む。`CodecSet::decode_stream_path` など）で
-    /// `.part` に書き、元の読み取りの記録で封をして改名し、置く。形の上限 `bound` で空きを先に確かめる。
+    /// キー `key` の作業用の PCM を返す。なければ、`decode`（受け手にストリーミングで読む。`CodecSet::decode_stream_path` など）で
+    /// `.part` に書き、元の読み取りの記録で封をして改名し、置く。形の上限 `bound` で空きを先に確認する。
     pub fn ensure(
         &self,
         key: &WorkKey,
@@ -467,7 +467,7 @@ impl WorkPcmStore {
             bytes: stamp.bytes,
         });
         let mut entries = self.inner.entries();
-        // 同じ鍵をほかが先に置いていれば、そちらを使う（こちらの .part は落とすと消える）
+        // 同じキーをほかが先に置いていれば、そちらを使う（こちらの .part は落とすと消える）
         if let Some(e) = entries.get_mut(&name) {
             return Ok(self.handle(&name, e));
         }
@@ -485,12 +485,12 @@ impl WorkPcmStore {
         Ok(h)
     }
 
-    /// 期限を過ぎた・残す上限（min(8 GiB, 空き / 4)）を超えた手放したものを、古い順に消す（残す手放しのたびにも当てる）。
+    /// 期限を過ぎた・残す上限（min(8 GiB, 空き / 4)）を超えた手放したものを、古い順に消す（残す手放しのたびにも適用する）。
     pub fn sweep(&self) {
         self.inner.sweep();
     }
 
-    /// 鍵 `key` の作業用の PCM を捨てる（一時停止したまま中止した保存の後始末。M13 段 3 の検証の直し）：残す印を外し、参照が
+    /// キー `key` の作業用の PCM を捨てる（一時停止したまま中止した保存の後始末。M13 段 3 の検証後の修正）：残すフラグを外し、参照が
     /// なければ消す（参照があれば、最後の参照を落としたときに消える）。なければ何もしない。
     pub fn discard(&self, key: &WorkKey) {
         let Ok(name) = key.file_name() else {
@@ -513,7 +513,7 @@ impl WorkPcmStore {
         }
     }
 
-    /// 全部消す（ライブラリを閉じるとき。ジョブを止めたあと）。空になった置き場も消す。
+    /// 全部消す（ライブラリを閉じるとき。ジョブを止めたあと）。空になったストアも消す。
     pub fn clear(&self) {
         let all: Vec<Entry> = std::mem::take(&mut *self.inner.entries())
             .into_values()
@@ -532,7 +532,7 @@ impl WorkPcmStore {
         match std::fs::remove_dir(&self.inner.dir) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => tracing::debug!(%e, "作業用の PCM の置き場を残しました"),
+            Err(e) => tracing::debug!(%e, "作業用の PCM のストアを残しました"),
         }
     }
 }
@@ -574,7 +574,7 @@ mod tests {
             .0
     }
 
-    /// FLAC を流して読んで置く（読んだ回数を数える）。
+    /// FLAC をストリーミングで読んで置く（読んだ回数を数える）。
     fn ensure(store: &WorkPcmStore, k: &WorkKey, reads: &AtomicU64) -> Result<WorkHandle> {
         let set = CodecSet::pinned();
         let path = fixture("flac-24.flac");
@@ -664,7 +664,7 @@ mod tests {
         assert_ne!(other.file_name().unwrap(), key(1).file_name().unwrap());
     }
 
-    /// 書きかけ（.part）は見える名前にならない：読みが失敗したら .part を残さず、置き場にも入れない。
+    /// 書きかけ（.part）は見える名前にならない：読みが失敗したら .part を残さず、ストアにも入れない。
     #[test]
     fn part_is_never_visible() {
         let d = tempfile::tempdir().unwrap();
@@ -679,7 +679,7 @@ mod tests {
             &bound,
             AnchorContext::default(),
             |sink| {
-                // 途中まで読んだところで、置き場には .part だけがある
+                // 途中まで読んだところで、ストアには .part だけがある
                 let got = set.decode_stream_path(
                     &path,
                     "flac",
@@ -705,7 +705,7 @@ mod tests {
         assert!(store.find(&key(3)).is_none());
     }
 
-    /// M13 段 3：中止（デコーダの `Canceled`・読み終えたあとの `mon` の中止）は `CoreError::Canceled`（ジョブが止め方に写す）。
+    /// M13 段 3：中止（デコーダの `Canceled`・読み終えたあとの `mon` の中止）は `CoreError::Canceled`（ジョブが止め方に変換する）。
     /// 書きかけの .part は残らない。
     #[test]
     fn cancel_is_reported_as_canceled() {
@@ -725,7 +725,7 @@ mod tests {
             &NoMonitor,
         );
         assert!(matches!(r, Err(CoreError::Canceled)), "{:?}", r.err());
-        // 読み終えたあとに中止を頼まれていた
+        // 読み終えたあとに中止を要求されていた
         let stop = kura_engine::monitor::CancelFlag::default();
         stop.cancel();
         let r = store.ensure(
@@ -749,7 +749,7 @@ mod tests {
         assert!(files(&dir).is_empty(), "{:?}", files(&dir));
     }
 
-    /// 作る段の見積もりは、デコーダの作業領域 ＋ 窓 ＋ ダイジェスト ＋ 書き手で、長さによらない（60 分と 3 時間の差が窓の
+    /// 作る段の見積もりは、デコーダの作業領域 ＋ 窓 ＋ ダイジェスト ＋ ライターで、長さによらない（60 分と 3 時間の差が窓の
     /// 分まで）。
     #[test]
     fn ensure_estimate_does_not_grow_with_length() {
@@ -765,12 +765,12 @@ mod tests {
     }
 
     /// 空きが足りなければ、書く前に NoSpace（ファイルを作らない）。
-    /// 空きを測る偽の関数（本物の `kura_mac::volume_capacity` と同じく、ないパスでは測れない）。
+    /// 空きを測るダミーの関数（本物の `kura_mac::volume_capacity` と同じく、ないパスでは測れない）。
     fn free_space(bytes: u64) -> Arc<FreeSpaceFn> {
         Arc::new(move |p: &Path| p.exists().then_some(bytes))
     }
 
-    /// 置き場がまだなくても（開いたあとの最初の作成）、存在する祖先で空きを測って、書く前に断る。
+    /// ストアがまだなくても（開いたあとの最初の作成）、存在する祖先で空きを測って、書く前に拒否する。
     #[test]
     fn no_space_is_refused_before_writing() {
         let d = tempfile::tempdir().unwrap();
@@ -787,12 +787,12 @@ mod tests {
         }
         assert_eq!(reads.load(Ordering::SeqCst), 0);
         assert!(!dir.exists() && !d.path().join("staging").exists());
-        // 空きが分からなければ確かめない
+        // 空きが分からなければ確認しない
         store.set_free_space(Some(Arc::new(|_: &Path| None) as Arc<FreeSpaceFn>));
         assert!(ensure(&store, &key(4), &reads).is_ok());
     }
 
-    /// 参照が 0 になったら消す。残す印があれば期限まで残し、期限を過ぎたら sweep で消す。取り直せば印は外れる。
+    /// 参照が 0 になったら消す。残すフラグがあれば期限まで残し、期限を過ぎたら sweep で消す。取り直せばフラグは外れる。
     #[test]
     fn released_files_are_removed_unless_retained() {
         let d = tempfile::tempdir().unwrap();
@@ -807,7 +807,7 @@ mod tests {
         drop(b);
         assert!(!path.exists(), "参照が 0 になったら消す");
         assert_eq!(store.usage().0, 0);
-        // 残す印
+        // 残すフラグ
         let mut c = ensure(&store, &key(5), &reads).unwrap();
         c.retain_on_drop();
         drop(c);
@@ -817,7 +817,7 @@ mod tests {
         let again = store.find(&key(5)).unwrap();
         assert_eq!(reads.load(Ordering::SeqCst), 2, "残したものを使い回す");
         drop(again);
-        assert!(!path.exists(), "取り直したら印は外れる");
+        assert!(!path.exists(), "取り直したらフラグは外れる");
         // 期限を過ぎたもの
         store.set_retention(Duration::ZERO);
         let mut e = ensure(&store, &key(5), &reads).unwrap();
@@ -841,7 +841,7 @@ mod tests {
         assert!(!pf.exists() && pg.is_file(), "古いほうから消す");
     }
 
-    /// 残す印のある手放しは、そのたびに期限と上限を当てる（GC のジョブを待たない。M13 段 3 の検証の直し #5）。
+    /// 残すフラグのある手放しは、そのたびに期限と上限を適用する（GC のジョブを待たない。M13 段 3 の検証後の修正 #5）。
     #[test]
     fn retaining_release_applies_the_cap_and_expiry() {
         let d = tempfile::tempdir().unwrap();
@@ -872,8 +872,8 @@ mod tests {
         assert!(!pc.exists() && pb.is_file(), "期限を過ぎたものだけを消す");
     }
 
-    /// ほかの使い手（エディタ・試聴）と共有していても、残す印は捨てない：最後の参照を落としたときに残す（M13 段 3 の検証の
-    /// 直し #9）。取り直せば（find・ensure・写し）印は外れる。
+    /// ほかの利用側（エディタ・試聴）と共有していても、残すフラグは捨てない：最後の参照を落としたときに残す（M13 段 3 の検証の
+    /// 修正 #9）。取り直せば（find・ensure・コピー）フラグは外れる。
     #[test]
     fn retain_survives_while_shared() {
         let d = tempfile::tempdir().unwrap();
@@ -883,19 +883,19 @@ mod tests {
         // エディタが持つ
         let editor = ensure(&store, &key(14), &reads).unwrap();
         let path = editor.pcm().path.clone();
-        // 保存が同じものを取り、一時停止で残す印を立てて手放す
+        // 保存が同じものを取り、一時停止で残すフラグを立てて手放す
         let mut save = store.find(&key(14)).unwrap();
         save.retain_on_drop();
         drop(save);
         // エディタを閉じても残る
         drop(editor);
-        assert!(path.is_file(), "共有していた残す印が捨てられた");
+        assert!(path.is_file(), "共有していた残すフラグが捨てられた");
         assert_eq!(store.usage().0, 1);
-        // 再開で取り直すと印は外れる（使い終えれば消える）
+        // 再開で取り直すとフラグは外れる（使い終えれば消える）
         let again = store.find(&key(14)).unwrap();
         drop(again);
         assert!(!path.exists());
-        // 写しで取り直しても外れる
+        // コピーで取り直しても外れる
         let editor = ensure(&store, &key(14), &reads).unwrap();
         let mut save = store.find(&key(14)).unwrap();
         save.retain_on_drop();
@@ -903,10 +903,10 @@ mod tests {
         let lent = editor.clone();
         drop(lent);
         drop(editor);
-        assert!(!path.exists(), "写しで取り直したら印は外れる");
+        assert!(!path.exists(), "コピーで取り直したらフラグは外れる");
     }
 
-    /// 捨てる（中止した保存の後始末）：残す印を外し、参照がなければ消す。参照があれば、最後の参照を落としたときに消す。
+    /// 捨てる（中止した保存の後始末）：残すフラグを外し、参照がなければ消す。参照があれば、最後の参照を落としたときに消す。
     #[test]
     fn discard_removes_retained_files() {
         let d = tempfile::tempdir().unwrap();
@@ -931,7 +931,7 @@ mod tests {
         store.discard(&key(13));
     }
 
-    /// 閉じるときは全部消し、空の置き場も消す（残っていた .part・.wav も）。
+    /// 閉じるときは全部消し、空のストアも消す（残っていた .part・.wav も）。
     #[test]
     fn clear_on_close_and_staging_cleanup() {
         let d = tempfile::tempdir().unwrap();

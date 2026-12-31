@@ -53,7 +53,7 @@ export const jaApp = {
     search: '検索…',
     downloads: 'ダウンロード',
     editItem: '編集…',
-    applyRecipe: 'レシピを当てる…',
+    applyRecipe: 'レシピを適用する…',
     editorFit: '全体を表示',
     editorActualSize: '実際のサイズ',
     editorZoomIn: '拡大',
@@ -189,10 +189,10 @@ export const jaApp = {
      * message が見出しを含むので、説明に `inUseDetail` を出す）。
      */
     failure: {
-      LibraryTooNew: '新しい版の Kura で作られたライブラリです',
+      LibraryTooNew: '新しいバージョンの Kura で作られたライブラリです',
       NoSpace: 'ディスクの空き容量が足りません',
       BackupFailed: 'バックアップを作れませんでした',
-      UpgradeFailed: 'ライブラリを新しい版にできませんでした',
+      UpgradeFailed: 'ライブラリを新しいバージョンにできませんでした',
       LibraryInUse: 'このライブラリはほかのアプリで開かれています',
       other: 'ライブラリを開けませんでした',
     },
@@ -247,19 +247,19 @@ export const jaApp = {
     diskFree: 'ディスクの空き',
     diskFreeValue: (free: string, total: string) => `${free}（全体 ${total}）`,
     integrity: '整合性チェック',
-    integrityPending: '確かめています…',
+    integrityPending: '確認しています…',
     integrityOk: 'DB とファイルは一致しています',
     /** 整合性チェックで見つかったもの（0 でないものだけを「・」で並べる）。 */
     integrityMissing: (n: string) => `ファイルがない項目 ${n}`,
     integrityOrphans: (n: string) => `DB にないファイル ${n}`,
     /** どの表からも参照されない台帳の行（ゴミ箱を空にする途中で止まったなど。M11。docs/data-model.md §4）。 */
     integrityUnreferenced: (n: string) => `どの項目も使っていないファイル ${n}`,
-    /** 問題には数えないもの（M12 の段 3）：GC の照合が合わずに残した版・7 日を過ぎてまだ消していない消し待ちの版。 */
-    integrityKept: (n: string) => `照合が合わずに残した版 ${n}`,
-    integrityOverdue: (n: string) => `7 日を過ぎた消し待ちの版 ${n}`,
+    /** 問題には数えないもの（M12 の段 3）：GC の照合が合わずに残したバージョン・7 日を過ぎてまだ消していない削除待ちのバージョン。 */
+    integrityKept: (n: string) => `照合が合わずに残したバージョン ${n}`,
+    integrityOverdue: (n: string) => `7 日を過ぎた削除待ちのバージョン ${n}`,
     integrityNotes: (text: string) => `${text}（問題ではありません）`,
-    checkAgain: 'もう一度確かめる',
-    checking: '確かめています…',
+    checkAgain: 'もう一度確認する',
+    checking: '確認しています…',
     backups: 'DB のバックアップ',
     backupsHint:
       '開いたとき（前回から 24 時間以上たっていれば）と 24 時間ごとに作り、新しい 7 個を残します',

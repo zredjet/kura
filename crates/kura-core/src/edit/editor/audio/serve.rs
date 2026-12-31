@@ -1,4 +1,4 @@
-//! `/edit` の音声のルートの中身（M13 段 4。docs/editing.md §12.13、docs/architecture.md §4）。
+//! `/edit` の音声のルートの内容（M13 段 4。docs/editing.md §12.13、docs/architecture.md §4）。
 //!
 //! - `/edit/{s}/{rev}/pcm/{a}-{b}`（[`serve_pcm`]）：エディタが公開した今か直前の表示（rev が同じで区間を覆うもの。今を先に）の、
 //!   出力のフレーム `[a, b)` の PCM。M11 の WAV（kura チャンク付き。`asset::pcm::write_wav`）で、kura チャンクは `{ start: a, total: 出力の長さ,
@@ -6,9 +6,9 @@
 //! - `/edit/{s}/audition/{auditionId}/pcm/{a}-{b}`（[`serve_audition_pcm`]。M17 段 6）：公開した今か直前の試聴の値（一時的に
 //!   外して聞く音。`auditionId` が同じで区間を覆うもの）の PCM。kura チャンクのデコーダは `kura-edit/1:{auditionId}`、ほかは
 //!   `/pcm` と同じ。区間が有効なチャンクに覆われなければ 404。
-//! - `/edit/{s}/input/pcm/{a}-{b}`（[`serve_input_pcm`]）：元（文書の入力）の PCM。遅延の値なら源の LRU を通って読む。kura チャンクは
+//! - `/edit/{s}/input/pcm/{a}-{b}`（[`serve_input_pcm`]）：元（文書の入力）の PCM。遅延の値ならソースの LRU を通って読む。kura チャンクは
 //!   `{ total: 元の長さ, loop: 元のループ, decoder: 元の読み取りのデコーダ }`。
-//! - どれも描いている途中の錠を待たない（`published` を短く持って写すだけ）。予算は M11 の `/pcm` と同じく、写す分と書く分を
+//! - どれも描いている途中のロックを待たない（`published` を短く持ってコピーするだけ）。予算は M11 の `/pcm` と同じく、コピーに必要な量と書き込みに必要な量を
 //!   対話で待たずに確保する（足りなければ 503）。範囲の外・浮動小数で 64 MiB を超える長さは 416。PCM は残させない（no-store）。
 
 use kura_engine::Value;
@@ -19,10 +19,10 @@ use crate::asset::pcm::{
 };
 use crate::edit::EngineServices;
 
-/// 出力の PCM の kura チャンクのデコーダの識別子の頭（`kura-edit/1:{samplesId}`）。
+/// 出力の PCM の kura チャンクのデコーダの識別子の先頭（`kura-edit/1:{samplesId}`）。
 pub const EDIT_DECODER_PREFIX: &str = "kura-edit/1:";
 
-/// 区間を確かめる：`start < end ≤ total`（でなければ 416）、浮動小数で 64 MiB 以下（でなければ 416）。返すのは浮動小数のバイト数。
+/// 区間を確認する：`start < end ≤ total`（でなければ 416）、浮動小数で 64 MiB 以下（でなければ 416）。返すのは浮動小数のバイト数。
 fn check_span(start: u64, end: u64, total: u64, channels: u64) -> Result<u64, PcmError> {
     if start >= end || end > total {
         return Err(PcmError::OutOfRange { start, end, total });
@@ -43,7 +43,7 @@ struct Form<'a> {
     decoder: &'a str,
 }
 
-/// チャンネルごとに区間を読んで WAV にする（写す分・書く分を予算で数える）。
+/// チャンネルごとに区間を読んで WAV にする（コピーと書き込みに必要な量を予算で数える）。
 fn write_span(
     engine: &EngineServices,
     form: &Form<'_>,
@@ -59,7 +59,7 @@ fn write_span(
     } = *form;
     let runtime = engine
         .runtime_if_built()
-        .ok_or_else(|| PcmError::Unavailable("実行の場がありません".into()))?;
+        .ok_or_else(|| PcmError::Unavailable("実行コンテキストがありません".into()))?;
     let n = usize::try_from(end - start).map_err(|_| PcmError::TooLong { bytes: floats })?;
     let _copy = pcm::acquire(runtime.budget(), floats)?;
     let mut owned = Vec::with_capacity(channels);

@@ -36,7 +36,7 @@ fn read_with(d: &dyn Decoder, bytes: &[u8]) -> Value {
     .unwrap()
 }
 
-/// チャンクの並び（種類と中身）。CRC を照らす。
+/// チャンクの並び（種類と内容）。CRC を照合する。
 fn chunks(bytes: &[u8]) -> Vec<([u8; 4], Vec<u8>)> {
     assert_eq!(&bytes[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
     let mut at = 8;
@@ -112,7 +112,7 @@ fn values() -> Vec<(String, Value)> {
         "1×1".into(),
         image(noise(1, 1, PixelFormat::Rgba8, 2), ImageMeta::default()),
     ));
-    // 帯の境目をまたぐ形（幅の広い行・高い列）
+    // バンドの境目をまたぐ形（幅の広い行・高い列）
     v.push((
         "幅広".into(),
         image(noise(70_000, 5, PixelFormat::Rgb8, 3), ImageMeta::default()),
@@ -161,7 +161,7 @@ fn values() -> Vec<(String, Value)> {
     v
 }
 
-/// どの段で書いても、前の書き手（png クレート）で書いたものと同じ値に読める。png クレートの読み手（前の読み口）でも同じ値。
+/// どの段で書いても、前のライター（png クレート）で書いたものと同じ値に読める。png クレートのリーダー（前のリーダー）でも同じ値。
 #[test]
 fn writes_the_same_value_as_the_png_crate() {
     for (name, v) in values() {
@@ -181,7 +181,7 @@ fn writes_the_same_value_as_the_png_crate() {
     }
 }
 
-/// チャンクの並びは前の書き手と同じ（IHDR・pHYs・iCCP・eXIf・acTL・PLTE・tRNS・テキスト・fcTL と IDAT・fdAT・IEND）。
+/// チャンクの並びは前のライターと同じ（IHDR・pHYs・iCCP・eXIf・acTL・PLTE・tRNS・テキスト・fcTL と IDAT・fdAT・IEND）。
 /// fcTL・fdAT の番号は 0 から続き、既定の画像が最初のフレーム（dispose NONE・blend SOURCE）。
 #[test]
 fn chunk_order_and_sequence_numbers() {
@@ -256,7 +256,7 @@ fn chunk_order_and_sequence_numbers() {
     );
 }
 
-/// テキストのキーは Latin-1 で 1〜79 バイト（前の書き手と同じ。ほかは何も書かずに断る）。
+/// テキストのキーは Latin-1 で 1〜79 バイト（前のライターと同じ。ほかは何も書かずに拒否する）。
 #[test]
 fn text_keywords_follow_the_png_crate() {
     for (key, ok) in [
@@ -279,11 +279,11 @@ fn text_keywords_follow_the_png_crate() {
                 .encode(&v, "png", &json!({}), &mut old, &NoMonitor)
                 .is_ok(),
             ok,
-            "{key}：前の書き手"
+            "{key}：前のライター"
         );
         if !ok {
             assert!(matches!(r, Err(EngineError::Encode { .. })), "{r:?}");
-            assert!(out.is_empty(), "断るときは何も書かない");
+            assert!(out.is_empty(), "拒否するときは何も書かない");
         }
     }
 }
@@ -346,7 +346,7 @@ fn canceled_encoding_stops() {
     ));
 }
 
-/// 乱数の大きさ・形式・中身の画像は、どの段でも往復して同じ値になり、png クレートの読み手でも同じ値に読める。
+/// 乱数の大きさ・形式・内容の画像は、どの段でも往復して同じ値になり、png クレートのリーダーでも同じ値に読める。
 #[test]
 fn random_images_round_trip() {
     let mut rng = crate::determinism::rng(9);
@@ -356,7 +356,7 @@ fn random_images_round_trip() {
         let fmt = PixelFormat::ALL[rng.next_u32() as usize % PixelFormat::ALL.len()];
         let mut px = noise(w, h, fmt, u64::from(rng.next_u32()));
         if i % 2 == 0 {
-            // 平らな帯と繰り返しを混ぜる
+            // 平らなバンドと繰り返しを混ぜる
             let mut rows = px.to_rows().unwrap();
             let n = rows.len();
             let k = rng.next_u32() as usize % n;
@@ -375,7 +375,7 @@ fn random_images_round_trip() {
     }
 }
 
-/// 書き出しのコーパス（手で回す）：`KURA_PNGW_CORPUS=<フォルダ>[@<最小のバイト数>]:…` の PNG を読んで値にし、群（フォルダの名前）ごとに
+/// 書き出しのコーパス（手動で実行する）：`KURA_PNGW_CORPUS=<フォルダ>[@<最小のバイト数>]:…` の PNG を読んで値にし、群（フォルダの名前）ごとに
 /// 並べる。ドット絵（一括の計測 NFR-14 と同じ 1,000 件）の群も足す。
 #[allow(clippy::disallowed_methods)]
 fn corpus() -> Vec<(String, Vec<Value>)> {
@@ -440,12 +440,12 @@ fn corpus() -> Vec<(String, Vec<Value>)> {
 /// 書いた大きさ（バイト）と時間（ms）。
 type Encode<'a> = &'a dyn Fn(&Value, &serde_json::Value) -> Vec<u8>;
 
-/// 大きさと速さ（手で回す。`KURA_PNGW_CORPUS=… cargo test --release -p kura-engine --lib png_write_corpus -- --ignored --nocapture`）：
-/// 群ごと・段（fast・balanced・high）ごとに、前の書き手（png クレート）と今の書き手の大きさの合計と時間を出す。
-/// 今の書き手で書いたものは読み直して、値（ダイジェスト）が同じかを照らす。`KURA_PNGW_ROUNDS`（既定 1）回の最短の時間。
+/// 大きさと速さ（手動で実行する。`KURA_PNGW_CORPUS=… cargo test --release -p kura-engine --lib png_write_corpus -- --ignored --nocapture`）：
+/// 群ごと・段（fast・balanced・high）ごとに、前のライター（png クレート）と今のライターの大きさの合計と時間を出す。
+/// 今のライターで書いたものは読み直して、値（ダイジェスト）が同じかを照合する。`KURA_PNGW_ROUNDS`（既定 1）回の最短の時間。
 #[test]
 #[ignore]
-// 手で回す確かめ：フォルダの場所（環境変数）と時間を読む。値には効かない
+// 手動で実行する確認：フォルダの場所（環境変数）と時間を読む。値には効かない
 #[allow(clippy::disallowed_methods)]
 fn png_write_corpus() {
     let groups = corpus();
@@ -528,12 +528,12 @@ fn png_write_corpus() {
     }
 }
 
-/// 書き出しのピークのメモリ（手で回す。`/usr/bin/time -l` の下で
+/// 書き出しのピークのメモリ（手動で実行する。`/usr/bin/time -l` の下で
 /// `KURA_PNGW_PEAK=fast|balanced|high|none cargo test --release -p kura-engine --lib png_write_peak -- --ignored`）：
 /// 4096² の乱数の Rgba8 を捨てる書き出し先に書く。`none` は値を作るだけ（引く基準）。
 #[test]
 #[ignore]
-// 手で回す確かめ：段を環境変数で読む。値には効かない
+// 手動で実行する確認：段を環境変数で読む。値には効かない
 #[allow(clippy::disallowed_methods)]
 fn png_write_peak() {
     let Ok(which) = std::env::var("KURA_PNGW_PEAK") else {

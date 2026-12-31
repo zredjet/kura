@@ -25,10 +25,10 @@ const FOCUSABLE =
 
 /**
  * 未整理アイテムを 1 件ずつキーボード中心で仕分ける全画面オーバーレイ（M28-1）。
- * - 開始時にスナップショットした `queue` を固定し、裏の一覧再読込で並べ替えない。
+ * - 開始時にスナップショットした `queue` を固定し、バックグラウンドの一覧再読込で並べ替えない。
  * - `z-index: 17`（Theater 15 / Editor 16 の上、Dialog 20 / Notice 30 / Menu 40 の下）。
- * - `data-triage="true"` により裏のライブラリキー（`useLibraryKeys`）を完全に遮断する。
- * - ADR-117 に従い、⌘Z の複数手履歴は持たず、直前 1 操作のトースト「元に戻す」と `←` 戻りだけを持つ。
+ * - `data-triage="true"` により背後のライブラリキー（`useLibraryKeys`）を完全に遮断する。
+ * - ADR-117 に従い、⌘Z の複数操作履歴は持たず、直前 1 操作のトースト「元に戻す」と `←` 戻りだけを持つ。
  */
 export function TriageOverlay() {
   const open = useTriageStore((s) => s.open);

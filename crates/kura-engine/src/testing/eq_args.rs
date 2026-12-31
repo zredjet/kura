@@ -1,23 +1,23 @@
 //! ファズの対象 `eq_args`（M17 段 9。`fuzz/` の cargo-fuzz と `tests/fuzz_smoke.rs` の `eq_args`）：イコライザ（`audio.eq` v2。
-//! docs/editing.md §18.5・§18.6・§18.8 の動くバンド）の引数だけを変異させて、短い音声に当てる。
+//! docs/editing.md §18.5・§18.6・§18.8 の動くバンド）の引数だけを変異させて、短い音声に適用する。
 //!
 //! 入力のバイト列は、見出し（[`EQ_ARGS_HEADER`] バイト。[`EqArgsHead`]）と本文。本文が `{` で始まれば引数の JSON そのもの、
 //! ほかは 8 バイトずつのバンド（[`EqArgsBand`]。64 個まで）から引数の JSON の本文を組み立てる（凍結した範囲の中・端・外、
-//! ナイキストに対する位置、NaN・`1e999` のような JSON にない字句、型の違い、項目の省き、知らない項目、動き（[`DYNAMICS`]）を
+//! ナイキストに対する位置、NaN・`1e999` のような JSON にない字句、型の違い、項目の省き、未知の項目、動き（[`DYNAMICS`]）を
 //! 含む）。どちらも
 //! 本文を生のまま 1 ノードの文書に差し込み、エンジンの読み込み（`Engine::load`）から通す（[`check_eq_text`]）。音声は
 //! レート 8〜768 kHz・1〜3 チャンネル・0〜6,000 フレーム（ときどき状態の表の格子をまたぐ 65,533〜69,632 フレーム）で、
 //! 形（雑音・三角波・衝撃・無音・直流・矩形・ナイキストの交番・とても小さい雑音）・大きさ・NaN と ±∞ を混ぜるかを
 //! 見出しで決める。
 //!
-//! 確かめること（[`check_eq`]。見つけたい不具合は `Err`）：
-//! - 読み込み・推論が断るなら、それで終わり（`Internal` は不具合）。断らなければ、曲線（`eq::curve`）が求まって有限で、
+//! 確認すること（[`check_eq`]。見つけたい不具合は `Err`）：
+//! - 読み込み・推論が拒否するなら、それで終わり（`Internal` は不具合）。拒否しなければ、曲線（`eq::curve`）が求まって有限で、
 //!   見積もりと描画が通る。
 //! - 描いた値：形が入力と同じ。有限な入力の位置は NaN にならず、利得の上限から f32 にあふれえない大きさなら有限。
 //!   有限でない入力の位置は、段があれば元の値のまま（§18.5、§18.6 の P5）。
-//! - 区間の切り方によらない（E18）：核を 2 つの区切りで順に描いた値・組を一度に描く口・単独の区間が、実行器の描画と
+//! - 区間の切り方によらない（E18）：カーネルを 2 つの区切りで順に描いた値・組を一度に描く API・単独の区間が、実行器の描画と
 //!   ビット一致。
-//! - 確保の山（[`HeapMeter`] を渡したときだけ。cargo-fuzz の対象と `tests/eq_heap.rs` が数える確保器で測る）が、見積もり
+//! - 確保のピーク（[`HeapMeter`] を渡したときだけ。cargo-fuzz の対象と `tests/eq_heap.rs` が数える確保器で測る）が、見積もり
 //!   （`Engine::estimate` の描く間：作業領域 `work_bytes`・状態の表の解析・値）＋ [`EQ_HEAP_SLACK`] の内。
 
 use std::collections::BTreeMap;
@@ -36,15 +36,15 @@ use crate::render::estimate::{EstimateSpec, Source};
 use crate::render::{Engine, InputValue};
 use crate::value::{AUDIO_CHUNK, Audio, AudioMeta, Value};
 
-/// 確保の山を測る口（数える確保器を持つバイナリが実装する。kura-engine は `unsafe` を書けないので、自分では数えない）。
+/// 確保のピークを測る API（数える確保器を持つバイナリが実装する。kura-engine は `unsafe` を書けないので、自分では数えない）。
 pub trait HeapMeter: Sync {
     /// 今持っている量（バイト）。
     fn current(&self) -> u64;
-    /// 山を今の量に戻す。
+    /// ピークを今の量に戻す。
     fn reset_peak(&self);
-    /// `reset_peak` からの山（今持っている量を含む。バイト）。
+    /// `reset_peak` からのピーク（今持っている量を含む。バイト）。
     fn peak(&self) -> u64;
-    /// 同時に描く仕事の数（見積もりの `tasks`。描くプールのスレッドの数）。
+    /// 同時に描く処理の数（見積もりの `tasks`。描くプールのスレッドの数）。
     fn tasks(&self) -> u64;
 }
 
@@ -54,12 +54,12 @@ pub const EQ_ARGS_HEADER: usize = 12;
 /// 本文から組み立てるバンドの数の上限（上限 24 を超える列も作る）。
 pub const EQ_ARGS_MAX_BANDS: usize = 64;
 
-/// 確保の山が見積もりを超えてよい量（計画・核・警告の文言・並列の仕事の小さな確保）。値の 1 倍の申告漏れは、長い音声
+/// 確保のピークが見積もりを超えてよい量（計画・カーネル・警告の文言・並列の処理の小さな確保）。値の 1 倍の申告漏れは、長い音声
 /// （状態の表の格子をまたぐ長さ。2 チャンネルで約 0.5 MiB）ならこれを超える。短い音声（6,000 フレーム × 3 チャンネルで
 /// 70 KiB）では数倍の漏れでも収まりうるので、見つかるのは長い音声か、値によらない大きな領域（設計の表など）の漏れ。
 pub const EQ_HEAP_SLACK: u64 = 256 << 10;
 
-/// 核を順に描く区切り（[`EqArgsHead::chunks`] の 4 ビットずつが番号）。
+/// カーネルを順に描く区切り（[`EqArgsHead::chunks`] の 4 ビットずつが番号）。
 pub const EQ_CHUNKS: [usize; 16] = [
     1,
     7,
@@ -79,10 +79,10 @@ pub const EQ_CHUNKS: [usize; 16] = [
     12_345,
 ];
 
-/// 見出し（[`EQ_ARGS_HEADER`] バイト。足りない分は 0）。
+/// 見出し（[`EQ_ARGS_HEADER`] バイト。不足分は 0）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EqArgsHead {
-    /// レート（Hz。8,000〜768,000 の外は 8,000 + 値 mod 760,001 に写す。[`EqArgsHead::rate_hz`]）。
+    /// レート（Hz。8,000〜768,000 の外は 8,000 + 値 mod 760,001 に写像する。[`EqArgsHead::rate_hz`]）。
     pub rate: u32,
     /// チャンネル（1 + 値 mod 3）。
     pub channels: u8,
@@ -91,11 +91,11 @@ pub struct EqArgsHead {
     /// 信号：下位 3 ビットが形（0 雑音・1 三角波・2 衝撃・3 無音・4 直流・5 矩形・6 ナイキストの交番・7 とても小さい雑音）、
     /// 3〜5 ビットが大きさ（2^(−8k) 倍）、6 ビットが NaN・±∞ を混ぜる、7 ビットが長い音声（状態の表の格子をまたぐ）。
     pub signal: u8,
-    /// 核を順に描く区切り 2 つ（下位・上位 4 ビットが [`EQ_CHUNKS`] の番号）。
+    /// カーネルを順に描く区切り 2 つ（下位・上位 4 ビットが [`EQ_CHUNKS`] の番号）。
     pub chunks: u8,
     /// 単独で描く区間：始まり（長さ × 値 / 256）と、残りに対する長さ（× 値 / 255）。
     pub sub: [u8; 2],
-    /// 本文がバンドの列のとき：下位 2 ビットが位相（省く・`minimum`・`linear`・知らない綴り）、上位 6 ビットが出力の利得
+    /// 本文がバンドの列のとき：下位 2 ビットが位相（省く・`minimum`・`linear`・未知の綴り）、上位 6 ビットが出力の利得
     /// （0〜47 は −30〜+30 dB、48〜63 は利得の端の表）。
     pub mode: u8,
 }
@@ -121,7 +121,7 @@ impl EqArgsHead {
         ]
     }
 
-    /// バイト列の頭から読む（足りない分は 0）。
+    /// バイト列の先頭から読む（不足分は 0）。
     pub fn read(data: &[u8]) -> Self {
         let mut h = [0u8; EQ_ARGS_HEADER];
         for (d, s) in h.iter_mut().zip(data) {
@@ -178,7 +178,7 @@ pub struct EqArgsBand {
     /// チャンネル：0xFF は知らない綴り、ほかは all・left・right・mid・side・all・mid・side の値 mod 8 番。0xFF でなく 7 ビットが
     /// 立てば、動き（`dynamic`）を足す（3〜6 ビットで [`DYNAMICS`] の 16 通り。M18 段 4）。
     pub channel: u8,
-    /// 旗：0 ビットはオフ、1〜5 ビットは q・slope・gainDb・channel・enabled を省く、6 ビットは知らない項目を足す、
+    /// フラグ：0 ビットはオフ、1〜5 ビットは q・slope・gainDb・channel・enabled を省く、6 ビットは知らない項目を足す、
     /// 7 ビットは傾きを小数（12.0）で書く。
     pub flags: u8,
 }
@@ -199,7 +199,7 @@ impl EqArgsBand {
         ]
     }
 
-    /// バイト列から読む（足りない分は 0）。
+    /// バイト列から読む（不足分は 0）。
     pub fn read(b: &[u8]) -> Self {
         let at = |i: usize| b.get(i).copied().unwrap_or(0);
         Self {
@@ -214,7 +214,7 @@ impl EqArgsBand {
     }
 }
 
-/// 周波数 `hz`（10〜30,000）に近い [`EqArgsBand::freq`] の値（種を作る）。
+/// 周波数 `hz`（10〜30,000）に近い [`EqArgsBand::freq`] の値（シードを作る）。
 pub fn freq_code(hz: f64) -> u16 {
     let x = crate::math::max(0.0, crate::math::min(1.0, (hz - 10.0) / 29_990.0));
     let c = crate::math::pow(x, 1.0 / 3.0);
@@ -248,7 +248,7 @@ const KINDS: [&str; 9] = [
 const CHANNELS: [&str; 8] = ["all", "left", "right", "mid", "side", "all", "mid", "side"];
 
 /// バンドの動き（`dynamic` の値。M18 段 4）：既定・範囲の中・凍結した範囲の端（動かない比 1・動かない幅 0 を含む）・
-/// 範囲の外・JSON にない字句・型の違い・知らない項目・`null`（動きなし）。
+/// 範囲の外・JSON にない字句・型の違い・未知の項目・`null`（動きなし）。
 pub const DYNAMICS: [&str; 16] = [
     "{}",
     r#"{"thresholdDb":-24,"rangeDb":-6,"attackMs":10,"releaseMs":150,"ratio":4}"#,
@@ -502,7 +502,7 @@ pub fn params_text(head: &EqArgsHead, body: &[u8]) -> String {
     out
 }
 
-/// 見出しの音声（種 `seed`）。
+/// 見出しの音声（シード `seed`）。
 pub fn eq_args_signal(head: &EqArgsHead, seed: u64) -> Result<Value, EngineError> {
     let n = head.frame_count() as usize;
     let kind = head.signal & 0x07;
@@ -577,7 +577,7 @@ pub fn eq_args_signal(head: &EqArgsHead, seed: u64) -> Result<Value, EngineError
 /// [`check_eq`] の結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EqOutcome {
-    /// 読み込み・推論が断った。
+    /// 読み込み・推論が拒否した。
     Refused,
     /// 描いた（段がない＝出力の利得だけか、最小位相か、最小位相で動くバンドがあるか、直線位相か）。
     Plain,
@@ -638,14 +638,14 @@ pub(crate) fn eq_bound_db(p: &EqParams, resolved: &eq::Resolved) -> f64 {
             } else {
                 0.0
             };
-            // 段ごとの時間領域の行き過ぎ（1 に対する応答の絶対値の和は振幅の山を超える）・共振の余裕
+            // 段ごとの時間領域の行き過ぎ（1 に対する応答の絶対値の和は振幅のピークを超える）・共振の余裕
             gain + shelf + ms + 12.0 * b.sections.len() as f64
         })
         .sum::<f64>()
         + crate::math::max(0.0, p.gain_db)
 }
 
-/// E18：核を 2 つの区切りで順に描いた値・組を一度に描く口・単独の区間（長さに止める）が、実行器の描いた値 `outs` と
+/// E18：カーネルを 2 つの区切りで順に描いた値・組を一度に描く API・単独の区間（長さに止める）が、実行器の描いた値 `outs` と
 /// ビット一致する。違えばその場所の説明。
 pub(crate) fn check_chunked(
     kernel: &dyn crate::audio::AudioKernel,
@@ -655,7 +655,7 @@ pub(crate) fn check_chunked(
 ) -> Result<(), String> {
     let channels = outs.len();
     let len = outs.first().map_or(0, |p| p.len());
-    let kerr = |e: EngineError| format!("核が描けません: {e}");
+    let kerr = |e: EngineError| format!("カーネルが描けません: {e}");
     for chunk in chunks {
         let step = chunk.max(1);
         for (ch, want) in outs.iter().enumerate() {
@@ -670,7 +670,7 @@ pub(crate) fn check_chunked(
             }
             if let Some(k) = first_diff(&got, want) {
                 return Err(format!(
-                    "区切り {chunk}・チャンネル {ch}・フレーム {k}：核 {} と実行器 {} が違います",
+                    "区切り {chunk}・チャンネル {ch}・フレーム {k}：カーネル {} と実行器 {} が違います",
                     got[k], want[k]
                 ));
             }
@@ -697,7 +697,7 @@ pub(crate) fn check_chunked(
         for (c, g) in got.iter().enumerate() {
             if let Some(k) = first_diff(g, &outs[lane * w + c]) {
                 return Err(format!(
-                    "組 {lane} のチャンネル {c}・フレーム {k}：組を一度に描く口が実行器と違います"
+                    "組 {lane} のチャンネル {c}・フレーム {k}：組を一度に描く API が実行器と違います"
                 ));
             }
         }
@@ -717,7 +717,7 @@ pub(crate) fn check_chunked(
     Ok(())
 }
 
-/// イコライザの引数 `params`（JSON）を音声 `input` に当てて確かめる（モジュールの説明）。`chunks` は核を順に描く区切り 2 つ、
+/// イコライザの引数 `params`（JSON）を音声 `input` に適用して確認する（モジュールの説明）。`chunks` はカーネルを順に描く区切り 2 つ、
 /// `sub` は単独で描く区間（長さに止める）。見つけた不具合は `Err`（`Internal`）。
 pub fn check_eq(
     engine: &Engine,
@@ -736,8 +736,8 @@ pub fn check_eq(
 const PARAMS_MARK: &[u8] = br#""params":{"bands":[]}"#;
 
 /// [`check_eq`] の、引数の JSON の本文 `params`（生のバイト列。JSON にない字句・深い入れ子・`12.0` のような書き方も
-/// そのまま）を 1 ノードの文書に差し込み、エンジンの読み込み（`Engine::load`）から通す版。本文が文書の形を変えるもの
-/// （引数の外へ閉じて項目を足すなど）は、この対象の確かめの外として `Refused`。
+/// そのまま）を 1 ノードの文書に差し込み、エンジンの読み込み（`Engine::load`）から通すバージョン。本文が文書の形を変えるもの
+/// （引数の外へ閉じて項目を足すなど）は、この対象の確認の外として `Refused`。
 pub fn check_eq_text(
     engine: &Engine,
     params: &[u8],
@@ -762,7 +762,7 @@ pub fn check_eq_text(
     let at = canon
         .windows(PARAMS_MARK.len())
         .position(|w| w == PARAMS_MARK)
-        .ok_or_else(|| internal("文書の型に引数の印がありません".into()))?;
+        .ok_or_else(|| internal("文書の型に引数のフラグがありません".into()))?;
     let head = at + br#""params":"#.len();
     let mut raw = Vec::with_capacity(canon.len() + params.len());
     raw.extend_from_slice(&canon[..head]);
@@ -794,7 +794,7 @@ pub fn check_eq_text(
     let p: EqParams = serde_json::from_value(params.clone())
         .map_err(|e| internal(format!("compile を通った引数が読めません: {e}")))?;
     let resolved = eq::resolve(&p, rate, channels)
-        .map_err(|e| internal(format!("compile を通った引数を推論の扱いが断ります: {e}")))?;
+        .map_err(|e| internal(format!("compile を通った引数を推論の扱いが拒否します: {e}")))?;
     let moving = resolved.bands.iter().any(|b| b.dynamic.is_some());
     let outcome = match (resolved.bands.is_empty(), p.phase) {
         (true, _) => EqOutcome::Plain,
@@ -818,8 +818,8 @@ pub fn check_eq_text(
         ));
     }
 
-    // 見積もりと描画（確保の山を測る）
-    // 入力の値は測る前からある（山に入らない）ので、見積もりにも入れない（呼び手が持つ値 `Held`）
+    // 見積もりと描画（確保のピークを測る）
+    // 入力の値は測る前からある（ピークに入らない）ので、見積もりにも入れない（呼び出し側が持つ値 `Held`）
     let tasks = heap.map_or(1, |h| h.tasks());
     let spec = EstimateSpec::new(tasks).all_inputs(&plan, Source::Held);
     let est = engine.estimate(&plan, &spec, None)?;
@@ -839,7 +839,7 @@ pub fn check_eq_text(
         let used = h.peak().saturating_sub(base);
         if used > est.render.saturating_add(EQ_HEAP_SLACK) {
             return Err(internal(format!(
-                "描く間の確保の山 {used} バイトが見積もり {} バイト（＋{EQ_HEAP_SLACK}）を超えました（{outcome:?}・{} スレッド）",
+                "描く間の確保のピーク {used} バイトが見積もり {} バイト（＋{EQ_HEAP_SLACK}）を超えました（{outcome:?}・{} スレッド）",
                 est.render, tasks
             )));
         }
@@ -887,7 +887,7 @@ pub fn check_eq_text(
         }
     }
 
-    // E18：核を区切って描いても実行器の描画とビット一致
+    // E18：カーネルを区切って描いても実行器の描画とビット一致
     let op = engine
         .registry()
         .get(
@@ -897,16 +897,16 @@ pub fn check_eq_text(
         .ok_or_else(|| internal("登録表にありません".into()))?;
     let any = op
         .parse(&params)
-        .map_err(|e| internal(format!("compile を通った引数を parse が断ります: {e}")))?;
+        .map_err(|e| internal(format!("compile を通った引数を parse が拒否します: {e}")))?;
     let limits = crate::Limits::default();
     let mut cx = ApplyCx::new(&NoMonitor, &limits, node.seed, crate::doc::RULES);
     let kernel = match op.audio_kernel(any.as_ref(), &[input], &mut cx) {
         Some(Ok(k)) => k,
-        Some(Err(e)) => return Err(internal(format!("核が作れません: {e}"))),
-        None => return Err(internal("核がありません".into())),
+        Some(Err(e)) => return Err(internal(format!("カーネルが作れません: {e}"))),
+        None => return Err(internal("カーネルがありません".into())),
     };
     if (kernel.rate(), kernel.channels(), kernel.frames()) != (rate, channels, len as u64) {
-        return Err(internal("核の形が入力と違います".into()));
+        return Err(internal("カーネルの形が入力と違います".into()));
     }
     check_chunked(kernel.as_ref(), &outs, chunks, sub)
         .map_err(|m| internal(format!("{m}（{outcome:?}）")))?;
@@ -918,7 +918,7 @@ pub fn fuzz_eq_args(data: &[u8]) -> Result<(), String> {
     fuzz_eq_args_with(data, None)
 }
 
-/// [`fuzz_eq_args`] の、確保の山を `heap` で測る版（cargo-fuzz の対象と `tests/eq_heap.rs`）。
+/// [`fuzz_eq_args`] の、確保のピークを `heap` で測るバージョン（cargo-fuzz の対象と `tests/eq_heap.rs`）。
 pub fn fuzz_eq_args_with(data: &[u8], heap: Option<&dyn HeapMeter>) -> Result<(), String> {
     let r = super::catch_own_panic(|| eq_args_case(data, heap).map(|_| ()));
     match r {
@@ -958,7 +958,7 @@ pub fn eq_args_case(data: &[u8], heap: Option<&dyn HeapMeter>) -> Result<EqOutco
 }
 
 /// 確保を測る前に 1 度流す入力（48 kHz ステレオ 1,000 フレームの最小位相のベル 1 つ。描くプール・パニックの受け手の
-/// 初めの確保を、測る山に入れない）。
+/// 初めの確保を、測るピークに入れない）。
 pub fn eq_args_warm_input() -> Vec<u8> {
     let head = EqArgsHead {
         rate: 48_000,
@@ -984,7 +984,7 @@ pub fn eq_args_input(head: &EqArgsHead, body: &[u8]) -> Vec<u8> {
     v
 }
 
-/// 種：操作の例の引数（JSON の本文。見出しを替えて）と、上限・端を突くバンドの列。
+/// シード：操作の例の引数（JSON の本文。見出しを替えて）と、上限・端を突くバンドの列。
 pub fn eq_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
     let head =
         |rate: u32, channels: u8, frames: u16, signal: u8, chunks: u8, mode: u8| EqArgsHead {
@@ -1117,7 +1117,7 @@ pub fn eq_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
         &head(8_000, 1, 2_000, 0, 0x11, 2),
         &bands(&nyquist),
     ));
-    // 断る：ナイキストちょうどのローカット・30 kHz のバンドパス
+    // 拒否する：ナイキストちょうどのローカット・30 kHz のバンドパス
     seeds.push(eq_args_input(
         &head(8_000, 1, 500, 0, 0x11, 1),
         &edge_band(3, 8),
@@ -1141,7 +1141,7 @@ pub fn eq_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
         &head(48_000, 2, 3_000, 0, 0x32, 2),
         &bands(&ms),
     ));
-    // 状態の表の格子をまたぐ長い音声（M/S を含む 8 段の最小位相）と、NaN・±∞ の標本
+    // 状態の表の格子をまたぐ長い音声（M/S を含む 8 段の最小位相）と、NaN・±∞ のサンプル
     let eight = [
         band(1, 120.0, 0xA0, 0x30, 1, 0, 0),
         band(0, 900.0, 0x50, 0x60, 1, 3, 0),
@@ -1164,8 +1164,8 @@ pub fn eq_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
         &head(44_100, 1, 4_000, 0x41, 0x45, 2),
         &bands(&eight),
     ));
-    // 値の端：周波数・利得・Q（ベルとシェルフ）の端の表を 1 つずつ（ほかの項目は範囲の中。受け付ける端も断る端も）、
-    // 傾きのすべて（ローカット 8 本で 27 段）と範囲の外の傾き、項目の省き・知らない項目・`12.0`・型の省き・知らない綴り
+    // 値の端：周波数・利得・Q（ベルとシェルフ）の端の表を 1 つずつ（ほかの項目は範囲の中。受け付ける端も拒否する端も）、
+    // 傾きのすべて（ローカット 8 本で 27 段）と範囲の外の傾き、項目の省き・未知の項目・`12.0`・型の省き・未知の綴り
     let plain = EqArgsBand {
         kind: 0,
         freq: freq_code(1_000.0),
@@ -1232,8 +1232,8 @@ pub fn eq_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
         channel: 0xFF,
         ..plain
     }));
-    // 動き（M18 段 4）：表の 16 通りを 1 つずつベルに（受け付けるものも断るものも）、動かせない型の動き（断る）、
-    // L/R・M/S の動くバンドの組を最小位相（短い音声と状態の表の格子をまたぐ長い音声）と直線位相（断る）で
+    // 動き（M18 段 4）：表の 16 通りを 1 つずつベルに（受け付けるものも拒否するものも）、動かせない型の動き（拒否する）、
+    // L/R・M/S の動くバンドの組を最小位相（短い音声と状態の表の格子をまたぐ長い音声）と直線位相（拒否する）で
     for k in 0..16u8 {
         seeds.push(one(EqArgsBand {
             channel: 0x80 | k << 3,

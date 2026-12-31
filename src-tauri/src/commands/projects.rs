@@ -1,5 +1,5 @@
 //! プロジェクトと使った記録（M15 段 2。docs/data-model.md §4「プロジェクトと使った記録（M15）」、ADR-202・204）：登録・一覧・
-//! 名前・場所の選び直し・外す・照らし直しを積む・使っているアイテム・アイテムを使っているプロジェクト。ロジックは
+//! 名前・場所の選び直し・外す・再照合を投入する・使っているアイテム・アイテムを使っているプロジェクト。ロジックは
 //! `kura_core::project`。
 
 use std::collections::{HashMap, VecDeque};
@@ -63,11 +63,11 @@ pub struct ProjectDto {
     /// 正規化した絶対パス。
     pub root: String,
     pub engine: EngineDto,
-    /// 最後の照らしでフォルダが見つからなかった（使った記録は残っている）。
+    /// 最後の照合でフォルダが見つからなかった（使った記録は残っている）。
     pub missing: bool,
-    /// 最後に照らし終えた時刻（まだなら null）。
+    /// 最後に照合し終えた時刻（まだなら null）。
     pub scanned_at: Option<i64>,
-    /// 照らしたファイルの数。
+    /// 照合したファイルの数。
     pub files: i64,
     /// 使っているアイテムの数。
     pub items: i64,
@@ -114,10 +114,10 @@ impl From<ItemUse> for ItemProjectDto {
     }
 }
 
-/// 登録・場所の選び直しのあとに照らし直しを積む。積めなくても登録は残すので、誤りは記録だけにする（次に開いたときに積む）。
+/// 登録・場所の選び直しのあとに再照合を投入する。投入できなくても登録は残すので、エラーは記録だけにする（次に開いたときに投入する）。
 fn queue(session: &kura_core::library::LibrarySession) {
     if let Err(err) = project::queue_scan(session.jobs()) {
-        tracing::warn!(%err, "プロジェクトの照らし直しを積めませんでした");
+        tracing::warn!(%err, "プロジェクトの再照合を投入できませんでした");
     }
 }
 
@@ -153,7 +153,7 @@ pub async fn project_for_dest(
     .await
 }
 
-/// フォルダをプロジェクトとして登録し、照らし直しを積む（エンジンはフォルダの中身で見分ける。`name` が null ならフォルダの
+/// フォルダをプロジェクトとして登録し、再照合を投入する（エンジンはフォルダの内容で見分ける。`name` が null ならフォルダの
 /// 名前）。ない・フォルダでない・ライブラリの中か外側は Invalid／NotFound、ほかのプロジェクトと重なれば Conflict。
 #[tauri::command]
 #[specta::specta]
@@ -201,7 +201,7 @@ pub async fn project_rename(
     .await
 }
 
-/// 場所を選び直し（使った記録は残す）、照らし直しを積む。
+/// 場所を選び直し（使った記録は残す）、再照合を投入する。
 #[tauri::command]
 #[specta::specta]
 pub async fn project_relocate(
@@ -243,7 +243,7 @@ pub async fn project_remove(state: State<'_, AppState>, id: i64) -> Result<(), A
     .await
 }
 
-/// 登録したプロジェクト全部の照らし直しを積む（待っているものがあれば積まず null）。
+/// 登録したプロジェクト全部の再照合を投入する（待っているものがあれば投入せず null）。
 #[tauri::command]
 #[specta::specta]
 pub async fn projects_scan(state: State<'_, AppState>) -> Result<Option<i64>, AppError> {
@@ -303,7 +303,7 @@ pub async fn project_settings(
     .await
 }
 
-/// プロジェクトの持ち出しの既定を書く（名前のテンプレートと形式を確かめる）。
+/// プロジェクトの持ち出しの既定を書く（名前のテンプレートと形式を確認する）。
 #[tauri::command]
 #[specta::specta]
 pub async fn project_settings_set(
@@ -1116,7 +1116,7 @@ fn exec_sync_last_result(
     }
 }
 
-/// 所有済み同期リンクに対して原子的再同期ジョブ（`JobKind::Project`）を積む（M31b）。
+/// 所有済み同期リンクに対して原子的再同期ジョブ（`JobKind::Project`）を投入する（M31b）。
 #[tauri::command]
 #[specta::specta]
 pub async fn project_sync_apply(

@@ -149,7 +149,7 @@ impl Op for Flip {
         let Shape::Image { w, h, .. } = shape else {
             return Err(Issues::none());
         };
-        // 大きさが決まっていなければ、写し方は実行で決まる
+        // 大きさが決まっていなければ、写像方法は実行で決まる
         let space = match (w.exact(), h.exact()) {
             (Some(w), Some(h)) => space(p.axis, w as u32, h as u32),
             _ => SpaceMap::Unknown,
@@ -238,7 +238,7 @@ impl Op for Flip {
         ]
     }
 
-    // 段 10：範囲（鏡映の逆写し）と範囲の描画
+    // 段 10：範囲（鏡映の逆写像）と範囲の描画
     const REGION: bool = true;
 
     fn reach(p: &FlipParams, inputs: &[Shape]) -> Reach {
@@ -283,7 +283,7 @@ impl Op for Flip {
         })())
     }
 
-    // 段 10：プレビューの段（引数はそのまま）
+    // 段 10：プレビューのレベル（引数はそのまま）
     fn preview(_p: &FlipParams) -> Preview {
         Preview::Scaled
     }

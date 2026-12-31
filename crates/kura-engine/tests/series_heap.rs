@@ -1,13 +1,13 @@
-//! 表示だけの系列を流す間の確保の山が、見積もり（`EstimateSpec::series_area`）＋ 小さな定数の内（M18 段 1。
+//! 表示だけの系列を流す間の確保のピークが、見積もり（`EstimateSpec::series_area`）＋ 小さな定数の内（M18 段 1。
 //! docs/editing.md §12.10・§18.8）。数える確保器（このテストのバイナリだけの `#[global_allocator]`）で、gain → `test.dyn`
 //! → gain の文書の `test.dyn` の系列を、表を解いたあとに 1 つの窓で流して測る。
 //!
-//! 系列の流れは、ノードの入力の窓の値（核が持つ）・チャンクごとの系列・つないだ平面を同時に持つ。前の見積もりは、描いたあとに
-//! ノードの入力を落とした帳簿に平面 2 つを足していたので、仕事の数が少ないと入力の分だけ足りなかった（8 kHz ステレオ・
-//! 16 チャンクの窓で、見積もり 17.3 MiB に対して山 24.0 MiB。見直しで見つけた）。
+//! 系列のストリームは、ノードの入力の窓の値（カーネルが持つ）・チャンクごとの系列・つないだ平面を同時に持つ。前の見積もりは、描いたあとに
+//! ノードの入力を落とした帳簿に平面 2 つを足していたので、処理の数が少ないと入力の範囲だけ足りなかった（8 kHz ステレオ・
+//! 16 チャンクの窓で、見積もり 17.3 MiB に対してピーク 24.0 MiB。レビューで見つけた）。
 //!
 //! M18 段 5：系列の数を操作の申告（`Op::series_layout`）で数える。出力のチャンネルの数より多い系列を出す `audio.eq` v2
-//! （動くバンド × チャンネル）と、入力・出力の平面を添えた流れ（`SeriesExtras`・`EstimateSpec::series_extras`）も測る。
+//! （動くバンド × チャンネル）と、入力・出力の平面を添えたストリーム（`SeriesExtras`・`EstimateSpec::series_extras`）も測る。
 
 #![allow(
     clippy::unwrap_used,
@@ -47,7 +47,7 @@ fn grow(n: usize) {
 // SAFETY: System にそのまま渡し、成功した確保の大きさを数えるだけ。
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        // SAFETY: 呼び手の約束をそのまま System に渡す。
+        // SAFETY: 呼び出し側の規約をそのまま System に渡す。
         let p = unsafe { System.alloc(l) };
         if !p.is_null() {
             grow(l.size());
@@ -55,7 +55,7 @@ unsafe impl GlobalAlloc for Counting {
         p
     }
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
-        // SAFETY: 呼び手の約束をそのまま System に渡す。
+        // SAFETY: 呼び出し側の規約をそのまま System に渡す。
         let p = unsafe { System.alloc_zeroed(l) };
         if !p.is_null() {
             grow(l.size());
@@ -63,13 +63,13 @@ unsafe impl GlobalAlloc for Counting {
         p
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        // SAFETY: 呼び手の約束をそのまま System に渡す。
+        // SAFETY: 呼び出し側の規約をそのまま System に渡す。
         unsafe { System.dealloc(p, l) };
         CUR.fetch_sub(l.size() as u64, Ordering::Relaxed);
     }
-    /// 伸ばす・縮めるときは、新しい領域に写してから古い領域を返すとみなす（その間は両方を持つ）。
+    /// 伸ばす・縮めるときは、新しい領域にコピーしてから古い領域を返すとみなす（その間は両方を持つ）。
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-        // SAFETY: 呼び手の約束をそのまま System に渡す。
+        // SAFETY: 呼び出し側の規約をそのまま System に渡す。
         let q = unsafe { System.realloc(p, l, n) };
         if !q.is_null() {
             grow(n);
@@ -82,11 +82,11 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOC: Counting = Counting;
 
-/// 確保の山が見積もりを超えてよい量（計画・核・窓の表・並列の仕事の小さな確保）。`tests/eq_heap.rs` の `EQ_HEAP_SLACK` と
+/// 確保のピークが見積もりを超えてよい量（計画・カーネル・窓の表・並列の処理の小さな確保）。`tests/eq_heap.rs` の `EQ_HEAP_SLACK` と
 /// 同じ。入力の窓（16 チャンクの 8 kHz ステレオで 8 MiB）の申告漏れはこれを大きく超える。
 const SLACK: u64 = 256 << 10;
 
-/// 何も受け取らない流れの受け手。
+/// 何も受け取らないストリームの受け取り側。
 struct Null;
 
 impl AudioSink for Null {
@@ -153,7 +153,7 @@ fn eq(mid_side: bool) -> serde_json::Value {
     .unwrap()
 }
 
-/// 測る組：名前・入力のチャンネルの数・（操作・版・引数）・添える平面。
+/// 測る組：名前・入力のチャンネルの数・（操作・バージョン・引数）・添える平面。
 type Case = (
     &'static str,
     u16,
@@ -161,7 +161,7 @@ type Case = (
     SeriesExtras,
 );
 
-/// 引数の組と入力のチャンネルの数・窓ごとに、表を解いてから 1 つの窓の系列を流し、山と見積もりを比べる。見つけたものを返す。
+/// 引数の組と入力のチャンネルの数・窓ごとに、表を解いてから 1 つの窓の系列を流し、ピークと見積もりを比べる。見つけたものを返す。
 fn run_all(tasks: u64) -> Vec<String> {
     let c = AUDIO_CHUNK as u64;
     let engine = kura_engine::testing::stateful::engine().unwrap();
@@ -310,7 +310,7 @@ fn run_all(tasks: u64) -> Vec<String> {
     found
 }
 
-/// 山は大域の数え手で測るので、このバイナリのテストはこの 1 本だけにする。大域のプール（見積もりの仕事の数はそのスレッドの
+/// ピークは大域のカウンターで測るので、このバイナリのテストはこの 1 本だけにする。大域のプール（見積もりの処理の数はそのスレッドの
 /// 数）と、1 スレッドのプール（見積もりが最も締まる）で測る。
 #[test]
 #[allow(clippy::disallowed_methods)]

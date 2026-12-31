@@ -121,7 +121,7 @@ describe('再生バーのシーク（ADR-230）', () => {
     fireEvent.pointerDown(bar, { button: 0, pointerId: 1, clientX: 500 });
     fireEvent.pointerUp(bar, { pointerId: 1, clientX: 500 });
     expect(controller.seek).toHaveBeenLastCalledWith(49_900);
-    // 真ん中は 0:25（長さ全体の 0:50 ではない）
+    // 中央は 0:25（長さ全体の 0:50 ではない）
     fireEvent.pointerDown(bar, { button: 0, pointerId: 2, clientX: 250 });
     expect(controller.seek).toHaveBeenLastCalledWith(25_000);
     fireEvent.pointerUp(bar, { pointerId: 2, clientX: 250 });

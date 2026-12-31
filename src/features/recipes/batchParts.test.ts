@@ -6,7 +6,7 @@ import { boundText, codeLabel, lossText, shapeText, stateLabel } from './batchPa
 const t = ja.batch;
 
 describe('batchParts', () => {
-  it('理由の見出しは表の言葉、知らない code は Rust の言葉か code', () => {
+  it('理由の見出しは表の言葉、未知の code は Rust の言葉か code', () => {
     expect(codeLabel('Open')).toBe(t.codes.Open);
     expect(codeLabel('Mystery', 'なにかの理由')).toBe('なにかの理由');
     expect(codeLabel('Mystery')).toBe('Mystery');

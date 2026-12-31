@@ -1752,7 +1752,7 @@ fn e72_6_edit_set_multi_params_atomic_preview_merge_and_rollback() {
         .unwrap();
     assert!(empty_c.noop);
 
-    // 2. 複数ノード＋同一ノード 2 キーを 1 手で更新（他のキー filter は維持）
+    // 2. 複数ノード＋同一ノード 2 キーを 1 操作で更新（他のキー filter は維持）
     let c1 = sess
         .commit(
             &engine,
@@ -1813,7 +1813,7 @@ fn e72_6_edit_set_multi_params_atomic_preview_merge_and_rollback() {
         .unwrap();
     assert!(same_c.noop);
 
-    // 1 手 Undo で全ノードが同時に戻る
+    // 1 回の Undo で全ノードが同時に戻る
     sess.undo().unwrap();
     assert_eq!(
         sess.head().node(resize_id).unwrap().params.to_value()["width"],
@@ -1824,7 +1824,7 @@ fn e72_6_edit_set_multi_params_atomic_preview_merge_and_rollback() {
         json!(0)
     );
 
-    // 3. Merge：同一 (node, key) 集合（順不同）は 1 手に合体し、元の値へ戻せば手が消える
+    // 3. Merge：同一 (node, key) 集合（順不同）は 1 操作に合体し、元の値へ戻せば編集操作が消える
     let m1 = sess
         .commit(
             &engine,
@@ -1867,7 +1867,7 @@ fn e72_6_edit_set_multi_params_atomic_preview_merge_and_rollback() {
         )
         .unwrap();
     assert!(m2.merged, "順序違いの同一 (node, key) 集合も Merge 合体");
-    // 元の値へ戻すと手が消えて clean に戻る
+    // 元の値へ戻すと編集操作が消えて clean に戻る
     let m3 = sess
         .commit(
             &engine,

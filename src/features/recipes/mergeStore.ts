@@ -1,6 +1,6 @@
 /**
  * まとめて 1 つにする（スプライトシート。M14 段 7。docs/editing.md §14.2「N → 1」）：並べる順（選んだ順・名前順・一覧の並び）・
- * 1 行の数・すき間・何もない所の色・セルの中の揃え・名前を選び、事前チェックでシートの大きさと飛ばすものを見せてから積む。
+ * 1 行の数・すき間・空白部分の色・セルの中の揃え・名前を選び、事前チェックでシートの大きさとスキップするものを見せてから投入する。
  */
 
 import { create } from 'zustand';
@@ -28,18 +28,18 @@ interface MergeState {
   phase: 'closed' | 'preparing' | 'checking' | 'ready' | 'error';
   /** 選んだ順に広げたアイテム。 */
   selected: number[];
-  /** 広げたアイテムがどの選んだもの（ユニットの印）から来たか。 */
+  /** 広げたアイテムがどの選んだもの（ユニットの ID）から来たか。 */
   origins: Map<number, number>;
-  /** シートの引数を変えたあと、まだ確かめ直していない（見込みが古い）。 */
+  /** シートの引数を変えたあと、まだ再確認していない（見込みが古い）。 */
   stale: boolean;
-  /** 読めない数の欄（欄の名前）。あれば確かめず、作れない。 */
+  /** 読めない数の欄（欄の名前）。あれば確認せず、作れない。 */
   invalid: string[];
   order: MergeOrder;
   /** 1 行の数（null は自動）。 */
   columns: number | null;
   gapX: number;
   gapY: number;
-  /** 何もない所の色（null は透明）。 */
+  /** 空白部分の色（null は透明）。 */
   fill: [number, number, number, number] | null;
   anchor: Anchor;
   name: string;
@@ -94,7 +94,7 @@ function listen(): void {
 }
 
 /**
- * 一覧の並びに並べ替える（一覧にないものは後ろに選んだ順で）。ユニットから広げたアイテムは、一覧のユニットの印の位置
+ * 一覧の並びに並べ替える（一覧にないものは後ろに選んだ順で）。ユニットから広げたアイテムは、一覧のユニットの位置
  * （`origins`）に並べ、同じユニットの中は広げた順のまま。
  */
 export function inListOrder(
@@ -189,7 +189,7 @@ async function check(): Promise<void> {
   }
 }
 
-/** 少し待ってから確かめ直す（数の欄を打っている間に何度も確かめない）。 */
+/** 少し待ってから再確認する（数の欄を打っている間に何度も確認しない）。 */
 function checkSoon(): void {
   if (timer) clearTimeout(timer);
   timer = setTimeout(() => {
@@ -250,7 +250,7 @@ export async function setMergeOrder(order: MergeOrder): Promise<void> {
   void check();
 }
 
-/** シートの引数を変える（少し待って確かめ直す）。 */
+/** シートの引数を変える（少し待って再確認する）。 */
 export function setMergeParams(
   patch: Partial<Pick<MergeState, 'columns' | 'gapX' | 'gapY' | 'fill' | 'anchor'>>,
 ): void {
@@ -258,7 +258,7 @@ export function setMergeParams(
   if (useMergeStore.getState().invalid.length === 0) checkSoon();
 }
 
-/** 数の欄が読めるか（読めない欄があるあいだは確かめず、作れない）。 */
+/** 数の欄が読めるか（読めない欄があるあいだは確認せず、作れない）。 */
 export function setMergeFieldValid(field: string, valid: boolean): void {
   const s = useMergeStore.getState();
   if (valid === !s.invalid.includes(field)) return;
@@ -267,7 +267,7 @@ export function setMergeFieldValid(field: string, valid: boolean): void {
   if (valid && invalid.length === 0 && s.stale) checkSoon();
 }
 
-/** 名前の型（確かめの結果は変わらない）。 */
+/** 名前の型（確認の結果は変わらない）。 */
 export function setMergeName(name: string): void {
   useMergeStore.setState({ name });
 }
@@ -279,7 +279,7 @@ export function closeMerge(): void {
   useMergeStore.setState({ ...CLOSED });
 }
 
-/** 一括を積む（積めたらシートを閉じる）。 */
+/** 一括を投入する（投入できたらシートを閉じる）。 */
 export async function startMergeJob(): Promise<void> {
   const s = useMergeStore.getState();
   if (

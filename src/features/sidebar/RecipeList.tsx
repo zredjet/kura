@@ -48,7 +48,7 @@ export function recipeMenu(recipe: RecipeSummaryDto, rename: () => void): MenuEn
 /**
  * サイドバーのレシピ（M14 段 7。ADR-190 (5)）。行を押すとレシピの画面、右クリックで見本で編集・名前・複製・書き出す・削除。
  * 見出しのボタンで `.kurarecipe` を読み込む（作るのはエディタの［保存 ▾］→［レシピとして保存…］）。グリッドのタイルを行に
- * 落とすと、そのレシピを当てるシートを開く。行をドラッグするか ⌥⌘↑↓ で並べ替える。
+ * 落とすと、そのレシピを適用するシートを開く。行をドラッグするか ⌥⌘↑↓ で並べ替える。
  */
 export function RecipeList() {
   const recipes = useRecipeStore((s) => s.list);

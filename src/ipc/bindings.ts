@@ -7,16 +7,16 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	/**  OS の表示設定とテーマ設定を返す。AppKit を呼ぶので同期コマンド（メインスレッドで実行）にしている。 */
 	appearanceGet: () => typedError<Appearance, AppError>(__TAURI_INVOKE("appearance_get")),
-	/**  アプリのテーマ設定を保存し、ネイティブの main ウィンドウのテーマと背景色を即時反映する。 */
+	/**  アプリのテーマ設定を保存し、ネイティブの main ウインドウのテーマと背景色を即時反映する。 */
 	appearanceSetTheme: (theme: ThemePreference) => typedError<AppearanceTheme, AppError>(__TAURI_INVOKE("appearance_set_theme", { theme })),
 	/**  フロントで測った結果（JSON の文字列）をログに書く。 */
 	benchReport: (name: string, result: string) => typedError<null, AppError>(__TAURI_INVOKE("bench_report", { name, result })),
-	/**  ライブラリを置く場所を確かめる（拡張子の補完、既存のライブラリか、同期フォルダの中か）。 */
+	/**  ライブラリを置く場所を確認する（拡張子の補完、既存のライブラリか、同期フォルダの中か）。 */
 	libraryCheckLocation: (path: string) => typedError<LocationCheckDto, AppError>(__TAURI_INVOKE("library_check_location", { path })),
 	/**  新しいライブラリを作って開く。 */
 	libraryCreate: (path: string) => typedError<LibraryInfoDto, AppError>(__TAURI_INVOKE("library_create", { path })),
 	/**
-	 *  既存のライブラリを開く。新しい版にするときは、始まり・終わり・失敗をイベント `library://upgrade` で知らせる。開けなければ
+	 *  既存のライブラリを開く。新しいバージョンにするときは、始まり・終わり・失敗をイベント `library://upgrade` で通知する。開けなければ
 	 *  理由の種類（`LibraryTooNew`・`NoSpace`・`BackupFailed`・`UpgradeFailed`・`LibraryInUse` など）と説明を返す。ほかのアプリが
 	 *  開いているライブラリへの切り替え（`LibraryInUse`）では、今のライブラリは開いたまま。
 	 */
@@ -24,7 +24,7 @@ export const commands = {
 	/**
 	 *  起動時に前回のライブラリ（`KURA_LIBRARY` があればそれ）を開く。前回の場所が見つからなければ `info` も `error` も空で、
 	 *  前回の場所だけ返す。開けなければ `error` に理由（`library_open` と同じ種類）を入れて返す（失敗にはしない）。
-	 *  新しい版にするときは、始まり・終わり・失敗をイベント `library://upgrade` で知らせる。
+	 *  新しいバージョンにするときは、始まり・終わり・失敗をイベント `library://upgrade` で通知する。
 	 */
 	libraryRestore: () => typedError<LibraryRestoreDto, AppError>(__TAURI_INVOKE("library_restore")),
 	/**  開いているライブラリの概要。 */
@@ -46,14 +46,14 @@ export const commands = {
 	/**  サムネイル・波形・アニメのキャッシュの大きさ（設定の「容量」の行。ファイルを数えるので、設定の画面を開いたときだけ呼ぶ）。 */
 	libraryCacheUsage: () => typedError<LibraryCacheUsageDto, AppError>(__TAURI_INVOKE("library_cache_usage")),
 	/**
-	 *  整合性チェックをいま行う（DB にあってファイルがないもの・ファイルがあって DB にないものを数え、台帳の行の ID の写し
-	 *  `items.blob_id` の食い違いを直す。起動時の分は同じ `check_integrity`）。
+	 *  整合性チェックをいま行う（DB にあってファイルがないもの・ファイルがあって DB にないものを数え、台帳の行の ID のコピー
+	 *  `items.blob_id` の食い違いを修正する。起動時の部分は同じ `check_integrity`）。
 	 */
 	libraryCheck: () => typedError<IntegrityDto, AppError>(__TAURI_INVOKE("library_check")),
 	/**
-	 *  選んだもの（一覧の ID。ユニットは印付き）を `dest` に書き出すジョブを積む。
+	 *  選んだもの（一覧の ID。ユニットはフラグ付き）を `dest` に書き出すジョブを投入する。
 	 *  書き出し先はあるフォルダで、ライブラリの中は受け付けない。`options` が null なら M9 と同じ（元の名前・形式はそのまま・
-	 *  JSON を添える）。`options.project` があれば、書き出し先がそのプロジェクトのフォルダの中であることを確かめる。
+	 *  JSON を添える）。`options.project` があれば、書き出し先がそのプロジェクトのフォルダの中であることを確認する。
 	 */
 	exportStart: (dest: string, entries: number[], options: {
 	name: NameRuleDto,
@@ -61,18 +61,18 @@ export const commands = {
 	audio: FormatTargetDto,
 	/**  `kura-export.json` を添える。 */
 	manifest: boolean,
-	/**  登録したプロジェクトの中へ書き出す（書き出し先がその中であることを確かめ、終わったら照らし直す）。 */
+	/**  登録したプロジェクトの中へ書き出す（書き出し先がその中であることを確認し、終わったら再照合する）。 */
 	project: number | null,
 } | null) => typedError<number, AppError>(__TAURI_INVOKE("export_start", { dest, entries, options })),
 	/**
 	 *  書き出しで選べる形式（画像・音声。形式の表の順）。
-	 *  `entries`（一覧の ID・ユニットは印付き）を渡したとき、その中にレイヤー文書持ちの画像アイテムが
+	 *  `entries`（一覧の ID・ユニットはフラグ付き）を渡したとき、その中にレイヤー文書持ちの画像アイテムが
 	 *  1 件でもあれば画像形式一覧へレイヤー付き PSD（`"psd"`）を追加する（M22 段 4）。
 	 */
 	exportFormats: (entries: number[] | null) => typedError<ExportFormatsDto, AppError>(__TAURI_INVOKE("export_formats", { entries })),
 	/**
-	 *  選んだもの（一覧の ID。ユニットは印付き）の書き出す名前と形式の見本。書き出しのジョブと同じ並び・番号・ユニットの
-	 *  フォルダ（名前は `フォルダ/名前`）で、先頭の 50 件と件数（M15 段 6 の検証の直し）。
+	 *  選んだもの（一覧の ID。ユニットはフラグ付き）の書き出す名前と形式の見本。書き出しのジョブと同じ並び・番号・ユニットの
+	 *  フォルダ（名前は `フォルダ/名前`）で、先頭の 50 件と件数（M15 段 6 の検証後の修正）。
 	 */
 	exportPreview: (entries: number[], options: ExportOptionsDto) => typedError<ExportPreviewDto, AppError>(__TAURI_INVOKE("export_preview", { entries, options })),
 	/**
@@ -82,21 +82,21 @@ export const commands = {
 	exportPngSequence: (sessionId: number | null, request: PngSequenceExportRequestDto) => typedError<PngSequenceExportResultDto, AppError>(__TAURI_INVOKE("export_png_sequence", { sessionId, request })),
 	/**  取り込み前の確認（種類別件数・合計サイズ・重複の見込み・フォルダの概要）。 */
 	importPreview: (paths: string[]) => typedError<ImportPreviewDto, AppError>(__TAURI_INVOKE("import_preview", { paths })),
-	/**  取り込みジョブを積み、ジョブの ID を返す。進捗は `job://progress` で届く。 */
+	/**  取り込みジョブを投入し、ジョブの ID を返す。進捗は `job://progress` で届く。 */
 	importStart: (paths: string[], options: ImportOptionsDto) => typedError<number, AppError>(__TAURI_INVOKE("import_start", { paths, options })),
-	/**  見えている分の詳細（最大 200 件、渡した順）。 */
+	/**  表示範囲の詳細（最大 200 件、渡した順）。 */
 	itemsGet: (ids: number[]) => typedError<ItemSummaryDto[], AppError>(__TAURI_INVOKE("items_get", { ids })),
 	/**  インスペクタ用の詳細（タグ・フォルダ・ユニットを含む）。 */
 	itemDetail: (id: number) => typedError<ItemDetailDto, AppError>(__TAURI_INVOKE("item_detail", { id })),
-	/**  素材の欄の中身（DB だけを読む）。 */
+	/**  素材の欄の内容（DB だけを読む）。 */
 	itemAssetGet: (itemId: number) => typedError<AssetDto, AppError>(__TAURI_INVOKE("item_asset_get", { itemId })),
 	/**
-	 *  素材の設定を変える（右クリックの複数の選択にも使う。画像の欄は画像だけ、試聴のループは音声だけに付け、ほかは飛ばす）。
+	 *  素材の設定を変える（右クリックの複数の選択にも使う。画像の欄は画像だけ、試聴のループは音声だけに付け、ほかはスキップする）。
 	 *  変えた数を返す。格子が合わない画像・長さ（解析の読み取りで分かっていれば）を超える試聴のループ・始め ≥ 終わりがあれば、
 	 *  どれも変えずに `Invalid`。`session_id` 指定時は現在のライブラリセッションと一致しなければ `Conflict`。
 	 */
 	itemAssetSettingsSet: (ids: number[], patch: AssetSettingsPatchDto, sessionId: number | null) => typedError<number, AppError>(__TAURI_INVOKE("item_asset_settings_set", { ids, patch, sessionId })),
-	/**  アニメの帯の情報。帯がまだなければ、その場で作って `anim/ab/<hash>-1.png` に書く（長くても 0.4 秒ほど。ジョブにしない）。 */
+	/**  アニメのストリップの情報。ストリップがまだなければ、その場で作って `anim/ab/<hash>-1.png` に書く（長くても 0.4 秒ほど。ジョブにしない）。 */
 	itemAnimGet: (itemId: number) => typedError<AnimDto, AppError>(__TAURI_INVOKE("item_anim_get", { itemId })),
 	/**
 	 *  3D モデル（glb）のメッシュ・材質・アニメーション・拡張機能の詳細をオンデマンドで取得する。
@@ -109,21 +109,21 @@ export const commands = {
 	 */
 	editOpen: (itemId: number, viewport: EditViewportDto, fromDraft: boolean | null, flattenLayers: boolean | null) => typedError<EditOpenedDto_Serialize, AppError>(__TAURI_INVOKE("edit_open", { itemId, viewport, fromDraft, flattenLayers })),
 	/**
-	 *  レシピ `recipe` の見本のモードでアイテム `itemId` を開く（M14 段 7。見本の元にレシピを継ぎ足す。下書きは置かず・開かず、
-	 *  アイテムに保存しない。N → 1 のレシピ・当てられないレシピは Invalid）。
+	 *  レシピ `recipe` の見本のモードでアイテム `itemId` を開く（M14 段 7。見本の元にレシピを末尾に連結する。下書きは置かず・開かず、
+	 *  アイテムに保存しない。N → 1 のレシピ・適用できないレシピは Invalid）。
 	 */
 	editOpenRecipe: (itemId: number, viewport: EditViewportDto, recipe: number) => typedError<EditOpenedDto_Serialize, AppError>(__TAURI_INVOKE("edit_open_recipe", { itemId, viewport, recipe })),
-	/**  手をまとめて当てて表示する（描くのは最後に 1 回）。 */
+	/**  編集操作をまとめて適用して表示する（描くのは最後に 1 回）。 */
 	editStep: (session: string, steps: EditStepDto_Deserialize[], viewport: EditViewportDto) => typedError<EditStepResultDto_Serialize, AppError>(__TAURI_INVOKE("edit_step", { session, steps, viewport })),
-	/**  表示だけ（パン・ズーム・段の変更。保存が終わったあとの状態もこれで取り直す）。 */
+	/**  表示だけ（パン・ズーム・レベルの変更。保存が終わったあとの状態もこれで取り直す）。 */
 	editView: (session: string, viewport: EditViewportDto) => typedError<EditStepResultDto_Serialize, AppError>(__TAURI_INVOKE("edit_view", { session, viewport })),
 	/**  画像エディタの比較表示（M19 段 7。通常 `edit_view` / `EditSession` とは完全に独立した読み取り専用経路）。 */
 	editCompareView: (session: string, viewport: EditImageViewportDto, target: EditImageCompareDto) => typedError<EditCompareViewResultDto, AppError>(__TAURI_INVOKE("edit_compare_view", { session, viewport, target })),
 	/**  画像エディタの選択範囲を操作してマスクタイルを配信可能にする（M21 段 4。`EditSession` は変更しない）。 */
 	editSelectionOp: (session: string, op: EditSelectionOpDto, viewport: EditImageViewportDto) => typedError<EditSelectionResultDto, AppError>(__TAURI_INVOKE("edit_selection_op", { session, op, viewport })),
-	/**  確定済みマスク付き操作（`layer.blend` / `mask.fill` / `mask.erase`）のマスク枝を評価してタイル配信可能にする（M21 段 4・段 6）。 */
+	/**  確定済みマスク付き操作（`layer.blend` / `mask.fill` / `mask.erase`）のマスクブランチを評価してタイル配信可能にする（M21 段 4・段 6）。 */
 	editMaskView: (session: string, node: number, viewport: EditImageViewportDto) => typedError<EditMaskViewResultDto, AppError>(__TAURI_INVOKE("edit_mask_view", { session, node, viewport })),
-	/**  指定レイヤーの枝出力を長辺 96 px 目標の最粗段で評価してサムネイルタイル配信可能にする（M22 段 2）。 */
+	/**  指定レイヤーのブランチ出力を長辺 96 px 目標の最も粗いレベルで評価してサムネイルタイル配信可能にする（M22 段 2）。 */
 	editLayerThumb: (session: string, node: number) => typedError<EditLayerThumbResultDto, AppError>(__TAURI_INVOKE("edit_layer_thumb", { session, node })),
 	/**  スポイト：今の rev の等倍の値の 1 画素（キャンバスの座標）。画像の外は null。 */
 	editSample: (session: string, frame: number, x: number, y: number) => typedError<{
@@ -133,7 +133,7 @@ export const commands = {
 	index: number | null,
 } | null, AppError>(__TAURI_INVOKE("edit_sample", { session, frame, x, y })),
 	/**
-	 *  表示用ヒストグラム：今の rev の出力全体（または指定ノードの入力 0 全体）を長辺 ≥ 512 px の最粗段で描いて数える。
+	 *  表示用ヒストグラム：今の rev の出力全体（または指定ノードの入力 0 全体）を長辺 ≥ 512 px の最も粗いレベルで描いて数える。
 	 *  進行中の表示は止めず、新しい要求に取って代わられたら null を返す。
 	 */
 	editHistogram: (session: string, frame: number, target: 
@@ -171,7 +171,7 @@ export const commands = {
 	editSnap: (session: string, frame: number, radius: number) => typedError<EditSnapDto, AppError>(__TAURI_INVOKE("edit_snap", { session, frame, radius })),
 	/**  音声のエディタ：確定済みの出力から相互相関＋ゼロ交差でシームレスなループ点を探索する（M34b）。 */
 	editFindLoopPoints: (session: string, start: number, end: number, radiusFrames: number | null) => typedError<EditLoopSnapDto, AppError>(__TAURI_INVOKE("edit_find_loop_points", { session, start, end, radiusFrames })),
-	/**  音声のエディタ：現在の出力へ流れの `audio.silence` v1 を流し、前後の無音を `Dim::Exact` な `audio.trim` 1 手として確定する（M27 段 3）。 */
+	/**  音声のエディタ：現在の出力へストリームの `audio.silence` v1 を流し、前後の無音を `Dim::Exact` な `audio.trim` 1 操作として確定する（M27 段 3）。 */
 	editAudioAutoTrimSilence: (session: string, request: {
 	/**  無音とみなす閾値（dBFS、−120.0〜0.0。省略時は −60.0 dBFS）。 */
 	thresholdDb?: number | null,
@@ -182,9 +182,9 @@ export const commands = {
 } | null, viewport: EditViewportDto) => typedError<EditAudioAutoTrimSilenceOutcomeDto_Serialize, AppError>(__TAURI_INVOKE("edit_audio_auto_trim_silence", { session, request, viewport })),
 	/**
 	 *  イコライザの曲線（M17 段 2。docs/editing.md §18.5）：`audio.eq` の引数とレート・チャンネルの数で、`points` 点（2〜2,048）の
-	 *  対数の格子のバンドごと・合成の利得と係数を返す。描かず、セッションも描画の錠も待たない（ドラッグの間に点・曲線を毎回の
+	 *  対数の格子のバンドごと・合成の利得と係数を返す。描かず、セッションも描画のロックも待たない（ドラッグの間に点・曲線を毎回の
 	 *  描画で追う）。直線位相（M17 段 7）は合成を実際の FIR の応答にし、`fir` に長さ・遅れ・上限を添える。引数が読めない・範囲の
-	 *  外・推論で断るなら `Invalid`。
+	 *  外・推論で拒否するなら `Invalid`。
 	 */
 	editEqCurve: (request: EditEqCurveRequestDto) => typedError<EditEqCurveDto, AppError>(__TAURI_INVOKE("edit_eq_curve", { request })),
 	/**
@@ -195,9 +195,9 @@ export const commands = {
 	/**  進行中の EQ マッチ計算を即時中止する（ダイアログ閉鎖・アンマウント時。M34a）。 */
 	editEqMatchCancel: (session: string) => typedError<boolean, AppError>(__TAURI_INVOKE("edit_eq_match_cancel", { session })),
 	/**
-	 *  音声のエディタ：今の rev の出力（量子化のあと）のラウドネス。出力の指紋ごとに覚え、短い音声はその場で計って `ready` を
-	 *  返す（長い音声は計りを予約して `measuring` を返し、`edit_view { work: true }` の裏の仕事で計る）。描いている途中の表示を止めない。
-	 *  `target` で元・外して聞く音も計れる（M17 段 6。省けば今の出力）。
+	 *  音声のエディタ：今の rev の出力（量子化のあと）のラウドネス。出力の指紋ごとに保持し、短い音声はその場で計測して `ready` を
+	 *  返す（長い音声は計測を予約して `measuring` を返し、`edit_view { work: true }` のバックグラウンド処理で計測する）。描いている途中の表示を止めない。
+	 *  `target` で元・外して聞く音も計測できる（M17 段 6。省けば今の出力）。
 	 */
 	editMeasure: (session: string, target: 
 /**  今の出力（表示の `samplesId`）。 */
@@ -207,17 +207,17 @@ export const commands = {
 /**  外して聞く音（`auditionId`。外して聞いていなければ invalid）。 */
 "audition" | null) => typedError<EditLoudnessStateDto, AppError>(__TAURI_INVOKE("edit_measure", { session, target })),
 	/**
-	 *  音声のエディタ：今の rev の出力の区間のスペクトルの帯ごとの平均と最大（M17 段 4。`kura-spec/1`）。求めるチャンクが少なければ
-	 *  その場で `ready` を返し、多ければ予約して `measuring` を返す（`edit_view { work: true }` の裏の仕事で求める。表示の情報の
-	 *  `specAverage` が `ready` になったら頼み直す）。描いている途中の表示を止めない。
+	 *  音声のエディタ：今の rev の出力の区間のスペクトルのバンドごとの平均と最大（M17 段 4。`kura-spec/1`）。求めるチャンクが少なければ
+	 *  その場で `ready` を返し、多ければ予約して `measuring` を返す（`edit_view { work: true }` のバックグラウンド処理で求める。表示の情報の
+	 *  `specAverage` が `ready` になったら再要求する）。描いている途中の表示を止めない。
 	 */
 	editSpecAverage: (session: string, request: EditSpecAverageRequestDto) => typedError<EditSpecAverageDto, AppError>(__TAURI_INVOKE("edit_spec_average", { session, request })),
 	/**
-	 *  書ける形式の一覧（確定した頭の出力の形で、保存のジョブと同じ今のコーデックの組で確かめる）。保存が `FormatUnavailable` で
-	 *  断られたときに、フロントが形式を選ぶシートに使う。
+	 *  書ける形式の一覧（確定したヘッドの出力の形で、保存のジョブと同じ今のコーデックセットで確認する）。保存が `FormatUnavailable` で
+	 *  拒否されたときに、フロントが形式を選ぶシートに使う。
 	 */
 	editFormats: (session: string) => typedError<EditFormatsDto, AppError>(__TAURI_INVOKE("edit_formats", { session })),
-	/**  エディタを閉じる（キャッシュ・予算の取り置きを外す。待っている下書きは置く）。今のセッションでなければ何もしない。 */
+	/**  エディタを閉じる（キャッシュ・予算の予約枠を外す。待っている下書きは置く）。今のセッションでなければ何もしない。 */
 	editClose: (session: string) => typedError<null, AppError>(__TAURI_INVOKE("edit_close", { session })),
 	/**
 	 *  開く途中のエディタを止める（`edit_open` が返る前に閉じたとき。セッションはまだ分からないのでアイテムで指す）。そのアイテムを
@@ -226,7 +226,7 @@ export const commands = {
 	 */
 	editCancelOpen: (itemId: number) => typedError<null, AppError>(__TAURI_INVOKE("edit_cancel_open", { itemId })),
 	/**
-	 *  保存のジョブを積む（確定した頭を保存する。`format` を渡すと先に出力の形式を変える手を確定する）。保存が待っている間は
+	 *  保存のジョブを投入する（確定したヘッドを保存する。`format` を渡すと先に出力の形式を変える編集操作を確定する）。保存が待っている間は
 	 *  Busy。
 	 */
 	editSave: (session: string, mode: EditSaveModeDto, format: 
@@ -241,7 +241,7 @@ export const commands = {
 	editExportPsd: (session: string, path: string) => typedError<EditPsdExportedDto, AppError>(__TAURI_INVOKE("edit_export_psd", { session, path })),
 	/**  実行中のエディタ PSD 書き出しを中止する（M22 段 4）。 */
 	editCancelExportPsd: (session: string) => typedError<boolean, AppError>(__TAURI_INVOKE("edit_cancel_export_psd", { session })),
-	/**  3D LUT（`.cube`）ファイルを文書添付の一時固定資源として読み込み、`adjust.lut_3d` を 1 Undo 手で追加する（M33b）。 */
+	/**  3D LUT（`.cube`）ファイルを文書添付の一時固定資源として読み込み、`adjust.lut_3d` を 1 Undo 単位で追加する（M33b）。 */
 	editAttachLut3d: (session: string, path: string, colorSpace: string | null, viewport: EditViewportDto) => typedError<EditStepResultDto_Serialize, AppError>(__TAURI_INVOKE("edit_attach_lut_3d", { session, path, colorSpace, viewport })),
 	/**  開いているエディタの確定頭が `.cube` 3D LUT として書き出し可能か検査する（M33b）。 */
 	editCheckLutExportable: (session: string) => typedError<EditLutExportCheckDto, AppError>(__TAURI_INVOKE("edit_check_lut_exportable", { session })),
@@ -256,7 +256,7 @@ export const commands = {
 	 *  `restore_base == true` で開始前の基準選択 `S0` へ復元し、`false` で確定済み選択を保ったまま閉じる。
 	 */
 	editMlSamEnd: (session: string, restoreBase: boolean, viewport: EditImageViewportDto) => typedError<EditSelectionDto, AppError>(__TAURI_INVOKE("edit_ml_sam_end", { session, restoreBase, viewport })),
-	/**  背景または対応レイヤーへ `vision.foreground/1` または `coreml.birefnet/1` による非破壊マスクを 1 手で適用する（M26 段 3・M32b-4）。 */
+	/**  背景または対応レイヤーへ `vision.foreground/1` または `coreml.birefnet/1` による非破壊マスクを 1 操作で適用する（M26 段 3・M32b-4）。 */
 	editMlRemoveBackground: (session: string, target: EditMlRemoveBgTargetDto, viewport: EditImageViewportDto, generator: 
 /**  被写体マスク（Apple Vision `VNGenerateForegroundInstanceMaskRequest`）。 */
 "vision.foreground/1" | 
@@ -264,15 +264,15 @@ export const commands = {
 "vision.person/1" | 
 /**  高精度被写体切り抜きマスク（Core ML BiRefNet-lite `coreml.birefnet/1`）。 */
 "coreml.birefnet/1" | null, opId: number | null) => typedError<EditMlStepOutcomeDto_Serialize, AppError>(__TAURI_INVOKE("edit_ml_remove_background", { session, target, viewport, generator, opId })),
-	/**  単一 ML 根を持つレイヤーマスクを同じ生成器で現入力から再推論し、根の固定素材スロットだけを 1 手差し替える（M26 段 3・M32b-4）。 */
+	/**  単一 ML ルートを持つレイヤーマスクを同じ生成器で現入力から再推論し、ルートの固定素材スロットだけを 1 操作で差し替える（M26 段 3・M32b-4）。 */
 	editMlRegenerateMask: (session: string, layer: number, viewport: EditImageViewportDto, opId: number | null) => typedError<EditMlStepOutcomeDto_Serialize, AppError>(__TAURI_INVOKE("edit_ml_regenerate_mask", { session, layer, viewport, opId })),
-	/**  現在の選択範囲を `coreml.lama/1`（LaMa512）で内容に応じて修復し、「修復」パッチレイヤーを 1 手で追加する（M32b-2）。 */
+	/**  現在の選択範囲を `coreml.lama/1`（LaMa512）で内容に応じて修復し、「修復」パッチレイヤーを 1 操作で追加する（M32b-2）。 */
 	editMlInpaint: (session: string, viewport: EditImageViewportDto, opId: number | null) => typedError<EditMlStepOutcomeDto_Serialize, AppError>(__TAURI_INVOKE("edit_ml_inpaint", { session, viewport, opId })),
-	/**  既存の `coreml.lama/1` 修復パッチレイヤーを現在のベース画像で再推論し、`inputs[1]` と `offset` を 1 手で更新する（M32b-2）。 */
+	/**  既存の `coreml.lama/1` 修復パッチレイヤーを現在のベース画像で再推論し、`inputs[1]` と `offset` を 1 操作で更新する（M32b-2）。 */
 	editMlRegeneratePatch: (session: string, layer: number, viewport: EditImageViewportDto, opId: number | null) => typedError<EditMlStepOutcomeDto_Serialize, AppError>(__TAURI_INVOKE("edit_ml_regenerate_patch", { session, layer, viewport, opId })),
-	/**  実行中の ML 働き手推論を中止する（M26 段 3）。`op_id` 指定時は一致操作のみ中止する。 */
+	/**  実行中の ML ワーカー推論を中止する（M26 段 3）。`op_id` 指定時は一致操作のみ中止する。 */
 	editCancelMl: (session: string, opId: number | null) => typedError<boolean, AppError>(__TAURI_INVOKE("edit_cancel_ml", { session, opId })),
-	/**  アイテムの版の一覧（版の順。まだ保存していなければ空）。 */
+	/**  アイテムのバージョンの一覧（バージョンの順。まだ保存していなければ空）。 */
 	editVersions: (itemId: number) => typedError<EditVersionDto[], AppError>(__TAURI_INVOKE("edit_versions", { itemId })),
 	/**  終わっていない保存のジョブ（古い順。エディタを閉じたあとのカプセル・開き直したエディタの保存のボタン。ADR-189）。 */
 	editPendingSaves: () => typedError<EditPendingSaveDto[], AppError>(__TAURI_INVOKE("edit_pending_saves")),
@@ -318,7 +318,7 @@ export const commands = {
 	states?: JobStateDto[],
 	limit?: number | null,
 } | null) => typedError<JobDto[], AppError>(__TAURI_INVOKE("jobs_list", { filter })),
-	/**  中止する（取り込み済みの分は残る）。 */
+	/**  中止する（取り込み済みの部分は残る）。 */
 	jobCancel: (id: number) => typedError<null, AppError>(__TAURI_INVOKE("job_cancel", { id })),
 	/**  一時停止する。 */
 	jobPause: (id: number) => typedError<null, AppError>(__TAURI_INVOKE("job_pause", { id })),
@@ -337,15 +337,15 @@ export const commands = {
 	downloadDetect: (url: string) => typedError<DetectionDto, AppError>(__TAURI_INVOKE("download_detect", { url })),
 	/**  前回の選択（ライブラリごと。なければ既定値）。 */
 	downloadDefaults: () => typedError<DownloadOptionsDto, AppError>(__TAURI_INVOKE("download_defaults")),
-	/**  ダウンロードを積む。選んだ内容は次回の既定にする。`redownload` なら取得済みの記録にあるものも取り直す。 */
+	/**  ダウンロードを投入する。選んだ内容は次回の既定にする。`redownload` なら取得済みの記録にあるものも取り直す。 */
 	downloadEnqueue: (url: string, options: DownloadOptionsDto, redownload: boolean) => typedError<number, AppError>(__TAURI_INVOKE("download_enqueue", { url, options, redownload })),
 	/**  ダウンロードとキャプチャのジョブを新しい順に一覧する。 */
 	downloadsList: (limit: number | null) => typedError<DownloadJobDto[], AppError>(__TAURI_INVOKE("downloads_list", { limit })),
 	/**  ダウンロードの設定（Cookie の読み込み元・規則）。 */
 	downloadPrefsGet: () => __TAURI_INVOKE<DownloadPrefsDto>("download_prefs_get"),
-	/**  ダウンロードの設定を保存する（規則の正規表現・引数を確かめる）。 */
+	/**  ダウンロードの設定を保存する（規則の正規表現・引数を確認する）。 */
 	downloadPrefsSet: (prefs: DownloadPrefsDto) => typedError<DownloadPrefsDto, AppError>(__TAURI_INVOKE("download_prefs_set", { prefs })),
-	/**  外部ツールの状態（場所・版・Homebrew 版か）。 */
+	/**  外部ツールの状態（場所・バージョン・Homebrew 版か）。 */
 	toolsStatus: () => typedError<ToolInfoDto[], AppError>(__TAURI_INVOKE("tools_status")),
 	/**  外部ツールの場所を指定する（`path` が None なら指定をやめて自動で探す）。 */
 	toolsSetPath: (tool: string, path: string | null) => typedError<ToolInfoDto, AppError>(__TAURI_INVOKE("tools_set_path", { tool, path })),
@@ -363,7 +363,7 @@ export const commands = {
 	captureRuleDelete: (id: number) => typedError<null, AppError>(__TAURI_INVOKE("capture_rule_delete", { id })),
 	/**  ルールを並べ替える。 */
 	captureRulesReorder: (ids: number[]) => typedError<null, AppError>(__TAURI_INVOKE("capture_rules_reorder", { ids })),
-	/**  URL をルールのとおりに撮るジョブを積む。 */
+	/**  URL をルールのとおりに撮るジョブを投入する。 */
 	captureRun: (url: string, ruleId: number) => typedError<number, AppError>(__TAURI_INVOKE("capture_run", { url, ruleId })),
 	/**
 	 *  ログイン用に、キャプチャと同じプロファイルの Chrome を画面ありで開く（DevTools でつなぐ。ADR-111）。
@@ -371,7 +371,7 @@ export const commands = {
 	 */
 	captureLogin: (url: string | null) => typedError<null, AppError>(__TAURI_INVOKE("capture_login", { url })),
 	/**
-	 *  ログイン用の Chrome が開いているか（撮影中で手が離せなければ開いているとみなす）。
+	 *  ログイン用の Chrome が開いているか（撮影中で確認できなければ開いているとみなす）。
 	 *  ユーザーが Chrome を閉じていたら片付けて、撮るキーも外す。
 	 */
 	captureLoginStatus: () => __TAURI_INVOKE<boolean>("capture_login_status"),
@@ -382,7 +382,7 @@ export const commands = {
 	captureLoginSnapshot: (fullPage: boolean) => typedError<SnapshotResultDto, AppError>(__TAURI_INVOKE("capture_login_snapshot", { fullPage })),
 	/**  ログイン用の Chrome を閉じる。 */
 	captureLoginClose: () => typedError<null, AppError>(__TAURI_INVOKE("capture_login_close")),
-	/**  アプリ内ブラウザで URL を開く（開いていればそのウィンドウで移動する）。 */
+	/**  アプリ内ブラウザで URL を開く（開いていればそのウインドウで移動する）。 */
 	browserOpen: (url: string) => typedError<null, AppError>(__TAURI_INVOKE("browser_open", { url })),
 	/**  アプリ内ブラウザで開いているページの URL（開いていなければ None）。 */
 	browserStatus: () => __TAURI_INVOKE<string | null>("browser_status"),
@@ -390,7 +390,7 @@ export const commands = {
 	browserClose: () => typedError<null, AppError>(__TAURI_INVOKE("browser_close")),
 	/**  アプリ内ブラウザの表示範囲を撮って、キャプチャとしてライブラリに入れる（見たままキャプチャ）。 */
 	browserSnapshot: () => typedError<SnapshotResultDto, AppError>(__TAURI_INVOKE("browser_snapshot")),
-	/**  すべての仮想フォルダ（木はフロントで組み立てる）。`with_counts` なら件数も数える。 */
+	/**  すべての仮想フォルダ（ツリーはフロントで組み立てる）。`with_counts` なら件数も数える。 */
 	foldersTree: (withCounts: boolean | null) => typedError<FolderNodeDto[], AppError>(__TAURI_INVOKE("folders_tree", { withCounts })),
 	/**
 	 *  フォルダを作る（`parent_id` がなければいちばん上）。作ったフォルダの ID を返す。
@@ -428,7 +428,7 @@ export const commands = {
 	tagMerge: (from: number, into: number) => typedError<null, AppError>(__TAURI_INVOKE("tag_merge", { from, into })),
 	/**  タグを消す（付いていたアイテムからも外れる）。 */
 	tagDelete: (id: number) => typedError<null, AppError>(__TAURI_INVOKE("tag_delete", { id })),
-	/**  見えている分のユニットの要約（最大 200 件、渡した順）。 */
+	/**  表示範囲のユニットの要約（最大 200 件、渡した順）。 */
 	unitsGet: (ids: number[]) => typedError<UnitSummaryDto[], AppError>(__TAURI_INVOKE("units_get", { ids })),
 	/**  ユニットのインスペクタ用の詳細。 */
 	unitDetail: (id: number) => typedError<UnitDetailDto, AppError>(__TAURI_INVOKE("unit_detail", { id })),
@@ -481,7 +481,7 @@ export const commands = {
 	playbackReport: (report: PlayReportDto, sessionId: number | null) => typedError<boolean, AppError>(__TAURI_INVOKE("playback_report", { report, sessionId })),
 	/**  再生キューの今と次のアイテムのプロキシを先に作る。`force` なら、元のまま再生できなかったものを作り直す。 */
 	proxyRequest: (ids: number[], force: boolean) => typedError<null, AppError>(__TAURI_INVOKE("proxy_request", { ids, force })),
-	/**  選んだアイテムを先に解析する（まだ解析していないものがあれば解析のジョブを積む）。解析を待つものがあれば true。 */
+	/**  選んだアイテムを先に解析する（まだ解析していないものがあれば解析のジョブを投入する）。解析を待つものがあれば true。 */
 	requestAnalysis: (ids: number[]) => typedError<boolean, AppError>(__TAURI_INVOKE("request_analysis", { ids })),
 	/**  解析できなかったアイテムを、もう一度解析する（先に解く）。解き直すことにした数を返す。 */
 	retryAnalysis: (ids: number[]) => typedError<number, AppError>(__TAURI_INVOKE("retry_analysis", { ids })),
@@ -505,7 +505,7 @@ export const commands = {
 	playlistsReorder: (ids: number[]) => typedError<null, AppError>(__TAURI_INVOKE("playlists_reorder", { ids })),
 	/**  単位を切り替える（エントリは変えない）。 */
 	playlistSetGranularity: (id: number, granularity: GranularityDto) => typedError<null, AppError>(__TAURI_INVOKE("playlist_set_granularity", { id, granularity })),
-	/**  中身：エントリごとの行と、展開したアイテムの列。 */
+	/**  内容：エントリごとの行と、展開したアイテムの列。 */
 	playlistContents: (id: number) => typedError<PlaylistContentsDto, AppError>(__TAURI_INVOKE("playlist_contents", { id })),
 	/**  追加する（docs/playlists.md §3.5。`invert` は ⌥、`groupName` はユニットにまとめるときの名前）。 */
 	playlistAdd: (id: number, sources: AddSourceDto[], invert: boolean, groupName: string | null, before: number | null) => typedError<AddedDto, AppError>(__TAURI_INVOKE("playlist_add", { id, sources, invert, groupName, before })),
@@ -531,13 +531,13 @@ export const commands = {
 } | null, sessionId: number | null) => typedError<null, AppError>(__TAURI_INVOKE("playlist_save_state", { id, playState, sessionId })),
 	/**  ライセンスの一覧（並びの順。既定の行が先。付けた件数つき）。 */
 	licensesList: () => typedError<LicenseDto[], AppError>(__TAURI_INVOKE("licenses_list")),
-	/**  利用者のライセンスを足す（並びの最後）。ID を返す。同じ名前（大文字小文字を問わない）があれば Conflict。 */
+	/**  利用者のライセンスを追加する（並びの最後）。ID を返す。同じ名前（大文字小文字を問わない）があれば Conflict。 */
 	licenseCreate: (input: LicenseInputDto) => typedError<number, AppError>(__TAURI_INVOKE("license_create", { input })),
 	/**  利用者のライセンスを変える（既定の行は Invalid）。 */
 	licenseUpdate: (id: number, input: LicenseInputDto) => typedError<null, AppError>(__TAURI_INVOKE("license_update", { id, input })),
 	/**
 	 *  利用者のライセンスを消す（既定の行は Invalid）。使っていたアイテムは未設定に戻り、その件数を返す（画面は消す前に
-	 *  `items` の件数で確かめる）。
+	 *  `items` の件数で確認する）。
 	 */
 	licenseDelete: (id: number) => typedError<number, AppError>(__TAURI_INVOKE("license_delete", { id })),
 	/**  1 件のクレジット（付けていなければ全部 null）。アイテムがなければ NotFound。 */
@@ -555,17 +555,17 @@ export const commands = {
 	/**  登録したプロジェクトの一覧（並びの順）。 */
 	projectsList: () => typedError<ProjectDto[], AppError>(__TAURI_INVOKE("projects_list")),
 	/**
-	 *  フォルダをプロジェクトとして登録し、照らし直しを積む（エンジンはフォルダの中身で見分ける。`name` が null ならフォルダの
+	 *  フォルダをプロジェクトとして登録し、再照合を投入する（エンジンはフォルダの内容で見分ける。`name` が null ならフォルダの
 	 *  名前）。ない・フォルダでない・ライブラリの中か外側は Invalid／NotFound、ほかのプロジェクトと重なれば Conflict。
 	 */
 	projectAdd: (path: string, name: string | null) => typedError<ProjectDto, AppError>(__TAURI_INVOKE("project_add", { path, name })),
 	/**  名前を変える。 */
 	projectRename: (id: number, name: string) => typedError<null, AppError>(__TAURI_INVOKE("project_rename", { id, name })),
-	/**  場所を選び直し（使った記録は残す）、照らし直しを積む。 */
+	/**  場所を選び直し（使った記録は残す）、再照合を投入する。 */
 	projectRelocate: (id: number, path: string) => typedError<ProjectDto, AppError>(__TAURI_INVOKE("project_relocate", { id, path })),
 	/**  登録を外す（使った記録も消える。プロジェクトのフォルダには触れない）。 */
 	projectRemove: (id: number) => typedError<null, AppError>(__TAURI_INVOKE("project_remove", { id })),
-	/**  登録したプロジェクト全部の照らし直しを積む（待っているものがあれば積まず null）。 */
+	/**  登録したプロジェクト全部の再照合を投入する（待っているものがあれば投入せず null）。 */
 	projectsScan: () => typedError<number | null, AppError>(__TAURI_INVOKE("projects_scan")),
 	/**  プロジェクトで使っているアイテム（ID の順。クレジットの一覧の対象）。 */
 	projectItems: (id: number) => typedError<number[], AppError>(__TAURI_INVOKE("project_items", { id })),
@@ -573,7 +573,7 @@ export const commands = {
 	itemProjects: (item: number) => typedError<ItemProjectDto[], AppError>(__TAURI_INVOKE("item_projects", { item })),
 	/**  プロジェクトの持ち出しの既定（命名・形式・JSON。まだ決めていなければエンジンごとの既定）。 */
 	projectSettings: (id: number) => typedError<ExportPresetDto, AppError>(__TAURI_INVOKE("project_settings", { id })),
-	/**  プロジェクトの持ち出しの既定を書く（名前のテンプレートと形式を確かめる）。 */
+	/**  プロジェクトの持ち出しの既定を書く（名前のテンプレートと形式を確認する）。 */
 	projectSettingsSet: (id: number, preset: ExportPresetDto) => typedError<null, AppError>(__TAURI_INVOKE("project_settings_set", { id, preset })),
 	/**  プロジェクトの同期所有権とドリフト状態を読み取り専用で評価する（M31a）。 */
 	projectSyncStatus: (projectId: number, sessionId: number | null) => typedError<ProjectSyncStatusDto, AppError>(__TAURI_INVOKE("project_sync_status", { projectId, sessionId })),
@@ -581,7 +581,7 @@ export const commands = {
 	projectSyncAdopt: (projectId: number, relPath: string, itemId: number, sessionId: number | null) => typedError<ProjectSyncLinkDto, AppError>(__TAURI_INVOKE("project_sync_adopt", { projectId, relPath, itemId, sessionId })),
 	/**  同期所有権リンクを DB から解除する（プロジェクト内のファイルには触れない。M31a）。 */
 	projectSyncUnlink: (projectId: number, relPath: string, sessionId: number | null) => typedError<boolean, AppError>(__TAURI_INVOKE("project_sync_unlink", { projectId, relPath, sessionId })),
-	/**  所有済み同期リンクに対して原子的再同期ジョブ（`JobKind::Project`）を積む（M31b）。 */
+	/**  所有済み同期リンクに対して原子的再同期ジョブ（`JobKind::Project`）を投入する（M31b）。 */
 	projectSyncApply: (request: ProjectSyncApplyRequestDto, sessionId: number | null) => typedError<ProjectSyncApplyQueuedDto, AppError>(__TAURI_INVOKE("project_sync_apply", { request, sessionId })),
 	/**  完了・中断したプロジェクト再同期ジョブの構造化サマリーを取得する（M31b）。 */
 	projectSyncLastResult: (projectId: number, jobId: number, sessionId: number | null) => typedError<{
@@ -605,7 +605,7 @@ export const commands = {
 	projectUnusedCancel: (sessionId: number | null, scanToken: number | null) => typedError<null, AppError>(__TAURI_INVOKE("project_unused_cancel", { sessionId, scanToken })),
 	/**  類似解析バックフィルの状況を返す。 */
 	nearDupStatus: (sessionId: number | null) => typedError<NearDupStatusDto, AppError>(__TAURI_INVOKE("near_dup_status", { sessionId })),
-	/**  知覚ハッシュ計算のバックフィルジョブを積む（すでに待機中・実行中なら false）。 */
+	/**  知覚ハッシュ計算のバックフィルジョブを投入する（すでに待機中・実行中なら false）。 */
 	nearDupStartBackfill: (sessionId: number | null) => typedError<boolean, AppError>(__TAURI_INVOKE("near_dup_start_backfill", { sessionId })),
 	/**  類似画像および完全一致グループを検索して返す。 */
 	nearDupGroups: (threshold: number, includeLowVar: boolean, limit: number, sessionId: number | null) => typedError<NearDupGroupsDto, AppError>(__TAURI_INVOKE("near_dup_groups", { threshold, includeLowVar, limit, sessionId })),
@@ -618,12 +618,12 @@ export const commands = {
 	/**  1 件のレシピ。 */
 	recipeGet: (id: number) => typedError<RecipeDto_Serialize, AppError>(__TAURI_INVOKE("recipe_get", { id })),
 	/**
-	 *  エディタ（`session`）の頭の文書からレシピを作る（`keep` のノードだけを含める。`withFormat` が偽なら出力は「元と同じ」。
+	 *  エディタ（`session`）のヘッドの文書からレシピを作る（`keep` のノードだけを含める。`withFormat` が偽なら出力は「元と同じ」。
 	 *  結び付けはエディタの文書のノードで指す）。ID を返す。
 	 */
 	recipeCreate: (session: string, name: string, description: string, keep: NodeId[], withFormat: boolean, bindings: Binding_Deserialize[], preSteps: PreAnalysisStep[]) => typedError<number, AppError>(__TAURI_INVOKE("recipe_create", { session, name, description, keep, withFormat, bindings, preSteps })),
 	/**
-	 *  レシピ `id` の中身（文書・結び付け・ML 入力・事前解析）を、エディタ（`session`）の頭の文書から作り直して差し替える（ID・名前・説明・並びは
+	 *  レシピ `id` の内容（文書・結び付け・ML 入力・事前解析）を、エディタ（`session`）のヘッドの文書から作り直して差し替える（ID・名前・説明・並びは
 	 *  そのまま。見本で編集の保存）。
 	 */
 	recipeReplace: (id: number, session: string, keep: NodeId[], withFormat: boolean, bindings: Binding_Deserialize[], preSteps: PreAnalysisStep[]) => typedError<null, AppError>(__TAURI_INVOKE("recipe_replace", { id, session, keep, withFormat, bindings, preSteps })),
@@ -635,7 +635,7 @@ export const commands = {
 	recipesReorder: (ids: number[]) => typedError<null, AppError>(__TAURI_INVOKE("recipes_reorder", { ids })),
 	/**  複製する（「{名前} のコピー」を元のすぐ後ろに）。新しい ID を返す。 */
 	recipeDuplicate: (id: number) => typedError<number, AppError>(__TAURI_INVOKE("recipe_duplicate", { id })),
-	/**  すぐ消す（画面は確かめてから。動いている一括はジョブの入力の写しで続く）。 */
+	/**  すぐ消す（画面は確認してから。動いている一括はジョブの入力のコピーで続く）。 */
 	recipeDelete: (id: number) => typedError<null, AppError>(__TAURI_INVOKE("recipe_delete", { id })),
 	/**  `.kurarecipe` を `path`（保存のダイアログで選んだ絶対パス。ライブラリの外）に書き出す（一時ファイルから名前を置き換える）。 */
 	recipeExport: (id: number, path: string) => typedError<null, AppError>(__TAURI_INVOKE("recipe_export", { id, path })),
@@ -646,15 +646,15 @@ export const commands = {
 	/**  組み込みスターターレシピ `id` を `session_id` のライブラリへ追加し、追加後の要約を返す（M27 段 3）。 */
 	recipesImportStarter: (id: string, sessionId: number) => typedError<RecipeSummaryDto_Serialize, AppError>(__TAURI_INVOKE("recipes_import_starter", { id, sessionId })),
 	/**
-	 *  事前チェック（描かずに、当てられるか・出力の形・失うもの・見積もり・飛ばす理由）。進みは `batch://precheck`（`token`）。
+	 *  事前チェック（描かずに、適用できるか・出力の形・失うもの・見積もり・スキップする理由）。進捗は `batch://precheck`（`token`）。
 	 *  `batch_precheck_cancel` で止めると code `Conflict`（kura-core の Canceled）。同じ `token` の事前チェックが動いていれば Busy。
 	 */
 	batchPrecheck: (token: string, request: BatchRequestDto) => typedError<BatchPrecheckDto_Serialize, AppError>(__TAURI_INVOKE("batch_precheck", { token, request })),
-	/**  事前チェック `token` を止める（まだ始まっていなければ覚えておき、始まったらすぐ code `Conflict` で返す）。 */
+	/**  事前チェック `token` を止める（まだ始まっていなければ保持しておき、始まったらすぐ code `Conflict` で返す）。 */
 	batchPrecheckCancel: (token: string) => typedError<null, AppError>(__TAURI_INVOKE("batch_precheck_cancel", { token })),
 	/**
-	 *  一括のジョブを積む（ジョブの ID を返す）。レシピが読んだあとに変わったら Conflict、当てられないレシピ・対象がない・
-	 *  別名の名前の型が空なら Invalid、写しの文書が片付けられていれば NotFound。
+	 *  一括のジョブを投入する（ジョブの ID を返す）。レシピが読んだあとに変わったら Conflict、適用できないレシピ・対象がない・
+	 *  別名の名前の型が空なら Invalid、コピーの文書が片付けられていれば NotFound。
 	 */
 	batchStart: (request: BatchRequestDto) => typedError<number, AppError>(__TAURI_INVOKE("batch_start", { request })),
 	/**  一括の結果（向き・レシピ・状態と理由ごとの群・作ったアイテム・元に戻せるか）。 */
@@ -662,17 +662,17 @@ export const commands = {
 	/**  一括の行（行の順。`state`・`code` があればそれだけ。`offset` から `limit` 件、limit は 1〜1,000）。 */
 	batchRows: (job: number, rowState: string | null, code: string | null, offset: number, limit: number) => typedError<BatchRowDto[], AppError>(__TAURI_INVOKE("batch_rows", { job, rowState, code, offset, limit })),
 	/**
-	 *  一括 `job` の［元に戻す…］を積む（ジョブの ID を返す）。元の一括が終わっていない・戻す一括が動いていれば Busy、戻す一括を
+	 *  一括 `job` の［元に戻す…］を投入する（ジョブの ID を返す）。元の一括が終わっていない・戻す一括が動いていれば Busy、戻す一括を
 	 *  戻す・戻すものがなければ Invalid。
 	 */
 	batchUndo: (job: number) => typedError<number, AppError>(__TAURI_INVOKE("batch_undo", { job })),
 	/**
-	 *  N → 1（スプライトシート）の事前チェック（元ごとの飛ばす理由と、シートの大きさ・セル・メモリ・ディスクの見込み `sheet`）。
-	 *  進み・中止は `batch_precheck` と同じ（`batch://precheck`・`batch_precheck_cancel`）。
+	 *  N → 1（スプライトシート）の事前チェック（元ごとのスキップする理由と、シートの大きさ・セル・メモリ・ディスクの見込み `sheet`）。
+	 *  進捗・中止は `batch_precheck` と同じ（`batch://precheck`・`batch_precheck_cancel`）。
 	 */
 	mergePrecheck: (token: string, request: MergeRequestDto) => typedError<BatchPrecheckDto_Serialize, AppError>(__TAURI_INVOKE("merge_precheck", { token, request })),
 	/**
-	 *  N → 1（スプライトシート）の一括を積む（ジョブの ID を返す）。名前が空・どれもライブラリにないなら Invalid。結果・
+	 *  N → 1（スプライトシート）の一括を投入する（ジョブの ID を返す）。名前が空・どれもライブラリにないなら Invalid。結果・
 	 *  ［元に戻す…］は `batch_result`・`batch_undo`（作ったアイテムは結果の `created`）。
 	 */
 	mergeStart: (request: MergeRequestDto) => typedError<number, AppError>(__TAURI_INVOKE("merge_start", { request })),
@@ -683,11 +683,11 @@ export const commands = {
 	/**  正規化した絶対パス。 */
 	root: string,
 	engine: EngineDto,
-	/**  最後の照らしでフォルダが見つからなかった（使った記録は残っている）。 */
+	/**  最後の照合でフォルダが見つからなかった（使った記録は残っている）。 */
 	missing: boolean,
-	/**  最後に照らし終えた時刻（まだなら null）。 */
+	/**  最後に照合し終えた時刻（まだなら null）。 */
 	scannedAt: number | null,
-	/**  照らしたファイルの数。 */
+	/**  照合したファイルの数。 */
 	files: number,
 	/**  使っているアイテムの数。 */
 	items: number,
@@ -698,7 +698,7 @@ export const commands = {
 	itemCreditPreview: (item: number, lang: CreditsLangDto) => typedError<CreditPreviewDto, AppError>(__TAURI_INVOKE("item_credit_preview", { item, lang })),
 	/**
 	 *  ドラッグアウトを始める：選んだもの（一覧の ID。ユニットは `LIST_FLAG | unit_id`。選んだ順）の名前と形式を持ち出し先の
-	 *  プロジェクトの既定で決め、一時置き場に作り始めて、OS のドラッグに切り替える。マウスのボタンが離れていれば始めない
+	 *  プロジェクトの既定で決め、一時フォルダに作り始めて、OS のドラッグに切り替える。マウスのボタンが離れていれば始めない
 	 *  （`started` が false。作りかけは片付ける）。作るものがない・多すぎるときは `Invalid`。
 	 */
 	dragoutStart: (entries: number[]) => typedError<DragOutStartDto, AppError>(__TAURI_INVOKE("dragout_start", { entries })),
@@ -772,14 +772,14 @@ export type Anchor = "topLeft" | "top" | "topRight" | "left" | "center" | "right
 export type AnimDirectionDto = "forward" | "reverse" | "pingPong" | "pingPongReverse";
 
 /**
- *  アニメの帯の情報。帯は `/anim/{hash}/{version}`（`rev` が 0 でなければ `?r={rev}`）。帯の中のコマ f の左上は
+ *  アニメのストリップの情報。ストリップは `/anim/{hash}/{version}`（`rev` が 0 でなければ `?r={rev}`）。ストリップの中のコマ f の左上は
  *  `((f % cols) × canvasW, ⌊f / cols⌋ × canvasH)`。
  */
 export type AnimDto = {
 	hash: string,
-	/**  帯の並べ方の版（今は 1）。 */
+	/**  ストリップの並べ方のバージョン（今は 1）。 */
 	version: number,
-	/**  格子の帯なら 1 以上（格子を変えると変わる）、ファイルのコマなら 0。 */
+	/**  格子のストリップなら 1 以上（格子を変えると変わる）、ファイルのコマなら 0。 */
 	rev: number,
 	canvasW: number,
 	canvasH: number,
@@ -813,28 +813,28 @@ export type AppErrorCode = "NotFound" | "InvalidQuery" | "Invalid" | "ToolMissin
 "ToolFailed" | "Io" | "Db" | "Conflict" | 
 /**  アプリ内部の想定外の失敗。 */
 "Internal" | 
-/**  ライブラリが新しい版の Kura で作られている（開けない。Kura を新しくする）。 */
+/**  ライブラリが新しいバージョンの Kura で作られている（開けない。Kura を新しくする）。 */
 "LibraryTooNew" | 
 /**
- *  ディスクの空きが足りず、ライブラリを新しい版にできない（当てる前の見積もり・バックアップ・当てる途中）。
- *  当てる前ならライブラリは前の版のまま。当てる途中なら、失敗した 1 つだけを戻し、それより前に当てたものは残る（説明が言う）。
+ *  ディスクの空きが足りず、ライブラリを新しいバージョンにできない（適用する前の見積もり・バックアップ・適用する途中）。
+ *  適用する前ならライブラリは前のバージョンのまま。適用する途中なら、失敗した 1 つだけを戻し、それより前に適用したものは残る（説明が言う）。
  */
 "NoSpace" | 
-/**  ライブラリを新しい版にする前のバックアップを作れない（ライブラリは変えていない）。 */
+/**  ライブラリを新しいバージョンにする前のバックアップを作れない（ライブラリは変えていない）。 */
 "BackupFailed" | 
-/**  ライブラリを新しい版にできない（失敗した 1 つを戻した。それより前に当てたものは残り、途中の版なら説明がそう言う）。 */
+/**  ライブラリを新しいバージョンにできない（失敗した 1 つを戻した。それより前に適用したものは残り、途中のバージョンなら説明がそう言う）。 */
 "UpgradeFailed" | 
 /**
  *  ほかのアプリが同じライブラリを開いている（ライブラリのロック `library.lock` を取れない。開く側は何もしていない。
  *  別のライブラリへの切り替えなら、今のライブラリは開いたまま。M12）。
  */
 "LibraryInUse" | 
-/**  大きすぎてその場で用意できない（アニメの帯の 1 辺・画素の数・メモリの予算の全体。やり直しても同じ。M11）。 */
+/**  大きすぎてその場で用意できない（アニメのストリップの 1 辺・画素の数・メモリの予算の全体。やり直しても同じ。M11）。 */
 "TooLarge" | 
 /**  混んでいる（メモリの予算が空いていない。少し待ってやり直せば通りうる。M11）。 */
 "Busy" | 
 /**
- *  保存する形式（文書の出力の形式）をこの環境では書けない（MP3 で ffmpeg がない、など。保存を積む前に断った。M13 段 3）。
+ *  保存する形式（文書の出力の形式）をこの環境では書けない（MP3 で ffmpeg がない、など。保存を投入前に拒否した。M13 段 3）。
  *  保存する形式を選び直す（音声の既定は Ogg Vorbis）。
  */
 "FormatUnavailable" | 
@@ -879,7 +879,7 @@ export type AssetAnalysisStateDto = "pending" | "ready" | "failed" | "not_needed
 
 /**  音声の事実。 */
 export type AssetAudioFactsDto = {
-	/**  積分ラウドネス（LUFS）。計れなければ null で `loudnessReason`。 */
+	/**  積分ラウドネス（LUFS）。計測できなければ null で `loudnessReason`。 */
 	loudness: number | null,
 	loudnessReason: string | null,
 	/**  LRA（LU）。 */
@@ -896,7 +896,7 @@ export type AssetAudioFactsDto = {
 	bits: number | null,
 	clipRuns: number | null,
 	/**
-	 *  長さ（フレーム。解析の読み取りの記録 `kura.read` の値。今の版の記録がなければ null）。素材の欄が試聴のループの
+	 *  長さ（フレーム。解析の読み取りの記録 `kura.read` の値。今のバージョンの記録がなければ null）。素材の欄が試聴のループの
 	 *  長さ超えを出す・波形のループの区間を選ぶのに使う。試聴は /pcm の kura チャンクの値を使う。
 	 */
 	frames: number | null,
@@ -905,7 +905,7 @@ export type AssetAudioFactsDto = {
 /**  「ドット絵として表示」の 3 択。 */
 export type AssetChoiceDto = "auto" | "yes" | "no";
 
-/**  素材の欄の中身。 */
+/**  素材の欄の内容。 */
 export type AssetDto = {
 	itemId: number,
 	hash: string,
@@ -918,7 +918,7 @@ export type AssetDto = {
 	facts: AssetFactsDto | null,
 	settings: AssetSettingsDto,
 	effective: AssetEffectiveDto,
-	/**  解析の格子の推定（今のエンジンの版の結果で候補があるときだけ。自動では当てない）。 */
+	/**  解析の格子の推定（今のエンジンのバージョンの結果で候補があるときだけ。自動では適用しない）。 */
 	gridEstimate: AssetGridEstimateDto | null,
 	/**  フォントのときだけ。 */
 	font: AssetFontDto | null,
@@ -932,7 +932,7 @@ export type AssetEffectiveDto = {
 	pixelArt: boolean,
 	/**  アニメとして回せるか（コマが 2 つ以上か、格子がある）。 */
 	animated: boolean,
-	/**  コマの数（格子があれば帯で使う数）。 */
+	/**  コマの数（格子があればストリップで使う数）。 */
 	frameCount: number | null,
 };
 
@@ -981,15 +981,15 @@ export type AssetGridDto = {
 
 /**  解析の格子の推定（`image.sprite_grid` の最良の候補。格子のシートの「推定を使う」が入力欄をこれで埋める）。 */
 export type AssetGridEstimateDto = {
-	/**  推定の格子（`count` は中身のあるセルの数。すべてのセルに中身があれば null＝すべて）。 */
+	/**  推定の格子（`count` は内容のあるセルの数。すべてのセルに内容があれば null＝すべて）。 */
 	grid: AssetGridDto,
 	cols: number,
 	rows: number,
-	/**  中身のあるセルの数。 */
+	/**  内容のあるセルの数。 */
 	filled: number,
 };
 
-/**  画像の事実（計っていないものは null）。 */
+/**  画像の事実（計測していないものは null）。 */
 export type AssetImageFactsDto = {
 	alpha: AssetAlphaDto | null,
 	/**  1〜257（257 は 256 色を超える）。 */
@@ -1016,7 +1016,7 @@ export type AssetModelDto = {
 	meshes: number | null,
 	/**  大きさ（範囲の max − min。x・y・z の順。glb の単位はメートル）。 */
 	size: [(number | null), (number | null), (number | null)] | null,
-	/**  描けない理由（必須の Draco・meshopt・知らない拡張の名前、`skin`）。空なら描ける。 */
+	/**  描けない理由（必須の Draco・meshopt・未知の拡張の名前、`skin`）。空なら描ける。 */
 	unsupported: string[],
 };
 
@@ -1104,18 +1104,18 @@ export type BatchPrecheckDto = BatchPrecheckDto_Serialize | BatchPrecheckDto_Des
 
 /**  事前チェックの結果（アイテムは ID の列だけ）。 */
 export type BatchPrecheckDto_Deserialize = {
-	/**  確かめた件数（ライブラリにあるもの）。 */
+	/**  確認した件数（ライブラリにあるもの）。 */
 	total: number,
 	/**  ライブラリにないアイテム（一括は行を入れない）。 */
 	missing: number[],
-	/**  当てる見込み（確かめきれなかったものを含む）。 */
+	/**  適用する見込み（確認しきれなかったものを含む）。 */
 	apply: number[],
 	skips: PrecheckGroupDto[],
-	/**  当てる側に数えたが確かめきれなかったもの（Busy：形を読めなかった。NoLength：終わりからの秒の長さは当てるときに決まる）。 */
+	/**  適用する件数に含めたが確認しきれなかったもの（Busy：形を読めなかった。NoLength：終わりからの秒の長さは適用するときに決まる）。 */
 	unchecked: PrecheckGroupDto[],
 	outputs: OutputGroupDto[],
 	losses: LossGroupDto[],
-	/**  編集済みで、今の中身に続けて当てるもの。 */
+	/**  編集済みで、今の内容に続けて適用するもの。 */
 	composed: number[],
 	disk: DiskEstimateDto,
 	memoryPeak: number,
@@ -1130,18 +1130,18 @@ export type BatchPrecheckDto_Deserialize = {
 
 /**  事前チェックの結果（アイテムは ID の列だけ）。 */
 export type BatchPrecheckDto_Serialize = {
-	/**  確かめた件数（ライブラリにあるもの）。 */
+	/**  確認した件数（ライブラリにあるもの）。 */
 	total: number,
 	/**  ライブラリにないアイテム（一括は行を入れない）。 */
 	missing: number[],
-	/**  当てる見込み（確かめきれなかったものを含む）。 */
+	/**  適用する見込み（確認しきれなかったものを含む）。 */
 	apply: number[],
 	skips: PrecheckGroupDto[],
-	/**  当てる側に数えたが確かめきれなかったもの（Busy：形を読めなかった。NoLength：終わりからの秒の長さは当てるときに決まる）。 */
+	/**  適用する件数に含めたが確認しきれなかったもの（Busy：形を読めなかった。NoLength：終わりからの秒の長さは適用するときに決まる）。 */
 	unchecked: PrecheckGroupDto[],
 	outputs: OutputGroupDto[],
 	losses: LossGroupDto[],
-	/**  編集済みで、今の中身に続けて当てるもの。 */
+	/**  編集済みで、今の内容に続けて適用するもの。 */
 	composed: number[],
 	disk: DiskEstimateDto,
 	memoryPeak: number,
@@ -1156,16 +1156,16 @@ export type BatchPrecheckDto_Serialize = {
 
 /**  事前チェックの進み（イベント `batch://precheck`）。 */
 export type BatchPrecheckProgress = {
-	/**  `batch_precheck` に渡した印。 */
+	/**  `batch_precheck` に渡したフラグ。 */
 	token: string,
 	done: number,
 	total: number,
 };
 
-/**  一括の頼み（事前チェックと積むで同じ）。 */
+/**  一括の要求（事前チェックと投入するで同じ）。 */
 export type BatchRequestDto = {
 	source: RecipeSourceDto,
-	/**  当てるアイテム（選んだ順）。 */
+	/**  適用するアイテム（選んだ順）。 */
 	items: number[],
 	mode: BatchModeDto,
 	/**  上書きで、保存していない下書きのあるアイテムも含める（初めは外す）。 */
@@ -1180,22 +1180,22 @@ export type BatchResultDto_Deserialize = {
 	job: number,
 	state: JobStateDto,
 	action: BatchActionDto,
-	/**  当てたレシピの名前（元に戻す一括は null）。 */
+	/**  適用したレシピの名前（元に戻す一括は null）。 */
 	recipe: string | null,
-	/**  積んだときのレシピの記号 ML 入力スロット（やり直し確認シート用。M32a）。 */
+	/**  投入時のレシピの記号 ML 入力スロット（やり直し確認シート用。M32a）。 */
 	mlInputs: MlInputSlot_Deserialize[],
-	/**  積んだときのレシピの事前解析ステップ（やり直し確認シート用。M32a）。 */
+	/**  投入時のレシピの事前解析ステップ（やり直し確認シート用。M32a）。 */
 	preSteps: PreAnalysisStep[],
 	includeDrafts: boolean,
 	total: number,
 	groups: BatchGroupDto[],
 	/**  別名で作ったアイテム。 */
 	created: number[],
-	/**  この一括を元に戻す一括（古い順）。 */
+	/**  この一括処理を元に戻す一括（古い順）。 */
 	undoneBy: number[],
 	/**  元に戻せる件数（0 なら［元に戻す…］を押せない）。 */
 	undoAvailable: number,
-	/**  ジョブの警告（N → 1 で色空間の違う絵を sRGB とみなした、など）。 */
+	/**  ジョブの警告（N → 1 で色空間の違う画像を sRGB とみなした、など）。 */
 	warnings: string[],
 };
 
@@ -1204,22 +1204,22 @@ export type BatchResultDto_Serialize = {
 	job: number,
 	state: JobStateDto,
 	action: BatchActionDto,
-	/**  当てたレシピの名前（元に戻す一括は null）。 */
+	/**  適用したレシピの名前（元に戻す一括は null）。 */
 	recipe: string | null,
-	/**  積んだときのレシピの記号 ML 入力スロット（やり直し確認シート用。M32a）。 */
+	/**  投入時のレシピの記号 ML 入力スロット（やり直し確認シート用。M32a）。 */
 	mlInputs: MlInputSlot_Serialize[],
-	/**  積んだときのレシピの事前解析ステップ（やり直し確認シート用。M32a）。 */
+	/**  投入時のレシピの事前解析ステップ（やり直し確認シート用。M32a）。 */
 	preSteps: PreAnalysisStep[],
 	includeDrafts: boolean,
 	total: number,
 	groups: BatchGroupDto[],
 	/**  別名で作ったアイテム。 */
 	created: number[],
-	/**  この一括を元に戻す一括（古い順）。 */
+	/**  この一括処理を元に戻す一括（古い順）。 */
 	undoneBy: number[],
 	/**  元に戻せる件数（0 なら［元に戻す…］を押せない）。 */
 	undoAvailable: number,
-	/**  ジョブの警告（N → 1 で色空間の違う絵を sRGB とみなした、など）。 */
+	/**  ジョブの警告（N → 1 で色空間の違う画像を sRGB とみなした、など）。 */
 	warnings: string[],
 };
 
@@ -1245,7 +1245,7 @@ export type BindKind =
 "loop" | 
 /**  素材の設定のコマの時間（単位 ms の `ParamKind::Int` の引数）。 */
 "frameMs" | 
-/**  秒（ノードの入力のレートでフレームに直す。単位 samples の `ParamKind::Int` か `ParamKind::FrameRange` の片方）。 */
+/**  秒（ノードの入力のレートでフレームに変換する。単位 samples の `ParamKind::Int` か `ParamKind::FrameRange` の片方）。 */
 "time";
 
 /**  レシピの結び付け 1 つ：ノード `node` の引数 `param`（区間なら片方 `part`）を、アイテムの値 `from` で上書きする。 */
@@ -1342,12 +1342,12 @@ export type ClauseDto = {
 
 /**  確定のしかた。 */
 export type CommitMode = 
-/**  1 手にする。 */
+/**  1 操作にする。 */
 "step" | 
-/**  同じ引数を続けて変える手（キーボードの矢印・数値の入力）を 1 手にまとめる。まとめられない手は `Step` と同じ。 */
+/**  同じ引数を続けて変える編集操作（キーボードの矢印・数値の入力）を 1 操作にまとめる。まとめられない編集操作は `Step` と同じ。 */
 "merge";
 
-/**  入れ物（`kura_core::playback::Container`）。 */
+/**  コンテナ（`kura_core::playback::Container`）。 */
 export type ContainerDto = "mp4" | "webm" | "ogg" | "mp3" | "flac" | "wav" | "aiff" | "aac" | "other";
 
 export type CookieSourceDto = "none" | "firefox" | "safari" | "chrome";
@@ -1462,7 +1462,7 @@ export type CreditsScopeDto =
 export type CreditsSetDto = {
 	/**  対象のアイテムの数（ユニットはメンバーを数える。ない ID は数えない）。 */
 	items: number,
-	/**  変えた件数（中身が同じものは数えない）。 */
+	/**  変えた件数（内容が同じものは数えない）。 */
 	changed: number,
 };
 
@@ -1594,11 +1594,11 @@ export type DownloadRuleDto = {
 };
 
 /**
- *  ドラッグアウトが終わった知らせ（渡した項目と、落とす先が求めたのに渡さなかった項目、渡したフォルダの中で作れなかった
+ *  ドラッグアウトが終わった通知（渡した項目と、落とす先が求めたのに渡さなかった項目、渡したフォルダの中で作れなかった
  *  ファイルの数）。
  */
 export type DragOutEnded = {
-	/**  一時置き場のこの回のフォルダ（`dragout_start` の `dir`）。 */
+	/**  一時フォルダのこの回のフォルダ（`dragout_start` の `dir`）。 */
 	dir: string,
 	delivered: number,
 	/**  落とす先が求めたのに渡さなかった項目（作れなかった・待ちきれなかった）。 */
@@ -1611,9 +1611,9 @@ export type DragOutEnded = {
 export type DragOutStartDto = {
 	/**  OS のドラッグを始めた（マウスのボタンが離れていれば false）。 */
 	started: boolean,
-	/**  一時置き場のこの回のフォルダ（Kura 自身に落としたファイルを見分ける）。 */
+	/**  一時フォルダのこの回のフォルダ（Kura 自身に落としたファイルを見分ける）。 */
 	dir: string,
-	/**  飛ばしたアイテムの数（ゴミ箱の中・見つからない）。 */
+	/**  スキップしたアイテムの数（ゴミ箱の中・見つからない）。 */
 	skipped: number,
 };
 
@@ -1647,7 +1647,7 @@ export type DynamicRootAssetDto = {
 
 /**
  *  文書への変更 1 つ。JSON（エディタとの通信。M12）では `type` で種類を分ける（`{"type":"appendItems","node":3,…}`。
- *  項目は camelCase、種は 10 進の文字列）。
+ *  項目は camelCase、シードは 10 進の文字列）。
  */
 export type Edit = Edit_Serialize | Edit_Deserialize;
 
@@ -1656,7 +1656,7 @@ export type EditAudioAutoTrimSilenceOutcomeDto = EditAudioAutoTrimSilenceOutcome
 
 /**  音声エディタの無音自動トリムの結果（M27 段 3）。 */
 export type EditAudioAutoTrimSilenceOutcomeDto_Deserialize = 
-/**  前後の無音を `Dim::Exact` な `audio.trim` 1 手として確定した。 */
+/**  前後の無音を `Dim::Exact` な `audio.trim` 1 操作として確定した。 */
 ({ type: "applied"; start: number; end: number; originalFrames: number; trimmedFrames: number; rate: number; result: EditStepResultDto_Deserialize }) & { notices?: never; status?: never } | 
 /**  全体が無音のためトリムできなかった（文書・履歴は無変更）。 */
 ({ type: "allSilent"; status: EditStatusDto; notices: string[] }) & { end?: never; originalFrames?: never; rate?: never; result?: never; start?: never; trimmedFrames?: never } | 
@@ -1665,14 +1665,14 @@ export type EditAudioAutoTrimSilenceOutcomeDto_Deserialize =
 
 /**  音声エディタの無音自動トリムの結果（M27 段 3）。 */
 export type EditAudioAutoTrimSilenceOutcomeDto_Serialize = 
-/**  前後の無音を `Dim::Exact` な `audio.trim` 1 手として確定した。 */
+/**  前後の無音を `Dim::Exact` な `audio.trim` 1 操作として確定した。 */
 ({ type: "applied"; start: number; end: number; originalFrames: number; trimmedFrames: number; rate: number; result: EditStepResultDto_Serialize }) & { notices?: never; status?: never } | 
 /**  全体が無音のためトリムできなかった（文書・履歴は無変更）。 */
 ({ type: "allSilent"; status: EditStatusDto; notices: string[] }) & { end?: never; originalFrames?: never; rate?: never; result?: never; start?: never; trimmedFrames?: never } | 
 /**  前後に削る無音が見つからなかった（文書・履歴は無変更）。 */
 ({ type: "noChange"; status: EditStatusDto; notices: string[] }) & { end?: never; originalFrames?: never; rate?: never; result?: never; start?: never; trimmedFrames?: never };
 
-/**  音声エディタの無音自動トリムの頼み（M27 段 3）。 */
+/**  音声エディタの無音自動トリムの要求（M27 段 3）。 */
 export type EditAudioAutoTrimSilenceRequestDto = {
 	/**  無音とみなす閾値（dBFS、−120.0〜0.0。省略時は −60.0 dBFS）。 */
 	thresholdDb?: number | null,
@@ -1694,19 +1694,19 @@ export type EditAudioLengthsDto = {
 	after: EditAudioLengthDto,
 };
 
-/**  ノードの引数の位置を出力のフレームに写したもの。 */
+/**  ノードの引数の位置を出力のフレームに写像したもの。 */
 export type EditAudioMarksDto = 
 /**  切り詰めの枠（このノードを外して入力を出しているときの位置）。 */
 { type: "trim"; start: number; end: number } | 
 /**
  *  フェード。`inEnd`・`outStart` は三角の位置（フェードインの終わり・フェードアウトの始まり）。`inStart`・`outEnd` は
- *  曲線を引く見かけの始まり・終わり（フェードの区間の写しを延ばした位置。符号つきで、下流で頭・終わりを切られていれば
- *  出力の範囲の外）。どれも長さ 0・写せなければ null（`inStart`・`outEnd` が null なら曲線を描かない）。
+ *  曲線を引く見かけの始まり・終わり（フェードの区間の写像を延ばした位置。符号つきで、下流で先頭・終わりを切られていれば
+ *  出力の範囲の外）。どれも長さ 0・写像できなければ null（`inStart`・`outEnd` が null なら曲線を描かない）。
  */
 { type: "fade"; inStart: number | null; inEnd: number | null; outStart: number | null; outEnd: number | null } | 
 /**  ループの区間。 */
 { type: "loop"; start: number; end: number } | 
-/**  帯域編集ノードの入力座標から出力フレームへの写し（下流の `audio.trim` / `audio.resample` を反映）。 */
+/**  帯域編集ノードの入力座標から出力フレームへの写像（下流の `audio.trim` / `audio.resample` を反映）。 */
 { type: "bandEdit"; map: EditSourcePieceDto[] };
 
 /**  出力につながるノード 1 つ（入力 → 出力の順）。 */
@@ -1714,11 +1714,11 @@ export type EditAudioNodeDto = {
 	id: number,
 	op: string,
 	enabled: boolean,
-	/**  入力 0 のレートと長さ（引数の欄で時間と標本を変換する）・チャンネルの数（イコライザの曲線・チャンネルの選び方。M17 段 5）。 */
+	/**  入力 0 のレートと長さ（引数の欄で時間とサンプルを変換する）・チャンネルの数（イコライザの曲線・チャンネルの選び方。M17 段 5）。 */
 	inRate: number,
 	inFrames: number,
 	inChannels: number,
-	/**  ハンドルの位置（写せない・印のない操作は null）。 */
+	/**  ハンドルの位置（写像できない・フラグのない操作は null）。 */
 	marks: EditAudioMarksDto | null,
 };
 
@@ -1727,14 +1727,14 @@ export type EditAudioSourceDto = {
 	rate: number,
 	channels: number,
 	frames: number,
-	/**  元のファイルの標本のビット数（分かれば）と浮動小数か。 */
+	/**  元のファイルのサンプルのビット数（分かれば）と浮動小数か。 */
 	bits: number | null,
 	float: boolean,
 	/**  元のループ点。 */
 	loop: EditSpanDto | null,
 	/**  値を読んだデコーダの識別子。 */
 	decoder: string,
-	/**  遅延の源で開いた（全体を読んでいない）。 */
+	/**  遅延のソースで開いた（全体を読んでいない）。 */
 	lazy: boolean,
 };
 
@@ -1753,21 +1753,21 @@ export type EditAudioViewDto = {
 	/**  前回の表示から変わった区間（出力のフレーム。この区間の PCM・波形を捨てる）。 */
 	changed: EditSpansChangeDto,
 	metaChanged: boolean,
-	/**  公開した表示の値の有効な区間（PCM を取れる所）。 */
+	/**  公開した表示の値の有効な区間（PCM を取れる箇所）。 */
 	valid: EditSpanDto[],
-	/**  波形の段の状態。 */
+	/**  波形のレベルの状態。 */
 	peaks: EditPeaksInfoDto,
-	/**  出力のフレームを元のフレームへ写す区分（写せなければ null：聞き比べを出さない）。 */
+	/**  出力のフレームを元のフレームへ写像する区分（写像できなければ null：聞き比べを出さない）。 */
 	sourceMap: EditSourcePieceDto[] | null,
 	/**  出力につながるノード。 */
 	nodes: EditAudioNodeDto[],
-	/**  ラウドネスの状態（覚えているもの。`edit_measure` で頼む）。 */
+	/**  ラウドネスの状態（保持しているもの。`edit_measure` で要求する）。 */
 	loudness: EditLoudnessStateDto,
-	/**  裏の仕事が残っている（手が止まったら `work: true` で頼み直す）。 */
+	/**  バックグラウンド処理が残っている（操作が止まったら `work: true` で再要求する）。 */
 	work: boolean,
 	/**
-	 *  この `work: true` の頼みでは、誤り・予算の断りのために裏の仕事が 1 チャンクも進まなかった（中止は含めない）。連鎖をやめて
-	 *  待ってから頼み直す。
+	 *  この `work: true` の要求では、エラー・予算の拒否のためにバックグラウンド処理が 1 チャンクも進まなかった（中止は含めない）。連鎖をやめて
+	 *  待ってから再要求する。
 	 */
 	workStalled: boolean,
 	warnings: Issue[],
@@ -1775,26 +1775,26 @@ export type EditAudioViewDto = {
 	/**  描くのにかかった時間（ミリ秒）。 */
 	ms: number | null,
 	/**
-	 *  流し解きの進み（0〜1。M17 段 3）。null でなければ、頭の文書の流し解きを裏で進めていて、この表示（`rev`）は最後に
-	 *  公開した rev の計画で描いた頭より古いもの。フロントは古い表示として当て（手元の値・枠を戻さない）、`work: true` を
-	 *  頼み続ける（ドラッグ中も手が止まったら）。解き終えると新しい rev の表示になる。
+	 *  ストリーミング求解の進み（0〜1。M17 段 3）。null でなければ、ヘッドの文書のストリーミング求解をバックグラウンドで進めていて、この表示（`rev`）は最後に
+	 *  公開した rev の計画で描いたヘッドより古いもの。フロントは古い表示として適用し（手元の値・枠を戻さない）、`work: true` を
+	 *  要求し続ける（ドラッグ中も操作が止まったら）。解き終えると新しい rev の表示になる。
 	 */
 	solving: number | null,
-	/**  頼んだスペクトルのポートの状態（M17 段 4。`/edit/{session}/spec/{key}/{channel}/0/{chunk}` でタイルを取る）。 */
+	/**  要求したスペクトルのポートの状態（M17 段 4。`/edit/{session}/spec/{key}/{channel}/0/{chunk}` でタイルを取る）。 */
 	spec: EditSpecPortDto[],
 	/**
-	 *  スペクトログラムの状態（M17 段 8。頼みがない・ポートを解けなければ null で、フロントは出力に戻す。
+	 *  スペクトログラムの状態（M17 段 8。要求がない・ポートを解けなければ null で、フロントは出力に戻す。
 	 *  `/edit/{session}/spec/{key}/{channel}/{level}/{tile}` でタイルを取る）。
 	 */
 	spectro: EditSpectroDto | null,
 	/**
-	 *  圧縮量の段の状態（M18 段 5。頼みがない・系列を出さないノード・流し解きの間（握る計画にノードがない）は null。
+	 *  圧縮量のレベルの状態（M18 段 5。要求がない・系列を出さないノード・ストリーミング求解の間（保持用の計画にノードがない）は null。
 	 *  `/edit/{session}/dyn/{key}/{bin}/{tile}` でタイルを取る）。
 	 */
 	dynamics: EditDynamicsDto | null,
 	/**
-	 *  最後に頼んだスペクトルの区間の平均（向きごとに 1 つ）の状態（値は載せない。`ready` になったら `edit_spec_average` を
-	 *  頼み直すと覚えた値が返る。`idle` は出力が変わって予約を捨てたので、頼み直す）。
+	 *  最後に要求したスペクトルの区間の平均（向きごとに 1 つ）の状態（値は載せない。`ready` になったら `edit_spec_average` を
+	 *  再要求すると保持した値が返る。`idle` は出力が変わって予約を捨てたので、再要求する）。
 	 */
 	specAverage: EditSpecAverageStatusDto[],
 	/**
@@ -1802,31 +1802,31 @@ export type EditAudioViewDto = {
 	 *  `/edit/{session}/audition/{auditionId}/pcm/{a}-{b}`（デコーダ `kura-edit/1:{auditionId}`）を `audition.valid` の区間で取る。
 	 */
 	auditionId: string,
-	/**  試聴の情報（頼みに試聴があるときだけ）。 */
+	/**  試聴の情報（要求に試聴があるときだけ）。 */
 	audition: EditAuditionDto | null,
-	/**  元のラウドネス（M17 段 6。`edit_measure` の `input` で頼む）。 */
+	/**  元のラウドネス（M17 段 6。`edit_measure` の `input` で要求する）。 */
 	inputLoudness: EditLoudnessStateDto,
 };
 
 /**  音声の表示の要求。区間はどれも出力のフレーム。 */
 export type EditAudioViewportDto = {
-	/**  見えている区間（波形の段の作り直しを見えている所から進める。描く範囲には入れない）。 */
+	/**  見えている区間（波形のレベルの作り直しを見えている部分から進める。描く範囲には入れない）。 */
 	visible: EditSpanDto | null,
 	/**  描いて配ってほしい区間（4 つまで。先のものほど優先。`/edit/{session}/{rev}/pcm/…` で取る区間）。 */
 	spans: EditSpanDto[],
-	/**  操作中（ドラッグの途中）：波形の段を直さない・裏の仕事をしない。 */
+	/**  操作中（ドラッグの途中）：波形のレベルを修正しない・バックグラウンド処理をしない。 */
 	interacting: boolean,
 	/**  編集中のノード（キャッシュに固定する）。 */
 	focus: number | null,
-	/**  裏の仕事（波形の段の作り直し・ラウドネスの計り）を少し進める。 */
+	/**  バックグラウンド処理（波形のレベルの作り直し・ラウドネスの計測）を少し進める。 */
 	work: boolean,
-	/**  スペクトルの頼み（2 つまで：前と後。M17 段 4。省けば頼まない）。 */
+	/**  スペクトルの要求（2 つまで：前と後。M17 段 4。省けば要求しない）。 */
 	spec?: EditSpecRequestDto[],
-	/**  スペクトログラムの頼み（M17 段 8。見えている区間 `visible` を時間の縮小の段で作る。省けば頼まない）。 */
+	/**  スペクトログラムの要求（M17 段 8。見えている区間 `visible` を時間の縮小のレベルで作る。省けば要求しない）。 */
 	spectro?: EditSpectroRequestDto | null,
-	/**  試聴の頼み（一時的に外して聞く。M17 段 6。省けば頼まない）。 */
+	/**  試聴の要求（一時的に外して聞く。M17 段 6。省けば要求しない）。 */
 	audition?: EditAuditionRequestDto | null,
-	/**  圧縮量の段の頼み（M18 段 5。ノードの表示だけの系列と入力・出力の水準。省けば頼まない）。 */
+	/**  圧縮量のレベルの要求（M18 段 5。ノードの表示だけの系列と入力・出力の水準。省けば要求しない）。 */
 	dynamics?: EditDynamicsRequestDto | null,
 };
 
@@ -1835,9 +1835,9 @@ export type EditAuditionDto = {
 	/**  外すノード。 */
 	node: number,
 	phase: EditAuditionPhaseDto,
-	/**  試聴の値の有効な区間（`/edit/{session}/audition/{auditionId}/pcm/…` で取れる所）。 */
+	/**  試聴の値の有効な区間（`/edit/{session}/audition/{auditionId}/pcm/…` で取れる箇所）。 */
 	valid: EditSpanDto[],
-	/**  外して聞く音のラウドネス（`edit_measure` の `audition` で頼む。`auditionId` で覚える）。 */
+	/**  外して聞く音のラウドネス（`edit_measure` の `audition` で要求する。`auditionId` で保持する）。 */
 	loudness: EditLoudnessStateDto,
 };
 
@@ -1845,13 +1845,13 @@ export type EditAuditionDto = {
 export type EditAuditionPhaseDto = 
 /**  外した音を配れる（`auditionId` で取る）。 */
 { type: "ready" } | 
-/**  外した音の流し解きを裏で進めている（その間の `auditionId` は `samplesId`：外していない音）。 */
+/**  外した音のストリーミング求解をバックグラウンドで進めている（その間の `auditionId` は `samplesId`：外していない音）。 */
 { type: "solving"; progress: number | null } | 
 /**  外せない（文書にないノード・外すと出力の形が変わる・計画を作れない）。 */
 { type: "unavailable" };
 
 /**
- *  試聴の頼み（M17 段 6）：ノード `bypass` を外した音を、区間 `spans`（再生の先読み。長い音声だけ使う）で描いて配る。文書は
+ *  試聴の要求（M17 段 6）：ノード `bypass` を外した音を、区間 `spans`（再生の先読み。長い音声だけ使う）で描いて配る。文書は
  *  変えない。
  */
 export type EditAuditionRequestDto = {
@@ -1859,12 +1859,12 @@ export type EditAuditionRequestDto = {
 	spans: EditSpanDto[],
 };
 
-/**  レイヤー鎖の指定先（親背骨・グループ子鎖・クリッピング子鎖。M22 段 2）。 */
+/**  レイヤーチェーンの指定先（親メインチェーン・グループ子チェーン・クリッピング子チェーン。M22 段 2）。 */
 export type EditChainTargetDto = { type: "root" } | { type: "group"; node: number } | { type: "clip"; node: number };
 
 /**  変わったタイル。 */
 export type EditChangedDto = 
-/**  すべて取り直す（最初の表示・段や形が変わった）。 */
+/**  すべて取り直す（最初の表示・レベルや形が変わった）。 */
 { type: "all" } | 
 /**  このタイルだけ取り直す（空なら何も変わっていない）。 */
 { type: "tiles"; frames: EditFrameTilesDto[] };
@@ -1927,12 +1927,12 @@ export type EditDraftDto = {
 };
 
 /**
- *  圧縮量の段の状態（M18 段 5）。タイル（`kdy1`）の 1 列は、系列ごとの［最も低い値, 最も高い値］（0.01 dB）と、入力・出力の
- *  チャンネルの最大の |標本| の dBFS（0.01 dB。無音は −32768）。
+ *  圧縮量のレベルの状態（M18 段 5）。タイル（`kdy1`）の 1 列は、系列ごとの［最も低い値, 最も高い値］（0.01 dB）と、入力・出力の
+ *  チャンネルの最大の |サンプル| の dBFS（0.01 dB。無音は −32768）。
  */
 export type EditDynamicsDto = {
 	node: number,
-	/**  ノードの出力のポートの鍵（32 字の 16 進。URL に入れる）。 */
+	/**  ノードの出力のポートのキー（32 文字の 16 進。URL に入れる）。 */
 	key: string,
 	/**  ノードの出力のレート・長さ（フレーム）。 */
 	rate: number,
@@ -1942,15 +1942,15 @@ export type EditDynamicsDto = {
 	outChannels: number,
 	/**  系列の並び（系列 i が表すもの）。 */
 	layout: EditSeriesSlotDto[],
-	/**  出力のフレーム → ノードの出力のフレームの写しの区分（`in` がノードの出力）。 */
+	/**  出力のフレーム → ノードの出力のフレームの写像の区分（`in` がノードの出力）。 */
 	map: EditSourcePieceDto[],
-	/**  見えている区間のために選んだ段のビン（フレーム）。 */
+	/**  見えている区間のために選んだレベルのビン（フレーム）。 */
 	bin: number,
-	/**  置き場にある、選んだ段のタイルの番号の区間（半開）。 */
+	/**  ストアにある、選んだレベルのタイルの番号の区間（半開）。 */
 	ready: EditSpanDto[],
-	/**  置き場にある、ビン 256 のタイルの番号の区間（メーター。作り始める所とその次を作る）。 */
+	/**  ストアにある、ビン 256 のタイルの番号の区間（メーター。作り始め位置とその次を作る）。 */
 	fine: EditSpanDto[],
-	/**  まだ作っていないタイルがある（曲の全体の粗い段を含む。フロントは `work: true` を頼む）。 */
+	/**  まだ作っていないタイルがある（曲の全体の粗いレベルを含む。フロントは `work: true` を要求する）。 */
 	pending: boolean,
 	/**  曲の全体のうち作ったチャンクの、系列の最も低い値・最も高い値（0.01 dB）。作っていなければ null。 */
 	extent: EditDbRangeDto | null,
@@ -1958,13 +1958,13 @@ export type EditDynamicsDto = {
 	complete: boolean,
 };
 
-/**  圧縮量の段の頼み（M18 段 5）。 */
+/**  圧縮量のレベルの要求（M18 段 5）。 */
 export type EditDynamicsRequestDto = {
-	/**  ノード（出力の時間の写しの連鎖にあるもの。系列を出さないノードなら状態は null）。 */
+	/**  ノード（出力の時間の写像の連鎖にあるもの。系列を出さないノードなら状態は null）。 */
 	node: number,
-	/**  面の幅（CSS の画素）。段は Rust が見えている区間とこの幅から選ぶ（1 画素に 1 列以上の最も粗い段）。 */
+	/**  面の幅（CSS の画素）。レベルは Rust が見えている区間とこの幅から選ぶ（1 画素に 1 列以上の最も粗いレベル）。 */
 	width: number,
-	/**  作り始める所（再生位置か、止まっていればカーソル。出力のフレーム）。null は見えている区間の頭から。 */
+	/**  作り始め位置（再生位置か、止まっていればカーソル。出力のフレーム）。null は見えている区間の先頭から。 */
 	anchor: number | null,
 };
 
@@ -1989,7 +1989,7 @@ export type EditEqCurveDto = {
 	fir: EditEqFirDto | null,
 };
 
-/**  イコライザの曲線の頼み（M17 段 2）。 */
+/**  イコライザの曲線の要求（M17 段 2）。 */
 export type EditEqCurveRequestDto = {
 	/**  `audio.eq` の引数（ドラッグの仮の値でよい）。 */
 	params: JsonValue,
@@ -2024,11 +2024,11 @@ export type EditEqFirDto = {
 	taps: number,
 	/**  遅れ（フレーム。音の前の揺れ（前のリンギング）の最大の長さ。出力では補ってある）。 */
 	delayFrames: number,
-	/**  長さの上限に届いた（低い帯の形が目標から少しずれる）。 */
+	/**  長さの上限に届いた（低い帯域の形が目標から少しずれる）。 */
 	capped: boolean,
 };
 
-/**  イコライザ（`audio.eq` v2）の範囲と既定（M17 段 5・M18 段 4。フロントのスペクトルの面・バンドの表は手で写さずにこれを読む）。 */
+/**  イコライザ（`audio.eq` v2）の範囲と既定（M17 段 5・M18 段 4。フロントのスペクトルの面・バンドの表は手動でコピーせずにこれを読む）。 */
 export type EditEqLimitsDto = {
 	/**  バンドの数・2 次の段の数の上限。 */
 	maxBands: number,
@@ -2108,14 +2108,14 @@ export type EditFormatsDto = {
 	formats: EditWritableFormatDto[],
 	/**
 	 *  今の出力の形式（Rust が解いた形式：「元と同じ」は元の形式（アイテムの今の拡張子ではない）、ほかはその形式）。保存が
-	 *  `FormatUnavailable` で断られた直後なら、断った形式。
+	 *  `FormatUnavailable` で拒否された直後なら、拒否した形式。
 	 */
 	current: string,
 	/**  今の出力の形式に書けないときに保存が使う形式（音声は Ogg Vorbis、書けなければ WAV。画像は PNG）。書ければ null。 */
 	fallback: string | null,
 };
 
-/**  フレームの矩形（段の座標）と表示時間。 */
+/**  フレームの矩形（レベルの座標）と表示時間。 */
 export type EditFrameDto = {
 	index: number,
 	x: number,
@@ -2142,7 +2142,7 @@ export type EditHandleDto =
 /**  ループの区間（null は消す）。 */
 { type: "loop"; range: EditSpanDto | null };
 
-/**  ハンドルの手の当て方（`preview` はドラッグの途中、`step`・`merge` は確定）。 */
+/**  ハンドルの編集操作の適用方法（`preview` はドラッグの途中、`step`・`merge` は確定）。 */
 export type EditHandleModeDto = "preview" | "step" | "merge";
 
 /**  表示用ヒストグラム（M19 段 5・段 7。docs/editing.md §19.3）。 */
@@ -2208,7 +2208,7 @@ export type EditImageNodeInfoDto = {
 	inFormat: string | null,
 	outFormat: string | null,
 	mappableFromOutput: boolean,
-	/**  入力 0 の等倍幅（確定時。平坦背骨末尾の自由変形／ワープ再編集 0px 基準復元用）。 */
+	/**  入力 0 の等倍幅（確定時。平坦メインチェーン末尾の自由変形／ワープ再編集 0px 基準復元用）。 */
 	inWidth?: number | null,
 	/**  入力 0 の等倍高さ（確定時）。 */
 	inHeight?: number | null,
@@ -2217,14 +2217,14 @@ export type EditImageNodeInfoDto = {
 /**  画像の表示した結果。 */
 export type EditImageViewDto = {
 	rev: number,
-	/**  描いた段（0 は等倍。段 k は各軸 ⌈n/2^k⌉）。タイルの URL の `{level}`。 */
+	/**  描いたレベル（0 は等倍。レベル k は各軸 ⌈n/2^k⌉）。タイルの URL の `{level}`。 */
 	level: number,
-	/**  求めた段から段 0 に落ちた理由。 */
+	/**  求めたレベルからレベル 0 に落ちた理由。 */
 	fallback: string | null,
 	/**  等倍の出力の大きさ。 */
 	fullWidth: number,
 	fullHeight: number,
-	/**  段のキャンバスの大きさ。 */
+	/**  レベルのキャンバスの大きさ。 */
 	width: number,
 	height: number,
 	frames: EditFrameDto[],
@@ -2238,7 +2238,7 @@ export type EditImageViewDto = {
 	nodes: EditImageNodeInfoDto[],
 	/**  1 枚画像のレイヤー階層ツリー（M22 段 2）。 */
 	layers?: EditLayerTreeDto | null,
-	/**  親背骨（入力 0 → 出力 0）上に `SpaceMap::Reset`（自由変形・遠近の補正・ワープ・ゆがみ等）があるか（M24 段 4）。 */
+	/**  親メインチェーン（入力 0 → 出力 0）上に `SpaceMap::Reset`（自由変形・遠近の補正・ワープ・ゆがみ等）があるか（M24 段 4）。 */
 	spaceReset: boolean,
 	/**  タイルの 1 辺（256）。 */
 	tile: number,
@@ -2256,9 +2256,9 @@ export type EditImageViewportDto = {
 	frame: number,
 	/**  表示する範囲（等倍のキャンバスの座標）。null は全体。 */
 	rect: EditRectDto | null,
-	/**  等倍の 1 画素あたりの装置の画素（拡大率 × devicePixelRatio）。段は Rust が決める。 */
+	/**  等倍の 1 画素あたりの装置の画素（拡大率 × devicePixelRatio）。レベルは Rust が決める。 */
 	scale: number | null,
-	/**  操作中（ドラッグ・ズームの途中）なら 1 段粗く描く。 */
+	/**  操作中（ドラッグ・ズームの途中）なら 1 段階粗く描く。 */
 	interacting: boolean,
 	/**  編集中のノード（キャッシュに固定する）。 */
 	focus: number | null,
@@ -2314,21 +2314,21 @@ export type EditLayerSummaryDto = {
 	offset: EditPointDto,
 	width: number | null,
 	height: number | null,
-	/**  枝出力ポートの画素形式名（`rgba8`・`rgb8`・`gray8`・`indexed8` 等。M23 段 5）。 */
+	/**  ブランチ出力ポートの画素形式名（`rgba8`・`rgb8`・`gray8`・`indexed8` 等。M23 段 5）。 */
 	format: string | null,
 	opNode: number | null,
 	opName: string | null,
 	maskNode: number | null,
 	hasMask: boolean,
-	/**  マスク枝が下地画素を参照する操作（`mask.wand` / `mask.color_range`）を含むか（M27-2）。 */
+	/**  マスクブランチが下地画素を参照する操作（`mask.wand` / `mask.color_range`）を含むか（M27-2）。 */
 	maskReadsPrevPixels?: boolean,
 	resizeNode: number | null,
 	interpolation: EditLayerInterpolationDto | null,
-	/**  枝末尾の有効・排他 `image.transform` ノード ID（M24 段 4）。 */
+	/**  ブランチ末尾の有効・排他 `image.transform` ノード ID（M24 段 4）。 */
 	transformNode: number | null,
-	/**  枝末尾の有効・排他 `image.warp` ノード ID（M24 段 4）。 */
+	/**  ブランチ末尾の有効・排他 `image.warp` ノード ID（M24 段 4）。 */
 	warpNode: number | null,
-	/**  枝末尾の有効・排他 `image.liquify` ノード ID（M24 段 4）。 */
+	/**  ブランチ末尾の有効・排他 `image.liquify` ノード ID（M24 段 4）。 */
 	liquifyNode: number | null,
 	/**  `transform_node` / `warp_node` 入力 0 の等倍幅（非破壊再編集の 0px 基準復元用。M24 段 5）。 */
 	transformBaseWidth?: number | null,
@@ -2341,7 +2341,7 @@ export type EditLayerSummaryDto = {
 	textNode?: number | null,
 	/**  図形レイヤーの `shape.render` ノード ID（M25 段 4）。 */
 	shapeNode?: number | null,
-	/**  枝末尾の排他 `layer.effects` ノード ID（有効・無効とも吸収。M25 段 4）。 */
+	/**  ブランチ末尾の排他 `layer.effects` ノード ID（有効・無効とも吸収。M25 段 4）。 */
 	effectsNode?: number | null,
 	/**  `effects_node` が存在し有効かつ 1 つ以上の実効効果を持つか（`fx` バッジ用。M25 段 4）。 */
 	effectsEnabled?: boolean,
@@ -2353,11 +2353,11 @@ export type EditLayerSummaryDto = {
 	textFontHashes?: string[] | null,
 	/**  図形レイヤーの切り出し原点 `[originX, originY]`（M25 段 4）。 */
 	shapeOrigin?: [number, number] | null,
-	/**  枝に 1 つ以上の有効な下流変形が付いているか（M25 段 4）。 */
+	/**  ブランチに 1 つ以上の有効な下流変形が付いているか（M25 段 4）。 */
 	hasDownstreamTransform?: boolean,
-	/**  単一 ML 根を持つ `edit_ml_assets` 由来マスクの生成器識別子（例 `"vision.foreground/1"`・`"vision.person/1"`。M26 段 3）。 */
+	/**  単一 ML ルートを持つ `edit_ml_assets` 由来マスクの生成器識別子（例 `"vision.foreground/1"`・`"vision.person/1"`。M26 段 3）。 */
 	mlMaskGenerator?: string | null,
-	/**  単一 ML 根の由来 `input_key` と現入力が食い違っているか（M26 段 3）。 */
+	/**  単一 ML ルートの由来 `input_key` と現入力が食い違っているか（M26 段 3）。 */
 	mlMaskStale?: boolean,
 	/**  `coreml.lama/1` 修復パッチレイヤーの生成器識別子（M32b-2）。 */
 	mlPatchGenerator?: string | null,
@@ -2426,11 +2426,11 @@ export type EditLoopSnapDto = {
 	headRev: number,
 };
 
-/**  ラウドネスの値（`AssetAudioFactsDto` の同じ名前の欄と同じ意味。計れない値は null）。 */
+/**  ラウドネスの値（`AssetAudioFactsDto` の同じ名前の欄と同じ意味。計測できない値は null）。 */
 export type EditLoudnessDto = {
 	/**  積分ラウドネス（LUFS）。 */
 	loudness: number | null,
-	/**  積分を計れなかった理由（`tooShort`・`silent`・`belowGate`・`lowRate`・`nonFinite`）。 */
+	/**  積分を計測できなかった理由（`tooShort`・`silent`・`belowGate`・`lowRate`・`nonFinite`）。 */
 	loudnessReason: string | null,
 	/**  ラウドネスレンジ（LU）。 */
 	loudnessRange: number | null,
@@ -2440,11 +2440,11 @@ export type EditLoudnessDto = {
 	samplePeak: number | null,
 };
 
-/**  ラウドネスの状態（`samplesId` は計った出力の指紋。今の表示の `samplesId` と違えば古い）。 */
+/**  ラウドネスの状態（`samplesId` は計測した出力の指紋。今の表示の `samplesId` と違えば古い）。 */
 export type EditLoudnessStateDto = 
-/**  まだ計っていない（`edit_measure` で頼む）。 */
+/**  まだ計測していない（`edit_measure` で要求する）。 */
 { type: "idle" } | 
-/**  計っている（裏の仕事で進む）。 */
+/**  計測している（バックグラウンド処理で進む）。 */
 { type: "measuring"; samplesId: string; progress: number | null } | { type: "ready"; samplesId: string; loudness: EditLoudnessDto } | { type: "failed"; samplesId: string; message: string };
 
 /**  3D LUT（`.cube`）書き出し可否チェック結果（M33b）。 */
@@ -2474,7 +2474,7 @@ export type EditMarkerDto = {
 /**  選択範囲を塗る合成方法（`mask.fill` の `blend`）。 */
 export type EditMaskFillBlendDto = "over" | "replace";
 
-/**  確定済みマスク枝プレビューの情報（M21 段 4・段 6。タイルは `/edit/{session}/mask/{key}/{level}/{tx}/{ty}`）。 */
+/**  確定済みマスクブランチプレビューの情報（M21 段 4・段 6。タイルは `/edit/{session}/mask/{key}/{level}/{tx}/{ty}`）。 */
 export type EditMaskViewDto = {
 	key: string,
 	rev: number,
@@ -2493,7 +2493,7 @@ export type EditMaskViewDto = {
 /**  `edit_mask_view` の結果（M21 段 4・段 6）。 */
 export type EditMaskViewResultDto = { type: "shown"; view: EditMaskViewDto } | { type: "superseded" } | { type: "failed"; problem: EditProblemDto };
 
-/**  計る音の役（M17 段 6。音量を合わせて聞く）。 */
+/**  計測する音の役（M17 段 6。音量を合わせて聞く）。 */
 export type EditMeasureTargetDto = 
 /**  今の出力（表示の `samplesId`）。 */
 "output" | 
@@ -2513,7 +2513,7 @@ export type EditMlGeneratorDto =
 
 /**  非破壊「背景を削除」（`edit_ml_remove_background`）の対象（M26 段 3）。 */
 export type EditMlRemoveBgTargetDto = 
-/**  キャンバスの背景（平坦写真またはレイヤー文書の最下層背景鎖）。 */
+/**  キャンバスの背景（平坦写真またはレイヤー文書の最下層背景チェーン）。 */
 { type: "background" } | 
 /**  指定レイヤー（`Image`・`Pixel`・`IsolatedGroup`）。 */
 { type: "layer"; 
@@ -2534,7 +2534,7 @@ message: string } |
 { type: "canceled" } | 
 /**  待機中に文書や選択範囲が変わったため未登録のまま破棄した。 */
 { type: "superseded" } | 
-/**  検証・予算・働き手エラー。 */
+/**  検証・予算・ワーカーエラー。 */
 { type: "failed"; 
 /**  エラー詳細。 */
 problem: EditProblemDto };
@@ -2544,9 +2544,9 @@ export type EditMlStepOutcomeDto = EditMlStepOutcomeDto_Serialize | EditMlStepOu
 
 /**  `edit_ml_remove_background` および `edit_ml_regenerate_mask` の戻り値（M26 段 3）。 */
 export type EditMlStepOutcomeDto_Deserialize = 
-/**  マスクを 1 手で適用し、最新の表示・文書差分を返した。 */
+/**  マスクを 1 操作で適用し、最新の表示・文書差分を返した。 */
 ({ type: "applied"; 
-/**  1 手適用後のステップ結果。 */
+/**  1 操作適用後のステップ結果。 */
 result: EditStepResultDto_Deserialize }) & { message?: never; problem?: never } | 
 /**  被写体／人物が見つからなかった（文書・台帳は無変更）。 */
 ({ type: "empty"; 
@@ -2556,16 +2556,16 @@ message: string }) & { problem?: never; result?: never } |
 ({ type: "canceled" }) & { message?: never; problem?: never; result?: never } | 
 /**  待機中に文書・対象レイヤー・ロック・入力が変わったため未登録のまま破棄した。 */
 ({ type: "superseded" }) & { message?: never; problem?: never; result?: never } | 
-/**  検証・予算・働き手エラー。 */
+/**  検証・予算・ワーカーエラー。 */
 ({ type: "failed"; 
 /**  エラー詳細。 */
 problem: EditProblemDto }) & { message?: never; result?: never };
 
 /**  `edit_ml_remove_background` および `edit_ml_regenerate_mask` の戻り値（M26 段 3）。 */
 export type EditMlStepOutcomeDto_Serialize = 
-/**  マスクを 1 手で適用し、最新の表示・文書差分を返した。 */
+/**  マスクを 1 操作で適用し、最新の表示・文書差分を返した。 */
 ({ type: "applied"; 
-/**  1 手適用後のステップ結果。 */
+/**  1 操作適用後のステップ結果。 */
 result: EditStepResultDto_Serialize }) & { message?: never; problem?: never } | 
 /**  被写体／人物が見つからなかった（文書・台帳は無変更）。 */
 ({ type: "empty"; 
@@ -2575,7 +2575,7 @@ message: string }) & { problem?: never; result?: never } |
 ({ type: "canceled" }) & { message?: never; problem?: never; result?: never } | 
 /**  待機中に文書・対象レイヤー・ロック・入力が変わったため未登録のまま破棄した。 */
 ({ type: "superseded" }) & { message?: never; problem?: never; result?: never } | 
-/**  検証・予算・働き手エラー。 */
+/**  検証・予算・ワーカーエラー。 */
 ({ type: "failed"; 
 /**  エラー詳細。 */
 problem: EditProblemDto }) & { message?: never; result?: never };
@@ -2589,7 +2589,7 @@ export type EditNodeDto_Deserialize = {
 	op: string,
 	v: number,
 	enabled: boolean,
-	/**  入力ポート列（M21 段 4。背骨単位・マスク付き操作の構造識別に使う）。 */
+	/**  入力ポート列（M21 段 4。メインチェーン単位・マスク付き操作の構造識別に使う）。 */
 	inputs: PortRef[],
 	/**  正規の形の引数（追記だけの配列は `[]`。要素の数は `log`）。 */
 	params: JsonValue,
@@ -2604,7 +2604,7 @@ export type EditNodeDto_Serialize = {
 	op: string,
 	v: number,
 	enabled: boolean,
-	/**  入力ポート列（M21 段 4。背骨単位・マスク付き操作の構造識別に使う）。 */
+	/**  入力ポート列（M21 段 4。メインチェーン単位・マスク付き操作の構造識別に使う）。 */
 	inputs: PortRef[],
 	/**  正規の形の引数（追記だけの配列は `[]`。要素の数は `log`）。 */
 	params: JsonValue,
@@ -2628,7 +2628,7 @@ export type EditOpenedDto_Deserialize = {
 	 *  ある：HEIC の元を PNG で保存したあとなど）。
 	 */
 	originalFormat: string,
-	/**  ドット絵として表示する（段は 0、拡大は最近傍・装置の画素の整数倍）。 */
+	/**  ドット絵として表示する（レベルは 0、拡大は最近傍・装置の画素の整数倍）。 */
 	pixelArt: boolean,
 	draft: EditDraftDto,
 	/**  開いたときの状態・文書（全体）・表示。 */
@@ -2653,7 +2653,7 @@ export type EditOpenedDto_Serialize = {
 	 *  ある：HEIC の元を PNG で保存したあとなど）。
 	 */
 	originalFormat: string,
-	/**  ドット絵として表示する（段は 0、拡大は最近傍・装置の画素の整数倍）。 */
+	/**  ドット絵として表示する（レベルは 0、拡大は最近傍・装置の画素の整数倍）。 */
 	pixelArt: boolean,
 	draft: EditDraftDto,
 	/**  開いたときの状態・文書（全体）・表示。 */
@@ -2677,35 +2677,35 @@ export type EditOutsideFillDto =
 
 /**
  *  描画・修正の書き込み先（`EditStepDto::Paint` / `EditStepDto::PaintStream`。M23 段 4）。
- *  内部タグ付きの単位変種でも未知項目を拒めるよう `{}` 形にする。
+ *  内部タグ付きの単位変種でも未知項目を拒否できるよう `{}` 形にする。
  */
 export type EditPaintTargetDto = 
-/**  背骨末尾互換（従来の `targetLayer` 省略相当）。 */
+/**  メインチェーン末尾互換（従来の `targetLayer` 省略相当）。 */
 { type: "backboneTail" } | 
 /**  背景（`ParsedTree.root_paint_node`）への非破壊描画・修正。 */
 { type: "background" } | 
 /**  指定した画素・画像レイヤーの代表ノード ID。 */
 { type: "layer"; node: number };
 
-/**  波形の段の状態（`/edit/{session}/{rev}/peaks/{bin}/{tile}` の `{rev}` は、この `rev`＝段の世代）。 */
+/**  波形のレベルの状態（`/edit/{session}/{rev}/peaks/{bin}/{tile}` の `{rev}` は、この `rev`＝レベルの世代）。 */
 export type EditPeaksInfoDto = {
 	/**
-	 *  公開した今の段の世代（`/edit/{s}/{rev}/peaks/…` に使う番号。なければ null）。文書の rev とは別の数で、セッションの
-	 *  中で公開のたびに増え、同じ番号のタイルの中身は変わらない（immutable）。直している途中（`pending`）は、前の文書の段か、
-	 *  開いたときの仮の段（ライブラリの解析の段）のことがある。
+	 *  公開した今のレベルの世代（`/edit/{s}/{rev}/peaks/…` に使う番号。なければ null）。文書の rev とは別の数で、セッションの
+	 *  中で公開のたびに増え、同じ番号のタイルの内容は変わらない（immutable）。修正している途中（`pending`）は、前の文書のレベルか、
+	 *  開いたときの仮のレベル（ライブラリの解析のレベル）のことがある。
 	 */
 	rev: number | null,
-	/**  その段のレート・チャンネル数・長さ。 */
+	/**  そのレベルのレート・チャンネル数・長さ。 */
 	rate: number,
 	channels: number,
 	frames: number,
-	/**  その段が持つ段のビンのフレーム数（細かい順。ライブラリの粗い段だけを仮に出しているときはその段だけ）。 */
+	/**  そのレベルが持つレベルのビンのフレーム数（細かい順。ライブラリの粗いレベルだけを仮に出しているときはそのレベルだけ）。 */
 	bins: number[],
 	/**  タイル 1 枚のビンの数（1,024）。 */
 	tileBins: number,
-	/**  前に返した世代の段から変わった区間（この区間に掛かるタイルを取り直す）。 */
+	/**  前に返した世代のレベルから変わった区間（この区間に掛かるタイルを取り直す）。 */
 	changed: EditSpansChangeDto,
-	/**  直している途中（古い段・仮の段を出している。手が止まったら `work: true` で頼み直す）。 */
+	/**  修正している途中（古いレベル・仮のレベルを出している。操作が止まったら `work: true` で再要求する）。 */
 	pending: boolean,
 };
 
@@ -2739,7 +2739,7 @@ export type EditPointDto = {
 	y: number,
 };
 
-/**  断り・失敗（指摘はノード・引数つき）。 */
+/**  拒否・失敗（指摘はノード・引数つき）。 */
 export type EditProblemDto = {
 	code: AppErrorCode,
 	message: string,
@@ -2763,13 +2763,13 @@ export type EditPsdExportedDto = {
 };
 
 /**
- *  レシピの見本のモードの印（M14 段 7）：見本のアイテムの元にレシピを継ぎ足して開いた。下書きは置かず、アイテムに保存しない
+ *  レシピの見本のモードのフラグ（M14 段 7）：見本のアイテムの元にレシピを末尾に連結して開いた。下書きは置かず、アイテムに保存しない
  *  （保存は `recipe_replace` でレシピへ）。
  */
 export type EditRecipeDto = EditRecipeDto_Serialize | EditRecipeDto_Deserialize;
 
 /**
- *  レシピの見本のモードの印（M14 段 7）：見本のアイテムの元にレシピを継ぎ足して開いた。下書きは置かず、アイテムに保存しない
+ *  レシピの見本のモードのフラグ（M14 段 7）：見本のアイテムの元にレシピを末尾に連結して開いた。下書きは置かず、アイテムに保存しない
  *  （保存は `recipe_replace` でレシピへ）。
  */
 export type EditRecipeDto_Deserialize = {
@@ -2785,7 +2785,7 @@ export type EditRecipeDto_Deserialize = {
 };
 
 /**
- *  レシピの見本のモードの印（M14 段 7）：見本のアイテムの元にレシピを継ぎ足して開いた。下書きは置かず、アイテムに保存しない
+ *  レシピの見本のモードのフラグ（M14 段 7）：見本のアイテムの元にレシピを末尾に連結して開いた。下書きは置かず、アイテムに保存しない
  *  （保存は `recipe_replace` でレシピへ）。
  */
 export type EditRecipeDto_Serialize = {
@@ -2808,7 +2808,7 @@ export type EditRectDto = {
 	h: number,
 };
 
-/**  断った手（それより前の手は当たり、後の手は当てていない）。 */
+/**  拒否した編集操作（それより前の編集操作は該当し、後の編集操作は適用していない）。 */
 export type EditRejectedDto = {
 	index: number,
 	problem: EditProblemDto,
@@ -2833,7 +2833,7 @@ export type EditSamPointDto = {
 	positive: boolean,
 };
 
-/**  スポイトで拾った 1 画素。 */
+/**  スポイトで取得した 1 画素。 */
 export type EditSampleDto = {
 	/**  ストレートの RGBA8。 */
 	rgba: [number, number, number, number],
@@ -2843,17 +2843,17 @@ export type EditSampleDto = {
 
 /**  保存の向き。 */
 export type EditSaveModeDto = 
-/**  上書き（アイテム ID を保ったまま版を足す）。 */
+/**  上書き（アイテム ID を保ったままバージョンを足す）。 */
 { type: "overwrite" } | 
 /**  別名で保存（新しいアイテム。`stem` は元のファイル名の語幹、拡張子は出力の形式で決まる）。 */
 { type: "saveAs"; title: string; stem: string } | 
-/**  版 `to` に戻す（0 が元）。終わったら `status.needsReopen` が真になるので開き直す。 */
+/**  バージョン `to` に戻す（0 が元）。終わったら `status.needsReopen` が真になるので開き直す。 */
 { type: "revert"; to: number };
 
-/**  保存を積んだ結果。 */
+/**  保存を投入した結果。 */
 export type EditSaveStartedDto = EditSaveStartedDto_Serialize | EditSaveStartedDto_Deserialize;
 
-/**  保存を積んだ結果。 */
+/**  保存を投入した結果。 */
 export type EditSaveStartedDto_Deserialize = {
 	/**  保存のジョブ（進み具合はジョブのイベント）。 */
 	job: number,
@@ -2861,15 +2861,15 @@ export type EditSaveStartedDto_Deserialize = {
 	/**  出力の形式を変えたときの文書の差分。 */
 	doc: EditDocDeltaDto_Deserialize,
 	/**
-	 *  音声の上書き・版に戻すの前後の長さ（素材の設定が新しい長さに合うかを比べる。ms では 1 ms 未満の切り詰めもレート変換も
+	 *  音声の上書き・バージョンに戻すの前後の長さ（素材の設定が新しい長さに合うかを比べる。ms では 1 ms 未満の切り詰めもレート変換も
 	 *  同じになる）。画像・別名は null。文書を描けなくても null。
 	 */
 	lengths: EditAudioLengthsDto | null,
-	/**  画像の上書き・版に戻すで、親背骨上の `SpaceMap::Reset` により素材設定（格子・ピボット）への影響通知が必要か（M24 段 4）。 */
+	/**  画像の上書き・バージョンに戻すで、親メインチェーン上の `SpaceMap::Reset` により素材設定（格子・ピボット）への影響通知が必要か（M24 段 4）。 */
 	spaceReset: boolean,
 };
 
-/**  保存を積んだ結果。 */
+/**  保存を投入した結果。 */
 export type EditSaveStartedDto_Serialize = {
 	/**  保存のジョブ（進み具合はジョブのイベント）。 */
 	job: number,
@@ -2877,11 +2877,11 @@ export type EditSaveStartedDto_Serialize = {
 	/**  出力の形式を変えたときの文書の差分。 */
 	doc: EditDocDeltaDto_Serialize,
 	/**
-	 *  音声の上書き・版に戻すの前後の長さ（素材の設定が新しい長さに合うかを比べる。ms では 1 ms 未満の切り詰めもレート変換も
+	 *  音声の上書き・バージョンに戻すの前後の長さ（素材の設定が新しい長さに合うかを比べる。ms では 1 ms 未満の切り詰めもレート変換も
 	 *  同じになる）。画像・別名は null。文書を描けなくても null。
 	 */
 	lengths: EditAudioLengthsDto | null,
-	/**  画像の上書き・版に戻すで、親背骨上の `SpaceMap::Reset` により素材設定（格子・ピボット）への影響通知が必要か（M24 段 4）。 */
+	/**  画像の上書き・バージョンに戻すで、親メインチェーン上の `SpaceMap::Reset` により素材設定（格子・ピボット）への影響通知が必要か（M24 段 4）。 */
 	spaceReset: boolean,
 };
 
@@ -2951,7 +2951,7 @@ export type EditSeriesSlotDto = {
 
 /**  ゼロ交差に寄せた位置。 */
 export type EditSnapDto = {
-	/**  寄せた位置（見つからなければ頼んだ位置）。 */
+	/**  寄せた位置（見つからなければ要求した位置）。 */
 	frame: number,
 	found: boolean,
 };
@@ -2969,7 +2969,7 @@ export type EditSourceDto = {
 	audio: EditAudioSourceDto | null,
 };
 
-/**  元への写しの 1 区分（出力の `[outStart, outEnd)` は元の `inStart + round((out − outStart) × inRate / outRate)`）。 */
+/**  元への写像の 1 区分（出力の `[outStart, outEnd)` は元の `inStart + round((out − outStart) × inRate / outRate)`）。 */
 export type EditSourcePieceDto = {
 	outStart: number,
 	outEnd: number,
@@ -2993,17 +2993,17 @@ export type EditSpansChangeDto =
 
 /**  スペクトルの区間の平均の状態（M17 段 4）。 */
 export type EditSpecAverageDto = 
-/**  予約した（裏の仕事で求める。フロントは `work: true` を頼み続ける）。 */
+/**  予約した（バックグラウンド処理で求める。フロントは `work: true` を要求し続ける）。 */
 { type: "measuring"; progress: number | null } | 
-/**  帯ごとの平均（パワーの領域）と最大（dB。−120 で止める）。`frames` が 0 なら空。 */
+/**  帯域ごとの平均（パワーの領域）と最大（dB。−120 で止める）。`frames` が 0 なら空。 */
 { type: "ready"; frames: number; mean: (number | null)[]; max: (number | null)[] } | { type: "failed"; message: string };
 
 /**  表示の情報に載せるスペクトルの区間の平均の状態（値は載せない）。 */
 export type EditSpecAveragePhaseDto = { type: "idle" } | { type: "measuring"; progress: number | null } | { type: "ready" } | { type: "failed"; message: string };
 
-/**  スペクトルの区間の平均の頼み（M17 段 4）。 */
+/**  スペクトルの区間の平均の要求（M17 段 4）。 */
 export type EditSpecAverageRequestDto = {
-	/**  ノード（null は文書の出力で、向きは `output`。ノードは出力の時間の写しの連鎖にあるものだけ）。 */
+	/**  ノード（null は文書の出力で、向きは `output`。ノードは出力の時間の写像の連鎖にあるものだけ）。 */
 	node: number | null,
 	side: EditSpecSideDto,
 	channel: EditSpecChannelDto,
@@ -3012,17 +3012,17 @@ export type EditSpecAverageRequestDto = {
 	end: number,
 };
 
-/**  最後に頼んだ区間の状態。 */
+/**  最後に要求した区間の状態。 */
 export type EditSpecAverageStatusDto = {
 	request: EditSpecAverageRequestDto,
-	/**  求めているポートの鍵（スペクトルのポートの `key` と同じ）。 */
+	/**  求めているポートのキー（スペクトルのポートの `key` と同じ）。 */
 	key: string,
 	phase: EditSpecAveragePhaseDto,
 };
 
 /**
- *  スペクトルのチャンネル（M17 段 4）：番号（0 から）・M・S・和（各チャンネルのパワーの和）。中身のない変種も `{}` の形に
- *  する（内部のタグの単位の変種は知らない項目を拒まない）。
+ *  スペクトルのチャンネル（M17 段 4）：番号（0 から）・M・S・和（各チャンネルのパワーの和）。内容のない変種も `{}` の形に
+ *  する（内部のタグの単位の変種は知らない項目を拒否しない）。
  */
 export type EditSpecChannelDto = { type: "index"; index: number } | { type: "mid" } | { type: "side" } | { type: "sum" };
 
@@ -3031,28 +3031,28 @@ export type EditSpecPortDto = {
 	node: number | null,
 	side: EditSpecSideDto,
 	channel: EditSpecChannelDto,
-	/**  ポートの鍵（32 字の 16 進。URL に入れる）。 */
+	/**  ポートのキー（32 文字の 16 進。URL に入れる）。 */
 	key: string,
 	/**  ポートのレート・長さ（フレーム）。 */
 	rate: number,
 	frames: number,
-	/**  式 `kura-spec/1` の窓の大きさ・hop・帯の数。 */
+	/**  式 `kura-spec/1` の窓の大きさ・hop・帯域の数。 */
 	n: number,
 	hop: number,
 	bands: number,
-	/**  出力のフレーム → ポートのフレームの写しの区分（`in` がポート）。 */
+	/**  出力のフレーム → ポートのフレームの写像の区分（`in` がポート）。 */
 	map: EditSourcePieceDto[],
-	/**  1 回の頼みで受け付けるチャンクの数（置き場に収まる数。超えた分は頼みの順で切り、`ready`・`pending` に入らない）。 */
+	/**  1 回の要求で受け付けるチャンクの数（ストアに収まる数。超過分は要求の順で切り、`ready`・`pending` に入らない）。 */
 	maxChunks: number,
-	/**  置き場にあるチャンクの番号の区間（半開）。 */
+	/**  ストアにあるチャンクの番号の区間（半開）。 */
 	ready: EditSpanDto[],
-	/**  まだ作っていないチャンクがある（フロントは `work: true` を頼む）。 */
+	/**  まだ作っていないチャンクがある（フロントは `work: true` を要求する）。 */
 	pending: boolean,
 };
 
-/**  スペクトルの頼み 1 つ（M17 段 4）。 */
+/**  スペクトルの要求 1 つ（M17 段 4）。 */
 export type EditSpecRequestDto = {
-	/**  ノード（null は文書の出力で、向きは `output`。ノードは出力の時間の写しの連鎖にあるものだけ）。 */
+	/**  ノード（null は文書の出力で、向きは `output`。ノードは出力の時間の写像の連鎖にあるものだけ）。 */
 	node: number | null,
 	side: EditSpecSideDto,
 	channel: EditSpecChannelDto,
@@ -3065,7 +3065,7 @@ export type EditSpecSideDto = "input" | "output";
 
 /**  スペクトログラムのチャンネルの選び方（M17 段 8）。 */
 export type EditSpectroChannelsDto = 
-/**  チャンネルごとの段（波形と同じ。モノラルは 1 段）。 */
+/**  チャンネルごとのレーン（波形と同じ。モノラルは 1 レーン）。 */
 { type: "split" } | 
 /**  1 つ（和・M・S・各チャンネル）。 */
 { type: "one"; channel: EditSpecChannelDto };
@@ -3076,40 +3076,40 @@ export type EditSpectroDto = {
 	side: EditSpecSideDto,
 	/**  ポートのチャンネルの数。 */
 	portChannels: number,
-	/**  作るチャンネル（分けるなら各チャンネルの番号）。選べないチャンネルを頼むと空で、何も作らない（フロントが選び直す）。 */
+	/**  作るチャンネル（分けるなら各チャンネルの番号）。選べないチャンネルを要求すると空で、何も作らない（フロントが選び直す）。 */
 	channels: EditSpecChannelDto[],
-	/**  ポートの鍵（32 字の 16 進。URL に入れる）。 */
+	/**  ポートのキー（32 文字の 16 進。URL に入れる）。 */
 	key: string,
 	/**  ポートのレート・長さ（フレーム）。 */
 	rate: number,
 	frames: number,
-	/**  式 `kura-spec/1` の窓の大きさ・hop・帯の数。 */
+	/**  式 `kura-spec/1` の窓の大きさ・hop・帯域の数。 */
 	n: number,
 	hop: number,
 	bands: number,
-	/**  出力のフレーム → ポートのフレームの写しの区分（`in` がポート）。 */
+	/**  出力のフレーム → ポートのフレームの写像の区分（`in` がポート）。 */
 	map: EditSourcePieceDto[],
-	/**  選んだ時間の縮小の段と、その 1 列の STFT のフレームの数 f（段のタイル 1 枚は f チャンク）。 */
+	/**  選んだ時間の縮小のレベルと、その 1 列の STFT のフレームの数 f（レベルのタイル 1 枚は f チャンク）。 */
 	level: number,
 	perColumn: number,
-	/**  置き場にある段のタイルの番号の区間（半開。どのチャンネルもそろったもの）。 */
+	/**  ストアにあるレベルのタイルの番号の区間（半開。どのチャンネルもそろったもの）。 */
 	ready: EditSpanDto[],
-	/**  まだ作っていないタイルがある（フロントは `work: true` を頼む）。 */
+	/**  まだ作っていないタイルがある（フロントは `work: true` を要求する）。 */
 	pending: boolean,
-	/**  頼んだチャンクの数と、そのうちそろっている数（「作っています… n%」）。 */
+	/**  要求したチャンクの数と、そのうちそろっている数（「作っています… n%」）。 */
 	wanted: number,
 	built: number,
 };
 
-/**  スペクトログラムの頼み（M17 段 8）。 */
+/**  スペクトログラムの要求（M17 段 8）。 */
 export type EditSpectroRequestDto = {
-	/**  ノード（null は文書の出力で、向きは `output`。ノードは出力の時間の写しの連鎖にあるものだけ）。 */
+	/**  ノード（null は文書の出力で、向きは `output`。ノードは出力の時間の写像の連鎖にあるものだけ）。 */
 	node: number | null,
 	side: EditSpecSideDto,
 	channels: EditSpectroChannelsDto,
-	/**  面の幅（CSS の画素）。段は Rust が見えている区間とこの幅から選ぶ（1 画素に 1 列以上の最も粗い段）。 */
+	/**  面の幅（CSS の画素）。レベルは Rust が見えている区間とこの幅から選ぶ（1 画素に 1 列以上の最も粗いレベル）。 */
 	width: number,
-	/**  作り始める所（再生位置か、止まっていればカーソル。出力のフレーム）。null は見えている区間の頭から。 */
+	/**  作り始め位置（再生位置か、止まっていればカーソル。出力のフレーム）。null は見えている区間の先頭から。 */
 	anchor: number | null,
 };
 
@@ -3117,25 +3117,25 @@ export type EditSpectroRequestDto = {
 export type EditStatusDto = {
 	/**  今の文書の番号（仮の値があればその番号）。タイルはこの番号で取る。 */
 	rev: number,
-	/**  確定した頭の番号。 */
+	/**  確定したヘッドの番号。 */
 	head: number,
 	provisional: boolean,
 	canUndo: boolean,
 	canRedo: boolean,
-	/**  確定した頭が保存したものと違う（閉じるときに確かめる）。 */
+	/**  確定したヘッドが保存したものと違う（閉じるときに確認する）。 */
 	dirty: boolean,
 	/**  動いている保存のジョブ（終わったら `edit_view` で状態を取り直す）。 */
 	saving: number | null,
-	/**  版に戻したので開き直す。 */
+	/**  バージョンに戻したので開き直す。 */
 	needsReopen: boolean,
 };
 
-/**  手 1 つ。 */
+/**  編集操作 1 つ。 */
 export type EditStepDto = EditStepDto_Serialize | EditStepDto_Deserialize;
 
-/**  手 1 つ。 */
+/**  編集操作 1 つ。 */
 export type EditStepDto_Deserialize = 
-/**  確定する（`merge` は同じ引数を続けて変える手を 1 手にまとめる：キーボードの矢印・数値の入力）。 */
+/**  確定する（`merge` は同じ引数を続けて変える編集操作を 1 操作にまとめる：キーボードの矢印・数値の入力）。 */
 ({ type: "commit"; edit: Edit_Deserialize; mode: CommitMode }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**  仮の値（スライダー・ドラッグの途中。履歴に入らない）。 */
 ({ type: "preview"; edit: Edit_Deserialize }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
@@ -3143,46 +3143,46 @@ export type EditStepDto_Deserialize =
 ({ type: "commitPreview"; mode: CommitMode }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**  仮の値を捨てる。 */
 ({ type: "cancelPreview" }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | ({ type: "undo" }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | ({ type: "redo" }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  まとめている途中の手を閉じる（blur・Enter）。 */
+/**  まとめている途中の編集操作を閉じる（blur・Enter）。 */
 ({ type: "seal" }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**
- *  描画・修正の動作（`paint.actions` の要素）を 1 手で確定適用する：
- *  `target` で背骨末尾・背景・指定レイヤー（画素・画像）を選べる（M23 段 4）。
+ *  描画・修正の動作（`paint.actions` の要素）を 1 操作で確定適用する：
+ *  `target` でメインチェーン末尾・背景・指定レイヤー（画素・画像）を選べる（M23 段 4）。
  *  旧 `targetLayer` も後方互換で受け付けるが、`target` との同時指定は拒否する。
  */
 ({ type: "paint"; actions: JsonValue[]; targetLayer?: number | null; target?: EditPaintTargetDto | null }) & { anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**
- *  描画・修正の動作を `EditSession::preview_continue_if` で現在の仮の値へ積み重ねる（M23 段 4）。
- *  ポインタ離上時は `CommitPreview { mode: "step" }` で 1 手確定、中止時は `CancelPreview` で 0 汚染破棄する。
+ *  描画・修正の動作を `EditSession::preview_continue_if` で現在の仮の値へ重ねる（M23 段 4）。
+ *  ポインタ離上時は `CommitPreview { mode: "step" }` で 1 操作確定、中止時は `CancelPreview` で 0 汚染破棄する。
  */
 ({ type: "paintStream"; actions: JsonValue[]; target?: EditPaintTargetDto }) & { anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**
  *  音声のハンドル（表示している出力のフレーム）を、ノード `node` の引数にする（なければ末尾に足す）。Rust が下流の時間の
- *  写しを逆にたどってノードの座標にする。外したノードは有効に戻す。写せなければ断る。
+ *  写像を逆にたどってノードの座標にする。外したノードは有効に戻す。写像できなければ拒否する。
  */
 ({ type: "handle"; handle: EditHandleDto; node: number | null; mode: EditHandleModeDto }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; name?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  EQ マッチの結果を既存 `audio.eq` ノードへ 1 Undo 手で適用する（無効化されていた場合は同時に有効化。M34a）。 */
+/**  EQ マッチの結果を既存 `audio.eq` ノードへ 1 Undo 単位で適用する（無効化されていた場合は同時に有効化。M34a）。 */
 ({ type: "applyEqMatch"; node: number; bands: JsonValue }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**  レベル・ホワイトバランスの［自動］（M19 段 5）：対象ノードの入力 0 を等倍で解析して通常の `SetParams` として書く。 */
 ({ type: "autoAdjust"; node: number }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**
- *  ホワイトバランス［グレー点スポイト］（M19 段 7）：対象ノードの入力 0 の 1 画素を等倍で拾い、
- *  中立グレーにする `(temperature, tint)` を線形光逆算して 1 手で書く。
+ *  ホワイトバランス［グレー点スポイト］（M19 段 7）：対象ノードの入力 0 の 1 画素を等倍で取得し、
+ *  中立グレーにする `(temperature, tint)` を線形光逆算して 1 操作で書く。
  */
 ({ type: "whiteBalancePick"; node: number; frame: number; x: number; y: number; inNodeSpace?: boolean }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; handle?: never; horizontal?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never } | 
-/**  プリセット（M14 レシピ）を指定位置 `at`（`0..=nodes.len()`）へ 1 手で挿入する（M19 段 7）。 */
+/**  プリセット（M14 レシピ）を指定位置 `at`（`0..=nodes.len()`）へ 1 操作で挿入する（M19 段 7）。 */
 ({ type: "applyPreset"; recipeId: number; at: number }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  選択範囲へマスク付き調整・効果ダイヤモンドを `Edit::InsertSubgraph` 1 手で当てる（M21 段 4）。 */
+/**  選択範囲へマスク付き調整・効果ダイヤモンドを `Edit::InsertSubgraph` 1 操作で適用する（M21 段 4）。 */
 ({ type: "applySelectionAdjust"; op: string; v: number; params: JsonValue; at?: number | null }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; opacity?: never; outside?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  選択範囲を塗る（末尾 `mask.refine` ＋ `mask.fill` を 1 手で挿入。M21 段 4）。 */
+/**  選択範囲を塗る（末尾 `mask.refine` ＋ `mask.fill` を 1 操作で挿入。M21 段 4）。 */
 ({ type: "applySelectionFill"; color: [number, number, number, number]; opacity: number | null; blend?: EditMaskFillBlendDto; at?: number | null }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; attachSelection?: never; bands?: never; canvas?: never; clearName?: never; clipped?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  選択範囲を消す（末尾 `mask.refine` ＋ `mask.erase` を 1 手で挿入。M21 段 4）。 */
+/**  選択範囲を消す（末尾 `mask.refine` ＋ `mask.erase` を 1 操作で挿入。M21 段 4）。 */
 ({ type: "applySelectionErase"; opacity: number | null; at?: number | null }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  選択範囲で切り抜く（単一整数矩形は `image.crop` 1 ノード、それ以外は反転 `mask.erase` ＋ `image.crop` 1 手。M21 段 4）。 */
+/**  選択範囲で切り抜く（単一整数矩形は `image.crop` 1 ノード、それ以外は反転 `mask.erase` ＋ `image.crop` 1 操作。M21 段 4）。 */
 ({ type: "applySelectionCrop" }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  確定済みマスク付き操作（`layer.blend` / `mask.fill` / `mask.erase`）のマスク枝へ筆を加筆する（M21 段 4・段 6）。 */
+/**  確定済みマスク付き操作（`layer.blend` / `mask.fill` / `mask.erase`）のマスクブランチへブラシを加筆する（M21 段 4・段 6）。 */
 ({ type: "paintNodeMask"; node: number; actions: JsonValue[] }) & { anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  マスク付き調整ダイヤモンド（`layer.blend`）のマスクを外し、調整ノードを背骨へ昇格する（M21 段 4・段 6）。 */
+/**  マスク付き調整ダイヤモンド（`layer.blend`）のマスクを外し、調整ノードをメインチェーンへ昇格する（M21 段 4・段 6）。 */
 ({ type: "removeNodeMask"; node: number }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**  選択範囲と文書の統合取り消し（M21 段 4）。 */
 ({ type: "unifiedUndo" }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
@@ -3196,23 +3196,23 @@ export type EditStepDto_Deserialize =
 ({ type: "addAdjustmentLayer"; op: string; v: number; params: JsonValue; target?: EditChainTargetDto; at?: number | null; name?: string | null; attachSelection?: boolean }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; node?: never; offset?: never; opacity?: never; outside?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; targetLayer?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**  グループレイヤー（通過または分離）を追加する（M22 段 2）。 */
 ({ type: "addGroupLayer"; target?: EditChainTargetDto; at?: number | null; passThrough?: boolean; name?: string | null }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  指定レイヤー（グループ・クリップ基底なら子孫ごと）を 1 手で削除する（M22 段 2）。 */
+/**  指定レイヤー（グループ・クリップ基底なら子孫ごと）を 1 操作で削除する（M22 段 2）。 */
 ({ type: "removeLayer"; layer: number }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  指定レイヤーを直上へ 1 手で複製する（M22 段 2）。 */
+/**  指定レイヤーを直上へ 1 操作で複製する（M22 段 2）。 */
 ({ type: "duplicateLayer"; layer: number }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  指定レイヤーを別位置・別階層へ 1 手で移動する（M22 段 2）。 */
+/**  指定レイヤーを別位置・別階層へ 1 操作で移動する（M22 段 2）。 */
 ({ type: "moveLayer"; layer: number; target: EditChainTargetDto; at: number }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  同一鎖上の選択レイヤー群を 1 手でグループ化する（M22 段 2）。 */
+/**  同一チェーン上の選択レイヤー群を 1 操作でグループ化する（M22 段 2）。 */
 ({ type: "groupLayers"; layers: number[]; passThrough?: boolean; name?: string | null }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; locked?: never; mode?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  指定グループを 1 手で解除し、子レイヤーを親鎖へ展開する（M22 段 2）。 */
+/**  指定グループを 1 操作で解除し、子レイヤーを親チェーンへ展開する（M22 段 2）。 */
 ({ type: "ungroupLayer"; layer: number }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  指定レイヤーのクリッピング ON/OFF を 1 手で切り替える（M22 段 2）。 */
+/**  指定レイヤーのクリッピング ON/OFF を 1 操作で切り替える（M22 段 2）。 */
 ({ type: "setLayerClipped"; layer: number; clipped: boolean }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**  指定レイヤーの名前・ロックを変更する（0 タイル再描画。M22 段 2）。 */
 ({ type: "setLayerMeta"; layer: number; name?: string | null; clearName?: boolean; locked?: boolean | null }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; mode?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**  指定レイヤーの表示／非表示を切り替える（M22 段 2）。 */
 ({ type: "setLayerVisible"; layer: number; visible: boolean }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; x?: never; y?: never } | 
-/**  指定レイヤーの合成モード（通過⇔分離 1 手変換含む）・不透明度を変更する（M22 段 2）。 */
+/**  指定レイヤーの合成モード（通過⇔分離 1 操作変換含む）・不透明度を変更する（M22 段 2）。 */
 ({ type: "setLayerBlend"; layer: number; mode?: EditLayerModeDto | null; opacity?: number | null; commitMode?: EditHandleModeDto }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; name?: never; node?: never; offset?: never; op?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**  指定レイヤーへレイヤーマスク（全白／全黒／現在の選択範囲）を追加する（M22 段 2）。 */
 ({ type: "addLayerMask"; layer: number; init: EditLayerMaskInitDto }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
@@ -3220,23 +3220,23 @@ export type EditStepDto_Deserialize =
 ({ type: "removeLayerMask"; layer: number }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**  指定レイヤーの位置・軸平行拡大縮小・通過グループ一括移動を更新する（M22 段 2）。 */
 ({ type: "setLayerTransform"; layer: number; offset?: EditPointDto | null; delta?: EditPointDto | null; resize?: EditLayerResizeSpecDto | null; commitMode?: EditHandleModeDto }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; corners?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  指定レイヤーを直下のレイヤーまたは背景と 1 手で結合する（M22 段 2）。 */
+/**  指定レイヤーを直下のレイヤーまたは背景と 1 操作で結合する（M22 段 2）。 */
 ({ type: "mergeDown"; layer: number }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  同一鎖上の 2 つ以上の選択レイヤーを 1 枚の画素レイヤーへ 1 手で結合する（M22 段 2）。 */
+/**  同一チェーン上の 2 つ以上の選択レイヤーを 1 枚の画素レイヤーへ 1 操作で結合する（M22 段 2）。 */
 ({ type: "mergeLayers"; layers: number[] }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  画像全体を 1 枚に統合（平坦化）する（1 Undo 手。M22 段 2）。 */
+/**  画像全体を 1 枚に統合（平坦化）する（1 Undo 単位。M22 段 2）。 */
 ({ type: "flattenLayers" }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  対象（平坦背骨・背景・画素／画像／分離グループ）へ自由変形（`image.transform` v1）を適用・再編集する（M24 段 4）。 */
+/**  対象（平坦メインチェーン・背景・画素／画像／分離グループ）へ自由変形（`image.transform` v1）を適用・再編集する（M24 段 4）。 */
 ({ type: "setLayerFreeTransform"; target?: EditPaintTargetDto; corners: [([(number | null), (number | null)]), ([(number | null), (number | null)]), ([(number | null), (number | null)]), ([(number | null), (number | null)])]; canvas?: EditTransformCanvasDto; outside?: EditOutsideFillDto; filter?: EditWarpFilterDto; commitMode?: EditHandleModeDto }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; clearName?: never; clipped?: never; color?: never; cols?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  対象（平坦背骨・背景・画素／画像／分離グループ）へ制御格子ワープ（`image.warp` v1）を適用・再編集する（M24 段 4）。 */
+/**  対象（平坦メインチェーン・背景・画素／画像／分離グループ）へ制御格子ワープ（`image.warp` v1）を適用・再編集する（M24 段 4）。 */
 ({ type: "setLayerWarp"; target?: EditPaintTargetDto; cols: number; rows: number; points: ([(number | null), (number | null)])[]; canvas?: EditTransformCanvasDto; outside?: EditOutsideFillDto; filter?: EditWarpFilterDto; commitMode?: EditHandleModeDto }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; clearName?: never; clipped?: never; color?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; params?: never; passThrough?: never; quad?: never; recipeId?: never; resize?: never; stream?: never; strokes?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  背骨末尾（または指定 `image.perspective` ノード）へ遠近の補正（`image.perspective` v1）を適用・再編集する（M24 段 4）。 */
+/**  メインチェーン末尾（または指定 `image.perspective` ノード）へ遠近の補正（`image.perspective` v1）を適用・再編集する（M24 段 4）。 */
 ({ type: "applyPerspective"; mode?: EditPerspectiveModeDto; vertical?: number | null; horizontal?: number | null; aspect?: number | null; quad?: [([(number | null), (number | null)]), ([(number | null), (number | null)]), ([(number | null), (number | null)]), ([(number | null), (number | null)])]; canvas?: EditRotateCanvasDto; filter?: EditWarpFilterDto; node?: number | null; commitMode?: EditHandleModeDto }) & { actions?: never; anchor?: never; anchorDelta?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; clearName?: never; clipped?: never; color?: never; cols?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; name?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; visible?: never; x?: never; y?: never } | 
-/**  対象（平坦背骨・背景・画素／画像／分離グループ）へゆがみ（`image.liquify` v1）をストリーミング追記・確定する（M24 段 4）。 */
+/**  対象（平坦メインチェーン・背景・画素／画像／分離グループ）へゆがみ（`image.liquify` v1）をストリーミング追記・確定する（M24 段 4）。 */
 ({ type: "liquifyStream"; target?: EditPaintTargetDto; strokes: JsonValue[]; filter?: EditWarpFilterDto; edge?: EditLiquifyEdgeDto; stream?: boolean }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edit?: never; fallbackFontItemIds?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  確定済みマスク付き操作・レイヤーマスク枝末尾を自由変形する（`canvas: Keep, outside: Mask`、`Gray8` 維持。M24 段 4）。 */
+/**  確定済みマスク付き操作・レイヤーマスクブランチ末尾を自由変形する（`canvas: Keep, outside: Mask`、`Gray8` 維持。M24 段 4）。 */
 ({ type: "transformNodeMask"; node: number; corners: [([(number | null), (number | null)]), ([(number | null), (number | null)]), ([(number | null), (number | null)]), ([(number | null), (number | null)])]; filter?: EditWarpFilterDto; commitMode?: EditHandleModeDto }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  確定済みマスク付き操作・レイヤーマスク枝末尾をワープする（`canvas: Keep, outside: Mask`、`Gray8` 維持。M24 段 4）。 */
+/**  確定済みマスク付き操作・レイヤーマスクブランチ末尾をワープする（`canvas: Keep, outside: Mask`、`Gray8` 維持。M24 段 4）。 */
 ({ type: "warpNodeMask"; node: number; cols: number; rows: number; points: ([(number | null), (number | null)])[]; filter?: EditWarpFilterDto; commitMode?: EditHandleModeDto }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; quad?: never; recipeId?: never; resize?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**  選択範囲内の画素を切り出して自由変形する（外殻 `mix` 包摂の 1 単位ダイヤモンド DAG。M24 段 4）。 */
 ({ type: "transformSelectedPixels"; target?: EditPaintTargetDto; corners: [([(number | null), (number | null)]), ([(number | null), (number | null)]), ([(number | null), (number | null)]), ([(number | null), (number | null)])]; filter?: EditWarpFilterDto; commitMode?: EditHandleModeDto }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
@@ -3248,18 +3248,18 @@ export type EditStepDto_Deserialize =
 ({ type: "addShapeLayer"; params: JsonValue; anchor?: EditPointDto; target?: EditChainTargetDto; at?: number | null; name?: string | null }) & { actions?: never; anchorDelta?: never; aspect?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**  図形レイヤーの形状・塗り・線を非破壊更新する（0 ドリフト原子補償＋任意アンカー移動差分。M25 段 4・段 6）。 */
 ({ type: "updateShapeLayer"; layer: number; params: JsonValue; anchorDelta?: EditPointDto | null; commitMode?: EditHandleModeDto }) & { actions?: never; anchor?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  図形レイヤーの基本図形を等価な 3 次ベジェパスへ 1 Undo 手で変換する（M25 段 4）。 */
+/**  図形レイヤーの基本図形を等価な 3 次ベジェパスへ 1 Undo 単位で変換する（M25 段 4）。 */
 ({ type: "convertShapeToPath"; layer: number }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  レイヤー効果（`layer.effects` v1）を追加・更新する（`effects_pad` 差分を 1 手原子補償。M25 段 4）。 */
+/**  レイヤー効果（`layer.effects` v1）を追加・更新する（`effects_pad` 差分を 1 操作原子補償。M25 段 4）。 */
 ({ type: "setLayerEffects"; layer: number; params: JsonValue; commitMode?: EditHandleModeDto }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  レイヤー効果（`layer.effects` v1）を外し `blend.offset` を 1 手で復元する（M25 段 4）。 */
+/**  レイヤー効果（`layer.effects` v1）を外し `blend.offset` を 1 操作で復元する（M25 段 4）。 */
 ({ type: "removeLayerEffects"; layer: number }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  マスク付きレイヤーを 1 手で分離グループへ包み、既存 `layer.effects`・合成モード・不透明度・可視状態を外殻へ移す（M27-2）。 */
+/**  マスク付きレイヤーを 1 操作で分離グループへ包み、既存 `layer.effects`・合成モード・不透明度・可視状態を外殻へ移す（M27-2）。 */
 ({ type: "wrapMaskedLayerForEffects"; layer: number }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never };
 
-/**  手 1 つ。 */
+/**  編集操作 1 つ。 */
 export type EditStepDto_Serialize = 
-/**  確定する（`merge` は同じ引数を続けて変える手を 1 手にまとめる：キーボードの矢印・数値の入力）。 */
+/**  確定する（`merge` は同じ引数を続けて変える編集操作を 1 操作にまとめる：キーボードの矢印・数値の入力）。 */
 ({ type: "commit"; edit: Edit_Serialize; mode: CommitMode }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**  仮の値（スライダー・ドラッグの途中。履歴に入らない）。 */
 ({ type: "preview"; edit: Edit_Serialize }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
@@ -3267,46 +3267,46 @@ export type EditStepDto_Serialize =
 ({ type: "commitPreview"; mode: CommitMode }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**  仮の値を捨てる。 */
 ({ type: "cancelPreview" }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | ({ type: "undo" }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | ({ type: "redo" }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  まとめている途中の手を閉じる（blur・Enter）。 */
+/**  まとめている途中の編集操作を閉じる（blur・Enter）。 */
 ({ type: "seal" }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**
- *  描画・修正の動作（`paint.actions` の要素）を 1 手で確定適用する：
- *  `target` で背骨末尾・背景・指定レイヤー（画素・画像）を選べる（M23 段 4）。
+ *  描画・修正の動作（`paint.actions` の要素）を 1 操作で確定適用する：
+ *  `target` でメインチェーン末尾・背景・指定レイヤー（画素・画像）を選べる（M23 段 4）。
  *  旧 `targetLayer` も後方互換で受け付けるが、`target` との同時指定は拒否する。
  */
 ({ type: "paint"; actions: JsonValue[]; targetLayer?: number | null; target?: EditPaintTargetDto | null }) & { anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**
- *  描画・修正の動作を `EditSession::preview_continue_if` で現在の仮の値へ積み重ねる（M23 段 4）。
- *  ポインタ離上時は `CommitPreview { mode: "step" }` で 1 手確定、中止時は `CancelPreview` で 0 汚染破棄する。
+ *  描画・修正の動作を `EditSession::preview_continue_if` で現在の仮の値へ重ねる（M23 段 4）。
+ *  ポインタ離上時は `CommitPreview { mode: "step" }` で 1 操作確定、中止時は `CancelPreview` で 0 汚染破棄する。
  */
 ({ type: "paintStream"; actions: JsonValue[]; target?: EditPaintTargetDto }) & { anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**
  *  音声のハンドル（表示している出力のフレーム）を、ノード `node` の引数にする（なければ末尾に足す）。Rust が下流の時間の
- *  写しを逆にたどってノードの座標にする。外したノードは有効に戻す。写せなければ断る。
+ *  写像を逆にたどってノードの座標にする。外したノードは有効に戻す。写像できなければ拒否する。
  */
 ({ type: "handle"; handle: EditHandleDto; node: number | null; mode: EditHandleModeDto }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; name?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  EQ マッチの結果を既存 `audio.eq` ノードへ 1 Undo 手で適用する（無効化されていた場合は同時に有効化。M34a）。 */
+/**  EQ マッチの結果を既存 `audio.eq` ノードへ 1 Undo 単位で適用する（無効化されていた場合は同時に有効化。M34a）。 */
 ({ type: "applyEqMatch"; node: number; bands: JsonValue }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**  レベル・ホワイトバランスの［自動］（M19 段 5）：対象ノードの入力 0 を等倍で解析して通常の `SetParams` として書く。 */
 ({ type: "autoAdjust"; node: number }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**
- *  ホワイトバランス［グレー点スポイト］（M19 段 7）：対象ノードの入力 0 の 1 画素を等倍で拾い、
- *  中立グレーにする `(temperature, tint)` を線形光逆算して 1 手で書く。
+ *  ホワイトバランス［グレー点スポイト］（M19 段 7）：対象ノードの入力 0 の 1 画素を等倍で取得し、
+ *  中立グレーにする `(temperature, tint)` を線形光逆算して 1 操作で書く。
  */
 ({ type: "whiteBalancePick"; node: number; frame: number; x: number; y: number; inNodeSpace: boolean }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; handle?: never; horizontal?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never } | 
-/**  プリセット（M14 レシピ）を指定位置 `at`（`0..=nodes.len()`）へ 1 手で挿入する（M19 段 7）。 */
+/**  プリセット（M14 レシピ）を指定位置 `at`（`0..=nodes.len()`）へ 1 操作で挿入する（M19 段 7）。 */
 ({ type: "applyPreset"; recipeId: number; at: number }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  選択範囲へマスク付き調整・効果ダイヤモンドを `Edit::InsertSubgraph` 1 手で当てる（M21 段 4）。 */
+/**  選択範囲へマスク付き調整・効果ダイヤモンドを `Edit::InsertSubgraph` 1 操作で適用する（M21 段 4）。 */
 ({ type: "applySelectionAdjust"; op: string; v: number; params: JsonValue; at: number | null }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; opacity?: never; outside?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  選択範囲を塗る（末尾 `mask.refine` ＋ `mask.fill` を 1 手で挿入。M21 段 4）。 */
+/**  選択範囲を塗る（末尾 `mask.refine` ＋ `mask.fill` を 1 操作で挿入。M21 段 4）。 */
 ({ type: "applySelectionFill"; color: [number, number, number, number]; opacity: number | null; blend: EditMaskFillBlendDto; at: number | null }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; attachSelection?: never; bands?: never; canvas?: never; clearName?: never; clipped?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  選択範囲を消す（末尾 `mask.refine` ＋ `mask.erase` を 1 手で挿入。M21 段 4）。 */
+/**  選択範囲を消す（末尾 `mask.refine` ＋ `mask.erase` を 1 操作で挿入。M21 段 4）。 */
 ({ type: "applySelectionErase"; opacity: number | null; at: number | null }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  選択範囲で切り抜く（単一整数矩形は `image.crop` 1 ノード、それ以外は反転 `mask.erase` ＋ `image.crop` 1 手。M21 段 4）。 */
+/**  選択範囲で切り抜く（単一整数矩形は `image.crop` 1 ノード、それ以外は反転 `mask.erase` ＋ `image.crop` 1 操作。M21 段 4）。 */
 ({ type: "applySelectionCrop" }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  確定済みマスク付き操作（`layer.blend` / `mask.fill` / `mask.erase`）のマスク枝へ筆を加筆する（M21 段 4・段 6）。 */
+/**  確定済みマスク付き操作（`layer.blend` / `mask.fill` / `mask.erase`）のマスクブランチへブラシを加筆する（M21 段 4・段 6）。 */
 ({ type: "paintNodeMask"; node: number; actions: JsonValue[] }) & { anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  マスク付き調整ダイヤモンド（`layer.blend`）のマスクを外し、調整ノードを背骨へ昇格する（M21 段 4・段 6）。 */
+/**  マスク付き調整ダイヤモンド（`layer.blend`）のマスクを外し、調整ノードをメインチェーンへ昇格する（M21 段 4・段 6）。 */
 ({ type: "removeNodeMask"; node: number }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**  選択範囲と文書の統合取り消し（M21 段 4）。 */
 ({ type: "unifiedUndo" }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
@@ -3320,23 +3320,23 @@ export type EditStepDto_Serialize =
 ({ type: "addAdjustmentLayer"; op: string; v: number; params: JsonValue; target?: EditChainTargetDto; at?: number | null; name?: string | null; attachSelection?: boolean }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; node?: never; offset?: never; opacity?: never; outside?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; targetLayer?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**  グループレイヤー（通過または分離）を追加する（M22 段 2）。 */
 ({ type: "addGroupLayer"; target?: EditChainTargetDto; at?: number | null; passThrough?: boolean; name?: string | null }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  指定レイヤー（グループ・クリップ基底なら子孫ごと）を 1 手で削除する（M22 段 2）。 */
+/**  指定レイヤー（グループ・クリップ基底なら子孫ごと）を 1 操作で削除する（M22 段 2）。 */
 ({ type: "removeLayer"; layer: number }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  指定レイヤーを直上へ 1 手で複製する（M22 段 2）。 */
+/**  指定レイヤーを直上へ 1 操作で複製する（M22 段 2）。 */
 ({ type: "duplicateLayer"; layer: number }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  指定レイヤーを別位置・別階層へ 1 手で移動する（M22 段 2）。 */
+/**  指定レイヤーを別位置・別階層へ 1 操作で移動する（M22 段 2）。 */
 ({ type: "moveLayer"; layer: number; target: EditChainTargetDto; at: number }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  同一鎖上の選択レイヤー群を 1 手でグループ化する（M22 段 2）。 */
+/**  同一チェーン上の選択レイヤー群を 1 操作でグループ化する（M22 段 2）。 */
 ({ type: "groupLayers"; layers: number[]; passThrough?: boolean; name?: string | null }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; locked?: never; mode?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  指定グループを 1 手で解除し、子レイヤーを親鎖へ展開する（M22 段 2）。 */
+/**  指定グループを 1 操作で解除し、子レイヤーを親チェーンへ展開する（M22 段 2）。 */
 ({ type: "ungroupLayer"; layer: number }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  指定レイヤーのクリッピング ON/OFF を 1 手で切り替える（M22 段 2）。 */
+/**  指定レイヤーのクリッピング ON/OFF を 1 操作で切り替える（M22 段 2）。 */
 ({ type: "setLayerClipped"; layer: number; clipped: boolean }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**  指定レイヤーの名前・ロックを変更する（0 タイル再描画。M22 段 2）。 */
 ({ type: "setLayerMeta"; layer: number; name?: string | null; clearName?: boolean; locked?: boolean | null }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; mode?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**  指定レイヤーの表示／非表示を切り替える（M22 段 2）。 */
 ({ type: "setLayerVisible"; layer: number; visible: boolean }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; x?: never; y?: never } | 
-/**  指定レイヤーの合成モード（通過⇔分離 1 手変換含む）・不透明度を変更する（M22 段 2）。 */
+/**  指定レイヤーの合成モード（通過⇔分離 1 操作変換含む）・不透明度を変更する（M22 段 2）。 */
 ({ type: "setLayerBlend"; layer: number; mode?: EditLayerModeDto | null; opacity?: number | null; commitMode?: EditHandleModeDto }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; name?: never; node?: never; offset?: never; op?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**  指定レイヤーへレイヤーマスク（全白／全黒／現在の選択範囲）を追加する（M22 段 2）。 */
 ({ type: "addLayerMask"; layer: number; init: EditLayerMaskInitDto }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
@@ -3344,23 +3344,23 @@ export type EditStepDto_Serialize =
 ({ type: "removeLayerMask"; layer: number }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**  指定レイヤーの位置・軸平行拡大縮小・通過グループ一括移動を更新する（M22 段 2）。 */
 ({ type: "setLayerTransform"; layer: number; offset?: EditPointDto | null; delta?: EditPointDto | null; resize?: EditLayerResizeSpecDto | null; commitMode?: EditHandleModeDto }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; corners?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  指定レイヤーを直下のレイヤーまたは背景と 1 手で結合する（M22 段 2）。 */
+/**  指定レイヤーを直下のレイヤーまたは背景と 1 操作で結合する（M22 段 2）。 */
 ({ type: "mergeDown"; layer: number }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  同一鎖上の 2 つ以上の選択レイヤーを 1 枚の画素レイヤーへ 1 手で結合する（M22 段 2）。 */
+/**  同一チェーン上の 2 つ以上の選択レイヤーを 1 枚の画素レイヤーへ 1 操作で結合する（M22 段 2）。 */
 ({ type: "mergeLayers"; layers: number[] }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  画像全体を 1 枚に統合（平坦化）する（1 Undo 手。M22 段 2）。 */
+/**  画像全体を 1 枚に統合（平坦化）する（1 Undo 単位。M22 段 2）。 */
 ({ type: "flattenLayers" }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  対象（平坦背骨・背景・画素／画像／分離グループ）へ自由変形（`image.transform` v1）を適用・再編集する（M24 段 4）。 */
+/**  対象（平坦メインチェーン・背景・画素／画像／分離グループ）へ自由変形（`image.transform` v1）を適用・再編集する（M24 段 4）。 */
 ({ type: "setLayerFreeTransform"; target?: EditPaintTargetDto; corners: [([(number | null), (number | null)]), ([(number | null), (number | null)]), ([(number | null), (number | null)]), ([(number | null), (number | null)])]; canvas?: EditTransformCanvasDto; outside?: EditOutsideFillDto; filter?: EditWarpFilterDto; commitMode?: EditHandleModeDto }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; clearName?: never; clipped?: never; color?: never; cols?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  対象（平坦背骨・背景・画素／画像／分離グループ）へ制御格子ワープ（`image.warp` v1）を適用・再編集する（M24 段 4）。 */
+/**  対象（平坦メインチェーン・背景・画素／画像／分離グループ）へ制御格子ワープ（`image.warp` v1）を適用・再編集する（M24 段 4）。 */
 ({ type: "setLayerWarp"; target?: EditPaintTargetDto; cols: number; rows: number; points: ([(number | null), (number | null)])[]; canvas?: EditTransformCanvasDto; outside?: EditOutsideFillDto; filter?: EditWarpFilterDto; commitMode?: EditHandleModeDto }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; clearName?: never; clipped?: never; color?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; params?: never; passThrough?: never; quad?: never; recipeId?: never; resize?: never; stream?: never; strokes?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  背骨末尾（または指定 `image.perspective` ノード）へ遠近の補正（`image.perspective` v1）を適用・再編集する（M24 段 4）。 */
+/**  メインチェーン末尾（または指定 `image.perspective` ノード）へ遠近の補正（`image.perspective` v1）を適用・再編集する（M24 段 4）。 */
 ({ type: "applyPerspective"; mode?: EditPerspectiveModeDto; vertical?: number | null; horizontal?: number | null; aspect?: number | null; quad?: [([(number | null), (number | null)]), ([(number | null), (number | null)]), ([(number | null), (number | null)]), ([(number | null), (number | null)])]; canvas?: EditRotateCanvasDto; filter?: EditWarpFilterDto; node?: number | null; commitMode?: EditHandleModeDto }) & { actions?: never; anchor?: never; anchorDelta?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; clearName?: never; clipped?: never; color?: never; cols?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; name?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; visible?: never; x?: never; y?: never } | 
-/**  対象（平坦背骨・背景・画素／画像／分離グループ）へゆがみ（`image.liquify` v1）をストリーミング追記・確定する（M24 段 4）。 */
+/**  対象（平坦メインチェーン・背景・画素／画像／分離グループ）へゆがみ（`image.liquify` v1）をストリーミング追記・確定する（M24 段 4）。 */
 ({ type: "liquifyStream"; target?: EditPaintTargetDto; strokes: JsonValue[]; filter?: EditWarpFilterDto; edge?: EditLiquifyEdgeDto; stream?: boolean }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edit?: never; fallbackFontItemIds?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  確定済みマスク付き操作・レイヤーマスク枝末尾を自由変形する（`canvas: Keep, outside: Mask`、`Gray8` 維持。M24 段 4）。 */
+/**  確定済みマスク付き操作・レイヤーマスクブランチ末尾を自由変形する（`canvas: Keep, outside: Mask`、`Gray8` 維持。M24 段 4）。 */
 ({ type: "transformNodeMask"; node: number; corners: [([(number | null), (number | null)]), ([(number | null), (number | null)]), ([(number | null), (number | null)]), ([(number | null), (number | null)])]; filter?: EditWarpFilterDto; commitMode?: EditHandleModeDto }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  確定済みマスク付き操作・レイヤーマスク枝末尾をワープする（`canvas: Keep, outside: Mask`、`Gray8` 維持。M24 段 4）。 */
+/**  確定済みマスク付き操作・レイヤーマスクブランチ末尾をワープする（`canvas: Keep, outside: Mask`、`Gray8` 維持。M24 段 4）。 */
 ({ type: "warpNodeMask"; node: number; cols: number; rows: number; points: ([(number | null), (number | null)])[]; filter?: EditWarpFilterDto; commitMode?: EditHandleModeDto }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; quad?: never; recipeId?: never; resize?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**  選択範囲内の画素を切り出して自由変形する（外殻 `mix` 包摂の 1 単位ダイヤモンド DAG。M24 段 4）。 */
 ({ type: "transformSelectedPixels"; target?: EditPaintTargetDto; corners: [([(number | null), (number | null)]), ([(number | null), (number | null)]), ([(number | null), (number | null)]), ([(number | null), (number | null)])]; filter?: EditWarpFilterDto; commitMode?: EditHandleModeDto }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
@@ -3372,19 +3372,19 @@ export type EditStepDto_Serialize =
 ({ type: "addShapeLayer"; params: JsonValue; anchor?: EditPointDto; target?: EditChainTargetDto; at?: number | null; name?: string | null }) & { actions?: never; anchorDelta?: never; aspect?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**  図形レイヤーの形状・塗り・線を非破壊更新する（0 ドリフト原子補償＋任意アンカー移動差分。M25 段 4・段 6）。 */
 ({ type: "updateShapeLayer"; layer: number; params: JsonValue; anchorDelta?: EditPointDto | null; commitMode?: EditHandleModeDto }) & { actions?: never; anchor?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  図形レイヤーの基本図形を等価な 3 次ベジェパスへ 1 Undo 手で変換する（M25 段 4）。 */
+/**  図形レイヤーの基本図形を等価な 3 次ベジェパスへ 1 Undo 単位で変換する（M25 段 4）。 */
 ({ type: "convertShapeToPath"; layer: number }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  レイヤー効果（`layer.effects` v1）を追加・更新する（`effects_pad` 差分を 1 手原子補償。M25 段 4）。 */
+/**  レイヤー効果（`layer.effects` v1）を追加・更新する（`effects_pad` 差分を 1 操作原子補償。M25 段 4）。 */
 ({ type: "setLayerEffects"; layer: number; params: JsonValue; commitMode?: EditHandleModeDto }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  レイヤー効果（`layer.effects` v1）を外し `blend.offset` を 1 手で復元する（M25 段 4）。 */
+/**  レイヤー効果（`layer.effects` v1）を外し `blend.offset` を 1 操作で復元する（M25 段 4）。 */
 ({ type: "removeLayerEffects"; layer: number }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
-/**  マスク付きレイヤーを 1 手で分離グループへ包み、既存 `layer.effects`・合成モード・不透明度・可視状態を外殻へ移す（M27-2）。 */
+/**  マスク付きレイヤーを 1 操作で分離グループへ包み、既存 `layer.effects`・合成モード・不透明度・可視状態を外殻へ移す（M27-2）。 */
 ({ type: "wrapMaskedLayerForEffects"; layer: number }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never };
 
-/**  手（と表示）の結果。 */
+/**  編集操作（と表示）の結果。 */
 export type EditStepResultDto = EditStepResultDto_Serialize | EditStepResultDto_Deserialize;
 
-/**  手（と表示）の結果。 */
+/**  編集操作（と表示）の結果。 */
 export type EditStepResultDto_Deserialize = {
 	status: EditStatusDto,
 	/**  足したノード。 */
@@ -3392,13 +3392,13 @@ export type EditStepResultDto_Deserialize = {
 	rejected: EditRejectedDto | null,
 	doc: EditDocDeltaDto_Deserialize,
 	view: EditViewOutcomeDto,
-	/**  知らせ（保存が終わった・失敗した、など）。 */
+	/**  通知（保存が終わった・失敗した、など）。 */
 	notices: string[],
 	/**  1 枚画像エディタの現在の選択範囲要約（音声・フレーム列は null。M21 段 4）。 */
 	selection: EditSelectionDto | null,
 };
 
-/**  手（と表示）の結果。 */
+/**  編集操作（と表示）の結果。 */
 export type EditStepResultDto_Serialize = {
 	status: EditStatusDto,
 	/**  足したノード。 */
@@ -3406,7 +3406,7 @@ export type EditStepResultDto_Serialize = {
 	rejected: EditRejectedDto | null,
 	doc: EditDocDeltaDto_Serialize,
 	view: EditViewOutcomeDto,
-	/**  知らせ（保存が終わった・失敗した、など）。 */
+	/**  通知（保存が終わった・失敗した、など）。 */
 	notices: string[],
 	/**  1 枚画像エディタの現在の選択範囲要約（音声・フレーム列は null。M21 段 4）。 */
 	selection: EditSelectionDto | null,
@@ -3424,7 +3424,7 @@ export type EditUnmanagedColorProfileDto = {
 	name: string | null,
 };
 
-/**  版の一覧の行。 */
+/**  バージョンの一覧の行。 */
 export type EditVersionDto = {
 	version: number,
 	/**  `original`・`edit`・`revert`。 */
@@ -3445,16 +3445,16 @@ export type EditVersionDto = {
 export type EditViewDto = {
 	type: "image",
 } & EditImageViewDto | 
-/**  音声（箱に入れる：画像の結果より大きい）。 */
+/**  音声（Box に入れる：画像の結果より大きい）。 */
 {
 	type: "audio",
 } & EditAudioViewDto;
 
 /**  表示の結果。 */
 export type EditViewOutcomeDto = { type: "shown"; view: EditViewDto } | 
-/**  新しい要求に取って代わられた（当てた手は残る。新しい要求の結果を待つ）。 */
+/**  新しい要求に取って代わられた（適用した編集操作は残る。新しい要求の結果を待つ）。 */
 { type: "superseded" } | 
-/**  描けない（手は当たっている。取り消せる）。 */
+/**  描けない（編集操作は適用されている。取り消せる）。 */
 { type: "failed"; problem: EditProblemDto };
 
 /**  表示の要求（ビューポート）：種類ごとの和（`type` で分ける）。 */
@@ -3479,14 +3479,14 @@ export type EditWritableFormatDto = {
 	format: string,
 	/**  代表の拡張子。 */
 	ext: string,
-	/**  今の環境（今のコーデックの組）で、今の出力の形を書けるか（MP3 は ffmpeg がなければ偽）。 */
+	/**  今の環境（今のコーデックセット）で、今の出力の形を書けるか（MP3 は ffmpeg がなければ偽）。 */
 	available: boolean,
 	/**
-	 *  書けない理由が道具のないことなら、その道具（`"ffmpeg"`：外部の道具に頼る形式で、書き手が今の組にない）。書き手は
+	 *  書けない理由がツールのないことなら、そのツール（`"ffmpeg"`：外部のツールに頼る形式で、ライターが今の組にない）。ライターは
 	 *  あるが今の出力の形（レート・チャンネル数・大きさ）が合わない・書けるときは null。
 	 */
 	missingTool: string | null,
-	/**  形式の表の保存できるもの：可逆・ループ点・マーカー・16 ビットより細かい標本。 */
+	/**  形式の表の保存できるもの：可逆・ループ点・マーカー・16 ビットより細かいサンプル。 */
 	lossless: boolean,
 	loopPoints: boolean,
 	markers: boolean,
@@ -3495,28 +3495,28 @@ export type EditWritableFormatDto = {
 
 /**
  *  文書への変更 1 つ。JSON（エディタとの通信。M12）では `type` で種類を分ける（`{"type":"appendItems","node":3,…}`。
- *  項目は camelCase、種は 10 進の文字列）。
+ *  項目は camelCase、シードは 10 進の文字列）。
  */
 export type Edit_Deserialize = 
 /**
- *  背骨（出力 0 から入力 0 をたどる主鎖）の `at` 番目（0 が先頭、背骨の長さなら末尾）にノードを足す。
- *  ID は `next_id` から払い出し、種は `seed`（なければ ID の値）。`extra_inputs` は 2 つ目からの入力
+ *  メインチェーン（出力 0 から入力 0 をたどる主チェーン）の `at` 番目（0 が先頭、メインチェーンの長さなら末尾）にノードを足す。
+ *  ID は `next_id` から払い出し、シードは `seed`（なければ ID の値）。`extra_inputs` は 2 つ目からの入力
  *  （文書の入力か、循環しない既存ノード）。
  */
 ({ type: "addNode"; at: number; op: string; v: number; params: JsonValue; seed?: string | null; extraInputs?: PortRef[] }) & { colorSpace?: never; decode?: never; enabled?: never; expand?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; meta?: never; node?: never; nodes?: never; output?: never; promoteWorkingColorSpace?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; splice?: never; to?: never; updates?: never; value?: never } | 
-/**  背骨からノードを消し、前後をつなぎ直す（他枝・別出力から参照されているノードは断る）。 */
+/**  メインチェーンからノードを消し、前後をつなぎ直す（他枝・別出力から参照されているノードは拒否する）。 */
 ({ type: "removeNode"; node: NodeId }) & { at?: never; colorSpace?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; meta?: never; nodes?: never; op?: never; output?: never; params?: never; promoteWorkingColorSpace?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; updates?: never; v?: never; value?: never } | 
-/**  背骨の中でノードを `to` 番目へ動かし、つなぎ直す（枝を持つ合流ノードは枝ごと DFS 順を保って移動する）。 */
+/**  メインチェーンの中でノードを `to` 番目へ動かし、つなぎ直す（ブランチを持つ合流ノードはブランチごと DFS 順を保って移動する）。 */
 ({ type: "moveNode"; node: NodeId; to: number }) & { at?: never; colorSpace?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; meta?: never; nodes?: never; op?: never; output?: never; params?: never; promoteWorkingColorSpace?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; updates?: never; v?: never; value?: never } | 
 /**
- *  1 つ以上の連結ノード（新しいレイヤー枝、マスク付き調整ダイヤモンドなど）を 1 手で挿入し、
+ *  1 つ以上の連結ノード（新しいレイヤーブランチ、マスク付き調整ダイヤモンドなど）を 1 操作で挿入し、
  *  必要なら既存文書へつなぎ込んで DFS トポロジ順へ整列する。`Committed.created` にはルート／合流ノード ID を返す。
  */
 ({ type: "insertSubgraph"; nodes: SubgraphNode_Deserialize[]; splice?: SubgraphSplice | null }) & { at?: never; colorSpace?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; meta?: never; node?: never; op?: never; output?: never; params?: never; promoteWorkingColorSpace?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; to?: never; updates?: never; v?: never; value?: never } | 
 /**
  *  指定ノードを削除し、必要なら下流参照を `replacement` へつなぎ直したうえで、
  *  ほかのノード・出力から参照されなくなったプライベートな上流枝ノードだけを一括回収する
- *  （共有背骨や他枝から参照されている祖先は消さない）。
+ *  （共有メインチェーンや他枝から参照されている祖先は消さない）。
  */
 ({ type: "removeSubgraph"; node: NodeId; replacement?: PortRef | null }) & { at?: never; colorSpace?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; meta?: never; nodes?: never; op?: never; output?: never; params?: never; promoteWorkingColorSpace?: never; quantize?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; updates?: never; v?: never; value?: never } | 
 /**  既存ノードの入力ポート列を差し替え（任意ポートの着脱・接続先変更など）、DFS トポロジ順へ再整列する。 */
@@ -3525,7 +3525,7 @@ export type Edit_Deserialize =
  *  文書に非 `Primary` 入力スロット（`InputRole::Fixed` 等）を追加する。
  *  `reuse_existing` が true で同一 `(role, decode)` のスロットが既にあれば新しく足さず noop。
  *  新規スロットを追加する場合に限り、`promote_working_color_space` が `Some(ws)` なら
- *  同じ 1 Undo 手の中で作業の色空間も `Some(ws)` へ更新する（M20 段 7）。
+ *  同じ 1 Undo 単位の中で作業の色空間も `Some(ws)` へ更新する（M20 段 7）。
  */
 ({ type: "addInput"; role: InputRole; decode?: DecodeOptions_Deserialize; reuseExisting?: boolean; promoteWorkingColorSpace?: WorkingColorSpace | null }) & { at?: never; colorSpace?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; meta?: never; node?: never; nodes?: never; op?: never; output?: never; params?: never; quantize?: never; replacement?: never; seed?: never; splice?: never; to?: never; updates?: never; v?: never; value?: never } | 
 /**
@@ -3539,46 +3539,46 @@ export type Edit_Deserialize =
 ({ type: "setParams"; node: NodeId; params: JsonValue }) & { at?: never; colorSpace?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; meta?: never; nodes?: never; op?: never; output?: never; promoteWorkingColorSpace?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; updates?: never; v?: never; value?: never } | 
 /**  引数の項目 1 つを替える。 */
 ({ type: "setParam"; node: NodeId; key: string; value: JsonValue }) & { at?: never; colorSpace?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; meta?: never; nodes?: never; op?: never; output?: never; params?: never; promoteWorkingColorSpace?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; updates?: never; v?: never } | 
-/**  複数ノードの引数項目を 1 手（1 プレビュー／1 Undo 手）で原子的に替える（M22 段 1）。 */
+/**  複数ノードの引数項目を 1 操作（1 プレビュー／1 Undo 単位）で原子的に替える（M22 段 1）。 */
 ({ type: "setMultiParams"; updates: NodeParamUpdate[] }) & { at?: never; colorSpace?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; meta?: never; node?: never; nodes?: never; op?: never; output?: never; params?: never; promoteWorkingColorSpace?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; v?: never; value?: never } | 
 /**
  *  ノードの非描画メタデータ（名前・ロック・役割ヒント）を替える（M22 段 1）。
- *  `meta` は空正規化され、現在値と同じなら履歴を積まない。描画計画とキャッシュには影響しない。
+ *  `meta` は空正規化され、現在値と同じなら履歴を追加しない。描画計画とキャッシュには影響しない。
  */
 ({ type: "setNodeMeta"; node: NodeId; meta?: NodeMeta_Deserialize | null }) & { at?: never; colorSpace?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; nodes?: never; op?: never; output?: never; params?: never; promoteWorkingColorSpace?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; updates?: never; v?: never; value?: never } | 
 /**  追記だけの配列の引数（`field`）に要素を足す。 */
 ({ type: "appendItems"; node: NodeId; field: string; items: JsonValue[] }) & { at?: never; colorSpace?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; format?: never; graph?: never; inputs?: never; key?: never; meta?: never; nodes?: never; op?: never; output?: never; params?: never; promoteWorkingColorSpace?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; updates?: never; v?: never; value?: never } | 
 /**  出力の形式・量子化・展開を替える（つなぐ先は変えない）。 */
 ({ type: "setOutput"; output: OutputId; format: FormatChoice; quantize: Quantize_Deserialize | null; expand: Expand }) & { at?: never; colorSpace?: never; decode?: never; enabled?: never; extraInputs?: never; field?: never; graph?: never; inputs?: never; items?: never; key?: never; meta?: never; node?: never; nodes?: never; op?: never; params?: never; promoteWorkingColorSpace?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; updates?: never; v?: never; value?: never } | 
-/**  文書の作業の色空間を替える（M20 段 6。`None` は無変換）。同じ値なら履歴を積まない。 */
+/**  文書の作業の色空間を替える（M20 段 6。`None` は無変換）。同じ値なら履歴を追加しない。 */
 ({ type: "setWorkingColorSpace"; colorSpace: WorkingColorSpace | null }) & { at?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; meta?: never; node?: never; nodes?: never; op?: never; output?: never; params?: never; promoteWorkingColorSpace?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; updates?: never; v?: never; value?: never } | 
 /**  文書を丸ごと替える（すべての操作を外す・レシピの読み込みなど。今のスキーマの文書）。 */
 ({ type: "replace"; graph: Graph_Deserialize }) & { at?: never; colorSpace?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; inputs?: never; items?: never; key?: never; meta?: never; node?: never; nodes?: never; op?: never; output?: never; params?: never; promoteWorkingColorSpace?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; updates?: never; v?: never; value?: never };
 
 /**
  *  文書への変更 1 つ。JSON（エディタとの通信。M12）では `type` で種類を分ける（`{"type":"appendItems","node":3,…}`。
- *  項目は camelCase、種は 10 進の文字列）。
+ *  項目は camelCase、シードは 10 進の文字列）。
  */
 export type Edit_Serialize = 
 /**
- *  背骨（出力 0 から入力 0 をたどる主鎖）の `at` 番目（0 が先頭、背骨の長さなら末尾）にノードを足す。
- *  ID は `next_id` から払い出し、種は `seed`（なければ ID の値）。`extra_inputs` は 2 つ目からの入力
+ *  メインチェーン（出力 0 から入力 0 をたどる主チェーン）の `at` 番目（0 が先頭、メインチェーンの長さなら末尾）にノードを足す。
+ *  ID は `next_id` から払い出し、シードは `seed`（なければ ID の値）。`extra_inputs` は 2 つ目からの入力
  *  （文書の入力か、循環しない既存ノード）。
  */
 ({ type: "addNode"; at: number; op: string; v: number; params: JsonValue; seed: string | null; extraInputs: PortRef[] }) & { colorSpace?: never; decode?: never; enabled?: never; expand?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; meta?: never; node?: never; nodes?: never; output?: never; promoteWorkingColorSpace?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; splice?: never; to?: never; updates?: never; value?: never } | 
-/**  背骨からノードを消し、前後をつなぎ直す（他枝・別出力から参照されているノードは断る）。 */
+/**  メインチェーンからノードを消し、前後をつなぎ直す（他枝・別出力から参照されているノードは拒否する）。 */
 ({ type: "removeNode"; node: NodeId }) & { at?: never; colorSpace?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; meta?: never; nodes?: never; op?: never; output?: never; params?: never; promoteWorkingColorSpace?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; updates?: never; v?: never; value?: never } | 
-/**  背骨の中でノードを `to` 番目へ動かし、つなぎ直す（枝を持つ合流ノードは枝ごと DFS 順を保って移動する）。 */
+/**  メインチェーンの中でノードを `to` 番目へ動かし、つなぎ直す（ブランチを持つ合流ノードはブランチごと DFS 順を保って移動する）。 */
 ({ type: "moveNode"; node: NodeId; to: number }) & { at?: never; colorSpace?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; meta?: never; nodes?: never; op?: never; output?: never; params?: never; promoteWorkingColorSpace?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; updates?: never; v?: never; value?: never } | 
 /**
- *  1 つ以上の連結ノード（新しいレイヤー枝、マスク付き調整ダイヤモンドなど）を 1 手で挿入し、
+ *  1 つ以上の連結ノード（新しいレイヤーブランチ、マスク付き調整ダイヤモンドなど）を 1 操作で挿入し、
  *  必要なら既存文書へつなぎ込んで DFS トポロジ順へ整列する。`Committed.created` にはルート／合流ノード ID を返す。
  */
 ({ type: "insertSubgraph"; nodes: SubgraphNode_Serialize[]; splice: SubgraphSplice | null }) & { at?: never; colorSpace?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; meta?: never; node?: never; op?: never; output?: never; params?: never; promoteWorkingColorSpace?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; to?: never; updates?: never; v?: never; value?: never } | 
 /**
  *  指定ノードを削除し、必要なら下流参照を `replacement` へつなぎ直したうえで、
  *  ほかのノード・出力から参照されなくなったプライベートな上流枝ノードだけを一括回収する
- *  （共有背骨や他枝から参照されている祖先は消さない）。
+ *  （共有メインチェーンや他枝から参照されている祖先は消さない）。
  */
 ({ type: "removeSubgraph"; node: NodeId; replacement: PortRef | null }) & { at?: never; colorSpace?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; meta?: never; nodes?: never; op?: never; output?: never; params?: never; promoteWorkingColorSpace?: never; quantize?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; updates?: never; v?: never; value?: never } | 
 /**  既存ノードの入力ポート列を差し替え（任意ポートの着脱・接続先変更など）、DFS トポロジ順へ再整列する。 */
@@ -3587,7 +3587,7 @@ export type Edit_Serialize =
  *  文書に非 `Primary` 入力スロット（`InputRole::Fixed` 等）を追加する。
  *  `reuse_existing` が true で同一 `(role, decode)` のスロットが既にあれば新しく足さず noop。
  *  新規スロットを追加する場合に限り、`promote_working_color_space` が `Some(ws)` なら
- *  同じ 1 Undo 手の中で作業の色空間も `Some(ws)` へ更新する（M20 段 7）。
+ *  同じ 1 Undo 単位の中で作業の色空間も `Some(ws)` へ更新する（M20 段 7）。
  */
 ({ type: "addInput"; role: InputRole; decode: DecodeOptions_Serialize; reuseExisting: boolean; promoteWorkingColorSpace?: WorkingColorSpace | null }) & { at?: never; colorSpace?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; meta?: never; node?: never; nodes?: never; op?: never; output?: never; params?: never; quantize?: never; replacement?: never; seed?: never; splice?: never; to?: never; updates?: never; v?: never; value?: never } | 
 /**
@@ -3601,18 +3601,18 @@ export type Edit_Serialize =
 ({ type: "setParams"; node: NodeId; params: JsonValue }) & { at?: never; colorSpace?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; meta?: never; nodes?: never; op?: never; output?: never; promoteWorkingColorSpace?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; updates?: never; v?: never; value?: never } | 
 /**  引数の項目 1 つを替える。 */
 ({ type: "setParam"; node: NodeId; key: string; value: JsonValue }) & { at?: never; colorSpace?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; meta?: never; nodes?: never; op?: never; output?: never; params?: never; promoteWorkingColorSpace?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; updates?: never; v?: never } | 
-/**  複数ノードの引数項目を 1 手（1 プレビュー／1 Undo 手）で原子的に替える（M22 段 1）。 */
+/**  複数ノードの引数項目を 1 操作（1 プレビュー／1 Undo 単位）で原子的に替える（M22 段 1）。 */
 ({ type: "setMultiParams"; updates: NodeParamUpdate[] }) & { at?: never; colorSpace?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; meta?: never; node?: never; nodes?: never; op?: never; output?: never; params?: never; promoteWorkingColorSpace?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; v?: never; value?: never } | 
 /**
  *  ノードの非描画メタデータ（名前・ロック・役割ヒント）を替える（M22 段 1）。
- *  `meta` は空正規化され、現在値と同じなら履歴を積まない。描画計画とキャッシュには影響しない。
+ *  `meta` は空正規化され、現在値と同じなら履歴を追加しない。描画計画とキャッシュには影響しない。
  */
 ({ type: "setNodeMeta"; node: NodeId; meta: NodeMeta_Serialize | null }) & { at?: never; colorSpace?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; nodes?: never; op?: never; output?: never; params?: never; promoteWorkingColorSpace?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; updates?: never; v?: never; value?: never } | 
 /**  追記だけの配列の引数（`field`）に要素を足す。 */
 ({ type: "appendItems"; node: NodeId; field: string; items: JsonValue[] }) & { at?: never; colorSpace?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; format?: never; graph?: never; inputs?: never; key?: never; meta?: never; nodes?: never; op?: never; output?: never; params?: never; promoteWorkingColorSpace?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; updates?: never; v?: never; value?: never } | 
 /**  出力の形式・量子化・展開を替える（つなぐ先は変えない）。 */
 ({ type: "setOutput"; output: OutputId; format: FormatChoice; quantize: Quantize_Serialize | null; expand: Expand }) & { at?: never; colorSpace?: never; decode?: never; enabled?: never; extraInputs?: never; field?: never; graph?: never; inputs?: never; items?: never; key?: never; meta?: never; node?: never; nodes?: never; op?: never; params?: never; promoteWorkingColorSpace?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; updates?: never; v?: never; value?: never } | 
-/**  文書の作業の色空間を替える（M20 段 6。`None` は無変換）。同じ値なら履歴を積まない。 */
+/**  文書の作業の色空間を替える（M20 段 6。`None` は無変換）。同じ値なら履歴を追加しない。 */
 ({ type: "setWorkingColorSpace"; colorSpace: WorkingColorSpace | null }) & { at?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; graph?: never; inputs?: never; items?: never; key?: never; meta?: never; node?: never; nodes?: never; op?: never; output?: never; params?: never; promoteWorkingColorSpace?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; updates?: never; v?: never; value?: never } | 
 /**  文書を丸ごと替える（すべての操作を外す・レシピの読み込みなど。今のスキーマの文書）。 */
 ({ type: "replace"; graph: Graph_Serialize }) & { at?: never; colorSpace?: never; decode?: never; enabled?: never; expand?: never; extraInputs?: never; field?: never; format?: never; inputs?: never; items?: never; key?: never; meta?: never; node?: never; nodes?: never; op?: never; output?: never; params?: never; promoteWorkingColorSpace?: never; quantize?: never; replacement?: never; reuseExisting?: never; role?: never; seed?: never; splice?: never; to?: never; updates?: never; v?: never; value?: never };
@@ -3689,7 +3689,7 @@ export type ExportOptionsDto = {
 	audio: FormatTargetDto,
 	/**  `kura-export.json` を添える。 */
 	manifest: boolean,
-	/**  登録したプロジェクトの中へ書き出す（書き出し先がその中であることを確かめ、終わったら照らし直す）。 */
+	/**  登録したプロジェクトの中へ書き出す（書き出し先がその中であることを確認し、終わったら再照合する）。 */
 	project: number | null,
 };
 
@@ -3717,9 +3717,9 @@ export type ExportResultDto = {
 	failed: number,
 	/**  形式を変えて書いた数（M15 段 3。それより前の結果にはない）。 */
 	converted?: number | null,
-	/**  Kura が書いた記録どおりのファイルを置き換えた数（中身が同じで書かなかったものを含む。M15 段 3）。 */
+	/**  Kura が書いた記録どおりのファイルを置き換えた数（内容が同じで書かなかったものを含む。M15 段 3）。 */
 	replaced?: number | null,
-	/**  飛ばした数（ゴミ箱の中のアイテム。M15 段 3）。 */
+	/**  スキップした数（ゴミ箱の中のアイテム。M15 段 3）。 */
 	skipped?: number | null,
 	/**  書いた JSON の名前（終わったとき。添えない設定なら null）。 */
 	manifest: string | null,
@@ -3741,7 +3741,7 @@ export type FolderNodeDto = {
 	name: string,
 	color: string | null,
 	pos: number | null,
-	/**  件数（子孫フォルダの分を含む。`folders_tree(withCounts)` のときだけ）。 */
+	/**  件数（子孫フォルダを含む。`folders_tree(withCounts)` のときだけ）。 */
 	count: number | null,
 	/**  このフォルダを参照する folder ユニット。 */
 	unitId: number | null,
@@ -3767,7 +3767,7 @@ export type FormatChoice =
 { type: "to"; format: string; options?: JsonValue };
 
 /**
- *  画像・音声の書く形式（`original` はそのまま写す（M9）、`playable` は変えない（書けない形式は PNG・Ogg Vorbis に変える）、
+ *  画像・音声の書く形式（`original` はそのままコピーする（M9）、`playable` は変えない（書けない形式は PNG・Ogg Vorbis に変える）、
  *  `to` はその形式）。
  */
 export type FormatTargetDto = { type: "original" } | { type: "playable" } | { type: "to"; format: string };
@@ -3780,7 +3780,7 @@ export type Graph = Graph_Serialize | Graph_Deserialize;
 /**  文書。 */
 export type Graph_Deserialize = {
 	schema: number,
-	/**  この文書を作ったときの全体の規則の版。 */
+	/**  この文書を作ったときの全体の規則のバージョン。 */
 	rules: number,
 	inputs: InputSlot_Deserialize[],
 	nodes: Node_Deserialize[],
@@ -3797,7 +3797,7 @@ export type Graph_Deserialize = {
 /**  文書。 */
 export type Graph_Serialize = {
 	schema: number,
-	/**  この文書を作ったときの全体の規則の版。 */
+	/**  この文書を作ったときの全体の規則のバージョン。 */
 	rules: number,
 	inputs: InputSlot_Serialize[],
 	nodes: Node_Serialize[],
@@ -3866,7 +3866,7 @@ export type ImportResultDto = {
 	failed: number,
 	failures: ImportFailureDto[],
 	/**
-	 *  拡張子は対応しているが中身が違うので取り込まなかったもの（Aseprite でない `.ase` など）と理由。
+	 *  拡張子は対応しているが内容が違うので取り込まなかったもの（Aseprite でない `.ase` など）と理由。
 	 *  M11 より前の結果にはない。
 	 */
 	rejected?: ImportFailureDto[],
@@ -3891,7 +3891,7 @@ export type InputId = number;
 export type InputRole = 
 /**  編集・一括の対象。アイテムの元に結び付く。 */
 { type: "primary" } | 
-/**  中身を固定した素材（透かし・パレットの元など）。 */
+/**  内容を固定した素材（透かし・パレットの元など）。 */
 { type: "fixed"; hash: Digest } | 
 /**  一括の選択全体（N → 1 の結合）。 */
 { type: "selection" };
@@ -3921,12 +3921,12 @@ export type IntegrityDto = {
 	/**  どの表からも参照されない台帳の行の数（M11。docs/data-model.md §4）。 */
 	unreferencedBlobs: number,
 	/**
-	 *  GC の照合が合わずにファイルを残した版の数（M12 の段 3。問題には数えない。設定の「いま確かめる」だけで数え、起動時は
+	 *  GC の照合が合わずにファイルを残したバージョンの数（M12 の段 3。問題には数えない。設定の「いま確認する」だけで数え、起動時は
 	 *  null）。
 	 */
 	keptVersions: number | null,
 	/**
-	 *  7 日とバックアップの条件を満たしたのに、まだ消していない消し待ちの版の数（M12 の段 3。問題には数えない。いま確かめる
+	 *  7 日とバックアップの条件を満たしたのに、まだ消していない削除待ちのバージョンの数（M12 の段 3。問題には数えない。いま確認する
 	 *  ときだけ数え、起動時は null）。
 	 */
 	overdueVersions: number | null,
@@ -3945,9 +3945,9 @@ export type Issue = {
 export type IssueCode = 
 /**  文書の形が正しくない（ID の重複・前にないノードの参照など）。 */
 "badGraph" | 
-/**  知らない操作。 */
+/**  未対応の操作。 */
 "unknownOp" | 
-/**  操作の版が新しすぎる、または移せない古い版。 */
+/**  操作のバージョンが新しすぎる、または移せない古いバージョン。 */
 "unknownVersion" | 
 /**  文書のスキーマが新しすぎる。 */
 "schemaTooNew" | 
@@ -3963,12 +3963,12 @@ export type IssueCode =
 "metadataDropped" | 
 /**  sRGB でない（と見える）色空間の画像を、sRGB とみなして混色した（警告。v1 は色の変換をしない。§5.2）。 */
 "colorSpaceAssumed" | 
-/**  ラウドネスを計れない（無音・400 ms より短い）ので、正規化しなかった（警告）。 */
+/**  ラウドネスを計測できない（無音・400 ms より短い）ので、正規化しなかった（警告）。 */
 "loudnessUnmeasurable" | 
-/**  ピークの上限に当たるので、利得を抑えた（警告。目標より小さく仕上がる）。 */
+/**  ピークの上限に達するので、利得を抑えた（警告。目標より小さく仕上がる）。 */
 "gainLimited" | 
 /**
- *  有限でない標本（NaN・±∞）を 0 として状態を運ぶ処理に通し、その位置は元の値のまま出した（警告。M17 段 1。
+ *  有限でないサンプル（NaN・±∞）を 0 として状態を運ぶ処理に通し、その位置は元の値のまま出した（警告。M17 段 1。
  *  docs/editing.md §18.1）。
  */
 "nonFiniteSamples" | 
@@ -4057,7 +4057,7 @@ export type ItemSummaryDto = {
 	sourceSite: string | null,
 	importedAt: number,
 	capturedAt: number | null,
-	/**  `pending` / `ready` / `stale` / `failed`。`ready` と `stale`（作り直すまで今の絵を出す）のときサムネイルがある。 */
+	/**  `pending` / `ready` / `stale` / `failed`。`ready` と `stale`（作り直すまで今の画像を出す）のときサムネイルがある。 */
 	thumbState: string,
 	proxyState: string,
 	lastPlayedAt: number | null,
@@ -4073,7 +4073,7 @@ export type ItemSummaryDto = {
 	pixelArtSetting: boolean | null,
 	/**  アニメとして回せるか（コマが 2 つ以上か、格子を設定してある）。 */
 	animated: boolean,
-	/**  コマの数（格子があれば帯で使う数）。タイルの「8 コマ」。 */
+	/**  コマの数（格子があればバンドで使う数）。タイルの「8 コマ」。 */
 	frameCount: number | null,
 	/**  ループ点がある音声か。 */
 	hasLoop: boolean,
@@ -4107,12 +4107,12 @@ export type JobFilterDto = {
 
 /**
  *  ジョブの種類（analyze は M11 の解析。取り込み・サムネイル・保存に譲る。edit は M12 の編集の保存、gc は M12 の段 3 の
- *  置き換えた版のファイルの片付け、batch は M14 の一括加工）。
+ *  置き換えたバージョンのファイルの片付け、batch は M14 の一括加工）。
  */
 export type JobKindDto = "import" | "thumbnail" | "proxy" | "download" | "capture" | "export" | "analyze" | "edit" | "gc" | "batch" | 
-/**  プロジェクトの照らし直し（M15 段 2）。 */
+/**  プロジェクトの再照合（M15 段 2）。 */
 "project" | 
-/**  退役する読み手の記録をアンカーへ移す（M16 段 5）。 */
+/**  退役する読み取り側の記録をアンカーへ移す（M16 段 5）。 */
 "retire" | 
 /**  知覚ハッシュ計算のバックフィル（M30）。 */
 "phash";
@@ -4187,17 +4187,17 @@ export type LayerRole =
 "shape";
 
 /**
- *  中身から作ったキャッシュの大きさ（設定の「容量」の行。M11 の決定 4 で ADR-122 を広げる）。ファイルを数えるので、
- *  サイドバーの `library_usage` とは別に、設定の画面を開いたときだけ読む。ゴミ箱のアイテムの分も含む。
+ *  内容から作ったキャッシュの大きさ（設定の「容量」の行。M11 の決定 4 で ADR-122 を広げる）。ファイルを数えるので、
+ *  サイドバーの `library_usage` とは別に、設定の画面を開いたときだけ読む。ゴミ箱のアイテムも含む。
  */
 export type LibraryCacheUsageDto = {
 	/**  サムネイル（`thumbs/` の JPEG・PNG）と音楽のジャケット（`art/`）のバイト数とファイルの数。 */
 	thumbsBytes: number,
 	thumbsFiles: number,
-	/**  音声の波形の段（`peaks/`）。 */
+	/**  音声の波形のレベル（`peaks/`）。 */
 	peaksBytes: number,
 	peaksFiles: number,
-	/**  アニメの帯（`anim/`）。 */
+	/**  アニメのストリップ（`anim/`）。 */
 	animBytes: number,
 	animFiles: number,
 };
@@ -4266,34 +4266,34 @@ export type LibraryRestoreDto = {
 };
 
 /**
- *  ライブラリの DB を新しい版にする知らせ（イベント `library://upgrade`。M11 の決定 1）。開く IPC（`library_restore`・
+ *  ライブラリの DB を新しいバージョンにする通知（イベント `library://upgrade`。M11 の決定 1）。開く IPC（`library_restore`・
  *  `library_open`）が終わる前に、同じライブラリについて `started` のあと `finished` か `failed` が 1 つ来る。フロントは
- *  `started` から 300ms を超えたら「ライブラリを更新しています」を出す。当てるものがない・新しいライブラリでは来ない。
+ *  `started` から 300ms を超えたら「ライブラリを更新しています」を出す。適用するものがない・新しいライブラリでは来ない。
  */
 export type LibraryUpgradeEvent = {
 	phase: LibraryUpgradePhase,
 	/**  ライブラリのフォルダ。 */
 	path: string,
-	/**  当てる前のスキーマの版（user_version）。 */
+	/**  適用する前のスキーマのバージョン（user_version）。 */
 	fromVersion: number,
-	/**  当てたあとの版。 */
+	/**  適用したあとのバージョン。 */
 	toVersion: number,
 	/**  DB の大きさ（バイト。`started` だけ）。 */
 	dbBytes: number | null,
 	/**  始まりからの時間（ミリ秒。`finished`・`failed` だけ）。 */
 	elapsedMs: number | null,
-	/**  当てられなかった理由（`failed` だけ）。 */
+	/**  適用できなかった理由（`failed` だけ）。 */
 	error: AppError | null,
 };
 
-/**  ライブラリの DB を新しい版にする段階（イベント `library://upgrade`）。 */
+/**  ライブラリの DB を新しいバージョンにする段階（イベント `library://upgrade`）。 */
 export type LibraryUpgradePhase = 
-/**  当て始めた（空きの確かめとバックアップの前）。 */
+/**  適用し始めた（空きの確認とバックアップの前）。 */
 "started" | 
-/**  当て終えた。 */
+/**  適用し終えた。 */
 "finished" | 
 /**
- *  当てられなかった（失敗した 1 つは戻り、それより前に当てたものは残る。理由と今の版は `error`。開く IPC も同じ理由で
+ *  適用できなかった（失敗した 1 つは戻り、それより前に適用したものは残る。理由と今のバージョンは `error`。開く IPC も同じ理由で
  *  失敗を返す）。
  */
 "failed";
@@ -4317,7 +4317,7 @@ export type LicenseChoiceDto =
 /**  ライセンス 1 行。 */
 export type LicenseDto = {
 	id: number,
-	/**  既定の行の鍵（`cc-by-4.0` など）。利用者が足した行は null（既定の行は変えられず消せない）。 */
+	/**  既定の行のキー（`cc-by-4.0` など）。利用者が足した行は null（既定の行は変えられず消せない）。 */
 	builtin: string | null,
 	name: string,
 	spdx: string | null,
@@ -4333,7 +4333,7 @@ export type LicenseDto = {
 	updatedAt: number,
 };
 
-/**  足す・変えるライセンスの中身（空の文は「なし」）。 */
+/**  足す・変えるライセンスの内容（空の文は「なし」）。 */
 export type LicenseInputDto = {
 	name: string,
 	spdx: string | null,
@@ -4345,11 +4345,11 @@ export type LicenseInputDto = {
 	note: string | null,
 };
 
-/**  画像の操作をフレームの列に当てる方法。 */
+/**  画像の操作をフレームの列に適用する方法。 */
 export type Lift = 
 /**  持ち上げない（受け付ける種類だけ）。 */
 "none" | 
-/**  フレームの列なら、各フレームに同じ操作を当てる（出力の大きさは推論で決まること）。 */
+/**  フレームの列なら、各フレームに同じ操作を適用する（出力の大きさは推論で決まること）。 */
 "perFrame";
 
 /**  上限（`kind` が null なら上限なし）。 */
@@ -4403,7 +4403,7 @@ export type LossGroupDto = {
 	items: number[],
 };
 
-/**  N → 1（スプライトシート）の頼み。 */
+/**  N → 1（スプライトシート）の要求。 */
 export type MergeRequestDto = {
 	/**  並べるアイテム（並べる順。画面が選んだ順・名前順・一覧の並びを選ぶ）。 */
 	items: number[],
@@ -4414,7 +4414,7 @@ export type MergeRequestDto = {
 
 /**  メタデータの扱い。 */
 export type MetaAccess = 
-/**  エンジンが `SpaceMap`・`TimeMap` で写す（ふつう）。 */
+/**  エンジンが `SpaceMap`・`TimeMap` で写像する（ふつう）。 */
 "map" | 
 /**  操作が自分で書く（格子・ループ点を設定する操作）。 */
 "write";
@@ -4694,12 +4694,12 @@ export type Node_Deserialize = {
 	id: NodeId,
 	/**  操作の名前（例 `image.crop`）。 */
 	op: string,
-	/**  作ったときの操作の版。勝手に上げない。 */
+	/**  作ったときの操作のバージョン。勝手に上げない。 */
 	v: number,
-	/**  引数（その版の型で読む）。 */
+	/**  引数（そのバージョンの型で読む）。 */
 	params?: JsonValue,
 	inputs: PortRef[],
-	/**  乱数を使う操作の種。作るときに決め、移行しても変えない。 */
+	/**  乱数を使う操作のシード。作るときに決め、移行しても変えない。 */
 	seed?: string,
 	/**  false なら一時的に外す（入力 0 をそのまま通す）。 */
 	enabled?: boolean,
@@ -4712,12 +4712,12 @@ export type Node_Serialize = {
 	id: NodeId,
 	/**  操作の名前（例 `image.crop`）。 */
 	op: string,
-	/**  作ったときの操作の版。勝手に上げない。 */
+	/**  作ったときの操作のバージョン。勝手に上げない。 */
 	v: number,
-	/**  引数（その版の型で読む）。 */
+	/**  引数（そのバージョンの型で読む）。 */
 	params: JsonValue,
 	inputs: PortRef[],
-	/**  乱数を使う操作の種。作るときに決め、移行しても変えない。 */
+	/**  乱数を使う操作のシード。作るときに決め、移行しても変えない。 */
 	seed: string,
 	/**  false なら一時的に外す（入力 0 をそのまま通す）。 */
 	enabled: boolean,
@@ -4739,22 +4739,22 @@ export type OpDescriptor = {
 	signature: Signature,
 	schema: ParamSchema,
 	/**
-	 *  今の版の実装へ引数を移して描く古い版（[`OpStatus::Migrated`]。結果は同じ。小さい順）。エディタはこの版のノードを
-	 *  今の版の欄で直せる（引数の手を確定すると今の版に上がる。docs/editing.md §8.4。M18 段 4）。
+	 *  今のバージョンの実装へ引数を移して描く古いバージョン（[`OpStatus::Migrated`]。結果は同じ。小さい順）。エディタはこのバージョンのノードを
+	 *  今のバージョンの欄で直せる（引数の編集操作を確定すると今のバージョンに上がる。docs/editing.md §8.4。M18 段 4）。
 	 */
 	migrated: number[],
 };
 
 /**
- *  文書のノードの（操作, 版）が、この登録表でどう描かれるか（docs/editing.md §8.4。M14 段 1）。レシピの読み込みの印・
+ *  文書のノードの（操作, バージョン）が、この登録表でどう描かれるか（docs/editing.md §8.4。M14 段 1）。レシピの読み込みのフラグ・
  *  事前チェックが使う。
  */
 export type OpStatus = 
-/**  今の版。 */
+/**  今のバージョン。 */
 { type: "current" } | 
-/**  実装のない古い版で、今の版の実装へ引数を移して描く（結果は同じ。E7）。 */
+/**  実装のない古いバージョンで、今のバージョンの実装へ引数を移して描く（結果は同じ。E7）。 */
 { type: "migrated"; current: number } | 
-/**  結果を変えた旧版（またはそこへ移す古い版）の実装 `uses` で描く。今の版 `current` とは結果が違いうる（E6）。 */
+/**  結果を変えた旧バージョン（またはそこへ移す古いバージョン）の実装 `uses` で描く。今のバージョン `current` とは結果が違いうる（E6）。 */
 { type: "legacy"; uses: number; current: number } | 
 /**  なくした操作（カタログにない）。実装 `uses` で描く。 */
 { type: "retired"; uses: number };
@@ -4762,13 +4762,13 @@ export type OpStatus =
 /**  ユニットのメンバーの並び順。 */
 export type OrderModeDto = "manual" | "name" | "imported" | "captured" | "duration";
 
-/**  引数の値が元（見本）によるか（M14 段 1。レシピを作る画面が印を付ける。結果には効かないので、直しても操作の版は上げない）。 */
+/**  引数の値が元（見本）によるか（M14 段 1。レシピを作る画面がフラグを付ける。結果には効かないので、修正しても操作のバージョンは上げない）。 */
 export type Origin = 
 /**  元によらない（色・フィルタ・dB・列の数など）。 */
 "free" | 
 /**  比で書ける（`Length`・`Margin`・`CanvasLength`）。px で書けば絶対の値（意図して決めた大きさのこともある）。 */
 "ratio" | 
-/**  元の座標・長さで書いた値（矩形・点・区間・標本の数・描いたもの・パレットの番号・格子）。ほかのアイテムでは合わないことがある。 */
+/**  元の座標・長さで書いた値（矩形・点・区間・サンプルの数・描いたもの・パレットの番号・格子）。ほかのアイテムでは合わないことがある。 */
 "source";
 
 /**  出力の形式ごとの群。 */
@@ -4845,7 +4845,7 @@ export type ParamKind = { type: "int"; min: number; max: number; step: number } 
 { type: "fixedRect" } | 
 /**  固定小数点（単位 `1/256 px`）の閉じたサブパス列（`FixedPointList` 文字列の配列。最大 1,024 サブパス・総頂点 262,144。M21 段 1。`mask.shape`）。 */
 { type: "fixedPath" } | 
-/**  マスク筆の追記動作の列（`[{mode, value, brush, points}, …]`。追記で増える。M21 段 1。`mask.paint`）。 */
+/**  マスクブラシの追記動作の列（`[{mode, value, brush, points}, …]`。追記で増える。M21 段 1。`mask.paint`）。 */
 { type: "maskStrokes" } | 
 /**  正規化 4 隅座標（`[[x, y]; 4]`、`TL, TR, BR, BL`。M24 段 1。`image.transform`・`image.perspective`）。 */
 { type: "quad" } | 
@@ -4869,7 +4869,7 @@ export type ParamKind = { type: "int"; min: number; max: number; step: number } 
 { type: "vectorStroke" } | 
 /**  レイヤー効果の個別設定（境界線・ドロップシャドウ・外側光彩・内側光彩、または `null`。M25 段 3。`layer.effects`）。 */
 { type: "layerEffectSpec" } | 
-/**  プレビュー縮小段パディング整合用の 4 辺配列（`[left, top, right, bottom]` または `null`。M25 段 3。`layer.effects`）。 */
+/**  プレビュー縮小レベルパディング整合用の 4 辺配列（`[left, top, right, bottom]` または `null`。M25 段 3。`layer.effects`）。 */
 { type: "previewPad" } | 
 /**  スペクトログラム帯域編集の領域列（`[{startFrame, endFrame, lowHz, highHz, gainDb, featherMs, featherOct, channel}]`。最大 64 個。M34a。`ops::audio::band_edit`）。 */
 { type: "bandRegions" };
@@ -4879,7 +4879,7 @@ export type ParamSchema = {
 	params: ParamSpec[],
 };
 
-/**  引数 1 つの記述。`key` は serde のフィールド名と一致させる（適合テストで確かめる）。文言は ja.ts で `key` から引く。 */
+/**  引数 1 つの記述。`key` は serde のフィールド名と一致させる（適合テストで確認する）。文言は ja.ts で `key` から引く。 */
 export type ParamSpec = {
 	key: string,
 	kind: ParamKind,
@@ -4988,7 +4988,7 @@ export type PlayerPrefsDto = {
 	sfxAudition: boolean,
 };
 
-/**  プレイリストの中身。 */
+/**  プレイリストの内容。 */
 export type PlaylistContentsDto = {
 	rows: EntryRowDto[],
 	/**  ファイル単位の一覧：展開したアイテムとそのエントリ（並び順）。 */
@@ -5101,10 +5101,10 @@ export type PngSequenceModeDto = { type: "animated"; scope: SequenceScopeDto; ta
 export type PortRef = 
 /**  文書の入力。 */
 { from: "input"; id: InputId } | 
-/**  前のノードの出力（出力の口は 1 つ。複数の結果は値の中の数で表す）。 */
+/**  前のノードの出力（出力の API は 1 つ。複数の結果は値の中の数で表す）。 */
 { from: "node"; id: NodeId };
 
-/**  入力の口の記述。 */
+/**  入力の API の記述。 */
 export type PortSpec = {
 	name: string,
 	accepts: ValueKind[],
@@ -5122,14 +5122,14 @@ export type PreAnalysisStep =
 
 /**  理由ごとの群。 */
 export type PrecheckGroupDto = {
-	/**  `skipped`・`failed`（当てるときの行の状態）。確かめられなかったものは `pending`。 */
+	/**  `skipped`・`failed`（適用するときの行の状態）。確認できなかったものは `pending`。 */
 	state: string,
 	code: string,
 	message: string,
 	items: number[],
 };
 
-/**  書き出す名前の見本の 1 件。 */
+/**  書き出す名前のプレビューの 1 件。 */
 export type PreviewNameDto = {
 	itemId: number,
 	name: string,
@@ -5143,7 +5143,7 @@ export type PreviousDownloadDto = {
 	title: string | null,
 	/**  取得した日時（Unix ミリ秒）。 */
 	at: number,
-	/**  そのときライブラリに入れたアイテムの数（取得済みとして飛ばしただけなら 0）。 */
+	/**  そのときライブラリに入れたアイテムの数（取得済みとしてスキップしただけなら 0）。 */
 	items: number,
 	/**  そのうち今もライブラリにある数（ゴミ箱を除く）。 */
 	inLibrary: number,
@@ -5156,11 +5156,11 @@ export type ProjectDto = {
 	/**  正規化した絶対パス。 */
 	root: string,
 	engine: EngineDto,
-	/**  最後の照らしでフォルダが見つからなかった（使った記録は残っている）。 */
+	/**  最後の照合でフォルダが見つからなかった（使った記録は残っている）。 */
 	missing: boolean,
-	/**  最後に照らし終えた時刻（まだなら null）。 */
+	/**  最後に照合し終えた時刻（まだなら null）。 */
 	scannedAt: number | null,
-	/**  照らしたファイルの数。 */
+	/**  照合したファイルの数。 */
 	files: number,
 	/**  使っているアイテムの数。 */
 	items: number,
@@ -5301,23 +5301,23 @@ export type Quantize = Quantize_Serialize | Quantize_Deserialize;
 
 /**  出力の量子化（整数への丸めとディザ。docs/editing.md §4.1）。音声の出力だけに付けられる。 */
 export type Quantize_Deserialize = {
-	/**  約束の版（`QUANTIZE_VERSION`。知らない版は計画を作るときに断る）。 */
+	/**  規約のバージョン（`QUANTIZE_VERSION`。未対応のバージョンは計画を作るときに拒否する）。 */
 	v: number,
 	/**  ビット数（8・16・24）。 */
 	bits: number,
 	dither: Dither,
-	/**  ディザの乱数の種（作るときに決め、変えない）。 */
+	/**  ディザの乱数のシード（作るときに決め、変えない）。 */
 	seed: string,
 };
 
 /**  出力の量子化（整数への丸めとディザ。docs/editing.md §4.1）。音声の出力だけに付けられる。 */
 export type Quantize_Serialize = {
-	/**  約束の版（`QUANTIZE_VERSION`。知らない版は計画を作るときに断る）。 */
+	/**  規約のバージョン（`QUANTIZE_VERSION`。未対応のバージョンは計画を作るときに拒否する）。 */
 	v: number,
 	/**  ビット数（8・16・24）。 */
 	bits: number,
 	dither: Dither,
-	/**  ディザの乱数の種（作るときに決め、変えない）。 */
+	/**  ディザの乱数のシード（作るときに決め、変えない）。 */
 	seed: string,
 };
 
@@ -5369,10 +5369,10 @@ export type RecentLibraryDto = {
 	active: boolean,
 };
 
-/**  1 件のレシピ（文書・結び付け・ML 入力・事前解析・旧版の印）。 */
+/**  1 件のレシピ（文書・結び付け・ML 入力・事前解析・旧バージョンのフラグ）。 */
 export type RecipeDto = RecipeDto_Serialize | RecipeDto_Deserialize;
 
-/**  1 件のレシピ（文書・結び付け・ML 入力・事前解析・旧版の印）。 */
+/**  1 件のレシピ（文書・結び付け・ML 入力・事前解析・旧バージョンのフラグ）。 */
 export type RecipeDto_Deserialize = {
 	id: number,
 	name: string,
@@ -5385,15 +5385,15 @@ export type RecipeDto_Deserialize = {
 	mlInputs: MlInputSlot_Deserialize[],
 	/**  事前解析ステップ（`schema: 2`。なければ空）。 */
 	preSteps: PreAnalysisStep[],
-	/**  今の版でない操作のノード（旧版・移す版・退役した版）。 */
+	/**  今のバージョンでない操作のノード（旧バージョン・移すバージョン・退役したバージョン）。 */
 	notes: RecipeNote[],
-	/**  今の Kura では当てられない理由（あれば当てる画面は断る）。 */
+	/**  今の Kura では適用できない理由（あれば適用する画面は拒否する）。 */
 	problem: string | null,
 	createdAt: number,
 	updatedAt: number,
 };
 
-/**  1 件のレシピ（文書・結び付け・ML 入力・事前解析・旧版の印）。 */
+/**  1 件のレシピ（文書・結び付け・ML 入力・事前解析・旧バージョンのフラグ）。 */
 export type RecipeDto_Serialize = {
 	id: number,
 	name: string,
@@ -5406,15 +5406,15 @@ export type RecipeDto_Serialize = {
 	mlInputs: MlInputSlot_Serialize[],
 	/**  事前解析ステップ（`schema: 2`。なければ空）。 */
 	preSteps: PreAnalysisStep[],
-	/**  今の版でない操作のノード（旧版・移す版・退役した版）。 */
+	/**  今のバージョンでない操作のノード（旧バージョン・移すバージョン・退役したバージョン）。 */
 	notes: RecipeNote[],
-	/**  今の Kura では当てられない理由（あれば当てる画面は断る）。 */
+	/**  今の Kura では適用できない理由（あれば適用する画面は拒否する）。 */
 	problem: string | null,
 	createdAt: number,
 	updatedAt: number,
 };
 
-/**  読み込んだレシピ（足した ID と、旧版の操作の印。印があれば画面が「古い版の操作を含みます」を出す）。 */
+/**  読み込んだレシピ（足した ID と、旧バージョンの操作のフラグ。フラグがあれば画面が「古いバージョンの操作を含みます」を出す）。 */
 export type RecipeImportedDto = {
 	id: number,
 	notes: RecipeNote[],
@@ -5422,12 +5422,12 @@ export type RecipeImportedDto = {
 
 /**  レシピの種類。 */
 export type RecipeKind = 
-/**  1 件ずつ当てる（入力は Primary 1 つ。頭に継ぎ足す）。 */
+/**  1 件ずつ適用する（入力は Primary 1 つ。ヘッドの文書の末尾に連結する）。 */
 "each" | 
-/**  N → 1（入力は Selection 1 つ。M14 段 6。段 1 は形の確かめだけで、結び付けは持てない）。 */
+/**  N → 1（入力は Selection 1 つ。M14 段 6。段 1 は形の確認だけで、結び付けは持てない）。 */
 "merge";
 
-/**  今の版でない操作のノードの印（docs/editing.md §8.4）。 */
+/**  今のバージョンでない操作のノードのフラグ（docs/editing.md §8.4）。 */
 export type RecipeNote = {
 	node: NodeId,
 	op: string,
@@ -5435,11 +5435,11 @@ export type RecipeNote = {
 	status: OpStatus,
 };
 
-/**  当てるレシピの出どころ。 */
+/**  適用するレシピの出どころ。 */
 export type RecipeSourceDto = 
 /**  レシピの表のレシピ。 */
 { type: "recipe"; id: number } | 
-/**  一括のジョブを積んだときのレシピの写し（結果のシートの［やり直す］）。 */
+/**  一括のジョブを投入時のレシピのコピー（結果のシートの［やり直す］）。 */
 { type: "job"; job: number };
 
 /**  一覧の 1 行（サイドバーの節・レシピの画面の見出し）。 */
@@ -5528,7 +5528,7 @@ export type SettingKey = "grid" | "pivot" | "loop" | "frameMs";
 export type Severity = 
 /**  実行できない。 */
 "error" | 
-/**  実行できるが、知らせることがある（メタデータを落とした、など）。 */
+/**  実行できるが、通知することがある（メタデータを落とした、など）。 */
 "warning";
 
 /**  元の形 → 出力の形。 */
@@ -5569,7 +5569,7 @@ export type SheetParams = {
 	gapY?: number,
 	/**  何も置かない部分の色（ストレートの RGBA8）。null は透明。 */
 	fill?: [number, number, number, number] | null,
-	/**  大きさの違う絵の、セルの中の揃え（既定は中央）。 */
+	/**  大きさの違う画像の、セルの中の揃え（既定は中央）。 */
 	anchor?: Anchor,
 };
 
@@ -5613,10 +5613,10 @@ export type SortKeyDto = "imported" | "captured" | "name" | "rating" | "duration
 
 /**  結び付けの出どころ。 */
 export type Source = 
-/**  素材の設定（アイテムごとの利用者の設定。頭の座標・フレーム）。`{"type":"setting","key":"grid"}`。 */
+/**  素材の設定（アイテムごとの利用者の設定。ヘッドの座標・フレーム）。`{"type":"setting","key":"grid"}`。 */
 { type: "setting"; key: SettingKey } | 
 /**
- *  秒（ms）。そのノードの入力のレートでフレームに直す。`anchor` が end なら終わりから。
+ *  秒（ms）。そのノードの入力のレートでフレームに変換する。`anchor` が end なら終わりから。
  *  `{"type":"time","ms":2000,"anchor":"start"}`。
  */
 { type: "time"; ms: number; anchor: TimeAnchor };
@@ -5660,7 +5660,7 @@ export type SubgraphNode_Deserialize = {
 	v: number,
 	params?: JsonValue,
 	inputs?: SubgraphPort[],
-	/**  乱数の種（指定がなければ払い出したノード ID の値）。 */
+	/**  乱数のシード（指定がなければ払い出したノード ID の値）。 */
 	seed?: string | null,
 	enabled?: boolean,
 };
@@ -5671,7 +5671,7 @@ export type SubgraphNode_Serialize = {
 	v: number,
 	params: JsonValue,
 	inputs: SubgraphPort[],
-	/**  乱数の種（指定がなければ払い出したノード ID の値）。 */
+	/**  乱数のシード（指定がなければ払い出したノード ID の値）。 */
 	seed: string | null,
 	enabled: boolean,
 };
@@ -5695,7 +5695,7 @@ export type SubgraphSplice =
  */
 { target: "nodeInput"; node: NodeId; inputIndex: number; newIndex: number } | 
 /**
- *  既存ポート `port` を読んでいる既存の全消費先（既存ノードの入力と出力。この手で足す新規ノード自身は除く）
+ *  既存ポート `port` を読んでいる既存の全消費先（既存ノードの入力と出力。この編集操作で足す新規ノード自身は除く）
  *  を `new_index` 番目の新規ノードへまとめて差し替える。
  */
 { target: "replaceConsumers"; port: PortRef; newIndex: number };
@@ -5824,7 +5824,7 @@ export type ThemePreference = "system" | "dark" | "light";
 
 /**  秒を数える基準。 */
 export type TimeAnchor = 
-/**  頭から。 */
+/**  先頭から。 */
 "start" | 
 /**  終わりから（入力の長さが決まっていること）。 */
 "end";
@@ -5983,7 +5983,7 @@ export type ValueKind = "image" | "frames" | "audio" |
  *  引数を表示する条件（docs/editing.md §7.2 の「表示の条件」）：同じ操作の列挙の引数 `key` の値が `values` のどれかのとき
  *  だけ、この引数を出す（例：`image.convert` の `colors`・`dither` は `format` が `indexed8` のときだけ）。値の検証・既定値には
  *  効かない（出さない引数も文書に書いたまま読み、既定値を持つ）。条件の引数は同じ記述の `Enum` で、値はその列挙の中
- *  （適合テストで確かめる）。
+ *  （適合テストで確認する）。
  */
 export type Visible = {
 	key: string,

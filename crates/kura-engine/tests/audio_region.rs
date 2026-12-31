@@ -1,12 +1,12 @@
 //! 音声の範囲の描画の受け入れテスト（M13 段 1。docs/editing.md §17 の E37）。
 //!
 //! - audio_region_equals_full_on_random_documents：ランダムな音声の文書・ランダムな区間（1 フレーム・チャンクの境 ±1・終わり・
-//!   2 つの区間）で、`render_area` の有効なチャンクが `render` と同じ。入力は常駐と遅延（源の参照）の両方。依存の外を読んで
+//!   2 つの区間）で、`render_area` の有効なチャンクが `render` と同じ。入力は常駐と遅延（ソースの参照）の両方。依存の外を読んで
 //!   全体に落ちず（`fallbacks` 0）、警告は `render` の部分列。量子化した出力も同じ。
-//! - audio_reach_is_sound：`audio_reach` の逆写しの外の入力を壊しても（無効なチャンクにしても）、区間の中は同じ。
+//! - audio_reach_is_sound：`audio_reach` の逆写像の外の入力を壊しても（無効なチャンクにしても）、区間の中は同じ。
 //! - audio_region_declarations_match：音声を出す操作は、例で `audio_reach` が `Global` でない。
-//! - E38（表示の経路）：audio_view_equals_render_on_random_edit_sequences（ランダムな手の列・表示の窓を動かす・キャッシュの
-//!   上限 0・1 MiB・1 GiB で、値が `render` と同じ・報告が差を含み推論の中・継ぎはぎがまっさらと同じ・頼んだ区間のチャンク
+//! - E38（表示の経路）：audio_view_equals_render_on_random_edit_sequences（ランダムな編集操作の列・表示の窓を動かす・キャッシュの
+//!   上限 0・1 MiB・1 GiB で、値が `render` と同じ・報告が差を含み推論の中・継ぎはぎがまっさらと同じ・要求した区間のチャンク
 //!   だけを持つ）、audio_inferred_delta_contains_actual、loop_only_change_reports_no_samples、audio_view_keeps_only_requested_chunks。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -44,7 +44,7 @@ fn stateful_engine() -> Engine {
     kura_engine::testing::stateful::engine().unwrap()
 }
 
-/// ランダムな音声の鎖（`stateful` なら試験の状態を運ぶ操作を混ぜる。`engine` は試験用のエンジン）。
+/// ランダムな音声のチェーン（`stateful` なら試験の状態を運ぶ操作を混ぜる。`engine` は試験用のエンジン）。
 fn chain(engine: &Engine, r: &mut ChaCha8Rng, shape: &Shape, len: usize, stateful: bool) -> Graph {
     if stateful {
         random_stateful_chain(engine, r, shape, len)
@@ -59,7 +59,7 @@ fn compile(engine: &Engine, g: &Graph, input: &Value) -> Option<Plan> {
         .ok()
 }
 
-/// 遅延の値（源の参照のチャンク）にした入力。
+/// 遅延の値（ソースの参照のチャンク）にした入力。
 fn lazy(v: &Value) -> Value {
     let Value::Audio(a) = v else {
         panic!("音声ではありません")
@@ -122,8 +122,8 @@ fn audio_region_equals_full_on_random_documents() {
     );
 }
 
-/// E37（M17 段 1）：試験の状態を運ぶ操作（状態の表を申告して表から区間を描く核。格子は C・C を割り切らない値・2C）を混ぜた
-/// ランダムな文書でも、範囲の描画の有効なチャンクは全体の描画と同じ（流し解き・揃えた逆写しを通る）。
+/// E37（M17 段 1）：試験の状態を運ぶ操作（状態の表を申告して表から区間を描くカーネル。格子は C・C を割り切らない値・2C）を混ぜた
+/// ランダムな文書でも、範囲の描画の有効なチャンクは全体の描画と同じ（ストリーミング求解・揃えた逆写像を通る）。
 #[test]
 fn stateful_region_equals_full_on_random_documents() {
     let (checked, drawn, _, _, lazy_runs, stateful) =
@@ -134,7 +134,7 @@ fn stateful_region_equals_full_on_random_documents() {
     );
 }
 
-/// E37 の本体：（確かめた数, 描いたチャンク, 量子化した文書, 共有したチャンク, 遅延の入力の回, 試験の操作のある文書の回）。
+/// E37 の本体：（確認した数, 描いたチャンク, 量子化した文書, 共有したチャンク, 遅延の入力の回, 試験の操作のある文書の回）。
 fn region_on_random_documents(
     engine: &Engine,
     seed: u64,
@@ -213,9 +213,9 @@ fn region_on_random_documents(
     (checked, drawn, quantized, shared, lazy_runs, with_state)
 }
 
-/// E37 の網（検証の直し）：流れの窓が 2〜3 つになる長い音声（`random_long_audio_input`。8 kHz・リサンプルなしの鎖）で、
+/// E37 の網（検証後の修正）：ストリームの窓が 2〜3 つになる長い音声（`random_long_audio_input`。8 kHz・リサンプルなしのチェーン）で、
 /// ランダムな区間の範囲の描画の有効なチャンクが `render` と同じ（normalize の入力が部分の値なら、入力のポートを窓をまたいで
-/// 流して解く）。入力は常駐と遅延。
+/// ストリーミングで解く）。入力は常駐と遅延。
 #[test]
 fn audio_region_equals_full_on_long_random_documents() {
     use kura_engine::testing::region::{random_long_audio_chain, random_long_audio_input};
@@ -337,7 +337,7 @@ fn audio_cases(engine: &Engine) -> Vec<(Arc<dyn DynOp>, String, serde_json::Valu
     out
 }
 
-/// 核を作る（申告した解析は全体の入力 `full` で解いて、`input` に先に入れる）。
+/// カーネルを作る（申告した解析は全体の入力 `full` で解いて、`input` に先に入れる）。
 fn kernel_of(
     engine: &Engine,
     op: &dyn DynOp,
@@ -362,11 +362,11 @@ fn kernel_of(
         .unwrap()
 }
 
-/// E37：`audio_reach` の逆写しの外の入力を壊しても（乱数に替える・無効なチャンクにする）、核が描く出力のチャンクは同じで、
+/// E37：`audio_reach` の逆写像の外の入力を壊しても（乱数に替える・無効なチャンクにする）、カーネルが描く出力のチャンクは同じで、
 /// 無効なチャンクを読まない。出力のチャンクの区間を 1 つずつ・2 つまとめて・ランダムな区間で。
 #[test]
 fn audio_reach_is_sound() {
-    // 試験用のエンジン（今の登録表 ＋ 試験の状態を運ぶ操作）で、状態の表を使う核の `Aligned` も確かめる（M17 段 1）
+    // 試験用のエンジン（今の登録表 ＋ 試験の状態を運ぶ操作）で、状態の表を使うカーネルの `Aligned` も確認する（M17 段 1）
     let engine = stateful_engine();
     let mut r = determinism::rng(38);
     let mut checked = 0;
@@ -381,7 +381,7 @@ fn audio_reach_is_sound() {
             frames: kura_engine::shape::Dim::Exact(frames),
         };
         let count = frames.div_ceil(C);
-        // 全体の核の出力（チャンクごと。区間ごとに描き直さない）
+        // 全体のカーネルの出力（チャンクごと。区間ごとに描き直さない）
         let want: Vec<Vec<Vec<f32>>> = (0..full.channels())
             .map(|ch| {
                 (0..count)
@@ -463,7 +463,7 @@ fn audio_region_declarations_match() {
             );
             assert_eq!(reach, Reach::SameTime);
         }
-        // 直線位相のイコライザ（M17 段 7）：変わった範囲も核の読みも、ブロックを絶対位置 0 に揃えた Window（前後に遅れ D）
+        // 直線位相のイコライザ（M17 段 7）：変わった範囲もカーネルの読みも、ブロックを絶対位置 0 に揃えた Window（前後に遅れ D）
         if op.id() == "audio.eq" && params["phase"] == "linear" {
             if reach != Reach::SameTime {
                 assert!(
@@ -487,7 +487,7 @@ fn audio_region_declarations_match() {
             }
             continue;
         }
-        // 状態を運ぶ操作（M17 段 1・M18 段 1）：変わった範囲は Prefix、核の読みは表の格子に揃えた Aligned（何も変えない引数は
+        // 状態を運ぶ操作（M17 段 1・M18 段 1）：変わった範囲は Prefix、カーネルの読みは表の格子に揃えた Aligned（何も変えない引数は
         // SameTime）
         if (op.id() == kura_engine::testing::stateful::OP_ID
             || op.id() == kura_engine::testing::dynamics::OP_ID
@@ -514,7 +514,7 @@ fn audio_region_declarations_match() {
             assert_eq!(op.reach(p.as_ref(), &[input.shape()]).unwrap(), reach);
             continue;
         }
-        // リミッター（M18 段 3）：変わった範囲は Prefix、核の読みは格子の境から過去を読み直し（lead = 先読み）、直す段の
+        // リミッター（M18 段 3）：変わった範囲は Prefix、カーネルの読みは格子の境から過去を読み直し（lead = 先読み）、修正する段の
         // ブロックの前後の重なりを足した Aligned
         if op.id() == "audio.limit" {
             use kura_engine::audio::limiter::{FIX_BLOCK, FIX_OVERLAP};
@@ -554,7 +554,7 @@ fn audio_region_declarations_match() {
 }
 
 /// E37：量子化した出力（TPDF・ディザなし）の範囲の描画は、`render` の量子化した出力と同じチャンクを持つ（量子化は描いた
-/// チャンクだけに当てる。乱数は絶対位置）。
+/// チャンクだけに適用する。乱数は絶対位置）。
 #[test]
 fn quantized_audio_regions_match_render() {
     use kura_engine::doc::{Dither, QUANTIZE_VERSION, Quantize};
@@ -613,10 +613,10 @@ fn quantized_audio_regions_match_render() {
     assert_eq!(checked, 24);
 }
 
-/// 検証の直し（M13 段 1）：量子化した出力の範囲の描画・表示は、出力がどこから来ても（入力をそのまま出す出力・外したノード
-/// だけの鎖・キャッシュに当たった出力のノード・範囲で描いたノード）、頼んだ区間のチャンクだけを量子化して持つ。範囲の
-/// 見積もり（`EstimateSpec::area`）はその量を覆い、全体よりずっと小さい。遅延の源は頼んだ区間のチャンクしか読まない。
-/// 全体を頼めば `quantized_output` の全体（由来 Exact で `render` と同じ）。
+/// 検証後の修正（M13 段 1）：量子化した出力の範囲の描画・表示は、出力がどこから来ても（入力をそのまま出す出力・外したノード
+/// だけのチェーン・キャッシュにヒットした出力のノード・範囲で描いたノード）、要求した区間のチャンクだけを量子化して持つ。範囲の
+/// 見積もり（`EstimateSpec::area`）はその量を覆い、全体よりずっと小さい。遅延のソースは要求した区間のチャンクしか読まない。
+/// 全体を要求すれば `quantized_output` の全体（由来 Exact で `render` と同じ）。
 #[test]
 fn quantized_outputs_keep_only_the_requested_chunks() {
     use kura_engine::audio::source::AudioSource;
@@ -633,7 +633,7 @@ fn quantized_outputs_keep_only_the_requested_chunks() {
         dither: Dither::Tpdf,
         seed: 5,
     };
-    // 文書：ノードなし・外したゲインだけ・ゲイン（出力のノードはキャッシュに当てる）・ゲイン（範囲で描く）
+    // 文書：ノードなし・外したゲインだけ・ゲイン（出力のノードはキャッシュに適用する）・ゲイン（範囲で描く）
     let docs: Vec<(&str, Graph, bool)> = {
         let plain = Graph::new_single();
         let mut off = Graph::new_single();
@@ -646,7 +646,7 @@ fn quantized_outputs_keep_only_the_requested_chunks() {
         vec![
             ("ノードなし", plain, false),
             ("外したノードだけ", off, false),
-            ("当たった出力のノード", gain.clone(), true),
+            ("該当した出力のノード", gain.clone(), true),
             ("範囲で描いたノード", gain, false),
         ]
     };
@@ -761,12 +761,12 @@ fn quantized_outputs_keep_only_the_requested_chunks() {
                     est.render,
                     got.resident_bytes()
                 );
-                // 源は頼んだ区間のチャンクだけを読む（出力のノードがキャッシュに当たれば読まない）
+                // ソースは要求した区間のチャンクだけを読む（出力のノードがキャッシュにヒットすれば読まない）
                 let most = if hit { 0 } else { want_chunks.count() as u64 };
-                assert!(read <= most, "{what}：源のチャンクを {read} 個読んだ");
+                assert!(read <= most, "{what}：ソースのチャンクを {read} 個読んだ");
             }
         }
-        // 全体を頼めば量子化した全体（由来 Exact。render と同じ）
+        // 全体を要求すれば量子化した全体（由来 Exact。render と同じ）
         let (_, _, fin) = lazy_input(1 << 30);
         let got = engine
             .render_area(
@@ -785,7 +785,7 @@ fn quantized_outputs_keep_only_the_requested_chunks() {
     }
 }
 
-/// 範囲の描画の値は、頼んだ区間のチャンクと、その読みの口（配信）が全体と同じ。描いていない区間は誤り。
+/// 範囲の描画の値は、要求した区間のチャンクと、その読みの API（配信）が全体と同じ。描いていない区間はエラー。
 #[test]
 fn partial_values_deliver_only_drawn_chunks() {
     let engine = engine();
@@ -843,7 +843,7 @@ fn partial_values_deliver_only_drawn_chunks() {
 }
 
 /// E37：trim → normalize の範囲の描画は、normalize の計測（入力は trim の出力の部分の値）を、trim の出力を窓ごとに描いて
-/// 流して解く（流し解き）。結果は `render` と同じで、キャッシュに入った計測は次の描画で使う（流し直さない）。
+/// ストリーミングで解く（ストリーミング求解）。結果は `render` と同じで、キャッシュに入った計測は次の描画で使う（流し直さない）。
 #[test]
 fn normalize_region_presolves_its_measurement() {
     let engine = engine();
@@ -898,8 +898,8 @@ fn normalize_region_presolves_its_measurement() {
             let what = format!("常駐 {resident}・上限 {cap}・{round} 回目");
             check_region(&got.value, &want, &area).unwrap_or_else(|m| panic!("{what}: {m}"));
             assert_eq!(got.stats.fallbacks, 0, "{what}");
-            // normalize は範囲で描く（全体で描くのは、流し解きの窓の中の全体の描画だけ。その trim はキャッシュに入り、次の
-            // 描画では当たる）
+            // normalize は範囲で描く（全体で描くのは、ストリーミング求解の窓の中の全体の描画だけ。その trim はキャッシュに入り、次の
+            // 描画では該当する）
             assert_eq!(
                 got.stats.region_nodes + got.stats.hits,
                 3,
@@ -915,7 +915,7 @@ fn normalize_region_presolves_its_measurement() {
     }
 }
 
-/// 検証の直し（M13 段 1）：normalize を 2 つ重ね、キャッシュの上限が 0（計測が残らない）でも、下流の normalize の流し解きの
+/// 検証後の修正（M13 段 1）：normalize を 2 つ重ね、キャッシュの上限が 0（計測が残らない）でも、下流の normalize のストリーミング求解の
 /// 窓ごとに上流の normalize の計測を解き直さない（入力が完全な値として解いた計測も、この描画の中の表に入れる）。解いた解析の
 /// 数は窓の数によらない。値は `render` と同じ。
 #[test]
@@ -973,7 +973,7 @@ fn upstream_measurements_are_solved_once_per_render() {
         );
         solved.push(cache.stats().since(&before).analysis_solved);
     }
-    // 上流の計測 1 回（外側の描画と流し解きの窓で共有）＋ 下流の計測の流し解き 1 回
+    // 上流の計測 1 回（外側の描画とストリーミング求解の窓で共有）＋ 下流の計測のストリーミング求解 1 回
     assert_eq!(solved, vec![2, 2]);
 }
 
@@ -1010,7 +1010,7 @@ fn spans_within(inner: &Spans, outer: &Area, n: u64) -> bool {
         .all(|(a, b)| outer.spans().iter().any(|(c, d)| c <= a && b <= d))
 }
 
-/// 表示の値の有効なチャンクの区間（区間を含めて広げた推論の確かめに使う。畳まれても広がるだけ）。
+/// 表示の値の有効なチャンクの区間（区間を含めて広げた推論の確認に使う。畳まれても広がるだけ）。
 fn valid_spans(v: &View) -> Spans {
     let frames = match v.value().shape() {
         Shape::Audio { frames, .. } => frames.max() as usize,
@@ -1028,21 +1028,21 @@ struct AudioViewCounts {
     patched: usize,
     reused: u64,
     partial: usize,
-    /// 遅延の入力（源の参照のチャンク）で回した手。
+    /// 遅延の入力（ソースの参照のチャンク）で回した編集操作。
     lazy: usize,
-    /// 遅延の入力で継ぎはぎした手。
+    /// 遅延の入力で継ぎはぎした編集操作。
     lazy_patched: usize,
     kinds: BTreeMap<&'static str, usize>,
 }
 
-/// ランダムな音声の文書とランダムな手の列（引数・フェードの長さ・ループ点・ゲイン・トリムの終わり・正規化の目標・有効の
-/// 切り替え・構造の手・入力だけの変更）で、表示の窓をときどき動かし、キャッシュの上限 0・1 MiB・1 GiB で回す。入力は 3 回に
-/// 1 回、遅延の値（源の参照のチャンク。継ぎはぎ・refine が源の参照を共有として扱う道）にする（検証の直し）。
+/// ランダムな音声の文書とランダムな編集操作の列（引数・フェードの長さ・ループ点・ゲイン・トリムの終わり・正規化の目標・有効の
+/// 切り替え・構造の編集操作・入力だけの変更）で、表示の窓をときどき動かし、キャッシュの上限 0・1 MiB・1 GiB で回す。入力は 3 回に
+/// 1 回、遅延の値（ソースの参照のチャンク。継ぎはぎ・refine がソースの参照を共有として扱う経路）にする（検証後の修正）。
 fn audio_view_cases(engine: &Engine, seed: u64, cases: usize) -> AudioViewCounts {
     audio_view_cases_in(engine, seed, cases, false)
 }
 
-/// [`audio_view_cases`] の、`stateful` なら試験の状態を運ぶ操作を混ぜる版（M17 段 1。`engine` は試験用のエンジン）。
+/// [`audio_view_cases`] の、`stateful` なら試験の状態を運ぶ操作を混ぜるバージョン（M17 段 1。`engine` は試験用のエンジン）。
 fn audio_view_cases_in(
     engine: &Engine,
     seed: u64,
@@ -1125,7 +1125,7 @@ fn audio_view_cases_in(
                 .render_view(&next_plan, &fin, &mut cache, &req, Some(&prev), &NoMonitor)
                 .unwrap();
             let what = format!(
-                "種 {seed}・{case} {kind}（{area:?}）\n前 {}\n後 {}",
+                "シード {seed}・{case} {kind}（{area:?}）\n前 {}\n後 {}",
                 String::from_utf8_lossy(&g.to_canonical_json().unwrap()),
                 String::from_utf8_lossy(&next.to_canonical_json().unwrap())
             );
@@ -1149,7 +1149,7 @@ fn audio_view_cases_in(
             assert_eq!(
                 fresh.value.audio_valid(),
                 got.view.value().audio_valid(),
-                "{what}：表示の値は頼んだ区間のチャンクだけを持つ"
+                "{what}：表示の値は要求した区間のチャンクだけを持つ"
             );
             // 報告：前後を全体で描いた差を含み、推論と「前は無効で今は有効」の中にある
             match &got.changed {
@@ -1157,7 +1157,7 @@ fn audio_view_cases_in(
                 OutputChange::Samples(s) => {
                     check_contains(&want, &next_want, &Area::samples(s.clone()))
                         .unwrap_or_else(|m| panic!("{what}: 報告の外が変わった：{m}"));
-                    // 「前は無効で今は有効」は今の有効なチャンクの中（ここではそれで広げて確かめる）
+                    // 「前は無効で今は有効」は今の有効なチャンクの中（ここではそれで広げて確認する）
                     let mut guess = got.inferred.clone();
                     guess.union_with(&Area::samples(valid_spans(&got.view)));
                     assert!(
@@ -1225,12 +1225,12 @@ fn audio_view_equals_render_on_random_edit_sequences() {
     }
 }
 
-/// E38（M17 段 1）：試験の状態を運ぶ操作を混ぜた文書と手の列（表に入れない引数だけの手・表を解き直す手・上流の手）でも、
-/// 表示の経路の値は `render` と同じチャンクを持ち、報告は差を含み推論の中にある（`Prefix` の前の写し）。
+/// E38（M17 段 1）：試験の状態を運ぶ操作を混ぜた文書と編集操作の列（表に入れない引数だけの編集操作・表を解き直す編集操作・上流の編集操作）でも、
+/// 表示の経路の値は `render` と同じチャンクを持ち、報告は差を含み推論の中にある（`Prefix` の前の写像）。
 #[test]
 fn stateful_view_equals_render_on_random_edit_sequences() {
     let c = audio_view_cases_in(&stateful_engine(), 138, 30, true);
-    // 状態を運ぶ操作の上流の手は終わりまで変わりうる（`Prefix` の前の写し）ので、継ぎはぎは今の操作だけの網より少ない
+    // 状態を運ぶ操作の上流の編集操作は終わりまで変わりうる（`Prefix` の前の写像）ので、継ぎはぎは今の操作だけの網より少ない
     assert!(c.steps > 80 && c.patched > 5 && c.partial > 20, "{c:?}");
     for kind in ["iir_out", "params", "add", "replace"] {
         assert!(
@@ -1240,7 +1240,7 @@ fn stateful_view_equals_render_on_random_edit_sequences() {
     }
 }
 
-/// E38：ランダムな音声の手で、前後を全体で描いた差は推論（`Engine::delta`）に入る（E31 の音声版）。
+/// E38：ランダムな音声の編集操作で、前後を全体で描いた差は推論（`Engine::delta`）に入る（E31 の音声版）。
 #[test]
 fn audio_inferred_delta_contains_actual() {
     let engine = engine();
@@ -1280,7 +1280,7 @@ fn audio_inferred_delta_contains_actual() {
     assert!(checked > 50, "{checked}");
 }
 
-/// 決まった鎖（ゲイン → ループ点）と、表示の窓（チャンク 1 を含む区間）。
+/// 決まったチェーン（ゲイン → ループ点）と、表示の窓（チャンク 1 を含む区間）。
 fn loop_doc(lp: (u64, u64)) -> Graph {
     let mut g = Graph::new_single();
     g.push_linear("audio.gain", 1, json!({ "db": -1.5 }), 1)
@@ -1295,7 +1295,7 @@ fn loop_doc(lp: (u64, u64)) -> Graph {
     g
 }
 
-/// E38：ループ点だけの手は、標本の報告が空で `meta_changed` が真、表示のチャンクを前の表示と共有する。
+/// E38：ループ点だけの編集操作は、サンプルの報告が空で `meta_changed` が真、表示のチャンクを前の表示と共有する。
 #[test]
 fn loop_only_change_reports_no_samples() {
     let engine = engine();
@@ -1347,7 +1347,7 @@ fn loop_only_change_reports_no_samples() {
     }
 }
 
-/// E38：表示の値は頼んだ区間のチャンクしか持たない（窓を動かすと、前の窓のチャンクを持ち越さない）。
+/// E38：表示の値は要求した区間のチャンクしか持たない（窓を動かすと、前の窓のチャンクを持ち越さない）。
 #[test]
 fn audio_view_keeps_only_requested_chunks() {
     let engine = engine();
@@ -1396,8 +1396,8 @@ fn audio_view_keeps_only_requested_chunks() {
     assert_eq!((c.area.drawn_chunks, c.area.reused_chunks), (0, 1));
 }
 
-/// 検証の直し（M13 段 1）：継ぎはぎで描くチャンクが 64 を超える区間に散らばっても（区間（`Spans`）に直すと外接の区間に
-/// 畳まれる）、前の表示と共有するチャンクは描き直さず、量子化（TPDF。2 度当てると変わる）は描いたチャンクだけに当たる。
+/// 検証後の修正（M13 段 1）：継ぎはぎで描くチャンクが 64 を超える区間に散らばっても（区間（`Spans`）に変換すると外接の区間に
+/// 畳まれる）、前の表示と共有するチャンクは描き直さず、量子化（TPDF。2 度適用すると変わる）は描いたチャンクだけに該当する。
 /// 値は `render` と同じで、`reused_chunks` は実際に共有した数。表示の値の有効なチャンク（`audio_valid`）も畳まずに報告する。
 #[test]
 fn scattered_patches_keep_the_shared_chunks() {
@@ -1433,7 +1433,7 @@ fn scattered_patches_keep_the_shared_chunks() {
     });
     let plan = compile(&engine, &g, &input).unwrap();
     let (want, _) = render(&engine, &plan, &input, source).unwrap();
-    // 前の表示：チャンク 1, 3, …, 127 の中の 1 標本ずつ（64 区間）
+    // 前の表示：チャンク 1, 3, …, 127 の中の 1 サンプルずつ（64 区間）
     let mut spans = Spans::new();
     for k in (1..128u64).step_by(2) {
         spans.push(k * C + 5, k * C + 6);
@@ -1464,7 +1464,7 @@ fn scattered_patches_keep_the_shared_chunks() {
             64,
             "上限 {cap}：前の表示の有効なチャンクを畳まずに報告する"
         );
-        // 全体を頼む：共有するチャンク 64、描くチャンク 67（区間にすると 65 個で、畳まれる）
+        // 全体を要求する：共有するチャンク 64、描くチャンク 67（区間にすると 65 個で、畳まれる）
         let got = engine
             .render_view(
                 &plan,
@@ -1498,7 +1498,7 @@ fn scattered_patches_keep_the_shared_chunks() {
     }
 }
 
-/// E38（M13 段 1 の C11）：トリムの終わりだけを動かす手（縮める・伸ばす）は、尻（とフェードアウトの窓）だけを報告し、頭の
+/// E38（M13 段 1 の C11）：トリムの終わりだけを動かす編集操作（縮める・伸ばす）は、尻（とフェードアウトの窓）だけを報告し、先頭の
 /// チャンクは前の表示と共有する。値は `render` と同じ。
 #[test]
 fn trim_end_change_reports_the_tail() {
@@ -1556,7 +1556,7 @@ fn trim_end_change_reports_the_tail() {
                 s.spans()
                     .iter()
                     .all(|(a, b)| *a >= lo / C * C && *b <= new_len),
-                "{what}：尻の外を報告した {s:?}"
+                "{what}：末尾の外を報告した {s:?}"
             );
             assert!(got.area.reused_chunks >= 1, "{what}: {:?}", got.area);
             assert!(

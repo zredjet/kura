@@ -33,7 +33,7 @@ function toHex(buf: ArrayBuffer): string {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-/** f32 のビットの列 → Float32Array（NaN の中身も保つ）。 */
+/** f32 のビットの列 → Float32Array（NaN の内容も保つ）。 */
 function planeOf(bits: number[]): Float32Array<ArrayBuffer> {
   return new Float32Array(new Uint32Array(bits).buffer);
 }
@@ -53,7 +53,7 @@ function pcmOf(c: WavCase, planes = c.input): Omit<Pcm, 'frames' | 'channels'> {
   };
 }
 
-/** 書き換えた写し。 */
+/** 書き換えたコピー。 */
 function edited(hex: string, f: (v: DataView, buf: ArrayBuffer) => void): ArrayBuffer {
   const buf = fromHex(hex);
   f(new DataView(buf), buf);
@@ -104,7 +104,7 @@ describe('試聴の PCM（Rust と共有のベクタ）', () => {
   }
 });
 
-describe('試聴の PCM を読む：断るもの', () => {
+describe('試聴の PCM を読む：拒否するもの', () => {
   const f32 = caseOf('f32-mono-specials-odd-decoder');
   const i16 = caseOf('i16-stereo-loop');
   // i16-stereo-loop の並び：fmt は 12、kura は 36（本体は 44〜、L = 14）、data は 36 + 8 + 54 = 98
@@ -129,20 +129,20 @@ describe('試聴の PCM を読む：断るもの', () => {
     ['RIFF でない', edited(i16.hex, (v) => v.setUint8(0, 0x58))],
     ['24 ビットの整数', edited(i16.hex, (v) => v.setUint16(34, 24, true))],
     ['64 ビットの浮動小数', edited(f32.hex, (v) => v.setUint16(34, 64, true))],
-    ['知らない形式（拡張の fmt）', edited(i16.hex, (v) => v.setUint16(20, 0xfffe, true))],
+    ['未知の形式（拡張の fmt）', edited(i16.hex, (v) => v.setUint16(20, 0xfffe, true))],
     [`レートが ${MIN_RATE} 未満`, edited(i16.hex, (v) => v.setUint32(24, MIN_RATE - 1, true))],
     [`レートが ${MAX_RATE} を超える`, edited(i16.hex, (v) => v.setUint32(24, MAX_RATE + 1, true))],
     ['チャンネルが 0', edited(i16.hex, (v) => v.setUint16(22, 0, true))],
     ['ブロックが合わない', edited(i16.hex, (v) => v.setUint16(32, 2, true))],
     ['バイト毎秒が合わない', edited(i16.hex, (v) => v.setUint32(28, 1, true))],
-    ['kura の版が違う', edited(i16.hex, (v) => v.setUint16(KURA, 2, true))],
-    ['kura の印に知らないビット', edited(i16.hex, (v) => v.setUint32(KURA + 4, 3, true))],
+    ['kura のバージョンが違う', edited(i16.hex, (v) => v.setUint16(KURA, 2, true))],
+    ['kura のフラグに未知のビット', edited(i16.hex, (v) => v.setUint32(KURA + 4, 3, true))],
     [
       'ループの終わりが元の終わりを超える',
       edited(i16.hex, (v) => v.setBigUint64(KURA + 32, 11n, true)),
     ],
     ['ループの始まりが終わり以上', edited(i16.hex, (v) => v.setBigUint64(KURA + 24, 7n, true))],
-    ['印がないのにループの値がある', edited(i16.hex, (v) => v.setUint32(KURA + 4, 0, true))],
+    ['フラグがないのにループの値がある', edited(i16.hex, (v) => v.setUint32(KURA + 4, 0, true))],
     ['応答が元の終わりを超える', edited(i16.hex, (v) => v.setBigUint64(KURA + 16, 9n, true))],
     ['デコーダの識別子の長さが合わない', edited(i16.hex, (v) => v.setUint16(KURA + 2, 15, true))],
     ['デコーダの識別子が UTF-8 でない', edited(i16.hex, (v) => v.setUint8(KURA + 40, 0xff))],
@@ -170,14 +170,14 @@ describe('試聴の PCM を読む：断るもの', () => {
     });
   }
 
-  it('上限（浮動小数にしたときのバイト数）を超えるものは確保の前に断る', () => {
+  it('上限（浮動小数にしたときのバイト数）を超えるものは確保の前に拒否する', () => {
     const buf = fromHex(i16.hex);
     // 10 フレーム × 2 チャンネル × 4 バイト = 80
     expect(readPcmWav(buf, 80)).not.toBeNull();
     expect(readPcmWav(buf, 79)).toBeNull();
   });
 
-  it('知らないチャンクは読み飛ばす', () => {
+  it('未知のチャンクは読み飛ばす', () => {
     const base = new Uint8Array(fromHex(i16.hex));
     const extra = new Uint8Array([0x4c, 0x49, 0x53, 0x54, 3, 0, 0, 0, 1, 2, 3, 0]);
     const out = new Uint8Array(base.length + extra.length);
@@ -214,7 +214,7 @@ describe('試聴の PCM を書く', () => {
     expect(pcm?.planes[1]?.[3]).toBeNaN();
   });
 
-  it('チャンネルの長さがそろわない・知らないレートは書かない', () => {
+  it('チャンネルの長さがそろわない・未知のレートは書かない', () => {
     const info = { start: 0, total: 2, loop: null, decoder: '' };
     expect(() =>
       writePcmWav({

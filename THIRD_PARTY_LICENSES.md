@@ -1,7 +1,7 @@
 # 第三者のソフトウェアのライセンス
 
 Kura の配布物（Kura.app）に含まれる、第三者のソフトウェアのライセンス表記です。
-`pnpm run licenses` で生成しています。手で編集しないでください。
+`pnpm run licenses` で生成しています。手動で編集しないでください。
 
 二重ライセンスの依存は、`about.toml` の並びで先にあるライセンスを選んで載せています。
 yt-dlp・gallery-dl・ffmpeg・deno・mpv・Google Chrome などの外部ツールは Kura に同梱せず、

@@ -1,8 +1,8 @@
 //! メディアの種類と、拡張子からの種類・MIME の決め方（docs/architecture.md §6 の対応拡張子）。
 //!
 //! 拡張子・MIME・種類は kura-engine の形式の表（`kura_engine::codec::formats::FORMATS`）が正で、ここはそれを引くだけにする
-//! （ADR-140）。種類の文字列（items.kind）は `MediaKind::parse`（DB からは `FromSql`）を通して読み、`_ =>` の既定の枝で
-//! 黙って別の種類に落とさない。
+//! （ADR-140）。種類の文字列（items.kind）は `MediaKind::parse`（DB からは `FromSql`）を通して読み、`_ =>` の既定のブランチで
+//! 通知なしに別の種類に落とさない。
 
 use std::io::Read;
 use std::path::Path;
@@ -45,13 +45,13 @@ impl MediaKind {
         }
     }
 
-    /// DB の名前から読む（知らない名前は None）。
+    /// DB の名前から読む（未知の名前は None）。
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|k| k.as_str() == s)
     }
 
     /// 再生のキュー・スマートの候補に入るか（画像・動画・音楽）。フォント・3D はユニット・プレイリストに
-    /// 入れられるが、再生では飛ばす（M11 の決定 11）。
+    /// 入れられるが、再生ではスキップする（M11 の決定 11）。
     pub fn is_playable(self) -> bool {
         match self {
             Self::Image | Self::Video | Self::Audio => true,
@@ -177,7 +177,7 @@ pub fn format_id(ext: &str) -> Option<&'static str> {
 pub enum Rejected {
     /// 対応していない拡張子。
     Unsupported,
-    /// 拡張子は対応しているが、中身がその形式でない（`.ase` が Adobe の色見本など）。
+    /// 拡張子は対応しているが、内容がその形式でない（`.ase` が Adobe の色見本など）。
     NotThisFormat(&'static str),
     /// 先頭を読めなかった。
     Unreadable(String),
@@ -197,7 +197,7 @@ impl Rejected {
 /// 先頭のバイトで見分けるのに読む長さ。
 const HEAD_LEN: u64 = 6;
 
-/// 先頭のバイトで見分ける形式なら、その形式かを確かめる（純粋関数。見分けない形式はいつも Ok）。
+/// 先頭のバイトで見分ける形式なら、その形式かを確認する（純粋関数。見分けない形式はいつも Ok）。
 ///
 /// - aseprite（`.aseprite`・`.ase`）：先頭 4 バイトのファイルの長さのあとに、マジック 0xA5E0（リトルエンディアン）。
 ///   `.ase` は Adobe の色見本（Swatch Exchange。先頭が `ASEF`）と拡張子が重なるので、画像として並べない。
@@ -260,7 +260,7 @@ mod tests {
         assert_eq!(names(MediaKind::is_playable), ["image", "video", "audio"]);
         assert_eq!(names(MediaKind::needs_proxy), ["video", "audio"]);
         assert_eq!(names(MediaKind::has_duration), ["video", "audio"]);
-        // エンジンの種類はすべて写せる（網羅の From）
+        // エンジンの種類はすべて変換できる（網羅の From）
         for (item, name) in [
             (ItemKind::Image, "image"),
             (ItemKind::Video, "video"),

@@ -30,8 +30,8 @@ function messageOf(error: unknown): string {
 
 /**
  * 書き出しのシート（⌘⇧E・項目のメニュー。M15 段 6。design.md §3.1）：書き出し先（選ぶ…）・名前の規則・形式・JSON・名前の
- * 見本。書き出し先が登録したプロジェクトの中ならその持ち出しの既定を入れ（変えられる）、終わったら照らし直す。プロジェクトの
- * 外への書き出しは前回の名前と形式を覚える。
+ * 見本。書き出し先が登録したプロジェクトの中ならその持ち出しの既定を入れ（変えられる）、終わったら再照合する。プロジェクトの
+ * 外への書き出しは前回の名前と形式を保持する。
  */
 export function ExportSheet() {
   const entries = useExportSheetStore((s) => s.entries);
@@ -65,7 +65,7 @@ function Sheet({ entries }: { entries: number[] }) {
   const [formats, setFormats] = useState<ExportFormatsDto | null>(null);
   const [total, setTotal] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
-  // 選び直しの番号（古い照会の答えで新しい書き出し先を上書きしない）
+  // 選び直しの番号（古い照会の結果で新しい書き出し先を上書きしない）
   const picking = useRef(0);
 
   useEffect(() => {
@@ -85,7 +85,7 @@ function Sheet({ entries }: { entries: number[] }) {
   /**
    * 書き出し先を選ぶ。照会し終えてから書き出し先・プロジェクト・名前と形式を一度にそろえる。既定を入れ替えるのは、
    * プロジェクトが変わったとき（入る・出る・別のプロジェクトへ）だけ（同じプロジェクトの中・外同士なら、シートで変えた値を
-   * 残す。段 6 の検証の直し・利用者の決定）。照会に失敗したらプロジェクトの外として扱う。
+   * 残す。段 6 の検証後の修正・利用者の決定）。照会に失敗したらプロジェクトの外として扱う。
    */
   const choose = async () => {
     const picked = await pickExportFolder(ja.exporting.pickTitle);

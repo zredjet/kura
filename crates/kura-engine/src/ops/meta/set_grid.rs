@@ -80,7 +80,7 @@ impl Op for SetGrid {
             }
         };
         if let Some(g) = &p.grid {
-            // 大きさが決まっていなければ上限で確かめ、実行で確かめ直す
+            // 大きさが決まっていなければ上限で確認し、実行で再確認する
             let ok = match exact_size(w, h) {
                 Some(s) => fits(g, u64::from(s.w), u64::from(s.h)),
                 None => fits(g, w.max(), h.max()),
@@ -190,11 +190,11 @@ impl Op for SetGrid {
         base: Option<&Value>,
         cx: &mut ApplyCx<'_>,
     ) -> Option<Result<Applied, EngineError>> {
-        // 画素を読まない（メタデータ・パレットだけを変える）ので、描くタイルを入力から共有した値に `apply` を当てる
+        // 画素を読まない（メタデータ・パレットだけを変える）ので、描くタイルを入力から共有した値に `apply` を適用する
         Some(splice_value(inputs[0], tiles, base).and_then(|v| Self::apply(p, &[&v], cx)))
     }
 
-    // 段 10：プレビューの段（docs/editing.md §12.7）。画素は描かず、格子を段の座標で書く（2^k で割り切れない・段の入力に
+    // 段 10：プレビューのレベル（docs/editing.md §12.7）。画素は描かず、格子をレベルの座標で書く（2^k で割り切れない・レベルの入力に
     // 収まらない格子は消す）
     fn preview(_p: &SetGridParams) -> Preview {
         Preview::Skip

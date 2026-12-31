@@ -1,4 +1,4 @@
-//! GIF の読み口の試験。照合の相手は前の読み手（試験だけの `codec::gif_old`。gif クレート 0.14.2）。
+//! GIF のリーダーの試験。照合の相手は前のリーダー（試験だけの `codec::gif_old`。gif クレート 0.14.2）。
 
 use std::io::Cursor;
 
@@ -36,7 +36,7 @@ fn read(d: &dyn Decoder, bytes: &[u8], limits: &Limits) -> Result<(Shape, Value)
     .unwrap_or_else(|at| panic!("panic：{at}"))
 }
 
-/// 照らした数。
+/// 照合した数。
 #[derive(Debug, Default)]
 struct Tally {
     same: usize,
@@ -55,7 +55,7 @@ fn compare(bytes: &[u8], limits: &Limits, what: &str, t: &mut Tally) {
             assert!(ov == nv, "{what}：値が違う");
             t.same += 1;
         }
-        (Ok(_), Err(e)) => panic!("{what}：前は読めたのに断る：{e}"),
+        (Ok(_), Err(e)) => panic!("{what}：前は読めたのに拒否する：{e}"),
         (Err(_), Ok(_)) => t.newly_read += 1,
         (Err(_), Err(_)) => t.both_err += 1,
     }
@@ -104,7 +104,7 @@ fn random_gif(rng: &mut rand_chacha::ChaCha8Rng) -> FileGen {
     }
 }
 
-/// 乱数で作った正しい GIF は、前の読み手と同じ形と値。
+/// 乱数で作った正しい GIF は、前のリーダーと同じ形と値。
 #[test]
 fn generated_gifs_match_the_old_reader() {
     let mut rng = crate::determinism::rng(1);
@@ -157,7 +157,7 @@ fn mutated_gifs_match_the_old_reader() {
                 b.pop();
             }
             _ => {
-                // 拡張・知らないブロックを差し込む
+                // 拡張・未知のブロックを差し込む
                 let at = 13 + rng.next_u32() as usize % (b.len().saturating_sub(13)).max(1);
                 let ext: Vec<u8> = match rng.next_u32() % 5 {
                     0 => vec![0x21, 0xFE, 3, b'a', b'b', b'c', 0],
@@ -302,7 +302,7 @@ fn an_empty_first_sub_block_is_read_like_the_gif_crate() {
     assert!(old == new);
 }
 
-/// 前の読み手と同じく、表にない LZW の符号・知らないブロック・知らない拡張・GCE の長さの誤り・最小の符号の長さの範囲の外は誤り。
+/// 前のリーダーと同じく、表にない LZW の符号・未知のブロック・未知の拡張・GCE の長さのエラー・最小の符号の長さの範囲の外はエラー。
 #[test]
 fn malformed_streams_are_errors_as_before() {
     let g = FileGen::Gif {
@@ -332,10 +332,10 @@ fn malformed_streams_are_errors_as_before() {
     cases.push(("最小の符号の長さ", b));
     let mut b = full.clone();
     b.splice(at..at, [0x99]);
-    cases.push(("知らないブロック", b));
+    cases.push(("未知のブロック", b));
     let mut b = full.clone();
     b.splice(at..at, [0x21, 0x42, 1, 0, 0]);
-    cases.push(("知らない拡張", b));
+    cases.push(("未知の拡張", b));
     let mut b = full.clone();
     b.splice(at..at, [0x21, 0xF9, 3, 0, 0, 0, 0]);
     cases.push(("GCE の長さ", b));
@@ -345,11 +345,11 @@ fn malformed_streams_are_errors_as_before() {
     }
 }
 
-/// コーパス（手で回す。`KURA_GIF_CORPUS=<フォルダ> cargo test --release -p kura-engine --lib gif_corpus -- --ignored
-/// --nocapture`）：フォルダの下の .gif をすべて前の読み手と照らす。それぞれを切り詰めたもの（いくつかの位置）も照らす。
+/// コーパス（手動で実行する。`KURA_GIF_CORPUS=<フォルダ> cargo test --release -p kura-engine --lib gif_corpus -- --ignored
+/// --nocapture`）：フォルダの下の .gif をすべて前のリーダーと照合する。それぞれを切り詰めたもの（いくつかの位置）も照合する。
 #[test]
 #[ignore]
-// 手で回す確かめ：フォルダの場所（環境変数）と時間を読む。値には効かない
+// 手動で実行する確認：フォルダの場所（環境変数）と時間を読む。値には効かない
 #[allow(clippy::disallowed_methods)]
 fn gif_corpus_matches_the_gif_crate() {
     let Ok(root) = std::env::var("KURA_GIF_CORPUS") else {
@@ -417,12 +417,12 @@ fn gif_corpus_matches_the_gif_crate() {
     );
 }
 
-/// 壊したものの長い照らし（手で回す。`KURA_GIF_SOAK=<回数> KURA_GIF_CORPUS=<フォルダ> cargo test --release -p kura-engine
-/// --lib gif_soak -- --ignored --nocapture`）：コーパスと乱数の GIF を種に、`mutated_gifs_match_the_old_reader` と同じ壊し方で
-/// 照らす。前に読めたものは同じ値（インターレースのフレームを持つものの値の違いは、数えて出す）。
+/// 壊したものの長い照合（手動で実行する。`KURA_GIF_SOAK=<回数> KURA_GIF_CORPUS=<フォルダ> cargo test --release -p kura-engine
+/// --lib gif_soak -- --ignored --nocapture`）：コーパスと乱数の GIF をシードに、`mutated_gifs_match_the_old_reader` と同じ壊し方で
+/// 照合する。前に読めたものは同じ値（インターレースのフレームを持つものの値の違いは、数えて出す）。
 #[test]
 #[ignore]
-// 手で回す確かめ：回数とフォルダ（環境変数）を読む。値には効かない
+// 手動で実行する確認：回数とフォルダ（環境変数）を読む。値には効かない
 #[allow(clippy::disallowed_methods)]
 fn gif_soak() {
     let Some(n) = std::env::var("KURA_GIF_SOAK")
@@ -487,7 +487,7 @@ fn gif_soak() {
                     eprintln!("ZZDIFFER {i} {} バイト", b.len());
                 }
             }
-            (Ok(_), Err(e)) => panic!("{i}：前は読めたのに断る：{e}"),
+            (Ok(_), Err(e)) => panic!("{i}：前は読めたのに拒否する：{e}"),
             (Err(_), Ok(_)) => t.newly_read += 1,
             (Err(_), Err(_)) => t.both_err += 1,
         }
@@ -519,7 +519,7 @@ fn one_frame(local: bool) -> Vec<u8> {
     .unwrap()
 }
 
-/// 見直しの指摘：途中で切れた最初のフレームは、大域パレットでも届かなかった画素が透明（Indexed8 なら消す色を足す）。局所
+/// レビューの指摘：途中で切れた最初のフレームは、大域パレットでも届かなかった画素が透明（Indexed8 なら消す色を足す）。局所
 /// パレット（Rgba8）と同じ見え方。
 #[test]
 fn a_truncated_first_frame_leaves_transparent_pixels() {
@@ -540,7 +540,7 @@ fn a_truncated_first_frame_leaves_transparent_pixels() {
     }
 }
 
-/// 見直しの指摘：データが終わりまであるのに画素が足りないフレームは、前と同じく誤り（途中で切れたファイルだけを読む）。
+/// レビューの指摘：データが終わりまであるのに画素が足りないフレームは、前と同じくエラー（途中で切れたファイルだけを読む）。
 #[test]
 fn a_complete_frame_with_too_few_pixels_is_an_error() {
     let mut b = Vec::new();
@@ -558,9 +558,9 @@ fn a_complete_frame_with_too_few_pixels_is_an_error() {
     assert!(read(&GifCodec, &b, &limits).is_err());
 }
 
-/// 見直しの指摘：画面より大きなフレームの小さなファイルでも、フレーム全体の置き場を作らない（1 行ずつ展開する）。
+/// レビューの指摘：画面より大きなフレームの小さなファイルでも、フレーム全体のストアを作らない（1 行ずつ展開する）。
 #[test]
-// 時間で確かめる（値には効かない）
+// 時間で確認する（値には効かない）
 #[allow(clippy::disallowed_methods)]
 fn huge_frames_in_tiny_files_are_cheap() {
     let mut b = Vec::new();
@@ -574,7 +574,7 @@ fn huge_frames_in_tiny_files_are_cheap() {
     b.extend_from_slice(&[0x3B]);
     let limits = Limits::default();
     let s = std::time::Instant::now();
-    // データが終わりまであって画素が足りないので誤り。すぐに断る
+    // データが終わりまであって画素が足りないのでエラー。すぐに拒否する
     assert!(read(&GifCodec, &b, &limits).is_err());
     assert!(
         s.elapsed() < std::time::Duration::from_secs(5),
@@ -593,7 +593,7 @@ fn huge_frames_in_tiny_files_are_cheap() {
     assert!(r.is_err(), "途中のフレームのデータが足りない");
 }
 
-/// 見直しの指摘：ICC の拡張が 2 つあり前のものが上限を超えても、残った方が収まれば読む（前と同じ）。
+/// レビューの指摘：ICC の拡張が 2 つあり前のものが上限を超えても、残った方が収まれば読む（前と同じ）。
 #[test]
 fn only_the_remaining_icc_counts_against_the_limit() {
     let mut b = Vec::new();
@@ -623,7 +623,7 @@ fn only_the_remaining_icc_counts_against_the_limit() {
     assert_eq!(img.meta.icc.as_deref().map(Vec::len), Some(10));
 }
 
-/// 見直しの指摘：サブブロックの途中で切れても、届いたバイトの画素まで描く。
+/// レビューの指摘：サブブロックの途中で切れても、届いたバイトの画素まで描く。
 #[test]
 fn bytes_of_a_cut_sub_block_are_drawn() {
     let full = one_frame(true);

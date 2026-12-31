@@ -1,7 +1,7 @@
-//! 退役する読み手の移し替え（M16 段 5。`edit::retire`）の受け入れテスト。旧版の読み手を今の Ogg の読み手にした組で保存して
-//! 旧識別子の版を作り、組を今のもの（旧版は旧版の読み手）・旧版を除いたものに差し替えて確かめる。旧版の読み手は、段 9 までは
-//! symphonia の Ogg Vorbis（`ogg-vorbis-symphonia-dec/3`）、段 10 で外したあとは、今の Ogg Vorbis の読み手を別の識別子と
-//! 退役の印で包んだ試験の読み手（`kura_engine::testing::RenamedDecoder`）。どのテストも終わりに `assert_consistent` で締める。
+//! 退役する読み取り側の移し替え（M16 段 5。`edit::retire`）の受け入れテスト。旧バージョンの読み取り側を今の Ogg の読み取り側にした組で保存して
+//! 旧識別子のバージョンを作り、組を今のもの（旧バージョンは旧バージョンの読み取り側）・旧バージョンを除いたものに差し替えて確認する。旧バージョンの読み取り側は、段 9 までは
+//! symphonia の Ogg Vorbis（`ogg-vorbis-symphonia-dec/3`）、段 10 で外したあとは、今の Ogg Vorbis の読み取り側を別の識別子と
+//! 退役のフラグで包んだ試験の読み取り側（`kura_engine::testing::RenamedDecoder`）。どのテストも終わりに `assert_consistent` で締める。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -30,20 +30,20 @@ use crate::settings;
 
 const LEGACY: &str = "ogg-vorbis-retiring-test-dec/1";
 const CURRENT: &str = "ogg-vorbis-kura-dec/1";
-/// 退役する読み手（試験の 3 つ。[`now_set`]）：Ogg Vorbis・m4a の AAC・ADTS の AAC を、それぞれ今の読み手で包んだもの。
+/// 退役する読み取り側（試験の 3 つ。[`now_set`]）：Ogg Vorbis・m4a の AAC・ADTS の AAC を、それぞれ今の読み取り側で包んだもの。
 const RETIRING: [&str; 3] = [
     LEGACY,
     "m4a-aac-retiring-test-dec/1",
     "aac-adts-retiring-test-dec/1",
 ];
 
-/// 今の固定の組から、識別子 `of` の読み手を識別子 `id` で包んだ試験の旧版の読み手（`retiring` は退役の印）。
+/// 今の固定のセットから、識別子 `of` の読み取り側を識別子 `id` で包んだ試験の旧バージョンの読み取り側（`retiring` は退役のフラグ）。
 fn renamed(of: &str, id: &'static str, retiring: bool) -> Arc<dyn Decoder> {
     let inner = CodecSet::pinned().decoder_by_id(of).unwrap().clone();
     Arc::new(RenamedDecoder::new(inner, id, retiring))
 }
 
-/// 段 10 の前のアプリと同じ組：固定の組に、退役する読み手（[`RETIRING`]）を旧版として足したもの。
+/// 段 10 の前のアプリと同じ組：固定のセットに、退役する読み取り側（[`RETIRING`]）を旧バージョンとして足したもの。
 fn now_set() -> CodecSet {
     let mut set = CodecSet::pinned();
     for (of, id) in [
@@ -56,7 +56,7 @@ fn now_set() -> CodecSet {
     set
 }
 
-/// 8 kHz ステレオの雑音の Ogg Vorbis（自作の書き手の既定）。
+/// 8 kHz ステレオの雑音の Ogg Vorbis（自作のライターの既定）。
 fn ogg(seed: u64, frames: u64) -> Vec<u8> {
     let v = InputGen::AudioNoise {
         rate: 8_000,
@@ -72,7 +72,7 @@ fn ogg(seed: u64, frames: u64) -> Vec<u8> {
         .0
 }
 
-/// 固定の組（と試験の旧版の読み手）から識別子 `ids` のデコーダと WAV の書き手を取った組（旧版の読み手も今の版として足す）。
+/// 固定のセット（と試験の旧バージョンの読み取り側）から識別子 `ids` のデコーダと WAV のライターを取った組（旧バージョンの読み取り側も今のバージョンとして足す）。
 fn set_of(ids: &[&str]) -> CodecSet {
     let pinned = now_set();
     let mut set = CodecSet::default();
@@ -85,18 +85,18 @@ fn set_of(ids: &[&str]) -> CodecSet {
     set
 }
 
-/// 段 4 より前のアプリと同じ読み方：Ogg は旧版の読み手が今の読み手。
+/// 段 4 より前のアプリと同じ読み方：Ogg は旧バージョンの読み取り側が今の読み取り側。
 fn old_set() -> CodecSet {
     set_of(&[LEGACY, "wav-kura-dec/1", "anchor-kura-dec/1"])
 }
 
-/// 段 10 のあと：旧版の読み手を外した組。
+/// 段 10 のあと：旧バージョンの読み取り側を外した組。
 fn removed_set() -> CodecSet {
     set_of(&[CURRENT, "wav-kura-dec/1", "anchor-kura-dec/1"])
 }
 
-/// Ogg の読み手を 1 つも持たない組（アンカーの中身の WAV だけを読める）。試験の旧版の読み手は今の読み手を包んだもので値が
-/// 同じなので、外したあとの作り直しがアンカーから読んだこと（元を今の読み手で読み直していないこと）を、この組で確かめる。
+/// Ogg の読み取り側を 1 つも持たない組（アンカーの内容の WAV だけを読める）。試験の旧バージョンの読み取り側は今の読み取り側を包んだもので値が
+/// 同じなので、外したあとの作り直しがアンカーから読んだこと（元を今の読み取り側で読み直していないこと）を、この組で確認する。
 fn anchor_only_set() -> CodecSet {
     set_of(&["wav-kura-dec/1", "anchor-kura-dec/1"])
 }
@@ -107,7 +107,7 @@ fn swap(env: &Env, shared: &Arc<Mutex<CodecSet>>, set: CodecSet) {
     env.engine.reload_codecs();
 }
 
-/// 旧版の読み手の組で始める環境（`retire_hook` は移し替えの割り込み）。
+/// 旧バージョンの読み取り側の組で始める環境（`retire_hook` は移し替えの割り込み）。
 fn env_with(retire_hook: Option<RetireHook>) -> (Env, Arc<Mutex<CodecSet>>) {
     let shared = Arc::new(Mutex::new(old_set()));
     let env = Env::setup(
@@ -121,7 +121,7 @@ fn env_with(retire_hook: Option<RetireHook>) -> (Env, Arc<Mutex<CodecSet>>) {
     (env, shared)
 }
 
-/// Ogg のアイテムを足して、旧版の読み手の組で `edits` 回上書きする（出力は WAV）。（アイテム, 元のハッシュ）。
+/// Ogg のアイテムを追加して、旧バージョンの読み取り側の組で `edits` 回上書きする（出力は WAV）。（アイテム, 元のハッシュ）。
 fn legacy_item(env: &Env, seed: u64, edits: usize) -> (i64, [u8; 32]) {
     let (item, hash) = add_audio(&env.lib, &ogg(seed, 12_000), "ogg", &format!("音{seed}"));
     for k in 0..edits {
@@ -130,7 +130,7 @@ fn legacy_item(env: &Env, seed: u64, edits: usize) -> (i64, [u8; 32]) {
     (item, hash)
 }
 
-/// 版 `v` の行の ID。
+/// バージョン `v` の行の ID。
 fn version_id(lib: &Library, item: i64, v: i64) -> i64 {
     versions_of(lib, item)
         .into_iter()
@@ -139,7 +139,7 @@ fn version_id(lib: &Library, item: i64, v: i64) -> i64 {
         .id
 }
 
-/// 版 `v` の入力の記録とアンカーの行。
+/// バージョン `v` の入力の記録とアンカーの行。
 fn input_of(lib: &Library, item: i64, v: i64) -> (RecordedInput, Option<i64>) {
     let inputs = inputs_of(lib, version_id(lib, item, v));
     assert_eq!(inputs.len(), 1);
@@ -147,7 +147,7 @@ fn input_of(lib: &Library, item: i64, v: i64) -> (RecordedInput, Option<i64>) {
     (rec, inputs[0].anchor_id)
 }
 
-/// 移し替えのジョブを積み、動き終えるのを待つ。
+/// 移し替えのジョブを投入し、動き終えるのを待つ。
 fn run_retire(env: &Env) -> JobRecord {
     let id = env.jobs.enqueue(JobKind::Retire, "{}".into()).unwrap();
     assert!(env.jobs.wait_idle(WAIT));
@@ -158,7 +158,7 @@ fn done_mark(lib: &Library) -> Option<Vec<String>> {
     lib.db().read(|c| settings::get(c, DONE_KEY)).unwrap()
 }
 
-/// 版の入力の記録を `f` で書き換える（版の行 `vid` の入力 0）。
+/// バージョンの入力の記録を `f` で書き換える（バージョンの行 `vid` の入力 0）。
 fn rewrite_input(lib: &Library, vid: i64, f: impl FnOnce(&str) -> String + Send + 'static) {
     lib.db()
         .write(move |tx| {
@@ -176,9 +176,9 @@ fn rewrite_input(lib: &Library, vid: i64, f: impl FnOnce(&str) -> String + Send 
         .unwrap();
 }
 
-/// 旧版の読み手で読んだ版に、移し替えのジョブが 1 度だけアンカーを作り（同じ元の入力にまとめて結び付ける）、旧版の読み手を
-/// 外した組でも、ファイルを手放した版に戻せる（アンカーから作り直して同じ中身）。移したアンカーは元 × 読み方で探しても
-/// 見つからず、新しい保存は今の読み手で読む（利用者の決定）。2 回目は何もしない。
+/// 旧バージョンの読み取り側で読んだバージョンに、移し替えのジョブが 1 度だけアンカーを作り（同じ元の入力にまとめて結び付ける）、旧バージョンの読み取り側を
+/// 外した組でも、ファイルを手放したバージョンに戻せる（アンカーから作り直して同じ内容）。移したアンカーは元 × 読み方で探しても
+/// 見つからず、新しい保存は今の読み取り側で読む（利用者の決定）。2 回目は何もしない。
 #[test]
 fn legacy_versions_get_one_anchor_and_rebuild_after_the_reader_is_gone() {
     let (env, shared) = env_with(None);
@@ -188,7 +188,7 @@ fn legacy_versions_get_one_anchor_and_rebuild_after_the_reader_is_gone() {
         assert_eq!((rec.decoded.codec.as_str(), anchor), (LEGACY, None));
         assert!(rec.decoded.reproducible && rec.anchor.is_none());
     }
-    // 旧版の読み手の組の GC が版 1 を照らして手放す（作り直しは記録の読み手で読む）
+    // 旧バージョンの読み取り側の組の GC がバージョン 1 を照合して手放す（作り直しは記録の読み取り側で読む）
     gc_version(&env, item, 1);
     let v1 = versions_of(&env.lib, item)
         .into_iter()
@@ -199,7 +199,7 @@ fn legacy_versions_get_one_anchor_and_rebuild_after_the_reader_is_gone() {
         .map(|v| input_of(&env.lib, item, *v))
         .collect();
 
-    // 今の組（旧版は旧版の読み手）で移す
+    // 現在のセット（旧バージョンは旧バージョンの読み取り側）で移す
     swap(&env, &shared, now_set());
     let record = run_retire(&env);
     assert_done(&record);
@@ -225,7 +225,7 @@ fn legacy_versions_get_one_anchor_and_rebuild_after_the_reader_is_gone() {
         .unwrap();
     assert_eq!(rows.len(), 1);
     let key = anchors::retired_key(&DecodeOptions::default(), LEGACY).unwrap();
-    assert_eq!(rows[0].1, key.to_vec(), "鍵は退役の鍵");
+    assert_eq!(rows[0].1, key.to_vec(), "キーは退役のキー");
     let normal = anchors::options_digest(&DecodeOptions::default()).unwrap();
     assert!(
         env.lib
@@ -260,8 +260,8 @@ fn legacy_versions_get_one_anchor_and_rebuild_after_the_reader_is_gone() {
         (&json!(0), &json!(0))
     );
 
-    // 旧版の読み手を外した組：手放した版 1 に戻すとアンカーから作り直して同じ中身（Ogg の読み手のない組で、アンカーから
-    // 読んだことを確かめる）
+    // 旧バージョンの読み取り側を外した組：手放したバージョン 1 に戻すとアンカーから作り直して同じ内容（Ogg の読み取り側のない組で、アンカーから
+    // 読んだことを確認する）
     swap(&env, &shared, anchor_only_set());
     assert!(env.engine.codecs().decoder_by_id(LEGACY).is_none());
     assert!(env.engine.codecs().decoders_for("ogg").is_empty());
@@ -273,9 +273,9 @@ fn legacy_versions_get_one_anchor_and_rebuild_after_the_reader_is_gone() {
         (rec.decoded.codec.as_str(), anchor_id),
         (LEGACY, Some(anchor.id))
     );
-    // GC の照合も移したアンカーから作り直す（版 2 は版 3 に置き換えられて消し待ち）
+    // GC の照合も移したアンカーから作り直す（バージョン 2 はバージョン 3 に置き換えられて削除待ち）
     gc_version(&env, item, 2);
-    // 新しい保存は今の読み手で読む（移したアンカーを使わない）
+    // 新しい保存は今の読み取り側で読む（移したアンカーを使わない）
     swap(&env, &shared, removed_set());
     assert_done(&env.overwrite(item, audio_doc(-7.0, Some("wav"))));
     let (rec, anchor_id) = input_of(&env.lib, item, 4);
@@ -284,9 +284,9 @@ fn legacy_versions_get_one_anchor_and_rebuild_after_the_reader_is_gone() {
     assert_consistent(&env.lib);
 }
 
-/// 移せないもの（記録が読めない・値が違う・封の記録だけ違う・元のファイルがない）は触らずに理由ごとに数え、ほかは移す。誤り
-/// （読めない元）は失敗として数える。どちらが残っても印は置き（開くたびに読み直さない）、印を消す（`retired --again`）と次に
-/// 開いたときにまた積む。JSON として壊れた記録は対象にしない（問い合わせを止めない）。
+/// 移せないもの（記録が読めない・値が違う・封の記録だけ違う・元のファイルがない）は触らずに理由ごとに数え、ほかは移す。エラー
+/// （読めない元）は失敗として数える。どちらが残ってもフラグは置き（開くたびに読み直さない）、フラグを消す（`retired --again`）と次に
+/// 開いたときにまた投入する。JSON として壊れた記録は対象にしない（問い合わせを止めない）。
 #[test]
 fn left_and_failed_targets_are_counted_and_the_mark_is_set_anyway() {
     let (env, shared) = env_with(None);
@@ -305,7 +305,7 @@ fn left_and_failed_targets_are_counted_and_the_mark_is_set_anyway() {
         rec.decoded.value_digest = Digest([9; 32]);
         String::from_utf8(canonical(&rec).unwrap()).unwrap()
     });
-    // 値は同じで、封の読み取りの記録だけが違う（アンカーから読むときの照らしが記録の全体を比べる）
+    // 値は同じで、封の読み取りの記録だけが違う（アンカーから読むときの照合が記録の全体を比べる）
     rewrite_input(&env.lib, version_id(&env.lib, stamp, 1), |r| {
         let mut rec: RecordedInput = serde_json::from_str(r).unwrap();
         rec.decoded.tier = kura_engine::codec::Tier::Platform;
@@ -349,7 +349,7 @@ fn left_and_failed_targets_are_counted_and_the_mark_is_set_anyway() {
     assert_eq!(
         done_mark(&env.lib),
         Some(RETIRING.map(String::from).to_vec()),
-        "失敗・移せないものが残っても印を置く"
+        "失敗・移せないものが残ってもフラグを置く"
     );
     assert_eq!(
         retire::queue_on_open(env.lib.db(), &env.jobs, &RETIRING).unwrap(),
@@ -357,14 +357,14 @@ fn left_and_failed_targets_are_counted_and_the_mark_is_set_anyway() {
         "開くたびに読み直さない"
     );
 
-    // 元を直して印を消すと（`retired --again`）、次に開いたときに移す
+    // 元を修正してフラグを消すと（`retired --again`）、次に開いたときに移す
     std::fs::write(&broken_path, &broken_bytes).unwrap();
     std::fs::write(&missing_path, &missing_bytes).unwrap();
     retire::forget(env.lib.db()).unwrap();
     assert_eq!(done_mark(&env.lib), None);
     let id = retire::queue_on_open(env.lib.db(), &env.jobs, &RETIRING)
         .unwrap()
-        .expect("また積む");
+        .expect("また投入する");
     assert!(env.jobs.wait_idle(WAIT));
     let result = result_of(&env.jobs.get(id).unwrap());
     assert_eq!(
@@ -381,14 +381,14 @@ fn left_and_failed_targets_are_counted_and_the_mark_is_set_anyway() {
         done_mark(&env.lib),
         Some(RETIRING.map(String::from).to_vec())
     );
-    // 識別子の一覧が変われば（段を足した）また積む
+    // 識別子の一覧が変われば（段を足した）また投入する
     assert!(
         retire::queue_on_open(env.lib.db(), &env.jobs, &RETIRING[..1])
             .unwrap()
             .is_some()
     );
     assert!(env.jobs.wait_idle(WAIT));
-    // 数え上げ（kura-devtools）は残りを識別子 × 版のファイルの状態ごとに数える（壊れた JSON は数えない）
+    // 数え上げ（kura-devtools）は残りを識別子 × バージョンのファイルの状態ごとに数える（壊れた JSON は数えない）
     let left = env
         .lib
         .db()
@@ -421,14 +421,14 @@ fn left_and_failed_targets_are_counted_and_the_mark_is_set_anyway() {
     assert_consistent(&env.lib);
 }
 
-/// 元を共有する別のアイテム（同じ中身を取り込み直した）の入力は、先に作った移したアンカーに結び付ける（読み直さない）。読み取りの
-/// 記録が違う入力は、同じ鍵の別の記録のアンカーとして数え、結び付けない。
+/// 元を共有する別のアイテム（同じ内容を取り込み直した）の入力は、先に作った移したアンカーに結び付ける（読み直さない）。読み取りの
+/// 記録が違う入力は、同じキーの別の記録のアンカーとして数え、結び付けない。
 #[test]
 fn items_sharing_an_original_link_to_one_anchor() {
     let (env, shared) = env_with(None);
     let (a, source) = legacy_item(&env, 41, 1);
     let bytes = std::fs::read(env.lib.layout().content_path(&source, "ogg")).unwrap();
-    // A の頭は WAV になったので、同じ中身を別のアイテムとして取り込める
+    // A のヘッドは WAV になったので、同じ内容を別のアイテムとして取り込める
     let (c, c_source) = add_audio(&env.lib, &bytes, "ogg", "C");
     assert_eq!(c_source, source);
     assert_done(&env.overwrite(c, audio_doc(-4.0, Some("wav"))));
@@ -455,7 +455,7 @@ fn items_sharing_an_original_link_to_one_anchor() {
 }
 
 /// 置いたあと・載せる前に落ちたら、アンカーの行はなく、置いたファイルと予告は開くときの照合（`settle_pending`）が片付ける。
-/// 印を消してやり直すと移す。
+/// フラグを消してやり直すと移す。
 #[test]
 fn a_crash_after_placing_is_settled_on_open() {
     let shared = Arc::new(Mutex::new(old_set()));
@@ -484,7 +484,10 @@ fn a_crash_after_placing_is_settled_on_open() {
             .count()
     };
     let placed = wavs(&env.lib);
-    assert!(placed >= 2, "版の WAV と、置いたアンカー（{placed}）");
+    assert!(
+        placed >= 2,
+        "バージョンの WAV と、置いたアンカー（{placed}）"
+    );
     // 開くときの照合
     assert_eq!(
         crate::library::ledger::settle_pending(env.lib.db(), env.lib.layout()).unwrap(),
@@ -500,7 +503,7 @@ fn a_crash_after_placing_is_settled_on_open() {
     assert_consistent(&env.lib);
 }
 
-/// ディスクの空きが足りなければジョブを失敗にし、印を置かない（次に開いたときにまた積む）。空きができれば移す。
+/// ディスクの空きが足りなければジョブを失敗にし、フラグを置かない（次に開いたときにまた投入する）。空きができれば移す。
 #[test]
 fn no_space_fails_the_job_and_leaves_the_mark_unset() {
     let (env, shared) = env_with(None);
@@ -525,7 +528,7 @@ fn no_space_fails_the_job_and_leaves_the_mark_unset() {
     assert_consistent(&env.lib);
 }
 
-/// 版の入力がひとつもないライブラリは、積まずに印だけ置く。退役する識別子がなければ何もしない。
+/// バージョンの入力がひとつもないライブラリは、投入せずにフラグだけ置く。退役する識別子がなければ何もしない。
 #[test]
 fn an_empty_library_only_sets_the_mark() {
     let (env, _) = env_with(None);
@@ -548,7 +551,7 @@ fn an_empty_library_only_sets_the_mark() {
     );
 }
 
-/// 1 件目のあと・2 件目の前で一度だけ止まる割り込み。止まったら `reached` に知らせ、`go` を待つ。
+/// 1 件目のあと・2 件目の前で一度だけ止まる割り込み。止まったら `reached` に通知し、`go` を待つ。
 fn pause_before(second: Arc<Mutex<i64>>) -> (RetireHook, mpsc::Receiver<()>, mpsc::Sender<()>) {
     let (reached_tx, reached_rx) = mpsc::channel::<()>();
     let (go_tx, go_rx) = mpsc::channel::<()>();
@@ -565,8 +568,8 @@ fn pause_before(second: Arc<Mutex<i64>>) -> (RetireHook, mpsc::Receiver<()>, mps
     (hook, reached_rx, go_tx)
 }
 
-/// 1 件ごとに一時停止・中止を見て止まり、続けるとカーソルの次から移す（数は前回の分を引き継ぐ）。中止すると、それまでの数を
-/// 結果に残し、移し終えた印を置かない。
+/// 1 件ごとに一時停止・中止を見て止まり、続けるとカーソルの次から移す（数は前回の値を引き継ぐ）。中止すると、それまでの数を
+/// 結果に残し、移し終えたフラグを置かない。
 #[test]
 fn pauses_resume_from_the_cursor_and_cancels_keep_the_mark_unset() {
     for cancel in [false, true] {
@@ -605,7 +608,7 @@ fn pauses_resume_from_the_cursor_and_cancels_keep_the_mark_unset() {
             assert!(env.jobs.wait_idle(WAIT));
             let record = env.jobs.get(id).unwrap();
             assert_done(&record);
-            assert_eq!(result_of(&record)["anchored"], 2, "前回の分を引き継ぐ");
+            assert_eq!(result_of(&record)["anchored"], 2, "前回の値を引き継ぐ");
             assert!(input_of(&env.lib, b, 1).1.is_some());
             assert!(done_mark(&env.lib).is_some());
         }
@@ -613,7 +616,7 @@ fn pauses_resume_from_the_cursor_and_cancels_keep_the_mark_unset() {
     }
 }
 
-/// 読んで照らしている間にゴミ箱を空にして版がなくなったら、アンカーの行を足さず、置いたファイルと予告を片付ける（参照されない
+/// 読んで照合している間にゴミ箱を空にしてバージョンがなくなったら、アンカーの行を足さず、置いたファイルと予告を片付ける（参照されない
 /// アンカーを残さない）。
 #[test]
 fn versions_gone_while_reading_leave_no_anchor() {
@@ -657,8 +660,8 @@ fn versions_gone_while_reading_leave_no_anchor() {
     assert_consistent(&env.lib);
 }
 
-/// 対象の走査は版の入力の主キーの範囲で引く（記録の識別子は行ごとに見る。印が置かれるまでの一度きりの全件の走査。
-/// docs/data-model.md §4）。結び付けの行は版の行の item_id の索引で引く。
+/// 対象の走査はバージョンの入力の主キーの範囲で引く（記録の識別子は行ごとに見る。フラグが置かれるまでの一度きりの全件の走査。
+/// docs/data-model.md §4）。結び付けの行はバージョンの行の item_id の索引で引く。
 #[test]
 fn target_queries_use_the_primary_key() {
     let conn = crate::db::test_conn();

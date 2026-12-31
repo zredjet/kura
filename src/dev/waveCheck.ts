@@ -3,15 +3,15 @@
  * 設計 §2.13、docs/architecture.md §13）。結果は console.warn と `bench_report` に出す。
  *
  * 1. 継ぎ目（`edit-seam`）：続けて置いた区間（ループの折り返しも）を OfflineAudioContext で描き、PCM をつないだものと
- *    1 標本ずつ照らす（`seamCheck.ts` の `runEditorSeamCheck`）。食い違いが 0 であること。44.1・48・96 kHz の音声で。
- * 2. 交差フェード（`edit-crossfade`）：手のあとの差し替えで、前後 20 ms の標本の跳びが T で切り替えたときより小さい。
+ *    1 サンプルずつ照合する（`seamCheck.ts` の `runEditorSeamCheck`）。食い違いが 0 であること。44.1・48・96 kHz の音声で。
+ * 2. 交差フェード（`edit-crossfade`）：編集操作のあとの差し替えで、前後 20 ms のサンプルの跳びが T で切り替えたときより小さい。
  * 3. 60 分の描画（`edit-wave`）：続けてパン・ズームしたときの 1 フレームの描く時間（p95 ≤ 16.7 ms）・取ったタイルの数・
- *    手元の表の大きさ。30 分以上の音声を開いて段が届いたら 1 回、ほかは devtools で `__kuraWaveCheck()`。WebContent の
+ *    手元の表の大きさ。30 分以上の音声を開いてレベルが届いたら 1 回、ほかは devtools で `__kuraWaveCheck()`。WebContent の
  *    メモリは WebKit から読めないので、測っている間に `footprint -p <WebContent の pid>` か アクティビティモニタで見る。
- * 4. 往復（`edit-roundtrip`）：手を含む `edit_step` を送ってから表示が届くまでと、PCM 1 チャンクの取得（NFR-11 の 50 ms）。
- *    20 回ごとにまとめて出す（gain・fade・ループ点の手を試す）。
- * 5. 文脈（`edit-context`）：鳴らしている間に devtools で `__kuraContextCheck()`：効果音・試聴がほかのレートで文脈を
- *    作っても（3 つ作る）、エディタの文脈が閉じられない（使用中の印がある・プールに残っている）。
+ * 4. 往復（`edit-roundtrip`）：編集操作を含む `edit_step` を送ってから表示が届くまでと、PCM 1 チャンクの取得（NFR-11 の 50 ms）。
+ *    20 回ごとにまとめて出す（gain・fade・ループ点の編集操作を試す）。
+ * 5. コンテキスト（`edit-context`）：鳴らしている間に devtools で `__kuraContextCheck()`：効果音・試聴がほかのレートでコンテキストを
+ *    作っても（3 つ作る）、エディタのコンテキストが閉じられない（使用中のフラグがある・プールに残っている）。
  * 6. スペクトログラム（`edit-spectrogram`。M17 段 8）：面を出して devtools で `__kuraSpectrogramCheck()`：続けてパン・ズーム
  *    したときの 1 フレームの描く時間（波形の面と下の面の合計。p95 ≤ 16.7 ms）・描いたタイルの数・タイル 1 枚を塗る時間・
  *    取ったタイル。タイルを取る時間は `edit-fetch`（kind: spec）に出す。
@@ -19,7 +19,7 @@
  *    スペクトル `edit-spectrum`・スペクトログラム `edit-spectrogram`）を回す。
  * 8. ダイナミクス（`edit-dynamics`。M18 段 6、NFR-26）：コンプレッサー・リミッターを選んでいれば、⌃⌥⇧M で面の点検に続けて
  *    回す（devtools では `__kuraDynamicsCheck()`）。再生しながらの右パネルの曲線とメーターの 1 回の描画と、伝達の曲線の
- *    ドラッグ（仮の値の手の往復と、ポインタが動いてから曲線と点を描き終えるまで・次の描く時刻に間に合わなかった回）。波形の
+ *    ドラッグ（仮の値の編集操作の往復と、ポインタが動いてから曲線と点を描き終えるまで・次の描く時刻に間に合わなかった回）。波形の
  *    `edit-wave` には、圧縮量の重ね（`WaveScene.gr`）を描いた回の数を出す。
  */
 
@@ -49,7 +49,7 @@ import { stats } from './tileCheck';
 
 /** 1 回のまとめに使う数。 */
 const BATCH = 20;
-/** 継ぎ目を照らす回数の上限（1 回の起動で）。 */
+/** 継ぎ目を照合する回数の上限（1 回の起動で）。 */
 const MAX_SEAM_CHECKS = 6;
 /** 1 つの窓にためる区間の数。 */
 const RUN_SEGMENTS = 6;
@@ -64,12 +64,12 @@ function send(name: string, value: unknown): void {
   void commands.benchReport(name, json).catch(() => undefined);
 }
 
-/** 文書を変える手か（往復を測る手）。 */
+/** 文書を変える編集操作か（往復を測る編集操作）。 */
 function docStep(step: EditStepDto): boolean {
   return step.type !== 'seal' && step.type !== 'preview' && step.type !== 'cancelPreview';
 }
 
-/** 手の種類の名前（往復のまとめの内訳）。 */
+/** 編集操作の種類の名前（往復のまとめの内訳）。 */
 export function stepKind(steps: readonly EditStepDto[]): string {
   const s = steps.find(docStep) ?? steps[0];
   if (!s) return 'view';
@@ -83,7 +83,7 @@ export class RoundTrips {
   private readonly started = new Map<number, { t: number; kind: string }>();
   private samples: { kind: string; ms: number }[] = [];
 
-  /** 手を含む要求を送った。 */
+  /** 編集操作を含む要求を送った。 */
   sent(seq: number, kind: string, t: number): void {
     this.started.set(seq, { t, kind });
   }
@@ -174,21 +174,21 @@ export async function runWaveBench(c: WaveController, frames = BENCH_FRAMES): Pr
 }
 
 /**
- * 鳴らしている間に、ほかのレートで文脈を作っても、エディタの文脈が閉じられないか。判定はプールに同じ文脈が残っているか
- * で行う（追い出した文脈の close は待たないので、直後の `state` はまだ 'closed' にならない。WebKit で確かめた）。
+ * 鳴らしている間に、ほかのレートでコンテキストを作っても、エディタのコンテキストが閉じられないか。判定はプールに同じコンテキストが残っているか
+ * で行う（追い出したコンテキストの close は待たないので、直後の `state` はまだ 'closed' にならない。WebKit で確認した）。
  */
 export function contextCheck(player: EditorPlayer): unknown {
   const ctx = player.context as ({ sampleRate: number; state?: string } & ContextLike) | null;
   if (!ctx || !player.playing) return { playing: false };
   const pool = audioRuntime().pool;
   const rate = ctx.sampleRate;
-  // 効果音（装置のレート）・試聴（ほかのレート）が文脈を作るまね
+  // 効果音（装置のレート）・試聴（ほかのレート）がコンテキストを作る動作のまね
   for (const r of [22_050, 96_000, undefined]) {
     if (r === rate) continue;
     try {
       pool.get(r);
     } catch {
-      // そのレートの文脈を作れない
+      // そのレートのコンテキストを作れない
     }
   }
   return {
@@ -295,12 +295,12 @@ export async function runSpectrogramBench(
 export const DRAG_FRAMES = 120;
 /** 曲線のドラッグの振れ幅（CSS px）。 */
 const DRAG_AMPLITUDE = 24;
-/** 点検が送るポインタの番号（手のマウスと混ざらない）。 */
+/** 点検が送るポインタの番号（編集操作のマウスと混ざらない）。 */
 const DRAG_POINTER = 9_001;
 /** 描き終わりを待つ描く時刻の数の上限（間に合わなかった回）。 */
 const LATE_FRAMES = 30;
 
-/** 曲線のドラッグで押した所からずらす量（CSS px。左右に 2 往復。純粋な関数）。 */
+/** 曲線のドラッグで押した位置からずらす量（CSS px。左右に 2 往復。純粋な関数）。 */
 export function dragOffsets(n: number, amplitude = DRAG_AMPLITUDE): number[] {
   return Array.from({ length: n }, (_, i) => {
     const x = Math.round(amplitude * Math.sin((4 * Math.PI * (i + 1)) / Math.max(1, n)));
@@ -310,7 +310,7 @@ export function dragOffsets(n: number, amplitude = DRAG_AMPLITUDE): number[] {
 }
 
 /**
- * 仮の値の手（`preview`）の往復（曲線のドラッグの間だけ。M18 段 6）：送った番号から、その番号かあとの番号の表示が届く
+ * 仮の値の編集操作（`preview`）の往復（曲線のドラッグの間だけ。M18 段 6）：送った番号から、その番号かあとの番号の表示が届く
  * まで。あとの番号の表示が先に届いたら、前の番号は追い越された（表示を待たない）ものとして数える。
  */
 export class PreviewTrips {
@@ -372,7 +372,7 @@ function pointer(type: string, x: number, y: number): PointerEvent {
 /**
  * 伝達の曲線のドラッグを送って測る（しきい値の点・リミッターの点を左右に。最後は pointercancel で仮の値を捨てる：文書を
  * 変えない）。1 描く時刻に 1 回動かし、次の描く時刻までに曲線と点を DOM に入れ終えたか（`late`）と、その時間を数える。
- * 曲線が外された・ドラッグが失われた（esc・ほかのノードを選んだ・手で掴んだ）ら、そこで打ち切る（`aborted`）。
+ * 曲線が外された・ドラッグが失われた（esc・ほかのノードを選んだ・手動でつかんだ）ら、そこで打ち切る（`aborted`）。
  */
 async function runCurveDrag(
   target: { node: number; op: 'audio.compress' | 'audio.limit' },
@@ -392,7 +392,7 @@ async function runCurveDrag(
   let missed = 0;
   let aborted: 'detached' | 'lost' | null = null;
   let moved = 0;
-  // 測りの口が書く所（動かすたびに空にする）
+  // 計測の関数が書く箇所（動かすたびに空にする）
   const drawn: { ms: number | null } = { ms: null };
   dynamicsProbe.curve = (ms) => {
     drawn.ms = ms;
@@ -523,9 +523,9 @@ export function createAudioCheck(): AudioCheck {
   type Parts = Parameters<AudioCheck['attach']>[0];
   let parts: Parts | null = null;
   let onKey: ((e: KeyboardEvent) => void) | null = null;
-  // 点検が走っている間は次を受けない（開き直しをまたいでも二重に走らせない。キー・devtools・自動の測りで 1 つ）
+  // 点検が走っている間は次を受けない（開き直しをまたいでも二重に走らせない。キー・devtools・自動の計測で 1 つ）
   let running = false;
-  // 曲線のドラッグの間だけ、仮の値の手の往復をためる（M18 段 6）
+  // 曲線のドラッグの間だけ、仮の値の編集操作の往復をためる（M18 段 6）
   let trips: PreviewTrips | null = null;
 
   const runOne = (name: CheckName, p: Parts): Promise<unknown> => {
@@ -558,7 +558,7 @@ export function createAudioCheck(): AudioCheck {
       (error: unknown) =>
         send(name, { error: error instanceof Error ? error.message : String(error) }),
     );
-  /** 点検を順に回す（走っている間は受けない：測りの口・合成のポインタを分け合わない）。 */
+  /** 点検を順に回す（走っている間は受けない：計測の関数・合成のポインタを分け合わない）。 */
   const runChecks = async (names: readonly CheckName[], p: Parts): Promise<void> => {
     if (running) return;
     running = true;
@@ -629,7 +629,7 @@ export function createAudioCheck(): AudioCheck {
       trips?.shown(seq, performance.now());
       const done = roundTrips.shown(seq, performance.now());
       if (done) send('edit-roundtrip', done);
-      // 長い音声を開いて段が届いたら 1 回、描画を測る（面の大きさが決まるのを待つ）
+      // 長い音声を開いてレベルが届いたら 1 回、描画を測る（面の大きさが決まるのを待つ）
       if (
         !benched &&
         parts &&

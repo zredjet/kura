@@ -35,7 +35,7 @@ export type {
 };
 
 /**
- * 選んだもの（一覧の ID）を `dest` に書き出すジョブを積む（ジョブの ID）。`options` を省けば M9 と同じ
+ * 選んだもの（一覧の ID）を `dest` に書き出すジョブを投入する（ジョブの ID）。`options` を省けば M9 と同じ
  * （元の名前・形式はそのまま・`kura-export.json` を添える）。
  */
 export function startExport(
@@ -55,7 +55,7 @@ export function exportFormats(entries?: number[] | null): Promise<ExportFormatsD
 }
 
 /**
- * 選んだもの（一覧の ID。ユニットは印付き）の書き出す名前と形式の見本（書き出しのジョブと同じ並び・番号・ユニットの
+ * 選んだもの（一覧の ID。ユニットはフラグ付き）の書き出す名前と形式の見本（書き出しのジョブと同じ並び・番号・ユニットの
  * フォルダ。先頭の 50 件と、書き出す件数）。
  */
 export function previewExportNames(

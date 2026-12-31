@@ -272,7 +272,7 @@ pub async fn near_dup_status(
     blocking(move || exec_status(&session)).await
 }
 
-/// 知覚ハッシュ計算のバックフィルジョブを積む（すでに待機中・実行中なら false）。
+/// 知覚ハッシュ計算のバックフィルジョブを投入する（すでに待機中・実行中なら false）。
 #[tauri::command]
 #[specta::specta]
 pub async fn near_dup_start_backfill(

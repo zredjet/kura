@@ -1,15 +1,15 @@
-//! アプリの道のベンチ（M12 の段 6。requirements.md の NFR-11〜13・17、docs/editing.md §16、architecture.md §13）。
+//! アプリの経路のベンチ（M12 の段 6。requirements.md の NFR-11〜13・17、docs/editing.md §16、architecture.md §13）。
 //!
-//! M10 の `bench edit` はエンジンの中（`Engine::render_view`・一括の `render`）だけを測る。ここでは M12 で足したアプリの道を、
-//! アプリと同じ部品（`LibrarySession`・`EngineServices`・アプリのコーデックの組・取り込みのジョブ・保存のジョブ）で測る：
+//! M10 の `bench edit` はエンジンの中（`Engine::render_view`・一括の `render`）だけを測る。ここでは M12 で足したアプリの経路を、
+//! アプリと同じ部品（`LibrarySession`・`EngineServices`・アプリのコーデックセット・取り込みのジョブ・保存のジョブ）で測る：
 //!
-//! - `bench editor`（[`editor`]）：`edit::editor` の 1 手（`step`：手を受けて、表示の値と変わったタイルの一覧ができるまで）と、
-//!   kura:// の `/edit` のタイルの書き出し（`tile::serve`。RGBA8 と PNG）。NFR-17 の取り置き・使用量の戻りと、24MP を開いた
+//! - `bench editor`（[`editor`]）：`edit::editor` の 1 操作（`step`：編集操作を受けて、表示の値と変わったタイルの一覧ができるまで）と、
+//!   kura:// の `/edit` のタイルの書き出し（`tile::serve`。RGBA8 と PNG）。NFR-17 の予約枠・使用量の戻りと、24MP を開いた
 //!   ときの最大の使用量も。
-//! - `bench save`（[`save`]）：保存のジョブの全体（`start_save` → ジョブ → 描く → 書く → 置く → コミット → Done の知らせ）。
+//! - `bench save`（[`save`]）：保存のジョブの全体（`start_save` → ジョブ → 描く → 書く → 置く → コミット → Done の通知）。
 //!
 //! どちらも新しいライブラリを `--work` の下に作り（利用者のライブラリには触れない）、入力は ChaCha8 と整数だけで作る
-//! （`InputGen`・`testing::bench::cases`。M10 の bench edit と同じ文書・同じ手）。測り終えたらライブラリを消す（`--keep` で残す）。
+//! （`InputGen`・`testing::bench::cases`。M10 の bench edit と同じ文書・同じ編集操作）。計測し終えたらライブラリを消す（`--keep` で残す）。
 //! 画面（IPC・WebKit）は含めない。
 
 pub(crate) mod batch;
@@ -37,7 +37,7 @@ const MIB: u64 = 1 << 20;
 /// ジョブが動き終えるのを待つ上限。
 const SETTLE: Duration = Duration::from_secs(1800);
 
-/// プレビュー・一括のプールの大きさを決めたエンジンの部品（予算・コーデックの組はアプリと同じ：物理メモリから・
+/// プレビュー・一括のプールの大きさを決めたエンジンの部品（予算・コーデックセットはアプリと同じ：物理メモリから・
 /// `crate::app_codecs`）。
 pub(crate) struct BenchFactory {
     pub preview: usize,
@@ -64,19 +64,19 @@ impl EngineFactory for BenchFactory {
     }
 }
 
-/// アプリと同じ渡しもの（ImageIO のメディア・アプリのコーデックの組）で、プールの大きさだけを決めたもの。
+/// アプリと同じ渡しもの（ImageIO のメディア・アプリのコーデックセット）で、プールの大きさだけを決めたもの。
 pub(crate) fn services(preview: usize, bulk: usize) -> Services {
     Services::new(kura_mac::media_backend()).with_engine(Arc::new(BenchFactory { preview, bulk }))
 }
 
-/// 保存・一括のジョブの知らせ（動き始め・終わり）の時刻。
+/// 保存・一括のジョブの通知（動き始め・終わり）の時刻。
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Seen {
     pub running: Option<Instant>,
     pub end: Option<(Instant, JobState, Option<String>, Option<String>)>,
 }
 
-/// 保存のジョブの知らせを受けて時刻を覚える（`EventSink`）。
+/// 保存のジョブの通知を受けて時刻を保持する（`EventSink`）。
 #[derive(Default)]
 pub(crate) struct Recorder {
     seen: Mutex<BTreeMap<JobId, Seen>>,
@@ -84,7 +84,7 @@ pub(crate) struct Recorder {
 }
 
 impl Recorder {
-    /// ライブラリに渡す知らせの口（保存・一括のジョブだけ覚える）。
+    /// ライブラリに渡す通知の API（保存・一括のジョブだけ保持する）。
     pub fn sink(self: &Arc<Self>) -> EventSink {
         let me = self.clone();
         Arc::new(move |e: JobEvent| {
@@ -105,7 +105,7 @@ impl Recorder {
         })
     }
 
-    /// ジョブ `id` が終わるまで待って、知らせの時刻を返す。
+    /// ジョブ `id` が終わるまで待って、通知の時刻を返す。
     pub fn wait(&self, id: JobId, timeout: Duration) -> Result<Seen, String> {
         let deadline = Instant::now() + timeout;
         let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
@@ -128,7 +128,7 @@ impl Recorder {
     }
 }
 
-/// ジョブが動き終えるまで待つ（取り込みのあとに積まれるサムネイル・解析、保存のあとの GC まで。2 回続けて空なら終わり）。
+/// ジョブが動き終えるまで待つ（取り込みのあとに投入されるサムネイル・解析、保存のあとの GC まで。2 回続けて空なら終わり）。
 pub(crate) fn settle(session: &LibrarySession) -> Result<(), String> {
     for _ in 0..2 {
         if !session.jobs().wait_idle(SETTLE) {
@@ -168,7 +168,7 @@ pub(crate) fn import_all(
         .map_err(|e| e.to_string())
 }
 
-/// 値を `format`（`png`・`jpeg`）で書いて `path` に置く（アプリのコーデックの組。JPEG は q90）。
+/// 値を `format`（`png`・`jpeg`）で書いて `path` に置く（アプリのコーデックセット。JPEG は q90）。
 pub(crate) fn write_value(
     codecs: &CodecSet,
     value: &Value,
@@ -186,7 +186,7 @@ pub(crate) fn write_value(
     std::fs::write(path, bytes).map_err(|e| format!("{} を書けません: {e}", path.display()))
 }
 
-/// 新しい作業の場所（`<work>/<name>-<pid>`。もうあれば断る：利用者のライブラリを指さないため）。
+/// 新しい作業の場所（`<work>/<name>-<pid>`。もうあれば拒否する：利用者のライブラリを指さないため）。
 pub(crate) fn fresh_dir(work: &Path, name: &str) -> Result<PathBuf, String> {
     std::fs::create_dir_all(work).map_err(|e| format!("{} を作れません: {e}", work.display()))?;
     let dir = work.join(format!("{name}-{}", std::process::id()));
@@ -268,7 +268,7 @@ pub(crate) fn write_report(
     Ok(())
 }
 
-/// GC の時計（8 日進め、バックアップを数えない）：置き換えたばかりの版のファイルを片付けさせて、途中の版に戻すときの作り直し
+/// GC の時計（8 日進め、バックアップを数えない）：置き換えたばかりのバージョンのファイルを片付けさせて、途中のバージョンに戻すときの作り直し
 /// を測るため（bench save だけ。アプリはいつも本物の時計）。
 pub(crate) fn shifted_gc_clock() -> GcClock {
     const SHIFT: i64 = 8 * 24 * 60 * 60 * 1000;

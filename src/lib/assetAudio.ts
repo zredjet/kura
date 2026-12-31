@@ -1,10 +1,10 @@
 /**
- * 素材の音を鳴らす口（docs/design.md §3.1）：ループの試聴（Audition）と、選んだ短い音声の即再生（SfxPlayer）。
- * Web Audio には差し替えられる口（ContextLike）の向こうで触る（jsdom に AudioContext がないので、テストは偽物で回す）。
+ * 素材の音を鳴らす関数（docs/design.md §3.1）：ループの試聴（Audition）と、選んだ短い音声の即再生（SfxPlayer）。
+ * Web Audio には差し替えられる関数（ContextLike）の向こうで触る（jsdom に AudioContext がないので、テストはダミーで回す）。
  *
- * ループの試聴の約束（src/lib/asset/audition.ts の注。あとで「簡単にする」直しで崩されやすいので、テストで守る）：
+ * ループの試聴の規約（src/lib/asset/audition.ts の注。あとで「簡単にする」直しで崩されやすいので、テストで守る）：
  * - loopStart・loopEnd には触れない（SourceLike に持たせない）。本体だけのバッファを loop = true で回す。
- * - 文脈は元のレートで作る（違うレートは補間になる）。作れなければ試聴しない。
+ * - コンテキストは元のレートで作る（違うレートは補間になる）。作れなければ試聴しない。
  * - 始める時刻はフレームの境にそろえ、前奏のあとの本体は「開始のフレーム + 前奏のフレーム数」÷ レートに置く。
  * - ループ点・長さは /pcm の応答（同じ読み取りの値）を正とし、DB の値と違えば計画し直して 1 回だけ取り直す。
  * - 試聴の設定の区間（素材の設定。M13）は、応答の長さに収まるときだけファイルのループ点の代わりに回す（`auditionLoop`）。
@@ -23,7 +23,7 @@ import {
 } from './asset/audition';
 import { type Pcm, readPcmWav } from './asset/wav';
 
-/** AudioParam のうち使う所。 */
+/** AudioParam のうち使う箇所。 */
 export interface AudioParamLike {
   value: number;
   setValueAtTime(value: number, when: number): unknown;
@@ -31,7 +31,7 @@ export interface AudioParamLike {
   cancelScheduledValues(when: number): unknown;
 }
 
-/** つなぐ先（AudioNode のうち使う所）。 */
+/** つなぐ先（AudioNode のうち使う箇所）。 */
 export interface AudioNodeLike {
   disconnect(): void;
 }
@@ -41,7 +41,7 @@ export interface GainLike extends AudioNodeLike {
   connect(dest: AudioNodeLike): unknown;
 }
 
-/** BiquadFilterNode のうち使う所（音声エディタのソロのバンドパス。M17 段 6）。 */
+/** BiquadFilterNode のうち使う箇所（音声エディタのソロのバンドパス。M17 段 6）。 */
 export interface BiquadLike extends AudioNodeLike {
   type: string;
   readonly frequency: AudioParamLike;
@@ -49,7 +49,7 @@ export interface BiquadLike extends AudioNodeLike {
   connect(dest: AudioNodeLike): unknown;
 }
 
-/** AudioBuffer のうち使う所。 */
+/** AudioBuffer のうち使う箇所。 */
 export interface BufferLike {
   readonly length: number;
   readonly sampleRate: number;
@@ -57,7 +57,7 @@ export interface BufferLike {
   copyToChannel(source: Float32Array<ArrayBuffer>, channel: number): void;
 }
 
-/** AudioBufferSourceNode のうち使う所。loopStart・loopEnd は持たせない（使うと標本がずれる）。 */
+/** AudioBufferSourceNode のうち使う箇所。loopStart・loopEnd は持たせない（使うとサンプルがずれる）。 */
 export interface SourceLike extends AudioNodeLike {
   buffer: BufferLike | null;
   loop: boolean;
@@ -67,7 +67,7 @@ export interface SourceLike extends AudioNodeLike {
   stop(when?: number): void;
 }
 
-/** AudioContext のうち使う所。 */
+/** AudioContext のうち使う箇所。 */
 export interface ContextLike {
   readonly sampleRate: number;
   readonly currentTime: number;
@@ -81,21 +81,21 @@ export interface ContextLike {
   close(): Promise<void>;
 }
 
-/** 本物の文脈を作る（`rate` を省くと装置のレート）。型の上で AudioContext が ContextLike を満たすことも確かめる。 */
+/** 本物のコンテキストを作る（`rate` を省くと装置のレート）。型の上で AudioContext が ContextLike を満たすことも確認する。 */
 export function browserContext(rate?: number): ContextLike {
   const ctx: AudioContext = new AudioContext(rate === undefined ? undefined : { sampleRate: rate });
   return ctx;
 }
 
-/** 文脈の鍵：元のレート、または装置のレート。 */
+/** コンテキストのキー：元のレート、または装置のレート。 */
 type ContextKey = number | 'device';
 
 /**
- * 文脈を元のレートごとに 1 つだけ持って使い回す（新しく使ったものを後ろへ）。`max` を超えたら、いちばん長く使っていない
+ * コンテキストを元のレートごとに 1 つだけ持って使い回す（新しく使ったものを後ろへ）。`max` を超えたら、いちばん長く使っていない
  * ものを閉じる。持ち主（ライブラリの画面）を離れるときに `closeAll` で全部閉じる。
  *
- * 鳴らし続ける使い手（エディタの再生。M13）は `hold` で使用中の印を立てる。印のある文脈は追い出さない（印のないものが
- * なければ上限を超えて作る）。印は鍵（レート）に付くので、作る前に立ててもよい。
+ * 鳴らし続ける利用側（エディタの再生。M13）は `hold` で使用中のフラグを立てる。フラグのあるコンテキストは追い出さない（フラグのないものが
+ * なければ上限を超えて作る）。フラグはキー（レート）に付くので、作る前に立ててもよい。
  */
 export class ContextPool {
   private readonly contexts = new Map<ContextKey, ContextLike>();
@@ -105,15 +105,15 @@ export class ContextPool {
     private readonly create: (rate?: number) => ContextLike,
     private readonly max = 3,
   ) {
-    if (!(max >= 1)) throw new RangeError('文脈の数の上限は 1 以上です');
+    if (!(max >= 1)) throw new RangeError('コンテキストの数の上限は 1 以上です');
   }
 
-  /** 持っている文脈の数。 */
+  /** 持っているコンテキストの数。 */
   get size(): number {
     return this.contexts.size;
   }
 
-  /** レート `rate`（省けば装置のレート）の文脈。 */
+  /** レート `rate`（省けば装置のレート）のコンテキスト。 */
   get(rate?: number): ContextLike {
     const key: ContextKey = rate ?? 'device';
     const found = this.contexts.get(key);
@@ -139,7 +139,7 @@ export class ContextPool {
     return ctx;
   }
 
-  /** レート `rate` の文脈に使用中の印を立てる（戻り値で外す。2 回呼んでも 1 回だけ外す）。 */
+  /** レート `rate` のコンテキストに使用中のフラグを立てる（戻り値で外す。2 回呼んでも 1 回だけ外す）。 */
   hold(rate?: number): () => void {
     const key: ContextKey = rate ?? 'device';
     this.holds.set(key, (this.holds.get(key) ?? 0) + 1);
@@ -153,12 +153,12 @@ export class ContextPool {
     };
   }
 
-  /** 持っているレート `rate` の文脈（作らない・使った順も変えない。なければ undefined。自己点検）。 */
+  /** 持っているレート `rate` のコンテキスト（作らない・使った順も変えない。なければ undefined。自己点検）。 */
   peek(rate?: number): ContextLike | undefined {
     return this.contexts.get(rate ?? 'device');
   }
 
-  /** 使用中の印があるか。 */
+  /** 使用中のフラグがあるか。 */
   isHeld(rate?: number | 'device'): boolean {
     return (this.holds.get(rate ?? 'device') ?? 0) > 0;
   }
@@ -170,7 +170,7 @@ export class ContextPool {
   }
 }
 
-/** 鳴らし始めた試聴（継ぎ目の自己点検 `VITE_KURA_CHECK` が、同じバッファと同じ組み立てで照らす）。 */
+/** 鳴らし始めた試聴（継ぎ目の自己点検 `VITE_KURA_CHECK` が、同じバッファと同じ組み立てで照合する）。 */
 export interface ScheduledAudition {
   hash: string;
   plan: AuditionPlan;
@@ -217,12 +217,12 @@ export type AuditionOutcome =
   /** 取れなかった（混んでいる 503 など）。 */
   | { status: 'failed'; error: unknown };
 
-/** 文脈を始めてから最初の音までの余裕（秒）。 */
+/** コンテキストを始めてから最初の音までの余裕（秒）。 */
 const LEAD_IN_SECONDS = 0.05;
-/** 取得を待つ間に止めた・次を始めた印。 */
+/** 取得を待つ間に止めた・次を始めたことを表す値。 */
 const SUPERSEDED = Symbol('superseded');
 
-/** 文脈を取る（そのレートの文脈を作れない環境では NotSupportedError になるので null）。 */
+/** コンテキストを取る（そのレートのコンテキストを作れない環境では NotSupportedError になるので null）。 */
 function contextOf(pool: ContextPool, rate?: number): ContextLike | null {
   try {
     return pool.get(rate);
@@ -231,7 +231,7 @@ function contextOf(pool: ContextPool, rate?: number): ContextLike | null {
   }
 }
 
-/** resume を始める（キー・クリックの処理の中で）。待たずに終わる道でも、失敗を未処理のまま残さない。 */
+/** resume を始める（キー・クリックの処理の中で）。待たずに終わる経路でも、失敗を未処理のまま残さない。 */
 function resumeOf(ctx: ContextLike): Promise<void> {
   const p = ctx.resume();
   p.catch(() => undefined);
@@ -272,7 +272,7 @@ export class Audition {
   }
 
   /**
-   * 試聴を始める。キー・クリックの処理の中から呼ぶ（文脈の resume を、取得を待つ前に呼ぶため）。
+   * 試聴を始める。キー・クリックの処理の中から呼ぶ（コンテキストの resume を、取得を待つ前に呼ぶため）。
    * 本体が上限を超えるものは継ぎ目の前後だけを鳴らす。
    */
   async start(
@@ -296,7 +296,7 @@ export class Audition {
 
   /**
    * 長さ・ループ点を /pcm の応答で知ってから試聴を始める（鳴らす区間は PCM と同じ読み取りの長さ・ループ点で計画する。素材の
-   * 欄の `facts.audio.frames` は解析のときの長さで、デコーダが変わると標本がずれるので使わない。一覧の概要には長さがない）。
+   * 欄の `facts.audio.frames` は解析のときの長さで、デコーダが変わるとサンプルがずれるので使わない。一覧の概要には長さがない）。
    * 先頭の 1 フレームを取り、応答の `kura` チャンクで計画してから取る。応答のレート・チャンネルが `hint` と違えば試聴しない。
    * `hint.loop`（試聴の設定の区間）が応答の長さに収まれば、ファイルのループ点の代わりにそれを回す。
    * キー・クリックの処理の中から呼ぶ（resume は取る前）。
@@ -371,7 +371,7 @@ export class Audition {
 
   /**
    * 計画の区間を取って読む。応答のループ点（ファイルのループ点）・長さ・デコーダが DB の値と違えば、応答の値で計画し直して
-   * 1 回だけ取り直す（試聴の設定の区間は、新しい長さに収まるかを確かめ直す）。
+   * 1 回だけ取り直す（試聴の設定の区間は、新しい長さに収まるかを再確認する）。
    */
   private async load(
     hash: string,
@@ -490,7 +490,7 @@ export class Audition {
     this.deps.onStop?.();
   }
 
-  /** 使い終えたとき（インスペクタを離れた）。文脈を閉じるのは ContextPool の持ち主。 */
+  /** 使い終えたとき（インスペクタを離れた）。コンテキストを閉じるのは ContextPool の持ち主。 */
   dispose(): void {
     this.stop();
   }
@@ -510,7 +510,7 @@ export interface SfxDeps {
 const SFX_FADE_SECONDS = 0.01;
 
 /**
- * 選んだ短い音声をすぐ鳴らす（装置のレートの文脈で decodeAudioData。効果音では時間軸のずれは問題にならない）。
+ * 選んだ短い音声をすぐ鳴らす（装置のレートのコンテキストで decodeAudioData。効果音では時間軸のずれは問題にならない）。
  * 一度に 1 つだけで、次の音は前の音を 10ms で下げて止める。解いた音は上限まで持つ（古いものから捨てる）。
  */
 export class SfxPlayer {

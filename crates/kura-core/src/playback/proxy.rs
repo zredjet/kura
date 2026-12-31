@@ -1,6 +1,6 @@
 //! プロキシのジョブ（docs/architecture.md §8）。
 //!
-//! 1. 判定：`proxy_state = 'unknown'` の動画・音楽を ffprobe で読み、再生可否の表と照らして
+//! 1. 判定：`proxy_state = 'unknown'` の動画・音楽を ffprobe で読み、再生可否の表と照合して
 //!    `not_needed`（元のまま再生できる）・`pending`（プロキシが要る）・`failed`（読めない）にする。
 //! 2. 作成：`pending` のものを 1 件ずつ `proxies/ab/<hash>.mp4` に作る。入れ替えで済むなら `-c copy`、
 //!    そうでなければ映像は VideoToolbox、音声は AAC 256kbps。一時ファイルに書いてから置き換える。
@@ -129,7 +129,7 @@ fn video_bitrate(streams: &Streams) -> &'static str {
     }
 }
 
-/// ffmpeg の引数（純粋関数）。`out` には一時ファイルを渡すので入れ物は `-f mp4` で決める。
+/// ffmpeg の引数（純粋関数）。`out` には一時ファイルを渡すのでコンテナは `-f mp4` で決める。
 pub fn proxy_args(
     src: &Path,
     out: &Path,
@@ -359,7 +359,7 @@ pub fn any_todo(conn: &Connection, ids: &[i64]) -> Result<bool> {
 #[derive(Debug)]
 struct Decision {
     id: i64,
-    /// 判定したときの中身（書くときの条件。保存で中身が変わっていたら書かない）。
+    /// 判定したときの内容（書くときの条件。保存で内容が変わっていたら書かない）。
     hash: [u8; 32],
     state: &'static str,
     codec_json: Option<String>,
@@ -413,7 +413,7 @@ fn apply_decisions(tx: &Connection, decisions: &[Decision]) -> Result<()> {
     Ok(())
 }
 
-/// 作った結果を書く。作り始めたときと中身（`hash`）が同じときだけ（保存で中身が変わっていたら書かない）。
+/// 作った結果を書く。作り始めたときと内容（`hash`）が同じときだけ（保存で内容が変わっていたら書かない）。
 fn set_state(tx: &Connection, id: i64, hash: &[u8; 32], state: &str) -> Result<()> {
     tx.prepare_cached(
         "UPDATE items SET proxy_state = ?2, updated_at = ?3 WHERE id = ?1 AND hash = ?4",
@@ -664,7 +664,7 @@ impl JobHandler for ProxyHandler {
                         .write(move |tx| apply_decisions(tx, &decisions))?;
                     ctx.progress(
                         overall,
-                        &format!("再生できるか確かめています（残り {remaining} 件）"),
+                        &format!("再生できるか確認しています（残り {remaining} 件）"),
                     );
                 }
                 Work::Make(todo) => {

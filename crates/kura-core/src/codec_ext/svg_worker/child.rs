@@ -1,6 +1,6 @@
-//! 働き手の本体（子の側。OS によらない）：標準入力の頼みを 1 つ読み、渡されたデコーダ（固定の段の SVG）で形か値を読み、
-//! 標準出力に返事を 1 つ書く。頼みのビルドの印が自分のもの（`stamp`）と違えば、読まずに専用のエラーを返す。確保の上限で
-//! 断った確保があって読めなかったときは、エラーを [`MEMORY_LIMIT`] の `Decode` にする（ADR-164 (4)）。
+//! ワーカーの本体（子の側。OS によらない）：標準入力の要求を 1 つ読み、渡されたデコーダ（固定の段の SVG）で形か値を読み、
+//! 標準出力に応答を 1 つ書く。要求のビルド識別子が自分のもの（`stamp`）と違えば、読まずに専用のエラーを返す。確保の上限で
+//! 拒否した確保があって読めなかったときは、エラーを [`MEMORY_LIMIT`] の `Decode` にする（ADR-164 (4)）。
 
 use std::io::{Cursor, Read, Write};
 
@@ -10,8 +10,8 @@ use kura_engine::{EngineError, NoMonitor};
 use super::memory::{AllocMeter, MEMORY_LIMIT};
 use super::wire::{self, Answer, Op, Request, RequestError, Source};
 
-/// 頼みを 1 つ読み、`decoder` で処理して返事を書く（`stamp` は子のビルドの印）。頼みが壊れていれば内部の誤りの返事、別の
-/// ビルドの親からなら専用のエラーの返事を書く。返すエラーは書けなかったときだけ（親がもういないなど）。バイト列の入力は
+/// 要求を 1 つ読み、`decoder` で処理して応答を書く（`stamp` は子のビルド識別子）。要求が壊れていれば内部エラーの応答、別の
+/// ビルドの親からなら専用のエラーの応答を書く。返すエラーは書けなかったときだけ（親がもういないなど）。バイト列の入力は
 /// `max_bytes` まで受け取る。
 pub fn serve_with(
     decoder: &dyn Decoder,
@@ -29,8 +29,8 @@ pub fn serve_with(
     )
 }
 
-/// 読んだ頼み（読めなかったら理由）に答えて返事を書く（[`serve_with`] の後半。頼みの時間の上限を見てから、確保の上限を
-/// 付けて答えたい呼び手（`serve`）が使う）。`meter` が確保を断っていて読めなかったら、エラーを [`MEMORY_LIMIT`] にする。
+/// 読んだ要求（読めなかったら理由）を処理して応答を書く（[`serve_with`] の後半。要求の時間の上限を見てから、確保の上限を
+/// 付けて応答したい呼び出し側（`serve`）が使う）。`meter` が確保を拒否していて読めなかったら、エラーを [`MEMORY_LIMIT`] にする。
 pub fn serve_request(
     decoder: &dyn Decoder,
     stamp: &str,
@@ -47,12 +47,12 @@ pub fn serve_request(
             return wire::write_error(
                 output,
                 stamp,
-                &EngineError::Internal(format!("SVG の働き手への頼みが壊れています: {message}")),
+                &EngineError::Internal(format!("SVG のワーカーへの要求が壊れています: {message}")),
             );
         }
     };
     let result = match answer(decoder, &request) {
-        // 上限で断った確保のせいで読めなかった（`try_reserve` などのエラー、受け止めた panic）
+        // 上限で拒否した確保のせいで読めなかった（`try_reserve` などのエラー、受け止めた panic）
         Err(_) if meter.is_some_and(|m| m.refused() > 0) => Err(EngineError::Decode {
             codec: decoder.id().to_string(),
             message: MEMORY_LIMIT.into(),
@@ -62,7 +62,7 @@ pub fn serve_request(
     wire::write_reply(output, stamp, &result)
 }
 
-/// 頼みに答える（第三者のコードの panic は受け止めて読み取りのエラーにする）。中止は親が子を止めるので、見張りは渡さない。
+/// 要求に応答する（第三者のコードの panic は受け止めて読み取りのエラーにする）。中止は親が子を止めるので、監視は渡さない。
 fn answer(decoder: &dyn Decoder, req: &Request) -> Result<Answer, EngineError> {
     let (format, opts, limits) = (req.format.as_str(), &req.opts, &req.limits);
     contain(decoder.id(), Stage::Decode, || {
@@ -184,7 +184,7 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        // 壊れた頼みは内部の誤りの返事
+        // 壊れた要求は内部エラーの応答
         let mut out = Vec::new();
         serve_with(&c, STAMP, &mut &b"junk"[..], &mut out, 10).unwrap();
         let mut r = wire::ReplyReader::new(Op::Decode, &limits, STAMP);
@@ -195,7 +195,7 @@ mod tests {
         ));
     }
 
-    /// 確保の上限で断った確保があって読めなかったら、エラーを `MEMORY_LIMIT` の `Decode` にする。断っていなければ、
+    /// 確保の上限で拒否した確保があって読めなかったら、エラーを `MEMORY_LIMIT` の `Decode` にする。拒否していなければ、
     /// 読めたものはそのまま、読めないものは元のエラーのまま。
     #[test]
     fn errors_after_a_refused_allocation_are_memory_limits() {
@@ -236,7 +236,7 @@ mod tests {
         assert!(matches!(reply(&refused, small), wire::Reply::Value(_)));
     }
 
-    /// 別のビルドの親からの頼み（ビルドの印が違う）は読まずに、自分の印で専用のエラーを返す。親は返事の印で別のビルドと
+    /// 別のビルドの親からの要求（ビルド識別子が違う）は読まずに、自分のビルド識別子で専用のエラーを返す。親は応答のマジックナンバーで別のビルドと
     /// 分かる（M11 の 3 回目の確認 W2）。
     #[test]
     fn requests_from_another_build_are_refused() {
@@ -251,12 +251,12 @@ mod tests {
             svg::MAX_SOURCE,
         )
         .unwrap();
-        // 頼んだ親（印 other）から見ると別のビルド
+        // 要求した親（ビルド識別子 other）から見ると別のビルド
         let mut r = wire::ReplyReader::new(Op::Decode, &Limits::default(), other);
         let err = r.push(&out).unwrap_err();
         assert!(err.contains("別のビルド"), "{err}");
         assert_eq!(r.foreign(), Some(err.as_str()));
-        // 返事の中身は専用のエラー（一時的な誤り）
+        // 応答の内容は専用のエラー（一時的なエラー）
         let mut r = wire::ReplyReader::new(Op::Decode, &Limits::default(), STAMP);
         r.push(&out).unwrap();
         match r.finish().unwrap() {

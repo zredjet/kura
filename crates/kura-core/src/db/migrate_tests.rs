@@ -243,7 +243,7 @@ fn export_job_kind_keeps_existing_jobs() {
                 (8, 'import', 'done', 0, '{}', 1.0, NULL, NULL, 200, 210);",
     )
     .unwrap();
-    // 前の版では書き出しのジョブは入らない
+    // 前のバージョンでは書き出しのジョブは入らない
     assert!(
         conn.execute(
             "INSERT INTO jobs (kind, state, input_json, created_at) VALUES ('export', 'queued', '{}', 1)",
@@ -383,7 +383,7 @@ END;
 
 const TEST_REBUILD: Migration = rebuild("test_rebuild_items", TEST_REBUILD_ITEMS);
 
-/// 版 `n` まで当てたインメモリの DB（foreign_keys は ON）。
+/// バージョン `n` まで適用したインメモリの DB（foreign_keys は ON）。
 fn at(n: usize) -> Connection {
     let mut conn = Connection::open_in_memory().unwrap();
     conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
@@ -405,7 +405,7 @@ fn v6_then(extra: Migration) -> Vec<Migration> {
 
 #[test]
 fn fixture_fills_every_table() {
-    // 表を足したら fill_v6 にも行を足す（空の表は「残る」ことを確かめられない）
+    // 表を足したら fill_v6 にも行を足す（空の表は「残る」ことを確認できない）
     let conn = filled_v6();
     for t in tables(&conn) {
         let n: i64 = one(&conn, &format!("SELECT count(*) FROM \"{t}\""));
@@ -456,7 +456,7 @@ fn rebuild_keeps_children_fts_indexes_and_triggers() {
 
 #[test]
 fn naive_rebuild_in_a_transaction_deletes_children() {
-    // なぜ Rebuild が要るか（Plain の当て方）。PRAGMA foreign_keys = OFF はトランザクションの中では効かない
+    // なぜ Rebuild が要るか（Plain の適用方法）。PRAGMA foreign_keys = OFF はトランザクションの中では効かない
     let mut conn = filled_v6();
     let tx = conn.transaction().unwrap();
     tx.execute_batch(&format!("PRAGMA foreign_keys = OFF;\n{TEST_REBUILD_ITEMS}"))
@@ -479,7 +479,7 @@ fn rebuild_rolls_back_and_restores_foreign_keys_when_it_would_break_references()
     assert_eq!(applied(&conn).unwrap(), 6);
     assert_eq!(one::<i64>(&conn, "PRAGMA foreign_keys"), 1);
     assert_eq!(snapshot(&conn), before);
-    // SQL の途中の文の誤りでも戻る
+    // SQL の途中の文のエラーでも戻る
     let broken = rebuild(
         "broken",
         "DELETE FROM folders WHERE id = 2; SELECT * FROM no_such_table;",
@@ -491,7 +491,7 @@ fn rebuild_rolls_back_and_restores_foreign_keys_when_it_would_break_references()
 
 #[test]
 fn rebuild_tolerates_violations_that_existed_before() {
-    // 外部のツールで直したなどで、当てる前から違反がある DB も開ける（新しい違反だけを断る）
+    // 外部のツールで直したなどで、適用する前から違反がある DB も開ける（新しい違反だけを拒否する）
     let broken_v6 = || {
         let conn = filled_v6();
         conn.execute_batch(
@@ -508,7 +508,7 @@ fn rebuild_tolerates_violations_that_existed_before() {
     assert_eq!(applied(&conn).unwrap(), 7);
     assert_eq!(violations(&conn).unwrap().len(), 1);
     assert_eq!(one::<i64>(&conn, "PRAGMA foreign_keys"), 1);
-    // 前からの違反と同じ形（WITHOUT ROWID なので rowid はない）でも、数が増えれば新しい違反として断る
+    // 前からの違反と同じ形（WITHOUT ROWID なので rowid はない）でも、数が増えれば新しい違反として拒否する
     let mut conn = broken_v6();
     let more = rebuild(
         "more",
@@ -550,7 +550,7 @@ fn rebuild_runs_through_the_runner_and_reports() {
     let bad = v6_then(rebuild("bad", "DELETE FROM folders;"));
     let failure = run(&mut conn, &bad, bad.len()).unwrap_err();
     assert_eq!(failure.index, Some(6));
-    assert_eq!(failure.reached, 6, "失敗したときの版");
+    assert_eq!(failure.reached, 6, "失敗したときのバージョン");
     assert!(
         matches!(failure.error, CoreError::Conflict(_)),
         "{}",
@@ -588,12 +588,12 @@ fn plain_migrations_never_drop_a_table_that_others_reference() {
     }
 }
 
-/// 別のプロセスが同じライブラリを同時に開くと、版を読んでから当てるまでの間に、ほかの接続が先に当てていることがある。
-/// 当てるトランザクションの中で版を読み直し、当て済みなら何もせず（版を下げない）、1 つ前の版でなければ断る（D1）。
+/// 別のプロセスが同じライブラリを同時に開くと、バージョンを読んでから適用するまでの間に、ほかの接続が先に適用していることがある。
+/// 適用するトランザクションの中でバージョンを読み直し、適用済みなら何もせず（バージョンを下げない）、1 つ前のバージョンでなければ拒否する（D1）。
 #[test]
 fn a_migration_another_connection_applied_is_skipped_without_lowering_the_version() {
     let latest = MIGRATIONS.len();
-    // 遅れた側の runner：版 6 と読んだあとに、ほかの接続が最新まで当てた
+    // 遅れた側の runner：バージョン 6 と読んだあとに、ほかの接続が最新まで適用した
     let mut conn = filled_v6();
     migrate(&mut conn).unwrap();
     crate::db::testing::fill_latest(&conn);
@@ -605,7 +605,7 @@ fn a_migration_another_connection_applied_is_skipped_without_lowering_the_versio
     assert_eq!(
         applied(&conn).unwrap(),
         latest,
-        "0008 を当て直して版を 8 に下げない"
+        "0008 を再適用してバージョンを 8 に下げない"
     );
     assert_eq!(
         apply_rebuild(&mut conn, &MIGRATIONS[6], 7).unwrap(),
@@ -614,7 +614,7 @@ fn a_migration_another_connection_applied_is_skipped_without_lowering_the_versio
     assert_eq!(applied(&conn).unwrap(), latest);
     assert_eq!(snapshot(&conn), before, "何も変えない");
     assert_eq!(one::<i64>(&conn, "PRAGMA foreign_keys"), 1);
-    // 1 つ前の版でなければ当てない（0009 を版 6 に当てない）
+    // 1 つ前のバージョンでなければ適用しない（0009 をバージョン 6 に適用しない）
     let mut v6 = filled_v6();
     let err = apply_plain(&mut v6, &MIGRATIONS[8], 9).unwrap_err();
     assert!(matches!(err, CoreError::Conflict(_)), "{err}");
@@ -623,7 +623,7 @@ fn a_migration_another_connection_applied_is_skipped_without_lowering_the_versio
     assert!(matches!(err, CoreError::Conflict(_)), "{err}");
     assert_eq!(applied(&v6).unwrap(), 6);
     assert_eq!(one::<i64>(&v6, "PRAGMA foreign_keys"), 1);
-    // ふつうの順なら当てる
+    // ふつうの順なら適用する
     assert_eq!(
         apply_rebuild(&mut v6, &MIGRATIONS[6], 7).unwrap(),
         Outcome::Applied { tolerated: 0 }
@@ -648,7 +648,7 @@ fn reports_what_it_applied() {
 
 // ===== 0007（Rebuild）：台帳 blobs と items の作り直し =====
 
-/// 0007 の版。
+/// 0007 のバージョン。
 const V7: usize = 7;
 
 #[test]
@@ -729,7 +729,7 @@ fn inserting_an_item_registers_its_blob_and_rejects_a_mismatch() {
         })
         .unwrap();
     assert_eq!((ext.as_str(), size, at), ("png", 5, 7));
-    // 台帳に残った行と拡張子・サイズが違う中身は断る（ゴミ箱を空にすると台帳の行も消すので、ふつうは起きない）
+    // 台帳に残った行と拡張子・サイズが違う内容は拒否する（ゴミ箱を空にすると台帳の行も消すので、ふつうは起きない）
     conn.execute("DELETE FROM items", []).unwrap();
     for (ext, size) in [("jpg", 5), ("png", 6)] {
         let err = insert(&h(9), ext, size, 8).unwrap_err().to_string();
@@ -741,7 +741,7 @@ fn inserting_an_item_registers_its_blob_and_rejects_a_mismatch() {
     assert_eq!(one::<i64>(&conn, "SELECT created_at FROM blobs"), 7);
     // 参照されている台帳の行は消せない
     assert!(conn.execute("DELETE FROM blobs", []).is_err());
-    // 外部キーを切った接続（テストの道具など）から入れても、トリガで台帳に載る
+    // 外部キーを切った接続（テストのツールなど）から入れても、トリガで台帳に載る
     conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
     insert(&h(10), "png", 1, 9).unwrap();
     conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
@@ -1002,14 +1002,14 @@ fn analysis_0009_adds_tables_and_keeps_everything_else() {
     assert!(violations(&conn).unwrap().is_empty());
 }
 
-// ===== 0010（Plain）：items.blob_id（台帳の行の ID の写し。M12）=====
+// ===== 0010（Plain）：items.blob_id（台帳の行の ID のコピー。M12）=====
 
 #[test]
 fn items_blob_id_0010_copies_the_ledger_id_and_follows_inserts_and_saves() {
     let mut conn = filled_v6();
     migrate_until(&mut conn, 9).unwrap();
     assert_eq!(MIGRATIONS[9].name, "0010_items_blob_id");
-    // 当てる前の列だけで比べる（blob_id は増える列）
+    // 適用する前の列だけで比べる（blob_id は増える列）
     let only = columns(&conn);
     let before = snapshot_cols(&conn, &only);
     migrate_until(&mut conn, 10).unwrap();
@@ -1059,9 +1059,9 @@ fn items_blob_id_0010_copies_the_ledger_id_and_follows_inserts_and_saves() {
     assert!(violations(&conn).unwrap().is_empty());
 }
 
-// ===== 0011（Plain）：保存と版（M12 の段 2。文書の部品・版・アンカー・来歴・下書き・予告）=====
+// ===== 0011（Plain）：保存とバージョン（M12 の段 2。文書の部品・バージョン・アンカー・来歴・下書き・予告）=====
 
-/// 0011 の版。
+/// 0011 のバージョン。
 const V11: usize = 11;
 
 #[test]
@@ -1074,7 +1074,7 @@ fn edit_versions_0011_adds_tables_and_keeps_everything_else() {
     let before = snapshot(&conn);
     migrate_until(&mut conn, V11).unwrap();
     let after = snapshot(&conn);
-    // 既存の表の行・索引・トリガ・FTS は同じ（新しい表だけ。既存のアイテムに版の行を足さない）
+    // 既存の表の行・索引・トリガ・FTS は同じ（新しい表だけ。既存のアイテムにバージョンの行を足さない）
     for (key, value) in &before {
         assert_eq!(after.get(key), Some(value), "{key} が変わった");
     }
@@ -1202,7 +1202,7 @@ fn edit_versions_0011_checks_have_names_and_follow_the_items() {
     let mut conn = filled_v6();
     migrate(&mut conn).unwrap();
     crate::db::testing::fill_latest(&conn);
-    // 名前付きの CHECK：版 0 は original、系譜の列、released とファイル、hold と置き換えの時刻、部品の種類、予告の種類
+    // 名前付きの CHECK：バージョン 0 は original、系譜の列、released とファイル、hold と置き換えの時刻、部品の種類、予告の種類
     let version = |id: i64, version: i64, kind: &str, rest: &str| {
         format!(
             "INSERT INTO item_versions (id, item_id, version, kind, doc_id, base_version, revert_to, output_hash, ext,
@@ -1267,7 +1267,7 @@ fn edit_versions_0011_checks_have_names_and_follow_the_items() {
         let err = conn.execute(&sql, []).unwrap_err().to_string();
         assert!(err.contains(name), "{sql}: {err}");
     }
-    // 版 1 は猶予中（置き換えの時刻を持ち、items から参照されない台帳の行 x'0a' を指す）。元に戻した版 2（revert、doc は
+    // バージョン 1 は猶予中（置き換えの時刻を持ち、items から参照されない台帳の行 x'0a' を指す）。元に戻したバージョン 2（revert、doc は
     // NULL）は通る
     conn.execute_batch(
         "INSERT INTO blobs (hash, ext, size_bytes, created_at) VALUES (x'0a', 'png', 2, 5);
@@ -1278,7 +1278,7 @@ fn edit_versions_0011_checks_have_names_and_follow_the_items() {
            SELECT 3, 4, 2, 'revert', NULL, 1, 0, x'04', 'png', 1, '{}', id, 'hold', NULL, 6 FROM blobs WHERE hash = x'04';",
     )
     .unwrap();
-    // 版・アンカーが指す台帳の行は消せない（ON DELETE なし。消すのは ledger::release だけで、REFERRERS を見る）
+    // バージョン・アンカーが指す台帳の行は消せない（ON DELETE なし。消すのは ledger::release だけで、REFERRERS を見る）
     assert!(
         conn.execute("DELETE FROM blobs WHERE hash = x'0a'", [])
             .is_err()
@@ -1288,7 +1288,7 @@ fn edit_versions_0011_checks_have_names_and_follow_the_items() {
         conn.execute("DELETE FROM edit_objects WHERE id = 1", [])
             .is_err()
     );
-    // アイテムを消すと、版・入力・来歴・下書きは CASCADE で消え、来歴の元は NULL になる。部品・アンカー・台帳の行は残る
+    // アイテムを消すと、バージョン・入力・来歴・下書きは CASCADE で消え、来歴の元は NULL になる。部品・アンカー・台帳の行は残る
     conn.execute_batch(
         "UPDATE items SET trashed_at = 9 WHERE id = 2;
          DELETE FROM items WHERE id = 2;",
@@ -1302,7 +1302,7 @@ fn edit_versions_0011_checks_have_names_and_follow_the_items() {
         None
     );
     conn.execute("DELETE FROM items WHERE id = 4", []).unwrap();
-    // 版の行が消えれば猶予中のファイルの台帳の行は消せる。アンカーが指す行はまだ消せない
+    // バージョンの行が消えれば猶予中のファイルの台帳の行は消せる。アンカーが指す行はまだ消せない
     conn.execute("DELETE FROM blobs WHERE hash = x'0a'", [])
         .unwrap();
     assert!(
@@ -1325,7 +1325,7 @@ fn edit_versions_0011_checks_have_names_and_follow_the_items() {
         );
     }
     assert!(violations(&conn).unwrap().is_empty());
-    // 版の索引：出力のハッシュ（重複の判定）・猶予中の行（GC）・ジョブ（再開）
+    // バージョンの索引：出力のハッシュ（重複の判定）・猶予中の行（GC）・ジョブ（再開）
     for (sql, want) in [
         (
             "SELECT item_id FROM item_versions WHERE output_hash = x'04'",
@@ -1352,13 +1352,13 @@ fn edit_versions_0011_checks_have_names_and_follow_the_items() {
 const V12: usize = 12;
 
 /// 0012：レシピと一括の対象の表を足し、jobs_kind に batch を足す。既存の表の行・索引・トリガ・FTS は同じ。外部キーの向き
-/// （対象のアイテムは CASCADE、版・別名で作ったアイテムは SET NULL、部品は ON DELETE なし。jobs は参照しない）、子の列の索引、
+/// （対象のアイテムは CASCADE、バージョン・別名で作ったアイテムは SET NULL、部品は ON DELETE なし。jobs は参照しない）、子の列の索引、
 /// 名前付きの CHECK。
 #[test]
 fn batch_0012_adds_tables_and_keeps_everything_else() {
     let mut conn = filled_v6();
     migrate_until(&mut conn, V12 - 1).unwrap();
-    // 版 11 のすべての表を埋める（0011 の表と、保存・GC のジョブの行も。jobs_kind の入れ替えがそれを断らないこと）
+    // バージョン 11 のすべての表を埋める（0011 の表と、保存・GC のジョブの行も。jobs_kind の入れ替えがそれを拒否しないこと）
     crate::db::testing::fill_v11(&conn);
     for table in ["item_versions", "edit_objects", "ledger_pending"] {
         assert!(
@@ -1622,7 +1622,7 @@ fn item_sources_0013_adds_a_table_and_keeps_everything_else() {
 
 const V14: usize = 14;
 
-/// 0014：ライセンスとクレジットの表を足す。既存の表の行・索引・トリガ・FTS は同じ。既定のライセンス 13 行（鍵・印）、外部キーの
+/// 0014：ライセンスとクレジットの表を足す。既存の表の行・索引・トリガ・FTS は同じ。既定のライセンス 13 行（キー・フラグ）、外部キーの
 /// 向き（アイテムを消すとクレジットも消え、自作のライセンスを消すと未設定に戻る）、子の列の索引、名前付きの CHECK、名前の一意
 /// （大文字小文字を問わない）。
 #[test]
@@ -1655,7 +1655,7 @@ fn credits_0014_adds_tables_and_keeps_everything_else() {
         ]
     );
     assert!(violations(&conn).unwrap().is_empty());
-    // 既定の行：鍵と並びと表記義務
+    // 既定の行：キーと並びと表記義務
     let mut stmt = conn
         .prepare(
             "SELECT builtin, name, ifnull(spdx, '-'), ifnull(url, '-'), attribution, commercial, modify, share_alike,
@@ -1760,7 +1760,7 @@ fn credits_0014_adds_tables_and_keeps_everything_else() {
             insert("(NULL, 'x', NULL, NULL, 'none', 'yes', 'yes', 2, 20, 1, 1)"),
             "licenses_share_alike",
         ),
-        // 名前は大文字小文字を問わず一意、既定の鍵も一意
+        // 名前は大文字小文字を問わず一意、既定のキーも一意
         (
             insert("(NULL, 'cc by 4.0', NULL, NULL, 'none', 'yes', 'yes', 0, 20, 1, 1)"),
             "licenses.name",
@@ -2038,8 +2038,8 @@ fn export_files_0016_adds_a_table_and_keeps_everything_else() {
 
 const V17: usize = 17;
 
-/// 0017：jobs_kind に retire（退役する読み手の記録をアンカーへ移すジョブ。M16 段 5）を足す。CHECK の入れ替えだけなので、
-/// 表・索引・トリガ・FTS と既存の行は同じで、増えるものはない。前からの種類は入り、知らない種類は名前付きの CHECK で断る。
+/// 0017：jobs_kind に retire（退役する読み取り側の記録をアンカーへ移すジョブ。M16 段 5）を足す。CHECK の入れ替えだけなので、
+/// 表・索引・トリガ・FTS と既存の行は同じで、増えるものはない。前からの種類は入り、未知の種類は名前付きの CHECK で拒否する。
 #[test]
 fn retire_job_0017_widens_jobs_kind_and_keeps_everything_else() {
     let mut conn = filled_v6();
@@ -2055,7 +2055,10 @@ fn retire_job_0017_widens_jobs_kind_and_keeps_everything_else() {
         .unwrap_err()
         .to_string()
     };
-    assert!(err(&conn, "retire").contains("jobs_kind"), "当てる前は断る");
+    assert!(
+        err(&conn, "retire").contains("jobs_kind"),
+        "適用する前は拒否する"
+    );
     let before = snapshot(&conn);
     migrate_until(&mut conn, V17).unwrap();
     let after = snapshot(&conn);
@@ -2084,7 +2087,7 @@ fn retire_job_0017_widens_jobs_kind_and_keeps_everything_else() {
     assert!(violations(&conn).unwrap().is_empty());
 }
 
-/// 0012 の外部キーの向き：対象のアイテムを消すと行も消え（ADR-192 (4)）、別名で作ったアイテム・版を消すと NULL になる。
+/// 0012 の外部キーの向き：対象のアイテムを消すと行も消え（ADR-192 (4)）、別名で作ったアイテム・バージョンを消すと NULL になる。
 #[test]
 fn batch_items_follow_the_items_and_versions() {
     let mut conn = filled_v6();
@@ -2095,7 +2098,7 @@ fn batch_items_follow_the_items_and_versions() {
         [],
     )
     .unwrap();
-    // 別名で作ったアイテム（1）を消すと NULL、版（2）を消すと NULL
+    // 別名で作ったアイテム（1）を消すと NULL、バージョン（2）を消すと NULL
     conn.execute("DELETE FROM items WHERE id = 1", []).unwrap();
     conn.execute("DELETE FROM item_versions WHERE id = 2", [])
         .unwrap();
@@ -2116,7 +2119,7 @@ fn batch_items_follow_the_items_and_versions() {
 
 #[test]
 fn fixture_fills_every_table_at_the_latest_version() {
-    // 新しい表も、準備で行を入れる（次に items や blobs を作り直すとき、子が残ることを確かめられるように）
+    // 新しい表も、準備で行を入れる（次に items や blobs を作り直すとき、子が残ることを確認できるように）
     let mut conn = filled_v6();
     migrate(&mut conn).unwrap();
     crate::db::testing::fill_latest(&conn);
@@ -2146,7 +2149,7 @@ fn facts_and_results_follow_the_blob_and_settings_follow_the_item() {
     )
     .unwrap();
     assert_eq!(one::<i64>(&conn, "SELECT count(*) FROM blobs"), 2);
-    // 中身ごとの事実と結果は台帳の行に付いて消え、アイテムごとの設定はアイテムに付いて消える
+    // 内容ごとの事実と結果は台帳の行に付いて消え、アイテムごとの設定はアイテムに付いて消える
     assert_eq!(one::<i64>(&conn, "SELECT count(*) FROM media_facts"), 2);
     assert_eq!(
         one::<i64>(&conn, "SELECT count(*) FROM analysis_results"),
@@ -2160,7 +2163,7 @@ fn facts_and_results_follow_the_blob_and_settings_follow_the_item() {
         0
     );
     assert!(violations(&conn).unwrap().is_empty());
-    // 試聴のループは start < end。片方だけ NULL は断る（NULL を含む比較は CHECK を通ってしまうので明示する）
+    // 試聴のループは start < end。片方だけ NULL は拒否する（NULL を含む比較は CHECK を通ってしまうので明示する）
     for sql in [
         "INSERT INTO asset_settings (item_id, loop_start, loop_end, updated_at) VALUES (4, 5, 5, 1)",
         "INSERT INTO asset_settings (item_id, loop_start, updated_at) VALUES (4, 5, 1)",
@@ -2555,7 +2558,7 @@ const V20: usize = 20;
 /// 0020：プロジェクト同期所有権リンク `project_sync_links`（M31a・ADR-284）：
 /// 既存の行・索引・トリガ・FTS を一切壊さず、1 表・2 索引（＋UNIQUE 自動索引）を Plain DDL で足す。
 /// `project_id → projects.id CASCADE`・`item_id → items.id CASCADE`、`ownership` CHECK、
-/// `UNIQUE(project_id, rel_path)`、および全クエリの索引検索を確かめる。
+/// `UNIQUE(project_id, rel_path)`、および全クエリの索引検索を確認する。
 #[test]
 fn project_sync_links_0020_adds_table_indexes_and_keeps_everything_else() {
     let mut conn = filled_v6();
@@ -2687,7 +2690,10 @@ fn perceptual_hashes_0021_adds_tables_and_widens_jobs_kind() {
         .unwrap_err()
         .to_string()
     };
-    assert!(err(&conn, "phash").contains("jobs_kind"), "当てる前は断る");
+    assert!(
+        err(&conn, "phash").contains("jobs_kind"),
+        "適用する前は拒否する"
+    );
 
     let only = columns(&conn);
     let before = snapshot_cols(&conn, &only);
@@ -2790,7 +2796,7 @@ const V22: usize = 22;
 /// 0022：プロジェクト原子的再同期の事前インテント表 `project_sync_intents`（M31b・ADR-286）。
 /// 既存の行・索引・トリガ・FTS を一切壊さず、1 表・1 索引（＋UNIQUE 自動索引）を Plain DDL で足す。
 /// `project_id → projects.id CASCADE`・`link_id → project_sync_links.id CASCADE`・`item_id → items.id CASCADE`、
-/// `UNIQUE(project_id, rel_path)`、および索引検索を確かめる。
+/// `UNIQUE(project_id, rel_path)`、および索引検索を確認する。
 #[test]
 fn project_sync_intents_0022_adds_table_index_and_keeps_everything_else() {
     let mut conn = filled_v6();

@@ -1,10 +1,10 @@
-//! M11 のサムネイルとフォントの情報（Swift の C 文字列と整数の口。ADR-37）。
+//! M11 のサムネイルとフォントの情報（Swift の C 文字列と整数の API。ADR-37）。
 //!
-//! - `image_thumbnails_keep_alpha`：ImageIO の道でアルファを保つ（HEIC・HEIF・AVIF・TIFF・BMP・JPEG。決定 3）。透明な画素が
+//! - `image_thumbnails_keep_alpha`：ImageIO の経路でアルファを保つ（HEIC・HEIF・AVIF・TIFF・BMP・JPEG。決定 3）。透明な画素が
 //!   あれば PNG、なければ JPEG（品質 0.82）を書き、書いた形式を返す（Swift の戻り値 0 = JPEG、4 = PNG）。
-//! - `font_thumbnails`：CoreText で見本の字を、正方形の透明の地に字の形だけのアルファで描いた PNG を書く（色は表示の側が
+//! - `font_thumbnails`：CoreText で見本の文字を、正方形の透明の地に文字の形だけのアルファで描いた PNG を書く（色は表示の側が
 //!   CSS の mask-image で付ける）。
-//! - `probe_font`：書体名・スタイル・字の数・形式（`kura_probe` の種類 3）。
+//! - `probe_font`：書体名・スタイル・文字数・形式（`kura_probe` の種類 3）。
 //!
 //! 書き先は拡張子のない stem（kura-core の `ThumbTargets`）で、Swift が書いた形式（kura-core の `ThumbFormat`）の拡張子を足す。
 //! macOS 以外はどれも `Unsupported`。
@@ -15,7 +15,7 @@ pub use kura_core::media::FontInfo;
 use kura_core::media::{MediaError, ThumbFormat, ThumbTargets};
 use serde::{Deserialize, Serialize};
 
-/// フォントの見本の字の候補。先頭から、その書体がすべての字を持つものを使う（どれも持たなければ、字の番号 1 から順に描く）。
+/// フォントの見本の文字の候補。先頭から、その書体がすべての文字を持つものを使う（どれも持たなければ、文字の番号 1 から順に描く）。
 pub const FONT_SAMPLES: [&str; 2] = ["永あAa", "Aa"];
 
 /// フォントの probe の結果。
@@ -43,7 +43,7 @@ pub fn image_thumbnails_keep_alpha(
     }
 }
 
-/// フォントのサムネイル（CoreText）。正方形の透明の地に、字の形だけのアルファで描いた PNG を書く（いつも PNG）。
+/// フォントのサムネイル（CoreText）。正方形の透明の地に、文字の形だけのアルファで描いた PNG を書く（いつも PNG）。
 pub fn font_thumbnails(path: &Path, out: &ThumbTargets) -> Result<ThumbFormat, MediaError> {
     #[cfg(target_os = "macos")]
     {
@@ -163,7 +163,7 @@ pub(crate) mod mac {
     ) -> Result<ThumbFormat, MediaError> {
         let (src, large, small) = (c_path(path)?, c_path(&out.large)?, c_path(&out.small)?);
         let samples = CString::new(FONT_SAMPLES.join("\n"))
-            .map_err(|_| MediaError::Failed("見本の字に NUL 文字があります".into()))?;
+            .map_err(|_| MediaError::Failed("見本の文字に NUL 文字があります".into()))?;
         // SAFETY: すべて NUL 終端の文字列で、呼び出しのあいだ生きている。Swift 側は読むだけ。
         let code = unsafe {
             kura_font_thumbnails(
@@ -291,7 +291,7 @@ mod mac_tests {
         px.2[((y * px.0 + x) * 4 + 3) as usize]
     }
 
-    /// 決定 3・4：アルファのある HEIC・TIFF は、ImageIO の道でアルファを保ち PNG を書く（戻り値 4）。角の α は 0、中は 255。
+    /// 決定 3・4：アルファのある HEIC・TIFF は、ImageIO の経路でアルファを保ち PNG を書く（戻り値 4）。角の α は 0、中は 255。
     #[test]
     fn image_thumbnails_keep_alpha_in_heic_and_tiff() {
         let _g = crate::codec::testutil::shared();
@@ -363,7 +363,7 @@ mod mac_tests {
         }
     }
 
-    /// アルファを保たない呼び方（今の MediaBackend の道）は、アルファのある元でも JPEG だけを書く。
+    /// アルファを保たない呼び方（今の MediaBackend の経路）は、アルファのある元でも JPEG だけを書く。
     #[test]
     fn legacy_mode_always_writes_jpeg() {
         let _g = crate::codec::testutil::shared();
@@ -391,7 +391,7 @@ mod mac_tests {
         p
     }
 
-    /// TTF を、表を圧縮しない WOFF 1.0 に包み直す（WOFF のテストの見本。表の中身はそのまま）。
+    /// TTF を、表を圧縮しない WOFF 1.0 に包み直す（WOFF のテストの見本。表の内容はそのまま）。
     fn ttf_to_woff(ttf: &[u8]) -> Vec<u8> {
         let be16 = |b: &[u8], at: usize| u16::from_be_bytes([b[at], b[at + 1]]);
         let be32 = |b: &[u8], at: usize| u32::from_be_bytes(b[at..at + 4].try_into().unwrap());
@@ -448,12 +448,12 @@ mod mac_tests {
                 }
             }
         }
-        assert!(x0 <= x1, "字が描かれていない");
+        assert!(x0 <= x1, "文字が描かれていない");
         (x1 - x0 + 1, y1 - y0 + 1)
     }
 
-    /// 決定 9・plan defaults 21：フォントのサムネイルは、正方形の透明の地に字の形だけのアルファ（字は黒）の PNG。ttf・ttc・otf・
-    /// woff を読む。見本の字は、書体が持つ候補（ヒラギノは「永あAa」、Geneva は「Aa」）。
+    /// 決定 9・plan defaults 21：フォントのサムネイルは、正方形の透明の地に文字の形だけのアルファ（文字は黒）の PNG。ttf・ttc・otf・
+    /// woff を読む。見本の文字は、書体が持つ候補（ヒラギノは「永あAa」、Geneva は「Aa」）。
     #[test]
     fn font_thumbnails_are_transparent_masks() {
         let _g = crate::codec::testutil::shared();
@@ -486,7 +486,7 @@ mod mac_tests {
                 let mut opaque = 0usize;
                 for p in px.2.as_chunks::<4>().0.iter() {
                     if p[3] > 0 {
-                        assert_eq!(&p[..3], &[0, 0, 0], "{}: 字が黒でない", src.display());
+                        assert_eq!(&p[..3], &[0, 0, 0], "{}: 文字が黒でない", src.display());
                     }
                     if p[3] == 255 {
                         opaque += 1;
@@ -495,7 +495,7 @@ mod mac_tests {
                 let share = opaque as f64 / f64::from(side * side);
                 assert!(
                     (0.005..0.6).contains(&share),
-                    "{}: 字の画素の割合 {share}",
+                    "{}: 文字の画素の割合 {share}",
                     src.display()
                 );
                 let (w, h) = ink_box(&px);
@@ -505,8 +505,8 @@ mod mac_tests {
                 }
             }
         }
-        // 「永あAa」（4 字）は「Aa」（2 字）より横に長い
-        assert!(ratios[1] > ratios[0] * 1.5, "見本の字の選び方 {ratios:?}");
+        // 「永あAa」（4 文字）は「Aa」（2 文字）より横に長い
+        assert!(ratios[1] > ratios[0] * 1.5, "見本の文字の選び方 {ratios:?}");
     }
 
     #[test]
@@ -542,7 +542,7 @@ mod mac_tests {
         assert!(probe_font(&system_font("SFNS.ttf")).unwrap().font.variable);
     }
 
-    /// 知らない種類の番号・フォントでないファイルは NULL（`Unsupported`）。
+    /// 未知の種類の番号・フォントでないファイルは NULL（`Unsupported`）。
     #[test]
     fn probe_unknown_kind_is_unsupported() {
         let _g = crate::codec::testutil::shared();

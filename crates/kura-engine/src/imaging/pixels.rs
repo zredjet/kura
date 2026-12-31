@@ -149,7 +149,7 @@ pub fn write_rgba(fmt: PixelFormat, c: [u32; 4], out: &mut [u8]) -> Result<(), E
 }
 
 /// 色の引数（ストレートの RGBA8）を、その形式の 1 画素にする（Indexed8 は扱わない）。
-/// 黙って色を変えないように、グレーの形式は灰色（r = g = b）だけ、アルファのない形式は不透明な色だけを受け付ける。
+/// 通知なしに色を変えないように、グレーの形式は灰色（r = g = b）だけ、アルファのない形式は不透明な色だけを受け付ける。
 pub fn color_bytes(fmt: PixelFormat, c: [u8; 4]) -> Result<Vec<u8>, String> {
     if fmt == PixelFormat::Indexed8 {
         return Err("パレットの画像には番号で色を指定します".into());

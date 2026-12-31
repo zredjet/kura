@@ -1,13 +1,13 @@
 /**
  * キーの受け方で共有する判定（メニューの「取り消す」と画像エディタのキーで同じ判定を使う）。
  *
- * - 文字を打つ所（`isTextEntry`）：文字を打つ `<input>`（text・search・number など）・`<textarea>`・contenteditable。
+ * - 文字を打つ箇所（`isTextEntry`）：文字を打つ `<input>`（text・search・number など）・`<textarea>`・contenteditable。
  *   ⌘Z は文字の取り消しにする。チェックボックス・スライダー・ラジオ・ボタンの `<input>` と `<select>` は文字を打たない
  *   ので含めない（⌘Z・⌘S はエディタへ）。
  * - 部品が自分で使うキー（`controlOwnsKey`）：シアター・クイックルックのキーは、スライダーの上でも矢印・Home・End
  *   だけを部品に任せ、Space・esc などは受ける（ADR-230）。
  * - メニューが送ったキー（`markReplayed`・`isReplayed`）：メニューの項目はキーを押したことにして keydown だけを送る
- *   （離したキーは来ない）。押している間だけの道具（Space の手のひら・⌥ のスポイト）はこのキーでは替えない。
+ *   （離したキーは来ない）。押している間だけのツール（Space の手のひら・⌥ のスポイト）はこのキーでは替えない。
  */
 
 /** 文字を打たない `<input>` の種類。 */
@@ -24,7 +24,7 @@ const NON_TEXT_INPUTS: ReadonlySet<string> = new Set([
   'submit',
 ]);
 
-/** 文字を打つ所か（文字を打つ入力欄・テキストエリア・contenteditable）。 */
+/** 文字を打つ箇所か（文字を打つ入力欄・テキストエリア・contenteditable）。 */
 export function isTextEntry(target: EventTarget | null): boolean {
   if (target instanceof HTMLInputElement) return !NON_TEXT_INPUTS.has(target.type);
   if (target instanceof HTMLTextAreaElement) return true;
@@ -99,7 +99,7 @@ export function controlOwnsKey(target: EventTarget | null, key: string): boolean
 
 const replayed = new WeakSet<Event>();
 
-/** メニューが送ったキーの印を付ける。 */
+/** メニューが送ったキーのフラグを付ける。 */
 export function markReplayed(e: Event): void {
   replayed.add(e);
 }

@@ -29,7 +29,7 @@ export function useUnanalyzedCount(view: ListView, clauses: readonly string[]): 
     return () => {
       alive = false;
     };
-    // view は key に含めて比べる（同じ中身の新しいオブジェクトで数え直さない）
+    // view は key に含めて比べる（同じ内容の新しいオブジェクトで数え直さない）
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 

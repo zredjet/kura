@@ -1,7 +1,7 @@
 /**
- * レシピを当てるシート（M14 段 7。docs/editing.md §14.2「事前チェック」）：選んだもの（ユニットは中のアイテムに広げる）に
- * レシピを当てる見込みを確かめ（描かない。進みのイベントと中止）、上書きか別名で一括のジョブを積む。保存のしかた・下書きを
- * 含めるかを変えると確かめ直す。シートを閉じたら確かめを止める。
+ * レシピを適用するシート（M14 段 7。docs/editing.md §14.2「事前チェック」）：選んだもの（ユニットは中のアイテムに広げる）に
+ * レシピを適用する見込みを確認し（描かない。進捗のイベントと中止）、上書きか別名で一括のジョブを投入する。保存のしかた・下書きを
+ * 含めるかを変えると再確認する。シートを閉じたら確認を止める。
  */
 
 import { create } from 'zustand';
@@ -33,9 +33,9 @@ interface ApplyState {
   mlInputs: MlInputSlot[];
   /** レシピの事前解析ステップ（`schema: 2`。確認画面バッジ用。M32a）。 */
   preSteps: PreAnalysisStep[];
-  /** 結果のシートの［もう一度当てる］から開いた。 */
+  /** 結果のシートの［失敗・スキップしたものをもう一度…］から開いた。 */
   retry: boolean;
-  /** 当てるアイテム（選んだ順。ユニットは中のアイテムに広げたもの）。 */
+  /** 適用するアイテム（選んだ順。ユニットは中のアイテムに広げたもの）。 */
   items: number[];
   /** 選んだものにユニットがあった。 */
   hadUnits: boolean;
@@ -43,11 +43,11 @@ interface ApplyState {
   nameTemplate: string;
   includeDrafts: boolean;
   /**
-   * 保存していない下書きのあるアイテムの数（上書きで、下書きを含めずに確かめたときの Draft の群。含めて確かめ直すと群が
+   * 保存していない下書きのあるアイテムの数（上書きで、下書きを含めずに確認したときの Draft の群。含めて再確認すると群が
    * なくなるので、前の数を使い回す）。
    */
   draftCount: number;
-  /** 確かめの進み。 */
+  /** 確認の進み。 */
   done: number;
   total: number;
   precheck: BatchPrecheckDto | null;
@@ -77,11 +77,11 @@ const CLOSED: Omit<ApplyState, never> = {
 
 export const useApplyStore = create<ApplyState>(() => ({ ...CLOSED }));
 
-/** 動いている確かめの印。 */
+/** 動いている確認の識別子。 */
 let token: string | null = null;
 let serial = 0;
 let listening: Promise<() => void> | null = null;
-/** 開くたびに増える（閉じた・開き直したあとの応えを捨てる）。 */
+/** 開くたびに増える（閉じた・開き直したあとの応答を捨てる）。 */
 let opened = 0;
 
 function listen(): void {
@@ -99,7 +99,7 @@ const EXPAND_CHUNK = 16;
 
 /**
  * 選んだもの（アイテムとユニット）をアイテムの列に広げる（選んだ順。ユニットは中の並び。重なりは最初のものだけ）。
- * `origins` は広げたアイテムがどの選んだもの（ユニットの印）から来たか（一覧の並びで並べ直すときに使う）。
+ * `origins` は広げたアイテムがどの選んだもの（ユニットの ID）から来たか（一覧の並びで並べ直すときに使う）。
  */
 export async function expandEntries(entries: readonly number[]): Promise<{
   items: number[];
@@ -130,7 +130,7 @@ export async function expandEntries(entries: readonly number[]): Promise<{
   return { items, hadUnits: units.length > 0, origins };
 }
 
-/** 頼みの形。 */
+/** 要求の形。 */
 export function requestOf(
   s: Pick<ApplyState, 'source' | 'mode' | 'nameTemplate' | 'includeDrafts'>,
   items: number[],
@@ -148,14 +148,14 @@ export function requestOf(
   };
 }
 
-/** 確かめを止める（動いていれば）。 */
+/** 確認を止める（動いていれば）。 */
 function stopCheck(): void {
   const running = token;
   token = null;
   if (running) cancelPrecheck(running).catch(() => undefined);
 }
 
-/** 今の保存のしかたで確かめ直す。 */
+/** 今の保存のしかたで再確認する。 */
 async function check(): Promise<void> {
   stopCheck();
   const s = useApplyStore.getState();
@@ -192,8 +192,8 @@ async function check(): Promise<void> {
 }
 
 /**
- * 当てるシートを開く：レシピ（または一括の写し）の名前を読み、選んだものを広げて確かめ始める。当てる画像・音声がなければ
- * 知らせるだけ。
+ * 適用するシートを開く：レシピ（または一括のコピー）の名前を読み、選んだものを広げて確認し始める。適用する画像・音声がなければ
+ * 通知するだけ。
  */
 export async function openApply(
   source: RecipeSourceDto,
@@ -253,26 +253,26 @@ export async function openApply(
   }
 }
 
-/** 保存のしかたを変える（確かめ直す）。 */
+/** 保存のしかたを変える（再確認する）。 */
 export function setApplyMode(mode: ApplyMode): void {
   if (useApplyStore.getState().mode === mode) return;
   useApplyStore.setState({ mode });
   void check();
 }
 
-/** 下書きのあるアイテムも上書きするか（確かめ直す）。 */
+/** 下書きのあるアイテムも上書きするか（再確認する）。 */
 export function setIncludeDrafts(on: boolean): void {
   if (useApplyStore.getState().includeDrafts === on) return;
   useApplyStore.setState({ includeDrafts: on });
   void check();
 }
 
-/** 別名の名前の型（確かめの結果は変わらないので確かめ直さない）。 */
+/** 別名の名前の型（確認の結果は変わらないので再確認しない）。 */
 export function setNameTemplate(name: string): void {
   useApplyStore.setState({ nameTemplate: name });
 }
 
-/** シートを閉じる（確かめを止める）。 */
+/** シートを閉じる（確認を止める）。 */
 export function closeApply(): void {
   opened++;
   stopCheck();
@@ -290,7 +290,7 @@ export function expandName(template: string, title: string): string {
   return template.trim().split('{名前}').join(title);
 }
 
-/** 当てる見込みのアイテムに一括を積む（積めたらシートを閉じる）。 */
+/** 適用する見込みのアイテムに一括を投入する（投入できたらシートを閉じる）。 */
 export async function startApply(): Promise<void> {
   const s = useApplyStore.getState();
   if (s.phase !== 'ready' || s.starting || !s.precheck) return;

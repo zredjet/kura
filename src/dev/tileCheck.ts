@@ -3,12 +3,12 @@
  * docs/editing.md §12.13「どちらにするかは段 5 で WebKit で測って決める」）。
  *
  * エディタを開いて最初の表示が届いたら（少し待って面の大きさが決まってから）、その表示の有効なタイル（見えているものを
- * 先に 24 枚まで）を、非圧縮の RGBA8（拡張子なし）と PNG（`.png`）の両方で読んで解く時間を測る。窓が隠れていても
+ * 先に 24 枚まで）を、非圧縮の RGBA8（拡張子なし）と PNG（`.png`）の両方で読んで解く時間を測る。ウインドウが隠れていても
  * 測れるよう、`fetch`（本体を読み終えるまで）と、解く時間（RGBA8 は `ImageData` ＋ `createImageBitmap`、PNG は
- * `createImageBitmap(blob)`）だけを数える（描画・rAF は使わない）。WebKit のキャッシュに当たらないよう `no-store` で読む。
+ * `createImageBitmap(blob)`）だけを数える（描画・rAF は使わない）。WebKit のキャッシュにヒットしないよう `no-store` で読む。
  *
- * 1 回の測りは、1 枚ずつ順に読む（1 枚の時間の分布）と、全部を同時に読む（壁時計の時間）の 2 つ。形式の順を入れ替え
- * ながら 3 回測り、`bench_report('edit-tiles', …)` と console.warn に出す。
+ * 1 回の計測は、1 枚ずつ順に読む（1 枚の時間の分布）と、全部を同時に読む（壁時計の時間）の 2 つ。形式の順を入れ替え
+ * ながら 3 回計測、`bench_report('edit-tiles', …)` と console.warn に出す。
  */
 
 import { commands } from '../ipc/bindings';
@@ -25,12 +25,12 @@ export interface TileProbe {
   h: number;
 }
 
-/** 測る口（テストで差し替える）。 */
+/** 測る API（テストで差し替える）。 */
 export interface CheckIo {
   now(): number;
   /** 読む（本体を読み終えるまで）。RGBA8 は ArrayBuffer、PNG は Blob。 */
   read(url: string, format: EditTileFormat): Promise<ArrayBuffer | Blob>;
-  /** 解く（解いた絵は閉じる）。 */
+  /** 解く（解いた画像は閉じる）。 */
   decode(
     body: ArrayBuffer | Blob,
     format: EditTileFormat,
@@ -213,7 +213,7 @@ export async function runTileCheck(
   };
 }
 
-/** 面の大きさが決まり、最初の頼み直しが届くまで待つ時間（ms）。 */
+/** 面の大きさが決まり、最初の再要求が届くまで待つ時間（ms）。 */
 const SETTLE_MS = 1500;
 
 /** 今の表示で 1 回測る（結果を出す）。 */
@@ -231,7 +231,7 @@ function measureNow(controller: CanvasController, session: string): Promise<void
 
 /**
  * エディタの最初の表示のあとに呼ぶ（待たない）。結果は console.warn と Rust のログ（bench_report）に出す。
- * ズームを変えてから測り直すときは、devtools のコンソールで `__kuraTileCheck()` を呼ぶ（今の表示の段で測る）。
+ * ズームを変えてから再計測するときは、devtools のコンソールで `__kuraTileCheck()` を呼ぶ（今の表示のレベルで測る）。
  */
 export function checkTiles(controller: CanvasController, session: string): void {
   (window as unknown as { __kuraTileCheck?: () => Promise<void> }).__kuraTileCheck = () =>

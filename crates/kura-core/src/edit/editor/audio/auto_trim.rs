@@ -1,12 +1,12 @@
 //! 音声エディタの 1 クリック無音自動トリム（M27 段 3）。
 //!
-//! - 現在の確定出力（`st.plan`）に対して決定的な流れの解析 `audio.silence` v1（`Analysis::stream`）を
+//! - 現在の確定出力（`st.plan`）に対して決定的なストリームの解析 `audio.silence` v1（`Analysis::stream`）を
 //!   有界な窓（[`MEASURE_WINDOW_CHUNKS`] チャンク）で流し、`MemoryBudget`（`admit_preview` + `settle`）と
 //!   読み通し（`read_through`）を守りながら前後の無音区間を計測する。60 分級の音声でも全体を RAM へ展開しない。
 //! - 全体が無音（または 0 フレーム）のときは `AllSilent` を返して文書・履歴を一切変えない。
 //! - 削る前後無音が無い（`min_ms` 未満・`pad_ms` 適用後に全範囲と一致）ときは `NoChange` を返して
 //!   Undo 履歴を汚さない。
-//! - 削れる無音があるときだけ、具体的な `Dim::Exact` な `audio.trim { start, end }` を 1 手として通常経路
+//! - 削れる無音があるときだけ、具体的な `Dim::Exact` な `audio.trim { start, end }` を 1 操作として通常経路
 //!   （`commit_doc_checked(..., CommitMode::Step)`）で確定し、下書き予約・再描画を行う。これにより 1 回の ⌘Z で
 //!   完全に元へ戻り、表示も Ogg/WAV のストリーム書き出し（`output_stream`）も 100% `Dim::Exact` を保つ。
 
@@ -50,7 +50,7 @@ pub struct AutoTrimSilenceParams {
 /// 無音自動トリムの結果。
 #[derive(Debug, Clone)]
 pub enum AutoTrimSilenceOutcome {
-    /// 前後の無音を具体的な `Dim::Exact` な `audio.trim` 1 手として確定した。
+    /// 前後の無音を具体的な `Dim::Exact` な `audio.trim` 1 操作として確定した。
     Applied {
         /// 切り出し開始フレーム（含む）。
         start: u64,
@@ -365,7 +365,7 @@ fn ensure_scan_still_valid(st: &State, start_rev: Rev, start_head: Rev) -> Resul
 }
 
 impl Editor {
-    /// 現在の音声出力へ流れの `audio.silence` v1 を流し、前後の無音を `Dim::Exact` な `audio.trim` 1 手として確定する。
+    /// 現在の音声出力へストリームの `audio.silence` v1 を流し、前後の無音を `Dim::Exact` な `audio.trim` 1 操作として確定する。
     pub fn auto_trim_silence(
         &self,
         env: &EditorEnv<'_>,
@@ -418,7 +418,7 @@ impl Editor {
 
             if st.needs_reopen {
                 return Err(EditorError::Conflict(
-                    "版に戻したので、エディタを開き直してください".into(),
+                    "バージョンに戻したので、エディタを開き直してください".into(),
                 ));
             }
             if st.audio.is_none() {
@@ -469,7 +469,7 @@ impl Editor {
             self.sync_save(env, st, &mut notices);
             if st.needs_reopen {
                 return Err(EditorError::Conflict(
-                    "版に戻したので、エディタを開き直してください".into(),
+                    "バージョンに戻したので、エディタを開き直してください".into(),
                 ));
             }
             if st.saving.is_some() {
@@ -494,7 +494,7 @@ impl Editor {
             )
         };
 
-        // 2. 流れの `audio.silence` v1 を有界な窓（MEASURE_WINDOW_CHUNKS チャンク）で走査する。
+        // 2. ストリームの `audio.silence` v1 を有界な窓（MEASURE_WINDOW_CHUNKS チャンク）で走査する。
         //    各窓の間で `self.lock_state()` を解放し、長尺音声の走査中も他操作（状態確認・中止等）を飢餓させない。
         let req = AnalysisRequest {
             id: SilenceAnalysis::ID.into(),
@@ -581,7 +581,7 @@ impl Editor {
 
         let decision = decide_trim(&report, rate, min_ms, pad_ms);
 
-        // 3. 再ロックして走査中に状態が変わっていないことを検証したうえで結果返却または 1 手確定を行う。
+        // 3. 再ロックして走査中に状態が変わっていないことを検証したうえで結果返却または 1 操作確定を行う。
         let mut guard = self.lock_state();
         let st = guard.as_mut().ok_or(EditorError::NoSession)?;
         self.sync_save(env, st, &mut notices);
@@ -607,7 +607,7 @@ impl Editor {
             .session
             .head()
             .backbone_chain()
-            .map_err(|e| EditorError::from_engine("編集の鎖を読めません", e))?
+            .map_err(|e| EditorError::from_engine("編集のチェーンを読めません", e))?
             .len();
         let edit = Edit::AddNode {
             at,

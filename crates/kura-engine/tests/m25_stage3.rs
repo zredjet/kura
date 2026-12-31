@@ -1,7 +1,7 @@
 //! M25 段 3 受け入れテスト E88（docs/editing.md §17 E88・§25.4）：
 //! レイヤー効果 `layer.effects` v1（境界線 3 配置・ドロップシャドウ・外側光彩・内側光彩、
-//! 純整数 `Numeric::Exact`・Gustavson `edtaa3` サブピクセル EDT・専用純整数 1ch ぼかし核・
-//! `REGION = true`・`Preview::Scaled`・全 9 形式・`Dim::AtMost` 鎖・24MP 段 2 実測）。
+//! 純整数 `Numeric::Exact`・Gustavson `edtaa3` サブピクセル EDT・専用純整数 1ch ぼかしカーネル・
+//! `REGION = true`・`Preview::Scaled`・全 9 形式・`Dim::AtMost` チェーン・24MP レベル 2 実測）。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -615,7 +615,7 @@ fn e88_4_opaque_rgb8_all_four_edges_and_all_nine_formats_and_zero_tile_safety() 
     );
 }
 
-/// E88-5: `Dim::AtMost` 鎖（`text.render → layer.effects`）の `SpaceMap::Unknown → Applied.space` 確定、
+/// E88-5: `Dim::AtMost` チェーン（`text.render → layer.effects`）の `SpaceMap::Unknown → Applied.space` 確定、
 /// `Limits` 上限検査、および全引数の範囲外拒否を検証する。
 #[test]
 fn e88_5_dim_at_most_chain_text_render_to_layer_effects_and_spacemap() {
@@ -827,7 +827,7 @@ fn e88_5_dim_at_most_chain_text_render_to_layer_effects_and_spacemap() {
     );
 }
 
-/// E88-6: `Preview::Scaled`（段 1〜3）・`previewPad` 注入と `effective_pad` 非クリップ、
+/// E88-6: `Preview::Scaled`（レベル 1〜3）・`previewPad` 注入と `effective_pad` 非クリップ、
 /// `blur == 1` vs `blur >= 2` の支持半径一致を検証する。
 #[test]
 fn e88_6_preview_scaled_preview_pad_and_blur_radii() {
@@ -891,7 +891,7 @@ fn e88_6_preview_scaled_preview_pad_and_blur_radii() {
         assert_eq!(pp2[i], want_pp);
     }
 
-    // 実際に段 0〜3 を plan_level + render_cached で描画しフォールバック 0・決定性を確認
+    // 実際にレベル 0〜3 を plan_level + render_cached で描画しフォールバック 0・決定性を確認
     let src = InputGen::Sprite {
         w: 320,
         h: 240,
@@ -911,7 +911,7 @@ fn e88_6_preview_scaled_preview_pad_and_blur_radii() {
     )]);
     for level in 0..=3u8 {
         let lp = eng.plan_level(&plan, level).unwrap();
-        assert_eq!(lp.fallback, None, "段 {level} でフォールバックしました");
+        assert_eq!(lp.fallback, None, "レベル {level} でフォールバックしました");
         let mut c1 = NodeCache::new(64 << 20);
         let mut c2 = NodeCache::new(64 << 20);
         let r1 = eng
@@ -940,7 +940,7 @@ fn e88_6_preview_scaled_preview_pad_and_blur_radii() {
         assert_eq!(
             image_of(&r1.outputs[0].value).px.to_rows().unwrap(),
             image_of(&r2.outputs[0].value).px.to_rows().unwrap(),
-            "段 {level} でスレッド差が出ました"
+            "レベル {level} でスレッド差が出ました"
         );
     }
 }
@@ -1168,7 +1168,7 @@ fn e88_8_work_bytes_narrow_budget_limit_and_cancel() {
 }
 
 /// E88-9（`#[ignore]`・`--release` 実測用）:
-/// 24MP（6000×4000）背景＋図形レイヤーへの 4 効果同時適用（段 2・3 スレッド）が
+/// 24MP（6000×4000）背景＋図形レイヤーへの 4 効果同時適用（レベル 2・3 スレッド）が
 /// NFR-11 目標 `p95 <= 25 ms` を満たすことを確認する。
 #[test]
 #[ignore]
@@ -1296,7 +1296,7 @@ fn e88_9_bench_24mp_stage2_all_four_effects_preview() {
         .build()
         .unwrap();
 
-    // 初回ウォームアップ（背景の段 2 縮小と shape.render をキャッシュに乗せる）
+    // 初回ウォームアップ（背景のレベル 2 縮小と shape.render をキャッシュに乗せる）
     let mut cache = NodeCache::new(512 << 20);
     let g0 = make_graph(16, 12);
     let p0 = eng.compile(&g0, &shapes).unwrap();
@@ -1313,7 +1313,7 @@ fn e88_9_bench_24mp_stage2_all_four_effects_preview() {
         .unwrap();
     });
 
-    // 1 手計測：毎回異なる (blur, offset_x) でキャッシュ外れさせつつ 4 効果同時適用＋24MP 背景合成（15 回）
+    // 1 操作計測：毎回異なる (blur, offset_x) でキャッシュ外れさせつつ 4 効果同時適用＋24MP 背景合成（15 回）
     let mut times_ms = Vec::with_capacity(15);
     for i in 0..15u16 {
         let gi = make_graph(16 + i * 2, 16 + i32::from(i) * 4);
@@ -1581,7 +1581,7 @@ fn e88_11_linear_alpha_gradient_20px_monotonic_no_hole_no_double_ring() {
             "20px 勾配 Center で中心帯 x={x} が欠けました: {px:?}"
         );
     }
-    // 帯より内側 x <= 35・外側 x = 45..=58 とも元画素と完全一致（二重輪郭・分離リングなし）
+    // バンドより内側 x <= 35・外側 x = 45..=58 とも元画素と完全一致（二重輪郭・分離リングなし）
     for x in 20..=35u32 {
         assert_eq!(
             pixel_rgba8(img_c, plc + x, gy_c),

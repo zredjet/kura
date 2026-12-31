@@ -349,7 +349,7 @@ export function FontCompareOverlay() {
 
   const virtualRows = virtualizer.getVirtualItems();
 
-  // jsdom などスクロールコンテナの高さが 0 で virtualRows が空になる環境では先頭ウィンドウのみ描画する
+  // jsdom などスクロールコンテナの高さが 0 で virtualRows が空になる環境では先頭ウインドウのみ描画する
   const renderedRowIndices = useMemo(() => {
     if (virtualRows.length > 0) {
       return virtualRows.map((vr) => ({

@@ -102,7 +102,7 @@ pub struct PsdMaskInfo {
     pub invert: bool,
 }
 
-/// PSD 内の個別レイヤー（葉）1 件のメタ情報（M22 段 3）。
+/// PSD 内の個別レイヤー（リーフ）1 件のメタ情報（M22 段 3）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PsdLayerInfo {
     /// Layer Info / `Lr16` 内の 0 始まり記録番号（[`LayerDecode::index`] に対応）。
@@ -156,7 +156,7 @@ pub struct PsdGroupInfo {
     pub children: Vec<PsdTreeNode>,
 }
 
-/// PSD のレイヤー木ノード（背面→前面の順。M22 段 3）。
+/// PSD のレイヤーツリーノード（背面→前面の順。M22 段 3）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PsdTreeNode {
     /// 通常の画素／画像レイヤー。
@@ -178,7 +178,7 @@ pub struct PsdLayerDocument {
     pub grayscale: bool,
     /// 文書のメタデータ（ICC `1039`・DPI `1005`・EXIF `1058`）。
     pub meta: ImageMeta,
-    /// レイヤー木（背面→前面の順）。
+    /// レイヤーツリー（背面→前面の順）。
     pub nodes: Vec<PsdTreeNode>,
     /// 検出した未対応要素の警告一覧。
     pub warnings: Vec<PsdLayerWarning>,
@@ -248,7 +248,7 @@ fn read_u64_len(src: &mut dyn ReadSeek, psb: bool) -> Result<u64, EngineError> {
     }
 }
 
-/// PSB において追加レイヤー情報の長さ欄が 8 バイトになる鍵か。
+/// PSB において追加レイヤー情報の長さ欄が 8 バイトになるキーか。
 fn is_wide_psb_key(key: &[u8; 4]) -> bool {
     matches!(
         key,
@@ -270,7 +270,7 @@ fn is_wide_psb_key(key: &[u8; 4]) -> bool {
     )
 }
 
-/// PSD 4 バイト合成モード鍵を Kura の [`LayerBlendMode`] へ写像する（全 20 モード）。
+/// PSD 4 バイト合成モードキーを Kura の [`LayerBlendMode`] へ写像する（全 20 モード）。
 pub fn psd_blend_key_to_mode(key: &[u8; 4]) -> Option<LayerBlendMode> {
     match key {
         b"norm" => Some(LayerBlendMode::Normal),
@@ -348,7 +348,7 @@ fn decode_pascal_name(raw: &[u8]) -> String {
     }
 }
 
-/// 4 バイト鍵が未対応要素ブロックなら `(種別, 日本語説明)` を返す。
+/// 4 バイトキーが未対応要素ブロックなら `(種別, 日本語説明)` を返す。
 fn classify_unsupported_key(key: &[u8; 4]) -> Option<(PsdUnsupportedKind, &'static str)> {
     match key {
         b"TySh" | b"tySh" => Some((
@@ -377,7 +377,7 @@ fn classify_unsupported_key(key: &[u8; 4]) -> Option<(PsdUnsupportedKind, &'stat
     }
 }
 
-/// 4 バイト鍵をデバッグ／警告用の読みやすい ASCII 文字列へ変換する。
+/// 4 バイトキーをデバッグ／警告用の読みやすい ASCII 文字列へ変換する。
 fn key_ascii(key: &[u8; 4]) -> String {
     key.iter()
         .map(|&b| {
@@ -404,7 +404,7 @@ pub(super) fn parse_layered_psd(
     let psb = match be16(&h[4..]) {
         1 => false,
         2 => true,
-        v => return Err(err(format!("版 {v} は読めません"))),
+        v => return Err(err(format!("バージョン {v} は読めません"))),
     };
     let channels = be16(&h[12..]);
     let (height, width) = (be32(&h[14..]), be32(&h[18..]));
@@ -697,7 +697,7 @@ fn parse_layer_table(
             .checked_add(extra_len)
             .filter(|e| *e <= end)
             .ok_or_else(|| err("レイヤーの追加データが途中で切れています"))?;
-        // 過剰な extra_data でメモリを食いつぶさないよう `limits.max_meta_bytes` 上限を厳密に確かめる
+        // 過剰な extra_data でメモリを食いつぶさないよう `limits.max_meta_bytes` 上限を厳密に確認する
         if extra_len > limits.max_meta_bytes {
             return Err(EngineError::Limit(
                 "レイヤーの追加データが大きすぎます".into(),
@@ -1719,7 +1719,7 @@ pub(super) fn decode_batch_impl(
     Ok(out)
 }
 
-/// PSD のレイヤー木構造とメタデータ・未対応要素警告を検査する（読み口版。M22 段 3）。
+/// PSD のレイヤー木構造とメタデータ・未対応要素警告を検査する（リーダー版。M22 段 3）。
 /// レイヤーを含まない PSD（`nodes.is_empty()`）や未対応カラーモード（Bitmap/Indexed 等）は `Ok(None)` を返す。
 pub fn inspect_layers(
     src: &mut dyn ReadSeek,

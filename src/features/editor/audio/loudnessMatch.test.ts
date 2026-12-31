@@ -28,7 +28,7 @@ describe('音量を合わせて聞く（M17 段 6）', () => {
     });
   });
 
-  it('比べる音が 2 つそろうまでは合わせない・計れない音は外して下げない', () => {
+  it('比べる音が 2 つそろうまでは合わせない・計測できない音は外して下げない', () => {
     expect(matchGains({ input: null, output: -14, audition: null }, false)).toEqual({
       source: 0,
       edited: 0,

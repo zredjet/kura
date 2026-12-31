@@ -18,11 +18,11 @@ use super::selection_dto::{EditPointDto, default_true};
 use crate::error::{AppError, AppErrorCode};
 
 /// 描画・修正の書き込み先（`EditStepDto::Paint` / `EditStepDto::PaintStream`。M23 段 4）。
-/// 内部タグ付きの単位変種でも未知項目を拒めるよう `{}` 形にする。
+/// 内部タグ付きの単位変種でも未知項目を拒否できるよう `{}` 形にする。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum EditPaintTargetDto {
-    /// 背骨末尾互換（従来の `targetLayer` 省略相当）。
+    /// メインチェーン末尾互換（従来の `targetLayer` 省略相当）。
     BackboneTail {},
     /// 背景（`ParsedTree.root_paint_node`）への非破壊描画・修正。
     Background {},
@@ -46,7 +46,7 @@ impl From<EditPaintTargetDto> for PaintTarget {
     }
 }
 
-/// 手 1 つ。
+/// 編集操作 1 つ。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(
     tag = "type",
@@ -55,7 +55,7 @@ impl From<EditPaintTargetDto> for PaintTarget {
     deny_unknown_fields
 )]
 pub enum EditStepDto {
-    /// 確定する（`merge` は同じ引数を続けて変える手を 1 手にまとめる：キーボードの矢印・数値の入力）。
+    /// 確定する（`merge` は同じ引数を続けて変える編集操作を 1 操作にまとめる：キーボードの矢印・数値の入力）。
     Commit {
         edit: Edit,
         mode: CommitMode,
@@ -72,10 +72,10 @@ pub enum EditStepDto {
     CancelPreview,
     Undo,
     Redo,
-    /// まとめている途中の手を閉じる（blur・Enter）。
+    /// まとめている途中の編集操作を閉じる（blur・Enter）。
     Seal,
-    /// 描画・修正の動作（`paint.actions` の要素）を 1 手で確定適用する：
-    /// `target` で背骨末尾・背景・指定レイヤー（画素・画像）を選べる（M23 段 4）。
+    /// 描画・修正の動作（`paint.actions` の要素）を 1 操作で確定適用する：
+    /// `target` でメインチェーン末尾・背景・指定レイヤー（画素・画像）を選べる（M23 段 4）。
     /// 旧 `targetLayer` も後方互換で受け付けるが、`target` との同時指定は拒否する。
     Paint {
         #[specta(type = Vec<JsonValue>)]
@@ -87,8 +87,8 @@ pub enum EditStepDto {
         #[specta(optional)]
         target: Option<EditPaintTargetDto>,
     },
-    /// 描画・修正の動作を `EditSession::preview_continue_if` で現在の仮の値へ積み重ねる（M23 段 4）。
-    /// ポインタ離上時は `CommitPreview { mode: "step" }` で 1 手確定、中止時は `CancelPreview` で 0 汚染破棄する。
+    /// 描画・修正の動作を `EditSession::preview_continue_if` で現在の仮の値へ重ねる（M23 段 4）。
+    /// ポインタ離上時は `CommitPreview { mode: "step" }` で 1 操作確定、中止時は `CancelPreview` で 0 汚染破棄する。
     PaintStream {
         #[specta(type = Vec<JsonValue>)]
         actions: Vec<serde_json::Value>,
@@ -97,13 +97,13 @@ pub enum EditStepDto {
         target: EditPaintTargetDto,
     },
     /// 音声のハンドル（表示している出力のフレーム）を、ノード `node` の引数にする（なければ末尾に足す）。Rust が下流の時間の
-    /// 写しを逆にたどってノードの座標にする。外したノードは有効に戻す。写せなければ断る。
+    /// 写像を逆にたどってノードの座標にする。外したノードは有効に戻す。写像できなければ拒否する。
     Handle {
         handle: EditHandleDto,
         node: Option<u32>,
         mode: EditHandleModeDto,
     },
-    /// EQ マッチの結果を既存 `audio.eq` ノードへ 1 Undo 手で適用する（無効化されていた場合は同時に有効化。M34a）。
+    /// EQ マッチの結果を既存 `audio.eq` ノードへ 1 Undo 単位で適用する（無効化されていた場合は同時に有効化。M34a）。
     ApplyEqMatch {
         node: u32,
         #[specta(type = JsonValue)]
@@ -113,8 +113,8 @@ pub enum EditStepDto {
     AutoAdjust {
         node: u32,
     },
-    /// ホワイトバランス［グレー点スポイト］（M19 段 7）：対象ノードの入力 0 の 1 画素を等倍で拾い、
-    /// 中立グレーにする `(temperature, tint)` を線形光逆算して 1 手で書く。
+    /// ホワイトバランス［グレー点スポイト］（M19 段 7）：対象ノードの入力 0 の 1 画素を等倍で取得し、
+    /// 中立グレーにする `(temperature, tint)` を線形光逆算して 1 操作で書く。
     WhiteBalancePick {
         node: u32,
         frame: u32,
@@ -123,12 +123,12 @@ pub enum EditStepDto {
         #[serde(default)]
         in_node_space: bool,
     },
-    /// プリセット（M14 レシピ）を指定位置 `at`（`0..=nodes.len()`）へ 1 手で挿入する（M19 段 7）。
+    /// プリセット（M14 レシピ）を指定位置 `at`（`0..=nodes.len()`）へ 1 操作で挿入する（M19 段 7）。
     ApplyPreset {
         recipe_id: i64,
         at: u32,
     },
-    /// 選択範囲へマスク付き調整・効果ダイヤモンドを `Edit::InsertSubgraph` 1 手で当てる（M21 段 4）。
+    /// 選択範囲へマスク付き調整・効果ダイヤモンドを `Edit::InsertSubgraph` 1 操作で適用する（M21 段 4）。
     ApplySelectionAdjust {
         op: String,
         v: u16,
@@ -137,7 +137,7 @@ pub enum EditStepDto {
         #[serde(default)]
         at: Option<u32>,
     },
-    /// 選択範囲を塗る（末尾 `mask.refine` ＋ `mask.fill` を 1 手で挿入。M21 段 4）。
+    /// 選択範囲を塗る（末尾 `mask.refine` ＋ `mask.fill` を 1 操作で挿入。M21 段 4）。
     ApplySelectionFill {
         color: [u8; 4],
         opacity: f64,
@@ -146,21 +146,21 @@ pub enum EditStepDto {
         #[serde(default)]
         at: Option<u32>,
     },
-    /// 選択範囲を消す（末尾 `mask.refine` ＋ `mask.erase` を 1 手で挿入。M21 段 4）。
+    /// 選択範囲を消す（末尾 `mask.refine` ＋ `mask.erase` を 1 操作で挿入。M21 段 4）。
     ApplySelectionErase {
         opacity: f64,
         #[serde(default)]
         at: Option<u32>,
     },
-    /// 選択範囲で切り抜く（単一整数矩形は `image.crop` 1 ノード、それ以外は反転 `mask.erase` ＋ `image.crop` 1 手。M21 段 4）。
+    /// 選択範囲で切り抜く（単一整数矩形は `image.crop` 1 ノード、それ以外は反転 `mask.erase` ＋ `image.crop` 1 操作。M21 段 4）。
     ApplySelectionCrop,
-    /// 確定済みマスク付き操作（`layer.blend` / `mask.fill` / `mask.erase`）のマスク枝へ筆を加筆する（M21 段 4・段 6）。
+    /// 確定済みマスク付き操作（`layer.blend` / `mask.fill` / `mask.erase`）のマスクブランチへブラシを加筆する（M21 段 4・段 6）。
     PaintNodeMask {
         node: u32,
         #[specta(type = Vec<JsonValue>)]
         actions: Vec<serde_json::Value>,
     },
-    /// マスク付き調整ダイヤモンド（`layer.blend`）のマスクを外し、調整ノードを背骨へ昇格する（M21 段 4・段 6）。
+    /// マスク付き調整ダイヤモンド（`layer.blend`）のマスクを外し、調整ノードをメインチェーンへ昇格する（M21 段 4・段 6）。
     RemoveNodeMask {
         node: u32,
     },
@@ -230,21 +230,21 @@ pub enum EditStepDto {
         #[specta(optional)]
         name: Option<String>,
     },
-    /// 指定レイヤー（グループ・クリップ基底なら子孫ごと）を 1 手で削除する（M22 段 2）。
+    /// 指定レイヤー（グループ・クリップ基底なら子孫ごと）を 1 操作で削除する（M22 段 2）。
     RemoveLayer {
         layer: u32,
     },
-    /// 指定レイヤーを直上へ 1 手で複製する（M22 段 2）。
+    /// 指定レイヤーを直上へ 1 操作で複製する（M22 段 2）。
     DuplicateLayer {
         layer: u32,
     },
-    /// 指定レイヤーを別位置・別階層へ 1 手で移動する（M22 段 2）。
+    /// 指定レイヤーを別位置・別階層へ 1 操作で移動する（M22 段 2）。
     MoveLayer {
         layer: u32,
         target: EditChainTargetDto,
         at: u32,
     },
-    /// 同一鎖上の選択レイヤー群を 1 手でグループ化する（M22 段 2）。
+    /// 同一チェーン上の選択レイヤー群を 1 操作でグループ化する（M22 段 2）。
     GroupLayers {
         layers: Vec<u32>,
         #[serde(default = "default_true")]
@@ -254,11 +254,11 @@ pub enum EditStepDto {
         #[specta(optional)]
         name: Option<String>,
     },
-    /// 指定グループを 1 手で解除し、子レイヤーを親鎖へ展開する（M22 段 2）。
+    /// 指定グループを 1 操作で解除し、子レイヤーを親チェーンへ展開する（M22 段 2）。
     UngroupLayer {
         layer: u32,
     },
-    /// 指定レイヤーのクリッピング ON/OFF を 1 手で切り替える（M22 段 2）。
+    /// 指定レイヤーのクリッピング ON/OFF を 1 操作で切り替える（M22 段 2）。
     SetLayerClipped {
         layer: u32,
         clipped: bool,
@@ -281,7 +281,7 @@ pub enum EditStepDto {
         layer: u32,
         visible: bool,
     },
-    /// 指定レイヤーの合成モード（通過⇔分離 1 手変換含む）・不透明度を変更する（M22 段 2）。
+    /// 指定レイヤーの合成モード（通過⇔分離 1 操作変換含む）・不透明度を変更する（M22 段 2）。
     SetLayerBlend {
         layer: u32,
         #[serde(default)]
@@ -319,17 +319,17 @@ pub enum EditStepDto {
         #[specta(optional)]
         commit_mode: EditHandleModeDto,
     },
-    /// 指定レイヤーを直下のレイヤーまたは背景と 1 手で結合する（M22 段 2）。
+    /// 指定レイヤーを直下のレイヤーまたは背景と 1 操作で結合する（M22 段 2）。
     MergeDown {
         layer: u32,
     },
-    /// 同一鎖上の 2 つ以上の選択レイヤーを 1 枚の画素レイヤーへ 1 手で結合する（M22 段 2）。
+    /// 同一チェーン上の 2 つ以上の選択レイヤーを 1 枚の画素レイヤーへ 1 操作で結合する（M22 段 2）。
     MergeLayers {
         layers: Vec<u32>,
     },
-    /// 画像全体を 1 枚に統合（平坦化）する（1 Undo 手。M22 段 2）。
+    /// 画像全体を 1 枚に統合（平坦化）する（1 Undo 単位。M22 段 2）。
     FlattenLayers,
-    /// 対象（平坦背骨・背景・画素／画像／分離グループ）へ自由変形（`image.transform` v1）を適用・再編集する（M24 段 4）。
+    /// 対象（平坦メインチェーン・背景・画素／画像／分離グループ）へ自由変形（`image.transform` v1）を適用・再編集する（M24 段 4）。
     SetLayerFreeTransform {
         #[serde(default)]
         #[specta(optional)]
@@ -348,7 +348,7 @@ pub enum EditStepDto {
         #[specta(optional)]
         commit_mode: EditHandleModeDto,
     },
-    /// 対象（平坦背骨・背景・画素／画像／分離グループ）へ制御格子ワープ（`image.warp` v1）を適用・再編集する（M24 段 4）。
+    /// 対象（平坦メインチェーン・背景・画素／画像／分離グループ）へ制御格子ワープ（`image.warp` v1）を適用・再編集する（M24 段 4）。
     SetLayerWarp {
         #[serde(default)]
         #[specta(optional)]
@@ -369,7 +369,7 @@ pub enum EditStepDto {
         #[specta(optional)]
         commit_mode: EditHandleModeDto,
     },
-    /// 背骨末尾（または指定 `image.perspective` ノード）へ遠近の補正（`image.perspective` v1）を適用・再編集する（M24 段 4）。
+    /// メインチェーン末尾（または指定 `image.perspective` ノード）へ遠近の補正（`image.perspective` v1）を適用・再編集する（M24 段 4）。
     ApplyPerspective {
         #[serde(default)]
         #[specta(optional)]
@@ -399,7 +399,7 @@ pub enum EditStepDto {
         #[specta(optional)]
         commit_mode: EditHandleModeDto,
     },
-    /// 対象（平坦背骨・背景・画素／画像／分離グループ）へゆがみ（`image.liquify` v1）をストリーミング追記・確定する（M24 段 4）。
+    /// 対象（平坦メインチェーン・背景・画素／画像／分離グループ）へゆがみ（`image.liquify` v1）をストリーミング追記・確定する（M24 段 4）。
     LiquifyStream {
         #[serde(default)]
         #[specta(optional)]
@@ -416,7 +416,7 @@ pub enum EditStepDto {
         #[specta(optional)]
         stream: bool,
     },
-    /// 確定済みマスク付き操作・レイヤーマスク枝末尾を自由変形する（`canvas: Keep, outside: Mask`、`Gray8` 維持。M24 段 4）。
+    /// 確定済みマスク付き操作・レイヤーマスクブランチ末尾を自由変形する（`canvas: Keep, outside: Mask`、`Gray8` 維持。M24 段 4）。
     TransformNodeMask {
         node: u32,
         corners: [[f64; 2]; 4],
@@ -427,7 +427,7 @@ pub enum EditStepDto {
         #[specta(optional)]
         commit_mode: EditHandleModeDto,
     },
-    /// 確定済みマスク付き操作・レイヤーマスク枝末尾をワープする（`canvas: Keep, outside: Mask`、`Gray8` 維持。M24 段 4）。
+    /// 確定済みマスク付き操作・レイヤーマスクブランチ末尾をワープする（`canvas: Keep, outside: Mask`、`Gray8` 維持。M24 段 4）。
     WarpNodeMask {
         node: u32,
         cols: u8,
@@ -515,11 +515,11 @@ pub enum EditStepDto {
         #[specta(optional)]
         commit_mode: EditHandleModeDto,
     },
-    /// 図形レイヤーの基本図形を等価な 3 次ベジェパスへ 1 Undo 手で変換する（M25 段 4）。
+    /// 図形レイヤーの基本図形を等価な 3 次ベジェパスへ 1 Undo 単位で変換する（M25 段 4）。
     ConvertShapeToPath {
         layer: u32,
     },
-    /// レイヤー効果（`layer.effects` v1）を追加・更新する（`effects_pad` 差分を 1 手原子補償。M25 段 4）。
+    /// レイヤー効果（`layer.effects` v1）を追加・更新する（`effects_pad` 差分を 1 操作原子補償。M25 段 4）。
     SetLayerEffects {
         layer: u32,
         #[specta(type = JsonValue)]
@@ -528,11 +528,11 @@ pub enum EditStepDto {
         #[specta(optional)]
         commit_mode: EditHandleModeDto,
     },
-    /// レイヤー効果（`layer.effects` v1）を外し `blend.offset` を 1 手で復元する（M25 段 4）。
+    /// レイヤー効果（`layer.effects` v1）を外し `blend.offset` を 1 操作で復元する（M25 段 4）。
     RemoveLayerEffects {
         layer: u32,
     },
-    /// マスク付きレイヤーを 1 手で分離グループへ包み、既存 `layer.effects`・合成モード・不透明度・可視状態を外殻へ移す（M27-2）。
+    /// マスク付きレイヤーを 1 操作で分離グループへ包み、既存 `layer.effects`・合成モード・不透明度・可視状態を外殻へ移す（M27-2）。
     WrapMaskedLayerForEffects {
         layer: u32,
     },

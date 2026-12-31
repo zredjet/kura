@@ -1,6 +1,6 @@
-//! 長い音声のラウドネス（A16。M13 段 4B）：`edit_measure` は計りを予約して `Measuring` を返し、裏の仕事（`edit_view { work }`
-//! の区切り）で窓ごとに流して解く。区切りは波形の段を先に進め、残った時間で計りを進める。結果は全体の描画に当てた解析と
-//! ビット単位で同じ。操作中は進めず、操作中でない確定の表示で出力の標本が変わったら計りかけを捨てる（仮の表示では残す）。
+//! 長い音声のラウドネス（A16。M13 段 4B）：`edit_measure` は計測を予約して `Measuring` を返し、バックグラウンド処理（`edit_view { work }`
+//! の区切り）で窓ごとにストリーミングで解く。区切りは波形のレベルを先に進め、残った時間で計測を進める。結果は全体の描画に適用した解析と
+//! ビット単位で同じ。操作中は進めず、操作中でない確定の表示で出力のサンプルが変わったら途中の計測を捨てる（仮の表示では残す）。
 
 use kura_engine::analysis::NoParams;
 use kura_engine::analysis::audio::loudness::LoudnessAnalysis;
@@ -12,7 +12,7 @@ use super::session_tests::*;
 use super::slice::{Limit, WorkProgress};
 use crate::edit::editor::{AudioViewport, Step, Viewport};
 
-/// 区間 `spans` を描く要求（裏の仕事は `work`、操作中は `interacting`）。
+/// 区間 `spans` を描く要求（バックグラウンド処理は `work`、操作中は `interacting`）。
 fn vp(spans: &[(u64, u64)], work: bool, interacting: bool) -> Viewport {
     Viewport::Audio(AudioViewport {
         spans: spans.to_vec(),
@@ -22,7 +22,7 @@ fn vp(spans: &[(u64, u64)], work: bool, interacting: bool) -> Viewport {
     })
 }
 
-/// 全体の描画に当てたラウドネス（正）。
+/// 全体の描画に適用したラウドネス（正）。
 fn whole_loudness(bytes: &[u8], graph: &Graph) -> LoudnessValues {
     let want = rendered(bytes, "wav", graph);
     let report = Engine::new()
@@ -41,7 +41,7 @@ fn same_bits(got: &LoudnessValues, want: &LoudnessValues) {
     assert_eq!(got.loudness_reason, want.loudness_reason);
 }
 
-/// 裏の仕事の区切りを、計りが済むまで頼む。段が残っている区切りでは計りが進まない（波形の段が先）。
+/// バックグラウンド処理の区切りを、計測が済むまで要求する。レベルが残っている区切りでは計測が進まない（波形のレベルが先）。
 fn work_until_measured(env: &Env, s: &str, work: &Viewport) -> (LoudnessState, usize) {
     let mut last = 0.0;
     for calls in 1..=1_000 {
@@ -49,23 +49,26 @@ fn work_until_measured(env: &Env, s: &str, work: &Viewport) -> (LoudnessState, u
         let info = shown_audio(&out.view);
         match &info.loudness {
             LoudnessState::Measuring { progress, .. } => {
-                assert!(*progress >= last, "進みが戻った");
+                assert!(*progress >= last, "進捗が戻った");
                 if info.peaks.pending {
-                    assert_eq!(*progress, last, "波形の段が残る区切りでは計りを進めない");
+                    assert_eq!(
+                        *progress, last,
+                        "波形のレベルが残る区切りでは計測を進めない"
+                    );
                 }
-                assert!(info.work, "計っている間は裏の仕事がある");
+                assert!(info.work, "計測している間はバックグラウンド処理がある");
                 last = *progress;
             }
             LoudnessState::Ready { .. } | LoudnessState::Failed { .. } => {
                 return (info.loudness.clone(), calls);
             }
-            LoudnessState::Idle => panic!("計りかけが消えました"),
+            LoudnessState::Idle => panic!("途中の計測が消えました"),
         }
     }
-    panic!("計り終えません");
+    panic!("計測し終えません");
 }
 
-/// A16：長い音声の計りは予約だけで返り、裏の仕事の区切りで進む。結果は全体の描画に当てた解析とビット単位で同じで、結果の
+/// A16：長い音声の計測は予約だけで返り、バックグラウンド処理の区切りで進む。結果は全体の描画に適用した解析とビット単位で同じで、結果の
 /// LRU に入る（表示の情報・`edit_measure` の両方に載る）。
 #[test]
 fn long_measure_runs_in_the_background_and_equals_the_whole_analysis() {
@@ -86,7 +89,7 @@ fn long_measure_runs_in_the_background_and_equals_the_whole_analysis() {
             progress: 0.0
         }
     );
-    // 予約しただけ：裏の仕事を頼まなければ進まない。表示の情報にも載り、`work` が真
+    // 予約しただけ：バックグラウンド処理を要求しなければ進まない。表示の情報にも載り、`work` が真
     let out = env.step(&s, Vec::new(), &idle);
     let info = shown_audio(&out.view);
     assert_eq!(info.loudness, got);
@@ -98,7 +101,10 @@ fn long_measure_runs_in_the_background_and_equals_the_whole_analysis() {
     );
 
     let (state, calls) = work_until_measured(&env, &s, &vp(&[(0, C)], true, false));
-    assert!(calls > 1, "裏の仕事の区切りで小分けに進む（{calls} 回）");
+    assert!(
+        calls > 1,
+        "バックグラウンド処理の区切りで分割に進む（{calls} 回）"
+    );
     let LoudnessState::Ready { samples_id, values } = &state else {
         panic!("{state:?}")
     };
@@ -108,7 +114,7 @@ fn long_measure_runs_in_the_background_and_equals_the_whole_analysis() {
         .unwrap();
     same_bits(values, &whole_loudness(&bytes, &g));
     assert!(values.loudness.is_some() && values.true_peak.is_some());
-    // 覚えた結果を返す・裏の仕事は残らない
+    // 保持した結果を返す・バックグラウンド処理は残らない
     assert_eq!(measure(&env.env(), &s).unwrap(), state);
     let out = env.step(&s, Vec::new(), &idle);
     assert_eq!(shown_audio(&out.view).loudness, state);
@@ -127,8 +133,8 @@ fn long_measure_runs_in_the_background_and_equals_the_whole_analysis() {
     );
 }
 
-/// A16：操作中は計りを進めない。出力の標本が変わったら計りかけを捨て、取り消しで同じ標本に戻っても計りかけは戻らない
-/// （計り直しは `edit_measure` から）。
+/// A16：操作中は計測を進めない。出力のサンプルが変わったら途中の計測を捨て、取り消しで同じサンプルに戻っても途中の計測は戻らない
+/// （再計測は `edit_measure` から）。
 #[test]
 fn long_measure_waits_while_interacting_and_drops_stale_runs() {
     let env = Env::new();
@@ -157,31 +163,31 @@ fn long_measure_waits_while_interacting_and_drops_stale_runs() {
     };
     let chunks = frames.div_ceil(C) as usize;
     assert_eq!(position(), Some((a.clone(), 0, chunks)));
-    // 操作中（裏の仕事を頼んでいても）は進めない
+    // 操作中（バックグラウンド処理を要求していても）は進めない
     let dragging = vp(&[(0, C)], true, true);
     for _ in 0..3 {
         let out = env.step(&s, Vec::new(), &dragging);
         assert_eq!(shown_audio(&out.view).loudness, measuring);
     }
     assert_eq!(position(), Some((a.clone(), 0, chunks)));
-    // 標本が変わった：計りかけを捨てる
+    // サンプルが変わった：途中の計測を捨てる
     let out = env.step(&s, vec![set(1, json!({ "db": -7.0 }))], &idle);
     let info = shown_audio(&out.view);
     assert_ne!(info.samples_id, a);
     assert_eq!(info.loudness, LoudnessState::Idle);
     assert_eq!(position(), None);
-    // 取り消しで同じ標本に戻っても、計りかけはない
+    // 取り消しで同じサンプルに戻っても、途中の計測はない
     let out = env.step(&s, vec![Step::Undo], &idle);
     let info = shown_audio(&out.view);
     assert_eq!(info.samples_id, a);
     assert_eq!(info.loudness, LoudnessState::Idle);
-    assert_eq!(measure(&env.env(), &s).unwrap(), measuring, "計り直す");
+    assert_eq!(measure(&env.env(), &s).unwrap(), measuring, "再計測する");
     assert_eq!(position(), Some((a, 0, chunks)));
 }
 
-/// 段 4B の検証の直し 1：計りの途中の仮の表示（ドラッグ中の Preview。標本が違う）では計りかけを捨てない。CancelPreview で
-/// 同じ出力に戻れば、計りかけが残っていて、裏の仕事の区切りで計り終える（結果は全体の解析とビット単位で同じ）。捨てるのは
-/// 操作中でない確定の表示で標本が替わったときだけ。
+/// 段 4B の検証後の修正 1：計測の途中の仮の表示（ドラッグ中の Preview。サンプルが違う）では途中の計測を捨てない。CancelPreview で
+/// 同じ出力に戻れば、途中の計測が残っていて、バックグラウンド処理の区切りで計測し終える（結果は全体の解析とビット単位で同じ）。捨てるのは
+/// 操作中でない確定の表示でサンプルが替わったときだけ。
 #[test]
 fn long_measure_survives_a_canceled_preview() {
     use kura_engine::doc::NodeId;
@@ -217,7 +223,7 @@ fn long_measure_survives_a_canceled_preview() {
             params: json!({ "db": db }),
         },
     };
-    // ドラッグ中の仮の表示（別の標本）：計りかけは残る（進めない）
+    // ドラッグ中の仮の表示（別のサンプル）：途中の計測は残る（進めない）
     let dragging = vp(&[(0, C)], true, true);
     for db in [-7.0, -8.0] {
         let out = env.step(&s, vec![preview(db)], &dragging);
@@ -230,11 +236,11 @@ fn long_measure_survives_a_canceled_preview() {
             "仮の表示では捨てない"
         );
     }
-    // 手を離した仮の表示（操作中でない）でも、仮の値の間は捨てない
+    // 指を離した仮の表示（操作中でない）でも、仮の値の間は捨てない
     let out = env.step(&s, vec![preview(-9.0)], &idle);
     assert_ne!(shown_audio(&out.view).samples_id, a);
     assert_eq!(position().map(|p| p.0), Some(a.clone()));
-    // 取り消して同じ出力に戻る：計りかけがそのまま見え、裏の仕事で計り終える
+    // 取り消して同じ出力に戻る：途中の計測がそのまま見え、バックグラウンド処理で計測し終える
     let out = env.step(&s, vec![Step::CancelPreview], &idle);
     let info = shown_audio(&out.view);
     assert_eq!(info.samples_id, a);
@@ -243,7 +249,7 @@ fn long_measure_survives_a_canceled_preview() {
         "{:?}",
         info.loudness
     );
-    assert!(info.work, "計りかけがあるので裏の仕事がある");
+    assert!(info.work, "途中の計測があるのでバックグラウンド処理がある");
     let (state, _) = work_until_measured(&env, &s, &vp(&[(0, C)], true, false));
     let LoudnessState::Ready { samples_id, values } = &state else {
         panic!("{state:?}")
@@ -253,11 +259,11 @@ fn long_measure_survives_a_canceled_preview() {
     g.push_linear("audio.gain", 1, json!({ "db": -6.0 }), 1)
         .unwrap();
     same_bits(values, &whole_loudness(&bytes, &g));
-    // 確定の表示（操作中でない）で標本が替われば捨てる
+    // 確定の表示（操作中でない）でサンプルが替われば捨てる
     assert_eq!(
         measure(&env.env(), &s).unwrap(),
         state,
-        "計り終えたものは覚えている"
+        "計測し終えたものは保持している"
     );
     let out = env.step(&s, vec![set(1, json!({ "db": -5.0 }))], &idle);
     let b = shown_audio(&out.view).samples_id.clone();
@@ -268,12 +274,12 @@ fn long_measure_survives_a_canceled_preview() {
     assert_eq!(position().map(|p| p.0), Some(b.clone()));
     let out = env.step(&s, vec![Step::Undo], &idle);
     assert_eq!(shown_audio(&out.view).samples_id, a);
-    assert_eq!(position(), None, "確定の表示で標本が替わったので捨てた");
+    assert_eq!(position(), None, "確定の表示でサンプルが替わったので捨てた");
 }
 
-/// 段 4B の検証の直し 6（#8）：計りの窓の途中で中止されたら（新しい要求・閉じる）、その窓は扇に渡さず次の窓の番号を進めない
-/// （次の区切りで同じ窓を流し直す）。Failed にせず計りかけを残し、そのあとの普通の区切りで計り終えた結果は、全体の描画に
-/// 当てた解析とビット単位で同じ（窓を飛ばしたり、扇に半端に渡したりしていない）。
+/// 段 4B の検証後の修正 6（#8）：計測の窓の途中で中止されたら（新しい要求・閉じる）、その窓はファンアウトに渡さず次の窓の番号を進めない
+/// （次の区切りで同じ窓を流し直す）。Failed にせず途中の計測を残し、そのあとの普通の区切りで計測し終えた結果は、全体の描画に
+/// 適用した解析とビット単位で同じ（窓をスキップしたり、ファンアウトに半端に渡したりしていない）。
 #[test]
 fn long_measure_redoes_a_window_canceled_midway() {
     use std::sync::Arc;
@@ -294,7 +300,7 @@ fn long_measure_redoes_a_window_canceled_midway() {
         LoudnessState::Measuring { .. }
     ));
     let editor = env.editor(&s);
-    // 親の見張りが n 回目の問いから中止を返す世代で、計りを直に進める（1 回目は窓の頭の確かめ。2 回目からは窓を流している
+    // 親の監視が n 回目の問いから中止を返す世代で、計測を直に進める（1 回目は窓の先頭の確認。2 回目からは窓を流している
     // 途中のどこか）
     for n in 2..=5 {
         let mut guard = editor.lock_state();
@@ -306,7 +312,10 @@ fn long_measure_redoes_a_window_canceled_midway() {
         editor.advance_measure(st, &sid, &mut limit, &mut progress, &ticket);
         assert!(!progress.stalled(), "中止は進まなかったことにしない");
         let a = st.audio.as_ref().unwrap();
-        let (run, next, _) = a.measure.run_position().expect("中止で計りかけを捨てない");
+        let (run, next, _) = a
+            .measure
+            .run_position()
+            .expect("中止で途中の計測を捨てない");
         assert_eq!(run, sid);
         if n == 2 {
             assert_eq!(next, before, "途中で中止した窓は進めない");
@@ -329,7 +338,7 @@ fn long_measure_redoes_a_window_canceled_midway() {
     same_bits(values, &whole_loudness(&bytes, &g));
 }
 
-/// 源の読みの数（遅延の入力の源）。
+/// ソースの読みの数（遅延の入力のソース）。
 fn source_stats(env: &Env, s: &str) -> kura_engine::audio::source::SourceStats {
     env.editor(s)
         .audio_counts()
@@ -337,13 +346,13 @@ fn source_stats(env: &Env, s: &str) -> kura_engine::audio::source::SourceStats {
         .expect("遅延の入力")
 }
 
-/// 段 7（F15 の申し送り 2）：裏の仕事（波形の段の作り直し・ラウドネスの計り）は出力の全体を流すが、源の LRU の主の段を
-/// 変えない（読み通し）。見えている区間を描いたあと裏の仕事を済ませても、次の全体に効く手（gain の引数）は区間を源から
-/// 読み直さない。裏の仕事の読みは LRU に入れなかった数（`streamed`）に出る。
+/// 段 7（F15 の申し送り 2）：バックグラウンド処理（波形のレベルの作り直し・ラウドネスの計測）は出力の全体を流すが、ソースの LRU の主の段を
+/// 変えない（読み通し）。見えている区間を描いたあとバックグラウンド処理を済ませても、次の全体に効く編集操作（gain の引数）は区間をソースから
+/// 読み直さない。バックグラウンド処理の読みは LRU に入れなかった数（`streamed`）に出る。
 #[test]
 fn background_work_keeps_the_visible_chunks_in_the_source_lru() {
     let env = Env::new();
-    // 8 kHz モノラル 131 チャンク（32.75 MiB）。源の LRU は 8 MiB（主の段 24 チャンク・流しの段 8 チャンク）
+    // 8 kHz モノラル 131 チャンク（32.75 MiB）。ソースの LRU は 8 MiB（主の段 24 チャンク・ストリーミング用の領域 8 チャンク）
     let frames = 130 * C + 5;
     let bytes = noise_wav(8_000, 1, frames, 85);
     let id = add_audio(&env.lib, &bytes, "wav");
@@ -351,7 +360,10 @@ fn background_work_keeps_the_visible_chunks_in_the_source_lru() {
     let idle = vp(&span, false, false);
     let s = env.open_with(id, idle.clone()).session.clone();
     let out = env.step(&s, vec![add(0, "audio.gain", json!({ "db": -6.0 }))], &idle);
-    assert!(shown_audio(&out.view).peaks.pending, "波形の段は裏の仕事");
+    assert!(
+        shown_audio(&out.view).peaks.pending,
+        "波形のレベルはバックグラウンド処理"
+    );
     assert!(matches!(
         measure(&env.env(), &s).unwrap(),
         LoudnessState::Measuring { .. }
@@ -368,19 +380,19 @@ fn background_work_keeps_the_visible_chunks_in_the_source_lru() {
     let after_work = source_stats(&env, &s);
     assert!(
         after_work.streamed >= 131 - 8,
-        "裏の仕事は区間の外を読み通す: {before:?} → {after_work:?}"
+        "バックグラウンド処理は区間の外を読み通す: {before:?} → {after_work:?}"
     );
-    // 次の全体に効く手：区間は LRU の主の段に残っているので、源から読まない
+    // 次の全体に効く編集操作：区間は LRU の主の段に残っているので、ソースから読まない
     let out = env.step(&s, vec![set(1, json!({ "db": -7.0 }))], &idle);
     assert!(!shown_audio(&out.view).valid.is_empty());
     let after_step = source_stats(&env, &s);
     assert_eq!(
         after_step.reads, after_work.reads,
-        "裏の仕事のあとの手は区間を読み直さない: {after_work:?} → {after_step:?}"
+        "バックグラウンド処理のあとの編集操作は区間を読み直さない: {after_work:?} → {after_step:?}"
     );
 }
 
-/// 段 7 の検証の直し（裏の仕事の空回り）：計りの窓の確保が断られたら、1 チャンクも進まないことを知らせ、計りかけは残す。空いたら
+/// 段 7 の検証後の修正（バックグラウンド処理の空回り）：計測の窓の確保が拒否されたら、1 チャンクも進まないことを通知し、途中の計測は残す。空いたら
 /// 続きから進む。
 #[test]
 fn long_measure_reports_a_refused_budget() {
@@ -394,7 +406,7 @@ fn long_measure_reports_a_refused_budget() {
     let bytes = noise_wav(8_000, 1, frames, 86);
     let id = add_audio(&env.lib, &bytes, "wav");
     let budget = env.engine.runtime().unwrap().budget().clone();
-    // 源の LRU（8 MiB）と少しだけを残して埋める
+    // ソースの LRU（8 MiB）と少しだけを残して埋める
     let held = budget
         .try_acquire(budget.total() - (8 << 20) - (1 << 20), Class::Interactive)
         .unwrap()
@@ -420,7 +432,7 @@ fn long_measure_reports_a_refused_budget() {
     };
     let (progress, at) = advance();
     assert!(progress.stalled(), "{progress:?}");
-    assert_eq!(at, 0, "計りかけは残す");
+    assert_eq!(at, 0, "途中の計測は残す");
     drop(held);
     let (progress, at) = advance();
     assert_eq!(progress.moved, MEASURE_WINDOW_CHUNKS);
@@ -428,7 +440,7 @@ fn long_measure_reports_a_refused_budget() {
     assert_eq!(at, MEASURE_WINDOW_CHUNKS as usize);
 }
 
-/// テスト：次の裏の仕事の区切りを、時間ではなくチャンクの数 `n` で区切る。
+/// テスト：次のバックグラウンド処理の区切りを、時間ではなくチャンクの数 `n` で区切る。
 fn script(env: &Env, s: &str, n: u64) {
     env.editor(s)
         .lock_state()
@@ -440,9 +452,9 @@ fn script(env: &Env, s: &str, n: u64) {
         .script = Some(n);
 }
 
-/// 段 7（F15 の申し送り 3）：計りの区切りは窓（`MEASURE_WINDOW_CHUNKS`）の途中でもチャンクごとに止める。区切りに渡した
-/// チャンクの数だけ進み（窓の途中で止まり）、続きは次の区切りで流す。ランダムな数で区切って計り終えた結果は、全体の描画に
-/// 当てた解析とビット単位で同じ。
+/// 段 7（F15 の申し送り 3）：計測の区切りは窓（`MEASURE_WINDOW_CHUNKS`）の途中でもチャンクごとに止める。区切りに渡した
+/// チャンクの数だけ進み（窓の途中で止まり）、続きは次の区切りで流す。ランダムな数で区切って計測し終えた結果は、全体の描画に
+/// 適用した解析とビット単位で同じ。
 #[test]
 fn long_measure_stops_mid_window_and_resumes_bit_exact() {
     use rand_chacha::rand_core::Rng;
@@ -455,7 +467,7 @@ fn long_measure_stops_mid_window_and_resumes_bit_exact() {
     let idle = vp(&[(0, C)], false, false);
     let out = env.step(&s, vec![add(0, "audio.gain", json!({ "db": -6.0 }))], &idle);
     let sid = shown_audio(&out.view).samples_id.clone();
-    // 波形の段を先に済ませる（区切りは波形の段が先に使う）
+    // 波形のレベルを先に済ませる（区切りは波形のレベルが先に使う）
     let work = vp(&[(0, C)], true, false);
     for _ in 0..400 {
         if !shown_audio(&env.step(&s, Vec::new(), &work).view)

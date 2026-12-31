@@ -4,16 +4,16 @@
 //!   表示する積分ラウドネス・トゥルーピークは、正規化が使う値とビット単位で同じ（E26）。
 //! - 値ごとに理由を持つ（`Level` = `Reasoned<f64, Unmeasured>`。正規の JSON は `{"kind":"value","v":…}` か
 //!   `{"kind":"<理由>"}`）。値はどれも有限。理由の優先は nonFinite → lowRate → tooShort → silent → belowGate：
-//!   - `nonFinite`：標本に NaN・∞ がある（6 つの欄すべて）。
+//!   - `nonFinite`：サンプルに NaN・∞ がある（6 つの欄すべて）。
 //!   - `lowRate`：3,363 Hz 以下（K 特性を作れない）。積分・LRA・最大 2 つ（ピークは値）。
 //!   - `tooShort`：積分・最大のモーメンタリは 400 ms（4 区間）、LRA・最大の短期は 3 秒（30 区間）に満たない
-//!     （区間は ⌊(fs + 5)/10⌋ 標本）。400 ms より短い音声はピーク（サンプル・トゥルー）だけを出す（ユーザーの決定）。
-//!   - `silent`：計るブロックのパワーがすべて 0（ピークは標本がすべて 0）。重みが 0 のチャンネル（LFE）は計らない。
+//!     （区間は ⌊(fs + 5)/10⌋ サンプル）。400 ms より短い音声はピーク（サンプル・トゥルー）だけを出す（ユーザーの決定）。
+//!   - `silent`：計測するブロックのパワーがすべて 0（ピークはサンプルがすべて 0）。重みが 0 のチャンネル（LFE）は計測しない。
 //!   - `belowGate`：ブロックはあるが、絶対ゲート（−70 LUFS）を通るものがない（積分・LRA）。
 //! - 積分（LUFS）は BS.1770 のゲート（「>」）、LRA（LU）は EBU Tech 3342 のゲート（「≥」。短期は 10 Hz）、最大の
 //!   モーメンタリ（400 ms）・最大の短期（3 秒）はゲートなしの最大（LUFS。−70 より静かでも値）。サンプルピーク（dBFS）・
 //!   トゥルーピーク（dBTP）は段 6 の式。
-//! - 正規化 v1 の「計れない」（何もせず警告）は、積分が `tooShort`・`silent`・`lowRate`・`nonFinite` のときと一致する
+//! - 正規化 v1 の「計測できない」（何もせず警告）は、積分が `tooShort`・`silent`・`lowRate`・`nonFinite` のときと一致する
 //!   （`belowGate` は利得をかければ届くので正規化する）。
 //! - 浮動小数（`Numeric::Float`。crate::math と IEEE の四則だけ）。
 
@@ -38,13 +38,13 @@ use crate::value::Value;
 pub enum Unmeasured {
     /// 長さが足りない（積分・最大のモーメンタリは 400 ms、LRA・最大の短期は 3 秒）。
     TooShort,
-    /// 計る音がない（ブロックのパワー・標本がすべて 0）。
+    /// 計測する音がない（ブロックのパワー・サンプルがすべて 0）。
     Silent,
     /// 絶対ゲート（−70 LUFS）を通るブロックがない。
     BelowGate,
     /// サンプルレートが 3,363 Hz 以下（K 特性を作れない）。
     LowRate,
-    /// 標本に NaN・∞ がある。
+    /// サンプルに NaN・∞ がある。
     NonFinite,
 }
 
@@ -145,7 +145,7 @@ impl LoudnessReport {
     }
 }
 
-/// ラウドネスの流れ（M13 段 2）：窓の核（`LoudnessScan`）で受け、`finish` で `finish_detailed_at`（終わりの長さ）から報告を
+/// ラウドネスのストリーム（M13 段 2）：窓のカーネル（`LoudnessScan`）で受け、`finish` で `finish_detailed_at`（終わりの長さ）から報告を
 /// 組む（`run` と同じ）。
 struct LoudnessStream(LoudnessScan);
 
@@ -182,7 +182,7 @@ impl Analysis for LoudnessAnalysis {
     type Params = NoParams;
     type Output = LoudnessReport;
 
-    /// 流れ（M13 段 2）：長さの決まった形は `LoudnessScan::new`、上限の形は `open` で受ける（`run` と同じ）。
+    /// ストリーム（M13 段 2）：長さの決まった形は `LoudnessScan::new`、上限の形は `open` で受ける（`run` と同じ）。
     fn stream(_p: &NoParams, input: &Shape) -> Option<Box<dyn AudioStream>> {
         let Shape::Audio {
             rate,
@@ -247,7 +247,7 @@ impl Analysis for LoudnessAnalysis {
                     seed: 82,
                 },
             ),
-            // 5.1（LFE は計らない）
+            // 5.1（LFE は計測しない）
             ex(
                 "five-one",
                 InputGen::AudioNoise {
@@ -317,7 +317,7 @@ impl Analysis for LoudnessAnalysis {
                     seed: 85,
                 },
             ),
-            // NaN が最後の端数の区間（400 ms のブロックに入らない標本）にある：どの欄も nonFinite
+            // NaN が最後の端数の区間（400 ms のブロックに入らないサンプル）にある：どの欄も nonFinite
             ex(
                 "nan-in-the-partial-segment",
                 InputGen::NonFinite {

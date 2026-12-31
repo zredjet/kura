@@ -1,7 +1,7 @@
-//! 他のツールで作ったファイル（`fixtures/`）を読み、他の実装の読み取り（参照の PNG）と照らす（docs/editing.md §8.5）。
+//! 他のツールで作ったファイル（`fixtures/`）を読み、他の実装の読み取り（参照の PNG）と照合する（docs/editing.md §8.5）。
 //!
-//! - フィクスチャの作り方と道具の版は `fixtures/README.md`。ファイルは消さない・変えない（追記だけの検査の対象）。
-//! - 自前のエンコーダでは作れない形（非可逆の WebP・libjpeg のプログレッシブ・Photoshop 互換の PSD など）の確かめに使う。
+//! - フィクスチャの作り方とツールのバージョンは `fixtures/README.md`。ファイルは消さない・変えない（追記だけの検査の対象）。
+//! - 自前のエンコーダでは作れない形（非可逆の WebP・libjpeg のプログレッシブ・Photoshop 互換の PSD など）の確認に使う。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -182,7 +182,7 @@ fn jpeg_is_close_to_libjpeg_turbo() {
     ));
 }
 
-/// 音声を読み、使ったデコーダと planar の標本を返す。
+/// 音声を読み、使ったデコーダと planar のサンプルを返す。
 fn audio(
     name: &str,
     format: &str,
@@ -220,7 +220,7 @@ fn head(p: &[Vec<f32>], n: usize) -> Vec<Vec<f32>> {
 }
 
 /// 参照に対する誤差のエネルギーの比（信号 / 誤差）。長さが違えば短いほうまで比べる。参照が 16 ビットの端に
-/// 張り付いた標本（丸めで切れた値）は比べない。
+/// 張り付いたサンプル（丸めで切れた値）は比べない。
 fn signal_to_error(ours: &[Vec<f32>], theirs: &[Vec<f32>]) -> f64 {
     assert_eq!(ours.len(), theirs.len(), "チャンネルの数");
     let (mut sig, mut err) = (0.0f64, 0.0f64);
@@ -286,7 +286,7 @@ fn lossless_audio_matches_the_source_wav() {
         assert_eq!(ours, head(src, frames), "{file}");
         assert_eq!(meta.source.map(|s| s.bits), Some(bits), "{file}");
     }
-    // M16 段 3 の ALAC（自作の MP4 の読み口と ALAC。afconvert・ffmpeg）：モノラル・20・32 ビット・5.1・断片・タグ
+    // M16 段 3 の ALAC（自作の MP4 のリーダーと ALAC。afconvert・ffmpeg）：モノラル・20・32 ビット・5.1・断片・タグ
     let (_, _, _, _, mono) = audio("audio-src-mono16.wav", "wav");
     let (_, _, _, _, s20) = audio("alac-20.afconvert.wav", "wav");
     let (_, _, _, _, s32) = audio("audio-src32.wav", "wav");
@@ -320,9 +320,9 @@ fn lossless_audio_matches_the_source_wav() {
 
 /// 非可逆の形式は、他のデコーダ（ffmpeg・afconvert・lewton）の読み取りと、長さ（gapless の切り取り）がちょうど同じで、
 /// 値は 60 dB 以上の比で近い（参照は 16 ビットに丸めてある）。ffmpeg が書いた AAC（`aac-lc-ffmpeg.m4a`・`aac-lc.aac`）は
-/// PNS の帯を持ち、雑音の並びが ffmpeg と違う（kura は ChaCha8。ADR-220 (3)）ので、波形の比は 50 dB ほど（右の雑音の帯の分）。
-/// PNS の帯の大きさと、雑音のほかの値は `codec::aac` の単体の試験（ffmpeg と同じ雑音で 86 dB、帯のエネルギーの差 3 dB 未満）で
-/// 確かめるので、ここは 45 dB にする。
+/// PNS のバンドを持ち、雑音の並びが ffmpeg と違う（kura は ChaCha8。ADR-220 (3)）ので、波形の比は 50 dB ほど（右の雑音のバンドの影響）。
+/// PNS のバンドの大きさと、雑音のほかの値は `codec::aac` の単体の試験（ffmpeg と同じ雑音で 86 dB、バンドのエネルギーの差 3 dB 未満）で
+/// 確認するので、ここは 45 dB にする。
 #[test]
 fn lossy_audio_matches_other_decoders() {
     let mut bad = Vec::new();
@@ -394,7 +394,7 @@ fn lossy_audio_matches_other_decoders() {
             46_080,
             true,
         ),
-        // free format（ffmpeg は読めないので LAME のデコーダと照らす。最後の 2 フレームも読む）
+        // free format（ffmpeg は読めないので LAME のデコーダと照合する。最後の 2 フレームも読む）
         (
             "mp3-free.mp3",
             "mp3",
@@ -434,10 +434,10 @@ fn lossy_audio_matches_other_decoders() {
 
 /// 3・5 チャンネルの Ogg Vorbis（libvorbis の aoTuV が書いたもの。2 チャンネル以外は coupling なしで、residue 1 を全チャンネルで
 /// 使う）は、lewton の読み取りと長さがちょうど同じで、値はチャンネルごとに 60 dB 以上の比で近い（無音のチャンネルは無音）。
-/// 参照は lewton の出力をそのままの並び（Vorbis の並び）で保存したので、kura の WAV の並びに直して比べる。チャンネルごとに
-/// 違う音にしてあるので、並びの誤りも見つかる。symphonia-codec-vorbis 0.6.1 の不具合（residue 0/1 を 2 チャンネル以上で使うと、
-/// 次のチャンネルの分類を上書きする。M16 段 10 で外した写し `third_party/symphonia-codec-vorbis/KURA.md`）の回帰の試験として
-/// 作り、今は自作の読み手の 3 チャンネル以上の試験。
+/// 参照は lewton の出力をそのままの並び（Vorbis の並び）で保存したので、kura の WAV の並びに変換して比べる。チャンネルごとに
+/// 違う音にしてあるので、並びのエラーも見つかる。symphonia-codec-vorbis 0.6.1 の不具合（residue 0/1 を 2 チャンネル以上で使うと、
+/// 次のチャンネルの分類を上書きする。M16 段 10 で外したコピー `third_party/symphonia-codec-vorbis/KURA.md`）の回帰の試験として
+/// 作り、今は自作のリーダーの 3 チャンネル以上の試験。
 #[test]
 fn multichannel_vorbis_matches_lewton() {
     // Vorbis のチャンネル i は kura の planes[ORDER[n - 1][i]]（Vorbis I §4.3.9。codec::vorbis::ORDER と同じ表を、ここでは独立に書く）
@@ -477,10 +477,10 @@ fn multichannel_vorbis_matches_lewton() {
     }
 }
 
-/// 3 チャンネル以上の AAC-LC（channel_configuration 3〜7）・モノラルは、自作の読み手（M16 段 4）が読み、ffmpeg・AudioToolbox の
+/// 3 チャンネル以上の AAC-LC（channel_configuration 3〜7）・モノラルは、自作のリーダー（M16 段 4）が読み、ffmpeg・AudioToolbox の
 /// 読み取り（24 ビットの参照）とチャンネルごとに 100 dB 以上の比で近く、長さ（priming の切り取り）はちょうど同じ。チャンネル
-/// ごとに違う音にしてあるので、並びの誤りも見つかる。7.1（配置 7）の参照は AudioToolbox の AAC の並び（C Lc Rc L R Ls Rs LFE）の
-/// まま保存したので、kura の WAV の並び（FL FR FC LFE BL BR FLC FRC）に直して比べる（fixtures/README.md）。
+/// ごとに違う音にしてあるので、並びのエラーも見つかる。7.1（配置 7）の参照は AudioToolbox の AAC の並び（C Lc Rc L R Ls Rs LFE）の
+/// まま保存したので、kura の WAV の並び（FL FR FC LFE BL BR FLC FRC）に変換して比べる（fixtures/README.md）。
 #[test]
 fn multichannel_aac_matches_ffmpeg_and_audiotoolbox() {
     const IDENTITY: &[usize] = &[0, 1, 2, 3, 4, 5, 6, 7];
@@ -524,7 +524,7 @@ fn multichannel_aac_matches_ffmpeg_and_audiotoolbox() {
             let (a, b) = (&ours[ch], &theirs[order[ch]]);
             assert_eq!((a.len(), b.len()), (14_400, 14_400), "{file} の長さ");
             let ratio = signal_to_error(&ours[ch..=ch], std::slice::from_ref(b));
-            // 小さな面（帯域を絞った LFE）は参照の 24 ビットの丸めが勝つので、誤差の実効値が 24 ビットの 1 刻みより
+            // 小さな面（帯域を絞った LFE）は参照の 24 ビットの丸めが優先されるので、誤差の実効値が 24 ビットの 1 刻みより
             // 小さければよい
             let rms = (a
                 .iter()
@@ -567,8 +567,8 @@ fn multichannel_aac_matches_ffmpeg_and_audiotoolbox() {
     }
 }
 
-/// AAC のコーパス（手で回す：`KURA_AAC_CORPUS=<フォルダ> cargo test --release -p kura-engine --test suite
-/// fixtures::aac_corpus_matches_ffmpeg -- --ignored --nocapture`）。フォルダの `X.m4a`・`X.aac` を自作の読み手で読み、
+/// AAC のコーパス（手動で実行する：`KURA_AAC_CORPUS=<フォルダ> cargo test --release -p kura-engine --test suite
+/// fixtures::aac_corpus_matches_ffmpeg -- --ignored --nocapture`）。フォルダの `X.m4a`・`X.aac` を自作のリーダーで読み、
 /// ffmpeg の f32 の読み取り `X.ffmpeg.wav` と、長さとレートがちょうど同じで、チャンネルごとに 100 dB 以上の比で近い
 /// （小さな面は誤差の実効値が 1e-7 未満）。名前に `pns` を含むもの（ffmpeg の PNS あり。雑音の並びが違う）は比を出すだけ。
 /// M16 段 4 のコーパス（ffmpeg 9.0.2 と afconvert で、3 種の音 × 8〜96 kHz × 24〜256 kbps、モノラル・ADTS・VBR・fast の
@@ -636,8 +636,8 @@ fn aac_corpus_matches_ffmpeg() {
     assert!(bad.is_empty(), "{bad:?}");
 }
 
-/// 扱わない変種（HE-AAC・PCE で配置を決める AAC・Ogg の中の Opus・MP2）は `Unsupported`（次の段のデコーダへ回る）。HE-AAC は、ASC の明示の印
-/// （`aac-he.m4a`）でも、帯域の中だけの印（ADTS の `aac-he.aac`、ADTS から写した m4a の `aac-he-implicit.m4a`）でも断る。
+/// 扱わない変種（HE-AAC・PCE で配置を決める AAC・Ogg の中の Opus・MP2）は `Unsupported`（次の段のデコーダへ回る）。HE-AAC は、ASC の明示のフラグ
+/// （`aac-he.m4a`）でも、帯域の中だけのフラグ（ADTS の `aac-he.aac`、ADTS からコピーした m4a の `aac-he-implicit.m4a`）でも拒否する。
 #[test]
 fn unsupported_audio_variants_fall_through() {
     for (file, format) in [
@@ -654,8 +654,8 @@ fn unsupported_audio_variants_fall_through() {
         decode("ogg-opus.ogg", "ogg"),
         Err(EngineError::Unsupported(_))
     ));
-    // PCE で配置を決める AAC-LC（ffmpeg の 7.1）は、形の段階で断って後の段（AudioToolbox・ffmpeg）へ回す（形と読みを
-    // 同じ段が答えるように）。channel_configuration 1〜7 は自作の読み手が読む（`multichannel_aac_matches_ffmpeg_and_audiotoolbox`）
+    // PCE で配置を決める AAC-LC（ffmpeg の 7.1）は、形の段階で拒否して後の段（AudioToolbox・ffmpeg）へ回す（形と読みを
+    // 同じ段が応答するように）。channel_configuration 1〜7 は自作のリーダーが読む（`multichannel_aac_matches_ffmpeg_and_audiotoolbox`）
     let bytes = std::fs::read(dir().join("aac-lc-8ch-pce.m4a")).unwrap();
     let shape = CodecSet::pinned().shape(
         &mut Cursor::new(bytes),
@@ -678,7 +678,7 @@ fn unsupported_audio_variants_fall_through() {
     ));
 }
 
-/// 途中で切れた MP3（LAME のタグは元の長さのまま）は、エラーにせず短く読む。読めた分は元の先頭と同じ値。
+/// 途中で切れた MP3（LAME のタグは元の長さのまま）は、エラーにせず短く読む。読めた部分は元の先頭と同じ値。
 #[test]
 fn truncated_mp3_reads_shorter() {
     let (_, _, _, _, full) = audio("mp3-lame.mp3", "mp3");
@@ -700,13 +700,13 @@ fn truncated_mp3_reads_shorter() {
     }
 }
 
-/// m4a の編集リスト（elst）が中身の後ろを大きく切っていても、断らずに切って読む（ffmpeg と同じ 11,025 フレーム）。
+/// m4a の編集リスト（elst）が内容の後ろを大きく切っていても、拒否せずに切って読む（ffmpeg と同じ 11,025 フレーム）。
 #[test]
 fn short_edit_list_is_applied() {
     let (_, _, _, _, full) = audio("aac-lc-ffmpeg.m4a", "m4a");
     let mut bytes = std::fs::read(dir().join("aac-lc-ffmpeg.m4a")).unwrap();
     let at = bytes.windows(4).position(|w| w == b"elst").unwrap();
-    // 版 0：版と印（4）・数（4）のあとに、長さ（4）・始まり（4）
+    // バージョン 0：バージョンとフラグ（4）・数（4）のあとに、長さ（4）・始まり（4）
     bytes[at + 12..at + 16].copy_from_slice(&11_025u32.to_be_bytes());
     let (v, _) = CodecSet::pinned()
         .decode(
@@ -726,10 +726,10 @@ fn short_edit_list_is_applied() {
 
 /// ページのグラニュールで長さを 1 フレームに詰めた Ogg Vorbis（8 ch・ブロック 8192 のパケット 2,000 個、4 KB）は、
 /// 形は小さくてもデコードする量（切り取る前の長さ。2,000 × 4,096 フレーム × 8 ch × 4 バイト ≒ 262 MB）を上限で
-/// 確かめて断る（検証で見つけた、時間だけを使わせる形。上限を 64 MiB にして確かめる）。
+/// 確認して拒否する（検証で見つけた、時間だけを使わせる形。上限を 64 MiB にして確認する）。
 ///
-/// M16 段 2 で読み手を libvorbis の移植（`ogg-vorbis-kura-dec/1`）に替えてからは、このファイルの setup（値のない codebook
-/// を floor 0 が使う）を libvorbis と同じく setup の段で断る（`Decode`）。libvorbis の切り取りは出す前のブロックの分だけ
+/// M16 段 2 でリーダーを libvorbis の移植（`ogg-vorbis-kura-dec/1`）に替えてからは、このファイルの setup（値のない codebook
+/// を floor 0 が使う）を libvorbis と同じく setup の段で拒否する（`Decode`）。libvorbis の切り取りは出す前のブロックの範囲だけ
 /// なので、出す長さとデコードする量はほぼ同じになり、デコードする量の上限（`vorbis::dec` の `run`）もそのまま残す。
 #[test]
 fn trimmed_away_decoding_is_bounded() {

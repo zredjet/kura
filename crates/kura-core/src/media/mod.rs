@@ -1,10 +1,10 @@
 //! メディア情報とサムネイル（docs/architecture.md §7）。
 //!
 //! kura-core は `MediaBackend` trait だけを知り、実装は起動時に注入する（macOS は kura-mac、
-//! 扱えない形式は ffmpeg）。テストでは偽物の実装を使う。
+//! 扱えない形式は ffmpeg）。テストではダミーの実装を使う。
 //!
-//! M11：サムネイルは形式ごとの道（[`route`]）で作る。エンジンの道（[`engine_thumbs`]）は kura-engine で読み・描き、OS の道は
-//! `MediaBackend`。作り方の指紋（`'thumbs.plan'`）・作っている途中の印（[`inflight`]）・キャッシュの容量（[`usage`]）もここ。
+//! M11：サムネイルは形式ごとの経路（[`route`]）で作る。エンジンの経路（[`engine_thumbs`]）は kura-engine で読み・描き、OS の経路は
+//! `MediaBackend`。作り方の指紋（`'thumbs.plan'`）・作っている途中のフラグ（[`inflight`]）・キャッシュの容量（[`usage`]）もここ。
 
 pub mod engine_thumbs;
 mod ffmpeg;
@@ -42,7 +42,7 @@ pub struct MediaInfo {
     pub title: Option<String>,
     /// フォントの情報（kura-mac の CoreText。`kura_probe` の種類 3）。
     pub font: Option<FontInfo>,
-    /// 3D モデルの情報（kura-engine の glb の読み手。JSON の塊だけから数える）。
+    /// 3D モデルの情報（kura-engine の glb の読み取り側。JSON のチャンクだけから数える）。
     pub model: Option<ModelInfo>,
 }
 
@@ -67,7 +67,7 @@ impl MediaInfo {
     }
 }
 
-/// フォントの情報（インスペクタの素材の欄。M11 の既定：書体名・スタイル・字の数・形式）。
+/// フォントの情報（インスペクタの素材の欄。M11 の既定：書体名・スタイル・文字数・形式）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct FontInfo {
@@ -77,7 +77,7 @@ pub struct FontInfo {
     pub style: Option<String>,
     pub full_name: Option<String>,
     pub postscript_name: Option<String>,
-    /// 字（グリフ）の数。
+    /// 文字（グリフ）の数。
     pub glyphs: u32,
     /// ファイルの中の書体の数（コレクションは 2 以上）。
     pub faces: u32,
@@ -85,7 +85,7 @@ pub struct FontInfo {
     pub variable: bool,
 }
 
-/// 3D モデルの情報（インスペクタの素材の欄。M11 の既定：頂点・三角形・大きさ・材質の数・未対応の拡張の印）。
+/// 3D モデルの情報（インスペクタの素材の欄。M11 の既定：頂点・三角形・大きさ・材質の数・未対応の拡張のフラグ）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ModelInfo {
@@ -99,10 +99,10 @@ pub struct ModelInfo {
     pub nodes: u32,
     /// 大きさ（範囲の max − min。x・y・z の順。glb の単位はメートル）。数えられなければ None。
     pub size: Option<[f64; 3]>,
-    /// 作った道具（asset.generator）。
+    /// 作ったツール（asset.generator）。
     pub generator: Option<String>,
     pub extensions_required: Vec<String>,
-    /// 描けない理由（必須の Draco・meshopt・知らない拡張の名前、`skin`）。空なら描ける（サムネイルを作る）。
+    /// 描けない理由（必須の Draco・meshopt・未知の拡張の名前、`skin`）。空なら描ける（サムネイルを作る）。
     pub unsupported: Vec<String>,
 }
 
@@ -194,9 +194,9 @@ pub enum MediaError {
 }
 
 /// メディア情報とサムネイルを作る実装（OS のデコーダ・外部ツール）。新しいメソッドには既定の実装を置かない
-/// （`ChainBackend`・`RoutedBackend` が転送を書き忘れると黙って `Unsupported` になるので、コンパイルで気づけるようにする）。
+/// （`ChainBackend`・`RoutedBackend` が転送を書き忘れると通知なしに `Unsupported` になるので、コンパイルで気づけるようにする）。
 pub trait MediaBackend: Send + Sync {
-    /// メディア情報を読む（フォントは書体名・字の数なども。3D は kura-core が kura-engine で読むので扱わない）。
+    /// メディア情報を読む（フォントは書体名・文字数なども。3D は kura-core が kura-engine で読むので扱わない）。
     fn probe(&self, path: &Path, kind: MediaKind) -> Result<MediaInfo, MediaError>;
     /// 画像のサムネイル（長辺 1600 と 512）を `out` の stem に書き、書いた形式を返す。透明な画素があれば PNG、
     /// なければ JPEG（M11 の決定 4）。
@@ -215,7 +215,7 @@ pub trait MediaBackend: Send + Sync {
         art: &Path,
         out: &ThumbTargets,
     ) -> Result<Option<ThumbFormat>, MediaError>;
-    /// フォントの見本（正方形の透明の地に、字の形だけのアルファ）を書き、書いた形式（PNG）を返す。
+    /// フォントの見本（正方形の透明の地に、文字の形だけのアルファ）を書き、書いた形式（PNG）を返す。
     fn font_thumbnails(&self, path: &Path, out: &ThumbTargets) -> Result<ThumbFormat, MediaError>;
 }
 
@@ -318,7 +318,7 @@ impl MediaBackend for ChainBackend {
 
 #[cfg(test)]
 pub(crate) mod fake {
-    //! テスト用の偽物：画像は 1600×900、動画は 1920×1080・10 秒、音楽は 3 分、フォントは「偽の書体」。サムネイルは小さな
+    //! テスト用のダミー：画像は 1600×900、動画は 1920×1080・10 秒、音楽は 3 分、フォントは「ダミーの書体」。サムネイルは小さな
     //! ファイルを書く。画像は `.heic`・`.tif` を「透明のある画像」として PNG で、ほかは JPEG で書く。
     use super::*;
 
@@ -354,7 +354,7 @@ pub(crate) mod fake {
                 MediaKind::Font => MediaInfo {
                     codec: Some("ttf".into()),
                     font: Some(FontInfo {
-                        family: Some("偽の書体".into()),
+                        family: Some("ダミーの書体".into()),
                         style: Some("Regular".into()),
                         glyphs: 42,
                         faces: 1,

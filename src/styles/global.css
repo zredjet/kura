@@ -2,7 +2,7 @@
 
 html,
 body {
-  /* ウィンドウ自体はスクロールさせない（各ペインが自分でスクロールする） */
+  /* ウインドウ自体はスクロールさせない（各ペインが自分でスクロールする） */
   overflow: hidden;
   background: var(--bg-window);
   color: var(--text-primary);

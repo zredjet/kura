@@ -18,7 +18,7 @@ export function itemMeta(item: ItemSummaryDto): string {
 
 /**
  * 読み上げる名前（タイル・リストの行）：「IMG_0001、動画、1:20、評価 4」。評価がなければ言わない。
- * ループ点のある音声は長さのあとに「ループあり」（タイルの繰り返しの印。design.md §4）。
+ * ループ点のある音声は長さのあとに「ループあり」（タイルの繰り返しのマーク。design.md §4）。
  */
 export function spokenLabel(item: ItemSummaryDto): string {
   const parts = [item.title, kindLabel(item.kind) || item.kind];

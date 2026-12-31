@@ -1005,7 +1005,7 @@ fn parse_godot_import(
         uid_to_path.insert(uid.clone(), target_path.clone());
     }
 
-    // `[params]` 内の外部参照（自己参照・自己 UID を除く）だけを参照として拾う
+    // `[params]` 内の外部参照（自己参照・自己 UID を除く）だけを参照として取得する
     let mut in_params = false;
     for line in text.lines() {
         let trimmed = line.trim();

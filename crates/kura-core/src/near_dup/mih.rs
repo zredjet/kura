@@ -218,7 +218,7 @@ pub fn match_entries(a: &Entry, b: &Entry, threshold: u32) -> Option<u32> {
     Some(pd)
 }
 
-/// 正規化した却下ペア鍵 `(min, max)`。
+/// 正規化した却下ペアキー `(min, max)`。
 #[inline]
 pub fn pair_key(a: i64, b: i64) -> (i64, i64) {
     if a < b { (a, b) } else { (b, a) }

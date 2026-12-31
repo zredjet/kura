@@ -115,7 +115,7 @@ fn inspect_glb_details_reports_geometry_materials_animations_and_truncation() {
     assert_eq!(details.animation_list[0].channels, 2);
     assert_eq!(details.animation_list[0].samplers, 1);
 
-    // 128 件を超えるメッシュ・材質・アニメーションは切り詰め印が立つ
+    // 128 件を超えるメッシュ・材質・アニメーションは切り詰めフラグが立つ
     let mut big = GlbBuilder::new();
     let p = big.floats(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], "VEC3");
     for i in 0..(MAX_DETAIL_LIST + 5) {
@@ -204,7 +204,7 @@ fn build_interactive_mesh_pack_produces_aligned_kmsh_and_enforces_limits() {
     assert_eq!(t_data_off + t_data_len, pack.len());
     assert_eq!(KMSH_TEXTURE_BYTES, 16);
 
-    // 上限超過は Limit エラーを返す（413 へ写される）
+    // 上限超過は Limit エラーを返す（413 へ変換される）
     let cube = sample("cube");
     let tight_verts = InteractiveModelLimits {
         max_vertices: 10,
@@ -462,6 +462,6 @@ fn gltf_tolerates_malformed_display_fields_and_details_checks_bounds_and_payload
     let d_huge = inspect_glb_details(&huge_payload_glb, &ModelLimits::default()).unwrap();
     assert!(d_huge.interactive_eligible);
     // 200k 頂点 * 36 = 7.2 MB; 300k 頂点なら too_many_vertices、
-    // ここで max_payload_bytes 判定を直接確かめるには 200k 頂点×複数実体を使う:
+    // ここで max_payload_bytes 判定を直接確認するには 200k 頂点×複数実体を使う:
     // 40 MB 超過は vertices > 250k より先に発生しないため、ここでは 200k 頂点が eligible であることを確認
 }

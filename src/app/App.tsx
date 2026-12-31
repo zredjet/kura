@@ -73,7 +73,7 @@ export function App() {
   useEffect(() => onAnyJob((event) => useBatchJobsStore.getState().apply(event)), []);
   useEffect(() => (isTauri() ? startLoginShotEvents() : undefined), []);
   useEffect(() => (isTauri() ? watchFullscreen() : undefined), []);
-  // 画像エディタに保存していない変更がある間は、窓を閉じる操作を止めてシートを出す
+  // 画像エディタに保存していない変更がある間は、ウインドウを閉じる操作を止めてシートを出す
   useEffect(() => (isTauri() ? watchWindowClose() : undefined), []);
 
   // 再生できる形式の表を Rust に渡す（プロキシの要否の判定に使う。docs/architecture.md §8）
@@ -94,7 +94,7 @@ export function App() {
       ) : (
         <LibraryScreen />
       )}
-      {/* 開くときに DB を新しい版にするのが 300ms を超えたら、どの画面の上にも出す */}
+      {/* 開くときに DB を新しいバージョンにするのが 300ms を超えたら、どの画面の上にも出す */}
       <LibraryUpgrade />
     </>
   );
@@ -134,7 +134,7 @@ function LibraryScreen() {
     closeApply();
     closeMerge();
     closeResult();
-    // レシピの一覧はライブラリごとに読む（サイドバーを隠していても、項目のメニューの「レシピを当てる ▸」に出す）
+    // レシピの一覧はライブラリごとに読む（サイドバーを隠していても、項目のメニューの「レシピを適用する ▸」に出す）
     useRecipeStore.getState().clear();
     if (libraryPath) void useRecipeStore.getState().load();
     // プロジェクトと持ち出し先もライブラリごと（M15 段 6）。前のライブラリのシートは閉じる
@@ -150,7 +150,7 @@ function LibraryScreen() {
       void useLicenseStore.getState().load();
     }
   }, [sessionSeq, libraryPath]);
-  // 照らし直しが終わったら、プロジェクトの件数・見つからない印・照らした時刻を読み直す（使っている素材の一覧も）
+  // 再照合が終わったら、プロジェクトの件数・見つからないマーク・照合した時刻を読み直す（使っている素材の一覧も）
   useEffect(
     () =>
       onAnyJob((event) => {

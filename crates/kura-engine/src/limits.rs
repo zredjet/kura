@@ -1,4 +1,4 @@
-//! 資源の上限（docs/editing.md §13）。形の推論の段階で確かめ、描く前に断る（E25）。
+//! 資源の上限（docs/editing.md §13）。形の推論の段階で確認し、描く前に拒否する（E25）。
 
 use crate::shape::Shape;
 
@@ -11,7 +11,7 @@ pub struct Limits {
     pub max_pixels: u64,
     /// フレームの数。
     pub max_frames: u64,
-    /// 1 つの値の中身のバイト数（画素・PCM）。
+    /// 1 つの値の内容のバイト数（画素・PCM）。
     pub max_value_bytes: u64,
     /// 音声のフレーム数（1 チャンネルあたり）。
     pub max_audio_frames: u64,

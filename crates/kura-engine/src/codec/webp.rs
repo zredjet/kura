@@ -1,11 +1,11 @@
-//! WebP（`image-webp` クレート。版は `=` で固定。Pinned）。
+//! WebP（`image-webp` クレート。バージョンは `=` で固定。Pinned）。
 //!
 //! 読み取り（`webp-rs-dec/1`）：
 //! - 非可逆（VP8＋ALPH）・可逆（VP8L）・アニメ。アルファがあれば Rgba8、なければ Rgb8。
-//! - アニメは image-webp の合成（フレームの blend・dispose を当てたキャンバス。式は四則演算だけで決定的）を、
+//! - アニメは image-webp の合成（フレームの blend・dispose を適用したキャンバス。式は四則演算だけで決定的）を、
 //!   背景を透明 [0,0,0,0] にして使う（ファイルの背景色のヒントは使わない。ブラウザと同じ）。どのフレームもキャンバスいっぱい。
 //!   表示時間はファイルの ms のまま。繰り返しは、無限なら 0、n 回なら n。
-//! - ICC・EXIF（向きを画素に当て、EXIF の向きは 1 にする）を運ぶ。2 つの合計が `max_meta_bytes` を超えれば断る。
+//! - ICC・EXIF（向きを画素に適用し、EXIF の向きは 1 にする）を運ぶ。2 つの合計が `max_meta_bytes` を超えれば拒否する。
 //!
 //! 書き出し（`webp-rs-enc/1`）：可逆（VP8L）の 1 枚の画像だけ。Gray8・GrayA8・Rgb8・Rgba8 と、色に広げた Indexed8。
 //! ICC・EXIF を書く。16 ビット・フレームの列は書けない。
@@ -45,7 +45,7 @@ fn enc_err(e: impl std::fmt::Display) -> EngineError {
 
 type Reader<'a> = image_webp::WebPDecoder<BufReader<&'a mut dyn ReadSeek>>;
 
-/// 読み手を作り、メタデータ（上限の中で）を読む。
+/// リーダーを作り、メタデータ（上限の中で）を読む。
 fn open<'a>(
     src: &'a mut dyn ReadSeek,
     limits: &Limits,
@@ -326,7 +326,7 @@ mod tests {
         }
     }
 
-    /// EXIF の向きを画素に当てる。メタデータが上限を超えれば断る。
+    /// EXIF の向きを画素に適用する。メタデータが上限を超えれば拒否する。
     #[test]
     fn orientation_and_metadata_limits() {
         let set = CodecSet::pinned();
@@ -369,8 +369,8 @@ mod tests {
         ));
     }
 
-    /// 壊れたファイルを `n` 個作って読み、自前のコードの panic がないこと、読めたものは形と中身が一致することを確かめる。
-    /// （読めた数・断った数）を返す。
+    /// 壊れたファイルを `n` 個作って読み、自前のコードの panic がないこと、読めたものは形と内容が一致することを確認する。
+    /// （読めた数・拒否した数）を返す。
     fn mutate_and_read(
         dec: &dyn Decoder,
         format: &str,
@@ -405,7 +405,7 @@ mod tests {
                 )?;
                 if !s.admits(&v.shape()) {
                     return Err(EngineError::Internal(format!(
-                        "形と中身が違う：{s:?} {:?}",
+                        "形と内容が違う：{s:?} {:?}",
                         v.shape()
                     )));
                 }

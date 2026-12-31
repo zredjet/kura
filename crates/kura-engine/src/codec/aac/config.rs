@@ -1,4 +1,4 @@
-//! AudioSpecificConfig（ISO/IEC 14496-3 1.6.2.1）と ADTS の頭から、読める形（AAC-LC・1024 フレーム・配置 1〜7）を決める。
+//! AudioSpecificConfig（ISO/IEC 14496-3 1.6.2.1）と ADTS のヘッダから、読める形（AAC-LC・1024 フレーム・配置 1〜7）を決める。
 
 use super::{decode_err, unsupported};
 use crate::error::EngineError;
@@ -26,7 +26,7 @@ impl Config {
             7 => 8,
             _ => {
                 return Err(unsupported(
-                    "PCE で決める配置（channel_configuration 0）か知らない配置です",
+                    "PCE で決める配置（channel_configuration 0）か未知の配置です",
                 ));
             }
         };
@@ -41,7 +41,7 @@ impl Config {
     }
 }
 
-/// MSB から読む小さな読み手（ASC 用）。
+/// MSB から読む小さなリーダー（ASC 用）。
 struct Rd<'a> {
     b: &'a [u8],
     at: usize,
@@ -64,7 +64,7 @@ impl Rd<'_> {
 pub(crate) fn parse_asc(asc: &[u8]) -> Result<Config, EngineError> {
     let broken = || decode_err("AudioSpecificConfig が正しくありません");
     if crate::codec::common::is_he_aac(asc) {
-        return Err(unsupported("HE-AAC は次の段で読みます"));
+        return Err(unsupported("HE-AAC にはまだ対応していません"));
     }
     let mut r = Rd { b: asc, at: 0 };
     let mut aot = r.bits(5).ok_or_else(broken)?;
@@ -80,25 +80,25 @@ pub(crate) fn parse_asc(asc: &[u8]) -> Result<Config, EngineError> {
     let layout = r.bits(4).ok_or_else(broken)? as u8;
     if aot != 2 {
         return Err(unsupported(
-            "AAC-LC でない AAC（Main・SSR・LTP・HE など）は次の段で読みます",
+            "AAC-LC でない AAC（Main・SSR・LTP・HE など）にはまだ対応していません",
         ));
     }
     // GASpecificConfig
     let frame_length_flag = r.bits(1).ok_or_else(broken)?;
     let depends_on_core = r.bits(1).ok_or_else(broken)?;
     if frame_length_flag == 1 {
-        return Err(unsupported("960 フレームの AAC は次の段で読みます"));
+        return Err(unsupported("960 フレームの AAC にはまだ対応していません"));
     }
     if depends_on_core == 1 {
-        return Err(unsupported("コアの符号に依る AAC は次の段で読みます"));
+        return Err(unsupported("コアの符号に依る AAC にはまだ対応していません"));
     }
     Config::new(rate, layout)
 }
 
-/// ADTS の頭から読む形（profile は object type − 1）。
+/// ADTS のヘッダから読む形（profile は object type − 1）。
 pub(crate) fn from_adts(profile: u32, rate_index: u32, layout: u32) -> Result<Config, EngineError> {
     if profile != 1 {
-        return Err(unsupported("AAC-LC でない ADTS は次の段で読みます"));
+        return Err(unsupported("AAC-LC でない ADTS にはまだ対応していません"));
     }
     let rate = *RATES
         .get(rate_index as usize)

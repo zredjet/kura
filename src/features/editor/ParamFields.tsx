@@ -71,7 +71,7 @@ export { cancelParamDrag };
 
 const t = ja.editor;
 
-/** 欄が送るもの（ノード・引数は呼ぶ側が決める）。送った手の番号を返す（送れなければ null）。 */
+/** 欄が送るもの（ノード・引数は呼ぶ側が決める）。送った編集操作の番号を返す（送れなければ null）。 */
 type Send = (gesture: ParamGesture) => number | null;
 
 /** 指摘の文（種類の言葉と、Rust の言葉）。 */
@@ -84,7 +84,7 @@ export function issueText(issue: Issue): string {
 /**
  * 数の入力欄（文字を打っている間は手元の文字。読める値になるたびに `onValue`、値が変わって Enter・欄を離れたら
  * `onSeal`）。範囲の外の値は、Enter・欄を離れたときに収めて送る。空・途中の値は送らない。打っている間に送った値は、
- * Enter・離れたときに送り直さない（断られた値を何度も送らない）。`stepBase` は矢印の刻みの起点（HTML の `min` 属性。
+ * Enter・離れたときに送り直さない（拒否された値を何度も送らない）。`stepBase` は矢印の刻みの起点（HTML の `min` 属性。
  * 収める下限は `min`）。
  */
 export function NumberInput({
@@ -203,9 +203,9 @@ export function NumberInput({
 }
 
 /**
- * 送った値を手元に持つ（スライダーが古い値に戻ってちらつかない・応えの前に続けて変えても前の変更を土台にする）。Rust の
- * 結果が同じ値になったか、送った手の結果が確定したら（断られた・失敗した・仮でない結果が届いた：`acked` が送った手の番号
- * 以上）やめて、文書の値を出す（断られた値を欄に残さない）。
+ * 送った値を手元に持つ（スライダーが古い値に戻ってちらつかない・応答の前に続けて変えても前の変更を土台にする）。Rust の
+ * 結果が同じ値になったか、送った編集操作の結果が確定したら（拒否された・失敗した・仮でない結果が届いた：`acked` が送った編集操作の番号
+ * 以上）やめて、文書の値を出す（拒否された値を欄に残さない）。
  */
 function usePending<T>(current: T): [T, (v: T | null, ticket?: number | null) => void] {
   const acked = useEditorStore((s) => s.acked);
@@ -417,7 +417,7 @@ function CompressionRatioParam({
 }) {
   const infinite = value === 'inf';
   const fallback = typeof spec.default === 'number' ? spec.default : (numberRange(spec).min ?? 1);
-  // 最後の数（描画の途中で覚え直す。∞ から戻すときに使う）
+  // 最後の数（描画の途中で再保持する。∞ から戻すときに使う）
   const [last, setLast] = useState<number>(typeof value === 'number' ? value : fallback);
   if (typeof value === 'number' && value !== last) setLast(value);
   return (
@@ -467,7 +467,7 @@ function NumbersParam({
   const vals = JSON.parse(shown) as Record<string, number>;
   const setOne = (key: string, v: number) => {
     const next = { ...vals, [key]: v };
-    // 鎖：幅と高さの比を保つ
+    // チェーン：幅と高さの比を保つ
     if (chain && linked && keys.length === 2) {
       const [a, b] = keys as [string, string];
       const other = key === a ? b : a;
@@ -513,7 +513,7 @@ function NumbersParam({
 /**
  * 小数の欄を並べた 1 つの引数（M19）。レベルのチャンネル（`adjust.levels`。入力の黒・白・ガンマ・出力の黒・白）と
  * チャンネルミキサーの行（`adjust.channel_mixer`。R・G・B・定数の %）。ない項目は既定値で埋めて、欄のすべてを送る（レベルの
- * gamma を 0 にしない・ミキサーの行は 4 つとも欠かせない）。範囲（入力の黒と白の差の下限など）は Rust が確かめ、断られた
+ * gamma を 0 にしない・ミキサーの行は 4 つとも欠かせない）。範囲（入力の黒と白の差の下限など）は Rust が確認し、拒否された
  * 値は指摘で示す。専用の部品（ヒストグラムの上のつまみなど）は段 7。
  */
 function NumberGroupParam({
@@ -624,7 +624,7 @@ function NumberLabeled({
 }
 
 /**
- * 標本の位置・長さ（音声。`Unit 'samples'` の整数）：時刻の欄（`m:ss.mmm`。下に標本の位置）。数の入力と同じく merge で
+ * サンプルの位置・長さ（音声。`Unit 'samples'` の整数）：時刻の欄（`m:ss.mmm`。下にサンプルの位置）。数の入力と同じく merge で
  * 送り、Enter・離れたら seal。
  */
 function SamplesParam({
@@ -914,7 +914,7 @@ function AnchorParam({
   );
 }
 
-/** 色の手元の値の鍵（RGBA を「,」でつなぐ）。 */
+/** 色の手元の値のキー（RGBA を「,」でつなぐ）。 */
 function colorKey(rgba: readonly number[]): string {
   return rgba.join(',');
 }
@@ -926,7 +926,7 @@ function parseColorKey(key: string): [number, number, number, number] {
 
 /**
  * 色：見本（押すと欄の下に色を選ぶ部品）。アルファを持たない引数は不透明度を出さない。つまみ・16 進は merge で送り、
- * 閉じたら（見本・外を押す・esc）seal。送った色は手元に持ち、色を選ぶ部品はそれを土台にする（応えの前に別のつまみを
+ * 閉じたら（見本・外を押す・esc）seal。送った色は手元に持ち、色を選ぶ部品はそれを土台にする（応答の前に別のつまみを
  * 動かしても前の変更が消えない）。
  */
 function ColorParam({
@@ -1043,7 +1043,7 @@ export function ParamField({
   size: { w: number; h: number } | null;
   /** 追記だけの配列の要素の数（ノードの `log`。引数の値は `[]` で届く）。 */
   count?: number | null;
-  /** 音声のノードの入力のレートと長さ（標本の引数を時間の欄にする）。 */
+  /** 音声のノードの入力のレートと長さ（サンプルの引数を時間の欄にする）。 */
   time?: { rate: number | null; frames: number | null };
   /** 色の引数の見本・ピッカーの表示色空間。 */
   colorSpace?: EditColorSpaceDto;

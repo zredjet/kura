@@ -355,7 +355,7 @@ function PaletteBody() {
             </span>
           ))}
           <span className={styles.inputWrap}>
-            {/* 解析エラーの位置に下線を引くための写し（入力欄の後ろに重ねる） */}
+            {/* 解析エラーの位置に下線を引くためのコピー（入力欄の後ろに重ねる） */}
             <span className={styles.mirror} aria-hidden="true">
               {errorInDraft ? (
                 <>

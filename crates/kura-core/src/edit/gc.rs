@@ -1,29 +1,29 @@
-//! 置き換えた版のファイルの片付け（GC。`JobKind::Gc`。M12 の段 3。docs/editing.md §14 の安全網 1・2、docs/data-model.md §4
-//! 「保存と版（M12）」）。
+//! 置き換えたバージョンのファイルの片付け（GC。`JobKind::Gc`。M12 の段 3。docs/editing.md §14 の安全網 1・2、docs/data-model.md §4
+//! 「保存とバージョン（M12）」）。
 //!
-//! 1. **版**：消し待ち（waiting）の版のうち、置き換えから 7 日たち、かつ置き換えより前に作ったバックアップが残っていないもの
-//!    （[`cutoff`]。M12 の利用者の決定 2）を、置き換えの古い順に片付ける。どの候補も（ほかの hold の版・アイテムの今・アンカーと
-//!    台帳の行を共有しているものも）、released にする前に版の文書と入力の記録から作り直して照らし（`save::verify_version`）、
+//! 1. **バージョン**：削除待ち（waiting）のバージョンのうち、置き換えから 7 日たち、かつ置き換えより前に作ったバックアップが残っていないもの
+//!    （[`cutoff`]。M12 の利用者の決定 2）を、置き換えの古い順に片付ける。どの候補も（ほかの hold のバージョン・アイテムの今・アンカーと
+//!    台帳の行を共有しているものも）、released にする前にバージョンの文書と入力の記録から作り直して照合し（`save::verify_version`）、
 //!    記録のエンコーダで書いたバイト列が出力と同じなら released にし（共有していればファイルはほかが持つので消えない。して
 //!    いなければ消す。記録のエンコーダが退いたもの（`codec::RETIRED_ENCODERS`）なら、作り直した値が記録と同じなら released。
-//!    ADR-224）、違えば kept で残す（台帳の行を参照し続ける）。今は照らせないもの（コーデックがない・大きすぎる・OS の
-//!    デコーダが要る）は消し待ちのまま次回へ。共有を照合せずに released にすると、共有相手（ゴミ箱のアイテムなど）が消えた
-//!    ときに、一度も照合していない版のファイルが消えるため（ADR-135 の安全網 2・ADR-170 (2)）。
-//! 2. **消す手順**（ゴミ箱を空にする処理も同じ部品を使う。`Library::empty_trash`）：台帳の門（`Library::ingest_exclusive`）を
-//!    取り、トランザクション 1 で候補がまだ消し待ちで同じ台帳の行を指していることを確かめ直して（作り直している間に保存・
-//!    版に戻すで同じ中身が使われたら、共有になったので released にするだけ。S12）'delete' を予告してコミット、トランザクション
-//!    2 で版を released（`file_blob_id` は NULL）にして `ledger::release`（どこからも参照されない行だけ消える）、コミットのあとで
+//!    ADR-224）、違えば kept で残す（台帳の行を参照し続ける）。今は照合できないもの（コーデックがない・大きすぎる・OS の
+//!    デコーダが要る）は削除待ちのまま次回へ。共有を照合せずに released にすると、共有相手（ゴミ箱のアイテムなど）が消えた
+//!    ときに、一度も照合していないバージョンのファイルが消えるため（ADR-135 の安全網 2・ADR-170 (2)）。
+//! 2. **消す手順**（ゴミ箱を空にする処理も同じ部品を使う。`Library::empty_trash`）：台帳のゲート（`Library::ingest_exclusive`）を
+//!    取り、トランザクション 1 で候補がまだ削除待ちで同じ台帳の行を指していることを再確認して（作り直している間に保存・
+//!    バージョンに戻すで同じ内容が使われたら、共有になったので released にするだけ。S12）'delete' を予告してコミット、トランザクション
+//!    2 でバージョンを released（`file_blob_id` は NULL）にして `ledger::release`（どこからも参照されない行だけ消える）、コミットのあとで
 //!    実ファイルと派生のファイルを消し（`ledger::remove_files`）、予告を消す（`ledger::clear_pending`）。途中で落ちたら、開くとき
 //!    の `ledger::settle_pending` が片付ける（S13）。
-//! 3. **アンカー**：どの版の入力からも参照されないアンカーの行とファイルを、同じ手順で片付ける（不変条件「参照されない
+//! 3. **アンカー**：どのバージョンの入力からも参照されないアンカーの行とファイルを、同じ手順で片付ける（不変条件「参照されない
 //!    アンカーはない」）。
-//! 4. **文書の部品**：根（版・下書きの文書と、終わっていない保存のジョブ・7 日以内に失敗・中止した保存のジョブ（やり直せる
+//! 4. **文書の部品**：ルート（バージョン・下書きの文書と、終わっていない保存のジョブ・7 日以内に失敗・中止した保存のジョブ（やり直せる
 //!    ように）の入力の文書。`save::gc_roots`）から辿れない部品を消す（[`sweep_parts`]）。
 //!
 //! 譲る相手は取り込み・サムネイル・保存・解析・書き出し・ダウンロード・キャプチャ（`JobKind::yields_to`）。候補ごとに一時停止・
-//! 中止・譲るを見て、カーソル（置き換えの時刻と版の行の ID）を候補ごとのトランザクションで途中経過に書く（再開はカーソルの
-//! 次から。今は照らせなかった候補は、このジョブではもう見ない）。積むのは、ライブラリを開いたあと・保存のジョブがコミット
-//! したあと・バックアップの 1 時間ごとの確かめで、候補（[`due`]）があるときだけ。
+//! 中止・譲るを見て、カーソル（置き換えの時刻とバージョンの行の ID）を候補ごとのトランザクションで途中経過に書く（再開はカーソルの
+//! 次から。今は照合できなかった候補は、このジョブではもう見ない）。投入するのは、ライブラリを開いたあと・保存のジョブがコミット
+//! したあと・バックアップの 1 時間ごとの確認で、候補（[`due`]）があるときだけ。
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -43,21 +43,21 @@ use crate::{CoreError, Result};
 /// 置き換えたファイルを残す長さ（7 日。バックアップの保持と同じ。docs/editing.md §14 の安全網 1）。
 pub const GRACE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
-/// 文書の部品が孤立したかもしれない印（下書きを置き換えた・捨てた、保存のジョブが版を足さずに終わった・待ち・一時停止の
+/// 文書の部品が孤立したかもしれないフラグ（下書きを置き換えた・捨てた、保存のジョブがバージョンを足さずに終わった・待ち・一時停止の
 /// まま中止された）を置く settings のキー。GC が部品を片付けたら消す（終わっていない保存のジョブか、7 日以内に失敗・中止した
-/// 保存のジョブがあれば残す：どちらも根として残した部品が、あとで孤立しうるので）。
+/// 保存のジョブがあれば残す：どちらもルートとして残した部品が、あとで孤立しうるので）。
 pub const PARTS_KEY: &str = "gc.parts";
 
-/// 未参照の ML 固定素材（`edit_ml_assets`）が残っているかもしれない印を置く settings のキー（M26 段 2）。
+/// 未参照の ML 固定素材（`edit_ml_assets`）が残っているかもしれないフラグを置く settings のキー（M26 段 2）。
 /// `BlobPin` でスキップした未参照行が 1 件でも残る間は消さずに維持する。
 pub const ML_ASSETS_KEY: &str = "gc.ml_assets";
 
 /// 1 回の問い合わせで読む候補の数。
 const BATCH: usize = 16;
 
-/// 今の時刻（UTC の Unix ミリ秒）を返す口。
+/// 今の時刻（UTC の Unix ミリ秒）を返す API。
 pub type NowFn = Arc<dyn Fn() -> i64 + Send + Sync>;
-/// 残っているバックアップの作成時刻（名前の UTC。`backup::list`）を返す口。
+/// 残っているバックアップの作成時刻（名前の UTC。`backup::list`）を返す API。
 pub type BackupsFn = Arc<dyn Fn(&Layout) -> Result<Vec<i64>> + Send + Sync>;
 
 /// GC の時計とバックアップの一覧（テストと `kura-devtools edit crash-loop` の子が差し替える。アプリはいつも
@@ -87,7 +87,7 @@ impl GcClock {
     }
 
     /// 本物の時計を `offset_ms` だけ進めたもの（バックアップは本物の一覧）。`kura-devtools edit crash-loop` の子だけが使う
-    /// （置き換えたばかりの版を 7 日たったものとして片付けさせる）。
+    /// （置き換えたばかりのバージョンを 7 日たったものとして片付けさせる）。
     pub fn shifted(offset_ms: i64) -> Self {
         Self::new(
             Arc::new(move || now_ms().saturating_add(offset_ms)),
@@ -131,8 +131,8 @@ pub fn cutoff(now: i64, backups: &[i64]) -> i64 {
     }
 }
 
-/// GC の候補があるか（積むか）：上限 `cutoff` までに置き換えた消し待ちの版（部分索引 `idx_item_versions_waiting` で引く）、
-/// 文書の部品の印、または期限切れの保存ジョブ固定素材参照（`edit_job_blobs`。実行中・7 日以内の保存ジョブだけの小さな表）。
+/// GC の候補があるか（投入するか）：上限 `cutoff` までに置き換えた削除待ちのバージョン（部分索引 `idx_item_versions_waiting` で引く）、
+/// 文書の部品のフラグ、または期限切れの保存ジョブ固定素材参照（`edit_job_blobs`。実行中・7 日以内の保存ジョブだけの小さな表）。
 pub fn due(conn: &Connection, cutoff: i64) -> Result<bool> {
     let mut stmt = conn.prepare_cached(
         "SELECT EXISTS (SELECT 1 FROM item_versions WHERE file_state = 'waiting' AND replaced_at <= ?1)",
@@ -158,7 +158,7 @@ pub fn due(conn: &Connection, cutoff: i64) -> Result<bool> {
     Ok(jb.query_row([cutoff], |r| r.get::<_, bool>(0))?)
 }
 
-/// 上限 `cutoff` までに置き換えた消し待ちの版の数（進捗と、整合性の確かめの「7 日を過ぎた消し待ち」）。
+/// 上限 `cutoff` までに置き換えた削除待ちのバージョンの数（進捗と、整合性の確認の「7 日を過ぎた削除待ち」）。
 pub fn overdue(conn: &Connection, cutoff: i64) -> Result<u64> {
     let mut stmt = conn.prepare_cached(
         "SELECT count(*) FROM item_versions WHERE file_state = 'waiting' AND replaced_at <= ?1",
@@ -167,7 +167,7 @@ pub fn overdue(conn: &Connection, cutoff: i64) -> Result<u64> {
     Ok(u64::try_from(n).unwrap_or(0))
 }
 
-/// 照合が合わずに残した版（kept）の数（整合性の確かめ。版の表を走査するので、設定の「いま確かめる」だけで呼ぶ）。
+/// 照合が合わずに残したバージョン（kept）の数（整合性の確認。バージョンの表を走査するので、設定の「いま確認する」だけで呼ぶ）。
 pub fn kept(conn: &Connection) -> Result<u64> {
     let mut stmt =
         conn.prepare_cached("SELECT count(*) FROM item_versions WHERE file_state = 'kept'")?;
@@ -175,34 +175,34 @@ pub fn kept(conn: &Connection) -> Result<u64> {
     Ok(u64::try_from(n).unwrap_or(0))
 }
 
-/// 文書の部品が孤立したかもしれない印を置く（呼び手のトランザクションの中で）。
+/// 文書の部品が孤立したかもしれないフラグを置く（呼び出し側のトランザクションの中で）。
 pub fn mark_parts(conn: &Connection) -> Result<()> {
     crate::settings::set(conn, PARTS_KEY, &true)
 }
 
-/// 文書の部品の印があるか。
+/// 文書の部品のフラグがあるか。
 pub fn parts_marked(conn: &Connection) -> Result<bool> {
     Ok(crate::settings::get::<bool>(conn, PARTS_KEY)?.unwrap_or(false))
 }
 
-/// 未参照の ML 固定素材があるかもしれない印を置く（呼び手のトランザクションの中で）。
+/// 未参照の ML 固定素材があるかもしれないフラグを置く（呼び出し側のトランザクションの中で）。
 pub fn mark_ml_assets(conn: &Connection) -> Result<()> {
     crate::settings::set(conn, ML_ASSETS_KEY, &true)
 }
 
-/// 未参照の ML 固定素材の印を消す（`BlobPin` でスキップした未参照行が 0 件のときだけ呼ぶ）。
+/// 未参照の ML 固定素材のフラグを消す（`BlobPin` でスキップした未参照行が 0 件のときだけ呼ぶ）。
 pub(crate) fn clear_ml_assets_mark(conn: &Connection) -> Result<()> {
     conn.prepare_cached("DELETE FROM settings WHERE key = ?1")?
         .execute([ML_ASSETS_KEY])?;
     Ok(())
 }
 
-/// 未参照の ML 固定素材の印があるか。
+/// 未参照の ML 固定素材のフラグがあるか。
 pub fn ml_assets_marked(conn: &Connection) -> Result<bool> {
     Ok(crate::settings::get::<bool>(conn, ML_ASSETS_KEY)?.unwrap_or(false))
 }
 
-/// 候補があれば GC を積む（`enqueue` は `JobManager::ensure_queued` か `JobContext::ensure_queued` を呼ぶ口）。積んだら true。
+/// 候補があれば GC を投入する（`enqueue` は `JobManager::ensure_queued` か `JobContext::ensure_queued` を呼ぶ API）。投入したら true。
 pub fn queue_if_due(
     library: &Library,
     clock: &GcClock,
@@ -220,15 +220,15 @@ pub fn queue_if_due(
 /// 部品の片付けの範囲。
 #[derive(Debug, Clone, Copy)]
 pub enum Scope<'a> {
-    /// すべて：親の辺のない部品（文書の根と、孤立したノード・切れ目）から始める（`edit_objects` を走査する。GC のジョブだけ）。
+    /// すべて：親の辺のない部品（文書のルートと、孤立したノード・切れ目）から始める（`edit_objects` を走査する。GC のジョブだけ）。
     All,
-    /// 渡した根の部品から始める（ゴミ箱を空にするとき：消すアイテムの版・下書きの文書）。
+    /// 渡したルートの部品から始める（ゴミ箱を空にするとき：消すアイテムのバージョン・下書きの文書）。
     Roots(&'a [i64]),
 }
 
-/// 根から辿れない文書の部品を消し、消した部品の数を返す（呼び手のトランザクションの中で）。根は版・下書き・レシピ（M14）が指す部品と、
-/// `live`（終わっていない保存のジョブの入力の根のダイジェスト）。範囲 `scope` の部品のうち、どこからも参照されない
-/// （版・下書き・ほかの部品の辺のどれも指さない）ものを消し、その子へ進む。`edit_edges.child_id` は ON DELETE を持たないので、
+/// ルートから辿れない文書の部品を消し、消した部品の数を返す（呼び出し側のトランザクションの中で）。ルートはバージョン・下書き・レシピ（M14）が指す部品と、
+/// `live`（終わっていない保存のジョブの入力のルートのダイジェスト）。範囲 `scope` の部品のうち、どこからも参照されない
+/// （バージョン・下書き・ほかの部品の辺のどれも指さない）ものを消し、その子へ進む。`edit_edges.child_id` は ON DELETE を持たないので、
 /// 親から順に消す（親を消すと親の辺は CASCADE で消え、子は残った辺がなくなったときに消える）。
 pub fn sweep_parts(tx: &Connection, scope: Scope<'_>, live: &[Digest]) -> Result<u64> {
     let mut live_ids = BTreeSet::new();
@@ -239,7 +239,7 @@ pub fn sweep_parts(tx: &Connection, scope: Scope<'_>, live: &[Digest]) -> Result
     }
     let mut level: BTreeSet<i64> = match scope {
         Scope::All => {
-            // 意図した走査（GC のジョブで、部品の印か消し待ちの候補があるときだけ。親の辺は idx_edit_edges_child で引く）
+            // 意図した走査（GC のジョブで、部品のフラグか削除待ちの候補があるときだけ。親の辺は idx_edit_edges_child で引く）
             let mut stmt = tx.prepare_cached(
                 "SELECT o.id FROM edit_objects o
                   WHERE NOT EXISTS (SELECT 1 FROM edit_edges e WHERE e.child_id = o.id)",
@@ -258,7 +258,7 @@ pub fn sweep_parts(tx: &Connection, scope: Scope<'_>, live: &[Digest]) -> Result
     let mut children = tx.prepare_cached("SELECT child_id FROM edit_edges WHERE parent_id = ?1")?;
     let mut delete = tx.prepare_cached("DELETE FROM edit_objects WHERE id = ?1")?;
     let mut removed = 0u64;
-    // 根 → ノード → 切れ目（部品の深さは 2 まで。壊れた形でも止まるよう上限を置く）
+    // ルート → ノード → 切れ目（部品の深さは 2 まで。壊れた形でも止まるよう上限を置く）
     for _ in 0..8 {
         if level.is_empty() {
             break;
@@ -279,15 +279,15 @@ pub fn sweep_parts(tx: &Connection, scope: Scope<'_>, live: &[Digest]) -> Result
     Ok(removed)
 }
 
-/// 部品の印を消す問い合わせ：終わっていない保存・一括のジョブも、`?2`（7 日前）から後に失敗・中止した保存・一括のジョブも
-/// ないときだけ（どちらも根として残すので、その部品があとで孤立しうる。7 日たつと根から外れるので、印が残っていれば GC が
-/// 積まれて片付ける。一括の根は M14 段 4 の検証の直し）。どちらも `idx_jobs_queue`（状態）で引く。
+/// 部品のフラグを消す問い合わせ：終わっていない保存・一括のジョブも、`?2`（7 日前）から後に失敗・中止した保存・一括のジョブも
+/// ないときだけ（どちらもルートとして残すので、その部品があとで孤立しうる。7 日たつとルートから外れるので、フラグが残っていれば GC が
+/// 投入されて片付ける。一括のルートは M14 段 4 の検証後の修正）。どちらも `idx_jobs_queue`（状態）で引く。
 const CLEAR_PARTS_MARK: &str = "DELETE FROM settings WHERE key = ?1
     AND NOT EXISTS (SELECT 1 FROM jobs WHERE state IN ('queued', 'running', 'paused') AND kind IN ('edit', 'batch'))
     AND NOT EXISTS (SELECT 1 FROM jobs WHERE state IN ('failed', 'canceled') AND kind IN ('edit', 'batch') AND finished_at >= ?2)";
 
-/// GC の部品の片付け（トランザクションの中で）：すべての範囲を片付け（保存・一括のジョブの根は、終わっていないものと `now` の
-/// 7 日前から後に失敗・中止したもの）、そのどちらのジョブもなければ印を消す（[`CLEAR_PARTS_MARK`]）。
+/// GC の部品の片付け（トランザクションの中で）：すべての範囲を片付け（保存・一括のジョブのルートは、終わっていないものと `now` の
+/// 7 日前から後に失敗・中止したもの）、そのどちらのジョブもなければフラグを消す（[`CLEAR_PARTS_MARK`]）。
 fn sweep_all_parts(tx: &Connection, now: i64) -> Result<u64> {
     let since = now.saturating_sub(GRACE_MS);
     let live = save::gc_roots(tx, since)?;
@@ -297,9 +297,9 @@ fn sweep_all_parts(tx: &Connection, now: i64) -> Result<u64> {
     Ok(removed)
 }
 
-// ---- 版の候補 ----
+// ---- バージョンの候補 ----
 
-/// GC の候補（消し待ちの版と、そのファイルの台帳の行）。
+/// GC の候補（削除待ちのバージョンと、そのファイルの台帳の行）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Candidate {
     id: i64,
@@ -311,7 +311,7 @@ struct Candidate {
     ext: String,
 }
 
-/// 再開のカーソル（置き換えの時刻と版の行の ID。この組より後の候補から）。
+/// 再開のカーソル（置き換えの時刻とバージョンの行の ID。この組より後の候補から）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Cursor {
@@ -319,9 +319,9 @@ struct Cursor {
     id: i64,
 }
 
-/// 台帳の行 `blob_id`（中身 `hash`）を、ほかの hold の版・アイテムの今・アンカー・固定素材（版・下書き・保存ジョブ・ML 由来台帳）が
+/// 台帳の行 `blob_id`（内容 `hash`）を、ほかの hold のバージョン・アイテムの今・アンカー・固定素材（バージョン・下書き・保存ジョブ・ML 由来台帳）が
 /// 参照しているか（7 つとも索引で引く：`sqlite_autoindex_items_1`・`idx_item_versions_file_blob`・`idx_edit_anchors_blob`・
-/// `idx_item_version_inputs_blob`・`idx_edit_draft_blobs_blob`・`idx_edit_job_blobs_blob`・`idx_edit_ml_assets_blob`）。照合が一致したあと、門の中で見る
+/// `idx_item_version_inputs_blob`・`idx_edit_draft_blobs_blob`・`idx_edit_job_blobs_blob`・`idx_edit_ml_assets_blob`）。照合が一致したあと、ゲートの中で見る
 /// （共有していれば released にするだけで、ファイルは消さない）。
 const SHARED: &str = "EXISTS (SELECT 1 FROM items i WHERE i.hash = ?2)
      OR EXISTS (SELECT 1 FROM item_versions w WHERE w.file_blob_id = ?1 AND w.file_state = 'hold')
@@ -331,8 +331,8 @@ const SHARED: &str = "EXISTS (SELECT 1 FROM items i WHERE i.hash = ?2)
      OR EXISTS (SELECT 1 FROM edit_job_blobs j WHERE j.blob_id = ?1)
      OR EXISTS (SELECT 1 FROM edit_ml_assets m WHERE m.blob_id = ?1)";
 
-/// 上限 `cutoff` までに置き換えた消し待ちの版を、カーソル `after` の次から置き換えの古い順に `limit` 個（部分索引
-/// `idx_item_versions_waiting` で引く）。共有しているかはここでは見ない（どの候補も照合してから、門の中で [`SHARED`] を見る）。
+/// 上限 `cutoff` までに置き換えた削除待ちのバージョンを、カーソル `after` の次から置き換えの古い順に `limit` 個（部分索引
+/// `idx_item_versions_waiting` で引く）。共有しているかはここでは見ない（どの候補も照合してから、ゲートの中で [`SHARED`] を見る）。
 fn candidates(
     conn: &Connection,
     cutoff: i64,
@@ -382,7 +382,7 @@ fn candidates(
     Ok(out)
 }
 
-/// 候補がまだ消し待ちで、同じ台帳の行を指しているか（門の中で確かめ直す）。
+/// 候補がまだ削除待ちで、同じ台帳の行を指しているか（ゲートの中で再確認する）。
 fn still_waiting(tx: &Connection, c: &Candidate) -> Result<bool> {
     let row: Option<(String, Option<i64>)> = tx
         .prepare_cached("SELECT file_state, file_blob_id FROM item_versions WHERE id = ?1")?
@@ -399,7 +399,7 @@ fn is_shared(tx: &Connection, c: &Candidate) -> Result<bool> {
     Ok(stmt.query_row(params![c.blob_id, &c.hash[..]], |r| r.get(0))?)
 }
 
-/// 候補の版を released にする（ファイルを持たない。消し待ちで同じ台帳の行を指しているときだけ）。変えたら true。
+/// 候補のバージョンを released にする（ファイルを持たない。削除待ちで同じ台帳の行を指しているときだけ）。変えたら true。
 fn release_row(tx: &Connection, c: &Candidate) -> Result<bool> {
     let n = tx
         .prepare_cached(
@@ -453,7 +453,7 @@ fn expired_job_blobs(conn: &Connection, cutoff: i64) -> Result<ExpiredJobBlobs> 
     })
 }
 
-/// どの版の入力からも参照されないアンカーと、そのファイルの台帳の行（`edit_anchors` は元 × 読み方の設定ごとの小さな表なので
+/// どのバージョンの入力からも参照されないアンカーと、そのファイルの台帳の行（`edit_anchors` は元 × 読み方の設定ごとの小さな表なので
 /// 走査する。入力は idx_item_version_inputs_anchor で引く）。
 fn unreferenced_anchors(conn: &Connection) -> Result<Vec<(i64, [u8; 32], String)>> {
     let mut stmt = conn.prepare_cached(
@@ -496,14 +496,14 @@ struct GcState {
     v: u32,
     phase: Phase,
     cursor: Option<Cursor>,
-    /// 照合が一致して消した版（台帳の行をほかが持たないので、ファイルも消した）。
+    /// 照合が一致して消したバージョン（台帳の行をほかが持たないので、ファイルも消した）。
     released: u64,
-    /// 照合が一致したが、ほかの hold の版・アイテムの今・アンカーが台帳の行を持つので、released にするだけにした版
+    /// 照合が一致したが、ほかの hold のバージョン・アイテムの今・アンカーが台帳の行を持つので、released にするだけにしたバージョン
     /// （ファイルは残る）。
     shared: u64,
-    /// 照合が合わずに残した版。
+    /// 照合が合わずに残したバージョン。
     kept: u64,
-    /// 今は照らせず、消し待ちのまま次回へ回した版。
+    /// 今は照合できず、削除待ちのまま次回へ回したバージョン。
     deferred: u64,
     /// 片付けたアンカー。
     anchors: u64,
@@ -523,7 +523,7 @@ impl GcState {
 
     fn message(&self) -> String {
         format!(
-            "版 {} 件を片付けました（照合 {}・共有 {}、残した {}・次回へ {}）、アンカー {}、文書の部品 {}",
+            "バージョン {} 件を片付けました（照合 {}・共有 {}、残した {}・次回へ {}）、アンカー {}、文書の部品 {}",
             self.released + self.shared,
             self.released,
             self.shared,
@@ -535,22 +535,22 @@ impl GcState {
     }
 }
 
-/// 候補 1 つの、門の中での確かめ（トランザクション 1）の結果。
+/// 候補 1 つの、ゲートの中での確認（トランザクション 1）の結果。
 enum Pre {
-    /// もう消し待ちでない・別の台帳の行を指す（保存・版に戻す・ゴミ箱を空にするで変わった）。
+    /// もう削除待ちでない・別の台帳の行を指す（保存・バージョンに戻す・ゴミ箱を空にするで変わった）。
     Gone,
-    /// 共有している（前から共有していたか、作り直している間に保存・版に戻すで同じ中身が使われた。S12）：released にした
+    /// 共有している（前から共有していたか、作り直している間に保存・バージョンに戻すで同じ内容が使われた。S12）：released にした
     /// （ファイルは消さない）。
     Shared,
     /// 'delete' を予告した（予告の行の ID）。
     Announced(i64),
 }
 
-/// テストが段の途中で割り込む所（S12：作り直している間に同じ中身を使う）。
+/// テストが段の途中で割り込む箇所（S12：作り直している間に同じ内容を使う）。
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GcStage {
-    /// 照合が一致したあと、台帳の門を取る前。
+    /// 照合が一致したあと、台帳のゲートを取る前。
     Verified { version_id: i64 },
 }
 
@@ -558,7 +558,7 @@ pub(crate) enum GcStage {
 #[cfg(test)]
 pub(crate) type GcHook = Arc<dyn Fn(GcStage) + Send + Sync>;
 
-/// S13 の試験の、強制終了を写す段（その段の直後に、後始末を通らずに失敗する）。
+/// S13 の試験の、強制終了を再現する段（その段の直後に、後始末を通らずに失敗する）。
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GcFault {
@@ -678,7 +678,7 @@ impl JobHandler for GcHandler {
                     seen += 1;
                     ctx.progress(
                         (seen as f64 / total as f64).min(1.0) * 0.8,
-                        "置き換えた版を片付けています",
+                        "置き換えたバージョンを片付けています",
                     );
                 }
             }
@@ -703,7 +703,7 @@ impl JobHandler for GcHandler {
         if let Some(end) = interrupted(ctx, &st) {
             return Ok(end);
         }
-        // 文書の部品（1 つのトランザクション。印もここで消す）
+        // 文書の部品（1 つのトランザクション。フラグもここで消す）
         let mut done = st.clone();
         done.phase = Phase::Parts;
         let now = self.clock.now();
@@ -728,9 +728,9 @@ impl JobHandler for GcHandler {
 }
 
 impl GcHandler {
-    /// 候補 1 つ：照合して、一致すれば released にし（門の中で共有していればファイルは残し、していなければ消す。[`Self::remove`]）、
-    /// 合わなければ kept（台帳の行を参照し続ける）、照らせなければ次回へ。共有している候補も照合する（共有相手があとで消えると、
-    /// 照合していない版のファイルが消えるため。ADR-170 (2)）。カーソルは候補ごとのトランザクションで途中経過に書く（照合の途中
+    /// 候補 1 つ：照合して、一致すれば released にし（ゲートの中で共有していればファイルは残し、していなければ消す。[`Self::remove`]）、
+    /// 合わなければ kept（台帳の行を参照し続ける）、照合できなければ次回へ。共有している候補も照合する（共有相手があとで消えると、
+    /// 照合していないバージョンのファイルが消えるため。ADR-170 (2)）。カーソルは候補ごとのトランザクションで途中経過に書く（照合の途中
     /// で止めたら書かず、再開でやり直す）。
     fn collect(&self, ctx: &JobContext, cand: &Candidate, st: &mut GcState) -> Result<Flow<()>> {
         let library = ctx.library();
@@ -748,11 +748,13 @@ impl GcHandler {
                     && v.file_blob_id == Some(cand.blob_id)
             });
         let Some(version) = version else {
-            // 読むまでの間に、保存・版に戻す・ゴミ箱を空にするで変わった
+            // 読むまでの間に、保存・バージョンに戻す・ゴミ箱を空にするで変わった
             let mut next = st.clone();
             next.cursor = Some(cursor);
             let json = next.json();
-            db.write(move |tx| save_partial(tx, job, &json, 0.0, "置き換えた版を片付けています"))?;
+            db.write(move |tx| {
+                save_partial(tx, job, &json, 0.0, "置き換えたバージョンを片付けています")
+            })?;
             *st = next;
             return Ok(Flow::Go(()));
         };
@@ -763,7 +765,7 @@ impl GcHandler {
         match verdict {
             Verdict::Defer(why) => {
                 ctx.log(&format!(
-                    "アイテム {} の版 {} は今は照らせないので、次回にします：{why}",
+                    "アイテム {} のバージョン {} は今は照合できないので、次回にします：{why}",
                     cand.item_id, cand.version
                 ));
                 let mut next = st.clone();
@@ -771,13 +773,13 @@ impl GcHandler {
                 next.deferred += 1;
                 let json = next.json();
                 db.write(move |tx| {
-                    save_partial(tx, job, &json, 0.0, "置き換えた版を片付けています")
+                    save_partial(tx, job, &json, 0.0, "置き換えたバージョンを片付けています")
                 })?;
                 *st = next;
             }
             Verdict::Mismatch(why) => {
                 ctx.log(&format!(
-                    "アイテム {} の版 {} は作り直しが記録と合わないので、ファイルを残します：{why}",
+                    "アイテム {} のバージョン {} は作り直しが記録と合わないので、ファイルを残します：{why}",
                     cand.item_id, cand.version
                 ));
                 let (c, mut next) = (cand.clone(), st.clone());
@@ -790,7 +792,13 @@ impl GcHandler {
                         )?
                         .execute(params![c.id, c.blob_id])?;
                     next.kept += n as u64;
-                    save_partial(tx, job, &next.json(), 0.0, "置き換えた版を片付けています")?;
+                    save_partial(
+                        tx,
+                        job,
+                        &next.json(),
+                        0.0,
+                        "置き換えたバージョンを片付けています",
+                    )?;
                     Ok(next)
                 })?;
             }
@@ -805,7 +813,7 @@ impl GcHandler {
         Ok(Flow::Go(()))
     }
 
-    /// 照合が一致した候補を消す：門を取り、確かめ直して（ほかが台帳の行を持っていれば released にするだけ）'delete' を予告して
+    /// 照合が一致した候補を消す：ゲートを取り、再確認して（ほかが台帳の行を持っていれば released にするだけ）'delete' を予告して
     /// コミット → released にして台帳の行を解放してコミット → 実ファイルと派生のファイルを消す → 予告を消す。
     fn remove(
         &self,
@@ -820,17 +828,29 @@ impl GcHandler {
         let _gate = library.ingest_exclusive();
         let (c, mut next) = (cand.clone(), st.clone());
         next.cursor = Some(cursor);
-        // トランザクション 1：確かめ直して予告する
+        // トランザクション 1：再確認して予告する
         let (pre, next) = db.write(move |tx| {
             if !still_waiting(tx, &c)? {
-                save_partial(tx, job, &next.json(), 0.0, "置き換えた版を片付けています")?;
+                save_partial(
+                    tx,
+                    job,
+                    &next.json(),
+                    0.0,
+                    "置き換えたバージョンを片付けています",
+                )?;
                 return Ok((Pre::Gone, next));
             }
             if is_shared(tx, &c)? {
                 if release_row(tx, &c)? {
                     next.shared += 1;
                 }
-                save_partial(tx, job, &next.json(), 0.0, "置き換えた版を片付けています")?;
+                save_partial(
+                    tx,
+                    job,
+                    &next.json(),
+                    0.0,
+                    "置き換えたバージョンを片付けています",
+                )?;
                 return Ok((Pre::Shared, next));
             }
             let id = ledger::announce(
@@ -852,7 +872,7 @@ impl GcHandler {
         };
         #[cfg(test)]
         self.crash_at(GcFault::AfterAnnounce)?;
-        // トランザクション 2：released にして台帳の行を解放する（共有でないことは門の中で確かめた）
+        // トランザクション 2：released にして台帳の行を解放する（共有でないことはゲートの中で確認した）
         let (c, mut next) = (cand.clone(), next);
         let (released, next) = db.write(move |tx| {
             let released = if release_row(tx, &c)? {
@@ -862,7 +882,13 @@ impl GcHandler {
                 Vec::new()
             };
             next.files += released.len() as u64;
-            save_partial(tx, job, &next.json(), 0.0, "置き換えた版を片付けています")?;
+            save_partial(
+                tx,
+                job,
+                &next.json(),
+                0.0,
+                "置き換えたバージョンを片付けています",
+            )?;
             Ok((released, next))
         })?;
         *st = next;
@@ -874,7 +900,7 @@ impl GcHandler {
         }
         if !released.is_empty() {
             ctx.log(&format!(
-                "アイテム {} の版 {} のファイル（{}）を消しました",
+                "アイテム {} のバージョン {} のファイル（{}）を消しました",
                 cand.item_id,
                 cand.version,
                 hex(&cand.hash)
@@ -933,7 +959,7 @@ impl GcHandler {
         Ok(())
     }
 
-    /// どの版の入力からも参照されないアンカーを、消す手順で片付ける（ふつうは 0 個。ゴミ箱を空にする処理が片付けるので）。
+    /// どのバージョンの入力からも参照されないアンカーを、消す手順で片付ける（ふつうは 0 個。ゴミ箱を空にする処理が片付けるので）。
     fn sweep_anchors(&self, ctx: &JobContext, st: &mut GcState) -> Result<()> {
         let library = ctx.library();
         let db = library.db();
@@ -1020,8 +1046,8 @@ mod tests {
         assert_eq!(cutoff(i64::MIN, &[i64::MIN]), i64::MIN);
     }
 
-    /// 候補の問い合わせ：消し待ちで上限までのものを、カーソルの次から置き換えの古い順に（共有していても候補にする。照合して
-    /// から門の中で共有を見る）。部分索引で引き、版の表を走査しない。共有の判定（アイテムの今・hold の版・アンカー）は 3 つの
+    /// 候補の問い合わせ：削除待ちで上限までのものを、カーソルの次から置き換えの古い順に（共有していても候補にする。照合して
+    /// からゲートの中で共有を見る）。部分索引で引き、バージョンの表を走査しない。共有の判定（アイテムの今・hold のバージョン・アンカー）は 3 つの
     /// 索引で引く。
     #[test]
     fn candidates_follow_the_cursor_and_sharing_uses_indexes() {
@@ -1057,7 +1083,7 @@ mod tests {
             all.iter().map(shared).collect::<Vec<_>>(),
             vec![false, false]
         );
-        // 版 1 の中身を別のアイテムの今にすると共有（それでも候補のまま）
+        // バージョン 1 の内容を別のアイテムの今にすると共有（それでも候補のまま）
         insert_item(&conn, 2, [11; 32]);
         let all = candidates(&conn, 100, None, 10).unwrap();
         assert_eq!(
@@ -1107,15 +1133,15 @@ mod tests {
         }
     }
 
-    /// 部品の印：置けば候補があることになり、終わっていない保存のジョブも 7 日以内に失敗・中止した保存のジョブもなければ
-    /// 片付けで消える（どちらも根として残すので、その部品があとで孤立しうる）。印を消す問い合わせは状態の索引で引く。
+    /// 部品のフラグ：置けば候補があることになり、終わっていない保存のジョブも 7 日以内に失敗・中止した保存のジョブもなければ
+    /// 片付けで消える（どちらもルートとして残すので、その部品があとで孤立しうる）。フラグを消す問い合わせは状態の索引で引く。
     #[test]
     fn the_parts_mark_makes_gc_due_until_swept() {
         let conn = test_conn();
         assert!(!due(&conn, i64::MAX).unwrap());
         mark_parts(&conn).unwrap();
         assert!(due(&conn, 0).unwrap());
-        // 保存のジョブが待っていれば、印は残す（その根があとで孤立しうる）
+        // 保存のジョブが待っていれば、フラグは残す（そのルートがあとで孤立しうる）
         conn.execute(
             "INSERT INTO jobs (kind, state, input_json, created_at) VALUES ('edit', 'queued', '{}', 1)",
             [],
@@ -1123,7 +1149,7 @@ mod tests {
         .unwrap();
         sweep_all_parts(&conn, 10).unwrap();
         assert!(parts_marked(&conn).unwrap());
-        // 失敗した保存は 7 日の間は根として残すので、印も残す（ちょうど 7 日まで）
+        // 失敗した保存は 7 日の間はルートとして残すので、フラグも残す（ちょうど 7 日まで）
         conn.execute("UPDATE jobs SET state = 'failed', finished_at = 5", [])
             .unwrap();
         for now in [10, 5 + GRACE_MS] {
@@ -1176,14 +1202,14 @@ mod tests {
         conn.query_row(sql, [], |r| r.get(0)).unwrap()
     }
 
-    /// 部品の片付け：版・下書き・終わっていない保存のジョブの根から辿れるものは残し、孤立したもの（置き換えた下書き・失敗した
-    /// ジョブ）を消す。文書どうしで共有する切れ目・ノードは、どれかの根から辿れれば残す。孤立したノード・切れ目も消す。
+    /// 部品の片付け：バージョン・下書き・終わっていない保存のジョブのルートから辿れるものは残し、孤立したもの（置き換えた下書き・失敗した
+    /// ジョブ）を消す。文書どうしで共有する切れ目・ノードは、どれかのルートから辿れれば残す。孤立したノード・切れ目も消す。
     #[test]
     fn sweep_parts_keeps_reachable_parts_and_removes_orphans() {
         let conn = test_conn();
         let a = insert_item(&conn, 1, [1; 32]);
         insert_version(&conn, a, 0, [10; 32], "hold", None);
-        // 版 1 の文書（筆 200 本）・下書き（210 本：前の切れ目を共有）・待っているジョブの文書・孤立した文書（失敗した保存）
+        // バージョン 1 の文書（ストローク 200 本）・下書き（210 本：前の切れ目を共有）・待っているジョブの文書・孤立した文書（失敗した保存）
         let v1 = split(&doc_with(200, "vertical")).unwrap();
         let draft = split(&doc_with(210, "vertical")).unwrap();
         let queued = split(&doc_with(3, "horizontal")).unwrap();
@@ -1203,7 +1229,7 @@ mod tests {
             [draft_id],
         )
         .unwrap();
-        // 孤立したノード（根が消えた形）
+        // 孤立したノード（ルートが消えた形）
         conn.execute(
             "INSERT INTO edit_objects (digest, kind, body, created_at) VALUES (zeroblob(32), 'node', x'7b7d', 1)",
             [],
@@ -1211,14 +1237,14 @@ mod tests {
         .unwrap();
         let before = count(&conn, "SELECT count(*) FROM edit_objects");
         let live = vec![queued.root];
-        // 範囲を根に絞ると、渡した根（孤立した文書）とその下だけを消す
+        // 範囲をルートに絞ると、渡したルート（孤立した文書）とその下だけを消す
         let removed = sweep_parts(&conn, Scope::Roots(&[orphan_id, v1_id]), &live).unwrap();
-        // 孤立した文書（130 本＝切れ目 64+64+2）のうち、ほかと共有しないもの：根・描画のノード・最後の切れ目（前の 2 つの
-        // 切れ目は版 1 と同じ中身、反転のノードは待っているジョブの文書と同じ中身）
+        // 孤立した文書（130 本＝切れ目 64+64+2）のうち、ほかと共有しないもの：ルート・描画のノード・最後の切れ目（前の 2 つの
+        // 切れ目はバージョン 1 と同じ内容、反転のノードは待っているジョブの文書と同じ内容）
         assert_eq!(removed, 3);
         assert!(store::load_doc_bytes(&conn, v1_id).is_ok());
         assert!(store::load_doc_bytes(&conn, draft_id).is_ok());
-        // すべての範囲：孤立したノードと、版 1 が指さなくなった空の文書（テストの補助が先に置いたもの）も消す。ジョブの根は残す
+        // すべての範囲：孤立したノードと、バージョン 1 が指さなくなった空の文書（テストの補助が先に置いたもの）も消す。ジョブのルートは残す
         let removed = sweep_parts(&conn, Scope::All, &live).unwrap();
         assert_eq!(removed, 2);
         let left = count(&conn, "SELECT count(*) FROM edit_objects");
@@ -1227,7 +1253,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(store::load_doc_bytes(&conn, queued_id).is_ok());
-        // ジョブが終われば、その文書も孤立して消える。下書きを消すと、版 1 と共有しない最後の切れ目・ノード・根が消える
+        // ジョブが終われば、その文書も孤立して消える。下書きを消すと、バージョン 1 と共有しない最後の切れ目・ノード・ルートが消える
         let removed = sweep_parts(&conn, Scope::All, &[]).unwrap();
         assert!(removed > 0);
         assert!(
@@ -1237,7 +1263,7 @@ mod tests {
         );
         conn.execute("DELETE FROM edit_drafts", []).unwrap();
         let removed = sweep_parts(&conn, Scope::All, &[]).unwrap();
-        // 下書きの根・描画のノード・最後の切れ目（210 本の 4 つ目。前の 3 つは版 1 と共有）。反転のノードは共有
+        // 下書きのルート・描画のノード・最後の切れ目（210 本の 4 つ目。前の 3 つはバージョン 1 と共有）。反転のノードは共有
         assert_eq!(removed, 3);
         assert!(store::load_doc_bytes(&conn, v1_id).is_ok());
         assert!(crate::db::violations(&conn).unwrap().is_empty());
@@ -1271,8 +1297,8 @@ mod tests {
         assert!(plan.contains("idx_edit_edges_child"), "{plan}");
     }
 
-    /// レシピ（M14）の文書は部品の片付けの根：レシピが指している間は残り、レシピを消すと孤立して消える（版・下書きと共有する
-    /// 部品の扱いは、どの根でも同じ辺の数え方で、`sweep_parts_keeps_reachable_parts_and_removes_orphans` が見る）。
+    /// レシピ（M14）の文書は部品の片付けのルート：レシピが指している間は残り、レシピを消すと孤立して消える（バージョン・下書きと共有する
+    /// 部品の扱いは、どのルートでも同じ辺の数え方で、`sweep_parts_keeps_reachable_parts_and_removes_orphans` が見る）。
     #[test]
     fn sweep_parts_keeps_recipe_documents() {
         let conn = test_conn();
@@ -1286,13 +1312,13 @@ mod tests {
         assert_eq!(sweep_parts(&conn, Scope::All, &[]).unwrap(), 0);
         assert!(store::load_doc_bytes(&conn, recipe_id).is_ok());
         conn.execute("DELETE FROM edit_recipes", []).unwrap();
-        // 根・描画のノード・切れ目 2 つ（70 本 = 64 + 6）・反転のノード
+        // ルート・描画のノード・切れ目 2 つ（70 本 = 64 + 6）・反転のノード
         assert_eq!(sweep_parts(&conn, Scope::All, &[]).unwrap(), 5);
         assert_eq!(count(&conn, "SELECT count(*) FROM edit_objects"), 0);
         assert!(crate::db::violations(&conn).unwrap().is_empty());
     }
 
-    /// 部品の片付けで残す保存のジョブの根：終わっていないものと、`since` 以後に失敗・中止したもの（版に戻すは文書を持たない）。
+    /// 部品の片付けで残す保存のジョブのルート：終わっていないものと、`since` 以後に失敗・中止したもの（バージョンに戻すは文書を持たない）。
     /// どちらも状態の索引で引く。
     #[test]
     fn gc_roots_keep_unfinished_and_recently_ended_saves() {
@@ -1399,7 +1425,7 @@ mod tests {
         );
     }
 
-    /// 途中経過の形（再開のカーソルと数）。知らない項目は読み捨て、足りない項目は 0。
+    /// 途中経過の形（再開のカーソルと数）。未知の項目は読み捨て、足りない項目は 0。
     #[test]
     fn state_round_trips() {
         let st = GcState {

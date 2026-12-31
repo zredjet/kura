@@ -78,7 +78,7 @@ impl From<PermissionDto> for Permission {
 #[serde(rename_all = "camelCase")]
 pub struct LicenseDto {
     pub id: i64,
-    /// 既定の行の鍵（`cc-by-4.0` など）。利用者が足した行は null（既定の行は変えられず消せない）。
+    /// 既定の行のキー（`cc-by-4.0` など）。利用者が足した行は null（既定の行は変えられず消せない）。
     pub builtin: Option<String>,
     pub name: String,
     pub spdx: Option<String>,
@@ -114,7 +114,7 @@ impl From<License> for LicenseDto {
     }
 }
 
-/// 足す・変えるライセンスの中身（空の文は「なし」）。
+/// 足す・変えるライセンスの内容（空の文は「なし」）。
 #[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LicenseInputDto {
@@ -263,7 +263,7 @@ impl From<CreditSummary> for CreditSummaryDto {
 pub struct CreditsSetDto {
     /// 対象のアイテムの数（ユニットはメンバーを数える。ない ID は数えない）。
     pub items: u32,
-    /// 変えた件数（中身が同じものは数えない）。
+    /// 変えた件数（内容が同じものは数えない）。
     pub changed: u32,
 }
 
@@ -359,7 +359,7 @@ pub async fn licenses_list(state: State<'_, AppState>) -> Result<Vec<LicenseDto>
     .await
 }
 
-/// 利用者のライセンスを足す（並びの最後）。ID を返す。同じ名前（大文字小文字を問わない）があれば Conflict。
+/// 利用者のライセンスを追加する（並びの最後）。ID を返す。同じ名前（大文字小文字を問わない）があれば Conflict。
 #[tauri::command]
 #[specta::specta]
 pub async fn license_create(
@@ -399,7 +399,7 @@ pub async fn license_update(
 }
 
 /// 利用者のライセンスを消す（既定の行は Invalid）。使っていたアイテムは未設定に戻り、その件数を返す（画面は消す前に
-/// `items` の件数で確かめる）。
+/// `items` の件数で確認する）。
 #[tauri::command]
 #[specta::specta]
 pub async fn license_delete(state: State<'_, AppState>, id: i64) -> Result<i64, AppError> {

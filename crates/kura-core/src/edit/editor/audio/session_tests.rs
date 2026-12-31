@@ -1,4 +1,4 @@
-//! 音声のエディタの受け入れ（M13 段 4。docs/editing.md §12.12 の A1〜）：開く・表示の範囲・表示の情報・予算・閉じる。偽の
+//! 音声のエディタの受け入れ（M13 段 4。docs/editing.md §12.12 の A1〜）：開く・表示の範囲・表示の情報・予算・閉じる。ダミーの
 //! エンジンの部品・固定の段のコーデックで、Linux でも回る。
 
 use std::collections::BTreeMap;
@@ -22,7 +22,7 @@ use crate::library::Library;
 
 pub(super) const C: u64 = AUDIO_CHUNK as u64;
 
-/// 予算を決められる偽のファクトリ（固定の段だけのコーデックの組）。
+/// 予算を決められるダミーのファクトリ（固定の段だけのコーデックセット）。
 pub(super) struct Budgeted(pub u64);
 
 impl EngineFactory for Budgeted {
@@ -172,7 +172,7 @@ pub(super) fn add_audio(lib: &Library, bytes: &[u8], ext: &'static str) -> i64 {
         .unwrap()
 }
 
-/// 元（`ext` のバイト列）に文書を当てた全体の値（キャッシュなしの正）。
+/// 元（`ext` のバイト列）に文書を適用した全体の値（キャッシュなしの正）。
 pub(super) fn rendered(bytes: &[u8], ext: &str, graph: &Graph) -> Arc<kura_engine::value::Audio> {
     let codecs = CodecSet::pinned();
     let (value, _) = codecs
@@ -222,7 +222,7 @@ pub(super) fn spans(list: &[(u64, u64)]) -> Viewport {
     })
 }
 
-/// 末尾に音声の操作を足す手。
+/// 末尾に音声の操作を足す編集操作。
 pub(super) fn add(at: usize, op: &str, params: serde_json::Value) -> Step {
     Step::Commit {
         edit: Edit::AddNode {
@@ -237,7 +237,7 @@ pub(super) fn add(at: usize, op: &str, params: serde_json::Value) -> Step {
     }
 }
 
-/// ノードの引数を変える手。
+/// ノードの引数を変える編集操作。
 pub(super) fn set(node: u32, params: serde_json::Value) -> Step {
     Step::Commit {
         edit: Edit::SetParams {
@@ -248,8 +248,8 @@ pub(super) fn set(node: u32, params: serde_json::Value) -> Step {
     }
 }
 
-/// 段 7 の検証の直し（短い音声の読み直し）：源の LRU の上限が全体の値で頭打ちになる短い WAV（4 チャンク以上）は、全チャンクが
-/// 主の段に入る。全体に効く手は 2 手目から源を読まない（読むのは最初の 1 回だけ）。
+/// 段 7 の検証後の修正（短い音声の読み直し）：ソースの LRU の上限が全体の値で上限に達する短い WAV（4 チャンク以上）は、全チャンクが
+/// 主の段に入る。全体に効く編集操作は 2 操作目からソースを読まない（読むのは最初の 1 回だけ）。
 #[test]
 fn short_wav_reads_the_source_only_once() {
     let env = Env::new();
@@ -265,18 +265,18 @@ fn short_wav_reads_the_source_only_once() {
         assert_eq!(first, frames.div_ceil(C), "どのチャンクも 1 回だけ読む");
         for db in [-4.0, -5.0, -6.0] {
             env.step(&s, vec![set(1, json!({ "db": db }))], &idle);
-            assert_eq!(reads(), first, "2 手目から源を読まない（{db} dB）");
+            assert_eq!(reads(), first, "2 操作目からソースを読まない（{db} dB）");
         }
     }
 }
 
-/// A1：WAV は遅延の源で開く（入力は中身を持たない）。元の形の要約・デコーダ。開くと試聴の置き場が空になる。FLAC は丸ごと読む。
+/// A1：WAV は遅延のソースで開く（入力は内容を持たない）。元の形の要約・デコーダ。開くと試聴のストアが空になる。FLAC は丸ごと読む。
 #[test]
 fn wav_opens_lazily_and_flac_whole() {
     let env = Env::new();
     let bytes = noise_wav(8_000, 2, 3 * C + 17, 1);
     let id = add_audio(&env.lib, &bytes, "wav");
-    // 試聴の置き場に入れておく
+    // 試聴のストアに入れておく
     let hash = crate::library::hex(blake3::hash(&bytes).as_bytes());
     let src = crate::serve::pcm_source(env.lib.layout(), &hash).unwrap();
     crate::asset::pcm::serve(&env.engine, env.lib.layout().root(), &hash, &src, 0, 10).unwrap();
@@ -285,7 +285,7 @@ fn wav_opens_lazily_and_flac_whole() {
     let opened = env.open(id);
     assert!(
         env.engine.pcm_cache().cached().is_none(),
-        "試聴の置き場を空にする"
+        "試聴のストアを空にする"
     );
     assert_eq!(opened.source.kind, "audio");
     let a = opened.source.audio.clone().unwrap();
@@ -297,7 +297,7 @@ fn wav_opens_lazily_and_flac_whole() {
     let (input, decoder) = editor.published_input().unwrap();
     assert_eq!(decoder, a.decoder);
     let Value::Audio(input) = input else { panic!() };
-    assert_eq!(input.resident_bytes(), 0, "遅延の入力は中身を持たない");
+    assert_eq!(input.resident_bytes(), 0, "遅延の入力は内容を持たない");
     let info = shown_audio(&opened.outcome.view);
     assert_eq!(
         (info.rate, info.channels, info.frames),
@@ -383,8 +383,8 @@ pub(super) fn place_anchor(
     decoded
 }
 
-/// A1：アンカーのある音声は、見出しの記録が DB と同じなら遅延で開き（入力は中身を持たない）、違えば丸ごと読みに落ちる。
-/// どちらの道でも、元の読み取りのデコーダは記録のもの（アンカーの読み手の名前ではない）。
+/// A1：アンカーのある音声は、見出しの記録が DB と同じなら遅延で開き（入力は内容を持たない）、違えば丸ごと読みに落ちる。
+/// どちらの経路でも、元の読み取りのデコーダは記録のもの（アンカーの読み取り側の名前ではない）。
 #[test]
 fn anchored_audio_opens_lazily_with_the_recorded_decoder() {
     let env = Env::new();
@@ -408,18 +408,18 @@ fn anchored_audio_opens_lazily_with_the_recorded_decoder() {
         assert_eq!(decoder, recorded.codec);
         let Value::Audio(input) = input else { panic!() };
         if same {
-            assert_eq!(input.resident_bytes(), 0, "遅延の入力は中身を持たない");
+            assert_eq!(input.resident_bytes(), 0, "遅延の入力は内容を持たない");
         }
         let info = shown_audio(&opened.outcome.view);
         assert_eq!((info.channels, info.frames), (2, 2 * C + 9));
     }
 }
 
-/// A1・A15：丸ごと読む形式は、値が min(64 MiB, 丸ごと読む上限 min(取り置き/2, 512 MiB)) を超えれば、断らずに作業用の
+/// A1・A15：丸ごと読む形式は、値が min(64 MiB, 丸ごと読む上限 min(予約枠/2, 512 MiB)) を超えれば、拒否せずに作業用の
 /// ファイルから遅延で開く（段 4A までは TooLarge だった）。WAV は遅延なので同じ長さでもそのまま開ける。
 #[test]
 fn long_whole_reads_open_from_a_work_file() {
-    // 予算 16 MiB：取り置き 8 MiB、丸ごと読む上限と作業用のファイルの境は 4 MiB
+    // 予算 16 MiB：予約枠 8 MiB、丸ごと読む上限と作業用のファイルの境は 4 MiB
     let env = Env::with(Arc::new(Budgeted(16 << 20)));
     let value = InputGen::AudioNoise {
         rate: 8_000,
@@ -444,9 +444,9 @@ fn long_whole_reads_open_from_a_work_file() {
     );
 }
 
-/// 段 4B の検証の直し 6（#11）：アンカーがあって遅延で使えない（見出しの記録が DB と違う）長い音声は、作業用のファイルに
-/// せず、記録のデコーダで丸ごと読み直す道に落ちる。丸ごと読む上限を超えれば TooLarge（「まだエディタで開けません」。既知の
-/// 限界）で断り、作業用のファイル・取り置きを残さず、エディタも残らない。
+/// 段 4B の検証後の修正 6（#11）：アンカーがあって遅延で使えない（見出しの記録が DB と違う）長い音声は、作業用のファイルに
+/// せず、記録のデコーダで丸ごと読み直す経路に落ちる。丸ごと読む上限を超えれば TooLarge（「まだエディタで開けません」。既知の
+/// 限界）で拒否し、作業用のファイル・予約枠を残さず、エディタも残らない。
 #[test]
 fn anchored_long_audio_that_cannot_be_used_lazily_is_too_large() {
     // 予算 16 MiB：丸ごと読む上限と作業用のファイルの境は 4 MiB
@@ -490,7 +490,7 @@ fn anchored_long_audio_that_cannot_be_used_lazily_is_too_large() {
     assert!(env.engine.current_editor().is_none());
 }
 
-/// 画像・音声のほかは断る。
+/// 画像・音声のほかは拒否する。
 #[test]
 fn other_kinds_are_refused() {
     let env = Env::new();
@@ -518,7 +518,7 @@ fn other_kinds_are_refused() {
     );
 }
 
-/// A2：閉じると取り置き・対話・持ち続ける分が 0、公開した表示・入力も外れる。
+/// A2：閉じると予約枠・対話・保持量が 0、公開した表示・入力も外れる。
 #[test]
 fn closing_releases_everything() {
     let env = Env::new();
@@ -542,7 +542,7 @@ fn closing_releases_everything() {
     assert!(editor.published_input().is_none());
 }
 
-/// A3：短い音声は全体（表示の値は由来 Exact）。長い音声は頼んだ区間だけをチャンクに揃えて、48 チャンクまで。
+/// A3：短い音声は全体（表示の値は由来 Exact）。長い音声は要求した区間だけをチャンクに揃えて、48 チャンクまで。
 #[test]
 fn short_audio_is_whole_and_long_audio_is_spans() {
     let env = Env::new();
@@ -568,7 +568,7 @@ fn short_audio_is_whole_and_long_audio_is_spans() {
     assert_eq!(
         info.valid,
         vec![(0, frames)],
-        "手を当てていなければ出力は遅延の入力そのもの"
+        "編集操作を適用していなければ出力は遅延の入力そのもの"
     );
     let s = opened.session.clone();
     let out = env.step(
@@ -580,7 +580,7 @@ fn short_audio_is_whole_and_long_audio_is_spans() {
     let out = env.step(&s, Vec::new(), &Viewport::audio_idle());
     assert!(
         shown_audio(&out.view).valid.is_empty(),
-        "区間を頼まなければ描かない"
+        "区間を要求しなければ描かない"
     );
     let out = env.step(&s, Vec::new(), &spans(&[(0, 60 * C), (100 * C, 101 * C)]));
     assert_eq!(
@@ -604,7 +604,7 @@ fn short_audio_is_whole_and_long_audio_is_spans() {
     assert_eq!(got, expect);
 }
 
-/// A4：手の `changed`。fade の長さは区間、ループ点だけなら空で `metaChanged`、構造の手（trim）は長さが変わるので全体。
+/// A4：編集操作の `changed`。fade の長さは区間、ループ点だけなら空で `metaChanged`、構造の編集操作（trim）は長さが変わるので全体。
 #[test]
 fn changed_spans_follow_the_edit() {
     let env = Env::new();
@@ -641,8 +641,8 @@ fn changed_spans_follow_the_edit() {
         "{sp:?}"
     );
     assert!(!info.meta_changed);
-    // ループ点だけ：標本は変わらない。足した手は前の表示とチャンクの実体を共有せず、全区間（下の「足す手は、手の前の状態に
-    // よっては」と同じ）。引数だけを変えた手は空
+    // ループ点だけ：サンプルは変わらない。足した編集操作は前の表示とチャンクの実体を共有せず、全区間（下の「足す編集操作は、その前の状態に
+    // よっては」と同じ）。引数だけを変えた編集操作は空
     let out = env.step(
         &s,
         vec![add(
@@ -702,7 +702,7 @@ fn changed_spans_follow_the_edit() {
         info.changed,
         ChangedSpans::Spans(vec![(2 * C, 2 * C + 500)])
     );
-    // 足す手でも同じ：同じ手順で開き直し（出力は set_loop）、チャンクの境でない終わりの trim を足すと最後のチャンクだけ
+    // 足す編集操作でも同じ：同じ手順で開き直し（出力は set_loop）、チャンクの境でない終わりの trim を足すと最後のチャンクだけ
     let s = env.open(id).session.clone();
     for step in [
         add(
@@ -738,8 +738,8 @@ fn changed_spans_follow_the_edit() {
         info.changed,
         ChangedSpans::Spans(vec![(2 * C, 3 * C - 100)])
     );
-    // 足す手は、手の前の状態によっては前の表示とチャンクの実体を共有せず、残った全区間になる（多めの報告。上の set_loop を
-    // 足す手と同じ。手を当てていない遅延の入力の上・gain の直後に trim を足す）
+    // 足す編集操作は、その前の状態によっては前の表示とチャンクの実体を共有せず、残った全区間になる（多めの報告。上の set_loop を
+    // 足す編集操作と同じ。編集操作を適用していない遅延の入力の上・gain の直後に trim を足す）
     for first in [None, Some(add(0, "audio.gain", json!({ "db": -1.0 })))] {
         let s = env.open(id).session.clone();
         let at = usize::from(first.is_some());
@@ -764,7 +764,7 @@ fn changed_spans_follow_the_edit() {
     }
 }
 
-/// A5：長い音声の 1 手は区間の分だけを描き、持ち続ける分（`extra`）は公開した区間の表示の値だけ。入力は遅延のまま。
+/// A5：長い音声の 1 操作は区間の範囲だけを描き、保持量（`extra`）は公開した区間の表示の値だけ。入力は遅延のまま。
 #[test]
 fn long_audio_steps_hold_only_the_spans() {
     let env = Env::new();
@@ -782,7 +782,7 @@ fn long_audio_steps_hold_only_the_spans() {
     let editor = env.editor(&s);
     let guard = editor.lock_state();
     let st = guard.as_ref().unwrap();
-    // 今と直前の 2 つの表示の値 × 2 チャンク ＋ 波形の段（公開した 2 つと組んでいる 1 つ。上の段を含めて最も細かい段の 2 倍まで）
+    // 今と直前の 2 つの表示の値 × 2 チャンク ＋ 波形のレベル（公開した 2 つと組んでいる 1 つ。上のレベルを含めて最も細かいレベルの 2 倍まで）
     let peaks = frames.div_ceil(256) * 4 * 2;
     assert!(
         st.lease.extra() <= 2 * 2 * C * 4 + 3 * peaks,
@@ -802,7 +802,7 @@ fn long_audio_steps_hold_only_the_spans() {
     );
 }
 
-/// A6：`samplesId` は同じ標本で同じ（取り消しで戻る）。量子化を変えると変わる。
+/// A6：`samplesId` は同じサンプルで同じ（取り消しで戻る）。量子化を変えると変わる。
 #[test]
 fn samples_id_follows_the_samples() {
     let env = Env::new();

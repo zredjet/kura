@@ -1,6 +1,6 @@
 //! ダイジェストと正規の符号化（docs/editing.md §4.4・§8.6）。
 //!
-//! - 値のダイジェストは、ドメイン（`"kura-img-v1"` など）で始めた BLAKE3。並列のハッシュも木の形なので決定的。
+//! - 値のダイジェストは、ドメイン（`"kura-img-v1"` など）で始めた BLAKE3。並列のハッシュもツリーの形なので決定的。
 //! - 文書・引数のハッシュは、自前の正規化 JSON（キーを UTF-8 のバイト順に並べ、空白なし、浮動小数は最短の往復表記）で取る。
 //!   `serde_json::Value` の並び（依存の feature で変わりうる）には頼らない。
 
@@ -64,7 +64,7 @@ impl<'de> Deserialize<'de> for Digest {
     }
 }
 
-/// ドメインを分けたハッシュの書き手。数は固定の幅のリトルエンディアンで書く。
+/// ドメインを分けたハッシュのライター。数は固定の幅のリトルエンディアンで書く。
 pub struct Hasher(blake3::Hasher);
 
 impl Hasher {
@@ -121,17 +121,17 @@ pub fn canonical_json(value: &serde_json::Value) -> Result<Vec<u8>, EngineError>
 }
 
 /// 直列化できる値を正規の JSON にする。入れ子は `MAX_DEPTH` 段まで。有限でない小数（NaN・±∞）を含めば
-/// `Internal`（serde_json のように黙って null にしない。NaN・±∞ を持ちうる欄は `analysis::Real` で持つ）。
+/// `Internal`（serde_json のように通知なしに null にしない。NaN・±∞ を持ちうる欄は `analysis::Real` で持つ）。
 pub fn canonical<T: Serialize>(value: &T) -> Result<Vec<u8>, EngineError> {
     canonical_within(value, usize::MAX)
 }
 
 /// 正規の JSON の入れ子の深さ（配列・オブジェクトの段）の上限。文書の読み込み（serde_json の 128 段）より浅くして、
-/// 保存できた文書は必ず読めるようにする。直列化も再帰するので、深い値でスタックを使い切る前に断る。
+/// 保存できた文書は必ず読めるようにする。直列化も再帰するので、深い値でスタックを使い切る前に拒否する。
 pub const MAX_DEPTH: usize = 100;
 
 /// 直列化できる値を正規の JSON にする。`max` バイトを超えるものは、先に長さを数えて（書き出さずに）`Limit` にする
-/// （数・文字の書き方で元の JSON より何十倍にも膨らむ文書を、膨らませずに断る）。入れ子は `MAX_DEPTH` 段まで。
+/// （数・文字の書き方で元の JSON より何十倍にも膨らむ文書を、膨らませずに拒否する）。入れ子は `MAX_DEPTH` 段まで。
 pub fn canonical_within<T: Serialize>(value: &T, max: usize) -> Result<Vec<u8>, EngineError> {
     canonical_len_within(value, max)?;
     let v = serde_json::to_value(value)
@@ -142,7 +142,7 @@ pub fn canonical_within<T: Serialize>(value: &T, max: usize) -> Result<Vec<u8>, 
 }
 
 /// 正規の JSON の長さ（バイト）を、書き出さずに数える。キーの並びは長さに効かないので、serde_json の直列化器に
-/// 正規の数と文字の書き方（`CanonicalFormatter`）を付けて、書いたバイト数を数える（値の写しも出力の確保も作らない）。
+/// 正規の数と文字の書き方（`CanonicalFormatter`）を付けて、書いたバイト数を数える（値のコピーも出力の確保も作らない）。
 /// `max` バイトか `MAX_DEPTH` 段を超えたら、その時点でやめて `Limit`。
 pub fn canonical_len_within<T: Serialize>(value: &T, max: usize) -> Result<usize, EngineError> {
     let deep = std::cell::Cell::new(false);
@@ -168,15 +168,15 @@ pub fn canonical_len_within<T: Serialize>(value: &T, max: usize) -> Result<usize
         )));
     }
     result.map_err(|e| EngineError::Internal(format!("JSON にできません: {e}")))?;
-    // serde_json は有限でない小数を黙って null に書く（数えるときも、値にするときも）。正規の JSON では値にできないので、
-    // 深さを確かめたあとで（入れ子は MAX_DEPTH 段まで）別に走査して断る。NaN・±∞ を持ちうる欄は `analysis::Real` を使う
+    // serde_json は有限でない小数を通知なしに null に書く（数えるときも、値にするときも）。正規の JSON では値にできないので、
+    // 深さを確認したあとで（入れ子は MAX_DEPTH 段まで）別に走査して拒否する。NaN・±∞ を持ちうる欄は `analysis::Real` を使う
     value
         .serialize(FiniteCheck)
         .map_err(|e| EngineError::Internal(format!("正規の JSON にできません: {}", e.0)))?;
     Ok(count.n)
 }
 
-/// 有限でない小数を見つけたときの誤り。
+/// 有限でない小数を見つけたときのエラー。
 #[derive(Debug)]
 struct NonFinite(String);
 
@@ -194,7 +194,7 @@ impl serde::ser::Error for NonFinite {
     }
 }
 
-/// 値を走査して、有限でない小数（NaN・±∞）があれば誤りにするだけの直列化器（何も書かない）。
+/// 値を走査して、有限でない小数（NaN・±∞）があればエラーにするだけの直列化器（何も書かない）。
 struct FiniteCheck;
 
 fn finite(v: f64) -> Result<(), NonFinite> {
@@ -425,7 +425,7 @@ impl serde::ser::SerializeStructVariant for FiniteCheck {
     }
 }
 
-/// 書いたバイト数を数えるだけの書き込み先。`max` を超えたら書き込みの誤りにして直列化を止める。
+/// 書いたバイト数を数えるだけの書き込み先。`max` を超えたら書き込みのエラーにして直列化を止める。
 struct Counter {
     n: usize,
     max: usize,
@@ -605,7 +605,7 @@ fn write_number(n: &serde_json::Number, out: &mut Vec<u8>) -> Result<(), EngineE
 }
 
 /// 文字列を書く。逃がすのは `"`・`\`・制御文字（改行・復帰・タブは短い形、ほかは `\u00XX`）だけ。
-/// 逃がしの要らない連続はまとめて写す（多バイト文字のバイトは 0x80 以上なので、バイトで見てよい）。
+/// 逃がしの要らない連続はまとめてコピーする（多バイト文字のバイトは 0x80 以上なので、バイトで見てよい）。
 fn write_string(s: &str, out: &mut Vec<u8>) {
     out.push(b'"');
     let bytes = s.as_bytes();
@@ -633,7 +633,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// 乱数の JSON の値（制御文字・逃がす文字・多バイト文字の文字列、整数の端、小数・巨大な数・-0、入れ子）。
+    /// 乱数の JSON の値（制御文字・逃がす文字・多バイト文字列、整数の端、小数・巨大な数・-0、入れ子）。
     fn random_value(r: &mut rand_chacha::ChaCha8Rng, depth: u32) -> serde_json::Value {
         use rand_chacha::rand_core::Rng;
         let pick = r.next_u32() % if depth > 4 { 5 } else { 7 };
@@ -696,7 +696,7 @@ mod tests {
                 bytes.len(),
                 "{v}"
             );
-            // 上限ちょうどは通り、1 バイト足りなければ断る
+            // 上限ちょうどは通り、1 バイト足りなければ拒否する
             assert!(canonical_within(&v, bytes.len()).is_ok());
             if !bytes.is_empty() {
                 assert!(matches!(
@@ -713,7 +713,7 @@ mod tests {
         );
     }
 
-    /// 入れ子は MAX_DEPTH 段まで。深いものは、直列化の途中で断る（スタックを使い切らない）。
+    /// 入れ子は MAX_DEPTH 段まで。深いものは、直列化の途中で拒否する（スタックを使い切らない）。
     #[test]
     fn deep_values_are_refused() {
         let nest = |n: usize| {
@@ -732,7 +732,7 @@ mod tests {
             canonical_len_within(&nest(MAX_DEPTH + 1), usize::MAX),
             Err(EngineError::Limit(_))
         ));
-        // 長い文字列は、書き出す前に数えて断る（逃がしで 3 倍に膨らむ "\u{8}"）
+        // 長い文字列は、書き出す前に数えて拒否する（逃がしで 3 倍に膨らむ "\u{8}"）
         let big = json!("\u{8}".repeat(1 << 20));
         assert!(matches!(
             canonical_within(&big, 1 << 21),
@@ -800,7 +800,7 @@ mod tests {
         }
     }
 
-    /// 有限でない小数は、黙って null にせずエラーにする（入れ子・Option・f32 の中でも）。有限の値と null はそのまま。
+    /// 有限でない小数は、通知なしに null にせずエラーにする（入れ子・Option・f32 の中でも）。有限の値と null はそのまま。
     #[test]
     fn non_finite_numbers_are_refused() {
         #[derive(Serialize)]

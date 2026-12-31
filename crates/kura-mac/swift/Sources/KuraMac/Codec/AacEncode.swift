@@ -1,6 +1,6 @@
 // AudioToolbox の AAC の書き出し（aac-audiotoolbox-enc/1。Platform）：ExtAudioFile で AAC-LC の m4a をメモリに書く。
 //
-// 約束（変えたら識別子の版を上げる。kura-engine の codec::platform::aac と合わせて 1 つの約束）：
+// 規約（変えたら識別子のバージョンを上げる。kura-engine の codec::platform::aac と合わせて 1 つの規約）：
 // - AudioFileInitializeWithCallbacks（kAudioFileM4AType・kAudioFormatMPEG4AAC）＋ ExtAudioFileWrapAudioFileID（書き込み）。
 //   一時ファイルは使わない。出力はハンドルの中の配列に溜め（上限 max_out。超えたら KURA_LIMIT）、close で消える。
 // - クライアントの形式は f32・planar、ClientChannelLayout に Rust の既定の並び（ビットマップ）を必ず渡す（渡さないと
@@ -38,7 +38,7 @@ final class AacEncodeHandle {
         handleOpened()
     }
 
-    /// ExtAudioFile と AudioFile を閉じる（ExtAudioFile が先。Dispose がエンコーダの残りと m4a の頭を書く）。
+    /// ExtAudioFile と AudioFile を閉じる（ExtAudioFile が先。Dispose がエンコーダの残りと m4a のヘッダを書く）。
     func closeFiles() -> OSStatus {
         var status = noErr
         if let ext {
@@ -155,7 +155,7 @@ private func openAac(_ s: kura_aac_settings, _ maxOut: Int64) -> Result<AacEncod
     }
     let h = AacEncodeHandle(maxOut: limit, channels: Int(s.channels))
     // 出力の配列は上限まで先に確保する（倍々に伸ばさない。伸ばす瞬間に古い領域と新しい領域が同時に残らない）。上限は
-    // Rust が予算に入れた大きさ（aac_max_output）で、触れた頁だけが実際に使われる。書くバイト列は変わらない
+    // Rust が予算に入れた大きさ（aac_max_output）で、触れたページだけが実際に使われる。書くバイト列は変わらない
     h.memory.output.reserveCapacity(limit)
     let client = Unmanaged.passUnretained(h.memory).toOpaque()
     var file: AudioFileID?
@@ -307,7 +307,7 @@ public func kuraAacFinish(
     return kuraOK
 }
 
-/// 出力を `buf`（`len` = finish が返した長さちょうど）に写す。
+/// 出力を `buf`（`len` = finish が返した長さちょうど）にコピーする。
 @_cdecl("kura_aac_copy")
 public func kuraAacCopy(
     _ handle: UnsafeMutableRawPointer?, _ buf: UnsafeMutablePointer<UInt8>?, _ len: Int64,

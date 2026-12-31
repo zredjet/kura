@@ -1,4 +1,4 @@
-//! 確定済みマスク枝の読み戻し（`［選択範囲に戻す］`）・下流恒等性検証・マスクプレビュー配信。
+//! 確定済みマスクブランチの読み戻し（`［選択範囲に戻す］`）・下流恒等性検証・マスクプレビュー配信。
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -35,7 +35,7 @@ use super::expr::{
 use super::state::PublishedMask;
 use crate::library::hex;
 
-// ===== 確定済みマスク枝の読み戻し（段 6：`［選択範囲に戻す］`）＆プレビュー配信 =====
+// ===== 確定済みマスクブランチの読み戻し（段 6：`［選択範囲に戻す］`）＆プレビュー配信 =====
 
 /// 合流ノード（`layer.blend` / `mask.fill` / `mask.erase`）のマスク入力ポート添字と参照を返す。
 pub(super) fn node_mask_port(node: &Node) -> Option<(usize, PortRef)> {
@@ -46,7 +46,7 @@ pub(super) fn node_mask_port(node: &Node) -> Option<(usize, PortRef)> {
     }
 }
 
-/// 指定ノードが出力 0 の背骨上（またはレイヤー階層内）にあり、下流（および祖先分離グループ）に座標系・種類を変える
+/// 指定ノードが出力 0 のメインチェーン上（またはレイヤー階層内）にあり、下流（および祖先分離グループ）に座標系・種類を変える
 /// 有効操作がないこと（出力 0 座標系と一致すること）を検証する。
 pub(in crate::edit::editor) fn ensure_downstream_identity(
     plan: &kura_engine::render::Plan,
@@ -126,8 +126,8 @@ pub(in crate::edit::editor) fn ensure_downstream_identity_for_layer(
     if links.iter().any(|l| l.node == node_id) {
         return ensure_downstream_identity(plan, output, node_id, no_chain_msg, non_identity_msg);
     }
-    // 背骨外（グループ子／クリップ子）の場合：レイヤー階層を遡って祖先分離グループの幾何変換を検証し、
-    // 最上位 Root 祖先から出力 0 までの下流恒等性を確かめる。
+    // メインチェーン外（グループ子／クリップ子）の場合：レイヤー階層を遡って祖先分離グループの幾何変換を検証し、
+    // 最上位 Root 祖先から出力 0 までの下流恒等性を確認する。
     // 重要：`IsolatedGroup` `G` が `ClippedBase` となっている場合、`ChainTarget::Clip(G)` のクリップ子は
     // `G` の外側（親の座標系）で合成されるため、`cur_chain == ChainTarget::Group(pid)` のときだけ `pl` の
     // `offset`/`resize_node` を検査する。
@@ -169,7 +169,7 @@ pub(in crate::edit::editor) fn ensure_downstream_identity_for_layer(
     ensure_downstream_identity(plan, output, root_ancestor, no_chain_msg, non_identity_msg)
 }
 
-/// 指定した確定済みマスク付き操作ノードから、そのマスク枝を [`SelectionExpr`] へ逆変換する。
+/// 指定した確定済みマスク付き操作ノードから、そのマスクブランチを [`SelectionExpr`] へ逆変換する。
 /// 下流に `SpaceMap::Identity` でない操作（`crop`/`resize`/`rotate` 等）がある場合は座標系が合わないため拒否する。
 pub(super) fn extract_selection_from_node(
     st: &State,
@@ -235,7 +235,7 @@ fn parse_mask_expr(
 ) -> Result<SelectionExpr, EditorError> {
     if depth >= MAX_SELECTION_DEPTH || *visited >= MAX_SELECTION_NODES {
         return Err(EditorError::Invalid {
-            message: "マスク枝が複雑すぎるため選択範囲に戻せません".into(),
+            message: "マスクブランチが複雑すぎるため選択範囲に戻せません".into(),
             issues: Vec::new(),
         });
     }
@@ -520,8 +520,8 @@ fn is_empty_mask_shape(by_id: &BTreeMap<NodeId, &Node>, base_port: PortRef, port
         .is_ok_and(|p| p.kind == ShapeKind::Empty)
 }
 
-/// 確定済みマスク付き操作（`layer.blend` / `mask.fill` / `mask.erase`）のマスク枝を評価して公開する（`edit_mask_view` の本体）。
-/// 段 6 の右パネル `24×18px` サムネイルおよび `［筆で直す］` 覆い表示のタイルを `/edit/{session}/mask/{key}/{level}/{tx}/{ty}` で配る。
+/// 確定済みマスク付き操作（`layer.blend` / `mask.fill` / `mask.erase`）のマスクブランチを評価して公開する（`edit_mask_view` の本体）。
+/// 段 6 の右パネル `24×18px` サムネイルおよび `［ブラシで修正］` オーバーレイ表示のタイルを `/edit/{session}/mask/{key}/{level}/{tx}/{ty}` で配る。
 pub fn mask_view(
     env: &EditorEnv<'_>,
     session: &str,
@@ -593,7 +593,7 @@ pub fn mask_view(
         Ok(lp) => lp,
         Err(e) => {
             return Ok(MaskViewOutcome::Failed(
-                EditorError::from_engine("マスクの段の計画を作れません", e).problem(),
+                EditorError::from_engine("マスクのレベルの計画を作れません", e).problem(),
             ));
         }
     };

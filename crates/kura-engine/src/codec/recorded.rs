@@ -1,15 +1,15 @@
-//! 版の入力の記録と、作り直しでその記録に合う入力を読む口（E29。docs/editing.md §8.6・§9.4・§17）。
+//! バージョンの入力の記録と、作り直しでその記録に合う入力を読む API（E29。docs/editing.md §8.6・§9.4・§17）。
 //!
 //! - 記録（[`RecordedInput`]）：入力ごと（Primary・Fixed・Selection）に、元のファイルのハッシュ・形式・読み方の設定・元を
-//!   読んだ記録（`DecodeStamp`。Platform・External なら `env` を含む）・使ったアンカーのハッシュ。M12 の版の入力の表の 1 行。
-//! - 選び方（[`read_recorded`]）：アンカーがあればアンカーを読み、その元の読み取りの記録の値のダイジェストが版の記録と
-//!   同じかを照らす。なければ、記録の識別子のデコーダ（旧版を含む）で元を読み直し、値のダイジェストを照らす。
+//!   読んだ記録（`DecodeStamp`。Platform・External なら `env` を含む）・使ったアンカーのハッシュ。M12 のバージョンの入力の表の 1 行。
+//! - 選び方（[`read_recorded`]）：アンカーがあればアンカーを読み、その元の読み取りの記録の値のダイジェストがバージョンの記録と
+//!   同じかを照合する。なければ、記録の識別子のデコーダ（旧バージョンを含む）で元を読み直し、値のダイジェストを照合する。
 //! - 「変わったら検出」は失敗ではなく、記録との食い違い（[`Recorded::Mismatched`] の [`Mismatch`]：値が変わった・
-//!   記録のデコーダがない・アンカーが使えない）として返す。呼び手（kura-core）は、版のファイルを残す・アンカーから
-//!   作り直す・利用者に知らせる、を決める。読み書きの失敗（入出力・上限・中止・元が読めない）は `Err`。
-//! - アンカーから読んでも、描くときの元のハッシュ（`InputValue.source`。乱数の種）は元のファイルのハッシュのまま
+//!   記録のデコーダがない・アンカーが使えない）として返す。呼び出し側（kura-core）は、バージョンのファイルを残す・アンカーから
+//!   作り直す・利用者に通知する、を決める。読み書きの失敗（入出力・上限・中止・元が読めない）は `Err`。
+//! - アンカーから読んでも、描くときの元のハッシュ（`InputValue.source`。乱数のシード）は元のファイルのハッシュのまま
 //!   （アンカーのファイルのハッシュにすると、ディザなどの出力が変わる）。[`Recorded::Matched`] の `input` はそうしてある。
-//! - アンカーが壊れていて元もあるとき、元で読み直すかは呼び手が決める（`anchor` を渡さずにもう一度呼ぶ）。
+//! - アンカーが壊れていて元もあるとき、元で読み直すかは呼び出し側が決める（`anchor` を渡さずにもう一度呼ぶ）。
 
 use std::path::Path;
 
@@ -25,11 +25,11 @@ use crate::monitor::Monitor;
 use crate::render::InputValue;
 use crate::value::Value;
 
-/// 版の入力 1 つの記録（保存のために読み戻せる。知らない項目は拒む）。
+/// バージョンの入力 1 つの記録（保存のために読み戻せる。未知の項目は拒否する）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RecordedInput {
-    /// 元のファイルの中身のハッシュ（描くときの `InputValue.source`）。
+    /// 元のファイルの内容のハッシュ（描くときの `InputValue.source`）。
     pub source: Digest,
     /// 元の形式の ID。
     pub format: String,
@@ -38,7 +38,7 @@ pub struct RecordedInput {
     pub options: DecodeOptions,
     /// 元を読んだ記録。
     pub decoded: DecodeStamp,
-    /// 使ったアンカーのファイルのハッシュ（kura-core の台帳の鍵。再現できる読み取りなら持たない）。
+    /// 使ったアンカーのファイルのハッシュ（kura-core の台帳のキー。再現できる読み取りなら持たない）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<Digest>,
 }
@@ -60,7 +60,7 @@ impl RecordedInput {
         }
     }
 
-    /// この入力にアンカーが要るか（再現を約束しないデコーダで読んだ）。
+    /// この入力にアンカーが要るか（再現を保証しないデコーダで読んだ）。
     pub fn needs_anchor(&self) -> bool {
         anchor::needs_anchor(&self.decoded)
     }
@@ -75,7 +75,7 @@ impl RecordedInput {
     }
 }
 
-/// 読む元（読み口か、ファイルのパス）。外部のツールのデコーダはパスで読む（`Decoder::decode_file`）。
+/// 読む元（リーダーか、ファイルのパス）。外部のツールのデコーダはパスで読む（`Decoder::decode_file`）。
 pub enum Source<'a> {
     Reader(&'a mut dyn ReadSeek),
     Path(&'a Path),
@@ -125,7 +125,7 @@ impl Recorded {
     }
 }
 
-/// 作り直しで、版の記録に合う入力の値を読む（E29）。`anchor` があればアンカーだけを読み（元は読まない）、なければ `original`
+/// 作り直しで、バージョンの記録に合う入力の値を読む（E29）。`anchor` があればアンカーだけを読み（元は読まない）、なければ `original`
 /// を記録の識別子のデコーダで読み直す。どちらもなければ `Internal`。
 pub fn read_recorded(
     codecs: &CodecSet,
@@ -157,7 +157,7 @@ fn anchor_broken(reason: &str) -> Recorded {
     })
 }
 
-/// アンカーから読む。アンカーの元の読み取りの記録の値が版の記録と同じか、元のハッシュが同じか（ヘッダにあれば）を照らす。
+/// アンカーから読む。アンカーの元の読み取りの記録の値がバージョンの記録と同じか、元のハッシュが同じか（ヘッダにあれば）を照合する。
 fn from_anchor(
     rec: &RecordedInput,
     src: Source<'_>,
@@ -174,7 +174,7 @@ fn from_anchor(
         Err(e) => return Err(e),
     };
     if r.header.decoded.value_digest != rec.decoded.value_digest {
-        return Ok(anchor_broken("版の記録と違う値のアンカーです"));
+        return Ok(anchor_broken("バージョンの記録と違う値のアンカーです"));
     }
     if r.header.source.is_some_and(|s| s != rec.source) {
         return Ok(anchor_broken("別の元のファイルのアンカーです"));
@@ -188,7 +188,7 @@ fn from_anchor(
     })
 }
 
-/// 元を記録の識別子のデコーダ（旧版を含む）で読み直し、値のダイジェストを照らす。
+/// 元を記録の識別子のデコーダ（旧バージョンを含む）で読み直し、値のダイジェストを照合する。
 fn from_original(
     codecs: &CodecSet,
     rec: &RecordedInput,
@@ -250,7 +250,7 @@ mod tests {
         }
     }
 
-    /// 記録の JSON は読み戻せ、知らない項目は拒む。アンカーがなければ書かない。
+    /// 記録の JSON は読み戻せ、未知の項目は拒否する。アンカーがなければ書かない。
     #[test]
     fn records_round_trip_as_json() {
         let stamp = DecodeStamp {
@@ -280,7 +280,7 @@ mod tests {
         assert_eq!(cx.format.as_deref(), Some("heic"));
     }
 
-    /// 読む元がなければ内部の誤り。食い違いは `into_matched` で `EngineError::Mismatch` になり、種類ごとに code が違う。
+    /// 読む元がなければ内部エラー。食い違いは `into_matched` で `EngineError::Mismatch` になり、種類ごとに code が違う。
     #[test]
     fn no_source_is_internal_and_mismatch_codes_differ() {
         let codecs = CodecSet::pinned();
@@ -330,9 +330,9 @@ mod tests {
         assert_eq!(codes, ["SourceChanged", "DecoderGone", "AnchorBroken"]);
     }
 
-    /// M16 段 10：外した読み手（`RETIRED_DECODERS`。symphonia の Ogg Vorbis・AAC）で読んだ版の入力は、移したアンカー
-    /// （段 5 の移し替えのジョブが、その読み手で読んだ値で作ったもの）があればアンカーから作り直し、なければ
-    /// `DecoderGone`（元のファイルがあっても、今の読み手では読み直さない）。
+    /// M16 段 10：外したリーダー（`RETIRED_DECODERS`。symphonia の Ogg Vorbis・AAC）で読んだバージョンの入力は、移したアンカー
+    /// （段 5 の移し替えのジョブが、そのリーダーで読んだ値で作ったもの）があればアンカーから作り直し、なければ
+    /// `DecoderGone`（元のファイルがあっても、今のリーダーでは読み直さない）。
     #[test]
     fn retired_decoders_rebuild_from_anchors_or_are_gone() {
         use crate::codec::RETIRED_DECODERS;
@@ -351,8 +351,8 @@ mod tests {
                 .unwrap()
                 .0
         };
-        // 移し替えのジョブが作ったのと同じ形：外した読み手の識別子の記録と、その値のアンカー（ここでは今の読み手で読んだ値を
-        // 外した読み手の値とみなす）
+        // 移し替えのジョブが作ったのと同じ形：外したリーダーの識別子の記録と、その値のアンカー（ここでは今のリーダーで読んだ値を
+        // 外したリーダーの値とみなす）
         let (value, now) = codecs
             .decode(
                 &mut Cursor::new(&ogg),
@@ -382,7 +382,7 @@ mod tests {
                 &NoMonitor,
             )
             .unwrap();
-            // 台帳の鍵（アンカーのファイルの中身のハッシュ。ここでは読む元を直に渡すので値は効かない）
+            // 台帳のキー（アンカーのファイルの内容のハッシュ。ここでは読む元を直に渡すので値は効かない）
             rec.anchor = Some(Digest([7; 32]));
             let r = read_recorded(
                 &codecs,
@@ -399,7 +399,7 @@ mod tests {
             assert_eq!(origin, InputOrigin::Anchor, "{id}");
             assert_eq!(input.source, source, "{id}");
             assert_eq!(input.value.digest().unwrap(), now.value_digest, "{id}");
-            // アンカーがなければ、元があっても読み手がない
+            // アンカーがなければ、元があってもリーダーがない
             let r = read_recorded(
                 &codecs,
                 &rec,

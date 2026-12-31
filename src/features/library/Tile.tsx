@@ -22,7 +22,7 @@ import { TileWave } from './TileWave';
 /** ダウンロードで取得したものの取得元。 */
 const DOWNLOAD_SITES = new Set(['youtube', 'pixiv', 'x', 'nicovideo', 'soundcloud']);
 
-/** 再生しない素材（フォント・3D）か。サムネイルがなければ種類の絵を出す（design.md §3.1）。 */
+/** 再生しない素材（フォント・3D）か。サムネイルがなければ種類の画像を出す（design.md §3.1）。 */
 function isAsset(kind: string | undefined): kind is ItemKind {
   return isItemKind(kind) && !isPlayable(kind);
 }
@@ -35,7 +35,7 @@ function hasKindBadge(kind: string | undefined): kind is ItemKind {
 /** ユニットの表紙を下げる分（Tile.module.css の .cover の top）。 */
 const UNIT_COVER_TOP = 6;
 
-/** タイルの絵の元（アイテムの概要か、ユニットの表紙）。 */
+/** タイルの画像の元（アイテムの概要か、ユニットの表紙）。 */
 interface PlaceholderSource {
   hash: string;
   kind: string;
@@ -43,8 +43,8 @@ interface PlaceholderSource {
 }
 
 /**
- * サムネイル（音楽ならジャケット）がないとき（まだ・作れなかった・ジャケットがない）の絵：音楽は解析が済んでいれば実波形
- * （段のファイルは解析のジョブが DB に書く前に置く）、解析の前・解析できないものは飾りの波形。フォント・3D は種類の絵。
+ * サムネイル（音楽ならジャケット）がないとき（まだ・作れなかった・ジャケットがない）の画像：音楽は解析が済んでいれば実波形
+ * （レベルのファイルは解析のジョブが DB に書く前に置く）、解析の前・解析できないものは飾りの波形。フォント・3D は種類の画像。
  */
 function placeholderOf(source: PlaceholderSource) {
   if (source.kind === 'audio') {
@@ -57,12 +57,12 @@ function placeholderOf(source: PlaceholderSource) {
   return isAsset(source.kind) ? <KindArt kind={source.kind} /> : null;
 }
 
-/** タイルのマウス・ドラッグの受け口（グリッドが持つ）。 */
+/** タイルのマウス・ドラッグのハンドラー（グリッドが持つ）。 */
 export interface TileHandlers {
   onClick: (id: number, e: MouseEvent) => void;
   onOpen: (id: number) => void;
   onContextMenu: (id: number, e: MouseEvent) => void;
-  /** ドラッグの見張りを始める（dragState.ts）。 */
+  /** ドラッグの監視を始める（dragState.ts）。 */
   onPointerDown: (id: number, e: PointerEvent) => void;
 }
 
@@ -168,7 +168,7 @@ interface UnitTileProps {
 
 /**
  * ユニットのタイル（design.md §3.1）：表紙の奥に 2 枚の板（上に 3px と 6px ずらす）、右下に件数。
- * ダブルクリック・Return で中身を開く。
+ * ダブルクリック・Return で内容を開く。
  */
 export const UnitTile = memo(function UnitTile({
   id,

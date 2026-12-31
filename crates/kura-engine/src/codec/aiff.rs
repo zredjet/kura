@@ -1,6 +1,6 @@
 //! AIFF・AIFF-C（自作。Pinned）。
 //!
-//! - 読む：AIFF（符号付きの整数。幅は入れ物の 8・16・24・32 ビット、左詰め）と AIFF-C の `NONE`・`twos`・`in24`・
+//! - 読む：AIFF（符号付きの整数。幅はコンテナの 8・16・24・32 ビット、左詰め）と AIFF-C の `NONE`・`twos`・`in24`・
 //!   `in32`・`raw `（符号なしの 8 ビット）・`fl32`/`FL32`・`fl64`/`FL64`・`sowt`（リトルエンディアン。16 ビットと、
 //!   バイトの順によらない 8 ビット）。ほかの圧縮（ulaw・alaw・ima4 など）と 17 ビット以上の sowt は `Unsupported`
 //!   （次の段へ回す）。
@@ -39,9 +39,9 @@ use crate::value::{Audio, AudioMeta, AudioSource, LoopRange, Marker, Value};
 /// AIFF の読み書き。
 pub struct AiffCodec;
 
-/// 読み取りの約束の版。
+/// 読み取りの規約のバージョン。
 pub const DEC_ID: &str = "aiff-kura-dec/1";
-/// 書き出しの約束の版。
+/// 書き出しの規約のバージョン。
 const ENC_ID: &str = "aiff-kura-enc/1";
 /// 名前・タグとして読む 1 つの文字列の長さの上限（バイト）。
 const TEXT_MAX: usize = 4_096;
@@ -57,7 +57,7 @@ fn err(message: impl Into<String>) -> EngineError {
     }
 }
 
-/// 標本の並び方。
+/// サンプルの並び方。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Layout {
     /// 符号付きの整数（ビッグエンディアン。幅 `bytes`）。
@@ -94,7 +94,7 @@ impl Layout {
         AudioSource { bits, float, rate }
     }
 
-    /// 標本の符号化（デコーダと音声の源が同じ変換 `pcm::PcmLayout::decode_frames` を通る）。
+    /// サンプルの符号化（デコーダと音声のソースが同じ変換 `pcm::PcmLayout::decode_frames` を通る）。
     fn encoding(self) -> SampleEncoding {
         match self {
             Layout::Int { bytes } => SampleEncoding::IntBe { bytes },
@@ -152,7 +152,7 @@ pub fn write_ext80(rate: u32) -> [u8; 10] {
     out
 }
 
-/// 文字列を読む（NUL で切り、UTF-8 として読めない所は置き換え、前後の空白を取る。WAV と同じ）。
+/// 文字列を読む（NUL で切り、UTF-8 として読めない部分は置き換え、前後の空白を取る。WAV と同じ）。
 fn text_of(bytes: &[u8]) -> String {
     let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
     String::from_utf8_lossy(&bytes[..end]).trim().to_string()
@@ -188,7 +188,7 @@ struct Header {
 }
 
 impl Header {
-    /// SSND の標本の配置。
+    /// SSND のサンプルの配置。
     fn pcm_layout(&self) -> PcmLayout {
         let block = u64::from(self.channels) * u64::from(self.layout.bytes());
         PcmLayout {
@@ -200,7 +200,7 @@ impl Header {
     }
 }
 
-/// AIFF を音声の源として開く（M13 段 1。[`crate::codec::wav::open_source`] と同じ約束）。読めない圧縮（`Unsupported`）は
+/// AIFF を音声のソースとして開く（M13 段 1。[`crate::codec::wav::open_source`] と同じ規約）。読めない圧縮（`Unsupported`）は
 /// None。
 pub fn open_source(
     opener: &Opener,
@@ -236,7 +236,7 @@ fn read_exact_or(src: &mut dyn ReadSeek, buf: &mut [u8], what: &str) -> Result<(
         .map_err(|_| err(format!("{what}が途中で切れています")))
 }
 
-/// COMM の中身。
+/// COMM の内容。
 struct Comm {
     channels: u16,
     rate: u32,
@@ -324,7 +324,7 @@ fn parse(src: &mut dyn ReadSeek, limits: &Limits) -> Result<Header, EngineError>
         }
         crate::codec::seek_to(src, pos)?;
         let mut ch = [0u8; 8];
-        read_exact_or(src, &mut ch, "チャンクの頭")?;
+        read_exact_or(src, &mut ch, "チャンクのヘッダ")?;
         let id: [u8; 4] = [ch[0], ch[1], ch[2], ch[3]];
         let size = u64::from(u32::from_be_bytes([ch[4], ch[5], ch[6], ch[7]]));
         let body = pos + 8;
@@ -525,7 +525,7 @@ impl Decoder for AiffCodec {
         true
     }
 
-    /// 読みの塊（16,384 フレーム）のバイト列と平面の分。
+    /// 読みのチャンク（16,384 フレーム）のバイト列と平面の使用量。
     fn stream_work_bytes(&self, _format: &str, shape: &Shape, _len: u64) -> u64 {
         crate::codec::wav::stream_read_bytes(shape)
     }
@@ -544,7 +544,7 @@ impl Decoder for AiffCodec {
     }
 }
 
-/// SSND を 16,384 フレームずつ順に読んで `out` に渡す（`decode`・`decode_stream` が通る。値は源（`open_source`）とも同じ）。
+/// SSND を 16,384 フレームずつ順に読んで `out` に渡す（`decode`・`decode_stream` が通る。値はソース（`open_source`）とも同じ）。
 fn decode_into(
     src: &mut dyn ReadSeek,
     limits: &Limits,
@@ -586,7 +586,7 @@ fn decode_into(
         let n = (frames - done).min(chunk_frames);
         let bytes = &mut buf[..n * block];
         read_exact_or(src, bytes, "SSND")?;
-        // 標本の変換は音声の源（open_source）と同じ関数を通る
+        // サンプルの変換は音声のソース（open_source）と同じ関数を通る
         layout.decode_frames(bytes, &mut planes)?;
         let views: Vec<&[f32]> = planes.iter().map(Vec::as_slice).collect();
         out.push_frames(&views)?;
@@ -657,7 +657,7 @@ impl Encoder for AiffCodec {
                 "AIFF には音声だけを書けます".into(),
             ));
         };
-        // 値も流して書く口を通る（実装は 1 つ。シークしない）
+        // 値もストリーミングで書く API を通る（実装は 1 つ。シークしない）
         let mut src = ValueProducer::new(a);
         self.encode_stream(&mut src, format, opts, &mut NoSeek::new(out), mon)
     }
@@ -675,7 +675,7 @@ impl Encoder for AiffCodec {
         PackSink::work_bytes(channels).saturating_add(64 << 10)
     }
 
-    /// 長さ・メタデータは流れの形で分かるので、COMM・MARK・INST・名前を先に書き、SSND を窓ごとに書く（シークしない）。
+    /// 長さ・メタデータはストリームの形で分かるので、COMM・MARK・INST・名前を先に書き、SSND を窓ごとに書く（シークしない）。
     fn encode_stream(
         &self,
         src: &mut dyn AudioProducer,
@@ -785,7 +785,7 @@ impl Encoder for AiffCodec {
         src.produce(None, &mut data, mon)?;
         if data.frames() != frames {
             return Err(EngineError::Internal(format!(
-                "流した長さが形と違います（{} / {frames}）",
+                "ストリームの長さが形と違います（{} / {frames}）",
                 data.frames()
             )));
         }
@@ -912,7 +912,7 @@ mod tests {
         }
     }
 
-    /// 小さなチャンクを大量に並べたファイル（検証で見つけた、走査で長く止まる形）は数で断る。少しなら読める。
+    /// 小さなチャンクを大量に並べたファイル（検証で見つけた、走査で長く止まる形）は数で拒否する。少しなら読める。
     #[test]
     fn too_many_chunks_are_refused() {
         let v = crate::testgen::InputGen::AudioNoise {

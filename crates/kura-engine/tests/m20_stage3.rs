@@ -1,6 +1,6 @@
 //! M20 段 3 受け入れテスト（docs/editing.md §20.3・§17 E65）：
-//! 枝分かれ DAG に対する `Engine::plan_level`（2 パス `full_set`・共有 `Downscale` 継ぎ目・
-//! 非衝突合成 ID `MAX_USER_NODE_ID`・複数継ぎ目差分再縮小の独立性・枝別 `Indexed8`・ランダム DAG 決定性）。
+//! 分岐 DAG に対する `Engine::plan_level`（2 パス `full_set`・共有 `Downscale` 継ぎ目・
+//! 非衝突合成 ID `MAX_USER_NODE_ID`・複数継ぎ目差分再縮小の独立性・ブランチ別 `Indexed8`・ランダム DAG 決定性）。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -209,10 +209,10 @@ fn mean_abs_diff(a: &Raster, b: &Raster) -> f64 {
     sum as f64 / ra.len().max(1) as f64
 }
 
-/// E65-1：多段背骨＋複数枝（`image.blank` 疎枝・複数入力 `Input(0)`/`Input(1)`/`Input(2)`・`offset` 付き
-/// `layer.blend`・任意 `mask`・`gaussian_blur`・`image.rotate`）の段 1〜3 がフォールバックせず計画・描画でき、
-/// 1/3/16 スレッドで決定的、等倍縮小と近く、段 0＝`render` 一致、保存／スポイト／ダイジェスト経路は段計画を拒否する。
-/// また 0 入力 `image.blank` のみの文書でも `Downscale` 継ぎ目 0 個で段 1〜3 が通る。
+/// E65-1：多段メインチェーン＋複数枝（`image.blank` 疎枝・複数入力 `Input(0)`/`Input(1)`/`Input(2)`・`offset` 付き
+/// `layer.blend`・任意 `mask`・`gaussian_blur`・`image.rotate`）のレベル 1〜3 がフォールバックせず計画・描画でき、
+/// 1/3/16 スレッドで決定的、等倍縮小と近く、レベル 0＝`render` 一致、保存／スポイト／ダイジェスト経路はレベルの計画を拒否する。
+/// また 0 入力 `image.blank` のみの文書でも `Downscale` 継ぎ目 0 個でレベル 1〜3 が通る。
 #[test]
 fn e65_branching_dag_preview_levels_deterministic_and_approximate() {
     let engine = engine();
@@ -291,14 +291,14 @@ fn e65_branching_dag_preview_levels_deterministic_and_approximate() {
     let plan = engine.compile(&g, &shapes).unwrap();
     let full = engine.render(&plan, &plain, &NoMonitor).unwrap();
 
-    // 段 0 は render とビット一致
+    // レベル 0 は render とビット一致
     let lp0 = engine.plan_level(&plan, 0).unwrap();
     assert_eq!((lp0.plan.level(), lp0.fallback, lp0.seam), (0, None, None));
     assert!(lp0.seams.is_empty());
     let full0 = engine.render(&lp0.plan, &plain, &NoMonitor).unwrap();
     assert_eq!(full0.outputs[0].digest, full.outputs[0].digest);
 
-    // 段 1〜3：フォールバックなし・複数継ぎ目・スレッド非依存・等倍縮小に近似・保存/スポイト/ダイジェスト拒否
+    // レベル 1〜3：フォールバックなし・複数継ぎ目・スレッド非依存・等倍縮小に近似・保存/スポイト/ダイジェスト拒否
     for level in 1..=MAX_LEVEL {
         let lp = engine.plan_level(&plan, level).unwrap();
         assert_eq!(lp.fallback, None, "level={level}");
@@ -390,7 +390,7 @@ fn e65_branching_dag_preview_levels_deterministic_and_approximate() {
         assert!(diff < 8.0, "level={level} diff={diff}");
     }
 
-    // 0 入力 image.blank のみの文書：Downscale 継ぎ目 0 個で段 1〜3 が通る
+    // 0 入力 image.blank のみの文書：Downscale 継ぎ目 0 個でレベル 1〜3 が通る
     let mut blank_only = Graph::new_single();
     let b = push_node(
         &mut blank_only,
@@ -519,7 +519,7 @@ fn e65_diamond_auto_levels_shares_single_downscale_seam() {
         (0, 1, 0),
         "auto_levels と blend.opacity の変更で再解析も再縮小も走らないこと"
     );
-    assert!(r2.stats.hits >= 2, "SEAM_NODE と mask がキャッシュ当たり");
+    assert!(r2.stats.hits >= 2, "SEAM_NODE と mask がキャッシュヒット");
 
     // (b) base = exposure(Input(0)), mask = image.blank(Gray8) → exposure が full_set に入り共有 Downscale は 1 個だけ！
     let build_diamond_exp = |clip: f64, opacity: f64| {
@@ -666,9 +666,9 @@ fn e65_diamond_auto_levels_shares_single_downscale_seam() {
     assert_eq!(rc1.stats.analysis_solved, 1);
 }
 
-/// E65-3：複数継ぎ目の独立性。背骨の `paint.actions`（継ぎ目 0）と上の枝の `paint.actions`（継ぎ目 1）を持つ文書で、
-/// 上の枝に 2 本目の筆を足したとき背骨の継ぎ目はキャッシュ当たり（再縮小しない）のまま、
-/// 上の枝の継ぎ目だけが差分再縮小（`rescaled == 1`）・差分追記（`appended == 1`）し、まっさらな描画とビット一致する。
+/// E65-3：複数継ぎ目の独立性。メインチェーンの `paint.actions`（継ぎ目 0）と上のブランチの `paint.actions`（継ぎ目 1）を持つ文書で、
+/// 上のブランチに 2 本目のブラシを足したときメインチェーンの継ぎ目はキャッシュヒット（再縮小しない）のまま、
+/// 上のブランチの継ぎ目だけが差分再縮小（`rescaled == 1`）・差分追記（`appended == 1`）し、まっさらな描画とビット一致する。
 #[test]
 fn e65_multi_seam_branch_edit_preserves_spine_seam_cache() {
     let engine = engine();
@@ -759,7 +759,7 @@ fn e65_multi_seam_branch_edit_preserves_spine_seam_cache() {
         .unwrap();
     assert_eq!(r1.stats.rescaled, 0);
 
-    // 2 本目の筆を上の枝へ追加：背骨の継ぎ目は当たり、上の枝だけ差分追記＋差分再縮小！
+    // 2 本目のブラシを上のブランチへ追加：メインチェーンの継ぎ目はヒットし、上のブランチだけ差分追記＋差分再縮小！
     let r2 = engine
         .render_cached(
             &lp2.plan,
@@ -772,11 +772,14 @@ fn e65_multi_seam_branch_edit_preserves_spine_seam_cache() {
             &NoMonitor,
         )
         .unwrap();
-    assert_eq!(r2.stats.appended, 1, "上の枝 paint.actions のみ差分追記");
-    assert_eq!(r2.stats.rescaled, 1, "上の枝の継ぎ目だけ差分再縮小");
+    assert_eq!(
+        r2.stats.appended, 1,
+        "上のブランチ paint.actions のみ差分追記"
+    );
+    assert_eq!(r2.stats.rescaled, 1, "上のブランチの継ぎ目だけ差分再縮小");
     assert!(
         r2.stats.hits >= 2,
-        "背骨の paint と継ぎ目はキャッシュ当たり"
+        "メインチェーンの paint と継ぎ目はキャッシュヒット"
     );
 
     let mut fresh_cache = NodeCache::new(1 << 30);
@@ -795,16 +798,16 @@ fn e65_multi_seam_branch_edit_preserves_spine_seam_cache() {
     );
 }
 
-/// E65-4：枝別の `Indexed8` 処理。大きな `Rgb8` 写真の背骨の上に `Indexed8` スタンプ枝
+/// E65-4：ブランチ別の `Indexed8` 処理。大きな `Rgb8` 写真のメインチェーンの上に `Indexed8` スタンプブランチ
 /// （そのまま合成・`palette.replace` 経由の合成）が乗っても文書全体は `LevelFallback::Indexed` に落ちず
-/// 段 2 で計画・描画できること。一方、最終出力が `Indexed8` の経路は従来どおり `LevelFallback::Indexed` に落ちること。
+/// レベル 2 で計画・描画できること。一方、最終出力が `Indexed8` の経路は従来どおり `LevelFallback::Indexed` に落ちること。
 #[test]
 fn e65_indexed8_stamp_branch_does_not_fallback_rgb8_spine() {
     let engine = engine();
     let bg = photo_value(2000, 1500, PixelFormat::Rgb8, 33);
     let stamp = indexed_sticker(64, 64);
 
-    // (a) Rgb8 背骨 + Indexed8 固定スタンプ直接合成 → 段 2 でフォールバックなし
+    // (a) Rgb8 メインチェーン + Indexed8 固定スタンプ直接合成 → レベル 2 でフォールバックなし
     let mut ga = Graph::new_single();
     let in1 = add_fixed_input(&mut ga, 1);
     let exp = push_node(
@@ -830,7 +833,7 @@ fn e65_indexed8_stamp_branch_does_not_fallback_rgb8_spine() {
     let lpa = engine.plan_level(&pa, 2).unwrap();
     assert_eq!(
         lpa.fallback, None,
-        "Indexed8 スタンプ枝で背骨が段 0 へ落ちない"
+        "Indexed8 スタンプブランチでメインチェーンがレベル 0 へ落ちない"
     );
     assert_eq!(lpa.plan.level(), 2);
     assert_eq!(lpa.seams.len(), 2);
@@ -866,8 +869,8 @@ fn e65_indexed8_stamp_branch_does_not_fallback_rgb8_spine() {
         .unwrap();
     assert_eq!(ar.stats.fallbacks, 0);
 
-    // (b) Rgb8 背骨 + Indexed8 スタンプ -> palette.replace -> layer.blend →
-    //     palette.replace は等倍で動き、境界の Downscale で Rgba8 化して背骨は段 2 のまま！
+    // (b) Rgb8 メインチェーン + Indexed8 スタンプ -> palette.replace -> layer.blend →
+    //     palette.replace は等倍で動き、境界の Downscale で Rgba8 化してメインチェーンはレベル 2 のまま！
     let build_pal_branch = |color1: [u8; 4]| {
         let mut g = Graph::new_single();
         let in1 = add_fixed_input(&mut g, 1);
@@ -912,7 +915,7 @@ fn e65_indexed8_stamp_branch_does_not_fallback_rgb8_spine() {
     );
     assert!(
         !lpb1.plan.shares_node(&pb1, exp_b),
-        "背骨の exposure は段 2 で縮小実行される"
+        "メインチェーンの exposure はレベル 2 で縮小実行される"
     );
     let rb1 = engine
         .render_cached(
@@ -935,10 +938,10 @@ fn e65_indexed8_stamp_branch_does_not_fallback_rgb8_spine() {
     assert_ne!(
         rb1.outputs[0].value.digest().unwrap(),
         rb2.outputs[0].value.digest().unwrap(),
-        "パレット置換の結果が段 2 の合成に反映される"
+        "パレット置換の結果がレベル 2 の合成に反映される"
     );
 
-    // (c) 最終出力が Indexed8 の経路は従来どおり LevelFallback::Indexed で段 0 に落ちる
+    // (c) 最終出力が Indexed8 の経路は従来どおり LevelFallback::Indexed でレベル 0 に落ちる
     let mut gc = Graph::new_single();
     let flip = push_node(
         &mut gc,
@@ -1073,7 +1076,7 @@ fn e65_user_node_id_reserved_band_prevents_seam_collision() {
         .unwrap();
 }
 
-/// E65-6：ランダムな枝分かれ DAG（`testing::region::random_dag`）60 件で `check_levels`（段 1〜3 の
+/// E65-6：ランダムな分岐 DAG（`testing::region::random_dag`）60 件で `check_levels`（レベル 1〜3 の
 /// 計画・共有指紋・冷えたキャッシュ＝温まったキャッシュ `verify_hits`・`render_area` 一致）と
 /// 1/16 スレッド決定性がすべて通ること。
 #[test]

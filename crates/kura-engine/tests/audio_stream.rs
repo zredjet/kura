@@ -1,13 +1,13 @@
-//! 音声の流れの受け入れテスト（M13 段 1。docs/editing.md §17 の E39・E40）。
+//! 音声のストリームの受け入れテスト（M13 段 1。docs/editing.md §17 の E39・E40）。
 //!
 //! - streamed_windows_concatenate_to_render：ランダムな音声の文書（量子化を含む）で、`Engine::stream_audio` の窓を連結したものが
-//!   `render` の出力と同じ。窓は頭から順・重ならず・チャンクに揃う。区間を頼むと、その区間に掛かるチャンクだけを流す。
+//!   `render` の出力と同じ。窓は先頭から順・重ならず・チャンクに揃う。区間を要求すると、その区間に掛かるチャンクだけを流す。
 //! - streamed_digest_equals_value_digest：`Engine::digest_audio_output` が `render` の出力のダイジェストと同じ。
-//! - presolved_measurement_equals_run：流れの解析（`audio.loudness_gating` の流れ）を窓（1・7・4,096・C・ランダム）で解いた結果が
+//! - presolved_measurement_equals_run：ストリームの解析（`audio.loudness_gating` のストリーム）を窓（1・7・4,096・C・ランダム）で解いた結果が
 //!   `run` と同じ正規の形（長さの決まった形と、長さが上限しか分からない形。M13 段 2）。
-//! - patcher_equals_compute（E40）：波形の段の部分更新を流れに載せた `Patcher` が `compute` と同じ。
-//! - e35_stream_lengths_are_checked_for_every_analysis（E35。M13 段 2 の検証の直し）：音声の解析の流れのどれも、終わりの長さ・
-//!   形の長さ・窓の順・チャンネルの数・上限を照らして `Internal`。
+//! - patcher_equals_compute（E40）：波形のレベルの部分更新をストリームに載せた `Patcher` が `compute` と同じ。
+//! - e35_stream_lengths_are_checked_for_every_analysis（E35。M13 段 2 の検証後の修正）：音声の解析のストリームのどれも、終わりの長さ・
+//!   形の長さ・窓の順・チャンネルの数・上限を照合して `Internal`。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -30,7 +30,7 @@ use serde_json::json;
 
 const C: u64 = AUDIO_CHUNK as u64;
 
-/// 流れの網のエンジン：今の登録表に、試験の状態を運ぶ操作と状態の表の解析を足したもの（M17 段 1）。
+/// ストリームのテスト群のエンジン：今の登録表に、試験の状態を運ぶ操作と状態の表の解析を足したもの（M17 段 1）。
 fn engine() -> Engine {
     kura_engine::testing::stateful::engine().unwrap()
 }
@@ -54,7 +54,7 @@ fn render(engine: &Engine, plan: &Plan, input: &Value, source: Digest) -> Option
     Some((out.value, out.digest))
 }
 
-/// 流れを集める（窓の順・揃い・メタデータを確かめる）。
+/// ストリームを集める（窓の順・揃い・メタデータを確認する）。
 #[derive(Default)]
 struct Collect {
     info: Option<StreamInfo>,
@@ -96,7 +96,7 @@ impl AudioSink for Collect {
     }
 }
 
-/// E39：窓を連結したものが `render` の出力と同じ（量子化を含む）。区間を頼むと、その区間に掛かるチャンクだけを流す。
+/// E39：窓を連結したものが `render` の出力と同じ（量子化を含む）。区間を要求すると、その区間に掛かるチャンクだけを流す。
 #[test]
 fn streamed_windows_concatenate_to_render() {
     let (checked, quantized, _) = windows_concatenate(39, 30, false);
@@ -104,14 +104,14 @@ fn streamed_windows_concatenate_to_render() {
 }
 
 /// E39（M17 段 1）：試験の状態を運ぶ操作を混ぜたランダムな文書でも、窓を連結したものが `render` の出力と同じ（窓ごとの
-/// 範囲の描画は前の値なしで、状態の表は流し解き 1 回）。
+/// 範囲の描画は前の値なしで、状態の表はストリーミング求解 1 回）。
 #[test]
 fn stateful_windows_concatenate_to_render() {
     let (checked, _, with_state) = windows_concatenate(139, 24, true);
     assert!(checked > 16 && with_state > 8, "{checked} {with_state}");
 }
 
-/// E39 の本体：（確かめた文書, 量子化した文書, 試験の操作のある文書）。
+/// E39 の本体：（確認した文書, 量子化した文書, 試験の操作のある文書）。
 fn windows_concatenate(seed: u64, cases: usize, stateful: bool) -> (usize, usize, usize) {
     let engine = engine();
     let mut r = determinism::rng(seed);
@@ -174,7 +174,7 @@ fn windows_concatenate(seed: u64, cases: usize, stateful: bool) -> (usize, usize
                         .iter()
                         .zip(want.iter())
                         .all(|(a, b)| a.to_bits() == b.to_bits()),
-                "{case}：流れが render と違う\n{doc}"
+                "{case}：ストリーミングの結果が render と違う\n{doc}"
             );
         }
         assert_eq!(stats.windows as usize, sink.windows.len());
@@ -217,7 +217,7 @@ fn windows_concatenate(seed: u64, cases: usize, stateful: bool) -> (usize, usize
                 if *a < b && i < b {
                     assert!(
                         part.windows.iter().any(|(s, e)| *s <= i && i < *e),
-                        "{case}：頼んだ位置 {i} を流していない（{spans:?}・{:?}・{}）",
+                        "{case}：要求した位置 {i} を流していない（{spans:?}・{:?}・{}）",
                         part.windows,
                         w.frames()
                     );
@@ -230,8 +230,8 @@ fn windows_concatenate(seed: u64, cases: usize, stateful: bool) -> (usize, usize
     (checked, quantized, with_state)
 }
 
-/// M13 段 3（E1）：`Engine::output_stream` の生産者を、全体・窓ごとに後ろから・区間を何度も頼んで流しても、`render` の出力と
-/// 同じ標本・メタデータになる。警告は `render` の警告と同じ（計画の順・重複なし）。流し解きは何度流しても 1 回。
+/// M13 段 3（E1）：`Engine::output_stream` の生産者を、全体・窓ごとに後ろから・区間を何度も要求して流しても、`render` の出力と
+/// 同じサンプル・メタデータになる。警告は `render` の警告と同じ（計画の順・重複なし）。ストリーミング求解は何度流しても 1 回。
 #[test]
 fn output_stream_reproduces_render_in_any_order() {
     use kura_engine::audio::stream::{AudioProducer, stream_windows};
@@ -280,7 +280,7 @@ fn output_stream_reproduces_render_in_any_order() {
                         .iter()
                         .zip(want.iter())
                         .all(|(a, b)| a.to_bits() == b.to_bits()),
-                "{case}：流れが render と違う\n{doc}"
+                "{case}：ストリーミングの結果が render と違う\n{doc}"
             );
         }
         let presolved = out.stats().area.presolved;
@@ -301,7 +301,11 @@ fn output_stream_reproduces_render_in_any_order() {
                 );
             }
         }
-        assert_eq!(out.stats().area.presolved, presolved, "流し解きは 1 回");
+        assert_eq!(
+            out.stats().area.presolved,
+            presolved,
+            "ストリーミング求解は 1 回"
+        );
         assert_eq!(
             out.warnings(),
             rendered.warnings.as_slice(),
@@ -313,7 +317,7 @@ fn output_stream_reproduces_render_in_any_order() {
     assert!(checked > 20, "{checked} {warned}");
 }
 
-/// 遅延の値（源の参照のチャンク）にした入力。
+/// 遅延の値（ソースの参照のチャンク）にした入力。
 fn lazy(v: &Value) -> Value {
     let Value::Audio(a) = v else {
         panic!("音声ではありません")
@@ -327,9 +331,9 @@ fn lazy(v: &Value) -> Value {
     ))
 }
 
-/// 検証の直し（M13 段 1）：流れの窓（`STREAM_CHUNKS` チャンク）が 2 つ以上になる長さで、窓を連結したもの・流して取った
-/// ダイジェスト・窓の境（16C）をまたぐ区間の範囲の描画が `render` と同じ。量子化（窓ごとの `only`）・リサンプルの窓が流れの
-/// 窓の境をまたぐもの・窓をまたぐ流し解き（normalize の入力が部分の値）・遅延の入力を通す。決まった文書 3 つと、ランダムな
+/// 検証後の修正（M13 段 1）：ストリームの窓（`STREAM_CHUNKS` チャンク）が 2 つ以上になる長さで、窓を連結したもの・流して取った
+/// ダイジェスト・窓の境（16C）をまたぐ区間の範囲の描画が `render` と同じ。量子化（窓ごとの `only`）・リサンプルの窓がストリームの
+/// 窓の境をまたぐもの・窓をまたぐストリーミング求解（normalize の入力が部分の値）・遅延の入力を通す。決まった文書 3 つと、ランダムな
 /// 長い文書（`random_long_audio_input`。デバッグのビルドで重くならないようリサンプルなし・8 kHz）。
 #[test]
 fn long_streams_cross_windows_and_equal_render() {
@@ -357,10 +361,10 @@ fn long_streams_cross_windows_and_equal_render() {
         .generate()
         .unwrap()
     };
-    // (名前, 入力, 文書, 範囲の描画で流し解きが起きるか)
+    // (名前, 入力, 文書, 範囲の描画でストリーミング求解が起きるか)
     let mut cases: Vec<(String, Value, Graph, bool)> = Vec::new();
     {
-        // ゲイン → 8k→12k → フェード（出力 27C ほど。リサンプルの窓が流れの窓の境をまたぐ）
+        // ゲイン → 8k→12k → フェード（出力 27C ほど。リサンプルの窓がストリームの窓の境をまたぐ）
         let mut g = Graph::new_single();
         g.push_linear("audio.gain", 1, json!({ "db": -3.0 }), 1)
             .unwrap();
@@ -390,7 +394,7 @@ fn long_streams_cross_windows_and_equal_render() {
             .unwrap();
         g.outputs[0].quantize = q(4);
         cases.push(("正規化".into(), noise(2, 2 * w + 9, 52), g, true));
-        // 正規化 → フェード → 正規化（下流の計測は上流の範囲の描画を窓ごとに流して解く）
+        // 正規化 → フェード → 正規化（下流の計測は上流の範囲の描画を窓ごとにストリーミングで解く）
         let mut g = Graph::new_single();
         g.push_linear(
             "audio.normalize",
@@ -461,7 +465,7 @@ fn long_streams_cross_windows_and_equal_render() {
                             .iter()
                             .zip(want.iter())
                             .all(|(a, b)| a.to_bits() == b.to_bits()),
-                    "{what}：流れが render と違う（常駐 {resident}）"
+                    "{what}：ストリーミングの結果が render と違う（常駐 {resident}）"
                 );
             }
             multi += usize::from(stats.windows >= 2);
@@ -500,7 +504,7 @@ fn long_streams_cross_windows_and_equal_render() {
             }
         }
     }
-    assert!(multi >= 10, "窓が 2 つ以上の流れ {multi}");
+    assert!(multi >= 10, "窓が 2 つ以上のストリーム {multi}");
 }
 
 /// E39：流して取ったダイジェストは `render` の出力のダイジェストと同じ（量子化・長い音声のチャンクの境を含む）。
@@ -539,7 +543,7 @@ fn streamed_digest_equals_value_digest() {
     assert!(checked > 10, "{checked}");
 }
 
-/// E39：流れの解析（`audio.loudness_gating`）を窓（1・7・4,096・C・ランダム）で解いた結果は、`run` と同じ正規の形。
+/// E39：ストリームの解析（`audio.loudness_gating`）を窓（1・7・4,096・C・ランダム）で解いた結果は、`run` と同じ正規の形。
 #[test]
 fn presolved_measurement_equals_run() {
     let engine = engine();
@@ -662,8 +666,8 @@ fn presolved_measurement_equals_run() {
     ));
 }
 
-/// E40：波形の段の部分更新を流れに載せた `Patcher` は、変わった区間（推論）のチャンクだけを流して、新しい出力を `compute`
-/// したものと同じ段を組む。フェードの長さ・ゲインの手と、`finest`／`coarsest` の組で。
+/// E40：波形のレベルの部分更新をストリームに載せた `Patcher` は、変わった区間（推論）のチャンクだけを流して、新しい出力を `compute`
+/// したものと同じレベルを組む。フェードの長さ・ゲインの編集操作と、`finest`／`coarsest` の組で。
 #[test]
 fn patcher_equals_compute() {
     use kura_engine::analysis::audio::peaks::{Patcher, PeaksParams, compute};
@@ -747,9 +751,9 @@ fn patcher_equals_compute() {
             streamed_less += usize::from(stats.area.drawn_chunks < 4 * 2);
         }
     }
-    // フェードの長さの手は全体を流さない
+    // フェードの長さの編集操作は全体を流さない
     assert!(streamed_less >= 2, "{streamed_less}");
-    // 長さだけが変わる手（トリムの終わり。縮める・伸ばす）：尻のチャンクだけを流す
+    // 長さだけが変わる編集操作（トリムの終わり。縮める・伸ばす）：末尾のチャンクだけを流す
     let trim = |end: u64| {
         let mut g = Graph::new_single();
         g.push_linear("audio.trim", 1, json!({ "start": 10, "end": end }), 1)
@@ -776,7 +780,7 @@ fn patcher_equals_compute() {
             .1
             .clone()
         else {
-            panic!("長さだけの手が全体になった");
+            panic!("長さだけの編集操作が全体になった");
         };
         let p = PeaksParams::default();
         let mut patcher = Patcher::new(
@@ -786,7 +790,7 @@ fn patcher_equals_compute() {
             &changed,
         );
         let spans = patcher.spans();
-        // 縮めるときは頭のチャンクを流さない（伸ばすときは、前の最後の半端なチャンクから先を流す）
+        // 縮めるときは先頭のチャンクを流さない（伸ばすときは、前の最後の半端なチャンクから先を流す）
         let first_full = (e1.min(e2) - 10) / C * C;
         assert!(
             spans.spans()[0].0 >= first_full.min(C),
@@ -811,7 +815,7 @@ fn patcher_equals_compute() {
     }
 }
 
-/// 音声を受ける今の版の解析（内部用を含む）。
+/// 音声を受ける今のバージョンの解析（内部用を含む）。
 fn audio_analyses(engine: &Engine) -> Vec<std::sync::Arc<dyn kura_engine::analysis::DynAnalysis>> {
     let reg = engine.analyses();
     let ids = [
@@ -822,7 +826,7 @@ fn audio_analyses(engine: &Engine) -> Vec<std::sync::Arc<dyn kura_engine::analys
         "audio.loudness_gating",
         // M17 段 1：状態の表（試験の操作のもの。内部用でカタログに出ない）
         kura_engine::testing::stateful::STATE_ID,
-        // M17 段 2：イコライザの状態の表（内部用でカタログに出ないので、下の見張りでは気づけない）
+        // M17 段 2：イコライザの状態の表（内部用でカタログに出ないので、下の監視では気づけない）
         "audio.eq_state",
         // M18 段 1：試験のダイナミクスの操作の状態の表（内部用）
         kura_engine::testing::dynamics::STATE_ID,
@@ -886,7 +890,7 @@ fn e35_streamed_analyses_equal_run() {
             ];
             for shape in shapes {
                 for step in [1usize, 7, 4_096, AUDIO_CHUNK, usize::MAX, 0] {
-                    // 細かい窓は短い音声だけ（窓ごとに並列の仕事を立てるので、デバッグのビルドで重い）
+                    // 細かい窓は短い音声だけ（窓ごとに並列の処理を立てるので、デバッグのビルドで重い）
                     if (step == 1 && n > 3_000) || (step == 7 && n > 30_000) {
                         continue;
                     }
@@ -912,7 +916,7 @@ fn e35_streamed_analyses_equal_run() {
     assert!(checked > 150, "{checked}");
 }
 
-/// E35：どの音声の解析も、長さの決まった形と上限の形の両方で流れを返す。
+/// E35：どの音声の解析も、長さの決まった形と上限の形の両方でストリームを返す。
 #[test]
 fn audio_analyses_all_stream() {
     let engine = engine();
@@ -944,9 +948,9 @@ fn audio_analyses_all_stream() {
     }
 }
 
-/// E35（M13 段 2 の検証の直し）：音声の解析の流れはどれも、受けた長さと終わりの長さ・形の長さを照らす。長さの決まった形で
+/// E35（M13 段 2 の検証後の修正）：音声の解析のストリームはどれも、受けた長さと終わりの長さ・形の長さを照合する。長さの決まった形で
 /// 終わりの長さが受けた長さ・形と違う、上限の形で終わりの長さが受けた長さと違う、重なる窓・飛んだ窓・チャンネルの数の
-/// 違う窓・上限を超えて受けるものは、どれも `Internal`（短い・長い結果を黙って作らない）。
+/// 違う窓・上限を超えて受けるものは、どれも `Internal`（短い・長い結果を通知なしに作らない）。
 #[test]
 fn e35_stream_lengths_are_checked_for_every_analysis() {
     use kura_engine::audio::stream::StreamEnd;
@@ -1035,7 +1039,7 @@ fn e35_stream_lengths_are_checked_for_every_analysis() {
     }
 }
 
-/// E35：解析の扇（`Engine::analyze_stream`）に値を流した結果は、値に `analyze_many` したものと同じ（要求の順・引数の正規の形・
+/// E35：解析のファンアウト（`Engine::analyze_stream`）に値を流した結果は、値に `analyze_many` したものと同じ（要求の順・引数の正規の形・
 /// 1 つの失敗はほかに効かない）。上限の形で受けて終わりの長さを渡しても同じ。
 #[test]
 fn fan_over_values_equals_analyze_many() {
@@ -1062,7 +1066,7 @@ fn fan_over_values_equals_analyze_many() {
             v: None,
             params: json!({ "finest": 1024 }),
         },
-        // 断る要求（知らない ID・引数の範囲の外・画像の解析）
+        // 拒否する要求（未知の ID・引数の範囲の外・画像の解析）
         AnalysisRequest {
             id: "audio.nothing".into(),
             v: None,
@@ -1143,7 +1147,7 @@ fn fan_over_values_equals_analyze_many() {
     }
 }
 
-/// 値の流れを扇に渡す包み。
+/// 値のストリームをファンアウトに渡す包み。
 struct FanSink<'a>(&'a mut kura_engine::analysis::stream::AnalysisFan);
 
 impl AudioSink for FanSink<'_> {

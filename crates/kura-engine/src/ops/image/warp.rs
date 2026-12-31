@@ -3,14 +3,14 @@
 //! - 制御格子 `cols × rows`（各 `1..=8`、既定 `3×3`）の `(cols + 1) × (rows + 1)` 制御点（正規化座標 `[-4.0, 5.0]`）を
 //!   線形反射外挿で拡張し、横→縦の 1D Catmull-Rom → 3 次 Bézier 閉形式変換で各セル等価な双 3 次 Bézier 16 制御点
 //!   $B_{r,s}$ を算出する（Catmull-Rom の 1/8 オーバーシュートを凸包へ厳密包含）。
-//! - 総分割数基準（等倍 `previewLevel == 0` は `64`、段 `k >= 1` は `32`）でセルあたり分割数
+//! - 総分割数基準（等倍 `previewLevel == 0` は `64`、レベル `k >= 1` は `32`）でセルあたり分割数
 //!   $S_x = \max(4, \lceil N_{\text{tot}} / \text{cols} \rceil),\; S_y = \max(4, \lceil N_{\text{tot}} / \text{rows} \rceil)$
 //!   を凍結し、固定対角線（左上–右下）の細分化三角メッシュを厳密昇順 `(cell_y, cell_x, sub_y, sub_x, tri)` で
 //!   `256×256` 出力タイルバケット（CSR 形式、上限超過時は 0 バイト直接走査）へ登録する。
-//! - 逆写像は重心座標 $\lambda_0, \lambda_1, \lambda_2 \ge -10^{-9}$ の昇順最後勝ち z-order（逆順走査の先勝ちと 1 ビット同一）で
-//!   1 三角形を一意選択し、所属セルの双 3 次 Bézier $F(s, t)$ に対する固定回数（等倍 2 回・段 `k >= 1` は 1 回）の
+//! - 逆写像は重心座標 $\lambda_0, \lambda_1, \lambda_2 \ge -10^{-9}$ の昇順最後優先 z-order（逆順走査の先頭優先と 1 ビット同一）で
+//!   1 三角形を一意選択し、所属セルの双 3 次 Bézier $F(s, t)$ に対する固定回数（等倍 2 回・レベル `k >= 1` は 1 回）の
 //!   2×2 Newton 精密化（特異・過大ステップ時はその反復を棄却して直前受理解で打ち切り、毎回三角形局所外接矩形
-//!   `±margin` と `[0, 1]²` の共通部分へクランプ）を経て、`imaging::warp` の共有線形光畳み込み核で描く。
+//!   `±margin` と `[0, 1]²` の共通部分へクランプ）を経て、`imaging::warp` の共有線形光畳み込みカーネルで描く。
 //! - 本番コードでは OS `libm`・`mul_add`・`HashMap`・`unreachable!()`・`unwrap()`・`expect()`・`panic!` を一切使わず、
 //!   全確保を `try_reserve_exact`・全タップ座標を `i64` 飽和演算で行う。
 
@@ -61,7 +61,7 @@ pub const WARP_COORD_MAX: f64 = 5.0;
 
 /// 等倍（`previewLevel == 0`）の総分割数基準（docs/editing.md §24.3）。
 const SUBDIV_TOTAL_FULL: u32 = 64;
-/// プレビュー段（`previewLevel >= 1`）の総分割数基準（docs/editing.md §24.3）。
+/// プレビューレベル（`previewLevel >= 1`）の総分割数基準（docs/editing.md §24.3）。
 const SUBDIV_TOTAL_PREVIEW: u32 = 32;
 /// セルあたり最小分割数。
 const SUBDIV_CELL_MIN: u32 = 4;
@@ -172,10 +172,10 @@ pub struct WarpParams {
     pub outside: OutsideFill,
     /// 補間フィルタ（既定 `lanczos3`）。
     pub filter: WarpFilter,
-    /// プレビュー段用の出力矩形（原点＋大きさ。画面には出さない。既定 `null`）。
+    /// プレビューレベル用の出力矩形（原点＋大きさ。画面には出さない。既定 `null`）。
     #[serde(rename = "previewBounds")]
     pub preview_bounds: Option<IRect>,
-    /// プレビュー段番号（`0..=3`、既定 `0`。`>= 1` で細分化総数を 32・Newton 1 回へ切替える。画面には出さない）。
+    /// プレビューレベル番号（`0..=3`、既定 `0`。`>= 1` で細分化総数を 32・Newton 1 回へ切替える。画面には出さない）。
     #[serde(rename = "previewLevel")]
     pub preview_level: u8,
 }
@@ -740,7 +740,7 @@ fn infer_dims(p: &WarpParams, w: Dim, h: Dim, max_dim: u64) -> (Dim, Dim) {
     }
 }
 
-/// プレビュー段に応じた細分化パラメータ `(subdiv_x, subdiv_y, k_iter, delta_max, margin)`。
+/// プレビューレベルに応じた細分化パラメータ `(subdiv_x, subdiv_y, k_iter, delta_max, margin)`。
 fn subdiv_params(cols: u8, rows: u8, preview_level: u8) -> (u32, u32, u32, f64, f64) {
     let cols = cols.clamp(WARP_GRID_MIN, WARP_GRID_MAX);
     let rows = rows.clamp(WARP_GRID_MIN, WARP_GRID_MAX);
@@ -1677,7 +1677,7 @@ fn warp_mesh_raster(
             return Ok(());
         }
 
-        // テスト用素朴昇順総当たり経路（各画素で全三角形を昇順走査し最後勝ちを選択）
+        // テスト用素朴昇順総当たり経路（各画素で全三角形を昇順走査し最後優先を選択）
         if force_bruteforce {
             let out_row = t.w as usize * out_bpp;
             for oy in 0..t.h as usize {
@@ -1947,7 +1947,7 @@ fn warp_mesh_raster(
         let safe_y_min = ry0.max(0);
         let safe_y_max = ry_max.min(ih_i - 1);
 
-        // 最頻ホットパス（段 1〜3 プレビュー＆8 ビット透明カラー出力：Bilinear + RGBA8）の分岐なし特化ループ
+        // 最頻ホットパス（レベル 1〜3 プレビュー＆8 ビット透明カラー出力：Bilinear + RGBA8）の分岐なし特化ループ
         if smooth == SmoothFilter::Bilinear && !is_mask && ch == 4 && out_fmt == PixelFormat::Rgba8
         {
             for (step, &ti) in candidates.iter().rev().enumerate() {
@@ -2658,7 +2658,7 @@ mod tests {
         .unwrap() else {
             panic!();
         };
-        // 強い自己交差折り畳み 2×2 格子で z-order 昇順最後勝ちの一致を照合
+        // 強い自己交差折り畳み 2×2 格子で z-order 昇順最後優先の一致を照合
         let mut pts = uniform_warp_grid(2, 2);
         pts[4] = [0.9, 0.85];
         pts[5] = [0.2, 0.5];

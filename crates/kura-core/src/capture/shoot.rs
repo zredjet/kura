@@ -1,4 +1,4 @@
-//! 撮影の手順（docs/architecture.md §10 の 1〜4）。DevTools への命令は `Page` を通すので、偽物で確かめられる。
+//! 撮影の手順（docs/architecture.md §10 の 1〜4）。DevTools への命令は `Page` を通すので、ダミーで確認できる。
 //!
 //! ページで動かす JavaScript は決まった形だけで、ルールのセレクタは JSON の文字列として埋め込む
 //! （文字列をそのままスクリプトにつながない）。
@@ -36,7 +36,7 @@ pub struct Shot {
     pub truncated: bool,
 }
 
-/// 撮影の途中で確かめること（止める指示・待ち）。
+/// 撮影の途中で確認すること（止める指示・待ち）。
 pub trait Pace {
     /// 止める指示が出ていれば true。
     fn stop(&self) -> bool;
@@ -74,7 +74,7 @@ fn check(pace: &dyn Pace) -> Result<()> {
     }
 }
 
-/// 隠す要素の CSS セレクタを、見つけた要素ごとに `display: none` にするスクリプト。読めないセレクタは飛ばす。
+/// 隠す要素の CSS セレクタを、見つけた要素ごとに `display: none` にするスクリプト。読めないセレクタはスキップする。
 pub fn hide_script(selectors: &[String]) -> String {
     let list = serde_json::to_string(selectors).unwrap_or_else(|_| "[]".to_string());
     format!(
@@ -375,10 +375,10 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::VecDeque;
 
-    /// 送られた命令を記録し、決めた返事を返すページ。
+    /// 送られた命令を記録し、決めた応答を返すページ。
     struct FakePage {
         calls: Vec<(String, Value)>,
-        /// Runtime.evaluate の返事（順に）。尽きたら null。
+        /// Runtime.evaluate の応答（順に）。尽きたら null。
         values: VecDeque<Value>,
         layout_height: f64,
     }

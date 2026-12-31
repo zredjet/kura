@@ -1,7 +1,7 @@
 /**
  * レシピの画面と保存のシートの純粋な関数（M14 段 7。docs/editing.md §4.3、ADR-199）。
  *
- * - 操作の行：名前・引数の短い表記（エディタのスタックと同じ `summarizeNode`）・アイテムごとに決まる値の印。
+ * - 操作の行：名前・引数の短い表記（エディタのスタックと同じ `summarizeNode`）・アイテムごとに決まる値のマーク。
  * - 結び付けの欄：結び付けられる引数（`ParamSpec.binds`）ごとに「見本の値のまま／素材の設定から／秒で」を選ぶ。区間（ループ点）は
  *   全体を素材の試聴のループに結ぶか、始め・終わりを別々に秒に結ぶ。
  */
@@ -31,7 +31,7 @@ const t = ja.recipes;
 /** レシピが扱う種類（音声の操作があれば音声、ほかは画像）。 */
 export type RecipeMedia = Extract<ItemKind, 'image'> | Extract<ItemKind, 'audio'>;
 
-/** 文書のノードの、画面に要る分。 */
+/** 文書のノードの、画面に必要な部分。 */
 export interface RecipeNodeLike {
   id: number;
   op: string;
@@ -103,7 +103,7 @@ export interface RecipeRow {
   name: string;
   summary: string;
   enabled: boolean;
-  /** マスク枝を伴う背骨単位（マスク付き調整・`mask.fill`・`mask.erase`）か。 */
+  /** マスクブランチを伴うメインチェーン単位（マスク付き調整・`mask.fill`・`mask.erase`）か。 */
   masked?: boolean;
   /** アイテムごとに決まる値（「格子：素材の格子」）。 */
   bound: string[];
@@ -128,7 +128,7 @@ function singleNodeRow(node: RecipeNodeLike, bindings: readonly RecipeBinding[])
     id: node.id,
     op: node.op,
     name: opName(node.op),
-    // 値を変えずに今の版へ移せる古い版（`audio.eq` v1）も今の版の記述で要約する（結び付けは今の版だけ：`bindSlots`）
+    // 値を変えずに今のバージョンへ移せる古いバージョン（`audio.eq` v1）も今のバージョンの記述で要約する（結び付けは今のバージョンだけ：`bindSlots`）
     summary: summarizeNode(asEditNode(node), editableSpec(node.op, node.v)),
     enabled: node.enabled ?? true,
     bound: bindings
@@ -203,7 +203,7 @@ export function defaultRecipeName(ops: readonly string[]): string {
 export const EXCLUDED_BY_DEFAULT: readonly string[] = ['paint.actions', 'palette.replace'];
 
 /**
- * 初めから含めるか：見本で編集（`sample`）では並ぶ手はすべてレシピの手なので全部含める（往復で同じレシピ。ADR-200 (1)）。
+ * 初めから含めるか：見本で編集（`sample`）では並ぶ編集操作はすべてレシピの編集操作なので全部含める（往復で同じレシピ。ADR-200 (1)）。
  * 作るときは無効にした操作・描画・パレットの置き換えを外す。
  */
 export function includedByDefault(node: RecipeNodeLike, sample = false): boolean {
@@ -244,7 +244,7 @@ function slotKey(node: number, param: string, part: RangePart | null): string {
   return `${node}:${param}:${part ?? ''}`;
 }
 
-/** 含める操作の、結び付けられる引数の欄（文書の並び。今の版でない操作には置けない）。 */
+/** 含める操作の、結び付けられる引数の欄（文書の並び。今のバージョンでない操作には置けない）。 */
 export function bindSlots(
   nodes: readonly RecipeNodeLike[],
   keep: readonly number[],
@@ -383,7 +383,7 @@ export function bindingsFrom(
 }
 
 /**
- * 秒の欄の既定（見本の値をフレームから秒に直す）。頭からは `値 / レート`、終わりからは `(長さ − 値) / レート`（Rust の
+ * 秒の欄の既定（見本の値をフレームから秒に変換する）。先頭からは `値 / レート`、終わりからは `(長さ − 値) / レート`（Rust の
  * 結び付けと同じ読み方）。レートと長さはノードの入力のもの（分からなければ 0）。区間の片方は `start`・`end` の値。
  */
 export function defaultSeconds(

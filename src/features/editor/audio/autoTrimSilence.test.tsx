@@ -207,7 +207,7 @@ describe('音声エディタの 1 クリック無音自動トリム', () => {
     const busyBtn = screen.getByRole('button', { name: a.autoTrimSilenceBusy });
     expect(busyBtn).toBeDisabled();
 
-    // 流し解き中（solving）は無効
+    // ストリーミング求解中（solving）は無効
     act(() => {
       const v = useAudioStore.getState().view!;
       useAudioStore.setState({ autoTrimBusy: false, view: { ...v, solving: 0.5 } });
@@ -221,7 +221,7 @@ describe('音声エディタの 1 クリック無音自動トリム', () => {
     });
     expect(screen.getByRole('button', { name: a.autoTrimSilence })).toBeDisabled();
 
-    // Trim 道具でもボタンが出る（bounds が確定していれば有効）
+    // Trim ツールでもボタンが出る（bounds が確定していれば有効）
     act(() => {
       const v = useAudioStore.getState().view!;
       useAudioStore.setState({

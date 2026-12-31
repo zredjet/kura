@@ -1,4 +1,4 @@
-/** 素材の欄・アニメの帯・解析の口（M11。docs/architecture.md §3）。 */
+/** 素材の欄・アニメのストリップ・解析の関数（M11。docs/architecture.md §3）。 */
 
 import {
   type AnimDto,
@@ -24,7 +24,7 @@ import { unwrap } from './result';
 
 /**
  * 解析の失敗の理由（`AssetFactsDto.errorCode`。Rust の `analysis::store::error_code::ALL`）。文言は
- * `ja.asset.failureReasons` に 1 つずつ置く（describe.test.ts が照らす）。
+ * `ja.asset.failureReasons` に 1 つずつ置く（describe.test.ts が照合する）。
  */
 export { ANALYSIS_ERROR_CODES };
 export type AnalysisErrorCode = (typeof ANALYSIS_ERROR_CODES)[number];
@@ -48,7 +48,7 @@ export type {
   ModelMeshDetailDto,
 };
 
-/** 素材の欄の中身（解析の事実・設定・実効値・フォントと 3D の情報。DB だけを読む）。 */
+/** 素材の欄の内容（解析の事実・設定・実効値・フォントと 3D の情報。DB だけを読む）。 */
 export function getAsset(itemId: number): Promise<AssetDto> {
   return unwrap(commands.itemAssetGet(itemId));
 }
@@ -66,7 +66,7 @@ export function setAssetSettings(
   return unwrap(commands.itemAssetSettingsSet(ids, patch, sessionId));
 }
 
-/** アニメの帯の情報（その場で帯を作る。大きすぎれば `TooLarge`、混んでいれば `Busy`）。 */
+/** アニメのストリップの情報（その場でストリップを作る。大きすぎれば `TooLarge`、混んでいれば `Busy`）。 */
 export function getAnim(itemId: number): Promise<AnimDto> {
   return unwrap(commands.itemAnimGet(itemId));
 }

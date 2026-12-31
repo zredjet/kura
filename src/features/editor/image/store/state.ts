@@ -52,7 +52,7 @@ export const t = ja.editor;
 /** 自由変形・ワープの確定モード種別（M24 段 5）。 */
 export type FreeTransformMode = 'free' | 'warp';
 
-/** 自由変形・ワープの対象（レイヤー／背景／背骨・選択画素・選択マスク・確定ノードマスク）。 */
+/** 自由変形・ワープの対象（レイヤー／背景／メインチェーン・選択画素・選択マスク・確定ノードマスク）。 */
 export type FreeTransformTarget =
   | {
       kind: 'layer';
@@ -91,9 +91,9 @@ export interface FreeTransformSession {
   corners: Quad;
   /** 回転中心ピボット（キャンバスピクセル座標）。 */
   pivotCanvas: Vec2;
-  /** セッション開始時の自由変形四隅（未変更確定時の 0 手判定用）。 */
+  /** セッション開始時の自由変形四隅（未変更確定時の 0 操作の判定用）。 */
   initialCorners: Quad;
-  /** セッション開始時のワープ制御点（未変更確定時の 0 手判定用）。 */
+  /** セッション開始時のワープ制御点（未変更確定時の 0 操作の判定用）。 */
   initialWarp: { cols: number; rows: number; points: [number, number][] } | null;
   /** ワープ制御格子の列数（既定 3）。 */
   warpCols: number;
@@ -109,7 +109,7 @@ export interface FreeTransformSession {
   initialFilter: EditWarpFilterDto;
   /** `［詳細 ▾］` 傾け Y のセッション内表示値。 */
   skewYDeg: number;
-  /** 終了時に戻す道具。 */
+  /** 終了時に戻すツール。 */
   returnTool: EditorTool;
   /** ドラッグ開始時スナップショット（ドラッグ中 `esc` の 1 ドラッグロールバック用）。 */
   dragSnapshot: {
@@ -144,7 +144,7 @@ export interface PerspectiveSession {
   filter: EditWarpFilterDto;
   /** 4 点モードで選択中のピン（`0..=3`、未選択は 4 点全体移動）。 */
   selectedPin: number | null;
-  /** セッション開始時の初期値（未変更確定時の 0 手判定用）。 */
+  /** セッション開始時の初期値（未変更確定時の 0 操作の判定用）。 */
   initial: {
     mode: EditPerspectiveModeDto;
     vertical: number;
@@ -154,7 +154,7 @@ export interface PerspectiveSession {
     canvas: EditRotateCanvasDto;
     filter: EditWarpFilterDto;
   };
-  /** 終了時に戻す道具。 */
+  /** 終了時に戻すツール。 */
   returnTool: EditorTool;
   /** 4 点ピン／全体ドラッグ開始時スナップショット（`esc`/`pointercancel`/`blur` ロールバック用）。 */
   dragSnapshot: {
@@ -166,7 +166,7 @@ export interface PerspectiveSession {
 
 /** 切り抜きの枠（C）。 */
 export interface EditorCrop {
-  /** 直す切り抜きのノード（null は末尾に足す）。 */
+  /** 修正する切り抜きのノード（null は末尾に足す）。 */
   node: number | null;
   rect: Rect;
   /** 切り抜く前の画像の大きさ（その操作の入力を表示し終えるまで null）。 */
@@ -175,7 +175,7 @@ export interface EditorCrop {
   output: Bounds | null;
   /** その操作を仮に無効にして入力を表示している（やめる・確定するときに仮の値を捨てる）。 */
   previewed: boolean;
-  /** 切り抜きを終えたら戻す道具。 */
+  /** 切り抜きを終えたら戻すツール。 */
   returnTool: EditorTool;
 }
 
@@ -193,7 +193,7 @@ export interface ImageCompareState {
 /** ホワイトバランス［グレー点スポイト］の待機状態（M19 段 7）。 */
 export interface WhiteBalancePickState {
   node: number;
-  /** 下流が逆写像不能なためノード入力の比較表示から直接座標を拾っているか。 */
+  /** 下流が逆写像不能なためノード入力の比較表示から直接座標を取得しているか。 */
   inNodeSpace: boolean;
 }
 
@@ -227,26 +227,26 @@ export type SelectionDraft =
       points: Point[];
     };
 
-/** 覆い表示の色調（半透明赤 `--mask-overlay` または無彩色暗幕 `--mask-overlay-scrim`）。 */
+/** オーバーレイ表示の色調（半透明赤 `--mask-overlay` または無彩色暗幕 `--mask-overlay-scrim`）。 */
 export type MaskOverlayTone = 'red' | 'scrim';
 
-/** 確定済みマスク付き操作のキャンバス覆い表示（M21 段 6。`［キャンバスに覆いを表示］`・`［筆で直す］`）。 */
+/** 確定済みマスク付き操作のキャンバスオーバーレイ表示（M21 段 6。`［キャンバスにオーバーレイを表示］`・`［ブラシで修正］`）。 */
 export interface NodeMaskOverlayState {
-  /** 対象背骨代表ノード ID（`layer.blend` / `mask.fill` / `mask.erase`）。 */
+  /** 対象メインチェーン代表ノード ID（`layer.blend` / `mask.fill` / `mask.erase`）。 */
   node: number;
   /** `edit_mask_view` が返した最新のマスクタイル情報（取得中は null）。 */
   view: EditMaskViewDto | null;
-  /** 取得したときのメイン表示の rev（版・段ズレによる無駄な再取得を防ぐ）。 */
+  /** 取得したときのメイン表示の rev（バージョン・レベルの違いによる無駄な再取得を防ぐ）。 */
   forViewRev: number | null;
   /** 取得したときのメイン表示の level。 */
   forViewLevel: number | null;
 }
 
-/** 確定済みマスクの筆編集モード（M21 段 6。`［筆で直す］`）。 */
+/** 確定済みマスクのブラシ編集モード（M21 段 6。`［ブラシで修正］`）。 */
 export interface MaskPaintModeState {
-  /** 対象背骨代表ノード ID（`layer.blend` / `mask.fill` / `mask.erase`）。 */
+  /** 対象メインチェーン代表ノード ID（`layer.blend` / `mask.fill` / `mask.erase`）。 */
   node: number;
-  /** 筆編集モードへ入る前からこのノードのキャンバス覆い表示が ON だったか（終了時に復元する）。 */
+  /** ブラシ編集モードへ入る前からこのノードのキャンバスオーバーレイ表示が ON だったか（終了時に復元する）。 */
   hadNodeOverlay: boolean;
 }
 
@@ -280,7 +280,7 @@ export function isGrayFormat(format: string | null | undefined): boolean {
   return format === 'gray8' || format === 'gray16' || format === 'graya8' || format === 'graya16';
 }
 
-/** 画像種別（ドット絵判定・`Indexed8`）に対する既定のブラシ道具。 */
+/** 画像種別（ドット絵判定・`Indexed8`）に対する既定のブラシツール。 */
 export function defaultBrushFor(pixelArt: boolean, format: string | null): BrushGroupTool {
   return pixelArt || format === 'indexed8' ? 'pen' : 'softBrush';
 }
@@ -317,7 +317,7 @@ export function draftShapeRect(
   return { x: x0, y: y0, w: Math.abs(dx), h: Math.abs(dy) };
 }
 
-/** 表示の要約（段・大きさ・フレーム・画素の形式・色空間・ノード形式情報）。 */
+/** 表示の要約（レベル・大きさ・フレーム・画素の形式・色空間・ノード形式情報）。 */
 export interface EditorView {
   rev: number;
   level: number;
@@ -331,7 +331,7 @@ export interface EditorView {
   nodes: EditImageNodeInfoDto[];
   /** 1 枚画像のレイヤー階層ツリー（M22 段 2・段 5）。 */
   layers?: EditLayerTreeDto | null;
-  /** 親背骨の空間写像連鎖上に有効な `SpaceMap::Reset` が含まれるか（M24 段 4・段 6）。 */
+  /** 親メインチェーンの空間写像連鎖上に有効な `SpaceMap::Reset` が含まれるか（M24 段 4・段 6）。 */
   spaceReset?: boolean;
 }
 
@@ -352,10 +352,10 @@ function readHistogramOpen(): boolean {
 /** 右パネルのタブ（1 枚画像エディタ：レイヤー一覧 ⇔ 操作スタック。M22 段 6）。 */
 export type ImageRightTab = 'layers' | 'ops';
 
-/** 案 L4 フローティング・ガラス編集面の内部タブ種別（M25 段 5 で多タブ拡張）。 */
+/** 案 L4 フローティング・ガラス編集パネルの内部タブ種別（M25 段 5 で多タブ拡張）。 */
 export type FloatingEditorTab = 'text' | 'shape' | 'adjust' | 'effects' | 'mask';
 
-/** 案 L4 フローティング・ガラス編集面の状態（右パネル左隣にドッキング表示。M22 段 6・M25 段 5）。 */
+/** 案 L4 フローティング・ガラス編集パネルの状態（右パネル左隣にドッキング表示。M22 段 6・M25 段 5）。 */
 export interface FloatingEditorState {
   layerId: number;
   tab: FloatingEditorTab;
@@ -369,7 +369,7 @@ export interface TextEditSession {
   isNew: boolean;
   /** 新規作成時の配置アンカー（キャンバス座標）。 */
   anchor: EditPointDto;
-  /** 新規作成時の挿入先鎖。 */
+  /** 新規作成時の挿入先チェーン。 */
   insertTarget: EditChainTargetDto;
   insertAt: number | null;
   /** 現在のローカル `text.render` 引数（0ms 追従）。 */
@@ -380,7 +380,7 @@ export interface TextEditSession {
   fontSlots: (number | null)[];
   /** セッション中にフォント項目 ID 列を明示変更したか（Rust `update_text_layer` の `fontItemIds` 送信判定）。 */
   fontChanged: boolean;
-  /** セッション開始時の引数スナップショット（未変更 0 手確定・Esc 復元用）。 */
+  /** セッション開始時の引数スナップショット（未変更 0 操作確定・Esc 復元用）。 */
   initialParams: TextRenderParams;
   /** セッション開始時のフォント項目 ID 列スナップショット。 */
   initialFontItemIds: number[];
@@ -432,7 +432,7 @@ export interface VectorPenCreateDraft {
   targetLayerId: number | null;
   /** パスのローカル原点（キャンバス座標）。 */
   anchor: EditPointDto;
-  /** 新規レイヤー作成時の挿入先鎖。 */
+  /** 新規レイヤー作成時の挿入先チェーン。 */
   insertTarget: EditChainTargetDto;
   insertAt: number | null;
   /** 現在のローカル `shape.render` 引数（`shape.kind === 'path'`）。 */
@@ -489,7 +489,7 @@ export interface StageToastAction {
   onClick: () => void;
 }
 
-/** キャンバス上の控えめな案内トースト（未検出・エラー等。L4 編集面・カプセル非重畳。M26 段 4・M32b-2）。 */
+/** キャンバス上の控えめな案内トースト（未検出・エラー等。L4 編集パネル・カプセル非重畳。M26 段 4・M32b-2）。 */
 export interface StageToastState {
   id: number;
   message: string;
@@ -501,7 +501,7 @@ export interface StageToastState {
 export type RemoveBackgroundDecision =
   { ok: true; target: EditMlRemoveBgTargetDto; applied: boolean } | { ok: false; reason: string };
 
-/** レイヤー種別と状態に応じて案 L4 編集面で利用できるタブ一覧を返す（M25 段 5）。 */
+/** レイヤー種別と状態に応じて案 L4 編集パネルで利用できるタブ一覧を返す（M25 段 5）。 */
 export function availableFloatingTabs(layer: EditLayerSummaryDto): FloatingEditorTab[] {
   if (layer.kind === 'text') {
     return ['text', 'effects', 'mask'];
@@ -530,12 +530,12 @@ export interface ImageEditorState {
   frame: number;
   /** 倍率（CanvasController が間引いて送る）。 */
   zoom: number;
-  /** 見えているタイルの絵が出そろった（開いた直後の仮の絵を外す）。 */
+  /** 見えているタイルの画像が出そろった（開いた直後の仮の画像を外す）。 */
   ready: boolean;
   imageRect: Rect | null;
   /** ポインタの下の画素（画像の外は null）。 */
   pointer: Point | null;
-  /** 押している間だけの道具（Space の手のひら・⌥ のスポイト）。 */
+  /** 押している間だけのツール（Space の手のひら・⌥ のスポイト）。 */
   temporary: 'hand' | 'eyedropper' | null;
   /** コピースタンプ／修復ブラシで `⌥` を押している間のソース指定モードか（M23 段 6）。 */
   sourcePickMode: boolean;
@@ -559,27 +559,27 @@ export interface ImageEditorState {
   rotateGuide: boolean;
   /** 出力ヒストグラムの展開状態（localStorage 保持）。折りたたみ中は `histogramEdit` を呼ばない。 */
   histogramOpen: boolean;
-  /** 出力用ヒストグラム（操作停止後に裏で取得。最新の rev・frame に一致するものだけ保持）。 */
+  /** 出力用ヒストグラム（操作停止後にバックグラウンドで取得。最新の rev・frame に一致するものだけ保持）。 */
   histogram: EditHistogramDto | null;
   /** ノード入力用ヒストグラム（トーンカーブ・レベル補正の背景用。出力用とは完全に独立。M3）。 */
   nodeHistogram: EditHistogramDto | null;
   /** セッション外の画面選択範囲（M21 段 4・段 5）。 */
   selection: EditSelectionDto | null;
-  /** 覆い表示（Q トグル。筆で選ぶ使用時は自動 ON）。 */
+  /** オーバーレイ表示（Q トグル。ブラシで選ぶ使用時は自動 ON）。 */
   maskOverlay: boolean;
-  /** 覆い表示の色調（半透明赤または無彩色暗幕）。 */
+  /** オーバーレイ表示の色調（半透明赤または無彩色暗幕）。 */
   maskOverlayTone: MaskOverlayTone;
-  /** 筆で選ぶへ切り替えたことで自動 ON にしたか（他道具へ戻すと自動で OFF へ戻す）。 */
+  /** ブラシで選ぶへ切り替えたことで自動 ON にしたか（他ツールへ戻すと自動で OFF へ戻す）。 */
   maskOverlayAuto: boolean;
   /** 色域選択で最後にクリック取得した基準色（RGB8）。 */
   colorRangeColor: [number, number, number] | null;
   /** 色域選択の許容差・滑らかさスライダー操作でライブ更新できるか（新規選択の直後のみ）。 */
   colorRangeLive: boolean;
-  /** キャンバスで作成中の仮選択範囲（矩形・楕円・投げ縄・多角形・筆）。 */
+  /** キャンバスで作成中の仮選択範囲（矩形・楕円・投げ縄・多角形・ブラシ）。 */
   selectionDraft: SelectionDraft | null;
-  /** 確定済みマスク付き操作のキャンバス覆い表示（M21 段 6）。 */
+  /** 確定済みマスク付き操作のキャンバスオーバーレイ表示（M21 段 6）。 */
   nodeMaskOverlay: NodeMaskOverlayState | null;
-  /** 確定済みマスクの筆編集モード（M21 段 6。`［筆で直す］`）。 */
+  /** 確定済みマスクのブラシ編集モード（M21 段 6。`［ブラシで修正］`）。 */
   maskPaintMode: MaskPaintModeState | null;
   /** 選択中レイヤーの代表ノード ID（M22 段 5・段 6。`view.layers` と自動同期）。 */
   selectedLayerId: number | null;
@@ -589,11 +589,11 @@ export interface ImageEditorState {
   collapsedLayerGroups: number[];
   /** 右パネルの現在のタブ（`layers` | `ops`。PSD 展開・レイヤー文書では自動で `layers`。M22 段 6）。 */
   rightTab: ImageRightTab;
-  /** 案 L4 フローティング・ガラス編集面（調整レイヤーまたはレイヤーマスク編集時のみ開く。M22 段 6）。 */
+  /** 案 L4 フローティング・ガラス編集パネル（調整レイヤーまたはレイヤーマスク編集時のみ開く。M22 段 6）。 */
   floatingEditor: FloatingEditorState | null;
   /** 移動・拡大縮小ドラッグ中の仮矩形（60fps 即時追従用）。 */
   transformDraft: TransformDraftState | null;
-  /** 確定／merge 変形手の応答待ち楽観矩形（スナップバック・他軸巻き戻り・二重 delta 防止）。 */
+  /** 確定／merge 変形操作の応答待ち楽観矩形（スナップバック・他軸巻き戻り・二重 delta 防止）。 */
   pendingTransformRect: { layerId: number; seq: number; rect: Rect } | null;
   /** 自由変形（⌘T）・ワープの確定モード状態（M24 段 5）。 */
   freeTransform: FreeTransformSession | null;
@@ -695,7 +695,7 @@ export const useImageStore = create<ImageEditorState>(() => initialState(false))
 
 // ===== 純粋な関数 =====
 
-/** 編集中のノード（背骨末尾が有効な描画なら、その ID。Rust のキャッシュに入力を固定する。M21 段 6 C2）。 */
+/** 編集中のノード（メインチェーン末尾が有効な描画なら、その ID。Rust のキャッシュに入力を固定する。M21 段 6 C2）。 */
 export function focusNode(doc: EditorDoc): number | null {
   const units = parseBackboneUnits(doc);
   const lastRep = units[units.length - 1]?.repId;
@@ -703,14 +703,14 @@ export function focusNode(doc: EditorDoc): number | null {
   return node && node.op === 'paint.actions' && node.enabled ? node.id : null;
 }
 
-/** 指定ノードより後ろの背骨に有効な幾何・スプライト操作（座標系変換）があるか。 */
+/** 指定ノードより後ろのメインチェーンに有効な幾何・スプライト操作（座標系変換）があるか。 */
 export function hasDownstreamGeometryForNode(doc: EditorDoc, nodeId: number): boolean {
   const units = parseBackboneUnits(doc);
   const unit = findUnitForNode(units, nodeId);
   return unit !== null && hasDownstreamGeometry(units, doc, unit.index + 1);
 }
 
-/** マスク対象ノード（背骨単位または階層内レイヤー）に対して下流に座標系変換があるか。 */
+/** マスク対象ノード（メインチェーン単位または階層内レイヤー）に対して下流に座標系変換があるか。 */
 export function hasDownstreamGeometryForMaskNode(
   layers: EditLayerTreeDto | null | undefined,
   doc: EditorDoc,
@@ -723,7 +723,7 @@ export function hasDownstreamGeometryForMaskNode(
   return hasDownstreamGeometryForNode(doc, nodeId);
 }
 
-/** 現在の UI コンテキスト（レイヤー L4 編集面 vs 操作タブ）でマスクを所有している代表ノード ID。 */
+/** 現在の UI コンテキスト（レイヤー L4 編集パネル vs 操作タブ）でマスクを所有している代表ノード ID。 */
 export function activeMaskOwnerId(imgSt: ImageEditorState, doc: EditorDoc): number | null {
   if (imgSt.rightTab === 'layers' && imgSt.floatingEditor !== null) {
     return imgSt.floatingEditor.layerId;
@@ -784,10 +784,10 @@ export function isChromaticRgba(rgba: readonly [number, number, number, number])
 }
 
 /**
- * 消しゴム道具を使えるか（M23 段 5：`rootHasAlpha === false` の不透明背景および不透明 `Image` レイヤーも厳密判定）：
+ * 消しゴムツールを使えるか（M23 段 5：`rootHasAlpha === false` の不透明背景および不透明 `Image` レイヤーも厳密判定）：
  * - 非レイヤー文書：出力形式がアルファを持てるか（`Rgb*`/`Gray*` は不可）
  * - レイヤー文書で背景ターゲット（`selectedLayerId === null`）：`layers.rootHasAlpha` が真か
- * - レイヤー文書で画素／画像レイヤー選択中：枝出力の画素形式がアルファを持てるか（JPEG `rgb8` 等の不透明画像レイヤーは不可）
+ * - レイヤー文書で画素／画像レイヤー選択中：ブランチ出力の画素形式がアルファを持てるか（JPEG `rgb8` 等の不透明画像レイヤーは不可）
  */
 export function canUseEraser(
   view: Pick<EditorView, 'format' | 'layers'> | null,
@@ -845,7 +845,7 @@ export function summarizeView(view: EditImageView): EditorView {
   };
 }
 
-/** 開く前の見積もりの要求：窓の大きさから「全体を表示」の倍率を見積もる（段を Rust が決めるのに使う）。 */
+/** 開く前の見積もりの要求：ウインドウの大きさから「全体を表示」の倍率を見積もる（レベルを Rust が決めるのに使う）。 */
 export function guessViewport(
   item: Pick<ItemSummaryDto, 'width' | 'height' | 'pixelArt'>,
 ): EditImageViewport {
@@ -868,7 +868,7 @@ export function guessViewport(
 }
 
 /**
- * 挿入先鎖が移動済み `IsolatedGroup`（またはその配下の通過グループ・クリッピング鎖）のとき、
+ * 挿入先チェーンが移動済み `IsolatedGroup`（またはその配下の通過グループ・クリッピングチェーン）のとき、
  * Rust `add_shape_layer` のローカル座標系へ変換するためにキャンバス座標から減算すべき累積本体オフセットを返す（M25 段 6 C2）。
  */
 export function insertTargetGroupOffset(

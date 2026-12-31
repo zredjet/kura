@@ -1,5 +1,5 @@
 //! AudioToolbox の読み取りの backend（`audiotoolbox-dec/1`）。エンジンの `PlatformAudioDecoder` で包んで `Decoder` にする。
-//! 約束は Swift の `AudioDecode.swift` とエンジンの `codec::platform::audio` に書いた。
+//! 規約は Swift の `AudioDecode.swift` とエンジンの `codec::platform::audio` に書いた。
 
 use std::sync::Arc;
 
@@ -21,7 +21,7 @@ pub struct AudioToolboxBackend {
 }
 
 impl AudioToolboxBackend {
-    /// 能力から組む（入れ物・中身を読めない形式は扱わない）。
+    /// 能力から組む（コンテナ・内容を読めない形式は扱わない）。
     pub fn new(caps: &MacCaps) -> Self {
         Self {
             env: caps.audio_env(),
@@ -151,7 +151,7 @@ mod tests {
                 rate: 44_100
             })
         );
-        // ADTS（固定の段も読む AAC-LC）は、入れ物に情報がないので切らない（46,080。固定の段と同じ規則）
+        // ADTS（固定の段も読む AAC-LC）は、コンテナに情報がないので切らない（46,080。固定の段と同じ規則）
         let adts = read(
             &decoder(),
             &engine_fixture("aac-lc.aac"),
@@ -177,7 +177,7 @@ mod tests {
         }
     }
 
-    /// M13 段 2：AudioToolbox で読む音声も流して読める（`CodecSet::decode_stream`）。読み取りの記録（値のダイジェスト）・
+    /// M13 段 2：AudioToolbox で読む音声もストリーミングで読める（`CodecSet::decode_stream`）。読み取りの記録（値のダイジェスト）・
     /// 受けた窓を連結した値は `decode` と同じ。
     #[test]
     fn streamed_platform_audio_equals_decode() {

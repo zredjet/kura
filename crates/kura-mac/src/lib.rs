@@ -7,16 +7,16 @@
 //!   CoreText のフォントの見本とフォントの情報（`thumbs`）
 //! - `pinned_options`・`system_svg_fonts`：SVG の文字を描くシステムのフォント（mmap して渡す。`fonts`）
 //! - `open_in_player`：外部プレイヤー（mpv / QuickTime Player）で開く
-//! - `current_executable`・`executable_path`：プロセスの今の実行ファイル（改名・移動を追う。SVG の働き手の起動。`process`）
+//! - `current_executable`・`executable_path`：プロセスの今の実行ファイル（改名・移動を追う。SVG のワーカーの起動。`process`）
 //! - `find_chrome`・`snapshot_webview`：キャプチャ用の Google Chrome の場所と、WKWebView の表示範囲の撮影
 //! - `begin_drag`：WKWebView から OS のドラッグを始め、落とす先が求めたらファイルの URL を渡す（ドラッグアウト。M15 段 5）
 //! - `reveal_in_finder`・`volume_capacity`・`physical_memory`：Finder で見せる、ボリュームの容量、物理メモリ（編集のメモリの予算）
 //! - `codec`：編集の Platform の段のコーデック（ImageIO・AudioToolbox の読み取り、AudioToolbox の AAC の書き出し）と
-//!   `codec_set`（固定の段に足した組）・`full_codec_set`（さらに ffmpeg の段を足したアプリの組）・`codec_caps`（能力と環境）
+//!   `codec_set`（固定の段に足した組）・`full_codec_set`（さらに ffmpeg の段を足したアプリのコーデックセット）・`codec_caps`（能力と環境）
 //!
 //! - `ReturningAllocator`：1 MiB 以上の確保を mmap で取り、解放したら OS へすぐ返す確保器（アプリと kura-devtools の
 //!   `#[global_allocator]`。libmalloc が大きな領域を抱えたままにして NFR-07 に戻らないため。`alloc`）。確保の量を数える目印を
-//!   持ち、SVG の働き手のときだけ上限を付ける（ADR-164 (4)）
+//!   持ち、SVG のワーカーのときだけ上限を付ける（ADR-164 (4)）
 //!
 //! macOS 以外では同じ関数・型が「扱えない」を返すだけの空の実装になり、ワークスペース全体がビルドできる。
 
@@ -200,7 +200,7 @@ mod mac {
     use super::*;
     use crate::thumbs::mac::{KIND_FONT, NO_ARTWORK, c_path, check, probe_json};
 
-    /// `kura_probe` の種類の番号（0 画像・1 動画・2 音楽・3 フォント）。3D は kura-core が kura-engine の glb の読み手で読むので
+    /// `kura_probe` の種類の番号（0 画像・1 動画・2 音楽・3 フォント）。3D は kura-core が kura-engine の glb の読み取り側で読むので
     /// 扱わない（次の実装に回す）。
     fn kind_code(kind: MediaKind) -> Option<i32> {
         match kind {
@@ -225,7 +225,7 @@ mod mac {
             path: &Path,
             out: &ThumbTargets,
         ) -> Result<ThumbFormat, MediaError> {
-            // アルファを保つ道（決定 3・4）：透明な画素があれば PNG、なければ JPEG
+            // アルファを保つ経路（決定 3・4）：透明な画素があれば PNG、なければ JPEG
             crate::thumbs::mac::image_thumbnails(path, out, true)
         }
 
@@ -490,7 +490,7 @@ mod tests {
         assert_eq!(audio.album.as_deref(), Some("夜の作業"));
     }
 
-    /// M11 の既定（フォントの情報）：フォントは `kura_probe` の種類 3（CoreText）で、書体名・字の数などを `font` に、形式を
+    /// M11 の既定（フォントの情報）：フォントは `kura_probe` の種類 3（CoreText）で、書体名・文字数などを `font` に、形式を
     /// `codec` に読む（幅・高さは空。codec_info に入る）。3D は kura-core が kura-engine で読むので、ここでは読まない（ffmpeg にも
     /// 回さない）。
     #[test]
@@ -530,7 +530,7 @@ mod tests {
         ));
     }
 
-    /// 決定 3・4（MediaBackend の道）：ImageIO の道はアルファを保ち、透明のある HEIC・TIFF は PNG、透明のないものは JPEG を
+    /// 決定 3・4（MediaBackend の経路）：ImageIO の経路はアルファを保ち、透明のある HEIC・TIFF は PNG、透明のないものは JPEG を
     /// 書く（書き先は stem）。フォントの見本は PNG。
     #[test]
     fn the_backend_keeps_alpha_and_draws_fonts() {

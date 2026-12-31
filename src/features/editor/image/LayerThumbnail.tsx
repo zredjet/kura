@@ -84,7 +84,7 @@ async function fetchLayerThumb(
   const res = await layerThumbEdit(session, nodeId);
   if (res.type !== 'shown') return null;
   const thumb = res.thumb;
-  // 応答の版が要求時の版と異なる場合（版進行中・古い応答）は旧 rev キーへ混入させない
+  // 応答のバージョンが要求時のバージョンと異なる場合（バージョン進行中・古い応答）は旧 rev キーへ混入させない
   if (thumb.rev !== expectedRev) return null;
   const w = Math.max(1, thumb.width);
   const h = Math.max(1, thumb.height);
@@ -231,7 +231,7 @@ export function LayerThumbnail({ nodeId, className }: { nodeId: number; classNam
       clearLayerThumbCache();
     }
     cachedOpenId = openId;
-    // セッション切替・別ノードへの再利用時のみ即クリア（同一ノードの版進行中 Superseded では前フレームを保持。m1）
+    // セッション切替・別ノードへの再利用時のみ即クリア（同一ノードのバージョン進行中 Superseded では前フレームを保持。m1）
     const prev = prevTargetRef.current;
     if (prev && (prev.openId !== openId || prev.nodeId !== nodeId) && canvasRef.current) {
       paintLayerThumb(canvasRef.current, null);

@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from './Icon';
 
-/** 覆い表示（マスクオーバーレイ）のアイコン。 */
+/** オーバーレイ表示（マスクオーバーレイ）のアイコン。 */
 export function MaskOverlayIcon({ size = 14, strokeWidth = 1.8 }: IconProps) {
   return (
     <Icon size={size} strokeWidth={strokeWidth}>

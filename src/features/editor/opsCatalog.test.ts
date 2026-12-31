@@ -185,7 +185,7 @@ describe('引数の欄の種類', () => {
     expect(keys('punch')).not.toContain('lookaheadMs');
   });
 
-  it('音声の区間は始め・終わりの欄（指定すると全体）、標本の引数は入力の長さを初めの値にする', () => {
+  it('音声の区間は始め・終わりの欄（指定すると全体）、サンプルの引数は入力の長さを初めの値にする', () => {
     expect(controlFor(param('audio.set_loop', 'loop'))).toBe('frameRange');
     expect(initialValue(param('audio.set_loop', 'loop'), null, 500)).toEqual({
       start: 0,
@@ -693,16 +693,16 @@ describe('後ろの描画', () => {
   });
 });
 
-describe('移せる古い版（M18 段 4）', () => {
-  it('今の版と、今の版へ値を変えずに移せる古い版（`audio.eq` v1）は今の版の欄で直す。ほかの版は欄を出さない', () => {
+describe('移せる古いバージョン（M18 段 4）', () => {
+  it('今のバージョンと、今のバージョンへ値を変えずに移せる古いバージョン（`audio.eq` v1）は今のバージョンの欄で直す。ほかのバージョンは欄を出さない', () => {
     const eq = spec('audio.eq');
     expect(eq.version).toBe(2);
     expect(eq.migrated).toEqual([1]);
     expect(editableSpec('audio.eq', 2)).toBe(eq);
     expect(editableSpec('audio.eq', 1)).toBe(eq);
-    // `opSpec` は版をそのまま比べる（レシピの結び付けは今の版だけ）
+    // `opSpec` はバージョンをそのまま比べる（レシピの結び付けは今のバージョンだけ）
     expect(opSpec('audio.eq', 1)).toBeNull();
-    // 新しすぎる版・移せない版・知らない操作
+    // 新しすぎるバージョン・移せないバージョン・未対応の操作
     expect(editableSpec('audio.eq', 3)).toBeNull();
     expect(editableSpec('audio.gain', 0)).toBeNull();
     expect(editableSpec('no.such', 1)).toBeNull();

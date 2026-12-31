@@ -44,7 +44,7 @@ const TEXT_ALIGN_ICONS: Record<TextAlign, ReactNode> = {
 
 /**
  * 文字ツール（T）の下部ガラスカプセル（M25 段 5。docs/design.md §3.1・ImageTextShapes.html 準拠）：
- * ［書体 ▾］・サイズ（1–2000）・［色］・揃えセグメント・［詳細 ▾］（1280×800＋覆い Q 同居時も 1 行 ≤ 540px）。
+ * ［書体 ▾］・サイズ（1–2000）・［色］・揃えセグメント・［詳細 ▾］（1280×800＋オーバーレイ Q 同居時も 1 行 ≤ 540px）。
  */
 export function TextGroup({ compareDisabled }: { compareDisabled: boolean }) {
   const doc = useEditorStore((s) => s.doc);

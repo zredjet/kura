@@ -45,7 +45,7 @@ const t = ja.playlist;
 /** 表紙のモザイクの 1 枠（PlaylistView.module.css の `.cover`：136px を 2 列、間 2px）。 */
 const COVER_CELL = { w: 67, h: 67 };
 
-/** プレイリストの画面（Playlist.dc.html）。手動は設定と中身の一覧、スマートはルールと「今回の並び」。 */
+/** プレイリストの画面（Playlist.dc.html）。手動は設定と内容の一覧、スマートはルールと「今回の並び」。 */
 export function PlaylistView({ id }: { id: number }) {
   const playlist = useLoaded(`playlist-${id}`, () => getPlaylist(id));
   const contents = useLoaded(`contents-${id}`, () => playlistContents(id));

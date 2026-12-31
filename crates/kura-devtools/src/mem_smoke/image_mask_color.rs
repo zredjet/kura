@@ -277,7 +277,7 @@ pub(super) fn heavy_mask_cases() -> Vec<Case> {
 
 /// M21（docs/editing.md §21.2・§21.7）：24MP 写真へのマスク構成 3 ケース（`mask.refine`・`mask.wand`＋`mask.fill`・
 /// `mask.combine`＋`mask.erase`）の通しピークが見積もり × 1.25 ＋ 4 MiB・予算 4 GiB 以下であり、
-/// 狭予算 128 MiB では落ちずに `EngineError::Limit` で安全拒否されることを確かめる。
+/// 狭予算 128 MiB では落ちずに `EngineError::Limit` で安全拒否されることを確認する。
 pub(super) fn photo_24mp_mask_stage1_stays_within_the_estimate() {
     const GIB: u64 = 1 << 30;
     let cases = heavy_mask_cases();
@@ -674,7 +674,7 @@ pub(super) fn multilayer_color_fixed_child() {
 
 /// M20 段 8（docs/editing.md §20.8〜§20.9・NFR-17）：24MP 10 レイヤー＋`WorkingColorSpace::DisplayP3`
 /// （広色域 Adobe RGB 主入力＋sRGB `InputRole::Fixed` 固定素材 2 枚＋`color.convert(srgb)`）の保存通しが
-/// 見積もり × 1.25 ＋ 4 MiB・予算 4 GiB 内に収まり、狭予算（128 MiB）では `Limit` で安全拒否されることを確かめる。
+/// 見積もり × 1.25 ＋ 4 MiB・予算 4 GiB 内に収まり、狭予算（128 MiB）では `Limit` で安全拒否されることを確認する。
 /// `cargo test --release -p kura-devtools mem_smoke::tests::photo_24mp_multilayer_color_fixed_stays_within_the_estimate -- --ignored --nocapture`。
 pub(super) fn photo_24mp_multilayer_color_fixed_stays_within_the_estimate() {
     use std::sync::Arc;
@@ -872,7 +872,7 @@ pub(super) fn photo_24mp_multilayer_color_fixed_stays_within_the_estimate() {
 }
 
 /// M20 段 4（docs/editing.md §20.4・§20.9）：現行の `budget::default_reserved`（`min(1 GiB, 予算 / 2)`）で
-/// 24MP 10 レイヤー・20 レイヤー（段 2 プレビュードラッグ・段 0 100% ズーム部分ドラッグ・段 0 全体）および
+/// 24MP 10 レイヤー・20 レイヤー（レベル 2 プレビュードラッグ・レベル 0 100% ズーム部分ドラッグ・レベル 0 全体）および
 /// 24MP フルサイズ固定素材 3 枚重ねが追い出しスラッシングや `Limit` なく収まることを実測する。
 /// `cargo test --release -p kura-devtools mem_smoke::tests::photo_24mp_multilayer_editor_reserved_check -- --ignored --nocapture`。
 pub(super) fn photo_24mp_multilayer_editor_reserved_check() {
@@ -932,7 +932,7 @@ pub(super) fn photo_24mp_multilayer_editor_reserved_check() {
             let mut lease = CacheLease::open(&budget, &mut cache, reserved).unwrap();
 
             let g0 = multilayer_graph(6000, 4000, sparse_layers, true, rgba_spine, 0.2);
-            // 最上層の枝（最終 blend の入力 1）の adjust.exposure を focus にする
+            // 最上層のブランチ（最終 blend の入力 1）の adjust.exposure を focus にする
             let focus_node = match g0.outputs[0].from {
                 kura_engine::doc::PortRef::Node { id } => {
                     let last_blend = g0.nodes.iter().find(|n| n.id == id).unwrap();
@@ -947,7 +947,7 @@ pub(super) fn photo_24mp_multilayer_editor_reserved_check() {
             let lp0 = engine.plan_level(&p0, 2).unwrap();
             assert_eq!(lp0.fallback, None);
 
-            // (1) 段 2 プレビュー初回 + 4 回の最上段ドラッグ
+            // (1) レベル 2 プレビュー初回 + 4 回の最上段ドラッグ
             let spec_lv2 = EstimateSpec::new(TASKS as u64).all_inputs(&lp0.plan, Source::Held);
             let est_lv2 = engine
                 .admit_cached(&lp0.plan, &spec_lv2, &inputs, &mut cache, &mut lease)
@@ -1001,7 +1001,7 @@ pub(super) fn photo_24mp_multilayer_editor_reserved_check() {
             let lv2_pin_mib = mib(cache.pinned_bytes());
             let lv2_evicted = cache.stats().evicted;
 
-            // (2) 段 0（100% ズーム 1500×1000 ビューポート）初回 + 2 回ドラッグ
+            // (2) レベル 0（100% ズーム 1500×1000 ビューポート）初回 + 2 回ドラッグ
             let spec_lv0_vp = EstimateSpec::new(TASKS as u64)
                 .all_inputs(&p0, Source::Held)
                 .area(
@@ -1063,7 +1063,7 @@ pub(super) fn photo_24mp_multilayer_editor_reserved_check() {
             let lv0_cache_mib = mib(cache.bytes());
             let lv0_pin_mib = mib(cache.pinned_bytes());
 
-            // (3) 段 0 全体（admit_cached 通ることの確認）
+            // (3) レベル 0 全体（admit_cached 通ることの確認）
             let spec_lv0_all = EstimateSpec::new(TASKS as u64).all_inputs(&p0, Source::Held);
             let est_lv0_all = engine
                 .admit_cached(&p0, &spec_lv0_all, &inputs, &mut cache, &mut lease)
@@ -1086,12 +1086,12 @@ pub(super) fn photo_24mp_multilayer_editor_reserved_check() {
             );
             assert!(
                 cache.pinned_bytes() <= cache.capacity() / 2 + 1,
-                "段 0 ピンがキャッシュ上限の 50% を超えない"
+                "レベル 0 ピンがキャッシュ上限の 50% を超えない"
             );
             drop(extra_vals);
         }
 
-        // (M20 段 8) 作業色空間 Display P3（広色域 Adobe RGB 主入力＋sRGB 固定素材 2 枚）のエディタ取り置き確認
+        // (M20 段 8) 作業色空間 Display P3（広色域 Adobe RGB 主入力＋sRGB 固定素材 2 枚）のエディタ予約枠確認
         {
             use std::sync::Arc;
 
@@ -1241,7 +1241,7 @@ pub(super) fn photo_24mp_multilayer_editor_reserved_check() {
             );
             assert_eq!(
                 lv2_evicted, 0,
-                "{label} Display P3 段 2 で追い出しが起きています"
+                "{label} Display P3 レベル 2 で追い出しが起きています"
             );
         }
     }

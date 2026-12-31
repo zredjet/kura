@@ -285,7 +285,7 @@ describe('App（前回のライブラリを開けたとき）', () => {
     expect(useSidebarStore.getState().folders.map((f) => f.name)).toEqual(['B 専用フォルダ']);
   });
 
-  it('サイドバーの先頭行とツールバーがウィンドウのドラッグ領域になっている', async () => {
+  it('サイドバーの先頭行とツールバーがウインドウのドラッグ領域になっている', async () => {
     render(<App />);
 
     const nav = await screen.findByRole('navigation', { name: ja.sidebar.label });
@@ -298,7 +298,7 @@ describe('App（前回のライブラリを開けたとき）', () => {
 });
 
 describe('App（ライブラリがないとき）', () => {
-  it('初回起動の画面を出し、前回の場所が見つからなければ知らせる', async () => {
+  it('初回起動の画面を出し、前回の場所が見つからなければ通知する', async () => {
     vi.mocked(restoreLibrary).mockResolvedValue({
       info: null,
       lastPath: '/Volumes/SSD/Kura Library.kuralib',
@@ -311,7 +311,7 @@ describe('App（ライブラリがないとき）', () => {
     expect(screen.getByRole('status')).toHaveTextContent('/Volumes/SSD/Kura Library.kuralib');
   });
 
-  it('前回のライブラリを新しい版にできなければ、初回の画面に理由を出す（M11）', async () => {
+  it('前回のライブラリを新しいバージョンにできなければ、初回の画面に理由を出す（M11）', async () => {
     vi.mocked(restoreLibrary).mockResolvedValue({
       info: null,
       lastPath: '/Volumes/SSD/Kura Library.kuralib',

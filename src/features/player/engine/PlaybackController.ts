@@ -17,7 +17,7 @@ import type {
 
 /** 再生位置・画像の表示時間を進める間隔。 */
 export const TICK_MS = 200;
-/** プロキシの作成を待つあいだ、状態を確かめる間隔。 */
+/** プロキシの作成を待つあいだ、状態を確認する間隔。 */
 export const POLL_MS = 1500;
 /** 先に概要を取っておくスロット数（今のスロットの後ろ）。 */
 const LOOKAHEAD = 3;
@@ -63,7 +63,7 @@ export class PlaybackController {
   private prefs: ControllerPrefs = { throughImages: true, loop: false, imageMs: 8000 };
   private imageOverride: number | null = null;
   private repeat: RepeatMode = 'off';
-  /** キューの終わりで「全体を繰り返す」とき、作り直しを頼む先（なければ先頭へ戻る）。 */
+  /** キューの終わりで「全体を繰り返す」とき、作り直しを要求する先（なければ先頭へ戻る）。 */
   private wrapHandler: (() => void) | null = null;
   /** 始める位置（再開・トリム）。 */
   private pendingStartMs = 0;
@@ -192,12 +192,12 @@ export class PlaybackController {
     this.enter(Math.min(Math.max(0, index), queue.itemIds.length - 1), positionMs);
   }
 
-  /** 画像の表示時間をこのセッションで変えた分を戻す（新しいキューを始めるとき）。 */
+  /** 画像の表示時間をこのセッションで変えた部分を戻す（新しいキューを始めるとき）。 */
   resetImageOverride(): void {
     this.imageOverride = null;
   }
 
-  /** キューの終わりで全体を繰り返すとき、キューの作り直しを頼む先（シャッフルでシードを固定していないとき）。 */
+  /** キューの終わりで全体を繰り返すとき、キューの作り直しを要求する先（シャッフルでシードを固定していないとき）。 */
   onWrap(handler: (() => void) | null): void {
     this.wrapHandler = handler;
   }
@@ -324,7 +324,7 @@ export class PlaybackController {
     this.enter(previous ? previous.start : group.start);
   }
 
-  /** 前へ：再生位置が 3 秒以上なら頭に戻し、未満なら前のスロット（docs/playlists.md §6.3）。 */
+  /** 前へ：再生位置が 3 秒以上なら先頭に戻し、未満なら前のスロット（docs/playlists.md §6.3）。 */
   prev(): void {
     if (!this.queue) {
       return;
@@ -348,7 +348,7 @@ export class PlaybackController {
   }
 
   /**
-   * 再生位置を変える（画像は表示した時間）。シークで飛ばした分は再生時間に数えない。今のスロットの中だけ（0 と終わりの
+   * 再生位置を変える（画像は表示した時間）。シークで飛ばした部分は再生時間に数えない。今のスロットの中だけ（0 と終わりの
    * `guardMs` 手前で止める。トリムがあればトリムの終わりの手前。ADR-230）。コマ送りは自分で終わりの半コマ手前に
    * 収めてから `guardMs` 0 で呼ぶ。
    */
@@ -389,7 +389,7 @@ export class PlaybackController {
   }
 
   /**
-   * シークバー・波形のドラッグを始める：要素（画像は表示の時計）だけを止め、再生中の印は変えない。ドラッグ中は
+   * シークバー・波形のドラッグを始める：要素（画像は表示の時計）だけを止め、再生中のフラグは変えない。ドラッグ中は
    * 再生時間を数えず、画像の終わり・トリムの終わりでも次へ進まない（ADR-230）。
    */
   beginScrub(): void {
@@ -513,7 +513,7 @@ export class PlaybackController {
       return;
     }
     if (!item) {
-      // 消えたアイテムは飛ばす
+      // 消えたアイテムはスキップする
       this.phase = 'failed';
       this.emit();
       return;
@@ -545,9 +545,9 @@ export class PlaybackController {
   }
 
   /**
-   * 再生しない種類（フォント・3D）のスロットを飛ばす。キューは Rust が除いて作るので、ここに来るのは万一のときだけ。
+   * 再生しない種類（フォント・3D）のスロットをスキップする。キューは Rust が除いて作るので、ここに来るのは万一のときだけ。
    * 鳴らさず・報告せずに次のスロットへ進み、最後なら終わりにする（全体の繰り返しでも折り返さない。
-   * 飛ばすものだけのキューで回り続けないため）。
+   * スキップするものだけのキューで回り続けないため）。
    */
   private skipUnplayable(): void {
     const length = this.queue?.itemIds.length ?? 0;
@@ -567,8 +567,8 @@ export class PlaybackController {
     }
     const unitId = queue.unitIds[this.index] ?? null;
     const item = this.items.get(itemId);
-    // 画像の「最後まで表示した」は、シークで先へ飛ばしたスロットでは当たらない（シークで終わりへ飛ばしただけで記録
-    // しない。再開・作り直しで途中から始めたスロットは、最後まで出せば当たる。1 曲リピートの判定の `completed` とは
+    // 画像の「最後まで表示した」は、シークで先へ飛ばしたスロットでは該当しない（シークで終わりへ飛ばしただけで記録
+    // しない。再開・作り直しで途中から始めたスロットは、最後まで出せば該当する。1 曲リピートの判定の `completed` とは
     // 分ける。ADR-230）
     const completed = item?.kind === 'image' ? this.completed && !this.skipped : this.completed;
     const report = {
@@ -825,7 +825,7 @@ export class PlaybackController {
     this.stopPolling();
     const token = this.enterToken;
     void this.deps.requestProxies([item.id], force).catch((error: unknown) => {
-      console.warn('プロキシを頼めませんでした', error);
+      console.warn('プロキシを要求できませんでした', error);
     });
     const poll = () => {
       this.pollTimer = null;
@@ -911,7 +911,7 @@ export class PlaybackController {
         this.advance();
         return;
       }
-      // 終わりが次の刻みより前なら、ちょうどのときにもう一度確かめる（表示時間を延ばしすぎない）
+      // 終わりが次の刻みより前なら、ちょうどのときにもう一度確認する（表示時間を延ばしすぎない）
       const remaining = this.durationMs - this.positionMs;
       if (this.playing && remaining < TICK_MS) {
         const token = this.enterToken;
@@ -1075,7 +1075,7 @@ function finiteMs(sec: number): number | null {
   return Number.isFinite(sec) && sec > 0 ? Math.round(sec * 1000) : null;
 }
 
-/** 再生を始める（自動再生の制限などで断られても例外にしない）。 */
+/** 再生を始める（自動再生の制限などで拒否されても例外にしない）。 */
 function playSafely(media: MediaPort): void {
   const result = media.play() as Promise<void> | undefined;
   result?.catch((error: unknown) => console.warn('再生を始められませんでした', error));

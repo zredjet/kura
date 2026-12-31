@@ -1,5 +1,5 @@
 //! ファズの対象 `m23_args`（M23 段 7。`fuzz/` の cargo-fuzz と `tests/fuzz_smoke.rs` の `m23_args`）：
-//! M23 で導入した `paint.actions` v2 の全拡張（柔らかい筆／柔らかい消しゴム・グラデーション 3 種＋ブルーノイズ
+//! M23 で導入した `paint.actions` v2 の全拡張（柔らかいブラシ／柔らかい消しゴム・グラデーション 3 種＋ブルーノイズ
 //! RPDF ディザ・修正 6 種［指先／コピースタンプ／修復 Poisson／覆い焼き・焼き込み／スポンジ／ぼかし・シャープ］・
 //! チャンク分割 E21 1 ビット一致・`Heal` 透明隣接 Neumann／狭ネック／孤立島／`MAX_HEAL_BBOX_AREA` 境界）、
 //! `Op::migrate(1)`（v1 正当移行の 1 ビット一致 vs v2 専用動作の `UnknownVersion` 拒否）、および
@@ -87,7 +87,7 @@ const ALL_FORMATS: [PixelFormat; 9] = [
 /// `m23_args` の検査系統 5 種。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum M23Case {
-    /// `PaintAction::SoftStroke`（柔らかい筆／柔らかい消しゴム・全 15 合成・全 9 形式・複数タイル・E21/E31）。
+    /// `PaintAction::SoftStroke`（柔らかいブラシ／柔らかい消しゴム・全 15 合成・全 9 形式・複数タイル・E21/E31）。
     SoftStroke,
     /// `PaintAction::Gradient`（線形／円形／角度・2〜32 ストップ・同位置ハードステップ・ディザ・E21/E31）。
     Gradient,
@@ -157,7 +157,7 @@ pub struct M23ArgsHead {
     /// フラグ（bit 0: `enabled = false`、bit 1: 複数動作追記、bit 2: `(flags & 0x74) == 0x04` で `260×260` 複数タイル境界、
     /// bit 3: `Retouch` チャンク分割 E21 一致検証、bit 4: `MAX_HEAL_BBOX_AREA` 大面積 `TooLarge` 境界検証）。
     pub flags: u8,
-    /// 補助バイト 0（道具サブ種別など）。
+    /// 補助バイト 0（ツールサブ種別など）。
     pub aux0: u8,
     /// 補助バイト 1（合成モードなど）。
     pub aux1: u8,
@@ -168,7 +168,7 @@ pub struct M23ArgsHead {
 }
 
 impl M23ArgsHead {
-    /// 先頭 12 バイトから読む（短い分は 0）。
+    /// 先頭 12 バイトから読む（足りないバイトは 0）。
     pub fn read(data: &[u8]) -> Self {
         let g = |i: usize| data.get(i).copied().unwrap_or(0);
         Self {
@@ -227,7 +227,7 @@ impl M23ArgsHead {
     }
 }
 
-/// 検査結果（種の網羅テストで `Passed` / `Refused` の両側到達を確認する）。
+/// 検査結果（シードの網羅テストで `Passed` / `Refused` の両側到達を確認する）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum M23Outcome {
     /// 受理され、全不変条件・決定性・範囲描画・差分適用を通過した。
@@ -493,20 +493,20 @@ pub fn out_of_frozen_range(v: u16, fmt: PixelFormat, params: &J) -> Option<Strin
                     }
                 } else {
                     let Some(c) = ao.get("color").and_then(J::as_object) else {
-                        return Some("SoftStroke 筆に color がない".into());
+                        return Some("SoftStroke ブラシに color がない".into());
                     };
                     let Some(rgba) = c.get("rgba").and_then(J::as_array) else {
-                        return Some("SoftStroke 筆が rgba でない".into());
+                        return Some("SoftStroke ブラシが rgba でない".into());
                     };
                     if rgba.len() != 4 {
-                        return Some("SoftStroke 筆の rgba 長が 4 でない".into());
+                        return Some("SoftStroke ブラシの rgba 長が 4 でない".into());
                     }
                     if is_gray {
                         let r = json_u64(rgba.first());
                         let g = json_u64(rgba.get(1));
                         let b = json_u64(rgba.get(2));
                         if r.is_none() || r != g || g != b {
-                            return Some("SoftStroke 筆で Gray 形式へ有彩色が通った".into());
+                            return Some("SoftStroke ブラシで Gray 形式へ有彩色が通った".into());
                         }
                     }
                 }
@@ -1175,7 +1175,7 @@ fn verify_paint_v2(
         }
     }
 
-    // 縮小プレビュー段 1・段 2（plan_level）がパニックせず通ること
+    // 縮小プレビューレベル 1・レベル 2（plan_level）がパニックせず通ること
     for lv in [1u8, 2u8] {
         let lp = engine.plan_level(&plan, lv)?;
         let mut lvl_cache = NodeCache::new(32 << 20);
@@ -1195,7 +1195,7 @@ fn verify_paint_v2(
     Ok(M23Outcome::Passed)
 }
 
-/// 系統 1：`SoftStroke`（柔らかい筆・柔らかい消しゴム）。
+/// 系統 1：`SoftStroke`（柔らかいブラシ・柔らかい消しゴム）。
 fn run_soft_stroke_case(head: &M23ArgsHead, body: &[u8]) -> Result<M23Outcome, EngineError> {
     let engine = fuzz_engine()?;
     let fmt = head.pixel_format();
@@ -1346,7 +1346,7 @@ fn run_retouch_case(head: &M23ArgsHead, body: &[u8]) -> Result<M23Outcome, Engin
     verify_paint_v2(&engine, head, fmt, val, params, expected_num)
 }
 
-/// ストリーミング修正 5 種を「単一ストローク」と「0 ダブ微小区間を含む 3 分割チャンク列」で比較し E21 1 ビット一致を確かめる。
+/// ストリーミング修正 5 種を「単一ストローク」と「0 ダブ微小区間を含む 3 分割チャンク列」で比較し E21 1 ビット一致を確認する。
 fn verify_retouch_chunk_split_e21(
     engine: &Engine,
     head: &M23ArgsHead,
@@ -1888,7 +1888,7 @@ fn run_preview_continue_session_case(
                 }
             }
             5 => {
-                // commit_preview（Step または Merge）：preview_continue_if 経由時は merge == None で履歴が 1 手増える
+                // commit_preview（Step または Merge）：preview_continue_if 経由時は merge == None で履歴が 1 操作増える
                 if session.is_provisional() {
                     let len_before = session.history_len();
                     let can_grow = len_before < session.limits().max_steps && !session.can_redo();
@@ -2000,9 +2000,9 @@ pub fn fuzz_m23_args(data: &[u8]) -> Result<(), String> {
     }
 }
 
-/// 全 5 系統（柔らかい筆／消しゴム全 15 モード・グラデーション 3 種＆32 点＆同位置ハードステップ・
+/// 全 5 系統（柔らかいブラシ／消しゴム全 15 モード・グラデーション 3 種＆32 点＆同位置ハードステップ・
 /// 修正 6 種＆チャンク分割 E21＆`Heal` トポロジ＆`MAX_HEAL_BBOX_AREA`・`Op::migrate(1)`・
-/// `EditSession::preview_continue_if`）で `Passed` と `Refused` の両側へ届く種を返す。
+/// `EditSession::preview_continue_if`）で `Passed` と `Refused` の両側へ届くシードを返す。
 pub fn m23_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
     let mut seeds = Vec::new();
     let push_json = |seeds: &mut Vec<Vec<u8>>, head: M23ArgsHead, j: &J| {

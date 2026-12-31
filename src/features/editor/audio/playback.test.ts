@@ -69,7 +69,7 @@ describe('鳴らす区間の計画', () => {
     );
   });
 
-  it('ループを替えたとき鳴っている区間を止める所（新しい終わり・1 周の境・今）', () => {
+  it('ループを替えたとき鳴っている区間を止める箇所（新しい終わり・1 周の境・今）', () => {
     // つないだバッファ（1 周 64 フレーム）：今の位置は 1,036
     const block = { start: 1000, end: 1064, abs: 0, len: 64 * 1024 };
     expect(loopCut(block, 100, { start: 1000, end: 1032 })).toEqual({ abs: 100, pos: 1000 });
@@ -93,7 +93,7 @@ describe('鳴らす区間の計画', () => {
   });
 });
 
-/** チャンクの標本（位置 f の値は f の小さな関数。継ぎ目で値がずれれば分かる）。 */
+/** チャンクのサンプル（位置 f の値は f の小さな関数。継ぎ目で値がずれれば分かる）。 */
 function makeChunk(index: number, total: number, channels = 2, shift = 0): PcmChunk {
   const a = index * CHUNK;
   const b = Math.min(total, a + CHUNK);
@@ -174,7 +174,7 @@ function starts(ctx: FakeContext, rate: number): [number, number][] {
 }
 
 describe('編集中の試聴の置き方', () => {
-  it('始めはフレームの境、区間はその標本だけのバッファを続けて置き、loop・loopStart・loopEnd に触れない', () => {
+  it('始めはフレームの境、区間はそのサンプルだけのバッファを続けて置き、loop・loopStart・loopEnd に触れない', () => {
     const t = setup();
     expect(t.player.play({ from: 1000, source: 'edited', info: t.info })).toBe('playing');
     const ctx = t.ctx();
@@ -195,7 +195,7 @@ describe('編集中の試聴の置き方', () => {
       expect(s.started?.[1]).toBeUndefined();
     }
     expect(ctx.touched).toEqual([]);
-    // バッファの中身は元のチャンクの切り出し
+    // バッファの内容は元のチャンクの切り出し
     const buf = ctx.buffers[0];
     expect(buf?.channels[0]?.[0]).toBeCloseTo((1000 % 1000) / 1000, 6);
     expect(buf?.channels[1]?.[5]).toBeCloseTo(((1005 % 1000) / 1000) * 2, 6);
@@ -233,7 +233,7 @@ describe('編集中の試聴の置き方', () => {
     expect(placed[1]?.[0]).toBe(Math.ceil((ctx.currentTime + LEAD_SECONDS) * R));
   });
 
-  it('選択の終わりで止まり、止まった位置を知らせて文脈の印を外す', () => {
+  it('選択の終わりで止まり、止まった位置を通知してコンテキストのフラグを外す', () => {
     const t = setup();
     t.player.play({ from: 1000, end: 2000, source: 'edited', info: t.info });
     expect(t.pool.isHeld(R)).toBe(true);
@@ -251,7 +251,7 @@ describe('編集中の試聴の置き方', () => {
     expect(t.released).toHaveBeenCalledTimes(1);
   });
 
-  it('ループを試聴：区間を回し（先読みは 1 秒）、旗を動かしたらまだ鳴っていない区間から替える', () => {
+  it('ループを試聴：区間を回し（先読みは 1 秒）、マーカーを動かしたらまだ鳴っていない区間から替える', () => {
     const t = setup();
     const loop = { start: 1000, end: 13_000 }; // 0.25 秒
     t.player.play({ from: 0, loop, source: 'edited', info: t.info });
@@ -316,7 +316,7 @@ describe('編集中の試聴の置き方', () => {
       expect(buf?.length).toBeGreaterThanOrEqual(R);
       expect(buf?.length).toBeLessThanOrEqual(CHUNK);
       expect((buf?.length ?? 0) % len).toBe(0);
-      // 中身はループの標本の繰り返し
+      // 内容はループのサンプルの繰り返し
       for (const k of [0, len - 1, len, 5 * len + 1, (buf?.length ?? 1) - 1]) {
         expect(buf?.channels[0]?.[k]).toBeCloseTo(((1000 + (k % len)) % 1000) / 1000, 6);
       }
@@ -354,7 +354,7 @@ describe('編集中の試聴の置き方', () => {
 });
 
 describe('ソロ（M17 段 6）', () => {
-  it('ソロにしたときだけバンドパスの道を作り、全体の音量のあとで素通しと 10 ms で替える。やめると戻す・帯に付いて行く', () => {
+  it('ソロにしたときだけバンドパスの経路を作り、全体の音量のあとで素通しと 10 ms で替える。やめると戻す・帯域に付いて行く', () => {
     const t = setup();
     t.player.play({ from: 0, source: 'edited', info: t.info });
     const ctx = t.ctx();
@@ -374,14 +374,14 @@ describe('ソロ（M17 段 6）', () => {
     // ナイキストの 0.49 倍まで
     t.player.setSolo({ freq: 40_000, q: 2 });
     expect(f?.frequency.ramps.at(-1)?.[0]).toBeCloseTo(R * 0.49, 6);
-    // やめる：素通しへ戻す（道は残す）
+    // やめる：素通しへ戻す（経路は残す）
     t.player.setSolo(null);
     expect(dry?.ramps.at(-1)?.[0]).toBe(1);
     expect(wet?.ramps.at(-1)?.[0]).toBe(0);
     expect(ctx.biquads).toHaveLength(1);
   });
 
-  it('鳴らす前に決めたソロは鳴らし始めに当て、止めても覚えている（鳴らし始めはしない）', () => {
+  it('鳴らす前に決めたソロは鳴らし始めに適用し、止めても保持している（鳴らし始めはしない）', () => {
     const t = setup();
     t.player.setSolo({ freq: 500, q: 1.414 });
     expect(t.player.playing).toBe(false);
@@ -416,7 +416,7 @@ describe('音ごとの利得（M17 段 6 の音量を合わせて聞く）', () 
   });
 });
 
-describe('手のあとの交差フェード', () => {
+describe('編集操作のあとの交差フェード', () => {
   function rampsOf(g: FakeGain | undefined) {
     return { sets: g?.gain.sets ?? [], ramps: g?.gain.ramps ?? [] };
   }
@@ -428,7 +428,7 @@ describe('手のあとの交差フェード', () => {
     ctx.currentTime += 0.5;
     t.player.tick();
     const oldCount = ctx.sources.length;
-    // 0 番のチャンクが変わった：新しい中身が届くまでは替えない
+    // 0 番のチャンクが変わった：新しい内容が届くまでは替えない
     t.chunks.edited.delete(0);
     t.player.refresh({ type: 'spans', spans: [{ start: 0, end: 10 }] });
     expect(ctx.sources.length).toBe(oldCount);
@@ -451,7 +451,7 @@ describe('手のあとの交差フェード', () => {
     const freshGain = ctx.gains[oldCount + 1];
     expect(rampsOf(freshGain).sets).toContainEqual([0, when]);
     expect(rampsOf(freshGain).ramps).toContainEqual([1, when + CROSSFADE_SECONDS]);
-    // 新しい音は替える位置からの標本（新しい中身）
+    // 新しい音は替える位置からのサンプル（新しい内容）
     const at = T - Math.ceil((0.1234567 + LEAD_SECONDS) * R);
     expect(fresh?.buffer?.length).toBe(CHUNK - at);
     expect((fresh?.buffer as unknown as { channels: Float32Array[] }).channels[0]?.[0]).toBeCloseTo(
@@ -498,10 +498,10 @@ describe('手のあとの交差フェード', () => {
 });
 
 describe('聞き比べ', () => {
-  /** 元の位置 = 出力の位置 + 500（元の頭 500 を切り詰めた出力のまね）。 */
+  /** 元の位置 = 出力の位置 + 500（元の先頭 500 を切り詰めた出力のまね）。 */
   const shifted = (pos: number) => pos + 500;
 
-  it('レートが同じなら、替える時刻 T の位置を写して交差フェードで替える（位置が続く）', () => {
+  it('レートが同じなら、替える時刻 T の位置を写像して交差フェードで替える（位置が続く）', () => {
     const t = setup();
     for (let i = 0; i < 8; i++) t.chunks.source.set(i, makeChunk(i, CHUNK * 8, 2, 0.25));
     t.player.play({ from: 0, source: 'edited', info: t.info });
@@ -514,7 +514,7 @@ describe('聞き比べ', () => {
     expect(t.player.source).toBe('source');
     expect(t.factory.contexts).toHaveLength(1);
     const T = Math.ceil((ctx.currentTime + SWITCH_AHEAD_SECONDS) * R);
-    // T で古い音が鳴らす位置は T − first。新しい音はそれを写した位置から（戻らない）
+    // T で古い音が鳴らす位置は T − first。新しい音はそれを写像した位置から（戻らない）
     const at = shifted(T - first);
     const fresh = ctx.sources[n];
     expect(Math.round((fresh?.started?.[0] ?? 0) * R)).toBe(T);
@@ -545,7 +545,7 @@ describe('聞き比べ', () => {
     expect(fresh?.buffer?.length).toBe(CHUNK - shifted(T - first));
   });
 
-  it('写せなければ替えない・レートが違えば今の位置を写して止めてから始め直す', () => {
+  it('写像できなければ替えない・レートが違えば今の位置を写像して止めてから始め直す', () => {
     const t = setup();
     for (let i = 0; i < 8; i++) t.chunks.source.set(i, makeChunk(i, CHUNK * 8));
     t.player.play({ from: 0, source: 'edited', info: t.info });
@@ -556,7 +556,7 @@ describe('聞き比べ', () => {
     );
     expect(t.player.source).toBe('edited');
     expect(ctx.sources.length).toBe(n);
-    // 元のレートが違う：止めて、そのレートの文脈で始め直す
+    // 元のレートが違う：止めて、そのレートのコンテキストで始め直す
     t.player.switchTo({ source: 'source', info: { ...t.info, rate: 44_100 }, map: shifted });
     expect(t.factory.contexts.map((c) => c.requested)).toEqual([R, 44_100]);
     expect(ctx.sources.every((s) => s.stopped)).toBe(true);
@@ -567,7 +567,7 @@ describe('聞き比べ', () => {
 });
 
 describe('試聴の PCM を取る', () => {
-  it('出力は valid に覆われるチャンクだけ、元はいつでも取る（デコーダ・頭・長さを確かめる）', async () => {
+  it('出力は valid に覆われるチャンクだけ、元はいつでも取る（デコーダ・先頭・長さを確認する）', async () => {
     const io = fakeFetch();
     const output = new PcmChunkCache();
     const loaded = vi.fn();
@@ -683,7 +683,7 @@ describe('試聴の PCM を取る', () => {
     });
   });
 
-  it('取れなかったチャンクは期限（1 秒から倍々）が過ぎたら取り直す（出力も元も）。失敗の回数を知らせる', async () => {
+  it('取れなかったチャンクは期限（1 秒から倍々）が過ぎたら取り直す（出力も元も）。失敗の回数を通知する', async () => {
     const io = fakeFetch();
     let now = 0;
     const failed: [PlaySource, number, number][] = [];
@@ -715,7 +715,7 @@ describe('試聴の PCM を取る', () => {
       feed.want(source, 1);
       io.reject(url, new Error('HTTP 503'));
       await settle();
-      // 同じ表示のまま頼み直しても、期限の前は取らない
+      // 同じ表示のまま再要求しても、期限の前は取らない
       feed.setView(view, { type: 'spans', spans: [] });
       feed.want(source, 1);
       expect(count(url)).toBe(1);
@@ -748,7 +748,7 @@ describe('試聴の PCM を取る', () => {
 });
 
 describe('PCM を取れないとき', () => {
-  it('待っているチャンクが 3 回続けて取れなければ止めて知らせる（ほかのチャンク・2 回までは止めない）', () => {
+  it('待っているチャンクが 3 回続けて取れなければ止めて通知する（ほかのチャンク・2 回までは止めない）', () => {
     const failedPlays: number[] = [];
     const t = setup({ missing: [1] });
     const player = new EditorPlayer({

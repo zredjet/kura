@@ -2,13 +2,13 @@
 //! セッション一時固定ブロブの厳密 GC（M22 段 2。docs/editing.md §22.3、監査 C4）。
 //!
 //! - 対象部分木を現在の作業色空間・8/16 ビット深度で決定的に描画し、`png-kura-enc/1`（可逆 PNG、作業色空間 ICC 付き）で
-//!   エンコードして `blobs` 台帳・CAS へ登録し、1 Undo 手で置換する。
+//!   エンコードして `blobs` 台帳・CAS へ登録し、1 Undo 単位で置換する。
 //! - セッション中は `st.ephemeral_fixed_blobs` で追跡し、以下全経路で **`unreferenced == 0`** を保証する：
 //!   1. 結合直後に下書きを即時フラッシュして `edit_draft_blobs` へ紐づける（クラッシュ窓ゼロ）。
-//!   2. Undo 後に別編集で Redo 枝が切り捨てられた瞬間に `fixed_pool`・`blobs`・`files/` から即時解放する。
+//!   2. Undo 後に別編集で Redo ブランチが切り捨てられた瞬間に `fixed_pool`・`blobs`・`files/` から即時解放する。
 //!   3. Undo → Redo → 保存／下書き時は、`fixed_pool` の値から `png-kura-enc/1` で決定的に再登録して透過復帰する。
 //!   4. 未保存クローズ・下書き破棄時は `autosave.close()` 完了後に未参照一時ブロブを `ledger::release` で即解放する。
-//!   5. 上書き保存時は `item_version_inputs` が自動的に保護を引き継ぎ、将来の版削除／ゴミ箱空にしで解放される。
+//!   5. 上書き保存時は `item_version_inputs` が自動的に保護を引き継ぎ、将来のバージョン削除／ゴミ箱空にしで解放される。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -52,7 +52,7 @@ fn invalid(msg: impl Into<String>) -> EditorError {
     }
 }
 
-/// `Step::MergeDown`：指定レイヤーを直下のレイヤー（または背景）と 1 Undo 手で結合する。
+/// `Step::MergeDown`：指定レイヤーを直下のレイヤー（または背景）と 1 Undo 単位で結合する。
 pub(in crate::edit::editor) fn merge_down(
     env: &EditorEnv<'_>,
     editor: &Editor,
@@ -81,7 +81,7 @@ pub(in crate::edit::editor) fn merge_down(
     }
     let chain = parsed
         .chain(top.chain)
-        .ok_or_else(|| EditorError::Failed("所属鎖が見つかりません".into()))?
+        .ok_or_else(|| EditorError::Failed("所属チェーンが見つかりません".into()))?
         .clone();
 
     // ケース A：Root 先頭（index == 0）→ 背景へ結合（root_input .. top を平坦化）
@@ -132,7 +132,7 @@ pub(in crate::edit::editor) fn merge_down(
         return commit_res;
     }
 
-    // ケース B：同じ鎖の直下レイヤーと結合
+    // ケース B：同じチェーンの直下レイヤーと結合
     if top.index_in_chain == 0 {
         return Err(invalid("このレイヤーの下に結合できるレイヤーがありません"));
     }
@@ -282,7 +282,7 @@ pub(in crate::edit::editor) fn merge_down(
     commit_res
 }
 
-/// `Step::MergeLayers`：同一鎖上の 2 つ以上の選択レイヤーを 1 枚の画素レイヤーへ 1 Undo 手で結合する。
+/// `Step::MergeLayers`：同一チェーン上の 2 つ以上の選択レイヤーを 1 枚の画素レイヤーへ 1 Undo 単位で結合する。
 pub(in crate::edit::editor) fn merge_layers(
     env: &EditorEnv<'_>,
     editor: &Editor,
@@ -377,7 +377,7 @@ pub(in crate::edit::editor) fn merge_layers(
             .and_then(|l| l.name.clone());
         let insert_idx = top_orig_idx + 1 - ordered.len();
 
-        // 選択レイヤーをすべて元の鎖から切り離す
+        // 選択レイヤーをすべて元のチェーンから切り離す
         let mut units_to_drop = BTreeSet::new();
         for &(_, id) in &ordered {
             let p_cur = parse_graph(&next_g, st.output)
@@ -388,7 +388,7 @@ pub(in crate::edit::editor) fn merge_layers(
                 .clone();
             let ch = p_cur
                 .chain(l.chain)
-                .ok_or_else(|| EditorError::Failed("鎖が見つかりません".into()))?
+                .ok_or_else(|| EditorError::Failed("チェーンが見つかりません".into()))?
                 .clone();
             let u = extract_unit(&next_g, &p_cur, &l)?;
             if l.index_in_chain + 1 < ch.items.len() {
@@ -430,11 +430,11 @@ pub(in crate::edit::editor) fn merge_layers(
             issues: vec![issue],
         })?;
 
-        let p_after =
-            parse_graph(&next_g, st.output).ok_or_else(|| invalid("結合後の鎖を解析できません"))?;
+        let p_after = parse_graph(&next_g, st.output)
+            .ok_or_else(|| invalid("結合後のチェーンを解析できません"))?;
         let dest_chain = p_after
             .chain(chain_target)
-            .ok_or_else(|| EditorError::Failed("挿入先の鎖が見つかりません".into()))?
+            .ok_or_else(|| EditorError::Failed("挿入先のチェーンが見つかりません".into()))?
             .clone();
         let dest_prev = if insert_idx == 0 {
             dest_chain.entry
@@ -490,7 +490,7 @@ pub(in crate::edit::editor) fn merge_layers(
 }
 
 /// `Step::FlattenLayers`：文書全体を現在の作業色空間・8/16 ビット深度で平坦化し、
-/// 1 枚の可逆 PNG 固定素材を読む単一出力文書へ 1 Undo 手で置換する。
+/// 1 枚の可逆 PNG 固定素材を読む単一出力文書へ 1 Undo 単位で置換する。
 pub(in crate::edit::editor) fn flatten_layers(
     env: &EditorEnv<'_>,
     editor: &Editor,
@@ -835,7 +835,7 @@ pub(in crate::edit::editor) fn place_ephemeral_bytes(
     let layout = library.layout();
     let _gate = library.ingest_exclusive();
 
-    // 既に同じ中身が台帳にあればそのまま再利用（実ファイル欠落時だけ補う）
+    // 既に同じ内容が台帳にあればそのまま再利用（実ファイル欠落時だけ補う）
     if let Some((blob_id, existing_ext, _)) = db.read(|c| ledger::blob_of(c, &hash_arr))? {
         let final_path = layout.content_path(&hash_arr, &existing_ext);
         if !final_path.exists() {
@@ -1095,8 +1095,8 @@ pub(in crate::edit::editor) fn release_unreferenced_ephemeral_blobs(
     release_ephemeral_blobs(library, &targets);
 }
 
-/// セッション履歴全体（Undo・頭・Redo・仮の値）のどこからも参照されなくなった一時固定ブロブを
-/// `fixed_pool`・キャッシュ・`blobs` 台帳・CAS から即座に解放する（Undo→別編集の Redo 枝切り捨て対応）。
+/// セッション履歴全体（Undo・ヘッド・Redo・仮の値）のどこからも参照されなくなった一時固定ブロブを
+/// `fixed_pool`・キャッシュ・`blobs` 台帳・CAS から即座に解放する（Undo→別編集の Redo ブランチの切り捨て対応）。
 pub(in crate::edit::editor) fn reap_stale_ephemeral_blobs(library: &Library, st: &mut State) {
     if st.ephemeral_fixed_blobs.is_empty() {
         return;
@@ -1142,7 +1142,7 @@ pub(in crate::edit::editor) fn reap_stale_ephemeral_blobs(library: &Library, st:
 }
 
 /// 指定した一時固定ブロブ群のうち、台帳のどの参照元（`REFERRERS`）からも参照されていない行だけを
-/// `ingest_exclusive` の門の中で安全に予告・解放・実ファイル削除する（`unreferenced == 0` 厳守）。
+/// `ingest_exclusive` のゲートの中で安全に予告・解放・実ファイル削除する（`unreferenced == 0` 厳守）。
 pub(in crate::edit::editor) fn release_ephemeral_blobs(library: &Library, hashes: &[Digest]) {
     if hashes.is_empty() {
         return;

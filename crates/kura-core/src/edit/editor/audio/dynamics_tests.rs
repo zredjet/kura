@@ -1,5 +1,5 @@
-//! 圧縮量の段（A40〜。M18 段 5。docs/editing.md §18.8）：表示の頼みの `dynamics` で、ノードの表示だけの系列と入力・出力の
-//! 水準をビンの段のタイルにして公開し、配信が束ねて返す。値は全体を流した系列・描いた値をビンごとに素朴に縮めたものと同じ。
+//! 圧縮量のレベル（A40〜。M18 段 5。docs/editing.md §18.8）：表示の要求の `dynamics` で、ノードの表示だけの系列と入力・出力の
+//! 水準をビンのレベルのタイルにして公開し、配信がまとめて返す。値は全体を流した系列・描いた値をビンごとに素朴に縮めたものと同じ。
 
 use std::collections::BTreeMap;
 
@@ -28,7 +28,7 @@ fn req(node: u32, width: u32, anchor: Option<u64>) -> DynamicsRequest {
     }
 }
 
-/// 見えている区間 `visible` の圧縮量の段を頼む要求（PCM は頭の 1 チャンクだけ）。
+/// 見えている区間 `visible` の圧縮量のレベルを要求する要求（PCM は先頭の 1 チャンクだけ）。
 fn vp(visible: (u64, u64), r: DynamicsRequest, work: bool, interacting: bool) -> Viewport {
     Viewport::Audio(AudioViewport {
         visible: Some(visible),
@@ -51,7 +51,7 @@ fn script(env: &Env, s: &str, n: u64) {
         .script = Some(n);
 }
 
-/// 圧縮量の段のためにノードを流した回数（テストの数）。
+/// 圧縮量のレベルのためにノードを流した回数（テストの数）。
 fn streams(env: &Env, s: &str) -> u64 {
     env.editor(s)
         .lock_state()
@@ -64,7 +64,7 @@ fn streams(env: &Env, s: &str) -> u64 {
         .streams
 }
 
-/// 圧縮量の段のために流したチャンクの数（テストの数）。
+/// 圧縮量のレベルのために流したチャンクの数（テストの数）。
 fn chunks(env: &Env, s: &str) -> u64 {
     env.editor(s)
         .lock_state()
@@ -81,10 +81,10 @@ fn dynamics(out: &crate::edit::editor::StepOutcome) -> DynamicsInfo {
     shown_audio(&out.view)
         .dynamics
         .clone()
-        .expect("圧縮量の段の状態")
+        .expect("圧縮量のレベルの状態")
 }
 
-/// 裏の仕事の区切り（1 回 `n` チャンク）で作り終えるまで頼む。
+/// バックグラウンド処理の区切り（1 回 `n` チャンク）で作り終えるまで要求する。
 fn build_all(env: &Env, s: &str, view: &Viewport, n: u64) -> DynamicsInfo {
     for _ in 0..60 {
         script(env, s, n);
@@ -96,7 +96,7 @@ fn build_all(env: &Env, s: &str, view: &Viewport, n: u64) -> DynamicsInfo {
     panic!("作り終えません");
 }
 
-/// 流れを絶対の位置で集める。
+/// ストリームを絶対の位置で集める。
 struct Collect {
     planes: Vec<Vec<f32>>,
 }
@@ -119,7 +119,7 @@ impl AudioSink for Collect {
     }
 }
 
-/// 元（WAV）に文書 `graph` を当て、ノード `node` の系列・入力・出力を全体で流したもの（素朴な正）。
+/// 元（WAV）に文書 `graph` を適用し、ノード `node` の系列・入力・出力を全体で流したもの（素朴な正）。
 struct Want {
     count: usize,
     in_channels: usize,
@@ -264,8 +264,8 @@ fn compressed(env: &Env, frames: u64, seed: u64) -> (String, Vec<u8>, Graph) {
     (s, bytes, g)
 }
 
-/// 流し解き（コンプの状態の表）を終えるまで、圧縮量の段を頼まずに裏の仕事を進める。流し解きの間の表示は、前の rev の
-/// 握る計画で描くので、足したノードの段は出ない（None）。
+/// ストリーミング求解（コンプの状態の表）を終えるまで、圧縮量のレベルを要求せずにバックグラウンド処理を進める。ストリーミング求解の間の表示は、前の rev の
+/// 保持用の計画で描くので、足したノードのレベルは出ない（None）。
 fn finish_solving(env: &Env, s: &str, visible: (u64, u64)) {
     let r = req(2, 4, None);
     let probe = dynamics_or_none(env, s, &vp(visible, r, false, false));
@@ -287,22 +287,25 @@ fn finish_solving(env: &Env, s: &str, visible: (u64, u64)) {
             return;
         }
     }
-    panic!("流し解きが終わりません");
+    panic!("ストリーミング求解が終わりません");
 }
 
 fn dynamics_or_none(env: &Env, s: &str, view: &Viewport) -> Option<DynamicsInfo> {
     let out = env.step(s, Vec::new(), view);
     let a = shown_audio(&out.view);
     if a.dynamics.is_none() {
-        assert!(a.solving.is_some(), "流し解きの間でないのに段の状態がない");
+        assert!(
+            a.solving.is_some(),
+            "ストリーミング求解の間でないのにレベルの状態がない"
+        );
     }
     a.dynamics.clone()
 }
 
-/// A40：コンプのノードの圧縮量の段を、メーターのビン 256 のタイル（作り始める所とその次）→ 見えている区間の段 → 曲の全体の
-/// いちばん粗い段の順に作る（手・表示の頼みでは 1 チャンクまで、残りは裏の仕事の区切りで）。配るタイルは、全体を流した系列・
-/// 入力・出力をビンごとに素朴に縮めたものと同じで、全体の最も低い値・最も高い値（尺を決める）も同じ。作っていない段・欠けた
-/// タイル・知らない鍵は 404。
+/// A40：コンプのノードの圧縮量のレベルを、メーターのビン 256 のタイル（作り始め位置とその次）→ 見えている区間のレベル → 曲の全体の
+/// いちばん粗いレベルの順に作る（編集操作・表示の要求では 1 チャンクまで、残りはバックグラウンド処理の区切りで）。配るタイルは、全体を流した系列・
+/// 入力・出力をビンごとに素朴に縮めたものと同じで、全体の最も低い値・最も高い値（尺を決める）も同じ。作っていないレベル・欠けた
+/// タイル・未知のキーは 404。
 #[test]
 fn dynamics_tiles_match_the_whole_stream() {
     let env = Env::new();
@@ -311,7 +314,7 @@ fn dynamics_tiles_match_the_whole_stream() {
     let want = want(&bytes, &g, NodeId(2));
     assert_eq!(want.count, 2);
     assert!(want.extent().0 < -300, "圧縮が掛かっていない");
-    // 全体を 4 画素で：段 4（65,536）のタイル 0。メーターはタイル 1・2（チャンク 4〜11）
+    // 全体を 4 画素で：レベル 4（65,536）のタイル 0。メーターはタイル 1・2（チャンク 4〜11）
     let visible = (0, frames);
     finish_solving(&env, &s, visible);
     let base = streams(&env, &s);
@@ -339,11 +342,14 @@ fn dynamics_tiles_match_the_whole_stream() {
     assert_eq!(info.frames, frames);
     assert!(info.pending);
     assert!(!info.complete);
-    assert!(shown_audio(&out.view).work, "残りは裏の仕事で");
-    assert!(streams(&env, &s) <= base + 1, "手の頼みは 1 回の流しまで");
+    assert!(shown_audio(&out.view).work, "残りはバックグラウンド処理で");
+    assert!(
+        streams(&env, &s) <= base + 1,
+        "編集操作の要求は 1 回のストリーミングまで"
+    );
     assert!(
         chunks(&env, &s) <= base_chunks + 1,
-        "手の頼みは 1 チャンクまで"
+        "編集操作の要求は 1 チャンクまで"
     );
     let info = build_all(&env, &s, &vp(visible, r, true, false), 3);
     assert_eq!(info.ready, vec![(0, 1)]);
@@ -361,9 +367,12 @@ fn dynamics_tiles_match_the_whole_stream() {
             "ビン 256 のタイル {t}"
         );
     }
-    // 曲の全体はいちばん粗い段だけで作る：ビン 16,384 のタイル 0（チャンク 0〜12）は、メーターのチャンク（4〜11）の分しか
+    // 曲の全体はいちばん粗いレベルだけで作る：ビン 16,384 のタイル 0（チャンク 0〜12）は、メーターのチャンク（4〜11）の分しか
     // ないので欠ける
-    assert!(served(&env, &s, &info.key, 16_384, 0).is_none(), "途中の段");
+    assert!(
+        served(&env, &s, &info.key, 16_384, 0).is_none(),
+        "途中のレベル"
+    );
     assert!(
         served(&env, &s, &info.key, 256, 0).is_none(),
         "作っていない"
@@ -372,10 +381,10 @@ fn dynamics_tiles_match_the_whole_stream() {
         served(&env, &s, &info.key, 1_024, 0).is_none(),
         "欠けたチャンク"
     );
-    assert!(served(&env, &s, &info.key, 300, 0).is_none(), "ない段");
+    assert!(served(&env, &s, &info.key, 300, 0).is_none(), "ないレベル");
     assert!(
         served(&env, &s, "0123456789abcdef0123456789abcdef", 65_536, 0).is_none(),
-        "知らない鍵"
+        "未知のキー"
     );
     // 作り終えたら流さない
     let before = streams(&env, &s);
@@ -388,7 +397,7 @@ fn dynamics_tiles_match_the_whole_stream() {
     assert_eq!(streams(&env, &s), before);
 }
 
-/// A41：拡大した区間は細かい段で作る（見えている区間 2 チャンクを 1,000 画素で：ビン 256）。系列を出さないノード（gain）・
+/// A41：拡大した区間は細かいレベルで作る（見えている区間 2 チャンクを 1,000 画素で：ビン 256）。系列を出さないノード（gain）・
 /// ないノードは状態を出さない。
 #[test]
 fn zoomed_views_use_fine_bins() {
@@ -397,7 +406,7 @@ fn zoomed_views_use_fine_bins() {
     let (s, bytes, g) = compressed(&env, frames, 82);
     let want = want(&bytes, &g, NodeId(2));
     let visible = (4 * C, 6 * C);
-    // 9 チャンクのコンプは手の中で解く境（推定 25 ms）の外なので、流し解きを終えてから頼む（M18 段 6 で推定を手の時間に
+    // 9 チャンクのコンプは編集操作の中で解く境（推定 25 ms）の外なので、ストリーミング求解を終えてから要求する（M18 段 6 で推定を編集操作の時間に
     // 合わせた）
     solve_all(&env, &s, visible);
     let view = vp(visible, req(2, 1_000, Some(4 * C)), true, false);
@@ -419,7 +428,7 @@ fn zoomed_views_use_fine_bins() {
     }
 }
 
-/// A42：操作中は、前の頼みから鍵が変わったノードを作らない（画面は前の鍵の絵のまま）。手を離して確定すれば新しい鍵で作る。
+/// A42：操作中は、前の要求からキーが変わったノードを作らない（画面は前のキーの画像のまま）。指を離して確定すれば新しいキーで作る。
 #[test]
 fn interacting_keeps_the_old_key() {
     let env = Env::new();
@@ -429,7 +438,7 @@ fn interacting_keeps_the_old_key() {
     let r = req(2, 4, None);
     let first = build_all(&env, &s, &vp(visible, r.clone(), true, false), 4);
     let before = streams(&env, &s);
-    // 引数を変える手（操作中）：鍵が変わる
+    // 引数を変える編集操作（操作中）：キーが変わる
     let out = env.step(
         &s,
         vec![set(2, json!({ "thresholdDb": -30.0, "ratio": 4.0 }))],
@@ -444,7 +453,7 @@ fn interacting_keeps_the_old_key() {
     assert!(done.complete);
 }
 
-/// 流し解き（足したノードの状態の表）を終えるまで裏の仕事を進める。
+/// ストリーミング求解（足したノードの状態の表）を終えるまでバックグラウンド処理を進める。
 fn solve_all(env: &Env, s: &str, visible: (u64, u64)) {
     let plain = Viewport::Audio(AudioViewport {
         visible: Some(visible),
@@ -461,12 +470,12 @@ fn solve_all(env: &Env, s: &str, visible: (u64, u64)) {
             return;
         }
     }
-    panic!("流し解きが終わりません");
+    panic!("ストリーミング求解が終わりません");
 }
 
-/// A43：選ぶノードを替えて戻っても、曲の全体を流し直さない（チャンクの要約を鍵ごとに持つ）。曲の全体の分は要約があれば
-/// 足り、いちばん粗い段が置き場から追い出されても作り直さない。見えている区間・メーターのタイルが追い出されたら作り直して
-/// 同じものを配り、操作中でも鍵が前の頼みと同じなら作る。
+/// A43：選ぶノードを替えて戻っても、曲の全体を流し直さない（チャンクの要約をキーごとに持つ）。曲の全体の値は要約があれば
+/// 足り、いちばん粗いレベルがストアから追い出されても作り直さない。見えている区間・メーターのタイルが追い出されたら作り直して
+/// 同じものを配り、操作中でもキーが前の要求と同じなら作る。
 #[test]
 fn switching_nodes_keeps_the_whole_extent() {
     let env = Env::new();
@@ -495,7 +504,7 @@ fn switching_nodes_keeps_the_whole_extent() {
     assert!(!back.pending && back.complete);
     assert_eq!(back.extent, a.extent);
     assert_eq!(streams(&env, &s), before, "戻っても流し直さない");
-    // いちばん粗い段を追い出しても、全体の分は要約で足りる
+    // いちばん粗いレベルを追い出しても、全体の値は要約で足りる
     let key = super::spec::parse_key_hex(&a.key).unwrap();
     env.editor(&s)
         .lock_published()
@@ -504,15 +513,15 @@ fn switching_nodes_keeps_the_whole_extent() {
     let again = dynamics(&env.step(&s, Vec::new(), &view(2, true, false)));
     assert!(!again.pending && again.complete);
     assert_eq!(again.extent, a.extent);
-    assert_eq!(streams(&env, &s), before, "全体の分は作り直さない");
-    // 見えている区間（ビン 256 のタイル 0 のチャンク 1）を追い出すと、操作中でも鍵が同じなら作り直す
+    assert_eq!(streams(&env, &s), before, "全体の値は作り直さない");
+    // 見えている区間（ビン 256 のタイル 0 のチャンク 1）を追い出すと、操作中でもキーが同じなら作り直す
     env.editor(&s)
         .lock_published()
         .dynamics
         .evict_where(|k| k.0 == key && k.1 == 0 && k.2 == 1);
     assert!(served(&env, &s, &a.key, 256, 0).is_none());
     let out = dynamics(&env.step(&s, Vec::new(), &view(2, false, true)));
-    assert_eq!(streams(&env, &s), before + 1, "操作中でも同じ鍵なら作る");
+    assert_eq!(streams(&env, &s), before + 1, "操作中でも同じキーなら作る");
     assert!(!out.pending);
     assert_eq!(out.ready, vec![(0, 1)]);
     assert_eq!(

@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from './Icon';
 
-/** 手のひら（画像エディタの道具：画像を動かす）。 */
+/** 手のひら（画像エディタのツール：画像を動かす）。 */
 export function HandIcon(props: IconProps) {
   return (
     <Icon {...props}>

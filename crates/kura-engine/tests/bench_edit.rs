@@ -4,12 +4,12 @@
 //! - 時間は表に出すだけで、断言するのは正しさだけ：エディタの経路と一括の経路のダイジェストが同じ（NFR-16）、予算を超える
 //!   計画は Limit（NFR-17・E25）、見積もりが実際（描いた値で数えた生きている値）以上。
 //! - 判定の条件はプレビューのプール 3 スレッド（4・16 も記録。ADR-154 (1)(c)）。「エンジンの中」は、編集を受けてから
-//!   プレビューの値と変わったタイルの一覧ができるまで（セッションの手・差分の計画・段の計画・表示の経路
+//!   プレビューの値と変わったタイルの一覧ができるまで（セッションの編集操作・差分の計画・レベルの計画・表示の経路
 //!   （`Engine::render_view`：変わったタイルだけを描き直す）。ダイジェスト・エンコード・IPC・WebKit を含めない）。NFR-16 の
 //!   照合は等倍の全体（`render_cached`）のダイジェストで。
 //! - ワークロードは `kura_engine::testing::bench`（`kura-devtools bench edit` と同じもの）。ここは固定のコーデックだけで、
 //!   Linux でも回る。macOS のコーデック・ファイルの読み書き・予算の確保の経路・子プロセスのピークのメモリは bench edit。
-//! - 写真のプレビュー（NFR-11 の 24MP）は縮小の段の計画（`Engine::plan_level`）で、段 `PHOTO_LEVEL`（2）で判定し、段 1 も
+//! - 写真のプレビュー（NFR-11 の 24MP）は縮小のレベルの計画（`Engine::plan_level`）で、レベル `PHOTO_LEVEL`（2）で判定し、レベル 1 も
 //!   記録する。
 
 #![allow(
@@ -112,7 +112,7 @@ fn assert_paths_match(engine: &Engine, ed: &mut EditorPath, what: &str) {
     }
 }
 
-/// 引数を動かす（スライダー）：仮の値を出して、差分の計画と表示の経路（変わったタイルの一覧を含む）。写真は段 `level`
+/// 引数を動かす（スライダー）：仮の値を出して、差分の計画と表示の経路（変わったタイルの一覧を含む）。写真はレベル `level`
 /// （`s.level` でなければ記録だけ）。
 fn run_sweep(s: &Sweep, level: u8) {
     for threads in THREADS {
@@ -143,7 +143,7 @@ fn run_sweep(s: &Sweep, level: u8) {
         let label = if fallback {
             PHOTO_FALLBACK.to_string()
         } else if level > 0 {
-            format!("{}（段 {level}）", s.item)
+            format!("{}（レベル {level}）", s.item)
         } else {
             s.item.to_string()
         };
@@ -155,7 +155,7 @@ fn run_sweep(s: &Sweep, level: u8) {
     }
 }
 
-/// NFR-11：ドット絵 2048² の等倍・音声 5 分・写真 24MP（縮小の段 2。段 1 は記録）の引数の変更。
+/// NFR-11：ドット絵 2048² の等倍・音声 5 分・写真 24MP（縮小のレベル 2。レベル 1 は記録）の引数の変更。
 #[test]
 #[ignore]
 fn e30_preview() {
@@ -171,7 +171,7 @@ fn e30_preview() {
     }
 }
 
-/// 筆の文書を開いて、`make(i)` の要素を足す（`reset` なら 1 手ごとに測らずに取り消す）。
+/// ブラシの文書を開いて、`make(i)` の要素を足す（`reset` なら 1 操作ごとに測らずに取り消す）。
 #[allow(clippy::too_many_arguments)]
 fn run_paint(
     case: &str,
@@ -236,7 +236,7 @@ fn run_paint(
     }
 }
 
-/// NFR-12：4096² に 0・999・5 万本を描いたあとの 500 点の筆（1・8・32・64px）、筆のあとに最近傍 ×4 が続く文書、全面の
+/// NFR-12：4096² に 0・999・5 万本を描いたあとの 500 点のブラシ（1・8・32・64px）、ブラシのあとに最近傍 ×4 が続く文書、全面の
 /// 塗りつぶし（4096²。連結・全体）。
 #[test]
 #[ignore]
@@ -249,7 +249,7 @@ fn e30_stroke() {
         for size in [1u8, 8, 32, 64] {
             run_paint(
                 &format!("stroke-{prior}-{size}px"),
-                &format!("4096²・前の筆 {prior} 本・{size}px"),
+                &format!("4096²・前のストローク {prior} 本・{size}px"),
                 &g,
                 paint,
                 &canvas,

@@ -120,7 +120,7 @@ describe('画像エディタの画面', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it('上部に名前と「● 未保存」の印・「64 × 64 · PNG」・道具、下に道具の設定、右下に倍率、右に操作の並び', () => {
+  it('上部に名前と「● 未保存」のマーク・「64 × 64 · PNG」・ツール、下にツールの設定、右下に倍率、右に操作の並び', () => {
     openState();
     const { container } = render(<Editor />);
     expect(container.querySelector('[data-editor]')).not.toBeNull();
@@ -151,7 +151,7 @@ describe('画像エディタの画面', () => {
     expect(screen.getByText(t.framePosition('1', '2'))).toBeInTheDocument();
   });
 
-  it('筆の大きさの欄を空にしても 1 に戻さず、範囲の外は離したときに収める', () => {
+  it('ブラシの大きさの欄を空にしても 1 に戻さず、範囲の外は離したときに収める', () => {
     openState();
     useToolStore.setState({ tool: 'pen', size: 16 });
     render(<Editor />);
@@ -176,7 +176,7 @@ describe('画像エディタの画面', () => {
     if (status) useEditorStore.setState({ status: { ...status, dirty: false } });
     render(<Editor />);
     expect(screen.getByRole('button', { name: t.save })).toBeDisabled();
-    // 応えの来ていない手があれば押せる（未保存に数える）
+    // 応答の来ていない編集操作があれば押せる（未保存に数える）
     act(() => useEditorStore.setState({ pendingSteps: true }));
     expect(screen.getByRole('button', { name: t.save })).toBeEnabled();
     act(() => useEditorStore.setState({ pendingSteps: false }));
@@ -334,7 +334,7 @@ describe('保存の一時停止・再開・中止（▾ とボタン）', () => 
     expect(cancelJob).toHaveBeenCalledWith(21);
   });
 
-  it('進捗の分からない一時停止は「一時停止中」、再開したあと（頭から）は「保存中…」', () => {
+  it('進捗の分からない一時停止は「一時停止中」、再開したあと（先頭から）は「保存中…」', () => {
     openState();
     useEditorStore.setState({ save: { ...SAVE, state: 'paused', progress: null } });
     render(<Editor />);
@@ -434,7 +434,7 @@ describe('文言', () => {
         expect(p.unit in t.units, `${op.id}.${p.key}: ${p.unit}`).toBe(true);
       }
     }
-    // 指摘の種類をすべて並べる（種類が増えたら型の誤りになる）
+    // 指摘の種類をすべて並べる（種類が増えたら型のエラーになる）
     const codes: Record<IssueCode, true> = {
       badGraph: true,
       unknownOp: true,

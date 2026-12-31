@@ -36,9 +36,9 @@ import { useToolStore } from './image/toolStore';
 const t = ja.editor;
 
 /**
- * エディタの殻（design.md §3.1「画像エディタ」。M12 の段 5、M13 の段 6a で種類ごとの部品と分けた）：main の窓いっぱいの層
- * （シアターと同じ地・余白・角丸）。上部に閉じる・名前・道具のカプセル・「情報」・保存、表示の面の下にガラスのカプセル、
- * 左下・右下に表示の情報、右にガラスのパネル（操作・情報）。表示の面・道具・カプセル・左下と右下・「操作」は種類ごとの
+ * エディタのシェル（design.md §3.1「画像エディタ」。M12 の段 5、M13 の段 6a で種類ごとの部品と分けた）：main の窓いっぱいの層
+ * （シアターと同じ地・余白・角丸）。上部に閉じる・名前・ツールのカプセル・「情報」・保存、表示の面の下にガラスのカプセル、
+ * 左下・右下に表示の情報、右にガラスのパネル（操作・情報）。表示の面・ツール・カプセル・左下と右下・「操作」は種類ごとの
  * 部品（`EditorKindUi`）。kura:// は main の WebView だけが受けるので別窓にしない。同時に開くのは 1 件。
  */
 export function Editor() {
@@ -48,7 +48,7 @@ export function Editor() {
   const rulersVisible = useToolStore((s) => s.rulersVisible);
   const stageRef = useRef<HTMLElement>(null);
   useEditorKeys(phase !== 'closed');
-  // 開いたらフォーカスをエディタに移す（下のライブラリを Tab でたどらない。閉じたら開く前の所へ戻す）
+  // 開いたらフォーカスをエディタに移す（下のライブラリを Tab でたどらない。閉じたら開く前の箇所へ戻す）
   useEffect(() => {
     if (openId > 0) stageRef.current?.focus({ preventScroll: true });
   }, [openId]);
@@ -145,7 +145,7 @@ function saveMenu(
   ];
 }
 
-/** レシピの見本の主ボタン「レシピを保存」（⌘S。応えの来ていない手があれば待つ。M14 段 7）。 */
+/** レシピの見本の主ボタン「レシピを保存」（⌘S。応答の来ていない編集操作があれば待つ。M14 段 7）。 */
 function RecipeSaveControls() {
   const ready = useEditorStore(
     (s) => s.phase === 'open' && !s.pendingSteps && !s.sheet && !s.mlBusy && !s.lutBusy,
@@ -168,7 +168,7 @@ function RecipeSaveControls() {
   );
 }
 
-/** 主ボタン「保存」（⌘S。進捗はボタンの中。一時停止の間は「一時停止中 42%」）と ▾（このエディタで積んだ保存の操作）。 */
+/** 主ボタン「保存」（⌘S。進捗はボタンの中。一時停止の間は「一時停止中 42%」）と ▾（このエディタで投入した保存の操作）。 */
 function SaveControls({ ui }: { ui: EditorKindUi }) {
   const open = useEditorStore((s) => s.phase === 'open');
   const mlBusy = useEditorStore((s) => s.mlBusy);
@@ -235,8 +235,8 @@ function SaveControls({ ui }: { ui: EditorKindUi }) {
 }
 
 /**
- * 上部：閉じる・名前と「● 未保存」の印（と種類ごとの一行）・種類ごとの道具・右パネルの「情報」・保存。印は 2 つのエディタで
- * 同じ所に出す（ADR-232。情報の行は末尾から省略する）。
+ * 上部：閉じる・名前と「● 未保存」のマーク（と種類ごとの一行）・種類ごとのツール・右パネルの「情報」・保存。マークは 2 つのエディタで
+ * 同じ位置に出す（ADR-232。情報の行は末尾から省略する）。
  */
 function TopBar({ ui }: { ui: EditorKindUi }) {
   const item = useEditorStore((s) => s.item);

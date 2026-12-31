@@ -27,10 +27,10 @@ extern const char *kura_setup_template(const void *setup, int *coupling_restrict
 
 static int bits_mode=0;
 
-/* ---- JSON の小さな書き手 ---- */
+/* ---- JSON の小さな書き込み側 ---- */
 static int first[64]; static int is_arr[64]; static int depth=0;
 static void indent(void){ putchar('\n'); for(int i=0;i<depth;i++)fputs("  ",stdout); }
-/* 配列の中身は改行しない（オブジェクトの中のキーごとに改行する） */
+/* 配列の内容は改行しない（オブジェクトの中のキーごとに改行する） */
 static void sep(const char *key){
   if(!first[depth])putchar(',');
   first[depth]=0;

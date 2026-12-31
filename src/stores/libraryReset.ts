@@ -13,7 +13,7 @@ export function onLibraryReset(listener: () => void): () => void {
   };
 }
 
-/** 登録されている全リスナーへライブラリのリセットを知らせる。 */
+/** 登録されている全リスナーへライブラリのリセットを通知する。 */
 export function notifyLibraryReset(): void {
   for (const listener of resetListeners) listener();
 }

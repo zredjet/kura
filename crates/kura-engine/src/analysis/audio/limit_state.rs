@@ -2,9 +2,9 @@
 //! §18.8、ADR-245）。
 //!
 //! - 引数は状態に効くものだけ：しきい値（上限 − 入力の利得）・先読み・release・リンク。しきい値が同じなら（上限と入力の利得を
-//!   同じだけ動かしたときなど）表を解き直さない（直す段の上限・出力の倍率は表に入らない）。
-//! - 結果は状態の表（`audio::state::StateTable`。正規の形 `kura-state` 版 1、格子 `STATE_GRID`。状態は検出の信号ごとに
-//!   圧縮量 y の 1 語）。表は頭から順に流して作る（`run` と `stream` が同じ実装）。操作が申告するので凍結する
+//!   同じだけ動かしたときなど）表を解き直さない（修正する段の上限・出力の倍率は表に入らない）。
+//! - 結果は状態の表（`audio::state::StateTable`。正規の形 `kura-state` バージョン 1、格子 `STATE_GRID`。状態は検出の信号ごとに
+//!   圧縮量 y の 1 語）。表は先頭から順に流して作る（`run` と `stream` が同じ実装）。操作が申告するので凍結する
 //!   （`goldens-analysis/audio.limit_state/`）。
 
 use std::sync::Arc;
@@ -21,10 +21,10 @@ use crate::ops::audio::limit::{LimitParams, machine};
 use crate::shape::{Shape, ValueKind};
 use crate::value::Value;
 
-/// 表を解く手間（組の 1 チャンネル・1 フレームあたりの ns。先読み 0 ms のとき）。段 3 の実測（5 分・48 kHz ステレオ・ほぼ全体が
-/// 上限を超える入力の流し解き：独立 0.51 秒・リンク 1.06 秒・リンクで先読み 20 ms 1.14 秒）を下回らないように決めた。
+/// 表を解く計算コスト（組の 1 チャンネル・1 フレームあたりの ns。先読み 0 ms のとき）。段 3 の実測（5 分・48 kHz ステレオ・ほぼ全体が
+/// 上限を超える入力のストリーミング求解：独立 0.51 秒・リンク 1.06 秒・リンクで先読み 20 ms 1.14 秒）を下回らないように決めた。
 pub const SOLVE_NS_PER_SAMPLE: f64 = 31.0;
-/// 先読み 1 ms あたりに足す手間（ns。`run` は呼ぶたびに先読みの 2 倍ほどの窓を数え直す）。
+/// 先読み 1 ms あたりに足す計算コスト（ns。`run` は呼ぶたびに先読みの 2 倍ほどの窓を数え直す）。
 pub const SOLVE_NS_PER_LOOKAHEAD_MS: f64 = 0.2;
 
 /// 引数（状態に効くもの）。
@@ -122,7 +122,7 @@ impl Analysis for LimitState {
 
     /// 1 フレームあたり 12 + W·(k + d·先読みの ms) ns（W は組の幅：リンクならチャンネルの数、独立なら 1。組ごとに並べて解く
     /// ので、1 フレームの時間は組の幅に比例する。k は [`SOLVE_NS_PER_SAMPLE`]、d は [`SOLVE_NS_PER_LOOKAHEAD_MS`]）。この値は
-    /// エディタが手ごとに錠の中で同期に解くかの判定に使う。
+    /// エディタが編集操作ごとにロックの中で同期に解くかの判定に使う。
     fn solve_ns_per_frame(p: &LimitStateParams, input: &Shape) -> f64 {
         let Shape::Audio { rate, channels, .. } = *input else {
             return crate::analysis::DEFAULT_SOLVE_NS_PER_FRAME;
@@ -155,8 +155,8 @@ impl Analysis for LimitState {
 mod tests {
     use super::*;
 
-    /// 解く手間の見積もりは、段 3 の実測（5 分・48 kHz ステレオ・ほぼ全体が上限を超える入力の流し解き：独立 0.51 秒・リンク
-    /// 1.06 秒・リンクで先読み 20 ms 1.14 秒。docs/editing.md §18.8）を 1 フレームあたりに直した値を下回らず、1.3 倍を超えない。
+    /// 解く計算コストの見積もりは、段 3 の実測（5 分・48 kHz ステレオ・ほぼ全体が上限を超える入力のストリーミング求解：独立 0.51 秒・リンク
+    /// 1.06 秒・リンクで先読み 20 ms 1.14 秒。docs/editing.md §18.8）を 1 フレームあたりに変換した値を下回らず、1.3 倍を超えない。
     #[test]
     fn solve_estimates_cover_the_measurements() {
         let frames = 300 * 48_000u64;

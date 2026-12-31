@@ -1,21 +1,21 @@
-//! アニメの帯（IPC `item_anim_get` と kura:// の `/anim/{hash}/1`。M11 の決定 8・defaults 23。docs/design.md §3.1）。
+//! アニメのストリップ（IPC `item_anim_get` と kura:// の `/anim/{hash}/1`。M11 の決定 8・defaults 23。docs/design.md §3.1）。
 //!
-//! - 見たものだけ、その場で帯の PNG を作り、`anim/ab/<hash>-1.png` に一時ファイル（ライブラリの `staging/`）から改名して
-//!   書く。帯はキャンバスの大きさのセルを、行ごとに左から `cols` 個ずつ隙間なく並べたもの（`src/lib/asset/timeline.ts` の
+//! - 見たものだけ、その場でストリップの PNG を作り、`anim/ab/<hash>-1.png` に一時ファイル（ライブラリの `staging/`）から改名して
+//!   書く。ストリップはキャンバスの大きさのセルを、行ごとに左から `cols` 個ずつ隙間なく並べたもの（`src/lib/asset/timeline.ts` の
 //!   `stripCell` と同じ）。コマはセルの中にキャンバスの `offset` で置き、透明を保つ（RGBA8）。
 //! - 扱うもの：コマが 2 つ以上ある画像（aseprite・GIF・APNG・アニメの WebP）と、格子を設定した画像（`asset_settings` の
 //!   格子。先頭のコマをキャンバスに置き、セルを行ごとに左から切る。`sprite.split_grid` と同じ切り方）。格子があれば格子が
-//!   勝つ。
-//! - 帯の PNG の tEXt `kura-anim` に、帯の情報（キャンバス・列の数・コマの数・コマの長さ・タグ）と、作った元の鍵（格子の
-//!   設定。ファイルのコマなら `frames`）を入れる。鍵が合えば読み直さずに帯の情報を返し（「すでにあれば作らない」）、
-//!   合わなければ（格子を変えた）作り直す。格子の帯は `rev`（鍵から決める 1 以上の数）を返し、フロントは URL に
+//!   優先される。
+//! - ストリップの PNG の tEXt `kura-anim` に、ストリップの情報（キャンバス・列の数・コマの数・コマの長さ・タグ）と、作った元のキー（格子の
+//!   設定。ファイルのコマなら `frames`）を入れる。キーが合えば読み直さずにストリップの情報を返し（「すでにあれば作らない」）、
+//!   合わなければ（格子を変えた）作り直す。格子のストリップは `rev`（キーから決める 1 以上の数）を返し、フロントは URL に
 //!   `?r={rev}` を付けて WebKit のメモリのキャッシュを避ける（サムネイルの `thumbRev` と同じ）。
-//! - 上限：帯は 1 辺 [`MAX_STRIP_SIDE`]、[`MAX_STRIP_PIXELS`] 画素まで（超えたら [`AnimError::TooLarge`]）。コマは
+//! - 上限：ストリップは 1 辺 [`MAX_STRIP_SIDE`]、[`MAX_STRIP_PIXELS`] 画素まで（超えたら [`AnimError::TooLarge`]）。コマは
 //!   [`MAX_FRAMES`] まで。
-//! - ジョブにしない（利用者がその場で待つ短い表示の用意。決定 8）。呼び手が `spawn_blocking` で呼ぶ。予算は対話
+//! - ジョブにしない（利用者がその場で待つ短い表示の用意。決定 8）。呼び出し側が `spawn_blocking` で呼ぶ。予算は対話
 //!   （待たない）で、空いていなければ [`AnimError::Busy`]、全体を超えれば [`AnimError::TooLarge`]。読む・組む・書くのは
 //!   エンジンのプレビューのプールの中。
-//! - コマの長さはファイルのまま（0 もそのまま返し、フロントが 100ms にする）。格子の帯は設定のコマの長さ（なければ 0）。
+//! - コマの長さはファイルのまま（0 もそのまま返し、フロントが 100ms にする）。格子のストリップは設定のコマの長さ（なければ 0）。
 
 use std::fs::File;
 use std::io::{BufReader, Read};
@@ -42,16 +42,16 @@ use crate::{CoreError, Result};
 /// アニメのタグとその向き（kura-engine の値の型。src-tauri は kura-engine に依らないので、ここから使う）。
 pub use kura_engine::value::{AnimTag, TagDirection};
 
-/// 帯に並べるコマの数の上限（kura-engine の `Limits::max_frames` と同じ）。
+/// ストリップに並べるコマの数の上限（kura-engine の `Limits::max_frames` と同じ）。
 pub const MAX_FRAMES: u32 = 4_096;
 
-/// 帯の 1 辺の上限（画素）。
+/// ストリップの 1 辺の上限（画素）。
 pub const MAX_STRIP_SIDE: u32 = 8_192;
 
-/// 帯の画素の数の上限（16M 画素。RGBA8 で 64 MiB）。
+/// ストリップの画素の数の上限（16M 画素。RGBA8 で 64 MiB）。
 pub const MAX_STRIP_PIXELS: u64 = 16 * 1024 * 1024;
 
-/// 帯の PNG の tEXt のキーワード。
+/// ストリップの PNG の tEXt のキーワード。
 pub const STRIP_META_KEY: &str = "kura-anim";
 
 /// アニメを出せない理由。
@@ -63,7 +63,7 @@ pub enum AnimError {
     /// アニメではない（1 枚の画像で格子もない・画像でない）。
     #[error("アニメではありません（{0}）")]
     NotAnimated(String),
-    /// 帯が大きすぎる（1 辺・画素の数・メモリの予算の全体）。
+    /// ストリップが大きすぎる（1 辺・画素の数・メモリの予算の全体）。
     #[error("大きすぎるためアニメを表示できません（{0}）")]
     TooLarge(String),
     /// メモリの予算が空いていない（少し待てば通りうる）。
@@ -73,13 +73,13 @@ pub enum AnimError {
     #[error("エンジンを使えません（{0}）")]
     Unavailable(String),
     /// 読めない・書けない。
-    #[error("アニメの帯を作れませんでした（{0}）")]
+    #[error("アニメのストリップを作れませんでした（{0}）")]
     Failed(String),
     #[error(transparent)]
     Core(#[from] CoreError),
 }
 
-/// 帯の並べ方。
+/// ストリップの並べ方。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StripLayout {
     /// コマの数。
@@ -93,12 +93,12 @@ pub struct StripLayout {
 }
 
 impl StripLayout {
-    /// 帯の幅。
+    /// ストリップの幅。
     pub fn width(&self) -> u32 {
         self.cols.saturating_mul(self.cell_w)
     }
 
-    /// 帯の高さ。
+    /// ストリップの高さ。
     pub fn height(&self) -> u32 {
         self.rows.saturating_mul(self.cell_h)
     }
@@ -115,7 +115,7 @@ impl StripLayout {
     }
 }
 
-/// `frames` 個の `cell_w × cell_h` のコマを並べる帯の形。列の数は 1 辺の上限に収まる最大（コマの数まで）にして行の数を
+/// `frames` 個の `cell_w × cell_h` のコマを並べるストリップの形。列の数は 1 辺の上限に収まる最大（コマの数まで）にして行の数を
 /// 決め、その行の数で空くセルが最も少なくなるように列を詰める。上限を超えたら TooLarge。
 pub fn strip_layout(
     frames: u32,
@@ -151,36 +151,36 @@ pub fn strip_layout(
     );
     if h > u64::from(MAX_STRIP_SIDE) || w * h > MAX_STRIP_PIXELS {
         return Err(AnimError::TooLarge(format!(
-            "{frames} コマの帯が {w} × {h} になります（1 辺 {MAX_STRIP_SIDE}、{MAX_STRIP_PIXELS} 画素まで）"
+            "{frames} コマのストリップが {w} × {h} になります（1 辺 {MAX_STRIP_SIDE}、{MAX_STRIP_PIXELS} 画素まで）"
         )));
     }
     Ok(layout)
 }
 
-/// 帯の PNG に入れる帯の情報（tEXt `kura-anim` の JSON）。
+/// ストリップの PNG に入れるストリップの情報（tEXt `kura-anim` の JSON）。
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StripMeta {
-    /// この JSON の版。
+    /// この JSON のバージョン。
     pub v: u32,
-    /// 作った元の鍵（`frames` か格子の設定）。
+    /// 作った元のキー（`frames` か格子の設定）。
     pub key: String,
     pub canvas_w: u32,
     pub canvas_h: u32,
     pub cols: u32,
     pub frame_count: u32,
-    /// コマの長さ（ms。ファイルのまま。格子の帯は 0）。
+    /// コマの長さ（ms。ファイルのまま。格子のストリップは 0）。
     pub durations: Vec<u32>,
     pub tags: Vec<AnimTag>,
 }
 
-/// 帯の情報（`item_anim_get` が返すもの）。
+/// ストリップの情報（`item_anim_get` が返すもの）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct AnimInfo {
     pub hash: String,
-    /// 帯の並べ方の版（`/anim/{hash}/{版}`）。
+    /// ストリップの並べ方のバージョン（`/anim/{hash}/{バージョン}`）。
     pub version: u32,
-    /// 格子の帯なら鍵から決める 1 以上の数（URL の `?r=`）、ファイルのコマなら 0。
+    /// 格子のストリップならキーから決める 1 以上の数（URL の `?r=`）、ファイルのコマなら 0。
     pub rev: u32,
     pub canvas_w: u32,
     pub canvas_h: u32,
@@ -190,7 +190,7 @@ pub struct AnimInfo {
     pub tags: Vec<AnimTag>,
 }
 
-/// 帯を作るのに要るアイテムの情報。
+/// ストリップを作るのに要るアイテムの情報。
 #[derive(Debug, Clone, PartialEq)]
 pub struct AnimRequest {
     pub hash: String,
@@ -200,7 +200,7 @@ pub struct AnimRequest {
     pub frame_ms: Option<u32>,
 }
 
-/// アイテムの帯の元（なければ NotFound）。
+/// アイテムのストリップの元（なければ NotFound）。
 pub fn request_of(conn: &Connection, item_id: i64) -> Result<AnimRequest> {
     let mut stmt = conn.prepare_cached(
         "SELECT i.hash, i.ext, i.kind, s.grid_json, s.frame_ms
@@ -225,10 +225,10 @@ pub fn request_of(conn: &Connection, item_id: i64) -> Result<AnimRequest> {
     found.ok_or_else(|| CoreError::NotFound(format!("アイテム {item_id}")))
 }
 
-/// ファイルのコマの帯の鍵。
+/// ファイルのコマのストリップのキー。
 const FRAMES_KEY: &str = "frames";
 
-/// 作った元の鍵（ファイルのコマなら `frames`、格子なら設定。帯の画素を決めるものだけを入れる。コマの長さは入れない）。
+/// 作った元のキー（ファイルのコマなら `frames`、格子なら設定。ストリップの画素を決めるものだけを入れる。コマの長さは入れない）。
 pub fn strip_key(grid: Option<&GridSetting>) -> String {
     match grid {
         None => FRAMES_KEY.to_string(),
@@ -245,7 +245,7 @@ pub fn strip_key(grid: Option<&GridSetting>) -> String {
     }
 }
 
-/// 鍵から `rev`（ファイルのコマは 0、格子は鍵の BLAKE3 の先頭 4 バイトから決める 1 以上の数）。
+/// キーから `rev`（ファイルのコマは 0、格子はキーの BLAKE3 の先頭 4 バイトから決める 1 以上の数）。
 pub fn rev_of(key: &str) -> u32 {
     if key == FRAMES_KEY {
         return 0;
@@ -256,7 +256,7 @@ pub fn rev_of(key: &str) -> u32 {
     u32::from_le_bytes(head).max(1)
 }
 
-/// 帯の情報の JSON の版。
+/// ストリップの情報の JSON のバージョン。
 const STRIP_META_V: u32 = 1;
 
 fn failed(err: EngineError) -> AnimError {
@@ -266,7 +266,7 @@ fn failed(err: EngineError) -> AnimError {
     }
 }
 
-/// 長さ `len` の 0 の列（足りなければ TooLarge。大きさは帯の上限で決まっているが、確保の失敗で落ちない）。
+/// 長さ `len` の 0 の列（足りなければ TooLarge。大きさはストリップの上限で決まっているが、確保の失敗で落ちない）。
 fn zeroed(len: usize) -> std::result::Result<Vec<u8>, AnimError> {
     let mut v = Vec::new();
     v.try_reserve_exact(len)
@@ -295,7 +295,7 @@ fn rgba8(px: &Raster) -> std::result::Result<Vec<u8>, AnimError> {
     Ok(out)
 }
 
-/// `src`（幅 `src_w` の RGBA8）の矩形 (sx, sy, w, h) を、`dst`（幅 `dst_w`）の (dx, dy) に写す。はみ出せば Failed（落ちない）。
+/// `src`（幅 `src_w` の RGBA8）の矩形 (sx, sy, w, h) を、`dst`（幅 `dst_w`）の (dx, dy) にコピーする。はみ出せば Failed（落ちない）。
 fn blit(
     dst: &mut [u8],
     dst_w: u64,
@@ -305,7 +305,7 @@ fn blit(
     (sx, sy): (u64, u64),
     (w, h): (u64, u64),
 ) -> std::result::Result<(), AnimError> {
-    let outside = || AnimError::Failed("コマが帯の外にはみ出します".into());
+    let outside = || AnimError::Failed("コマがストリップの外にはみ出します".into());
     let row = usize::try_from(w * 4).map_err(|_| outside())?;
     for y in 0..h {
         let s = usize::try_from(((sy + y) * src_w + sx) * 4).map_err(|_| outside())?;
@@ -344,7 +344,7 @@ fn canvas_rgba(value: &Value) -> std::result::Result<(u32, u32, Vec<u8>), AnimEr
     }
 }
 
-/// コマの左上（キャンバスの中。負の値は Frames が断っている）。
+/// コマの左上（キャンバスの中。負の値は Frames が拒否している）。
 fn offset_of(f: &Frame) -> std::result::Result<(u64, u64), AnimError> {
     let bad = || AnimError::Failed("コマの位置が負です".into());
     Ok((
@@ -353,7 +353,7 @@ fn offset_of(f: &Frame) -> std::result::Result<(u64, u64), AnimError> {
     ))
 }
 
-/// 値の形（キャンバスの幅・高さ・コマの数）と格子から、帯の形とコマの数。帯の上限・アニメでないものはここで断る。
+/// 値の形（キャンバスの幅・高さ・コマの数）と格子から、ストリップの形とコマの数。ストリップの上限・アニメでないものはここで拒否する。
 fn plan(shape: &Shape, grid: Option<&GridSetting>) -> std::result::Result<StripLayout, AnimError> {
     let side = |d: Dim| {
         u32::try_from(d.max()).map_err(|_| AnimError::TooLarge(format!("{} 画素", d.max())))
@@ -401,7 +401,7 @@ fn ascii_json(text: &str) -> String {
     out
 }
 
-/// 読んだ値から帯の PNG と帯の情報を作る（同じ値と格子なら同じバイト列）。値は組んだあとすぐ手放す。
+/// 読んだ値からストリップの PNG とストリップの情報を作る（同じ値と格子なら同じバイト列）。値は組んだあとすぐ手放す。
 pub fn build_strip(
     value: Value,
     grid: Option<&GridSetting>,
@@ -409,8 +409,9 @@ pub fn build_strip(
 ) -> std::result::Result<(Vec<u8>, StripMeta), AnimError> {
     let layout = plan(&value.shape(), grid)?;
     let (sw, sh) = (u64::from(layout.width()), u64::from(layout.height()));
-    let mut strip =
-        zeroed(usize::try_from(sw * sh * 4).map_err(|_| AnimError::TooLarge("帯".into()))?)?;
+    let mut strip = zeroed(
+        usize::try_from(sw * sh * 4).map_err(|_| AnimError::TooLarge("ストリップ".into()))?,
+    )?;
     let (canvas_w, canvas_h, durations, tags) = match (&value, grid) {
         (_, Some(g)) => {
             let (w, _, src) = canvas_rgba(&value)?;
@@ -503,12 +504,12 @@ pub fn build_strip(
 
 /// PNG の先頭。
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-/// 帯の情報の tEXt として読む大きさの上限（コマの長さ 4,096 個とタグで数十 KB）。
+/// ストリップの情報の tEXt として読む大きさの上限（コマの長さ 4,096 個とタグで数十 KB）。
 const MAX_META_BYTES: u32 = 1 << 20;
 /// IDAT の前に見るチャンクの数の上限。
 const MAX_HEADER_CHUNKS: usize = 64;
 
-/// 帯の PNG から帯の情報を読む（IDAT の前の tEXt `kura-anim`。読めなければ None）。
+/// ストリップの PNG からストリップの情報を読む（IDAT の前の tEXt `kura-anim`。読めなければ None）。
 pub fn read_strip_meta(path: &Path) -> Option<StripMeta> {
     let mut file = BufReader::new(File::open(path).ok()?);
     let mut signature = [0u8; 8];
@@ -538,7 +539,7 @@ pub fn read_strip_meta(path: &Path) -> Option<StripMeta> {
     None
 }
 
-/// 帯の情報から返す情報（格子の帯のコマの長さは今の設定から）。
+/// ストリップの情報から返す情報（格子のストリップのコマの長さは今の設定から）。
 fn info_of(req: &AnimRequest, meta: StripMeta) -> AnimInfo {
     let durations = match req.grid {
         Some(_) => vec![req.frame_ms.unwrap_or(0); meta.frame_count as usize],
@@ -591,7 +592,7 @@ fn acquire(budget: &Arc<MemoryBudget>, bytes: u64) -> std::result::Result<Lease,
     }
 }
 
-/// 作るのに使うメモリの見積もり：読む間（値 + 作業領域）、組む間（値 + 帯 + キャンバス）、書く間（帯の画素 + PNG の
+/// 作るのに使うメモリの見積もり：読む間（値 + 作業領域）、組む間（値 + ストリップ + キャンバス）、書く間（ストリップの画素 + PNG の
 /// 作業領域（fast は 4 倍）+ 書いたバイト列）の最大。
 fn estimate(shape: &Shape, layout: &StripLayout, decode_work: u64) -> u64 {
     let value = shape.value_bytes();
@@ -609,7 +610,7 @@ fn estimate(shape: &Shape, layout: &StripLayout, decode_work: u64) -> u64 {
         .max(strip.saturating_mul(6))
 }
 
-/// 帯の情報を返す。帯がまだない・鍵が合わなければ作って `anim/ab/<hash>-1.png` に書く（ブロックする）。
+/// ストリップの情報を返す。ストリップがまだない・キーが合わなければ作って `anim/ab/<hash>-1.png` に書く（ブロックする）。
 pub fn get(
     engine: &EngineServices,
     layout: &Layout,
@@ -644,7 +645,7 @@ pub fn get(
     let strip = match plan(&shape, req.grid.as_ref()) {
         Ok(strip) => strip,
         Err(err) => {
-            // 格子を外して 1 枚の画像に戻ったなど：前の帯は要らない
+            // 格子を外して 1 枚の画像に戻ったなど：前のストリップは要らない
             if matches!(err, AnimError::NotAnimated(_)) && path.is_file() {
                 let _ = std::fs::remove_file(&path);
             }
@@ -671,7 +672,7 @@ pub fn get(
         cols = meta.cols,
         bytes = png.len(),
         ms = started.elapsed().as_secs_f64() * 1000.0,
-        "アニメの帯を作りました"
+        "アニメのストリップを作りました"
     );
     Ok(info_of(req, meta))
 }
@@ -794,7 +795,7 @@ mod tests {
         }
     }
 
-    /// 帯は行ごとに左から cols 個ずつ隙間なく並べる（`stripCell` と同じ）。列は 1 辺に収まる最大から、その行の数で空く
+    /// ストリップは行ごとに左から cols 個ずつ隙間なく並べる（`stripCell` と同じ）。列は 1 辺に収まる最大から、その行の数で空く
     /// セルが最も少なくなるまで詰める。
     #[test]
     fn strip_layout_fills_rows_of_cols_without_gaps() {
@@ -830,7 +831,7 @@ mod tests {
         }
     }
 
-    /// 1 辺 8,192・16M 画素・コマ 4,096 を超える帯は TooLarge。コマ 0・大きさ 0 はアニメではない。
+    /// 1 辺 8,192・16M 画素・コマ 4,096 を超えるストリップは TooLarge。コマ 0・大きさ 0 はアニメではない。
     #[test]
     fn strip_layout_refuses_strips_over_the_limits() {
         for (n, w, h) in [
@@ -929,7 +930,7 @@ mod tests {
         assert_eq!(at(&rows, w, 1, 0), [255, 0, 255, 100]);
     }
 
-    /// 同じ Frames からは同じバイト列。帯の情報は ASCII の JSON で PNG に入り、読み戻すと同じ（タグの名前の日本語も）。
+    /// 同じ Frames からは同じバイト列。ストリップの情報は ASCII の JSON で PNG に入り、読み戻すと同じ（タグの名前の日本語も）。
     #[test]
     fn the_same_frames_make_the_same_bytes_and_carry_their_meta() {
         let make = || {
@@ -974,7 +975,7 @@ mod tests {
         assert_eq!(read_strip_meta(&dir.path().join("none.png")), None);
     }
 
-    /// 格子の帯：先頭のコマのセルを行ごとに左から切って並べる（`sprite.split_grid` と同じ切り方）。コマの数で絞る。
+    /// 格子のストリップ：先頭のコマのセルを行ごとに左から切って並べる（`sprite.split_grid` と同じ切り方）。コマの数で絞る。
     #[test]
     fn grid_sheets_are_cut_into_cells_in_row_order() {
         let source = coords(5, 4);
@@ -1010,7 +1011,7 @@ mod tests {
         assert!(rev_of(&meta.key) >= 1 && rev_of(&three.key) >= 1);
         assert_ne!(rev_of(&meta.key), rev_of(&three.key));
         assert_eq!(rev_of(&strip_key(None)), 0);
-        // フレームの列にも格子を当てられる（先頭のコマをキャンバスに置いて切る）
+        // フレームの列にも格子を適用できる（先頭のコマをキャンバスに置いて切る）
         let animated = frames(
             vec![
                 (solid(2, 2, [5, 5, 5, 255]), (2, 0), 10),
@@ -1079,7 +1080,7 @@ mod tests {
         )
     }
 
-    /// 帯は 1 回だけ作り、あれば元を読まずに返す（元を壊しても返せる）。格子を変えると作り直し、格子の帯は rev と設定の
+    /// ストリップは 1 回だけ作り、あれば元を読まずに返す（元を壊しても返せる）。格子を変えると作り直し、格子のストリップは rev と設定の
     /// コマの長さを返す。一時ファイルを残さない。
     #[test]
     fn get_writes_the_strip_once_and_rebuilds_when_the_grid_changes() {
@@ -1110,7 +1111,7 @@ mod tests {
             0,
             "予算は返した"
         );
-        // 元を壊しても、帯があれば読まずに返す
+        // 元を壊しても、ストリップがあれば読まずに返す
         let source = layout.content_path(&parse_hex32(&req.hash).unwrap(), "png");
         let original = std::fs::read(&source).unwrap();
         std::fs::write(&source, b"broken").unwrap();
@@ -1128,13 +1129,13 @@ mod tests {
         std::fs::write(&source, original).unwrap();
         let cut = get(&engine, &layout, &sheet).unwrap();
         assert_eq!((cut.canvas_w, cut.frame_count, cut.cols), (4, 4, 4));
-        assert_eq!(cut.durations, [80; 4], "格子の帯は設定のコマの長さ");
+        assert_eq!(cut.durations, [80; 4], "格子のストリップは設定のコマの長さ");
         assert!(cut.rev >= 1);
         assert_eq!(
             read_strip_meta(&strip).unwrap().key,
             strip_key(sheet.grid.as_ref())
         );
-        // コマの長さだけを変えても作り直さない（帯の画素は同じ）
+        // コマの長さだけを変えても作り直さない（ストリップの画素は同じ）
         std::fs::write(&source, b"broken").unwrap();
         let slower = AnimRequest {
             frame_ms: None,
@@ -1148,7 +1149,7 @@ mod tests {
         );
     }
 
-    /// 1 枚の画像・画像でないものはアニメではない。大きすぎる帯は読む前に TooLarge、予算が空いていなければ Busy。
+    /// 1 枚の画像・画像でないものはアニメではない。大きすぎるストリップは読む前に TooLarge、予算が空いていなければ Busy。
     #[test]
     fn get_reports_not_animated_too_large_and_busy() {
         let dir = tempfile::tempdir().unwrap();
@@ -1190,7 +1191,7 @@ mod tests {
             Err(AnimError::TooLarge(_))
         ));
         assert_eq!(engine.runtime().unwrap().budget().used().unwrap(), 0);
-        // 予算の全体を超える（帯 1,024 × 1,024 の 6 倍 > 4 MiB）
+        // 予算の全体を超える（ストリップ 1,024 × 1,024 の 6 倍 > 4 MiB）
         let big = frames(
             vec![
                 (solid(512, 1_024, [1, 1, 1, 255]), (0, 0), 10),
@@ -1219,7 +1220,7 @@ mod tests {
         assert!(get(&engine, &layout, &anim).is_ok());
     }
 
-    /// aseprite（タグとコマの長さ）とアニメの WebP（他のツールで作ったフィクスチャ）も、ファイルから帯にできる。
+    /// aseprite（タグとコマの長さ）とアニメの WebP（他のツールで作ったフィクスチャ）も、ファイルからストリップにできる。
     #[test]
     fn get_reads_aseprite_tags_and_animated_webp() {
         use kura_engine::testfiles::{AseCel, AseFrame, AseLayer, FileGen};
@@ -1305,7 +1306,7 @@ mod tests {
         assert!(layout.anim_path(&info.hash).is_file());
     }
 
-    /// アイテムの帯の元：ハッシュ・拡張子・種類と、格子・コマの長さの設定。
+    /// アイテムのストリップの元：ハッシュ・拡張子・種類と、格子・コマの長さの設定。
     #[test]
     fn request_of_reads_the_item_and_its_grid() {
         let conn = test_conn();
@@ -1333,7 +1334,7 @@ mod tests {
     }
 
     /// 測る（`cargo test --release -p kura-core measure_anim -- --ignored --nocapture`）：GIF・APNG・アニメの WebP と
-    /// 格子のシート、上限いっぱいの帯を、最初（読む・組む・書く）と 2 回目（帯の情報だけを読む）で。
+    /// 格子のシート、上限いっぱいのストリップを、最初（読む・組む・書く）と 2 回目（ストリップの情報だけを読む）で。
     #[test]
     #[ignore = "時間を測るだけ（release で回す）"]
     fn measure_anim() {
@@ -1351,7 +1352,7 @@ mod tests {
             .generate()
             .unwrap()
         };
-        // 透明の地に、コマごとに位置と色の違う四角（ドット絵のスプライトらしいもの。書き手はキャンバスいっぱいのコマだけ）
+        // 透明の地に、コマごとに位置と色の違う四角（ドット絵のスプライトらしいもの。書き込み側はキャンバスいっぱいのコマだけ）
         let sprite = |n: u32, cell: u32| -> Value {
             frames(
                 (0..n)
@@ -1402,7 +1403,7 @@ mod tests {
                 None,
             ),
         ];
-        // アニメの WebP はエンジンに書き手がない（読むだけ）ので測っていない
+        // アニメの WebP はエンジンに書き込み側がない（読むだけ）ので測っていない
         for (b, (what, format, value, grid)) in (1u8..).zip(cases) {
             let (bytes, _) =
                 match CodecSet::pinned().encode_bytes(&value, format, &json!({}), &NoMonitor) {
@@ -1434,7 +1435,7 @@ mod tests {
                 .map(|m| m.len())
                 .unwrap_or(0);
             eprintln!(
-                "{what}: 元 {} バイト、最初 {first_ms:.1} ms、2 回目 {second_ms:.2} ms、帯 {strip} バイト、{:?}",
+                "{what}: 元 {} バイト、最初 {first_ms:.1} ms、2 回目 {second_ms:.2} ms、ストリップ {strip} バイト、{:?}",
                 bytes.len(),
                 info.as_ref()
                     .map(|i| (i.frame_count, i.cols, i.canvas_w, i.canvas_h))

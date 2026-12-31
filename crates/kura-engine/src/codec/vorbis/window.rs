@@ -4,7 +4,7 @@
 //!
 //! - `_vorbis_window_get`（window.c:2133–2135）：`vwin[n]`（n は `ov_ilog(blocksize) - 7`、64〜8192 の 8 通り）。表は
 //!   `vorbis_tables::VWIN64`〜`VWIN8192`（window.c の float の定数をそのまま。**計算で作らない**：照合用の C は表の値を使う）。
-//! - `_vorbis_apply_window`（window.c:2137–2261）の SSE でない枝（2247–2259）：
+//! - `_vorbis_apply_window`（window.c:2137–2261）の SSE でないブランチ（2247–2259）：
 //!   `lW = W ? lW : 0`、`nW = W ? nW : 0`。`leftbegin = n/4 - ln/4`、`leftend = leftbegin + ln/2`、
 //!   `rightbegin = n/2 + n/4 - rn/4`、`rightend = rightbegin + rn/2`（long の整数の割り算）。
 //!   `[0, leftbegin)` を 0、`[leftbegin, leftend)` に `windowLW[p]` を掛ける（p は 0 から増える）、
@@ -12,7 +12,7 @@
 //!
 //! # 移さないもの
 //!
-//! SSE の枝（2158–2246）。
+//! SSE のブランチ（2158–2246）。
 //!
 //! # 型の対応
 //!
@@ -37,10 +37,10 @@ pub(crate) fn vorbis_window_get(n: i32) -> &'static [f32] {
         .unwrap_or(&[])
 }
 
-/// `_vorbis_apply_window`（window.c:2137–2261。SSE でない枝 2247–2259）。
+/// `_vorbis_apply_window`（window.c:2137–2261。SSE でないブランチ 2247–2259）。
 ///
 /// `W`・`lW`・`nW` は 0 か 1（C は `blocksizes[W]` の添字に使う）。窓の表の長さ・`d` の長さが食い違う（C では範囲の外の
-/// 読み書き。`_vds_shared_init` が確かめた大きさでは起きない）ときは、届く所までだけ掛ける（panic しない）。
+/// 読み書き。`_vds_shared_init` が確認した大きさでは起きない）ときは、届く箇所までだけ掛ける（panic しない）。
 pub(crate) fn vorbis_apply_window(
     d: &mut [f32],
     winno: &[i32; 2],
@@ -122,7 +122,7 @@ mod tests {
         assert!(vorbis_window_get(8).is_empty());
     }
 
-    /// 長い窓の両隣が短いとき（transition）の形：外側は 0、短い窓の傾きが真ん中に来る。短い窓では前後を見ない。
+    /// 長い窓の両隣が短いとき（transition）の形：外側は 0、短い窓の傾きが中央に来る。短い窓では前後を見ない。
     #[test]
     fn apply_window_shapes() {
         let bs = [256_i64, 2048];

@@ -1,24 +1,24 @@
-//! プロジェクトの照らし直しの時間（`bench project --library <kuralib> --out <dir> [--files N] [--bytes B] [--matched N]
+//! プロジェクトの再照合の時間（`bench project --library <kuralib> --out <dir> [--files N] [--bytes B] [--matched N]
 //! [--runs N] [--json <file>]`。M15 段 8）。
 //!
-//! 1. `--out` に合成の Godot のプロジェクトを作る（もうあって、同じ大きさで作ったものなら使い直す）：照らす素材のファイルを
-//!    `--files` 個（既定 2 万）、合わせて約 `--bytes`（既定 4 GB）。中身はどれも ChaCha8 の乱数（どれも違う）で、大きさは
+//! 1. `--out` に合成の Godot のプロジェクトを作る（もうあって、同じ大きさで作ったものなら使い直す）：照合する素材のファイルを
+//!    `--files` 個（既定 2 万）、合わせて約 `--bytes`（既定 4 GB）。内容はどれも ChaCha8 の乱数（どれも違う）で、大きさは
 //!    16 KiB〜2 MiB の対数一様の重みを、合計が `--bytes` になるように縮める（既定の 2 万・4 GB では約 7.5 KiB〜0.94 MiB、
-//!    中央値 約 84 KiB）。中身は固定の種と順番で決まる。うち `--matched` 個（既定は 4 分の 1。
-//!    `library_assets/` の下）は、同じハッシュのアイテムをライブラリに足して（なければ）、照らすと結び付くようにする
-//!    （`seed` の実ファイルは共通のひな形で、アイテムのハッシュと中身が合わないので写しでは結び付かない）。Godot と同じく
-//!    素材ごとに `.import` の添えファイル（照らさない形式）を置き、照らさないキャッシュ（`.godot/imported/`）も置く。
-//! 2. 前の回の照らし直しのジョブが待ち・一時停止のまま残っていれば中止し、ライブラリにプロジェクトを登録し（登録済みなら
-//!    使い直す）、前の行を消して、照らし直しのジョブ（アプリと同じ `ProjectHandler`。ほかの種類のジョブは動かさない）を
-//!    次の順に回す：初めての照らし（全部ハッシュ）、続けて変わっていない照らし直しを `--runs` 回、素材のうち結び付かない
-//!    ものの 1% を同じ大きさの別の中身に書き換えたあとの照らし直し。時間はジョブを積んでから終わる（Done）まで。
-//! 3. 数え方を確かめ（どの回も照らした数・結び付いた数が合い、ハッシュした数が全部・0・書き換えた数）、結果を 1 行の JSON で
+//!    中央値 約 84 KiB）。内容は固定のシードと順番で決まる。うち `--matched` 個（既定は 4 分の 1。
+//!    `library_assets/` の下）は、同じハッシュのアイテムをライブラリに足して（なければ）、照合すると結び付くようにする
+//!    （`seed` の実ファイルは共通のひな形で、アイテムのハッシュと内容が合わないのでコピーでは結び付かない）。Godot と同じく
+//!    素材ごとに `.import` の添えファイル（照合しない形式）を置き、照合しないキャッシュ（`.godot/imported/`）も置く。
+//! 2. 前の回の再照合のジョブが待ち・一時停止のまま残っていれば中止し、ライブラリにプロジェクトを登録し（登録済みなら
+//!    使い直す）、前の行を消して、再照合のジョブ（アプリと同じ `ProjectHandler`。ほかの種類のジョブは動かさない）を
+//!    次の順に回す：初めての照合（全部ハッシュ）、続けて変わっていない再照合を `--runs` 回、素材のうち結び付かない
+//!    ものの 1% を同じ大きさの別の内容に書き換えたあとの再照合。時間はジョブを投入してから終わる（Done）まで。
+//! 3. 数え方を確認し（どの回も照合した数・結び付いた数が合い、ハッシュした数が全部・0・書き換えた数）、結果を 1 行の JSON で
 //!    出す（`--json` があれば追記する。合わなければ `"ok": false` と問題を入れて書いたうえで失敗にする）。
 //!
-//! 初めての照らしは、作った直後か直前の回で読んだファイルをページキャッシュから読み、変わっていない照らし直しはファイルの
+//! 初めての照合は、作った直後か直前の回で読んだファイルをページキャッシュから読み、変わっていない再照合はファイルの
 //! メタデータもキャッシュに乗った状態で測る（冷えた読み取りは測らない。`purge` は管理者が要る。JSON の `reused` で使い直しの
 //! 回を見分ける）。ライブラリは自分で用意する（`seed --items 100000 --out …`）。利用者の本物のライブラリは渡さない（プロジェクトの
-//! 登録と照らしの行、結び付けるアイテムを書く）。`--out` は相対パスでもよい（登録は正規化した絶対パスで行う）。
+//! 登録と照合の行、結び付けるアイテムを書く）。`--out` は相対パスでもよい（登録は正規化した絶対パスで行う）。
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -38,10 +38,10 @@ use serde_json::{Value as J, json};
 const USAGE: &str = "使い方: kura-devtools bench project --library <kuralib> --out <dir> [--files N] [--bytes B] \
                      [--matched N] [--runs N] [--json <file>]";
 
-/// 作ったプロジェクトの印（作ったときの大きさ。同じなら使い直す）。
+/// 作ったプロジェクトのフラグ（作ったときの大きさ。同じなら使い直す）。
 const MARKER: &str = ".kura-bench-project.json";
 
-/// 乱数の中身の素材（置くフォルダ・拡張子・重み）。どれも取り込める形式（`classify` で確かめる）。
+/// 乱数の内容の素材（置くフォルダ・拡張子・重み）。どれも取り込める形式（`classify` で確認する）。
 const KINDS: [(&str, &str, u32); 9] = [
     ("sprites", "png", 50),
     ("sprites", "webp", 5),
@@ -54,11 +54,11 @@ const KINDS: [(&str, &str, u32); 9] = [
     ("models", "glb", 3),
 ];
 
-/// 乱数の中身の大きさの範囲（対数一様。あとで合計を揃える）。
+/// 乱数の内容の大きさの範囲（対数一様。あとで合計を揃える）。
 const MIN_SIZE: f64 = 16.0 * 1024.0;
 const MAX_SIZE: f64 = 2.0 * 1024.0 * 1024.0;
 
-/// 照らさないキャッシュ（`.godot/imported/`）に置くファイルの数。
+/// 照合しないキャッシュ（`.godot/imported/`）に置くファイルの数。
 const CACHE_FILES: usize = 1_000;
 
 struct Opts {
@@ -115,7 +115,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
     let library = Arc::new(Library::open(&opts.library).map_err(|e| e.to_string())?);
-    // 照らし直しのジョブは登録したプロジェクトを全部照らすので、ほかのプロジェクトがあると数も時間も混ざる（作る前に断る）
+    // 再照合のジョブは登録したプロジェクトを全部照合するので、ほかのプロジェクトがあると数も時間も混ざる（作る前に拒否する）
     let out_now = opts.out.canonicalize().ok();
     let others: Vec<String> = library
         .db()
@@ -127,7 +127,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .collect();
     if !others.is_empty() {
         return Err(format!(
-            "このライブラリにはほかのプロジェクトが登録されています（照らし直しは全部を照らすので測れません。計測用のライブラリを使ってください）: {}",
+            "このライブラリにはほかのプロジェクトが登録されています（再照合は全部を照合するので測れません。計測用のライブラリを使ってください）: {}",
             others.join(", ")
         ));
     }
@@ -154,7 +154,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         sink,
     )
     .map_err(|e| e.to_string())?;
-    // 前の回の照らし直しのジョブが待ち・一時停止のまま残っていれば中止する（残っていると、積もうとしても積めない）
+    // 前の回の再照合のジョブが待ち・一時停止のまま残っていれば中止する（残っていると、投入しようとしても投入できない）
     let leftover = jobs
         .list(&JobFilter {
             kinds: vec![JobKind::Project],
@@ -168,7 +168,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let id = register(&library, &opts.out)?;
     jobs.start().map_err(|e| e.to_string())?;
     if !jobs.wait_idle(Duration::from_secs(600)) {
-        return Err("前の照らし直しのジョブが 10 分待っても終わりませんでした".into());
+        return Err("前の再照合のジョブが 10 分待っても終わりませんでした".into());
     }
 
     let (first_ms, first) = scan(&jobs)?;
@@ -177,18 +177,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
         files = first.files,
         hashed = first.hashed,
         matched = first.matched,
-        "初めての照らし"
+        "初めての照合"
     );
     let mut unchanged = Vec::new();
     let mut unchanged_results = Vec::new();
     for n in 0..opts.runs {
         let (ms, r) = scan(&jobs)?;
-        tracing::info!(
-            run = n + 1,
-            ms,
-            hashed = r.hashed,
-            "変わっていない照らし直し"
-        );
+        tracing::info!(run = n + 1, ms, hashed = r.hashed, "変わっていない再照合");
         unchanged.push(ms);
         unchanged_results.push(r);
     }
@@ -198,7 +193,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         changed,
         ms = changed_ms,
         hashed = after.hashed,
-        "書き換えたあとの照らし直し"
+        "書き換えたあとの再照合"
     );
 
     let rows = library
@@ -256,7 +251,7 @@ fn round(ms: f64) -> f64 {
     (ms * 10.0).round() / 10.0
 }
 
-/// 数え方が合っているか（合わない回は測りとして使えない）。どの回も照らした数は素材の数、結び付いた数は `--matched` と等しく、
+/// 数え方が合っているか（合わない回は計測として使えない）。どの回も照合した数は素材の数、結び付いた数は `--matched` と等しく、
 /// ハッシュした数は初めては全部・変わっていない回は 0・書き換えたあとは書き換えた数。合わないことの一覧を返す。
 fn check(
     made: &Made,
@@ -271,16 +266,16 @@ fn check(
     let mut expect = |label: &str, r: &ScanResult, hashed: u64| {
         if (r.files, r.hashed, r.matched) != (files, hashed, matched) {
             wrong.push(format!(
-                "{label}：照らした {}・ハッシュ {}・一致 {}（{files}・{hashed}・{matched} のはず）",
+                "{label}：照合した {}・ハッシュ {}・一致 {}（{files}・{hashed}・{matched} のはず）",
                 r.files, r.hashed, r.matched
             ));
         }
     };
-    expect("初めての照らし", first, files);
+    expect("初めての照合", first, files);
     for (n, r) in unchanged.iter().enumerate() {
-        expect(&format!("変わっていない照らし直し {}", n + 1), r, 0);
+        expect(&format!("変わっていない再照合 {}", n + 1), r, 0);
     }
-    expect("書き換えたあとの照らし直し", after, changed as u64);
+    expect("書き換えたあとの再照合", after, changed as u64);
     wrong
 }
 
@@ -291,12 +286,12 @@ fn item_count(library: &Library) -> Result<i64, String> {
         .map_err(|e| e.to_string())
 }
 
-/// 照らし直しのジョブを 1 本積み、終わるまで待つ（ジョブを積んでから Done まで。ほかの種類のジョブは見ない）。
+/// 再照合のジョブを 1 件投入し、終わるまで待つ（ジョブを投入してから Done まで。ほかの種類のジョブは見ない）。
 fn scan(jobs: &JobManager) -> Result<(f64, ScanResult), String> {
     let started = Instant::now();
     let id = project::queue_scan(jobs)
         .map_err(|e| e.to_string())?
-        .ok_or("照らし直しのジョブがもう積まれています")?;
+        .ok_or("再照合のジョブがもう投入されています")?;
     loop {
         let record = jobs.get(id).map_err(|e| e.to_string())?;
         match record.state {
@@ -309,7 +304,7 @@ fn scan(jobs: &JobManager) -> Result<(f64, ScanResult), String> {
             }
             JobState::Failed | JobState::Canceled => {
                 return Err(format!(
-                    "照らし直しが終わりませんでした：{:?} {:?}",
+                    "再照合が終わりませんでした：{:?} {:?}",
                     record.error_code, record.message
                 ));
             }
@@ -322,7 +317,7 @@ fn scan(jobs: &JobManager) -> Result<(f64, ScanResult), String> {
     }
 }
 
-/// プロジェクトを登録する（同じ場所が登録済みなら使い直す）。前の回の行は消す（初めての照らしで全部ハッシュする）。
+/// プロジェクトを登録する（同じ場所が登録済みなら使い直す）。前の回の行は消す（初めての照合で全部ハッシュする）。
 fn register(library: &Library, out: &Path) -> Result<i64, String> {
     let existing = library
         .db()
@@ -361,16 +356,16 @@ fn register(library: &Library, out: &Path) -> Result<i64, String> {
 
 /// 作ったプロジェクト。
 struct Made {
-    /// 素材のファイル（ルートからの相対。ライブラリの写しは前、乱数の中身は後ろ）。
+    /// 素材のファイル（ルートからの相対。ライブラリのコピーは前、乱数の内容は後ろ）。
     files: Vec<String>,
     root: PathBuf,
-    /// うちライブラリの写しの数。
+    /// うちライブラリのコピーの数。
     matched: usize,
     bytes: u64,
     reused: bool,
 }
 
-/// 合成の Godot のプロジェクトを作る（印が同じ大きさなら、置いたファイルの一覧を作り直して使い直す）。
+/// 合成の Godot のプロジェクトを作る（フラグが同じ大きさなら、置いたファイルの一覧を作り直して使い直す）。
 fn make_project(opts: &Opts, library: &Library, matched_want: usize) -> Result<Made, String> {
     let want = json!({"files": opts.files, "bytes": opts.bytes, "matched": matched_want});
     let marker = opts.out.join(MARKER);
@@ -418,7 +413,7 @@ fn make_project(opts: &Opts, library: &Library, matched_want: usize) -> Result<M
     let mut files = Vec::with_capacity(opts.files);
     let mut bytes = 0u64;
 
-    // 乱数の中身（大きさは対数一様の重みを、合計に揃える）。前の `matched_want` 個はアイテムを足して結び付ける
+    // 乱数の内容（大きさは対数一様の重みを、合計に揃える）。前の `matched_want` 個はアイテムを追加して結び付ける
     let mut rng = ChaCha8Rng::seed_from_u64(0x6b75_7261_5f70_726a);
     let mut items: Vec<(String, String, u64)> = Vec::with_capacity(matched_want);
     let rest = opts.files;
@@ -464,7 +459,7 @@ fn make_project(opts: &Opts, library: &Library, matched_want: usize) -> Result<M
         files.push(rel);
     }
 
-    // 照らさないキャッシュ
+    // 照合しないキャッシュ
     let mut small = [0u8; 4096];
     for i in 0..CACHE_FILES {
         rng.fill_bytes(&mut small);
@@ -483,8 +478,8 @@ fn make_project(opts: &Opts, library: &Library, matched_want: usize) -> Result<M
     })
 }
 
-/// 結び付ける素材と同じハッシュのアイテムを足す（同じハッシュのアイテムがあれば足さない）。実ファイルは置かない
-/// （照らしは DB のハッシュだけを見る）。1 つの書き込みでまとめて足す。
+/// 結び付ける素材と同じハッシュのアイテムを追加する（同じハッシュのアイテムがあれば足さない）。実ファイルは置かない
+/// （照合は DB のハッシュだけを見る）。1 つの書き込みでまとめて足す。
 fn ensure_items(library: &Library, items: &[(String, String, u64)]) -> Result<(), String> {
     let rows: Vec<(Vec<u8>, String, &'static str, i64)> = items
         .iter()
@@ -516,14 +511,14 @@ fn ensure_items(library: &Library, items: &[(String, String, u64)]) -> Result<()
         .map_err(|e| e.to_string())
 }
 
-/// Godot の `.import` の添えファイル（照らさない形式。歩くときに見て飛ばす分）。
+/// Godot の `.import` の添えファイル（照合しない形式。歩くときに見てスキップするもの）。
 fn import_sidecar(rel: &str) -> String {
     format!(
         "[remap]\n\nimporter=\"texture\"\ntype=\"CompressedTexture2D\"\n\n[deps]\n\nsource_file=\"res://{rel}\"\n"
     )
 }
 
-/// 乱数の中身の素材のうち `n` 個を、同じ大きさの別の中身に書き換える（更新時刻も変わる）。書き換えた数を返す。
+/// 乱数の内容の素材のうち `n` 個を、同じ大きさの別の内容に書き換える（更新時刻も変わる）。書き換えた数を返す。
 fn rewrite_some(made: &Made, n: usize) -> Result<usize, String> {
     let random = &made.files[made.matched..];
     if random.is_empty() {

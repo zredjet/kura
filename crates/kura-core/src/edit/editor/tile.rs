@@ -1,11 +1,11 @@
 //! エディタの表示のタイルを配る（kura:// の `/edit/{session}/{rev}/{level}/{frame}/{tx}/{ty}`。docs/editing.md §12.13、
 //! docs/architecture.md §4）。
 //!
-//! - 応えるのは、エディタが表示した今か直前の表示（`published`）と rev・段が同じで、そのタイルが有効なときだけ（ほかは 404）。
-//!   描いている途中の錠を待たない（表示を写して読む。タイルは `Arc` で共有しているので写すのは軽い）。
-//! - (session, rev, 段, フレーム, タイル) の中身は変わらない（rev はセッションの中で中身ごとに振る）ので、長く覚えてよい
+//! - 応答するのは、エディタが表示した今か直前の表示（`published`）と rev・レベルが同じで、そのタイルが有効なときだけ（ほかは 404）。
+//!   描いている途中のロックを待たない（表示をコピーして読む。タイルは `Arc` で共有しているのでコピーするのは軽い）。
+//! - (session, rev, レベル, フレーム, タイル) の内容は変わらない（rev はセッションの中で内容ごとに振る）ので、長く保持してよい
 //!   （`Cache-Control: immutable`。src-tauri が付ける）。
-//! - 中身はどの画素の形式でも RGBA8（ストレート。16 ビットは四捨五入、パレットは色に）。非圧縮（行を詰めた `w × h × 4`。
+//! - 内容はどの画素の形式でも RGBA8（ストレート。16 ビットは四捨五入、パレットは色に）。非圧縮（行を詰めた `w × h × 4`。
 //!   `w`・`h` はタイルの大きさで、右端・下端のタイルは小さい）か PNG（`.png`。速い圧縮）。どちらにするかは段 5 で WebKit で
 //!   測って決める。
 
@@ -23,7 +23,7 @@ use super::TILE;
 use super::view::{DisplayColorSpace, display_color_space_with_working};
 use crate::edit::EngineServices;
 
-/// タイルの中身の形。
+/// タイルの内容の形。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TileFormat {
     /// 行を詰めた RGBA8（非圧縮）。
@@ -66,7 +66,7 @@ pub struct SelectionTileRequest<'a> {
     pub ty: u32,
 }
 
-/// 確定済みマスク枝タイルの要求（M21 段 4・段 6。`/edit/{session}/mask/{key}/{level}/{tx}/{ty}`）。
+/// 確定済みマスクブランチタイルの要求（M21 段 4・段 6。`/edit/{session}/mask/{key}/{level}/{tx}/{ty}`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MaskTileRequest<'a> {
     pub session: &'a str,
@@ -89,13 +89,13 @@ pub struct LayerTileRequest<'a> {
 /// タイルを返せない理由。
 #[derive(Debug, thiserror::Error)]
 pub enum TileError {
-    /// エディタ・表示・タイルがない（閉じた・古い rev や段・有効でないタイル）。
+    /// エディタ・表示・タイルがない（閉じた・古い rev やレベル・有効でないタイル）。
     #[error("タイルがありません: {0}")]
     NotFound(String),
     /// エンジンを使えない。
     #[error("エンジンを使えません: {0}")]
     Unavailable(String),
-    /// 中身を作れない。
+    /// 内容を作れない。
     #[error("タイルを作れません: {0}")]
     Failed(String),
 }
@@ -184,7 +184,7 @@ fn serve_value(
         TileFormat::Png => {
             let runtime = engine
                 .runtime_if_built()
-                .ok_or_else(|| TileError::Unavailable("実行の場がありません".into()))?;
+                .ok_or_else(|| TileError::Unavailable("実行コンテキストがありません".into()))?;
             let codecs = editor.codecs();
             let icc_arc = value.image_meta().and_then(|m| m.icc.clone());
             let tile_icc = if display_color_space_with_working(
@@ -228,7 +228,9 @@ pub fn serve(engine: &EngineServices, req: &TileRequest<'_>) -> Result<Vec<u8>, 
         .ok_or_else(|| TileError::NotFound(format!("エディタ {}", req.session)))?;
     let (value, working) = editor
         .published_value_with_wcs(req.rev, req.level)
-        .ok_or_else(|| TileError::NotFound(format!("rev {}・段 {} の表示", req.rev, req.level)))?;
+        .ok_or_else(|| {
+            TileError::NotFound(format!("rev {}・レベル {} の表示", req.rev, req.level))
+        })?;
     serve_value(
         engine,
         &editor,
@@ -251,7 +253,7 @@ pub fn serve_compare(
         .published_compare_tile_with_wcs(req.key, req.level, req.frame, req.tx, req.ty)
         .ok_or_else(|| {
             TileError::NotFound(format!(
-                "比較 {}・段 {}・タイル {},{} の表示",
+                "比較 {}・レベル {}・タイル {},{} の表示",
                 req.key, req.level, req.tx, req.ty
             ))
         })?;
@@ -332,7 +334,7 @@ fn tile_mask_gray8(
 }
 
 /// 選択範囲マスクのタイルを返す（M21 段 4。`/edit/{session}/selection/{gen}/{level}/{tx}/{ty}`）。
-/// 描いている途中の錠（`Editor::state`）を待たず、公開置き場（`Published`）だけから生 `Gray8` を返す。
+/// 描いている途中のロック（`Editor::state`）を待たず、公開ストア（`Published`）だけから生 `Gray8` を返す。
 pub fn serve_selection(
     engine: &EngineServices,
     req: &SelectionTileRequest<'_>,
@@ -344,14 +346,14 @@ pub fn serve_selection(
         .published_selection_value(req.generation, req.level)
         .ok_or_else(|| {
             TileError::NotFound(format!(
-                "選択範囲 世代 {}・段 {}",
+                "選択範囲 世代 {}・レベル {}",
                 req.generation, req.level
             ))
         })?;
     tile_mask_gray8(&value, req.tx, req.ty)
 }
 
-/// 確定済みマスク枝プレビューのタイルを返す（M21 段 4・段 6。`/edit/{session}/mask/{key}/{level}/{tx}/{ty}`）。
+/// 確定済みマスクブランチプレビューのタイルを返す（M21 段 4・段 6。`/edit/{session}/mask/{key}/{level}/{tx}/{ty}`）。
 pub fn serve_mask(
     engine: &EngineServices,
     req: &MaskTileRequest<'_>,
@@ -361,12 +363,12 @@ pub fn serve_mask(
         .ok_or_else(|| TileError::NotFound(format!("エディタ {}", req.session)))?;
     let value = editor
         .published_mask_value(req.key, req.level)
-        .ok_or_else(|| TileError::NotFound(format!("マスク {}・段 {}", req.key, req.level)))?;
+        .ok_or_else(|| TileError::NotFound(format!("マスク {}・レベル {}", req.key, req.level)))?;
     tile_mask_gray8(&value, req.tx, req.ty)
 }
 
 /// レイヤーサムネイルのタイルを返す（M22 段 2。`/edit/{session}/layer/{key}/{level}/{tx}/{ty}`）。
-/// 描いている途中の錠（`Editor::state`）を待たず、公開 LRU（`Published.layer_thumbs`）だけから生 RGBA8 を返す。
+/// 描いている途中のロック（`Editor::state`）を待たず、公開 LRU（`Published.layer_thumbs`）だけから生 RGBA8 を返す。
 /// アルファ付き形式（または透過パレット 0 の `Indexed8`）の全透明タイルは 404 を返すが、
 /// 不透明形式（`Rgb*` / `Gray*`）の `Tile::Zero` は不透明黒 `[0, 0, 0, 255]` の 200 応答を返す。
 pub fn serve_layer(
@@ -379,7 +381,10 @@ pub fn serve_layer(
     let value = editor
         .published_layer_thumb_value(req.key, req.level)
         .ok_or_else(|| {
-            TileError::NotFound(format!("レイヤーサムネイル {}・段 {}", req.key, req.level))
+            TileError::NotFound(format!(
+                "レイヤーサムネイル {}・レベル {}",
+                req.key, req.level
+            ))
         })?;
     let missing = || TileError::NotFound(format!("レイヤータイル {},{}", req.tx, req.ty));
     let fmt = value.format().unwrap_or(PixelFormat::Rgba8);

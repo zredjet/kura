@@ -69,7 +69,7 @@ function cancelFrame(frame: { current: number | null }): void {
   frame.current = null;
 }
 
-/** 1 フレームに 1 回にまとめる口（rAF がなければすぐ）。 */
+/** 1 フレームに 1 回にまとめる関数（rAF がなければすぐ）。 */
 function schedule(cb: () => void): number | null {
   if (typeof requestAnimationFrame === 'function') {
     return requestAnimationFrame(cb);
@@ -108,7 +108,7 @@ export function useScrub({
     }
   }
 
-  // 無効になった（操作非表示へ入ったなど）：進行中のドラッグを捨て、終わりだけ知らせる（ADR-274）
+  // 無効になった（操作非表示へ入ったなど）：進行中のドラッグを捨て、終わりだけ通知する（ADR-274）
   useEffect(() => {
     if (!enabled && drag.current !== null) {
       drag.current = null;
@@ -117,7 +117,7 @@ export function useScrub({
     }
   }, [enabled]);
 
-  // アイテムが替わった：そのドラッグを捨て、終わりだけ知らせる
+  // アイテムが替わった：そのドラッグを捨て、終わりだけ通知する
   useEffect(() => {
     const d = drag.current;
     if (d && d.key !== resetKey) {
@@ -127,7 +127,7 @@ export function useScrub({
     }
   }, [resetKey]);
 
-  // 外れた：まとめていたシークを取り消し、ドラッグ中なら終わりを知らせる
+  // 外れた：まとめていたシークを取り消し、ドラッグ中なら終わりを通知する
   useEffect(
     () => () => {
       cancelFrame(frame);

@@ -25,7 +25,7 @@ use super::{ChainTarget, LayerInterpolation, LayerKind, LayerMode, LayerSummary,
 use crate::edit::editor::EditorError;
 use crate::edit::editor::view::shape_size;
 
-/// 鎖の出口の接続先（親出力または親合流ノードの入力ポート）。
+/// チェーンの出口の接続先（親出力または親合流ノードの入力ポート）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ChainExit {
     Output(OutputId),
@@ -56,10 +56,10 @@ pub(in crate::edit) struct ParsedLayer {
     #[allow(dead_code)]
     pub(super) clip_blank: Option<NodeId>,
     pub(super) clip_place: Option<NodeId>,
-    /// 画素／画像／文字／図形／分離グループの枝出力ポート（`layer.effects` があればその出力）と、それを受ける `(ノード, ポート添字)`。
+    /// 画素／画像／文字／図形／分離グループのブランチ出力ポート（`layer.effects` があればその出力）と、それを受ける `(ノード, ポート添字)`。
     pub(in crate::edit) branch_tail: Option<PortRef>,
     pub(in crate::edit) branch_consumer: Option<(NodeId, usize)>,
-    /// レイヤー本体（`layer.effects` より上流）の枝出力ポートと接続先。
+    /// レイヤー本体（`layer.effects` より上流）のブランチ出力ポートと接続先。
     /// 変形・拡大縮小・描画・ゆがみは常にここへ挿入し、`layer.effects` の上流に保つ（M25 段 4）。
     pub(in crate::edit) content_tail: Option<PortRef>,
     pub(in crate::edit) content_consumer: Option<(NodeId, usize)>,
@@ -73,20 +73,20 @@ pub(in crate::edit) struct ParsedLayer {
     pub(in crate::edit) op_name: Option<String>,
     /// マスク入力ポート（`layer.blend` の 2 または `mask.fill`/`mask.erase` の 1）。
     pub(in crate::edit) mask_port: Option<PortRef>,
-    /// 枝末尾の有効・排他 `image.resize` ノード ID と補間種別。
+    /// ブランチ末尾の有効・排他 `image.resize` ノード ID と補間種別。
     pub(in crate::edit) resize_node: Option<NodeId>,
     pub(super) interpolation: Option<LayerInterpolation>,
-    /// 枝末尾の有効・排他 `image.transform` ノード ID（M24 段 4）。
+    /// ブランチ末尾の有効・排他 `image.transform` ノード ID（M24 段 4）。
     pub(in crate::edit) transform_node: Option<NodeId>,
-    /// 枝末尾の有効・排他 `image.warp` ノード ID（M24 段 4）。
+    /// ブランチ末尾の有効・排他 `image.warp` ノード ID（M24 段 4）。
     pub(in crate::edit) warp_node: Option<NodeId>,
-    /// 枝末尾の有効・排他 `image.liquify` ノード ID（M24 段 4）。
+    /// ブランチ末尾の有効・排他 `image.liquify` ノード ID（M24 段 4）。
     pub(in crate::edit) liquify_node: Option<NodeId>,
-    /// 枝末尾の連続変形チェーンに 1 つ以上の有効な幾何・変形操作が含まれるか（分離グループの座標・PSD 判定用。M24 段 4）。
+    /// ブランチ末尾の連続変形チェーンに 1 つ以上の有効な幾何・変形操作が含まれるか（分離グループの座標・PSD 判定用。M24 段 4）。
     pub(in crate::edit) has_branch_transform: bool,
-    /// 画素・画像レイヤー枝末尾（`layer.effects` 上流）の有効・排他 `paint.actions` ノード ID。
+    /// 画素・画像レイヤーブランチ末尾（`layer.effects` 上流）の有効・排他 `paint.actions` ノード ID。
     pub(super) paint_node: Option<NodeId>,
-    /// 枝の根にある固定素材（または追加主入力）スロット ID。
+    /// ブランチのルートにある固定素材（または追加主入力）スロット ID。
     pub(super) fixed_input: Option<InputId>,
     /// 既存 M19/M21 の非 `layer.blend` 単独操作か。
     pub(in crate::edit) standalone: bool,
@@ -96,7 +96,7 @@ pub(in crate::edit) struct ParsedLayer {
     pub(in crate::edit) text_node: Option<NodeId>,
     /// 図形レイヤーの `shape.render` ノード ID（M25 段 4）。
     pub(in crate::edit) shape_node: Option<NodeId>,
-    /// 枝末尾の排他 `layer.effects` ノード ID（有効・無効を問わず吸収。M25 段 4）。
+    /// ブランチ末尾の排他 `layer.effects` ノード ID（有効・無効を問わず吸収。M25 段 4）。
     pub(in crate::edit) effects_node: Option<NodeId>,
     /// `effects_node` が存在し有効かつ 1 つ以上の実効効果を持つか（M25 段 4）。
     pub(in crate::edit) effects_enabled: bool,
@@ -105,7 +105,7 @@ pub(in crate::edit) struct ParsedLayer {
 }
 
 impl ParsedLayer {
-    /// このレイヤー枝に 1 つ以上の有効な末尾変形（`resize`/`transform`/`warp`/`liquify`）が付いているか。
+    /// このレイヤーブランチに 1 つ以上の有効な末尾変形（`resize`/`transform`/`warp`/`liquify`）が付いているか。
     pub(in crate::edit) fn has_branch_transform(&self) -> bool {
         self.has_branch_transform
             || self.resize_node.is_some()
@@ -115,7 +115,7 @@ impl ParsedLayer {
     }
 
     /// レイヤー本体（`layer.effects` 適用前）のキャンバス上左上位置を返す（M25 段 4）。
-    /// 通常枝では `offset + (effects_pad.left, effects_pad.top)`、`ClippedBase` では `offset`（`l0_place.offset`）そのもの。
+    /// 通常ブランチでは `offset + (effects_pad.left, effects_pad.top)`、`ClippedBase` では `offset`（`l0_place.offset`）そのもの。
     pub(in crate::edit) fn body_offset(&self) -> Result<IPoint, EditorError> {
         if self.clipped_base {
             return Ok(self.offset);
@@ -144,7 +144,7 @@ impl ParsedLayer {
     }
 }
 
-/// 1 本の鎖の解析結果。
+/// 1 本のチェーンの解析結果。
 #[derive(Debug, Clone)]
 pub(in crate::edit) struct ParsedChain {
     #[allow(dead_code)]
@@ -160,7 +160,7 @@ pub(in crate::edit) struct ParsedChain {
 /// 文書全体の内部解析結果。
 #[derive(Debug, Clone)]
 pub(in crate::edit) struct ParsedTree {
-    /// 親背骨の真の根（`Input(0)`・展開済み `image.blank`・平坦化済み固定素材等）。`root_paint_node` とは厳密分離する。
+    /// 親メインチェーンの真のルート（`Input(0)`・展開済み `image.blank`・平坦化済み固定素材等）。`root_paint_node` とは厳密分離する。
     pub(in crate::edit) root_input: PortRef,
     /// 背景プリアンブル（`paint.actions` / `image.transform(keep)` / `image.warp(keep)` / `image.liquify` の連続）
     /// の末尾ポート（プリアンブルが空なら `root_input`）。`ChainTarget::Root.entry` と一致する。
@@ -185,7 +185,7 @@ pub(in crate::edit) struct ParsedTree {
     pub(super) chains: BTreeMap<ChainTargetKey, ParsedChain>,
 }
 
-/// `ChainTarget` を `BTreeMap` の鍵にするための順序付きキー。
+/// `ChainTarget` を `BTreeMap` のキーにするための順序付きキー。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum ChainTargetKey {
     Root,
@@ -206,7 +206,7 @@ impl From<ChainTarget> for ChainTargetKey {
 impl ParsedTree {
     /// 背景の視覚的な実効出口ポート（`export_psd` 向け）：
     /// 背景プリアンブル（`paint.actions`・`image.transform(keep)`・`image.warp(keep)`・`image.liquify`）内で
-    /// 最後の有効ノードの出力、すべて無効または不在なら真の根 `root_input` を返す。
+    /// 最後の有効ノードの出力、すべて無効または不在なら真のルート `root_input` を返す。
     pub(in crate::edit) fn root_effective_entry(&self) -> PortRef {
         self.root_effective_entry_port
     }
@@ -236,7 +236,7 @@ impl ParsedTree {
         false
     }
 
-    /// `root` を根とする部分木の相対最大深さ（葉は 0、子を持つグループ／クリッピング基底は `1 + max(child)`）。
+    /// `root` をルートとする部分木の相対最大深さ（リーフは 0、子を持つグループ／クリッピング基底は `1 + max(child)`）。
     pub(super) fn subtree_height(&self, root: NodeId) -> usize {
         let mut best = 0usize;
         let mut stack = vec![(root, 0usize)];
@@ -257,7 +257,7 @@ impl ParsedTree {
         best
     }
 
-    /// `target` の鎖へ直接置かれる子の深さ（`Root` → 0、`Group(g)` / `Clip(b)` → `parent.depth + 1`）。
+    /// `target` のチェーンへ直接置かれる子の深さ（`Root` → 0、`Group(g)` / `Clip(b)` → `parent.depth + 1`）。
     pub(super) fn child_depth_of(&self, target: ChainTarget) -> Option<usize> {
         match target {
             ChainTarget::Root => Some(0),
@@ -267,7 +267,7 @@ impl ParsedTree {
         }
     }
 
-    /// レイヤーの `Root` 鎖上の最上位祖先 ID を返す（`Root` 直下なら自身）。
+    /// レイヤーの `Root` チェーン上の最上位祖先 ID を返す（`Root` 直下なら自身）。
     pub(in crate::edit::editor) fn root_ancestor(&self, id: NodeId) -> Option<NodeId> {
         let mut cur = id;
         let mut hops = 0usize;
@@ -391,14 +391,14 @@ pub(in crate::edit) fn parse_graph(g: &Graph, output: OutputId) -> Option<Parsed
     })
 }
 
-/// 単一 ML 根（`InputRole::Fixed` → 0 個以上の `mask.paint` → 任意の末尾 `mask.refine`）の解析結果（M26 段 3）。
+/// 単一 ML ルート（`InputRole::Fixed` → 0 個以上の `mask.paint` → 任意の末尾 `mask.refine`）の解析結果（M26 段 3）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::edit::editor) struct SingleMlMaskRoot {
-    /// 根スロットの固定素材ハッシュ（`edit_ml_assets` 登録済みかは別途照合）。
+    /// ルートスロットの固定素材ハッシュ（`edit_ml_assets` 登録済みかは別途照合）。
     pub(in crate::edit::editor) hash: Digest,
-    /// 根の入力スロット ID。
+    /// ルートの入力スロット ID。
     pub(in crate::edit::editor) input_id: InputId,
-    /// 根スロットを受け取る `(ノード ID, 入力ポート添字)`（`edit_ml_regenerate_mask` の 1 手差し替え先）。
+    /// ルートスロットを受け取る `(ノード ID, 入力ポート添字)`（`edit_ml_regenerate_mask` の 1 操作で差し替え先）。
     pub(in crate::edit::editor) consumer: (NodeId, usize),
 }
 
@@ -435,9 +435,9 @@ pub(in crate::edit::editor) fn inspect_ml_patch_origin(
     None
 }
 
-/// 対象レイヤーのマスク鎖が「単一の `InputRole::Fixed`（既定デコード）→ 0 個以上の `mask.paint` →
-/// 任意の末尾 `mask.refine`」の線形排他鎖であるか検査し、該当すれば根と接続先を返す（docs/editing.md §26.4）。
-/// 複数 `Fixed` を混ぜた `mask.combine` や `image.transform`/`image.warp` を含む複合マスク鎖、`SelectionTransform` は `None`。
+/// 対象レイヤーのマスクチェーンが「単一の `InputRole::Fixed`（既定デコード）→ 0 個以上の `mask.paint` →
+/// 任意の末尾 `mask.refine`」の線形排他チェーンであるか検査し、該当すればルートと接続先を返す（docs/editing.md §26.4）。
+/// 複数 `Fixed` を混ぜた `mask.combine` や `image.transform`/`image.warp` を含む複合マスクチェーン、`SelectionTransform` は `None`。
 pub(in crate::edit::editor) fn inspect_single_ml_mask_root(
     g: &Graph,
     layer: &ParsedLayer,
@@ -551,8 +551,8 @@ pub(crate) fn compute_ml_input_key(
     *h.finalize().as_bytes()
 }
 
-/// マスク枝の部分木が下地画素を参照する操作（`mask.wand` / `mask.color_range`）または下地 `prev` ポートを直接読むか検査する（M27-2）。
-/// `mask.shape` は寸法参照のみのため葉として扱い、下地鎖 `prev` 側へは進入せずマスク自身の部分木のみを走査する。
+/// マスクブランチの部分木が下地画素を参照する操作（`mask.wand` / `mask.color_range`）または下地 `prev` ポートを直接読むか検査する（M27-2）。
+/// `mask.shape` は寸法参照のみのためリーフとして扱い、下地チェーン `prev` 側へは進入せずマスク自身の部分木のみを走査する。
 pub(in crate::edit::editor) fn mask_port_reads_prev_pixels(
     g: &Graph,
     prev: PortRef,
@@ -622,7 +622,7 @@ pub(in crate::edit::editor) fn is_enclosing_isolated_group_blank(
     false
 }
 
-/// 恒等な分離グループ（`body_offset == (0, 0)`・枝変形なし）の `g0`（`image.blank`）直下に置かれた
+/// 恒等な分離グループ（`body_offset == (0, 0)`・ブランチ変形なし）の `g0`（`image.blank`）直下に置かれた
 /// 文字・図形・調整レイヤー等について、親グループ越しに元の下地キャンバス `prev` ポートを解決する（M27-2）。
 pub(in crate::edit::editor) fn resolve_effective_ml_prev(
     parsed: &ParsedTree,
@@ -687,7 +687,7 @@ pub(in crate::edit::editor) fn layer_ml_input_spec(
 /// 修復パッチレイヤー（`coreml.lama/1`）のベースポート解決エラー（M32b-2）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::edit::editor) enum PatchBaseError {
-    /// クリッピング鎖・単独ノード・選択変形など非対応構成。
+    /// クリッピングチェーン・単独ノード・選択変形など非対応構成。
     UnsupportedStructure,
     /// 移動・変形された分離グループ内の透明下地 `g0` を参照している。
     BlankEnclosingGroup,
@@ -722,7 +722,7 @@ pub(in crate::edit::editor) fn resolve_patch_base_spec(
     Ok((effective_prev, layer.offset, dims))
 }
 
-/// `build_layer_tree` の O(1) ML 由来・鮮度キャッシュの鍵（M26 段 3）。
+/// `build_layer_tree` の O(1) ML 由来・鮮度キャッシュのキー（M26 段 3）。
 pub(in crate::edit::editor) type MlMetaCacheKey = (NodeId, Digest, [u8; 32], Option<String>);
 
 /// `build_layer_tree` の O(1) ML 由来・鮮度キャッシュ（M26 段 3）。
@@ -740,8 +740,8 @@ pub(in crate::edit::editor) struct MlLayerMetaCtx<'a> {
 }
 
 /// 公開用の [`LayerTree`] を `Plan`・入力形・読み込み済み入力・`Limits`・`Snapshot` から組む（画像ビュー情報に載せる用）。
-/// `Dim::AtMost` 出力（`text.render` 枝およびその下流変形・効果）は `resolve_port_image_dims_and_fmt` により
-/// 冷キャッシュ・段 2 プレビュー時でも実寸法を厳密解決し、上界 `Dim::AtMost::max()` を UI バウンディングボックスへ絶対に出さない。
+/// `Dim::AtMost` 出力（`text.render` ブランチおよびその下流変形・効果）は `resolve_port_image_dims_and_fmt` により
+/// 冷キャッシュ・レベル 2 プレビュー時でも実寸法を厳密解決し、上界 `Dim::AtMost::max()` を UI バウンディングボックスへ絶対に出さない。
 /// `ml_ctx` が与えられ、かつ単一 ML 根候補を持つレイヤーが存在するときのみ、画素描画 0 の `Engine::fingerprints` と
 /// `edit_ml_assets`/`edit_ml_asset_keys` の O(1) 索引照合（＋セッション内キャッシュ）で `ml_mask_generator`・`ml_mask_stale` を埋める。
 pub(in crate::edit::editor) fn build_layer_tree(
@@ -792,8 +792,8 @@ pub(in crate::edit::editor) fn build_layer_tree(
         .zip(single_ml_roots.iter())
         .zip(ml_patch_origins.iter())
         .map(|((l, single_root), patch_origin)| {
-            // バウンディングボックス用の等倍寸法および枝出力画素形式：
-            // 画素／画像／文字／図形／分離グループは枝出力（通常枝は効果適用後、ClippedBase は基底本体）、その他は代表ノード出力
+            // バウンディングボックス用の等倍寸法およびブランチ出力画素形式：
+            // 画素／画像／文字／図形／分離グループはブランチ出力（通常ブランチは効果適用後、ClippedBase は基底本体）、その他は代表ノード出力
             let dim_port = l.branch_tail.unwrap_or(PortRef::Node { id: l.id });
             let resolved =
                 resolve_port_image_dims_and_fmt(&g, plan, shapes, inputs, limits, dim_port);
@@ -998,8 +998,8 @@ pub(in crate::edit::editor) fn build_layer_tree(
     })
 }
 
-/// ポート `port` の等倍実寸法と画素形式 `(w, h, fmt)` を冷キャッシュ・縮小段プレビュー時にも決定的に解決する（M25 段 4）。
-/// `Dim::Exact` は即返し、`Dim::AtMost`（`text.render` 枝およびその下流変形・効果）は `text_layout_metrics` と
+/// ポート `port` の等倍実寸法と画素形式 `(w, h, fmt)` を冷キャッシュ・縮小レベルプレビュー時にも決定的に解決する（M25 段 4）。
+/// `Dim::Exact` は即返し、`Dim::AtMost`（`text.render` ブランチおよびその下流変形・効果）は `text_layout_metrics` と
 /// 下流操作の決定的寸法伝播から真の実寸を算出し、`Dim::AtMost::max()` 上界は絶対に返さない。
 pub(in crate::edit::editor) fn resolve_port_image_dims_and_fmt(
     g: &Graph,
@@ -1031,7 +1031,7 @@ pub(in crate::edit::editor) fn resolve_port_image_dims_and_fmt(
         return Some((w, h, fmt));
     }
 
-    // 2. Dim::AtMost（text.render 等）を含む枝をグラフから決定的に実寸解決する
+    // 2. Dim::AtMost（text.render 等）を含むブランチをグラフから決定的に実寸解決する
     let by_id: BTreeMap<NodeId, &Node> = g.nodes.iter().map(|n| (n.id, n)).collect();
     let mut memo: BTreeMap<NodeId, (u64, u64, PixelFormat)> = BTreeMap::new();
     let mut visiting: BTreeSet<NodeId> = BTreeSet::new();
@@ -1308,7 +1308,7 @@ struct RootPreamble {
 }
 
 /// `SelectionTransform`（`layer.blend(..., composite = mix, role = SelectionTransform)`）の
-/// 第 2 入力枝が `prev` を入口とし、外部共有や先行プリアンブル跨ぎのない自己完結単位かを検査する。
+/// 第 2 入力ブランチが `prev` を入口とし、外部共有や先行プリアンブル跨ぎのない自己完結単位かを検査する。
 fn is_self_contained_selection_transform(
     node: &Node,
     prev: PortRef,
@@ -1407,7 +1407,7 @@ fn is_background_preamble_op(
     )
 }
 
-/// 真の根 `root_input` の直後に連続する背景プリアンブル（`paint.actions` / `image.transform(keep)` /
+/// 真のルート `root_input` の直後に連続する背景プリアンブル（`paint.actions` / `image.transform(keep)` /
 /// `image.warp(keep)` / `image.liquify` / 自己完結 `SelectionTransform`）を検出する（M23 段 4・M24 段 4）。
 /// 背景の上に調整レイヤーや通過グループがあると `consumers >= 2` になるため外殻の排他条件は課さず、
 /// 無効化時も独立調整行へ分裂させないため有効・無効を問わず吸収する。
@@ -1642,7 +1642,7 @@ impl<'a> ParseCx<'a> {
             self.layers.push(parsed);
             self.layer_index.insert(rep_id, layer_pos);
 
-            // 再帰：グループ子鎖・クリッピング子鎖を続けて解析する（深さは u8 飽和で安全上限）
+            // 再帰：グループ子チェーン・クリッピング子チェーンを続けて解析する（深さは u8 飽和で安全上限）
             let next_depth = depth.saturating_add(1);
             if is_pass_through && let (Some(g_exit), Some(g_cons)) = (pt_exit, pt_exit_consumer) {
                 self.parse_chain(
@@ -2003,7 +2003,7 @@ impl<'a> ParseCx<'a> {
         }
     }
 
-    /// 枝末尾の排他 `layer.effects` ノード 1 個を有効・無効を問わず剥離する（M25 段 4。docs/editing.md §25.5）。
+    /// ブランチ末尾の排他 `layer.effects` ノード 1 個を有効・無効を問わず剥離する（M25 段 4。docs/editing.md §25.5）。
     fn peel_exclusive_effects(&self, port: PortRef) -> (Option<PeeledEffects>, PortRef) {
         if let PortRef::Node { id } = port
             && self.is_exclusive(id)
@@ -2077,7 +2077,7 @@ impl<'a> ParseCx<'a> {
         None
     }
 
-    /// レイヤーの `inputs[1]` 枝を解析して種類・末尾 `layer.effects`・変形チェーン・`paint`・グループ境界・固定素材を抽出する。
+    /// レイヤーの `inputs[1]` ブランチを解析して種類・末尾 `layer.effects`・変形チェーン・`paint`・グループ境界・固定素材を抽出する。
     fn inspect_branch(
         &self,
         top_port: PortRef,
@@ -2086,7 +2086,7 @@ impl<'a> ParseCx<'a> {
         parent_prev: Option<PortRef>,
         peel_effects: bool,
     ) -> BranchInfo {
-        // 調整レイヤー判定：枝が parent_prev へ繋がっている（かつ role_hint が別種でない）
+        // 調整レイヤー判定：ブランチが parent_prev へ繋がっている（かつ role_hint が別種でない）
         if let Some(prev) = parent_prev
             && top_port != prev
             && !matches!(
@@ -2111,7 +2111,7 @@ impl<'a> ParseCx<'a> {
             };
         }
 
-        // 0. 枝末尾の排他 `layer.effects`（有効・無効を問わず吸収）を先に剥離する（M25 段 4。docs/editing.md §25.5）
+        // 0. ブランチ末尾の排他 `layer.effects`（有効・無効を問わず吸収）を先に剥離する（M25 段 4。docs/editing.md §25.5）
         let (peeled_fx, content_tail, content_consumer) = if peel_effects {
             let (fx, inner) = self.peel_exclusive_effects(top_port);
             let cons = if let Some(f) = fx {
@@ -2127,7 +2127,7 @@ impl<'a> ParseCx<'a> {
         let effects_enabled = peeled_fx.is_some_and(|f| f.enabled_active);
         let effects_pad = peeled_fx.and_then(|f| f.pad);
 
-        // 1. 枝末尾（layer.effects の上流）の有効・排他な変形チェーン（image.resize / image.transform / image.warp / image.liquify の連続）を
+        // 1. ブランチ末尾（layer.effects の上流）の有効・排他な変形チェーン（image.resize / image.transform / image.warp / image.liquify の連続）を
         //    すべて剥離して `group_exit` を決定する（M24 段 4・M25 段 4）。
         let mut resize_node = None;
         let mut interpolation = None;
@@ -2197,7 +2197,7 @@ impl<'a> ParseCx<'a> {
             None
         };
 
-        // 2. 枝の入力 0 を辿って根（text.render / shape.render / image.blank / Input スロット）と途中の layer.blend 有無を調べる
+        // 2. ブランチの入力 0 を辿ってルート（text.render / shape.render / image.blank / Input スロット）と途中の layer.blend 有無を調べる
         let mut cur = after_transforms;
         let mut saw_blend = false;
         let mut text_root: Option<NodeId> = None;
@@ -2466,8 +2466,8 @@ pub(super) fn extract_unit(
         }
     }
 
-    // `entry_ports` は「下流鎖（`layer.prev`）を受け取る鎖入口ポートと、マスク枝内の `prev` 参照」のみを集め、
-    // 画素／画像／分離グループ／クリッピング基底の内容枝（`inputs[1]` 側サブツリー）にある `PortRef::Input` は
+    // `entry_ports` は「下流チェーン（`layer.prev`）を受け取るチェーン入口ポートと、マスクブランチ内の `prev` 参照」のみを集め、
+    // 画素／画像／分離グループ／クリッピング基底の内容ブランチ（`inputs[1]` 側サブツリー）にある `PortRef::Input` は
     // たまたま `layer.prev` と同じ `InputId`（平坦化後の一時固定素材など）でも絶対に張り替えない。
     let mut entry_set = BTreeSet::new();
     let mut visited_layers = BTreeSet::new();
@@ -2530,8 +2530,8 @@ fn collect_subtree_entry_ports(
     }
 }
 
-/// レイヤー構造に沿って「鎖入口とマスク枝の `target_prev` 参照」だけを再帰的に収集する。
-/// 画素・画像・分離グループ・クリッピング土台の内容枝（`inputs[1]` サブツリー）は全面除外する。
+/// レイヤー構造に沿って「チェーン入口とマスクブランチの `target_prev` 参照」だけを再帰的に収集する。
+/// 画素・画像・分離グループ・クリッピング土台の内容ブランチ（`inputs[1]` サブツリー）は全面除外する。
 fn collect_layer_entry_ports(
     parsed: &ParsedTree,
     by_id: &BTreeMap<NodeId, &Node>,
@@ -2554,7 +2554,7 @@ fn collect_layer_entry_ports(
         return;
     }
 
-    // 外側 `layer.blend` の入力 0（下地鎖入口）と入力 2（マスク枝）
+    // 外側 `layer.blend` の入力 0（下地チェーン入口）と入力 2（マスクブランチ）
     if n.inputs.first() == Some(&target_prev) {
         out.insert((layer.id, 0));
     }
@@ -2563,7 +2563,7 @@ fn collect_layer_entry_ports(
     }
 
     if layer.clipped_base {
-        // 土台 `L0_place` の内容枝（`inputs[1]`）は全面除外し、クリップ子の構造のみ再帰走査する
+        // 土台 `L0_place` の内容ブランチ（`inputs[1]`）は全面除外し、クリップ子の構造のみ再帰走査する
         if let Some(ch) = parsed.chain(ChainTarget::Clip(layer.id)) {
             for &cid in &ch.items {
                 if let Some(child) = parsed.layer(cid) {
@@ -2588,7 +2588,7 @@ fn collect_layer_entry_ports(
         | LayerKind::IsolatedGroup
         | LayerKind::Text
         | LayerKind::Shape => {
-            // 内容枝（`inputs[1]` サブツリー）は固定素材／フォント／図形／独立下地であり鎖入口ではないため全面除外
+            // 内容ブランチ（`inputs[1]` サブツリー）は固定素材／フォント／図形／独立下地でありチェーン入口ではないため全面除外
         }
         LayerKind::Adjustment => {
             if let Some(&top) = n.inputs.get(1) {

@@ -31,14 +31,14 @@ function renameInSidebar(id: number): void {
 
 /**
  * レシピの画面（M14 段 7。サイドバーの行を押すとグリッドの代わりに出す）：名前・種類・操作の数・説明（その場で直す）・
- * 操作の並び（名前と引数の要約、アイテムごとに決まる値の印）・出力の形式・当て方の説明と［見本で編集…］［書き出す…］。
- * 中身を直すのは見本で編集（ADR-190 (5)）。
+ * 操作の並び（名前と引数の要約、アイテムごとに決まる値のマーク）・出力の形式・適用方法の説明と［見本で編集…］［書き出す…］。
+ * 内容を修正するのは見本で編集（ADR-190 (5)）。
  */
 export function RecipeView({ id }: { id: number }) {
   const summary = useRecipeStore((s) => s.list.find((r) => r.id === id) ?? null);
   const updatedAt = summary?.updatedAt ?? null;
   const key = `${id}:${updatedAt ?? ''}`;
-  // 読んだレシピ（読んだときの鍵ごと。読み直す間は前のものを出したまま。読めなければ recipe が null）
+  // 読んだレシピ（読んだときのキーごと。読み直す間は前のものを出したまま。読めなければ recipe が null）
   const [loaded, setLoaded] = useState<{ key: string; recipe: RecipeDto | null } | null>(null);
   const [description, setDescription] = useState('');
   const descId = useId();

@@ -1,18 +1,18 @@
 //! 一括の事前チェック（M14 段 5。docs/editing.md §14.2「事前チェック」、ADR-195・196）。
 //!
-//! 当てるシートが、積む前に「当てられるか・出力の形・失うもの・見積もり・飛ばす理由」を出すための確かめ。描かない：アイテム
-//! ごとに、一括の 1 件と同じ順に確かめる（飛ばす決まり → 結び付けがなければ継ぎ足して出力の形式と種類 → 保存が読むのと同じ
-//! 入力の形 → 結び付けがあれば継ぎ足して結び付け → compile と書き手 → 保存と同じ式のメモリの見積もり）。ジョブにはしない
-//! （利用者がその場で待つ確かめ。spawn_blocking で動かし、進みは呼び手がイベントで送り、シートを閉じたら中止する。ADR-195）。
-//! 見出しを読む分は対話の枠で待たずに確保し、今は空いていなければそのアイテムは「確かめきれなかった」（Busy）に入れる（当てる
-//! 側に数え、当てるときに確かめる）。終わりからの秒で長さが見出しで決まらない音声（MP3・AAC）は、見出しの上限の長さで形式・書き手・
-//! 失うもの・見積もりを確かめ、「確かめきれなかった」（NoLength）にも入れる（流して数えるのは当てるとき）。
+//! 適用するシートが、投入前に「適用できるか・出力の形・失うもの・見積もり・スキップする理由」を出すための確認。描かない：アイテム
+//! ごとに、一括の 1 件と同じ順に確認する（スキップする規則 → 結び付けがなければ末尾に連結して出力の形式と種類 → 保存が読むのと同じ
+//! 入力の形 → 結び付けがあれば末尾に連結して結び付け → compile とライター → 保存と同じ式のメモリの見積もり）。ジョブにはしない
+//! （利用者がその場で待つ確認。spawn_blocking で動かし、進捗は呼び出し側がイベントで送り、シートを閉じたら中止する。ADR-195）。
+//! 見出しの読み取りに必要な量は対話の枠で待たずに確保し、今は空いていなければそのアイテムは「確認しきれなかった」（Busy）に入れる（適用する
+//! 側に数え、適用するときに確認する）。終わりからの秒で長さが見出しで決まらない音声（MP3・AAC）は、見出しの上限の長さで形式・ライター・
+//! 失うもの・見積もりを確認し、「確認しきれなかった」（NoLength）にも入れる（ストリーミングで数えるのは適用するとき）。
 //!
-//! 結果は群にまとめ、アイテムは ID の列だけを返す（10 万件でも詳細を JS に載せない）：当てる・飛ばす／失敗する見込み（理由ごと。
-//! 言葉は一括の行と同じ）・確かめきれなかった・出力の形式ごと（代わりの形式か・例 3 件・大きさや長さが変わる件数）・失うもの（種類と
-//! 形式ごと）・編集済みに継ぎ足すもの・ディスクの目安・メモリの最大・結び付けで読む値の例 3 件・レシピの旧版の印・ライブラリにない
+//! 結果は群にまとめ、アイテムは ID の列だけを返す（10 万件でも詳細を JS に載せない）：適用する・スキップする／失敗する見込み（理由ごと。
+//! 言葉は一括の行と同じ）・確認しきれなかった・出力の形式ごと（代わりの形式か・例 3 件・大きさや長さが変わる件数）・失うもの（種類と
+//! 形式ごと）・編集済みの文書の末尾に連結するもの・ディスクの目安・メモリの最大・結び付けで読む値の例 3 件・レシピの旧バージョンのフラグ・ライブラリにない
 //! アイテム。ディスクの新しいファイルは、元のファイルの大きさを値の大きさ（画素数・長さ × チャンネル）の比で伸ばした目安（形式による
-//! 圧縮の違いは見ない）。上書きは、今のファイル（版 1 以上の頭）が置き換わって 7 日残る分（`replaced_bytes`。元はいつも残すので
+//! 圧縮の違いは見ない）。上書きは、今のファイル（バージョン 1 以上のヘッド）が置き換わって 7 日残る分（`replaced_bytes`。元はいつも残すので
 //! 数えない）も出す。
 
 use std::collections::BTreeMap;
@@ -49,39 +49,39 @@ const EXAMPLES: usize = 3;
 pub struct PrecheckCx<'a> {
     /// 真になったら止める（`precheck` は `Canceled` を返す）。
     pub canceled: &'a AtomicBool,
-    /// 済んだ件数と全体（1 件ごとに呼ぶ。送る間隔は呼び手が間引く）。
+    /// 済んだ件数と全体（1 件ごとに呼ぶ。送る間隔は呼び出し側が間引く）。
     pub progress: &'a (dyn Fn(u64, u64) + Sync),
 }
 
 /// 事前チェックの結果（モジュールの説明）。
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Precheck {
-    /// 確かめた件数（重なりを除いた選んだアイテムのうち、ライブラリにあるもの。一括の行の数と同じ）。
+    /// 確認した件数（重なりを除いた選んだアイテムのうち、ライブラリにあるもの。一括の行の数と同じ）。
     pub total: u64,
     /// ライブラリにないアイテム（選んだ順。一括は行を入れない）。
     pub missing: Vec<i64>,
-    /// 当てる見込みのアイテム（選んだ順。確かめられなかったものを含む）。
+    /// 適用する見込みのアイテム（選んだ順。確認できなかったものを含む）。
     pub apply: Vec<i64>,
-    /// 飛ばす・失敗する見込み（理由ごと。最初に出た順）。
+    /// スキップする・失敗する見込み（理由ごと。最初に出た順）。
     pub skips: Vec<PrecheckGroup>,
-    /// 当てる側に数えたが、確かめきれなかったもの（理由ごと）：予算が空いていなくて形を読めなかった（Busy。出力の形・失うもの・
-    /// 見積もりもない）、終わりからの秒の長さが当てるときに決まる（NoLength。形式・書き手・失うもの・見積もりは見出しの上限の
-    /// 長さで確かめ、`outputs`・`losses` にも入る）。
+    /// 適用する件数に含めたが、確認しきれなかったもの（理由ごと）：予算が空いていなくて形を読めなかった（Busy。出力の形・失うもの・
+    /// 見積もりもない）、終わりからの秒の長さが適用するときに決まる（NoLength。形式・ライター・失うもの・見積もりは見出しの上限の
+    /// 長さで確認し、`outputs`・`losses` にも入る）。
     pub unchecked: Vec<PrecheckGroup>,
-    /// 当てる見込みのものの出力（形式ごと）。
+    /// 適用する見込みのものの出力（形式ごと）。
     pub outputs: Vec<OutputGroup>,
     /// 失うもの（種類と形式ごと）。
     pub losses: Vec<LossGroup>,
-    /// 編集済み（頭が版 1 以上）で、今の中身に続けて当てるもの。
+    /// 編集済み（ヘッドがバージョン 1 以上）で、今の内容に続けて適用するもの。
     pub composed: Vec<i64>,
     pub disk: DiskEstimate,
-    /// 1 件を当てる間のメモリの見積もりの最大（バイト。確かめたものだけ）。
+    /// 1 件を適用する間のメモリの見積もりの最大（バイト。確認したものだけ）。
     pub memory_peak: u64,
     /// メモリの予算の全体（バイト）。
     pub memory_budget: u64,
     /// 結び付けで読む値の例（結び付けのあるレシピだけ。最初の数件）。
     pub bound: Vec<BoundExample>,
-    /// レシピの今の版でない操作の印（docs/editing.md §8.4）。
+    /// レシピの今のバージョンでない操作のフラグ（docs/editing.md §8.4）。
     pub notes: Vec<RecipeNote>,
     /// N → 1 のシートの見込み（[`precheck_merge`]。1 件ずつの一括は None）。
     pub sheet: Option<SheetInfo>,
@@ -107,7 +107,7 @@ pub struct SheetInfo {
 /// 理由ごとの群。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrecheckGroup {
-    /// `skipped`・`failed`（当てるときの行の状態）。確かめられなかったものは `pending`。
+    /// `skipped`・`failed`（適用するときの行の状態）。確認できなかったものは `pending`。
     pub state: String,
     /// 理由の code（一括の行の code と同じ。docs/editing.md §14.2）。
     pub code: String,
@@ -192,12 +192,12 @@ fn exact(d: Dim) -> Option<u64> {
     }
 }
 
-/// 失うもの（書く形式の書き手の保存できるもので決める。描かないので「ありうる」もの）。
+/// 失うもの（書く形式のライターの保存できるもので決める。描かないので「ありうる」もの）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Loss {
     /// 非可逆の形式に書く（書くたびに少し劣化する）。
     Lossy,
-    /// 透明を持てる出力を、透明を持てない形式に書く（描かないので中身は見ない。透明な画素があれば書き手が断り、そのアイテムは
+    /// 透明を持てる出力を、透明を持てない形式に書く（描かないので内容は見ない。透明な画素があればライターが拒否し、そのアイテムは
     /// 失敗する：JPEG は「先に背景を合成してください」）。
     Alpha,
     /// 半透明を持てる出力を、透明か不透明かだけの形式（GIF）に書く。
@@ -226,7 +226,7 @@ pub struct LossGroup {
 pub struct DiskEstimate {
     /// 新しく書くファイルの目安の合計（モジュールの説明）。
     pub new_bytes: u64,
-    /// 上書きで置き換わる今のファイルの合計（7 日残してから片付ける。版 1 以上の頭だけ）。
+    /// 上書きで置き換わる今のファイルの合計（7 日残してから片付ける。バージョン 1 以上のヘッドだけ）。
     pub replaced_bytes: u64,
 }
 
@@ -256,7 +256,7 @@ struct Bytes {
     replaced: u64,
 }
 
-/// 当てる見込みの 1 件。
+/// 適用する見込みの 1 件。
 struct Applies {
     composed: bool,
     format: String,
@@ -267,13 +267,13 @@ struct Applies {
     bytes: Bytes,
     peak: u64,
     bound: Option<serde_json::Value>,
-    /// 当てる側に数えるが、確かめきれなかったこと（複数可：無音トリム・終わりからの秒・ML 推論）。
+    /// 適用する件数に含めるが、確認しきれなかったこと（複数可：無音トリム・終わりからの秒・ML 推論）。
     notes: Vec<(&'static str, String)>,
     /// BiRefNet スロットのうちキャッシュ未ヒットの可能性がある（事前チェック警告の要否判定）。
     birefnet_uncached: bool,
 }
 
-/// 頼み `req` の事前チェック（モジュールの説明）。レシピに当てられない理由がある・N → 1 のレシピ・元に戻した一括の写しは
+/// 要求 `req` の事前チェック（モジュールの説明）。レシピに適用できない理由がある・N → 1 のレシピ・元に戻した一括のコピーは
 /// Invalid、別名の名前の型が空なら Invalid、`cx.canceled` で止めたら Canceled。
 pub fn precheck(
     library: &Library,
@@ -294,7 +294,7 @@ pub fn precheck(
         }
     };
     let drafts = !save_as && !req.include_drafts;
-    let (items, missing) = split_missing(db, &req.items, "当てる")?;
+    let (items, missing) = split_missing(db, &req.items, "適用する")?;
     let total = items.len() as u64;
     let one = OneCx {
         library,
@@ -368,7 +368,7 @@ enum PieceVerdict {
     },
 }
 
-/// N → 1（スプライトシート）の事前チェック（docs/editing.md §14.2「N → 1」）：元ごとに一括と同じ飛ばす決まりを見て今の中身の形を
+/// N → 1（スプライトシート）の事前チェック（docs/editing.md §14.2「N → 1」）：元ごとに一括と同じスキップする規則を見て今の内容の形を
 /// 読み（対話の枠。空いていなければ Busy で並べる側）、形を読めたものでシートを計画する（大きさ・セル・メモリ。シートにならない・
 /// 予算を超えるなら、どの元も一括と同じ理由で失敗の見込み）。名前が空・どれもライブラリにないなら Invalid、中止なら Canceled。
 pub fn precheck_merge(
@@ -431,7 +431,7 @@ pub fn precheck_merge(
                     &mut out.unchecked,
                     "pending",
                     "Busy",
-                    "メモリが空いていないので、作るときに確かめます".into(),
+                    "メモリが空いていないので、作るときに確認します".into(),
                     *item,
                 );
             }
@@ -509,7 +509,7 @@ pub fn precheck_merge(
 }
 
 /// 選んだアイテムを、ライブラリにあるもの（重なりを除いて選んだ順）とないものに分ける（一括も行を入れない）。どれもなければ
-/// 一括と同じく Invalid（`verb` は「当てる」「並べる」）。
+/// 一括と同じく Invalid（`verb` は「適用する」「並べる」）。
 fn split_missing(db: &crate::db::Db, req: &[i64], verb: &str) -> Result<(Vec<i64>, Vec<i64>)> {
     let mut items = Vec::new();
     let mut missing = Vec::new();
@@ -539,12 +539,12 @@ fn internal() -> Skip {
     Skip {
         state: "failed",
         code: "Internal".into(),
-        message: "確かめる途中で内部の誤りが起きました".into(),
+        message: "確認する途中で内部エラーが起きました".into(),
     }
 }
 
-/// `items` を `k` 本の働き手で 1 件ずつ `check` し、選んだ順の結果を返す。進みは 1 件ごと、`cx.canceled` で止め（Canceled）、
-/// `check` の誤りは全体の誤り。1 件の panic は `on_panic` の結果にする（一括の働き手と同じ。全体を落とさない）。
+/// `items` を `k` 本のワーカーで 1 件ずつ `check` し、選んだ順の結果を返す。進捗は 1 件ごと、`cx.canceled` で止め（Canceled）、
+/// `check` のエラーは全体のエラー。1 件の panic は `on_panic` の結果にする（一括のワーカーと同じ。全体を落とさない）。
 fn fan_out<T: Send>(
     items: &[i64],
     k: usize,
@@ -602,7 +602,7 @@ fn fan_out<T: Send>(
     }
     results
         .into_inner()
-        .map_err(|_| CoreError::Invalid("事前チェックの結果の錠が壊れました".into()))?
+        .map_err(|_| CoreError::Invalid("事前チェックの結果のロックが壊れました".into()))?
         .into_iter()
         .map(|v| v.ok_or(CoreError::Canceled))
         .collect()
@@ -718,7 +718,7 @@ fn push_group(
     }
 }
 
-/// 1 件を確かめる場（働き手が共有する）。
+/// 1 件を確認する場（ワーカーが共有する）。
 struct OneCx<'a> {
     library: &'a Library,
     engine: &'a EngineServices,
@@ -729,7 +729,7 @@ struct OneCx<'a> {
     canceled: &'a AtomicBool,
 }
 
-/// 事前チェックの見出しの読み方：止める指示はシートの中止、予算は対話の枠（待たない）、印は置かない。
+/// 事前チェックの見出しの読み方：止める指示はシートの中止、予算は対話の枠（待たない）、フラグは置かない。
 struct PrecheckShape<'a> {
     mon: CancelMon<'a>,
     budget: &'a Arc<MemoryBudget>,
@@ -754,7 +754,7 @@ impl ShapeHooks for PrecheckShape<'_> {
         if self.mon.canceled() {
             return Err(EngineError::Canceled);
         }
-        // 今は空いていないだけなら「確かめられなかった」、予算の全体を超えるなら当てるときも失敗する（TooLarge）
+        // 今は空いていないだけなら「確認できなかった」、予算の全体を超えるなら適用するときも失敗する（TooLarge）
         match self.budget.try_acquire(bytes, Class::Interactive)? {
             Some(lease) => Ok(lease),
             None => {
@@ -776,16 +776,16 @@ impl ShapeHooks for PrecheckShape<'_> {
 /// 入力の形の読みの結果。
 enum Read {
     Go(Box<InputRead>),
-    /// 予算が今は空いていない（確かめられなかった）。
+    /// 予算が今は空いていない（確認できなかった）。
     Denied,
-    /// 読めない（当てるときも同じ誤りで失敗する）。
+    /// 読めない（適用するときも同じエラーで失敗する）。
     Failed(CoreError),
 }
 
 impl OneCx<'_> {
-    /// 1 件の見込み（誤りは事前チェックそのものの失敗。アイテムの誤りは Verdict に入れる）。一括の 1 件と同じ順に確かめる：
-    /// 結び付けがなければ、継ぎ足してから形を読む前に出力の形式と種類を照らし（保存の段 0）、あれば先に形を読んで結び付ける
-    /// （段 2）。そのあと compile と書き手（保存の段 1・2）。
+    /// 1 件の見込み（エラーは事前チェックそのものの失敗。アイテムのエラーは Verdict に入れる）。一括の 1 件と同じ順に確認する：
+    /// 結び付けがなければ、末尾に連結してから形を読む前に出力の形式と種類を照合し（保存の段 0）、あれば先に形を読んで結び付ける
+    /// （段 2）。そのあと compile とライター（保存の段 1・2）。
     fn check(&self, item: i64) -> Result<Verdict> {
         let db = self.library.db();
         let head = match skip_rules(self.engine, db, item, self.drafts) {
@@ -840,7 +840,7 @@ impl OneCx<'_> {
             .read(|c| crate::asset::get(c, item))
             .map(|a| a.facts.is_some_and(|f| f.audio.has_loop == Some(true)))
             .unwrap_or(false);
-        let busy = "メモリが空いていないので、当てるときに確かめます";
+        let busy = "メモリが空いていないので、適用するときに確認します";
         let has_audio_trim = self
             .recipe
             .pre_steps
@@ -850,7 +850,7 @@ impl OneCx<'_> {
         if has_audio_trim {
             notes.push((
                 "AudioTrimSilence",
-                "無音の自動トリム範囲は、当てるときに解析して決めます".into(),
+                "無音の自動トリム範囲は、適用するときに解析して決めます".into(),
             ));
         }
         let mut birefnet_uncached = false;
@@ -1070,7 +1070,7 @@ impl OneCx<'_> {
                 Ok(instance) => instance,
                 Err(e) => return Ok(Verdict::Skip(bind_skip(e))),
             };
-            // 形を読む前に、出力の形式と種類（書き手のない形式は、上書きなら読まずに飛ばす。別名は代わりの形式で読む）
+            // 形を読む前に、出力の形式と種類（ライターのない形式は、上書きなら読まずにスキップする。別名は代わりの形式で読む）
             match self.format_kind(&instance.graph, source_format, head.kind) {
                 Ok(()) => {}
                 Err(Attempt::Skip(skip)) => return Ok(Verdict::Skip(skip)),
@@ -1107,11 +1107,11 @@ impl OneCx<'_> {
             }) {
                 Ok(instance) => (instance, read.shape),
                 Err(BindError::NoLength { .. }) if read.stage.is_some() => {
-                    // 当てるときは流して数えた長さで結び付ける。ここでは見出しの上限の長さで、形式・書き手・失うもの・
-                    // 見積もりを確かめる（結び付けた値と長さは当てるときに決まる）
+                    // 適用するときはストリーミングで数えた長さで結び付ける。ここでは見出しの上限の長さで、形式・ライター・失うもの・
+                    // 見積もりを確認する（結び付けた値と長さは適用するときに決まる）
                     notes.push((
                         "NoLength",
-                        "終わりからの秒は、当てるときに元の長さを数えて決めます".into(),
+                        "終わりからの秒は、適用するときに元の長さを数えて決めます".into(),
                     ));
                     let upper = upper_bound(read.shape);
                     let shapes = BTreeMap::from([(InputId(0), upper)]);
@@ -1148,7 +1148,7 @@ impl OneCx<'_> {
         let mut graph = graph;
         let shapes = compile_shapes;
         let compile_shape = shapes.get(&InputId(0)).copied().unwrap_or(read.shape);
-        // 出力の形と形式（保存の段 0〜2 と同じ確かめ。別名は代わりの形式も。一括と同じ順）
+        // 出力の形と形式（保存の段階 0〜2 と同じ確認。別名は代わりの形式も。一括と同じ順）
         let mut fallback = false;
         let (plan, out_shape, out_format, enc_opts) =
             match self.output(&graph, &shapes, source_format, head.kind) {
@@ -1234,12 +1234,12 @@ impl OneCx<'_> {
         if !self.save_as && ((resized || space_reset) && has_settings || trim_moves_loop) {
             losses.push((Loss::Settings, String::new()));
         }
-        // 見積もり（メモリ。保存と同じ式で、予算の全体を超えるなら当てるときに失敗する）
+        // 見積もり（メモリ。保存と同じ式で、予算の全体を超えるなら適用するときに失敗する）
         let tasks = self.runtime.bulk_threads();
         let anchored = read.anchor.is_some();
         let in_shape = compile_shape;
         let mut peak = if streams(&codecs, head.kind, &out_format) {
-            // 流して書く：源は LRU だけ持つ。再現しない読みでアンカーがなければ、昇格の照らしの分
+            // ストリーミングで書く：ソースは LRU だけ持つ。再現しない読みでアンカーがなければ、昇格の照合の分
             let reproducible = read.stage.as_ref().is_none_or(|stage| {
                 codecs
                     .decoders_for(source_format)
@@ -1331,7 +1331,7 @@ impl OneCx<'_> {
         }
         if peak > self.runtime.budget().total() {
             return Ok(Verdict::Skip(Skip::failed(&CoreError::TooLarge(
-                "メモリの予算を超える見込みなので、当てると失敗します".into(),
+                "メモリの予算を超える見込みなので、適用すると失敗します".into(),
             ))));
         }
         // ディスクの目安：元のファイルの大きさを値の大きさの比で伸ばす
@@ -1437,7 +1437,7 @@ impl OneCx<'_> {
         }
     }
 
-    /// 出力の形式と種類（保存の段 0：知らない形式は Unwritable、種類を変える形式は NotApplicable）。
+    /// 出力の形式と種類（保存の段 0：未知の形式は Unwritable、種類を変える形式は NotApplicable）。
     fn format_kind(
         &self,
         graph: &Graph,
@@ -1449,7 +1449,7 @@ impl OneCx<'_> {
             Some(FormatChoice::Keep) | None => source_format,
         };
         let desc = format_by_id(out_format)
-            .ok_or_else(|| Attempt::Unwritable(format!("出力の形式 {out_format} を知りません")))?;
+            .ok_or_else(|| Attempt::Unwritable(format!("出力の形式 {out_format} は未対応です")))?;
         if MediaKind::from(desc.item_kind) != kind {
             return Err(Attempt::Skip(Skip::skipped(
                 "NotApplicable",
@@ -1463,8 +1463,8 @@ impl OneCx<'_> {
         Ok(())
     }
 
-    /// 文書 `graph` の出力の形式と種類を照らし（[`Self::format_kind`]）、入力の形で compile して、書き手を確かめる（保存の
-    /// 段 0〜2 と同じ順：描けない手は NotApplicable、書き手がなければ Unwritable）。
+    /// 文書 `graph` の出力の形式と種類を照合し（[`Self::format_kind`]）、入力の形で compile して、ライターを確認する（保存の
+    /// 段階 0〜2 と同じ順：描けない編集操作は NotApplicable、ライターがなければ Unwritable）。
     fn output(
         &self,
         graph: &Graph,
@@ -1516,7 +1516,7 @@ impl OneCx<'_> {
     }
 }
 
-/// 長さが上限しか分からない音声の形を、上限の長さで決まった形にする（事前チェックで形式・書き手を確かめるため）。
+/// 長さが上限しか分からない音声の形を、上限の長さで決まった形にする（事前チェックで形式・ライターを確認するため）。
 fn upper_bound(shape: Shape) -> Shape {
     match shape {
         Shape::Audio {
@@ -1532,15 +1532,15 @@ fn upper_bound(shape: Shape) -> Shape {
     }
 }
 
-/// 出力を確かめられなかった理由。
+/// 出力を確認できなかった理由。
 enum Attempt {
-    /// 書き手がない（別名なら代わりの形式を試す）。
+    /// ライターがない（別名なら代わりの形式を試す）。
     Unwritable(String),
-    /// このアイテムに当てられない・失敗する。
+    /// このアイテムに適用できない・失敗する。
     Skip(Skip),
 }
 
-/// 確かめた出力（計画・形・形式・設定）。
+/// 確認した出力（計画・形・形式・設定）。
 type Output = (kura_engine::render::Plan, Shape, String, serde_json::Value);
 
 /// `size` を `to / from` の比で伸ばす（`from` が 0 なら `size`）。
@@ -1552,7 +1552,7 @@ fn scaled(size: u64, from: u64, to: u64) -> u64 {
     u64::try_from(v).unwrap_or(u64::MAX)
 }
 
-/// 書き手の保存できるもの `caps` と出力の形で、失うもの（並べる順）。書き手がなければ何も言わない。
+/// ライターの保存できるもの `caps` と出力の形で、失うもの（並べる順）。ライターがなければ何も言わない。
 fn losses_of(caps: Option<&MetaCaps>, out: &Shape, has_loop: bool) -> Vec<Loss> {
     let Some(caps) = caps else {
         return Vec::new();
@@ -1570,7 +1570,7 @@ fn losses_of(caps: Option<&MetaCaps>, out: &Shape, has_loop: bool) -> Vec<Loss> 
                     AlphaCaps::Full => {}
                 }
             } else if *fmt == PixelFormat::Indexed8 && caps.alpha == AlphaCaps::None {
-                // パレットは色が透明を持てる（Indexed8 の `has_alpha` は偽）。JPEG の書き手は透明な色があれば断る。GIF（2 値）は
+                // パレットは色が透明を持てる（Indexed8 の `has_alpha` は偽）。JPEG のライターは透明な色があれば拒否する。GIF（2 値）は
                 // パレットのまま書くことが多く、半透明の色があるかは描かないと分からないので言わない
                 out_losses.push(Loss::Alpha);
             }

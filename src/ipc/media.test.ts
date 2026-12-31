@@ -32,7 +32,7 @@ describe('URL', () => {
     expect(thumbUrl('ab', 's', 1.5)).toBe('kura://localhost/thumb/ab/s');
   });
 
-  it('波形・試聴の PCM・アニメの帯', () => {
+  it('波形・試聴の PCM・アニメのストリップ', () => {
     expect(peaksUrl('ab')).toBe('kura://localhost/peaks/ab');
     expect(pcmUrl('ab', 0, 44100)).toBe('kura://localhost/pcm/ab/0-44100');
     expect(animUrl('ab', 0)).toBe('kura://localhost/anim/ab/1');
@@ -41,7 +41,7 @@ describe('URL', () => {
     expect(playUrl('ab')).toBe('kura://localhost/play/ab');
   });
 
-  it('グリッドの実波形は形の版 1（immutable。?r= を付けない）', () => {
+  it('グリッドの実波形は形のバージョン 1（immutable。?r= を付けない）', () => {
     const hash = 'ab'.repeat(32);
     expect(waveUrl(hash)).toBe(`kura://localhost/wave/${hash}/1`);
   });
@@ -68,7 +68,7 @@ describe('URL', () => {
     [-1, 5],
     [0.5, 5],
     [0, Number.POSITIVE_INFINITY],
-  ])('PCM の区間 %s-%s は断る', (start, end) => {
+  ])('PCM の区間 %s-%s は拒否する', (start, end) => {
     expect(() => pcmUrl('ab', start, end)).toThrow(RangeError);
   });
 
@@ -89,11 +89,14 @@ describe('URL', () => {
     ['ab', 1, 0.5, 0, 0, 0],
     ['ab', 1, 0, 0, 1.5, 0],
     ['ab', 1, 0, 0, 0, Number.NaN],
-  ])('エディタのタイルの指定 %s/%s/%s/%s/%s/%s は断る', (session, rev, level, frame, tx, ty) => {
-    expect(() => editTileUrl(session, rev, level, frame, tx, ty, 'rgba')).toThrow(RangeError);
-  });
+  ])(
+    'エディタのタイルの指定 %s/%s/%s/%s/%s/%s は拒否する',
+    (session, rev, level, frame, tx, ty) => {
+      expect(() => editTileUrl(session, rev, level, frame, tx, ty, 'rgba')).toThrow(RangeError);
+    },
+  );
 
-  it('音声エディタの PCM（出力・元）と波形の段のタイル（M13）', () => {
+  it('音声エディタの PCM（出力・元）と波形のレベルのタイル（M13）', () => {
     expect(editPcmUrl('0a1b', 7, 0, 65536)).toBe('kura://localhost/edit/0a1b/7/pcm/0-65536');
     expect(editInputPcmUrl('0a1b', 65536, 131072)).toBe(
       'kura://localhost/edit/0a1b/input/pcm/65536-131072',
@@ -121,7 +124,7 @@ describe('URL', () => {
     ['ab', 1.5, 0, 1],
     ['ab', 1, -1, 1],
     ['ab', 1, 0, Number.NaN],
-  ])('エディタの PCM の指定 %s/%s/%s-%s は断る', (session, rev, start, end) => {
+  ])('エディタの PCM の指定 %s/%s/%s-%s は拒否する', (session, rev, start, end) => {
     expect(() => editPcmUrl(session, rev, start, end)).toThrow(RangeError);
   });
 
@@ -129,7 +132,7 @@ describe('URL', () => {
     ['ab/', 0, 1],
     ['ab', 3, 3],
     ['ab', 0.5, 2],
-  ])('エディタの元の PCM の指定 %s/%s-%s は断る', (session, start, end) => {
+  ])('エディタの元の PCM の指定 %s/%s-%s は拒否する', (session, start, end) => {
     expect(() => editInputPcmUrl(session, start, end)).toThrow(RangeError);
   });
 
@@ -139,7 +142,7 @@ describe('URL', () => {
     ['ab', -1, 256, 0],
     ['ab', 1, 256, -1],
     ['x', 1, 256, 0],
-  ])('波形の段のタイルの指定 %s/%s/%s/%s は断る', (session, rev, bin, tile) => {
+  ])('波形のレベルのタイルの指定 %s/%s/%s/%s は拒否する', (session, rev, bin, tile) => {
     expect(() => editPeaksUrl(session, rev, bin, tile)).toThrow(RangeError);
   });
 
@@ -171,7 +174,7 @@ describe('URL', () => {
     ['ab', '0123456789abcdef0123456789abcdef', 0, 0.5, 0],
     ['ab', '0123456789abcdef0123456789abcdef', 0, 0, -1],
     ['ab', '0123456789abcdef0123456789abcdef', 0, 0, 1.5],
-  ])('スペクトルのタイルの指定 %s/%s/%s/%s/%s は断る', (session, key, index, level, tile) => {
+  ])('スペクトルのタイルの指定 %s/%s/%s/%s/%s は拒否する', (session, key, index, level, tile) => {
     expect(() => editSpecUrl(session, key, { type: 'index', index }, level, tile)).toThrow(
       RangeError,
     );
@@ -193,7 +196,7 @@ describe('URL', () => {
     ['ab', '0123456789abcdef0123456789abcdef', 0, 0],
     ['ab', '0123456789abcdef0123456789abcdef', 256, -1],
     ['ab', '0123456789abcdef0123456789abcdef', 256, 1.5],
-  ])('圧縮量のタイルの指定 %s/%s/%s/%s は断る', (session, key, bin, tile) => {
+  ])('圧縮量のタイルの指定 %s/%s/%s/%s は拒否する', (session, key, bin, tile) => {
     expect(() => editDynUrl(session, key, bin, tile)).toThrow(RangeError);
   });
 
@@ -223,7 +226,7 @@ describe('URL', () => {
     expect(() => editLayerTileUrl('0a1b', '0123456789abcdef', 0, -1, 0)).toThrow(RangeError);
   });
 
-  it('サムネイルがあるのは ready と stale（作り直すまで今の絵を出す）', () => {
+  it('サムネイルがあるのは ready と stale（作り直すまで今の画像を出す）', () => {
     expect(hasThumb('ready')).toBe(true);
     expect(hasThumb('stale')).toBe(true);
     expect(hasThumb('pending')).toBe(false);
@@ -241,7 +244,7 @@ const sources = Object.entries(
   }),
 ).filter(([path]) => !/\.test\.tsx?$/.test(path) && path !== '/src/ipc/bindings.ts');
 
-/** 注釈を除いた中身（`/* … *\/` と、行頭の `//`。文字列の中の `//` は残す）。 */
+/** コメントを除いた内容（`/* … *\/` と、行頭の `//`。文字列の中の `//` は残す）。 */
 function code(text: string): string {
   return text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 }
@@ -251,7 +254,7 @@ describe('メディアの URL と表示の入口', () => {
     expect(sources.length).toBeGreaterThan(50);
   });
 
-  // 自己点検（VITE_KURA_SELFTEST）は、受け口が断るはずの壊れた URL もわざと組み立てるので外す
+  // 自己点検（VITE_KURA_SELFTEST）は、ハンドラーが拒否するはずの壊れた URL も意図的に組み立てるので外す
   const urlSources = sources.filter(
     ([path]) => path !== '/src/ipc/media.ts' && path !== '/src/dev/selftest.ts',
   );
@@ -259,7 +262,7 @@ describe('メディアの URL と表示の入口', () => {
     expect(code(text).match(/kura:\/\//g) ?? []).toEqual([]);
   });
 
-  // サムネイルの絵は MediaImage だけが出す（市松模様・最近傍・フォントの mask と ?r= の漏れを防ぐ）
+  // サムネイルの画像は MediaImage だけが出す（市松模様・最近傍・フォントの mask と ?r= の漏れを防ぐ）
   const thumbSources = sources.filter(
     ([path]) =>
       path !== '/src/ipc/media.ts' && path !== '/src/components/MediaImage/MediaImage.tsx',
@@ -268,7 +271,7 @@ describe('メディアの URL と表示の入口', () => {
     expect(code(text).match(/\bthumbUrl\s*\(/g) ?? []).toEqual([]);
   });
 
-  // stale（作り直し中）も今の絵を出す。'ready' だけで判定しない（判定の定義の media.ts を除く）
+  // stale（作り直し中）も今の画像を出す。'ready' だけで判定しない（判定の定義の media.ts を除く）
   const stateSources = sources.filter(([path]) => path !== '/src/ipc/media.ts');
   it.each(stateSources)(
     '%s は thumbState を ready だけで判定しない（hasThumb を使う）',

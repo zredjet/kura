@@ -1,5 +1,5 @@
-//! 音声の保存を流して書く道の受け入れテスト（M13 段 3。docs/editing.md §14.1 の S18〜S20）。固定の段のコーデックと偽の
-//! Platform のデコーダ・偽の AAC・偽の ffmpeg で、Linux でも回る。どのテストも終わりに `assert_consistent` で締める。
+//! 音声の保存をストリーミングで書く経路の受け入れテスト（M13 段 3。docs/editing.md §14.1 の S18〜S20）。固定の段のコーデックとダミーの
+//! Platform のデコーダ・ダミーの AAC・ダミーの ffmpeg で、Linux でも回る。どのテストも終わりに `assert_consistent` で締める。
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -100,8 +100,8 @@ pub(super) fn audio_doc(db: f64, to: Option<&str>) -> Graph {
 }
 
 /// イコライザを含む音声の文書（M17 段 9）：音量 → `audio.eq`（`phase` は `minimum` か `linear`。L・M・S の
-/// バンドと 24 dB/oct のローカットを含む 6 バンド）→ フェード → 正規化。最小位相は状態の表を、正規化はゲートの計りを申告
-/// するので、保存は流し解きを入れ子で 2 回行う。8 kHz の元に当てるので帯は 4 kHz より下。
+/// バンドと 24 dB/oct のローカットを含む 6 バンド）→ フェード → 正規化。最小位相は状態の表を、正規化はゲートの計測を申告
+/// するので、保存はストリーミング求解を入れ子で 2 回行う。8 kHz の元に適用するのでバンドは 4 kHz より下。
 pub(super) fn eq_doc(phase: &str, to: Option<&str>) -> Graph {
     let mut g = Graph::new_single();
     g.push_linear("audio.gain", 1, json!({ "db": -2.0 }), 1)
@@ -147,8 +147,8 @@ pub(super) fn eq_doc(phase: &str, to: Option<&str>) -> Graph {
     g
 }
 
-/// ダイナミクスを含む音声の文書（M18 段 6）。8 kHz の元に当てるので帯は 4 kHz より下。どれも状態の表を申告する操作を
-/// 含み、正規化を挟むものは流し解きを入れ子で行う。
+/// ダイナミクスを含む音声の文書（M18 段 6）。8 kHz の元に適用するのでバンドは 4 kHz より下。どれも状態の表を申告する操作を
+/// 含み、正規化を挟むものはストリーミング求解を入れ子で行う。
 /// - `compress-limit`：音量 → コンプ（クリーン・実効値・先読み 2 ms・サイドチェーンのローカットとベル）→ フェード →
 ///   正規化 → リミッター（先読み 5 ms・リンク 50%）。
 /// - `punch-ms`：コンプ（パンチ・M/S・比 ∞・range 12 dB）→ 正規化。
@@ -236,7 +236,7 @@ pub(super) fn dyn_doc(kind: &str, to: Option<&str>) -> Graph {
     g
 }
 
-/// 今までの道（値を描いて `encode_bytes`）で書いたもの：（バイト列, 書き出しの記録, 値のダイジェスト, 警告の文）。値は
+/// 今までの経路（値を描いて `encode_bytes`）で書いたもの：（バイト列, 書き出しの記録, 値のダイジェスト, 警告の文）。値は
 /// 全体を 1 回で描くので、状態を運ぶ操作も先頭から順に流した値（正。docs/editing.md §18.1）。
 pub(super) fn whole_path(
     codecs: &CodecSet,
@@ -278,7 +278,7 @@ pub(super) fn decode_pinned(bytes: &[u8], format: &str) -> Value {
         .0
 }
 
-/// 今の版のファイルと記録。
+/// 今のバージョンのファイルと記録。
 fn current(env: &Env, item: i64) -> (Vec<u8>, super::versions::VersionRecord, Option<Digest>) {
     let h = head(&env.lib, item);
     let bytes = std::fs::read(env.lib.layout().content_path(&h.hash, &h.ext)).unwrap();
@@ -286,7 +286,7 @@ fn current(env: &Env, item: i64) -> (Vec<u8>, super::versions::VersionRecord, Op
     (bytes, v.record().unwrap(), v.value_digest)
 }
 
-/// 保存の組（固定の段 ＋ 偽の AAC（m4a）＋ 偽の ffmpeg（mp3。標準入力の cksum を書く））。
+/// 保存の組（固定の段 ＋ ダミーの AAC（m4a）＋ ダミーの ffmpeg（mp3。標準入力の cksum を書く））。
 fn save_codecs(tools: &FakeTools) -> CodecSet {
     let mut set = CodecSet::pinned();
     set.add_encoder(Arc::new(PlatformAacEncoder::new(FakeAacBackend::new())))
@@ -295,8 +295,8 @@ fn save_codecs(tools: &FakeTools) -> CodecSet {
     set
 }
 
-/// S18：音声の上書きを流して書く（WAV の元は源、FLAC の元は作業用の PCM から。出力は WAV・AIFF・FLAC・ogg・偽の AAC の
-/// m4a・偽の ffmpeg の mp3）と、今の道（`render` → `encode_bytes`）とバイト列・書き出しの記録・値のダイジェスト・警告が同じ。
+/// S18：音声の上書きをストリーミングで書く（WAV の元はソース、FLAC の元は作業用の PCM から。出力は WAV・AIFF・FLAC・ogg・ダミーの AAC の
+/// m4a・ダミーの ffmpeg の mp3）と、今の経路（`render` → `encode_bytes`）とバイト列・書き出しの記録・値のダイジェスト・警告が同じ。
 /// 作業用の PCM は保存のあと残らない。
 #[test]
 fn s18_streamed_audio_save_equals_the_whole_path() {
@@ -308,7 +308,7 @@ fn s18_streamed_audio_save_equals_the_whole_path() {
     );
     let pinned = CodecSet::pinned();
     let mut checked = 0;
-    // 偽の AAC は f32 をそのまま書くので、m4a の上限（AAC の大きさの見積もり）に収まる短い元で
+    // ダミーの AAC は f32 をそのまま書くので、m4a の上限（AAC の大きさの見積もり）に収まる短い元で
     let cases: [(&str, u16, u64, &[Option<&str>]); 3] = [
         (
             "wav",
@@ -358,14 +358,14 @@ fn s18_streamed_audio_save_equals_the_whole_path() {
 }
 
 /// S18 のイコライザ版（M17 段 9。roadmap M17 の完了条件「保存・一括の値は先頭から順に流した参照とビット一致する」）：
-/// 最小位相（状態の表を流し解いてチャンクごとに描く）と直線位相（重なり保存のブロック）のイコライザを含む文書を上書きで
-/// 流して書くと（WAV・FLAC・Ogg Vorbis（2 回流す）。ステレオは M/S の組で描き、モノラルは S のバンドを外して警告）、
+/// 最小位相（状態の表をストリーミングで求解してチャンクごとに描く）と直線位相（重なり保存のブロック）のイコライザを含む文書を上書きで
+/// ストリーミングで書くと（WAV・FLAC・Ogg Vorbis（2 回流す）。ステレオは M/S の組で描き、モノラルは S のバンドを外して警告）、
 /// 全体を 1 回で描いた値を書いたものとバイト列・書き出しの記録・値のダイジェスト・警告が同じ。作業用の PCM（FLAC の元）は
 /// 保存のあと残らない。
 #[test]
 fn s18_streamed_eq_save_equals_the_whole_path() {
     let set = CodecSet::pinned();
-    // 値の一致を見る試験なので予算は広く（Ogg Vorbis の書き手とイコライザの見積もりで、既定の 64 MiB をわずかに超える）
+    // 値の一致を見る試験なので予算は広く（Ogg Vorbis のライターとイコライザの見積もりで、既定の 64 MiB をわずかに超える）
     let env = Env::with(
         FakeEngineFactory::with_codecs(Arc::new(Mutex::new(CodecSet::pinned())))
             .with_budget(256 << 20),
@@ -421,7 +421,7 @@ fn s18_streamed_eq_save_equals_the_whole_path() {
 }
 
 /// S18 のダイナミクス版（M18 段 6。roadmap M18 の完了条件の保存の側）：コンプ・リミッター・ダイナミック EQ を含む文書
-/// （[`dyn_doc`]。状態の表を流し解いてチャンクごとに描く。正規化を挟むものは入れ子）を上書きで流して書くと（WAV・FLAC・
+/// （[`dyn_doc`]。状態の表をストリーミングで求解してチャンクごとに描く。正規化を挟むものは入れ子）を上書きでストリーミングで書くと（WAV・FLAC・
 /// Ogg Vorbis（2 回流す）・モノラルの FLAC の元）、全体を 1 回で描いた値（先頭から順に流した正）を書いたものとバイト列・
 /// 書き出しの記録・値のダイジェスト・警告が同じ。作業用の PCM は保存のあと残らない。
 #[test]
@@ -493,7 +493,7 @@ fn s18_streamed_dynamics_save_equals_the_whole_path() {
     assert_consistent(&env.lib);
 }
 
-/// 偽の Platform のデコーダ（opus。8 kHz の雑音を読むたびに少しずつ変えて返す）。
+/// ダミーの Platform のデコーダ（opus。8 kHz の雑音を読むたびに少しずつ変えて返す）。
 pub(super) fn opus_decoder(channels: u16, frames: u64) -> Arc<FakePlatformDecoder> {
     Arc::new(
         FakePlatformDecoder::new(
@@ -510,8 +510,8 @@ pub(super) fn opus_decoder(channels: u16, frames: u64) -> Arc<FakePlatformDecode
     )
 }
 
-/// S19：Platform で読む音声（偽のデコーダ）の最初の保存は、作業用のファイルを写してアンカーに昇格する（アンカーは f32 の
-/// WAV。照らしたもの）。OS のデコーダを外しても、アンカーから作り直せる（S15 の音声版）。
+/// S19：Platform で読む音声（ダミーのデコーダ）の最初の保存は、作業用のファイルをコピーしてアンカーに昇格する（アンカーは f32 の
+/// WAV。照合したもの）。OS のデコーダを外しても、アンカーから作り直せる（S15 の音声版）。
 #[test]
 fn s19_platform_audio_first_save_promotes_the_work_file() {
     let decoder = opus_decoder(2, 2 * 65_536 + 11);
@@ -588,22 +588,22 @@ fn s19_platform_audio_first_save_promotes_the_work_file() {
     assert_consistent(&env.lib);
 }
 
-/// S20 で止める所。
+/// S20 で止める箇所。
 #[derive(Debug, Clone, Copy)]
 enum StopAt {
-    /// 書く回の途中：その回の最初の窓を書き手に渡したあと（`second` なら 2 回目の回。ogg の 1 回目は後ろ向きの回）。
+    /// 書く回の途中：その回の最初の窓をライターに渡したあと（`second` なら 2 回目の回。ogg の 1 回目は後ろ向きの回）。
     Writing { second: bool },
-    /// 作業用の PCM を作る途中（偽の Platform のデコーダの中）。
+    /// 作業用の PCM を作る途中（ダミーの Platform のデコーダの中）。
     Decoding,
     /// R2 の読み直しの途中（最初の区切りを読んだあと）。
     Rehash,
-    /// 書き終えた所（R2 のあと、止める指示を見る前）。
+    /// 書き終えた位置（R2 のあと、止める指示を見る前）。
     Written,
 }
 
 /// S20：窓が 2 つ以上ある音声（8 kHz で 1.1M・2.3M フレーム）の保存を、書いている途中（書く回の窓の合間。ogg は後ろ向きの回と
-/// 前向きの回）・作業用の PCM を作る途中・R2 の読み直しの途中・書き終えた所で一時停止 → 再開・中止する。止めたジョブは
-/// Paused／Canceled（Failed ではない）で、止めた所より先へ進まず、staging に .part は残らない。一時停止は作業用の PCM を残し
+/// 前向きの回）・作業用の PCM を作る途中・R2 の読み直しの途中・書き終えた位置で一時停止 → 再開・中止する。止めたジョブは
+/// Paused／Canceled（Failed ではない）で、止めた位置より先へ進まず、staging に .part は残らない。一時停止は作業用の PCM を残し
 /// （作る途中なら書きかけは残さない）、再開すると初めから書いて作業用の PCM を作り直さない（デコーダが読んだ数が 1 のまま）。
 /// 中止は何も残らない。
 #[test]
@@ -671,13 +671,13 @@ fn s20_case(at: StopAt, out: &str, frames: u64, pause: bool) {
         JobState::Canceled
     };
     assert_eq!(record.state, state, "{what}：{:?}", record.message);
-    // 進捗と一言は DB に残さない（残すと、一時停止・再開のイベントが前の回の値に戻す。元を読んだ印も値を書かない）
+    // 進捗と一言は DB に残さない（残すと、一時停止・再開のイベントが前の回の値に戻す。元を読んだフラグも値を書かない）
     assert_eq!(
         (record.progress, record.message.as_deref()),
         (None, None),
         "{what}"
     );
-    // 止めた所より先へ進んでいない（書く途中で止めたら R2 も書き終えた所も通らない）
+    // 止めた位置より先へ進んでいない（書く途中で止めたら R2 も書き終えた位置も通らない）
     let seen = env_gate.seen();
     let beyond = |s: &Stage| match at {
         StopAt::Writing { .. } => matches!(s, Stage::Rehash | Stage::Written),
@@ -711,8 +711,8 @@ fn s20_case(at: StopAt, out: &str, frames: u64, pause: bool) {
     assert_consistent(&env.lib);
 }
 
-/// 読む途中で門に止まる偽の Platform のデコーダ（`inner` に読ませる前に、構えていればテストに知らせて「進め」を待ち、止める
-/// 指示が出ていれば中止を返す）。作業用の PCM を作る途中の一時停止・中止を写す。
+/// 読む途中でゲートに止まるダミーの Platform のデコーダ（`inner` に読ませる前に、構えていればテストに通知して「進め」を待ち、止める
+/// 指示が出ていれば中止を返す）。作業用の PCM を作る途中の一時停止・中止を変換する。
 struct GatedDecoder {
     inner: Arc<FakePlatformDecoder>,
     reached: Mutex<mpsc::Sender<()>>,
@@ -720,7 +720,7 @@ struct GatedDecoder {
     armed: Arc<AtomicBool>,
 }
 
-/// `inner` を包んだ [`GatedDecoder`] と、その門（通った段は覚えない）。
+/// `inner` を包んだ [`GatedDecoder`] と、そのゲート（通った段は保持しない）。
 fn gated_decoder(inner: Arc<FakePlatformDecoder>) -> (Arc<GatedDecoder>, Gate) {
     let (reached_tx, reached_rx) = mpsc::channel::<()>();
     let (go_tx, go_rx) = mpsc::channel::<()>();
@@ -791,8 +791,8 @@ impl Decoder for GatedDecoder {
     }
 }
 
-/// 割り込みの門：構えたあと、`at` が真になる段に初めて来たら、テストに知らせて「進め」を待つ（一度だけ。構え直せる）。
-/// 門を開けたあとに通った段を覚える。
+/// 割り込みのゲート：構えたあと、`at` が真になる段に初めて来たら、テストに通知して「進め」を待つ（一度だけ。構え直せる）。
+/// ゲートを開けたあとに通った段を保持する。
 struct Gate {
     reached: mpsc::Receiver<()>,
     go: mpsc::Sender<()>,
@@ -805,7 +805,7 @@ impl Gate {
         self.armed.store(true, Ordering::SeqCst);
     }
 
-    /// ジョブ `id` が門に来るのを待つ（来る前にジョブが終わったら、その結果で落とす）。
+    /// ジョブ `id` がゲートに来るのを待つ（来る前にジョブが終わったら、その結果で落とす）。
     fn wait(&self, env: &Env, id: i64) {
         let until = std::time::Instant::now() + 4 * WAIT;
         loop {
@@ -818,31 +818,31 @@ impl Gate {
                     let record = env.jobs.get(id).unwrap();
                     assert!(
                         !record.state.is_terminal() && record.state != JobState::Paused,
-                        "門に来る前にジョブが終わった：{:?} {:?} {:?}",
+                        "ゲートに来る前にジョブが終わった：{:?} {:?} {:?}",
                         record.state,
                         record.error_code,
                         record.message
                     );
-                    assert!(std::time::Instant::now() < until, "門に来ない");
+                    assert!(std::time::Instant::now() < until, "ゲートに来ない");
                 }
                 Err(e) => panic!("{e}"),
             }
         }
     }
 
-    /// 門を開ける（止めた段から進める）。ここから通った段を覚え直す。
+    /// ゲートを開ける（止めた段から進める）。ここから通った段を再保持する。
     fn open(&self) {
         self.seen.lock().unwrap().clear();
         self.go.send(()).unwrap();
     }
 
-    /// 門を開けたあとに通った段。
+    /// ゲートを開けたあとに通った段。
     fn seen(&self) -> Vec<Stage> {
         self.seen.lock().unwrap().clone()
     }
 }
 
-/// 割り込みの門つきの Env（コーデックの組は `codecs`）。
+/// 割り込みのゲートつきの Env（コーデックセットは `codecs`）。
 fn gated_env(
     codecs: Arc<Mutex<CodecSet>>,
     at: impl Fn(Stage) -> bool + Send + Sync + 'static,
@@ -881,7 +881,7 @@ fn gated_env(
     )
 }
 
-/// 偽の Platform のデコーダ（opus）だけを足した組。
+/// ダミーの Platform のデコーダ（opus）だけを足した組。
 pub(super) fn opus_codecs(decoder: &Arc<FakePlatformDecoder>) -> Arc<Mutex<CodecSet>> {
     let mut set = CodecSet::pinned();
     set.add_decoder(decoder.clone()).unwrap();
@@ -889,7 +889,7 @@ pub(super) fn opus_codecs(decoder: &Arc<FakePlatformDecoder>) -> Arc<Mutex<Codec
 }
 
 /// 一時停止したまま中止した保存は、残していた作業用の PCM を消す（GC のジョブ・閉じるのを待たない。M13 段 3 の検証の
-/// 直し #5）。
+/// 修正 #5）。
 #[test]
 fn paused_then_canceled_save_removes_the_work_file() {
     let decoder = opus_decoder(1, 2 * 65_536 + 11);
@@ -920,8 +920,8 @@ fn paused_then_canceled_save_removes_the_work_file() {
     assert_consistent(&env.lib);
 }
 
-/// 作業用の PCM をエディタと共有していても、一時停止した保存の残す印は捨てない：エディタを閉じても残り、再開で読み直さない
-/// （M13 段 3 の検証の直し #9）。
+/// 作業用の PCM をエディタと共有していても、一時停止した保存の残すフラグは捨てない：エディタを閉じても残り、再開で読み直さない
+/// （M13 段 3 の検証後の修正 #9）。
 #[test]
 fn paused_save_keeps_the_work_file_shared_with_the_editor() {
     use super::anchors::options_digest;
@@ -932,7 +932,7 @@ fn paused_save_keeps_the_work_file_shared_with_the_editor() {
     let decoder = opus_decoder(1, 2 * 65_536 + 11);
     let (env, gate) = gated_env(opus_codecs(&decoder), |s| s == Stage::Written);
     let (item, hash) = add_audio(&env.lib, b"shared fake opus", "opus", "共有の声");
-    // エディタと同じ鍵で作業用の PCM を作って貸す
+    // エディタと同じキーで作業用の PCM を作って貸す
     let set = env.engine.codecs();
     let path = env.lib.layout().content_path(&hash, "opus");
     let opts = DecodeOptions::default();
@@ -1005,7 +1005,7 @@ fn paused_save_keeps_the_work_file_shared_with_the_editor() {
     assert_consistent(&env.lib);
 }
 
-/// 読んだ数を数える包み（固定の段のデコーダを `CodecSet::replace_decoder` で差し替える。識別子・段・約束・読み方は同じ）。
+/// 読んだ数を数える包み（固定の段のデコーダを `CodecSet::replace_decoder` で差し替える。識別子・段・規約・読み方は同じ）。
 struct CountingDecoder {
     inner: Arc<dyn Decoder>,
     reads: std::sync::atomic::AtomicU64,
@@ -1127,8 +1127,8 @@ impl Decoder for CountingDecoder {
     }
 }
 
-/// 版に戻すの作り直し（アンカーのない FLAC の元。作業用の PCM から読む）を書く途中で一時停止すると、作業用の PCM を残し、
-/// 再開で元を読み直さない（M13 段 3 の検証の直し #8。A3）。一時停止のまま中止すれば消す。
+/// バージョンに戻すの作り直し（アンカーのない FLAC の元。作業用の PCM から読む）を書く途中で一時停止すると、作業用の PCM を残し、
+/// 再開で元を読み直さない（M13 段 3 の検証後の修正 #8。A3）。一時停止のまま中止すれば消す。
 #[test]
 fn paused_revert_keeps_the_work_file() {
     let pinned = CodecSet::pinned();
@@ -1147,10 +1147,10 @@ fn paused_revert_keeps_the_work_file() {
     let (item, _) = add_audio(&env.lib, &original, "flac", "戻す声");
     assert_done(&env.overwrite(item, audio_doc(-2.0, Some("wav"))));
     assert_done(&env.overwrite(item, audio_doc(-4.0, Some("wav"))));
-    // 版 1 のファイルを GC で消す（照合も作業用の PCM から読む）
+    // バージョン 1 のファイルを GC で消す（照合も作業用の PCM から読む）
     gc_version(&env, item, 1);
     assert_eq!(env.engine.work_pcm().usage(), (0, 0));
-    // 中止の回（版を足さない）のあとに、再開の回
+    // 中止の回（バージョンを足さない）のあとに、再開の回
     for pause_then_cancel in [true, false] {
         let before = counting.reads();
         gate.arm();
@@ -1164,7 +1164,7 @@ fn paused_revert_keeps_the_work_file() {
         assert_eq!(
             env.engine.work_pcm().usage().0,
             1,
-            "版に戻すの一時停止で作業用の PCM を消した"
+            "バージョンに戻すの一時停止で作業用の PCM を消した"
         );
         if pause_then_cancel {
             env.jobs.cancel(id).unwrap();
@@ -1182,7 +1182,7 @@ fn paused_revert_keeps_the_work_file() {
     }
 }
 
-/// S23：流して書いた音声の版は、GC の照合（流して作り直して生の BLAKE3 を比べる）で一致して released になり、版に戻すと
+/// S23：ストリーミングで書いた音声のバージョンは、GC の照合（流して作り直して生の BLAKE3 を比べる）で一致して released になり、バージョンに戻すと
 /// 流して作り直して同じバイト列になる。記録の値のダイジェストと違えば、照合は kept（ファイルを残す）。
 #[test]
 fn s23_streamed_rebuild_verifies_audio_versions() {
@@ -1195,10 +1195,10 @@ fn s23_streamed_rebuild_verifies_audio_versions() {
     let path1 = env.lib.layout().content_path(&v1.output_hash, &v1.ext);
     let bytes1 = std::fs::read(&path1).unwrap();
     assert_done(&env.overwrite(a, audio_doc(-5.0, Some("ogg"))));
-    // GC の照合：流して作り直したバイト列が版 1 と同じなので消す
+    // GC の照合：流して作り直したバイト列がバージョン 1 と同じなので消す
     gc_version(&env, a, 1);
     assert!(!path1.exists());
-    // 版に戻す：流して作り直す
+    // バージョンに戻す：流して作り直す
     let record = env.revert(a, 1);
     assert_done(&record);
     let result = result_of(&record);
@@ -1215,7 +1215,7 @@ fn s23_streamed_rebuild_verifies_audio_versions() {
     );
     assert_eq!(env.engine.work_pcm().usage(), (0, 0));
     assert_consistent(&env.lib);
-    // 版 2（ogg。消し待ち）の値のダイジェストの記録を変えると、照合は合わずに kept
+    // バージョン 2（ogg。削除待ち）の値のダイジェストの記録を変えると、照合は合わずに kept
     let v2 = vs[2].clone();
     env.lib
         .db()
@@ -1240,7 +1240,7 @@ fn s23_streamed_rebuild_verifies_audio_versions() {
 }
 
 /// S21：エディタの入力（作業用の PCM から開いた遅延の値）を貸して保存すると、元を読み直さない（デコーダが読んだ数が増えない）。
-/// 結果は貸さないときと同じ（バイト列・アンカーの昇格）。照らしていない貸しものの値が記録と違えば、使わずにふつうに読む。
+/// 結果は貸さないときと同じ（バイト列・アンカーの昇格）。照合していない貸しものの値が記録と違えば、使わずにふつうに読む。
 #[test]
 fn s21_lent_input_is_not_read_again() {
     use super::anchors::options_digest;
@@ -1324,7 +1324,7 @@ fn s21_lent_input_is_not_read_again() {
     assert_consistent(&env.lib);
 }
 
-/// 貸した入力のうち、照らしていない（`verified` が偽）もので値が記録と違うものは使わず、アンカーから読む。
+/// 貸した入力のうち、照合していない（`verified` が偽）もので値が記録と違うものは使わず、アンカーから読む。
 #[test]
 fn unverified_lent_input_that_does_not_match_is_not_used() {
     use super::anchors::options_digest;
@@ -1370,9 +1370,9 @@ fn unverified_lent_input_that_does_not_match_is_not_used() {
 }
 
 /// S22：mp3 の元を「元の形式のまま」で保存しようとしても、ffmpeg がない組では書けない（`save_format` が
-/// `Unavailable{fallback: "ogg"}`。エディタの保存はこれで `FormatUnavailable` を返し、積まない）。書ける組なら通る。積んだ
-/// あとに書き手が消えた（ffmpeg がない組でジョブが動いた）ら、ジョブは `Unsupported`（「保存する形式を選び直してください」）。
-/// 書ける形式の一覧は、その種類の形式で書き手のあるものだけ。
+/// `Unavailable{fallback: "ogg"}`。エディタの保存はこれで `FormatUnavailable` を返し、投入しない）。書ける組なら通る。投入した
+/// あとにライターが消えた（ffmpeg がない組でジョブが動いた）ら、ジョブは `Unsupported`（「保存する形式を選び直してください」）。
+/// 書ける形式の一覧は、その種類の形式でライターのあるものだけ。
 #[test]
 fn s22_mp3_without_ffmpeg_needs_another_format() {
     use super::save::{FormatProblem, WritableFormat, save_format, writable_formats};
@@ -1430,7 +1430,7 @@ fn s22_mp3_without_ffmpeg_needs_another_format() {
         .collect();
     assert!(with.contains(&"mp3".to_string()) && with.contains(&"m4a".to_string()));
 
-    // 積んだあとに書き手がない：ジョブは Unsupported（何も変えない）
+    // 投入したあとにライターがない：ジョブは Unsupported（何も変えない）
     let env = Env::new();
     let mp3 = std::fs::read(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1456,19 +1456,19 @@ fn s22_mp3_without_ffmpeg_needs_another_format() {
     assert_consistent(&env.lib);
 }
 
-/// 保存の流れの進捗の文言（GC の照合では送らない）。
+/// ストリーミング保存の進捗の文言（GC の照合では送らない）。
 const STREAM_MESSAGES: [&str; 7] = [
-    "元の大きさを確かめています",
-    "元を照らしています",
-    "元の読み取りを照らしています",
+    "元の大きさを確認しています",
+    "元を照合しています",
+    "元の読み取りを照合しています",
     "作業用のファイルに読んでいます",
     "書いています",
-    "書いたものを確かめています",
-    "戻す版の元を読んでいます",
+    "書いたものを確認しています",
+    "戻すバージョンの元を読んでいます",
 ];
 
 /// GC の照合で音声を流して作り直すときは、保存の進捗（文言・割合）を送らない（GC は自分の進捗を送る。M13 段 3 の検証の
-/// 直し #6）。
+/// 修正 #6）。
 #[test]
 fn gc_rebuild_does_not_send_save_progress() {
     let env = Env::new();
@@ -1521,8 +1521,8 @@ fn assert_monotonic(seq: &[(f64, String)], what: &str) {
     }
 }
 
-/// 流して書く保存・版に戻すの進捗は単調に増える（M13 段 3 の検証の直し #7）：Platform で読む音声（作業用の PCM・OS の
-/// デコーダの印・昇格・2 回流す ogg・R2・コミット）と WAV の元（源の照らしの回）の上書き、アンカー・源から作り直す版に戻す。
+/// ストリーミングで書く保存・バージョンに戻すの進捗は単調に増える（M13 段 3 の検証後の修正 #7）：Platform で読む音声（作業用の PCM・OS の
+/// デコーダのフラグ・昇格・2 回流す ogg・R2・コミット）と WAV の元（ソースの照合の回）の上書き、アンカー・ソースから作り直すバージョンに戻す。
 #[test]
 fn streamed_progress_never_goes_back() {
     let decoder = opus_decoder(1, 2 * 65_536 + 11);
@@ -1540,7 +1540,7 @@ fn streamed_progress_never_goes_back() {
         let seq = progress_of(&env, record.id);
         assert_monotonic(&seq, &format!("上書き {item}"));
         assert!(
-            seq.iter().any(|(_, m)| m == "書いたものを確かめています"),
+            seq.iter().any(|(_, m)| m == "書いたものを確認しています"),
             "{seq:?}"
         );
         assert_done(&env.overwrite(item, audio_doc(-4.0, Some("wav"))));
@@ -1548,7 +1548,10 @@ fn streamed_progress_never_goes_back() {
         let record = env.revert(item, 1);
         assert_done(&record);
         assert_eq!(result_of(&record)["revert"]["rebuilt"], json!(true));
-        assert_monotonic(&progress_of(&env, record.id), &format!("版に戻す {item}"));
+        assert_monotonic(
+            &progress_of(&env, record.id),
+            &format!("バージョンに戻す {item}"),
+        );
     }
     assert_consistent(&env.lib);
 }
@@ -1608,9 +1611,9 @@ fn edit_jobs(env: &Env) -> i64 {
     env.count("SELECT count(*) FROM jobs WHERE kind = 'edit'")
 }
 
-/// エディタの保存の FormatUnavailable は、開いたときの組ではなく今のコーデックの組（保存のジョブと同じ）で確かめる：開いた
-/// あとに ffmpeg の書き手のある組へ入れ替えて作り直せば、開いたままのエディタで元の形式のまま（mp3）保存でき、書き手を
-/// 外せばまた断る（M13 段 3 の検証の直し #12）。
+/// エディタの保存の FormatUnavailable は、開いたときの組ではなく今のコーデックセット（保存のジョブと同じ）で確認する：開いた
+/// あとに ffmpeg のライターのある組へ入れ替えて作り直せば、開いたままのエディタで元の形式のまま（mp3）保存でき、ライターを
+/// 外せばまた拒否する（M13 段 3 の検証後の修正 #12）。
 #[test]
 fn editor_save_checks_the_current_codecs() {
     use super::editor::{EditorError, SaveMode};
@@ -1624,7 +1627,7 @@ fn editor_save_checks_the_current_codecs() {
         "{:?}",
         r.err()
     );
-    // ffmpeg の場所を指定した（書き手のある組を作り直した）
+    // ffmpeg の場所を指定した（ライターのある組を作り直した）
     let tools = FakeTools::new("exit 1", "exit 1", "cksum > \"$out\"");
     *codecs.lock().unwrap() = save_codecs(&tools);
     env.engine.reload_codecs();
@@ -1632,7 +1635,7 @@ fn editor_save_checks_the_current_codecs() {
     assert!(env.jobs.wait_idle(WAIT));
     assert_done(&env.jobs.get(started.job).unwrap());
     assert_eq!(head(&env.lib, item).ext, "mp3");
-    // 書き手を外した（ffmpeg の指定を外した）：また積む前に断る
+    // ライターを外した（ffmpeg の指定を外した）：また投入前に拒否する
     *codecs.lock().unwrap() = CodecSet::pinned();
     env.engine.reload_codecs();
     let jobs = edit_jobs(&env);
@@ -1642,17 +1645,17 @@ fn editor_save_checks_the_current_codecs() {
         "{:?}",
         r.err()
     );
-    assert_eq!(edit_jobs(&env), jobs, "断ったのに保存を積んだ");
+    assert_eq!(edit_jobs(&env), jobs, "拒否したのに保存を投入した");
     assert_consistent(&env.lib);
 }
 
-/// S22（エディタの保存の道）：mp3 の元を固定の段の組（ffmpeg なし）で開き、元の形式のまま上書きしようとすると
-/// `editor::save` が `FormatUnavailable{format: "mp3", fallback: Some("ogg")}` を返し、保存のジョブを積まない。format に ogg を
-/// 渡せば積めて保存できる。版に戻すでは確かめない（M13 段 3 の検証の直し #14）。
+/// S22（エディタの保存の経路）：mp3 の元を固定の段のセット（ffmpeg なし）で開き、元の形式のまま上書きしようとすると
+/// `editor::save` が `FormatUnavailable{format: "mp3", fallback: Some("ogg")}` を返し、保存のジョブを投入しない。format に ogg を
+/// 渡せば投入できて保存できる。バージョンに戻すでは確認しない（M13 段 3 の検証後の修正 #14）。
 #[test]
 fn s22_editor_save_refuses_mp3_without_ffmpeg() {
     use super::editor::{EditorError, SaveMode};
-    // エディタの取り置きと ogg の保存（Vorbis の作業領域）が同時に入る予算
+    // エディタの予約枠と ogg の保存（Vorbis の作業領域）が同時に入る予算
     let env = Env::with(
         FakeEngineFactory::with_codecs(Arc::new(Mutex::new(CodecSet::pinned())))
             .with_budget(1 << 30),
@@ -1680,9 +1683,9 @@ fn s22_editor_save_refuses_mp3_without_ffmpeg() {
         "{:?}",
         r.err()
     );
-    assert_eq!(edit_jobs(&env), 0, "断ったのに保存を積んだ");
+    assert_eq!(edit_jobs(&env), 0, "拒否したのに保存を投入した");
     assert_eq!(versions_of(&env.lib, item).len(), 0);
-    // 形式を選び直せば（ogg）積めて保存できる
+    // 形式を選び直せば（ogg）投入できて保存できる
     let started = editor_save(
         &env,
         &session,
@@ -1696,7 +1699,7 @@ fn s22_editor_save_refuses_mp3_without_ffmpeg() {
     assert!(env.jobs.wait_idle(WAIT));
     assert_done(&env.jobs.get(started.job).unwrap());
     assert_eq!(head(&env.lib, item).ext, "ogg");
-    // 版に戻す（版 0 の mp3）は確かめない（積んで、ファイルを使い直して戻す）
+    // バージョンに戻す（バージョン 0 の mp3）は確認しない（投入して、ファイルを使い直して戻す）
     let started = editor_save(&env, &session, SaveMode::Revert { to: 0 }, None).unwrap();
     assert!(env.jobs.wait_idle(WAIT));
     assert_done(&env.jobs.get(started.job).unwrap());

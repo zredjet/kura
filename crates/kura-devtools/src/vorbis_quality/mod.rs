@@ -10,16 +10,16 @@
 //!   合成の音は `<dir>/signals/<名前>.wav`（16 ビット）にも書く（外のエンコーダで参照を作るため）。
 //! - 各音を kura の Ogg Vorbis のエンコーダ（`CodecSet::pinned().encode_bytes(v, "ogg", {"quality": q})`）で
 //!   q −1〜10（`--quick` は −1・3・5・10）に書き（`<dir>/ogg/<音>.kura-q<q>.ogg`）、kura の読み取り（`ogg-vorbis-kura-dec/1`）で読んで
-//!   指標を測る。lewton でも読み、長さと値の一致を見る。書けない q は飛ばし、理由を表に書く。
+//!   指標を測る。lewton でも読み、長さと値の一致を見る。書けない q はスキップし、理由を表に書く。
 //! - `--reference <音>/<ラベル>=<ogg>`：外のエンコーダ（libvorbis など）で同じ音から作った ogg。ラベルの末尾の
-//!   `-q<n>` を段、その前を族（`aotuv-q3` → 族 `aotuv`・段 3）として、同じ指標で測り同じ表に並べる。
+//!   `-q<n>` を段、その前を族（`aotuv-q3` → 族 `aotuv`・段 3）として、同じ指標で計測して同じ表に並べる。
 //!   同じビットレートでの比較の基準は `--curve-ref` の族（既定は `aotuv`、なければ最初の参照の族）。
 //!   `--reference-dir <dir>` は `<dir>/<音>.<ラベル>.ogg`（例 `music-48k-st.aotuv-q3.ogg`）をすべて参照にする
-//!   （名前の順。測らない音のものは飛ばす）。
+//!   （名前の順。測らない音のものはスキップする）。
 //! - 出力：`<dir>/results.jsonl`（1 行 1 測定）と `<dir>/results.md`（表）。同じ入力なら同じ数字。
 //!
 //! 指標の定義は [`metrics`] の冒頭、表の形は [`report`] の冒頭に書いた（どちらもそこが正）。出どころは M10 段 7 の品質の
-//! 調査（作業の記録。リポジトリにはない）で、その調査の Python（numpy）の指標と同じ入力・同じ参照の ogg で照らし、表の桁で
+//! 調査（作業の記録。リポジトリにはない）で、その調査の Python（numpy）の指標と同じ入力・同じ参照の ogg で照合し、表の桁で
 //! 一致した（例：調査の合成の音楽（48 kHz・ステレオ・8 秒）の aoTuV q0 で 58.2 kbps・上限 14.9 kHz・NMR 全体 −9.78 dB・
 //! p95 −5.6・最悪 −3.4@1.88 秒・乱れたフレーム 0.27・LSD 8.6、ffmpeg の内蔵のエンコーダの打撃の音の q4 で NMR 14.24 dB）。
 //! 違うのは最後の半端のフレームを数えることだけ（1 秒の `crates/kura-engine/fixtures/audio-src16.wav` で NMR が 0.1 dB ほど動く）。
@@ -48,10 +48,10 @@ const USAGE: &str = "使い方: kura-devtools vorbis-quality --out <dir> [--quic
                      [--input [<名前>=]<file>]... [--reference <音>/<ラベル>=<ogg>]... \
                      [--reference-dir <dir>]... [--curve-ref <族>] [--only <名前>]... [--seed <n>]";
 
-/// 道具の版（指標の定義・表の形を変えたら上げる）。/2：M16 段 10 で、読み取りの長さの欄の名前を `frames_symphonia` から
-/// `frames_kura` にした（中身は M16 段 2 から自作の読み取り。指標は変えていない）。
+/// ツールのバージョン（指標の定義・表の形を変えたら上げる）。/2：M16 段 10 で、読み取りの長さの欄の名前を `frames_symphonia` から
+/// `frames_kura` にした（内容は M16 段 2 から自作の読み取り。指標は変えていない）。
 pub const TOOL_ID: &str = "kura-devtools vorbis-quality/2";
-/// 既定の乱数の種。
+/// 既定の乱数のシード。
 const DEFAULT_SEED: u64 = 20_261_017;
 /// 全部の段。
 const ALL_Q: [i32; 12] = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
@@ -59,7 +59,7 @@ const ALL_Q: [i32; 12] = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 const QUICK_Q: [i32; 4] = [-1, 3, 5, 10];
 /// kura のエンコーダの族の名前（表の「エンコーダ」の列）。
 pub const KURA: &str = "kura";
-/// lewton の版（Cargo.toml で固定）。
+/// lewton のバージョン（Cargo.toml で固定）。
 pub const LEWTON_ID: &str = "lewton 0.10.2";
 /// これより短い音を「短い効果音」として表 4 にまとめる（秒）。
 pub const SHORT_SECONDS: f64 = 2.0;
@@ -130,7 +130,7 @@ pub struct Measured {
 #[derive(Debug, Clone)]
 pub enum Outcome {
     Ok(Box<Measured>),
-    /// 書けなかった（エンコーダが断った）。
+    /// 書けなかった（エンコーダが拒否した）。
     Skipped(String),
     /// 読めなかった・測れなかった。
     Failed(String),
@@ -160,7 +160,7 @@ impl Row {
     }
 }
 
-/// 実行の設定と、頭書きに書くもの。
+/// 実行の設定と、ヘッダに書くもの。
 pub struct Context {
     pub args: Vec<String>,
     pub commit: String,
@@ -241,7 +241,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 let v = need(it.next(), "--seed")?;
                 seed = v.parse().map_err(|e| format!("--seed {v}: {e}"))?;
             }
-            other => return Err(format!("知らない引数 {other}。{USAGE}")),
+            other => return Err(format!("未知の引数 {other}。{USAGE}")),
         }
     }
     let qs = qs.unwrap_or_else(|| {
@@ -252,7 +252,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         }
     });
     if let Some(q) = qs.iter().find(|q| !(-1..=10).contains(*q)) {
-        return Err(format!("段 {q} は −1〜10 の外です"));
+        return Err(format!("品質 {q} は −1〜10 の外です"));
     }
     Ok(Options {
         out: out.ok_or(USAGE)?,
@@ -407,13 +407,13 @@ fn measure(
     })
 }
 
-/// 測る仕事。
+/// 測る処理。
 enum Job {
     Kura { sound: usize, q: i32 },
     Reference { index: usize, sound: usize },
 }
 
-/// 1 つの仕事を回す。
+/// 1 つの処理を回す。
 fn run_job(
     job: &Job,
     codecs: &CodecSet,
@@ -636,7 +636,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         });
     }
     if sounds.is_empty() {
-        return Err("測る音がありません（--only を確かめてください）".into());
+        return Err("測る音がありません（--only を確認してください）".into());
     }
 
     // 参照（明示したもの → フォルダのもの）
@@ -704,7 +704,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
 
-    // 仕事：音ごとに kura の段、続けてその音の参照
+    // 処理：音ごとに kura の段、続けてその音の参照
     let mut jobs = Vec::new();
     for (i, s) in sounds.iter().enumerate() {
         for &q in &opts.qs {
@@ -720,7 +720,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         sounds = sounds.len(),
         references = refs.len(),
         jobs = jobs.len(),
-        "測ります"
+        "計測します"
     );
     let rows: Vec<Row> = jobs
         .par_iter()
@@ -732,10 +732,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     label = %row.label,
                     kbps = format!("{:.1}", m.kbps_audio),
                     nmr = format!("{:.2}", m.nmr.total_db),
-                    "測りました"
+                    "計測しました"
                 ),
                 Outcome::Skipped(r) => {
-                    tracing::debug!(sound = %sounds[row.sound].name, label = %row.label, "飛ばしました：{r}")
+                    tracing::debug!(sound = %sounds[row.sound].name, label = %row.label, "スキップしました：{r}")
                 }
                 Outcome::Failed(r) => {
                     tracing::warn!(sound = %sounds[row.sound].name, label = %row.label, "測れません：{r}")
@@ -852,7 +852,7 @@ mod tests {
         );
     }
 
-    /// 全体の流れ：短い合成の音を書いて読む。今の段階でエンコーダが断るなら、飛ばした理由が残る。
+    /// 全体の流れ：短い合成の音を書いて読む。今の段階でエンコーダが拒否するなら、スキップした理由が残る。
     /// 書けるなら、長さ・位置が元と同じで、指標が有限。
     #[test]
     fn pipeline_on_a_short_sound() {

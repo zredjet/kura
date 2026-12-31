@@ -80,7 +80,7 @@ export function descendantsOf(nodes: readonly FolderNodeDto[], id: number): Set<
 /** 行の上に落としたときの位置（上の端・中・下の端）。 */
 export type DropPosition = 'before' | 'inside' | 'after';
 
-/** 行の中の縦位置（0〜1）から落とす位置を決める（上下 25% は並べ替え、真ん中は中へ）。 */
+/** 行の中の縦位置（0〜1）から落とす位置を決める（上下 25% は並べ替え、中央は中へ）。 */
 export function dropPositionAt(ratio: number): DropPosition {
   if (ratio < 0.25) {
     return 'before';

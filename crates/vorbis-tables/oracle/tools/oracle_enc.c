@@ -1,4 +1,4 @@
-/* 照合用のエンコーダ（aoTuV b6.03 の写し、KURA_PORT でビルド）。
+/* 照合用のエンコーダ（aoTuV b6.03 のコピー、KURA_PORT でビルド）。
    使い方: oracle_enc in.f32 out.pkt rate channels q [--vendor 文字列] [--drain-between] [--chunk N]
      in.f32  : planar の f32 リトルエンディアンの生データ（チャンネル 0 の全フレーム、
                チャンネル 1 の全フレーム、…）。フレーム数 = ファイルの大きさ / (4 × channels)
@@ -6,8 +6,8 @@
      q       : 整数 −1〜10（libvorbis の quality = (float)q / 10.0f で vorbis_encode_init_vbr）
    入力は全体を 1 回の vorbis_analysis_buffer・vorbis_analysis_wrote で渡し、そのあと wrote(0)、
    それからブロックを出し切る（--drain-between を付けると wrote(N) と wrote(0) の間でも出す。比較用）。
-   --chunk N は確かめ専用：調査の enc.c と同じく N フレームずつ渡し、そのたびに出し切る
-   （最初のパケットが変わるので照合には使わない。手を入れていない写しとの一致を確かめるため）。
+   --chunk N は確認専用：調査の enc.c と同じく N フレームずつ渡し、そのたびに出し切る
+   （最初のパケットが変わるので照合には使わない。変更を加えていないコピーとの一致を確認するため）。
    コメントのヘッダは vendor を空（--vendor で指定可）、タグなし。
    環境変数：KURA_DUMP=ファイル、KURA_DUMP_LEVEL=1|2（既定 1）でブロックごとの中間値を書く。
              KURA_ABL で機能の組を上書き（既定 PREAMP。前増幅だけを切る）。 */

@@ -240,7 +240,7 @@ describe('引数パネル', () => {
     const gInput = blue.getByRole('spinbutton', { name: t.mixer.g });
     expect(gInput).toHaveValue(10);
     expect(blue.getAllByText('%')).toHaveLength(4);
-    // 入力欄と % はラベルと分けた 1 つの塊に置き、行ごとの位置が揃う
+    // 入力欄と % はラベルと分けた 1 つのチャンクに置き、行ごとの位置が揃う
     expect(gInput.previousElementSibling).toBeNull();
     expect(gInput.nextElementSibling).toHaveTextContent('%');
     fireEvent.change(blue.getByRole('spinbutton', { name: t.mixer.constant }), {
@@ -772,7 +772,7 @@ describe('引数パネル', () => {
     // TimeField（SamplesParam）：未変更の focus → blur では送らず、変更後 blur なら nudge → seal
     act(() => useEditorStore.setState({ selected: 9 }));
     rerender(<OpsPanel time={{ rate: () => 48_000, frames: () => 96_000 }} />);
-    const start = screen.getByRole('textbox', { name: '始め' });
+    const start = screen.getByRole('textbox', { name: '開始' });
     fireEvent.focus(start);
     fireEvent.blur(start);
     expect(sendParam).not.toHaveBeenCalled();
@@ -907,7 +907,7 @@ describe('引数の欄の手元の値', () => {
     const w = within(crop).getByLabelText(t.rect.w);
     fireEvent.change(w, { target: { value: '150' } });
     fireEvent.blur(w);
-    // 応えがまだなので、手元の値のまま
+    // 応答がまだなので、手元の値のまま
     expect(w).toHaveValue(150);
 
     act(() => useEditorStore.setState({ selected: 2 }));
@@ -922,7 +922,7 @@ describe('引数の欄の手元の値', () => {
     });
   });
 
-  it('断られた値は欄に残さず、隣の欄を変えても送り直さない', () => {
+  it('拒否された値は欄に残さず、隣の欄を変えても送り直さない', () => {
     vi.mocked(sendParam).mockReturnValue(1);
     setDoc([node(1, 'image.crop', { rect: { x: 0, y: 0, w: 15, h: 80 } })], 1);
     render(<OpsPanel />);
@@ -933,7 +933,7 @@ describe('引数の欄の手元の値', () => {
       kind: 'nudge',
       value: { x: 0, y: 0, w: 150, h: 80 },
     });
-    // 断られた（文書は w=15 のまま）：送った手の結果が確定
+    // 拒否された（文書は w=15 のまま）：送った編集操作の結果が確定
     act(() => useEditorStore.setState({ acked: 1 }));
     fireEvent.blur(w);
     expect(w).toHaveValue(15);
@@ -945,7 +945,7 @@ describe('引数の欄の手元の値', () => {
     });
   });
 
-  it('色の引数：応えの前に続けて変えても前の変更を土台にし、見本を押して閉じたら seal', () => {
+  it('色の引数：応答の前に続けて変えても前の変更を土台にし、見本を押して閉じたら seal', () => {
     vi.mocked(sendParam).mockReturnValue(1);
     setDoc(
       [node(7, 'image.canvas', { rect: { x: 0, y: 0, w: 64, h: 32 }, fill: [255, 0, 0, 255] })],
@@ -959,7 +959,7 @@ describe('引数の欄の手元の値', () => {
       kind: 'nudge',
       value: [0, 0, 255, 255],
     });
-    // 応えの前に不透明度を変えても、色相の変更が残る
+    // 応答の前に不透明度を変えても、色相の変更が残る
     fireEvent.change(screen.getByRole('slider', { name: t.opacity }), { target: { value: '128' } });
     expect(sendParam).toHaveBeenLastCalledWith(7, 'fill', {
       kind: 'nudge',
@@ -1119,7 +1119,7 @@ describe('出力の形式：この環境で書けない形式（edit_formats）'
     expect(screen.queryByText(t.formatUnavailableBody('MP3'))).toBeNull();
   });
 
-  it('道具はあるが今の出力の形を書けない（96 kHz の MP3 など）なら、「この環境では書けません」と形の一言', () => {
+  it('ツールはあるが今の出力の形を書けない（96 kHz の MP3 など）なら、「この環境では書けません」と形の一言', () => {
     setMp3(NO_FFMPEG.map((r) => (r.format === 'mp3' ? { ...r, missingTool: null } : r)));
     render(<OpsPanel />);
     const select = screen.getByRole('combobox', { name: t.output });
@@ -1160,7 +1160,7 @@ describe('出力の形式：この環境で書けない形式（edit_formats）'
 });
 
 describe('案 A アコーディオン・リセット・ドラッグ並べ替え・フォーカス保持（M19 段 7）', () => {
-  it('［すべて畳む］で展開中の操作を閉じ、［リセット］は既定値から変化した操作だけに出て 1 手で戻す', () => {
+  it('［すべて畳む］で展開中の操作を閉じ、［リセット］は既定値から変化した操作だけに出て 1 操作で戻す', () => {
     setDoc(
       [
         node(1, 'adjust.exposure', { ev: 1.5 }),

@@ -146,7 +146,7 @@ impl TransformEnv {
         let out = self.step(session, steps);
         assert_eq!(
             out.rejected, None,
-            "予期せず手が断られました: {:?}",
+            "予期せず編集操作が拒否されました: {:?}",
             out.rejected
         );
         out
@@ -878,7 +878,7 @@ fn e84_1_layer_and_flat_transforms_zero_drift_isolated_group_background_and_limi
         let bg_tid = layer_tree(&bg_t)
             .root_transform_node
             .expect("root_transform_node があるはず");
-        // 先頭へ新規画素レイヤーを足しても背景変形の下流へ収まる
+        // 先頭へ新規画素レイヤーを追加しても背景変形の下流へ収まる
         let new_px = env
             .ok_step(
                 s,
@@ -938,7 +938,7 @@ fn e84_1_layer_and_flat_transforms_zero_drift_isolated_group_background_and_limi
     assert_consistent(&env.lib);
 }
 
-/// E84-2：ゆがみストリーミング連続チャンク → `Esc` `CancelPreview` 0 汚染取消 → `pointerup` 1 手 Undo・
+/// E84-2：ゆがみストリーミング連続チャンク → `Esc` `CancelPreview` 0 汚染取消 → `pointerup` 1 回の Undo・
 /// オフセット逆写像・無関係プレビュー隔離・狭予算 `Limit`・`unreferenced == 0`。
 #[test]
 fn e84_2_liquify_streaming_cancel_undo_offset_isolation_and_tight_budget() {
@@ -1038,7 +1038,7 @@ fn e84_2_liquify_streaming_cancel_undo_offset_isolation_and_tight_budget() {
     assert_eq!(layer_tree(&canceled).root_liquify_node, None);
     assert_eq!(env.render_full_rgba(s, 96, 80), before_px);
 
-    // 2. 背景へ再ストリーム → CommitPreview(Step) で 1 手確定＆created 補完 → 1 手 Undo/Redo
+    // 2. 背景へ再ストリーム → CommitPreview(Step) で 1 操作確定＆created 補完 → 1 回の Undo/Redo
     env.ok_step(
         s,
         vec![Step::LiquifyStream {
@@ -1148,7 +1148,7 @@ fn e84_2_liquify_streaming_cancel_undo_offset_isolation_and_tight_budget() {
             stream: true,
         }],
     );
-    // 続く UnifiedUndo は仮値を捨てて直前の確定手を取り消す（パニック・残存なし）
+    // 続く UnifiedUndo は仮値を捨てて直前の確定した編集操作を取り消す（パニック・残存なし）
     let u2 = env.ok_step(s, vec![Step::UnifiedUndo]);
     assert!(!u2.status.provisional);
     assert!(u2.status.head < after_card_head);
@@ -1178,7 +1178,7 @@ fn e84_2_liquify_streaming_cancel_undo_offset_isolation_and_tight_budget() {
     match open_res {
         Err(EditorError::TooLarge(_) | EditorError::Busy(_)) => {}
         Ok(op) => {
-            // 開けた場合（段縮小で収まる等）は Liquify 実行時に Failed(TooLarge|Busy) で安全拒否され CancelPreview で復帰
+            // 開けた場合（レベルの縮小で収まる等）は Liquify 実行時に Failed(TooLarge|Busy) で安全拒否され CancelPreview で復帰
             let out = tight.step(
                 &op.session,
                 vec![Step::LiquifyStream {
@@ -1215,7 +1215,7 @@ fn e84_2_liquify_streaming_cancel_undo_offset_isolation_and_tight_budget() {
 }
 
 /// E84-3：選択範囲マスクの自由変形・ワープ（`Gray8` 維持・線形カバレッジ・`LoadFromNode` 往復）＆
-/// レイヤーマスク枝（`TransformNodeMask` / `WarpNodeMask`）の追加・再編集・ロック拒否。
+/// レイヤーマスクブランチ（`TransformNodeMask` / `WarpNodeMask`）の追加・再編集・ロック拒否。
 #[test]
 fn e84_3_selection_mask_and_layer_mask_transform_warp_keep_gray8() {
     let env = TransformEnv::new();
@@ -1263,7 +1263,7 @@ fn e84_3_selection_mask_and_layer_mask_transform_warp_keep_gray8() {
         Some(kura_engine::geom::IRect::new(32, 16, 16, 16))
     );
 
-    // ワープを重ねて調整レイヤーへ適用 → マスク枝が Gray8 を維持し LoadFromNode で復元できること
+    // ワープを重ねて調整レイヤーへ適用 → マスクブランチが Gray8 を維持し LoadFromNode で復元できること
     let s2 = env.sel(
         s,
         SelectionOp::Warp {
@@ -1288,7 +1288,7 @@ fn e84_3_selection_mask_and_layer_mask_transform_warp_keep_gray8() {
         }],
     );
     let adj_id = adj_out.created[0];
-    // 警告に ColorSpaceAssumed が混入せず、マスク枝出力が Gray8 であること
+    // 警告に ColorSpaceAssumed が混入せず、マスクブランチ出力が Gray8 であること
     assert!(
         !img_view(&adj_out)
             .warnings
@@ -1309,7 +1309,7 @@ fn e84_3_selection_mask_and_layer_mask_transform_warp_keep_gray8() {
     let plan = rt.preview(|e| e.compile(&g, &shapes)).unwrap();
     let adj_node = g.nodes.iter().find(|n| n.id == adj_id).unwrap();
     let PortRef::Node { id: mask_tail_id } = adj_node.inputs[2] else {
-        panic!("マスク枝がありません");
+        panic!("マスクブランチがありません");
     };
     assert_eq!(
         plan.node_shape(mask_tail_id),
@@ -1318,7 +1318,7 @@ fn e84_3_selection_mask_and_layer_mask_transform_warp_keep_gray8() {
             h: kura_engine::Dim::Exact(64),
             fmt: PixelFormat::Gray8,
         }),
-        "変形済みマスク枝の出力形式は Gray8 を維持すること"
+        "変形済みマスクブランチの出力形式は Gray8 を維持すること"
     );
 
     // LoadFromNode で変形＋ワープ済みマスクを選択範囲へ戻せること
@@ -1332,7 +1332,7 @@ fn e84_3_selection_mask_and_layer_mask_transform_warp_keep_gray8() {
     assert!(reloaded.active && !reloaded.empty);
     assert_eq!(reloaded.bounds, s2.bounds);
 
-    // 2. レイヤーマスク枝への TransformNodeMask / WarpNodeMask（追加・再編集・Gray8 維持・ロック拒否）
+    // 2. レイヤーマスクブランチへの TransformNodeMask / WarpNodeMask（追加・再編集・Gray8 維持・ロック拒否）
     let tm1 = env.ok_step(
         s,
         vec![Step::TransformNodeMask {
@@ -1429,7 +1429,7 @@ fn e84_3_selection_mask_and_layer_mask_transform_warp_keep_gray8() {
 }
 
 /// E84-4：選択画素切抜 1 単位ダイヤモンド（平坦文書・背景・オフセット付き画像／画素レイヤー、
-/// `doc.rs` 移動／削除特例ゼロ、`layers/tree.rs` 非誤分類、1 手統合 Undo で選択復元）。
+/// `doc.rs` 移動／削除特例ゼロ、`layers/tree.rs` 非誤分類、1 操作統合 Undo で選択復元）。
 #[test]
 fn e84_4_selected_pixels_transform_one_unit_diamond_and_offset_layer() {
     let env = TransformEnv::new();
@@ -1440,7 +1440,7 @@ fn e84_4_selected_pixels_transform_one_unit_diamond_and_offset_layer() {
         64,
     );
 
-    // (a) 平坦文書：Preview（選択維持）→ CancelPreview（0 汚染）→ Commit → MoveNode / RemoveNode → 1 手 UnifiedUndo
+    // (a) 平坦文書：Preview（選択維持）→ CancelPreview（0 汚染）→ Commit → MoveNode / RemoveNode → 1 操作 UnifiedUndo
     {
         let opened = env.open(bg_id);
         let s = &opened.session;
@@ -1452,7 +1452,7 @@ fn e84_4_selected_pixels_transform_one_unit_diamond_and_offset_layer() {
                 target: PaintTarget::BackboneTail,
             }],
         );
-        // 非プリアンブル位置（背骨調整の下流）で SelectionTransform を確認できるよう先に調整を 1 つ積む
+        // 非プリアンブル位置（メインチェーン調整の下流）で SelectionTransform を確認できるよう先に調整を 1 つ投入する
         let pre_exp = env
             .ok_step(
                 s,
@@ -1558,7 +1558,7 @@ fn e84_4_selected_pixels_transform_one_unit_diamond_and_offset_layer() {
             .layers
             .iter()
             .find(|l| l.id == out_id)
-            .expect("レイヤー木に 1 単位として現れること");
+            .expect("レイヤーツリーに 1 単位として現れること");
         assert_eq!(
             l_summary.kind,
             LayerKind::Adjustment,
@@ -1631,7 +1631,7 @@ fn e84_4_selected_pixels_transform_one_unit_diamond_and_offset_layer() {
                 mode: CommitMode::Step,
             }],
         );
-        // RemoveNode でダイヤモンド全体が 1 手で消え、exp_id のみ残る
+        // RemoveNode でダイヤモンド全体が 1 操作で消え、exp_id のみ残る
         env.ok_step(
             s,
             vec![Step::Commit {
@@ -1642,14 +1642,14 @@ fn e84_4_selected_pixels_transform_one_unit_diamond_and_offset_layer() {
         let g_rem = head_graph(&env.env(), s).unwrap();
         assert!(g_rem.nodes.iter().all(|n| n.id != out_id));
         assert!(g_rem.nodes.iter().any(|n| n.id == exp_id));
-        // 3 手戻してから UnifiedUndo 1 回で SelectionTransform 確定前へ戻り、選択範囲も復元されること
+        // 3 操作戻してから UnifiedUndo 1 回で SelectionTransform 確定前へ戻り、選択範囲も復元されること
         for _ in 0..3 {
             env.ok_step(s, vec![Step::UnifiedUndo]);
         }
         let u_sel = env.ok_step(s, vec![Step::UnifiedUndo]);
         assert!(
             u_sel.selection.as_ref().is_some_and(|sel| sel.active),
-            "1 手 UnifiedUndo で選択範囲が復元されること"
+            "1 操作 UnifiedUndo で選択範囲が復元されること"
         );
         assert_eq!(env.sample_rgba(s, 16, 16), [240, 30, 30, 255]);
 
@@ -1736,7 +1736,7 @@ fn e84_4_selected_pixels_transform_one_unit_diamond_and_offset_layer() {
             "オフセット整合用の Gray8 維持 image.canvas が挿入されること"
         );
 
-        // 画素レイヤーへ選択画素変形を当てても LayerKind::Pixel のまま（saw_blend 誤分類で IsolatedGroup 化しない）
+        // 画素レイヤーへ選択画素変形を適用しても LayerKind::Pixel のまま（saw_blend 誤分類で IsolatedGroup 化しない）
         env.sel(s, rect_sel(6, 6, 8, 8));
         let out_px = env.ok_step(
             s,
@@ -1909,8 +1909,8 @@ fn e84_5_recipe_from_doc_all_four_transforms_and_selection_transform_e4_one_byte
     assert_consistent(&env2.lib);
 }
 
-/// E84-6：`export_psd` → `psd-kura-dec/1` 往復一致（枝内変形レイヤー・分離グループ変形・背景変形・
-/// 親背骨 `SelectionTransform` バリア焼き込みによる穴あき再現）。
+/// E84-6：`export_psd` → `psd-kura-dec/1` 往復一致（ブランチ内変形レイヤー・分離グループ変形・背景変形・
+/// 親メインチェーン `SelectionTransform` バリア焼き込みによる穴あき再現）。
 #[test]
 fn e84_6_psd_export_and_decode_roundtrip_for_branch_background_and_selection_transform() {
     let env = TransformEnv::new();
@@ -1922,7 +1922,7 @@ fn e84_6_psd_export_and_decode_roundtrip_for_branch_background_and_selection_tra
         20,
     );
 
-    // (a) 背景変形（warp + liquify）＋枝内変形画像レイヤー＋変形済み分離グループ
+    // (a) 背景変形（warp + liquify）＋ブランチ内変形画像レイヤー＋変形済み分離グループ
     {
         let opened = env.open(bg_id);
         let s = &opened.session;
@@ -2056,7 +2056,7 @@ fn e84_6_psd_export_and_decode_roundtrip_for_branch_background_and_selection_tra
         close(&env.engine, &re_open.session);
     }
 
-    // (b) 親背骨 SelectionTransform（穴あき切り抜き置換）＋上位画素レイヤーの PSD バリア往復一致
+    // (b) 親メインチェーン SelectionTransform（穴あき切り抜き置換）＋上位画素レイヤーの PSD バリア往復一致
     {
         let opened = env.open(bg_id);
         let s = &opened.session;
@@ -2133,8 +2133,8 @@ fn e84_6_psd_export_and_decode_roundtrip_for_branch_background_and_selection_tra
     assert_consistent(&env.lib);
 }
 
-/// E84-7：`SpaceMap::Reset` 2 層通知検証（親背骨 `MetadataDropped`＋`space_reset` vs レイヤー枝内遮断、
-/// 同寸法ワープ／ゆがみでの `SaveStarted.space_reset == true`・DB `asset_settings` 保持・版戻し通知・
+/// E84-7：`SpaceMap::Reset` 2 層通知検証（親メインチェーン `MetadataDropped`＋`space_reset` vs レイヤーブランチ内遮断、
+/// 同寸法ワープ／ゆがみでの `SaveStarted.space_reset == true`・DB `asset_settings` 保持・バージョンの復元通知・
 /// 一括 `precheck` での `Loss::Settings` 検出）。
 #[test]
 fn e84_7_space_reset_two_layer_notification_view_save_and_batch_precheck() {
@@ -2166,7 +2166,7 @@ fn e84_7_space_reset_two_layer_notification_view_save_and_batch_precheck() {
         .write(move |tx| set_settings(tx, &[with_settings_id], &patch, 100))
         .unwrap();
 
-    // 1. レイヤー枝内のワープ・ゆがみは親背骨の SpaceMap::Reset にせず MetadataDropped も出さない
+    // 1. レイヤーブランチ内のワープ・ゆがみは親メインチェーンの SpaceMap::Reset にせず MetadataDropped も出さない
     let opened = env.open(with_settings_id);
     let s = &opened.session;
     env.ok_step(
@@ -2208,17 +2208,17 @@ fn e84_7_space_reset_two_layer_notification_view_save_and_batch_precheck() {
     );
     assert!(
         !img_view(&branch_warp).space_reset,
-        "レイヤー枝内ワープでは ImageViewInfo.space_reset == false"
+        "レイヤーブランチ内ワープでは ImageViewInfo.space_reset == false"
     );
     assert!(
         !img_view(&branch_warp)
             .warnings
             .iter()
             .any(|w| w.code == IssueCode::MetadataDropped),
-        "レイヤー枝内ワープでは MetadataDropped を出さないこと"
+        "レイヤーブランチ内ワープでは MetadataDropped を出さないこと"
     );
 
-    // 2. 親背骨へ同寸法ワープ（canvas: Keep, 64×64 不変）を当てると 2 層すべて反応する
+    // 2. 親メインチェーンへ同寸法ワープ（canvas: Keep, 64×64 不変）を適用すると 2 層すべて反応する
     let spine_warp = env.ok_step(
         s,
         vec![Step::SetLayerWarp {
@@ -2235,14 +2235,14 @@ fn e84_7_space_reset_two_layer_notification_view_save_and_batch_precheck() {
     assert_eq!(img_view(&spine_warp).full, (64, 64));
     assert!(
         img_view(&spine_warp).space_reset,
-        "親背骨同寸法ワープで ImageViewInfo.space_reset == true"
+        "親メインチェーン同寸法ワープで ImageViewInfo.space_reset == true"
     );
     assert!(
         img_view(&spine_warp)
             .warnings
             .iter()
             .any(|w| w.code == IssueCode::MetadataDropped),
-        "親背骨ワープで MetadataDropped が発行されること"
+        "親メインチェーンワープで MetadataDropped が発行されること"
     );
 
     // 別名保存では SaveStarted.space_reset == false
@@ -2275,12 +2275,12 @@ fn e84_7_space_reset_two_layer_notification_view_save_and_batch_precheck() {
     assert!(after_asset.settings.grid.is_some());
     assert!(after_asset.settings.pivot.is_some());
 
-    // 版 0（非リセット）へ戻すと before_reset(true) != after_reset(false) で SaveStarted.space_reset == true
+    // バージョン 0（非リセット）へ戻すと before_reset(true) != after_reset(false) で SaveStarted.space_reset == true
     env.ok_step(s, Vec::new());
     let revert = save(&env.env(), s, SaveMode::Revert { to: 0 }, None).unwrap();
     assert!(
         revert.space_reset,
-        "ワープ版から元版 0 への版戻しでも SaveStarted.space_reset == true"
+        "ワープバージョンから元版 0 へのバージョンの復元でも SaveStarted.space_reset == true"
     );
     env.wait_done(revert.job);
     close(&env.engine, s);
@@ -2421,7 +2421,7 @@ fn e84_7_space_reset_two_layer_notification_view_save_and_batch_precheck() {
 }
 
 /// E84-8：Round-1 二重監査の回帰テスト一式（`C1` 背景プリアンブル `SelectionTransform` 吸収＆時系列厳守、
-/// `M1` 自己＋祖先ロック 5 箇所、`M2` `save_space_reset` 版戻し＆未読固定スロット補完、`M3` `MergeDown` ケース B 拒否、
+/// `M1` 自己＋祖先ロック 5 箇所、`M2` `save_space_reset` バージョンの復元＆未読固定スロット補完、`M3` `MergeDown` ケース B 拒否、
 /// `M4` `[-4.0, 5.0]` 範囲外座標素通し、`m1` ゆがみ排他＆`filter`/`edge` 不一致新規ノード、`m2` `parse_mask_expr` 厳格拒否）。
 #[test]
 fn e84_8_round1_audit_regressions() {
@@ -2489,7 +2489,7 @@ fn e84_8_round1_audit_regressions() {
         assert_eq!(env.sample_rgba(s, 16, 16)[3], 0);
         assert_eq!(env.sample_rgba(s, 32, 16), [240, 30, 30, 255]);
 
-        // 続く Paint(Bg) は ST1 の下流へ新規 paint2 として積まれる（古い p1 へ逆順追記されない！）
+        // 続く Paint(Bg) は ST1 の下流へ新規 paint2 として投入される（古い p1 へ逆順追記されない！）
         let p2_out = env.ok_step(
             s,
             vec![Step::Paint {
@@ -2500,7 +2500,7 @@ fn e84_8_round1_audit_regressions() {
         let p2 = p2_out.created[0];
         assert_ne!(
             p2, p1,
-            "ST1 の後は古い paint1 へ追記せず新規 paint2 を積むこと"
+            "ST1 の後は古い paint1 へ追記せず新規 paint2 を投入すること"
         );
         assert_eq!(layer_tree(&p2_out).root_paint_node, Some(p2));
         assert_eq!(
@@ -2535,7 +2535,7 @@ fn e84_8_round1_audit_regressions() {
         assert_eq!(env.sample_rgba(s, 16, 32), [30, 230, 60, 255]);
         assert_eq!(env.sample_rgba(s, 32, 16), [240, 30, 30, 255]);
 
-        // (b) 背景で FreeTransform(keep) → Paint(Bg) でも、新 paint3 が transform 下流に積まれること
+        // (b) 背景で FreeTransform(keep) → Paint(Bg) でも、新 paint3 が transform 下流に投入されること
         let t_out = env.ok_step(
             s,
             vec![Step::SetLayerFreeTransform {
@@ -2565,7 +2565,7 @@ fn e84_8_round1_audit_regressions() {
         assert_eq!(
             g.nodes.iter().find(|n| n.id == p3).unwrap().inputs[0],
             PortRef::Node { id: t_bg },
-            "変形後の背景描画は image.transform の下流に積まれ変形されないこと"
+            "変形後の背景描画は image.transform の下流に投入され変形されないこと"
         );
         assert_eq!(env.sample_rgba(s, 10, 10), [250, 200, 20, 255]);
 
@@ -2800,11 +2800,11 @@ fn e84_8_round1_audit_regressions() {
         discard_draft(&env.env(), bg_id).unwrap();
     }
 
-    // ===== 3. [M2] save_space_reset の版戻し `||` 判定と未読 Fixed スロット補完 =====
+    // ===== 3. [M2] save_space_reset のバージョンの復元 `||` 判定と未読 Fixed スロット補完 =====
     {
         let item_id = add_png_item(&env.lib, &pattern_png(64, 64, PixelFormat::Rgba8), 64, 64);
 
-        // v1：固定素材レイヤー（InputRole::Fixed）＋親背骨同寸法 image.warp を保存
+        // v1：固定素材レイヤー（InputRole::Fixed）＋親メインチェーン同寸法 image.warp を保存
         let op1 = env.open(item_id);
         let s1 = &op1.session;
         let img_l = env
@@ -2875,19 +2875,19 @@ fn e84_8_round1_audit_regressions() {
         env.wait_done(save2.job);
         close(&env.engine, s2);
 
-        // v2（space_reset = true）から v1（space_reset = true、かつ未読 Fixed スロットあり）へ版戻し：
+        // v2（space_reset = true）から v1（space_reset = true、かつ未読 Fixed スロットあり）へバージョンの復元：
         // `!=` ではなく `||` のため space_reset == true となること
         let op3 = env.open(item_id);
         let s3 = &op3.session;
         let rev_2_to_1 = save(&env.env(), s3, SaveMode::Revert { to: 1 }, None).unwrap();
         assert!(
             rev_2_to_1.space_reset,
-            "異なる同寸法変形版同士（v2 → v1）の版戻しでも space_reset == true であること"
+            "異なる同寸法変形版同士（v2 → v1）のバージョンの復元でも space_reset == true であること"
         );
         env.wait_done(rev_2_to_1.job);
         close(&env.engine, s3);
 
-        // さらに v0 へ戻して（v4 = 変形なし・Fixed なし）から、未読 Fixed スロットを持つ v1 へ版戻し：
+        // さらに v0 へ戻して（v4 = 変形なし・Fixed なし）から、未読 Fixed スロットを持つ v1 へバージョンの復元：
         // graph_space_reset が未読 Fixed スロットのフォールバック Shape で compile 成功し space_reset == true を返すこと
         let op4 = env.open(item_id);
         let s4 = &op4.session;
@@ -2902,7 +2902,7 @@ fn e84_8_round1_audit_regressions() {
         let rev_clean_to_1 = save(&env.env(), s5, SaveMode::Revert { to: 1 }, None).unwrap();
         assert!(
             rev_clean_to_1.space_reset,
-            "現セッション未読の Fixed スロットを含む過去版 v1 への版戻しでも space_reset == true を黙殺しないこと"
+            "現セッション未読の Fixed スロットを含む過去版 v1 へのバージョンの復元でも space_reset == true を黙殺しないこと"
         );
         env.wait_done(rev_clean_to_1.job);
         close(&env.engine, s5);

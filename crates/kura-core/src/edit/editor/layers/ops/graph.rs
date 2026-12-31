@@ -1,4 +1,4 @@
-//! レイヤー鎖編集の共通グラフ書き換え・検証プリミティブ。
+//! レイヤーチェーン編集の共通グラフ書き換え・検証プリミティブ。
 
 use std::collections::BTreeMap;
 
@@ -202,7 +202,7 @@ pub(super) fn detach_unit(
         .clone();
     let chain = parsed
         .chain(layer.chain)
-        .ok_or_else(|| EditorError::Failed("レイヤーの所属鎖が見つかりません".into()))?
+        .ok_or_else(|| EditorError::Failed("レイヤーの所属チェーンが見つかりません".into()))?
         .clone();
     let unit = extract_unit(g, &parsed, &layer)?;
 
@@ -231,7 +231,7 @@ pub(super) fn neutral_input_port(g: &Graph) -> PortRef {
     }
 }
 
-/// 切り離された（または新規作成した）`unit` を `target` の鎖の `at` 番目（`0..=items.len()`）へ接続する。
+/// 切り離された（または新規作成した）`unit` を `target` のチェーンの `at` 番目（`0..=items.len()`）へ接続する。
 pub(super) fn attach_unit(
     g: &mut Graph,
     output: OutputId,
@@ -243,7 +243,7 @@ pub(super) fn attach_unit(
         parse_graph(g, output).ok_or_else(|| invalid("この文書のレイヤー構造を解析できません"))?;
     let chain = parsed
         .chain(target)
-        .ok_or_else(|| invalid("指定された挿入先の鎖が存在しません"))?
+        .ok_or_else(|| invalid("指定された挿入先のチェーンが存在しません"))?
         .clone();
     let idx = at.unwrap_or(chain.items.len());
     if idx > chain.items.len() {
@@ -264,7 +264,7 @@ pub(super) fn attach_unit(
     // 1. 挿入単位の入口ポートを dest_prev へ接続
     rewire_entry_ports(g, &unit.entry_ports, dest_prev)?;
 
-    // 2. 挿入位置の直後の要素（または鎖の出口）を unit_port へ接続
+    // 2. 挿入位置の直後の要素（またはチェーンの出口）を unit_port へ接続
     if idx < chain.items.len() {
         let next_id = chain.items[idx];
         let next_layer = parsed
@@ -485,7 +485,7 @@ pub(super) fn collapse_clipped_base_if_empty(
     Ok(())
 }
 
-/// 既存 M19/M21 の単独線形調整・効果ノード `node_id` を `layer.blend` v2 ダイヤモンドへ 1 手昇格する。
+/// 既存 M19/M21 の単独線形調整・効果ノード `node_id` を `layer.blend` v2 ダイヤモンドへ 1 操作昇格する。
 pub(super) fn promote_standalone_to_blend(
     g: &mut Graph,
     output: OutputId,
@@ -511,7 +511,7 @@ pub(super) fn promote_standalone_to_blend(
     }
     let chain = parsed
         .chain(layer.chain)
-        .ok_or_else(|| EditorError::Failed("鎖が見つかりません".into()))?
+        .ok_or_else(|| EditorError::Failed("チェーンが見つかりません".into()))?
         .clone();
     let old_meta = g
         .nodes
@@ -564,7 +564,7 @@ pub(super) fn set_blend_composite(
     Ok(())
 }
 
-/// 書き換えた `Graph` を未到達剪定＋DFS 整列し、`Edit::Replace` 1 Undo 手で確定する。
+/// 書き換えた `Graph` を未到達剪定＋DFS 整列し、`Edit::Replace` 1 Undo 単位で確定する。
 pub(in crate::edit::editor::layers) fn commit_graph_replace(
     editor: &Editor,
     st: &mut State,

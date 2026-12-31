@@ -37,7 +37,7 @@ function job(over: Partial<BatchJob> = {}): BatchJob {
 }
 
 describe('batchView', () => {
-  it('件数：当てた（版・変わらない・同じ中身）・飛ばした・失敗・待ち', () => {
+  it('件数：適用した（バージョン・変わらない・同じ内容）・スキップした・失敗・待ち', () => {
     expect(batchCounts(result())).toEqual({
       applied: 4,
       skipped: 1,
@@ -49,7 +49,7 @@ describe('batchView', () => {
     expect(batchCounts(null).total).toBe(0);
   });
 
-  it('動いている間は「当てています」と済んだ数・飛ばした・失敗、一時停止と中止', () => {
+  it('動いている間は「適用しています」と済んだ数・スキップした・失敗、一時停止と中止', () => {
     const view = batchProgressView(job());
     expect(view.title).toBe(t.running('ドット絵 4 倍'));
     expect(view.detail).toBe(
@@ -67,7 +67,7 @@ describe('batchView', () => {
     expect(view.actions).toEqual(['resume', 'cancel']);
   });
 
-  it('終わったら「N 件に当てました」と結果・閉じる。飛ばした・失敗があれば残す', () => {
+  it('終わったら「N 件に適用しました」と結果・閉じる。スキップした・失敗があれば残す', () => {
     const done = job({
       state: 'done',
       result: result({
@@ -115,7 +115,7 @@ describe('batchView', () => {
     expect(batchProgressView({ ...merge, state: 'running' }).title).toBe(t.mergeRunning);
   });
 
-  it('中止したら当て済みの数を添える。結果をまだ読めていなければ名前は「レシピ」', () => {
+  it('中止したら適用済みの数を添える。結果をまだ読めていなければ名前は「レシピ」', () => {
     const view = batchProgressView(job({ state: 'canceled' }));
     expect(view.title).toBe(t.canceled('ドット絵 4 倍'));
     expect(view.detail).toBe([t.canceledDetail('4'), t.skipped('1'), t.failures('1')].join(' · '));
@@ -124,7 +124,7 @@ describe('batchView', () => {
     );
   });
 
-  it('中止した一括も、飛ばした・失敗があれば残し、その数を添える', () => {
+  it('中止した一括も、スキップした・失敗があれば残し、その数を添える', () => {
     const canceled = job({
       state: 'canceled',
       result: result({

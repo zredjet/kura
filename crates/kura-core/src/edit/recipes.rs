@@ -1,10 +1,10 @@
 //! レシピの表（M14 段 3。`edit_recipes`。docs/data-model.md §4「一括加工（M14）」、docs/editing.md §4.3、ADR-190・192）。
 //!
 //! 文書は内容アドレスの部品（`store::put_doc`）、結び付けは `recipe::bindings_json` の正規の JSON で持つ。名前は重なってよく
-//! （ADR-192 (2)）、並びは `pos`（プレイリストと同じ）。消すときはすぐ消す（ADR-192 (3)）。消す・中身を差し替えると古い文書の
-//! 部品が孤立しうるので、GC の部品の印を置く（部品の片付けは `edit_recipes.doc_id` を根に数える）。レシピは小さい表なので、
-//! 一覧は表を走査する（プレイリストと同じ）。名前・説明は前後の空白を除いて NFC にし、エンジンの決まり（`recipe::check_text`）で
-//! 確かめる。
+//! （ADR-192 (2)）、並びは `pos`（プレイリストと同じ）。消すときはすぐ消す（ADR-192 (3)）。消す・内容を差し替えると古い文書の
+//! 部品が孤立しうるので、GC の部品のフラグを置く（部品の片付けは `edit_recipes.doc_id` をルートに数える）。レシピは小さい表なので、
+//! 一覧は表を走査する（プレイリストと同じ）。名前・説明は前後の空白を除いて NFC にし、エンジンの規則（`recipe::check_text`）で
+//! 確認する。
 
 use kura_engine::doc::{Graph, InputId, InputRole, Node, NodeId, PortRef};
 use kura_engine::recipe::{
@@ -47,9 +47,9 @@ pub struct RecipeSummary {
 pub struct StoredRecipe {
     pub id: i64,
     pub recipe: Recipe,
-    /// 今の版でない操作のノードの印（旧版・移す版・退役した版。docs/editing.md §8.4）。
+    /// 今のバージョンでない操作のノードのフラグ（旧バージョン・移すバージョン・退役したバージョン。docs/editing.md §8.4）。
     pub notes: Vec<RecipeNote>,
-    /// 今の Kura では当てられない理由（知らない操作・新しすぎる版など。あれば当てる画面は断る。書き出しと消すことはできる）。
+    /// 今の Kura では適用できない理由（未対応の操作・新しすぎるバージョンなど。あれば適用する画面は拒否する。書き出しと消すことはできる）。
     pub problem: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
@@ -67,12 +67,12 @@ fn kind_of(s: &str) -> Result<RecipeKind> {
         "each" => Ok(RecipeKind::Each),
         "merge" => Ok(RecipeKind::Merge),
         other => Err(CoreError::Invalid(format!(
-            "レシピの種類 {other} を知りません"
+            "レシピの種類 {other} は未対応です"
         ))),
     }
 }
 
-/// 名前・説明を整えて確かめる（前後の空白を除き NFC にする。名前 1〜256 バイト・説明 4,096 バイトまで、制御文字なし）。
+/// 名前・説明を整えて確認する（前後の空白を除き NFC にする。名前 1〜256 バイト・説明 4,096 バイトまで、制御文字なし）。
 pub fn normalize(name: &str, description: &str) -> Result<(String, String)> {
     let (name, description) = (nfc(name.trim()), nfc(description.trim()));
     check_text(&name, &description)
@@ -253,8 +253,8 @@ fn pre_steps_text(list: &[PreAnalysisStep]) -> Result<Option<String>> {
         .map_err(|e| CoreError::Invalid(format!("事前解析ステップが UTF-8 ではありません: {e}")))
 }
 
-/// レシピ `id` が、読んだとき（`stored`・文書の根 `doc`）から変わっていないか（一括を積むトランザクションの中で照らす。読んで
-/// から積むまでに差し替え・消す・名前を変えると偽か NotFound）。
+/// レシピ `id` が、読んだとき（`stored`・文書のルート `doc`）から変わっていないか（一括を投入するトランザクションの中で照合する。読んで
+/// から投入するまでに差し替え・消す・名前を変えると偽か NotFound）。
 pub(crate) fn unchanged(
     conn: &Connection,
     id: i64,
@@ -281,7 +281,7 @@ pub(crate) fn unchanged(
     Ok(pre_steps == stored.recipe.pre_steps)
 }
 
-/// レシピの文書の根のダイジェスト（一括のジョブの入力に写す）。
+/// レシピの文書のルートのダイジェスト（一括のジョブの入力にコピーする）。
 pub fn doc_root(conn: &Connection, id: i64) -> Result<kura_engine::Digest> {
     let digest: Vec<u8> = conn
         .prepare_cached(
@@ -296,8 +296,8 @@ pub fn doc_root(conn: &Connection, id: i64) -> Result<kura_engine::Digest> {
     Ok(kura_engine::Digest(digest))
 }
 
-/// 1 件を読む（文書は今のスキーマへ移して読み、当てる前の確かめ `check_recipe` の印か理由を付ける）。文書は登録表を見ずに
-/// 読むので、この Kura の知らない操作・新しすぎる版を含むレシピ（新しい Kura で作って古い Kura で開いた）も読めて、理由
+/// 1 件を読む（文書は今のスキーマへ移して読み、適用する前の確認 `check_recipe` のフラグか理由を付ける）。文書は登録表を見ずに
+/// 読むので、この Kura の未対応の操作・新しすぎるバージョンを含むレシピ（新しい Kura で作って古い Kura で開いた）も読めて、理由
 /// （`problem`）が付く（書き出しと消すことはできる）。
 pub fn get(db: &Db, runtime: &EngineRuntime, id: i64) -> Result<StoredRecipe> {
     let (row, bytes) = db.read(|c| {
@@ -342,14 +342,14 @@ fn bindings_text(bindings: &[Binding]) -> Result<String> {
         .map_err(|e| CoreError::Invalid(format!("結び付けが UTF-8 ではありません: {e}")))
 }
 
-/// 文書を部品で置き、根の行の ID を返す。
+/// 文書を部品で置き、ルートの行の ID を返す。
 fn put_graph(tx: &Connection, graph: &Graph, now: i64) -> Result<i64> {
     let parts = kura_engine::doc_parts::split(graph)
         .map_err(|e| from_engine("レシピの文書を部品に分けられません", e))?;
     store::put_doc(tx, &parts, now)
 }
 
-/// 確かめたレシピを末尾に足し、ID を返す（呼び手のトランザクションの中で）。名前・説明は確かめ済みのもの。
+/// 確認したレシピを末尾に足し、ID を返す（呼び出し側のトランザクションの中で）。名前・説明は確認済みのもの。
 pub fn insert(tx: &Connection, recipe: &Recipe, now: i64) -> Result<i64> {
     let doc_id = put_graph(tx, &recipe.graph, now)?;
     let bindings = bindings_text(&recipe.bindings)?;
@@ -375,7 +375,7 @@ pub fn insert(tx: &Connection, recipe: &Recipe, now: i64) -> Result<i64> {
 /// エディタの文書から選んだもの（レシピとして保存…・見本で編集の保存）。
 #[derive(Debug, Clone)]
 pub struct EditorPick<'a> {
-    /// エディタの頭の文書。
+    /// エディタのヘッドの文書。
     pub graph: &'a Graph,
     /// 含めるノード（`graph` のノードの ID）。外したノードは、その入力 0 に付け替える。
     pub keep: &'a [NodeId],
@@ -581,7 +581,7 @@ fn rewrite_ml_background_cutouts(
             ));
         }
         // 既存の排他的・有効な `mask.refine` が直下にある場合は新規ノードを足さず `invert` を折り畳み、
-        // 適用後のエディタが単一 ML 根（鮮度検知・マスク再生成）をそのまま認識できるようにする。
+        // 適用後のエディタが単一 ML ルート（鮮度検知・マスク再生成）をそのまま認識できるようにする。
         let foldable_refine = match mask_port {
             PortRef::Node { id } => by_id.get(&id).filter(|rn| {
                 rn.op == "mask.refine"
@@ -766,7 +766,7 @@ fn extract_ml_replacements(db: &Db, graph: &Graph, keep: &[NodeId]) -> Result<Ml
     Ok((replacements, ids))
 }
 
-/// エディタの文書から作るレシピ（`Recipe::from_doc_with_extensions`）。当てる前と同じ確かめ（`check_recipe`）を通す。
+/// エディタの文書から作るレシピ（`Recipe::from_doc_with_extensions`）。適用する前と同じ確認（`check_recipe`）を通す。
 fn from_editor(
     db: &Db,
     runtime: &EngineRuntime,
@@ -807,8 +807,8 @@ pub fn create_from_editor(
     db.write(move |tx| insert(tx, &recipe, now_ms()))
 }
 
-/// レシピ `id` の中身（文書・結び付け・ML 入力・事前解析）を、エディタの文書から作り直して差し替える（ID・名前・説明・並びはそのまま。段 7 の
-/// 見本で編集）。動いている一括はジョブの入力の写しを使うので変わらない。古い文書の部品が孤立しうるので、GC の部品の印を置く。
+/// レシピ `id` の内容（文書・結び付け・ML 入力・事前解析）を、エディタの文書から作り直して差し替える（ID・名前・説明・並びはそのまま。段 7 の
+/// 見本で編集）。動いている一括はジョブの入力のコピーを使うので変わらない。古い文書の部品が孤立しうるので、GC の部品のフラグを置く。
 pub fn replace_from_editor(
     db: &Db,
     runtime: &EngineRuntime,
@@ -937,7 +937,7 @@ pub fn duplicate(tx: &Connection, id: i64, now: i64) -> Result<i64> {
     Ok(tx.last_insert_rowid())
 }
 
-/// すぐ消す（ADR-192 (3)）。文書の部品が孤立しうるので、GC の部品の印を置く。
+/// すぐ消す（ADR-192 (3)）。文書の部品が孤立しうるので、GC の部品のフラグを置く。
 pub fn delete(tx: &Connection, id: i64) -> Result<()> {
     let n = tx
         .prepare_cached("DELETE FROM edit_recipes WHERE id = ?1")?
@@ -957,7 +957,7 @@ pub fn export(db: &Db, runtime: &EngineRuntime, id: i64) -> Result<Vec<u8>> {
         .map_err(|e| from_engine("レシピを書き出せません", e))
 }
 
-/// `.kurarecipe` のバイト列 `raw` を読んで足し、(ID, 旧版の印) を返す。知らない操作・新しすぎる版・壊れたファイルは断る
+/// `.kurarecipe` のバイト列 `raw` を読んで足し、(ID, 旧バージョンのフラグ) を返す。未対応の操作・新しすぎるバージョン・壊れたファイルは拒否する
 /// （`Engine::load_recipe`。読めたものだけを末尾に足す）。名前・説明も足す前に整える。
 pub fn import(db: &Db, runtime: &EngineRuntime, raw: &[u8]) -> Result<(i64, Vec<RecipeNote>)> {
     let loaded = runtime
@@ -986,7 +986,7 @@ mod tests {
         env.engine.runtime().unwrap().clone()
     }
 
-    /// 反転 2 つと格子の設定の文書（エディタの頭の形）。
+    /// 反転 2 つと格子の設定の文書（エディタのヘッドの形）。
     fn editor_doc() -> Graph {
         let mut g = doc(&[flip("vertical"), flip("horizontal")], None);
         g.push_linear("meta.set_grid", 1, json!({ "grid": null }), 0)
@@ -1099,7 +1099,7 @@ mod tests {
         assert!(!plan.contains("SCAN e"), "{plan}");
     }
 
-    /// 名前と説明は整えて確かめる：前後の空白を除き NFC にする。空の名前・制御文字・長すぎるものは Invalid。名前は重なってよい。
+    /// 名前と説明は整えて確認する：前後の空白を除き NFC にする。空の名前・制御文字・長すぎるものは Invalid。名前は重なってよい。
     #[test]
     fn names_are_normalized_and_checked() {
         let env = Env::new();
@@ -1146,7 +1146,7 @@ mod tests {
         assert!(copied.starts_with("あ"));
     }
 
-    /// 消すと行が消え、GC の部品の印が付き、部品の片付けがレシピだけの部品を消す（複製と共有する部品は、複製を消すまで残る）。
+    /// 消すと行が消え、GC の部品のフラグが付き、部品の片付けがレシピだけの部品を消す（複製と共有する部品は、複製を消すまで残る）。
     #[test]
     fn deleting_marks_parts_and_sweeps_them() {
         let env = Env::new();
@@ -1175,7 +1175,7 @@ mod tests {
         ));
     }
 
-    /// 書き出したものを読み込むと同じレシピになる（名前は重なってよい）。壊れたファイル・知らない操作は断り、何も足さない。
+    /// 書き出したものを読み込むと同じレシピになる（名前は重なってよい）。壊れたファイル・未対応の操作は拒否し、何も足さない。
     #[test]
     fn export_and_import_round_trip() {
         let env = Env::new();
@@ -1202,7 +1202,7 @@ mod tests {
         assert_eq!(env.lib.db().read(list).unwrap().len(), 2);
     }
 
-    /// 中身を差し替えると、ID・名前・説明・並びはそのままで文書と結び付けが変わり、古い文書の部品に GC の印が付く。
+    /// 内容を差し替えると、ID・名前・説明・並びはそのままで文書と結び付けが変わり、古い文書の部品に GC のフラグが付く。
     #[test]
     fn replacing_keeps_the_identity() {
         let env = Env::new();
@@ -1281,7 +1281,7 @@ mod tests {
         ));
     }
 
-    /// この Kura の知らない操作を含むレシピ（新しい Kura で作って古い Kura で開いた形）も、1 件は読めて理由が付き、書き出せる。
+    /// この Kura の未対応の操作を含むレシピ（新しい Kura で作って古い Kura で開いた形）も、1 件は読めて理由が付き、書き出せる。
     #[test]
     fn a_recipe_with_an_unknown_op_reads_with_a_problem() {
         let env = Env::new();
@@ -1307,7 +1307,7 @@ mod tests {
         assert_eq!(stored.recipe.graph.nodes[0].op, "image.future");
         let bytes = export(env.lib.db(), &rt, id).unwrap();
         assert!(String::from_utf8(bytes).unwrap().contains("image.future"));
-        // この Kura では読み込めない（知らない操作）
+        // この Kura では読み込めない（未対応の操作）
         assert!(import(env.lib.db(), &rt, &export(env.lib.db(), &rt, id).unwrap()).is_err());
     }
 

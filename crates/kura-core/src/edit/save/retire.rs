@@ -1,13 +1,13 @@
-//! 退役する読み手の記録の入力を、その読み手で元から読み直してアンカーにする 1 件（M16 段 5。移し替えのジョブ
-//! `edit::retire` の部品。docs/editing.md §9.4「退役する読み手の移し替え」）。
+//! 退役する読み取り側の記録の入力を、その読み取り側で元から読み直してアンカーにする 1 件（M16 段 5。移し替えのジョブ
+//! `edit::retire` の部品。docs/editing.md §9.4「退役する読み取り側の移し替え」）。
 //!
 //! 1. 読む（[`promote_recorded`]）：元を記録の識別子のデコーダで作業用の PCM（封をした f32 WAV。アンカーと同じバイト列）へ流して
-//!    読み（版に戻す作り直しと同じ `stream::read_input` の記録の読み）、値のダイジェストが記録と同じなら、作業用のファイルを
-//!    staging に写して照らす（`stream::promote`。値を丸ごと持たない）。封の読み取りの記録が版の記録と同じでなければ移さない
-//!    （アンカーから読むときの照らし `anchor::verify_stream` は記録の全体を比べる）。
-//! 2. 載せる（[`commit_retired`]）：保存のジョブと同じ手順で、台帳の門を持って予告をコミット → `files/` へ置く → 1 つのトランザクションで
-//!    台帳とアンカーの行（鍵は `anchors::retired_key`）に載せ、同じアイテムの記録の同じ入力に `anchor_id` と記録の `anchor` を付け、
-//!    予告を消す（呼び手の途中経過も同じトランザクションで書く）。途中で落ちたら、開くときの `ledger::settle_pending` が片付ける。
+//!    読み（バージョンに戻す作り直しと同じ `stream::read_input` の記録の読み）、値のダイジェストが記録と同じなら、作業用のファイルを
+//!    staging にコピーして照合する（`stream::promote`。値を丸ごと持たない）。封の読み取りの記録がバージョンの記録と同じでなければ移さない
+//!    （アンカーから読むときの照合 `anchor::verify_stream` は記録の全体を比べる）。
+//! 2. 載せる（[`commit_retired`]）：保存のジョブと同じ手順で、台帳のゲートを持って予告をコミット → `files/` へ置く → 1 つのトランザクションで
+//!    台帳とアンカーの行（キーは `anchors::retired_key`）に載せ、同じアイテムの記録の同じ入力に `anchor_id` と記録の `anchor` を付け、
+//!    予告を消す（呼び出し側の途中経過も同じトランザクションで書く）。途中で落ちたら、開くときの `ledger::settle_pending` が片付ける。
 
 use kura_engine::budget::Class;
 
@@ -15,15 +15,15 @@ use super::*;
 
 /// 読んだ結果。
 pub(crate) enum Promote {
-    /// staging に書いて照らしたアンカー（[`commit_retired`] に渡す。落とすと書きかけを消す）。
+    /// staging に書いて照合したアンカー（[`commit_retired`] に渡す。落とすと書きかけを消す）。
     Made(MadeAnchor),
-    /// 元を読み直した値・記録が版の記録と違う（理由）。
+    /// 元を読み直した値・記録がバージョンの記録と違う（理由）。
     Mismatch(String),
     /// 記録のデコーダがこの環境にない（理由）。
     Unavailable(String),
 }
 
-/// staging に書いて照らしたアンカー。
+/// staging に書いて照合したアンカー。
 pub(crate) struct MadeAnchor {
     staging: Staging,
     file: NewAnchorFile,
@@ -37,8 +37,8 @@ impl MadeAnchor {
 }
 
 /// 元 `source_hash`（`original_path`）を、記録 `rec` の識別子のデコーダで読み直してアンカーにする（台帳には載せない）。
-/// 音声は作業用の PCM へ流して照らし、画像（主入力・固定素材とも）は記録の読みで値を得て PNG アンカーへ書いて照らす。
-/// 一時停止・中止は止め方に。読めない・違うは [`Promote`] の理由で、ほかの誤り（入出力・上限・空きなど）は Err。
+/// 音声は作業用の PCM へ流して照合し、画像（主入力・固定素材とも）は記録の読みで値を得て PNG アンカーへ書いて照合する。
+/// 一時停止・中止は止め方に。読めない・違うは [`Promote`] の理由で、ほかのエラー（入出力・上限・空きなど）は Err。
 pub(crate) fn promote_recorded(
     engine: &EngineServices,
     ctx: &dyn UnitCx,
@@ -70,11 +70,11 @@ pub(crate) fn promote_recorded(
         mon: &mon,
         class: Class::Bulk,
     };
-    // 進捗は送らない（ジョブが対象の数で送る。GC の照合と同じ）。重みは作業用の PCM に読む 1、昇格の照らし 0.5
+    // 進捗は送らない（ジョブが対象の数で送る。GC の照合と同じ）。重みは作業用の PCM に読む 1、昇格の照合 0.5
     let mut passes = stream::Passes::new(&cx, 1.5, false);
     let mut warnings: Vec<String> = Vec::new();
     let mut work = None;
-    let cant = "旧版の読み取りを残せません";
+    let cant = "旧バージョンの読み取りを残せません";
     let read = stream::read_input(
         &cx,
         None,
@@ -105,15 +105,15 @@ pub(crate) fn promote_recorded(
     })?;
     if work.pcm().decoded != rec.decoded {
         return Ok(Flow::Go(Promote::Mismatch(format!(
-            "{cant}：元を読み直した記録が版の記録と違います（{}）",
+            "{cant}：元を読み直した記録がバージョンの記録と違います（{}）",
             rec.decoded.codec
         ))));
     }
-    // 照らしの回の量（`verify_stream` の源の LRU 32 MiB ＋ 窓 ＋ ダイジェスト。保存の昇格と同じ式）
+    // 照合の回の量（`verify_stream` のソースの LRU 32 MiB ＋ 窓 ＋ ダイジェスト。保存の昇格と同じ式）
     let tasks = runtime.bulk_threads() as u64;
     let _lease = go!(
         ctx,
-        "旧版の読み取りを照らすメモリを確保できません",
+        "旧バージョンの読み取りを照合するメモリを確保できません",
         runtime.budget().acquire(
             stream::verify_bytes(&shape, tasks, 32 << 20),
             Class::Bulk,
@@ -125,13 +125,13 @@ pub(crate) fn promote_recorded(
     let pass = stream::Pass {
         passes: &passes,
         weight: 0.5,
-        message: "旧版の読み取りを照らしています",
+        message: "旧バージョンの読み取りを照合しています",
     };
     let made = stream::promote(&cx, &work, &rec.decoded, &ctx.tag(), &mut staging, pass)?;
     match made {
         Flow::Go(AnchorUse::New(file)) => Ok(Flow::Go(Promote::Made(MadeAnchor { staging, file }))),
         Flow::Go(_) => Err(CoreError::Invalid(
-            "旧版の読み取りのアンカーを作れませんでした".into(),
+            "旧バージョンの読み取りのアンカーを作れませんでした".into(),
         )),
         Flow::Stop(end) => Ok(Flow::Stop(end)),
     }
@@ -150,14 +150,14 @@ fn promote_recorded_image(
     let limits: Limits = runtime.bulk(|e| e.limits().clone());
     let mon = UnitMonitor(ctx);
     let layout = ctx.library().layout();
-    let cant = "旧版の読み取りを残せません";
+    let cant = "旧バージョンの読み取りを残せません";
     let Some(decoder) = codecs
         .decoder_by_id(&rec.decoded.codec)
         .filter(|d| d.can_decode(&rec.format))
         .cloned()
     else {
         return Ok(Flow::Go(Promote::Unavailable(format!(
-            "{cant}：記録の読み手 {} がありません",
+            "{cant}：記録の読み取り側 {} がありません",
             rec.decoded.codec
         ))));
     };
@@ -173,7 +173,7 @@ fn promote_recorded_image(
         .saturating_add(anchor::work_bytes(&shape));
     let _lease = go!(
         ctx,
-        "旧版の読み取りのメモリを確保できません",
+        "旧バージョンの読み取りのメモリを確保できません",
         runtime.budget().acquire(need, Class::Bulk, &mon)
     );
     let (value, decoded) = go!(
@@ -192,7 +192,7 @@ fn promote_recorded_image(
     );
     if decoded != rec.decoded {
         return Ok(Flow::Go(Promote::Mismatch(format!(
-            "{cant}：元を読み直した記録が版の記録と違います（{}）",
+            "{cant}：元を読み直した記録がバージョンの記録と違います（{}）",
             rec.decoded.codec
         ))));
     }
@@ -209,7 +209,7 @@ fn promote_recorded_image(
         options: rec.options.clone(),
     };
     let written = runtime.bulk(|_| write_anchor(ctx, &part, &value, &decoded, &acx, &limits, &mon));
-    go!(ctx, "旧版の読み取りのアンカーを書けません", written);
+    go!(ctx, "旧バージョンの読み取りのアンカーを書けません", written);
     let hash = hash_file(&part)?;
     let size = std::fs::metadata(&part)?.len();
     Ok(Flow::Go(Promote::Made(MadeAnchor {
@@ -228,11 +228,11 @@ fn promote_recorded_image(
 pub(crate) struct Placed {
     /// アンカーの行の ID。
     pub anchor_id: i64,
-    /// 結び付けた版の入力の数。
+    /// 結び付けたバージョンの入力の数。
     pub linked: usize,
 }
 
-/// 呼び手が同じトランザクションで書くもの（結び付けた版の入力の数を受ける。ジョブの途中経過）。
+/// 呼び出し側が同じトランザクションで書くもの（結び付けたバージョンの入力の数を受ける。ジョブの途中経過）。
 pub(crate) type After = Box<dyn FnOnce(&Connection, usize) -> Result<()> + Send>;
 
 /// [`promote_recorded`] で作ったアンカーを台帳とアンカーの行に載せ、アイテム `item_id` の記録 `rec` と同じ入力に結び付ける
@@ -252,7 +252,7 @@ pub(crate) fn commit_retired(
     let layout = library.layout();
     let job = ctx.job();
     let gate = library.ingest_exclusive();
-    // 予告（台帳にまだない中身だけ。台帳に同じ中身があればその拡張子で置く）
+    // 予告（台帳にまだない内容だけ。台帳に同じ内容があればその拡張子で置く）
     let hash = file.hash;
     let default_ext = file.ext;
     let (ext, announced) = db.write(move |tx| {
@@ -333,8 +333,8 @@ pub(crate) fn commit_retired(
     Ok(placed)
 }
 
-/// アイテム `item_id` の版の入力のうち、アンカーがなく、記録が `rec` と同じ元・形式・読み方・読み取りの記録のものに、アンカー
-/// `anchor_id`（ファイルの中身 `hash`）を付ける（呼び手のトランザクションの中で。版に戻した版は戻した先の入力の記録を写して
+/// アイテム `item_id` のバージョンの入力のうち、アンカーがなく、記録が `rec` と同じ元・形式・読み方・読み取りの記録のものに、アンカー
+/// `anchor_id`（ファイルの内容 `hash`）を付ける（呼び出し側のトランザクションの中で。バージョンに戻したバージョンは戻した先の入力の記録をコピーして
 /// 持つので、同じ元の入力が何行もある）。付けた数を返す。
 pub(crate) fn link_inputs(
     tx: &Connection,
@@ -347,7 +347,7 @@ pub(crate) fn link_inputs(
     set_anchor(tx, rows, anchor_id, hash)
 }
 
-/// 同じ記録の入力（版の行の ID・入力の番号・記録）。版の行は item_id の索引で、入力は版の行の主キーで引く。
+/// 同じ記録の入力（バージョンの行の ID・入力の番号・記録）。バージョンの行は item_id の索引で、入力はバージョンの行の主キーで引く。
 fn same_inputs(
     tx: &Connection,
     item_id: i64,
@@ -386,7 +386,7 @@ fn same_inputs(
     Ok(out)
 }
 
-/// 入力 `rows` に、アンカー `anchor_id`（ファイルの中身 `hash`）と記録の `anchor` を付ける。付けた数を返す。
+/// 入力 `rows` に、アンカー `anchor_id`（ファイルの内容 `hash`）と記録の `anchor` を付ける。付けた数を返す。
 fn set_anchor(
     tx: &Connection,
     rows: Vec<(i64, i64, RecordedInput)>,

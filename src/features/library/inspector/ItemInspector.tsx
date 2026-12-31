@@ -39,7 +39,7 @@ import { useLoaded } from './useLoaded';
 
 const t = ja.inspector;
 
-/** T キーで移るタグの入力欄の印。 */
+/** T キーで移るタグの入力欄を見分ける属性。 */
 export const TAG_FOCUS_KEY = 'inspector-tags';
 
 /**

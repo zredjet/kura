@@ -5,7 +5,7 @@ import { notify } from '../../stores/noticeStore';
 
 const t = ja.downloads.capture;
 
-/** 撮った結果の知らせの文。 */
+/** 撮った結果の通知の文。 */
 export function snapshotMessage(result: SnapshotResultDto): string {
   const message =
     result.added === 0
@@ -16,7 +16,7 @@ export function snapshotMessage(result: SnapshotResultDto): string {
   return result.truncated ? `${message}${t.takenTruncated}` : message;
 }
 
-/** 撮ったことを知らせて、一覧と件数を読み直す（ジョブを通らないので）。 */
+/** 撮ったことを通知して、一覧と件数を読み直す（ジョブを通らないので）。 */
 export function reportSnapshot(result: SnapshotResultDto): void {
   notify(snapshotMessage(result));
   reloadList();

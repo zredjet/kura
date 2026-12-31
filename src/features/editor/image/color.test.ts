@@ -31,7 +31,7 @@ describe('色の計算', () => {
     expect(parseHex('#12345')).toBeNull();
   });
 
-  it('CSS の色の値と色相の帯', () => {
+  it('CSS の色の値と色相のバー', () => {
     expect(cssColor([1, 2, 3, 255])).toBe('rgba(1, 2, 3, 1)');
     expect(cssColor([1, 2, 3, 0])).toBe('rgba(1, 2, 3, 0)');
     expect(hueStops()).toHaveLength(7);

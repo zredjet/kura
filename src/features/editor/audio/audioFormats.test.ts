@@ -21,7 +21,7 @@ function engineRow(id: string): { exts: string[]; body: string } | null {
 }
 
 describe('音声の形式の表', () => {
-  it('拡張子と書ける印はエンジンの形式の表の音声の行と同じ', () => {
+  it('拡張子と書けるフラグはエンジンの形式の表の音声の行と同じ', () => {
     for (const [id, exts] of Object.entries(AUDIO_FORMAT_EXTS)) {
       const row = engineRow(id);
       expect(row, id).not.toBeNull();
@@ -48,7 +48,7 @@ describe('音声の形式の表', () => {
     expect(AUDIO_FORMATS.exportName('loop.wav', 'ogg')).toBe('loop.ogg');
   });
 
-  it('書くのに ffmpeg が要るのは MP3 だけ（Rust の ffmpeg の書き手が書く形式。M4A は OS の AAC）', () => {
+  it('書くのに ffmpeg が要るのは MP3 だけ（Rust の ffmpeg のライターが書く形式。M4A は OS の AAC）', () => {
     expect(AUDIO_FORMATS.needsFfmpeg('mp3')).toBe(true);
     expect(AUDIO_FORMATS.needsFfmpeg('m4a')).toBe(false);
     expect(AUDIO_FORMATS.needsFfmpeg('ogg')).toBe(false);
@@ -69,7 +69,7 @@ describe('保存で失うもの', () => {
     expect(lossesFor(capsOf('wav'), view)).toEqual([]);
   });
 
-  it('ループ・マーカーがなければ数えない・知らない形式は空・高いビットを書けない可逆の形式', () => {
+  it('ループ・マーカーがなければ数えない・未知の形式は空・高いビットを書けない可逆の形式', () => {
     expect(lossesFor(capsOf('mp3'), { loop: null, markers: [], bits: 16 })).toEqual(['lossy']);
     expect(lossesFor(capsOf('xyz'), view)).toEqual([]);
     expect(

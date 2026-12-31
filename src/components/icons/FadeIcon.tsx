@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from './Icon';
 
-/** フェード（音声エディタの道具）：上がって平らになって下がる線。 */
+/** フェード（音声エディタのツール）：上がって平らになって下がる線。 */
 export function FadeIcon(props: IconProps) {
   return (
     <Icon {...props}>

@@ -1,15 +1,15 @@
-//! M18 段 1 の測り（どれも `#[ignore]`。`cargo test --release -p kura-engine --test suite dynamics:: -- --ignored --nocapture`）。
-//! 試験のダイナミクスの操作 `test.dyn`（`testing::dynamics`）で、標本あたりの時間・鎖の流し解き・表の大きさを測る
-//! （docs/editing.md §18.8・§18.9。段 1 で、利得の計算の形・鎖をまとめて解く口・「コンプ 1 つ」「鎖」の目標を決めた。
-//! 形 ①〜④ を比べた測りはコミット fc68d59 の版。段 6 の計測でここを使う）。
+//! M18 段 1 の計測（どれも `#[ignore]`。`cargo test --release -p kura-engine --test suite dynamics:: -- --ignored --nocapture`）。
+//! 試験のダイナミクスの操作 `test.dyn`（`testing::dynamics`）で、サンプルあたりの時間・チェーンのストリーミング求解・表の大きさを測る
+//! （docs/editing.md §18.8・§18.9。段 1 で、利得の計算の形・チェーンをまとめて解く API・「コンプ 1 つ」「チェーン」の目標を決めた。
+//! 形 ①〜④ を比べた計測はコミット fc68d59 のバージョン。段 6 の計測でここを使う）。
 //!
-//! - dynamics_sample_timings：処理を直に流す標本あたりの時間（表の流し解き＝出力なし、核の描画＝出力あり）。
-//! - dynamics_single_timings：コンプ 1 つ（長さは `KURA_DYN_SECS`、既定 300 秒）の流し解き・表示 16 秒・全体の流し。
+//! - dynamics_sample_timings：処理を直に流すサンプルあたりの時間（表のストリーミング求解＝出力なし、カーネルの描画＝出力あり）。
+//! - dynamics_single_timings：コンプ 1 つ（長さは `KURA_DYN_SECS`、既定 300 秒）のストリーミング求解・表示 16 秒・全体のストリーミング。
 //! - dynamics_chain_timings：trim → audio.eq（8 段）→ test.dyn（クリーン）→ test.dyn（リミッターの代わり）→ gain。
 //! - dynamics_table_sizes：60 分・48／96 kHz・先読み 20 ms の表の大きさ（読み直す過去の前と後）。
-//! - limit_single_timings・limit_chain_timings：`audio.limit` 1 つと、本物の操作の鎖（eq → compress → limit。M18 段 3）。
+//! - limit_single_timings・limit_chain_timings：`audio.limit` 1 つと、本物の操作のチェーン（eq → compress → limit。M18 段 3）。
 //! - eq_dynamic_quant_timings・eq_dynamic_single_timings・eq_dynamic_chain_timings：動く EQ（`audio.eq` v2。M18 段 4）の格子・
-//!   刻みの測り、動く EQ 1 つ、動く EQ を頭にした鎖。
+//!   刻みの計測、動く EQ 1 つ、動く EQ を先頭にしたチェーン。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![allow(clippy::disallowed_methods, clippy::print_stderr)]
@@ -95,10 +95,10 @@ fn comp() -> DynParams {
     }
 }
 
-/// 処理を直に流す標本あたりの時間（ns / チャンネルの標本）：表の流し解き（`TableBuilder::solve`。出力を作らない）と、
-/// 核の描画（`render_all`。表から区間を描く。出力あり）。10 秒の 48 kHz ステレオ。
+/// 処理を直に流すサンプルあたりの時間（ns / チャンネルのサンプル）：表のストリーミング求解（`TableBuilder::solve`。出力を作らない）と、
+/// カーネルの描画（`render_all`。表から区間を描く。出力あり）。10 秒の 48 kHz ステレオ。
 #[test]
-#[ignore = "測り（--release -- --ignored --nocapture）"]
+#[ignore = "計測（--release -- --ignored --nocapture）"]
 fn dynamics_sample_timings() {
     let n = 10 * RATE as usize;
     let limits = Limits::default();
@@ -127,14 +127,14 @@ fn dynamics_sample_timings() {
         let t = std::time::Instant::now();
         let out = render_all(&k, AudioMeta::default(), &NoMonitor).unwrap();
         let draw = t.elapsed().as_secs_f64() * 1e9 / (2 * n) as f64;
-        // 圧縮した割合（系列が −0.01 dB 未満の標本）
+        // 圧縮した割合（系列が −0.01 dB 未満のサンプル）
         let s = kura_engine::audio::render_series_span(&k, 0, n as u64, &NoMonitor).unwrap();
         let busy = s.iter().flatten().filter(|y| **y < -0.01).count() as f64
             / s.iter().map(Vec::len).sum::<usize>() as f64;
         drop(out);
         (solve, draw, busy)
     };
-    eprintln!("| 検出 | 経路 | SC | 先読み | 流し解き ns | 描画 ns | 圧縮の割合 |");
+    eprintln!("| 検出 | 経路 | SC | 先読み | ストリーミング求解 ns | 描画 ns | 圧縮の割合 |");
     eprintln!("|---|---|---|---|---|---|---|");
     for det in [Detection::Peak, Detection::Rms] {
         for (rname, link, ms) in routes {
@@ -163,11 +163,11 @@ fn dynamics_sample_timings() {
     let (solve, draw, _) = per(&p, &vt);
     let (ws, wd, _) = per(&p, &vw);
     eprintln!(
-        "\n{tname}（release の尾）：流し解き {solve:.1} ns（{wname} {ws:.1}）・描画 {draw:.1} ns（{wd:.1}）"
+        "\n{tname}（release の末尾）：ストリーミング求解 {solve:.1} ns（{wname} {ws:.1}）・描画 {draw:.1} ns（{wd:.1}）"
     );
 }
 
-/// 合成の源（48 kHz ステレオ・`frames`）の入力。
+/// 合成のソース（48 kHz ステレオ・`frames`）の入力。
 fn synthetic(frames: u64) -> (Arc<SyntheticSource>, BTreeMap<InputId, FingerprintedInput>) {
     let src = Arc::new(SyntheticSource::new(RATE, 2, frames, 7, 64 << 20));
     let value = Value::Audio(Arc::new(
@@ -199,8 +199,8 @@ fn fresh(inputs: &BTreeMap<InputId, FingerprintedInput>) -> NodeCache {
     cache
 }
 
-/// 1 つの文書の測り：冷えたキャッシュの表示 16 秒（描画の中で流し解く）、流し解きの仕事（`PresolveJob`）、解いたあとの表示、
-/// 全体の流し（保存と同じ）。源を読んだ回数（チャンクの数に対する倍）。
+/// 1 つの文書の計測：冷えたキャッシュの表示 16 秒（描画の中でストリーミングで求解する）、ストリーミング求解の処理（`PresolveJob`）、解いたあとの表示、
+/// 全体の流し（保存と同じ）。ソースを読んだ回数（チャンクの数に対する倍）。
 fn measure(engine: &Engine, name: &str, g: &Graph, frames: u64) -> (f64, f64) {
     let (src, inputs) = synthetic(frames);
     let plan = compile(engine, g, &inputs);
@@ -246,20 +246,20 @@ fn measure(engine: &Engine, name: &str, g: &Graph, frames: u64) -> (f64, f64) {
     let save = t.elapsed().as_secs_f64();
     let save_reads = (src.stats().reads - r0) as f64 / total;
     eprintln!(
-        "| {name} | {cold:.2}（源 {cold_reads:.1} 倍） | {solve:.2}（仕事 {tasks}・源 {solve_reads:.1} 倍） | {warm:.3} | {save:.2}（源 {save_reads:.1} 倍） |"
+        "| {name} | {cold:.2}（ソース {cold_reads:.1} 倍） | {solve:.2}（処理 {tasks}・ソース {solve_reads:.1} 倍） | {warm:.3} | {save:.2}（ソース {save_reads:.1} 倍） |"
     );
     (solve, save)
 }
 
 /// コンプ 1 つ（trim → test.dyn。独立・リンク）。
 #[test]
-#[ignore = "測り（--release -- --ignored --nocapture）"]
+#[ignore = "計測（--release -- --ignored --nocapture）"]
 fn dynamics_single_timings() {
     let secs = secs();
     let frames = secs * u64::from(RATE);
     let engine = stateful_engine().unwrap();
     eprintln!("{secs} 秒・48 kHz ステレオ・コンプ 1 つ（ピーク・独立）");
-    eprintln!("| 経路 | 冷えた表示 16 秒 | 流し解き | 解いたあとの表示 | 全体の流し |");
+    eprintln!("| 経路 | 冷えた表示 16 秒 | ストリーミング求解 | 解いたあとの表示 | 全体の流し |");
     eprintln!("|---|---|---|---|---|");
     for (lname, link) in [("独立", 0.0), ("リンク", 1.0)] {
         let mut g = Graph::new_single();
@@ -278,16 +278,16 @@ fn dynamics_single_timings() {
 }
 
 /// コンプ 1 つ（trim → `audio.compress` v1。M18 段 2）：スタイル 3 つ（ピーク・attack 5 ms・release 100 ms・−18 dB・4:1・
-/// ニー 6 dB。独立とリンク）。段 1 の `test.dyn` と同じ形・同じ時間になることを確かめる。
+/// ニー 6 dB。独立とリンク）。段 1 の `test.dyn` と同じ形・同じ時間になることを確認する。
 #[test]
-#[ignore = "測り（--release -- --ignored --nocapture）"]
+#[ignore = "計測（--release -- --ignored --nocapture）"]
 fn compress_single_timings() {
     use kura_engine::ops::audio::compress::{CompressParams, Style};
     let secs = secs();
     let frames = secs * u64::from(RATE);
     let engine = Engine::new().unwrap();
     eprintln!("{secs} 秒・48 kHz ステレオ・audio.compress 1 つ");
-    eprintln!("| 経路 | 冷えた表示 16 秒 | 流し解き | 解いたあとの表示 | 全体の流し |");
+    eprintln!("| 経路 | 冷えた表示 16 秒 | ストリーミング求解 | 解いたあとの表示 | 全体の流し |");
     eprintln!("|---|---|---|---|---|");
     for (sname, style) in [
         ("クリーン", Style::Clean),
@@ -319,16 +319,16 @@ fn compress_single_timings() {
 }
 
 /// リミッター 1 つ（trim → `audio.limit` v1。M18 段 3）：上限 −1 dBTP・入力の利得 6 dB・先読み 5 ms・release 100 ms。独立と
-/// リンク、リンクで先読み 20 ms（合成の源はほぼ全体が上限を超える）。
+/// リンク、リンクで先読み 20 ms（合成のソースはほぼ全体が上限を超える）。
 #[test]
-#[ignore = "測り（--release -- --ignored --nocapture）"]
+#[ignore = "計測（--release -- --ignored --nocapture）"]
 fn limit_single_timings() {
     use kura_engine::ops::audio::limit::LimitParams;
     let secs = secs();
     let frames = secs * u64::from(RATE);
     let engine = Engine::new().unwrap();
     eprintln!("{secs} 秒・48 kHz ステレオ・audio.limit 1 つ");
-    eprintln!("| 経路 | 冷えた表示 16 秒 | 流し解き | 解いたあとの表示 | 全体の流し |");
+    eprintln!("| 経路 | 冷えた表示 16 秒 | ストリーミング求解 | 解いたあとの表示 | 全体の流し |");
     eprintln!("|---|---|---|---|---|");
     for (lname, link, lookahead_ms) in [
         ("独立", 0.0, 5.0),
@@ -372,11 +372,11 @@ fn eq8() -> serde_json::Value {
     .unwrap()
 }
 
-/// 鎖の測り：trim → audio.eq（8 段）→ test.dyn（クリーン：RMS・リンク・比 3）→ test.dyn（リミッターの代わり：ピーク・
+/// チェーンの計測：trim → audio.eq（8 段）→ test.dyn（クリーン：RMS・リンク・比 3）→ test.dyn（リミッターの代わり：ピーク・
 /// 先読み 1.5 ms・attack 0.1 ms・比 ∞）→ gain。
 /// 5 分なら、各ノードの表をその入力の値（全体を描いたもの）に直に解いた時間の和（まとめて解いたときの見込みの下限）も出す。
 #[test]
-#[ignore = "測り（--release -- --ignored --nocapture）"]
+#[ignore = "計測（--release -- --ignored --nocapture）"]
 fn dynamics_chain_timings() {
     let secs = secs();
     let frames = secs * u64::from(RATE);
@@ -416,8 +416,10 @@ fn dynamics_chain_timings() {
         .unwrap();
     g.push_linear("audio.gain", 1, json!({ "db": -0.5 }), 5)
         .unwrap();
-    eprintln!("{secs} 秒・48 kHz ステレオ・鎖");
-    eprintln!("| 鎖 | 冷えた表示 16 秒 | 流し解き | 解いたあとの表示 | 全体の流し |");
+    eprintln!("{secs} 秒・48 kHz ステレオ・チェーン");
+    eprintln!(
+        "| チェーン | 冷えた表示 16 秒 | ストリーミング求解 | 解いたあとの表示 | 全体の流し |"
+    );
     eprintln!("|---|---|---|---|---|");
     let before = (solves(&clean.state()), solves(&limit.state()));
     let (solve, _) = measure(&engine, "eq → comp → limit", &g, frames);
@@ -473,13 +475,15 @@ fn dynamics_chain_timings() {
         eprintln!("表 {k}（{}）を値に直に解く：{s:.2} 秒", task.need.id);
         sum += s;
     }
-    eprintln!("直に解いた和（まとめて解く見込みの下限）{sum:.2} 秒・今の流し解き {solve:.2} 秒");
+    eprintln!(
+        "直に解いた和（まとめて解く見込みの下限）{sum:.2} 秒・今のストリーミング求解 {solve:.2} 秒"
+    );
 }
 
-/// 本物の操作の鎖（M18 段 3）：trim → audio.eq（8 段）→ audio.compress（クリーン：RMS 10 ms・attack 10 ms・release 120 ms・
+/// 本物の操作のチェーン（M18 段 3）：trim → audio.eq（8 段）→ audio.compress（クリーン：RMS 10 ms・attack 10 ms・release 120 ms・
 /// −20 dB・3:1・ニー 6 dB・リンク）→ audio.limit（−1 dBTP・入力の利得 3 dB・先読み 1.5 ms・release 50 ms・リンク）→ gain。
 #[test]
-#[ignore = "測り（--release -- --ignored --nocapture）"]
+#[ignore = "計測（--release -- --ignored --nocapture）"]
 fn limit_chain_timings() {
     use kura_engine::ops::audio::compress::{CompressParams, Ratio, Style};
     use kura_engine::ops::audio::limit::LimitParams;
@@ -524,8 +528,10 @@ fn limit_chain_timings() {
         .unwrap();
     g.push_linear("audio.gain", 1, json!({ "db": -0.5 }), 5)
         .unwrap();
-    eprintln!("{secs} 秒・48 kHz ステレオ・本物の鎖");
-    eprintln!("| 鎖 | 冷えた表示 16 秒 | 流し解き | 解いたあとの表示 | 全体の流し |");
+    eprintln!("{secs} 秒・48 kHz ステレオ・本物のチェーン");
+    eprintln!(
+        "| チェーン | 冷えた表示 16 秒 | ストリーミング求解 | 解いたあとの表示 | 全体の流し |"
+    );
     eprintln!("|---|---|---|---|---|");
     measure(&engine, "eq → compress → limit", &g, frames);
 }
@@ -533,7 +539,7 @@ fn limit_chain_timings() {
 /// 表の大きさ（60 分・48／96 kHz ステレオ・先読み 20 ms・格子 C）：今（読み直す過去）と前（先読みの列を状態に持つ形。
 /// 列は組のチャンネルごとに先読みの長さの f64）。
 #[test]
-#[ignore = "測り（--release -- --ignored --nocapture）"]
+#[ignore = "計測（--release -- --ignored --nocapture）"]
 fn dynamics_table_sizes() {
     for rate in [48_000u32, 96_000] {
         for (lname, link) in [("独立", 0.0), ("リンク", 1.0)] {
@@ -562,13 +568,13 @@ fn dynamics_table_sizes() {
     }
 }
 
-/// オプトの入力に応じた release の軌跡（M18 段 2 で定数を決めるのに使った）：1 kHz の正弦の山（ピーク −3 dBFS の 0.2 秒・
+/// オプトの入力に応じた release の軌跡（M18 段 2 で定数を決めるのに使った）：1 kHz の正弦のピーク（ピーク −3 dBFS の 0.2 秒・
 /// 1.5 秒、−15 dBFS の 0.2 秒）と −40 dBFS の谷。RMS・しきい値 −24 dB・比 4・ニー 0・attack 10 ms・release 500 ms で、
 /// クリーンとオプトの定数の候補（速い側 = release × 割合、深さ dB）の圧縮量を素朴な参照（`testing::dynamics::reference`）で
-/// 求め、山の終わりから圧縮量が半分・3 dB・1 dB・0 になるまでの時間を出す。`KURA_DYN_TRACE` にパスを渡すと 10 ms ごとの
+/// 求め、ピークの終わりから圧縮量が半分・3 dB・1 dB・0 になるまでの時間を出す。`KURA_DYN_TRACE` にパスを渡すと 10 ms ごとの
 /// 圧縮量を CSV で書く。
 #[test]
-#[ignore = "測り（--release -- --ignored --nocapture）"]
+#[ignore = "計測（--release -- --ignored --nocapture）"]
 fn dynamics_opto_traces() {
     use kura_engine::ops::audio::compress::{CompressParams, Style};
     use kura_engine::testing::dynamics::reference;
@@ -607,7 +613,7 @@ fn dynamics_opto_traces() {
         ("オプト 0.2・6 dB", Some((0.2, 6.0))),
     ];
     let mut traces = Vec::new();
-    eprintln!("\n| 定数 | 山 | 最大の圧縮量 | 半分 | 3 dB | 1 dB | 0 |");
+    eprintln!("\n| 定数 | ピーク | 最大の圧縮量 | 半分 | 3 dB | 1 dB | 0 |");
     eprintln!("|---|---|---|---|---|---|---|");
     for (name, c) in candidates {
         let mut p = DynParams::of_compress(&base, RATE, 1);
@@ -719,13 +725,13 @@ fn eq8_dynamic(ms: bool, dynamic: bool) -> EqParams {
     }
 }
 
-/// 動く EQ（M18 段 4）の格子 G・刻み Δ の測り：G・Δ ごとに、表の流し解き・核の描画の時間（ns / チャンネルの標本）と、
+/// 動く EQ（M18 段 4）の格子 G・刻み Δ の計測：G・Δ ごとに、表のストリーミング求解・カーネルの描画の時間（ns / チャンネルのサンプル）と、
 /// 出力の差（差のパワー ÷ 理想の出力のパワー（dB）・差の最大（dBFS））。差は 3 つ：理想（G = 1・Δ = 0.001 dB。G = 1 は
-/// 毎標本の包絡線）との差、
+/// 毎サンプルの包絡線）との差、
 /// 格子だけの差（同じ G で Δ = 0.001 の出力との差を除いた、Δ = 0.001 で G の出力と理想の差）、刻みだけの差（同じ G で
 /// Δ = 0.001 の出力との差）。動きを外した同じ 8 バンド（`EqMachine`）を比べに出す。10 秒の 48 kHz ステレオ（揺らした雑音）。
 #[test]
-#[ignore = "測り（--release -- --ignored --nocapture）"]
+#[ignore = "計測（--release -- --ignored --nocapture）"]
 fn eq_dynamic_quant_timings() {
     use kura_engine::audio::state::Stateful;
     use kura_engine::ops::audio::eq::{EqMachine, resolve};
@@ -740,7 +746,7 @@ fn eq_dynamic_quant_timings() {
     let v = value(&wobble);
     let Value::Audio(a) = &v else { unreachable!() };
     let grid = kura_engine::audio::state::STATE_GRID;
-    // 3 回流して最小の時間（覚えは温まる）と、1 回目（覚えが冷えた）の流し解き
+    // 3 回流して最小の時間（キャッシュは温まる）と、1 回目（キャッシュが冷えた）のストリーミング求解
     let cold = std::cell::Cell::new(0f64);
     let run = |m: Arc<dyn Stateful>| -> (f64, f64, Vec<Vec<f32>>) {
         let (mut solve, mut draw) = (f64::MAX, f64::MAX);
@@ -791,9 +797,9 @@ fn eq_dynamic_quant_timings() {
         let (_, _, ideal) = with(1, fine);
         let power: f64 = ideal.iter().flatten().map(|x| f64::from(*x).powi(2)).sum();
         eprintln!(
-            "\n{route}（8 バンド・4 つ動く）：動かない 8 バンド 流し解き {s0:.1} ns・描画 {d0:.1} ns"
+            "\n{route}（8 バンド・4 つ動く）：動かない 8 バンド ストリーミング求解 {s0:.1} ns・描画 {d0:.1} ns"
         );
-        // 係数 1 つの設計の手間（型ごと）
+        // 係数 1 つの設計の計算コスト（型ごと）
         for b in r.bands.iter().filter_map(|b| b.dynamic.as_ref()) {
             let reps = 100_000;
             let t = std::time::Instant::now();
@@ -809,7 +815,7 @@ fn eq_dynamic_quant_timings() {
             eprintln!("設計 {:?}：{ns:.0} ns / 段（{acc:.1}）", b.kind);
         }
         eprintln!(
-            "| G | Δ dB | 流し解き ns（冷えた） | 描画 ns | 理想との差 dB | 差の最大 dBFS | 格子だけ dB（最大） | 刻みだけ dB（最大） |"
+            "| G | Δ dB | ストリーミング求解 ns（冷えた） | 描画 ns | 理想との差 dB | 差の最大 dBFS | 格子だけ dB（最大） | 刻みだけ dB（最大） |"
         );
         eprintln!("|---|---|---|---|---|---|---|---|");
         for g in [1u64, 4, 8, 16, 32, 64] {
@@ -830,13 +836,13 @@ fn eq_dynamic_quant_timings() {
 
 /// 動く EQ 1 つ（trim → `audio.eq` v2。M18 段 4）：8 バンド・4 つ動く（独立・M/S）と、動きを外した同じ 8 バンド。
 #[test]
-#[ignore = "測り（--release -- --ignored --nocapture）"]
+#[ignore = "計測（--release -- --ignored --nocapture）"]
 fn eq_dynamic_single_timings() {
     let secs = secs();
     let frames = secs * u64::from(RATE);
     let engine = Engine::new().unwrap();
     eprintln!("{secs} 秒・48 kHz ステレオ・audio.eq v2 1 つ（8 バンド）");
-    eprintln!("| 経路 | 冷えた表示 16 秒 | 流し解き | 解いたあとの表示 | 全体の流し |");
+    eprintln!("| 経路 | 冷えた表示 16 秒 | ストリーミング求解 | 解いたあとの表示 | 全体の流し |");
     eprintln!("|---|---|---|---|---|");
     for (name, ms, dynamic) in [
         ("動かない", false, false),
@@ -862,10 +868,10 @@ fn eq_dynamic_single_timings() {
     }
 }
 
-/// 動く EQ を頭にした本物の鎖（M18 段 4）：trim → audio.eq v2（8 バンド・4 つ動く）→ audio.compress（クリーン）→
+/// 動く EQ を先頭にした本物のチェーン（M18 段 4）：trim → audio.eq v2（8 バンド・4 つ動く）→ audio.compress（クリーン）→
 /// audio.limit → gain（`limit_chain_timings` の eq を動く EQ にしたもの）。
 #[test]
-#[ignore = "測り（--release -- --ignored --nocapture）"]
+#[ignore = "計測（--release -- --ignored --nocapture）"]
 fn eq_dynamic_chain_timings() {
     use kura_engine::ops::audio::compress::{CompressParams, Ratio, Style};
     use kura_engine::ops::audio::limit::LimitParams;
@@ -916,8 +922,10 @@ fn eq_dynamic_chain_timings() {
         .unwrap();
     g.push_linear("audio.gain", 1, json!({ "db": -0.5 }), 5)
         .unwrap();
-    eprintln!("{secs} 秒・48 kHz ステレオ・動く EQ の鎖");
-    eprintln!("| 鎖 | 冷えた表示 16 秒 | 流し解き | 解いたあとの表示 | 全体の流し |");
+    eprintln!("{secs} 秒・48 kHz ステレオ・動く EQ のチェーン");
+    eprintln!(
+        "| チェーン | 冷えた表示 16 秒 | ストリーミング求解 | 解いたあとの表示 | 全体の流し |"
+    );
     eprintln!("|---|---|---|---|---|");
     measure(&engine, "eq（動く）→ compress → limit", &g, frames);
 }

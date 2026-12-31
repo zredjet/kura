@@ -73,8 +73,8 @@ function toAppError(error: unknown, fallbackMessage?: string): AppError {
 }
 
 /**
- * 開く・作るのに失敗したことを知らせる。
- * - ライブラリ画面から開始して前のライブラリが開いたままなら知らせの一行（Notice）へ出す。
+ * 開く・作るのに失敗したことを通知する。
+ * - ライブラリ画面から開始して前のライブラリが開いたままなら通知の一行（Notice）へ出す。
  * - ライブラリ画面から開始して前のライブラリも閉じた場合は `followFailedSwitch` が `restoreError` を設定済みなので重ねない。
  * - 初回画面（Welcome。`<Notice />` 未マウント）からメニュー経由で失敗した場合は `restoreError` へ反映してカード表示する。
  */

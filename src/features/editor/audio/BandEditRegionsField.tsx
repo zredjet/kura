@@ -70,7 +70,7 @@ function RegionNumberField({
 
 /**
  * `audio.band_edit` v1 の `regions` 引数専用インスペクタ（右パネル。M34a）。
- * 領域の一覧表示・選択・利得 / 時間フェザー / 周波数フェザー / チャンネル編集・削除を 1 Undo 手で行う。
+ * 領域の一覧表示・選択・利得 / 時間フェザー / 周波数フェザー / チャンネル編集・削除を 1 Undo 単位で行う。
  */
 export function BandEditRegionsField({ node }: { node: number }) {
   const params = useEditorStore((s) => s.doc.nodes[node]?.params);

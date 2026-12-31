@@ -1,4 +1,4 @@
-//! 中止と進捗の口（docs/editing.md §13）。ジョブ（kura-core）が実装して、既存の進捗の通知につなぐ。
+//! 中止と進捗の API（docs/editing.md §13）。ジョブ（kura-core）が実装して、既存の進捗の通知につなぐ。
 //! 予約（§12）の部品 [`Latest`]・[`Ticket`] もここに置く（世代の番号で古い描画を止める。時刻を使わない）。
 
 use std::sync::Arc;
@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// 中止の確認と進捗の通知。
 pub trait Monitor: Sync {
-    /// 中止を頼まれていれば true。操作はブロック・タイルの合間で確かめる。
+    /// 中止を要求されていれば true。操作はブロック・タイルの合間で確認する。
     fn canceled(&self) -> bool;
     /// 進捗（`done / total`。単位は操作が決める：画素・フレームなど）。
     fn progress(&self, _done: u64, _total: u64) {}
@@ -21,12 +21,12 @@ impl Monitor for NoMonitor {
     }
 }
 
-/// 中止の旗だけを持つ（テストや、プレビューの古い描画を止めるとき）。
+/// 中止のフラグだけを持つ（テストや、プレビューの古い描画を止めるとき）。
 #[derive(Default)]
 pub struct CancelFlag(AtomicBool);
 
 impl CancelFlag {
-    /// 中止を頼む。
+    /// 中止を要求する。
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Relaxed);
     }
@@ -38,7 +38,7 @@ impl Monitor for CancelFlag {
     }
 }
 
-/// `canceled` を呼ばれた回数を数え、`after` 回目から中止を返す（テストで、操作の途中の中止を確かめる）。
+/// `canceled` を呼ばれた回数を数え、`after` 回目から中止を返す（テストで、操作の途中の中止を確認する）。
 /// `after` が 0 なら中止しない（数えるだけ）。
 pub struct CancelAfter {
     after: u64,
@@ -68,7 +68,7 @@ impl Monitor for CancelAfter {
 }
 
 /// 最新の要求だけを生かす（§12 の予約）：要求ごとに世代の番号（1 から増える）を払い出し、[`Latest::supersede`] で
-/// それより古い世代の描画を止める。時刻を使わない。止めるか、描き終えるのを待って最新を描くか（合流）の方針は呼び手
+/// それより古い世代の描画を止める。時刻を使わない。止めるか、描き終えるのを待って最新を描くか（合流）の方針は呼び出し側
 /// （M12 のエディタ）が持つ。
 #[derive(Debug, Default)]
 pub struct Latest {
@@ -111,7 +111,7 @@ impl Latest {
     }
 }
 
-/// [`Latest`] が払い出した 1 つの要求の中止の確認（`Monitor`）：世代が床より古くなるか、親が中止を頼めば止まる。
+/// [`Latest`] が払い出した 1 つの要求の中止の確認（`Monitor`）：世代が床より古くなるか、親が中止を要求すれば止まる。
 pub struct Ticket {
     latest: Arc<Latest>,
     generation: u64,
@@ -150,7 +150,7 @@ mod tests {
     use crate::testing::{render_with, single_node_graph};
     use crate::value::PixelFormat;
 
-    /// 進捗を覚える親。
+    /// 進捗を保持する親。
     #[derive(Default)]
     struct Recording(Mutex<Vec<(u64, u64)>>);
 

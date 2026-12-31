@@ -32,8 +32,8 @@ vi.mock('../ipc/bindings', async (importOriginal) => {
   };
 });
 
-describe('文脈の自己点検', () => {
-  it('ok はエディタの文脈がプールに残っているかで決める（close の直後に state を読まない）', () => {
+describe('コンテキストの自己点検', () => {
+  it('ok はエディタのコンテキストがプールに残っているかで決める（close の直後に state を読まない）', () => {
     for (const held of [true, false]) {
       const factory = fakeFactory();
       const pool = new ContextPool(factory.create, 3);
@@ -43,7 +43,7 @@ describe('文脈の自己点検', () => {
       const player = { context: ctx, playing: true } as unknown as EditorPlayer;
       const report = contextCheck(player) as { ok: boolean; held: boolean };
       expect(report.held).toBe(held);
-      // 印がなければ、ほかのレートの文脈を 3 つ作ると追い出される
+      // フラグがなければ、ほかのレートのコンテキストを 3 つ作ると追い出される
       expect(report.ok).toBe(held);
       release();
       setAudioRuntimeForTest(null);
@@ -117,7 +117,7 @@ describe('面の点検のキー（M17 段 9）', () => {
 });
 
 describe('往復の時間', () => {
-  it('手を送ってから表示が届くまでを 20 回ためて、手の種類ごとにまとめる', () => {
+  it('編集操作を送ってから表示が届くまでを 20 回ためて、編集操作の種類ごとにまとめる', () => {
     const trips = new RoundTrips();
     expect(trips.shown(99, 5)).toBeNull();
     let done = null;
@@ -131,7 +131,7 @@ describe('往復の時間', () => {
     expect(done?.kinds['handle:fadeIn']?.p50).toBe(11);
   });
 
-  it('手の種類の名前', () => {
+  it('編集操作の種類の名前', () => {
     expect(
       stepKind([
         { type: 'seal' },
@@ -143,7 +143,7 @@ describe('往復の時間', () => {
   });
 });
 
-describe('仮の値の手の往復（M18 段 6）', () => {
+describe('仮の値の編集操作の往復（M18 段 6）', () => {
   it('送った番号の表示が届くまで。あとの番号の表示が先に届いたら、前の番号は追い越されたものとして数える', () => {
     const trips = new PreviewTrips();
     // 数え始める前（利用者が先に動かしていた仮の値）は数えない
@@ -179,7 +179,7 @@ describe('描画を測る操作', () => {
     expect(steps[90]?.kind).toBe('zoom');
   });
 
-  it('曲線のドラッグは押した所から左右に 2 往復し、押した所に戻る（M18 段 6）', () => {
+  it('曲線のドラッグは押した位置から左右に 2 往復し、押した位置に戻る（M18 段 6）', () => {
     const d = dragOffsets(120, 24);
     expect(d).toHaveLength(120);
     expect(Math.max(...d)).toBe(24);
@@ -206,7 +206,7 @@ describe('置いた区間を窓にまとめる', () => {
     };
   }
 
-  it('続けて置いた区間をためて照らし、間が空いた・交差フェードで入れた所で区切る', () => {
+  it('続けて置いた区間をためて照合し、間が空いた・交差フェードで入れた箇所で区切る', () => {
     const check = createAudioCheck();
     check.placed?.(rec(0, 10));
     check.placed?.(rec(10, 10));
@@ -230,7 +230,7 @@ const sources = Object.entries(
 ).filter(([path]) => !/\.test\.tsx?$/.test(path));
 
 describe('音声エディタの自己点検は通常のビルドに入らない', () => {
-  it('読み込むのは audioStore.ts の VITE_KURA_CHECK の枝の動的な import だけ', () => {
+  it('読み込むのは audioStore.ts の VITE_KURA_CHECK のブランチの動的な import だけ', () => {
     const users = sources
       .filter(([, text]) => /(?:from|import\()\s*'[^']*dev\/waveCheck'/.test(text))
       .map(([path]) => path);

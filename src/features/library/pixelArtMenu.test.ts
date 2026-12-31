@@ -91,7 +91,7 @@ describe('ドット絵として表示 ▸', () => {
     expect(pixelArtMenu([1, 3, 4])?.submenu.map((c) => c.checked)).toEqual([false, false, false]);
   });
 
-  it('画像だけに付ける（ほかの種類・ユニットのタイルは飛ばす）。画像がなければ出さない', async () => {
+  it('画像だけに付ける（ほかの種類・ユニットのタイルはスキップする）。画像がなければ出さない', async () => {
     cache.set(1, item(1, {}));
     cache.set(2, item(2, { kind: 'audio', ext: 'wav' }));
     cache.set(3, item(3, { pixelArtSetting: false }));
@@ -107,7 +107,7 @@ describe('ドット絵として表示 ▸', () => {
     expect(pixelArtMenu([99])).toBeNull();
   });
 
-  it('変えられなければ知らせる', async () => {
+  it('変えられなければ通知する', async () => {
     cache.set(1, item(1, {}));
     vi.mocked(setAssetSettings).mockRejectedValueOnce(new Error('だめでした'));
     pixelArtMenu([1])?.submenu[0]?.onSelect();
@@ -164,7 +164,7 @@ describe('メニューバーの「項目 › ドット絵として表示 ▸」'
     expect(pixelArtMenuState()).toEqual({ enabled: true, current: 'auto' });
   });
 
-  it('選んでいる画像（複数）に右クリックと同じく当て、読み直す', async () => {
+  it('選んでいる画像（複数）に右クリックと同じく適用し、読み直す', async () => {
     cache.set(1, item(1, {}));
     cache.set(2, item(2, { kind: 'audio', ext: 'wav' }));
     cache.set(3, item(3, { pixelArtSetting: true }));
@@ -199,7 +199,7 @@ describe('メニューバーの「項目 › ドット絵として表示 ▸」'
     });
     applyPixelArtToSelection('yes');
     await vi.waitFor(() => expect(invalidateItems).toHaveBeenCalled());
-    // 画像でないものは Rust の item_asset_settings_set が飛ばす。開いているライブラリの sessionId も転送する
+    // 画像でないものは Rust の item_asset_settings_set がスキップする。開いているライブラリの sessionId も転送する
     expect(setAssetSettings).toHaveBeenCalledWith([1, 77], { pixelArt: 'yes' }, 88);
     useLibraryStore.setState({ info: null });
   });

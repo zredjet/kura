@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from './Icon';
 
-/** 覆い焼き（画像エディタの道具：M23 修正ブラシ組）。 */
+/** 覆い焼き（画像エディタのツール：M23 修正ブラシグループ）。 */
 export function DodgeIcon(props: IconProps) {
   return (
     <Icon {...props}>

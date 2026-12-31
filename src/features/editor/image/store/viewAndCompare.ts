@@ -174,7 +174,7 @@ export function cancelWhiteBalancePick(): boolean {
   return true;
 }
 
-/** キャンバス上のクリック画素でグレー点スポイトを確定する（1 手）。 */
+/** キャンバス上のクリック画素でグレー点スポイトを確定する（1 操作）。 */
 export function pickWhiteBalanceAt(p: Point): void {
   const pick = useImageStore.getState().whiteBalancePick;
   if (!pick) return;
@@ -248,7 +248,7 @@ export function stepEditorFrame(delta: number): void {
   setEditorFrame((((s.frame + delta) % count) + count) % count);
 }
 
-/** 押している間だけの道具。 */
+/** 押している間だけのツール。 */
 export function setTemporaryTool(tool: 'hand' | 'eyedropper' | null): void {
   if (useImageStore.getState().temporary !== tool) useImageStore.setState({ temporary: tool });
 }
@@ -268,7 +268,7 @@ export function setEditorPointer(p: Point | null): void {
 }
 
 /**
- * 出力ヒストグラムを裏で取り直す（M19 段 5・段 7 M3）。
+ * 出力ヒストグラムをバックグラウンドで取り直す（M19 段 5・段 7 M3）。
  * 折りたたみ中は呼ばない。古い rev や別フレームの応答は捨て、supersede (`null`) 時は取得済みにせず自動再試行する。
  */
 export async function requestHistogram(attempt = 0): Promise<void> {
@@ -368,8 +368,8 @@ export async function requestNodeHistogram(node: number, attempt = 0): Promise<v
 }
 
 /**
- * スポイト：等倍の今の値の 1 画素を色にする（クリックのときだけ。画像の外は何もしない）。応えの順は約束されないので、
- * 最後にクリックした画素の応えだけを使う。
+ * スポイト：等倍の今の値の 1 画素を色にする（クリックのときだけ。画像の外は何もしない）。応答の順は保証されないので、
+ * 最後にクリックした画素の応答だけを使う。
  */
 export async function sampleAt(p: Point): Promise<void> {
   const img = opened();

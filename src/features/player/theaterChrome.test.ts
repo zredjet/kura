@@ -81,7 +81,7 @@ describe('onFullscreenChange', () => {
     expect(onFullscreenChange(opened, false)).toEqual(windowed);
   });
 
-  it('同じ状態の知らせは無視する', () => {
+  it('同じ状態の通知は無視する', () => {
     expect(onFullscreenChange(windowed, false)).toBe(windowed);
   });
 });
@@ -162,7 +162,7 @@ describe('onChromeHiddenChange × onFullscreenChange（ADR-274）', () => {
     expect(s5).toEqual(s0);
   });
 
-  it('交差 6：queue → F → フルスクリーン中に info を開く → H → F → H でウィンドウの元の queue を復元する', () => {
+  it('交差 6：queue → F → フルスクリーン中に info を開く → H → F → H でウインドウの元の queue を復元する', () => {
     const s0 = chromeState('queue');
     const s1 = onFullscreenChange(s0, true);
     const s2: TheaterChromeState = { ...s1, panel: 'info' };

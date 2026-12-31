@@ -21,7 +21,7 @@ use crate::edit::editor::{Editor, EditorError, State, commit_checked, commit_doc
 
 // ===== 3. 属性（メタ・可視・合成モード／不透明度・レイヤーマスク） =====
 
-/// `Step::SetLayerMeta`：`Edit::SetNodeMeta` による 0 タイル再描画のリネーム・ロック切替（1 Undo 手）。
+/// `Step::SetLayerMeta`：`Edit::SetNodeMeta` による 0 タイル再描画のリネーム・ロック切替（1 Undo 単位）。
 pub(in crate::edit::editor) fn set_layer_meta(
     editor: &Editor,
     st: &mut State,
@@ -62,7 +62,7 @@ pub(in crate::edit::editor) fn set_layer_meta(
     Ok(Vec::new())
 }
 
-/// `Step::SetLayerVisible`：可視 ON/OFF（`Edit::SetEnabled` 1 手。対象が `layer.effects` ノードなら `effects_pad` も原子補償）。
+/// `Step::SetLayerVisible`：可視 ON/OFF（`Edit::SetEnabled` 1 操作。対象が `layer.effects` ノードなら `effects_pad` も原子補償）。
 pub(in crate::edit::editor) fn set_layer_visible(
     editor: &Editor,
     st: &mut State,
@@ -83,7 +83,7 @@ pub(in crate::edit::editor) fn set_layer_visible(
     Ok(Vec::new())
 }
 
-/// `Step::SetLayerBlend`：合成モード（通過⇔分離 1 手変換含む）・不透明度変更。
+/// `Step::SetLayerBlend`：合成モード（通過⇔分離 1 操作変換含む）・不透明度変更。
 pub(in crate::edit::editor) fn set_layer_blend(
     editor: &Editor,
     st: &mut State,
@@ -123,7 +123,7 @@ pub(in crate::edit::editor) fn set_layer_blend(
         return Err(invalid("通過モードはグループにだけ設定できます"));
     }
 
-    // 1. 通過グループ ⇔ 分離グループの切替（1 Undo 手）
+    // 1. 通過グループ ⇔ 分離グループの切替（1 Undo 単位）
     if is_group
         && let Some(target_mode) = mode
         && ((layer.kind == LayerKind::PassThroughGroup
@@ -318,7 +318,7 @@ pub(in crate::edit::editor) fn set_layer_blend(
     )
 }
 
-/// `Step::AddLayerMask`：任意のレイヤーへレイヤーマスク（全白／全黒／現在の選択範囲）を 1 手で追加する。
+/// `Step::AddLayerMask`：任意のレイヤーへレイヤーマスク（全白／全黒／現在の選択範囲）を 1 操作で追加する。
 pub(in crate::edit::editor) fn add_layer_mask(
     editor: &Editor,
     st: &mut State,
@@ -517,7 +517,7 @@ pub(in crate::edit::editor) fn add_layer_mask(
     }
 }
 
-/// `Step::RemoveLayerMask`：レイヤー本体を残したままマスクポートとプライベートマスク枝を 1 手で外す。
+/// `Step::RemoveLayerMask`：レイヤー本体を残したままマスクポートとプライベートマスクブランチを 1 操作で外す。
 pub(in crate::edit::editor) fn remove_layer_mask(
     editor: &Editor,
     st: &mut State,

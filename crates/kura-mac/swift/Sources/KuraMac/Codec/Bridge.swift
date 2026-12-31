@@ -1,8 +1,8 @@
-// Platform のコーデックの C の口の共通部品：エラーの書き込み・数の変換・ハンドルの数・ABI の照合。
+// Platform のコーデックの C API の共通部品：エラーの書き込み・数の変換・ハンドルの数・ABI の照合。
 //
 // 書き方の規則（Swift の trap と NSException は Rust の catch_unwind で受け止められず、プロセスごと落ちる）：
-// `!`・`try!`・`as!` を使わない。算術はあふれを確かめる（`*Checked`・`multipliedReportingOverflow`）。
-// `Int(x)`・`UInt32(x)` は範囲の外で trap するので、`exactly:` で変換する。ポインタと長さは Rust を信じず確かめる。
+// `!`・`try!`・`as!` を使わない。算術はあふれを確認する（`*Checked`・`multipliedReportingOverflow`）。
+// `Int(x)`・`UInt32(x)` は範囲の外で trap するので、`exactly:` で変換する。ポインタと長さは Rust を信じず確認する。
 // 例外を投げる Objective-C の API（NSArray の添字・JSONSerialization・AVAssetReader など）を使わない。
 import Foundation
 import KuraMacC
@@ -68,13 +68,13 @@ func fourCC(_ v: UInt32) -> String {
     describe(OSStatus(bitPattern: v))
 }
 
-/// あふれを確かめる掛け算（あふれたら nil）。
+/// あふれを確認する掛け算（あふれたら nil）。
 func mulChecked(_ a: Int, _ b: Int) -> Int? {
     let (r, o) = a.multipliedReportingOverflow(by: b)
     return o ? nil : r
 }
 
-/// あふれを確かめる足し算（あふれたら nil）。
+/// あふれを確認する足し算（あふれたら nil）。
 func addChecked(_ a: Int, _ b: Int) -> Int? {
     let (r, o) = a.addingReportingOverflow(b)
     return o ? nil : r
@@ -92,7 +92,7 @@ func canceled(_ cancel: kura_cancel_fn?, _ ctx: UnsafeMutableRawPointer?) -> Boo
     return cancel(ctx)
 }
 
-/// 生きているハンドルの数（漏れの確認。テストで 0 に戻ることを確かめる）と、画像を展開した回数。
+/// 生きているハンドルの数（漏れの確認。テストで 0 に戻ることを確認する）と、画像を展開した回数。
 let liveHandles = Atomic<Int>(0)
 let imageDecodes = Atomic<Int>(0)
 
@@ -104,13 +104,13 @@ func handleClosed() {
     liveHandles.wrappingSubtract(1, ordering: .relaxed)
 }
 
-/// ABI の版（Rust の bridge::ABI と照らす）。
+/// ABI のバージョン（Rust の bridge::ABI と照合する）。
 @_cdecl("kura_ffi_abi")
 public func kuraFfiAbi() -> UInt32 {
     UInt32(KURA_FFI_ABI)
 }
 
-/// 構造体の大きさと各項目の位置を、Swift の見え方で `out`（`cap` 個）に書き、書いた数を返す（Rust の #[repr(C)] と照らす）。
+/// 構造体の大きさと各項目の位置を、Swift の見え方で `out`（`cap` 個）に書き、書いた数を返す（Rust の #[repr(C)] と照合する）。
 @_cdecl("kura_ffi_layout")
 public func kuraFfiLayout(_ out: UnsafeMutablePointer<Int64>?, _ cap: Int64) -> Int64 {
     var values: [Int] = []

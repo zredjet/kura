@@ -12,7 +12,7 @@
 //! - `paletteLossless`：`count` が 256 以下で、元の値が 8 ビットで正確（16 ビットは全チャンネルが 257 の倍数）。
 //!   真なら Indexed8 にして元の形式に戻すと値が変わらない。
 //! - `palette`：Indexed8 のとき `{len: パレットの色の数, used: 使われている番号の数}`。ほかは null。
-//! - タイルごとに 257 色で打ち切る集合（並べた `Vec`）を作り、和集合（257 で頭打ち）を取る。結果は「和集合の大きさ」と
+//! - タイルごとに 257 色で打ち切る集合（並べた `Vec`）を作り、和集合（257 で上限）を取る。結果は「和集合の大きさ」と
 //!   「256 色以下なら並べた色の列」だけなので、タイルの順・どのタイルが先に打ち切ったかに依らない。整数だけ。
 
 use serde::{Deserialize, Serialize};
@@ -67,7 +67,7 @@ struct CapSet {
 }
 
 impl CapSet {
-    /// 足す。257 色目で打ち切る（中身を捨てて `over`）。打ち切ったら false。
+    /// 足す。257 色目で打ち切る（内容を捨てて `over`）。打ち切ったら false。
     fn insert(&mut self, k: u32) -> bool {
         if self.over {
             return false;
@@ -84,7 +84,7 @@ impl CapSet {
         true
     }
 
-    /// 和集合（257 で頭打ち）。交換・結合できるので、畳む順に依らない。
+    /// 和集合（257 で上限）。交換・結合できるので、畳む順に依らない。
     fn union(self, o: &Self) -> Self {
         if self.over || o.over {
             return Self {
@@ -290,7 +290,7 @@ fn count_raster(px: &Raster, cx: &AnalyzeCx<'_>) -> Result<Part, EngineError> {
     Ok(parts.iter().fold(Part::new(), |acc, p| acc.union(p)))
 }
 
-/// Indexed8 の使われている番号の印（256 ビット）。
+/// Indexed8 の使われている番号のフラグ（256 ビット）。
 fn used_indices(px: &Raster, cx: &AnalyzeCx<'_>) -> Result<[u64; 4], EngineError> {
     let parts = cx.par_blocks(tile_count(px), |i| {
         let (_, tile) = tile_at(px, i);
@@ -572,7 +572,7 @@ mod tests {
         assert!(!big.clone().union(&set(&[3])).over);
     }
 
-    /// 値を直接確かめる（ゴールデンに凍結する前に）。
+    /// 値を直接確認する（ゴールデンに凍結する前に）。
     #[test]
     fn counts_colors_like_the_indexed_conversion() {
         // アルファ 0 の色は RGB が違えば別の色。visible はひとつにまとめる
@@ -667,7 +667,7 @@ mod tests {
         }
     }
 
-    /// 例の値を直接確かめる（ゴールデンに凍結する前に）：透明な色をまとめた `visible` が `count` より少ない、
+    /// 例の値を直接確認する（ゴールデンに凍結する前に）：透明な色をまとめた `visible` が `count` より少ない、
     /// 256 色以下でも 16 ビットの値が 8 ビットで正確でなければ `paletteLossless` は偽。
     #[test]
     fn visible_and_lossless_branches_of_the_examples() {

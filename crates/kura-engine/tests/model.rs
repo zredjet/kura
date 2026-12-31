@@ -1,10 +1,10 @@
-//! glb の読み手と描画（M11 の決定 9。`kura_engine::model`）。
+//! glb のリーダーと描画（M11 の決定 9。`kura_engine::model`）。
 //!
-//! - 情報：最小の glb・ノードの変換・描けない印（必須の Draco・スキン）。
-//! - 描画：正面の眺めで三角形・ノードの変換・テクスチャ（最近傍）・MASK と BLEND・片面の裏の画素を照らす。
+//! - 情報：最小の glb・ノードの変換・描けないフラグ（必須の Draco・スキン）。
+//! - 描画：正面の眺めで三角形・ノードの変換・テクスチャ（最近傍）・MASK と BLEND・片面の裏の画素を照合する。
 //! - 壊れた入力：ChaCha8 で作った 1 万件（でたらめなバイト列と、見本の glb のバイトの変異・JSON の数の変異）を、ファズの
 //!   対象と同じ `testing::fuzz_model` に通す（自前のコードの panic・`Internal` がないこと）。
-//! - 上限：JSON の深さ・オブジェクトの数・ファイル・頂点・テクスチャ・出力の大きさ・描く手間。
+//! - 上限：JSON の深さ・オブジェクトの数・ファイル・頂点・テクスチャ・出力の大きさ・描く計算コスト。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -85,7 +85,7 @@ fn reads_info_from_a_minimal_glb() {
     assert_eq!((b.min, b.max), ([-0.5; 3], [0.5; 3]));
 
     let sf = read_info(&sample("strip_fan_quantized"), &ModelLimits::default()).unwrap();
-    // 帯 5 頂点 → 3 枚、扇 4 頂点 → 2 枚
+    // ストリップ 5 頂点 → 3 枚、扇 4 頂点 → 2 枚
     assert_eq!((sf.vertices, sf.triangles), (9, 5));
     assert_eq!(sf.extensions_required, ["KHR_mesh_quantization"]);
     assert!(sf.unsupported.is_empty());
@@ -230,7 +230,7 @@ fn samples_render_deterministically() {
     }
 }
 
-/// 必須の Draco・meshopt・知らない拡張・スキンは、情報だけ出して描かない（決定 9）。必須でない Draco は、圧縮していない
+/// 必須の Draco・meshopt・未知の拡張・スキンは、情報だけ出して描かない（決定 9）。必須でない Draco は、圧縮していない
 /// accessor で描く。
 #[test]
 fn unsupported_models_are_marked_and_not_rendered() {
@@ -287,12 +287,12 @@ fn unsupported_models_are_marked_and_not_rendered() {
     assert!(thumbnail(&material_ext, 32, &limits, &NoMonitor).is_ok());
 }
 
-/// 上限：JSON の深さ・オブジェクトの数・ファイル・頂点・三角形・テクスチャ（飛ばして描く）・出力の大きさ・描く手間。
+/// 上限：JSON の深さ・オブジェクトの数・ファイル・頂点・三角形・テクスチャ（スキップして描く）・出力の大きさ・描く計算コスト。
 #[test]
 fn limits_are_checked_before_allocating() {
     let limits = ModelLimits::default();
     let tri = sample("triangle");
-    // JSON の深さ：根のオブジェクトと extras の配列 63 段で 64 段は読み、64 段（合わせて 65 段）は断る
+    // JSON の深さ：ルートのオブジェクトと extras の配列 63 段で 64 段は読み、64 段（合わせて 65 段）は拒否する
     let nested = |n: usize| {
         let text = format!(
             r#"{{"asset":{{"version":"2.0"}},"extras":{}{}}}"#,
@@ -319,7 +319,7 @@ fn limits_are_checked_before_allocating() {
         ..limits.clone()
     };
     assert!(matches!(read_info(&many, &few), Err(EngineError::Limit(_))));
-    // 同じメッシュを指すノードが多いと、実体 × プリミティブの数を数える手間で断る（数え終える前に）
+    // 同じメッシュを指すノードが多いと、実体 × プリミティブの数を数える計算コストで拒否する（数え終える前に）
     let mut b = GlbBuilder::new();
     let pos = b.floats(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], "VEC3");
     let mesh = b.mesh(vec![json!({ "attributes": { "POSITION": pos } }); 10]);
@@ -363,7 +363,7 @@ fn limits_are_checked_before_allocating() {
         load_scene(&tri, &none, &NoMonitor),
         Err(EngineError::Limit(_))
     ));
-    // テクスチャが大きすぎれば飛ばして基本色で描く
+    // テクスチャが大きすぎればスキップして基本色で描く
     let small_tex = ModelLimits {
         max_texture_pixels: 3,
         ..limits.clone()
@@ -383,7 +383,7 @@ fn limits_are_checked_before_allocating() {
             Err(EngineError::Limit(_))
         ));
     }
-    // 描く手間：画面いっぱいの四角を 25 枚（囲む矩形が画面いっぱいの三角形 50 枚）重ねる。既定の 64 倍には収まり、20 倍は超える
+    // 描く計算コスト：画面いっぱいの四角を 25 枚（囲む矩形が画面いっぱいの三角形 50 枚）重ねる。既定の 64 倍には収まり、20 倍は超える
     let mut b = GlbBuilder::new();
     let mut p = Vec::new();
     let mut idx = Vec::new();
@@ -505,7 +505,7 @@ fn mutate_bytes(r: &mut ChaCha8Rng, seed: &[u8]) -> Vec<u8> {
 }
 
 /// JSON の数の変異：見本の glb の JSON の中の数（番号・数・場所・間隔・成分の型・行列）を、境界の値やでたらめな値に変え、
-/// 同じ BIN で組み直す（JSON のまま壊れずに、読み手の深い所まで届く）。
+/// 同じ BIN で組み直す（JSON のまま壊れずに、リーダーの深い箇所まで届く）。
 fn mutate_json(r: &mut ChaCha8Rng, seed: &[u8]) -> Vec<u8> {
     let jlen = u32::from_le_bytes(seed[12..16].try_into().unwrap()) as usize;
     let mut json: serde_json::Value = serde_json::from_slice(&seed[20..20 + jlen]).unwrap();
@@ -575,7 +575,7 @@ fn rejects_bad_input_without_panicking() {
     }
     let mut r = kura_engine::determinism::rng(0x6C_62_67);
     let mut kinds = [0usize; 3];
-    // 焼き込みまで届いた数（変異が読み手の深い所を通ること）
+    // 焼き込みまで届いた数（変異がリーダーの深い箇所を通ること）
     let mut reached = [0usize; 3];
     for i in 0..10_000 {
         let kind = i % 3;

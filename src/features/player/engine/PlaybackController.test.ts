@@ -9,7 +9,7 @@ import { END_GUARD_MS } from '../../../lib/seek';
 import { PlaybackController, POLL_MS, TICK_MS } from './PlaybackController';
 import type { MediaPort, PlayerSnapshot, Queue, SlotReport } from './types';
 
-/** 再生要素の偽物。play / pause / 再生位置 / イベントだけ真似る。 */
+/** 再生要素のダミー。play / pause / 再生位置 / イベントだけ真似る。 */
 class FakeMedia {
   src = '';
   currentTime = 0;
@@ -272,7 +272,7 @@ describe('BGM（docs/playlists.md §6.2）', () => {
     expect(h.last().bgm).toBeNull();
   });
 
-  it('画像の間に曲が終わったら無音、「BGM をループ」なら頭から', async () => {
+  it('画像の間に曲が終わったら無音、「BGM をループ」なら先頭から', async () => {
     const h = setup([item(1, 'audio'), item(2, 'image')]);
     h.controller.start(queueOf([1, 2], [null, 60_000]));
     await advance(0);
@@ -299,7 +299,7 @@ describe('BGM（docs/playlists.md §6.2）', () => {
     expect(plays).toBeGreaterThan(0);
   });
 
-  it('音楽のスロットが終わって画像に入ったとき、ループならその曲を頭から', () => {
+  it('音楽のスロットが終わって画像に入ったとき、ループならその曲を先頭から', () => {
     expect(bgmOnEnter('image', 'ended', { throughImages: true, loop: true })).toBe('restart');
     expect(bgmOnEnter('image', 'ended', { throughImages: true, loop: false })).toBe('keep');
     expect(bgmOnEnter('image', 'paused', { throughImages: false, loop: false })).toBe('stop');
@@ -352,7 +352,7 @@ describe('スロットの進み方', () => {
     expect(stepImageMs(120_000, 1000)).toBe(120_000);
   });
 
-  it('前へ：3 秒以上なら頭に戻り、未満なら前のスロット', async () => {
+  it('前へ：3 秒以上なら先頭に戻り、未満なら前のスロット', async () => {
     expect(prevTarget(2, 3000)).toEqual({ index: 2, restart: true });
     expect(prevTarget(2, 2999)).toEqual({ index: 1, restart: false });
     expect(prevTarget(0, 100)).toEqual({ index: 0, restart: true });
@@ -372,7 +372,7 @@ describe('スロットの進み方', () => {
     expect(h.last().index).toBe(0);
   });
 
-  it('再生した時間だけを報告し、シークで飛ばした分は数えない', async () => {
+  it('再生した時間だけを報告し、シークで飛ばした部分は数えない', async () => {
     const h = setup([item(1, 'video'), item(2, 'image')]);
     h.controller.start(queueOf([1, 2]));
     await advance(0);
@@ -453,13 +453,13 @@ describe('再生しない種類（フォント・3D。docs/playlists.md §1.1）
     expect(h.last().kind).toBe('audio');
     expect(h.created.map((m) => m.src).filter((src) => /h[23]$/.test(src))).toEqual([]);
     await advance(0);
-    // 飛ばしたスロットは報告しない（再生済みにしない）
+    // スキップしたスロットは報告しない（再生済みにしない）
     expect(h.reports.map((r) => r.itemId)).toEqual([1]);
     expect(h.requests.flatMap((r) => r.ids)).not.toContain(2);
     expect(h.requests.flatMap((r) => r.ids)).not.toContain(3);
   });
 
-  it('最後なら終わりにする（全体の繰り返しでも、飛ばすものだけのときは回り続けない）', async () => {
+  it('最後なら終わりにする（全体の繰り返しでも、スキップするものだけのときは回り続けない）', async () => {
     const h = setup([item(1, 'font'), item(2, 'model')]);
     h.controller.setRepeat('all');
     h.controller.start(queueOf([1, 2]));
@@ -486,7 +486,7 @@ describe('プロキシ', () => {
     expect(h.last().phase).toBe('playing');
   });
 
-  it('元のまま再生できなかったら作り直しを頼み、それでもだめなら外部プレイヤーへ', async () => {
+  it('元のまま再生できなかったら作り直しを要求し、それでもだめなら外部プレイヤーへ', async () => {
     const h = setup([item(1, 'video', { proxyState: 'not_needed' })]);
     h.controller.start(queueOf([1]));
     await advance(0);
@@ -546,7 +546,7 @@ describe('プレイリスト（M6）', () => {
     expect(h.last().index).toBe(1);
   });
 
-  it('全体リピートの終わりで作り直しを頼む', async () => {
+  it('全体リピートの終わりで作り直しを要求する', async () => {
     const h = setup([item(1, 'video')]);
     let wraps = 0;
     h.controller.onWrap(() => {
@@ -632,7 +632,7 @@ describe('シーク（ADR-230）', () => {
     expect(h.last().phase).not.toBe('ended');
   });
 
-  it('ドラッグ中は要素だけ止めて再生中の印は保ち、離したら続きから鳴らす', async () => {
+  it('ドラッグ中は要素だけ止めて再生中のフラグは保ち、離したら続きから鳴らす', async () => {
     const h = setup([item(1, 'video'), item(2, 'video')]);
     h.controller.start(queueOf([1, 2]));
     await advance(0);
@@ -649,7 +649,7 @@ describe('シーク（ADR-230）', () => {
     expect(h.video.currentTime).toBe(31);
     h.controller.next();
     await advance(0);
-    // 飛ばした分もドラッグの間も数えない
+    // スキップした部分もドラッグの間も数えない
     expect(h.reports[0]?.playedMs ?? 0).toBeLessThan(TICK_MS);
   });
 

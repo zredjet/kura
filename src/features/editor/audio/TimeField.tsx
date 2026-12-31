@@ -9,7 +9,7 @@ import { parseFrames, timeText } from './timeText';
 const t = ja.editor.audio;
 
 /**
- * 時刻の欄（M13 の段 6。利用者の決定：時間で入れ、下に標本の位置を小さく添える）。打っている間は手元の文字で、Enter・
+ * 時刻の欄（M13 の段 6。利用者の決定：時間で入れ、下にサンプルの位置を小さく添える）。打っている間は手元の文字で、Enter・
  * 欄を離れたときに読んで `onValue`（フレーム）し、`onSeal` する。esc で打つ前に戻す。読めない文字は送らずに戻す。
  */
 export function TimeField({

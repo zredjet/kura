@@ -1,6 +1,6 @@
 //! `adjust.levels` v1：レベル（docs/editing.md §19.2）。チャンネルごとに `x = clamp((v − ib)/(iw − ib))`、
 //! `v′ = ob + (ow − ob)·x^(1/γ)`。R・G・B のチャンネルを先に、全体（`master`）を後に f64 のまま重ねた表の操作。
-//! R・G・B がどれも既定ならグレーはグレーのまま、どれかが既定でなければ RGB に広げる。γ = 1 は冪を飛ばす（式の上でも恒等）。
+//! R・G・B がどれも既定ならグレーはグレーのまま、どれかが既定でなければ RGB に広げる。γ = 1 は冪をスキップする（式の上でも恒等）。
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -64,7 +64,7 @@ impl LevelsChannel {
         *self == Self::default()
     }
 
-    /// v（0〜1）に当てる。
+    /// v（0〜1）に適用する。
     pub fn map(&self, v: f64) -> f64 {
         if self.is_default() {
             return v;
@@ -111,7 +111,7 @@ impl OpParams for LevelsParams {
 }
 
 impl LevelsParams {
-    /// チャンネル ch（0 = R・1 = G・2 = B）の値 v に、チャンネルを先に、全体を後に当てる。
+    /// チャンネル ch（0 = R・1 = G・2 = B）の値 v に、チャンネルを先に、全体を後に適用する。
     pub fn map(&self, ch: usize, v: f64) -> f64 {
         let c = match ch {
             0 => &self.red,
@@ -293,7 +293,7 @@ mod tests {
         ] {
             assert!(!ok(bad.clone()), "{bad}");
         }
-        // 型の違い・知らない項目は読みで断る（範囲では見ない）
+        // 型の違い・未知の項目は読みで拒否する（範囲では見ない）
         assert!(ok(json!({ "gamma": "x" })));
         assert!(
             render_single(
@@ -311,7 +311,7 @@ mod tests {
         );
     }
 
-    /// 単調な引数（ob ≤ ow）の表は単調で、チャンネルを先に、全体を後に当てる。
+    /// 単調な引数（ob ≤ ow）の表は単調で、チャンネルを先に、全体を後に適用する。
     #[test]
     fn monotone_and_channel_then_master() {
         let p = LevelsParams {
@@ -339,7 +339,7 @@ mod tests {
         let v = 0.3;
         assert_eq!(p.map(0, v), p.master.map(p.red.map(v)));
         assert_eq!(p.map(1, v), p.master.map(v));
-        // 順で値が変わる組を手で求めた値と比べる：R の入力の白 0.5・全体の γ 2 で v = 0.25 は、R が先なら
+        // 順で値が変わる組を手計算で求めた値と比べる：R の入力の白 0.5・全体の γ 2 で v = 0.25 は、R が先なら
         // 0.25/0.5 = 0.5 → 0.5^(1/2) ≈ 0.7071、全体が先なら 0.25^(1/2) = 0.5 → 0.5/0.5 = 1
         let q = LevelsParams {
             master: LevelsChannel {

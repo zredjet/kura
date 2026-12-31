@@ -83,13 +83,13 @@ describe('形式の選択の値', () => {
 });
 
 describe('前回の名前と形式', () => {
-  it('覚えたものを読み、読めなければ M9', () => {
+  it('保持したものを読み、読めなければ M9', () => {
     expect(lastPreset()).toEqual(M9_PRESET);
     rememberPreset(godot);
     expect(lastPreset()).toEqual(godot);
     localStorage.setItem('kura.export.lastPreset', '{"name":1}');
     expect(lastPreset()).toEqual(M9_PRESET);
-    // 項目ごとに確かめる（型の違う値・知らない書き方・形式の形の違い）
+    // 項目ごとに確認する（型の違う値・未知の書き方・形式の形の違い）
     expect(isPreset({ ...godot, name: { ...godot.name, style: 'upper' } })).toBe(false);
     expect(isPreset({ ...godot, image: { type: 'to' } })).toBe(false);
     expect(isPreset({ ...godot, name: { ...godot.name, template: 3 } })).toBe(false);
@@ -98,7 +98,7 @@ describe('前回の名前と形式', () => {
 });
 
 describe('書き出しのシート', () => {
-  it('書き出し先を選ぶまで書き出せず、外への書き出しは前回の設定を覚える', async () => {
+  it('書き出し先を選ぶまで書き出せず、外への書き出しは前回の設定を保持する', async () => {
     vi.mocked(pickExportFolder).mockResolvedValueOnce('/Users/me/out');
     openExportSheet([1, 2]);
     render(<ExportSheet />);
@@ -120,7 +120,7 @@ describe('書き出しのシート', () => {
     expect(lastPreset().name.style).toBe('kebab');
   });
 
-  it('プロジェクトの中を選ぶとその既定を入れ、プロジェクトとして書き出す（覚えない）', async () => {
+  it('プロジェクトの中を選ぶとその既定を入れ、プロジェクトとして書き出す（保持しない）', async () => {
     vi.mocked(pickExportFolder).mockResolvedValueOnce('/Users/me/game/art');
     vi.mocked(projectForDest).mockResolvedValueOnce(project);
     openExportSheet([3]);
@@ -197,10 +197,10 @@ describe('書き出しのシート', () => {
   });
 
   it('テンプレートが読めなければ見本の代わりに理由を出す', async () => {
-    vi.mocked(previewExportNames).mockRejectedValue(new Error('知らない語です: {なに}'));
+    vi.mocked(previewExportNames).mockRejectedValue(new Error('未知の語です: {なに}'));
     openExportSheet([1]);
     render(<ExportSheet />);
-    expect(await screen.findByText('知らない語です: {なに}')).toBeInTheDocument();
+    expect(await screen.findByText('未知の語です: {なに}')).toBeInTheDocument();
   });
 
   it('M22 段 6：exportFormats(entries) に entries を渡し、psd が含まれるとき「PSD（レイヤー付き）にする」で書き出せる', async () => {

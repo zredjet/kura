@@ -2,7 +2,7 @@
  * 操作のカタログから右パネルを組む純粋な関数（M12 の段 5b。docs/editing.md §7.2）。
  *
  * - 引数パネルは `ParamSchema` から組む（`controlFor`）：整数・小数は数の欄とスライダー、真偽はスイッチ、列挙は 4 個以下が
- *   セグメント・多ければ選択、矩形・点・大きさ（鎖）・長さ（px｜%｜自動）・色・格子は専用の欄。描いたもの・色の対応表は数だけ。
+ *   セグメント・多ければ選択、矩形・点・大きさ（チェーン）・長さ（px｜%｜自動）・色・格子は専用の欄。描いたもの・色の対応表は数だけ。
  * - 表示の条件（`ParamSpec.visible`・`ParamSpec.hidden`）：`hidden` の引数は画面に出さない。それ以外は同じ操作の列挙の
  *   引数の値が `values` のどれかのときだけ出す。値の検証・既定値には効かない（出さない引数も文書に残る）。
  * - 文言は `ja.editor.ops[id]`（名前・引数・列挙の値）。
@@ -23,7 +23,7 @@ import { type EditorKind, opInputsOf } from './kindTraits';
 
 const t = ja.editor;
 
-/** 引数の値の入れ物（ノードの `params`）。 */
+/** 引数の値のコンテナ（ノードの `params`）。 */
 export type ParamValues = Record<string, JsonValue>;
 
 /** 引数の欄の種類。 */
@@ -100,7 +100,7 @@ export function opCategory(id: string): OpCategory {
   return 'other';
 }
 
-/** 操作の記述（今の版。`v` を渡すと版も比べる）。なければ null。 */
+/** 操作の記述（今のバージョン。`v` を渡すとバージョンも比べる）。なければ null。 */
 export function opSpec(
   id: string,
   v?: number,
@@ -112,8 +112,8 @@ export function opSpec(
 }
 
 /**
- * エディタの引数の欄に使う記述：今の版のノードか、今の版へ値を変えずに移せる古い版（`migrated`。引数の手を確定すると
- * Rust が今の版に上げる。docs/editing.md §8.4。M18 段 4 の `audio.eq` v1）のノードなら今の版の記述。ほかは null。
+ * エディタの引数の欄に使う記述：今のバージョンのノードか、今のバージョンへ値を変えずに移せる古いバージョン（`migrated`。引数の編集操作を確定すると
+ * Rust が今のバージョンに上げる。docs/editing.md §8.4。M18 段 4 の `audio.eq` v1）のノードなら今のバージョンの記述。ほかは null。
  */
 export function editableSpec(
   id: string,
@@ -553,7 +553,7 @@ export function makeColor(rgba: readonly number[], alpha: boolean): JsonValue {
 }
 
 /**
- * 引数の既定の値が null のとき、「指定する」にしたときの初めの値。`frames` は音声のノードの入力の長さ（区間・標本の
+ * 引数の既定の値が null のとき、「指定する」にしたときの初めの値。`frames` は音声のノードの入力の長さ（区間・サンプルの
  * 位置は全体にする）。
  */
 export function initialValue(
@@ -782,7 +782,7 @@ export function changesGeometry(id: string): boolean {
 
 /**
  * このノードより後ろに、有効な幾何の操作があるか（あれば、このノードを外した文書の出力はこのノードの入力の座標に
- * ならない：切り抜きの枠はその操作の入力に重ねるので、枠では直せない）。
+ * ならない：切り抜きの枠はその操作の入力に重ねるので、枠では修正できない）。
  */
 export function hasLaterGeometry(doc: EditorDoc, id: number): boolean {
   const i = doc.order.indexOf(id);

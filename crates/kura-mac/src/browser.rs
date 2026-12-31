@@ -29,7 +29,7 @@ pub fn frontmost_pid() -> Option<u32> {
     }
 }
 
-/// 撮れたらスクリーンショットと同じシャッター音、失敗したらエラーの音を鳴らす（Kura が裏にいるときの知らせ）。
+/// 撮れたらスクリーンショットと同じシャッター音、失敗したらエラーの音を鳴らす（Kura がバックグラウンドにあるときの通知）。
 pub fn play_capture_sound(ok: bool) {
     #[cfg(target_os = "macos")]
     {

@@ -6,7 +6,7 @@ allow-print-in-tests = true
 allow-dbg-in-tests = true
 
 disallowed-methods = [
-    # 超越関数は OS の libm を呼ぶので、版や OS で結果が変わる。crate::math を使う
+    # 超越関数は OS の libm を呼ぶので、バージョンや OS で結果が変わる。crate::math を使う
     { path = "f64::powf", reason = "crate::math を使う（ADR-136）" },
     { path = "f64::powi", reason = "crate::math を使う（ADR-136）" },
     { path = "f64::exp", reason = "crate::math を使う（ADR-136）" },
@@ -119,28 +119,28 @@ disallowed-methods = [
     { path = "rayon::iter::ParallelIterator::try_for_each", reason = "実行の順が定まらない。crate::determinism::par_blocks を使う（ADR-136）" },
     { path = "std::thread::spawn", reason = "crate::determinism::par_blocks を使う（ADR-136）" },
     { path = "std::thread::scope", reason = "crate::determinism::par_blocks を使う（ADR-136）" },
-    # 種から鍵を作るのは crate::determinism::key_from_seed（rand_core の実装の版に頼らない）
+    # シードからキーを作るのは crate::determinism::key_from_seed（rand_core の実装のバージョンに頼らない）
     { path = "rand_chacha::rand_core::SeedableRng::seed_from_u64", reason = "crate::determinism::rng を使う（ADR-136）" },
     { path = "rand_chacha::rand_core::SeedableRng::from_rng", reason = "crate::determinism::rng を使う（ADR-136）" },
     { path = "rand_chacha::rand_core::SeedableRng::try_from_rng", reason = "crate::determinism::rng を使う（ADR-136）" },
-    # 等しい要素の並び・どれを返すかが std の版で変わりうる。安定な sort・sort_by・contains などを使う
-    { path = "slice::sort_unstable", reason = "等しい要素の順が std の版で変わりうる。sort を使う（ADR-136）" },
-    { path = "slice::sort_unstable_by", reason = "等しい要素の順が std の版で変わりうる。sort_by を使う（ADR-136）" },
-    { path = "slice::sort_unstable_by_key", reason = "等しい要素の順が std の版で変わりうる。sort_by_key を使う（ADR-136）" },
-    { path = "slice::select_nth_unstable", reason = "等しい要素の順が std の版で変わりうる（ADR-136）" },
-    { path = "slice::select_nth_unstable_by", reason = "等しい要素の順が std の版で変わりうる（ADR-136）" },
-    { path = "slice::select_nth_unstable_by_key", reason = "等しい要素の順が std の版で変わりうる（ADR-136）" },
-    { path = "slice::binary_search", reason = "等しい要素が複数あるとき、どれを返すかが std の版で変わりうる（ADR-136）" },
-    { path = "slice::binary_search_by", reason = "等しい要素が複数あるとき、どれを返すかが std の版で変わりうる（ADR-136）" },
-    { path = "slice::binary_search_by_key", reason = "等しい要素が複数あるとき、どれを返すかが std の版で変わりうる（ADR-136）" },
+    # 等しい要素の並び・どれを返すかが std のバージョンで変わりうる。安定な sort・sort_by・contains などを使う
+    { path = "slice::sort_unstable", reason = "等しい要素の順が std のバージョンで変わりうる。sort を使う（ADR-136）" },
+    { path = "slice::sort_unstable_by", reason = "等しい要素の順が std のバージョンで変わりうる。sort_by を使う（ADR-136）" },
+    { path = "slice::sort_unstable_by_key", reason = "等しい要素の順が std のバージョンで変わりうる。sort_by_key を使う（ADR-136）" },
+    { path = "slice::select_nth_unstable", reason = "等しい要素の順が std のバージョンで変わりうる（ADR-136）" },
+    { path = "slice::select_nth_unstable_by", reason = "等しい要素の順が std のバージョンで変わりうる（ADR-136）" },
+    { path = "slice::select_nth_unstable_by_key", reason = "等しい要素の順が std のバージョンで変わりうる（ADR-136）" },
+    { path = "slice::binary_search", reason = "等しい要素が複数あるとき、どれを返すかが std のバージョンで変わりうる（ADR-136）" },
+    { path = "slice::binary_search_by", reason = "等しい要素が複数あるとき、どれを返すかが std のバージョンで変わりうる（ADR-136）" },
+    { path = "slice::binary_search_by_key", reason = "等しい要素が複数あるとき、どれを返すかが std のバージョンで変わりうる（ADR-136）" },
     { path = "std::env::vars_os", reason = "結果を環境に依存させない（ADR-136）" },
     { path = "std::env::args", reason = "結果を環境に依存させない（ADR-136）" },
     { path = "std::env::args_os", reason = "結果を環境に依存させない（ADR-136）" },
     # 描画の中で時刻を読まない
     { path = "std::time::SystemTime::now", reason = "描画の中で時刻を読まない（ADR-136）" },
     { path = "std::time::Instant::now", reason = "描画の中で時刻を読まない（ADR-136）" },
-    # 段 10：並列の口の抜け（プールの直接の呼び出し・スレッドの生成・分け方で結果が変わる並べ替えと分割）。
-    # プールを作る ThreadPoolBuilder・install はテストが使うので、src にないことを tests/rules.rs の走査で確かめる
+    # 段 10：並列の API の抜け（プールの直接の呼び出し・スレッドの生成・分け方で結果が変わる並べ替えと分割）。
+    # プールを作る ThreadPoolBuilder・install はテストが使うので、src にないことを tests/rules.rs の走査で確認する
     { path = "rayon::ThreadPool::join", reason = "crate::determinism::par_blocks を使う（ADR-136）" },
     { path = "rayon::ThreadPool::scope", reason = "crate::determinism::par_blocks を使う（ADR-136）" },
     { path = "rayon::ThreadPool::scope_fifo", reason = "crate::determinism::par_blocks を使う（ADR-136）" },
@@ -180,8 +180,8 @@ disallowed-methods = [
     { path = "rayon::iter::ParallelExtend::par_extend", reason = "crate::determinism::par_blocks を使う（ADR-136）" },
     { path = "std::thread::Builder::spawn", reason = "crate::determinism::par_blocks を使う（ADR-136）" },
     { path = "std::thread::Builder::spawn_scoped", reason = "crate::determinism::par_blocks を使う（ADR-136）" },
-    # 段 10 の検証で見つかった抜け：into_par_iter・par_iter を通さずに並列のイテレータを作る口（collect・map などの終端は
-    # 禁じていないので、作る口で止める）。UFCS の ThreadPool::install は tests/rules.rs の走査が見る
+    # 段 10 の検証で見つかった抜け：into_par_iter・par_iter を通さずに並列のイテレータを作る API（collect・map などの終端は
+    # 禁じていないので、作る API で止める）。UFCS の ThreadPool::install は tests/rules.rs の走査が見る
     { path = "rayon::iter::split", reason = "crate::determinism::par_blocks を使う（ADR-136）" },
     { path = "rayon::iter::repeat", reason = "crate::determinism::par_blocks を使う（ADR-136）" },
     { path = "rayon::iter::repeat_n", reason = "crate::determinism::par_blocks を使う（ADR-136）" },
@@ -215,7 +215,7 @@ disallowed-types = [
     { path = "std::collections::HashMap", reason = "BTreeMap か並べた Vec を使う（ADR-136）" },
     { path = "std::collections::HashSet", reason = "BTreeSet か並べた Vec を使う（ADR-136）" },
     { path = "std::hash::RandomState", reason = "プロセスごとに変わる（ADR-136）" },
-    { path = "std::hash::DefaultHasher", reason = "Rust の版で値が変わりうる（ADR-136）" },
+    { path = "std::hash::DefaultHasher", reason = "Rust のバージョンで値が変わりうる（ADR-136）" },
     { path = "std::collections::hash_map::RandomState", reason = "プロセスごとに変わる（ADR-136）" },
-    { path = "std::collections::hash_map::DefaultHasher", reason = "Rust の版で値が変わりうる（ADR-136）" },
+    { path = "std::collections::hash_map::DefaultHasher", reason = "Rust のバージョンで値が変わりうる（ADR-136）" },
 ]

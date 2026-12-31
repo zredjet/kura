@@ -1,4 +1,4 @@
-//! GIF の書き手の試験。照合の相手は前の書き手（試験だけの `codec::gif_old`。gif クレート 0.14.2）。
+//! GIF のライターの試験。照合の相手は前のライター（試験だけの `codec::gif_old`。gif クレート 0.14.2）。
 
 use std::io::Cursor;
 use std::sync::Arc;
@@ -33,8 +33,8 @@ fn encode(e: &dyn Encoder, v: &Value, o: &serde_json::Value) -> Vec<u8> {
     out
 }
 
-/// いろいろな値（画像・フレームの列・透明・色の数）を、前の書き手と今の書き手で書くと、どちらも同じ値に読める（今の
-/// 書き手のものは前の読み手（gif クレート）でも同じ値）。
+/// いろいろな値（画像・フレームの列・透明・色の数）を、前のライターと今のライターで書くと、どちらも同じ値に読める（今の
+/// ライターのものは前のリーダー（gif クレート）でも同じ値）。
 #[test]
 fn writes_the_same_value_as_the_gif_crate() {
     let mut rng = crate::determinism::rng(3);
@@ -97,16 +97,16 @@ fn writes_the_same_value_as_the_gif_crate() {
             let new = encode(&GifCodec, &v, &o);
             let want = decode(&OldGif, &old);
             assert!(decode(&GifCodec, &new) == want, "{i} {o}");
-            assert!(decode(&OldGif, &new) == want, "{i} {o}：前の読み手");
+            assert!(decode(&OldGif, &new) == want, "{i} {o}：前のリーダー");
         }
     }
 }
 
-/// 大きさと速さ（手で回す。`KURA_GIF_CORPUS=<フォルダ> cargo test --release -p kura-engine --lib gif_write_corpus --
-/// --ignored --nocapture`）：コーパスの GIF を読んで値にし、前と今の書き手で書いた大きさの合計と時間を比べる。
+/// 大きさと速さ（手動で実行する。`KURA_GIF_CORPUS=<フォルダ> cargo test --release -p kura-engine --lib gif_write_corpus --
+/// --ignored --nocapture`）：コーパスの GIF を読んで値にし、前と今のライターで書いた大きさの合計と時間を比べる。
 #[test]
 #[ignore]
-// 手で回す確かめ：フォルダの場所（環境変数）と時間を読む。値には効かない
+// 手動で実行する確認：フォルダの場所（環境変数）と時間を読む。値には効かない
 #[allow(clippy::disallowed_methods)]
 fn gif_write_corpus() {
     let Ok(root) = std::env::var("KURA_GIF_CORPUS") else {

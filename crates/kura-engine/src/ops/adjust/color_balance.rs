@@ -115,7 +115,7 @@ impl ColorBalanceParams {
         ]
     }
 
-    /// 画素の色（符号化された値 0〜1）に当てる（`ranges` は [`Self::ranges`]。切るのは戻すとき）。
+    /// 画素の色（符号化された値 0〜1）に適用する（`ranges` は [`Self::ranges`]。切るのは戻すとき）。
     fn map_with(&self, t: &[[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
         let y = adjust::luma_f(v);
         let u = 1.0 - y;
@@ -130,7 +130,7 @@ impl ColorBalanceParams {
         }
     }
 
-    /// 画素の色（符号化された値 0〜1）に当てる。
+    /// 画素の色（符号化された値 0〜1）に適用する。
     pub fn map(&self, v: [f64; 3]) -> [f64; 3] {
         self.map_with(&self.ranges(), v)
     }
@@ -284,7 +284,7 @@ impl Op for ColorBalance {
 mod tests {
     use super::*;
 
-    /// 重みは和が 1 で、シャドウの動きは暗い所、ハイライトの動きは明るい所に効く。輝度を保つと、切る前の輝度が
+    /// 重みは和が 1 で、シャドウの動きは暗い部分、ハイライトの動きは明るい部分に効く。輝度を保つと、切る前の輝度が
     /// 入力と同じ。
     #[test]
     fn weights_target_ranges_and_luminosity_is_kept() {

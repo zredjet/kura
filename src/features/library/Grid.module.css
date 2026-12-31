@@ -1,4 +1,4 @@
-/* Main.dc.html：余白 0・8・96・12（下の 96px はミニプレーヤーの分）、タイルの間隔 6px */
+/* Main.dc.html：余白 0・8・96・12（下の 96px はミニプレーヤーの高さ）、タイルの間隔 6px */
 
 .grid {
   position: relative;

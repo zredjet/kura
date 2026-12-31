@@ -1,4 +1,4 @@
-//! 縦の通し（M10 段 2。docs/editing.md §17 の E2 の一部）：ファイルを読み、文書を当て、書き、読み直す。
+//! 縦の通し（M10 段 2。docs/editing.md §17 の E2 の一部）：ファイルを読み、文書を適用し、書き、読み直す。
 //! 固定のコーデックだけの経路では、何度作り直しても値のダイジェスト（R1）と出力のバイト列（R2）が一致する。
 
 // テストの補助関数は #[test] の外にあるので、テストと同じく unwrap などを許す（clippy.toml の allow-*-in-tests が届かない）
@@ -16,7 +16,7 @@ use kura_engine::value::{AudioMeta, LoopRange, Marker, PixelFormat, Value};
 use kura_engine::{Digest, Limits, NoMonitor};
 use serde_json::json;
 
-/// ファイル（バイト列）を読み、文書を当てて、同じ形式で書く。返すのは書いたバイト列・値のダイジェスト・読み取りの記録の値のダイジェスト。
+/// ファイル（バイト列）を読み、文書を適用して、同じ形式で書く。返すのは書いたバイト列・値のダイジェスト・読み取りの記録の値のダイジェスト。
 fn pipeline(
     bytes: &[u8],
     format: &'static str,
@@ -39,7 +39,7 @@ fn pipeline(
     let plan = engine
         .compile(graph, &BTreeMap::from([(InputId(0), value.shape())]))
         .unwrap();
-    // 元のファイルの中身のハッシュを種に使う（ライブラリの hash の代わり）
+    // 元のファイルの内容のハッシュをシードに使う（ライブラリの hash の代わり）
     let source = Digest(*blake3::hash(bytes).as_bytes());
     let rendered = engine
         .render(

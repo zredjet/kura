@@ -1,10 +1,10 @@
 //! 音声の計算の土台（docs/editing.md §5.3）。
 //!
-//! 音声の操作は、入力全体を見て出力の各フレームを決まった式で計算する「核」（`AudioKernel`）として書く。
-//! 前計算（ラウドネス・フィルタの表など）は核を作るときに 1 度だけ行い、`render` は出力の区間を描く関数にする（同じ位置には
-//! いつも同じ値。値に効かない覚え（続きの流し）は持ってよく、並列の仕事の間で共有しないか錠で守る。M17 段 1）。
-//! `apply` は核を（組, チャンク）ずつ並列に描くだけなので、区間の切り方・スレッド数によらず同じ値になる（E18）。
-//! 状態を運ぶ操作（IIR・包絡線）は、操作が申告した「状態の表」の解析から区間を描く核にする（[`state`]。M17 段 1。
+//! 音声の操作は、入力全体を見て出力の各フレームを決まった式で計算する「カーネル」（`AudioKernel`）として書く。
+//! 前計算（ラウドネス・フィルタの表など）はカーネルを作るときに 1 度だけ行い、`render` は出力の区間を描く関数にする（同じ位置には
+//! いつも同じ値。値に効かないキャッシュ（続きのストリーミング）は持ってよく、並列の処理の間で共有しないかロックで守る。M17 段 1）。
+//! `apply` はカーネルを（組, チャンク）ずつ並列に描くだけなので、区間の切り方・スレッド数によらず同じ値になる（E18）。
+//! 状態を運ぶ操作（IIR・包絡線）は、操作が申告した「状態の表」の解析から区間を描くカーネルにする（[`state`]。M17 段 1。
 //! docs/editing.md §18.1）。ラウドネスの計測の K 特性は解析（`crate::analysis`）の側で全体を順に流す。
 
 pub mod biquad;
@@ -26,7 +26,7 @@ use crate::error::EngineError;
 use crate::monitor::Monitor;
 use crate::value::{AUDIO_CHUNK, Audio, AudioMeta, Chunk, ChunkSet, Value};
 
-/// 音声の操作の核：出力のチャンネル・長さ・レートと、出力の区間を描く関数。
+/// 音声の操作のカーネル：出力のチャンネル・長さ・レートと、出力の区間を描く関数。
 pub trait AudioKernel: Send + Sync {
     /// 出力のサンプルレート。
     fn rate(&self) -> u32;
@@ -36,10 +36,10 @@ pub trait AudioKernel: Send + Sync {
     fn frames(&self) -> u64;
     /// 出力のチャンネル `ch` の、フレーム `start` から `out.len()` フレームを書く。
     /// 同じ位置にはいつも同じ値を書く（呼び方・区間の切り方によらない）。範囲は `frames()` の中であること。
-    /// 入力は `Audio::read` で読み、その誤り（範囲の描画で描かなかったチャンクを読んだ `Internal`、源の読みの `Io`）を返す。
+    /// 入力は `Audio::read` で読み、そのエラー（範囲の描画で描かなかったチャンクを読んだ `Internal`、ソースの読みの `Io`）を返す。
     fn render(&self, ch: usize, start: u64, out: &mut [f32]) -> Result<(), EngineError>;
     /// チャンネルの組の幅（M17 段 1。docs/editing.md §18.1）：組 k はチャンネル [k·w, (k+1)·w) で、同じ計算を分け合う
-    /// （M/S のバンド・ステレオのリンクでは、出力の各チャンネルが組のすべての入力に依る）。描き手（`render_all`・
+    /// （M/S のバンド・ステレオのリンクでは、出力の各チャンネルが組のすべての入力に依る）。描画側（`render_all`・
     /// `render_chunks`）は（組, チャンク）ごとに [`AudioKernel::render_lane`] で描く。1 以上で、チャンネルの数を割り切ること。
     /// 既定は 1（各チャンネルが 1 組）。
     fn lane_width(&self) -> usize {
@@ -60,13 +60,13 @@ pub trait AudioKernel: Send + Sync {
         }
         Ok(())
     }
-    /// 出力が入力 0 をずらして写したもの（出力のフレーム i ＝ 入力 0 の同じチャンネルのフレーム i + off）なら Some(off)。
+    /// 出力が入力 0 をずらしてコピーしたもの（出力のフレーム i ＝ 入力 0 の同じチャンネルのフレーム i + off）なら Some(off)。
     /// 実行器はずれと長さが合うチャンクを入力の実体で共有してよい。値は `render` と同じであること（E18）。既定は None。
     fn passthrough(&self) -> Option<u64> {
         None
     }
-    /// メタデータを書く操作（`MetaAccess::Write`）が書く出力のメタデータ（`apply` の出力と同じもの）。写す操作
-    /// （`MetaAccess::Map`）は None（実行器が入力 0 のメタデータを写す）。既定は None。
+    /// メタデータを書く操作（`MetaAccess::Write`）が書く出力のメタデータ（`apply` の出力と同じもの）。写像する操作
+    /// （`MetaAccess::Map`）は None（実行器が入力 0 のメタデータを写像する）。既定は None。
     fn meta(&self) -> Option<AudioMeta> {
         None
     }
@@ -90,7 +90,7 @@ pub trait AudioKernel: Send + Sync {
     }
     /// 組 `lane` の出力の音（`audio`。[`AudioKernel::render_lane`] と同じ並び）と系列（`series`。
     /// [`AudioKernel::render_series`] と同じ並び）を、フレーム `start` から同じ長さだけ描く（M18 段 5）。値はそれぞれを別に
-    /// 描いたものと同じであること。既定は 2 回に分けて描く（状態を運ぶ核は 1 回の流しにする）。
+    /// 描いたものと同じであること。既定は 2 回に分けて描く（状態を運ぶカーネルは 1 回のストリーミングにする）。
     fn render_lane_with_series(
         &self,
         lane: usize,
@@ -103,18 +103,18 @@ pub trait AudioKernel: Send + Sync {
     }
 }
 
-/// 核の組の幅と組の数（幅が 0・チャンネルの数を割り切らなければ内部の誤り）。
+/// カーネルの組の幅と組の数（幅が 0・チャンネルの数を割り切らなければ内部エラー）。
 fn lanes_of(k: &dyn AudioKernel) -> Result<(usize, usize), EngineError> {
     let (w, c) = (k.lane_width(), k.channels());
     if w == 0 || c % w != 0 {
         return Err(EngineError::Internal(format!(
-            "核の組の幅 {w} が {c} チャンネルを割り切りません"
+            "カーネルの組の幅 {w} が {c} チャンネルを割り切りません"
         )));
     }
     Ok((w, c / w))
 }
 
-/// 組 `lane` のチャンネルを [start, end) だけ `render_lane` で描いて、チャンネルの順の中身にする。
+/// 組 `lane` のチャンネルを [start, end) だけ `render_lane` で描いて、チャンネルの順の内容にする。
 fn draw_lane(
     k: &dyn AudioKernel,
     w: usize,
@@ -130,9 +130,9 @@ fn draw_lane(
     Ok(outs.into_iter().map(|o| Chunk::Data(Arc::new(o))).collect())
 }
 
-/// 核の出力の全体を描いて値にする（メタデータは `meta` を付ける。写し方は実行器が当て直す）。
+/// カーネルの出力の全体を描いて値にする（メタデータは `meta` を付ける。写像方法は実行器が再適用する）。
 /// （組, チャンク）の対ごとに、チャンク（`AUDIO_CHUNK` フレーム）を `par_blocks` で描いてそのまま表に入れる
-/// （平面へ写し直さない。持つ量は出力の値と、並列の仕事ごとの核の作業列だけ）。組は [`AudioKernel::lane_width`]。
+/// （平面へ再コピーしない。持つ量は出力の値と、並列の処理ごとのカーネルの作業列だけ）。組は [`AudioKernel::lane_width`]。
 pub fn render_all(
     k: &dyn AudioKernel,
     meta: AudioMeta,
@@ -167,15 +167,15 @@ pub fn render_all(
     )?)))
 }
 
-/// 範囲の描画の部品（M13 段 1。docs/editing.md §12.5）：核の出力のうち `picks` のチャンクだけを描いた値と、そのうち
+/// 範囲の描画の部品（M13 段 1。docs/editing.md §12.5）：カーネルの出力のうち `picks` のチャンクだけを描いた値と、そのうち
 /// 入力 0 の実体を共有したチャンクの数（チャンクの番号の数。チャンネルで数えない）。
 ///
-/// - `picks` の各（組, チャンク）を `par_blocks` で描く（組は [`AudioKernel::lane_width`]。M17 段 1）。核が入力 0 をずらして写したもの（`passthrough` が Some(off)）で、
-///   off がチャンクの倍数・入力 0 のチャンク k + off/C の長さが出力のチャンク k と同じなら、その実体（中身・源の参照）を共有する
-///   （無効なら読んだ印を立てて誤り）。そうでなければ核で描く。
+/// - `picks` の各（組, チャンク）を `par_blocks` で描く（組は [`AudioKernel::lane_width`]。M17 段 1）。カーネルが入力 0 をずらしてコピーしたもの（`passthrough` が Some(off)）で、
+///   off がチャンクの倍数・入力 0 のチャンク k + off/C の長さが出力のチャンク k と同じなら、その実体（内容・ソースの参照）を共有する
+///   （無効なら読んだフラグを立ててエラー）。そうでなければカーネルで描く。
 /// - `picks` の外は、`base`（前の値。レート・チャンネルが同じで、その番号のチャンクの長さが同じとき。長さの違う前の値も
 ///   受ける）の有効なチャンクを共有し、なければ無効にする。
-/// - 値は分け方によらない（核の約束）。メタデータは `meta`（写し方は実行器が当て直す）。
+/// - 値は分け方によらない（カーネルの規約）。メタデータは `meta`（写像方法は実行器が再適用する）。
 pub fn render_chunks(
     k: &dyn AudioKernel,
     input0: Option<&Audio>,
@@ -193,7 +193,7 @@ pub fn render_chunks(
         let start = j.saturating_mul(AUDIO_CHUNK).min(frames);
         start..start.saturating_add(AUDIO_CHUNK).min(frames)
     };
-    // ずらした写しの共有：出力のチャンク j ＝ 入力 0 のチャンク j + q（長さが同じとき）
+    // ずらしたコピーの共有：出力のチャンク j ＝ 入力 0 のチャンク j + q（長さが同じとき）
     let shift = k
         .passthrough()
         .filter(|off| off % AUDIO_CHUNK as u64 == 0)
@@ -260,8 +260,8 @@ pub fn render_chunks(
     Ok((Audio::from_chunks(k.rate(), frames, table, meta)?, shared))
 }
 
-/// 核の表示だけの系列の [start, end)（出力の長さで切る）を描いて、系列のチャンネルの順の平面にする（M18 段 1。
-/// docs/editing.md §18.8）。（組, チャンク）ごとに `par_blocks` で描く（値は分け方によらない。核の約束）。系列を出さない核は
+/// カーネルの表示だけの系列の [start, end)（出力の長さで切る）を描いて、系列のチャンネルの順の平面にする（M18 段 1。
+/// docs/editing.md §18.8）。（組, チャンク）ごとに `par_blocks` で描く（値は分け方によらない。カーネルの規約）。系列を出さないカーネルは
 /// `Unsupported`。
 pub fn render_series_span(
     k: &dyn AudioKernel,
@@ -275,7 +275,7 @@ pub fn render_series_span(
 /// チャンネル（か系列）の順の平面の列。
 pub type Planes = Vec<Vec<f32>>;
 
-/// [`render_series_span`] と同じ区間の系列と、出力の音（出力のチャンネルの順の平面）を 1 回の流しで描く（M18 段 5。
+/// [`render_series_span`] と同じ区間の系列と、出力の音（出力のチャンネルの順の平面）を 1 回のストリーミングで描く（M18 段 5。
 /// [`AudioKernel::render_lane_with_series`]）。値はそれぞれを別に描いたものと同じ。返すのは（系列, 音）。
 pub fn render_span_with_series(
     k: &dyn AudioKernel,
@@ -359,9 +359,9 @@ fn span_planes(
     Ok((series, sound))
 }
 
-/// [`render_all`] が出力の値のほかに使う作業領域（`Op::work_bytes`）：並列の仕事（チャンク 1 つ）ごとの核の作業列
-/// （チャンクの長さ × 16 バイト。mono の f64 の和と f32 の読みは 12 バイト）。チャンクを直に描いて表に入れるので、平面へ写し直す分
-/// （M13 の前は出力の 1 チャンネル分）は持たない。窓の大きい核（resample の大きな縮小）は自分の分を足す。
+/// [`render_all`] が出力の値のほかに使う作業領域（`Op::work_bytes`）：並列の処理（チャンク 1 つ）ごとのカーネルの作業列
+/// （チャンクの長さ × 16 バイト。mono の f64 の和と f32 の読みは 12 バイト）。チャンクを直に描いて表に入れるので、平面へ再コピーする分
+/// （M13 の前は出力の 1 チャンネル分）は持たない。窓の大きいカーネル（resample の大きな縮小）は自分の使用量を足す。
 pub fn render_all_work(out: &crate::shape::Shape) -> crate::op::Work {
     match out {
         crate::shape::Shape::Audio { frames, .. } => crate::op::Work {
@@ -372,7 +372,7 @@ pub fn render_all_work(out: &crate::shape::Shape) -> crate::op::Work {
     }
 }
 
-/// 入力をそのまま写す核（何も変えない引数の操作と、メタデータだけを書く操作が使う）。
+/// 入力をそのままコピーするカーネル（何も変えない引数の操作と、メタデータだけを書く操作が使う）。
 pub struct Identity(pub Arc<Audio>);
 
 impl AudioKernel for Identity {
@@ -397,7 +397,7 @@ impl AudioKernel for Identity {
     }
 }
 
-/// メタデータを書く操作の核：標本は入力のまま、メタデータは `meta`（`audio.set_loop` が使う）。
+/// メタデータを書く操作のカーネル：サンプルは入力のまま、メタデータは `meta`（`audio.set_loop` が使う）。
 pub struct WithMeta {
     pub audio: Arc<Audio>,
     pub meta: AudioMeta,
@@ -429,17 +429,17 @@ impl AudioKernel for WithMeta {
     }
 }
 
-/// 出力の量子化（`OutputSpec.quantize`。docs/editing.md §4.1）：標本を `bits` ビットの整数の格子に乗せる。
+/// 出力の量子化（`OutputSpec.quantize`。docs/editing.md §4.1）：サンプルを `bits` ビットの整数の格子に乗せる。
 ///
-/// 式（版 1）：s = 2^(bits−1)、x = f64(標本) · s、ディザが TPDF なら x に (u1 + u2 − 1) を足す（u1・u2 は [0, 1) の一様で、
+/// 式（バージョン 1）：s = 2^(bits−1)、x = f64(サンプル) · s、ディザが TPDF なら x に (u1 + u2 − 1) を足す（u1・u2 は [0, 1) の一様で、
 /// `determinism::rng_at(seed', チャンネル, 2·フレーム)` から順に 2 つの u32 を取って (u + 0.5) / 2^32。seed' は
 /// `determinism::seed(quantize.seed, 元のハッシュ, "audio.dither")`）。q = round_ties_even(x) を [−s, s − 1] で止め
 /// （NaN は 0）、値は q / s（f32 で正確）。WAV・AIFF・FLAC の書き出しの丸め（偶数への丸め）と同じ格子なので、
 /// 書き出すと q がそのまま書かれる。メタデータの元の形式は、整数・`bits` ビットにする。
 ///
 /// `only` があればそのチャンク（有効なものだけ）を量子化し、ほかは `a` のチャンクのまま（無効なチャンクは無効のまま）。None は
-/// 有効なチャンクすべて。TPDF のディザは冪等でない（格子の上の値に乱れを足すので 2 度当てると変わる）ので、継ぎはぎは前の
-/// 表示の量子化済みのチャンクに当て直さず、描いたチャンクだけを渡す（M13 段 1。docs/editing.md §12.5）。
+/// 有効なチャンクすべて。TPDF のディザは冪等でない（格子の上の値に乱れを足すので 2 度適用すると変わる）ので、継ぎはぎは前の
+/// 表示の量子化済みのチャンクに再適用せず、描いたチャンクだけを渡す（M13 段 1。docs/editing.md §12.5）。
 pub fn quantize(
     a: &Audio,
     q: &crate::doc::Quantize,
@@ -470,11 +470,11 @@ pub fn quantize(
     Ok(Value::Audio(Arc::new(v)))
 }
 
-/// 量子化の核。
+/// 量子化のカーネル。
 struct Quantizer<'a> {
     audio: &'a Audio,
     scale: f64,
-    /// ディザの種（なければディザなし）。
+    /// ディザのシード（なければディザなし）。
     seed: Option<u64>,
 }
 
@@ -494,7 +494,7 @@ impl AudioKernel for Quantizer<'_> {
     fn render(&self, ch: usize, start: u64, out: &mut [f32]) -> Result<(), EngineError> {
         use rand_chacha::rand_core::Rng;
         self.audio.read(ch, start, out)?;
-        // 区間の始まりの位置へシークして順に取る（標本ごとにシークしたものと同じ値）
+        // 区間の始まりの位置へシークして順に取る（サンプルごとにシークしたものと同じ値）
         let mut rng = self
             .seed
             .map(|s| crate::determinism::rng_at(s, ch as u64, u128::from(start) * 2));
@@ -586,7 +586,7 @@ mod tests {
         }
     }
 
-    /// 組を一度に描く核（M17 段 1）：幅 2 の組で、L・R から和と差を出す。`render_lane` を呼んだ数を数える。
+    /// 組を一度に描くカーネル（M17 段 1）：幅 2 の組で、L・R から和と差を出す。`render_lane` を呼んだ数を数える。
     struct SumDiff {
         audio: Arc<Audio>,
         lanes: std::sync::atomic::AtomicUsize,
@@ -635,8 +635,8 @@ mod tests {
         }
     }
 
-    /// 描き手（`render_all`・`render_chunks`）は（組, チャンク）ごとに `render_lane` で描き、値はチャンネルごとの `render` と
-    /// 同じ。前の値・選んだチャンクの扱いも幅 1 と同じ。幅がチャンネルの数を割り切らなければ内部の誤り。
+    /// 描画側（`render_all`・`render_chunks`）は（組, チャンク）ごとに `render_lane` で描き、値はチャンネルごとの `render` と
+    /// 同じ。前の値・選んだチャンクの扱いも幅 1 と同じ。幅がチャンネルの数を割り切らなければ内部エラー。
     #[test]
     fn lanes_are_drawn_at_once() {
         use std::sync::atomic::Ordering;
@@ -712,7 +712,7 @@ mod tests {
         ));
     }
 
-    /// 区間の始まりにシークして順に取った乱数は、標本ごとにシークしたものと同じ（区間の切り方によらない）。
+    /// 区間の始まりにシークして順に取った乱数は、サンプルごとにシークしたものと同じ（区間の切り方によらない）。
     #[test]
     fn dither_is_position_addressed() {
         use rand_chacha::rand_core::Rng;

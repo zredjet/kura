@@ -1,6 +1,6 @@
 /**
  * 素材の欄の値の書き方（design.md §3.1「素材の欄」）。DOM に触れない純粋な関数。
- * 負の数は U+2212（−）で書く（検索の字句解析が `-` に直すので、写して入力できる）。値のないものは「—」。
+ * 負の数は U+2212（−）で書く（検索の字句解析が `-` に変換するので、コピーして入力できる）。値のないものは「—」。
  */
 
 import { ja } from '../../i18n/ja';
@@ -41,7 +41,7 @@ export function alphaText(image: AssetImageFactsDto | undefined): string {
   return image?.alpha ? t.alphaValues[image.alpha] : t.none;
 }
 
-/** 色数「16 色／256 色より多い」（JPEG とアルファのない HEIC・HEIF は計らないので「—」）。 */
+/** 色数「16 色／256 色より多い」（JPEG とアルファのない HEIC・HEIF は計測しないので「—」）。 */
 export function colorsText(image: AssetImageFactsDto | undefined): string {
   const n = image?.colors;
   if (n === null || n === undefined || n <= 0) {
@@ -73,7 +73,7 @@ export function secondsText(ms: number): string {
   return String(Number((Math.max(0, ms) / 1000).toFixed(2)));
 }
 
-/** アニメ「8 コマ · 0.8 秒」（帯の長さがあれば秒も。1 周の長さで、0ms のコマは 100ms）。1 コマなら「なし」。 */
+/** アニメ「8 コマ · 0.8 秒」（ストリップの長さがあれば秒も。1 周の長さで、0ms のコマは 100ms）。1 コマなら「なし」。 */
 export function animText(frameCount: number | null, anim: AnimDto | null): string {
   const frames = anim?.frameCount ?? frameCount;
   if (frames === null || frames === undefined || frames < 2) {
@@ -86,7 +86,7 @@ export function animText(frameCount: number | null, anim: AnimDto | null): strin
   return t.animFramesSeconds(formatCount(frames), secondsText(total));
 }
 
-/** 格子「16 × 16 · 12 コマ」か「なし」。`frames` は実効のコマの数（格子があれば帯で使う数）。 */
+/** 格子「16 × 16 · 12 コマ」か「なし」。`frames` は実効のコマの数（格子があればストリップで使う数）。 */
 export function gridText(grid: AssetGridDto | null, frames: number | null): string {
   if (!grid) {
     return t.gridNone;
@@ -123,7 +123,7 @@ export function audioFormatText(audio: AssetAudioFactsDto | undefined): string {
 }
 
 /**
- * ラウドネス「−14.2 LUFS（LRA 6.1 LU）」。計れなければ理由（「短くて計れません」）。素材の欄の事実と、エディタの
+ * ラウドネス「−14.2 LUFS（LRA 6.1 LU）」。計測できなければ理由（「短くて計測できません」）。素材の欄の事実と、エディタの
  * `edit_measure` の値（同じ名前の欄）の両方から読む。
  */
 export function loudnessText(
@@ -159,7 +159,7 @@ export function clockText(frames: number, rate: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${rest}` : `${m}:${rest}`;
 }
 
-/** ループの時刻と標本の位置（なければ null）。 */
+/** ループの時刻とサンプルの位置（なければ null）。 */
 export function loopTexts(
   audio: AssetAudioFactsDto | undefined,
 ): { time: string; frames: string } | null {

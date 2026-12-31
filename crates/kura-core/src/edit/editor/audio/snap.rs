@@ -1,10 +1,10 @@
 //! ゼロ交差への吸着（M13 段 4。`edit_snap`）。
 //!
 //! - 読む区間は `[f − r − 1, f + r + 1) ∩ [0, n)`（r は [`SNAP_MAX_RADIUS`] で切る）。公開した今の表示の値が覆っていれば
-//!   そこから読み、覆っていなければ錠の中で区間だけを描いて読む（`render_area`）。
+//!   そこから読み、覆っていなければロックの中で区間だけを描いて読む（`render_area`）。
 //! - `Latest` の世代を払い出さない（スポイトと同じ。描いている途中の表示を止めない）。止まるのは閉じたときだけ。
 //! - ゼロ交差（[`nearest_zero_crossing`]）：チャンネルの和 m について、g は「m[g] == 0、または m[g−1] と m[g] の符号が違う」
-//!   位置で、|g − f| ≤ r のもの（読む区間の左端 f − r − 1 は前の標本との比べのためだけに読む）。|g − f| が最も小さいもの
+//!   位置で、|g − f| ≤ r のもの（読む区間の左端 f − r − 1 は前のサンプルとの比べのためだけに読む）。|g − f| が最も小さいもの
 //!   （同じなら小さい g）。なければ `found: false` で f を返す。
 
 use std::collections::BinaryHeap;
@@ -42,7 +42,7 @@ const LOOP_CORR_MIN_WIN: u64 = 64;
 /// 吸着の結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Snapped {
-    /// 寄せた位置（見つからなければ頼んだ位置）。
+    /// 寄せた位置（見つからなければ要求した位置）。
     pub frame: u64,
     pub found: bool,
 }
@@ -92,7 +92,7 @@ fn read(
             value
                 .audio_read(ch, a, &mut v)
                 .map(|()| v)
-                .map_err(|e| EditorError::from_engine("標本を読めません", e))
+                .map_err(|e| EditorError::from_engine("サンプルを読めません", e))
         })
         .collect()
 }
@@ -113,7 +113,7 @@ pub fn snap(
             issues: Vec::new(),
         });
     }
-    // 流し解きの間（握る計画で描いた表示を出している間。M17 段 3）は、表示の rev とその計画で読む（今の計画で描くと錠の中で
+    // ストリーミング求解の間（保持用の計画で描いた表示を出している間。M17 段 3）は、表示の rev とその計画で読む（今の計画で描くとロックの中で
     // 入力の全体を流し直す）
     let (plan, rev) = match st
         .audio
@@ -655,7 +655,7 @@ pub fn find_seamless_loop_points(
         let st = guard.as_ref().ok_or(EditorError::NoSession)?;
         if st.needs_reopen {
             return Err(EditorError::Conflict(
-                "版に戻したので、エディタを開き直してください".into(),
+                "バージョンに戻したので、エディタを開き直してください".into(),
             ));
         }
         if st.audio.is_none() {
@@ -710,7 +710,7 @@ pub fn find_seamless_loop_points(
         let area = Area::span(s_lo, s_hi).union(&Area::span(e_lo, e_hi));
         let mut eval_channels = usize::from(channels);
 
-        // 実効ループ書き手が有効な audio.loop_crossfade で下流が時間恒等のみなら、
+        // 実効ループライターが有効な audio.loop_crossfade で下流が時間恒等のみなら、
         // 既存クロスフェードの合成済み末尾に引っ張られないよう入力ポートを評価する
         let eval_port = st.plan.time_chain(st.output).and_then(|chain| {
             let last_idx = chain.iter().rposition(|l| {
@@ -881,10 +881,10 @@ pub fn find_seamless_loop_points(
                     let mut e_planes = Vec::with_capacity(eval_channels);
                     for _ in 0..eval_channels {
                         s_planes.push(try_vec(s_len, 0.0f32).map_err(|e| {
-                            EditorError::from_engine("標本バッファを確保できません", e)
+                            EditorError::from_engine("サンプルバッファを確保できません", e)
                         })?);
                         e_planes.push(try_vec(e_len, 0.0f32).map_err(|e| {
-                            EditorError::from_engine("標本バッファを確保できません", e)
+                            EditorError::from_engine("サンプルバッファを確保できません", e)
                         })?);
                     }
                     let mut spans = Spans::new();
@@ -1014,16 +1014,16 @@ mod tests {
         assert_eq!(nearest_zero_crossing(&[], 0, 3, 9), None);
     }
 
-    /// 半径の外は返さない：読む区間の左端（f − r − 1）は前の標本との比べのためだけに読む。半径 0・左端の 0 も。
+    /// 半径の外は返さない：読む区間の左端（f − r − 1）は前のサンプルとの比べのためだけに読む。半径 0・左端の 0 も。
     #[test]
     fn crossings_stay_within_the_radius() {
         // 半径 2・f = 3：読む区間は [0, 6)。g = 0 は |g − f| = 3 なので返さない
         let edge = [0.0f32, 0.5, 0.5, 0.5, 0.5, 0.5];
         assert_eq!(nearest_zero_crossing(&[&edge], 0, 3, 2), None);
-        // 符号の比べは左端の標本と g = f − r の間でもよい（[−, +] の + の位置 1 は半径 2 の内）
+        // 符号の比べは左端のサンプルと g = f − r の間でもよい（[−, +] の + の位置 1 は半径 2 の内）
         let flip = [-0.5f32, 0.5, 0.5, 0.5, 0.5, 0.5];
         assert_eq!(nearest_zero_crossing(&[&flip], 0, 3, 2), Some(1));
-        // 半径 0：f の標本が 0 のときだけ
+        // 半径 0：f のサンプルが 0 のときだけ
         let pair = [0.0f32, 0.5];
         assert_eq!(nearest_zero_crossing(&[&pair], 2, 3, 0), None);
         let zero = [0.5f32, 0.0];

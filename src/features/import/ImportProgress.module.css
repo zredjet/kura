@@ -1,4 +1,4 @@
-/* Main.dc.html のミニプレーヤーと同じ置き方：グリッドの下中央、幅 560px まで、ガラスのカプセル（保存と取り込みは縦に積む） */
+/* Main.dc.html のミニプレーヤーと同じ置き方：グリッドの下中央、幅 560px まで、ガラスのカプセル（保存と取り込みは縦に投入する） */
 
 .stack {
   position: absolute;
@@ -25,7 +25,7 @@
   backdrop-filter: var(--glass-blur-strong);
 }
 
-/* ミニプレーヤーが出ているときは、その上に積む（ミニプレーヤーの高さ 58px と間隔 8px） */
+/* ミニプレーヤーが出ているときは、その上に投入する（ミニプレーヤーの高さ 58px と間隔 8px） */
 .stack[data-raised] {
   bottom: calc(var(--space-5) + 58px + var(--space-2));
 }

@@ -27,7 +27,7 @@ pub async fn jobs_list(
     .await
 }
 
-/// 中止する（取り込み済みの分は残る）。
+/// 中止する（取り込み済みの部分は残る）。
 #[tauri::command]
 #[specta::specta]
 pub async fn job_cancel(state: State<'_, AppState>, id: i64) -> Result<(), AppError> {

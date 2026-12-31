@@ -1,20 +1,20 @@
 /**
  * 音声エディタの編集中の試聴（M13 の段 6。設計 §2.5、利用者の決定：交差フェード・試聴だけのループ・聞き比べ）。
  *
- * - 文脈は `ContextPool` から鳴らす音のレートで取る（3〜384 kHz の外は鳴らさない）。鳴らしている間は `pool.hold(rate)`
- *   と `holdAudio()` で使用中の印を立て、効果音・試聴に文脈を閉じられないようにする。
+ * - コンテキストは `ContextPool` から鳴らす音のレートで取る（3〜384 kHz の外は鳴らさない）。鳴らしている間は `pool.hold(rate)`
+ *   と `holdAudio()` で使用中のフラグを立て、効果音・試聴にコンテキストを閉じられないようにする。
  * - 計画（`planSegments`。純粋な関数）：鳴らす区間をチャンクの境で切った `[a, b)` の列。選択があれば選択の終わりで
  *   止め、ループを試聴するときは終わりのあとに始めから続ける。置く時刻はフレームで決める。
- * - 置き方：始めの時刻を `startFrame = ceil((ctx.currentTime + 0.05) × rate)` にし、区間ごとにその標本だけのバッファの
+ * - 置き方：始めの時刻を `startFrame = ceil((ctx.currentTime + 0.05) × rate)` にし、区間ごとにそのサンプルだけのバッファの
  *   `AudioBufferSourceNode`（自分の `GainNode` → 全体の音量）を `(startFrame + 累積フレーム) / rate` に置く（M11 の試聴で
- *   継ぎ目に食い違いがないと確かめた置き方と同じ）。`loop`・`loopStart`・`loopEnd` は使わない。先読みは 3 秒（ループの
+ *   継ぎ目に食い違いがないと確認した置き方と同じ）。`loop`・`loopStart`・`loopEnd` は使わない。先読みは 3 秒（ループの
  *   試聴は 1 秒）で、100 ms ごとに足す。チャンクがまだなければ取りに行き、間に合わなければ遅らせて置く（隙ができる）。
- * - 手のあと（`refresh`）：鳴らしている・置いた区間が変わった区間に掛かれば、その位置の新しい PCM が届いてから、
+ * - 編集操作のあと（`refresh`）：鳴らしている・置いた区間が変わった区間に掛かれば、その位置の新しい PCM が届いてから、
  *   T = 今 + 60 ms（フレームの境）で新しい音を 0→1、古い音を 1→0 の 10 ms の直線で替え、古い音は T + 10 ms に止める
  *   （置いてまだ鳴っていないものは捨てて置き直す）。替えるのは 150 ms に 1 回まで。
- * - 聞き比べ（`switchTo`）：レートが同じなら、替える時刻 T の位置を写して同じ交差フェードで替える（T のチャンクが
+ * - 聞き比べ（`switchTo`）：レートが同じなら、替える時刻 T の位置を写像して同じ交差フェードで替える（T のチャンクが
  *   届くまでは古い音を鳴らし続ける）。違えば止めて始め直す。
- * - ループの試聴の区間を替えたら（旗のドラッグ）、まだ鳴っていない区間から新しい区間で置き直す。
+ * - ループの試聴の区間を替えたら（マーカーのドラッグ）、まだ鳴っていない区間から新しい区間で置き直す。
  */
 
 import type { EditSpanDto, EditSpansChangeDto } from '../../../ipc/edit';
@@ -40,29 +40,29 @@ import {
 import { touches } from './peakTiles';
 import type { FrameSpan } from './waveMath';
 
-/** 文脈を始めてから最初の音までの余裕（秒）。 */
+/** コンテキストを始めてから最初の音までの余裕（秒）。 */
 export const LEAD_SECONDS = 0.05;
 /** 先読みの幅（秒）。 */
 export const HORIZON_SECONDS = 3;
-/** ループを試聴するときの先読みの幅（秒。旗を動かしたらすぐ替わるよう短く）。 */
+/** ループを試聴するときの先読みの幅（秒。マーカーを動かしたらすぐ替わるよう短く）。 */
 export const LOOP_HORIZON_SECONDS = 1;
 /** 先読みを足す間隔（ms）。 */
 export const TICK_MS = 100;
-/** 手のあと、新しい音に替えるまでの余裕（秒）。 */
+/** 編集操作のあと、新しい音に替えるまでの余裕（秒）。 */
 export const SWITCH_AHEAD_SECONDS = 0.06;
 /** 交差フェードの長さ（秒）。 */
 export const CROSSFADE_SECONDS = 0.01;
 /** 交差フェードで替える間隔の下限（ms）。 */
 export const SWITCH_MIN_MS = 150;
-/** 再生位置から先に頼むチャンクの数。 */
+/** 再生位置から先に要求するチャンクの数。 */
 export const PREFETCH_CHUNKS = 2;
 /** これより短いループは、1 周ずつではなく、つないだバッファ（`LOOP_BLOCK_FRAMES` 程度）を 1 区間として置く。 */
 export const SHORT_LOOP_FRAMES = CHUNK / 8;
 /** 短いループをつなぐバッファの長さの目安（フレーム）。 */
 export const LOOP_BLOCK_FRAMES = CHUNK;
-/** 1 回の足し（`fill`）で置く区間の数の上限（ノードを一度に作りすぎない。足りない分は次の tick で）。 */
+/** 1 回の足し（`fill`）で置く区間の数の上限（ノードを一度に作りすぎない。不足分は次の tick で）。 */
 export const MAX_PLACE_PER_FILL = 32;
-/** 待っているチャンクがこの回数続けて取れなければ、止めて知らせる。 */
+/** 待っているチャンクがこの回数続けて取れなければ、止めて通知する。 */
 export const MAX_CHUNK_FAILURES = 3;
 
 /** 鳴らす音：編集後（出力）か元（文書の入力）。 */
@@ -75,7 +75,7 @@ export interface SourceInfo {
   frames: number;
 }
 
-/** 計画の区間 1 つ（`[start, end)` は鳴らす音のフレーム、`at` は計画の頭からの累積フレーム）。 */
+/** 計画の区間 1 つ（`[start, end)` は鳴らす音のフレーム、`at` は計画の先頭からの累積フレーム）。 */
 export interface Segment {
   start: number;
   end: number;
@@ -167,10 +167,10 @@ export function neededSpans(
 
 // ===== PCM を取る =====
 
-/** 取る口（kura:// の本体）。 */
+/** 取る API（kura:// の本体）。 */
 export type FetchPcm = (url: string) => Promise<ArrayBuffer>;
 
-/** 出力の PCM の kura チャンクのデコーダの頭（Rust の `EDIT_DECODER_PREFIX`）。 */
+/** 出力の PCM の kura チャンクのデコーダの先頭（Rust の `EDIT_DECODER_PREFIX`）。 */
 const DECODER_PREFIX = 'kura-edit/1:';
 
 /** 出力の表示のうち、PCM を取るのに要るもの。 */
@@ -213,7 +213,7 @@ export function playbackChange(
 
 /**
  * 試聴の PCM のチャンクを取る（出力は表示の `valid` に覆われるものだけ。元はいつでも）。出力の表は波形の拡大と分け合い
- * （捨てるのは波形の面）、元の表はここで持つ（元は変わらない）。届いたら `onLoaded`。取れなかったチャンクは印を付け、
+ * （捨てるのは波形の面）、元の表はここで持つ（元は変わらない）。届いたら `onLoaded`。取れなかったチャンクはフラグを付け、
  * 期限（1 秒から倍々で 8 秒まで。`FailureMarks`）が過ぎたら取り直す（503 の Busy のような一時的な失敗があるため）。
  * 取れなかったら `onFailed` に続けて失敗した回数を渡す。
  */
@@ -335,7 +335,7 @@ export class PcmFeed {
       });
   }
 
-  /** 取れなかった印を付けて知らせる。 */
+  /** 取れなかったフラグを付けて通知する。 */
   private failed(failKey: string, source: PlaySource, index: number): void {
     const count = this.failures.fail(failKey);
     this.deps.onFailed?.(source, index, count);
@@ -434,19 +434,19 @@ export interface PlayerDeps {
    * 音ごとの利得（倍率。M17 段 6 の音量を合わせて聞く：大きいほうを下げる。省けば 1）。値が替わったら `relevel` を呼ぶ。
    */
   level?(source: PlaySource): number;
-  /** 文脈を使っている印（`holdAudio`）。戻り値で外す。 */
+  /** コンテキストを使っているフラグ（`holdAudio`）。戻り値で外す。 */
   hold?(): () => void;
   timer?: PlayerTimer;
   /** 時計（ms。交差フェードの間隔）。 */
   now?(): number;
   /** 終わりまで鳴った（選択の終わり・音の終わり）。`pos` は止まった位置（鳴らしていた音 `source` のフレーム）。 */
   onEnded?(pos: number, source: PlaySource): void;
-  /** 区間を置いた（継ぎ目の自己点検 `VITE_KURA_CHECK` が、同じ標本と同じ置き方で照らす）。 */
+  /** 区間を置いた（継ぎ目の自己点検 `VITE_KURA_CHECK` が、同じサンプルと同じ置き方で照合する）。 */
   onPlaced?(record: PlacedRecord): void;
-  /** 交差フェードで替えた（自己点検が、替える前後の標本の跳びを照らす）。 */
+  /** 交差フェードで替えた（自己点検が、替える前後のサンプルの跳びを照合する）。 */
   onCrossfade?(record: CrossfadeRecord): void;
   /**
-   * 待っていた聞き比べの替えをやめた（今の音を鳴らし続ける）。`unmappable` は替える時刻の位置を写せなくなった、
+   * 待っていた聞き比べの替えをやめた（今の音を鳴らし続ける）。`unmappable` は替える時刻の位置を写像できなくなった、
    * `unavailable` は替える先のチャンクを取れなかった。
    */
   onSwitchFailed?(reason: 'unmappable' | 'unavailable'): void;
@@ -458,21 +458,21 @@ export interface PlayerDeps {
 export interface PlacedRecord {
   source: PlaySource;
   rate: number;
-  /** 文脈のフレームで鳴り始める位置。 */
+  /** コンテキストのフレームで鳴り始める位置。 */
   abs: number;
   /** 鳴らす音のフレーム `[start, end)`。短いループをつないだバッファでは `end − start` はバッファの長さ。 */
   start: number;
   end: number;
   /** 1 周の長さ（短いループをつないだバッファ。ほかは `end − start`）。 */
   cycle: number;
-  /** バッファに写した標本（チャンネルごと。チャンクの切り出し、短いループはつないだもの）。 */
+  /** バッファにコピーしたサンプル（チャンネルごと。チャンクの切り出し、短いループはつないだもの）。 */
   planes: Float32Array<ArrayBuffer>[];
   fadeIn: boolean;
   /** 区間の利得（倍率。音量を合わせて聞くとき 1 より小さい。M17 段 6）。 */
   level: number;
 }
 
-/** 交差フェードの記録（自己点検）：替える位置 T（文脈のフレーム）と、止めた音・入れた音。 */
+/** 交差フェードの記録（自己点検）：替える位置 T（コンテキストのフレーム）と、止めた音・入れた音。 */
 export interface CrossfadeRecord {
   rate: number;
   t: number;
@@ -480,7 +480,7 @@ export interface CrossfadeRecord {
   fresh: PlacedRecord | null;
 }
 
-/** 鳴らす頼み。 */
+/** 鳴らす要求。 */
 export interface PlayRequest {
   from: number;
   /** ここで止める（選択の終わり）。 */
@@ -493,7 +493,7 @@ export interface PlayRequest {
 
 export type PlayOutcome = 'playing' | 'rateUnsupported' | 'failed';
 
-/** 聞き比べで替える先（位置は、替える時刻 T に鳴っている位置を `map` で写して決める）。 */
+/** 聞き比べで替える先（位置は、替える時刻 T に鳴っている位置を `map` で写像して決める）。 */
 export interface SwitchRequest {
   source: PlaySource;
   info: SourceInfo;
@@ -501,11 +501,11 @@ export interface SwitchRequest {
   end?: number | null;
   /** ループを試聴する区間（替える先のフレーム）。 */
   loop?: FrameSpan | null;
-  /** 今鳴らしている音の位置を、替える先の位置にする（写せなければ null）。替える時刻に呼ぶ。 */
+  /** 今鳴らしている音の位置を、替える先の位置にする（写像できなければ null）。替える時刻に呼ぶ。 */
   map(pos: number): number | null;
 }
 
-/** 聞き比べの替えの結果（`unmappable` は今の位置を写せないので替えなかった）。 */
+/** 聞き比べの替えの結果（`unmappable` は今の位置を写像できないので替えなかった）。 */
 export type SwitchOutcome = PlayOutcome | 'unmappable';
 
 /** 置いた区間 1 つ。 */
@@ -513,7 +513,7 @@ interface Placed {
   /** 鳴らす音のフレーム（1 周分。短いループをつないだバッファは、この区間を繰り返す）。 */
   start: number;
   end: number;
-  /** 文脈のフレームで鳴り始める位置。 */
+  /** コンテキストのフレームで鳴り始める位置。 */
   abs: number;
   /** 鳴らす長さ（フレーム。つないだバッファは 1 周の長さ × 回数。途中で止めたら縮める）。 */
   len: number;
@@ -521,7 +521,7 @@ interface Placed {
   gain: GainLike;
   /** 交差フェードで止めた（`stopAt` のあとは位置の計算に使わない）。 */
   fading: boolean;
-  /** 交差フェードで止める文脈のフレーム。 */
+  /** 交差フェードで止めるコンテキストのフレーム。 */
   stopAt: number | null;
   /** 記録（自己点検）。 */
   record: PlacedRecord;
@@ -535,7 +535,7 @@ interface Plan {
   info: SourceInfo;
   end: number | null;
   loop: FrameSpan | null;
-  /** 次に置く位置（鳴らす音のフレーム）と、文脈のフレーム。 */
+  /** 次に置く位置（鳴らす音のフレーム）と、コンテキストのフレーム。 */
   nextPos: number;
   nextAbs: number;
   /** 止める位置に着いた（置き終えた）。 */
@@ -544,14 +544,14 @@ interface Plan {
   fadeInNext: boolean;
 }
 
-/** 置いた区間が文脈のフレーム `f` で鳴らしている位置（つないだバッファは 1 周の中へ折り返す）。 */
+/** 置いた区間がコンテキストのフレーム `f` で鳴らしている位置（つないだバッファは 1 周の中へ折り返す）。 */
 function placedPos(p: Placed, f: number): number {
   const cycle = Math.max(1, p.end - p.start);
   return p.start + (Math.floor(f - p.abs) % cycle);
 }
 
 /**
- * ループを `loop` に替えたとき、文脈のフレーム `now` に鳴っている区間 `p` をどこで止めるか（止める文脈のフレームと、
+ * ループを `loop` に替えたとき、コンテキストのフレーム `now` に鳴っている区間 `p` をどこで止めるか（止めるコンテキストのフレームと、
  * そこから続ける鳴らす音の位置。止めなくてよければ null）：もう新しい終わりを過ぎていれば今止めて始めから、この周の中で
  * 新しい終わりに着くならそこで止めて始めから、ほかは周の終わり（つないだバッファの 1 周の境）で止めて周の終わりから。
  */
@@ -570,12 +570,12 @@ export function loopCut(
   return cut.abs < p.abs + p.len ? cut : null;
 }
 
-/** ループの 1 周の標本を `reps` 回つなぐ（チャンネルごと）。 */
+/** ループの 1 周のサンプルを `reps` 回つなぐ（チャンネルごと）。 */
 function repeatPlanes(planes: readonly Float32Array[], reps: number): Float32Array<ArrayBuffer>[] {
   return planes.map((one) => {
     const out = new Float32Array(one.length * reps);
     out.set(one, 0);
-    // 倍々に写す
+    // 倍々にコピーする
     for (let filled = one.length; filled < out.length; filled *= 2) {
       out.copyWithin(filled, 0, Math.min(filled, out.length - filled));
     }
@@ -583,13 +583,13 @@ function repeatPlanes(planes: readonly Float32Array[], reps: number): Float32Arr
   });
 }
 
-/** ソロで鳴らす帯（バンドパスの中心の周波数と Q。M17 段 6）。 */
+/** ソロで鳴らす帯域（バンドパスの中心の周波数と Q。M17 段 6）。 */
 export interface SoloBand {
   freq: number;
   q: number;
 }
 
-/** ソロの中心の周波数（文脈のナイキストの 0.49 倍まで）。 */
+/** ソロの中心の周波数（コンテキストのナイキストの 0.49 倍まで）。 */
 function soloFreq(freq: number, rate: number): number {
   return Math.max(10, Math.min(freq, rate * 0.49));
 }
@@ -598,14 +598,14 @@ function soloFreq(freq: number, rate: number): number {
 export class EditorPlayer {
   private ctx: ContextLike | null = null;
   private master: GainLike | null = null;
-  /** ソロ（M17 段 6）：鳴らしている音をその帯だけにする（null なら全体）。 */
+  /** ソロ（M17 段 6）：鳴らしている音をその帯域だけにする（null なら全体）。 */
   private solo: SoloBand | null = null;
   /**
    * 続けて置く区間の利得（M17 段 6）。替えを待っている間（`refreshWanted`）は前の利得のまま置き、替える時刻 T からの交差
    * フェードで新しい利得にする（区間の境で利得が跳ばない）。
    */
   private placingLevel: number | null = null;
-  /** ソロの道（全体の音量のあと：素通しとバンドパスを 10 ms で替える。初めてソロにしたときに作る）。 */
+  /** ソロの経路（全体の音量のあと：素通しとバンドパスを 10 ms で替える。初めてソロにしたときに作る）。 */
   private soloNodes: { dry: GainLike; filter: BiquadLike; wet: GainLike } | null = null;
   private plan: Plan | null = null;
   private placed: Placed[] = [];
@@ -632,8 +632,8 @@ export class EditorPlayer {
   }
 
   /**
-   * ソロ（M17 段 6）：鳴らしている音（編集後でも元でも）を帯 `band` だけにする（null で全体に戻す）。替えは 10 ms のランプで、
-   * 帯を動かしても付いて行く。鳴らしていなければ覚えておき、鳴らし始めたら当てる（鳴らし始めはしない）。
+   * ソロ（M17 段 6）：鳴らしている音（編集後でも元でも）を帯域 `band` だけにする（null で全体に戻す）。替えは 10 ms のランプで、
+   * 帯域を動かしても付いて行く。鳴らしていなければ保持しておき、鳴らし始めたら適用する（鳴らし始めはしない）。
    */
   setSolo(band: SoloBand | null): void {
     const now = this.solo;
@@ -644,7 +644,7 @@ export class EditorPlayer {
     this.applySolo();
   }
 
-  /** ソロの帯（なければ null。テスト）。 */
+  /** ソロの帯域（なければ null。テスト）。 */
   get soloing(): SoloBand | null {
     return this.solo;
   }
@@ -672,7 +672,7 @@ export class EditorPlayer {
     ramp(nodes.wet.gain, band ? 1 : 0);
   }
 
-  /** ソロの道を作る：全体の音量 → 素通し（1）→ 出口、全体の音量 → バンドパス → 通した音（0）→ 出口。 */
+  /** ソロの経路を作る：全体の音量 → 素通し（1）→ 出口、全体の音量 → バンドパス → 通した音（0）→ 出口。 */
   private buildSolo(
     ctx: ContextLike,
     master: GainLike,
@@ -713,13 +713,13 @@ export class EditorPlayer {
     return this.plan?.loop ?? null;
   }
 
-  /** 鳴らしている文脈（テスト・自己点検）。 */
+  /** 鳴らしているコンテキスト（テスト・自己点検）。 */
   get context(): ContextLike | null {
     return this.ctx;
   }
 
   /**
-   * 鳴らし始める（キー・クリックの処理の中から呼ぶ：文脈の resume を先に）。前のものは止める。レートが 3〜384 kHz の外
+   * 鳴らし始める（キー・クリックの処理の中から呼ぶ：コンテキストの resume を先に）。前のものは止める。レートが 3〜384 kHz の外
    * なら鳴らさない。
    */
   play(req: PlayRequest): PlayOutcome {
@@ -796,7 +796,7 @@ export class EditorPlayer {
     return this.positionAt(ctx.currentTime * plan.info.rate);
   }
 
-  /** 文脈のフレーム `f` で鳴っている位置。 */
+  /** コンテキストのフレーム `f` で鳴っている位置。 */
   private positionAt(f: number): number | null {
     const plan = this.plan;
     if (!plan) return null;
@@ -860,9 +860,9 @@ export class EditorPlayer {
   }
 
   /**
-   * 聞き比べ：鳴らす音を替える。レートが同じなら、替える時刻 T（今 + 60 ms）に鳴っている位置を `map` で写した位置から
-   * 交差フェードで替える。替える先の T のチャンクが手元に来るまでは古い音を鳴らし続けて待つ（手のあとの道と同じ）。
-   * レートが違えば、今の位置を写して止めてから始め直す。今の位置を写せなければ替えない（`unmappable`）。
+   * 聞き比べ：鳴らす音を替える。レートが同じなら、替える時刻 T（今 + 60 ms）に鳴っている位置を `map` で写像した位置から
+   * 交差フェードで替える。替える先の T のチャンクが手元に来るまでは古い音を鳴らし続けて待つ（編集操作のあとの経路と同じ）。
+   * レートが違えば、今の位置を写像して止めてから始め直す。今の位置を写像できなければ替えない（`unmappable`）。
    */
   switchTo(req: SwitchRequest): SwitchOutcome {
     const plan = this.plan;
@@ -894,7 +894,7 @@ export class EditorPlayer {
     return 'playing';
   }
 
-  /** 待っている聞き比べの替えを試す（替えたら true）。写せなくなったらやめて知らせる。 */
+  /** 待っている聞き比べの替えを試す（替えたら true）。写像できなくなったらやめて通知する。 */
   private trySwitch(): boolean {
     const req = this.pendingSwitch;
     if (!req) return false;
@@ -930,7 +930,7 @@ export class EditorPlayer {
 
   /**
    * チャンクを取れなかった（`count` は続けて失敗した回数）。置くのに待っているチャンクが `MAX_CHUNK_FAILURES` 回続けて
-   * 取れなければ止めて知らせる。聞き比べで替える先なら、替えをやめて今の音を鳴らし続ける。
+   * 取れなければ止めて通知する。聞き比べで替える先なら、替えをやめて今の音を鳴らし続ける。
    */
   chunkFailed(source: PlaySource, index: number, count: number): void {
     if (!this.plan || count < MAX_CHUNK_FAILURES) return;
@@ -954,7 +954,7 @@ export class EditorPlayer {
     if (!plan || !ctx) return;
     const rate = plan.info.rate;
     const nowFrame = Math.ceil(ctx.currentTime * rate);
-    // 要るチャンクを頼む（鳴っている位置から）
+    // 要るチャンクを要求する（鳴っている位置から）
     const pos = this.positionAt(ctx.currentTime * rate) ?? plan.nextPos;
     const spans = neededSpans(pos, plan.info.frames, plan.loop);
     this.deps.need?.(plan.source, spans);
@@ -963,7 +963,7 @@ export class EditorPlayer {
     }
     // 聞き比べ：替える先の T のチャンクが届いたら替える
     if (this.trySwitch()) return;
-    // 手のあと：替える位置のチャンクが（今の形のチャンネル数で）届いていて、前に替えてから 150 ms たったら交差フェード
+    // 編集操作のあと：替える位置のチャンクが（今の形のチャンネル数で）届いていて、前に替えてから 150 ms たったら交差フェード
     if (this.refreshWanted && this.now() - this.lastSwitch >= SWITCH_MIN_MS) {
       const t = this.switchFrame();
       const at = this.positionAt(t);
@@ -1022,7 +1022,7 @@ export class EditorPlayer {
         plan.done = true;
         return;
       }
-      // 短いループの頭：1 周をつないだバッファを 1 区間に（区間ごとにノードを作りすぎない）
+      // 短いループの先頭：1 周をつないだバッファを 1 区間に（区間ごとにノードを作りすぎない）
       const loop = plan.loop;
       const short =
         loop !== null && seg.start === loop.start && loop.end - loop.start <= SHORT_LOOP_FRAMES;
@@ -1042,7 +1042,7 @@ export class EditorPlayer {
     }
   }
 
-  /** 区間の標本（チャンクの切り出し。チャンクが手元になければ取りに行って null）。 */
+  /** 区間のサンプル（チャンクの切り出し。チャンクが手元になければ取りに行って null）。 */
   private segmentPlanes(seg: Segment): Float32Array<ArrayBuffer>[] | null {
     const plan = this.plan;
     if (!plan) return null;
@@ -1058,7 +1058,7 @@ export class EditorPlayer {
   }
 
   /**
-   * 短いループの 1 周を、チャンク程度の長さ（`LOOP_BLOCK_FRAMES`）までつないだ標本（1 周がチャンクの境をまたいでも
+   * 短いループの 1 周を、チャンク程度の長さ（`LOOP_BLOCK_FRAMES`）までつないだサンプル（1 周がチャンクの境をまたいでも
    * よい。チャンクが手元になければ取りに行って null）。
    */
   private loopBlock(loop: FrameSpan): Float32Array<ArrayBuffer>[] | null {
@@ -1087,7 +1087,7 @@ export class EditorPlayer {
   }
 
   /**
-   * 区間を置く（その標本だけのバッファ）。`[start, end)` は 1 周分の鳴らす音のフレームで、`planes` がそれより長ければ
+   * 区間を置く（そのサンプルだけのバッファ）。`[start, end)` は 1 周分の鳴らす音のフレームで、`planes` がそれより長ければ
    * つないだ短いループ。`fadeIn` なら 0→1 の 10 ms で入れる。
    */
   private place(
@@ -1155,7 +1155,7 @@ export class EditorPlayer {
     return Math.ceil((ctx.currentTime + SWITCH_AHEAD_SECONDS) * plan.info.rate);
   }
 
-  /** 文脈の今の時刻の少し先のフレーム。 */
+  /** コンテキストの今の時刻の少し先のフレーム。 */
   private leadFrame(): number {
     const ctx = this.ctx;
     const plan = this.plan;

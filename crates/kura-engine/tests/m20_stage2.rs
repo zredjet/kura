@@ -1,6 +1,6 @@
 //! M20 段 2 受け入れテスト（docs/editing.md §20.2・§17 E64）：
-//! 入力ポートごとの `Reach`（`Op::reach_for`・`Reach::Empty`）・`render_area` の多入力逆写し・
-//! `delta` の多入力前写し和集合・`layer.blend` の `effect` / `param_change` と枝分かれ DAG / ダイヤモンドでの健全性・締まり具合。
+//! 入力ポートごとの `Reach`（`Op::reach_for`・`Reach::Empty`）・`render_area` の多入力逆写像・
+//! `delta` の多入力順写像和集合・`layer.blend` の `effect` / `param_change` と分岐 DAG / ダイヤモンドでの健全性・締まり具合。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -100,7 +100,7 @@ fn inputs_one(
     )
 }
 
-/// E64-1：`Op::reach_for` のポート別契約と `Reach::Empty` の逆写し・前写し。
+/// E64-1：`Op::reach_for` のポート別契約と `Reach::Empty` の逆写像・順写像。
 #[test]
 fn blend_reach_for_all_ports_and_opacity_zero_empty() {
     let exact = |w, h, fmt| Shape::Image {
@@ -186,7 +186,7 @@ fn blend_reach_for_all_ports_and_opacity_zero_empty() {
     );
 }
 
-/// E64-2：枝分かれ DAG・ダイヤモンド共有・多段レイヤー・負／端跨ぎオフセット・マスク付きでの
+/// E64-2：分岐 DAG・ダイヤモンド共有・多段レイヤー・負／端跨ぎオフセット・マスク付きでの
 /// `render_area`（単一タイル・1×1 スポイト・跨ぎ矩形・飛び飛び 2 タイル・全体）が `render` と完全一致し、
 /// `fallbacks == 0`・`rebased == 0` であること。
 #[test]
@@ -202,7 +202,7 @@ fn render_area_branching_dags_and_diamonds_match_full_without_fallbacks() {
     .unwrap();
     let (shapes, fin, plain) = inputs_one(&base);
 
-    // 1. ダイヤモンド（背骨の調整結果が base と top(blur + offset) に分岐して合流＋小マスク）＋多段合成
+    // 1. ダイヤモンド（メインチェーンの調整結果が base と top(blur + offset) に分岐して合流＋小マスク）＋多段合成
     let mut g = Graph::new_single();
     let exp = push_node(
         &mut g,
@@ -402,12 +402,12 @@ fn render_area_skips_unintersected_top_and_mask_tiles() {
         assert_eq!(got.stats.full_nodes, 0);
         assert_eq!(
             got.stats.drawn_tiles, 1,
-            "top と交わらない領域では layer.blend の 1 タイルだけ描き、top 枝は 0 タイル: {:?}",
+            "top と交わらない領域では layer.blend の 1 タイルだけ描き、top ブランチは 0 タイル: {:?}",
             got.stats
         );
         check_region(&got.value, &full.outputs[0].value, &far_rect).unwrap();
 
-        // 逆に交わる領域 (410, 310) では 120×120 スタンプ全体（1 タイル）が要るため top 枝が full_nodes として評価される
+        // 逆に交わる領域 (410, 310) では 120×120 スタンプ全体（1 タイル）が要るため top ブランチが full_nodes として評価される
         let hit_rect = Area::rect(0, IRect::new(410, 310, 40, 40));
         let hit = engine
             .render_area(
@@ -423,7 +423,10 @@ fn render_area_skips_unintersected_top_and_mask_tiles() {
             )
             .unwrap();
         assert_eq!(hit.stats.fallbacks, 0);
-        assert_eq!(hit.stats.full_nodes, 2, "交わる領域では top 枝が評価される");
+        assert_eq!(
+            hit.stats.full_nodes, 2,
+            "交わる領域では top ブランチが評価される"
+        );
         check_region(&hit.value, &full.outputs[0].value, &hit_rect).unwrap();
     }
 
@@ -559,13 +562,13 @@ fn render_area_skips_unintersected_top_and_mask_tiles() {
         assert_eq!(got.stats.full_nodes, 0);
         assert_eq!(
             got.stats.drawn_tiles, 1,
-            "mask 外では top・mask 枝とも 0 タイル: {:?}",
+            "mask 外では top・mask ブランチとも 0 タイル: {:?}",
             got.stats
         );
         check_region(&got.value, &full.outputs[0].value, &outside_mask).unwrap();
     }
 
-    // ケース C：opacity == 0.0 では全面 top・mask 枝とも 0 タイル
+    // ケース C：opacity == 0.0 では全面 top・mask ブランチとも 0 タイル
     {
         let mut g = Graph::new_single();
         let top_blank = push_node(
@@ -626,7 +629,7 @@ fn render_area_skips_unintersected_top_and_mask_tiles() {
         assert_eq!(got.stats.full_nodes, 0);
         assert_eq!(
             got.stats.drawn_tiles, 1,
-            "opacity == 0 では top・mask 枝とも 0 タイル: {:?}",
+            "opacity == 0 では top・mask ブランチとも 0 タイル: {:?}",
             got.stats
         );
         check_region(&got.value, &full.outputs[0].value, &tile0).unwrap();
@@ -649,7 +652,7 @@ fn render_area_with_partial_global_input_branch() {
     let (shapes, fin, plain) = inputs_one(&base);
     let area = Area::rect(0, IRect::new(10, 10, 64, 64));
 
-    // (a) top 枝が image.trim_alpha（Dim::AtMost → reach_for(top) == Global → blend は全体描画へフォールバック）
+    // (a) top ブランチが image.trim_alpha（Dim::AtMost → reach_for(top) == Global → blend は全体描画へフォールバック）
     {
         let mut g = Graph::new_single();
         let top_blank = push_node(
@@ -711,7 +714,7 @@ fn render_area_with_partial_global_input_branch() {
         check_region(&got.value, &full.outputs[0].value, &area).unwrap();
     }
 
-    // (b) top 枝に adjust.auto_levels（非 REGION だが Dim::Exact → blend と base 側は局所のまま）
+    // (b) top ブランチに adjust.auto_levels（非 REGION だが Dim::Exact → blend と base 側は局所のまま）
     {
         let mut g = Graph::new_single();
         let spine_exp = push_node(
@@ -771,7 +774,7 @@ fn render_area_with_partial_global_input_branch() {
         check_region(&got.value, &full.outputs[0].value, &area).unwrap();
     }
 
-    // (c) mask 枝が image.trim_alpha（Dim::AtMost Gray8 → reach_for(mask) == Same → blend は局所のまま）
+    // (c) mask ブランチが image.trim_alpha（Dim::AtMost Gray8 → reach_for(mask) == Same → blend は局所のまま）
     {
         let mut g = Graph::new_single();
         let top_blank = push_node(
@@ -837,7 +840,7 @@ fn render_area_with_partial_global_input_branch() {
 }
 
 /// E64-5：多入力 `Engine::delta` の健全性と締まり具合（`top`/`mask`/`base` 局所編集・
-/// `opacity`/`offset`/`enabled` 変更・形式変化・`Indexed8` パレット変化・複合手・継ぎはぎ一致）。
+/// `opacity`/`offset`/`enabled` 変更・形式変化・`Indexed8` パレット変化・複合の編集操作・継ぎはぎ一致）。
 #[test]
 fn delta_multi_input_sound_and_tight_for_branch_edits() {
     let engine = engine();
@@ -866,7 +869,7 @@ fn delta_multi_input_sound_and_tight_for_branch_edits() {
             vec![PortRef::Input { id: InputId(0) }],
             1,
         );
-        // 背骨に局所ノードを 1 段挟み、blend を外した側でも継ぎはぎ（reused_tiles > 0）を検証
+        // メインチェーンに局所ノードを 1 段挟み、blend を外した側でも継ぎはぎ（reused_tiles > 0）を検証
         let b_exp = push_node(
             &mut g,
             "adjust.exposure",
@@ -994,7 +997,7 @@ fn delta_multi_input_sound_and_tight_for_branch_edits() {
         true,
     );
 
-    // 1. top 枝の局所筆塗り：offset (350, 260) 側だけ変わり、(10, 10) は含まない
+    // 1. top ブランチの局所ブラシ塗り：offset (350, 260) 側だけ変わり、(10, 10) は含まない
     let g_top = build(
         vec![],
         vec![stroke_rgba(10, 10, 5, [255, 0, 0, 255])],
@@ -1003,9 +1006,15 @@ fn delta_multi_input_sound_and_tight_for_branch_edits() {
         IPoint { x: 350, y: 260 },
         true,
     );
-    check_pair("top 枝の局所筆塗り", &g0, &g_top, true, Some((10, 10)));
+    check_pair(
+        "top ブランチの局所ブラシ塗り",
+        &g0,
+        &g_top,
+        true,
+        Some((10, 10)),
+    );
 
-    // 2. mask 枝の局所筆塗り（(360, 270) に描く）：(10, 10) は含まない
+    // 2. mask ブランチの局所ブラシ塗り（(360, 270) に描く）：(10, 10) は含まない
     let g_mask = build(
         vec![],
         vec![],
@@ -1014,9 +1023,15 @@ fn delta_multi_input_sound_and_tight_for_branch_edits() {
         IPoint { x: 350, y: 260 },
         true,
     );
-    check_pair("mask 枝の局所筆塗り", &g0, &g_mask, true, Some((10, 10)));
+    check_pair(
+        "mask ブランチの局所ブラシ塗り",
+        &g0,
+        &g_mask,
+        true,
+        Some((10, 10)),
+    );
 
-    // 3. base 背骨の局所筆塗り（(20, 20) に描く）：(500, 350) は含まない
+    // 3. base メインチェーンの局所ブラシ塗り（(20, 20) に描く）：(500, 350) は含まない
     let g_base = build(
         vec![stroke_rgba(20, 20, 5, [0, 255, 0, 255])],
         vec![],
@@ -1026,7 +1041,7 @@ fn delta_multi_input_sound_and_tight_for_branch_edits() {
         true,
     );
     check_pair(
-        "base 背骨の局所筆塗り",
+        "base メインチェーンの局所ブラシ塗り",
         &g0,
         &g_base,
         true,
@@ -1073,7 +1088,7 @@ fn delta_multi_input_sound_and_tight_for_branch_edits() {
     );
     assert!(empty_area.is_empty(), "opacity=0 は空: {empty_area:?}");
 
-    // 8. 複合手：offset 移動＋opacity=0＋top 筆塗りを 1 手で同時に変えても健全
+    // 8. 複合の編集操作：offset 移動＋opacity=0＋top ブラシ塗りを 1 操作で同時に変えても健全
     let g_combo = build(
         vec![],
         vec![stroke_rgba(15, 15, 7, [255, 255, 0, 255])],
@@ -1083,7 +1098,7 @@ fn delta_multi_input_sound_and_tight_for_branch_edits() {
         true,
     );
     check_pair(
-        "複合手（offset+opacity=0+top筆）",
+        "複合の編集操作（offset+opacity=0+topブラシ）",
         &g0,
         &g_combo,
         true,
@@ -1288,7 +1303,7 @@ fn delta_multi_input_sound_and_tight_for_branch_edits() {
     }
 }
 
-/// E64-6：ランダム枝分かれ DAG（ダイヤモンド共有・任意マスク含む）での `render_area` と `Engine::delta` の網羅確認。
+/// E64-6：ランダム分岐 DAG（ダイヤモンド共有・任意マスク含む）での `render_area` と `Engine::delta` の網羅確認。
 #[test]
 fn random_branching_dags_region_and_delta_sound() {
     let engine = engine();

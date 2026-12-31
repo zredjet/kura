@@ -1,12 +1,12 @@
-//! SVG の文字を描くフォントの入れ物（M11 の決定 12）。
+//! SVG の文字を描くフォントのコンテナ（M11 の決定 12）。
 //!
-//! - フォントのファイルの中身は、ファイルを読んだバイト列か mmap した領域を共有で受け（[`FontBytes`]）、複製しない。OS の
-//!   ファイルを開く・写すのは呼び手（kura-mac がシステムのフォントを mmap する）で、エンジンは OS を知らない。
-//! - 入れ物は名前（ファイルのパスなど）の順に登録する。同じ組なら、渡した順によらず同じ集まり（書体の並び）になる。
-//! - 読めない入れ物（フォントでない・壊れている・中で panic した）は飛ばして数える（[`FontLoadReport`]）。
-//! - [`SvgFonts::lazy`] は、文字を含む SVG を初めて読むときに入れ物を集めて作る（文字のない SVG だけなら作らない）。
+//! - フォントのファイルの内容は、ファイルを読んだバイト列か mmap した領域を共有で受け（[`FontBytes`]）、複製しない。OS の
+//!   ファイルを開く・マップするのは呼び出し側（kura-mac がシステムのフォントを mmap する）で、エンジンは OS を知らない。
+//! - コンテナは名前（ファイルのパスなど）の順に登録する。同じ組なら、渡した順によらず同じ集まり（書体の並び）になる。
+//! - 読めないコンテナ（フォントでない・壊れている・中で panic した）はスキップして数える（[`FontLoadReport`]）。
+//! - [`SvgFonts::lazy`] は、文字を含む SVG を初めて読むときにコンテナを集めて作る（文字のない SVG だけなら作らない）。
 //!   集まりは解析・サムネイル・アニメ・エディタで共通の 1 つを使い回す（`Clone` は同じ集まりを指す）。
-//! - SVG の値は OS の libm に依存する（resvg）ので、もともと再現を約束しない（`reproducible()` は偽。アンカーを作る）。
+//! - SVG の値は OS の libm に依存する（resvg）ので、もともと再現を保証しない（`reproducible()` は偽。アンカーを作る）。
 //!   フォントの集まりが変わると文字の描き方も変わりうるが、それも同じ扱い。
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -14,10 +14,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use resvg::usvg::fontdb;
 
-/// フォントのファイルの中身（ファイルのバイト列か mmap した領域）。共有で受ける。
+/// フォントのファイルの内容（ファイルのバイト列か mmap した領域）。共有で受ける。
 pub type FontBytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
 
-/// フォントの入れ物 1 つ。
+/// フォントのコンテナ 1 つ。
 #[derive(Clone)]
 pub struct FontSource {
     /// 名前（ファイルのパスなど）。登録の順を決める。
@@ -34,7 +34,7 @@ impl std::fmt::Debug for FontSource {
     }
 }
 
-/// CSS の総称の書体（`serif` など）に当てる書体名。
+/// CSS の総称の書体（`serif` など）に適用する書体名。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GenericFamilies {
     pub serif: String,
@@ -60,13 +60,13 @@ impl Default for GenericFamilies {
 /// 集まりを作った結果の数。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FontLoadReport {
-    /// 渡された入れ物の数。
+    /// 渡されたコンテナの数。
     pub sources: usize,
     /// 登録した書体の数（コレクションは書体ごとに数える）。
     pub faces: usize,
-    /// 読めずに飛ばした入れ物の数。
+    /// 読めずにスキップしたコンテナの数。
     pub skipped: usize,
-    /// 入れ物の中身の合計のバイト数（mmap なら写した大きさで、常駐するメモリではない）。
+    /// コンテナの内容の合計のバイト数（mmap ならマップした大きさで、常駐するメモリではない）。
     pub bytes: u64,
 }
 
@@ -93,7 +93,7 @@ impl std::fmt::Debug for SvgFonts {
 }
 
 impl SvgFonts {
-    /// 入れ物の列から、すぐに作る。
+    /// コンテナの列から、すぐに作る。
     pub fn new(sources: Vec<FontSource>, generic: GenericFamilies) -> Self {
         let built = build(sources, &generic);
         Self {
@@ -105,7 +105,7 @@ impl SvgFonts {
         }
     }
 
-    /// 文字を含む SVG を初めて読むときに、`load` で入れ物を集めて作る（`load` は 1 度だけ呼ぶ。中で panic したら空の集まり）。
+    /// 文字を含む SVG を初めて読むときに、`load` でコンテナを集めて作る（`load` は 1 度だけ呼ぶ。中で panic したら空の集まり）。
     pub fn lazy(
         generic: GenericFamilies,
         load: impl FnOnce() -> Vec<FontSource> + Send + 'static,
@@ -134,7 +134,7 @@ impl SvgFonts {
         }
     }
 
-    /// 総称の書体に当てる書体名（作らずに返す。kura-core の SVG の働き手が、親と子が同じ設定かを照らす印に入れる）。
+    /// 総称の書体に適用する書体名（作らずに返す。kura-core の SVG のワーカーが、親と子が同じ設定かを照合する識別子に入れる）。
     pub fn generic(&self) -> &GenericFamilies {
         &self.inner.generic
     }
@@ -176,7 +176,7 @@ impl SvgFonts {
     }
 }
 
-/// 入れ物を名前の順に登録する。
+/// コンテナを名前の順に登録する。
 fn build(
     mut sources: Vec<FontSource>,
     generic: &GenericFamilies,
@@ -194,7 +194,7 @@ fn build(
     };
     for s in sources {
         report.bytes = report.bytes.saturating_add((*s.data).as_ref().len() as u64);
-        // 第三者のパーサー（ttf-parser）の境界。panic したら、その入れ物を飛ばす
+        // 第三者のパーサー（ttf-parser）の境界。panic したら、そのコンテナをスキップする
         let loaded = catch_unwind(AssertUnwindSafe(|| {
             db.load_font_source(fontdb::Source::Binary(s.data.clone()))
                 .len()

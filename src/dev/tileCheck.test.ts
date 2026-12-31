@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { type CheckIo, runTileCheck, stats } from './tileCheck';
 
-/** 時計を進める偽の口：RGBA8 は読むのが遅く解くのが速い、PNG はその逆。 */
+/** 時計を進めるダミーの関数：RGBA8 は読むのが遅く解くのが速い、PNG はその逆。 */
 function fakeIo(): CheckIo & { urls: string[] } {
   let t = 0;
   const urls: string[] = [];
@@ -78,7 +78,7 @@ const sources = Object.entries(
 ).filter(([path]) => !/\.test\.tsx?$/.test(path));
 
 describe('タイルの自己点検は通常のビルドに入らない', () => {
-  it('読み込むのは image/imageStore.ts の VITE_KURA_CHECK の枝の動的な import だけ', () => {
+  it('読み込むのは image/imageStore.ts の VITE_KURA_CHECK のブランチの動的な import だけ', () => {
     const users = sources
       .filter(([, text]) => /(?:from|import\()\s*'[^']*dev\/tileCheck'/.test(text))
       .map(([path]) => path);

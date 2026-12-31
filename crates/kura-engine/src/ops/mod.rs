@@ -1,8 +1,8 @@
 //! 操作の一覧（docs/editing.md §7.3）。
 //!
 //! 操作を足すときは、`<分類>/<名前>.rs` を作って `Op` を実装し、下の `register_ops!` に 1 行足す。
-//! 結果を変えた旧版は `legacy` に入れる（新しく作れないが、保存済みの文書の作り直しに使う。§8.4）。
-//! 操作をなくすときは、今の版を `current` から `retired` に移す（カタログに出さないが、作り直しに使う）。
+//! 結果を変えた旧バージョンは `legacy` に入れる（新しく作れないが、保存済みの文書の作り直しに使う。§8.4）。
+//! 操作をなくすときは、今のバージョンを `current` から `retired` に移す（カタログに出さないが、作り直しに使う）。
 
 pub mod adjust;
 pub mod audio;
@@ -22,10 +22,10 @@ pub mod vector;
 
 use crate::op::Registry;
 
-/// 今の版の操作と旧版から、登録表を作る関数 `registry()` を定義する。
+/// 今のバージョンの操作と旧バージョンから、登録表を作る関数 `registry()` を定義する。
 macro_rules! register_ops {
     (current: [$($op:ty),* $(,)?], legacy: [$($old:ty),* $(,)?], retired: [$($gone:ty),* $(,)?] $(,)?) => {
-        /// すべての操作の登録表。同じ操作・版が 2 つあればエラー（テストで確かめる）。
+        /// すべての操作の登録表。同じ操作・バージョンが 2 つあればエラー（テストで確認する）。
         pub fn registry() -> Result<Registry, String> {
             let mut r = Registry::empty();
             $( r.add_current::<$op>()?; )*
@@ -108,7 +108,7 @@ register_ops! {
         audio::limit::Limit,
     ],
     legacy: [],
-    // なくした操作の最後の版（新しく作れないが、作り直しに使う。§8.4）
+    // なくした操作の最後のバージョン（新しく作れないが、作り直しに使う。§8.4）
     retired: [],
 }
 
@@ -184,8 +184,8 @@ mod tests {
         );
     }
 
-    /// 本物の登録表：同じ ID の旧版の版は今の版より小さく（E52）、どの実装の版も `Registry::status` で今の版・旧版・
-    /// 退役した版のどれかに見分けられ、使う実装はその版そのもの。
+    /// 本物の登録表：同じ ID の旧バージョンは今のバージョンより小さく（E52）、どの実装のバージョンも `Registry::status` で今のバージョン・旧バージョン・
+    /// 退役したバージョンのどれかに見分けられ、使う実装はそのバージョンそのもの。
     #[test]
     fn legacy_versions_are_below_the_current_one() {
         use crate::op::OpStatus;
@@ -196,7 +196,10 @@ mod tests {
             let (id, v) = (op.id(), op.version());
             match reg.current_version(id) {
                 Some(current) => {
-                    assert!(v <= current, "{id} v{v} は今の版 v{current} より上です");
+                    assert!(
+                        v <= current,
+                        "{id} v{v} は今のバージョン v{current} より上です"
+                    );
                     let want = if v == current {
                         OpStatus::Current
                     } else {

@@ -259,7 +259,7 @@ export function Theater() {
   );
 }
 
-/** シアターの操作（上部・再生バー・アニメの操作の行）に付けるもの：隠してよいかを見るための印・操作非表示時の inert とポインタの出入り。 */
+/** シアターの操作（上部・再生バー・アニメの操作の行）に付けるもの：隠してよいかを見るためのマーク・操作非表示時の inert とポインタの出入り。 */
 export interface ChromeProps {
   'data-chrome': string;
   inert?: boolean;
@@ -459,10 +459,10 @@ function Stage({
 
 /**
  * 画像（ブラウザで表示できない形式は大きいサムネイルにする）。透過と分かったものは市松模様、ドット絵は整数倍
- * （design.md §3.1）。アニメ（M12）は、シアターを出している間だけ素材の欄と帯を読み（`useAssetData`）、帯ができたら
+ * （design.md §3.1）。アニメ（M12）は、シアターを出している間だけ素材の欄とストリップを読み（`useAssetData`）、ストリップができたら
  * クイックルックと同じ部品（`QuickLookAnim`）で回す。操作の行（再生／一時停止・「7 / 8」・コマ送り・タグ）は再生バーの
  * 上に重ね、上の操作・再生バーと一緒に隠す・出す。Space はプレーヤーの操作のまま（`usePlayerKeys` が先に取る）。
- * 帯を待つ間・大きすぎて作れないとき・作れなかったときは先頭のコマ（元のファイルを `<img>` に置くと WebKit が回すので、
+ * ストリップを待つ間・大きすぎて作れないとき・作れなかったときは先頭のコマ（元のファイルを `<img>` に置くと WebKit が回すので、
  * 大きいサムネイル。`stillOriginal`）。「視差効果を減らす」では自動で再生しない（AnimPlayer。クイックルックと同じ）。
  */
 export function ImageLayer({
@@ -472,11 +472,11 @@ export function ImageLayer({
   player,
 }: {
   item: ItemSummaryDto;
-  /** シアターを出しているか（隠している間は素材の欄も帯も読まず、回さない）。 */
+  /** シアターを出しているか（隠している間は素材の欄もストリップも読まず、回さない）。 */
   active: boolean;
   /** アニメの操作の行に付けるもの（シアターの操作と一緒に隠す・出す）。 */
   chrome?: ChromeProps;
-  /** テスト用：アニメの時計・描く関数・画像を読む口など。 */
+  /** テスト用：アニメの時計・描く関数・画像を読む API など。 */
   player?: AnimPlayerHooks;
 }) {
   const data = useAssetData(active ? item.id : null);

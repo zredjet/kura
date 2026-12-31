@@ -16,8 +16,8 @@
 //!
 //! - residue の値は整数（`int **`。量子化した残差）。VQ の book はすべて整数の中心の格子（maptype 1）。`_01forward` は
 //!   段ごとに選んだ格子の値を引いていく（cascade）ので、渡した配列は書き換わる（residue 1 は mapping0 の `iwork` そのもの、
-//!   residue 2 は交互に並べた写し）。
-//! - `TRAIN_RES`・`TRAIN_RESAUX` の枝は移さない。`look->frames`・`postbits`・`phrasebits` などの統計は持たない。
+//!   residue 2 は交互に並べたコピー）。
+//! - `TRAIN_RES`・`TRAIN_RESAUX` のブランチは移さない。`look->frames`・`postbits`・`phrasebits` などの統計は持たない。
 //!
 //! # 移さないもの
 //!
@@ -27,7 +27,7 @@
 //! # 型の対応
 //!
 //! - `vorbis_look_residue0`（res0.c:37–63）→ [`VorbisLookResidue0`]。`codebook *phrasebook`・`codebook ***partbooks` は
-//!   `CodecSetupInfo::fullbooks` の番号（`usize`）で持つ（本体を写さない）。
+//!   `CodecSetupInfo::fullbooks` の番号（`usize`）で持つ（本体をコピーしない）。
 //! - 分類（`long **`）→ `Vec<Vec<i64>>`（[チャンネル][partition]）。
 //!
 //! # 移植の注記
@@ -36,7 +36,7 @@
 //!   `input` の中の参照を入れ替える（前の `used` 個は C と同じ。残りの並びは C と違うが、C も mapping0 も読まない）。
 //! - 分類（`_01class`・`_2class`）は C と同じく失敗しない。範囲の外の読み取り（C では起きない）は 0 として読む。
 //!   符号化（`_01forward`）は、設定と長さ（`grouping`・`partitions_per_word` が正、`begin`〜`end` が配列の中、分類が
-//!   `partitions` 未満）を確かめ、外れれば `Err`。
+//!   `partitions` 未満）を確認し、外れれば `Err`。
 //! - `abs` のあふれ（`abs(INT_MIN)`）・int の和のあふれは 2 の補数で折り返す（照合用の arm64 の動き）。
 //!
 //! ライセンス：aoTuV b6.03・libvorbis・libogg の C を移したもの（Copyright (c) 2003-2021 Aoyumi、Copyright (c) 2002-2020
@@ -703,7 +703,7 @@ mod oracle_tests {
     use crate::codec::vorbis::floor1::{VorbisLookFloor1, floor1_encode, floor1_look};
     use crate::codec::vorbis::oracle;
 
-    /// (c) 分類が RCLS と、(d) 音声パケット全体（頭 → チャンネルごとの floor → submap ごとの residue。mapping0.c:1204–1313
+    /// (c) 分類が RCLS と、(d) 音声パケット全体（先頭 → チャンネルごとの floor → submap ごとの residue。mapping0.c:1204–1313
     /// の書く順）が照合用のパケットとバイト単位で一致する。入力はダンプ（レベル 1）の FFIT・RQPO・NZC と BLCK。
     #[test]
     fn classification_and_packets_match_oracle() {

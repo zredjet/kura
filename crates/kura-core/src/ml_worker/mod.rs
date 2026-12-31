@@ -1,8 +1,8 @@
-//! 機械学習（ML）マスク生成の別プロセス働き手 `--kura-ml-worker`（M26 段 2。docs/editing.md §26.1・§26.2、
+//! 機械学習（ML）マスク生成の別プロセスワーカー `--kura-ml-worker`（M26 段 2。docs/editing.md §26.1・§26.2、
 //! docs/architecture.md §7、ADR-272）。
 //!
-//! - `kura-engine` は OS・ML を一切知らない純粋決定コアのまま保ち、Apple Vision 等の推論処理はすべて
-//!   別プロセス働き手へ隔離する。プロセス終了時に macOS が Vision／ANE／Metal メモリを 100% OS へ返却する。
+//! - `kura-engine` は OS・ML を一切未知の純粋決定コアのまま保ち、Apple Vision 等の推論処理はすべて
+//!   別プロセスワーカーへ隔離する。プロセス終了時に macOS が Vision／ANE／Metal メモリを 100% OS へ返却する。
 //! - 24MP `Rgba8`（96 MiB）は `staging/ml-<pid>-<seq>/` 一時ファイル経由で受け渡し、標準入出力は上限 64 KiB の
 //!   長さ付き JSON ヘッダのみとする。
 //! - `crates/kura-core/` には `#[cfg(target_os)]` を書かず、OS 固有実装（`kura_mac::VisionMlBackend`）は
@@ -32,7 +32,7 @@ pub use crate::codec_ext::svg_worker::{AllocMeter, WorkerCommand};
 pub use parent::ProcessMlMaskProvider;
 pub use resize::resize_gray8_bilinear;
 
-/// 働き手として起動するコマンドライン引数（`<アプリ> --kura-ml-worker`）。
+/// ワーカーとして起動するコマンドライン引数（`<アプリ> --kura-ml-worker`）。
 pub const WORKER_ARG: &str = "--kura-ml-worker";
 
 /// 親の既定タイムアウト上限（30 秒：初回 ANE 準備と M1 相当 24MP を見込む）。
@@ -126,7 +126,7 @@ impl MlGenerator {
     }
 }
 
-/// 働き手へ渡す乗算済み `Rgba8` 入力画像の色空間。
+/// ワーカーへ渡す乗算済み `Rgba8` 入力画像の色空間。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MlColorSpace {
@@ -410,7 +410,7 @@ pub struct MlSamDecodeRequest {
 /// [`MlMaskProvider::generate_mask`] の失敗理由。
 #[derive(Debug, Error)]
 pub enum MlWorkerError {
-    /// 別の ML 働き手が実行中（同時実行 1 本上限）。
+    /// 別の ML ワーカーが実行中（同時実行 1 本上限）。
     #[error("{0}")]
     Busy(String),
     /// 利用者操作による中止（`SIGKILL` 済み）。
@@ -419,13 +419,13 @@ pub enum MlWorkerError {
     /// タイムアウト上限超過（`SIGKILL` 済み）。
     #[error("{0}")]
     Timeout(String),
-    /// 働き手の `AllocMeter` 確保上限超過またはメモリ不足。
+    /// ワーカーの `AllocMeter` 確保上限超過またはメモリ不足。
     #[error("{0}")]
     MemoryLimit(String),
     /// 画像画素数上限など処理制限超過。
     #[error("{0}")]
     Limit(String),
-    /// 働き手実行ファイルが見つからない・起動不能・別ビルド不一致。
+    /// ワーカー実行ファイルが見つからない・起動不能・別ビルド不一致。
     #[error("{0}")]
     Unavailable(String),
     /// 未対応環境・未対応生成器。
@@ -441,7 +441,7 @@ pub enum MlWorkerError {
     /// 不正な入力引数・寸法。
     #[error("{0}")]
     Invalid(String),
-    /// 働き手の異常終了・破損応答・推論失敗。
+    /// ワーカーの異常終了・破損応答・推論失敗。
     #[error("{0}")]
     Failed(String),
     /// 一時ファイル入出力失敗。
@@ -499,7 +499,7 @@ pub trait MlMaskProvider: Send + Sync {
     }
 }
 
-/// 親と子が同一ビルドであることを確認するビルド印（`protocol`・`core` 版・`engine` 版・`profile`・`arch`）。
+/// 親と子が同一ビルドであることを確認するビルド識別子（`protocol`・`core` 版・`engine` 版・`profile`・`arch`）。
 pub fn build_stamp() -> String {
     serde_json::json!({
         "protocol": wire::PROTOCOL_VERSION,
@@ -550,7 +550,7 @@ pub fn serve(backend: &dyn MlBackend, meter: &'static AllocMeter) -> ExitCode {
     serve_with_stamp(backend, &build_stamp(), meter)
 }
 
-/// 任意のビルド印 `stamp` で子プロセス 1 要求を処理する（テストバイナリの別ビルド検証用）。
+/// 任意のビルド識別子 `stamp` で子プロセス 1 要求を処理する（テストバイナリの別ビルド検証用）。
 pub fn serve_with_stamp(
     backend: &dyn MlBackend,
     stamp: &str,
@@ -583,14 +583,14 @@ fn exit_after(after: Duration) {
             std::thread::sleep(after);
             let _ = writeln!(
                 std::io::stderr(),
-                "ML 働き手が時間上限を過ぎたため終了します"
+                "ML ワーカーが時間上限を過ぎたため終了します"
             );
             std::process::exit(SELF_DEADLINE_EXIT);
         });
     if spawned.is_err() {
         let _ = writeln!(
             std::io::stderr(),
-            "ML 働き手の自発終了スレッドを起動できません"
+            "ML ワーカーの自発終了スレッドを起動できません"
         );
     }
 }

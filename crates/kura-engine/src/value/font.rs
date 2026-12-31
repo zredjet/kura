@@ -25,7 +25,7 @@ pub enum FontFormat {
     Ttc,
 }
 
-/// エンジン内で扱うフォントデータ（`Value::Font(Arc<FontData>)` の中身）。
+/// エンジン内で扱うフォントデータ（`Value::Font(Arc<FontData>)` の内容）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FontData {
     /// 検証済みの SFNT / TTC バイト列（空でない）。

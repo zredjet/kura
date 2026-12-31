@@ -5,11 +5,11 @@
 #     ターゲットをまたいで同じ値になるはずのゴールデン（整数の操作・解析、コーデックの書くバイト列（Ogg Vorbis を含む）、
 #     3D の描画、作り直しの見本集）。ほかのテストは手元の /verify が回す。
 #   - フロント：整形・lint・型チェック・テスト・vite build（licenses:check は about.toml が macOS 専用のため /verify で確認）。
-# - 全部のテストは手で起こすときだけ（Actions の「Run workflow」か `gh workflow run ci.yml --ref <ブランチ>`）：ubuntu で
+# - 全部のテストは手動で起動するときだけ（Actions の「Run workflow」か `gh workflow run ci.yml --ref <ブランチ>`）：ubuntu で
 #   kura-engine・kura-core・vorbis-tables、macOS で Swift ヘルパーを含むクレートと、ffmpeg の段の実物のテスト（Homebrew の ffmpeg）。
 #   Linux・macOS とも、同じ分け方の 4 つの段に分けて並べて回す（ADR-212・ADR-214）。
-# - 手で起こすときに `measure` を渡すと、x86_64 の Linux で release の測り（`#[ignore]` のテスト。名前の絞り込み）も回す
-#   （`gh workflow run ci.yml --ref <ブランチ> -f measure=stateful::eq_subnormal_timings`。M17 段 2 のサブノーマルの測り）。
+# - 手動で起動するときに `measure` を渡すと、x86_64 の Linux で release の計測（`#[ignore]` のテスト。名前の絞り込み）も回す
+#   （`gh workflow run ci.yml --ref <ブランチ> -f measure=stateful::eq_subnormal_timings`。M17 段 2 のサブノーマルの計測）。
 # src-tauri はフロントのビルドが要るので、どちらでも回さない。
 name: CI
 
@@ -19,11 +19,11 @@ on:
   workflow_dispatch:
     inputs:
       measure:
-        description: 測り（release で回す `#[ignore]` のテストの名前の絞り込み。空なら回さない）
+        description: 計測（release で回す `#[ignore]` のテストの名前の絞り込み。空なら回さない）
         required: false
         default: ''
 
-# 同じブランチ（PR）の同じきっかけの古い実行は取り消す（手で起こした全部の実行は、push で取り消さない）
+# 同じブランチ（PR）の同じきっかけの古い実行は取り消す（手動で起動した全部の実行は、push で取り消さない）
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
@@ -157,14 +157,14 @@ jobs:
           cargo test -p kura-engine --test suite -- "${skip[@]}"
       # Linux では成り立たない前提のテストは、Mac のテストを変えずにここで外す（ADR-211）：
       # - a_slow_consumer_is_not_counted_as_a_stall：macOS のパイプの渡し方（1 回に 64 KiB ほど）で、受け手が遅いときの
-      #   待ちの場面を作る。Linux は 1 回に 256 KiB まで渡すので場面が起きず、前提の確かめで落ちる
+      #   待ちの場面を作る。Linux は 1 回に 256 KiB まで渡すので場面が起きず、前提の確認で落ちる
       - name: kura-core
         if: matrix.key == 'core'
         run: cargo test -p kura-core -- --skip tools::tests::a_slow_consumer_is_not_counted_as_a_stall
       - name: vorbis-tables・エンジンの lib と suite でない結合テスト
         if: matrix.key == 'rest'
         run: |
-          # suite でない結合テストは Cargo.toml の [[test]] から拾う（足したものも漏れない）
+          # suite でない結合テストは Cargo.toml の [[test]] から取得する（足したものも漏れない）
           tests=()
           while read -r t; do
             if [ "$t" != suite ]; then tests+=(--test "$t"); fi
@@ -174,7 +174,7 @@ jobs:
           # kura-engine に doctest がない（0 件）ので --doc は回さない
 
   measure:
-    name: 測り（Linux x86_64）
+    name: 計測（Linux x86_64）
     if: github.event_name == 'workflow_dispatch' && inputs.measure != ''
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -186,7 +186,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: measure
-      - name: 測り（release・--ignored）
+      - name: 計測（release・--ignored）
         env:
           MEASURE: ${{ inputs.measure }}
         run: |
@@ -227,7 +227,7 @@ jobs:
           key: ${{ matrix.key }}
       - if: matrix.key == 'mac'
         run: cargo clippy -p kura-engine -p kura-core -p vorbis-tables -p kura-mac -p kura-devtools --all-targets -- -D warnings
-      # ffmpeg の段の実物のテスト（real_ffmpeg_*）は ffmpeg がないと何も確かめずに通るので、入れたうえで
+      # ffmpeg の段の実物のテスト（real_ffmpeg_*）は ffmpeg がないと何も確認せずに通るので、入れたうえで
       # KURA_FFMPEG_REQUIRED=1 にして、見つからなければ落とす（Linux の job は見送る。real_tools() が見るのは
       # KURA_FFMPEG_DIR か /opt/homebrew/bin だけ）。kura-mac・kura-devtools も ffmpeg があれば使うので、4 段目にも入れる。
       # brew install は依存を含めて 15 個ほどの瓶で、1 分前後
@@ -260,7 +260,7 @@ jobs:
       - name: kura-mac・vorbis-tables・エンジンの lib と suite でない結合テスト
         if: matrix.key == 'mac'
         run: |
-          # suite でない結合テストは Cargo.toml の [[test]] から拾う（足したものも漏れない）
+          # suite でない結合テストは Cargo.toml の [[test]] から取得する（足したものも漏れない）
           tests=()
           while read -r t; do
             if [ "$t" != suite ]; then tests+=(--test "$t"); fi

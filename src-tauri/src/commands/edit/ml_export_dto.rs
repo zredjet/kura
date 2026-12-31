@@ -18,12 +18,12 @@ pub struct EditWritableFormatDto {
     pub format: String,
     /// 代表の拡張子。
     pub ext: String,
-    /// 今の環境（今のコーデックの組）で、今の出力の形を書けるか（MP3 は ffmpeg がなければ偽）。
+    /// 今の環境（今のコーデックセット）で、今の出力の形を書けるか（MP3 は ffmpeg がなければ偽）。
     pub available: bool,
-    /// 書けない理由が道具のないことなら、その道具（`"ffmpeg"`：外部の道具に頼る形式で、書き手が今の組にない）。書き手は
+    /// 書けない理由がツールのないことなら、そのツール（`"ffmpeg"`：外部のツールに頼る形式で、ライターが今の組にない）。ライターは
     /// あるが今の出力の形（レート・チャンネル数・大きさ）が合わない・書けるときは null。
     pub missing_tool: Option<String>,
-    /// 形式の表の保存できるもの：可逆・ループ点・マーカー・16 ビットより細かい標本。
+    /// 形式の表の保存できるもの：可逆・ループ点・マーカー・16 ビットより細かいサンプル。
     pub lossless: bool,
     pub loop_points: bool,
     pub markers: bool,
@@ -36,7 +36,7 @@ pub struct EditWritableFormatDto {
 pub struct EditFormatsDto {
     pub formats: Vec<EditWritableFormatDto>,
     /// 今の出力の形式（Rust が解いた形式：「元と同じ」は元の形式（アイテムの今の拡張子ではない）、ほかはその形式）。保存が
-    /// `FormatUnavailable` で断られた直後なら、断った形式。
+    /// `FormatUnavailable` で拒否された直後なら、拒否した形式。
     pub current: String,
     /// 今の出力の形式に書けないときに保存が使う形式（音声は Ogg Vorbis、書けなければ WAV。画像は PNG）。書ければ null。
     pub fallback: Option<String>,
@@ -187,7 +187,7 @@ impl From<EditSamPointDto> for kura_core::ml_worker::sam2::SamPoint {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum EditMlRemoveBgTargetDto {
-    /// キャンバスの背景（平坦写真またはレイヤー文書の最下層背景鎖）。
+    /// キャンバスの背景（平坦写真またはレイヤー文書の最下層背景チェーン）。
     Background,
     /// 指定レイヤー（`Image`・`Pixel`・`IsolatedGroup`）。
     Layer {
@@ -223,7 +223,7 @@ pub enum EditMlSelectOutcomeDto {
     Canceled,
     /// 待機中に文書や選択範囲が変わったため未登録のまま破棄した。
     Superseded,
-    /// 検証・予算・働き手エラー。
+    /// 検証・予算・ワーカーエラー。
     Failed {
         /// エラー詳細。
         problem: EditProblemDto,
@@ -248,9 +248,9 @@ impl From<MlSelectOutcome> for EditMlSelectOutcomeDto {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum EditMlStepOutcomeDto {
-    /// マスクを 1 手で適用し、最新の表示・文書差分を返した。
+    /// マスクを 1 操作で適用し、最新の表示・文書差分を返した。
     Applied {
-        /// 1 手適用後のステップ結果。
+        /// 1 操作適用後のステップ結果。
         result: Box<EditStepResultDto>,
     },
     /// 被写体／人物が見つからなかった（文書・台帳は無変更）。
@@ -262,7 +262,7 @@ pub enum EditMlStepOutcomeDto {
     Canceled,
     /// 待機中に文書・対象レイヤー・ロック・入力が変わったため未登録のまま破棄した。
     Superseded,
-    /// 検証・予算・働き手エラー。
+    /// 検証・予算・ワーカーエラー。
     Failed {
         /// エラー詳細。
         problem: EditProblemDto,

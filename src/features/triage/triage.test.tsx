@@ -249,7 +249,7 @@ describe('Unsorted Triage (M28-1)', () => {
     });
     expect(useTriageStore.getState().queue).toEqual([1, 2, 3]);
 
-    // 裏の一覧が再読み込みで変わっても queue は固定のまま
+    // バックグラウンドの一覧が再読み込みで変わっても queue は固定のまま
     act(() => {
       useLibraryStore.setState({
         list: {

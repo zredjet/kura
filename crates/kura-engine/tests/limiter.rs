@@ -1,4 +1,4 @@
-//! E56（M18 段 3。docs/editing.md §17・§18.8、ADR-245）：リミッター `audio.limit` v1 の出力のトゥルーピーク（ラウドネスの計り
+//! E56（M18 段 3。docs/editing.md §17・§18.8、ADR-245）：リミッター `audio.limit` v1 の出力のトゥルーピーク（ラウドネスの計測
 //! `analysis::loudness::measure`）が上限を超えない（コーパスで 0 件）。下げすぎない（定常の正弦は上限の −0.1 dB 以内）。
 //!
 //! コーパス：ChaCha8 の雑音・ナイキスト付近の正弦・矩形・インパルス・全振幅の ±1 の交互・無音からの立ち上がり・EBU Tech 3341
@@ -6,8 +6,8 @@
 //! release 1・100・1,000 ms、リンク 0・50・100 % のすべての組（324）。合成の信号はレート 44.1・48・96 kHz とチャンネル 1〜3 を
 //! 組の番号で回す（9 通りを同じ数ずつ）。
 //!
-//! 測り（`#[ignore]`）：`cargo test --release -p kura-engine --test suite limiter:: -- --ignored --nocapture`。直した回数の分布・
-//! まとめて下げたブロックの数・主の段の超え（直す前）と直した量の最大・時間。
+//! 計測（`#[ignore]`）：`cargo test --release -p kura-engine --test suite limiter:: -- --ignored --nocapture`。修正した回数の分布・
+//! まとめて下げたブロックの数・主の段の超え（修正する前）と修正した量の最大・時間。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![allow(clippy::disallowed_methods, clippy::print_stderr)]
@@ -150,7 +150,7 @@ fn impulses(_rate: u32, channels: usize, k: u64) -> Vec<Vec<f32>> {
         .collect()
 }
 
-/// 全振幅の ±1 の交互（ナイキスト）。101 + c 標本ごとに向きを返す（補間の窓の中で大きく跳ねる）。
+/// 全振幅の ±1 の交互（ナイキスト）。101 + c サンプルごとに向きを返す（補間の窓の中で大きく跳ねる）。
 fn alternating(_rate: u32, channels: usize, _k: u64) -> Vec<Vec<f32>> {
     (0..channels)
         .map(|c| {
@@ -242,7 +242,7 @@ fn fixture(name: &str, format: &str, from: usize, len: usize) -> Arc<Audio> {
     audio(a.rate(), planes)
 }
 
-/// 核を作って全体を描く（操作の `apply` と同じ核。`Fix::FROZEN`）。
+/// カーネルを作って全体を描く（操作の `apply` と同じカーネル。`Fix::FROZEN`）。
 fn limit(p: &LimitParams, a: &Arc<Audio>) -> (Arc<Audio>, FixStats) {
     let limits = Limits::default();
     let cx = AnalyzeCx {
@@ -337,7 +337,7 @@ fn fixture_family(name: &str, format: &str, every: usize) -> Tally {
     t
 }
 
-/// ふだんの網で回す間引き（1 = すべての組。debug でも 1 つのテストが数秒）。
+/// ふだんのテスト群で回す間引き（1 = すべての組。debug でも 1 つのテストが数秒）。
 const EVERY: usize = 1;
 
 #[test]
@@ -442,9 +442,9 @@ fn e56_steady_sine_stays_near_the_ceiling() {
     }
 }
 
-/// 測り：すべての組で、直した回数の分布（核の描画 × チャンネルごと）・まとめて下げたブロックの数・上限との差の最大・時間。
+/// 計測：すべての組で、修正した回数の分布（カーネルの描画 × チャンネルごと）・まとめて下げたブロックの数・上限との差の最大・時間。
 #[test]
-#[ignore = "測り（--release -- --ignored --nocapture）"]
+#[ignore = "計測（--release -- --ignored --nocapture）"]
 fn e56_statistics() {
     let families: [(&str, Synth); 8] = [
         ("雑音", noise),
@@ -456,7 +456,9 @@ fn e56_statistics() {
         ("EBU +6 dB", ebu6),
         ("EBU +12 dB", ebu12),
     ];
-    eprintln!("| 信号 | 組 | 直した回数 0/1/2/3/4+ | まとめて下げた | 上限との差の最大 dB | 秒 |");
+    eprintln!(
+        "| 信号 | 組 | 修正した回数 0/1/2/3/4+ | まとめて下げた | 上限との差の最大 dB | 秒 |"
+    );
     eprintln!("|---|---|---|---|---|---|");
     let print = |name: &str, t: &Tally, secs: f64| {
         let four: u64 = t.passes[4..].iter().sum();

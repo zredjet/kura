@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from './Icon';
 
-/** ペン（画像エディタの道具）。 */
+/** ペン（画像エディタのツール）。 */
 export function PenIcon(props: IconProps) {
   return (
     <Icon {...props}>

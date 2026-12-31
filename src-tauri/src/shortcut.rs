@@ -2,7 +2,7 @@
 //!
 //! キーはログイン用の Chrome を開いているあいだだけ登録する（ふだんはほかのアプリのキーを横取りしない）。
 //! 撮るのはログイン用の Chrome が前面のときだけ（ふだん使いの Chrome を見ながら押しても撮らない）。
-//! Kura は裏にいるので、撮れたらシャッター音、だめならエラーの音を鳴らし、結果をイベントで画面に送る。
+//! Kura はバックグラウンドにあるので、撮れたらシャッター音、だめならエラーの音を鳴らし、結果をイベントで画面に送る。
 
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};

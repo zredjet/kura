@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from './Icon';
 
-/** 柔らかい筆（画像エディタの道具：M23 ブラシ組）。 */
+/** 柔らかいブラシ（画像エディタのツール：M23 ブラシグループ）。 */
 export function SoftBrushIcon(props: IconProps) {
   return (
     <Icon {...props}>

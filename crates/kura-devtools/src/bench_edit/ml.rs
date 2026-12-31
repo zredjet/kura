@@ -2,19 +2,19 @@
 //!
 //! 機械学習（Apple Vision）で生成した `Gray8` 固定マスク素材（`InputRole::Fixed`）を付けた 24MP 写真編集で、
 //! 推論完了後の非破壊編集（`mask.refine`・`mask.paint`・被写体移動・差し替え背景調整・被写体色調整・10 層最上段編集）が
-//! NFR-11（段 2 プレビュー `1500×1000`、`p95 ≤ 25 ms`）と NFR-16（判定スレッド数エディタ ⇔ 別エンジン・キャッシュなし
+//! NFR-11（レベル 2 プレビュー `1500×1000`、`p95 ≤ 25 ms`）と NFR-16（判定スレッド数エディタ ⇔ 別エンジン・キャッシュなし
 //! 一括 1・3・16 スレッド 1 ビット／1 バイト一致）を満たすことを実測する。
 //!
-//! - NFR-11（合成 24MP 写真 `6000×4000` の段 2 プレビュー `1500×1000`、`p95 ≤ 25 ms`）：
+//! - NFR-11（合成 24MP 写真 `6000×4000` のレベル 2 プレビュー `1500×1000`、`p95 ≤ 25 ms`）：
 //!   1. `photo-ml-bg-remove-refine`：非破壊「背景を削除」（`image.blank` 透明下地＋`layer.blend`＋`mask.refine(ML 固定マスク)`）の
 //!      `morph`＋`feather` 同時ドラッグ（`SetMultiParams`、`misses <= 2`）
-//!   2. `photo-ml-mask-paint`：ML 固定マスク下流 `mask.paint` への 64px 筆ストローク追記（`AppendItems`＋`mask.refine`＋`layer.blend`、
+//!   2. `photo-ml-mask-paint`：ML 固定マスク下流 `mask.paint` への 64px ブラシストローク追記（`AppendItems`＋`mask.refine`＋`layer.blend`、
 //!      `Preview::FullOnly` 差分 `apply_appended`＋`Downscale` 変更タイル短絡）
 //!   3. `photo-ml-layer-move`：背景削除済み ML マスク付き被写体レイヤーの移動（`layer.blend.offset` ドラッグ、`misses <= 1`）
-//!   4. `photo-ml-new-bg-adjust`：差し替え背景（24MP 固定画像）の下で背景側 `adjust.tone` を調整（被写体＋ML マスク枝キャッシュ保持、`misses <= 2`）
+//!   4. `photo-ml-new-bg-adjust`：差し替え背景（24MP 固定画像）の下で背景側 `adjust.tone` を調整（被写体＋ML マスクブランチキャッシュ保持、`misses <= 2`）
 //!   5. `photo-ml-subject-adjust`：ML マスク付き被写体レイヤー側の `adjust.curves` 調整（ML マスク＋`mask.refine` キャッシュ保持、`misses <= 2`）
 //!   6. `photo-ml-layers10-top`：10 層文書・最上段 ML マスク付き画像レイヤーの `mask.refine`＋`layer.blend.opacity` 同時編集
-//!      （下層 8 層背骨キャッシュピン保持、`misses <= 2`）
+//!      （下層 8 層メインチェーンキャッシュピン保持、`misses <= 2`）
 //! - NFR-16：全 6 ケースを判定スレッド数のエディタ経路 ⇔ 別エンジン・キャッシュなし一括経路（1・3・16 スレッド＋固定 PNG 1 バイト一致）で照合。
 
 use std::collections::BTreeMap;
@@ -361,7 +361,7 @@ fn build_cases(w: u32, h: u32) -> Result<Vec<MlCase>, String> {
         });
         cases.push(MlCase {
             case: "photo-ml-mask-paint",
-            item: "24MP ML マスク筆修正（mask.paint 64px 追記＋refine＋合成）",
+            item: "24MP ML マスクブラシ修正（mask.paint 64px 追記＋refine＋合成）",
             note: "ML 固定マスク下流の Preview::FullOnly 差分 apply_appended＋Downscale 変更タイル短絡",
             graph: g,
             focus: paint,
@@ -492,7 +492,7 @@ fn build_cases(w: u32, h: u32) -> Result<Vec<MlCase>, String> {
         });
         cases.push(MlCase {
             case: "photo-ml-new-bg-adjust",
-            item: "24MP 差し替え背景のトーン調整（ML マスク枝キャッシュ保持）",
+            item: "24MP 差し替え背景のトーン調整（ML マスクブランチキャッシュ保持）",
             note: "背景側 adjust.tone のみ編集し、被写体＋ML マスク＋mask.refine 再計算 0 回（misses <= 2）",
             graph: g,
             focus: bg_tone,
@@ -677,8 +677,8 @@ fn build_cases(w: u32, h: u32) -> Result<Vec<MlCase>, String> {
         });
         cases.push(MlCase {
             case: "photo-ml-layers10-top",
-            item: "24MP 10 層最上段 ML マスク付きレイヤー編集（下層背骨保持）",
-            note: "下層 8 層背骨＋被写体＋ML マスクをキャッシュピン保持し最上段 2 ノードのみ再計算（misses <= 2）",
+            item: "24MP 10 層最上段 ML マスク付きレイヤー編集（下層メインチェーン保持）",
+            note: "下層 8 層メインチェーン＋被写体＋ML マスクをキャッシュピン保持し最上段 2 ノードのみ再計算（misses <= 2）",
             graph: g,
             focus: top_refine,
             extra_inputs: vec![
@@ -737,7 +737,7 @@ pub(super) fn bench(ctx: &mut Ctx, check: bool) -> Result<(), String> {
         let judged = threads == ctx.opts.preview_threads;
         for tc in &cases {
             let level = PHOTO_LEVEL;
-            let item = format!("{}（段 {level}）", tc.item);
+            let item = format!("{}（レベル {level}）", tc.item);
             let case_name = format!("{}{}", tc.case, photo.suffix);
             let mut editor =
                 open_editor_for_case(&rt, &photo.value, source, tc).map_err(at(tc.case))?;
@@ -822,7 +822,7 @@ mod tests {
     use super::*;
 
     /// M26 段 5：全 6 ケースの空振り 0 件（初期出力・全スイープ出力がすべて一意）・
-    /// 縮小段 2 適用（フォールバック 0）・下層／マスクキャッシュピン保持（`misses <= 上限`）・
+    /// 縮小レベル 2 適用（フォールバック 0）・下層／マスクキャッシュピン保持（`misses <= 上限`）・
     /// エディタ等倍⇔一括 1T 1 ビット一致を常時検証する。
     #[test]
     fn ml_bench_cases_are_unique_and_hit_fast_paths() {
@@ -864,7 +864,7 @@ mod tests {
                 let r = editor.step(step, PHOTO_LEVEL).unwrap();
                 assert_eq!(
                     r.level, PHOTO_LEVEL,
-                    "{}: 段 {PHOTO_LEVEL} がフォールバックしました (level={})",
+                    "{}: レベル {PHOTO_LEVEL} がフォールバックしました (level={})",
                     tc.case, r.level
                 );
                 if let Some(limit) = tc.expect_max_misses {

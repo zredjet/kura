@@ -11,7 +11,7 @@ export const CHECKER_MIN_PX = 48;
 
 /**
  * 市松模様を敷くか。解析で透過（二値・半透明）と分かったものだけ。未解析（null）・不透明なら敷かない
- * （読み込み中のちらつきを避ける）。`shortSidePx`（表示の短い辺）を渡せば、小さい所では敷かない。
+ * （読み込み中のちらつきを避ける）。`shortSidePx`（表示の短い辺）を渡せば、小さい箇所では敷かない。
  */
 export function showChecker(alpha: AlphaKind | null | undefined, shortSidePx?: number): boolean {
   if (alpha !== 'binary' && alpha !== 'partial') return false;
@@ -26,7 +26,7 @@ export interface Size {
 /**
  * 表示の部品が市松模様を敷くか（MediaImage の `<img>`・AnimPlayer の canvas で同じ規則）。画像（`ItemKindDto`）で、
  * 解析で透過と分かり、表示の大きさ `shown`（CSS px）が分かっていて短い辺が `CHECKER_MIN_PX` 以上のときだけ。
- * 大きさが分からないうち（null：枠を測る前・絵を読む前）は敷かない（小さい所で一瞬だけ出ないように）。
+ * 大きさが分からないうち（null：枠を測る前・画像を読む前）は敷かない（小さい箇所で一瞬だけ出ないように）。
  */
 export function checkerFor(
   kind: string,
@@ -67,12 +67,12 @@ export interface PixelFit {
   height: number;
   /** 装置の画素での倍率。 */
   scale: number;
-  /** 整数倍か（偽なら箱に収まらないので縮めた。このときは補間で描く）。 */
+  /** 整数倍か（偽なら枠に収まらないので縮めた。このときは補間で描く）。 */
   integer: boolean;
 }
 
 /**
- * ドット絵の表示の大きさ：箱（CSS px）に収まる最大の整数倍。装置の画素で整数倍にそろえる（DPR 2 なら CSS の
+ * ドット絵の表示の大きさ：枠（CSS px）に収まる最大の整数倍。装置の画素で整数倍にそろえる（DPR 2 なら CSS の
  * 0.5px 刻み）。1 倍に満たなければ縮めて収める。
  */
 export function pixelFit(w: number, h: number, boxW: number, boxH: number, dpr = 1): PixelFit {

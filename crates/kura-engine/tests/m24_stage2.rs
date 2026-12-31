@@ -4,7 +4,7 @@
 //!   引数検証（範囲外・個数不一致・`NaN`/`Inf`・`previewLevel > 3`・不正 `previewBounds`）・5 プリセット純粋生成
 //! - E82-2: Catmull-Rom 1/8 オーバーシュートの双 3 次 Bézier 16 制御点凸包完全包含・`canvas: expand` 出力矩形・
 //!   オーバーシュート端に対する `Reach::Warp` `render_area`（`fallbacks == 0`）
-//! - E82-3: 自己交差折り畳みワープの決定的 z-order（昇順最後勝ち・1/3/16 スレッド 1 ビット一致）・
+//! - E82-3: 自己交差折り畳みワープの決定的 z-order（昇順最後優先・1/3/16 スレッド 1 ビット一致）・
 //!   特異ヤコビアン退化パッチの NaN/panic ゼロ・Newton ステップ棄却＆クランプ安全
 //! - E82-4: `outside: mask`（`Gray8`/`Gray16` 形式維持・非 Gray 7 形式の `BadInput` 拒否・線形 50% カバレッジ補間
 //!   `128`/`32768`・`ColorSpaceAssumed` 警告ゼロ・`mask.refine` 直結）
@@ -12,7 +12,7 @@
 //!   全 9 形式 × 1/3/16 スレッド決定性（E1）・`Frames` 持ち上げ・`work_bytes` 有界確認
 //! - E82-6: `Reach::Warp` 複数タイル `render_area == render`（`fallbacks == 0`）・`Engine::delta` 局所化と
 //!   `clamp_edge` 辺接触フォールバック・`Preview::Scaled`（`previewBounds`/`previewLevel`・`check_levels` E32）
-//! - `bench_m24_stage2_24mp_level2_nfr11`（`#[ignore]`）：24MP（6000×4000）段 2・3 スレッド `--release` で
+//! - `bench_m24_stage2_24mp_level2_nfr11`（`#[ignore]`）：24MP（6000×4000）レベル 2・3 スレッド `--release` で
 //!   `3×3` 格子・`8×8` 格子の双方が `p95 ≤ 25 ms` を達成する実測検証
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -351,7 +351,7 @@ fn e82_2_catmull_rom_overshoot_contained_by_bezier_hull_and_reach() {
     let Value::Image(full_img) = &full else {
         panic!();
     };
-    // オーバーシュート帯（y0..0 のローカル座標 y = 0..(-y0)）に実際に不透明画素が描かれて取りこぼされていない
+    // オーバーシュートバンド（y0..0 のローカル座標 y = 0..(-y0)）に実際に不透明画素が描かれて取りこぼされていない
     let top_band_h = (-y0) as u32;
     let mut non_transparent_in_overshoot = 0usize;
     for y in 0..top_band_h {
@@ -363,7 +363,7 @@ fn e82_2_catmull_rom_overshoot_contained_by_bezier_hull_and_reach() {
     }
     assert!(
         non_transparent_in_overshoot > 50,
-        "オーバーシュート帯に十分な画素が描かれること: {non_transparent_in_overshoot}"
+        "オーバーシュートバンドに十分な画素が描かれること: {non_transparent_in_overshoot}"
     );
 
     // オーバーシュート端領域だけを render_area で要求しても fallbacks == 0 かつ full と完全一致
@@ -554,7 +554,7 @@ fn e82_4_outside_mask_linear_coverage_and_rejections() {
         "Gray16 線形 50% カバレッジは 32767..=32768: got {mid16}"
     );
 
-    // 3. image.warp(outside: mask) -> mask.refine 鎖が型整合して通る
+    // 3. image.warp(outside: mask) -> mask.refine チェーンが型整合して通る
     let mut chain = Graph::new_single();
     chain.push_linear("image.warp", 1, p_mask, 1).unwrap();
     chain
@@ -955,7 +955,7 @@ fn e82_6_region_delta_and_preview_levels() {
         other => panic!("全面を期待: {other:?}"),
     }
 
-    // 3. Preview::Scaled：段 1..=3 の previewBounds（scale_point + scale_len）・previewLevel・E32 check_levels 通過
+    // 3. Preview::Scaled：レベル 1..=3 の previewBounds（scale_point + scale_len）・previewLevel・E32 check_levels 通過
     assert_eq!(Warp::preview(&WarpParams::default()), Preview::Scaled);
     let wp_expand = WarpParams {
         cols: 3,
@@ -1019,7 +1019,10 @@ fn e82_6_region_delta_and_preview_levels() {
         .unwrap();
     for level in 1..=MAX_LEVEL {
         let lp = eng.plan_level(&plan_prev, level).unwrap();
-        assert_eq!(lp.fallback, None, "段 {level} がフォールバックせず乗ること");
+        assert_eq!(
+            lp.fallback, None,
+            "レベル {level} がフォールバックせず乗ること"
+        );
         assert_eq!(lp.plan.level(), level);
     }
     let photo_fin = BTreeMap::from([(
@@ -1120,7 +1123,7 @@ fn e82_6_c1_tile_boundary_exact_pad_never_reads_hole_tile() {
     }
 }
 
-/// 24MP（6000×4000）段 2・3 スレッド `--release` 実測（`3×3` 格子と最大 `8×8` 格子の双方が NFR-11 `p95 ≤ 25 ms`）。
+/// 24MP（6000×4000）レベル 2・3 スレッド `--release` 実測（`3×3` 格子と最大 `8×8` 格子の双方が NFR-11 `p95 ≤ 25 ms`）。
 ///
 /// 実行例：`cargo test --release -p kura-engine --test suite m24_stage2::bench_m24_stage2_24mp_level2_nfr11 -- --ignored --nocapture`
 #[test]
@@ -1196,7 +1199,7 @@ fn bench_m24_stage2_24mp_level2_nfr11() {
         .unwrap();
         let plan0 = eng.compile(&g0, &shapes).unwrap();
         let lp0 = eng.plan_level(&plan0, 2).unwrap();
-        assert_eq!(lp0.plan.level(), 2, "{label}: 段 2 に乗ること");
+        assert_eq!(lp0.plan.level(), 2, "{label}: レベル 2 に乗ること");
 
         let mut cache = NodeCache::new(1 << 30);
         // 継ぎ目（Downscale）をキャッシュへ温める
@@ -1246,9 +1249,9 @@ fn bench_m24_stage2_24mp_level2_nfr11() {
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             assert_eq!(
                 res.stats.misses, 1,
-                "{label}: 継ぎ目が当たりワープノード 1 個のみ再描画"
+                "{label}: 継ぎ目がヒットワープノード 1 個のみ再描画"
             );
-            assert_eq!(res.stats.hits, 1, "{label}: 継ぎ目がキャッシュ当たり");
+            assert_eq!(res.stats.hits, 1, "{label}: 継ぎ目がキャッシュヒット");
             if iter > 3 {
                 samples.push(ms);
             }

@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from './Icon';
 
-/** ワープ（画像エディタの道具：制御格子で曲線的に変形する。M24 段 5）。 */
+/** ワープ（画像エディタのツール：制御格子で曲線的に変形する。M24 段 5）。 */
 export function WarpIcon(props: IconProps) {
   return (
     <Icon {...props}>

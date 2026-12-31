@@ -13,7 +13,7 @@ export function previewImport(paths: string[]): Promise<ImportPreviewDto> {
   return unwrap(commands.importPreview(paths));
 }
 
-/** 取り込みジョブを積み、ジョブの ID を返す。 */
+/** 取り込みジョブを投入し、ジョブの ID を返す。 */
 export function startImport(paths: string[], options: ImportOptionsDto): Promise<number> {
   return unwrap(commands.importStart(paths, options));
 }

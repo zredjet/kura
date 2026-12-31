@@ -1,15 +1,15 @@
-//! `image.fit_canvas` v1：キャンバスを決めた大きさにし、中身を 9 点の基準に置く（M14 段 1。相対の指定。画素は動かすだけ）。
+//! `image.fit_canvas` v1：キャンバスを決めた大きさにし、内容を 9 点の基準に置く（M14 段 1。相対の指定。画素は動かすだけ）。
 //!
 //! - 大きさは各軸の `CanvasLength`：`{"px": n}`（1 以上）・`{"scale": 比}`（その軸の入力の長さの比を偶数への丸め。1 より小さく
 //!   しない。項は 1〜2^16）・`"keep"`（入力のまま）・`{"multipleOf": n}`（n の倍数に切り上げ。n は 1〜2^16）・`"pow2"`（入力の
 //!   長さ以上の最小の 2 の冪）・`"longest"`（入力の長い辺。両方に使えば正方形）。どちらも `max_dim` 以下。
-//! - 中身の位置は `⌊(外 − 中)·a/2⌋`（a は基準の係数：左・上 0、中央 1、右・下 2）。割り切れない中央は中身が左・上へ 0.5px
+//! - 内容の位置は `⌊(外 − 中)·a/2⌋`（a は基準の係数：左・上 0、中央 1、右・下 2）。割り切れない中央は内容が左・上へ 0.5px
 //!   寄る（広げる余りの 1px は右・下に付き、狭める余りの 1px は左・上から削る）。
-//! - `allowCrop` が偽（既定）なら、どちらかの軸で画像より小さくなる大きさは断る（一括で黙って切らない。入力の大きさが
+//! - `allowCrop` が偽（既定）なら、どちらかの軸で画像より小さくなる大きさは拒否する（一括で通知なしに切らない。入力の大きさが
 //!   決まっていれば推論で、決まらなければ実行で）。`keep`・`multipleOf`・`pow2`・`longest` は縮まない。
-//! - 値・メタデータ・警告は、計算した矩形の `image.canvas` と同じ（E51。実装も canvas の部品を使う）。`fill`・持ち上げ・写し方・
+//! - 値・メタデータ・警告は、計算した矩形の `image.canvas` と同じ（E51。実装も canvas の部品を使う）。`fill`・持ち上げ・写像方法・
 //!   範囲の描画も canvas と同じ。大きさの決まらない入力は、`px` の軸は決まった長さ、ほかは上限の長さで求めた上限（どれも長さに
-//!   ついて単調。`max_dim` で切る）を推論にし、写し方は実行で決める。
+//!   ついて単調。`max_dim` で切る）を推論にし、写像方法は実行で決める。
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -41,7 +41,7 @@ pub struct FitCanvasParams {
     /// 広げた部分の色（ストレートの RGBA8）。null は透明。
     #[serde(default)]
     pub fill: Option<[u8; 4]>,
-    /// 画像より小さい大きさで切ってよいか（偽なら断る）。
+    /// 画像より小さい大きさで切ってよいか（偽なら拒否する）。
     #[serde(default)]
     pub allow_crop: bool,
 }
@@ -98,7 +98,7 @@ fn check_params(p: &FitCanvasParams) -> Result<(), Issues> {
     check_length("height", p.height)
 }
 
-/// 1 軸の長さ（この軸の入力 `len`・もう一方 `other`）。あふれる・`max_dim` を超えるなら誤り。
+/// 1 軸の長さ（この軸の入力 `len`・もう一方 `other`）。あふれる・`max_dim` を超えるならエラー。
 fn length(key: &str, l: CanvasLength, len: u64, other: u64, max_dim: u64) -> Result<u64, Issues> {
     let too_large = || param_issue(key, IssueCode::TooLarge, "出力が大きすぎます");
     let n = l.resolve(len, other).ok_or_else(too_large)?;
@@ -131,11 +131,11 @@ pub(crate) fn rect_for(p: &FitCanvasParams, w: u64, h: u64, max_dim: u64) -> Res
             "出力が大きすぎます",
         ));
     };
-    // length が u32 に収まることを確かめてある
+    // length が u32 に収まることを確認してある
     Ok(IRect::new(-ox, -oy, nw as u32, nh as u32))
 }
 
-/// 実行のときの誤り（上限は `Limit`、ほかは引数の誤り）。
+/// 実行のときのエラー（上限は `Limit`、ほかは引数のエラー）。
 fn apply_error(issues: Issues) -> EngineError {
     if issues.0.iter().any(|i| i.code == IssueCode::TooLarge) {
         EngineError::Limit("出力が大きすぎます".into())
@@ -148,7 +148,7 @@ fn canvas(rect: IRect, fill: Option<[u8; 4]>) -> CanvasParams {
     CanvasParams { rect, fill }
 }
 
-/// 入力の大きさが決まっていれば、新しいキャンバス（範囲・プレビューの段の計算に使う。上限は見ない）。
+/// 入力の大きさが決まっていれば、新しいキャンバス（範囲・プレビューのレベルの計算に使う。上限は見ない）。
 fn exact_rect(p: &FitCanvasParams, inputs: &[Shape]) -> Option<IRect> {
     let s = inputs.first().and_then(exact_image_size)?;
     rect_for(p, u64::from(s.w), u64::from(s.h), u64::MAX).ok()
@@ -252,7 +252,7 @@ impl Op for FitCanvas {
         let noise = |w, h, fmt, seed| InputGen::Noise { w, h, fmt, seed };
         let px = CanvasLength::Px;
         vec![
-            // 7×5 を 10×8 の中央に：中身の左上は (1, 1)
+            // 7×5 を 10×8 の中央に：内容の左上は (1, 1)
             ex(
                 "center-odd-grow",
                 px(10),
@@ -401,8 +401,8 @@ impl Op for FitCanvas {
         })())
     }
 
-    // 段 10：プレビューの段。等倍の入力の大きさが決まっていれば、等倍の出力の大きさの ⌈n/2^k⌉ を画素で指す。決まって
-    // いなければ、画素の長さを ⌈n/2^k⌉ にし、ほかはそのまま。基準はそのままで、段の丸めで断らないよう切ってよいことにする。
+    // 段 10：プレビューのレベル。等倍の入力の大きさが決まっていれば、等倍の出力の大きさの ⌈n/2^k⌉ を画素で指す。決まって
+    // いなければ、画素の長さを ⌈n/2^k⌉ にし、ほかはそのまま。基準はそのままで、レベルの丸めで拒否しないよう切ってよいことにする。
     fn preview(_p: &FitCanvasParams) -> Preview {
         Preview::Scaled
     }
@@ -446,7 +446,7 @@ mod tests {
     use crate::geom::IPoint;
     use crate::limits::Limits;
 
-    /// 中身の左上（出力の座標）。
+    /// 内容の左上（出力の座標）。
     fn content_origin(p: &FitCanvasParams, w: u64, h: u64) -> IPoint {
         let r = rect_for(p, w, h, u64::MAX).unwrap();
         IPoint { x: -r.x, y: -r.y }
@@ -493,7 +493,7 @@ mod tests {
         assert_eq!((o.x, o.y), (-5, -3));
     }
 
-    /// 縮む大きさは `allowCrop` がなければ断る（どの軸か）。上限を超える・あふれる大きさも断る。
+    /// 縮む大きさは `allowCrop` がなければ拒否する（どの軸か）。上限を超える・あふれる大きさも拒否する。
     #[test]
     fn crops_and_limits() {
         let mut p = params(CanvasLength::Px(19), CanvasLength::Keep, Anchor::Center);
@@ -515,7 +515,7 @@ mod tests {
         assert!(rect_for(&p, u64::MAX, 1, u64::MAX).is_err());
     }
 
-    /// 大きさの決まらない入力：px の軸は決まった長さ、ほかは上限の長さからの上限。写し方は実行で決める。
+    /// 大きさの決まらない入力：px の軸は決まった長さ、ほかは上限の長さからの上限。写像方法は実行で決める。
     #[test]
     fn unknown_sizes_infer_bounds() {
         let limits = Limits::default();
@@ -544,7 +544,7 @@ mod tests {
             }
         );
         assert_eq!(got.space, SpaceMap::Unknown);
-        // 高さは決まっているので、縮むなら推論で断る。長い辺は両方の軸による
+        // 高さは決まっているので、縮むなら推論で拒否する。長い辺は両方の軸による
         let mut p = params(CanvasLength::Keep, CanvasLength::Px(8), Anchor::Center);
         p.allow_crop = false;
         assert!(FitCanvas::infer(&p, &input, &cx).is_err());

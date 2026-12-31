@@ -1,9 +1,9 @@
 //! Chrome DevTools Protocol の小さなクライアント（docs/decisions.md の ADR-104：chromiumoxide の代わり）。
 //!
-//! - 通り道は 127.0.0.1 の WebSocket。接続先は Chrome が自分のプロファイルに書いた `DevToolsActivePort` だけ
+//! - 通信経路は 127.0.0.1 の WebSocket。接続先は Chrome が自分のプロファイルに書いた `DevToolsActivePort` だけ
 //!   （撮影用のヘッドレスも、ログイン用の画面ありの Chrome も同じ。ADR-111）。
-//! - 1 本の通り道で、ページに `flatten` で付いたセッションへ命令を送る。イベントは読み捨てる
-//!   （読み込みの完了などは問い合わせで確かめる）。
+//! - 1 本の通信経路で、ページに `flatten` で付いたセッションへ命令を送る。イベントは読み捨てる
+//!   （読み込みの完了などは問い合わせで確認する）。
 //! - 同期の API なので、ジョブ・コマンドのスレッドからそのまま使える。
 //! - WebSocket は自作のクライアント（`capture::ws`。M16 段 9。前は tungstenite）。
 
@@ -16,10 +16,10 @@ use serde_json::{Value, json};
 use super::ws::{self, Message, WebSocket, WsError};
 use crate::{CoreError, Result};
 
-/// 1 つの命令の返事を待つ時間の上限。
+/// 1 つの命令の応答を待つ時間の上限。
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// ページへの命令（テストでは偽物に差し替える）。
+/// ページへの命令（テストではダミーに差し替える）。
 pub trait Page {
     /// 命令を送り、結果（`result`）を返す。
     fn call(&mut self, method: &str, params: Value) -> Result<Value>;
@@ -36,7 +36,7 @@ pub fn endpoint_from_port_file(text: &str) -> Option<String> {
     Some(format!("ws://127.0.0.1:{port}{path}"))
 }
 
-/// 接続先が 127.0.0.1 の ws:// か確かめ、ポートとパス（`/` から）を返す。
+/// 接続先が 127.0.0.1 の ws:// か確認し、ポートとパス（`/` から）を返す。
 fn local_endpoint(url: &str) -> Option<(u16, &str)> {
     let rest = url.strip_prefix("ws://127.0.0.1:")?;
     let (port, path) = match rest.find('/') {
@@ -46,7 +46,7 @@ fn local_endpoint(url: &str) -> Option<(u16, &str)> {
     Some((port.parse().ok()?, path))
 }
 
-/// 命令と返事の通り道。
+/// 命令と応答の通信経路。
 pub trait Transport: Send {
     /// 1 つの命令（JSON の文）を送る。
     fn send(&mut self, text: &str) -> Result<()>;
@@ -88,7 +88,7 @@ pub struct Cdp {
 }
 
 impl Cdp {
-    /// 通り道から作る。
+    /// 通信経路から作る。
     pub fn new(transport: Box<dyn Transport>, timeout: Duration) -> Self {
         Self {
             transport,
@@ -110,7 +110,7 @@ impl Cdp {
         let rng = ws::os_seeded_rng()?;
         let socket = WebSocket::connect(stream, &format!("127.0.0.1:{port}"), path, rng)
             .map_err(|e| CoreError::Tool(format!("DevTools に接続できませんでした: {e}")))?;
-        // 返事を待つあいだも区切りよく時間を確かめられるよう、読み取りは短く区切る
+        // 応答を待つあいだも区切りよく時間を確認できるよう、読み取りは短く区切る
         socket
             .get_ref()
             .set_read_timeout(Some(Duration::from_millis(250)))?;
@@ -182,7 +182,7 @@ impl Cdp {
         self.send(None, method, params)
     }
 
-    /// 命令を送り、同じ ID の返事を待つ（その間のイベントは読み捨てる）。
+    /// 命令を送り、同じ ID の応答を待つ（その間のイベントは読み捨てる）。
     fn send(&mut self, session: Option<String>, method: &str, params: Value) -> Result<Value> {
         let id = self.next_id;
         self.next_id += 1;
@@ -195,7 +195,7 @@ impl Cdp {
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Err(CoreError::Tool(format!("{method} の返事がありません")));
+                return Err(CoreError::Tool(format!("{method} の応答がありません")));
             }
             if let Some(text) = self.transport.recv(left.min(Duration::from_millis(250)))?
                 && let Some(result) = response_for(id, method, &text)?
@@ -213,7 +213,7 @@ impl Page for Cdp {
     }
 }
 
-/// 届いた文が `id` の返事なら結果を返す（エラーならエラー）。イベント・ほかの返事は None。
+/// 届いた文が `id` の応答なら結果を返す（エラーならエラー）。イベント・ほかの応答は None。
 fn response_for(id: u64, method: &str, text: &str) -> Result<Option<Value>> {
     let value: Value = serde_json::from_str(text)?;
     if value.get("id").and_then(Value::as_u64) != Some(id) {
@@ -280,7 +280,7 @@ mod tests {
         assert_eq!(err, "Page.navigate: bad");
     }
 
-    /// 本物の WebSocket で、イベントをはさんだ返事・セッションを確かめる（Chrome の代わりの小さなサーバ）。
+    /// 本物の WebSocket で、イベントをはさんだ応答・セッションを確認する（Chrome の代わりの小さなサーバ）。
     #[test]
     fn talks_to_a_devtools_like_server() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

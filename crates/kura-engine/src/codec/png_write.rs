@@ -1,4 +1,4 @@
-//! PNG・APNG の書き手（M16 段 7。`png-kura-enc/1`）。前の png クレートの書き出し（`png-rs-enc/1`）と同じメタデータの
+//! PNG・APNG のライター（M16 段 7。`png-kura-enc/1`）。前の png クレートの書き出し（`png-rs-enc/1`）と同じメタデータの
 //! 意味で、フィルタの選び方と圧縮（`zlib::Deflate`）は自作の凍結した式。
 //!
 //! チャンクの並び：IHDR・pHYs（dpi があれば。1 メートルあたりに四捨五入）・iCCP（名前 `_`、圧縮は balanced）・eXIf・acTL
@@ -6,9 +6,9 @@
 //! （キーと値が ASCII なら tEXt、ほかは圧縮しない iTXt。tEXt をキーの順に、続けて iTXt をキーの順に。キーは Latin-1 で
 //! 1〜79 バイト）・画像（フレームの列では fcTL と
 //! IDAT・fdAT。既定の画像が最初のフレーム、dispose NONE・blend SOURCE）・IEND。
-//! 画像のデータは [`IDAT_MAX`] バイトずつのチャンクに分ける（zlib の流れを先頭から切るので、渡す切れ目によらない）。
+//! 画像のデータは [`IDAT_MAX`] バイトずつのチャンクに分ける（zlib のストリームを先頭から切るので、渡す切れ目によらない）。
 //!
-//! フィルタ（行ごと）：Indexed8 以外は None・Sub・Up・Avg・Paeth のうち、フィルタを当てたバイトを符号つきとみた絶対値の
+//! フィルタ（行ごと）：Indexed8 以外は None・Sub・Up・Avg・Paeth のうち、フィルタを適用したバイトを符号つきとみた絶対値の
 //! 和が最も小さいもの（同じなら先のもの）。
 
 use std::collections::BTreeMap;
@@ -20,21 +20,21 @@ use crate::geom::IRect;
 use crate::monitor::Monitor;
 use crate::value::{ImageMeta, PixelFormat, Raster, Value};
 
-/// 書き出しの約束の版（書くバイト列が変わる変更は上げる。§9.1）。
+/// 書き出しの規約のバージョン（書くバイト列が変わる変更は上げる。§9.1）。
 pub(crate) const ENC_ID: &str = "png-kura-enc/1";
 
-/// 画像のデータのチャンクの大きさ（fdAT は番号の 4 バイトを除いた分）。
+/// 画像のデータのチャンクの大きさ（fdAT は番号の 4 バイトを除いた長さ）。
 pub(crate) const IDAT_MAX: usize = 1 << 20;
 /// PNG の 4 バイトの整数の上限（2³¹ − 1）。
 const PNG_INT_MAX: u32 = 0x7FFF_FFFF;
 
-/// 一度に読む行の帯のバイト数の目安。
+/// 一度に読む行のバンドのバイト数の目安。
 const BAND_BYTES: usize = 256 * 1024;
 
-/// 1 フレーム（幅 `width`・高さ `height`・画素 `bpp` バイト）を書く作業領域の上限（バイト）：読む行の帯（[`BAND_BYTES`] か
+/// 1 フレーム（幅 `width`・高さ `height`・画素 `bpp` バイト）を書く作業領域の上限（バイト）：読む行のバンド（[`BAND_BYTES`] か
 /// 1 行。高さまで）、上の行と試す行・よい行（3 行）、圧縮器（`Deflate::held_bytes`）、チャンクに書くのを待つ圧縮した
-/// バイト（[`IDAT_MAX`] 未満と、1 つの帯で閉じるブロック・帯の分か、フレームの全部。容量は倍々に伸びるので 2 倍）。
-/// 値の大きさによらず、幅に比例する分と定まった分だけ。メタデータ（ICC を圧縮した写し・iCCP の圧縮器。`max_meta_bytes`
+/// バイト（[`IDAT_MAX`] 未満と、1 つのバンドで閉じるブロック・バンドの分か、フレームの全部。容量は倍々に伸びるので 2 倍）。
+/// 値の大きさによらず、幅に比例する量と定まった範囲だけ。メタデータ（ICC を圧縮したコピー・iCCP の圧縮器。`max_meta_bytes`
 /// まで）は形からはわからないので数えない（前の png クレートの書き出しも同じ）。
 pub(crate) fn work_bytes(level: Level, width: u64, height: u64, bpp: u64) -> u64 {
     let row = width.saturating_mul(bpp);
@@ -55,7 +55,7 @@ fn enc_err(message: impl Into<String>) -> EngineError {
     }
 }
 
-/// チャンクを書く（長さ・種類・中身・CRC）。書いたバイト数を数える。
+/// チャンクを書く（長さ・種類・内容・CRC）。書いたバイト数を数える。
 struct Out<'a> {
     w: &'a mut dyn Write,
     count: u64,
@@ -68,7 +68,7 @@ impl Out<'_> {
         Ok(())
     }
 
-    /// 中身を `parts` の継ぎで書く。
+    /// 内容を `parts` の継ぎで書く。
     fn chunk(&mut self, kind: &[u8; 4], parts: &[&[u8]]) -> Result<(), EngineError> {
         let len: usize = parts.iter().map(|p| p.len()).sum();
         let len = u32::try_from(len)
@@ -140,7 +140,7 @@ pub(crate) fn delay_fraction(ms: u32) -> (u16, u16) {
     }
 }
 
-/// 書く PNG の中身（[`encode`] と、アンカーの入れ物 `codec::anchor` が組む）。
+/// 書く PNG の内容（[`encode`] と、アンカーのコンテナ `codec::anchor` が組む）。
 pub(crate) struct Spec<'a> {
     /// フレームと表示時間（ms）。どれも同じ大きさ・形式。
     pub frames: Vec<(&'a Raster, u32)>,
@@ -150,7 +150,7 @@ pub(crate) struct Spec<'a> {
     pub icc: Option<&'a [u8]>,
     pub exif: Option<&'a [u8]>,
     pub text: Option<&'a BTreeMap<String, String>>,
-    /// テキストのあと・画像の前に足す私用のチャンク（種類と中身）。
+    /// テキストのあと・画像の前に足す私用のチャンク（種類と内容）。
     pub private: &'a [([u8; 4], &'a [u8])],
     /// 表示時間（ms）→ fcTL の分数。
     pub delay: fn(u32) -> (u16, u16),
@@ -170,7 +170,7 @@ pub(crate) fn encode(
         Value::Frames(fr) if fr.is_full() => (
             fr.frames().iter().map(|f| (&f.px, f.duration_ms)).collect(),
             &fr.meta,
-            // acTL の繰り返しは PNG の整数（2³¹ − 1 まで。超える値は詰める。前の書き手はそのまま書き、読めないファイルに
+            // acTL の繰り返しは PNG の整数（2³¹ − 1 まで。超える値は詰める。前のライターはそのまま書き、読めないファイルに
             // なっていた）
             Some(fr.loop_count.min(PNG_INT_MAX)),
         ),
@@ -216,8 +216,8 @@ pub(crate) fn write(
             return Err(enc_err("フレームの大きさと形式はそろえてください"));
         }
     }
-    // テキストのチャンクを先に組む（書けないキーなら何も書かずに断る）。tEXt をキーの順に、続けて iTXt をキーの順に
-    // 中身は写さず、チャンクを書くときにキーの前置きと値を継ぐ
+    // テキストのチャンクを先に組む（書けないキーなら何も書かずに拒否する）。tEXt をキーの順に、続けて iTXt をキーの順に
+    // 内容はコピーせず、チャンクを書くときにキーの前置きと値を継ぐ
     let mut texts: Vec<(&[u8; 4], Vec<u8>, &str)> = Vec::new();
     let mut itxts: Vec<(&[u8; 4], Vec<u8>, &str)> = Vec::new();
     for (k, v) in spec.text.into_iter().flatten() {
@@ -327,7 +327,7 @@ pub(crate) fn write(
     Ok(out.count)
 }
 
-/// 1 枚の画素を、フィルタを当てて圧縮し、IDAT（`fdat` なら番号つきの fdAT）のチャンクに書く。
+/// 1 枚の画素を、フィルタを適用して圧縮し、IDAT（`fdat` なら番号つきの fdAT）のチャンクに書く。
 #[allow(clippy::too_many_arguments)]
 fn write_image(
     px: &Raster,
@@ -346,7 +346,7 @@ fn write_image(
     let mut band = try_zeroed(row_len * band_rows as usize)?;
     let mut prev = try_zeroed(row_len)?;
     let mut filt = Filters::new(row_len)?;
-    // パレットの画像はフィルタを当てない（番号は値の近さを表さない）
+    // パレットの画像はフィルタを適用しない（番号は値の近さを表さない）
     let indexed = px.format() == PixelFormat::Indexed8;
     let mut z = Deflate::with_hint(level, (row_len as u64 + 1) * u64::from(height));
     let mut emit = |z: &mut Deflate, out: &mut Out<'_>, all: bool| -> Result<(), EngineError> {
@@ -413,7 +413,7 @@ fn try_zeroed(n: usize) -> Result<Vec<u8>, EngineError> {
     Ok(v)
 }
 
-/// フィルタを当てる行の領域（試す行と、今までで最もよい行）。
+/// フィルタを適用する行の領域（試す行と、今までで最もよい行）。
 struct Filters {
     trial: Vec<u8>,
     best: Vec<u8>,
@@ -427,7 +427,7 @@ impl Filters {
         })
     }
 
-    /// 行 `cur`（上の行 `prev`）に最もよいフィルタを選び、その番号と当てた行を返す。
+    /// 行 `cur`（上の行 `prev`）に最もよいフィルタを選び、その番号と適用した行を返す。
     fn choose<'a>(&'a mut self, cur: &'a [u8], prev: &[u8], bpp: usize) -> (u8, &'a [u8]) {
         let mut best_kind = 0u8;
         let mut best_cost = cost(cur);
@@ -459,7 +459,7 @@ fn mag(b: u8) -> u32 {
     u32::from((b as i8).unsigned_abs())
 }
 
-/// フィルタを当てたバイトを符号つきとみた絶対値の和。
+/// フィルタを適用したバイトを符号つきとみた絶対値の和。
 fn cost(row: &[u8]) -> u64 {
     let mut sum = 0u64;
     let (chunks, rest) = row.as_chunks::<64>();
@@ -487,8 +487,8 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
     if m <= pc { v } else { c }
 }
 
-/// 32 バイトずつ当てる（固定の長さの配列にして境界の確かめを外し、ベクトル化させる）。`f` は 1 バイトの式で、
-/// 引数は今・左・上・左上のバイト。当てた値の絶対値の和を返す。
+/// 32 バイトずつ適用する（固定の長さの配列にして境界の確認を外し、ベクトル化させる）。`f` は 1 バイトの式で、
+/// 引数は今・左・上・左上のバイト。適用した値の絶対値の和を返す。
 #[inline(always)]
 fn apply_rows(
     out: &mut [u8],
@@ -522,7 +522,7 @@ fn apply_rows(
     sum
 }
 
-/// フィルタ `kind`（1〜4）を当てて `out` に書き、当てたバイトの絶対値の和を返す。
+/// フィルタ `kind`（1〜4）を適用して `out` に書き、適用したバイトの絶対値の和を返す。
 fn apply(kind: u8, cur: &[u8], prev: &[u8], bpp: usize, out: &mut [u8]) -> u64 {
     let n = cur.len();
     let bpp = bpp.min(n);

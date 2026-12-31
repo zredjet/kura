@@ -35,7 +35,7 @@
   user-select: text;
 }
 
-/* 値の下の補足（自動の判定・標本の位置）：11px tertiary */
+/* 値の下の補足（自動の判定・サンプルの位置）：11px tertiary */
 .sub {
   display: block;
   margin-top: var(--space-0-5);
@@ -87,7 +87,7 @@
   box-shadow: var(--focus-ring);
 }
 
-/* 描けない拡張（Draco・meshopt・スキン）：--warning の印と文字 */
+/* 描けない拡張（Draco・meshopt・スキン）：--warning のマークと文字 */
 .warning {
   display: flex;
   align-items: center;
@@ -99,7 +99,7 @@
   flex: none;
 }
 
-/* ===== 波形（高さ --h-waveform、幅いっぱい。呼ぶ側の className が勝つよう :where で詳細度を 0 にする）===== */
+/* ===== 波形（高さ --h-waveform、幅いっぱい。呼ぶ側の className が優先されるよう :where で詳細度を 0 にする）===== */
 
 :where(.waveform) {
   display: block;
@@ -424,7 +424,7 @@
   gap: var(--space-2);
 }
 
-/* 「推定を使う（16 × 16）」の副ボタン：入力の上に、左に寄せて中身の幅で */
+/* 「推定を使う（16 × 16）」の副ボタン：入力の上に、左に寄せて内容の幅で */
 .estimate {
   align-self: flex-start;
 }

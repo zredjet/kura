@@ -1,12 +1,12 @@
 /**
- * 右パネルの操作を Rust へ送る手に振り分ける（純粋な関数。docs/editing.md §12.12「まとめ方に時刻を使わない」）。
+ * 右パネルの操作を Rust へ送る編集操作に振り分ける（純粋な関数。docs/editing.md §12.12「まとめ方に時刻を使わない」）。
  *
- * | 操作 | 手 |
+ * | 操作 | 編集操作 |
  * |---|---|
  * | スライダー・ハンドルのドラッグの途中 | `preview`（履歴に入らない。前の仮の値は捨てる） |
  * | ドラッグを離した | `commitPreview{step}` |
  * | ドラッグを esc でやめた | `cancelPreview` |
- * | キーボードの矢印・数の入力・色を選ぶ部品のつまみと 16 進 | `commit{merge}`（同じ引数を続けて変える手を 1 手にまとめる） |
+ * | キーボードの矢印・数の入力・色を選ぶ部品のつまみと 16 進 | `commit{merge}`（同じ引数を続けて変える編集操作を 1 操作にまとめる） |
  * | Enter・欄を離れた・色を選ぶ部品を閉じた | `seal`（まとめを閉じる） |
  * | スイッチ・セグメント・選択・「指定する」 | `commit{step}` |
  */
@@ -22,12 +22,12 @@ export type ParamGesture =
   | { kind: 'set'; value: JsonValue }
   | { kind: 'seal' };
 
-/** 引数 1 つを替える手。 */
+/** 引数 1 つを替える編集操作。 */
 export function setParamEdit(node: number, key: string, value: JsonValue): EditDto {
   return { type: 'setParam', node, key, value };
 }
 
-/** 引数の欄の操作を手にする。 */
+/** 引数の欄の操作を編集操作にする。 */
 export function paramSteps(node: number, key: string, g: ParamGesture): EditStepDto[] {
   switch (g.kind) {
     case 'drag':
@@ -71,7 +71,7 @@ export function paramsSteps(
   }
 }
 
-/** 1 手で確定する。 */
+/** 1 操作で確定する。 */
 export function commitStep(edit: EditDto): EditStepDto {
   return { type: 'commit', edit, mode: 'step' };
 }
@@ -86,7 +86,7 @@ export function removeSteps(node: number): EditStepDto[] {
   return [commitStep({ type: 'removeNode', node })];
 }
 
-/** ノードを `to` 番目へ動かす（範囲の外なら手はない）。 */
+/** ノードを `to` 番目へ動かす（範囲の外なら編集操作はない）。 */
 export function moveSteps(order: readonly number[], node: number, delta: number): EditStepDto[] {
   const from = order.indexOf(node);
   const to = from + delta;
@@ -94,24 +94,24 @@ export function moveSteps(order: readonly number[], node: number, delta: number)
   return [commitStep({ type: 'moveNode', node, to })];
 }
 
-/** ノードを指定インデックス `to` へ 1 手で動かす（ドラッグ並べ替え用。M7）。 */
+/** ノードを指定インデックス `to` へ 1 操作で動かす（ドラッグ並べ替え用。M7）。 */
 export function moveToSteps(order: readonly number[], node: number, to: number): EditStepDto[] {
   const from = order.indexOf(node);
   if (from < 0 || to < 0 || to >= order.length || to === from) return [];
   return [commitStep({ type: 'moveNode', node, to })];
 }
 
-/** ノードの引数を既定値へ 1 手で戻す（M19 段 7）。 */
+/** ノードの引数を既定値へ 1 操作で戻す（M19 段 7）。 */
 export function resetNodeSteps(node: number, params: Record<string, JsonValue>): EditStepDto[] {
   return [commitStep({ type: 'setParams', node, params })];
 }
 
-/** プリセット（レシピ）を指定位置 `at` へ 1 手で足す（M19 段 7）。 */
+/** プリセット（レシピ）を指定位置 `at` へ 1 操作で足す（M19 段 7）。 */
 export function applyPresetSteps(recipeId: number, at: number): EditStepDto[] {
   return [{ type: 'applyPreset', recipeId, at }];
 }
 
-/** ホワイトバランスのグレー点スポイトを 1 手で送る（M19 段 7）。 */
+/** ホワイトバランスのグレー点スポイトを 1 操作で送る（M19 段 7）。 */
 export function whiteBalancePickSteps(
   node: number,
   frame: number,
@@ -122,7 +122,7 @@ export function whiteBalancePickSteps(
   return [{ type: 'whiteBalancePick', node, frame, x, y, inNodeSpace }];
 }
 
-// ===== 進行中のパラメータドラッグの統一キャンセル口（M19 段 7） =====
+// ===== 進行中のパラメータドラッグの統一キャンセル関数（M19 段 7） =====
 
 /** スライダー・カーブ・レベル等の進行中ドラッグを中断する関数。 */
 let activeDragCancel: (() => void) | null = null;
@@ -133,7 +133,7 @@ export function registerParamDrag(cancel: () => void): void {
   activeDragCancel = cancel;
 }
 
-/** 登録済みのドラッグ解除口を外す（自分が登録した口だけ）。 */
+/** 登録済みのドラッグ解除口を外す（自分が登録した関数だけ）。 */
 export function unregisterParamDrag(cancel: () => void): void {
   if (activeDragCancel === cancel) activeDragCancel = null;
 }
@@ -165,7 +165,7 @@ export function addSteps(
   return [commitStep({ type: 'addNode', at, op, v, params })];
 }
 
-/** 出力の形式を替える（つなぐ先・量子化・展開は今のまま。出力がなければ手はない）。 */
+/** 出力の形式を替える（つなぐ先・量子化・展開は今のまま。出力がなければ編集操作はない）。 */
 export function outputSteps(outputs: readonly OutputSpec[], format: FormatChoice): EditStepDto[] {
   const out = outputs[0];
   if (!out) return [];

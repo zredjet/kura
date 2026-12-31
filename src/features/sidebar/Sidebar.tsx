@@ -30,9 +30,9 @@ import styles from './Sidebar.module.css';
 /** サイドバーの「キャプチャ」で開く絞り込み（キャプチャで取り込んだもの。docs/search-query.md）。 */
 export const CAPTURE_FILTER = '取得元:capture';
 
-/** 行のボタンに付ける印（↑↓ でたどるため）。 */
+/** 行のボタンに付ける識別用の属性（↑↓ でたどるため）。 */
 export const ROW_ATTR = 'data-sidebar-row';
-/** 移動するだけで即起動しないアクション行の印（Enter / Space で起動）。 */
+/** 移動するだけで即起動しないアクション行の識別用の属性（Enter / Space で起動）。 */
 export const ACTION_ATTR = 'data-sidebar-action';
 
 type LibraryKind = 'all' | 'recent' | 'unsorted' | 'untagged' | 'random' | 'trash';
@@ -61,7 +61,7 @@ function viewFor(kind: LibraryKind): ListView {
 
 /**
  * サイドバー（Sidebar.dc.html）。先頭の行にはネイティブの信号機が重なる。
- * ライブラリの切り替え・ライブラリの項目・スマートフォルダ・フォルダの木・プレイリスト。
+ * ライブラリの切り替え・ライブラリの項目・スマートフォルダ・フォルダのツリー・プレイリスト。
  * 「タグなし」の下に「タグ」（タグの一覧の画面）、いちばん下に容量と設定（M9）。レシピの下にプロジェクト（M15 段 6）。
  */
 export function Sidebar() {

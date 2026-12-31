@@ -1,9 +1,9 @@
 //! 変わった範囲の受け入れテスト（段 10。docs/editing.md §12.6・§17 の E31、ADR-154 (6)・(7)）。
 //!
-//! - inferred_delta_contains_actual：ランダムな文書にランダムな編集を当て、前後を全体で描いた差が推論の範囲に入る。
-//! - local_edits_do_not_fall_to_all：局所の編集の推論が全体に落ちない（締まり具合の見張り）。
+//! - inferred_delta_contains_actual：ランダムな文書にランダムな編集を適用し、前後を全体で描いた差が推論の範囲に入る。
+//! - local_edits_do_not_fall_to_all：局所の編集の推論が全体に落ちない（締まり具合の監視）。
 //! - incremental_equals_fresh：前の値と推論した差で継ぎはぎした値が、毎回まっさらに描いたものとタイルごとに同じ。
-//! - changed_tiles_by_identity：render_cached の報告する変わったタイルは、中身の変わったタイルを含み、推論の範囲の中にある。
+//! - changed_tiles_by_identity：render_cached の報告する変わったタイルは、内容の変わったタイルを含み、推論の範囲の中にある。
 
 // テストの補助関数は #[test] の外にあるので、テストと同じく unwrap などを許す（clippy.toml の allow-*-in-tests が届かない）
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -92,9 +92,9 @@ fn stroke(frame: u32, x: i64, y: i64, size: u8) -> PaintAction {
 }
 
 /// E31：ランダムな文書（画像・パレット・フレームの列・トリムしたフレームの列・シート・音声。音声はときどき出力を
-/// 量子化）にランダムな手（引数の引き直し・描画への追記・途中の動作の差し替え・有効の切り替え・フェードの長さ・ループ点・
-/// メタデータ・canvas の fill だけ・種だけ・構造の手（置き換え・消す・動かす・足す）、2〜3 手をまとめたもの、入力の値だけの
-/// 変更）を当て、前後を全体で描いた差の画素・標本が推論の範囲に入る。形が変われば全体。
+/// 量子化）にランダムな編集操作（引数の引き直し・描画への追記・途中の動作の差し替え・有効の切り替え・フェードの長さ・ループ点・
+/// メタデータ・canvas の fill だけ・シードだけ・構造の編集操作（置き換え・消す・動かす・足す）、2〜3 操作をまとめたもの、入力の値だけの
+/// 変更）を適用し、前後を全体で描いた差の画素・サンプルが推論の範囲に入る。形が変われば全体。
 #[test]
 fn inferred_delta_contains_actual() {
     let engine = engine();
@@ -112,7 +112,7 @@ fn inferred_delta_contains_actual() {
 }
 
 /// E31 を、段 10 の検証で推論の抜け（上流のパレットだけの変化が canvas などの後ろで画素の矩形に化ける）を
-/// 見つけた種でも回す（数の断言はしない。種ごとにスレッドを分けて回す）。
+/// 見つけたシードでも回す（数の断言はしない。シードごとにスレッドを分けて回す）。
 #[test]
 fn inferred_delta_contains_actual_on_found_seeds() {
     // テストの時間を縮めるためだけのスレッド（描画の値には効かない）
@@ -130,8 +130,8 @@ fn inferred_delta_contains_actual_on_found_seeds() {
     });
 }
 
-/// E31 の本体：種 `seed` で `cases` 個の文書を作り、編集ごとに前後を全体で描いた差が推論に入るかを確かめる。返すのは
-/// (編集の種類ごとの数, 照らした数, 全体でなかった数)。
+/// E31 の本体：シード `seed` で `cases` 個の文書を作り、編集ごとに前後を全体で描いた差が推論に入るかを確認する。返すのは
+/// (編集の種類ごとの数, 照合した数, 全体でなかった数)。
 fn infer_cases(
     engine: &Engine,
     seed: u64,
@@ -169,7 +169,7 @@ fn infer_cases(
             let area = &delta.outputs[0].1;
             check_contains(&before, &after, area).unwrap_or_else(|m| {
                 panic!(
-                    "種 {seed}・{case} {kind}: {m}\n前 {}\n後 {}\n推論 {area:?}",
+                    "シード {seed}・{case} {kind}: {m}\n前 {}\n後 {}\n推論 {area:?}",
                     json_of(&g),
                     json_of(&next)
                 )
@@ -187,7 +187,7 @@ fn infer_cases(
 
 /// パレットの変化の決まった場合（段 10 の検証）：Indexed8 の上流でパレットだけが変わる（palette.replace の引数の
 /// 変更・外す・入れる、Indexed8 への convert の引数の変更）と、後ろの canvas（広げる）・反転・最近傍の拡大の出力のパレットも
-/// 変わるので、推論は全体（入力を写した画素の矩形に絞らない）。
+/// 変わるので、推論は全体（入力を写像した画素の矩形に絞らない）。
 #[test]
 fn palette_changes_upstream_stay_all() {
     let engine = engine();
@@ -208,7 +208,7 @@ fn palette_changes_upstream_stay_all() {
 }
 
 /// 継ぎはぎの守り（段 10 の検証）：推論が小さすぎて、パレットの違う前の値を継ぎはぎしようとしても、範囲の描画が
-/// 前の値の形式・パレットの違いで断ったら、前の値なしで描き直す（誤りにしない。値は render と同じ）。
+/// 前の値の形式・パレットの違いで拒否したら、前の値なしで描き直す（エラーにしない。値は render と同じ）。
 #[test]
 fn render_area_redraws_without_a_base_of_another_palette() {
     let engine = engine();
@@ -227,7 +227,7 @@ fn render_area_redraws_without_a_base_of_another_palette() {
         if frames_of(&va)[0].1.palette() == frames_of(&vb)[0].1.palette() {
             continue;
         }
-        // 古い推論の形（入力を写した矩形だけ）を、わざと前の値の変わりうる範囲として渡す
+        // 古い推論の形（入力を写像した矩形だけ）を、わざと前の値の変わりうる範囲として渡す
         let narrow = Area::rect(0, IRect::new(0, 0, 1, 1));
         let prev = PartialValue::full(va.clone());
         let base = Base {
@@ -293,7 +293,7 @@ fn delta_handles_frames_and_inputs() {
         let delta = engine.delta(&pa, &fin, &pb, &fin).unwrap();
         let area = &delta.outputs[0].1;
         check_contains(&va, &vb, area).unwrap();
-        // 変わったのはフレーム 1 の筆の範囲だけ
+        // 変わったのはフレーム 1 のブラシの範囲だけ
         let Area::Pixels(map) = area else {
             panic!("{area:?}")
         };
@@ -324,8 +324,8 @@ fn delta_handles_frames_and_inputs() {
     }
 }
 
-/// §12.6 の「規則・段・エンジン・元が違えば全体」（段 10 の検証）：入力の値（指紋）が同じで元だけが違う（元は種と
-/// TPDF のディザに入る）・別のエンジンの計画・段の違う計画は、どのノード・出力も全体。元の違いは render_cached の報告にも出る。
+/// §12.6 の「規則・レベル・エンジン・元が違えば全体」（段 10 の検証）：入力の値（指紋）が同じで元だけが違う（元はシードと
+/// TPDF のディザに入る）・別のエンジンの計画・レベルの違う計画は、どのノード・出力も全体。元の違いは render_cached の報告にも出る。
 /// 規則の違う計画は作れない（文書の規則は 1〜RULES で、RULES は 1）。
 #[test]
 fn delta_falls_to_all_for_other_sources_engines_or_levels() {
@@ -418,7 +418,7 @@ fn delta_falls_to_all_for_other_sources_engines_or_levels() {
             .is_empty()
     );
     assert!(all_of(&engine.delta(&p1, &fin, &p2, &fin).unwrap()));
-    // 段の違う計画（等倍 → 段 1）
+    // レベルの違う計画（等倍 → レベル 1）
     let lp = engine.plan_level(&p1, 1).unwrap();
     assert_eq!(lp.plan.level(), 1, "{:?}", lp.fallback);
     assert!(all_of(&engine.delta(&p1, &fin, &lp.plan, &fin).unwrap()));
@@ -480,13 +480,13 @@ fn lifted_param_change_spans_all_frames() {
             vec![0, 1, 2],
             "{a} → {b}"
         );
-        // 入力を写した内側（5..45 × 4..34）は含まない
+        // 入力を写像した内側（5..45 × 4..34）は含まない
         assert!(!area.contains_pixel(1, 20, 15), "{a} → {b}: {area:?}");
     }
 }
 
-/// 締まり具合の見張り：描画への追記・キャンバスの fill だけの変更・フェードの長さ・メタデータ・ループ点の推論が
-/// 全体に落ちない。描画だけの文書で、推論のタイルの数が「実際に変わったタイル＋筆の範囲のタイル」を超えない。
+/// 締まり具合の監視：描画への追記・キャンバスの fill だけの変更・フェードの長さ・メタデータ・ループ点の推論が
+/// 全体に落ちない。描画だけの文書で、推論のタイルの数が「実際に変わったタイル＋ブラシの範囲のタイル」を超えない。
 #[test]
 fn local_edits_do_not_fall_to_all() {
     let engine = engine();
@@ -626,7 +626,7 @@ fn local_edits_do_not_fall_to_all() {
             "{op}"
         );
     }
-    // 描画だけの文書：推論のタイル ≤ 実際に変わったタイル＋筆の範囲のタイル
+    // 描画だけの文書：推論のタイル ≤ 実際に変わったタイル＋ブラシの範囲のタイル
     let mut r = determinism::rng(20);
     let mut actions: Vec<PaintAction> = Vec::new();
     let (fin, _) = inputs_of(&image);
@@ -676,7 +676,7 @@ fn view_tiles(v: &Value, area: &Area) -> usize {
         .sum()
 }
 
-/// 中身の変わった配信のタイル（フレームごと）。
+/// 内容の変わった配信のタイル（フレームごと）。
 fn changed_set(a: &Value, b: &Value) -> BTreeMap<u32, BTreeSet<(u32, u32)>> {
     let mut out = BTreeMap::new();
     for ((_, p, _), (f, q, _)) in frames_of(a).into_iter().zip(frames_of(b)) {
@@ -695,7 +695,7 @@ fn changed_tiles(a: &Value, b: &Value) -> usize {
     changed_set(a, b).values().map(BTreeSet::len).sum()
 }
 
-/// E4・E21・E1：編集の列の 1 手ごとに、前の値と推論した差で継ぎはぎして描いた値が、毎回まっさらに描いたものと
+/// E4・E21・E1：編集の列の 1 操作ごとに、前の値と推論した差で継ぎはぎして描いた値が、毎回まっさらに描いたものと
 /// タイルごとに同じ。警告は全体の描画の部分列で、前の値がなければ同じ（順も）。
 #[test]
 fn incremental_equals_fresh() {
@@ -772,7 +772,7 @@ fn incremental_equals_fresh() {
         }
     }
     assert!(steps > 60 && reused > 10, "{steps} {reused}");
-    // 決まった鎖（描画 → 反転 → 最近傍の拡大 → 切り抜き）への追記：毎回継ぎはぎし、共有したタイルが多い
+    // 決まったチェーン（描画 → 反転 → 最近傍の拡大 → 切り抜き）への追記：毎回継ぎはぎし、共有したタイルが多い
     let input = InputGen::Noise {
         w: 700,
         h: 520,
@@ -834,7 +834,7 @@ fn incremental_equals_fresh() {
             .unwrap();
         check_region(&got.value, &want, &Area::All).unwrap();
         assert_eq!(got.value.origin(), Origin::Patched);
-        // 1200×900 の出力は 5×4 = 20 タイル。筆 1 本で描き直すのは数枚
+        // 1200×900 の出力は 5×4 = 20 タイル。ストローク 1 本で描き直すのは数枚
         assert!(got.stats.reused_tiles >= 12, "{:?}", got.stats);
         assert!(got.value.exact().is_none());
         (plan, prev) = (next, got.value);
@@ -874,7 +874,7 @@ fn refine_reports_tiles_that_were_holes() {
 }
 
 /// E31（docs/editing.md §12.6）：render_cached の報告する変わったタイル（手元の値の Arc の同一性で絞ったもの）は、
-/// 中身の変わったタイルを含み、推論の範囲の中にある。キャッシュの上限が 0・小さくても同じ（前の出力の値はキャッシュの外で
+/// 内容の変わったタイルを含み、推論の範囲の中にある。キャッシュの上限が 0・小さくても同じ（前の出力の値はキャッシュの外で
 /// 持つ）。
 #[test]
 fn changed_tiles_by_identity() {
@@ -933,7 +933,7 @@ fn changed_tiles_by_identity() {
                 for (tx, ty) in set {
                     assert!(
                         reported.get(f).is_some_and(|t| t.contains(*tx, *ty)),
-                        "上限 {cap}：中身の変わったタイル ({tx}, {ty}) を報告していない"
+                        "上限 {cap}：内容の変わったタイル ({tx}, {ty}) を報告していない"
                     );
                 }
             }
@@ -953,7 +953,7 @@ fn changed_tiles_by_identity() {
                     "上限 {cap}：推論の外のタイルを報告した"
                 );
             }
-            // 1024² は 16 タイル。筆 1 本で変わるのは数枚だけ
+            // 1024² は 16 タイル。ストローク 1 本で変わるのは数枚だけ
             let n: usize = reported.values().map(Tiles::count).sum();
             assert!(n <= 4, "上限 {cap}：{n} 枚");
             assert!(!got.changed.meta_changed);
@@ -1055,7 +1055,7 @@ fn patched_values_are_marked() {
     let again = engine
         .render_area(&pb, &fin, &mut cache, &all, Some(&base), &NoMonitor)
         .unwrap();
-    // 何も変わっていないので、出力のノードはキャッシュに当たる（継ぎはぎもしない）
+    // 何も変わっていないので、出力のノードはキャッシュにヒットする（継ぎはぎもしない）
     assert_eq!(again.value.origin(), Origin::Exact);
     // 前の値が違う形なら継ぎはぎしない
     let small = PartialValue::full(
@@ -1096,7 +1096,7 @@ fn patched_values_are_marked() {
     assert!(got.value.exact().is_none() || got.value.origin() == Origin::Exact);
 }
 
-/// E31（`Reach::Neighborhood::forward` 結合テスト）：上流の局所編集（`paint.actions` の筆追記）が、下流の
+/// E31（`Reach::Neighborhood::forward` 結合テスト）：上流の局所編集（`paint.actions` のブラシ追記）が、下流の
 /// `filter.gaussian_blur` / `filter.unsharp_mask` を通しても全体に落ちず局所範囲に伝播し、`Engine::render_view` の
 /// 継ぎはぎ描画が全体描画とビット一致し、触れていないタイルを再利用する。
 #[test]
@@ -1166,7 +1166,7 @@ fn neighborhood_forward_propagates_and_render_view_matches_full() {
     }
 }
 
-/// E31（`Reach::Rotate::forward` 結合テスト）：上流の局所編集（`paint.actions` の筆追記）が、下流の
+/// E31（`Reach::Rotate::forward` 結合テスト）：上流の局所編集（`paint.actions` のブラシ追記）が、下流の
 /// `image.rotate`（`crop` / `keep` / `expand` × `lanczos3` / `bilinear`）を通しても局所範囲に伝播し、
 /// `Engine::render_view` の継ぎはぎ描画が全体描画とビット一致・遠方タイル再利用すること。
 /// また `crop` で入力の 4 辺に接する編集は端クランプによる波及を保守的に覆うこと。
@@ -1211,7 +1211,7 @@ fn rotate_forward_propagates_and_render_view_matches_full() {
             g
         };
 
-        // 1. 入力の 4 辺に触れない内部の筆：局所矩形（Area::Pixels）へ収まり、遠方タイルを再利用する
+        // 1. 入力の 4 辺に触れない内部のブラシ：局所矩形（Area::Pixels）へ収まり、遠方タイルを再利用する
         let ga = doc(vec![stroke(0, 120, 120, 4)]);
         let gb = doc(vec![stroke(0, 120, 120, 4), stroke(0, 160, 160, 4)]);
         let (pa, pb) = (
@@ -1246,7 +1246,7 @@ fn rotate_forward_propagates_and_render_view_matches_full() {
         check_region(second.view.value(), &vb, &Area::All)
             .unwrap_or_else(|m| panic!("{label}: render_view が全体描画と違う：{m}"));
 
-        // 2. 入力の上辺（y = 0）に接する筆：crop では端クランプが外側の出力へ波及しうるため実差を必ず覆う
+        // 2. 入力の上辺（y = 0）に接するブラシ：crop では端クランプが外側の出力へ波及しうるため実差を必ず覆う
         let gc = doc(vec![stroke(0, 120, 120, 4), stroke(0, 300, 0, 4)]);
         let pc = compile(&engine, &gc, &image).unwrap();
         let (vc, _) = render(&engine, &pc, &image).unwrap();
@@ -1269,8 +1269,8 @@ fn rotate_forward_propagates_and_render_view_matches_full() {
     }
 }
 
-/// E31・E64：ランダムな枝分かれ DAG（`image.blank`・`layer.blend`・ダイヤモンド共有・任意 `mask`）に
-/// ランダムな編集を当て、`Engine::delta` が実差を 100% 覆い、継ぎはぎ `render_area` が `render` と一致すること。
+/// E31・E64：ランダムな分岐 DAG（`image.blank`・`layer.blend`・ダイヤモンド共有・任意 `mask`）に
+/// ランダムな編集を適用し、`Engine::delta` が実差を 100% 覆い、継ぎはぎ `render_area` が `render` と一致すること。
 #[test]
 fn inferred_delta_contains_actual_on_branching_dags() {
     let engine = engine();

@@ -1,6 +1,6 @@
 //! 聴覚の心理モデル（`lib/psy.c`。aoTuV b6.03）：マスクの曲線、aoTuV の M1〜M9、coupling・量子化・noise normalization。
 //!
-//! # 移す C（SSE でない枝。`#ifdef __SSE__` の側は移さない）
+//! # 移す C（SSE でないブランチ。`#ifdef __SSE__` の側は移さない）
 //!
 //! | 関数 | 行 | 備考 |
 //! |---|---|---|
@@ -13,17 +13,17 @@
 //! | `seed_loop` | 719–771（#else 748–760） | |
 //! | `seed_chase` | 773–932（#else 851–881・914–927） | 積み上げは n 個 |
 //! | `max_seeds` | 936–1085（#else 1053–1084） | `NEGINF = -9999.f` |
-//! | `bark_noise_hybridmp` | 3480–3638（SSE でない版） | 重み y² の累積和（float）。`w = y * y * .5`（double を含む）。`lo = b[i] >> 16`、`hi = b[i] & 0xffff`（long）。3 つのループと `fixed > 0` の 3 つのループ。`D` で割る（0 になる入力は C も同じ値を作る：NaN・∞ を入れないことは encoder.rs が保つ） |
-//! | `ntfix` | 3645–3768 | **M7**。短い窓（block_mode ≤ 1）：logmdct の山の幅（前に 3・後ろに 4 まで）で work を下げる（`tolerance` 9、n = 256 は 15、`strength` .6）。過渡（2）：work の 8 個ずつの平均（double）の山の前後 3 組を下げる。下げる量は `min(ntfix_noiseoffset, noiseoffset[1] + |noiseoffset[1][0]|)` まで。作業領域 temp・inmod は 256 個の 0 から（C の alloca と memset） |
+//! | `bark_noise_hybridmp` | 3480–3638（SSE でないバージョン） | 重み y² の累積和（float）。`w = y * y * .5`（double を含む）。`lo = b[i] >> 16`、`hi = b[i] & 0xffff`（long）。3 つのループと `fixed > 0` の 3 つのループ。`D` で割る（0 になる入力は C も同じ値を作る：NaN・∞ を入れないことは encoder.rs が保つ） |
+//! | `ntfix` | 3645–3768 | **M7**。短い窓（block_mode ≤ 1）：logmdct のピークの幅（前に 3・後ろに 4 まで）で work を下げる（`tolerance` 9、n = 256 は 15、`strength` .6）。過渡（2）：work の 8 個ずつの平均（double）のピークの前後 3 組を下げる。下げる量は `min(ntfix_noiseoffset, noiseoffset[1] + |noiseoffset[1][0]|)` まで。作業領域 temp・inmod は 256 個の 0 から（C の alloca と memset） |
 //! | `_vp_noisemask` | 3770–4074 | `bark_noise_hybridmp(n, bark, logmdct, logmask, 140., -1)`、`work = logmdct - logmask`、2 回目は `0.` と `noisewindowfixed`、`work = logmdct - work`、M7 の `ntfix`（3875）。compander（3878–3889・4006–4012）：`int dB = logmask[i]+.5` を 0〜39、`epeak[i] = work[i] + stn_compand[dB]`（`vorbis_tables::STN_COMPAND`）、`logmask[i] = work[i] + noisecompand[dB]`。**M5**（`noise_compand_level > 0` なら `n33p` まで `noisecompand_high` との間を補間）。npeak を 0 に（4016）。**M2**（4018–4026：poste > 0 なら min_nn_lp までのマスクを下げ npeak を −1）、**M8**（4034–4053：npeak を 0〜1）、**M9**（4060–4073：長い窓・過渡で tonecomp_endp まで、logmdct と lastmdct の差を epeak に。残りは 0） |
 //! | `_vp_tonemask` | 4076–4142（#else 4125–4136） | `att = local_specmax + ath_adjatt`、下限 `ath_maxatt`、`logmask = ath + att`、`seed_loop`・`max_seeds` |
 //! | `set_m3p` | 4148–4272 | **M3 PRE**。26 kHz 以上の impulse のブロック（n = 128・256）：前も impulse なら tempmdct を 5（256 は 10）下げて引き継ぎ、そうでなければ lastmdct − 5（10）から作り直す。noise_rate・noise_center・tone_rate を lW_no・impadnum から。`freq_bfn128`・`freq_bfn256`（`vorbis_tables`）で tempmdct を広げる（`+= 5./(float)fb` は double） |
-//! | `_vp_offset_and_mix` | 4274–4502 | VBR は `offset_select = 1`・`bit_managed = 0`。`hsrate = rate >= 26000`。**M5** の `low_compand`（4310–4312。`*= (toneatt-25.)` は double）、**M3**（`set_m3p` 4314–4317、本体 4339–4400：lastmdct・tempmdct と比べてマスクを下げ、tempmdct を上書きし、npeak を直す）、**M4**（4303–4308・4319–4331・4412–4423）、**M1**（4434–4459：`m1_de = 1.0-((val-m1_coeffi)*0.005*m_val)` は double で計算して float に、`mdct[i] *= m1_de`）、**M3 SET lastmdct**（4461–4501。[`m3_set_lastmdct`]） |
+//! | `_vp_offset_and_mix` | 4274–4502 | VBR は `offset_select = 1`・`bit_managed = 0`。`hsrate = rate >= 26000`。**M5** の `low_compand`（4310–4312。`*= (toneatt-25.)` は double）、**M3**（`set_m3p` 4314–4317、本体 4339–4400：lastmdct・tempmdct と比べてマスクを下げ、tempmdct を上書きし、npeak を修正する）、**M4**（4303–4308・4319–4331・4412–4423）、**M1**（4434–4459：`m1_de = 1.0-((val-m1_coeffi)*0.005*m_val)` は double で計算して float に、`mdct[i] *= m1_de`）、**M3 SET lastmdct**（4461–4501。[`m3_set_lastmdct`]） |
 //! | `_vp_ampmax_decay` | 4504–4515 | `secs = (float)n/rate`、`amp += secs*ampmax_att_per_sec`、下限 −9999 |
-//! | `flag_lossless` | 4584–4624 | `res[j] = mdct[j]/floor[j]`、3 値の印（1 lossless・0 point・−1 保留）。`point1 -= enpeak[j]`（M9 の epeak） |
+//! | `flag_lossless` | 4584–4624 | `res[j] = mdct[j]/floor[j]`、3 値のフラグ（1 lossless・0 point・−1 保留）。`point1 -= enpeak[j]`（M9 の epeak） |
 //! | `lossless_coupling`・`lossless_couplingf` | 4626–4658 | square polar（int と float） |
 //! | `min_indemnity_dipole_hypot` | 4660–4673 | aoTuV の hypot（`thnor = 0.94`。移す） |
-//! | `ssort` | 4709–4726 | 部分的な選択ソート（**そのまま写す**。`sort` に置き換えない。mod.rs の規則 8） |
+//! | `ssort` | 4709–4726 | 部分的な選択ソート（**そのまま移植する**。`sort` に置き換えない。mod.rs の規則 8） |
 //! | `noise_normalize` | 4732–4854 | `acc = 0` から（4742）。`rint`・`sqrt`・`unitnorm`。`acc += acc*nepeak*nepeak`（M8 の npeak）、`nepeak < -0.5`（M2・M3 の −1）なら noise normalization をしない |
 //! | `_vp_couple_quantize_normalize` | 4858–5142 | partition ごと：floor（`vorbis_tables::FLOOR1_FROMDB_LOOKUP`。psy.c:4517 の表は floor1.c の表と同じ値）、`flag_lossless`、チャンネルごとの noise normalization、coupling（**M6** 5007–5047、lossless 5052–5063、point 5064–5111 と aoTuV の hypot）、point の partition の再 normalization、lowpassr より上を 0、nonzero を組で立てる |
 //! | `lb_loudnoise_fix` | 5144–5180 | **M5**。48/44.1/32 kHz（m_val ≥ .5）の q3 未満（normal_thresh ≤ .45）だけ。過渡と長いブロックの境（2↔3）で `n25p`〜`n75p` の logmdct の和（double。−130 で下を止める）÷ n から 0〜1（−1 は使わない）。ほかのブロックは前の値をそのまま返す。mapping0 の段 2 が呼ぶ |
@@ -31,28 +31,28 @@
 //! # 移植で決めたこと
 //!
 //! - `toOC`・`fromOC`・`toBARK`・`unitnorm`（scales.h）は scales.rs の関数（[`to_oc`]・[`from_oc`]・[`to_bark_long`]・
-//!   [`unitnorm`]）を使う。段 7 の移植ではこのファイルの中に同じ式の写しを置いていたが、結合のときに寄せた（照合の look の表・
-//!   ブロックの値・ストリーム全体がビットで変わらないことを確かめた）。
-//! - C の式の `double` の定数を `float` に入れる所（`p->m_val = .93;`・`mp->noise_rate = 0.3;` など）は [`d2f`] で double から
+//!   [`unitnorm`]）を使う。段 7 の移植ではこのファイルの中に同じ式のコピーを置いていたが、結合のときに寄せた（照合の look の表・
+//!   ブロックの値・ストリーム全体がビットで変わらないことを確認した）。
+//! - C の式の `double` の定数を `float` に入れる場所（`p->m_val = .93;`・`mp->noise_rate = 0.3;` など）は [`d2f`] で double から
 //!   丸める（10 進から直接 f32 に丸めると、まれに 2 回の丸めの結果と違いうるため）。
 //! - C の `max`・`min` マクロ（M2・M3・M7・M8 の `min(min(poste,30.f), …)` など）は [`c_max`]・[`c_min`]（比較の形のまま）。
-//!   `if(temp<=0)continue;` のような比較の向きも変えない（NaN の扱いが同じになるように、`continue` の形のまま写す）。
+//!   `if(temp<=0)continue;` のような比較の向きも変えない（NaN の扱いが同じになるように、`continue` の形のまま移植する）。
 //! - aoTuV の M3 の状態の型：`local_mod3_psy`（psy.h:165–172）は `LocalMod3Psy`（関数の中だけ）、`local_mod4_psy` は
 //!   `_vp_offset_and_mix` の中の変数（`lp_pos` は M4 の本体で使わないので持たない）。lastmdct・tempmdct はチャンネルの領域を
 //!   引数で受け取る（C の `b->mblock + i*2048`・`b->tblock + i*256`。持ち主は mapping0.rs の `AotuvState`）。
 //! - [`m3_set_lastmdct`]（M3 SET lastmdct）と [`m3_mdctbuf_flag`] は、並列の書き出しの段 2 が lastmdct を先に進めるためにも
 //!   呼ぶ（`_vp_offset_and_mix` の最後と同じ値）。
-//! - 範囲の外の読み書き：ブロックごとの関数は、引数の長さを先に確かめ（短ければ何もしない）、look の値から作る添字は `get`
+//! - 範囲の外の読み書き：ブロックごとの関数は、引数の長さを先に確認し（短ければ何もしない）、look の値から作る添字は `get`
 //!   で読む。C が範囲の外を読むのは未定義の動き（設定のテンプレートでは起きない：`bark_noise_hybridmp` の `fixed` は 15 か 100
 //!   で `n` ≥ 64、M2・M8 の partition は `min_nn_lp` を越えても n の中、M3 の `freq_bfn` の広がりは n の中（テスト
-//!   `m3_tables_stay_in_range`）、M7 の山の探索は `tonefix_end + 4 ≤ n`）なので、そこで打ち切る。M7 の短い窓の `nxplus > n` の枝
+//!   `m3_tables_stay_in_range`）、M7 のピークの探索は `tonefix_end + 4 ≤ n`）なので、そこで打ち切る。M7 の短い窓の `nxplus > n` のブランチ
 //!   （psy.c:3672–3675）は `spectral[n]`（範囲の外）を読むので、その形では何もしない（テンプレートでは通らない）。
 //!   `_vp_couple_quantize_normalize` は `Result` なので、floor の添字（0〜255）・coupling のチャンネル・nepeak の長さが合わなければ
 //!   `EngineError::Internal`。`lowpassr > n` のとき C は `n` より先の partition でも回る（出力には効かない）が、移植はそこで止める。
 //! - C の `int` のあふれ（未定義）は、照合用（arm64）と同じく 2 の補数で回す（`wrapping_*`）。
-//! - [`couple_quantize_normalize_impl`] は coupling の前の量子化の値（ダンプの `RQPR`）を写す口を持つ（照合のテストだけが使う）。
+//! - [`couple_quantize_normalize_impl`] は coupling の前の量子化の値（ダンプの `RQPR`）をコピーする API を持つ（照合のテストだけが使う）。
 //!
-//! # 照合（テスト。`KURA_VORBIS_ORACLE` があるときだけ C と照らす）
+//! # 照合（テスト。`KURA_VORBIS_ORACLE` があるときだけ C と照合する）
 //!
 //! - (a) `oracle::setup(rate, ch, q, true)` の `look.psy`（ath・octave・bark・noiseoffset・ntfix_noiseoffset・tonecurves と導出の
 //!   スカラー：m3n・min_nn_lp・n25p・n33p・n75p ほか）と [`vp_psy_init`] がビットで一致：9 レート × 1・2 チャンネル ×
@@ -68,8 +68,8 @@
 //!
 //! # 移さないもの
 //!
-//! - SSE の枝と表（`findex` など）、`_vp_psy_clear`・`_vi_psy_free` など。
-//! - ビットレートの管理だけが通る枝（`_vp_offset_and_mix` の `offset_select` 0・2 と `bit_managed`）は C のとおり写すが、VBR は
+//! - SSE のブランチと表（`findex` など）、`_vp_psy_clear`・`_vi_psy_free` など。
+//! - ビットレートの管理だけが通るブランチ（`_vp_offset_and_mix` の `offset_select` 0・2 と `bit_managed`）は C のとおり移植するが、VBR は
 //!   通らない。
 //!
 //! # 型の対応
@@ -77,14 +77,14 @@
 //! - `vorbis_look_psy`（psy.h:99–152。SSE でない欄。`endeg_start`・`endeg_end`・`nn25pt`・`nn50pt`・`nn75pt` はどこも読まないので
 //!   持たない）→ [`VorbisLookPsy`]。`tonecurves`（`float ***`）は `Vec<Vec<Vec<f32>>>`（[P_BANDS][P_LEVELS][EHMER_MAX + 2]）、
 //!   `noiseoffset`（`float **`）は `Vec<Vec<f32>>`（[3][n]）、`ntfix_noiseoffset`（`float *`）は `Vec<f32>`（n）、`octave`・`bark`
-//!   （`long *`）は `Vec<i64>`、`m3n`（`int[4]`）は `[i32; 4]`、`vi` は `VorbisInfoPsy` の写し。
+//!   （`long *`）は `Vec<i64>`、`m3n`（`int[4]`）は `[i32; 4]`、`vi` は `VorbisInfoPsy` のコピー。
 //! - `vorbis_look_psy_global`（psy.h:90–96）→ [`VorbisLookPsyGlobal`]（`gi` は `CodecSetupInfo::psy_g_param` を引く）。
 //! - `vorbis_info_psy`・`vorbis_info_psy_global` は `vorbis_tables` の型。
 //!
 //! ライセンス：aoTuV b6.03・libvorbis・libogg の C を移したもの（Copyright (c) 2003-2021 Aoyumi、Copyright (c) 2002-2020
 //! Xiph.org Foundation）。BSD-3-Clause で、条件と免責は同じディレクトリの `LICENSE`（ADR-149）。
 
-// C の関数を 1 対 1 に写すので、添字のループを C の形のまま書く。
+// C の関数を 1 対 1 に移植するので、添字のループを C の形のまま書く。
 #![allow(clippy::needless_range_loop)]
 
 use vorbis_tables::{
@@ -319,7 +319,7 @@ fn setup_tone_curves(
         }
 
         let w = &mut workc[i];
-        // 50 dB の曲線を 30・40 dB に写す（204–207）
+        // 50 dB の曲線を 30・40 dB にコピーする（204–207）
         w[2..8].copy_from_slice(&TONEMASKS[i]);
         w[0] = TONEMASKS[i][0];
         w[1] = TONEMASKS[i][0];
@@ -753,7 +753,7 @@ fn seed_loop(p: &VorbisLookPsy, f: &[f32], flr: &[f32], seed: &mut [f32], specma
         .min(p.octave.len());
     let db_offset = p.vi.max_curve_db - specmax;
 
-    // 山の値で作業の列を満たす
+    // ピークの値で作業の列を満たす
     let mut i = 0;
     while i < n {
         let mut max = f[i];
@@ -907,7 +907,7 @@ fn max_seeds(p: &VorbisLookPsy, seed: &mut [f32], flr: &mut [f32]) {
     }
 }
 
-/// `bark_noise_hybridmp`（psy.c:3480–3638。SSE でない版）。
+/// `bark_noise_hybridmp`（psy.c:3480–3638。SSE でないバージョン）。
 fn bark_noise_hybridmp(n: i32, b: &[i64], f: &[f32], noise: &mut [f32], offset: f32, fixed: i32) {
     let Ok(nn) = usize::try_from(n) else {
         return;
@@ -1125,13 +1125,13 @@ fn bark_noise_hybridmp(n: i32, b: &[i64], f: &[f32], noise: &mut [f32], offset: 
 /// `ntfix` の作業領域の大きさ（psy.c:3657–3658 の `alloca(256*sizeof(*temp))`）。
 const NTFIX_WORK: usize = 256;
 
-/// `ntfix`（psy.c:3645–3768。aoTuV M7）：ノイズの計算でトーンの成分を低く見積もるのを直す（短い窓：山の幅で `noise` を
-/// 下げる。過渡のブロック：8 個ずつの平均の山で下げる。長いブロックは何もしない）。`spectral` は logmdct、`noise` は
+/// `ntfix`（psy.c:3645–3768。aoTuV M7）：ノイズの計算でトーンの成分を低く見積もるのを修正する（短い窓：ピークの幅で `noise` を
+/// 下げる。過渡のブロック：8 個ずつの平均のピークで下げる。長いブロックは何もしない）。`spectral` は logmdct、`noise` は
 /// `_vp_noisemask` の work（n 個）。
 ///
 /// C は作業領域 temp・inmod（256 個、0 で埋める）を読み書きする。添字は設定のテンプレートでは範囲の中（短い窓は
 /// `tonefix_end + 4 ≤ n`、過渡は `tonefix_end + 16 ≤ n` で `tonefix_end/8 < 256`）。範囲の外を読む形（C では未定義の動き。
-/// `nxplus > n` の枝の `spectral[n]` など）になるときは何もしない。
+/// `nxplus > n` のブランチの `spectral[n]` など）になるときは何もしない。
 fn ntfix(p: &VorbisLookPsy, spectral: &[f32], noise: &mut [f32], block_mode: i32) {
     let n = p.n;
     let mut nx = p.tonefix_end;
@@ -1146,7 +1146,7 @@ fn ntfix(p: &VorbisLookPsy, spectral: &[f32], noise: &mut [f32], block_mode: i32
     let (Ok(nu), Some(no1)) = (usize::try_from(n), p.noiseoffset.get(1)) else {
         return;
     };
-    // noise と表は n 個（spectral は短い窓の枝だけが読む）
+    // noise と表は n 個（spectral は短い窓のブランチだけが読む）
     let len = nu
         .min(noise.len())
         .min(no1.len())
@@ -1170,7 +1170,7 @@ fn ntfix(p: &VorbisLookPsy, spectral: &[f32], noise: &mut [f32], block_mode: i32
             nx = n;
             nxplus = n - FREQ_UNC;
         }
-        // 読む範囲：spectral・inmod は nxplus まで、山の幅は nx + 2 まで、temp・noise は nx まで
+        // 読む範囲：spectral・inmod は nxplus まで、ピークの幅は nx + 2 まで、temp・noise は nx まで
         let (Ok(nxu), Ok(nxp)) = (usize::try_from(nx), usize::try_from(nxplus)) else {
             return;
         };
@@ -1246,7 +1246,7 @@ fn ntfix(p: &VorbisLookPsy, spectral: &[f32], noise: &mut [f32], block_mode: i32
             return;
         };
         let groups = nxu.div_ceil(8);
-        // 平均は 8 × groups 個を読み、山の両側（i + 3 の 8 倍まで）を書く。temp は groups + 1 番目（0）まで読む
+        // 平均は 8 × groups 個を読み、ピークの両側（i + 3 の 8 倍まで）を書く。temp は groups + 1 番目（0）まで読む
         if groups * 8 > len || (nxu / 8 + 2) * 8 >= len || groups + 1 > NTFIX_WORK {
             return;
         }
@@ -1292,7 +1292,7 @@ fn ntfix(p: &VorbisLookPsy, spectral: &[f32], noise: &mut [f32], block_mode: i32
     // long block は何もしない
 }
 
-/// `_vp_noisemask`（psy.c:3770–4074。SSE でない枝）：ノイズのマスク（`logmask`）と、M9 の `epeak`・M2・M8 の `npeak`。
+/// `_vp_noisemask`（psy.c:3770–4074。SSE でないブランチ）：ノイズのマスク（`logmask`）と、M9 の `epeak`・M2・M8 の `npeak`。
 /// `noise_compand_level` は M5 の `lb_loudnoise_fix` の値、`lastmdct` は前のブロックまでの logmdct（M3 の SET lastmdct が
 /// 書いたもの。M9 が読む）、`poste` は M2 の `_postnoise_detection` の値、`block_mode` は 0 impulse・1 padding・2 transition・
 /// 3 long。
@@ -2255,7 +2255,7 @@ fn noise_normalize(
     // この帯域のエネルギーだけを見る古い振る舞い（4742。渡された acc は使わない）
     let mut acc = 0.0_f32;
 
-    // noise normalization をしない所でも *out は埋める
+    // noise normalization をしない部分でも *out は埋める
     let mut j = 0;
     match flags {
         None => {
@@ -2287,7 +2287,7 @@ fn noise_normalize(
     match flags {
         Some(fl) => {
             while j < len {
-                // flags[j] != 1 は lossy に coupling した要素（lossless の要素は飛ばす）
+                // flags[j] != 1 は lossy に coupling した要素（lossless の要素はスキップする）
                 if fl[j] != 1 {
                     let mut ve = q[j] / f[j];
                     if ve < 0.25 && (j as i32) >= limit.wrapping_sub(i) {
@@ -2415,7 +2415,7 @@ pub(crate) fn vp_couple_quantize_normalize(
 }
 
 /// [`vp_couple_quantize_normalize`] の本体。`pre` があれば、partition ごとのチャンネルごとの noise normalization のあと
-/// （coupling の前）の `iwork` を写す（照合用のダンプの `RQPR` と同じ値。`lowpassr` より上は触らない）。
+/// （coupling の前）の `iwork` をコピーする（照合用のダンプの `RQPR` と同じ値。`lowpassr` より上は触らない）。
 fn couple_quantize_normalize_impl(
     blobno: i32,
     g: &VorbisInfoPsyGlobal,
@@ -2495,9 +2495,9 @@ fn couple_quantize_normalize_impl(
     let mut floor = vec![vec![0.0_f32; part]; chu];
     // M6 のための residue
     let mut res = vec![vec![0.0_f32; part]; chu];
-    // raw の要素の状態の印
+    // raw の要素の状態のフラグ
     let mut flag = vec![vec![0_i32; part]; chu];
-    // 0 でない印の作業領域
+    // 0 でないフラグの作業領域
     let mut nz = vec![0_i32; chu];
     // エネルギーの過不足
     let mut acc = vec![0.0_f32; chu + steps];
@@ -2543,7 +2543,7 @@ fn couple_quantize_normalize_impl(
 
         // 下ごしらえ
         for fl in &mut flag {
-            fl.fill(0); // stereo の印を消す
+            fl.fill(0); // stereo のフラグを消す
         }
         let mut track = 0;
         for k in 0..chu {
@@ -2663,7 +2663,7 @@ fn couple_quantize_normalize_impl(
                 }
                 let ap = rp + pp;
 
-                // 結果から lossless の印を立てる
+                // 結果から lossless のフラグを立てる
                 if ap != 0 {
                     // residue の偏り（正規化）
                     residue_def /= ap as f32;
@@ -2741,7 +2741,7 @@ fn couple_quantize_normalize_impl(
                             *v = new_m;
                         }
 
-                        // 印
+                        // フラグ
                         pointflag |= 1;
                     }
                 }
@@ -2824,7 +2824,7 @@ mod tests {
         i32_list(v).try_into().unwrap()
     }
 
-    /// 前から埋め、残りは 0（C の配列の欄のうち使う所だけが JSON にある）。
+    /// 前から埋め、残りは 0（C の配列の欄のうち使う箇所だけが JSON にある）。
     fn i32_prefix<const N: usize>(v: &Value) -> [i32; N] {
         let mut out = [0; N];
         for (o, x) in out.iter_mut().zip(i32_list(v)) {
@@ -2930,7 +2930,7 @@ mod tests {
 
     // ---- 比べ方 ----
 
-    /// f32 をビットで比べる（NaN は符号・中身を問わず同じとみなす。照合用の README §8.3）。
+    /// f32 をビットで比べる（NaN は符号・内容を問わず同じとみなす。照合用の README §8.3）。
     fn same_f32(a: f32, b: f32) -> bool {
         a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
     }
@@ -2962,7 +2962,7 @@ mod tests {
     // ---- CI で回る性質のテスト（照合用の C がなくても回る） ----
 
     /// 44.1 kHz の psy（noise window は q5 の短い窓のもの）。導出のスカラーと表の先頭・末尾は照合用の
-    /// `oracle_setup 44100 2 5 --look` で確かめた値（ATH・octave・firstoc などは vi によらず、bark は noise window の
+    /// `oracle_setup 44100 2 5 --look` で確認した値（ATH・octave・firstoc などは vi によらず、bark は noise window の
     /// 4 つの値だけで決まる）。
     fn template_psy() -> VorbisInfoPsy {
         VorbisInfoPsy {
@@ -3173,7 +3173,7 @@ mod tests {
     }
 
     /// aoTuV の M2・M8・M9（44.1 kHz の長い窓）：M2 は poste > 0 で min_nn_lp までのマスクを下げて npeak を −1 に、M8 の npeak は
-    /// 0〜1、M9 の epeak は tonecomp_endp まで（前のブロックより 1 dB 以上大きい所だけ）で、そこより上は 0。
+    /// 0〜1、M9 の epeak は tonecomp_endp まで（前のブロックより 1 dB 以上大きい箇所だけ）で、そこより上は 0。
     #[test]
     fn noisemask_aotuv_m2_m8_m9() {
         let vi = VorbisInfoPsy {
@@ -3226,7 +3226,7 @@ mod tests {
         assert!(npeak2[..lp / part].iter().all(|&x| x == -1.0));
     }
 
-    /// M7（ntfix）：短い窓では山の幅でノイズを下げ、過渡では 8 個ずつの平均の山で下げる。長い窓・26 kHz 未満は変えない。
+    /// M7（ntfix）：短い窓ではピークの幅でノイズを下げ、過渡では 8 個ずつの平均のピークで下げる。長い窓・26 kHz 未満は変えない。
     #[test]
     fn ntfix_lowers_noise_at_peaks() {
         let g = template_global();
@@ -3251,7 +3251,7 @@ mod tests {
         let mut same = noise0.clone();
         ntfix(&low, &spectral, &mut same, 0);
         assert_eq!(same, noise0);
-        // 過渡：noise の 8 個ずつの平均に山があれば、その前後 3 組を下げる
+        // 過渡：noise の 8 個ずつの平均にピークがあれば、その前後 3 組を下げる
         let vi = VorbisInfoPsy {
             blockflag: 1,
             ..template_psy()
@@ -3263,7 +3263,7 @@ mod tests {
         }
         let before = noise.clone();
         ntfix(&long, &spectral, &mut noise, 2);
-        // 山は 10 組目（80〜87）。前の組（9）が前々（8）より大きくないので a = 8、b = 13 の組の頭まで（64〜104）
+        // ピークは 10 組目（80〜87）。前の組（9）が前々（8）より大きくないので a = 8、b = 13 の組の先頭まで（64〜104）
         assert!(
             noise[64..=104]
                 .iter()
@@ -3328,7 +3328,7 @@ mod tests {
         assert_eq!(postnoise_detection(&pcm[..100], 2048, 2, 0), -1.0);
     }
 
-    /// M3 SET lastmdct：短い窓は次が長ければ 8 倍、過渡は次が短ければ 8 個ずつの最小、ほかはそのまま。書かない所は前の値。
+    /// M3 SET lastmdct：短い窓は次が長ければ 8 倍、過渡は次が短ければ 8 個ずつの最小、ほかはそのまま。書かない部分は前の値。
     #[test]
     fn m3_lastmdct_update() {
         let logmdct: Vec<f32> = (0..128).map(|i| i as f32).collect();
@@ -3438,7 +3438,7 @@ mod tests {
         for i in 0..128 {
             assert_eq!(logmask[i].to_bits(), (look.ath[i] - 20.0).to_bits());
         }
-        // 大きなトーンがあれば、そのまわりのマスクが上がる（tone_abs_limit で頭を抑えない設定で）
+        // 大きなトーンがあれば、そのまわりのマスクが上がる（tone_abs_limit で先頭を抑えない設定で）
         let vi = VorbisInfoPsy {
             tone_abs_limit: 200.0,
             ..vi
@@ -3495,7 +3495,7 @@ mod tests {
         for (a, b) in m.iter().zip(&mdct) {
             assert!(a.abs() <= b.abs());
         }
-        // マスク（noisemaxsupp = −0 で頭打ち）より 250 dB 下の MDCT：1 − (267.2 × 0.005) < 0 なので 0.0001 倍
+        // マスク（noisemaxsupp = −0 で上限）より 250 dB 下の MDCT：1 − (267.2 × 0.005) < 0 なので 0.0001 倍
         let quiet = vec![-250.0_f32; 128];
         let mut m = vec![1.0_f32; 128];
         mix(&high, 1, &mut mask, &mut m, &quiet);
@@ -3543,7 +3543,7 @@ mod tests {
         }
     }
 
-    /// lossless coupling は逆の square polar で元に戻る。float の版は整数の版と同じ値。
+    /// lossless coupling は逆の square polar で元に戻る。float のバージョンは整数のバージョンと同じ値。
     #[test]
     fn lossless_coupling_round_trips() {
         for a in -40..=40 {
@@ -3551,10 +3551,14 @@ mod tests {
                 let (mut m, mut n) = (a, b);
                 lossless_coupling(&mut m, &mut n);
                 assert_eq!(inverse_polar(m, n), (a, b), "({a}, {b}) → ({m}, {n})");
-                // float の版は同じ値（(0, 0) は C と同じく (−0, −0) になる）
+                // float のバージョンは同じ値（(0, 0) は C と同じく (−0, −0) になる）
                 let (mut mf, mut nf) = (a as f32, b as f32);
                 lossless_couplingf(&mut mf, &mut nf);
-                assert_eq!((mf as i32, nf as i32), (m, n), "float の版 ({a}, {b})");
+                assert_eq!(
+                    (mf as i32, nf as i32),
+                    (m, n),
+                    "float のバージョン ({a}, {b})"
+                );
             }
         }
         let (mut mf, mut nf) = (0.0_f32, 0.0_f32);
@@ -3581,7 +3585,7 @@ mod tests {
         check(0.0, 0.0, 0.5, 0.0);
     }
 
-    /// 先頭の bthresh 個だけが大きい順に選ばれ、同じ値は先のものが勝つ（入れ替えで残りの並びが動く）。
+    /// 先頭の bthresh 個だけが大きい順に選ばれ、同じ値は先のものが優先される（入れ替えで残りの並びが動く）。
     #[test]
     fn ssort_partial_selection() {
         let q = [0.1_f32, 0.3, 0.2, 0.3, 0.05];
@@ -3673,7 +3677,7 @@ mod tests {
         assert_eq!(nonzero, vec![1]);
     }
 
-    /// 両方 0 のチャンネルは 0 のまま。片方が 0 でなければ両方 0 でないにする。範囲の外の floor・チャンネルは誤り。
+    /// 両方 0 のチャンネルは 0 のまま。片方が 0 でなければ両方 0 でないにする。範囲の外の floor・チャンネルはエラー。
     #[test]
     fn couple_quantize_nonzero_and_errors() {
         let look = couple_look(1);
@@ -3751,7 +3755,7 @@ mod tests {
         assert!(noise.iter().all(|&x| (x - 1.0).abs() < 1e-3));
     }
 
-    /// seed_chase：山の値をつなぎ、山から後ろへ linesper ＋ 1 の幅まで伸ばす。
+    /// seed_chase：ピークの値をつなぎ、ピークから後ろへ linesper ＋ 1 の幅まで伸ばす。
     #[test]
     fn seed_chase_spreads_peaks() {
         let mut seeds = vec![NEGINF; 32];
@@ -3766,7 +3770,7 @@ mod tests {
                 "{r:?}"
             );
         };
-        // C の積み上げを手でたどった値：山 −10 は 4 から 4 + 8 まで、山 −5 は 20 から 20 + 8 まで
+        // C の積み上げを手計算でたどった値：山 −10 は 4 から 4 + 8 まで、ピーク −5 は 20 から 20 + 8 まで
         v(0..=3, NEGINF);
         v(4..=12, -10.0);
         v(13..=19, NEGINF);
@@ -3774,14 +3778,14 @@ mod tests {
         v(29..=31, NEGINF);
     }
 
-    // ---- 照合（KURA_VORBIS_ORACLE があるときだけ C と照らす。なければ何もせずに通る） ----
+    // ---- 照合（KURA_VORBIS_ORACLE があるときだけ C と照合する。なければ何もせずに通る） ----
 
     const RATES: [u32; 9] = [
         8_000, 11_025, 16_000, 22_050, 32_000, 44_100, 48_000, 96_000, 192_000,
     ];
     const QS: [i32; 5] = [-1, 0, 3, 5, 10];
 
-    /// 照合のテストは重い（C を呼び、大きなダンプを読む）ので 1 つずつ回す（時間の上限を確かめるほかのテストに響かない
+    /// 照合のテストは重い（C を呼び、大きなダンプを読む）ので 1 つずつ回す（時間の上限を確認するほかのテストに響かない
     /// ように）。照合用の C がなければすぐに返るので待たない。
     fn oracle_turn() -> std::sync::MutexGuard<'static, ()> {
         static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -3931,7 +3935,7 @@ mod tests {
     }
 
     /// (b)・(c) 1 つの入力を照合用のエンコーダで書いてダンプ（レベル 2）を読み、ブロックごとに
-    /// NOIS・EPEK・NPEK・TONE・MASK・MDC1 と RQPR・RQPO・NZC を照らす。
+    /// NOIS・EPEK・NPEK・TONE・MASK・MDC1 と RQPR・RQPO・NZC を照合する。
     fn check_input(label: &str, input: &[Vec<f32>], rate: u32, q: i32, stats: &mut Stats) -> bool {
         let ch = input.len();
         let Some((_, dump)) = oracle::encode(input, rate, q, Some(2)) else {
@@ -4206,7 +4210,7 @@ mod tests {
         }
     }
 
-    /// 照合用のエンコーダの確かめの入力（`test/in/` の planar の f32。`crates/vorbis-tables/oracle/build.py` が作る）。
+    /// 照合用のエンコーダの確認の入力（`test/in/` の planar の f32。`crates/vorbis-tables/oracle/build.py` が作る）。
     /// 照合用のエンコーダがなければ None。あるのに入力がなければ止まる（何もせずに通らないように）。
     fn oracle_input(name: &str, ch: usize) -> Option<Vec<Vec<f32>>> {
         let path = oracle::root()?.join("test/in").join(name);
@@ -4223,7 +4227,7 @@ mod tests {
     }
 
     /// NaN が途中に出る入力（照合用の README §8.3：`bark_noise_hybridmp` の 0/0 が NOIS に出て、M1 で MDC1 に移り、
-    /// 量子化で `(int)rint(NaN)` に届く）。NaN は符号を問わず同じとみなして照らす。
+    /// 量子化で `(int)rint(NaN)` に届く）。NaN は符号を問わず同じとみなして照合する。
     #[test]
     fn oracle_blocks_nan_inputs() {
         let _turn = oracle_turn();

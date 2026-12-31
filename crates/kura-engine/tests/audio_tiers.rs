@@ -1,11 +1,11 @@
-//! 自作の音声の読み手の段の振る舞い（M16 段 10 で、symphonia の写しの確かめ `tests/symphonia_copies.rs` から、自作の読み手に
+//! 自作の音声のリーダーの段の振る舞い（M16 段 10 で、symphonia のコピーの確認 `tests/symphonia_copies.rs` から、自作のリーダーに
 //! かかわる部分を移した。フィクスチャの作り方は `fixtures/README.md`）。
 //!
 //! - 壊れた Vorbis が出しうる NaN：値に入れる前に `0x7fc00000` にそろえるので、読んだ値は生のビットまで arm64 と x86_64 で
-//!   同じ（f32 の WAV に書いたバイト列も）。凍結した値と照らすので、両方のターゲットで回す：
+//!   同じ（f32 の WAV に書いたバイト列も）。凍結した値と照合するので、両方のターゲットで回す：
 //!   `cargo test -p kura-engine --test suite audio_tiers::` と、同じものに `--target x86_64-apple-darwin`（Rosetta）。
-//! - 帯域の中の SBR（暗黙の HE-AAC）：固定の段の AAC の読み手（`m4a-aac-kura-dec/1`・`aac-adts-kura-dec/1`）は、HE-AAC の
-//!   ADTS・ASC に印のない m4a を断って後の段（AudioToolbox・ffmpeg）へ回す。AAC-LC は固定の段で読む（値はデコーダの
+//! - 帯域の中の SBR（暗黙の HE-AAC）：固定の段の AAC のリーダー（`m4a-aac-kura-dec/1`・`aac-adts-kura-dec/1`）は、HE-AAC の
+//!   ADTS・ASC にフラグのない m4a を拒否して後の段（AudioToolbox・ffmpeg）へ回す。AAC-LC は固定の段で読む（値はデコーダの
 //!   ゴールデンと `tests/fixtures.rs` が見る）。
 
 // テストの補助関数は #[test] の外にあるので、テストと同じく unwrap などを許す（clippy.toml の allow-*-in-tests が届かない）
@@ -56,8 +56,8 @@ fn shape_in(
     )
 }
 
-/// 自作の読み手（`ogg-vorbis-kura-dec/1`。M16 段 2）も、同じ壊れた Vorbis の NaN を `0x7fc00000` にそろえ、どのターゲットでも
-/// 凍結した値とビット単位で同じ（自作の読み手は libvorbis と同じく、この 2 本では NaN を出さない。出したときは
+/// 自作のリーダー（`ogg-vorbis-kura-dec/1`。M16 段 2）も、同じ壊れた Vorbis の NaN を `0x7fc00000` にそろえ、どのターゲットでも
+/// 凍結した値とビット単位で同じ（自作のリーダーは libvorbis と同じく、この 2 本では NaN を出さない。出したときは
 /// `common::canonical_nan` でそろえる）。
 #[test]
 fn kura_vorbis_nans_have_the_same_bits_on_every_target() {
@@ -82,7 +82,7 @@ fn kura_vorbis_nans_have_the_same_bits_on_every_target() {
     );
 }
 
-/// 識別子 `decoder` で読み、NaN の数・値のダイジェスト・生のビット・f32 の WAV のダイジェストを凍結した値と照らす。
+/// 識別子 `decoder` で読み、NaN の数・値のダイジェスト・生のビット・f32 の WAV のダイジェストを凍結した値と照合する。
 fn check_nan_bits(decoder: &str, cases: &[(&str, usize, &str, &str, &str)]) {
     for &(file, nans, value, raw, wav) in cases {
         let set = CodecSet::pinned();
@@ -129,7 +129,7 @@ fn check_nan_bits(decoder: &str, cases: &[(&str, usize, &str, &str, &str)]) {
     }
 }
 
-/// 後の段の代わり（Platform。決まった値を返す）。固定の段が断ったものがここへ回ることを確かめる。
+/// 後の段の代わり（Platform。決まった値を返す）。固定の段が拒否したものがここへ回ることを確認する。
 struct LaterTier;
 
 impl Decoder for LaterTier {
@@ -175,8 +175,8 @@ fn with_later_tier() -> CodecSet {
     set
 }
 
-/// 帯域の中だけに SBR の印がある HE-AAC（ADTS・ASC に印のない m4a）と、ASC に明示の印がある m4a を、固定の段は形の段階で
-/// 断り（`Unsupported`）、後の段が読む。直す前は、ADTS と印のない m4a を固定の段が SBR を捨てて 22,050 Hz の LC の芯
+/// 帯域の中だけに SBR のフラグがある HE-AAC（ADTS・ASC にフラグのない m4a）と、ASC に明示のフラグがある m4a を、固定の段は形の段階で
+/// 拒否し（`Unsupported`）、後の段が読む。修正する前は、ADTS とフラグのない m4a を固定の段が SBR を捨てて 22,050 Hz の LC の芯
 /// として読み、後の段（AudioToolbox・ffmpeg）に届かなかった（段 9 の検証の T5）。
 #[test]
 fn in_band_he_aac_falls_through_to_later_tiers() {
@@ -216,7 +216,7 @@ fn in_band_he_aac_falls_through_to_later_tiers() {
 }
 
 /// 先頭の 16 パケット（形を決めるときに見る数）より後で初めて SBR が出てくるもの（LC の 24 パケットのあとに HE-AAC を
-/// つないだ ADTS）：形は固定の段が LC として答えるが、読むときに全部のパケットを見て断り、半分のレートの値を返さずに
+/// つないだ ADTS）：形は固定の段が LC として応答するが、読むときに全部のパケットを見て拒否し、半分のレートの値を返さずに
 /// 後の段へ回す。
 #[test]
 fn late_sbr_is_refused_when_reading() {
@@ -244,7 +244,7 @@ fn late_sbr_is_refused_when_reading() {
     assert_eq!(stamp.codec, "test-later-dec/1");
 }
 
-/// AAC-LC（SBR の拡張のないもの）は、後の段があっても今までどおり固定の段（M16 段 4 から自作の読み手）で読む。
+/// AAC-LC（SBR の拡張のないもの）は、後の段があっても今までどおり固定の段（M16 段 4 から自作のリーダー）で読む。
 #[test]
 fn aac_lc_stays_on_the_pinned_tier() {
     let set = with_later_tier();

@@ -23,7 +23,7 @@ const vector = JSON.parse(vectorText) as {
 };
 
 describe('スペクトルの面の計算', () => {
-  it.each(vector.rates)('帯の端は Rust と同じ（$rate Hz）', ({ rate, bands }) => {
+  it.each(vector.rates)('帯域の端は Rust と同じ（$rate Hz）', ({ rate, bands }) => {
     const got = specBands(rate);
     expect(got.length).toBe(bands.length);
     got.forEach((b, k) => {
@@ -35,14 +35,14 @@ describe('スペクトルの面の計算', () => {
     });
   });
 
-  it('48 kHz は 491 帯で最後はナイキスト。0 Hz は空', () => {
+  it('48 kHz は 491 帯域で最後はナイキスト。0 Hz は空', () => {
     const b = specBands(48_000);
     expect(b.length).toBe(491);
     expect(b[b.length - 1]?.hi).toBe(24_000);
     expect(specBands(0)).toEqual([]);
   });
 
-  it('対数の軸と dB の写しは往復する', () => {
+  it('対数の軸と dB の変換は往復する', () => {
     const axis = freqAxis(48_000);
     expect(axis).toEqual({ lo: 20, hi: 24_000 });
     expect(freqToX(20, axis, 600)).toBeCloseTo(0, 9);
@@ -69,17 +69,17 @@ describe('スペクトルの面の計算', () => {
     expect(Array.from(hold)).toEqual([-30, -10, -30]);
   });
 
-  it('山：周りより 3 dB 以上高い極大のうち最も高いもの', () => {
+  it('ピーク：周りより 3 dB 以上高い極大のうち最も高いもの', () => {
     const bands = specBands(48_000);
     const db = new Float32Array(bands.length).fill(-60);
-    // 1 kHz あたりに 10 dB の山、少し上に 2 dB だけの小さな出っ張り
+    // 1 kHz あたりに 10 dB のピーク、少し上に 2 dB だけの小さな出っ張り
     const k = bands.findIndex((b) => b.center >= 1_000);
     db[k] = -50;
     db[k + 4] = -58;
     const peak = findPeak(bands, db, 1_050);
     expect(peak?.band).toBe(k);
     expect(peak?.db).toBe(-50);
-    // 平らなら山はない・遠ければ見つからない
+    // 平らならピークはない・遠ければ見つからない
     expect(findPeak(bands, new Float32Array(bands.length).fill(-60), 1_000)).toBeNull();
     expect(findPeak(bands, db, 5_000)).toBeNull();
   });

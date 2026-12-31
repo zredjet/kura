@@ -1,9 +1,9 @@
 //! 画像エディタの段 7 バックエンド機能（M19 段 7。docs/editing.md §19.7）：
 //!
 //! - B1 比較表示（[`compare_view`]）：通常表示・`EditSession` と完全に分離した読み取り専用経路。
-//! - B3 ホワイトバランス［グレー点スポイト］（[`white_balance_pick_step`]）：ノード入力を等倍サンプルし線形光逆算で 1 手反映。
-//! - B4 傾き・回転［水平を提案］（[`detect_horizon`]）：段 5 粗い段描画 → 中立灰合成 RGBX8 → 錠解放後に OS 非依存トレイトで検出。
-//! - B5 プリセット適用（[`apply_preset_step`]）：`doc::compose_at(..., KeepBase)`＋既存 `Edit::Replace`（1 手 Undo）。
+//! - B3 ホワイトバランス［グレー点スポイト］（[`white_balance_pick_step`]）：ノード入力を等倍サンプルし線形光逆算で 1 操作反映。
+//! - B4 傾き・回転［水平を提案］（[`detect_horizon`]）：段 5 粗いレベル描画 → 中立灰合成 RGBX8 → ロック解放後に OS 非依存トレイトで検出。
+//! - B5 プリセット適用（[`apply_preset_step`]）：`doc::compose_at(..., KeepBase)`＋既存 `Edit::Replace`（1 回の Undo）。
 //! - B6 ノード形式遷移・逆写像可否（[`build_node_infos`]）：`Plan::spine_space_chain` からエンジン正本で導出。
 
 use std::collections::BTreeMap;
@@ -47,11 +47,11 @@ use super::{
 use crate::edit::{HorizonSuggestion, anchors};
 use crate::library::hex;
 
-/// 水平線検出で要求する粗い段の最小長辺（docs/editing.md §19.3・§19.7）。
+/// 水平線検出で要求する粗いレベルの最小長辺（docs/editing.md §19.3・§19.7）。
 const HORIZON_MIN_LONG_EDGE: u32 = 1_024;
 /// 水平線検出（Vision `VNDetectHorizonRequest`）の最小辺長（`Horizon.swift` の 8 px 下限と揃える）。
 const HORIZON_MIN_DIM: u32 = 8;
-/// 水平線検出へ渡す RGBX8 バッファの最大辺長（段 0 フォールバック時も過大確保・16,384 px 超過を防ぐ）。
+/// 水平線検出へ渡す RGBX8 バッファの最大辺長（レベル 0 フォールバック時も過大確保・16,384 px 超過を防ぐ）。
 const HORIZON_MAX_EDGE: u32 = 2_048;
 /// 水平線検出の非縮小読み出しで 1 回に読む行数（一時バッファの上限を抑える）。
 const HORIZON_STRIP_ROWS: u32 = 64;
@@ -76,7 +76,7 @@ fn link_is_point_invertible(link: &SpaceLink) -> bool {
     if link.input.kind() != link.output.kind() {
         return false;
     }
-    // `image.trim_alpha`（PerFrame を含む）や中身依存トリミング済みフレーム列は推論時点で座標が確定しない
+    // `image.trim_alpha`（PerFrame を含む）や内容依存トリミング済みフレーム列は推論時点で座標が確定しない
     if link.op == "image.trim_alpha" {
         return false;
     }
@@ -114,7 +114,7 @@ fn link_is_point_invertible(link: &SpaceLink) -> bool {
     }
 }
 
-/// `layer.blend` ノードの `offset` が `(0, 0)` かを確かめる（非ゼロ平行移動のある将来レイヤーは同一座標空間と見なさない）。
+/// `layer.blend` ノードの `offset` が `(0, 0)` かを確認する（非ゼロ平行移動のある将来レイヤーは同一座標空間と見なさない）。
 pub(super) fn blend_offset_is_zero(snap: &Snapshot, blend_id: NodeId) -> bool {
     let Some(n) = snap.nodes().find(|n| n.id == blend_id) else {
         return false;
@@ -127,7 +127,7 @@ pub(super) fn blend_offset_is_zero(snap: &Snapshot, blend_id: NodeId) -> bool {
         .is_ok_and(|p| p.offset == kura_engine::geom::IPoint { x: 0, y: 0 })
 }
 
-/// 背骨リンク `link` がマスク付き調整ダイヤモンド（`layer.blend(prev, op(prev), …)`、`offset == [0, 0]`、
+/// メインチェーンリンク `link` がマスク付き調整ダイヤモンド（`layer.blend(prev, op(prev), …)`、`offset == [0, 0]`、
 /// かつ `op` が `SpaceMap::Identity`）なら、内包する `op` ノード ID を返す（M21 段 4。docs/editing.md §21.5）。
 fn diamond_op_of_blend(plan: &Plan, snap: &Snapshot, link: &SpaceLink) -> Option<NodeId> {
     if link.op != "layer.blend" || !blend_offset_is_zero(snap, link.node) {
@@ -148,7 +148,7 @@ fn diamond_op_of_blend(plan: &Plan, snap: &Snapshot, link: &SpaceLink) -> Option
     Some(op_id)
 }
 
-/// 背骨 `links` 上で `node_id` 自身、または `node_id` を調整枝として内包するマスク付きダイヤモンド `layer.blend` の位置を返す。
+/// メインチェーン `links` 上で `node_id` 自身、または `node_id` を調整ブランチとして内包するマスク付きダイヤモンド `layer.blend` の位置を返す。
 fn space_chain_position(
     plan: &Plan,
     snap: &Snapshot,
@@ -207,7 +207,7 @@ pub(super) fn build_node_infos(
 
 /// B1（C3）：比較対象（`Original` または `NodeInput(id)`）から最終出力までの軸平行アフィン順写像
 /// `x_out = scale_x * x_cmp + offset_x`, `y_out = scale_y * y_cmp + offset_y` を合成する。
-/// マスク付き調整ダイヤモンド内の `op` ノードも背骨 `layer.blend` と同一座標空間として透過的に扱う（M21 段 4）。
+/// マスク付き調整ダイヤモンド内の `op` ノードもメインチェーン `layer.blend` と同一座標空間として透過的に扱う（M21 段 4）。
 ///
 /// 下流に回転・反転・`image.trim_alpha`・`Image ↔ Frames` 変換・`Trimmed`/`Unknown` フレームが 1 つでもあれば `None`。
 pub(super) fn compute_compare_mapping(
@@ -317,7 +317,7 @@ fn clamp_frame_for_shape(shape: &Shape, frame: u32) -> Result<u32, EditorError> 
     }
 }
 
-/// 展開済みレイヤー文書（`Primary` に `decode.layer.is_some()` を含む、または背骨起点が 0 入力 `image.blank`）か。
+/// 展開済みレイヤー文書（`Primary` に `decode.layer.is_some()` を含む、またはメインチェーン起点が 0 入力 `image.blank`）か。
 fn is_layered_original(snap: &Snapshot, plan: &Plan, output: OutputId) -> bool {
     if snap
         .inputs()
@@ -329,7 +329,7 @@ fn is_layered_original(snap: &Snapshot, plan: &Plan, output: OutputId) -> bool {
     plan.space_chain(output).is_none() && plan.spine_space_chain(output).is_some()
 }
 
-/// 背骨起点（展開済みレイヤー文書なら `canvas_blank`、通常文書なら先頭入力）の `(幅, 高さ)` を返す。
+/// メインチェーン起点（展開済みレイヤー文書なら `canvas_blank`、通常文書なら先頭入力）の `(幅, 高さ)` を返す。
 fn spine_root_size(plan: &Plan, output: OutputId) -> Option<(u64, u64)> {
     let links = plan.spine_space_chain(output)?;
     let root_shape = if let Some(first) = links.first() {
@@ -534,7 +534,7 @@ pub fn compare_view(
     };
     let raw_mapping = compute_compare_mapping(&st.plan, st.session.current(), st.output, target);
     let mapping = if use_flat_original {
-        // 平坦合成画像の寸法と背骨キャンバス起点寸法が一致するときのみ写像を使う
+        // 平坦合成画像の寸法とメインチェーンキャンバス起点寸法が一致するときのみ写像を使う
         if spine_root_size(&st.plan, st.output) == Some(shape_size(&cmp_full)) {
             raw_mapping
         } else {
@@ -548,7 +548,7 @@ pub fn compare_view(
             frame: cmp_frame,
             rect: vp.rect.and_then(|r| inverse_compare_rect(r, m)),
             scale: if vp.scale.is_finite() && vp.scale > 0.0 {
-                // 異方性リサイズ時は拡大側の軸（大きい倍率）で段を選び、拡大軸が粗い段になってぼやけるのを防ぐ
+                // 異方性リサイズ時は拡大側の軸（大きい倍率）でレベルを選び、拡大軸が粗いレベルになってぼやけるのを防ぐ
                 vp.scale * m.scale_x.max(m.scale_y)
             } else {
                 1.0
@@ -572,7 +572,7 @@ pub fn compare_view(
         Ok(lp) => lp,
         Err(e) => {
             return Ok(CompareViewOutcome::Failed(
-                EditorError::from_engine("比較の段の計画を作れません", e).problem(),
+                EditorError::from_engine("比較のレベルの計画を作れません", e).problem(),
             ));
         }
     };
@@ -678,7 +678,7 @@ pub fn compare_view(
     }
 }
 
-/// 出力キャンバスの画素 `(x, y)` を、`node` より下流の有効な操作を逆にたどって `node` の入力 0 の画素座標へ写す。
+/// 出力キャンバスの画素 `(x, y)` を、`node` より下流の有効な操作を逆にたどって `node` の入力 0 の画素座標へ写像する。
 fn map_output_to_node_input(
     plan: &Plan,
     snap: &Snapshot,
@@ -708,7 +708,7 @@ fn map_output_to_node_input(
         if !link_is_point_invertible(link) {
             return Err(EditorError::Invalid {
                 message: format!(
-                    "後ろの操作（{}）の座標を戻せないため、入力表示で拾い直してください",
+                    "後ろの操作（{}）の座標を戻せないため、入力表示で再取得してください",
                     link.op
                 ),
                 issues: Vec::new(),
@@ -820,9 +820,9 @@ fn map_output_to_node_input(
 
 /// B3（C4・M4）：`Step::WhiteBalancePick` の実体（プール外で `&self.cancel` 監視のもと実行）。
 ///
-/// - 対象ノードの入力 0 を等倍（段 0、E23）で 1 画素サンプルする。
+/// - 対象ノードの入力 0 を等倍（レベル 0、E23）で 1 画素サンプルする。
 /// - 8bit 形式（`Indexed8` 含む）はパレット解決済みの `sample.rgba`、16bit 形式は `read_rgba(fmt, None, &sample.raw)` で
-///   線形光へ復号し、`white_balance::solve_gray_point` で `(temperature, tint)` を逆算して 1 手確定する。
+///   線形光へ復号し、`white_balance::solve_gray_point` で `(temperature, tint)` を逆算して 1 操作確定する。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn white_balance_pick_step(
     editor: &Editor,
@@ -856,7 +856,9 @@ pub(super) fn white_balance_pick_step(
         editor
             .runtime
             .preview(|e| e.compile_snapshot(&head, &head_shapes, Some(&st.plan)))
-            .map_err(|e| EditorError::from_engine("手を当てられません", EngineError::Invalid(e)))?
+            .map_err(|e| {
+                EditorError::from_engine("編集操作を適用できません", EngineError::Invalid(e))
+            })?
     };
     let in_port = head_plan
         .node_inputs(node)
@@ -903,7 +905,7 @@ pub(super) fn white_balance_pick_step(
         .preview(|e| e.spoit(&port_plan, &port_inputs, &mut st.cache, &at, mon));
     settle(st);
     let sample = sampled
-        .map_err(|e| EditorError::from_engine("色を拾えません", e))?
+        .map_err(|e| EditorError::from_engine("色を取得できません", e))?
         .ok_or_else(|| EditorError::Invalid {
             message: "画像の中の画素をクリックしてください".into(),
             issues: Vec::new(),
@@ -963,7 +965,7 @@ pub(super) fn white_balance_pick_step(
     editor
         .runtime
         .preview(|e| commit_doc_checked(e, st, edit, CommitMode::Step))
-        .map_err(|e| EditorError::from_engine("手を当てられません", e))?;
+        .map_err(|e| EditorError::from_engine("編集操作を適用できません", e))?;
     Ok(Vec::new())
 }
 
@@ -1011,8 +1013,8 @@ fn try_alloc_horizon_vec<T: Clone>(len: usize, val: T) -> Result<Vec<T>, EditorE
 
 /// B4（M5）：`image.rotate` ノードの入力 0 から水平線の補正角（時計回り正の度）を提案する。
 ///
-/// - 段 5 の `render_coarse_whole_min_short(CoarseTarget::NodeInput(node), 1024, 8, frame)` で粗い段を描き、
-///   段 0 フォールバックの大画像（`> 2048 px`）もフルサイズ一時バッファを持たず行単位の箱縮小＋中立灰合成で
+/// - 段 5 の `render_coarse_whole_min_short(CoarseTarget::NodeInput(node), 1024, 8, frame)` で粗いレベルを描き、
+///   レベル 0 フォールバックの大画像（`> 2048 px`）もフルサイズ一時バッファを持たず行単位のボックス縮小＋中立灰合成で
 ///   `8..=2048 px` の不透明 RGBX8 を作って **状態ロックを解放してから** `HorizonDetector::detect_horizon` を呼ぶ。
 /// - 短辺 `< 8` の極小・極端な細長画像は Swift を呼ばず静かに `Ok(None)` を返す。
 pub fn detect_horizon(
@@ -1127,7 +1129,7 @@ pub fn detect_horizon(
                 y0 += sh;
             }
         } else {
-            // 段 0 フォールバックの大画像（> 2048 px）は 1 行ずつ読みつつ中立灰合成＋箱縮小で <= 2048 px の RGBX8 へ詰める
+            // レベル 0 フォールバックの大画像（> 2048 px）は 1 行ずつ読みつつ中立灰合成＋ボックス縮小で <= 2048 px の RGBX8 へ詰める
             let row_bytes = (rect.w as usize)
                 .checked_mul(bpp)
                 .ok_or_else(|| EditorError::TooLarge("水平検出の画像が大きすぎます".into()))?;
@@ -1206,33 +1208,33 @@ pub(super) fn apply_preset_step(
 ) -> Result<Vec<NodeId>, EditorError> {
     if editor.recipe.is_some() {
         return Err(EditorError::Invalid {
-            message: "レシピの見本モードではプリセットを足せません".into(),
+            message: "レシピの見本モードではプリセットを追加できません".into(),
             issues: Vec::new(),
         });
     }
     let stored = super::super::recipes::get(env.library.db(), &editor.runtime, recipe_id)?;
     if let Some(problem) = stored.problem {
         return Err(EditorError::Invalid {
-            message: format!("このプリセットは当てられません：{problem}"),
+            message: format!("このプリセットは適用できません：{problem}"),
             issues: Vec::new(),
         });
     }
     let recipe = stored.recipe;
     if recipe.kind != RecipeKind::Each {
         return Err(EditorError::Invalid {
-            message: "複数の素材をまとめるレシピはプリセットとして足せません".into(),
+            message: "複数の素材をまとめるレシピはプリセットとして追加できません".into(),
             issues: Vec::new(),
         });
     }
     if recipe.is_v2() {
         return Err(EditorError::Invalid {
-            message: "ML 入力や事前解析ステップを含むレシピはプリセットとして足せません".into(),
+            message: "ML 入力や事前解析ステップを含むレシピはプリセットとして追加できません".into(),
             issues: Vec::new(),
         });
     }
     if recipe.graph.nodes.is_empty() {
         return Err(EditorError::Invalid {
-            message: "操作のないプリセットは足せません".into(),
+            message: "操作のないプリセットは追加できません".into(),
             issues: Vec::new(),
         });
     }
@@ -1245,9 +1247,9 @@ pub(super) fn apply_preset_step(
     if is_audio_doc != has_audio_op {
         return Err(EditorError::Invalid {
             message: if is_audio_doc {
-                "画像のプリセットは音声エディタには足せません".into()
+                "画像のプリセットは音声エディタには追加できません".into()
             } else {
-                "音声のプリセットは画像エディタには足せません".into()
+                "音声のプリセットは画像エディタには追加できません".into()
             },
             issues: Vec::new(),
         });
@@ -1256,12 +1258,12 @@ pub(super) fn apply_preset_step(
     let base = st.session.head().to_graph();
     let (graph, inserted) = if recipe.bindings.is_empty() {
         kura_engine::doc::compose_at(&base, &recipe.graph, at, ComposeOutput::KeepBase)
-            .map_err(|e| EditorError::from_engine("プリセットを足せません", e))?
+            .map_err(|e| EditorError::from_engine("プリセットを追加できません", e))?
     } else {
         let prefix = kura_engine::doc::backbone_prefix(&base, at)
-            .map_err(|e| EditorError::from_engine("プリセットを足せません", e))?;
+            .map_err(|e| EditorError::from_engine("プリセットを追加できません", e))?;
 
-        // C7：`base` の背骨 `at` より前で空間／時刻が変わっていれば `SettingKey::{Grid, Pivot, Loop}` を拒否する
+        // C7：`base` のメインチェーン `at` より前で空間／時刻が変わっていれば `SettingKey::{Grid, Pivot, Loop}` を拒否する
         let needs_space_id = recipe.bindings.iter().any(|b| {
             matches!(
                 b.from,
@@ -1284,13 +1286,13 @@ pub(super) fn apply_preset_step(
                 .runtime
                 .preview(|e| e.compile(&prefix, &head_shapes))
                 .map_err(|issues| EditorError::Invalid {
-                    message: "前の操作の形を確かめられません".into(),
+                    message: "前の操作の形を確認できません".into(),
                     issues: issues.0,
                 })?;
             if needs_space_id {
                 let Some(links) = prefix_plan.spine_space_chain(st.output) else {
                     return Err(EditorError::Invalid {
-                        message: "前の操作の座標の対応を確かめられないため、素材の設定に結び付けたプリセットは足せません"
+                        message: "前の操作の座標の対応を確認できないため、素材の設定に結び付けたプリセットは追加できません"
                             .into(),
                         issues: Vec::new(),
                     });
@@ -1303,7 +1305,7 @@ pub(super) fn apply_preset_step(
                 }) {
                     return Err(EditorError::Invalid {
                         message:
-                            "前の操作で座標が変わっているため、素材の設定に結び付けたプリセットは足せません"
+                            "前の操作で座標が変わっているため、素材の設定に結び付けたプリセットは追加できません"
                                 .into(),
                         issues: Vec::new(),
                     });
@@ -1312,7 +1314,7 @@ pub(super) fn apply_preset_step(
             if needs_time_id {
                 let Some(links) = prefix_plan.time_chain(st.output) else {
                     return Err(EditorError::Invalid {
-                        message: "前の操作の時刻の対応を確かめられないため、ループ点に結び付けたプリセットは足せません"
+                        message: "前の操作の時刻の対応を確認できないため、ループ点に結び付けたプリセットは追加できません"
                             .into(),
                         issues: Vec::new(),
                     });
@@ -1323,7 +1325,7 @@ pub(super) fn apply_preset_step(
                 {
                     return Err(EditorError::Invalid {
                         message:
-                            "前の操作で時刻が変わっているため、ループ点に結び付けたプリセットは足せません"
+                            "前の操作で時刻が変わっているため、ループ点に結び付けたプリセットは追加できません"
                                 .into(),
                         issues: Vec::new(),
                     });
@@ -1350,7 +1352,7 @@ pub(super) fn apply_preset_step(
             })
             .map_err(|e| match e {
                 BindError::Invalid(issues) => EditorError::Invalid {
-                    message: "この画像にはプリセットの結び付けを当てられません".into(),
+                    message: "この画像にはプリセットの結び付けを適用できません".into(),
                     issues: issues.0,
                 },
                 BindError::OutOfRange { issues, .. } => EditorError::Invalid {
@@ -1368,6 +1370,6 @@ pub(super) fn apply_preset_step(
     editor
         .runtime
         .preview(|e| commit_doc_checked(e, st, Edit::Replace { graph }, CommitMode::Step))
-        .map_err(|e| EditorError::from_engine("プリセットを足せません", e))?;
+        .map_err(|e| EditorError::from_engine("プリセットを追加できません", e))?;
     Ok(inserted)
 }

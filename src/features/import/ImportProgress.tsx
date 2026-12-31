@@ -59,7 +59,7 @@ function controlJob(id: number, action: ProgressAction): boolean {
 }
 
 /**
- * ジョブの進捗（グリッドの下中央に浮かぶカプセル。上から保存・取り込みと書き出しの順に積む）。保存のジョブはエディタを閉じたあとも
+ * ジョブの進捗（グリッドの下中央に浮かぶカプセル。上から保存・取り込みと書き出しの順に投入する）。保存のジョブはエディタを閉じたあとも
  * ここで止められる（一瞬で終わるものは出さない。`shownSaves`）。
  */
 export function ImportProgress({ raised = false }: { raised?: boolean }) {
@@ -110,7 +110,7 @@ export function ImportProgress({ raised = false }: { raised?: boolean }) {
 }
 
 /**
- * 一括のジョブのカプセル（M14 段 7）。終わったら［結果を見る］［閉じる］：飛ばした・失敗があれば閉じるまで残し、なければ少し
+ * 一括のジョブのカプセル（M14 段 7）。終わったら［結果を見る］［閉じる］：スキップした・失敗があれば閉じるまで残し、なければ少し
  * してから消す（利用者の決定 4）。
  */
 function BatchCapsule({ job }: { job: BatchJob }) {
@@ -180,7 +180,7 @@ function ImportCapsule({ job }: { job: JobProgress }) {
   );
 }
 
-/** カプセル 1 つ（印・題・一言・進捗・操作）。 */
+/** カプセル 1 つ（マーク・題・一言・進捗・操作）。 */
 function Capsule({
   label,
   icon,

@@ -2,10 +2,10 @@
 //!
 //! - 解析 `image.histogram` v1 を申告し（§11.2）、純粋関数 [`auto_white_balance_params`] で
 //!   中間ビン（8〜247）の線形光平均から `adjust.white_balance`（`K_T = 1.0`, `K_G = 0.25`）の逆算解を求め、
-//!   [`WhiteBalanceParams::raster`] と同じ表の操作で当てる。
+//!   [`WhiteBalanceParams::raster`] と同じ表の操作で適用する。
 //! - 1 枚の画像だけを受け付け（`Lift::None`）、グレー入力と `amount == 0` は常に恒等（解析を申告しない・グレーのまま保つ）。
 //!   Indexed8 はパレットのみ書き換え、形式を保つ。
-//! - プレビューの段は [`Preview::ScaledFullAnalysis`]（等倍入力で解析し、段 k の画素へ LUT を当てる）。
+//! - プレビューのレベルは [`Preview::ScaledFullAnalysis`]（等倍入力で解析し、レベル k の画素へ LUT を適用する）。
 
 use std::sync::Arc;
 
@@ -71,7 +71,7 @@ impl OpParams for AutoWhiteBalanceParams {
     }
 }
 
-/// 1 チャンネルの中間ビン（8..=247）の線形光切り詰め平均。標本数 0 または非正・非有限なら None。
+/// 1 チャンネルの中間ビン（8..=247）の線形光切り詰め平均。サンプル数 0 または非正・非有限なら None。
 fn mid_linear_mean(bins: &[u64; 256], dec: &[f32]) -> Option<f64> {
     let mut num = 0.0f64;
     let mut den = 0u128;

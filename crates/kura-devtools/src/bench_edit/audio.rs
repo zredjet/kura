@@ -1,19 +1,19 @@
-//! 音声のエディタの 1 手（M13 段 4C の F15。design-stage46.md §1.13 の devtools）：`bench edit --audio-minutes <n>`（NFR-11 の
-//! 往復の時間）と、`mem_smoke` の `audio-editor-60min`（NFR-17 のプロセスの山）が同じ道を通る。
+//! 音声のエディタの 1 操作（M13 段 4C の F15。design-stage46.md §1.13 の devtools）：`bench edit --audio-minutes <n>`（NFR-11 の
+//! 往復の時間）と、`mem_smoke` の `audio-editor-60min`（NFR-17 のプロセスのピーク）が同じ経路を通る。
 //!
 //! - 入力：n 分・48 kHz ステレオ・16 ビットの WAV（位置から決める雑音。値は丸ごと作らない）を一時の場所に書き、新しい
-//!   ライブラリにアプリと同じ取り込みのジョブで入れる（解析のジョブ（波形の段・ラウドネス・事実）が動き終えるまで待つ）。
+//!   ライブラリにアプリと同じ取り込みのジョブで入れる（解析のジョブ（波形のレベル・ラウドネス・事実）が動き終えるまで待つ）。
 //!   利用者のライブラリには触れない。
-//! - 道：kura-core の `edit::editor`（`open`・`step`・`edit_measure`・`close`）。アプリと同じエンジンの部品（アプリのコーデックの
-//!   組・プールの大きさを決めた実行の場）。画面（IPC・WebKit）は含めない。
-//! - 表示の要求：長さの 1/6 の位置（60 分なら 10 分）から 48 チャンク（区間で頼める上限 `MAX_VIEW_CHUNKS`。拡大して PCM で描く
+//! - 経路：kura-core の `edit::editor`（`open`・`step`・`edit_measure`・`close`）。アプリと同じエンジンの部品（アプリのコーデックの
+//!   組・プールの大きさを決めた実行コンテキスト）。画面（IPC・WebKit）は含めない。
+//! - 表示の要求：長さの 1/6 の位置（60 分なら 10 分）から 48 チャンク（区間で要求できる上限 `MAX_VIEW_CHUNKS`。拡大して PCM で描く
 //!   見えている区間。持ち続ける表示の値がいちばん大きい形）。短い音声（出力の値が 32 MiB 以下）は全体を描く。
-//! - 文書：trim → fade → gain → set_loop（足す手 4 つ）。測る手は 4 種：gain の引数（`SetParams`）・フェードインの終わり・
-//!   trim の終わり・ループ点（どれも `Step::Handle` の確定）。往復は「手 → 表示の区間の値」（`editor::step` が表示の値を公開して
-//!   返るまで。手の中で直す波形の段を含む）。
-//! - 裏の仕事：全体に効く手のあと、`edit_measure` でラウドネスを予約し、`work: true` の表示を続けて頼んで、波形の段と
-//!   ラウドネスが揃うまでの時間（計算の時間。フロントは手が止まって 150 ms で最初を頼み、そのあとは応えのたびに次を頼む）を測る。
-//! - 末尾にレート変換を足したあとの gain の手（`audio-editor-*-gain-resample`。区間のレート変換を毎回描き直す）も測る。NFR-11 の
+//! - 文書：trim → fade → gain → set_loop（足す編集操作 4 つ）。測る編集操作は 4 種：gain の引数（`SetParams`）・フェードインの終わり・
+//!   trim の終わり・ループ点（どれも `Step::Handle` の確定）。往復は「編集操作 → 表示の区間の値」（`editor::step` が表示の値を公開して
+//!   返るまで。編集操作の中で直す波形のレベルを含む）。
+//! - バックグラウンド処理：全体に効く編集操作のあと、`edit_measure` でラウドネスを予約し、`work: true` の表示を続けて要求して、波形のレベルと
+//!   ラウドネスが揃うまでの時間（計算の時間。フロントは操作が止まって 150 ms で最初を要求し、そのあとは応答のたびに次を要求する）を測る。
+//! - 末尾にレート変換を足したあとの gain の編集操作（`audio-editor-*-gain-resample`。区間のレート変換を毎回描き直す）も測る。NFR-11 の
 //!   対象外で、範囲外の記録（ADR-187）。
 
 use std::path::Path;
@@ -41,11 +41,11 @@ use super::{Ctx, load1};
 
 /// 入力のレート（60 分の 48 kHz ステレオ。design-stage46.md §1.13 の A18 と同じ形）。
 pub(crate) const RATE: u32 = 48_000;
-/// 区間で頼むチャンクの数（`MAX_VIEW_CHUNKS`）。
+/// 区間で要求するチャンクの数（`MAX_VIEW_CHUNKS`）。
 pub(crate) const AREA_CHUNKS: u64 = kura_core::edit::editor::audio::MAX_VIEW_CHUNKS as u64;
 const C: u64 = AUDIO_CHUNK as u64;
 
-/// エンジンの部品：プールの大きさと予算（なければ物理メモリから）を決め、コーデックはアプリの組。
+/// エンジンの部品：プールの大きさと予算（なければ物理メモリから）を決め、コーデックはアプリのコーデックセット。
 pub(crate) struct AudioFactory {
     pub preview: usize,
     pub bulk: usize,
@@ -73,7 +73,7 @@ impl EngineFactory for AudioFactory {
     }
 }
 
-/// アプリと同じ渡しもの（ImageIO のメディア・アプリのコーデックの組・耐久）で、プールの大きさと予算を決めたもの。
+/// アプリと同じ渡しもの（ImageIO のメディア・アプリのコーデックセット・耐久）で、プールの大きさと予算を決めたもの。
 pub(crate) fn services(preview: usize, bulk: usize, budget: Option<u64>) -> Services {
     Services::new(kura_mac::media_backend()).with_engine(Arc::new(AudioFactory {
         preview,
@@ -82,19 +82,19 @@ pub(crate) fn services(preview: usize, bulk: usize, budget: Option<u64>) -> Serv
     }))
 }
 
-/// 知らせを捨てる口。
+/// 通知を捨てる API。
 pub(crate) fn quiet() -> kura_core::jobs::EventSink {
     Arc::new(|_| {})
 }
 
-/// 長さ `frames`・`rate`・ステレオ・16 ビットの WAV を `path` に流して書く（標本は位置から決める xorshift の雑音で、大きさが
+/// 長さ `frames`・`rate`・ステレオ・16 ビットの WAV を `path` にストリーミングで書く（サンプルは位置から決める xorshift の雑音で、大きさが
 /// 40 秒ごとに変わる。ゲートを通るブロックと通らないブロックを混ぜる）。
 pub(crate) fn write_wav(path: &Path, rate: u32, frames: u64) -> Result<(), String> {
     write_wav_seeded(path, rate, frames, 0x9e37_79b9, 0)
 }
 
-/// [`write_wav`] の種 `seed`（0 でない）と、1 秒ごとの大きさの段を `shift` 秒ずらしたもの（M18 段 6。一括の 1,000 件を
-/// 別の中身にする）。
+/// [`write_wav`] のシード `seed`（0 でない）と、1 秒ごとの大きさの段を `shift` 秒ずらしたもの（M18 段 6。一括の 1,000 件を
+/// 別の内容にする）。
 pub(crate) fn write_wav_seeded(
     path: &Path,
     rate: u32,
@@ -177,7 +177,7 @@ pub(crate) fn viewport(frames: u64, work: bool) -> AudioViewport {
     }
 }
 
-/// 測る手の種類。
+/// 測る編集操作の種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
     Gain,
@@ -202,28 +202,30 @@ impl Kind {
     /// 表の文言。
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Gain => "gain の引数（全体に効く。波形の段は裏の仕事）",
-            Self::Fade => "フェードインの終わりのハンドル（頭の区間。波形の段は手の中で直す）",
+            Self::Gain => "gain の引数（全体に効く。波形のレベルはバックグラウンド処理）",
+            Self::Fade => {
+                "フェードインの終わりのハンドル（先頭の区間。波形のレベルは編集操作の中で直す）"
+            }
             Self::TrimEnd => "trim の終わりのハンドル（長さが変わる）",
             Self::Loop => "ループ点のハンドル（メタデータだけ）",
         }
     }
 }
 
-/// 裏の仕事が揃うまでの数。
+/// バックグラウンド処理が揃うまでの数。
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Settled {
-    /// 波形の段が揃うまで（頼んだ回数・ナノ秒）。
+    /// 波形のレベルが揃うまで（要求した回数・ナノ秒）。
     pub peaks: (u32, u64),
     /// ラウドネスが揃うまで（同じ。予約からの全体）。
     pub loudness: (u32, u64),
     /// 1 回の区切りの最大（ナノ秒）。
     pub slowest: u64,
-    /// 計り終えたか（`Ready`）。
+    /// 計測し終えたか（`Ready`）。
     pub ready: bool,
 }
 
-/// 測るあいだの数の最大（持ち続ける分・キャッシュ）。
+/// 測るあいだの数の最大（保持量・キャッシュ）。
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Held {
     pub max_extra: u64,
@@ -239,12 +241,12 @@ impl Held {
     }
 }
 
-/// 手が効いたことを確かめる表示の値。
+/// 編集操作が効いたことを確認する表示の値。
 #[derive(Debug, Clone, Copy)]
 enum Expect {
-    /// 標本が変わる（`samplesId`）。
+    /// サンプルが変わる（`samplesId`）。
     NewSamples,
-    /// フェードのノードのフェードインの終わりの印。
+    /// フェードのノードのフェードインの終わりのフラグ。
     FadeIn(NodeId, u64),
     /// 出力の長さ。
     Frames(u64),
@@ -258,7 +260,7 @@ pub(crate) struct AudioEditor<'s> {
     engine: &'s Arc<EngineServices>,
     sid: String,
     frames: u64,
-    /// 入力のレート（手の大きさの「1 秒」）。
+    /// 入力のレート（編集操作の大きさの「1 秒」）。
     rate: u64,
     vp: AudioViewport,
     /// trim・fade・gain・set_loop のノード（`setup` のあと）。
@@ -269,7 +271,7 @@ pub(crate) struct AudioEditor<'s> {
     samples: String,
     /// 開く前の予算の使用量。
     pub before: Usage,
-    /// 開くのにかかった時間（ナノ秒）と、開いたときの数（入力の源の LRU の上限がキャッシュに入る）。
+    /// 開くのにかかった時間（ナノ秒）と、開いたときの数（入力のソースの LRU の上限がキャッシュに入る）。
     pub open_ns: u64,
     pub opened: AudioCounts,
     pub held: Held,
@@ -288,7 +290,7 @@ fn shown(view: ViewOutcome) -> Result<AudioViewInfo, String> {
 }
 
 impl<'s> AudioEditor<'s> {
-    /// アイテム `item`（長さ `frames`）を、区間の表示（裏の仕事なし）で開く。
+    /// アイテム `item`（長さ `frames`）を、区間の表示（バックグラウンド処理なし）で開く。
     pub fn open(session: &'s LibrarySession, item: i64, frames: u64) -> Result<Self, String> {
         let env = EditorEnv::of(session).map_err(|e| e.to_string())?;
         let engine = session.engine().ok_or("エンジンの部品がありません")?;
@@ -336,7 +338,7 @@ impl<'s> AudioEditor<'s> {
         &self.samples
     }
 
-    /// 区間の表示の頼み（裏の仕事なし）。
+    /// 区間の表示の要求（バックグラウンド処理なし）。
     pub fn viewport(&self) -> AudioViewport {
         self.vp.clone()
     }
@@ -358,7 +360,7 @@ impl<'s> AudioEditor<'s> {
             .take_admitted_peak())
     }
 
-    /// 手を当てて表示する（往復のナノ秒と表示）。
+    /// 編集操作を適用して表示する（往復のナノ秒と表示）。
     fn apply(
         &mut self,
         steps: Vec<Step>,
@@ -366,10 +368,10 @@ impl<'s> AudioEditor<'s> {
     ) -> Result<(u64, AudioViewInfo), String> {
         let t = Instant::now();
         let out = editor::step(&self.env, &self.sid, steps, &Viewport::Audio(vp.clone()))
-            .map_err(|e| format!("手を当てられません: {e}"))?;
+            .map_err(|e| format!("編集操作を適用できません: {e}"))?;
         let ns = nanos(t);
         if let Some(r) = out.rejected {
-            return Err(format!("手を断られました: {:?}", r.problem));
+            return Err(format!("編集操作を拒否されました: {:?}", r.problem));
         }
         let info = shown(out.view)?;
         self.samples = info.samples_id.clone();
@@ -378,7 +380,7 @@ impl<'s> AudioEditor<'s> {
         Ok((ns, info))
     }
 
-    /// 文書を作る：trim（終わりは 1 秒前）→ fade（フェードイン 1 秒）→ gain（−3 dB）→ set_loop（区間の頭の 1 秒）を 1 手ずつ足す。
+    /// 文書を作る：trim（終わりは 1 秒前）→ fade（フェードイン 1 秒）→ gain（−3 dB）→ set_loop（区間の先頭の 1 秒）を 1 操作ずつ足す。
     pub fn setup(&mut self) -> Result<(), String> {
         let r = self.rate.min(self.frames / 8).max(1);
         let at = self.vp.spans[0].0;
@@ -413,9 +415,9 @@ impl<'s> AudioEditor<'s> {
                 }],
                 &Viewport::Audio(vp),
             )
-            .map_err(|e| format!("{op} を足せません: {e}"))?;
+            .map_err(|e| format!("{op} を追加できません: {e}"))?;
             if let Some(r) = out.rejected {
-                return Err(format!("{op} を足せません: {:?}", r.problem));
+                return Err(format!("{op} を追加できません: {:?}", r.problem));
             }
             let id = out
                 .created
@@ -432,7 +434,7 @@ impl<'s> AudioEditor<'s> {
     }
 
     /// 文書の末尾にレート変換を足す（M13 段 7。48 kHz は 44.1 kHz へ。相 147・タップの多い重い向き。--quick のレートは
-    /// `resample_target`）。このあとの手は、見えている区間のレート変換を毎回描き直す。
+    /// `resample_target`）。このあとの編集操作は、見えている区間のレート変換を毎回描き直す。
     pub fn add_resample(&mut self) -> Result<(), String> {
         let target: u64 = if self.rate == 48_000 {
             44_100
@@ -459,15 +461,15 @@ impl<'s> AudioEditor<'s> {
             }],
             &Viewport::Audio(vp),
         )
-        .map_err(|e| format!("audio.resample を足せません: {e}"))?;
+        .map_err(|e| format!("audio.resample を追加できません: {e}"))?;
         if let Some(r) = out.rejected {
-            return Err(format!("audio.resample を足せません: {:?}", r.problem));
+            return Err(format!("audio.resample を追加できません: {:?}", r.problem));
         }
         self.samples = shown(out.view)?.samples_id;
         Ok(())
     }
 
-    /// 文書の末尾（set_loop のあと）にイコライザ（`params`）を足す（M17 段 9）。返すのは足した手の表示（手間の大きい音声なら
+    /// 文書の末尾（set_loop のあと）にイコライザ（`params`）を足す（M17 段 9）。返すのは足した編集操作の表示（計算コストの大きい音声なら
     /// 最後に公開した rev の表示で、`solving` が付く）。
     pub fn add_eq(&mut self, params: serde_json::Value) -> Result<AudioViewInfo, String> {
         if !self.added.is_empty() {
@@ -476,8 +478,8 @@ impl<'s> AudioEditor<'s> {
         self.add_node("audio.eq", 1, params)
     }
 
-    /// 文書の末尾（set_loop と、それまでに足したノードのあと）に操作 `op`（版 `v`）を足す（M18 段 6。ダイナミクスと鎖）。
-    /// 返すのは足した手の表示。
+    /// 文書の末尾（set_loop と、それまでに足したノードのあと）に操作 `op`（バージョン `v`）を足す（M18 段 6。ダイナミクスとチェーン）。
+    /// 返すのは足した編集操作の表示。
     pub fn add_node(
         &mut self,
         op: &str,
@@ -504,9 +506,9 @@ impl<'s> AudioEditor<'s> {
             }],
             &Viewport::Audio(vp),
         )
-        .map_err(|e| format!("{op} を足せません: {e}"))?;
+        .map_err(|e| format!("{op} を追加できません: {e}"))?;
         if let Some(r) = out.rejected {
-            return Err(format!("{op} を足せません: {:?}", r.problem));
+            return Err(format!("{op} を追加できません: {:?}", r.problem));
         }
         self.added.push(
             out.created
@@ -529,12 +531,12 @@ impl<'s> AudioEditor<'s> {
             .ok_or_else(|| format!("{k} 番目のノードを足していません"))
     }
 
-    /// イコライザの引数を `params` にする手（離した手。`interacting` なし）の往復のナノ秒と表示。
+    /// イコライザの引数を `params` にする編集操作（離した編集操作。`interacting` なし）の往復のナノ秒と表示。
     pub fn eq_step(&mut self, params: serde_json::Value) -> Result<(u64, AudioViewInfo), String> {
         self.set_step(0, params)
     }
 
-    /// 足したノードの `k` 番目の引数を `params` にする手（離した手）の往復のナノ秒と表示。
+    /// 足したノードの `k` 番目の引数を `params` にする編集操作（離した編集操作）の往復のナノ秒と表示。
     pub fn set_step(
         &mut self,
         k: usize,
@@ -551,7 +553,7 @@ impl<'s> AudioEditor<'s> {
         )
     }
 
-    /// 流し解き（M17 段 3）が終わるまで `work: true` の表示を続けて頼む。返すのは 1 回ずつの往復のナノ秒（解き終えた表示を
+    /// ストリーミング求解（M17 段 3）が終わるまで `work: true` の表示を続けて要求する。返すのは 1 回ずつの往復のナノ秒（解き終えた表示を
     /// 返した回を含む）と、解き終えた表示。`mem_smoke` の 60 分のエディタだけが使う（`bench edit` は解いている間に
     /// パンも挟む `eq::solve_with_pans`）。
     #[cfg(test)]
@@ -568,12 +570,12 @@ impl<'s> AudioEditor<'s> {
                 return Ok((slices, info));
             }
             if slices.len() > 100_000 {
-                return Err("流し解きが終わりません".into());
+                return Err("ストリーミング求解が終わりません".into());
             }
         }
     }
 
-    /// 表示の頼み（区間の表示に `edit` で手を加えたもの）で、手なしの表示を 1 回頼む（スペクトルの記録）。
+    /// 表示の要求（区間の表示に `edit` で編集操作を加えたもの）で、編集操作なしの表示を 1 回要求する（スペクトルの記録）。
     pub fn view_with(
         &mut self,
         edit: impl FnOnce(&mut AudioViewport),
@@ -583,11 +585,11 @@ impl<'s> AudioEditor<'s> {
         self.apply(Vec::new(), &vp)
     }
 
-    /// 測る手の `i` 回目（回ごとに違う値）と、手が効いたことを確かめる表示の値。
+    /// 測る編集操作の `i` 回目（回ごとに違う値）と、編集操作が効いたことを確認する表示の値。
     fn step_of(&self, kind: Kind, i: usize) -> Result<(Step, Expect), String> {
         let [trim, fade, gain, set_loop] = self.nodes.ok_or("文書を作っていません")?;
         let r = self.rate.min(self.frames / 8).max(1);
-        // 回ごとに 480 フレーム（10 ms）ずつずらす（同じ値を続けて当てない）
+        // 回ごとに 480 フレーム（10 ms）ずつずらす（同じ値を続けて適用しない）
         let d = 480 * (i as u64 % 64 + 1);
         let at = self.vp.spans[0].0;
         let commit = HandleMode::Commit(CommitMode::Step);
@@ -638,7 +640,7 @@ impl<'s> AudioEditor<'s> {
         })
     }
 
-    /// 測る手の `i` 回目を当てる（往復のナノ秒と表示）。手が効いていなければ（同じ標本・長さ・ループ点・印のまま）誤り。
+    /// 測る編集操作の `i` 回目を適用する（往復のナノ秒と表示）。編集操作が効いていなければ（同じサンプル・長さ・ループ点・フラグのまま）エラー。
     pub fn step(&mut self, kind: Kind, i: usize) -> Result<(u64, AudioViewInfo), String> {
         let (step, expect) = self.step_of(kind, i)?;
         let vp = self.vp.clone();
@@ -661,22 +663,23 @@ impl<'s> AudioEditor<'s> {
         };
         if !ok {
             return Err(format!(
-                "{} の {i} 回目の手が効いていません（{expect:?}）",
+                "{} の {i} 回目の編集操作が効いていません（{expect:?}）",
                 kind.key()
             ));
         }
         Ok((ns, info))
     }
 
-    /// ラウドネスを予約し（`measure` が真のとき）、`work: true` の表示を続けて頼んで、波形の段とラウドネスが揃うまで回す。
+    /// ラウドネスを予約し（`measure` が真のとき）、`work: true` の表示を続けて要求して、波形のレベルとラウドネスが揃うまで回す。
     pub fn settle(&mut self, measure_too: bool) -> Result<Settled, String> {
         let t = Instant::now();
         let mut out = Settled::default();
         if measure_too {
-            match measure(&self.env, &self.sid).map_err(|e| format!("計れません: {e}"))? {
+            match measure(&self.env, &self.sid).map_err(|e| format!("計測できません: {e}"))?
+            {
                 LoudnessState::Ready { .. } => out.ready = true,
                 LoudnessState::Failed { message, .. } => {
-                    return Err(format!("計れません: {message}"));
+                    return Err(format!("計測できません: {message}"));
                 }
                 _ => {}
             }
@@ -699,7 +702,7 @@ impl<'s> AudioEditor<'s> {
             match &info.loudness {
                 LoudnessState::Ready { .. } => out.ready = true,
                 LoudnessState::Failed { message, .. } => {
-                    return Err(format!("計れません: {message}"));
+                    return Err(format!("計測できません: {message}"));
                 }
                 _ => {}
             }
@@ -707,17 +710,17 @@ impl<'s> AudioEditor<'s> {
                 break;
             }
             if calls > 100_000 {
-                return Err("裏の仕事が終わりません".into());
+                return Err("バックグラウンド処理が終わりません".into());
             }
         }
         out.loudness = (calls, nanos(t));
         if measure_too && !out.ready {
-            return Err("ラウドネスを計り終えませんでした".into());
+            return Err("ラウドネスを計測し終えませんでした".into());
         }
         Ok(out)
     }
 
-    /// 閉じて、閉じたあとの予算の使用量（取り置き・対話・持ち続ける分が開く前に戻ったか）と作業用のファイルの数。
+    /// 閉じて、閉じたあとの予算の使用量（予約枠・対話・保持量が開く前に戻ったか）と作業用のファイルの数。
     pub fn close(self) -> Result<(bool, Usage, usize), String> {
         editor::close(self.engine, &self.sid);
         let rt = self.engine.runtime().map_err(|e| e.to_string())?;
@@ -754,7 +757,7 @@ pub(crate) fn length_label(secs: u64) -> String {
     }
 }
 
-/// `bench edit` の音声のエディタ（NFR-11）：開く時間、4 種の手の往復の p50／p95、全体に効く手のあと裏の仕事が揃うまでの時間を、
+/// `bench edit` の音声のエディタ（NFR-11）：開く時間、4 種の編集操作の往復の p50／p95、全体に効く編集操作のあとバックグラウンド処理が揃うまでの時間を、
 /// プレビューのプールの数（判定の数と `--threads`）ごとに記録する。長さは `--audio-minutes`（なければ NFR-11 の音声と同じ長さ）。
 pub(super) fn bench(ctx: &mut Ctx) -> Result<(), String> {
     let secs = ctx
@@ -815,7 +818,7 @@ pub(super) fn bench(ctx: &mut Ctx) -> Result<(), String> {
 
         let mut ed = AudioEditor::open(&session, item, frames)?;
         ed.setup()?;
-        // 足す手（全体に効く）のあとの裏の仕事：開いたときの土台（ライブラリの段）から作り直す
+        // 足す編集操作（全体に効く）のあとのバックグラウンド処理：開いたときの土台（ライブラリのレベル）から作り直す
         settled(
             ctx,
             &mut ed,
@@ -838,7 +841,7 @@ pub(super) fn bench(ctx: &mut Ctx) -> Result<(), String> {
                 }
                 last = Some(info);
             }
-            let stats = Stats::from_samples(samples).ok_or("手の時間がありません")?;
+            let stats = Stats::from_samples(samples).ok_or("編集操作の時間がありません")?;
             let counts = ed.counts()?;
             let peak = ed.take_admitted_peak()?;
             let pending = last.as_ref().is_some_and(|i| i.peaks.pending);
@@ -847,14 +850,14 @@ pub(super) fn bench(ctx: &mut Ctx) -> Result<(), String> {
                 11,
                 "preview",
                 &format!("audio-editor-{label}-{}", kind.key()),
-                &format!("{what}の 1 手の往復：{}", kind.label()),
+                &format!("{what}の 1 操作の往復：{}", kind.label()),
                 threads,
                 stats,
                 judged,
                 load,
             )
             .with_note(
-                "手 → 表示の区間の値（editor::step。IPC・WebKit・PCM の取得を含まない。NFR-11 の全体は 50 ms）",
+                "編集操作 → 表示の区間の値（editor::step。IPC・WebKit・PCM の取得を含まない。NFR-11 の全体は 50 ms）",
             );
             r.extra = json!({
                 "counts": counts_json(&counts),
@@ -866,36 +869,36 @@ pub(super) fn bench(ctx: &mut Ctx) -> Result<(), String> {
             });
             ctx.push(r);
         }
-        // 全体に効く gain の手のあとの裏の仕事
+        // 全体に効く gain の編集操作のあとのバックグラウンド処理
         settled(
             ctx,
             &mut ed,
             &what,
             &label,
             "gain",
-            "gain の手のあと",
+            "gain の編集操作のあと",
             threads,
             judged,
         )?;
-        // 末尾にレート変換があるときの gain の手（見えている区間のレート変換を毎回描き直す。M13 段 7）
+        // 末尾にレート変換があるときの gain の編集操作（見えている区間のレート変換を毎回描き直す。M13 段 7）
         ed.add_resample()?;
         let load = load1();
         let mut samples = Vec::new();
         for i in 0..z.edit_warmup + z.edit_n {
-            // 前の gain の手と同じ値を当てない（上流をキャッシュに当てない）
+            // 前の gain の編集操作と同じ値を適用しない（上流をキャッシュに適用しない）
             let (ns, _) = ed.step(Kind::Gain, 1_000 + i)?;
             if i >= z.edit_warmup {
                 samples.push(ns);
             }
         }
-        let stats = Stats::from_samples(samples).ok_or("手の時間がありません")?;
+        let stats = Stats::from_samples(samples).ok_or("編集操作の時間がありません")?;
         ctx.push(
             Record::timed(
                 ctx.run,
                 11,
                 "preview",
                 &format!("audio-editor-{label}-gain-resample"),
-                &format!("{what}の 1 手の往復：末尾にレート変換があるときの gain の引数（区間のレート変換を毎回描き直す）"),
+                &format!("{what}の 1 操作の往復：末尾にレート変換があるときの gain の引数（区間のレート変換を毎回描き直す）"),
                 threads,
                 stats,
                 judged,
@@ -915,7 +918,7 @@ pub(super) fn bench(ctx: &mut Ctx) -> Result<(), String> {
     Ok(())
 }
 
-/// 裏の仕事が揃うまで（ラウドネスを予約して `work: true` を続けて頼む）を測って、波形の段とラウドネスの 2 行を記録する。
+/// バックグラウンド処理が揃うまで（ラウドネスを予約して `work: true` を続けて要求する）を測って、波形のレベルとラウドネスの 2 行を記録する。
 #[allow(clippy::too_many_arguments)]
 fn settled(
     ctx: &mut Ctx,
@@ -940,8 +943,8 @@ fn settled(
         "max_cache_bytes": ed.held.max_cache,
     });
     for (part, (calls, ns), name) in [
-        ("peaks", s.peaks, "波形の段"),
-        ("loudness", s.loudness, "波形の段とラウドネス"),
+        ("peaks", s.peaks, "波形のレベル"),
+        ("loudness", s.loudness, "波形のレベルとラウドネス"),
     ] {
         let stats = Stats::from_samples(vec![ns]).ok_or("時間がありません")?;
         let mut r = Record::timed(
@@ -949,15 +952,15 @@ fn settled(
             11,
             "audio-editor-work",
             &format!("audio-editor-{label}-work-{key}-{part}"),
-            &format!("{what}：{when}、裏の仕事で{name}が揃うまで"),
+            &format!("{what}：{when}、バックグラウンド処理で{name}が揃うまで"),
             threads,
             stats,
             judged,
             load,
         )
         .with_note(&format!(
-            "記録だけ。work: true を続けて頼んだ計算の時間（{calls} 回・1 回の最大 {:.1} ms。フロントは手が止まって \
-             150 ms で最初を頼み、そのあとは応えのたびに次を頼む）",
+            "記録だけ。work: true を続けて要求した計算の時間（{calls} 回・1 回の最大 {:.1} ms。フロントは操作が止まって \
+             150 ms で最初を要求し、そのあとは応答のたびに次を要求する）",
             s.slowest as f64 / 1e6
         ));
         r.extra = extra.clone();

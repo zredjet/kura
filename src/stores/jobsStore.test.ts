@@ -95,7 +95,7 @@ describe('reactToJob', () => {
     vi.useRealTimers();
   });
 
-  it('解析のジョブが進んだら、解析待ちのものをまとめて取り直す（透過・ドット絵・印が届く）', () => {
+  it('解析のジョブが進んだら、解析待ちのものをまとめて取り直す（透過・ドット絵・マークが届く）', () => {
     reactToJob(event({ id: 7, kind: 'analyze', progress: 0.1 }));
     reactToJob(event({ id: 7, kind: 'analyze', progress: 0.2 }));
     reactToJob(event({ id: 7, kind: 'analyze', state: 'done' }));
@@ -129,7 +129,7 @@ describe('onAnyJob', () => {
 });
 
 describe('保存のジョブ（カプセル・開き直したエディタ）', () => {
-  /** 積んだばかりの保存を覚える。 */
+  /** 投入したばかりの保存を保持する。 */
   function track(over: Partial<Omit<SaveJob, 'shown'>> = {}) {
     useJobsStore.getState().trackSave({
       id: 9,
@@ -184,7 +184,7 @@ describe('保存のジョブ（カプセル・開き直したエディタ）', (
     }
   });
 
-  it('一時停止中はすぐ出す。再開しても消えず、進捗は頭から', () => {
+  it('一時停止中はすぐ出す。再開しても消えず、進捗は先頭から', () => {
     track();
     useJobsStore
       .getState()
@@ -213,13 +213,13 @@ describe('保存のジョブ（カプセル・開き直したエディタ）', (
     ).toBe(0.36);
   });
 
-  it('取り込み・書き出しの表には入れない。知らないジョブのイベントでは増やさない', () => {
+  it('取り込み・書き出しの表には入れない。未知のジョブのイベントでは増やさない', () => {
     useJobsStore.getState().apply(edit({ state: 'running' }));
     expect(useJobsStore.getState().imports).toEqual({});
     expect(saves()).toEqual({});
   });
 
-  it('積む応えより先に終わりのイベントが届いても、動いていることにしない', () => {
+  it('投入する応答より先に終わりのイベントが届いても、動いていることにしない', () => {
     useJobsStore.getState().apply(edit({ state: 'done' }));
     track();
     expect(saves()).toEqual({});
@@ -276,7 +276,7 @@ describe('保存のジョブ（カプセル・開き直したエディタ）', (
     expect(shown()).toEqual([21, 22, 23]);
   });
 
-  it('読み直しの応えより先に届いたイベントを優先し、ライブラリを替えたあとの応えは捨てる', async () => {
+  it('読み直しの応答より先に届いたイベントを優先し、ライブラリを替えたあとの応答は捨てる', async () => {
     let answer: (list: Awaited<ReturnType<typeof listPendingSaves>>) => void = () => undefined;
     const row = {
       itemId: 7,
@@ -290,7 +290,7 @@ describe('保存のジョブ（カプセル・開き直したエディタ）', (
       () => new Promise((resolve) => (answer = resolve)),
     );
     const loading = useJobsStore.getState().reloadSaves();
-    // 応えを待つ間に：ジョブ 21 は終わり、ジョブ 22 は積んで一時停止した
+    // 応答を待つ間に：ジョブ 21 は終わり、ジョブ 22 は投入して一時停止した
     useJobsStore.getState().apply(edit({ id: 21, state: 'done' }));
     track({ id: 22 });
     useJobsStore.getState().apply(edit({ id: 22, state: 'paused' }));
@@ -302,7 +302,7 @@ describe('保存のジョブ（カプセル・開き直したエディタ）', (
     expect(saves()[21]).toBeUndefined();
     expect(saves()[22]?.state).toBe('paused');
 
-    // ライブラリを替えた（読み直しを頼み直した）あとに前の応えが届いても使わない
+    // ライブラリを替えた（読み直しを再要求した）あとに前の応答が届いても使わない
     vi.mocked(listPendingSaves).mockImplementationOnce(
       () => new Promise((resolve) => (answer = resolve)),
     );
@@ -314,7 +314,7 @@ describe('保存のジョブ（カプセル・開き直したエディタ）', (
     expect(saves()).toEqual({});
   });
 
-  it('読み直し：頼む前から知っていて一覧にないジョブは終わったものとして消す。頼んだあとに積んだものは消さない。動いているものの状態は替えない', async () => {
+  it('読み直し：要求する前から知っていて一覧にないジョブは終わったものとして消す。要求したあとに投入したものは消さない。動いているものの状態は替えない', async () => {
     track({ id: 1 });
     track({ id: 2, state: 'running', progress: 0.5 });
     let answer: (list: Awaited<ReturnType<typeof listPendingSaves>>) => void = () => undefined;
@@ -338,7 +338,7 @@ describe('保存のジョブ（カプセル・開き直したエディタ）', (
     expect(saves()[1]).toBeUndefined();
     expect(saves()[2]).toMatchObject({ state: 'running', progress: 0.5 });
     expect(saves()[3]).toBeDefined();
-    // 消したジョブは一覧の古い応えで戻さない
+    // 消したジョブは一覧の古い応答で戻さない
     track({ id: 1 });
     expect(saves()[1]).toBeUndefined();
   });
@@ -398,7 +398,7 @@ describe('ライブラリ切り替え時のリセットと世代ガード（rese
     reactToJob(event({ id: 3, kind: 'analyze' }));
     reactToJob(event({ id: 4, kind: 'thumbnail' }));
 
-    // 400ms 経過時点（thumbnail 500ms / save 1000ms 発火前）でライブラリ B へ切り替え、同じ ID=1 の保存を積む
+    // 400ms 経過時点（thumbnail 500ms / save 1000ms 発火前）でライブラリ B へ切り替え、同じ ID=1 の保存を投入する
     vi.advanceTimersByTime(400);
     useJobsStore.getState().resetForLibrary();
 

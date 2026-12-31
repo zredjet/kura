@@ -1,12 +1,12 @@
-//! M22 段 3 コア結合・受け入れテスト（E74・E29・複数 `Primary` 保存／版戻し／GC・初回 `dirty = false`）。
+//! M22 段 3 コア結合・受け入れテスト（E74・E29・複数 `Primary` 保存／バージョンの復元／GC・初回 `dirty = false`）。
 //!
 //! - 多レイヤー PSD の初回展開（`layers_unfolded = true`・`dirty = false`・Display P3 自動選定・
-//!   クリップ鎖・分離／通過グループ・空画素レイヤー・ユーザーマスク `-2`）→ レイヤー 0（`InputId(0)`）削除 →
+//!   クリップチェーン・分離／通過グループ・空画素レイヤー・ユーザーマスク `-2`）→ レイヤー 0（`InputId(0)`）削除 →
 //!   Undo（`InputId(0)` プール即応復活・`dirty = false` 復帰）→ Redo → `MergeDown` → 下書き保存＆再開 →
 //!   `Overwrite`（複数 `Primary` 行記録）→ `FlattenLayers`（全元レイヤー置換＋1 `Primary` 保護）→ `Overwrite` →
 //!   `SaveAs` → `gc::collect` 後の `Revert`（v1 多 `Primary` 再構築 & v0 復元）→ 全経路 `assert_consistent`
 //! - 未対応要素付き PSD の構造警告 DTO と `flatten_layers: true` での合成済み 1 枚画像開き直し
-//! - 1 コマ Aseprite（Indexed8 透明色・オフセット・グループ）の展開・平坦一致・保存／版戻しと、
+//! - 1 コマ Aseprite（Indexed8 透明色・オフセット・グループ）の展開・平坦一致・保存／バージョンの復元と、
 //!   2 コマアニメ Aseprite の `Frames` 維持
 //! - E29：複数 `Primary` スロット＋異なる `DecodeOptions::layer` を持つ偽 `Platform` デコーダでの
 //!   複数アンカー作成・アンカー経由再構築・破損アンカー時フォールバック・改変時 `Mismatch` 拒否
@@ -163,7 +163,7 @@ impl IoEnv {
         let out = step(&self.env(), session, steps, &Viewport::whole()).unwrap();
         assert_eq!(
             out.rejected, None,
-            "予期せず手が断られました: {:?}",
+            "予期せず編集操作が拒否されました: {:?}",
             out.rejected
         );
         out
@@ -651,7 +651,7 @@ fn psd_unfold_full_lifecycle_delete_layer0_undo_draft_save_flatten_revert_gc() {
     close(&env.engine, &re1.session);
     assert_consistent(&env.lib);
 
-    // GC で v1 の猶予ファイルを回収（file_state = Released）させたうえで v1 へ版戻し（元 PSD から 1 パス再構築して一致確認！）
+    // GC で v1 の猶予ファイルを回収（file_state = Released）させたうえで v1 へバージョンの復元（元 PSD から 1 パス再構築して一致確認！）
     env.gc_8days_later();
     assert_consistent(&env.lib);
     let v1_state: String = env
@@ -690,10 +690,10 @@ fn psd_unfold_full_lifecycle_delete_layer0_undo_draft_save_flatten_revert_gc() {
         .unwrap();
     assert_eq!(
         head_hash, v1_hash,
-        "GC 後の版 1 への版戻し再構築が 1 ビット一致"
+        "GC 後のバージョン 1 へのバージョンの復元再構築が 1 ビット一致"
     );
 
-    // 版 0（元の PSD）への版戻し
+    // バージョン 0（元の PSD）へのバージョンの復元
     let re3 = env.open_opts(item_id, false, false);
     let rev0 = save(&env.env(), &re3.session, SaveMode::Revert { to: 0 }, None).unwrap();
     env.wait_done(rev0.job);
@@ -886,7 +886,7 @@ impl EngineFactory for FakePlatformFactory {
         FakeEngineFactory::default().runtime_config()
     }
     fn codecs(&self, _work_dir: &Path) -> CodecSet {
-        // 既存の psd-kura-dec/1 を外した組に偽 Platform デコーダだけを積んでアンカー生成経路を通す
+        // 既存の psd-kura-dec/1 を外した組に偽 Platform デコーダだけを投入してアンカー生成経路を通す
         let mut set = CodecSet::default();
         let base = CodecSet::pinned();
         for d in base.all_decoders_for("png") {
@@ -1064,7 +1064,7 @@ fn e29_multi_primary_platform_anchors_and_rebuild() {
     assert_eq!(
         rec.state,
         JobState::Failed,
-        "破損アンカー＋改変 OS デコーダからの版戻しは E29 で安全拒否される: {rec:?}"
+        "破損アンカー＋改変 OS デコーダからのバージョンの復元は E29 で安全拒否される: {rec:?}"
     );
 }
 
@@ -1128,8 +1128,8 @@ fn recipe_from_unfolded_psd_rejected_until_pruned() {
 }
 
 /// C1・M4 回帰テスト：0 入力 `image.blank` 起点の展開済み PSD・1 コマ Aseprite 上で、
-/// `view.image.nodes`・画素レイヤー描画・`-2` マスク筆修正＆選択読込・選択適用 3 種・
-/// 背骨 `AddNode(crop)`・`ApplyPreset`・`compare_view(Original)`（crop なし／あり／レイヤー 0 削除後）が
+/// `view.image.nodes`・画素レイヤー描画・`-2` マスクブラシ修正＆選択読込・選択適用 3 種・
+/// メインチェーン `AddNode(crop)`・`ApplyPreset`・`compare_view(Original)`（crop なし／あり／レイヤー 0 削除後）が
 /// すべて正常動作することを検証する。
 #[test]
 fn psd_and_aseprite_unfolded_spine_tools_and_compare_original() {
@@ -1228,7 +1228,7 @@ fn psd_and_aseprite_unfolded_spine_tools_and_compare_original() {
     assert_eq!(
         sample(&env.env(), s, 0, 15, 12).unwrap().unwrap().rgba,
         [250, 10, 240, 255],
-        "空画素レイヤーへの筆描きがキャンバスへ反映される"
+        "空画素レイヤーへのブラシ描画がキャンバスへ反映される"
     );
 
     let add_px = env.ok_step(
@@ -1250,7 +1250,7 @@ fn psd_and_aseprite_unfolded_spine_tools_and_compare_original() {
     assert_eq!(
         sample(&env.env(), s, 0, 18, 14).unwrap().unwrap().rgba,
         [5, 255, 250, 255],
-        "新規画素レイヤーへの筆描きがキャンバスへ反映される"
+        "新規画素レイヤーへのブラシ描画がキャンバスへ反映される"
     );
 
     // 3. PSD `-2` レイヤーマスクへの Step::PaintNodeMask および SelectionOp::LoadFromNode が成功する
@@ -1352,7 +1352,7 @@ fn psd_and_aseprite_unfolded_spine_tools_and_compare_original() {
         }],
     );
 
-    // 5. 背骨末尾への ApplyPreset および Edit::AddNode("image.crop") が成功する
+    // 5. メインチェーン末尾への ApplyPreset および Edit::AddNode("image.crop") が成功する
     let ed = editor_of(&env.env(), s).unwrap();
     let cur_len = ed
         .lock_state()
@@ -1397,7 +1397,7 @@ fn psd_and_aseprite_unfolded_spine_tools_and_compare_original() {
     let cmp_val = ed
         .published_compare_tile(&cmp_nocrop.key, cmp_nocrop.level, 0, 0, 0)
         .expect("公開比較値が取得できる");
-    let Value::Image(cmp_img) = cmp_val.exact().expect("平坦比較は段 0 等倍の exact 値")
+    let Value::Image(cmp_img) = cmp_val.exact().expect("平坦比較はレベル 0 等倍の exact 値")
     else {
         panic!("expected image");
     };
@@ -1407,7 +1407,7 @@ fn psd_and_aseprite_unfolded_spine_tools_and_compare_original() {
         "平坦 Image Data の画素と一致すること"
     );
 
-    // (b) 背骨末尾へ image.crop(4, 2, 10, 8) を AddNode で足した後も compare_view(Original) が正確な mapping を返す
+    // (b) メインチェーン末尾へ image.crop(4, 2, 10, 8) を AddNode で足した後も compare_view(Original) が正確な mapping を返す
     let cur_len2 = ed
         .lock_state()
         .as_ref()
@@ -1610,7 +1610,7 @@ fn r2_primary_mask_sentinel_and_pruned_reattach_created_and_undo() {
         assert_eq!(
             mask_refine.inputs,
             vec![PortRef::Input { id: InputId(0) }],
-            "mask.refine の入力 0 が背骨ポートへ誤置換されず InputId(0) (Gray8 マスク) のまま保持される"
+            "mask.refine の入力 0 がメインチェーンポートへ誤置換されず InputId(0) (Gray8 マスク) のまま保持される"
         );
     }
 
@@ -1869,7 +1869,7 @@ fn r2_compare_view_original_rolls_back_on_budget_settle_failure() {
             panic!("平坦デコードプローブが呼ばれませんでした ({e:?}): {res:?}");
         }
 
-        // 2. 2 回目の lock_state() をブロックするためメイン側で錠を握ってから source::read を完走させる
+        // 2. 2 回目の lock_state() をブロックするためメイン側でロックを保持してから source::read を完走させる
         let main_guard = ed.lock_state();
         tx_resume.send(()).unwrap();
 
@@ -1895,7 +1895,7 @@ fn r2_compare_view_original_rolls_back_on_budget_settle_failure() {
             .unwrap()
             .expect("残予算を全額占有できる");
 
-        // 4. 錠を解放 → compare_view が register_fixed_external で settle 失敗→ロールバックする
+        // 4. ロックを解放 → compare_view が register_fixed_external で settle 失敗→ロールバックする
         drop(main_guard);
         let res = handle.join().unwrap().unwrap();
         drop(drain_lease);

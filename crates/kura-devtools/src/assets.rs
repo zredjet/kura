@@ -2,16 +2,16 @@
 //!
 //! 形式の表（kura-engine の `FORMATS`）の画像・フォント・3D の行ごとに 1 つ以上と、動画・音声の見本を書く。M11 の macOS の
 //! テスト（下の `every_image_font_and_model_format_gets_a_thumbnail_and_probe`）が、これを新しいライブラリに取り込んで、
-//! 行ごとにサムネイルと情報ができることを確かめる。UI の確かめ（`pnpm tauri dev` で取り込む）にも使う。
+//! 行ごとにサムネイルと情報ができることを確認する。UI の確認（`pnpm tauri dev` で取り込む）にも使う。
 //!
 //! - 画像：アルファ付きの PNG、ドット絵（16×16 と 4 倍）、aseprite（タグ付き）、アニメの WebP・GIF・APNG、PSD・PSB、文字のある
-//!   SVG、JPEG は kura-engine の書き手と `testfiles::FileGen` で作る。アルファ付きの HEIC・AVIF・TIFF・BMP は `sips` で PNG から
-//!   作る（HEIF は `sips` が書けないので、HEIC を `.heif` の名前で置く。中身は HEIF の一種）。
-//! - フォント：システムのフォントの写し（ttf・otf・ttc）と、それを包み直した WOFF（表を圧縮しない 1.0）・WOFF2（表を変換せず、
-//!   Brotli の「圧縮しない塊」で包む）。リポジトリには入れない。
+//!   SVG、JPEG は kura-engine の書き込み側と `testfiles::FileGen` で作る。アルファ付きの HEIC・AVIF・TIFF・BMP は `sips` で PNG から
+//!   作る（HEIF は `sips` が書けないので、HEIC を `.heif` の名前で置く。内容は HEIF の一種）。
+//! - フォント：システムのフォントのコピー（ttf・otf・ttc）と、それを包み直した WOFF（表を圧縮しない 1.0）・WOFF2（表を変換せず、
+//!   Brotli の「非圧縮ブロック」で包む）。リポジトリには入れない。
 //! - 3D：kura-engine の見本の glb（立方体・テクスチャの四角）。
-//! - 動画・音声：ffmpeg（mp4・mp3・aac・flac・opus・aiff）と kura-engine の書き手（10 秒以下の効果音の WAV、ループ点付きの
-//!   Ogg Vorbis、周期の倍数でループするサイン波の WAV（smpl））。ffmpeg がなければ ffmpeg の分は作らない。
+//! - 動画・音声：ffmpeg（mp4・mp3・aac・flac・opus・aiff）と kura-engine の書き込み側（10 秒以下の効果音の WAV、ループ点付きの
+//!   Ogg Vorbis、周期の倍数でループするサイン波の WAV（smpl））。ffmpeg がなければ ffmpeg の部分は作らない。
 //!
 //! 作れなかったものは理由を返す（`sips` が HEIC を書けない CI の仮想マシンなど）。
 
@@ -81,7 +81,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
 }
 
 /// サムネイルのジョブを測る PNG の多い組（NFR-04 の判定の範囲。M11 の決定 2）：大きなアルファ付きの PNG（2048²）と大きな
-/// 不透明な PNG（3000×2000）を `n` 枚ずつ、小さなスプライト（64²）を `4n` 枚、JPEG（1200×800）を `n` 枚。取り込みは中身で
+/// 不透明な PNG（3000×2000）を `n` 枚ずつ、小さなスプライト（64²）を `4n` 枚、JPEG（1200×800）を `n` 枚。取り込みは内容で
 /// 重複を除くので、1 枚ずつ色を変える。書いた数を返す。
 pub fn bench_set(out: &Path, n: u32) -> Result<usize, String> {
     std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
@@ -325,7 +325,7 @@ impl Builder {
             meta: ImageMeta::default(),
         }));
         self.write("photo.jpg", &self.encode(&photo, "jpeg")?, false)?;
-        // アニメ：GIF・APNG（kura の書き手）と WebP（静止画の VP8L を ANMF に包む）
+        // アニメ：GIF・APNG（kura の書き込み側）と WebP（静止画の VP8L を ANMF に包む）
         let frames = bouncing(8)?;
         let anim = Value::Frames(Arc::new(
             Frames::new(
@@ -416,7 +416,7 @@ impl Builder {
         }
         // 文字のある SVG（システムのフォントで描く）
         self.write("text.svg", SVG.as_bytes(), true)?;
-        // ImageIO の道の形式（sips で PNG から。アルファを保つ）。取り込みは中身で重複を除くので、HEIF は HEIC と別の絵から作る
+        // ImageIO の経路の形式（sips で PNG から。アルファを保つ）。取り込みは内容で重複を除くので、HEIF は HEIC と別の画像から作る
         for (name, src, format) in [
             ("alpha.heic", "alpha.png", "heic"),
             ("alpha.heif", "pixel-16x4.png", "heic"),
@@ -602,7 +602,7 @@ const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="320" height
 "##;
 
 /// `sips` を待つ上限。CI の仮想マシンでは HEIC・AVIF を書くときに失敗せず終わらないことがある（2026-10 の macOS の
-/// CI で 3 時間止まった）。超えたら止めて、作れなかった見本として飛ばす。
+/// CI で 3 時間止まった）。超えたら止めて、作れなかった見本としてスキップする。
 const SIPS_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// `sips` で `src` を `format` にする（[`SIPS_TIMEOUT`] を超えたら止める）。
@@ -678,7 +678,7 @@ fn be32(b: &[u8], at: usize) -> Result<u32, String> {
         .ok_or_else(|| "フォントが短すぎます".to_string())
 }
 
-/// sfnt の表（タグ・チェックサム・中身）。
+/// sfnt の表（タグ・チェックサム・内容）。
 struct Table<'a> {
     tag: [u8; 4],
     checksum: u32,
@@ -712,7 +712,7 @@ fn pad4(len: usize) -> usize {
     (len + 3) & !3
 }
 
-/// sfnt を、表を圧縮しない WOFF 1.0 に包み直す（表の中身はそのまま）。
+/// sfnt を、表を圧縮しない WOFF 1.0 に包み直す（表の内容はそのまま）。
 fn woff1(sfnt: &[u8]) -> Result<Vec<u8>, String> {
     let (flavor, tables) = sfnt_tables(sfnt)?;
     let n = tables.len();
@@ -768,7 +768,7 @@ fn base128(mut v: u32, out: &mut Vec<u8>) {
     out.extend_from_slice(&bytes);
 }
 
-/// Brotli の「圧縮しない塊」だけの流れ（WBITS 24。塊は 2^16 バイトずつ）。
+/// Brotli の「非圧縮ブロック」だけのストリーム（WBITS 24。チャンクは 2^16 バイトずつ）。
 fn brotli_stored(data: &[u8]) -> Vec<u8> {
     struct Bits {
         out: Vec<u8>,
@@ -815,7 +815,7 @@ fn brotli_stored(data: &[u8]) -> Vec<u8> {
     b.out
 }
 
-/// sfnt を WOFF2 に包み直す（どの表も変換しない。glyf・loca は「変換なし」の版 3。Brotli は圧縮しない塊）。
+/// sfnt を WOFF2 に包み直す（どの表も変換しない。glyf・loca は「変換なし」のバージョン 3。Brotli は非圧縮ブロック）。
 fn woff2(sfnt: &[u8]) -> Result<Vec<u8>, String> {
     let (flavor, tables) = sfnt_tables(sfnt)?;
     let n = tables.len();
@@ -850,15 +850,15 @@ fn woff2(sfnt: &[u8]) -> Result<Vec<u8>, String> {
     out.extend_from_slice(&0u16.to_be_bytes());
     out.extend_from_slice(&(sfnt_size as u32).to_be_bytes());
     out.extend_from_slice(&(compressed.len() as u32).to_be_bytes());
-    out.extend_from_slice(&[0, 1, 0, 0]); // 版 1.0
-    out.extend_from_slice(&[0; 20]); // メタデータ・私的な塊なし
+    out.extend_from_slice(&[0, 1, 0, 0]); // バージョン 1.0
+    out.extend_from_slice(&[0; 20]); // メタデータ・私的なチャンクなし
     out.extend_from_slice(&dir);
     out.extend_from_slice(&compressed);
     out.resize(total, 0);
     Ok(out)
 }
 
-/// 静止画の WebP（kura の書き手の VP8L）を、アニメの WebP（VP8X・ANIM・ANMF）に包む。
+/// 静止画の WebP（kura の書き込み側の VP8L）を、アニメの WebP（VP8X・ANIM・ANMF）に包む。
 fn animated_webp(stills: &[Vec<u8>], w: u32, h: u32, ms: u32) -> Result<Vec<u8>, String> {
     let chunk = |tag: &[u8; 4], payload: &[u8]| {
         let mut c = Vec::with_capacity(payload.len() + 9);
@@ -886,7 +886,7 @@ fn animated_webp(stills: &[Vec<u8>], w: u32, h: u32, ms: u32) -> Result<Vec<u8>,
     // ANIM：背景は透明、くり返しは無限
     body.extend(chunk(b"ANIM", &[0, 0, 0, 0, 0, 0]));
     for still in stills {
-        // RIFF の中の、画像の塊（ALPH・VP8・VP8L）を取り出す
+        // RIFF の中の、画像のチャンク（ALPH・VP8・VP8L）を取り出す
         let mut frame = Vec::new();
         let mut at = 12usize;
         while at + 8 <= still.len() {
@@ -904,7 +904,7 @@ fn animated_webp(stills: &[Vec<u8>], w: u32, h: u32, ms: u32) -> Result<Vec<u8>,
             at = at + 8 + len + (len % 2);
         }
         if frame.is_empty() {
-            return Err("WebP の画像の塊がありません".into());
+            return Err("WebP の画像のチャンクがありません".into());
         }
         let mut anmf = Vec::new();
         anmf.extend_from_slice(&u24(0));
@@ -987,8 +987,8 @@ mod tests {
                 end: 50_000
             })
         );
-        // Brotli の圧縮しない塊は、長さを 2^16 ごとに区切る
-        // 見出し（WBITS 4 ビット＋塊の見出し 20 ビット）3 バイト、2 つめの塊の見出し 3 バイト、終わりの 1 バイト
+        // Brotli の非圧縮ブロックは、長さを 2^16 ごとに区切る
+        // 見出し（WBITS 4 ビット＋チャンクの見出し 20 ビット）3 バイト、2 つめのチャンクの見出し 3 バイト、終わりの 1 バイト
         let stored = brotli_stored(&vec![7u8; 70_000]);
         assert_eq!(stored.len(), 3 + 65_536 + 3 + 4_464 + 1);
         let mut v = Vec::new();
@@ -999,7 +999,7 @@ mod tests {
 
     /// 形式の網羅（M11 の既定・critic 10）：形式の表の画像・フォント・3D の行ごとに見本があり、アプリと同じ渡しもの（kura-mac の
     /// MediaBackend とエンジンの部品）のライブラリに取り込むと、どの見本もサムネイルができ（透明のある画像・フォント・3D は
-    /// PNG、ほかは JPEG）、情報が読める（画像は幅・高さ、フォントは書体名と字の数、3D は三角形の数。フォント・3D の幅・高さは空）。
+    /// PNG、ほかは JPEG）、情報が読める（画像は幅・高さ、フォントは書体名と文字数、3D は三角形の数。フォント・3D の幅・高さは空）。
     /// 表に行を足したら、見本を足さないと落ちる。
     #[test]
     #[cfg(target_os = "macos")]

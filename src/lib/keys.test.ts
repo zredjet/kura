@@ -9,7 +9,7 @@ function input(type: string): HTMLInputElement {
 }
 
 describe('キーの受け方の判定', () => {
-  it('文字を打つ所は文字の入力欄・テキストエリア・contenteditable だけ', () => {
+  it('文字を打つ箇所は文字の入力欄・テキストエリア・contenteditable だけ', () => {
     for (const type of ['text', 'search', 'number', 'email', 'url', 'password']) {
       expect(isTextEntry(input(type))).toBe(true);
     }
@@ -64,7 +64,7 @@ describe('キーの受け方の判定', () => {
     }
   });
 
-  it('メニューが送ったキーの印', () => {
+  it('メニューが送ったキーのフラグ', () => {
     const e = new KeyboardEvent('keydown', { key: ' ' });
     expect(isReplayed(e)).toBe(false);
     markReplayed(e);

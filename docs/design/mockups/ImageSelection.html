@@ -6,7 +6,7 @@
     <title>画像エディタ M21（選択範囲とマスク）の画面レイアウト比較案 — Kura</title>
     <style>
       /*
-       * docs/design/tokens.css のフォールバック写し（このファイル単体で開いても崩れないように。
+       * docs/design/tokens.css のフォールバックコピー（このファイル単体で開いても崩れないように。
        * 直後の <link href="../tokens.css"> が正本として優先されます）。
        */
       :root {
@@ -346,7 +346,7 @@
         color: var(--warning);
       }
 
-      /* ===== 実寸ウィンドウ枠 ===== */
+      /* ===== 実寸ウインドウ枠 ===== */
       .windowOuter {
         max-width: 100%;
         overflow-x: auto;
@@ -611,7 +611,7 @@
         background: var(--fill-pressed);
       }
 
-      /* 組ボタン右下の小さな三角インジケータ（4×4px、色だけに頼らない） */
+      /* グループボタン右下の小さな三角インジケータ（4×4px、色だけに頼らない） */
       .groupCorner {
         position: absolute;
         right: 4px;
@@ -795,7 +795,7 @@
         background: var(--stroke-2);
       }
 
-      /* ===== 比較中／マスク筆編集中の上部バナー ===== */
+      /* ===== 比較中／マスクブラシ編集中の上部バナー ===== */
       .stageBanner {
         position: absolute;
         top: calc(var(--space-3) + var(--h-toolbar) + var(--space-2-5));
@@ -1824,7 +1824,7 @@
         font-variant-numeric: tabular-nums;
       }
 
-      /* ===== 浮くガラスポップオーバー（組道具・整える・操作を追加） ===== */
+      /* ===== 浮くガラスポップオーバー（組ツール・整える・操作を追加） ===== */
       .popover {
         position: absolute;
         z-index: 30;
@@ -1840,7 +1840,7 @@
         display: none;
       }
 
-      /* 道具組ポップオーバー */
+      /* ツールグループポップオーバー */
       .toolGroupPop {
         min-width: 214px;
         padding: var(--space-1-5);
@@ -2122,9 +2122,9 @@
         インライン・アコーディオン）に準拠した比較用モックです。 下の 5 軸を切り替えて、<strong
           >1280pt / 1440pt / 1512pt</strong
         >
-        での余白・ファイル名の省略具合・有効キャンバス面積・右パネルの縦スクロール感を直接お確かめいただけます。
-        組ボタン（右下に小三角）は<strong>再クリック・長押し（320ms）・右クリック</strong>で 7
-        種の選択道具を切り替えられ、キャンバス上でマスク描画・<code>\</code>
+        での余白・ファイル名の省略具合・有効キャンバス面積・右パネルの縦スクロール感を直接ご確認いただけます。
+        グループボタン（右下に小三角）は<strong>再クリック・長押し（320ms）・右クリック</strong>で 7
+        種の選択ツールを切り替えられ、キャンバス上でマスク描画・<code>\</code>
         比較ホールドも動きます。
       </p>
     </header>
@@ -2175,8 +2175,8 @@
       </div>
 
       <div class="docRow">
-        <div class="docAxis" role="group" aria-label="2. 道具カプセルの配置">
-          <span class="docAxisLabel">② 道具カプセル配置</span>
+        <div class="docAxis" role="group" aria-label="2. ツールカプセルの配置">
+          <span class="docAxisLabel">② ツールカプセル配置</span>
           <button
             type="button"
             class="docBtn"
@@ -2208,7 +2208,7 @@
       </div>
 
       <div class="docRow">
-        <div class="docAxis" role="group" aria-label="3. 下部カプセルと選択への手">
+        <div class="docAxis" role="group" aria-label="3. 下部カプセルと選択への編集操作">
           <span class="docAxisLabel">③ 下部と選択操作</span>
           <button
             type="button"
@@ -2272,7 +2272,7 @@
             data-val="overlayRed"
             aria-pressed="false"
           >
-            覆い表示（半透明赤）
+            オーバーレイ表示（半透明赤）
           </button>
           <button
             type="button"
@@ -2281,7 +2281,7 @@
             data-val="overlayScrim"
             aria-pressed="false"
           >
-            覆い表示（無彩色暗幕）
+            オーバーレイ表示（無彩色暗幕）
           </button>
           <button
             type="button"
@@ -2290,7 +2290,7 @@
             data-val="maskBrush"
             aria-pressed="false"
           >
-            マスクを筆で直す中
+            マスクをブラシで修正中
           </button>
           <button
             type="button"
@@ -2305,7 +2305,7 @@
       </div>
     </section>
 
-    <!-- ===== リアルタイム採寸メーター帯 ===== -->
+    <!-- ===== リアルタイム採寸メーターバー ===== -->
     <section class="metricsBar" aria-label="実測レイアウト数値" aria-live="polite">
       <div class="metricGroup">
         <span class="metricItem">窓 <strong id="mWinSize">1440 × 900 pt</strong></span>
@@ -2318,15 +2318,15 @@
         </span>
       </div>
       <div class="metricGroup">
-        <span class="metricItem"> 今の道具 <strong id="mActiveTool">—</strong> </span>
+        <span class="metricItem"> 今のツール <strong id="mActiveTool">—</strong> </span>
         <span class="metricItem">
-          操作ヒント：組ボタン再クリック／長押し／右クリック · <code>\</code> 比較 ·
-          <code>Q</code> 覆い
+          操作ヒント：グループボタン再クリック／長押し／右クリック · <code>\</code> 比較 ·
+          <code>Q</code> オーバーレイ
         </span>
       </div>
     </section>
 
-    <!-- ===== 実寸ウィンドウ ===== -->
+    <!-- ===== 実寸ウインドウ ===== -->
     <div class="windowOuter" id="windowOuter">
       <div class="windowScaleWrap" id="windowScaleWrap">
         <div class="window" id="appWindow" role="region" aria-label="画像エディタ">
@@ -2378,8 +2378,8 @@
                 </div>
 
                 <div class="topToolsWrap" id="topToolsWrap">
-                  <!-- 案 1A / 1B のときだけ上部道具カプセルが入る -->
-                  <div class="tools" id="topToolsBar" role="group" aria-label="道具" hidden></div>
+                  <!-- 案 1A / 1B のときだけ上部ツールカプセルが入る -->
+                  <div class="tools" id="topToolsBar" role="group" aria-label="ツール" hidden></div>
 
                   <!-- 比較ホールドカプセル（M19 段 7） -->
                   <div class="compareBar" role="group" aria-label="元の画像や操作の前と比べる">
@@ -2471,13 +2471,13 @@
               </div>
 
               <!-- 案 1C：左端・縦ガラスツールレール（幅 44px・9 枠） -->
-              <nav class="toolRail" id="leftToolRail" aria-label="道具"></nav>
+              <nav class="toolRail" id="leftToolRail" aria-label="ツール"></nav>
 
-              <!-- 上部中央バナー（比較ホールド中 / マスク筆編集中） -->
+              <!-- 上部中央バナー（比較ホールド中 / マスクブラシ編集中） -->
               <div class="stageBanner" id="stageBanner" role="status" hidden></div>
 
               <!-- 下部ガラスカプセル（ToolSettings） -->
-              <div class="capsule" id="bottomCapsule" role="toolbar" aria-label="道具の設定"></div>
+              <div class="capsule" id="bottomCapsule" role="toolbar" aria-label="ツールの設定"></div>
 
               <!-- 左下座標・右下倍率 -->
               <div class="coords" id="coordsPill" aria-live="off">
@@ -2705,12 +2705,12 @@
             </aside>
           </div>
 
-          <!-- ポップオーバー 1：道具組メニュー（再クリック / 長押し / 右クリック） -->
+          <!-- ポップオーバー 1：ツールグループメニュー（再クリック / 長押し / 右クリック） -->
           <div
             class="popover toolGroupPop"
             id="toolGroupPopover"
             role="menu"
-            aria-label="組の道具を選ぶ"
+            aria-label="グループのツールを選ぶ"
             hidden
           ></div>
 
@@ -2792,7 +2792,7 @@
                 <input type="checkbox" id="addOpUseMaskCheck" checked />
                 現在の選択範囲をマスクにする
               </label>
-              <span class="addOpMaskTag">1 手で適用</span>
+              <span class="addOpMaskTag">1 操作で適用</span>
             </div>
             <div class="addOpCols">
               <div class="addOpCats" id="addOpCats" role="tablist" aria-label="操作の分類"></div>
@@ -2812,7 +2812,7 @@
             <table class="cmpTable">
               <thead>
                 <tr>
-                  <th>② 道具カプセル配置</th>
+                  <th>② ツールカプセル配置</th>
                   <th>1280pt 上部名幅</th>
                   <th>メリット / デメリット</th>
                 </tr>
@@ -2823,15 +2823,15 @@
                   <td>約 434 px<br />（保存中 約 396 px）</td>
                   <td>
                     上部バーが比較カプセルだけになり長いファイル名も省略されにくい。選択を「図形 /
-                    パス / 色・筆」の 3 組に分けて見つけやすく、M23〜M26
-                    で道具が増えても破綻しない。左端 56px だけキャンバス余白が必要。
+                    パス / 色・ブラシ」の 3 組に分けて見つけやすく、M23〜M26
+                    でツールが増えても破綻しない。左端 56px だけキャンバス余白が必要。
                   </td>
                 </tr>
                 <tr>
                   <td>案 1A：上部バー維持・7 枠</td>
                   <td>約 168 px<br />（保存中 約 130 px）</td>
                   <td>
-                    現行 3 辺構成を守りキャンバス左端まで使える。ただし選択 7 道具が 1
+                    現行 3 辺構成を守りキャンバス左端まで使える。ただし選択 7 ツールが 1
                     枠に集約され、M23（修正・グラデ）や M25（文字・図形）で再設計が必要になる。
                   </td>
                 </tr>
@@ -2839,7 +2839,7 @@
                   <td>案 1B：上部バー維持・8 枠</td>
                   <td>約 132 px<br />（保存中 約 94 px）</td>
                   <td>
-                    図形/パス系と色/筆系を分けられるが、1280pt・保存中ではファイル名がかなり詰まる。
+                    図形/パス系と色/ブラシ系を分けられるが、1280pt・保存中ではファイル名がかなり詰まる。
                   </td>
                 </tr>
               </tbody>
@@ -2860,7 +2860,7 @@
                   <td>案 2A：コンテキスト 2 段カプセル<span class="recPill">推奨</span></td>
                   <td>1280pt（上限 578px）で溢れさせない</td>
                   <td>
-                    選択範囲がある間だけ上段にアクション帯が現れ、道具を替えても「塗る・消す・調整・整える」へ
+                    選択範囲がある間だけ上段にアクションバーが現れ、ツールを替えても「塗る・消す・調整・整える」へ
                     1 クリックで届く。音声エディタと同じ 2 段作法。
                   </td>
                 </tr>
@@ -2904,14 +2904,14 @@
             font-size: var(--text-sm);
           "
         >
-          選択道具：<span class="kbdChip">M</span> 図形（<span class="kbdChip">⇧M</span> 矩形⇔楕円）
+          選択ツール：<span class="kbdChip">M</span> 図形（<span class="kbdChip">⇧M</span> 矩形⇔楕円）
           ／ <span class="kbdChip">L</span> パス（<span class="kbdChip">⇧L</span> 投げ縄⇔多角形） ／
-          <span class="kbdChip">W</span> 色・筆（<span class="kbdChip">⇧W</span> 自動⇔色域⇔筆） ／
-          <span class="kbdChip">Q</span> 覆い表示切替 ／ <span class="kbdChip">⌘A</span> すべて選択
+          <span class="kbdChip">W</span> 色・ブラシ（<span class="kbdChip">⇧W</span> 自動⇔色域⇔ブラシ） ／
+          <span class="kbdChip">Q</span> オーバーレイ表示切替 ／ <span class="kbdChip">⌘A</span> すべて選択
           ／ <span class="kbdChip">⌘D</span> 選択解除 ／
           <span class="kbdChip">⇧⌘I</span> 反転（<span class="kbdChip">⌘I</span>
           情報パネルと非衝突） ／ <span class="kbdChip">\</span>・<span class="kbdChip">¥</span>
-          比較ホールド（比較中は点線・覆いを一時非表示） ／
+          比較ホールド（比較中は点線・オーバーレイを一時非表示） ／
           <span class="kbdChip">⌫</span> は「文字入力 → 多角形 1 点戻し → カーブ点 →
           右パネルフォーカス時は操作削除 →
           キャンバス側＆選択あり時は選択範囲を消す」の順で衝突回避。
@@ -2956,7 +2956,7 @@
         eyedropper: svgIcon(
           '<path d="M14.5 6.5l3 3"/><path d="M16 4.5a2.1 2.1 0 0 1 3 0l.5.5a2.1 2.1 0 0 1 0 3L18 9.5 14.5 6z"/><path d="M15.5 8.5L7 17l-3 1 1-3 8.5-8.5"/>',
         ),
-        // 新規 M21 選択道具 7 種
+        // 新規 M21 選択ツール 7 種
         rect: svgIcon(
           '<rect x="4" y="5" width="16" height="14" rx="1.5" stroke-dasharray="3.2 2.6"/>',
         ),
@@ -3015,7 +3015,7 @@
       };
 
       // =========================================================================
-      // 3. 道具定義・組構成（案 1C / 案 1A / 案 1B）
+      // 3. ツール定義・組構成（案 1C / 案 1A / 案 1B）
       // =========================================================================
       const TOOLS = {
         hand: { id: 'hand', name: '手のひら', key: 'H', kind: 'nav' },
@@ -3026,7 +3026,7 @@
         polygon: { id: 'polygon', name: '多角形選択', key: '⇧L', kind: 'select' },
         wand: { id: 'wand', name: '自動選択', key: 'W', kind: 'select' },
         colorRange: { id: 'colorRange', name: '色域選択', key: '⇧W', kind: 'select' },
-        selectBrush: { id: 'selectBrush', name: '筆で選ぶ', key: '⇧W', kind: 'select' },
+        selectBrush: { id: 'selectBrush', name: 'ブラシで選ぶ', key: '⇧W', kind: 'select' },
         pen: { id: 'pen', name: 'ペン', key: 'B', kind: 'paint' },
         eraser: { id: 'eraser', name: '消しゴム', key: 'E', kind: 'paint' },
         fill: { id: 'fill', name: '塗りつぶし', key: 'G', kind: 'paint' },
@@ -3051,7 +3051,7 @@
             { sep: true },
             { id: 'selShape', label: '図形選択', tools: ['rect', 'ellipse'] },
             { id: 'selPath', label: 'パス選択', tools: ['lasso', 'polygon'] },
-            { id: 'selSmart', label: '色・筆選択', tools: ['wand', 'colorRange', 'selectBrush'] },
+            { id: 'selSmart', label: '色・ブラシ選択', tools: ['wand', 'colorRange', 'selectBrush'] },
             { sep: true },
             { id: 'pen', tools: ['pen'] },
             { id: 'eraser', tools: ['eraser'] },
@@ -3069,7 +3069,7 @@
               tools: ['rect', 'ellipse', 'lasso', 'polygon', 'wand', 'colorRange', 'selectBrush'],
               sections: [
                 { label: '図形・パス', tools: ['rect', 'ellipse', 'lasso', 'polygon'] },
-                { label: '色・筆', tools: ['wand', 'colorRange', 'selectBrush'] },
+                { label: '色・ブラシ', tools: ['wand', 'colorRange', 'selectBrush'] },
               ],
             },
             { id: 'pen', tools: ['pen'] },
@@ -3083,7 +3083,7 @@
           { id: 'hand', tools: ['hand'] },
           { id: 'crop', tools: ['crop'] },
           { id: 'selGeom', label: '形・パス選択', tools: ['rect', 'ellipse', 'lasso', 'polygon'] },
-          { id: 'selSmart', label: '色・筆選択', tools: ['wand', 'colorRange', 'selectBrush'] },
+          { id: 'selSmart', label: '色・ブラシ選択', tools: ['wand', 'colorRange', 'selectBrush'] },
           { id: 'pen', tools: ['pen'] },
           { id: 'eraser', tools: ['eraser'] },
           { id: 'fill', tools: ['fill'] },
@@ -3111,7 +3111,7 @@
         fitScale: false,
         reduceMotion: false,
 
-        // 道具・選択設定
+        // ツール・選択設定
         tool: 'ellipse',
         groupMemory: {
           selAll: 'ellipse',
@@ -3141,9 +3141,9 @@
         selCy: 0.46,
         selRx: 0.2,
         selRy: 0.34,
-        // 筆で足した／削ったストローク
+        // ブラシで足した／削ったストローク
         maskStrokes: [],
-        // 「マスクを筆で直す中」の対象操作 ID
+        // 「マスクをブラシで修正中」の対象操作 ID
         maskEditOpId: 2,
 
         // 比較・UI状態
@@ -3336,7 +3336,7 @@
         ctx.fillStyle = sea;
         ctx.fillRect(0, IMG_H * 0.58, IMG_W, IMG_H * 0.42);
 
-        // 海面の光の道
+        // 海面の光の経路
         for (let i = 0; i < 18; i++) {
           const y = IMG_H * 0.6 + i * 6.5;
           const w = 18 + i * 4.5;
@@ -3548,7 +3548,7 @@
         return state.ops.find((o) => o.mask) || null;
       }
 
-      // マスク配列（0..255）を生成（ぼかし・広げ/狭め・反転・筆ストローク反映）
+      // マスク配列（0..255）を生成（ぼかし・広げ/狭め・反転・ブラシストローク反映）
       function buildMaskArray(spec) {
         const ctx = offMaskCtx;
         ctx.save();
@@ -3587,7 +3587,7 @@
           ctx.fill();
         }
 
-        // 筆で足した／削ったストロークを反映
+        // ブラシで足した／削ったストロークを反映
         const strokes = spec.strokes || [];
         if (strokes.length > 0) {
           for (const st of strokes) {
@@ -3770,7 +3770,7 @@
       }
 
       // =========================================================================
-      // 6. キャンバス描画（写真 ＋ 動く点線 marching ants ＋ 半透明覆い）
+      // 6. キャンバス描画（写真 ＋ 動く点線 marching ants ＋ 半透明オーバーレイ）
       // =========================================================================
       let imageDrawBox = { x: 0, y: 0, w: 1, h: 1 };
       let antsDashOffset = 0;
@@ -3936,7 +3936,7 @@
 
         const box = imageDrawBox;
 
-        // 1) 半透明マスク覆い（選択・マスクの外側＝保護領域を覆う）
+        // 1) 半透明マスクオーバーレイ（選択・マスクの外側＝保護領域を覆う）
         if (ov.ovMode !== 'none' && ov.ovMask) {
           const ovCanvas = document.createElement('canvas');
           ovCanvas.width = IMG_W;
@@ -4017,7 +4017,7 @@
         ctx.lineDashOffset = -antsDashOffset;
         ctx.stroke();
 
-        // 筆で足した箇所の補助輪郭
+        // ブラシで足した箇所の補助輪郭
         const strokes = ov.antsStrokes || [];
         if (strokes.length > 0) {
           for (const st of strokes) {
@@ -4235,8 +4235,8 @@
       }
 
       // =========================================================================
-      // 8. 道具カプセル（案 1C 左縦レール / 案 1A 上 7 枠 / 案 1B 上 8 枠）
-      //    ＋ 再クリック・長押し(320ms)・右クリックでの組ポップオーバー
+      // 8. ツールカプセル（案 1C 左縦レール / 案 1A 上 7 枠 / 案 1B 上 8 枠）
+      //    ＋ 再クリック・長押し(320ms)・右クリックでのグループポップオーバー
       // =========================================================================
       function activeToolForSlot(slot) {
         if (slot.tools.length === 1) return slot.tools[0];
@@ -4292,9 +4292,9 @@
             btn.setAttribute('aria-expanded', String(popOpen));
             btn.setAttribute(
               'aria-label',
-              `${slot.label}：${repTool.name}（${repTool.key}。再クリックまたは長押しでほかの道具）`,
+              `${slot.label}：${repTool.name}（${repTool.key}。再クリックまたは長押しでほかのツール）`,
             );
-            btn.title = `${repTool.name}（${repTool.key}）· 再クリック／長押し／右クリックで組の道具`;
+            btn.title = `${repTool.name}（${repTool.key}）· 再クリック／長押し／右クリックでグループのツール`;
           } else {
             btn.setAttribute('aria-label', `${repTool.name}（${repTool.key}）`);
             btn.title = `${repTool.name}（${repTool.key}）`;
@@ -4339,7 +4339,7 @@
               return;
             }
             if (active) {
-              // 選択中の再クリックで組ポップオーバーを開く
+              // 選択中の再クリックでグループポップオーバーを開く
               openToolGroupPopover(slot, btn);
             } else {
               selectTool(repId);
@@ -4398,7 +4398,7 @@
             `ぼかし ${state.selFeather} px${state.selExpand !== 0 ? ` · ${state.selExpand > 0 ? '+' : ''}${state.selExpand} px` : ''}`;
         }
 
-        // 上部中央バナー（比較ホールド / マスク筆編集中）
+        // 上部中央バナー（比較ホールド / マスクブラシ編集中）
         const banner = document.getElementById('stageBanner');
         if (isComparing()) {
           const cmp = state.compareHold || 'original';
@@ -4416,7 +4416,7 @@
           banner.dataset.interactive = 'true';
           banner.innerHTML = `
             <span class="bannerAccentDot" aria-hidden="true"></span>
-            <span>「${editName}」のマスクを筆で編集中（キャンバス上をドラッグで加筆）</span>
+            <span>「${editName}」のマスクをブラシで編集中（キャンバス上をドラッグで加筆）</span>
             <button type="button" class="bannerDoneBtn" id="bannerDoneMaskBtn">完了</button>
           `;
           document.getElementById('bannerDoneMaskBtn').onclick = () => {
@@ -4428,27 +4428,27 @@
           banner.hidden = true;
         }
 
-        // マスク筆編集中は専用バー
+        // マスクブラシ編集中は専用バー
         if (maskBrushMode) {
           const ovOn = overlayModeNow() !== 'none';
           cap.innerHTML = `
             <div class="capsuleRow">
-              <div class="iconSeg" role="group" aria-label="マスク筆の動作">
+              <div class="iconSeg" role="group" aria-label="マスクブラシの動作">
                 <button type="button" id="mbAddBtn" aria-pressed="${state.maskBrushMode === 'add'}">足す（白）</button>
                 <button type="button" id="mbEraseBtn" aria-pressed="${state.maskBrushMode === 'erase'}">削る（黒）</button>
               </div>
-              <div class="iconSeg" role="group" aria-label="筆の形">
+              <div class="iconSeg" role="group" aria-label="ブラシの形">
                 <button type="button" id="bShapeSq" aria-pressed="${state.brushShape === 'square'}">四角</button>
                 <button type="button" id="bShapeCi" aria-pressed="${state.brushShape === 'circle'}">丸</button>
               </div>
               <div class="capField">
-                <button type="button" class="iconButton" id="bSizeDec" aria-label="筆を小さく（[）">${ICONS.minus}</button>
+                <button type="button" class="iconButton" id="bSizeDec" aria-label="ブラシを小さく（[）">${ICONS.minus}</button>
                 <label for="bSizeNum">大きさ</label>
                 <input type="number" class="capNum" id="bSizeNum" min="1" max="255" value="${state.brushSize}" />
-                <button type="button" class="iconButton" id="bSizeInc" aria-label="筆を大きく（]）">${ICONS.plus}</button>
+                <button type="button" class="iconButton" id="bSizeInc" aria-label="ブラシを大きく（]）">${ICONS.plus}</button>
               </div>
-              <button type="button" class="capBtn" id="capOverlayBtn" aria-pressed="${ovOn}" title="覆い表示（Q）">
-                ${ICONS.overlay}<span>覆い</span><span class="capKbd">Q</span>
+              <button type="button" class="capBtn" id="capOverlayBtn" aria-pressed="${ovOn}" title="オーバーレイ表示（Q）">
+                ${ICONS.overlay}<span>オーバーレイ</span><span class="capKbd">Q</span>
               </button>
               <button type="button" class="capBtn primary" id="capMaskDoneBtn">完了</button>
             </div>
@@ -4473,7 +4473,7 @@
           return;
         }
 
-        // 上段：案 2A かつ選択範囲ありのときだけアクション帯
+        // 上段：案 2A かつ選択範囲ありのときだけアクションバー
         const actionRowHtml =
           state.capsuleLayout === '2A' && showSelActions
             ? `
@@ -4494,7 +4494,7 @@
         `
             : '';
 
-        // 下段：選択中の道具の設定行
+        // 下段：選択中のツールの設定行
         let toolRowHtml = '';
         const ovOn = overlayModeNow() !== 'none';
         if (isSelTool) {
@@ -4563,20 +4563,20 @@
             `;
           } else if (state.tool === 'selectBrush') {
             specificHtml = `
-              <div class="iconSeg" role="group" aria-label="筆の形">
+              <div class="iconSeg" role="group" aria-label="ブラシの形">
                 <button type="button" id="bShapeSq" aria-pressed="${state.brushShape === 'square'}">四角</button>
                 <button type="button" id="bShapeCi" aria-pressed="${state.brushShape === 'circle'}">丸</button>
               </div>
               <div class="capField">
-                <button type="button" class="iconButton" id="bSizeDec" aria-label="筆を小さく（[）">${ICONS.minus}</button>
+                <button type="button" class="iconButton" id="bSizeDec" aria-label="ブラシを小さく（[）">${ICONS.minus}</button>
                 <label for="bSizeNum">大きさ</label>
                 <input type="number" class="capNum" id="bSizeNum" min="1" max="255" value="${state.brushSize}" />
-                <button type="button" class="iconButton" id="bSizeInc" aria-label="筆を大きく（]）">${ICONS.plus}</button>
+                <button type="button" class="iconButton" id="bSizeInc" aria-label="ブラシを大きく（]）">${ICONS.plus}</button>
               </div>
             `;
           }
 
-          // 案 2B では下部 1 段に最小限の［整える］と［覆い］を添える
+          // 案 2B では下部 1 段に最小限の［整える］と［オーバーレイ］を添える
           const slim2bTail =
             state.capsuleLayout === '2B' && showSelActions
               ? `<button type="button" class="capBtn" id="capRefineBtn" aria-haspopup="dialog" aria-expanded="${state.openPop?.kind === 'refine'}"><span>整える</span>${ICONS.chevDown}</button>`
@@ -4587,23 +4587,23 @@
               ${modeHtml}
               ${specificHtml}
               ${slim2bTail}
-              <button type="button" class="capBtn" id="capOverlayBtn" aria-pressed="${ovOn}" title="覆い表示の切替（Q）">
-                ${ICONS.overlay}<span>覆い</span><span class="capKbd">Q</span>
+              <button type="button" class="capBtn" id="capOverlayBtn" aria-pressed="${ovOn}" title="オーバーレイ表示の切替（Q）">
+                ${ICONS.overlay}<span>オーバーレイ</span><span class="capKbd">Q</span>
               </button>
             </div>
           `;
         } else if (state.tool === 'pen' || state.tool === 'eraser') {
           toolRowHtml = `
             <div class="capsuleRow">
-              <div class="iconSeg" role="group" aria-label="筆の形">
+              <div class="iconSeg" role="group" aria-label="ブラシの形">
                 <button type="button" id="bShapeSq" aria-pressed="${state.brushShape === 'square'}">四角</button>
                 <button type="button" id="bShapeCi" aria-pressed="${state.brushShape === 'circle'}">丸</button>
               </div>
               <div class="capField">
-                <button type="button" class="iconButton" id="bSizeDec" aria-label="筆を小さく（[）">${ICONS.minus}</button>
+                <button type="button" class="iconButton" id="bSizeDec" aria-label="ブラシを小さく（[）">${ICONS.minus}</button>
                 <label for="bSizeNum">大きさ</label>
                 <input type="number" class="capNum" id="bSizeNum" min="1" max="255" value="${state.brushSize}" />
-                <button type="button" class="iconButton" id="bSizeInc" aria-label="筆を大きく（]）">${ICONS.plus}</button>
+                <button type="button" class="iconButton" id="bSizeInc" aria-label="ブラシを大きく（]）">${ICONS.plus}</button>
               </div>
               ${state.tool === 'pen' ? '<span class="colorSwatch" role="img" aria-label="描画色"></span>' : ''}
               <span class="capHint">${state.tool === 'pen' ? '⌥スポイト · ⇧直線' : '透過できる形式で消去'}</span>
@@ -4630,7 +4630,7 @@
         } else {
           toolRowHtml = `
             <div class="capsuleRow">
-              <span class="capHint">${state.tool === 'hand' ? 'ドラッグで移動 · ⌃ホイールで拡大' : 'クリックで色を拾う'}</span>
+              <span class="capHint">${state.tool === 'hand' ? 'ドラッグで移動 · ⌃ホイールで拡大' : 'クリックで色を取得する'}</span>
             </div>
           `;
         }
@@ -4773,9 +4773,9 @@
           closeAllPopovers();
           showToast('選択範囲を解除しました（⌘D）');
         } else if (act === 'fill') {
-          showToast('現在の描画色で選択範囲を塗りました（マスク付き 1 手）');
+          showToast('現在の描画色で選択範囲を塗りました（マスク付き 1 操作）');
         } else if (act === 'clear') {
-          showToast('選択範囲の中を消去しました（透明化・1 手）');
+          showToast('選択範囲の中を消去しました（透明化・1 操作）');
         } else if (act === 'crop') {
           state.hasSelection = false;
           closeAllPopovers();
@@ -4797,7 +4797,7 @@
           const c = op.params.contrast || 0;
           base = `明 ${b >= 0 ? '+' : '−'}${Math.abs(b)} · 対比 ${c >= 0 ? '+' : '−'}${Math.abs(c)}`;
         } else if (op.op === 'adjust.curves') {
-          base = 'S字';
+          base = 'S文字';
         } else if (op.op === 'adjust.levels') {
           base = `${op.params.inBlack ?? 0} / ${(op.params.gamma ?? 1).toFixed(2)} / ${op.params.inWhite ?? 255}`;
         } else if (op.op === 'adjust.white_balance') {
@@ -4842,7 +4842,7 @@
               <div class="maskPreviewMeta">
                 <p class="maskPreviewDesc">${m.label}（白＝適用、黒＝保護）</p>
                 <button type="button" class="smallBtn" data-mask-overlay="${op.id}" aria-pressed="${m.showOverlay}">
-                  ${ICONS.overlay}<span>覆いを表示</span>
+                  ${ICONS.overlay}<span>オーバーレイを表示</span>
                 </button>
               </div>
             </div>
@@ -4876,7 +4876,7 @@
             </div>
             <div class="maskActions">
               <button type="button" class="smallBtn" data-mask-act="toSelection" data-opid="${op.id}">選択範囲に戻す</button>
-              <button type="button" class="smallBtn" data-mask-act="paintMask" data-opid="${op.id}">筆で直す</button>
+              <button type="button" class="smallBtn" data-mask-act="paintMask" data-opid="${op.id}">ブラシで修正</button>
               <button type="button" class="smallBtn danger" data-mask-act="removeMask" data-opid="${op.id}">マスクを外す</button>
             </div>
           </div>
@@ -5253,7 +5253,7 @@
             if (op)
               showToast(
                 op.mask
-                  ? `「${op.name}（マスク付き）」を 1 手で削除しました`
+                  ? `「${op.name}（マスク付き）」を 1 操作で削除しました`
                   : `「${op.name}」を削除しました`,
               );
             renderAll();
@@ -5358,7 +5358,7 @@
               state.selectedOpId = op.id;
               state.canvasState = 'maskBrush';
               state.tool = 'selectBrush';
-              showToast(`「${op.name}」のマスクを筆で編集できます`);
+              showToast(`「${op.name}」のマスクをブラシで編集できます`);
             } else if (act === 'removeMask') {
               op.mask = null;
               if (state.canvasState === 'maskBrush' && state.maskEditOpId === op.id) {
@@ -5395,7 +5395,7 @@
       }
 
       // =========================================================================
-      // 11. ポップオーバー群（道具組・整える・操作を追加）の動的座標配置
+      // 11. ポップオーバー群（ツールグループ・整える・操作を追加）の動的座標配置
       // =========================================================================
       function syncPopoverExpanded() {
         const addBtn = document.getElementById('addOpBtn');
@@ -5876,7 +5876,7 @@
         renderAddOpPopoverBody();
       };
       document.getElementById('presetBtn').onclick = () => {
-        showToast('保存済みレシピから操作を 1 手で足せます（M19 段 7 機能）');
+        showToast('保存済みレシピから操作を 1 操作で足せます（M19 段 7 機能）');
       };
 
       // 整えるポップオーバーのリアルタイム連動
@@ -5939,7 +5939,7 @@
         renderAll();
       };
 
-      // キャンバス上インタラクション（筆でマスク加筆・矩形/楕円の移動リサイズ・座標表示）
+      // キャンバス上インタラクション（ブラシでマスク加筆・矩形/楕円の移動リサイズ・座標表示）
       const canvasHost = document.getElementById('canvasHost');
       const brushCursor = document.getElementById('brushCursor');
       let dragCanvas = null;
@@ -6094,7 +6094,7 @@
         renderBottomCapsule();
       });
 
-      // キーボード（JIS 安全な \ / ¥ 比較ホールド・M/L/W・Q 覆い・⌘A/⌘D/⇧⌘I・Esc）
+      // キーボード（JIS 安全な \ / ¥ 比較ホールド・M/L/W・Q オーバーレイ・⌘A/⌘D/⇧⌘I・Esc）
       function isCompareDown(e) {
         if (e.metaKey || e.ctrlKey || e.altKey) return false;
         if (e.key === ']' || e.key === '}') return false;

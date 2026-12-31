@@ -1,16 +1,16 @@
 //! DevTools の WebSocket のクライアント（RFC 6455。M16 段 9。ADR-226。前は tungstenite）。接続先は 127.0.0.1 の Chrome だけ
 //! （`cdp`）なので、使う形だけを持つ：
 //!
-//! - 握手：`GET <path>` に `Upgrade: websocket`・`Connection: Upgrade`・`Sec-WebSocket-Key`（16 バイトの乱数の base64）・
-//!   `Sec-WebSocket-Version: 13` を付けて送り、返事は 101 で、`Upgrade` が websocket、`Connection` に Upgrade があり、
-//!   `Sec-WebSocket-Accept` が鍵と GUID の SHA-1 の base64 と同じこと。頼んでいないサブプロトコル・拡張の返事は断る。
-//!   頭は 16 KiB・124 行まで。頭のあとに届いたバイトはフレームとして読む。
-//! - 送る：テキストのフレーム 1 つ（FIN つき）。マスクの鍵は ChaCha8（種は `/dev/urandom` の 32 バイト。`random` の決まり
+//! - ハンドシェイク：`GET <path>` に `Upgrade: websocket`・`Connection: Upgrade`・`Sec-WebSocket-Key`（16 バイトの乱数の base64）・
+//!   `Sec-WebSocket-Version: 13` を付けて送り、応答は 101 で、`Upgrade` が websocket、`Connection` に Upgrade があり、
+//!   `Sec-WebSocket-Accept` がキーと GUID の SHA-1 の base64 と同じこと。要求していないサブプロトコル・拡張の応答は拒否する。
+//!   ヘッダは 16 KiB・124 行まで。ヘッダのあとに届いたバイトはフレームとして読む。
+//! - 送る：テキストのフレーム 1 つ（FIN つき）。マスクのキーは ChaCha8（シードは `/dev/urandom` の 32 バイト。`random` の規則
 //!   どおり ChaCha8 だけを使う）。
 //! - 読む：テキスト・バイナリ・続き（分割）・ping（すぐ pong を返す）・pong・close（close を返して閉じる）。予約のビット・
-//!   マスクしたサーバーのフレーム・125 バイトを超えるか分割した制御のフレーム・知らない種類・順の合わない続き・壊れた
-//!   UTF-8・長さ 1 の close は誤り（種類と制御の長さは頭で断る）。フレームは 16 MiB、メッセージは 64 MiB まで（前の
-//!   tungstenite の既定と同じ。長さの頭で断り、確保しない）。close の返事は同じ番号（送ってはならない番号は 1002）。読み取りの
+//!   マスクしたサーバーのフレーム・125 バイトを超えるか分割した制御のフレーム・未知の種類・順の合わない続き・壊れた
+//!   UTF-8・長さ 1 の close はエラー（種類と制御の長さはヘッダで拒否する）。フレームは 16 MiB、メッセージは 64 MiB まで（前の
+//!   tungstenite の既定と同じ。長さのヘッダで拒否し、確保しない）。close の応答は同じ番号（送ってはならない番号は 1002）。読み取りの
 //!   時間切れ（`WouldBlock`・`TimedOut`）は「まだない」で、途中まで届いたフレームは持ち越す。close のないまま切れたら閉じた
 //!   （`WsError::Closed`）として伝える。
 
@@ -22,23 +22,23 @@ use rand_chacha::rand_core::{Rng, SeedableRng};
 
 use super::sha1::sha1;
 
-/// 握手の GUID（RFC 6455 §1.3）。
+/// ハンドシェイクの GUID（RFC 6455 §1.3）。
 const GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-/// 1 つのフレームの中身の上限。
+/// 1 つのフレームの内容の上限。
 pub const MAX_FRAME: usize = 16 << 20;
 /// 1 つのメッセージの上限。
 pub const MAX_MESSAGE: usize = 64 << 20;
-/// 握手の返事の頭の上限（バイト・行）。
+/// ハンドシェイクの応答のヘッダの上限（バイト・行）。
 const MAX_HEAD: usize = 16 * 1024;
 const MAX_HEAD_LINES: usize = 124;
 
-/// WebSocket の誤り。
+/// WebSocket のエラー。
 #[derive(Debug)]
 pub enum WsError {
     Io(std::io::Error),
-    /// 握手の返事が合わない。
+    /// ハンドシェイクの応答が合わない。
     Handshake(String),
-    /// フレームの決まりに反する。
+    /// フレームの規則に反する。
     Protocol(String),
     /// 閉じた（相手が閉じた・もう読めない）。
     Closed,
@@ -48,8 +48,8 @@ impl std::fmt::Display for WsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Io(e) => write!(f, "{e}"),
-            Self::Handshake(m) => write!(f, "握手の返事が正しくありません：{m}"),
-            Self::Protocol(m) => write!(f, "WebSocket の決まりに反します：{m}"),
+            Self::Handshake(m) => write!(f, "ハンドシェイクの応答が正しくありません：{m}"),
+            Self::Protocol(m) => write!(f, "WebSocket の規則に反します：{m}"),
             Self::Closed => write!(f, "接続が閉じています"),
         }
     }
@@ -86,19 +86,19 @@ pub struct WebSocket<S: Read + Write> {
     /// `rbuf` の読み終えた位置。
     start: usize,
     rng: ChaCha8Rng,
-    /// 分割の途中のメッセージ（テキストか、中身）。
+    /// 分割の途中のメッセージ（テキストか、内容）。
     incomplete: Option<(bool, Vec<u8>)>,
     state: State,
 }
 
-/// `/dev/urandom` の 32 バイトを種にした ChaCha8。
+/// `/dev/urandom` の 32 バイトをシードにした ChaCha8。
 pub fn os_seeded_rng() -> std::io::Result<ChaCha8Rng> {
     let mut seed = [0u8; 32];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut seed)?;
     Ok(ChaCha8Rng::from_seed(seed))
 }
 
-/// 鍵に対する `Sec-WebSocket-Accept`。
+/// キーに対する `Sec-WebSocket-Accept`。
 pub fn accept_key(key: &str) -> String {
     let mut s = String::with_capacity(key.len() + GUID.len());
     s.push_str(key);
@@ -107,7 +107,7 @@ pub fn accept_key(key: &str) -> String {
 }
 
 impl<S: Read + Write> WebSocket<S> {
-    /// 握手する。`host` は `Host` の値（例 `127.0.0.1:9222`）、`path` は `/devtools/browser/…`。
+    /// ハンドシェイクする。`host` は `Host` の値（例 `127.0.0.1:9222`）、`path` は `/devtools/browser/…`。
     pub fn connect(
         mut stream: S,
         host: &str,
@@ -128,18 +128,18 @@ impl<S: Read + Write> WebSocket<S> {
         );
         stream.write_all(request.as_bytes())?;
         stream.flush()?;
-        // 返事の頭（空行まで）を読む
+        // 応答のヘッダ（空行まで）を読む
         let mut buf: Vec<u8> = Vec::new();
         let head_end = loop {
             if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
                 break i + 4;
             }
             if buf.len() > MAX_HEAD {
-                return Err(WsError::Handshake("返事の頭が長すぎます".into()));
+                return Err(WsError::Handshake("応答のヘッダが長すぎます".into()));
             }
             let mut chunk = [0u8; 1024];
             let n = match stream.read(&mut chunk) {
-                Ok(0) => return Err(WsError::Handshake("返事の途中で接続が切れました".into())),
+                Ok(0) => return Err(WsError::Handshake("応答の途中で接続が切れました".into())),
                 Ok(n) => n,
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 Err(e) => return Err(WsError::Io(e)),
@@ -147,7 +147,7 @@ impl<S: Read + Write> WebSocket<S> {
             buf.extend_from_slice(&chunk[..n]);
         };
         if head_end > MAX_HEAD {
-            return Err(WsError::Handshake("返事の頭が長すぎます".into()));
+            return Err(WsError::Handshake("応答のヘッダが長すぎます".into()));
         }
         check_response(&buf[..head_end - 4], &accept_key(&key))?;
         Ok(WebSocket {
@@ -160,7 +160,7 @@ impl<S: Read + Write> WebSocket<S> {
         })
     }
 
-    /// 下の流れ（時間切れの設定などに使う）。
+    /// 下位のストリーム（時間切れの設定などに使う）。
     pub fn get_ref(&self) -> &S {
         &self.stream
     }
@@ -229,7 +229,7 @@ impl<S: Read + Write> WebSocket<S> {
         }
     }
 
-    /// 置き場にそろったフレームを読み、メッセージになれば返す（足りなければ None）。
+    /// ストアにそろったフレームを読み、メッセージになれば返す（足りなければ None）。
     fn next_message(&mut self) -> Result<Option<Message>, WsError> {
         while let Some((fin, opcode, payload)) = self.next_frame()? {
             if self.state != State::Open {
@@ -250,7 +250,7 @@ impl<S: Read + Write> WebSocket<S> {
                             0 => None,
                             1 => {
                                 return Err(WsError::Protocol(
-                                    "close の中身が 1 バイトです".into(),
+                                    "close の内容が 1 バイトです".into(),
                                 ));
                             }
                             _ => {
@@ -265,7 +265,7 @@ impl<S: Read + Write> WebSocket<S> {
                             }
                         };
                         // 同じ番号で返して閉じる
-                        // 送ってよい番号ならそのまま、ほか（1005・1006 など）は 1002（決まりに反する）で返す
+                        // 送ってよい番号ならそのまま、ほか（1005・1006 など）は 1002（規則に反する）で返す
                         let reply: Vec<u8> = close
                             .as_ref()
                             .map(|&(c, _)| {
@@ -285,7 +285,7 @@ impl<S: Read + Write> WebSocket<S> {
                     0xA => return Ok(Some(Message::Pong(payload))),
                     _ => {
                         return Err(WsError::Protocol(format!(
-                            "知らない制御のフレーム（{opcode}）"
+                            "未知の制御のフレーム（{opcode}）"
                         )));
                     }
                 }
@@ -307,7 +307,7 @@ impl<S: Read + Write> WebSocket<S> {
                 (0x1 | 0x2, None) => (opcode == 0x1, payload),
                 _ => {
                     return Err(WsError::Protocol(format!(
-                        "知らないデータのフレーム（{opcode}）"
+                        "未知のデータのフレーム（{opcode}）"
                     )));
                 }
             };
@@ -325,7 +325,7 @@ impl<S: Read + Write> WebSocket<S> {
         Ok(None)
     }
 
-    /// 置き場から 1 つのフレーム（FIN・種類・中身）を取り出す。そろっていなければ None。
+    /// ストアから 1 つのフレーム（FIN・種類・内容）を取り出す。そろっていなければ None。
     fn next_frame(&mut self) -> Result<Option<(bool, u8, Vec<u8>)>, WsError> {
         let b = &self.rbuf[self.start..];
         if b.len() < 2 {
@@ -366,7 +366,7 @@ impl<S: Read + Write> WebSocket<S> {
         if len > MAX_FRAME as u64 {
             return Err(WsError::Protocol("フレームが大きすぎます".into()));
         }
-        // 種類と制御の長さは頭で断る（中身をためない）
+        // 種類と制御の長さはヘッダで拒否する（内容をためない）
         let opcode = b0 & 0x0F;
         match opcode {
             0x0..=0x2 => {}
@@ -380,12 +380,12 @@ impl<S: Read + Write> WebSocket<S> {
             }
             0x3..=0x7 => {
                 return Err(WsError::Protocol(format!(
-                    "知らないデータのフレーム（{opcode}）"
+                    "未知のデータのフレーム（{opcode}）"
                 )));
             }
             _ => {
                 return Err(WsError::Protocol(format!(
-                    "知らない制御のフレーム（{opcode}）"
+                    "未知の制御のフレーム（{opcode}）"
                 )));
             }
         }
@@ -398,7 +398,7 @@ impl<S: Read + Write> WebSocket<S> {
         if self.start == self.rbuf.len() {
             self.rbuf.clear();
             self.start = 0;
-            // 大きなフレームのあとは置き場を小さく戻す（長く続く接続で持ち続けない）
+            // 大きなフレームのあとはストアを小さく戻す（長く続く接続で持ち続けない）
             if self.rbuf.capacity() > 1 << 20 {
                 self.rbuf.shrink_to(64 * 1024);
             }
@@ -407,10 +407,10 @@ impl<S: Read + Write> WebSocket<S> {
     }
 }
 
-/// 握手の返事の頭（空行を除く）を確かめる。
+/// ハンドシェイクの応答のヘッダ（空行を除く）を確認する。
 fn check_response(head: &[u8], accept: &str) -> Result<(), WsError> {
     let text = std::str::from_utf8(head)
-        .map_err(|_| WsError::Handshake("返事の頭が UTF-8 ではありません".into()))?;
+        .map_err(|_| WsError::Handshake("応答のヘッダが UTF-8 ではありません".into()))?;
     let mut lines = text.split("\r\n");
     let status = lines.next().unwrap_or_default();
     let mut parts = status.split(' ');
@@ -424,16 +424,16 @@ fn check_response(head: &[u8], accept: &str) -> Result<(), WsError> {
     let mut accepted: Option<bool> = None;
     for (i, line) in lines.enumerate() {
         if i >= MAX_HEAD_LINES {
-            return Err(WsError::Handshake("返事の頭の行が多すぎます".into()));
+            return Err(WsError::Handshake("応答のヘッダの行が多すぎます".into()));
         }
         let Some((name, value)) = line.split_once(':') else {
             return Err(WsError::Handshake(format!(
-                "頭の行が正しくありません：{line}"
+                "ヘッダの行が正しくありません：{line}"
             )));
         };
         let value = value.trim();
         match name.trim().to_ascii_lowercase().as_str() {
-            // 同じ名前の頭が重なれば：Upgrade・Connection はどれかが合えばよく、Accept はどれも合うこと
+            // 同じ名前のヘッダが重なれば：Upgrade・Connection はどれかが合えばよく、Accept はどれも合うこと
             "upgrade" => upgrade |= value.eq_ignore_ascii_case("websocket"),
             "connection" => {
                 connection |= value
@@ -445,11 +445,11 @@ fn check_response(head: &[u8], accept: &str) -> Result<(), WsError> {
             }
             "sec-websocket-protocol" => {
                 return Err(WsError::Handshake(
-                    "頼んでいないサブプロトコルの返事".into(),
+                    "要求していないサブプロトコルの応答".into(),
                 ));
             }
             "sec-websocket-extensions" => {
-                return Err(WsError::Handshake("頼んでいない拡張の返事".into()));
+                return Err(WsError::Handshake("要求していない拡張の応答".into()));
             }
             _ => {}
         }

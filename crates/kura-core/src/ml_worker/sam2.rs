@@ -61,7 +61,7 @@ pub const EMB_META_FILE: &str = "meta.json";
 const EMB_META_VERSION: u32 = 1;
 /// `meta.json` の読み込み上限バイト数。
 const MAX_META_BYTES: u64 = 4096;
-/// ストリーミング検証用の読み込み塊サイズ（64 KiB、必ず 2 の倍数）。
+/// ストリーミング検証用の読み込みチャンクサイズ（64 KiB、必ず 2 の倍数）。
 const VERIFY_CHUNK_BYTES: usize = 64 * 1024;
 
 /// 同一ミリ秒内でも LRU 順序が一意になる単調増加タイムスタンプ。

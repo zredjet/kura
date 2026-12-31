@@ -36,7 +36,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('ライブラリの更新の知らせ（決定 1）', () => {
+describe('ライブラリの更新の通知（決定 1）', () => {
   it('始まってから 300ms を超えたら「更新しています」を出し、終わったら消す', () => {
     expect(UPGRADE_NOTICE_MS).toBe(300);
     receiveUpgrade(event('started'));
@@ -57,14 +57,14 @@ describe('ライブラリの更新の知らせ（決定 1）', () => {
     expect(useUpgradeStore.getState().visible).toBe(false);
   });
 
-  it('失敗の知らせでも消す（理由は開く IPC の戻り値で出す）', () => {
+  it('失敗の通知でも消す（理由は開く IPC の戻り値で出す）', () => {
     receiveUpgrade(event('started'));
     vi.advanceTimersByTime(500);
     receiveUpgrade(event('failed'));
     expect(useUpgradeStore.getState()).toMatchObject({ running: null, visible: false });
   });
 
-  it('別のライブラリを当て始めたら数え直す', () => {
+  it('別のライブラリを適用し始めたら数え直す', () => {
     receiveUpgrade(event('started', '/A.kuralib'));
     vi.advanceTimersByTime(250);
     receiveUpgrade(event('finished', '/A.kuralib'));
@@ -78,7 +78,7 @@ describe('ライブラリの更新の知らせ（決定 1）', () => {
     });
   });
 
-  it('開く IPC が返ったら、知らせが欠けても消す', () => {
+  it('開く IPC が返ったら、通知が欠けても消す', () => {
     receiveUpgrade(event('started'));
     vi.advanceTimersByTime(400);
     settleUpgrade();

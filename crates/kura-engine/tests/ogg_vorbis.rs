@@ -1,8 +1,8 @@
 //! 段 7 の受け入れテスト（docs/editing.md §17 の E28）：自作の Ogg Vorbis の出力が、デコーダ 2 つ（kura の読み取りと
 //! 独立した lewton。kura の読み取りは段 7〜M16 段 1 は symphonia、M16 段 2 から自作の `ogg-vorbis-kura-dec/1`）で読め、
-//! 長さ・位置・ループのコメントが保たれる。ページの割り方の規則（ADR-149）も確かめる。
+//! 長さ・位置・ループのコメントが保たれる。ページの割り方の規則（ADR-149）も確認する。
 //!
-//! - lewton は低い層の口（ヘッダとパケットの読み取り）だけを使い、Ogg のページはここで読む（lewton の
+//! - lewton は低い層の API（ヘッダとパケットの読み取り）だけを使い、Ogg のページはここで読む（lewton の
 //!   `OggStreamReader` は末尾の切り取りを誤ることがあるため。ADR-149）。最後のページのグラニュールで長さを切る。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -31,7 +31,7 @@ fn encode(v: &Value, opts: serde_json::Value) -> Vec<u8> {
         .0
 }
 
-/// kura の Ogg Vorbis の読み取り（固定の組の今の読み手）で読む。
+/// kura の Ogg Vorbis の読み取り（固定のセットの今のリーダー）で読む。
 fn decode_kura(bytes: &[u8]) -> Arc<Audio> {
     let (v, _) = CodecSet::pinned()
         .decode(
@@ -73,16 +73,16 @@ fn crc32(data: &[u8]) -> u32 {
     crc
 }
 
-/// ページに分ける（形と CRC を確かめる）。
+/// ページに分ける（形と CRC を確認する）。
 fn pages(bytes: &[u8]) -> Vec<Page> {
     let mut out = Vec::new();
     let mut at = 0usize;
     while at < bytes.len() {
         let h = &bytes[at..];
-        assert_eq!(&h[0..4], b"OggS", "ページの印（{at}）");
-        assert_eq!(h[4], 0, "版");
+        assert_eq!(&h[0..4], b"OggS", "ページのマジックナンバー（{at}）");
+        assert_eq!(h[4], 0, "バージョン");
         let flags = h[5];
-        assert_eq!(flags & !0x07, 0, "未定義の旗");
+        assert_eq!(flags & !0x07, 0, "未定義のフラグ");
         let granule = i64::from_le_bytes(h[6..14].try_into().unwrap());
         let serial = u32::from_le_bytes(h[14..18].try_into().unwrap());
         let seq = u32::from_le_bytes(h[18..22].try_into().unwrap());
@@ -116,7 +116,7 @@ fn packets(pages: &[Page]) -> Vec<(Vec<u8>, usize)> {
         if i > 0 && p.flags & 0x01 == 0 {
             assert!(
                 cur.is_empty(),
-                "続きの印がないのに前のパケットが終わっていません"
+                "続きのフラグがないのに前のパケットが終わっていません"
             );
         }
         for &l in &p.lacing {
@@ -288,7 +288,7 @@ fn e28_pages_follow_the_rules() {
         assert_eq!(ps[0].flags, 0x02, "{frames}：BOS");
         assert_eq!(ps[0].lacing, vec![30]);
         assert_eq!(ps[0].granule, 0);
-        // A2・A3：コメントは 2 ページ目の頭から、setup でページを閉じ（次のページは続きでない）、グラニュール 0。
+        // A2・A3：コメントは 2 ページ目の先頭から、setup でページを閉じ（次のページは続きでない）、グラニュール 0。
         // 音声は setup のあとのページから
         assert_eq!(pk[0].1, 0);
         assert_eq!(ps[1].flags & 0x01, 0);
@@ -350,7 +350,7 @@ fn quality_steps_encode_and_grow() {
         sizes.push(bytes.len());
     }
     assert!(sizes.windows(2).all(|w| w[0] <= w[1]), "{sizes:?}");
-    // 範囲の外・知らない設定は断る
+    // 範囲の外・未知の設定は拒否する
     for bad in [
         json!({ "quality": 11 }),
         json!({ "quality": -2 }),
@@ -388,7 +388,7 @@ fn encoding_is_deterministic() {
 }
 
 /// Vorbis の並び（Vorbis I §4.3.9）の i 番のチャンネルが、kura（WAV の WAVEFORMATEXTENSIBLE のマスクの順）の何番か。
-/// エンコーダの並び（symphonia の `map_vorbis_channel` の写し）とは別に、仕様から書いた表。
+/// エンコーダの並び（symphonia の `map_vorbis_channel` のコピー）とは別に、仕様から書いた表。
 ///
 /// | ch | Vorbis の並び | WAV の並び |
 /// |---|---|---|
@@ -412,9 +412,9 @@ fn vorbis_to_wav(channels: usize) -> &'static [usize] {
     }
 }
 
-/// 1〜8 チャンネルとレート 8〜192 kHz：チャンネルの並びが保たれる（チャンネルごとに違う周波数で確かめる）。
-/// kura の読み取り（WAV の並びで出す）で元と照らし、lewton（Vorbis の並びのまま出す）の値を [`vorbis_to_wav`] で WAV の
-/// 並びに直して kura の読み取りと照らす（エンコーダと読み取りが同じ並びの誤りをしても、仕様の表とは合わない）。
+/// 1〜8 チャンネルとレート 8〜192 kHz：チャンネルの並びが保たれる（チャンネルごとに違う周波数で確認する）。
+/// kura の読み取り（WAV の並びで出す）で元と照合し、lewton（Vorbis の並びのまま出す）の値を [`vorbis_to_wav`] で WAV の
+/// 並びに変換して kura の読み取りと照合する（エンコーダと読み取りが同じ並びのエラーをしても、仕様の表とは合わない）。
 #[test]
 fn channels_and_rates_round_trip() {
     for &(rate, channels) in &[
@@ -477,13 +477,13 @@ fn channels_and_rates_round_trip() {
     }
 }
 
-/// Ogg のページのシリアル番号と CRC を 0 にしたもの（シリアル番号は入力の値のダイジェストから決まるので、標本の違う
+/// Ogg のページのシリアル番号と CRC を 0 にしたもの（シリアル番号は入力の値のダイジェストから決まるので、サンプルの違う
 /// 入力どうしでは違う。それ以外のバイト列を比べる）。
 fn without_serial(ogg: &[u8]) -> Vec<u8> {
     let mut b = ogg.to_vec();
     let mut at = 0usize;
     while at < b.len() {
-        assert_eq!(&b[at..at + 4], b"OggS", "ページの印（{at}）");
+        assert_eq!(&b[at..at + 4], b"OggS", "ページのマジックナンバー（{at}）");
         let n = usize::from(b[at + 26]);
         let body: usize = b[at + 27..at + 27 + n]
             .iter()
@@ -498,7 +498,7 @@ fn without_serial(ogg: &[u8]) -> Vec<u8> {
 
 /// NaN・∞ を含む入力でも落ちずに書け、読める。NaN（符号・ペイロードを問わない）は 0、±∞ は ±1 として符号化する：
 /// 0・±1 に置き換えた入力の書き出しと、シリアル番号と CRC のほかはバイト一致する（ターゲットで NaN のビットの形が
-/// 違っても同じ出力にする約束。docs/editing.md の E28）。1 を超える有限の値は切らない（1.5 は 1 と違う出力）。
+/// 違っても同じ出力にする規約。docs/editing.md の E28）。1 を超える有限の値は切らない（1.5 は 1 と違う出力）。
 #[test]
 fn non_finite_samples_are_tamed() {
     let nans = [
@@ -528,7 +528,7 @@ fn non_finite_samples_are_tamed() {
                 (200 + c, f32::INFINITY, 1.0),
                 (300 + c, f32::NEG_INFINITY, -1.0),
                 (9_000 + 7 * c, nans[(c + 1) % nans.len()], 0.0),
-                // 連続した非有限の標本
+                // 連続した非有限のサンプル
                 (15_000, f32::INFINITY, 1.0),
                 (15_001, nans[(c + 2) % nans.len()], 0.0),
                 (15_002, f32::NEG_INFINITY, -1.0),

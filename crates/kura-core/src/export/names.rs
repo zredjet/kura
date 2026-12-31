@@ -46,7 +46,7 @@ pub enum NameStyle {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NameRule {
-    /// テンプレート（[`TOKENS`] の語を置き換える）。None なら元のファイル名（拡張子は今の中身・書く形式に合わせる）。
+    /// テンプレート（[`TOKENS`] の語を置き換える）。None なら元のファイル名（拡張子は今の内容・書く形式に合わせる）。
     pub template: Option<String>,
     pub style: NameStyle,
     /// ASCII の文字だけにする（ほかを除き、空になれば `item-<ID>`）。
@@ -68,7 +68,7 @@ pub struct NameParts<'a> {
     pub height: Option<i64>,
 }
 
-/// テンプレートを確かめる：空でなく、200 文字までで、`{…}` は知っている語だけ。
+/// テンプレートを確認する：空でなく、200 文字までで、`{…}` は知っている語だけ。
 pub fn check_template(template: &str) -> Result<()> {
     if template.trim().is_empty() {
         return Err(CoreError::Invalid(
@@ -91,7 +91,7 @@ pub fn check_template(template: &str) -> Result<()> {
         let token = &after[..=close];
         if !TOKENS.contains(&token) {
             return Err(CoreError::Invalid(format!(
-                "知らない語です：{token}（使えるのは {}）",
+                "未知の語です：{token}（使えるのは {}）",
                 TOKENS.join("・")
             )));
         }
@@ -105,7 +105,7 @@ pub fn check_template(template: &str) -> Result<()> {
     Ok(())
 }
 
-/// テンプレートの語を置き換える（確かめたテンプレートを渡す）。前から 1 回だけ読み、入れた値（表示名など）の中の `{…}` は
+/// テンプレートの語を置き換える（確認したテンプレートを渡す）。前から 1 回だけ読み、入れた値（表示名など）の中の `{…}` は
 /// 置き換えない。
 fn expand(template: &str, parts: &NameParts<'_>) -> String {
     let num = |v: Option<i64>| v.map_or(String::new(), |v| v.to_string());
@@ -170,7 +170,7 @@ fn words(text: &str) -> Vec<String> {
     out
 }
 
-/// 1 語の頭を大文字・残りを小文字にする。
+/// 1 語の先頭を大文字・残りを小文字にする。
 fn capitalize(word: &str) -> String {
     let mut chars = word.chars();
     match chars.next() {
@@ -182,7 +182,7 @@ fn capitalize(word: &str) -> String {
     }
 }
 
-/// 書き方を当てる。
+/// 書き方を適用する。
 pub fn apply_style(text: &str, style: NameStyle) -> String {
     if style == NameStyle::Keep {
         return text.to_string();
@@ -215,10 +215,10 @@ pub fn apply_style(text: &str, style: NameStyle) -> String {
     }
 }
 
-/// ASCII の文字だけにする（書き方を当てる前に）。ASCII でない文字の並びは語の区切り（空白 1 つ）にし、そのため区切りが続いた
+/// ASCII の文字だけにする（書き方を適用する前に）。ASCII でない文字の並びは語の区切り（空白 1 つ）にし、そのため区切りが続いた
 /// ところと両端だけを詰める（もともと ASCII の名前の区切りは変えない）。
 fn ascii_only(text: &str) -> String {
-    // まず ASCII でない文字の並びを印にする（印は語の区切り）
+    // まず ASCII でない文字の並びをフラグにする（フラグは語の区切り）
     const MARK: char = '\u{1}';
     let mut marked = String::new();
     for c in text.chars() {
@@ -228,7 +228,7 @@ fn ascii_only(text: &str) -> String {
             marked.push(MARK);
         }
     }
-    // 印は、両端と区切りの隣なら消し、ほかは空白にする
+    // フラグは、両端と区切りの隣なら消し、ほかは空白にする
     let chars: Vec<char> = marked.chars().collect();
     let mut out = String::new();
     for (i, &c) in chars.iter().enumerate() {
@@ -247,14 +247,14 @@ fn ascii_only(text: &str) -> String {
     out
 }
 
-/// 名前の規則で語幹（拡張子なし）を作る。空になれば `item-<ID>` に書き方を当てたもの。
+/// 名前の規則で語幹（拡張子なし）を作る。空になれば `item-<ID>` に書き方を適用したもの。
 pub fn rule_stem(rule: &NameRule, parts: &NameParts<'_>) -> String {
     let raw = match &rule.template {
         Some(t) => expand(t, parts),
         None => split_ext(parts.original_name).0.to_string(),
     };
     let mut raw = nfc(raw.trim());
-    // ASCII にするなら書き方の前に（日本語の語が消えて、camelCase の頭が大文字になったり、前後の語がつながったりしない）
+    // ASCII にするなら書き方の前に（日本語の語が消えて、camelCase の先頭が大文字になったり、前後の語がつながったりしない）
     if rule.ascii {
         raw = ascii_only(&raw);
     }
@@ -266,8 +266,8 @@ pub fn rule_stem(rule: &NameRule, parts: &NameParts<'_>) -> String {
     }
 }
 
-/// フォルダの名前（ユニット）に書き方と ASCII を当てる（テンプレートは当てない）。空になれば `fallback`（`unit-<ID>`）に
-/// 書き方を当てたもの。
+/// フォルダの名前（ユニット）に書き方と ASCII を適用する（テンプレートは適用しない）。空になれば `fallback`（`unit-<ID>`）に
+/// 書き方を適用したもの。
 pub fn rule_folder(rule: &NameRule, name: &str, fallback: &str) -> String {
     let raw = if rule.ascii {
         ascii_only(name)
@@ -340,9 +340,9 @@ pub fn numbered_file(name: &str, n: u32) -> String {
     format!("{}{tail}", truncate_bytes(stem, room))
 }
 
-/// 書き出すときの名前：元の名前の拡張子が今の中身（`items.ext`）と同じ形式なら元の名前のまま（`jpg` と `jpeg` は同じ。
+/// 書き出すときの名前：元の名前の拡張子が今の内容（`items.ext`）と同じ形式なら元の名前のまま（`jpg` と `jpeg` は同じ。
 /// 形式の表の ID で比べる）、違えば元の名前の語幹に今の拡張子を付ける（形式を変えて上書きしたあとも、元の名前は
-/// 変えずに書き出しで直す。M12 の段 2 の決定 10）。拡張子のない名前・知らない拡張子も「違う」とみなす。
+/// 変えずに書き出しで直す。M12 の段 2 の決定 10）。拡張子のない名前・未知の拡張子も「違う」とみなす。
 pub fn export_name(original_name: &str, ext: &str) -> String {
     let (stem, old) = split_ext(original_name);
     let ext = ext.trim();
@@ -523,7 +523,7 @@ mod tests {
             "IMG_0001.JPG"
         );
         assert_eq!(rule_name(&m9, &parts("t", "hero.psd"), "png"), "hero.png");
-        // 区切りの文字・隠しファイルは safe_name が直す
+        // 区切りの文字・隠しファイルは safe_name が修正する
         let slash = NameRule {
             template: Some(".{名前}".into()),
             style: NameStyle::Keep,
@@ -532,7 +532,7 @@ mod tests {
         assert_eq!(rule_name(&slash, &parts("a/b", "a.png"), "png"), "_a_b.png");
         assert_eq!(rule_folder(&rule, "鎌倉 Trip", "unit-1"), "trip");
         assert_eq!(rule_folder(&rule, "鎌倉", "unit-1"), "unit_1");
-        // camelCase と ASCII：日本語の語が消えても頭は小文字、語の間の日本語は区切り
+        // camelCase と ASCII：日本語の語が消えても先頭は小文字、語の間の日本語は区切り
         let camel = NameRule {
             template: Some("{名前}".into()),
             style: NameStyle::Camel,
@@ -616,10 +616,10 @@ mod tests {
         assert_eq!(export_name("hero.psd", "png"), "hero.png");
         assert_eq!(export_name("hero.png", "webp"), "hero.webp");
         assert_eq!(export_name("archive.v2.gif", "png"), "archive.v2.png");
-        // 拡張子のない名前・知らない拡張子は今の拡張子を付ける
+        // 拡張子のない名前・未知の拡張子は今の拡張子を付ける
         assert_eq!(export_name("README", "png"), "README.png");
         assert_eq!(export_name("dump.dat", "png"), "dump.png");
-        // 知らない拡張子どうしは文字で比べる
+        // 未知の拡張子どうしは文字で比べる
         assert_eq!(export_name("a.xyz", "XYZ"), "a.xyz");
     }
 

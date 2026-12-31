@@ -5,7 +5,7 @@ import { type LibraryUpgradeEvent, onLibraryUpgrade } from '../ipc/library';
 /** 「ライブラリを更新しています」を出すまでの時間（M11 の決定 1：始まってから 300ms を超えたら出す）。 */
 export const UPGRADE_NOTICE_MS = 300;
 
-/** 新しい版にしている途中のライブラリ。 */
+/** 新しいバージョンにしている途中のライブラリ。 */
 export interface RunningUpgrade {
   path: string;
   fromVersion: number;
@@ -13,15 +13,15 @@ export interface RunningUpgrade {
 }
 
 interface UpgradeState {
-  /** 新しい版にしている途中のライブラリ（`started` から `finished`・`failed` まで）。 */
+  /** 新しいバージョンにしている途中のライブラリ（`started` から `finished`・`failed` まで）。 */
   running: RunningUpgrade | null;
   /** 始まってから `UPGRADE_NOTICE_MS` を超えた（「ライブラリを更新しています」を出す）。 */
   visible: boolean;
 }
 
 /**
- * ライブラリの DB を新しい版にしている間の表示の状態（イベント `library://upgrade`。docs/architecture.md §3）。
- * 失敗の理由は知らせではなく、開く IPC の戻り値（`LibraryRestoreDto.error`・例外の AppError）で出す。
+ * ライブラリの DB を新しいバージョンにしている間の表示の状態（イベント `library://upgrade`。docs/architecture.md §3）。
+ * 失敗の理由は通知ではなく、開く IPC の戻り値（`LibraryRestoreDto.error`・例外の AppError）で出す。
  */
 export const useUpgradeStore = create<UpgradeState>(() => ({ running: null, visible: false }));
 
@@ -34,7 +34,7 @@ function clearTimer(): void {
   }
 }
 
-/** 知らせを 1 つ受ける：`started` から 300ms を超えたら出し、`finished`・`failed` で消す。 */
+/** 通知を 1 つ受ける：`started` から 300ms を超えたら出し、`finished`・`failed` で消す。 */
 export function receiveUpgrade(event: LibraryUpgradeEvent): void {
   clearTimer();
   if (event.phase !== 'started') {
@@ -55,7 +55,7 @@ export function receiveUpgrade(event: LibraryUpgradeEvent): void {
   }, UPGRADE_NOTICE_MS);
 }
 
-/** 開く IPC が返った：知らせが欠けても表示を残さない。 */
+/** 開く IPC が返った：通知が欠けても表示を残さない。 */
 export function settleUpgrade(): void {
   clearTimer();
   useUpgradeStore.setState({ running: null, visible: false });
@@ -64,7 +64,7 @@ export function settleUpgrade(): void {
 let watching: Promise<void> | null = null;
 
 /**
- * 知らせの受け取りを始める（一度だけ）。開く IPC より先に待つ（知らせはその IPC の中で来る）。
+ * 通知の受け取りを始める（一度だけ）。開く IPC より先に待つ（通知はその IPC の中で来る）。
  * 受け取れなくても（Tauri の外など）ライブラリを開くのは止めない。
  */
 export function watchUpgrades(): Promise<void> {
@@ -72,7 +72,7 @@ export function watchUpgrades(): Promise<void> {
     try {
       await onLibraryUpgrade(receiveUpgrade);
     } catch (error) {
-      console.warn('ライブラリの更新の知らせを受け取れません', error);
+      console.warn('ライブラリの更新の通知を受け取れません', error);
     }
   })();
   return watching;

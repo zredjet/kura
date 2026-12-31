@@ -1,24 +1,24 @@
-//! エディタの波形の段（M13 段 4。docs/editing.md §11.4・§12.8・§12.13）。
+//! エディタの波形のレベル（M13 段 4。docs/editing.md §11.4・§12.8・§12.13）。
 //!
-//! - **持ち方**：部分更新の元にできる段（`done`）と、そこから今の出力までに変わりうる区間（`dirty`。今の出力の座標）。
-//! - **公開と世代**：段は公開のたびにセッションの中で増やす**段の世代**の番号を付けて公開し（今と直前）、
-//!   `/edit/{s}/{世代}/peaks/{bin}/{tile}`（immutable）で配る。番号は文書の rev ではなく、同じ番号で違う中身を二度と公開しない
-//!   （取り消しで同じ標本に戻っても新しい世代）。表示の情報の `peaks.rev` がこの番号。
-//! - **土台**（開くとき）：頭が元（版 0）・入力の記録の値のダイジェストが事実の行と同じ・出力に量子化がない、をすべて満たせば、
-//!   ライブラリの解析の段のファイル（`peaks/ab/<hash>.peaks`）を最初の世代として公開し、空の文書から今の文書までに変わった区間
-//!   （`Engine::delta`）を `dirty` にする（手を当てていなければ空で、開いた瞬間に概観が出る）。下書きから開いて `dirty` が
-//!   空でなければ、土台は手の前の波形を出す仮の段（`pending`）で、直し終えたら新しい世代で公開する。ライブラリの段は解析の
-//!   ジョブの引数（`analysis::plan::peaks_params(frames)`）なので、約 22 秒を超える音声では粗い段だけ：それを仮の段として
-//!   出し（`peaks.bins` は持っている段だけ）、部分更新の元にはせず全体を作る。ほかは全体を作る。
-//! - **手のあと**：表示の変わった区間を `dirty` に足す（レート・チャンネルが変われば全体。長さの変化は `PeaksPatch` が尾を足す）。
-//! - **直す**（[`Editor::advance_peaks`]。操作中は何もしない）：`PeaksPatch` を作り、R のうち表示の値で有効なチャンクは写さずに
-//!   渡し、残りが [`PEAKS_SYNC_FRAMES`] 以下なら流して直す。それを超える分は、`edit_view { work: true }` のたびに
-//!   [`WORK_SLICE`] まで、見えている区間に重なる窓から流す（裏の仕事。別のスレッドは使わない。窓の途中でもチャンクごとに
-//!   締め切りを見て止め、続きは次の区切り：[`super::slice`]。流しの読みは源の LRU に入れない：`read_through`）。直し終えたら
-//!   新しい世代で公開し、それまでは前の段を出す（`pending`）。流せない（源の読みの誤り・予算の断り）ときは組みかけを残して
-//!   止め、次の区切りで続きから試す（進みは戻らないので、読めない間は 1 チャンクも進まず、表示の情報の `work_stalled` が立つ）。
+//! - **持ち方**：部分更新の元にできるレベル（`done`）と、そこから今の出力までに変わりうる区間（`dirty`。今の出力の座標）。
+//! - **公開と世代**：レベルは公開のたびにセッションの中で増やす**レベルの世代**の番号を付けて公開し（今と直前）、
+//!   `/edit/{s}/{世代}/peaks/{bin}/{tile}`（immutable）で配る。番号は文書の rev ではなく、同じ番号で違う内容を二度と公開しない
+//!   （取り消しで同じサンプルに戻っても新しい世代）。表示の情報の `peaks.rev` がこの番号。
+//! - **土台**（開くとき）：ヘッドが元（バージョン 0）・入力の記録の値のダイジェストが事実の行と同じ・出力に量子化がない、をすべて満たせば、
+//!   ライブラリの解析のレベルのファイル（`peaks/ab/<hash>.peaks`）を最初の世代として公開し、空の文書から今の文書までに変わった区間
+//!   （`Engine::delta`）を `dirty` にする（編集操作を適用していなければ空で、開いた瞬間に概観が出る）。下書きから開いて `dirty` が
+//!   空でなければ、土台は編集操作の前の波形を出す仮のレベル（`pending`）で、修正し終えたら新しい世代で公開する。ライブラリのレベルは解析の
+//!   ジョブの引数（`analysis::plan::peaks_params(frames)`）なので、約 22 秒を超える音声では粗いレベルだけ：それを仮のレベルとして
+//!   出し（`peaks.bins` は持っているレベルだけ）、部分更新の元にはせず全体を作る。ほかは全体を作る。
+//! - **編集操作のあと**：表示の変わった区間を `dirty` に足す（レート・チャンネルが変われば全体。長さの変化は `PeaksPatch` が末尾を足す）。
+//! - **直す**（[`Editor::advance_peaks`]。操作中は何もしない）：`PeaksPatch` を作り、R のうち表示の値で有効なチャンクはコピーせずに
+//!   渡し、残りが [`PEAKS_SYNC_FRAMES`] 以下なら流して修正する。それを超える部分は、`edit_view { work: true }` のたびに
+//!   [`WORK_SLICE`] まで、見えている区間に重なる窓から流す（バックグラウンド処理。別のスレッドは使わない。窓の途中でもチャンクごとに
+//!   締め切りを見て止め、続きは次の区切り：[`super::slice`]。ストリーミングの読み取りはソースの LRU に入れない：`read_through`）。修正し終えたら
+//!   新しい世代で公開し、それまでは前のレベルを出す（`pending`）。流せない（ソースの読みのエラー・予算の拒否）ときは組みかけを残して
+//!   止め、次の区切りで続きから試す（進捗は戻らないので、読めない間は 1 チャンクも進まず、表示の情報の `work_stalled` が立つ）。
 //!   warn は失敗が続く間は最初の 1 回だけ（流せたら数え直す）。
-//! - **予算**：公開した段 2 つと組んでいる段の分を、表示の値と一緒に `CacheLease::extra` で数える。
+//! - **予算**：公開したレベル 2 つと組んでいるレベルの部分を、表示の値と一緒に `CacheLease::extra` で数える。
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -38,13 +38,13 @@ use super::slice::{Limit, Pace, WorkProgress};
 use super::{ChangedSpans, chunk_runs};
 use crate::edit::EngineServices;
 
-/// 手の中で流して直す、表示の外の汚れの上限（フレーム）。
+/// 編集操作の中で流して修正する、表示の外の汚れの上限（フレーム）。
 pub const PEAKS_SYNC_FRAMES: u64 = 1 << 21;
-/// 裏の仕事を 1 回の `edit_view` で進める時間。
+/// バックグラウンド処理を 1 回の `edit_view` で進める時間。
 pub const WORK_SLICE: Duration = Duration::from_millis(40);
-/// 波形の段のタイル 1 枚のビンの数。
+/// 波形のレベルのタイル 1 枚のビンの数。
 pub const TILE_BINS: u32 = 1_024;
-/// タイルの並びの magic と版。
+/// タイルの並びの magic とバージョン。
 const TILE_MAGIC: &[u8; 4] = b"kpt1";
 
 /// 変わりうる区間（今の出力の座標）。
@@ -101,13 +101,13 @@ impl Dirty {
     }
 }
 
-/// 組んでいる途中の段（`target_rev` の出力のもの）。
+/// 組んでいる途中のレベル（`target_rev` の出力のもの）。
 struct Run {
     target_rev: u64,
     patch: PeaksPatch,
 }
 
-/// 段の形（レート・チャンネル数・長さ・段のビン）。変わったらフロントに全体を取り直させる。
+/// レベルの形（レート・チャンネル数・長さ・レベルのビン）。変わったらフロントに全体を取り直させる。
 type Form = (u32, u16, u64, Vec<u32>);
 
 fn form_of(p: &Peaks) -> Form {
@@ -119,59 +119,59 @@ fn form_of(p: &Peaks) -> Form {
     )
 }
 
-/// 波形の段の仕事の状態（`AudioState` が持つ）。
+/// 波形のレベルの処理の状態（`AudioState` が持つ）。
 pub(crate) struct PeaksJob {
     params: PeaksParams,
-    /// 部分更新の元にできる段（`params` の段がすべてそろい、`dirty` の外は今の出力の段と同じ）。
+    /// 部分更新の元にできるレベル（`params` のレベルがすべてそろい、`dirty` の外は今の出力のレベルと同じ）。
     done: Option<Arc<Peaks>>,
     /// `done` から今の出力までに変わりうる区間。
     dirty: Dirty,
     /// 今の出力の (rate, channels, frames)。
     shape: Option<(u32, u16, u64)>,
     run: Option<Run>,
-    /// 公開した今の段（段の世代と段）。直している途中は古い段・仮の段（土台）のことがある。
+    /// 公開した今のレベル（レベルの世代とレベル）。修正している途中は古いレベル・仮のレベル（土台）のことがある。
     shown: Option<(u64, Arc<Peaks>)>,
-    /// 次に公開する段の世代（セッションの中で公開のたびに増やす）。
+    /// 次に公開するレベルの世代（セッションの中で公開のたびに増やす）。
     next_gen: u64,
-    /// 前に返した世代から、公開した段で変わった区間（返したら空にする）。
+    /// 前に返した世代から、公開したレベルで変わった区間（返したら空にする）。
     changed_since_reported: Dirty,
-    /// 前に返した段の形（変わったら全体を取り直させる）。
+    /// 前に返したレベルの形（変わったら全体を取り直させる）。
     reported: Option<Form>,
     /// 次の表示の変わりを足さない（開いたときの最初の表示。土台からの差分は開くときに入れた）。
     skip_next: bool,
-    /// 裏の仕事で 1 チャンクを流す時間の見積もり（区切りの中で流す数を決める。段 7）。
+    /// バックグラウンド処理で 1 チャンクを流す時間の見積もり（区切りの中で流す数を決める。段 7）。
     pub(crate) pace: Pace,
-    /// 直せない誤りが続いている（warn は最初の 1 回だけ。流せたら戻す）。
+    /// 修正できないエラーが続いている（warn は最初の 1 回だけ。流せたら戻す）。
     failing: bool,
-    /// 誤りの warn を出した数（テスト）。
+    /// エラーの warn を出した数（テスト）。
     #[cfg(test)]
     pub(crate) warned: u32,
 }
 
-/// 表示の情報に載せる波形の段の状態。
+/// 表示の情報に載せる波形のレベルの状態。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeaksInfo {
-    /// 公開した今の段の世代（`/edit/{s}/{rev}/peaks/{bin}/{tile}` の番号。なければ None）。文書の rev とは別の数で、
-    /// セッションの中で公開のたびに増え、同じ番号の段の中身は変わらない。直している途中（`pending`）は、前の文書の段か、
-    /// 開いたときの仮の段（ライブラリの解析の段）のことがある。
+    /// 公開した今のレベルの世代（`/edit/{s}/{rev}/peaks/{bin}/{tile}` の番号。なければ None）。文書の rev とは別の数で、
+    /// セッションの中で公開のたびに増え、同じ番号のレベルの内容は変わらない。修正している途中（`pending`）は、前の文書のレベルか、
+    /// 開いたときの仮のレベル（ライブラリの解析のレベル）のことがある。
     pub rev: Option<u64>,
-    /// その段のレート・チャンネル数・長さ。
+    /// そのレベルのレート・チャンネル数・長さ。
     pub rate: u32,
     pub channels: u16,
     pub frames: u64,
-    /// その段が持つ段のビンのフレーム数（細かい順）。
+    /// そのレベルが持つレベルのビンのフレーム数（細かい順）。
     pub bins: Vec<u32>,
     /// タイル 1 枚のビンの数。
     pub tile_bins: u32,
-    /// 前に返した世代の段から変わった区間（フレーム。この区間に掛かるタイルを取り直す）。
+    /// 前に返した世代のレベルから変わった区間（フレーム。この区間に掛かるタイルを取り直す）。
     pub changed: ChangedSpans,
-    /// 直している途中（古い段・仮の段を出している）。
+    /// 修正している途中（古いレベル・仮のレベルを出している）。
     pub pending: bool,
 }
 
 impl PeaksJob {
-    /// 土台（ライブラリの段。変わりうる区間つき）から始める。土台は最初の世代として公開する（`dirty` が空でなければ
-    /// 直し終えるまでの仮の段）。段がすべてそろっていない土台（長い音声のライブラリの粗い段だけ）は仮の段として出すだけで、
+    /// 土台（ライブラリのレベル。変わりうる区間つき）から始める。土台は最初の世代として公開する（`dirty` が空でなければ
+    /// 修正し終えるまでの仮のレベル）。レベルがすべてそろっていない土台（長い音声のライブラリの粗いレベルだけ）は仮のレベルとして出すだけで、
     /// 部分更新の元にはしない（全体を作る）。土台がなければ全体を作る。
     pub(crate) fn new(base: Option<(Arc<Peaks>, Dirty)>) -> Self {
         let params = PeaksParams::default();
@@ -201,7 +201,7 @@ impl PeaksJob {
         job
     }
 
-    /// 直せない誤りを記す（warn は失敗が続く間は最初の 1 回だけ。裏の仕事の頼みのたびにログを増やさない）。
+    /// 修正できないエラーを記す（warn は失敗が続く間は最初の 1 回だけ。バックグラウンドの要求のたびにログを増やさない）。
     fn note_failure(&mut self, what: &str, err: &EngineError) {
         if self.failing {
             tracing::debug!(%err, "{what}");
@@ -215,7 +215,7 @@ impl PeaksJob {
         tracing::warn!(%err, "{what}");
     }
 
-    /// 段を新しい世代で今の段にし、その世代を返す。
+    /// レベルを新しい世代で今のレベルにし、その世代を返す。
     fn publish(&mut self, peaks: Arc<Peaks>) -> u64 {
         let generation = self.next_gen;
         self.next_gen = self.next_gen.saturating_add(1);
@@ -223,23 +223,23 @@ impl PeaksJob {
         generation
     }
 
-    /// 公開した今の段（世代と段。開いたときの土台を配るのに使う）。
+    /// 公開した今のレベル（世代とレベル。開いたときの土台を配るのに使う）。
     pub(crate) fn shown(&self) -> Option<(u64, Arc<Peaks>)> {
         self.shown.clone()
     }
 
-    /// 直している途中か（`dirty` が残る・組んでいる途中）。
+    /// 修正している途中か（`dirty` が残る・組んでいる途中）。
     pub(crate) fn pending(&self) -> bool {
         !self.dirty.is_empty() || self.run.is_some()
     }
 
-    /// 組んでいる段がまだ受けていないチャンクの数（テスト）。
+    /// 組んでいるレベルがまだ受けていないチャンクの数（テスト）。
     #[cfg(test)]
     pub(crate) fn missing_chunks(&self) -> Option<usize> {
         self.run.as_ref().map(|r| r.patch.missing().count())
     }
 
-    /// 組んでいる段の持つバイト数。
+    /// 組んでいるレベルの持つバイト数。
     pub(crate) fn run_bytes(&self) -> u64 {
         self.run.as_ref().map_or(0, |r| r.patch.fresh_bytes())
     }
@@ -300,8 +300,8 @@ impl PeaksJob {
         }
     }
 
-    /// 組んでいる段が R をすべて受けていれば組み、新しい世代にして返す（配る置き場への公開は呼び手）。まだ受けていない・
-    /// 組めなければ None。中止（新しい要求・閉じる）は組みかけを残し（次の呼び出しで組み直す）、ほかの誤りは捨てる（次の
+    /// 組んでいるレベルが R をすべて受けていれば組み、新しい世代にして返す（配るストアへの公開は呼び出し側）。まだ受けていない・
+    /// 組めなければ None。中止（新しい要求・閉じる）は組みかけを残し（次の呼び出しで組み直す）、ほかのエラーは捨てる（次の
     /// 呼び出しで最初から作り直す）。
     fn complete(&mut self, mon: &dyn Monitor) -> Option<(u64, Arc<Peaks>)> {
         let run = self.run.as_ref()?;
@@ -317,14 +317,14 @@ impl PeaksJob {
             }
             Err(err) if matches!(err.root(), EngineError::Canceled) => None,
             Err(err) => {
-                self.note_failure("波形の段を組めません", &err);
+                self.note_failure("波形のレベルを作れません", &err);
                 self.run = None;
                 None
             }
         }
     }
 
-    /// 組み終えた段を受けて新しい世代にし、その世代を返す（配る置き場への公開は呼び手）。変わった区間は、前に公開した段と
+    /// 組み終えたレベルを受けて新しい世代にし、その世代を返す（配るストアへの公開は呼び出し側）。変わった区間は、前に公開したレベルと
     /// 形が同じなら R、違えば全体。
     fn finish(&mut self, peaks: Arc<Peaks>, target: &kura_engine::value::ChunkSet) -> u64 {
         let frames = peaks.frames;
@@ -358,7 +358,7 @@ enum WindowEnd {
     Blocked,
 }
 
-/// 窓を、見えている区間に重なるものから順に並べる（重ならないものは頭から）。
+/// 窓を、見えている区間に重なるものから順に並べる（重ならないものは先頭から）。
 fn order_windows(windows: Vec<(u64, u64)>, visible: Option<(u64, u64)>) -> Vec<(u64, u64)> {
     let Some((va, vb)) = visible else {
         return windows;
@@ -370,10 +370,10 @@ fn order_windows(windows: Vec<(u64, u64)>, visible: Option<(u64, u64)>) -> Vec<(
 }
 
 impl Editor {
-    /// 波形の段を直す（モジュールの説明）。`value` は公開した今の表示の値、`drawn` はその表示で描いた範囲（ここに掛かる有効な
-    /// チャンクだけを値から渡す。遅延の入力のチャンクを読み回さないため）。`limit` は裏の仕事の区切り（`work` の要求だけ。
-    /// 呼び手が決め、残りで長い音声の計りを進める。窓の途中でもチャンクごとに見て止める：[`super::slice`]）。中止（新しい
-    /// 要求）は途中で止め、組んだ分は残す。進みは `progress` に足す。
+    /// 波形のレベルを修正する（モジュールの説明）。`value` は公開した今の表示の値、`drawn` はその表示で描いた範囲（ここに掛かる有効な
+    /// チャンクだけを値から渡す。遅延の入力のチャンクを読み回さないため）。`limit` はバックグラウンド処理の区切り（`work` の要求だけ。
+    /// 呼び出し側が決め、残りで長い音声の計測を進める。窓の途中でもチャンクごとに見て止める：[`super::slice`]）。中止（新しい
+    /// 要求）は途中で止め、組み立てたものは残す。進捗は `progress` に足す。
     #[allow(clippy::too_many_arguments)]
     pub(super) fn advance_peaks(
         &self,
@@ -417,7 +417,7 @@ impl Editor {
         let Some(run) = job.run.as_mut() else {
             return;
         };
-        // 表示で描いた範囲の有効なチャンクは写さずに渡す
+        // 表示で描いた範囲の有効なチャンクはコピーせずに渡す
         if let Some(valid) = value.audio_valid() {
             let channels = usize::from(shape.1);
             let frames = usize::try_from(shape.2).unwrap_or(usize::MAX);
@@ -437,9 +437,9 @@ impl Editor {
                 match fed {
                     Ok(()) => progress.moved += 1,
                     Err(err) => {
-                        job.note_failure("波形の段に表示の値を渡せません", &err);
+                        job.note_failure("波形のレベルに表示の値を渡せません", &err);
                         job.run = None;
-                        // 組みかけを捨てたので、ここまでの進みは残らない
+                        // 組みかけを捨てたので、ここまでの進捗は残らない
                         *progress = WorkProgress {
                             moved: 0,
                             blocked: true,
@@ -450,8 +450,8 @@ impl Editor {
             }
         }
         let remaining = run.patch.missing().count() as u64 * AUDIO_CHUNK as u64;
-        // 裏の仕事の区切りなら、その中だけ流す（残りが少なくても区切りを守る）。手の中では、直せる量なら区切らずに流し、
-        // 超える分は裏の仕事に回す
+        // バックグラウンド処理の区切りなら、その中だけ流す（残りが少なくても区切りを守る）。編集操作の中では、修正できる量なら区切らずに流し、
+        // 超える部分はバックグラウンド処理に回す
         let mut limit = match limit {
             Some(l) => Some(l),
             None if remaining <= PEAKS_SYNC_FRAMES => None,
@@ -503,7 +503,7 @@ impl Editor {
         };
         match audio.peaks.complete(ticket) {
             Some((generation, peaks)) => self.publish_peaks(generation, peaks),
-            // 組めずに組みかけを捨てた：ここまでの進みは残らない
+            // 組めずに組みかけを捨てた：ここまでの進捗は残らない
             None if audio.peaks.run.is_none() => {
                 *progress = WorkProgress {
                     moved: 0,
@@ -514,7 +514,7 @@ impl Editor {
         }
     }
 
-    /// 波形の段の窓（区間 `spans`）を 1 つ流す（区間だけの見積もりで確保してから。空いていなければあとにする）。止めるとき
+    /// 波形のレベルの窓（区間 `spans`）を 1 つ流す（区間だけの見積もりで確保してから。空いていなければあとにする）。止めるとき
     /// （予算が空いていない・読めない・中止）は組みかけを残し、次の区切りで続きから試す（流せなかった窓は受けていない。
     /// `stream_audio` は窓を描き終えてから受け手に渡す）。
     fn stream_peaks_window(
@@ -532,7 +532,7 @@ impl Editor {
             self.runtime
                 .admit_preview(plan, spec, &st.inputs, &mut st.cache, &mut st.lease)
         {
-            tracing::debug!(%err, "波形の段を直す予算が空いていないので、あとにします");
+            tracing::debug!(%err, "波形のレベルを修正する予算が空いていないので、あとにします");
             settle(st);
             return WindowEnd::Blocked;
         }
@@ -541,7 +541,7 @@ impl Editor {
             return WindowEnd::Canceled;
         };
         let (inputs, cache) = (&st.inputs, &mut st.cache);
-        // 流して読む読みは源の LRU に入れない（見えている区間のチャンクを追い出さない。段 7）
+        // ストリーミングで読む読みはソースの LRU に入れない（見えている区間のチャンクを追い出さない。段 7）
         let r = self.runtime.preview(|e| {
             read_through(|| {
                 e.stream_audio(
@@ -567,7 +567,7 @@ impl Editor {
             Err(err) => {
                 if let Some(a) = st.audio.as_mut() {
                     a.peaks
-                        .note_failure("波形の段を直せません（あとでやり直します）", &err);
+                        .note_failure("波形のレベルを修正できません（あとでやり直します）", &err);
                 }
                 WindowEnd::Blocked
             }
@@ -575,14 +575,14 @@ impl Editor {
     }
 }
 
-/// ライブラリの解析のジョブが長さ `frames` の音声に書く段の引数（`analysis::plan::peaks_params`。約 22 秒（256 × 4,096
-/// フレーム）を超えると、細かい段を書かない）。
+/// ライブラリの解析のジョブが長さ `frames` の音声に書くレベルの引数（`analysis::plan::peaks_params`。約 22 秒（256 × 4,096
+/// フレーム）を超えると、細かいレベルを書かない）。
 fn library_params(frames: u64) -> Option<PeaksParams> {
     serde_json::from_value(crate::analysis::plan::peaks_params(frames)).ok()
 }
 
-/// ライブラリの解析の段のファイルを土台として読む。段の並びがエディタの段（`PeaksParams::default()`）か、解析のジョブが
-/// その長さに書く段（[`library_params`]。既定の段の列の後ろ寄りの一部）で、入力の形と同じときだけ。ほかは None。
+/// ライブラリの解析のレベルのファイルを土台として読む。レベルの並びがエディタのレベル（`PeaksParams::default()`）か、解析のジョブが
+/// その長さに書くレベル（[`library_params`]。既定のレベルの列の後ろ寄りの一部）で、入力の形と同じときだけ。ほかは None。
 pub(crate) fn read_base(
     path: &std::path::Path,
     rate: u32,
@@ -597,9 +597,9 @@ pub(crate) fn read_base(
     (known && p.rate == rate && p.channels == channels && p.frames == frames).then(|| Arc::new(p))
 }
 
-/// 波形の段のタイルの並び（リトルエンディアン。`crates/kura-core/tests/vectors/edit/peaks_tile.json` が正）：
+/// 波形のレベルのタイルの並び（リトルエンディアン。`crates/kura-core/tests/vectors/edit/peaks_tile.json` が正）：
 /// `"kpt1"`・u16 チャンネル数・u16 0・u32 bin・u32 tile・u32 count・u32 0・u64 frames・count × C × [min i16, max i16]。
-/// 段 `bin` がない・タイルが範囲の外なら None。
+/// レベル `bin` がない・タイルが範囲の外なら None。
 pub fn tile_bytes(p: &Peaks, bin: u32, tile: u32) -> Option<Vec<u8>> {
     let level = p.levels.iter().find(|l| l.bin == bin)?;
     let c = usize::from(p.channels);
@@ -624,7 +624,7 @@ pub fn tile_bytes(p: &Peaks, bin: u32, tile: u32) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// `/edit/{s}/{世代}/peaks/{bin}/{tile}` の中身（モジュールの説明。公開した今か直前の世代の段だけ。錠を待たない）。
+/// `/edit/{s}/{世代}/peaks/{bin}/{tile}` の内容（モジュールの説明。公開した今か直前の世代のレベルだけ。ロックを待たない）。
 pub fn serve_peaks(
     engine: &EngineServices,
     session: &str,
@@ -637,12 +637,12 @@ pub fn serve_peaks(
         .ok_or_else(|| TileError::NotFound(format!("エディタ {session}")))?;
     let peaks = editor
         .published_peaks(generation)
-        .ok_or_else(|| TileError::NotFound(format!("世代 {generation} の波形の段")))?;
+        .ok_or_else(|| TileError::NotFound(format!("世代 {generation} の波形のレベル")))?;
     if !PEAK_BINS.contains(&bin) {
-        return Err(TileError::NotFound(format!("段 {bin}")));
+        return Err(TileError::NotFound(format!("レベル {bin}")));
     }
     tile_bytes(&peaks, bin, tile)
-        .ok_or_else(|| TileError::NotFound(format!("段 {bin} のタイル {tile}")))
+        .ok_or_else(|| TileError::NotFound(format!("レベル {bin} のタイル {tile}")))
 }
 
 #[cfg(test)]
@@ -668,7 +668,7 @@ mod tests {
         }
     }
 
-    /// タイルの並びは共有のベクタ（`tests/vectors/edit/peaks_tile.json`）と同じ。範囲の外・ない段は None。
+    /// タイルの並びは共有のベクタ（`tests/vectors/edit/peaks_tile.json`）と同じ。範囲の外・ないレベルは None。
     #[test]
     fn tiles_match_the_shared_vector() {
         let raw = include_str!("../../../../tests/vectors/edit/peaks_tile.json");
@@ -693,7 +693,7 @@ mod tests {
                 })
                 .collect(),
         };
-        assert_eq!(peaks, small(), "ベクタの段");
+        assert_eq!(peaks, small(), "ベクタのレベル");
         for t in v["tiles"].as_array().unwrap() {
             let bin = t["bin"].as_u64().unwrap() as u32;
             let tile = t["tile"].as_u64().unwrap() as u32;

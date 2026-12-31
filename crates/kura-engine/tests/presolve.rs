@@ -1,6 +1,6 @@
-//! M17 段 3：流し解きを区切りで進める仕事（`render::presolve`。docs/editing.md §18.3）。区切り方・中止によらず、解けた結果が
-//! 描画の中の流し解き・`Analysis::run` とビット一致し、解けた結果で描くと流し解きをせずに全体の描画と同じ値になること、
-//! 外の解析が追い出されないことを確かめる（試験の操作 `test.iir1` と、登録した `audio.eq`・`audio.normalize`）。
+//! M17 段 3：ストリーミング求解を区切りで進める処理（`render::presolve`。docs/editing.md §18.3）。区切り方・中止によらず、解けた結果が
+//! 描画の中のストリーミング求解・`Analysis::run` とビット一致し、解けた結果で描くとストリーミング求解をせずに全体の描画と同じ値になること、
+//! 外の解析が追い出されないことを確認する（試験の操作 `test.iir1` と、登録した `audio.eq`・`audio.normalize`）。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -61,7 +61,7 @@ fn eq_ms() -> serde_json::Value {
     .unwrap()
 }
 
-/// 鎖（操作の ID・引数）。
+/// チェーン（操作の ID・引数）。
 fn chain(ops: &[(&str, serde_json::Value)]) -> Graph {
     let mut g = Graph::new_single();
     for (i, (op, p)) in ops.iter().enumerate() {
@@ -70,11 +70,11 @@ fn chain(ops: &[(&str, serde_json::Value)]) -> Graph {
     g
 }
 
-/// 確かめる文書（名前・鎖・仕事の数）。
+/// 確認する文書（名前・チェーン・処理の数）。
 fn docs() -> Vec<(&'static str, Graph, usize)> {
     let p = |x: &Iir1Params| serde_json::to_value(x).unwrap();
     vec![
-        // 入力に直結した申告（描画の中では値に run を当てる）
+        // 入力に直結した申告（描画の中では値に run を適用する）
         ("iir-direct", chain(&[(OP_ID, p(&iir(0.4, -0.7)))]), 1),
         (
             "gain-iir",
@@ -84,7 +84,7 @@ fn docs() -> Vec<(&'static str, Graph, usize)> {
             ]),
             1,
         ),
-        // 入れ子：後ろの仕事の窓は前の結果で描く
+        // 入れ子：後ろの処理の窓は前の結果で描く
         (
             "iir-iir",
             chain(&[(OP_ID, p(&iir(0.3, -0.8))), (OP_ID, p(&iir(0.6, -0.5)))]),
@@ -139,7 +139,7 @@ fn render(engine: &Engine, plan: &Plan, input: &Value) -> Value {
         .value
 }
 
-/// 全体の表示を描く（流し解きの数を返す）。
+/// 全体の表示を描く（ストリーミング求解の数を返す）。
 fn view_all(
     engine: &Engine,
     plan: &Plan,
@@ -174,8 +174,8 @@ fn encoded(
         .unwrap()
 }
 
-/// 区切り（チャンクの数）によらず、解けた結果が描画の中の流し解き（新しいキャッシュで全体を描いたもの）とビット一致し、
-/// 後ろの仕事の窓で入れ子に解かず、解けた結果で描くと流し解きをせずに全体の描画と同じ。
+/// 区切り（チャンクの数）によらず、解けた結果が描画の中のストリーミング求解（新しいキャッシュで全体を描いたもの）とビット一致し、
+/// 後ろの処理の窓で入れ子に解かず、解けた結果で描くとストリーミング求解をせずに全体の描画と同じ。
 #[test]
 fn any_slicing_matches_the_render() {
     let engine = stateful_engine().unwrap();
@@ -311,7 +311,7 @@ fn cancel_midway_then_resume_is_bit_exact() {
     }
 }
 
-/// 解けた結果を外の解析として登録すると、上限 0 のキャッシュでも追い出されず、描画は流し解きをしない（エディタが握る計画の表）。
+/// 解けた結果を外の解析として登録すると、上限 0 のキャッシュでも追い出されず、描画はストリーミング求解をしない（エディタが保持用の計画の表）。
 /// `clear` で外れる。
 #[test]
 fn external_analyses_are_kept_and_used() {
@@ -372,8 +372,8 @@ fn external_analyses_are_kept_and_used() {
     assert_eq!(small.bytes(), 0);
 }
 
-/// 長さ 0 の入力は区切り 1 回で解ける（チャンクの数 0 でも）。仕事を作った計画と違う計画で進めると内部の誤り。キャッシュに
-/// あるものは仕事にならない。
+/// 長さ 0 の入力は区切り 1 回で解ける（チャンクの数 0 でも）。処理を作った計画と違う計画で進めると内部エラー。キャッシュに
+/// あるものは処理にならない。
 #[test]
 fn edges() {
     let engine = stateful_engine().unwrap();
@@ -412,7 +412,7 @@ fn edges() {
         job.step(&engine, &plan_b, &fin(&input), &mut cache, 1, &NoMonitor),
         Err(EngineError::Internal(_))
     ));
-    // 解けたものは仕事にならない（下流の gain だけを変えた計画も同じ鍵）
+    // 解けたものは処理にならない（下流の gain だけを変えた計画も同じキー）
     while !job
         .step(&engine, &plan_a, &fin(&input), &mut cache, 1, &NoMonitor)
         .unwrap()

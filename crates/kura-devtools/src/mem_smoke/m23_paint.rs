@@ -17,7 +17,7 @@ use super::audio::RESULT_MARK;
 use super::batch::BUDGET_ENV;
 use super::harness::*;
 
-/// M23 段 7 共通：柔らかい筆＋角度グラデーション＋ぼかし筆を並べた `paint.actions` v2 文書。
+/// M23 段 7 共通：柔らかいブラシ＋角度グラデーション＋ぼかしブラシを並べた `paint.actions` v2 文書。
 pub(super) fn m23_soft_and_gradient_graph(w: u32, h: u32) -> Graph {
     use kura_engine::geom::{FIXED_SCALE, IPoint};
     use kura_engine::paint::{
@@ -311,7 +311,7 @@ pub(super) fn run_m23_layered_editor_flow(
 
         let wi = i64::from(bw);
         let hi = i64::from(bh);
-        // 1. 背景 root_paint_node へ柔らかい筆を 1 本確定
+        // 1. 背景 root_paint_node へ柔らかいブラシを 1 本確定
         let soft_bg = serde_json::to_value(PaintAction::SoftStroke {
             tool: SoftTool::Brush,
             color: Some(PaintColor::Rgba([210, 80, 50, 255])),
@@ -352,7 +352,7 @@ pub(super) fn run_m23_layered_editor_flow(
         })?;
         render_lv(&mut ed, &mut lease, &mut max_need)?;
 
-        // 2. 画像レイヤーの非破壊 paint_node へ柔らかい筆を 1 本確定
+        // 2. 画像レイヤーの非破壊 paint_node へ柔らかいブラシを 1 本確定
         let soft_img = serde_json::to_value(PaintAction::SoftStroke {
             tool: SoftTool::Brush,
             color: Some(PaintColor::Rgba([40, 180, 220, 255])),
@@ -452,7 +452,7 @@ pub(super) fn run_m23_layered_editor_flow(
 }
 
 /// M23 段 7（NFR-17・E80）：小寸レイヤー文書（背景 `root_paint_node`＋画像レイヤー `paint_node`）での
-/// 柔らかい筆＋修復ブラシ実行・クローズ後の予算 0 復帰・狭予算 `Limit` 安全拒否の常時スモーク。
+/// 柔らかいブラシ＋修復ブラシ実行・クローズ後の予算 0 復帰・狭予算 `Limit` 安全拒否の常時スモーク。
 pub(super) fn m23_brush_heal_editor_small_smoke() {
     use kura_core::edit::{EngineRuntime, RuntimeConfig};
 
@@ -485,7 +485,7 @@ pub(super) fn m23_brush_heal_editor_small_smoke() {
     assert_eq!(used_after, 0, "エディタ終了後に予算使用量が戻っていません");
     assert_eq!(
         reserved_after, 0,
-        "エディタ終了後に取り置きが解放されていません"
+        "エディタ終了後に予約枠が解放されていません"
     );
 
     // 狭予算（1 MiB）で落ちずに EngineError::Limit で安全拒否され、予算使用量も 0 に戻る
@@ -502,7 +502,7 @@ pub(super) fn m23_brush_heal_editor_small_smoke() {
     assert_eq!(tight.budget().usage().unwrap().reserved, 0);
 }
 
-/// M23 段 7：24MP 柔らかい筆・修復ブラシ（上限近傍）・レイヤーエディタ用子プロセス
+/// M23 段 7：24MP 柔らかいブラシ・修復ブラシ（上限近傍）・レイヤーエディタ用子プロセス
 /// （`photo_24mp_m23_brush_and_heal_stays_within_budget` が起動）。
 pub(super) fn m23_brush_heal_child() {
     use kura_core::edit::{EngineRuntime, RuntimeConfig};
@@ -631,7 +631,7 @@ pub(super) fn m23_brush_heal_child() {
             }
             .generate()
             .unwrap();
-            // 24MP 段 2 プレビュー＋背景 root_paint_node 上の大型修復（size=256, span=640px → ~898×898）
+            // 24MP レベル 2 プレビュー＋背景 root_paint_node 上の大型修復（size=256, span=640px → ~898×898）
             let res = run_m23_layered_editor_flow(&rt, bg_val, fixed_val, 2, 256, 640);
             if stage == "tight-editor" {
                 let err = res.unwrap_err();
@@ -667,7 +667,7 @@ pub(super) fn m23_brush_heal_child() {
     }
 }
 
-/// M23 段 7（NFR-17・E80）：24MP 写真（6000×4000）に対する柔らかい筆＋角度グラデーション＋ぼかし、
+/// M23 段 7（NFR-17・E80）：24MP 写真（6000×4000）に対する柔らかいブラシ＋角度グラデーション＋ぼかし、
 /// `MAX_HEAL_BBOX_AREA` 近傍の大型 Poisson 修復（~938×938）、および背景 `root_paint_node`＋画像レイヤー
 /// `EditorPath` 編集の実測メモリフットプリントが 4 GiB 予算内かつ `見積もり × 1.25 + 4 MiB` 以下であり、
 /// クローズ後に予算使用量が 0 へ復帰し、狭予算 128 MiB では落ちずに `EngineError::Limit` となることを検証する。
@@ -731,7 +731,7 @@ pub(super) fn photo_24mp_m23_brush_and_heal_stays_within_budget() {
     for (stage, label) in [
         (
             "soft-flat",
-            "24MP 柔らかい筆＋角度グラデ＋ぼかし（通し保存）",
+            "24MP 柔らかいブラシ＋角度グラデ＋ぼかし（通し保存）",
         ),
         (
             "heal-near-max",
@@ -761,14 +761,14 @@ pub(super) fn photo_24mp_m23_brush_and_heal_stays_within_budget() {
         assert_eq!(got["used_after"].as_u64(), Some(0));
     }
 
-    // レイヤー文書（背景 root_paint_node＋画像レイヤー）での 24MP 段 2 エディタ編集＋クローズ後 0 復帰
+    // レイヤー文書（背景 root_paint_node＋画像レイヤー）での 24MP レベル 2 エディタ編集＋クローズ後 0 復帰
     {
         let (peak, got) = run("editor-layered", 4 * GIB).unwrap();
         let used = peak.saturating_sub(base);
         let max_need = got["max_need"].as_u64().unwrap_or(0);
         let limit = bound(max_need);
         eprintln!(
-            "24MP レイヤー文書エディタ（背景 root_paint_node＋画像レイヤー＋大型修復 ~898×898）: 通し {:.1} MiB（基準 {:.1} MiB）・見積最大 {:.1} MiB・上限 {:.1} MiB・終了後使用/取り置き {}/{} B・{:.2} 秒",
+            "24MP レイヤー文書エディタ（背景 root_paint_node＋画像レイヤー＋大型修復 ~898×898）: 通し {:.1} MiB（基準 {:.1} MiB）・見積最大 {:.1} MiB・上限 {:.1} MiB・終了後使用/予約枠 {}/{} B・{:.2} 秒",
             mib(used),
             mib(base),
             mib(max_need),

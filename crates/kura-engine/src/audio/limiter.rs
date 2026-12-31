@@ -1,31 +1,31 @@
 //! トゥルーピークを見るリミッターの部品（M18 段 3。docs/editing.md §18.8、ADR-245）：主の利得の処理 [`LimitMachine`]
-//! （`audio::state::Stateful`。状態の表に載せる）と、出力を同じ関数で計って直す段 [`LimitKernel`]（`AudioKernel`）。
-//! `audio.limit` v1 が使う。式は**凍結**（変えるときは操作と表の版を上げ、旧版の実装を残す）。
+//! （`audio::state::Stateful`。状態の表に載せる）と、出力を同じ関数で計測して修正する段 [`LimitKernel`]（`AudioKernel`）。
+//! `audio.limit` v1 が使う。式は**凍結**（変えるときは操作と表のバージョンを上げ、旧バージョンの実装を残す）。
 //!
-//! 主の段（f64・標本ごと。L は先読みのフレーム、L_b = max(L, 1)）：
+//! 主の段（f64・サンプルごと。L は先読みのフレーム、L_b = max(L, 1)）：
 //!
-//! - 窓 m（入力 x[m − 11..=m]。0 より前・有限でない標本は 0）の水準 p(m) = max(4 相の補間の値の絶対値の最大, |x[m]|)。
+//! - 窓 m（入力 x[m − 11..=m]。0 より前・有限でないサンプルは 0）の水準 p(m) = max(4 相の補間の値の絶対値の最大, |x[m]|)。
 //!   補間はラウドネスのトゥルーピークと同じ関数（`analysis::loudness::interpolated_peak`）。組（リンク λ > 0 で 2 チャンネル
 //!   以上なら全チャンネル）では p をリンクする（`dynamics::link`）。
 //! - 要る圧縮量 x_L(m) = p ≤ θ なら 0、ほかは min(max(`level_db`(p) − T, 0), 1,000)（T = 上限 − 入力の利得（dB）、
 //!   θ = 10^(T/20)）。量子化 q(m) = ⌈x_L·2^24⌉（整数）。
-//! - 保つ H(k) = max_{m ∈ [k, k + L_b + 11)} q(m)（出力 k を含むどの補間の窓 m ∈ [k, k + 11] も覆う）、箱
+//! - 保つ H(k) = max_{m ∈ [k, k + L_b + 11)} q(m)（出力 k を含むどの補間の窓 m ∈ [k, k + 11] も覆う）、ボックス
 //!   B(n) = (Σ_{k ∈ [n − L_b + 1, n]} H(k)) / L_b · 2^−24（和は整数でちょうど、割り算は 1 回の丸めなので、B(n) は出力 n を
 //!   含むどの窓の x_L 以上）。
 //! - release：y(n) = B(n) ≥ v なら B(n)、ほかは v（v = α·y(n − 1) + (1 − α)·B(n)、α = `coeff(release)`。B = 0 で
 //!   v < `SNAP_DB` なら 0）。
 //! - 出力 z(n) = f32((x(n)·G_in)·`reduction_gain`(y(n)))（G_in は入力の利得の倍率）、系列は −y(n)（dB。検出の信号ごと）。
-//! - 出力 n は入力 n + L_b + 10 を食べたときに出る（after = L_b + 10）。読み直す過去は 2·L_b + 20（after を超える
-//!   L_b + 10 は格子の頭より前を読む。届く範囲 `Aligned` の `lead`）。状態は検出の信号ごとに y の 1 語。保つための列と箱の和は
-//!   `run` の頭で読み直した過去から作り直す（表に持たない）。
+//! - 出力 n は入力 n + L_b + 10 を消費したときに出る（after = L_b + 10）。読み直す過去は 2·L_b + 20（after を超える
+//!   L_b + 10 は格子の先頭より前を読む。届く範囲 `Aligned` の `lead`）。状態は検出の信号ごとに y の 1 語。保つための列とボックスの和は
+//!   `run` の先頭で読み直した過去から作り直す（表に持たない）。
 //!
-//! 確かめて直す段（チャンネルごと。c_t = 10^(上限/20)·(1 − 2^−20)）：
+//! 確認して修正する段（チャンネルごと。c_t = 10^(上限/20)·(1 − 2^−20)）：
 //!
 //! - 絶対位置に結んだブロック（長さ [`FIX_BLOCK`]）ごとに、前後に [`FIX_OVERLAP`] を足した範囲の z を描く。
 //! - s ← 1 から [`FIX_PASSES`] 回まで：o = f32(z·s) の各窓 m（終わりの後ろの流し切り m ∈ [n, n + 11) を含む。有限でない z は
-//!   0 として計る）の値 v(m) = max(補間の値の最大, |o[m]|) を計り、v(m) > c_t の窓の 12 標本に c_t / v(m) を求め、各標本は
+//!   0 として計測する）の値 v(m) = max(補間の値の最大, |o[m]|) を計測し、v(m) > c_t の窓の 12 サンプルに c_t / v(m) を求め、各サンプルは
 //!   求められた値の最小を s に掛ける。超える窓がなくなれば終わる。
-//! - 1 回で効くのは半径 11 の内なので、ブロックの中の値は全体を順に直した値と同じ（区間の切り方によらない。E18）。
+//! - 1 回で効くのは半径 11 の内なので、ブロックの中の値は全体を順に修正した値と同じ（区間の切り方によらない。E18）。
 //! - 回数の上限のあとも、ブロックに触れる窓（m ∈ [jK, (j + 1)K + 11)）が超えていれば、ブロックの全体に c_t / max v を掛ける
 //!   （「まとめて下げる」：出力 = f32((z·s)·σ)）。
 //! - 主の段の状態には戻さない。有限でない z の位置は z（元の値）をそのまま出す。系列は主の段の −y だけ。
@@ -41,21 +41,21 @@ use crate::error::EngineError;
 use crate::math;
 use crate::value::Audio;
 
-/// 確かめて直す段のブロックの長さ K（フレーム。凍結）。
+/// 確認して修正する段のブロックの長さ K（フレーム。凍結）。
 pub const FIX_BLOCK: u64 = 1_024;
-/// 確かめて直す段の回数の上限 N（凍結）。
+/// 確認して修正する段の回数の上限 N（凍結）。
 pub const FIX_PASSES: usize = 8;
-/// 補間の窓の半径（窓は 12 標本）。
+/// 補間の窓の半径（窓は 12 サンプル）。
 pub const WINDOW_RADIUS: u64 = 11;
-/// 確かめて直す段の前後の重なり V = 11·(N + 1)（フレーム。凍結）。
+/// 確認して修正する段の前後の重なり V = 11·(N + 1)（フレーム。凍結）。
 pub const FIX_OVERLAP: u64 = WINDOW_RADIUS * (FIX_PASSES as u64 + 1);
-/// 上限に掛ける余裕（1 − 2^−20。確かめる値 c_t = 上限 × これ。ラウドネスの計りの dB の丸めの分。凍結）。
+/// 上限に掛ける余裕（1 − 2^−20。確認する値 c_t = 上限 × これ。ラウドネスの計測の dB の丸めの誤差。凍結）。
 pub const CEILING_MARGIN: f64 = 1.0 - 1.0 / 1_048_576.0;
 /// 主の段が狙う上限の手前の余裕（dB。主の段のしきい値は T − これ。凍結）。主の段は定常の信号でいちばん高い窓をしきい値に
-/// ちょうど合わせるので、余裕がないと、直す段がわずかな段差（約 0.001 dB）で隣の窓を押し上げ、超えが 1 回ごとに 11 標本ずつ
-/// 前へ歩いて回数の上限に届く（矩形・クリップした正弦。E56 の測り）。0.005 dB なら直す段はどの組でも高々 1 回。
+/// ちょうど合わせるので、余裕がないと、修正する段がわずかな段差（約 0.001 dB）で隣の窓を押し上げ、超えが 1 回ごとに 11 サンプルずつ
+/// 前へ歩いて回数の上限に届く（矩形・クリップした正弦。E56 の計測）。0.005 dB なら修正する段はどの組でも高々 1 回。
 pub const MAIN_MARGIN_DB: f64 = 0.005;
-/// 直すときに狙う値の c_t に対する比（1 − 2^−13。約 −0.001 dB。ちょうど c_t を狙うと f32 に丸めた値の半分ほどが c_t を
+/// 修正するときに狙う値の c_t に対する比（1 − 2^−13。約 −0.001 dB。ちょうど c_t を狙うと f32 に丸めた値の半分ほどが c_t を
 /// わずかに超え、次の回でまた追うことになるので、少し下を狙う。凍結）。
 pub const FIX_AIM: f64 = 1.0 - 1.0 / 8_192.0;
 /// 圧縮量の量子化（2^24 分の 1 dB）。
@@ -64,7 +64,7 @@ const QUANT: f64 = 16_777_216.0;
 const MAX_REDUCTION_DB: f64 = 1_000.0;
 
 /// 補間の係数の絶対値の和の相ごとの最大に、和の丸めの余裕を掛けたもの（窓の |x| の最大にこれを掛けた値は、補間の値の
-/// 絶対値の最大と |x[m]| のどちらも上回る。計る前に省くため）。
+/// 絶対値の最大と |x[m]| のどちらも上回る。計測する前に省くため）。
 fn spread(coef: &[[f64; 12]; 4]) -> f64 {
     let mut top = 1.0f64;
     for cq in coef {
@@ -89,12 +89,12 @@ pub struct LimitDesign {
     pub link: f64,
 }
 
-/// 主の利得の処理（モジュールの頭の式）。
+/// 主の利得の処理（モジュールの先頭の式）。
 pub struct LimitMachine {
     channels: usize,
     width: usize,
     link: f64,
-    /// 箱の長さ L_b。
+    /// ボックスの長さ L_b。
     lb: usize,
     threshold_db: f64,
     theta: f64,
@@ -141,7 +141,7 @@ impl LimitMachine {
         self.width
     }
 
-    /// 箱の長さ L_b（フレーム）。
+    /// ボックスの長さ L_b（フレーム）。
     pub fn box_len(&self) -> u64 {
         self.lb as u64
     }
@@ -152,7 +152,7 @@ impl LimitMachine {
         math::max(interpolated_peak(win, &self.coef), win[11].abs())
     }
 
-    /// 窓の |x| の最大に [`spread`] を掛けた値が θ 以下なら、どのチャンネルの水準も θ 以下（計らずに q = 0）。
+    /// 窓の |x| の最大に [`spread`] を掛けた値が θ 以下なら、どのチャンネルの水準も θ 以下（計測せずに q = 0）。
     #[inline]
     fn quiet(&self, win: &[f64; 12]) -> bool {
         let mut top = 0f64;
@@ -177,7 +177,7 @@ impl LimitMachine {
     }
 }
 
-/// 両端キューで、長さ `win` の窓の最大を `src` の頭から順に求める（`out[i]` = max src[i..i + win]。`out` の長さだけ）。
+/// 両端キューで、長さ `win` の窓の最大を `src` の先頭から順に求める（`out[i]` = max src[i..i + win]。`out` の長さだけ）。
 fn sliding_max(src: &[i64], win: usize, out: &mut [i64]) {
     let mut dq: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
     let mut next = 0usize;
@@ -256,7 +256,7 @@ impl Stateful for LimitMachine {
         let count = m + 2 * lb + 9;
         let hold = lb + WINDOW_RADIUS as usize;
         let planes: Vec<&[f32]> = (0..w).map(|c| input.with_past(c)).collect();
-        // 窓の頭から読む標本を 1 度だけ f64 にする（値は同じ）
+        // 窓の先頭から読むサンプルを 1 度だけ f64 にする（値は同じ）
         let wide: Vec<Vec<f64>> = planes
             .iter()
             .map(|p| {
@@ -292,14 +292,14 @@ impl Stateful for LimitMachine {
                 q[c][i] = self.need(*ec);
             }
         }
-        // 保つ（H の添字 i は窓 i..i + hold）と箱の和（出力 t は H[t..t + L_b]）
+        // 保つ（H の添字 i は窓 i..i + hold）とボックスの和（出力 t は H[t..t + L_b]）
         let mut hs = vec![vec![0i64; m + lb - 1]; w];
         for (qc, hc) in q.iter().zip(hs.iter_mut()) {
             sliding_max(qc, hold, hc);
         }
         let mut sums: Vec<i64> = hs.iter().map(|hc| hc[..lb].iter().sum()).collect();
         let len = lb as f64;
-        // 出力 t（絶対位置 pos − after + t）の標本 x は wide の添字 t + L_b + 10（窓 t + L_b − 1 の x[m]）
+        // 出力 t（絶対位置 pos − after + t）のサンプル x は wide の添字 t + L_b + 10（窓 t + L_b − 1 の x[m]）
         let x_at = lb + WINDOW_RADIUS as usize - 1;
         let mut ys = vec![0f64; w];
         for t in 0..m {
@@ -335,7 +335,7 @@ impl Stateful for LimitMachine {
     }
 }
 
-/// 確かめて直す段の値（[`FIX_BLOCK`]・[`FIX_PASSES`]。試験では揃わないブロックも選ぶ）。
+/// 確認して修正する段の値（[`FIX_BLOCK`]・[`FIX_PASSES`]。試験では揃わないブロックも選ぶ）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Fix {
     pub block: u64,
@@ -355,18 +355,18 @@ impl Fix {
     }
 }
 
-/// 直したことの数え（試験・測りで使う。値に効かない）。
+/// 修正したことの数え（試験・計測で使う。値に効かない）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FixStats {
-    /// 直した回数ごとのブロックの描画の数（添字 = 回数。0 は直さなかった）。
+    /// 修正した回数ごとのブロックの描画の数（添字 = 回数。0 は修正しなかった）。
     pub passes: [u64; FIX_PASSES + 2],
     /// まとめて下げたブロックの数。
     pub lowered: u64,
 }
 
-/// 1 チャンネルを確かめて直す（`z` は位置 `e0` からの主の段の出力。`blocks` のブロックの最終の値を `out` に書く。`out` の
-/// 長さはブロックの範囲（[j0·K, min(j1·K, n))）。`target` は確かめる値 c_t、`goal` は直すときに狙う値 c_t·`FIX_AIM`。
-/// 戻り値は直した回数とまとめて下げたブロックの数）。列はすべて上限ちょうどを先に確保する（[`fix_work`] の式）。
+/// 1 チャンネルを確認して修正する（`z` は位置 `e0` からの主の段の出力。`blocks` のブロックの最終の値を `out` に書く。`out` の
+/// 長さはブロックの範囲（[j0·K, min(j1·K, n))）。`target` は確認する値 c_t、`goal` は修正するときに狙う値 c_t·`FIX_AIM`。
+/// 戻り値は修正した回数とまとめて下げたブロックの数）。列はすべて上限ちょうどを先に確保する（[`fix_work`] の式）。
 #[allow(clippy::too_many_arguments)]
 fn fix_channel(
     z: &[f32],
@@ -390,19 +390,19 @@ fn fix_channel(
             *d = *v;
         }
     }
-    // 標本 i は o64[i + 11]。前後の 11 は 0（頭・終わりの外なら本当の 0、そうでなければ読まない）
+    // サンプル i は o64[i + 11]。前後の 11 は 0（先頭・終わりの外なら本当の 0、そうでなければ読まない）
     let mut o64 = try_vec(len + 2 * R, 0f64)?;
     for (d, v) in o64[R..].iter_mut().zip(&o) {
         *d = f64::from(*v);
     }
-    // 有効な標本の範囲 [vlo, vhi)（頭・終わりの側は 0 が分かっているので縮めない）
+    // 有効なサンプルの範囲 [vlo, vhi)（先頭・終わりの側は 0 が分かっているので縮めない）
     let (mut vlo, mut vhi) = (0usize, len);
     let windows = |vlo: usize, vhi: usize| -> (usize, usize) {
         let lo = if at_start { 0 } else { vlo + R };
         let hi = if at_end { len + R } else { vhi };
         (lo, hi)
     };
-    // 窓 mi（標本 mi − 11..=mi）の値。超えうる窓だけ計る（超えなければ None）
+    // 窓 mi（サンプル mi − 11..=mi）の値。超えうる窓だけ計測する（超えなければ None）
     let measure = |o64: &[f64], mi: usize| -> Option<f64> {
         let win = o64.get(mi..mi + 12)?.first_chunk::<12>()?;
         let mut top = 0f64;
@@ -416,7 +416,7 @@ fn fix_channel(
         (v > target).then_some(v)
     };
     let mut factor = try_vec(len, 1f64)?;
-    // 直した標本は 1 回に高々 len 個、超えた窓・最後の窓は高々 len + 11 個
+    // 修正したサンプルは 1 回に高々 len 個、超えた窓・最後の窓は高々 len + 11 個
     let mut touched: Vec<usize> = try_list(len)?;
     let mut dirty = try_vec(len + R, true)?;
     let mut exceed: Vec<(usize, f64)> = try_list(len + R)?;
@@ -470,7 +470,7 @@ fn fix_channel(
             vhi = vhi.saturating_sub(R);
         }
     }
-    // 回数の上限のあと：最後に直した所の窓を確かめる（ほかの窓は直す前に計って超えていない）
+    // 回数の上限のあと：最後に修正した箇所の窓を確認する（ほかの窓は修正する前に計測して超えていない）
     let mut last: Vec<(usize, f64)> = if settled {
         Vec::new()
     } else {
@@ -486,7 +486,7 @@ fn fix_channel(
     }
     let mut lowered = 0u64;
     let k = fix.block;
-    // ブロックの頭（j·K）は区間 [e0, e0 + len] の中にある（核が確かめる）
+    // ブロックの先頭（j·K）は区間 [e0, e0 + len] の中にある（カーネルが確認する）
     let at = |j: u64| -> usize {
         usize::try_from(j.saturating_mul(k).min(n).saturating_sub(e0)).map_or(len, |i| i.min(len))
     };
@@ -524,13 +524,13 @@ fn try_list<T>(cap: usize) -> Result<Vec<T>, EngineError> {
     Ok(v)
 }
 
-/// 覚え：組の直前に描いた最後のブロックの最終の値。
+/// キャッシュ：組の直前に描いた最後のブロックの最終の値。
 struct BlockMemo {
     block: u64,
     planes: Vec<Vec<f32>>,
 }
 
-/// リミッターの核：表から主の段を描き（[`StatefulKernel`]）、ブロックごとに確かめて直す（モジュールの頭の式）。
+/// リミッターのカーネル：表から主の段を描き（[`StatefulKernel`]）、ブロックごとに確認して修正する（モジュールの先頭の式）。
 pub struct LimitKernel {
     inner: StatefulKernel,
     width: usize,
@@ -544,7 +544,7 @@ pub struct LimitKernel {
 }
 
 impl LimitKernel {
-    /// 核を作る（`ceiling_db` は上限。`fix` は凍結した値 [`Fix::FROZEN`]。試験では揃わない値も選ぶ）。
+    /// カーネルを作る（`ceiling_db` は上限。`fix` は凍結した値 [`Fix::FROZEN`]。試験では揃わない値も選ぶ）。
     pub fn new(
         machine: Arc<LimitMachine>,
         grid: u64,
@@ -576,7 +576,7 @@ impl LimitKernel {
         })
     }
 
-    /// 直したことの数え（試験・測り）。
+    /// 修正したことの数え（試験・計測）。
     pub fn stats(&self) -> FixStats {
         self.stats.lock().map(|s| *s).unwrap_or_default()
     }
@@ -595,16 +595,16 @@ impl LimitKernel {
         let b = a
             .checked_add(m as u64)
             .filter(|b| *b <= self.frames)
-            .ok_or_else(|| EngineError::Internal("核の区間が長さを超えています".into()))?;
+            .ok_or_else(|| EngineError::Internal("カーネルの区間が長さを超えています".into()))?;
         let slot = self
             .memo
             .get(lane)
-            .ok_or_else(|| EngineError::Internal(format!("核に組 {lane} はありません")))?;
+            .ok_or_else(|| EngineError::Internal(format!("カーネルに組 {lane} はありません")))?;
         let k = self.fix.block;
         let (j0, j1) = (a / k, (b - 1) / k + 1);
-        // ブロックの頭 j·K（j ≤ j1）は a ≤ 長さの近くにあり、掛け算は溢れない（溢れたら飽和して区間の確かめで断る）
+        // ブロックの先頭 j·K（j ≤ j1）は a ≤ 長さの近くにあり、掛け算は溢れない（溢れたら飽和して区間の確認で拒否する）
         let (lo, hi) = (j0 * k, j1.saturating_mul(k).min(self.frames));
-        // 1 つのブロックの中で、覚えがそのブロックなら写す
+        // 1 つのブロックの中で、キャッシュがそのブロックならコピーする
         if j1 == j0 + 1
             && let Ok(memo) = slot.lock()
             && let Some(mm) = memo.as_ref()
@@ -655,7 +655,7 @@ impl LimitKernel {
         for (o, p) in outs.iter_mut().zip(&fin) {
             o.copy_from_slice(&p[off..off + m]);
         }
-        // 最後のブロックを覚える（写しは幅 × K × 4 まで。`fix_work` に数える）
+        // 最後のブロックを保持する（コピーは幅 × K × 4 まで。`fix_work` に数える）
         let from = usize::try_from((j1 - 1 - j0) * k).unwrap_or(0).min(span);
         let mut planes: Vec<Vec<f32>> = Vec::with_capacity(fin.len());
         for p in &fin {
@@ -700,7 +700,7 @@ impl AudioKernel for LimitKernel {
         let w = self.width;
         if ch >= self.channels() {
             return Err(EngineError::Internal(format!(
-                "核にチャンネル {ch} はありません"
+                "カーネルにチャンネル {ch} はありません"
             )));
         }
         let (lane, at) = (ch / w, ch % w);
@@ -747,11 +747,11 @@ impl AudioKernel for LimitKernel {
     }
 }
 
-/// リミッターの作業領域の足し分（`Op::work_bytes`。`stateful_work` に足す。`lb` は箱の長さ L_b）。
+/// リミッターの作業領域の足し分（`Op::work_bytes`。`stateful_work` に足す。`lb` はボックスの長さ L_b）。
 ///
-/// - 組ごと（`shared`）：覚え（幅 × K × 4）。
-/// - 仕事ごと（`per_task`）：区間 E（チャンク ＋ 2K ＋ 2V）の主の段の出力 z と最終の値（幅 × E × 4 × 2）・覚えの写し（幅 ×
-///   K × 4）・直す段の列（(E ＋ 22) × 69：s 8・o 4・o64 8・係数 8・印 1・直した標本 8・超えた窓 16・最後の窓 16。チャンネルは
+/// - 組ごと（`shared`）：キャッシュ（幅 × K × 4）。
+/// - 処理ごと（`per_task`）：区間 E（チャンク ＋ 2K ＋ 2V）の主の段の出力 z と最終の値（幅 × E × 4 × 2）・キャッシュのコピー（幅 ×
+///   K × 4）・修正する段の列（(E ＋ 22) × 69：s 8・o 4・o64 8・係数 8・フラグ 1・修正したサンプル 8・超えた窓 16・最後の窓 16。チャンネルは
 ///   1 つずつ）・主の段の `run` の列（読み ＋ 窓の水準 q：幅 × (`BLOCK` ＋ 2L_b ＋ 20) × 16、保つ H：幅 × (`BLOCK` ＋ L_b) × 8）。
 pub fn fix_work(width: u64, lanes: u64, chunk: u64, lb: u64, fix: Fix) -> crate::op::Work {
     let block = crate::audio::state::BLOCK as u64;

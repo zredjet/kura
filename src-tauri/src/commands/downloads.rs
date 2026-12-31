@@ -78,7 +78,7 @@ pub async fn download_defaults(state: State<'_, AppState>) -> Result<DownloadOpt
     .await
 }
 
-/// ダウンロードを積む。選んだ内容は次回の既定にする。`redownload` なら取得済みの記録にあるものも取り直す。
+/// ダウンロードを投入する。選んだ内容は次回の既定にする。`redownload` なら取得済みの記録にあるものも取り直す。
 #[tauri::command]
 #[specta::specta]
 pub async fn download_enqueue(
@@ -139,7 +139,7 @@ pub fn download_prefs_get(state: State<'_, AppState>) -> DownloadPrefsDto {
     state.download_prefs().into()
 }
 
-/// ダウンロードの設定を保存する（規則の正規表現・引数を確かめる）。
+/// ダウンロードの設定を保存する（規則の正規表現・引数を確認する）。
 #[tauri::command]
 #[specta::specta]
 pub fn download_prefs_set(
@@ -149,12 +149,12 @@ pub fn download_prefs_set(
     Ok(state.set_download_prefs(prefs.into())?.into())
 }
 
-/// 外部ツールの状態（場所・版・Homebrew 版か）。
+/// 外部ツールの状態（場所・バージョン・Homebrew 版か）。
 #[tauri::command]
 #[specta::specta]
 pub async fn tools_status() -> Result<Vec<ToolInfoDto>, AppError> {
     blocking(|| {
-        // 版を読むのに 1 つ数百ミリ秒かかるので並べて調べる
+        // バージョンを読むのに 1 つ数百ミリ秒かかるので並べて調べる
         let infos = std::thread::scope(|scope| {
             let handles: Vec<_> = KNOWN_TOOLS
                 .iter()
@@ -182,7 +182,7 @@ pub async fn tools_set_path(
     if !KNOWN_TOOLS.contains(&tool.as_str()) {
         return Err(AppError::new(
             AppErrorCode::Invalid,
-            format!("知らないツールです: {tool}"),
+            format!("未知のツールです: {tool}"),
         ));
     }
     let path = path.map(PathBuf::from);

@@ -58,7 +58,7 @@ function inputOf(license: LicenseDto): LicenseInputDto {
 
 /**
  * 設定の「ライセンス」タブ（M15 段 6。design.md §3.1）：既定の 13 行（変えられない）と利用者のライセンスの一覧。足す・編集・
- * 削除（付けている項目は未設定に戻る。その数を確かめてから）。
+ * 削除（付けている項目は未設定に戻る。その数を確認してから）。
  */
 export function LicensesTab() {
   const licenses = useLicenseStore((s) => s.list);

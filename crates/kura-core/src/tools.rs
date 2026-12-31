@@ -29,7 +29,7 @@ pub const KNOWN_TOOLS: [&str; 7] = [
     "mpv",
 ];
 
-/// ツールの場所の指定を変えるテストを順に動かすための錠（指定はアプリ全体で 1 つ）。
+/// ツールの場所の指定を変えるテストを順に動かすためのロック（指定はアプリ全体で 1 つ）。
 #[cfg(test)]
 pub(crate) static TEST_TOOLS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -127,7 +127,7 @@ pub struct ToolInfo {
     pub overridden: bool,
 }
 
-/// ツールを探して版を読む（5 秒で打ち切る）。
+/// ツールを探してバージョンを読む（5 秒で打ち切る）。
 pub fn inspect(name: &str) -> ToolInfo {
     let path = find(name);
     let version = path.as_ref().and_then(|p| {
@@ -155,7 +155,7 @@ pub fn inspect(name: &str) -> ToolInfo {
     }
 }
 
-/// 版の表示の 1 行目から版だけを取り出す。
+/// バージョンの表示の 1 行目からバージョンだけを取り出す。
 fn parse_version(name: &str, line: &str) -> Option<String> {
     let line = line.trim();
     if line.is_empty() {
@@ -172,21 +172,21 @@ fn parse_version(name: &str, line: &str) -> Option<String> {
     Some(version.trim_start_matches('v').to_string())
 }
 
-/// 子の起動の鍵（プロセスで 1 つ）。[`spawn`] を見る。
+/// 子の起動のロック（プロセスで 1 つ）。[`spawn`] を見る。
 static SPAWN_LOCK: Mutex<()> = Mutex::new(());
 
 /// 子を起動する（kura の本番のコードは、子をすべてここか [`status`] で起動する。M11 の 3 回目の確認 W1）。
 ///
 /// macOS の std はパイプを `pipe()` で作ってから別の呼び出しで FD_CLOEXEC を付けるので、その間に別のスレッドが子を起動すると、
-/// その子がパイプの端を受け継ぐ（受け継いだ子が長く生きると、パイプの相手の EOF が来ない。SVG の働き手が兄弟の遅い子の
-/// せいで時間切れになった）。起動（パイプを作るところから子が生まれるまで）を、プロセスで 1 つの鍵で順にする。鍵を持つのは
-/// `Command::spawn` のあいだだけ（待つのは鍵の外）。`tests` の `production_code_spawns_through_the_lock` が src を見張る。
+/// その子がパイプの端を受け継ぐ（受け継いだ子が長く生きると、パイプの相手の EOF が来ない。SVG のワーカーが兄弟の遅い子の
+/// せいで時間切れになった）。起動（パイプを作るところから子が生まれるまで）を、プロセスで 1 つのロックで順にする。ロックを持つのは
+/// `Command::spawn` のあいだだけ（待つのはロックの外）。`tests` の `production_code_spawns_through_the_lock` が src を監視する。
 pub fn spawn(command: &mut Command) -> std::io::Result<Child> {
     let _guard = SPAWN_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     command.spawn()
 }
 
-/// `Command::status` の代わり：鍵の中で起動し（[`spawn`]）、鍵の外で終わるのを待つ。標準入出力は、指定がなければ親のものを
+/// `Command::status` の代わり：ロックの中で起動し（[`spawn`]）、ロックの外で終わるのを待つ。標準入出力は、指定がなければ親のものを
 /// 受け継ぐ（`status` と同じ）。
 pub fn status(command: &mut Command) -> std::io::Result<ExitStatus> {
     spawn(command)?.wait()
@@ -261,7 +261,7 @@ const STREAM_TERM_GRACE: Duration = Duration::from_secs(5);
 const STREAM_EXIT_GRACE: Duration = Duration::from_secs(2);
 /// `run_streaming`・`terminate_group` で SIGKILL のあとパイプの閉じを待つ上限（または SIGKILL 起動失敗時の再試行上限）。
 const STREAM_LINGER_GRACE: Duration = Duration::from_secs(2);
-/// `run_streaming` の行の受け渡しの列の容量（読み手が先に進みすぎるのを抑える）。
+/// `run_streaming` の行の受け渡しの列の容量（読み取り側が先に進みすぎるのを抑える）。
 const STREAM_QUEUE: usize = 256;
 /// `terminate_group` で親の終了を確認する間隔。
 const GROUP_POLL_TICK: Duration = Duration::from_millis(50);
@@ -295,7 +295,7 @@ impl StreamGrace {
 ///
 /// - 停止・エラー・`on_line` panic 経路では、親を回収（reap）する前にグループへのシグナル送信を完結させ、
 ///   親を回収した後は二度と `-pid` にシグナルを送らない（PGID 再利用レース防止）。
-/// - 親が先に自然終了して回収されたあと、猶予を過ぎてもパイプを握り続ける子孫が残った異常時
+/// - 親が先に自然終了して回収されたあと、猶予を過ぎてもパイプを保持し続ける子孫が残った異常時
 ///   （[`finish_after_exit`]）のみ、`run_binary` と同じくグループへ最大 1 回だけ SIGKILL を送る。
 struct StreamReaper<'a> {
     pid: u32,
@@ -465,7 +465,7 @@ impl<'a> StreamReaper<'a> {
             match rx.try_recv() {
                 Ok((line, is_err)) => on_line(&line, is_err),
                 Err(mpsc::TryRecvError::Empty) => {
-                    // `open == 0` の直後、読み手スレッドが `drop(guard)` と `drop(tx)` の間にある一瞬がありうる。
+                    // `open == 0` の直後、読み取り側スレッドが `drop(guard)` と `drop(tx)` の間にある一瞬がありうる。
                     match rx.recv_timeout(Duration::from_millis(5)) {
                         Ok((line, is_err)) => on_line(&line, is_err),
                         Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -493,8 +493,8 @@ impl Drop for StreamReaper<'_> {
         if self.disarmed {
             return;
         }
-        // 先に rx を落として tx.send() で詰まった読み手を即座に解除する（OS read_until 待ちの
-        // 読み手はパイプが閉じるまで open > 0 のまま残るため、fork レース検知は維持される）。
+        // 先に rx を落として tx.send() で詰まった読み取り側を即座に解除する（OS read_until 待ちの
+        // 読み取り側はパイプが閉じるまで open > 0 のまま残るため、fork レース検知は維持される）。
         drop(self.rx.take());
         let Some(mut c) = self.child.take() else {
             // 親は既に回収済み。PGID 再利用レースを防ぐため一切シグナルを送らない。
@@ -655,7 +655,7 @@ fn spawn_line_reader(
         .name(name.into())
         .spawn(move || {
             read_lines_into(pipe, is_err, &tx);
-            // パイプは read_lines_into で閉じ済み。先に数を減らして Wake を起こしてから送信口を落とす
+            // パイプは read_lines_into で閉じ済み。先に数を減らして Wake を送ってから送信口を落とす
             // （受信側が Disconnected を見た時点で open == 0 が成り立つ）。
             drop(guard);
             drop(tx);
@@ -984,7 +984,7 @@ pub fn signal_group(pid: u32, sig: &str) -> bool {
     .is_ok()
 }
 
-// ---- バイナリの流れ（ffmpeg のコーデックの段。標準入力に書き、標準出力をそのまま受け取る） ----
+// ---- バイナリのストリーム（ffmpeg のコーデックの段。標準入力に書き、標準出力をそのまま受け取る） ----
 
 /// [`run_binary`] の予算。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1000,7 +1000,7 @@ pub struct Budget {
 /// [`run_binary`] が止めた理由。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stopped {
-    /// 中止を頼まれた。
+    /// 中止を要求された。
     Canceled,
     /// `stall` のあいだ出力も入力も進まなかった。
     Stalled,
@@ -1026,7 +1026,7 @@ pub enum RunError {
     Wait(std::io::Error),
 }
 
-/// 自分で終わったプロセスの結果。成功かどうかは呼び手が決める（終了コード・`[error]` の行・入力の書き込みの失敗）。
+/// 自分で終わったプロセスの結果。成功かどうかは呼び出し側が決める（終了コード・`[error]` の行・入力の書き込みの失敗）。
 #[derive(Debug)]
 pub struct RunOutcome {
     pub status: ExitStatus,
@@ -1034,7 +1034,7 @@ pub struct RunOutcome {
     pub error_lines: Vec<String>,
     /// 標準エラーの `[warning]` の行（同じく [`KEEP_LINES`] 行まで）。
     pub warning_lines: Vec<String>,
-    /// 標準エラーの先頭の行（印によらず [`KEEP_LINES`] 行まで。印のない道具の失敗の説明に使う）。
+    /// 標準エラーの先頭の行（フラグによらず [`KEEP_LINES`] 行まで。フラグのないツールの失敗の説明に使う）。
     pub stderr_head: Vec<String>,
     pub stdout_bytes: u64,
     /// 標準入力のパイプに書けたバイト数。
@@ -1047,18 +1047,18 @@ pub struct RunOutcome {
 pub const KEEP_LINES: usize = 16;
 /// 標準エラーの 1 行から残すバイト数（残りは読み捨てる）。
 pub const KEEP_LINE_BYTES: usize = 512;
-/// 見張りが中止・時間を確かめる間隔。
+/// 監視が中止・時間を確認する間隔。
 const WATCH_TICK: Duration = Duration::from_millis(20);
 /// SIGTERM のあと SIGKILL にするまでの時間。子を待ち終えたのにパイプを開いたままの子孫が残っているときは、これだけ
 /// たってグループに SIGKILL、さらにこれだけたっても閉じなければ、パイプを持つスレッドを見捨てて戻る。
 const KILL_GRACE: Duration = Duration::from_secs(2);
 /// 標準出力を読む区切り。
 const READ_CHUNK: usize = 256 * 1024;
-/// 標準出力の読み手が受け手に渡して待たせる区切りの数（読み手が先に進むのは `READ_CHUNK` × これまで）。
+/// 標準出力の読み取り側が受け手に渡して待たせる区切りの数（読み取り側が先に進むのは `READ_CHUNK` × これまで）。
 const OUT_QUEUE: usize = 4;
-/// 標準入力の書き手に 1 回で渡す大きさの上限。
+/// 標準入力の書き込み側に 1 回で渡す大きさの上限。
 const IN_CHUNK: usize = 256 * 1024;
-/// 標準入力の書き手に待たせる量の上限（これを超えると `feed` の書き込みが待つ）。
+/// 標準入力の書き込み側に待たせる量の上限（これを超えると `feed` の書き込みが待つ）。
 const IN_QUEUE_BYTES: usize = 1 << 20;
 
 /// 標準入力に書く関数（`run_binary` を呼んだスレッドで動く）。
@@ -1067,14 +1067,14 @@ pub type Feed<'a> = &'a mut dyn FnMut(&mut dyn std::io::Write) -> std::io::Resul
 /// 標準出力の受け手（受け手のスレッドで動く）。`Err` を返すとプロセスを止める（[`Stopped::Consumer`]）。
 pub type OnChunk<'a> = &'a mut (dyn FnMut(&[u8]) -> Result<(), String> + Send);
 
-/// 呼び手のスレッドで回す標準出力の受け手（[`run_binary_pull`]）。`Err` を返すとプロセスを止める（[`Stopped::Consumer`]）。
+/// 呼び出し側のスレッドで回す標準出力の受け手（[`run_binary_pull`]）。`Err` を返すとプロセスを止める（[`Stopped::Consumer`]）。
 pub type OnChunkHere<'a> = &'a mut dyn FnMut(&[u8]) -> Result<(), String>;
 
 /// 標準出力の受け手の回し方。
 enum Consumer<'a> {
     /// 受け手のスレッド（`kura-tool-consumer`）で回す。
     Thread(OnChunk<'a>),
-    /// 呼び手のスレッドで回す（標準入力は書かない）。
+    /// 呼び出し側のスレッドで回す（標準入力は書かない）。
     Here(OnChunkHere<'a>),
 }
 
@@ -1140,7 +1140,7 @@ fn read_stderr(mut pipe: impl std::io::Read, log: &Mutex<StderrLog>) {
     flush(&mut line);
 }
 
-/// 最後に出力か入力が進んだ時刻（見張りの無出力の判定。パイプを持つスレッドと共有する）。
+/// 最後に出力か入力が進んだ時刻（監視の無出力の判定。パイプを持つスレッドと共有する）。
 struct Clock {
     started: Instant,
     /// `started` からのミリ秒。
@@ -1171,7 +1171,7 @@ impl Clock {
 /// 子孫が残っている。
 type OpenCount = Arc<AtomicUsize>;
 
-/// パイプを持つスレッドの数を作るときに 1 つ増やし、`Drop` で 1 つ減らして見張りを起こす（起動に失敗したスレッドの分も
+/// パイプを持つスレッドの数を作るときに 1 つ増やし、`Drop` で 1 つ減らして監視を起動する（起動に失敗したスレッドの部分も
 /// 戻る）。
 struct OpenGuard(OpenCount, Arc<Wake>);
 
@@ -1189,9 +1189,9 @@ impl Drop for OpenGuard {
     }
 }
 
-/// 見張りを起こす合図（子を待ち終えた・パイプを持つスレッドが抜けた・受け手が終わった）。見張りは刻み（[`WATCH_TICK`]）ごとに
-/// 中止・時間を確かめ、合図があれば刻みを待たずに終わりを確かめる（すぐ終わる子を刻みの分だけ待たせない）。世代の数で、
-/// 見張りが待つ前に来た合図も取りこぼさない。
+/// 監視を起動する合図（子を待ち終えた・パイプを持つスレッドが抜けた・受け手が終わった）。監視は刻み（[`WATCH_TICK`]）ごとに
+/// 中止・時間を確認し、合図があれば刻みを待たずに終わりを確認する（すぐ終わる子を刻みの範囲だけ待たせない）。世代の数で、
+/// 監視が待つ前に来た合図も取りこぼさない。
 #[derive(Default)]
 struct Wake {
     generation: Mutex<u64>,
@@ -1232,8 +1232,8 @@ impl Wake {
 
 /// 標準出力を `READ_CHUNK` ずつ読んで受け手へ渡す（パイプを持つ `'static` のスレッドで動く）。受け手が遅くて渡すのを
 /// 待つあいだは `open` から外し（パイプを開いたままの子孫が残っているかの判定に、受け手の遅さを数えない）、`handing` を
-/// 立てる（無出力の判定にも数えない。受け手が呼び手の一括のプールで入れ子の仕事に取られている間など。M13 段 2 の検証の
-/// 直し。中止と時間切れは見張りが見る）。渡し終えたら出力が進んだとみなす。
+/// 立てる（無出力の判定にも数えない。受け手が呼び出し側の一括のプールで入れ子の処理に取られている間など。M13 段 2 の検証の
+/// 修正。中止と時間切れは監視が見る）。渡し終えたら出力が進んだとみなす。
 fn pump_stdout(
     mut pipe: impl std::io::Read,
     tx: &mpsc::SyncSender<Vec<u8>>,
@@ -1262,7 +1262,7 @@ fn pump_stdout(
     }
 }
 
-/// 標準入力の書き手のスレッドとの受け渡し。パイプに書くのは書き手（`'static` のスレッド）だけなので、標準入力を
+/// 標準入力の書き込み側のスレッドとの受け渡し。パイプに書くのは書き込み側（`'static` のスレッド）だけなので、標準入力を
 /// 持ったまま読まない子孫が残っても、`feed` を呼ぶスレッドは書き込みで止まらずに戻れる。
 #[derive(Default)]
 struct InQueue {
@@ -1275,13 +1275,13 @@ struct InQueue {
 #[derive(Default)]
 struct InState {
     chunks: VecDeque<Vec<u8>>,
-    /// `chunks` と、書き手が取り出してまだパイプに書き終えていない区切りの合計のバイト数。
+    /// `chunks` と、書き込み側が取り出してまだパイプに書き終えていない区切りの合計のバイト数。
     queued: usize,
-    /// `feed` が書き終えた（書き手は残りを書いたら閉じて EOF を知らせる）。
+    /// `feed` が書き終えた（書き込み側は残りを書いたら閉じて EOF を通知する）。
     closed: bool,
-    /// 見捨てる（書き手は残りを書かずに抜ける）。
+    /// 見捨てる（書き込み側は残りを書かずに抜ける）。
     abandoned: bool,
-    /// 書き手が抜けた。
+    /// 書き込み側が抜けた。
     gone: bool,
     /// パイプへの書き込みの失敗（相手が先に終わったなど）。
     error: Option<std::io::Error>,
@@ -1334,7 +1334,7 @@ impl InQueue {
     }
 }
 
-/// 標準入力の書き手（パイプを持つ `'static` のスレッドで動く）。抜けるときにパイプを閉じて EOF を知らせる。
+/// 標準入力の書き込み側（パイプを持つ `'static` のスレッドで動く）。抜けるときにパイプを閉じて EOF を通知する。
 fn write_stdin(mut pipe: impl std::io::Write, queue: &InQueue, clock: &Clock) {
     let result = (|| -> std::io::Result<()> {
         while let Some(chunk) = queue.next_chunk() {
@@ -1364,7 +1364,7 @@ fn write_stdin(mut pipe: impl std::io::Write, queue: &InQueue, clock: &Clock) {
     queue.changed.notify_all();
 }
 
-/// `feed` に渡す書き込み口：区切りを書き手に渡す（待たせる量が上限なら空くまで待つ）。止めたあと・書き手が抜けた
+/// `feed` に渡す書き込み用の API：区切りを書き込み側に渡す（待たせる量が上限なら空くまで待つ）。止めたあと・書き込み側が抜けた
 /// あとは書かない（`write_all` が回り続けないように）。
 struct InWriter<'a> {
     queue: &'a InQueue,
@@ -1372,7 +1372,7 @@ struct InWriter<'a> {
 }
 
 impl InWriter<'_> {
-    /// 書き手が失敗した・止めた・見捨てたときのエラー。
+    /// 書き込み側が失敗した・止めた・見捨てたときのエラー。
     fn refused(&self, st: &InState) -> Option<std::io::Error> {
         if let Some(e) = &st.error {
             return Some(std::io::Error::new(e.kind(), e.to_string()));
@@ -1419,7 +1419,7 @@ impl std::io::Write for InWriter<'_> {
     }
 }
 
-/// `Drop` で書き手に「書き終えた」を知らせる（`feed` が panic しても、書き手が残りを書いて抜けられるように）。
+/// `Drop` で書き込み側に「書き終えた」を通知する（`feed` が panic しても、書き込み側が残りを書いて抜けられるように）。
 struct CloseGuard<'a>(&'a InQueue);
 
 impl Drop for CloseGuard<'_> {
@@ -1429,7 +1429,7 @@ impl Drop for CloseGuard<'_> {
 }
 
 /// 落ちても・エラーで戻っても、子をグループごと止めて回収する（ゾンビ・孤児を残さない）。グループへの SIGKILL は、
-/// 見張りがもう送っていれば送らない（1 回だけ）。子は鍵の中に置く（受け手を呼び手のスレッドで回す形では、見張りが
+/// 監視がもう送っていれば送らない（1 回だけ）。子はロックの中に置く（受け手を呼び出し側のスレッドで回す形では、監視が
 /// `try_wait` で子の終わりを知る）。
 struct Reaper<'a> {
     child: Mutex<Option<Child>>,
@@ -1451,7 +1451,7 @@ impl Drop for Reaper<'_> {
     }
 }
 
-/// 抜けた（子を待ち終えた・受け手が終わった）ことを、`Drop` で見張りに知らせる（印を立てて起こす）。
+/// 抜けた（子を待ち終えた・受け手が終わった）ことを、`Drop` で監視に通知する（フラグを立てて起こす）。
 struct DoneGuard<'a>(&'a AtomicBool, &'a Wake);
 
 impl Drop for DoneGuard<'_> {
@@ -1485,8 +1485,8 @@ fn stop_from_code(c: u8) -> Option<Stopped> {
     })
 }
 
-/// 起動する（[`spawn`]。起動の鍵の中で）。書いたばかりの実行ファイルを、別のスレッドの fork が書き込みのまま持っている
-/// （ETXTBSY）ときは少し待ってやり直す（偽の道具を書いてすぐ動かすテストで起きる。待つのは鍵の外）。
+/// 起動する（[`spawn`]。起動のロックの中で）。書いたばかりの実行ファイルを、別のスレッドの fork が書き込みのまま持っている
+/// （ETXTBSY）ときは少し待ってやり直す（ダミーのツールを書いてすぐ動かすテストで起きる。待つのはロックの外）。
 pub(crate) fn spawn_retrying(cmd: &mut Command) -> std::io::Result<Child> {
     let mut tries = 0;
     loop {
@@ -1515,19 +1515,19 @@ fn spawn_pipe_thread(
         .map(drop)
 }
 
-/// 外部の道具をバイナリの流れで動かす（ffmpeg のコーデックの段。docs/editing.md §13 の安全）。
+/// 外部のツールをバイナリのストリームで動かす（ffmpeg のコーデックの段。docs/editing.md §13 の安全）。
 ///
 /// - 起動：環境変数を消し（`PATH=/usr/bin:/bin`・`LC_ALL=C` だけ）、`cwd` で、新しいプロセスグループにする。
 ///   `feed` がなければ標準入力は閉じる。
-/// - パイプに触るのは `'static` のスレッドだけ（標準出力の読み手・標準エラーの読み手・標準入力の書き手）。`feed` は
-///   このスレッドで書き、区切りを書き手に渡す（1 MB まで待たせる）。標準出力は読み手が `READ_CHUNK` ずつ受け手の
+/// - パイプに触るのは `'static` のスレッドだけ（標準出力の読み取り側・標準エラーの読み取り側・標準入力の書き込み側）。`feed` は
+///   このスレッドで書き、区切りを書き込み側に渡す（1 MB まで待たせる）。標準出力は読み取り側が `READ_CHUNK` ずつ受け手の
 ///   スレッドに渡し、受け手が `on_chunk` を呼ぶ。標準エラーは行の数と長さを抑えて残す（[`RunOutcome`]）。
-/// - 見張りのスレッドが 20 ms ごとに中止（`canceled`）・無出力（`stall`）・時間切れ（`deadline`）を見て（子が終わった
+/// - 監視のスレッドが 20 ms ごとに中止（`canceled`）・無出力（`stall`）・時間切れ（`deadline`）を見て（子が終わった
 ///   あとも見る）、理由を 1 回だけ記録してグループに SIGTERM、2 秒で SIGKILL。標準出力の上限・受け手のエラーでも同じく
 ///   止める。グループへの SIGKILL は 1 回だけ送る（`kill` を起動できなかったときだけ、次の刻みで送り直す）。子を待ち
-///   終えた・パイプを持つスレッドが抜けた・受け手が終わったときは見張りを起こし、刻みを待たずに終わる（すぐ終わる子を
-///   20 ms 待たせない）。標準出力の読み手が受け手に渡すのを待っている間と、受け手が区切りを処理している間は無出力に
-///   数えない（受け手の遅さは道具の無出力ではない。処理し終えたら出力が進んだとみなす）。
+///   終えた・パイプを持つスレッドが抜けた・受け手が終わったときは監視を起動し、刻みを待たずに終わる（すぐ終わる子を
+///   20 ms 待たせない）。標準出力の読み取り側が受け手に渡すのを待っている間と、受け手が区切りを処理している間は無出力に
+///   数えない（受け手の遅さはツールの無出力ではない。処理し終えたら出力が進んだとみなす）。
 /// - 子を待ち終えたのにパイプが閉じない（パイプを持つ子孫が残っている）とき：止めたあとなら、すぐグループに SIGKILL
 ///   して、パイプを持つスレッドを見捨てて戻る（記録した理由のエラー）。止めていなければ、2 秒でグループに SIGKILL、
 ///   さらに 2 秒で見捨てて [`Stopped::Lingering`] で戻る。グループの外に出た子孫（`setsid` など）は SIGKILL が届かない
@@ -1554,12 +1554,12 @@ pub fn run_binary(
     )
 }
 
-/// [`run_binary`] と同じだが、標準出力の受け手 `on_chunk` を呼び手のスレッドで回す（M13 段 2）。受け手がエンジンを呼ぶ
-/// とき（流れのデコードの窓・解析の `par_blocks`）に、エンジンを呼び手の一括のプールの中で使うため（受け手のスレッドから
+/// [`run_binary`] と同じだが、標準出力の受け手 `on_chunk` を呼び出し側のスレッドで回す（M13 段 2）。受け手がエンジンを呼ぶ
+/// とき（ストリーミングデコードの窓・解析の `par_blocks`）に、エンジンを呼び出し側の一括のプールの中で使うため（受け手のスレッドから
 /// 呼ぶと、プールの外でエンジンを使うことになる。.claude/rules/engine.md）。標準入力は書かない（デコードは使わない）。
-/// 見張り（中止・無出力・時間切れ・出力の上限・子孫の片付け）は [`run_binary`] と同じ：呼び手は標準出力が閉じるまで子を
-/// 待たないので、見張りが `try_wait` で子の終わりを知り、パイプを持つ子孫が残っていれば片付けに移る（グループの外の子孫が
-/// 標準出力を持ったまま残っても、中止・時間切れ・残った子孫で戻る。M13 段 2 の検証の直し）。
+/// 監視（中止・無出力・時間切れ・出力の上限・子孫の片付け）は [`run_binary`] と同じ：呼び出し側は標準出力が閉じるまで子を
+/// 待たないので、監視が `try_wait` で子の終わりを知り、パイプを持つ子孫が残っていれば片付けに移る（グループの外の子孫が
+/// 標準出力を持ったまま残っても、中止・時間切れ・残った子孫で戻る。M13 段 2 の検証後の修正）。
 pub fn run_binary_pull(
     exe: &Path,
     args: &[OsString],
@@ -1581,7 +1581,7 @@ pub fn run_binary_pull(
 }
 
 /// [`run_binary`] と同じだが、止めるとき（中止・無出力・時間切れ・出力の上限・受け手のエラー）に SIGTERM で待たず、すぐ
-/// グループに SIGKILL を送る。後始末の要らない自前の働き手（SVG を読む子。`codec_ext::svg_worker`。決定 23）に使う。
+/// グループに SIGKILL を送る。後始末の要らない自前のワーカー（SVG を読む子。`codec_ext::svg_worker`。決定 23）に使う。
 pub fn run_binary_kill(
     exe: &Path,
     args: &[OsString],
@@ -1641,10 +1641,10 @@ fn run_binary_with(
     let log = Arc::new(Mutex::new(StderrLog::default()));
     let queue = Arc::new(InQueue::default());
     let out_total = AtomicU64::new(0);
-    // 標準出力の読み手が受け手に渡すのを待っている・受け手が区切りを処理している（どちらも無出力に数えない）
+    // 標準出力の読み取り側が受け手に渡すのを待っている・受け手が区切りを処理している（どちらも無出力に数えない）
     let handing = Arc::new(AtomicBool::new(false));
     let busy = AtomicBool::new(false);
-    // 子が終わった（受け手を呼び手のスレッドで回す形で、見張りが `try_wait` で知る）
+    // 子が終わった（受け手を呼び出し側のスレッドで回す形で、監視が `try_wait` で知る）
     let child_exited = AtomicBool::new(false);
     let watch_child = matches!(consumer, Consumer::Here(_));
 
@@ -1703,13 +1703,13 @@ fn run_binary_with(
             .compare_exchange(0, stop_code(why), Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
         {
-            // TERM で止まらなければ（届かなくても）、見張りが KILL_GRACE のあとに KILL する
+            // TERM で止まらなければ（届かなくても）、監視が KILL_GRACE のあとに KILL する
             let _ = signal(pid, "-TERM");
         }
     };
     // グループへの KILL は 1 回だけ（回収したあとに pgid が使い回されても、ほかのプロセスに送らないように）。`kill` を
-    // 起動できなかったときは送ったことにせず、偽を返す（見張りが次の刻みで送り直す。回収するまでは子の pid がゾンビとして
-    // 残るので、pgid は使い回されない）。見張りのほかに呼ぶのは見張りを起こせなかったときだけなので、同時には呼ばれない
+    // 起動できなかったときは送ったことにせず、偽を返す（監視が次の刻みで送り直す。回収するまでは子の pid がゾンビとして
+    // 残るので、pgid は使い回されない）。監視のほかに呼ぶのは監視を起動できなかったときだけなので、同時には呼ばれない
     let kill_group = || {
         if group_killed.load(Ordering::SeqCst) {
             return true;
@@ -1725,9 +1725,9 @@ fn run_binary_with(
     let mut thread_error = None;
 
     std::thread::scope(|s| {
-        // 抜けるときに必ず「終わった」にする（`feed` が panic しても、見張りが子孫の片付けに移って終われるように）
+        // 抜けるときに必ず「終わった」にする（`feed` が panic しても、監視が子孫の片付けに移って終われるように）
         let _done = DoneGuard(&done, &wake);
-        // 受け手のループ（受け手のスレッドか、呼び手のスレッドで回す）。抜けると受け口を捨てるので、詰まった標準出力の
+        // 受け手のループ（受け手のスレッドか、呼び出し側のスレッドで回す）。抜けるとハンドラーを捨てるので、詰まった標準出力の
         // スレッドも抜けられる
         let consume = {
             let (out_total, kill_for, abandoned) = (&out_total, &kill_for, &abandoned);
@@ -1746,8 +1746,8 @@ fn run_binary_with(
                         kill_for(Stopped::OutputLimit);
                         break;
                     }
-                    // 受け手が処理している間は無出力に数えず、処理し終えたら進んだとみなす（受け手の遅さを道具の無出力に
-                    // 数えない。M13 段 2 の検証の直し）
+                    // 受け手が処理している間は無出力に数えず、処理し終えたら進んだとみなす（受け手の遅さをツールの無出力に
+                    // 数えない。M13 段 2 の検証後の修正）
                     busy.store(true, Ordering::SeqCst);
                     let handled = on_chunk(&chunk);
                     clock.touch();
@@ -1776,11 +1776,11 @@ fn run_binary_with(
                     if finished || abandoned.load(Ordering::SeqCst) {
                         break;
                     }
-                    // 刻みごとに中止・時間を確かめる。終わりの合図があれば刻みを待たずに確かめ直す
+                    // 刻みごとに中止・時間を確認する。終わりの合図があれば刻みを待たずに再確認する
                     seen = wake.wait(seen, WATCH_TICK);
-                    // 受け手を呼び手のスレッドで回す形では、呼び手は標準出力が閉じるまで子を待たない：子の終わりをここで
+                    // 受け手を呼び出し側のスレッドで回す形では、呼び出し側は標準出力が閉じるまで子を待たない：子の終わりをここで
                     // 知る（グループの外の子孫が標準出力を持ったまま残っても、子孫の片付けに移れるように。回収した状態は
-                    // 呼び手の `wait` が受け取る）。呼び手が `wait` で鍵を持っていれば待たずに飛ばす
+                    // 呼び出し側の `wait` が受け取る）。呼び出し側が `wait` でロックを持っていれば待たずにスキップする
                     if watch_child
                         && !child_exited.load(Ordering::SeqCst)
                         && let Ok(mut slot) = reaper.child.try_lock()
@@ -1855,7 +1855,7 @@ fn run_binary_with(
             ),
         };
         if let Err(e) = started {
-            // 見張りなしでは待てない：グループを止め、ほかのスレッドを抜けさせる（子は `Reaper` が回収する）
+            // 監視なしでは待てない：グループを止め、ほかのスレッドを抜けさせる（子は `Reaper` が回収する）
             thread_error = Some(e);
             abandoned.store(true, Ordering::SeqCst);
             queue.abandon();
@@ -1863,7 +1863,7 @@ fn run_binary_with(
             return;
         }
         if let (true, Some(feed)) = (writer, feed) {
-            // 抜けるとき（panic でも）に書き終えたことにして、書き手が残りを書いたら EOF を知らせる
+            // 抜けるとき（panic でも）に書き終えたことにして、書き込み側が残りを書いたら EOF を通知する
             let _close = CloseGuard(&queue);
             let mut w = InWriter {
                 queue: &queue,
@@ -1873,11 +1873,11 @@ fn run_binary_with(
                 feed_error = Some(e);
             }
         }
-        // 呼び手のスレッドで受ける（標準出力が閉じる・止める・見捨てるまで）
+        // 呼び出し側のスレッドで受ける（標準出力が閉じる・止める・見捨てるまで）
         if let Some((rx, on_chunk)) = here {
             consume(rx, on_chunk);
         }
-        // 子が終わるのを待つ（見張りが止めるので必ず戻る。見張りが先に回収していれば、その状態が返る）
+        // 子が終わるのを待つ（監視が止めるので必ず戻る。監視が先に回収していれば、その状態が返る）
         if let Some(c) = reaper
             .child
             .lock()
@@ -2031,7 +2031,7 @@ mod tests {
         assert!(matches!(end, StreamEnd::Stalled));
     }
 
-    /// 親が SIGTERM で先に終了し、同じグループの孫が SIGTERM を無視してパイプを握り続けても、
+    /// 親が SIGTERM で先に終了し、同じグループの孫が SIGTERM を無視してパイプを保持し続けても、
     /// パイプが開いている間は親を回収せず PGID を保ったまま猶予後に SIGKILL を送り、
     /// 孫の終了とパイプ閉鎖を待ってから戻る。
     #[test]
@@ -2205,7 +2205,7 @@ mod tests {
     }
 
     /// 親が `STREAM_QUEUE`（256 行）を超える出力を出してすぐ正常終了し、`on_line` が重く
-    /// `grace.exit` より長くかかっても、偽の `Lingering` にせず全行を渡して `Exited(0)` で戻る。
+    /// `grace.exit` より長くかかっても、ダミーの `Lingering` にせず全行を渡して `Exited(0)` で戻る。
     #[test]
     fn streaming_slow_consumer_after_exit_is_not_lingering() {
         let d = tempfile::tempdir().unwrap();
@@ -2356,7 +2356,7 @@ mod tests {
         let sig = Signals::default();
         let grace = StreamGrace {
             term: Duration::from_millis(300),
-            // 長めの exit 猶予を与え、grace.exit ではなく POST_EXIT_MAX_LINES で打ち切られることを確かめる
+            // 長めの exit 猶予を与え、grace.exit ではなく POST_EXIT_MAX_LINES で打ち切られることを確認する
             exit: Duration::from_secs(5),
             linger: Duration::from_secs(2),
         };
@@ -2381,7 +2381,7 @@ mod tests {
         assert_eq!(sig.counts(), (0, 1));
     }
 
-    /// 親が通常終了したあとも同じグループの孫がパイプを握っているとき、猶予後に SIGKILL で片付けて
+    /// 親が通常終了したあとも同じグループの孫がパイプを保持しているとき、猶予後に SIGKILL で片付けて
     /// 終了を返す（孫は残らない）。
     #[test]
     fn streaming_kills_a_grandchild_holding_pipe_after_normal_exit() {
@@ -2431,7 +2431,7 @@ mod tests {
         assert!(gone(&mark));
     }
 
-    /// グループ外へ逃げた子孫（setsid）がパイプを握ったまま残っても、上限で読み取りを切り離して戻る。
+    /// グループ外へ逃げた子孫（setsid）がパイプを保持したまま残っても、上限で読み取りを切り離して戻る。
     /// 通常終了時は `Lingering`（SIGKILL は最大 1 回）、停止時は `Stopped`。
     #[test]
     fn streaming_abandons_an_escaped_descendant_without_hanging() {
@@ -2639,7 +2639,7 @@ mod tests {
         assert_eq!(sig_after.counts(), (0, 0));
     }
 
-    /// 偽の道具（シェルのスクリプト）を書く。動かすときは [`SH`] に読ませる（[`sh`]）。
+    /// ダミーのツール（シェルのスクリプト）を書く。動かすときは [`SH`] に読ませる（[`sh`]）。
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         let p = dir.join(name);
         std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -2647,7 +2647,7 @@ mod tests {
         p
     }
 
-    /// 偽の道具を読ませるシェル。新しく書いた実行ファイルを直接起動すると、macOS が初回の起動で検査する（ふだん 0.1 秒
+    /// ダミーのツールを読ませるシェル。新しく書いた実行ファイルを直接起動すると、macOS が初回の起動で検査する（ふだん 0.1 秒
     /// ほど。CPU の負荷が高いと 2 秒、新しい実行ファイルの起動が混むと 4〜5 秒。2 回目からは速い）。その間は子が何も
     /// 出さないので無出力の予算を食い、負荷の高いときだけ `Stopped(Stalled)` で落ちた。すでにある `/bin/sh` を起動して
     /// スクリプトを読ませれば、この待ちはない（負荷が高くても 10 ms ほど）。
@@ -2666,8 +2666,8 @@ mod tests {
         }
     }
 
-    /// 時間で止まらない予算（無出力・時間切れを確かめないテスト用。無出力は本番の ffmpeg の段と同じ 60 秒）。負荷が
-    /// 高くても、結果が時間ではなく確かめたいふるまい（出力の上限・終わり方・標準エラーの行など）で決まるように。
+    /// 時間で止まらない予算（無出力・時間切れを確認しないテスト用。無出力は本番の ffmpeg の段と同じ 60 秒）。負荷が
+    /// 高くても、結果が時間ではなく確認したいふるまい（出力の上限・終わり方・標準エラーの行など）で決まるように。
     fn roomy(max: u64) -> Budget {
         Budget {
             max_stdout: max,
@@ -2681,8 +2681,8 @@ mod tests {
 
     /// `mark` を含むコマンドのプロセスがなくなる（10 秒たっても残っていれば偽）。止めて戻ったあと、SIGKILL を受けた
     /// 子孫が消えるまでの一瞬を待つ（200 ms 眠ってから 1 回だけ見ていたときは、負荷が高いと消える前に見ることがありえた。
-    /// 目印の sleep は 31 秒以上なので、止め損ねたものは残って見つかる）。`ps` も起動の鍵（[`spawn`]）を通して起動する
-    /// （鍵の外で作るパイプの端を、同時に起動した偽の道具が受け継ぐと、その道具が終わるまで読み終わらない）。
+    /// 目印の sleep は 31 秒以上なので、止め損ねたものは残って見つかる）。`ps` も起動のロック（[`spawn`]）を通して起動する
+    /// （ロックの外で作るパイプの端を、同時に起動したダミーのツールが受け継ぐと、そのツールが終わるまで読み終わらない）。
     fn gone(mark: &str) -> bool {
         use std::io::Read;
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -2713,13 +2713,13 @@ mod tests {
 
     /// 子孫が残っていないかを [`gone`] で見るための sleep（`secs` 秒ほど）。テストごとに `secs` を変え、小数部をこの
     /// プロセスの pid（7 桁にそろえる。Linux の pid は 7 桁まで）にする（並べて回すほかのテストや、同時に動くほかのテストの
-    /// 実行ファイルの sleep と見分ける。同じ目印を 2 つのテストが使っていて、片方の確かめがもう片方の sleep を見ることが
+    /// 実行ファイルの sleep と見分ける。同じ目印を 2 つのテストが使っていて、片方の確認がもう片方の sleep を見ることが
     /// あった）。
     fn sleep_mark(secs: u32) -> String {
         format!("sleep {secs}.{:07}", std::process::id())
     }
 
-    /// 偽の道具 `script` を [`SH`] に読ませて動かす（標準入力は書かない）。
+    /// ダミーのツール `script` を [`SH`] に読ませて動かす（標準入力は書かない）。
     fn run_simple(
         script: &Path,
         b: &Budget,
@@ -2737,18 +2737,18 @@ mod tests {
         )
     }
 
-    /// 標準出力の受け手の回し方（子孫・見張りの系のテストを両方で回す。M13 段 2 の検証の直し）。
+    /// 標準出力の受け手の回し方（子孫・監視の系のテストを両方で回す。M13 段 2 の検証後の修正）。
     #[derive(Debug, Clone, Copy)]
     enum Mode {
         /// 受け手のスレッド（`run_binary`）。
         Thread,
-        /// 呼び手のスレッド（`run_binary_pull`）。
+        /// 呼び出し側のスレッド（`run_binary_pull`）。
         Here,
     }
 
     const MODES: [Mode; 2] = [Mode::Thread, Mode::Here];
 
-    /// 偽の道具 `script` を [`SH`] に読ませ、`mode` の受け手で動かす（標準入力は書かない。`signal` はグループに
+    /// ダミーのツール `script` を [`SH`] に読ませ、`mode` の受け手で動かす（標準入力は書かない。`signal` はグループに
     /// シグナルを送る関数）。
     fn run_in(
         mode: Mode,
@@ -2775,8 +2775,8 @@ mod tests {
         )
     }
 
-    /// M13 段 2：呼び手のスレッドで受ける形（`run_binary_pull`）も、出力をそのまま渡して数え、出力の上限・中止・受け手の
-    /// 誤り・時間切れ・無出力で止まる（`run_binary` と同じ見張り）。受け手は呼び手のスレッドで回る。
+    /// M13 段 2：呼び出し側のスレッドで受ける形（`run_binary_pull`）も、出力をそのまま渡して数え、出力の上限・中止・受け手の
+    /// エラー・時間切れ・無出力で止まる（`run_binary` と同じ監視）。受け手は呼び出し側のスレッドで回る。
     #[test]
     fn pull_mode_passes_output_and_stops_like_run_binary() {
         let d = tempfile::tempdir().unwrap();
@@ -2818,7 +2818,7 @@ mod tests {
             matches!(r, Err(RunError::Stopped(Stopped::OutputLimit))),
             "{r:?}"
         );
-        // 中止・受け手の誤り・時間切れ
+        // 中止・受け手のエラー・時間切れ
         let slow = script(
             d.path(),
             "slow",
@@ -2882,7 +2882,7 @@ mod tests {
             "{r:?}"
         );
         assert!(t.elapsed() < Duration::from_secs(10));
-        // 受け手が遅い（受け口が詰まる）ものも最後まで受ける
+        // 受け手が遅い（ハンドラーが詰まる）ものも最後まで受ける
         let mut n = 0u64;
         let r = pull(&s, &roomy(1 << 20), &|| false, &mut |b: &[u8]| {
             std::thread::sleep(Duration::from_millis(1));
@@ -2910,8 +2910,8 @@ mod tests {
         assert!(r.error_lines.is_empty() && r.feed_error.is_none());
     }
 
-    /// 出し続ける道具は出力の上限で止まる。時間で止まらない予算なので、上限で止めなければ時間切れ（2 分）になって
-    /// 理由が変わる（かかった時間は確かめない：負荷が高いと延びる）。
+    /// 出し続けるツールは出力の上限で止まる。時間で止まらない予算なので、上限で止めなければ時間切れ（2 分）になって
+    /// 理由が変わる（かかった時間は確認しない：負荷が高いと延びる）。
     #[test]
     fn endless_output_hits_the_limit() {
         let d = tempfile::tempdir().unwrap();
@@ -2923,8 +2923,8 @@ mod tests {
         );
     }
 
-    /// すぐ終わる子は、見張りの刻み（20 ms）を待たずに戻る（子を待ち終えた・パイプが閉じた・受け手が終わったときに見張りを
-    /// 起こす。SVG の働き手は 1 件で子を 2〜3 回起動するので、刻みの待ちがそのまま 1 件の時間に乗っていた）。
+    /// すぐ終わる子は、監視の刻み（20 ms）を待たずに戻る（子を待ち終えた・パイプが閉じた・受け手が終わったときに監視を
+    /// 起こす。SVG のワーカーは 1 件で子を 2〜3 回起動するので、刻みの待ちがそのまま 1 件の時間に乗っていた）。
     #[test]
     fn a_quick_child_returns_without_waiting_for_the_watch_tick() {
         let d = tempfile::tempdir().unwrap();
@@ -2946,7 +2946,7 @@ mod tests {
         assert!(fastest < WATCH_TICK, "{fastest:?}");
     }
 
-    /// すぐ止める形（`run_binary_kill`。SVG の働き手）：SIGTERM を無視する子でも、時間切れ・中止で待たずにグループごと
+    /// すぐ止める形（`run_binary_kill`。SVG のワーカー）：SIGTERM を無視する子でも、時間切れ・中止で待たずにグループごと
     /// SIGKILL する（`run_binary` は SIGTERM のあと 2 秒待つ）。
     #[test]
     fn the_kill_variant_stops_at_once_even_when_term_is_ignored() {
@@ -2982,7 +2982,7 @@ mod tests {
         );
         assert!(gone(&sleep_mark(34)));
 
-        // 中止も同じ（見張りの次の刻みで止める）
+        // 中止も同じ（監視の次の刻みで止める）
         let s = script(
             d.path(),
             "stubborn2",
@@ -3042,8 +3042,8 @@ mod tests {
         }
     }
 
-    /// 子が終わったあと、グループの中の孫が標準出力を持ったまま残る：KILL_GRACE で片付けて成功を返す（受け手を呼び手の
-    /// スレッドで回す形でも、無出力の上限まで待たない。M13 段 2 の検証の直し）。
+    /// 子が終わったあと、グループの中の孫が標準出力を持ったまま残る：KILL_GRACE で片付けて成功を返す（受け手を呼び出し側の
+    /// スレッドで回す形でも、無出力の上限まで待たない。M13 段 2 の検証後の修正）。
     #[test]
     fn a_grandchild_holding_the_pipe_after_exit_is_killed() {
         let d = tempfile::tempdir().unwrap();
@@ -3074,7 +3074,7 @@ mod tests {
         }
     }
 
-    /// プロセスグループの外に出た子孫（fork して setsid した perl）が標準入出力のパイプを持ったまま 30 秒眠る偽の道具。
+    /// プロセスグループの外に出た子孫（fork して setsid した perl）が標準入出力のパイプを持ったまま 30 秒眠るダミーのツール。
     /// 子孫が pid のファイルを書いた（外に出た）のを待ってから `after` を動かし、終了コード 0 で終わる（重い環境で起動が
     /// 遅れても、外に出る前に止めることがないように）。pid のファイルの場所も返す。
     fn escaping_tool(dir: &Path, name: &str, after: &str) -> (PathBuf, PathBuf) {
@@ -3124,13 +3124,13 @@ mod tests {
         }
     }
 
-    /// グループの外に出た子孫がパイプを持ったまま残っても、時間切れの近くで戻る（子が終わったあとも見張る）。グループへの
+    /// グループの外に出た子孫がパイプを持ったまま残っても、時間切れの近くで戻る（子が終わったあとも監視する）。グループへの
     /// SIGTERM・SIGKILL はどちらも 1 回だけ。
     #[test]
     fn a_descendant_outside_the_group_does_not_outlive_the_deadline() {
         let d = tempfile::tempdir().unwrap();
         // 外に出るまでの時間は負荷で数秒かかることがある（全体のテストの最中に 3 秒を超えた）。外に出る前に時間切れに
-        // なったら確かめたい場面が起きていないので、失敗にせず、長い期限でやり直す
+        // なったら確認したい場面が起きていないので、失敗にせず、長い期限でやり直す
         let mut late = Vec::new();
         for mode in MODES {
             let mut checked = false;
@@ -3197,7 +3197,7 @@ mod tests {
                 &format!("printf 'x'; : > '{}'", exited.display()),
             );
             let sig = Signals::default();
-            // 子が終わる直前に書く印を見てから 300 ms で中止する
+            // 子が終わる直前に書くフラグを見てから 300 ms で中止する
             let seen: Mutex<Option<Instant>> = Mutex::new(None);
             let canceled = || {
                 let mut seen = seen.lock().unwrap();
@@ -3228,7 +3228,7 @@ mod tests {
     }
 
     /// 子が生きている間に中止しても、グループの外の子孫が標準出力を持ったまま残っていれば、子を止めてすぐ戻る（受け手を
-    /// 呼び手のスレッドで回す形でも、子孫が抜けるまで待たない。M13 段 2 の検証の直し）。
+    /// 呼び出し側のスレッドで回す形でも、子孫が抜けるまで待たない。M13 段 2 の検証後の修正）。
     #[test]
     fn cancel_returns_while_an_escaped_descendant_holds_the_pipe() {
         let d = tempfile::tempdir().unwrap();
@@ -3281,8 +3281,8 @@ mod tests {
                 &format!("printf 'x'; echo note >&2; : > '{}'", exited.display()),
             );
             let sig = Signals::default();
-            // 子が終わる直前に書く印を最初に見た時刻（中止の問い合わせのたびに見る）。外に出るまでの時間は負荷で数秒
-            // かかることがある（全体のテストの最中に、開始からの上限を超えた）ので、上限は印から測る
+            // 子が終わる直前に書くフラグを最初に見た時刻（中止の問い合わせのたびに見る）。外に出るまでの時間は負荷で数秒
+            // かかることがある（全体のテストの最中に、開始からの上限を超えた）ので、上限はフラグから測る
             let seen: Mutex<Option<Instant>> = Mutex::new(None);
             let canceled = || {
                 let mut seen = seen.lock().unwrap();
@@ -3308,7 +3308,7 @@ mod tests {
                 matches!(r, Err(RunError::Stopped(Stopped::Lingering))),
                 "{mode:?}: {r:?}"
             );
-            // 子が終わってから 2 × KILL_GRACE（下限は開始から、上限は印を見た時刻から。見るのは問い合わせの間隔だけ
+            // 子が終わってから 2 × KILL_GRACE（下限は開始から、上限はフラグを見た時刻から。見るのは問い合わせの間隔だけ
             // 遅れうるので、下限には使わない）
             let since = since.unwrap();
             assert!(
@@ -3324,8 +3324,8 @@ mod tests {
     fn a_descendant_holding_stdin_does_not_block_the_feed() {
         let d = tempfile::tempdir().unwrap();
         let data = vec![7u8; 3_000_000];
-        // 書き始めにパイプへ入る分も「進んだ」になるので、無出力の期限は外に出るまでの時間より長くする。外に出るまでの
-        // 時間は負荷で数秒かかることがある（全体のテストの最中に 3 秒を超えた）。外に出る前に止まったら確かめたい場面が
+        // 書き始めにパイプへ入る部分も「進んだ」になるので、無出力の期限は外に出るまでの時間より長くする。外に出るまでの
+        // 時間は負荷で数秒かかることがある（全体のテストの最中に 3 秒を超えた）。外に出る前に止まったら確認したい場面が
         // 起きていないので、長い期限でやり直す。時間は外に出たのを見た時刻から測る
         let mut late = Vec::new();
         let mut checked = false;
@@ -3427,7 +3427,7 @@ mod tests {
         assert_eq!(sig.counts(), (1, 2));
     }
 
-    /// `flush` は、渡した区切りをパイプに書き終えるまで待つ（書き手が取り出しただけでは戻らない）。
+    /// `flush` は、渡した区切りをパイプに書き終えるまで待つ（書き込み側が取り出しただけでは戻らない）。
     #[test]
     fn flush_waits_until_the_pipe_has_taken_everything() {
         let d = tempfile::tempdir().unwrap();
@@ -3465,12 +3465,12 @@ mod tests {
         );
     }
 
-    /// 受け手が遅くても（子が終わったあと、読み手が受け手に渡すのを KILL_GRACE の 2 倍より長く待っていても）、パイプを
+    /// 受け手が遅くても（子が終わったあと、読み取り側が受け手に渡すのを KILL_GRACE の 2 倍より長く待っていても）、パイプを
     /// 開いたままの子孫とはみなさない。
     #[test]
     fn a_slow_consumer_after_exit_is_not_lingering() {
         let d = tempfile::tempdir().unwrap();
-        // 8 回に分けて書く：受け手が最初の区切りで眠るあいだに渡す列が埋まり、読み手は渡すのを待ったまま子が終わる
+        // 8 回に分けて書く：受け手が最初の区切りで眠るあいだに渡す列が埋まり、読み取り側は渡すのを待ったまま子が終わる
         let s = script(
             d.path(),
             "bursts",
@@ -3502,15 +3502,15 @@ mod tests {
         }
     }
 
-    /// 受け手が遅くて読み手が渡すのを待っている間は、無出力に数えない（受け手が呼び手の一括のプールで入れ子の仕事に
-    /// 取られている間など。M13 段 2 の検証の直し）。道具は出し続けて終わり、受け手は区切りごとに無出力の上限より長く眠る。
+    /// 受け手が遅くて読み取り側が渡すのを待っている間は、無出力に数えない（受け手が呼び出し側の一括のプールで入れ子の処理に
+    /// 取られている間など。M13 段 2 の検証後の修正）。ツールは出し続けて終わり、受け手は区切りごとに無出力の上限より長く眠る。
     /// macOS のパイプの渡し方（1 回に 64 KiB ほど）を前提にする。Linux は 1 回に `READ_CHUNK` まで渡して待ちの場面が
     /// 起きないので、CI の Linux では外す（`.github/workflows/ci.yml`。ADR-211）。
     #[test]
     fn a_slow_consumer_is_not_counted_as_a_stall() {
         let d = tempfile::tempdir().unwrap();
-        // 1 つの道具が続けて書く（パイプは 1 回に 64 KiB ほどまで渡すので区切りは 10 個ほど）：受け手が最初の 2 つの
-        // 区切りで眠るあいだに、渡す列（4 つ）が埋まって読み手は渡すのを待つ
+        // 1 つのツールが続けて書く（パイプは 1 回に 64 KiB ほどまで渡すので区切りは 10 個ほど）：受け手が最初の 2 つの
+        // 区切りで眠るあいだに、渡す列（4 つ）が埋まって読み取り側は渡すのを待つ
         let s = script(d.path(), "steady", "head -c 600000 /dev/zero");
         for mode in MODES {
             let (mut n, mut calls) = (0u64, 0u32);
@@ -3663,7 +3663,7 @@ mod tests {
             "{r:?}"
         );
         assert!(t.elapsed() < Duration::from_secs(5));
-        // 先に終わる相手（書き込みの失敗を返し、終了コードは呼び手が見る）
+        // 先に終わる相手（書き込みの失敗を返し、終了コードは呼び出し側が見る）
         let s = script(d.path(), "early", "head -c 10 > /dev/null; exit 3");
         let mut feed = |w: &mut dyn std::io::Write| w.write_all(&data);
         let r = run_binary(
@@ -3680,7 +3680,7 @@ mod tests {
         assert!(r.feed_error.is_some());
     }
 
-    /// 入力を書く関数が panic しても止まらずに戻り（panic は呼び手に届く）、子も孫も残らない。
+    /// 入力を書く関数が panic しても止まらずに戻り（panic は呼び出し側に届く）、子も孫も残らない。
     #[test]
     fn a_panicking_feed_does_not_hang_or_leak() {
         let d = tempfile::tempdir().unwrap();
@@ -3763,10 +3763,10 @@ mod tests {
         assert!(matches!(r, Err(RunError::Stopped(Stopped::OutputLimit))));
     }
 
-    /// kura の本番のコード（kura-core・kura-mac・src-tauri の src の、テストだけのモジュールより前）は、子を起動の鍵（[`spawn`]・
+    /// kura の本番のコード（kura-core・kura-mac・src-tauri の src の、テストだけのモジュールより前）は、子を起動のロック（[`spawn`]・
     /// [`status`]）を通して起動する（M11 の 3 回目の確認 W1）。`std::process::Command` を使うファイルに `.spawn()`・`.status()`・
-    /// `.output()` があれば、鍵の外の起動として断る（このファイルの [`spawn`] の中の 1 か所を除く）。鍵がないと、同時の起動で
-    /// パイプの端が子に漏れることは `tests/spawn_lock.rs` が確かめる。
+    /// `.output()` があれば、ロックの外の起動として拒否する（このファイルの [`spawn`] の中の 1 か所を除く）。ロックがないと、同時の起動で
+    /// パイプの端が子に漏れることは `tests/spawn_lock.rs` が確認する。
     #[test]
     fn production_code_spawns_through_the_lock() {
         fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -3797,7 +3797,7 @@ mod tests {
                 continue;
             }
             let text = std::fs::read_to_string(path).unwrap();
-            // テストだけのモジュール（`#[cfg(test)]` を付けた `mod … {`）より前（本番のコード）。注釈は見ない
+            // テストだけのモジュール（`#[cfg(test)]` を付けた `mod … {`）より前（本番のコード）。コメントは見ない
             let mut code: Vec<&str> = Vec::new();
             let mut test_attr = false;
             for line in text.lines() {
@@ -3826,7 +3826,7 @@ mod tests {
                 }
             }
         }
-        assert!(found.is_empty(), "起動の鍵の外の起動: {found:#?}");
+        assert!(found.is_empty(), "起動のロックの外の起動: {found:#?}");
         assert_eq!(in_tools, 1, "tools.rs の起動は spawn の中の 1 か所だけ");
     }
 
@@ -3843,7 +3843,7 @@ mod tests {
             fake.clone(),
         )]));
         assert_eq!(find("kura-fake-tool"), Some(fake.clone()));
-        // `inspect` は版を 5 秒で打ち切る。新しく書いた実行ファイルの初回の起動は macOS の検査で負荷が高いと数秒かかる
+        // `inspect` はバージョンを 5 秒で打ち切る。新しく書いた実行ファイルの初回の起動は macOS の検査で負荷が高いと数秒かかる
         // （[`SH`]）ので、先に 1 回、時間を区切らずに起動しておく（2 回目からは速い）
         // （書いた直後のファイルなので、並べて走るテストの起動と重なる ETXTBSY もやり直す）
         let mut warm = spawn_retrying(

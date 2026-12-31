@@ -5,7 +5,7 @@
  *   次のアイテムへ進むため）。
  * - ドラッグは「錨」から測る：押した点（x と時刻）を錨にし、動いた px × 1px あたりの時刻 × 速さを足す。⌥ を押して
  *   いる間は速さ 1/10。⌥ を押し離ししたら、その時点の位置で錨を置き直す（位置が飛ばない）。
- * - コマ送りはコマの真ん中を狙う（境目の小数の誤差と、先頭が 0 から少しずれた動画に強い）。
+ * - コマ送りはコマの中央を狙う（境目の小数の誤差と、先頭が 0 から少しずれた動画に強い）。
  */
 
 /** シークを終わりのどれだけ手前で止めるか（ms）。 */
@@ -85,7 +85,7 @@ export function moveScrub(
   return { anchor: { x, ms, fine }, ms };
 }
 
-/** 吹き出しの真ん中の x（左右の端からはみ出さないように寄せる。幅が足りなければバーの真ん中）。 */
+/** 吹き出しの中央の x（左右の端からはみ出さないように寄せる。幅が足りなければバーの中央）。 */
 export function tooltipLeft(x: number, width: number, tipWidth: number): number {
   if (!(width > tipWidth)) {
     return width / 2;
@@ -95,7 +95,7 @@ export function tooltipLeft(x: number, width: number, tipWidth: number): number 
 }
 
 /**
- * 1 コマ送った先（ms）。今のコマの番号に `dir` を足し、そのコマの真ん中へ。0 より前・最後のコマより後へは行かない
+ * 1 コマ送った先（ms）。今のコマの番号に `dir` を足し、そのコマの中央へ。0 より前・最後のコマより後へは行かない
  * （終わりが分かれば、終わりから半コマ手前まで）。
  */
 export function frameStepTarget(

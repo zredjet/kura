@@ -6,7 +6,7 @@
 //!
 //! 入力の並び：
 //! - 先頭 12 バイト（[`M21ArgsHead`]）：操作・主入力形式（全 9 形式）・副マスク形式（`Gray8`/`Gray16`/小サイズ/全ゼロ/不正 `Rgb8`）・
-//!   大きさ（1〜24 px、および `flags & 4` で `mask.refine` 等の複数タイル角境界 `260×260`）・絵柄・種・切り出し矩形・フラグ。
+//!   大きさ（1〜24 px、および `flags & 4` で `mask.refine` 等の複数タイル角境界 `260×260`）・絵柄・シード・切り出し矩形・フラグ。
 //! - 残り：本文が `{` で始まれば引数の JSON テキストそのもの、そうでなければ操作ごとの構造化バイト列から JSON を組む。
 
 use std::collections::BTreeMap;
@@ -101,7 +101,7 @@ impl M21Op {
         }
     }
 
-    /// 操作の版。
+    /// 操作のバージョン。
     pub fn version(self) -> u16 {
         1
     }
@@ -132,7 +132,7 @@ pub struct M21ArgsHead {
 }
 
 impl M21ArgsHead {
-    /// 先頭 12 バイトから読む（短い分は 0 埋め）。
+    /// 先頭 12 バイトから読む（足りないバイトは 0 埋め）。
     pub fn read(data: &[u8]) -> Self {
         let b = |i: usize| data.get(i).copied().unwrap_or(0);
         Self {
@@ -954,7 +954,7 @@ fn bad_word(v: &serde_json::Value, key: &str, allowed: &[&str]) -> bool {
     !val.as_str().is_some_and(|s| allowed.contains(&s))
 }
 
-/// 引数が M21 の凍結した範囲の外・型違い・知らない項目ならその理由を返す。
+/// 引数が M21 の凍結した範囲の外・型違い・未知の項目ならその理由を返す。
 pub fn out_of_frozen_range(op: M21Op, v: &serde_json::Value) -> Option<String> {
     if !v.is_object() {
         return Some("not-object".into());
@@ -1204,9 +1204,9 @@ pub fn out_of_frozen_range(op: M21Op, v: &serde_json::Value) -> Option<String> {
 /// [`check_m21_text`] の結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum M21Outcome {
-    /// 読み込み・compile・上限検査が断った。
+    /// 読み込み・compile・上限検査が拒否した。
     Refused,
-    /// 描画・決定性・キャッシュ一致・範囲一致・段 1/2・`apply_appended` の全検査を通過した。
+    /// 描画・決定性・キャッシュ一致・範囲一致・レベル 1/2・`apply_appended` の全検査を通過した。
     Rendered,
 }
 
@@ -1265,7 +1265,7 @@ fn load_op_graph(
     let at = canon
         .windows(mark.len())
         .position(|w| w == mark.as_slice())
-        .ok_or_else(|| internal("文書の型に引数の印がありません".into()))?;
+        .ok_or_else(|| internal("文書の型に引数のフラグがありません".into()))?;
     let head = at + br#""params":"#.len();
     let mut raw = Vec::with_capacity(canon.len() + params.len());
     raw.extend_from_slice(&canon[..head]);
@@ -1321,7 +1321,7 @@ pub fn m21_args_case(data: &[u8]) -> Result<M21Outcome, EngineError> {
     check_m21_text(&engine, &limits, op, text.as_bytes(), &inputs, &head)
 }
 
-/// 引数の JSON テキストを 1 ノード文書に差し込み、M21 の全不変条件を照らす。
+/// 引数の JSON テキストを 1 ノード文書に差し込み、M21 の全不変条件を照合する。
 pub fn check_m21_text(
     engine: &Engine,
     limits: &Limits,
@@ -1449,7 +1449,7 @@ pub fn check_m21_text(
         );
     }
 
-    // 2. キャッシュの道（冷えた・温まった verify_hits: true）
+    // 2. キャッシュの経路（冷えた・温まった verify_hits: true）
     let mut cache = NodeCache::new(16 << 20);
     for (label, verify_hits) in [("冷えた", false), ("温まった", true)] {
         let opts = RenderOptions {
@@ -1459,11 +1459,11 @@ pub fn check_m21_text(
         };
         let got = engine
             .render_cached(&plan, &fp_in, &mut cache, &opts, &NoMonitor)
-            .map_err(|e| internal(format!("キャッシュの道（{label}）が失敗しました: {e}")))?;
+            .map_err(|e| internal(format!("キャッシュの経路（{label}）が失敗しました: {e}")))?;
         let cd = got.outputs.first().and_then(|o| o.digest);
         if cd != Some(d1) {
             return Err(internal(format!(
-                "キャッシュの道（{label}）のダイジェストが一致しません"
+                "キャッシュの経路（{label}）のダイジェストが一致しません"
             )));
         }
     }
@@ -1517,7 +1517,7 @@ pub fn check_m21_text(
         }
     }
 
-    // 4. プレビュー段 1・段 2 の計画と描画（flags & 2 で上流 adjust.exposure＋Reach::Empty ダミーキャリアも検証）
+    // 4. プレビューレベル 1・レベル 2 の計画と描画（flags & 2 で上流 adjust.exposure＋Reach::Empty ダミーキャリアも検証）
     for level in [1u8, 2u8] {
         match engine.plan_level(&plan, level) {
             Ok(lp) => {
@@ -1536,15 +1536,21 @@ pub fn check_m21_text(
                     &NoMonitor,
                 ) && !matches!(e, EngineError::Limit(_))
                 {
-                    return Err(internal(format!("段 {level} の描画が失敗しました: {e}")));
+                    return Err(internal(format!(
+                        "レベル {level} の描画が失敗しました: {e}"
+                    )));
                 }
             }
             Err(EngineError::Limit(_)) => {}
-            Err(e) => return Err(internal(format!("段 {level} の計画が失敗しました: {e}"))),
+            Err(e) => {
+                return Err(internal(format!(
+                    "レベル {level} の計画が失敗しました: {e}"
+                )));
+            }
         }
     }
 
-    // 4b. Reach::Empty ダミーキャリア経路（adjust.exposure → mask.shape(empty) → mask.paint の段 1/2）
+    // 4b. Reach::Empty ダミーキャリア経路（adjust.exposure → mask.shape(empty) → mask.paint のレベル 1/2）
     if (head.flags & 2) != 0
         && matches!(op, M21Op::Shape | M21Op::Paint)
         && let Some(Shape::Image { fmt, .. }) = shapes.get(&InputId(0))
@@ -1611,7 +1617,7 @@ pub fn check_m21_text(
             for level in [1u8, 2u8] {
                 let lp = engine
                     .plan_level(&cp, level)
-                    .map_err(|e| internal(format!("ダミーキャリア段 {level} 計画失敗: {e}")))?;
+                    .map_err(|e| internal(format!("ダミーキャリアレベル {level} 計画失敗: {e}")))?;
                 let mut c = NodeCache::new(16 << 20);
                 let lp_in: BTreeMap<InputId, FingerprintedInput> = lp
                     .plan
@@ -1627,7 +1633,9 @@ pub fn check_m21_text(
                     &NoMonitor,
                 ) && !matches!(e, EngineError::Limit(_))
                 {
-                    return Err(internal(format!("ダミーキャリア段 {level} 描画失敗: {e}")));
+                    return Err(internal(format!(
+                        "ダミーキャリアレベル {level} 描画失敗: {e}"
+                    )));
                 }
             }
         }
@@ -1699,7 +1707,7 @@ pub fn fuzz_m21_args(data: &[u8]) -> Result<(), String> {
     }
 }
 
-/// M21 全 8 操作の有効・境界・角タイル・ダミーキャリア・拒否ケースを網羅する種。
+/// M21 全 8 操作の有効・境界・角タイル・ダミーキャリア・拒否ケースを網羅するシード。
 pub fn m21_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
     let engine = Engine::new()?;
     let mut seeds = Vec::new();
@@ -1742,7 +1750,7 @@ pub fn m21_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
                 push_json(&mut seeds, head, &ex.params);
             }
         }
-        // 構造化バイナリ種
+        // 構造化バイナリシード
         push_raw(
             &mut seeds,
             M21ArgsHead {
@@ -1762,7 +1770,7 @@ pub fn m21_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
                 0x20, 0x18, 0x16, 0x28,
             ],
         );
-        // 拒否種（知らない項目）
+        // 拒否種（未知の項目）
         push_json(
             &mut seeds,
             M21ArgsHead {
@@ -1820,7 +1828,7 @@ pub fn m21_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
             },
             serde_json::json!({ "kind": "path", "path": [valid_path], "fillRule": "evenodd", "antialias": true, "format": "gray16" }),
         ),
-        // mask.paint: 2 ストローク（apply_appended 分割検証）＋筆サイズ 0 拒否＋不正入力 Rgb8 拒否
+        // mask.paint: 2 ストローク（apply_appended 分割検証）＋ブラシサイズ 0 拒否＋不正入力 Rgb8 拒否
         (
             M21ArgsHead {
                 op: M21Op::Paint.code(),

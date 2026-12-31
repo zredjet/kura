@@ -1,6 +1,6 @@
 //! `palette.replace` v1：パレットの色を置き換える（Indexed8 だけ。画素の番号は変えない）。
 //!
-//! 番号はパレットの色の数より小さいこと（推論ではパレットが分からないので、実行で確かめる）。同じ番号を 2 回は書けない。
+//! 番号はパレットの色の数より小さいこと（推論ではパレットが分からないので、実行で確認する）。同じ番号を 2 回は書けない。
 //! フレームの列は全フレームが 1 つのパレットを共有しているので、全フレームで同じように置き換える。
 
 use serde::{Deserialize, Serialize};
@@ -189,11 +189,11 @@ impl Op for Replace {
         base: Option<&Value>,
         cx: &mut ApplyCx<'_>,
     ) -> Option<Result<Applied, EngineError>> {
-        // 画素を読まない（メタデータ・パレットだけを変える）ので、描くタイルを入力から共有した値に `apply` を当てる
+        // 画素を読まない（メタデータ・パレットだけを変える）ので、描くタイルを入力から共有した値に `apply` を適用する
         Some(splice_value(inputs[0], tiles, base).and_then(|v| Self::apply(p, &[&v], cx)))
     }
 
-    // 段 10：プレビューの段（引数はそのまま。入力は Indexed8 なので、段の計画はふつう段 0 に落ちる）
+    // 段 10：プレビューのレベル（引数はそのまま。入力は Indexed8 なので、レベルの計画はふつうレベル 0 に落ちる）
     fn preview(_p: &ReplaceParams) -> Preview {
         Preview::Scaled
     }
@@ -233,7 +233,7 @@ mod tests {
         assert_eq!(img.px.palette().unwrap().colors[15], [0; 4]);
     }
 
-    /// すべての例で、タイルを共有したまま替えた値が、行を作り直した旧い作り方と同じダイジェストになり、
+    /// すべての例で、タイルを共有したまま替えた値が、行を作り直した以前の作り方と同じダイジェストになり、
     /// 出力のタイルは入力と共有している。
     #[test]
     fn examples_share_tiles_and_keep_the_digest() {

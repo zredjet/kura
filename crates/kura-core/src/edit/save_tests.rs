@@ -1,6 +1,6 @@
-//! 保存のジョブの受け入れテスト（docs/editing.md §14.1 の S1〜S9・S14・S15・S17 と、M12 の段 2 の決定 9〜12、版に戻す・
-//! 下書き・中止・門の間の Conflict）。固定の段のコーデック（と偽の Platform のデコーダ）と偽のエンジンの部品で、Linux でも
-//! 回る。どのテストも終わりに [`assert_consistent`]（整合性・予告・staging・版の不変条件・ジョブ）で締める。
+//! 保存のジョブの受け入れテスト（docs/editing.md §14.1 の S1〜S9・S14・S15・S17 と、M12 の段 2 の決定 9〜12、バージョンに戻す・
+//! 下書き・中止・ゲートの間の Conflict）。固定の段のコーデック（とダミーの Platform のデコーダ）とダミーのエンジンの部品で、Linux でも
+//! 回る。どのテストも終わりに [`assert_consistent`]（整合性・予告・staging・バージョンの不変条件・ジョブ）で締める。
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -33,7 +33,7 @@ use crate::media::fake::FakeBackend;
 
 pub(super) const WAIT: Duration = Duration::from_secs(60);
 
-// ---- 道具 ----
+// ---- ツール ----
 
 /// ドット絵の PNG（固定の段で書いたもの。読み直して書くと同じバイト列になる）。
 pub(super) fn sprite(seed: u64) -> Vec<u8> {
@@ -74,7 +74,7 @@ pub(super) fn doc(ops: &[(&'static str, Json)], to: Option<&str>) -> Graph {
     g
 }
 
-/// 保存のジョブの外で、PNG に文書を当てて PNG に書いたバイト列（保存の出力と同じになるはずのもの）。
+/// 保存のジョブの外で、PNG に文書を適用して PNG に書いたバイト列（保存の出力と同じになるはずのもの）。
 pub(super) fn render_png(png: &[u8], g: &Graph) -> Vec<u8> {
     let (value, _) = CodecSet::pinned()
         .decode(
@@ -88,7 +88,7 @@ pub(super) fn render_png(png: &[u8], g: &Graph) -> Vec<u8> {
     render_value_png(value, g, hash_of(png))
 }
 
-/// 保存のジョブの外で、元（中身 `source`）を読んだ値 `value` に文書を当てて PNG に書いたバイト列。
+/// 保存のジョブの外で、元（内容 `source`）を読んだ値 `value` に文書を適用して PNG に書いたバイト列。
 pub(super) fn render_value_png(value: kura_engine::Value, g: &Graph, source: [u8; 32]) -> Vec<u8> {
     let engine = Engine::new().unwrap();
     let plan = engine
@@ -194,7 +194,7 @@ pub(super) fn files(lib: &Library) -> Vec<String> {
     out
 }
 
-/// staging のファイル（エンジンの置き場を含む）。
+/// staging のファイル（エンジンのストアを含む）。
 pub(super) fn staged(lib: &Library) -> Vec<PathBuf> {
     walkdir::WalkDir::new(lib.layout().staging_dir())
         .into_iter()
@@ -204,8 +204,8 @@ pub(super) fn staged(lib: &Library) -> Vec<PathBuf> {
         .collect()
 }
 
-/// 台帳・版・ファイルのスナップショット（Conflict で何も変わらないことを照らす）。
-/// (files/ のファイル, 台帳の (hash, ext), 版の (アイテム, 版, 状態), アイテムの数)。
+/// 台帳・バージョン・ファイルのスナップショット（Conflict で何も変わらないことを照合する）。
+/// (files/ のファイル, 台帳の (hash, ext), バージョンの (アイテム, バージョン, 状態), アイテムの数)。
 pub(super) type Snapshot = (
     Vec<String>,
     Vec<(Vec<u8>, String)>,
@@ -241,7 +241,7 @@ pub(super) fn snapshot(lib: &Library) -> Snapshot {
 }
 
 /// 食い違い 0：整合性（DB にないファイル・ファイルのない台帳の行・参照されない台帳の行）が 0、台帳のどの行もファイルの
-/// 中身が hash と同じ、予告が空、staging が空、版の不変条件が空、保存のジョブが動いていない。
+/// 内容が hash と同じ、予告が空、staging が空、バージョンの不変条件が空、保存のジョブが動いていない。
 pub(super) fn assert_consistent(lib: &Library) {
     let report = check_integrity(lib.db(), lib.layout(), 0, IntegrityDepth::Startup).unwrap();
     assert_eq!(
@@ -375,7 +375,7 @@ impl Env {
             handler = handler.with_fault(fault);
         }
         if let Some(hook) = hook(&lib) {
-            // 流れの途中の段（窓・R2）はエンジンの部品が呼ぶ
+            // ストリームの途中の段（窓・R2）はエンジンの部品が呼ぶ
             engine.set_hook(Some(hook.clone()));
             handler = handler.with_hook(hook);
         }
@@ -419,7 +419,7 @@ impl Env {
         }
     }
 
-    /// 時刻を `now`（None なら置き換えから 8 日あと）にして GC のジョブを積み、動き終えるのを待つ（時計は本物に戻す）。
+    /// 時刻を `now`（None なら置き換えから 8 日あと）にして GC のジョブを投入し、動き終えるのを待つ（時計は本物に戻す）。
     pub(super) fn gc_at(&self, now: Option<i64>) -> JobRecord {
         self.clock
             .set(Some(now.unwrap_or_else(|| crate::time::now_ms() + 8 * DAY)));
@@ -588,7 +588,7 @@ fn memberships(lib: &Library, id: i64) -> [i64; 6] {
 // ---- S1・S2：上書き ----
 
 /// S1：上書きしても ID・タグ・フォルダ・ユニット・プレイリストのエントリ・再生の記録・素材の設定・表示名は同じ。hash が
-/// 変わり、サムネイル・解析は作り直しを待つ。版 0（元）と版 1 ができ、元のファイルは版 0 が持つ（決定 11）。
+/// 変わり、サムネイル・解析は作り直しを待つ。バージョン 0（元）とバージョン 1 ができ、元のファイルはバージョン 0 が持つ（決定 11）。
 #[test]
 fn s1_overwrite_keeps_identity_and_adds_versions_0_and_1() {
     let env = Env::new();
@@ -684,13 +684,13 @@ fn s1_overwrite_keeps_identity_and_adds_versions_0_and_1() {
     assert_eq!((inputs[0].source_hash, inputs[0].anchor_id), (h0, None));
     assert!(
         env.lib.layout().content_path(&h0, "png").exists(),
-        "元は版 0 が持つ"
+        "元はバージョン 0 が持つ"
     );
     assert!(env.lib.layout().content_path(&want, "png").exists());
     assert_consistent(&env.lib);
 }
 
-/// S2：2 回上書きすると、版 1 は消し待ち（置き換えの時刻つき）、版 0（元）と版 2（今）は保持。
+/// S2：2 回上書きすると、バージョン 1 は削除待ち（置き換えの時刻つき）、バージョン 0（元）とバージョン 2（今）は保持。
 #[test]
 fn s2_second_overwrite_waits_version_1_and_holds_original() {
     let env = Env::new();
@@ -720,9 +720,9 @@ fn s2_second_overwrite_waits_version_1_and_holds_original() {
 
 // ---- S5：別名で保存 ----
 
-/// S5：別名で保存すると新しいアイテムと来歴ができ、元のアイテムは変わらない（版の行も足さない）。新しいアイテムの元は元の
+/// S5：別名で保存すると新しいアイテムと来歴ができ、元のアイテムは変わらない（バージョンの行も足さない）。新しいアイテムの元は元の
 /// アイテムの元（今ではない）。タグ・フォルダ・評価・メモ・出どころ（source_site・source_url・captured_at）とクレジット（M15 段 1
-/// の決定 2）を写し、ユニット・プレイリスト・再生の記録・素材の設定は写さない。original_path は空（決定 1・4・9）。
+/// の決定 2）をコピーし、ユニット・プレイリスト・再生の記録・素材の設定はコピーしない。original_path は空（決定 1・4・9）。
 #[test]
 fn s5_save_as_inherits_original_and_copies_metadata() {
     let env = Env::new();
@@ -747,7 +747,7 @@ fn s5_save_as_inherits_original_and_copies_metadata() {
     assert_ne!(b, a);
     assert!(
         versions_of(&env.lib, a).is_empty(),
-        "元のアイテムに版の行を足さない"
+        "元のアイテムにバージョンの行を足さない"
     );
     assert_eq!(head(&env.lib, a).hash, h0);
     assert_eq!(memberships(&env.lib, a), a_before);
@@ -795,7 +795,7 @@ fn s5_save_as_inherits_original_and_copies_metadata() {
         (site.as_deref(), url.as_deref(), captured, play_count),
         (Some("pixiv"), Some("https://example.com/a"), Some(123), 0)
     );
-    // タグ 2・フォルダ 1 は写し、ユニット・プレイリスト・再生の記録・素材の設定は写さない
+    // タグ 2・フォルダ 1 はコピーし、ユニット・プレイリスト・再生の記録・素材の設定はコピーしない
     assert_eq!(memberships(&env.lib, b), [2, 1, 0, 0, 0, 0]);
     let tag_sources: String = one(
         &env.lib,
@@ -877,7 +877,7 @@ fn s5_save_as_inherits_original_and_copies_metadata() {
     assert_consistent(&env.lib);
 }
 
-/// S5：別名で保存の結果が元のアイテムの元と同じ中身なら、新しいアイテムを作らずそのアイテムを示す（決定 3）。何も置かない。
+/// S5：別名で保存の結果が元のアイテムの元と同じ内容なら、新しいアイテムを作らずそのアイテムを示す（決定 3）。何も置かない。
 #[test]
 fn s5_save_as_matching_original_points_to_it() {
     let env = Env::new();
@@ -915,7 +915,7 @@ fn save_as_matching_its_own_current_is_existing() {
 
 // ---- S6：土台が変わった ----
 
-/// S6：同じ土台の保存 2 つ。2 つ目は Conflict で、版・files・台帳が変わらない。
+/// S6：同じ土台の保存 2 つ。2 つ目は Conflict で、バージョン・files・台帳が変わらない。
 #[test]
 fn s6_conflict_when_head_changed() {
     let env = Env::new();
@@ -944,7 +944,7 @@ fn s6_conflict_when_head_changed() {
     assert_consistent(&env.lib);
 }
 
-/// S6：出力が今と同じ保存は版だけ足す（ファイルは変えない）。その版を知らない土台の保存は、今が同じでも Conflict。
+/// S6：出力が今と同じ保存はバージョンだけ足す（ファイルは変えない）。そのバージョンを知らない土台の保存は、今が同じでも Conflict。
 #[test]
 fn s6_conflict_when_version_added_with_same_hash() {
     let env = Env::new();
@@ -969,7 +969,7 @@ fn s6_conflict_when_version_added_with_same_hash() {
         vec![(0, FileState::Hold), (1, FileState::Hold)]
     );
     assert_eq!(env.count("SELECT count(*) FROM blobs"), 1);
-    // もう一度同じ中身：版 1 は新しい頭と同じ中身なので released
+    // もう一度同じ内容：バージョン 1 は新しいヘッドと同じ内容なので released
     assert_done(&env.overwrite(a, Graph::new_single()));
     assert_eq!(
         states(&env.lib, a),
@@ -1015,7 +1015,7 @@ fn saving_a_trashed_item_is_a_conflict() {
     assert_consistent(&env.lib);
 }
 
-/// 版に戻す先は積む前に確かめる：まだ保存していないアイテム・頭の版・負の版は Invalid、ないアイテムは NotFound（積まない）。
+/// バージョンに戻す先は投入前に確認する：まだ保存していないアイテム・ヘッドのバージョン・負のバージョンは Invalid、ないアイテムは NotFound（投入しない）。
 #[test]
 fn revert_targets_are_checked_before_queueing() {
     let env = Env::new();
@@ -1064,7 +1064,7 @@ fn revert_targets_are_checked_before_queueing() {
     assert_consistent(&env.lib);
 }
 
-// ---- S7：出力が別のアイテムと同じ中身 ----
+// ---- S7：出力が別のアイテムと同じ内容 ----
 
 /// S7：上書きの結果が別のアイテム（ゴミ箱のものを含む）の今と同じなら Conflict。files/ に孤立したファイルがなく、staging も空。
 #[test]
@@ -1090,13 +1090,13 @@ fn s7_conflict_with_other_current_including_trash() {
     }
 }
 
-/// S7：上書きの結果が別のアイテムの元と同じ中身なら通し、台帳の行を共有する（決定 3）。
+/// S7：上書きの結果が別のアイテムの元と同じ内容なら通し、台帳の行を共有する（決定 3）。
 #[test]
 fn s7_overwrite_matching_other_original_shares_ledger_row() {
     let env = Env::new();
     let (a, p0, png) = env.png(11);
     assert_done(&env.overwrite(a, doc(&[flip("vertical")], None)));
-    // B は A の元を左右に返したもの。B を左右に返すと A の元と同じ中身になる
+    // B は A の元を左右に返したもの。B を左右に返すと A の元と同じ内容になる
     let (b, _) = add_item(
         &env.lib,
         &render_png(&png, &doc(&[flip("horizontal")], None)),
@@ -1122,7 +1122,7 @@ fn s7_overwrite_matching_other_original_shares_ledger_row() {
 
 // ---- S8：形式が変わる上書き ----
 
-/// S8：PNG → WebP の上書き（今が版 1 以降のとき）。ext・mime・台帳の拡張子が新しくなり、古い今（版 1 の PNG）は消し待ち。
+/// S8：PNG → WebP の上書き（今がバージョン 1 以降のとき）。ext・mime・台帳の拡張子が新しくなり、古い今（バージョン 1 の PNG）は削除待ち。
 /// 表示名・元のファイル名・素材の設定は変えない（決定 10・11）。
 #[test]
 fn s8_png_to_webp_changes_ext_mime_and_ledger() {
@@ -1177,7 +1177,7 @@ fn s8_png_to_webp_changes_ext_mime_and_ledger() {
 
 // ---- S9：強制終了 ----
 
-/// 段ごとの、強制終了した直後の状態を確かめる（`anchored` ならアンカーも作る保存で、予告・staging・孤立したファイルは
+/// 段ごとの、強制終了した直後の状態を確認する（`anchored` ならアンカーも作る保存で、予告・staging・孤立したファイルは
 /// 出力とアンカーの 2 つずつ）。
 fn assert_crashed_state(env: &Env, job: i64, at: Fault, out: [u8; 32], anchored: bool) {
     let lib = &env.lib;
@@ -1205,15 +1205,15 @@ fn assert_crashed_state(env: &Env, job: i64, at: Fault, out: [u8; 32], anchored:
     }
 }
 
-/// 偽の HEIC（読むたびに値が変わる）を読めるコーデックの組。
+/// ダミーの HEIC（読むたびに値が変わる）を読めるコーデックセット。
 pub(super) fn heic_codecs(decoder: &Arc<FakePlatformDecoder>) -> Arc<Mutex<CodecSet>> {
     let mut codecs = CodecSet::pinned();
     codecs.add_decoder(decoder.clone()).unwrap();
     Arc::new(Mutex::new(codecs))
 }
 
-/// S9 の 1 回分：`at` で強制終了する保存（`save_as` なら別名、`heic` なら偽の HEIC の最初の保存でアンカーも作る）のあと、
-/// 同じ組で開き直すと、予告の照合・staging の掃除・ジョブの再開で食い違い 0、版はちょうど 1 つ（別名は新しいアイテムが 1 つ）、
+/// S9 の 1 回分：`at` で強制終了する保存（`save_as` なら別名、`heic` ならダミーの HEIC の最初の保存でアンカーも作る）のあと、
+/// 同じ組で開き直すと、予告の照合・staging の掃除・ジョブの再開で食い違い 0、バージョンはちょうど 1 つ（別名は新しいアイテムが 1 つ）、
 /// ジョブは done、アンカーは HEIC なら 1 行。
 fn crash_and_reopen(heic: bool, save_as: bool, at: Fault) {
     let decoder = heic_decoder(true);
@@ -1255,7 +1255,7 @@ fn crash_and_reopen(heic: bool, save_as: bool, at: Fault) {
     let record = session.jobs().get(job).unwrap();
     assert_done(&record);
     if at == Fault::AfterCommit {
-        // コミットのときに途中経過へ書いた結果（`committed`）をそのまま返す（なくて版から合成すると `resumed` が付き、
+        // コミットのときに途中経過へ書いた結果（`committed`）をそのまま返す（なくてバージョンから合成すると `resumed` が付き、
         // アンカー・警告が抜ける）
         let result = result_of(&record);
         assert_eq!(result.get("resumed"), None, "{case}");
@@ -1316,7 +1316,7 @@ fn crash_and_reopen(heic: bool, save_as: bool, at: Fault) {
 }
 
 /// S9：{上書き, 別名} × {描いたあと, 予告のあと, 置いたあと, コミットのあと} で強制終了したライブラリを開き直すと、
-/// 予告の照合・staging の掃除・ジョブの再開で食い違い 0、版はちょうど 1 つ（別名は新しいアイテムが 1 つ）、ジョブは done。
+/// 予告の照合・staging の掃除・ジョブの再開で食い違い 0、バージョンはちょうど 1 つ（別名は新しいアイテムが 1 つ）、ジョブは done。
 #[test]
 fn s9_crash_at_each_stage_recovers() {
     for save_as in [false, true] {
@@ -1331,8 +1331,8 @@ fn s9_crash_at_each_stage_recovers() {
     }
 }
 
-/// S9 のアンカーを作る保存：偽の HEIC の最初の保存（出力とアンカーを予告し、2 つ置き、台帳に 2 行載せる）を {上書き, 別名} ×
-/// 4 段で強制終了しても、落ちた直後は予告・孤立したファイルが 2 つずつで、開き直すと食い違い 0、版は 1 つ、アンカーは 1 行。
+/// S9 のアンカーを作る保存：ダミーの HEIC の最初の保存（出力とアンカーを予告し、2 つ置き、台帳に 2 行載せる）を {上書き, 別名} ×
+/// 4 段で強制終了しても、落ちた直後は予告・孤立したファイルが 2 つずつで、開き直すと食い違い 0、バージョンは 1 つ、アンカーは 1 行。
 #[test]
 fn s9_crash_while_making_an_anchor_recovers() {
     for save_as in [false, true] {
@@ -1347,9 +1347,9 @@ fn s9_crash_while_making_an_anchor_recovers() {
     }
 }
 
-// ---- S14：保存した中身の取り込み ----
+// ---- S14：保存した内容の取り込み ----
 
-/// 本物の GC（8 日たったことにする）で、アイテム `item` の版 `v` のファイルを片付ける（照合して消し、released になる）。
+/// 本物の GC（8 日たったことにする）で、アイテム `item` のバージョン `v` のファイルを片付ける（照合して消し、released になる）。
 pub(super) fn gc_version(env: &Env, item: i64, v: i64) {
     let result = env.gc();
     let state = versions_of(&env.lib, item)
@@ -1359,8 +1359,8 @@ pub(super) fn gc_version(env: &Env, item: i64, v: i64) {
     assert_eq!(state, Some(FileState::Released), "{result}");
 }
 
-/// S14：本当の保存のあと、元・GC で消えた過去の版・今と同じ中身を取り込むと、どれもそのアイテムの重複になり（アイテムは
-/// 増えない）、孤立したファイルが残らない。GC は 8 日進めた時計で、2 回目の保存のコミットのあとに積まれて版 1 を消す。
+/// S14：本当の保存のあと、元・GC で消えた過去のバージョン・今と同じ内容を取り込むと、どれもそのアイテムの重複になり（アイテムは
+/// 増えない）、孤立したファイルが残らない。GC は 8 日進めた時計で、2 回目の保存のコミットのあとに投入されてバージョン 1 を消す。
 #[test]
 fn s14_importing_saved_contents_is_a_duplicate() {
     let dir = tempfile::tempdir().unwrap();
@@ -1396,7 +1396,7 @@ fn s14_importing_saved_contents_is_a_duplicate() {
     save(doc(&[flip("horizontal")], None));
     let h2 = head(&lib, a).hash;
     let now = std::fs::read(lib.layout().content_path(&h2, "png")).unwrap();
-    // 保存のコミットのあとに積まれた GC が、照合して版 1 を消した
+    // 保存のコミットのあとに投入された GC が、照合してバージョン 1 を消した
     assert_eq!(states(&lib, a)[1], (1, FileState::Released));
     assert!(!lib.layout().content_path(&h1, "png").exists());
 
@@ -1422,7 +1422,7 @@ fn s14_importing_saved_contents_is_a_duplicate() {
     assert_eq!(count(&lib, "SELECT count(*) FROM items"), 1);
     assert!(
         !lib.layout().content_path(&h1, "png").exists(),
-        "消えた版のコピーが残った"
+        "消えたバージョンのコピーが残った"
     );
     assert!(
         !lib.layout().content_path(&h0, "apng").exists(),
@@ -1434,9 +1434,9 @@ fn s14_importing_saved_contents_is_a_duplicate() {
 
 // ---- S15：OS のデコーダで読む元 ----
 
-/// S15 の前半：再現を約束しないデコーダ（偽の HEIC、読むたびに値が変わる）で読む元の最初の保存で、アンカーの行・台帳の行・
-/// ファイルができ、版の入力がアンカーを指す。読む前に OS のデコーダの印（`decoding`）を付けて外す。2 回目の保存はアンカーから
-/// 読み、デコーダを呼ばない（印も付けない）。
+/// S15 の前半：再現を保証しないデコーダ（ダミーの HEIC、読むたびに値が変わる）で読む元の最初の保存で、アンカーの行・台帳の行・
+/// ファイルができ、バージョンの入力がアンカーを指す。読む前に OS のデコーダのフラグ（`decoding`）を付けて外す。2 回目の保存はアンカーから
+/// 読み、デコーダを呼ばない（フラグも付けない）。
 #[test]
 fn s15_heic_first_save_makes_anchor_and_reads_it_afterwards() {
     let decoder = Arc::new(
@@ -1510,7 +1510,7 @@ fn s15_heic_first_save_makes_anchor_and_reads_it_afterwards() {
     assert_eq!(recorded["decoded"]["reproducible"], false);
     assert_consistent(&env.lib);
 
-    // 2 回目：アンカーから読む（デコーダを呼ばない・印を付けない）
+    // 2 回目：アンカーから読む（デコーダを呼ばない・フラグを付けない）
     let record = env.overwrite(a, doc(&[flip("horizontal")], Some("png")));
     assert_done(&record);
     assert_eq!(result_of(&record)["anchor"], "used");
@@ -1535,7 +1535,7 @@ fn s15_heic_first_save_makes_anchor_and_reads_it_afterwards() {
     assert_consistent(&env.lib);
 }
 
-/// 前回 OS のデコーダで元を読んでいる途中で落ちた保存（途中経過の `decoding` が真のまま）は、読まずに失敗にし、印を消す
+/// 前回 OS のデコーダで元を読んでいる途中で落ちた保存（途中経過の `decoding` が真のまま）は、読まずに失敗にし、フラグを消す
 /// （同じファイルで落ち続けない。やり直せば読み直す）。
 #[test]
 fn a_save_that_crashed_while_decoding_fails_once() {
@@ -1545,7 +1545,7 @@ fn a_save_that_crashed_while_decoding_fails_once() {
         hash: h0,
         version: 0,
     };
-    // 積んだジョブが動く前に、前回の途中経過を書いておく（一時停止して書き、戻す）
+    // 投入したジョブが動く前に、前回の途中経過を書いておく（一時停止して書き、戻す）
     let id = env.start(
         a,
         opened,
@@ -1555,7 +1555,7 @@ fn a_save_that_crashed_while_decoding_fails_once() {
     );
     assert!(env.jobs.wait_idle(WAIT));
     assert_done(&env.jobs.get(id).unwrap());
-    // 同じ形の 2 本目を、途中経過つきで直接積む
+    // 同じ形の 2 本目を、途中経過つきで直接投入する
     let input = env.jobs.get(id).unwrap().input_json;
     let input = input
         .replace(&format!("\"version\":{}", 0), "\"version\":1")
@@ -1585,7 +1585,7 @@ fn a_save_that_crashed_while_decoding_fails_once() {
         record.result_json.as_deref(),
         Some(r#"{"v":1,"crashed":true}"#)
     );
-    assert_eq!(states(&env.lib, a).len(), 2, "版を足さない");
+    assert_eq!(states(&env.lib, a).len(), 2, "バージョンを足さない");
     // やり直すと読み直して保存する
     env.jobs.retry(job).unwrap();
     assert!(env.jobs.wait_idle(WAIT));
@@ -1594,8 +1594,8 @@ fn a_save_that_crashed_while_decoding_fails_once() {
     assert_consistent(&env.lib);
 }
 
-/// 見出し（形）を読むときに、動いている保存のジョブの途中経過を写し取る偽の HEIC のデコーダ（`fail` が真なら見出しで
-/// 失敗する）。OS のデコーダの印が、見出しを読む前にコミットされているかを確かめる。
+/// 見出し（形）を読むときに、動いている保存のジョブの途中経過をコピーするダミーの HEIC のデコーダ（`fail` が真なら見出しで
+/// 失敗する）。OS のデコーダのフラグが、見出しを読む前にコミットされているかを確認する。
 struct HeaderProbe {
     inner: FakePlatformDecoder,
     lib: Mutex<Option<Arc<Library>>>,
@@ -1649,7 +1649,7 @@ impl Decoder for HeaderProbe {
         if self.fail.load(Ordering::SeqCst) {
             return Err(EngineError::Decode {
                 codec: self.id().into(),
-                message: "偽の見出しの失敗".into(),
+                message: "ダミーの見出しの失敗".into(),
             });
         }
         self.inner.shape(src, format, opts, limits)
@@ -1667,9 +1667,9 @@ impl Decoder for HeaderProbe {
     }
 }
 
-/// 段 1：OS のデコーダで元の見出しを読む前に `decoding` の印をコミットし、見出しでつまずいて（落ちずに）失敗したら外す。
-/// 見出しを読んでいる途中で落ちたことにした（その時の印が真のまま running の）ジョブは、開き直すと読まずに 1 回だけ失敗し、
-/// やり直すと読み直して保存する（ADR-158 (9) と同じ決まり）。
+/// 段 1：OS のデコーダで元の見出しを読む前に `decoding` のフラグをコミットし、見出しでつまずいて（落ちずに）失敗したら外す。
+/// 見出しを読んでいる途中で落ちたことにした（その時のフラグが真のまま running の）ジョブは、開き直すと読まずに 1 回だけ失敗し、
+/// やり直すと読み直して保存する（ADR-158 (9) と同じ規則）。
 #[test]
 fn a_save_that_crashed_while_reading_the_header_fails_once() {
     let probe = Arc::new(HeaderProbe {
@@ -1697,7 +1697,7 @@ fn a_save_that_crashed_while_reading_the_header_fails_once() {
     let graph = doc(&[flip("vertical")], Some("png"));
     let record = env.overwrite(a, graph);
     assert_eq!(record.state, JobState::Failed, "{:?}", record.message);
-    // 見出しを読んでいる間、印はコミットされていた。落ちずに失敗したので外れている
+    // 見出しを読んでいる間、フラグはコミットされていた。落ちずに失敗したので外れている
     let seen = probe.seen.lock().unwrap().clone();
     assert_eq!(seen, vec![Some(r#"{"v":1,"decoding":true}"#.to_string())]);
     assert_eq!(
@@ -1736,9 +1736,9 @@ fn a_save_that_crashed_while_reading_the_header_fails_once() {
     );
     assert_eq!(probe.shapes.load(Ordering::SeqCst), 1, "読まずに失敗した");
     let lib = session.library().clone();
-    assert!(versions_of(&lib, a).is_empty(), "版を足さない");
+    assert!(versions_of(&lib, a).is_empty(), "バージョンを足さない");
 
-    // やり直すと読み直して保存する（印を付けて読む）
+    // やり直すと読み直して保存する（フラグを付けて読む）
     *probe.lib.lock().unwrap() = Some(lib.clone());
     session.jobs().retry(job).unwrap();
     assert!(session.jobs().wait_idle(WAIT));
@@ -1759,7 +1759,7 @@ fn a_save_that_crashed_while_reading_the_header_fails_once() {
     drop(dir);
 }
 
-// ---- S3・S4：版に戻す ----
+// ---- S3・S4：バージョンに戻す ----
 
 pub(super) fn inputs_of(lib: &Library, version_id: i64) -> Vec<versions::VersionInput> {
     lib.db().read(|c| versions::inputs(c, version_id)).unwrap()
@@ -1787,9 +1787,9 @@ fn items_row(lib: &Library, id: i64) -> (String, Option<String>, i64, i64, Strin
         .unwrap()
 }
 
-/// S3：2 回上書きしてから元に戻すと、今が元とバイト単位で同じになる。版 3 は revert（戻した先 0・文書なし・値は版 0 と同じ・
-/// 入力なし・ファイルは版 0 と同じ台帳の行）、前の今（版 2）は消し待ち、版 0・3 は保持。アイテムの列（mime・codec_info・幅・
-/// 高さ）は版 0 のものに戻り、表示名・元のファイル名・所属・素材の設定は変わらない。元はいつも版 0 が持つので描かない。
+/// S3：2 回上書きしてから元に戻すと、今が元とバイト単位で同じになる。バージョン 3 は revert（戻した先 0・文書なし・値はバージョン 0 と同じ・
+/// 入力なし・ファイルはバージョン 0 と同じ台帳の行）、前の今（バージョン 2）は削除待ち、バージョン 0・3 は保持。アイテムの列（mime・codec_info・幅・
+/// 高さ）はバージョン 0 のものに戻り、表示名・元のファイル名・所属・素材の設定は変わらない。元はいつもバージョン 0 が持つので描かない。
 #[test]
 fn s3_revert_to_original_restores_bytes() {
     let env = Env::new();
@@ -1880,13 +1880,13 @@ fn s3_revert_to_original_restores_bytes() {
     assert_eq!(memberships(&env.lib, a), before);
     assert!(
         env.lib.layout().content_path(&h2, "png").exists(),
-        "版 2 は猶予中"
+        "バージョン 2 は猶予中"
     );
     assert_consistent(&env.lib);
 }
 
-/// S4：猶予中の版 1 に戻すと、そのファイルを使い直す（描かない・ファイルを足さない・版 1 の状態は変えない）。戻した版は
-/// 版 1 の文書・値・入力・書き出しの記録を写す。もう一度版 1 に戻すと今と同じ中身なので版だけ足す（前の頭は released）。
+/// S4：猶予中のバージョン 1 に戻すと、そのファイルを使い直す（描かない・ファイルを足さない・バージョン 1 の状態は変えない）。戻したバージョンは
+/// バージョン 1 の文書・値・入力・書き出しの記録をコピーする。もう一度版 1 に戻すと今と同じ内容なのでバージョンだけ足す（前のヘッドは released）。
 #[test]
 fn s4_revert_reuses_waiting_file() {
     let env = Env::new();
@@ -1916,7 +1916,7 @@ fn s4_revert_reuses_waiting_file() {
     let vs = versions_of(&env.lib, a);
     assert_eq!(
         vs[3].file_blob_id, vs[1].file_blob_id,
-        "版 1 と同じ台帳の行"
+        "バージョン 1 と同じ台帳の行"
     );
     assert_eq!(
         (vs[3].doc_id, vs[3].value_digest, vs[3].revert_to),
@@ -1925,7 +1925,7 @@ fn s4_revert_reuses_waiting_file() {
     assert_eq!(
         inputs_of(&env.lib, vs[3].id),
         inputs_of(&env.lib, vs[1].id),
-        "入力は版 1 の写し"
+        "入力はバージョン 1 のコピー"
     );
     assert_eq!(
         vs[3].record().unwrap().encoded,
@@ -1947,8 +1947,8 @@ fn s4_revert_reuses_waiting_file() {
     assert_consistent(&env.lib);
 }
 
-/// S4：版 1 のファイルが GC で消えたあとに版 1 に戻すと、版 1 の文書と入力の記録から作り直し、値のダイジェストが記録と同じ
-/// （記録のエンコーダで書くので、バイト列も版 1 と同じ）。版 1 は released のまま、戻した版が台帳の行を持つ。
+/// S4：バージョン 1 のファイルが GC で消えたあとにバージョン 1 に戻すと、バージョン 1 の文書と入力の記録から作り直し、値のダイジェストが記録と同じ
+/// （記録のエンコーダで書くので、バイト列もバージョン 1 と同じ）。バージョン 1 は released のまま、戻したバージョンが台帳の行を持つ。
 #[test]
 fn s4_revert_rebuilds_after_gc() {
     let env = Env::new();
@@ -1993,8 +1993,8 @@ fn s4_revert_rebuilds_after_gc() {
 }
 
 /// 作り直しで記録のエンコーダがこの環境にない（識別子を上げた・外した）ときは、今の組の同じ形式のエンコーダで書き、新しい
-/// 書き出しの記録と知らせを残す（値は照らし済み）。書いたバイト列が版 k の記録と違えば（記録のエンコーダが別のバイト列を
-/// 書いていた）その知らせも残し、台帳には作り直したファイルを載せ、アイテムの mime は拡張子から・codec_info は空にする。
+/// 書き出しの記録と通知を残す（値は照合済み）。書いたバイト列がバージョン k の記録と違えば（記録のエンコーダが別のバイト列を
+/// 書いていた）その通知も残し、台帳には作り直したファイルを載せ、アイテムの mime は拡張子から・codec_info は空にする。
 #[test]
 fn revert_rebuild_without_the_recorded_encoder_uses_the_current_one() {
     for bytes_differ in [false, true] {
@@ -2005,7 +2005,7 @@ fn revert_rebuild_without_the_recorded_encoder_uses_the_current_one() {
         let v1 = versions_of(&env.lib, a)[1].clone();
         assert_done(&env.overwrite(a, doc(&[flip("horizontal")], None)));
         gc_version(&env, a, 1);
-        // 版 1 は、この組にないエンコーダで書いたことにする（違うバイト列を書いていたなら、そのハッシュも）
+        // バージョン 1 は、この組にないエンコーダで書いたことにする（違うバイト列を書いていたなら、そのハッシュも）
         let mut record: Json = serde_json::from_str(&v1.record).unwrap();
         record["encoded"]["codec"] = json!("gone-png-enc/9");
         record["media"]["codecInfo"] = json!(r#"{"probe":1}"#);
@@ -2039,11 +2039,11 @@ fn revert_rebuild_without_the_recorded_encoder_uses_the_current_one() {
         assert_eq!(
             warnings
                 .iter()
-                .any(|w| w.contains("バイト列は、版 1 のものと違います")),
+                .any(|w| w.contains("バイト列は、バージョン 1 のものと違います")),
             bytes_differ,
             "{warnings:?}"
         );
-        // 今の組のエンコーダは、もとの版 1 と同じバイト列を書く
+        // 今の組のエンコーダは、もとのバージョン 1 と同じバイト列を書く
         let rebuilt = hash_of(&render_png(&png, &g1));
         assert_eq!(rebuilt, v1.output_hash);
         assert_eq!(result["hash"], hex(&rebuilt));
@@ -2086,13 +2086,13 @@ fn revert_rebuild_without_the_recorded_encoder_uses_the_current_one() {
             } else {
                 Some(r#"{"probe":1}"#)
             },
-            "中身が版 1 の記録と同じときだけ、記録の codec_info に戻す"
+            "内容がバージョン 1 の記録と同じときだけ、記録の codec_info に戻す"
         );
         assert_consistent(&env.lib);
     }
 }
 
-/// 作り直した値が版の記録と違えば戻さない（Mismatch）。版・ファイル・台帳は変わらず、staging も予告も空。
+/// 作り直した値がバージョンの記録と違えば戻さない（Mismatch）。バージョン・ファイル・台帳は変わらず、staging も予告も空。
 #[test]
 fn revert_rebuild_that_does_not_match_the_record_is_refused() {
     let env = Env::new();
@@ -2100,7 +2100,7 @@ fn revert_rebuild_that_does_not_match_the_record_is_refused() {
     assert_done(&env.overwrite(a, doc(&[flip("vertical")], None)));
     assert_done(&env.overwrite(a, doc(&[flip("horizontal")], None)));
     gc_version(&env, a, 1);
-    // 版 1 の値の記録を、作り直しと合わない値にする（デコーダ・エンジンの変化で記録と違う値になった場合を写す）
+    // バージョン 1 の値の記録を、作り直しと合わない値にする（デコーダ・エンジンの変化で記録と違う値になった場合を再現する）
     env.lib
         .db()
         .write(move |tx| {
@@ -2125,7 +2125,7 @@ fn revert_rebuild_that_does_not_match_the_record_is_refused() {
     assert_consistent(&env.lib);
 }
 
-/// 戻す先の中身が別のアイテムの今と同じなら Conflict（上書きと同じ規則。items.hash は一意）。何も変わらない。
+/// 戻す先の内容が別のアイテムの今と同じなら Conflict（上書きと同じ規則。items.hash は一意）。何も変わらない。
 #[test]
 fn revert_to_contents_another_item_holds_is_a_conflict() {
     let env = Env::new();
@@ -2143,9 +2143,9 @@ fn revert_to_contents_another_item_holds_is_a_conflict() {
     assert_consistent(&env.lib);
 }
 
-// ---- 門の間の Conflict・中止・一時停止 ----
+// ---- ゲートの間の Conflict・中止・一時停止 ----
 
-/// 置いたあと・トランザクション 2 の前にゴミ箱に入れられたら（台帳の門はゴミ箱に入れる操作を止めない）、保存は Conflict に
+/// 置いたあと・トランザクション 2 の前にゴミ箱に入れられたら（台帳のゲートはゴミ箱に入れる操作を止めない）、保存は Conflict に
 /// なり、置いたファイル（台帳にないもの）と予告が片付く。
 #[test]
 fn trashed_between_placement_and_commit_cleans_up_placed_files() {
@@ -2179,8 +2179,8 @@ fn trashed_between_placement_and_commit_cleans_up_placed_files() {
     assert_consistent(&env.lib);
 }
 
-/// 段 5 の終わり（書いて staging に置いたところ）で一時停止・中止が来ると、staging を消して止まり、版・ファイル・台帳・予告に
-/// 何も残らない。一時停止したものは、続けると初めからやり直して保存する。上書きと、版に戻す作り直しで確かめる。
+/// 段 5 の終わり（書いて staging に置いたところ）で一時停止・中止が来ると、staging を消して止まり、バージョン・ファイル・台帳・予告に
+/// 何も残らない。一時停止したものは、続けると初めからやり直して保存する。上書きと、バージョンに戻す作り直しで確認する。
 #[test]
 fn cancel_or_pause_after_writing_leaves_nothing() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -2244,7 +2244,7 @@ fn cancel_or_pause_after_writing_leaves_nothing() {
     }
 }
 
-/// 強制終了したライブラリを、偽のエンジンの部品（`factory`）つきで開き直して（予告の照合・staging の掃除・ジョブの再開）、
+/// 強制終了したライブラリを、ダミーのエンジンの部品（`factory`）つきで開き直して（予告の照合・staging の掃除・ジョブの再開）、
 /// 動き終えるのを待つ。ジョブ `job` は running のまま落ちたことにする。
 pub(super) fn reopen_after_crash(
     env: Env,
@@ -2276,8 +2276,8 @@ pub(super) fn reopen_after_crash(
     (dir, session)
 }
 
-/// S9 の版に戻す：作り直しを 4 段（描いたあと・予告のあと・置いたあと・コミットのあと）のそれぞれで強制終了しても、開き直すと
-/// 食い違い 0、このジョブの版はちょうど 1 つ、ジョブは done で、今は作り直した版 1 の中身。
+/// S9 のバージョンに戻す：作り直しを 4 段（描いたあと・予告のあと・置いたあと・コミットのあと）のそれぞれで強制終了しても、開き直すと
+/// 食い違い 0、このジョブのバージョンはちょうど 1 つ、ジョブは done で、今は作り直したバージョン 1 の内容。
 #[test]
 fn revert_rebuild_crash_at_each_stage_recovers() {
     for at in [
@@ -2328,7 +2328,7 @@ fn revert_rebuild_crash_at_each_stage_recovers() {
         let record = session.jobs().get(job).unwrap();
         assert_done(&record);
         if at == Fault::AfterCommit {
-            // コミットのときに途中経過へ書いた結果（版に戻すの作り直しの印つき）をそのまま返す
+            // コミットのときに途中経過へ書いた結果（バージョンに戻すの作り直しのフラグつき）をそのまま返す
             let result = result_of(&record);
             assert_eq!(result.get("resumed"), None, "{at:?}");
             assert_eq!(
@@ -2379,8 +2379,8 @@ pub(super) fn heic_decoder(drifting: bool) -> Arc<FakePlatformDecoder> {
     Arc::new(if drifting { d.drifting() } else { d })
 }
 
-/// S15 の後半：OS のデコーダを組から外し、版 1 のファイルを GC で消してから版 1 に戻すと、アンカーから作り直せて照合が合う
-/// （デコーダは呼ばない。出力は版 1 と同じバイト列）。元に戻すと HEIC の元が今になる（版 0 が持つ）。
+/// S15 の後半：OS のデコーダを組から外し、バージョン 1 のファイルを GC で消してからバージョン 1 に戻すと、アンカーから作り直せて照合が合う
+/// （デコーダは呼ばない。出力はバージョン 1 と同じバイト列）。元に戻すと HEIC の元が今になる（バージョン 0 が持つ）。
 #[test]
 fn s15_rebuilds_from_the_anchor_without_the_os_decoder() {
     let decoder = heic_decoder(true);
@@ -2422,7 +2422,7 @@ fn s15_rebuilds_from_the_anchor_without_the_os_decoder() {
     assert_consistent(&env.lib);
 }
 
-/// アンカーが壊れていれば、元を記録のデコーダで読めるときは元で読み直して作り直す（値が記録と同じなら戻し、知らせを残す）。
+/// アンカーが壊れていれば、元を記録のデコーダで読めるときは元で読み直して作り直す（値が記録と同じなら戻し、通知を残す）。
 /// 読み直した値が記録と違えば（読むたびに値の変わるデコーダ）戻さない（Mismatch。何も変わらない）。
 #[test]
 fn revert_falls_back_to_the_original_when_the_anchor_is_broken() {
@@ -2485,8 +2485,8 @@ fn revert_falls_back_to_the_original_when_the_anchor_is_broken() {
 }
 
 /// アンカーが壊れている・ファイルがないまま上書き・別名で保存すると、元を記録のデコーダ（アンカーの元の読み取りの記録の
-/// codec）で読み直す（OS のデコーダなので、見出しを読む前から印を付ける）。値がアンカーの記録と同じなら保存し（入力の記録は
-/// アンカーを指したまま。知らせを版の記録の警告に残す）、違えば（読むたびに値の変わるデコーダ）Mismatch で何も変わらない
+/// codec）で読み直す（OS のデコーダなので、見出しを読む前からフラグを付ける）。値がアンカーの記録と同じなら保存し（入力の記録は
+/// アンカーを指したまま。通知をバージョンの記録の警告に残す）、違えば（読むたびに値の変わるデコーダ）Mismatch で何も変わらない
 /// （docs/editing.md §9.4）。
 #[test]
 fn saving_with_a_broken_or_missing_anchor_reads_the_original_again() {
@@ -2571,7 +2571,7 @@ fn saving_with_a_broken_or_missing_anchor_reads_the_original_again() {
                     assert_eq!(inputs[0].anchor_id, Some(anchor_id), "{case}");
                     let recorded: Json = serde_json::from_str(&inputs[0].recorded).unwrap();
                     assert_eq!(recorded["anchor"], hex(&anchor_hash), "{case}");
-                    // 出力は、アンカーの値（最初の読み取りと同じ値）に横の反転を当てたもの
+                    // 出力は、アンカーの値（最初の読み取りと同じ値）に横の反転を適用したもの
                     let want = hash_of(&render_value_png(
                         decoder.value_for(0).unwrap(),
                         &graph,
@@ -2587,8 +2587,8 @@ fn saving_with_a_broken_or_missing_anchor_reads_the_original_again() {
     }
 }
 
-/// 描いている間にゴミ箱を空にして、読んでいたアンカーが片付けられた（それを使う唯一の版を持つ別名のアイテムをゴミ箱に
-/// 入れた）保存は、予告の前に Conflict で終わり、何も置かない（外部キーの誤りにしない）。もう一度保存すると、元を読み直して
+/// 描いている間にゴミ箱を空にして、読んでいたアンカーが片付けられた（それを使う唯一のバージョンを持つ別名のアイテムをゴミ箱に
+/// 入れた）保存は、予告の前に Conflict で終わり、何も置かない（外部キーのエラーにしない）。もう一度保存すると、元を読み直して
 /// アンカーを作り直す。
 #[test]
 fn anchor_swept_while_saving_is_a_conflict() {
@@ -2667,9 +2667,9 @@ fn root_of(g: &Graph) -> Digest {
     kura_engine::doc_parts::split(g).unwrap().root
 }
 
-/// S17：下書きを置いてアプリが落ちても、開き直すと同じ文書（同じ根）で fresh。その土台で保存すると下書きは消える。間に別の
-/// 上書きが入ると fresh が偽になり、その土台での保存は Conflict（下書きは残る）。保存を積んだあとに置いた下書き（after_job）は、
-/// 保存がコミットすると土台が新しい頭に付け替わり、保存した文書と同じなら消える。
+/// S17：下書きを置いてアプリが落ちても、開き直すと同じ文書（同じルート）で fresh。その土台で保存すると下書きは消える。間に別の
+/// 上書きが入ると fresh が偽になり、その土台での保存は Conflict（下書きは残る）。保存を投入したあとに置いた下書き（after_job）は、
+/// 保存がコミットすると土台が新しいヘッドに付け替わり、保存した文書と同じなら消える。
 #[test]
 fn s17_draft_survives_crash_and_conflicts_when_base_changed() {
     let env = Env::new();
@@ -2739,7 +2739,7 @@ fn s17_draft_survives_crash_and_conflicts_when_base_changed() {
     ));
     assert!(lib.db().read(|c| drafts::get(c, a)).unwrap().is_some());
 
-    // 保存を積んでから置いた下書き：保存がコミットすると土台が新しい頭に付け替わる（同じ文書なら消える）
+    // 保存を投入してから置いた下書き：保存がコミットすると土台が新しいヘッドに付け替わる（同じ文書なら消える）
     for same in [false, true] {
         let saved = doc(&[flip(if same { "vertical" } else { "horizontal" })], None);
         let editing = if same {

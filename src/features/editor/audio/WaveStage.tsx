@@ -26,7 +26,7 @@ const DEFAULT_INSETS: WaveInsets = { top: 64, right: 16, bottom: 96, left: 16 };
 
 /** 上部（`data-editor-top`）と下のカプセル（`data-editor-capsule`）を避ける余白。左右は --space-4。 */
 export function measureWaveInsets(host: HTMLElement): WaveInsets {
-  // スペクトルの面の帯（M17 段 5）は舞台の中の箱に入るので、エディタの根から探す
+  // スペクトルの面の領域（M17 段 5）は舞台の中の枠に入るので、エディタのルートから探す
   const stage = host.closest('[data-editor]') ?? host.parentElement;
   const box = host.getBoundingClientRect();
   const top = stage?.querySelector('[data-editor-top]')?.getBoundingClientRect();
@@ -111,7 +111,7 @@ interface GestureLike extends Event {
  * 波形の舞台（1 枚の canvas と、再生位置の要素）。描くのは `WaveController`。ホイール・横スワイプで動かし、⌘／⌃ホイール・
  * ピンチでポインタを中心に拡大縮小する。再生している間は、描く時刻ごとに再生位置を読んで要素を動かし、外へ出たら
  * 1 画面ぶん飛ぶ。スペクトログラムの面（M17 段 8）は、波形の canvas の下に `underlay`（面の canvas）を、上に `children`
- * （右上の札）を置き、読み上げの名前を `label` に替える。
+ * （右上のラベル）を置き、読み上げの名前を `label` に替える。
  */
 export function WaveStage({
   underlay,
@@ -132,7 +132,7 @@ export function WaveStage({
   const playing = useAudioStore((s) => s.play.status === 'playing');
   const drag = useRef<{ id: number; overview: boolean } | null>(null);
 
-  // 描く先をつなぐ（開くたびに制御が替わる）。下のカプセルは開いてから出るので、段階が替わったら測り直す
+  // 描く先をつなぐ（開くたびに制御が替わる）。下のカプセルは開いてから出るので、段階が替わったら再計測する
   useLayoutEffect(() => {
     const controller = audioController();
     const canvas = canvasRef.current;
@@ -141,7 +141,7 @@ export function WaveStage({
     controller.colors = resolveWaveColors(host);
     controller.metrics = readWaveMetrics(host);
     controller.attach(canvas);
-    // 圧縮量の最も深い所の吹き出し（M18 段 5）：描くたびに位置と文字を書き換える（React を描き直さない）
+    // 圧縮量の最も深い箇所の吹き出し（M18 段 5）：描くたびに位置と文字を書き換える（React を描き直さない）
     controller.sceneProbe = (scene) => {
       const tip = grTipRef.current;
       if (!tip) return;
@@ -156,7 +156,7 @@ export function WaveStage({
       if (head) head.textContent = t.dynamics.grDeepest((-deepest.db).toFixed(1));
       if (time) time.textContent = timeText(deepest.frame, scene.rate);
       tip.hidden = false;
-      // 印の上に、面の中に収めて置く（上に余地がなければ印の下）
+      // マーカーの上に、面の中に収めて置く（上に余地がなければマーカーの下）
       const { x, y } = grTipAt(at, tip.offsetWidth, tip.offsetHeight, host.clientWidth);
       tip.style.transform = `translate(${x}px, ${y}px)`;
     };
@@ -168,7 +168,7 @@ export function WaveStage({
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(host);
-    // 下のカプセルの高さは道具・一言・折り返しで替わる（2 段）ので、それも測り直す
+    // 下のカプセルの高さはツール・一言・折り返しで替わる（2 段）ので、それも再計測する
     const capsule = (host.closest('[data-editor]') ?? host.parentElement)?.querySelector(
       '[data-editor-capsule]',
     );

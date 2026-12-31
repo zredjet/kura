@@ -320,7 +320,7 @@ export async function runMlSelect(
   }
 }
 
-/** 機械学習で背景を非破壊マスクとして 1 手で削除する（`edit_ml_remove_background`）。 */
+/** 機械学習で背景を非破壊マスクとして 1 操作で削除する（`edit_ml_remove_background`）。 */
 export async function runMlRemoveBackground(
   explicitTarget?: EditMlRemoveBgTargetDto,
   generator: EditMlGeneratorDto = 'vision.foreground/1',
@@ -412,7 +412,7 @@ export async function runMlRemoveBackground(
   }
 }
 
-/** 上流変更で古くなった ML マスクを同じ生成器で 1 手で作り直す（`edit_ml_regenerate_mask`）。 */
+/** 上流変更で古くなった ML マスクを同じ生成器で 1 操作で作り直す（`edit_ml_regenerate_mask`）。 */
 export async function runMlRegenerateMask(layerId: number): Promise<boolean> {
   const img = opened();
   const session = img?.ctx.session();
@@ -674,7 +674,7 @@ export function clearSamPoints(): void {
   }
 }
 
-/** SAM 2.1 の選択範囲を確定し、一時ピンを消去して `sam` 道具から抜ける（マーチングアンツ選択はそのまま保持。H1）。 */
+/** SAM 2.1 の選択範囲を確定し、一時ピンを消去して `sam` ツールから抜ける（マーチングアンツ選択はそのまま保持。H1）。 */
 export function confirmSamSelection(): void {
   const s = useImageStore.getState();
   const es = useEditorStore.getState();
@@ -776,7 +776,7 @@ export async function runMlInpaint(): Promise<boolean> {
   }
 }
 
-/** 上流変更で古くなった Core ML LaMa512 修復パッチを 1 手で作り直す（`edit_ml_regenerate_patch`）。 */
+/** 上流変更で古くなった Core ML LaMa512 修復パッチを 1 操作で作り直す（`edit_ml_regenerate_patch`）。 */
 export async function runMlRegeneratePatch(layerId: number): Promise<boolean> {
   const img = opened();
   const session = img?.ctx.session();

@@ -1,6 +1,6 @@
 //! `audio.mono` v1：チャンネルの平均で 1 チャンネルにする。
 //!
-//! 標本は、チャンネルの順に f64 で足してチャンネルの数で割り、f32 に丸める（`(Σ x_c) / C as f32`）。
+//! サンプルは、チャンネルの順に f64 で足してチャンネルの数で割り、f32 に丸める（`(Σ x_c) / C as f32`）。
 //! 1 チャンネルの入力はそのまま返す。ループ点・マーカー・タグはそのまま運ぶ。
 
 use std::sync::Arc;
@@ -34,7 +34,7 @@ impl OpParams for MonoParams {
 /// モノラル化。
 pub struct Mono;
 
-/// 平均の核。
+/// 平均のカーネル。
 struct MonoKernel {
     audio: Arc<Audio>,
 }
@@ -181,7 +181,7 @@ impl Op for Mono {
         Reach::SameTime
     }
 
-    // M13 段 1：長さだけが変わる手（引数はない。標本は同じ位置の平均）
+    // M13 段 1：長さだけが変わる編集操作（引数はない。サンプルは同じ位置の平均）
     fn audio_length_change(
         _old: &MonoParams,
         _new: &MonoParams,

@@ -49,7 +49,7 @@ export function listLicenses(): Promise<LicenseDto[]> {
   return unwrap(commands.licensesList());
 }
 
-/** 利用者のライセンスを足す。ID を返す（同じ名前があれば `Conflict`）。 */
+/** 利用者のライセンスを追加する。ID を返す（同じ名前があれば `Conflict`）。 */
 export function createLicense(input: LicenseInputDto): Promise<number> {
   return unwrap(commands.licenseCreate(input));
 }
@@ -59,7 +59,7 @@ export function updateLicense(id: number, input: LicenseInputDto): Promise<null>
   return unwrap(commands.licenseUpdate(id, input));
 }
 
-/** 利用者のライセンスを消す。使っていたアイテムは未設定に戻り、その件数を返す（消す前に `items` で確かめる）。 */
+/** 利用者のライセンスを消す。使っていたアイテムは未設定に戻り、その件数を返す（消す前に `items` で確認する）。 */
 export function deleteLicense(id: number): Promise<number> {
   return unwrap(commands.licenseDelete(id));
 }

@@ -1,6 +1,6 @@
 //! `filter.unsharp_mask` v1：アンシャープマスク（docs/editing.md §19.4）。
 //!
-//! 符号化された値 `v` とアルファ `α` から、ガウスぼかしと同じ分離ぼかし核（線形変換なし）で
+//! 符号化された値 `v` とアルファ `α` から、ガウスぼかしと同じ分離ぼかしカーネル（線形変換なし）で
 //! `B = blur(v·α)`・`Bα = blur(α)` を作り、`b = B / Bα`（`Bα = 0` なら `b = v`）との差 `diff = v − b` を
 //! チャンネルごとにしきい値（8 ビット尺度、16 ビットは 257 倍）と比べて `v′ = clamp(v + amount·diff)` にする。
 //! アルファは変えない。`amount = 0` は入力をそのまま返す。グレーはグレーのまま、`Indexed8` は `Rgba8` になる。
@@ -479,7 +479,7 @@ mod tests {
         }
     }
 
-    /// 高いしきい値（255）ではエッジ以外は一切変わらない。また、プレビュー高段の極小半径（< 0.1）でも安全に動く。
+    /// 高いしきい値（255）ではエッジ以外は一切変わらない。また、プレビューの粗いレベルの極小半径（< 0.1）でも安全に動く。
     #[test]
     fn high_threshold_and_tiny_preview_radius() {
         let noisy = InputGen::Noise {
@@ -504,7 +504,7 @@ mod tests {
         .unwrap();
         assert_eq!(out.digest().unwrap(), noisy.digest().unwrap());
 
-        // プレビュー段 3 で radius = 0.1 / 8 = 0.0125 になっても推論・描画できる
+        // プレビューレベル 3 で radius = 0.1 / 8 = 0.0125 になっても推論・描画できる
         let tiny = UnsharpMaskParams {
             amount: 100.0,
             radius: 0.0125,
@@ -514,7 +514,7 @@ mod tests {
         assert_eq!(out_tiny.digest().unwrap(), noisy.digest().unwrap());
     }
 
-    /// 大半径（縦帯経路 r > 64）での穴あき・L 字の部分タイル範囲描画が、全体描画とビット一致する。
+    /// 大半径（縦帯経路 r > 64）での穴あき・L 文字の部分タイル範囲描画が、全体描画とビット一致する。
     #[test]
     fn large_radius_strip_region_matches_full_render() {
         use crate::render::region::Tiles;

@@ -1,53 +1,53 @@
-//! 版に戻す（元に戻す・途中の版 k に戻す。docs/editing.md §14「版に戻す」、docs/data-model.md §4「保存と版（M12）」）。
+//! バージョンに戻す（元に戻す・途中のバージョン k に戻す。docs/editing.md §14「バージョンに戻す」、docs/data-model.md §4「保存とバージョン（M12）」）。
 //!
-//! 版 n+1 を `kind = 'revert'`・`revert_to = k`・`base_version = n` で足す。文書は版 k の文書（版 0 と、版 0 に戻した版は NULL）、
-//! 入力は版 k の写し、値のダイジェストは版 k と同じ。アイテムは版 k の列（版 0 なら版 0 の列と記録の mime・codec_info）に
-//! 戻す。title・original_name・素材の設定は変えない。戻した結果が今と同じ中身なら版だけ足す（unchanged）。前の頭は上書きと
-//! 同じく waiting（出力が戻した中身か版 0 と同じなら released）。版 k の状態は変えない。
+//! バージョン n+1 を `kind = 'revert'`・`revert_to = k`・`base_version = n` で足す。文書はバージョン k の文書（バージョン 0 と、バージョン 0 に戻したバージョンは NULL）、
+//! 入力はバージョン k のコピー、値のダイジェストはバージョン k と同じ。アイテムはバージョン k の列（バージョン 0 ならバージョン 0 の列と記録の mime・codec_info）に
+//! 戻す。title・original_name・素材の設定は変えない。戻した結果が今と同じ内容ならバージョンだけ足す（unchanged）。前のヘッドは上書きと
+//! 同じく waiting（出力が戻した内容かバージョン 0 と同じなら released）。バージョン k の状態は変えない。
 //!
-//! - 使い直す：版 k の中身が台帳にあり（版 k がまだ持っているか、ほかの版・アイテムが同じ中身を持っている）、ファイルがあれば、
-//!   台帳の門を持って 1 つのトランザクションで戻す（描かない・置かない）。版 0 はいつも hold なので、元に戻すのはいつもこちら。
-//! - 作り直す：なければ、版 k の入力の記録で元を読み（アンカーがあればアンカー。使えなければ、元を記録のデコーダで読めれば元）、
-//!   版 k の文書を描いて値のダイジェストを記録と照らし（違えば Mismatch で何も変えない。M12 の段 2 で推奨で採った決定）、記録の
-//!   エンコーダ（この環境になければ今の組の同じ形式のもの。値は照らし済みなので、新しい書き出しの記録を残す）で書く。出力は
+//! - 使い直す：バージョン k の内容が台帳にあり（バージョン k がまだ持っているか、ほかのバージョン・アイテムが同じ内容を持っている）、ファイルがあれば、
+//!   台帳のゲートを持って 1 つのトランザクションで戻す（描かない・置かない）。バージョン 0 はいつも hold なので、元に戻すのはいつもこちら。
+//! - 作り直す：なければ、バージョン k の入力の記録で元を読み（アンカーがあればアンカー。使えなければ、元を記録のデコーダで読めれば元）、
+//!   バージョン k の文書を描いて値のダイジェストを記録と照合し（違えば Mismatch で何も変えない。M12 の段 2 で推奨で採った決定）、記録の
+//!   エンコーダ（この環境になければ今の組の同じ形式のもの。値は照合済みなので、新しい書き出しの記録を残す）で書く。出力は
 //!   作り直したファイル H′ で、予告 → 配置 → コミットは保存と同じ段 6〜9。
 
 use super::*;
 use crate::edit::versions::{RevertRecord, Version, VersionInput};
 use crate::edit::work_pcm::WorkHandle;
 
-/// 版に戻す先の確かめ：0 以上で、頭の版 `head` より前（頭の版そのものには戻さない）。
+/// バージョンに戻す先の確認：0 以上で、ヘッドのバージョン `head` より前（ヘッドのバージョンそのものには戻さない）。
 pub(super) fn check_target(to: i64, head: i64) -> Result<()> {
     if head == 0 {
         return Err(CoreError::Invalid(
-            "まだ保存していないアイテムには、戻す版がありません".into(),
+            "まだ保存していないアイテムには、戻すバージョンがありません".into(),
         ));
     }
     if to < 0 || to >= head {
         return Err(CoreError::Invalid(format!(
-            "戻す先の版 {to} がありません（戻せるのは 0〜{}）",
+            "戻す先のバージョン {to} がありません（戻せるのは 0〜{}）",
             head - 1
         )));
     }
     Ok(())
 }
 
-/// 戻す先の版。
+/// 戻す先のバージョン。
 #[derive(Debug, Clone)]
 pub(super) struct Target {
-    /// 戻す先の版の番号 k。
+    /// 戻す先のバージョンの番号 k。
     pub(super) to: i64,
-    /// 版 k の行。
+    /// バージョン k の行。
     pub(super) version: Version,
-    /// 版 k の入力（戻した版に写す）。
+    /// バージョン k の入力（戻したバージョンにコピーする）。
     pub(super) inputs: Vec<VersionInput>,
 }
 
-/// 戻した版のコミットに渡すもの（使い直したか作り直したか）。
+/// 戻したバージョンのコミットに渡すもの（使い直したか作り直したか）。
 #[derive(Debug, Clone)]
 pub(super) struct Out {
     job: i64,
-    /// 版に書く持ち主（`UnitCx::version_job`）。
+    /// バージョンに書く持ち主（`UnitCx::version_job`）。
     version_job: Option<i64>,
     /// この 1 件が書いた予告の行の ID（使い直しは置かないので空）。
     announced: Vec<i64>,
@@ -62,7 +62,7 @@ pub(super) struct Out {
     format: Option<String>,
     value_digest: Option<Digest>,
     media: Media,
-    /// アイテムに戻す mime・codec_info（版の記録にも残す）。
+    /// アイテムに戻す mime・codec_info（バージョンの記録にも残す）。
     media_record: MediaRecord,
     encoded: Option<EncodedStamp>,
     decoded: Option<DecodeStamp>,
@@ -73,12 +73,12 @@ pub(super) struct Out {
     shared: bool,
     /// 作り直しでアンカーから読んだ（結果の `anchor`）。
     anchor: Option<&'static str>,
-    /// 戻す先の版が `output_meta_resolved == true` で出力 `ImageMeta` 補完済みだったか（M26 段 3）。
+    /// 戻す先のバージョンが `output_meta_resolved == true` で出力 `ImageMeta` 補完済みだったか（M26 段 3）。
     output_meta_resolved: bool,
 }
 
 impl Out {
-    /// 使い直す：版 k の中身が台帳に拡張子 `ext` で載っていて、ファイルがある。
+    /// 使い直す：バージョン k の内容が台帳に拡張子 `ext` で載っていて、ファイルがある。
     fn reused(
         job: i64,
         version_job: Option<i64>,
@@ -152,8 +152,8 @@ impl Out {
     }
 }
 
-/// 戻した版のアイテムの mime・codec_info：同じ中身（`same`）なら版 k の記録の値（拡張子が版 k と違えば mime は拡張子から）、
-/// 作り直して中身が変わったら mime は拡張子から・codec_info は空（サムネイル・プロキシのジョブが読み直す）。
+/// 戻したバージョンのアイテムの mime・codec_info：同じ内容（`same`）ならバージョン k の記録の値（拡張子がバージョン k と違えば mime は拡張子から）、
+/// 作り直して内容が変わったら mime は拡張子から・codec_info は空（サムネイル・プロキシのジョブが読み直す）。
 fn media_record(record: &VersionRecord, v: &Version, ext: &str, same: bool) -> MediaRecord {
     let recorded = record.media.clone().unwrap_or_default();
     let from_ext = || mime_for(ext).map(str::to_string);
@@ -167,15 +167,15 @@ fn media_record(record: &VersionRecord, v: &Version, ext: &str, same: bool) -> M
     }
 }
 
-/// 版に戻すの使い直しの結果（[`Saver::revert_reuse`]）。
+/// バージョンに戻すの使い直しの結果（[`Saver::revert_reuse`]）。
 pub(crate) enum Reverted {
-    /// 版 k のファイルを使い直して戻した（描いていない）。
+    /// バージョン k のファイルを使い直して戻した（描いていない）。
     Committed(Committed),
-    /// 版 k のファイルがないので、作り直す（[`Saver::prepare_rebuild`] → [`Saver::commit`]）。
+    /// バージョン k のファイルがないので、作り直す（[`Saver::prepare_rebuild`] → [`Saver::commit`]）。
     Rebuild(Box<RebuildPlan>),
 }
 
-/// 作り直して戻す 1 件（[`Saver::revert_reuse`] が確かめたもの）。
+/// 作り直して戻す 1 件（[`Saver::revert_reuse`] が確認したもの）。
 pub(crate) struct RebuildPlan {
     item_id: i64,
     base: Base,
@@ -184,8 +184,8 @@ pub(crate) struct RebuildPlan {
 }
 
 impl Saver {
-    /// 版 `to` に戻す：土台と戻す先を確かめ、版 k の中身が台帳にあってファイルがあれば、門を持って 1 つのトランザクションで
-    /// 戻す（`record` が結果を書く）。なければ作り直しの計画を返す（作り直しは門を持たずに、ほかの 1 件と並べてよい）。
+    /// バージョン `to` に戻す：土台と戻す先を確認し、バージョン k の内容が台帳にあってファイルがあれば、ゲートを持って 1 つのトランザクションで
+    /// 戻す（`record` が結果を書く）。なければ作り直しの計画を返す（作り直しはゲートを持たずに、ほかの 1 件と並べてよい）。
     pub(crate) fn revert_reuse(
         &self,
         ctx: &dyn UnitCx,
@@ -206,8 +206,9 @@ impl Saver {
         }
         check_target(to, head.version)?;
         let target = db.read(|c| {
-            let version = versions::get(c, item_id, to)?
-                .ok_or_else(|| CoreError::NotFound(format!("アイテム {item_id} の版 {to}")))?;
+            let version = versions::get(c, item_id, to)?.ok_or_else(|| {
+                CoreError::NotFound(format!("アイテム {item_id} のバージョン {to}"))
+            })?;
             let inputs = versions::inputs(c, version.id)?;
             Ok(Target {
                 to,
@@ -215,9 +216,9 @@ impl Saver {
                 inputs,
             })
         })?;
-        ctx.progress(0.05, "戻す版のファイルを探しています");
+        ctx.progress(0.05, "戻すバージョンのファイルを探しています");
         {
-            // 使い直す：門を持って、台帳の行とファイルを確かめてからコミットする（その間に消されない）
+            // 使い直す：ゲートを持って、台帳の行とファイルを確認してからコミットする（その間に消されない）
             let gate = library.ingest_exclusive();
             let hash = target.version.output_hash;
             let listed = db.read(|c| ledger::ext_of(c, &hash))?;
@@ -264,9 +265,9 @@ impl Saver {
                 }
                 drop(gate);
                 let message = if outcome["outcome"] == "unchanged" {
-                    format!("版 {to} は今と同じ中身なので、版だけ足しました")
+                    format!("バージョン {to} は今と同じ内容なので、バージョンだけを追加しました")
                 } else {
-                    format!("版 {to} に戻しました")
+                    format!("バージョン {to} に戻しました")
                 };
                 ctx.log(&message);
                 return Ok(Reverted::Committed(Committed {
@@ -277,7 +278,7 @@ impl Saver {
             }
         }
         ctx.log(&format!(
-            "版 {to} のファイルがないので、版の文書と入力の記録から作り直します"
+            "バージョン {to} のファイルがないので、バージョンの文書と入力の記録から作り直します"
         ));
         Ok(Reverted::Rebuild(Box::new(RebuildPlan {
             item_id,
@@ -287,7 +288,7 @@ impl Saver {
         })))
     }
 
-    /// 作り直しの段 1〜5：版 k の文書と入力の記録から作り直し（[`rebuild`]）、staging に書く。
+    /// 作り直しの段 1〜5：バージョン k の文書と入力の記録から作り直し（[`rebuild`]）、staging に書く。
     pub(crate) fn prepare_rebuild(
         &self,
         ctx: &dyn UnitCx,
@@ -320,7 +321,7 @@ impl Saver {
             Ok(Flow::Stop(end)) => return Ok(Flow::Stop(end)),
             Err(fail) => return Err(fail.into_core()),
         };
-        // 作業用の PCM は書き終えた所の止める指示を見るまで持つ（一時停止なら残す。M13 段 3 の検証の直し）
+        // 作業用の PCM は書き終えた位置の止める指示を見るまで持つ（一時停止なら残す。M13 段 3 の検証後の修正）
         let mut work = r.work.take();
         let v = &target.version;
         let k = target.to;
@@ -328,7 +329,7 @@ impl Saver {
         let (out_hash, out_size) = (r.out_hash, r.out_size);
         if out_hash != v.output_hash {
             warnings.push(format!(
-                "作り直したファイルのバイト列は、版 {k} のものと違います（値は同じです）"
+                "作り直したファイルのバイト列は、バージョン {k} のものと違います（値は同じです）"
             ));
         }
         if let RebuiltOut::Bytes(bytes) = r.out {
@@ -373,18 +374,18 @@ impl Saver {
     }
 }
 
-/// 作り直しの決まり（版に戻す・GC の照合）。
+/// 作り直しの規則（バージョンに戻す・GC の照合）。
 #[derive(Debug, Clone, Copy)]
 struct Rules {
-    /// 記録のエンコーダがこの環境になければ、今の組の同じ形式のエンコーダで書く（版に戻す。値は照らし済みなので新しい書き出しの
+    /// 記録のエンコーダがこの環境になければ、今の組の同じ形式のエンコーダで書く（バージョンに戻す。値は照合済みなので新しい書き出しの
     /// 記録を残す）。偽なら作り直せない（GC の照合：バイト列を記録と比べるので、記録のエンコーダで書く）。
     fallback_encoder: bool,
     /// アンカーが使えないとき、元を OS のデコーダ（Platform の段）で読み直してよい（GC は偽：同じプロセスで OS のデコーダを
     /// 呼ばない）。
     platform: bool,
-    /// 進捗を送る（版に戻す。GC は自分の進捗を送る）。
+    /// 進捗を送る（バージョンに戻す。GC は自分の進捗を送る）。
     progress: bool,
-    /// 一時停止で止めるとき、作業用の PCM を残す（版に戻す。再開で使い回す。決定 A3。GC は残さない。M13 段 3 の検証の直し）。
+    /// 一時停止で止めるとき、作業用の PCM を残す（バージョンに戻す。再開で使い回す。決定 A3。GC は残さない。M13 段 3 の検証後の修正）。
     retain_work: bool,
 }
 
@@ -393,9 +394,9 @@ struct Rules {
 enum RebuildFail {
     /// 作り直した値・元を読み直した値が記録と違う（GC はファイルを残す：kept）。
     Mismatch(String),
-    /// 今は作り直せない：記録のデコーダがない・OS のデコーダでしか読めない（GC は消し待ちのまま次回へ）。
+    /// 今は作り直せない：記録のデコーダがない・OS のデコーダでしか読めない（GC は削除待ちのまま次回へ）。
     Unavailable(String),
-    /// ほかの失敗（記録が読めない・大きすぎる・書けない・読めないなど。GC は消し待ちのまま次回へ）。
+    /// ほかの失敗（記録が読めない・大きすぎる・書けない・読めないなど。GC は削除待ちのまま次回へ）。
     Error(CoreError),
 }
 
@@ -406,7 +407,7 @@ impl From<CoreError> for RebuildFail {
 }
 
 impl RebuildFail {
-    /// 版に戻すの扱い：読めない・違うはどちらも Mismatch（docs/editing.md §14「作り直しの照合の決まり」）。
+    /// バージョンに戻すの扱い：読めない・違うはどちらも Mismatch（docs/editing.md §14「作り直しの照合の規則」）。
     fn into_core(self) -> CoreError {
         match self {
             Self::Mismatch(why) | Self::Unavailable(why) => CoreError::Mismatch(why),
@@ -415,14 +416,14 @@ impl RebuildFail {
     }
 }
 
-/// 作り直した出力：メモリのバイト列（画像）か、流して書いた書きかけ（音声。M13 段 3。呼び手が渡した道に書いて `sync_all`
+/// 作り直した出力：メモリのバイト列（画像）か、ストリーミングで書いた書きかけ（音声。M13 段 3。呼び出し側が渡した経路に書いて `sync_all`
 /// した）。
 enum RebuiltOut {
     Bytes(Vec<u8>),
     Part,
 }
 
-/// 版 `v` の出力の形式の代表の拡張子（書きかけの名前。記録の書き出しの形式、なければ版の形式）。
+/// バージョン `v` の出力の形式の代表の拡張子（書きかけの名前。記録の書き出しの形式、なければバージョンの形式）。
 fn out_ext0(v: &Version) -> String {
     let format = v
         .record()
@@ -449,16 +450,16 @@ struct Rebuilt {
     original: OriginalFile,
     inputs: Vec<PreparedInput>,
     warnings: Vec<String>,
-    /// 流して作り直したときの作業用の PCM（呼び手が止める指示を見るまで持つ。画像・アンカー・源から読んだときは None）。
+    /// 流して作り直したときの作業用の PCM（呼び出し側が止める指示を見るまで持つ。画像・アンカー・ソースから読んだときは None）。
     work: Option<WorkHandle>,
     /// 記録の `output_meta_resolved` に従って出力 `ImageMeta` を補完して符号化したか（M26 段 3）。
     output_meta_resolved: bool,
 }
 
-/// 版 k を作り直す（段 1〜5。画像は staging には書かない）：版 k の文書を読み、全入力の記録（主入力＋固定の素材）で
-/// 入力を読み（アンカー → 台帳の元。[`read`]）、描いて値のダイジェストを記録と照らし、記録のエンコーダ
-/// （`rules.fallback_encoder` なら、なければ今の組の同じ形式のもの）で書く。単一入力の音声は値に組まずに `part` へ流して書き
-/// （M13 段 3。[`rebuild_stream`]）、値は書き終えたあとに照らす（違えば消して Mismatch）。
+/// バージョン k を作り直す（段 1〜5。画像は staging には書かない）：バージョン k の文書を読み、全入力の記録（主入力＋固定の素材）で
+/// 入力を読み（アンカー → 台帳の元。[`read`]）、描いて値のダイジェストを記録と照合し、記録のエンコーダ
+/// （`rules.fallback_encoder` なら、なければ今の組の同じ形式のもの）で書く。単一入力の音声は値に組まずに `part` へストリーミングで書き
+/// （M13 段 3。[`rebuild_stream`]）、値は書き終えたあとに照合する（違えば消して Mismatch）。
 fn rebuild(
     engine: &EngineServices,
     ctx: &dyn UnitCx,
@@ -480,16 +481,16 @@ fn rebuild(
     };
     let doc_id = v.doc_id.ok_or_else(|| {
         CoreError::NotFound(format!(
-            "版 {k} のファイル（元）がなく、作り直す文書もありません"
+            "バージョン {k} のファイル（元）がなく、作り直す文書もありません"
         ))
     })?;
     let want = v.value_digest.ok_or_else(|| {
         CoreError::Mismatch(format!(
-            "版 {k} に値のダイジェストの記録がないので、作り直したものを照らせません"
+            "バージョン {k} に値のダイジェストの記録がないので、作り直したものを照合できません"
         ))
     })?;
     if target.inputs.is_empty() {
-        return Err(CoreError::Invalid(format!("版 {k} に入力の記録がありません")).into());
+        return Err(CoreError::Invalid(format!("バージョン {k} に入力の記録がありません")).into());
     }
     let record = v.record()?;
     let bytes = db.read(|c| store::load_doc_bytes(c, doc_id))?;
@@ -497,7 +498,7 @@ fn rebuild(
     let codecs = engine.codecs();
     let graph = runtime
         .bulk(|e| e.load(&bytes))
-        .map_err(|e| from_engine("戻す版の文書を読めません", e))?;
+        .map_err(|e| from_engine("戻すバージョンの文書を読めません", e))?;
     drop(bytes);
     check_doc(&graph)?;
     let original = db
@@ -519,7 +520,7 @@ fn rebuild(
     for inp in &target.inputs {
         let Ok(id_num) = u16::try_from(inp.input) else {
             return Err(CoreError::Invalid(format!(
-                "版 {k} の入力番号 {} が範囲外です",
+                "バージョン {k} の入力番号 {} が範囲外です",
                 inp.input
             ))
             .into());
@@ -527,18 +528,19 @@ fn rebuild(
         let id = InputId(id_num);
         if !seen_ids.insert(id) {
             return Err(CoreError::Invalid(format!(
-                "版 {k} に入力番号 {} が重複しています",
+                "バージョン {k} に入力番号 {} が重複しています",
                 inp.input
             ))
             .into());
         }
-        let rec: RecordedInput = serde_json::from_str(&inp.recorded)
-            .map_err(|e| CoreError::Invalid(format!("版 {k} の入力の記録を読めません: {e}")))?;
+        let rec: RecordedInput = serde_json::from_str(&inp.recorded).map_err(|e| {
+            CoreError::Invalid(format!("バージョン {k} の入力の記録を読めません: {e}"))
+        })?;
         let (path, blob_id) = match inp.role {
             InputRole::Primary => {
                 if rec.source.0 != original.hash {
                     return Err(CoreError::Invalid(format!(
-                        "版 {k} の入力の元が、アイテムの元と違います"
+                        "バージョン {k} の入力の元が、アイテムの元と違います"
                     ))
                     .into());
                 }
@@ -548,17 +550,19 @@ fn rebuild(
             InputRole::Fixed => {
                 let bid = inp.blob_id.ok_or_else(|| {
                     CoreError::Invalid(format!(
-                        "版 {k} の固定素材入力 {} に台帳の参照がありません",
+                        "バージョン {k} の固定素材入力 {} に台帳の参照がありません",
                         inp.input
                     ))
                 })?;
                 let (b_hash, b_ext, _) =
                     db.read(|c| ledger::blob_by_id(c, bid))?.ok_or_else(|| {
-                        CoreError::NotFound(format!("版 {k} の固定素材（台帳 {bid}）がありません"))
+                        CoreError::NotFound(format!(
+                            "バージョン {k} の固定素材（台帳 {bid}）がありません"
+                        ))
                     })?;
                 if b_hash != inp.source_hash || b_hash != rec.source.0 {
                     return Err(CoreError::Invalid(format!(
-                        "版 {k} の固定素材入力 {} のハッシュが台帳と食い違います",
+                        "バージョン {k} の固定素材入力 {} のハッシュが台帳と食い違います",
                         inp.input
                     ))
                     .into());
@@ -567,7 +571,7 @@ fn rebuild(
             }
             InputRole::Selection => {
                 return Err(CoreError::Invalid(format!(
-                    "版 {k} に未対応の選択（Selection）入力があります"
+                    "バージョン {k} に未対応の選択（Selection）入力があります"
                 ))
                 .into());
             }
@@ -593,37 +597,38 @@ fn rebuild(
         });
     }
     if !has_primary {
-        return Err(
-            CoreError::Invalid(format!("版 {k} に主入力（Primary）の記録がありません")).into(),
-        );
+        return Err(CoreError::Invalid(format!(
+            "バージョン {k} に主入力（Primary）の記録がありません"
+        ))
+        .into());
     }
 
     let limits: Limits = runtime.bulk(|e| e.limits().clone());
     let mon = UnitMonitor(ctx);
     let mut warnings: Vec<String> = Vec::new();
-    // 書き手：記録のエンコーダ（版に戻すなら、なければ今の組の同じ形式のもの）
+    // ライター：記録のエンコーダ（バージョンに戻すなら、なければ今の組の同じ形式のもの）
     let (out_format, enc_opts, recorded_encoder) = match &record.encoded {
         Some(s) => (s.format.clone(), s.options.clone(), Some(s.codec.clone())),
         None => (
-            v.format
-                .clone()
-                .ok_or_else(|| CoreError::Invalid(format!("版 {k} に形式の記録がありません")))?,
+            v.format.clone().ok_or_else(|| {
+                CoreError::Invalid(format!("バージョン {k} に形式の記録がありません"))
+            })?,
             json!({}),
             None,
         ),
     };
     let desc = format_by_id(&out_format).ok_or_else(|| {
-        CoreError::Unsupported(format!("版 {k} の形式 {out_format} を知りません"))
+        CoreError::Unsupported(format!("バージョン {k} の形式 {out_format} は未対応です"))
     })?;
     if MediaKind::from(desc.item_kind) != kind {
         return Err(CoreError::Invalid(format!(
-            "版 {k} の形式 {out_format} は、アイテムの種類（{}）と違います",
+            "バージョン {k} の形式 {out_format} は、アイテムの種類（{}）と違います",
             kind.as_str()
         ))
         .into());
     }
 
-    // 音声：単一入力かつ流して書ける書き手（記録の識別子のもの、なければ今の組の同じ形式のもの）なら流して作り直す
+    // 音声：単一入力かつストリーミングで書けるライター（記録の識別子のもの、なければ今の組の同じ形式のもの）なら流して作り直す
     let probe = Shape::Audio {
         rate: 48_000,
         channels: 2,
@@ -661,7 +666,7 @@ fn rebuild(
     }
 
     // 1・2. 全入力（主入力＋固定素材）：形 → 計画 → 予算 → 読む（アンカーが使えなければ元を記録のデコーダで読み直す）
-    progress(0.1, "戻す版の元を読んでいます");
+    progress(0.1, "戻すバージョンの元を読んでいます");
     let read = read::read_multi_inputs(
         ctx,
         &runtime,
@@ -670,14 +675,14 @@ fn rebuild(
         &limits,
         &mon,
         &specs,
-        &format!("版 {k} を作り直せません"),
+        &format!("バージョン {k} を作り直せません"),
         rules.platform,
         &mut warnings,
         |planned, shapes| {
             let plan = runtime
                 .bulk(|e| e.compile(&graph, shapes))
                 .map_err(|issues| {
-                    CoreError::Invalid(format!("版 {k} の文書を描けません：{issues}"))
+                    CoreError::Invalid(format!("バージョン {k} の文書を描けません：{issues}"))
                 })?;
             let out_shape = plan
                 .output_shapes()
@@ -691,13 +696,13 @@ fn rebuild(
                 .cloned();
             if encoder.is_none() && !rules.fallback_encoder {
                 return Err(CoreError::Unsupported(format!(
-                    "版 {k} の記録のエンコーダ {} がこの環境にありません",
+                    "バージョン {k} の記録のエンコーダ {} がこの環境にありません",
                     recorded_encoder.as_deref().unwrap_or("（記録なし）")
                 )));
             }
             if encoder.is_none() && codecs.encoder(&out_format, &out_shape).is_none() {
                 return Err(CoreError::Unsupported(format!(
-                    "版 {k} の結果を {out_format} に書けません"
+                    "バージョン {k} の結果を {out_format} に書けません"
                 )));
             }
             let sink = match &encoder {
@@ -738,7 +743,7 @@ fn rebuild(
         Flow::Stop(end) => return Ok(Flow::Stop(end)),
     };
 
-    // 4. 描いて照らす
+    // 4. 描いて照合する
     progress(0.5, "描き直しています");
     let mut render_inputs = BTreeMap::new();
     let mut prepared_inputs = Vec::with_capacity(decoded_list.len());
@@ -775,12 +780,12 @@ fn rebuild(
     if out.digest != want {
         drop(render_inputs);
         return Err(RebuildFail::Mismatch(format!(
-            "版 {k} を作り直した値が記録と違うので、戻しません（記録 {want}、作り直し {}）",
+            "バージョン {k} を作り直した値が記録と違うので、戻しません（記録 {want}、作り直し {}）",
             out.digest
         )));
     }
     // M26 段 3: M22〜M25 の既存 PSD 展開版との 1 バイト後方互換を守るため、
-    // `record.output_meta_resolved == true` の版にのみ `resolve_save_output_meta` を適用してから符号化する。
+    // `record.output_meta_resolved == true` のバージョンにのみ `resolve_save_output_meta` を適用してから符号化する。
     let resolved_val = if record.output_meta_resolved {
         crate::edit::export_psd::resolve_save_output_meta(
             &graph,
@@ -853,10 +858,10 @@ struct StreamRebuild<'a> {
     codecs: &'a kura_engine::codec::CodecSet,
 }
 
-/// 音声の版 k を流して作り直す（M13 段 3）：入力の記録に合う遅延の入力（アンカー → 元を記録のデコーダで。`rules.platform` が
-/// 偽なら OS のデコーダの作業用のファイルを作らずに Unavailable）を、記録の書き手（なければ今の組の同じ形式のもの）で
-/// `part` へ流して書き、値のダイジェストを記録と照らす（違えば `part` を消して Mismatch）。一時停止で止めるときは、
-/// `rules.retain_work`（版に戻す）なら作業用の PCM を残す印を立てる（再開は初めから。残っているものを使い回す。決定 A3）。
+/// 音声のバージョン k を流して作り直す（M13 段 3）：入力の記録に合う遅延の入力（アンカー → 元を記録のデコーダで。`rules.platform` が
+/// 偽なら OS のデコーダの作業用のファイルを作らずに Unavailable）を、記録のライター（なければ今の組の同じ形式のもの）で
+/// `part` へストリーミングで書き、値のダイジェストを記録と照合する（違えば `part` を消して Mismatch）。一時停止で止めるときは、
+/// `rules.retain_work`（バージョンに戻す）なら作業用の PCM を残すフラグを立てる（再開は初めから。残っているものを使い回す。決定 A3）。
 fn rebuild_stream(s: StreamRebuild<'_>) -> std::result::Result<Flow<Rebuilt>, RebuildFail> {
     let retain = s.rules.retain_work;
     let mut work: Option<WorkHandle> = None;
@@ -909,7 +914,7 @@ fn rebuild_stream_in(
         mon: &mon,
         class: kura_engine::budget::Class::Bulk,
     };
-    // 進捗の重み：入力 1、書く回 × 回の数（記録の書き手、なければ今の組の同じ形式のもの）、R2 の読み直し 0.25。GC の照合
+    // 進捗の重み：入力 1、書く回 × 回の数（記録のライター、なければ今の組の同じ形式のもの）、R2 の読み直し 0.25。GC の照合
     // （rules.progress が偽）は送らない（GC は自分の進捗を送る）
     let probe = Shape::Audio {
         rate: 48_000,
@@ -924,8 +929,8 @@ fn rebuild_stream_in(
     let mut passes =
         stream::Passes::new(&cx, 1.0 + f64::from(planned_rounds) + 0.25, rules.progress);
     let mut warnings: Vec<String> = Vec::new();
-    passes.report(0.0, 0.0, "戻す版の元を読んでいます");
-    // 作業用の PCM は呼び手が持つ（作り直したものと一緒に返し、止める指示を見たら落とす）
+    passes.report(0.0, 0.0, "戻すバージョンの元を読んでいます");
+    // 作業用の PCM は呼び出し側が持つ（作り直したものと一緒に返し、止める指示を見たら落とす）
     let read = stream::read_input(
         &cx,
         anchor,
@@ -933,7 +938,7 @@ fn rebuild_stream_in(
             decoded: &rec.decoded,
             platform: rules.platform,
         },
-        &format!("版 {k} を作り直せません"),
+        &format!("バージョン {k} を作り直せません"),
         &mut warnings,
         &mut passes,
         work,
@@ -949,7 +954,9 @@ fn rebuild_stream_in(
     let shapes = BTreeMap::from([(InputId(0), input.value.shape())]);
     let plan = runtime
         .bulk(|e| e.compile(graph, &shapes))
-        .map_err(|issues| CoreError::Invalid(format!("版 {k} の文書を描けません：{issues}")))?;
+        .map_err(|issues| {
+            CoreError::Invalid(format!("バージョン {k} の文書を描けません：{issues}"))
+        })?;
     let out_shape = plan
         .output_shapes()
         .first()
@@ -962,15 +969,16 @@ fn rebuild_stream_in(
         .cloned();
     if encoder.is_none() && !rules.fallback_encoder {
         return Err(CoreError::Unsupported(format!(
-            "版 {k} の記録のエンコーダ {} がこの環境にありません",
+            "バージョン {k} の記録のエンコーダ {} がこの環境にありません",
             recorded_encoder.as_deref().unwrap_or("（記録なし）")
         ))
         .into());
     }
     if encoder.is_none() && !codecs.encode_streams(&out_format, &out_shape) {
-        return Err(
-            CoreError::Unsupported(format!("版 {k} の結果を {out_format} に書けません")).into(),
-        );
+        return Err(CoreError::Unsupported(format!(
+            "バージョン {k} の結果を {out_format} に書けません"
+        ))
+        .into());
     }
     let sink = match &encoder {
         Some(e) => Sink::Encoder {
@@ -1019,11 +1027,11 @@ fn rebuild_stream_in(
     };
     passes.finish(f64::from(rounds));
     drop(lease);
-    // 値の照らし（書き終えてから分かる。違えばまれなので、書いた分の無駄は受け入れる）
+    // 値の照合（書き終えてから分かる。違えばまれなので、書いた部分の無駄は受け入れる）
     if written.encoded.value_digest != want {
         let _ = std::fs::remove_file(part);
         return Err(RebuildFail::Mismatch(format!(
-            "版 {k} を作り直した値が記録と違うので、戻しません（記録 {want}、作り直し {}）",
+            "バージョン {k} を作り直した値が記録と違うので、戻しません（記録 {want}、作り直し {}）",
             written.encoded.value_digest
         )));
     }
@@ -1072,17 +1080,17 @@ fn rebuild_stream_in(
 /// GC の照合の結果（[`verify_version`]）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
-    /// 作り直したバイト列の生の BLAKE3 が版の出力と同じ（消してよい）。記録の書き手が退いたものなら、作り直した値が記録と
+    /// 作り直したバイト列の生の BLAKE3 がバージョンの出力と同じ（消してよい）。記録のライターが退いたものなら、作り直した値が記録と
     /// 同じ（バイト列は比べない。ADR-224）。
     Match,
     /// 値かバイト列が記録と違う（ファイルを残す：kept）。
     Mismatch(String),
-    /// 今は照らせない：記録のデコーダ・エンコーダがない、OS のデコーダでしか読めない、大きすぎる、読めないなど（消し待ちの
+    /// 今は照合できない：記録のデコーダ・エンコーダがない、OS のデコーダでしか読めない、大きすぎる、読めないなど（削除待ちの
     /// まま次回へ）。
     Defer(String),
 }
 
-/// 猶予中の版 `version` を、版の文書と入力の記録から作り直して照らす（GC。docs/editing.md §14 の安全網 2）。読みは
+/// 猶予中のバージョン `version` を、バージョンの文書と入力の記録から作り直して照合する（GC。docs/editing.md §14 の安全網 2）。読みは
 /// [`read::read_recorded_input`]（アンカー → 元。OS のデコーダは呼ばない）、書くのは記録のエンコーダだけ（ほかで書くと
 /// バイト列を比べられない）。ただし記録のエンコーダが退いたもの（`CodecSet::is_retired_encoder`）なら、今の組の同じ形式の
 /// エンコーダで書き、値の一致だけで Match にする（ADR-224）。予算は一括の予算（`admit_bulk_with`）。止める指示（一時停止・
@@ -1114,8 +1122,8 @@ pub(crate) fn verify_version(
         version: version.clone(),
         inputs,
     };
-    // 記録の書き手が退いたもの（`codec::RETIRED_ENCODERS`。このビルドにない）なら、値だけで照らす：今の組の同じ形式の
-    // 書き手で書き、バイト列は比べない（作り直しは値を記録と照らしてから書く。ADR-224）
+    // 記録のライターが退いたもの（`codec::RETIRED_ENCODERS`。このビルドにない）なら、値だけで照合する：今の組の同じ形式の
+    // ライターで書き、バイト列は比べない（作り直しは値を記録と照合してから書く。ADR-224）
     let retired = version
         .record()
         .ok()
@@ -1127,7 +1135,7 @@ pub(crate) fn verify_version(
         progress: false,
         retain_work: false,
     };
-    // 音声の作り直しはここへ流して書く（照らしたら消す）
+    // 音声の作り直しはここへストリーミングで書く（照合したら消す）
     let layout = ctx.library().layout();
     if let Err(e) = std::fs::create_dir_all(layout.staging_dir()) {
         return Ok(Flow::Go(Verdict::Defer(e.to_string())));
@@ -1145,7 +1153,7 @@ pub(crate) fn verify_version(
                     Verdict::Match
                 } else {
                     Verdict::Mismatch(format!(
-                        "版 {} を作り直したファイルのバイト列が、記録と違います（値は同じです）",
+                        "バージョン {} を作り直したファイルのバイト列が、記録と違います（値は同じです）",
                         version.version
                     ))
                 }
@@ -1157,8 +1165,8 @@ pub(crate) fn verify_version(
     ))
 }
 
-/// トランザクション 2（版に戻す）：土台を確かめ直し、別のアイテムの今と同じ中身でないことを確かめ、アイテムを版 k の列に戻し
-/// （同じ中身なら日時だけ）、前の頭を手放し、戻した版と写した入力を書き、下書きを片付け、自分の予告を消して結果を書く。
+/// トランザクション 2（バージョンに戻す）：土台を再確認し、別のアイテムの今と同じ内容でないことを確認し、アイテムをバージョン k の列に戻し
+/// （同じ内容なら日時だけ）、前のヘッドを手放し、戻したバージョンとコピーした入力を書き、下書きを片付け、自分の予告を消して結果を書く。
 pub(super) fn commit_revert(
     tx: &Connection,
     o: &Out,
@@ -1179,10 +1187,10 @@ pub(super) fn commit_revert(
         .optional()?;
     if let Some(other) = other {
         return Err(CoreError::Conflict(format!(
-            "戻した結果が、別のアイテム（{other}）の今と同じ中身になります"
+            "戻した結果が、別のアイテム（{other}）の今と同じ内容になります"
         )));
     }
-    // 戻す中身の台帳の行（使い直すなら、もうある。作り直したものはここで載せる。items のトリガと同じ食い違いの確かめ）
+    // 戻す内容の台帳の行（使い直すなら、もうある。作り直したものはここで載せる。items のトリガと同じ食い違いの確認）
     let size = u64::try_from(o.size)
         .map_err(|_| CoreError::Invalid(format!("出力の大きさが負です: {}", o.size)))?;
     let blob = ledger::register(tx, &o.hash, &o.ext, size, now)?;
@@ -1220,7 +1228,7 @@ pub(super) fn commit_revert(
         }
     }
     let original = versions::get(tx, id, 0)?
-        .ok_or_else(|| CoreError::NotFound(format!("アイテム {id} の版 0")))?;
+        .ok_or_else(|| CoreError::NotFound(format!("アイテム {id} のバージョン 0")))?;
     versions::supersede_head(tx, id, head.version, &o.hash, &original.output_hash, now)?;
     let version = head.version + 1;
     let rebuilt = !o.reused_file;
@@ -1333,7 +1341,7 @@ mod tests {
         }
     }
 
-    /// 戻した版のアイテムの mime・codec_info：同じ中身なら版の記録、拡張子が違えば mime は拡張子、中身が違えば codec_info は空。
+    /// 戻したバージョンのアイテムの mime・codec_info：同じ内容ならバージョンの記録、拡張子が違えば mime は拡張子、内容が違えば codec_info は空。
     #[test]
     fn media_record_keeps_the_recorded_values_only_for_the_same_contents() {
         let v = Version {

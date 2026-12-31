@@ -1,4 +1,4 @@
-//! 一覧（ID 先取り）と、見えている分の詳細、アイテムの編集とゴミ箱。
+//! 一覧（ID 先取り）と、表示範囲の詳細、アイテムの編集とゴミ箱。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -91,7 +91,7 @@ pub async fn items_query_ids(
     Ok(Response::new(bytes))
 }
 
-/// 見えている分の詳細（最大 200 件、渡した順）。
+/// 表示範囲の詳細（最大 200 件、渡した順）。
 #[tauri::command]
 #[specta::specta]
 pub async fn items_get(
@@ -102,7 +102,7 @@ pub async fn items_get(
     blocking(move || {
         let items = session.library().db().read(|conn| summaries(conn, &ids))?;
         if FIRST_GET.swap(false, Ordering::Relaxed) {
-            // upgraded：この起動で DB を新しい版にした（更新後の初回。NFR-01 の外として分けて記録する）
+            // upgraded：この起動で DB を新しいバージョンにした（更新後の初回。NFR-01 の外として分けて記録する）
             let migration = session.library().migration();
             tracing::info!(
                 items = items.len(),

@@ -7,7 +7,7 @@
 //!
 //! 入力の並び：
 //! - 先頭 12 バイト（[`M22ArgsHead`]）：検査種別（[`M22Case`]）・`base`/`top` 各 9 画素形式・幅/高さ（1〜24 px、
-//!   および `flags & 4` で複数タイル角境界 `260×260`）・絵柄・種・切り出し矩形・フラグ・マスク種別・予備バイト。
+//!   および `flags & 4` で複数タイル角境界 `260×260`）・絵柄・シード・切り出し矩形・フラグ・マスク種別・予備バイト。
 //! - 残り：本文が `{` で始まれば引数の JSON テキストそのもの、そうでなければ構造化バイト列から JSON／メタデータ／
 //!   複数更新を組み立てる。
 
@@ -164,7 +164,7 @@ pub struct M22ArgsHead {
 }
 
 impl M22ArgsHead {
-    /// 先頭 12 バイトから読む（短い分は 0）。
+    /// 先頭 12 バイトから読む（足りないバイトは 0）。
     pub fn read(data: &[u8]) -> Self {
         let g = |i: usize| data.get(i).copied().unwrap_or(0);
         Self {
@@ -1429,7 +1429,7 @@ fn run_set_multi_params_case(head: &M22ArgsHead, body: &[u8]) -> Result<M22Outco
             ],
             MultiExpect::Normal,
         ),
-        // 2: 空 updates（noop・履歴を積まず非 dirty）
+        // 2: 空 updates（noop・履歴を追加せず非 dirty）
         2 => (Vec::new(), MultiExpect::Noop),
         // 3: 同一 (node, key) 重複（セッション即時拒否・無汚染）
         3 => (
@@ -1626,7 +1626,7 @@ pub fn fuzz_m22_args(data: &[u8]) -> Result<(), String> {
 }
 
 /// 全 4 系統（全 20 合成モード × 3 `composite` × 全 9 形式・`Op::migrate(1)`・スキーマ 5 `NodeMeta`・
-/// `Edit::SetMultiParams`・`260×260` 複数タイル角境界・`AtMost` 曖昧拒否）を網羅する種を返す。
+/// `Edit::SetMultiParams`・`260×260` 複数タイル角境界・`AtMost` 曖昧拒否）を網羅するシードを返す。
 pub fn m22_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
     let mut seeds = Vec::new();
     let push_json = |seeds: &mut Vec<Vec<u8>>, head: M22ArgsHead, j: &serde_json::Value| {
@@ -1746,7 +1746,7 @@ pub fn m22_args_seeds() -> Result<Vec<Vec<u8>>, EngineError> {
         },
         &serde_json::json!({ "mode": "normal", "opacity": 1.0, "offset": { "x": 0, "y": 0 }, "composite": "over" }),
     );
-    // 構造化バイナリ種（layer.blend v2）
+    // 構造化バイナリシード（layer.blend v2）
     push_raw(
         &mut seeds,
         M22ArgsHead {

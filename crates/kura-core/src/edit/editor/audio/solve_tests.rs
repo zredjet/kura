@@ -1,5 +1,5 @@
-//! 長い音声の流し解き（A19〜A25。M17 段 3。docs/editing.md §18.3）：重い手（流し解きの推定が 25 ms を超えるか、出力が
-//! 32 MiB を超える）は錠の中で解かず、裏の仕事の区切りで進め、その間は最後に公開した rev の計画で描き続ける。解き終えたら
+//! 長い音声のストリーミング求解（A19〜A25。M17 段 3。docs/editing.md §18.3）：重い編集操作（ストリーミング求解の推定が 25 ms を超えるか、出力が
+//! 32 MiB を超える）はロックの中で解かず、バックグラウンド処理の区切りで進め、その間は最後に公開した rev の計画で描き続ける。解き終えたら
 //! 新しい rev を公開する。値はどちらも全体の描画と同じ。
 
 use kura_engine::Graph;
@@ -12,7 +12,7 @@ use super::handles::{Handle, HandleMode};
 use super::session_tests::*;
 use crate::edit::editor::{AudioViewport, CommitMode, Edit, Step, Viewport};
 
-/// 区間 `spans` を描く要求（裏の仕事は `work`、操作中は `interacting`）。
+/// 区間 `spans` を描く要求（バックグラウンド処理は `work`、操作中は `interacting`）。
 fn vp(spans: &[(u64, u64)], work: bool, interacting: bool) -> Viewport {
     Viewport::Audio(AudioViewport {
         spans: spans.to_vec(),
@@ -22,7 +22,7 @@ fn vp(spans: &[(u64, u64)], work: bool, interacting: bool) -> Viewport {
     })
 }
 
-/// 次の裏の仕事の区切りを、時間ではなくチャンクの数 `n` で区切る。
+/// 次のバックグラウンド処理の区切りを、時間ではなくチャンクの数 `n` で区切る。
 fn script(env: &Env, s: &str, n: u64) {
     env.editor(s)
         .lock_state()
@@ -39,7 +39,7 @@ fn eq(gain: f64) -> serde_json::Value {
     json!({ "bands": [{ "type": "bell", "freq": 1000.0, "gainDb": gain, "q": 1.2 }], "phase": "minimum", "gainDb": 0.0 })
 }
 
-/// 段の多い EQ（96 dB/oct のカット 6 本 ＝ 48 段。短い音声でも流し解きの推定が境を超える）。
+/// 段の多い EQ（96 dB/oct のカット 6 本 ＝ 48 段。短い音声でもストリーミング求解の推定が境を超える）。
 fn heavy_eq(gain: f64) -> serde_json::Value {
     let mut bands: Vec<serde_json::Value> = (0..6)
         .map(|i| json!({ "type": "lowCut", "freq": 30.0 + f64::from(i), "slope": 96 }))
@@ -67,7 +67,7 @@ fn same_as(env: &Env, s: &str, rev: u64, a: u64, b: u64, want: &kura_engine::val
     }
 }
 
-/// 頭の文書の計画で、`n` 段の区切りで仕事を終えるまで `work: true` を頼む（区切りの数を返す）。
+/// ヘッドの文書の計画で、`n` 段の区切りで処理を終えるまで `work: true` を要求する（区切りの数を返す）。
 fn work_until_solved(env: &Env, s: &str, spans: &[(u64, u64)], n: u64) -> (usize, AudioOut) {
     let mut last = 0.0;
     for calls in 1..=500 {
@@ -76,8 +76,8 @@ fn work_until_solved(env: &Env, s: &str, spans: &[(u64, u64)], n: u64) -> (usize
         let info = shown_audio(&out.view).clone();
         match info.solving {
             Some(p) => {
-                assert!(p >= last, "進みが戻った：{p} < {last}");
-                assert!(info.work, "解いている間は裏の仕事がある");
+                assert!(p >= last, "進捗が戻った：{p} < {last}");
+                assert!(info.work, "解いている間はバックグラウンド処理がある");
                 assert!(info.rev < out.status.rev, "古い rev の表示");
                 last = p;
             }
@@ -95,7 +95,7 @@ fn work_until_solved(env: &Env, s: &str, spans: &[(u64, u64)], n: u64) -> (usize
     panic!("解き終わらない");
 }
 
-/// 応えの頭の rev と表示。
+/// 応答のヘッドの rev と表示。
 struct AudioOut {
     head: u64,
     info: crate::edit::editor::AudioViewInfo,
@@ -110,7 +110,7 @@ fn graph(gain_db: f64, eq_params: serde_json::Value) -> Graph {
     g
 }
 
-/// A19：長い音声で状態の表を解き直す手は、錠の中で解かずに古い rev の表示を返し（値は前の計画の描画）、裏の仕事の区切り
+/// A19：長い音声で状態の表を解き直す編集操作は、ロックの中で解かずに古い rev の表示を返し（値は前の計画の描画）、バックグラウンド処理の区切り
 /// （チャンクの数）で進めて解き終えると、新しい rev の表示（全体の描画と同じ）になる。先読みの区間も古い計画で描く。
 #[test]
 fn heavy_steps_draw_the_held_plan_until_solved() {
@@ -120,7 +120,7 @@ fn heavy_steps_draw_the_held_plan_until_solved() {
     let id = add_audio(&env.lib, &bytes, "wav");
     let view = [(70 * C, 72 * C)];
     let s = env.open_with(id, vp(&view, false, false)).session.clone();
-    // gain だけ（流し解きのない計画）：手の中で描く
+    // gain だけ（ストリーミング求解のない計画）：編集操作の中で描く
     let out = env.step(
         &s,
         vec![add(0, "audio.gain", json!({ "db": -2.0 }))],
@@ -155,7 +155,7 @@ fn heavy_steps_draw_the_held_plan_until_solved() {
     // 区切りで進めて解き終える（151 チャンクを 40 ずつ）
     let (calls, done) = work_until_solved(&env, &s, &view, 40);
     assert!((4..=6).contains(&calls), "区切り {calls}");
-    assert_eq!(done.info.rev, done.head, "解き終えたら頭の rev");
+    assert_eq!(done.info.rev, done.head, "解き終えたらヘッドの rev");
     assert!(
         !matches!(&done.info.changed, ChangedSpans::Spans(v) if v.is_empty()),
         "前の表示から変わった区間"
@@ -164,8 +164,8 @@ fn heavy_steps_draw_the_held_plan_until_solved() {
     same_as(&env, &s, done.info.rev, 70 * C, 72 * C, &want);
 }
 
-/// A20：仕事は要る結果の鍵の列で見分ける：下流の手（EQ の後ろの gain）では進みが残り、EQ の引数を変えると最初からになる
-/// （最新の手だけ）。操作中（ドラッグ中）でも `work: true` なら進む。
+/// A20：処理は要る結果のキーの列で見分ける：下流の編集操作（EQ の後ろの gain）では進捗が残り、EQ の引数を変えると最初からになる
+/// （最新の編集操作だけ）。操作中（ドラッグ中）でも `work: true` なら進む。
 #[test]
 fn the_job_follows_the_needed_tables() {
     let env = Env::new();
@@ -183,7 +183,7 @@ fn the_job_follows_the_needed_tables() {
     let out = env.step(&s, Vec::new(), &vp(&view, true, true));
     let p1 = shown_audio(&out.view).solving.unwrap();
     assert!(p1 > 0.15 && p1 < 0.25, "操作中でも進む：{p1}");
-    // 下流の gain：進みが残る
+    // 下流の gain：進捗が残る
     let out = env.step(
         &s,
         vec![add(1, "audio.gain", json!({ "db": -1.0 }))],
@@ -208,7 +208,7 @@ fn the_job_follows_the_needed_tables() {
     );
 }
 
-/// A21：解いている間は、ゼロ交差・計り・波形の段が錠の中で表を解かない（ゼロ交差は表示の rev の計画で読み、計りは予約だけ）。
+/// A21：解いている間は、ゼロ交差・計測・波形のレベルがロックの中で表を解かない（ゼロ交差は表示の rev の計画で読み、計測は予約だけ）。
 /// 取り消しで前の計画に戻ると、表がキャッシュに残っていれば今の計画ですぐ描く。
 #[test]
 fn queries_do_not_solve_while_solving() {
@@ -239,7 +239,7 @@ fn queries_do_not_solve_while_solving() {
     assert_eq!(
         solves_in_cache(&env, &s),
         solved_before,
-        "表を錠の中で解いた"
+        "表をロックの中で解いた"
     );
     // 取り消し：前の計画の表はキャッシュに戻してあるので、今の計画ですぐ描く
     let out = env.step(&s, vec![Step::Undo], &vp(&view, false, false));
@@ -248,7 +248,7 @@ fn queries_do_not_solve_while_solving() {
     assert_eq!(info.rev, solved_rev);
 }
 
-/// キャッシュが解いた解析の数（`analysis_solved`。流し解き・値に当てた解析）。
+/// キャッシュが解いた解析の数（`analysis_solved`。ストリーミング求解・値に適用した解析）。
 fn solves_in_cache(env: &Env, s: &str) -> u64 {
     env.editor(s)
         .lock_state()
@@ -259,8 +259,8 @@ fn solves_in_cache(env: &Env, s: &str) -> u64 {
         .analysis_solved
 }
 
-/// A22：境の内（短い音声で推定が 25 ms 以下）は今までどおり手の中で解いて新しい rev を返す。短い音声でも推定が境を
-/// 超えれば（48 段）裏の仕事になり、計りはその場で計らずに予約する。
+/// A22：境の内（短い音声で推定が 25 ms 以下）は今までどおり編集操作の中で解いて新しい rev を返す。短い音声でも推定が境を
+/// 超えれば（48 段）バックグラウンド処理になり、計測はその場で計測せずに予約する。
 #[test]
 fn the_boundary_decides_by_the_estimate() {
     let env = Env::new();
@@ -302,8 +302,8 @@ fn the_boundary_decides_by_the_estimate() {
     same_as(&env, &s, rev, 0, frames, &rendered(&bytes, "wav", &g));
 }
 
-/// A23：表示が古い間、ハンドルを写す時間の写しの列が表示した計画と違う手（EQ の上流の trim の道具で対象を外した直後）は
-/// 断り、解き終えれば通る。写しが同じ手（EQ の後ろのフェード）は通る。
+/// A23：表示が古い間、ハンドルを写像する時間の写像の列が表示した計画と違う編集操作（EQ の上流の trim のツールで対象を外した直後）は
+/// 拒否し、解き終えれば通る。写像が同じ編集操作（EQ の後ろのフェード）は通る。
 #[test]
 fn handles_wait_while_the_time_map_differs() {
     let env = Env::new();
@@ -326,7 +326,7 @@ fn handles_wait_while_the_time_map_differs() {
         &vp(&view, false, false),
     );
     work_until_solved(&env, &s, &view, 200);
-    // 写しが同じ手：通る（表は変わらないので解き直しもない）
+    // 写像が同じ編集操作：通る（表は変わらないので解き直しもない）
     let out = env.step(
         &s,
         vec![Step::Handle {
@@ -337,7 +337,7 @@ fn handles_wait_while_the_time_map_differs() {
         &vp(&view, false, false),
     );
     assert!(out.rejected.is_none(), "{:?}", out.rejected);
-    // trim の道具を開く（対象を仮に外す）：EQ の入力が変わるので解き直し（表示は古い）
+    // trim のツールを開く（対象を仮に外す）：EQ の入力が変わるので解き直し（表示は古い）
     let out = env.step(
         &s,
         vec![Step::Preview {
@@ -358,7 +358,7 @@ fn handles_wait_while_the_time_map_differs() {
         mode: HandleMode::Preview,
     };
     let out = env.step(&s, vec![trim()], &vp(&view, false, false));
-    let r = out.rejected.expect("断るはず");
+    let r = out.rejected.expect("拒否するはず");
     assert!(
         r.problem.message.contains("変更を反映しています"),
         "{}",
@@ -369,7 +369,7 @@ fn handles_wait_while_the_time_map_differs() {
     assert!(out.rejected.is_none(), "{:?}", out.rejected);
 }
 
-/// A24：正規化の手前を動かす手も同じ道に乗る（申告した解析なら何でも）。
+/// A24：正規化の手前を動かす編集操作も同じ経路に乗る（申告した解析なら何でも）。
 #[test]
 fn normalize_rides_the_same_path() {
     let env = Env::new();
@@ -420,7 +420,7 @@ fn normalize_rides_the_same_path() {
     );
 }
 
-/// A25：閉じると、仕事・握った表・取り置きがすべて戻る。
+/// A25：閉じると、処理・保持した表・予約枠がすべて戻る。
 #[test]
 fn closing_drops_the_job_and_the_held_tables() {
     let env = Env::new();
@@ -443,8 +443,8 @@ fn closing_drops_the_job_and_the_held_tables() {
     assert_eq!(u.reserved, 0);
 }
 
-/// 見直しの直し：中止・予算の断りのほかの誤り（源が途中から読めない）が続いたら、仕事を捨てて錠の中で解く道で描き、誤りを
-/// 表示の失敗として知らせる（「変更を反映しています」のままにしない）。同じ鍵の列の間は戻らない。
+/// 見直しの修正：中止・予算の拒否のほかのエラー（ソースが途中から読めない）が続いたら、処理を捨ててロックの中で解く経路で描き、エラーを
+/// 表示の失敗として通知する（「変更を反映しています」のままにしない）。同じキーの列の間は戻らない。
 #[test]
 fn persistent_errors_fall_back_and_report() {
     let env = Env::new();
@@ -458,7 +458,7 @@ fn persistent_errors_fall_back_and_report() {
         vec![add(0, "audio.gain", json!({ "db": -1.0 }))],
         &vp(&view, false, false),
     );
-    // 開いたあとで元のファイルを半分に切る（遅延の源は 60 チャンクから先を読めない）
+    // 開いたあとで元のファイルを半分に切る（遅延のソースは 60 チャンクから先を読めない）
     let hash = *blake3::hash(&bytes).as_bytes();
     let path = env.lib.layout().content_path(&hash, "wav");
     let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
@@ -485,8 +485,8 @@ fn persistent_errors_fall_back_and_report() {
             other => panic!("{other:?}"),
         }
     }
-    assert!(failed, "誤りを知らせない");
-    // 同じ鍵の列の間は裏の仕事に戻らない（錠の中で解いて、また失敗を知らせる）
+    assert!(failed, "エラーを通知しない");
+    // 同じキーの列の間はバックグラウンド処理に戻らない（ロックの中で解いて、また失敗を通知する）
     let out = env.step(&s, Vec::new(), &vp(&view, false, false));
     assert!(matches!(
         out.view,
@@ -494,8 +494,8 @@ fn persistent_errors_fall_back_and_report() {
     ));
 }
 
-/// 見直しの直し：仕事が解いた上流の結果がキャッシュから消えても（保存の駐車の `clear` など）、解き終えた区切りで今の計画を
-/// 描くときに錠の中で解き直さない（解けた結果を入れ直す）。
+/// 見直しの修正：処理が解いた上流の結果がキャッシュから消えても（保存の待機の `clear` など）、解き終えた区切りで今の計画を
+/// 描くときにロックの中で解き直さない（解けた結果を入れ直す）。
 #[test]
 fn solved_tables_survive_a_cleared_cache() {
     let env = Env::new();
@@ -509,7 +509,7 @@ fn solved_tables_survive_a_cleared_cache() {
         vec![add(0, "audio.gain", json!({ "db": -1.0 }))],
         &vp(&view, false, false),
     );
-    // 正規化（上流の仕事）と EQ（下流の仕事）を足す
+    // 正規化（上流の処理）と EQ（下流の処理）を足す
     env.step(
         &s,
         vec![
@@ -522,11 +522,11 @@ fn solved_tables_survive_a_cleared_cache() {
         ],
         &vp(&view, false, false),
     );
-    // 上流の仕事を解き終えるまで進める（151 チャンク。下流の仕事に入る）
+    // 上流の処理を解き終えるまで進める（151 チャンク。下流の処理に入る）
     script(&env, &s, 160);
     let out = env.step(&s, Vec::new(), &vp(&view, true, false));
     assert!(shown_audio(&out.view).solving.unwrap() > 0.5);
-    // キャッシュを空にする（駐車と同じ：入力と握る結果は入れ直す）
+    // キャッシュを空にする（待機と同じ：入力と保持する結果は入れ直す）
     {
         let editor = env.editor(&s);
         let mut guard = editor.lock_state();
@@ -565,13 +565,13 @@ fn solved_tables_survive_a_cleared_cache() {
     );
 }
 
-/// 直線位相のベル 1 つ（8 kHz で 20 Hz・Q 10 は帯域 2 Hz・65,537 タップ。核の重さはモノラルで 20.8 ns / フレーム、設計は 13 ms）。
+/// 直線位相のベル 1 つ（8 kHz で 20 Hz・Q 10 は帯域 2 Hz・65,537 タップ。カーネルの重さはモノラルで 20.8 ns / フレーム、設計は 13 ms）。
 fn linear_eq(gain: f64) -> serde_json::Value {
     json!({ "bands": [{ "type": "bell", "freq": 20.0, "gainDb": gain, "q": 10.0 }], "phase": "linear", "gainDb": 0.0 })
 }
 
-/// A26（M17 段 7）：重い核（直線位相）の手は、表示の範囲を描く推定が 25 ms を超えると、操作中の手の頼みだけ握る計画で描く
-/// （古い rev・`solving`）。裏の仕事の頼み（操作中でも）と手が止まった頼みは今の計画で描き、操作中でない手・推定の小さい
+/// A26（M17 段 7）：重いカーネル（直線位相）の編集操作は、表示の範囲を描く推定が 25 ms を超えると、操作中の編集操作の要求だけ保持用の計画で描く
+/// （古い rev・`solving`）。バックグラウンドの要求（操作中でも）と操作が止まった要求は今の計画で描き、操作中でない編集操作・推定の小さい
 /// 範囲はその場で描く。
 #[test]
 fn heavy_kernels_hold_only_while_interacting() {
@@ -582,7 +582,7 @@ fn heavy_kernels_hold_only_while_interacting() {
     // 20 チャンク × 20.8 ns ≈ 27 ms（境を超える）
     let view = [(10 * C, 30 * C)];
     let s = env.open_with(id, vp(&view, false, false)).session.clone();
-    // 操作中でない手：その場で描く
+    // 操作中でない編集操作：その場で描く
     let out = env.step(
         &s,
         vec![add(0, "audio.eq", linear_eq(4.0))],
@@ -591,7 +591,7 @@ fn heavy_kernels_hold_only_while_interacting() {
     let info = shown_audio(&out.view);
     assert_eq!((info.rev, info.solving), (out.status.rev, None));
     let first = info.rev;
-    // 操作中の手：握る計画（前の rev）
+    // 操作中の編集操作：保持用の計画（前の rev）
     let out = env.step(&s, vec![set(1, linear_eq(5.0))], &vp(&view, false, true));
     let info = shown_audio(&out.view);
     assert_eq!(info.rev, first);
@@ -599,12 +599,12 @@ fn heavy_kernels_hold_only_while_interacting() {
     assert_eq!(info.solving, Some(0.0));
     assert!(info.work);
     assert_eq!(info.valid, view.to_vec());
-    // 操作中の裏の仕事の頼み（止まって 150 ms）：今の計画
+    // 操作中のバックグラウンドの要求（止まって 150 ms）：今の計画
     let out = env.step(&s, Vec::new(), &vp(&view, true, true));
     let info = shown_audio(&out.view);
     assert_eq!((info.rev, info.solving), (out.status.rev, None));
     let second = info.rev;
-    // もう 1 手（操作中）は握る計画、手が止まった頼みは今の計画
+    // もう 1 操作（操作中）は保持用の計画、操作が止まった要求は今の計画
     let out = env.step(&s, vec![set(1, linear_eq(6.0))], &vp(&view, false, true));
     assert_eq!(shown_audio(&out.view).rev, second);
     let out = env.step(&s, Vec::new(), &vp(&view, false, false));

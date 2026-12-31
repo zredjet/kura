@@ -240,7 +240,7 @@ impl Op for Rotate90 {
         ]
     }
 
-    // 段 10：範囲（回転の逆写し）と範囲の描画
+    // 段 10：範囲（回転の逆写像）と範囲の描画
     const REGION: bool = true;
 
     fn reach(p: &Rotate90Params, inputs: &[Shape]) -> Reach {
@@ -283,7 +283,7 @@ impl Op for Rotate90 {
         })())
     }
 
-    // 段 10：プレビューの段（引数はそのまま）
+    // 段 10：プレビューのレベル（引数はそのまま）
     fn preview(_p: &Rotate90Params) -> Preview {
         Preview::Scaled
     }
@@ -294,7 +294,7 @@ mod tests {
     use super::*;
     use crate::monitor::NoMonitor;
 
-    /// 3×2 の画像で、各向きの結果を手で書いた期待値と照らす（EXIF の向きの 6・8・3 と同じ）。
+    /// 3×2 の画像で、各向きの結果を手動で書いた期待値と照合する（EXIF の向きの 6・8・3 と同じ）。
     #[test]
     fn small_image_by_hand() {
         let px = Raster::from_rows(3, 2, PixelFormat::Gray8, None, &[0, 1, 2, 3, 4, 5]).unwrap();
@@ -307,7 +307,7 @@ mod tests {
             let out = rotate_raster(&px, turn, &NoMonitor).unwrap();
             assert_eq!((out.width(), out.height()), size, "{turn:?}");
             assert_eq!(out.to_rows().unwrap(), want, "{turn:?}");
-            // EXIF の向きを当てる関数と同じ結果
+            // EXIF の向きを適用する関数と同じ結果
             let o = match turn {
                 Turn::Cw => 6,
                 Turn::Ccw => 8,
@@ -320,7 +320,7 @@ mod tests {
         }
     }
 
-    /// タイルの境目をまたぐ大きさで、EXIF の向きの関数（画素ごとに写すもの）と一致する。
+    /// タイルの境目をまたぐ大きさで、EXIF の向きの関数（画素ごとにコピーするもの）と一致する。
     #[test]
     fn matches_orientation_across_tiles() {
         let Value::Image(img) = InputGen::Noise {

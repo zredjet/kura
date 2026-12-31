@@ -1,4 +1,4 @@
-/* パケットのファイル（oracle_enc の出力、README の形式）を Ogg に包む。デコーダで読むための道具。
+/* パケットのファイル（oracle_enc の出力、README の形式）を Ogg に包む。デコーダで読むためのツール。
    使い方: pkt2ogg in.pkt out.ogg [serial] [--first-alone] [--last-alone]（serial の既定は 1）
    ページの切り方は libogg のまま：ident だけの最初のページ、comment と setup で 1 ページ（flush）、
    音声は ogg_stream_pageout（4,096 バイトを超えて 4 パケット以上など）、最後に flush。

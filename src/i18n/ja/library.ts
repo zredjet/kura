@@ -69,7 +69,7 @@ export const jaLibrary = {
     granularity: '単位',
     file: 'ファイル',
     unit: 'ユニット',
-    hintFile: 'ファイルを 1 つずつ並べて再生します。ユニットやフォルダは中身を展開して並べます。',
+    hintFile: 'ファイルを 1 つずつ並べて再生します。ユニットやフォルダは内容を展開して並べます。',
     hintUnit:
       'ユニット（まとまり）ごとに並べ、シャッフルしてもユニットの中は順番どおりに再生します。',
     confirm: '作成',
@@ -189,7 +189,7 @@ export const jaLibrary = {
       `${n} ファイル · ${kinds} · ${duration}`,
     expand: (name: string) => `「${name}」の中を見る`,
     collapse: (name: string) => `「${name}」を閉じる`,
-    listLabel: 'プレイリストの中身',
+    listLabel: 'プレイリストの内容',
     entryMenu: {
       label: '項目の操作',
       playFrom: 'ここから再生',
@@ -308,7 +308,7 @@ export const jaLibrary = {
     trash: 'ゴミ箱に入れる',
     restore: '元に戻す',
     edit: '編集…',
-    applyRecipe: 'レシピを当てる',
+    applyRecipe: 'レシピを適用する',
   },
   group: {
     title: 'ユニットにまとめる',
@@ -346,7 +346,7 @@ export const jaLibrary = {
       smartHint: 'サイドバーのスマートフォルダを右クリックして、条件を変えられます',
       project: 'このプロジェクトで使っている素材はまだありません',
       projectHint:
-        '素材をドラッグして持ち出すか、プロジェクトの中へ書き出すと、照らし直して記録します',
+        '素材をドラッグして持ち出すか、プロジェクトの中へ書き出すと、再照合して記録します',
       filtered: '検索の条件に合う項目はありません',
       filteredHint: '条件を外すと、この一覧のすべてが出ます',
       /** 解析で決まるフィールド（透過・ループなど）を使っていて、解析がまだのものがあるとき（design.md §3.1）。 */
@@ -385,19 +385,19 @@ export const jaLibrary = {
     downloaded: 'ダウンロードしたもの',
     captured: 'キャプチャしたもの',
   },
-  /** 素材の表示（M11。design.md §3.1・§4）：タイルの印・「ドット絵として表示」のメニュー・キャッシュの容量。 */
+  /** 素材の表示（M11。design.md §3.1・§4）：タイルのマーク・「ドット絵として表示」のメニュー・キャッシュの容量。 */
   mediaView: {
-    /** アニメの画像のタイルの印（「8 コマ」）。 */
+    /** アニメの画像のタイルのマーク（「8 コマ」）。 */
     frames: (n: string) => `${n} コマ`,
-    /** コマの数が分からないアニメ（大きさの分からない格子）の印の説明。 */
+    /** コマの数が分からないアニメ（大きさの分からない格子）のマークの説明。 */
     animated: 'アニメ',
-    /** ループ点のある音声（タイルの印の説明・読み上げ）。 */
+    /** ループ点のある音声（タイルのマークの説明・読み上げ）。 */
     loop: 'ループあり',
     pixelArt: 'ドット絵として表示',
     pixelArtAuto: '自動',
     pixelArtYes: 'はい',
     pixelArtNo: 'いいえ',
-    /** 設定の「容量」の、中身から作ったキャッシュの行。 */
+    /** 設定の「容量」の、内容から作ったキャッシュの行。 */
     cacheThumbs: 'サムネイル',
     cachePeaks: '波形',
     cacheAnim: 'アニメ',
@@ -450,11 +450,11 @@ export const jaLibrary = {
     none: '—',
     analyzing: '解析しています…',
     analysisFailed: (reason: string) => `解析できませんでした（${reason}）`,
-    /** media_facts.error_code ごとの理由（bindings の ANALYSIS_ERROR_CODES と 1 つずつ。describe.test.ts が照らす）。 */
+    /** media_facts.error_code ごとの理由（bindings の ANALYSIS_ERROR_CODES と 1 つずつ。describe.test.ts が照合する）。 */
     failureReasons: {
       unsupported: 'この形式は読めません',
       too_large: '大きすぎます',
-      decode: '中身を読めません',
+      decode: '内容を読めません',
       crashed: '読んでいる途中でアプリが終了しました',
     } as Record<string, string>,
     failureUnknown: '理由が分かりません',
@@ -498,15 +498,15 @@ export const jaLibrary = {
     loudness: 'ラウドネス',
     loudnessValue: (lufs: string) => `${lufs} LUFS`,
     loudnessWithRange: (lufs: string, lra: string) => `${lufs} LUFS（LRA ${lra} LU）`,
-    /** 積分ラウドネスを計れなかった理由（loudness_reason）。 */
+    /** 積分ラウドネスを計測できなかった理由（loudness_reason）。 */
     loudnessReasons: {
-      tooShort: '短くて計れません',
-      silent: '無音で計れません',
-      belowGate: '音が小さすぎて計れません',
-      lowRate: 'レートが低くて計れません',
-      nonFinite: '壊れた値があって計れません',
+      tooShort: '短くて計測できません',
+      silent: '無音で計測できません',
+      belowGate: '音が小さすぎて計測できません',
+      lowRate: 'レートが低くて計測できません',
+      nonFinite: '壊れた値があって計測できません',
     } as Record<string, string>,
-    loudnessUnknown: '計れません',
+    loudnessUnknown: '計測できません',
     peak: 'ピーク',
     peakValue: (db: string) => `${db} dBTP`,
     loop: 'ループ',
@@ -531,8 +531,8 @@ export const jaLibrary = {
     // フォント
     family: '書体名',
     style: 'スタイル',
-    glyphs: '字の数',
-    glyphsValue: (n: string) => `${n} 字`,
+    glyphs: '文字数',
+    glyphsValue: (n: string) => `${n} 文字`,
     fontFormat: '形式',
     fontFormats: {
       ttf: 'TrueType',
@@ -551,7 +551,7 @@ export const jaLibrary = {
     modelSizeValue: (x: string, y: string, z: string) => `${x} × ${y} × ${z}`,
     materials: '材質',
     unsupported: (names: string) => `未対応：${names}`,
-    /** 描けない理由の名前（AssetModelDto.unsupported。知らない拡張は名前のまま）。 */
+    /** 描けない理由の名前（AssetModelDto.unsupported。未知の拡張は名前のまま）。 */
     unsupportedNames: {
       KHR_draco_mesh_compression: 'Draco 圧縮',
       EXT_meshopt_compression: 'meshopt 圧縮',
@@ -696,12 +696,12 @@ export const jaLibrary = {
     /** ファイルにループ点がないときのセグメントの左。 */
     auditionLoopWhole: '全体',
     auditionLoopCustom: '区間を指定',
-    auditionLoopStart: '始め',
-    auditionLoopEnd: '終わり',
+    auditionLoopStart: '開始',
+    auditionLoopEnd: '終了',
     auditionLoopNote: 'ファイルは変わりません。ループの試聴だけがこの区間を回します',
     auditionLoopLength: (length: string) => `長さ ${length}`,
-    auditionLoopMissing: '始めと終わりを入れてください',
-    auditionLoopOrder: '始めは終わりより前にしてください',
+    auditionLoopMissing: '開始と終了を入れてください',
+    auditionLoopOrder: '開始は終了より前にしてください',
     auditionLoopPastEnd: (length: string) => `終わりは長さ（${length}）までにしてください`,
     // 効果音の即再生（設定シートの一般）
     sfx: '選んだ短い音声をすぐ鳴らす',
@@ -732,7 +732,7 @@ export const jaLibrary = {
     recursive: '子フォルダも含める',
     addFolder: 'フォルダを追加…',
     removeFolder: (path: string) => `「${path}」を参照から外す`,
-    open: '中身を開く',
+    open: '内容を開く',
     dissolve: 'ユニットを解除',
   },
   tagDialog: {

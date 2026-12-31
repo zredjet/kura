@@ -6,7 +6,7 @@
     <title>画像エディタ M22（レイヤー）の画面レイアウト比較案 — Kura</title>
     <style>
       /*
-       * docs/design/tokens.css のフォールバック写し（単体ファイルで開いても崩れないように。
+       * docs/design/tokens.css のフォールバックコピー（単体ファイルで開いても崩れないように。
        * 直後の <link href="../tokens.css"> が正本として優先されます）。
        */
       :root {
@@ -168,7 +168,7 @@
        * UI 部品の色・余白・角丸・文字はすべて ../tokens.css の CSS 変数のみを使用します。
        */
       :root {
-        /* 模擬ウィンドウ枠の macOS 信号機色（実アプリ UI 部品ではない） */
+        /* 模擬ウインドウ枠の macOS 信号機色（実アプリ UI 部品ではない） */
         --tl-close: #ff5f57;
         --tl-min: #febc2e;
         --tl-zoom: #28c840;
@@ -359,7 +359,7 @@
         color: var(--warning);
       }
 
-      /* ===== 模擬 macOS ウィンドウ ===== */
+      /* ===== 模擬 macOS ウインドウ ===== */
       .windowOuter {
         max-width: 1460px;
         margin: 0 auto;
@@ -1035,7 +1035,7 @@
         pointer-events: none;
       }
 
-      /* ===== 案 L4：右パネル左隣のフローティングガラス編集面（幅 300px = --w-inspector） ===== */
+      /* ===== 案 L4：右パネル左隣のフローティングガラス編集パネル（幅 300px = --w-inspector） ===== */
       .floatingEditor {
         position: absolute;
         top: 56px;
@@ -1812,7 +1812,7 @@
         color: var(--danger-text);
       }
 
-      /* 操作タブ（背骨＋枝の適用順） */
+      /* 操作タブ（メインチェーン＋ブランチの適用順） */
       .opsTabBanner {
         padding: var(--space-2) var(--space-3);
         border-bottom: 1px solid var(--stroke-1);
@@ -2253,9 +2253,9 @@
       <h1>画像エディタ M22（レイヤー）の画面レイアウト比較案</h1>
       <p class="lead">
         右パネル（幅 340px）の<strong
-          >3 案（L4：左隣フローティング編集面 ／ L1-a：インライン展開 ／
+          >3 案（L4：左隣フローティング編集パネル ／ L1-a：インライン展開 ／
           L1-b：操作タブ自動切替）</strong
-        >、 レイヤー枚数（7 層 ／ 18 層）、ウィンドウ寸法（1440×900 ／ 1280×800 ／ 最小窓高
+        >、 レイヤー枚数（7 層 ／ 18 層）、ウインドウ寸法（1440×900 ／ 1280×800 ／ 最小窓高
         1280×600）を切り替えながら、
         階層一覧の見渡しやすさ・調整レイヤー編集・移動ハンドル・合成モード 20 種＋「通過」・PSD
         書き出しを実寸で検証できます。
@@ -2273,7 +2273,7 @@
             data-val="L4"
             aria-pressed="true"
           >
-            案 L4（推奨 A）：左隣フローティング編集面
+            案 L4（推奨 A）：左隣フローティング編集パネル
           </button>
           <button
             type="button"
@@ -2313,8 +2313,8 @@
           </button>
         </div>
 
-        <div class="docAxis" role="group" aria-label="ウィンドウ寸法">
-          <span class="docAxisLabel">ウィンドウ寸法</span>
+        <div class="docAxis" role="group" aria-label="ウインドウ寸法">
+          <span class="docAxisLabel">ウインドウ寸法</span>
           <button type="button" class="docBtn" data-axis="size" data-val="1440" aria-pressed="true">
             1440 × 900 pt
           </button>
@@ -2363,7 +2363,7 @@
     <section class="metricsBar" aria-label="実測レイアウト指標">
       <div class="metricGroup">
         <span class="metricItem">
-          <span class="metricLabel">ウィンドウ</span>
+          <span class="metricLabel">ウインドウ</span>
           <span class="metricVal" id="mWinSize">1440 × 900 pt</span>
         </span>
         <span class="metricItem" id="mRailWrap">
@@ -2515,7 +2515,7 @@
               </div>
 
               <!-- 左端 縦ガラスツールレール（10 枠） -->
-              <nav class="leftRail" id="leftToolRail" aria-label="画像編集の道具"></nav>
+              <nav class="leftRail" id="leftToolRail" aria-label="画像編集のツール"></nav>
 
               <!-- キャンバス上部案内バナー（PSD 未対応要素 / 比較中） -->
               <div class="stageBannerStack" id="stageBannerStack">
@@ -2561,11 +2561,11 @@
                 <div class="stagePill" id="compareBanner" role="status" hidden></div>
               </div>
 
-              <!-- 案 L4 専用：右パネル左隣のフローティングガラス編集面（幅 300px） -->
+              <!-- 案 L4 専用：右パネル左隣のフローティングガラス編集パネル（幅 300px） -->
               <aside
                 class="floatingEditor"
                 id="floatingEditor"
-                aria-label="選択レイヤーの編集面"
+                aria-label="選択レイヤーの編集パネル"
                 hidden
               >
                 <div class="floatHead">
@@ -2577,7 +2577,7 @@
                     type="button"
                     class="iconBtnSm"
                     id="floatCloseBtn"
-                    aria-label="編集面を閉じる（Esc）"
+                    aria-label="編集パネルを閉じる（Esc）"
                     title="閉じる（Esc）"
                   >
                     <svg
@@ -2598,7 +2598,7 @@
 
               <!-- 下部座標・ガラスカプセル・ズーム -->
               <div class="stageCoords" id="coordsText">X 960 Y 640</div>
-              <div class="capsule" id="bottomCapsule" role="region" aria-label="道具の設定"></div>
+              <div class="capsule" id="bottomCapsule" role="region" aria-label="ツールの設定"></div>
               <div class="zoomCapsule" role="group" aria-label="表示倍率">
                 <button type="button" class="zoomBtn" id="zoomOutBtn" aria-label="縮小">
                   <svg
@@ -2646,7 +2646,7 @@
                 >② PSD 案内バナー</span
               >
               <span class="annoPin" data-anno="3" style="right: 320px; top: 62px" hidden
-                >③ 案 L4 左隣編集面（300px）</span
+                >③ 案 L4 左隣編集パネル（300px）</span
               >
               <span
                 class="annoPin"
@@ -2878,7 +2878,7 @@
                   </div>
                 </div>
 
-                <!-- 操作タブ（背骨＋枝の適用順） -->
+                <!-- 操作タブ（メインチェーン＋ブランチの適用順） -->
                 <div
                   class="panelPane"
                   id="opsTabPane"
@@ -2892,7 +2892,7 @@
                       ← レイヤー一覧へ
                     </button>
                   </div>
-                  <ul class="opsList" id="opsList" aria-label="操作の並び（背骨と枝）"></ul>
+                  <ul class="opsList" id="opsList" aria-label="操作の並び（メインチェーンとブランチ）"></ul>
                 </div>
               </div>
 
@@ -2914,7 +2914,7 @@
                   <h3>保存と書き出しの扱い</h3>
                   <p class="mutedDesc">
                     通常の［保存］はライブラリ項目へ平坦化した画像を書き、レイヤー構造は Kura
-                    の文書（版）に保持します。 他アプリへレイヤーごと渡すときは上部［保存
+                    の文書（バージョン）に保持します。 他アプリへレイヤーごと渡すときは上部［保存
                     ▾］から「レイヤー付きで書き出す（PSD）…」を使います。
                   </p>
                 </div>
@@ -2938,8 +2938,8 @@
             </aside>
           </div>
 
-          <!-- ポップオーバー群（すべてウィンドウ内絶対配置・ライブアンカー追従） -->
-          <div class="popover" id="toolGroupPopover" role="menu" aria-label="組の道具" hidden></div>
+          <!-- ポップオーバー群（すべてウインドウ内絶対配置・ライブアンカー追従） -->
+          <div class="popover" id="toolGroupPopover" role="menu" aria-label="グループのツール" hidden></div>
           <div class="popover" id="saveMenuPopover" role="menu" aria-label="保存と書き出し" hidden>
             <button type="button" class="popItem" role="menuitem" data-save-act="saveAs">
               <span class="popName">別名で保存…</span><span class="popKey">⇧⌘S</span>
@@ -2953,7 +2953,7 @@
               <span class="popName">元に戻す…</span>
             </button>
             <button type="button" class="popItem" role="menuitem" data-save-act="versions">
-              <span class="popName">版の一覧…</span>
+              <span class="popName">バージョンの一覧…</span>
             </button>
             <button type="button" class="popItem" role="menuitem" data-save-act="recipe">
               <span class="popName">レシピとして保存…</span>
@@ -3033,7 +3033,7 @@
               </ul>
               <p class="mutedDesc">
                 ライブラリ内のアイテム自体は平坦化保存のままで、調整・マスクを再編集できる元の文書は
-                Kura の版として残ります。
+                Kura のバージョンとして残ります。
               </p>
               <div class="sheetFooter">
                 <button type="button" class="sheetBtn" id="psdSheetCancelBtn">キャンセル</button>
@@ -3065,13 +3065,13 @@
           <tr data-row-plan="L4" data-active="true">
             <td>
               <strong>案 L4</strong><span class="recBadge">推奨 A</span
-              ><br />左隣フローティング編集面
+              ><br />左隣フローティング編集パネル
             </td>
             <td>常に最大（約 550px / 250px 全高を一覧に専念）</td>
             <td><strong>減らない（約 14 行 / 6 行維持）</strong></td>
-            <td><strong>1 クリック</strong>（別レイヤーを選ぶだけで編集面が追従）</td>
+            <td><strong>1 クリック</strong>（別レイヤーを選ぶだけで編集パネルが追従）</td>
             <td>
-              編集面表示中のみ右端 300px 重なる（<kbd class="inlineKbd">Esc</kbd>・<kbd
+              編集パネル表示中のみ右端 300px 重なる（<kbd class="inlineKbd">Esc</kbd>・<kbd
                 class="inlineKbd"
                 >×</kbd
               >
@@ -3107,20 +3107,20 @@
         </div>
         <div>
           <strong>② PSD 未対応要素バナー：</strong>テキストやレイヤースタイルを含む PSD
-          を開いた際、1 枚合成画像で開き直す逃げ道を用意。
+          を開いた際、1 枚合成画像で開き直す逃げ経路を用意。
         </div>
         <div>
-          <strong>③ 案 L4 フローティング編集面：</strong>幅 300px（<code class="inlineCode"
+          <strong>③ 案 L4 フローティング編集パネル：</strong>幅 300px（<code class="inlineCode"
             >--w-inspector</code
           >）。調整・マスクを右パネル左隣で操作でき、一覧を 1px も押し出しません。
         </div>
         <div>
-          <strong>④ 移動カプセル：</strong>X/Y/W/H・比率鎖・補間（自動｜滑らか｜最近傍）を 1
+          <strong>④ 移動カプセル：</strong>X/Y/W/H・比率チェーン・補間（自動｜滑らか｜最近傍）を 1
           行で表示し、キャンバス上の 8 ハンドルと双方向連動。
         </div>
         <div>
           <strong>⑤ ［レイヤー｜操作］2 タブ：</strong
-          >レイヤーは上＝前面の階層表示、操作は上＝先頭の背骨＋枝適用順で相互に選択同期。
+          >レイヤーは上＝前面の階層表示、操作は上＝先頭のメインチェーン＋ブランチ適用順で相互に選択同期。
         </div>
         <div>
           <strong>⑥ サムネイル 2 列：</strong>32×24px 市松レイヤーサムネと 24×18px
@@ -3322,7 +3322,7 @@
         polygon: { id: 'polygon', name: '多角形選択', key: '⇧L' },
         wand: { id: 'wand', name: '自動選択', key: 'W' },
         colorRange: { id: 'colorRange', name: '色域選択', key: '⇧W' },
-        selectBrush: { id: 'selectBrush', name: '筆で選ぶ', key: '⇧W' },
+        selectBrush: { id: 'selectBrush', name: 'ブラシで選ぶ', key: '⇧W' },
         pen: { id: 'pen', name: 'ペン', key: 'B' },
         eraser: { id: 'eraser', name: '消しゴム', key: 'E' },
         fill: { id: 'fill', name: '塗りつぶし', key: 'G' },
@@ -3336,7 +3336,7 @@
         { sep: true },
         { id: 'selShape', label: '図形選択', tools: ['rect', 'ellipse'] },
         { id: 'selPath', label: 'パス選択', tools: ['lasso', 'polygon'] },
-        { id: 'selSmart', label: '色・筆選択', tools: ['wand', 'colorRange', 'selectBrush'] },
+        { id: 'selSmart', label: '色・ブラシ選択', tools: ['wand', 'colorRange', 'selectBrush'] },
         { sep: true },
         { id: 'pen', label: 'ペン', tools: ['pen'] },
         { id: 'eraser', label: '消しゴム', tools: ['eraser'] },
@@ -4246,7 +4246,7 @@
         compareHold: null, // null | 'original' | 'beforeLayer'
 
         layers: buildPreset7(),
-        selectedLayerId: 5, // 灯台のトーンカーブ（初期状態で L4 編集面を開いてすぐ比較できる）
+        selectedLayerId: 5, // 灯台のトーンカーブ（初期状態で L4 編集パネルを開いてすぐ比較できる）
         floatOpen: true,
         editorSubTab: 'adjust', // 'adjust' | 'mask'
         curveCh: 'master',
@@ -4786,7 +4786,7 @@
         const sel = getSelectedLayer();
         if (!sel) return;
 
-        // 1) マスク覆い表示（対象レイヤーの mask.showOverlay が ON）
+        // 1) マスクオーバーレイ表示（対象レイヤーの mask.showOverlay が ON）
         if (sel.mask?.showOverlay) {
           const maskArr = buildMaskBuffer(sel.mask);
           if (maskArr) {
@@ -5162,7 +5162,7 @@
           const rect = sel && !sel.locked ? layerBoundsDoc(sel) : null;
           if (!rect) {
             const msg = sel?.locked
-              ? 'ロック中のレイヤーは動かせません（右パネルの鍵アイコンで解除）'
+              ? 'ロック中のレイヤーは動かせません（右パネルのロックアイコンで解除）'
               : '調整レイヤーは全体に効きます（画素・画像・グループを選ぶと移動・拡大縮小できます）';
             cap.innerHTML = `<div class="capsuleRow"><span class="capHint">${msg}</span></div>`;
           } else {
@@ -5325,7 +5325,7 @@
           const band = p.band || 'midtones';
           const vals = p[band] || { cr: 0, mg: 0, yb: 0 };
           return `
-            <div class="segFull" role="group" aria-label="明るさの帯">
+            <div class="segFull" role="group" aria-label="明るさの範囲">
               <button type="button" data-cb-band="shadows" aria-pressed="${band === 'shadows'}">シャドウ</button>
               <button type="button" data-cb-band="midtones" aria-pressed="${band === 'midtones'}">中間調</button>
               <button type="button" data-cb-band="highlights" aria-pressed="${band === 'highlights'}">ハイライト</button>
@@ -5389,7 +5389,7 @@
             <div class="maskMetaCol">
               <p class="mutedDesc">白＝適用、黒＝隠す（ぼかし境界も保持）</p>
               <button type="button" class="smallBtn" data-mask-act="overlay" aria-pressed="${!!m.showOverlay}">
-                ${ICONS.overlay}<span>覆いを表示</span>
+                ${ICONS.overlay}<span>オーバーレイを表示</span>
               </button>
             </div>
           </div>
@@ -5701,7 +5701,7 @@
       }
 
       // =========================================================================
-      // 11. 案 L4 フローティング編集面 ＋ 右パネル（レイヤー／操作／情報）
+      // 11. 案 L4 フローティング編集パネル ＋ 右パネル（レイヤー／操作／情報）
       // =========================================================================
       function renderFloatingEditor() {
         const pane = document.getElementById('floatingEditor');
@@ -6046,7 +6046,7 @@
         const listEl = document.getElementById('opsList');
         listEl.innerHTML = '';
 
-        // 適用順（背面＝先頭 → 前面＝末尾）で背骨＋枝を列挙
+        // 適用順（背面＝先頭 → 前面＝末尾）でメインチェーン＋ブランチを列挙
         const flatExec = [];
         const collectBottomUp = (nodes, depth) => {
           for (let i = nodes.length - 1; i >= 0; i--) {
@@ -6062,7 +6062,7 @@
         flatExec.forEach(({ layer }, idx) => {
           const selected = layer.id === state.selectedLayerId;
           const isSpine = idx === 0 || layer.kind === 'group' || layer.kind === 'adjustment';
-          const roleText = idx === 0 ? '土台' : isSpine ? '背骨' : '枝 → 合成';
+          const roleText = idx === 0 ? '土台' : isSpine ? 'メインチェーン' : 'ブランチ → 合成';
           const opDesc =
             idx === 0
               ? `読み込み（${layer.name}）`
@@ -6511,7 +6511,7 @@
         const { sw, sh } = stageLayoutSize();
         const box = computeImageBox(sw, sh);
         document.getElementById('mCanvasArea').textContent =
-          `${Math.round(box.availW)} × ${Math.round(box.availH)} px${isFloatingVisible() ? '（L4 編集面展開中）' : ''}`;
+          `${Math.round(box.availW)} × ${Math.round(box.availH)} px${isFloatingVisible() ? '（L4 編集パネル展開中）' : ''}`;
 
         const sel = getSelectedLayer();
         document.getElementById('mSelectedLayer').textContent = sel
@@ -6792,7 +6792,7 @@
 
       // 上部バー［保存］＆［保存 ▾］＆ PSD 書き出し確認シート
       document.getElementById('saveMainBtn').onclick = () => {
-        showToast('平坦化した画像をアイテムへ保存し、レイヤー文書を新しい版に記録しました');
+        showToast('平坦化した画像をアイテムへ保存し、レイヤー文書を新しいバージョンに記録しました');
       };
       document.getElementById('saveMenuBtn').onclick = (e) => {
         if (state.openPop?.kind === 'saveMenu') {
@@ -6814,8 +6814,8 @@
             document.getElementById('psdExportSheet').hidden = false;
             document.getElementById('psdSheetConfirmBtn').focus();
           } else if (act === 'saveAs') showToast('別名で保存シートを開きます（⇧⌘S）');
-          else if (act === 'revert') showToast('元の版へ戻す確認シートを開きます');
-          else if (act === 'versions') showToast('版の一覧シートを開きます');
+          else if (act === 'revert') showToast('元のバージョンへ戻す確認シートを開きます');
+          else if (act === 'versions') showToast('バージョンの一覧シートを開きます');
           else if (act === 'recipe') showToast('レシピとして保存シートを開きます');
         };
       }

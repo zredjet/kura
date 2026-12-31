@@ -3,7 +3,7 @@
 //!
 //! - 読むのはライブラリの `files/` だけ。同じボリュームならクローンでコピーする。
 //! - 書き出し先の既存のファイル・フォルダは上書きしない（同じ名前があれば「名前 2.jpg」）。ただし Kura が同じアイテムから
-//!   書いた記録（`export_files`）どおりのまま（大きさ・更新時刻・中身が記録と同じ）のファイルは置き換える（M15 段 3）。
+//!   書いた記録（`export_files`）どおりのまま（大きさ・更新時刻・内容が記録と同じ）のファイルは置き換える（M15 段 3）。
 //! - 名前の規則・形式の変換（エンジンで描く）・JSON の有無・プロジェクトの中への書き出しは `options`（M15 段 3。ADR-205）。
 //! - ユニットを選んだら、ユニット名のフォルダの中に並び順で書き出す。
 
@@ -28,7 +28,7 @@ mod job_tests;
 
 use rusqlite::{Connection, OptionalExtension};
 
-/// 書き出す名前の見本の 1 件（書き出しのシート。M15 段 3）。
+/// 書き出す名前のプレビューの 1 件（書き出しのシート。M15 段 3）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreviewName {
     pub item_id: i64,
@@ -38,7 +38,7 @@ pub struct PreviewName {
     pub convert: Option<String>,
 }
 
-/// 選んだアイテム（ばらとして並べた順）の書き出す名前と形式の見本。ないアイテムは飛ばす。
+/// 選んだアイテム（ばらとして並べた順）の書き出す名前と形式の見本。ないアイテムはスキップする。
 pub fn preview_names(
     conn: &Connection,
     items: &[i64],
@@ -117,7 +117,7 @@ pub struct Preview {
 
 /// 選んだもの（一覧の ID。ユニットは `LIST_FLAG | unit_id`。選んだ順）の書き出す名前と形式の見本。書き出しのジョブと同じ
 /// 並び（ばらのアイテムを先、続いてユニット）・番号（ゴミ箱の中も数える）・ユニットのフォルダ（名前は `フォルダ/名前`）で、
-/// 先頭の `limit` 件を返す（同じ名前の番号は見ない。M15 段 6 の検証の直し）。
+/// 先頭の `limit` 件を返す（同じ名前の番号は見ない。M15 段 6 の検証後の修正）。
 pub fn preview_entries(
     conn: &Connection,
     entries: &[i64],
@@ -219,8 +219,8 @@ pub fn preview_entries(
     Ok(out)
 }
 
-/// 選んだ項目（一覧の ID・ユニットは印付き）の中に、レイヤー付き PSD で書き出せる
-/// レイヤー文書持ち（現行版が `layer.blend` を含む、または文書なし［未編集／版 0 戻し］の
+/// 選んだ項目（一覧の ID・ユニットはフラグ付き）の中に、レイヤー付き PSD で書き出せる
+/// レイヤー文書持ち（現行版が `layer.blend` を含む、または文書なし［未編集／バージョン 0 戻し］の
 /// レイヤー付き PSD・1 コマ多層 Aseprite）の画像アイテムが 1 件でも含まれるかを返す（`export_formats` 用。M22 段 4）。
 ///
 /// DB ロック内では SQLite 参照のみを行い、ファイル検査は DB ロック解放後にメモリ予算管理下かつ
@@ -279,7 +279,7 @@ pub fn has_layered_items(
                     }
                     continue;
                 }
-                // 文書なし（未編集の版 0 または版 0 へ戻した現行版）：元ファイルの形式だけを収集
+                // 文書なし（未編集のバージョン 0 またはバージョン 0 へ戻した現行版）：元ファイルの形式だけを収集
                 if let Some(orig) = crate::edit::versions::original(conn, id)?
                     && let Some(fmt) = crate::import::format_id(&orig.ext)
                     && matches!(fmt, "psd" | "aseprite")
@@ -311,7 +311,7 @@ mod preview_tests {
     use super::*;
     use crate::db::test_conn;
 
-    /// 書き出しのジョブと同じ並び・番号・ユニットのフォルダ（ゴミ箱の中・見つからないものは番号だけ進めて飛ばし、件数に
+    /// 書き出しのジョブと同じ並び・番号・ユニットのフォルダ（ゴミ箱の中・見つからないものは番号だけ進めてスキップし、件数に
     /// 数えない。ジョブも見つからない 1 件を失敗にして番号を進める）。
     #[test]
     fn preview_entries_follow_the_export_job() {

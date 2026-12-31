@@ -15,7 +15,7 @@
   flex-direction: column;
   align-items: center;
   gap: var(--space-3);
-  /* 窓を動かすドラッグの領域は地の側だけにし、文字の上では選べるようにしない */
+  /* ウインドウを動かすドラッグの領域は地の側だけにし、文字の上では選べるようにしない */
   pointer-events: none;
 }
 

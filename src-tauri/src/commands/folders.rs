@@ -1,4 +1,4 @@
-//! 仮想フォルダ：木・作成・改名・色・移動・削除・アイテムの所属。
+//! 仮想フォルダ：ツリー・作成・改名・色・移動・削除・アイテムの所属。
 
 use kura_core::folders::{self, FolderPatch};
 use kura_core::time::now_ms;
@@ -10,7 +10,7 @@ use crate::dto::{FolderNodeDto, FolderPatchDto};
 use crate::error::AppError;
 use crate::state::AppState;
 
-/// すべての仮想フォルダ（木はフロントで組み立てる）。`with_counts` なら件数も数える。
+/// すべての仮想フォルダ（ツリーはフロントで組み立てる）。`with_counts` なら件数も数える。
 #[tauri::command]
 #[specta::specta]
 pub async fn folders_tree(

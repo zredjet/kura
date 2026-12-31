@@ -1,11 +1,11 @@
-//! 波形の段（`audio.peaks` v1 の正規の形 `kura-peaks` 版 1）を TS と共有するテストベクタ（M11。docs/design.md §3.1 の波形）。
+//! 波形のレベル（`audio.peaks` v1 の正規の形 `kura-peaks` バージョン 1）を TS と共有するテストベクタ（M11。docs/design.md §3.1 の波形）。
 //!
-//! - `tests/vectors/peaks/valid.json`：エンジンの口（`Engine::analyze_dyn`）で作ったバイト列（16 進）と、読んだ値
-//!   （レート・チャンネル・フレーム・解析の版・段ごとのビンのフレーム数・ビンの数・[min, max] の列）。
+//! - `tests/vectors/peaks/valid.json`：エンジンの API（`Engine::analyze_dyn`）で作ったバイト列（16 進）と、読んだ値
+//!   （レート・チャンネル・フレーム・解析のバージョン・レベルごとのビンのフレーム数・ビンの数・[min, max] の列）。
 //! - `tests/vectors/peaks/invalid.json`：正しいバイト列を 1 か所だけ壊したもの。Rust の `from_canonical` も TS の
-//!   `parsePeaks` も読まない（並びの約束の照らし合わせ。解析の版の違いは並びの約束ではないので入れない。TS は解析の版を見ない）。
-//! - フロントは `src/lib/asset/peaks.test.ts` が同じファイルを読み、`src/lib/asset/peaks.ts` の `parsePeaks` と照らす。
-//! - ベクタは消す・変えるのを認めない（並びを変えるなら並びの版を上げ、新しいファイルを足す）。足りなければ
+//!   `parsePeaks` も読まない（並びの規約の照合し合わせ。解析のバージョンの違いは並びの規約ではないので入れない。TS は解析のバージョンを見ない）。
+//! - フロントは `src/lib/asset/peaks.test.ts` が同じファイルを読み、`src/lib/asset/peaks.ts` の `parsePeaks` と照合する。
+//! - ベクタは消す・変えるのを認めない（並びを変えるなら並びのバージョンを上げ、新しいファイルを足す）。足りなければ
 //!   `KURA_BLESS=1 cargo test -p kura-engine --test suite peaks_vectors::` で書く。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -27,7 +27,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// 決まった標本（整数の式から作る。libm を通さない）。チャンネルごとに位相をずらす。
+/// 決まったサンプル（整数の式から作る。libm を通さない）。チャンネルごとに位相をずらす。
 fn sample(i: usize, ch: usize) -> f32 {
     let v = (i * 7_919 + ch * 104_729) % 2_001;
     (v as f32 - 1_000.0) / 1_000.0 * 0.9
@@ -37,7 +37,7 @@ fn audio(rate: u32, channels: usize, frames: usize) -> Value {
     audio_with(rate, channels, frames, sample)
 }
 
-/// 標本を式 `f(フレーム, チャンネル)` で作る。
+/// サンプルを式 `f(フレーム, チャンネル)` で作る。
 fn audio_with(rate: u32, channels: usize, frames: usize, f: impl Fn(usize, usize) -> f32) -> Value {
     let planes = (0..channels)
         .map(|ch| Arc::new((0..frames).map(|i| f(i, ch)).collect::<Vec<f32>>()))
@@ -47,7 +47,7 @@ fn audio_with(rate: u32, channels: usize, frames: usize, f: impl Fn(usize, usize
     ))
 }
 
-/// エンジンの口で波形の段を作る。
+/// エンジンの API で波形のレベルを作る。
 fn peaks_bytes(v: &Value, params: Option<(u32, u32)>) -> Vec<u8> {
     let mut req = AnalysisRequest::new("audio.peaks");
     if let Some((finest, coarsest)) = params {
@@ -90,13 +90,13 @@ fn valid_case(name: &str, v: &Value, params: Option<(u32, u32)>) -> (Json, Vec<u
 /// 正しいバイト列の例（最初の例を壊して読めない例を作る）。
 fn valid() -> (Json, Vec<u8>) {
     let cases = vec![
-        // 1 チャンネル・3 段。1 ビンの段は 4 バイトなので、段の間に 4 バイトの詰め物が入る
+        // 1 チャンネル・3 レベル。1 ビンのレベルは 4 バイトなので、レベルの間に 4 バイトの詰め物が入る
         valid_case(
             "mono-three-levels",
             &audio(22_050, 1, 1_000),
             Some((256, 4_096)),
         ),
-        // 3 チャンネル：段 256 は 3 ビン × 3 チャンネル（36 バイト）で詰め物 4 バイト
+        // 3 チャンネル：レベル 256 は 3 ビン × 3 チャンネル（36 バイト）で詰め物 4 バイト
         valid_case("three-channels", &audio(48_000, 3, 700), Some((256, 1_024))),
         // NaN・±∞・1 を超える値（16 ビットの格子で端に止まる。NaN のあるビンは 0 を含む）、全部が NaN のビン（3 つ目）
         valid_case(
@@ -112,9 +112,9 @@ fn valid() -> (Json, Vec<u8>) {
             }),
             Some((256, 256)),
         ),
-        // 既定の引数（5 段とも）。半端な最後のビン
+        // 既定の引数（5 レベルとも）。半端な最後のビン
         valid_case("default-five-levels", &audio(48_000, 1, 70_000), None),
-        // 2 チャンネル・最も粗い段だけ（1 ビン）
+        // 2 チャンネル・最も粗いレベルだけ（1 ビン）
         valid_case(
             "stereo-coarsest-only",
             &audio(96_000, 2, 5_000),
@@ -130,7 +130,7 @@ fn valid() -> (Json, Vec<u8>) {
     )
 }
 
-/// 読めないバイト列（`mono-three-levels` を 1 か所だけ壊す）。Rust が読まないことをここで確かめる。
+/// 読めないバイト列（`mono-three-levels` を 1 か所だけ壊す）。Rust が読まないことをここで確認する。
 fn invalid(good: &[u8]) -> Json {
     assert!(Peaks::from_canonical(good).is_ok());
     let edit = |f: &dyn Fn(&mut Vec<u8>)| {
@@ -145,7 +145,7 @@ fn invalid(good: &[u8]) -> Json {
     let put_u64 =
         |b: &mut Vec<u8>, at: usize, v: u64| b[at..at + 8].copy_from_slice(&v.to_le_bytes());
     let get_u64 = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
-    // 段 0 のデータの位置と、段 1 のデータの終わり（段 2 の前の詰め物）
+    // レベル 0 のデータの位置と、レベル 1 のデータの終わり（レベル 2 の前の詰め物）
     let level0 = get_u64(good, 32 + 16) as usize;
     let level1 = get_u64(good, 32 + 24 + 16) as usize;
     let level2 = get_u64(good, 32 + 48 + 16) as usize;
@@ -207,7 +207,7 @@ fn vectors_match_the_frozen_files() {
                 let frozen: Json = serde_json::from_str(&text).unwrap();
                 if frozen != want {
                     failures.push(format!(
-                        "{file}：凍結したベクタと違う結果です（並びを変えたなら、並びの版を上げて新しいファイルを足す）"
+                        "{file}：凍結したベクタと違う結果です（並びを変えたなら、並びのバージョンを上げて新しいファイルを足す）"
                     ));
                 }
             }

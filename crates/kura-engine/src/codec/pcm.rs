@@ -1,6 +1,6 @@
 //! 整数・浮動小数の PCM と f32 の値のあいだの変換（WAV・AIFF・FLAC で同じ式。docs/editing.md §5.3）。
 //!
-//! - 読む：符号付き整数の標本 v（入れ物の幅 8・16・24・32 ビット）は v / 2^(幅−1)。32 ビットは f64 で割ってから
+//! - 読む：符号付き整数のサンプル v（コンテナの幅 8・16・24・32 ビット）は v / 2^(幅−1)。32 ビットは f64 で割ってから
 //!   f32 に丸める（8・16・24 ビットは f32 で正確に表せるので、どの式でも同じ値）。左詰めの 32 ビットの整数（FLAC・ALAC の
 //!   デコーダの出力）も 32 ビットの式で読むと、元の幅の式と同じ値になる。
 //! - 書く：round_ties_even(s · 2^(幅−1)) を範囲で止める（NaN は 0。ディザはしない。ディザは出力の量子化 §4.1）。
@@ -9,7 +9,7 @@
 use crate::error::EngineError;
 use crate::value::AudioSource;
 
-/// 符号付き整数の標本（入れ物の幅 `bits`：8・16・24・32）を −1〜1 の f32 にする。
+/// 符号付き整数のサンプル（コンテナの幅 `bits`：8・16・24・32）を −1〜1 の f32 にする。
 pub fn int_to_f32(v: i32, bits: u16) -> f32 {
     match bits {
         8 => v as f32 / 128.0,
@@ -19,7 +19,7 @@ pub fn int_to_f32(v: i32, bits: u16) -> f32 {
     }
 }
 
-/// −1〜1 の f32 を `bits` ビットの整数の標本にする（偶数への丸め、範囲で止める。NaN は 0）。
+/// −1〜1 の f32 を `bits` ビットの整数のサンプルにする（偶数への丸め、範囲で止める。NaN は 0）。
 pub fn quantize(s: f32, bits: u16) -> i64 {
     let scale = (1i64 << (bits - 1)) as f64;
     let v = (f64::from(s) * scale).round_ties_even();
@@ -81,7 +81,7 @@ pub fn target(
     Ok((from_source.unwrap_or(16), false))
 }
 
-/// 入れ物の幅（8・16・24・32）に切り上げたビット数（12 ビットなどの左詰めの標本を、入れ物の幅として扱う）。
+/// コンテナの幅（8・16・24・32）に切り上げたビット数（12 ビットなどの左詰めのサンプルを、コンテナの幅として扱う）。
 pub fn container_bits(bits: u16) -> u16 {
     match bits {
         0..=8 => 8,
@@ -91,12 +91,12 @@ pub fn container_bits(bits: u16) -> u16 {
     }
 }
 
-/// 標本の符号化（WAV・AIFF の data・SSND の 1 標本。M13 段 1：デコーダと音声の源が同じ変換を通る）。
+/// サンプルの符号化（WAV・AIFF の data・SSND の 1 サンプル。M13 段 1：デコーダと音声のソースが同じ変換を通る）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SampleEncoding {
     /// 符号なしの 8 ビット（WAV の 8 ビット・AIFF-C の `raw `）。
     U8,
-    /// 符号付きの整数（リトルエンディアン。幅 `bytes` バイト = 入れ物の幅）。
+    /// 符号付きの整数（リトルエンディアン。幅 `bytes` バイト = コンテナの幅）。
     IntLe {
         bytes: u16,
     },
@@ -111,7 +111,7 @@ pub enum SampleEncoding {
 }
 
 impl SampleEncoding {
-    /// 1 標本のバイト数。
+    /// 1 サンプルのバイト数。
     pub fn bytes(self) -> usize {
         match self {
             Self::U8 => 1,
@@ -121,7 +121,7 @@ impl SampleEncoding {
         }
     }
 
-    /// 1 標本（`bytes()` バイト）を −1〜1 の f32 にする（式は [`int_to_f32`]。浮動小数はそのまま、64 ビットは f32 に丸める）。
+    /// 1 サンプル（`bytes()` バイト）を −1〜1 の f32 にする（式は [`int_to_f32`]。浮動小数はそのまま、64 ビットは f32 に丸める）。
     pub fn to_f32(self, s: &[u8]) -> f32 {
         match self {
             Self::U8 => int_to_f32(i32::from(s[0]) - 128, 8),
@@ -150,8 +150,8 @@ impl SampleEncoding {
     }
 }
 
-/// インターリーブした PCM の配置（ファイルの中の標本の始まり・フレーム数・チャンネル数・符号化）。WAV・AIFF のデコーダと
-/// 音声の源（`audio::source::PcmFileSource`）が同じ変換（[`PcmLayout::decode_frames`]）を通る。
+/// インターリーブした PCM の配置（ファイルの中のサンプルの始まり・フレーム数・チャンネル数・符号化）。WAV・AIFF のデコーダと
+/// 音声のソース（`audio::source::PcmFileSource`）が同じ変換（[`PcmLayout::decode_frames`]）を通る。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PcmLayout {
     /// 最初のフレームのファイルの中の位置（バイト）。
@@ -199,7 +199,7 @@ impl PcmLayout {
     }
 }
 
-/// 書く標本の並べ方（WAV・AIFF の data・SSND）。
+/// 書くサンプルの並べ方（WAV・AIFF の data・SSND）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PackOrder {
     /// WAV：リトルエンディアン。8 ビットは符号なし（+128）。
@@ -208,8 +208,8 @@ pub(crate) enum PackOrder {
     AiffBe,
 }
 
-/// 流れの窓を、フレームごとにチャンネルを並べた整数・浮動小数の標本にして書く受け手（WAV・AIFF の `encode_stream`。
-/// 標本ごとの式は値を書くときと同じなので、窓の切り方によらず同じバイト列）。窓は頭から続けて来ること（隙間・重なりは
+/// ストリームの窓を、フレームごとにチャンネルを並べた整数・浮動小数のサンプルにして書く受け手（WAV・AIFF の `encode_stream`。
+/// サンプルごとの式は値を書くときと同じなので、窓の切り方によらず同じバイト列）。窓は先頭から続けて来ること（隙間・重なりは
 /// `Internal`）。作業列は [`PACK_FRAMES`] フレーム分。
 pub(crate) struct PackSink<'o> {
     out: &'o mut dyn crate::codec::WriteSeek,
@@ -266,7 +266,7 @@ impl crate::audio::stream::AudioSink for PackSink<'_> {
     fn begin(&mut self, info: &crate::audio::stream::StreamInfo) -> Result<(), EngineError> {
         if info.channels != self.channels {
             return Err(EngineError::Internal(
-                "書く流れのチャンネルの数が違います".into(),
+                "書くストリームのチャンネルの数が違います".into(),
             ));
         }
         self.next = 0;
@@ -281,7 +281,7 @@ impl crate::audio::stream::AudioSink for PackSink<'_> {
     ) -> Result<(), EngineError> {
         if start != self.next || planes.len() != self.channels {
             return Err(EngineError::Internal(format!(
-                "書く流れの窓が続いていません（{start} から。次は {}）",
+                "書くストリームの窓が続いていません（{start} から。次は {}）",
                 self.next
             )));
         }
@@ -400,7 +400,7 @@ mod tests {
             target(&json!({ "float": false }), float, &all, true, "WAV").unwrap(),
             (16, false)
         );
-        // 書けない幅の元（32 ビットの整数の FLAC）は、それ以下の最大の幅。指定した幅が書けなければ断る
+        // 書けない幅の元（32 ビットの整数の FLAC）は、それ以下の最大の幅。指定した幅が書けなければ拒否する
         let int32 = Some(AudioSource {
             bits: 32,
             float: false,

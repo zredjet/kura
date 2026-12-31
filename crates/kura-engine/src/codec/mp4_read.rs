@@ -1,4 +1,4 @@
-//! MP4 の読み口（自作。M16 段 3・ADR-219）：m4a の中の ALAC のトラックの、パケットの位置・長さ・コーデックの引数・タグ。
+//! MP4 のリーダー（自作。M16 段 3・ADR-219）：m4a の中の ALAC のトラックの、パケットの位置・長さ・コーデックの引数・タグ。
 //!
 //! 識別子 `m4a-alac-symphonia-dec/1` を変えない（ADR-216 (2)）ので、symphonia 0.6.1 の `IsoMp4Reader` が読めた正しい
 //! ファイルでは、同じトラック・同じパケット（バイトと長さ）・同じ cookie・同じ文字列のタグを出す。照合は dev 依存に残した
@@ -6,22 +6,22 @@
 //!
 //! # symphonia と同じにしていること
 //!
-//! - 箱の読み方：残りが 8 バイト未満なら黙って終わり、親を越える子は親の残りごと捨てる。大きさ 1〜7・64 ビットで 16
-//!   未満は誤り。入れ子の大きさ 0 は誤り（最上段の大きさ 0 は「ファイルの終わりまで」。symphonia は mdat のときだけ開けて
-//!   最後に誤りにしたが、正しい形なので読む）。
+//! - ボックスの読み方：残りが 8 バイト未満なら通知なしに終わり、親を越える子は親の残りごと捨てる。大きさ 1〜7・64 ビットで 16
+//!   未満はエラー。入れ子の大きさ 0 はエラー（最上段の大きさ 0 は「ファイルの終わりまで」。symphonia は mdat のときだけ開けて
+//!   最後にエラーにしたが、正しい形なので読む）。
 //! - 最上段の走査：ftyp と moov を読んだあとの最初の mdat・moof で止まり、それより後ろの最上段の meta は見ない。ftyp・moov
 //!   がなければ `Unsupported`（次の段へ）。moov は止まる前の最後のもの。
 //! - トラック：moov の trak の順に、コーデックが NULL でない音声の最初のもの（handler・enabled は見ない）。それが ALAC で
 //!   なければ `Unsupported`（m4a の AAC は次のデコーダが読む）。ALAC になるのは、音声の見本（`mp4a`・`alac` など）の直下に
-//!   読める `alac` の子があるとき（`wave` の中の `alac`（MOV の形）は見ない）。見本が 2 つ以上・`alac` の子の版が 0 で
+//!   読める `alac` の子があるとき（`wave` の中の `alac`（MOV の形）は見ない）。見本が 2 つ以上・`alac` の子のバージョンが 0 で
 //!   ない・cookie が読めない（チャンネルが決まらない）ものは `Unsupported`。
 //! - レートとチャンネル：cookie の値（mdhd の尺・見本の値は使わない）。
-//! - パケット：トラックの終わりは stts の数、長さ（`dur`）は stts の delta。編集リスト（elst）・iTunSMPB は当てない。
+//! - パケット：トラックの終わりは stts の数、長さ（`dur`）は stts の delta。編集リスト（elst）・iTunSMPB は適用しない。
 //!   位置は stsc・stco（co64。両方あれば stco）・stsz から。
 //! - 断片（moof）：trak と trex は添字で対応させ、その trex の track_id の traf を読む。base は tfhd の base_data_offset、
-//!   なければ moof の頭。trun の data_offset、なければ前の trun の終わり。長さ・大きさはサンプルごとの値、なければ tfhd、
+//!   なければ moof の先頭。trun の data_offset、なければ前の trun の終わり。長さ・大きさはサンプルごとの値、なければ tfhd、
 //!   なければ trex の既定。tfdt は見ない。
-//! - タグ：最後の版だけ（moov/udta の最後の meta の最後の ilst。なければ走査の止まる前の最上段の meta のうち ilst のある
+//! - タグ：最後のバージョンだけ（moov/udta の最後の meta の最後の ilst。なければ走査の止まる前の最上段の meta のうち ilst のある
 //!   最後のもの）。kura が使う 7 つのキー（`©nam`・`©ART`・`©alb`・`©cmt`・`©day`・`©gen`・`cprt`）の項目の、型 1・4
 //!   （UTF-8。不正な列は U+FFFD、NUL も残す）・2・5（UTF-16。BOM で向きを決め、なければ BE。奇数長の最後のバイトは捨てる）の
 //!   `data` を出た順に。ほかの項目・型は読まない（`common::meta_from_tags` は MP4 ではこの 7 つのキーしか使わない）。
@@ -29,18 +29,18 @@
 //!
 //! # symphonia と違うところ（壊れたファイルと、symphonia が読み違える形。ADR-219 (3)。docs/editing.md §9.6）
 //!
-//! - 壊れた表は `Decode`：stsz の数（可変）・定数の stsz の sample_count が stts の数と違う（symphonia は stts の数で黙って
+//! - 壊れた表は `Decode`：stsz の数（可変）・定数の stsz の sample_count が stts の数と違う（symphonia は stts の数で通知なしに
 //!   終わる）、大きさ 0 のサンプル（trun の既定の大きさ 0 を含む。ALAC は空のパケットを読めない）、サンプルがファイルの外
-//!   （symphonia も誤り）、サンプルのある moof のあとに mdat がないまま終わる・途中で切れた最後の mdat（symphonia はその断片を
-//!   黙って捨てる）。断片を読み進めるときの終わりの切れた頭は、symphonia と同じく終わりとみなす。
+//!   （symphonia もエラー）、サンプルのある moof のあとに mdat がないまま終わる・途中で切れた最後の mdat（symphonia はその断片を
+//!   通知なしに捨てる）。断片を読み進めるときの終わりの切れたヘッダは、symphonia と同じく終わりとみなす。
 //! - symphonia が正しいファイルを読み違える形は `Unsupported`（次の段の AudioToolbox・ffmpeg が正しく読む）：chunk・trun の
 //!   位置が前のサンプルの終わりより前（symphonia は前の終わりから続けて読む。chunk の並びが前後しているファイル）、1 つの
 //!   moof に同じトラックの traf が 2 つ以上（symphonia は最後のものだけを読む）、trex の track_id が trak と違う（symphonia
 //!   はほかのトラックのサンプルを混ぜる）。
-//! - ほかのトラック（チャプター・カバー）の表の誤り、使わないタグの項目の誤りでは止めない（symphonia は開けなかった）。
+//! - ほかのトラック（チャプター・カバー）の表のエラー、使わないタグの項目のエラーでは止めない（symphonia は開けなかった）。
 //!   stz2 も読む（stsz がないときだけ。symphonia は stsz がないとして開けなかった）。
 //!
-//! 箱の中身は必要なものだけを読み込む（covr・mdat・使わないトラックは読まない）。1 つの箱を読み込む大きさは
+//! ボックスの内容は必要なものだけを読み込む（covr・mdat・使わないトラックは読まない）。1 つのボックスを読み込む大きさは
 //! [`MAX_READ`] まで（それを超えるものは `Limit`）。
 
 use crate::codec::ReadSeek;
@@ -48,14 +48,14 @@ use crate::codec::common::Media;
 use crate::error::EngineError;
 use crate::monitor::Monitor;
 
-/// 1 つの箱（表・タグの項目）・1 つのサンプルとして読み込む大きさの上限（バイト）。
+/// 1 つのボックス（表・タグの項目）・1 つのサンプルとして読み込む大きさの上限（バイト）。
 pub(crate) const MAX_READ: u64 = 256 << 20;
 /// 文字列のタグとして運ぶ値の長さの上限（`common::meta_from_tags` と同じ。これより長いものは捨てる）。
 const TEXT_MAX: usize = 4_096;
-/// 箱の入れ子の深さの上限（symphonia と同じ 32。ALAC の m4a は 8 段）。
+/// ボックスの入れ子の深さの上限（symphonia と同じ 32。ALAC の m4a は 8 段）。
 const MAX_DEPTH: u32 = 32;
 
-/// kura が使う MP4 のタグのキー（箱の種類と、symphonia の生のキー）。
+/// kura が使う MP4 のタグのキー（ボックスの種類と、symphonia の生のキー）。
 pub(crate) const TAG_KEYS: [([u8; 4], &str); 7] = [
     ([0xa9, b'n', b'a', b'm'], "\u{a9}nam"),
     ([0xa9, b'A', b'R', b'T'], "\u{a9}ART"),
@@ -133,7 +133,7 @@ impl<'a> Source<'a> {
         }
         if n > MAX_READ {
             return Err(EngineError::Limit(format!(
-                "MP4 の箱かサンプルが大きすぎます（{n} バイト）"
+                "MP4 のボックスかサンプルが大きすぎます（{n} バイト）"
             )));
         }
         let end = at.checked_add(n).filter(|e| *e <= self.len);
@@ -147,7 +147,7 @@ impl<'a> Source<'a> {
                 self.buf.clear();
                 self.buf
                     .try_reserve_exact(n)
-                    .map_err(|_| EngineError::Limit("MP4 の箱を確保できません".into()))?;
+                    .map_err(|_| EngineError::Limit("MP4 のボックスを確保できません".into()))?;
                 self.buf.resize(n, 0);
                 r.seek(std::io::SeekFrom::Start(at))?;
                 r.read_exact(&mut self.buf)?;
@@ -157,15 +157,15 @@ impl<'a> Source<'a> {
     }
 }
 
-/// 箱の頭。
+/// ボックスのヘッダ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Head {
     kind: [u8; 4],
-    /// 箱の頭の位置。
+    /// ボックスのヘッダの位置。
     at: u64,
-    /// 中身の頭。
+    /// 内容の先頭。
     body: u64,
-    /// 箱の終わり。
+    /// ボックスの終わり。
     end: u64,
 }
 
@@ -175,13 +175,13 @@ impl Head {
     }
 }
 
-/// 親の中の箱の並び（symphonia の `AtomIterator::next_header` の規則。モジュールの説明）。
+/// 親の中のボックスの並び（symphonia の `AtomIterator::next_header` の規則。モジュールの説明）。
 struct Boxes {
     pos: u64,
     end: u64,
     top: bool,
     depth: u32,
-    /// 終わりの切れた頭を誤りにせず終わりとする（断片を読み進めるとき。symphonia の `try_read_more_segments` が
+    /// 終わりの切れたヘッダをエラーにせず終わりとする（断片を読み進めるとき。symphonia の `try_read_more_segments` が
     /// UnexpectedEof を見逃すのと同じ）。
     lenient_end: bool,
 }
@@ -219,10 +219,10 @@ impl Boxes {
 
     fn next(&mut self, src: &mut Source<'_>) -> Result<Option<Head>, EngineError> {
         if self.depth >= MAX_DEPTH {
-            return Err(src.decode("MP4：箱の入れ子が深すぎます"));
+            return Err(src.decode("MP4：ボックスの入れ子が深すぎます"));
         }
         if self.end.saturating_sub(self.pos) < 8 {
-            // 親の残り 0〜7 バイトは黙って捨てる
+            // 親の残り 0〜7 バイトは通知なしに捨てる
             self.pos = self.end;
             return Ok(None);
         }
@@ -233,14 +233,14 @@ impl Boxes {
         let (body, end) = match size {
             0 => {
                 if !self.top {
-                    return Err(src.decode("MP4：大きさの分からない箱が入れ子になっています"));
+                    return Err(src.decode("MP4：大きさの分からないボックスが入れ子になっています"));
                 }
                 (at + 8, src.len)
             }
             1 => {
                 if self.end - at < 16 {
                     if self.top && !self.lenient_end {
-                        return Err(src.decode("MP4：箱の頭が途中で切れています"));
+                        return Err(src.decode("MP4：ボックスのヘッダが途中で切れています"));
                     }
                     self.pos = self.end;
                     return Ok(None);
@@ -248,18 +248,18 @@ impl Boxes {
                 let b = src.read(at + 8, 8)?;
                 let large = u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
                 if large < 16 {
-                    return Err(src.decode("MP4：箱の大きさが正しくありません"));
+                    return Err(src.decode("MP4：ボックスの大きさが正しくありません"));
                 }
                 let end = at
                     .checked_add(large)
-                    .ok_or_else(|| src.decode("MP4：箱の大きさが正しくありません"))?;
+                    .ok_or_else(|| src.decode("MP4：ボックスの大きさが正しくありません"))?;
                 (at + 16, end)
             }
-            2..=7 => return Err(src.decode("MP4：箱の大きさが正しくありません")),
+            2..=7 => return Err(src.decode("MP4：ボックスの大きさが正しくありません")),
             n => (at + 8, at + u64::from(n)),
         };
         if end > self.end {
-            // 親（最上段ならファイル）を越える箱：その箱から後ろは見ない
+            // 親（最上段ならファイル）を越えるボックス：そのボックスから後ろは見ない
             self.pos = self.end;
             return Ok(None);
         }
@@ -273,7 +273,7 @@ impl Boxes {
     }
 }
 
-/// 中身の列を頭から読む小さな読み手（足りなければ None）。
+/// 内容の列を先頭から読む小さなリーダー（足りなければ None）。
 struct Bytes<'b> {
     b: &'b [u8],
     at: usize,
@@ -338,14 +338,14 @@ struct Tables {
     chunks: Option<Vec<u64>>,
 }
 
-/// 読むトラックの中身。
+/// 読むトラックの内容。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Want {
     Alac,
     /// MP4 の中の AAC（M16 段 4。esds の AudioSpecificConfig）。
     Aac,
-    /// 中身を問わずタグだけ（M16 段 10。Platform・External の段が読んだ m4a のタグ。[`tags`]）。音声の最初のトラックを
-    /// 選ぶところまでは同じで、トラックの箱・表・断片は読まない（タグは moov の udta と最上段の meta にあり、音声はほかの段が
+    /// 内容を問わずタグだけ（M16 段 10。Platform・External の段が読んだ m4a のタグ。[`tags`]）。音声の最初のトラックを
+    /// 選ぶところまでは同じで、トラックのボックス・表・断片は読まない（タグは moov の udta と最上段の meta にあり、音声はほかの段が
     /// 読み終えている）。レート・チャンネルは 0、設定と表は空。
     Tags,
 }
@@ -466,7 +466,7 @@ enum Codec {
     Other,
 }
 
-/// 開いて `want` の中身のトラックを選び、表とタグを読む。
+/// 開いて `want` の内容のトラックを選び、表とタグを読む。
 pub(crate) fn open<'a>(
     media: &'a mut Media<'_>,
     mon: &'a dyn Monitor,
@@ -551,7 +551,7 @@ pub(crate) fn open<'a>(
             },
         ) => {
             if !version_ok {
-                return Err(src.unsupported("alac の箱の版を扱えません"));
+                return Err(src.unsupported("alac のボックスのバージョンを扱えません"));
             }
             // cookie が読めなければ、symphonia はレートを見本の値（0 なら壊れたファイル）にし、チャンネルは決まらない
             // （`Unsupported`）
@@ -592,7 +592,7 @@ pub(crate) fn open<'a>(
                 moov_done: false,
             });
         }
-        _ => return Err(src.unsupported("このデコーダの扱う中身ではありません")),
+        _ => return Err(src.unsupported("このデコーダの扱う内容ではありません")),
     };
     if !mvhd {
         return Err(src.decode("MP4：moov に mvhd がありません"));
@@ -626,8 +626,8 @@ pub(crate) fn open<'a>(
     Ok(r)
 }
 
-/// 音声の最初のトラックのある MP4 のタグ（キー, 値。出た順。`Mp4Track::tags`）。[`Want::Tags`] で開くので、トラックの箱・
-/// 表・断片は読まない。開けない（MP4 でない・音声のトラックがない・見本が 2 つ以上・タグの箱が壊れているなど）なら誤り。
+/// 音声の最初のトラックのある MP4 のタグ（キー, 値。出た順。`Mp4Track::tags`）。[`Want::Tags`] で開くので、トラックのボックス・
+/// 表・断片は読まない。開けない（MP4 でない・音声のトラックがない・見本が 2 つ以上・タグのボックスが壊れているなど）ならエラー。
 pub(crate) fn tags(
     media: &mut Media<'_>,
     mon: &dyn Monitor,
@@ -636,7 +636,7 @@ pub(crate) fn tags(
     Ok(open(media, mon, codec, Want::Tags)?.tags)
 }
 
-/// 選んだ trak に、symphonia が求める箱があるか（tkhd・mdia、mdia の mdhd・hdlr・minf、minf の stbl。stbl の表は
+/// 選んだ trak に、symphonia が求めるボックスがあるか（tkhd・mdia、mdia の mdhd・hdlr・minf、minf の stbl。stbl の表は
 /// [`trak_tables`]）。なければ壊れたファイル（ほかの trak は見ない。モジュールの説明）。
 fn required_boxes(src: &mut Source<'_>, trak: &Head) -> Result<(), EngineError> {
     for (path, what) in [
@@ -671,7 +671,7 @@ fn tkhd_id(src: &mut Source<'_>, trak: &Head) -> Result<Option<u32>, EngineError
     })
 }
 
-/// trak の中の箱を探す（`path` の順にたどる）。
+/// trak の中のボックスを探す（`path` の順にたどる）。
 fn find(
     src: &mut Source<'_>,
     from: &Head,
@@ -718,7 +718,7 @@ fn trak_codec(src: &mut Source<'_>, trak: &Head) -> Result<Codec, EngineError> {
     if !AUDIO_ENTRIES.iter().any(|k| **k == entry.kind) {
         return Ok(Codec::Null);
     }
-    // 音声の見本：版ごとの頭の長さ
+    // 音声の見本：バージョンごとのヘッダの長さ
     if entry.len() < 28 {
         return Ok(Codec::Null);
     }
@@ -771,7 +771,7 @@ fn trak_codec(src: &mut Source<'_>, trak: &Head) -> Result<Codec, EngineError> {
                 let flags_zero = body.get(1..4) == Some(&[0, 0, 0][..]);
                 let rest = h.len().saturating_sub(4);
                 if version == Some(0) && !flags_zero {
-                    return Err(src.decode("alac の箱の旗が 0 ではありません"));
+                    return Err(src.decode("alac のボックスのフラグが 0 ではありません"));
                 }
                 if version == Some(0) && rest != 24 && rest != 48 {
                     return Err(src.decode("alac の magic cookie の長さが正しくありません"));
@@ -817,7 +817,7 @@ fn lpcm_known(bits: u32, flags: u32) -> bool {
     }
 }
 
-/// esds の中身（symphonia と同じく、ES_Descriptor の頭のあとの記述子を順に見て、DecoderConfigDescriptor（tag 4）の
+/// esds の内容（symphonia と同じく、ES_Descriptor のヘッダのあとの記述子を順に見て、DecoderConfigDescriptor（tag 4）の
 /// 最後のものの objectTypeIndication と、その中の DecoderSpecificInfo（tag 5）の最後のもの）。AAC（0x40・0x66・0x67）なら
 /// [`Codec::Aac`]、ほかの音声（MP3・AC-3・E-AC-3・DTS）なら [`Codec::Other`]、ほか・読めない形は None（前の子のまま）。
 fn esds_codec(src: &mut Source<'_>, h: &Head) -> Result<Option<Codec>, EngineError> {
@@ -1293,7 +1293,7 @@ fn moof_runs(
     Ok(())
 }
 
-/// meta（版と旗の 4 バイトのあとに箱が並ぶ）の最後の ilst。
+/// meta（バージョンとフラグの 4 バイトのあとにボックスが並ぶ）の最後の ilst。
 fn ilst_of(src: &mut Source<'_>, meta: &Head) -> Result<Option<Head>, EngineError> {
     let mut last = None;
     let mut b = Boxes::inside_from(meta, 4, 1);
@@ -1305,7 +1305,7 @@ fn ilst_of(src: &mut Source<'_>, meta: &Head) -> Result<Option<Head>, EngineErro
     Ok(last)
 }
 
-/// タグ（最後の版。モジュールの説明）。
+/// タグ（最後のバージョン。モジュールの説明）。
 fn read_tags(
     src: &mut Source<'_>,
     udta: Option<&Head>,
@@ -1367,8 +1367,8 @@ fn read_tags(
 }
 
 /// 自由形式の項目（`----`）のうち、名前が `iTunSMPB` で終わるもの（AAC の priming。symphonia のキーは `mean:name`）の
-/// UTF-8 の値。読み手（前の symphonia も自作も）は最初の iTunSMPB だけを使うので、項目ごとに最初の値だけを持つ。名前は
-/// 値より先に確かめ、`mean`・`name`・値は置き換え（不正な UTF-8）のあとの長さが [`TEXT_MAX`] を超えれば捨てる（持つ量を
+/// UTF-8 の値。リーダー（前の symphonia も自作も）は最初の iTunSMPB だけを使うので、項目ごとに最初の値だけを持つ。名前は
+/// 値より先に確認し、`mean`・`name`・値は置き換え（不正な UTF-8）のあとの長さが [`TEXT_MAX`] を超えれば捨てる（持つ量を
 /// `held::mp4` の数え方の内に収める）。
 fn freeform(
     src: &mut Source<'_>,
@@ -1438,7 +1438,7 @@ impl Mp4Track<'_> {
         self.src.decode(message)
     }
 
-    /// 表どうしの数を確かめる（壊れた表は `Decode`。モジュールの説明）。
+    /// 表どうしの数を確認する（壊れた表は `Decode`。モジュールの説明）。
     fn check_tables(&self) -> Result<(), EngineError> {
         let count: u64 = self.tables.stts.iter().map(|(c, _)| u64::from(*c)).sum();
         let sizes = match &self.tables.sizes {
@@ -1469,7 +1469,7 @@ impl Mp4Track<'_> {
     }
 
     /// 次のサンプル（位置・大きさ・長さ）。終わりなら None。サンプルはファイルの中にあり、大きさが 0 でない（ALAC は空の
-    /// パケットを読めない。symphonia も読むときに誤り。サンプルの数がファイルの長さで抑えられる）。
+    /// パケットを読めない。symphonia も読むときにエラー。サンプルの数がファイルの長さで抑えられる）。
     pub fn next_sample(&mut self) -> Result<Option<Sample>, EngineError> {
         let s = if self.moov_done {
             None
@@ -1608,7 +1608,7 @@ impl Mp4Track<'_> {
 /// 試験の m4a を作る（ALAC のトラック 1 つと、前に置くほかのトラック、タグ、断片）。
 #[cfg(test)]
 pub(crate) mod m4a_gen {
-    /// 箱。
+    /// ボックス。
     pub fn bx(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
         let mut o = ((8 + body.len()) as u32).to_be_bytes().to_vec();
         o.extend_from_slice(kind);
@@ -1616,7 +1616,7 @@ pub(crate) mod m4a_gen {
         o
     }
 
-    /// 版と旗のある箱。
+    /// バージョンとフラグのあるボックス。
     pub fn full(kind: &[u8; 4], version: u8, flags: u32, body: &[u8]) -> Vec<u8> {
         let mut b = vec![version];
         b.extend_from_slice(&flags.to_be_bytes()[1..]);
@@ -1628,7 +1628,7 @@ pub(crate) mod m4a_gen {
         parts.concat()
     }
 
-    /// タグの 1 つの項目（`data` の型と中身の列）。
+    /// タグの 1 つの項目（`data` の型と内容の列）。
     #[derive(Debug, Clone)]
     pub struct Tag {
         pub key: [u8; 4],
@@ -1640,9 +1640,9 @@ pub(crate) mod m4a_gen {
     pub enum Extra {
         /// チャプターの文字（`text` の見本。コーデックなし）。
         Text,
-        /// AAC（`mp4a` と esds。読み手は `Unsupported`）。
+        /// AAC（`mp4a` と esds。リーダーは `Unsupported`）。
         Aac,
-        /// AAC の esds で、DecoderConfigDescriptor の前にほかの記述子があるもの（symphonia は飛ばして AAC とみなす）。
+        /// AAC の esds で、DecoderConfigDescriptor の前にほかの記述子があるもの（symphonia はスキップして AAC とみなす）。
         AacDesc,
         /// v2 の `sowt` の見本で、lpcm の値が NULL になるもの（12 ビット。symphonia は NULL として次のトラックへ）。
         PcmV2,
@@ -1665,14 +1665,14 @@ pub(crate) mod m4a_gen {
         pub extra_before: Vec<Extra>,
         /// 断片にする（1 つの moof に入れるサンプルの数）。
         pub fragment: Option<u32>,
-        /// 見本の版（0・1）。
+        /// 見本のバージョン（0・1）。
         pub entry_version: u16,
         /// chunk の間に空ける詰め物（バイト）。
         pub gap: u32,
-        /// stsz のあとに、中身の違う stz2 を足す（symphonia は stz2 を見ない）。
+        /// stsz のあとに、内容の違う stz2 を足す（symphonia は stz2 を見ない）。
         pub extra_stz2: bool,
         /// 断片の付け足し：traf にサンプル 0 の trun（first_sample_flags に 0x4・0x200）、最後に mdat のない空の moof、
-        /// 終わりに 16 バイトに満たない 64 ビットの大きさの頭。
+        /// 終わりに 16 バイトに満たない 64 ビットの大きさのヘッダ。
         pub frag_extras: bool,
     }
 
@@ -1910,7 +1910,7 @@ pub(crate) mod m4a_gen {
                             s.stbl(s.audio_entry(b"mp4a", &esds), &[], &[], &[])
                         }
                         Extra::AacDesc => {
-                            // 知らない記述子（tag 0x0e）が DecoderConfigDescriptor の前にある
+                            // 未知の記述子（tag 0x0e）が DecoderConfigDescriptor の前にある
                             let esds = full(
                                 b"esds",
                                 0,
@@ -2012,7 +2012,7 @@ pub(crate) mod m4a_gen {
                     out.extend_from_slice(&bx(b"mdat", &data));
                 }
                 if self.frag_extras {
-                    // mdat のない空の moof と、終わりの切れた 64 ビットの大きさの頭
+                    // mdat のない空の moof と、終わりの切れた 64 ビットの大きさのヘッダ
                     let tfhd = full(b"tfhd", 0, 0x02_0000, &id.to_be_bytes());
                     let trun = full(b"trun", 0, 0, &0u32.to_be_bytes());
                     let mfhd = full(b"mfhd", 0, 0, &999u32.to_be_bytes());
@@ -2046,7 +2046,7 @@ pub(crate) mod m4a_gen {
                 .iter()
                 .map(|(p, d)| (p.len() as u32, *d))
                 .collect();
-            // mdat の中身（chunk の間に詰め物）
+            // mdat の内容（chunk の間に詰め物）
             let mut data = Vec::new();
             let mut rel = Vec::new();
             let mut i = 0usize;

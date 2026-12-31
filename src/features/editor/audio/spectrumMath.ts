@@ -2,13 +2,13 @@
  * スペクトルの面の計算（M17 段 5。純粋な関数。docs/design.md「音声エディタのスペクトルとダイナミクス」、式は
  * `crates/kura-engine/src/audio/spec.rs` の `kura-spec/1`）。
  *
- * - 帯の表：帯 k は 20 Hz × 2^(k/48) から 20 Hz × 2^((k+1)/48)（最後の帯はナイキストで切る）。中心は √(lo·hi)。共有のベクタ
- *   （`crates/kura-core/tests/vectors/edit/spec_bands.json`）で Rust と照らす（表示だけなので末尾の桁の差は許す）。
+ * - 帯域の表：帯域 k は 20 Hz × 2^(k/48) から 20 Hz × 2^((k+1)/48)（最後の帯域はナイキストで切る）。中心は √(lo·hi)。共有のベクタ
+ *   （`crates/kura-core/tests/vectors/edit/spec_bands.json`）で Rust と照合する（表示だけなので末尾の桁の差は許す）。
  * - 軸：横は対数の周波数（20 Hz〜ナイキスト）、縦は dB（上が大きい）。
  * - 表示の加工（表示だけ。値は変えない）：傾きの補正（1 kHz を中心に dB/oct）・落ちる速さ（dB/s）・最大の保持。
  */
 
-/** 帯の下端（Hz）・1 オクターブの帯の数・長い窓の帯の上端（Hz）（`kura-spec/1`）。 */
+/** 帯域の下端（Hz）・1 オクターブの帯域の数・長い窓の帯域の上端（Hz）（`kura-spec/1`）。 */
 export const LOW_HZ = 20;
 export const BANDS_PER_OCTAVE = 48;
 export const LONG_BELOW_HZ = 200;
@@ -17,17 +17,17 @@ export const TILT_PIVOT_HZ = 1_000;
 /** 音名の基準（A4）。 */
 export const A4_HZ = 440;
 
-/** 帯 1 つ。 */
+/** 帯域 1 つ。 */
 export interface SpecBandEdge {
   lo: number;
   hi: number;
   /** 中心（√(lo·hi)）。 */
   center: number;
-  /** 長い窓（4N 点）の帯。 */
+  /** 長い窓（4N 点）の帯域。 */
   long: boolean;
 }
 
-/** レート `rate` の帯の表（`kura-spec/1` と同じ作り方）。 */
+/** レート `rate` の帯域の表（`kura-spec/1` と同じ作り方）。 */
 export function specBands(rate: number): SpecBandEdge[] {
   if (!(rate > 0)) return [];
   const nyq = rate / 2;
@@ -94,7 +94,7 @@ export function tiltDb(f: number, perOct: number): number {
 
 /**
  * 落ちる速さ：`shown`（今出している dB）を `target` に向けて、上がるときはすぐ、下がるときは `dbPerSec` × `dt` 秒までに
- * する（`shown` を書き換える）。`shown` が空（長さ 0）なら `target` を写す。
+ * する（`shown` を書き換える）。`shown` が空（長さ 0）なら `target` をコピーする。
  */
 export function decayToward(
   shown: Float32Array,
@@ -118,7 +118,7 @@ export function holdMax(hold: Float32Array, values: ArrayLike<number>): void {
   }
 }
 
-/** 山：帯の番号・中心の周波数・dB。 */
+/** ピーク：帯域の番号・中心の周波数・dB。 */
 export interface SpecPeak {
   band: number;
   freq: number;
@@ -193,7 +193,7 @@ export function tickLabel(f: number): string {
 
 /**
  * 対数の格子 `freqs`（昇順）の値 `values` を、周波数 `f` で対数の周波数の直線で補う（格子の外は端の値。値が null の点は
- * 飛ばせないので null）。
+ * スキップできないので null）。
  */
 export function curveAt(
   freqs: readonly (number | null)[],

@@ -573,7 +573,7 @@ describe('M25 段 6：図形 7 種・ベクターペン（P）・L4 図形／効
     const canvas = view.container.querySelector('canvas') as HTMLCanvasElement;
     setIdentityViewport(host);
 
-    // 1. 長方形 + ⇧ 正方形ドラッグ → addShapeLayer(1 Undo 手)
+    // 1. 長方形 + ⇧ 正方形ドラッグ → addShapeLayer(1 Undo 単位)
     act(() => selectTool('shapeRect'));
     fireEvent.pointerDown(canvas, { pointerId: 1, button: 0, clientX: 100, clientY: 120 });
     fireEvent.pointerMove(canvas, {
@@ -658,7 +658,7 @@ describe('M25 段 6：図形 7 種・ベクターペン（P）・L4 図形／効
     expect(sentSteps()).toHaveLength(0);
   });
 
-  it('既存図形のキャンバスハンドル：nw リサイズ 1 手原子 anchorDelta・角丸／星内径・矢印終点 ⇧ 45°・Escape ロールバック', async () => {
+  it('既存図形のキャンバスハンドル：nw リサイズ 1 操作原子 anchorDelta・角丸／星内径・矢印終点 ⇧ 45°・Escape ロールバック', async () => {
     const rrParams = parseShapeRenderParams({
       shape: { kind: 'roundedRect', width: 200, height: 120, radius: 16 },
       fill: { kind: 'solid', color: [255, 255, 255, 255] },
@@ -689,7 +689,7 @@ describe('M25 段 6：図形 7 種・ベクターペン（P）・L4 図形／効
     setIdentityViewport(overlay);
     view.rerender(<ShapeOverlay />);
 
-    // 1. nw ハンドルドラッグ → preview → step で anchorDelta: { x: -20, y: -10 } + width: 220, height: 130 を 1 手送信
+    // 1. nw ハンドルドラッグ → preview → step で anchorDelta: { x: -20, y: -10 } + width: 220, height: 130 を 1 操作送信
     const nwBtn = view.container.querySelector('[data-shape-handle="nw"]') as HTMLButtonElement;
     fireEvent.pointerDown(nwBtn, { pointerId: 1, button: 0, clientX: 100, clientY: 100 });
     fireEvent.pointerMove(nwBtn, { pointerId: 1, clientX: 80, clientY: 90 });
@@ -801,7 +801,7 @@ describe('M25 段 6：図形 7 種・ベクターペン（P）・L4 図形／効
     lockedPane.unmount();
   });
 
-  it('ConvertShapeToPath：L4 図形タブおよび下部カプセル詳細から 1 手 Undo でベクターパス変換できる', async () => {
+  it('ConvertShapeToPath：L4 図形タブおよび下部カプセル詳細から 1 回の Undo でベクターパス変換できる', async () => {
     const params = parseShapeRenderParams({
       shape: { kind: 'polygon', width: 180, height: 180, sides: 6, rotationDeg: 0 },
       fill: { kind: 'solid', color: [255, 255, 255, 255] },
@@ -2975,7 +2975,7 @@ describe('M25 段 6：図形 7 種・ベクターペン（P）・L4 図形／効
     expect(textStep?.type === 'addTextLayer' && textStep.anchor).toEqual({ x: 150, y: 120 });
   });
 
-  it('ShapeOverlay 作成プレビューの寸法バッジ：上部ツールバー帯は下側反転し、左右ステージ端へクランプされる', async () => {
+  it('ShapeOverlay 作成プレビューの寸法バッジ：上部ツールバーは下側反転し、左右ステージ端へクランプされる', async () => {
     // 1. 純粋関数ユニット検証（通常・上部反転・左右端クランプ）
     expect(computePreviewBadgePosition(250, 200, 280, 800, 600)).toEqual({
       left: 250,

@@ -66,7 +66,7 @@ describe('recipeModel', () => {
     );
   });
 
-  it('操作の行は名前・要約・無効の印・アイテムごとに決まる値', () => {
+  it('操作の行は名前・要約・無効のマーク・アイテムごとに決まる値', () => {
     const rows = recipeRows(
       [flip, grid, off],
       [{ node: 2, param: 'grid', part: null, from: { type: 'setting', key: 'grid' } }],

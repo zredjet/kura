@@ -31,7 +31,7 @@ export function SeekRow({
 }) {
   const [scrubbing, setScrubbing] = useState(false);
   // ドラッグを始めたら・アイテムが替わったら時刻の欄を閉じる（開いたままだと、あとの Enter でドラッグの位置から
-  // 打った時刻へ戻る・前のアイテムのつもりの時刻で次のアイテムを飛ばすため）
+  // 打った時刻へ戻る・前のアイテムのつもりの時刻で次のアイテムをスキップするため）
   const [drags, setDrags] = useState(0);
   const length = durationMs !== null && durationMs > 0 ? durationMs : null;
   const off = disabled || length === null;

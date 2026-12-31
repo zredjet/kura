@@ -1,39 +1,39 @@
 //! 解析のジョブ（`JobKind::Analyze`。docs/architecture.md §5、decisions の決定 2・5・7・15、defaults 9・13・14）。
 //!
 //! 1 回の実行の流れ：
-//! 1. 前の実行が OS のデコーダ（Platform の段）を通りうる形式を読んでいる途中で落ちていたら（処理中の印が残っていれば）、
+//! 1. 前の実行が OS のデコーダ（Platform の段）を通りうる形式を読んでいる途中で落ちていたら（処理中のフラグが残っていれば）、
 //!    そのアイテムを failed（`crashed`）にして先へ進む（同じファイルで落ち続けない。critic 8）。
-//! 2. エンジンの部品（実行の場とコーデックの組）を使う。最初に使うときにここ（ジョブのスレッド）で作られる。コーデックの組から
+//! 2. エンジンの部品（実行コンテキストとコーデックセット）を使う。最初に使うときにここ（ジョブのスレッド）で作られる。コーデックセットから
 //!    デコーダの指紋を作って比べ、変わった形式に関わるものを pending に戻す。
-//! 3. 起動のスレッドが計画の指紋の変化で作り直しの印を置いていれば（投影の版・ドット絵の規則が変わった）、古い事実の行を
-//!    結果の表から作り直し（読まない。500 件ずつ）、終えたら印を消す。印がなければ事実の表を走査しない。
+//! 3. 起動のスレッドが計画の指紋の変化で作り直しのフラグを置いていれば（投影のバージョン・ドット絵の規則が変わった）、古い事実の行を
+//!    結果の表から作り直し（読まない。500 件ずつ）、終えたらフラグを消す。フラグがなければ事実の表を走査しない。
 //! 4. 優先の指定（`request_analysis`）のあるものを先に、なければ新しい順に、`pending` を 16 件ずつ取り出して 1 件ずつ解く：
-//!    - 同じ中身の結果（計画の要求の ID・版・正規の引数がすべてそろう）があり、それを読んだデコーダが今の組にあれば、読まずに
+//!    - 同じ内容の結果（計画の要求の ID・バージョン・正規の引数がすべてそろう）があり、それを読んだデコーダが現在のセットにあれば、読まずに
 //!      使う（デコーダの識別子が変わって pending に戻したものは読み直す）。
 //!    - JPEG は読まずに形式から書く（決定 5）。HEIC・HEIF は見出し（Platform の段の形。画素を展開しない）を読み、アルファを
 //!      持つ形のものだけを先へ進めて読み、ほかと見出しを読めないものは形式から書く（決定 15）。見出しも OS のデコーダで読む
-//!      ので、処理中の印を付けてから読む。
+//!      ので、処理中のフラグを付けてから読む。
 //!    - ヘッダだけ読んで形を出し、見積もりが min(予算/2, 1 GiB) を超えれば確保せずに failed（`too_large`）。収まれば一括の
 //!      予算（Class::Bulk）をプールの外で確保し、一括のプールの中で読んで解く（決定 2）。画像の見積もりは値の 2 倍＋デコーダの
-//!      作業領域。音声は値を持たずに流して解く（M13 段 2。`solve_stream`）：見積もりはデコーダの流れの作業領域＋窓 2 つ＋結果＋
+//!      作業領域。音声は値を持たずにストリーミングで解く（M13 段 2。`solve_stream`）：見積もりはデコーダのストリームの作業領域＋窓 2 つ＋結果＋
 //!      ダイジェストの作業領域で、長さによらない（`too_large` は `Limits`（48 kHz で 3 時間）を超えるときと、見積もりが上限を
 //!      超えるとき（多チャンネルの窓など）だけ）。見積もりと形を読む前の確保は段ごと（実際に読む段）に数える：形は段の順に
-//!      読み、段ごとに、その段で形を読む分（ファイル全体を読む段（MP3・AudioToolbox）は長さ、自作の FLAC・Ogg・m4a の段は
-//!      読み手が持つタグ・箱・表）を確保してから読む。流して読む見積もりは形を読めた段のもので、その段が `Unsupported` を返せば、
-//!      次の段で形を読み直して確保し直す（M13 段 2 の検証の直し）。
-//!    - 波形の段は `peaks/ab/<hash>.peaks` に一時ファイルから改名して置く（DB に書く前）。
+//!      読み、段ごとに、その段で形の読み取りに必要な量（ファイル全体を読む段（MP3・AudioToolbox）は長さ、自作の FLAC・Ogg・m4a の段は
+//!      読み取り側が持つタグ・ボックス・表）を確保してから読む。ストリーミングで読む見積もりは形を読めた段のもので、その段が `Unsupported` を返せば、
+//!      次の段で形を読み直して確保し直す（M13 段 2 の検証後の修正）。
+//!    - 波形のレベルは `peaks/ab/<hash>.peaks` に一時ファイルから改名して置く（DB に書く前）。
 //!    - 16 件か 500 ms ごとに 1 つのトランザクションで書く（`store::write`。ハッシュと pending を条件にする）。
-//! 5. 取り込み・サムネイルが来たら（`should_yield`）書きためた分を書いて譲る。一時停止・中止・アプリの終了では、解いている
-//!    1 件を捨てて書きためた分を書いて返す（捨てた 1 件は pending のまま、処理中の印も消す）。強制終了（電源断・ほかの部品の
-//!    異常終了を含む）でも、書くまでは pending のまま。ただし OS のデコーダ（Platform の段）を通りうる形式（コーデックの組に
+//! 5. 取り込み・サムネイルが来たら（`should_yield`）書きためたものを書いて譲る。一時停止・中止・アプリの終了では、解いている
+//!    1 件を捨てて書きためたものを書いて返す（捨てた 1 件は pending のまま、処理中のフラグも消す）。強制終了（電源断・ほかの部品の
+//!    異常終了を含む）でも、書くまでは pending のまま。ただし OS のデコーダ（Platform の段）を通りうる形式（コーデックセットに
 //!    その形式の Platform のデコーダがあるもの。どの段が読むかは読む前に分からないので、固定の段が先に読む WAV・PSD なども）
-//!    を読んでいた 1 件は処理中の印が残るので、次に動いたときに 1 の手順で failed（`crashed`）になる（印は落ちたのか止められた
-//!    のかを見分けない。`retry_analysis` で戻せる。M11 の確かめ C1）。
+//!    を読んでいた 1 件は処理中のフラグが残るので、次に動いたときに 1 の手順で failed（`crashed`）になる（フラグは落ちたのか止められた
+//!    のかを見分けない。`retry_analysis` で戻せる。M11 の確認 C1）。
 //!
-//! 失敗（`unsupported`・`too_large`・`decode`・`crashed`）は事実の行に記録し、指紋が変わるか利用者が頼む（`retry_analysis`）まで
-//! 解き直さない。ただし SVG の働き手を使えない（起動できない・別のビルド。`svg_worker::is_unavailable`。M11 の 3 回目の確認
-//! W2）のはアイテムのせいではないので、失敗にせず（pending のまま）、書きためた分を書いてジョブをその場で失敗にして止める
-//! （同じアイテムを拾い続けない。次にジョブが積まれたとき（ライブラリを開く・取り込む・インスペクタで選ぶなど）にやり直す）。
+//! 失敗（`unsupported`・`too_large`・`decode`・`crashed`）は事実の行に記録し、指紋が変わるか利用者が要求する（`retry_analysis`）まで
+//! 解き直さない。ただし SVG のワーカーを使えない（起動できない・別のビルド。`svg_worker::is_unavailable`。M11 の 3 回目の確認
+//! W2）のはアイテムのせいではないので、失敗にせず（pending のまま）、書きためたものを書いてジョブをその場で失敗にして止める
+//! （同じアイテムを取得し続けない。次にジョブが投入されたとき（ライブラリを開く・取り込む・インスペクタで選ぶなど）にやり直す）。
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -78,7 +78,7 @@ pub const REPROJECT_BATCH: usize = 500;
 pub const ITEM_CAP: u64 = 1 << 30;
 /// 解析の作業領域の見積もり：値の何倍か（実測：5 分の FLAC で値 106 MB に対しピーク 213 MB、2048² の PSD で 16 MB に対し 31 MB）。
 pub const WORK_FACTOR: u64 = 2;
-/// 優先の指定を覚える数（直近のもの）。
+/// 優先の指定を保持する数（直近のもの）。
 const PRIORITY_MAX: usize = 64;
 
 /// ジョブとライブラリで共有するもの：先に解くアイテム（インスペクタで選んだもの）。
@@ -120,7 +120,7 @@ impl AnalyzeHandler {
     }
 }
 
-/// ジョブの指示（一時停止・中止・終了）をエンジンの中止に写す。
+/// ジョブの指示（一時停止・中止・終了）をエンジンの中止に変換する。
 struct JobMonitor<'a>(&'a JobContext);
 
 impl Monitor for JobMonitor<'_> {
@@ -181,7 +181,7 @@ impl Counts {
 
 /// 1 件の結果。
 enum Step {
-    /// 書くもの。`platform` なら処理中の印を付けて読んだ（書くときに印を消す）。
+    /// 書くもの。`platform` なら処理中のフラグを付けて読んだ（書くときにフラグを消す）。
     Write {
         write: Write,
         platform: bool,
@@ -189,7 +189,7 @@ enum Step {
     },
     /// 中止・一時停止で捨てた（pending のまま）。
     Aborted,
-    /// SVG の働き手を使えない（一時的な誤り。pending のまま。ジョブを止める。理由）。
+    /// SVG のワーカーを使えない（一時的なエラー。pending のまま。ジョブを止める。理由）。
     Unavailable(String),
 }
 
@@ -199,12 +199,12 @@ enum Header {
     Read(kura_engine::Shape, PickedStage),
     /// 形を読めなかった。
     Failed(EngineError),
-    /// 段の予算の確保で断った（失敗の符号。`too_large`・確保の失敗。None は中止）。
+    /// 段の予算の確保で拒否した（失敗の符号。`too_large`・確保の失敗。None は中止）。
     Refused(Option<&'static str>),
 }
 
 impl Header {
-    /// 確保で断ったときの手順と、読もうとしたか（読み取りの時間に数えるか）。
+    /// 確保で拒否したときの手順と、読もうとしたか（読み取りの時間に数えるか）。
     fn refused(code: Option<&'static str>) -> (Step, bool) {
         match code {
             Some(code) => (failed(code), true),
@@ -213,7 +213,7 @@ impl Header {
     }
 }
 
-/// 1 回の実行の道具。
+/// 1 回の実行のツール。
 struct Run<'a> {
     ctx: &'a JobContext,
     layout: Layout,
@@ -274,7 +274,7 @@ impl JobHandler for AnalyzeHandler {
 }
 
 /// 前の実行が OS のデコーダを通りうる形式を読んでいる途中で落ちていたら、そのアイテムを failed（`crashed`）にする（まだ
-/// 待っていて、同じ中身のときだけ）。
+/// 待っていて、同じ内容のときだけ）。
 fn recover_crash(ctx: &JobContext, counts: &mut Counts) -> Result<()> {
     let recovered = ctx.library().db().write(|tx| {
         let Some(mark) = store::take_inflight(tx)? else {
@@ -404,9 +404,9 @@ fn estimate(codecs: &CodecSet, format: &str, shape: &kura_engine::Shape, len: u6
         .saturating_add(codecs.decode_file_work_bytes(format, shape, len))
 }
 
-/// 音声を流して解く 1 件の見積もり（M13 段 2）：デコーダの流れの作業領域 `decoder_work`（実際に読む段の
-/// `CodecSet::stage_stream_work_bytes`。読み手が持つ埋め込みの画像などを含む）＋ 窓の作業列 × 2（デコードの窓と、解析の
-/// 中の半端な残り）＋ 要求ごとの結果の見積もり ＋ ダイジェストの作業領域（一括のプールの仕事の数ぶん）。長さが上限しか
+/// 音声をストリーミングで解く 1 件の見積もり（M13 段 2）：デコーダのストリームの作業領域 `decoder_work`（実際に読む段の
+/// `CodecSet::stage_stream_work_bytes`。読み取り側が持つ埋め込みの画像などを含む）＋ 窓の作業列 × 2（デコードの窓と、解析の
+/// 中の半端な残り）＋ 要求ごとの結果の見積もり ＋ ダイジェストの作業領域（一括のプールの処理の数ぶん）。長さが上限しか
 /// 分からない形は上限で数える。
 pub fn estimate_stream(
     decoder_work: u64,
@@ -446,7 +446,7 @@ fn item_cap(total: u64) -> u64 {
     (total / 2).min(ITEM_CAP)
 }
 
-/// 波形の段をファイルに置く（staging の一時ファイルに書いてから改名する。DB に書く前に呼ぶ）。
+/// 波形のレベルをファイルに置く（staging の一時ファイルに書いてから改名する。DB に書く前に呼ぶ）。
 fn write_peaks(layout: &Layout, hash_hex: &str, bytes: &[u8]) -> Result<()> {
     let dest = layout.peaks_path(hash_hex);
     if let Some(parent) = dest.parent() {
@@ -461,7 +461,7 @@ fn write_peaks(layout: &Layout, hash_hex: &str, bytes: &[u8]) -> Result<()> {
 }
 
 impl Run<'_> {
-    /// 書きためたものを書く（`clear_mark` なら処理中の印も消す）。
+    /// 書きためたものを書く（`clear_mark` なら処理中のフラグも消す）。
     fn flush(&mut self, clear_mark: bool) -> Result<()> {
         if self.buf.is_empty() && !clear_mark {
             self.last_flush = Instant::now();
@@ -480,7 +480,7 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// 書きためたものを書いて、処理中の印を付ける（コミットしてから読む）。
+    /// 書きためたものを書いて、処理中のフラグを付ける（コミットしてから読む）。
     fn flush_and_mark(&mut self, mark: Inflight) -> Result<()> {
         let items = std::mem::take(&mut self.buf);
         let written = self.ctx.library().db().write(move |tx| {
@@ -493,7 +493,7 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// 止める指示・譲る相手を見て、止めるなら書きためた分を書いて終わり方を返す。
+    /// 止める指示・譲る相手を見て、止めるなら書きためたものを書いて終わり方を返す。
     fn stop(&mut self) -> Result<Option<JobEnd>> {
         let end = match self.ctx.control() {
             Control::Pause => Some(JobEnd::Paused),
@@ -509,8 +509,8 @@ impl Run<'_> {
         Ok(end)
     }
 
-    /// 投影の版・ドット絵の規則が古い事実の行を、結果の表から作り直す（読まない）。作り直しの印があるときだけ走査し
-    /// （一度きりの全件の走査）、終えたら印を消す。途中で止めたら印は残り、次の実行で初めから走査し直す。
+    /// 投影のバージョン・ドット絵の規則が古い事実の行を、結果の表から作り直す（読まない）。作り直しのフラグがあるときだけ走査し
+    /// （一度きりの全件の走査）、終えたらフラグを消す。途中で止めたらフラグは残り、次の実行で初めから走査し直す。
     fn reproject(&mut self) -> Result<Option<JobEnd>> {
         if !self.ctx.library().db().read(store::reproject_due)? {
             return Ok(None);
@@ -595,13 +595,13 @@ impl Run<'_> {
                 }
                 match self.analyze(item)? {
                     Step::Aborted => {
-                        // 中止・一時停止で捨てた（pending のまま）。処理中の印は消す（落ちたのではない）
+                        // 中止・一時停止で捨てた（pending のまま）。処理中のフラグは消す（落ちたのではない）
                         self.flush(true)?;
                         return Ok(Some(self.stop()?.unwrap_or(JobEnd::Paused)));
                     }
                     Step::Unavailable(why) => {
-                        // SVG の働き手を使えない：失敗にせず（pending のまま）、書きためた分を書いて処理中の印を消し、ジョブを
-                        // 止める（同じアイテムを拾い続けない）
+                        // SVG のワーカーを使えない：失敗にせず（pending のまま）、書きためたものを書いて処理中のフラグを消し、ジョブを
+                        // 止める（同じアイテムを取得し続けない）
                         self.flush(true)?;
                         let message = svg_worker::job_stopped("解析", why);
                         self.ctx.log(&format!("アイテム {}: {message}", item.id));
@@ -633,7 +633,7 @@ impl Run<'_> {
                             write,
                         });
                         if platform {
-                            // 印を付けて読んだものは、すぐに書いて印を消す（次の 1 件で落ちても取り違えない）
+                            // フラグを付けて読んだものは、すぐに書いてフラグを消す（次の 1 件で落ちても取り違えない）
                             self.flush(true)?;
                         } else if self.buf.len() >= BATCH
                             || self.last_flush.elapsed() >= FLUSH_INTERVAL
@@ -643,7 +643,7 @@ impl Run<'_> {
                     }
                 }
             }
-            // 次の取り出しで同じものを拾わないように書く
+            // 次の取り出しで同じものを取得しないように書く
             self.flush(false)?;
             let remaining = db.read(store::count_pending)?;
             let total = self.counts.done + remaining;
@@ -671,8 +671,8 @@ impl Run<'_> {
         }
     }
 
-    /// 結果の表に計画の要求がすべてそろい、それを読んだデコーダが今の組でこの形式を読むもののどれかなら、読まずに事実を作る。
-    /// デコーダが今の組にない（デコーダの指紋で pending に戻したもの）・分からないものは読み直す（docs/data-model.md
+    /// 結果の表に計画の要求がすべてそろい、それを読んだデコーダが現在のセットでこの形式を読むもののどれかなら、読まずに事実を作る。
+    /// デコーダが現在のセットにない（デコーダの指紋で pending に戻したもの）・分からないものは読み直す（docs/data-model.md
     /// 「解析の読み書き」の「デコーダの識別子が変わったときだけ解き直す」）。
     fn reuse(&self, item: &Pending, format: &str) -> Result<Option<MediaFacts>> {
         let (decoder, stored) = self.ctx.library().db().read(|c| {
@@ -722,7 +722,7 @@ impl Run<'_> {
             if row.version != key.v || row.params != key.params {
                 return Ok(None);
             }
-            // ファイルに置く結果（波形の段）は、ファイルがなければ作り直す
+            // ファイルに置く結果（波形のレベル）は、ファイルがなければ作り直す
             if row.output.is_none() && !self.layout.peaks_path(&hash_hex).is_file() {
                 return Ok(None);
             }
@@ -746,8 +746,8 @@ impl Run<'_> {
         }
         let path = self.layout.content_path(&item.hash, &item.ext);
         let hash_hex = hex(&item.hash);
-        // OS のデコーダ（同じプロセスで動く）を通りうるなら、読む前に処理中の印を付けてコミットする（見出しだけを読むときも。
-        // 固定の段が読めば OS のデコーダは呼ばれないが、どの段が読むかは読む前に分からない。M11 の確かめ C1）
+        // OS のデコーダ（同じプロセスで動く）を通りうるなら、読む前に処理中のフラグを付けてコミットする（見出しだけを読むときも。
+        // 固定の段が読めば OS のデコーダは呼ばれないが、どの段が読むかは読む前に分からない。M11 の確認 C1）
         let platform = self
             .codecs
             .decoders_for(format)
@@ -763,7 +763,7 @@ impl Run<'_> {
         let (step, read) = match self.decode_and_solve(item, format, &path, &hash_hex, by_header) {
             Ok(solved) => solved,
             Err(err) => {
-                // 落ちたのではない（波形の段を書けないなど）ので、処理中の印は消してからジョブを失敗にする
+                // 落ちたのではない（波形のレベルを書けないなど）ので、処理中のフラグは消してからジョブを失敗にする
                 if platform
                     && let Err(clear) = self
                         .ctx
@@ -771,7 +771,7 @@ impl Run<'_> {
                         .db()
                         .write(|tx| store::clear_inflight(tx))
                 {
-                    tracing::warn!(%clear, "解析の処理中の印を消せませんでした");
+                    tracing::warn!(%clear, "解析の処理中のフラグを消せませんでした");
                 }
                 return Err(err);
             }
@@ -792,7 +792,7 @@ impl Run<'_> {
         })
     }
 
-    /// 段 `stage` で形を読む分の予算を確保する（M13 段 2 の検証の直し：段ごとに、その段で形を読む分だけ。0 なら確保しない）。
+    /// 段 `stage` で形の読み取りに必要な量の予算を確保する（M13 段 2 の検証後の修正：段ごとに、その段で形の読み取りに必要な量だけ。0 なら確保しない）。
     /// 上限を超えれば `too_large`、確保できなければその失敗の符号（中止は None）を返す。
     fn shape_lease(
         &self,
@@ -818,8 +818,8 @@ impl Run<'_> {
             .map_err(|err| failure_code(&err))
     }
 
-    /// 段の順に形を読む（`after` の段より後ろから。`CodecSet::shape_path_staged`）。段ごとに、その段で形を読む分の予算を
-    /// 確保し直してから読む（前の段の分は返す）。形を読む子（別のプロセスで読む SVG。決定 23）も、ジョブの中止で止める。
+    /// 段の順に形を読む（`after` の段より後ろから。`CodecSet::shape_path_staged`）。段ごとに、その段で形の読み取りに必要な量の予算を
+    /// 確保し直してから読む（前の段の確保は返す）。形を読む子（別のプロセスで読む SVG。決定 23）も、ジョブの中止で止める。
     fn read_shape(&self, item_id: i64, format: &str, path: &Path, after: Option<&str>) -> Header {
         let opts = DecodeOptions::default();
         let mon = JobMonitor(self.ctx);
@@ -857,7 +857,7 @@ impl Run<'_> {
     }
 
     /// ヘッダ（形）を読んで、読むなら読んで解く。見出しで決める形式（`by_header`）は、形がアルファを持たなければ・形を
-    /// 読めなければ（中止を除く）読まずに形式から書く。返す真偽は中身を読もうとしたか（読み取りの時間に数えるか）。
+    /// 読めなければ（中止を除く）読まずに形式から書く。返す真偽は内容を読もうとしたか（読み取りの時間に数えるか）。
     fn decode_and_solve(
         &mut self,
         item: &Pending,
@@ -867,8 +867,8 @@ impl Run<'_> {
         by_header: bool,
     ) -> Result<(Step, bool)> {
         let started = Instant::now();
-        // 形を読むのにファイル全体を読む段（MP3・AudioToolbox）・読み手が埋め込みの画像などを持つ段は、その段で形を読む
-        // 前にその分を確保する（M13 段 2 とその検証の直し）
+        // 形を読むのにファイル全体を読む段（MP3・AudioToolbox）・読み取り側が埋め込みの画像などを持つ段は、その段で形を読む
+        // 前にその部分を確保する（M13 段 2 とその検証後の修正）
         let header = self.read_shape(item.id, format, path, None);
         if by_header && !matches!(header, Header::Refused(..)) {
             self.counts
@@ -878,7 +878,7 @@ impl Run<'_> {
         let (shape, stage) = match header {
             Header::Read(shape, stage) => (shape, stage),
             Header::Refused(code) => return Ok(Header::refused(code)),
-            // SVG の働き手を使えない：アイテムのせいではない（失敗にも、形式から書くことにもしない）
+            // SVG のワーカーを使えない：アイテムのせいではない（失敗にも、形式から書くことにもしない）
             Header::Failed(err) if svg_worker::is_unavailable(&err) => {
                 return Ok((Step::Unavailable(err.to_string()), false));
             }
@@ -911,12 +911,12 @@ impl Run<'_> {
         Ok((self.solve(item, format, path, hash_hex, &shape)?, true))
     }
 
-    /// 音声を流して解く（M13 段 2）：形から要求を決めて見積もり、一括の予算で確保して、一括のプールの中で流れのデコードを
-    /// 解析の扇（`Engine::analyze_stream`）に流す。値は持たない。結果の行・波形の段のファイル・事実は `solve` と同じ形。
+    /// 音声をストリーミングで解く（M13 段 2）：形から要求を決めて見積もり、一括の予算で確保して、一括のプールの中でストリーミングデコードを
+    /// 解析のファンアウト（`Engine::analyze_stream`）に流す。値は持たない。結果の行・波形のレベルのファイル・事実は `solve` と同じ形。
     ///
-    /// 見積もりは、形を読んだ段 `stage`（実際に読む段）の流れの作業領域で数える（M13 段 2 の検証の直し：段の最大で数えると、
-    /// アプリの組では WAV・AIFF を後ろの段の AudioToolbox がファイルの長さで見積もり、Limits の中の長い WAV が too_large に
-    /// なっていた）。その段が流して読む途中で `Unsupported` を返したら、次の段で形を読み直し、その段の見積もりで確保し直して
+    /// 見積もりは、形を読んだ段 `stage`（実際に読む段）のストリームの作業領域で数える（M13 段 2 の検証後の修正：段の最大で数えると、
+    /// アプリのコーデックセットでは WAV・AIFF を後ろの段の AudioToolbox がファイルの長さで見積もり、Limits の中の長い WAV が too_large に
+    /// なっていた）。その段がストリーミングで読む途中で `Unsupported` を返したら、次の段で形を読み直し、その段の見積もりで確保し直して
     /// 解き直す（`CodecSet::decode_stream_path` が次の段へ回るのと同じ段の順。要求は最初に読んだ形で決めたまま。扇は
     /// `begin` で読み始めた形に作り直す）。
     fn solve_stream(
@@ -938,7 +938,7 @@ impl Run<'_> {
             let work = self
                 .codecs
                 .stage_stream_work_bytes(&stage, format, &shape, len);
-            // 流して読む段も形を読み直すので、形を読む分も覆う
+            // ストリーミングで読む段も形を読み直すので、形の読み取りに必要な量も覆う
             let need =
                 estimate_stream(work, &self.registry, &shape, &reqs, tasks).max(stage.shape_bytes);
             if need > cap {
@@ -973,18 +973,19 @@ impl Run<'_> {
                     &mut fan,
                     &mon,
                 )?;
-                let end = fan
-                    .end()
-                    .cloned()
-                    .ok_or_else(|| EngineError::Internal("流れの終わりがありません".into()))?;
+                let end = fan.end().cloned().ok_or_else(|| {
+                    EngineError::Internal("ストリームの終わりがありません".into())
+                })?;
                 let kura_engine::Shape::Audio { rate, channels, .. } = *fan.input() else {
-                    return Err(EngineError::Internal("流れの形が音声ではありません".into()));
+                    return Err(EngineError::Internal(
+                        "ストリームの形が音声ではありません".into(),
+                    ));
                 };
                 let read =
                     ReadRecord::from_audio(rate, channels, end.frames, end.meta.source, format);
                 let mut results = fan.finish(&mon);
                 let requests = stage1(&read);
-                // 長さが上限しか分からなかった形：波形の段を終わりの長さの引数に合わせる
+                // 長さが上限しか分からなかった形：波形のレベルを終わりの長さの引数に合わせる
                 for (req, r) in reqs.iter().zip(results.iter_mut()) {
                     if req.id != PeaksAnalysis::ID {
                         continue;
@@ -1014,7 +1015,7 @@ impl Run<'_> {
                         continue;
                     }
                     Header::Refused(code) => return Ok(Header::refused(code).0),
-                    // 次の段がない・次の段も形を読めない（Unsupported）：この段の誤りで失敗にする
+                    // 次の段がない・次の段も形を読めない（Unsupported）：この段のエラーで失敗にする
                     Header::Failed(EngineError::Unsupported(_)) => {}
                     Header::Failed(next) => {
                         return Ok(match failure_code(&next) {
@@ -1109,7 +1110,7 @@ impl Run<'_> {
         self.finish_solved(item, format, hash_hex, read, stamp, &requests, results)
     }
 
-    /// 解いた結果から、結果の行・波形の段のファイル・事実を作る（`solve`・`solve_stream` が通る）。
+    /// 解いた結果から、結果の行・波形のレベルのファイル・事実を作る（`solve`・`solve_stream` が通る）。
     #[allow(clippy::too_many_arguments)]
     fn finish_solved(
         &mut self,
@@ -1162,8 +1163,8 @@ impl Run<'_> {
     }
 }
 
-/// 最も細かい段から作った波形の段の結果を、引数 `want`（正規の形にする前の `peaks_params`）の段に合わせる
-/// （`Peaks::coarsen`。細かい段を落とすだけで、標本から `compute(want)` したものと同じ）。引数が同じならそのまま。
+/// 最も細かいレベルから作った波形のレベルの結果を、引数 `want`（正規の形にする前の `peaks_params`）のレベルに合わせる
+/// （`Peaks::coarsen`。細かいレベルを落とすだけで、サンプルから `compute(want)` したものと同じ）。引数が同じならそのまま。
 fn coarsen_peaks(
     registry: &AnalysisRegistry,
     a: &Analyzed,
@@ -1180,7 +1181,7 @@ fn coarsen_peaks(
         .get("finest")
         .and_then(serde_json::Value::as_u64)
         .and_then(|f| u32::try_from(f).ok())
-        .ok_or_else(|| EngineError::Internal("波形の段の引数が読めません".into()))?;
+        .ok_or_else(|| EngineError::Internal("波形のレベルの引数が読めません".into()))?;
     let peaks = Peaks::from_canonical(&a.output)?.coarsen(finest)?;
     Ok(Analyzed {
         id: a.id,
@@ -1205,7 +1206,7 @@ mod tests {
 
     use super::{CodecSet, ITEM_CAP, estimate_stream, failure_code, item_cap, percentile};
 
-    /// 解析の長さの範囲（M13 段 2。docs/requirements.md の「解析の長さの範囲」）：音声は流して解くので、1 件の見積もりは長さに
+    /// 解析の長さの範囲（M13 段 2。docs/requirements.md の「解析の長さの範囲」）：音声はストリーミングで解くので、1 件の見積もりは長さに
     /// よらない。60 分・3 時間の 48 kHz ステレオ、96 kHz ステレオ・32 チャンネル（`Limits` の中の長さ）、上限しか分からない
     /// MP3 の形でも 1 件の上限（1 GiB。物理メモリが 8 GB 以上）より十分小さい。解析しないのは `Limits` を超えるもの
     /// （48 kHz で 3 時間 ＋ 1 秒など）だけ。
@@ -1226,8 +1227,8 @@ mod tests {
         assert_eq!(item_cap(4 << 30), ITEM_CAP);
         assert_eq!(item_cap(2 << 30), ITEM_CAP, "物理メモリ 8 GB");
         assert_eq!(item_cap(1 << 30), 512 << 20);
-        // アプリの組と同じく、後ろの段に WAV・AIFF・FLAC・Ogg・m4a も読む Platform の音声デコーダ（ファイルの長さで見積もる）
-        // を置いた組（M13 段 2 の検証の直し）
+        // アプリのコーデックセットと同じく、後ろの段に WAV・AIFF・FLAC・Ogg・m4a も読む Platform の音声デコーダ（ファイルの長さで見積もる）
+        // を置いた組（M13 段 2 の検証後の修正）
         let mut app = CodecSet::pinned();
         let mut backend = FakeAudioBackend::new(FakeAudio::new(48_000, vec![vec![0.0; 4]; 2]));
         backend.formats = vec!["wav", "aiff", "flac", "ogg", "m4a", "aac"];
@@ -1264,7 +1265,7 @@ mod tests {
             ("aiff", audio(96_000, 2, 3 * 3_600 / 2, true), Some(3)),
             ("wav", audio(48_000, 32, 600, true), Some(2)),
             ("ogg", audio(48_000, 2, 3 * 3_600, true), None),
-            // 3 時間の 320 kbps の MP3（432 MB）：ファイルを持つ分が入る
+            // 3 時間の 320 kbps の MP3（432 MB）：ファイルの保持に必要な量が入る
             ("mp3", audio(48_000, 2, 3 * 3_600, false), Some(0)),
         ] {
             assert!(limits.check(&shape).is_ok(), "{format} {shape:?}");
@@ -1275,16 +1276,16 @@ mod tests {
             };
             let n = need(format, &shape, len);
             assert!(n <= ITEM_CAP / 2, "{format} {shape:?}: {n}");
-            // アプリの組でも同じ（後ろの段のファイルの長さが入らない）
+            // アプリのコーデックセットでも同じ（後ろのレベルのファイルの長さが入らない）
             assert_eq!(need_in(&app, format, &shape, len), n, "{format} {shape:?}");
         }
-        // ほぼ長さによらない（ファイルを持たないデコーダ。伸びるのは結果（波形の段）の分だけ）
+        // ほぼ長さによらない（ファイルを持たないデコーダ。伸びるのは結果（波形のレベル）の範囲だけ）
         let (one, two) = (
             need("flac", &audio(48_000, 2, 3_600, true), 0),
             need("flac", &audio(48_000, 2, 2 * 3_600, true), 0),
         );
         assert!(two >= one && two - one < 1 << 20, "{one} {two}");
-        // 上限の形で最も細かい段から作った波形の段を、終わりの長さの引数に合わせると、その引数で解いたものと同じ
+        // 上限の形で最も細かいレベルから作った波形のレベルを、終わりの長さの引数に合わせると、その引数で解いたものと同じ
         let engine = kura_engine::Engine::new().unwrap();
         let v = kura_engine::testgen::InputGen::AudioNoise {
             rate: 8_000,
@@ -1313,7 +1314,7 @@ mod tests {
             .unwrap();
         let got = super::coarsen_peaks(&registry, &fine, &want_params).unwrap();
         assert_eq!((got.params, got.output), (want.params, want.output));
-        // Limits を超えるものは断る（too_large）
+        // Limits を超えるものは拒否する（too_large）
         assert!(
             limits
                 .check(&audio(48_000, 2, 3 * 3_600 + 1, true))

@@ -11,7 +11,7 @@ import { itemMenu } from './itemMenu';
 import { extendTo, selectOne, toggle } from './selection';
 import type { TileHandlers } from './Tile';
 
-/** タイル・リストの行のマウス・ドラッグの受け口（グリッドとリストで共通）。 */
+/** タイル・リストの行のマウス・ドラッグのハンドラー（グリッドとリストで共通）。 */
 export function useEntryHandlers(): TileHandlers {
   return useMemo<TileHandlers>(() => {
     const store = useViewStore.getState;

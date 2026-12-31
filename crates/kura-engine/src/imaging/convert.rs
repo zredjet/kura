@@ -5,7 +5,7 @@ use crate::value::raster::alloc_zeroed;
 use crate::value::{PixelFormat, Raster};
 
 /// 8 ビットの形式（とパレット）を、行を詰めた RGBA8 に広げる。情報は失わない。
-/// 16 ビットの形式は、黙って精度を落とさないようにエラーにする（先に変換の操作で 8 ビットにする）。
+/// 16 ビットの形式は、通知なしに精度を落とさないようにエラーにする（先に変換の操作で 8 ビットにする）。
 pub fn to_rgba8_rows(px: &Raster) -> Result<Vec<u8>, EngineError> {
     let rows = px.to_rows()?;
     let n = px.width() as usize * px.height() as usize;
@@ -326,8 +326,8 @@ mod tests {
         );
     }
 
-    /// 速い読み手（`for_each_rgba8_key`）が、すべての形式で `convert_pixel(→ Rgba8)` を pack したものと同じ。
-    /// 1・2 バイトの形式は全数、ほかは ChaCha8 の標本（16 ビットの丸めの境目 128・129 の倍数の近くを含む）。
+    /// 速いリーダー（`for_each_rgba8_key`）が、すべての形式で `convert_pixel(→ Rgba8)` を pack したものと同じ。
+    /// 1・2 バイトの形式は全数、ほかは ChaCha8 のサンプル（16 ビットの丸めの境目 128・129 の倍数の近くを含む）。
     #[test]
     fn rgba8_keys_match_convert_pixel() {
         use crate::imaging::quantize::pack;

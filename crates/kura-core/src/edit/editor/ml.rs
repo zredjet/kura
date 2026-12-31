@@ -1,13 +1,13 @@
 //! 機械学習（ML）による選択範囲生成・非破壊「背景を削除」・上流変更時のマスク作り直し
 //! （M26 段 3。docs/editing.md §26.3・§26.4、docs/architecture.md §3、ADR-272）。
 //!
-//! - `kura-engine` へは一切手を入れず、推論はセッションの `State` 錠を**解放した外**で
-//!   [`crate::ml_worker::MlMaskProvider`]（本番は別プロセス働き手 `--kura-ml-worker`）へ委譲する。
+//! - `kura-engine` へは一切手を入れず、推論はセッションの `State` ロックを**解放した外**で
+//!   [`crate::ml_worker::MlMaskProvider`]（本番は別プロセスワーカー `--kura-ml-worker`）へ委譲する。
 //! - 親側は推論・出力 PNG 復号完了まで `MemoryBudget`（`Class::Interactive`）のピーク枠を保持し、
-//!   超過時は働き手を起動せず `TooLarge` / `Busy` を返す。
+//!   超過時はワーカーを起動せず `TooLarge` / `Busy` を返す。
 //! - 待機中に文書 `rev`・選択世代・対象レイヤー・ロック状態・`input_key` が変化した場合（`Superseded`）
 //!   や中止された場合（`Canceled`）は、`blobs`・`edit_ml_assets` へ登録する前に即破棄する。
-//! - デッドロック防止ロック階層（`ingest_* → BlobPin 錠 → Db::write()`、および `State` 錠内で
+//! - デッドロック防止ロック階層（`ingest_* → BlobPin ロック → Db::write()`、および `State` ロック内で
 //!   `BlobPin` を drop しない・`ingest_*` を取らない）を全経路で厳守する。
 
 use std::collections::BTreeMap;
@@ -99,7 +99,7 @@ std::thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// テスト専用：Phase 3（`register_png` 完了直後）と Phase 4（`State` 錠再取得前）の間に 1 回だけ呼ぶフックを設定する。
+/// テスト専用：Phase 3（`register_png` 完了直後）と Phase 4（`State` ロック再取得前）の間に 1 回だけ呼ぶフックを設定する。
 #[cfg(test)]
 pub(super) fn set_test_after_register_png_hook(hook: Option<MlTestHook>) {
     TEST_AFTER_REGISTER_PNG_HOOK.with(|slot| *slot.borrow_mut() = hook);
@@ -130,7 +130,7 @@ fn fire_test_before_finish_render_hook() {
 /// 非破壊「背景を削除」（[`ml_remove_background`]）の対象。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MlRemoveBgTarget {
-    /// キャンバスの背景（平坦写真またはレイヤー文書の最下層背景鎖）。
+    /// キャンバスの背景（平坦写真またはレイヤー文書の最下層背景チェーン）。
     Background,
     /// 指定レイヤー（`Image`・`Pixel`・`IsolatedGroup`）。
     Layer(NodeId),
@@ -150,14 +150,14 @@ pub enum MlSelectOutcome {
     Canceled,
     /// 待機中に文書や選択範囲が変わったため未登録のまま破棄した。
     Superseded,
-    /// 検証・予算・働き手エラー。
+    /// 検証・予算・ワーカーエラー。
     Failed(Problem),
 }
 
 /// [`ml_remove_background`] および [`ml_regenerate_mask`] の戻り値。
 #[derive(Debug, Clone)]
 pub enum MlStepOutcome {
-    /// マスクを 1 手で適用し、最新の表示・文書差分を返した。
+    /// マスクを 1 操作で適用し、最新の表示・文書差分を返した。
     Applied(Box<StepOutcome>),
     /// 被写体／人物が見つからなかった（文書・台帳は無変更）。
     Empty {
@@ -168,7 +168,7 @@ pub enum MlStepOutcome {
     Canceled,
     /// 待機中に文書・対象レイヤー・ロック・入力が変わったため未登録のまま破棄した。
     Superseded,
-    /// 検証・予算・働き手エラー。
+    /// 検証・予算・ワーカーエラー。
     Failed(Problem),
 }
 
@@ -298,13 +298,13 @@ fn worker_err_to_editor(err: MlWorkerError) -> EditorError {
     }
 }
 
-/// 実行中の ML 働き手（`--kura-ml-worker`）へ中止フラグを立てる（`edit_cancel_ml` の本体）。
+/// 実行中の ML ワーカー（`--kura-ml-worker`）へ中止フラグを立てる（`edit_cancel_ml` の本体）。
 /// 該当セッションで実行中なら `true`、未実行またはセッション不在なら `false` を返す。
 pub fn cancel_ml(env: &EditorEnv<'_>, session: &str) -> bool {
     cancel_ml_op(env, session, None)
 }
 
-/// 操作 ID (`op_id`) 紐付け付きで実行中の ML 働き手へ中止フラグを立てる（M32b-2）。
+/// 操作 ID (`op_id`) 紐付け付きで実行中の ML ワーカーへ中止フラグを立てる（M32b-2）。
 /// - `op_id == None`：実行中の任意 ML 操作へ中止要求を送る（閉鎖・既存呼び出し互換）。
 /// - `op_id == Some(id)`：一致する実行中操作のみ中止する。未起動なら事前中止キューへ記録し、
 ///   別の後続操作は誤って中止しない。
@@ -349,7 +349,7 @@ struct PreparedMlInput {
     completely_outside: bool,
 }
 
-/// Phase 2〜3（`State` 錠の外）で解決・復号した登録済み ML マスク素材の実体。
+/// Phase 2〜3（`State` ロックの外）で解決・復号した登録済み ML マスク素材の実体。
 struct ResolvedMaskReady {
     hit: MlAssetHit,
     decoded_val: Value,
@@ -357,7 +357,7 @@ struct ResolvedMaskReady {
     lease: Lease,
 }
 
-/// Phase 2〜3（`State` 錠の外）で解決・復号した登録済み ML マスク素材。
+/// Phase 2〜3（`State` ロックの外）で解決・復号した登録済み ML マスク素材。
 enum ResolvedMask {
     Ready(Box<ResolvedMaskReady>),
     Empty,
@@ -365,7 +365,7 @@ enum ResolvedMask {
     Superseded,
 }
 
-/// 作業色空間と画像の ICC から働き手へ渡す [`MlColorSpace`] を決める（docs/editing.md §26.1）。
+/// 作業色空間と画像の ICC からワーカーへ渡す [`MlColorSpace`] を決める（docs/editing.md §26.1）。
 pub(crate) fn resolve_ml_color_space(
     working: Option<WorkingColorSpace>,
     img: &Image,
@@ -466,7 +466,7 @@ fn intersects_canvas(
     x1 > x0 && y1 > y0
 }
 
-/// 指定スナップショットの任意ポートを等倍（段 0）で描画して `Arc<Image>` と正規 `input_digest` を得る。
+/// 指定スナップショットの任意ポートを等倍（レベル 0）で描画して `Arc<Image>` と正規 `input_digest` を得る。
 fn render_port_level0(
     editor: &Editor,
     st: &mut State,
@@ -730,7 +730,7 @@ fn acquire_ml_budget(editor: &Editor, bytes: u64) -> Result<Lease, EditorError> 
             )));
         }
     }
-    // 追い出し可能なキャッシュを 1 回だけ縮めてから再試行する（State 錠は短時間のみ）
+    // 追い出し可能なキャッシュを 1 回だけ縮めてから再試行する（State ロックは短時間のみ）
     {
         let mut guard = editor.lock_state();
         if let Some(st) = guard.as_mut() {
@@ -769,7 +769,7 @@ fn decode_mask_png(
         .map_err(|e| EditorError::from_engine("ML マスク PNG を読み込めません", e))
 }
 
-/// Phase 2〜3 共通本体（`State` 錠を保持しない状態で呼ぶこと）：
+/// Phase 2〜3 共通本体（`State` ロックを保持しない状態で呼ぶこと）：
 /// 1. `edit_ml_assets` キャッシュ照合（ヒット時はワーカー起動 0 回・復号のみ）
 /// 2. ミス時は `MemoryBudget` 事前予約 → 乗算済み `Rgba8` 変換 → `input` 画像解放 → `provider.generate_mask` →
 ///    必要なら `(canvas_w, canvas_h)` 埋込 → `pre_register_check()` で登録前競合検査 → `ml_assets::register_png` → 復号。
@@ -795,7 +795,7 @@ where
         return Ok(ResolvedMask::Superseded);
     }
 
-    // 1. キャッシュ照合（ingest_guard → BlobPin → Db::write。State 錠・Arbiter・ML 予算は非保持。実ファイル整合性も検証）
+    // 1. キャッシュ照合（ingest_guard → BlobPin → Db::write。State ロック・Arbiter・ML 予算は非保持。実ファイル整合性も検証）
     if let Some(hit) = ml_assets::lookup_cached_verified(
         &editor.library,
         &prepared.input_digest,
@@ -975,7 +975,7 @@ where
         return Ok(ResolvedMask::Superseded);
     }
 
-    // 台帳登録（Pin-before-commit：State 錠非保持下）
+    // 台帳登録（Pin-before-commit：State ロック非保持下）
     let hit = ml_assets::register_png(
         &editor.library,
         &final_png,
@@ -1000,7 +1000,7 @@ where
     })))
 }
 
-/// Phase 4 の失敗・競合時に `State` 錠を解放した**外**で `BlobPin` を drop し、
+/// Phase 4 の失敗・競合時に `State` ロックを解放した**外**で `BlobPin` を drop し、
 /// 未参照となった新規登録 ML 素材を即座に回収する。
 fn discard_unused_pin(library: &crate::library::Library, pin: BlobPin) {
     drop(pin);
@@ -1010,7 +1010,7 @@ fn discard_unused_pin(library: &crate::library::Library, pin: BlobPin) {
 }
 
 /// Phase 4 共通：`fixed_pool` へ復号済みマスクを登録（未登録時のみ `register_fixed_external`）し、
-/// 呼び手側でロールバックできるよう `(opt_digest, inserted_into_pool)` を返す。
+/// 呼び出し側でロールバックできるよう `(opt_digest, inserted_into_pool)` を返す。
 fn ensure_mask_in_fixed_pool(
     editor: &Editor,
     st: &mut State,
@@ -1126,7 +1126,7 @@ pub fn ml_select_with_op(
     ) {
         return Ok(MlSelectOutcome::Failed(
             EditorError::Unavailable(format!(
-                "この版では生成器 {} のワンクリック選択に対応していません",
+                "このバージョンでは生成器 {} のワンクリック選択に対応していません",
                 generator.as_str()
             ))
             .problem(),
@@ -1138,7 +1138,7 @@ pub fn ml_select_with_op(
         Err(problem) => return Ok(MlSelectOutcome::Failed(problem)),
     };
 
-    // Phase 1: 短時間だけ State 錠を取り、対象検証・等倍描画・スナップショット採取を行う
+    // Phase 1: 短時間だけ State ロックを取り、対象検証・等倍描画・スナップショット採取を行う
     let (prepared, snap_rev, snap_sel_seq, snap_full) = {
         let mut guard = editor.lock_state();
         let st = guard.as_mut().ok_or(EditorError::NoSession)?;
@@ -1260,7 +1260,7 @@ pub fn ml_select_with_op(
         matches!(require_single_image(st), Ok((full, _)) if full == snap_full)
     };
 
-    // Phase 2〜3: State 錠の外でキャッシュ照合・ワーカー推論・台帳登録を実行
+    // Phase 2〜3: State ロックの外でキャッシュ照合・ワーカー推論・台帳登録を実行
     let provider = env.engine.ml_mask_provider();
     let arbiter = env.engine.ml_arbiter();
     let resolved = match resolve_or_generate_mask(
@@ -1299,7 +1299,7 @@ pub fn ml_select_with_op(
         ResolvedMask::Superseded => return Ok(MlSelectOutcome::Superseded),
     };
 
-    // Phase 4: State 錠を再取得して最終整合確認 → fixed_pool & ml_pins 登録 → 選択範囲へ合成
+    // Phase 4: State ロックを再取得して最終整合確認 → fixed_pool & ml_pins 登録 → 選択範囲へ合成
     let mut redundant_pins: Vec<BlobPin> = Vec::new();
     let mut unused_pin: Option<BlobPin> = None;
     let mut evicted_pins: Vec<BlobPin> = Vec::new();
@@ -1488,7 +1488,7 @@ fn verify_remove_bg_still_fresh(
 }
 
 /// 対象（背景または `Image`・`Pixel`・`IsolatedGroup` レイヤー）へ `vision.foreground/1` による
-/// 非破壊レイヤーマスクを 1 手で適用する（`edit_ml_remove_background` の本体。docs/editing.md §26.4）。
+/// 非破壊レイヤーマスクを 1 操作で適用する（`edit_ml_remove_background` の本体。docs/editing.md §26.4）。
 pub fn ml_remove_background(
     env: &EditorEnv<'_>,
     session: &str,
@@ -1498,7 +1498,7 @@ pub fn ml_remove_background(
     ml_remove_background_with_generator(env, session, target, MlGenerator::Foreground, vp)
 }
 
-/// 生成器（`vision.foreground/1` または `coreml.birefnet/1`）を指定して非破壊レイヤーマスクを 1 手で適用する
+/// 生成器（`vision.foreground/1` または `coreml.birefnet/1`）を指定して非破壊レイヤーマスクを 1 操作で適用する
 /// （M32b-4。docs/editing/ml-selection.md §26.11）。
 pub fn ml_remove_background_with_generator(
     env: &EditorEnv<'_>,
@@ -1510,7 +1510,7 @@ pub fn ml_remove_background_with_generator(
     ml_remove_background_with_generator_op(env, session, target, generator, vp, None)
 }
 
-/// 生成器およびキャンセル相関 ID `op_id` を指定して非破壊レイヤーマスクを 1 手で適用する（M32b-4）。
+/// 生成器およびキャンセル相関 ID `op_id` を指定して非破壊レイヤーマスクを 1 操作で適用する（M32b-4）。
 pub fn ml_remove_background_with_generator_op(
     env: &EditorEnv<'_>,
     session: &str,
@@ -1522,7 +1522,7 @@ pub fn ml_remove_background_with_generator_op(
     if !matches!(generator, MlGenerator::Foreground | MlGenerator::BiRefNet) {
         return Ok(MlStepOutcome::Failed(
             EditorError::Unavailable(format!(
-                "この版では生成器 {} の背景削除に対応していません",
+                "このバージョンでは生成器 {} の背景削除に対応していません",
                 generator.as_str()
             ))
             .problem(),
@@ -1534,7 +1534,7 @@ pub fn ml_remove_background_with_generator_op(
         Err(problem) => return Ok(MlStepOutcome::Failed(problem)),
     };
 
-    // Phase 1: State 錠内で対象検証・等倍入力描画・スナップショット採取
+    // Phase 1: State ロック内で対象検証・等倍入力描画・スナップショット採取
     let (prepared, snap_rev, snap_head_rev, verify) = {
         let mut guard = editor.lock_state();
         let st = guard.as_mut().ok_or(EditorError::NoSession)?;
@@ -1548,8 +1548,10 @@ pub fn ml_remove_background_with_generator_op(
         }
         if st.needs_reopen {
             return Ok(MlStepOutcome::Failed(
-                EditorError::Conflict("版に戻したので、エディタを開き直してください".into())
-                    .problem(),
+                EditorError::Conflict(
+                    "バージョンに戻したので、エディタを開き直してください".into(),
+                )
+                .problem(),
             ));
         }
         if generator == MlGenerator::BiRefNet && st.session.is_provisional() {
@@ -1819,7 +1821,7 @@ pub fn ml_remove_background_with_generator_op(
         )
     };
 
-    // Phase 2〜3: State 錠の外でキャッシュ照合・推論・埋込・台帳登録
+    // Phase 2〜3: State ロックの外でキャッシュ照合・推論・埋込・台帳登録
     let provider = env.engine.ml_mask_provider();
     let arbiter = env.engine.ml_arbiter();
     let resolved = match resolve_or_generate_mask(
@@ -1864,7 +1866,7 @@ pub fn ml_remove_background_with_generator_op(
         ResolvedMask::Superseded => return Ok(MlStepOutcome::Superseded),
     };
 
-    // Phase 4: State 錠を再取得して最終検証 → 1 手グラフ適用 → 下書き即時反映 → 描画
+    // Phase 4: State ロックを再取得して最終検証 → 1 操作グラフ適用 → 下書き即時反映 → 描画
     let mut redundant_pins: Vec<BlobPin> = Vec::new();
     let mut unused_pin: Option<BlobPin> = None;
     let mut evicted_pins: Vec<BlobPin> = Vec::new();
@@ -1945,7 +1947,7 @@ pub fn ml_remove_background_with_generator_op(
     outcome
 }
 
-/// `ml_remove_background` のグラフ 1 手書き換え本体（成功時は `(created_ids, マスク付きレイヤー ID)` を返す）。
+/// `ml_remove_background` のグラフを 1 操作で書き換える処理の本体（成功時は `(created_ids, マスク付きレイヤー ID)` を返す）。
 fn apply_remove_bg_graph(
     editor: &Editor,
     st: &mut State,
@@ -2104,8 +2106,8 @@ fn verify_regenerate_still_fresh(
     compute_ml_input_key(fp, body_offset, prev_dims) == verify.input_key
 }
 
-/// 単一 ML 根を持つレイヤーマスクを同じ `generator` で現入力から再推論し、下流 `mask.paint`・
-/// `mask.refine` をすべて保ったまま根の `InputRole::Fixed` スロットのみを 1 手で差し替える
+/// 単一 ML ルートを持つレイヤーマスクを同じ `generator` で現入力から再推論し、下流 `mask.paint`・
+/// `mask.refine` をすべて保ったままルートの `InputRole::Fixed` スロットのみを 1 操作で差し替える
 /// （`edit_ml_regenerate_mask` の本体。docs/editing.md §26.4）。
 pub fn ml_regenerate_mask(
     env: &EditorEnv<'_>,
@@ -2116,7 +2118,7 @@ pub fn ml_regenerate_mask(
     ml_regenerate_mask_with_op(env, session, layer_id, vp, None)
 }
 
-/// キャンセル相関 ID `op_id` 付きで単一 ML 根のレイヤーマスクを再生成する（M32b-4）。
+/// キャンセル相関 ID `op_id` 付きで単一 ML ルートのレイヤーマスクを再生成する（M32b-4）。
 pub fn ml_regenerate_mask_with_op(
     env: &EditorEnv<'_>,
     session: &str,
@@ -2130,7 +2132,7 @@ pub fn ml_regenerate_mask_with_op(
         Err(problem) => return Ok(MlStepOutcome::Failed(problem)),
     };
 
-    // Phase 1: State 錠内で単一 ML 根・生成器識別子・現入力描画・スナップショット採取
+    // Phase 1: State ロック内で単一 ML ルート・生成器識別子・現入力描画・スナップショット採取
     let (prepared, generator, sam_points, snap_rev, snap_head_rev, verify) = {
         let mut guard = editor.lock_state();
         let st = guard.as_mut().ok_or(EditorError::NoSession)?;
@@ -2144,8 +2146,10 @@ pub fn ml_regenerate_mask_with_op(
         }
         if st.needs_reopen {
             return Ok(MlStepOutcome::Failed(
-                EditorError::Conflict("版に戻したので、エディタを開き直してください".into())
-                    .problem(),
+                EditorError::Conflict(
+                    "バージョンに戻したので、エディタを開き直してください".into(),
+                )
+                .problem(),
             ));
         }
         if let Err(e) = require_single_image(st) {
@@ -2253,7 +2257,7 @@ pub fn ml_regenerate_mask_with_op(
         else {
             return Ok(MlStepOutcome::Failed(
                 EditorError::Unavailable(format!(
-                    "この版では生成器 {resolved_gen} のマスクを作り直せません"
+                    "このバージョンでは生成器 {resolved_gen} のマスクを作り直せません"
                 ))
                 .problem(),
             ));
@@ -2419,7 +2423,7 @@ pub fn ml_regenerate_mask_with_op(
         )
     };
 
-    // Phase 2〜3: State 錠の外でキャッシュ照合・推論・埋込・台帳登録
+    // Phase 2〜3: State ロックの外でキャッシュ照合・推論・埋込・台帳登録
     let provider = env.engine.ml_mask_provider();
     let arbiter = env.engine.ml_arbiter();
     let reject_prov_and_recipe = generator == MlGenerator::Sam2;
@@ -2487,7 +2491,7 @@ pub fn ml_regenerate_mask_with_op(
         ResolvedMask::Superseded => return Ok(MlStepOutcome::Superseded),
     };
 
-    // Phase 4: State 錠を再取得して最終検証 → 根 Fixed スロットのみ 1 手差し替え → 描画
+    // Phase 4: State ロックを再取得して最終検証 → ルート Fixed スロットのみ 1 操作で差し替え → 描画
     let mut redundant_pins: Vec<BlobPin> = Vec::new();
     let mut unused_pin: Option<BlobPin> = None;
     let mut evicted_pins: Vec<BlobPin> = Vec::new();
@@ -2513,7 +2517,7 @@ pub fn ml_regenerate_mask_with_op(
                 let new_hash = Digest(hit.record.hash);
                 if new_hash == verify.root.hash {
                     // 同じマスク PNG へ帰着：`edit_ml_asset_keys` へ現 input_key は登録済みなので
-                    // 余分な Undo 履歴を積まずに鮮度表示だけ最新化して返す。
+                    // 余分な Undo 履歴を追加せずに鮮度表示だけ最新化して返す。
                     // 異ハッシュ分岐と対称に、未確定の仮プレビュー（paint_stream / provisional）はここで確実に解除する。
                     st.paint_stream = None;
                     let cancel_res = if st.session.cancel_preview().is_some() {
@@ -2614,7 +2618,7 @@ pub fn ml_regenerate_mask_with_op(
     outcome
 }
 
-/// 単一 ML 根の接続先 `root.consumer` の入力ポートだけを新固定素材スロットへ 1 手差し替える。
+/// 単一 ML ルートの接続先 `root.consumer` の入力ポートだけを新固定素材スロットへ 1 操作で差し替える。
 /// 下流の `mask.paint`・`mask.refine` はノード ID・引数ともそのまま保持する。
 fn apply_regenerate_mask_graph(
     editor: &Editor,
@@ -2970,7 +2974,7 @@ fn finalize_cached_patch_hit(
     })))
 }
 
-/// Phase 2〜3（`State` 錠非保持下）共通：正規キャッシュ照合（ヒット時は `Arbiter`・モデル確認スキップ）
+/// Phase 2〜3（`State` ロック非保持下）共通：正規キャッシュ照合（ヒット時は `Arbiter`・モデル確認スキップ）
 /// → ミス時は `MemoryBudget` を一切保持せず `MlArbiter` を取得し、その直後に単一ピークリース
 /// （`base_img` 実バイト + `canvas_pixels * 5` + `patch_bytes`）を確保して `generate_patch` を実行する。
 #[allow(clippy::too_many_arguments)]
@@ -3135,7 +3139,7 @@ where
 }
 
 /// 現在の選択範囲を `coreml.lama/1` で内容に応じて修復し、`layer.blend` 修復パッチレイヤーを
-/// 1 手（Undo 1 手でレイヤー除去＋選択範囲復元）で追加する（`edit_ml_inpaint` の本体。M32b-2）。
+/// 1 操作（Undo 1 操作でレイヤー除去＋選択範囲復元）で追加する（`edit_ml_inpaint` の本体。M32b-2）。
 pub fn ml_inpaint(
     env: &EditorEnv<'_>,
     session: &str,
@@ -3157,7 +3161,7 @@ pub fn ml_inpaint_with_op(
         Err(problem) => return Ok(MlStepOutcome::Failed(problem)),
     };
 
-    // Phase 1: 短時間だけ State 錠を取り、仮状態・寸法確定・予算付きマスク計量（bbox/digest）とベース描画を取得
+    // Phase 1: 短時間だけ State ロックを取り、仮状態・寸法確定・予算付きマスク計量（bbox/digest）とベース描画を取得
     let (
         patch_key,
         base_img,
@@ -3180,8 +3184,10 @@ pub fn ml_inpaint_with_op(
         }
         if st.needs_reopen {
             return Ok(MlStepOutcome::Failed(
-                EditorError::Conflict("版に戻したので、エディタを開き直してください".into())
-                    .problem(),
+                EditorError::Conflict(
+                    "バージョンに戻したので、エディタを開き直してください".into(),
+                )
+                .problem(),
             ));
         }
         if editor.recipe.is_some() {
@@ -3336,7 +3342,7 @@ pub fn ml_inpaint_with_op(
         matches!(require_single_image(st), Ok((full, _)) if full == snap_full)
     };
 
-    // Phase 2〜3: State 錠の外でキャッシュ照合・Arbiter 取得・推論・復号・台帳登録
+    // Phase 2〜3: State ロックの外でキャッシュ照合・Arbiter 取得・推論・復号・台帳登録
     let provider = env.engine.ml_mask_provider();
     let arbiter = env.engine.ml_arbiter();
     let resolved = match resolve_patch_miss(
@@ -3371,7 +3377,7 @@ pub fn ml_inpaint_with_op(
         ResolvedPatch::Superseded => return Ok(MlStepOutcome::Superseded),
     };
 
-    // Phase 4: State 錠再取得 → 1 手で「修復」レイヤー追加＋選択解除 → 描画
+    // Phase 4: State ロック再取得 → 1 操作で「修復」レイヤー追加＋選択解除 → 描画
     let mut redundant_pins: Vec<BlobPin> = Vec::new();
     let mut unused_pin: Option<BlobPin> = None;
     let mut evicted_pins: Vec<BlobPin> = Vec::new();
@@ -3582,7 +3588,7 @@ fn verify_regenerate_patch_still_fresh(
 
 /// `coreml.lama/1` 修復パッチレイヤーを現在のベース画像に対して再推論し、
 /// パッチのアルファチャンネルから復元したマスクを使って `inputs[1]` と `offset` のみを
-/// 1 手で差し替える（`edit_ml_regenerate_patch` の本体。M32b-2）。
+/// 1 操作で差し替える（`edit_ml_regenerate_patch` の本体。M32b-2）。
 pub fn ml_regenerate_patch(
     env: &EditorEnv<'_>,
     session: &str,
@@ -3620,8 +3626,10 @@ pub fn ml_regenerate_patch_with_op(
         }
         if st.needs_reopen {
             return Ok(MlStepOutcome::Failed(
-                EditorError::Conflict("版に戻したので、エディタを開き直してください".into())
-                    .problem(),
+                EditorError::Conflict(
+                    "バージョンに戻したので、エディタを開き直してください".into(),
+                )
+                .problem(),
             ));
         }
         if editor.recipe.is_some() {
@@ -3847,7 +3855,7 @@ pub fn ml_regenerate_patch_with_op(
         )
     };
 
-    // Phase 2〜3: State 錠の外でキャッシュ照合・Arbiter 取得・推論・復号・台帳登録
+    // Phase 2〜3: State ロックの外でキャッシュ照合・Arbiter 取得・推論・復号・台帳登録
     let base_dims = (u64::from(patch_key.width), u64::from(patch_key.height));
     let provider = env.engine.ml_mask_provider();
     let arbiter = env.engine.ml_arbiter();
@@ -3889,7 +3897,7 @@ pub fn ml_regenerate_patch_with_op(
         ResolvedPatch::Superseded => return Ok(MlStepOutcome::Superseded),
     };
 
-    // Phase 4: State 錠再取得 → inputs[1] と offset のみ 1 手で差し替え → 描画
+    // Phase 4: State ロック再取得 → inputs[1] と offset のみ 1 操作で差し替え → 描画
     let mut redundant_pins: Vec<BlobPin> = Vec::new();
     let mut unused_pin: Option<BlobPin> = None;
     let mut evicted_pins: Vec<BlobPin> = Vec::new();
@@ -4069,7 +4077,7 @@ struct PreparedSam2Input {
     completely_outside: bool,
 }
 
-/// Phase 2〜3（`State` 錠非保持下）共通：
+/// Phase 2〜3（`State` ロック非保持下）共通：
 /// 1. `edit_ml_assets` キャッシュ照合（ヒット時は Arbiter・ワーカー・画素描画 0 回、`canvas_pixels + png_len` を厳密予約）
 /// 2. ミス時は厳密ロック順 **`MlArbiter(Interactive) → MemoryBudget`** を守り、
 ///    `Sam2CacheUseGuard` 保持下で `staging/sam2-emb/<emb_key>/` を検証。健全なら Stage 1 エンコードと
@@ -4400,7 +4408,7 @@ pub fn ml_sam_select_with_op(
         Err(problem) => return Ok(MlSelectOutcome::Failed(problem)),
     };
 
-    // Phase 1: 短時間だけ State 錠を取り、仮状態・レシピ見本・基準選択 S0・点数/座標検証・
+    // Phase 1: 短時間だけ State ロックを取り、仮状態・レシピ見本・基準選択 S0・点数/座標検証・
     // 寸法確定・O(1) 指紋計算（未変更の 2 回目以降はゼロ描画メモ化で画素描画 0 回）を行う。
     let (prepared, q_points, base_expr, out_port, snap_rev, snap_head_rev, snap_sel_seq, snap_full) = {
         let mut guard = editor.lock_state();
@@ -4415,8 +4423,10 @@ pub fn ml_sam_select_with_op(
         }
         if st.needs_reopen {
             return Ok(MlSelectOutcome::Failed(
-                EditorError::Conflict("版に戻したので、エディタを開き直してください".into())
-                    .problem(),
+                EditorError::Conflict(
+                    "バージョンに戻したので、エディタを開き直してください".into(),
+                )
+                .problem(),
             ));
         }
         if editor.recipe.is_some() {
@@ -4611,7 +4621,7 @@ pub fn ml_sam_select_with_op(
     let expected_w32 = prepared.target_w;
     let expected_h32 = prepared.target_h;
 
-    // Phase 2〜3: State 錠の外でキャッシュ照合・Arbiter 取得・2 段階推論・復号・台帳登録
+    // Phase 2〜3: State ロックの外でキャッシュ照合・Arbiter 取得・2 段階推論・復号・台帳登録
     let provider = env.engine.ml_mask_provider();
     let arbiter = env.engine.ml_arbiter();
     let resolved = match resolve_or_generate_sam2_mask(
@@ -4671,7 +4681,7 @@ pub fn ml_sam_select_with_op(
         ResolvedMask::Superseded => return Ok(MlSelectOutcome::Superseded),
     };
 
-    // Phase 4: State 錠再取得 → fixed_pool & ml_pins 登録 → 基準選択 S0 へ 1 手合成
+    // Phase 4: State ロック再取得 → fixed_pool & ml_pins 登録 → 基準選択 S0 へ 1 操作合成
     let mut redundant_pins: Vec<BlobPin> = Vec::new();
     let mut unused_pin: Option<BlobPin> = None;
     let mut evicted_pins: Vec<BlobPin> = Vec::new();
@@ -4759,7 +4769,7 @@ pub fn ml_sam_select_with_op(
 }
 
 /// 進行中の SAM 2.1 クリック選択プロンプトセッションを終了する（`edit_ml_sam_end` の本体。M32b-3・H1）。
-/// - `restore_base == false`（確定・道具切替）：現在の選択範囲を保持したまま `sam_session` を終了する。
+/// - `restore_base == false`（確定・ツール切替）：現在の選択範囲を保持したまま `sam_session` を終了する。
 /// - `restore_base == true`（全ピン削除・点をクリア・`Esc`）：開始前の基準選択 `S0` へ厳密に復元する。
 pub fn ml_sam_end(
     env: &EditorEnv<'_>,

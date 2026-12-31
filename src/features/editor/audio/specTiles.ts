@@ -4,19 +4,19 @@
  *
  * - タイルは `/edit/{session}/spec/{key}/{channel}/{level}/{tile}`（immutable。`src/ipc/media.ts` の `editSpecUrl`）。並びは
  *   リトルエンディアンで `"kst1"`・u16 式の番号（1）・u16 チャンネルの符号（番号・M 0xFFFD・S 0xFFFE・和 0xFFFF）・u32 レート・
- *   u32 N・u32 hop・u16 帯の数・u16 1 列のフレーム数・u64 最初のフレーム・u32 列の数・u32 0、続けて 列 × 帯 の u8
+ *   u32 N・u32 hop・u16 帯域の数・u16 1 列のフレーム数・u64 最初のフレーム・u32 列の数・u32 0、続けて 列 × 帯域 の u8
  *   （列が外。dB = q/2 − 120）。共有のベクタ（`crates/kura-core/tests/vectors/edit/spec_tile.json`・
- *   `spec_tile_levels.json`）で Rust と照らす。
- * - 時間の縮小の段（M17 段 8）：段 l の 1 列は f_l = min(4^l, 1 チャンクのフレーム数) フレームのパワーの平均。段 l のタイル t は
- *   チャンク [t·f_l, (t+1)·f_l) の列を束ねたもの（列は 1 チャンクのフレーム数まで。チャンクごとに ⌈フレーム数 / f_l⌉ 列）。
- *   段 0 のタイルはチャンク 1 つ（アナライザ）。
- * - 手元の表（`SpecTileCache`）は (鍵, チャンネル, チャンク) → タイル。鍵はポートの指紋なので中身は変わらない。上限を
- *   超えたら長く使っていないものから捨てる。置き場から追い出されたタイルは 404 になるので、表示の頼み（`spec`）を出し直す。
+ *   `spec_tile_levels.json`）で Rust と照合する。
+ * - 時間の縮小のレベル（M17 段 8）：レベル l の 1 列は f_l = min(4^l, 1 チャンクのフレーム数) フレームのパワーの平均。レベル l のタイル t は
+ *   チャンク [t·f_l, (t+1)·f_l) の列をまとめたもの（列は 1 チャンクのフレーム数まで。チャンクごとに ⌈フレーム数 / f_l⌉ 列）。
+ *   レベル 0 のタイルはチャンク 1 つ（アナライザ）。
+ * - 手元の表（`SpecTileCache`）は (キー, チャンネル, チャンク) → タイル。キーはポートの指紋なので内容は変わらない。上限を
+ *   超えたら長く使っていないものから捨てる。ストアから追い出されたタイルは 404 になるので、表示の要求（`spec`）を出し直す。
  */
 
 import type { EditSpecChannelDto } from '../../../ipc/edit';
 
-/** タイルの頭の長さ。 */
+/** タイルのヘッダの長さ。 */
 export const SPEC_TILE_HEADER = 40;
 /** 式の番号（Rust の `SPEC_VERSION`）。 */
 export const SPEC_VERSION = 1;
@@ -41,15 +41,15 @@ export interface SpecTile {
   n: number;
   hop: number;
   bands: number;
-  /** 時間の縮小の段と、1 列のフレームの数（f_l）。 */
+  /** 時間の縮小のレベルと、1 列のフレームの数（f_l）。 */
   level: number;
   perColumn: number;
-  /** タイルの番号（段 0 はチャンクの番号）と、最初のフレームの番号（中心 = フレーム × hop）。 */
+  /** タイルの番号（レベル 0 はチャンクの番号）と、最初のフレームの番号（中心 = フレーム × hop）。 */
   chunk: number;
   firstFrame: number;
-  /** 列の数（最後のタイルは少ない。段 0 ではフレームの数）。 */
+  /** 列の数（最後のタイルは少ない。レベル 0 ではフレームの数）。 */
   frames: number;
-  /** 列 × 帯の u8（列が外）。 */
+  /** 列 × 帯域の u8（列が外）。 */
   data: Uint8Array;
 }
 
@@ -72,7 +72,7 @@ export function specDb(q: number): number {
   return q * SPEC_DB_STEP + SPEC_DB_FLOOR;
 }
 
-/** 1 チャンクのフレームの数が `perChunk` のときの、段 `level` の 1 列のフレームの数 min(4^l, perChunk)。段の外は null。 */
+/** 1 チャンクのフレームの数が `perChunk` のときの、レベル `level` の 1 列のフレームの数 min(4^l, perChunk)。レベルの外は null。 */
 export function levelFrames(perChunk: number, level: number): number | null {
   if (!Number.isInteger(level) || level < 0) return null;
   let f = 1;
@@ -83,14 +83,14 @@ export function levelFrames(perChunk: number, level: number): number | null {
   return f;
 }
 
-/** 1 チャンクのフレームの数が `perChunk` のときの段の数（段 0 を含む）。 */
+/** 1 チャンクのフレームの数が `perChunk` のときのレベルの数（レベル 0 を含む）。 */
 export function levelCount(perChunk: number): number {
   let l = 0;
   while ((levelFrames(perChunk, l) ?? perChunk) < perChunk) l++;
   return l + 1;
 }
 
-/** 1 列のフレームの数 `perColumn` の段（どの段にも当たらなければ null）。 */
+/** 1 列のフレームの数 `perColumn` のレベル（どのレベルにも該当しなければ null）。 */
 function levelOf(perChunk: number, perColumn: number): number | null {
   for (let l = 0; l < levelCount(perChunk); l++)
     if (levelFrames(perChunk, l) === perColumn) return l;
@@ -99,8 +99,8 @@ function levelOf(perChunk: number, perColumn: number): number | null {
 
 /**
  * タイルを読む。外から来たバイト列として、magic・式の番号・予約の 0・N（2 の冪で 256〜16,384）・hop（N/4）・1 列のフレーム数
- * （どれかの段の f_l）・帯の数・列の数（1〜チャンクのフレーム数）・最初のフレームがタイルの頭（f_l チャンクの倍数）・長さが
- * ちょうどを確かめる。読めなければ null。
+ * （どれかのレベルの f_l）・帯域の数・列の数（1〜チャンクのフレーム数）・最初のフレームがタイルの先頭（f_l チャンクの倍数）・長さが
+ * ちょうどを確認する。読めなければ null。
  */
 export function parseEditSpecTile(buf: ArrayBuffer): SpecTile | null {
   if (buf.byteLength < SPEC_TILE_HEADER) return null;
@@ -154,7 +154,7 @@ export function specChunkRange(start: number, end: number, frames: number): [num
   return [a, b];
 }
 
-/** 置き場にあるチャンクの区間（表示の結果の `spec[].ready`）に、チャンク `c` が入るか。 */
+/** ストアにあるチャンクの区間（表示の結果の `spec[].ready`）に、チャンク `c` が入るか。 */
 export function isReady(ready: readonly { start: number; end: number }[], c: number): boolean {
   return ready.some((r) => r.start <= c && c < r.end);
 }
@@ -168,7 +168,7 @@ function channelKey(c: EditSpecChannelDto): string {
   return c.type === 'index' ? String(c.index) : c.type;
 }
 
-/** 手元のタイルの表（(鍵, チャンネル, チャンク) → タイル。長く使っていないものから捨てる）。 */
+/** 手元のタイルの表（(キー, チャンネル, チャンク) → タイル。長く使っていないものから捨てる）。 */
 export class SpecTileCache {
   private readonly entries = new Map<string, Entry>();
   private used = 0;

@@ -2,13 +2,13 @@
 //! kura-core の `edit::editor`。
 //!
 //! - どれも `spawn_blocking` で動かし、ジョブにしない（利用者がその場で待つ表示の用意。描くのはエディタのプレビューのプール、
-//!   予算の確保はプールの外）。保存（`edit_save`）だけが保存のジョブを積む。
+//!   予算の確保はプールの外）。保存（`edit_save`）だけが保存のジョブを投入する。
 //! - `edit_open` → `{ session, …, result }`：前のエディタは閉じる。下書きがあれば `draft.exists`（`fromDraft: true` で開き直すと
 //!   下書きの文書で開く）。
-//! - `edit_step`（手をまとめて当て、描くのは最後に 1 回）・`edit_view`（パン・ズーム・段の変更だけ）→ 状態・文書の差分・表示。
+//! - `edit_step`（編集操作をまとめて適用し、描くのは最後に 1 回）・`edit_view`（パン・ズーム・レベルの変更だけ）→ 状態・文書の差分・表示。
 //!   表示のタイルは kura:// の `/edit/{session}/{rev}/{level}/{frame}/{tx}/{ty}`（`.png` で PNG）で、`view.changed` のタイル
-//!   だけを今の rev で取り直す。新しい要求が来ると前の描画は止まり、`view.type` が `superseded` になる（当てた手は残る）。
-//! - 手は kura-engine の `Edit`（feature `specta` で TS に出す）。断った手は `rejected`（指摘はノード・引数つき）、描けなければ
+//!   だけを今の rev で取り直す。新しい要求が来ると前の描画は止まり、`view.type` が `superseded` になる（適用した編集操作は残る）。
+//! - 編集操作は kura-engine の `Edit`（feature `specta` で TS に出す）。拒否した編集操作は `rejected`（指摘はノード・引数つき）、描けなければ
 //!   `view.type` が `failed`（`TooLarge`・`Busy`・`Invalid`・`ToolMissing`）。
 //!
 //! DTO はほかの班の dto.rs の変更とぶつからないよう、このファイルに置く（名前は `Edit` で始める）。
@@ -111,8 +111,8 @@ pub async fn edit_open(
     .await
 }
 
-/// レシピ `recipe` の見本のモードでアイテム `itemId` を開く（M14 段 7。見本の元にレシピを継ぎ足す。下書きは置かず・開かず、
-/// アイテムに保存しない。N → 1 のレシピ・当てられないレシピは Invalid）。
+/// レシピ `recipe` の見本のモードでアイテム `itemId` を開く（M14 段 7。見本の元にレシピを末尾に連結する。下書きは置かず・開かず、
+/// アイテムに保存しない。N → 1 のレシピ・適用できないレシピは Invalid）。
 #[tauri::command]
 #[specta::specta]
 pub async fn edit_open_recipe(
@@ -139,7 +139,7 @@ pub async fn edit_open_recipe(
     .await
 }
 
-/// 手をまとめて当てて表示する（描くのは最後に 1 回）。
+/// 編集操作をまとめて適用して表示する（描くのは最後に 1 回）。
 #[tauri::command]
 #[specta::specta]
 pub async fn edit_step(
@@ -160,7 +160,7 @@ pub async fn edit_step(
     .await
 }
 
-/// 表示だけ（パン・ズーム・段の変更。保存が終わったあとの状態もこれで取り直す）。
+/// 表示だけ（パン・ズーム・レベルの変更。保存が終わったあとの状態もこれで取り直す）。
 #[tauri::command]
 #[specta::specta]
 pub async fn edit_view(
@@ -194,7 +194,7 @@ pub async fn edit_sample(
     .await
 }
 
-/// 表示用ヒストグラム：今の rev の出力全体（または指定ノードの入力 0 全体）を長辺 ≥ 512 px の最粗段で描いて数える。
+/// 表示用ヒストグラム：今の rev の出力全体（または指定ノードの入力 0 全体）を長辺 ≥ 512 px の最も粗いレベルで描いて数える。
 /// 進行中の表示は止めず、新しい要求に取って代わられたら null を返す。
 #[tauri::command]
 #[specta::specta]
@@ -249,7 +249,7 @@ pub async fn edit_selection_op(
     .await
 }
 
-/// 確定済みマスク付き操作（`layer.blend` / `mask.fill` / `mask.erase`）のマスク枝を評価してタイル配信可能にする（M21 段 4・段 6）。
+/// 確定済みマスク付き操作（`layer.blend` / `mask.fill` / `mask.erase`）のマスクブランチを評価してタイル配信可能にする（M21 段 4・段 6）。
 #[tauri::command]
 #[specta::specta]
 pub async fn edit_mask_view(
@@ -267,7 +267,7 @@ pub async fn edit_mask_view(
     .await
 }
 
-/// 指定レイヤーの枝出力を長辺 96 px 目標の最粗段で評価してサムネイルタイル配信可能にする（M22 段 2）。
+/// 指定レイヤーのブランチ出力を長辺 96 px 目標の最も粗いレベルで評価してサムネイルタイル配信可能にする（M22 段 2）。
 #[tauri::command]
 #[specta::specta]
 pub async fn edit_layer_thumb(
@@ -301,9 +301,9 @@ pub async fn edit_detect_horizon(
     .await
 }
 
-/// 音声のエディタ：今の rev の出力（量子化のあと）のラウドネス。出力の指紋ごとに覚え、短い音声はその場で計って `ready` を
-/// 返す（長い音声は計りを予約して `measuring` を返し、`edit_view { work: true }` の裏の仕事で計る）。描いている途中の表示を止めない。
-/// `target` で元・外して聞く音も計れる（M17 段 6。省けば今の出力）。
+/// 音声のエディタ：今の rev の出力（量子化のあと）のラウドネス。出力の指紋ごとに保持し、短い音声はその場で計測して `ready` を
+/// 返す（長い音声は計測を予約して `measuring` を返し、`edit_view { work: true }` のバックグラウンド処理で計測する）。描いている途中の表示を止めない。
+/// `target` で元・外して聞く音も計測できる（M17 段 6。省けば今の出力）。
 #[tauri::command]
 #[specta::specta]
 pub async fn edit_measure(
@@ -323,9 +323,9 @@ pub async fn edit_measure(
     .await
 }
 
-/// 音声のエディタ：今の rev の出力の区間のスペクトルの帯ごとの平均と最大（M17 段 4。`kura-spec/1`）。求めるチャンクが少なければ
-/// その場で `ready` を返し、多ければ予約して `measuring` を返す（`edit_view { work: true }` の裏の仕事で求める。表示の情報の
-/// `specAverage` が `ready` になったら頼み直す）。描いている途中の表示を止めない。
+/// 音声のエディタ：今の rev の出力の区間のスペクトルのバンドごとの平均と最大（M17 段 4。`kura-spec/1`）。求めるチャンクが少なければ
+/// その場で `ready` を返し、多ければ予約して `measuring` を返す（`edit_view { work: true }` のバックグラウンド処理で求める。表示の情報の
+/// `specAverage` が `ready` になったら再要求する）。描いている途中の表示を止めない。
 #[tauri::command]
 #[specta::specta]
 pub async fn edit_spec_average(
@@ -387,7 +387,7 @@ pub async fn edit_find_loop_points(
     .await
 }
 
-/// 音声のエディタ：現在の出力へ流れの `audio.silence` v1 を流し、前後の無音を `Dim::Exact` な `audio.trim` 1 手として確定する（M27 段 3）。
+/// 音声のエディタ：現在の出力へストリームの `audio.silence` v1 を流し、前後の無音を `Dim::Exact` な `audio.trim` 1 操作として確定する（M27 段 3）。
 #[tauri::command]
 #[specta::specta]
 pub async fn edit_audio_auto_trim_silence(
@@ -406,9 +406,9 @@ pub async fn edit_audio_auto_trim_silence(
 }
 
 /// イコライザの曲線（M17 段 2。docs/editing.md §18.5）：`audio.eq` の引数とレート・チャンネルの数で、`points` 点（2〜2,048）の
-/// 対数の格子のバンドごと・合成の利得と係数を返す。描かず、セッションも描画の錠も待たない（ドラッグの間に点・曲線を毎回の
+/// 対数の格子のバンドごと・合成の利得と係数を返す。描かず、セッションも描画のロックも待たない（ドラッグの間に点・曲線を毎回の
 /// 描画で追う）。直線位相（M17 段 7）は合成を実際の FIR の応答にし、`fir` に長さ・遅れ・上限を添える。引数が読めない・範囲の
-/// 外・推論で断るなら `Invalid`。
+/// 外・推論で拒否するなら `Invalid`。
 #[tauri::command]
 #[specta::specta]
 pub async fn edit_eq_curve(request: EditEqCurveRequestDto) -> Result<EditEqCurveDto, AppError> {
@@ -480,8 +480,8 @@ pub async fn edit_eq_match_cancel(
     .await
 }
 
-/// 書ける形式の一覧（確定した頭の出力の形で、保存のジョブと同じ今のコーデックの組で確かめる）。保存が `FormatUnavailable` で
-/// 断られたときに、フロントが形式を選ぶシートに使う。
+/// 書ける形式の一覧（確定したヘッドの出力の形で、保存のジョブと同じ今のコーデックセットで確認する）。保存が `FormatUnavailable` で
+/// 拒否されたときに、フロントが形式を選ぶシートに使う。
 #[tauri::command]
 #[specta::specta]
 pub async fn edit_formats(
@@ -496,7 +496,7 @@ pub async fn edit_formats(
     .await
 }
 
-/// エディタを閉じる（キャッシュ・予算の取り置きを外す。待っている下書きは置く）。今のセッションでなければ何もしない。
+/// エディタを閉じる（キャッシュ・予算の予約枠を外す。待っている下書きは置く）。今のセッションでなければ何もしない。
 #[tauri::command]
 #[specta::specta]
 pub async fn edit_close(state: State<'_, AppState>, session: String) -> Result<(), AppError> {
@@ -566,7 +566,7 @@ pub async fn edit_cancel_export_psd(
     .await
 }
 
-/// 3D LUT（`.cube`）ファイルを文書添付の一時固定資源として読み込み、`adjust.lut_3d` を 1 Undo 手で追加する（M33b）。
+/// 3D LUT（`.cube`）ファイルを文書添付の一時固定資源として読み込み、`adjust.lut_3d` を 1 Undo 単位で追加する（M33b）。
 #[tauri::command]
 #[specta::specta]
 pub async fn edit_attach_lut_3d(
@@ -702,7 +702,7 @@ pub async fn edit_ml_sam_end(
     .await
 }
 
-/// 背景または対応レイヤーへ `vision.foreground/1` または `coreml.birefnet/1` による非破壊マスクを 1 手で適用する（M26 段 3・M32b-4）。
+/// 背景または対応レイヤーへ `vision.foreground/1` または `coreml.birefnet/1` による非破壊マスクを 1 操作で適用する（M26 段 3・M32b-4）。
 #[tauri::command]
 #[specta::specta]
 pub async fn edit_ml_remove_background(
@@ -733,7 +733,7 @@ pub async fn edit_ml_remove_background(
     .await
 }
 
-/// 単一 ML 根を持つレイヤーマスクを同じ生成器で現入力から再推論し、根の固定素材スロットだけを 1 手差し替える（M26 段 3・M32b-4）。
+/// 単一 ML ルートを持つレイヤーマスクを同じ生成器で現入力から再推論し、ルートの固定素材スロットだけを 1 操作で差し替える（M26 段 3・M32b-4）。
 #[tauri::command]
 #[specta::specta]
 pub async fn edit_ml_regenerate_mask(
@@ -752,7 +752,7 @@ pub async fn edit_ml_regenerate_mask(
     .await
 }
 
-/// 現在の選択範囲を `coreml.lama/1`（LaMa512）で内容に応じて修復し、「修復」パッチレイヤーを 1 手で追加する（M32b-2）。
+/// 現在の選択範囲を `coreml.lama/1`（LaMa512）で内容に応じて修復し、「修復」パッチレイヤーを 1 操作で追加する（M32b-2）。
 #[tauri::command]
 #[specta::specta]
 pub async fn edit_ml_inpaint(
@@ -770,7 +770,7 @@ pub async fn edit_ml_inpaint(
     .await
 }
 
-/// 既存の `coreml.lama/1` 修復パッチレイヤーを現在のベース画像で再推論し、`inputs[1]` と `offset` を 1 手で更新する（M32b-2）。
+/// 既存の `coreml.lama/1` 修復パッチレイヤーを現在のベース画像で再推論し、`inputs[1]` と `offset` を 1 操作で更新する（M32b-2）。
 #[tauri::command]
 #[specta::specta]
 pub async fn edit_ml_regenerate_patch(
@@ -789,7 +789,7 @@ pub async fn edit_ml_regenerate_patch(
     .await
 }
 
-/// 実行中の ML 働き手推論を中止する（M26 段 3）。`op_id` 指定時は一致操作のみ中止する。
+/// 実行中の ML ワーカー推論を中止する（M26 段 3）。`op_id` 指定時は一致操作のみ中止する。
 #[tauri::command]
 #[specta::specta]
 pub async fn edit_cancel_ml(
@@ -809,7 +809,7 @@ pub async fn edit_cancel_ml(
     .await
 }
 
-/// 保存のジョブを積む（確定した頭を保存する。`format` を渡すと先に出力の形式を変える手を確定する）。保存が待っている間は
+/// 保存のジョブを投入する（確定したヘッドを保存する。`format` を渡すと先に出力の形式を変える編集操作を確定する）。保存が待っている間は
 /// Busy。
 #[tauri::command]
 #[specta::specta]
@@ -827,7 +827,7 @@ pub async fn edit_save(
     .await
 }
 
-/// アイテムの版の一覧（版の順。まだ保存していなければ空）。
+/// アイテムのバージョンの一覧（バージョンの順。まだ保存していなければ空）。
 #[tauri::command]
 #[specta::specta]
 pub async fn edit_versions(

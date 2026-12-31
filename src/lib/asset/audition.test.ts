@@ -52,7 +52,7 @@ describe('ループの試聴の計画', () => {
     });
   });
 
-  it('本体が 3 秒より短ければ本体の頭から', () => {
+  it('本体が 3 秒より短ければ本体の先頭から', () => {
     expect(planAudition({ ...facts, loop: [0, 1000] })).toMatchObject({
       offset: 0,
       body: [0, 1000],
@@ -139,7 +139,7 @@ describe('試聴のループの区間', () => {
     expect(auditionLoop([0.5, 5], R * 70, file)).toEqual(file);
   });
 
-  it('長さが分からなければ設定を使う（書くときに Rust が確かめている）', () => {
+  it('長さが分からなければ設定を使う（書くときに Rust が確認している）', () => {
     expect(auditionLoop([R * 2, R * 500], null, file)).toEqual([R * 2, R * 500]);
   });
 });

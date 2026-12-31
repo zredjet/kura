@@ -110,7 +110,7 @@
   font-size: var(--text-md);
 }
 
-/* 枠（.urlField）のほうに印を出すので、入力欄そのものの印は消す */
+/* 枠（.urlField）のほうにマークを出すので、入力欄そのもののマークは消す */
 .urlInput:focus-visible {
   box-shadow: none;
 }

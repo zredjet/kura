@@ -1,5 +1,5 @@
-//! エンジンの部品を作る口（kura-core の `EngineFactory`）の macOS の実装。ライブラリを開くたびに渡し、kura-core が
-//! ライブラリごとの `EngineServices` を作る（中身は最初に使うときに作る）。
+//! エンジンの部品を作る API（kura-core の `EngineFactory`）の macOS の実装。ライブラリを開くたびに渡し、kura-core が
+//! ライブラリごとの `EngineServices` を作る（内容は最初に使うときに作る）。
 
 use std::path::Path;
 use std::sync::Arc;
@@ -8,9 +8,9 @@ use kura_core::codec_ext::svg_worker::{self, WorkerCommand};
 use kura_core::edit::{CodecSet, EngineFactory, RuntimeConfig};
 use kura_core::ml_models::MlModelManager;
 
-/// 物理メモリは kura-mac の `physical_memory`、コーデックの組は固定の段（SVG の文字はシステムのフォントを mmap して渡す）→
+/// 物理メモリは kura-mac の `physical_memory`、コーデックセットは固定の段（SVG の文字はシステムのフォントを mmap して渡す）→
 /// macOS（ImageIO・AudioToolbox）→ ffmpeg（設定で指定した場所を含めて探す）。SVG は、アプリ自身を `--kura-svg-worker` 付きで
-/// 起動した別のプロセスで読み、時間の上限で止める（決定 23。`main.rs` が働き手の入口）。働き手の実行ファイルは起動のたびに
+/// 起動した別のプロセスで読み、時間の上限で止める（決定 23。`main.rs` がワーカーの入口）。ワーカーの実行ファイルは起動のたびに
 /// kura-mac の `current_executable`（今の場所。動いているアプリを移す・改名しても追う）で求める。
 #[derive(Default)]
 pub struct MacEngineFactory {
@@ -45,7 +45,7 @@ impl EngineFactory for MacEngineFactory {
         let mut set = kura_mac::full_codec_set(&opts, work_dir);
         let worker = WorkerCommand::own_exe(kura_mac::current_executable);
         if let Err(e) = svg_worker::install(&mut set, &opts, worker) {
-            tracing::error!("SVG の働き手を組めません: {e}");
+            tracing::error!("SVG のワーカーを準備できません: {e}");
         }
         set
     }
@@ -91,7 +91,7 @@ mod tests {
         assert!(value.trim_start().starts_with("<string>1</string>"));
     }
 
-    /// 予算の元は物理メモリ、コーデックの組は macOS の段まで持つ。
+    /// 予算の元は物理メモリ、コーデックセットは macOS の段まで持つ。
     #[test]
     fn the_mac_factory_uses_physical_memory_and_platform_codecs() {
         let factory = MacEngineFactory::new();

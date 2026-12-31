@@ -1,8 +1,8 @@
-//! 波形の段の小分けの部分更新（M13 段 4。docs/editing.md §17 の E46）：`PeaksPatch` に R のチャンクを `feed_chunk` と
-//! 流れの口（`partial`）で何回にも分けて渡すと、`assemble` が新しい値を `compute` したものと同じ段を組む。
+//! 波形のレベルの分割の部分更新（M13 段 4。docs/editing.md §17 の E46）：`PeaksPatch` に R のチャンクを `feed_chunk` と
+//! ストリームの API（`partial`）で何回にも分けて渡すと、`assemble` が新しい値を `compute` したものと同じレベルを組む。
 //!
 //! - incremental_patch_equals_compute：ランダムな値・汚れの区間・長さの変化・窓の切り方（1・3・`STREAM_CHUNKS`）・
-//!   `feed_chunk` と `partial` の混ぜ方で。`fresh`（前の段なし）も。R を受け切る前の `assemble` は `Internal`。
+//!   `feed_chunk` と `partial` の混ぜ方で。`fresh`（前のレベルなし）も。R を受け切る前の `assemble` は `Internal`。
 //! - partial_patcher_over_many_streams：計画の出力を `Engine::stream_audio` で窓ごとに何回にも分けて流しても同じ。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -61,8 +61,8 @@ fn random_params(r: &mut ChaCha8Rng) -> PeaksParams {
     }
 }
 
-/// `patch` の R のチャンクを、ランダムに `feed_chunk`（値から写さずに借りる）と流れの窓（1・3・`STREAM_CHUNKS` チャンク）に
-/// 分けて渡す。流れは何回にも分け、窓の前に `begin` を呼ぶ。
+/// `patch` の R のチャンクを、ランダムに `feed_chunk`（値からコピーせずに借りる）とストリームの窓（1・3・`STREAM_CHUNKS` チャンク）に
+/// 分けて渡す。ストリームは何回にも分け、窓の前に `begin` を呼ぶ。
 fn feed_randomly(r: &mut ChaCha8Rng, patch: &mut PeaksPatch, new: &Audio) {
     let frames = new.frames();
     let todo: Vec<usize> = patch.missing().iter().collect();
@@ -166,14 +166,14 @@ fn incremental_patch_equals_compute() {
             fb.frames()
         );
 
-        // 前の段なし
+        // 前のレベルなし
         let mut fresh = PeaksPatch::fresh(p, fb.rate(), channels as u16, fb.frames() as u64);
         assert_eq!(fresh.missing().count(), fb.frames().div_ceil(C), "{case}");
         feed_randomly(&mut r, &mut fresh, &fb);
         assert_eq!(fresh.assemble(&NoMonitor).unwrap(), want, "{case}: fresh");
     }
 
-    // 形の違うチャンク・流れは断る
+    // 形の違うチャンク・ストリームは拒否する
     let a = audio(vec![vec![0.25; 10]]);
     let p = PeaksParams::default();
     let mut patch = PeaksPatch::fresh(p, 8_000, 1, 10);
@@ -268,7 +268,7 @@ fn partial_patcher_over_many_streams() {
         }
         assert_eq!(patch.assemble(&NoMonitor).unwrap(), want, "{case}: {p:?}");
     }
-    // 区間の変わった手のあと：前の段を共有して、推論の区間だけを流す
+    // 区間の変わった編集操作のあと：前のレベルを共有して、推論の区間だけを流す
     let mut g2 = g.clone();
     g2.nodes[1].params = json!({ "db": -2.5 });
     g2.nodes[0].params = json!({ "fadeIn": C as u64, "fadeOut": 2_000, "curve": "linear" });

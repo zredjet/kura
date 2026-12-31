@@ -56,7 +56,7 @@ fn encode_err(msg: impl Into<String>) -> EngineError {
     }
 }
 
-/// Kura の [`LayerBlendMode`]（全 20 種）を Adobe PSD 4 バイト合成モード鍵へ写像する。
+/// Kura の [`LayerBlendMode`]（全 20 種）を Adobe PSD 4 バイト合成モードキーへ写像する。
 pub const fn mode_to_psd_blend_key(mode: LayerBlendMode) -> [u8; 4] {
     match mode {
         LayerBlendMode::Normal => *b"norm",
@@ -271,7 +271,7 @@ pub struct PsdWriteGroup {
     pub children: Vec<PsdWriteNode>,
 }
 
-/// 高レベル API 用のレイヤー木ノード（背面→前面の順）。
+/// 高レベル API 用のレイヤーツリーノード（背面→前面の順）。
 #[derive(Debug, Clone)]
 pub enum PsdWriteNode {
     /// 個別の画素レイヤー。
@@ -280,11 +280,11 @@ pub enum PsdWriteNode {
     Group(PsdWriteGroup),
 }
 
-/// 高レベル PSD 書き出し仕様（合成済み画像＋レイヤー木）。
+/// 高レベル PSD 書き出し仕様（合成済み画像＋レイヤーツリー）。
 pub struct PsdWriteSpec<'a> {
     /// Kura が描いた最終合成済み画像（メタデータ `icc`/`dpi`/`exif` もここから出力）。
     pub merged: &'a Image,
-    /// レイヤー木（背面→前面の順）。空のときは `merged` を 1 レイヤーとして出力する。
+    /// レイヤーツリー（背面→前面の順）。空のときは `merged` を 1 レイヤーとして出力する。
     pub nodes: &'a [PsdWriteNode],
 }
 
@@ -385,7 +385,7 @@ impl PsdEncoder {
         self.total_compressed
     }
 
-    /// これまでに積んだ PSD レイヤーレコード数（グループ区切り含む）。
+    /// これまでに追加した PSD レイヤーレコード数（グループ区切り含む）。
     pub fn record_count(&self) -> usize {
         self.records.len()
     }
@@ -472,7 +472,7 @@ impl PsdEncoder {
     }
 
     /// グループの背面端（`</Layer group>`・`lsct` type `3`）を追加する。
-    /// 子レイヤーを積んだあとに必ず対になる [`PsdEncoder::end_group`] を呼ぶこと。
+    /// 子レイヤーを追加したあとに必ず対になる [`PsdEncoder::end_group`] を呼ぶこと。
     pub fn begin_group(&mut self) -> Result<(), EngineError> {
         self.check_record_capacity()?;
         if self.open_groups >= MAX_PSD_WRITE_GROUP_DEPTH {
@@ -1060,7 +1060,7 @@ pub(crate) fn pack_bits_row(row: &[u8], out: &mut Vec<u8>) {
     }
 }
 
-/// 空矩形（`0×0`）用のチャンネル群（圧縮 0 Raw の 2 バイトのみ）を積む。
+/// 空矩形（`0×0`）用のチャンネル群（圧縮 0 Raw の 2 バイトのみ）を追加する。
 fn push_empty_color_channels(spec: PsdCanvasSpec, out: &mut Vec<PreparedChannel>) {
     out.push(PreparedChannel {
         id: -1,
@@ -1083,7 +1083,7 @@ fn push_empty_color_channels(spec: PsdCanvasSpec, out: &mut Vec<PreparedChannel>
 
 /// レイヤー画素の非ゼロ外接矩形 `(x0, y0, x1, y1)` を求める（全透明なら `None`）。
 /// 不透明形式（`Rgb*`/`Gray*`）は黒 `Tile::Zero` も不透明なので全矩形を返す。
-/// アルファ付き形式は `Tile::Zero` を O(1) で飛ばしながら `alpha > 0` の外接矩形を求める。
+/// アルファ付き形式は `Tile::Zero` を O(1) でスキップしながら `alpha > 0` の外接矩形を求める。
 fn trim_raster_bbox(
     raster: &Raster,
     mon: &dyn Monitor,
@@ -1666,7 +1666,7 @@ fn write_merged_image_data<W: Write + Seek>(
         }
     }
 
-    // 末尾位置を覚えてから行長表を書き戻し、末尾へ戻す
+    // 末尾位置を保持してから行長表を書き戻し、末尾へ戻す
     let end_pos = out.stream_position()?;
     out.seek(SeekFrom::Start(counts_pos))?;
     out.write_all(&counts_buf)?;

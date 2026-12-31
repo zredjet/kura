@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""照合用のエンコーダ（前増幅だけを切った aoTuV b6.03 の C）を、手を入れていない源から組み直す。
+"""照合用のエンコーダ（前増幅だけを切った aoTuV b6.03 の C）を、変更を加えていないソースから組み直す。
 
 使い方（リポジトリのどこからでも）:
     python3 -I crates/vorbis-tables/oracle/build.py [--src <aotuv_lancer_vorbis_sys-0.1.6 の場所>] [--out <出力先>]
@@ -7,20 +7,20 @@
     python3 -I crates/vorbis-tables/oracle/build.py --write-hashes   # 一覧（inputs.sha256・outputs.sha256）を作り直す
 
 手順（README.md の「組み方」も見る）:
-1. 源（crates.io の aotuv_lancer_vorbis_sys 0.1.6。--src がなければ $CARGO_HOME と ~/.cargo の registry/src/*/ から探す。
+1. ソース（crates.io の aotuv_lancer_vorbis_sys 0.1.6。--src がなければ $CARGO_HOME と ~/.cargo の registry/src/*/ から探す。
    ワークスペースの依存ではないので cargo fetch では落ちない：crates.io の .crate を空のディレクトリに展開して --src で渡す）の
-   使うファイルの SHA-256 を oracle/inputs.sha256 と照らす（1 つでも違えば止まる）。gen/inputs.sha256 と重なるファイルは、そちらの値とも同じことを確かめる。
-2. 出力先の csrc/ に源を写し（並びは源のまま：csrc/vorbis_vendor/lib/… など）、patches/01-abl.diff・
-   patches/02-kura-port.diff を順に当て（文脈が 1 行でも合わなければ止まる。ずらしも曖昧な当て方もしない）、
+   使うファイルの SHA-256 を oracle/inputs.sha256 と照合する（1 つでも違えば止まる）。gen/inputs.sha256 と重なるファイルは、そちらの値とも同じことを確認する。
+2. 出力先の csrc/ にソースをコピーし（並びはソースのまま：csrc/vorbis_vendor/lib/… など）、patches/01-abl.diff・
+   patches/02-kura-port.diff を順に適用し（コンテキストが 1 行でも合わなければ止まる。ずらしも曖昧な適用方法もしない）、
    lib/ の新しいファイル（abl.h・kura_libm.h・kura_port.h・kura_port.c）を足し、codebook の名前の表
    （kura_booknames.h）を books/*/*.h から作る。
 3. 照合のテストが読む入力（test/in/ の synth_*.f32。NaN が途中に出るもの）を scripts/mkinput.py で作る。
-4. 2・3 で作ったもの（源と違うファイル）の SHA-256 を oracle/outputs.sha256 と照らす。
+4. 2・3 で作ったもの（ソースと違うファイル）の SHA-256 を oracle/outputs.sha256 と照合する。
 5. rlibm（Rust の libm =0.2.16 の staticlib）を cargo で組み（target は出力先の rlibm-target/）、C を clang で組んで
-   （-ffp-contract=off・-fwrapv）bin/ に置く。最後に、C のオブジェクトが OS の libm の超越関数を参照していないことを nm -u で確かめる。
+   （-ffp-contract=off・-fwrapv）bin/ に置く。最後に、C のオブジェクトが OS の libm の超越関数を参照していないことを nm -u で確認する。
 
 標準ライブラリだけを使う。出力先の既定は <リポジトリ>/target/vorbis-oracle（git に入らない）。
-確かめたのは Apple Silicon（arm64）の macOS と Apple clang だけ（README.md）。
+確認したのは Apple Silicon（arm64）の macOS と Apple clang だけ（README.md）。
 """
 
 import argparse
@@ -39,8 +39,8 @@ CRATE = os.path.dirname(ORACLE)
 REPO = os.path.dirname(os.path.dirname(CRATE))
 CRATE_VERSION = "aotuv_lancer_vorbis_sys-0.1.6"
 
-# 源から写すファイル（aotuv_lancer_vorbis_sys の直下からの相対の道）。組むソースと、それが #include するヘッダのすべて
-# （arm64 で clang -MM で数えた）と、ライセンスの本文。SSE の経路のヘッダ（xmmlib.h）は写さない（x86_64 で組もうとすると
+# ソースからコピーするファイル（aotuv_lancer_vorbis_sys の直下からの相対パス）。組むソースと、それが #include するヘッダのすべて
+# （arm64 で clang -MM で数えた）と、ライセンスの本文。SSE の経路のヘッダ（xmmlib.h）はコピーしない（x86_64 で組もうとすると
 # ここで止まる。README.md の「x86_64」）。
 INPUTS = [
     "vorbis_vendor/COPYING",
@@ -118,15 +118,15 @@ INPUTS = [
     "ogg_vendor/src/framing.c",
 ]
 
-# 当てる差分（順に）。01 は調査で入れた実行時のスイッチ（ABL）と範囲外の読み取りの修正、02 は KURA_PORT の手入れ。
+# 適用する差分（順に）。01 は調査で入れた実行時のスイッチ（ABL）と範囲外の読み取りの修正、02 は KURA_PORT の変更。
 PATCHES = ["patches/01-abl.diff", "patches/02-kura-port.diff"]
-# 源にない、新しく足すファイル（lib/ から csrc/vorbis_vendor/lib/ へ）
+# ソースにない、新しく足すファイル（lib/ から csrc/vorbis_vendor/lib/ へ）
 NEW_FILES = ["abl.h", "kura_libm.h", "kura_port.h", "kura_port.c"]
 LIB = "csrc/vorbis_vendor/lib"
 BOOKNAMES = LIB + "/kura_booknames.h"
 
 # 照合のテストが読む入力（test/in/）：（名前, rate, channels, 秒, seed）。scripts/mkinput.py の synth で作る
-# （作業領域の確かめの入力と同じ作り方：3 秒、seed = rate + channels）。NaN が途中に出る（README.md §8.3）。
+# （作業領域の確認の入力と同じ作り方：3 秒、seed = rate + channels）。NaN が途中に出る（README.md §8.3）。
 TEST_INPUTS = [
     ("synth_32000_1.f32", 32000, 1, 3, 32001),
     ("synth_32000_2.f32", 32000, 2, 3, 32002),
@@ -141,10 +141,10 @@ VSRC = [
 ]
 OGGSRC = ["csrc/ogg_vendor/src/bitwise.c", "csrc/ogg_vendor/src/framing.c"]
 
-# C を組む共通のフラグ（照合用のエンコーダ・oracle_setup・確かめの版のすべて）。CODEGEN は値に効くもの：
+# C を組む共通のフラグ（照合用のエンコーダ・oracle_setup・確認のバージョンのすべて）。CODEGEN は値に効くもの：
 # -ffp-contract=off・-fno-fast-math：FMA に縮約しない・浮動小数の演算を組み替えない（移植の規則 2・3）。
-# -fwrapv：符号付き整数のあふれを 2 の補数の折り返しと定める。極端な振幅（標本の絶対値がおよそ 1e9 以上）で residue の
-#   量子化が INT_MIN・INT_MAX に張り付くと res0.c・psy.c の int があふれる（未定義動作）。移植は wrapping で写している
+# -fwrapv：符号付き整数のあふれを 2 の補数の折り返しと定める。極端な振幅（サンプルの絶対値がおよそ 1e9 以上）で residue の
+#   量子化が INT_MIN・INT_MAX に張り付くと res0.c・psy.c の int があふれる（未定義動作）。移植は wrapping で再現している
 #   （codebook.rs・res0.rs・psy.rs の冒頭）ので、C でもそう定める。-fwrapv がないと -O2 と -O0 で出力が変わる（README.md §7.2）。
 CFLAGS = ["-std=gnu99", "-w", "-DKURA_PORT", "-DHAVE_STDINT_H"]
 CODEGEN = ["-ffp-contract=off", "-fno-fast-math", "-fwrapv"]
@@ -169,7 +169,7 @@ def say(msg):
 
 
 def disp(path):
-    """表示用の道（リポジトリの中ならリポジトリからの相対）。"""
+    """表示用の経路（リポジトリの中ならリポジトリからの相対）。"""
     rel = os.path.relpath(path, REPO)
     return path if rel.startswith("..") else rel
 
@@ -185,7 +185,7 @@ CRATE_URL = "https://crates.io/api/v1/crates/aotuv_lancer_vorbis_sys/0.1.6/downl
 
 
 def cargo_homes():
-    """源を探す cargo のホーム（環境変数 CARGO_HOME があればそれを先に、次に ~/.cargo。重なりは除く）。"""
+    """ソースを探す cargo のホーム（環境変数 CARGO_HOME があればそれを先に、次に ~/.cargo。重なりは除く）。"""
     homes = []
     env = os.environ.get("CARGO_HOME")
     if env:
@@ -209,7 +209,7 @@ def find_src(arg):
     # aotuv_lancer_vorbis_sys はワークスペースのどの依存にもないので、cargo fetch では落ちない（README.md §2）
     where = "・".join(os.path.join(h, "registry", "src") for h in homes)
     die(f"{CRATE_VERSION} が {where} にありません。crates.io の {CRATE_URL}（tar.gz の .crate）を空のディレクトリに"
-        f"展開して、できた {CRATE_VERSION} を --src で渡す（中身は inputs.sha256 で照らす。README.md §2）")
+        f"展開して、できた {CRATE_VERSION} を --src で渡す（内容は inputs.sha256 で照合する。README.md §2）")
 
 
 def read_hashes(path):
@@ -234,14 +234,14 @@ def compare_hashes(expected, actual, name):
     for rel in sorted(set(exp) | set(act)):
         if exp.get(rel) != act.get(rel):
             sys.stderr.write(f"違う：{rel} 記録 {exp.get(rel)} / 実際 {act.get(rel)}\n")
-    die(f"{name} と違います（意図した変更なら --write-hashes で作り直し、差を確かめる）")
+    die(f"{name} と違います（意図した変更なら --write-hashes で作り直し、差を確認する）")
 
 
-# ---- 差分を当てる（unified diff。文脈が完全に合うときだけ当てる） ------------------------------------------
+# ---- 差分を適用する（unified diff。コンテキストが完全に合うときだけ適用する） ------------------------------------------
 
 
 def parse_patch(path):
-    """[(相対の道, [(old_start, old_count, new_start, new_count, [(印, 行のバイト列)])])]"""
+    """[(相対パス, [(old_start, old_count, new_start, new_count, [(記号, 行のバイト列)])])]"""
     with open(path, "rb") as f:
         lines = f.read().splitlines(keepends=True)
     files = []
@@ -254,7 +254,7 @@ def parse_patch(path):
                 die(f"{path}: --- の次が +++ でない（{i + 1} 行目）")
             new = lines[i + 1][4:].rstrip(b"\r\n").split(b"\t")[0].decode()
             if not new.startswith("b/"):
-                die(f"{path}: +++ の道は b/ で始める（{new}）")
+                die(f"{path}: +++ のパスは b/ で始める（{new}）")
             files.append((new[2:], []))
             i += 2
             continue
@@ -282,7 +282,7 @@ def parse_patch(path):
                 elif mark == b"+":
                     n_seen += 1
                 else:
-                    die(f"{path}: 知らない行の印 {mark!r}（{i + 1} 行目）")
+                    die(f"{path}: 未知の行の記号 {mark!r}（{i + 1} 行目）")
                 body.append((mark, text))
                 i += 1
             if o_seen != oc or n_seen != nc:
@@ -303,11 +303,11 @@ def apply_patch(root, path):
         for os_, oc, _ns, _nc, body in hunks:
             start = os_ - 1 if oc > 0 else os_
             if start < cursor:
-                die(f"{path}: {rel} の @@ -{os_} が前の塊と重なる")
+                die(f"{path}: {rel} の @@ -{os_} が前のハンクと重なる")
             old = [t for m, t in body if m in (b" ", b"-")]
             new = [t for m, t in body if m in (b" ", b"+")]
             if orig[start : start + len(old)] != old:
-                die(f"{path}: {rel} の @@ -{os_},{oc} の文脈が源と合わない（源の版が違う？）")
+                die(f"{path}: {rel} の @@ -{os_},{oc} のコンテキストがソースと合わない（ソースのバージョンが違う？）")
             out.extend(orig[cursor:start])
             out.extend(new)
             cursor = start + len(old)
@@ -320,7 +320,7 @@ def apply_patch(root, path):
 
 
 def booknames(lib):
-    """books/*/*.h の「static const static_codebook 名前 = {」を拾い、名前とポインタの対応の表の C を作る。
+    """books/*/*.h の「static const static_codebook 名前 = {」を取得し、名前とポインタの対応の表の C を作る。
     vorbisenc.c の末尾（KURA_PORT）で #include する（books は static なので、同じ翻訳単位でしか指せない）。"""
     pat = re.compile(r"^\s*static\s+const\s+static_codebook\s+([A-Za-z_][A-Za-z0-9_]*)\s*=", re.M)
     rows = []
@@ -350,7 +350,7 @@ def booknames(lib):
 
 
 def assemble(src, out):
-    """源を写し、差分を当て、新しいファイルと生成物を足す。源と違うファイルの (SHA-256, 相対の道) を返す。"""
+    """ソースをコピーし、差分を適用し、新しいファイルと生成物を足す。ソースと違うファイルの (SHA-256, 相対パス) を返す。"""
     csrc = os.path.join(out, "csrc")
     for rel in INPUTS:
         dst = os.path.join(csrc, rel)
@@ -492,22 +492,22 @@ def main():
     ap.add_argument("--src", help=f"{CRATE_VERSION} のディレクトリ（既定は $CARGO_HOME と ~/.cargo の registry/src/*/ から探す）")
     ap.add_argument("--out", default=os.path.join(REPO, "target", "vorbis-oracle"),
                     help="出力先（既定は <リポジトリ>/target/vorbis-oracle）")
-    ap.add_argument("--cc", default="clang", help="C のコンパイラ（既定 clang。確かめたのは Apple clang）")
-    ap.add_argument("--no-san", action="store_true", help="AddressSanitizer＋UBSan の版（oracle_enc_san）を組まない")
+    ap.add_argument("--cc", default="clang", help="C のコンパイラ（既定 clang。確認したのは Apple clang）")
+    ap.add_argument("--no-san", action="store_true", help="AddressSanitizer＋UBSan のバージョン（oracle_enc_san）を組まない")
     ap.add_argument("--syslibm", action="store_true",
                     help="比較専用の oracle_enc_syslibm（超越関数を差し替えない）も組む")
     ap.add_argument("--allow-unverified-arch", action="store_true",
-                    help="arm64 でなくても止まらない（確かめていない。README.md の「x86_64」）")
+                    help="arm64 でなくても止まらない（確認していない。README.md の「x86_64」）")
     ap.add_argument("--write-hashes", action="store_true",
-                    help="inputs.sha256・outputs.sha256 を作り直す（源の版や差分・lib/ を変えたときだけ）")
+                    help="inputs.sha256・outputs.sha256 を作り直す（ソースのバージョンや差分・lib/ を変えたときだけ）")
     args = ap.parse_args()
 
     machine = platform.machine().lower()
     if machine not in ("arm64", "aarch64") and not args.allow_unverified_arch:
-        die(f"確かめたのは arm64 だけです（今は {machine}）。x86_64 では aoTuV の SSE の経路が入り、別のエンコーダになる"
+        die(f"確認したのは arm64 だけです（今は {machine}）。x86_64 では aoTuV の SSE の経路が入り、別のエンコーダになる"
             "（README.md）。それでも組むなら --allow-unverified-arch")
     if sys.platform != "darwin":
-        sys.stderr.write("build.py: 注意：確かめたのは macOS（Apple clang）だけです\n")
+        sys.stderr.write("build.py: 注意：確認したのは macOS（Apple clang）だけです\n")
 
     src = find_src(args.src)
     out = os.path.abspath(args.out)
@@ -515,22 +515,22 @@ def main():
     inputs_path = os.path.join(ORACLE, "inputs.sha256")
     outputs_path = os.path.join(ORACLE, "outputs.sha256")
     if not args.write_hashes:
-        compare_hashes(read_hashes(inputs_path), actual, "源が oracle/inputs.sha256")
-    # gen/inputs.sha256（vorbis-tables の生成の入力）と重なるファイルは同じ値であること（同じ源を指している）
+        compare_hashes(read_hashes(inputs_path), actual, "ソースが oracle/inputs.sha256")
+    # gen/inputs.sha256（vorbis-tables の生成の入力）と重なるファイルは同じ値であること（同じソースを指している）
     gen = dict((rel, h) for h, rel in read_hashes(os.path.join(CRATE, "gen", "inputs.sha256")))
     for h, rel in actual:
         if rel in gen and gen[rel] != h:
-            die(f"{rel} が gen/inputs.sha256 と違う（vorbis-tables の生成と違う源）")
-    say(f"源：{src}（{len(INPUTS)} 個の SHA-256 が一致）")
+            die(f"{rel} が gen/inputs.sha256 と違う（vorbis-tables の生成と違うソース）")
+    say(f"ソース：{src}（{len(INPUTS)} 個の SHA-256 が一致）")
 
     os.makedirs(out, exist_ok=True)
     made = assemble(src, out) + make_test_inputs(out)
     if args.write_hashes:
         write_hashes(inputs_path, actual, [
-            f"照合用のエンコーダが {CRATE_VERSION} から写すファイル（build.py の INPUTS）。build.py --write-hashes の生成物",
+            f"照合用のエンコーダが {CRATE_VERSION} からコピーするファイル（build.py の INPUTS）。build.py --write-hashes の生成物",
         ])
         write_hashes(outputs_path, made, [
-            "build.py が組み立てた C のうち源と違うファイルと、照合のテストの入力（出力先からの相対の道）。",
+            "build.py が組み立てた C のうちソースと違うファイルと、照合のテストの入力（出力先からの相対パス）。",
             "build.py --write-hashes の生成物",
         ])
         return

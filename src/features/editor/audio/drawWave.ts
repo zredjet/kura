@@ -1,17 +1,17 @@
 /**
  * 波形の面を canvas に描く（M13 の段 6。design.md §3.1 の「音声エディタ」の案文、設計 §2.3）。`WaveController` が作った
- * 中身（`WaveScene`）をそのまま描くだけで、状態を持たない。
+ * 内容（`WaveScene`）をそのまま描くだけで、状態を持たない。
  *
- * - 上から目盛り（時刻の刻みは 11px tertiary、ループの旗とマーカーの刻みもここ）・全体図（最も粗い段で全体、見ている
- *   範囲を --fill-2 の地と 1px の --text-secondary の枠で）・チャンネルの段（区切りは 1px --stroke-1、左上に「L」「R」…）。
+ * - 上から目盛り（時刻の刻みは 11px tertiary、ループのマーカーとマーカーの刻みもここ）・全体図（最も粗いレベルで全体、見ている
+ *   範囲を --fill-2 の地と 1px の --text-secondary の枠で）・チャンネルのレーン（区切りは 1px --stroke-1、左上に「L」「R」…）。
  * - 波形の線は --text-secondary（M11 と同じ）。ループは --loop-region の地と両端 1px --accent。選択は --wave-selection、
- *   切り詰めの外は --wave-outside。フェードは 1.5px --accent の曲線と、段の上の角の 10px の三角（--text-on-media）。
+ *   切り詰めの外は --wave-outside。フェードは 1.5px --accent の曲線と、レーンの上の角の 10px の三角（--text-on-media）。
  *   カーソルは 1px --text-primary。再生位置は canvas の外の要素（描かない）。
- * - 圧縮量の重ね（M18 段 5。`scene.gr`）：各段の上から下へ、波形の後ろに塗り（--gr-fill）と 1.5px の --accent の線。尺は
- *   段の高さの `GR_HEIGHT` が `gr.scale` dB。右端に尺の半分と尺の目盛り（--stroke-3 の 30px と文字）、右上に「圧縮量」の札。
- *   見えている範囲の最も深い所に、波形の上から --accent の点（縁は --bg-media）。吹き出しは面の要素（`grMarkerAt`）。
- * - スペクトログラムの面（M17 段 8。`scene.spectro`）：段の中身は下の canvas が描くので、波形の線・標本の点を描かない。段の
- *   左に周波数（100・1k・10k）、右上に段の名前（--text-on-media）。選択は地に両端の 1px --text-primary を足す（明るい所でも
+ * - 圧縮量の重ね（M18 段 5。`scene.gr`）：各レーンの上から下へ、波形の後ろに塗り（--gr-fill）と 1.5px の --accent の線。尺は
+ *   レーンの高さの `GR_HEIGHT` が `gr.scale` dB。右端に尺の半分と尺の目盛り（--stroke-3 の 30px と文字）、右上に「圧縮量」のラベル。
+ *   見えている範囲の最も深い箇所に、波形の上から --accent の点（縁は --bg-media）。吹き出しは面の要素（`grMarkerAt`）。
+ * - スペクトログラムの面（M17 段 8。`scene.spectro`）：レーンの内容は下の canvas が描くので、波形の線・サンプルの点を描かない。レーンの
+ *   左に周波数（100・1k・10k）、右上にレーンの名前（--text-on-media）。選択は地に両端の 1px --text-primary を足す（明るい部分でも
  *   見えるように）。
  */
 
@@ -24,16 +24,16 @@ import { FADE_HANDLE_PX, fadeCurvePoints, frameToX } from './waveMath';
 const t = ja.editor.audio;
 const td = t.dynamics;
 
-/** 圧縮量の重ねの尺の深さが届く、段の高さの割合（画面のイメージの 0.42）。 */
+/** 圧縮量の重ねの尺の深さが届く、レーンの高さの割合（画面のイメージの 0.42）。 */
 export const GR_HEIGHT = 0.42;
 
 /** フェードの曲線を描く点の数。 */
 const CURVE_STEPS = 32;
 
-/** 段の中の波形の高さの割合（上下に少し余白）。 */
+/** レーンの中の波形の高さの割合（上下に少し余白）。 */
 const WAVE_FILL = 0.92;
 
-/** スペクトログラムの段の文字の濃さ（メディアの上。画面のイメージの 0.75）。 */
+/** スペクトログラムのレーンの文字の濃さ（メディアの上。画面のイメージの 0.75）。 */
 const MEDIA_TEXT_ALPHA = 0.75;
 
 export function drawWave(canvas: HTMLCanvasElement, s: WaveScene): void {
@@ -63,7 +63,7 @@ export function drawWave(canvas: HTMLCanvasElement, s: WaveScene): void {
   ctx.rect(ix, iy, iw, Math.max(0, lanesBottom - iy));
   ctx.clip();
 
-  // ループの区間（目盛りと段に地、両端に 1px）
+  // ループの区間（目盛りとレーンに地、両端に 1px）
   if (o.loop) {
     const a = clampX(x(o.loop.start));
     const b = clampX(x(o.loop.end));
@@ -91,7 +91,7 @@ export function drawWave(canvas: HTMLCanvasElement, s: WaveScene): void {
   // 圧縮量の重ね（波形の後ろ）
   if (s.gr && !s.spectro) drawGr(ctx, s, ix, iy, d);
 
-  // チャンネルの段：波形（スペクトログラムの面では描かない）
+  // チャンネルのレーン：波形（スペクトログラムの面では描かない）
   ctx.fillStyle = c.wave;
   const ch = s.channels;
   for (const [i, lane] of s.layout.lanes.entries()) {
@@ -114,7 +114,7 @@ export function drawWave(canvas: HTMLCanvasElement, s: WaveScene): void {
     }
   }
 
-  // 標本の点（拡大して 1 フレームが 8 装置画素を超えたとき）：点を結ぶ線と小さな四角
+  // サンプルの点（拡大して 1 フレームが 8 装置画素を超えたとき）：点を結ぶ線と小さな四角
   if (s.points && !s.spectro) {
     ctx.strokeStyle = c.wave;
     ctx.lineWidth = Math.max(1, d);
@@ -140,10 +140,10 @@ export function drawWave(canvas: HTMLCanvasElement, s: WaveScene): void {
     }
   }
 
-  // 圧縮量の目盛りと札（波形の上。隠れないように）
+  // 圧縮量の目盛りとラベル（波形の上。隠れないように）
   if (s.gr && !s.spectro) drawGrScale(ctx, s, ix, iy, iw, d);
 
-  // 圧縮量の最も深い所の印（波形の上）
+  // 圧縮量の最も深い箇所のマーカー（波形の上）
   const marker = s.spectro ? null : grMarkerAt(s);
   if (marker) {
     ctx.beginPath();
@@ -155,7 +155,7 @@ export function drawWave(canvas: HTMLCanvasElement, s: WaveScene): void {
     ctx.stroke();
   }
 
-  // 段の区切りと「L」「R」
+  // レーンの区切りと「L」「R」
   ctx.fillStyle = c.separator;
   for (const [i, lane] of s.layout.lanes.entries()) {
     if (i > 0) ctx.fillRect(ix, Math.round(iy + lane.y * d), iw, Math.max(1, Math.round(d)));
@@ -184,8 +184,8 @@ export function drawWave(canvas: HTMLCanvasElement, s: WaveScene): void {
     ctx.fillRect(b - d, lanesTop, Math.max(1, 2 * d), lanesH);
   }
 
-  // フェードの曲線（段の下から上へ。等パワーは正弦）と三角のハンドル。曲線は見かけの始まり・終わりから引き、出力の
-  // 範囲で切る（下流で頭を切られたフェードは頭のゲインが 0 にならない）。見かけの位置が分からなければ三角だけ
+  // フェードの曲線（レーンの下から上へ。等パワーは正弦）と三角のハンドル。曲線は見かけの始まり・終わりから引き、出力の
+  // 範囲で切る（下流で先頭を切られたフェードは先頭のゲインが 0 にならない）。見かけの位置が分からなければ三角だけ
   if (o.fade) {
     ctx.strokeStyle = c.accent;
     ctx.lineWidth = 1.5 * d;
@@ -225,7 +225,7 @@ export function drawWave(canvas: HTMLCanvasElement, s: WaveScene): void {
     }
   }
 
-  // ループの両端の線（段と目盛りを通す）と旗
+  // ループの両端の線（レーンと目盛りを通す）とマーカー
   if (o.loop) {
     ctx.fillStyle = c.accent;
     for (const f of [o.loop.start, o.loop.end]) {
@@ -273,7 +273,7 @@ export function drawWave(canvas: HTMLCanvasElement, s: WaveScene): void {
     ctx.fillRect(px, rulerY + rulerH - 8 * d, Math.max(1, Math.round(d)), 8 * d);
   }
 
-  // 全体図：チャンネルをまとめた最も粗い段と、見ている範囲の枠
+  // 全体図：チャンネルをまとめた最も粗いレベルと、見ている範囲の枠
   ctx.fillStyle = c.wave;
   const ovMid = ovY + ovH / 2;
   const ovHalf = (ovH / 2) * WAVE_FILL;
@@ -300,16 +300,16 @@ export function drawWave(canvas: HTMLCanvasElement, s: WaveScene): void {
   }
 }
 
-/** 段 `lane` の圧縮量 `db`（0 以下）の y（段の上からの CSS px）。 */
+/** レーン `lane` の圧縮量 `db`（0 以下）の y（レーンの上からの CSS px）。 */
 function grY(db: number, scale: number, laneH: number): number {
   return Math.min(1, Math.max(0, -db / Math.max(1, scale))) * laneH * GR_HEIGHT;
 }
 
-/** 最も深い所の印を出す深さ（dB。0.1 dB の表示で −0.0 にならないもの）。 */
+/** 最も深い箇所のマーカーを出す深さ（dB。0.1 dB の表示で −0.0 にならないもの）。 */
 const GR_MARK_MIN_DB = 0.05;
 
 /**
- * 見えている範囲の最も深い所の印の位置（canvas の中の CSS px。重ねがない・表示で 0.0 dB の深さなら null）。面の吹き出しも
+ * 見えている範囲の最も深い箇所のマーカーの位置（canvas の中の CSS px。重ねがない・表示で 0.0 dB の深さなら null）。面の吹き出しも
  * ここに置く。
  */
 export function grMarkerAt(s: WaveScene): { x: number; y: number } | null {
@@ -322,12 +322,12 @@ export function grMarkerAt(s: WaveScene): { x: number; y: number } | null {
   };
 }
 
-/** 吹き出しと印の間・面の端との間（CSS px）。 */
+/** 吹き出しとマーカーの間・面の端との間（CSS px）。 */
 const GR_TIP_GAP = 8;
 const GR_TIP_EDGE = 4;
 
 /**
- * 最も深い所の吹き出しの左上（CSS px）：印 `at` の上の真ん中に置き、面の幅 `hostW` の中に収める。上に余地がなければ印の下。
+ * 最も深い箇所の吹き出しの左上（CSS px）：マーカー `at` の上の中央に置き、面の幅 `hostW` の中に収める。上に余地がなければマーカーの下。
  */
 export function grTipAt(
   at: { x: number; y: number },
@@ -340,7 +340,7 @@ export function grTipAt(
   return { x: Math.round(x), y: Math.round(above >= GR_TIP_EDGE ? above : at.y + GR_TIP_GAP) };
 }
 
-/** 圧縮量の重ね：段ごとに上から下への塗りと線（波形の後ろ。目盛りと札は `drawGrScale` で波形の上に）。 */
+/** 圧縮量の重ね：レーンごとに上から下への塗りと線（波形の後ろ。目盛りとラベルは `drawGrScale` で波形の上に）。 */
 function drawGr(
   ctx: CanvasRenderingContext2D,
   s: WaveScene,
@@ -380,7 +380,7 @@ function drawGr(
   }
 }
 
-/** 圧縮量の重ねの右端の目盛り（尺の半分と尺）と札（段ごと）。 */
+/** 圧縮量の重ねの右端の目盛り（尺の半分と尺）とラベル（レーンごと）。 */
 function drawGrScale(
   ctx: CanvasRenderingContext2D,
   s: WaveScene,
@@ -458,7 +458,7 @@ function drawSpectroBandOverlays(
     ctx.restore();
   }
 
-  // 2) ライブ 2D 帯域選択矩形＋周波数・時刻バッジ（対象チャンネルの全影響段へ描画）
+  // 2) ライブ 2D 帯域選択矩形＋周波数・時刻バッジ（対象チャンネルの全影響レーンへ描画）
   const sel = o.bandSelection;
   if (!sel || sel.endFrame <= sel.startFrame || sel.highHz <= sel.lowHz) return;
   const a = clampX(xOf(sel.startFrame));
@@ -518,7 +518,7 @@ function drawSpectroBandOverlays(
   ctx.restore();
 }
 
-/** スペクトログラムの段の左の周波数と、右上の段の名前（メディアの上の文字）。 */
+/** スペクトログラムのレーンの左の周波数と、右上のレーンの名前（メディアの上の文字）。 */
 function drawSpectroLabels(
   ctx: CanvasRenderingContext2D,
   s: WaveScene,
@@ -549,7 +549,7 @@ function drawSpectroLabels(
   ctx.restore();
 }
 
-/** 「11px sans-serif」を装置の画素に直す。 */
+/** 「11px sans-serif」を装置の画素に変換する。 */
 function scaledFont(font: string, d: number): string {
   return font.replace(/(\d+(?:\.\d+)?)px/, (_m, n: string) => `${Number(n) * d}px`);
 }

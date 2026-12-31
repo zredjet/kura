@@ -398,7 +398,7 @@ describe('LevelsEditor（adjust.levels）', () => {
 });
 
 describe('ColorBalanceEditor（adjust.color_balance）', () => {
-  it('3 帯タブを切り替えて帯ごとのスライダーと「輝度を保つ」を編集できる', () => {
+  it('3 階調タブを切り替えて階調ごとのスライダーと「輝度を保つ」を編集できる', () => {
     const n = makeNode(3, 'adjust.color_balance', {
       shadowsCyanRed: 15,
       midtonesCyanRed: 0,
@@ -500,7 +500,7 @@ describe('RotateEditor（image.rotate）', () => {
     const n = makeNode(6, 'image.rotate', { angle: 0, canvas: 'crop', filter: 'bilinear' });
     openImageState([n], 6);
 
-    // 1. 検出成功（2.35° → 1 手適用＋元に戻すボタン表示）
+    // 1. 検出成功（2.35° → 1 操作適用＋元に戻すボタン表示）
     vi.mocked(detectHorizonEdit).mockResolvedValueOnce({ angle: 2.35, confidence: 0.9 });
     const { rerender } = render(<RotateEditor node={n} />);
     await act(async () => {

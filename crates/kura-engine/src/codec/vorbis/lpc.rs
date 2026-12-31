@@ -8,7 +8,7 @@
 //! - `vorbis_lpc_predict`（lpc.c:132–159）：`work[0..m] = prime`（`prime` が NULL なら 0）、`y = 0; y -= work[o++]*coeff[--p]`
 //!   （float）、`data[i] = work[o] = y`。作業領域は m + n 個。
 //!
-//! 和の順・double と float の区別を C のまま写す（`(double)data[i]*data[i-j]` は double の積、`y -= work*coeff` は float）。
+//! 和の順・double と float の区別を C のまま移植する（`(double)data[i]*data[i-j]` は double の積、`y -= work*coeff` は float）。
 //!
 //! # 型の対応
 //!
@@ -16,7 +16,7 @@
 //!
 //! # 移植の補足
 //!
-//! - 長さが足りない（`data` が n 個ない・`lpci` が m 個ないなど。C では範囲の外の読み書き）ときは、届く所までで止める
+//! - 長さが足りない（`data` が n 個ない・`lpci` が m 個ないなど。C では範囲の外の読み書き）ときは、届く箇所までで止める
 //!   （panic しない）。block.rs は正しい長さで呼ぶ。
 //!
 //! ライセンス：aoTuV b6.03・libvorbis・libogg の C を移したもの（Copyright (c) 2003-2021 Aoyumi、Copyright (c) 2002-2020
@@ -43,7 +43,7 @@ pub(crate) fn vorbis_lpc_from_data(data: &[f32], lpci: &mut [f32], n: i32, m: i3
 }
 
 /// `vorbis_lpc_from_data` の自己相関のあと（lpc.c:79–129）：`aut`（m + 1 個）から m 個の係数（Levinson-Durbin・減衰）。
-/// 自己相関を別に（ずれごとに並列に。各ずれの和の順は C のまま）求める所（block.rs の前の外挿）が使う。
+/// 自己相関を別に（ずれごとに並列に。各ずれの和の順は C のまま）求める箇所（block.rs の前の外挿）が使う。
 pub(crate) fn lpc_from_autocorrelation(aut: &[f64], lpci: &mut [f32]) -> f32 {
     let m = aut.len().saturating_sub(1);
     if aut.is_empty() {
@@ -147,7 +147,7 @@ pub(crate) fn vorbis_lpc_predict(
 mod tests {
     use super::*;
 
-    /// 正弦波は 2 次の予測でほぼ続けられる（減衰 0.99 の分だけ小さくなる）。
+    /// 正弦波は 2 次の予測でほぼ続けられる（減衰 0.99 の範囲だけ小さくなる）。
     #[test]
     fn predicts_a_sine() {
         let n = 1024;
@@ -161,7 +161,7 @@ mod tests {
         assert!((0.0..5.0).contains(&err), "{err}");
         let mut out = vec![0.0_f32; 64];
         vorbis_lpc_predict(&lpc, Some(&x[n - 16..]), 16, &mut out, 64);
-        // 係数を 0.99^k で減衰させるので、続きは少しずつ小さく・ずれる：最初の数標本だけ近く、全体は発散しない
+        // 係数を 0.99^k で減衰させるので、続きは少しずつ小さく・ずれる：最初の数サンプルだけ近く、全体は発散しない
         for (k, &v) in out.iter().enumerate() {
             let want = crate::math::sin(w * (n + k) as f64) as f32;
             if k < 8 {

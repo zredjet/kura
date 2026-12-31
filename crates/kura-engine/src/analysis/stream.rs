@@ -1,12 +1,12 @@
-//! 流れの解析の扇（M13 段 2。docs/editing.md §11.4）：1 つの音声の流れ（デコードの窓・値の窓）を、複数の解析の流れ
+//! ストリームの解析のファンアウト（M13 段 2。docs/editing.md §11.4）：1 つの音声のストリーム（デコードの窓・値の窓）を、複数の解析のストリーム
 //! （`Analysis::stream`）へ同時に渡し、`analyze_many` と同じ形の結果を返す。解析のジョブが、音声の値を丸ごと持たずに
-//! 解く口（`Engine::analyze_stream` → `codec::stream::DecodeSink`）。
+//! 解く API（`Engine::analyze_stream` → `codec::stream::DecodeSink`）。
 //!
-//! - 要求ごとの確かめは `Engine::analyze_dyn` の `prepare` と同じ順（引数を正規の形に・受け付ける種類・`Limits::check`・結果の
+//! - 要求ごとの確認は `Engine::analyze_dyn` の `prepare` と同じ順（引数を正規の形に・受け付ける種類・`Limits::check`・結果の
 //!   見積もり）で、値の代わりに形（長さの上限の形を含む）で行う。流せない解析は `Unsupported`。
-//! - `begin` で流れを作り直す（デコーダが次の段へ回ったら、前の試みで受けたものを捨てる）。
-//! - `feed` は窓を各流れに渡す。1 つの流れの誤りはその要求に覚えて、ほかは続ける。中止（`Canceled`）は全体を止める。
-//! - `finish` は `finish(end)` → `encode_any` → `Analyzed`（結果の大きさを `max_value_bytes` で確かめる）。結果は値に
+//! - `begin` でストリームを作り直す（デコーダが次の段へ回ったら、前の試みで受けたものを捨てる）。
+//! - `feed` は窓を各ストリームに渡す。1 つのストリームのエラーはその要求に保持して、ほかは続ける。中止（`Canceled`）は全体を止める。
+//! - `finish` は `finish(end)` → `encode_any` → `Analyzed`（結果の大きさを `max_value_bytes` で確認する）。結果は値に
 //!   `analyze_many` したものとビット単位で同じ（E35）。
 
 use std::sync::Arc;
@@ -23,7 +23,7 @@ use crate::shape::{Shape, ValueKind};
 enum State {
     /// 流している。
     Live(Box<dyn AudioStream>),
-    /// 誤りで止めた（確かめで断った・流れが誤りを返した）。
+    /// エラーで止めた（確認で拒否した・ストリームがエラーを返した）。
     Failed(EngineError),
 }
 
@@ -34,17 +34,17 @@ struct Slot {
     state: State,
 }
 
-/// 流れの解析の扇（[`Engine::analyze_stream`]）。
+/// ストリームの解析のファンアウト（[`Engine::analyze_stream`]）。
 pub struct AnalysisFan {
     limits: Limits,
     slots: Vec<Slot>,
-    /// 流れを作った形（最後の `restart`。デコーダが次の段へ回ったら、その段の形）。
+    /// ストリームを作った形（最後の `restart`。デコーダが次の段へ回ったら、その段の形）。
     input: Shape,
     pos: u64,
     end: Option<StreamEnd>,
 }
 
-/// 誤りの写し（`EngineError` は `Clone` でないので、作り直すときに同じ種類・文言にする）。
+/// エラーのコピー（`EngineError` は `Clone` でないので、作り直すときに同じ種類・文言にする）。
 fn copy_error(e: &EngineError) -> EngineError {
     match e {
         EngineError::Invalid(i) => EngineError::Invalid(i.clone()),
@@ -56,7 +56,7 @@ fn copy_error(e: &EngineError) -> EngineError {
 }
 
 impl Engine {
-    /// 形 `input` の音声の流れを、要求 `reqs` の解析へ同時に渡す扇を作る（M13 段 2）。窓は `AnalysisFan::feed`（か、
+    /// 形 `input` の音声のストリームを、要求 `reqs` の解析へ同時に渡すファンアウトを作る（M13 段 2）。窓は `AnalysisFan::feed`（か、
     /// `codec::stream::DecodeSink` としてデコーダから）で渡し、`finish` で要求の順の結果を得る。
     pub fn analyze_stream(&self, reqs: &[AnalysisRequest], input: &Shape) -> AnalysisFan {
         let slots = reqs
@@ -74,7 +74,7 @@ impl Engine {
                     Ok(a) => Slot {
                         analysis: Some(a),
                         state: State::Failed(EngineError::Internal(
-                            "流れがまだ始まっていません".into(),
+                            "ストリームがまだ始まっていません".into(),
                         )),
                     },
                     Err(e) => Slot {
@@ -97,7 +97,7 @@ impl Engine {
 }
 
 impl AnalysisFan {
-    /// 形 `input` で流れを作り直す（前に受けたものは捨てる）。確かめは `prepare` と同じ順。
+    /// 形 `input` でストリームを作り直す（前に受けたものは捨てる）。確認は `prepare` と同じ順。
     pub fn restart(&mut self, input: &Shape) {
         self.pos = 0;
         self.end = None;
@@ -117,7 +117,7 @@ impl AnalysisFan {
         }
     }
 
-    /// フレーム `start` からの全チャンネルの標本を、生きている流れへ渡す。1 つの流れの誤りはその要求に覚える。中止は
+    /// フレーム `start` からの全チャンネルのサンプルを、生きているストリームへ渡す。1 つのストリームのエラーはその要求に保持する。中止は
     /// `Canceled` を返して全体を止める。
     pub fn feed(
         &mut self,
@@ -146,17 +146,17 @@ impl AnalysisFan {
         Ok(())
     }
 
-    /// 流れの終わり（長さとメタデータ）を覚える。
+    /// ストリームの終わり（長さとメタデータ）を保持する。
     pub fn set_end(&mut self, end: &StreamEnd) {
         self.end = Some(end.clone());
     }
 
-    /// 覚えた流れの終わり（`set_end` のあと）。
+    /// 保持したストリームの終わり（`set_end` のあと）。
     pub fn end(&self) -> Option<&StreamEnd> {
         self.end.as_ref()
     }
 
-    /// 流れを作った形（デコーダが読み始めた形。レート・チャンネルの数）。
+    /// ストリームを作った形（デコーダが読み始めた形。レート・チャンネルの数）。
     pub fn input(&self) -> &Shape {
         &self.input
     }
@@ -176,10 +176,10 @@ impl AnalysisFan {
                 (State::Failed(e), _, _) => Err(e),
                 (_, _, _) if mon.canceled() => Err(EngineError::Canceled),
                 (State::Live(_), _, None) => Err(EngineError::Internal(
-                    "流れの解析の終わりがありません".into(),
+                    "ストリームの解析の終わりがありません".into(),
                 )),
                 (State::Live(_), None, _) => {
-                    Err(EngineError::Internal("流れの解析を引けません".into()))
+                    Err(EngineError::Internal("ストリームの解析を引けません".into()))
                 }
                 (State::Live(s), Some((a, params)), Some(end)) => {
                     finish_one(a.as_ref(), params, s, end, &cx, limits)
@@ -192,7 +192,7 @@ impl AnalysisFan {
     }
 }
 
-/// 要求 1 つの流れを開く（`prepare` と同じ確かめを形で）。
+/// 要求 1 つのストリームを開く（`prepare` と同じ確認を形で）。
 fn open(
     a: &dyn DynAnalysis,
     params: &serde_json::Value,
@@ -216,11 +216,12 @@ fn open(
             a.id()
         )));
     }
-    a.stream_any(params, input)?
-        .ok_or_else(|| EngineError::Unsupported(format!("解析 {} は流して解けません", a.id())))
+    a.stream_any(params, input)?.ok_or_else(|| {
+        EngineError::Unsupported(format!("解析 {} はストリーミングで解けません", a.id()))
+    })
 }
 
-/// 要求 1 つの流れを閉じて結果にする（`analyze_dyn` と同じ確かめ）。
+/// 要求 1 つのストリームを閉じて結果にする（`analyze_dyn` と同じ確認）。
 fn finish_one(
     a: &dyn DynAnalysis,
     params: &serde_json::Value,
@@ -247,7 +248,7 @@ fn finish_one(
 }
 
 impl crate::codec::stream::DecodeSink for AnalysisFan {
-    /// デコーダが読み始めた形で流れを作り直す（前の試みで受けたものは捨てる）。
+    /// デコーダが読み始めた形でストリームを作り直す（前の試みで受けたものは捨てる）。
     fn begin(&mut self, info: &crate::codec::stream::DecodeInfo) -> Result<(), EngineError> {
         let channels = u16::try_from(info.channels)
             .map_err(|_| EngineError::Limit("チャンネルが多すぎます".into()))?;

@@ -32,7 +32,7 @@ import { CompactColorSwatch, NumberField } from './CapsulePrimitives';
 
 const t = ja.editor;
 
-/** 筆の形・大きさ・ピクセルパーフェクト（ペン・消しゴム）。 */
+/** ブラシの形・大きさ・ピクセルパーフェクト（ペン・消しゴム）。 */
 export function BrushGroup() {
   const shape = useToolStore((s) => s.shape);
   const size = useToolStore((s) => s.size);
@@ -86,7 +86,7 @@ export function BrushGroup() {
   );
 }
 
-/** 柔らかい筆の下部カプセル設定（［色］・大きさ 1..512・硬さ 0..100%・不透明度 1..100%・［詳細 ▾］。M23 段 5）。 */
+/** 柔らかいブラシの下部カプセル設定（［色］・大きさ 1..512・硬さ 0..100%・不透明度 1..100%・［詳細 ▾］。M23 段 5）。 */
 export function SoftBrushGroup() {
   const size = useToolStore((s) => s.softSize);
   const hardness = useToolStore((s) => s.softHardness);
@@ -188,7 +188,7 @@ export function EraserGroup({ indexed }: { indexed: boolean }) {
   );
 }
 
-/** グラデーションの下部カプセル設定（［線形｜円形｜角度］・ミニ帯＋ストップ編集・不透明度・［詳細 ▾］。M23 段 5）。 */
+/** グラデーションの下部カプセル設定（［線形｜円形｜角度］・ミニバー＋ストップ編集・不透明度・［詳細 ▾］。M23 段 5）。 */
 export function GradientGroup() {
   const kind = useToolStore((s) => s.gradientKind);
   const opacity = useToolStore((s) => s.gradientOpacity);

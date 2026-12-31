@@ -151,7 +151,7 @@ describe('エディタのキー', () => {
     });
   });
 
-  it('B/⇧B・E・G/⇧G・J/⇧J・S・R/⇧R・O/⇧O・I・H で道具を替える', () => {
+  it('B/⇧B・E・G/⇧G・J/⇧J・S・R/⇧R・O/⇧O・I・H でツールを替える', () => {
     for (const [key, init, tool] of [
       ['g', {}, 'fill'],
       ['G', { shiftKey: true }, 'gradient'],
@@ -306,7 +306,7 @@ describe('エディタのキー', () => {
     expect(useImageStore.getState().temporary).toBeNull();
   });
 
-  it('メニューが送った Space・⌥ では押している間だけの道具にしない（離したキーが来ない）', () => {
+  it('メニューが送った Space・⌥ では押している間だけのツールにしない（離したキーが来ない）', () => {
     const space = new KeyboardEvent('keydown', { key: ' ', cancelable: true });
     markReplayed(space);
     expect(handleEditorKey(space)).toBe(false);
@@ -372,7 +372,7 @@ describe('エディタのキー', () => {
       selected: 1,
     });
 
-    // JIS キーボードで `code: 'Backslash'` + `key: ']'` / `'}'` は筆サイズ拡大であり、比較を発動しない！
+    // JIS キーボードで `code: 'Backslash'` + `key: ']'` / `'}'` はブラシサイズ拡大であり、比較を発動しない！
     useToolStore.setState({ tool: 'pen', size: 1 });
     const prevSize = useToolStore.getState().size;
     expect(press(']', { code: 'Backslash' })).toBe(true);
@@ -454,7 +454,7 @@ describe('エディタのキー', () => {
     expect(requestCloseEditor).not.toHaveBeenCalled();
   });
 
-  it('M/⇧M・L/⇧L（メニュー再送除外）・W/⇧W・Q・[ ]（筆で選ぶ）・⌘A・⌘D・⇧⌘I（⌘I と非衝突）', () => {
+  it('M/⇧M・L/⇧L（メニュー再送除外）・W/⇧W・Q・[ ]（ブラシで選ぶ）・⌘A・⌘D・⇧⌘I（⌘I と非衝突）', () => {
     // M / ⇧M（図形選択：矩形 ⇔ 楕円）
     expect(press('m')).toBe(true);
     expect(useToolStore.getState().tool).toBe('selectRect');
@@ -477,7 +477,7 @@ describe('エディタのキー', () => {
     expect(press('L', { shiftKey: true })).toBe(true);
     expect(useToolStore.getState().tool).toBe('selectPolygon');
 
-    // W / ⇧W は自動選択 → 色域選択 → 筆で選ぶ → 自動選択を循環する
+    // W / ⇧W は自動選択 → 色域選択 → ブラシで選ぶ → 自動選択を循環する
     expect(press('w')).toBe(true);
     expect(useToolStore.getState().tool).toBe('selectWand');
     expect(press('W', { shiftKey: true })).toBe(true);
@@ -485,7 +485,7 @@ describe('エディタのキー', () => {
     expect(press('W', { shiftKey: true })).toBe(true);
     expect(useToolStore.getState().tool).toBe('selectBrush');
 
-    // 筆で選ぶ中は [ ] が selectBrushSize を変える（pen の size は変えない）
+    // ブラシで選ぶ中は [ ] が selectBrushSize を変える（pen の size は変えない）
     const penBefore = useToolStore.getState().size;
     const brushBefore = useToolStore.getState().selectBrushSize;
     expect(press(']', { code: 'BracketRight' })).toBe(true);
@@ -493,11 +493,11 @@ describe('エディタのキー', () => {
     expect(useToolStore.getState().selectBrushSize).toBe(brushBefore + 11);
     expect(useToolStore.getState().size).toBe(penBefore);
 
-    // 選択道具中は ⌥ で一時スポイトにしない（引くを優先）
+    // 選択ツール中は ⌥ で一時スポイトにしない（引くを優先）
     expect(press('Alt', { altKey: true })).toBe(true);
     expect(useImageStore.getState().temporary).toBeNull();
 
-    // Q で覆い表示を切り替え（再送は無視）
+    // Q でオーバーレイ表示を切り替え（再送は無視）
     useImageStore.setState({ maskOverlay: false });
     const replayedQ = new KeyboardEvent('keydown', { key: 'q', code: 'KeyQ', cancelable: true });
     markReplayed(replayedQ);
@@ -582,7 +582,7 @@ describe('エディタのキー', () => {
     expect(commitSelectionPolygon).toHaveBeenCalledOnce();
     useImageStore.setState({ selectionDraft: null });
 
-    // ③ data-key-owner="true"（トーンカーブ制御点・ツールレール組ボタン等）は部品に任せる
+    // ③ data-key-owner="true"（トーンカーブ制御点・ツールレールグループボタン等）は部品に任せる
     const owner = document.createElement('button');
     owner.dataset.keyOwner = 'true';
     expect(press('Backspace', {}, owner)).toBe(false);
@@ -699,7 +699,7 @@ describe('エディタのキー', () => {
     expect(addPixelLayer).not.toHaveBeenCalled();
   });
 
-  it('M22 段 6：レイヤータブ表示中は ↑↓・⌥⌘↑↓・⌫ がレイヤー操作へ切り替わり、Esc は案 L4 フローティング編集面を先に閉じる', () => {
+  it('M22 段 6：レイヤータブ表示中は ↑↓・⌥⌘↑↓・⌫ がレイヤー操作へ切り替わり、Esc は案 L4 フローティング編集パネルを先に閉じる', () => {
     useImageStore.setState({ rightTab: 'layers' });
     expect(press('ArrowUp')).toBe(true);
     expect(press('ArrowDown')).toBe(true);
@@ -716,7 +716,7 @@ describe('エディタのキー', () => {
     expect(removeSelectedLayer).toHaveBeenCalledOnce();
     expect(removeSelected).not.toHaveBeenCalled();
 
-    // 案 L4 フローティング編集面が開いているとき、スライダー等の isKeyControl 上からも Escape で閉じる
+    // 案 L4 フローティング編集パネルが開いているとき、スライダー等の isKeyControl 上からも Escape で閉じる
     useImageStore.setState({
       floatingEditor: { layerId: 10, tab: 'adjust' },
       selection: {
@@ -747,7 +747,7 @@ describe('エディタのキー', () => {
     expect(clearSelection).not.toHaveBeenCalled();
     expect(requestCloseEditor).not.toHaveBeenCalled();
 
-    // 案 L4 フローティング編集面（[data-editor-floating]）内にフォーカスがあるときの ⌫ は選択範囲消去へ誤爆させない（S-M1）
+    // 案 L4 フローティング編集パネル（[data-editor-floating]）内にフォーカスがあるときの ⌫ は選択範囲消去へ誤爆させない（S-M1）
     const floating = document.createElement('aside');
     floating.setAttribute('data-editor-floating', '');
     const floatBtn = document.createElement('button');

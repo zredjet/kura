@@ -2,12 +2,12 @@
 //!
 //! - 幅・高さは `Length`：画素（`{"px": n}`）・入力に対する比（`{"scale": {"num", "den"}}`。`round_half_even(in·num/den)`）・
 //!   自動（`"auto"`。もう一方の軸の倍率で縦横比を保つ：`round_half_even(in·out_other/in_other)`）。どれも 1 以上にする。両方を自動にはできない。
-//! - 最近傍は形式のまま（Indexed8 はパレットのまま）で、整数だけなのでゴールデンはすべてのターゲットで照らす（`numeric_for`）。
-//!   平滑なフィルタは Indexed8 を Rgba8 にする（推論で分かるので、エディタはパレットが失われることを先に知らせられる）。
+//! - 最近傍は形式のまま（Indexed8 はパレットのまま）で、整数だけなのでゴールデンはすべてのターゲットで照合する（`numeric_for`）。
+//!   平滑なフィルタは Indexed8 を Rgba8 にする（推論で分かるので、エディタはパレットが失われることを先に通知できる）。
 //! - 大きさが変わらない軸は混ぜない（重みは恒等）。ただし値は線形光の乗算済みを通るので、片方の軸だけ変わるときは
 //!   α = 0 の画素の色は 0 になる。両方とも変わらないときは、混ぜずにそのまま通す（Indexed8 は Rgba8 に広げるだけ）。
 //! - 平滑なフィルタは sRGB の伝達関数で混ぜる。ICC が sRGB・Display P3 系の伝達関数に見えない画像は、そうみなしたことを警告する（`ColorSpaceAssumed`）。
-//! - メタデータは倍率で写す（格子は割り切れるときだけ残る。§6）。
+//! - メタデータは倍率で変換する（格子は割り切れるときだけ残る。§6）。
 
 use std::sync::Arc;
 
@@ -127,7 +127,7 @@ pub fn out_size(p: &ResizeParams, iw: u64, ih: u64) -> (u64, u64) {
         (Some(w), Some(h)) => (w, h),
         (Some(w), None) => (w, keep(ih, w, iw)),
         (None, Some(h)) => (keep(iw, h, ih), h),
-        // 推論で断っている
+        // 推論で拒否している
         (None, None) => (iw, ih),
     }
 }
@@ -163,7 +163,7 @@ fn out_dim(p: &ResizeParams, w: Dim, h: Dim, max_dim: u64) -> (Dim, Dim) {
     (axis(p.width, w, p.height), axis(p.height, h, p.width))
 }
 
-/// 全体の描画と範囲の描画（`region` のタイルだけ）の本体。値・警告・写し方は同じ。
+/// 全体の描画と範囲の描画（`region` のタイルだけ）の本体。値・警告・写像方法は同じ。
 fn resize_value(
     p: &ResizeParams,
     inputs: &[&Value],
@@ -208,7 +208,7 @@ fn resize_value(
             }
         }
         (f, _) => {
-            // v1 は色の変換をしないので、sRGB・Display P3 系以外の伝達関数の画像は sRGB とみなして計算したことを知らせる（§5.2・§19.6）
+            // v1 は色の変換をしないので、sRGB・Display P3 系以外の伝達関数の画像は sRGB とみなして計算したことを通知する（§5.2・§19.6）
             crate::ops::util::warn_assumed_linear(cx, &img.meta, Some("filter"));
             match &region {
                 None => resize_smooth(&img.px, ow, oh, f.imaging(), cx.mon)?,
@@ -266,7 +266,7 @@ impl Op for Resize {
             return Err(bad_param("height", "幅と高さの両方を自動にはできません"));
         }
         let (ow, oh) = out_dim(p, w, h, cx.limits.max_dim);
-        // 上限を超える大きさは、ここで断る（u32 に収まらない大きさも）。原因の軸を指す
+        // 上限を超える大きさは、ここで拒否する（u32 に収まらない大きさも）。原因の軸を指す
         for (key, d) in [("width", ow), ("height", oh)] {
             if d.max() > cx.limits.max_dim {
                 return Err(param_issue(key, IssueCode::TooLarge, "出力が大きすぎます"));
@@ -310,7 +310,7 @@ impl Op for Resize {
     }
 
     fn work_bytes(p: &ResizeParams, inputs: &[Shape], out: &Shape) -> Work {
-        // 持ち上げたフレームの列は 1 フレームずつ順に当てるので、1 フレームぶん
+        // 持ち上げたフレームの列は 1 フレームずつ順に適用するので、1 フレームぶん
         let (Some(input), Some(out)) = (
             inputs.first().and_then(|s| s.frame_image().or(Some(*s))),
             out.frame_image().or(Some(*out)),
@@ -321,7 +321,7 @@ impl Op for Resize {
         else {
             return Work::ZERO;
         };
-        // 大きさが変わらない平滑なフィルタは、混ぜずに形式を写すだけ
+        // 大きさが変わらない平滑なフィルタは、混ぜずに形式を変換するだけ
         if (iw.max(), ih.max()) == (ow.max(), oh.max())
             && iw.exact().is_some()
             && ih.exact().is_some()
@@ -421,7 +421,7 @@ impl Op for Resize {
         ]
     }
 
-    // 段 10：範囲（最近傍の位置・平滑な重みの範囲の逆写し）と範囲の描画
+    // 段 10：範囲（最近傍の位置・平滑な重みの範囲の逆写像）と範囲の描画
     const REGION: bool = true;
 
     fn reach(p: &ResizeParams, inputs: &[Shape]) -> Reach {
@@ -434,7 +434,7 @@ impl Op for Resize {
         };
         let out_size = Size { w, h };
         match p.filter {
-            // 大きさが変わらない平滑なフィルタは、画素ごとに形式を写すだけ
+            // 大きさが変わらない平滑なフィルタは、画素ごとに形式を変換するだけ
             ResizeFilter::Box | ResizeFilter::Bilinear | ResizeFilter::Lanczos3
                 if out_size == in_size =>
             {
@@ -458,8 +458,8 @@ impl Op for Resize {
         Some(resize_value(p, inputs, cx, Some((tiles, base))))
     }
 
-    // 段 10：プレビューの段。等倍の入力の大きさが決まっていれば、等倍の出力の大きさの ⌈n/2^k⌉ を画素で指す（比・自動の丸めが
-    // 段の入力の大きさの丸めで広がらないように）。決まっていなければ、画素の長さを ⌈n/2^k⌉ にし、比・自動はそのまま。
+    // 段 10：プレビューのレベル。等倍の入力の大きさが決まっていれば、等倍の出力の大きさの ⌈n/2^k⌉ を画素で指す（比・自動の丸めが
+    // レベルの入力の大きさの丸めで広がらないように）。決まっていなければ、画素の長さを ⌈n/2^k⌉ にし、比・自動はそのまま。
     fn preview(_p: &ResizeParams) -> Preview {
         Preview::Scaled
     }

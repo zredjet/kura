@@ -18,7 +18,7 @@ vi.mock('../../ipc/asset', () => ({
 }));
 vi.mock('../../stores/itemCache', () => ({ invalidateItems: vi.fn() }));
 vi.mock('../../stores/revisionStore', () => ({ bumpRevision: vi.fn() }));
-// シートが開いたときに長さを確かめる /pcm の口（このテストでは解析の長さと同じ）
+// シートが開いたときに長さを確認する /pcm の関数（このテストでは解析の長さと同じ）
 vi.mock('./audioRuntime', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./audioRuntime')>()),
   probeFrames: vi.fn(async () => 4_410_000),
@@ -112,7 +112,7 @@ describe('AssetSection（インスペクタの素材の欄）', () => {
     expect(setAssetSettings).toHaveBeenCalledWith([1], { pixelArt: 'auto' }, null);
   });
 
-  it('大きすぎて帯を作れないものは理由を添える', () => {
+  it('大きすぎてストリップを作れないものは理由を添える', () => {
     render(
       <AssetSection data={data(imageAsset(), { anim: { status: 'tooLarge' } })} item={summary()} />,
     );
@@ -130,7 +130,7 @@ describe('AssetSection（インスペクタの素材の欄）', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('音声：形式・ラウドネス（U+2212）・ピーク・ループと標本の位置、波形と試聴のボタン', () => {
+  it('音声：形式・ラウドネス（U+2212）・ピーク・ループとサンプルの位置、波形と試聴のボタン', () => {
     render(
       <AssetSection
         data={data(audioAsset())}
@@ -175,7 +175,7 @@ describe('AssetSection（インスペクタの素材の欄）', () => {
       null,
     );
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    // 欄を読み直し、ほかの画面（シアターの波形）にも知らせる
+    // 欄を読み直し、ほかの画面（シアターの波形）にも通知する
     expect(reload).toHaveBeenCalled();
     expect(bumpRevision).toHaveBeenCalled();
   });
@@ -200,7 +200,7 @@ describe('AssetSection（インスペクタの素材の欄）', () => {
     );
   });
 
-  it('試聴の設定が長さを超えていれば知らせ、波形はファイルのループ点に戻す', () => {
+  it('試聴の設定が長さを超えていれば通知し、波形はファイルのループ点に戻す', () => {
     const asset = withAuditionLoop(audioAsset(), 441_000, AUDIO_FACTS.frames! + 1);
     render(
       <AssetSection
@@ -270,7 +270,7 @@ describe('AssetSection（インスペクタの素材の欄）', () => {
     expect(stopAudition).not.toHaveBeenCalled();
   });
 
-  it('ループ点のない音声でも［ループを試聴］を出す（全体を回す）。計れないラウドネスは理由', () => {
+  it('ループ点のない音声でも［ループを試聴］を出す（全体を回す）。計測できないラウドネスは理由', () => {
     const asset = audioAsset({
       facts: {
         ...audioAsset().facts!,
@@ -288,7 +288,7 @@ describe('AssetSection（インスペクタの素材の欄）', () => {
       <AssetSection data={data(asset)} item={summary({ id: 2, kind: 'audio', durationMs: 300 })} />,
     );
     expect(valueOf(t.loop)).toBe(`${t.loopNone}${t.auditionLoopEdit}`);
-    expect(valueOf(t.loudness)).toBe('短くて計れません');
+    expect(valueOf(t.loudness)).toBe('短くて計測できません');
     expect(screen.getByRole('button', { name: t.audition })).toBeEnabled();
     expect(screen.queryByText(t.seamOnly)).toBeNull();
   });
@@ -326,13 +326,13 @@ describe('AssetSection（インスペクタの素材の欄）', () => {
       facts: { ...imageAsset().facts!, ok: false, errorCode: 'decode' },
     });
     render(<AssetSection data={data(asset, { reload })} item={summary()} />);
-    expect(screen.getByText(t.analysisFailed('中身を読めません'))).toBeInTheDocument();
+    expect(screen.getByText(t.analysisFailed('内容を読めません'))).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: t.retryAnalysis }));
     expect(retryAnalysis).toHaveBeenCalledWith([1]);
     await waitFor(() => expect(reload).toHaveBeenCalled());
   });
 
-  it('フォント：書体名・スタイル・字の数・形式', () => {
+  it('フォント：書体名・スタイル・文字数・形式', () => {
     const asset = imageAsset({
       kind: 'font',
       ext: 'otf',
@@ -354,12 +354,12 @@ describe('AssetSection（インスペクタの素材の欄）', () => {
     render(<AssetSection data={data(asset)} item={summary({ kind: 'font' })} />);
     expect(valueOf(t.family)).toBe('Kura Sans');
     expect(valueOf(t.style)).toBe('Bold');
-    expect(valueOf(t.glyphs)).toBe('2,340 字');
+    expect(valueOf(t.glyphs)).toBe('2,340 文字');
     expect(valueOf(t.fontFormat)).toBe('OpenType（CFF）');
     expect(screen.queryByText(t.analyzing)).toBeNull();
   });
 
-  it('3D：頂点・三角形・大きさ・材質と、描けない拡張の印', () => {
+  it('3D：頂点・三角形・大きさ・材質と、描けない拡張のマーク', () => {
     const asset = imageAsset({
       kind: 'model',
       ext: 'glb',
@@ -385,7 +385,7 @@ describe('AssetSection（インスペクタの素材の欄）', () => {
     expect(screen.getByText('未対応：Draco 圧縮')).toBeInTheDocument();
   });
 
-  it('動画・読む前・別のアイテムの中身では何も出さない', () => {
+  it('動画・読む前・別のアイテムの内容では何も出さない', () => {
     const { container, rerender } = render(<AssetSection data={data(null)} item={summary()} />);
     expect(container).toBeEmptyDOMElement();
     rerender(<AssetSection data={data(imageAsset({ kind: 'video' }))} item={summary()} />);

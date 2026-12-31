@@ -37,7 +37,7 @@ describe('倍率の吸着', () => {
     expect(snapZoom(0.0001, 1, false)).toBe(0.01);
   });
 
-  it('⌘+・⌘− は次の段へ。ドット絵は吸着して同じになる段を飛ばす', () => {
+  it('⌘+・⌘− は次の段階へ。ドット絵は吸着して同じになる段階をスキップする', () => {
     expect(nextZoom(1, 1, 1, false)).toBe(1.5);
     expect(nextZoom(1, -1, 1, false)).toBeCloseTo(2 / 3);
     expect(nextZoom(64, 1, 1, false)).toBe(64);
@@ -119,7 +119,7 @@ describe('見えている範囲とタイル', () => {
     ).toBeNull();
   });
 
-  it('段のタイルの範囲（始まりは床・終わりは天井。フレームの位置を引く）', () => {
+  it('レベルのタイルの範囲（始まりは床・終わりは天井。フレームの位置を引く）', () => {
     const frame = { x: 0, y: 0, w: 600, h: 300 };
     expect(tileRange({ x: 0, y: 0, w: 600, h: 300 }, 0, frame, 256)).toEqual({
       tx0: 0,
@@ -133,7 +133,7 @@ describe('見えている範囲とタイル', () => {
       tx1: 2,
       ty1: 1,
     });
-    // 段 1：等倍 1100 は段の 550 → タイル 2
+    // レベル 1：等倍 1100 はレベルの 550 → タイル 2
     const half = { x: 0, y: 0, w: 1000, h: 500 };
     expect(tileRange({ x: 1100, y: 0, w: 2, h: 2 }, 1, half, 256)).toEqual({
       tx0: 2,
@@ -158,7 +158,7 @@ describe('見えている範囲とタイル', () => {
     expect(smoothingFor(1, 2, 0)).toBe(false);
     expect(smoothingFor(0.5, 2, 0)).toBe(false);
     expect(smoothingFor(0.4, 2, 0)).toBe(true);
-    expect(smoothingFor(0.2, 2, 2)).toBe(false); // 段 2 の画素は等倍 4 つ分
+    expect(smoothingFor(0.2, 2, 2)).toBe(false); // レベル 2 の画素は等倍 4 つ分
   });
 });
 
@@ -184,7 +184,7 @@ describe('ほか', () => {
     expect(a.x + a.w).toBe(b.x);
   });
 
-  it('ホイールの量（行・ページ単位を直す）', () => {
+  it('ホイールの量（行・ページ単位を変換する）', () => {
     expect(wheelPixels(3, 0, 500)).toBe(3);
     expect(wheelPixels(3, 1, 500)).toBe(48);
     expect(wheelPixels(1, 2, 500)).toBe(500);

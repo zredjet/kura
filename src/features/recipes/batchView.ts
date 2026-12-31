@@ -1,5 +1,5 @@
 /**
- * 一括のカプセルに出す内容（M14 段 7。利用者の決定 4：終わったら「N 件に当てました」と［結果］［閉じる］を出し、飛ばした・
+ * 一括のカプセルに出す内容（M14 段 7。利用者の決定 4：終わったら「N 件に適用しました」と［結果］［閉じる］を出し、スキップした・
  * 失敗があれば閉じるまで残す）。
  */
 
@@ -13,7 +13,7 @@ const t = ja.batch;
 
 /** 状態ごとの件数。 */
 export interface BatchCounts {
-  /** 当てた（版を足した・変わらない・同じ中身があった）。 */
+  /** 適用した（バージョンを足した・変わらない・同じ内容があった）。 */
   applied: number;
   skipped: number;
   failed: number;
@@ -38,7 +38,7 @@ export function batchCounts(result: BatchResultDto | null): BatchCounts {
   return out;
 }
 
-/** 飛ばした・失敗の一言（なければ null）。 */
+/** スキップした・失敗の一言（なければ null）。 */
 function problems(c: BatchCounts): string | null {
   const parts: string[] = [];
   if (c.skipped > 0) parts.push(t.skipped(formatCount(c.skipped)));
@@ -46,7 +46,7 @@ function problems(c: BatchCounts): string | null {
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
-/** N → 1 が何を作ったか（saved：作った・existing：同じ中身があった・none：作れなかった）。 */
+/** N → 1 が何を作ったか（saved：作った・existing：同じ内容があった・none：作れなかった）。 */
 function mergeOutcome(result: BatchResultDto | null): 'saved' | 'existing' | 'none' {
   const groups = result?.groups ?? [];
   if (groups.some((g) => g.state === 'saved')) return 'saved';
@@ -55,7 +55,7 @@ function mergeOutcome(result: BatchResultDto | null): 'saved' | 'existing' | 'no
 }
 
 /**
- * 残しておく（自動で消さない）終わり方か：失敗した、終わった・中止した一括に飛ばした・失敗した行がある、N → 1 が何も
+ * 残しておく（自動で消さない）終わり方か：失敗した、終わった・中止した一括にスキップした・失敗した行がある、N → 1 が何も
  * 作れなかった（利用者の決定 4。ADR-200 (2)）。
  */
 export function keepsCapsule(job: BatchJob): boolean {

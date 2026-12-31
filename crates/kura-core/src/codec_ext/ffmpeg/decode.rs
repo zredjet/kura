@@ -1,18 +1,18 @@
 //! ffmpeg の読み取り（`Tier::External`）。形式ごとに 1 つ（識別子 `<形式>-ffmpeg-dec/1`）。
 //!
-//! 約束（識別子の版に入る）：
-//! - 前の段が断った音声だけを読む。中身のコーデック（ffprobe の `codec_name`）が形式の表（[`KINDS`]）にないものは
+//! 規約（識別子のバージョンに入る）：
+//! - 前の段が拒否した音声だけを読む。内容のコーデック（ffprobe の `codec_name`）が形式の表（[`KINDS`]）にないものは
 //!   `Unsupported`。分離器とデコーダは表のものを強制する（デコーダは候補の先から、ffmpeg にあるもの。Opus は libopus を
 //!   先に）。引数は [`super::args::decode`]。
-//! - 形（`shape_file`）：ffprobe（30 秒・出力 1 MiB＋`max_meta_bytes`）で中身・チャンネル・レートを確かめ、1 回デコードして
+//! - 形（`shape_file`）：ffprobe（30 秒・出力 1 MiB＋`max_meta_bytes`）で内容・チャンネル・レートを確認し、1 回デコードして
 //!   標準出力の WAV を数えて `Exact` にする。値（`decode_file`）はもう 1 回デコードする。レート・チャンネルは WAV のヘッダを
-//!   正とする（ffprobe は暗黙の SBR などで違いうる）。2 回の長さが違えば `CodecSet` の照合が「ヘッダと中身が合わない」にする。
+//!   正とする（ffprobe は暗黙の SBR などで違いうる）。2 回の長さが違えば `CodecSet` の照合が「ヘッダと内容が合わない」にする。
 //! - 失敗：標準エラーに `[error]` 以上の行が 1 つでもある・終了コードが 0 でない → `Decode`（ffmpeg は壊れた Ogg のページを
 //!   捨てても終了コード 0 で短い出力を返すため）。上限 → `Limit`。中止 → `Canceled`。ffmpeg が消えた → `CodecMissing`。
 //!   ffprobe が開けない・音声がない → `Unsupported`（次がなければ「読めません」）。
 //! - タグ・ループ点は ffprobe のタグから、固定の段と同じ規則で（[`super::tags`]）。`AudioMeta.source` は FLAC・ALAC なら
-//!   標本のビット数、ほかは非可逆の扱い（16 ビットの整数・出力のレート）。
-//! - 読み口の口（`shape`・`decode`）は、`max_value_bytes` までを作業フォルダの一時ファイルに写してからパスの口を呼ぶ。
+//!   サンプルのビット数、ほかは非可逆の扱い（16 ビットの整数・出力のレート）。
+//! - リーダーの API（`shape`・`decode`）は、`max_value_bytes` までを作業フォルダの一時ファイルにコピーしてからパスの API を呼ぶ。
 
 use std::io::Write;
 use std::path::Path;
@@ -39,10 +39,10 @@ use crate::tools::{Budget, RunError, Stopped, run_binary, run_binary_pull, run_c
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 /// ffprobe の出力の上限の基本（これに `max_meta_bytes` を足す）。
 const PROBE_MAX_BASE: u64 = 1 << 20;
-/// 標準出力の上限のうち、ヘッダなどの余裕（標本の上限は WAV の読み手が先に止める）。
+/// 標準出力の上限のうち、ヘッダなどの余裕（サンプルの上限は WAV のリーダーが先に止める）。
 const STDOUT_SLACK: u64 = 1 << 20;
 
-/// 形式 1 つの読み方（識別子・強制する分離器・中身のコーデックごとのデコーダの候補・タグの読み方）。
+/// 形式 1 つの読み方（識別子・強制する分離器・内容のコーデックごとのデコーダの候補・タグの読み方）。
 #[derive(Debug)]
 pub struct DecodeKind {
     /// 形式の表の識別子（`opus` など）。
@@ -56,7 +56,7 @@ pub struct DecodeKind {
     pub tags: TagStyle,
 }
 
-/// 読む形式の表（段 9）。Vorbis（Ogg）・ALAC 以外の m4a の中身・MP3 の layer 3 などは前の段が読む。
+/// 読む形式の表（段 9）。Vorbis（Ogg）・ALAC 以外の m4a の内容・MP3 の layer 3 などは前の段が読む。
 pub const KINDS: [DecodeKind; 7] = [
     DecodeKind {
         format: "opus",
@@ -131,7 +131,7 @@ pub const KINDS: [DecodeKind; 7] = [
 ];
 
 impl DecodeKind {
-    /// この ffmpeg で、中身 `codec_name` を読むデコーダ（候補の先から、あるもの）。
+    /// この ffmpeg で、内容 `codec_name` を読むデコーダ（候補の先から、あるもの）。
     pub fn decoder_for(&self, d: &Detected, codec_name: &str) -> Option<&'static str> {
         self.codecs
             .iter()
@@ -139,7 +139,7 @@ impl DecodeKind {
             .and_then(|(_, cands)| cands.iter().copied().find(|n| d.decoders.contains(*n)))
     }
 
-    /// この ffmpeg で使えるか（分離器があり、どれかの中身のデコーダがある）。
+    /// この ffmpeg で使えるか（分離器があり、どれかの内容のデコーダがある）。
     pub fn available(&self, d: &Detected) -> bool {
         d.demuxers.contains(self.demuxer)
             && self
@@ -161,7 +161,7 @@ impl DecodeKind {
         out
     }
 
-    /// 記録の細目：中身ごとに使うデコーダ（`flac=flac,opus=libopus`。中身の名前の順）。
+    /// 記録の細目：内容ごとに使うデコーダ（`flac=flac,opus=libopus`。内容の名前の順）。
     pub fn decoders_component(&self, d: &Detected) -> String {
         let mut pairs: Vec<(&str, &str)> = self
             .codecs
@@ -206,8 +206,8 @@ impl FfmpegAudioDecoder {
         }
     }
 
-    /// ffmpeg を 1 回動かし、標準出力の WAV を呼び手のスレッドで受けて `on_bytes` に渡す（流して読む回。M13 段 2）。
-    /// `on_bytes` の誤りはそのまま返す（受け手が止めた）。
+    /// ffmpeg を 1 回動かし、標準出力の WAV を呼び出し側のスレッドで受けて `on_bytes` に渡す（ストリーミングで読む回。M13 段 2）。
+    /// `on_bytes` のエラーはそのまま返す（受け手が止めた）。
     fn run_pull(
         &self,
         plan: &Plan,
@@ -264,7 +264,7 @@ impl FfmpegAudioDecoder {
         }
     }
 
-    /// 読み取りのメタデータ（タグ・ループ点・元の形式。`decode_file` と流れが同じ式を通る）。
+    /// 読み取りのメタデータ（タグ・ループ点・元の形式。`decode_file` とストリームが同じ式を通る）。
     fn meta_of(&self, plan: &Plan, frames: u64, rate: u32, limits: &Limits) -> AudioMeta {
         let mut meta = meta_from_tags(&plan.probe.tags, frames, self.kind.tags, limits);
         let bits = match plan.probe.codec_name.as_str() {
@@ -283,7 +283,7 @@ impl FfmpegAudioDecoder {
         meta
     }
 
-    /// ffprobe で中身を確かめて、使うデコーダを決める。
+    /// ffprobe で内容を確認して、使うデコーダを決める。
     fn plan(
         &self,
         d: &Detected,
@@ -326,7 +326,7 @@ impl FfmpegAudioDecoder {
                 EngineError::Unsupported(format!("{}: 音声のストリームがありません", k.id))
             })?;
         let decoder = k.decoder_for(d, &probe.codec_name).ok_or_else(|| {
-            EngineError::Unsupported(format!("{}: 中身 {} は扱いません", k.id, probe.codec_name))
+            EngineError::Unsupported(format!("{}: 内容 {} は扱いません", k.id, probe.codec_name))
         })?;
         if let Some(ch) = probe.channels
             && u64::from(ch) > limits.max_channels
@@ -427,7 +427,7 @@ impl FfmpegAudioDecoder {
         }
     }
 
-    /// 読み口の中身を作業フォルダの一時ファイルに写す（`max_value_bytes` まで）。
+    /// リーダーの内容を作業フォルダの一時ファイルにコピーする（`max_value_bytes` まで）。
     fn spool(
         &self,
         src: &mut dyn ReadSeek,
@@ -486,7 +486,7 @@ impl Decoder for FfmpegAudioDecoder {
         self.shape_monitored(src, format, opts, limits, &NoMonitor)
     }
 
-    /// 形は 1 回デコードして数えるので、写し・ffprobe・枠の待ち・数えるデコードのどこでも中止を見る。
+    /// 形は 1 回デコードして数えるので、コピー・ffprobe・枠の待ち・数えるデコードのどこでも中止を見る。
     fn shape_monitored(
         &self,
         src: &mut dyn ReadSeek,
@@ -583,12 +583,12 @@ impl Decoder for FfmpegAudioDecoder {
         true
     }
 
-    /// 標準出力の区切り（パイプの塊）の写しと WAV の読みの作業列（8 MiB を見込む）。値は持たない。
+    /// 標準出力の区切り（パイプのチャンク）のコピーと WAV の読みの作業列（8 MiB を見込む）。値は持たない。
     fn stream_work_bytes(&self, _format: &str, _shape: &Shape, _len: u64) -> u64 {
         8 << 20
     }
 
-    /// 読み口は作業フォルダの一時ファイルに写してからパスの口で流す。
+    /// リーダーは作業フォルダの一時ファイルにコピーしてからパスの API で流す。
     fn decode_stream(
         &self,
         src: &mut (dyn ReadSeek + Send),
@@ -603,8 +603,8 @@ impl Decoder for FfmpegAudioDecoder {
         self.decode_stream_file(tmp.path(), format, opts, limits, shape, out, mon)
     }
 
-    /// ffmpeg の標準出力を呼び手のスレッドで受け（`run_binary_pull`。流れの窓・解析をエンジンの一括のプールの中で回す）、
-    /// 区切りごとの標本を `out` に渡す。形は `CodecSet` がこのデコーダで数えた `Exact` なので、見込みは外れない。
+    /// ffmpeg の標準出力を呼び出し側のスレッドで受け（`run_binary_pull`。ストリームの窓・解析をエンジンの一括のプールの中で回す）、
+    /// 区切りごとのサンプルを `out` に渡す。形は `CodecSet` がこのデコーダで数えた `Exact` なので、見込みは外れない。
     fn decode_stream_file(
         &self,
         path: &Path,
@@ -652,7 +652,7 @@ impl Decoder for FfmpegAudioDecoder {
             match r {
                 Ok(()) => Ok(()),
                 Err(WavError::Sink(_)) => Err(failed.take().unwrap_or_else(|| {
-                    EngineError::Internal("流れの受け手が誤りを返しました".into())
+                    EngineError::Internal("ストリームの受け取り側がエラーを返しました".into())
                 })),
                 Err(e) => Err(self.wav_error(e)),
             }
@@ -700,7 +700,7 @@ mod tests {
         )
     }
 
-    /// 偽物：ffprobe は置き場所の probe.json を出し、ffmpeg（読み取り）は `decode_body` を動かす。
+    /// ダミー：ffprobe は置き場所の probe.json を出し、ffmpeg（読み取り）は `decode_body` を動かす。
     fn fake(decode_body: &str) -> FakeTools {
         FakeTools::new(
             "cat \"$(dirname \"$0\")/probe.json\"",
@@ -709,7 +709,7 @@ mod tests {
         )
     }
 
-    /// 6 チャンネル・5 フレームの WAV を出し、引数を args.log に書く偽物。
+    /// 6 チャンネル・5 フレームの WAV を出し、引数を args.log に書くダミー。
     fn standard() -> (FakeTools, Vec<Vec<f32>>) {
         let t = fake(
             "printf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args.log\"; cat \"$(dirname \"$0\")/out.wav\"",
@@ -743,8 +743,8 @@ mod tests {
         }
     }
 
-    /// M13 段 2：流して読む（`decode_stream_path`・読み口の `decode_stream`）と、記録・値・メタデータが `decode_path` と同じ。
-    /// 受け手は呼び手のスレッドで標本を受け、窓は揃って頭から順。ffmpeg の壊れた出力・中止は今と同じ誤り。
+    /// M13 段 2：ストリーミングで読む（`decode_stream_path`・リーダーの `decode_stream`）と、記録・値・メタデータが `decode_path` と同じ。
+    /// 受け手は呼び出し側のスレッドでサンプルを受け、窓は揃って先頭から順。ffmpeg の壊れた出力・中止は今と同じエラー。
     #[test]
     fn streamed_ffmpeg_output_equals_the_value() {
         use kura_engine::audio::stream::StreamEnd;
@@ -811,7 +811,7 @@ mod tests {
         assert_eq!(sink.planes, a.read_planes(0, a.frames()).unwrap());
         assert_eq!(sink.end.as_ref().unwrap().meta, a.meta);
         assert!(sink.here && sink.windows == 2, "{}", sink.windows);
-        // 読み口の口（一時ファイルに写して流す。一時ファイルは残さない）
+        // リーダーの API（一時ファイルにコピーして流す。一時ファイルは残さない）
         let mut sink = collect();
         let got = set
             .decode_stream(
@@ -840,8 +840,8 @@ mod tests {
         assert!(matches!(r, Err(EngineError::Canceled)), "{r:?}");
     }
 
-    /// 偽の ffmpeg の WAV がチャンネルに分かれて値になり、記録は External・再現なし・環境つき。引数は分離器・デコーダの
-    /// 強制とホワイトリスト、`file:` の絶対パス。読み口の口は一時ファイルを残さない。
+    /// ダミーの ffmpeg の WAV がチャンネルに分かれて値になり、記録は External・再現なし・環境つき。引数は分離器・デコーダの
+    /// 強制とホワイトリスト、`file:` の絶対パス。リーダーの API は一時ファイルを残さない。
     #[test]
     fn fake_output_becomes_the_value_with_an_external_stamp() {
         let (t, p) = standard();
@@ -899,7 +899,7 @@ mod tests {
             assert!(args.windows(2).any(|x| x == w), "{w:?} {args:?}");
         }
         assert_eq!(args.last(), Some(&"pipe:1"));
-        // 形（パスの口）と、読み口の口（一時ファイルに写して読む）
+        // 形（パスの API）と、リーダーの API（一時ファイルにコピーして読む）
         let (shape, id) = set
             .shape_path(
                 &t.path("in.opus"),
@@ -922,7 +922,7 @@ mod tests {
         assert_eq!((v2, s2.value_digest), (v, stamp.value_digest));
         let left: Vec<_> = std::fs::read_dir(&t.work).unwrap().collect();
         assert!(left.is_empty(), "{left:?}");
-        // 能力の表に External の読み手として出る
+        // 能力の表に External のリーダーとして出る
         let caps = set.format_caps("opus").unwrap();
         assert!(caps.read.iter().any(|r| r.codec == "opus-ffmpeg-dec/1"
             && r.tier == Tier::External
@@ -1013,7 +1013,7 @@ mod tests {
         ));
     }
 
-    /// 中身が表にない・音声がない・ffprobe が開けないものは `Unsupported`（次の段へ。ここが最後なら「読めません」）。
+    /// 内容が表にない・音声がない・ffprobe が開けないものは `Unsupported`（次の段へ。ここが最後なら「読めません」）。
     #[test]
     fn unknown_contents_are_unsupported() {
         let (t, _) = standard();
@@ -1078,7 +1078,7 @@ mod tests {
         }
     }
 
-    /// 中止は見張りが 20 ms ごとに見る（進捗を出したあとに中止を頼む）。始める前の中止も効く。
+    /// 中止は監視が 20 ms ごとに見る（進捗を出したあとに中止を要求する）。始める前の中止も効く。
     #[test]
     fn decoding_can_be_canceled() {
         let t = fake(
@@ -1115,7 +1115,7 @@ mod tests {
         assert!(matches!(r, Err(EngineError::Canceled)), "{r:?}");
     }
 
-    /// 時間がたったら中止を頼む監視（形の回は進捗を出さないので、時間で頼む）。
+    /// 時間がたったら中止を要求する監視（形の回は進捗を出さないので、時間で要求する）。
     struct CancelAfter(Instant, Duration);
 
     impl Monitor for CancelAfter {
@@ -1124,7 +1124,7 @@ mod tests {
         }
     }
 
-    /// 形を決める回（1 回目のデコードで数える）も中止が効く：数えている ffmpeg が終わらなくても、中止から見張りの
+    /// 形を決める回（1 回目のデコードで数える）も中止が効く：数えている ffmpeg が終わらなくても、中止から監視の
     /// 刻みほどで `Canceled` で戻る。`CodecSet` で読むときも、形の回に同じ監視が渡る。
     #[test]
     fn counting_for_the_shape_can_be_canceled() {
@@ -1172,7 +1172,7 @@ mod tests {
         );
     }
 
-    /// ffmpeg が消えたら `CodecMissing`。実行ファイルが変わったら検出し直し、記録の環境も新しい版になる。
+    /// ffmpeg が消えたら `CodecMissing`。実行ファイルが変わったら検出し直し、記録の環境も新しいバージョンになる。
     #[test]
     fn missing_and_changed_executables() {
         let (t, _) = standard();
@@ -1180,13 +1180,13 @@ mod tests {
         let set = set_with(&codecs);
         let path = t.path("in.opus");
         assert!(!codecs.changed());
-        // 版を変えて、実行ファイルも書き換える（大きさが変わる）
+        // バージョンを変えて、実行ファイルも書き換える（大きさが変わる）
         let v = std::fs::read_to_string(t.path("version.txt")).unwrap();
         std::fs::write(t.path("version.txt"), v.replace("9.0.2", "9.0.3")).unwrap();
         let script = std::fs::read_to_string(&t.ffmpeg).unwrap();
         std::fs::write(&t.ffmpeg, format!("{script}\n# changed\n")).unwrap();
         // 今の macOS は同じファイルの書き換えでは検査し直さない（測った）が、検査の仕組みに依らないように、検出し直しの
-        // 問い合わせ（時間で打ち切る）の前にも 1 回起動しておく（起動しても印は変わらない）
+        // 問い合わせ（時間で打ち切る）の前にも 1 回起動しておく（起動してもフラグは変わらない）
         warm(&[&t.ffmpeg]);
         assert!(codecs.changed());
         let (_, stamp) = read(&set, &path, "opus", &Limits::default()).unwrap();
@@ -1207,7 +1207,7 @@ mod tests {
         let codecs = t.codecs();
         let d = codecs.detected();
         let ids: Vec<&str> = codecs.decoders().iter().map(|d| d.id()).collect();
-        // 9.0.2 の抜き出しの一覧には aac・adpcm_ms・flac・mp2float・opus・libopus がある（AIFF の中身はない）
+        // 9.0.2 の抜き出しの一覧には aac・adpcm_ms・flac・mp2float・opus・libopus がある（AIFF の内容はない）
         assert_eq!(
             ids,
             [
@@ -1313,7 +1313,7 @@ mod tests {
             .collect()
     }
 
-    /// 前の段が断った形式を実物の ffmpeg が読む：Ogg の Opus（ステレオ）、5.1 の Opus、MP2 の .mp3、HE-AAC の m4a、
+    /// 前の段が拒否した形式を実物の ffmpeg が読む：Ogg の Opus（ステレオ）、5.1 の Opus、MP2 の .mp3、HE-AAC の m4a、
     /// ADPCM の WAV、Ogg の FLAC（可逆なので 16 ビットに丸めた元とちょうど同じ値）。何度読んでも同じ値。
     #[test]
     fn real_ffmpeg_reads_what_earlier_tiers_refuse() {
@@ -1322,7 +1322,7 @@ mod tests {
         };
         let set = set_with(&codecs);
         let l = Limits::default();
-        // ステレオの Opus（フィクスチャ。固定の段の Vorbis は断る）
+        // ステレオの Opus（フィクスチャ。固定の段の Vorbis は拒否する）
         let (v, s) = read(&set, &fixture("ogg-opus.ogg"), "ogg", &l).unwrap();
         assert_eq!(s.codec, "ogg-ffmpeg-dec/1");
         let a = audio(&v);
@@ -1359,16 +1359,16 @@ mod tests {
         let (v, s) = read(&set, &op6, "opus", &l).unwrap();
         assert_eq!(s.codec, "opus-ffmpeg-dec/1");
         assert_eq!((audio(&v).channels(), audio(&v).frames()), (6, 20_000));
-        // MP2 の .mp3（nanomp3 は断る）
+        // MP2 の .mp3（nanomp3 は拒否する）
         let (v, s) = read(&set, &fixture("mp2-layer2.mp3"), "mp3", &l).unwrap();
         assert_eq!(s.codec, "mp3-ffmpeg-dec/1");
         assert_eq!((audio(&v).rate(), audio(&v).channels()), (44_100, 2));
         assert!(audio(&v).frames() >= 44_100);
-        // HE-AAC の m4a（固定の段の AAC は断る）
+        // HE-AAC の m4a（固定の段の AAC は拒否する）
         let (v, s) = read(&set, &fixture("aac-he.m4a"), "m4a", &l).unwrap();
         assert_eq!(s.codec, "m4a-ffmpeg-dec/1");
         assert_eq!((audio(&v).rate(), audio(&v).channels()), (44_100, 2));
-        // ADPCM の WAV（固定の段の WAV は断る）
+        // ADPCM の WAV（固定の段の WAV は拒否する）
         let p = sine(2, 10_000, 44_100);
         let adpcm = make(
             &ffmpeg,
@@ -1404,7 +1404,7 @@ mod tests {
         }
     }
 
-    /// 実物の ffmpeg：壊れた Ogg（CRC の誤り。ffmpeg は終了コード 0 で短い出力を返す）・途中で切れたファイルは失敗、
+    /// 実物の ffmpeg：壊れた Ogg（CRC のエラー。ffmpeg は終了コード 0 で短い出力を返す）・途中で切れたファイルは失敗、
     /// 上限・中止が効く。
     #[test]
     fn real_ffmpeg_failures_limits_and_cancel() {
@@ -1473,11 +1473,11 @@ mod tests {
         );
     }
 
-    /// 実測（手で回す）：`cargo test -p kura-core --release --lib measure_real_ffmpeg -- --ignored --nocapture`。
+    /// 実測（手動で実行する）：`cargo test -p kura-core --release --lib measure_real_ffmpeg -- --ignored --nocapture`。
     /// 検出、3 分・44.1 kHz・ステレオの元から作った Opus（48 kHz）の形と値（ffprobe 2 回・デコード 2 回）、同じ長さの MP3 の
     /// 書き出し、中止の反応。
     #[test]
-    #[ignore = "実測。手で回す"]
+    #[ignore = "実測。手動で実行する"]
     fn measure_real_ffmpeg() {
         let Some((ffmpeg, ffprobe)) = real_tools() else {
             return;

@@ -8,7 +8,7 @@
 //!
 //! `decodemap[j][k]` は `j` を `parts` 進で表したときの上から `k` 桁目（res0.c:290–300 の `val/mult`）。表は
 //! `partvals × dim` 個（最大で 2^24 個）になるので作らず、同じ整数の式を上の桁から順に進める（[`Digits`]。`k` は 0 から
-//! 順に使うので、値は表を引くのと同じで、1 桁あたりの手間も同じ）。
+//! 順に使うので、値は表を引くのと同じで、1 桁あたりの計算コストも同じ）。
 
 use vorbis_tables::VorbisInfoResidue0;
 
@@ -72,7 +72,7 @@ impl Res0Look {
         })
     }
 
-    /// `decodemap[j][0..]` を上の桁から順に出す読み手。
+    /// `decodemap[j][0..]` を上の桁から順に出すリーダー。
     fn digits(&self, j: i64) -> Digits {
         let parts = i64::from(self.parts);
         Digits {
@@ -273,7 +273,7 @@ impl Digits {
 mod tests {
     use super::*;
 
-    /// 1 桁ずつ進める読み手が、C の `decodemap` の表（res0.c:290–300 をそのまま組んだもの）と同じ桁を出す。
+    /// 1 桁ずつ進めるリーダーが、C の `decodemap` の表（res0.c:290–300 をそのまま組んだもの）と同じ桁を出す。
     #[test]
     fn digits_match_the_c_table() {
         for parts in 1i64..=6 {

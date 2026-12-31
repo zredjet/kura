@@ -4,7 +4,7 @@ import Foundation
 import ImageIO
 
 /// メディア情報を JSON（`{"width":…,"height":…,"durationMs":…,"capturedAt":…,"codec":…,"artist":…,"album":…,"title":…}`）で返す。
-/// `kind` は 0 = 画像、1 = 動画、2 = 音楽、3 = フォント（`{"codec":…,"font":{…}}`。Fonts.swift）。扱えない形式・知らない種類なら
+/// `kind` は 0 = 画像、1 = 動画、2 = 音楽、3 = フォント（`{"codec":…,"font":{…}}`。Fonts.swift）。扱えない形式・未知の種類なら
 /// NULL。返した文字列は `kura_free_string` で解放する。
 @_cdecl("kura_probe")
 public func kuraProbe(_ path: UnsafePointer<CChar>, _ kind: Int32) -> UnsafeMutablePointer<CChar>? {

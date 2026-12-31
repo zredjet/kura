@@ -3,22 +3,22 @@
 //! - ファイルは `goldens-codecs/<コーデックの ID の / を @ にしたもの>.jsonl`。ID は読み取り（`-dec`）と書き出し（`-enc`）で別。
 //!   - `png-kura-enc@1.jsonl`：1 行に `{"decoder","file","format","input","name","options","value"}`。
 //!     file は書いたバイト列のダイジェスト、value はそれを `decoder` で読み直した値のダイジェスト。
-//!     読み直しのデコーダが値の再現を約束しない（`reproducible()` が偽）行は value を書かず、
-//!     書いたバイト列（file）と、読み直した形（長さ・レート・チャンネル）が元の値と同じことだけを照らす。値を持たないのに
+//!     読み直しのデコーダが値の再現を保証しない（`reproducible()` が偽）行は value を書かず、
+//!     書いたバイト列（file）と、読み直した形（長さ・レート・チャンネル）が元の値と同じことだけを照合する。値を持たないのに
 //!     読み直しのデコーダが再現できる行、値を持つのに再現できない行は失敗にする。
-//!     例外は、再現を約束しなかったデコーダの版を上げて旧版を残さなかったとき（`SUPERSEDED`。段 9 の
-//!     `ogg-vorbis-symphonia-dec/2` → `/3`）：旧版の識別子の行（value なし）は書き換えず、後の版で読み直して形だけを照らし、
-//!     後の版で読み直した値は、同じ例を新しい名前（`<名前>-dec3`）で足した行が凍結する。
+//!     例外は、再現を保証しなかったデコーダのバージョンを上げて旧バージョンを残さなかったとき（`SUPERSEDED`。段 9 の
+//!     `ogg-vorbis-symphonia-dec/2` → `/3`）：旧バージョンの識別子の行（value なし）は書き換えず、後のバージョンで読み直して形だけを照合し、
+//!     後のバージョンで読み直した値は、同じ例を新しい名前（`<名前>-dec3`）で足した行が凍結する。
 //!   - `png-rs-dec@1.jsonl`：1 行に `{"name","source","value"}`。下の層で組んだファイル（source）を読んだ値のダイジェスト。
 //! - **追記だけ**（scripts/check-goldens-append-only.sh が見る）。
-//!   - 書くバイト列が変わったら、エンコーダの約束の版を上げる（`-enc/1` → `-enc/2`）。旧版のエンコーダは残さなくてよい
-//!     （そのファイルは照らさなくなる。M16 段 7 の `png-rs-enc@1.jsonl`）。外した旧版の識別子は `codec::RETIRED_ENCODERS` に
+//!   - 書くバイト列が変わったら、エンコーダの規約のバージョンを上げる（`-enc/1` → `-enc/2`）。旧バージョンのエンコーダは残さなくてよい
+//!     （そのファイルは照合しなくなる。M16 段 7 の `png-rs-enc@1.jsonl`）。外した旧バージョンの識別子は `codec::RETIRED_ENCODERS` に
 //!     足す。依存（jpeg-encoder・image-webp など）を上げたときも、ここで気づく。
-//!   - 読む値は変えない。どうしても変えるなら、デコーダの約束の版を上げ、旧版を `CodecSet::add_legacy_decoder` で残す。
-//!     デコーダのファイルは、その ID のデコーダ（今の版か旧版）がないと失敗にする（作り直しが記録の識別子で読むため。§9.1）。
+//!   - 読む値は変えない。どうしても変えるなら、デコーダの規約のバージョンを上げ、旧バージョンを `CodecSet::add_legacy_decoder` で残す。
+//!     デコーダのファイルは、その ID のデコーダ（今のバージョンか旧バージョン）がないと失敗にする（作り直しが記録の識別子で読むため。§9.1）。
 //!     例外は、アンカーに移してから外したデコーダ（`codec::RETIRED_DECODERS`。M16 段 10 の symphonia の Vorbis・AAC）：
-//!     そのファイルは照らさない（値は同じ例を今の読み手のファイルが凍結する）。書き出しのファイルの読み直しがそのデコーダの
-//!     行は、今の組で読み直して形だけを照らす（値は `<名前>-kdec1` の行が凍結する）。
+//!     そのファイルは照合しない（値は同じ例を今のリーダーのファイルが凍結する）。書き出しのファイルの読み直しがそのデコーダの
+//!     行は、現在のセットで読み直して形だけを照合する（値は `<名前>-kdec1` の行が凍結する）。
 //! - 足りない行は `KURA_BLESS=1 cargo test -p kura-engine --test codec_golden` で足せる。
 
 // テストの補助関数は #[test] の外にあるので、テストと同じく unwrap などを許す（clippy.toml の allow-*-in-tests が届かない）
@@ -50,9 +50,9 @@ struct Line {
     options: serde_json::Value,
     input: InputGen,
     file: String,
-    /// 読み直したデコーダ（`value` はこのデコーダで照らす）。
+    /// 読み直したデコーダ（`value` はこのデコーダで照合する）。
     decoder: String,
-    /// 読み直した値のダイジェスト。`decoder` が値の再現を約束しないときは持たない（形だけを照らす）。
+    /// 読み直した値のダイジェスト。`decoder` が値の再現を保証しないときは持たない（形だけを照合する）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     value: Option<String>,
 }
@@ -415,8 +415,8 @@ fn examples() -> Vec<(&'static str, &'static str, serde_json::Value, InputGen)> 
         ));
     }
     // 段 7：Ogg Vorbis（自作の書き出し）。段 7・8 の読み直しのデコーダ（`ogg-vorbis-symphonia-dec/2`）は値の再現を
-    // 約束しなかったので、この名前の行は value を持たず、書いたバイト列と読み直した形（長さ・レート・チャンネル）だけを
-    // 照らす（段 9 からは `/3` で読み直す。`SUPERSEDED`）。`/3` で読み直した値は、関数の終わりで足す `<名前>-dec3` の行が凍結する
+    // 保証しなかったので、この名前の行は value を持たず、書いたバイト列と読み直した形（長さ・レート・チャンネル）だけを
+    // 照合する（段 9 からは `/3` で読み直す。`SUPERSEDED`）。`/3` で読み直した値は、関数の終わりで足す `<名前>-dec3` の行が凍結する
     let sine = |rate, channels, frames| InputGen::Sine {
         rate,
         channels,
@@ -482,7 +482,7 @@ fn examples() -> Vec<(&'static str, &'static str, serde_json::Value, InputGen)> 
         v.push((name, "ogg", options, input));
     }
     // 段 7 の検証で足した行：エンコーダの 16 のテンプレート（8 つのレートの族 × stereo・uncoupled）と 9 つのレートの
-    // stereo・uncoupled（`ogg_templates_are_covered` が確かめる）、4・5・7・8 チャンネル、品質の端（−1・10）、26 kHz 以上の
+    // stereo・uncoupled（`ogg_templates_are_covered` が確認する）、4・5・7・8 チャンネル、品質の端（−1・10）、26 kHz 以上の
     // 衝撃の入力（短い窓と aoTuV の M3）、44.1 kHz・品質 0 の衝撃の入力（aoTuV の M2）、だんだん大きくなるトーン（aoTuV の
     // M9）。
     // CI は照合用の C を持たないので、書くバイト列の変化に気づけるのはここだけ（ほかの設定はテストが値の近さしか見ない）
@@ -597,7 +597,7 @@ fn examples() -> Vec<(&'static str, &'static str, serde_json::Value, InputGen)> 
         ),
         // aoTuV の M2（後エコーの補正）に届く衝撃の入力。M2 の上限（`poste` と `no1 + 30` の 30 dB）を変える変更、M2 を
         // 切る変更、npeak を −1 にしない変更のどれでもバイト列が変わる行を選んだ（上の 3 つの衝撃の行は M2 の変更で
-        // 変わらない。届くかはレート・品質・種による）。M2 の前の判定（`postnoise_detection` の閾値）を変える変更では、
+        // 変わらない。届くかはレート・品質・シードによる）。M2 の前の判定（`postnoise_detection` の閾値）を変える変更では、
         // どの行も変わらない
         ("ogg-bursts-44k-mono-q0", 0, bursts(44_100, 1, 22_050, 79)),
         ("ogg-bursts-44k-stereo-q0", 0, bursts(44_100, 2, 22_050, 80)),
@@ -617,15 +617,15 @@ fn examples() -> Vec<(&'static str, &'static str, serde_json::Value, InputGen)> 
         v.push((twin, format, options, input));
     }
     // M16 段 2：同じ Ogg Vorbis の例を `<名前>-kdec1` の名前でもう一度並べる。読み直しのデコーダが自作の
-    // `ogg-vorbis-kura-dec/1` になったので、この行が読み直した値を凍結する（元の名前・`-dec3` の行は旧版の
-    // `ogg-vorbis-symphonia-dec/3` で読み直して照らし続けた。段 10 で外したあとは形だけ。ADR-217・ADR-227）。書いたバイト列は
+    // `ogg-vorbis-kura-dec/1` になったので、この行が読み直した値を凍結する（元の名前・`-dec3` の行は旧バージョンの
+    // `ogg-vorbis-symphonia-dec/3` で読み直して照合し続けた。段 10 で外したあとは形だけ。ADR-217・ADR-227）。書いたバイト列は
     // 元の名前の行と同じ
     for (name, format, options, input) in ogg {
         let twin: &'static str = Box::leak(format!("{name}{KDEC_SUFFIX}").into_boxed_str());
         v.push((twin, format, options, input));
     }
-    // M13 段 1 の検証の直し：チャンク（65,536 フレーム）と書き出しの窓（WAV・AIFF は 16,384、FLAC はブロック 4,096、Vorbis は
-    // 131,072）の境をまたぐ長さ（2C+37）。値を読む口への移し（C4）の前の実装（355ef01）で bless して追記した
+    // M13 段 1 の検証後の修正：チャンク（65,536 フレーム）と書き出しの窓（WAV・AIFF は 16,384、FLAC はブロック 4,096、Vorbis は
+    // 131,072）の境をまたぐ長さ（2C+37）。値を読む API への移し（C4）の前の実装（355ef01）で bless して追記した
     let long = |channels, seed| InputGen::AudioNoise {
         rate: 8_000,
         channels,
@@ -719,7 +719,7 @@ fn examples() -> Vec<(&'static str, &'static str, serde_json::Value, InputGen)> 
     ] {
         v.push((name, format, options, input));
     }
-    // ループ点・マーカー・タグを持つもの（メタデータの書き出しと、窓をまたぐ標本の書き出しを一緒に）
+    // ループ点・マーカー・タグを持つもの（メタデータの書き出しと、窓をまたぐサンプルの書き出しを一緒に）
     for (name, format) in [
         ("wav-meta-crosses-chunks", "wav"),
         ("aiff-meta-crosses-chunks", "aiff"),
@@ -736,7 +736,7 @@ fn examples() -> Vec<(&'static str, &'static str, serde_json::Value, InputGen)> 
         ));
     }
     // M16 段 10：上の `ogg-crosses-chunks-q0` は M13 段 1 に `ogg-vorbis-symphonia-dec/3` で読み直して凍結し、段 2 の
-    // `-kdec1` の行を足したときに漏れていた。段 10 で /3 を外したので、同じ例を今の読み手で読み直した値をここで凍結する
+    // `-kdec1` の行を足したときに漏れていた。段 10 で /3 を外したので、同じ例を今のリーダーで読み直した値をここで凍結する
     // （書いたバイト列は元の名前の行と同じ）
     let crosses = v
         .iter()
@@ -753,11 +753,11 @@ const REREAD_SUFFIX: &str = "-dec3";
 /// M16 段 2 で、自作の Ogg Vorbis の読み取りで読み直した値を凍結するために足し直した行の名前の接尾辞。
 const KDEC_SUFFIX: &str = "-kdec1";
 
-/// 再現を約束しなかったデコーダの版を上げ、旧版を残さなかったもの：（凍結した行の識別子, 今の版の識別子）。
-/// 凍結した行（value なし）は書き換えないので、今の版で読み直して形だけを照らす（値は `REREAD_SUFFIX` の行が凍結する）。
-/// 足すのは、旧版が値の再現を約束しなかった（行が value を持たない）ときだけ。
+/// 再現を保証しなかったデコーダのバージョンを上げ、旧バージョンを残さなかったもの：（凍結した行の識別子, 今のバージョンの識別子）。
+/// 凍結した行（value なし）は書き換えないので、今のバージョンで読み直して形だけを照合する（値は `REREAD_SUFFIX` の行が凍結する）。
+/// 足すのは、旧バージョンが値の再現を保証しなかった（行が value を持たない）ときだけ。
 const SUPERSEDED: &[(&str, &str)] = &[
-    // 段 9：symphonia の表の超越関数を libm クレートにして、値を再現できるようにした（公開前なので旧版は残さない）
+    // 段 9：symphonia の表の超越関数を libm クレートにして、値を再現できるようにした（公開前なので旧バージョンは残さない）
     ("ogg-vorbis-symphonia-dec/2", "ogg-vorbis-symphonia-dec/3"),
 ];
 
@@ -776,7 +776,7 @@ enum Kind {
     Dec,
 }
 
-/// `goldens-codecs/` のファイルを種類ごとに読む：（種類, ID）→ 中身の行。名前の形が違うファイルは失敗にする。
+/// `goldens-codecs/` のファイルを種類ごとに読む：（種類, ID）→ 内容の行。名前の形が違うファイルは失敗にする。
 fn read_dir() -> BTreeMap<(Kind, String), (PathBuf, String)> {
     let mut out = BTreeMap::new();
     let Ok(dir) = std::fs::read_dir(root()) else {
@@ -793,7 +793,7 @@ fn read_dir() -> BTreeMap<(Kind, String), (PathBuf, String)> {
             .unwrap_or_else(|| panic!("ファイル名は <ID の / を @ に>.jsonl: {name}"));
         assert!(
             ver.parse::<u16>().is_ok_and(|v| v.to_string() == ver),
-            "ファイル名の版は数字だけ: {name}"
+            "ファイル名のバージョンは数字だけ: {name}"
         );
         let kind = if base.ends_with("-enc") {
             Kind::Enc
@@ -843,8 +843,8 @@ fn decode_stamped(
         .map_err(|e| e.to_string())
 }
 
-/// 凍結した行の読み直しを、凍結したときのデコーダ（旧版を含む）で照らす。値を持つ行は値のダイジェストを、持たない行
-/// （デコーダが値の再現を約束しない）は読み直した形が元の値の形（長さ・レート・チャンネル）と同じことを照らす。
+/// 凍結した行の読み直しを、凍結したときのデコーダ（旧バージョンを含む）で照合する。値を持つ行は値のダイジェストを、持たない行
+/// （デコーダが値の再現を保証しない）は読み直した形が元の値の形（長さ・レート・チャンネル）と同じことを照合する。
 fn check_reread(
     codecs: &CodecSet,
     key: &str,
@@ -854,12 +854,12 @@ fn check_reread(
     failures: &mut String,
 ) {
     let name = &old.name;
-    // 旧版を残さなかったデコーダの行は、今の版で読み直して形だけを照らす（`SUPERSEDED`）
+    // 旧バージョンを残さなかったデコーダの行は、今のバージョンで読み直して形だけを照合する（`SUPERSEDED`）
     if let Some(&(_, now)) = SUPERSEDED.iter().find(|(gone, _)| *gone == old.decoder) {
         if old.value.is_some() {
             let _ = writeln!(
                 failures,
-                "{key} {name}：{} の行が値を持っています（旧版を残さずに版を上げてよいのは、値の再現を約束しなかったデコーダだけ）",
+                "{key} {name}：{} の行が値を持っています（旧バージョンを残さずにバージョンを上げてよいのは、値の再現を保証しなかったデコーダだけ）",
                 old.decoder
             );
             return;
@@ -872,7 +872,7 @@ fn check_reread(
             );
             return;
         }
-        // 後の版も外した（M16 段 10。`/3`）なら、今の組で読む
+        // 後のバージョンも外した（M16 段 10。`/3`）なら、現在のセットで読む
         let read = if RETIRED_DECODERS.contains(&now) {
             codecs
                 .decode(
@@ -891,7 +891,7 @@ fn check_reread(
             Ok((back, _)) => {
                 let _ = writeln!(
                     failures,
-                    "{key} {name}：{now}（{} の後の版）で読み直した形が元の値と違う（{want_shape:?} → {:?}）",
+                    "{key} {name}：{now}（{} の後のバージョン）で読み直した形が元の値と違う（{want_shape:?} → {:?}）",
                     old.decoder,
                     back.shape()
                 );
@@ -899,14 +899,14 @@ fn check_reread(
             Err(e) => {
                 let _ = writeln!(
                     failures,
-                    "{key} {name}：{now}（{} の後の版）で読めません: {e}",
+                    "{key} {name}：{now}（{} の後のバージョン）で読めません: {e}",
                     old.decoder
                 );
             }
         }
         return;
     }
-    // 外したデコーダの行（M16 段 10。SUPERSEDED の行は上で照らした）は、今の組で読み直して形だけを照らす（値は今の読み手で読み直した行が凍結する）
+    // 外したデコーダの行（M16 段 10。SUPERSEDED の行は上で照合した）は、現在のセットで読み直して形だけを照合する（値は今のリーダーで読み直した行が凍結する）
     if RETIRED_DECODERS.contains(&old.decoder.as_str()) {
         if codecs.decoder_by_id(&old.decoder).is_some() {
             let _ = writeln!(
@@ -937,7 +937,7 @@ fn check_reread(
             Err(e) => {
                 let _ = writeln!(
                     failures,
-                    "{key} {name}：{} の後の読み手で読めません: {e}",
+                    "{key} {name}：{} の後のリーダーで読めません: {e}",
                     old.decoder
                 );
             }
@@ -950,7 +950,7 @@ fn check_reread(
         Err(e) => {
             let _ = writeln!(
                 failures,
-                "{key} {name}：凍結したときのデコーダ {decoder} で読めません（旧版のデコーダを残す）: {e}"
+                "{key} {name}：凍結したときのデコーダ {decoder} で読めません（旧バージョンのデコーダを残す）: {e}"
             );
             return;
         }
@@ -961,14 +961,14 @@ fn check_reread(
             if &got != want {
                 let _ = writeln!(
                     failures,
-                    "{key} {name}：{decoder} で読み直した値が凍結した値と違う（{want} → {got}）。読む値は変えない（変えるならデコーダの版を上げて旧版を残す）"
+                    "{key} {name}：{decoder} で読み直した値が凍結した値と違う（{want} → {got}）。読む値は変えない（変えるならデコーダのバージョンを上げて旧バージョンを残す）"
                 );
             }
         }
         (Some(_), false) => {
             let _ = writeln!(
                 failures,
-                "{key} {name}：{decoder} は値の再現を約束しないので、読み直した値（value）を凍結できません"
+                "{key} {name}：{decoder} は値の再現を保証しないので、読み直した値（value）を凍結できません"
             );
         }
         (None, true) => {
@@ -1010,7 +1010,7 @@ fn codec_goldens_match_and_are_complete() {
     let codecs = CodecSet::pinned();
     let mut failures = String::new();
     let mut to_append: BTreeMap<String, String> = BTreeMap::new();
-    // エンコーダの ID → 行。今ないエンコーダ（版を上げた旧版）のファイルは照らさない（R2 の版上げ）
+    // エンコーダの ID → 行。今ないエンコーダ（バージョンを上げた旧バージョン）のファイルは照合しない（R2 のバージョンの更新）
     let mut frozen: BTreeMap<String, Vec<Line>> = BTreeMap::new();
     for ((kind, id), (path, text)) in read_dir() {
         if kind == Kind::Enc {
@@ -1068,7 +1068,7 @@ fn codec_goldens_match_and_are_complete() {
             input,
             file,
             decoder: dstamp.codec.clone(),
-            // 値を再現できないデコーダで読み直す行は、値を書かない（形だけを照らす）
+            // 値を再現できないデコーダで読み直す行は、値を書かない（形だけを照合する）
             value: dstamp.reproducible.then(|| dstamp.value_digest.to_hex()),
         };
         match frozen
@@ -1088,11 +1088,11 @@ fn codec_goldens_match_and_are_complete() {
             Some(old) if old.file != line.file => {
                 let _ = writeln!(
                     failures,
-                    "{key} {name}：書いたバイト列が凍結した値と違う（{} → {}）。エンコーダの約束の版を上げる（-enc/N）",
+                    "{key} {name}：書いたバイト列が凍結した値と違う（{} → {}）。エンコーダの規約のバージョンを上げる（-enc/N）",
                     old.file, line.file
                 );
             }
-            // 読み直しは、凍結したときのデコーダ（旧版を含む）で照らす
+            // 読み直しは、凍結したときのデコーダ（旧バージョンを含む）で照合する
             Some(old) => check_reread(&codecs, &key, old, &bytes, &value.shape(), &mut failures),
             None => {
                 let text = String::from_utf8(canonical(&line).unwrap()).unwrap();
@@ -1153,7 +1153,7 @@ fn ogg_template(rate: u32, channels: usize) -> String {
 /// 照合用の C のない CI で、書くバイト列の変化に気づくため）：16 のテンプレート（8 つのレートの族 ×
 /// stereo・uncoupled）と 9 つのレート（X は 96・192 kHz）の stereo・uncoupled、1〜8 チャンネル、品質 −1 と 10、
 /// 26 kHz 以上の衝撃の入力（`bursts`。stereo と uncoupled。aoTuV の M3）、44.1 kHz・品質 0 の衝撃の入力（stereo と
-/// uncoupled。aoTuV の M2。M2 の変更でバイト列が変わることを確かめた行）、26 kHz 以上の stereo の低い品質のだんだん大きく
+/// uncoupled。aoTuV の M2。M2 の変更でバイト列が変わることを確認した行）、26 kHz 以上の stereo の低い品質のだんだん大きく
 /// なるトーン（`swell`。aoTuV の M9 の epeak は point stereo の域でだけ効く）。
 #[test]
 fn ogg_templates_are_covered() {
@@ -1251,9 +1251,9 @@ fn ogg_templates_are_covered() {
     assert_eq!(ogg_template(192_000, 8), "X_uncoupled");
 }
 
-/// 旧版を残さなかったデコーダ（`SUPERSEDED`）の行には、後の版で読み直した値を凍結した `<名前>-dec3` の行が必ずある：
-/// 同じ設定・入力・書いたバイト列で、読み直しのデコーダが後の版、value を持つ。後の版は登録されていて値を再現できるか、
-/// アンカーに移してから外した（`RETIRED_DECODERS`。M16 段 10）もの。外したなら、さらに今の読み手で読み直した値を凍結した
+/// 旧バージョンを残さなかったデコーダ（`SUPERSEDED`）の行には、後のバージョンで読み直した値を凍結した `<名前>-dec3` の行が必ずある：
+/// 同じ設定・入力・書いたバイト列で、読み直しのデコーダが後のバージョン、value を持つ。後のバージョンは登録されていて値を再現できるか、
+/// アンカーに移してから外した（`RETIRED_DECODERS`。M16 段 10）もの。外したなら、さらに今のリーダーで読み直した値を凍結した
 /// `<名前>-kdec1` の行がある（`retired_rows_have_current_rereads`）。
 #[test]
 fn superseded_rows_have_frozen_rereads() {
@@ -1304,8 +1304,8 @@ fn superseded_rows_have_frozen_rereads() {
     assert_eq!(seen, 35);
 }
 
-/// 外したデコーダ（`RETIRED_DECODERS`。M16 段 10）で読み直した書き出しの行には、今の読み手で読み直した値を凍結した
-/// `<名前>-kdec1` の行が必ずある：同じ設定・入力・書いたバイト列で、読み直しのデコーダが今の版、value を持つ。
+/// 外したデコーダ（`RETIRED_DECODERS`。M16 段 10）で読み直した書き出しの行には、今のリーダーで読み直した値を凍結した
+/// `<名前>-kdec1` の行が必ずある：同じ設定・入力・書いたバイト列で、読み直しのデコーダが今のバージョン、value を持つ。
 #[test]
 fn retired_rows_have_current_rereads() {
     let codecs = CodecSet::pinned();
@@ -1707,7 +1707,7 @@ fn decode_examples() -> Vec<(&'static str, FileGen)> {
             43,
         ),
     ));
-    // PSD（自前の書き手で作る形）
+    // PSD（自前のライターで作る形）
     let pb = PsdGen {
         w: 11,
         h: 7,
@@ -1797,7 +1797,7 @@ fn decode_examples() -> Vec<(&'static str, FileGen)> {
         "flac-24.flac",
         "alac-16.m4a",
         "alac-24.m4a",
-        // M16 段 3：自作の MP4 の読み口と ALAC で読む（前の symphonia と同じ値。識別子はそのまま）
+        // M16 段 3：自作の MP4 のリーダーと ALAC で読む（前の symphonia と同じ値。識別子はそのまま）
         "alac-mono.m4a",
         "alac-20.m4a",
         "alac-32.m4a",
@@ -1823,7 +1823,7 @@ fn decode_examples() -> Vec<(&'static str, FileGen)> {
         "aac-lc-ffmpeg.m4a",
         "aac-lc.aac",
         // M16 段 4：AAC は自作の `m4a-aac-kura-dec/1`・`aac-adts-kura-dec/1` で読む（上の 3 つも。前の `…-symphonia-dec/2`
-        // の行は段 9 まで旧版で読み直して照らし、段 10 で外したあとは照らさない）。モノラル・3〜7.1 チャンネル（ffmpeg・afconvert）
+        // の行は段 9 まで旧バージョンで読み直して照合し、段 10 で外したあとは照合しない）。モノラル・3〜7.1 チャンネル（ffmpeg・afconvert）
         "aac-lc-mono.m4a",
         "aac-lc-3ch.m4a",
         "aac-lc-4ch.m4a",
@@ -1838,8 +1838,8 @@ fn decode_examples() -> Vec<(&'static str, FileGen)> {
     }
     // 段 9：アンカー（anchor-kura-dec/1）。画素の形式・ICC・向き 6 の EXIF・テキスト・スライス・格子・ピボット、
     // フレームの列（パレット・16 ビット）、音声（拡張形式・ループ点・マーカー・タグ・NaN と ±∞）。
-    // `FileGen::Anchor` はその場の書き手で書いて読み直す（`write_verified`）ので、ここの値は作り方の値のダイジェストと必ず
-    // 同じで、守るのは値の作り方だけ（書き手と読み手をそろえて変えても動かない）。決まったバイト列から読めることは、同じ形を
+    // `FileGen::Anchor` はその場のライターで書いて読み直す（`write_verified`）ので、ここの値は作り方の値のダイジェストと必ず
+    // 同じで、守るのは値の作り方だけ（ライターとリーダーをそろえて変えても動かない）。決まったバイト列から読めることは、同じ形を
     // 凍結したアンカー（fixtures/anchor-v1-*。tests/anchor.rs の frozen_v1_anchors_still_read）で守る。
     let anchor = |input: InputGen| FileGen::Anchor { input };
     let rich = MetaGen {
@@ -2010,7 +2010,7 @@ fn decoder_goldens_match_and_are_complete() {
     let bless = std::env::var("KURA_BLESS").is_ok_and(|v| v == "1");
     let codecs = CodecSet::pinned();
     let mut failures = String::new();
-    // デコーダの ID → 行。凍結した行は、その ID のデコーダ（今の版か旧版）で読み、照らす
+    // デコーダの ID → 行。凍結した行は、その ID のデコーダ（今のバージョンか旧バージョン）で読み、照合する
     let mut frozen: BTreeMap<String, Vec<DecodeLine>> = BTreeMap::new();
     for ((kind, id), (path, text)) in read_dir() {
         if kind != Kind::Dec {
@@ -2019,14 +2019,14 @@ fn decoder_goldens_match_and_are_complete() {
         let lines: Vec<DecodeLine> = parse(&path, &text);
         check_unique(&id, lines.iter().map(|l| l.name.as_str()), &mut failures);
         if RETIRED_DECODERS.contains(&id.as_str()) {
-            // アンカーに移してから外したデコーダ（M16 段 10）：照らさない（同じ例は今の読み手のファイルが凍結する）
+            // アンカーに移してから外したデコーダ（M16 段 10）：照合しない（同じ例は今のリーダーのファイルが凍結する）
             if codecs.decoder_by_id(&id).is_some() {
                 let _ = writeln!(failures, "{id}：外したはずのデコーダです");
             }
         } else if codecs.decoder_by_id(&id).is_none() {
             let _ = writeln!(
                 failures,
-                "{id}：デコーダがありません。読む値を変えるときは、旧版のデコーダを残す（docs/editing.md §9.1）"
+                "{id}：デコーダがありません。読む値を変えるときは、旧バージョンのデコーダを残す（docs/editing.md §9.1）"
             );
         } else {
             for l in &lines {
@@ -2036,7 +2036,7 @@ fn decoder_goldens_match_and_are_complete() {
                     Ok(v) => {
                         let _ = writeln!(
                             failures,
-                            "{id} {}：読み取りの値が凍結した値と違う（{} → {v}）。読む値は変えない（変えるならデコーダの版を上げて旧版を残す）",
+                            "{id} {}：読み取りの値が凍結した値と違う（{} → {v}）。読む値は変えない（変えるならデコーダのバージョンを上げて旧バージョンを残す）",
                             l.name, l.value
                         );
                     }
@@ -2083,7 +2083,7 @@ fn decoder_goldens_match_and_are_complete() {
                     "{key} {name}：凍結した作り方と違います（例は変えずに新しい名前で足す）"
                 );
             }
-            // 値は、凍結した行を読むところで照らした
+            // 値は、凍結した行を読むところで照合した
             Some(_) => {}
             None => {
                 let text = String::from_utf8(canonical(&line).unwrap()).unwrap();

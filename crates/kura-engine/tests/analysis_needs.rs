@@ -1,8 +1,8 @@
-//! 操作が解析を申告する口（docs/editing.md §11.2）と、解析の版の契約。試験用の操作・解析を登録したエンジンで確かめる。
+//! 操作が解析を申告する API（docs/editing.md §11.2）と、解析のバージョンの契約。試験用の操作・解析を登録したエンジンで確認する。
 //!
-//! 試験用の解析 `test.count`（音声のフレーム数を数える）：v1 はフレーム数、v2 はその 2 倍（結果を変えたので版を上げた。
-//! v1 は旧版の操作が申告しているので legacy に残す）。
-//! 試験用の操作 `test.uses`（解析の値を音声の先頭の標本に書く）：v1 は `test.count` v1、v2 は v2 を申告する。
+//! 試験用の解析 `test.count`（音声のフレーム数を数える）：v1 はフレーム数、v2 はその 2 倍（結果を変えたのでバージョンを上げた。
+//! v1 は旧バージョンの操作が申告しているので legacy に残す）。
+//! 試験用の操作 `test.uses`（解析の値を音声の先頭のサンプルに書く）：v1 は `test.count` v1、v2 は v2 を申告する。
 
 // テストの補助関数は #[test] の外にあるので、テストと同じく unwrap などを許す（clippy.toml の allow-*-in-tests が届かない）
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -95,7 +95,7 @@ fn same_shape(inputs: &[Shape]) -> Result<Inferred, Issues> {
     })
 }
 
-/// 音声の先頭の標本を `x` にする。
+/// 音声の先頭のサンプルを `x` にする。
 fn write_first(input: &Value, x: u64) -> Result<Applied, EngineError> {
     let Value::Audio(a) = input else {
         return Err(EngineError::Internal("音声ではない".into()));
@@ -167,13 +167,13 @@ macro_rules! user {
 }
 user!(UsesV1, "test.uses", 1, CountV1, declare: &[("test.count", 1)], ask: true, use_it: true);
 user!(UsesV2, "test.uses", 2, CountV2, declare: &[("test.count", 2)], ask: true, use_it: true);
-// NEEDS にない（ID, 版）を needs が返す
+// NEEDS にない（ID, バージョン）を needs が返す
 user!(Undeclared, "test.undeclared", 1, CountV2, declare: &[("test.count", 1)], ask: true, use_it: false);
 // 申告せずに使う
 user!(Sneaky, "test.sneaky", 1, CountV1, declare: &[], ask: false, use_it: true);
 // NEEDS にはあるが needs が返さないのに使う（needs と apply の食い違い）
 user!(Mismatch, "test.mismatch", 1, CountV1, declare: &[("test.count", 1)], ask: false, use_it: true);
-// 登録されていない版を申告する
+// 登録されていないバージョンを申告する
 user!(Missing, "test.missing", 1, CountV1, declare: &[("test.count", 3)], ask: false, use_it: false);
 
 /// フレームに持ち上げる操作は申告できない。
@@ -289,7 +289,7 @@ impl Solver for Recording {
     }
 }
 
-/// 申告した解析は描く前に解かれ、操作はその値を使う。旧版の操作は旧版の解析で描かれる（解析の legacy）。
+/// 申告した解析は描く前に解かれ、操作はその値を使う。旧バージョンの操作は旧バージョンの解析で描かれる（解析の legacy）。
 #[test]
 fn declared_analyses_are_solved_first_and_versions_are_kept() {
     let engine = engine();
@@ -300,14 +300,14 @@ fn declared_analyses_are_solved_first_and_versions_are_kept() {
     let seen = rec.seen.into_inner().unwrap();
     assert_eq!(seen.len(), 1);
     assert_eq!((seen[0].1.id, seen[0].1.v), ("test.count", 2));
-    // 旧版の操作は、申告した旧版の解析（v1）の値で描く
+    // 旧バージョンの操作は、申告した旧バージョンの解析（v1）の値で描く
     let out = render(&engine, &doc("test.uses", 1), &v, &Solve).unwrap();
     assert_eq!(first(&out), 50.0);
     // 計画に申告が載る
     let g = doc("test.uses", 2);
     let plan = engine.compile(&g, &shapes(&v)).unwrap();
     assert_eq!(plan.node_needs(g.nodes[0].id).unwrap().len(), 1);
-    // エンジンの解析の口でも同じ値
+    // エンジンの解析の API でも同じ値
     let a = engine
         .analyze_dyn(&AnalysisRequest::new("test.count"), &v, &NoMonitor)
         .unwrap();
@@ -330,7 +330,7 @@ fn disabled_nodes_do_not_solve() {
     assert!(plan.node_needs(g.nodes[0].id).unwrap().is_empty());
 }
 
-/// 申告の誤り：NEEDS にない申告は計画で断る。申告せずに使う・needs と食い違うのは内部の誤り。
+/// 申告の誤り：NEEDS にない申告は計画で拒否する。申告せずに使う・needs と食い違うのは内部エラー。
 #[test]
 fn wrong_declarations_are_caught() {
     let engine = engine();
@@ -351,8 +351,8 @@ fn wrong_declarations_are_caught() {
     }
 }
 
-/// 登録：持ち上げる操作は申告できない。申告した（ID, 版）が登録されていなければエンジンを作れない
-/// （表示だけの解析として実装を消した版も、申告されていれば作れない）。
+/// 登録：持ち上げる操作は申告できない。申告した（ID, バージョン）が登録されていなければエンジンを作れない
+/// （表示だけの解析として実装を消したバージョンも、申告されていれば作れない）。
 #[test]
 fn registration_checks_declarations() {
     assert!(Registry::empty().add_current::<Lifted>().is_err());
@@ -366,13 +366,13 @@ fn registration_checks_declarations() {
     dropped.add_current::<CountV2>().unwrap();
     dropped.add_dropped("test.count", 1).unwrap();
     assert!(Engine::with_registries(r, dropped, Limits::default()).is_err());
-    // 実装のある版を dropped にはできない
+    // 実装のあるバージョンを dropped にはできない
     let mut a = analyses();
     assert!(a.add_dropped("test.count", 1).is_err());
     assert!(a.add_legacy::<CountV1>().is_err());
 }
 
-/// 操作を直接呼ぶ（実行器を通さない）ときは、その場で同じ関数で解き、同じ値には覚えた結果を使う。別の値は解き直す。
+/// 操作を直接呼ぶ（実行器を通さない）ときは、その場で同じ関数で解き、同じ値には保持した結果を使う。別の値は解き直す。
 #[test]
 fn direct_calls_solve_in_place_and_reuse() {
     let engine = engine();
@@ -402,7 +402,7 @@ fn direct_calls_solve_in_place_and_reuse() {
     let out = op.apply(params.as_ref(), &[&longer], &mut cx).unwrap();
     assert_eq!(first(&out.value), 140.0);
     assert_eq!(cx.analyses_solved_in_place(), 2);
-    // 申告していない操作から呼ぶと内部の誤り
+    // 申告していない操作から呼ぶと内部エラー
     let mut cx = ApplyCx::new(&NoMonitor, &limits, 0, 1);
     assert!(matches!(
         cx.analysis::<CountV1>(0, &v, &NoParams {}),

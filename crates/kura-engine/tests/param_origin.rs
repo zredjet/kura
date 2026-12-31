@@ -1,7 +1,7 @@
-//! E53（docs/editing.md §7.2・§17）：引数の記述の印（`ParamSpec.origin`・`binds`）の付け忘れを機械で見張る。
+//! E53（docs/editing.md §7.2・§17）：引数の記述のフラグ（`ParamSpec.origin`・`binds`）の付け忘れを機械で監視する。
 //!
-//! 登録表のすべての版（旧版・退役した版を含む）の記述について、引数の種類から決まる印と、結び付けられる出どころと
-//! 引数の種類の組（レシピの結び付けの表。M14 段 1 の設計 §3.2）を確かめる。結び付けを置く引数は下の表に 1 行ずつ書く。
+//! 登録表のすべてのバージョン（旧バージョン・退役したバージョンを含む）の記述について、引数の種類から決まるフラグと、結び付けられる出どころと
+//! 引数の種類の組（レシピの結び付けの表。M14 段 1 の設計 §3.2）を確認する。結び付けを置く引数は下の表に 1 行ずつ書く。
 
 // テストの補助関数は #[test] の外にあるので、テストと同じく unwrap などを許す（clippy.toml の allow-*-in-tests が届かない）
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -30,7 +30,7 @@ const BOUND: &[(&str, &str, &[BindKind])] = &[
     ("sprite.split_grid", "grid", &[BindKind::Grid]),
 ];
 
-/// 引数の種類から決まる印（None は「Ratio でなければよい」）。
+/// 引数の種類から決まるフラグ（None は「Ratio でなければよい」）。
 fn expected_origin(op: &str, spec: &ParamSpec) -> Option<Origin> {
     match spec.kind {
         ParamKind::Rect
@@ -49,7 +49,7 @@ fn expected_origin(op: &str, spec: &ParamSpec) -> Option<Origin> {
         ParamKind::Point if FREE_POINTS.contains(&(op, spec.key)) => Some(Origin::Free),
         ParamKind::Point => Some(Origin::Source),
         ParamKind::Length | ParamKind::Margin | ParamKind::CanvasLength => Some(Origin::Ratio),
-        // 値の高さ・曲線の点（0〜1 の値どうしの写し）・ミキサーの行（%）・正規化 4 隅（M24 段 1）・正規化ワープ格子（M24 段 2）・
+        // 値の高さ・曲線の点（0〜1 の値どうしの写像）・ミキサーの行（%）・正規化 4 隅（M24 段 1）・正規化ワープ格子（M24 段 2）・
         // 文字組版／ベクター塗り・縁取り・可変軸（M25 段 1）は元画像の画素座標でない
         ParamKind::Levels
         | ParamKind::Curve
@@ -143,7 +143,7 @@ fn param_origins_and_binds_follow_the_kinds() {
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
-/// 印の確かめ自体が働くこと：種類ごとの決まりの表を、手で作った記述に当てる。
+/// フラグの確認自体が働くこと：種類ごとの規則の表を、手動で作った記述に適用する。
 #[test]
 fn the_rules_catch_missing_marks() {
     use kura_engine::op::spec;

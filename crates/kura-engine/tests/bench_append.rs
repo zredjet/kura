@@ -1,8 +1,8 @@
 //! 段 10 の差分の経路のベンチ（NFR-12。docs/editing.md §16）。ふだんは回さない：
 //! `cargo test --release -p kura-engine --test suite bench_append:: -- --ignored --nocapture --test-threads=1`
 //!
-//! 測るのは、セッションに筆 1 本（500 点）を足してから、差分の計画（`Engine::compile_snapshot`）とキャッシュの描画
-//! （`Engine::render_cached`。差分の適用・ダイジェストなし）が終わるまで。セッションの手（commit）は別に測る。エンコード・
+//! 測るのは、セッションにストローク 1 本（500 点）を足してから、差分の計画（`Engine::compile_snapshot`）とキャッシュの描画
+//! （`Engine::render_cached`。差分の適用・ダイジェストなし）が終わるまで。セッションの編集操作（commit）は別に測る。エンコード・
 //! 変わったタイルの一覧・IPC は含めない。3 スレッドと 16 スレッドのプールで回す。
 
 #![allow(
@@ -50,7 +50,7 @@ fn flat(side: u32) -> Value {
     .unwrap()
 }
 
-/// 既にある筆（50 点・1 歩 ±12px）。5 万本でもノードの手間の上限（`MAX_PAINT_WORK`）に収まるよう、大きさは 4px。
+/// 既にあるブラシ（50 点・1 歩 ±12px）。5 万本でもノードの計算コストの上限（`MAX_PAINT_WORK`）に収まるよう、大きさは 4px。
 fn prior(n: usize, side: u32) -> Vec<J> {
     (0..n)
         .map(|i| {
@@ -60,7 +60,7 @@ fn prior(n: usize, side: u32) -> Vec<J> {
         .collect()
 }
 
-/// 足す筆 1 本（500 点・1 歩 ±12px）。
+/// 足すストローク 1 本（500 点・1 歩 ±12px）。
 fn stroke(seed: u64, size: u8, side: u32) -> J {
     let pts = walk_stroke(seed, 500, side, side, 12);
     serde_json::to_value(pen(
@@ -120,7 +120,7 @@ impl Editor {
             .render_cached(&plan, &inputs, &mut cache, &opts(paint), &NoMonitor)
             .unwrap();
         eprintln!(
-            "  開いて最初の計画 {compile_ms:.1} ms・最初の描画 {:.1} ms（計画の手間 {}）",
+            "  開いて最初の計画 {compile_ms:.1} ms・最初の描画 {:.1} ms（計画の計算コスト {}）",
             ms(t.elapsed().as_nanos()),
             plan.cost()
         );
@@ -135,7 +135,7 @@ impl Editor {
         }
     }
 
-    /// 1 手を確定し、差分の計画とキャッシュの描画をする（セッションの手・差分の計画・計画＋描画の時間と、差分の適用で
+    /// 1 操作を確定し、差分の計画とキャッシュの描画をする（セッションの編集操作・差分の計画・計画＋描画の時間と、差分の適用で
     /// 描いたノードの数を返す）。
     fn step(&mut self, items: Vec<J>) -> (u128, u128, u128, u64) {
         let t = Instant::now();
@@ -174,7 +174,7 @@ impl Editor {
         (commit, compile, engine, appended)
     }
 
-    /// 取り消して、取り消した文書の計画と描画にする（測らない。前の値はキャッシュに当たる）。
+    /// 取り消して、取り消した文書の計画と描画にする（測らない。前の値はキャッシュにヒットする）。
     fn undo(&mut self) {
         self.session.undo().unwrap();
         let plan = self
@@ -195,7 +195,7 @@ impl Editor {
         self.plan = plan;
     }
 
-    /// 今の文書をキャッシュなしで全体を描いたものと、エディタの経路の値が同じか（ダイジェストで照らす）。
+    /// 今の文書をキャッシュなしで全体を描いたものと、エディタの経路の値が同じか（ダイジェストで照合する）。
     fn check(&mut self) {
         let snap = self.session.current().clone();
         let plan = self.engine.compile(&snap.to_graph(), &self.shapes).unwrap();
@@ -238,7 +238,7 @@ fn opts(focus: NodeId) -> RenderOptions {
     }
 }
 
-/// 筆の文書（切り抜き → 描画 → 後ろの操作）。後ろの操作がなければ描画が鎖の最後。
+/// ブラシの文書（切り抜き → 描画 → 後ろの操作）。後ろの操作がなければ描画がチェーンの最後。
 fn paint_doc(prior: &[J], tail: Option<(&str, J)>) -> (Graph, NodeId) {
     let mut g = Graph::new_single();
     let paint = g
@@ -255,7 +255,7 @@ fn run(label: &str, ed: &mut Editor, pool: &rayon::ThreadPool, make: &dyn Fn(usi
     run_with(label, ed, pool, make, false);
 }
 
-/// 測る（`reset` なら、1 手ごとに取り消して同じ文書に足す。手間の上限に届かないように）。
+/// 測る（`reset` なら、1 操作ごとに取り消して同じ文書に足す。計算コストの上限に届かないように）。
 fn run_with(
     label: &str,
     ed: &mut Editor,
@@ -279,14 +279,14 @@ fn run_with(
         }
     }
     eprintln!(
-        "  {label}：エンジンの中（差分の計画＋描画）{}／うち差分の計画 {}／セッションの手 {}（差分の適用 {appended}/{SAMPLES}）",
+        "  {label}：エンジンの中（差分の計画＋描画）{}／うち差分の計画 {}／セッションの編集操作 {}（差分の適用 {appended}/{SAMPLES}）",
         summary(engines),
         summary(compiles),
         summary(commits)
     );
 }
 
-/// NFR-12：4096² に 0・999・5 万本を描いたあと、500 点の筆 1 本（大きさ 1・8・32・64）を足す。
+/// NFR-12：4096² に 0・999・5 万本を描いたあと、500 点のストローク 1 本（大きさ 1・8・32・64）を足す。
 #[test]
 #[ignore]
 fn bench_append_stroke() {
@@ -295,7 +295,7 @@ fn bench_append_stroke() {
         let before = prior(n, SIDE);
         let (g, paint) = paint_doc(&before, None);
         eprintln!(
-            "筆 {n} 本の文書（{} KB）",
+            "ブラシ {n} 本の文書（{} KB）",
             g.to_canonical_json().unwrap().len() / 1024
         );
         for threads in [3usize, 16] {
@@ -303,7 +303,7 @@ fn bench_append_stroke() {
             let mut ed = pool.install(|| Editor::open(&g, canvas.clone(), paint));
             for size in [1u8, 8, 32, 64] {
                 run(
-                    &format!("{threads} スレッド・筆 {size}px"),
+                    &format!("{threads} スレッド・ブラシ {size}px"),
                     &mut ed,
                     &pool,
                     &|i| vec![stroke(7_000 + i as u64 * 31 + u64::from(size), size, SIDE)],
@@ -316,7 +316,7 @@ fn bench_append_stroke() {
     }
 }
 
-/// 筆のあとに最近傍の 4 倍の拡大が続く文書（下流は全体を描き直す。範囲の描画は 10b）。描画は 1024²（出力 4096²）と 2048²。
+/// ブラシのあとに最近傍の 4 倍の拡大が続く文書（下流は全体を描き直す。範囲の描画は 10b）。描画は 1024²（出力 4096²）と 2048²。
 #[test]
 #[ignore]
 fn bench_append_stroke_then_nearest4() {
@@ -328,13 +328,16 @@ fn bench_append_stroke_then_nearest4() {
             json!({ "width": { "scale": { "num": 4, "den": 1 } }, "height": "auto", "filter": "nearest" }),
         );
         let (g, paint) = paint_doc(&before, Some(tail));
-        eprintln!("{side}² に筆 999 本 → 最近傍 ×4（出力 {}²）", side * 4);
+        eprintln!(
+            "{side}² にストローク 999 本 → 最近傍 ×4（出力 {}²）",
+            side * 4
+        );
         for threads in [3usize, 16] {
             let pool = pool(threads);
             let mut ed = pool.install(|| Editor::open(&g, canvas.clone(), paint));
             for size in [8u8, 32] {
                 run(
-                    &format!("{threads} スレッド・筆 {size}px"),
+                    &format!("{threads} スレッド・ブラシ {size}px"),
                     &mut ed,
                     &pool,
                     &|i| vec![stroke(9_000 + i as u64 * 17 + u64::from(size), size, side)],
@@ -345,15 +348,15 @@ fn bench_append_stroke_then_nearest4() {
     }
 }
 
-/// 塗りつぶし（全面、4096²）を差分で足す：単色の画像（筆 0 本）に許容差 0 で、筆 999 本の上に許容差 255 で、4 連結の
-/// つながった全面と、画像全体の同じ色。1 手ごとに取り消して同じ文書に足す（手間の上限に届かないように）。
+/// 塗りつぶし（全面、4096²）を差分で足す：単色の画像（ストローク 0 本）に許容差 0 で、ストローク 999 本の上に許容差 255 で、4 連結の
+/// つながった全面と、画像全体の同じ色。1 操作ごとに取り消して同じ文書に足す（計算コストの上限に届かないように）。
 #[test]
 #[ignore]
 fn bench_append_full_fill() {
     let canvas = flat(SIDE);
     for (n, tolerance) in [(0usize, 0u8), (999, 255)] {
         let (g, paint) = paint_doc(&prior(n, SIDE), None);
-        eprintln!("4096² に筆 {n} 本・許容差 {tolerance} の全面の塗りつぶし");
+        eprintln!("4096² にブラシ {n} 本・許容差 {tolerance} の全面の塗りつぶし");
         for threads in [3usize, 16] {
             let pool = pool(threads);
             let mut ed = pool.install(|| Editor::open(&g, canvas.clone(), paint));
@@ -389,8 +392,8 @@ fn bench_append_full_fill() {
     }
 }
 
-/// 取り消し（5 万本の文書で筆 1 本を足してから取り消す）の差分の計画：前の計画が最新の 1 つだけのとき（描画のノードは中身が
-/// 変わったので全体を読み直す）と、取り消した先の版の計画を渡したとき（すべてのノードを共有する）。
+/// 取り消し（5 万本の文書でストローク 1 本を足してから取り消す）の差分の計画：前の計画が最新の 1 つだけのとき（描画のノードは内容が
+/// 変わったので全体を読み直す）と、取り消した先のバージョンの計画を渡したとき（すべてのノードを共有する）。
 #[test]
 #[ignore]
 fn bench_undo_plan() {
@@ -419,7 +422,7 @@ fn bench_undo_plan() {
         ed.plan = b;
     }
     eprintln!(
-        "5 万本の取り消しの差分の計画：最新の計画だけ {}／取り消した先の版の計画 {}",
+        "5 万本の取り消しの差分の計画：最新の計画だけ {}／取り消した先のバージョンの計画 {}",
         summary(latest),
         summary(kept)
     );

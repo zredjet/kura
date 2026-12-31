@@ -22,7 +22,7 @@ pub struct PlayReport {
     /// ユニットの最初のスロットか（ユニットの再生回数はそのときだけ増やす）。
     pub unit_start: bool,
     pub playlist_id: Option<i64>,
-    /// 実際に再生・表示した時間（シークで飛ばした分は含まない）。
+    /// 実際に再生・表示した時間（シークで飛ばした部分は含まない）。
     pub played_ms: i64,
     /// 最後まで再生・表示したか。
     pub completed: bool,

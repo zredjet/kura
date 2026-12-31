@@ -1,31 +1,31 @@
 //! 一括加工のジョブ（`JobKind::Batch`。M14 段 4。docs/editing.md §4.3・§14「一括加工」、docs/data-model.md §4「一括加工（M14）」、
 //! ADR-190・192・193）。
 //!
-//! 1 本のジョブで、選んだアイテムに 1 つのレシピを 1 件ずつ当てる。対象と結果は `batch_items` の行（積むのと同じトランザクションで
+//! 1 本のジョブで、選んだアイテムに 1 つのレシピを 1 件ずつ適用する。対象と結果は `batch_items` の行（投入するのと同じトランザクションで
 //! pending の行を入れる）。1 件の流れ：
-//! 1. 飛ばす（働き手に渡す前に。行は `skipped` とその理由）：ゴミ箱にある、エディタで開いている、前の保存が終わっていない、上書きで
+//! 1. スキップする（ワーカーに渡す前に。行は `skipped` とその理由）：ゴミ箱にある、エディタで開いている、前の保存が終わっていない、上書きで
 //!    保存していない下書きがある（`includeDrafts` が偽のとき）、画像・音声でない。前回 OS のデコーダで読んでいる途中で落ちた行
 //!    （`decoding = 1`）は、同じファイルで落ち続けないよう `failed`（`Crashed`）にする。
-//! 2. 継ぎ足し：頭の文書（版がなければ空の文書）にレシピをつなぎ、素材の設定（格子・ピボット・試聴のループ・コマの時間）と秒で
+//! 2. 末尾に連結し：ヘッドの文書（バージョンがなければ空の文書）にレシピをつなぎ、素材の設定（格子・ピボット・試聴のループ・コマの時間）と秒で
 //!    結び付ける（`Engine::instantiate`。一括のプールで。結び付けがあるときだけ、保存と同じ読み方で入力の形を読む。MP3・AAC の
-//!    終わりからの秒は流して数えた長さで）。値がない・当てられない手は `skipped`。土台は処理するときの頭（ADR-190 (9)）。
-//! 3. 準備（k 本の働き手。k は一括のプールのスレッドの数）：`Saver::prepare_graph`（文書は DB に置かず、部品はトランザクション 2 で
-//!    置く）。1 件の場 [`BatchUnit`]：止める指示はジョブの、読む前の印は行の `decoding`、版の持ち主は空（`batch_items.version_id`
-//!    で引く。ADR-192 (1)）、書きかけの印は `{ジョブ}-{順}`、ファイルの同期は fsync（`Durability::sync_file`）。書き手のない形式
+//!    終わりからの秒はストリーミングで数えた長さで）。値がない・適用できない編集操作は `skipped`。土台は処理するときのヘッド（ADR-190 (9)）。
+//! 3. 準備（k 本のワーカー。k は一括のプールのスレッドの数）：`Saver::prepare_graph`（文書は DB に置かず、部品はトランザクション 2 で
+//!    置く）。1 件の実行コンテキスト [`BatchUnit`]：止める指示はジョブの、読む前のフラグは行の `decoding`、バージョンの持ち主は空（`batch_items.version_id`
+//!    で引く。ADR-192 (1)）、書きかけのフラグは `{ジョブ}-{順}`、ファイルの同期は fsync（`Durability::sync_file`）。ライターのない形式
 //!    （SVG・aseprite・ffmpeg のない MP3 など）は上書きなら `skipped`、別名では代わりの形式（画像は PNG、音声は Ogg Vorbis か WAV）
 //!    で書く（元を読めないときは替えずに `failed`）。準備の途中の土台の競合は 1 回だけ読み直してやり直す。
 //! 4. コミット（ジョブのスレッドで直列、まとまりごと）：書き終えた [`GROUP_ITEMS`] 件か [`GROUP_TIME`] がたまったら、区切りの同期
 //!    （`Durability::barrier`。macOS では F_FULLFSYNC）を 1 回取ってから、1 件ずつ `Saver::commit` する。記録（`Record`）が同じ
-//!    トランザクションで行を `saved`・`unchanged` にし、版・別名で作ったアイテム・土台・時刻を書く（版と行が同じトランザクション
-//!    なので、落ちても二重にも抜けにもならない）。同じ中身のアイテムがあれば `existing`（上書きで別のアイテムの今と同じも）。
-//!    土台の競合は 1 回だけ頭を読み直して
-//!    やり直し、だめなら `skipped`（Conflict）。ほかの誤りは `failed`。まとまりごとに、後のジョブ（サムネイル・解析・プロキシ）を積む。
+//!    トランザクションで行を `saved`・`unchanged` にし、バージョン・別名で作ったアイテム・土台・時刻を書く（バージョンと行が同じトランザクション
+//!    なので、落ちても二重にも抜けにもならない）。同じ内容のアイテムがあれば `existing`（上書きで別のアイテムの今と同じも）。
+//!    土台の競合は 1 回だけヘッドを読み直して
+//!    やり直し、だめなら `skipped`（Conflict）。ほかのエラーは `failed`。まとまりごとに、後のジョブ（サムネイル・解析・プロキシ）を投入する。
 //!
-//! 止め方：一時停止・譲るは新しく渡さず、書き終えた分をコミットしてから止まる（準備中のものは落とし、行は pending のまま）。中止は
-//! 見たときにすぐ残りの pending の行を `canceled` にし、書き終えた分も落とす（済んだ分は残す。開き直して canceled の行があれば
+//! 止め方：一時停止・譲るは新しく渡さず、書き終えたものをコミットしてから止まる（準備中のものは落とし、行は pending のまま）。中止は
+//! 見たときにすぐ残りの pending の行を `canceled` にし、書き終えたものも落とす（済んだものは残す。開き直して canceled の行があれば
 //! 中止で終える）。指示は回ごとに読み直し、中止＞一時停止＞譲る（ADR-194）。強制終了は、開く順の staging の掃除と予告の
 //! 照合のあと、pending の行から続ける。区切りの同期をまとまりのコミットの前に取るので、電源断で DB の最後のコミットを失っても
-//! 「DB にないファイル」が残るだけで、DB が永続になっていない中身を指すことはない（失った行は pending に戻ってやり直す）。
+//! 「DB にないファイル」が残るだけで、DB が永続になっていない内容を指すことはない（失った行は pending に戻ってやり直す）。
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
@@ -237,7 +237,7 @@ pub use precheck::{Precheck, PrecheckCx, precheck, precheck_merge};
 pub use results::{BatchAction, BatchResult, BatchRow, result, rows};
 pub use undo::start_undo;
 
-/// ジョブの入力の形の版（v1 は既存互換、v2 は `mlInputs` / `preSteps` 付きレシピ。M32a）。
+/// ジョブの入力の形のバージョン（v1 は既存互換、v2 は `mlInputs` / `preSteps` 付きレシピ。M32a）。
 const INPUT_V: u32 = 1;
 const INPUT_V_EXTENDED: u32 = 2;
 
@@ -246,9 +246,9 @@ fn is_supported_input_v(v: u32) -> bool {
 }
 /// 区切りの同期を取るまとまりの件数（ADR-190 (2) の「数十件ごと」。ADR-193）。
 pub(crate) const GROUP_ITEMS: usize = 32;
-/// 区切りの同期を取るまとまりの時間（件数に届かなくても、書き終えた分をこれだけ待たせない）。
+/// 区切りの同期を取るまとまりの時間（件数に届かなくても、書き終えたものをこれだけ待たせない）。
 pub(crate) const GROUP_TIME: Duration = Duration::from_secs(1);
-/// 別名の名前の型の、アイテムの表示名が入る所。
+/// 別名の名前の型の、アイテムの表示名が入る箇所。
 pub const NAME_PLACEHOLDER: &str = "{名前}";
 /// 別名の名前の型の既定（ADR-190 (9)）。
 pub const DEFAULT_SAVE_AS_NAME: &str = "{名前} のコピー";
@@ -256,27 +256,27 @@ pub const DEFAULT_SAVE_AS_NAME: &str = "{名前} のコピー";
 /// 一括の向き。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BatchMode {
-    /// 上書き（アイテム ID を保ったまま版を足す）。
+    /// 上書き（アイテム ID を保ったままバージョンを足す）。
     Overwrite,
     /// 別名で保存（`name` は名前の型。[`NAME_PLACEHOLDER`] にアイテムの表示名が入る）。
     SaveAs { name: String },
 }
 
-/// 当てるレシピの出どころ（[`BatchRequest::source`]）。
+/// 適用するレシピの出どころ（[`BatchRequest::source`]）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecipeSource {
     /// レシピの表（`edit_recipes`）のレシピ。
     Recipe(i64),
-    /// 一括のジョブを積んだときのレシピの写し（結果のシートの［やり直す］。レシピをあとで直した・消しても、その一括と同じ
-    /// 文書と結び付けで当てる。M14 段 5）。
+    /// 一括のジョブを投入時のレシピのコピー（結果のシートの［やり直す］。レシピをあとで直した・消しても、その一括と同じ
+    /// 文書と結び付けで適用する。M14 段 5）。
     Job(JobId),
 }
 
-/// 一括の頼み（[`start_batch`]・[`precheck::precheck`]）。
+/// 一括の要求（[`start_batch`]・[`precheck::precheck`]）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatchRequest {
     pub source: RecipeSource,
-    /// 当てるアイテム（選んだ順。重なりは前のものだけ残す）。
+    /// 適用するアイテム（選んだ順。重なりは前のものだけ残す）。
     pub items: Vec<i64>,
     pub mode: BatchMode,
     /// 上書きで、保存していない下書きのあるアイテムも含める（初めは外す。ADR-190 (8)）。
@@ -287,7 +287,7 @@ pub struct BatchRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct BatchInput {
     v: u32,
-    /// 当てるレシピの写し（元に戻す一括は持たない）。
+    /// 適用するレシピのコピー（元に戻す一括は持たない）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recipe: Option<RecipeInput>,
     mode: ModeInput,
@@ -295,7 +295,7 @@ pub(crate) struct BatchInput {
     include_drafts: bool,
 }
 
-/// 積んだときのレシピの写し（文書の根と結び付け。レシピを消す・直しても、動いている一括はこれを使う）。
+/// 投入時のレシピのコピー（文書のルートと結び付け。レシピを消す・修正しても、動いている一括はこれを使う）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RecipeInput {
@@ -321,11 +321,11 @@ enum ModeInput {
     SaveAs {
         name: String,
     },
-    /// 一括の［元に戻す…］（M14 段 5。[`undo`]）：一括 `of` の前の版へ戻す（上書き）、作ったアイテムをゴミ箱へ（別名・N → 1）。
+    /// 一括の［元に戻す…］（M14 段 5。[`undo`]）：一括 `of` の前のバージョンへ戻す（上書き）、作ったアイテムをゴミ箱へ（別名・N → 1）。
     Undo {
         of: JobId,
         save_as: bool,
-        /// 元の一括が N → 1（作ったアイテムは版を持たない。M14 段 6）。
+        /// 元の一括が N → 1（作ったアイテムはバージョンを持たない。M14 段 6）。
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         merge: bool,
     },
@@ -336,29 +336,29 @@ enum ModeInput {
     },
 }
 
-/// 出どころから読んだレシピ（積む・事前チェックが使う）。
+/// 出どころから読んだレシピ（投入する・事前チェックが使う）。
 pub(crate) struct Resolved {
     pub(crate) recipe: Recipe,
-    /// 文書の根。
+    /// 文書のルート。
     pub(crate) doc: Digest,
-    /// 今の版でない操作のノードの印（docs/editing.md §8.4）。
+    /// 今のバージョンでない操作のノードのフラグ（docs/editing.md §8.4）。
     pub(crate) notes: Vec<kura_engine::recipe::RecipeNote>,
-    /// 積むトランザクションの中で照らすもの。
+    /// 投入するトランザクションの中で照合するもの。
     recheck: Recheck,
 }
 
-/// 積むトランザクションの中で照らすもの。
+/// 投入するトランザクションの中で照合するもの。
 enum Recheck {
     /// レシピが読んだときから変わっていない（[`recipes::unchanged`]）。
     Recipe {
         id: i64,
         stored: Box<recipes::StoredRecipe>,
     },
-    /// 写しの文書の根がまだある（終わった一括の写しは GC の根でないので、レシピを消したあとは片付けられうる）。
+    /// コピーの文書のルートがまだある（終わった一括のコピーは GC のルートでないので、レシピを消したあとは片付けられうる）。
     Copy,
 }
 
-/// レシピの出どころを読む：レシピの表なら確かめて写し、一括の写しならその文書と結び付けを読んで確かめる。当てられない理由が
+/// レシピの出どころを読む：レシピの表なら確認してコピーし、一括のコピーならその文書と結び付けを読んで確認する。適用できない理由が
 /// ある・N → 1 のレシピ・元に戻す一括は Invalid、ないものは NotFound。
 pub(crate) fn resolve(db: &Db, runtime: &EngineRuntime, source: RecipeSource) -> Result<Resolved> {
     match source {
@@ -366,12 +366,12 @@ pub(crate) fn resolve(db: &Db, runtime: &EngineRuntime, source: RecipeSource) ->
             let stored = recipes::get(db, runtime, id)?;
             if let Some(why) = &stored.problem {
                 return Err(CoreError::Invalid(format!(
-                    "このレシピは当てられません：{why}"
+                    "このレシピは適用できません：{why}"
                 )));
             }
             if stored.recipe.kind != RecipeKind::Each {
                 return Err(CoreError::Invalid(
-                    "まとめて 1 つにするレシピは、1 件ずつの一括では当てられません".into(),
+                    "まとめて 1 つにするレシピは、1 件ずつの一括処理では適用できません".into(),
                 ));
             }
             let doc = db.read(|c| recipes::doc_root(c, id))?;
@@ -395,7 +395,7 @@ pub(crate) fn resolve(db: &Db, runtime: &EngineRuntime, source: RecipeSource) ->
             let recipe = load_copy(db, &copy)?;
             let notes = runtime
                 .bulk(|e| e.check_recipe(&recipe))
-                .map_err(|e| from_engine("このレシピは当てられません", e))?;
+                .map_err(|e| from_engine("このレシピは適用できません", e))?;
             Ok(Resolved {
                 recipe,
                 doc: copy.doc,
@@ -425,14 +425,14 @@ fn input_of(db: &Db, job: JobId) -> Result<BatchInput> {
     let input: BatchInput = serde_json::from_str(&input_json)?;
     if !is_supported_input_v(input.v) {
         return Err(CoreError::Invalid(format!(
-            "一括のジョブの入力の版 {} を知りません",
+            "一括のジョブの入力のバージョン {} は未対応です",
             input.v
         )));
     }
     Ok(input)
 }
 
-/// 一括の入力のレシピの写しを読む（文書の根から文書を読み、名前と結び付け・ML 入力・事前解析を付ける）。文書の根がもうなければ NotFound。
+/// 一括の入力のレシピのコピーを読む（文書のルートから文書を読み、名前と結び付け・ML 入力・事前解析を付ける）。文書のルートがもうなければ NotFound。
 fn load_copy(db: &Db, copy: &RecipeInput) -> Result<Recipe> {
     let doc = copy.doc;
     let doc_id = db
@@ -452,7 +452,7 @@ fn load_copy(db: &Db, copy: &RecipeInput) -> Result<Recipe> {
     })
 }
 
-/// 頼みの対象（選んだ順。重なりは前のものだけ残す）。
+/// 要求の対象（選んだ順。重なりは前のものだけ残す）。
 pub(crate) fn dedup(items: &[i64]) -> Vec<i64> {
     let mut seen = std::collections::BTreeSet::new();
     items
@@ -462,14 +462,14 @@ pub(crate) fn dedup(items: &[i64]) -> Vec<i64> {
         .collect()
 }
 
-/// 一括のジョブを積む。レシピ（`edit_recipes`。［やり直す］は一括のジョブの写し）を確かめて、文書の根と結び付けを入力に写し、
-/// 同じトランザクションで対象の行を選んだ順に入れる（ないアイテムは入れない）。エディタで開いているアイテムは、積んだ時点で
+/// 一括のジョブを投入する。レシピ（`edit_recipes`。［やり直す］は一括のジョブのコピー）を確認して、文書のルートと結び付けを入力にコピーし、
+/// 同じトランザクションで対象の行を選んだ順に入れる（ないアイテムは入れない）。エディタで開いているアイテムは、投入時点で
 /// `skipped`（Open）にする（開いている間に保存できるように。あとから開こうとするアイテムは、一括が済むまで開かない：
-/// [`super::save::pending_save`]）。レシピに当てられない理由がある・N → 1 のレシピ・元に戻した一括の写し・対象がない・別名の
-/// 名前の型が空なら Invalid。読んでから積むまでにレシピが差し替え・名前を変える・消すで変わったら Conflict・NotFound（積む
-/// トランザクションの中で照らす。入力の写しが古い結び付けと新しい文書の組にならず、文書の根が片付けられる前に根になる）。写しの
-/// 文書の根が片付けられていれば NotFound。開いているアイテムは、エディタの置き場の錠を持ったまま読んで行を入れる（開く途中の
-/// エディタと重ならない。エディタは置いたあとに確かめ直す。M14 段 4 の検証の直し）。
+/// [`super::save::pending_save`]）。レシピに適用できない理由がある・N → 1 のレシピ・元に戻した一括のコピー・対象がない・別名の
+/// 名前の型が空なら Invalid。読んでから投入するまでにレシピが差し替え・名前を変える・消すで変わったら Conflict・NotFound（投入する
+/// トランザクションの中で照合する。入力のコピーが古い結び付けと新しい文書の組にならず、文書のルートが片付けられる前にルートになる）。コピーの
+/// 文書のルートが片付けられていれば NotFound。開いているアイテムは、エディタのストアのロックを持ったまま読んで行を入れる（開く途中の
+/// エディタと重ならない。エディタは置いたあとに再確認する。M14 段 4 の検証後の修正）。
 pub fn start_batch(
     db: &Db,
     jobs: &JobManager,
@@ -495,7 +495,7 @@ pub fn start_batch(
     };
     let items = dedup(&req.items);
     if items.is_empty() {
-        return Err(CoreError::Invalid("当てるアイテムがありません".into()));
+        return Err(CoreError::Invalid("適用するアイテムがありません".into()));
     }
     let input_v = if recipe.is_v2() {
         INPUT_V_EXTENDED
@@ -522,7 +522,7 @@ pub fn start_batch(
                 Recheck::Recipe { id, stored } => {
                     if !recipes::unchanged(tx, *id, stored, &doc)? {
                         return Err(CoreError::Conflict(
-                            "レシピが変わりました。もう一度当ててください".into(),
+                            "レシピが変わりました。もう一度適用してください".into(),
                         ));
                     }
                 }
@@ -537,7 +537,7 @@ pub fn start_batch(
             }
             if insert_rows(tx, job, &items, open, now)? == 0 {
                 return Err(CoreError::Invalid(
-                    "当てるアイテムがありません（どれもライブラリにありません）".into(),
+                    "適用するアイテムがありません（どれもライブラリにありません）".into(),
                 ));
             }
             Ok(())
@@ -572,7 +572,7 @@ pub(crate) fn insert_rows(
                 item,
                 "skipped",
                 "Open",
-                "エディタで開いているので飛ばしました",
+                "エディタで開いているのでスキップしました",
                 now
             ])?;
         } else {
@@ -592,7 +592,7 @@ pub(crate) fn insert_rows(
 }
 
 /// アイテム `item_id` を待っている（pending の行のある、終わっていない）一括のジョブ（`idx_batch_items_item`）。N → 1 は元を読むだけ
-/// なので数えない（並べている元も開ける・保存できる。読むのはそのときの今の中身で、来歴に読んだ版と中身が残る。M14 段 6 の
+/// なので数えない（並べている元も開ける・保存できる。読むのはそのときの今の内容で、来歴に読んだバージョンと内容が残る。M14 段 6 の
 /// 検証のあとの利用者の決定。ADR-198）。
 pub fn pending_batch(conn: &Connection, item_id: i64) -> Result<Option<JobId>> {
     Ok(conn
@@ -606,7 +606,7 @@ pub fn pending_batch(conn: &Connection, item_id: i64) -> Result<Option<JobId>> {
         .optional()?)
 }
 
-/// 終わっていない（と `since` 以後に失敗・中止した）一括のジョブの入力が指すレシピの文書の根（GC の部品の片付けが残す。
+/// 終わっていない（と `since` 以後に失敗・中止した）一括のジョブの入力が指すレシピの文書のルート（GC の部品の片付けが残す。
 /// `save::gc_roots` が足す）。
 enum HeadRender {
     Ready(Arc<kura_engine::value::Image>, [u8; 32], [u8; 32]),
@@ -627,10 +627,10 @@ pub(crate) fn roots_of_input(input_json: &str) -> Option<Digest> {
 pub struct BatchHandler {
     saver: Saver,
     engine: Arc<EngineServices>,
-    /// GC の時計（あれば、終わったあとに候補があれば GC を積む）。
+    /// GC の時計（あれば、終わったあとに候補があれば GC を投入する）。
     gc: Option<gc::GcClock>,
-    /// 一時停止・譲るで止めた 1 件が残しうる作業用の PCM の鍵（ジョブごと）。待ち・一時停止のまま中止したら捨てる（保存の
-    /// ジョブの M13 段 3 の直しと同じ。開き直したあとは空：残したものは期限・上限・閉じるときに消える。M14 段 4 の検証の直し）。
+    /// 一時停止・譲るで止めた 1 件が残しうる作業用の PCM のキー（ジョブごと）。待ち・一時停止のまま中止したら捨てる（保存の
+    /// ジョブの M13 段 3 の直しと同じ。開き直したあとは空：残したものは期限・上限・閉じるときに消える。M14 段 4 の検証後の修正）。
     kept: Mutex<BTreeMap<JobId, Vec<WorkKey>>>,
     /// テストの強制終了：`(n, fault)` なら n 件コミットしたあとの次のコミットを `fault` で落とし、後始末をせずに失敗で戻る。
     #[cfg(test)]
@@ -641,14 +641,14 @@ pub struct BatchHandler {
     /// テストの割り込み：1 件をコミットする直前に、そのアイテムの ID で呼ぶ（土台の競合・動いている間の一時停止・中止・譲る）。
     #[cfg(test)]
     pub(crate) before_commit: Option<Arc<dyn Fn(i64) + Send + Sync>>,
-    /// テストの割り込み：働き手が飛ばす決まりを見たあと、継ぎ足す前に、そのアイテムの ID で呼ぶ（panic する 1 件・準備の途中で
+    /// テストの割り込み：ワーカーがスキップする規則を見たあと、末尾に連結する前に、そのアイテムの ID で呼ぶ（panic する 1 件・準備の途中で
     /// ゴミ箱に入れる）。
     #[cfg(test)]
     pub(crate) before_prepare: Option<Arc<dyn Fn(i64) + Send + Sync>>,
 }
 
 impl BatchHandler {
-    /// このライブラリのエンジンの部品で当てる。
+    /// このライブラリのエンジンの部品で適用する。
     pub fn new(engine: Arc<EngineServices>) -> Self {
         Self {
             saver: Saver::new(engine.clone()),
@@ -690,13 +690,13 @@ impl BatchHandler {
         }
     }
 
-    /// 終わったあとに、GC の候補（`clock` で数える）があれば GC のジョブを積む。
+    /// 終わったあとに、GC の候補（`clock` で数える）があれば GC のジョブを投入する。
     pub fn with_gc(mut self, clock: gc::GcClock) -> Self {
         self.gc = Some(clock);
         self
     }
 
-    /// ジョブ `job` の前の回が残しうる作業用の PCM の鍵を取り出す。
+    /// ジョブ `job` の前の回が残しうる作業用の PCM のキーを取り出す。
     fn take_kept(&self, job: JobId) -> Vec<WorkKey> {
         self.kept
             .lock()
@@ -705,7 +705,7 @@ impl BatchHandler {
     }
 }
 
-/// 1 件の場（一括の 1 件）。
+/// 1 件の実行コンテキスト（一括の 1 件）。
 struct BatchUnit<'a> {
     ctx: &'a JobContext,
     ord: i64,
@@ -727,7 +727,7 @@ impl UnitCx for BatchUnit<'_> {
     }
 
     fn progress(&self, _progress: f64, _message: &str) {
-        // 1 件の中の進みは送らない（ジョブの進みは済んだ件数で送る）
+        // 1 件の中の進捗は送らない（ジョブの進捗は済んだ件数で送る）
     }
 
     fn log(&self, line: &str) {
@@ -770,11 +770,11 @@ impl UnitCx for BatchUnit<'_> {
     }
 }
 
-/// 読む前後の印（`BatchUnit::mark` が `decoding` を読む）。
+/// 読む前後のフラグ（`BatchUnit::mark` が `decoding` を読む）。
 const DECODING: &str = r#"{"v":1,"decoding":true}"#;
 const DECODED: &str = r#"{"v":1,"decoding":false}"#;
 
-/// 1 件の仕事。
+/// 1 件の処理。
 #[derive(Debug, Clone, Copy)]
 struct Task {
     ord: i64,
@@ -783,37 +783,37 @@ struct Task {
     attempt: u8,
 }
 
-/// 働き手の結果。
+/// ワーカーの結果。
 enum Outcome {
     /// 書き終えた（コミットを待つ。行スコープの ML ブロブピンをコミット完了・中止まで保持）。
     Ready(Task, Box<Written>, Vec<BlobPin>),
-    /// 働き手がそのままコミットした（元に戻す一括の、ファイルを書かない戻し・ゴミ箱へ。行は同じトランザクションで書いた）。
-    /// 中身が変わったならその種類（後のジョブを積む）。
+    /// ワーカーがそのままコミットした（元に戻す一括の、ファイルを書かない戻し・ゴミ箱へ。行は同じトランザクションで書いた）。
+    /// 内容が変わったならその種類（後のジョブを投入する）。
     Done { saved: Option<MediaKind> },
-    /// 飛ばした・失敗した（行の state と理由）。
+    /// スキップした・失敗した（行の state と理由）。
     Finished {
         task: Task,
         state: &'static str,
         code: String,
         message: String,
     },
-    /// 準備の途中で土台が変わった（ゴミ箱に入れられたのを含む）：頭を読み直して 1 回だけやり直す。
+    /// 準備の途中で土台が変わった（ゴミ箱に入れられたのを含む）：ヘッドを読み直して 1 回だけやり直す。
     Retry(Task),
-    /// 止める指示で止まった（行は pending のまま。一時停止・譲るで残しうる作業用の PCM の鍵）。
+    /// 止める指示で止まった（行は pending のまま。一時停止・譲るで残しうる作業用の PCM のキー）。
     Stopped(Vec<WorkKey>),
 }
 
-/// 積んだレシピと向き（働き手が読むだけ）。
+/// 投入したレシピと向き（ワーカーが読むだけ）。
 struct Plan {
-    /// 当てるレシピ（元に戻す一括は None）。
+    /// 適用するレシピ（元に戻す一括は None）。
     recipe: Option<Applied>,
     mode: ModeInput,
     include_drafts: bool,
 }
 
 impl Plan {
-    /// 保存していない下書きのあるアイテムを飛ばすか：上書きは含める指定がなければ（ADR-190 (8)）、元に戻す一括はいつも（下書きの
-    /// 土台を黙って古くしない）。別名は元を変えないので飛ばさない。
+    /// 保存していない下書きのあるアイテムをスキップするか：上書きは含める指定がなければ（ADR-190 (8)）、元に戻す一括はいつも（下書きの
+    /// 土台を通知なしに古くしない）。別名は元を変えないのでスキップしない。
     fn skips_drafts(&self) -> bool {
         match self.mode {
             ModeInput::Overwrite => !self.include_drafts,
@@ -823,7 +823,7 @@ impl Plan {
     }
 }
 
-/// 当てるレシピ（積んだときの写し）と文書の根。
+/// 適用するレシピ（投入時のコピー）と文書のルート。
 struct Applied {
     recipe: Recipe,
     digest: Digest,
@@ -834,7 +834,7 @@ impl JobHandler for BatchHandler {
         let input: BatchInput = serde_json::from_str(ctx.input())?;
         if !is_supported_input_v(input.v) {
             return Err(CoreError::Invalid(format!(
-                "一括のジョブの入力の版 {} を知りません",
+                "一括のジョブの入力のバージョン {} は未対応です",
                 input.v
             )));
         }
@@ -844,7 +844,7 @@ impl JobHandler for BatchHandler {
         drop(self.take_kept(job));
         // 再開時（ワーカー未起動）に前回クラッシュ等で残った行スコープの edit_job_blobs 残骸を清掃する
         cleanup_job_blobs(db, job);
-        // 中止を書いたあとに落ちた（行は canceled、ジョブは running のまま開き直した）なら、残りを当てずに中止で終える
+        // 中止を書いたあとに落ちた（行は canceled、ジョブは running のまま開き直した）なら、残りを適用せずに中止で終える
         let canceled: bool = db.read(|c| {
             Ok(c.prepare_cached(
                 "SELECT EXISTS (SELECT 1 FROM batch_items WHERE job_id = ?1 AND state = 'canceled')",
@@ -855,14 +855,14 @@ impl JobHandler for BatchHandler {
             ctx.log("前回、中止を受けたあとにアプリが終わったので、中止で終えます");
             return finish_canceled(db, job);
         }
-        // レシピ（積んだときの写し。元に戻す一括は持たない）
+        // レシピ（投入時のコピー。元に戻す一括は持たない）
         let recipe = match &input.recipe {
             Some(copy) => {
                 let runtime = self.engine.runtime()?.clone();
                 let recipe = load_copy(db, copy)?;
                 runtime
                     .bulk(|e| e.check_recipe(&recipe))
-                    .map_err(|e| from_engine("このレシピは当てられません", e))?;
+                    .map_err(|e| from_engine("このレシピは適用できません", e))?;
                 Some(Applied {
                     recipe,
                     digest: copy.doc,
@@ -885,13 +885,13 @@ impl JobHandler for BatchHandler {
         db.write(move |tx| {
             tx.prepare_cached(
                 "UPDATE batch_items SET state = 'failed', code = 'Crashed', decoding = 0, finished_at = ?2,
-                        message = '前回、元を読んでいる途中でアプリが終わったので飛ばしました'
+                        message = '前回、元を読んでいる途中でアプリが終わったのでスキップしました'
                   WHERE job_id = ?1 AND state = 'pending' AND decoding = 1",
             )?
             .execute(params![job, now])?;
             Ok(())
         })?;
-        // N → 1 は 1 本の単位で作る（働き手に配らない）
+        // N → 1 は 1 本の単位で作る（ワーカーに配らない）
         if let ModeInput::Merge { name, sheet } = &plan.mode {
             return self.run_merge(ctx, name, sheet);
         }
@@ -926,12 +926,12 @@ impl JobHandler for BatchHandler {
                 ctx.ensure_queued(JobKind::Gc, "{}")
             })
         {
-            tracing::warn!(%err, "GC のジョブを積めませんでした");
+            tracing::warn!(%err, "GC のジョブを投入できませんでした");
         }
         let result = summary(db, job)?;
         cleanup_job_blobs(db, job);
         let applied = count_of(&result, "saved") + count_of(&result, "unchanged");
-        let message = format!("{applied} 件に当てました");
+        let message = format!("{applied} 件に適用しました");
         ctx.log(&message);
         Ok(JobEnd::Done {
             result_json: result.to_string(),
@@ -939,7 +939,7 @@ impl JobHandler for BatchHandler {
         })
     }
 
-    /// もう一度動かす前の確かめ（[`undo::check_retry`]：同じ一括を戻す一括と重ならない）。
+    /// もう一度動かす前の確認（[`undo::check_retry`]：同じ一括を戻す一括と重ならない）。
     fn check_retry(&self, tx: &Connection, job: JobId, input_json: &str) -> Result<()> {
         undo::check_retry(tx, job, input_json)
     }
@@ -985,8 +985,8 @@ enum Stop {
     Canceled,
 }
 
-/// 止める指示を読む（ループの回ごと）。中止は一時停止・譲るに、一時停止は譲るに勝つ（譲ると決めたあとも読み直す。譲る途中に
-/// 受けた中止・一時停止を落とさない。M14 段 4 の検証の直し）。譲るかは、まだ止めていないときだけ見る。
+/// 止める指示を読む（ループの回ごと）。中止は一時停止・譲るに、一時停止は譲るより優先される（譲ると決めたあとも読み直す。譲る途中に
+/// 受けた中止・一時停止を落とさない。M14 段 4 の検証後の修正）。譲るかは、まだ止めていないときだけ見る。
 fn observe(ctx: &JobContext, stop: Option<Stop>) -> Option<Stop> {
     match ctx.control() {
         Control::Cancel => Some(Stop::Canceled),
@@ -1039,7 +1039,7 @@ fn count_of(result: &serde_json::Value, state: &str) -> i64 {
     result["counts"][state].as_i64().unwrap_or(0)
 }
 
-/// 行を終わりの状態にする（飛ばした・失敗した・同じ中身。pending のときだけ）。
+/// 行を終わりの状態にする（スキップした・失敗した・同じ内容。pending のときだけ）。
 fn finish_row(db: &Db, job: i64, ord: i64, state: &str, code: &str, message: &str) -> Result<()> {
     let (state, code, message, now) = (
         state.to_string(),
@@ -1057,7 +1057,7 @@ fn finish_row(db: &Db, job: i64, ord: i64, state: &str, code: &str, message: &st
     })
 }
 
-/// コミットの記録：版と同じトランザクションで行を saved・unchanged にし、版・別名で作ったアイテム・土台・時刻を書く（行が
+/// コミットの記録：バージョンと同じトランザクションで行を saved・unchanged にし、バージョン・別名で作ったアイテム・土台・時刻を書く（行が
 /// pending でなければ Conflict で戻す：対象のアイテムが消えて行がない、など）。
 fn row_record(job: i64, ord: i64, base: Base, save_as: bool) -> Record {
     Arc::new(move |tx, outcome| {
@@ -1097,7 +1097,7 @@ fn row_record(job: i64, ord: i64, base: Base, save_as: bool) -> Record {
 }
 
 impl BatchHandler {
-    /// 働き手に配り、書き終えたものをまとまりごとにコミットする。
+    /// ワーカーに配り、書き終えたものをまとまりごとにコミットする。
     fn process(
         &self,
         ctx: &JobContext,
@@ -1117,7 +1117,7 @@ impl BatchHandler {
             } else {
                 1.0
             };
-            ctx.progress(frac, &format!("当てています（{done} / {total}）"));
+            ctx.progress(frac, &format!("適用しています（{done} / {total}）"));
         };
         report(*done);
         let (task_tx, task_rx) = mpsc::channel::<Task>();
@@ -1156,7 +1156,7 @@ impl BatchHandler {
                                         task,
                                         state: "failed",
                                         code: "Internal".into(),
-                                        message: "準備の途中で内部の誤りが起きました".into(),
+                                        message: "準備の途中で内部エラーが起きました".into(),
                                     }
                                 });
                         if out_tx.send(outcome).is_err() {
@@ -1170,13 +1170,13 @@ impl BatchHandler {
             let mut ready: Vec<(Task, Box<Written>, Vec<BlobPin>)> = Vec::new();
             let mut group_since: Option<Instant> = None;
             let mut stop: Option<Stop> = None;
-            // 働き手がそのままコミットした分の後のジョブ（まとまりごとに積む）
+            // ワーカーがそのままコミットした部分の後のジョブ（まとまりごとに投入する）
             let mut follow: Vec<MediaKind> = Vec::new();
             let result = loop {
                 let next = observe(ctx, stop);
                 if next == Some(Stop::Canceled) && stop != Some(Stop::Canceled) {
-                    // 中止を見たらすぐ残りの行を canceled にする（このあと落ちても、開き直した一括が残りを当てない）。書き
-                    // 終えた分は落とし、行スコープの ML ブロブピンも解放する
+                    // 中止を見たらすぐ残りの行を canceled にする（このあと落ちても、開き直した一括が残りを適用しない）。書き
+                    // 終えた部分は落とし、行スコープの ML ブロブピンも解放する
                     for (t, w, pins) in ready.drain(..) {
                         drop(w);
                         release_batch_row_blobs(ctx.library(), job, t.ord, pins);
@@ -1201,7 +1201,7 @@ impl BatchHandler {
                     in_flight += 1;
                 }
                 let drained = in_flight == 0 && (queue.is_empty() || stop.is_some());
-                // まとまりのコミット（一時停止・譲るは書き終えた分をコミットしてから止まる）
+                // まとまりのコミット（一時停止・譲るは書き終えたものをコミットしてから止まる）
                 let due = !canceled
                     && !ready.is_empty()
                     && (ready.len() >= GROUP_ITEMS
@@ -1263,7 +1263,7 @@ impl BatchHandler {
                                 }
                             }
                             Outcome::Done { saved } => {
-                                // 行は働き手が同じトランザクションで書いた（中止のあとなら行は canceled でコミットされない）
+                                // 行はワーカーが同じトランザクションで書いた（中止のあとなら行は canceled でコミットされない）
                                 *done += 1;
                                 report(*done);
                                 if let Some(kind) = saved {
@@ -1279,21 +1279,21 @@ impl BatchHandler {
                     }
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => {
-                        break Err(CoreError::Invalid("一括の働き手が止まりました".into()));
+                        break Err(CoreError::Invalid("一括のワーカーが止まりました".into()));
                     }
                 }
             };
             if !follow.is_empty() {
                 queue_follow_ups(ctx, &follow);
             }
-            // 誤りで抜けたときも、準備の途中の働き手をすぐ止める（書き終えたものと行ピンも片付ける）
+            // エラーで抜けたときも、準備の途中のワーカーをすぐ止める（書き終えたものと行ピンも片付ける）
             for (t, w, pins) in ready.drain(..) {
                 drop(w);
                 release_batch_row_blobs(ctx.library(), job, t.ord, pins);
             }
             yielding.store(true, Ordering::Release);
             drop(task_tx);
-            // 誤り終了時も、既に走り始めている働き手が送る Outcome::Ready を全件回収して行ピン漏れを防ぐ
+            // エラー終了時も、既に走り始めているワーカーが送る Outcome::Ready を全件回収して行ピン漏れを防ぐ
             if result.is_err() {
                 while in_flight > 0 {
                     match out_rx.recv() {
@@ -1320,7 +1320,7 @@ impl BatchHandler {
         end
     }
 
-    /// まとまり 1 つ：区切りの同期を 1 回取り、1 件ずつコミットする。土台の競合で 1 回目のものは、やり直す仕事として返す。
+    /// まとまり 1 つ：区切りの同期を 1 回取り、1 件ずつコミットする。土台の競合で 1 回目のものは、やり直す処理として返す。
     /// 中止を受けたら、残りはコミットせずに落とす。
     #[allow(clippy::too_many_arguments)]
     fn commit_group(
@@ -1341,7 +1341,7 @@ impl BatchHandler {
             rows: VecDeque::from(group),
             armed: true,
         };
-        // 区切りの同期（書き終えた中身をドライブのキャッシュから流してから、それを指す行をコミットする）
+        // 区切りの同期（書き終えた内容をドライブのキャッシュから流してから、それを指す行をコミットする）
         if let Some((_, w, _)) = group_pins.rows.front() {
             File::open(w.part())
                 .and_then(|f| durability.barrier(&f))
@@ -1398,7 +1398,7 @@ impl BatchHandler {
                     message,
                     ..
                 }) => {
-                    // 同じ中身のアイテムがある（版を足さない・作らない。finish_existing が該当行のみ解放済み）
+                    // 同じ内容のアイテムがある（バージョンを足さない・作らない。finish_existing が該当行のみ解放済み）
                     drop(pins);
                     finish_row(db, job, task.ord, "existing", "Existing", &message)?;
                     *done += 1;
@@ -1437,7 +1437,7 @@ impl BatchHandler {
         Ok(retry)
     }
 
-    /// 働き手の 1 件：飛ばす決まりを見て、継ぎ足して結び付け、準備する。
+    /// ワーカーの 1 件：スキップする規則を見て、末尾に連結して結び付け、準備する。
     fn prepare_one(&self, unit: &BatchUnit<'_>, plan: &Plan, task: Task) -> Outcome {
         match self.try_prepare(unit, plan, task) {
             Ok(outcome) => outcome,
@@ -1464,7 +1464,7 @@ impl BatchHandler {
         let db = ctx.library().db();
         let item = task.item_id;
         let failed = |e: CoreError| Skip::failed(&e);
-        // 1. 飛ばす
+        // 1. スキップする
         let head = skip_rules(&self.engine, db, item, plan.skips_drafts())?;
         #[cfg(test)]
         if let Some(hook) = &self.before_prepare {
@@ -1479,7 +1479,7 @@ impl BatchHandler {
             )));
         };
         let overwrite = matches!(plan.mode, ModeInput::Overwrite);
-        // 2. 継ぎ足して結び付ける（土台は今の頭）
+        // 2. 末尾に連結して結び付ける（土台は今のヘッド）
         let base = Base {
             hash: head.hash,
             version: head.version,
@@ -1568,7 +1568,7 @@ impl BatchHandler {
         };
         let prepared = match attempt(&graph) {
             Err(CoreError::Unwritable(why)) if !overwrite => {
-                // 別名は代わりの形式で（ADR-190 (6)。書き手がないときだけ。元を読めないときは替えない）
+                // 別名は代わりの形式で（ADR-190 (6)。ライターがないときだけ。元を読めないときは替えない）
                 let fallbacks: &[&str] = match head.kind {
                     MediaKind::Audio => &["ogg", "wav"],
                     _ => &["png"],
@@ -1594,20 +1594,20 @@ impl BatchHandler {
             Ok(Flow::Stop(_)) => Ok(stopped()),
             // 書けない形式（上書き。別名は代わりの形式でも書けない）
             Err(CoreError::Unwritable(why)) => Err(Skip::skipped("FormatUnavailable", why)),
-            // 準備の途中で土台が変わった（ゴミ箱に入れられたのを含む）：頭を読み直して 1 回だけやり直す（ゴミ箱なら Trashed に
+            // 準備の途中で土台が変わった（ゴミ箱に入れられたのを含む）：ヘッドを読み直して 1 回だけやり直す（ゴミ箱なら Trashed に
             // なる）。やり直しても変われば skipped（Conflict）
             Err(CoreError::Conflict(_)) if task.attempt == 0 => Ok(Outcome::Retry(task)),
             Err(e @ CoreError::Conflict(_)) => Err(Skip::skipped("Conflict", e.to_string())),
-            // このアイテムに当てられない（レシピの手が種類・形に合わず描けない、アイテムの種類を変える出力の形式。元が壊れて
+            // このアイテムに適用できない（レシピの編集操作が種類・形に合わず描けない、アイテムの種類を変える出力の形式。元が壊れて
             // 読めないときの Invalid は failed のまま）
             Err(e @ CoreError::Unfit(_)) => Err(Skip::skipped("NotApplicable", e.to_string())),
             Err(e) => Err(failed(e)),
         }
     }
 
-    /// 継ぎ足して結び付ける（`Engine::instantiate` / `instantiate_with_inputs`。一括のプールで）。結び付けがあれば、
+    /// 末尾に連結して結び付ける（`Engine::instantiate` / `instantiate_with_inputs`。一括のプールで）。結び付けがあれば、
     /// 保存が読むのと同じ入力の形を読む（[`Self::input_shape`]）。終わりからの秒で、見出しの長さが上限しか分からない
-    /// （MP3・AAC）なら、形を読めた段で流して数えた長さで結び付け直す。
+    /// （MP3・AAC）なら、形を読めた段でストリーミングで数えた長さで結び付け直す。
     #[allow(clippy::too_many_arguments)]
     fn bind(
         &self,
@@ -1934,7 +1934,7 @@ impl BatchHandler {
             params_list.push(params_str);
         }
 
-        // DB 記録（アンカーまたは前版の item_version_inputs）から全入力の value_digest が分かればデコードゼロで照合
+        // DB 記録（アンカーまたは前バージョンの item_version_inputs）から全入力の value_digest が分かればデコードゼロで照合
         let recorded_fps: BTreeMap<InputId, [u8; 32]> = {
             let mut map = BTreeMap::new();
             for spec in &specs {
@@ -2182,7 +2182,7 @@ impl BatchHandler {
 
         if img.px.width() != w || img.px.height() != h {
             return Err(failed(CoreError::Conflict(
-                "ML 推論中に頭画像の寸法が変わりました".into(),
+                "ML 推論中にヘッドの画像の寸法が変わりました".into(),
             )));
         }
 
@@ -2890,7 +2890,7 @@ impl BatchHandler {
     }
 
     /// 結び付けのための入力 0 の形（保存が読むのと同じもの。[`read_input_shape`]）：段ごとに一括の枠で予算を待ち、OS の段なら
-    /// 読む前後に行の印を置く。
+    /// 読む前後に行のフラグを置く。
     fn input_shape(
         &self,
         unit: &BatchUnit<'_>,
@@ -2906,8 +2906,8 @@ impl BatchHandler {
         read_input_shape(&self.engine, unit.ctx.library(), item, head_doc, &hooks)
     }
 
-    /// 見出しの長さが上限しか分からない音声（MP3・AAC）の長さを、形を読めた段で流して数える（予算はその段の流して読む見積もり。
-    /// OS の段なら読む前後に行の印を置く）。
+    /// 見出しの長さが上限しか分からない音声（MP3・AAC）の長さを、形を読めた段でストリーミングで数える（予算はその段のストリーミングで読む見積もり。
+    /// OS の段なら読む前後に行のフラグを置く）。
     fn count_frames(&self, unit: &BatchUnit<'_>, read: &InputRead) -> Result<Flow<Shape>> {
         let (Some(stage), Shape::Audio { rate, channels, .. }) = (&read.stage, read.shape) else {
             return Ok(Flow::Go(read.shape));
@@ -2950,7 +2950,7 @@ impl BatchHandler {
                 frames: Dim::Exact(frames),
             })),
             (Ok(_), None) => Err(CoreError::Invalid(
-                "元の長さを数えられません（流れが終わりませんでした）".into(),
+                "元の長さを数えられません（ストリームが終わりませんでした）".into(),
             )),
             (Err(e), _) if matches!(e.root(), EngineError::Canceled) => {
                 Ok(Flow::Stop(JobEnd::Paused))
@@ -2960,13 +2960,13 @@ impl BatchHandler {
     }
 }
 
-/// 入力の形を読むときの、呼び手ごとの振る舞い（一括の 1 件と事前チェック）。
+/// 入力の形を読むときの、呼び出し側ごとの振る舞い（一括の 1 件と事前チェック）。
 trait ShapeHooks {
     /// 止める指示（中止・一時停止・事前チェックの中止）。
     fn monitor(&self) -> &dyn Monitor;
-    /// 段の形を読む分を予算から確保する（一括の 1 件は一括の枠で待つ、事前チェックは対話の枠で待たない）。
+    /// 段の形の読み取りに必要な量を予算から確保する（一括の 1 件は一括の枠で待つ、事前チェックは対話の枠で待たない）。
     fn acquire(&self, bytes: u64) -> std::result::Result<kura_engine::budget::Lease, EngineError>;
-    /// OS のデコーダで読む前後の印（一括の 1 件は行の `decoding`。事前チェックは置かない）。
+    /// OS のデコーダで読む前後のフラグ（一括の 1 件は行の `decoding`。事前チェックは置かない）。
     fn mark(&self, decoding: bool) -> Result<()>;
     fn log(&self, line: &str);
 }
@@ -3001,8 +3001,8 @@ impl ShapeHooks for JobShape<'_, '_> {
 }
 
 /// 入力 0 の形（保存が読むのと同じもの）：アンカーがあればアンカーの見出し（記録の値の形。OS のデコーダを通らない。読めなければ
-/// 元から）、なければ元を段の順に読む（保存と同じ段。段ごとに、その段で形を読む分を `hooks` で確保し、OS の段なら読む前後に
-/// 印を置く）。止める指示・中止の確保は `Flow::Stop`。
+/// 元から）、なければ元を段の順に読む（保存と同じ段。段ごとに、その段で形の読み取りに必要な量を `hooks` で確保し、OS の段なら読む前後に
+/// フラグを置く）。止める指示・中止の確保は `Flow::Stop`。
 fn read_input_shape(
     engine: &EngineServices,
     library: &Library,
@@ -3052,8 +3052,8 @@ fn read_input_shape(
     staged_shape(engine, path, format, opts, hooks)
 }
 
-/// ファイル `path`（形式 `format`・読み方 `opts`）の形を段の順に読む（保存と同じ段。段ごとに、その段で形を読む分を `hooks` で確保し、
-/// OS の段なら読む前後に印を置く）。止める指示・中止の確保は `Flow::Stop`。
+/// ファイル `path`（形式 `format`・読み方 `opts`）の形を段の順に読む（保存と同じ段。段ごとに、その段で形の読み取りに必要な量を `hooks` で確保し、
+/// OS の段なら読む前後にフラグを置く）。止める指示・中止の確保は `Flow::Stop`。
 fn staged_shape(
     engine: &EngineServices,
     path: std::path::PathBuf,
@@ -3126,7 +3126,7 @@ fn staged_shape(
 /// 結び付けのために読んだ入力 0 の形と、読み方（長さを数え直すときに使う）。
 struct InputRead {
     shape: Shape,
-    /// アンカーの見出しから読んだなら、そのファイル（見積もりの読み手と長さ）。
+    /// アンカーの見出しから読んだなら、そのファイル（見積もりの読み取り側と長さ）。
     anchor: Option<std::path::PathBuf>,
     /// 元を読んだ段（アンカーの見出しから読んだなら None：長さは決まっている）。
     stage: Option<kura_engine::codec::PickedStage>,
@@ -3138,7 +3138,7 @@ struct InputRead {
     platform: bool,
 }
 
-/// 流れの長さだけを受ける（標本は捨てる）。
+/// ストリームの長さだけを受ける（サンプルは捨てる）。
 struct FrameCount(Option<u64>);
 
 impl DecodeSink for FrameCount {
@@ -3162,19 +3162,19 @@ impl DecodeSink for FrameCount {
     }
 }
 
-/// 結び付けの誤りの分け方：レシピの側（規則の版・大きすぎる・ノードの ID を使い切る）は CoreError の code で失敗、N → 1 は
-/// Invalid、ほか（値がない・前の手が座標を変える・長さが決まらない・音声でない・範囲の外・前の部分をこのアイテムで推論できない）
-/// はこのアイテムに当てられない手として skipped（NotApplicable）。
+/// 結び付けのエラーの分け方：レシピの側（規則のバージョン・大きすぎる・ノードの ID を使い切る）は CoreError の code で失敗、N → 1 は
+/// Invalid、ほか（値がない・前の編集操作が座標を変える・長さが決まらない・音声でない・範囲の外・前の部分をこのアイテムで推論できない）
+/// はこのアイテムに適用できない編集操作として skipped（NotApplicable）。
 fn bind_skip(e: BindError) -> Skip {
     match e {
-        BindError::Recipe(err) => Skip::failed(&from_engine("レシピを当てられません", err)),
+        BindError::Recipe(err) => Skip::failed(&from_engine("レシピを適用できません", err)),
         BindError::Kind => Skip::failed(&CoreError::Invalid(e.to_string())),
         other => Skip::skipped("NotApplicable", other.to_string()),
     }
 }
 
-/// 頭の文書（版 `version`。版 0 と、版 0 に戻した版は空の文書）。DB から読んだバイト列を一括のプールで読み込む（エディタの
-/// プレビューのプールを使わない。M14 段 4 の検証の直し）。
+/// ヘッドの文書（バージョン `version`。バージョン 0 と、バージョン 0 に戻したバージョンは空の文書）。DB から読んだバイト列を一括のプールで読み込む（エディタの
+/// プレビューのプールを使わない。M14 段 4 の検証後の修正）。
 pub(crate) fn head_doc(db: &Db, runtime: &EngineRuntime, item: i64, version: i64) -> Result<Graph> {
     let bytes = db.read(|c| match versions::get(c, item, version)? {
         Some(versions::Version {
@@ -3183,7 +3183,7 @@ pub(crate) fn head_doc(db: &Db, runtime: &EngineRuntime, item: i64, version: i64
         Some(_) => Ok(None),
         None if version == 0 => Ok(None),
         None => Err(CoreError::NotFound(format!(
-            "アイテム {item} の版 {version}"
+            "アイテム {item} のバージョン {version}"
         ))),
     })?;
     match bytes {
@@ -3194,7 +3194,7 @@ pub(crate) fn head_doc(db: &Db, runtime: &EngineRuntime, item: i64, version: i64
     }
 }
 
-/// 止めた 1 件が一時停止で残しうる作業用の PCM の鍵（求められなければ空。残したものは期限・上限・閉じるときに消える）。
+/// 止めた 1 件が一時停止で残しうる作業用の PCM のキー（求められなければ空。残したものは期限・上限・閉じるときに消える）。
 fn kept_keys(db: &Db, item: i64, head_doc: &Graph) -> Vec<WorkKey> {
     let opts = head_doc
         .inputs
@@ -3202,14 +3202,14 @@ fn kept_keys(db: &Db, item: i64, head_doc: &Graph) -> Vec<WorkKey> {
         .map(|slot| slot.decode.clone())
         .unwrap_or_default();
     db.read(|c| work_keys(c, item, opts)).unwrap_or_else(|err| {
-        tracing::warn!(%err, item, "止めた 1 件の作業用の PCM の鍵を求められません");
+        tracing::warn!(%err, item, "止めた 1 件の作業用の PCM のキーを求められません");
         Vec::new()
     })
 }
 
-/// 飛ばす決まり（ジョブの段 1・事前チェック・元に戻す一括で同じ）：ないアイテム（Gone）・ゴミ箱にある（Trashed）・画像と音声で
+/// スキップする規則（ジョブの段 1・事前チェック・元に戻す一括で同じ）：ないアイテム（Gone）・ゴミ箱にある（Trashed）・画像と音声で
 /// ない（Kind）・エディタで開いている（Open）・前の保存が終わっていない（SavePending）・保存していない下書きがある（Draft。
-/// `drafts` が真のとき）。当てられるなら頭を返す。
+/// `drafts` が真のとき）。適用できるならヘッドを返す。
 fn skip_rules(
     engine: &EngineServices,
     db: &Db,
@@ -3219,7 +3219,7 @@ fn skip_rules(
     skip_rules_with(engine, db, item, drafts, true)
 }
 
-/// [`skip_rules`]。`open` が偽ならエディタで開いているアイテムも飛ばさない（N → 1 は元を読むだけ。今の中身で作る）。
+/// [`skip_rules`]。`open` が偽ならエディタで開いているアイテムもスキップしない（N → 1 は元を読むだけ。今の内容で作る）。
 fn skip_rules_with(
     engine: &EngineServices,
     db: &Db,
@@ -3235,14 +3235,14 @@ fn skip_rules_with(
     if head.trashed {
         return Err(Skip::skipped(
             "Trashed",
-            "ゴミ箱にあるので飛ばしました".into(),
+            "ゴミ箱にあるのでスキップしました".into(),
         ));
     }
     if !matches!(head.kind, MediaKind::Image | MediaKind::Audio) {
         return Err(Skip::skipped(
             "Kind",
             format!(
-                "{} には当てられません（画像と音声だけ）",
+                "{} には適用できません（画像と音声だけ）",
                 head.kind.as_str()
             ),
         ));
@@ -3250,7 +3250,7 @@ fn skip_rules_with(
     if open && engine.current_editor().is_some_and(|e| e.item_id() == item) {
         return Err(Skip::skipped(
             "Open",
-            "エディタで開いているので飛ばしました".into(),
+            "エディタで開いているのでスキップしました".into(),
         ));
     }
     if db
@@ -3260,19 +3260,19 @@ fn skip_rules_with(
     {
         return Err(Skip::skipped(
             "SavePending",
-            "前の保存が終わっていないので飛ばしました".into(),
+            "前の保存が終わっていないのでスキップしました".into(),
         ));
     }
     if drafts && db.read(|c| drafts::get(c, item)).map_err(failed)?.is_some() {
         return Err(Skip::skipped(
             "Draft",
-            "保存していない下書きがあるので飛ばしました".into(),
+            "保存していない下書きがあるのでスキップしました".into(),
         ));
     }
     Ok(head)
 }
 
-/// 飛ばす・失敗の理由。
+/// スキップする・失敗の理由。
 struct Skip {
     state: &'static str,
     code: String,
@@ -3430,8 +3430,8 @@ pub(super) fn release_batch_row_blobs(library: &Library, job: JobId, ord: i64, p
     }
 }
 
-/// まとまりのコミットのあとに、後のジョブを積む（中身が変わったのでサムネイル、画像・音声は解析、音声はプロキシ）。積めなくても
-/// 一括は続ける（開き直すときにも積む）。
+/// まとまりのコミットのあとに、後のジョブを投入する（内容が変わったのでサムネイル、画像・音声は解析、音声はプロキシ）。投入できなくても
+/// 一括は続ける（開き直すときにも投入する）。
 fn queue_follow_ups(ctx: &JobContext, kinds: &[MediaKind]) {
     let mut follow = vec![JobKind::Thumbnail];
     if kinds
@@ -3445,7 +3445,7 @@ fn queue_follow_ups(ctx: &JobContext, kinds: &[MediaKind]) {
     }
     for kind in follow {
         if let Err(err) = ctx.ensure_queued(kind, "{}") {
-            tracing::warn!(%err, kind = kind.as_str(), "一括のあとのジョブを積めませんでした");
+            tracing::warn!(%err, kind = kind.as_str(), "一括のあとのジョブを投入できませんでした");
         }
     }
 }

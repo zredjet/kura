@@ -66,10 +66,10 @@ pub struct ExportResult {
     /// 形式を変えて書いた数（M15 段 3）。
     #[serde(default)]
     pub converted: u64,
-    /// Kura が書いた記録どおりのファイルを置き換えた数（中身が同じで書かなかったものを含む）。
+    /// Kura が書いた記録どおりのファイルを置き換えた数（内容が同じで書かなかったものを含む）。
     #[serde(default)]
     pub replaced: u64,
-    /// 飛ばした数（ゴミ箱の中のアイテム。M15 段 3 の検証の直し）。
+    /// スキップした数（ゴミ箱の中のアイテム。M15 段 3 の検証後の修正）。
     #[serde(default)]
     pub skipped: u64,
     /// OS のデコーダで読んでいる 1 件の位置（読む前に書き、読み終えたら消す。残っていれば次の回にその 1 件を失敗にする）。
@@ -88,7 +88,7 @@ pub struct ExportResult {
     pub folders: Vec<Option<String>>,
 }
 
-/// 書き出しのジョブを積む（名前のテンプレートと形式を確かめる）。
+/// 書き出しのジョブを投入する（名前のテンプレートと形式を確認する）。
 pub fn start_export(jobs: &JobManager, input: &ExportInput) -> Result<JobId> {
     if input.entries.is_empty() {
         return Err(CoreError::Invalid("書き出す項目を選んでください".into()));
@@ -130,7 +130,7 @@ pub(super) struct Group {
 }
 
 /// 選んだものをまとまりにする：ばらのアイテム（重ねて選んだものは 1 回）、続いてユニットごと。
-/// 見つからないユニットは飛ばす。
+/// 見つからないユニットはスキップする。
 pub(super) fn resolve(conn: &Connection, entries: &[i64]) -> Result<Vec<Group>> {
     let mut loose = Group {
         folder: None,
@@ -181,7 +181,7 @@ impl JobHandler for ExportHandler {
                 input.dest.display()
             )));
         }
-        // 書いたファイルの記録の鍵にする、書き出し先の正規化したパス
+        // 書いたファイルの記録のキーにする、書き出し先の正規化したパス
         let dest_c = std::fs::canonicalize(&input.dest)?;
         let target_project = library
             .db()
@@ -189,7 +189,7 @@ impl JobHandler for ExportHandler {
             .ok()
             .and_then(|projects| crate::project::containing(&projects, &dest_c).cloned());
         let mut groups = library.db().read(|conn| resolve(conn, &input.entries))?;
-        // ユニットのフォルダにも書き方と ASCII を当てる（テンプレートは当てない。空になれば unit-<ID>）
+        // ユニットのフォルダにも書き方と ASCII を適用する（テンプレートは適用しない。空になれば unit-<ID>）
         for group in &mut groups {
             if let (Some(unit), Some(id)) = (&group.unit, group.unit_id) {
                 let fallback = format!("unit-{id}");
@@ -283,7 +283,7 @@ impl JobHandler for ExportHandler {
                 Ok((_, done)) if done.skipped => {
                     state.skipped += 1;
                     ctx.log(&format!(
-                        "飛ばしました: アイテム {item_id}（ゴミ箱の中のアイテムは書き出せません）"
+                        "スキップしました: アイテム {item_id}（ゴミ箱の中のアイテムは書き出せません）"
                     ));
                 }
                 Ok((path, done)) => {
@@ -322,12 +322,12 @@ impl JobHandler for ExportHandler {
         }
         state.files.clear();
         state.folders.clear();
-        // プロジェクトの中へ書き出したら照らし直す（使った記録を付ける。M15 段 2・M31b SyncApply 待機中も落とさない）
+        // プロジェクトの中へ書き出したら再照合する（使った記録を付ける。M15 段 2・M31b SyncApply 待機中も落とさない）
         if options.project.is_some()
             && let Err(err) = crate::project::queue_scan_from_ctx(ctx)
         {
             ctx.log(&format!(
-                "プロジェクトの照らし直しを積めませんでした ({err})"
+                "プロジェクトの再照合を投入できませんでした ({err})"
             ));
         }
         let message = if state.converted > 0 {
@@ -345,7 +345,7 @@ impl JobHandler for ExportHandler {
     }
 }
 
-/// エンジンのコーデックの組が書ける形式（エンジンがなければ None：形式を変える 1 件は Unsupported）。
+/// エンジンのコーデックセットが書ける形式（エンジンがなければ None：形式を変える 1 件は Unsupported）。
 pub(super) fn writable_formats(engine: Option<&Arc<EngineServices>>) -> Option<BTreeSet<String>> {
     let codecs = engine.map(|e| e.codecs_if_built().unwrap_or_else(|| e.codecs()));
     codecs.map(|c| {
@@ -386,7 +386,7 @@ fn save(ctx: &JobContext, library: &Library, state: &ExportResult) -> Result<()>
 }
 
 /// まとまりの書き出し先のフォルダ（ユニットはフォルダを作る）。同じ名前のフォルダがあれば、その中にこのユニットのアイテムを
-/// Kura が書いた記録があるならそのフォルダを使い直し（書き出し直し。段 3 の検証の直し・利用者の決定）、ほかは番号を付ける。
+/// Kura が書いた記録があるならそのフォルダを使い直し（書き出し直し。段 3 の検証後の修正・利用者の決定）、ほかは番号を付ける。
 /// 書き出し先からの相対の名前も返す。
 fn folder_for(
     library: &Library,
@@ -451,7 +451,7 @@ struct One<'a> {
     unit: Option<String>,
     options: &'a ExportOptions,
     writable: Option<&'a dyn Fn(&str) -> bool>,
-    /// 読む前の印に書く今の途中経過。
+    /// 読む前のフラグに書く今の途中経過。
     state: &'a ExportResult,
     cursor: usize,
     /// 書き出し先が登録済みプロジェクト配下であればそのプロジェクト（同期所有権の自動記録用。M31a）。
@@ -465,13 +465,13 @@ struct Done {
     name: String,
     converted: bool,
     replaced: bool,
-    /// 飛ばした（ゴミ箱の中のアイテム）。
+    /// スキップした（ゴミ箱の中のアイテム）。
     skipped: bool,
     /// 形式を変えて描く途中で止めた（一時停止・中止・譲る）。
     stopped: Option<JobEnd>,
 }
 
-/// 書き出しの 1 件の場（形式を変えて描くとき、保存の準備の段に渡す）。読む前の印は、書き出しの途中経過の `decoding` に
+/// 書き出しの 1 件の実行コンテキスト（形式を変えて描くとき、保存の準備の段に渡す）。読む前のフラグは、書き出しの途中経過の `decoding` に
 /// DB にだけ書く（画面へは送らない。ファイルの一覧は大きくなるので）。
 struct ExportUnit<'a> {
     ctx: &'a JobContext,
@@ -596,10 +596,10 @@ struct PlaceCx<'a> {
     library: &'a Library,
     job: JobId,
     item_id: i64,
-    /// 書く中身とその大きさ。
+    /// 書く内容とその大きさ。
     hash: [u8; 32],
     size: u64,
-    /// 置くフォルダとその正規化したパス（記録の鍵）。
+    /// 置くフォルダとその正規化したパス（記録のキー）。
     dir: &'a Path,
     dir_c: &'a Path,
     temp_name: &'a str,
@@ -694,7 +694,7 @@ fn record_of(library: &Library, key: &str) -> Result<Option<Record>> {
     })
 }
 
-/// 書いたファイルを記録する（同じパスの前の記録は置き換える）。古い名前の記録（大文字小文字を直したとき）は消す。
+/// 書いたファイルを記録する（同じパスの前の記録は置き換える）。古い名前の記録（大文字小文字を修正したとき）は消す。
 fn write_record(cx: &PlaceCx<'_>, name: &str, old: Option<&str>) -> Result<()> {
     let Some(key) = key_of(cx.dir_c, name) else {
         return Ok(());
@@ -759,7 +759,7 @@ struct Placed {
     /// ディスクへ実際にファイルを書き込んだ（新規作成または置換）か。
     /// `same == true`（書込なし）のときは `false` となり、既存の `'adopted'` 所有権を `'export'` へ上書きしない。
     wrote_file: bool,
-    /// 大文字小文字を直したときの旧ファイル名。
+    /// 大文字小文字を修正したときの旧ファイル名。
     old_name: Option<String>,
 }
 
@@ -814,9 +814,9 @@ fn record_sync_link_if_in_project(
 }
 
 /// `src` を置く。同じ名前のファイルがあれば：
-/// - 中身が書く中身と同じなら書かない（時刻を変えず、エンジンが読み直さない。大文字小文字だけ違えば名前を直す）。
-/// - Kura がこのアイテムとして書いた記録どおりのまま（大きさ・更新時刻・中身が記録と同じで、この回に書いたものでない）なら置き換える。
-/// - ほか（取り込み元のファイル・利用者が直したファイル・ほかのアイテムとして書いたファイル・読めないファイル）は壊さず番号を付ける。
+/// - 内容が書く内容と同じなら書かない（時刻を変えず、エンジンが読み直さない。大文字小文字だけ違えば名前を修正する）。
+/// - Kura がこのアイテムとして書いた記録どおりのまま（大きさ・更新時刻・内容が記録と同じで、この回に書いたものでない）なら置き換える。
+/// - ほか（取り込み元のファイル・利用者が修正したファイル・ほかのアイテムとして書いたファイル・読めないファイル）は壊さず番号を付ける。
 ///
 /// 書いたファイル（新しく置いた・置き換えた）は記録する。一時ファイルは書くと決めてから作る。
 fn place_recorded(cx: &PlaceCx<'_>, src: &Path, name: &str) -> Result<Placed> {
@@ -1105,10 +1105,10 @@ impl ExportHandler {
                 let (hash, size, ext) = (written.out_hash(), written.out_size(), written.out_ext());
                 let name = rule_name(&one.options.name, &parts, &ext);
                 let placed = place_recorded(&place(hash, size), written.part(), &name);
-                // staging は落として消す（置いたものは書き出し先の写し）
+                // staging は落として消す（置いたものは書き出し先のコピー）
                 drop(written);
                 let placed = placed?;
-                // 形式を変えた出力の中身を記録する（照らし直しが一致させる。今と同じ中身なら要らない）
+                // 形式を変えた出力の内容を記録する（再照合が一致させる。今と同じ内容なら要らない）
                 record_output(library, one.item_id, &row, hash, &ext, size)?;
                 record_sync_link_if_in_project(
                     library,
@@ -1134,9 +1134,9 @@ impl ExportHandler {
     }
 }
 
-/// 形式を変えて描く（保存の準備の段に、元＋頭の文書を出力の形式だけ変えて渡す。版を足さず、アンカーも作らない。
+/// 形式を変えて描く（保存の準備の段に、元＋ヘッドの文書を出力の形式だけ変えて渡す。バージョンを足さず、アンカーも作らない。
 /// staging に書いた出力を返し、落とすと消える）。エンジンがなければ Unsupported。`interactive` なら予算を対話の枠で
-/// 待たずに確保し、足りなければ断る（ドラッグアウト）。書き出し・再同期のジョブは一括の枠で待つ。
+/// 待たずに確保し、足りなければ拒否する（ドラッグアウト）。書き出し・再同期のジョブは一括の枠で待つ。
 pub(super) fn render_converted(
     engine: Option<&Arc<EngineServices>>,
     unit: &dyn UnitCx,
@@ -1206,7 +1206,7 @@ pub(crate) fn render_converted_with_options(
     )
 }
 
-/// 形式を変えた出力の中身を `item_outputs` に記録する（照らし直しが一致させる。今と同じ中身なら書かない）。
+/// 形式を変えた出力の内容を `item_outputs` に記録する（再照合が一致させる。今と同じ内容なら書かない）。
 pub(crate) fn record_output(
     library: &Library,
     item_id: i64,
@@ -1295,7 +1295,7 @@ struct Manifest<'a> {
     items: &'a [ManifestRecord],
 }
 
-/// 書き出したファイルの情報を読む（消えていたアイテムは飛ばす）。
+/// 書き出したファイルの情報を読む（消えていたアイテムはスキップする）。
 pub(super) fn manifest_records(
     conn: &Connection,
     files: &[ExportedFile],

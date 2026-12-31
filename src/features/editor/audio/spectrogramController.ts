@@ -1,17 +1,17 @@
 /**
- * スペクトログラムの面の描き手（M17 段 8。React の外。docs/design.md「スペクトログラム」、docs/editing.md §18.4、ADR-240）。
+ * スペクトログラムの面の描画側（M17 段 8。React の外。docs/design.md「スペクトログラム」、docs/editing.md §18.4、ADR-240）。
  *
- * - 波形の面（WaveController）の下に敷く canvas に、時間 × 周波数のタイルを描く。時間の窓・段の割り付け・描く領域は波形の
- *   面から受け（`setGeometry`）、目盛り・全体図・選択・旗・再生位置は波形の面が上に描く。
- * - 頼み（`request`）：見るポート（出力か、ノードの前・後）・チャンネルの選び方・面の幅（CSS px）・作り始める所（再生位置か
- *   カーソル）。段は Rust が選び、表示の結果の `spectro` で返る（`level`・`perColumn`・`ready`）。
- * - タイル：`/edit/{s}/spec/{key}/{ch}/{level}/{tile}`。今の段の、見えている所の `ready` に入ったタイルだけを取り（同時に
+ * - 波形の面（WaveController）の下に敷く canvas に、時間 × 周波数のタイルを描く。時間の窓・レーンの割り付け・描く領域は波形の
+ *   面から受け（`setGeometry`）、目盛り・全体図・選択・マーカー・再生位置は波形の面が上に描く。
+ * - 要求（`request`）：見るポート（出力か、ノードの前・後）・チャンネルの選び方・面の幅（CSS px）・作り始め位置（再生位置か
+ *   カーソル）。レベルは Rust が選び、表示の結果の `spectro` で返る（`level`・`perColumn`・`ready`）。
+ * - タイル：`/edit/{s}/spec/{key}/{ch}/{level}/{tile}`。今のレベルの、見えている部分の `ready` に入ったタイルだけを取り（同時に
  *   `MAX_LOADS` 本まで）、色の表（`spectroLut.ts`）で塗って ImageBitmap にし、手元の表（`SpectroBitmapCache`。上限を超えたら
- *   長く使っていないものから `close()`）に持つ。404 は置き場から追い出されたので、表示を頼み直して次の結果まで待つ。
- * - 描く：段ごとに、タイルの列（1 列 f·hop 標本。中心 ± hop/2）をポートの写し（`map`。下流の resample・trim）で出力の
- *   フレームへ写し、写しの区分ごとに `drawImage` で伸ばす。今の段のタイルがない所は、同じ鍵のほかの段（粗い段から、1 段細かい
- *   段まで）で埋める。鍵が替わった（編集した）ら、新しい鍵の今の段が見えている所でそろうまで、前に描けていた鍵の絵を、その鍵の
- *   写しで下に描く（レート・帯・チャンネルが違えば捨てる）。描き直しは rAF に 1 回。
+ *   長く使っていないものから `close()`）に持つ。404 はストアから追い出されたので、表示を再要求して次の結果まで待つ。
+ * - 描く：レーンごとに、タイルの列（1 列 f·hop サンプル。中心 ± hop/2）をポートの写像（`map`。下流の resample・trim）で出力の
+ *   フレームへ写像し、写像の区分ごとに `drawImage` で伸ばす。今のレベルのタイルがない部分は、同じキーのほかのレベル（粗いレベルから、1 段階細かい
+ *   レベルまで）で埋める。キーが替わった（編集した）ら、新しいキーの今のレベルが見えている部分でそろうまで、前に描けていたキーの画像を、そのキーの
+ *   写像で下に描く（レート・帯域・チャンネルが違えば捨てる）。描き直しは rAF に 1 回。
  * - 下限・色を替えたら、手元のタイルを塗り直す（Rust のタイルは作り直さない）。塗り直すまでは前の色で描く。
  */
 
@@ -69,15 +69,15 @@ export interface SpectroPort {
 
 export const OUTPUT_PORT: SpectroPort = { node: null, side: 'output' };
 
-/** 見る所が文書にあるか（ノードが消えた・外したら出力に戻す。見る所の札とメニューは有効なノードだけを並べる）。 */
+/** 表示対象が文書にあるか（ノードが消えた・外したら出力に戻す。表示対象のラベルとメニューは有効なノードだけを並べる）。 */
 export function usablePort(port: SpectroPort, nodes: readonly EditAudioNodeDto[]): SpectroPort {
   if (port.node === null) return OUTPUT_PORT;
   return nodes.some((n) => n.id === port.node && n.enabled) ? port : OUTPUT_PORT;
 }
 
 /**
- * 応えのチャンネル（`channels`）が、チャンネルの選び方 `sel` への応えか（分けるならポートのチャンネルの番号の並び、1 つならその
- * チャンネルか、選べなければ空）。選び方を替えた直後に届いた古い応えを当てないため。
+ * 応答のチャンネル（`channels`）が、チャンネルの選び方 `sel` への応答か（分けるならポートのチャンネルの番号の並び、1 つならその
+ * チャンネルか、選べなければ空）。選び方を替えた直後に届いた古い応答を適用しないため。
  */
 export function answersChannels(
   sel: EditSpectroChannelsDto,
@@ -102,19 +102,19 @@ export function answersChannels(
 /** 描く領域と時間の窓（波形の面から。CSS px）。 */
 export interface SpectroGeometry {
   inner: { x: number; y: number; w: number; h: number };
-  /** チャンネルの段（描く領域の中の y と高さ）。 */
+  /** チャンネルのレーン（描く領域の中の y と高さ）。 */
   lanes: readonly { y: number; h: number }[];
   window: WaveWindow;
 }
 
-/** 描けるもの（ImageBitmap。テストでは偽物）。 */
+/** 描けるもの（ImageBitmap。テストではダミー）。 */
 export interface SpectroBitmap {
   width: number;
   height: number;
   close?(): void;
 }
 
-/** 1 枚のタイルの描き方（ビットマップの列の範囲 → 面の x の範囲。y は段）。 */
+/** 1 枚のタイルの描き方（ビットマップの列の範囲 → 面の x の範囲。y はレーン）。 */
 export interface SpectroDraw {
   bitmap: SpectroBitmap;
   sx: number;
@@ -125,14 +125,14 @@ export interface SpectroDraw {
   lane: number;
 }
 
-/** 1 回の描画の中身。 */
+/** 1 回の描画の内容。 */
 export interface SpectroScene {
   width: number;
   height: number;
   dpr: number;
   inner: SpectroGeometry['inner'];
   lanes: SpectroGeometry['lanes'];
-  /** 段の地（`--spectro-0`）。 */
+  /** レベルの地（`--spectro-0`）。 */
   background: string;
   draws: SpectroDraw[];
 }
@@ -154,9 +154,9 @@ export interface SpectrogramOptions {
   paint?: PaintSpectrogram;
   /** 手元に持つ量（バイト。塗った画素 ＋ タイル）。 */
   maxBytes?: number;
-  /** タイルが置き場から消えていた：表示を頼み直す（同じビューポートでも送る）。 */
+  /** タイルがストアから消えていた：表示を再要求する（同じビューポートでも送る）。 */
   onStale?(): void;
-  /** 頼み（ポート・チャンネル・幅・作り始める所）が変わった：表示を頼み直す。 */
+  /** 要求（ポート・チャンネル・幅・作り始め位置）が変わった：表示を再要求する。 */
   onRequest?(): void;
   /** 選べなくなったものを戻した（ノードが消えた・チャンネルを選べない）。 */
   onFallback?(what: 'port' | 'channels'): void;
@@ -167,7 +167,7 @@ export const MAX_LOADS = 6;
 /** 手元に持つ量の既定（バイト）。 */
 export const SPECTRO_CACHE_BYTES = 64 * 1024 * 1024;
 
-/** チャンネルの綴り（手元の鍵）。 */
+/** チャンネルの綴り（手元のキー）。 */
 function chanKey(c: EditSpecChannelDto): string {
   return c.type === 'index' ? String(c.index) : c.type;
 }
@@ -177,7 +177,7 @@ function perChunk(info: Pick<EditSpectroDto, 'hop'>): number {
   return SPEC_CHUNK_FRAMES / Math.max(1, info.hop);
 }
 
-/** ポートの段 `level` のタイルの数。 */
+/** ポートのレベル `level` のタイルの数。 */
 export function tileCount(info: Pick<EditSpectroDto, 'hop' | 'frames'>, level: number): number {
   const f = levelFrames(perChunk(info), level);
   if (f === null) return 0;
@@ -185,7 +185,7 @@ export function tileCount(info: Pick<EditSpectroDto, 'hop' | 'frames'>, level: n
 }
 
 /**
- * 段 `level` のタイル `t` が覆うポートの標本の区間（列 c は STFT のフレーム [first + c·f, first + (c+1)·f) で、フレーム j は
+ * レベル `level` のタイル `t` が覆うポートのサンプルの区間（列 c は STFT のフレーム [first + c·f, first + (c+1)·f) で、フレーム j は
  * 中心 j·hop ± hop/2）と列の数。
  */
 export function tileSamples(
@@ -207,7 +207,7 @@ export function tileSamples(
   };
 }
 
-/** 出力のフレームの区間をポートの標本の区間の列に写す（写しの区分ごと）。 */
+/** 出力のフレームの区間をポートのサンプルの区間の列に写像する（写像の区分ごと）。 */
 export function outToPort(
   info: Pick<EditSpectroDto, 'map'>,
   start: number,
@@ -225,7 +225,7 @@ export function outToPort(
 }
 
 /**
- * 時間の窓に掛かる段 `level` のタイルの番号（重ねずに昇順）。タイル t は標本 [t·S − hop/2, (t+1)·S − hop/2)（S は f_l チャンク）。
+ * 時間の窓に掛かるレベル `level` のタイルの番号（重ねずに昇順）。タイル t はサンプル [t·S − hop/2, (t+1)·S − hop/2)（S は f_l チャンク）。
  */
 export function visibleTiles(info: EditSpectroDto, level: number, w: WaveWindow): number[] {
   const f = levelFrames(perChunk(info), level);
@@ -244,7 +244,7 @@ export function visibleTiles(info: EditSpectroDto, level: number, w: WaveWindow)
 }
 
 /**
- * タイル 1 枚の描き方（写しの区分ごと）：タイルの標本の区間を区分のポートの区間で切り、ビットマップの列の範囲 `sx`・`sw` と、
+ * タイル 1 枚の描き方（写像の区分ごと）：タイルのサンプルの区間を区分のポートの区間で切り、ビットマップの列の範囲 `sx`・`sw` と、
  * 出力のフレームを x（描く領域の中の CSS px）にした `dx`・`dw`。
  */
 export function placeTile(
@@ -279,12 +279,12 @@ export function placeTile(
   return out;
 }
 
-/** 置き場にあるタイルの区間に、タイル `t` が入るか。 */
+/** ストアにあるタイルの区間に、タイル `t` が入るか。 */
 function isReady(ready: readonly { start: number; end: number }[], t: number): boolean {
   return ready.some((r) => r.start <= t && t < r.end);
 }
 
-/** 前の鍵の絵を下に描けるか（レート・帯・チャンネルが同じ）。 */
+/** 前のキーの画像を下に描けるか（レート・帯域・チャンネルが同じ）。 */
 function compatible(a: EditSpectroDto, b: EditSpectroDto): boolean {
   return (
     a.rate === b.rate &&
@@ -297,12 +297,12 @@ function compatible(a: EditSpectroDto, b: EditSpectroDto): boolean {
 interface Entry {
   tile: SpecTile;
   bitmap: SpectroBitmap;
-  /** 塗った色の表の版。 */
+  /** 塗った色の表のバージョン。 */
   lut: number;
   bytes: number;
 }
 
-/** 手元のタイルと塗った絵の表（長く使っていないものから `close()` して捨てる）。 */
+/** 手元のタイルと塗った画像の表（長く使っていないものから `close()` して捨てる）。 */
 export class SpectroBitmapCache {
   private readonly entries = new Map<string, Entry>();
   private used = 0;
@@ -417,10 +417,10 @@ export class SpectrogramController {
   private port: SpectroPort = OUTPUT_PORT;
   private settings: SpectroSettings = DEFAULT_SPECTRO_SETTINGS;
   private anchor: number | null = null;
-  /** 今の状態と、下に描く前の鍵の状態。 */
+  /** 今の状態と、下に描く前のキーの状態。 */
   private info: EditSpectroDto | null = null;
   private prev: EditSpectroDto | null = null;
-  /** 今の鍵で 1 枚でも描けたか（鍵が替わったとき、前の絵として残すか）。 */
+  /** 今のキーで 1 枚でも描けたか（キーが替わったとき、前の画像として残すか）。 */
   private drewCurrent = false;
   private stops: readonly Rgba[] = DEFAULT_SPECTRO_STOPS;
   background = 'black';
@@ -490,7 +490,7 @@ export class SpectrogramController {
     this.invalidate();
   }
 
-  /** 見るポート（変われば頼み直す。前の絵は残さない）。 */
+  /** 見るポート（変われば再要求する。前の画像は残さない）。 */
   setPort(port: SpectroPort): void {
     if (this.port.node === port.node && this.port.side === port.side) return;
     this.port = port;
@@ -520,7 +520,7 @@ export class SpectrogramController {
     return this.settings;
   }
 
-  /** 色の段（`--spectro-0`〜`4` を読んだもの）と段の地。 */
+  /** 色のレベル（`--spectro-0`〜`4` を読んだもの）とレーンの地。 */
   setColors(stops: readonly Rgba[], background: string): void {
     // 面を開き直しただけ（同じ色）なら塗り直さない
     if (background === this.background && JSON.stringify(stops) === JSON.stringify(this.stops)) {
@@ -532,7 +532,7 @@ export class SpectrogramController {
     this.invalidate();
   }
 
-  /** 時間の窓と割り付け（波形の面が変わるたび）。幅が変われば頼み直す。 */
+  /** 時間の窓と割り付け（波形の面が変わるたび）。幅が変われば再要求する。 */
   setGeometry(g: SpectroGeometry): void {
     const widthChanged = Math.round(g.inner.w) !== Math.round(this.geometry.inner.w);
     this.geometry = g;
@@ -542,8 +542,8 @@ export class SpectrogramController {
   }
 
   /**
-   * 作り始める所（再生位置か、止まっていればカーソル。出力のフレーム）。チャンクの頭に丸める（Rust はチャンクでしか使わない。
-   * 再生中に位置が進むたびに頼みが替わり、表示の頼みが出続けないように）。
+   * 作り始め位置（再生位置か、止まっていればカーソル。出力のフレーム）。チャンクの先頭に丸める（Rust はチャンクでしか使わない。
+   * 再生中に位置が進むたびに要求が替わり、表示の要求が出続けないように）。
    */
   setAnchor(frame: number | null): void {
     this.anchor =
@@ -552,7 +552,7 @@ export class SpectrogramController {
         : Math.floor(Math.max(0, frame) / SPEC_CHUNK_FRAMES) * SPEC_CHUNK_FRAMES;
   }
 
-  /** 表示の頼みの `spectro`。 */
+  /** 表示の要求の `spectro`。 */
   request(): EditSpectroRequestDto {
     return {
       node: this.port.node,
@@ -563,7 +563,7 @@ export class SpectrogramController {
     };
   }
 
-  /** 今の状態（段の数を決める。なければ null）。 */
+  /** 今の状態（レベルの数を決める。なければ null）。 */
   get state(): EditSpectroDto | null {
     return this.info;
   }
@@ -582,7 +582,7 @@ export class SpectrogramController {
 
   applyView(view: EditAudioView): void {
     if (this.disposed) return;
-    // ノードが消えた・外された：出力に戻す（見る所の札とメニューは有効なノードだけを並べる）
+    // ノードが消えた・外された：出力に戻す（表示対象のラベルとメニューは有効なノードだけを並べる）
     if (this.port.node !== null && usablePort(this.port, view.nodes).node === null) {
       this.port = OUTPUT_PORT;
       this.info = null;
@@ -598,12 +598,12 @@ export class SpectrogramController {
       next.node !== this.port.node ||
       (next.node !== null && next.side !== this.port.side)
     ) {
-      // 頼んだポートと違う（替えた直後の古い応え）：前の状態のまま
+      // 要求したポートと違う（替えた直後の古い応答）：前の状態のまま
       this.waitingView.clear();
       return;
     }
     if (!answersChannels(this.settings.channels, next)) {
-      // 頼んだチャンネルの選び方と違う（替えた直後の古い応え）：前の状態のまま
+      // 要求したチャンネルの選び方と違う（替えた直後の古い応答）：前の状態のまま
       this.waitingView.clear();
       return;
     }
@@ -619,7 +619,7 @@ export class SpectrogramController {
     }
     const cur = this.info;
     if (cur && cur.key !== next.key) {
-      // 鍵が替わった：描けていた鍵を前の絵として残す（描けていなければ、さらに前のものを残す）
+      // キーが替わった：描けていたキーを前の画像として残す（描けていなければ、さらに前のものを残す）
       if (this.drewCurrent) this.prev = cur;
       this.drewCurrent = false;
     }
@@ -632,7 +632,7 @@ export class SpectrogramController {
 
   // ===== タイル =====
 
-  /** 見えている所の今の段のタイルを取る（窓の中央に近い順）。塗り直しの要るものは塗り直す。 */
+  /** 見えている部分の今のレベルのタイルを取る（窓の中央に近い順）。塗り直しの要るものは塗り直す。 */
   private pump(): void {
     const session = this.session;
     const info = this.info;
@@ -706,7 +706,7 @@ export class SpectrogramController {
         const status =
           err instanceof WaveHttpError ? err.status : (err as { status?: unknown }).status;
         if (status === 404) {
-          // 置き場から追い出された：表示を頼み直し、その結果の ready で取り直す（印は付けない）
+          // ストアから追い出された：表示を再要求し、その結果の ready で取り直す（フラグは付けない）
           this.waitingView.add(k);
           this.options.onStale?.();
         } else {
@@ -725,7 +725,7 @@ export class SpectrogramController {
     return this.makeBitmap(pixels, tile.frames, tile.bands);
   }
 
-  /** 前の色の表で塗ったタイルを塗り直す（塗り直すまでは前の絵）。 */
+  /** 前の色の表で塗ったタイルを塗り直す（塗り直すまでは前の画像）。 */
   private repaint(k: string, tile: SpecTile): void {
     if (this.painting.has(k)) return;
     this.painting.add(k);
@@ -745,7 +745,7 @@ export class SpectrogramController {
       });
   }
 
-  /** 色の表を作り直す（版を上げ、見えているものから塗り直す）。 */
+  /** 色の表を作り直す（バージョンを上げ、見えているものから塗り直す）。 */
   private relut(): void {
     this.lut = buildSpectroLut(this.stops, this.settings.floor);
     this.lutVersion++;
@@ -781,7 +781,7 @@ export class SpectrogramController {
     });
   }
 
-  /** 1 つの状態（今か前の鍵）の、段 `level` のタイルの描き方を足す（あるものだけ）。描けた数を返す。 */
+  /** 1 つの状態（今か前のキー）の、レベル `level` のタイルの描き方を足す（あるものだけ）。描けた数を返す。 */
   private place(info: EditSpectroDto, level: number, draws: SpectroDraw[], lanes: number): number {
     const g = this.geometry;
     let n = 0;
@@ -791,7 +791,7 @@ export class SpectrogramController {
         const k = SpectroBitmapCache.key(info.key, ch, level, t);
         const e = this.cache.get(k);
         if (!e) return;
-        // 下限・色を替える前に塗ったもの（埋めに使うほかの段・前の鍵の絵も）：塗り直すまでは前の色で描く
+        // 下限・色を替える前に塗ったもの（埋めに使うほかのレベル・前のキーの画像も）：塗り直すまでは前の色で描く
         if (e.lut !== this.lutVersion) this.repaint(k, e.tile);
         for (const p of placeTile(info, level, t, g.window, g.inner.w)) {
           draws.push({ bitmap: e.bitmap, sh: e.tile.bands, lane, ...p });
@@ -802,7 +802,7 @@ export class SpectrogramController {
     return n;
   }
 
-  /** 今の段が見えている所でそろっているか（どの段のチャンネルも）。 */
+  /** 今のレベルが見えている部分でそろっているか（どのレーンのチャンネルも）。 */
   private complete(info: EditSpectroDto): boolean {
     for (const t of visibleTiles(info, info.level, this.geometry.window)) {
       for (const ch of info.channels) {
@@ -842,7 +842,7 @@ export class SpectrogramController {
     };
   }
 
-  /** 段 `level` のタイルがない所を埋める段（粗い段から、最後に 1 段細かい段。今の段は含めない）。 */
+  /** レベル `level` のタイルがない部分を埋めるレベル（粗いレベルから、最後に 1 段階細かいレベル。今のレベルは含めない）。 */
   private fallbackLevels(info: EditSpectroDto, level: number): number[] {
     const count = levelCount(perChunk(info));
     const out: number[] = [];

@@ -1,11 +1,11 @@
-//! ライブラリの DB を新しい版にするとき（docs/data-model.md §5）の、空き容量の確かめと知らせ（M11 の決定 1）。
+//! ライブラリの DB を新しいバージョンにするとき（docs/data-model.md §5）の、空き容量の確認と通知（M11 の決定 1）。
 //!
-//! - 当てる前に、DB の大きさから要る空きを見積もり（[`space_needed`]）、足りなければバックアップも取らずに断る
+//! - 適用する前に、DB の大きさから要る空きを見積もり（[`space_needed`]）、足りなければバックアップも取らずに拒否する
 //!   （`UpgradeError::NoSpace`。ライブラリは変えない）。空きはアプリが渡す（[`UpgradeHooks::free_space`]。macOS は
-//!   kura-mac の `volume_capacity`。渡さなければ確かめない）。
-//! - 始まり・終わり・失敗を [`UpgradeHooks::notify`] で知らせる（アプリはイベントにしてフロントへ送り、フロントは 300ms を
-//!   超えたら「ライブラリを更新しています」を出す）。始まりを知らせたら、終わりか失敗のどちらかを必ず 1 つ知らせる。
-//!   新しい DB（版 0）と、当てるものがない DB では何も知らせない（新しい版の DB で断るときも、始まりがないので知らせない。
+//!   kura-mac の `volume_capacity`。渡さなければ確認しない）。
+//! - 始まり・終わり・失敗を [`UpgradeHooks::notify`] で通知する（アプリはイベントにしてフロントへ送り、フロントは 300ms を
+//!   超えたら「ライブラリを更新しています」を出す）。始まりを通知したら、終わりか失敗のどちらかを必ず 1 つ通知する。
+//!   新しい DB（バージョン 0）と、適用するものがない DB では何も通知しない（新しいバージョンの DB で拒否するときも、始まりがないので通知しない。
 //!   理由は開く処理の戻り値で返る）。
 
 use std::path::{Path, PathBuf};
@@ -15,33 +15,33 @@ use rusqlite::Connection;
 
 use crate::{Result, UpgradeError};
 
-/// 見積もりの余裕（小さな DB でも、SQLite の一時の領域とバックアップの置き場の分を見る）。
+/// 見積もりの余裕（小さな DB でも、SQLite の一時の領域とバックアップのストアの部分を見る）。
 pub const SPACE_MARGIN: u64 = 64 << 20;
 
-/// ボリュームの使える空き（バイト）を返す関数。分からなければ None（確かめない）。
+/// ボリュームの使える空き（バイト）を返す関数。分からなければ None（確認しない）。
 pub type FreeSpaceFn = dyn Fn(&Path) -> Option<u64> + Send + Sync;
 
-/// 知らせを受ける関数。開く処理のスレッドで同期に呼ぶので、すぐ返すこと。
+/// 通知を受ける関数。開く処理のスレッドで同期に呼ぶので、すぐ返すこと。
 pub type UpgradeNotifyFn = dyn Fn(&UpgradeEvent) + Send + Sync;
 
-/// DB を新しい版にするときにアプリから渡すもの（どちらも省ける）。
+/// DB を新しいバージョンにするときにアプリから渡すもの（どちらも省ける）。
 #[derive(Clone, Default)]
 pub struct UpgradeHooks {
     /// `path`（ライブラリのフォルダ）のあるボリュームの使える空き。
     pub free_space: Option<Arc<FreeSpaceFn>>,
-    /// 始まり・終わり・失敗の知らせ。
+    /// 始まり・終わり・失敗の通知。
     pub notify: Option<Arc<UpgradeNotifyFn>>,
 }
 
 impl UpgradeHooks {
-    /// 知らせる（受け手がなければ何もしない）。
+    /// 通知する（受け手がなければ何もしない）。
     pub(crate) fn notify(&self, event: &UpgradeEvent) {
         if let Some(notify) = &self.notify {
             notify(event);
         }
     }
 
-    /// 当てる前に空きを確かめる。足りなければ `UpgradeError::NoSpace`。
+    /// 適用する前に空きを確認する。足りなければ `UpgradeError::NoSpace`。
     pub(crate) fn ensure_space(&self, root: &Path, db_bytes: u64) -> Result<()> {
         let Some(free_space) = &self.free_space else {
             return Ok(());
@@ -53,37 +53,37 @@ impl UpgradeHooks {
                     db_bytes,
                     needed,
                     available,
-                    "空き容量が足りないので、ライブラリを新しい版にしません"
+                    "空き容量が足りないので、ライブラリを新しいバージョンにしません"
                 );
                 Err(UpgradeError::NoSpace { needed, available }.into())
             }
             Some(_) => Ok(()),
             None => {
-                tracing::warn!(path = %root.display(), "ボリュームの空きを読めないので、確かめずに当てます");
+                tracing::warn!(path = %root.display(), "ボリュームの空きを読めないので、確認せずに適用します");
                 Ok(())
             }
         }
     }
 }
 
-/// DB を新しい版にする知らせ。`path` はライブラリのフォルダ、`from`・`to` はスキーマの版（user_version）。
+/// DB を新しいバージョンにする通知。`path` はライブラリのフォルダ、`from`・`to` はスキーマのバージョン（user_version）。
 #[derive(Debug, Clone)]
 pub enum UpgradeEvent {
-    /// 当て始めた（空きの確かめとバックアップの前）。`db_bytes` は DB の大きさ（頁の数 × 頁の大きさ）。
+    /// 適用し始めた（空きの確認とバックアップの前）。`db_bytes` は DB の大きさ（ページの数 × ページの大きさ）。
     Started {
         path: PathBuf,
         from: usize,
         to: usize,
         db_bytes: u64,
     },
-    /// 当て終えた（バックアップ・マイグレーション・WAL を空にするまで。`ms` は始まりからの時間）。
+    /// 適用し終えた（バックアップ・マイグレーション・WAL を空にするまで。`ms` は始まりからの時間）。
     Finished {
         path: PathBuf,
         from: usize,
         to: usize,
         ms: f64,
     },
-    /// 当てられなかった（失敗した 1 つは戻り、それより前に当てたものは残る。今の版は `error` が持つ。`ms` は始まりからの時間）。
+    /// 適用できなかった（失敗した 1 つは戻り、それより前に適用したものは残る。今のバージョンは `error` が持つ。`ms` は始まりからの時間）。
     Failed {
         path: PathBuf,
         from: usize,
@@ -93,14 +93,14 @@ pub enum UpgradeEvent {
     },
 }
 
-/// 当てるのに要る空きの見積もり：当てる前のバックアップ（DB と同じ大きさ）＋作り直す表（DB の中と WAL に 1 つずつ。合わせて
+/// 適用するのに要る空きの見積もり：適用する前のバックアップ（DB と同じ大きさ）＋作り直す表（DB の中と WAL に 1 つずつ。合わせて
 /// 多くて DB の 2 倍）＋[`SPACE_MARGIN`]。10 万件の seed（DB 51.8MB）で測った最大の増え方は 119.6MB（DB の 2.31 倍：
 /// バックアップ 51.8MB、DB の伸び 34.1MB、WAL の伸び 33.7MB）。
 pub fn space_needed(db_bytes: u64) -> u64 {
     db_bytes.saturating_mul(3).saturating_add(SPACE_MARGIN)
 }
 
-/// DB の大きさ（頁の数 × 頁の大きさ。WAL にある頁を含む。バックアップはこの大きさになる）。
+/// DB の大きさ（ページの数 × ページの大きさ。WAL にあるページを含む。バックアップはこの大きさになる）。
 pub(crate) fn db_bytes(conn: &Connection) -> Result<u64> {
     let pages: i64 = conn.pragma_query_value(None, "page_count", |r| r.get(0))?;
     let size: i64 = conn.pragma_query_value(None, "page_size", |r| r.get(0))?;
@@ -130,7 +130,7 @@ mod tests {
         crate::db::applied(&Connection::open(root.join(crate::library::DB_FILE)).unwrap()).unwrap()
     }
 
-    /// 知らせを覚える。
+    /// 通知を保持する。
     fn recording(free: Option<u64>) -> (UpgradeHooks, Arc<Mutex<Vec<UpgradeEvent>>>) {
         let events = Arc::new(Mutex::new(Vec::new()));
         let seen = events.clone();
@@ -143,8 +143,8 @@ mod tests {
         (hooks, events)
     }
 
-    /// 既存のライブラリを新しい版にするときは、始まりと終わりを 1 つずつ知らせる。新しいライブラリ・当て済みのライブラリでは
-    /// 何も知らせない。
+    /// 既存のライブラリを新しいバージョンにするときは、始まりと終わりを 1 つずつ通知する。新しいライブラリ・適用済みのライブラリでは
+    /// 何も通知しない。
     #[test]
     fn upgrading_tells_started_then_finished() {
         let dir = tempfile::tempdir().unwrap();
@@ -190,7 +190,7 @@ mod tests {
         assert!(events.lock().unwrap().is_empty());
     }
 
-    /// 空きが見積もりに足りなければ、バックアップも取らずに断り（版はそのまま）、失敗を知らせる。空きができれば開ける。
+    /// 空きが見積もりに足りなければ、バックアップも取らずに拒否し（バージョンはそのまま）、失敗を通知する。空きができれば開ける。
     #[test]
     fn short_space_refuses_before_the_backup() {
         let dir = tempfile::tempdir().unwrap();
@@ -236,15 +236,15 @@ mod tests {
         assert_eq!(backup::list(lib.layout()).unwrap().len(), 1);
     }
 
-    /// 後ろのマイグレーションで失敗したら、それより前に当てたものは残って版は途中まで上がる。言葉はそれを言い（前の版の
-    /// Kura では開けない・当てる前のバックアップがある）、「前の版のまま」と言わない。SQL の本文は入れない（D2）。原因を
-    /// 取り除けば、続きを当てて開ける。
+    /// 後ろのマイグレーションで失敗したら、それより前に適用したものは残ってバージョンは途中まで上がる。言葉はそれを言い（前のバージョンの
+    /// Kura では開けない・適用する前のバックアップがある）、「前のバージョンのまま」と言わない。SQL の本文は入れない（D2）。原因を
+    /// 取り除けば、続きを適用して開ける。
     #[test]
     fn a_late_failure_says_the_library_is_now_at_a_middle_version() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("L.kuralib");
         v6_library(&root);
-        // 0009 の CREATE TABLE media_facts を失敗させる（実際にはディスクの空きや I/O の誤り）
+        // 0009 の CREATE TABLE media_facts を失敗させる（実際にはディスクの空きや I/O のエラー）
         Connection::open(root.join(crate::library::DB_FILE))
             .unwrap()
             .execute_batch("CREATE TABLE media_facts (x);")
@@ -253,9 +253,9 @@ mod tests {
         let err = Library::open_with(&root, &hooks).err().unwrap();
         assert_eq!(version_of(&root), 8, "0007・0008 は残る");
         let text = err.to_string();
-        assert!(!text.contains("前の版のまま"), "{text}");
+        assert!(!text.contains("前のバージョンのまま"), "{text}");
         assert!(text.contains("スキーマ 8"), "{text}");
-        assert!(text.contains("前の版の Kura"), "{text}");
+        assert!(text.contains("前のバージョンの Kura"), "{text}");
         assert!(text.contains("バックアップ"), "{text}");
         assert!(text.contains("0009_analysis"), "{text}");
         assert!(text.contains("media_facts already exists"), "{text}");
@@ -280,7 +280,7 @@ mod tests {
                 .len(),
             1
         );
-        // 原因を取り除けば、続き（0009）を当てて開ける
+        // 原因を取り除けば、続き（0009）を適用して開ける
         Connection::open(root.join(crate::library::DB_FILE))
             .unwrap()
             .execute_batch("DROP TABLE media_facts;")
@@ -292,7 +292,7 @@ mod tests {
         );
     }
 
-    /// 当てる途中の失敗も知らせる（理由はそのまま）。
+    /// 適用する途中の失敗も通知する（理由はそのまま）。
     #[test]
     fn a_failed_migration_tells_failed() {
         let dir = tempfile::tempdir().unwrap();
@@ -321,10 +321,10 @@ mod tests {
         assert_eq!(version_of(&root), 6);
     }
 
-    /// 別のプロセス（Kura を 2 つ動かした・開発版と本番版）が同じ前の版のライブラリを同時に開いても、どちらも開け、版は
+    /// 別のプロセス（Kura を 2 つ動かした・開発版と本番版）が同じ前のバージョンのライブラリを同時に開いても、どちらも開け、バージョンは
     /// 最新のまま（下がらない）で、次もふつうに開ける（D1。ここではスレッドごとの接続で 2 つのプロセスの代わりにする。
-    /// アプリの中の鍵 `AppState::opening` は通らない）。2 つ目を 0〜4 ms 遅らせ、先に開いた側が当てている途中に版を読ませる。
-    /// ふだんはライブラリのロック（`library.lock`）が 2 つ目を断るので、ここでは flock が使えないファイルシステムと同じく
+    /// アプリの中のキー `AppState::opening` は通らない）。2 つ目を 0〜4 ms 遅らせ、先に開いた側が適用している途中にバージョンを読ませる。
+    /// ふだんはライブラリのロック（`library.lock`）が 2 つ目を拒否するので、ここでは flock が使えないファイルシステムと同じく
     /// ロックなしで開く（`LibraryLock::unlocked`。そのときはマイグレーションの読み直しだけが守る）。
     #[test]
     fn two_processes_opening_the_same_library_at_once_both_open_and_keep_the_version() {
@@ -352,7 +352,11 @@ mod tests {
             for handle in handles {
                 assert_eq!(handle.join().unwrap(), Ok(latest), "round {round}");
             }
-            assert_eq!(version_of(&root), latest, "round {round}：版が下がった");
+            assert_eq!(
+                version_of(&root),
+                latest,
+                "round {round}：バージョンが下がった"
+            );
             let lib = Library::open(&root).unwrap();
             assert!(lib.migration().applied.is_empty(), "round {round}");
             let tags: i64 = lib
@@ -360,8 +364,8 @@ mod tests {
                 .read(|c| Ok(c.query_row("SELECT count(*) FROM item_tags", [], |r| r.get(0))?))
                 .unwrap();
             assert_eq!(tags, 3, "round {round}");
-            // 当てる前の中身（版 6）のバックアップが残る。遅れた側が先の側の当てている途中の版を読んだときは、秒がずれれば
-            // その版のバックアップも残る（同じ秒なら版 6 のものを置き換えない）
+            // 適用する前の内容（バージョン 6）のバックアップが残る。遅れた側が先の側の適用している途中のバージョンを読んだときは、秒がずれれば
+            // そのバージョンのバックアップも残る（同じ秒ならバージョン 6 のものを置き換えない）
             let versions: Vec<usize> = backup::list(lib.layout())
                 .unwrap()
                 .iter()
@@ -375,8 +379,8 @@ mod tests {
         }
     }
 
-    /// ほかのアプリがライブラリのロックを持っていれば、前の版のライブラリでも `LibraryInUse` で断り、何もしない：知らせない・
-    /// フォルダを作り直さない・空きを確かめない・バックアップを取らない・当てない。放せば、ふつうに新しい版にして開ける。
+    /// ほかのアプリがライブラリのロックを持っていれば、前のバージョンのライブラリでも `LibraryInUse` で拒否し、何もしない：通知しない・
+    /// フォルダを作り直さない・空きを確認しない・バックアップを取らない・適用しない。放せば、ふつうに新しいバージョンにして開ける。
     #[test]
     fn a_library_held_by_another_app_is_refused_before_anything_happens() {
         let dir = tempfile::tempdir().unwrap();
@@ -409,14 +413,14 @@ mod tests {
         assert!(root.join("thumbs").is_dir());
         assert_eq!(backup::list(lib.layout()).unwrap().len(), 1);
         assert_eq!(events.lock().unwrap().len(), 2);
-        // 開いている間は、同じプロセスで開き直そうとしても断る
+        // 開いている間は、同じプロセスで開き直そうとしても拒否する
         assert!(matches!(
             Library::open(&root).err(),
             Some(CoreError::LibraryInUse)
         ));
     }
 
-    /// 新しい版の Kura の DB は、当て始めないので知らせず、理由を戻り値で返す。
+    /// 新しいバージョンの Kura の DB は、適用し始めないので通知せず、理由を戻り値で返す。
     #[test]
     fn a_newer_schema_is_refused_without_starting() {
         let dir = tempfile::tempdir().unwrap();

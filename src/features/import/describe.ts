@@ -84,7 +84,7 @@ export function unitExample(sampleDirs: readonly string[]): string {
   return leaf ? t.arrow(leaf, t.unitExample(leaf)) : t.unitsHint;
 }
 
-/** 仮想フォルダの選択肢（木の順に、「写真 / 2026 旅行」の形）。 */
+/** 仮想フォルダの選択肢（ツリーの順に、「写真 / 2026 旅行」の形）。 */
 export function folderChoices(nodes: readonly FolderNodeDto[]): { id: number; path: string[] }[] {
   const children = new Map<number | null, FolderNodeDto[]>();
   for (const node of nodes) {

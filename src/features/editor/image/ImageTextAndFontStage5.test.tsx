@@ -581,7 +581,7 @@ describe('M25 段 5: 左ツールレール 12 枠案 R-A1・ショートカッ�
     expect(slots).toHaveLength(12);
     expect(separators).toHaveLength(2);
 
-    // スロット 1：移動・変形・ナビ組に H（手のひら）を統合（5 項目）
+    // スロット 1：移動・変形・ナビグループに H（手のひら）を統合（5 項目）
     const transformTrigger = container.querySelector<HTMLButtonElement>(
       'button[data-tool-group="transform"]',
     )!;
@@ -599,7 +599,7 @@ describe('M25 段 5: 左ツールレール 12 枠案 R-A1・ショートカッ�
     expect(within(brushMenu).getByText(t.toolNames.pen)).toBeTruthy();
     expect(t.toolNames.pen).toBe('ドットペン');
 
-    // 修正・修復組：3 セクション＋区切り 2 本（計 9 項目）
+    // 修正・修復グループ：3 セクション＋区切り 2 本（計 9 項目）
     const retouchTrigger = container.querySelector<HTMLButtonElement>(
       'button[data-tool-group="retouch"]',
     )!;
@@ -612,7 +612,7 @@ describe('M25 段 5: 左ツールレール 12 枠案 R-A1・ショートカッ�
     const textBtn = screen.getByRole('button', { name: new RegExp(`^${t.toolNames.text}`) });
     expect(textBtn.dataset.toolGroup).toBeUndefined();
 
-    // 図形・パス組：2 セクション＋区切り 1 本（図形 7 種＋ベクターペン P = 8 項目）
+    // 図形・パスグループ：2 セクション＋区切り 1 本（図形 7 種＋ベクターペン P = 8 項目）
     const vectorTrigger = container.querySelector<HTMLButtonElement>(
       'button[data-tool-group="vector"]',
     )!;
@@ -624,7 +624,7 @@ describe('M25 段 5: 左ツールレール 12 枠案 R-A1・ショートカッ�
     expect(within(vectorMenu).getByText(t.toolNames.vectorPen)).toBeTruthy();
   });
 
-  it('複数フレーム画像では H のみ有効で他 4 項目無効・T と図形パス組が無効化される', async () => {
+  it('複数フレーム画像では H のみ有効で他 4 項目無効・T と図形パスグループが無効化される', async () => {
     await openWith([], [], {
       sourceKind: 'frames',
       itemOverrides: { animated: true, frameCount: 2 },
@@ -721,7 +721,7 @@ describe('M25 段 5: 左ツールレール 12 枠案 R-A1・ショートカッ�
 });
 
 describe('M25 段 5: キャンバスインライン文字編集・IME 保護・キー遮断・Escape 優先順位・ボックスハンドル', () => {
-  it('T クリック（ポイント文字）→ 入力 → ⌘Enter で 1 手 addTextLayer 送信＆枠外クリック確定・連続ボックス非生成', async () => {
+  it('T クリック（ポイント文字）→ 入力 → ⌘Enter で 1 操作 addTextLayer 送信＆枠外クリック確定・連続ボックス非生成', async () => {
     await openWith([makeLayer(10)]);
     selectTool('text');
     await waitFor(() => expect(listLibraryFonts).toHaveBeenCalled());
@@ -845,7 +845,7 @@ describe('M25 段 5: キャンバスインライン文字編集・IME 保護・�
     expect(stepEdit).not.toHaveBeenCalled();
   });
 
-  it('既存文字レイヤーの 3 経路再編集（T クリック / V ダブルクリック / レイヤー行ダブルクリック）・ライブ preview・1 手確定・未変更非送信・Esc 巻き戻し・ロック拒否', async () => {
+  it('既存文字レイヤーの 3 経路再編集（T クリック / V ダブルクリック / レイヤー行ダブルクリック）・ライブ preview・1 操作確定・未変更非送信・Esc 巻き戻し・ロック拒否', async () => {
     const textNode = makeTextNode(20, { text: '元の見出し' });
     const textLayer = makeTextLayer(11, 20);
     const lockedTextLayer = makeTextLayer(12, 21, {
@@ -903,7 +903,7 @@ describe('M25 段 5: キャンバスインライン文字編集・IME 保護・�
     });
     expect(stepEdit).not.toHaveBeenCalled();
 
-    // 2. V ツール TransformOverlay ダブルクリックで再編集開始 → 変更 → ⌘Enter で 1 手 step
+    // 2. V ツール TransformOverlay ダブルクリックで再編集開始 → 変更 → ⌘Enter で 1 操作 step
     selectTool('move');
     const transformView = render(
       <div data-editor-stage="" tabIndex={-1}>
@@ -1082,7 +1082,7 @@ describe('M25 段 5: キャンバスインライン文字編集・IME 保護・�
     expect(document.activeElement).toBe(stage);
   });
 
-  it('ボックス幅ハンドル：横書き/縦書きドラッグで preview→1 手 step・pointercancel 巻き戻し・hasDownstreamTransform 時は非表示', async () => {
+  it('ボックス幅ハンドル：横書き/縦書きドラッグで preview→1 操作 step・pointercancel 巻き戻し・hasDownstreamTransform 時は非表示', async () => {
     const boxNode = makeTextNode(20, { layout: 'box', boxExtent: 300, writingMode: 'horizontal' });
     const boxLayer = makeTextLayer(11, 20);
     const warpedBoxLayer = makeTextLayer(12, 21, { hasDownstreamTransform: true });
@@ -1133,7 +1133,7 @@ describe('M25 段 5: キャンバスインライン文字編集・IME 保護・�
       .filter((s) => s.type === 'updateTextLayer' && s.commitMode === 'step');
     expect(prematureSteps).toHaveLength(0);
 
-    // ⌘Enter で本文・幅まとめて 1 手 updateTextLayer(step) 確定
+    // ⌘Enter で本文・幅まとめて 1 操作 updateTextLayer(step) 確定
     act(() => {
       commitTextEdit();
     });
@@ -2006,7 +2006,7 @@ describe('M25 段 5 Round-1 監査回帰テスト（C1〜C2・M1〜M6）', () =>
     await waitFor(() => expect(listLibraryFonts).toHaveBeenCalled());
 
     // [R2-M1 (a)] 既存文字レイヤー 11 をインライン編集中（preview 送出済み）に同一レイヤーで
-    // openFloatingEditor(11, 'text') を呼んでも cancelPreview を飛ばさず textEdit を維持する
+    // openFloatingEditor(11, 'text') を呼んでも cancelPreview をスキップせず textEdit を維持する
     act(() => {
       startInlineTextEditForLayer(11);
       updateInlineTextParams({ text: '仮更新中' });

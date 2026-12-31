@@ -6,7 +6,7 @@
  *   (1 − 1/R)(x − T + W/2)²/(2W)、上なら (1 − 1/R)(x − T)。range で止める。
  * - パンチ（帰還型）は定常で y = 曲線(x − y) の y（二分法で解く。実効の比は (2R − 1)/R、∞ は 2:1）。オプトはクリーンと同じ。
  * - 出力（dB）= x + 20·log10(mix·G·10^(−y/20) + (1 − mix))（G は出力の利得、mix は 0〜1）。同じ位相の定常の値。
- * - リミッター（`audio.limit` v1）は min(x + 入力の利得, 上限)（トゥルーピークの直しは見せない）。
+ * - リミッター（`audio.limit` v1）は min(x + 入力の利得, 上限)（トゥルーピークの修正は見せない）。
  * - 軸は入力・出力とも [`CURVE_MIN_DB`, 0] dB。
  */
 
@@ -116,7 +116,7 @@ export function limitOut(x: number, c: LimitCurve): number {
   return Math.min(x + c.inputGainDb, c.ceilingDb);
 }
 
-/** 軸の dB を 0〜`size` の座標に（左・下が `CURVE_MIN_DB`）。範囲の外も写す。 */
+/** 軸の dB を 0〜`size` の座標に（左・下が `CURVE_MIN_DB`）。範囲の外も写像する。 */
 export function axisOf(db: number, size: number): number {
   return ((db - CURVE_MIN_DB) / -CURVE_MIN_DB) * size;
 }
@@ -142,7 +142,7 @@ export function curvePath(out: (x: number) => number, size: number, steps = 120)
  * しきい値より上の線を上下にドラッグした先の比：曲線が点（入力 x・出力 y。dB。出力の利得を除いたもの）を通る比。
  * クリーン・オプトは R = (x − T)/(y − T)（y がしきい値以下なら上限、x 以上なら 1）。パンチ（帰還）は定常の圧縮量
  * x − y = s(x − T)/(1 + s)（s = 1 − 1/R）から s を解く（圧縮量が (x − T)/2 以上なら上限）。[1, `RATIO_MAX`] に収め、0.1 に
- * 丸める。x がしきい値以下なら null（決められない）。ニーと range は見ない（しきい値から離れた所で合う）。
+ * 丸める。x がしきい値以下なら null（決められない）。ニーと range は見ない（しきい値から離れた箇所で合う）。
  */
 export function ratioThrough(
   x: number,

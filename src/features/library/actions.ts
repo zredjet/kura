@@ -1,6 +1,6 @@
 /**
  * ライブラリの操作（評価・タグ・フォルダ・ユニット・ゴミ箱）。
- * IPC を呼び、終わったら画面のデータを読み直す。失敗は画面下の知らせで伝える。
+ * IPC を呼び、終わったら画面のデータを読み直す。失敗は画面下の通知で伝える。
  */
 
 import {
@@ -72,7 +72,7 @@ function isStaleSession(sessionId: number | null): boolean {
   return sessionId !== null && currentSessionId() !== sessionId;
 }
 
-/** 操作を実行し、失敗したら知らせる。ライブラリ切替中（switching）は抑止する。 */
+/** 操作を実行し、失敗したら通知する。ライブラリ切替中（switching）は抑止する。 */
 export async function attempt(action: () => Promise<void>): Promise<void> {
   if (useLibraryStore.getState().switching) {
     return;
@@ -128,7 +128,7 @@ export async function expandEntries(entries: readonly number[]): Promise<number[
 
 /**
  * 評価・メモ・タグを付け外しする。ユニットのタイルはユニット自体とメンバー全員に付け、
- * メンバーにも付けたことを知らせる（docs/playlists.md §2.1、ADR-129）。
+ * メンバーにも付けたことを通知する（docs/playlists.md §2.1、ADR-129）。
  */
 function updateWith(
   entries: readonly number[],

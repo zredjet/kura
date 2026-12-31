@@ -20,7 +20,7 @@ const t = ja.player;
 /** 表紙の大きさ（MiniPlayer.module.css の `.art`。市松模様は敷かない大きさ）。 */
 const ART_BOX = { w: 40, h: 40 };
 
-/** ミニプレーヤーが出ているか（取り込みの進捗をその上に積むため）。 */
+/** ミニプレーヤーが出ているか（取り込みの進捗をその上に投入するため）。 */
 export function useMiniPlayerVisible(): boolean {
   return usePlayerStore((s) => s.active && s.mode === 'mini');
 }

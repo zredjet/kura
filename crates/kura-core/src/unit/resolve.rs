@@ -10,7 +10,7 @@ use crate::text::natural_cmp;
 pub enum UnitKind {
     /// ファイル群（選んだアイテムの順序付きリスト）。
     Set,
-    /// フォルダ群（参照するフォルダの中身に追従する）。
+    /// フォルダ群（参照するフォルダの内容に追従する）。
     Folder,
 }
 

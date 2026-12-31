@@ -3,10 +3,10 @@
 //! 1. 色（RGBA8 を `r<<24 | g<<16 | b<<8 | a` の 32 ビットにしたもの）と出現数の表を作る。
 //! 2. 色の数が `max` 以下なら、その色をそのままパレットにする（小さい順。減色しない）。
 //! 3. 多ければメディアンカット：
-//!    - 分ける箱は、色が 2 つ以上ある箱のうち、いちばん幅の広いチャンネルの幅が最大のもの（同じなら出現数が多いもの、さらに同じなら前の箱）。
+//!    - 分けるボックスは、色が 2 つ以上あるボックスのうち、いちばん幅の広いチャンネルの幅が最大のもの（同じなら出現数が多いもの、さらに同じなら前のボックス）。
 //!    - そのチャンネル（同じ幅なら r・g・b・a の順で前のもの）の値、同じなら色の数の順に並べ、
 //!      出現数の累計の 2 倍が合計以上になる最初の位置で 2 つに分ける（両側に 1 色以上残す）。
-//!    - 箱の色は、出現数で重み付けした各チャンネルの平均（四捨五入：`(Σ値·数 + 合計/2) / 合計`）。最後に小さい順に並べる。
+//!    - ボックスの色は、出現数で重み付けした各チャンネルの平均（四捨五入：`(Σ値·数 + 合計/2) / 合計`）。最後に小さい順に並べる。
 //! 4. 各画素は、RGBA の差の 2 乗の和が最小のパレットの色にする（同じなら小さい番号）。
 
 use crate::determinism::par_blocks;
@@ -27,7 +27,7 @@ fn no_room(what: &str) -> EngineError {
     EngineError::Limit(format!("{what}を確保できません"))
 }
 
-/// 中止を確かめながら並べる（ブロックごとに並べてから、2 つずつ併合する。u32 の並べ替えは結果が 1 つに決まる）。
+/// 中止を確認しながら並べる（ブロックごとに並べてから、2 つずつ併合する。u32 の並べ替えは結果が 1 つに決まる）。
 fn sort_cancelable(v: &mut Vec<u32>, mon: &dyn Monitor) -> Result<(), EngineError> {
     const CHUNK: usize = 1 << 20;
     for c in v.chunks_mut(CHUNK) {
@@ -66,7 +66,7 @@ fn sort_cancelable(v: &mut Vec<u32>, mon: &dyn Monitor) -> Result<(), EngineErro
     Ok(())
 }
 
-/// 色と出現数の表（色の小さい順）。`pixels` は RGBA8 を詰めたもの。並べ替えの途中でも中止を確かめる。
+/// 色と出現数の表（色の小さい順）。`pixels` は RGBA8 を詰めたもの。並べ替えの途中でも中止を確認する。
 pub fn histogram(pixels: &[u8], mon: &dyn Monitor) -> Result<Vec<(u32, u64)>, EngineError> {
     let mut colors: Vec<u32> = Vec::new();
     colors
@@ -129,7 +129,7 @@ pub fn merge_histograms(
 }
 
 /// `max` 色以下のパレットを作る（`max` は 1〜256）。
-/// 分ける 1 回ごとに中止を確かめる。
+/// 分ける 1 回ごとに中止を確認する。
 pub fn palette_for(
     hist: &[(u32, u64)],
     max: usize,
@@ -146,14 +146,14 @@ pub fn palette_for(
     let mut first: Vec<(u32, u64)> = Vec::new();
     first
         .try_reserve_exact(hist.len())
-        .map_err(|_| no_room("減色の箱"))?;
+        .map_err(|_| no_room("減色のボックス"))?;
     first.extend_from_slice(hist);
     let mut boxes: Vec<Vec<(u32, u64)>> = vec![first];
     while boxes.len() < max {
         if mon.canceled() {
             return Err(EngineError::Canceled);
         }
-        // 分ける箱を選ぶ
+        // 分けるボックスを選ぶ
         let mut best: Option<(usize, u32, u64)> = None;
         for (i, b) in boxes.iter().enumerate() {
             if b.len() < 2 {
@@ -184,7 +184,7 @@ pub fn palette_for(
         }
         let m = m.clamp(1, b.len() - 1);
         let right = b.split_off(m);
-        // 箱の並びは結果に効かない（最後に色で並べる）が、選ぶときの「前の箱」を決めるために位置を保つ
+        // ボックスの並びは結果に効かない（最後に色で並べる）が、選ぶときの「前のボックス」を決めるために位置を保つ
         boxes.insert(i, right);
         boxes.insert(i, b);
     }
@@ -302,7 +302,7 @@ pub fn map_to_palette(
     map_with_lookup(pixels, hist, &lookup, mon)
 }
 
-/// 色の表をまとめて併合する（2 つずつの木の形で併合するので、手間は色の数 × log(表の数)）。
+/// 色の表をまとめて併合する（2 つずつのツリーの形で併合するので、計算コストは色の数 × log(表の数)）。
 pub fn merge_all(
     mut hists: Vec<Vec<(u32, u64)>>,
     mon: &dyn Monitor,

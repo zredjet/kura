@@ -1,5 +1,5 @@
 /**
- * 画像エディタの表示と道具の状態・操作（M12 の段 5。M13 の段 6a で核の `editorStore.ts` から分けた。docs/editing.md
+ * 画像エディタの表示とツールの状態・操作（M12 の段 5。M13 の段 6a でコアの `editorStore.ts` から分けた。docs/editing.md
  * §12.8・§12.12、design.md §3.1「画像エディタ」）。
  *
  * - 実装は `./store/*` のドメイン別サブモジュールに分割し、このファイルは後方互換ファサードとして公開シンボルを
@@ -8,7 +8,7 @@
 
 import { registerTileCheckHook } from './store/runtime';
 
-// 通常のビルドでは import.meta.env.VITE_KURA_CHECK が undefined に置き換わり、この枝ごと消える
+// 通常のビルドでは import.meta.env.VITE_KURA_CHECK が undefined に置き換わり、このブランチごと消える
 if (import.meta.env.VITE_KURA_CHECK === '1') {
   void import('../../../dev/tileCheck').then(
     (m) => {

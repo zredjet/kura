@@ -186,7 +186,7 @@ pub fn font_decode_case(input: &[u8]) -> Result<FontFuzzOutcome, EngineError> {
         Ok(s) => s,
         Err(e @ EngineError::Internal(_)) => return Err(e),
         Err(_) => {
-            // shape が拒否した入力に対して decode がパニック／Internal／誤受理しないことを確かめる
+            // shape が拒否した入力に対して decode がパニック／Internal／誤受理しないことを確認する
             match codec.decode(&mut Cursor::new(payload), fmt, &opts, &limits, &NoMonitor) {
                 Ok(_) => {
                     return Err(EngineError::Internal(format!(

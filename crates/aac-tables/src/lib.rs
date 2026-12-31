@@ -12,10 +12,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! AAC（ISO/IEC 14496-3）の表：スペクトルの符号表 1〜11 とスケールファクターの符号表（ハフマンの符号と長さ）、4 つ組の
-//! 値の並び、サンプルレートごとの帯（swb）の区切り（M16 段 4。ADR-216 (3)・ADR-220）。
+//! 値の並び、サンプルレートごとのバンド（swb）の区切り（M16 段 4。ADR-216 (3)・ADR-220）。
 //!
-//! symphonia-codec-aac 0.6.1 の配列を、値を変えずに写したもの（MPL-2.0 のまま。本文は `LICENSE`）。kura-engine の自作の
-//! AAC の読み手（`codec::aac`）が使う。名前・型（`pub` にしたことと、束ねる表 [`SPECTRUM_CODEBOOKS`]・[`SUBBAND_INFO`] を
+//! symphonia-codec-aac 0.6.1 の配列を、値を変えずにコピーしたもの（MPL-2.0 のまま。本文は `LICENSE`）。kura-engine の自作の
+//! AAC の読み取り側（`codec::aac`）が使う。名前・型（`pub` にしたことと、まとめる表 [`SPECTRUM_CODEBOOKS`]・[`SUBBAND_INFO`] を
 //! 足したことのほか）は元のまま。
 
 #![allow(clippy::unreadable_literal)]
@@ -421,8 +421,8 @@ pub static SPECTRUM_CODEBOOKS: [(&[u32], &[u8]); 11] = [
     (&SPECTRUM_CODEBOOK11_CODES, &SPECTRUM_CODEBOOK11_LENS),
 ];
 
-/// サンプルレートごとの帯の区切り（上から順に、`min_srate` 以上のレートは最初に合った行の表を使う。symphonia の
-/// `AAC_SUBBAND_INFO`）：(min_srate, 長い窓の帯, 短い窓の帯)。
+/// サンプルレートごとのバンドの区切り（上から順に、`min_srate` 以上のレートは最初に合った行の表を使う。symphonia の
+/// `AAC_SUBBAND_INFO`）：(min_srate, 長い窓のバンド, 短い窓のバンド)。
 pub static SUBBAND_INFO: [(u32, &[usize], &[usize]); 12] = [
     (92017, &SWB_OFFSET_96K_LONG, &SWB_OFFSET_64K_SHORT), // 96K
     (75132, &SWB_OFFSET_96K_LONG, &SWB_OFFSET_64K_SHORT), // 88.2K
@@ -438,8 +438,8 @@ pub static SUBBAND_INFO: [(u32, &[usize], &[usize]); 12] = [
     (0, &SWB_OFFSET_8K_LONG, &SWB_OFFSET_8K_SHORT),       // 8K
 ];
 
-/// TNS の帯の上限（長い窓。サンプルレートの番号 0〜11：96 kHz〜8 kHz。symphonia の `src/aac/ics/tns.rs` の表）。
+/// TNS のバンドの上限（長い窓。サンプルレートの番号 0〜11：96 kHz〜8 kHz。symphonia の `src/aac/ics/tns.rs` の表）。
 pub const TNS_MAX_LONG_BANDS: [usize; 12] = [31, 31, 34, 40, 42, 51, 46, 46, 42, 42, 42, 39];
 
-/// TNS の帯の上限（短い窓）。
+/// TNS のバンドの上限（短い窓）。
 pub const TNS_MAX_SHORT_BANDS: [usize; 12] = [9, 9, 10, 14, 14, 14, 14, 14, 14, 14, 14, 14];

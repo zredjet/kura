@@ -1,28 +1,28 @@
 //! 範囲の描画（docs/editing.md §12。段 10）：[`Engine::render_area`]・[`Engine::spoit`]。
 //!
 //! 1. 後ろから、各ノードの要る範囲を集める：範囲の描画を持つノード（`Op::REGION` で `reach` が `Global` でない）は、要る範囲を
-//!    値のタイルに広げ、`Reach::backward` で入力 0 へ写す。持たないノードは入力を全体で要る。外したノードは入力 0 へそのまま。
+//!    値のタイルに広げ、`Reach::backward` で入力 0 へ写像する。持たないノードは入力を全体で要る。外したノードは入力 0 へそのまま。
 //!    キャッシュに等倍で全体を描いた値（由来 Exact）があるノードは、そこで止める。
-//! 2. 前から描く：当たりは値と警告を再生し、範囲の描画を持つノードは要るタイルだけを `apply_region` で描く（ほかのタイルは
-//!    無効）。持たないノードは全体を描く：入力がどれも等倍で全体を描いた値なら `render_cached` の外れの道と同じ（継ぎ目の
-//!    縮小の差分・前の出力への差分の適用（`Op::apply_appended`）・申告した解析のキャッシュ・由来 Exact で入れる）で、当たりと
-//!    合わせて描画を前回として覚える（次の差分の適用に使う）。そうでなければ `apply` で素で描く（入れない）。
-//! 3. 前の版の値（[`Base`]）があれば、出力のノードは「変わりうる範囲」と「前の値の無効なタイル」だけを描き、ほかは前の値の
+//! 2. 前から描く：ヒットは値と警告を再生し、範囲の描画を持つノードは要るタイルだけを `apply_region` で描く（ほかのタイルは
+//!    無効）。持たないノードは全体を描く：入力がどれも等倍で全体を描いた値なら `render_cached` の外れの経路と同じ（継ぎ目の
+//!    縮小の差分・前の出力への差分の適用（`Op::apply_appended`）・申告した解析のキャッシュ・由来 Exact で入れる）で、ヒットと
+//!    合わせて描画を前回として保持する（次の差分の適用に使う）。そうでなければ `apply` で素で描く（入れない）。
+//! 3. 前のバージョンの値（[`Base`]）があれば、出力のノードは「変わりうる範囲」と「前の値の無効なタイル」だけを描き、ほかは前の値の
 //!    タイルを共有する（継ぎはぎ。由来 Patched）。
 //!
-//! - 呼び手の範囲（`AreaRequest`・`ViewRequest` の範囲・スポイトの位置）は、出力のキャンバス（フレームの数・音声の長さ）に
+//! - 呼び出し側の範囲（`AreaRequest`・`ViewRequest` の範囲・スポイトの位置）は、出力のキャンバス（フレームの数・音声の長さ）に
 //!   切ってから使う（遠い座標の足し算があふれない）。
 //! - 範囲の描画が無効なタイル（申告した依存の外）を読んだら、その描画を捨てて全体で描き直す（遅いだけで正しい。数は
-//!   `AreaStats::fallbacks`）。継ぎはぎの描画が前の値の大きさ・形式・パレットの違いで断ったら（変わりうる範囲が小さすぎた）、
+//!   `AreaStats::fallbacks`）。継ぎはぎの描画が前の値の大きさ・形式・パレットの違いで拒否したら（変わりうる範囲が小さすぎた）、
 //!   前の値なしで描き直す（数は `AreaStats::rebased`）。
-//! - 量子化した出力は、`render`・`render_cached` と同じく量子化を当てる（量子化の指紋でキャッシュを引く）。
+//! - 量子化した出力は、`render`・`render_cached` と同じく量子化を適用する（量子化の指紋でキャッシュを引く）。
 //! - 継ぎはぎ・範囲の値はキャッシュに入れず、ダイジェストを取れない（[`PartialValue`]）。保存・一括・解析・スポイトには
 //!   等倍で全体を描いた値か、前の値を使わない範囲の描画を使う（docs/editing.md §12.3・§12.5）。
-//! - 警告は、描いたノードと当たったノードの分だけ（範囲によらず同じ）。要る範囲が空で描かなかったノードの警告は出ない
+//! - 警告は、描いたノードとヒットしたノードの範囲だけ（範囲によらず同じ）。要る範囲が空で描かなかったノードの警告は出ない
 //!   （全体の警告は `render`・`render_cached` が正）。
 //! - 音声（M13 段 1）：音声の範囲を持つノード（`Op::audio_reach` が `Global` でない）は、要る区間をチャンクに揃えて上流へ伝え、
-//!   要るチャンクだけを核で描く（render/audio.rs）。継ぎはぎは出力のノードで前の表示のチャンクを共有し、頼んだ区間の外は
-//!   持ち越さない。量子化は描いたチャンクだけに当てる（前の表示の量子化済みのチャンクに 2 度当てない）。
+//!   要るチャンクだけをカーネルで描く（render/audio.rs）。継ぎはぎは出力のノードで前の表示のチャンクを共有し、要求した区間の外は
+//!   持ち越さない。量子化は描いたチャンクだけに適用する（前の表示の量子化済みのチャンクに 2 度適用しない）。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -61,7 +61,7 @@ pub struct AreaRequest {
     pub area: Area,
 }
 
-/// 範囲の描画の数（1 回の描画の分）。
+/// 範囲の描画の数（1 回の描画の値）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AreaStats {
     /// `apply_region` で範囲だけを描いたノード。
@@ -78,20 +78,20 @@ pub struct AreaStats {
     pub reused_tiles: u64,
     /// 範囲の描画が無効なタイルを読み、全体で描き直した回数。
     pub fallbacks: u64,
-    /// 継ぎはぎの描画が前の値（[`Base`]）の大きさ・形式・パレットの違いで断り、前の値なしで描き直した回数（変わりうる範囲が
-    /// 小さすぎた印。遅いだけで値は正しい）。
+    /// 継ぎはぎの描画が前の値（[`Base`]）の大きさ・形式・パレットの違いで拒否し、前の値なしで描き直した回数（変わりうる範囲が
+    /// 小さすぎたフラグ。遅いだけで値は正しい）。
     pub rebased: u64,
-    /// 音声の範囲を持つノードが核で描いたチャンクの数（番号の数の和。チャンネルで数えない。M13 段 1）。
+    /// 音声の範囲を持つノードがカーネルで描いたチャンクの数（番号の数の和。チャンネルで数えない。M13 段 1）。
     pub drawn_chunks: u64,
     /// 前の値から共有した出力のチャンクの数（音声の継ぎはぎ）。
     pub reused_chunks: u64,
-    /// 核のずらした写し（`passthrough`）で、入力の実体を共有したチャンクの数（`drawn_chunks` に含む）。
+    /// カーネルのずらしたコピー（`passthrough`）で、入力の実体を共有したチャンクの数（`drawn_chunks` に含む）。
     pub shared_chunks: u64,
-    /// 申告した解析を、入力を窓ごとに流して解いた数（流し解き）。
+    /// 申告した解析を、入力を窓ごとにストリーミングで解いた数（ストリーミング求解）。
     pub presolved: u64,
 }
 
-/// この描画の中で解いた解析の結果（流し解き・入力が完全な値で解いたもの・キャッシュから引いたもの。鍵は
+/// この描画の中で解いた解析の結果（ストリーミング求解・入力が完全な値で解いたもの・キャッシュから引いたもの。キーは
 /// `analysis_fingerprint`。キャッシュの上限が 0 か追い出されても、この描画の中は足りる）。
 pub(super) type Presolved = BTreeMap<Fingerprint, AnyOutput>;
 
@@ -155,7 +155,7 @@ pub(super) struct Needs {
     pub need: BTreeMap<NodeId, Area>,
     /// 範囲を持つノードと、要る範囲を値のタイル・チャンクに広げたもの。
     pub regional: BTreeMap<NodeId, Area>,
-    /// キャッシュに当たるノード（そこで止めた）。
+    /// キャッシュにヒットするノード（そこで止めた）。
     pub hits: BTreeSet<NodeId>,
 }
 
@@ -167,7 +167,7 @@ pub(super) struct PortPass {
     pub exact: bool,
     /// 前の値のタイル・チャンクを実際に使った。
     pub patched: bool,
-    /// 音声の継ぎはぎで、出力の値が前の値と実際に実体を共有したチャンク（全チャンネルで `same_chunk`。量子化を当て直さない）。
+    /// 音声の継ぎはぎで、出力の値が前の値と実際に実体を共有したチャンク（全チャンネルで `same_chunk`。量子化を再適用しない）。
     pub kept: Option<ChunkSet>,
 }
 
@@ -177,12 +177,12 @@ pub struct AreaRender {
     pub output: OutputId,
     /// 描いた値（要る範囲のタイルが有効。ほかは無効か前の値）。
     pub value: PartialValue,
-    /// 描いたノード・当たったノードの警告（`render` の警告の部分列で、順も同じ）。
+    /// 描いたノード・ヒットしたノードの警告（`render` の警告の部分列で、順も同じ）。
     pub warnings: Vec<Issue>,
     pub stats: AreaStats,
 }
 
-/// スポイトで拾う位置（等倍の計画の出力の、フレーム `frame` のキャンバスの座標）。
+/// スポイトで取得する位置（等倍の計画の出力の、フレーム `frame` のキャンバスの座標）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpoitAt {
     pub output: OutputId,
@@ -191,8 +191,8 @@ pub struct SpoitAt {
     pub y: i64,
 }
 
-/// 描き方の内側の誤り：無効なタイルを読んだ（全体で描き直す）か、継ぎはぎの前の値が今の値と合わなかった（前の値なしで
-/// 描き直す）か、ふつうの誤り。
+/// 描き方の内側のエラー：無効なタイルを読んだ（全体で描き直す）か、継ぎはぎの前の値が今の値と合わなかった（前の値なしで
+/// 描き直す）か、ふつうのエラー。
 pub(super) enum PassError {
     Hole,
     Rebase,
@@ -215,15 +215,15 @@ enum Region {
 struct Patch {
     node: NodeId,
     base: Value,
-    /// 音声：出力のノードが核で描くチャンク（`要る − 共有する`）。区間（`Spans`）に直すと 64 個を超えたときに外接の区間へ
-    /// 畳まれ、共有するチャンクまで描き直す（量子化がそれに当たらない）ので、集合のまま核へ渡す（検証の直し）。
+    /// 音声：出力のノードがカーネルで描くチャンク（`要る − 共有する`）。区間（`Spans`）に変換すると 64 個を超えたときに外接の区間へ
+    /// 畳まれ、共有するチャンクまで描き直す（量子化がそれにヒットしない）ので、集合のままカーネルへ渡す（検証後の修正）。
     draw: Option<ChunkSet>,
 }
 
 impl Engine {
     /// 範囲の描画（エディタの表示用）：`req` の出力の範囲だけを描く。`base` があれば、その値に変わりうる範囲だけを描き直して
     /// 継ぎはぎする。キャッシュの等倍の値（由来 Exact）を使い、全体を描いたノードの値は入れる（範囲・継ぎはぎの値は入れない）。
-    /// 範囲の描画は、全体の描画が失敗する入力でも通ることがある（範囲の外の中身で決まる誤り）。値は表示にだけ使う。
+    /// 範囲の描画は、全体の描画が失敗する入力でも通ることがある（範囲の外の内容で決まるエラー）。値は表示にだけ使う。
     pub fn render_area(
         &self,
         plan: &Plan,
@@ -244,11 +244,11 @@ impl Engine {
         }
         self.check_inputs(plan, |id| inputs.get(&id).map(|v| &v.value))?;
         let (mut rebased, mut fallbacks) = (0, 0);
-        // 流し解きの結果は描き直し（前の値なし・全体で）をまたいで使う（同じ入力の同じ解析。キャッシュの上限が 0 でも
+        // ストリーミング求解の結果は描き直し（前の値なし・全体で）をまたいで使う（同じ入力の同じ解析。キャッシュの上限が 0 でも
         // 解き直さない。M17 段 1）
         let mut presolved = Presolved::new();
         let mut first = self.area_pass(plan, inputs, cache, req, base, mon, false, &mut presolved);
-        // 継ぎはぎの前の値の大きさ・形式・パレットが今と違い、範囲の描画が断った（変わりうる範囲が小さすぎた）：前の値なしで
+        // 継ぎはぎの前の値の大きさ・形式・パレットが今と違い、範囲の描画が拒否した（変わりうる範囲が小さすぎた）：前の値なしで
         // 描き直す（PassError::Hole と同じく、遅いだけで正しい）
         if matches!(first, Err(PassError::Rebase)) {
             rebased += 1;
@@ -267,12 +267,12 @@ impl Engine {
                         "全体の描画で無効なタイルを読みました".into(),
                     )),
                     Err(PassError::Rebase) => Err(EngineError::Internal(
-                        "前の値なしの描画で前の値の違いを断りました".into(),
+                        "前の値なしの描画で前の値の違いを拒否しました".into(),
                     )),
                 }
             }
             Err(PassError::Rebase) => Err(EngineError::Internal(
-                "前の値なしの描画で前の値の違いを断りました".into(),
+                "前の値なしの描画で前の値の違いを拒否しました".into(),
             )),
         };
         result.map(|mut r| {
@@ -282,8 +282,8 @@ impl Engine {
         })
     }
 
-    /// スポイト（E23）：等倍の計画の出力の 1 画素を、1×1 の範囲を描いて拾う（前の値は使わない）。画像の外・音声は None。
-    /// 縮小した段の計画からは拾わない（`Unsupported`）。
+    /// スポイト（E23）：等倍の計画の出力の 1 画素を、1×1 の範囲を描いて取得する（前の値は使わない）。画像の外・音声は None。
+    /// 縮小したレベルの計画からは取得しない（`Unsupported`）。
     pub fn spoit(
         &self,
         plan: &Plan,
@@ -294,7 +294,7 @@ impl Engine {
     ) -> Result<Option<Sample>, EngineError> {
         if plan.level != 0 {
             return Err(EngineError::Unsupported(
-                "スポイトは等倍の計画でだけ拾います（縮小の段からは拾いません）".into(),
+                "スポイトは等倍の計画でだけ取得します（縮小のレベルからは取得しません）".into(),
             ));
         }
         let req = AreaRequest {
@@ -307,11 +307,11 @@ impl Engine {
 
     /// 後ろからの走査（範囲の描画と見積もりが同じ部品を通る）：出力のノード `out_node` の範囲 `target` から、各ノードの要る
     /// 範囲を集める。範囲を持つノード（画像は `image_regional`、音声は `audio_ok`）は、要る範囲を値のタイル・チャンクに広げて
-    /// 画像は各入力ポートへ `reach_for` で、音声は入力 0 へ `audio_reach` で写す。持たないノードは入力を全体で要る。外したノードは入力 0 へそのまま。当たる
-    /// ノード（`is_hit`）で止める。要る範囲が空でも、使い手があるノードは要る（範囲の描画を持つノードは無効なタイル・チャンク
-    /// だけの値を作る。使い手は形・メタデータだけを見る）。`full` なら範囲を持つノードはない。`pad` なら（見積もりだけ）、
-    /// `out_node` のほかの音声の範囲を持つノードの要る区間を、チャンクに揃えたうえで両側へ 1 チャンク広げる（流れの間の窓の
-    /// どれを描いても、要るチャンクの数がこれを超えない。`EstimateSpec::stream` と流し解きの見積もり）。
+    /// 画像は各入力ポートへ `reach_for` で、音声は入力 0 へ `audio_reach` で写像する。持たないノードは入力を全体で要る。外したノードは入力 0 へそのまま。ヒットする
+    /// ノード（`is_hit`）で止める。要る範囲が空でも、利用側があるノードは要る（範囲の描画を持つノードは無効なタイル・チャンク
+    /// だけの値を作る。利用側は形・メタデータだけを見る）。`full` なら範囲を持つノードはない。`pad` なら（見積もりだけ）、
+    /// `out_node` のほかの音声の範囲を持つノードの要る区間を、チャンクに揃えたうえで両側へ 1 チャンク広げる（ストリームの間の窓の
+    /// どれを描いても、要るチャンクの数がこれを超えない。`EstimateSpec::stream` とストリーミング求解の見積もり）。
     #[allow(clippy::too_many_arguments)]
     pub(super) fn region_needs(
         &self,
@@ -395,7 +395,7 @@ impl Engine {
                     for r in &node.inputs {
                         add(r, &Area::All);
                     }
-                    // プレビュー段の ScaledFullAnalysis など、`need_ports` が `inputs` と別ポート（等倍）を
+                    // プレビューレベルの ScaledFullAnalysis など、`need_ports` が `inputs` と別ポート（等倍）を
                     // 指すときは、解析キャッシュにないときだけ等倍ポートを全体で要求する
                     for (k, r) in node.need_ports.iter().enumerate() {
                         if !analysis_hit(node, k)? {
@@ -476,7 +476,7 @@ impl Engine {
             area: clip_to_canvas(&req.area, out_shape),
         };
         // 入力をそのまま出す出力は、入力の値（全体。共有した実体なので、音声でも切らない）。量子化があれば共有した実体では
-        // ないので、ほかの出力と同じく頼んだ区間のチャンクだけを量子化して切る
+        // ないので、ほかの出力と同じく要求した区間のチャンクだけを量子化して切る
         let PortRef::Node { id: out_node } = from else {
             let (working_inputs, input_warnings) = if plan.working_color_space.is_some() {
                 let mut set = BTreeSet::new();
@@ -514,7 +514,7 @@ impl Engine {
                 stats,
             });
         };
-        // 描く範囲（呼び手の範囲は出力のキャンバスに切ってから使う。遠い座標の足し算のあふれと、畳みで覆いが欠けるのを防ぐ）
+        // 描く範囲（呼び出し側の範囲は出力のキャンバスに切ってから使う。遠い座標の足し算のあふれと、畳みで範囲が欠けるのを防ぐ）
         let target = if full {
             Area::All
         } else {
@@ -525,8 +525,8 @@ impl Engine {
         )?;
         let mut out_exact = pass.exact && pass.value.is_complete();
         let kept = pass.kept.as_ref().filter(|_| pass.patched);
-        // 音声の値は頼んだ区間のチャンクだけを持つ（キャッシュに当たった・全体で描いた出力も切る。表示の値を予算で数えないので、
-        // 窓を動かしても溜まらないように。M13 段 1）。量子化も頼んだ区間のチャンクだけに当てる
+        // 音声の値は要求した区間のチャンクだけを持つ（キャッシュにヒットした・全体で描いた出力も切る。表示の値を予算で数えないので、
+        // 窓を動かしても溜まらないように。M13 段 1）。量子化も要求した区間のチャンクだけに適用する
         let value = match pass.value {
             Value::Audio(a) => {
                 let (v, exact) = finish.apply(cache, &a, out_exact, kept, mon)?;
@@ -536,7 +536,7 @@ impl Engine {
             v => v,
         };
         let origin = if plan.level != 0 {
-            // 縮小の段の値は近似（保存・解析・照合に使わない）
+            // 縮小のレベルの値は近似（保存・解析・照合に使わない）
             Origin::Scaled
         } else if out_exact {
             Origin::Exact
@@ -558,7 +558,7 @@ impl Engine {
     }
 
     /// ノード `out_node` の出力を、範囲 `target`（キャンバスに切ったもの）だけ描く（範囲の描画の本体。`render_area` と、音声の
-    /// 流れの窓が使う）。`base` があれば、出力のノード（外したノードを通り抜けた先の範囲を持つノード）で前の値を継ぎはぎする。
+    /// ストリームの窓が使う）。`base` があれば、出力のノード（外したノードを通り抜けた先の範囲を持つノード）で前の値を継ぎはぎする。
     /// `full` なら全体で描く（範囲の描画が依存の外を読んだあとの描き直し）。
     #[allow(clippy::too_many_arguments)]
     pub(super) fn port_pass(
@@ -580,7 +580,7 @@ impl Engine {
         let mut patch: Option<Patch> = None;
         if let (Some(b), false) = (base, full) {
             let at = cx.through_disabled(out_node);
-            // 音声は長さだけが違う前の値も受ける（長さだけが変わる手。チャンクは両方にあって長さが同じときだけ共有する）
+            // 音声は長さだけが違う前の値も受ける（長さだけが変わる編集操作。チャンクは両方にあって長さが同じときだけ共有する）
             let base_shape = b.value.shape();
             if let Some(n) = cx.index.get(&at).map(|i| &plan.nodes[*i])
                 && (base_shape == n.inferred.shape
@@ -603,7 +603,7 @@ impl Engine {
                             let changed = chunks_covering(b.changed, frames);
                             let (draw, keep) = patch_target_audio(prev, &need, &changed, frames);
                             // 共有できるチャンクがなければ継ぎはぎしない。上流へ伝える範囲は描くチャンクの区間（畳まれても
-                            // 大きくなるだけで保守的）、出力のノードの核は描くチャンクの集合だけを描く
+                            // 大きくなるだけで保守的）、出力のノードのカーネルは描くチャンクの集合だけを描く
                             if !keep.is_empty() {
                                 target = Area::samples(chunk_spans(&draw, frames));
                                 patch = Some(Patch {
@@ -633,7 +633,7 @@ impl Engine {
                 }
             }
         }
-        // 1. 後ろから要る範囲を集める（`region_needs`。見積もりと同じ走査）。当たりは走査のあとで引く
+        // 1. 後ろから要る範囲を集める（`region_needs`。見積もりと同じ走査）。ヒットは走査のあとで引く
         let walk = {
             let cache_ref = &*cache;
             let presolved_ref = &*presolved;
@@ -710,7 +710,7 @@ impl Engine {
         // 3. 前から描く
         let mut values: BTreeMap<NodeId, Value> = BTreeMap::new();
         let mut exact: BTreeMap<NodeId, bool> = BTreeMap::new();
-        // 前の値のタイルを実際に使ったか（出力のノードがキャッシュに当たれば使わない）
+        // 前の値のタイルを実際に使ったか（出力のノードがキャッシュにヒットすれば使わない）
         let mut patched = false;
         for (i, node) in plan.nodes.iter().enumerate() {
             if mon.canceled() {
@@ -722,7 +722,7 @@ impl Engine {
             }
             let (out, is_exact) = if let Some((v, aw, mw)) = hits.remove(&node.id) {
                 stats.hits += 1;
-                // 当たったノードの描画を前回として覚える（render_cached と同じ。次の差分の適用の前の出力になる）
+                // ヒットしたノードの描画を前回として保持する（render_cached と同じ。次の差分の適用の前の出力になる）
                 if let Some(fp) = cx.fps.nodes.get(&node.id) {
                     let in_fps = node_input_fingerprints(plan, node, &cx.fps.nodes, &cx.input_fps)?;
                     cache.record_last(plan, node, in_fps, &cx.source, *fp, &aw, &mw);
@@ -809,8 +809,8 @@ impl Engine {
                     }
                     let (v, aw, mw) = match run {
                         Ok(r) => r,
-                        // 継ぎはぎの前の値の大きさ・形式・パレットが違う（範囲の描画の部品が内部の誤りで断る）：前の値なしで
-                        // 描き直す（render_area）。前の値なしでも同じ誤りなら、そのとき返す
+                        // 継ぎはぎの前の値の大きさ・形式・パレットが違う（範囲の描画の部品が内部エラーで拒否する）：前の値なしで
+                        // 描き直す（render_area）。前の値なしでも同じエラーなら、そのとき返す
                         Err(EngineError::Internal(_)) if base_v.is_some() => {
                             return Err(PassError::Rebase);
                         }
@@ -864,8 +864,8 @@ impl Engine {
                     let all_exact = ins_exact && need_exact;
                     let need_fps = node_need_fingerprints(node, &cx.fps.nodes, &cx.input_fps)?;
                     let run = match cx.fps.nodes.get(&node.id).copied().filter(|_| all_exact) {
-                        // 入力がどれも等倍で全体を描いた値なら、render_cached の外れの道と同じ（継ぎ目の縮小の差分・差分の
-                        // 適用・解析のキャッシュ・由来 Exact で入れる）。描画を前回として覚える
+                        // 入力がどれも等倍で全体を描いた値なら、render_cached の外れの経路と同じ（継ぎ目の縮小の差分・差分の
+                        // 適用・解析のキャッシュ・由来 Exact で入れる）。描画を前回として保持する
                         Some(fp) => {
                             let in_fps =
                                 node_input_fingerprints(plan, node, &cx.fps.nodes, &cx.input_fps)?;
@@ -898,7 +898,7 @@ impl Engine {
                             run
                         }
                         // 入力が範囲の描画で作った値（全体を覆う）：申告した解析は、この描画の中の表・キャッシュにあれば
-                        // 使い、なければ値に当てて解いて表に入れる（入力は全体の値なので、同じ入力の指紋の結果と同じ。
+                        // 使い、なければ値に適用して解いて表に入れる（入力は全体の値なので、同じ入力の指紋の結果と同じ。
                         // M17 段 1：状態の表を同じ描画の中で解き直さない）
                         None => {
                             let run = self.run_node(
@@ -960,7 +960,7 @@ impl Engine {
             .remove(&out_node)
             .ok_or_else(|| EngineError::Internal("出力の値がありません".into()))?;
         // 音声の継ぎはぎで前の値から共有したチャンクは、描いたあとの値で実際に実体を共有したもので数える（共有すると決めた
-        // チャンクを描き直していれば、量子化はそれに当て直す。数え方の誤りで量子化を飛ばさない）
+        // チャンクを描き直していれば、量子化はそれに再適用する。数え方のエラーで量子化をスキップしない）
         let kept = match (&patch, &value) {
             (
                 Some(Patch {
@@ -985,9 +985,9 @@ impl Engine {
         })
     }
 
-    /// 範囲を持つノード 1 つを、`tiles` のタイルだけ描く（全体の描画と同じ `apply_node` を通る：持ち上げ・写し方の確かめ・
-    /// メタデータの写しは同じで、操作の呼び方だけが `apply_region`。持ち上げたときはフレームごとのタイルと前の値のフレーム）。
-    /// 返すのは値と、操作の警告と、写したときの警告。
+    /// 範囲を持つノード 1 つを、`tiles` のタイルだけ描く（全体の描画と同じ `apply_node` を通る：持ち上げ・写像方法の確認・
+    /// メタデータの写像は同じで、操作の呼び方だけが `apply_region`。持ち上げたときはフレームごとのタイルと前の値のフレーム）。
+    /// 返すのは値と、操作の警告と、写像したときの警告。
     #[allow(clippy::too_many_arguments)]
     fn run_region(
         &self,
@@ -1051,24 +1051,24 @@ impl Engine {
     }
 }
 
-/// 範囲の描画の音声の出力の仕上げ（量子化と、頼んだ区間のチャンクへの切り出し。M13 段 1。docs/editing.md §12.5）。
+/// 範囲の描画の音声の出力の仕上げ（量子化と、要求した区間のチャンクへの切り出し。M13 段 1。docs/editing.md §12.5）。
 struct AudioFinish<'a> {
     quantize: Option<&'a Quantize>,
-    /// 出力の指紋（量子化した全体をキャッシュで引く鍵）。
+    /// 出力の指紋（量子化した全体をキャッシュで引くキー）。
     out_fp: Fingerprint,
     source: Digest,
-    /// 呼び手の範囲（出力のキャンバスに切ったもの）。
+    /// 呼び出し側の範囲（出力のキャンバスに切ったもの）。
     area: Area,
 }
 
 impl AudioFinish<'_> {
     /// 出力の音声 `a`（`exact` は等倍で全体を描いた値か、`kept` は継ぎはぎで前の値から共有した量子化済みのチャンク）に量子化を
-    /// 当て、頼んだ区間のチャンク（want）だけを持つ値にする。返すのは（値, 等倍で全体を描いた値のままか）。
+    /// 適用し、要求した区間のチャンク（want）だけを持つ値にする。返すのは（値, 等倍で全体を描いた値のままか）。
     ///
     /// - 量子化した全体がキャッシュにあるか、等倍の全体の値で want がすべてのチャンクを覆うときは、`render_cached` と同じ部品
     ///   `quantized_output`（なければ量子化して `Exact` で入れる）。
     /// - そうでなければ、want の有効なチャンクのうち `kept` でないものだけを量子化する（全体を量子化してから切らない。表示の
-    ///   値と見積もり（§12.10）が頼んだ区間の分に収まり、遅延の源も want の分しか読まない）。
+    ///   値と見積もり（§12.10）が要求した区間に収まり、遅延のソースも want の分しか読まない）。
     /// - 最後に want の外を無効にする（切ったら等倍の全体の値ではない）。
     fn apply(
         &self,
@@ -1169,7 +1169,7 @@ impl Shapes {
 }
 
 /// 要る範囲を、出力の値のタイル（[`TILE`]）の格子に広げる（範囲の描画はタイルごとに描くので、入力に要る範囲はタイルの
-/// 矩形から逆写しする）。1 枚の画像とキャンバスいっぱいのフレームの列は格子が 0 から始まるので大きさを知らなくてよい。
+/// 矩形から逆写像する）。1 枚の画像とキャンバスいっぱいのフレームの列は格子が 0 から始まるので大きさを知らなくてよい。
 /// トリムしたフレームの列（位置が値にしかない）は、そのフレームの全体にする（段 10 はフレーム単位の全体まで）。
 fn round_to_tiles(area: &Area, shape: &Shape) -> Area {
     let Area::Pixels(map) = area else {
@@ -1211,7 +1211,7 @@ fn round_to_tiles(area: &Area, shape: &Shape) -> Area {
     Area::pixels(out)
 }
 
-/// 呼び手の範囲を、出力の形のキャンバスに切る：画像・フレームの列は [0, 幅) × [0, 高さ) とフレームの数（大きさの決まって
+/// 呼び出し側の範囲を、出力の形のキャンバスに切る：画像・フレームの列は [0, 幅) × [0, 高さ) とフレームの数（大きさの決まって
 /// いない軸は上限で切る。フレームはキャンバスからはみ出さない）、音声は長さまで。フレーム全体・`All` はそのまま。
 pub(super) fn clip_to_canvas(area: &Area, shape: &Shape) -> Area {
     let side = |d: crate::shape::Dim| u32::try_from(d.max()).unwrap_or(u32::MAX);
@@ -1292,7 +1292,7 @@ fn out_geometry(
             .map(|(i, px, o)| (i, o, px.width(), px.height()))
             .collect()),
         Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => Err(EngineError::Internal(
-            "画像・フレーム以外には範囲の描画を当てられません".into(),
+            "画像・フレーム以外には範囲の描画を適用できません".into(),
         )),
     }
 }

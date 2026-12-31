@@ -25,7 +25,7 @@ impl Env {
         Self::build(false)
     }
 
-    /// エンジンの部品（偽のファクトリ。固定の段だけの組）とプロジェクトの照らし直しもある環境（M15 段 3）。
+    /// エンジンの部品（ダミーのファクトリ。固定の段だけの組）とプロジェクトの再照合もある環境（M15 段 3）。
     fn with_engine() -> Self {
         Self::build(true)
     }
@@ -308,7 +308,7 @@ fn resolves_loose_items_first_then_units_in_order() {
         .write(move |tx| {
             let unit = crate::unit::create_set(tx, "u", &[b, a], 1)?;
             let entry = i64::from(LIST_FLAG | u32::try_from(unit).unwrap_or(0));
-            // ないユニットは飛ばす
+            // ないユニットはスキップする
             let missing = i64::from(LIST_FLAG | 4242);
             resolve(tx, &[entry, b, missing, a, b])
         })
@@ -388,7 +388,7 @@ fn name_rules_shape_file_and_folder_names() {
     );
     assert_eq!(state, JobState::Done);
     assert_eq!((result.exported, result.manifest.as_deref()), (3, None));
-    // ASCII だけにして空になった名前は item-ID。ユニットのフォルダにも書き方を当てる
+    // ASCII だけにして空になった名前は item-ID。ユニットのフォルダにも書き方を適用する
     assert_eq!(
         names_in(&dest),
         ["boss_fight", "hero_idle.png", &format!("item_{b}.png")]
@@ -407,7 +407,7 @@ fn name_rules_shape_file_and_folder_names() {
         names_in(&dest.join("boss-fight")),
         ["boss-fight002-jump-up.png"]
     );
-    // 知らない語のテンプレートは積む前に断る
+    // 未知の語のテンプレートは投入前に拒否する
     assert!(
         start_export(
             &env.jobs,
@@ -421,7 +421,7 @@ fn name_rules_shape_file_and_folder_names() {
     );
 }
 
-/// アイテムの今の中身を差し替える（編集して上書きした形。ファイルをライブラリに置く）。
+/// アイテムの今の内容を差し替える（編集して上書きした形。ファイルをライブラリに置く）。
 fn rewrite(env: &Env, item: i64, body: &[u8]) {
     let hash = *blake3::hash(body).as_bytes();
     let path = env.library.layout().content_path(&hash, "png");
@@ -449,11 +449,11 @@ fn files_kura_wrote_are_replaced_only_while_they_match_the_record() {
     let options = rule(None, crate::export::names::NameStyle::Keep, false);
     let (_, first) = env.run_with(&dest, vec![a], options.clone());
     assert_eq!((first.exported, first.replaced), (1, 0));
-    // 同じアイテムをもう一度：同じ中身なので書かずに同じ名前（「hero 2」にしない）
+    // 同じアイテムをもう一度：同じ内容なので書かずに同じ名前（「hero 2」にしない）
     let (_, again) = env.run_with(&dest, vec![a], options.clone());
     assert_eq!((again.exported, again.replaced), (1, 1));
     assert_eq!(names_in(&dest), ["hero.png"]);
-    // 編集して中身が変わったアイテムは、記録どおりのままのファイルを置き換える
+    // 編集して内容が変わったアイテムは、記録どおりのままのファイルを置き換える
     rewrite(&env, a, b"a2");
     let (_, edited) = env.run_with(&dest, vec![a], options.clone());
     assert_eq!(edited.replaced, 1);
@@ -473,14 +473,14 @@ fn files_kura_wrote_are_replaced_only_while_they_match_the_record() {
         b"edited by hand"
     );
     assert_eq!(std::fs::read(dest.join("hero 3.png")).unwrap(), b"a3");
-    // 取り込み元のファイル（記録がない。中身がアイテムの前の中身でも）は置き換えない
+    // 取り込み元のファイル（記録がない。内容がアイテムの前の内容でも）は置き換えない
     let source = env.dest("source");
     std::fs::write(source.join("hero.png"), b"a2").unwrap();
     let (_, src) = env.run_with(&source, vec![a], options.clone());
     assert_eq!(src.replaced, 0);
     assert_eq!(std::fs::read(source.join("hero.png")).unwrap(), b"a2");
     assert_eq!(names_in(&source), ["hero 2.png", "hero.png"]);
-    // 同じ回に書いたほかのアイテムのファイルは、中身が同じでも置き換えない
+    // 同じ回に書いたほかのアイテムのファイルは、内容が同じでも置き換えない
     let c = env.item("twin.png", "png", b"same");
     let d = env.item("twin.png", "png", b"same2");
     let twins = env.dest("twins");
@@ -517,7 +517,7 @@ fn case_only_renames_follow_the_new_name_rule() {
     assert_eq!(names_in(&dest), ["Hero.png"]);
     let (_, r) = env.run_with(&dest, vec![a], rule(None, NameStyle::Snake, false));
     if insensitive {
-        // 書き方を snake に変えて書き出し直すと、大文字小文字だけ違う同じファイルの名前を直す
+        // 書き方を snake に変えて書き出し直すと、大文字小文字だけ違う同じファイルの名前を修正する
         assert_eq!((r.exported, r.replaced), (1, 1));
         assert_eq!(names_in(&dest), ["hero.png"]);
     } else {
@@ -553,7 +553,7 @@ fn unit_folders_are_reused_when_kura_wrote_into_them() {
     std::fs::create_dir(other.join("boss_fight")).unwrap();
     env.run_with(&other, vec![entry], options.clone());
     assert_eq!(names_in(&other), ["boss_fight", "boss_fight 2"]);
-    // ASCII だけにして空になるユニット名は unit-ID に書き方を当てる
+    // ASCII だけにして空になるユニット名は unit-ID に書き方を適用する
     let b = env.item("b.png", "png", b"b");
     let jp = env
         .library
@@ -589,7 +589,7 @@ fn trashed_items_are_skipped() {
     assert_eq!(names_in(&dest), ["a.png"]);
 }
 
-/// 偽のエンジンの固定の段で書いた小さな PNG。
+/// ダミーのエンジンの固定の段で書いた小さな PNG。
 fn sprite_png() -> Vec<u8> {
     use kura_engine::testgen::InputGen;
     use kura_engine::value::PixelFormat;
@@ -644,7 +644,7 @@ fn converted_exports_are_rendered_recorded_and_matched_in_projects() {
     let out = std::fs::read(game.join("art/hero.webp")).unwrap();
     assert_eq!(&out[..4], b"RIFF");
     assert_eq!(&out[8..12], b"WEBP");
-    // 形式を変えた出力の中身を記録し、プロジェクトの照らし直しが「持ち出した出力」として付ける
+    // 形式を変えた出力の内容を記録し、プロジェクトの再照合が「持ち出した出力」として付ける
     let out_hash = blake3::hash(&out).as_bytes().to_vec();
     let recorded: i64 = env
         .library
@@ -670,7 +670,7 @@ fn converted_exports_are_rendered_recorded_and_matched_in_projects() {
     assert_eq!((again.converted, again.replaced), (1, 1));
     assert_eq!(std::fs::read(game.join("art/hero.webp")).unwrap(), out);
     assert_eq!(names_in(&game.join("art")), ["hero.webp"]);
-    // 変えない（書けない形式だけ変える）：PNG は書けるのでそのまま写す
+    // 変えない（書けない形式だけ変える）：PNG は書けるのでそのままコピーする
     let mut keep = rule(None, crate::export::names::NameStyle::Keep, false);
     keep.image = FormatTarget::Playable;
     let plain = env.dest("plain");
@@ -692,7 +692,7 @@ fn converting_without_an_engine_fails_that_item() {
     let dest = env.dest("out");
     let (state, result) = env.run_with(&dest, vec![a, b], options);
     assert_eq!(state, JobState::Done);
-    // 形式を変える 1 件は描けずに失敗し、同じ形式の 1 件はそのまま写す
+    // 形式を変える 1 件は描けずに失敗し、同じ形式の 1 件はそのままコピーする
     assert_eq!((result.exported, result.failed), (1, 1));
     assert_eq!(names_in(&dest), ["photo.webp"]);
 }

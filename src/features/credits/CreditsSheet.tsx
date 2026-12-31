@@ -24,7 +24,7 @@ import { closeCreditsSheet, useCreditsSheetStore } from './creditsSheetStore';
 
 const t = ja.creditsSheet;
 
-/** 前回の一覧の作り方を覚える鍵（表示の設定と同じ軽いもの）。 */
+/** 前回の一覧の作り方を保持するキー（表示の設定と同じ軽いもの）。 */
 const OPTIONS_KEY = 'kura.credits.options';
 
 function lastOptions(): CreditsRenderDto {
@@ -41,7 +41,7 @@ function remember(options: CreditsRenderDto): void {
   try {
     localStorage.setItem(OPTIONS_KEY, JSON.stringify(options));
   } catch {
-    // 覚えられなくても作れる
+    // 保持できなくても作れる
   }
 }
 

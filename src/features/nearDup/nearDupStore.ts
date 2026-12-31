@@ -3,7 +3,7 @@
  * - `sessionId` / `sessionSeq` / `openSeq` / 系統別 `reqSeq` でクロスライブラリ誤操作と遅延応答上書きを防ぐ。
  * - Triage / Font Compare と相互排他で開き、`onLibraryReset` で全状態を破棄する。
  * - `createSetUnit` / `keepBestTrashRest` 後は `itemCache` 無効化・`bumpRevision()`・`dirty = true` を設定し、
- *   閉じるときに裏のライブラリ一覧・サイドバー件数を再読込する。
+ *   閉じるときに背後のライブラリ一覧・サイドバー件数を再読込する。
  */
 
 import { create } from 'zustand';
@@ -416,7 +416,7 @@ export const useNearDupStore = create<NearDupState>((set, get) => ({
         return;
       }
       const active = isActive(get, openSeq, sessionSeq);
-      // オーバーレイ閉鎖後に完了した場合でも、必ずキャッシュ無効化と裏の一覧更新を行う
+      // オーバーレイ閉鎖後に完了した場合でも、必ずキャッシュ無効化とバックグラウンドの一覧更新を行う
       invalidateAfterMutation(itemIds, !active);
       if (!active) {
         return;

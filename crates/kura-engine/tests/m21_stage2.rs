@@ -296,9 +296,9 @@ fn e70_mask_wand_connectivity_formats_and_out_of_bounds() {
     );
     assert_eq!(wand_op.preview(p_global.as_ref()).unwrap(), Preview::Scaled);
 
-    // 25×25 画像で level 2（7×7）へ写すとき：
+    // 25×25 画像で level 2（7×7）へ写像するとき：
     // - 等倍内 (24, 24) は [0, 6] に収まる
-    // - 等倍外 (25, 5) や (-1, 5) は段でも必ず画像外（>= 7 または < 0）を保つ
+    // - 等倍外 (25, 5) や (-1, 5) はレベルでも必ず画像外（>= 7 または < 0）を保つ
     let full_s = vec![Shape::Image {
         w: Dim::Exact(25),
         h: Dim::Exact(25),
@@ -339,7 +339,7 @@ fn e70_mask_wand_connectivity_formats_and_out_of_bounds() {
             let y = sj["at"]["y"].as_i64().unwrap();
             assert!(
                 x < 0 || x >= lw as i64 || y < 0 || y >= lw as i64,
-                "等倍で画像外 ({oob:?}) なのに段 {level} ({lw}×{lw}) で画像内 ({x},{y}) になった"
+                "等倍で画像外 ({oob:?}) なのにレベル {level} ({lw}×{lw}) で画像内 ({x},{y}) になった"
             );
         }
     }
@@ -386,7 +386,7 @@ fn e70_mask_wand_connectivity_formats_and_out_of_bounds() {
 fn e70_downscale_zero_tile_shortcut_matches_exact_across_formats() {
     // 1024×768（4×3 タイル）でタイル (0, 0) の右端 x = 255（タイル (1, 0) との境目！）にだけ非ゼロ画素を置く。
     // 同じ画素内容で「疎な Raster（大半が Tile::Zero）」と「全タイル密な Raster（to_rows → from_tile_fn）」を
-    // それぞれ縮小して 1 ビットも変わらないことを確かめる。
+    // それぞれ縮小して 1 ビットも変わらないことを確認する。
     for fmt in [
         PixelFormat::Gray8,
         PixelFormat::Gray16,
@@ -423,7 +423,7 @@ fn e70_downscale_zero_tile_shortcut_matches_exact_across_formats() {
                 dd.to_rows().unwrap(),
                 "downscale {fmt:?} level={level} で 1 ビットでも差が出てはいけない"
             );
-            // 複数タイルが残る段では離れた右下タイルは必ず Tile::Zero で保たれる
+            // 複数タイルが残るレベルでは離れた右下タイルは必ず Tile::Zero で保たれる
             if ds.tiles_x() > 1 && ds.tiles_y() > 1 {
                 assert!(
                     ds.is_zero_tile(ds.tiles_x() - 1, ds.tiles_y() - 1),
@@ -446,7 +446,7 @@ fn e70_downscale_zero_tile_shortcut_matches_exact_across_formats() {
         }
     }
 
-    // 2560×2560 の疎 Gray8 で段 1〜3（段 3 でも 320×320 = 2×2 タイル）の遠方タイルが Tile::Zero のまま保たれる
+    // 2560×2560 の疎 Gray8 でレベル 1〜3（レベル 3 でも 320×320 = 2×2 タイル）の遠方タイルが Tile::Zero のまま保たれる
     let mut big_sparse = Raster::zeroed(2560, 2560, PixelFormat::Gray8, None).unwrap();
     big_sparse.try_tile_mut(0, 0).unwrap()[0] = 255;
     for level in 1..=MAX_LEVEL {
@@ -1180,7 +1180,7 @@ fn e70_masked_adjustment_diamond_e18_e31_e32_e4_integration() {
         .unwrap();
     check_region(&patched.value, &full2.outputs[0].value, &Area::All).unwrap();
 
-    // E32：plan_level(2) で contiguous=true の mask.wand のみ等倍に残り、adjust.exposure と mask.color_range は段 2
+    // E32：plan_level(2) で contiguous=true の mask.wand のみ等倍に残り、adjust.exposure と mask.color_range はレベル 2
     let lp1 = eng.plan_level(&p1, 2).unwrap();
     assert!(lp1.fallback.is_none());
     assert_eq!(lp1.plan.node_level(wand_id), Some(0));
@@ -1230,7 +1230,7 @@ fn e70_masked_adjustment_diamond_e18_e31_e32_e4_integration() {
     assert_eq!(digests[0], digests[1]);
     assert_eq!(digests[1], digests[2]);
 
-    // contiguous=false（Preview::Scaled）のときは等倍ユーザーノード 0 個（Input(0) の入口縮小 1 箇所のみ）で全ノードが段 2
+    // contiguous=false（Preview::Scaled）のときは等倍ユーザーノード 0 個（Input(0) の入口縮小 1 箇所のみ）で全ノードがレベル 2
     let (g_scaled, _, wand_scaled_id, _, _) = build_diamond(0.8, 4.0, false);
     let p_scaled = eng.compile(&g_scaled, &shapes(&photo)).unwrap();
     let lp_scaled = eng.plan_level(&p_scaled, 2).unwrap();

@@ -1,4 +1,4 @@
-//! SHA-1（RFC 3174。M16 段 9。ADR-226）。WebSocket の握手の `Sec-WebSocket-Accept` を照らすためだけに使う（暗号の強さには
+//! SHA-1（RFC 3174。M16 段 9。ADR-226）。WebSocket のハンドシェイクの `Sec-WebSocket-Accept` を照合するためだけに使う（暗号の強さには
 //! 頼らない）。
 
 /// `data` の SHA-1。

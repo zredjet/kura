@@ -41,7 +41,7 @@ use crate::library::{hex, ledger};
 
 // ===== 1. 追加系 =====
 
-/// `Step::AddPixelLayer`：空の画素レイヤー（疎 `image.blank` 0 B）を 1 手で追加する。
+/// `Step::AddPixelLayer`：空の画素レイヤー（疎 `image.blank` 0 B）を 1 操作で追加する。
 pub(in crate::edit::editor) fn add_pixel_layer(
     editor: &Editor,
     st: &mut State,
@@ -90,7 +90,7 @@ pub(in crate::edit::editor) fn add_pixel_layer(
     commit_graph_replace(editor, st, g, vec![blend_id])
 }
 
-/// `Step::AddImageLayer`：ライブラリのアイテム `item_id` を固定の素材として読み込み、画像レイヤーを 1 Undo 手で追加する。
+/// `Step::AddImageLayer`：ライブラリのアイテム `item_id` を固定の素材として読み込み、画像レイヤーを 1 Undo 単位で追加する。
 #[allow(clippy::too_many_arguments)]
 pub(in crate::edit::editor) fn add_image_layer(
     env: &EditorEnv<'_>,
@@ -126,7 +126,7 @@ pub(in crate::edit::editor) fn add_image_layer(
     )
 }
 
-/// 固定素材ハッシュ `hash` から画像レイヤーを 1 Undo 手で追加する共通本体。
+/// 固定素材ハッシュ `hash` から画像レイヤーを 1 Undo 単位で追加する共通本体。
 #[allow(clippy::too_many_arguments)]
 pub(in crate::edit::editor::layers) fn add_image_layer_by_hash(
     env: &EditorEnv<'_>,
@@ -265,7 +265,7 @@ pub(in crate::edit::editor::layers) fn add_image_layer_by_hash(
     res
 }
 
-/// `Step::AddAdjustmentLayer`：調整・効果レイヤー（任意で現在の画面選択範囲をマスクとして添付）を 1 手で追加する。
+/// `Step::AddAdjustmentLayer`：調整・効果レイヤー（任意で現在の画面選択範囲をマスクとして添付）を 1 操作で追加する。
 #[allow(clippy::too_many_arguments)]
 pub(in crate::edit::editor) fn add_adjustment_layer(
     editor: &Editor,
@@ -387,7 +387,7 @@ pub(in crate::edit::editor) fn add_adjustment_layer(
     }
 }
 
-/// `Step::AddGroupLayer`：空の分離グループまたは通過グループを 1 手で追加する。
+/// `Step::AddGroupLayer`：空の分離グループまたは通過グループを 1 操作で追加する。
 pub(in crate::edit::editor) fn add_group_layer(
     editor: &Editor,
     st: &mut State,
@@ -476,7 +476,7 @@ pub(in crate::edit::editor) fn add_group_layer(
 
 // ===== 2. 削除・複製・移動・グループ化・クリッピング =====
 
-/// `Step::RemoveLayer`：指定レイヤー（グループなら子孫ごと、基底ならクリップ子ごと）を 1 Undo 手で削除する。
+/// `Step::RemoveLayer`：指定レイヤー（グループなら子孫ごと、基底ならクリップ子ごと）を 1 Undo 単位で削除する。
 pub(in crate::edit::editor) fn remove_layer(
     editor: &Editor,
     st: &mut State,
@@ -506,7 +506,7 @@ pub(in crate::edit::editor) fn remove_layer(
     commit_graph_replace(editor, st, g, Vec::new())
 }
 
-/// `Step::DuplicateLayer`：指定レイヤーを直上へ 1 手複製する（`InputRole::Fixed` は 0 B 共有）。
+/// `Step::DuplicateLayer`：指定レイヤーを直上へ 1 操作複製する（`InputRole::Fixed` は 0 B 共有）。
 pub(in crate::edit::editor) fn duplicate_layer(
     editor: &Editor,
     st: &mut State,
@@ -633,9 +633,9 @@ fn append_effects_group_suffix(base: &str) -> String {
     }
 }
 
-/// `Step::WrapMaskedLayerForEffects`：マスク付きレイヤーを 1 Undo 手で分離グループへ包み、
+/// `Step::WrapMaskedLayerForEffects`：マスク付きレイヤーを 1 Undo 単位で分離グループへ包み、
 /// 合成モード・不透明度・可視状態および既存の排他 `layer.effects`（`effects_pad` 補償込み）を外殻へ移す（M27-2）。
-/// 下流鎖の一時短縮再解析を避け、`layer.prev` 寸法から透明下地 `g0` を作ってその場で `gid` へ差し替える。
+/// 下流チェーンの一時短縮再解析を避け、`layer.prev` 寸法から透明下地 `g0` を作ってその場で `gid` へ差し替える。
 pub(in crate::edit::editor) fn wrap_masked_layer_for_effects(
     editor: &Editor,
     st: &mut State,
@@ -903,8 +903,8 @@ pub(in crate::edit::editor) fn wrap_masked_layer_for_effects(
     commit_graph_replace(editor, st, g, vec![gid])
 }
 
-/// `Step::MoveLayer`：同一鎖内の並べ替えおよび階層跨ぎ移動（循環・深さ 64 超・不正クリッピングは拒否）。
-/// `at` は対象レイヤーを切り離した後の挿入先鎖における 0 始まり添字（`0..=dest_len`）。
+/// `Step::MoveLayer`：同一チェーン内の並べ替えおよび階層跨ぎ移動（循環・深さ 64 超・不正クリッピングは拒否）。
+/// `at` は対象レイヤーを切り離した後の挿入先チェーンにおける 0 始まり添字（`0..=dest_len`）。
 pub(in crate::edit::editor) fn move_layer(
     editor: &Editor,
     st: &mut State,
@@ -1018,14 +1018,14 @@ pub(in crate::edit::editor) fn move_layer(
     // 1. 切り離し
     let (unit, _, _) = detach_unit(&mut g, st.output, effective_id)?;
 
-    // 2. 移動元がクリッピング鎖で空になったなら ClippedBase を単独形へ戻す
+    // 2. 移動元がクリッピングチェーンで空になったなら ClippedBase を単独形へ戻す
     if let Some(old_bid) = old_clip_base
         && target != ChainTarget::Clip(old_bid)
     {
         collapse_clipped_base_if_empty(&mut g, st.output, old_bid)?;
     }
 
-    // 3. 移動先がクリッピング鎖なら基底を ClippedBase へ昇格し、移動対象の composite を更新
+    // 3. 移動先がクリッピングチェーンなら基底を ClippedBase へ昇格し、移動対象の composite を更新
     if let ChainTarget::Clip(new_bid) = target {
         let blank_spec = canvas_blank_spec(st)?;
         ensure_clipped_base(&mut g, st.output, new_bid, blank_spec)?;
@@ -1044,7 +1044,7 @@ pub(in crate::edit::editor) fn move_layer(
     commit_graph_replace(editor, st, g, created)
 }
 
-/// `Step::GroupLayers`（`⌘G`）：同一鎖上の 1 つ以上のレイヤーを 1 つの分離／通過グループへ 1 Undo 手でまとめる。
+/// `Step::GroupLayers`（`⌘G`）：同一チェーン上の 1 つ以上のレイヤーを 1 つの分離／通過グループへ 1 Undo 単位でまとめる。
 pub(in crate::edit::editor) fn group_layers(
     editor: &Editor,
     st: &mut State,
@@ -1061,7 +1061,7 @@ pub(in crate::edit::editor) fn group_layers(
     let parsed = parse_graph(&g, st.output)
         .ok_or_else(|| invalid("この文書のレイヤー構造を解析できません"))?;
 
-    // 重複排除・存在確認・ロック確認・同一鎖確認
+    // 重複排除・存在確認・ロック確認・同一チェーン確認
     let unique: BTreeSet<NodeId> = layer_ids.iter().copied().collect();
     let mut target_chain: Option<ChainTarget> = None;
     let mut max_sub_h = 0usize;
@@ -1090,7 +1090,7 @@ pub(in crate::edit::editor) fn group_layers(
     let chain_target = target_chain.ok_or_else(|| invalid("グループ化するレイヤーがありません"))?;
     if pass_through && matches!(chain_target, ChainTarget::Clip(_)) {
         return Err(invalid(
-            "クリッピング鎖の中のレイヤーは通過グループにできません（分離グループにしてください）",
+            "クリッピングチェーンの中のレイヤーは通過グループにできません（分離グループにしてください）",
         ));
     }
     check_target_depth(&parsed, chain_target, max_sub_h + 1)?;
@@ -1110,7 +1110,7 @@ pub(in crate::edit::editor) fn group_layers(
         detached.push(unit);
     }
 
-    // 新規グループを作成し、親鎖の insert_idx へ挿入
+    // 新規グループを作成し、親チェーンの insert_idx へ挿入
     let group_composite = if matches!(chain_target, ChainTarget::Clip(_)) {
         LayerComposite::Atop
     } else if pass_through {
@@ -1197,7 +1197,7 @@ pub(in crate::edit::editor) fn group_layers(
     commit_graph_replace(editor, st, g, vec![group_id])
 }
 
-/// `Step::UngroupLayer`（`⇧⌘G`）：グループを解除し、子レイヤーを親の鎖へ展開する（1 Undo 手）。
+/// `Step::UngroupLayer`（`⇧⌘G`）：グループを解除し、子レイヤーを親のチェーンへ展開する（1 Undo 単位）。
 pub(in crate::edit::editor) fn ungroup_layer(
     editor: &Editor,
     st: &mut State,
@@ -1240,14 +1240,14 @@ pub(in crate::edit::editor) fn ungroup_layer(
         .map(|c| c.items.clone())
         .unwrap_or_default();
 
-    // 親がクリッピング鎖のとき、通過グループの子が含まれていたら拒否
+    // 親がクリッピングチェーンのとき、通過グループの子が含まれていたら拒否
     if matches!(group.chain, ChainTarget::Clip(_)) {
         for &cid in &child_ids {
             if let Some(cl) = parsed.layer(cid)
                 && (cl.kind == LayerKind::PassThroughGroup || cl.clipped_base)
             {
                 return Err(invalid(
-                    "クリッピング鎖の中へ通過グループやクリッピング基底を展開できません",
+                    "クリッピングチェーンの中へ通過グループやクリッピング基底を展開できません",
                 ));
             }
         }
@@ -1282,7 +1282,7 @@ pub(in crate::edit::editor) fn ungroup_layer(
         None
     };
 
-    // 親がクリッピング鎖のとき、直接子に単独ノードの調整・効果レイヤーが含まれていれば
+    // 親がクリッピングチェーンのとき、直接子に単独ノードの調整・効果レイヤーが含まれていれば
     // `layer.blend(composite = "atop")` 包みへ昇格してから展開する
     let mut effective_child_ids = Vec::with_capacity(child_ids.len());
     for &cid in &child_ids {
@@ -1315,11 +1315,11 @@ pub(in crate::edit::editor) fn ungroup_layer(
         detached_children.push(u);
     }
 
-    // 空になったグループ自身を親鎖から切り離して削除
+    // 空になったグループ自身を親チェーンから切り離して削除
     let (group_unit, parent_chain, insert_base) = detach_unit(&mut g, st.output, group_id)?;
     g.nodes.retain(|n| !group_unit.nodes.contains(&n.id));
 
-    // 子レイヤーを親鎖の元のグループ位置へ背面→前面で接続
+    // 子レイヤーを親チェーンの元のグループ位置へ背面→前面で接続
     for (i, u) in detached_children.iter().enumerate() {
         attach_unit(&mut g, st.output, parent_chain, Some(insert_base + i), u)?;
     }
@@ -1345,7 +1345,7 @@ pub(in crate::edit::editor) fn ungroup_layer(
     commit_graph_replace(editor, st, g, effective_child_ids)
 }
 
-/// `Step::SetLayerClipped`（`⌥⌘G`）：直下のレイヤーへのクリッピングを 1 Undo 手で ON/OFF する。
+/// `Step::SetLayerClipped`（`⌥⌘G`）：直下のレイヤーへのクリッピングを 1 Undo 単位で ON/OFF する。
 pub(in crate::edit::editor) fn set_layer_clipped(
     editor: &Editor,
     st: &mut State,
@@ -1382,7 +1382,7 @@ pub(in crate::edit::editor) fn set_layer_clipped(
         }
         let chain = parsed
             .chain(layer.chain)
-            .ok_or_else(|| EditorError::Failed("鎖が見つかりません".into()))?;
+            .ok_or_else(|| EditorError::Failed("チェーンが見つかりません".into()))?;
         if layer.index_in_chain == 0 {
             return Err(invalid("下にクリッピング先のレイヤーがありません"));
         }
@@ -1404,6 +1404,6 @@ pub(in crate::edit::editor) fn set_layer_clipped(
         .layer(base_id)
         .ok_or_else(|| EditorError::Failed("基底レイヤーが見つかりません".into()))?
         .clone();
-    // 基底の直上へ戻す（基底の鎖では基底の直後 = base.index_in_chain + 1）
+    // 基底の直上へ戻す（基底のチェーンでは基底の直後 = base.index_in_chain + 1）
     move_layer(editor, st, layer_id, base.chain, base.index_in_chain + 1)
 }

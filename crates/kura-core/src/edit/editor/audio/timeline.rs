@@ -1,9 +1,9 @@
-//! 時間の写しの連鎖（M13 段 4。純粋な関数）：`Plan::time_chain` の `TimeLink` の列を順・逆にたどる・元への写しの区分。
+//! 時間の写像の連鎖（M13 段 4。純粋な関数）：`Plan::time_chain` の `TimeLink` の列を順・逆にたどる・元への写像の区分。
 //!
-//! - [`forward`]・[`forward_end`]：連鎖を順に写す（入力 → 出力）。区間の終わりは `_end`（`Segments` の終わりちょうども写す）。
-//! - [`backward`]・[`backward_end`]：逆に写す（出力 → 入力）。`Rate` の往復は丸めの分（from/(2·to) + 1/2 フレーム）までずれうる。
-//! - [`forward_line`]：区間の出力に写る部分の写し（1 本の直線）を延ばす（フェードの見かけの始まり・終わり。符号つき）。
-//! - [`source_map`]：出力のフレームを元（入力 0）のフレームへ写す区分の列。意味は
+//! - [`forward`]・[`forward_end`]：連鎖を順に写像する（入力 → 出力）。区間の終わりは `_end`（`Segments` の終わりちょうども写像する）。
+//! - [`backward`]・[`backward_end`]：逆に写像する（出力 → 入力）。`Rate` の往復は丸めの分（from/(2·to) + 1/2 フレーム）までずれうる。
+//! - [`forward_line`]：区間の出力に写る部分の写像（1 本の直線）を延ばす（フェードの見かけの始まり・終わり。符号つき）。
+//! - [`source_map`]：出力のフレームを元（入力 0）のフレームへ写像する区分の列。意味は
 //!   `in = in_start + round((out − out_start) × in_rate / out_rate)`。`Unknown`・`Reset` があれば None。ふつうは 1 区分。
 
 use kura_engine::Shape;
@@ -11,7 +11,7 @@ use kura_engine::geom::div_round_half_even;
 use kura_engine::mapping::TimeMap;
 use kura_engine::render::TimeLink;
 
-/// 元への写しの 1 区分（出力の `[out_start, out_end)` が、元の `in_start` から `in_rate / out_rate` の比で並ぶ）。
+/// 元への写像の 1 区分（出力の `[out_start, out_end)` が、元の `in_start` から `in_rate / out_rate` の比で並ぶ）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SourcePiece {
     pub out_start: u64,
@@ -33,22 +33,22 @@ pub(crate) fn rate_frames(s: &Shape) -> Option<(u32, u64)> {
     }
 }
 
-/// 位置を連鎖の順に写す。
+/// 位置を連鎖の順に写像する。
 pub fn forward(links: &[TimeLink], pos: u64) -> Option<u64> {
     links.iter().try_fold(pos, |p, l| l.time.pos(p))
 }
 
-/// 区間の終わりを連鎖の順に写す。
+/// 区間の終わりを連鎖の順に写像する。
 pub fn forward_end(links: &[TimeLink], end: u64) -> Option<u64> {
     links.iter().try_fold(end, |p, l| l.time.pos_end(p))
 }
 
-/// 位置を連鎖の逆に写す。
+/// 位置を連鎖の逆に写像する。
 pub fn backward(links: &[TimeLink], pos: u64) -> Option<u64> {
     links.iter().rev().try_fold(pos, |p, l| l.time.back(p))
 }
 
-/// 区間の終わりを連鎖の逆に写す。
+/// 区間の終わりを連鎖の逆に写像する。
 pub fn backward_end(links: &[TimeLink], end: u64) -> Option<u64> {
     links.iter().rev().try_fold(end, |p, l| l.time.back_end(p))
 }
@@ -61,10 +61,10 @@ fn gcd(mut a: i128, mut b: i128) -> i128 {
 }
 
 /// 区間 `[lo, hi)`（連鎖の入力のフレーム）の出力に写る部分が 1 本の直線に収まるとき、その直線を延ばして入力の位置 `at` を
-/// 写した出力の位置（符号つき。出力の頭より前なら負、出力の終わりより後もある）。フェードの見かけの始まり・終わりに使う。
+/// 写像した出力の位置（符号つき。出力の先頭より前なら負、出力の終わりより後もある）。フェードの見かけの始まり・終わりに使う。
 ///
 /// 直線は区間が通る区分のずらし（`Segments`）とレートの比（`Rate`）を重ねた有理数の式で持ち、最後に 1 回 round half even で
-/// 丸める（`Rate` の写しと同じ丸め）。区間の出力に写る部分が `Segments` の 2 つ以上の区分にかかる（継ぎ目）・どれにも
+/// 丸める（`Rate` の写像と同じ丸め）。区間の出力に写る部分が `Segments` の 2 つ以上の区分にかかる（継ぎ目）・どれにも
 /// かからない・空、`Unknown`・`Reset`・あふれは None。
 pub fn forward_line(links: &[TimeLink], range: (u64, u64), at: u64) -> Option<i64> {
     let (mut lo, mut hi) = range;
@@ -114,7 +114,7 @@ fn in_of(p: &SourcePiece, out: u64) -> Option<u64> {
     p.in_start.checked_add(u64::try_from(off).ok()?)
 }
 
-/// 元への写しの区分の列（モジュールの説明）。連鎖が空なら入力の全体の 1 区分。
+/// 元への写像の区分の列（モジュールの説明）。連鎖が空なら入力の全体の 1 区分。
 pub fn source_map(links: &[TimeLink], input: &Shape) -> Option<Vec<SourcePiece>> {
     let (in_rate, frames) = rate_frames(input)?;
     let mut pieces = vec![SourcePiece {
@@ -273,7 +273,7 @@ mod tests {
         )
     }
 
-    /// 区間の出力に写る部分の直線を延ばす：下流がなければそのまま、trim で頭を切ると負、レートは比を掛け、最後に 1 回
+    /// 区間の出力に写る部分の直線を延ばす：下流がなければそのまま、trim で先頭を切ると負、レートは比を掛け、最後に 1 回
     /// round half even で丸める。
     #[test]
     fn forward_line_extends_the_mapping_of_the_visible_part() {
@@ -336,10 +336,10 @@ mod tests {
         );
     }
 
-    /// 区間の出力に写る部分が 1 本の直線で写せない（区分の継ぎ目にかかる・どこにも写らない）、写しが分からない、あふれは None。
+    /// 区間の出力に写る部分が 1 本の直線で写像できない（区分の継ぎ目にかかる・どこにも写らない）、写像が分からない、あふれは None。
     #[test]
     fn forward_line_refuses_seams_and_unknown_maps() {
-        // 区間 [0, 3,000) が 2 つの区分にかかる（真ん中を抜いて継ぐ）
+        // 区間 [0, 3,000) が 2 つの区分にかかる（中央を抜いて継ぐ）
         let cut = link(
             TimeMap::Segments {
                 segs: vec![
@@ -362,7 +362,7 @@ mod tests {
             forward_line(std::slice::from_ref(&cut), (0, 3_000), 0),
             None
         );
-        // 継ぎ目の後ろだけにかかる区間は 1 本で写せる
+        // 継ぎ目の後ろだけにかかる区間は 1 本で写像できる
         assert_eq!(forward_line(&[cut], (7_000, 10_000), 10_000), Some(9_000));
         // どこにも写らない（trim の外）
         assert_eq!(
@@ -371,7 +371,7 @@ mod tests {
         );
         // 区間が空
         assert_eq!(forward_line(&[], (0, 0), 0), None);
-        // 写しが分からない
+        // 写像が分からない
         for time in [TimeMap::Unknown, TimeMap::Reset] {
             let l = link(time, audio(8_000, 10), audio(8_000, 10));
             assert_eq!(forward_line(&[l], (0, 5), 0), None);

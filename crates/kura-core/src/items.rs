@@ -1,7 +1,7 @@
 //! 一覧の取得（docs/data-model.md §4「ID 先取り」）。
 //!
 //! - `query_ids`：条件に合う ID・縦横比・日付のグループを並び順で返す（全件分。詳細は持たない）。
-//! - `summaries`：見えている分の詳細（最大 200 件）。
+//! - `summaries`：表示範囲の詳細（最大 200 件）。
 //! - `detail`：インスペクタ用（タグ・フォルダ・ユニットを含む）。
 //! - `update`・`trash`・`restore`・`empty_trash`：編集とゴミ箱。
 
@@ -116,7 +116,7 @@ pub enum ItemView {
     Unit { id: i64 },
     /// スマートフォルダ（保存した検索）。
     Smart { id: i64 },
-    /// 登録したプロジェクトで今使っている素材（照らし直しで一致したファイルのアイテム。M15 段 6）。
+    /// 登録したプロジェクトで今使っている素材（再照合で一致したファイルのアイテム。M15 段 6）。
     Project { id: i64 },
 }
 
@@ -243,7 +243,7 @@ fn scope(conn: &Connection, view: ItemView, ctx: &QueryContext) -> Result<Scope>
             }
         }
         ItemView::Project { id } => {
-            // あるかだけを主キーで確かめる（project::get は件数も数える）
+            // あるかだけを主キーで確認する（project::get は件数も数える）
             let found: Option<i64> = conn
                 .prepare_cached("SELECT id FROM projects WHERE id = ?1")?
                 .query_row([id], |r| r.get(0))
@@ -685,7 +685,7 @@ pub fn counts(conn: &Connection, recent_since: i64) -> Result<LibraryCounts> {
     })?)
 }
 
-/// 一覧の 1 件（グリッドのタイルに出す分）。
+/// 一覧の 1 件（グリッドのタイルに出す情報）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ItemSummary {
     pub id: i64,
@@ -705,7 +705,7 @@ pub struct ItemSummary {
     /// 再生用プロキシの状態（unknown / not_needed / pending / ready / failed）。
     pub proxy_state: String,
     pub last_played_at: Option<i64>,
-    /// サムネイルを作り直した回数（URL の `?r=`。WebKit のメモリのキャッシュから古い絵を出さないため）。
+    /// サムネイルを作り直した回数（URL の `?r=`。WebKit のメモリのキャッシュから古い画像を出さないため）。
     pub thumb_rev: i64,
     /// 解析の進み具合（`items.analysis_state`）。
     pub analysis_state: AnalysisState,
@@ -717,13 +717,13 @@ pub struct ItemSummary {
     pub pixel_art_setting: Option<bool>,
     /// アニメとして回せるか（実効値）。
     pub animated: bool,
-    /// コマの数（実効値。格子があれば帯で使う数）。
+    /// コマの数（実効値。格子があればストリップで使う数）。
     pub frame_count: Option<u32>,
     /// 解析で分かったループ点があるか（音声）。
     pub has_loop: bool,
 }
 
-/// 概要の列。素材の表示（市松模様・ドット絵・アニメとループの印）のために、中身ごとの解析の事実（`media_facts`）と
+/// 概要の列。素材の表示（市松模様・ドット絵・アニメとループのフラグ）のために、内容ごとの解析の事実（`media_facts`）と
 /// アイテムごとの設定（`asset_settings`）を [`SUMMARY_FROM`] の LEFT JOIN で引く（docs/data-model.md §4）。
 const SUMMARY_COLUMNS: &str = "i.id, i.hash, i.ext, i.kind, i.width, i.height, i.duration_ms, i.size_bytes, i.title, \
                                i.rating, i.source_site, i.imported_at, i.captured_at, i.thumb_state, i.proxy_state, \
@@ -804,7 +804,7 @@ fn detail_sql() -> String {
     )
 }
 
-/// 見えている分の詳細を、渡した ID の順で返す（見つからない ID は飛ばす）。
+/// 表示範囲の詳細を、渡した ID の順で返す（見つからない ID はスキップする）。
 pub fn summaries(conn: &Connection, ids: &[i64]) -> Result<Vec<ItemSummary>> {
     if ids.len() > MAX_SUMMARIES {
         return Err(CoreError::Invalid(format!(
@@ -1113,23 +1113,23 @@ pub struct TrashDeleted {
     pub items: Vec<RemovedItem>,
     /// 使われなくなって解放した台帳の行（このファイルと派生のファイルを、コミットのあとで消す）。
     pub released: Vec<crate::library::ledger::ReleasedBlob>,
-    /// 消した文書の部品の数（消したアイテムの版・下書きの文書のうち、ほかから辿れないもの）。
+    /// 消した文書の部品の数（消したアイテムのバージョン・下書きの文書のうち、ほかから辿れないもの）。
     pub parts: u64,
 }
 
-/// ゴミ箱を空にする前に決めること（トランザクション 1）：消すアイテムと、消しうる中身（アイテムの今・版が持つファイル・
-/// 版の入力が使うアンカーのファイル）。
+/// ゴミ箱を空にする前に決めること（トランザクション 1）：消すアイテムと、消しうる内容（アイテムの今・バージョンが持つファイル・
+/// バージョンの入力が使うアンカーのファイル）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TrashPlan {
     /// 消すアイテム（このあとゴミ箱に入れられたものは、次に空にするまで残す）。
     pub items: Vec<i64>,
-    /// 消しうる中身の (hash, 拡張子)。'delete' で予告する（解放されなかったものは、予告だけ消える）。
+    /// 消しうる内容の (hash, 拡張子)。'delete' で予告する（解放されなかったものは、予告だけ消える）。
     pub blobs: Vec<([u8; 32], String)>,
 }
 
-/// ゴミ箱を空にする前に、消すアイテム（ゴミ箱に入れた順）と消しうる中身を集める（ゴミ箱の部分索引 `idx_items_trashed` から
+/// ゴミ箱を空にする前に、消すアイテム（ゴミ箱に入れた順）と消しうる内容を集める（ゴミ箱の部分索引 `idx_items_trashed` から
 /// たどる。アイテムは索引の順（`trashed_at, id`）に並べる：`ORDER BY id` だと items を走査する。CROSS JOIN で結ぶ順を決める。
-/// 統計のない小さな表では、版の表を走査する順を選ぶことがあるため）。
+/// 統計のない小さな表では、バージョンの表を走査する順を選ぶことがあるため）。
 pub fn plan_empty_trash(conn: &Connection) -> Result<TrashPlan> {
     let items: Vec<i64> = {
         let mut stmt = conn.prepare_cached(
@@ -1179,10 +1179,10 @@ pub fn plan_empty_trash(conn: &Connection) -> Result<TrashPlan> {
 }
 
 /// ゴミ箱のアイテム `ids`（[`plan_empty_trash`] で決めたもの。もうゴミ箱にないものは消さない）の行を消し、使われなくなった
-/// 台帳の行を同じトランザクションで解放する（docs/data-model.md §4「保存と版（M12）」。中身ごとの事実・結果は CASCADE で
-/// 消える）。編集したアイテム（M12）は、版の行（CASCADE で消える）が持つファイル（元・猶予中の版・照合が合わずに残した版）と、
-/// 版の入力が使うアンカーも、ほかから参照されなければ解放し（利用者の決定 6：ゴミ箱そのものが猶予の役をするので、照合しない）、
-/// 版・下書きの文書の部品のうち、ほかから辿れないものも消す。実ファイルと派生のファイルは `Library::empty_trash` がコミットの
+/// 台帳の行を同じトランザクションで解放する（docs/data-model.md §4「保存とバージョン（M12）」。内容ごとの事実・結果は CASCADE で
+/// 消える）。編集したアイテム（M12）は、バージョンの行（CASCADE で消える）が持つファイル（元・猶予中のバージョン・照合が合わずに残したバージョン）と、
+/// バージョンの入力が使うアンカーも、ほかから参照されなければ解放し（利用者の決定 6：ゴミ箱そのものが猶予の役をするので、照合しない）、
+/// バージョン・下書きの文書の部品のうち、ほかから辿れないものも消す。実ファイルと派生のファイルは `Library::empty_trash` がコミットの
 /// あとで消す（'delete' の予告を先にコミットしてある）。
 pub fn delete_trashed(conn: &Connection, ids: &[i64]) -> Result<TrashDeleted> {
     delete_trashed_with_pins(conn, ids, &std::collections::BTreeSet::new())
@@ -1397,9 +1397,9 @@ mod tests {
         assert!(!plan.contains("SCAN"), "{plan}");
     }
 
-    /// 解析の事実（解析の書き手 `analysis::store::write` で入れる）と設定（素材の欄の書き手 `asset::set_settings`）を
+    /// 解析の事実（解析の書き込み側 `analysis::store::write` で入れる）と設定（素材の欄の書き込み側 `asset::set_settings`）を
     /// 引き、実効値は素材の欄（`asset::get`）と同じ規則（`asset::effective_pixel_art`）で決まる。設定 3 通り ×
-    /// 自動 4 通り（未解析・材料が足りない・いいえ・はい）のすべてで照らし、`detail` の概要も同じ値。
+    /// 自動 4 通り（未解析・材料が足りない・いいえ・はい）のすべてで照合し、`detail` の概要も同じ値。
     #[test]
     fn summaries_follow_the_effective_values_of_the_asset_panel() {
         use crate::analysis::facts::{FACTS_V, MediaFacts, PIXEL_RULE};
@@ -1504,7 +1504,7 @@ mod tests {
             assert_eq!(&detail(&conn, *id).unwrap().summary, row, "{id}");
         }
 
-        // アニメ：解析のコマの数、格子（帯で使う数）。半透明。サムネイルの作り直しの回数
+        // アニメ：解析のコマの数、格子（ストリップで使う数）。半透明。サムネイルの作り直しの回数
         put(40, "image", "gif", Some((32, 32)));
         facts(
             40,
@@ -1695,7 +1695,7 @@ mod tests {
         );
         assert_eq!(ids(&conn, ItemView::Unsorted, false), vec![6, 5, 4]);
         assert_eq!(ids(&conn, ItemView::Untagged, false), vec![6, 5, 4, 3, 2]);
-        // フォルダは子孫フォルダの分も含める
+        // フォルダは子孫フォルダも含める
         assert_eq!(ids(&conn, ItemView::Folder { id: 1 }, false), vec![3, 2, 1]);
         assert_eq!(ids(&conn, ItemView::Folder { id: 2 }, false), vec![2, 1]);
         assert!(
@@ -1953,9 +1953,9 @@ mod tests {
         assert_eq!(crate::unit::members(&conn, unit).unwrap(), vec![2]);
     }
 
-    /// 編集したアイテムでゴミ箱を空にすると、版が持つファイル（猶予中の版）とアンカーの台帳の行も解放し（決定 6）、版の文書の
-    /// 部品も片付ける。ほかのアイテムの版が持つ同じ中身（別名で保存した B の版 0 が持つ A の元）と、B の版の文書は残し、参照
-    /// されない台帳の行は 0。予告する中身は、消しうるもの（A の今・版のファイル・アンカー）すべて。
+    /// 編集したアイテムでゴミ箱を空にすると、バージョンが持つファイル（猶予中のバージョン）とアンカーの台帳の行も解放し（決定 6）、バージョンの文書の
+    /// 部品も片付ける。ほかのアイテムのバージョンが持つ同じ内容（別名で保存した B のバージョン 0 が持つ A の元）と、B のバージョンの文書は残し、参照
+    /// されない台帳の行は 0。予告する内容は、消しうるもの（A の今・バージョンのファイル・アンカー）すべて。
     #[test]
     fn emptying_the_trash_releases_versions_and_anchors_of_edited_items() {
         use crate::edit::testing::{insert_anchor, insert_item, insert_version};
@@ -1966,11 +1966,11 @@ mod tests {
         );
         let mine = insert_anchor(&conn, [10; 32], [20; 32]);
         let theirs = insert_anchor(&conn, [10; 32], [21; 32]);
-        // A：元 [10]・猶予中の版 1 [11]・今の版 2 [1]（版 1 と 2 の入力がアンカーを使う）
+        // A：元 [10]・猶予中のバージョン 1 [11]・今のバージョン 2 [1]（バージョン 1 と 2 の入力がアンカーを使う）
         insert_version(&conn, a, 0, [10; 32], "hold", None);
         insert_version(&conn, a, 1, [11; 32], "waiting", Some(mine));
         insert_version(&conn, a, 2, [1; 32], "hold", Some(mine));
-        // B：A から別名で保存（版 0 は A の元 [10]、版 1 は今 [2]、別のアンカー）
+        // B：A から別名で保存（バージョン 0 は A の元 [10]、バージョン 1 は今 [2]、別のアンカー）
         insert_version(&conn, b, 0, [10; 32], "hold", None);
         insert_version(&conn, b, 1, [2; 32], "hold", Some(theirs));
         trash(&conn, &[a], 5).unwrap();
@@ -1984,7 +1984,7 @@ mod tests {
             .unwrap();
         let removed = delete_trashed(&conn, &plan.items).unwrap();
         assert_eq!(removed.items.len(), 1);
-        // A の版 1・2 の文書は空の文書で、B の版 1 の文書と同じ部品なので残る
+        // A のバージョン 1・2 の文書は空の文書で、B のバージョン 1 の文書と同じ部品なので残る
         assert_eq!(removed.parts, 0);
         assert_eq!(
             conn.query_row("SELECT count(*) FROM edit_objects", [], |r| r
@@ -2013,7 +2013,7 @@ mod tests {
         );
         assert_eq!(count("SELECT count(*) FROM edit_anchors"), 1);
         assert_eq!(crate::library::ledger::unreferenced(&conn).unwrap(), 0);
-        // 残った台帳の行：B の今 [2]・A の元 [10]（B の版 0 が持つ）・B のアンカー [21]
+        // 残った台帳の行：B の今 [2]・A の元 [10]（B のバージョン 0 が持つ）・B のアンカー [21]
         let mut left: Vec<Vec<u8>> = {
             let mut stmt = conn.prepare("SELECT hash FROM blobs").unwrap();
             stmt.query_map([], |r| r.get(0))
@@ -2037,7 +2037,7 @@ mod tests {
         assert!(plan.contains("idx_items_trashed"), "{plan}");
         assert!(!plan.contains("SCAN"), "{plan}");
         assert!(!plan.contains("TEMP B-TREE"), "{plan}");
-        // 予告する中身を集める問い合わせは、ゴミ箱の部分索引からたどる（items・版・固定素材を走査しない）
+        // 予告する内容を集める問い合わせは、ゴミ箱の部分索引からたどる（items・バージョン・固定素材を走査しない）
         let plan = query_plan(
             &conn,
             "SELECT b.hash, b.ext FROM items i CROSS JOIN blobs b ON b.hash = i.hash
@@ -2075,7 +2075,7 @@ mod tests {
                 && !plan.contains("SCAN d"),
             "{plan}"
         );
-        // アイテムごとの問い合わせは主キー・版の一意の索引・下書きの主キーで引く
+        // アイテムごとの問い合わせは主キー・バージョンの一意の索引・下書きの主キーで引く
         for sql in [
             "SELECT hash, ext, size_bytes FROM items WHERE id = 1 AND trashed_at IS NOT NULL",
             "SELECT b.hash FROM item_versions v JOIN blobs b ON b.id = v.file_blob_id WHERE v.item_id = 1
@@ -2336,7 +2336,7 @@ mod tests {
         assert_eq!((counts.image, counts.video, counts.audio), (1, 0, 1));
     }
 
-    /// フォント・3D を音楽に数えない（`_ =>` の枝で音楽に落ちていた退行を防ぐ）。
+    /// フォント・3D を音楽に数えない（`_ =>` のブランチで音楽に落ちていた退行を防ぐ）。
     #[test]
     fn kind_counts_include_font_and_model() {
         let conn = library();

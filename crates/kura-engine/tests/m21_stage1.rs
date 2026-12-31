@@ -4,10 +4,10 @@
 //!    - `Fingerprint::of_shape` による `Dim::Exact` 確定形ポートの指紋分離（上流調整変更でマスク・整えキャッシュ 100% ヒット、
 //!      寸法変化で再計算、無効ノードは従来どおり入力 0 の画素指紋パススルー、`verify_hits: true` 完全一致）。
 //!    - `plan_level` パス 1 の `full_set` 閉包除外とパス 2 `SeamBuilder` 0 入力 `image.blank` ダミーキャリア合成
-//!      （新規筆マスク `mask.shape(empty) → mask.paint` でも背骨が段 2 のまま高速評価され、等倍と段 2 でキャッシュ共有）。
+//!      （新規筆マスク `mask.shape(empty) → mask.paint` でもメインチェーンがレベル 2 のまま高速評価され、等倍とレベル 2 でキャッシュ共有）。
 //!    - `image.trim_alpha`（`Dim::AtMost`）下流では `mask.shape` が `Reach::Global` を返し実寸変化に安全追従する。
 //! 2. `mask.shape` v1（`empty`/`rect`/`ellipse`/`path`・`1/256 px` 固定小数点・`1/512 px` 256 ビット整数楕円・
-//!    `i128` `div_round_half_even` パス交点・非 AA 画素中心点包含・`Gray8`/`Gray16`・素朴参照一致・範囲描画・プレビュー段）。
+//!    `i128` `div_round_half_even` パス交点・非 AA 画素中心点包含・`Gray8`/`Gray16`・素朴参照一致・範囲描画・プレビューレベル）。
 //! 3. `mask.paint` v1（`Gray8`/`Gray16` 専用・`add`/`subtract`・減算ゼロ復帰 `Tile::Zero`・`AppendItems` E21 全切れ目一致・
 //!    `MAX_PAINT_WORK`・`work_bytes`・`Preview::FullOnly`）。
 //! 4. `mask.combine` v1（`add`/`subtract`/`intersect`・`Gray8`+`Gray16` 昇格・異サイズ・`Tile::Zero` / `shares_tile` O(1) 短絡）。
@@ -346,11 +346,11 @@ fn e69_plan_level_empty_carrier_keeps_spine_scaled_for_mask_paint() {
     assert!(lp.fallback.is_none(), "fallback={:?}", lp.fallback);
     assert_eq!(lp.plan.level(), 2);
 
-    // 背骨 exp は段 2 のまま、mask.shape と mask.paint だけ等倍（段 0）
+    // メインチェーン exp はレベル 2 のまま、mask.shape と mask.paint だけ等倍（レベル 0）
     assert_eq!(
         lp.plan.node_level(exp),
         Some(2),
-        "背骨が full_set に落ちてはいけない"
+        "メインチェーンが full_set に落ちてはいけない"
     );
     assert_eq!(lp.plan.node_level(top), Some(2));
     assert_eq!(lp.plan.node_level(blend), Some(2));
@@ -365,7 +365,7 @@ fn e69_plan_level_empty_carrier_keeps_spine_scaled_for_mask_paint() {
     assert!(lp.plan.node_inputs(carrier_id).unwrap().is_empty());
     assert_eq!(lp.plan.node_level(carrier_id), Some(0));
 
-    // 等倍でキャッシュに入れた mask.shape / mask.paint が段 2 でそのままヒットする（verify_hits 通過）
+    // 等倍でキャッシュに入れた mask.shape / mask.paint がレベル 2 でそのままヒットする（verify_hits 通過）
     let fi = fin(img);
     let mut cache = NodeCache::new(64 << 20);
     let opts0 = RenderOptions {
@@ -1375,7 +1375,7 @@ fn e69_render_area_caches_mask_paint_under_partial_spine_and_prunes_dead_spine_i
     .unwrap();
     let fi = fin(img.clone());
 
-    // 1. 部分範囲描画（render_area）：背骨 exp が部分タイルのみでも mask.shape + mask.paint が fallbacks == 0 で Exact キャッシュされる
+    // 1. 部分範囲描画（render_area）：メインチェーン exp が部分タイルのみでも mask.shape + mask.paint が fallbacks == 0 で Exact キャッシュされる
     let mut g = Graph::new_single();
     let exp = push_node(
         &mut g,
@@ -1458,7 +1458,7 @@ fn e69_render_area_caches_mask_paint_under_partial_spine_and_prunes_dead_spine_i
     assert_eq!(r2.stats.fallbacks, 0);
     assert!(
         r2.stats.hits >= 1,
-        "mask.paint が Exact キャッシュに当たるはず"
+        "mask.paint が Exact キャッシュにヒットするはず"
     );
     check_region(&r2.value, &full.outputs[0].value, &area2).unwrap();
 
@@ -1495,7 +1495,7 @@ fn e69_render_area_caches_mask_paint_under_partial_spine_and_prunes_dead_spine_i
     assert!(lp_only.fallback.is_none());
     assert!(
         lp_only.plan.node_op_id(exp2).is_none(),
-        "未到達の背骨ノードは剪定される"
+        "未到達のメインチェーンノードは剪定される"
     );
     assert_eq!(lp_only.seam, Some(paint2));
     assert_eq!(lp_only.seams.len(), 1);
@@ -1531,7 +1531,7 @@ fn e69_render_area_caches_mask_paint_under_partial_spine_and_prunes_dead_spine_i
     );
 }
 
-/// 偽の `Reach::Empty` 操作（穴タイルを読んだ際に `draw_miss` が汚染された値をキャッシュへ入れない回帰試験）。
+/// ダミーの `Reach::Empty` 操作（穴タイルを読んだ際に `draw_miss` が汚染された値をキャッシュへ入れない回帰試験）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BogusEmptyParams {}
@@ -1586,7 +1586,7 @@ impl kura_engine::op::Op for BogusEmptyRead {
     const REGION: bool = true;
 
     fn reach(_p: &Self::Params, _inputs: &[Shape]) -> Reach {
-        // 嘘の宣言：実際には入力のタイル (1, 0) を読む
+        // 不正な宣言：実際には入力のタイル (1, 0) を読む
         Reach::Empty
     }
 

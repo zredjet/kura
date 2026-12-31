@@ -1,4 +1,4 @@
-//! 別プロセス ML 働き手（`--kura-ml-worker`）のプロトコル・リサイズ・出力 PNG 検証の構造化ファズ本体
+//! 別プロセス ML ワーカー（`--kura-ml-worker`）のプロトコル・リサイズ・出力 PNG 検証の構造化ファズ本体
 //! （M26 段 5・E94。`fuzz/fuzz_targets/ml_wire.rs` および常時 CI テストから呼ぶ）。
 //!
 //! `kura-engine` には一切触れず、`kura-core::ml_worker` 側の外部境界（親⇔子フレーム読み書き・
@@ -25,7 +25,7 @@ use super::{
     alloc_limit_bytes, child, resize_gray8_bilinear,
 };
 
-/// ファズで使う固定の期待ビルド印。
+/// ファズで使う固定の期待ビルド識別子。
 const FUZZ_STAMP: &str = r#"{"protocol":2,"core":"0.3.0","engine":"0.3.0","profile":"fuzz"}"#;
 /// 別ビルド検出の照合に使う異スタンプ。
 const OTHER_STAMP: &str = r#"{"protocol":2,"core":"9.9.9","engine":"9.9.9","profile":"other"}"#;

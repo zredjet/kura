@@ -1,11 +1,11 @@
-//! 内部のポート（ノードの入力 0・出力）を区間で流す口と、その指紋（M17 段 4。docs/editing.md §18.4）。
+//! 内部のポート（ノードの入力 0・出力）を区間で流す API と、その指紋（M17 段 4。docs/editing.md §18.4）。
 //!
 //! スペクトルの「前と後」（イコライザのノードの入力・出力）のように、計画の出力でないポートを窓ごとに流す。窓の描き方は
-//! 出力の流れ（[`Engine::stream_audio`]）と同じ `stream_port`（範囲の描画を前の値なしで。依存の外を読んだ窓は全体で描き直す）
+//! 出力のストリーム（[`Engine::stream_audio`]）と同じ `stream_port`（範囲の描画を前の値なしで。依存の外を読んだ窓は全体で描き直す）
 //! で、値はそのノードまでの文書を `render` した値と同じ。量子化はかけない（出力の量子化は出力だけのもの）。
 //!
-//! - ポートに届く申告した解析がキャッシュにないときは、流さずに `Unsupported` で断る（窓を描くと描画の中の流し解きで入力の
-//!   全体を流し直すため。錠の中で全体を解かない）。呼び手は先に [`Engine::missing_port_solves`] の仕事を
+//! - ポートに届く申告した解析がキャッシュにないときは、流さずに `Unsupported` で拒否する（窓を描くと描画の中のストリーミング求解で入力の
+//!   全体を流し直すため。ロックの中で全体を解かない）。呼び出し側は先に [`Engine::missing_port_solves`] の処理を
 //!   `PresolveJob`（`render::presolve`）で解いてから流す。判定は `missing_solves` と同じ走査（`missing_from`）。
 
 use std::collections::BTreeMap;
@@ -72,8 +72,8 @@ impl Engine {
         node: NodeId,
         side: PortSide,
     ) -> Result<Fingerprint, EngineError> {
-        // ほかの口（`stream_node_port`・`missing_port_solves`）と同じく、別のエンジンの計画・入力の数の違いを断る（指紋は
-        // 登録表に縛られないので、別の登録表の指紋を鍵に使わない）
+        // ほかの API（`stream_node_port`・`missing_port_solves`）と同じく、別のエンジンの計画・入力の数の違いを拒否する（指紋は
+        // 登録表に縛られないので、別の登録表の指紋をキーに使わない）
         self.check_solve_plan(plan, inputs)?;
         let port = node_port(plan, node, side)?;
         let fps = self.fingerprints(plan, inputs)?;
@@ -82,10 +82,10 @@ impl Engine {
     }
 
     /// ノード `node` の `side` のポート（入力 0・出力）の値を、`spans` に掛かるチャンク（None は全体）の窓ごとに描いて `sink` に
-    /// 渡す（M17 段 4。スペクトルの「前と後」）。確かめ・窓の描き方は [`Engine::stream_audio`] と同じで、値はそのノードまでの
+    /// 渡す（M17 段 4。スペクトルの「前と後」）。確認・窓の描き方は [`Engine::stream_audio`] と同じで、値はそのノードまでの
     /// 文書を `render` した値と同じ。量子化はかけない。ポートに届く申告した解析がキャッシュにない（窓を描くと入力の全体を
-    /// 流し直す）ときは流さずに `Unsupported`（先に [`Engine::missing_port_solves`] の仕事を解く）。長さの分からない音声・
-    /// 音声でないポート・縮小の段の計画も `Unsupported`。
+    /// 流し直す）ときは流さずに `Unsupported`（先に [`Engine::missing_port_solves`] の処理を解く）。長さの分からない音声・
+    /// 音声でないポート・縮小のレベルの計画も `Unsupported`。
     #[allow(clippy::too_many_arguments)]
     pub fn stream_node_port(
         &self,
@@ -119,12 +119,12 @@ impl Engine {
         let missing = self.missing_from(&cx, cache, port)?;
         if missing.unstreamable || !missing.tasks.is_empty() {
             return Err(EngineError::Unsupported(format!(
-                "ノード {} の{}を描くのに要る解析がまだ解けていません（先に流し解きの仕事で解きます）",
+                "ノード {} の{}を描くのに要る解析がまだ解けていません（先にストリーミング求解の処理で解きます）",
                 node.0,
                 side.name()
             )));
         }
-        // 要る結果をこの流れの表に入れる（窓を描く間に全体で描いたノードがキャッシュに入って追い出しても、窓の中で解き
+        // 要る結果をこのストリームの表に入れる（窓を描く間に全体で描いたノードがキャッシュに入って追い出しても、窓の中で解き
         // 直さない。`PresolveJob::seed` と同じ）
         let mut presolved = Presolved::new();
         for (key, _) in &missing.needed {

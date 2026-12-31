@@ -12,13 +12,13 @@
 //! | `fit_line` | 477–535 | 重み `(bn+an)*twofitweight/(an+1)+1.`（float の積・割り算のあとに double の 1. を足す）、和は double、端の拘束点、`denom > 0` なら `*y0 = rint(a+b*x0)`（double → int）を 0〜1023 に |
 //! | `inspect_error` | 537–586 | `maxover`・`maxunder`・`maxerr`（float）と int の比較（`y+maxover<val` は float）。`mse/n > maxerr` は int を float に |
 //! | `post_Y` | 588–595 | |
-//! | `floor1_fit` | 597–750 | 1 本の直線から、`postlist` の順に分割して当て直す（貪欲）。`ly == -1 \|\| hy == -1` の `exit(1)`（666）は `Err(Internal)`。fit が 1 つもなければ（nonzero == 0）出力なし（C の NULL → `None`） |
+//! | `floor1_fit` | 597–750 | 1 本の直線から、`postlist` の順に分割して再適用する（貪欲）。`ly == -1 \|\| hy == -1` の `exit(1)`（666）は `Err(Internal)`。fit が 1 つもなければ（nonzero == 0）出力なし（C の NULL → `None`） |
 //! | `floor1_encode` | 774–974 | `post` を mult で 1024 段 → quant_q 段に、予測との差を折り返して `out`、`1`（使う）・Y0・Y1（`ov_ilog(quant_q-1)` ビット）、partition ごとに class の book で cval・subclass の book で値（`vorbis_book_encode`）。最後に `render_line0` で整数の `ilogmask`（n/2 個。`ly` を末尾まで延ばす）。`post` が NULL（`None`）なら `0` を書いて `ilogmask` を 0 に |
 //!
 //! - `FLOOR1_fromdB_LOOKUP`（301–366）は `vorbis_tables::FLOOR1_FROMDB_LOOKUP`（エンコーダは psy.rs の
 //!   `_vp_couple_quantize_normalize` で使う）。
 //! - `look->phrasebits`・`postbits`・`frames`（統計）は出力に効かないので持たない。
-//! - `TRAIN_FLOOR1` の枝は移さない。
+//! - `TRAIN_FLOOR1` のブランチは移さない。
 //!
 //! # 移さないもの
 //!
@@ -27,9 +27,9 @@
 //!
 //! # 型の対応
 //!
-//! - `vorbis_look_floor1`（codec_internal.h:147–163）→ [`VorbisLookFloor1`]（`vi` は `VorbisInfoFloor1` の写し）。
+//! - `vorbis_look_floor1`（codec_internal.h:147–163）→ [`VorbisLookFloor1`]（`vi` は `VorbisInfoFloor1` のコピー）。
 //! - `lsfit_acc`（floor1.c:35–52）→ [`LsfitAcc`]（int）。
-//! - `floor1_fit` の戻り（`int *`、posts 個、`0x8000` の旗つき）→ `Option<Vec<i32>>`。
+//! - `floor1_fit` の戻り（`int *`、posts 個、`0x8000` のフラグつき）→ `Option<Vec<i32>>`。
 //!
 //! # 移植の注記
 //!
@@ -37,7 +37,7 @@
 //!   位置が重ならない）だけを受け付け、ほかは `Err`（C は調べない。重なる位置は 0 で割る）。そのため、あとの関数の
 //!   `/ adx` は 0 で割らない（それでも 0 なら panic せずに 0 として扱う）。
 //! - int の和・積のあふれ（C は未定義）は 2 の補数で折り返す（`accumulate_fit` の `xa += i` は long の和を int に戻す）。
-//! - 配列の長さ（`logmdct`・`logmask` は `look.n` 以上、`post` は posts 以上、`ilogmask` は pcmend/2 以上）は入口で確かめ、
+//! - 配列の長さ（`logmdct`・`logmask` は `look.n` 以上、`post` は posts 以上、`ilogmask` は pcmend/2 以上）は入口で確認し、
 //!   足りなければ `Err`。
 //!
 //! ライセンス：aoTuV b6.03・libvorbis・libogg の C を移したもの（Copyright (c) 2003-2021 Aoyumi、Copyright (c) 2002-2020
@@ -193,7 +193,7 @@ fn render_point(x0: i32, x1: i32, y0: i32, y1: i32, x: i32) -> i32 {
     let ady = dy.wrapping_abs();
     let err = ady.wrapping_mul(x.wrapping_sub(x0));
 
-    // adx は 0 にならない（floor1_look が重なる位置を断る）。0 なら 0 とする
+    // adx は 0 にならない（floor1_look が重なる位置を拒否する）。0 なら 0 とする
     let off = err.checked_div(adx).unwrap_or(0);
     if dy < 0 {
         return y0.wrapping_sub(off);
@@ -255,7 +255,7 @@ fn render_line0(n: i32, x0: i32, x1: i32, y0: i32, y1: i32, d: &mut [i32]) {
     }
 }
 
-/// `accumulate_fit`（floor1.c:427–475）：a の点の数を返す。`flr`・`mdct` は `n` 個以上（呼ぶ側が確かめる）。
+/// `accumulate_fit`（floor1.c:427–475）：a の点の数を返す。`flr`・`mdct` は `n` 個以上（呼ぶ側が確認する）。
 fn accumulate_fit(
     flr: &[f32],
     mdct: &[f32],
@@ -397,7 +397,7 @@ fn fit_line(a: &[LsfitAcc], y0: &mut i32, y1: &mut i32, info: &VorbisInfoFloor1)
     }
 }
 
-/// `inspect_error`（floor1.c:537–586）：誤差が閾値を超えれば 1。`mask`・`mdct` は `x1` 個以上（呼ぶ側が確かめる）。
+/// `inspect_error`（floor1.c:537–586）：誤差が閾値を超えれば 1。`mask`・`mdct` は `x1` 個以上（呼ぶ側が確認する）。
 fn inspect_error(
     x0: i32,
     x1: i32,
@@ -531,7 +531,7 @@ pub(crate) fn floor1_fit(
     let mut memo = [-1i32; VIF_POSIT + 2]; // no neighbor yet
 
     // quantize the relevant floor points and collect them into line fit structures (one per minimal
-    // division) at the same time（C の posts == 0 の枝は posts ≥ 2 なので通らない）
+    // division) at the same time（C の posts == 0 のブランチは posts ≥ 2 なので通らない）
     for (i, fit) in fits.iter_mut().enumerate().take(posts - 1) {
         nonzero += i64::from(accumulate_fit(
             logmask,
@@ -1014,7 +1014,7 @@ mod tests {
         assert_eq!(d, [0, 1, 9, 9]);
     }
 
-    /// 決まった形の入力で、当てはめ → 符号化が決定的で、形（posts 個・旗・0〜1023・ilogmask の範囲）が正しい。
+    /// 決まった形の入力で、当てはめ → 符号化が決定的で、形（posts 個・フラグ・0〜1023・ilogmask の範囲）が正しい。
     /// 無音（mask が −140 dB 以下）は当てはめない（None）で、0 を 1 ビット書いて ilogmask は 0。
     #[test]
     fn fit_and_encode_shapes() {

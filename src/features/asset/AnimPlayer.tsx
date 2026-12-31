@@ -45,7 +45,7 @@ import { secondsText } from './describe';
 
 const t = ja.asset;
 
-/** 幅を測れないとき（測る前・jsdom）の枠の幅：インスペクタの中身の幅。 */
+/** 幅を測れないとき（測る前・jsdom）の枠の幅：インスペクタの内容の幅。 */
 const FALLBACK_WIDTH = 272;
 /** インスペクタのプレビューの枠の高さ（Inspector.module.css の .preview と同じ）。 */
 const FRAME_HEIGHT = 220;
@@ -55,7 +55,7 @@ const FALLBACK_FILL_HEIGHT = 480;
 /** FPS セレクタのモード。 */
 type FpsMode = 'source' | 'preset' | 'custom';
 
-/** 回すコマの元（帯の PNG か、格子を切る元の画像）。 */
+/** 回すコマの元（ストリップの PNG か、格子を切る元の画像）。 */
 export interface AnimSource {
   url: string;
   /** 1 コマの大きさ（キャンバス・セル）。 */
@@ -69,7 +69,7 @@ export interface AnimSource {
   rect(frame: number): Cell;
 }
 
-/** item_anim_get の帯（キャンバスの大きさのセルを行ごとに左から cols 個ずつ並べた PNG）。 */
+/** item_anim_get のストリップ（キャンバスの大きさのセルを行ごとに左から cols 個ずつ並べた PNG）。 */
 export function stripSource(anim: AnimDto): AnimSource {
   return {
     url: animUrl(anim.hash, anim.rev),
@@ -100,7 +100,7 @@ export function gridSource(url: string, cells: readonly Cell[], frameMs: number)
   };
 }
 
-/** 時刻と描く時刻（テストで偽の時計にする）。 */
+/** 時刻と描く時刻（テストでダミーの時計にする）。 */
 export interface AnimClock {
   now(): number;
   request(cb: () => void): number;
@@ -144,7 +144,7 @@ export function prefersReducedMotion(): boolean {
     : false;
 }
 
-/** 表示の大きさ（CSS px）と補間するか。ドット絵は箱に収まる最大の整数倍（装置の画素で）、ほかは広げない。 */
+/** 表示の大きさ（CSS px）と補間するか。ドット絵は枠に収まる最大の整数倍（装置の画素で）、ほかは広げない。 */
 export function displaySize(
   w: number,
   h: number,
@@ -183,7 +183,7 @@ function parseCustomFps(raw: string): number | null {
 /** 操作の行に足す属性（シアター：位置の class と、シアターの操作と一緒に隠す・出すための data-chrome・ポインタの出入り）。 */
 export type AnimControlsProps = HTMLAttributes<HTMLDivElement> & { 'data-chrome'?: string };
 
-/** テストで差し込む口（時計・描く関数・画像を読む口・動きを減らす設定・装置の画素の比）。省けば本物。 */
+/** テストで差し込む関数（時計・描く関数・画像を読む API・動きを減らす設定・装置の画素の比）。省けば本物。 */
 export type AnimPlayerHooks = Pick<
   AnimPlayerProps,
   'clock' | 'draw' | 'load' | 'reducedMotion' | 'dpr'
@@ -197,7 +197,7 @@ interface AnimPlayerProps {
   alpha: AlphaKind | null;
   /** 初めに選ぶタグ（素材の設定の animTag）。外部更新にも追従する。 */
   initialTag?: string | null;
-  /** 永続化失敗時のロールバックなど、同一 `initialTag` でも強制再同期したいときに増やす版番号。 */
+  /** 永続化失敗時のロールバックなど、同一 `initialTag` でも強制再同期したいときに増やすバージョン番号。 */
   syncVersion?: number;
   /** タグ永続化が進行中の間、古い外部 `initialTag` で楽観表示を上書きしないためのガード。 */
   ignoreExternalTagSync?: boolean;
@@ -213,7 +213,7 @@ interface AnimPlayerProps {
   frameHeight?: number | 'fill';
   /** 操作の行に足す属性（シアター）。 */
   controls?: AnimControlsProps;
-  /** テスト用：時計・描く関数・画像を読む口・動きを減らす設定・装置の画素の比。 */
+  /** テスト用：時計・描く関数・画像を読む API・動きを減らす設定・装置の画素の比。 */
   clock?: AnimClock;
   draw?: DrawFrame;
   load?: (url: string) => Promise<CanvasImageSource>;

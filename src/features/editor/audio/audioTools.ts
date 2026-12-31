@@ -1,15 +1,15 @@
 /**
- * 音声エディタの道具（M13 の段 6。設計 §2.6）：選択 S・切り詰め T・フェード F・ループ R と、そのハンドルの手。
+ * 音声エディタのツール（M13 の段 6。設計 §2.6）：選択 S・切り詰め T・フェード F・ループ R と、そのハンドルの編集操作。
  *
  * - 選択：ドラッグで選ぶ・⇧クリックで広げる・クリックはカーソル。ボタンで「選択の範囲に切り詰める」（末尾に切り詰めを
  *   足す。選択は今の出力の位置なので）・「選択をループにする」（ループ点のノードの引数にする）。
- * - 切り詰め：切り抜きと同じ流れ（`trim.ts`）。端をドラッグ・数の欄で直し、↵ で確定、esc・ほかの道具・ほかの手でやめる。
- * - フェード：段の上の角の三角をドラッグして `handle{fadeIn|fadeOut, node, preview}`、離したら `commitPreview`。
+ * - 切り詰め：切り抜きと同じ流れ（`trim.ts`）。端をドラッグ・数の欄で直し、↵ で確定、esc・ほかのツール・ほかの編集操作でやめる。
+ * - フェード：レーンの上の角の三角をドラッグして `handle{fadeIn|fadeOut, node, preview}`、離したら `commitPreview`。
  *   フェード・ループのドラッグは esc でやめられる（`cancelAudioDrag`。仮の値を捨てる）。
- * - ループ：目盛りの段の旗 2 本をドラッグして `handle{loop, preview}`。手元の値はストアに持ち、ループを試聴していれば
- *   次の折り返しから替える（標本は変わらないので Rust を待たない）。離したら、吸着がオンなら `edit_snap(frame,
+ * - ループ：目盛りの行のマーカー 2 本をドラッグして `handle{loop, preview}`。手元の値はストアに持ち、ループを試聴していれば
+ *   次の折り返しから替える（サンプルは変わらないので Rust を待たない）。離したら、吸着がオンなら `edit_snap(frame,
  *   round(rate × 0.005))` で寄せた値を `preview` → `commitPreview` で送る。［ループ点を消す］は `handle{loop: null, step}`。
- * - I／O：今の道具の始め・終わりを、再生位置（鳴っていなければカーソル）にする。
+ * - I／O：今のツールの始め・終わりを、再生位置（鳴っていなければカーソル）にする。
  */
 
 import { ja } from '../../../i18n/ja';
@@ -86,7 +86,7 @@ function isEditBusy(): boolean {
   return useEditorStore.getState().mlBusy || s.autoTrimBusy || s.loopSnapBusy;
 }
 
-/** 手を送って確定結果を待つ（受理されたら `'accepted'`、拒否／未応答は `'rejected'`、送信不可は `'notSent'`）。 */
+/** 編集操作を送って確定結果を待つ（受理されたら `'accepted'`、拒否／未応答は `'rejected'`、送信不可は `'notSent'`）。 */
 function awaitStepOutcome(push: () => boolean): Promise<'accepted' | 'rejected' | 'notSent'> {
   let sawResult = false;
   let rejected = false;
@@ -108,7 +108,7 @@ function awaitStepOutcome(push: () => boolean): Promise<'accepted' | 'rejected' 
     .finally(unsub);
 }
 
-/** 手を送る（開いていなければ false）。 */
+/** 編集操作を送る（開いていなければ false）。 */
 function send(steps: EditStepDto[], selectCreated = false): boolean {
   if (isEditBusy()) return false;
   return pushEditorSteps(steps, { selectCreated });
@@ -119,17 +119,17 @@ function nowPos(): number {
   return audioPlayhead() ?? state().cursor;
 }
 
-// ===== 道具 =====
+// ===== ツール =====
 
 /**
- * 道具を選ぶ（切り詰めは枠を出す。ほかの道具を選んだら切り詰めをやめる）。スペクトル・スペクトログラムの面で切り詰め・
- * フェード・ループを選んだら、波形に戻して替える（M17 段 5・8。キーとカプセルのボタンは同じ道を通る）。
+ * ツールを選ぶ（切り詰めは枠を出す。ほかのツールを選んだら切り詰めをやめる）。スペクトル・スペクトログラムの面で切り詰め・
+ * フェード・ループを選んだら、波形に戻して替える（M17 段 5・8。キーとカプセルのボタンは同じ経路を通る）。
  */
 export function selectAudioTool(tool: AudioTool): void {
   if (isEditBusy()) return;
   if (tool !== 'select' && state().face !== 'wave') {
     setAudioFace('wave');
-    // ドラッグの途中で替えられなかった：道具も替えない
+    // ドラッグの途中で替えられなかった：ツールも替えない
     if (state().face !== 'wave') return;
   }
   if (tool === 'trim') {
@@ -142,7 +142,7 @@ export function selectAudioTool(tool: AudioTool): void {
 
 // ===== 切り詰め =====
 
-/** 切り詰めの道具を始める（`trim.ts` の決め方）。 */
+/** 切り詰めのツールを始める（`trim.ts` の決め方）。 */
 export function startTrim(): void {
   if (isEditBusy()) return;
   const rt = openedAudio();
@@ -252,7 +252,7 @@ let loopCurveHintSeq = 0;
 let loopCrossfadeGen = 0;
 let loopCrossfadeSubmitting = false;
 
-/** 現在のループまたは選択区間を起点に、最適ループ点を探索して 1 Undo 手で吸着する（M34b）。 */
+/** 現在のループまたは選択区間を起点に、最適ループ点を探索して 1 Undo 単位で吸着する（M34b）。 */
 export async function findOptimalLoopPoints(): Promise<boolean> {
   const rt = openedAudio();
   const s = state();
@@ -373,7 +373,7 @@ export async function findOptimalLoopPoints(): Promise<boolean> {
 }
 
 /**
- * 現在のループ（または選択区間）からシームレスループ（`audio.loop_crossfade` v1）を 1 Undo 手で作成・更新する（M34b）。
+ * 現在のループ（または選択区間）からシームレスループ（`audio.loop_crossfade` v1）を 1 Undo 単位で作成・更新する（M34b）。
  * 下流に有効な `audio.set_loop` や非恒等の `audio.trim`・`audio.resample` がない末尾側の有効な
  * `audio.loop_crossfade` があれば更新し、なければ末尾へ新規追加する。
  */
@@ -462,7 +462,7 @@ export function setSnapZero(on: boolean): void {
 
 // ===== I／O =====
 
-/** I（始め）・O（終わり）：今の道具の始め・終わりを今の位置にする。 */
+/** I（始め）・O（終わり）：今のツールの始め・終わりを今の位置にする。 */
 export function setInOut(which: 'in' | 'out'): void {
   if (isEditBusy()) return;
   const s = state();
@@ -535,12 +535,12 @@ type Drag =
 let drag: Drag | null = null;
 
 /**
- * 今つかめるもの（道具ごと）。切り詰めの枠を出している間は、枠のほかのハンドル（ループの旗・フェードの三角）は
- * つかめない（表示は切り詰めを仮に外した入力の座標だが、手は切り詰めを戻した出力の座標として読まれるため）。
- * スペクトログラムの面（M17 段 8）は道具が「選択」なので、選択とループの旗（目盛り）をつかめる。
+ * 今つかめるもの（ツールごと）。切り詰めの枠を出している間は、枠のほかのハンドル（ループのマーカー・フェードの三角）は
+ * つかめない（表示は切り詰めを仮に外した入力の座標だが、編集操作は切り詰めを戻した出力の座標として読まれるため）。
+ * スペクトログラムの面（M17 段 8）はツールが「選択」なので、選択とループのマーカー（目盛り）をつかめる。
  */
 function hitScene(s: AudioEditorState) {
-  // スペクトルの面の細い帯は選択とカーソルだけ（ループの旗・フェード・切り詰めの枠はつかめない）
+  // スペクトルの面の細いストリップは選択とカーソルだけ（ループのマーカー・フェード・切り詰めの枠はつかめない）
   if (s.face === 'spectrum') {
     return { loop: null, fade: null, trim: null, selection: s.selection };
   }
@@ -571,13 +571,13 @@ function showLoop(span: FrameSpan, node: number | null): void {
   if (span.end > span.start) send(dragSteps(loopHandle(span), node, 'move'));
 }
 
-/** ループのドラッグの番号（離したあと吸着の応えを待つ間に次のドラッグが始まったら、古い応えを捨てる）。 */
+/** ループのドラッグの番号（離したあと吸着の応答を待つ間に次のドラッグが始まったら、古い応答を捨てる）。 */
 let loopGen = 0;
-/** 離して吸着の応えを待っているループのドラッグ（その間は取り消しを止める）。 */
+/** 離して吸着の応答を待っているループのドラッグ（その間は取り消しを止める）。 */
 let finishing: { gen: number; span: FrameSpan; node: number | null } | null = null;
 
 /**
- * 吸着の応えを待っているループのドラッグがあれば、待たずにその値で確定する（次のドラッグを始める前に。古い応えは番号で
+ * 吸着の応答を待っているループのドラッグがあれば、待たずにその値で確定する（次のドラッグを始める前に。古い応答は番号で
  * 捨てる）。
  */
 function settlePendingLoop(): void {
@@ -589,7 +589,7 @@ function settlePendingLoop(): void {
 }
 
 /**
- * ループのドラッグを終える（吸着がオンならゼロ交差に寄せた値で確定する）。吸着の応えを待って確定を送り終えるまでは
+ * ループのドラッグを終える（吸着がオンならゼロ交差に寄せた値で確定する）。吸着の応答を待って確定を送り終えるまでは
  * ドラッグの途中のまま（⌘Z・⇧⌘Z を止める）。
  */
 async function finishLoop(d: Extract<Drag, { kind: 'loop' }>, canceled: boolean): Promise<void> {
@@ -625,7 +625,7 @@ async function finishLoop(d: Extract<Drag, { kind: 'loop' }>, canceled: boolean)
     };
     const start = d.edge === 'end' ? span.start : await snap(span.start);
     const end = d.edge === 'start' ? span.end : await snap(span.end);
-    // 次のドラッグが始まった（その前にこの値で確定した）・閉じた：古い応えは捨てる
+    // 次のドラッグが始まった（その前にこの値で確定した）・閉じた：古い応答は捨てる
     if (gen !== loopGen || openedAudio() !== rt) return;
     finishing = null;
     if (end > start) next = { start, end };
@@ -654,7 +654,7 @@ function finishFade(d: Extract<Drag, { kind: 'fade' }>, canceled: boolean): void
   }
 }
 
-/** 波形の面のポインタ（道具ごとに振り分ける）。 */
+/** 波形の面のポインタ（ツールごとに振り分ける）。 */
 export const AUDIO_POINTER: WavePointer = {
   down(e, x, y) {
     if (isEditBusy()) return false;

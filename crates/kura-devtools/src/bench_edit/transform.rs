@@ -1,13 +1,13 @@
 //! `bench edit` の変形 4 操作（M24 段 7。`--group transform`。docs/editing.md §24.7〜§24.8・requirements.md NFR-11・NFR-16）：
 //!
-//! - NFR-11（合成 24MP 写真 `6000×4000` の段 2 プレビュー `1500×1000`、`p95 ≤ 25 ms`）：
-//!   1. `photo-transform-free-expand`：単一画像 `image.transform` v1（`expand`/`transparent`/`lanczos3`）射影 4 隅ハンドルドラッグ 1 手
-//!   2. `photo-transform-layers10-top`：10 層レイヤー文書・最上段レイヤー自由変形ハンドルドラッグ（`Edit::SetMultiParams` で `image.transform` と `layer.blend.offset` を同時更新、下層背骨ピン保持 `misses <= 2`）
-//!   3. `photo-perspective-sliders`：`image.perspective` v1（`sliders`/`crop`/`lanczos3`）垂直・水平ドラッグ 1 手
-//!   4. `photo-perspective-quad`：`image.perspective` v1（`quad`/`lanczos3`）4 点正面化ピン移動 1 手
-//!   5. `photo-warp-3x3`：`image.warp` v1（`3×3` 制御格子・`expand`/`transparent`/`lanczos3`）制御点ドラッグ 1 手
-//!   6. `photo-warp-8x8`：`image.warp` v1（`8×8` 最大制御格子・`keep`/`transparent`/`lanczos3`）制御点ドラッグ 1 手
-//!   7. `photo-liquify-push-chunk`：`image.liquify` v1（`push`・直径 `64px`・16 点チャンク追記、`stats.appended == 1`・段 0 フォールバック 0 回）
+//! - NFR-11（合成 24MP 写真 `6000×4000` のレベル 2 プレビュー `1500×1000`、`p95 ≤ 25 ms`）：
+//!   1. `photo-transform-free-expand`：単一画像 `image.transform` v1（`expand`/`transparent`/`lanczos3`）射影 4 隅ハンドルドラッグ 1 操作
+//!   2. `photo-transform-layers10-top`：10 層レイヤー文書・最上段レイヤー自由変形ハンドルドラッグ（`Edit::SetMultiParams` で `image.transform` と `layer.blend.offset` を同時更新、下層メインチェーンピン保持 `misses <= 2`）
+//!   3. `photo-perspective-sliders`：`image.perspective` v1（`sliders`/`crop`/`lanczos3`）垂直・水平ドラッグ 1 操作
+//!   4. `photo-perspective-quad`：`image.perspective` v1（`quad`/`lanczos3`）4 点正面化ピン移動 1 操作
+//!   5. `photo-warp-3x3`：`image.warp` v1（`3×3` 制御格子・`expand`/`transparent`/`lanczos3`）制御点ドラッグ 1 操作
+//!   6. `photo-warp-8x8`：`image.warp` v1（`8×8` 最大制御格子・`keep`/`transparent`/`lanczos3`）制御点ドラッグ 1 操作
+//!   7. `photo-liquify-push-chunk`：`image.liquify` v1（`push`・直径 `64px`・16 点チャンク追記、`stats.appended == 1`・レベル 0 フォールバック 0 回）
 //!   8. `photo-liquify-twirl-chunk`：`image.liquify` v1（`twirlCw`・直径 `64px`・16 点チャンク追記、`stats.appended == 1`）
 //!   9. `photo-liquify-reconstruct-chunk`：`image.liquify` v1（事前 `push` 変位場上での `reconstruct`・直径 `64px`・16 点チャンク追記、`stats.appended == 1`）
 //! - NFR-16：全 9 ケースを判定スレッド数のエディタ経路 ⇔ 別エンジン・キャッシュなし一括経路（1・3・16 スレッド＋固定 PNG 1 バイト一致）で照合。
@@ -84,7 +84,7 @@ fn set(node: NodeId, key: &'static str, f: impl Fn(usize) -> J + Send + Sync + '
     })
 }
 
-/// 射影 4 隅ハンドルドラッグ 1 手分の正規化四角形（初期値 `step=0` と一度も交差せず、`step >= 1` が `step % 80 == 0` でも初期値へ折り返さない）。
+/// 射影 4 隅ハンドルドラッグ 1 操作の正規化四角形（初期値 `step=0` と一度も交差せず、`step >= 1` が `step % 80 == 0` でも初期値へ折り返さない）。
 fn free_transform_corners(step: usize) -> [[f64; 2]; 4] {
     let k = if step == 0 {
         0.0
@@ -102,7 +102,7 @@ fn free_transform_corners(step: usize) -> [[f64; 2]; 4] {
     ]
 }
 
-/// 遠近の補正 `quad` 4 点ピン移動 1 手分（厳密凸・`[-1.0, 2.0]` 内・`step >= 1` が初期値へ折り返さない）。
+/// 遠近の補正 `quad` 4 点ピン移動 1 操作分（厳密凸・`[-1.0, 2.0]` 内・`step >= 1` が初期値へ折り返さない）。
 fn perspective_quad(step: usize) -> [[f64; 2]; 4] {
     let k = if step == 0 {
         0.0
@@ -189,7 +189,7 @@ fn liquify_chunk(
     }
 }
 
-/// `reconstruct` が毎手必ず非ゼロ変位を削れるよう、走査領域全体を事前変位させるシード `push` 列を生成する。
+/// `reconstruct` が編集操作ごとに必ず非ゼロ変位を削れるよう、走査領域全体を事前変位させるシード `push` 列を生成する。
 fn liquify_reconstruct_seed_strokes(w: u32, h: u32, size: u16) -> Vec<LiquifyStroke> {
     let wf = f64::from(w.max(32));
     let hf = f64::from(h.max(32));
@@ -222,7 +222,7 @@ fn liquify_reconstruct_seed_strokes(w: u32, h: u32, size: u16) -> Vec<LiquifyStr
     strokes
 }
 
-/// 10 層レイヤー文書（主入力 24MP 背景＋固定素材 PNG 9 層、最上段レイヤー枝に `image.transform(expand)`）を組む。
+/// 10 層レイヤー文書（主入力 24MP 背景＋固定素材 PNG 9 層、最上段レイヤーブランチに `image.transform(expand)`）を組む。
 struct LayeredTransformDoc {
     graph: Graph,
     top_transform: NodeId,
@@ -489,7 +489,7 @@ fn build_cases(w: u32, h: u32) -> Result<Vec<TransformCase>, String> {
     // ゆがみブラシ直径：24MP では 64px（要件指定）、--quick 小寸では 16px
     let liq_size: u16 = if w >= 1000 { 64 } else { 16 };
 
-    // 7. ゆがみ push 16 点チャンク追記（初期 1 ストロークあり → 全測定手が apply_appended_with_inputs）
+    // 7. ゆがみ push 16 点チャンク追記（初期 1 ストロークあり → 全計測対象の編集操作が apply_appended_with_inputs）
     let mut g_liq_push = Graph::new_single();
     let seed_push = liquify_chunk(w, h, LiquifyTool::Push, 0, liq_size, 75);
     let n_liq_push = push_node(
@@ -543,79 +543,79 @@ fn build_cases(w: u32, h: u32) -> Result<Vec<TransformCase>, String> {
     Ok(vec![
         TransformCase {
             case: "photo-transform-free-expand",
-            item: "自由変形（image.transform expand・Lanczos3）射影ハンドル 1 手",
+            item: "自由変形（image.transform expand・Lanczos3）射影ハンドル 1 操作",
             graph: g_free,
             extra_fixed: None,
             focus: n_free,
             edit: set(n_free, "corners", |i| json!(free_transform_corners(i + 1))),
             step_kind: StepKind::Preview,
-            note: "段 2 Preview::Scaled（1500×1000）・線形光ホモグラフィ",
+            note: "レベル 2 Preview::Scaled（1500×1000）・線形光ホモグラフィ",
             expect_max_misses: Some(1),
             expect_appended: false,
         },
         TransformCase {
             case: "photo-transform-layers10-top",
-            item: "10 層レイヤー最上段の自由変形（SetMultiParams＋offset 同時更新）1 手",
+            item: "10 層レイヤー最上段の自由変形（SetMultiParams＋offset 同時更新）1 操作",
             graph: l10.graph,
             extra_fixed: Some((fixed_val, fixed_hash)),
             focus: l10.top_blend,
             edit: l10_edit,
             step_kind: StepKind::Preview,
-            note: "下層 9 層背骨キャッシュピン保持（misses <= 2）・expand 基準オフセット同期",
+            note: "下層 9 層メインチェーンキャッシュピン保持（misses <= 2）・expand 基準オフセット同期",
             expect_max_misses: Some(2),
             expect_appended: false,
         },
         TransformCase {
             case: "photo-perspective-sliders",
-            item: "遠近の補正（image.perspective sliders・自動 crop）垂直／水平 1 手",
+            item: "遠近の補正（image.perspective sliders・自動 crop）垂直／水平 1 操作",
             graph: g_persp_s,
             extra_fixed: None,
             focus: n_persp_s,
             edit: persp_s_edit,
             step_kind: StepKind::Preview,
-            note: "段 2 Preview::Scaled・最大内接矩形自動 crop",
+            note: "レベル 2 Preview::Scaled・最大内接矩形自動 crop",
             expect_max_misses: Some(1),
             expect_appended: false,
         },
         TransformCase {
             case: "photo-perspective-quad",
-            item: "遠近の補正（image.perspective quad・4 点正面化）ピン移動 1 手",
+            item: "遠近の補正（image.perspective quad・4 点正面化）ピン移動 1 操作",
             graph: g_persp_q,
             extra_fixed: None,
             focus: n_persp_q,
             edit: set(n_persp_q, "quad", |i| json!(perspective_quad(i + 1))),
             step_kind: StepKind::Preview,
-            note: "段 2 Preview::Scaled・4 点正面化ホモグラフィ",
+            note: "レベル 2 Preview::Scaled・4 点正面化ホモグラフィ",
             expect_max_misses: Some(1),
             expect_appended: false,
         },
         TransformCase {
             case: "photo-warp-3x3",
-            item: "ワープ（image.warp 3×3 制御格子・expand）制御点ドラッグ 1 手",
+            item: "ワープ（image.warp 3×3 制御格子・expand）制御点ドラッグ 1 操作",
             graph: g_warp3,
             extra_fixed: None,
             focus: n_warp3,
             edit: set(n_warp3, "points", |i| json!(warp_grid_points(3, 3, i + 1))),
             step_kind: StepKind::Preview,
-            note: "段 2 Preview::Scaled・双 3 次 Bézier 凸包＋32 分割三角メッシュ逆写像",
+            note: "レベル 2 Preview::Scaled・双 3 次 Bézier 凸包＋32 分割三角メッシュ逆写像",
             expect_max_misses: Some(1),
             expect_appended: false,
         },
         TransformCase {
             case: "photo-warp-8x8",
-            item: "ワープ（image.warp 8×8 最大格子・keep）制御点ドラッグ 1 手",
+            item: "ワープ（image.warp 8×8 最大格子・keep）制御点ドラッグ 1 操作",
             graph: g_warp8,
             extra_fixed: None,
             focus: n_warp8,
             edit: set(n_warp8, "points", |i| json!(warp_grid_points(8, 8, i + 1))),
             step_kind: StepKind::Preview,
-            note: "段 2 Preview::Scaled・最大 8×8 格子 64 セル",
+            note: "レベル 2 Preview::Scaled・最大 8×8 格子 64 セル",
             expect_max_misses: Some(1),
             expect_appended: false,
         },
         TransformCase {
             case: "photo-liquify-push-chunk",
-            item: "ゆがみ（image.liquify push 64px・16 点チャンク AppendItems）1 手",
+            item: "ゆがみ（image.liquify push 64px・16 点チャンク AppendItems）1 操作",
             graph: g_liq_push,
             extra_fixed: None,
             focus: n_liq_push,
@@ -635,13 +635,13 @@ fn build_cases(w: u32, h: u32) -> Result<Vec<TransformCase>, String> {
                 ],
             }),
             step_kind: StepKind::CommitStep,
-            note: "段 2 Preview::Scaled・SparseDispField OpState 差分 apply_appended_with_inputs",
+            note: "レベル 2 Preview::Scaled・SparseDispField OpState 差分 apply_appended_with_inputs",
             expect_max_misses: Some(1),
             expect_appended: true,
         },
         TransformCase {
             case: "photo-liquify-twirl-chunk",
-            item: "ゆがみ（image.liquify twirlCw 64px・16 点チャンク AppendItems）1 手",
+            item: "ゆがみ（image.liquify twirlCw 64px・16 点チャンク AppendItems）1 操作",
             graph: g_liq_twirl,
             extra_fixed: None,
             focus: n_liq_twirl,
@@ -661,13 +661,13 @@ fn build_cases(w: u32, h: u32) -> Result<Vec<TransformCase>, String> {
                 ],
             }),
             step_kind: StepKind::CommitStep,
-            note: "段 2 Preview::Scaled・渦回転 SparseDispField 差分追記",
+            note: "レベル 2 Preview::Scaled・渦回転 SparseDispField 差分追記",
             expect_max_misses: Some(1),
             expect_appended: true,
         },
         TransformCase {
             case: "photo-liquify-reconstruct-chunk",
-            item: "ゆがみ（image.liquify reconstruct 64px・16 点チャンク AppendItems）1 手",
+            item: "ゆがみ（image.liquify reconstruct 64px・16 点チャンク AppendItems）1 操作",
             graph: g_liq_rec,
             extra_fixed: None,
             focus: n_liq_rec,
@@ -687,7 +687,7 @@ fn build_cases(w: u32, h: u32) -> Result<Vec<TransformCase>, String> {
                 ],
             }),
             step_kind: StepKind::CommitStep,
-            note: "段 2 Preview::Scaled・変位減衰＋全 0 タイル None 再圧縮",
+            note: "レベル 2 Preview::Scaled・変位減衰＋全 0 タイル None 再圧縮",
             expect_max_misses: Some(1),
             expect_appended: true,
         },
@@ -708,7 +708,7 @@ fn open_editor_for_case<'r>(
     Editor::open_multi(rt, &tc.graph, inputs, tc.focus, PHOTO_LEVEL)
 }
 
-/// 入口：選んだ NFR（11・16）に応じて M24 変形 4 系統の 24MP 段 2 プレビューと NFR-16 決定性を測る。
+/// 入口：選んだ NFR（11・16）に応じて M24 変形 4 系統の 24MP レベル 2 プレビューと NFR-16 決定性を測る。
 pub(super) fn bench(ctx: &mut Ctx, check: bool) -> Result<(), String> {
     let timed = ctx.wants(11);
     if !timed && !check {
@@ -737,7 +737,7 @@ pub(super) fn bench(ctx: &mut Ctx, check: bool) -> Result<(), String> {
         let judged = threads == ctx.opts.preview_threads;
         for tc in &cases {
             let level = PHOTO_LEVEL;
-            let item = format!("{}（段 {level}）", tc.item);
+            let item = format!("{}（レベル {level}）", tc.item);
             let case_name = format!("{}{}", tc.case, photo.suffix);
             let mut editor =
                 open_editor_for_case(&rt, &photo.value, source, tc).map_err(at(tc.case))?;
@@ -835,7 +835,7 @@ mod tests {
     use super::*;
 
     /// M24 段 7：全 9 変形ベンチマークケースの空振り 0 件（初期出力・全スイープ出力がすべて一意）・
-    /// 10 層最上段の背骨キャッシュピン（`misses <= 2`）・ゆがみ 3 種の `stats.appended == 1` を常時強制する。
+    /// 10 層最上段のメインチェーンキャッシュピン（`misses <= 2`）・ゆがみ 3 種の `stats.appended == 1` を常時強制する。
     #[test]
     fn transform_bench_cases_are_unique_and_hit_fast_paths() {
         let w = 240u32;
@@ -876,7 +876,7 @@ mod tests {
                 let r = editor.step(step, PHOTO_LEVEL).unwrap();
                 assert_eq!(
                     r.level, PHOTO_LEVEL,
-                    "{}: 段 {PHOTO_LEVEL} がフォールバックしました (level={})",
+                    "{}: レベル {PHOTO_LEVEL} がフォールバックしました (level={})",
                     tc.case, r.level
                 );
                 if let Some(limit) = tc.expect_max_misses {

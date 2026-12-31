@@ -91,7 +91,7 @@ pub(super) enum MaskSlotRequest<'a> {
 }
 
 impl SelectionExpr {
-    /// 出力 0 の画素値を読むか（`Wand`・`ColorRange` を含むとき真。図形・筆・元ファイルマスク・固定マスクのみなら偽で寸法変化以外では再計算不要）。
+    /// 出力 0 の画素値を読むか（`Wand`・`ColorRange` を含むとき真。図形・ブラシ・元ファイルマスク・固定マスクのみなら偽で寸法変化以外では再計算不要）。
     pub fn reads_image_pixels(&self) -> bool {
         match self {
             Self::Shape(_) | Self::PrimaryMask { .. } | Self::FixedMask { .. } => false,
@@ -643,12 +643,12 @@ pub enum SelectionOp {
     Clear,
     Undo,
     Redo,
-    /// 確定済みのマスク付き操作（`layer.blend` / `mask.fill` / `mask.erase`）のマスク枝を選択範囲へ戻す（段 6）。
+    /// 確定済みのマスク付き操作（`layer.blend` / `mask.fill` / `mask.erase`）のマスクブランチを選択範囲へ戻す（段 6）。
     LoadFromNode {
         node: NodeId,
         combine: SelectionCombineMode,
     },
-    /// 現在の選択範囲を新しいビューポート段で評価し直す（拡大・縮小時のタイル段切替）。
+    /// 現在の選択範囲を新しいビューポートのレベルで評価し直す（拡大・縮小時のタイルのレベルの切り替え）。
     View,
 }
 
@@ -706,7 +706,7 @@ pub enum SelectionOpOutcome {
     Failed(Problem),
 }
 
-/// 確定済みマスク枝プレビューの結果（段 6 サムネイル・覆い表示用。`/edit/{session}/mask/{key}/{level}/{tx}/{ty}`）。
+/// 確定済みマスクブランチプレビューの結果（段 6 サムネイル・オーバーレイ表示用。`/edit/{session}/mask/{key}/{level}/{tx}/{ty}`）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct MaskViewInfo {
     pub key: String,

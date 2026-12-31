@@ -3,7 +3,7 @@
 //! - `DecodeOptions::layer` と `DecodeOptions::default()` 正規 JSON `{}`・既存平坦 PSD/Aseprite 1 ビット不変
 //! - `PsdCodec`（`psd-kura-dec/1`）：圧縮 0/1/2/3（8bit & 16bit `Lr16`、PSD v1 & PSB v2）、外接矩形 `offset`
 //!   （負座標・はみ出し・空矩形）、ユーザーマスク `-2`（`default_color` 0/255・`invert`・`disabled`・疎 `Tile::Zero`）、
-//!   `luni` UTF-16BE 日本語名と制御文字／長文無害化、`lspf` ロック、`lsct`/`lsdk` 逆順グループ木（深さ > 64 拒否）、
+//!   `luni` UTF-16BE 日本語名と制御文字／長文無害化、`lspf` ロック、`lsct`/`lsdk` 逆順グループツリー（深さ > 64 拒否）、
 //!   全 20 合成モード＋非対応モード警告、未対応要素（`TySh`/`SoLd`/`vmsk`/`lfx2`/`levl`/`iOpa`）検出、ICC/DPI/EXIF
 //! - `Decoder::{shapes_batch, decode_batch}` 1 パス一括と個別 `shape`/`decode` の 1 ビット完全一致・重複・空・キャンセル（E24）
 //! - 100 レイヤー PSD での `EstimateSpec` 同一ファイル `file_len` 重複排除（1 回分計上・`estimate >= actual`）
@@ -606,7 +606,7 @@ fn e74_1_decode_options_canonical_json_and_non_layer_codec_gate() {
     let back: DecodeOptions = serde_json::from_value(val).unwrap();
     assert_eq!(back, opts);
 
-    // レイヤー非対応形式（PNG）へ DecodeOptions::layer を渡すと黙って無視せず Unsupported
+    // レイヤー非対応形式（PNG）へ DecodeOptions::layer を渡すと通知なしに無視せず Unsupported
     let codecs = CodecSet::pinned();
     let img = Value::Image(std::sync::Arc::new(kura_engine::value::Image {
         px: kura_engine::value::Raster::filled(4, 4, PixelFormat::Rgba8, None, &[10, 20, 30, 255])
@@ -874,7 +874,7 @@ fn e74_3_psd_bounds_masks_names_groups_clipping_modes_and_warnings() {
     let codecs = CodecSet::pinned();
     let limits = Limits::default();
 
-    // 1. 全 20 合成モード鍵の網羅確認
+    // 1. 全 20 合成モードキーの網羅確認
     let all_keys: &[(&[u8; 4], LayerBlendMode)] = &[
         (b"norm", LayerBlendMode::Normal),
         (b"dark", LayerBlendMode::Darken),
@@ -1699,7 +1699,7 @@ fn e74_6_malformed_psd_inputs_never_panic() {
         }),
     };
 
-    // 正常な最小 ZIP PSD を種に破損バリアントを多数作ってパニック 0 件を確認
+    // 正常な最小 ZIP PSD をシードに破損バリアントを多数作ってパニック 0 件を確認
     let good = PsdBuilder {
         psb: false,
         w: 8,
@@ -1953,7 +1953,7 @@ fn e74_7_multi_primary_remove_unused_inputs_and_recipe_from_doc() {
     assert_eq!(r_blank.graph.inputs[0].id, InputId(0));
     assert_eq!(r_blank.graph.inputs[0].decode, DecodeOptions::default());
 
-    // 5. Undo で InputId(0) が復活し、さらにもう 1 手戻すと初期の InputId(0, 1, 2) に戻る
+    // 5. Undo で InputId(0) が復活し、さらにもう 1 操作戻すと初期の InputId(0, 1, 2) に戻る
     s.undo().unwrap();
     s.undo().unwrap();
     s.undo().unwrap();
@@ -2322,7 +2322,7 @@ fn e74_8_psd_mask36_lsct_luni_aseprite_edges_and_spine_space_chain() {
     .build();
     let doc_edge = psd::inspect_layers(&mut Cursor::new(&psd_lsct_edge), &limits)
         .unwrap()
-        .expect("異常 lsct でもパニックせず木を返す");
+        .expect("異常 lsct でもパニックせずツリーを返す");
     assert!(!doc_edge.nodes.is_empty());
 
     // 3. m3 (Aseprite)：Indexed8 + Background レイヤー（透明色 index=0 を不透明赤で保持）＋ z_index ＋ 非表示親グループ
@@ -2549,7 +2549,7 @@ fn e74_8_psd_mask36_lsct_luni_aseprite_edges_and_spine_space_chain() {
     );
     let spine = plan
         .spine_space_chain(OutputId(0))
-        .expect("spine_space_chain は 0 入力 image.blank 起点の背骨連鎖を返す");
+        .expect("spine_space_chain は 0 入力 image.blank 起点のメインチェーン連鎖を返す");
     assert_eq!(spine.len(), 1);
     assert_eq!(spine[0].node, NodeId(2));
 }

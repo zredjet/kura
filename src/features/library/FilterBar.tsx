@@ -63,7 +63,7 @@ function durationPreset(clauses: readonly string[]): string | null {
 }
 
 /**
- * 絞り込みの帯（Main.dc.html）：種類のセグメント、評価・タグ・長さ・取得元のチップ、そのほかの条件のチップ。
+ * 絞り込みのバー（Main.dc.html）：種類のセグメント、評価・タグ・長さ・取得元のチップ、そのほかの条件のチップ。
  * どれも検索の条件（viewStore の `filter`）を書き換えるだけで、⌘K パレットと同じ条件を表す。
  * 右端にサムネイルの大きさのスライダー。色のチップは M9 で検討（ADR-56）。
  */

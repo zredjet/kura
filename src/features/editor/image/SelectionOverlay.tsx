@@ -29,7 +29,7 @@ function prefersReducedMotion(): boolean {
   );
 }
 
-/** 動く点線（60fps rAF）を回すべき状態か（ノード覆い表示・筆で直す・筆仮描き単独・比較ホールド・切り抜き・遠近の補正中は回さない）。 */
+/** 動く点線（60fps rAF）を回すべき状態か（ノードオーバーレイ表示・ブラシで修正・筆仮描き単独・比較ホールド・切り抜き・遠近の補正中は回さない）。 */
 function needsAntsAnimation(st: ImageEditorState, reduced: boolean): boolean {
   if (reduced || st.compare !== null || st.crop !== null || st.perspective !== null) return false;
   if (st.nodeMaskOverlay !== null || st.maskPaintMode !== null) return false;

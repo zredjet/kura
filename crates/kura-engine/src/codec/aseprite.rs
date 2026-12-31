@@ -2,24 +2,24 @@
 //!
 //! 仕様は Aseprite の docs/ase-file-specs.md。合成した各フレームを値にする（層の値 `Layered` は将来）。
 //! - 層は下から順に描く。見えない層（親のグループが見えないものを含む）と参照層は描かない。グループ自身は描かない。
-//! - ヘッダの印 2（グループを別に合成する）があれば、グループの子を透明な領域に描いてから、グループのブレンドと不透明度で重ねる。
+//! - ヘッダのフラグ 2（グループを別に合成する）があれば、グループの子を透明な領域に描いてから、グループのブレンドと不透明度で重ねる。
 //!   なければ、子をそのまま重ねる（グループのブレンド・不透明度は使わない）。
-//! - 層の不透明度は、ヘッダの印 1 があるときだけ使う（なければ 255）。重ねる不透明度は `mul_un8(層, セル)`。
-//! - ブレンドは `imaging::blend`（Aseprite の式）。セルの z-index は、同じ親の中の並び（位置 + z、同じなら z の小さい順）に当てる。
+//! - 層の不透明度は、ヘッダのフラグ 1 があるときだけ使う（なければ 255）。重ねる不透明度は `mul_un8(層, セル)`。
+//! - ブレンドは `imaging::blend`（Aseprite の式）。セルの z-index は、同じ親の中の並び（位置 + z、同じなら z の小さい順）に適用する。
 //! - リンクしたセルは、指す先のフレームのセルを描く。タイルマップの層はタイルセットのタイルを並べて描く
-//!   （タイル 0 は空。反転の印があるタイルは段 4 では読めない：`Unsupported`）。外部のタイルセットは読めない。
+//!   （タイル 0 は空。反転のフラグがあるタイルは段 4 では読めない：`Unsupported`）。外部のタイルセットは読めない。
 //! - 色の形式：RGBA は Rgba8。グレーは RGBA に広げて合成して Rgba8（色相などのモードでは灰色でなくなることがある。
 //!   Aseprite 本体のグレーの合成とは丸めが違いうる。asefile と同じ）。パレットは、描く層がどれも通常・不透明度 255 で、
-//!   別に合成するグループもなければ、番号のまま重ねて Indexed8（上の層の透明の番号でない画素が勝つ。背景の層では透明の番号も色）、
+//!   別に合成するグループもなければ、番号のまま重ねて Indexed8（上の層の透明の番号でない画素が優先される。背景の層では透明の番号も色）、
 //!   ほかは色に広げて合成して Rgba8。パレットの透明の番号の色は、背景の層がなければアルファ 0 にする（RGB はパレットのまま）。
-//!   この判断と形は、画素を展開しない読み取りで先に決める（形と中身を一致させる）。
+//!   この判断と形は、画素を展開しない読み取りで先に決める（形と内容を一致させる）。
 //! - フレームが 1 つなら 1 枚の画像、2 つ以上ならフレームの列（どれもキャンバスいっぱい、繰り返しは無限）。表示時間はフレームの ms。
-//! - スライスは、フレーム 0 の鍵（なければ最初の鍵）を、キャンバスの座標の矩形・9 分割の中央・ピボットにする。
+//! - スライスは、フレーム 0 のキー（なければ最初のキー）を、キャンバスの座標の矩形・9 分割の中央・ピボットにする。
 //!   タグはアニメのタグとして運ぶ。ICC（色のプロファイルのチャンク）を運ぶ。
 //! - 上限：ファイル全体を読む前に大きさを `max_value_bytes` で、セル・タイルセットの展開を、それぞれの大きさちょうどで抑える。
 //! - セルは、描く前にフレームごとの「層 → その層の最初のセル」の表を 1 度だけ作って引く（描く順・リンク・最後に使うフレーム
-//!   のどれも。セルの並びを層ごとに走査しないので、ない層のセルや層の多いファイルでもセルの数 × 層の数の手間にならない）。
-//!   表を作る・引く手間 4,096 ごとに中止を確かめる。描く層を毎フレームたどる手間（層 × フレームの数）は残る（中止は効く）。
+//!   のどれも。セルの並びを層ごとに走査しないので、ない層のセルや層の多いファイルでもセルの数 × 層の数の計算コストにならない）。
+//!   表を作る・引く計算コスト 4,096 ごとに中止を確認する。描く層を毎フレームたどる計算コスト（層 × フレームの数）は残る（中止は効く）。
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -262,7 +262,7 @@ fn parse(file: &[u8], limits: &Limits) -> Result<Sprite, EngineError> {
         );
         let bytes = fh.u32()? as usize;
         if fh.u16()? != 0xF1FA {
-            return Err(err("フレームの印が正しくありません"));
+            return Err(err("フレームのマジックナンバーが正しくありません"));
         }
         let old_chunks = fh.u16()?;
         let duration = u32::from(fh.u16()?);
@@ -554,16 +554,16 @@ fn parse(file: &[u8], limits: &Limits) -> Result<Sprite, EngineError> {
 /// グループの入れ子の深さの上限（Aseprite で作れる範囲より十分大きい）。
 const MAX_GROUP_DEPTH: usize = 64;
 
-/// 層の木（親と子の表）。
+/// 層のツリー（親と子の表）。
 struct Tree {
     parents: Vec<Option<usize>>,
-    /// 親ごとの子（層の並びの順）。最後の要素が根の子。
+    /// 親ごとの子（層の並びの順）。最後の要素がルートの子。
     kids: Vec<Vec<usize>>,
 }
 
 impl Sprite {
-    /// 層の木を作る。親は、深さが 1 浅い、まだ閉じていない直前のグループ（グループの子はグループの直後に並ぶ）。
-    /// 親の見つからない深い層は根の子にする。入れ子が深すぎれば断る。
+    /// 層のツリーを作る。親は、深さが 1 浅い、まだ閉じていない直前のグループ（グループの子はグループの直後に並ぶ）。
+    /// 親の見つからない深い層はルートの子にする。入れ子が深すぎれば拒否する。
     fn tree(&self) -> Result<Tree, EngineError> {
         let n = self.layers.len();
         let mut parents = Vec::with_capacity(n);
@@ -693,7 +693,7 @@ fn work_besides_the_file(shape: &Shape) -> u64 {
     shape.value_bytes().saturating_add(canvas.saturating_mul(5))
 }
 
-/// 読み取りの準備（形と中身で共通）。
+/// 読み取りの準備（形と内容で共通）。
 fn prepare(
     src: &mut dyn ReadSeek,
     limits: &Limits,
@@ -721,8 +721,8 @@ impl Decoder for AsepriteCodec {
         format == "aseprite"
     }
 
-    /// ファイル全体を読んで持つ。長さが分からなければ、ファイルは値の大きさとみなす（圧縮した絵ならふつうはもっと小さい。
-    /// 縮まない画素の層が多いと超えるので、呼び手が長さを知っていれば [`Decoder::file_work_bytes`] を使う）。
+    /// ファイル全体を読んで持つ。長さが分からなければ、ファイルは値の大きさとみなす（圧縮した画像ならふつうはもっと小さい。
+    /// 縮まない画素の層が多いと超えるので、呼び出し側が長さを知っていれば [`Decoder::file_work_bytes`] を使う）。
     fn work_bytes(&self, _format: &str, shape: &Shape) -> u64 {
         shape
             .value_bytes()
@@ -896,7 +896,7 @@ pub fn aseprite_blend_to_layer(mode: BlendMode) -> LayerBlendMode {
     }
 }
 
-/// 1 コマ Aseprite 展開時の個別レイヤー（葉）メタ情報（M22 段 3。docs/editing.md §22.4）。
+/// 1 コマ Aseprite 展開時の個別レイヤー（リーフ）メタ情報（M22 段 3。docs/editing.md §22.4）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AsepriteLayerInfo {
     /// ファイル内レイヤーチャンクの 0 始まり番号（[`LayerDecode::index`]）。
@@ -938,7 +938,7 @@ pub struct AsepriteGroupInfo {
     pub children: Vec<AsepriteTreeNode>,
 }
 
-/// 1 コマ Aseprite のレイヤー木ノード（背面→前面。M22 段 3）。
+/// 1 コマ Aseprite のレイヤーツリーノード（背面→前面。M22 段 3）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AsepriteTreeNode {
     /// 画像／タイルマップレイヤー。
@@ -956,7 +956,7 @@ pub struct AsepriteLayerDocument {
     pub height: u32,
     /// 文書メタデータ（ICC・スライス等）。
     pub meta: ImageMeta,
-    /// レイヤー木（背面→前面、z-index 反映済み）。
+    /// レイヤーツリー（背面→前面、z-index 反映済み）。
     pub nodes: Vec<AsepriteTreeNode>,
 }
 
@@ -1138,7 +1138,7 @@ fn decode_single_layer(
     }
 }
 
-/// 1 コマ Aseprite のレイヤー構造を検査する（読み口版。2 コマ以上のアニメ・レイヤーなしは `Ok(None)`）。
+/// 1 コマ Aseprite のレイヤー構造を検査する（リーダー版。2 コマ以上のアニメ・レイヤーなしは `Ok(None)`）。
 pub fn inspect_layers(
     src: &mut dyn ReadSeek,
     limits: &Limits,
@@ -1276,17 +1276,17 @@ pub fn inspect_layers_path(
     inspect_layers(&mut src, limits)
 }
 
-/// セルの表を作る・引く手間（[`Held::steps`]）の、中止を確かめる間隔。
+/// セルの表を作る・引く計算コスト（[`Held::steps`]）の、中止を確認する間隔。
 const CANCEL_EVERY: u64 = 4_096;
 
-/// 読む間に持ったものの量（テストで、作業領域の見積もりと照らす）。
+/// 読む間に持ったものの量（テストで、作業領域の見積もりと照合する）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Held {
     /// ファイルの長さ（全体を読んで持つ）。
     file: u64,
     /// 展開したセル・タイルセットを持っておいた量の最大。
     retained: u64,
-    /// セルの表の手間（表を作るときに見たセルの数 ＋ 表を引いた回数。セルの数 ＋ 層 × フレームの数に比例する）。
+    /// セルの表の計算コスト（表を作るときに見たセルの数 ＋ 表を引いた回数。セルの数 ＋ 層 × フレームの数に比例する）。
     steps: u64,
 }
 
@@ -1301,7 +1301,7 @@ fn decode_counted(
     Ok((v, held))
 }
 
-/// 読む。持ったものの量を `held` に書く（誤り・中止のときも、そこまでの量）。
+/// 読む。持ったものの量を `held` に書く（エラー・中止のときも、そこまでの量）。
 fn decode_into(
     src: &mut dyn ReadSeek,
     limits: &Limits,
@@ -1394,7 +1394,7 @@ impl RenderCx<'_> {
 }
 
 /// 展開したもの（タイルセットは ID ごと、セルは元のフレームと層ごと）。セルは、後のフレームのリンクが指すものだけを、最後に
-/// 使うフレームまで持つ（リンクのないセルは 1 度しか描かない）。合計は値の大きさ（と `max_value_bytes`）まで持ち、超えた分は
+/// 使うフレームまで持つ（リンクのないセルは 1 度しか描かない）。合計は値の大きさ（と `max_value_bytes`）まで持ち、超過分は
 /// 持たずに使うたびに展開し直す（値は同じ）。
 #[derive(Default)]
 struct Caches {
@@ -1414,14 +1414,14 @@ fn inflate(
     let src = file
         .get(start..start.saturating_add(len))
         .ok_or_else(|| err("圧縮したデータが途中で切れています"))?;
-    // 自作の展開（M16 段 6。前の miniz_oxide の `decompress_slice_iter_to_slice` と同じ受け付け：zlib の頭・Adler-32 を照らし、
-    // 1 つだけの符号の不完全な表を許し、流れのあとのデータは読まない）
+    // 自作の展開（M16 段 6。前の miniz_oxide の `decompress_slice_iter_to_slice` と同じ受け付け：zlib のヘッダ・Adler-32 を照合し、
+    // 1 つだけの符号の不完全な表を許し、ストリームのあとのデータは読まない）
     match crate::codec::zlib::inflate_exact(src, expect) {
         Ok(out) => Ok(out),
         Err(crate::codec::zlib::Error::Z(crate::codec::zlib::ZError::Short)) => {
             Err(err("展開したデータの大きさが合いません"))
         }
-        // 確保できないのは前（`try_vec`）と同じく上限の誤り
+        // 確保できないのは前（`try_vec`）と同じく上限のエラー
         Err(crate::codec::zlib::Error::Z(crate::codec::zlib::ZError::Alloc(n))) => {
             Err(EngineError::Limit(format!("{n} 個の領域を確保できません")))
         }
@@ -1445,9 +1445,9 @@ struct RenderCx<'a> {
     last_use: BTreeMap<(usize, usize), usize>,
     /// 展開したものを持っておく量の上限。
     retain_cap: u64,
-    /// フレームごとの、層 → その層の最初のセルの位置（`Sprite::frames` のセルの添字。木にある層だけ）。
+    /// フレームごとの、層 → その層の最初のセルの位置（`Sprite::frames` のセルの添字。ツリーにある層だけ）。
     first: Vec<BTreeMap<usize, usize>>,
-    /// セルの表の手間（[`Held::steps`]）。
+    /// セルの表の計算コスト（[`Held::steps`]）。
     steps: Cell<u64>,
 }
 
@@ -1473,7 +1473,7 @@ impl<'a> RenderCx<'a> {
         true
     }
 
-    /// 手間を 1 つ数え、[`CANCEL_EVERY`] ごとに中止を確かめる。
+    /// 計算コストを 1 つ数え、[`CANCEL_EVERY`] ごとに中止を確認する。
     fn step(&self) -> Result<(), EngineError> {
         let n = self.steps.get().saturating_add(1);
         self.steps.set(n);
@@ -1483,8 +1483,8 @@ impl<'a> RenderCx<'a> {
         Ok(())
     }
 
-    /// セルの表（[`RenderCx::first`]）を作る。どの層の引きも、セルの並びを頭から走査しない（ない層のセル・層の多い
-    /// ファイルで、セルの数 × 層の数の手間にしない）。同じ層のセルが 2 つ以上あれば、最初のもの（描くのは最初のセル）。
+    /// セルの表（[`RenderCx::first`]）を作る。どの層の引きも、セルの並びを先頭から走査しない（ない層のセル・層の多い
+    /// ファイルで、セルの数 × 層の数の計算コストにしない）。同じ層のセルが 2 つ以上あれば、最初のもの（描くのは最初のセル）。
     fn index_cels(&self) -> Result<Vec<BTreeMap<usize, usize>>, EngineError> {
         let s = self.s;
         let mut first = Vec::with_capacity(s.frames.len());
@@ -1512,8 +1512,8 @@ impl<'a> RenderCx<'a> {
             .and_then(|i| s.frames.get(f).and_then(|(_, cels)| cels.get(*i))))
     }
 
-    /// セル（元のフレームと層）ごとの、それを描く最後のフレーム（リンクをたどる。たどれないものは描くときに誤りになる）。
-    /// 木にある層だけ（ない層のセルは描かない）。
+    /// セル（元のフレームと層）ごとの、それを描く最後のフレーム（リンクをたどる。たどれないものは描くときにエラーになる）。
+    /// ツリーにある層だけ（ない層のセルは描かない）。
     fn last_uses(&self) -> Result<BTreeMap<(usize, usize), usize>, EngineError> {
         let mut last = BTreeMap::new();
         for (f, layers) in self.first.iter().enumerate() {
@@ -1941,7 +1941,7 @@ mod tests {
         out
     }
 
-    /// 見えないグループの子・参照層は描かない。グループを別に合成しない（印 2 がない）ときは、グループの不透明度を使わない。
+    /// 見えないグループの子・参照層は描かない。グループを別に合成しない（フラグ 2 がない）ときは、グループの不透明度を使わない。
     #[test]
     fn hidden_groups_reference_layers_and_flattened_groups() {
         let frames = vec![AseFrame {
@@ -1984,7 +1984,7 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(rgba(&reference), rgba(&only_bottom));
-        // グループの不透明度 0 は、印 2 がなければ使わない（子はそのまま描かれる）
+        // グループの不透明度 0 は、フラグ 2 がなければ使わない（子はそのまま描かれる）
         let flat = decode(&sprite(
             32,
             1,
@@ -2008,7 +2008,7 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(rgba(&flat), rgba(&no_group));
-        // 印 2 があれば、不透明度 0 のグループは見えない
+        // フラグ 2 があれば、不透明度 0 のグループは見えない
         let separate = decode(&sprite(
             32,
             1 | 2,
@@ -2026,7 +2026,7 @@ mod tests {
     /// z-index：同じ親の中で、位置 + z の順に描く（下の層を上に出す）。
     #[test]
     fn z_index_reorders_within_the_parent() {
-        // 層 0 のセルに z = 2 を当てると、層 1 の上に描かれる：層ごとに読んだ画素を手で重ねた結果と同じ
+        // 層 0 のセルに z = 2 を適用すると、層 1 の上に描かれる：層ごとに読んだ画素を手動で重ねた結果と同じ
         let make = |z: i16, visible: [u16; 2]| {
             let mut bottom = cel(0, 0, 0, 8, 6);
             bottom.z = z;
@@ -2062,7 +2062,7 @@ mod tests {
         };
         assert_eq!(rgba(&decode(&make(0, [1, 1])).unwrap()), over(&i0, &i1));
         assert_eq!(rgba(&decode(&make(2, [1, 1])).unwrap()), over(&i1, &i0));
-        // z が負なら下へ：層 1 に z = -2 を当てると層 0 の下
+        // z が負なら下へ：層 1 に z = -2 を適用すると層 0 の下
         let mut g = make(0, [1, 1]);
         if let FileGen::Aseprite { frames, .. } = &mut g {
             frames[0].cels[1].z = -2;
@@ -2080,7 +2080,7 @@ mod tests {
     }
 
     /// グループを別に合成する：子を透明な領域に重ねてから、グループのブレンドと不透明度で下に重ねた手計算と同じ。
-    /// 印 1 がなければ層の不透明度は使わない（255 の層と同じ）。
+    /// フラグ 1 がなければ層の不透明度は使わない（255 の層と同じ）。
     #[test]
     fn separate_groups_and_layer_opacity_flag() {
         let cels = |opacity: u8| AseFrame {
@@ -2132,7 +2132,7 @@ mod tests {
         let got =
             rgba(&decode(&sprite(32, 1 | 2, layers([1; 4], 2, 150), vec![cels(255)])).unwrap());
         assert_eq!(got, visible_only(want));
-        // 印 1 なし：層 0 の不透明度 37 は使わない
+        // フラグ 1 なし：層 0 の不透明度 37 は使わない
         let with_flag = |flags: u32, op: u8| {
             let mut ls = layers([1, 0, 0, 0], 0, 255);
             ls[0].opacity = op;
@@ -2180,7 +2180,7 @@ mod tests {
         assert_eq!(fmt(make(false)), PixelFormat::Rgba8);
     }
 
-    /// パレットの絵：通常・不透明度 255 だけなら番号のまま（Indexed8）。背景の層では透明の番号も色。ほかは Rgba8。
+    /// パレットの画像：通常・不透明度 255 だけなら番号のまま（Indexed8）。背景の層では透明の番号も色。ほかは Rgba8。
     #[test]
     fn indexed_mode_and_background_layers() {
         let frames = vec![AseFrame {
@@ -2217,7 +2217,7 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(fmt(&faded), PixelFormat::Rgba8);
-        // 印 1 がなければ層の不透明度は使わない → 番号のまま
+        // フラグ 1 がなければ層の不透明度は使わない → 番号のまま
         let ignored = decode(&sprite(
             8,
             0,
@@ -2317,7 +2317,7 @@ mod tests {
 
     /// 層 `layers` 枚（層 0 だけ見える）・フレーム `frames` 個の 4×4 のスプライト。フレーム 0 の層 0 は生のセル、ほかの
     /// フレームの層 0 はフレーム 0 へのリンク。どのフレームも、そのあとに、ない層（層の数から `distinct` 個）のリンクのセルを
-    /// 並べ、残りを最後のない層の番号で埋めて、セルを `cels` 個にする（段 10 の確認で、セルの数の 2 乗の手間になった形）。
+    /// 並べ、残りを最後のない層の番号で埋めて、セルを `cels` 個にする（段 10 の確認で、セルの数の 2 乗の計算コストになった形）。
     fn crowded(layers: u16, frames: u16, distinct: u16, cels: usize) -> FileGen {
         let link = |l: u16| AseCel {
             kind: 1,
@@ -2347,8 +2347,8 @@ mod tests {
         g
     }
 
-    /// 段 10 の確認（aseprite のセルの手間）：セルの表を引く手間は、セルの数 ＋ 層 × フレームの数に比例する（ない層の
-    /// セルが多いファイルも、層が多いファイルも、セルの並びを層ごとに頭から走査しない）。
+    /// 段 10 の確認（aseprite のセルの計算コスト）：セルの表を引く計算コストは、セルの数 ＋ 層 × フレームの数に比例する（ない層の
+    /// セルが多いファイルも、層が多いファイルも、セルの並びを層ごとに先頭から走査しない）。
     #[test]
     fn cel_lookups_grow_with_the_cels_and_layers() {
         for (layers, frames, distinct, cels) in [
@@ -2368,14 +2368,14 @@ mod tests {
             let size = (cels as u64 + u64::from(layers)) * u64::from(frames);
             assert!(
                 held.steps <= 4 * size + 64,
-                "層 {layers}・フレーム {frames}・ない層 {distinct}・セル {cels}：手間 {}",
+                "層 {layers}・フレーム {frames}・ない層 {distinct}・セル {cels}：計算コスト {}",
                 held.steps
             );
         }
     }
 
-    /// 段 10 の確認（aseprite のセルの手間）：セルの表を作る間・層をたどる間に頼んだ中止は、すぐ `Canceled` になる（手間
-    /// `CANCEL_EVERY` ごとに確かめる）。
+    /// 段 10 の確認（aseprite のセルの計算コスト）：セルの表を作る間・層をたどる間に要求した中止は、すぐ `Canceled` になる（計算コスト
+    /// `CANCEL_EVERY` ごとに確認する）。
     #[test]
     fn cancel_while_walking_cels_and_layers() {
         for (layers, distinct, cels) in [(1, 3_000, 12_000), (12_000, 1, 100)] {
@@ -2393,7 +2393,7 @@ mod tests {
                 assert!(matches!(r, Err(EngineError::Canceled)), "{what}：{r:?}");
                 assert!(
                     held.steps <= k * CANCEL_EVERY,
-                    "{what}：中止までの手間 {}",
+                    "{what}：中止までの計算コスト {}",
                     held.steps
                 );
             }
@@ -2438,7 +2438,7 @@ mod tests {
             f.frames().iter().map(|x| x.duration_ms).collect::<Vec<_>>(),
             vec![40, 70]
         );
-        // リンクしたセルは同じ絵
+        // リンクしたセルは同じ画像
         assert_eq!(f.frames()[0].px, f.frames()[1].px);
         assert_eq!(f.meta.tags.len(), 1);
         assert_eq!((f.meta.tags[0].from, f.meta.tags[0].to), (0, 1));
@@ -2525,7 +2525,7 @@ mod tests {
             b.extend_from_slice(&(body.len() as u32 + 6).to_le_bytes());
             b.extend_from_slice(&0x2005u16.to_le_bytes());
             b.extend_from_slice(&body);
-            // フレームの長さを直す
+            // フレームの長さを修正する
             let frame_len = (b.len() - 128) as u32;
             b[128..132].copy_from_slice(&frame_len.to_le_bytes());
             b
@@ -2543,7 +2543,7 @@ mod tests {
         )
     }
 
-    /// グループの入れ子が深すぎるファイル・層の深さの値があふれるファイルは、落ちずに断る（スタックをあふれさせない）。
+    /// グループの入れ子が深すぎるファイル・層の深さの値があふれるファイルは、落ちずに拒否する（スタックをあふれさせない）。
     #[test]
     fn deep_groups_are_refused() {
         let deep: Vec<AseLayer> = (0..200u16).map(|lv| layer(1, 1, lv, 0, 255)).collect();
@@ -2583,7 +2583,7 @@ mod tests {
         );
     }
 
-    /// タイルマップの展開は上限で断る。キャンバスの外のタイルは回さない。1 フレームの中でも中止できる。
+    /// タイルマップの展開は上限で拒否する。キャンバスの外のタイルは回さない。1 フレームの中でも中止できる。
     #[test]
     fn tilemap_bombs_and_cancel_inside_a_frame() {
         let mut g = sprite(

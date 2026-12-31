@@ -93,14 +93,14 @@ export interface ImageRuntime {
   controller: CanvasController;
   /** 自己点検（VITE_KURA_CHECK）にタイルを渡したか。 */
   checked: boolean;
-  /** 結果 1 つ分の変更（`settle` で当てる）。 */
+  /** 結果 1 つ分の変更（`settle` で適用する）。 */
   patch: Partial<ImageEditorState>;
-  /** この結果の確定後に表示用ヒストグラムを裏で取り直すか。 */
+  /** この結果の確定後に表示用ヒストグラムをバックグラウンドで取り直すか。 */
   wantHistogram: boolean;
   /** 比較表示中にパン・ズーム・コマ送りが起きて通常表示の再取得が必要か（C3）。 */
   compareDirtyMainView: boolean;
   /**
-   * 選択操作（プレビュー含む）と文書の手（`edit_step` / `edit_view`）を厳密に FIFO 直列化するチェーン。
+   * 選択操作（プレビュー含む）と文書の編集操作（`edit_step` / `edit_view`）を厳密に FIFO 直列化するチェーン。
    * 待機中（null）なら同期発火して余分なマイクロタスク遅延を入れず、実行中のみ FIFO で連結する（M21 段 5）。
    */
   serialTail: Promise<void> | null;
@@ -112,7 +112,7 @@ export interface ImageRuntime {
   previewRunnerGen: number;
   /** 選択範囲応答の単調世代（古いプレビューや `view` が新しい確定選択を上書きするのを防ぐ）。 */
   selectionSeq: number;
-  /** 直近に選択マスクを評価した表示スケール（段変更時のみ `view` 再評価するための記録）。 */
+  /** 直近に選択マスクを評価した表示スケール（レベル変更時のみ `view` 再評価するための記録）。 */
   lastSelectionScale: number | null;
   /** 筆開始時に検証・確定した送信先ターゲット（M23 段 5）。 */
   pendingPaintTarget: EditPaintTargetDto | null;
@@ -152,15 +152,15 @@ export interface ImageRuntime {
   transformPreviewInFlight: boolean;
   /** 飛行中の変形プレビュー要求の通し番号。 */
   transformPreviewFlyingSeq: number | null;
-  /** 変形プレビュー世代（確定・キャンセル・別手で進める）。 */
+  /** 変形プレビュー世代（確定・キャンセル・別の編集操作で進める）。 */
   transformPreviewGen: number;
   /** 進行中ドラッグで 1 回以上 `SetLayerTransform(preview)` を送ったか。 */
   transformHasPreviewed: boolean;
-  /** 矢印キー・数値欄の `merge` 変形手が未封印か。 */
+  /** 矢印キー・数値欄の `merge` 変形の編集操作が未封印か。 */
   transformMergePending: boolean;
-  /** 確定／merge 変形手の送信世代番号（最新送信の応答完了時のみ `pendingTransformRect` を解放する）。 */
+  /** 確定／merge 変形操作の送信世代番号（最新送信の応答完了時のみ `pendingTransformRect` を解放する）。 */
   transformCommitSeq: number;
-  /** 飛行中の確定／merge 変形手を含む要求の `(req.seq, commitSeq)`。 */
+  /** 飛行中の確定／merge 変形の編集操作を含む要求の `(req.seq, commitSeq)`。 */
   transformCommitFlying: { reqSeq: number; commitSeq: number } | null;
   /** 未送信の最新自由変形／ワープ仮更新（単一スロット最新合流。M24 段 5）。 */
   pendingFreeTransformPreview: { step: EditStepDto; gen: number } | null;
@@ -168,7 +168,7 @@ export interface ImageRuntime {
   freeTransformPreviewInFlight: boolean;
   /** 飛行中の自由変形／ワープ仮更新要求の通し番号。 */
   freeTransformPreviewFlyingSeq: number | null;
-  /** 自由変形／ワープ仮更新の世代番号（確定・取消・切替・別手で単調増加）。 */
+  /** 自由変形／ワープ仮更新の世代番号（確定・取消・切替・別の編集操作で単調増加）。 */
   freeTransformPreviewGen: number;
   /** 現セッションで 1 回以上 Rust へ自由変形／ワープ仮更新を送ったか。 */
   freeTransformHasPreviewed: boolean;
@@ -180,7 +180,7 @@ export interface ImageRuntime {
   perspectivePreviewInFlight: boolean;
   /** 飛行中の遠近の補正仮更新要求の通し番号。 */
   perspectivePreviewFlyingSeq: number | null;
-  /** 遠近の補正仮更新の世代番号（確定・取消・切替・別手で単調増加）。 */
+  /** 遠近の補正仮更新の世代番号（確定・取消・切替・別の編集操作で単調増加）。 */
   perspectivePreviewGen: number;
   /** 現セッションで 1 回以上 Rust へ遠近の補正仮更新を送ったか。 */
   perspectiveHasPreviewed: boolean;
@@ -216,7 +216,7 @@ export interface ImageRuntime {
   blendMergePending: boolean;
   /** 次の初回 `applyView` で `rightTab` を文書構造に合わせて自動決定済みか。 */
   rightTabInitialized: boolean;
-  /** 次に作成されたレイヤーで案 L4 フローティング編集面を自動オープンする指定（調整・文字・マスク追加直後）。 */
+  /** 次に作成されたレイヤーで案 L4 フローティング編集パネルを自動オープンする指定（調整・文字・マスク追加直後）。 */
   openFloatingOnCreated: FloatingEditorTab | null;
   /** 未送信の最新 `UpdateTextLayer(preview)` 単一スロット（インライン文字編集・L4 文字スライダー用。M25 段 5）。 */
   pendingTextPreview: { step: EditStepDto; gen: number } | null;
@@ -224,7 +224,7 @@ export interface ImageRuntime {
   textPreviewInFlight: boolean;
   /** 飛行中の文字仮更新要求の通し番号。 */
   textPreviewFlyingSeq: number | null;
-  /** 文字仮更新世代（確定・取消・別手で単調増加）。 */
+  /** 文字仮更新世代（確定・取消・別の編集操作で単調増加）。 */
   textPreviewGen: number;
   /** 現セッションで 1 回以上 Rust へ文字仮更新を送ったか。 */
   textHasPreviewed: boolean;
@@ -238,7 +238,7 @@ export interface ImageRuntime {
   shapePreviewInFlight: boolean;
   /** 飛行中の図形仮更新要求の通し番号。 */
   shapePreviewFlyingSeq: number | null;
-  /** 図形仮更新世代（確定・取消・別手で単調増加）。 */
+  /** 図形仮更新世代（確定・取消・別の編集操作で単調増加）。 */
   shapePreviewGen: number;
   /** 現セッションで 1 回以上 Rust へ図形仮更新を送ったか。 */
   shapeHasPreviewed: boolean;
@@ -252,7 +252,7 @@ export interface ImageRuntime {
   effectsPreviewInFlight: boolean;
   /** 飛行中の効果仮更新要求の通し番号。 */
   effectsPreviewFlyingSeq: number | null;
-  /** 効果仮更新世代（確定・取消・別手で単調増加）。 */
+  /** 効果仮更新世代（確定・取消・別の編集操作で単調増加）。 */
   effectsPreviewGen: number;
   /** 現セッションで 1 回以上 Rust へ効果仮更新を送ったか。 */
   effectsHasPreviewed: boolean;
@@ -286,7 +286,7 @@ export function dropPendingPreview(img: ImageRuntime): void {
   dropped.resolve(null);
 }
 
-/** 内部直列化キューへ積む（待機プレビューの破棄や世代更新は呼び出し側で制御する）。 */
+/** 内部直列化キューへ投入する（待機プレビューの破棄や世代更新は呼び出し側で制御する）。 */
 export function enqueueSerialRaw<R>(img: ImageRuntime, fn: () => Promise<R>): Promise<R> {
   const prev = img.serialTail;
   const next = prev ? prev.then(fn, fn) : fn();
@@ -326,7 +326,7 @@ export function isDraggingSelectionDraft(draft: SelectionDraft | null): boolean 
 
 let current: ImageRuntime | null = null;
 
-/** スポイトの問い合わせの番号（最後にクリックした画素の応えだけを使う）。 */
+/** スポイトの問い合わせの番号（最後にクリックした画素の応答だけを使う）。 */
 let sampleSeq = 0;
 
 /** 出力ヒストグラムの問い合わせの番号（ノード入力用とは完全に独立。M3）。 */
@@ -338,7 +338,7 @@ let nodeHistSeq = 0;
 /** 比較表示の問い合わせの番号（`RequestQueue` とは完全に独立。C1/C2）。 */
 let compareSeq = 0;
 
-/** 確定済みマスクのキャンバス覆い表示問い合わせ番号（M21 段 6）。 */
+/** 確定済みマスクのキャンバスオーバーレイ表示問い合わせ番号（M21 段 6）。 */
 let nodeMaskSeq = 0;
 
 /** supersede (`null`) 時の短い自動再試行タイマー（最大 3 回）。 */
@@ -375,12 +375,12 @@ export function editorController(): CanvasController | null {
   return current?.controller ?? null;
 }
 
-/** 今のエディタの画像の持ち物（核が閉じた・開き直したあとは null）。 */
+/** 今のエディタの画像の持ち物（コアが閉じた・開き直したあとは null）。 */
 export function live(): ImageRuntime | null {
   return current?.ctx.current() ? current : null;
 }
 
-/** 開いていて手を送れる画像の持ち物（セッションがまだなら null）。 */
+/** 開いていて編集操作を送れる画像の持ち物（セッションがまだなら null）。 */
 export function opened(): ImageRuntime | null {
   const img = live();
   return img?.ctx.session() ? img : null;
@@ -390,7 +390,7 @@ export function setInfo(info: ControllerInfo): void {
   useImageStore.setState({
     zoom: info.zoom,
     ready: info.ready,
-    // 仮の絵を置く矩形は、絵が出そろうまでだけ要る
+    // 仮の画像を置く矩形は、画像が出そろうまでだけ要る
     imageRect: info.ready ? null : info.imageRect,
   });
 }
@@ -401,7 +401,7 @@ export function outputSize(): Bounds | null {
   return v ? { w: v.fullWidth, h: v.fullHeight } : null;
 }
 
-// ===== 描画の道具 =====
+// ===== 描画のツール =====
 
 /** 現在の描画ターゲットがパレット画像か。 */
 export function indexedNow(): boolean {

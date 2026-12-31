@@ -2,31 +2,31 @@
 //! `edit crash-loop --library <path> [--runs 50] [--seed 1] [--min-ms 10] [--max-ms 500] [--audio-minutes 0] [--batch [N] [--save-as]]`。
 //!
 //! `--batch [N]`（M14 段 4。N の既定は 1,000）を付けると、保存の代わりに一括加工のジョブ（`JobKind::Batch`）を落とす：N 個の
-//! ドット絵の PNG と、レシピ「トリム・4 倍」を 1 つ入れたライブラリで、子は全件に上書きの一括を積む（あれば再開したものを
-//! 動かす）。落としては開き直し、どのアイテムも一括の版が 1 つまで・済んだ行は版を指す・pending の行に版がない・頭の中身が
-//! 期待どおり、などを数え、最後に一括を終わらせて全件ちょうど 1 回を確かめる。`--audio-minutes` とは併せられない。
+//! ドット絵の PNG と、レシピ「トリム・4 倍」を 1 つ入れたライブラリで、子は全件に上書きの一括を投入する（あれば再開したものを
+//! 動かす）。落としては開き直し、どのアイテムも一括のバージョンが 1 つまで・済んだ行はバージョンを指す・pending の行にバージョンがない・ヘッドの内容が
+//! 期待どおり、などを数え、最後に一括を終わらせて全件ちょうど 1 回を確認する。`--audio-minutes` とは併せられない。
 //! `--save-as`（`--batch` と一緒のときだけ）を足すと、子は上書きの代わりに別名の一括（名前の型は既定の「{名前} のコピー」）を
-//! 積み、確かめを別名に合わせる（元のアイテムは変わらない・どの元にもコピーがちょうど 1 つ・saved の行がそのコピーを指す、など）。
-//! 流れと確かめの一覧は [`batch`] の冒頭。
+//! 投入し、確認を別名に合わせる（元のアイテムは変わらない・どの元にもコピーがちょうど 1 つ・saved の行がそのコピーを指す、など）。
+//! 流れと確認の一覧は [`batch`] の冒頭。
 //!
-//! `--audio-minutes n`（M13 段 3。既定 0。確かめるときは 6）を付けると、親は n 分の合成の FLAC（44.1 kHz ステレオ）も
-//! 取り込み、子は画像と音声を交互に保存する（音声はランダムな gain・fade・normalize・trim を、flac・ogg・wav に流して書く。
-//! 作業用の PCM を通る）。音声の保存は長いので、待つ上限は max(`--max-ms`, n × 1,000 ms) に広げる。確かめに「開き直したあと
+//! `--audio-minutes n`（M13 段 3。既定 0。確認するときは 6）を付けると、親は n 分の合成の FLAC（44.1 kHz ステレオ）も
+//! 取り込み、子は画像と音声を交互に保存する（音声はランダムな gain・fade・normalize・trim を、flac・ogg・wav にストリーミングで書く。
+//! 作業用の PCM を通る）。音声の保存は長いので、待つ上限は max(`--max-ms`, n × 1,000 ms) に広げる。確認に「開き直したあと
 //! `staging/pcm` が空」と「アイテムが 2 個」を足す。子には音声の長さ（n × 60 × 44,100 フレーム）を `--audio-frames` で渡す
-//! （ランダムな trim の位置を決める。音声のアイテムがあるのに渡されなければ子は失敗する。M13 段 3 の検証の直し）。
+//! （ランダムな trim の位置を決める。音声のアイテムがあるのに渡されなければ子は失敗する。M13 段 3 の検証後の修正）。
 //!
-//! 1. `--library` の場所に新しいライブラリを作る（もう何かあれば断る。本物のライブラリを指さないため。テンポラリや作業用の
+//! 1. `--library` の場所に新しいライブラリを作る（もう何かあれば拒否する。本物のライブラリを指さないため。テンポラリや作業用の
 //!    フォルダを渡す）。ドット絵の PNG を 1 つ、アプリと同じ取り込みのジョブで入れる。
 //! 2. 回ごとに自分を子として起こす（`edit crash-loop-child`）。子はアプリと同じ渡しもの（MacEngineFactory：物理メモリの予算・
-//!    アプリと同じコーデックの組）でライブラリを開き、保存を繰り返す（ふだんは上書き。版が 2 つ以上あれば 4 回に 1 回は版に
+//!    アプリと同じコーデックセット）でライブラリを開き、保存を繰り返す（ふだんは上書き。バージョンが 2 つ以上あれば 4 回に 1 回はバージョンに
 //!    戻す）。子だけ GC の時計を 8 日進めるので（`Services::with_gc_clock`。M12 の段 3）、開いたあと・保存のコミットのあとに
-//!    GC が積まれ、置き換えたばかりの版を照合して消す（保存は 2 回に 1 回、GC が動き終えるのを待ってから次を積む。GC は保存に
+//!    GC が投入され、置き換えたばかりのバージョンを照合して消す（保存は 2 回に 1 回、GC が動き終えるのを待ってから次を投入する。GC は保存に
 //!    譲るので）。親は ChaCha8 で決めた 10〜500 ms 待ってから SIGKILL する。
 //! 3. 親はライブラリを開き直し（ロック → staging の掃除 → 予告の照合 → 整合性チェック → ジョブの再開。親の時計は本物なので
-//!    GC は版を消さない）、ジョブが動き終えるのを待って食い違いを数える：開いたときと終わったあとの整合性（DB にないファイル・
-//!    ファイルのない台帳の行・参照されない台帳の行）、台帳のファイルの中身と hash、版の不変条件（`edit::versions::check_invariants`）、
-//!    予告の行（`ledger_pending`）、staging のファイル、動いている・失敗した保存と GC のジョブ、照合が合わずに残した版（固定の
-//!    段のコーデックなので 0 のはず）、結果が saved・unchanged なのに版のないジョブ、アイテムの数。
+//!    GC はバージョンを消さない）、ジョブが動き終えるのを待って食い違いを数える：開いたときと終わったあとの整合性（DB にないファイル・
+//!    ファイルのない台帳の行・参照されない台帳の行）、台帳のファイルの内容と hash、バージョンの不変条件（`edit::versions::check_invariants`）、
+//!    予告の行（`ledger_pending`）、staging のファイル、動いている・失敗した保存と GC のジョブ、照合が合わずに残したバージョン（固定の
+//!    段のコーデックなので 0 のはず）、結果が saved・unchanged なのにバージョンのないジョブ、アイテムの数。
 //! 4. 結果を 1 つの JSON で標準出力に書く（回ごとに、落とした直後の様子 `atCrash`：実行中の保存・GC のジョブ・台帳の予告
 //!    （うち 'delete'）・staging の書きかけの数も。合計はその状態だった回の数）。食い違いがあれば失敗で終わる。子のログは
 //!    `<ライブラリ>.crash-loop.log` に足す。
@@ -66,7 +66,7 @@ const AUDIO_RATE: u32 = 44_100;
 /// 開き直してジョブが動き終えるのを待つ上限。
 const SETTLE: Duration = Duration::from_secs(600);
 
-/// 子の GC の時計を進める長さ（7 日の猶予を過ぎたものとして、置き換えたばかりの版を片付けさせる）。
+/// 子の GC の時計を進める長さ（7 日の猶予を過ぎたものとして、置き換えたばかりのバージョンを片付けさせる）。
 const GC_SHIFT_MS: i64 = 8 * 24 * 60 * 60 * 1000;
 
 /// ドット絵の幅・高さ（取り込む PNG と、塗りつぶしの位置の範囲）。
@@ -83,9 +83,9 @@ struct Opts {
     audio_minutes: u64,
     /// 一括加工を落とすときのアイテムの数（`--batch`。None なら保存を落とす）。
     batch: Option<usize>,
-    /// 一括を別名で積む（`--save-as`。`--batch` のときだけ。偽なら上書き）。
+    /// 一括を別名で投入する（`--save-as`。`--batch` のときだけ。偽なら上書き）。
     save_as: bool,
-    /// 固定の素材（`InputRole::Fixed`。元アイテムはゴミ箱から完全削除済み）を使う枝分かれ文書で保存・下書き・版戻し・GC を落とす（M20 段 7）。
+    /// 固定の素材（`InputRole::Fixed`。元アイテムはゴミ箱から完全削除済み）を使う分岐文書で保存・下書き・バージョンの復元・GC を落とす（M20 段 7）。
     fixed: bool,
 }
 
@@ -147,7 +147,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--min-ms" => opts.min_ms = num(value()?)?,
             "--max-ms" => opts.max_ms = num(value()?)?,
             "--audio-minutes" => opts.audio_minutes = num(value()?)?,
-            other => return Err(format!("知らない引数 {other}。{USAGE}")),
+            other => return Err(format!("未知の引数 {other}。{USAGE}")),
         }
     }
     opts.library = library.ok_or(USAGE)?;
@@ -180,7 +180,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let (root, fixed_hash) = create_library(&opts.library, opts.audio_minutes, opts.fixed)?;
     let log = log_path(&root);
     let mut rng = ChaCha8Rng::seed_from_u64(opts.seed);
-    // 音声の保存は長い（作業用の PCM・流して書く）ので、落とす時刻の上限を広げる
+    // 音声の保存は長い（作業用の PCM・ストリーミングで書く）ので、落とす時刻の上限を広げる
     let max_ms = if opts.audio_minutes > 0 {
         opts.max_ms.max(opts.audio_minutes.saturating_mul(1_000))
     } else {
@@ -318,7 +318,7 @@ impl AtCrash {
     }
 }
 
-/// 落とした直後の DB と staging を、ライブラリを開かずに見る（DB は WAL を戻すだけの接続で読む。整合性の確かめは
+/// 落とした直後の DB と staging を、ライブラリを開かずに見る（DB は WAL を戻すだけの接続で読む。整合性の確認は
 /// [`verify`] が開き直して行う）。
 fn probe(root: &Path) -> Result<AtCrash, String> {
     let conn = rusqlite::Connection::open(root.join(kura_core::library::DB_FILE))
@@ -338,7 +338,7 @@ fn probe(root: &Path) -> Result<AtCrash, String> {
     })
 }
 
-/// 子のログの置き場（ライブラリの隣）。
+/// 子のログの保存場所（ライブラリの隣）。
 fn log_path(root: &Path) -> PathBuf {
     let mut name = root.as_os_str().to_owned();
     name.push(".crash-loop.log");
@@ -346,8 +346,8 @@ fn log_path(root: &Path) -> PathBuf {
 }
 
 /// 新しいライブラリを作り、ドット絵の PNG を 1 つ（`audio_minutes` が 0 でなければ合成 FLAC も、`fixed` が真なら固定素材
-/// スタンプも取り込み、版 1 で固定素材を参照させてから元スタンプアイテムをゴミ箱から完全削除する）取り込む。
-/// (ライブラリの根の場所, 固定素材のハッシュ) を返す。
+/// スタンプも取り込み、バージョン 1 で固定素材を参照させてから元スタンプアイテムをゴミ箱から完全削除する）取り込む。
+/// (ライブラリのルートの場所, 固定素材のハッシュ) を返す。
 fn create_library(
     path: &Path,
     audio_minutes: u64,
@@ -425,8 +425,8 @@ fn create_library(
     if record.state != JobState::Done {
         return Err(format!("取り込めません: {:?}", record.message));
     }
-    // --fixed：主画像に固定素材スタンプを重ねた版 1 を保存したうえで、元スタンプアイテムをゴミ箱から完全削除する
-    // （以降の全クラッシュ・GC・版戻しで、元アイテムのない固定素材ブロブの保護と再構築を検証する）
+    // --fixed：主画像に固定素材スタンプを重ねたバージョン 1 を保存したうえで、元スタンプアイテムをゴミ箱から完全削除する
+    // （以降の全クラッシュ・GC・バージョンの復元で、元アイテムのない固定素材ブロブの保護と再構築を検証する）
     if let Some(fh) = fixed_hash {
         let lib = session.library();
         let (primary_id, stamp_id): (i64, i64) = lib
@@ -491,7 +491,7 @@ fn audio_frames(minutes: u64) -> u64 {
         .saturating_mul(u64::from(AUDIO_RATE))
 }
 
-/// 子を起こし（`extra` は子に足す引数：音声の長さ `--audio-frames n`、一括の `--batch`・`--save-as`）、`delay` 待って SIGKILL する。子が
+/// 子を起動し（`extra` は子に足す引数：音声の長さ `--audio-frames n`、一括の `--batch`・`--save-as`）、`delay` 待って SIGKILL する。子が
 /// 先に終わっていれば、その終わり方を返す。
 fn crash_once(
     root: &Path,
@@ -518,7 +518,7 @@ fn crash_once(
         .stdout(log)
         .stderr(err)
         .spawn()
-        .map_err(|e| format!("子を起こせません: {e}"))?;
+        .map_err(|e| format!("子を起動できません: {e}"))?;
     std::thread::sleep(delay);
     if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
         return Ok(Some(status));
@@ -529,7 +529,7 @@ fn crash_once(
     Ok(None)
 }
 
-/// 開き直して確かめた結果。
+/// 開き直して確認した結果。
 struct Check {
     open: [u64; 3],
     after: [u64; 3],
@@ -605,13 +605,13 @@ impl Check {
         }
         if self.kept_versions != 0 {
             out.push(format!(
-                "照合が合わずに残した版が {} 個（固定の段のコーデックなので 0 のはず）",
+                "照合が合わずに残したバージョンが {} 個（固定の段のコーデックなので 0 のはず）",
                 self.kept_versions
             ));
         }
         if self.uncommitted != 0 {
             out.push(format!(
-                "保存したと答えたのに版のないジョブが {} 本",
+                "保存したと応答したのにバージョンのないジョブが {} 本",
                 self.uncommitted
             ));
         }
@@ -652,7 +652,7 @@ fn files_under(dir: &Path, out: &mut Vec<String>) {
     }
 }
 
-/// 台帳のどの行も、ファイルの中身が hash と同じか（違う・読めない行の文を返す）。
+/// 台帳のどの行も、ファイルの内容が hash と同じか（違う・読めない行の文を返す）。
 fn blob_issues(lib: &Library) -> Result<Vec<String>, String> {
     let blobs: Vec<(Vec<u8>, String)> = lib
         .db()
@@ -671,14 +671,14 @@ fn blob_issues(lib: &Library) -> Result<Vec<String>, String> {
         let path = lib.layout().content_path(&hash, &ext);
         match hash_file(&path) {
             Ok(h) if h == hash => {}
-            Ok(_) => bad_blobs.push(format!("中身が hash と違います：{}", path.display())),
+            Ok(_) => bad_blobs.push(format!("内容が hash と違います：{}", path.display())),
             Err(e) => bad_blobs.push(format!("読めません：{}（{e}）", path.display())),
         }
     }
     Ok(bad_blobs)
 }
 
-/// ライブラリを開き直し、ジョブが動き終えるのを待って確かめる。
+/// ライブラリを開き直し、ジョブが動き終えるのを待って確認する。
 fn verify(root: &Path) -> Result<Check, String> {
     let session = LibrarySession::open(root, quiet(), crate::services())
         .map_err(|e| format!("開き直せません: {e}"))?;
@@ -807,7 +807,7 @@ fn random_doc(rng: &mut ChaCha8Rng) -> Result<Graph, String> {
     Ok(g)
 }
 
-/// 固定の素材（`InputRole::Fixed`）を `layer.blend` で重ねる枝分かれ文書（M20 段 7 の crash-loop --fixed 用）。
+/// 固定の素材（`InputRole::Fixed`）を `layer.blend` で重ねる分岐文書（M20 段 7 の crash-loop --fixed 用）。
 fn random_fixed_doc(rng: &mut ChaCha8Rng, fixed_hash: [u8; 32]) -> Result<Graph, String> {
     let mut g = random_doc(rng)?;
     let base_port = g.outputs[0].from;
@@ -893,7 +893,7 @@ struct ChildArgs {
     audio_frames: u64,
     /// 保存の代わりに一括加工を動かす（`--batch`。親の `--batch` のとき）。
     batch: bool,
-    /// 一括を別名で積む（`--save-as`。親の `--save-as` のとき。`--batch` と一緒のときだけ）。
+    /// 一括を別名で投入する（`--save-as`。親の `--save-as` のとき。`--batch` と一緒のときだけ）。
     save_as: bool,
     /// 固定素材のハッシュ（`--fixed-hash`。親の `--fixed` のとき）。
     fixed_hash: Option<[u8; 32]>,
@@ -929,7 +929,7 @@ fn child_args(args: &[String]) -> Result<ChildArgs, String> {
                 let text = it.next().ok_or("--fixed-hash の値がありません")?;
                 fixed_hash = Some(parse_hex32(text).ok_or("--fixed-hash は 64 桁の 16 進です")?);
             }
-            other => return Err(format!("知らない引数 {other}")),
+            other => return Err(format!("未知の引数 {other}")),
         }
     }
     if batch && audio_frames > 0 {
@@ -976,7 +976,7 @@ pub fn child(args: &[String]) -> Result<(), String> {
         &lib,
         "SELECT coalesce(min(id), 0) FROM items WHERE kind = 'audio'",
     )?;
-    // 音声の長さは親が渡す（読めないのに 1 秒とみなすと、trim がいつも頭の 0.25 秒になる）
+    // 音声の長さは親が渡す（読めないのに 1 秒とみなすと、trim がいつも先頭の 0.25 秒になる）
     if audio > 0 && audio_frames == 0 {
         return Err("音声のアイテムがあるのに、長さ（--audio-frames）が渡されていません".into());
     }
@@ -1024,7 +1024,7 @@ pub fn child(args: &[String]) -> Result<(), String> {
             },
         ) {
             Ok(id) => id,
-            // 前回落ちたときの保存が、開き直して再開されて待っている（同じアイテムの保存は 1 つずつ）：終わるのを待って積み直す
+            // 前回落ちたときの保存が、開き直して再開されて待っている（同じアイテムの保存は 1 つずつ）：終わるのを待って再投入する
             Err(kura_core::CoreError::Busy(_)) => {
                 std::thread::sleep(Duration::from_millis(5));
                 continue;
@@ -1044,7 +1044,7 @@ pub fn child(args: &[String]) -> Result<(), String> {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
-        // 2 回に 1 回は、保存のコミットのあとに積まれた GC が動き終えるのを待つ（GC は保存に譲るので、続けて保存を積むと
+        // 2 回に 1 回は、保存のコミットのあとに投入された GC が動き終えるのを待つ（GC は保存に譲るので、続けて保存を投入すると
         // 動けない）
         if rng.next_u32().is_multiple_of(2) {
             let until = Instant::now() + Duration::from_secs(5);
@@ -1104,7 +1104,7 @@ mod tests {
         }
     }
 
-    /// `--batch` の件数は省ける（既定 1,000。次の引数が数でなければ件数として読まない）。0 件と、音声との併用は断る。子には
+    /// `--batch` の件数は省ける（既定 1,000。次の引数が数でなければ件数として読まない）。0 件と、音声との併用は拒否する。子には
     /// `--batch` だけを渡す。
     #[test]
     fn batch_takes_an_optional_count() {

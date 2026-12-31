@@ -28,7 +28,7 @@ function useNormalizeTarget(): number | null {
   });
 }
 
-/** 値の一行「−14.2 LUFS（LRA 6.1 LU） · −1.0 dBTP」（インスペクタと同じ書き方。計れない値は理由）。 */
+/** 値の一行「−14.2 LUFS（LRA 6.1 LU） · −1.0 dBTP」（インスペクタと同じ書き方。計測できない値は理由）。 */
 export function loudnessLine(state: EditLoudnessStateDto): string | null {
   if (state.type !== 'ready') return null;
   const l = state.loudness;
@@ -37,7 +37,7 @@ export function loudnessLine(state: EditLoudnessStateDto): string | null {
   return parts.join(' · ');
 }
 
-/** 目標との差（LU。+0.2 の形。計れなければ null）。 */
+/** 目標との差（LU。+0.2 の形。計測できなければ null）。 */
 export function targetDiff(state: EditLoudnessStateDto, target: number): string | null {
   if (state.type !== 'ready' || state.loudness.loudness === null) return null;
   const d = state.loudness.loudness - target;
@@ -47,9 +47,9 @@ export function targetDiff(state: EditLoudnessStateDto, target: number): string 
 
 /**
  * 右パネルのラウドネス（出力の形式の上に固定）：値・目標の選択（−23 LUFS が既定）・目標との差。正規化の操作があれば
- * その目標を出して選択を止める。計っている間・古い間は前の値を tertiary にして「計っています…」を添える（前の値が
- * なければ「計っています…」だけ。開くとすぐ計りを頼むので、計る前もこれ）。
- * ［この目標にそろえる］（積分ラウドネスを計れたときだけ押せる）で末尾に正規化を足す。
+ * その目標を出して選択を止める。計測している間・古い間は前の値を tertiary にして「計測しています…」を添える（前の値が
+ * なければ「計測しています…」だけ。開くとすぐ計測を要求するので、計測する前もこれ）。
+ * ［この目標にそろえる］（積分ラウドネスを計測できたときだけ押せる）で末尾に正規化を足す。
  */
 export function LoudnessSection() {
   const headingId = useId();
@@ -63,7 +63,7 @@ export function LoudnessSection() {
   const line = loudnessLine(loudness);
   const diff = targetDiff(loudness, target);
   const measuring = !fresh && loudness.type !== 'failed';
-  // 積分ラウドネスを計れたときだけそろえられる（無音・短すぎるなどは計り終えても null）
+  // 積分ラウドネスを計測できたときだけそろえられる（無音・短すぎるなどは計測し終えても null）
   const measured = loudness.type === 'ready' && loudness.loudness.loudness !== null;
   const align = () => {
     const desc = opSpec('audio.normalize');

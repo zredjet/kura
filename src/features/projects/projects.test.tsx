@@ -61,7 +61,7 @@ beforeEach(() => {
 });
 
 describe('ProjectList', () => {
-  it('行に件数と印（見つからない・持ち出し先）を出し、押すと使っている素材の一覧を開く', () => {
+  it('行に件数とマーク（見つからない・持ち出し先）を出し、押すと使っている素材の一覧を開く', () => {
     render(<ProjectList current={null} />);
     expect(screen.getByRole('img', { name: t.missing })).toBeInTheDocument();
     expect(screen.getByRole('img', { name: t.target })).toBeInTheDocument();
@@ -104,7 +104,7 @@ describe('projectMenu', () => {
 });
 
 describe('自動の持ち出し先（登録が 1 つ）', () => {
-  it('メニューはチェック付きで押せない項目、印は自動であることを言う', () => {
+  it('メニューはチェック付きで押せない項目、マークは自動であることを言う', () => {
     useProjectStore.setState({ list: [game], target: { chosen: null, effective: 1 } });
     const first = projectMenu(game, () => undefined)[0];
     expect(first).toMatchObject({ label: t.implicitTarget, checked: true, disabled: true });
@@ -126,7 +126,7 @@ describe('見出し・空の案内・持ち出し先', () => {
 });
 
 describe('DragGhost', () => {
-  it('落とし先のない所でタイルを動かしているときだけ、持ち出し先を添える', () => {
+  it('落とし先のない部分でタイルを動かしているときだけ、持ち出し先を添える', () => {
     useDragStore.setState({
       payload: { kind: 'entries', ids: [1] },
       label: '1 項目',

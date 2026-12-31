@@ -1,6 +1,6 @@
 //! `adjust.threshold` v1：しきい値（docs/editing.md §19.2）。整数の輝度 Y（§5.2 のグレーへの変換の式。8 ビットの尺度で、
 //! 16 ビットはしきい値を 257 倍して比べる）が `level` 以上なら M、未満なら 0 を R・G・B に書く（`Numeric::Exact`）。
-//! 形式は変えない（RGB は R = G = B の RGB、グレーはグレー）。アルファは変えない。Indexed8 はパレットの色に当てる。
+//! 形式は変えない（RGB は R = G = B の RGB、グレーはグレー）。アルファは変えない。Indexed8 はパレットの色に適用する。
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -66,7 +66,7 @@ impl Adjust for ThresholdParams {
         pick: Option<(&Tiles, Option<&Raster>)>,
     ) -> Result<Raster, EngineError> {
         let six = adjust::sixteen(src);
-        // 読み込みで 1〜255 を確かめてある（範囲の外の値で掛け算があふれないよう、ここでも 255 までにする）
+        // 読み込みで 1〜255 を確認してある（範囲の外の値で掛け算があふれないよう、ここでも 255 までにする）
         let level = self.level.min(255);
         let (m, level) = if six {
             (65_535u16, level * 257)

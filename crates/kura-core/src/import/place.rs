@@ -1,7 +1,7 @@
 //! ファイルの配置。staging にコピー（同じボリュームなら APFS クローン）→ コピー側のハッシュ → `files/` へ rename。
 //!
 //! 元のファイルは読むだけ。コピー側でハッシュを取るので、取り込み中に元のファイルが変わっても
-//! ファイル名（ハッシュ）と中身が必ず一致する。
+//! ファイル名（ハッシュ）と内容が必ず一致する。
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -33,7 +33,7 @@ pub struct Staged {
 pub enum Placed {
     /// 新しく置いた。
     New,
-    /// 同じ中身がすでにあった（staging のコピーは消した）。
+    /// 同じ内容がすでにあった（staging のコピーは消した）。
     AlreadyPresent,
 }
 
@@ -87,7 +87,7 @@ pub fn hash_file(path: &Path) -> Result<[u8; 32]> {
             break;
         }
         if size < PARALLEL_THRESHOLD {
-            // 小さいファイルはスレッド分割の手間の方が大きい
+            // 小さいファイルはスレッド分割の計算コストの方が大きい
             hasher.update(&buf[..filled]);
         } else {
             hasher.update_rayon(&buf[..filled]);
@@ -221,7 +221,7 @@ mod tests {
         let size = (PARTIAL_CHUNK * 3) as usize;
         let mut a = vec![1u8; size];
         let mut b = a.clone();
-        b[size / 2] = 9; // 真ん中だけ違う
+        b[size / 2] = 9; // 中央だけ違う
         let mut c = a.clone();
         c[size - 1] = 9; // 末尾が違う
         a[0] = 1;

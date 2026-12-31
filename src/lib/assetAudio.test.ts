@@ -78,7 +78,7 @@ function onFrame(when: number, rate: number): boolean {
 }
 
 describe('ループの試聴', () => {
-  it('本体だけを取り、元のレートの文脈で loop だけを立て、継ぎ目の 3 秒前から鳴らす', async () => {
+  it('本体だけを取り、元のレートのコンテキストで loop だけを立て、継ぎ目の 3 秒前から鳴らす', async () => {
     const { audition, factory, src } = setup();
     const out = await audition.start('h', facts);
     expect(out.status).toBe('playing');
@@ -124,13 +124,13 @@ describe('ループの試聴', () => {
     expect(factory.contexts[0]?.sources[0]?.loop).toBe(true);
   });
 
-  it('文脈の resume は取得を待つ前に呼ぶ（キー・クリックの処理の中で）', async () => {
+  it('コンテキストの resume は取得を待つ前に呼ぶ（キー・クリックの処理の中で）', async () => {
     const { audition, log } = setup();
     await audition.start('h', facts);
     expect(log.slice(0, 3)).toEqual([`create:${R}`, 'resume', 'fetch']);
   });
 
-  it('元のレートの文脈を作れない環境では試聴しない（補間になるので）', async () => {
+  it('元のレートのコンテキストを作れない環境では試聴しない（補間になるので）', async () => {
     const { audition, src } = setup({ honor: false });
     expect((await audition.start('h', facts)).status).toBe('unsupported');
     expect(src.fetched).toEqual([]);
@@ -171,7 +171,7 @@ describe('ループの試聴', () => {
     audition.dispose();
   });
 
-  it('応答のレート・チャンネル・開始フレーム・長さが頼んだものと違えば試聴しない', async () => {
+  it('応答のレート・チャンネル・開始フレーム・長さが要求したものと違えば試聴しない', async () => {
     const wrongStart = setup();
     wrongStart.src.override({ start: 3 });
     expect((await wrongStart.audition.start('h', facts)).status).toBe('unsupported');
@@ -230,7 +230,7 @@ describe('ループの試聴', () => {
     expect(sources[1]?.stopped).toBe(true);
     expect(audition.playing).toBe(false);
     expect(stops()).toBe(2);
-    // 同じレートは同じ文脈を使い回す
+    // 同じレートは同じコンテキストを使い回す
     expect(factory.contexts).toHaveLength(1);
   });
 
@@ -316,7 +316,7 @@ describe('/pcm の応答で長さを知ってから始める試聴', () => {
     expect(ch.scheduled).toEqual([]);
   });
 
-  it('元のレートの文脈を作れない環境では試聴しない（取りもしない。装置のレートでは補間になるので）', async () => {
+  it('元のレートのコンテキストを作れない環境では試聴しない（取りもしない。装置のレートでは補間になるので）', async () => {
     const { audition, log, scheduled } = probing(
       { rate: R, channels: 2, total: R * 20, loop: [R, R * 11] },
       false,
@@ -395,7 +395,7 @@ describe('/pcm の応答で長さを知ってから始める試聴', () => {
   });
 });
 
-describe('文脈の使い回し（元のレートごとに 1 つ）', () => {
+describe('コンテキストの使い回し（元のレートごとに 1 つ）', () => {
   it('同じレートは使い回し、別のレートは別に作る。上限を超えたら古いものを閉じる', () => {
     const { create, contexts } = fakeFactory();
     const pool = new ContextPool(create, 2);
@@ -414,7 +414,7 @@ describe('文脈の使い回し（元のレートごとに 1 つ）', () => {
     expect(pool.size).toBe(2);
   });
 
-  it('装置のレートの文脈は別の鍵', () => {
+  it('装置のレートのコンテキストは別のキー', () => {
     const { create, contexts } = fakeFactory();
     const pool = new ContextPool(create);
     const device = pool.get();
@@ -435,7 +435,7 @@ describe('文脈の使い回し（元のレートごとに 1 つ）', () => {
     expect(contexts).toHaveLength(3);
   });
 
-  it('文脈を作れない（そのレートで NotSupportedError）なら試聴しない', async () => {
+  it('コンテキストを作れない（そのレートで NotSupportedError）なら試聴しない', async () => {
     const pool = new ContextPool(() => {
       throw new DOMException('作れない', 'NotSupportedError');
     });
@@ -457,8 +457,8 @@ describe('文脈の使い回し（元のレートごとに 1 つ）', () => {
     expect(() => new ContextPool(fakeFactory().create, 0)).toThrow(RangeError);
   });
 
-  // M13：エディタが鳴らしている文脈は、効果音・試聴が別のレートで文脈を作っても閉じない
-  it('使用中の印のある文脈は追い出さず、印のないものから閉じる（なければ上限を超えて作る）', () => {
+  // M13：エディタが鳴らしているコンテキストは、効果音・試聴が別のレートでコンテキストを作っても閉じない
+  it('使用中のフラグのあるコンテキストは追い出さず、フラグのないものから閉じる（なければ上限を超えて作る）', () => {
     const { create, contexts } = fakeFactory();
     const pool = new ContextPool(create, 2);
     const release44 = pool.hold(44_100);
@@ -472,7 +472,7 @@ describe('文脈の使い回し（元のレートごとに 1 つ）', () => {
     release44(); // 2 回呼んでも 1 回だけ外す
     expect(pool.isHeld(44_100)).toBe(false);
     expect(pool.isHeld(48_000)).toBe(true);
-    pool.get(96_000); // 印のない最も古いもの（44.1k）から閉じる
+    pool.get(96_000); // フラグのない最も古いもの（44.1k）から閉じる
     expect(contexts.map((c) => [c.requested, c.closed])).toEqual([
       [44_100, true],
       [48_000, false],
@@ -483,7 +483,7 @@ describe('文脈の使い回し（元のレートごとに 1 つ）', () => {
     expect(pool.isHeld(48_000)).toBe(false);
   });
 
-  it('印を重ねたら、すべて外すまで使用中', () => {
+  it('フラグを重ねたら、すべて外すまで使用中', () => {
     const pool = new ContextPool(fakeFactory().create);
     const a = pool.hold(48_000);
     const b = pool.hold(48_000);
@@ -522,7 +522,7 @@ describe('効果音の即再生', () => {
     };
   }
 
-  it('装置のレートの文脈で、音量を付けて鳴らす。同じ音は取り直さない', async () => {
+  it('装置のレートのコンテキストで、音量を付けて鳴らす。同じ音は取り直さない', async () => {
     const { sfx, factory, fetched, setVolume } = sfxSetup();
     expect(await sfx.play('a')).toBe('playing');
     const ctx = factory.contexts[0];
@@ -550,7 +550,7 @@ describe('効果音の即再生', () => {
   });
 
   it('解いた音は上限のバイト数まで持ち、超えたら古いものから捨てる', async () => {
-    // 偽のデコードは長さ = バイト数・2 チャンネルなので、a は 8,000、b は 16,000、c は 24,000 バイト
+    // ダミーのデコードは長さ = バイト数・2 チャンネルなので、a は 8,000、b は 16,000、c は 24,000 バイト
     const { sfx, fetched } = sfxSetup(40_000);
     await sfx.play('a');
     await sfx.play('b');

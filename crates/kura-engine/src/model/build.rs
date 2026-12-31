@@ -1,11 +1,11 @@
-//! テスト・ゴールデン・ファズの種のための glb の組み立て（決定的。下の層で組む）。
+//! テスト・ゴールデン・ファズのシードのための glb の組み立て（決定的。下の層で組む）。
 
 use serde_json::{Map, Value as Json, json};
 
 use crate::error::EngineError;
 use crate::testfiles::FileGen;
 
-/// glTF の JSON と BIN の塊から glb を組む（JSON は空白で、BIN は 0 で 4 バイトに揃える。BIN が空なら塊を書かない）。
+/// glTF の JSON と BIN のチャンクから glb を組む（JSON は空白で、BIN は 0 で 4 バイトに揃える。BIN が空ならチャンクを書かない）。
 pub fn glb_bytes(json: &Json, bin: &[u8]) -> Vec<u8> {
     let mut j = json.to_string().into_bytes();
     while !j.len().is_multiple_of(4) {
@@ -31,7 +31,7 @@ pub fn glb_bytes(json: &Json, bin: &[u8]) -> Vec<u8> {
     out
 }
 
-/// glb を組む道具。accessor・画像などを足すと番号を返す。
+/// glb を組むツール。accessor・画像などを足すと番号を返す。
 #[derive(Debug, Clone, Default)]
 pub struct GlbBuilder {
     bin: Vec<u8>,
@@ -177,7 +177,7 @@ impl GlbBuilder {
         self.nodes.len() as u32 - 1
     }
 
-    /// シーンの根に置く。
+    /// シーンのルートに置く。
     pub fn root(&mut self, node: u32) {
         self.roots.push(node);
     }
@@ -241,7 +241,7 @@ fn checker_png() -> Result<Vec<u8>, EngineError> {
         .0)
 }
 
-/// 見本の glb（ゴールデン・ファズの種・テスト）。名前と中身。追記だけ（名前と作り方を変えない）。
+/// 見本の glb（ゴールデン・ファズのシード・テスト）。名前と内容。追記だけ（名前と作り方を変えない）。
 pub fn sample_glbs() -> Result<Vec<(&'static str, Vec<u8>)>, EngineError> {
     let mut out = Vec::new();
     let unlit = |rgba: [f64; 4]| json!({ "pbrMetallicRoughness": { "baseColorFactor": rgba }, "extensions": { "KHR_materials_unlit": {} } });
@@ -341,7 +341,7 @@ pub fn sample_glbs() -> Result<Vec<(&'static str, Vec<u8>)>, EngineError> {
     b.set("extensionsUsed", json!(["KHR_materials_unlit"]));
     out.push(("textured_quad", b.build()));
 
-    // ノードの木（同じメッシュを 2 つの実体で：右へ 2 動かしたものと、親の移動と子の z 軸の 90 度の回転）
+    // ノードのツリー（同じメッシュを 2 つの実体で：右へ 2 動かしたものと、親の移動と子の z 軸の 90 度の回転）
     let mut b = GlbBuilder::new();
     let pos = b.floats(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], "VEC3");
     let m = b.material(unlit([0.1, 0.8, 0.3, 1.0]));
@@ -390,7 +390,7 @@ pub fn sample_glbs() -> Result<Vec<(&'static str, Vec<u8>)>, EngineError> {
     b.root(n);
     out.push(("alpha", b.build()));
 
-    // 帯と扇（索引なし）と、KHR_mesh_quantization の正規化した u16 の位置
+    // 三角形ストリップと三角形ファン（インデックスなし）と、KHR_mesh_quantization の正規化した u16 の位置
     let mut b = GlbBuilder::new();
     let strip = b.floats(
         &[

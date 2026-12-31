@@ -1,9 +1,9 @@
 //! 音声エディタの無音自動トリム受け入れテスト（M27 段 3）。
 //!
-//! - 前後の無音を `pad_ms` / `min_ms` 付きで正確なフレームへ `Dim::Exact` な `audio.trim` 1 手として確定する。
-//! - 1 回の Undo / Redo で元の長さと全標本をビット単位で往復復元する。
+//! - 前後の無音を `pad_ms` / `min_ms` 付きで正確なフレームへ `Dim::Exact` な `audio.trim` 1 操作として確定する。
+//! - 1 回の Undo / Redo で元の長さと全サンプルをビット単位で往復復元する。
 //! - 全体が無音なら `AllSilent`、削る無音が無ければ `NoChange` を返し、文書・rev・Undo 履歴を一切汚さない。
-//! - トリム後に WAV・Ogg Vorbis へストリーム保存（`output_stream` / `EditHandler`）できることを確かめる。
+//! - トリム後に WAV・Ogg Vorbis へストリーム保存（`output_stream` / `EditHandler`）できることを確認する。
 //! - `WHOLE_VIEW_BYTES` を超える長い音声（複数チャンク）でも窓ごとに流して一括解析と完全一致する区間へトリムできる。
 
 use std::sync::Arc;
@@ -44,7 +44,7 @@ fn padded_tone_wav(rate: u32, lead: usize, body: usize, trail: usize, amp: f32) 
     encode(&Value::Audio(Arc::new(audio)), "wav")
 }
 
-/// 公開中または描画済みの音声出力の標本を読む（短い音声）。
+/// 公開中または描画済みの音声出力のサンプルを読む（短い音声）。
 fn read_output_samples(env: &Env, session: &str, ch: usize, frames: usize) -> Vec<f32> {
     let ed = env.editor(session);
     let g = ed.lock_state();
@@ -137,7 +137,7 @@ fn trims_leading_and_trailing_silence_with_pad_and_round_trips_undo_redo() {
     let view_after = env.step(&s, Vec::new(), &Viewport::audio_idle());
     assert_eq!(view_after.status.rev, rev_before);
 
-    // 1 回の Undo で元の長さと全標本へビット単位で戻る
+    // 1 回の Undo で元の長さと全サンプルへビット単位で戻る
     let undone = env.step(&s, vec![Step::Undo], &Viewport::audio_idle());
     assert_eq!(shown_audio(&undone.view).frames, total);
     assert!(!undone.status.can_undo);
@@ -147,7 +147,7 @@ fn trims_leading_and_trailing_silence_with_pad_and_round_trips_undo_redo() {
         initial_samples
     );
 
-    // 1 回の Redo で再びトリム後の長さと全標本に戻る
+    // 1 回の Redo で再びトリム後の長さと全サンプルに戻る
     let redone = env.step(&s, vec![Step::Redo], &Viewport::audio_idle());
     assert_eq!(shown_audio(&redone.view).frames, 4_800);
     assert_eq!(read_output_samples(&env, &s, 0, 4_800), trimmed_samples);
@@ -208,7 +208,7 @@ fn all_silent_and_no_silence_are_noops_without_mutating_history() {
 
 #[test]
 fn streaming_save_to_wav_and_ogg_succeeds_after_auto_trim() {
-    // Ogg Vorbis のストリーミング書き出しとエディタ取り置きが共存できる予算で検証する
+    // Ogg Vorbis のストリーミング書き出しとエディタ予約枠が共存できる予算で検証する
     let env = Env::with(Arc::new(Budgeted(256 << 20)));
     let rate = 44_100;
     let bytes = padded_tone_wav(rate, 8_820, 22_050, 8_820, 0.4);
@@ -684,7 +684,7 @@ fn preserves_sync_save_notices_and_status_on_no_change_and_all_silent() {
 }
 
 /// 回帰 ⑤：窓走査の合間（ロック解放中）に他操作で文書 rev が進むと `EditorError::Conflict` になり、
-/// 古い計測結果で誤った `audio.trim` を積まないこと。
+/// 古い計測結果で誤った `audio.trim` を追加しないこと。
 #[test]
 fn mid_scan_document_mutation_returns_conflict_without_committing_trim() {
     let env = Env::new();
@@ -721,7 +721,7 @@ fn mid_scan_document_mutation_returns_conflict_without_committing_trim() {
     assert!(mutated, "コールバックが発火すること");
     assert!(matches!(err, EditorError::Conflict(_)), "{err:?}");
 
-    // 誤った audio.trim は積まれず、audio.gain の 1 手のみが残る
+    // 誤った audio.trim は追加されず、audio.gain の 1 操作のみが残る
     let after = env.step(&s, Vec::new(), &Viewport::audio_idle());
     let ops: Vec<&str> = shown_audio(&after.view)
         .nodes

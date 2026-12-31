@@ -1,5 +1,5 @@
-//! スペクトルのタイル（A28〜。M17 段 4。docs/editing.md §18.4）：表示の頼みの `spec` で、出力のポートの区間のタイルを作って
-//! 公開し、配信がそれを返す。値は全体の描画に `kura-spec/1` を当てたものと同じ。
+//! スペクトルのタイル（A28〜。M17 段 4。docs/editing.md §18.4）：表示の要求の `spec` で、出力のポートの区間のタイルを作って
+//! 公開し、配信がそれを返す。値は全体の描画に `kura-spec/1` を適用したものと同じ。
 
 use kura_engine::Graph;
 use kura_engine::audio::spec::{SpecChannel, SpecInput, SpecParams};
@@ -12,7 +12,7 @@ use super::spec_average::{
 };
 use crate::edit::editor::{AudioViewport, Viewport};
 
-/// 区間 `spans` を描き、出力のスペクトル（チャンネル `chan`・出力の区間 `spec`）を頼む要求。
+/// 区間 `spans` を描き、出力のスペクトル（チャンネル `chan`・出力の区間 `spec`）を要求する要求。
 fn vp(
     spans: &[(u64, u64)],
     spec: &[(u64, u64)],
@@ -75,8 +75,8 @@ fn served(env: &Env, s: &str, key: &str, chan: SpecChannel, c: u64) -> Option<Ve
     serve_spec(&env.engine, s, key, &chan_token(chan), 0, c).ok()
 }
 
-/// A28：長い音声の表示の頼みに出力のスペクトルを添えると、頼んだ区間のチャンクのタイルを作って公開する（手・表示の頼み
-/// では 2 チャンクまで、残りは `pending` で裏の仕事の区切りが作る）。値は全体の描画にかけたものと同じ。置き場にない
+/// A28：長い音声の表示の要求に出力のスペクトルを添えると、要求した区間のチャンクのタイルを作って公開する（編集操作・表示の要求
+/// では 2 チャンクまで、残りは `pending` でバックグラウンド処理の区切りが作る）。値は全体の描画にかけたものと同じ。ストアにない
 /// チャンクは 404。
 #[test]
 fn output_tiles_match_the_whole_render() {
@@ -97,7 +97,7 @@ fn output_tiles_match_the_whole_render() {
     );
     let mut g = Graph::new_single();
     g.push_linear("audio.gain", 1, gain, 1).unwrap();
-    // 4 チャンクを頼む：この頼みでは 2 チャンクまで
+    // 4 チャンクを要求する：この要求では 2 チャンクまで
     let want_spans = [(10 * C + 5, 14 * C - 1)];
     let out = env.step(
         &s,
@@ -109,12 +109,12 @@ fn output_tiles_match_the_whole_render() {
     let port = &info.spec[0];
     assert_eq!(port.ready, vec![(10, 12)]);
     assert!(port.pending);
-    assert!(info.work, "残りは裏の仕事で");
+    assert!(info.work, "残りはバックグラウンド処理で");
     assert_eq!(
         port.bands as usize,
         SpecParams::for_rate(8_000).unwrap().bands().len()
     );
-    // 裏の仕事で残りを作る
+    // バックグラウンド処理で残りを作る
     script(&env, &s, 10);
     let out = env.step(
         &s,
@@ -155,8 +155,8 @@ fn output_tiles_match_the_whole_render() {
     );
 }
 
-/// A29：操作中（ドラッグの途中）は、前の頼みから鍵が変わったポート（手ごとに変わる後）を作らない。鍵が変わらなければ作る。
-/// 選べないチャンネル（モノラルの M）は応えに出さない。
+/// A29：操作中（ドラッグの途中）は、前の要求からキーが変わったポート（編集操作ごとに変わる後）を作らない。キーが変わらなければ作る。
+/// 選べないチャンネル（モノラルの M）は応答に出さない。
 #[test]
 fn interacting_does_not_build_changed_ports() {
     let env = Env::new();
@@ -167,7 +167,7 @@ fn interacting_does_not_build_changed_ports() {
         .open_with(id, vp(&view, &[], SpecChannel::Sum, false, false))
         .session
         .clone();
-    // 操作中の手で鍵が変わる：作らない
+    // 操作中の編集操作でキーが変わる：作らない
     let out = env.step(
         &s,
         vec![add(0, "audio.gain", json!({ "db": -1.0 }))],
@@ -176,7 +176,7 @@ fn interacting_does_not_build_changed_ports() {
     let port = &shown_audio(&out.view).spec[0];
     assert!(port.ready.is_empty());
     assert!(port.pending);
-    // 操作中でも鍵が前の頼みと同じなら作る
+    // 操作中でもキーが前の要求と同じなら作る
     let out = env.step(
         &s,
         Vec::new(),
@@ -193,7 +193,7 @@ fn interacting_does_not_build_changed_ports() {
     assert!(shown_audio(&out.view).spec.is_empty());
 }
 
-/// A33 の直し（M17 段 8）：同じポートの L と R を別の頼みにしても、操作中に鍵が変わればどちらも作らない（前の頼みとの比べは
+/// A33 の修正（M17 段 8）：同じポートの L と R を別の要求にしても、操作中にキーが変わればどちらも作らない（前の要求との比べは
 /// チャンネルごと）。
 #[test]
 fn interacting_checks_each_channel() {
@@ -226,15 +226,15 @@ fn interacting_checks_each_channel() {
     for p in &info.spec {
         assert!(p.ready.is_empty() && p.pending, "{:?}", p.channel);
     }
-    // 鍵が前の頼みと同じなら、操作中でもどちらも作る
+    // キーが前の要求と同じなら、操作中でもどちらも作る
     let out = env.step(&s, Vec::new(), &both(true));
     for p in &shown_audio(&out.view).spec {
         assert_eq!(p.ready, vec![(0, 1)], "{:?}", p.channel);
     }
 }
 
-/// A30：部分の作り直し：出力の後ろだけを変える手（尾のフェードの長さ）では、変わった区間 ±(4N − hop) に掛からないチャンクの
-/// タイルを前の鍵から写す（作り直さずに同じ値。操作中でも出す）。全体を変える手（gain）では写さない。
+/// A30：部分の作り直し：出力の後ろだけを変える編集操作（末尾のフェードの長さ）では、変わった区間 ±(4N − hop) に掛からないチャンクの
+/// タイルを前のキーからコピーする（作り直さずに同じ値。操作中でも出す）。全体を変える編集操作（gain）ではコピーしない。
 #[test]
 fn unchanged_chunks_are_copied_to_the_new_key() {
     let env = Env::new();
@@ -255,7 +255,7 @@ fn unchanged_chunks_are_copied_to_the_new_key() {
         ],
         &vp(&view, &[], SpecChannel::Sum, false, false),
     );
-    // 20〜21 と、尾の手前の 137（フェードを 2C にすると変わる 138C の手前の 4N − hop に掛かる）
+    // 20〜21 と、末尾の手前の 137（フェードを 2C にすると変わる 138C の手前の 4N − hop に掛かる）
     let spans = [(20 * C, 22 * C), (137 * C, 138 * C)];
     let mut before = None;
     for _ in 0..4 {
@@ -272,7 +272,7 @@ fn unchanged_chunks_are_copied_to_the_new_key() {
     }
     let before = before.expect("作り終える");
     assert_eq!(before.ready, vec![(20, 22), (137, 138)]);
-    // 尾のフェードを 2 チャンクに：鍵は変わるが、20〜21 のチャンクは写す
+    // 末尾のフェードを 2 チャンクに：キーは変わるが、20〜21 のチャンクはコピーする
     let out = env.step(
         &s,
         vec![set(2, fade(2 * C))],
@@ -283,10 +283,10 @@ fn unchanged_chunks_are_copied_to_the_new_key() {
     assert_eq!(
         after.ready,
         vec![(20, 22)],
-        "操作中でも写したものは出す。変わった区間 ±(4N − hop) に掛かる 137 は写さない"
+        "操作中でもコピーしたものは出す。変わった区間 ±(4N − hop) に掛かる 137 はコピーしない"
     );
     assert!(after.pending);
-    // 写した値は、新しい文書を全体で描いたものと同じ（変わった区間 ±(4N − hop) の外なので）
+    // コピーした値は、新しい文書を全体で描いたものと同じ（変わった区間 ±(4N − hop) の外なので）
     let mut g = Graph::new_single();
     g.push_linear("audio.gain", 1, json!({ "db": -1.0 }), 1)
         .unwrap();
@@ -297,7 +297,7 @@ fn unchanged_chunks_are_copied_to_the_new_key() {
         assert_eq!(tile, served(&env, &s, &before.key, SpecChannel::Sum, c));
         assert_eq!(tile.unwrap(), want[(c - 20) as usize]);
     }
-    // 鍵が変わらない次の頼みでは 137 を作り直し、新しい文書の値になる
+    // キーが変わらない次の要求では 137 を作り直し、新しい文書の値になる
     let out = env.step(
         &s,
         Vec::new(),
@@ -312,7 +312,7 @@ fn unchanged_chunks_are_copied_to_the_new_key() {
         served(&env, &s, &after.key, SpecChannel::Sum, 137).unwrap(),
         want[0]
     );
-    // 全体を変える手：写さない（操作中なので作りもしない）
+    // 全体を変える編集操作：コピーしない（操作中なので作りもしない）
     let out = env.step(
         &s,
         vec![set(1, json!({ "db": -6.0 }))],
@@ -423,7 +423,7 @@ fn want_average(
 }
 
 /// A31：区間の平均（求めるチャンクが少ない）はその場で返し、値は全体の描画から求めたものと同じ。すっぽり入るチャンクは要約を
-/// 覚え（タイルも置く）、選び直すと端のチャンクだけを求めて同じ式の値。空の区間はフレーム 0。表示の情報に最後の頼みの状態。
+/// キャッシュし（タイルも置く）、選び直すと端のチャンクだけを求めて同じ式の値。空の区間はフレーム 0。表示の情報に最後の要求の状態。
 #[test]
 fn averages_match_the_whole_render() {
     let env = Env::new();
@@ -452,7 +452,7 @@ fn averages_match_the_whole_render() {
     assert_eq!(st.len(), 1);
     assert_eq!(st[0].phase, SpecAveragePhase::Ready);
     assert_eq!(st[0].request, avg_req(SpecChannel::Side, a, b));
-    // 平均の道はタイルを置かない（見えている所のタイルを追い出さない。要約だけを覚える）
+    // 平均の経路はタイルを置かない（見えている部分のタイルを追い出さない。要約だけを保持する）
     assert!(served(&env, &s, &st[0].key, SpecChannel::Side, 11).is_none());
     // 選び直す：端だけ（すっぽり入る 11 は要約から）
     pace(&env, &s, std::time::Duration::ZERO);
@@ -467,7 +467,7 @@ fn averages_match_the_whole_render() {
         panic!("空");
     };
     assert_eq!(e.frames, 0);
-    // 選べないチャンネル・連鎖にないノード・文書の出力の入力側は断る
+    // 選べないチャンネル・連鎖にないノード・文書の出力の入力側は拒否する
     assert!(spec_average(&env.env(), &s, &avg_req(SpecChannel::Index(2), 0, 9)).is_err());
     let mut node = avg_req(SpecChannel::Sum, 0, 9);
     node.node = Some(kura_engine::doc::NodeId(9));
@@ -477,8 +477,8 @@ fn averages_match_the_whole_render() {
     assert!(spec_average(&env.env(), &s, &input).is_err());
 }
 
-/// A32：求めるチャンクが多い区間は予約して `measuring` を返し、裏の仕事の区切りで進めて（表示の情報の `work`）、終えると
-/// 表示の情報の状態が `ready` になり、頼み直すと値が返る（全体の描画から求めたものと同じ）。出力が変わると予約を捨てる。
+/// A32：求めるチャンクが多い区間は予約して `measuring` を返し、バックグラウンド処理の区切りで進めて（表示の情報の `work`）、終えると
+/// 表示の情報の状態が `ready` になり、再要求すると値が返る（全体の描画から求めたものと同じ）。出力が変わると予約を捨てる。
 #[test]
 fn long_averages_run_in_the_background() {
     let env = Env::new();
@@ -523,13 +523,13 @@ fn long_averages_run_in_the_background() {
     }
     assert!(rounds >= 2, "区切りごとに進む（{rounds}）");
     let SpecAverageState::Ready(v) = avg(&env, &s, &req) else {
-        panic!("覚えた値");
+        panic!("保持した値");
     };
     assert_eq!(
         v,
         want_average(&bytes, &Graph::new_single(), SpecChannel::Index(0), a, b)
     );
-    // 要約があれば端だけなのでその場で（同じ区間の覚えた値と同じ式）
+    // 要約があれば端だけなのでその場で（同じ区間の保持した値と同じ式）
     pace(&env, &s, std::time::Duration::from_secs(3600));
     let inner = avg_req(SpecChannel::Index(0), 3 * C, 90 * C + 7);
     let SpecAverageState::Ready(v) = avg(&env, &s, &inner) else {
@@ -545,7 +545,7 @@ fn long_averages_run_in_the_background() {
             90 * C + 7
         )
     );
-    // 予約したあとで出力が変わる：裏の仕事の区切りで捨てる
+    // 予約したあとで出力が変わる：バックグラウンド処理の区切りで捨てる
     let req2 = avg_req(SpecChannel::Sum, 3 * C, 90 * C);
     pace(&env, &s, std::time::Duration::from_secs(3600));
     assert!(matches!(
@@ -562,7 +562,7 @@ fn long_averages_run_in_the_background() {
     assert_eq!(info.spec_average[0].phase, SpecAveragePhase::Idle);
 }
 
-/// ノードのポートの頼み（区間は出力のフレーム）。
+/// ノードのポートの要求（区間は出力のフレーム）。
 fn port_req(node: u32, side: SpecSide, chan: SpecChannel, spans: &[(u64, u64)]) -> SpecRequest {
     SpecRequest {
         node: Some(kura_engine::doc::NodeId(node)),
@@ -587,9 +587,9 @@ fn vp_ports(
     })
 }
 
-/// A33：ノードの入力・出力（前と後）のタイル：区間は出力のフレームで頼み、下流の時間の写し（trim）でポートのフレームに写す
-/// （応えに写しの区分）。値はそのノードまでの文書を全体で描いたものと同じ。操作中は前（入力）だけを作り、後（出力）は作らない。
-/// 連鎖にないノードは応えに出さない。
+/// A33：ノードの入力・出力（前と後）のタイル：区間は出力のフレームで要求し、下流の時間の写像（trim）でポートのフレームに写像する
+/// （応答に写像の区分）。値はそのノードまでの文書を全体で描いたものと同じ。操作中は前（入力）だけを作り、後（出力）は作らない。
+/// 連鎖にないノードは応答に出さない。
 #[test]
 fn node_ports_follow_the_time_map() {
     let env = Env::new();
@@ -658,7 +658,7 @@ fn node_ports_follow_the_time_map() {
             gained[i]
         );
     }
-    // 操作中に gain を動かす手：鍵の変わらない前（入力）は作り、鍵の変わった後（出力）は作らない
+    // 操作中に gain を動かす編集操作：キーの変わらない前（入力）は作り、キーの変わった後（出力）は作らない
     let far = [(50 * C, 50 * C + 10)];
     let reqs = vec![
         port_req(1, SpecSide::Input, SpecChannel::Index(0), &far),
@@ -686,7 +686,7 @@ fn node_ports_follow_the_time_map() {
     assert!(shown_audio(&out.view).spec.is_empty());
 }
 
-/// A34：ノードの入力の区間の平均：出力の区間をポートに写して求め、値はそのノードまでの文書の全体の描画から求めたものと同じ。
+/// A34：ノードの入力の区間の平均：出力の区間をポートに写像して求め、値はそのノードまでの文書の全体の描画から求めたものと同じ。
 #[test]
 fn node_port_averages_follow_the_time_map() {
     let env = Env::new();
@@ -720,7 +720,7 @@ fn node_port_averages_follow_the_time_map() {
         v,
         want_average(&bytes, &g, SpecChannel::Mid, 5 * C + 3, 6 * C + 900)
     );
-    // trim の入力（元）：元のフレームに写す
+    // trim の入力（元）：元のフレームに写像する
     pace(&env, &s, std::time::Duration::ZERO);
     req.node = Some(kura_engine::doc::NodeId(1));
     let r = avg(&env, &s, &req);
@@ -767,8 +767,8 @@ fn short_audio_reads_the_shown_value() {
     }
 }
 
-/// A36：1 つのポートの 1 回の頼みは、置き場に収まる数（`max_chunks`）まで頼みの順で切る（作ったタイルが同じ頼みのほかの
-/// タイルに追い出されない）。`pending` は置き場と照らして決める。
+/// A36：1 つのポートの 1 回の要求は、ストアに収まる数（`max_chunks`）まで要求の順で切る（作ったタイルが同じ要求のほかの
+/// タイルに追い出されない）。`pending` はストアと照合して決める。
 #[test]
 fn requests_are_capped_to_the_store() {
     let env = Env::new();
@@ -799,7 +799,7 @@ fn requests_are_capped_to_the_store() {
     let port = port.expect("作り終える");
     assert_eq!(port.max_chunks, cap);
     assert_eq!(port.ready, vec![(5, 5 + cap)]);
-    // 置き場から追い出されていない
+    // ストアから追い出されていない
     for c in 5..5 + cap {
         assert!(
             served(&env, &s, &port.key, SpecChannel::Sum, c).is_some(),
@@ -808,7 +808,7 @@ fn requests_are_capped_to_the_store() {
     }
 }
 
-/// A37：下流に resample があるノードのポート：出力のフレームをレートの比でポートのフレームに写し（区分の in_rate・out_rate）、
+/// A37：下流に resample があるノードのポート：出力のフレームをレートの比でポートのフレームに写像し（区分の in_rate・out_rate）、
 /// 値はそのノードまでの文書を全体で描いたものと同じ。
 #[test]
 fn node_ports_follow_a_resample() {

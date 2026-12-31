@@ -30,11 +30,11 @@ pub enum ToolLine {
     },
     /// できたファイル。
     File(PathBuf),
-    /// 取得済みとして飛ばしたファイル（gallery-dl）。
+    /// 取得済みとしてスキップしたファイル（gallery-dl）。
     Skip(PathBuf),
 }
 
-/// `KURA` の行なら読む。yt-dlp の「取得済みの記録にある」行は飛ばしたものとして読む。
+/// `KURA` の行なら読む。yt-dlp の「取得済みの記録にある」行はスキップしたものとして読む。
 /// それ以外（ツールの普段の出力）は None。
 pub fn parse_line(line: &str) -> Option<ToolLine> {
     let line = line.trim_end_matches(['\r', '\n']);
@@ -131,7 +131,7 @@ pub struct Progress {
     pub title: Option<String>,
     /// できたファイルの数。
     pub files: u64,
-    /// 取得済みとして飛ばしたファイルの数。
+    /// 取得済みとしてスキップしたファイルの数。
     pub skipped: u64,
     // yt-dlp
     index: u64,

@@ -1,17 +1,17 @@
 //! 試聴だけの重ね（M17 段 6。docs/editing.md §18.7）：一時的に外して聞く音（試聴の計画）。
 //!
-//! - **試聴の計画**：頭の文書（仮の値を含む）の写しで、頼まれたノードを外した計画（[`compile_without`]）。文書・rev・取り消しの
-//!   列は変えない。(rev, ノード) で覚える。外したノードの指紋は入力 0 の指紋なので、外したノードの引数を変えても試聴の出力の
+//! - **試聴の計画**：ヘッドの文書（仮の値を含む）のコピーで、要求されたノードを外した計画（[`compile_without`]）。文書・rev・取り消しの
+//!   列は変えない。(rev, ノード) で保持する。外したノードの指紋は入力 0 の指紋なので、外したノードの引数を変えても試聴の出力の
 //!   指紋（`auditionId`）は変わらない。
-//! - **描く**：表示を描いたあと、試聴の計画で、短い音声は全体・長い音声は頼まれた区間（[`AuditionRequest::spans`]。再生の
-//!   先読み）を、試聴用の前回の表示を土台に描き、id で引ける置き場に公開する（`/edit/{s}/audition/{id}/pcm/{a}-{b}`）。
-//!   計画が要る解析の結果はキャッシュに外の解析として握る（表示の描画に追い出されて解き直さない）。
-//! - **流し解き**：試聴の計画に重い流し解き（推定が [`SYNC_SOLVE_NS`] を超えるか、長い音声）が要るときは、裏の仕事の区切りで
-//!   表示より先に進める（聞こえる音を先に替える）。試聴の握る計画は持たない：解き終えるまでは `auditionId` を表示の
+//! - **描く**：表示を描いたあと、試聴の計画で、短い音声は全体・長い音声は要求された区間（[`AuditionRequest::spans`]。再生の
+//!   先読み）を、試聴用の前回の表示を土台に描き、id で引けるストアに公開する（`/edit/{s}/audition/{id}/pcm/{a}-{b}`）。
+//!   計画が要る解析の結果はキャッシュに外の解析として保持する（表示の描画に追い出されて解き直さない）。
+//! - **ストリーミング求解**：試聴の計画に重いストリーミング求解（推定が [`SYNC_SOLVE_NS`] を超えるか、長い音声）が要るときは、バックグラウンド処理の区切りで
+//!   表示より先に進める（聞こえる音を先に替える）。試聴の保持用の計画は持たない：解き終えるまでは `auditionId` を表示の
 //!   `samplesId` にして、外していない音を鳴らす（[`AuditionPhase::Solving`]）。
 //! - 文書にないノード・外すと出力の形（レート・チャンネル数・長さ）が変わるノード・外すと計画を作れない文書は外せない
 //!   （[`AuditionPhase::Unavailable`]）。もう外してあるノードは表示と同じ音。
-//! - 頼みに試聴がなくなったら、試聴の状態（計画・流し解き・握った結果・公開した値）を片付ける。
+//! - 要求に試聴がなくなったら、試聴の状態（計画・ストリーミング求解・保持した結果・公開した値）を片付ける。
 
 use kura_engine::analysis::AnyOutput;
 use kura_engine::doc::NodeId;
@@ -31,7 +31,7 @@ use super::slice::{Limit, Pace, WorkProgress};
 use super::solve::{Advanced, SYNC_SOLVE_NS, SolveRun, restore_finished};
 use super::{AudioViewInfo, audio_shape, is_short, samples_id, valid_runs, view_area};
 
-/// 試聴の頼み（表示の頼みに添える）。
+/// 試聴の要求（表示の要求に添える）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditionRequest {
     /// 外すノード。
@@ -43,9 +43,9 @@ pub struct AuditionRequest {
 /// 試聴の様子。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AuditionPhase {
-    /// 外した音を配れる（`auditionId` の置き場から取る）。
+    /// 外した音を配れる（`auditionId` のストアから取る）。
     Ready,
-    /// 外した音の流し解きを裏で進めている（進み 0〜1）。その間の `auditionId` は表示の `samplesId`（外していない音）。
+    /// 外した音のストリーミング求解をバックグラウンドで進めている（進み 0〜1）。その間の `auditionId` は表示の `samplesId`（外していない音）。
     Solving(f64),
     /// 外せない（文書にないノード・外すと出力の形が変わる・計画を作れない）。`auditionId` は表示の `samplesId`。
     Unavailable,
@@ -57,10 +57,10 @@ pub struct AuditionInfo {
     /// 外すノード。
     pub node: NodeId,
     pub phase: AuditionPhase,
-    /// 試聴の値の有効な区間（`/edit/{s}/audition/{auditionId}/pcm` で取れる所。チャンクに揃う。外したノードがもう外して
+    /// 試聴の値の有効な区間（`/edit/{s}/audition/{auditionId}/pcm` で取れる箇所。チャンクに揃う。外したノードがもう外して
     /// あるときは表示の `valid`）。
     pub valid: Vec<(u64, u64)>,
-    /// 外して聞く音のラウドネス（`edit_measure` の `audition` で計ったもの。`auditionId` で覚える。計っていなければ
+    /// 外して聞く音のラウドネス（`edit_measure` の `audition` で計測したもの。`auditionId` で保持する。計測していなければ
     /// `Idle`。もう外してあるノードは出力のもの）。
     pub loudness: LoudnessState,
 }
@@ -83,22 +83,22 @@ pub(crate) struct AuditionState {
     pub(crate) built: Option<(u64, NodeId, Built)>,
     /// 試聴の前回の表示（`render_view` の土台。表示の `st.view` とは分ける）。
     pub(crate) view: Option<View>,
-    /// 裏で進める試聴の計画の流し解き。
+    /// バックグラウンドで進める試聴の計画のストリーミング求解。
     pub(crate) solve: Option<SolveRun>,
-    /// 誤りが続いて捨てた流し解きの要る鍵の列（その間は錠の中で解く）。
+    /// エラーが続いて捨てたストリーミング求解の要るキーの列（その間はロックの中で解く）。
     pub(crate) solve_failed: Option<Vec<Fingerprint>>,
-    /// 試聴の計画が要る解析の結果（キャッシュに外の解析として握る。キャッシュを空にしたあとも入れ直す）。
+    /// 試聴の計画が要る解析の結果（キャッシュに外の解析として保持する。キャッシュを空にしたあとも入れ直す）。
     pub(crate) tables: Vec<(Fingerprint, AnyOutput, u64)>,
 }
 
 impl AuditionState {
-    /// 流し解きの進み（なければ 0）。
+    /// ストリーミング求解の進み（なければ 0）。
     fn progress(&self) -> f64 {
         self.solve.as_ref().map_or(0.0, SolveRun::progress)
     }
 }
 
-/// この頼みで試聴をどう扱うか（[`Editor::prepare_audition`] が決める）。
+/// この要求で試聴をどう扱うか（[`Editor::prepare_audition`] が決める）。
 pub(crate) enum Prep {
     /// 表示と同じ音（もう外してある）。
     Same(NodeId),
@@ -106,16 +106,16 @@ pub(crate) enum Prep {
     Unavailable(NodeId),
     /// 外した計画で描く（要る結果がそろっている・境の内）。
     Now(NodeId, Plan),
-    /// 外した計画の流し解きを裏で進める（解き終えるまで外していない音）。
+    /// 外した計画のストリーミング求解をバックグラウンドで進める（解き終えるまで外していない音）。
     Background(NodeId, Plan),
 }
 
-/// 試聴を描いている途中で取って代わられた・閉じた（外すノード。表示はもう公開したので、呼び手は閉じたなら Canceled、
+/// 試聴を描いている途中で取って代わられた・閉じた（外すノード。表示はもう公開したので、呼び出し側は閉じたなら Canceled、
 /// ほかは試聴を用意している途中として表示を返す）。
 pub(crate) struct Interrupted(pub(crate) NodeId);
 
 impl Editor {
-    /// 頼みに合わせて試聴の計画を用意し、描き方を決める（頼みに試聴がなければ片付けて None）。
+    /// 要求に合わせて試聴の計画を用意し、描き方を決める（要求に試聴がなければ片付けて None）。
     pub(in crate::edit::editor) fn prepare_audition(
         &self,
         st: &mut State,
@@ -144,7 +144,7 @@ impl Editor {
                         .as_ref()
                         .is_some_and(|(_, n, _)| *n != node)
                     {
-                        // 外すノードが替わった：土台の表示と流し解きを捨てる
+                        // 外すノードが替わった：土台の表示とストリーミング求解を捨てる
                         a.audition.view = None;
                         a.audition.solve = None;
                         a.audition.solve_failed = None;
@@ -202,7 +202,7 @@ impl Editor {
         }
     }
 
-    /// 試聴の計画を今描くか、流し解きを裏で進めるか（表示の `solve_gate` と同じ境。握る計画がなくても裏にする）。
+    /// 試聴の計画を今描くか、ストリーミング求解をバックグラウンドで進めるか（表示の `solve_gate` と同じ境。保持用の計画がなくてもバックグラウンドにする）。
     fn audition_gate(&self, st: &mut State, node: NodeId, plan: Plan, full: &Shape) -> Prep {
         let missing = match self
             .runtime
@@ -210,7 +210,7 @@ impl Editor {
         {
             Ok(m) => m,
             Err(err) => {
-                // 誤りは描画で知らせる
+                // エラーは描画で通知する
                 tracing::debug!(%err, "試聴の計画の要る解析を求められません");
                 self.drop_audition_solve(st);
                 return Prep::Now(node, plan);
@@ -261,7 +261,7 @@ impl Editor {
         Prep::Background(node, plan)
     }
 
-    /// 試聴の流し解きを、表示より先に区切り `limit` だけ進める（解き終えたら今描く。誤りが続いたら錠の中で解く）。
+    /// 試聴のストリーミング求解を、表示より先に区切り `limit` だけ進める（解き終えたら今描く。エラーが続いたらロックの中で解く）。
     pub(in crate::edit::editor) fn advance_audition(
         &self,
         st: &mut State,
@@ -284,7 +284,9 @@ impl Editor {
                 *prep = Some(Prep::Now(node, plan));
             }
             Ok(Advanced::Failed) => {
-                tracing::warn!("試聴の流し解きの誤りが続いたので、錠の中で解きます");
+                tracing::warn!(
+                    "試聴のストリーミング求解のエラーが続いたので、ロックの中で解きます"
+                );
                 if let Some(a) = st.audio.as_mut() {
                     a.audition.solve_failed = Some(run.needed);
                 }
@@ -387,8 +389,8 @@ impl Editor {
                 self.runtime
                     .admit_preview(&plan, spec, &st.inputs, &mut st.cache, &mut st.lease)
             {
-                // 予算が空いていない：次の裏の仕事の頼みで描き直す（それまで外していない音）。裏の仕事の頼みなら進まなかった
-                // 印を立てる（フロントは連鎖をやめて待つ。0 ms で頼み続けない）
+                // 予算が空いていない：次のバックグラウンドの要求で描き直す（それまで外していない音）。バックグラウンドの要求なら進まなかった
+                // フラグを立てる（フロントは連鎖をやめて待つ。0 ms で要求し続けない）
                 tracing::debug!(%err, "試聴の描画の確保が空いていないので、あとにします");
                 settle(st);
                 info.audition = Some(AuditionInfo {
@@ -436,10 +438,10 @@ impl Editor {
                 a.audition.view = Some(vr.view);
             }
         }
-        // 試聴の計画が要る解析を握る（描く区間がない間も：止まっている長い音声で、解いた表が表示の描画に追い出されて再生を
+        // 試聴の計画が要る解析を保持する（描く区間がない間も：止まっている長い音声で、解いた表が表示の描画に追い出されて再生を
         // 始めたときに解き直さない）
         self.pin_audition(st, &plan);
-        // 外して聞く音が替わった（操作中でない確定の表示）：前の外して聞く音の計りかけを捨てる。表示の work には計りかけも数える
+        // 外して聞く音が替わった（操作中でない確定の表示）：前の外して聞く音の途中の計測を捨てる。表示の work には途中の計測も数える
         let settled = !avp.interacting && !st.session.is_provisional();
         let loudness = match st.audio.as_mut() {
             Some(a) => {
@@ -479,7 +481,7 @@ impl Editor {
         }
     }
 
-    /// 試聴の計画が要る解析の結果を握る（外の解析としてキャッシュに入れる。要らなくなったものは、表示が握っていなければ
+    /// 試聴の計画が要る解析の結果を保持する（外の解析としてキャッシュに入れる。要らなくなったものは、表示が保持していなければ
     /// ふつうの項目に戻す）。
     fn pin_audition(&self, st: &mut State, plan: &Plan) {
         let needed = match self
@@ -488,7 +490,7 @@ impl Editor {
         {
             Ok(m) => m.needed,
             Err(err) => {
-                tracing::debug!(%err, "試聴の握る解析を求められません");
+                tracing::debug!(%err, "試聴の保持する解析を求められません");
                 Vec::new()
             }
         };
@@ -508,7 +510,7 @@ impl Editor {
         settle(st);
     }
 
-    /// 試聴が握っていた結果のうち、今の試聴・表示の握る計画が握っていないものを、ふつうの項目に戻す。
+    /// 試聴が保持していた結果のうち、今の試聴・表示の保持用の計画が保持していないものを、ふつうの項目に戻す。
     fn release_audition_tables(&self, st: &mut State, old: Vec<(Fingerprint, AnyOutput, u64)>) {
         for (k, _, _) in old {
             let kept = st.audio.as_ref().is_some_and(|a| {
@@ -523,14 +525,14 @@ impl Editor {
         }
     }
 
-    /// 試聴の流し解きを捨てる。
+    /// 試聴のストリーミング求解を捨てる。
     fn drop_audition_solve(&self, st: &mut State) {
         if let Some(a) = st.audio.as_mut() {
             a.audition.solve = None;
         }
     }
 
-    /// 試聴の流し解き・握った結果・土台の表示・公開した値・外して聞く音の計りかけを捨てる（外せない・もう外してあるとき・
+    /// 試聴のストリーミング求解・保持した結果・土台の表示・公開した値・外して聞く音の途中の計測を捨てる（外せない・もう外してあるとき・
     /// やめたとき）。
     fn drop_audition_work(&self, st: &mut State) {
         let old = st
@@ -547,7 +549,7 @@ impl Editor {
         self.clear_audition();
     }
 
-    /// 頼みに試聴がなくなった：試聴の状態と公開した値を片付ける。
+    /// 要求に試聴がなくなった：試聴の状態と公開した値を片付ける。
     fn end_audition(&self, st: &mut State) {
         let active = st
             .audio
@@ -563,7 +565,7 @@ impl Editor {
         settle(st);
     }
 
-    /// キャッシュを空にしたあと（保存の駐車）、試聴が握っている結果を入れ直す。
+    /// キャッシュを空にしたあと（保存の待機）、試聴が保持している結果を入れ直す。
     pub(in crate::edit::editor) fn rehold_audition(&self, st: &mut State) {
         let tables: Vec<_> = st
             .audio

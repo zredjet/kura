@@ -1,8 +1,8 @@
-//! 文書（docs/editing.md §4）。元に当てる操作のノードの並び。
+//! 文書（docs/editing.md §4）。元に適用する操作のノードの並び。
 //!
 //! - ノードは位相順に並べ、入力は前のノードか文書の入力だけを指せる（循環しない）。
 //! - 文書は常に「元」に対する累積で持つ（§4.2）。
-//! - 保存は JSON。種（u64）は JS で精度が落ちないよう 10 進の文字列にする。
+//! - 保存は JSON。シード（u64）は JS で精度が落ちないよう 10 進の文字列にする。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,19 +11,19 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::digest::{Digest, hash_canonical};
 use crate::error::{EngineError, Issue, IssueCode, Issues};
 
-/// 今の文書のスキーマの版。文書の型（項目）を変えたときに上げ、`SCHEMA_STEPS` に移行を 1 つ足す（§8.4）。
-/// 文書の型は知らない項目を受け付けないので、新しい版の文書を古い版の Kura が黙って別の意味で読むことはない。
-/// - 2：`rules`（全体の規則の版）を足した。1 の文書は `rules: 1` として読む。
+/// 今の文書のスキーマのバージョン。文書の型（項目）を変えたときに上げ、`SCHEMA_STEPS` に移行を 1 つ足す（§8.4）。
+/// 文書の型は知らない項目を受け付けないので、新しいバージョンの文書を古いバージョンの Kura が通知なしに別の意味で読むことはない。
+/// - 2：`rules`（全体の規則のバージョン）を足した。1 の文書は `rules: 1` として読む。
 /// - 3：出力の量子化（`OutputSpec.quantize`。整数への丸めとディザ）を足した。2 の文書は量子化なしとして読む。
 /// - 4：作業の色空間（`Graph.working_color_space`）を足した。3 の文書は無変換（`None`）として読む（M20 段 6）。
 /// - 5：ノードの非描画メタデータ（`Node.meta`）を足した。4 の文書は `meta: None` として読む（M22 段 1）。
 /// - 6：`LayerRole::{Text, Shape}`（`"text"`・`"shape"`）を足した。5 の文書は形を変えずそのまま読む（M25 段 4）。
 pub const SCHEMA: u32 = 6;
 
-/// 出力の量子化の今の約束の版（`Quantize.v`。式は `audio::quantize`。変えるなら上げ、旧版の式を残す）。
+/// 出力の量子化の今の規約のバージョン（`Quantize.v`。式は `audio::quantize`。変えるなら上げ、旧バージョンの式を残す）。
 pub const QUANTIZE_VERSION: u16 = 1;
 
-/// 今の全体の規則の版（メタデータの写し方・丸め・量子化など、どの操作にも効く約束。§8.4）。
+/// 今の全体の規則のバージョン（メタデータの写像方法・丸め・量子化など、どの操作にも効く規約。§8.4）。
 /// 全体の規則を変えたら上げ、古い規則の実装も残す（`render` が文書の `rules` で選ぶ）。
 /// スキーマの移行は文書の形だけを移し、この値は変えない（古い文書は古い規則で作り直す）。
 pub const RULES: u32 = 1;
@@ -53,7 +53,7 @@ pub struct OutputId(pub u16);
 pub enum InputRole {
     /// 編集・一括の対象。アイテムの元に結び付く。
     Primary,
-    /// 中身を固定した素材（透かし・パレットの元など）。
+    /// 内容を固定した素材（透かし・パレットの元など）。
     Fixed { hash: Digest },
     /// 一括の選択全体（N → 1 の結合）。
     Selection,
@@ -111,7 +111,7 @@ pub struct InputSlot {
 pub enum PortRef {
     /// 文書の入力。
     Input { id: InputId },
-    /// 前のノードの出力（出力の口は 1 つ。複数の結果は値の中の数で表す）。
+    /// 前のノードの出力（出力の API は 1 つ。複数の結果は値の中の数で表す）。
     Node { id: NodeId },
 }
 
@@ -232,14 +232,14 @@ pub struct Node {
     pub id: NodeId,
     /// 操作の名前（例 `image.crop`）。
     pub op: String,
-    /// 作ったときの操作の版。勝手に上げない。
+    /// 作ったときの操作のバージョン。勝手に上げない。
     pub v: u16,
-    /// 引数（その版の型で読む）。
+    /// 引数（そのバージョンの型で読む）。
     #[serde(default)]
     #[cfg_attr(feature = "specta", specta(type = crate::specta_types::JsonValue))]
     pub params: serde_json::Value,
     pub inputs: Vec<PortRef>,
-    /// 乱数を使う操作の種。作るときに決め、移行しても変えない。
+    /// 乱数を使う操作のシード。作るときに決め、移行しても変えない。
     #[serde(default, with = "u64_text")]
     #[cfg_attr(feature = "specta", specta(type = String))]
     pub seed: u64,
@@ -297,12 +297,12 @@ pub enum Dither {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Quantize {
-    /// 約束の版（`QUANTIZE_VERSION`。知らない版は計画を作るときに断る）。
+    /// 規約のバージョン（`QUANTIZE_VERSION`。未対応のバージョンは計画を作るときに拒否する）。
     pub v: u16,
     /// ビット数（8・16・24）。
     pub bits: u16,
     pub dither: Dither,
-    /// ディザの乱数の種（作るときに決め、変えない）。
+    /// ディザの乱数のシード（作るときに決め、変えない）。
     #[serde(with = "u64_text")]
     #[cfg_attr(feature = "specta", specta(type = String))]
     pub seed: u64,
@@ -336,7 +336,7 @@ pub enum WorkingColorSpace {
 }
 
 /// 文書のユーザーノードが使える ID の上限（排他：`node.id.0 < MAX_USER_NODE_ID`、`next_id <= MAX_USER_NODE_ID`）。
-/// `MAX_USER_NODE_ID..=u32::MAX`（末尾 65,536 個＋境界 1 個）はプレビューの段の合成継ぎ目ノード（`Downscale`）用に予約し、
+/// `MAX_USER_NODE_ID..=u32::MAX`（末尾 65,536 個＋境界 1 個）はプレビューのレベルの合成継ぎ目ノード（`Downscale`）用に予約し、
 /// 外部 JSON が大きい `next_id` を持っていても合成ノード ID と衝突しないことを構造的に保証する（M20 段 3。ADR-260）。
 pub const MAX_USER_NODE_ID: u32 = u32::MAX - 0x10000;
 
@@ -346,7 +346,7 @@ pub const MAX_USER_NODE_ID: u32 = u32::MAX - 0x10000;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Graph {
     pub schema: u32,
-    /// この文書を作ったときの全体の規則の版。
+    /// この文書を作ったときの全体の規則のバージョン。
     pub rules: u32,
     pub inputs: Vec<InputSlot>,
     pub nodes: Vec<Node>,
@@ -420,14 +420,17 @@ impl Graph {
         Ok(id)
     }
 
-    /// 形の正しさ（ID の重複、前にないものの参照、出力の参照、next_id）を確かめる。
+    /// 形の正しさ（ID の重複、前にないものの参照、出力の参照、next_id）を確認する。
     pub fn check_structure(&self, max_nodes: u64) -> Issues {
         let mut issues = Issues::none();
         let bad = |msg: String| Issue::error(IssueCode::BadGraph, msg);
         if self.rules == 0 || self.rules > RULES {
             issues.push(Issue::error(
                 IssueCode::SchemaTooNew,
-                format!("この版の Kura が知らない規則の版です（{}）", self.rules),
+                format!(
+                    "このバージョンの Kura が対応していない規則のバージョンです（{}）",
+                    self.rules
+                ),
             ));
             return issues;
         }
@@ -449,7 +452,7 @@ impl Graph {
         if input_ids.windows(2).any(|w| w[0] == w[1]) {
             issues.push(bad("入力の ID が重複しています".into()));
         }
-        // 前のノードの ID（木で引く。1 万ノードの文書で線形に探すと、レシピの結び付けの compile が重くなる）
+        // 前のノードの ID（ツリーで引く。1 万ノードの文書で線形に探すと、レシピの結び付けの compile が重くなる）
         let mut seen: std::collections::BTreeSet<NodeId> = std::collections::BTreeSet::new();
         let known = |r: &PortRef, seen: &std::collections::BTreeSet<NodeId>| match r {
             PortRef::Input { id } => input_ids.contains(id),
@@ -509,7 +512,7 @@ impl Graph {
         crate::digest::canonical_within(self, MAX_DOC_BYTES).map_err(too_large)
     }
 
-    /// 正規の JSON の大きさ（バイト）。エディタが上限に近づいたことを知らせるのに使う（書き出さずに数える）。
+    /// 正規の JSON の大きさ（バイト）。エディタが上限に近づいたことを通知するのに使う（書き出さずに数える）。
     pub fn encoded_len(&self) -> Result<usize, EngineError> {
         crate::digest::canonical_len_within(self, usize::MAX)
     }
@@ -538,16 +541,16 @@ impl Graph {
 
 impl Node {
     /// ノードのハッシュ（ノードの正規の JSON の `kura-node-v1`）。DB に文書を内容アドレスで置くときの部品のダイジェストは
-    /// これではなく、本文だけから照らせる `doc_parts::part_digest`（M12 の段 2。docs/editing.md §4.4）。
+    /// これではなく、本文だけから照合できる `doc_parts::part_digest`（M12 の段 2。docs/editing.md §4.4）。
     pub fn digest(&self) -> Result<Digest, EngineError> {
         hash_canonical("kura-node-v1", self)
     }
 }
 
-/// 文書の大きさの上限（バイト）。筆 1,000 本（各 50 点）の文書が約 0.3 MB なので、その 50 倍ほどの余裕を見る（ADR-147）。
+/// 文書の大きさの上限（バイト）。ストローク 1,000 本（各 50 点）の文書が約 0.3 MB なので、その 50 倍ほどの余裕を見る（ADR-147）。
 pub const MAX_DOC_BYTES: usize = 16 << 20;
 
-/// 保存の形（正規の JSON）で測った上限の誤りに、文書のことだと分かる文言を付ける。
+/// 保存の形（正規の JSON）で測った上限のエラーに、文書のことだと分かる文言を付ける。
 fn too_large(e: EngineError) -> EngineError {
     match e {
         EngineError::Limit(m) => {
@@ -558,7 +561,7 @@ fn too_large(e: EngineError) -> EngineError {
 }
 
 /// 文書を読む。大きすぎる・スキーマが新しすぎればエラー、古ければ今のスキーマへ移す。
-/// 大きさは、読んだバイト列と、保存の形（正規の JSON。移行と既定値を入れたあと）の両方で確かめる。保存の形の大きさと
+/// 大きさは、読んだバイト列と、保存の形（正規の JSON。移行と既定値を入れたあと）の両方で確認する。保存の形の大きさと
 /// 入れ子の深さ（`digest::MAX_DEPTH`）は、保存（`to_canonical_json`）と同じ数え方なので、読めた文書は必ず保存でき、
 /// 保存できた文書は必ず読める。
 pub fn load(raw: &[u8]) -> Result<Graph, EngineError> {
@@ -577,8 +580,8 @@ pub fn load(raw: &[u8]) -> Result<Graph, EngineError> {
     load_value(value)
 }
 
-/// 読んだ JSON の値から文書を読む（[`load`] の JSON を読んだあとの段。レシピのファイルの中の文書も同じ道で読む）：スキーマが
-/// 新しすぎればエラー、古ければ今のスキーマへ移し、型で読み、保存の形の大きさと深さを確かめる。
+/// 読んだ JSON の値から文書を読む（[`load`] の JSON を読んだあとの段。レシピのファイルの中の文書も同じ経路で読む）：スキーマが
+/// 新しすぎればエラー、古ければ今のスキーマへ移し、型で読み、保存の形の大きさと深さを確認する。
 pub fn load_value(value: serde_json::Value) -> Result<Graph, EngineError> {
     let schema = value
         .get("schema")
@@ -592,14 +595,14 @@ pub fn load_value(value: serde_json::Value) -> Result<Graph, EngineError> {
     if schema > u64::from(SCHEMA) {
         return Err(EngineError::Invalid(Issues::one(Issue::error(
             IssueCode::SchemaTooNew,
-            format!("この版の Kura より新しい文書です（スキーマ {schema}）"),
+            format!("このバージョンの Kura より新しい文書です（スキーマ {schema}）"),
         ))));
     }
     let value = migrate_schema(value, schema as u32)?;
     let mut graph: Graph = serde_json::from_value(value).map_err(|e| {
         EngineError::Invalid(Issues::one(Issue::error(
             IssueCode::BadGraph,
-            format!("文書の形が正しくありません: {e}"),
+            format!("文書の構造が正しくありません: {e}"),
         )))
     })?;
     if graph.next_id > MAX_USER_NODE_ID {
@@ -785,27 +788,27 @@ pub(crate) fn topo_dfs_indices(
     Ok(order)
 }
 
-/// 背骨単位（`BackboneUnit`）の代表になりうる合流操作か（docs/editing.md §21.4）。
+/// メインチェーン単位（`BackboneUnit`）の代表になりうる合流操作か（docs/editing.md §21.4）。
 pub(crate) fn is_unit_merge_op(op: &str) -> bool {
     matches!(op, "layer.blend" | "mask.fill" | "mask.erase")
 }
 
-/// 背骨（出力 0 から各ノードの入力 0 をたどる主鎖）上の 1 つの編集単位（docs/editing.md §21.4）。
+/// メインチェーン（出力 0 から各ノードの入力 0 をたどる主チェーン）上の 1 つの編集単位（docs/editing.md §21.4）。
 #[derive(Debug, Clone)]
 pub(crate) struct BackboneUnit {
-    /// 直前の背骨ポート（先頭単位は背骨の起点入力、それ以外は直前の背骨ノード）。
+    /// 直前のメインチェーンポート（先頭単位はメインチェーンの起点入力、それ以外は直前のメインチェーンノード）。
     pub prev: PortRef,
-    /// `{rep} ∪ P(rep)`（代表ノードと、他単位・出力から共有されないプライベート枝ノード群）。
+    /// `{rep} ∪ P(rep)`（代表ノードと、他単位・出力から共有されないプライベートブランチノード群）。
     pub nodes: BTreeSet<NodeId>,
     /// `nodes` に属するノードのうち `prev` を読む全 `(node_id, port_index)`（常に `(rep, 0)` を含む）。
     pub entry_ports: Vec<(NodeId, usize)>,
 }
 
-/// 背骨（出力 0 から各ノードの入力 0 をたどって文書の入力または 0 入力の `image.blank` キャンバス起点に着く主鎖）を
+/// メインチェーン（出力 0 から各ノードの入力 0 をたどって文書の入力または 0 入力の `image.blank` キャンバス起点に着く主チェーン）を
 /// `(起点のポート, 起点側 → 出力 0 側のノード ID 列)` で返す。
 ///
-/// 0 入力の `image.blank`（レイヤー展開文書のキャンバス下地）は `chain` には積まずに起点 `source` として返すため、
-/// `RemoveNode(canvas_blank)` / `MoveNode(canvas_blank)` は引き続き拒否されつつ、背骨上への操作追加・削除・移動・
+/// 0 入力の `image.blank`（レイヤー展開文書のキャンバス下地）は `chain` には追加せずに起点 `source` として返すため、
+/// `RemoveNode(canvas_blank)` / `MoveNode(canvas_blank)` は引き続き拒否されつつ、メインチェーン上への操作追加・削除・移動・
 /// プリセット挿入が一貫して動作する（M22 段 3）。
 pub(crate) fn backbone_chain_refs(
     inputs: &[InputSlot],
@@ -815,7 +818,7 @@ pub(crate) fn backbone_chain_refs(
     let not_backbone = || {
         EngineError::Invalid(Issues::one(Issue::error(
             IssueCode::BadGraph,
-            "出力 0 から入力 0 をたどって文書の入力またはキャンバス下地に着かない文書には、背骨の構造の手を当てられません",
+            "出力 0 から入力 0 をたどって文書の入力またはキャンバス下地に着かない文書には、メインチェーンの構造の編集操作を適用できません",
         )))
     };
     let out0 = outputs.first().ok_or_else(not_backbone)?;
@@ -851,11 +854,11 @@ pub(crate) fn backbone_chain_refs(
     Err(not_backbone())
 }
 
-/// 背骨の `idx` 番目（`chain[idx]`）の `BackboneUnit` を抽出・検証する（docs/editing.md §21.4）。
+/// メインチェーンの `idx` 番目（`chain[idx]`）の `BackboneUnit` を抽出・検証する（docs/editing.md §21.4）。
 ///
 /// - 代表ノード `R = chain[idx]` が通常操作（`!is_unit_merge_op`）なら `{R}` 単独・`entry_ports = [(R, 0)]`。
 /// - `R` が合流操作（`layer.blend`・`mask.fill`・`mask.erase`）なら、`R.inputs[1..]` から `prev` で止めて
-///   上流へたどったプライベート枝 `P(R)` が、他の背骨ノード・古い背骨境界（`idx > 0` の `source` 含む）を
+///   上流へたどったプライベートブランチ `P(R)` が、他のメインチェーンノード・古いメインチェーン境界（`idx > 0` の `source` 含む）を
 ///   直接参照せず、単位外のノードや出力からも共有参照されていないことを検証し、`{R} ∪ P(R)` と全 `prev` 参照ポート群を返す。
 pub(crate) fn backbone_unit_refs(
     nodes: &[(NodeId, &str, &[PortRef])],
@@ -867,7 +870,7 @@ pub(crate) fn backbone_unit_refs(
     let bad =
         |msg: String| EngineError::Invalid(Issues::one(Issue::error(IssueCode::BadGraph, msg)));
     let Some(&rep) = chain.get(idx) else {
-        return Err(bad("背骨の添字が範囲の外です".into()));
+        return Err(bad("メインチェーンの添字が範囲の外です".into()));
     };
     let prev = if idx == 0 {
         source
@@ -900,20 +903,20 @@ pub(crate) fn backbone_unit_refs(
         }
         if idx > 0 && port == source {
             return Err(bad(format!(
-                "ノード {} の枝が先頭の入力を直接跨いでいるため、背骨の単位として扱えません",
+                "ノード {} のブランチが先頭の入力を直接跨いでいるため、メインチェーンの単位として扱えません",
                 rep.0
             )));
         }
         if let PortRef::Node { id } = port {
             if backbone_set.contains(&id) {
                 return Err(bad(format!(
-                    "ノード {} の枝が別の背骨ノード {} を参照しているため、背骨の単位として扱えません",
+                    "ノード {} のブランチが別のメインチェーンノード {} を参照しているため、メインチェーンの単位として扱えません",
                     rep.0, id.0
                 )));
             }
             if !index.contains_key(&id) {
                 return Err(bad(format!(
-                    "ノード {} の枝が存在しないノード {} を参照しています",
+                    "ノード {} のブランチが存在しないノード {} を参照しています",
                     rep.0, id.0
                 )));
             }
@@ -938,7 +941,7 @@ pub(crate) fn backbone_unit_refs(
     let mut unit_nodes = private.clone();
     unit_nodes.insert(rep);
 
-    // プライベート枝が単位外ノードや出力から共有参照されていないことを検証
+    // プライベートブランチが単位外ノードや出力から共有参照されていないことを検証
     if !private.is_empty() {
         for &(nid, _, ins) in nodes {
             if unit_nodes.contains(&nid) {
@@ -949,7 +952,7 @@ pub(crate) fn backbone_unit_refs(
                 .any(|p| matches!(*p, PortRef::Node { id } if private.contains(&id)))
             {
                 return Err(bad(format!(
-                    "ノード {} の枝が他のノード {} から共有参照されているため、背骨の単位として扱えません",
+                    "ノード {} のブランチが他のノード {} から共有参照されているため、メインチェーンの単位として扱えません",
                     rep.0, nid.0
                 )));
             }
@@ -957,7 +960,7 @@ pub(crate) fn backbone_unit_refs(
         for out in outputs {
             if matches!(out.from, PortRef::Node { id } if private.contains(&id)) {
                 return Err(bad(format!(
-                    "ノード {} の枝が出力 {} から直接参照されているため、背骨の単位として扱えません",
+                    "ノード {} のブランチが出力 {} から直接参照されているため、メインチェーンの単位として扱えません",
                     rep.0, out.id.0
                 )));
             }
@@ -982,8 +985,8 @@ pub(crate) fn backbone_unit_refs(
     })
 }
 
-/// 背骨代表ノード `rep` への単位外からの参照が、直後単位の `entry_ports`（または末尾なら `outputs[0]`）
-/// だけに限られていることを検証する。他の枝・2 つ目以降の入力・他の出力から共有参照されていれば `BadGraph`。
+/// メインチェーン代表ノード `rep` への単位外からの参照が、直後単位の `entry_ports`（または末尾なら `outputs[0]`）
+/// だけに限られていることを検証する。他のブランチ・2 つ目以降の入力・他の出力から共有参照されていれば `BadGraph`。
 pub(crate) fn check_exclusive_backbone_consumer(
     nodes: &[(NodeId, &str, &[PortRef])],
     outputs: &[OutputSpec],
@@ -1009,7 +1012,7 @@ pub(crate) fn check_exclusive_backbone_consumer(
         return Err(EngineError::Invalid(Issues::one(Issue::error(
             IssueCode::BadGraph,
             format!(
-                "ノード {} は、ほかの枝・2 つ目からの入力・ほかの出力から参照されているため操作できません",
+                "ノード {} は、ほかのブランチ・2 つ目からの入力・ほかの出力から参照されているため操作できません",
                 rep.0
             ),
         ))));
@@ -1017,9 +1020,9 @@ pub(crate) fn check_exclusive_backbone_consumer(
     Ok(())
 }
 
-/// 背骨添字 `at`（`0..backbone.len()`）の途中境界で、`base_port` の全消費先が直後 `BackboneUnit` の
+/// メインチェーン添字 `at`（`0..backbone.len()`）の途中境界で、`base_port` の全消費先が直後 `BackboneUnit` の
 /// `entry_ports` と完全一致すること（単一出力・直後単位の健全性・他枝／孤立ノード／別出力への非共有）を検証し、
-/// 挿入起点となる `base_port` を返す（`SubgraphSplice::ReplaceConsumers` による安全な 1 手途中挿入用。M21 段 4）。
+/// 挿入起点となる `base_port` を返す（`SubgraphSplice::ReplaceConsumers` による安全な 1 操作途中挿入用。M21 段 4）。
 pub fn check_backbone_insert_exclusive(graph: &Graph, at: usize) -> Result<PortRef, EngineError> {
     let bad =
         |msg: String| EngineError::Invalid(Issues::one(Issue::error(IssueCode::BadGraph, msg)));
@@ -1033,7 +1036,7 @@ pub fn check_backbone_insert_exclusive(graph: &Graph, at: usize) -> Result<PortR
         .collect();
     let (source, chain) = backbone_chain_refs(&graph.inputs, &refs, &graph.outputs)?;
     if at >= chain.len() {
-        return Err(bad("途中挿入の位置が背骨の範囲の外です".into()));
+        return Err(bad("途中挿入の位置がメインチェーンの範囲の外です".into()));
     }
     let succ_unit = backbone_unit_refs(&refs, &graph.outputs, source, &chain, at)?;
     let base_port = succ_unit.prev;
@@ -1045,16 +1048,16 @@ pub fn check_backbone_insert_exclusive(graph: &Graph, at: usize) -> Result<PortR
     }) || graph.outputs.iter().any(|o| o.from == base_port);
     if read_elsewhere {
         return Err(bad(
-            "この挿入位置は他の枝や出力からも参照されているため、途中へ選択範囲を当てられません（末尾へ追加してください）"
+            "この挿入位置は他のブランチや出力からも参照されているため、途中へ選択範囲を適用できません（末尾へ追加してください）"
                 .into(),
         ));
     }
     Ok(base_port)
 }
 
-/// 文書 `base` の背骨添字 `at`（`0..=backbone.len()`）の直前までの前置サブグラフを切り出す（M21 段 3）。
+/// 文書 `base` のメインチェーン添字 `at`（`0..=backbone.len()`）の直前までの前置サブグラフを切り出す（M21 段 3）。
 ///
-/// - プリセット適用（`Step::ApplyPreset`）で結び付け前の空間・時刻変化を確かめるために使う。
+/// - プリセット適用（`Step::ApplyPreset`）で結び付け前の空間・時刻変化を確認するために使う。
 /// - `at < backbone.len()` では直後単位が有効な `BackboneUnit` であることも検証する。
 /// - `next_id` は `base.next_id` を保ち、出力 0 は `Keep`・量子化なし・`Expand::One` に揃える。
 pub fn backbone_prefix(base: &Graph, at: usize) -> Result<Graph, EngineError> {
@@ -1069,7 +1072,7 @@ pub fn backbone_prefix(base: &Graph, at: usize) -> Result<Graph, EngineError> {
         .collect();
     let (source, chain) = backbone_chain_refs(&base.inputs, &refs, &base.outputs)?;
     if at > chain.len() {
-        return Err(bad("挿入位置が背骨の範囲の外です"));
+        return Err(bad("挿入位置がメインチェーンの範囲の外です"));
     }
     if at < chain.len() {
         backbone_unit_refs(&refs, &base.outputs, source, &chain, at)?;
@@ -1132,7 +1135,7 @@ pub fn backbone_prefix(base: &Graph, at: usize) -> Result<Graph, EngineError> {
     })
 }
 
-/// レシピ継ぎ足し時の出力形式の扱い（[`compose_at`]）。
+/// レシピ末尾に連結し時の出力形式の扱い（[`compose_at`]）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComposeOutput {
     /// 従来の [`compose`]：レシピが `To` ならレシピの形式・量子化、`Keep` なら base の形式・量子化。
@@ -1163,13 +1166,13 @@ pub fn retain_used_inputs(inputs: &[InputSlot], used: &BTreeSet<InputId>) -> Vec
         .collect()
 }
 
-/// 編集済みの文書（`base`）の出力 0 の後ろに、レシピ（`recipe`）の操作をつなぐ（docs/editing.md §4.3。一括加工の継ぎ足し）。
+/// 編集済みの文書（`base`）の出力 0 の後ろに、レシピ（`recipe`）の操作をつなぐ（docs/editing.md §4.3。一括加工の末尾に連結し）。
 /// - レシピは入力 1 つ（Primary・読み方は既定）の文書。その入力を `base` の出力 0 に結び付ける。継いだ文書の入力（と読み方）は
 ///   `base` のもの。
-/// - レシピのノード ID は `base.next_id` だけずらす。種はそのまま（元のハッシュと合わせて乱数が決まるので、結果は継ぎ足しても変わらない）。
-/// - 出力：レシピの形式が `Keep`（元と同じ）なら `base` の出力 0 の形式・設定・量子化を継ぐ（エディタで頭を開いて同じ操作を
+/// - レシピのノード ID は `base.next_id` だけずらす。シードはそのまま（元のハッシュと合わせて乱数が決まるので、結果は末尾に連結しても変わらない）。
+/// - 出力：レシピの形式が `Keep`（元と同じ）なら `base` の出力 0 の形式・設定・量子化を継ぐ（エディタでヘッドを開いて同じ操作を
 ///   足したときと同じ文書になる）。`To` ならレシピの形式・設定・量子化（`base` の量子化は捨てる）。`Keep` に量子化を付けた
-///   レシピは断る。展開はレシピのもの。出力の ID は `base` のもの（レシピの出力の ID によらない）。`base`・レシピとも出力は
+///   レシピは拒否する。展開はレシピのもの。出力の ID は `base` のもの（レシピの出力の ID によらない）。`base`・レシピとも出力は
 ///   ちょうど 1 つで `Expand::One`（保存できる文書）。
 /// - 継いだ文書の正規の JSON が `MAX_DOC_BYTES` を超えれば `Limit`（保存できず読めなくなる文書をつながない）。
 /// - 結合的：`compose(compose(a, r1), r2) == compose(a, compose(r1, r2))`（E49）。
@@ -1177,7 +1180,7 @@ pub fn compose(base: &Graph, recipe: &Graph) -> Result<Graph, EngineError> {
     compose_tail(base, recipe, ComposeOutput::FollowRecipe, &BTreeMap::new()).map(|(g, _)| g)
 }
 
-/// 補助入力（ML 固定素材など）付きのレシピを `base` の出力 0 の後ろへ継ぎ足す（M32a）。
+/// 補助入力（ML 固定素材など）付きのレシピを `base` の出力 0 の後ろへ末尾に連結する（M32a）。
 /// - `base` の既存入力 ID はそのまま保ち、`aux_inputs` の各補助スロットへ `max(base.inputs.id) + 1` 以降の
 ///   衝突しない新しい `InputId` を割り当てる。
 /// - レシピ内のすべての補助入力参照を割り当て後の `InputId` へ張り替える。
@@ -1189,10 +1192,10 @@ pub fn compose_with_inputs(
     compose_tail(base, recipe, ComposeOutput::FollowRecipe, aux_inputs).map(|(g, _)| g)
 }
 
-/// 文書 `base` の背骨単位列の `at` 番目（`0..=backbone.len()`）の境界に、1 入力 1 出力のレシピ `recipe` を継ぎ足す（M19 段 7・M21 段 3）。
+/// 文書 `base` のメインチェーン単位列の `at` 番目（`0..=backbone.len()`）の境界に、1 入力 1 出力のレシピ `recipe` を末尾に連結する（M19 段 7・M21 段 3）。
 ///
-/// - `at == backbone.len()` は末尾への継ぎ足し（`compose` と同じく末尾へ追記する）。
-/// - `at < backbone.len()` の途中挿入は、直後の背骨単位 `backbone[at]` が有効な `BackboneUnit` であることを確かめ、
+/// - `at == backbone.len()` は末尾への連結（`compose` と同じく末尾へ追記する）。
+/// - `at < backbone.len()` の途中挿入は、直後のメインチェーン単位 `backbone[at]` が有効な `BackboneUnit` であることを確認し、
 ///   その単位の全入口ポート（`entry_ports`）をレシピ出力へ一括張り替えして決定的 DFS 後行順に整列する。
 /// - 戻り値は合成後の文書と、挿入されたレシピノードの新しい ID 列（元のレシピ順）。
 pub fn compose_at(
@@ -1204,7 +1207,7 @@ pub fn compose_at(
     compose_at_with_inputs(base, recipe, at, output, &BTreeMap::new())
 }
 
-/// 補助入力（ML 固定素材など）付きのレシピを `base` の背骨単位添字 `at` へ差し込む（M32a）。
+/// 補助入力（ML 固定素材など）付きのレシピを `base` のメインチェーン単位添字 `at` へ差し込む（M32a）。
 pub fn compose_at_with_inputs(
     base: &Graph,
     recipe: &Graph,
@@ -1221,7 +1224,7 @@ pub fn compose_at_with_inputs(
         .collect();
     let (source, chain) = backbone_chain_refs(&base.inputs, &refs, &base.outputs)?;
     if at > chain.len() {
-        return Err(bad("挿入位置が背骨の範囲の外です"));
+        return Err(bad("挿入位置がメインチェーンの範囲の外です"));
     }
     if at == chain.len() {
         return compose_tail(base, recipe, output, aux_inputs);
@@ -1268,7 +1271,7 @@ pub fn compose_at_with_inputs(
     finish_composed(base, inputs, ordered, outputs, next_id, inserted)
 }
 
-/// 末尾への継ぎ足し（任意の単一出力 `base` を受け付け、元のノード並びを保って結合則 E49 を維持する）。
+/// 末尾への連結（任意の単一出力 `base` を受け付け、元のノード並びを保って結合則 E49 を維持する）。
 fn compose_tail(
     base: &Graph,
     recipe: &Graph,
@@ -1309,9 +1312,9 @@ fn validate_compose_pair<'a>(
     if base.schema != SCHEMA || recipe.schema != SCHEMA {
         return Err(bad("今のスキーマに移してからつなぎます"));
     }
-    // 1 つの文書は 1 つの規則で描くので、規則の版の違う文書はつなげない
+    // 1 つの文書は 1 つの規則で描くので、規則のバージョンの違う文書はつなげない
     if base.rules != recipe.rules {
-        return Err(bad("規則の版の違う文書はつなげません"));
+        return Err(bad("規則のバージョンの違う文書はつなげません"));
     }
     let mut primary: Option<&InputSlot> = None;
     let mut aux_ids = BTreeSet::new();
@@ -1446,7 +1449,7 @@ fn composed_output_spec(
     from: PortRef,
     output: ComposeOutput,
 ) -> OutputSpec {
-    // 「元と同じ」は頭の出力の形式・設定・量子化（KeepBase は常に base の形式・量子化・展開を保つ）
+    // 「元と同じ」はヘッドの出力の形式・設定・量子化（KeepBase は常に base の形式・量子化・展開を保つ）
     let (format, quantize, expand) = match output {
         ComposeOutput::KeepBase => (head.format.clone(), head.quantize, head.expand.clone()),
         ComposeOutput::FollowRecipe => match tail.format {
@@ -1454,7 +1457,7 @@ fn composed_output_spec(
             FormatChoice::To { .. } => (tail.format.clone(), tail.quantize, tail.expand.clone()),
         },
     };
-    // 出力の ID は頭のもの（エディタで頭を開いて同じ操作を足した文書と同じにする。レシピの出力の ID によらない）
+    // 出力の ID はヘッドのもの（エディタでヘッドを開いて同じ操作を足した文書と同じにする。レシピの出力の ID によらない）
     OutputSpec {
         id: head.id,
         from,
@@ -1512,7 +1515,7 @@ mod u64_text {
     }
 }
 
-/// `Option<u64>` を 10 進の文字列（なければ null）で書く・文字列か数で読む（種。JS の数は 2^53 を超える整数を表せない）。
+/// `Option<u64>` を 10 進の文字列（なければ null）で書く・文字列か数で読む（シード。JS の数は 2^53 を超える整数を表せない）。
 pub(crate) mod opt_u64_text {
     use super::*;
 
@@ -1560,7 +1563,7 @@ mod tests {
         assert!(matches!(load(&raw), Err(EngineError::Limit(_))));
     }
 
-    /// 保存の形で何十倍にも膨らむ文書（1e300 は正規の形で 301 桁）も、読むときに断る。読めた文書は必ず保存できる。
+    /// 保存の形で何十倍にも膨らむ文書（1e300 は正規の形で 301 桁）も、読むときに拒否する。読めた文書は必ず保存できる。
     #[test]
     fn documents_that_grow_when_written_are_refused() {
         let mut v: serde_json::Value =
@@ -1651,7 +1654,7 @@ mod tests {
         assert!(load(br#"{"schema":1,"inputs":"x"}"#).is_err());
     }
 
-    /// 知らない項目を含む文書は読み込みでエラーにする（新しい版の項目を黙って捨てない）。
+    /// 未知の項目を含む文書は読み込みでエラーにする（新しいバージョンの項目を通知なしに捨てない）。
     #[test]
     fn unknown_fields_are_rejected() {
         let base = sample().to_canonical_json().unwrap();
@@ -1674,7 +1677,7 @@ mod tests {
         assert!(load(&serde_json::to_vec(&v).unwrap()).is_err());
     }
 
-    /// スキーマ 1 の文書は規則 1 として読む。知らない規則の版は形の確かめで断る。
+    /// スキーマ 1 の文書は規則 1 として読む。未知の規則のバージョンは形の確認で拒否する。
     #[test]
     fn schema_1_documents_get_rules_1_and_unknown_rules_are_rejected() {
         let mut v: serde_json::Value =
@@ -1734,7 +1737,7 @@ mod tests {
         );
     }
 
-    /// 継ぎ足し：レシピのノードは ID をずらして base の出力 0 につながり、出力はレシピのもの。
+    /// 末尾に連結し：レシピのノードは ID をずらして base の出力 0 につながり、出力はレシピのもの。
     #[test]
     fn compose_appends_recipe_after_base() {
         let base = sample();
@@ -1779,7 +1782,7 @@ mod tests {
         }
     }
 
-    /// 継ぎ足しの出力（E49 の表）：レシピが Keep なら頭の出力 0 の形式・設定・量子化を継ぎ、To ならレシピのもの（頭の
+    /// 末尾への連結の出力（E49 の表）：レシピが Keep ならヘッドの出力 0 の形式・設定・量子化を継ぎ、To ならレシピのもの（ヘッドの
     /// 量子化は捨てる）。展開はレシピのもの。
     #[test]
     fn compose_keeps_the_head_output_when_the_recipe_keeps() {
@@ -1787,18 +1790,18 @@ mod tests {
         recipe
             .push_linear("image.flip", 1, json!({ "axis": "vertical" }), 0)
             .unwrap();
-        // 画像：頭が To{png}（jpg を png で保存したアイテム）＋ Keep → To{png}
+        // 画像：ヘッドが To{png}（jpg を png で保存したアイテム）＋ Keep → To{png}
         let mut base = sample();
         base.outputs[0].format = to("png", json!({}));
         let g = compose(&base, &recipe).unwrap();
         assert_eq!(g.outputs[0].format, to("png", json!({})));
         assert_eq!(g.outputs[0].expand, Expand::One);
-        // 頭が Keep なら Keep のまま（元の形式）
+        // ヘッドが Keep なら Keep のまま（元の形式）
         assert_eq!(
             compose(&sample(), &recipe).unwrap().outputs[0].format,
             FormatChoice::Keep
         );
-        // 音声：頭が To{wav,{bits:16}}＋量子化 Q ＋ Keep → 同じ形式・Q
+        // 音声：ヘッドが To{wav,{bits:16}}＋量子化 Q ＋ Keep → 同じ形式・Q
         let q = Quantize {
             v: QUANTIZE_VERSION,
             bits: 16,
@@ -1817,7 +1820,7 @@ mod tests {
         let g = compose(&audio, &gain).unwrap();
         assert_eq!(g.outputs[0].format, to("wav", json!({ "bits": 16 })));
         assert_eq!(g.outputs[0].quantize, Some(q));
-        // 頭が Keep でも量子化は継ぐ（エディタで頭を開いて足したときと同じ）
+        // ヘッドが Keep でも量子化は継ぐ（エディタでヘッドを開いて足したときと同じ）
         let mut keep_q = audio.clone();
         keep_q.outputs[0].format = FormatChoice::Keep;
         let g = compose(&keep_q, &gain).unwrap();
@@ -1825,7 +1828,7 @@ mod tests {
             (g.outputs[0].format.clone(), g.outputs[0].quantize),
             (FormatChoice::Keep, Some(q))
         );
-        // レシピが To{flac}・量子化なし → To{flac}・量子化なし（頭の量子化は捨てる）
+        // レシピが To{flac}・量子化なし → To{flac}・量子化なし（ヘッドの量子化は捨てる）
         let mut flac = gain.clone();
         flac.outputs[0].format = to("flac", json!({}));
         let g = compose(&audio, &flac).unwrap();
@@ -1842,13 +1845,13 @@ mod tests {
             compose(&audio, &wav24).unwrap().outputs[0].quantize,
             Some(q2)
         );
-        // Keep に量子化のレシピは断る
+        // Keep に量子化のレシピは拒否する
         let mut bad = gain.clone();
         bad.outputs[0].quantize = Some(q);
         assert!(compose(&audio, &bad).is_err());
     }
 
-    /// 頭とレシピの出力はちょうど 1 つで `One`（保存できる文書）。違えば断る。
+    /// ヘッドとレシピの出力はちょうど 1 つで `One`（保存できる文書）。違えば拒否する。
     #[test]
     fn compose_needs_one_saved_output_on_both_sides() {
         let recipe = Graph::new_single();
@@ -1994,7 +1997,7 @@ mod tests {
         // 範囲外
         assert!(compose_at(&base, &recipe, 3, ComposeOutput::KeepBase).is_err());
 
-        // 非 BackboneUnit（共有枝を持つダイヤモンド）直前への途中挿入は拒否、末尾 compose は許容
+        // 非 BackboneUnit（共有ブランチを持つダイヤモンド）直前への途中挿入は拒否、末尾 compose は許容
         let mut shared = Graph::new_single();
         shared
             .push_linear("adjust.exposure", 1, json!({ "ev": 0.1 }), 1)

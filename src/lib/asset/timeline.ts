@@ -230,7 +230,7 @@ export interface Cell {
 
 /**
  * 1 つの軸に収まるセルの数（kura-engine の `sprite::split_grid::cells_on_axis` と同じ式。端の欠けたセルは数えない）。
- * 共有のベクタ（crates/kura-engine/tests/vectors/sprite/grid-cells.json）で照らす。
+ * 共有のベクタ（crates/kura-engine/tests/vectors/sprite/grid-cells.json）で照合する。
  */
 export function cellsOnAxis(len: number, offset: number, cell: number, gap: number): number {
   if (cell <= 0 || offset + cell > len) return 0;
@@ -257,7 +257,7 @@ export function gridCells(w: number, h: number, g: Grid, limit = MAX_FRAMES): Ce
 }
 
 /**
- * 帯（`/anim/{hash}/1` の PNG）の中のコマ f の左上。帯はキャンバスの大きさのセルを行ごとに左から `cols` 個ずつ、
+ * ストリップ（`/anim/{hash}/1` の PNG）の中のコマ f の左上。ストリップはキャンバスの大きさのセルを行ごとに左から `cols` 個ずつ、
  * 隙間なく並べたもの。
  */
 export function stripCell(

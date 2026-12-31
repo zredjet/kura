@@ -1,4 +1,4 @@
-# 手で書く文書と生成物は整形しない
+# 手動で書く文書と生成物は整形しない
 docs/
 *.md
 .claude/
@@ -11,7 +11,7 @@ src-tauri/icons/
 src/ipc/bindings.ts
 # docs/design/tokens.css のそのままのコピー（テストで一致を確認する）
 src/styles/tokens.css
-# 第三者のクレートの写し（手を入れない。third_party/*/KURA.md）
+# 第三者のクレートのコピー（変更を加えない。third_party/*/KURA.md）
 third_party/
 # ファズ（cargo-fuzz）とローカル作業用メモ
 fuzz/

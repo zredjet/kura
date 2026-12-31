@@ -2,19 +2,19 @@
 //! docs/data-model.md §4「一括加工（M14）」、ADR-197）。
 //!
 //! 一括のジョブ（`JobKind::Batch`。入力の向きは `merge`。レシピは持たない）で、行は選んだアイテム（並べる順）。1 本の単位として：
-//! 1. 飛ばす（行は skipped）：ゴミ箱・画像でない（音声はシートにできない）・前の保存が終わっていない。元を読むだけなので、エディタで
-//!    開いている・下書きのあるアイテムは飛ばさない（今の中身で作る）。前回 OS のデコーダで読む途中で落ちた行は failed（Crashed）。
-//! 2. 今の中身の形を読み（段の順。OS の段なら行の印）、選択の形（`selection::shape`）とシートの文書（`selection::sheet_graph`）で
+//! 1. スキップする（行は skipped）：ゴミ箱・画像でない（音声はシートにできない）・前の保存が終わっていない。元を読むだけなので、エディタで
+//!    開いている・下書きのあるアイテムはスキップしない（今の内容で作る）。前回 OS のデコーダで読む途中で落ちた行は failed（Crashed）。
+//! 2. 今の内容の形を読み（段の順。OS の段なら行のフラグ）、選択の形（`selection::shape`）とシートの文書（`selection::sheet_graph`）で
 //!    計画し、メモリ（読んだ値の和 ＋ 描く・書く見積もり）を一括の枠で確保する。読めないアイテムは failed、シートにならない
 //!    （大きすぎる・予算を超える）ならどの行も failed。
-//! 3. 今の中身を読み、選択の値（`selection::frames`。アニメはすべてのフレーム、揃えは 9 点）にしてシートを描き、PNG に書いて
-//!    staging に置く（fsync と区切りの同期）。乱数の元は選んだ順の中身のハッシュの列のダイジェスト（`selection::source`）。
-//! 4. 予告 → 置く → トランザクション 2：新しいアイテム（元はできたファイル。版の行は持たない）・来歴 `item_sources`（選んだ順に
-//!    元のアイテム・頭の版・読んだ中身・フレームの数）・素材の設定の格子（セル＝選択のキャンバス、間隔、コマの数）・行（saved と
+//! 3. 今の内容を読み、選択の値（`selection::frames`。アニメはすべてのフレーム、揃えは 9 点）にしてシートを描き、PNG に書いて
+//!    staging に置く（fsync と区切りの同期）。乱数の元は選んだ順の内容のハッシュの列のダイジェスト（`selection::source`）。
+//! 4. 予告 → 置く → トランザクション 2：新しいアイテム（元はできたファイル。バージョンの行は持たない）・来歴 `item_sources`（選んだ順に
+//!    元のアイテム・ヘッドのバージョン・読んだ内容・フレームの数）・素材の設定の格子（セル＝選択のキャンバス、間隔、コマの数）・行（saved と
 //!    out_item_id）を書く。どの行もこのトランザクションで saved になるので、落ちても二重にも抜けにもならない（落ちたら pending の
-//!    行から作り直す）。同じ中身のアイテムがあれば作らずに existing。
+//!    行から作り直す）。同じ内容のアイテムがあれば作らずに existing。
 //!
-//! 止め方：一時停止・譲るは読む・確保を待つ・描く・書く途中でも止め（譲る指示は見張りのスレッドが読む。行は pending のまま。
+//! 止め方：一時停止・譲るは読む・確保を待つ・描く・書く途中でも止め（譲る指示は監視のスレッドが読む。行は pending のまま。
 //! 読み直す）、描き終えて置いたあとは譲らずにコミットする。中止は残りの行を canceled にして作らない。N → 1 の pending の行は、並べる
 //! 元をエディタで開く・保存するのを止めない（`pending_batch` が数えない。ADR-198）。ICC は、すべての元が同じならシートに運び、違えば
 //! 持たずに警告をジョブの結果に残す。
@@ -56,7 +56,7 @@ use crate::{CoreError, Result};
 /// できるアイテムの名前の既定（`{名前}` は最初のアイテムの表示名）。
 pub const DEFAULT_SHEET_NAME: &str = "{名前} のシート";
 
-/// N → 1 の頼み（[`start_merge`]・`precheck::precheck_merge`）。
+/// N → 1 の要求（[`start_merge`]・`precheck::precheck_merge`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeRequest {
     /// 並べるアイテム（並べる順。重なりは前のものだけ残す）。
@@ -66,7 +66,7 @@ pub struct MergeRequest {
     pub sheet: SheetParams,
 }
 
-/// N → 1 の一括を積む（モジュールの説明）。名前が空・対象がない（どれもライブラリにない）なら Invalid。
+/// N → 1 の一括を投入する（モジュールの説明）。名前が空・対象がない（どれもライブラリにない）なら Invalid。
 pub fn start_merge(jobs: &JobManager, req: &MergeRequest) -> Result<JobId> {
     let name = nfc(req.name.trim());
     if name.is_empty() {
@@ -101,7 +101,7 @@ pub fn start_merge(jobs: &JobManager, req: &MergeRequest) -> Result<JobId> {
     })
 }
 
-/// N → 1 で飛ばす決まり（ゴミ箱・画像でない・前の保存。開いている・下書きは飛ばさない）。並べられるなら頭。
+/// N → 1 でスキップする規則（ゴミ箱・画像でない・前の保存。開いている・下書きはスキップしない）。並べられるならヘッド。
 pub(super) fn merge_skip(
     engine: &crate::edit::EngineServices,
     db: &Db,
@@ -135,11 +135,11 @@ pub(super) fn merge_skip(
     Ok(head)
 }
 
-/// 並べる 1 件（今の中身の形を読んだもの）。
+/// 並べる 1 件（今の内容の形を読んだもの）。
 pub(super) struct Piece {
     pub(super) ord: i64,
     pub(super) item: i64,
-    /// 読んだ今の中身と頭の版。
+    /// 読んだ今の内容とヘッドのバージョン。
     pub(super) hash: [u8; 32],
     pub(super) version: i64,
     pub(super) size: u64,
@@ -147,7 +147,7 @@ pub(super) struct Piece {
     pub(super) read: InputRead,
 }
 
-/// 頭 `head` のアイテムの今の中身の形を読む（段の順。`hooks` で予算と印）。読めなければ Err（行の失敗）。
+/// ヘッド `head` のアイテムの今の内容の形を読む（段の順。`hooks` で予算とフラグ）。読めなければ Err（行の失敗）。
 pub(super) fn read_piece(
     engine: &crate::edit::EngineServices,
     library: &crate::library::Library,
@@ -238,7 +238,7 @@ pub(super) fn plan_sheet(
     let est = runtime
         .bulk(|e| e.estimate(&plan, &spec, None))
         .map_err(|e| from_engine("シートのメモリを見積もれません", e))?;
-    // 読んだ値は選択の値を作るまで持つ（形式を広げるなら写しも）。読む間の作業は 1 件ずつ（ファイル全体を読むデコーダは
+    // 読んだ値は選択の値を作るまで持つ（形式を広げるならコピーも）。読む間の作業は 1 件ずつ（ファイル全体を読むデコーダは
     // ファイルの長さも）
     let values: u64 = shapes
         .iter()
@@ -286,7 +286,7 @@ impl Drop for Part {
 /// できたシート（staging に書いたもの）。
 struct Made {
     part: Part,
-    /// 選択の値の警告（ICC の違う絵を sRGB とみなした、など）。
+    /// 選択の値の警告（ICC の違う画像を sRGB とみなした、など）。
     warnings: Vec<String>,
     hash: [u8; 32],
     size: u64,
@@ -299,8 +299,8 @@ struct Made {
 type Used = (Piece, u64);
 
 impl BatchHandler {
-    /// N → 1 の一括を動かす（モジュールの説明）。働き手に配らないので、譲る指示は見張りのスレッドが 50 ms ごとに読み、1 件の場の
-    /// 止める指示（読む・確保を待つ・描く・書く間の見張り）に一時停止として見せる（一括の `process` と同じ）。
+    /// N → 1 の一括を動かす（モジュールの説明）。ワーカーに配らないので、譲る指示は監視のスレッドが 50 ms ごとに読み、1 件の実行コンテキストの
+    /// 止める指示（読む・確保を待つ・描く・書く間の監視）に一時停止として見せる（一括の `process` と同じ）。
     pub(super) fn run_merge(
         &self,
         ctx: &JobContext,
@@ -351,7 +351,7 @@ impl BatchHandler {
             }
         };
         let now_stopped = || stopped(observe(ctx, None).unwrap_or(Stop::Paused));
-        // 1・2. 飛ばす・今の中身の形を読む（順に）
+        // 1・2. スキップする・今の内容の形を読む（順に）
         let mut pieces: Vec<Piece> = Vec::new();
         for (k, (ord, item)) in rows.into_iter().enumerate() {
             if let Some(stop) = observe(ctx, None) {
@@ -359,7 +359,7 @@ impl BatchHandler {
             }
             ctx.progress(
                 0.5 * k as f64 / total.max(1) as f64,
-                &format!("元を確かめています（{k} / {total}）"),
+                &format!("元を確認しています（{k} / {total}）"),
             );
             #[cfg(test)]
             if let Some(hook) = &self.before_prepare {
@@ -442,7 +442,7 @@ impl BatchHandler {
                 );
             }
         };
-        // 3. 今の中身を読む
+        // 3. 今の内容を読む
         let codecs = self.engine.codecs();
         let limits = runtime.bulk(|e| e.limits().clone());
         let mut used: Vec<(Piece, Value)> = Vec::new();
@@ -646,8 +646,8 @@ impl BatchHandler {
         }))
     }
 
-    /// 予告 → 置く → トランザクション 2（モジュールの説明の 4）。行が書いた結果（作った・同じ中身）は [`Self::merge_done`] が
-    /// 行から読む。中止を書いたあと（行が pending でない）なら作らない。書きかけは、置けなかったどの道でも消す。
+    /// 予告 → 置く → トランザクション 2（モジュールの説明の 4）。行が書いた結果（作った・同じ内容）は [`Self::merge_done`] が
+    /// 行から読む。中止を書いたあと（行が pending でない）なら作らない。書きかけは、置けなかったどの経路でも消す。
     fn commit_merge(
         &self,
         ctx: &JobContext,
@@ -699,7 +699,7 @@ impl BatchHandler {
             Tx1::Gone => return Ok(()),
             Tx1::Existing(owner) => {
                 drop(gate);
-                let message = format!("同じ中身のアイテム（{owner}）があるので、新しく作りません");
+                let message = format!("同じ内容のアイテム（{owner}）があるので、新しく作りません");
                 ctx.log(&message);
                 let ords: Vec<i64> = used.iter().map(|(p, _)| p.ord).collect();
                 db.write(move |tx| {
@@ -826,7 +826,7 @@ impl BatchHandler {
         Ok(())
     }
 
-    /// 終わり：結果は状態ごとの件数と、作ったアイテム（行から読む：saved なら作った、existing なら同じ中身のアイテム。コミットの
+    /// 終わり：結果は状態ごとの件数と、作ったアイテム（行から読む：saved なら作った、existing なら同じ内容のアイテム。コミットの
     /// あとに落ちて開き直しても同じ）と警告。中止を書いたあとなら中止で終える。
     fn merge_done(&self, ctx: &JobContext, warnings: &[String]) -> Result<JobEnd> {
         let db = ctx.library().db();
@@ -857,7 +857,7 @@ impl BatchHandler {
             }
             Some((_, id)) => {
                 result["existing"] = json!(id);
-                format!("同じ中身のアイテム（{id}）があるので、新しく作りませんでした")
+                format!("同じ内容のアイテム（{id}）があるので、新しく作りませんでした")
             }
             None => "シートにできるアイテムがありませんでした".to_string(),
         };

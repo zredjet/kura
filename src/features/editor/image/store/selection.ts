@@ -1,5 +1,5 @@
 /**
- * 画像エディタの選択範囲操作・ノードマスク覆い表示・マスクブラシモード。
+ * 画像エディタの選択範囲操作・ノードマスクオーバーレイ表示・マスクブラシモード。
  */
 
 import {
@@ -41,7 +41,7 @@ import {
   useImageStore,
 } from './state';
 
-// ===== 選択範囲（M21 段 5：セッション外 SelectionState との直列化同期・適用手） =====
+// ===== 選択範囲（M21 段 5：セッション外 SelectionState との直列化同期・適用の編集操作） =====
 
 function isPreviewSelectionOp(op: EditSelectionOpDto): boolean {
   if (op.type === 'view') return true;
@@ -131,7 +131,7 @@ export async function runSelectionOp(op: EditSelectionOpDto): Promise<EditSelect
   });
 }
 
-/** 現在のビューポート段に合わせて選択マスクタイルを取り直す。 */
+/** 現在のビューポートのレベルに合わせて選択マスクタイルを取り直す。 */
 export function refreshSelectionView(): Promise<EditSelectionDto | null> {
   return runSelectionOp({ type: 'view' });
 }
@@ -245,7 +245,7 @@ export function runSelectionWand(
   });
 }
 
-/** 色域選択：クリック画素の色を拾ってから色域選択を実行する。 */
+/** 色域選択：クリック画素の色を取得してから色域選択を実行する。 */
 export async function pickColorRangeAt(
   p: Point,
   combine: EditSelectionCombineDto,
@@ -296,7 +296,7 @@ export function updateColorRangeSliders(
   });
 }
 
-/** 選択ブラシ（筆で選ぶ）の 1 ストロークを確定する。 */
+/** 選択ブラシ（ブラシで選ぶ）の 1 ストロークを確定する。 */
 export function commitSelectionBrush(
   mode: SelectBrushMode,
   brush: Brush,
@@ -331,7 +331,7 @@ export function previewSelectionRefine(
   });
 }
 
-/** 選択範囲の「整える」を確定する（1 手）。 */
+/** 選択範囲の「整える」を確定する（1 操作）。 */
 export function applySelectionRefine(
   morph: number,
   feather: number,
@@ -393,7 +393,7 @@ export function clearSelection(): void {
   void runSelectionOp({ type: 'clear' });
 }
 
-/** 選択範囲へマスク付き調整・効果を 1 手で適用する（`at: null` で末尾、数値指定で背骨単位位置へ挿入・追加した調整ノードを選択）。 */
+/** 選択範囲へマスク付き調整・効果を 1 操作で適用する（`at: null` で末尾、数値指定でメインチェーン単位位置へ挿入・追加した調整ノードを選択）。 */
 export function applySelectionAdjust(opId: string, at: number | null = null): boolean {
   const img = opened();
   const desc = opSpec(opId);
@@ -416,7 +416,7 @@ export function applySelectionAdjust(opId: string, at: number | null = null): bo
   );
 }
 
-/** 選択範囲を現在の描画色で塗る（1 手）。 */
+/** 選択範囲を現在の描画色で塗る（1 操作）。 */
 export function applySelectionFill(): boolean {
   const img = opened();
   const sel = useImageStore.getState().selection;
@@ -440,7 +440,7 @@ export function applySelectionFill(): boolean {
   return ok;
 }
 
-/** 選択範囲を消す（1 手。透明化・自動アルファ昇格）。 */
+/** 選択範囲を消す（1 操作。透明化・自動アルファ昇格）。 */
 export function applySelectionErase(): boolean {
   const img = opened();
   const sel = useImageStore.getState().selection;
@@ -459,7 +459,7 @@ export function applySelectionErase(): boolean {
   );
 }
 
-/** 選択範囲で切り抜く（1 手。単一整数矩形は `image.crop` 1 ノード）。 */
+/** 選択範囲で切り抜く（1 操作。単一整数矩形は `image.crop` 1 ノード）。 */
 export function applySelectionCrop(): boolean {
   const img = opened();
   const sel = useImageStore.getState().selection;
@@ -470,9 +470,9 @@ export function applySelectionCrop(): boolean {
   });
 }
 
-// ===== 確定済みマスクのキャンバス覆い・選択範囲復元・筆で直す・マスクを外す（M21 段 6） =====
+// ===== 確定済みマスクのキャンバスオーバーレイ・選択範囲復元・ブラシで修正・マスクを外す（M21 段 6） =====
 
-/** 確定済みマスク付き操作のマスクタイルを `edit_mask_view` で取得し、キャンバス覆い表示へ反映する。 */
+/** 確定済みマスク付き操作のマスクタイルを `edit_mask_view` で取得し、キャンバスオーバーレイ表示へ反映する。 */
 export async function requestNodeMaskOverlay(repId: number): Promise<EditMaskViewDto | null> {
   const img = opened();
   const session = img?.ctx.session();
@@ -513,7 +513,7 @@ export async function requestNodeMaskOverlay(repId: number): Promise<EditMaskVie
   }
 }
 
-/** 確定済みマスク付き操作のキャンバス覆い表示を切り替える（`［キャンバスに覆いを表示］`）。 */
+/** 確定済みマスク付き操作のキャンバスオーバーレイ表示を切り替える（`［キャンバスにオーバーレイを表示］`）。 */
 export function toggleNodeMaskOverlay(repId: number): void {
   const s = useImageStore.getState();
   if (s.mlBusy !== null) return;
@@ -534,7 +534,7 @@ export function toggleNodeMaskOverlay(repId: number): void {
   void requestNodeMaskOverlay(repId);
 }
 
-/** 確定済みマスクのキャンバス覆い表示を消す（別操作への切替等）。 */
+/** 確定済みマスクのキャンバスオーバーレイ表示を消す（別操作への切替等）。 */
 export function clearNodeMaskOverlay(): void {
   if (useImageStore.getState().maskPaintMode) stopMaskPaintMode();
   if (!useImageStore.getState().nodeMaskOverlay) return;
@@ -542,7 +542,7 @@ export function clearNodeMaskOverlay(): void {
   useImageStore.setState({ nodeMaskOverlay: null });
 }
 
-/** 確定済みマスクの筆編集モード（`［筆で直す］`）を開始する。自動でキャンバス覆い表示を ON にする。 */
+/** 確定済みマスクのブラシ編集モード（`［ブラシで修正］`）を開始する。自動でキャンバスオーバーレイ表示を ON にする。 */
 export function startMaskPaintMode(repId: number): void {
   const s = useImageStore.getState();
   if (s.mlBusy !== null) return;
@@ -579,7 +579,7 @@ export function startMaskPaintMode(repId: number): void {
   void requestNodeMaskOverlay(repId);
 }
 
-/** 確定済みマスクの筆編集モードを終了する（`［完了］`・`Esc`・別道具選択・別操作選択・ノード削除時）。 */
+/** 確定済みマスクのブラシ編集モードを終了する（`［完了］`・`Esc`・別ツール選択・別操作選択・ノード削除時）。 */
 export function stopMaskPaintMode(): boolean {
   const mode = useImageStore.getState().maskPaintMode;
   if (!mode) return false;
@@ -594,7 +594,7 @@ export function stopMaskPaintMode(): boolean {
   return true;
 }
 
-/** 確定済みマスクの筆編集ストロークを `Step::PaintNodeMask` 1 手として送信する。 */
+/** 確定済みマスクのブラシ編集ストロークを `Step::PaintNodeMask` 1 操作として送信する。 */
 export function commitNodeMaskBrush(
   repId: number,
   mode: SelectBrushMode,
@@ -627,7 +627,7 @@ export function loadSelectionFromNode(repId: number): Promise<EditSelectionDto |
   return runSelectionOp({ type: 'loadFromNode', node: repId, combine: 'replace' });
 }
 
-/** マスク付き調整ダイヤモンドのマスクと `layer.blend` を外し、調整ノードを背骨へ昇格する（`Step::RemoveNodeMask` 1 手）。 */
+/** マスク付き調整ダイヤモンドのマスクと `layer.blend` を外し、調整ノードをメインチェーンへ昇格する（`Step::RemoveNodeMask` 1 操作）。 */
 export function removeNodeMask(blendId: number): boolean {
   const img = opened();
   if (!img) return false;

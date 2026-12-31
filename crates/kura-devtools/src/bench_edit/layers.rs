@@ -1,30 +1,30 @@
-//! `bench edit` の枝分かれ多レイヤー・固定素材・色管理（M20 段 8）・レイヤー合成／クリッピング／グループ（M22 段 7。
+//! `bench edit` の分岐多レイヤー・固定素材・色管理（M20 段 8）・レイヤー合成／クリッピング／グループ（M22 段 7。
 //! docs/editing.md §20.8〜§20.9・§22.7・requirements.md NFR-11・NFR-16・NFR-28・ADR-261）：
 //!
 //! - 基準構成（24MP 6000×4000・10 レイヤー）：24MP JPEG 写真（`Rgb8` 下地、`layer.blend` の不透明下地維持）1
 //!   ＋`Rgba8` 疎な画素／`InputRole::Fixed` PNG 素材レイヤー 5（疎な画素レイヤー 3［非ゼロタイル充填率 5〜10%］＋
 //!   `InputRole::Fixed` PNG 素材 2［面積 ~6.25%］）＋調整レイヤー 4（ダイヤモンドのマスク付き調整
-//!   `layer.blend(base, adjust.tone(base), mask)` を含む）。純 `Rgba8` 背骨は `mem_smoke` の
+//!   `layer.blend(base, adjust.tone(base), mask)` を含む）。純 `Rgba8` メインチェーンは `mem_smoke` の
 //!   `jpeg-24mp-10layer-rgba-bfs-png` で別途検証済み。
-//! - NFR-11（24MP 写真の段 2 プレビュー、1500×1000。p95 ≤ 25 ms）：
-//!   1. `photo-layers10-top`：10 レイヤー構成の最上段の枝の 1 手（判定。背骨ピンヒットで下層再計算 0 回）。
+//! - NFR-11（24MP 写真のレベル 2 プレビュー、1500×1000。p95 ≤ 25 ms）：
+//!   1. `photo-layers10-top`：10 レイヤー構成の最上段のブランチの 1 操作（判定。メインチェーンピンヒットで下層再計算 0 回）。
 //!   2. `photo-layers10-p3-top`：色管理有効（`WorkingColorSpace::DisplayP3`：広色域 Adobe RGB 主入力＋sRGB 固定素材 2 枚＋
-//!      枝の `color.convert`）での 10 レイヤー最上段 1 手（判定。変換済み入力ピン保持込みで下層再計算 0 回）。
-//!   3. `photo-layers10-mid`：10 レイヤー中段（5 層目 `adjust.hsl`）の 1 手（参考記録。下半分はピンヒット、上半分のみ再合成）。
-//!   4. `photo-layers20-top`：20 レイヤー構成（背景 1＋疎／固定 10＋調整 9）の最上段の枝の 1 手（判定。背骨ピンヒットで下層再計算 0 回）。
-//!   5. `photo-layers10-blend-int-top`（M22）：非通常整数モード（`multiply`/`screen`/`overlay`/`hardLight`/`difference`）10 層で最上段全面 `overlay` 調整枝の 1 手（判定）。
-//!   6. `photo-layers10-blend-hsl-top`（M22）：非通常浮動小数／HSL モード（`softLight`/`hue`/`saturation`/`luminosity`/`color`）10 層で最上段全面 `color` 調整枝の 1 手（判定）。
-//!   7. `photo-layers10-clip-top`（M22）：§22.3 `ClippedBase`（疎 `B0`＋`L0_place`＋`atop` 子鎖）10 層で最上段クリップ子（`softLight`）の 1 手（判定）。
-//!   8. `photo-layers10-group-iso`（M22）：§22.3 分離グループ（`IsolatedGroup`＋マスク＋`hardLight`）10 層でグループ内最上段子（`luminosity`）の 1 手（判定）。
-//!   9. `photo-layers10-group-pass-move`（M22）：§22.3 通過グループ（`PassThroughGroup` `composite = "mix"`＋マスク）10 層で `Edit::SetMultiParams` による子レイヤー一括平行移動 1 手（判定）。
-//!   10. `photo-layers20-m22-top`（M22）：非通常モード・クリッピング・分離／通過グループを全混載した 20 レイヤー構成で最上段 `softLight` レイヤーの `offset` 移動 1 手（判定）。
+//!      ブランチの `color.convert`）での 10 レイヤー最上段 1 操作（判定。変換済み入力ピン保持込みで下層再計算 0 回）。
+//!   3. `photo-layers10-mid`：10 レイヤー中段（5 層目 `adjust.hsl`）の 1 操作（参考記録。下半分はピンヒット、上半分のみ再合成）。
+//!   4. `photo-layers20-top`：20 レイヤー構成（背景 1＋疎／固定 10＋調整 9）の最上段のブランチの 1 操作（判定。メインチェーンピンヒットで下層再計算 0 回）。
+//!   5. `photo-layers10-blend-int-top`（M22）：非通常整数モード（`multiply`/`screen`/`overlay`/`hardLight`/`difference`）10 層で最上段全面 `overlay` 調整ブランチの 1 操作（判定）。
+//!   6. `photo-layers10-blend-hsl-top`（M22）：非通常浮動小数／HSL モード（`softLight`/`hue`/`saturation`/`luminosity`/`color`）10 層で最上段全面 `color` 調整ブランチの 1 操作（判定）。
+//!   7. `photo-layers10-clip-top`（M22）：§22.3 `ClippedBase`（疎 `B0`＋`L0_place`＋`atop` 子チェーン）10 層で最上段クリップ子（`softLight`）の 1 操作（判定）。
+//!   8. `photo-layers10-group-iso`（M22）：§22.3 分離グループ（`IsolatedGroup`＋マスク＋`hardLight`）10 層でグループ内最上段子（`luminosity`）の 1 操作（判定）。
+//!   9. `photo-layers10-group-pass-move`（M22）：§22.3 通過グループ（`PassThroughGroup` `composite = "mix"`＋マスク）10 層で `Edit::SetMultiParams` による子レイヤー一括平行移動 1 操作（判定）。
+//!   10. `photo-layers20-m22-top`（M22）：非通常モード・クリッピング・分離／通過グループを全混載した 20 レイヤー構成で最上段 `softLight` レイヤーの `offset` 移動 1 操作（判定）。
 //!
 //!   ※すべてのスイープは初期パラメータと一致せず、キャッシュヒットを 1 回も混ぜない。
 //! - NFR-28（24MP 等倍保存 JPEG q90 で増える時間。同じ回の空グラフ保存との差の中央値。ADR-261）：
 //!   - 判定：`photo-save-layers10`（500 ms）・`photo-save-layers10-p3`（900 ms）・`photo-save-layers20`（1,000 ms）。
 //!   - 各レコードの `extra` に `base_p50_ms`・`total_p50_ms`・`total_max_ms`・`delta_signed_p50_ms`・`render_p50_ms`・
 //!     `encode_p50_ms`・`base_encode_p50_ms`・`estimate_peak_mib` を出力する。
-//! - NFR-16：判定スレッド数で枝分かれ多レイヤー・固定素材・`WorkingColorSpace::DisplayP3`・`color.convert`・M22 非通常モード／
+//! - NFR-16：判定スレッド数で分岐多レイヤー・固定素材・`WorkingColorSpace::DisplayP3`・`color.convert`・M22 非通常モード／
 //!   クリッピング／分離＆通過グループを含むエディタ／保存の経路を、別エンジン（1・一括・16 スレッド）とダイジェスト・バイト列で完全一致照合する。
 
 use std::collections::BTreeMap;
@@ -73,7 +73,7 @@ fn set(node: NodeId, key: &'static str, f: impl Fn(usize) -> J + Send + Sync + '
     })
 }
 
-/// 符号付き `f64` 標本列の最近順位法の中央値（50%）。空なら `0.0`。
+/// 符号付き `f64` サンプル列の最近順位法の中央値（50%）。空なら `0.0`。
 fn median_signed(mut xs: Vec<f64>) -> f64 {
     if xs.is_empty() {
         return 0.0;
@@ -266,7 +266,7 @@ struct LayerDoc {
     mid_node: NodeId,
 }
 
-/// 枝分かれ多レイヤー文書を組み立てる（`sparse_layers = 5` で 10 レイヤー、`10` で 20 レイヤー）。
+/// 分岐多レイヤー文書を組み立てる（`sparse_layers = 5` で 10 レイヤー、`10` で 20 レイヤー）。
 ///
 /// - 背景写真 1（`InputId(0)`）
 /// - 疎な画素／固定素材レイヤー `sparse_layers` 枚（疎な画素レイヤーは非ゼロタイル充填率 ~6〜8%、
@@ -374,7 +374,7 @@ fn build_multilayer_doc(
                 (PortRef::Input { id: InputId(1) }, None, (ox, oy))
             }
             3 => {
-                // 固定素材レイヤー 2（InputId(2)）＋軽いぼかし（色管理時は color.convert 往復も枝に含める）
+                // 固定素材レイヤー 2（InputId(2)）＋軽いぼかし（色管理時は color.convert 往復もブランチに含める）
                 let src = if use_color_convert_branch && i == 3 {
                     let c1 = push_node(
                         &mut g,
@@ -406,7 +406,7 @@ fn build_multilayer_doc(
                 (PortRef::Node { id: blurred }, None, (ox, oy))
             }
             _ => {
-                // 疎な画素レイヤー（全ゼロ image.blank → 非ゼロタイル充填率 ~6〜8% の筆跡）
+                // 疎な画素レイヤー（全ゼロ image.blank → 非ゼロタイル充填率 ~6〜8% のストローク）
                 let blk = push_node(
                     &mut g,
                     "image.blank",
@@ -672,7 +672,7 @@ impl M22DocBuilder {
         }
     }
 
-    /// 疎な手描き画素枝（指定 Y 基準。非ゼロタイル充填率 ~6〜8%）。
+    /// 疎な手描き画素ブランチ（指定 Y 基準。非ゼロタイル充填率 ~6〜8%）。
     fn push_sparse_pixel_branch_at_y(&mut self, y0: i64, seed_base: u64) -> PortRef {
         let wi = i64::from(self.w);
         let hi = i64::from(self.h);
@@ -704,7 +704,7 @@ impl M22DocBuilder {
         PortRef::Node { id: painted }
     }
 
-    /// 疎な手描き画素枝（`idx % 8` 折り返しでキャンバス全域に分散。非ゼロタイル充填率 ~6〜8%）。
+    /// 疎な手描き画素ブランチ（`idx % 8` 折り返しでキャンバス全域に分散。非ゼロタイル充填率 ~6〜8%）。
     fn push_sparse_pixel_branch(&mut self, idx: usize, seed_base: u64) -> PortRef {
         let hi = i64::from(self.h);
         let slot = (idx % 8) as i64;
@@ -712,7 +712,7 @@ impl M22DocBuilder {
         self.push_sparse_pixel_branch_at_y(y0, seed_base)
     }
 
-    /// 疎な `Gray8` マスク枝（`idx % 8` 折り返しでキャンバス全域に分散）。
+    /// 疎な `Gray8` マスクブランチ（`idx % 8` 折り返しでキャンバス全域に分散）。
     fn push_sparse_mask_branch(&mut self, idx: usize, seed_base: u64) -> PortRef {
         let wi = i64::from(self.w);
         let hi = i64::from(self.h);
@@ -742,7 +742,7 @@ impl M22DocBuilder {
         PortRef::Node { id: mp }
     }
 
-    /// 矩形 `Gray8` マスク枝（`mask.shape` v1：グループ内の移動・重なり領域を確実に覆う）。
+    /// 矩形 `Gray8` マスクブランチ（`mask.shape` v1：グループ内の移動・重なり領域を確実に覆う）。
     fn push_rect_mask_branch(&mut self, x: i64, y: i64, rw: i64, rh: i64, seed: u64) -> PortRef {
         let id = self.push(
             "mask.shape",
@@ -765,7 +765,7 @@ impl M22DocBuilder {
         PortRef::Node { id }
     }
 
-    /// 背骨上に下層の多レイヤー（疎画素・固定素材・調整、指定モード配列）を `count` 層積む。
+    /// メインチェーン上に下層の多レイヤー（疎画素・固定素材・調整、指定モード配列）を `count` 層重ねる。
     fn push_lower_layers(&mut self, count: usize, modes: &[&str], seed_offset: u64) {
         let wi = i64::from(self.w);
         let hi = i64::from(self.h);
@@ -874,7 +874,7 @@ fn build_m22_blend_mode_doc(
     Ok((b.finish()?, top_exp))
 }
 
-/// M22 クリッピング鎖（§22.3 `ClippedBase`：疎 `B0`＋`L0_place`＋`atop` クリップ子 2 枚）10 レイヤー構成。
+/// M22 クリッピングチェーン（§22.3 `ClippedBase`：疎 `B0`＋`L0_place`＋`atop` クリップ子 2 枚）10 レイヤー構成。
 fn build_m22_clip_doc(
     w: u32,
     h: u32,
@@ -912,7 +912,7 @@ fn build_m22_clip_doc(
         M22DocBuilder::meta("クリップ子 1", LayerRole::Image),
     );
     // クリップ子 2 は基底 `l0_place`（[wi/6, wi*5/12) × [hi/6, hi*5/12)）を上下 2 本のストロークで広く横断しつつ
-    // 外側にも張り出させ、`atop` の内側 `softLight` 合成と外側クリップの両方を毎手実画素計算させる。
+    // 外側にも張り出させ、`atop` の内側 `softLight` 合成と外側クリップの両方を編集操作ごとに実画素計算させる。
     let clip2_blk = b.push(
         "image.blank",
         1,
@@ -995,7 +995,7 @@ fn build_m22_isolated_group_doc(
         9_202,
         M22DocBuilder::meta("分離子 1", LayerRole::Image),
     );
-    // 分離子 2 は分離子 1（[wi/8, wi*3/8) × [hi/8, hi*3/8)）の中央を横断する疎な画素枝とし、
+    // 分離子 2 は分離子 1（[wi/8, wi*3/8) × [hi/8, hi*3/8)）の中央を横断する疎な画素ブランチとし、
     // グループマスク `g_mask` は [wi/10, wi*7/10) × [hi/10, hi*7/10)（全面積の 36%）を広く覆って
     // 内子 3（luminosity）と代表（hardLight）の双方が実画素を十分に合成する構成にする。
     let c2_px = b.push_sparse_pixel_branch_at_y(hi / 4, 9_210);
@@ -1067,7 +1067,7 @@ fn build_m22_passthrough_group_doc(
     // 通過子 2 は初期 y0 = hi/6 に描き、`offset = (wi/12 + d, hi/12 + d)` 移動中もキャンバス内かつ
     // 通過子 1（[wi/6 + d, wi*5/12 + d) × [hi/6 + d, hi*5/12 + d)）と広く重なり続ける位置に置く。
     // グループマスク `g_mask` は [wi/10, wi*4/5) × [hi/10, hi*4/5)（全面積の 49%）を覆い、
-    // `c1`・`c2`・`c3`・`rep(composite="mix")` の全段が毎手実画素を合成するようにする。
+    // `c1`・`c2`・`c3`・`rep(composite="mix")` の全段が編集操作ごとに実画素を合成するようにする。
     let c2_px = b.push_sparse_pixel_branch_at_y(hi / 6, 9_310);
     let c2 = b.push(
         "layer.blend",
@@ -1106,7 +1106,7 @@ fn build_m22_passthrough_group_doc(
     Ok((b.finish()?, c1, c2))
 }
 
-/// M22 全構造混載 20 レイヤー構成（非通常モード＋クリッピング鎖＋分離／通過グループ＋最上段 `softLight` 移動対象）。
+/// M22 全構造混載 20 レイヤー構成（非通常モード＋クリッピングチェーン＋分離／通過グループ＋最上段 `softLight` 移動対象）。
 fn build_m22_20layer_combo_doc(
     w: u32,
     h: u32,
@@ -1131,7 +1131,7 @@ fn build_m22_20layer_combo_doc(
         ],
         5_000,
     );
-    // 2. 中段クリッピング鎖（基底＋子 1＝2 層）
+    // 2. 中段クリッピングチェーン（基底＋子 1＝2 層）
     let b0 = b.push(
         "image.blank",
         1,
@@ -1294,7 +1294,7 @@ fn preview_cases(
     let doc10_mid = build_multilayer_doc(w, h, fixed1_hash, fixed2_hash, 5, None, false, false)?;
     let doc20_top = build_multilayer_doc(w, h, fixed1_hash, fixed2_hash, 10, None, false, false)?;
 
-    // M22 段 7：非通常合成モード（整数・浮動小数 HSL）・クリッピング鎖・分離グループ・通過グループ一括移動・20 層混載
+    // M22 段 7：非通常合成モード（整数・浮動小数 HSL）・クリッピングチェーン・分離グループ・通過グループ一括移動・20 層混載
     let (doc10_int, int_node) = build_m22_blend_mode_doc(
         w,
         h,
@@ -1329,11 +1329,11 @@ fn preview_cases(
     let top_oy = (hi / 5).max(8);
 
     // どのスイープも初期パラメータ（ev = 0.20, saturation = 8.0, 初期 offset）を横切らず、40 回すべて互いに異なる値にする。
-    // offset 移動は段 2（1/4 縮小）でも毎手必ずキャッシュミスするよう 4 px 刻み（+4*(i+1)）で動かす。
+    // offset 移動はレベル 2（1/4 縮小）でも編集操作ごとに必ずキャッシュミスするよう 4 px 刻み（+4*(i+1)）で動かす。
     Ok(vec![
         PreviewCase {
             case: "photo-layers10-top",
-            item: "10 レイヤー構成（背景 1＋疎／固定 5＋調整 4）の最上段の枝の 1 手",
+            item: "10 レイヤー構成（背景 1＋疎／固定 5＋調整 4）の最上段のブランチの 1 操作",
             graph: doc10_top.graph,
             adobe_primary: false,
             node: doc10_top.top_node,
@@ -1341,13 +1341,13 @@ fn preview_cases(
                 json!(0.25 + 0.01 * ((i % 200) as f64))
             }),
             mode: Mode::Judged,
-            note: "背骨ピン保持で下層再計算 0 回",
+            note: "メインチェーンピン保持で下層再計算 0 回",
             check_nfr16: true,
             expect_max_misses: Some(2),
         },
         PreviewCase {
             case: "photo-layers10-p3-top",
-            item: "10 レイヤー構成（Display P3 作業色空間・Adobe RGB 主入力＋sRGB 固定素材＋color.convert）の最上段 1 手",
+            item: "10 レイヤー構成（Display P3 作業色空間・Adobe RGB 主入力＋sRGB 固定素材＋color.convert）の最上段 1 操作",
             graph: doc10_p3.graph,
             adobe_primary: true,
             node: doc10_p3.top_node,
@@ -1355,13 +1355,13 @@ fn preview_cases(
                 json!(0.25 + 0.01 * ((i % 200) as f64))
             }),
             mode: Mode::Judged,
-            note: "変換済み入力と背骨をピン保持・下層再計算 0 回",
+            note: "変換済み入力とメインチェーンをピン保持・下層再計算 0 回",
             check_nfr16: true,
             expect_max_misses: Some(2),
         },
         PreviewCase {
             case: "photo-layers10-mid",
-            item: "10 レイヤー構成の中段（5 層目 HSL）の 1 手（参考）",
+            item: "10 レイヤー構成の中段（5 層目 HSL）の 1 操作（参考）",
             graph: doc10_mid.graph,
             adobe_primary: false,
             node: doc10_mid.mid_node,
@@ -1375,7 +1375,7 @@ fn preview_cases(
         },
         PreviewCase {
             case: "photo-layers20-top",
-            item: "20 レイヤー構成（背景 1＋疎／固定 10＋調整 9）の最上段の枝の 1 手",
+            item: "20 レイヤー構成（背景 1＋疎／固定 10＋調整 9）の最上段のブランチの 1 操作",
             graph: doc20_top.graph,
             adobe_primary: false,
             node: doc20_top.top_node,
@@ -1383,61 +1383,61 @@ fn preview_cases(
                 json!(0.25 + 0.01 * ((i % 200) as f64))
             }),
             mode: Mode::Judged,
-            note: "背骨ピン保持で下層再計算 0 回",
+            note: "メインチェーンピン保持で下層再計算 0 回",
             check_nfr16: false,
             expect_max_misses: Some(2),
         },
         PreviewCase {
             case: "photo-layers10-blend-int-top",
-            item: "M22 10 レイヤー（非通常整数モード：乗算／スクリーン／オーバーレイ等）最上段全面 overlay 調整の 1 手",
+            item: "M22 10 レイヤー（非通常整数モード：乗算／スクリーン／オーバーレイ等）最上段全面 overlay 調整の 1 操作",
             graph: doc10_int,
             adobe_primary: false,
             node: int_node,
             edit: set(int_node, "ev", |i| json!(0.25 + 0.01 * ((i % 200) as f64))),
             mode: Mode::Judged,
-            note: "背骨ピン保持・全面 overlay 合成＋調整の 2 ノードのみ再計算",
+            note: "メインチェーンピン保持・全面 overlay 合成＋調整の 2 ノードのみ再計算",
             check_nfr16: true,
             expect_max_misses: Some(2),
         },
         PreviewCase {
             case: "photo-layers10-blend-hsl-top",
-            item: "M22 10 レイヤー（非通常浮動小数・HSL モード：ソフトライト／カラー／輝度等）最上段全面 color 調整の 1 手",
+            item: "M22 10 レイヤー（非通常浮動小数・HSL モード：ソフトライト／カラー／輝度等）最上段全面 color 調整の 1 操作",
             graph: doc10_hsl,
             adobe_primary: false,
             node: hsl_node,
             edit: set(hsl_node, "ev", |i| json!(0.25 + 0.01 * ((i % 200) as f64))),
             mode: Mode::Judged,
-            note: "背骨ピン保持・全面 HSL color 合成＋調整の 2 ノードのみ再計算",
+            note: "メインチェーンピン保持・全面 HSL color 合成＋調整の 2 ノードのみ再計算",
             check_nfr16: true,
             expect_max_misses: Some(2),
         },
         PreviewCase {
             case: "photo-layers10-clip-top",
-            item: "M22 10 レイヤー（§22.3 ClippedBase 疎 B0＋L0_place＋atop クリップ子鎖）最上段クリップ子（softLight）の 1 手",
+            item: "M22 10 レイヤー（§22.3 ClippedBase 疎 B0＋L0_place＋atop クリップ子チェーン）最上段クリップ子（softLight）の 1 操作",
             graph: doc10_clip,
             adobe_primary: false,
             node: clip_node,
             edit: set(clip_node, "ev", |i| json!(-1.8 + 0.07 * ((i % 60) as f64))),
             mode: Mode::Judged,
-            note: "背骨・クリップ基底・下位クリップ子はピン保持、上位クリップ子鎖のみ再計算",
+            note: "メインチェーン・クリップ基底・下位クリップ子はピン保持、上位クリップ子チェーンのみ再計算",
             check_nfr16: true,
             expect_max_misses: Some(3),
         },
         PreviewCase {
             case: "photo-layers10-group-iso",
-            item: "M22 10 レイヤー（§22.3 分離グループ IsolatedGroup＋マスク＋hardLight）内最上段子（luminosity）の 1 手",
+            item: "M22 10 レイヤー（§22.3 分離グループ IsolatedGroup＋マスク＋hardLight）内最上段子（luminosity）の 1 操作",
             graph: doc10_iso,
             adobe_primary: false,
             node: iso_node,
             edit: set(iso_node, "ev", |i| json!(-1.8 + 0.07 * ((i % 60) as f64))),
             mode: Mode::Judged,
-            note: "背骨・グループ内下位子・グループマスクはピン保持",
+            note: "メインチェーン・グループ内下位子・グループマスクはピン保持",
             check_nfr16: true,
             expect_max_misses: Some(3),
         },
         PreviewCase {
             case: "photo-layers10-group-pass-move",
-            item: "M22 10 レイヤー（§22.3 通過グループ PassThroughGroup composite=mix）の SetMultiParams 一括移動 1 手",
+            item: "M22 10 レイヤー（§22.3 通過グループ PassThroughGroup composite=mix）の SetMultiParams 一括移動 1 操作",
             graph: doc10_pass,
             adobe_primary: false,
             node: pass_c1,
@@ -1459,13 +1459,13 @@ fn preview_cases(
                 }
             }),
             mode: Mode::Judged,
-            note: "下層背骨・固定素材・疎画素・グループマスクはピン保持、通過グループ内のみ再合成",
+            note: "下層メインチェーン・固定素材・疎画素・グループマスクはピン保持、通過グループ内のみ再合成",
             check_nfr16: true,
             expect_max_misses: Some(5),
         },
         PreviewCase {
             case: "photo-layers20-m22-top",
-            item: "M22 20 レイヤー混載（非通常モード＋クリップ＋通過／分離グループ）最上段 softLight レイヤーの offset 移動 1 手",
+            item: "M22 20 レイヤー混載（非通常モード＋クリップ＋通過／分離グループ）最上段 softLight レイヤーの offset 移動 1 操作",
             graph: doc20_m22,
             adobe_primary: false,
             node: m22_top_blend,
@@ -1474,7 +1474,7 @@ fn preview_cases(
                 json!({ "x": top_ox + d, "y": top_oy + d })
             }),
             mode: Mode::Judged,
-            note: "下層 19 層すべて背骨ピン保持・最上段 1 ノードのみ再計算",
+            note: "下層 19 層すべてメインチェーンピン保持・最上段 1 ノードのみ再計算",
             check_nfr16: true,
             expect_max_misses: Some(1),
         },
@@ -1493,7 +1493,7 @@ pub(super) fn bench(ctx: &mut Ctx, check: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// NFR-11：24MP 段 2 の多レイヤー・固定素材・色管理プレビュー。
+/// NFR-11：24MP レベル 2 の多レイヤー・固定素材・色管理プレビュー。
 fn preview(ctx: &mut Ctx, assets: &LayerAssets, timed: bool, check: bool) -> Result<(), String> {
     let photo_note = if assets.photo.suffix.is_empty() {
         String::new()
@@ -1519,7 +1519,7 @@ fn preview(ctx: &mut Ctx, assets: &LayerAssets, timed: bool, check: bool) -> Res
                 .preview_inputs(pc.adobe_primary)
                 .map_err(at(pc.case))?;
             let level = PHOTO_LEVEL;
-            let item = format!("{}（段 {level}）", pc.item);
+            let item = format!("{}（レベル {level}）", pc.item);
             let load = load1();
             let mut editor =
                 Editor::open_multi(&rt, &pc.graph, inputs, pc.node, level).map_err(at(pc.case))?;
@@ -1842,7 +1842,7 @@ mod tests {
     use kura_engine::value::Raster;
 
     /// すべての M20/M22 プレビュースイープが初期値と一致せず（NodeCache ヒット混入ゼロ）、40 回すべて互いに異なり、
-    /// 縮小段（PHOTO_LEVEL）で毎手必ず再計算（`misses >= 1`）かつ下層背骨がピンヒット（`misses <= expect_max_misses`）であることを検証する。
+    /// 縮小レベル（PHOTO_LEVEL）で編集操作ごとに必ず再計算（`misses >= 1`）かつ下層メインチェーンがピンヒット（`misses <= expect_max_misses`）であることを検証する。
     #[test]
     fn preview_sweeps_never_hit_initial_params_and_keep_spine_hits() {
         let h1 = Digest([0x11; 32]);
@@ -1896,18 +1896,18 @@ mod tests {
                             );
                         }
                     }
-                    other => panic!("{}: 想定外の手です: {other:?}", pc.case),
+                    other => panic!("{}: 想定外の編集操作です: {other:?}", pc.case),
                 }
                 let canon = serde_json::to_string(&edit).unwrap();
                 assert!(
                     seen.insert(canon),
-                    "{}: i={i} で既出の手と重複しました（{edit:?}）",
+                    "{}: i={i} で既出の編集操作と重複しました（{edit:?}）",
                     pc.case
                 );
             }
         }
 
-        // 実際に縮小段（PHOTO_LEVEL）で 3 手ドラッグし、毎手キャッシュミス >= 1 かつ下層ピン保持（misses <= expect_max_misses）を確かめる
+        // 実際に縮小レベル（PHOTO_LEVEL）で 3 回ドラッグし、編集操作ごとにキャッシュミス >= 1 かつ下層ピン保持（misses <= expect_max_misses）を確認する
         let rt = runtime(3, 3, Some(1 << 30)).unwrap();
         let photo = InputGen::Photo {
             w: 120,
@@ -1984,7 +1984,7 @@ mod tests {
             };
             let mut editor =
                 Editor::open_multi(&rt, &pc.graph, inputs, pc.node, PHOTO_LEVEL).unwrap();
-            // M1：初期出力と全スイープ手の出力画像ダイジェストが互いにすべて異なる（1 手たりとも空振りしない）ことを強制する
+            // M1：初期出力と全スイープ編集操作の出力画像ダイジェストが互いにすべて異なる（1 操作たりとも空振りしない）ことを強制する
             let init_out = editor.render(PHOTO_LEVEL).unwrap();
             let mut digests = std::collections::BTreeSet::new();
             digests.insert(view_digest(init_out.rendered.view.value()));
@@ -1993,15 +1993,15 @@ mod tests {
                 let out = editor
                     .step(Step::Preview((pc.edit)(i)), PHOTO_LEVEL)
                     .unwrap();
-                assert_eq!(out.level, PHOTO_LEVEL, "{}: 段 0 に落ちました", pc.case);
+                assert_eq!(out.level, PHOTO_LEVEL, "{}: レベル 0 に落ちました", pc.case);
                 assert!(
                     out.rendered.stats.misses >= 1,
-                    "{}: i={i} で段 {PHOTO_LEVEL} がキャッシュヒット（misses=0）しました",
+                    "{}: i={i} でレベル {PHOTO_LEVEL} がキャッシュヒット（misses=0）しました",
                     pc.case
                 );
                 assert!(
                     digests.insert(view_digest(out.rendered.view.value())),
-                    "{}: i={i} の出力画像ダイジェストが初期状態または過去手と重複しました（空振り合成）",
+                    "{}: i={i} の出力画像ダイジェストが初期状態または過去の編集操作と重複しました（空振り合成）",
                     pc.case
                 );
                 if let Some(want) = pc.expect_max_misses {
@@ -2117,7 +2117,7 @@ mod tests {
             let plan = engine.compile(&b.g, &BTreeMap::new()).unwrap();
             let rendered = engine.render(&plan, &BTreeMap::new(), &NoMonitor).unwrap();
             let Value::Image(img) = &rendered.outputs[0].value else {
-                panic!("M22 疎画素枝が画像ではありません");
+                panic!("M22 疎画素ブランチが画像ではありません");
             };
             let px: &Raster = &img.px;
             let mut nz = 0u64;
@@ -2131,7 +2131,7 @@ mod tests {
             let p = nz as f64 * 100.0 / total as f64;
             assert!(
                 (5.0..=12.0).contains(&p),
-                "M22 疎画素枝 idx={idx} の非ゼロタイル率 {p:.2}% ({nz}/{total}) が想定範囲外です"
+                "M22 疎画素ブランチ idx={idx} の非ゼロタイル率 {p:.2}% ({nz}/{total}) が想定範囲外です"
             );
         }
     }

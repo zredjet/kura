@@ -10,7 +10,7 @@
  *      0 ダブ発火に終わった微小区間では直前の `prevDab` を上書きせず次チャンクへ維持し、E21 1 ビット一致を保つ。
  * - `HealStrokeBuilder`（スポット修復・修復ブラシ）：
  *   - 非ストリーミング単一確定（`skipFirst: false` 固定）。ドラッグ中は `tokens.css` の `--mask-overlay` を
- *     `selectionDraw::resolveSelectionColors` で実行時解決した半透明赤を `StrokeOverlay` へ 60fps 仮描画し、`pointerup` で 1 手確定する。
+ *     `selectionDraw::resolveSelectionColors` で実行時解決した半透明赤を `StrokeOverlay` へ 60fps 仮描画し、`pointerup` で 1 操作確定する。
  */
 
 import {
@@ -46,11 +46,11 @@ export function resolveHealMaskRgba(el: Element | null | undefined): HealMaskRgb
   ];
 }
 
-/** `Step::PaintStream` でストリーミング送信する修正道具 7 種（Rust `RetouchKind` 5 種へ対応）。 */
+/** `Step::PaintStream` でストリーミング送信する修正ツール 7 種（Rust `RetouchKind` 5 種へ対応）。 */
 export type StreamingRetouchTool =
   'smudge' | 'cloneStamp' | 'dodge' | 'burn' | 'sponge' | 'blur' | 'sharpen';
 
-/** `Step::PaintStream` 対象の修正道具か（修復 2 種は非ストリーミング単一確定のため含めない）。 */
+/** `Step::PaintStream` 対象の修正ツールか（修復 2 種は非ストリーミング単一確定のため含めない）。 */
 export function isStreamingRetouchTool(tool: EditorTool): tool is StreamingRetouchTool {
   return (
     tool === 'smudge' ||
@@ -160,7 +160,7 @@ export class RetouchStreamBuilder {
     return this.buffer.length > 0;
   }
 
-  /** ドラッグ開始点を渡す（単クリックでも始点 `[P_0]` 1 点を必ずバッファへ積む）。 */
+  /** ドラッグ開始点を渡す（単クリックでも始点 `[P_0]` 1 点を必ずバッファへ投入する）。 */
   start(rawFixedPoint: Point): void {
     const pt: Point = [Math.round(rawFixedPoint[0]), Math.round(rawFixedPoint[1])];
     const emitted = this.stabilizer.push(pt);

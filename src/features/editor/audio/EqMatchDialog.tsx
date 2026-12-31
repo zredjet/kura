@@ -83,7 +83,7 @@ function fileBasename(path: string): string {
 /**
  * EQ マッチダイアログ（M34a。0 新エンジン操作、`audio.eq` v2 のバンド列へフィット）。
  * ライブラリ内音声アイテムまたは外部音声ファイルを参照し、強さ・最大バンド数・選択範囲のみ解析を調整しながら
- * 目標差分とフィット応答の SVG プレビューを確認し、1 Undo 手で既存 `audio.eq` へ反映（または新規追加）する。
+ * 目標差分とフィット応答の SVG プレビューを確認し、1 Undo 単位で既存 `audio.eq` へ反映（または新規追加）する。
  */
 export function EqMatchDialog() {
   const dialog = useAudioStore((s) => s.eqMatchDialog);

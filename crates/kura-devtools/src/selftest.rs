@@ -1,15 +1,15 @@
-//! kura:// と CSP を実機で確かめるライブラリ（`selftest-library --out <path> [--web <dir>] [--font <ttf>]`）。
+//! kura:// と CSP を実機で確認するライブラリ（`selftest-library --out <path> [--web <dir>] [--font <ttf>]`）。
 //! docs/architecture.md §4.2 の P1〜P8・F1〜F4 を、`VITE_KURA_SELFTEST=1` のフロント（`src/dev/selftest.ts`）が試す。
 //!
 //! - 今のスキーマのライブラリを作り、種類が今の 3 種のもの（アルファ付き PNG・JPEG・WAV）は DB に入れる。
 //!   JPEG のサムネイル（s・l）も置く。
 //! - DB の種類にまだないもの（`<script>` 入りの SVG・ttf・glb）は `files/ab/cd/<hash>.<ext>` に直に置く
-//!   （`/file` は DB を引かない）。WAV の波形の段（`kura-peaks`）も `peaks/ab/<hash>.peaks` に置く。
-//! - フロントが中身のハッシュを知るための目録（JSON）を、決まった名前 [`MANIFEST_HASH`] で `files/` に置く
-//!   （`/file/<MANIFEST_HASH>` で読める。整合性の確かめでは孤立したファイルに数えられる）。
+//!   （`/file` は DB を引かない）。WAV の波形のレベル（`kura-peaks`）も `peaks/ab/<hash>.peaks` に置く。
+//! - フロントが内容のハッシュを知るための目録（JSON）を、決まった名前 [`MANIFEST_HASH`] で `files/` に置く
+//!   （`/file/<MANIFEST_HASH>` で読める。整合性の確認では孤立したファイルに数えられる）。
 //! - `--web <dir>` には、アプリ内ブラウザ（`capture-browser`）で開く F2 のページ `f2.html` を書く
 //!   （`python3 -m http.server -d <dir>` などで配る）。
-//! - ttf はシステムのフォントの写し（リポジトリには入れない）。`--font` で指定できる。
+//! - ttf はシステムのフォントのコピー（リポジトリには入れない）。`--font` で指定できる。
 //!
 //! 本物のライブラリには使わない（新しい場所にだけ作る）。
 
@@ -27,11 +27,11 @@ pub const MANIFEST_HASH: &str = "5e1f7e575e1f7e575e1f7e575e1f7e575e1f7e575e1f7e5
 pub const PNG_TOP_LEFT: [u8; 4] = [255, 0, 0, 128];
 /// Display P3 PNG の画素（純粋な P3 赤。P9 で sRGB クランプされないことを検証する）。
 pub const P3_PIXEL: [u8; 4] = [255, 0, 0, 255];
-/// WAV のレートと長さ（P5 で照らす）。
+/// WAV のレートと長さ（P5 で照合する）。
 pub const WAV_RATE: u32 = 44_100;
 pub const WAV_FRAMES: u32 = 22_050;
 
-/// 探すシステムのフォント（最初に見つかったものを写す）。
+/// 探すシステムのフォント（最初に見つかったものをコピーする）。
 const SYSTEM_FONTS: [&str; 3] = [
     "/System/Library/Fonts/Supplemental/Andale Mono.ttf",
     "/System/Library/Fonts/Supplemental/Courier New.ttf",
@@ -104,7 +104,7 @@ fn build(out: &Path, web: Option<&Path>, font: Option<&Path>) -> Result<String, 
         write(&layout.thumb_path(&h, ThumbSize::Small), &jpeg_bytes)?;
         write(&layout.thumb_path(&h, ThumbSize::Large), &jpeg_bytes)?;
     }
-    // WAV の波形の段（/peaks の中身は M11 の段 3。置き場所は peaks/ab/<hash>.peaks）
+    // WAV の波形のレベル（/peaks の内容は M11 の段 3。置き場所は peaks/ab/<hash>.peaks）
     let wav_hex = hex(&wav.hash);
     let peaks_path = layout
         .root()
@@ -457,7 +457,7 @@ fn jpeg(w: u16, h: u16) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// 0.5 秒・44.1 kHz・モノラル・16 ビットの 440 Hz（WAV のバイト列と標本）。
+/// 0.5 秒・44.1 kHz・モノラル・16 ビットの 440 Hz（WAV のバイト列とサンプル）。
 fn wav() -> (Vec<u8>, Vec<i16>) {
     let samples: Vec<i16> = (0..WAV_FRAMES)
         .map(|i| {
@@ -485,7 +485,7 @@ fn wav() -> (Vec<u8>, Vec<i16>) {
     (out, samples)
 }
 
-/// 標本から `kura-peaks` 版 1（256・1,024 の 2 段）を作る。
+/// サンプルから `kura-peaks` バージョン 1（256・1,024 の 2 レベル）を作る。
 fn peaks(samples: &[i16]) -> Result<Vec<u8>, String> {
     let level = |bin: usize| PeakLevel {
         bin: bin as u32,
@@ -547,7 +547,7 @@ fn triangle_glb() -> Vec<u8> {
     out
 }
 
-/// 文書として開かれてスクリプトが動けば、親へ知らせ、印の付いた要求を出す SVG（F4 で動かないことを見る）。
+/// 文書として開かれてスクリプトが動けば、親へ通知し、フラグの付いた要求を出す SVG（F4 で動かないことを見る）。
 /// 目録の名前に `?p=svg-script-ran` を付けて読むので、動けばログに残る。
 const SCRIPT_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
 <rect width="32" height="32" fill="#2c4a63"/>
@@ -612,7 +612,7 @@ mod tests {
         assert_eq!(listed, manifest);
         assert!(kura_core::serve::parse_route(&format!("/file/{MANIFEST_HASH}")).is_some());
 
-        // 置いたものは中身のハッシュの名前
+        // 置いたものは内容のハッシュの名前
         for (key, ext) in [
             ("png", "png"),
             ("p3Png", "png"),
@@ -666,7 +666,7 @@ mod tests {
             (WAV_RATE, WAV_FRAMES as usize)
         );
 
-        // 波形の段は kura-peaks として読み戻せる
+        // 波形のレベルは kura-peaks として読み戻せる
         let wav_hex = manifest["wav"]["hash"].as_str().unwrap();
         let peaks_bytes = std::fs::read(
             layout
@@ -688,7 +688,7 @@ mod tests {
             glb.len()
         );
 
-        // SVG はスクリプトが動けば印を付けて読む
+        // SVG はスクリプトが動けばフラグを付けて読む
         let svg = content(&layout, manifest["svg"]["hash"].as_str().unwrap(), "svg");
         assert!(String::from_utf8(svg).unwrap().contains("svg-script-ran"));
 

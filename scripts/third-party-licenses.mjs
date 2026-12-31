@@ -2,15 +2,15 @@
 // Rust は cargo-about（about.toml）、JavaScript は pnpm の本番の依存から作る。
 //
 //   pnpm run licenses          … 生成する
-//   pnpm run licenses:check    … 生成物が最新か確かめる（依存を変えたのに作り直していなければ失敗）
+//   pnpm run licenses:check    … 生成物が最新か確認する（依存を変えたのに作り直していなければ失敗）
 //
-// リポジトリの third_party/ に置いた写し（kura が手を入れ、ルートの `[patch.crates-io]` で差し替えたクレート）は、
-// crates.io の同じ版と見分けられるよう、名前に改変したことと改変後のソースの在り処（リポジトリの URL と場所）を添える
+// リポジトリの third_party/ に置いたコピー（kura が変更を加え、ルートの `[patch.crates-io]` で差し替えたクレート）は、
+// crates.io の同じバージョンと見分けられるよう、名前に改変したことと改変後のソースの在り処（リポジトリの URL と場所）を添える
 // （`crateLabel`）。kura の自前のクレート（kura- で始まるもの）は、kura 自身のライセンスの表示は載せず、第三者のコードを
 // 移した部分の表示だけを、どの部分かの説明を付けて載せる（`rustGroups`・`KURA_PORTED`）。
 //
 // 著作権者の欄が空の SPDX の雛形は載せない。cargo-about は、クレートの LICENSE を見つけられない・判定できないと雛形を
-// 出すので、パッケージに本文があれば about.toml の clarify で指し、なければ上流のリポジトリの本文の写し
+// 出すので、パッケージに本文があれば about.toml の clarify で指し、なければ上流のリポジトリの本文のコピー
 // （licenses/upstream/、`UPSTREAM_TEXTS`）を使う。どちらもなく雛形が残ったら生成を止める（ADR-151）。
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -73,17 +73,17 @@ export function clarifiedCrates(aboutToml) {
 }
 
 /**
- * 一覧に載せる Rust の依存の名前（`名前 版`）。cargo-about の JSON の `crate`（`name`・`version`・`source`・
+ * 一覧に載せる Rust の依存の名前（`名前 バージョン`）。cargo-about の JSON の `crate`（`name`・`version`・`source`・
  * `manifest_path`）を受け取る。
  *
  * path の依存（`source` がない）のうち、マニフェストが `<repoRoot>/third_party/<ディレクトリ>/Cargo.toml` のものは
- * kura が手を入れた写しなので、crates.io の同じ版と見分けられるよう、改変したことと改変後のソースの在り処を添える
- * （MPL-2.0 §3.2(a) などが求める、実行形式の受け手へのソースの入手方法の知らせ）。在り処は、.app の受け手がたどれる
+ * kura が変更を加えたコピーなので、crates.io の同じバージョンと見分けられるよう、改変したことと改変後のソースの在り処を添える
+ * （MPL-2.0 §3.2(a) などが求める、実行形式の受け手へのソースの入手方法の通知）。在り処は、.app の受け手がたどれる
  * よう、リポジトリの URL（`repository`。省くとルートの Cargo.toml の `[workspace.package]` から読む）と場所で書く。
- * 写しには変更の記録 `third_party/<ディレクトリ>/KURA.md` がなければならず、ないときは誤った注記を書かないよう止める。
+ * コピーには変更の記録 `third_party/<ディレクトリ>/KURA.md` がなければならず、ないときは誤った注記を書かないよう止める。
  * `crates/<ディレクトリ>/Cargo.toml` の自前のクレートのうち、ライセンス（`license`）が MPL-2.0 のもの（symphonia の表を
- * 写した aac-tables。M16 段 4）も、同じ理由でソースの在り処を添える。それ以外（crates.io の依存、crates/ の下のほかの
- * 自前のクレートなど）は名前と版だけ。
+ * コピーした aac-tables。M16 段 4）も、同じ理由でソースの在り処を添える。それ以外（crates.io の依存、crates/ の下のほかの
+ * 自前のクレートなど）は名前とバージョンだけ。
  */
 export function crateLabel(crate, repoRoot, repository) {
   const label = `${crate.name} ${crate.version}`;
@@ -100,7 +100,7 @@ export function crateLabel(crate, repoRoot, repository) {
   const dir = `third_party/${m[1]}`;
   if (!existsSync(join(repoRoot, dir, 'KURA.md'))) {
     throw new Error(
-      `${dir}/KURA.md（kura の変更の記録）がありません。改変した写しには変更と理由を書いてください`,
+      `${dir}/KURA.md（kura の変更の記録）がありません。改変したコピーには変更と理由を書いてください`,
     );
   }
   const url =
@@ -115,7 +115,7 @@ export function crateLabel(crate, repoRoot, repository) {
  * kura 自身のライセンスの表示は第三者のものではないので一覧に載せない。しかし第三者のコードを移した部分のライセンス
  * （BSD-3-Clause など。バイナリの配布物の資料に著作権の表示と条件を載せることを求める）は、移した部分として載せる。
  * その表示は、ほかのクレート（たとえば同じ LICENSE を持つ vorbis-tables）と本文が同じなら同じ節にまとまり、違えば
- * 自分の節になる。どちらでも落とさない。ここにない組み合わせが出たら、黙って一覧から消さないよう止める。
+ * 自分の節になる。どちらでも落とさない。ここにない組み合わせが出たら、通知なしに一覧から消さないよう止める。
  */
 export const KURA_PORTED = {
   'kura-engine': {
@@ -126,13 +126,13 @@ export const KURA_PORTED = {
 
 /**
  * crates.io のパッケージにライセンスの本文がなく、about.toml の clarify で指せないクレートに載せる、上流のリポジトリの
- * ファイルの写し（ADR-151）。`licenses/upstream/` からの場所 → 出どころ（リポジトリとコミット）と SHA-256。
+ * ファイルのコピー（ADR-151）。`licenses/upstream/` からの場所 → 出どころ（リポジトリとコミット）と SHA-256。
  * cargo-about の clarify の git（上流から取ってくる）はネットが要り、オフラインで回す `licenses:check` に使えないので、
- * 写しをリポジトリに置く。写しは上流のファイルのバイト列そのまま（手で書き換えない）。
+ * コピーをリポジトリに置く。コピーは上流のファイルのバイト列そのまま（手動で書き換えない）。
  */
 export const UPSTREAM_FILES = {
   // objc2 の一族：公開したコミットの LICENSE.md はライセンスの説明だけで、本文も著作権表示もない（2025-01 から）。
-  // 作者が 2026-03 にリポジトリの根に足した MIT の本文（madsmtm/objc2#826。古い版も license の欄のとおりと作者が答えた）
+  // 作者が 2026-03 にリポジトリのルートに足した MIT の本文（madsmtm/objc2#826。古いバージョンも license の欄のとおりと作者が応答した）
   'objc2-ee9a7ada/LICENSE-MIT.txt': {
     repo: 'https://github.com/madsmtm/objc2',
     commit: 'ee9a7ada2131f5944b8750428e265c15632f2a19',
@@ -145,7 +145,7 @@ export const UPSTREAM_FILES = {
     commit: '757cd841d0293341dbefd9b99d7548dec244ffde',
     sha256: 'e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5',
   },
-  // 以下は、各クレートを公開したコミット（パッケージの .cargo_vcs_info.json）のリポジトリの根の本文
+  // 以下は、各クレートを公開したコミット（パッケージの .cargo_vcs_info.json）のリポジトリのルートの本文
   'specta-e7fd23f5/LICENSE': {
     repo: 'https://github.com/specta-rs/specta',
     commit: 'e7fd23f586b9bd58de39002dabe49b1f978bf971',
@@ -174,9 +174,9 @@ const SPECTA = ['specta-e7fd23f5/LICENSE'];
 const TAURI_SPECTA = ['tauri-specta-e5e578fb/LICENSE'];
 
 /**
- * `名前 版` → { ライセンス: [`UPSTREAM_FILES` の場所, …] }。cargo-about がそのライセンスを雛形で出したクレートだけを、
- * ここのファイルの本文の節に移す（`rustGroups`）。版で指すので、依存の版を上げたら、その版を公開したコミットの上流の
- * ファイルを確かめ直して書き換える（ない版は雛形のまま残って生成が止まり、使われなくなった行も止まる）。
+ * `名前 バージョン` → { ライセンス: [`UPSTREAM_FILES` の場所, …] }。cargo-about がそのライセンスを雛形で出したクレートだけを、
+ * ここのファイルの本文の節に移す（`rustGroups`）。バージョンで指すので、依存のバージョンを上げたら、そのバージョンを公開したコミットの上流の
+ * ファイルを再確認して書き換える（ないバージョンは雛形のまま残って生成が止まり、使われなくなった行も止まる）。
  */
 export const UPSTREAM_TEXTS = {
   'Inflector 0.11.4': { 'BSD-2-Clause': ['inflector-a4a95eac/LICENSE.md'] },
@@ -202,7 +202,7 @@ export const UPSTREAM_TEXTS = {
 
 /**
  * `UPSTREAM_TEXTS` の場所をファイルの本文に置き換えた、`rustGroups` の `upstream`。ファイルがない・SHA-256 が合わない・
- * `UPSTREAM_FILES` にない場所を指していたら止める（写しを書き換えた、指す先を誤った、など）。
+ * `UPSTREAM_FILES` にない場所を指していたら止める（コピーを書き換えた、指す先を誤った、など）。
  */
 export function upstreamTexts(repoRoot, files = UPSTREAM_FILES, texts = UPSTREAM_TEXTS) {
   const read = new Map();
@@ -218,7 +218,7 @@ export function upstreamTexts(repoRoot, files = UPSTREAM_FILES, texts = UPSTREAM
       if (sha256 !== files[path].sha256) {
         throw new Error(
           `licenses/upstream/${path} の SHA-256（${sha256}）が UPSTREAM_FILES と合いません。` +
-            `写しは ${files[path].repo} の ${files[path].commit} のファイルのまま置いてください`,
+            `コピーは ${files[path].repo} の ${files[path].commit} のファイルのまま置いてください`,
         );
       }
       read.set(path, body.toString('utf8'));
@@ -259,7 +259,7 @@ function rustUser(id, crate, repoRoot, workspace) {
     throw new Error(
       `${crate.name} が kura 自身のライセンス（${workspace.licenses.join('・')}）でない ${id} の表示を持っています。` +
         '第三者のコードを移した部分なら、scripts/third-party-licenses.mjs の KURA_PORTED にその部分の説明を足してください' +
-        '（一覧から黙って落とさないよう止めます）',
+        '（一覧から通知なしに落とさないよう止めます）',
     );
   }
   return [`${crate.name}（${parts[id]}）`];
@@ -270,16 +270,16 @@ function rustUser(id, crate, repoRoot, workspace) {
  *
  * - 使っているものの名前は `crateLabel`。kura- のクレートは `rustUser` の規則で載せる・載せないを決める。
  * - cargo-about が本文を見つけられず SPDX の雛形（`source_path` がない。著作権者の欄が `<year> <copyright holders>` の
- *   まま）を出した節は、載せるクレートを `upstream`（`upstreamTexts`。上流の本文の写し）の節に移す。写しのない
+ *   まま）を出した節は、載せるクレートを `upstream`（`upstreamTexts`。上流の本文のコピー）の節に移す。コピーのない
  *   クレートが残ったら止める。about.toml で本文を指定した（clarify した）クレートでも起きる：cargo-about は、clarify の
- *   checksum が合わない（依存の版を上げて LICENSE が変わった、など）と警告を出すだけで雛形に戻すため。
- * - `upstream` のうち使われなかったものがあっても止める（依存の版が変わった、cargo-about が本文を見つけるように
+ *   checksum が合わない（依存のバージョンを上げて LICENSE が変わった、など）と警告を出すだけで雛形に戻すため。
+ * - `upstream` のうち使われなかったものがあっても止める（依存のバージョンが変わった、cargo-about が本文を見つけるように
  *   なった、など）。
- * - ライセンスと書き出す本文（`printed`）が同じ節は 1 つにまとめる（写しの節も。cargo-about は末尾の改行だけが違う
+ * - ライセンスと書き出す本文（`printed`）が同じ節は 1 つにまとめる（コピーの節も。cargo-about は末尾の改行だけが違う
  *   本文を別の節にする）。
  *
- * `options`：`repoRoot`（リポジトリの根）、`workspace`（`workspacePackage` の結果）、`clarified`（`clarifiedCrates`）、
- * `upstream`（`upstreamTexts`。省くと写しを使わない）。
+ * `options`：`repoRoot`（リポジトリのルート）、`workspace`（`workspacePackage` の結果）、`clarified`（`clarifiedCrates`）、
+ * `upstream`（`upstreamTexts`。省くとコピーを使わない）。
  */
 export function rustGroups(about, { repoRoot, workspace, clarified, upstream = {} }) {
   const groups = [];
@@ -322,9 +322,9 @@ export function rustGroups(about, { repoRoot, workspace, clarified, upstream = {
       [
         '著作権者の欄が空の SPDX の雛形で出たライセンスがあります（cargo-about が本文を見つけられなかった）。',
         lost.length > 0 &&
-          `${lost.join('・')}：about.toml で本文を指定したのに雛形に戻りました。clarify の checksum が LICENSE と合っているか確かめてください（cargo-about の警告を見る）。`,
+          `${lost.join('・')}：about.toml で本文を指定したのに雛形に戻りました。clarify の checksum が LICENSE と合っているか確認してください（cargo-about の警告を見る）。`,
         other.length > 0 &&
-          `${other.join('・')}：パッケージに本文があれば about.toml の clarify で指し、なければ上流のリポジトリの本文を licenses/upstream/ に写して UPSTREAM_TEXTS に足してください（ADR-151）。`,
+          `${other.join('・')}：パッケージに本文があれば about.toml の clarify で指し、なければ上流のリポジトリの本文を licenses/upstream/ にコピーして UPSTREAM_TEXTS に足してください（ADR-151）。`,
       ]
         .filter(Boolean)
         .join('\n'),
@@ -337,8 +337,8 @@ export function rustGroups(about, { repoRoot, workspace, clarified, upstream = {
   );
   if (unused.length > 0) {
     throw new Error(
-      `UPSTREAM_TEXTS の ${unused.join('・')} が使われませんでした（依存の版が変わったか、cargo-about が本文を` +
-        '見つけるようになった）。上流を確かめ直して書き換えてください',
+      `UPSTREAM_TEXTS の ${unused.join('・')} が使われませんでした（依存のバージョンが変わったか、cargo-about が本文を` +
+        '見つけるようになった）。上流を再確認して書き換えてください',
     );
   }
 
@@ -425,7 +425,7 @@ function licenseText(dir, id) {
   return holder ? MIT_TEMPLATE.replace('{holder}', holder) : null;
 }
 
-/** 画面のコードに束ねられる npm の依存（本番の依存とその先）。 */
+/** 画面のコードにまとめられる npm の依存（本番の依存とその先）。 */
 function jsLicenses() {
   const list = JSON.parse(run('pnpm', ['licenses', 'list', '--prod', '--json']));
   const groups = new Map();
@@ -480,7 +480,7 @@ function main() {
     '# 第三者のソフトウェアのライセンス',
     '',
     'Kura の配布物（Kura.app）に含まれる、第三者のソフトウェアのライセンス表記です。',
-    '`pnpm run licenses` で生成しています。手で編集しないでください。',
+    '`pnpm run licenses` で生成しています。手動で編集しないでください。',
     '',
     '二重ライセンスの依存は、`about.toml` の並びで先にあるライセンスを選んで載せています。',
     'yt-dlp・gallery-dl・ffmpeg・deno・mpv・Google Chrome などの外部ツールは Kura に同梱せず、',
@@ -508,12 +508,12 @@ function main() {
   } else {
     writeFileSync(output, doc);
     console.log(
-      `THIRD_PARTY_LICENSES.md を書き出しました（Rust ${rust.length} 種・JavaScript ${js.length} 種）。`,
+      `THIRD_PARTY_LICENSES.md を書き出しました（Rust ${rust.length} 種類・JavaScript ${js.length} 種類）。`,
     );
   }
 }
 
-/** このファイルが `node scripts/third-party-licenses.mjs` で直に動かされたか（シンボリックリンクの道でも同じに見る）。 */
+/** このファイルが `node scripts/third-party-licenses.mjs` で直に動かされたか（シンボリックリンクの経路でも同じに見る）。 */
 function isEntry() {
   if (!process.argv[1]) return false;
   try {

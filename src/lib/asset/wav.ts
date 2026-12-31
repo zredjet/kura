@@ -1,17 +1,17 @@
 /**
- * 試聴の PCM：`kura://localhost/pcm/{hash}/{start}-{end}` が返す WAV を自分で読む（と、照らし合わせ用に書く）。
+ * 試聴の PCM：`kura://localhost/pcm/{hash}/{start}-{end}` が返す WAV を自分で読む（と、照合し合わせ用に書く）。
  * 並びは crates/kura-core/tests/pcm_vectors.rs の説明のとおり（RIFF・`fmt `・`kura`・`data`）。共有のベクタ
- * （crates/kura-core/tests/vectors/pcm/wav.json）で Rust の書き方と同じバイト列になることを照らす。
+ * （crates/kura-core/tests/vectors/pcm/wav.json）で Rust の書き方と同じバイト列になることを照合する。
  *
- * decodeAudioData を使わないのは、文脈のレートに直されて（44.1k → 48k）ループ点が標本で合わなくなるのと、WebKit の
+ * decodeAudioData を使わないのは、コンテキストのレートに変換されて（44.1k → 48k）ループ点がサンプルで合わなくなるのと、WebKit の
  * Ogg Vorbis の読み取りがエンジンと 128 フレームずれるため。`kura` チャンクの開始フレーム・フレーム数・ループ点・
  * デコーダの識別子は、この PCM を読んだのと同じ読み取りの値で、試聴は DB の値ではなくこれを使う。
  */
 
-/** 標本の形式：16 ビットの整数か、32 ビットの浮動小数。 */
+/** サンプルの形式：16 ビットの整数か、32 ビットの浮動小数。 */
 export type PcmFormat = 'i16' | 'f32';
 
-/** `kura` チャンクの中身。 */
+/** `kura` チャンクの内容。 */
 export interface PcmInfo {
   /** 応答の先頭が、元の音声の何フレーム目か。 */
   start: number;
@@ -28,7 +28,7 @@ export interface Pcm {
   channels: number;
   frames: number;
   format: PcmFormat;
-  /** チャンネルごとの標本（−1〜1。AudioBuffer.copyToChannel にそのまま渡す）。 */
+  /** チャンネルごとのサンプル（−1〜1。AudioBuffer.copyToChannel にそのまま渡す）。 */
   planes: Float32Array<ArrayBuffer>[];
   info: PcmInfo;
 }
@@ -92,8 +92,8 @@ function readInfo(v: DataView, at: number, len: number): PcmInfo | null {
 }
 
 /**
- * /pcm の WAV を読む。外から来たバイト列として扱い、チャンクの長さ・形式・レート・`kura` チャンクの値を確かめ、
- * 浮動小数にしたときの大きさを `maxBytes` と照らしてから確保する。読めなければ null。
+ * /pcm の WAV を読む。外から来たバイト列として扱い、チャンクの長さ・形式・レート・`kura` チャンクの値を確認し、
+ * 浮動小数にしたときの大きさを `maxBytes` と照合してから確保する。読めなければ null。
  */
 export function readPcmWav(buf: ArrayBuffer, maxBytes = PCM_MAX_BYTES): Pcm | null {
   const bytes = new Uint8Array(buf);
@@ -156,7 +156,7 @@ export function readPcmWav(buf: ArrayBuffer, maxBytes = PCM_MAX_BYTES): Pcm | nu
   return { rate: fmt.rate, channels: fmt.channels, frames, format: fmt.format, planes, info };
 }
 
-/** −1〜1 の標本を 16 ビットの整数にする（Rust の `codec::pcm::quantize(x, 16)`：偶数への丸め・範囲で止める・NaN は 0）。 */
+/** −1〜1 のサンプルを 16 ビットの整数にする（Rust の `codec::pcm::quantize(x, 16)`：偶数への丸め・範囲で止める・NaN は 0）。 */
 export function quantize16(x: number): number {
   if (Number.isNaN(x)) return 0;
   const s = x * 32768;
@@ -169,7 +169,7 @@ export function quantize16(x: number): number {
 }
 
 /**
- * /pcm の WAV を書く（Rust の書き手と同じバイト列。共有のベクタで照らす）。チャンネルの長さがそろわない・
+ * /pcm の WAV を書く（Rust の書き込み側と同じバイト列。共有のベクタで照合する）。チャンネルの長さがそろわない・
  * レートやチャンネル数が範囲の外・識別子が長すぎるものは RangeError。
  */
 export function writePcmWav(p: {

@@ -1,7 +1,7 @@
 import type { ContainerDto } from '../../ipc/bindings';
 import { setPlaybackSupport, type SupportEntryDto } from '../../ipc/player';
 
-/** 調べる組（入れ物 × ffprobe のコーデック名 → canPlayType に渡す MIME）。docs/architecture.md §8。 */
+/** 調べる組（コンテナ × ffprobe のコーデック名 → canPlayType に渡す MIME）。docs/architecture.md §8。 */
 export const PROBES: readonly { container: ContainerDto; codec: string; mime: string }[] = [
   // mp4・mov・m4a（QuickTime 系）
   { container: 'mp4', codec: 'h264', mime: 'video/mp4; codecs="avc1.640028"' },

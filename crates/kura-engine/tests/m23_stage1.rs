@@ -1,4 +1,4 @@
-//! M23 段 1 受け入れテスト（E76：`paint.actions` v2・柔らかい筆／柔らかい消しゴム・純整数規則）。
+//! M23 段 1 受け入れテスト（E76：`paint.actions` v2・柔らかいブラシ／柔らかい消しゴム・純整数規則）。
 //!
 //! docs/editing.md §17 E76・§23.1・§23.2・ADR-266 の全観点を検証する。
 
@@ -518,7 +518,7 @@ fn e76_3_dos_work_limit_and_4096_dab_cancellation() {
     // 20,000 ダブ＝4〜5 回チェックされるはずだが、trip_at=4 で即停止している
     assert!(mon.calls.load(Ordering::Relaxed) <= 5);
 
-    // 3. work_bytes：疎タイルの見積もりが妥当かつ 24MP フルストロークで w*h*2 以下に頭打ち
+    // 3. work_bytes：疎タイルの見積もりが妥当かつ 24MP フルストロークで w*h*2 以下に上限
     let shape_24mp = Shape::Image {
         w: Dim::Exact(6000),
         h: Dim::Exact(4000),
@@ -586,7 +586,7 @@ fn e76_4_all_15_blend_modes_match_layer_blend_v2_and_all_9_formats() {
     ];
     assert_eq!(mode_pairs.len(), SoftBlendMode::ALL.len());
 
-    // 8bit・16bit × 全 15 モードで、核 100% 領域の画素が layer.blend v2 と 1 ビット完全一致
+    // 8bit・16bit × 全 15 モードで、カーネル 100% 領域の画素が layer.blend v2 と 1 ビット完全一致
     for &fmt in &[PixelFormat::Rgba8, PixelFormat::Rgba16] {
         let base_val = InputGen::Noise {
             w: 12,
@@ -944,7 +944,7 @@ fn e76_5_soft_eraser_zero_normalization_and_zero_tile_recompression() {
     );
     assert_eq!(img.px.pixel(260, 4).unwrap(), &[10, 20, 30, 255]);
 
-    // 2. 元々全ゼロの疎キャンバスへ柔らかい消しゴムを当てても 0 バイト（全 Tile::Zero）のまま
+    // 2. 元々全ゼロの疎キャンバスへ柔らかい消しゴムを適用しても 0 バイト（全 Tile::Zero）のまま
     let zero_raster = Raster::zeroed(512, 512, PixelFormat::Rgba16, None).unwrap();
     let zero_val = Value::Image(std::sync::Arc::new(Image {
         px: zero_raster,
@@ -980,7 +980,7 @@ fn e76_5_soft_eraser_zero_normalization_and_zero_tile_recompression() {
 }
 
 /// E76-6：E18（1/3/16 スレッド並列一致）・E21（全分割点 `apply_appended`）・E31（`delta`＋`render_view`）・
-/// E32（24MP 縮小段 `plan_level(2)` の `downscale_changed` 一致）。
+/// E32（24MP 縮小レベル `plan_level(2)` の `downscale_changed` 一致）。
 #[test]
 fn e76_6_e18_e21_e31_e32_multithread_and_view_delta_parity() {
     let engine = Engine::new().unwrap();
@@ -1189,8 +1189,8 @@ fn e76_6_e18_e21_e31_e32_multithread_and_view_delta_parity() {
         full_b.outputs[0].digest
     );
 
-    // 3. E32：段 2 縮小プレビュー（paint.actions v2 → adjust.exposure）で追記が差分縮小に当たり、
-    // フレッシュな段 2 描画と 1 ビット完全一致する
+    // 3. E32：レベル 2 縮小プレビュー（paint.actions v2 → adjust.exposure）で追記が差分縮小にヒットし、
+    // フレッシュなレベル 2 描画と 1 ビット完全一致する
     sess.commit(
         &engine,
         Edit::AddNode {

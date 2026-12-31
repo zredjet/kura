@@ -11,9 +11,9 @@
  * - `data-drop-playlist="<id>"`：サイドバーの手動プレイリスト（アイテム・ユニット・フォルダを入れる。⌥ で展開を逆に）
  * - `data-drop-playlist-entry="<id>"`：プレイリストの画面の行（並べ替え）
  * - `data-recipe-row="<id>"`：サイドバーのレシピの行（並べ替え）
- * - `data-drop-recipe="<id>"`：サイドバーのレシピ（タイルを落とすと、そのレシピを当てるシート。M14 段 7）
+ * - `data-drop-recipe="<id>"`：サイドバーのレシピ（タイルを落とすと、そのレシピを適用するシート。M14 段 7）
  *
- * タイル・リストの行のドラッグが窓の外へ出たら、OS のドラッグ（ドラッグアウト。`dragOut.ts`）に切り替える（M15 段 5）。
+ * タイル・リストの行のドラッグがウインドウの外へ出たら、OS のドラッグ（ドラッグアウト。`dragOut.ts`）に切り替える（M15 段 5）。
  */
 
 import { create } from 'zustand';
@@ -49,13 +49,13 @@ export type DropTarget =
   | { kind: 'playlist'; id: number }
   | { kind: 'playlistEntry'; id: number; side: 'before' | 'after' }
   | { kind: 'playlistOrder'; id: number; side: 'before' | 'after' }
-  /** レシピの行（タイルを落とすと当てるシート）。 */
+  /** レシピの行（タイルを落とすと適用するシート）。 */
   | { kind: 'recipe'; id: number }
   | { kind: 'recipeOrder'; id: number; side: 'before' | 'after' };
 
 interface DragState {
   payload: DragPayload | null;
-  /** ポインタの位置（ドラッグ中の印を出す）。 */
+  /** ポインタの位置（ドラッグ中のマークを出す）。 */
   x: number;
   y: number;
   label: string;
@@ -231,7 +231,7 @@ export function setOrderSource(source: () => number[]): void {
 }
 
 /**
- * ポインタを押したところからドラッグを見張る。少し動いたらドラッグを始め、離したところに落とす。
+ * ポインタを押したところからドラッグを監視する。少し動いたらドラッグを始め、離したところに落とす。
  * ドラッグしたときは、そのあとのクリックを捨てる（選択が変わらないように）。
  */
 export function watchDrag(
@@ -260,7 +260,7 @@ export function watchDrag(
       useDragStore.setState({ payload: begun.payload, label: begun.label });
     }
     const payload = useDragStore.getState().payload;
-    // 窓の外へ出たら OS のドラッグに切り替える（アプリの中のドラッグは終える）。OS のドラッグが終わると WebView に離した
+    // ウインドウの外へ出たら OS のドラッグに切り替える（アプリの中のドラッグは終える）。OS のドラッグが終わると WebView に離した
     // ことが届くので、そのあとのクリックを捨てる（押したタイルの上で離すと選択が変わらないように）
     if (payload?.kind === 'entries' && outsideWindow(e.clientX, e.clientY)) {
       cleanup();

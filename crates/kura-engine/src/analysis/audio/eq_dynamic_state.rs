@@ -2,9 +2,9 @@
 //! §18.1・§18.8、ADR-246）。動くバンドがなければ、操作は今の `audio.eq_state` v1 を申告する（引数も値も v1 と同じ）。
 //!
 //! - 引数は段を作るバンドの列だけ（動きを含む。出力の利得と、段を作らないバンドは入れない。幅 0 の動きは外す）。推論の扱いは
-//!   操作と同じ `ops::audio::eq::resolve` を入力の形で当てる。
-//! - 結果は状態の表（`audio::state::StateTable`。正規の形 `kura-state` 版 1、格子 `STATE_GRID`。状態は段・検出のフィルタ・
-//!   平滑・段 k・格子の中の最大。`ops::audio::eq_dynamic`）。表は頭から順に流して作る（`run` と `stream` が同じ実装）。操作が申告するので
+//!   操作と同じ `ops::audio::eq::resolve` を入力の形で適用する。
+//! - 結果は状態の表（`audio::state::StateTable`。正規の形 `kura-state` バージョン 1、格子 `STATE_GRID`。状態は段・検出のフィルタ・
+//!   平滑・段 k・格子の中の最大。`ops::audio::eq_dynamic`）。表は先頭から順に流して作る（`run` と `stream` が同じ実装）。操作が申告するので
 //!   凍結する（`goldens-analysis/audio.eq_dynamic_state/`）。
 
 use std::sync::Arc;
@@ -69,7 +69,7 @@ impl OpParams for EqDynamicStateParams {
     }
 }
 
-/// 処理を作る（推論で断る引数・音声でない形は誤り）。
+/// 処理を作る（推論で拒否する引数・音声でない形はエラー）。
 fn machine(
     p: &EqDynamicStateParams,
     rate: u32,
@@ -79,10 +79,10 @@ fn machine(
     DynEqMachine::new(&r, channels, 1.0, rate)
 }
 
-/// 動く段 1 つ（検出のフィルタ・格子ごとの曲線と平滑）の解き直しの手間の見込み（ns / フレーム。組の幅の 2 乗を掛ける）。
-/// 段 4 の流し解きの実測（M4 Max・8 バンドのうち 4 つ動く・5 分）は独立 26.4 ns・M/S 69.4 ns / フレーム。M18 段 6 で手の
-/// 時間に合わせた（手の中では表を解いたあと、動く EQ で出力の全体を描く。段 6 の実測で独立の手は 12 秒（trim のあと 11 秒）の
-/// p95 28.6 ms ＝ 54.2 ns / フレームで、流し解きの約 2.05 倍。M/S も同じ割合と見込む。利用者の決定。ADR-248）。
+/// 動く段 1 つ（検出のフィルタ・格子ごとの曲線と平滑）の解き直しの計算コストの見込み（ns / フレーム。組の幅の 2 乗を掛ける）。
+/// 段 4 のストリーミング求解の実測（M4 Max・8 バンドのうち 4 つ動く・5 分）は独立 26.4 ns・M/S 69.4 ns / フレーム。M18 段 6 で編集操作の
+/// 時間に合わせた（編集操作の中では表を解いたあと、動く EQ で出力の全体を描く。段 6 の実測で独立の編集操作は 12 秒（trim のあと 11 秒）の
+/// p95 28.6 ms ＝ 54.2 ns / フレームで、ストリーミング求解の約 2.05 倍。M/S も同じ割合と見込む。利用者の決定。ADR-248）。
 pub const SOLVE_NS_PER_MOVING: f64 = 7.5;
 
 /// 動くバンドを持つイコライザの状態の表（内部用）。
@@ -135,7 +135,7 @@ impl Analysis for EqDynamicState {
     }
 
     /// 静的な段の式（`audio.eq_state` v1 と同じ 12 + S·(1.5 + S/16)）に、動く段ごとに [`SOLVE_NS_PER_MOVING`] × 組の幅の 2 乗
-    /// を足す（M/S の組（幅 2）は 4 倍に数える：流し解きの実測で M/S は独立の 2.6 倍、手はその約 2 倍）。
+    /// を足す（M/S の組（幅 2）は 4 倍に数える：ストリーミング求解の実測で M/S は独立の 2.6 倍、編集操作はその約 2 倍）。
     fn solve_ns_per_frame(p: &EqDynamicStateParams, input: &Shape) -> f64 {
         let Shape::Audio { rate, channels, .. } = *input else {
             return crate::analysis::DEFAULT_SOLVE_NS_PER_FRAME;
@@ -183,7 +183,7 @@ mod tests {
     use super::*;
     use crate::ops::audio::eq::{BandChannel, BandType, band, moving};
 
-    /// 段 4 の測りの 8 バンド（`tests/dynamics.rs` の `eq8_dynamic`）。
+    /// 段 4 の計測の 8 バンド（`tests/dynamics.rs` の `eq8_dynamic`）。
     fn eq8(ms: bool) -> EqParams {
         let mut bands = vec![
             moving(
@@ -234,8 +234,8 @@ mod tests {
         }
     }
 
-    /// 解き直しの手間の見積もりは手の中の手の時間を見込む：段 6 の独立の手の実測（54.2 ns / フレーム）と、M/S の流し解きの
-    /// 実測（段 4。1.00 秒 / 5 分）× 独立の手の割合 2.05 を下回らず、その 1.3 倍を超えない。
+    /// 解き直しの計算コストの見積もりは編集操作の中で同期して行う処理の時間を見込む：段 6 の独立の編集操作の実測（54.2 ns / フレーム）と、M/S のストリーミング求解の
+    /// 実測（段 4。1.00 秒 / 5 分）× 独立の編集操作の割合 2.05 を下回らず、その 1.3 倍を超えない。
     #[test]
     fn solve_estimates_cover_the_measurements() {
         let frames = 300 * 48_000u64;
@@ -251,7 +251,7 @@ mod tests {
             let e = EqDynamicState::solve_ns_per_frame(&p, &shape);
             assert!(
                 e >= measured && e < 1.3 * measured,
-                "M/S {ms}：見積もり {e} ns・手の見込み {measured} ns"
+                "M/S {ms}：見積もり {e} ns・編集操作の見込み {measured} ns"
             );
         }
     }

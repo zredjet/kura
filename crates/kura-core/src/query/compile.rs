@@ -1,6 +1,6 @@
 //! AST を SQL の条件にする（docs/search-query.md §5）。値はすべてバインド変数にする。
 //!
-//! できる条件は `items i` に対する式（`WHERE` の中身）。ゴミ箱の扱いは呼ぶ側（一覧の種類）が決める。
+//! できる条件は `items i` に対する式（`WHERE` の内容）。ゴミ箱の扱いは呼ぶ側（一覧の種類）が決める。
 
 use std::cell::Cell;
 
@@ -263,7 +263,7 @@ impl Compiler<'_> {
             rest = items.iter().collect();
             tag_sets.clear();
         }
-        // 事実の条件（ドット絵・`アニメ:あり` を除く）は 1 つの部分問い合わせにまとめる。事実の行は中身ごとに 1 行なので、
+        // 事実の条件（ドット絵・`アニメ:あり` を除く）は 1 つの部分問い合わせにまとめる。事実の行は内容ごとに 1 行なので、
         // `hash IN A AND hash IN B` と `hash IN (A かつ B)` は同じ（集合が小さくなり、10 万件で数十 ms 縮む）
         let (facts, rest): (Vec<&Expr>, Vec<&Expr>) = rest
             .into_iter()
@@ -639,7 +639,7 @@ impl Compiler<'_> {
     }
 
     /// 解析の事実の条件（`i.blob_id IN (SELECT f.blob_id FROM media_facts f WHERE …)`。
-    /// 部分索引から集合を作り、相関した EXISTS にしない）。事実がない・計れない値（NULL）はどの比較にも入らない。
+    /// 部分索引から集合を作り、相関した EXISTS にしない）。事実がない・計測できない値（NULL）はどの比較にも入らない。
     fn fact(&self, cond: &FieldCond, out: &mut SqlCond) {
         match cond {
             FieldCond::Pixel { op, value } => return self.pixel(*op, *value, out),
@@ -652,7 +652,7 @@ impl Compiler<'_> {
         }
     }
 
-    /// AND の中で 1 つの事実の部分問い合わせにまとめられる条件（事実で判定するときだけ）。ドット絵は素材の設定が勝つので、
+    /// AND の中で 1 つの事実の部分問い合わせにまとめられる条件（事実で判定するときだけ）。ドット絵は素材の設定が優先されるので、
     /// `アニメ:あり` は格子との OR なので除く（`アニメ:なし` は事実の条件と、格子がないことの AND なのでまとめられる）。
     fn mergeable_fact<'e>(&self, expr: &'e Expr) -> Option<&'e FieldCond> {
         match expr {
@@ -744,7 +744,7 @@ impl Compiler<'_> {
 
     /// アニメの実効値「格子の設定 ?? 解析のコマ」が `want` か（素材の欄・タイルの `asset::effective_animated`。M11 の
     /// ユーザーの決定 16）。格子があればアニメ、なければコマが 2 つ以上か。格子は「なし」を決めないので、`アニメ:なし` は
-    /// 格子がなく、コマが 1 つと分かっているもの（未解析・計れないものは入れない）。格子の集合は `asset_settings`
+    /// 格子がなく、コマが 1 つと分かっているもの（未解析・計測できないものは入れない）。格子の集合は `asset_settings`
     /// （変えたアイテムにだけ行がある）から作り、items を主キーで引く。
     fn anim(&self, op: Op, value: bool, out: &mut SqlCond) {
         let Some(want) = flag_target(op, value) else {
@@ -818,7 +818,7 @@ fn flag_target(op: Op, value: bool) -> Option<bool> {
     }
 }
 
-/// アニメの事実の側：コマが 2 つ以上（`アニメ:あり`）と、1 つ（`アニメ:なし`。計れないものはどちらにも入らない）。
+/// アニメの事実の側：コマが 2 つ以上（`アニメ:あり`）と、1 つ（`アニメ:なし`。計測できないものはどちらにも入らない）。
 const ANIM_MOVING: &str = "f.frame_count > 1";
 const ANIM_STILL: &str = "f.frame_count <= 1";
 
@@ -832,7 +832,7 @@ fn no_grid() -> String {
     format!("i.id NOT IN ({})", asset::grid_items_sql())
 }
 
-/// 事実の条件を、台帳の行の ID（`items.blob_id`。0010）の集合にする。整数の鍵で引くので、一致が数万件の広い条件も速い
+/// 事実の条件を、台帳の行の ID（`items.blob_id`。0010）の集合にする。整数のキーで引くので、一致が数万件の広い条件も速い
 /// （M11 の決定 17。32 バイトのハッシュで引くと 6〜9 万件で 43〜114ms だった）。
 fn facts_in(cond: &str) -> String {
     format!("i.blob_id IN (SELECT f.blob_id FROM media_facts f WHERE {cond})")
@@ -844,11 +844,11 @@ fn fact_compare(column: &str, op: Op, value: i64, out: &mut SqlCond) -> String {
     format!("{column} IS NOT NULL AND {column} {} {mark}", sql_op(op))
 }
 
-/// 色数の事実の打ち切り（`image.colors` の `COLOR_CAP`。この値の行は「256 より多い」で、数は計っていない）。
+/// 色数の事実の打ち切り（`image.colors` の `COLOR_CAP`。この値の行は「256 より多い」で、数は計測していない）。
 const COLOR_CAP: i64 = kura_engine::analysis::image::colors::COLOR_CAP as i64;
 
 /// 色数の比較。打ち切った行（257 = 256 より多い）は数として比べず、256 より多いどの数でも結果が同じになる比較（`>`・`!=` は
-/// 256 以下の値と、`>=` は 257 以下の値と）だけに入れる。ほかの比較・一致には、計れない値と同じに入れない
+/// 256 以下の値と、`>=` は 257 以下の値と）だけに入れる。ほかの比較・一致には、計測できない値と同じに入れない
 /// （docs/search-query.md §4。`色数<1000` に数万色の写真を入れず、`色数:257` を「ちょうど 257 色」と読まない）。
 fn colors_compare(op: Op, value: i64, out: &mut SqlCond) -> String {
     let cmp = fact_compare("f.colors", op, value, out);

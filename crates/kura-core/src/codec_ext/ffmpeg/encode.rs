@@ -1,18 +1,18 @@
 //! ffmpeg の MP3 の書き出し（`mp3-ffmpeg-enc/1`。`libmp3lame`）。
 //!
-//! 約束（識別子の版に入る）：
+//! 規約（識別子のバージョンに入る）：
 //! - 書けるのは 1・2 チャンネル、`libmp3lame` が書けるレート（MPEG-1：32・44.1・48 kHz、MPEG-2：16・22.05・24 kHz、
 //!   MPEG-2.5：8・11.025・12 kHz）、1 フレーム以上。ほかは `can_encode` が偽（SRC・モノラル化を先に）。
-//! - 設定：`mode`（`cbr` 既定・`vbr`）、`bitrate`（kbps。`cbr` で使う。既定 192。そのレートの MPEG の版で選べなければ、
+//! - 設定：`mode`（`cbr` 既定・`vbr`）、`bitrate`（kbps。`cbr` で使う。既定 192。そのレートの MPEG のバージョンで選べなければ、
 //!   選べる値のうち 192 以下で最大のもの。明示した値が選べなければ `Invalid`）、`quality`（LAME の `-V`。0〜9。`vbr` で
 //!   使う。既定 2）。
-//! - 入力の標本は NaN → 0、±∞ → ±1、有限の値は ±1 に切り詰めてから渡す（LAME は NaN・f32::MAX で abort する）。
+//! - 入力のサンプルは NaN → 0、±∞ → ±1、有限の値は ±1 に切り詰めてから渡す（LAME は NaN・f32::MAX で abort する）。
 //!   4,096 フレームずつインターリーブした f32le を標準入力に書く。
 //! - 出力は作業フォルダの一時ファイル（シークできる出力でないと Xing/LAME のフレームが書かれず、gapless の長さが失われる）。
-//!   書いた大きさを 320 kbps の上限から決めた大きさで確かめてから `out` に写す。ID3・タグ・ループ点・マーカーは書かない。
-//!   FFmpeg 9.1 の不具合（MPEG-2/2.5 で `enc_delay` が 529 標本欠けて `47` になる。上流 `c31a781412` 導入・`b0b86104e1` で
-//!   修正済み）に当たる先頭の Xing/Info タグだけは、写す前に `enc_delay` と `tag_crc` を直す（正常な ffmpeg の出力は触らない）。
-//! - バイト列は同じ ffmpeg・同じ LAME・同じ設定なら同じ（`+bitexact`）だが、約束しない（`reproducible()` は偽）。
+//!   書いた大きさを 320 kbps の上限から決めた大きさで確認してから `out` にコピーする。ID3・タグ・ループ点・マーカーは書かない。
+//!   FFmpeg 9.1 の不具合（MPEG-2/2.5 で `enc_delay` が 529 サンプル欠けて `47` になる。上流 `c31a781412` 導入・`b0b86104e1` で
+//!   修正済み）に該当する先頭の Xing/Info タグだけは、コピーする前に `enc_delay` と `tag_crc` を修正する（正常な ffmpeg の出力は触らない）。
+//! - バイト列は同じ ffmpeg・同じ LAME・同じ設定なら同じ（`+bitexact`）だが、保証しない（`reproducible()` は偽）。
 
 use std::io::{Read, Write};
 use std::sync::Arc;
@@ -43,13 +43,13 @@ pub const DEFAULT_QUALITY: u8 = 2;
 pub const MODES: &[&str] = &["cbr", "vbr"];
 /// 1 回に書くフレームの数。
 pub const WRITE_FRAMES: usize = 4_096;
-/// 写すときの区切り（合間で中止を見る）。
+/// コピーするときの区切り（合間で中止を見る）。
 const COPY_CHUNK: usize = 1 << 20;
 /// 先頭の MPEG-2/2.5 フレームを確実に収める読み出し長（最大フレーム長 160 kbps @ 8 kHz + pad で 1,441 B）。
 const FIRST_FRAME_PEEK: usize = 2_048;
-/// MP3 Layer III デコーダの固有遅延（528 + 1 標本）。
+/// MP3 Layer III デコーダの固有遅延（528 + 1 サンプル）。
 const MP3_DECODER_DELAY: u16 = 529;
-/// MPEG-2 / MPEG-2.5 Layer III の 1 フレームあたりの標本数。
+/// MPEG-2 / MPEG-2.5 Layer III の 1 フレームあたりのサンプル数。
 const MPEG2_FRAME_SAMPLES: u64 = 576;
 /// FFmpeg 9.1 の `mp3enc.c` が MPEG-2/2.5 で誤って書く `enc_delay`（`576 - 529`）。
 const FFMPEG91_BUGGY_DELAY: u16 = 47;
@@ -77,7 +77,7 @@ pub fn bitrates(rate: u32) -> &'static [u32] {
     }
 }
 
-/// 渡す前の標本の直し方：NaN → 0、±∞ → ±1、有限の値は ±1 に切り詰める。
+/// 渡す前のサンプルの直し方：NaN → 0、±∞ → ±1、有限の値は ±1 に切り詰める。
 pub fn sanitize(x: f32) -> f32 {
     if x.is_nan() { 0.0 } else { x.clamp(-1.0, 1.0) }
 }
@@ -110,7 +110,7 @@ fn crc16_ansi_le(bytes: &[u8]) -> u16 {
 }
 
 /// FFmpeg 9.1 の `mp3enc.c` 不具合（上流 `c31a781412` 導入・`b0b86104e1` 修正・`release/9.1` 未反映）で MPEG-2/2.5 の
-/// Xing/Info タグの `enc_delay` が本来の `576` ではなく `47`（529 標本不足）になった出力を検出し、先頭フレーム内で直す。
+/// Xing/Info タグの `enc_delay` が本来の `576` ではなく `47`（529 サンプル不足）になった出力を検出し、先頭フレーム内で直す。
 ///
 /// 以下のすべてを満たすときだけ書き換え、それ以外（正常な ffmpeg 9.0.2 / 修正済み 9.2・MPEG-1・偽 ffmpeg 等）は 1 バイトも
 /// 触らず `false` を返す：
@@ -231,8 +231,8 @@ fn fix_ffmpeg91_xing_delay(buf: &mut [u8], rate: u32, channels: u16, expected_fr
     true
 }
 
-/// 一時ファイルから `out` へ写す。先頭ブロックは short-read されても先頭フレーム全体がそろう長さ（最大
-/// [`FIRST_FRAME_PEEK`]、または EOF）まで読んでから [`fix_ffmpeg91_xing_delay`] を当て、長さと中止を見張る。
+/// 一時ファイルから `out` へコピーする。先頭ブロックは short-read されても先頭フレーム全体がそろう長さ（最大
+/// [`FIRST_FRAME_PEEK`]、または EOF）まで読んでから [`fix_ffmpeg91_xing_delay`] を適用し、長さと中止を監視する。
 fn copy_mp3_output(
     src: &mut dyn Read,
     out: &mut dyn Write,
@@ -319,12 +319,12 @@ fn invalid(key: &'static str, message: String) -> EngineError {
     ))
 }
 
-/// 設定を読む（範囲・型は `CodecSet::encode_bytes` が `options` で確かめたもの。直接呼ばれたときも断る）。
+/// 設定を読む（範囲・型は `CodecSet::encode_bytes` が `options` で確認したもの。直接呼ばれたときも拒否する）。
 pub fn settings(rate: u32, opts: &serde_json::Value) -> Result<Mp3Rate, EngineError> {
     let vbr = match opts.get("mode").and_then(serde_json::Value::as_str) {
         None | Some("cbr") => false,
         Some("vbr") => true,
-        Some(other) => return Err(invalid("mode", format!("知らない mode です（{other}）"))),
+        Some(other) => return Err(invalid("mode", format!("未知の mode です（{other}）"))),
     };
     if vbr {
         let q = match opts.get("quality") {
@@ -457,7 +457,7 @@ impl Encoder for Mp3FfmpegEncoder {
                 "mp3 に書けるのは音声だけです".into(),
             ));
         };
-        // 値も流して書く口を通る（実装は 1 つ。シークしない）
+        // 値もストリーミングで書く API を通る（実装は 1 つ。シークしない）
         let mut src = ValueProducer::new(audio);
         self.encode_stream(&mut src, format, opts, &mut NoSeek::new(out), mon)
     }
@@ -466,7 +466,7 @@ impl Encoder for Mp3FfmpegEncoder {
         format == "mp3"
     }
 
-    /// 渡す作業列（[`WRITE_FRAMES`] × チャンネル × 4 バイト）と写しの作業列（1 MiB）、ほかに 1 MiB。出力は一時ファイル。
+    /// 渡す作業列（[`WRITE_FRAMES`] × チャンネル × 4 バイト）とコピーの作業列（1 MiB）、ほかに 1 MiB。出力は一時ファイル。
     fn stream_work_bytes(&self, _format: &str, shape: &Shape, _opts: &serde_json::Value) -> u64 {
         let channels = match shape {
             Shape::Audio { channels, .. } => u64::from(*channels),
@@ -475,8 +475,8 @@ impl Encoder for Mp3FfmpegEncoder {
         (WRITE_FRAMES as u64) * channels * 4 + COPY_CHUNK as u64 + (1 << 20)
     }
 
-    /// ffmpeg の標準入力に、生産者の窓を直してインターリーブした f32 で流す（`run_binary` の `feed` は呼び手のスレッドで
-    /// 動く）。出力は今どおり一時ファイル → 大きさを確かめて `out` に写す。
+    /// ffmpeg の標準入力に、生産者の窓を修正してインターリーブした f32 で流す（`run_binary` の `feed` は呼び出し側のスレッドで
+    /// 動く）。出力は今どおり一時ファイル → 大きさを確認して `out` にコピーする。
     fn encode_stream(
         &self,
         src: &mut dyn AudioProducer,
@@ -528,15 +528,15 @@ impl Encoder for Mp3FfmpegEncoder {
                 Ok(()) if sink.next == total => Ok(()),
                 Ok(()) => {
                     let e = EngineError::Internal(format!(
-                        "流した長さが形と違います（{} / {total}）",
+                        "ストリームの長さが形と違います（{} / {total}）",
                         sink.next
                     ));
                     let io = std::io::Error::other(e.to_string());
                     produced = Some(e);
                     Err(io)
                 }
-                // 標準入力へ書けなかった（ffmpeg が読まずに終わった）：生産者の誤りではないので、ffmpeg の失敗を先に見る
-                // （feed の誤りとして返す。M13 段 3 の検証の直し）
+                // 標準入力へ書けなかった（ffmpeg が読まずに終わった）：生産者のエラーではないので、ffmpeg の失敗を先に見る
+                // （feed のエラーとして返す。M13 段 3 の検証後の修正）
                 Err(e) if sink.pipe_failed => Err(std::io::Error::other(e.to_string())),
                 Err(e) => {
                     let io = std::io::Error::other(e.to_string());
@@ -558,8 +558,8 @@ impl Encoder for Mp3FfmpegEncoder {
         if mon.canceled() {
             return Err(EngineError::Canceled);
         }
-        // 生産者の誤り（描けない・源を読めない）はそのまま返す（ffmpeg の失敗に見せない）。標準入力へ書けなかったのは
-        // 生産者の誤りに入れていないので、ffmpeg の失敗（標準エラーの理由つき）が先に返る
+        // 生産者のエラー（描けない・ソースを読めない）はそのまま返す（ffmpeg の失敗に見せない）。標準入力へ書けなかったのは
+        // 生産者のエラーに入れていないので、ffmpeg の失敗（標準エラーの理由つき）が先に返る
         if let Some(e) = produced {
             return Err(e);
         }
@@ -570,7 +570,7 @@ impl Encoder for Mp3FfmpegEncoder {
             return Err(io_error(
                 ID,
                 Stage::Encode,
-                format!("ffmpeg に標本を渡せませんでした: {e}"),
+                format!("ffmpeg にサンプルを渡せませんでした: {e}"),
             ));
         }
         let len = std::fs::metadata(tmp.path())
@@ -603,13 +603,13 @@ impl Encoder for Mp3FfmpegEncoder {
     }
 }
 
-/// 流れの窓を、直してインターリーブした f32 LE にして ffmpeg の標準入力へ書く受け手（[`WRITE_FRAMES`] ずつ）。
+/// ストリームの窓を、修正してインターリーブした f32 LE にして ffmpeg の標準入力へ書く受け手（[`WRITE_FRAMES`] ずつ）。
 struct Interleave<'w> {
     w: &'w mut dyn Write,
     buf: Vec<u8>,
     next: u64,
     total: u64,
-    /// 標準入力への書き込みが失敗した（ffmpeg が読まずに終わった。生産者の誤りと分けて、ffmpeg の失敗を先に見る）。
+    /// 標準入力への書き込みが失敗した（ffmpeg が読まずに終わった。生産者のエラーと分けて、ffmpeg の失敗を先に見る）。
     pipe_failed: bool,
 }
 
@@ -627,7 +627,7 @@ impl AudioSink for Interleave<'_> {
     ) -> Result<(), EngineError> {
         if start != self.next {
             return Err(EngineError::Internal(format!(
-                "書く流れの窓が続いていません（{start} から。次は {}）",
+                "書くストリームの窓が続いていません（{start} から。次は {}）",
                 self.next
             )));
         }
@@ -688,7 +688,7 @@ mod tests {
         ))
     }
 
-    /// 偽物：書き出しは標準入力をそのまま出力のパスに写し、引数を args.log に書く。
+    /// ダミー：書き出しは標準入力をそのまま出力のパスにコピーし、引数を args.log に書く。
     fn fake(encode_body: &str) -> FakeTools {
         FakeTools::new("exit 1", "exit 1", encode_body)
     }
@@ -715,8 +715,8 @@ mod tests {
         args.windows(2).any(|w| w[0] == pair[0] && w[1] == pair[1])
     }
 
-    /// 渡す標本は直してからインターリーブする。出力は一時ファイルから写し、一時ファイルは残らない。記録は External・
-    /// 再現なし・LAME の版つき。
+    /// 渡すサンプルは修正してからインターリーブする。出力は一時ファイルからコピーし、一時ファイルは残らない。記録は External・
+    /// 再現なし・LAME のバージョンつき。
     #[test]
     fn samples_are_sanitized_interleaved_and_copied() {
         let t = copying();
@@ -762,7 +762,7 @@ mod tests {
         );
         let left: Vec<_> = std::fs::read_dir(&t.work).unwrap().collect();
         assert!(left.is_empty(), "{left:?}");
-        // 能力の表：mp3 の書き手として External が出る（タグなどは保存しない）
+        // 能力の表：mp3 のライターとして External が出る（タグなどは保存しない）
         let caps = set.format_caps("mp3").unwrap();
         let w = caps.default_writer().unwrap();
         assert_eq!(
@@ -772,13 +772,13 @@ mod tests {
         assert!(!w.meta.tags && !w.meta.loop_points);
     }
 
-    /// M13 段 3（E8）：流して書く口（`CodecSet::encode_stream`）でも、偽の ffmpeg が受け取る標本（＝出力）・記録・値の
-    /// ダイジェストが値を書いたものと同じ（窓をまたぐ長さで）。生産者の誤りは ffmpeg の失敗に見せずに返す。
+    /// M13 段 3（E8）：ストリーミングで書く API（`CodecSet::encode_stream`）でも、ダミーの ffmpeg が受け取るサンプル（＝出力）・記録・値の
+    /// ダイジェストが値を書いたものと同じ（窓をまたぐ長さで）。生産者のエラーは ffmpeg の失敗に見せずに返す。
     #[test]
     fn streamed_mp3_equals_encode() {
         use kura_engine::audio::stream::ValueProducer;
         use kura_engine::codec::FileDigest;
-        // 標準入力の全体を cksum にして出力に書く偽物（出力が小さく、受け取った標本の列の全体で決まる）
+        // 標準入力の全体を cksum にして出力に書くダミー（出力が小さく、受け取ったサンプルの列の全体で決まる）
         let t = fake("cksum > \"$out\"");
         let set = set_with(&t.codecs());
         let frames = 16 * 65_536 + 5_000;
@@ -892,7 +892,7 @@ mod tests {
             set.encode_bytes(&v, "mp3", &json!({}), &NoMonitor),
             Err(EngineError::Unsupported(_))
         ));
-        // 直接呼んでも断る
+        // 直接呼んでも拒否する
         let mut out = Vec::new();
         assert!(matches!(
             enc.encode(&v, "mp3", &json!({}), &mut out, &NoMonitor),
@@ -932,7 +932,7 @@ mod tests {
             let left: Vec<_> = std::fs::read_dir(&t.work).unwrap().collect();
             assert!(left.is_empty(), "{left:?}");
         }
-        // 中止：入力を読まずに眠る相手に、進捗のあとで中止を頼む
+        // 中止：入力を読まずに眠る相手に、進捗のあとで中止を要求する
         let t = fake("sleep 30");
         let codecs = t.codecs();
         let enc = codecs.encoders().pop().unwrap();
@@ -964,7 +964,7 @@ mod tests {
         assert!(out.is_empty());
     }
 
-    /// M13 段 3 の検証の直し #3：ffmpeg が標準入力を読み切る前に失敗したら（待ち行列とパイプを超える長さ）、パイプの誤り
+    /// M13 段 3 の検証後の修正 #3：ffmpeg が標準入力を読み切る前に失敗したら（待ち行列とパイプを超える長さ）、パイプのエラー
     /// （Broken pipe）ではなく ffmpeg の失敗（Encode。標準エラーの理由つき）を返す。作業フォルダは空。
     #[test]
     fn failing_before_reading_the_whole_input_is_an_encode_error() {
@@ -1059,7 +1059,7 @@ mod tests {
         buf[d_off] = (delay >> 4) as u8;
         buf[d_off + 1] = (((delay & 0x0F) as u8) << 4) | ((padding >> 8) as u8);
         buf[d_off + 2] = (padding & 0xFF) as u8;
-        // 意図的に非ゼロの旧 tag_crc を入れておき、再計算が旧値を巻き込まないことも確かめる
+        // 意図的に非ゼロの旧 tag_crc を入れておき、再計算が旧値を巻き込まないことも確認する
         let crc_off = xing_off + XING_SIZE - 2;
         buf[crc_off..crc_off + 2].copy_from_slice(&0xDEADu16.to_be_bytes());
         buf[frame_size..].copy_from_slice(trailing);
@@ -1074,7 +1074,7 @@ mod tests {
     }
 
     /// FFmpeg 9.1 の MPEG-2 / MPEG-2.5 の Xing/Info 修復：CBR の大きいフレームだけでなく、`frame_size < 190` の
-    /// VBR 小フレーム（182B・180B）でも第 2 フレームや旧 `tag_crc` を一切巻き込まずに `delay` と `tag_crc` を直し、
+    /// VBR 小フレーム（182B・180B）でも第 2 フレームや旧 `tag_crc` を一切巻き込まずに `delay` と `tag_crc` を修正し、
     /// 2 回目はべき等に無変更。
     #[test]
     fn fixes_ffmpeg91_mpeg2_xing_delay_and_preserves_second_frame() {
@@ -1281,7 +1281,7 @@ mod tests {
     }
 
     /// `copy_mp3_output` は 1 バイトずつ・7 バイトずつ・`Interrupted` を挟む short-read でも先頭フレームを
-    /// 確実に集めて Xing 修復し、第 2 フレーム以降を保ったまま写す。長さの食い違い・中止も検出する。
+    /// 確実に集めて Xing 修復し、第 2 フレーム以降を保ったままコピーする。長さの食い違い・中止も検出する。
     #[test]
     fn copy_mp3_output_handles_short_reads_and_fixes_xing() {
         struct ShortReader<'a> {
@@ -1404,7 +1404,7 @@ mod tests {
         ));
     }
 
-    /// 偽の ffmpeg が FFmpeg 9.1 相当の `delay = 47` の小フレーム（182B）付き MP3 を一時ファイルへ書いたとき、
+    /// ダミーの ffmpeg が FFmpeg 9.1 相当の `delay = 47` の小フレーム（182B）付き MP3 を一時ファイルへ書いたとき、
     /// `Mp3FfmpegEncoder::encode` の通し経路で `delay = 576` と `tag_crc` が修復され、第 2 フレーム以降が保たれる。
     #[test]
     fn fake_ffmpeg91_encode_path_repairs_xing_delay() {
@@ -1514,9 +1514,9 @@ mod tests {
     }
 
     /// 実物の ffmpeg（9.0.2 でも 9.1 でも）：MPEG-2 / MPEG-2.5 の CBR・VBR（180B・182B の小フレームを含む）で、
-    /// FFmpeg 9.1 の不具合と同じ `delay = 47` へ壊した実 MP3 を `nanomp3` で読むと `10,529` 標本になること、
-    /// `fix_ffmpeg91_xing_delay` で直すと第 2 フレーム以降を変えずに `nanomp3` でちょうど `10,000` 標本かつ
-    /// 元のデコード波形とビット一致に戻り、`ffprobe`（`mp3dec.c`）の `tag_crc` 検証も通ることを確かめる。
+    /// FFmpeg 9.1 の不具合と同じ `delay = 47` へ壊した実 MP3 を `nanomp3` で読むと `10,529` サンプルになること、
+    /// `fix_ffmpeg91_xing_delay` で直すと第 2 フレーム以降を変えずに `nanomp3` でちょうど `10,000` サンプルかつ
+    /// 元のデコード波形とビット一致に戻り、`ffprobe`（`mp3dec.c`）の `tag_crc` 検証も通ることを確認する。
     #[test]
     fn real_ffmpeg_mp3_simulates_ffmpeg91_bug_and_round_trips_exact_length() {
         let Some((codecs, dir)) = real() else {
@@ -1540,7 +1540,7 @@ mod tests {
             let (r0, c0, f0, good_planes) = read_back(&good);
             assert_eq!((r0, c0, f0), (rate, ch, frames), "{rate} {ch} {opts}");
 
-            // 実 MP3 の先頭フレーム長と Xing 位置を確かめ、FFmpeg 9.1 と同じく delay = 47 に書き換える
+            // 実 MP3 の先頭フレーム長と Xing 位置を確認し、FFmpeg 9.1 と同じく delay = 47 に書き換える
             let hdr = u32::from_be_bytes([good[0], good[1], good[2], good[3]]);
             let kbps = MPEG2[(((hdr >> 12) & 0xF) - 1) as usize] as usize;
             let pad = ((hdr >> 9) & 1) as usize;
@@ -1559,10 +1559,10 @@ mod tests {
             broken[d_off + 1] =
                 (((FFMPEG91_BUGGY_DELAY & 0x0F) as u8) << 4) | ((orig_padding >> 8) as u8);
             broken[d_off + 2] = (orig_padding & 0xFF) as u8;
-            // 壊れた状態では nanomp3 がちょうど +529 標本多く読む
+            // 壊れた状態では nanomp3 がちょうど +529 サンプル多く読む
             assert_eq!(read_back(&broken).2, frames + 529, "{rate} {ch} {opts}");
 
-            // 修復すると第 2 フレーム以降を一切変えずにちょうど 10,000 標本・同一 PCM に戻る
+            // 修復すると第 2 フレーム以降を一切変えずにちょうど 10,000 サンプル・同一 PCM に戻る
             let mut fixed = broken.clone();
             assert!(
                 fix_ffmpeg91_xing_delay(&mut fixed, rate, ch as u16, frames as u64),

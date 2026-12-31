@@ -1,6 +1,6 @@
 //! アイテムごとのクレジット（M15 段 1。docs/data-model.md §4「ライセンスとクレジット（M15）」）：ライセンス・作者・作品・出典・
 //! 表記の文。行は何か 1 つでも入っているアイテムにだけあり、全部を空にすると消す。まとめて付ける（選んだもの・ユニットの
-//! アイテム）は [`set`]、別名で保存した新しいアイテムへの写しは [`copy`]（ADR-202 の段 1 の決定 2）。
+//! アイテム）は [`set`]、別名で保存した新しいアイテムへのコピーは [`copy`]（ADR-202 の段 1 の決定 2）。
 
 use std::collections::BTreeSet;
 
@@ -87,7 +87,7 @@ pub fn get(conn: &Connection, item: i64) -> Result<ItemCredit> {
     read(conn, item)
 }
 
-/// 整えたパッチ（文の項目を整え、ライセンスがあることを確かめる）。
+/// 整えたパッチ（文の項目を整え、ライセンスがあることを確認する）。
 fn clean_patch(conn: &Connection, patch: &CreditPatch) -> Result<CreditPatch> {
     if let Some(Some(license)) = patch.license {
         let mut stmt = conn.prepare_cached("SELECT 1 FROM licenses WHERE id = ?1")?;
@@ -137,11 +137,11 @@ fn write(conn: &Connection, item: i64, c: &ItemCredit, now: i64) -> Result<()> {
 pub struct SetCount {
     /// 対象のアイテムの数（ない ID と重なりは数えない）。
     pub items: usize,
-    /// 変えた件数（中身が同じものは書かず、数えない）。
+    /// 変えた件数（内容が同じものは書かず、数えない）。
     pub changed: usize,
 }
 
-/// 選んだアイテムに同じ項目を付ける（パッチにない項目はアイテムごとのまま）。ないアイテムは飛ばす。呼び手が 1 つの
+/// 選んだアイテムに同じ項目を付ける（パッチにない項目はアイテムごとのまま）。ないアイテムはスキップする。呼び出し側が 1 つの
 /// トランザクションで呼ぶ。
 pub fn set(conn: &Connection, items: &[i64], patch: &CreditPatch, now: i64) -> Result<SetCount> {
     let patch = clean_patch(conn, patch)?;
@@ -223,8 +223,8 @@ pub fn summary(conn: &Connection, items: &[i64]) -> Result<CreditSummary> {
     Ok(out)
 }
 
-/// `from` のクレジットを `to`（別名で保存した新しいアイテム）に写す。`from` に行がなければ何もしない。別名の保存の
-/// トランザクション 2 の中で呼ぶ（docs/data-model.md §4「保存と版（M12）」の「別名の写し方」）。
+/// `from` のクレジットを `to`（別名で保存した新しいアイテム）にコピーする。`from` に行がなければ何もしない。別名の保存の
+/// トランザクション 2 の中で呼ぶ（docs/data-model.md §4「保存とバージョン（M12）」の「別名のコピー方法」）。
 pub fn copy(conn: &Connection, from: i64, to: i64, now: i64) -> Result<()> {
     let mut stmt = conn.prepare_cached(
         "INSERT INTO item_credits (item_id, license_id, author, work, url, credit, updated_at)
@@ -291,7 +291,7 @@ mod tests {
                 ..ItemCredit::default()
             }
         );
-        // 同じ中身はもう一度書かない
+        // 同じ内容はもう一度書かない
         assert_eq!(set(&conn, &[1, 2], &patch, 6).unwrap().changed, 0);
         // 1 件だけ作品を足す：ほかの項目はそのまま
         let work = CreditPatch {
@@ -312,7 +312,7 @@ mod tests {
         assert_eq!(get(&conn, 1).unwrap(), ItemCredit::default());
         assert_eq!(get(&conn, 2).unwrap().work.as_deref(), Some("森の素材集"));
         assert_eq!(rows(&conn), 1);
-        // 行のないアイテムは空、ないアイテムは NotFound、ないライセンスは断る
+        // 行のないアイテムは空、ないアイテムは NotFound、ないライセンスは拒否する
         assert_eq!(get(&conn, 3).unwrap(), ItemCredit::default());
         assert!(matches!(get(&conn, 99), Err(CoreError::NotFound(_))));
         let bad = CreditPatch {
@@ -404,7 +404,7 @@ mod tests {
         .unwrap();
         copy(&conn, 1, 2, 5).unwrap();
         assert_eq!(get(&conn, 2).unwrap(), get(&conn, 1).unwrap());
-        // 行のない元からは何も写さない
+        // 行のない元からは何もコピーしない
         copy(&conn, 3, 2, 6).unwrap();
         copy(&conn, 3, 3, 6).unwrap();
         assert_eq!(get(&conn, 3).unwrap(), ItemCredit::default());

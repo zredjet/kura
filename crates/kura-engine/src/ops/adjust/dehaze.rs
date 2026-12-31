@@ -1,8 +1,8 @@
 //! `adjust.dehaze` v1：暗チャンネル事前分布（DCP）＋ガイドフィルタ精緻化によるかすみの除去／追加（M33a）。
 //!
 //! - 解析 `image.dehaze_atmos` v1 を申告し（§11.2）、等倍入力で推定した大気光 `A = [Ar, Ag, Ab]` を受け取る。
-//! - 1 枚の画像だけを受け付け（`Lift::None`）、プレビューの段は [`Preview::ScaledFullAnalysis`]
-//!   （等倍入力で大気光を推定し、段 k の画像へ縮小した `radius` で適用する）。
+//! - 1 枚の画像だけを受け付け（`Lift::None`）、プレビューのレベルは [`Preview::ScaledFullAnalysis`]
+//!   （等倍入力で大気光を推定し、レベル k の画像へ縮小した `radius` で適用する）。
 //! - 暗チャンネル最小値（半径 `r_dcp = clamp(⌊r_gf / 4⌋, 1, 7)`）と相互ガイドフィルタ（ガイド `Y`、半径 `r_gf`、
 //!   `ε = 1e-3`）を単一の有界メモリ縦帯流し処理（[`guided_core::apply_dcp_guided`]）で実行する。
 //!   1 画素の厳密な空間支持半径は `2 * r_gf + r_dcp`。
@@ -326,7 +326,7 @@ fn write_dehaze_row(
     Ok(())
 }
 
-/// 与えられた大気光 `airlight` で DCP＋ガイドフィルタかすみ除去／追加を適用する核（全体・部分タイル共有）。
+/// 与えられた大気光 `airlight` で DCP＋ガイドフィルタかすみ除去／追加を適用するカーネル（全体・部分タイル共有）。
 pub(crate) fn apply_dehaze_raster(
     src: &Raster,
     amount: f64,
@@ -427,8 +427,8 @@ impl Op for Dehaze {
                 .param("amount"),
             ));
         }
-        // プレビュー縮小段（level 1..=3）では `filter::scale_positive` により `radius / 2^level` へ縮小される
-        // （例：`radius = 4.0` の段 3 は `0.5`）ため `> 0.0 && <= 64.0` を受理し、実計算の整数半径 `(r_gf, r_dcp)` は `guided_radii` で `(2, 1)` 以上へ丸める
+        // プレビュー縮小レベル（level 1..=3）では `filter::scale_positive` により `radius / 2^level` へ縮小される
+        // （例：`radius = 4.0` のレベル 3 は `0.5`）ため `> 0.0 && <= 64.0` を受理し、実計算の整数半径 `(r_gf, r_dcp)` は `guided_radii` で `(2, 1)` 以上へ丸める
         if !p.radius.is_finite() || p.radius <= 0.0 || p.radius > 64.0 {
             return Err(Issues::one(
                 Issue::error(
@@ -592,7 +592,7 @@ mod tests {
     use crate::testing::{render_with, single_node_graph};
     use crate::value::{ImageMeta, Palette};
 
-    /// DCP+GF 核の任意タイル切り出し描画（5×5 タイル格子の内側タイル `(2, 2)`、厳密ハロー `2 * r_gf + r_dcp` の外は穴タイル＋書換）が、
+    /// DCP+GF カーネルの任意タイル切り出し描画（5×5 タイル格子の内側タイル `(2, 2)`、厳密ハロー `2 * r_gf + r_dcp` の外は穴タイル＋書換）が、
     /// スレッド数 1・3・16 で全体 `apply()` と 1 ビット完全一致し、ハロー外を一切読まない。
     #[test]
     fn dcp_gf_tile_crop_with_exact_halo_is_bit_identical_across_threads() {
@@ -706,8 +706,8 @@ mod tests {
         }
     }
 
-    /// 合成かすみ画像（`I = J * t + A * (1 - t)`）へ正の amount を当てるとコントラストが回復し、
-    /// 負の amount を当てると大気光側へかすみが足される。またアルファは不変。
+    /// 合成かすみ画像（`I = J * t + A * (1 - t)`）へ正の amount を適用するとコントラストが回復し、
+    /// 負の amount を適用すると大気光側へかすみが足される。またアルファは不変。
     #[test]
     fn dehaze_removes_and_adds_haze_and_preserves_alpha() {
         let engine = Engine::new().unwrap();
@@ -760,7 +760,7 @@ mod tests {
         }
     }
 
-    /// プレビュー縮小段 3 で下限 radius = 4.0 が 0.5 へ縮んでも推論が通り、`guided_radii` が `(2, 1)` 以上を保つ。
+    /// プレビュー縮小レベル 3 で下限 radius = 4.0 が 0.5 へ縮んでも推論が通り、`guided_radii` が `(2, 1)` 以上を保つ。
     #[test]
     fn preview_params_scales_min_radius_and_preserves_identity() {
         let limits = crate::limits::Limits::default();
@@ -1002,7 +1002,7 @@ mod tests {
             }
         }
 
-        // `mask.erase -> adjust.dehaze`：明るい空ブロック（大気光の源）から十分離れた位置（距離 > 2*r_gf + r_dcp = 18px）に
+        // `mask.erase -> adjust.dehaze`：明るい空ブロック（大気光のソース）から十分離れた位置（距離 > 2*r_gf + r_dcp = 18px）に
         // 一様な暗い不透明領域を置き、周囲を `mask.erase` で `[0,0,0,0]` 消去してかすみ除去しても、
         // 輪郭と内部が 0 LSB 完全一致（ハローゼロ・実際に暗く回復）かつ消去済み透明画素は [0,0,0,0] のまま
         let (cw, ch) = (96u32, 96u32);

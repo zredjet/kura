@@ -68,7 +68,7 @@ const BADGE_GAP = 12;
 
 /**
  * 図形作成プレビューの寸法バッジ位置を計算する。
- * 上側配置が `.top` ツールバー帯（`< 72px`）へ掛かる場合は図形の下側（`below: true`）へ反転し、
+ * 上側配置が `.top` ツールバー（`< 72px`）へ掛かる場合は図形の下側（`below: true`）へ反転し、
  * 水平方向はステージ幅の左右余白内に収めてクリッピングを防ぐ。
  */
 export function computePreviewBadgePosition(

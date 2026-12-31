@@ -1,19 +1,19 @@
 /**
  * エディタの要求の振り分け（React の外。docs/editing.md §12.8）。
  *
- * - 要求は 1 つだけ出す。出している間に来た手はためておき、表示の範囲（ビューポート）は最新の 1 つだけを残す。応えが
- *   来たら、ためた手をまとめて最新のビューポートで 1 回の `edit_step` にする（手がなければ `edit_view`）。
- * - 要求には通し番号を振る。閉じたあとの応えは捨てる（仮の筆はどの要求の結果で外すかを通し番号で決める）。
- * - 手のない表示の要求は、前に送ったビューポートと同じなら送らない（`force` で送る：表示が新しい要求に取って代わられた
+ * - 要求は 1 つだけ出す。出している間に来た編集操作はためておき、表示の範囲（ビューポート）は最新の 1 つだけを残す。応答が
+ *   来たら、ためた編集操作をまとめて最新のビューポートで 1 回の `edit_step` にする（編集操作がなければ `edit_view`）。
+ * - 要求には通し番号を振る。閉じたあとの応答は捨てる（仮のストロークはどの要求の結果で外すかを通し番号で決める）。
+ * - 編集操作のない表示の要求は、前に送ったビューポートと同じなら送らない（`force` で送る：表示が新しい要求に取って代わられた
  *   あとなど）。
- * - 手をためるたびに番号（`pushed`）を進め、要求にはそこまでの番号（`upto`）を付ける（引数の欄が、送った手の結果が
- *   届いたかを知る）。応えの来ていない手があるか（`holds`）と、それがなくなるのを待つ口（`settled`）を持つ（閉じる・
+ * - 編集操作をためるたびに番号（`pushed`）を進め、要求にはそこまでの番号（`upto`）を付ける（引数の欄が、送った編集操作の結果が
+ *   届いたかを知る）。応答の来ていない編集操作があるか（`holds`）と、それがなくなるのを待つ関数（`settled`）を持つ（閉じる・
  *   保存する前に）。
  */
 
 import type { EditStepDto, EditStepResultDto, EditViewportDto } from '../../ipc/edit';
 
-/** ためる手（`tag` は呼び手の印：仮の筆など）。 */
+/** ためる編集操作（`tag` は呼び出し側の識別子：仮のストロークなど）。 */
 export interface QueuedStep<T> {
   step: EditStepDto;
   tag?: T;
@@ -24,18 +24,18 @@ export interface SentRequest<T> {
   seq: number;
   steps: QueuedStep<T>[];
   viewport: EditViewportDto;
-  /** この要求に入れた手の番号の上限（`push` の回数。手のない要求は前の要求と同じ）。 */
+  /** この要求に入れた編集操作の番号の上限（`push` の回数。編集操作のない要求は前の要求と同じ）。 */
   upto: number;
 }
 
-/** 要求を出す口（`step` は手があるとき、`view` は表示だけ）。 */
+/** 要求を出す関数（`step` は編集操作があるとき、`view` は表示だけ）。 */
 export interface QueueIpc {
   step(steps: EditStepDto[], viewport: EditViewportDto): Promise<EditStepResultDto>;
   view(viewport: EditViewportDto): Promise<EditStepResultDto>;
 }
 
 export interface QueueHandlers<T> {
-  /** 送るとき（仮の筆に通し番号を付ける）。 */
+  /** 送るとき（仮のストロークに通し番号を付ける）。 */
   sent?(req: SentRequest<T>): void;
   done(req: SentRequest<T>, result: EditStepResultDto): void;
   error(req: SentRequest<T>, error: unknown): void;
@@ -67,7 +67,7 @@ export class RequestQueue<T = unknown> {
     return this.flying !== null;
   }
 
-  /** ためている手の数。 */
+  /** ためている編集操作の数。 */
   get waiting(): number {
     return this.steps.length;
   }
@@ -77,12 +77,12 @@ export class RequestQueue<T = unknown> {
     return this.seq;
   }
 
-  /** 最後にためた手の番号（`push` の回数）。 */
+  /** 最後にためた編集操作の番号（`push` の回数）。 */
   get pushedCount(): number {
     return this.pushed;
   }
 
-  /** 応えの来ていない手（ためた手・送った要求の手）のうち、`pred` に合うものがあるか。 */
+  /** 応答の来ていない編集操作（ためた編集操作・送った要求の編集操作）のうち、`pred` に合うものがあるか。 */
   holds(pred: (step: EditStepDto) => boolean = () => true): boolean {
     return (
       this.steps.some((s) => pred(s.step)) ||
@@ -90,13 +90,13 @@ export class RequestQueue<T = unknown> {
     );
   }
 
-  /** 応えの来ていない手がなくなったら（閉じたときも）解ける。 */
+  /** 応答の来ていない編集操作がなくなったら（閉じたときも）解ける。 */
   settled(): Promise<void> {
     if (this.closed || !this.holds()) return Promise.resolve();
     return new Promise((resolve) => this.waiters.push(resolve));
   }
 
-  /** 手をためて送る（ビューポートは最新に替える）。 */
+  /** 編集操作をためて送る（ビューポートは最新に替える）。 */
   push(steps: QueuedStep<T>[], viewport: EditViewportDto): void {
     if (this.closed) return;
     if (steps.length > 0) this.pushed++;
@@ -105,7 +105,7 @@ export class RequestQueue<T = unknown> {
     this.flush();
   }
 
-  /** 表示だけを頼む（前に送ったものと同じなら送らない。`force` で送る）。 */
+  /** 表示だけを要求する（前に送ったものと同じなら送らない。`force` で送る）。 */
   view(viewport: EditViewportDto, force = false): void {
     if (this.closed) return;
     this.viewport = viewport;
@@ -114,7 +114,7 @@ export class RequestQueue<T = unknown> {
     this.flush();
   }
 
-  /** このビューポートはもう送ったことにする（開いたときの要求。同じなら頼み直さない）。 */
+  /** このビューポートはもう送ったことにする（開いたときの要求。同じなら再要求しない）。 */
   assumeSent(viewport: EditViewportDto): void {
     this.lastSent = viewport;
   }
@@ -124,7 +124,7 @@ export class RequestQueue<T = unknown> {
     return ++this.seq;
   }
 
-  /** 閉じる（ためた手を捨て、出している要求の応えも捨てる）。 */
+  /** 閉じる（ためた編集操作を捨て、出している要求の応答も捨てる）。 */
   close(): void {
     this.closed = true;
     this.steps = [];
@@ -132,7 +132,7 @@ export class RequestQueue<T = unknown> {
     this.wake();
   }
 
-  /** 応えの来ていない手がなければ、待っている呼び手を起こす。 */
+  /** 応答の来ていない編集操作がなければ、待っている呼び出し側を起動する。 */
   private wake(): void {
     if (this.waiters.length === 0 || (!this.closed && this.holds())) return;
     const waiters = this.waiters;

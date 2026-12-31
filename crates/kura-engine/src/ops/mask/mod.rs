@@ -49,7 +49,7 @@ pub const fn is_mask_format(fmt: PixelFormat) -> bool {
     matches!(fmt, PixelFormat::Gray8 | PixelFormat::Gray16)
 }
 
-/// 入力 `shape` が `Gray8` / `Gray16` の 1 枚画像であることを確かめ、形式を返す。
+/// 入力 `shape` が `Gray8` / `Gray16` の 1 枚画像であることを確認し、形式を返す。
 pub(crate) fn expect_mask_shape(shape: Shape, port_label: &str) -> Result<PixelFormat, Issues> {
     match shape {
         Shape::Image { fmt, .. } if is_mask_format(fmt) => Ok(fmt),

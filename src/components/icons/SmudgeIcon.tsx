@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from './Icon';
 
-/** 指先（画像エディタの道具：M23 修正ブラシ組）。 */
+/** 指先（画像エディタのツール：M23 修正ブラシグループ）。 */
 export function SmudgeIcon(props: IconProps) {
   return (
     <Icon {...props}>

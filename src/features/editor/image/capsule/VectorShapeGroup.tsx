@@ -32,7 +32,7 @@ import { NumberField } from './CapsulePrimitives';
 
 const t = ja.editor;
 
-/** 図形 7 種（U / ⇧U）の下部ガラスカプセル（M25 段 6：形選択・塗り・線・線幅・［詳細 ▾］、選択覆い併用時も ≤ 540px）。 */
+/** 図形 7 種（U / ⇧U）の下部ガラスカプセル（M25 段 6：形選択・塗り・線・線幅・［詳細 ▾］、選択オーバーレイ併用時も ≤ 540px）。 */
 export function VectorShapeGroup({
   tool,
   compareDisabled,

@@ -25,17 +25,17 @@ function choiceOf(setting: boolean | null): AssetChoiceDto {
   return setting === null ? 'auto' : setting ? 'yes' : 'no';
 }
 
-/** 「ドット絵として表示 ▸」を当てるもの。 */
+/** 「ドット絵として表示 ▸」を適用するもの。 */
 interface PixelArtTarget {
-  /** 送るアイテム：キャッシュにある画像と、キャッシュにない（見えていない）もの。画像でないものは Rust が飛ばす。 */
+  /** 送るアイテム：キャッシュにある画像と、キャッシュにない（見えていない）もの。画像でないものは Rust がスキップする。 */
   ids: number[];
   /** チェックを付ける値（画像の設定がそろっていて、キャッシュにないものがないときだけ）。 */
   current: AssetChoiceDto | undefined;
 }
 
 /**
- * 選んだもののうち、設定を当てるもの（右クリックとメニューバーで同じ）。ユニットのタイル・キャッシュにある画像でない
- * ものは飛ばす。⌘A で選んだときはキャッシュにないものもあるので、それも送る（item_asset_settings_set が画像だけに
+ * 選んだもののうち、設定を適用するもの（右クリックとメニューバーで同じ）。ユニットのタイル・キャッシュにある画像でない
+ * ものはスキップする。⌘A で選んだときはキャッシュにないものもあるので、それも送る（item_asset_settings_set が画像だけに
  * 付ける）。キャッシュにある画像が 1 つもなければ null（使えない）。
  */
 function pixelArtTarget(entries: readonly number[]): PixelArtTarget | null {
@@ -74,7 +74,7 @@ async function apply(ids: number[], choice: AssetChoiceDto): Promise<void> {
 
 /**
  * 右クリックの「ドット絵として表示 ▸ 自動・はい・いいえ」（design.md §3.1・§6）。選んだもののうち画像だけに付ける
- * （ユニットのタイル・ほかの種類は飛ばす）。画像の設定がそろっていればその値にチェック、ばらばらならチェックなし。
+ * （ユニットのタイル・ほかの種類はスキップする）。画像の設定がそろっていればその値にチェック、ばらばらならチェックなし。
  * 画像がなければ出さない（null）。
  */
 export function pixelArtMenu(entries: readonly number[]): MenuSubmenu | null {
@@ -113,7 +113,7 @@ export function pixelArtMenuState(): { enabled: boolean; current: AssetChoiceDto
   return { enabled: target !== null, current: target?.current ?? null };
 }
 
-/** メニューバーの「項目 › ドット絵として表示 ▸」：一覧で選んでいるものに、右クリックと同じく当てる。 */
+/** メニューバーの「項目 › ドット絵として表示 ▸」：一覧で選んでいるものに、右クリックと同じく適用する。 */
 export function applyPixelArtToSelection(choice: AssetChoiceDto): void {
   const target = selectionTarget();
   if (target !== null) {

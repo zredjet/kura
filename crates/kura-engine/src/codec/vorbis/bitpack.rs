@@ -1,4 +1,4 @@
-//! oggpack の書き手（LSb から詰める）。
+//! oggpack のライター（LSb から詰める）。
 //!
 //! # 移す C
 //!
@@ -6,19 +6,19 @@
 //!   （238–243）、`oggpack_bytes`（502–504）・`oggpack_bits`（506–508）・`oggpack_get_buffer`（518–520）。
 //! - `lib/codebook.c:69–111`：aoTuV の速い `vorbis_oggpack_write`（`vorbis_book_encode` だけが使う）。4 バイトをまとめて
 //!   書くが、書くビット列は libogg の `oggpack_write` と同じ（後ろのバイトは次の書き込みで上書きされ、最後のバイトの
-//!   余りのビットは 0）。移植では 1 つの書き手にまとめてよい。
+//!   余りのビットは 0）。移植では 1 つのライターにまとめてよい。
 //!
 //! # 規則
 //!
 //! - バイトは 0 番から順。バイトの中はビット 0 から埋める。n ビットの値は、値の LSb を空いている最も下のビットに置く。
 //! - `value &= mask[bits]`（bits は 0〜32）。0 ビットの書き込みは何もしない（`vorbis_book_encode` が長さ 0 の項目で呼ぶことがある）。
 //! - パケットの終わりの端数のビットは 0。バイト数は `endbyte + (endbit != 0)`。
-//! - libogg の `oggpack_write` は bits > 32 で書き手を壊す（`err`）。エンコーダは 32 以下でしか呼ばないが、Rust では
+//! - libogg の `oggpack_write` は bits > 32 でライターを壊す（`err`）。エンコーダは 32 以下でしか呼ばないが、Rust では
 //!   範囲の外を `EngineError::Internal` にする。
 //!
 //! # 移さないもの
 //!
-//! - 読み手（`oggpack_read`・`look`・`adv`）。エンコーダは読まない（codebook の読み戻しは vorbis-tables の `unpack`）。
+//! - リーダー（`oggpack_read`・`look`・`adv`）。エンコーダは読まない（codebook の読み戻しは vorbis-tables の `unpack`）。
 //! - 大きさの管理（`BUFFER_INCREMENT`・`realloc`）。`Vec` で持つ。
 //!
 //! # 型の対応
@@ -30,7 +30,7 @@
 
 use crate::error::EngineError;
 
-/// `oggpack_buffer` の写し（書くだけ）。
+/// `oggpack_buffer` のコピー（書くだけ）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct OggpackBuffer {
     /// 書いたバイト（最後のバイトは書きかけ）。

@@ -223,7 +223,7 @@ export function ancestorIsolatedGroupInfo(
 }
 
 /**
- * 自身の枝下流または祖先 `IsolatedGroup` に幾何変形があるため、
+ * 自身のブランチ下流または祖先 `IsolatedGroup` に幾何変形があるため、
  * キャンバス上の図形／パスハンドルや文字ボックス幅ハンドルを抑止すべきか。
  */
 export function hasVectorCanvasTransform(
@@ -235,7 +235,7 @@ export function hasVectorCanvasTransform(
   return layers ? ancestorIsolatedGroupInfo(layers, layer).hasResizedAncestor : false;
 }
 
-/** `Root` 鎖上の最上位祖先レイヤー（`Root` 直下なら自身）。 */
+/** `Root` チェーン上の最上位祖先レイヤー（`Root` 直下なら自身）。 */
 export function rootAncestorOf(
   layers: EditLayerTreeDto,
   layer: EditLayerSummaryDto,
@@ -278,7 +278,7 @@ export function hasDownstreamGeometryForLayer(
   return false;
 }
 
-/** `Root` 鎖（背景）より下流に有効な幾何・スプライト操作（空間変換）があるか。 */
+/** `Root` チェーン（背景）より下流に有効な幾何・スプライト操作（空間変換）があるか。 */
 export function hasDownstreamGeometryForBackground(
   layers: EditLayerTreeDto,
   doc: EditorDoc,
@@ -319,8 +319,8 @@ export type PaintLayerDecision =
   { ok: true; targetLayer: number | null } | { ok: false; reason: PaintLayerBlockReason };
 
 /**
- * ペン・柔らかい筆・消しゴム・塗りつぶし・グラデーション・修正の描画先（`EditPaintTargetDto`）を決定・検証する（M23 段 4・段 5）。
- * - 非レイヤー文書：`{ type: 'backboneTail' }`（背骨末尾互換）
+ * ペン・柔らかいブラシ・消しゴム・塗りつぶし・グラデーション・修正の描画先（`EditPaintTargetDto`）を決定・検証する（M23 段 4・段 5）。
+ * - 非レイヤー文書：`{ type: 'backboneTail' }`（メインチェーン末尾互換）
  * - レイヤー文書で `selectedLayerId === null`：`{ type: 'background' }`（`ParsedTree.root_paint_node` 吸収。無効化中・下流幾何あり時は拒否）
  * - レイヤー文書で選択中レイヤー：`LayerKind::Pixel`・`LayerKind::Image` のみ許可し、ロック・非表示・下流幾何・拡大縮小済み親グループを検証
  */

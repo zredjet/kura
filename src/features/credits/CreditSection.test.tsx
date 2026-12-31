@@ -66,7 +66,7 @@ beforeEach(() => {
 });
 
 describe('licenseFlags・licenseOptions', () => {
-  it('ライセンスの印と選択肢（値がばらばらなら先頭に「複数の値」、末尾に管理）', () => {
+  it('ライセンスのマークと選択肢（値がばらばらなら先頭に「複数の値」、末尾に管理）', () => {
     expect(licenseFlags({ ...ccBy, shareAlike: true })).toEqual([
       '表記が必要',
       '商用可',
@@ -80,7 +80,7 @@ describe('licenseFlags・licenseOptions', () => {
 });
 
 describe('CreditSection', () => {
-  it('1 件：ライセンスを選ぶと付け、印と見本と使っているプロジェクトを出す', async () => {
+  it('1 件：ライセンスを選ぶと付け、マークと見本と使っているプロジェクトを出す', async () => {
     vi.mocked(summarizeCredits).mockResolvedValue(
       summary({ licenseId: { mixed: false, value: 2 } }),
     );
@@ -143,7 +143,7 @@ describe('CreditSection', () => {
   });
 });
 
-describe('CreditSection（段 6 の検証の直し）', () => {
+describe('CreditSection（段 6 の検証後の修正）', () => {
   it('IME の確定の Enter（keyCode 229）では決めず、変換中の Esc でも入力を戻さない', async () => {
     vi.mocked(summarizeCredits).mockResolvedValue(
       summary({ author: { mixed: false, value: 'A' } }),

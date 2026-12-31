@@ -39,10 +39,10 @@ const tg = t.spectrogram;
 /** ノードがないとき（同じ配列を返して描き直しを増やさない）。 */
 const NO_NODES: readonly EditAudioNodeDto[] = [];
 
-/** 札を段の上端からあける量（CSS px。画面のイメージの 6px）。 */
+/** ラベルをレーンの上端からあける量（CSS px。画面のイメージの 6px）。 */
 const CHIP_GAP = 6;
 
-/** 色の段（`--spectro-0`〜`4`）を計算した色で読む（読めない段は既定）と、段の地（`--spectro-0`）。 */
+/** 色の段（`--spectro-0`〜`4`）を計算した色で読む（読めない段は既定）と、レーンの地（`--spectro-0`）。 */
 export function resolveSpectroColors(host: HTMLElement): { stops: Rgba[]; background: string } {
   const probe = document.createElement('span');
   probe.style.display = 'none';
@@ -96,7 +96,7 @@ function SpectroCanvas() {
   return <canvas ref={ref} className={styles.wave} aria-hidden="true" />;
 }
 
-/** 最初の段の上端（舞台の中の CSS px。波形の面が割り付けたあとに測る）。 */
+/** 最初のレーンの上端（舞台の中の CSS px。波形の面が割り付けたあとに測る）。 */
 function useLanesTop(ref: RefObject<HTMLElement | null>): number | null {
   const [top, setTop] = useState<number | null>(null);
   const openId = useEditorStore((s) => s.openId);
@@ -131,7 +131,7 @@ function useLanesTop(ref: RefObject<HTMLElement | null>): number | null {
 }
 
 /**
- * 面の右上の表示の設定（表示だけ。文書に入らない。M17 段 8）：見る所（出力・操作の前｜後）・チャンネル・下限 dB と、色の凡例。
+ * 面の右上の表示の設定（表示だけ。文書に入らない。M17 段 8）：表示対象（出力・操作の前｜後）・チャンネル・下限 dB と、色の凡例。
  * 押せるものは枠と地を付け、凡例は押せない文字にする（スペクトルの面と同じ見分け方）。メディアの上なので地は --scrim。
  */
 function SpectrogramControls() {
@@ -243,7 +243,7 @@ function SpectrogramControls() {
 }
 
 /**
- * スペクトログラムの面の舞台（M17 段 8）：波形の舞台（目盛り・全体図・選択・旗・カーソル・再生位置とズーム・パン・選択の手）
+ * スペクトログラムの面の舞台（M17 段 8）：波形の舞台（目盛り・全体図・選択・マーカー・カーソル・再生位置とズーム・パン・選択の編集操作）
  * の canvas の下に面の canvas を敷き、右上に表示の設定を置く。
  */
 export function SpectrogramStage() {

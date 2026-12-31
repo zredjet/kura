@@ -157,7 +157,7 @@ interface TriageState {
   preset: TriagePreset;
   phase: TriagePhase;
   error: string | null;
-  /** 開始時に固定したスナップショット（裏の一覧の再読込で並べ替えない）。 */
+  /** 開始時に固定したスナップショット（バックグラウンドの一覧の再読込で並べ替えない）。 */
   queue: number[];
   /** 「現在の表示」の開始時点の元エントリ列（折りたたみユニット展開前）。 */
   currentSourceIds: number[];
@@ -294,7 +294,7 @@ interface UndoOptions {
 }
 
 /**
- * 取り消し（ADR-117：直前 1 操作だけの知らせ「元に戻す」）の共通処理。
+ * 取り消し（ADR-117：直前 1 操作だけの通知「元に戻す」）の共通処理。
  * - `undoInFlight` と `busy` で直列化する。
  * - 実行前に最新詳細を取得し、別操作で上書きされていたら中止する。
  * - ライブラリ切替後の古いトーストは何もしない。

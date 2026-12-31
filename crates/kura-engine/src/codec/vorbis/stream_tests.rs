@@ -45,7 +45,7 @@ pub(crate) fn kura_audio(rate: u32, vorbis_planes: &[Vec<f32>]) -> Audio {
     .unwrap()
 }
 
-/// 照合の数（範囲に届いたかを確かめる）。
+/// 照合の数（範囲に届いたかを確認する）。
 #[derive(Debug, Default)]
 pub(crate) struct Stats {
     pub cases: usize,
@@ -59,7 +59,7 @@ pub(crate) struct Stats {
     pub rates: std::collections::BTreeSet<u32>,
 }
 
-/// 1 件の照合（照合用の C がなければ None）。一致しなければ panic（最初に違う所を示す）。
+/// 1 件の照合（照合用の C がなければ None）。一致しなければ panic（最初に違う箇所を示す）。
 pub(crate) fn check_stream(
     kind: Signal,
     rate: u32,
@@ -460,7 +460,7 @@ fn loud_noise(amp: f32, sign_only: bool, ch: usize, frames: usize, seed: u64) ->
         .collect()
 }
 
-/// 極端な振幅（標本の絶対値 1e9・1e10・1e12・1e30・f32::MAX の雑音と ±f32::MAX、1 チャンネルだけ 1e20 倍の 2・3・6 チャンネル）。
+/// 極端な振幅（サンプルの絶対値 1e9・1e10・1e12・1e30・f32::MAX の雑音と ±f32::MAX、1 チャンネルだけ 1e20 倍の 2・3・6 チャンネル）。
 /// residue の量子化が INT_MIN・INT_MAX に張り付き、C の `int` があふれる（res0.c の `_01class`・`_2class`・
 /// `local_book_besterror`、psy.c の M6 の `out*out`・coupling）。照合用の C は `-fwrapv` で 2 の補数の折り返しと定めて組む
 /// （oracle/README.md §2・§7.8。`-fwrapv` のない `-O2` はここで `-O0` と違うパケットを出し、この照合の最初の件で落ちる）。
@@ -671,7 +671,7 @@ fn oracle_stream_segments_and_threads() {
     eprintln!("照合 区間とスレッド数：{cases} 通りがビット一致");
 }
 
-/// 速さ（release で手で回す）：3 分の 44.1 kHz ステレオ（`oracle::signal` の Music）を、既定のスレッド数と 1 スレッドで書く。
+/// 速さ（release で手動で実行する）：3 分の 44.1 kHz ステレオ（`oracle::signal` の Music）を、既定のスレッド数と 1 スレッドで書く。
 /// `cargo test --release -p kura-engine --lib vorbis_bench -- --ignored --nocapture`
 #[test]
 #[ignore]
@@ -702,7 +702,7 @@ fn vorbis_bench_three_minutes_stereo() {
     }
 }
 
-// ---- 流して書く形（M13 段 3。E43 の Vorbis） ----
+// ---- ストリーミングで書く形（M13 段 3。E43 の Vorbis） ----
 
 /// 値を細かい窓（`step` フレームずつ。窓は生産者の区間の中で前から）で流す生産者。
 struct Choppy<'a> {
@@ -752,7 +752,7 @@ impl crate::audio::stream::AudioProducer for Choppy<'_> {
     }
 }
 
-/// 流して書いたバイト列（窓 `step` フレームずつ・区間 `segment` ブロックずつ）。
+/// ストリーミングで書いたバイト列（窓 `step` フレームずつ・区間 `segment` ブロックずつ）。
 fn streamed(audio: &Audio, q: i64, step: usize, segment: Option<usize>) -> Vec<u8> {
     let mut src = Choppy::new(audio, step);
     let mut out = std::io::Cursor::new(Vec::new());
@@ -762,7 +762,7 @@ fn streamed(audio: &Audio, q: i64, step: usize, segment: Option<usize>) -> Vec<u
     bytes
 }
 
-/// 流して書く形が、一度に渡す形（/1 の正）とバイト単位で同じ：レート・チャンネル・品質・長さ（0・1・31〜33・64・65・
+/// ストリーミングで書く形が、一度に渡す形（/1 の正）とバイト単位で同じ：レート・チャンネル・品質・長さ（0・1・31〜33・64・65・
 /// blocksizes[1] の前後・0.5 秒）と、窓の切り方（窓 1 つ・1,009・4,109 フレーム）・区間（3 ブロック・既定）を変えても。
 #[test]
 fn streamed_equals_one_shot() {
@@ -799,7 +799,7 @@ fn streamed_equals_one_shot() {
                     assert!(
                         got == one,
                         "{kind:?}・{rate} Hz・{ch} ch・q{q}・{frames} フレーム・窓 {step}・区間 {segment:?}：\
-                         流して書いたものが一度に渡す形と違う（{} と {} バイト）",
+                         ストリーミングで書いたものが一度に渡す形と違う（{} と {} バイト）",
                         got.len(),
                         one.len()
                     );
@@ -811,7 +811,7 @@ fn streamed_equals_one_shot() {
     assert!(cases > 100, "{cases}");
 }
 
-/// 流して書く形が、照合用の C とビット一致する（`KURA_VORBIS_ORACLE` があるときだけ）。パケットの列を Ogg から読み直して、
+/// ストリーミングで書く形が、照合用の C とビット一致する（`KURA_VORBIS_ORACLE` があるときだけ）。パケットの列を Ogg から読み直して、
 /// 識別・setup・すべての音声パケットを照合用のものと比べる（コメントは vendor とタグが違うので比べない）。
 #[test]
 fn oracle_streamed_matches_c() {
@@ -846,10 +846,10 @@ fn oracle_streamed_matches_c() {
             cases += 1;
         }
     }
-    eprintln!("照合 流して書く形：{cases} 通りがビット一致");
+    eprintln!("照合 ストリーミングで書く形：{cases} 通りがビット一致");
 }
 
-/// 長い入力の一致（release で手で回す。既定 10 分、`KURA_VORBIS_MINUTES` で変える）：48 kHz ステレオの Music を q5 で、流して
+/// 長い入力の一致（release で手動で実行する。既定 10 分、`KURA_VORBIS_MINUTES` で変える）：48 kHz ステレオの Music を q5 で、流して
 /// 書いたもの（窓 1,048,576 フレーム・既定の区間）が一度に渡す形とバイト単位で同じ。時間も出す。
 /// `cargo test --release -p kura-engine --lib streamed_long -- --ignored --nocapture`
 #[test]
@@ -874,5 +874,5 @@ fn streamed_long_equals_one_shot() {
         "{minutes} 分：流して {streamed_secs:.1} 秒・一度に {one_secs:.1} 秒（{} バイト）",
         one.len()
     );
-    assert!(got == one, "流して書いたものが一度に渡す形と違う");
+    assert!(got == one, "ストリーミングで書いたものが一度に渡す形と違う");
 }

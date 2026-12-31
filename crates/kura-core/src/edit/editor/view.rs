@@ -1,13 +1,13 @@
 //! エディタの表示の決め方と、フロントへ返す形（純粋な関数。docs/editing.md §12.7・§12.8・§12.13）。
 //!
-//! - 段（[`view_level`]）：Rust が `choose_level` で決める。要る装置の画素は「等倍の大きさ × 1 画素あたりの装置の画素」。
-//!   操作中（ドラッグ・ズームの途中）は 1 段粗く（その形で許される最も粗い段まで）、止まったら細かい段。ドット絵（DB の実効値）・
-//!   Indexed8・フレームの列は `choose_level` が段 0 にする。
-//! - 範囲（[`view_area`]）：ビューポートの矩形（等倍のキャンバスの座標）を段の座標に直す（始まりは床・終わりは天井）。矩形が
+//! - レベル（[`view_level`]）：Rust が `choose_level` で決める。要る装置の画素は「等倍の大きさ × 1 画素あたりの装置の画素」。
+//!   操作中（ドラッグ・ズームの途中）は 1 段階粗く（その形で許される最も粗いレベルまで）、止まったら細かいレベル。ドット絵（DB の実効値）・
+//!   Indexed8・フレームの列は `choose_level` がレベル 0 にする。
+//! - 範囲（[`view_area`]）：ビューポートの矩形（等倍のキャンバスの座標）をレベルの座標に変換する（始まりは床・終わりは天井）。矩形が
 //!   なければ全体（フレームの列は見ているフレームの全体）。
 //! - 文書の差分（[`doc_delta`]）：前にフロントへ返した文書から変わったノードだけを返す（追記の配列は数だけ。
 //!   `ParamsView::Log`）。
-//! - 表示の情報（[`view_info`]）：段・大きさ・フレームの矩形・変わったタイル（1 辺 [`VIEW_TILE`]。フレームの画像の座標）。
+//! - 表示の情報（[`view_info`]）：レベル・大きさ・フレームの矩形・変わったタイル（1 辺 [`VIEW_TILE`]。フレームの画像の座標）。
 
 use kura_engine::doc::{NodeId, NodeMeta, OutputSpec, PortRef};
 use kura_engine::geom::{IRect, Size};
@@ -34,7 +34,7 @@ impl Viewport {
         Self::Image(ImageViewport::whole())
     }
 
-    /// 音声の既定の要求（区間なし・裏の仕事を進める）。
+    /// 音声の既定の要求（区間なし・バックグラウンド処理を進める）。
     pub fn audio_idle() -> Self {
         Self::Audio(AudioViewport::idle())
     }
@@ -83,28 +83,28 @@ impl From<AudioViewport> for Viewport {
 /// 音声の表示の要求。区間はどれも出力のフレームの半開区間。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioViewport {
-    /// 見えている区間（波形の段の作り直しを見えている所から進める順に使う。描く範囲には入れない）。
+    /// 見えている区間（波形のレベルの作り直しを見えている部分から進める順に使う。描く範囲には入れない）。
     pub visible: Option<(u64, u64)>,
     /// 描いて配ってほしい区間（4 つまで。先のものほど優先）。
     pub spans: Vec<(u64, u64)>,
-    /// 操作中：手の中で波形の段を直さない・裏の仕事をしない。
+    /// 操作中：編集操作の中で波形のレベルを修正しない・バックグラウンド処理をしない。
     pub interacting: bool,
     /// 編集中のノード（キャッシュに固定する）。
     pub focus: Option<NodeId>,
-    /// 裏の仕事（波形の段の作り直し・計り）を少し進める。
+    /// バックグラウンド処理（波形のレベルの作り直し・計測）を少し進める。
     pub work: bool,
-    /// スペクトルの頼み（2 つまで：前と後。M17 段 4）。
+    /// スペクトルの要求（2 つまで：前と後。M17 段 4）。
     pub spec: Vec<super::audio::spec::SpecRequest>,
-    /// スペクトログラムの頼み（見えている区間 `visible` を時間の縮小の段で作る。M17 段 8）。
+    /// スペクトログラムの要求（見えている区間 `visible` を時間の縮小のレベルで作る。M17 段 8）。
     pub spectro: Option<super::audio::spectro::SpectroRequest>,
-    /// 試聴の頼み（一時的に外して聞く。M17 段 6）。
+    /// 試聴の要求（一時的に外して聞く。M17 段 6）。
     pub audition: Option<super::audio::audition::AuditionRequest>,
-    /// 圧縮量の段の頼み（ノードの表示だけの系列と入力・出力の水準。M18 段 5）。
+    /// 圧縮量のレベルの要求（ノードの表示だけの系列と入力・出力の水準。M18 段 5）。
     pub dynamics: Option<super::audio::dynamics::DynamicsRequest>,
 }
 
 impl AudioViewport {
-    /// 区間なし・裏の仕事を進める要求（最初の表示）。
+    /// 区間なし・バックグラウンド処理を進める要求（最初の表示）。
     pub fn idle() -> Self {
         Self {
             visible: None,
@@ -129,7 +129,7 @@ pub struct ImageViewport {
     pub rect: Option<IRect>,
     /// 等倍の 1 画素あたりの装置の画素（拡大率 × devicePixelRatio）。0 以下・有限でなければ 1。
     pub scale: f64,
-    /// 操作中（ドラッグ・ズームの途中）なら 1 段粗く描く。
+    /// 操作中（ドラッグ・ズームの途中）なら 1 段階粗く描く。
     pub interacting: bool,
     /// 編集中のノード（その入力と出力をキャッシュに固定する）。
     pub focus: Option<NodeId>,
@@ -160,8 +160,8 @@ fn exact_image(full: &Shape) -> Option<(u64, u64)> {
     }
 }
 
-/// 表示する段（0〜[`MAX_LEVEL`]）：`full` は等倍の出力の形。各軸が「等倍の大きさ × `scale`」を下回らない最も粗い段
-/// （`choose_level`）。操作中は 1 段粗く（その形で許される最も粗い段まで）。ドット絵・Indexed8・フレームの列・音声は 0。
+/// 表示するレベル（0〜[`MAX_LEVEL`]）：`full` は等倍の出力の形。各軸が「等倍の大きさ × `scale`」を下回らない最も粗いレベル
+/// （`choose_level`）。操作中は 1 段階粗く（その形で許される最も粗いレベルまで）。ドット絵・Indexed8・フレームの列・音声は 0。
 pub fn view_level(full: &Shape, scale: f64, interacting: bool, pixel_art: bool) -> u8 {
     let hint = LevelHint { pixel_art };
     let Some((w, h)) = exact_image(full) else {
@@ -172,7 +172,7 @@ pub fn view_level(full: &Shape, scale: f64, interacting: bool, pixel_art: bool) 
     } else {
         1.0
     };
-    // 要る装置の画素（1 以上、u32 で頭打ち）
+    // 要る装置の画素（1 以上、u32 で上限）
     let need = |n: u64| -> u32 {
         let v = (n as f64 * s).ceil();
         if v >= f64::from(u32::MAX) {
@@ -207,11 +207,11 @@ fn floor_shift(v: i64, level: u8) -> i64 {
 fn ceil_shift(v: i64, level: u8) -> i64 {
     let k = u32::from(level.min(62));
     let d = 1i64 << k;
-    // 天井 = 床((v + d − 1) / d)。あふれは頭打ち
+    // 天井 = 床((v + d − 1) / d)。あふれは上限
     v.saturating_add(d - 1) >> k
 }
 
-/// 表示する範囲（段 `level` のキャンバスの座標）：ビューポートの矩形を段に直す（始まりは床・終わりは天井）。矩形が
+/// 表示する範囲（レベル `level` のキャンバスの座標）：ビューポートの矩形をレベルに変換する（始まりは床・終わりは天井）。矩形が
 /// なければ全体（フレームの列は見ているフレームの全体）。
 pub fn view_area(full: &Shape, vp: &ImageViewport, level: u8) -> Area {
     let Some(r) = vp.rect else {
@@ -242,7 +242,7 @@ pub struct NodeSummary {
     pub op: String,
     pub v: u16,
     pub enabled: bool,
-    /// ノードの入力ポート列（M21 段 4。背骨単位・マスク付き操作の構造識別に使う）。
+    /// ノードの入力ポート列（M21 段 4。メインチェーン単位・マスク付き操作の構造識別に使う）。
     pub inputs: Vec<PortRef>,
     /// 正規の形の引数（追記だけの配列は `[]` にしたもの。要素の数は `log`）。
     pub params: Json,
@@ -328,7 +328,7 @@ pub fn doc_delta(prev: Option<(&Snapshot, u64)>, now: &Snapshot) -> DocDelta {
     }
 }
 
-/// フレームの矩形と表示時間（段の座標）。
+/// フレームの矩形と表示時間（レベルの座標）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameInfo {
     pub index: u32,
@@ -340,7 +340,7 @@ pub struct FrameInfo {
 /// 変わったタイル。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChangedTiles {
-    /// すべて取り直す（最初の表示・段や形が変わった）。
+    /// すべて取り直す（最初の表示・レベルや形が変わった）。
     All,
     /// フレームごとの変わったタイル（`[tx, ty]`。フレームの画像の座標、1 辺 [`VIEW_TILE`]）。空なら何も変わっていない。
     Tiles(Vec<(u32, Vec<[u32; 2]>)>),
@@ -350,7 +350,7 @@ pub enum ChangedTiles {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ViewInfo {
     Image(Box<ImageViewInfo>),
-    /// 音声（箱に入れる：画像の情報より大きい）。
+    /// 音声（Box に入れる：画像の情報より大きい）。
     Audio(Box<super::audio::AudioViewInfo>),
 }
 
@@ -363,7 +363,7 @@ impl ViewInfo {
         }
     }
 
-    /// 描いたノード・当たったノードの警告。
+    /// 描いたノード・ヒットしたノードの警告。
     pub fn warnings(&self) -> &[Issue] {
         match self {
             Self::Image(v) => &v.warnings,
@@ -475,7 +475,7 @@ pub struct ImageNodeInfo {
     pub out_format: Option<String>,
     /// 出力キャンバス座標からこのノードの入力 0 へ逆写像できるか（WB スポイト直接クリック可否）。
     pub mappable_from_output: bool,
-    /// 入力 0 の等倍幅（確定している場合。平坦背骨末尾の `image.transform` / `image.warp` 再編集 0px 基準復元用。M24 段 5）。
+    /// 入力 0 の等倍幅（確定している場合。平坦メインチェーン末尾の `image.transform` / `image.warp` 再編集 0px 基準復元用。M24 段 5）。
     pub in_width: Option<u64>,
     /// 入力 0 の等倍高さ（確定している場合。M24 段 5）。
     pub in_height: Option<u64>,
@@ -492,19 +492,19 @@ pub enum CompareViewOutcome {
 /// 画像の比較表示した結果（`/edit/{session}/compare/{key}/{level}/{frame}/{tx}/{ty}` でタイルを取る）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImageCompareView {
-    /// 比較対象の出力指紋＋段から作った 16 文字小文字 hex の鍵（immutable 配信用）。
+    /// 比較対象の出力指紋＋レベルから作った 16 文字小文字 hex のキー（immutable 配信用）。
     pub key: String,
     /// 描いた時点の文書の rev。
     pub rev: u64,
-    /// 描いた段（0 は等倍）。
+    /// 描いたレベル（0 は等倍）。
     pub level: u8,
-    /// 求めた段から段 0 に落ちた理由。
+    /// 求めたレベルからレベル 0 に落ちた理由。
     pub fallback: Option<String>,
     /// 等倍の比較対象の大きさ。
     pub full: (u64, u64),
-    /// 段のキャンバスの大きさ。
+    /// レベルのキャンバスの大きさ。
     pub canvas: (u64, u64),
-    /// フレーム（段の座標）。
+    /// フレーム（レベルの座標）。
     pub frames: Vec<FrameInfo>,
     /// 画素の形式（`rgba8` など）。
     pub format: Option<String>,
@@ -519,19 +519,19 @@ pub struct ImageCompareView {
     pub ms: f64,
 }
 
-/// 画像の表示した結果（kura:// の `/edit/{session}/{rev}/{level}/{frame}/{tx}/{ty}` で、この rev・段のタイルを取る）。
+/// 画像の表示した結果（kura:// の `/edit/{session}/{rev}/{level}/{frame}/{tx}/{ty}` で、この rev・レベルのタイルを取る）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImageViewInfo {
     pub rev: u64,
-    /// 描いた段（0 は等倍）。
+    /// 描いたレベル（0 は等倍）。
     pub level: u8,
-    /// 求めた段から段 0 に落ちた理由（落ちなければ None）。
+    /// 求めたレベルからレベル 0 に落ちた理由（落ちなければ None）。
     pub fallback: Option<String>,
     /// 等倍の出力の大きさ（大きさの決まっていない軸は上限）。
     pub full: (u64, u64),
-    /// 段のキャンバスの大きさ。
+    /// レベルのキャンバスの大きさ。
     pub canvas: (u64, u64),
-    /// フレーム（段の座標）。1 枚の画像はフレーム 0 だけ。
+    /// フレーム（レベルの座標）。1 枚の画像はフレーム 0 だけ。
     pub frames: Vec<FrameInfo>,
     /// 画素の形式（`rgba8` など。タイルは形式によらず RGBA8 で配る）。
     pub format: Option<String>,
@@ -543,14 +543,14 @@ pub struct ImageViewInfo {
     pub nodes: Vec<ImageNodeInfo>,
     /// 1 枚画像のレイヤー階層ツリー（M22 段 2。フレーム列や解析不能グラフは None）。
     pub layers: Option<super::layers::LayerTree>,
-    /// 親背骨（入力 0 → 出力 0）上に `SpaceMap::Reset`（自由変形・遠近の補正・ワープ・ゆがみ等）があるか（M24 段 4）。
+    /// 親メインチェーン（入力 0 → 出力 0）上に `SpaceMap::Reset`（自由変形・遠近の補正・ワープ・ゆがみ等）があるか（M24 段 4）。
     pub space_reset: bool,
     /// タイルの 1 辺。
     pub tile: u32,
     pub changed: ChangedTiles,
     /// メタデータ・フレームの表示時間・繰り返しが変わった。
     pub meta_changed: bool,
-    /// 描いたノード・当たったノードの警告（全体の警告は保存のときに出す）。
+    /// 描いたノード・ヒットしたノードの警告（全体の警告は保存のときに出す）。
     pub warnings: Vec<Issue>,
     /// 描いたノードの数。
     pub drawn_nodes: u64,
@@ -604,7 +604,7 @@ pub fn format_name(value: &PartialValue) -> Option<String> {
 /// タイルの 1 辺（配信の単位）。
 pub const TILE: u32 = VIEW_TILE;
 
-/// 段 0 に落ちた理由の名前（`notImage`・`indexed`・`analysis`・`infer`。docs/editing.md §12.7・§20.3）。
+/// レベル 0 に落ちた理由の名前（`notImage`・`indexed`・`analysis`・`infer`。docs/editing.md §12.7・§20.3）。
 pub fn fallback_name(f: &LevelFallback) -> String {
     match f {
         LevelFallback::NotImage(_) => "notImage",
@@ -633,7 +633,7 @@ mod tests {
         }
     }
 
-    /// 段：縮小して見るほど粗い段。操作中は 1 段粗い（許される最も粗い段まで）。ドット絵・Indexed8・フレームの列は 0。
+    /// レベル：縮小して見るほど粗いレベル。操作中は 1 段階粗い（許される最も粗いレベルまで）。ドット絵・Indexed8・フレームの列は 0。
     #[test]
     fn level_follows_the_zoom_and_interaction() {
         let photo = image(6000, 4000, PixelFormat::Rgba8);
@@ -644,7 +644,7 @@ mod tests {
         assert_eq!(
             view_level(&photo, 0.3, false, false),
             1,
-            "0.3 は段 2 では足りない"
+            "0.3 はレベル 2 では足りない"
         );
         assert_eq!(view_level(&photo, 1.0, true, false), 1);
         assert_eq!(view_level(&photo, 0.01, true, false), MAX_LEVEL);
@@ -663,7 +663,7 @@ mod tests {
         assert_eq!(view_level(&frames, 0.1, true, false), 0);
     }
 
-    /// 範囲：段の座標に直す（始まりは床・終わりは天井。負の座標も床）。矩形がなければ全体。
+    /// 範囲：レベルの座標に変換する（始まりは床・終わりは天井。負の座標も床）。矩形がなければ全体。
     #[test]
     fn area_scales_the_rect_to_the_level() {
         let photo = image(6000, 4000, PixelFormat::Rgba8);

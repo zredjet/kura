@@ -1,4 +1,4 @@
-//! エディタ出力 DTO（状態・差分・表示・比較・レイヤーツリー・保存/版・ヒストグラム・水平線・`edit_ops()`）。
+//! エディタ出力 DTO（状態・差分・表示・比較・レイヤーツリー・保存/バージョン・ヒストグラム・水平線・`edit_ops()`）。
 
 use kura_core::edit::HorizonSuggestion;
 use kura_core::edit::editor::{
@@ -30,16 +30,16 @@ use crate::error::{AppError, AppErrorCode};
 pub struct EditStatusDto {
     /// 今の文書の番号（仮の値があればその番号）。タイルはこの番号で取る。
     pub rev: u64,
-    /// 確定した頭の番号。
+    /// 確定したヘッドの番号。
     pub head: u64,
     pub provisional: bool,
     pub can_undo: bool,
     pub can_redo: bool,
-    /// 確定した頭が保存したものと違う（閉じるときに確かめる）。
+    /// 確定したヘッドが保存したものと違う（閉じるときに確認する）。
     pub dirty: bool,
     /// 動いている保存のジョブ（終わったら `edit_view` で状態を取り直す）。
     pub saving: Option<i64>,
-    /// 版に戻したので開き直す。
+    /// バージョンに戻したので開き直す。
     pub needs_reopen: bool,
 }
 
@@ -72,7 +72,7 @@ pub struct EditNodeDto {
     pub op: String,
     pub v: u16,
     pub enabled: bool,
-    /// 入力ポート列（M21 段 4。背骨単位・マスク付き操作の構造識別に使う）。
+    /// 入力ポート列（M21 段 4。メインチェーン単位・マスク付き操作の構造識別に使う）。
     pub inputs: Vec<PortRef>,
     /// 正規の形の引数（追記だけの配列は `[]`。要素の数は `log`）。
     #[specta(type = JsonValue)]
@@ -126,7 +126,7 @@ impl From<DocDelta> for EditDocDeltaDto {
     }
 }
 
-/// フレームの矩形（段の座標）と表示時間。
+/// フレームの矩形（レベルの座標）と表示時間。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EditFrameDto {
@@ -162,7 +162,7 @@ pub struct EditFrameTilesDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum EditChangedDto {
-    /// すべて取り直す（最初の表示・段や形が変わった）。
+    /// すべて取り直す（最初の表示・レベルや形が変わった）。
     All,
     /// このタイルだけ取り直す（空なら何も変わっていない）。
     Tiles { frames: Vec<EditFrameTilesDto> },
@@ -187,7 +187,7 @@ impl From<ChangedTiles> for EditChangedDto {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum EditViewDto {
     Image(Box<EditImageViewDto>),
-    /// 音声（箱に入れる：画像の結果より大きい）。
+    /// 音声（Box に入れる：画像の結果より大きい）。
     Audio(Box<EditAudioViewDto>),
 }
 
@@ -238,7 +238,7 @@ pub struct EditImageNodeInfoDto {
     pub in_format: Option<String>,
     pub out_format: Option<String>,
     pub mappable_from_output: bool,
-    /// 入力 0 の等倍幅（確定時。平坦背骨末尾の自由変形／ワープ再編集 0px 基準復元用）。
+    /// 入力 0 の等倍幅（確定時。平坦メインチェーン末尾の自由変形／ワープ再編集 0px 基準復元用）。
     #[specta(optional)]
     pub in_width: Option<u64>,
     /// 入力 0 の等倍高さ（確定時）。
@@ -383,22 +383,22 @@ pub struct EditLayerSummaryDto {
     pub offset: EditPointDto,
     pub width: Option<u64>,
     pub height: Option<u64>,
-    /// 枝出力ポートの画素形式名（`rgba8`・`rgb8`・`gray8`・`indexed8` 等。M23 段 5）。
+    /// ブランチ出力ポートの画素形式名（`rgba8`・`rgb8`・`gray8`・`indexed8` 等。M23 段 5）。
     pub format: Option<String>,
     pub op_node: Option<u32>,
     pub op_name: Option<String>,
     pub mask_node: Option<u32>,
     pub has_mask: bool,
-    /// マスク枝が下地画素を参照する操作（`mask.wand` / `mask.color_range`）を含むか（M27-2）。
+    /// マスクブランチが下地画素を参照する操作（`mask.wand` / `mask.color_range`）を含むか（M27-2）。
     #[specta(optional)]
     pub mask_reads_prev_pixels: bool,
     pub resize_node: Option<u32>,
     pub interpolation: Option<EditLayerInterpolationDto>,
-    /// 枝末尾の有効・排他 `image.transform` ノード ID（M24 段 4）。
+    /// ブランチ末尾の有効・排他 `image.transform` ノード ID（M24 段 4）。
     pub transform_node: Option<u32>,
-    /// 枝末尾の有効・排他 `image.warp` ノード ID（M24 段 4）。
+    /// ブランチ末尾の有効・排他 `image.warp` ノード ID（M24 段 4）。
     pub warp_node: Option<u32>,
-    /// 枝末尾の有効・排他 `image.liquify` ノード ID（M24 段 4）。
+    /// ブランチ末尾の有効・排他 `image.liquify` ノード ID（M24 段 4）。
     pub liquify_node: Option<u32>,
     /// `transform_node` / `warp_node` 入力 0 の等倍幅（非破壊再編集の 0px 基準復元用。M24 段 5）。
     #[specta(optional)]
@@ -415,7 +415,7 @@ pub struct EditLayerSummaryDto {
     /// 図形レイヤーの `shape.render` ノード ID（M25 段 4）。
     #[specta(optional)]
     pub shape_node: Option<u32>,
-    /// 枝末尾の排他 `layer.effects` ノード ID（有効・無効とも吸収。M25 段 4）。
+    /// ブランチ末尾の排他 `layer.effects` ノード ID（有効・無効とも吸収。M25 段 4）。
     #[specta(optional)]
     pub effects_node: Option<u32>,
     /// `effects_node` が存在し有効かつ 1 つ以上の実効効果を持つか（`fx` バッジ用。M25 段 4）。
@@ -433,13 +433,13 @@ pub struct EditLayerSummaryDto {
     /// 図形レイヤーの切り出し原点 `[originX, originY]`（M25 段 4）。
     #[specta(optional)]
     pub shape_origin: Option<[i64; 2]>,
-    /// 枝に 1 つ以上の有効な下流変形が付いているか（M25 段 4）。
+    /// ブランチに 1 つ以上の有効な下流変形が付いているか（M25 段 4）。
     #[specta(optional)]
     pub has_downstream_transform: bool,
-    /// 単一 ML 根を持つ `edit_ml_assets` 由来マスクの生成器識別子（例 `"vision.foreground/1"`・`"vision.person/1"`。M26 段 3）。
+    /// 単一 ML ルートを持つ `edit_ml_assets` 由来マスクの生成器識別子（例 `"vision.foreground/1"`・`"vision.person/1"`。M26 段 3）。
     #[specta(optional)]
     pub ml_mask_generator: Option<String>,
-    /// 単一 ML 根の由来 `input_key` と現入力が食い違っているか（M26 段 3）。
+    /// 単一 ML ルートの由来 `input_key` と現入力が食い違っているか（M26 段 3）。
     #[specta(optional)]
     pub ml_mask_stale: bool,
     /// `coreml.lama/1` 修復パッチレイヤーの生成器識別子（M32b-2）。
@@ -549,14 +549,14 @@ impl From<LayerTree> for EditLayerTreeDto {
 #[serde(rename_all = "camelCase")]
 pub struct EditImageViewDto {
     pub rev: u64,
-    /// 描いた段（0 は等倍。段 k は各軸 ⌈n/2^k⌉）。タイルの URL の `{level}`。
+    /// 描いたレベル（0 は等倍。レベル k は各軸 ⌈n/2^k⌉）。タイルの URL の `{level}`。
     pub level: u8,
-    /// 求めた段から段 0 に落ちた理由。
+    /// 求めたレベルからレベル 0 に落ちた理由。
     pub fallback: Option<String>,
     /// 等倍の出力の大きさ。
     pub full_width: u64,
     pub full_height: u64,
-    /// 段のキャンバスの大きさ。
+    /// レベルのキャンバスの大きさ。
     pub width: u64,
     pub height: u64,
     pub frames: Vec<EditFrameDto>,
@@ -571,7 +571,7 @@ pub struct EditImageViewDto {
     /// 1 枚画像のレイヤー階層ツリー（M22 段 2）。
     #[specta(optional)]
     pub layers: Option<EditLayerTreeDto>,
-    /// 親背骨（入力 0 → 出力 0）上に `SpaceMap::Reset`（自由変形・遠近の補正・ワープ・ゆがみ等）があるか（M24 段 4）。
+    /// 親メインチェーン（入力 0 → 出力 0）上に `SpaceMap::Reset`（自由変形・遠近の補正・ワープ・ゆがみ等）があるか（M24 段 4）。
     pub space_reset: bool,
     /// タイルの 1 辺（256）。
     pub tile: u32,
@@ -610,7 +610,7 @@ impl From<ImageViewInfo> for EditImageViewDto {
     }
 }
 
-/// 断り・失敗（指摘はノード・引数つき）。
+/// 拒否・失敗（指摘はノード・引数つき）。
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 pub struct EditProblemDto {
     pub code: AppErrorCode,
@@ -647,9 +647,9 @@ pub enum EditViewOutcomeDto {
     Shown {
         view: EditViewDto,
     },
-    /// 新しい要求に取って代わられた（当てた手は残る。新しい要求の結果を待つ）。
+    /// 新しい要求に取って代わられた（適用した編集操作は残る。新しい要求の結果を待つ）。
     Superseded,
-    /// 描けない（手は当たっている。取り消せる）。
+    /// 描けない（編集操作は適用されている。取り消せる）。
     Failed {
         problem: EditProblemDto,
     },
@@ -665,7 +665,7 @@ impl From<ViewOutcome> for EditViewOutcomeDto {
     }
 }
 
-/// 断った手（それより前の手は当たり、後の手は当てていない）。
+/// 拒否した編集操作（それより前の編集操作は該当し、後の編集操作は適用していない）。
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 pub struct EditRejectedDto {
     pub index: u32,
@@ -681,7 +681,7 @@ impl From<Rejected> for EditRejectedDto {
     }
 }
 
-/// 手（と表示）の結果。
+/// 編集操作（と表示）の結果。
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 pub struct EditStepResultDto {
     pub status: EditStatusDto,
@@ -690,7 +690,7 @@ pub struct EditStepResultDto {
     pub rejected: Option<EditRejectedDto>,
     pub doc: EditDocDeltaDto,
     pub view: EditViewOutcomeDto,
-    /// 知らせ（保存が終わった・失敗した、など）。
+    /// 通知（保存が終わった・失敗した、など）。
     pub notices: Vec<String>,
     /// 1 枚画像エディタの現在の選択範囲要約（音声・フレーム列は null。M21 段 4）。
     pub selection: Option<EditSelectionDto>,
@@ -795,7 +795,7 @@ pub struct EditOpenedDto {
     /// 元のファイルの形式の ID（`png`・`mp3` など。出力の形式の「元と同じ」が書く形式で、アイテムの今の拡張子とは違うことが
     /// ある：HEIC の元を PNG で保存したあとなど）。
     pub original_format: String,
-    /// ドット絵として表示する（段は 0、拡大は最近傍・装置の画素の整数倍）。
+    /// ドット絵として表示する（レベルは 0、拡大は最近傍・装置の画素の整数倍）。
     pub pixel_art: bool,
     pub draft: EditDraftDto,
     /// 開いたときの状態・文書（全体）・表示。
@@ -808,7 +808,7 @@ pub struct EditOpenedDto {
     pub layer_import_warnings: Vec<EditLayerImportWarningDto>,
 }
 
-/// レシピの見本のモードの印（M14 段 7）：見本のアイテムの元にレシピを継ぎ足して開いた。下書きは置かず、アイテムに保存しない
+/// レシピの見本のモードのフラグ（M14 段 7）：見本のアイテムの元にレシピを末尾に連結して開いた。下書きは置かず、アイテムに保存しない
 /// （保存は `recipe_replace` でレシピへ）。
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -859,7 +859,7 @@ impl From<Opened> for EditOpenedDto {
     }
 }
 
-/// スポイトで拾った 1 画素。
+/// スポイトで取得した 1 画素。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 pub struct EditSampleDto {
     /// ストレートの RGBA8。
@@ -877,7 +877,7 @@ impl From<Sampled> for EditSampleDto {
     }
 }
 
-/// 保存を積んだ結果。
+/// 保存を投入した結果。
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EditSaveStartedDto {
@@ -886,10 +886,10 @@ pub struct EditSaveStartedDto {
     pub status: EditStatusDto,
     /// 出力の形式を変えたときの文書の差分。
     pub doc: EditDocDeltaDto,
-    /// 音声の上書き・版に戻すの前後の長さ（素材の設定が新しい長さに合うかを比べる。ms では 1 ms 未満の切り詰めもレート変換も
+    /// 音声の上書き・バージョンに戻すの前後の長さ（素材の設定が新しい長さに合うかを比べる。ms では 1 ms 未満の切り詰めもレート変換も
     /// 同じになる）。画像・別名は null。文書を描けなくても null。
     pub lengths: Option<EditAudioLengthsDto>,
-    /// 画像の上書き・版に戻すで、親背骨上の `SpaceMap::Reset` により素材設定（格子・ピボット）への影響通知が必要か（M24 段 4）。
+    /// 画像の上書き・バージョンに戻すで、親メインチェーン上の `SpaceMap::Reset` により素材設定（格子・ピボット）への影響通知が必要か（M24 段 4）。
     pub space_reset: bool,
 }
 
@@ -908,7 +908,7 @@ impl From<SaveStarted> for EditSaveStartedDto {
     }
 }
 
-/// 版の一覧の行。
+/// バージョンの一覧の行。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EditVersionDto {
@@ -971,7 +971,7 @@ impl From<EditorError> for AppError {
     }
 }
 
-/// 操作のカタログ（bindings の定数 `EDIT_OPS`。今の版の操作の ID・版・入力・引数の記述（表示の条件つき））。
+/// 操作のカタログ（bindings の定数 `EDIT_OPS`。今のバージョンの操作の ID・バージョン・入力・引数の記述（表示の条件つき））。
 pub fn edit_ops() -> Vec<OpDescriptor> {
     match kura_engine::ops::registry() {
         Ok(r) => r.catalog(),

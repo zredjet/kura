@@ -1,12 +1,12 @@
-//! 60 分の音声のエディタの 1 手の目安（M13 段 4。段 4C の A18 の前の手測り。ふだんは回さない）：48 kHz ステレオ・16 ビットの
-//! WAV（約 660 MB）を一時に書き、見えている 10 秒の区間で開いて、gain の手・引数の手・フェードの手を当てる時間と、予算の
-//! 使い方（取り置き・持ち続ける分・extra）を出す。段 4B：同じ値の FLAC を作業用のファイルで開く時間と、長い音声の
-//! ラウドネスを裏の仕事で流して計る時間も出す。
+//! 60 分の音声のエディタの 1 操作の目安（M13 段 4。段 4C の A18 の前の手動での計測。ふだんは回さない）：48 kHz ステレオ・16 ビットの
+//! WAV（約 660 MB）を一時に書き、見えている 10 秒の区間で開いて、gain の編集操作・引数の編集操作・フェードの編集操作を適用する時間と、予算の
+//! 使い方（予約枠・保持量・extra）を出す。段 4B：同じ値の FLAC を作業用のファイルで開く時間と、長い音声の
+//! ラウドネスをバックグラウンド処理でストリーミングで計測する時間も出す。
 //!
 //! `cargo test --release -p kura-core --lib sixty_minutes -- --ignored --nocapture`
 //!
-//! 段 4C の A18（F15）：同じ WAV を 48 チャンクの区間の表示で開き、gain・fade・trim の終わり・ループ点の手を当てて、描いたのが
-//! 区間の分だけ・源の読みが区間の分だけ・持ち続ける分が 70 MiB 以下・閉じると取り置き・確保・作業用のファイルが 0 を確かめる。
+//! 段 4C の A18（F15）：同じ WAV を 48 チャンクの区間の表示で開き、gain・fade・trim の終わり・ループ点の編集操作を適用して、描いたのが
+//! 区間の範囲だけ・ソースの読みが区間の範囲だけ・保持量が 70 MiB 以下・閉じると予約枠・確保・作業用のファイルが 0 を確認する。
 //!
 //! `cargo test --release -p kura-core --lib a18_ -- --ignored --nocapture`
 
@@ -26,7 +26,7 @@ use crate::edit::editor::{AudioViewport, Step, Viewport};
 
 const RATE: u64 = 48_000;
 
-/// 決まった疑似乱数の 16 ビットの標本（左右の順に交互）。WAV と FLAC で同じ値にする。
+/// 決まった疑似乱数の 16 ビットのサンプル（左右の順に交互）。WAV と FLAC で同じ値にする。
 struct Lcg(u32);
 
 impl Lcg {
@@ -36,7 +36,7 @@ impl Lcg {
     }
 }
 
-/// 16 ビット・ステレオの WAV を流して書き、中身のハッシュを返す。
+/// 16 ビット・ステレオの WAV をストリーミングで書き、内容のハッシュを返す。
 fn write_wav(path: &std::path::Path, frames: u64) -> [u8; 32] {
     let data = frames * 4;
     let mut f = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
@@ -125,7 +125,7 @@ fn insert(env: &Env, hash: [u8; 32], ext: &'static str, size: i64) -> i64 {
         .unwrap()
 }
 
-/// 見えている 10 秒の区間で開き、手を当て、裏の仕事（波形の段の作り直し・ラウドネス）を済むまで頼んで、時間と予算を出す。
+/// 見えている 10 秒の区間で開き、編集操作を適用し、バックグラウンド処理（波形のレベルの作り直し・ラウドネス）を済むまで要求して、時間と予算を出す。
 fn steps_and_measure(env: &Env, id: i64, label: &str) {
     let at = 10 * 60 * RATE;
     let vp = Viewport::Audio(AudioViewport {
@@ -156,7 +156,7 @@ fn steps_and_measure(env: &Env, id: i64, label: &str) {
         let u = env.usage();
         println!(
             "[{label}] {what}：往復 {:.1} ms（表示 {:.1} ms）・描いたノード {}・有効 {:?}・extra {:.1} MB・キャッシュ {:.1} MB・\
-             確保 {:.1} MB・取り置き {} MB・持ち続ける {:.1} MB・波形の段 pending {}",
+             確保 {:.1} MB・予約枠 {} MB・持ち続ける {:.1} MB・波形のレベル pending {}",
             t.elapsed().as_secs_f64() * 1e3,
             info.ms,
             info.drawn_nodes,
@@ -204,7 +204,7 @@ fn steps_and_measure(env: &Env, id: i64, label: &str) {
         assert!(out.rejected.is_none(), "{what}: {:?}", out.rejected);
         report(what, t, &out);
     }
-    // 長い音声のラウドネスを予約し、裏の仕事（波形の段を先に、残りで計り）を済むまで頼む
+    // 長い音声のラウドネスを予約し、バックグラウンド処理（波形のレベルを先に、残りで計測）を済むまで要求する
     let work = Viewport::Audio(AudioViewport {
         work: true,
         ..match vp.clone() {
@@ -235,10 +235,10 @@ fn steps_and_measure(env: &Env, id: i64, label: &str) {
             LoudnessState::Measuring { .. } => {}
             other => break other.clone(),
         }
-        assert!(calls < 100_000, "計り終えません");
+        assert!(calls < 100_000, "計測し終えません");
     };
     println!(
-        "[{label}] 裏の仕事：波形の段 {:?}（回・秒）、ラウドネス {calls} 回・{:.2} 秒・1 回の最大 {slowest:.1} ms・{state:?}",
+        "[{label}] バックグラウンド処理：波形のレベル {:?}（回・秒）、ラウドネス {calls} 回・{:.2} 秒・1 回の最大 {slowest:.1} ms・{state:?}",
         peaks_done,
         t.elapsed().as_secs_f64(),
     );
@@ -297,10 +297,10 @@ fn sixty_minutes_flac_from_a_work_file() {
     steps_and_measure(&env, id, "FLAC");
 }
 
-/// A18 の区間：10 分の位置から 48 チャンク（`MAX_VIEW_CHUNKS`。区間で頼める上限で、持ち続ける表示の値がいちばん大きい形）。
+/// A18 の区間：10 分の位置から 48 チャンク（`MAX_VIEW_CHUNKS`。区間で要求できる上限で、持ち続ける表示の値がいちばん大きい形）。
 const A18_AREA: u64 = super::MAX_VIEW_CHUNKS as u64;
 
-/// A18 の 1 手のあとの数（区間だけを描き、全体に落ちない）を確かめ、表を出す。返すのは数。
+/// A18 の 1 操作のあとの数（区間だけを描き、全体に落ちない）を確認し、表を出す。返すのは数。
 fn a18_check(
     env: &Env,
     s: &str,
@@ -317,7 +317,7 @@ fn a18_check(
     let a = counts.area;
     println!(
         "[A18] {what}：往復 {ms:.1} ms・描いたチャンク {}（範囲 {}・全体 {}・共有 {}・継ぎはぎ {}・落ちた {}）・有効 {:?}・\
-         源の読み {:?}・extra {:.1} MiB・キャッシュ {:.1} MiB・波形の段 pending {}",
+         ソースの読み {:?}・extra {:.1} MiB・キャッシュ {:.1} MiB・波形のレベル pending {}",
         a.drawn_chunks,
         a.region_nodes,
         a.full_nodes,
@@ -345,17 +345,17 @@ fn a18_check(
     );
     assert!(
         counts.extra <= A18_EXTRA,
-        "{what}: 持ち続ける分 {} バイト > 70 MiB",
+        "{what}: 保持量 {} バイト > 70 MiB",
         counts.extra
     );
     counts
 }
 
-/// 持ち続ける分の上限（design-stage46.md §1.7 の「区間の表示 24 MiB × 2 ＋ 段 3 つ 22 MB で 70 MB 程度」）。
+/// 保持量の上限（design-stage46.md §1.7 の「区間の表示 24 MiB × 2 ＋ レベル 3 つ 22 MB で 70 MB 程度」）。
 const A18_EXTRA: u64 = 70 << 20;
 const MIB: f64 = (1u64 << 20) as f64;
 
-/// 源の読みの数（遅延の入力の源）。
+/// ソースの読みの数（遅延の入力のソース）。
 fn reads(env: &Env, s: &str) -> u64 {
     env.editor(s)
         .audio_counts()
@@ -365,16 +365,16 @@ fn reads(env: &Env, s: &str) -> u64 {
 }
 
 /// A18（F15。docs/editing.md §12.12）：60 分（48 kHz ステレオ・16 ビットの WAV）を、10 分の位置から 48 チャンクの区間の表示で
-/// 開き、gain・fade・trim の終わり・ループ点の手（足す・引数を変える）を当てる。
+/// 開き、gain・fade・trim の終わり・ループ点の編集操作（足す・引数を変える）を適用する。
 ///
-/// - 描くのは区間の分だけ：どの手も、表示の範囲の描画が全体に落ちず（`fallbacks`・`full_nodes` が 0）、描いたチャンクがノード
+/// - 描くのは区間の範囲だけ：どの編集操作も、表示の範囲の描画が全体に落ちず（`fallbacks`・`full_nodes` が 0）、描いたチャンクがノード
 ///   × 区間のチャンク以下で、公開した表示の有効な区間は区間の中だけ。
-/// - 源の読みは区間の分だけ：開いて 8 手を当てるまでに源から読んだチャンクが区間のチャンク以下（全体は 2,637 チャンク）。
-///   裏の仕事（全体を流す）の読みは源の LRU に入れない（段 7）ので、波形の段を作り直したあとも区間は LRU に残り、fade の手は
-///   手の中で直す波形の段の汚れ（`PEAKS_SYNC_FRAMES`）まで、gain の手は 0。
-/// - 持ち続ける分（`extra`）：手のあとも、裏の仕事で 60 分の波形の段を作り直す間（公開した全段の段 2 つを持ったまま組み直す
+/// - ソースの読みは区間の範囲だけ：開いて 8 操作を適用するまでにソースから読んだチャンクが区間のチャンク以下（全体は 2,637 チャンク）。
+///   バックグラウンド処理（全体を流す）の読みはソースの LRU に入れない（段 7）ので、波形のレベルを作り直したあとも区間は LRU に残り、fade の編集操作は
+///   編集操作の中で直す波形のレベルの汚れ（`PEAKS_SYNC_FRAMES`）まで、gain の編集操作は 0。
+/// - 保持量（`extra`）：編集操作のあとも、バックグラウンド処理で 60 分の波形のレベルを作り直す間（公開した全レベルの組 2 つを持ったまま組み直す
 ///   gain のあとを含む）も 70 MiB 以下。
-/// - 閉じると取り置き・対話・持ち続ける分・作業用のファイルが 0。
+/// - 閉じると予約枠・対話・保持量・作業用のファイルが 0。
 #[test]
 #[ignore = "60 分の WAV（約 660 MB）を一時に書く。--release で回す"]
 fn a18_sixty_minutes_one_step_draws_only_the_spans() {
@@ -404,10 +404,13 @@ fn a18_sixty_minutes_one_step_draws_only_the_spans() {
     let t = Instant::now();
     let opened = env.open_with(id, vp.clone());
     let s = opened.session.clone();
-    assert!(opened.source.audio.as_ref().unwrap().lazy, "遅延の源で開く");
+    assert!(
+        opened.source.audio.as_ref().unwrap().lazy,
+        "遅延のソースで開く"
+    );
     let open_reads = reads(&env, &s);
     println!(
-        "[A18] 開く：{:.1} ms・源の読み {open_reads}",
+        "[A18] 開く：{:.1} ms・ソースの読み {open_reads}",
         t.elapsed().as_secs_f64() * 1e3
     );
 
@@ -470,13 +473,15 @@ fn a18_sixty_minutes_one_step_draws_only_the_spans() {
         a18_check(&env, &s, what, t, &out, nodes, area);
     }
     let step_reads = reads(&env, &s);
-    println!("[A18] 開いて 8 手を当てるまでの源の読み：{step_reads} チャンク（区間 {A18_AREA}）");
+    println!(
+        "[A18] 開いて 8 操作を適用するまでのソースの読み：{step_reads} チャンク（区間 {A18_AREA}）"
+    );
     assert!(
         step_reads <= A18_AREA,
-        "源の読み {step_reads} チャンク > 区間 {A18_AREA} チャンク"
+        "ソースの読み {step_reads} チャンク > 区間 {A18_AREA} チャンク"
     );
 
-    // 裏の仕事で 60 分の波形の段を作り直す（区間の表示 2 つと、公開した段・組んでいる段を持つ間も 70 MiB 以下）
+    // バックグラウンド処理で 60 分の波形のレベルを作り直す（区間の表示 2 つと、公開したレベル・組んでいるレベルを持つ間も 70 MiB 以下）
     let work = Viewport::Audio(AudioViewport {
         work: true,
         ..match vp.clone() {
@@ -497,23 +502,23 @@ fn a18_sixty_minutes_one_step_draws_only_the_spans() {
             max_extra = max_extra.max(extra);
             assert!(
                 extra <= A18_EXTRA,
-                "裏の仕事（{when}）：持ち続ける分 {extra} バイト > 70 MiB"
+                "バックグラウンド処理（{when}）：保持量 {extra} バイト > 70 MiB"
             );
             if !info.peaks.pending {
                 break;
             }
-            assert!(calls < 10_000, "波形の段を作り直せません");
+            assert!(calls < 10_000, "波形のレベルを作り直せません");
         }
         println!(
-            "[A18] 裏の仕事（{when}・波形の段の作り直し）：{calls} 回・{:.2} 秒・源の読み {}・extra の最大 {:.1} MiB",
+            "[A18] バックグラウンド処理（{when}・波形のレベルの作り直し）：{calls} 回・{:.2} 秒・ソースの読み {}・extra の最大 {:.1} MiB",
             t.elapsed().as_secs_f64(),
             reads(&env, &s) - before,
             max_extra as f64 / MIB
         );
     };
-    background("8 手のあと");
+    background("8 操作のあと");
 
-    // 段がそろったあとの fade の手：変わった区間（頭の数チャンク）は手の中で直す
+    // レベルがそろったあとの fade の編集操作：変わった区間（先頭の数チャンク）は編集操作の中で直す
     let before = reads(&env, &s);
     let t = Instant::now();
     let out = env.step(
@@ -524,37 +529,55 @@ fn a18_sixty_minutes_one_step_draws_only_the_spans() {
         )],
         &vp,
     );
-    a18_check(&env, &s, "段がそろったあとの fade の長さ", t, &out, 4, area);
+    a18_check(
+        &env,
+        &s,
+        "レベルがそろったあとの fade の長さ",
+        t,
+        &out,
+        4,
+        area,
+    );
     assert!(
         !shown_audio(&out.view).peaks.pending,
-        "fade の汚れは手の中で直す"
+        "fade の汚れは編集操作の中で直す"
     );
     let sync = PEAKS_SYNC_FRAMES / C;
     let fade_reads = reads(&env, &s) - before;
     println!(
-        "[A18] その手の源の読み：{fade_reads} チャンク（手の中で直す汚れ {sync} まで。区間は源の LRU に残る）"
+        "[A18] その編集操作のソースの読み：{fade_reads} チャンク（編集操作の中で直す汚れ {sync} まで。区間はソースの LRU に残る）"
     );
     assert!(
         fade_reads <= sync,
-        "源の読み {fade_reads} チャンク > 手の中で直す汚れ {sync}"
+        "ソースの読み {fade_reads} チャンク > 編集操作の中で直す汚れ {sync}"
     );
-    // 全体に効く gain の手：区間だけを描き、段は裏の仕事に回す。裏の仕事の読みは源の LRU に入れない（読み通し。段 7）ので、
+    // 全体に効く gain の編集操作：区間だけを描き、レベルはバックグラウンド処理に回す。バックグラウンド処理の読みはソースの LRU に入れない（読み通し。段 7）ので、
     // 区間のチャンクは LRU に残り、読み直さない
     let before = reads(&env, &s);
     let t = Instant::now();
     let out = env.step(&s, vec![set(1, json!({ "db": -5.0 }))], &vp);
-    a18_check(&env, &s, "段がそろったあとの gain の引数", t, &out, 4, area);
+    a18_check(
+        &env,
+        &s,
+        "レベルがそろったあとの gain の引数",
+        t,
+        &out,
+        4,
+        area,
+    );
     assert!(
         shown_audio(&out.view).peaks.pending,
-        "gain の段は裏の仕事で直す"
+        "gain のレベルはバックグラウンド処理で直す"
     );
     let gain_reads = reads(&env, &s) - before;
-    println!("[A18] 裏の仕事のあとの gain の手の源の読み：{gain_reads} チャンク");
+    println!(
+        "[A18] バックグラウンド処理のあとの gain の編集操作のソースの読み：{gain_reads} チャンク"
+    );
     assert_eq!(
         gain_reads, 0,
-        "裏の仕事のあとの gain の手は区間を源から読み直さない"
+        "バックグラウンド処理のあとの gain の編集操作は区間をソースから読み直さない"
     );
-    // 公開した段 2 つ（どちらも全段）を持ったまま組み直す：持ち続ける分がいちばん大きくなる形
+    // 公開したレベル 2 つ（どちらも全レベル）を持ったまま組み直す：保持量がいちばん大きくなる形
     background("gain のあと");
 
     crate::edit::editor::close(&env.engine, &s);
@@ -562,7 +585,7 @@ fn a18_sixty_minutes_one_step_draws_only_the_spans() {
     assert_eq!(
         (u.reserved, u.interactive, u.standing),
         (0, 0, 0),
-        "閉じたら取り置き・確保・持ち続ける分は 0"
+        "閉じたら予約枠・確保・保持量は 0"
     );
     assert_eq!(
         env.engine.work_pcm().usage(),
@@ -572,8 +595,8 @@ fn a18_sixty_minutes_one_step_draws_only_the_spans() {
     assert!(env.engine.current_editor().is_none());
 }
 
-/// M17 段 3 の手測り：60 分の WAV（48 kHz ステレオ）に 8 段の EQ を足し、引数を変えた手が古い rev の表示を返すまでの時間、
-/// 裏の仕事の区切り（40 ms）の数・1 回の最大・解き終えるまでの合計を出す（プール 2 スレッド・予算 2 GiB）。
+/// M17 段 3 の手動での計測：60 分の WAV（48 kHz ステレオ）に 8 段の EQ を足し、引数を変えた編集操作が古い rev の表示を返すまでの時間、
+/// バックグラウンド処理の区切り（40 ms）の数・1 回の最大・解き終えるまでの合計を出す（プール 2 スレッド・予算 2 GiB）。
 ///
 /// `cargo test --release -p kura-core --lib sixty_minutes_eq -- --ignored --nocapture`
 #[test]
@@ -619,7 +642,7 @@ fn sixty_minutes_eq_solves_in_the_background() {
         };
         let first = t.elapsed().as_secs_f64() * 1e3;
         let info = shown_audio(&out.view);
-        assert!(info.solving.is_some(), "裏の仕事にならない");
+        assert!(info.solving.is_some(), "バックグラウンド処理にならない");
         let (mut slices, mut most) = (0u32, 0.0f64);
         let total = Instant::now();
         loop {
@@ -634,7 +657,7 @@ fn sixty_minutes_eq_solves_in_the_background() {
             assert!(slices < 10_000);
         }
         println!(
-            "{}：手の応え {first:.1} ms・区切り {slices} 回（1 回の最大 {most:.1} ms）・解き終えるまで {:.2} 秒",
+            "{}：編集操作の応答 {first:.1} ms・区切り {slices} 回（1 回の最大 {most:.1} ms）・解き終えるまで {:.2} 秒",
             if round == 0 {
                 "EQ を足す"
             } else {
@@ -645,8 +668,8 @@ fn sixty_minutes_eq_solves_in_the_background() {
     }
 }
 
-/// M17 段 7 の手測り：60 分の WAV（48 kHz ステレオ）の 48 チャンクの区間の表示に直線位相の EQ（30 Hz・Q 2 のベル。65,537
-/// タップ）を足す手、ドラッグ中の手（握る計画）、止まって 150 ms の裏の仕事の頼み（今の計画で 48 チャンク）、離した手の応えの
+/// M17 段 7 の手動での計測：60 分の WAV（48 kHz ステレオ）の 48 チャンクの区間の表示に直線位相の EQ（30 Hz・Q 2 のベル。65,537
+/// タップ）を足す編集操作、ドラッグ中の編集操作（保持用の計画）、止まって 150 ms のバックグラウンドの要求（今の計画で 48 チャンク）、離した編集操作の応答の
 /// 時間を出す（プール 2 スレッド・予算 2 GiB）。
 ///
 /// `cargo test --release -p kura-core --lib sixty_minutes_linear_eq -- --ignored --nocapture`
@@ -681,7 +704,7 @@ fn sixty_minutes_linear_eq() {
         let ms = t.elapsed().as_secs_f64() * 1e3;
         let info = shown_audio(&out.view);
         println!(
-            "{what}：{ms:.1} ms（表示の rev {}・頭 {}・solving {:?}）",
+            "{what}：{ms:.1} ms（表示の rev {}・ヘッド {}・solving {:?}）",
             info.rev, out.status.rev, info.solving
         );
         (info.rev, out.status.rev)
@@ -694,25 +717,29 @@ fn sixty_minutes_linear_eq() {
     assert_eq!(shown, head);
     for (round, g) in [4.0, 4.5, 5.0].into_iter().enumerate() {
         let (shown, head) = timed(
-            &format!("ドラッグ中の手 {round}"),
+            &format!("ドラッグ中の編集操作 {round}"),
             vec![set(1, eq(g))],
             view(false, true),
         );
-        assert!(shown < head, "握る計画で描かない");
+        assert!(shown < head, "保持用の計画で描かない");
     }
     let (shown, head) = timed(
-        "止まって 150 ms の裏の仕事の頼み（操作中）",
+        "止まって 150 ms のバックグラウンドの要求（操作中）",
         Vec::new(),
         view(true, true),
     );
     assert_eq!(shown, head);
-    timed("ドラッグ中の手", vec![set(1, eq(5.5))], view(false, true));
-    let (shown, head) = timed("離した頼み", Vec::new(), view(false, false));
+    timed(
+        "ドラッグ中の編集操作",
+        vec![set(1, eq(5.5))],
+        view(false, true),
+    );
+    let (shown, head) = timed("離した要求", Vec::new(), view(false, false));
     assert_eq!(shown, head);
 }
 
-/// 手測り（M17 段 4）：60 分・48 kHz ステレオの WAV に gain を足した文書で、スペクトルのタイル（和）を表示の頼みに添えた
-/// 1 手の応え、裏の仕事で 48 チャンクのタイルを作り終えるまで、全体（⌘A）の区間の平均を裏の仕事で求め終えるまでを出す
+/// 手動での計測（M17 段 4）：60 分・48 kHz ステレオの WAV に gain を足した文書で、スペクトルのタイル（和）を表示の要求に添えた
+/// 1 操作の応答、バックグラウンド処理で 48 チャンクのタイルを作り終えるまで、全体（⌘A）の区間の平均をバックグラウンド処理で求め終えるまでを出す
 /// （プール 2 スレッド・予算 2 GiB）。
 ///
 /// `cargo test --release -p kura-core --lib sixty_minutes_spectrum -- --ignored --nocapture`
@@ -757,12 +784,12 @@ fn sixty_minutes_spectrum() {
         vec![add(0, "audio.gain", json!({ "db": -3.0 }))],
         &view(&[], false, false),
     );
-    // 見えている 4 チャンク：手の応えで 2 チャンク
+    // 見えている 4 チャンク：編集操作の応答で 2 チャンク
     let t = Instant::now();
     let out = env.step(&s, Vec::new(), &view(&[(at, at + 4 * c)], false, false));
     let first = t.elapsed().as_secs_f64() * 1e3;
     assert_eq!(shown_audio(&out.view).spec[0].ready.len(), 1);
-    // 48 チャンクを裏の仕事で
+    // 48 チャンクをバックグラウンド処理で
     let want = [(at, at + 48 * c)];
     let (mut slices, mut most) = (0u32, 0.0f64);
     let total = Instant::now();
@@ -777,7 +804,7 @@ fn sixty_minutes_spectrum() {
         assert!(slices < 10_000);
     }
     println!(
-        "タイル（和）：2 チャンクを添えた手の応え {first:.1} ms・48 チャンクを区切り {slices} 回（1 回の最大 {most:.1} ms）・{:.2} 秒",
+        "タイル（和）：2 チャンクを添えた編集操作の応答 {first:.1} ms・48 チャンクを区切り {slices} 回（1 回の最大 {most:.1} ms）・{:.2} 秒",
         total.elapsed().as_secs_f64()
     );
     // 全体の区間の平均
@@ -806,11 +833,11 @@ fn sixty_minutes_spectrum() {
     }
     let secs = total.elapsed().as_secs_f64();
     let SpecAverageState::Ready(v) = spec_average(&env.env(), &s, &req).unwrap() else {
-        panic!("覚えた値");
+        panic!("保持した値");
     };
     assert_eq!(v.frames, frames.div_ceil(1024));
     println!(
-        "全体の平均（和）：予約の応え {first:.1} ms・区切り {slices} 回（1 回の最大 {most:.1} ms）・{secs:.2} 秒"
+        "全体の平均（和）：予約の応答 {first:.1} ms・区切り {slices} 回（1 回の最大 {most:.1} ms）・{secs:.2} 秒"
     );
     // 選び直し（まとまり・チャンクの要約から、端のまとまりだけ）
     let total = Instant::now();
@@ -843,13 +870,13 @@ fn sixty_minutes_spectrum() {
     );
 }
 
-/// スペクトログラムを作り終えるまで裏の仕事を頼み、区切りの数・1 回の最大・最初のタイルまで・波形の段と計りの終わり・
+/// スペクトログラムを作り終えるまでバックグラウンド処理を要求し、区切りの数・1 回の最大・最初のタイルまで・波形のレベルと計測の終わり・
 /// extra の最大を出す。
 fn spectro_until(env: &Env, s: &str, view: &Viewport, label: &str) -> super::spectro::SpectroInfo {
     let total = Instant::now();
     let (mut slices, mut most, mut extra) = (0u32, 0.0f64, 0u64);
     let (mut first, mut peaks, mut loud) = (None, None, None);
-    // 60 ms を超えた区切り（何番目・かかった時間・その回に作ったチャンク・波形の段と計りが残っていたか）
+    // 60 ms を超えた区切り（何番目・かかった時間・その回に作ったチャンク・波形のレベルと計測が残っていたか）
     let (mut over, mut built, mut busy) = (Vec::new(), 0u64, (true, true));
     loop {
         let t = Instant::now();
@@ -880,8 +907,8 @@ fn spectro_until(env: &Env, s: &str, view: &Viewport, label: &str) -> super::spe
         }
         if !info.pending && peaks.is_some() && loud.is_some() {
             println!(
-                "[{label}] 段 {}（1 列 {} フレーム）・{} チャンク・区切り {slices} 回（1 回の最大 {most:.1} ms）・{:.2} 秒・\
-                 最初のタイル {first:?} 秒・波形の段 {peaks:?} 秒・計り {loud:?} 秒・extra 最大 {:.1} MiB",
+                "[{label}] レベル {}（1 列 {} フレーム）・{} チャンク・区切り {slices} 回（1 回の最大 {most:.1} ms）・{:.2} 秒・\
+                 最初のタイル {first:?} 秒・波形のレベル {peaks:?} 秒・計測 {loud:?} 秒・extra 最大 {:.1} MiB",
                 info.level,
                 info.per_column,
                 info.wanted,
@@ -890,7 +917,7 @@ fn spectro_until(env: &Env, s: &str, view: &Viewport, label: &str) -> super::spe
             );
             if !over.is_empty() {
                 println!(
-                    "  60 ms を超えた区切り（回・ms・作ったチャンク・(波形の段, 計り) が残っていたか）：{over:?}"
+                    "  60 ms を超えた区切り（回・ms・作ったチャンク・(波形のレベル, 計測) が残っていたか）：{over:?}"
                 );
             }
             assert!(extra <= A18_EXTRA, "{label}: extra {extra}");
@@ -900,8 +927,8 @@ fn spectro_until(env: &Env, s: &str, view: &Viewport, label: &str) -> super::spe
     }
 }
 
-/// M17 段 8 の完了条件（60 分の音声でもスペクトログラムが滑らか）の測り：全体を縮小の段で作る時間・分けたときと和の比・
-/// gain の手のあとに波形の段と計りと分け合う時間・頭のフェードで作り直す数・段 0 の 90 チャンク・手の応え・extra の最大。
+/// M17 段 8 の完了条件（60 分の音声でもスペクトログラムが滑らか）の計測：全体を縮小のレベルで作る時間・分けたときと和の比・
+/// gain の編集操作のあとに波形のレベルと計測と分け合う時間・先頭のフェードで作り直す数・レベル 0 の 90 チャンク・編集操作の応答・extra の最大。
 #[test]
 #[ignore = "60 分の WAV を書く（約 660 MB）。--release で回す"]
 fn sixty_minutes_spectrogram() {
@@ -943,7 +970,7 @@ fn sixty_minutes_spectrogram() {
         .open_with(id, view(whole, None, false, false))
         .session
         .clone();
-    // 波形の段が残っていれば先に済ませる（全体をひとりで作る時間を測るため）
+    // 波形のレベルが残っていれば先に済ませる（全体をひとりで作る時間を測るため）
     for _ in 0..100_000 {
         let out = env.step(&s, Vec::new(), &view(whole, None, true, false));
         if !shown_audio(&out.view).peaks.pending {
@@ -961,7 +988,7 @@ fn sixty_minutes_spectrogram() {
     let info = shown_audio(&out.view).spectro.clone().unwrap();
     assert_eq!((info.level, info.per_column), (3, 64));
     println!(
-        "全体の最初の頼み（手の応え）：{hand:.1} ms・作った {} チャンク",
+        "全体の最初の要求（編集操作の応答）：{hand:.1} ms・作った {} チャンク",
         info.built
     );
     let t = Instant::now();
@@ -978,7 +1005,7 @@ fn sixty_minutes_spectrogram() {
     spectro_until(&env, &s, &view(whole, Some(sum), true, false), "全体・和");
     let sum_secs = t.elapsed().as_secs_f64();
     println!("分ける／和の時間の比：{:.2}", split_secs / sum_secs);
-    // gain（と頭の 1 チャンクのフェード）の手のあと：波形の段・計りと区切りを分け合う（フロントは前の鍵の絵を出し続ける）
+    // gain（と先頭の 1 チャンクのフェード）の編集操作のあと：波形のレベル・計測と区切りを分け合う（フロントは前のキーの画像を出し続ける）
     let fade = |frames: u64| json!({ "fadeIn": frames, "fadeOut": 0, "curve": "linear" });
     let t = Instant::now();
     let out = env.step(
@@ -989,7 +1016,10 @@ fn sixty_minutes_spectrogram() {
         ],
         &view(whole, Some(split.clone()), false, false),
     );
-    println!("gain の手の応え：{:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+    println!(
+        "gain の編集操作の応答：{:.1} ms",
+        t.elapsed().as_secs_f64() * 1e3
+    );
     let after = shown_audio(&out.view).spectro.clone().unwrap();
     assert_ne!(after.key, both.key);
     measure(&env.env(), &s).unwrap();
@@ -997,9 +1027,9 @@ fn sixty_minutes_spectrogram() {
         &env,
         &s,
         &view(whole, Some(split.clone()), true, false),
-        "gain のあと・波形の段と計りと分け合う",
+        "gain のあと・波形のレベルと計測と分け合う",
     );
-    // 頭のフェードを 2 チャンクに（操作中の手で、作らずに前の鍵から写すだけ）：作り直すのは変わったチャンクだけ
+    // 先頭のフェードを 2 チャンクに（操作中の編集操作で、作らずに前のキーからコピーするだけ）：作り直すのは変わったチャンクだけ
     let out = env.step(
         &s,
         vec![set(2, fade(2 * c))],
@@ -1008,7 +1038,7 @@ fn sixty_minutes_spectrogram() {
     let faded = shown_audio(&out.view).spectro.clone().unwrap();
     assert_ne!(faded.key, gained.key);
     println!(
-        "頭のフェードのあと（操作中の手：前の鍵から写すだけ）：作り直すチャンク {}（{} の内）",
+        "先頭のフェードのあと（操作中の編集操作：前のキーからコピーするだけ）：作り直すチャンク {}（{} の内）",
         faded.wanted - faded.built,
         faded.wanted
     );
@@ -1017,9 +1047,9 @@ fn sixty_minutes_spectrogram() {
         &env,
         &s,
         &view(whole, Some(split.clone()), true, false),
-        "頭のフェードのあと",
+        "先頭のフェードのあと",
     );
-    // 拡大（90 チャンク・1,500 画素）：段 0
+    // 拡大（90 チャンク・1,500 画素）：レベル 0
     let near = (at, at + 90 * c);
     let fine = req(SpectroChannels::Split, 1_500);
     let t = Instant::now();
@@ -1032,16 +1062,16 @@ fn sixty_minutes_spectrogram() {
     let info = shown_audio(&out.view).spectro.clone().unwrap();
     assert_eq!(info.level, 0);
     println!(
-        "段 0 の最初の頼み（手の応え）：{hand:.1} ms・作った {} チャンク",
+        "レベル 0 の最初の要求（編集操作の応答）：{hand:.1} ms・作った {} チャンク",
         info.built
     );
     spectro_until(
         &env,
         &s,
         &view(near, Some(fine.clone()), true, false),
-        "段 0・90 チャンク",
+        "レベル 0・90 チャンク",
     );
-    // パン（半分ずらす）の手の応えと、作り終えるまで
+    // パン（半分ずらす）の編集操作の応答と、作り終えるまで
     let panned = (at + 45 * c, at + 135 * c);
     let t = Instant::now();
     env.step(
@@ -1050,7 +1080,7 @@ fn sixty_minutes_spectrogram() {
         &view(panned, Some(fine.clone()), false, true),
     );
     println!(
-        "パン（操作中）の手の応え：{:.1} ms",
+        "パン（操作中）の編集操作の応答：{:.1} ms",
         t.elapsed().as_secs_f64() * 1e3
     );
     spectro_until(
@@ -1064,11 +1094,11 @@ fn sixty_minutes_spectrogram() {
     assert_eq!((u.reserved, u.interactive, u.standing), (0, 0, 0));
 }
 
-/// M18 段 5・6 の手測り：5 分・60 分の WAV（48 kHz ステレオ）にコンプを足して流し解き（状態の表）を終えたあと、曲の全体を見る
-/// 表示（幅 1,200 px）で圧縮量の段を頼む。作り始める所（10% の位置）のビン 256 のタイル（メーター）ができるまでと、曲の全体の
-/// 段を作り終えるまでの時間・裏の仕事の区切りの数・1 回の最大を出す（プール 2 スレッド・予算 2 GiB）。段 6 で 2 つに分けた：
-/// 「単独」は波形の段・ラウドネスの作り直しを先に終えてから頼む（あとでコンプを選んだとき）、「手のあと」はしきい値の手の
-/// 流し解きのすぐあとに頼む（波形の作り直しと裏の仕事の区切りを半分ずつ分け合う）。
+/// M18 段 5・6 の手動での計測：5 分・60 分の WAV（48 kHz ステレオ）にコンプを足してストリーミング求解（状態の表）を終えたあと、曲の全体を見る
+/// 表示（幅 1,200 px）で圧縮量のレベルを要求する。作り始め位置（10% の位置）のビン 256 のタイル（メーター）ができるまでと、曲の全体の
+/// レベルを作り終えるまでの時間・バックグラウンド処理の区切りの数・1 回の最大を出す（プール 2 スレッド・予算 2 GiB）。段 6 で 2 つに分けた：
+/// 「単独」は波形のレベル・ラウドネスの作り直しを先に終えてから要求する（あとでコンプを選んだとき）、「編集操作のあと」はしきい値の編集操作の
+/// ストリーミング求解のすぐあとに要求する（波形の作り直しとバックグラウンド処理の区切りを半分ずつ分け合う）。
 ///
 /// `cargo test --release -p kura-core --lib long_compressor_dynamics -- --ignored --nocapture`
 #[test]
@@ -1100,7 +1130,7 @@ fn long_compressor_dynamics() {
         };
         let s = env.open_with(id, view(false, None)).session.clone();
         let comp = |db: f64| json!({ "thresholdDb": db, "ratio": 4.0, "attackMs": 5.0, "releaseMs": 80.0 });
-        // 手から流し解きを終えるまで（秒・区切りの数）
+        // 編集操作からストリーミング求解を終えるまで（秒・区切りの数）
         let solve = |hand: Step| {
             let t = Instant::now();
             env.step(&s, vec![hand], &view(false, None));
@@ -1120,7 +1150,7 @@ fn long_compressor_dynamics() {
             anchor: Some(at),
         };
         let anchor_tile = at / (256 * super::dynamics::DYN_TILE_BINS as u64);
-        // 圧縮量の段を頼み切る（メーターのタイルまでの ms と回、全体の秒、区切りの数、1 回の最大 ms）
+        // 圧縮量のレベルをすべて要求し終える（メーターのタイルまでの ms と回、全体の秒、区切りの数、1 回の最大 ms）
         let build = || {
             let (mut slices, mut most, mut meter) = (0u32, 0.0f64, None);
             let t = Instant::now();
@@ -1132,7 +1162,7 @@ fn long_compressor_dynamics() {
                 let info = shown_audio(&out.view)
                     .dynamics
                     .clone()
-                    .expect("圧縮量の段の状態");
+                    .expect("圧縮量のレベルの状態");
                 if meter.is_none()
                     && info
                         .fine
@@ -1149,23 +1179,25 @@ fn long_compressor_dynamics() {
             }
             let (meter_ms, meter_slices) = meter.expect("メーターのタイルができない");
             format!(
-                "メーターのタイル {meter_ms:.1} ms（{meter_slices} 回目）・全体の段 {:.2} 秒（区切り {slices} 回・1 回の最大 {most:.1} ms）",
+                "メーターのタイル {meter_ms:.1} ms（{meter_slices} 回目）・全体のレベル {:.2} 秒（区切り {slices} 回・1 回の最大 {most:.1} ms）",
                 t.elapsed().as_secs_f64()
             )
         };
         let (solved, solving) = solve(add(0, "audio.compress", comp(-24.0)));
-        // 波形の段・ラウドネスの作り直しを終えてから頼む
+        // 波形のレベル・ラウドネスの作り直しを終えてから要求する
         let mut settle = 0u32;
         while shown_audio(&env.step(&s, Vec::new(), &view(true, None)).view).work {
             settle += 1;
             assert!(settle < 20_000);
         }
         let alone = build();
-        println!("{minutes} 分：流し解き {solved:.2} 秒（区切り {solving} 回）・単独：{alone}");
+        println!(
+            "{minutes} 分：ストリーミング求解 {solved:.2} 秒（区切り {solving} 回）・単独：{alone}"
+        );
         let (solved, solving) = solve(set(1, comp(-20.0)));
         let shared = build();
         println!(
-            "{minutes} 分：しきい値の手の流し解き {solved:.2} 秒（区切り {solving} 回）・手のあと：{shared}"
+            "{minutes} 分：しきい値の編集操作のストリーミング求解 {solved:.2} 秒（区切り {solving} 回）・編集操作のあと：{shared}"
         );
         crate::edit::editor::close(&env.engine, &s);
     }

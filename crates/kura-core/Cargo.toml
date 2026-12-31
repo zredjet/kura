@@ -31,7 +31,7 @@ walkdir.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-# tungstenite：DevTools の WebSocket（自作の `capture::ws`。M16 段 9）の試験の偽のサーバー兼照合の相手
+# tungstenite：DevTools の WebSocket（自作の `capture::ws`。M16 段 9）の試験のダミーのサーバー兼照合の相手
 tungstenite.workspace = true
 
 [lints]

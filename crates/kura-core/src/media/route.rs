@@ -1,10 +1,10 @@
-//! サムネイルの道の割り振り（M11 の決定 3）と、道の指紋（settings の `'thumbs.plan'`。plan defaults 20）。
+//! サムネイルの経路の割り振り（M11 の決定 3）と、経路の指紋（settings の `'thumbs.plan'`。plan defaults 20）。
 //!
-//! - 道は種類と形式で決める（純粋な関数 [`thumb_route`]）：エンジンは png・apng・gif・webp・aseprite・psd・psb・svg、
+//! - 経路は種類と形式で決める（純粋な関数 [`thumb_route`]）：エンジンは png・apng・gif・webp・aseprite・psd・psb・svg、
 //!   アルファを保つ ImageIO は jpeg・heic・heif・avif・tiff・bmp（形式の表にない画像も）、フォントは CoreText、3D は kura-engine の
-//!   glb の読み手と描画、動画・音楽は今までの道。
+//!   glb の読み取り側と描画、動画・音楽は今までの経路。
 //! - 形式ごとの作り方の名前を指紋（[`plan`]）にして settings に置き、ライブラリを開くたびに前回と比べる（[`sync_plan`]）。
-//!   作り方が変わった形式の `ready` は `stale`（今の絵を出したまま、`pending` のあとに作り直す）に、`failed` は `pending` に戻す。
+//!   作り方が変わった形式の `ready` は `stale`（今の画像を出したまま、`pending` のあとに作り直す）に、`failed` は `pending` に戻す。
 //!   指紋がまだないライブラリ（M10 まで）は、M10 の作り方（[`legacy_plan`]：画像はすべて ImageIO の JPEG、フォント・3D は作らない）
 //!   と比べる。
 
@@ -18,17 +18,17 @@ use crate::import::{MediaKind, format_id};
 use crate::settings;
 use kura_engine::codec::formats::{FORMATS, ItemKind};
 
-/// settings のキー（サムネイルの道の指紋）。
+/// settings のキー（サムネイルの経路の指紋）。
 pub const PLAN_KEY: &str = "thumbs.plan";
 
-/// 指紋の形の版（形を変えたら上げる。値の比べ方は形式ごと）。
+/// 指紋の形のバージョン（形を変えたら上げる。値の比べ方は形式ごと）。
 const PLAN_V: u32 = 1;
 
-/// エンジンの道の作り方の名前（描き方・縮め方・入れ物の選び方を変えたら上げる。上げると、その形式を作り直す）。
+/// エンジンの経路の作り方の名前（描き方・縮め方・コンテナの選び方を変えたら上げる。上げると、その形式を作り直す）。
 pub const ENGINE_THUMBS: &str = "engine-thumbs/1";
-/// アルファを保つ ImageIO の道。
+/// アルファを保つ ImageIO の経路。
 const IMAGEIO_ALPHA: &str = "imageio-alpha/1";
-/// M10 までの ImageIO の道（いつも JPEG）。JPEG は透明を持たないので、アルファを保つ道でも同じ絵になる。
+/// M10 までの ImageIO の経路（いつも JPEG）。JPEG は透明を持たないので、アルファを保つ経路でも同じ画像になる。
 const IMAGEIO_JPEG: &str = "imageio/1";
 const VIDEO: &str = "video/1";
 const AUDIO: &str = "audio/1";
@@ -41,7 +41,7 @@ pub const ENGINE_FORMATS: [&str; 6] = ["png", "gif", "webp", "aseprite", "psd", 
 /// アルファを保つ ImageIO で描く画像の形式。
 pub const IMAGEIO_FORMATS: [&str; 6] = ["jpeg", "heic", "heif", "avif", "tiff", "bmp"];
 
-/// サムネイルを作る道。
+/// サムネイルを作る経路。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThumbRoute {
     /// kura-engine で読み、先頭のフレームを Box で縮め、透明があれば PNG・なければ JPEG（`engine_thumbs`）。
@@ -50,7 +50,7 @@ pub enum ThumbRoute {
     ImageIo,
     /// CoreText のフォントの見本（`MediaBackend::font_thumbnails`）。
     Font,
-    /// kura-engine の glb の読み手とソフトウェアの描画（`engine_thumbs`）。
+    /// kura-engine の glb の読み取り側とソフトウェアの描画（`engine_thumbs`）。
     Model,
     /// 動画のフレーム（AVFoundation・ffmpeg）。
     Video,
@@ -58,7 +58,7 @@ pub enum ThumbRoute {
     Audio,
 }
 
-/// 種類と拡張子からサムネイルの道を決める。形式の表にない画像は ImageIO（M10 までと同じ）。
+/// 種類と拡張子からサムネイルの経路を決める。形式の表にない画像は ImageIO（M10 までと同じ）。
 pub fn thumb_route(kind: MediaKind, ext: &str) -> ThumbRoute {
     match kind {
         MediaKind::Image => match format_id(&ext.to_ascii_lowercase()) {
@@ -192,7 +192,7 @@ mod tests {
     use crate::db::{query_plan, test_conn};
     use rusqlite::params;
 
-    /// 決定 3：形式ごとの道。形式の表の画像の行は、どれもエンジンか ImageIO のどちらかの一覧に書いてある（行を足したら
+    /// 決定 3：形式ごとの経路。形式の表の画像の行は、どれもエンジンか ImageIO のどちらかの一覧に書いてある（行を足したら
     /// どちらかに決めないと落ちる）。
     #[test]
     fn routes_formats_to_engine_imageio_font_model() {
@@ -232,7 +232,7 @@ mod tests {
         {
             assert!(
                 ENGINE_FORMATS.contains(&f.id) != IMAGEIO_FORMATS.contains(&f.id),
-                "画像の形式 {} の道を決めてください",
+                "画像の形式 {} の経路を決めてください",
                 f.id
             );
         }

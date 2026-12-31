@@ -237,7 +237,7 @@ fn text(v: &Value, key: &str) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
-/// タグを足す（NFC・前後の空白を除く・重複は除く）。名前空間なしのタグに `:` があっても名前として扱う。
+/// タグを追加する（NFC・前後の空白を除く・重複は除く）。名前空間なしのタグに `:` があっても名前として扱う。
 fn push_tag(tags: &mut Vec<TagName>, namespace: &str, name: &str) {
     let name = nfc(name.trim());
     if name.is_empty() || name.chars().count() > 100 {

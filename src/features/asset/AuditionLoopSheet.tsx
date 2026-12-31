@@ -19,7 +19,7 @@ const t = ja.asset;
 type Mode = 'file' | 'range';
 
 /**
- * 区間を確かめる（0 ≤ 始め < 終わり ≤ 長さ。長さが分からなければ終わりは見ない）。問題がなければ null、あれば理由。
+ * 区間を確認する（0 ≤ 始め < 終わり ≤ 長さ。長さが分からなければ終わりは見ない）。問題がなければ null、あれば理由。
  * 始めが 0 以上なのは時刻の欄（`TimeField`）が負を読まないことで守る。
  */
 export function checkAuditionLoop(
@@ -36,7 +36,7 @@ export function checkAuditionLoop(
 
 /**
  * 終わりの欄に打った値：時刻の文字が長さの時刻の文字と同じなら、ちょうど長さにする。欄と長さの文字はミリ秒に丸めるので、
- * 画面に出ている長さをそのまま打っても標本では合わない（切り上がって見える長さなら、超えて断られる）。
+ * 画面に出ている長さをそのまま打ってもサンプルでは合わない（切り上がって見える長さなら、超えて拒否される）。
  */
 function endOf(frames: number, length: number | null, rate: number): number {
   return length !== null && timeText(frames, rate) === timeText(length, rate) ? length : frames;
@@ -51,14 +51,14 @@ interface AuditionLoopSheetProps {
   onClose: () => void;
   /** 保存した・消した（読み直す）。 */
   onSaved: () => void;
-  /** 長さ（フレーム）を /pcm の先頭の 1 フレームの応答で知る口（テストで差し替える）。 */
+  /** 長さ（フレーム）を /pcm の先頭の 1 フレームの応答で知る関数（テストで差し替える）。 */
   probe?: (hash: string) => Promise<number | null>;
 }
 
 /**
  * 試聴のループのシート（design.md §3.1「試聴のループのシート」。M13 の決定 5。size="sm"）：上にセグメント「ファイルの
  * ループ点｜区間を指定」（ファイルにループ点がなければ左は「全体」）。区間を指定では始め・終わりを時刻（m:ss.mmm）で入れ、
- * 標本の位置を添える（エディタの時刻の欄と同じ部品）。長さは試聴と同じく /pcm の応答（読めなければ解析の長さ）で確かめる。
+ * サンプルの位置を添える（エディタの時刻の欄と同じ部品）。長さは試聴と同じく /pcm の応答（読めなければ解析の長さ）で確認する。
  * 「ファイルのループ点」を選んで保存すると設定を消す。ファイルは変えない。
  */
 export function AuditionLoopSheet({
@@ -86,7 +86,7 @@ export function AuditionLoopSheet({
       (total) => {
         if (alive && total !== null) setProbed(total);
       },
-      // 混んでいる・読めない：解析の長さで確かめる（保存のときに Rust も確かめる）
+      // 混んでいる・読めない：解析の長さで確認する（保存のときに Rust も確認する）
       () => undefined,
     );
     return () => {

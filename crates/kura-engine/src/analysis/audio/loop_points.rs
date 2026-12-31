@@ -3,8 +3,8 @@
 //!
 //! - ループ点は書き出しと同じ判定（`codec::common::writable_loop`：start < end ≤ 長さ）を通ったものだけ。表示する
 //!   ループ点と、保存して書かれるループ点が一致する。範囲の外・長さ 0・逆向きのループ点は null にして `droppedLoop`。
-//!   （デコーダと写し方がすでに落とすので、ふつうは起きない。`AudioMeta` を直接組む呼び手のため。）
-//! - マーカーは pos < 長さのもの（WAV・AIFF の読み取り・写し方と同じ）。位置の順（同じ位置は元の順。安定な並べ替え）。
+//!   （デコーダと写像方法がすでに落とすので、ふつうは起きない。`AudioMeta` を直接組む呼び出し側のため。）
+//! - マーカーは pos < 長さのもの（WAV・AIFF の読み取り・写像方法と同じ）。位置の順（同じ位置は元の順。安定な並べ替え）。
 //!   範囲の外の数を `droppedMarkers` に、範囲の中の数を `markerCount` に書く。結果の大きさを形から見積もれるように、
 //!   結果に載せるのは先頭の `MAX_MARKERS`（1,024）個まで、名前は `MAX_NAME_BYTES`（256）バイトまで（文字の境で切る）。
 //!   `markers` の数が `markerCount` より少なければ、載せきれなかったものがある。
@@ -46,7 +46,7 @@ pub struct MarkerPoint {
 pub struct LoopReport {
     /// 音声の長さ（フレーム）。
     pub frames: u64,
-    /// サンプルレート（Hz。秒に直すため）。
+    /// サンプルレート（Hz。秒に変換するため）。
     pub rate: u32,
     /// ループの区間 [start, end)（書き出しと同じ判定を通ったもの）。なければ null。
     #[serde(rename = "loop")]
@@ -78,7 +78,7 @@ pub fn read(a: &Audio) -> LoopReport {
     read_parts(&a.meta, a.frames() as u64, a.rate())
 }
 
-/// メタデータ `meta`・長さ `frames`・レート `rate` から読む（`read` と流れの `finish` が同じ関数を通る。M13 段 2）。
+/// メタデータ `meta`・長さ `frames`・レート `rate` から読む（`read` とストリームの `finish` が同じ関数を通る。M13 段 2）。
 pub fn read_parts(meta: &AudioMeta, frames: u64, rate: u32) -> LoopReport {
     let range = writable_loop(meta.loop_range, frames)
         .map(|LoopRange { start, end }| FrameSpan { start, end });
@@ -104,7 +104,7 @@ pub fn read_parts(meta: &AudioMeta, frames: u64, rate: u32) -> LoopReport {
     }
 }
 
-/// ループ点とマーカーの流れ（M13 段 2）：標本は数えるだけで、`finish` で終わりのメタデータと長さから読む（`read` と同じ）。
+/// ループ点とマーカーのストリーム（M13 段 2）：サンプルは数えるだけで、`finish` で終わりのメタデータと長さから読む（`read` と同じ）。
 struct LoopStream {
     rate: u32,
     channels: usize,
@@ -173,7 +173,7 @@ impl Analysis for LoopAnalysis {
     type Params = NoParams;
     type Output = LoopReport;
 
-    /// 流れ（M13 段 2）：標本は数えるだけ（長さの決まった形も上限の形も）。
+    /// ストリーム（M13 段 2）：サンプルは数えるだけ（長さの決まった形も上限の形も）。
     fn stream(_p: &NoParams, input: &Shape) -> Option<Box<dyn AudioStream>> {
         let Shape::Audio {
             rate,
@@ -287,7 +287,7 @@ impl Analysis for LoopAnalysis {
     fn estimate(_p: &NoParams, _input: &Shape) -> Estimate {
         Estimate {
             bytes: 256 + MAX_MARKERS as u64 * MARKER_BYTES,
-            // メタデータを読むだけ（標本を見ない）
+            // メタデータを読むだけ（サンプルを見ない）
             cost: 0,
         }
     }
@@ -362,7 +362,7 @@ mod tests {
         assert_eq!((r.marker_count, r.dropped_markers), (3, 1));
     }
 
-    /// 例の値を直接確かめる（ゴールデンに凍結する前に）：逆向き・長さの外は落とし、最後の 1 フレームは認める。
+    /// 例の値を直接確認する（ゴールデンに凍結する前に）：逆向き・長さの外は落とし、最後の 1 フレームは認める。
     #[test]
     fn loop_examples_follow_the_export_rule() {
         for (name, want) in [

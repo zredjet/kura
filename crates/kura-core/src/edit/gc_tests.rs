@@ -1,5 +1,5 @@
 //! GC とゴミ箱を空にする処理の受け入れテスト（docs/editing.md §14.1 の S10〜S13・S16、7 日とバックアップの条件の境界、文書の
-//! 部品の片付け、一時停止・再開・中止）。保存のテストの道具（`save_tests` の Env・`assert_consistent`）で、本当の保存のあとに
+//! 部品の片付け、一時停止・再開・中止）。保存のテストのツール（`save_tests` の Env・`assert_consistent`）で、本当の保存のあとに
 //! 本物の GC のジョブを動かす（時計とバックアップの一覧はテストが決める）。Linux でも回る。どのテストも `assert_consistent` で
 //! 締める。
 
@@ -45,7 +45,7 @@ fn wait_job(env: &Env, id: i64) -> JobRecord {
     }
 }
 
-/// 2 回上書きしたアイテム（版 0 hold・版 1 waiting・版 2 hold）。版 1 の中身を返す。
+/// 2 回上書きしたアイテム（バージョン 0 hold・バージョン 1 waiting・バージョン 2 hold）。バージョン 1 の内容を返す。
 fn edited_twice(env: &Env, seed: u64) -> (i64, [u8; 32]) {
     let (a, _, _) = env.png(seed);
     assert_done(&env.overwrite(a, doc(&[flip("vertical")], None)));
@@ -85,9 +85,9 @@ fn replaced_at(lib: &Library, item: i64, version: i64) -> i64 {
         .unwrap()
 }
 
-// ---- S10：7 日を過ぎた版の GC ----
+// ---- S10：7 日を過ぎたバージョンの GC ----
 
-/// S10：7 日を過ぎた（バックアップのない）消し待ちの版は、照合が一致すれば台帳の行・ファイル・派生のファイルが消え、版の
+/// S10：7 日を過ぎた（バックアップのない）削除待ちのバージョンは、照合が一致すれば台帳の行・ファイル・派生のファイルが消え、バージョンの
 /// 記録（文書・値のダイジェスト・出力のハッシュ・書き出しの記録）は残る。7 日に満たないうちは消さない。
 #[test]
 fn s10_gc_after_seven_days_removes_the_file_and_keeps_the_record() {
@@ -123,10 +123,10 @@ fn s10_gc_after_seven_days_removes_the_file_and_keeps_the_record() {
             &after.record
         ),
         (v1.output_hash, v1.value_digest, v1.doc_id, &v1.record),
-        "版の記録は残る"
+        "バージョンの記録は残る"
     );
     assert_eq!(env.count("SELECT count(*) FROM ledger_pending"), 0);
-    // 消したあとでも、版 1 に戻せば文書から作り直せる
+    // 消したあとでも、バージョン 1 に戻せば文書から作り直せる
     let record = env.revert(a, 1);
     assert_done(&record);
     assert_eq!(result_of(&record)["revert"]["rebuilt"], true);
@@ -141,7 +141,7 @@ fn gc_waits_seven_days_and_for_backups_made_before_the_replacement() {
     let env = Env::new();
     let (a, _) = edited_twice(&env, 42);
     assert_done(&env.overwrite(a, doc(&[flip("vertical"), flip("horizontal")], None)));
-    // 版 1（置き換え T）と版 2（置き換え T + 10 秒）が消し待ち
+    // バージョン 1（置き換え T）とバージョン 2（置き換え T + 10 秒）が削除待ち
     let t = replaced_at(&env.lib, a, 1);
     env.lib
         .db()
@@ -185,7 +185,7 @@ fn gc_waits_seven_days_and_for_backups_made_before_the_replacement() {
 
 // ---- S11：照合が合わない ----
 
-/// 同じ識別子・段で、別の絵を読むデコーダ（デコーダが変わって元を読んだ値が記録と違う場合を写す）。
+/// 同じ識別子・段で、別の画像を読むデコーダ（デコーダが変わって元を読んだ値が記録と違う場合を再現する）。
 struct OtherPixels(Arc<dyn Decoder>);
 
 impl Decoder for OtherPixels {
@@ -232,15 +232,15 @@ impl Decoder for OtherPixels {
     }
 }
 
-/// S11：照合が合わない（元を読む PNG のデコーダが、同じ識別子のまま別の値を読む）版は消さずに kept で残し、ファイルと台帳の
-/// 行も残す。記録のエンコーダがこの環境にない版は照らせないので、消し待ちのまま次回へ回す（kept にしない）。
+/// S11：照合が合わない（元を読む PNG のデコーダが、同じ識別子のまま別の値を読む）バージョンは消さずに kept で残し、ファイルと台帳の
+/// 行も残す。記録のエンコーダがこの環境にないバージョンは照合できないので、削除待ちのまま次回へ回す（kept にしない）。
 #[test]
 fn s11_gc_keeps_a_version_whose_rebuild_does_not_match() {
     let set = Arc::new(Mutex::new(CodecSet::pinned()));
     let env = Env::with(FakeEngineFactory::with_codecs(set.clone()), None);
     let (a, h1) = edited_twice(&env, 43);
     let (b, hb) = edited_twice(&env, 44);
-    // B の版 1 は、この組にないエンコーダで書いたことにする
+    // B のバージョン 1 は、この組にないエンコーダで書いたことにする
     let rb = versions_of(&env.lib, b)[1].record.clone();
     let mut record: Json = serde_json::from_str(&rb).unwrap();
     record["encoded"]["codec"] = json!("gone-png-enc/9");
@@ -273,14 +273,14 @@ fn s11_gc_keeps_a_version_whose_rebuild_does_not_match() {
     assert!(blob_exists(&env.lib, h1));
     assert_eq!(states(&env.lib, b)[1], (1, FileState::Waiting), "次回へ");
     assert!(env.lib.layout().content_path(&hb, "png").exists());
-    // kept はもう候補にならない。照らせない版は次の GC でも照らせなければ消し待ちのまま
+    // kept はもう候補にならない。照合できないバージョンは次の GC でも照合できなければ削除待ちのまま
     let result = env.gc();
     assert_eq!(
         (&result["kept"], &result["deferred"]),
         (&json!(0), &json!(1)),
         "{result}"
     );
-    // kept のファイルは版に戻すときに使い直せる
+    // kept のファイルはバージョンに戻すときに使い直せる
     let record = env.revert(a, 1);
     assert_done(&record);
     assert_eq!(result_of(&record)["revert"]["reused"], true);
@@ -289,9 +289,9 @@ fn s11_gc_keeps_a_version_whose_rebuild_does_not_match() {
     assert_consistent(&env.lib);
 }
 
-/// 記録のエンコーダが退いたもの（`png-rs-enc/1`。M16 段 7 で外した png クレートの書き出し）の版は、作り直した値だけで照らして
-/// 手放す（今の書き手で書くのでバイト列は比べない。記録のバイト列と違っても released。ADR-224）。この環境にないだけの
-/// エンコーダの版は、今までどおり次回へ。
+/// 記録のエンコーダが退いたもの（`png-rs-enc/1`。M16 段 7 で外した png クレートの書き出し）のバージョンは、作り直した値だけで照合して
+/// 手放す（今のライターで書くのでバイト列は比べない。記録のバイト列と違っても released。ADR-224）。この環境にないだけの
+/// エンコーダのバージョンは、今までどおり次回へ。
 #[test]
 fn gc_releases_a_version_whose_recorded_encoder_is_retired() {
     let env = Env::new();
@@ -324,7 +324,7 @@ fn gc_releases_a_version_whose_recorded_encoder_is_retired() {
     assert!(!blob_exists(&env.lib, h1));
     assert_eq!(states(&env.lib, b)[1], (1, FileState::Waiting), "次回へ");
     assert!(env.lib.layout().content_path(&hb, "png").exists());
-    // 手放した版に戻すと、今の書き手で書き直す（値は記録と同じ）
+    // 手放したバージョンに戻すと、今のライターで書き直す（値は記録と同じ）
     let record = env.revert(a, 1);
     assert_done(&record);
     let result = result_of(&record);
@@ -337,9 +337,9 @@ fn gc_releases_a_version_whose_recorded_encoder_is_retired() {
     );
 }
 
-// ---- S12：作り直している間に同じ中身を使う ----
+// ---- S12：作り直している間に同じ内容を使う ----
 
-/// 照合が一致したあと・門を取る前に一度だけ止まる GC の割り込み。止まったら `reached` に知らせ、`go` を待つ。
+/// 照合が一致したあと・ゲートを取る前に一度だけ止まる GC の割り込み。止まったら `reached` に通知し、`go` を待つ。
 fn pause_after_verify() -> (GcHook, mpsc::Receiver<()>, mpsc::Sender<()>) {
     let (reached_tx, reached_rx) = mpsc::channel::<()>();
     let (go_tx, go_rx) = mpsc::channel::<()>();
@@ -354,9 +354,9 @@ fn pause_after_verify() -> (GcHook, mpsc::Receiver<()>, mpsc::Sender<()>) {
     (hook, reached_rx, go_tx)
 }
 
-/// S12：GC が版 1 を作り直して照らしている間に、(a) 版 1 に戻す（猶予中のファイルを使い直す）、(b) 別のアイテムの上書きが版 1
-/// と同じ中身を出す、と台帳の行が共有になるので、GC は門の中で確かめ直して released にするだけで、ファイルは消さない。
-/// (c) 同じ中身を取り込むと、過去の版の重複になり（アイテムは増えない。S14）、台帳の行を参照しないので、照合したとおり消す
+/// S12：GC がバージョン 1 を作り直して照合している間に、(a) バージョン 1 に戻す（猶予中のファイルを使い直す）、(b) 別のアイテムの上書きがバージョン 1
+/// と同じ内容を出す、と台帳の行が共有になるので、GC はゲートの中で再確認して released にするだけで、ファイルは消さない。
+/// (c) 同じ内容を取り込むと、過去のバージョンの重複になり（アイテムは増えない。S14）、台帳の行を参照しないので、照合したとおり消す
 /// （孤立したファイル・ファイルのない行は残らない）。
 #[test]
 fn s12_contents_used_while_gc_rebuilds_are_not_removed() {
@@ -377,9 +377,9 @@ fn s12_contents_used_while_gc_rebuilds_are_not_removed() {
         )
         .unwrap();
         let v1_bytes = std::fs::read(env.lib.layout().content_path(&h1, "png")).unwrap();
-        // 版 1 だけを候補にする（いちばん古いバックアップを版 1 の置き換えの直後に置く。割り込みの保存の版は候補にならない）
+        // バージョン 1 だけを候補にする（いちばん古いバックアップをバージョン 1 の置き換えの直後に置く。割り込みの保存のバージョンは候補にならない）
         env.clock.set_backups(&[replaced_at(&env.lib, a, 1) + 1]);
-        // B：A の元と同じ中身の別のアイテム（反転すると A の版 1 と同じ中身になる）
+        // B：A の元と同じ内容の別のアイテム（反転すると A のバージョン 1 と同じ内容になる）
         let b = (case == "other-save").then(|| add_item(&env.lib, &original, "png", "B").0);
         env.clock.set(Some(now_ms() + 8 * DAY));
         let gc_job = env.jobs.enqueue(JobKind::Gc, "{}".into()).unwrap();
@@ -401,7 +401,7 @@ fn s12_contents_used_while_gc_rebuilds_are_not_removed() {
                     },
                 );
                 assert_done(&wait_job(&env, id));
-                assert_eq!(head(&env.lib, b).hash, h1, "A の版 1 と同じ中身");
+                assert_eq!(head(&env.lib, b).hash, h1, "A のバージョン 1 と同じ内容");
             }
             _ => {
                 let src = env.dir.path().join("src");
@@ -454,8 +454,8 @@ fn s12_contents_used_while_gc_rebuilds_are_not_removed() {
 // ---- S13：台帳の行を解放したあと、ファイルを消す前に落ちる ----
 
 /// S13：GC が台帳の行を解放したあと・ファイルを消す前に落ちても、開き直すと予告の照合がファイルと派生のファイルを消し、孤立した
-/// ファイルは 0（ジョブはカーソルの次から続けて終わる）。予告のあと・解放の前に落ちたときは、予告だけが消えてファイルと版は
-/// 消し待ちのまま残る。
+/// ファイルは 0（ジョブはカーソルの次から続けて終わる）。予告のあと・解放の前に落ちたときは、予告だけが消えてファイルとバージョンは
+/// 削除待ちのまま残る。
 #[test]
 fn s13_crash_after_releasing_the_ledger_row_leaves_no_orphan() {
     for at in [GcFault::AfterAnnounce, GcFault::AfterRelease] {
@@ -501,7 +501,7 @@ fn s13_crash_after_releasing_the_ledger_row_leaves_no_orphan() {
 
 // ---- S16：編集したアイテムでゴミ箱を空にする ----
 
-/// S16：編集したアイテム（偽の HEIC：元・アンカー・猶予中の版・今・下書き）をゴミ箱に入れて空にすると、元・猶予中のファイル・
+/// S16：編集したアイテム（ダミーの HEIC：元・アンカー・猶予中のバージョン・今・下書き）をゴミ箱に入れて空にすると、元・猶予中のファイル・
 /// アンカー（行とファイル）・今・文書の部品がすぐ消え（照合しない。決定 6）、参照されない台帳の行・予告は 0。別名で保存した
 /// B が A の元とアンカーを共有していれば、B が残る限りそれらは残る。途中（台帳の行を解放したあと・ファイルを消す前）で
 /// 落ちても、開き直すと孤立したファイルは 0。
@@ -536,7 +536,7 @@ fn s16_emptying_the_trash_of_edited_items() {
             .iter()
             .filter_map(|v| v.doc_id)
             .collect();
-        // 下書き（版に保存していない文書）も置く
+        // 下書き（バージョンに保存していない文書）も置く
         let draft = doc(&[flip("vertical"), flip("vertical")], Some("png"));
         drafts::save(env.lib.db(), a, &draft, base_of(&env.lib, a), None).unwrap();
         let draft_root = split(&draft).unwrap().root;
@@ -552,7 +552,7 @@ fn s16_emptying_the_trash_of_edited_items() {
             assert_eq!(
                 versions_of(&env.lib, b)[0].output_hash,
                 heic,
-                "B の版 0 は A の元"
+                "B のバージョン 0 は A の元"
             );
             assert_eq!(
                 inputs_of(&env.lib, versions_of(&env.lib, b)[1].id)[0].anchor_id,
@@ -600,7 +600,7 @@ fn s16_emptying_the_trash_of_edited_items() {
             i64::from(with_b),
             "{case}"
         );
-        // A の版・下書きの文書の部品は、ほかから辿れなければ消える
+        // A のバージョン・下書きの文書の部品は、ほかから辿れなければ消える
         let gone = |id: i64| {
             count(
                 &lib,
@@ -657,7 +657,7 @@ fn reopen_after_crash_without_job(env: Env) -> (tempfile::TempDir, crate::librar
 
 // ---- 文書の部品の片付け ----
 
-/// 編集のジョブの行を直接入れる（動かない状態で。文書は部品で置く）。根のダイジェストを返す。
+/// 編集のジョブの行を直接入れる（動かない状態で。文書は部品で置く）。ルートのダイジェストを返す。
 fn insert_edit_job(lib: &Library, item: i64, graph: &Graph, state: &str, finished_at: Option<i64>) {
     let parts = split(graph).unwrap();
     let input = json!({
@@ -687,9 +687,9 @@ fn has_doc(lib: &Library, g: &Graph) -> bool {
         .is_some()
 }
 
-/// 部品の片付け：置き換えた下書きの文書（部品の印が付く）と、7 日より前に中止した保存の文書は消し、版・今の下書き・終わって
-/// いない保存（一時停止）・最近失敗した保存（やり直せる）の文書は残す。終わっていない保存があるうちは印を残し、なくなれば
-/// 消す。消し待ちの版がなくても、印があれば GC は動く。
+/// 部品の片付け：置き換えた下書きの文書（部品のフラグが付く）と、7 日より前に中止した保存の文書は消し、バージョン・今の下書き・終わって
+/// いない保存（一時停止）・最近失敗した保存（やり直せる）の文書は残す。終わっていない保存があるうちはフラグを残し、なくなれば
+/// 消す。削除待ちのバージョンがなくても、フラグがあれば GC は動く。
 #[test]
 fn gc_sweeps_orphaned_parts_and_keeps_roots_of_unfinished_or_recent_saves() {
     let env = Env::new();
@@ -726,7 +726,7 @@ fn gc_sweeps_orphaned_parts_and_keeps_roots_of_unfinished_or_recent_saves() {
     assert_done(&record);
     assert!(result_of(&record)["parts"].as_u64().unwrap() > 0);
     for (g, kept, what) in [
-        (&saved, true, "版の文書"),
+        (&saved, true, "バージョンの文書"),
         (&draft, true, "今の下書き"),
         (&old_draft, false, "置き換えた下書き"),
         (&paused, true, "一時停止した保存"),
@@ -738,7 +738,7 @@ fn gc_sweeps_orphaned_parts_and_keeps_roots_of_unfinished_or_recent_saves() {
     assert_eq!(files(&env.lib), files_before, "ファイルは変えない");
     assert!(
         env.lib.db().read(gc::parts_marked).unwrap(),
-        "一時停止した保存があるうちは印を残す"
+        "一時停止した保存があるうちはフラグを残す"
     );
     env.lib
         .db()
@@ -750,19 +750,19 @@ fn gc_sweeps_orphaned_parts_and_keeps_roots_of_unfinished_or_recent_saves() {
             Ok(())
         })
         .unwrap();
-    // 中止したばかりの保存の文書は根として残すので、7 日以内に失敗・中止した保存があるうちは印も残す（消すと、7 日たって根から
-    // 外れた部品を片付ける GC が積まれない）
+    // 中止したばかりの保存の文書はルートとして残すので、7 日以内に失敗・中止した保存があるうちはフラグも残す（消すと、7 日たってルートから
+    // 外れた部品を片付ける GC が投入されない）
     assert_done(&env.gc_at(Some(now)));
     assert!(env.lib.db().read(gc::parts_marked).unwrap());
     assert!(
         has_doc(&env.lib, &paused),
         "中止したばかりの保存の文書は残す"
     );
-    // 8 日たつと、中止・失敗した保存の文書も根から外れて片付き、印も消える。版の文書・今の下書きは残る
+    // 8 日たつと、中止・失敗した保存の文書もルートから外れて片付き、フラグも消える。バージョンの文書・今の下書きは残る
     assert_done(&env.gc_at(Some(now + 8 * DAY)));
     assert!(!env.lib.db().read(gc::parts_marked).unwrap());
     for (g, kept, what) in [
-        (&saved, true, "版の文書"),
+        (&saved, true, "バージョンの文書"),
         (&draft, true, "今の下書き"),
         (&paused, false, "8 日前に中止した保存"),
         (&recent_fail, false, "9 日前に失敗した保存"),
@@ -772,8 +772,8 @@ fn gc_sweeps_orphaned_parts_and_keeps_roots_of_unfinished_or_recent_saves() {
     assert_consistent(&env.lib);
 }
 
-/// 失敗した保存の部品の印は、7 日の間に GC が動いても消さず（その文書はやり直せるよう根として残す。ちょうど 7 日まで）、7 日を
-/// 過ぎると候補として GC が積まれ、部品を片付けて印を消す（印だけ先に消えて、根から外れた部品が孤立したまま残ることがない）。
+/// 失敗した保存の部品のフラグは、7 日の間に GC が動いても消さず（その文書はやり直せるようルートとして残す。ちょうど 7 日まで）、7 日を
+/// 過ぎると候補として GC が投入され、部品を片付けてフラグを消す（フラグだけ先に消えて、ルートから外れた部品が孤立したまま残ることがない）。
 #[test]
 fn the_parts_mark_outlives_failed_saves_until_their_roots_expire() {
     let env = Env::new();
@@ -792,13 +792,13 @@ fn the_parts_mark_outlives_failed_saves_until_their_roots_expire() {
     let failed_at = record.finished_at.unwrap();
     let marked = || env.lib.db().read(gc::parts_marked).unwrap();
     assert!(marked());
-    // 1 時間後（バックアップの 1 時間ごとの確かめ）・ちょうど 7 日後に GC が動いても、印と文書は残る
+    // 1 時間後（バックアップの 1 時間ごとの確認）・ちょうど 7 日後に GC が動いても、フラグと文書は残る
     for at in [failed_at + 3_600_000, failed_at + 7 * DAY] {
         assert_done(&env.gc_at(Some(at)));
         assert!(marked(), "{at}");
         assert!(has_doc(&env.lib, &stale), "{at}");
     }
-    // 8 日後：印があるので候補になり、積む口が GC を積んで、部品を片付けて印を消す
+    // 8 日後：フラグがあるので候補になり、キューに追加する API が GC を投入して、部品を片付けてフラグを消す
     let later = failed_at + 8 * DAY;
     env.clock.set(Some(later));
     let clock = env.clock.gc();
@@ -827,8 +827,8 @@ fn the_parts_mark_outlives_failed_saves_until_their_roots_expire() {
     assert_consistent(&env.lib);
 }
 
-/// 待ち・一時停止のまま中止した上書き・別名の保存（ハンドラを通らない）も、積む前に置いた文書の部品の印を置く（GC が片付ける）。
-/// 版に戻すは文書を持たないので置かない。
+/// 待ち・一時停止のまま中止した上書き・別名の保存（ハンドラを通らない）も、投入前に置いた文書の部品のフラグを置く（GC が片付ける）。
+/// バージョンに戻すは文書を持たないので置かない。
 #[test]
 fn canceling_an_idle_save_marks_its_parts() {
     let dir = tempfile::tempdir().unwrap();
@@ -837,7 +837,7 @@ fn canceling_an_idle_save_marks_its_parts() {
         Arc::new(FakeEngineFactory::default()),
         lib.layout().staging_dir().join(ENGINE_WORK_DIR),
     ));
-    // ジョブは動かさない（start しない）ので、積んだ保存は待ちのまま
+    // ジョブは動かさない（start しない）ので、投入した保存は待ちのまま
     let jobs = JobManager::new(
         lib.clone(),
         vec![(JobKind::Edit, Arc::new(EditHandler::new(engine)))],
@@ -855,7 +855,7 @@ fn canceling_an_idle_save_marks_its_parts() {
             .unwrap();
     };
     let base = super::save::Base { hash, version: 0 };
-    // 版に戻す（文書なし）：印を置かない
+    // バージョンに戻す（文書なし）：フラグを置かない
     let revert = json!({ "v": 1, "itemId": a, "base": { "hash": hex(&hash), "version": 1 },
                          "action": { "type": "revert", "to": 0 } })
     .to_string();
@@ -863,7 +863,7 @@ fn canceling_an_idle_save_marks_its_parts() {
     jobs.cancel(id).unwrap();
     assert_eq!(jobs.get(id).unwrap().state, JobState::Canceled);
     assert!(!marked());
-    // 上書き（待ちから）・別名（一時停止から）：印を置く
+    // 上書き（待ちから）・別名（一時停止から）：フラグを置く
     for save_as in [false, true] {
         clear();
         let graph = doc(
@@ -905,14 +905,14 @@ fn canceling_an_idle_save_marks_its_parts() {
     lib.close();
 }
 
-/// 保存のジョブが版を足さずに終わる（Conflict）と部品の印が付き、次の保存のコミットのあとに GC が積まれて片付ける。
+/// 保存のジョブがバージョンを足さずに終わる（Conflict）と部品のフラグが付き、次の保存のコミットのあとに GC が投入されて片付ける。
 #[test]
 fn a_save_that_ends_without_a_version_marks_its_parts_for_gc() {
     let env = Env::new();
     let (a, _, _) = env.png(52);
     let base = base_of(&env.lib, a);
     assert_done(&env.overwrite(a, doc(&[flip("vertical")], None)));
-    // 古い土台の保存は Conflict（積む前に置いた文書は孤立する）
+    // 古い土台の保存は Conflict（投入前に置いた文書は孤立する）
     let stale = doc(&[flip("horizontal"), flip("horizontal")], None);
     let record = env.save(
         a,
@@ -927,7 +927,7 @@ fn a_save_that_ends_without_a_version_marks_its_parts_for_gc() {
         has_doc(&env.lib, &stale),
         "失敗したばかりの保存の文書はやり直せるよう残す"
     );
-    // 8 日たってから次の保存をコミットすると、GC が積まれて片付ける
+    // 8 日たってから次の保存をコミットすると、GC が投入されて片付ける
     env.clock.set(Some(now_ms() + 8 * DAY));
     assert_done(&env.overwrite(a, doc(&[flip("horizontal")], None)));
     env.clock.set(None);
@@ -940,7 +940,7 @@ fn a_save_that_ends_without_a_version_marks_its_parts_for_gc() {
 
 // ---- 一時停止・再開・中止 ----
 
-/// GC は候補ごとに一時停止を見て止まり、続けるとカーソルの次から片付ける（数は前回の分を引き継ぐ）。中止すると、それまでの
+/// GC は候補ごとに一時停止を見て止まり、続けるとカーソルの次から片付ける（数は前回の値を引き継ぐ）。中止すると、それまでの
 /// 数を結果に残す。消している途中の候補は消し終えてから止まる。
 #[test]
 fn gc_pauses_resumes_from_its_cursor_and_cancels() {
@@ -966,7 +966,7 @@ fn gc_pauses_resumes_from_its_cursor_and_cancels() {
         go.send(()).unwrap();
         let record = wait_job(&env, id);
         let state = |item| states(&env.lib, item)[1].1;
-        // 最初の候補（A の版 1）は消し終え、B の版 1 は残る
+        // 最初の候補（A のバージョン 1）は消し終え、B のバージョン 1 は残る
         assert_eq!(
             (state(a), state(b)),
             (FileState::Released, FileState::Waiting)
@@ -981,7 +981,7 @@ fn gc_pauses_resumes_from_its_cursor_and_cancels() {
             env.jobs.resume(id).unwrap();
             let record = wait_job(&env, id);
             assert_done(&record);
-            assert_eq!(result_of(&record)["released"], 2, "前回の分を引き継ぐ");
+            assert_eq!(result_of(&record)["released"], 2, "前回の値を引き継ぐ");
             assert_eq!(state(b), FileState::Released);
         }
         env.clock.set(None);
@@ -990,7 +990,7 @@ fn gc_pauses_resumes_from_its_cursor_and_cancels() {
     }
 }
 
-/// 実ファイルの中身が同じ別のアイテムの今と共有している版（別のアイテムの上書きが過去の版と同じ中身を出した）も、照合して
+/// 実ファイルの内容が同じ別のアイテムの今と共有しているバージョン（別のアイテムの上書きが過去のバージョンと同じ内容を出した）も、照合して
 /// から released にし（ADR-170 (2)）、ファイルは残す（今のアイテムが持つ）。
 #[test]
 fn gc_verifies_shared_versions_before_releasing_them() {
@@ -1021,10 +1021,10 @@ fn gc_verifies_shared_versions_before_releasing_them() {
     assert_consistent(&env.lib);
 }
 
-/// 共有相手が消えたあとも、照合していない版のファイルが消えることはない（ADR-135 の安全網 2・ADR-170 (2)）：A の版 1 と同じ中身を
-/// B の上書きが出し（共有）、B をゴミ箱に入れて GC → ゴミ箱を空にする → A を版 1 に戻す。照合が一致すれば released にし（ファイルは
+/// 共有相手が消えたあとも、照合していないバージョンのファイルが消えることはない（ADR-135 の安全網 2・ADR-170 (2)）：A のバージョン 1 と同じ内容を
+/// B の上書きが出し（共有）、B をゴミ箱に入れて GC → ゴミ箱を空にする → A をバージョン 1 に戻す。照合が一致すれば released にし（ファイルは
 /// B が持つ）、B を消すとファイルも消えるが、照合済みなので文書から作り直せる。デコーダがずれていれば照合が合わずに kept で
-/// 残り（台帳の行を参照し続ける）、B を消してもファイルは残って版 1 に戻せる（使い直す）。
+/// 残り（台帳の行を参照し続ける）、B を消してもファイルは残ってバージョン 1 に戻せる（使い直す）。
 #[test]
 fn shared_versions_survive_their_partner_unless_verified() {
     for drift in [false, true] {
@@ -1076,7 +1076,7 @@ fn shared_versions_survive_their_partner_unless_verified() {
         assert_eq!(
             env.lib.layout().content_path(&h1, "png").exists(),
             drift,
-            "照合が合わずに残した版は台帳の行を参照し続ける"
+            "照合が合わずに残したバージョンは台帳の行を参照し続ける"
         );
         assert_eq!(blob_exists(&env.lib, h1), drift);
         let record = env.revert(a, 1);
@@ -1094,9 +1094,9 @@ fn shared_versions_survive_their_partner_unless_verified() {
 
 // ---- OS のデコーダ ----
 
-/// GC は OS のデコーダを呼ばない（ADR-170 (3)）：偽の HEIC（Platform の段）で 2 回上書きした版 1 は、アンカーが壊れている・ない
-/// と元を OS のデコーダでしか読めないので、照らさずに消し待ちのまま次回へ回す（kept にしない。デコーダは呼ばない）。ファイルと
-/// 台帳の行は残り、期限を過ぎた消し待ち（整合性の overdueVersions）に数える。
+/// GC は OS のデコーダを呼ばない（ADR-170 (3)）：ダミーの HEIC（Platform の段）で 2 回上書きしたバージョン 1 は、アンカーが壊れている・ない
+/// と元を OS のデコーダでしか読めないので、照合せずに削除待ちのまま次回へ回す（kept にしない。デコーダは呼ばない）。ファイルと
+/// 台帳の行は残り、期限を過ぎた削除待ち（整合性の overdueVersions）に数える。
 #[test]
 fn gc_never_calls_the_os_decoder() {
     for missing in [false, true] {
@@ -1153,7 +1153,7 @@ fn gc_never_calls_the_os_decoder() {
                 .read(|c| gc::overdue(c, gc::cutoff(later, &[])))
                 .unwrap(),
             1,
-            "期限を過ぎた消し待ちに数える"
+            "期限を過ぎた削除待ちに数える"
         );
         std::fs::write(&anchor_path, &anchor_bytes).unwrap();
         assert_consistent(&env.lib);
@@ -1162,7 +1162,7 @@ fn gc_never_calls_the_os_decoder() {
 
 // ---- アンカー ----
 
-/// テストの補助：台帳の行 `blob` を持つアンカーの行を入れる（元 `source`。読み方の設定のダイジェストは中身にする）。
+/// テストの補助：台帳の行 `blob` を持つアンカーの行を入れる（元 `source`。読み方の設定のダイジェストは内容にする）。
 fn insert_anchor_on(lib: &Library, source: [u8; 32], blob: [u8; 32]) -> i64 {
     lib.db()
         .write(move |tx| {
@@ -1177,7 +1177,7 @@ fn insert_anchor_on(lib: &Library, source: [u8; 32], blob: [u8; 32]) -> i64 {
         .unwrap()
 }
 
-/// GC のアンカーの段：どの版の入力からも参照されないアンカーの行・台帳の行・ファイル・派生のファイルを、'delete' を予告して
+/// GC のアンカーの段：どのバージョンの入力からも参照されないアンカーの行・台帳の行・ファイル・派生のファイルを、'delete' を予告して
 /// 片付ける。参照されたアンカーと、ほかのアイテムの今が台帳の行を持つアンカーのファイルは残す（行だけ消える）。予告のあと・
 /// 台帳の行を解放したあと（ファイルを消す前）で落ちても、開き直すと食い違い 0 で、ジョブは続きから終わる。
 #[test]
@@ -1197,7 +1197,7 @@ fn gc_sweeps_unreferenced_anchors() {
             },
             |_| None,
         );
-        // 参照されたアンカー（偽の HEIC の最初の保存が作る）
+        // 参照されたアンカー（ダミーの HEIC の最初の保存が作る）
         let (a, heic) = add_item(&env.lib, b"fake heic bytes", "heic", "写真");
         assert_done(&env.overwrite(a, doc(&[flip("vertical")], Some("png"))));
         let used: i64 = env.count("SELECT id FROM edit_anchors");
@@ -1307,7 +1307,7 @@ fn e91_gc_handler_preserves_pinned_ml_asset_mark_and_sweeps_after_unpin() {
     assert!(env.lib.db().read(gc::ml_assets_marked).unwrap());
     assert!(env.lib.db().read(|c| gc::due(c, now_ms())).unwrap());
 
-    // BlobPin 保持中の GC では行・実ファイルを残し、gc.ml_assets 印も消さない
+    // BlobPin 保持中の GC では行・実ファイルを残し、gc.ml_assets フラグも消さない
     let r1 = env.gc_at(None);
     assert_done(&r1);
     assert!(path.is_file());

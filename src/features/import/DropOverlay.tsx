@@ -3,7 +3,7 @@ import { ja } from '../../i18n/ja';
 import { useImportStore } from '../../stores/importStore';
 import styles from './DropOverlay.module.css';
 
-/** ファイルをウィンドウの上でドラッグしている間の重ね表示。 */
+/** ファイルをウインドウの上でドラッグしている間の重ね表示。 */
 export function DropOverlay() {
   const dragging = useImportStore((s) => s.dragging);
   if (!dragging) {

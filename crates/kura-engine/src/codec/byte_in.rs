@@ -1,6 +1,6 @@
-//! バイトの読み口（読み込んだバイト列か、シークできる読み口を同じ形で読む。M16 段 1 の FLAC・段 2 の Ogg）。
+//! バイトのリーダー（読み込んだバイト列か、シークできるリーダーを同じ形で読む。M16 段 1 の FLAC・段 2 の Ogg）。
 //!
-//! 読み口は [`CHUNK`] ずつ補い、補うたびに中止を見る。[`Input::mark`] で残した位置より前は、補うときにも捨てない
+//! リーダーは [`CHUNK`] ずつ補い、補うたびに中止を見る。[`Input::mark`] で残した位置より前は、補うときにも捨てない
 //! （フレームの CRC を終わりにまとめて求める・区切りを先まで見る、ため）。
 
 use std::io::{Read, Seek, SeekFrom};
@@ -10,7 +10,7 @@ use crate::codec::common::Media;
 use crate::error::EngineError;
 use crate::monitor::Monitor;
 
-/// 読み口から 1 度に読む量。
+/// リーダーから 1 度に読む量。
 const CHUNK: usize = 64 << 10;
 
 enum Backing<'a> {
@@ -18,25 +18,25 @@ enum Backing<'a> {
     Reader(&'a mut (dyn ReadSeek + Send)),
 }
 
-/// バイトの読み口（読み込んだバイト列か、シークできる読み口。読み口は [`CHUNK`] ずつ補い、補うたびに中止を見る）。
+/// バイトのリーダー（読み込んだバイト列か、シークできるリーダー。リーダーは [`CHUNK`] ずつ補い、補うたびに中止を見る）。
 pub(crate) struct Input<'a> {
     backing: Backing<'a>,
-    /// 読み口の緩衝（`Reader` のとき）。
+    /// リーダーの緩衝（`Reader` のとき）。
     buf: Vec<u8>,
     /// `buf[0]` のファイルの位置（`Reader` のとき）。
     base: u64,
     pub pos: usize,
     pub end: usize,
     eof: bool,
-    /// 補うときに捨てずに残す位置（読んでいるフレームの頭。CRC-16 をフレームの終わりにまとめて求めるため）。
+    /// 補うときに捨てずに残す位置（読んでいるフレームのヘッダ。CRC-16 をフレームの終わりにまとめて求めるため）。
     pub keep: Option<usize>,
     pub mon: &'a dyn Monitor,
-    /// 切れたファイルの誤りに付けるコーデックの識別子。
+    /// 切れたファイルのエラーに付けるコーデックの識別子。
     codec: &'static str,
 }
 
 impl<'a> Input<'a> {
-    /// ファイルが途中で切れているときの誤り。
+    /// ファイルが途中で切れているときのエラー。
     pub fn truncated(&self) -> EngineError {
         EngineError::Decode {
             codec: self.codec.to_string(),
@@ -44,7 +44,7 @@ impl<'a> Input<'a> {
         }
     }
 
-    /// 読み込んだバイト列か読み口を頭から読む（読み口は頭へ戻す）。`codec` は切れたファイルの誤りに付ける識別子。
+    /// 読み込んだバイト列かリーダーを先頭から読む（リーダーは先頭へ戻す）。`codec` は切れたファイルのエラーに付ける識別子。
     pub fn new(
         media: &'a mut Media<'_>,
         mon: &'a dyn Monitor,
@@ -77,7 +77,7 @@ impl<'a> Input<'a> {
         }
     }
 
-    /// 読み口から補う（読めたら true。終わり・読み込んだバイト列なら false）。
+    /// リーダーから補う（読めたら true。終わり・読み込んだバイト列なら false）。
     pub fn refill(&mut self) -> Result<bool, EngineError> {
         if self.eof {
             return Ok(false);
@@ -88,7 +88,7 @@ impl<'a> Input<'a> {
         let Backing::Reader(r) = &mut self.backing else {
             return Ok(false);
         };
-        // 読み終えた分（読んでいるフレームの頭より前）を捨てて前へ詰める
+        // 読み終えた分（読んでいるフレームの先頭より前）を捨てて前へ詰める
         let from = self.keep.map_or(self.pos, |k| k.min(self.pos));
         if from > 0 {
             self.buf.copy_within(from..self.end, 0);
@@ -101,7 +101,7 @@ impl<'a> Input<'a> {
         if self.buf.len() < want {
             self.buf
                 .try_reserve_exact(want - self.buf.len())
-                .map_err(|_| EngineError::Limit("読み口の領域を確保できません".into()))?;
+                .map_err(|_| EngineError::Limit("リーダーの領域を確保できません".into()))?;
             self.buf.resize(want, 0);
         }
         let n = loop {
@@ -142,17 +142,17 @@ impl<'a> Input<'a> {
         self.pos = (self.pos + n).min(self.end);
     }
 
-    /// 今の位置をフレームの頭として残す（[`Input::crc16_since_mark`] まで捨てない）。
+    /// 今の位置をフレームのヘッダとして残す（[`Input::crc16_since_mark`] まで捨てない）。
     pub fn mark(&mut self) {
         self.keep = Some(self.pos);
     }
 
-    /// 残した頭から今の位置までのバイト数。
+    /// 残した先頭から今の位置までのバイト数。
     pub fn since_mark(&self) -> usize {
         self.keep.map_or(0, |k| self.pos - k)
     }
 
-    /// 残した頭から `rel` バイトまでを読み口から補う（終わりまでに届かなければ false）。
+    /// 残した先頭から `rel` バイトまでをリーダーから補う（終わりまでに届かなければ false）。
     pub fn ensure_rel(&mut self, rel: usize) -> Result<bool, EngineError> {
         loop {
             let k = self.keep.unwrap_or(self.pos);
@@ -165,18 +165,18 @@ impl<'a> Input<'a> {
         }
     }
 
-    /// 残した頭から読み口の終わりまでのバイト数。
+    /// 残した先頭からリーダーの終わりまでのバイト数。
     pub fn avail_rel(&self) -> usize {
         self.end - self.keep.unwrap_or(self.pos)
     }
 
-    /// 残した頭からの `a..b` のバイト列。
+    /// 残した先頭からの `a..b` のバイト列。
     pub fn slice_rel(&self, a: usize, b: usize) -> &[u8] {
         let k = self.keep.unwrap_or(self.pos);
         &self.data()[k + a..k + b]
     }
 
-    /// 位置を、残した頭から `rel` バイトの所にする（残すのをやめる）。
+    /// 位置を、残した先頭から `rel` バイトの箇所にする（残すのをやめる）。
     pub fn release_at(&mut self, rel: usize) {
         let k = self.keep.take().unwrap_or(self.pos);
         self.pos = k + rel;
@@ -211,7 +211,7 @@ impl<'a> Input<'a> {
         Ok(u32::from_be_bytes([0, b[0], b[1], b[2]]))
     }
 
-    /// `n` バイトを読み飛ばす（読み口なら、緩衝の外はシークで）。終わりを越えたら、次に読むところで切れたファイルになる。
+    /// `n` バイトを読み飛ばす（リーダーなら、緩衝の外はシークで）。終わりを越えたら、次に読むところで切れたファイルになる。
     pub fn skip(&mut self, n: u64) -> Result<(), EngineError> {
         let avail = (self.end - self.pos) as u64;
         if n <= avail {

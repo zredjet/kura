@@ -1,6 +1,6 @@
 /**
- * 一括加工（M14 段 5。docs/editing.md §14.2）：事前チェック（進みと中止）・一括を積む・結果・1 件ずつの行・［元に戻す…］。
- * 一時停止・再開・中止はジョブの口（`src/ipc/jobs.ts`）。
+ * 一括加工（M14 段 5。docs/editing.md §14.2）：事前チェック（進捗と中止）・一括を投入する・結果・1 件ずつの行・［元に戻す…］。
+ * 一時停止・再開・中止はジョブの関数（`src/ipc/jobs.ts`）。
  */
 
 import {
@@ -62,7 +62,7 @@ export const DEFAULT_SAVE_AS_NAME = '{名前} のコピー';
 export const DEFAULT_SHEET_NAME = '{名前} のシート';
 
 /**
- * 事前チェック（描かずに確かめる）。`token` は呼び手が決める印で、進みのイベントと中止に使う。中止すると code が
+ * 事前チェック（描かずに確認する）。`token` は呼び出し側が決める識別子で、進捗のイベントと中止に使う。中止すると code が
  * `Conflict` の AppError で失敗する（Rust の Canceled。エディタを開く途中の中止と同じ）。
  */
 export function precheckBatch(token: string, request: BatchRequestDto): Promise<BatchPrecheckDto> {
@@ -74,14 +74,14 @@ export function cancelPrecheck(token: string): Promise<null> {
   return unwrap(commands.batchPrecheckCancel(token));
 }
 
-/** 事前チェックの進み（`batch://precheck`）を受け取る。戻り値で受け取りをやめる。 */
+/** 事前チェックの進捗（`batch://precheck`）を受け取る。戻り値で受け取りをやめる。 */
 export function onPrecheckProgress(
   handler: (event: BatchPrecheckProgress) => void,
 ): Promise<() => void> {
   return events.batchPrecheck.listen((e) => handler(e.payload));
 }
 
-/** 一括のジョブを積む（ジョブの ID）。 */
+/** 一括のジョブを投入する（ジョブの ID）。 */
 export function startBatch(request: BatchRequestDto): Promise<number> {
   return unwrap(commands.batchStart(request));
 }
@@ -91,7 +91,7 @@ export function batchResult(job: number): Promise<BatchResultDto> {
   return unwrap(commands.batchResult(job));
 }
 
-/** 一括の行（見えている分だけ。`state`・`code` で絞る）。 */
+/** 一括の行（表示範囲だけ。`state`・`code` で絞る）。 */
 export function batchRows(
   job: number,
   filter: { state?: string; code?: string },
@@ -101,20 +101,20 @@ export function batchRows(
   return unwrap(commands.batchRows(job, filter.state ?? null, filter.code ?? null, offset, limit));
 }
 
-/** 一括の［元に戻す…］を積む（ジョブの ID）。 */
+/** 一括の［元に戻す…］を投入する（ジョブの ID）。 */
 export function undoBatch(job: number): Promise<number> {
   return unwrap(commands.batchUndo(job));
 }
 
 /**
- * N → 1（スプライトシート）の事前チェック（元ごとの飛ばす理由と、シートの見込み `sheet`）。進み・中止は
+ * N → 1（スプライトシート）の事前チェック（元ごとのスキップする理由と、シートの見込み `sheet`）。進捗・中止は
  * `precheckBatch` と同じ（`onPrecheckProgress`・`cancelPrecheck`）。
  */
 export function precheckMerge(token: string, request: MergeRequestDto): Promise<BatchPrecheckDto> {
   return unwrap(commands.mergePrecheck(token, request));
 }
 
-/** N → 1（スプライトシート）の一括を積む（ジョブの ID）。結果・［元に戻す…］は `batchResult`・`undoBatch`。 */
+/** N → 1（スプライトシート）の一括を投入する（ジョブの ID）。結果・［元に戻す…］は `batchResult`・`undoBatch`。 */
 export function startMerge(request: MergeRequestDto): Promise<number> {
   return unwrap(commands.mergeStart(request));
 }

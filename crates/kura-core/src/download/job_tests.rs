@@ -11,7 +11,7 @@ use crate::library::Library;
 use crate::media::NoBackend;
 use crate::tools::set_overrides;
 
-/// ジョブの終わり・状態を待つ上限（止まり続けないための見張り。かかる時間を確かめるものではない）。
+/// ジョブの終わり・状態を待つ上限（止まり続けないための監視。かかる時間を確認するものではない）。
 const WAIT: Duration = Duration::from_secs(30);
 
 /// ツールの場所の指定はアプリ全体で 1 つなので、指定を使うテストは順に動かす。
@@ -111,7 +111,7 @@ impl Env {
             .unwrap()
     }
 
-    /// ジョブ `id`（`since` に積んだ・積み直した）が終わって、待ちも実行中もなくなるまで待つ。
+    /// ジョブ `id`（`since` に投入した・再投入した）が終わって、待ちも実行中もなくなるまで待つ。
     fn wait_idle(&self, id: JobId, since: Instant) {
         assert!(
             self.jobs.wait_idle(WAIT),
@@ -133,7 +133,7 @@ impl Env {
     }
 
     /// 待ちが [`WAIT`] を過ぎたときの説明：ジョブ `id` のイベントを届いた時刻（[`Env`] を作ってから）つきで並べ、今の状態と
-    /// ジョブのログ（時刻は UTC。照らし合わせ用に今の UTC も添える）を添える。どこで止まったか（起動して最初の出力が来る
+    /// ジョブのログ（時刻は UTC。照合し合わせ用に今の UTC も添える）を添える。どこで止まったか（起動して最初の出力が来る
     /// まで・出力のあと終わるまで）を、負荷をかけて再現しなくても見分けられるように。
     fn explain(&self, id: JobId, since: Instant) -> String {
         let at = |t: Instant| t.saturating_duration_since(self.created).as_secs_f64();
@@ -224,7 +224,7 @@ fn ytdlp_download_is_registered_with_tags() {
     }));
 }
 
-/// 2 ページの作品を取る gallery-dl の代わり。2 回目は取得済みとして飛ばす。
+/// 2 ページの作品を取る gallery-dl の代わり。2 回目は取得済みとしてスキップする。
 const FAKE_GALLERYDL: &str = r##"
 dir=""; archive=""
 while [ $# -gt 0 ]; do
@@ -281,7 +281,7 @@ fn gallerydl_multi_page_work_becomes_a_unit() {
     assert_eq!(env.query::<i64>("SELECT count(*) FROM items"), vec![2]);
 }
 
-/// 取得済みの記録（テキスト）を見て、記録にあれば飛ばす yt-dlp の代わり。
+/// 取得済みの記録（テキスト）を見て、記録にあればスキップする yt-dlp の代わり。
 const FAKE_YTDLP_ARCHIVE: &str = r##"
 dir=""; url=""; archive=""
 while [ $# -gt 0 ]; do
@@ -362,7 +362,7 @@ exit 4
     assert_eq!(record.error_code.as_deref(), Some("ToolFailed"));
     let message = record.message.unwrap_or_default();
     assert!(message.starts_with("ログインが必要です"), "{message}");
-    // できた分は入っていて、作業フォルダからは消えている
+    // できた部分は入っていて、作業フォルダからは消えている
     assert_eq!(result.added, 1);
     assert_eq!(env.query::<i64>("SELECT count(*) FROM items"), vec![1]);
     assert!(!env.work(record.id).join("5_p0.jpg").exists());
@@ -466,7 +466,7 @@ sleep 30
     );
     assert!(!env.work(id).exists());
 
-    // 孫プロセスが実際に死んでおり、削除後に作業フォルダやファイルを再作成しないことを確かめる
+    // 孫プロセスが実際に死んでおり、削除後に作業フォルダやファイルを再作成しないことを確認する
     let gpid = std::fs::read_to_string(&pidfile).unwrap();
     let alive = crate::tools::status(
         Command::new("kill")
@@ -481,7 +481,7 @@ sleep 30
     assert!(!env.work(id).exists());
 }
 
-/// 親が終了したあともグループ外（setsid）へ逃げた子孫がパイプを握り続けるとき、
+/// 親が終了したあともグループ外（setsid）へ逃げた子孫がパイプを保持し続けるとき、
 /// 30 秒固まらずに失敗で終え、書きかけになりうる作業フォルダのファイルを取り込まない。
 #[test]
 fn lingering_escaped_descendant_fails_without_importing_files() {

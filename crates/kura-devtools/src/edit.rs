@@ -1,11 +1,11 @@
-//! 編集のエンジンを手で確かめる（docs/editing.md）。
+//! 編集のエンジンを手動で確認する（docs/editing.md）。
 //!
 //! - `edit shape --in <file>`：形式と形（ヘッダだけ）を表示する
 //! - `edit caps`：今の環境で読める・書ける形式の表（固定の段・macOS・ffmpeg。docs/editing.md §9.3）を JSON で表示する
 //! - `edit render --doc <文書.json> --in <file> --out <file> [--format <形式>] [--options <JSON>]`：
-//!   文書を当てて書き出し、値のダイジェスト・読み取りと書き出しの記録・警告を表示する
+//!   文書を適用して書き出し、値のダイジェスト・読み取りと書き出しの記録・警告を表示する
 //! - `edit crash-loop --library <新しい場所> [--runs 50] [--seed 1] [--min-ms 10] [--max-ms 500] [--batch [N]]`：保存（`--batch`
-//!   なら一括加工。M14）を動かす子を SIGKILL しては開き直して確かめる（M12。`crate::crash_loop`。子は `edit crash-loop-child`）
+//!   なら一括加工。M14）を動かす子を SIGKILL しては開き直して確認する（M12。`crate::crash_loop`。子は `edit crash-loop-child`）
 //!
 //! コーデックはアプリと同じ組（`crate::app_codecs`：固定の段 → macOS → ffmpeg。SVG は別のプロセスで読む）で選ぶ。
 
@@ -47,7 +47,7 @@ fn format_of(path: &Path) -> Result<&'static str, String> {
         .ok_or_else(|| format!("{} の形式が分かりません", path.display()))
 }
 
-/// アプリと同じコーデックの組（SVG の文字はシステムのフォントで描き、SVG は別のプロセスで読む。`crate::app_codecs`）。
+/// アプリと同じコーデックセット（SVG の文字はシステムのフォントで描き、SVG は別のプロセスで読む。`crate::app_codecs`）。
 /// ffmpeg の一時ファイルは OS の一時フォルダの下に置く。
 fn codecs() -> CodecSet {
     crate::app_codecs(&std::env::temp_dir().join("kura-devtools-codec"))
@@ -82,7 +82,7 @@ fn render(args: &[String]) -> Result<(), String> {
     let out_format = match opt(args, "--format") {
         Some(f) => kura_engine::codec::format_by_id(&f)
             .map(|d| d.id)
-            .ok_or(format!("形式 {f} を知りません"))?,
+            .ok_or(format!("形式 {f} は未対応です"))?,
         None => format_of(&output)?,
     };
     let options: serde_json::Value = match opt(args, "--options") {

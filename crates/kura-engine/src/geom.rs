@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// 点。引数として読むときは知らない項目を拒む（文書の型は知らない項目を黙って捨てない。ADR-143 (4)）。
+/// 点。引数として読むときは知らない項目を拒否する（文書の型は知らない項目を通知なしに捨てない。ADR-143 (4)）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IPoint {
@@ -64,7 +64,7 @@ impl IRect {
     }
 }
 
-/// 引数・メタデータの座標として受け付ける範囲（±2^31）。これより大きい値は範囲の外として断る。
+/// 引数・メタデータの座標として受け付ける範囲（±2^31）。これより大きい値は範囲の外として拒否する。
 /// 範囲の中の値どうしの和・差・小さな整数倍は i64 であふれない。
 pub const COORD_LIMIT: i64 = 1 << 31;
 
@@ -177,7 +177,7 @@ pub enum CanvasLength {
 
 impl CanvasLength {
     /// 入力の大きさ（この軸 `len`・もう一方の軸 `other`）から求めた長さ。項の値が使えない（`MultipleOf(0)`・分母 0）か、
-    /// あふれるなら None。範囲（1 以上・上限）は呼び手が確かめる（`Px(0)` は 0 を返す）。どれも `len`・`other` について単調
+    /// あふれるなら None。範囲（1 以上・上限）は呼び出し側が確認する（`Px(0)` は 0 を返す）。どれも `len`・`other` について単調
     /// （大きくすると小さくならない）。
     pub fn resolve(self, len: u64, other: u64) -> Option<u64> {
         match self {
@@ -271,7 +271,7 @@ impl Anchor {
 }
 
 /// 長さ `outer` の中に長さ `inner` を係数 `a`（[`Anchor::factors`] の 0・1・2）で置いたときの位置：⌊(outer − inner)·a / 2⌋
-/// （負でもよい。床なので、割り切れない中央は中身が左・上へ 0.5px 寄る：広げる余りの 1px は右・下に付き、狭める余りの 1px は
+/// （負でもよい。床なので、割り切れない中央は内容が左・上へ 0.5px 寄る：広げる余りの 1px は右・下に付き、狭める余りの 1px は
 /// 左・上から削る）。あふれるなら None。
 pub fn anchor_offset(outer: i64, inner: i64, a: i64) -> Option<i64> {
     outer
@@ -354,7 +354,7 @@ mod tests {
         assert_eq!(tenth.pixels(5), Some(0));
         assert_eq!(Margin::Scale(Ratio { num: 0, den: 3 }).pixels(9), Some(0));
         assert_eq!(Margin::Scale(Ratio { num: 1, den: 0 }).pixels(9), None);
-        // 知らない形・項目・2 つの形を一度に書いたものは読まない
+        // 未知の形・項目・2 つの形を一度に書いたものは読まない
         for bad in [
             serde_json::json!("px"),
             serde_json::json!({ "px": 1, "scale": { "num": 1, "den": 2 } }),
@@ -460,7 +460,7 @@ mod tests {
         assert!(serde_json::from_value::<Anchor>(serde_json::json!("middle")).is_err());
     }
 
-    /// 位置は ⌊(外 − 中)·a/2⌋：広げる余り（奇数）は右・下に、狭める余りは左・上から。偶数の差は真ん中。あふれは None。
+    /// 位置は ⌊(外 − 中)·a/2⌋：広げる余り（奇数）は右・下に、狭める余りは左・上から。偶数の差は中央。あふれは None。
     #[test]
     fn anchor_offsets_floor() {
         // 7 を 10 に：中央は 1（左 1・右 2）、右は 3、左は 0

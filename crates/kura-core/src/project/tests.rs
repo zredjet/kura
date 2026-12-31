@@ -1,4 +1,4 @@
-//! プロジェクトの登録と照らし直しのテスト（M15 段 2）。
+//! プロジェクトの登録と再照合のテスト（M15 段 2）。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -54,7 +54,7 @@ impl Env {
         p
     }
 
-    /// 中身 `body` のアイテムを入れる（ファイルは置かない。照らしは DB のハッシュだけを見る）。
+    /// 内容 `body` のアイテムを入れる（ファイルは置かない。照合は DB のハッシュだけを見る）。
     fn item(&self, body: &[u8]) -> i64 {
         let h = hash(body);
         self.library
@@ -141,7 +141,7 @@ fn prepare_root_checks_the_folder_and_the_library() {
         prepare_root(&game.join("a.png"), &lib, &[], None),
         Err(CoreError::Invalid(_))
     ));
-    // ライブラリの中・ライブラリを含むフォルダは断る
+    // ライブラリの中・ライブラリを含むフォルダは拒否する
     assert!(matches!(
         prepare_root(&lib.join("files"), &lib, &[], None),
         Err(CoreError::Invalid(_)) | Err(CoreError::NotFound(_))
@@ -157,8 +157,8 @@ fn prepare_root_checks_the_folder_and_the_library() {
     ));
 }
 
-/// 重なりは、パスの文字のほかにファイルの見分けでも確かめる（外側のフォルダ、`..` の入ったパス、大文字小文字だけが違う名前、
-/// ファームリンクの道）。途中がファイルのパスは「フォルダを選んで」、名前を省いた長いフォルダ名は上限で切る。
+/// 重なりは、パスの文字のほかにファイルの見分けでも確認する（外側のフォルダ、`..` の入ったパス、大文字小文字だけが違う名前、
+/// ファームリンクの経路）。途中がファイルのパスは「フォルダを選んで」、名前を省いた長いフォルダ名は上限で切る。
 #[test]
 fn overlap_is_found_by_path_and_by_identity() {
     let env = Env::new();
@@ -170,12 +170,12 @@ fn overlap_is_found_by_path_and_by_identity() {
         env.prepare(&outer.join("Game/../Game"), None),
         Err(CoreError::Conflict(_))
     ));
-    // 大文字小文字を区別しないボリュームなら、同じフォルダとして断る
+    // 大文字小文字を区別しないボリュームなら、同じフォルダとして拒否する
     let lower = outer.join("game");
     if lower.exists() {
         assert!(matches!(env.add(&lower), Err(CoreError::Conflict(_))));
     }
-    // ファームリンクの道（/System/Volumes/Data の下）でも同じフォルダ・ライブラリを含むフォルダとして断る
+    // ファームリンクの経路（/System/Volumes/Data の下）でも同じフォルダ・ライブラリを含むフォルダとして拒否する
     let real = std::fs::canonicalize(&inner).unwrap();
     let firm = Path::new("/System/Volumes/Data").join(real.strip_prefix("/").unwrap());
     if firm.is_dir() {
@@ -196,7 +196,7 @@ fn overlap_is_found_by_path_and_by_identity() {
         env.prepare(&inner.join("a.png/x"), None),
         Err(CoreError::Invalid(_))
     ));
-    // 名前を省けばフォルダの名前を上限で切る（名前を書いたときは長すぎれば断る）
+    // 名前を省けばフォルダの名前を上限で切る（名前を書いたときは長すぎれば拒否する）
     let long = env.folder(&"a".repeat(MAX_NAME_CHARS + 10));
     let id = env.add(&long).unwrap();
     let p = env.library.db().read(move |c| get(c, id)).unwrap();
@@ -215,7 +215,7 @@ fn overlap_is_found_by_path_and_by_identity() {
     assert!(matches!(renamed, Err(CoreError::Invalid(_))));
 }
 
-/// 読み切れなかったフォルダの下の前の行は消さない（照らしの途中で外付けが外れた・許されていないとき）。
+/// 読み切れなかったフォルダの下の前の行は消さない（照合の途中で外付けが外れた・許されていないとき）。
 #[test]
 fn unreadable_folders_keep_their_rows() {
     use std::os::unix::fs::PermissionsExt;
@@ -266,7 +266,7 @@ fn a_changed_unreadable_file_keeps_its_old_row_until_it_is_read_again() {
             .unwrap()
     };
     assert_eq!(size(&env), 5);
-    // 中身（と大きさ）が変わって読めなくなった（大きさ・時刻は見える）：前の結び付きと前の大きさのまま
+    // 内容（と大きさ）が変わって読めなくなった（大きさ・時刻は見える）：前の結び付きと前の大きさのまま
     let file = game.join("art/a.png");
     write(&game, "art/a.png", b"second body");
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
@@ -285,8 +285,8 @@ fn a_changed_unreadable_file_keeps_its_old_row_until_it_is_read_again() {
     assert_eq!((r.files, r.hashed), (1, 0));
 }
 
-/// 大きさが同じまま中身と時刻が変わったファイルが読めないときも、前の時刻のまま残す（大きさは同じなので、時刻を書き戻さないと
-/// 次の回に前のハッシュのまま当たり続ける。M15 段 8 の検証の直し）。
+/// 大きさが同じまま内容と時刻が変わったファイルが読めないときも、前の時刻のまま残す（大きさは同じなので、時刻を書き戻さないと
+/// 次の回に前のハッシュのまま該当し続ける。M15 段 8 の検証後の修正）。
 #[test]
 fn a_same_size_change_while_unreadable_keeps_the_old_time() {
     use std::os::unix::fs::PermissionsExt;
@@ -311,7 +311,7 @@ fn a_same_size_change_while_unreadable_keeps_the_old_time() {
             .unwrap()
     };
     let before = meta(&env);
-    // 同じ大きさの別の中身にし、時刻を確実にずらしてから読めなくする
+    // 同じ大きさの別の内容にし、時刻を確実にずらしてから読めなくする
     let file = game.join("art/a.png");
     write(&game, "art/a.png", b"fir5t");
     let moved = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
@@ -339,7 +339,7 @@ fn projects_are_listed_renamed_relocated_and_removed() {
     let env = Env::new();
     let a = env.folder("a");
     let id = env.add(&a).unwrap();
-    // 同じ・中・外側のフォルダは重なるので断る
+    // 同じ・中・外側のフォルダは重なるので拒否する
     assert!(matches!(env.add(&a), Err(CoreError::Conflict(_))));
     let inner = env.folder("a/inner");
     assert!(matches!(env.add(&inner), Err(CoreError::Conflict(_))));
@@ -366,7 +366,7 @@ fn projects_are_listed_renamed_relocated_and_removed() {
         env.library.db().write(move |tx| rename(tx, id, " ", 5)),
         Err(CoreError::Invalid(_))
     ));
-    // 場所を選び直す：ほかのプロジェクトと重なれば断る
+    // 場所を選び直す：ほかのプロジェクトと重なれば拒否する
     let c = env.folder("c");
     let (croot, cengine) = env.prepare(&c, Some(id)).unwrap();
     let (broot, bengine) = prepare_root(&b, env.library.layout().root(), &[], None).unwrap();
@@ -474,7 +474,7 @@ fn scan_matches_current_original_versions_and_outputs_and_follows_changes() {
     let r = env.scan();
     assert_eq!((r.files, r.hashed, r.matched, r.removed), (5, 0, 4, 0));
 
-    // 消したファイルの行は消え、変えたファイルと新しいファイルだけハッシュする。あとから取り込んだ中身にも付け直す
+    // 消したファイルの行は消え、変えたファイルと新しいファイルだけハッシュする。あとから取り込んだ内容にも付け直す
     std::fs::remove_file(game.join("art/orig.png")).unwrap();
     write(&game, "art/other.png", b"zzzz");
     write(&game, "sfx/new.wav", b"cur");
@@ -492,7 +492,7 @@ fn scan_matches_current_original_versions_and_outputs_and_follows_changes() {
         ]
     );
 
-    // フォルダが見つからなければ記録を残して「見つからない」。場所を選び直すと照らし直す（大きさと時刻が同じならハッシュしない）
+    // フォルダが見つからなければ記録を残して「見つからない」。場所を選び直すと再照合する（大きさと時刻が同じならハッシュしない）
     let moved = env.dir.path().join("moved");
     std::fs::rename(&game, &moved).unwrap();
     let r = env.scan();
@@ -571,7 +571,7 @@ fn scan_queries_use_the_keys() {
     }
 }
 
-/// 持ち出しの既定：空ならエンジンの既定、書いたものを読み戻せ、知らない語のテンプレートは断る。書き出し先がプロジェクトの中か。
+/// 持ち出しの既定：空ならエンジンの既定、書いたものを読み戻せ、未知の語のテンプレートは拒否する。書き出し先がプロジェクトの中か。
 #[test]
 fn export_settings_follow_the_engine_and_are_checked() {
     use crate::export::names::NameStyle;
@@ -628,7 +628,7 @@ fn containing_finds_the_project_around_a_destination() {
     assert_eq!(containing(&projects, env.dir.path()).map(|p| p.id), None);
 }
 
-/// 使っているアイテムの数はゴミ箱の中を数えない（使っている素材の一覧と同じ。M15 段 6 の検証の直し）。
+/// 使っているアイテムの数はゴミ箱の中を数えない（使っている素材の一覧と同じ。M15 段 6 の検証後の修正）。
 #[test]
 fn used_item_count_skips_trashed_items() {
     let env = Env::new();

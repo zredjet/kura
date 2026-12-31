@@ -1,7 +1,7 @@
 //! Ogg Vorbis のファイルを読む補助：ページとパケットに分け（ビットレートをヘッダと音声に分けるため）、
 //! 識別・コメントのヘッダの値を取り出し、lewton（独立したデコーダ）で読む。
 //!
-//! lewton は低い層の口（ヘッダとパケット）だけを使い、ページはここで読む（`kura-engine/tests/ogg_vorbis.rs` と同じ。
+//! lewton は低い層の API（ヘッダとパケット）だけを使い、ページはここで読む（`kura-engine/tests/ogg_vorbis.rs` と同じ。
 //! lewton の `OggStreamReader` は末尾の切り取りを誤ることがあるため）。最後のページのグラニュールで長さを切る。
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -75,7 +75,7 @@ fn le_i64(b: &[u8]) -> i64 {
     i64::from_le_bytes(a)
 }
 
-/// ページに分ける（形と CRC を確かめる。論理ストリームは 1 つだけ）。
+/// ページに分ける（形と CRC を確認する。論理ストリームは 1 つだけ）。
 fn pages(bytes: &[u8]) -> Result<Vec<Page>, String> {
     let mut out = Vec::new();
     let mut at = 0usize;
@@ -202,7 +202,7 @@ pub struct Lewton {
     pub raw_frames: usize,
 }
 
-/// lewton で読む（最後のページのグラニュールで長さを切る。チャンネルは kura の並びに直す）。
+/// lewton で読む（最後のページのグラニュールで長さを切る。チャンネルは kura の並びに変換する）。
 pub fn decode_lewton(packets: &[Packet], stats: &OggStats) -> Result<Lewton, String> {
     let run = || -> Result<Lewton, String> {
         let e = |e: lewton::header::HeaderReadError| format!("lewton: {e:?}");
@@ -251,7 +251,7 @@ pub fn decode_lewton(packets: &[Packet], stats: &OggStats) -> Result<Lewton, Str
 pub(crate) mod tests {
     use super::*;
 
-    /// テスト用の書き手：パケットをページに詰める（`per_page` 個ずつ。グラニュールはページの番号）。
+    /// テスト用の書き込み側：パケットをページに詰める（`per_page` 個ずつ。グラニュールはページの番号）。
     pub(crate) fn mux(packets: &[Vec<u8>], per_page: usize) -> Vec<u8> {
         let mut out = Vec::new();
         let chunks: Vec<&[Vec<u8>]> = packets.chunks(per_page).collect();

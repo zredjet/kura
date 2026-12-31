@@ -12,7 +12,7 @@ interface LicenseState {
 
 let loading: Promise<void> | null = null;
 let again = false;
-/** ライブラリの世代（clear で進める。前のライブラリの読み込みの答えを捨てる）。 */
+/** ライブラリの世代（clear で進める。前のライブラリの読み込みの結果を捨てる）。 */
 let generation = 0;
 
 export const useLicenseStore = create<LicenseState>((set) => ({

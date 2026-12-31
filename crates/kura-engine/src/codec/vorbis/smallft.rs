@@ -1,4 +1,4 @@
-//! 実数の FFT（`lib/smallft.c`。FFTPACK の写し）。トーンの解析に使う（mapping0.c:847 `drft_forward`）。
+//! 実数の FFT（`lib/smallft.c`。FFTPACK のコピー）。トーンの解析に使う（mapping0.c:847 `drft_forward`）。
 //!
 //! # 移す C（SSE でない経路）
 //!
@@ -9,11 +9,11 @@
 //! | `dradf2` | 5652–5705 | |
 //! | `dradf4` | 5707–5807 | `hsqt2 = .70710678118654752f` |
 //! | `dradfg` | 5809–6109 | 一般の因数。ブロックの大きさは 2 の累乗（64〜8192）なので因数は 4 と 2 だけで、**呼ばれない**。移さずに、呼ばれたら `Err` でよい |
-//! | `drftf1` | 6111–6170 | 因数ごとに dradf4・dradf2（・dradfg）を選ぶ。`na` で入出力を入れ替え、最後に `c` へ写す |
+//! | `drftf1` | 6111–6170 | 因数ごとに dradf4・dradf2（・dradfg）を選ぶ。`na` で入出力を入れ替え、最後に `c` へコピーする |
 //! | `drft_forward` | 6770–6800 | SSE でない経路は `drftf1(n, data, trigcache, trigcache + n, splitcache)`（6799）。`n == 1` は何もしない |
 //! | `drft_init` | 6811–6819 | `trigcache` は 3n 個（0 で埋める）、`splitcache` は 32 個 |
 //!
-//! - FFTPACK の添字の計算（`t0`〜`t6` など）をそのまま写す。式の演算の順を変えない。
+//! - FFTPACK の添字の計算（`t0`〜`t6` など）をそのまま移植する。式の演算の順を変えない。
 //! - 出力の形（`data` に実部・虚部が交互。`data[0]` は直流）は C のまま（mapping0.c:848–884 がそれを読む）。
 //!
 //! # 移さないもの
@@ -28,7 +28,7 @@
 //! # 移植の補足
 //!
 //! - C の `drft_forward` は `trigcache` の先頭 n 個を作業領域（`drftf1` の `ch`）に使う（look を書き換える）。各段は `ch` を
-//!   すべて書いてから読むので、前の中身は結果に効かない。Rust では look を書き換えず、呼ぶたびに n 個の作業領域を作る
+//!   すべて書いてから読むので、前の内容は結果に効かない。Rust では look を書き換えず、呼ぶたびに n 個の作業領域を作る
 //!   （look の表は `drft_init` のあとの C の表と同じ。照合の `look.drft` は初期化の直後の値）。
 //! - `dradfg`（2・4 以外の因数）は移さない：`drft_forward` は因数が 2・4 だけでないと `Err`。
 //!
@@ -54,7 +54,7 @@ pub(crate) struct DrftLookup {
     pub splitcache: Vec<i32>,
 }
 
-/// `drfti1`（smallft.c:5576–5644）：`wa` と `ifac` を作る。`n ≥ 2`（呼ぶ側が確かめる）。
+/// `drfti1`（smallft.c:5576–5644）：`wa` と `ifac` を作る。`n ≥ 2`（呼ぶ側が確認する）。
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
 fn drfti1(n: i32, wa: &mut [f32], ifac: &mut [i32]) {
     // static float tpi = 6.28318530717958648f;
@@ -449,7 +449,7 @@ pub(crate) fn drft_forward(l: &DrftLookup, data: &mut [f32]) -> Result<(), Engin
             "smallft：FFT の入力が {n} 個に足りない"
         )));
     };
-    // C は trigcache の先頭 n 個を作業領域に使う（drftf1 の ch）。中身は読まずに書くので新しく作る。
+    // C は trigcache の先頭 n 個を作業領域に使う（drftf1 の ch）。内容は読まずに書くので新しく作る。
     let mut ch = vec![0.0_f32; n];
     drftf1(l.n, data, &mut ch, &l.trigcache[n..2 * n], &l.splitcache)
 }

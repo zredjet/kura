@@ -44,7 +44,7 @@ const ANIM: AnimDto = {
 /** 一覧の概要が「アニメ」の GIF（サムネイルあり）。 */
 const GIF = summary({ ext: 'gif', animated: true, frameCount: 8, thumbRev: 2 });
 
-/** 偽の時計：advance で時刻を進め、待っている描く時刻を 1 回分回す（AnimPlayer.test と同じ）。 */
+/** ダミーの時計：advance で時刻を進め、待っている描く時刻を 1 回分回す（AnimPlayer.test と同じ）。 */
 function fakeClock() {
   let now = 1000;
   const queue = new Map<number, () => void>();
@@ -72,7 +72,7 @@ function fakeClock() {
   };
 }
 
-/** AnimPlayer に差し込む口（描いたコマの数を数える）。 */
+/** AnimPlayer に差し込む関数（描いたコマの数を数える）。 */
 function hooks(extra: Partial<AnimPlayerHooks> = {}) {
   const c = fakeClock();
   const drawn: number[] = [];
@@ -81,7 +81,7 @@ function hooks(extra: Partial<AnimPlayerHooks> = {}) {
   return { c, drawn, load, player: { clock: c.clock, draw, load, dpr: 1, ...extra } };
 }
 
-/** 後から決める約束（帯ができるまでを止めておく）。 */
+/** 外から解決する Promise（ストリップができるまでを止めておく）。 */
 function deferred<T>() {
   let resolve: (v: T) => void = () => undefined;
   const promise = new Promise<T>((r) => {
@@ -123,19 +123,19 @@ describe('シアターの画像', () => {
     expect(srcOf(container)).toBe(playUrl(pending.hash));
   });
 
-  it('シアターを隠している間は素材の欄も帯も読まず、先頭のコマ（大きいサムネイル）で止める', () => {
+  it('シアターを隠している間は素材の欄もストリップも読まず、先頭のコマ（大きいサムネイル）で止める', () => {
     const { container } = render(<ImageLayer item={GIF} active={false} />);
     expect(srcOf(container)).toBe(thumbUrl(GIF.hash, 'l', 2));
     expect(getAsset).not.toHaveBeenCalled();
     expect(getAnim).not.toHaveBeenCalled();
   });
 
-  it('アニメは帯ができるまで先頭のコマ（大きいサムネイル）で、できたら canvas で回す', async () => {
+  it('アニメはストリップができるまで先頭のコマ（大きいサムネイル）で、できたら canvas で回す', async () => {
     const strip = deferred<AnimDto>();
     vi.mocked(getAnim).mockReturnValue(strip.promise);
     const h = hooks({ reducedMotion: false });
     const { container } = render(<ImageLayer item={GIF} active player={h.player} />);
-    // 帯を待つ間：元の GIF を <img> に置かない（WebKit が自分で回すので）
+    // ストリップを待つ間：元の GIF を <img> に置かない（WebKit が自分で回すので）
     expect(srcOf(container)).toBe(thumbUrl(GIF.hash, 'l', 2));
     await waitFor(() => expect(getAnim).toHaveBeenCalledWith(GIF.id));
     expect(srcOf(container)).toBe(thumbUrl(GIF.hash, 'l', 2));
@@ -153,7 +153,7 @@ describe('シアターの画像', () => {
     expect(screen.getByRole('button', { name: t.pause })).toBeInTheDocument();
   });
 
-  it('大きすぎて帯を作れないときは、クイックルックと同じく先頭のコマのまま', async () => {
+  it('大きすぎてストリップを作れないときは、クイックルックと同じく先頭のコマのまま', async () => {
     vi.mocked(getAnim).mockRejectedValue(new IpcError({ code: 'TooLarge', message: '大きい' }));
     const h = hooks();
     const { container } = render(<ImageLayer item={GIF} active player={h.player} />);
@@ -185,7 +185,7 @@ describe('シアターの画像', () => {
 
     it('自動で再生せず、先頭のコマと再生ボタン（クイックルックと同じ）', async () => {
       vi.mocked(getAnim).mockResolvedValue(ANIM);
-      // reducedMotion は差し込まない（OS の設定を読む本物の道を通す）
+      // reducedMotion は差し込まない（OS の設定を読む本物の経路を通す）
       const h = hooks();
       render(<ImageLayer item={GIF} active player={h.player} />);
       await waitFor(() => expect(h.drawn).toHaveLength(1));
@@ -197,7 +197,7 @@ describe('シアターの画像', () => {
     });
   });
 
-  it('操作の行はシアターの操作と同じ印を持ち、操作を隠すと一緒に消える', async () => {
+  it('操作の行はシアターの操作と同じマークを持ち、操作を隠すと一緒に消える', async () => {
     vi.mocked(getAnim).mockResolvedValue(ANIM);
     const h = hooks({ reducedMotion: false });
     const marks = chrome();

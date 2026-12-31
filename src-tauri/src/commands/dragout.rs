@@ -1,4 +1,4 @@
-//! ドラッグアウト（M15 段 5。ADR-202・207）：アプリの中のドラッグが窓の外へ出たら、名前と形式を整えたファイルを一時置き場に
+//! ドラッグアウト（M15 段 5。ADR-202・207）：アプリの中のドラッグがウインドウの外へ出たら、名前と形式を整えたファイルを一時フォルダに
 //! 作り始めて OS のドラッグに切り替え、落とす先にファイルの URL で渡す。持ち出し先のプロジェクト（名前と形式の既定）を
 //! 読み書きする。ロジックは `kura_core::export::dragout`、OS のドラッグは `kura_mac::begin_drag`。
 
@@ -14,7 +14,7 @@ use super::blocking;
 use crate::error::AppError;
 use crate::state::AppState;
 
-/// OS のドラッグを始めるのを待つ長さ（メインスレッドが答えなければ始めなかったことにする）。
+/// OS のドラッグを始めるのを待つ長さ（メインスレッドが応答しなければ始めなかったことにする）。
 const BEGIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// ドラッグアウトを始めた結果。
@@ -23,19 +23,19 @@ const BEGIN_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct DragOutStartDto {
     /// OS のドラッグを始めた（マウスのボタンが離れていれば false）。
     pub started: bool,
-    /// 一時置き場のこの回のフォルダ（Kura 自身に落としたファイルを見分ける）。
+    /// 一時フォルダのこの回のフォルダ（Kura 自身に落としたファイルを見分ける）。
     pub dir: String,
-    /// 飛ばしたアイテムの数（ゴミ箱の中・見つからない）。
+    /// スキップしたアイテムの数（ゴミ箱の中・見つからない）。
     pub skipped: u32,
 }
 
-/// ドラッグアウトが終わった知らせ（渡した項目と、落とす先が求めたのに渡さなかった項目、渡したフォルダの中で作れなかった
+/// ドラッグアウトが終わった通知（渡した項目と、落とす先が求めたのに渡さなかった項目、渡したフォルダの中で作れなかった
 /// ファイルの数）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type, tauri_specta::Event)]
 #[serde(rename_all = "camelCase")]
 #[tauri_specta(event_name = "dragout://ended")]
 pub struct DragOutEnded {
-    /// 一時置き場のこの回のフォルダ（`dragout_start` の `dir`）。
+    /// 一時フォルダのこの回のフォルダ（`dragout_start` の `dir`）。
     pub dir: String,
     pub delivered: u32,
     /// 落とす先が求めたのに渡さなかった項目（作れなかった・待ちきれなかった）。
@@ -54,7 +54,7 @@ pub struct DragOutTargetDto {
     pub effective: Option<i64>,
 }
 
-/// OS のドラッグを始めたかの門。
+/// OS のドラッグを始めたかのゲート。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Gate {
     Waiting,
@@ -106,7 +106,7 @@ impl kura_mac::DragHandler for Handler {
 }
 
 /// ドラッグアウトを始める：選んだもの（一覧の ID。ユニットは `LIST_FLAG | unit_id`。選んだ順）の名前と形式を持ち出し先の
-/// プロジェクトの既定で決め、一時置き場に作り始めて、OS のドラッグに切り替える。マウスのボタンが離れていれば始めない
+/// プロジェクトの既定で決め、一時フォルダに作り始めて、OS のドラッグに切り替える。マウスのボタンが離れていれば始めない
 /// （`started` が false。作りかけは片付ける）。作るものがない・多すぎるときは `Invalid`。
 #[tauri::command]
 #[specta::specta]
@@ -132,8 +132,8 @@ pub async fn dragout_start(
         app,
     });
     let (tx, rx) = std::sync::mpsc::channel();
-    // 始めたかの門：待ちきれずにあきらめたら、そのあとでメインスレッドが閉包を回しても、片付けた回で OS のドラッグを
-    // 始めない（閉包は門を持ったまま始めるので、あきらめる側は始め終えるのを待って答えを読む）
+    // 始めたかのゲート：待ちきれずにあきらめたら、そのあとでメインスレッドが閉包を回しても、片付けた回で OS のドラッグを
+    // 始めない（閉包はゲートを持ったまま始めるので、あきらめる側は始め終えるのを待って結果を読む）
     let gate = Arc::new(Mutex::new(Gate::Waiting));
     let gate2 = gate.clone();
     let sent = window.with_webview(move |webview| {

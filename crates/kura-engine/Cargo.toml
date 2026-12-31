@@ -11,26 +11,26 @@ repository.workspace = true
 # 結合テストは tests/suite.rs の 1 つのバイナリにまとめ、下の [[test]] だけを別にする（ADR-209。tests/suite.rs の冒頭）
 autotests = false
 
-# 結果に効く依存は `=` で版を固定する（docs/editing.md §8.2、ADR-136）。上げるのはゴールデンが通るときだけ。
+# 結果に効く依存は `=` でバージョンを固定する（docs/editing.md §8.2、ADR-136）。上げるのはゴールデンが通るときだけ。
 # - blake3：すべてのダイジェスト
-# - rand_chacha：乱数（ChaCha8）。鍵は determinism::key_from_seed で自前に作るので rand_core の実装には頼らない
+# - rand_chacha：乱数（ChaCha8）。キーは determinism::key_from_seed で自前に作るので rand_core の実装には頼らない
 # - libm：超越関数（ワークスペースで固定）
 # - zune-jpeg：JPEG の読み取り。SIMD を外して（default-features = false）、どのターゲットでも同じ整数の経路にする
 # - jpeg-encoder：JPEG の書き出し（SIMD の feature は入れない）
 # - image-webp：WebP の読み取り（可逆・非可逆・アニメ）と可逆の書き出し
-# - resvg：SVG の描画。中で std の三角関数（OS の libm）を使うので、結果は環境に依存する（R1 を約束しない。§9.4 のアンカーを作る）
+# - resvg：SVG の描画。中で std の三角関数（OS の libm）を使うので、結果は環境に依存する（R1 を保証しない。§9.4 のアンカーを作る）
 # - harfrust / skrifa / tiny-skia / unicode-bidi / unicode-vo：resvg と同一版を直接指定（Cargo.lock への新規クレート追加 0）。
 #   文字組版・描画 `text.render`・図形 `shape.render`・フォント検証 `font-kura-dec/1` を OS フォント DB 非参照で直接駆動する（M25）
 # - nanomp3：MP3 の読み取り（minimp3 とビット一致の純 Rust。libm を使わない）。SIMD（wide）は外す
 # - vorbis-tables：Ogg Vorbis の書き出しの表（aoTuV b6.03 から生成してコミットしたもの。ワークスペースの中のクレート。
-#   中身を変えるとテストの凍結した値が合わなくなり、エンコーダの版を上げる）
-# serde_json は固定しない：正規の JSON は自前で書き（digest.rs）、読み込みは float_roundtrip で正しく丸めるので、結果は版によらない。
+#   内容を変えるとテストの凍結した値が合わなくなり、エンコーダのバージョンを上げる）
+# serde_json は固定しない：正規の JSON は自前で書き（digest.rs）、読み込みは float_roundtrip で正しく丸めるので、結果はバージョンによらない。
 [features]
 # ワークスペース全体のビルド（src-tauri が specta を有効にする）と単体 `-p kura-engine` / `-p kura-core` で feature 解決を
 # そろえ、切替ごとの全再コンパイルを防ぐため既定で有効にする（ADR-275）。specta はこの feature の中だけで使い（ADR-134）、
 # `--no-default-features`（および fuzz）では無効にできる。結果には効かない
 default = ["specta"]
-# エディタとの境界の型（手 `Edit`・引数の記述・操作のカタログ・文書・指摘）に specta::Type を付けて TS に出す（docs/editing.md §3）
+# エディタとの境界の型（編集操作 `Edit`・引数の記述・操作のカタログ・文書・指摘）に specta::Type を付けて TS に出す（docs/editing.md §3）
 specta = ["dep:specta"]
 
 [dependencies]
@@ -63,7 +63,7 @@ asefile = "=0.3.8"
 # lewton：Ogg Vorbis の独立したデコーダ（E28 で自作のエンコーダの出力を読む。純 Rust。ogg・非同期の feature は入れない）
 lewton = { version = "=0.10.2", default-features = false }
 # ebur128：ラウドネス・LRA の照合相手（libebur128 の純 Rust の移植。短期ラウドネスを 1 秒ごとに取るので、kura の LRA を
-# 1 秒ごとに切り替えた内部の関数と照らす。analysis/loudness.rs のテスト）。c-tests などの feature は入れない
+# 1 秒ごとに切り替えた内部の関数と照合する。analysis/loudness.rs のテスト）。c-tests などの feature は入れない
 ebur128 = { version = "=0.1.10", default-features = false }
 blake3 = { version = "=1.8.7", features = ["rayon"] }
 proptest.workspace = true
@@ -71,13 +71,13 @@ proptest.workspace = true
 # aseprite の zlib の展開）
 miniz_oxide = "=0.8.9"
 # fdeflate：自作の展開の fdeflate の受け付け（`zlib::Flavor::Fdeflate`。PNG の IDAT・iCCP）の照合相手（png クレート 0.18.1 の
-# 中の展開と同じ版。M16 段 6）
+# 中の展開と同じバージョン。M16 段 6）
 fdeflate = "=0.3.7"
 # png：前の PNG の読み書き（試験だけの `codec::png_old`）。読み取りは M16 段 6、書き出しは段 7 で自作（codec/png_read.rs・
 # png_write.rs・zlib.rs）に替えたので、照合の相手（同じ値に読む・書いたものを png クレートでも読める・大きさと速さの比べ）
 png = "=0.18.1"
 # gif・weezl：前の GIF の読み書き（試験だけの `codec::gif_old`）と LZW（`codec::lzw`）の照合の相手。M16 段 8 で自作
-# （codec/gif_read.rs・gif_write.rs・lzw.rs）に替えた。本番と同じ版・同じ feature
+# （codec/gif_read.rs・gif_write.rs・lzw.rs）に替えた。本番と同じバージョン・同じ feature
 gif = { version = "=0.14.2", default-features = false, features = ["std", "raii_no_panic"] }
 weezl = "=0.1.12"
 

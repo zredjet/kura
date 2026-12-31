@@ -74,7 +74,7 @@ function incremental(s: StrokeSpec, points: readonly Point[]): Point[] {
     .sort((a, c) => a[1] - c[1] || a[0] - c[0]);
 }
 
-/** 決まった種の擬似乱数（テストを毎回同じにする）。 */
+/** 決まったシードの擬似乱数（テストを毎回同じにする）。 */
 function rng(seed: number): () => number {
   let s = seed >>> 0;
   return () => {
@@ -83,7 +83,7 @@ function rng(seed: number): () => number {
   };
 }
 
-describe('仮の筆（StrokeBuilder）', () => {
+describe('仮のストローク（StrokeBuilder）', () => {
   it.each(vectors)('共有のベクタ「$name」：点を 1 つずつ足して置いた画素がエンジンと同じ', (c) => {
     const s = spec({
       brush: c.brush,
@@ -113,14 +113,14 @@ describe('仮の筆（StrokeBuilder）', () => {
     }
   });
 
-  it('ピクセルパーフェクトでは最後の点は次の点か描き終えるまで置かない（L 字の角は置かない）', () => {
+  it('ピクセルパーフェクトでは最後の点は次の点か描き終えるまで置かない（L 文字の角は置かない）', () => {
     const placed: string[] = [];
     const b = new StrokeBuilder(spec({ pixelPerfect: true }), (x, y) => placed.push(`${x},${y}`));
     b.add([0, 0]);
     expect(placed).toEqual([]);
     b.add([1, 0]);
     expect(placed).toEqual(['0,0']);
-    b.add([1, 1]); // (1,0) は L 字の角なので除かれる
+    b.add([1, 1]); // (1,0) は L 文字の角なので除かれる
     expect(placed).toEqual(['0,0']);
     b.finish();
     expect(placed).toEqual(['0,0', '1,1']);
@@ -135,7 +135,7 @@ describe('仮の筆（StrokeBuilder）', () => {
 });
 
 describe('仮の画素（StrokeOverlay）', () => {
-  it('範囲の外と置いた画素は置かない。区画ごとに色と覆いを持つ', () => {
+  it('範囲の外と置いた画素は置かない。区画ごとに色とカバレッジを持つ', () => {
     const o = new StrokeOverlay(0, { x: 0, y: 0, w: 300, h: 10 }, 'replace', [1, 2, 3, 128]);
     expect(o.plot(-1, 0)).toBe(false);
     expect(o.plot(300, 0)).toBe(false);
@@ -158,7 +158,7 @@ describe('仮の画素（StrokeOverlay）', () => {
   });
 });
 
-describe('仮の筆の寿命（OverlayTracker）', () => {
+describe('仮のストロークの寿命（OverlayTracker）', () => {
   const overlay = () => new StrokeOverlay(0, { x: 0, y: 0, w: 8, h: 8 }, 'over', [0, 0, 0, 255]);
 
   it('送った要求以降の表示が届き、見えている変わったタイルをその rev で解き終えたら外す', () => {
@@ -186,19 +186,19 @@ describe('仮の筆の寿命（OverlayTracker）', () => {
     expect(tr.overlays()).toHaveLength(0);
   });
 
-  it('古い rev の絵が届いても外さない。次の表示が届いたら、待つ rev をその表示のものに替える', () => {
+  it('古い rev の画像が届いても外さない。次の表示が届いたら、待つ rev をその表示のものに替える', () => {
     const tr = new OverlayTracker();
     const [a, b] = [overlay(), overlay()].map((o) => {
       tr.begin(o);
       const p = tr.commit();
-      if (!p) throw new Error('筆がない');
+      if (!p) throw new Error('ブラシがない');
       return p;
     });
-    if (!a || !b) throw new Error('筆がない');
+    if (!a || !b) throw new Error('ブラシがない');
     tr.sent(a, 5, 0);
     tr.shown(5, new Map([['0/0/0/0', 6]]));
     tr.sent(b, 6, 0);
-    // 筆 2 の表示（rev 7）：筆 1 も rev 7 を待つ（rev 6 の絵には筆 2 がない）
+    // ブラシ 2 の表示（rev 7）：ブラシ 1 も rev 7 を待つ（rev 6 の画像にはブラシ 2 がない）
     tr.shown(6, new Map([['0/0/0/0', 7]]));
     expect(tr.tileReady('0/0/0/0', 6)).toBe(false);
     expect(tr.pending).toEqual([a, b]);
@@ -210,7 +210,7 @@ describe('仮の筆の寿命（OverlayTracker）', () => {
     const tr = new OverlayTracker();
     tr.begin(overlay());
     const p = tr.commit();
-    if (!p) throw new Error('筆がない');
+    if (!p) throw new Error('ブラシがない');
     tr.sent(p, 2, 0);
     // superseded：何も呼ばない（次の表示を待つ）
     expect(tr.pending).toHaveLength(1);
@@ -218,16 +218,16 @@ describe('仮の筆の寿命（OverlayTracker）', () => {
     expect(tr.pending).toHaveLength(0);
   });
 
-  it('断られた手より後の筆と、失敗した要求の筆はすぐ外す。まだ送っていない筆は残す', () => {
+  it('拒否された編集操作より後のブラシと、失敗した要求のブラシはすぐ外す。まだ送っていないブラシは残す', () => {
     const tr = new OverlayTracker();
     const ps = [overlay(), overlay(), overlay(), overlay()].map((o) => {
       tr.begin(o);
       const p = tr.commit();
-      if (!p) throw new Error('筆がない');
+      if (!p) throw new Error('ブラシがない');
       return p;
     });
     const [a, b, c] = ps;
-    if (!a || !b || !c) throw new Error('筆がない');
+    if (!a || !b || !c) throw new Error('ブラシがない');
     tr.sent(a, 5, 0);
     tr.sent(b, 5, 1);
     tr.sent(c, 6, 0);
@@ -237,7 +237,7 @@ describe('仮の筆の寿命（OverlayTracker）', () => {
     expect(tr.pending).toEqual([ps[3]]);
   });
 
-  it('描いている筆はやめられる（送らない）', () => {
+  it('描いているブラシはやめられる（送らない）', () => {
     const tr = new OverlayTracker();
     tr.begin(overlay());
     expect(tr.cancel()).toBe(true);
@@ -247,7 +247,7 @@ describe('仮の筆の寿命（OverlayTracker）', () => {
 });
 
 describe('描画の動作の JSON（docs/editing.md §10）', () => {
-  it('ペン：色・重ね方・筆・ピクセルパーフェクト・フレーム・詰めた点', () => {
+  it('ペン：色・重ね方・ブラシ・ピクセルパーフェクト・フレーム・詰めた点', () => {
     const a = strokeAction(spec({ blend: 'replace', frame: 2 }), [
       [1, 1],
       [3, 2],
@@ -305,7 +305,7 @@ describe('描画の動作の JSON（docs/editing.md §10）', () => {
   });
 });
 
-describe('M23 段 5：柔らかい筆ビルダー・疎な 256×256 u16 仮描画・グラデーション（stroke.ts）', () => {
+describe('M23 段 5：柔らかいブラシビルダー・疎な 256×256 u16 仮描画・グラデーション（stroke.ts）', () => {
   const softSpec = (over: Partial<SoftStrokeSpec> = {}): SoftStrokeSpec => ({
     tool: 'brush',
     color: { rgba: [220, 80, 40, 200], index: null },
@@ -584,7 +584,7 @@ describe('M23 段 6：RetouchStreamBuilder（E21 チャンク境界厳密一致�
     expect(chunked).toEqual(single);
   });
 
-  it('非 Smudge ストリーミング種（Clone / DodgeBurn / Sponge / BlurSharpen）の継続チャンクに prevDab を含めない', () => {
+  it('非 Smudge ストリーミングシード（Clone / DodgeBurn / Sponge / BlurSharpen）の継続チャンクに prevDab を含めない', () => {
     const brush = { shape: 'circle' as const, size: 16, hardness: 50, spacing: 25 };
     const kinds = [
       { tool: 'clone' as const, delta: { x: -2560, y: 1280 }, flow: 80, blend: 'normal' as const },

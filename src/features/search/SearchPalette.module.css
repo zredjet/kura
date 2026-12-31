@@ -129,7 +129,7 @@
   box-shadow: none;
 }
 
-/* 入力の写し（文字は透明）。エラーの位置にだけ波線を引く */
+/* 入力のコピー（文字は透明）。エラーの位置にだけ波線を引く */
 .mirror {
   color: transparent;
   white-space: pre;

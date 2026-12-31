@@ -178,7 +178,7 @@ afterEach(() => {
 });
 
 describe('レシピの見本のモード（M14 段 7）', () => {
-  it('見本で開く口を呼び、レシピを持つ。下書きのシートは出さず、レシピに保存した頭からの変化を未保存と数える', async () => {
+  it('見本で開く API を呼び、レシピを持つ。下書きのシートは出さず、レシピに保存したヘッドからの変化を未保存と数える', async () => {
     vi.mocked(openEditRecipe).mockResolvedValue({
       ...opened(RECIPE),
       draft: { exists: true, fresh: true, updatedAt: 1, opened: false },
@@ -189,7 +189,7 @@ describe('レシピの見本のモード（M14 段 7）', () => {
     const s = useEditorStore.getState();
     expect(s.recipe).toMatchObject({ id: 9, name: '裏返して格子', savedHead: 3 });
     expect(s.sheet).toBeNull();
-    // Rust の dirty（アイテムの保存に対して）ではなく、レシピに保存した頭と比べる
+    // Rust の dirty（アイテムの保存に対して）ではなく、レシピに保存したヘッドと比べる
     expect(hasUnsavedChanges(s)).toBe(false);
     expect(hasUnsavedChanges({ ...s, status: status({ head: 4 }) })).toBe(true);
     // アイテムには保存しない
@@ -216,7 +216,7 @@ describe('レシピの見本のモード（M14 段 7）', () => {
     ];
     recipeSaved(null, { bindings, withFormat: true, format: 'png' });
     expect(useEditorStore.getState().sheet).toBeNull();
-    // 保存した結び付け・形式の選びを覚える（次のシートはここから始める）
+    // 保存した結び付け・形式の選びを保持する（次のシートはここから始める）
     expect(useEditorStore.getState().recipe).toMatchObject({
       savedHead: 5,
       bindings,
@@ -266,7 +266,7 @@ describe('レシピとして保存のシート', () => {
     expect(useEditorStore.getState().sheet).toBeNull();
   });
 
-  it('見本で編集では名前を聞かず、全部の手を含めて、そのレシピを差し替える（今の結び付けから始める）', async () => {
+  it('見本で編集では名前を聞かず、全部の編集操作を含めて、そのレシピを差し替える（今の結び付けから始める）', async () => {
     vi.mocked(openEditRecipe).mockResolvedValue(opened(RECIPE));
     await openEditor(item, { recipe: 9 });
     await flush();
@@ -292,7 +292,7 @@ describe('レシピとして保存のシート', () => {
     ]);
   });
 
-  it('シートを開いたあとに応えの届いた手も、既定どおり含める', async () => {
+  it('シートを開いたあとに応答の届いた編集操作も、既定どおり含める', async () => {
     vi.mocked(openEditRecipe).mockResolvedValue(opened(RECIPE));
     await openEditor(item, { recipe: 9 });
     await flush();
@@ -302,7 +302,7 @@ describe('レシピとして保存のシート', () => {
     });
     const { rerender } = render(<SaveRecipeSheet closeAfter={null} />);
     expect(screen.getByRole('button', { name: ja.saveRecipe.save })).toBeDisabled();
-    // 応えが届いて手が 1 つ増えた
+    // 応答が届いて編集操作が 1 つ増えた
     const doc = useEditorStore.getState().doc;
     useEditorStore.setState({
       pendingSteps: false,

@@ -1,28 +1,28 @@
-//! M18 段 1（E54）：表示だけの系列を流す口（`Engine::stream_node_series`）。docs/editing.md §18.8・§17。
+//! M18 段 1（E54）：表示だけの系列を流す API（`Engine::stream_node_series`）。docs/editing.md §18.8・§17。
 //!
-//! - series_stream_like_the_reference：gain → `test.dyn` → gain の鎖で、`test.dyn` のノードの系列（圧縮量）を全体と区間
+//! - series_stream_like_the_reference：gain → `test.dyn` → gain のチェーンで、`test.dyn` のノードの系列（圧縮量）を全体と区間
 //!   （チャンクの途中から・境の 2 フレーム・離れた 2 つ・最後の半端なチャンク）で流した値が、ノードの入力（gain まで描いた値）に
-//!   素朴な参照を当てた系列とビット一致する（窓は `stream_windows` のもの・窓の中で解き直さない・ノードの出力をキャッシュに
+//!   素朴な参照を適用した系列とビット一致する（窓は `stream_windows` のもの・窓の中で解き直さない・ノードの出力をキャッシュに
 //!   入れない）。リンク・先読み・C を割り切らない格子と、M/S・サイドチェーン・実物の格子の 2 つの引数で。登録した操作
-//!   `audio.compress`（M18 段 2。オプト・実効値・リンク・先読み・サイドチェーン）でも同じ（参照は引数を写した `test.dyn`）。
+//!   `audio.compress`（M18 段 2。オプト・実効値・リンク・先読み・サイドチェーン）でも同じ（参照は引数を変換した `test.dyn`）。
 //!   `audio.limit`（M18 段 3。リンク 50%・先読み 2 ms。参照は `testing::limiter::reference` の系列）でも同じ。
-//! - series_keeps_the_upstream_tables：上流に状態を運ぶノード（`test.iir1`）がある鎖で、流す前に解いた表（上流の iir1 の表と
+//! - series_keeps_the_upstream_tables：上流に状態を運ぶノード（`test.iir1`）があるチェーンで、流す前に解いた表（上流の iir1 の表と
 //!   `test.dyn` の表）を窓の中で解き直さない（表を解いた数が流す前後で同じ）。キャッシュの上限が小さく、全体の窓の値で
-//!   窓を描く途中に表が追い出されるときも同じ（要る結果はこの流れの表に入れて持つ。追い出された表は、次の流れの前に
-//!   呼び手が解き直す）。値は参照とビット一致。
-//! - series_waits_for_the_table：表がキャッシュにないと流さずに `Unsupported`（`missing_port_solves` の出力の仕事に表が 1 つ）、
+//!   窓を描く途中に表が追い出されるときも同じ（要る結果はこのストリームの表に入れて持つ。追い出された表は、次のストリームの前に
+//!   呼び出し側が解き直す）。値は参照とビット一致。
+//! - series_waits_for_the_table：表がキャッシュにないと流さずに `Unsupported`（`missing_port_solves` の出力の処理に表が 1 つ）、
 //!   `PresolveJob` で解いたあとは流せる。
 //! - nodes_without_series_refuse：系列を出さないノード（gain・`test.iir1`・何も変えない `test.dyn`・外した `test.dyn`・
 //!   何も変えない `audio.compress`・利得だけの `audio.compress`）は `Unsupported`。
 //! - series_estimates_count_the_node：系列の見積もり（`EstimateSpec::series_area`）は、ノードの出力のポートの見積もりより
-//!   小さくなく、ノードの出力がキャッシュにあっても、ノードを描く分を数える（出力のポートの見積もりは当たりで小さくなるが、
-//!   系列の流れはノードの核をいつも作る）。
-//! - eq_series_like_the_reference（M18 段 5）：動くバンドのある `audio.eq` v2 の系列（動くバンド × 組の幅。値は当てている
+//!   小さくなく、ノードの出力がキャッシュにあっても、ノードを描画に必要な量を数える（出力のポートの見積もりはヒットで小さくなるが、
+//!   系列のストリームはノードのカーネルをいつも作る）。
+//! - eq_series_like_the_reference（M18 段 5）：動くバンドのある `audio.eq` v2 の系列（動くバンド × 組の幅。値は適用している
 //!   段の利得の差）が、素朴な参照 `testing::eq::reference_series` とビット一致する。L/R の幅 1（全体・L だけ・動かない
 //!   バンドを混ぜる）と、M/S の幅 2 で。系列の数は操作の申告（`Op::series_layout`）と同じで、出力のチャンネルの数を超える。
-//! - series_extras_like_the_parts（M18 段 5）：入力・出力の平面を添えた流れ（`stream_node_series_with`）は、系列が添えない
-//!   流れと、入力の平面がノードの入力（gain まで描いた値）と、出力の平面がノードの出力（全体で描いた値）とビット一致する
-//!   （出力は系列と 1 回の流しで描く `AudioKernel::render_lane_with_series`）。`test.dyn`・`audio.compress`・`audio.limit`・
+//! - series_extras_like_the_parts（M18 段 5）：入力・出力の平面を添えたストリーム（`stream_node_series_with`）は、系列が添えない
+//!   ストリームと、入力の平面がノードの入力（gain まで描いた値）と、出力の平面がノードの出力（全体で描いた値）とビット一致する
+//!   （出力は系列と 1 回のストリーミングで描く `AudioKernel::render_lane_with_series`）。`test.dyn`・`audio.compress`・`audio.limit`・
 //!   `audio.eq` v2 で、区間の組ごとに。見積もり（`series_extras`）は添えない見積もりより大きい。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -92,7 +92,7 @@ fn mid_side() -> DynParams {
     }
 }
 
-/// オプト・実効値・リンク 50%・先読み 2 ms・サイドチェーンの `audio.compress`（M18 段 2）と、参照に写した引数。
+/// オプト・実効値・リンク 50%・先読み 2 ms・サイドチェーンの `audio.compress`（M18 段 2）と、参照に変換した引数。
 fn compress() -> (serde_json::Value, DynParams) {
     use kura_engine::ops::audio::compress::{CompressParams, Style};
     let p = CompressParams {
@@ -208,7 +208,7 @@ fn want_layout(name: &str) -> Vec<kura_engine::op::SeriesSlot> {
     }
 }
 
-/// `audio.eq` v2 の入力（gain まで描いた値）に、EQ の素朴な参照を当てた系列。
+/// `audio.eq` v2 の入力（gain まで描いた値）に、EQ の素朴な参照を適用した系列。
 fn want_eq_series(engine: &Engine, input: &Value, p: &EqParams) -> Vec<Vec<f32>> {
     let a = head(engine, input);
     kura_engine::testing::eq::reference_series(p, &a.read_planes(0, a.frames()).unwrap(), 8_000)
@@ -233,7 +233,7 @@ fn doc_with(op: &str, params: serde_json::Value, enabled: bool) -> Graph {
     doc_v(op, 1, params, enabled)
 }
 
-/// gain → 操作 `op` の版 `v` → gain の文書（操作のノードは 1 番目）。
+/// gain → 操作 `op` のバージョン `v` → gain の文書（操作のノードは 1 番目）。
 fn doc_v(op: &str, v: u16, params: serde_json::Value, enabled: bool) -> Graph {
     let mut g = Graph::new_single();
     g.push_linear("audio.gain", 1, json!({ "db": 6.0 }), 1)
@@ -258,7 +258,7 @@ fn fin(input: &Value) -> BTreeMap<InputId, FingerprintedInput> {
     )])
 }
 
-/// test.dyn の入力（先頭の gain まで描いた値）に参照を当てた系列。
+/// test.dyn の入力（先頭の gain まで描いた値）に参照を適用した系列。
 fn want_series(engine: &Engine, input: &Value, p: &DynParams) -> Vec<Vec<f32>> {
     let mut g = Graph::new_single();
     g.push_linear("audio.gain", 1, json!({ "db": 6.0 }), 1)
@@ -266,12 +266,12 @@ fn want_series(engine: &Engine, input: &Value, p: &DynParams) -> Vec<Vec<f32>> {
     want_series_after(engine, input, &g, p)
 }
 
-/// test.dyn の入力（文書 `head` を全体で描いた値）に参照を当てた系列。
+/// test.dyn の入力（文書 `head` を全体で描いた値）に参照を適用した系列。
 fn want_series_after(engine: &Engine, input: &Value, g: &Graph, p: &DynParams) -> Vec<Vec<f32>> {
     reference(p, &head_value(engine, input, g)).unwrap().1
 }
 
-/// `audio.limit` の入力（gain まで描いた値）に、リミッターの素朴な参照を当てた系列。
+/// `audio.limit` の入力（gain まで描いた値）に、リミッターの素朴な参照を適用した系列。
 fn want_limit_series(
     engine: &Engine,
     input: &Value,
@@ -313,7 +313,7 @@ fn head_value(
     a
 }
 
-/// 流れを集める。
+/// ストリームを集める。
 #[derive(Default)]
 struct Collect {
     info: Option<StreamInfo>,
@@ -388,7 +388,7 @@ fn series_with(
     Ok((sink, stats.area.presolved))
 }
 
-/// 窓の平面（チャンネル `from..` の `want.len()` 本）が `want` の同じ区間とビット一致することを確かめる。
+/// 窓の平面（チャンネル `from..` の `want.len()` 本）が `want` の同じ区間とビット一致することを確認する。
 fn check_planes(name: &str, sink: &Collect, from: usize, want: &[Vec<f32>]) {
     for (s, planes) in &sink.windows {
         for (ch, w) in want.iter().enumerate() {
@@ -411,7 +411,7 @@ fn check_planes(name: &str, sink: &Collect, from: usize, want: &[Vec<f32>]) {
     }
 }
 
-/// ノードの出力の仕事（ノード自身の表を含む）をすべて解く。
+/// ノードの出力の処理（ノード自身の表を含む）をすべて解く。
 fn solve(engine: &Engine, plan: &Plan, input: &Value, cache: &mut NodeCache, node: NodeId) {
     let m = engine
         .missing_port_solves(plan, &fin(input), cache, node, PortSide::Output)
@@ -566,8 +566,8 @@ fn series_keeps_the_upstream_tables() {
     let node = g.nodes[2].id;
     let plan = compile(&engine, &g, &input);
     // 512 MiB は窓の値も入る。3 MiB は全体の窓（1 つの窓が全体を覆い、上流のノードの値が全体の値としてキャッシュに入る。
-    // 1 つ約 1.6 MiB）の値で、窓を描く途中に表が追い出される（ノード自身の表はこの流れの表に入れてあるので核を作れる。
-    // 次の流れの前に呼び手が解き直す）。64 KiB は窓の値が入らない。区間だけの窓の値（部分の値）はキャッシュに入らない
+    // 1 つ約 1.6 MiB）の値で、窓を描く途中に表が追い出される（ノード自身の表はこのストリームの表に入れてあるのでカーネルを作れる。
+    // 次のストリームの前に呼び出し側が解き直す）。64 KiB は窓の値が入らない。区間だけの窓の値（部分の値）はキャッシュに入らない
     for limit in [512u64 << 20, 3 << 20, 64 << 10] {
         let mut cache = NodeCache::new(limit);
         solve(&engine, &plan, &input, &mut cache, node);
@@ -579,7 +579,7 @@ fn series_keeps_the_upstream_tables() {
             "上限 {limit}：解いた表がキャッシュにない"
         );
         for (what, spans) in spans_list() {
-            // 前の流れの窓の値で表が追い出されていれば、呼び手のとおり解き直してから流す
+            // 前のストリームの窓の値で表が追い出されていれば、呼び出し側のとおり解き直してから流す
             solve(&engine, &plan, &input, &mut cache, node);
             let before = (iir_solves(&iir.state()), solves(&p.state()));
             let (sink, presolved) =
@@ -690,7 +690,7 @@ fn series_estimates_count_the_node() {
         .estimate(&plan, &spec().series_area(node, area.clone()), None)
         .unwrap();
     assert!(est.peak >= port.peak, "{} < {}", est.peak, port.peak);
-    // ノードの出力がキャッシュにあっても、系列の見積もりはノードを描く分を数える
+    // ノードの出力がキャッシュにあっても、系列の見積もりはノードを描画に必要な量を数える
     let mut cache = NodeCache::new(512 << 20);
     let inputs = fin(&input);
     engine
@@ -897,7 +897,7 @@ fn series_extras_like_the_parts() {
                 }
             }
         }
-        // 見積もりは添える平面の分だけ大きい
+        // 見積もりは添える平面の範囲だけ大きい
         let area = Area::span(C / 2, 2 * C + 10);
         let spec = || EstimateSpec::new(2).all_inputs(&plan, Source::Held);
         let bare = engine

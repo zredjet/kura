@@ -18,7 +18,7 @@ const stack: HTMLElement[] = [];
 
 /**
  * いちばん上のシートか：中に開いているシートがなく、入れ子でないシートのうちあとに開いたもの。
- * 一緒に描いた入れ子のシートは、子の effect が先に動いて親より先に積まれるので、入れ子は DOM で見る。
+ * 一緒に描いた入れ子のシートは、子の effect が先に動いて親より先に登録されるので、入れ子は DOM で見る。
  */
 function isTop(dialog: HTMLElement): boolean {
   if (stack.some((other) => other !== dialog && dialog.contains(other))) {

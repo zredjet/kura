@@ -12,7 +12,7 @@ use super::super::view::shape_size;
 use super::super::{Editor, EditorError, State};
 use super::expr::{SELECTION_HISTORY_MAX, SelectionCombineMode, SelectionExpr, SelectionSummary};
 
-/// 確定済みマスク枝プレビューの公開 LRU 件数・バイト上限（段 6 サムネイル・覆い表示用。C2）。
+/// 確定済みマスクブランチプレビューの公開 LRU 件数・バイト上限（段 6 サムネイル・オーバーレイ表示用。C2）。
 pub(in crate::edit::editor) const PUBLISHED_MASK_LRU: usize = 16;
 pub(in crate::edit::editor) const PUBLISHED_MASK_MAX_BYTES: u64 = 32 * 1024 * 1024;
 
@@ -24,7 +24,7 @@ pub(in crate::edit::editor) struct PublishedSelection {
     pub(in crate::edit::editor) value: PartialValue,
 }
 
-/// `Editor::published` に置く公開済み確定マスク枝プレビュー（段 6 用）。
+/// `Editor::published` に置く公開済み確定マスクブランチプレビュー（段 6 用）。
 #[derive(Clone)]
 pub(in crate::edit::editor) struct PublishedMask {
     pub(in crate::edit::editor) key: String,
@@ -34,7 +34,7 @@ pub(in crate::edit::editor) struct PublishedMask {
     pub(in crate::edit::editor) value: PartialValue,
 }
 
-/// 統合 `⌘Z` / `⇧⌘Z` タイムラインの 1 手。
+/// 統合 `⌘Z` / `⇧⌘Z` タイムラインの 1 操作。
 #[derive(Debug, Clone)]
 pub(super) enum TimelineEntry {
     /// 選択範囲だけの変化（文書は不変）。`canvas` は当時の出力 0 寸法。
@@ -88,7 +88,7 @@ pub(in crate::edit::editor) struct SelectionState {
     pub(in crate::edit::editor) sam_session: Option<SamSelectionSession>,
     /// 選択範囲が紐づく出力 0 の等倍寸法（寸法変化の自動クリア判定用）。
     pub(super) canvas: Option<(u64, u64)>,
-    /// 選択範囲専用の軽量履歴（最大 `SELECTION_HISTORY_MAX = 32` 手）。
+    /// 選択範囲専用の軽量履歴（最大 `SELECTION_HISTORY_MAX = 32` 編集操作）。
     pub(super) undo_stack: VecDeque<Option<SelectionExpr>>,
     pub(super) redo_stack: Vec<Option<SelectionExpr>>,
     /// 統合 `⌘Z` / `⇧⌘Z` タイムライン。
@@ -284,7 +284,7 @@ pub(super) fn auto_clear_for_size_change(editor: &Editor, st: &mut State) {
     clear_active_and_published(editor, st);
     st.selection.undo_stack.clear();
     st.selection.redo_stack.clear();
-    // 旧寸法の純粋選択エントリが誤って新寸法へ復元されないよう掃除する（Apply エントリは旧版への Undo で寸法も戻るため残す）
+    // 旧寸法の純粋選択エントリが誤って新寸法へ復元されないよう掃除する（Apply エントリは旧バージョンへの Undo で寸法も戻るため残す）
     st.selection
         .timeline_undo
         .retain(|e| !matches!(e, TimelineEntry::Selection { .. }));
@@ -298,9 +298,9 @@ pub(super) fn auto_clear_for_size_change(editor: &Editor, st: &mut State) {
 pub(in crate::edit::editor) enum ImageSizeStatus {
     /// 音声・フレーム列・出力欠損など 1 枚画像ではない。
     NotSingleImage,
-    /// `Dim::Exact`、または `resolved_sizes` / 現行段 0 `st.view` で実寸が確定している。
+    /// `Dim::Exact`、または `resolved_sizes` / 現行レベル 0 `st.view` で実寸が確定している。
     Exact((u64, u64)),
-    /// `Dim::AtMost`（`image.trim_alpha` 等）で現在 `rev` の段 0 実寸がまだ未確定（値は上限寸法）。
+    /// `Dim::AtMost`（`image.trim_alpha` 等）で現在 `rev` のレベル 0 実寸がまだ未確定（値は上限寸法）。
     UnresolvedAtMost((u64, u64)),
 }
 

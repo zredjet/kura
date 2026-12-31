@@ -56,7 +56,7 @@ export default defineConfig({
     // CSS を実際に処理する（`?raw` 読込の styles.test.ts / ImageMlSubjectStage4.test.tsx や toHaveStyle のため）。
     // 両プロジェクトで css 設定をそろえ、Vitest 5 の sharedViteServer を有効に保つ。
     css: true,
-    // 別の作業の worktree（.claude/worktrees）のテストは拾わない
+    // 別の作業の worktree（.claude/worktrees）のテストは取得しない
     exclude: BASE_TEST_EXCLUDE,
     projects: [
       {

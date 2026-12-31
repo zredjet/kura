@@ -31,7 +31,7 @@ describe('ルールの行と検索の文字列', () => {
     expect(fromClause('再生:未')).toMatchObject({ field: 'played', op: 'never' });
   });
 
-  it('中身が空なら空の文字列', () => {
+  it('内容が空なら空の文字列', () => {
     expect(toClause(newRow('tags'))).toBe('');
     expect(toClause({ field: 'kind', op: 'has', value: [] })).toBe('');
     expect(toClause(newRow('folder'))).toBe('');
@@ -75,7 +75,7 @@ describe('ルールの行と検索の文字列', () => {
 
   it('種類の行は再生できる種類（画像・動画・音楽）だけで、並びは種類の表の順', () => {
     expect(toClause(newRow('kind'))).toBe('種類:画像,動画,音楽');
-    // 前の版で保存した並びも行に戻る
+    // 前のバージョンで保存した並びも行に戻る
     expect(fromClause('種類:画像,音楽,動画')).toEqual({
       field: 'kind',
       op: 'has',

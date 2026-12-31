@@ -43,7 +43,7 @@ function clampPopoverPos(anchor: DOMRect): { left: number; top: number } {
  * 分類付き「操作を追加」ポップオーバー（M19 段 7。docs/editing.md §19.7・§19.9）：
  * - 左列に分類、右列にその分類の操作一覧を表示する。
  * - 画像エディタでは調整・効果を先頭に並べ、挿入位置の画素形式に応じて `RGB へ` / `RGBA へ` の事前バッジを添える。
- * - 描画（`paint.actions`）はキャンバス道具で足すため一覧に出さない。
+ * - 描画（`paint.actions`）はキャンバスツールで足すため一覧に出さない。
  */
 export function AddOpPopover({
   opBadge,

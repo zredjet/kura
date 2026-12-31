@@ -1,6 +1,6 @@
 /* Ogg（最初の論理ストリームだけ）からパケットを取り出して、パケットのファイル（README の形式）にする。
    使い方: ogg2pkt in.ogg out.pkt
-   ほかのエンコーダ（調査の enc_aotuv_nofma・vorbis_rs など）の出力と照らすための道具。
+   ほかのエンコーダ（調査の enc_aotuv_nofma・vorbis_rs など）の出力と照合するためのツール。
    granulepos はページの最後のパケットにしか載らないので、それ以外のパケットは -1 になる
    （oracle_enc の出力と比べるときは pktcmp.py の granulepos の違いは無視してよい）。 */
 #include <stdio.h>

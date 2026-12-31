@@ -1,25 +1,25 @@
-//! 長い音声の流し解き（M17 段 3。docs/editing.md §18.3・§12.12）。
+//! 長い音声のストリーミング求解（M17 段 3。docs/editing.md §18.3・§12.12）。
 //!
-//! 状態を運ぶ操作（`audio.eq`）や正規化は、引数・上流が変わるたびに申告した解析（状態の表・ゲートの計り）を入力の全体に
+//! 状態を運ぶ操作（`audio.eq`）や正規化は、引数・上流が変わるたびに申告した解析（状態の表・ゲートの計測）を入力の全体に
 //! 流し直す。その推定時間（`Analysis::solve_ns_per_frame` の和）が [`SYNC_SOLVE_NS`] を超えるか、出力が 32 MiB を超える
-//! （`is_short` でない）ときは、手ごとに錠の中で解かず：
+//! （`is_short` でない）ときは、編集操作ごとにロックの中で解かず：
 //!
-//! - 流し解きは、頭の計画の要る結果の鍵の列で見分ける仕事（[`SolveRun`]。`PresolveJob`）にして、`work: true` の頼みの
-//!   区切り（`WORK_SLICE`）で進める（操作中でも進める）。同じ鍵の列を要る間は続け、違えば作り直す（最新の手だけ）。
-//! - 解き終えるまでは、最後に公開した rev の計画（[`Held`]。その計画の申告した解析の結果をキャッシュの外の解析として握る）
-//!   で頼まれた区間を描き、同じ古い rev で公開する（表示と試聴の先読みを途切れさせない）。波形の段・計りは進めない。
-//!   裏の仕事の頼みでは、握る計画の表示を先に描き、区切りの残りの時間で流し解きを進める（区間が替わったときの描き直しも
+//! - ストリーミング求解は、ヘッドの計画の要る結果のキーの列で見分ける処理（[`SolveRun`]。`PresolveJob`）にして、`work: true` の要求の
+//!   区切り（`WORK_SLICE`）で進める（操作中でも進める）。同じキーの列を要る間は続け、違えば作り直す（最新の編集操作だけ）。
+//! - 解き終えるまでは、最後に公開した rev の計画（[`Held`]。その計画の申告した解析の結果をキャッシュの外の解析として保持する）
+//!   で要求された区間を描き、同じ古い rev で公開する（表示と試聴の先読みを途切れさせない）。波形のレベル・計測は進めない。
+//!   バックグラウンドの要求では、保持用の計画の表示を先に描き、区切りの残りの時間でストリーミング求解を進める（区間が替わったときの描き直しも
 //!   区切りの締め切りの内に数える。M18 段 6）。
-//! - 解き終えたら今の計画で描いて新しい rev を公開し（前の表示からの `changed` で今の交差フェード）、握る計画を替える。
+//! - 解き終えたら今の計画で描いて新しい rev を公開し（前の表示からの `changed` で今の交差フェード）、保持用の計画を替える。
 //!
-//! 前に公開した表示がない（開いた直後）・握る計画の結果がそろっていない・流して解けない解析があるときは、今までどおり錠の
+//! 前に公開した表示がない（開いた直後）・保持用の計画の結果がそろっていない・ストリーミングで解けない解析があるときは、今までどおりロックの
 //! 中で解く。
 //!
-//! 重い核（M17 段 7。直線位相のイコライザ）：申告した解析はないが、描くこと自体が重い核（`Op::kernel_ns_per_frame`）の手は、
-//! 表示の範囲を描く推定（`Engine::kernel_render_ns`。キャッシュに当たるノードは数えない）が [`SYNC_SOLVE_NS`] を超え、握る
-//! 計画が使えるとき、**操作中（ドラッグの途中）の手の頼みだけ**握る計画で描く（[`Editor::kernel_gate`]。流し解きの間と同じ
-//! 応え：古い rev・`solving`）。手が止まった頼み（操作中でない）と裏の仕事の頼み（`work`。フロントは `solving` の間、止まって
-//! 150 ms で出す）は、今の計画を錠の中で描く。
+//! 重いカーネル（M17 段 7。直線位相のイコライザ）：申告した解析はないが、描くこと自体が重いカーネル（`Op::kernel_ns_per_frame`）の編集操作は、
+//! 表示の範囲を描く推定（`Engine::kernel_render_ns`。キャッシュにヒットするノードは数えない）が [`SYNC_SOLVE_NS`] を超え、保持する
+//! 計画が使えるとき、**操作中（ドラッグの途中）の編集操作の要求だけ**保持用の計画で描く（[`Editor::kernel_gate`]。ストリーミング求解の間と同じ
+//! 応答：古い rev・`solving`）。操作が止まった要求（操作中でない）とバックグラウンドの要求（`work`。フロントは `solving` の間、止まって
+//! 150 ms で出す）は、今の計画をロックの中で描く。
 
 use std::time::Instant;
 
@@ -36,37 +36,37 @@ use super::super::{Editor, State, settle};
 use super::is_short;
 use super::slice::{Limit, Pace, WorkProgress};
 
-/// 手ごとに錠の中で解く流し解きの推定時間の上限（ns）：NFR-11 のエンジンの中の 25 ms（段 2 の実測で決めた境。
-/// docs/editing.md §18.5 の「手ごとに正で描く境」）。
+/// 編集操作ごとにロックの中で解くストリーミング求解の推定時間の上限（ns）：NFR-11 のエンジンの中の 25 ms（段 2 の実測で決めた境。
+/// docs/editing.md §18.5 の「編集操作ごとに正で描く境」）。
 pub const SYNC_SOLVE_NS: f64 = 25_000_000.0;
 
-/// 1 回の step に渡すチャンクの数の上限（流れの窓 1 つ。区切りの中で何度か step する。区切りの前の確保の見積もりと同じ
+/// 1 回の step に渡すチャンクの数の上限（ストリームの窓 1 つ。区切りの中で何度か step する。区切りの前の確保の見積もりと同じ
 /// 大きさにする）。
 const MAX_STEP_CHUNKS: u64 = kura_engine::audio::stream::STREAM_CHUNKS as u64;
 
-/// 中止・予算の断りのほかの誤り（源の読み・上限など）が 1 つの仕事でこの回数になったら、仕事を捨てて錠の中で解く今までの道に
-/// 戻す（誤りを表示の失敗として知らせる。同じ鍵の列の間は戻さない）。
+/// 中止・予算の拒否のほかのエラー（ソースの読み・上限など）が 1 つの処理でこの回数になったら、処理を捨ててロックの中で解く今までの経路に
+/// 戻す（エラーを表示の失敗として通知する。同じキーの列の間は戻さない）。
 const MAX_SOLVE_ERRORS: u32 = 3;
 
-/// 最後に公開した rev の計画と、その計画の申告した解析の結果（キャッシュに外の解析として入れて握る）。
+/// 最後に公開した rev の計画と、その計画の申告した解析の結果（キャッシュに外の解析として入れて保持する）。
 pub(crate) struct Held {
     pub(crate) rev: u64,
     pub(crate) plan: Plan,
-    /// その rev の文書（表示の情報のノード・元の写しを作る）。
+    /// その rev の文書（表示の情報のノード・元への写像を作る）。
     pub(crate) doc: Snapshot,
     pub(crate) samples_id: String,
-    /// 握っている結果（鍵・結果・数える大きさ）。キャッシュを空にしたあとも入れ直せるように持つ。
+    /// 保持している結果（キー・結果・数える大きさ）。キャッシュを空にしたあとも入れ直せるように持つ。
     pub(crate) tables: Vec<(Fingerprint, kura_engine::analysis::AnyOutput, u64)>,
-    /// 計画の要る結果をすべて握れた（古い計画の道に使える）。
+    /// 計画の要る結果をすべて保持できた（古い計画の経路に使える）。
     pub(crate) complete: bool,
 }
 
-/// 裏で進める流し解き（頭の計画の要る結果の鍵の列で見分ける）。
+/// バックグラウンドで進めるストリーミング求解（ヘッドの計画の要る結果のキーの列で見分ける）。
 pub(crate) struct SolveRun {
     pub(crate) needed: Vec<Fingerprint>,
     pub(crate) job: PresolveJob,
     pub(crate) pace: Pace,
-    /// この仕事の誤りの数（誤りのあと、その仕事は最初から流し直すので、進んでも戻さない）。
+    /// この処理のエラーの数（エラーのあと、その処理は最初から流し直すので、進んでも戻さない）。
     pub(crate) errors: u32,
 }
 
@@ -84,9 +84,9 @@ impl SolveRun {
 
 /// 表示をどう描くか。
 pub(crate) enum Gate {
-    /// 今の計画で描く（要る結果がそろっている・境の内・握る計画がない）。
+    /// 今の計画で描く（要る結果がそろっている・境の内・保持用の計画がない）。
     Now,
-    /// 流し解きを裏で進め、握る計画で描く。
+    /// ストリーミング求解をバックグラウンドで進め、保持用の計画で描く。
     Background,
 }
 
@@ -96,12 +96,12 @@ pub(crate) enum Advanced {
     Done,
     /// 続きがある。
     Pending,
-    /// 誤りが続いた：仕事を捨てて、錠の中で解く今までの道で描く（誤りはそこで知らせる）。
+    /// エラーが続いた：処理を捨てて、ロックの中で解く今までの経路で描く（エラーはそこで通知する）。
     Failed,
 }
 
 impl Editor {
-    /// 表示を今の計画で描くか、流し解きを裏にして握る計画で描くか（モジュールの説明）。仕事を作り直す・捨てるのもここ。
+    /// 表示を今の計画で描くか、ストリーミング求解をバックグラウンドにして保持用の計画で描くか（モジュールの説明）。処理を作り直す・捨てるのもここ。
     pub(in crate::edit::editor) fn solve_gate(
         &self,
         st: &mut State,
@@ -113,7 +113,7 @@ impl Editor {
         {
             Ok(m) => m,
             Err(err) => {
-                // 誤りは今の計画の描画で知らせる
+                // エラーは今の計画の描画で通知する
                 tracing::debug!(%err, "要る解析を求められません");
                 self.drop_solve(st);
                 return Gate::Now;
@@ -130,7 +130,7 @@ impl Editor {
             .and_then(|a| a.held.as_ref())
             .is_some_and(|h| h.complete && h.rev != st.session.rev().0);
         let needed: Vec<Fingerprint> = missing.needed.iter().map(|(k, _)| *k).collect();
-        // 誤りが続いて捨てた鍵の列の間は、錠の中で解く道（誤りを知らせる）。列が変われば忘れる
+        // エラーが続いて捨てたキーの列の間は、ロックの中で解く経路（エラーを通知する）。列が変われば忘れる
         let failed = st.audio.as_mut().is_some_and(|a| {
             if a.solve_failed.as_ref().is_some_and(|f| *f != needed) {
                 a.solve_failed = None;
@@ -149,11 +149,11 @@ impl Editor {
                 needed: missing.needed.clone(),
                 ..missing
             });
-            // キャッシュにある上流の結果は仕事の中の表にも持つ（追い出されても入れ子に解き直さない）
+            // キャッシュにある上流の結果は処理の中の表にも持つ（追い出されても入れ子に解き直さない）
             job.seed(&missing.needed, &st.cache);
             let mut pace = Pace::default();
             if let Some(mut old) = a.solve.take() {
-                // 同じ鍵を流している途中なら引き継ぐ（下流の申告を足した手などで上流の作りかけを捨てない）
+                // 同じキーを流している途中なら引き継ぐ（下流の申告を足した編集操作などで上流の作りかけを捨てない）
                 if job.adopt(&mut old.job) {
                     pace = old.pace;
                 }
@@ -168,9 +168,9 @@ impl Editor {
         Gate::Background
     }
 
-    /// 重い核の門（モジュールの説明）：表示の範囲 `area` を今の計画で描く推定が [`SYNC_SOLVE_NS`] を超え、握る計画（結果が
-    /// そろい、今の rev でない）があれば true。操作中の手の頼みでだけ呼ぶ。見込めなければ false（今の計画で描いて誤りを
-    /// 知らせる）。
+    /// 重いカーネルのゲート（モジュールの説明）：表示の範囲 `area` を今の計画で描く推定が [`SYNC_SOLVE_NS`] を超え、保持用の計画（結果が
+    /// そろい、今の rev でない）があれば true。操作中の編集操作の要求でだけ呼ぶ。見込めなければ false（今の計画で描いてエラーを
+    /// 通知する）。
     pub(in crate::edit::editor) fn kernel_gate(&self, st: &State, area: &Area) -> bool {
         let usable = st
             .audio
@@ -185,22 +185,22 @@ impl Editor {
         }) {
             Ok(ns) => ns > SYNC_SOLVE_NS,
             Err(err) => {
-                tracing::debug!(%err, "核の重さを見込めません");
+                tracing::debug!(%err, "カーネルの重さを見込めません");
                 false
             }
         }
     }
 
-    /// 流し解きの仕事を捨てる。
+    /// ストリーミング求解の処理を捨てる。
     pub(in crate::edit::editor) fn drop_solve(&self, st: &mut State) {
         if let Some(a) = st.audio.as_mut() {
             a.solve = None;
         }
     }
 
-    /// 流し解きを 1 回の区切り（`limit`）だけ進める。中止は `Canceled`（呼び手が Superseded か Canceled に）。予算の断り・
-    /// 誤りは `progress.blocked`（次の区切りで続きから）。握る計画の表示が区切りを使い切っても、少なくとも 1 チャンク進める
-    /// （表示が重いときも流し解きが止まらない。M18 段 6）。
+    /// ストリーミング求解を 1 回の区切り（`limit`）だけ進める。中止は `Canceled`（呼び出し側が Superseded か Canceled に）。予算の拒否・
+    /// エラーは `progress.blocked`（次の区切りで続きから）。保持用の計画の表示が区切りを使い切っても、少なくとも 1 チャンク進める
+    /// （表示が重いときもストリーミング求解が止まらない。M18 段 6）。
     pub(in crate::edit::editor) fn advance_solve(
         &self,
         st: &mut State,
@@ -219,7 +219,7 @@ impl Editor {
         r
     }
 
-    /// 計画 `plan` の流し解きの仕事 `run` を区切り `limit` だけ進める（表示と試聴の計画で分け合う。M17 段 6）。`guarantee`
+    /// 計画 `plan` のストリーミング求解の処理 `run` を区切り `limit` だけ進める（表示と試聴の計画で分け合う。M17 段 6）。`guarantee`
     /// なら締め切りを過ぎていても最初の 1 歩は 1 チャンク（[`Limit::grant_halves`] の `floor`）。
     #[allow(clippy::too_many_arguments)]
     pub(in crate::edit::editor) fn advance_run(
@@ -237,11 +237,11 @@ impl Editor {
             if run.job.is_done() {
                 return Ok(Advanced::Done);
             }
-            // 仕事（解析 1 つ）の頭では見積もりを測り直す（鎖の段ごとに 1 チャンクの重さが違う。M18 段 6）
+            // 処理（解析 1 つ）の先頭では見積もりを再計測する（チェーンの段ごとに 1 チャンクの重さが違う。M18 段 6）
             if matches!(run.job.next_span(1), Some((_, (0, _)))) {
                 run.pace = Pace::default();
             }
-            // 今の仕事の残りで切る（区切りの前の確保の見積もりと、step が流す量を同じにする。仕事の境をまたがない）。残りの
+            // 今の処理の残りで切る（区切りの前の確保の見積もりと、step が流す量を同じにする。処理の境をまたがない）。残りの
             // 時間の半分ずつ刻む（1 チャンクの重さが信号で揺れても締め切りを大きく越えない。M18 段 6）
             let left = run.job.left_chunks();
             let n = limit.grant_halves(&run.pace, MAX_STEP_CHUNKS.min(left.max(1)), first);
@@ -260,14 +260,14 @@ impl Editor {
                 self.runtime
                     .admit_preview(plan, spec, &st.inputs, &mut st.cache, &mut st.lease)
             {
-                tracing::debug!(%err, "流し解きの区切りの確保が空いていないので、あとにします");
+                tracing::debug!(%err, "ストリーミング求解の区切りの確保が空いていないので、あとにします");
                 progress.blocked = true;
                 settle(st);
                 return Ok(Advanced::Pending);
             }
             let started = Instant::now();
             let (inputs, cache) = (&st.inputs, &mut st.cache);
-            // 流して読む読みは源の LRU に入れない（見えている区間のチャンクを追い出さない）
+            // ストリーミングで読む読みはソースの LRU に入れない（見えている区間のチャンクを追い出さない）
             let r = self
                 .runtime
                 .preview(|e| read_through(|| run.job.step(e, plan, inputs, cache, n, mon)));
@@ -284,10 +284,10 @@ impl Editor {
                 Err(err) => {
                     run.errors = run.errors.saturating_add(1);
                     if run.errors >= MAX_SOLVE_ERRORS {
-                        tracing::warn!(%err, "流し解きの誤りが続いたので、錠の中で解きます");
+                        tracing::warn!(%err, "ストリーミング求解のエラーが続いたので、ロックの中で解きます");
                         return Ok(Advanced::Failed);
                     }
-                    tracing::warn!(%err, "流し解きの区切りが失敗しました（次の区切りで続きから）");
+                    tracing::warn!(%err, "ストリーミング求解の区切りが失敗しました（次の区切りで続きから）");
                     progress.blocked = true;
                     return Ok(Advanced::Pending);
                 }
@@ -295,8 +295,8 @@ impl Editor {
         }
     }
 
-    /// 今の rev（`rev`、出力の指紋 `samples_id`）を公開したあと、その計画の申告した解析の結果を握る（外の解析としてキャッシュに
-    /// 入れる。前に握っていたもののうち要らなくなったものは外す）。
+    /// 今の rev（`rev`、出力の指紋 `samples_id`）を公開したあと、その計画の申告した解析の結果を保持する（外の解析としてキャッシュに
+    /// 入れる。前に保持していたもののうち要らなくなったものは外す）。
     pub(in crate::edit::editor) fn hold_published(
         &self,
         st: &mut State,
@@ -309,7 +309,7 @@ impl Editor {
         {
             Ok(m) => m.needed,
             Err(err) => {
-                tracing::debug!(%err, "握る解析を求められません");
+                tracing::debug!(%err, "保持する解析を求められません");
                 Vec::new()
             }
         };
@@ -327,7 +327,7 @@ impl Editor {
         let old = st.audio.as_mut().and_then(|a| a.held.take());
         if let Some(old) = old {
             for (k, _, _) in old.tables {
-                // 試聴の計画が握っているもの（M17 段 6）は外さない
+                // 試聴の計画が保持しているもの（M17 段 6）は外さない
                 let auditioned = st
                     .audio
                     .as_ref()
@@ -353,8 +353,8 @@ impl Editor {
         settle(st);
     }
 
-    /// 仕事が解いた結果を、キャッシュから消えていれば外の解析として入れ直す（解き終えた区切りで今の計画を描く前。保存の駐車の
-    /// `clear`・追い出しのあとでも錠の中で解き直さない。続く公開で握る結果に替わる）。
+    /// 処理が解いた結果を、キャッシュから消えていれば外の解析として入れ直す（解き終えた区切りで今の計画を描く前。保存の待機の
+    /// `clear`・追い出しのあとでもロックの中で解き直さない。続く公開で保持する結果に替わる）。
     pub(in crate::edit::editor) fn restore_solved(&self, st: &mut State) {
         let solved: Vec<_> = st
             .audio
@@ -365,7 +365,7 @@ impl Editor {
         restore_finished(st, solved);
     }
 
-    /// 誤りが続いた仕事を捨て、その鍵の列を覚える（列が変わるまで錠の中で解く道で描く）。
+    /// エラーが続いた処理を捨て、そのキーの列を保持する（列が変わるまでロックの中で解く経路で描く）。
     pub(in crate::edit::editor) fn fail_solve(&self, st: &mut State) {
         if let Some(a) = st.audio.as_mut()
             && let Some(run) = a.solve.take()
@@ -374,7 +374,7 @@ impl Editor {
         }
     }
 
-    /// キャッシュを空にしたあと（保存の駐車）、握っている結果を入れ直す。
+    /// キャッシュを空にしたあと（保存の待機）、保持している結果を入れ直す。
     pub(in crate::edit::editor) fn rehold(&self, st: &mut State) {
         let tables: Vec<_> = st
             .audio
@@ -388,7 +388,7 @@ impl Editor {
     }
 }
 
-/// 仕事が解いた結果のうちキャッシュにないものを、外の解析として入れ直す（表示と試聴の流し解きで分け合う）。
+/// 処理が解いた結果のうちキャッシュにないものを、外の解析として入れ直す（表示と試聴のストリーミング求解で分け合う）。
 pub(in crate::edit::editor) fn restore_finished(
     st: &mut State,
     solved: Vec<kura_engine::render::presolve::Solved>,
@@ -400,8 +400,8 @@ pub(in crate::edit::editor) fn restore_finished(
     }
 }
 
-/// 古い計画の道でハンドルの手を断るか：握る計画で描いた表示を出している間（`stale`）、その表示の計画の時間の写しの列が、
-/// ハンドルを写す列（頭の計画。切り詰めは対象を外したもの）と違えば断る（利用者が見ている出力の座標を、頭の写しで引数に
+/// 古い計画の経路でハンドルの編集操作を拒否するか：保持用の計画で描いた表示を出している間（`stale`）、その表示の計画の時間の写像の列が、
+/// ハンドルを写像する列（ヘッドの計画。切り詰めは対象を外したもの）と違えば拒否する（利用者が見ている出力の座標を、ヘッドの写像で引数に
 /// 戻すと違う位置になる）。
 pub(in crate::edit::editor) fn handle_blocked(
     st: &State,

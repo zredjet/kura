@@ -4,7 +4,7 @@
 //! - `Indexed8` 入力では `tolerance == 0` のみ許可し、非ゼロは推論で `BadParams` 拒否する。
 //! - 起点が画像外のときは空マスク（全タイル `Tile::Zero`・ヒープ 0 B）。
 //! - `REGION = false`・`Reach::Global` 固定。`contiguous == true` は `Preview::FullOnly`、`false` は `Preview::Scaled`
-//!   （等倍で画像内の起点は段の `[0, lw-1] × [0, lh-1]` へクランプ、等倍で画像外の起点は段でも画像外座標を維持）。
+//!   （等倍で画像内の起点はレベルの `[0, lw-1] × [0, lh-1]` へクランプ、等倍で画像外の起点はレベルでも画像外座標を維持）。
 
 use std::sync::Arc;
 
@@ -310,7 +310,7 @@ impl Op for MaskWand {
                         y: scaled.y.clamp(0, lh_max.saturating_sub(1) as i64),
                     }
                 } else {
-                    // 等倍で画像外だった軸は、縮小後の段でも必ず画像外（< 0 または >= lw/lh）に保つ
+                    // 等倍で画像外だった軸は、縮小後のレベルでも必ず画像外（< 0 または >= lw/lh）に保つ
                     let map_oob = |orig: i64, sc: i64, f_bound: u64, l_bound: u64| -> i64 {
                         if orig < 0 {
                             sc.min(-1)

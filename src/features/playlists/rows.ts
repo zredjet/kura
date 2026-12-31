@@ -1,10 +1,10 @@
 import type { PlaylistContentsDto } from '../../ipc/playlists';
 
-/** 一覧の行（ファイル単位：見出しとアイテム、ユニット単位：エントリと、開いたエントリの中身）。 */
+/** 一覧の行（ファイル単位：見出しとアイテム、ユニット単位：エントリと、開いたエントリの内容）。 */
 export type ListRow =
   /** 「鎌倉（フォルダ）から · 24 件」（ファイル単位で unit / folder エントリを展開した前）。 */
   | { kind: 'header'; entry: number }
-  /** アイテム 1 件（ファイル単位の行、ユニット単位で開いたエントリの中身）。 */
+  /** アイテム 1 件（ファイル単位の行、ユニット単位で開いたエントリの内容）。 */
   | { kind: 'item'; entry: number; itemId: number; indent: boolean }
   /** エントリ 1 行（ユニット単位）。 */
   | { kind: 'entry'; entry: number };
@@ -48,7 +48,7 @@ export function enterRow(
   return rows.find(isSelected);
 }
 
-/** 行の高さ（design.md §3.1：ユニット行 60px、展開した中身 44px、見出し 28px、ファイルの行 52px）。 */
+/** 行の高さ（design.md §3.1：ユニット行 60px、展開した内容 44px、見出し 28px、ファイルの行 52px）。 */
 export function rowHeight(row: ListRow | undefined, granularity: 'file' | 'unit'): number {
   if (!row) {
     return 0;
@@ -63,7 +63,7 @@ export function rowHeight(row: ListRow | undefined, granularity: 'file' | 'unit'
   }
 }
 
-/** 中身から行を作る。`entry` は `contents.rows` の添字。 */
+/** 内容から行を作る。`entry` は `contents.rows` の添字。 */
 export function listRows(
   contents: Pick<PlaylistContentsDto, 'rows' | 'flatItemIds'>,
   granularity: 'file' | 'unit',

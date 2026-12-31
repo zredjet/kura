@@ -224,7 +224,7 @@ fn attach_undo_redo_draft_reopen_and_recipe_rejection() {
     assert_eq!(ext, "cube");
 
     // 2) 閉じて下書きから再開すると、下書きが新しい基準頭として復元され ephemeral .cube 追跡も引き継がれる
-    // （`open(from_draft: true)` では下書きの頭が rev 0 になるため `can_undo` は false）
+    // （`open(from_draft: true)` では下書きのヘッドが rev 0 になるため `can_undo` は false）
     env.engine.close_editor();
     let reopened = env.open(item_id, true);
     let session2 = reopened.session.clone();
@@ -602,7 +602,7 @@ fn h2_reused_cube_is_tracked_and_stale_lut_reaped_on_branch_replace() {
     env.engine.close_editor();
     assert_consistent(&env.lib);
 
-    // 未保存の LUT C → Undo → LUT B で Redo 枝から外れた LUT C が fixed_pool / blobs から即座に解放される
+    // 未保存の LUT C → Undo → LUT B で Redo ブランチから外れた LUT C が fixed_pool / blobs から即座に解放される
     // （`hash_a` は上で Item B が保存済みのため DB 台帳に残存するのが正しい）
     let cube_c_text = "TITLE \"Fresh C\"\nLUT_3D_SIZE 2\n\
 0 0 0\n0.7 0 0\n0 0.7 0\n0.7 0.7 0\n0 0 0.7\n0.7 0 0.7\n0 0.7 0.7\n0.7 0.7 0.7\n";
@@ -720,7 +720,7 @@ fn h6_masked_lut_supports_remove_node_mask() {
         &Viewport::whole(),
     )
     .unwrap();
-    // RemoveNodeMask が adjust.lut_3d（2 入力：prev + Fixed Input）を拒否せず背骨へ昇格させる
+    // RemoveNodeMask が adjust.lut_3d（2 入力：prev + Fixed Input）を拒否せずメインチェーンへ昇格させる
     let out = step(
         &env.env(),
         &session,

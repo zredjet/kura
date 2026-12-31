@@ -240,7 +240,7 @@ describe('appMenuItems', () => {
     // 押したあと（自分で反転する）は変わっていなくても合わせ直す
     sync(true);
     expect(checked.spectrum).toHaveBeenCalledTimes(2);
-    // スペクトログラムは時間の窓があるので、全体・拡大・縮小を押せる（M17 段 8）
+    // スペクトログラムは時間の表示範囲があるので、全体・拡大・縮小を押せる（M17 段 8）
     face = 'spectrogram';
     sync(false);
     expect(checked.spectrogram).toHaveBeenLastCalledWith(true);
@@ -248,7 +248,7 @@ describe('appMenuItems', () => {
     expect(enabled).toHaveBeenLastCalledWith(true);
   });
 
-  it('表示メニューは、Submenu を渡せばそれを置き、渡さなければライブラリの中身', () => {
+  it('表示メニューは、Submenu を渡せばそれを置き、渡さなければライブラリの内容', () => {
     const run = vi.fn();
     const view = viewItemOptions(run, STATE, 'test');
     const library = libraryViewItems(run, view) as Item[];
@@ -296,7 +296,7 @@ describe('appMenuItems', () => {
     expect(run).toHaveBeenCalledWith({ kind: 'key', spec: { key: 'l', code: 'KeyL' } });
   });
 
-  it('項目の「ドット絵として表示 ▸」は評価の次にあり、自動・はい・いいえのチェック項目で、押すとその選択肢を当てる（M11）', () => {
+  it('項目の「ドット絵として表示 ▸」は評価の次にあり、自動・はい・いいえのチェック項目で、押すとその選択肢を適用する（M11）', () => {
     const run = vi.fn();
     const menu = submenu(ja.appMenu.items, run).items as Item[];
     const at = menu.findIndex((i) => 'text' in i && i.text === ja.mediaView.pixelArt);
@@ -332,7 +332,7 @@ describe('appMenuItems', () => {
     expect(settings.accelerator).toBe('CmdOrCtrl+,');
     settings.action?.('');
     expect(run).toHaveBeenCalledWith({ kind: 'command', id: 'settings' });
-    // M11 の確かめ F1：初回の画面で押すと、見えないまま開いた印が残り、次に開いたライブラリでいきなり出ていた
+    // M11 の確認 F1：初回の画面で押すと、見えないまま開いたフラグが残り、次に開いたライブラリでいきなり出ていた
     useSettingsStore.setState({ open: false });
     useLibraryStore.setState({ status: 'none' });
     runMenuAction({ kind: 'command', id: 'settings' });
@@ -343,7 +343,7 @@ describe('appMenuItems', () => {
     useSettingsStore.setState({ open: false });
   });
 
-  it('「ドット絵として表示 ▸」の選択肢は、一覧で選んでいる画像に当てる', () => {
+  it('「ドット絵として表示 ▸」の選択肢は、一覧で選んでいる画像に適用する', () => {
     runMenuAction({ kind: 'pixelArt', choice: 'auto' });
     expect(applyPixelArtToSelection).toHaveBeenCalledWith('auto');
   });
@@ -526,7 +526,7 @@ describe('replayKey', () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]).toMatchObject({ key: 's', code: 'KeyS', metaKey: true, altKey: true });
     expect(seen[0]?.target).toBe(button);
-    // メニューが送ったキーの印（エディタの押している間だけの道具は、このキーでは替えない）
+    // メニューが送ったキーのフラグ（エディタの押している間だけのツールは、このキーでは替えない）
     expect(isReplayed(seen[0] as KeyboardEvent)).toBe(true);
   });
 });

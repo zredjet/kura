@@ -3,8 +3,8 @@
 //!
 //! - **100% 純整数 `Numeric::Exact`（全環境 `*` 1 ビット完全一致）**：浮動小数・超越関数・`blur_core.rs` を
 //!   一切用いず、整数演算と `u64::isqrt` / `u128::isqrt` のみで実装する。
-//! - **専用 1ch `u16` 分離ぼかし核（`EdgePad::{Zero, Full}`）**：`blur == 1` は凍結 7 タップ整数ガウス重み
-//!   `[26152, 15862, 3539, 291]`（和 `65536`）、`blur >= 2` は純整数 W3C 箱幅 3 パス `BoxRing` 流し処理。
+//! - **専用 1ch `u16` 分離ぼかしカーネル（`EdgePad::{Zero, Full}`）**：`blur == 1` は凍結 7 タップ整数ガウス重み
+//!   `[26152, 15862, 3539, 291]`（和 `65536`）、`blur >= 2` は純整数 W3C ボックス幅 3 パス `BoxRing` 流し処理。
 //! - **有界窓 2 パス Meijster 真円 EDT＋Gustavson `edtaa3` 3×3 サブピクセル境界オフセット（純整数 `Q8`・2 層分離）**：
 //!   主輪郭パス（外側シード `a > 0 && max_3 >= 32768`・内側シード `a < 32768 || (a < 65535 && min_3 < 32768)`、
 //!   Gustavson `edge_df_q8`）と孤立半透明コアパス（`0 < a < 32768 && a == max_3` 存在時のみ実行、内側シード `a == 0`）を
@@ -187,7 +187,7 @@ pub struct LayerEffectsParams {
     pub outer_glow: Option<OuterGlowEffect>,
     /// 内側光彩（省略・`null` で無効）。
     pub inner_glow: Option<InnerGlowEffect>,
-    /// プレビュー縮小段でのパディング丸め整合用隠し引数 `[left, top, right, bottom]`。
+    /// プレビュー縮小レベルでのパディング丸め整合用隠し引数 `[left, top, right, bottom]`。
     pub preview_pad: Option<[u32; 4]>,
 }
 
@@ -434,7 +434,7 @@ enum BlurPlan1Ch {
     None,
     /// `blur == 1`：凍結 7 タップ対称整数ガウス（支持半径 `3`）。
     Gauss1,
-    /// `blur >= 2`：純整数 W3C 3 パス箱ぼかし。
+    /// `blur >= 2`：純整数 W3C 3 パスボックスぼかし。
     Box3 {
         /// 各パスの窓幅 `w = l + r + 1`（偶数 `d` は `[d, d, d + 1]`、奇数 `d` は `[d, d, d]`）。
         widths: [u32; 3],
@@ -654,7 +654,7 @@ fn try_vec_filled<T: Copy>(len: usize, val: T) -> Result<Vec<T>, EngineError> {
     Ok(v)
 }
 
-// ── 専用純整数 1ch `u16` 分離ぼかし核（EdgePad::{Zero, Full}） ────────────────
+// ── 専用純整数 1ch `u16` 分離ぼかしカーネル（EdgePad::{Zero, Full}） ────────────────
 
 /// 厳密商 `(x + w/2) / w` 用の乗算逆数（`x * (w - 1) < 2^64` で 1 ビット完全一致）。
 #[inline]
@@ -662,7 +662,7 @@ fn div_recip(width: u64) -> u128 {
     (1u128 << 64).div_ceil(u128::from(width))
 }
 
-/// 1 パス分の 1ch 水平箱ぼかし（`src` 長 `in_n` → `dst` 長 `in_n - (width - 1)`）。
+/// 1 パス分の 1ch 水平ボックスぼかし（`src` 長 `in_n` → `dst` 長 `in_n - (width - 1)`）。
 #[inline]
 fn box_pass_1d_1ch(src: &[u32], dst: &mut [u32], in_n: usize, width: usize) {
     let out_n = in_n - (width - 1);
@@ -679,7 +679,7 @@ fn box_pass_1d_1ch(src: &[u32], dst: &mut [u32], in_n: usize, width: usize) {
     }
 }
 
-/// 1 パス分の 1ch 縦方向スライディング箱ぼかしリング。
+/// 1 パス分の 1ch 縦方向スライディングボックスぼかしリング。
 struct BoxRing1Ch {
     width: usize,
     stride: usize,
@@ -2534,7 +2534,7 @@ impl OpParams for LayerEffectsParams {
 /// レイヤー効果（境界線・ドロップシャドウ・外側光彩・内側光彩）`layer.effects` v1 操作。
 pub struct LayerEffects;
 
-/// 縮小段 `level` 用の `u32` 偶数丸め除算（`layer.blend::scale_point` と一貫丸め）。
+/// 縮小レベル `level` 用の `u32` 偶数丸め除算（`layer.blend::scale_point` と一貫丸め）。
 #[inline]
 fn scale_u32_even(v: u32, level: u8) -> u32 {
     let d = 1i128 << u32::from(level.min(62));
@@ -3269,7 +3269,7 @@ mod tests {
         }
     }
 
-    /// 1ch ぼかし核が `0`・`65535` 定数平面を厳密保存し、かつ `BoxRing1Ch` 流し処理が
+    /// 1ch ぼかしカーネルが `0`・`65535` 定数平面を厳密保存し、かつ `BoxRing1Ch` 流し処理が
     /// 単純 2D 参照実装と 1 ビット完全一致することを検証する。
     #[test]
     fn blur_1ch_preserves_constants_and_matches_naive_2d() {

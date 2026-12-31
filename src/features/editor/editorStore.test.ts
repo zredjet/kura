@@ -344,16 +344,16 @@ describe('開く・閉じる', () => {
   });
 });
 
-describe('手', () => {
+describe('編集操作', () => {
   beforeEach(async () => {
     vi.mocked(openEdit).mockResolvedValue(opened('aa01'));
     await openEditor(item());
-    // 開いたあとの頼み直しを流してから
+    // 開いたあとの再要求を流してから
     await flush();
     vi.mocked(viewEdit).mockClear();
   });
 
-  it('⌘Z・⇧⌘Z は画像エディタでは unifiedUndo・unifiedRedo の手を送る（出している要求があれば、まとめて次に送る）', async () => {
+  it('⌘Z・⇧⌘Z は画像エディタでは unifiedUndo・unifiedRedo の編集操作を送る（出している要求があれば、まとめて次に送る）', async () => {
     editorUndo();
     editorRedo();
     editorUndo();
@@ -370,7 +370,7 @@ describe('手', () => {
     );
   });
 
-  it('筆は離したら paint の 1 手で送り、色を最近の色に入れる', async () => {
+  it('ブラシは離したら paint の 1 操作で送り、色を最近の色に入れる', async () => {
     expect(strokeStart([1, 1], false)).toBe(true);
     expect(useImageStore.getState().drawing).toBe(true);
     editorController()?.extendStroke([[4, 1]]);
@@ -418,7 +418,7 @@ describe('手', () => {
     expect(sampleEdit).toHaveBeenCalledOnce();
   });
 
-  it('断られた手は知らせ、描けなかった表示は失敗として出す（手は当たっている）', async () => {
+  it('拒否された編集操作は通知、描けなかった表示は失敗として出す（編集操作は適用されている）', async () => {
     vi.mocked(stepEdit).mockResolvedValueOnce(
       result({
         status: status({ rev: 2, canUndo: true }),
@@ -534,7 +534,7 @@ describe('右パネル', () => {
     expect(useEditorStore.getState().selected).toBe(5);
   });
 
-  it('断られた手の指摘を持ち、次に手を送るまで残す', async () => {
+  it('拒否された編集操作の指摘を持ち、次に編集操作を送るまで残す', async () => {
     await openWith([crop(1)]);
     const issue = {
       node: 1,
@@ -560,7 +560,7 @@ describe('右パネル', () => {
     expect(useEditorStore.getState().issues).toEqual([]);
   });
 
-  it('保存していない変更：保存のジョブが今の頭を保存している途中なら含めない', () => {
+  it('保存していない変更：保存のジョブが今のヘッドを保存している途中なら含めない', () => {
     const st = status({ dirty: true, head: 4 });
     const save = {
       job: 9,
@@ -578,7 +578,7 @@ describe('右パネル', () => {
     expect(hasUnsavedChanges({ status: { ...st, head: 5 }, save })).toBe(true);
     expect(hasUnsavedChanges({ status: st, save: { ...save, state: 'failed' } })).toBe(true);
     expect(hasUnsavedChanges({ status: status({ dirty: false }), save: null })).toBe(false);
-    // 応えの来ていない文書の手（送った・ためた手）も未保存に数える
+    // 応答の来ていない文書の編集操作（送った・ためた編集操作）も未保存に数える
     expect(
       hasUnsavedChanges({ status: status({ dirty: false }), save: null, pendingSteps: true }),
     ).toBe(true);
@@ -627,7 +627,7 @@ describe('切り抜き', () => {
     log: null,
   };
 
-  it('切り抜きがなければ今の出力の全体の枠。↵ で末尾に切り抜きを足し、道具を戻す', async () => {
+  it('切り抜きがなければ今の出力の全体の枠。↵ で末尾に切り抜きを足し、ツールを戻す', async () => {
     vi.mocked(openEdit).mockResolvedValue(opened('aa01'));
     await openEditor(item());
     await flush();
@@ -710,14 +710,14 @@ describe('切り抜き', () => {
     ]);
   });
 
-  it('esc・ほかの道具・ほかの手で切り抜きをやめる（仮の値を捨てる）', async () => {
+  it('esc・ほかのツール・ほかの編集操作で切り抜きをやめる（仮の値を捨てる）', async () => {
     vi.mocked(openEdit).mockResolvedValue(
       opened('aa01', { doc: { base: null, order: [4], nodes: [cropNode], outputs: null } }),
     );
     await openEditor(item());
     await flush();
     vi.mocked(stepEdit).mockClear();
-    // 手の結果は文書を変えない（差分なし）
+    // 編集操作の結果は文書を変えない（差分なし）
     vi.mocked(stepEdit).mockImplementation(async () =>
       result({
         doc: { base: 1, order: [4], nodes: [], outputs: null },
@@ -797,7 +797,7 @@ describe('文書の差分', () => {
   });
 });
 
-describe('応えの来ていない手と、結果が確定した手の番号', () => {
+describe('応答の来ていない編集操作と、結果が確定した編集操作の番号', () => {
   beforeEach(async () => {
     vi.mocked(openEdit).mockResolvedValue(opened('aa01'));
     await openEditor(item());
@@ -805,7 +805,7 @@ describe('応えの来ていない手と、結果が確定した手の番号', (
     vi.mocked(stepEdit).mockClear();
   });
 
-  it('送った・ためた文書の手があれば pendingSteps（未保存に数える）、結果が届けば外す', async () => {
+  it('送った・ためた文書の編集操作があれば pendingSteps（未保存に数える）、結果が届けば外す', async () => {
     let answer: ((r: EditStepResultDto) => void) | null = null;
     vi.mocked(stepEdit).mockImplementationOnce(
       () =>
@@ -816,7 +816,7 @@ describe('応えの来ていない手と、結果が確定した手の番号', (
     expect(useEditorStore.getState().pendingSteps).toBe(false);
     expect(sendParam(1, 'rect', { kind: 'nudge', value: { x: 0, y: 0, w: 9, h: 9 } })).toBe(1);
     expect(useEditorStore.getState().pendingSteps).toBe(true);
-    // まとめを閉じる手は文書を変えないが、前の手の応えがまだ
+    // まとめを閉じる編集操作は文書を変えないが、前の編集操作の応答がまだ
     expect(sendParam(1, 'rect', { kind: 'seal' })).toBe(2);
     expect(hasUnsavedChanges(useEditorStore.getState())).toBe(true);
     answer!(result({ status: status({ rev: 2, dirty: true }) }));
@@ -826,7 +826,7 @@ describe('応えの来ていない手と、結果が確定した手の番号', (
     expect(useEditorStore.getState().acked).toBe(2);
   });
 
-  it('断られた・仮でない結果で acked を進め、仮の結果（preview）では進めない', async () => {
+  it('拒否された・仮でない結果で acked を進め、仮の結果（preview）では進めない', async () => {
     vi.mocked(stepEdit).mockResolvedValueOnce(
       result({ status: status({ rev: 2, provisional: true }) }),
     );
@@ -851,7 +851,7 @@ describe('応えの来ていない手と、結果が確定した手の番号', (
 });
 
 describe('パレットの番号・スポイトの順番', () => {
-  it('パレットの番号は開くたびに捨て、パレットの画像はこの画像で番号を拾うまで描かない', async () => {
+  it('パレットの番号は開くたびに捨て、パレットの画像はこの画像で番号を取得するまで描かない', async () => {
     useToolStore.setState({ color: { rgba: [255, 0, 0, 255], index: 200 } });
     vi.mocked(openEdit).mockResolvedValue(opened('aa01'));
     await openEditor(item());
@@ -863,7 +863,7 @@ describe('パレットの番号・スポイトの順番', () => {
     fillAt([1, 1]);
     expect(stepEdit).not.toHaveBeenCalled();
     expect(useNoticeStore.getState().message).toBe(ja.editor.indexedPick);
-    // 拾った番号で描く
+    // 取得した番号で描く
     vi.mocked(sampleEdit).mockResolvedValue({ rgba: [0, 0, 255, 255], index: 3 });
     await sampleAt([2, 2]);
     fillAt([1, 1]);
@@ -871,7 +871,7 @@ describe('パレットの番号・スポイトの順番', () => {
     expect(steps?.[0]).toMatchObject({ type: 'paint', actions: [{ color: { index: 3 } }] });
   });
 
-  it('スポイトの応えが入れ替わっても、最後にクリックした画素の色にする', async () => {
+  it('スポイトの応答が入れ替わっても、最後にクリックした画素の色にする', async () => {
     vi.mocked(openEdit).mockResolvedValue(opened('aa01'));
     await openEditor(item());
     await flush();
@@ -912,7 +912,7 @@ describe('切り抜きの枠の基準', () => {
     log: null,
   });
 
-  it('後ろに有効な幾何の操作がある切り抜きは、枠を出さずに選んで引数パネルで直す（手を送らない）', async () => {
+  it('後ろに有効な幾何の操作がある切り抜きは、枠を出さずに選んで引数パネルで直す（編集操作を送らない）', async () => {
     vi.mocked(openEdit).mockResolvedValue(
       opened('aa01', {
         doc: { base: null, order: [4, 5], nodes: [cropNode, resizeNode()], outputs: null },
@@ -996,7 +996,7 @@ describe('切り抜きの枠の基準', () => {
 });
 
 describe('自動補正と表示用ヒストグラム（M19 段 5）', () => {
-  it('autoAdjustNode は RequestQueue（edit_step）を通る文書の手として送られる', async () => {
+  it('autoAdjustNode は RequestQueue（edit_step）を通る文書の編集操作として送られる', async () => {
     expect(isDocStep({ type: 'autoAdjust', node: 5 })).toBe(true);
     vi.mocked(openEdit).mockResolvedValue(opened('aa01'));
     vi.mocked(stepEdit).mockResolvedValue(
@@ -1377,7 +1377,7 @@ describe('自動補正と表示用ヒストグラム（M19 段 5）', () => {
   });
 });
 
-describe('選択範囲の直列化・適用手・統合履歴同期（M21 段 5）', () => {
+describe('選択範囲の直列化・適用の編集操作・統合履歴同期（M21 段 5）', () => {
   const activeSel = (over: Partial<EditSelectionDto> = {}): EditSelectionDto => ({
     active: true,
     provisional: false,
@@ -1408,7 +1408,7 @@ describe('選択範囲の直列化・適用手・統合履歴同期（M21 段 5�
     vi.mocked(selectionOpEdit).mockClear();
   });
 
-  it('確定 edit_selection_op の完了前に送った edit_step（unifiedUndo / 適用手）は追い越さず FIFO 直列化される', async () => {
+  it('確定 edit_selection_op の完了前に送った edit_step（unifiedUndo / 適用の編集操作）は追い越さず FIFO 直列化される', async () => {
     const order: string[] = [];
     let resolveSel!: (v: EditSelectionResultDto) => void;
     vi.mocked(selectionOpEdit).mockImplementationOnce(
@@ -1526,7 +1526,7 @@ describe('選択範囲の直列化・適用手・統合履歴同期（M21 段 5�
     expect(useImageStore.getState().selection?.active).toBe(false);
   });
 
-  it('R2-M1：in-flight viewEdit 中に積まれた preview: true が viewEdit 完了時の applySelection で無言破棄されずに実行される', async () => {
+  it('R2-M1：in-flight viewEdit 中に投入された preview: true が viewEdit 完了時の applySelection で無言破棄されずに実行される', async () => {
     let resolveView!: (v: EditStepResultDto) => void;
     vi.mocked(viewEdit).mockImplementationOnce(
       () =>
@@ -1539,12 +1539,12 @@ describe('選択範囲の直列化・適用手・統合履歴同期（M21 段 5�
       selection: activeSel({ gen: 11, provisional: true }),
     });
 
-    // viewEdit（supersedePreview: false）が進行中に preview: true を積む
+    // viewEdit（supersedePreview: false）が進行中に preview: true を投入する
     refreshEditorView();
     const previewPromise = previewSelectionRefine(0, 6, false);
     expect(selectionOpEdit).not.toHaveBeenCalled();
 
-    // 先行 viewEdit 完了後、積まれていた preview: true が捨てられずに実行・反映される
+    // 先行 viewEdit 完了後、投入されていた preview: true が捨てられずに実行・反映される
     resolveView(result({ selection: activeSel({ gen: 10, provisional: false }) }));
     const res = await previewPromise;
     expect(selectionOpEdit).toHaveBeenCalledTimes(1);
@@ -1572,7 +1572,7 @@ describe('選択範囲の直列化・適用手・統合履歴同期（M21 段 5�
         return { type: 'shown', selection: activeSel({ gen: 22, provisional: true }) };
       });
 
-    // A が in-flight の間に Preview #1 → Commit B → Preview #2 を順に積む
+    // A が in-flight の間に Preview #1 → Commit B → Preview #2 を順に投入する
     const callA = commitSelectionRect({ x: 0, y: 0, w: 512, h: 512 }, 'replace');
     const preview1 = previewSelectionRefine(0, 4, false);
     const commitB = cancelSelectionRefine();
@@ -1715,7 +1715,7 @@ describe('選択範囲の直列化・適用手・統合履歴同期（M21 段 5�
     expect(useImageStore.getState().selection?.gen).toBe(7);
   });
 
-  it('マスク付き調整ダイヤモンドを含む文書で背骨単位の移動・削除・挿入・プリセットが代表 ID と背骨インデックスを送る（M21 段 6）', async () => {
+  it('マスク付き調整ダイヤモンドを含む文書でメインチェーン単位の移動・削除・挿入・プリセットが代表 ID とメインチェーンインデックスを送る（M21 段 6）', async () => {
     const dagDoc = {
       order: [1, 2, 3, 4, 5],
       nodes: {
@@ -1787,7 +1787,7 @@ describe('選択範囲の直列化・適用手・統合履歴同期（M21 段 5�
     selectAdjacent(-1);
     expect(useEditorStore.getState().selected).toBe(3);
 
-    // 露出（id=3）を選択中に addOp / applyPreset → 背骨位置 at = 1（4 ノード目の doc.order index=3 ではない！）
+    // 露出（id=3）を選択中に addOp / applyPreset → メインチェーン位置 at = 1（4 ノード目の doc.order index=3 ではない！）
     addOp('adjust.tone');
     await flush();
     expect(vi.mocked(stepEdit).mock.calls[0]?.[1]).toEqual([
@@ -1805,7 +1805,7 @@ describe('選択範囲の直列化・適用手・統合履歴同期（M21 段 5�
       { type: 'applyPreset', recipeId: 99, at: 1 },
     ]);
 
-    // 露出（id=3）の並べ替え → 代表ノード node = 4、背骨位置 to = 1
+    // 露出（id=3）の並べ替え → 代表ノード node = 4、メインチェーン位置 to = 1
     vi.mocked(stepEdit).mockClear();
     useEditorStore.setState({ doc: dagDoc, selected: 3 });
     moveSelected(1);
@@ -1833,7 +1833,7 @@ describe('選択範囲の直列化・適用手・統合履歴同期（M21 段 5�
     ]);
   });
 
-  it('確定済みマスクの筆編集・マスク解除・選択復元・キャンバス覆い表示の IPC を正しく送る（M21 段 6）', async () => {
+  it('確定済みマスクのブラシ編集・マスク解除・選択復元・キャンバスオーバーレイ表示の IPC を正しく送る（M21 段 6）', async () => {
     vi.mocked(stepEdit).mockResolvedValue(result({ created: [3] }));
     expect(
       commitNodeMaskBrush(4, 'add', { shape: 'circle', size: 12 }, [
@@ -1954,7 +1954,7 @@ describe('選択範囲の直列化・適用手・統合履歴同期（M21 段 5�
     selectNode(null);
     expect(useImageStore.getState().nodeMaskOverlay).toBeNull();
 
-    // C2：背骨末尾の有効 paint.actions はマスク付き調整の後でも focusNode で正しく返る
+    // C2：メインチェーン末尾の有効 paint.actions はマスク付き調整の後でも focusNode で正しく返る
     expect(
       focusNode({
         order: [1, 2, 3, 4, 5],

@@ -1,5 +1,5 @@
 //! AudioToolbox の AAC の書き出しの backend（`aac-audiotoolbox-enc/1`）。エンジンの `PlatformAacEncoder` で包んで `Encoder`
-//! にする。約束は Swift の `AacEncode.swift` とエンジンの `codec::platform::aac` に書いた。
+//! にする。規約は Swift の `AacEncode.swift` とエンジンの `codec::platform::aac` に書いた。
 
 use std::sync::Arc;
 
@@ -13,7 +13,7 @@ use crate::codec::caps::MacCaps;
 use crate::codec::convert;
 
 /// 書くチャンネルの数の上限。7・8 チャンネルは、kura の並び（WAV のマスク 0x70F・0x63F）と AAC の配置（6.1 の Cs・7.1 の
-/// Lc・Rc）のラベルが合わず、AudioToolbox がチャンネルを写し替える（読み直しても並びを確かめられない）ので書かない。
+/// Lc・Rc）のラベルが合わず、AudioToolbox がチャンネルを入れ替える（読み直しても並びを確認できない）ので書かない。
 pub const AAC_MAX_CHANNELS: u16 = 6;
 
 /// AudioToolbox の AAC の書き出しの backend。
@@ -150,8 +150,8 @@ mod tests {
         10.0 * (s / e).log10()
     }
 
-    /// AAC を書き、段 6 の読み取り（固定の段の m4a）で読み直すと、長さがちょうど同じで、ずれが 0（相互相関の山が 0）、
-    /// 元に近い。記録は Platform・再現を約束しない・環境つき。m4a の時刻は 0 で、iTunSMPB（priming）がある。
+    /// AAC を書き、段 6 の読み取り（固定の段の m4a）で読み直すと、長さがちょうど同じで、ずれが 0（相互相関のピークが 0）、
+    /// 元に近い。記録は Platform・再現を保証しない・環境つき。m4a の時刻は 0 で、iTunSMPB（priming）がある。
     #[test]
     fn aac_round_trips_through_the_pinned_reader() {
         let _g = shared();
@@ -196,11 +196,11 @@ mod tests {
         }
     }
 
-    /// M13 段 3：流して書く口（`CodecSet::encode_stream`。値の生産者）でも、値を書いたものと同じ形の m4a（backend には同じ
-    /// 4,096 フレームずつ渡る）。AudioToolbox は呼び出しの道によって最後のパケットのバイト列が変わることがある（同じ道なら
-    /// 同じ。R2 は約束しない）ので、固定の段の読み取りで読み直した長さと音が同じことを確かめる。値のダイジェストは流した
-    /// 標本のもの。書いたバイト数は比べない（macOS 26.7.2 では最後のパケットの長さが 1 バイト違った。26.7 では同じ。
-    /// ADR-213）。記録のバイト数が、それぞれ実際に書いた長さと合うことだけを確かめる。
+    /// M13 段 3：ストリーミングで書く API（`CodecSet::encode_stream`。値の生産者）でも、値を書いたものと同じ形の m4a（backend には同じ
+    /// 4,096 フレームずつ渡る）。AudioToolbox は呼び出しの経路によって最後のパケットのバイト列が変わることがある（同じ経路なら
+    /// 同じ。R2 は保証しない）ので、固定の段の読み取りで読み直した長さと音が同じことを確認する。値のダイジェストは流した
+    /// サンプルのもの。書いたバイト数は比べない（macOS 26.7.2 では最後のパケットの長さが 1 バイト違った。26.7 では同じ。
+    /// ADR-213）。記録のバイト数が、それぞれ実際に書いた長さと合うことだけを確認する。
     #[test]
     fn streamed_aac_equals_encode_here() {
         let _g = shared();
@@ -239,7 +239,7 @@ mod tests {
         }
     }
 
-    /// 同じ値・同じ設定なら、同じプロセスでは同じバイト列（Apple の時刻は 0 にした）。約束はしない（R2 は偽）。
+    /// 同じ値・同じ設定なら、同じプロセスでは同じバイト列（Apple の時刻は 0 にした）。規約はしない（R2 は偽）。
     #[test]
     fn same_input_writes_the_same_bytes_here() {
         let _g = shared();
@@ -266,7 +266,7 @@ mod tests {
             let (m4a, _) = set
                 .encode_bytes(&src, "m4a", &json!({}), &NoMonitor)
                 .unwrap();
-            // 段の順に任せても、形と読みを同じ段が答える：channel_configuration（3・5・6 チャンネル）は固定の段の自作の
+            // 段の順に任せても、形と読みを同じ段が応答する：channel_configuration（3・5・6 チャンネル）は固定の段の自作の
             // AAC、AAC の配置にない kura の 4 チャンネル（L R BL BR。PCE で書かれる）は macOS の段
             let want = if channels == 4 {
                 AUDIOTOOLBOX_DEC
@@ -326,7 +326,7 @@ mod tests {
         }
     }
 
-    /// 設定：cbr・abr・vbr（品質）も書け、選べないビットレートは断る。書けないレート（96 kHz）には m4a のエンコーダがない。
+    /// 設定：cbr・abr・vbr（品質）も書け、選べないビットレートは拒否する。書けないレート（96 kHz）には m4a のエンコーダがない。
     #[test]
     fn options_and_unsupported_shapes() {
         let _g = shared();
@@ -379,11 +379,11 @@ mod tests {
         assert_eq!(stats().0, live);
     }
 
-    /// 出力の上限は Swift の側でも効く（超える書き込みを断って Limit）。設定の誤りは呼び方の誤り。
-    /// M13 段 3 の検証の直し：Swift は出力の配列を open で上限まで確保する（倍々に伸ばさない）。確保する大きさ（上限）は書く
-    /// バイト列を変えない：同じ値を、上限 `aac_max_output` と、その 8 倍で書いたものが同じ。書き手を直に呼ぶので、m4a の
+    /// 出力の上限は Swift の側でも効く（超える書き込みを拒否して Limit）。設定のエラーは呼び方のエラー。
+    /// M13 段 3 の検証後の修正：Swift は出力の配列を open で上限まで確保する（倍々に伸ばさない）。確保する大きさ（上限）は書く
+    /// バイト列を変えない：同じ値を、上限 `aac_max_output` と、その 8 倍で書いたものが同じ。ライターを直に呼ぶので、m4a の
     /// 作成・変更の時刻（秒）が入っている。2 回の書き出しが秒をまたぐと違う（2026-11 に CI の macOS で 1 秒ずれて落ちた）ので、
-    /// 書き出しの道と同じく `zero_mp4_times` で 0 にしてから比べる。
+    /// 書き出しの経路と同じく `zero_mp4_times` で 0 にしてから比べる。
     #[test]
     fn reserved_output_capacity_does_not_change_the_bytes() {
         let _g = shared();
@@ -448,7 +448,7 @@ mod tests {
         }
         let result = result.and_then(|()| h.finish(&NoMonitor).map(|_| ()));
         assert!(matches!(result, Err(BackendError::Limit(_))), "{result:?}");
-        // 並びとチャンネルの数が合わない・知らない mode は Swift が断る
+        // 並びとチャンネルの数が合わない・未知の mode は Swift が拒否する
         for bad in [
             AacSettingsC {
                 channel_mask: 0x7,

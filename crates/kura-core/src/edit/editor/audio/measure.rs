@@ -1,31 +1,31 @@
 //! ラウドネスの問い合わせ（M13 段 4。`edit_measure`）。
 //!
-//! - 計るのは今の rev の出力（量子化のあと）で、結果は出力の指紋（`samplesId`）ごとに覚える（[`RESULTS`] 件の LRU）。同じ標本
-//!   なら `samplesId` が同じなので、取り消しで戻った・仮の値と同じ確定の値は計り直さない。
+//! - 計測するのは今の rev の出力（量子化のあと）で、結果は出力の指紋（`samplesId`）ごとに保持する（[`RESULTS`] 件の LRU）。同じサンプル
+//!   なら `samplesId` が同じなので、取り消しで戻った・仮の値と同じ確定の値は再計測しない。
 //! - 短い音声：`edit_measure` の中で、キャッシュを引いて全体を描き（`render_cached`。全体の値なので解析に使える）、
 //!   `audio.loudness` v1 を解いて、すぐ `Ready` を返す。「短い」は出力の大きさだけでなく、全体を描く見積もり（上流を含む）で
 //!   決める（`whole_is_short`：出力と、全体を描くときに作るどのノードの値も `WHOLE_VIEW_BYTES` 以下）。長い元を gain → trim
 //!   で短くした文書は、表示は区間だけを描けても、全体を描くと上流に長い値ができるので長い音声と同じ扱い。範囲の描画・
 //!   継ぎはぎの表示の値は解析に使わない。
-//! - 長い音声（`whole_is_short` が偽。M13 段 4B）：`edit_measure` は計りを予約して `Measuring { progress: 0 }` を返す（同じ
-//!   出力を計っている途中ならその進み）。計りは裏の仕事（`edit_view { work: true }` の区切り。別のスレッドは使わない）で、
-//!   今の出力を窓（[`MEASURE_WINDOW_CHUNKS`] チャンクまで。締め切りが近ければ窓の途中まで：`slice`）ごとに頭から
-//!   `Engine::stream_audio` で流し（読みは源の LRU に入れない：`read_through`）、流れの解析の扇（`AnalysisFan`。
+//! - 長い音声（`whole_is_short` が偽。M13 段 4B）：`edit_measure` は計測を予約して `Measuring { progress: 0 }` を返す（同じ
+//!   出力を計測している途中ならその進み）。計測はバックグラウンド処理（`edit_view { work: true }` の区切り。別のスレッドは使わない）で、
+//!   今の出力を窓（[`MEASURE_WINDOW_CHUNKS`] チャンクまで。締め切りが近ければ窓の途中まで：`slice`）ごとに先頭から
+//!   `Engine::stream_audio` で流し（読みはソースの LRU に入れない：`read_through`）、ストリームの解析のファンアウト（`AnalysisFan`。
 //!   `audio.loudness` v1）に渡して解く。窓の前に、その区間だけの見積もり（`.area`）で `admit_preview` する。結果は全体の値に
-//!   当てた解析とビット単位で同じ（E35・E39。A16。窓の切り方によらない）で、結果の LRU に入れる。
-//!   - 順と区切りの予算：1 回の区切り（`WORK_SLICE`）は波形の段を先に進め、残った時間で計りを進める（波形は画面の主で、
+//!   適用した解析とビット単位で同じ（E35・E39。A16。窓の切り方によらない）で、結果の LRU に入れる。
+//!   - 順と区切りの予算：1 回の区切り（`WORK_SLICE`）は波形のレベルを先に進め、残った時間で計測を進める（波形は画面の主で、
 //!     どちらも同じ出力を全体に流すので、順に済ませたほうがどちらも早く済む。段 4B の決定）。
-//!   - 操作中（`interacting`）は進めない。計りかけを捨てるのは、操作中でない確定の表示（仮の値がない）で今の出力の
-//!     `samplesId` が計っている出力と違うときと、`edit_measure` がほかの出力を予約したときだけ（ドラッグ中・仮の値の表示では
-//!     残し、CancelPreview で同じ出力に戻れば続きから計る。段 4B の検証の直し）。確定の手で標本が替わったあと取り消しで
-//!     戻っても、計り直しは `edit_measure` から。計っている間は表示の情報の `work` を真にする。裏の仕事は `edit_view
-//!     { work: true }` でしか進まないので、フロントは `Measuring` の間 `work: true` の表示を頼み続ける。
-//! - `Latest` の世代を払い出さない（表示を止めない）。止まるのは閉じたときだけ。表示の情報の `loudness` にも、覚えている状態を
-//!   毎回載せる（計っている途中なら `Measuring`、覚えていなければ `Idle`）。
-//! - **計る音の役**（M17 段 6。音量を合わせて聞く。[`MeasureTarget`]）：今の出力のほかに、元（全部のノードを外した計画の出力。
-//!   入力の全体で、編集しても id は変わらない）と、外して聞く音（試聴の計画の出力）を計れる。計りかけは役ごとに 1 つ持ち
-//!   （`retarget` は出力の計りかけだけを捨てる）、裏の仕事の区切りは出力 → 外して聞く音 → 元の順に進める。結果はどれも出力の
-//!   指紋で同じ LRU に覚える。
+//!   - 操作中（`interacting`）は進めない。途中の計測を捨てるのは、操作中でない確定の表示（仮の値がない）で今の出力の
+//!     `samplesId` が計測している出力と違うときと、`edit_measure` がほかの出力を予約したときだけ（ドラッグ中・仮の値の表示では
+//!     残し、CancelPreview で同じ出力に戻れば続きから計測する。段 4B の検証後の修正）。確定の編集操作でサンプルが替わったあと取り消しで
+//!     戻っても、再計測は `edit_measure` から。計測している間は表示の情報の `work` を真にする。バックグラウンド処理は `edit_view
+//!     { work: true }` でしか進まないので、フロントは `Measuring` の間 `work: true` の表示を要求し続ける。
+//! - `Latest` の世代を払い出さない（表示を止めない）。止まるのは閉じたときだけ。表示の情報の `loudness` にも、保持している状態を
+//!   毎回載せる（計測している途中なら `Measuring`、保持していなければ `Idle`）。
+//! - **計測する音の役**（M17 段 6。音量を合わせて聞く。[`MeasureTarget`]）：今の出力のほかに、元（全部のノードを外した計画の出力。
+//!   入力の全体で、編集しても id は変わらない）と、外して聞く音（試聴の計画の出力）を計測できる。途中の計測は役ごとに 1 つ持ち
+//!   （`retarget` は出力の途中の計測だけを捨てる）、バックグラウンド処理の区切りは出力 → 外して聞く音 → 元の順に進める。結果はどれも出力の
+//!   指紋で同じ LRU に保持する。
 
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
@@ -48,18 +48,18 @@ use super::super::{Editor, EditorEnv, EditorError, ProblemCode, State, editor_of
 use super::slice::{Limit, Pace, WorkProgress};
 use super::{WHOLE_VIEW_BYTES, audio_shape, is_short, samples_id};
 
-/// 覚える結果の数。
+/// 保持する結果の数。
 pub const RESULTS: usize = 8;
-/// 長い音声の計りで 1 度に流す窓のチャンクの数の上限（262,144 フレーム。48 kHz ステレオで 1 窓 10 ms ほど）。窓の途中でも
+/// 長い音声の計測で 1 度に流す窓のチャンクの数の上限（262,144 フレーム。48 kHz ステレオで 1 窓 10 ms ほど）。窓の途中でも
 /// チャンクごとに締め切りを見る（`slice`。段 7）。値に効かない。
 pub const MEASURE_WINDOW_CHUNKS: u64 = 4;
 
-/// ラウドネスの値（M11 の素材の事実と同じ意味。計れない値は None で、積分の理由は `loudness_reason`）。
+/// ラウドネスの値（M11 の素材の事実と同じ意味。計測できない値は None で、積分の理由は `loudness_reason`）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoudnessValues {
     /// 積分ラウドネス（LUFS）。
     pub loudness: Option<f64>,
-    /// 積分を計れなかった理由（`tooShort`・`silent`・`belowGate`・`lowRate`・`nonFinite`）。
+    /// 積分を計測できなかった理由（`tooShort`・`silent`・`belowGate`・`lowRate`・`nonFinite`）。
     pub loudness_reason: Option<String>,
     /// ラウドネスレンジ（LU）。
     pub loudness_range: Option<f64>,
@@ -72,9 +72,9 @@ pub struct LoudnessValues {
 /// ラウドネスの状態。
 #[derive(Debug, Clone, PartialEq)]
 pub enum LoudnessState {
-    /// まだ計っていない。
+    /// まだ計測していない。
     Idle,
-    /// 計っている（裏の仕事。段 4B）。
+    /// 計測している（バックグラウンド処理。段 4B）。
     Measuring {
         samples_id: String,
         progress: f64,
@@ -104,7 +104,7 @@ fn level(l: &Reasoned<f64, Unmeasured>) -> Option<f64> {
     l.value().copied().filter(|v| v.is_finite())
 }
 
-/// 解析の結果を値にする（`analysis::facts::project` と同じ写し方）。
+/// 解析の結果を値にする（`analysis::facts::project` と同じ変換方法）。
 pub fn values_of(r: &LoudnessReport) -> LoudnessValues {
     LoudnessValues {
         loudness: level(&r.integrated),
@@ -115,7 +115,7 @@ pub fn values_of(r: &LoudnessReport) -> LoudnessValues {
     }
 }
 
-/// 計る音の役（M17 段 6）。
+/// 計測する音の役（M17 段 6）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MeasureTarget {
     /// 今の出力（表示の `samplesId`）。
@@ -126,20 +126,20 @@ pub enum MeasureTarget {
     Audition,
 }
 
-/// 長い音声の計りかけ（裏の仕事で窓ごとに進める）。
+/// 長い音声の途中の計測（バックグラウンド処理で窓ごとに進める）。
 struct MeasureRun {
-    /// 計る音の役と、流す計画。
+    /// 計測する音の役と、流す計画。
     role: MeasureTarget,
     plan: Plan,
-    /// 計っている出力の `samplesId`。
+    /// 計測している出力の `samplesId`。
     samples_id: String,
     /// 出力の長さ（フレーム）。
     frames: u64,
-    /// 流れの解析の扇（`Sync` でないので錠で包む。触るのは状態の錠の中だけで、取り合わない）。
+    /// ストリームの解析のファンアウト（`Sync` でないのでロックで包む。触るのは状態のロックの中だけで、取り合わない）。
     fan: Mutex<AnalysisFan>,
-    /// 流し終えたフレーム（頭から。チャンクに揃う。次の窓はここから）。
+    /// 流し終えたフレーム（先頭から。チャンクに揃う。次の窓はここから）。
     pos: u64,
-    /// 出力のメタデータ（最初の窓の `begin` で覚える。流れの終わりに渡す）。
+    /// 出力のメタデータ（最初の窓の `begin` で保持する。ストリームの終わりに渡す）。
     meta: Option<AudioMeta>,
 }
 
@@ -153,21 +153,21 @@ impl MeasureRun {
     }
 }
 
-/// 計りの結果の LRU と、長い音声の計りかけ（`AudioState` が持つ）。
+/// 計測の結果の LRU と、長い音声の途中の計測（`AudioState` が持つ）。
 #[derive(Default)]
 pub(crate) struct MeasureJob {
     /// (samplesId, 状態)。古い順。
     results: Vec<(String, LoudnessState)>,
-    /// 計りかけ（役ごとに 1 つまで）。
+    /// 途中の計測（役ごとに 1 つまで）。
     runs: Vec<MeasureRun>,
-    /// 元を計る計画の出力の id（一度計ると覚える。表示の情報の `inputLoudness` を引く）。
+    /// 元を計測する計画の出力の id（一度計ると保持する。表示の情報の `inputLoudness` を引く）。
     pub(crate) input_id: Option<String>,
-    /// 裏の仕事で 1 チャンクを流して計る時間の見積もり（区切りの中で流す数を決める。段 7）。
+    /// バックグラウンド処理で 1 チャンクをストリーミングで計測する時間の見積もり（区切りの中で流す数を決める。段 7）。
     pub(crate) pace: Pace,
 }
 
 impl MeasureJob {
-    /// 覚えている状態（計っている途中なら `Measuring`、なければ `Idle`）。
+    /// 保持している状態（計測している途中なら `Measuring`、なければ `Idle`）。
     pub(crate) fn state(&self, id: &str) -> LoudnessState {
         if let Some(r) = self.runs.iter().find(|r| r.samples_id == id) {
             return LoudnessState::Measuring {
@@ -181,30 +181,30 @@ impl MeasureJob {
             .map_or(LoudnessState::Idle, |(_, s)| s.clone())
     }
 
-    /// 出力 `id` を計っている途中か（裏の仕事が残っている）。
+    /// 出力 `id` を計測している途中か（バックグラウンド処理が残っている）。
     pub(crate) fn running(&self, id: &str) -> bool {
         self.runs.iter().any(|r| r.samples_id == id)
     }
 
-    /// 裏の仕事が残っているか（今の出力 `id` の計りかけか、元・外して聞く音の計りかけ）。
+    /// バックグラウンド処理が残っているか（今の出力 `id` の途中の計測か、元・外して聞く音の途中の計測）。
     pub(crate) fn has_work(&self, id: &str) -> bool {
         self.runs
             .iter()
             .any(|r| r.role != MeasureTarget::Output || r.samples_id == id)
     }
 
-    /// 操作中でない確定の表示の出力が `id` になった：ほかの出力の計りかけを捨てる（仮の表示では呼ばない。元・外して聞く音の
-    /// 計りかけは捨てない）。
+    /// 操作中でない確定の表示の出力が `id` になった：ほかの出力の途中の計測を捨てる（仮の表示では呼ばない。元・外して聞く音の
+    /// 途中の計測は捨てない）。
     pub(crate) fn retarget(&mut self, id: &str) {
         self.retarget_role(MeasureTarget::Output, id);
     }
 
-    /// 役 `role` の計る音が `id` になった：その役のほかの音の計りかけを捨てる。
+    /// 役 `role` の計測する音が `id` になった：その役のほかの音の途中の計測を捨てる。
     pub(crate) fn retarget_role(&mut self, role: MeasureTarget, id: &str) {
         self.runs.retain(|r| r.role != role || r.samples_id == id);
     }
 
-    /// 役 `role` の計りかけを捨てる（外して聞くのをやめた。M17 段 6）。
+    /// 役 `role` の途中の計測を捨てる（外して聞くのをやめた。M17 段 6）。
     pub(crate) fn drop_role(&mut self, role: MeasureTarget) {
         self.runs.retain(|r| r.role != role);
     }
@@ -217,7 +217,7 @@ impl MeasureJob {
         }
     }
 
-    /// 計りかけの出力・流し終えたチャンクの数・チャンクの数（テスト）。
+    /// 途中の計測の出力・流し終えたチャンクの数・チャンクの数（テスト）。
     #[cfg(test)]
     pub(crate) fn run_position(&self) -> Option<(String, usize, usize)> {
         let c = AUDIO_CHUNK as u64;
@@ -231,8 +231,8 @@ impl MeasureJob {
     }
 }
 
-/// 窓の流れを扇に渡す包み（`begin` のメタデータを覚え、渡せたかを記す。`finish` は何もしない：窓ごとに `stream_audio` を
-/// 呼ぶので、流れの終わりは呼び手が最後の窓のあとに渡す）。
+/// 窓のストリームをファンアウトに渡す包み（`begin` のメタデータを保持し、渡せたかを記す。`finish` は何もしない：窓ごとに `stream_audio` を
+/// 呼ぶので、ストリームの終わりは呼び出し側が最後の窓のあとに渡す）。
 struct FanFeed<'a> {
     fan: &'a mut AnalysisFan,
     meta: &'a mut Option<AudioMeta>,
@@ -263,7 +263,7 @@ impl AudioSink for FanFeed<'_> {
     }
 }
 
-/// 扇の結果（要求は `audio.loudness` だけ）を状態にする。
+/// ファンアウトの結果（要求は `audio.loudness` だけ）を状態にする。
 fn finished(id: &str, results: Vec<Result<Analyzed, EngineError>>) -> LoudnessState {
     let report = results
         .into_iter()
@@ -278,16 +278,16 @@ fn finished(id: &str, results: Vec<Result<Analyzed, EngineError>>) -> LoudnessSt
         },
         Err(e) => LoudnessState::Failed {
             samples_id: id.to_string(),
-            message: EditorError::from_engine("ラウドネスを計れません", e).to_string(),
+            message: EditorError::from_engine("ラウドネスを計測できません", e).to_string(),
         },
     }
 }
 
 impl Editor {
-    /// 長い音声の計りを裏の仕事で進める（モジュールの説明）。今の出力 `id` の計りかけがあれば、区切り `limit` の中で窓
-    /// （[`MEASURE_WINDOW_CHUNKS`] まで。締め切りが近ければ窓の途中まで）を 1 つずつ頭から流し（窓の前にその区間だけの見積もりで
+    /// 長い音声の計測をバックグラウンド処理で進める（モジュールの説明）。今の出力 `id` の途中の計測があれば、区切り `limit` の中で窓
+    /// （[`MEASURE_WINDOW_CHUNKS`] まで。締め切りが近ければ窓の途中まで）を 1 つずつ先頭から流し（窓の前にその区間だけの見積もりで
     /// 確保する。空いていなければあとにする）、流し終えたら解いて結果の LRU に入れる。中止（新しい要求・閉じる）は窓の境で
-    /// 止め、計りかけを残す（途中で中止した窓は次の区切りで流し直す）。進みは `progress` に足す。
+    /// 止め、途中の計測を残す（途中で中止した窓は次の区切りで流し直す）。進捗は `progress` に足す。
     pub(super) fn advance_measure(
         &self,
         st: &mut State,
@@ -296,7 +296,7 @@ impl Editor {
         progress: &mut WorkProgress,
         ticket: &Ticket,
     ) {
-        // 出力（今の出力の計りかけだけ）→ 外して聞く音 → 元の順（M17 段 6）
+        // 出力（今の出力の途中の計測だけ）→ 外して聞く音 → 元の順（M17 段 6）
         for role in [
             MeasureTarget::Output,
             MeasureTarget::Audition,
@@ -320,7 +320,7 @@ impl Editor {
         }
     }
 
-    /// 計りかけ `id`（計画 `plan`）を区切りの中で流す。流し終えて解いたら真（続けて次の役の計りへ）、区切り・予算・中止・誤りで
+    /// 途中の計測 `id`（計画 `plan`）を区切りの中で流す。流し終えて解いたら真（続けて次の役の計測へ）、区切り・予算・中止・エラーで
     /// 止まったら偽。
     fn advance_run_measure(
         &self,
@@ -369,7 +369,7 @@ impl Editor {
                 self.runtime
                     .admit_preview(plan, spec, &st.inputs, &mut st.cache, &mut st.lease)
             {
-                tracing::debug!(%err, "ラウドネスを計る予算が空いていないので、あとにします");
+                tracing::debug!(%err, "ラウドネスを計測する予算が空いていないので、あとにします");
                 settle(st);
                 progress.blocked = true;
                 return false;
@@ -388,7 +388,7 @@ impl Editor {
                 meta: &mut run.meta,
                 fed: false,
             };
-            // 流して読む読みは源の LRU に入れない（見えている区間のチャンクを追い出さない。段 7）
+            // ストリーミングで読む読みはソースの LRU に入れない（見えている区間のチャンクを追い出さない。段 7）
             let r = self.runtime.preview(|e| {
                 read_through(|| {
                     e.stream_audio(plan, inputs, cache, output, Some(&spans), &mut feed, ticket)
@@ -409,7 +409,7 @@ impl Editor {
                 Err(err) => {
                     let state = LoudnessState::Failed {
                         samples_id: id.to_string(),
-                        message: EditorError::from_engine("ラウドネスを計れません", err)
+                        message: EditorError::from_engine("ラウドネスを計測できません", err)
                             .to_string(),
                     };
                     if let Some(a) = st.audio.as_mut() {
@@ -421,7 +421,7 @@ impl Editor {
                 }
             }
         }
-        // 流し終えた：解く（短い計算なので中止を見ない。新しい要求に取って代わられても計りかけを無駄にしない）
+        // 流し終えた：解く（短い計算なので中止を見ない。新しい要求に取って代わられても途中の計測を無駄にしない）
         let Some(a) = st.audio.as_mut() else {
             return false;
         };
@@ -531,18 +531,18 @@ pub fn measure_target(
             return Ok(known);
         }
     }
-    // 流し解きの間（M17 段 3）は短い音声でもその場で計らない（今の計画で全体を描くと錠の中で入力の全体を流し直す）。予約して、
-    // 解き終えたあと裏の仕事で計る（外して聞く音は試聴の流し解きの間。元は状態の表が要らない）
+    // ストリーミング求解の間（M17 段 3）は短い音声でもその場で計測しない（今の計画で全体を描くとロックの中で入力の全体を流し直す）。予約して、
+    // 解き終えたあとバックグラウンド処理で計測する（外して聞く音は試聴のストリーミング求解の間。元は状態の表が要らない）
     let solving = st.audio.as_ref().is_some_and(|a| match role {
         MeasureTarget::Output => a.solve.is_some(),
         MeasureTarget::Audition => a.audition.solve.is_some(),
         MeasureTarget::Input => false,
     });
     if solving || !whole_is_short(&editor, &plan, &full)? {
-        // 長い音声：計りを予約する（裏の仕事で窓ごとに流して解く）
+        // 長い音声：計測を予約する（バックグラウンド処理で窓ごとにストリーミングで解く）
         let frames = audio_shape(&full)
             .map(|(_, _, n)| n)
-            .ok_or_else(|| EditorError::Failed("長さの分からない音声は計れません".into()))?;
+            .ok_or_else(|| EditorError::Failed("長さの分からない音声は計測できません".into()))?;
         let req = AnalysisRequest {
             id: LoudnessAnalysis::ID.into(),
             v: Some(LoudnessAnalysis::VERSION),
@@ -603,7 +603,7 @@ pub fn measure_target(
         }
         Err(e) => LoudnessState::Failed {
             samples_id: id.clone(),
-            message: EditorError::from_engine("ラウドネスを計れません", e).to_string(),
+            message: EditorError::from_engine("ラウドネスを計測できません", e).to_string(),
         },
     };
     if let Some(a) = st.audio.as_mut() {
@@ -612,7 +612,7 @@ pub fn measure_target(
     Ok(state)
 }
 
-/// 元を計る計画：今の文書の写しで、全部のノードを外したもの（出力は入力をそのまま通す。M17 段 6）。
+/// 元を計測する計画：今の文書のコピーで、全部のノードを外したもの（出力は入力をそのまま通す。M17 段 6）。
 fn input_plan(editor: &super::super::Editor, st: &State) -> Result<Plan, EditorError> {
     let mut g = st.session.current().to_graph();
     for n in &mut g.nodes {
@@ -622,7 +622,7 @@ fn input_plan(editor: &super::super::Editor, st: &State) -> Result<Plan, EditorE
         .runtime
         .preview(|e| e.compile(&g, &st.shapes))
         .map_err(|issues| {
-            EditorError::from_engine("元を計る計画を作れません", EngineError::Invalid(issues))
+            EditorError::from_engine("元を計測する計画を作れません", EngineError::Invalid(issues))
         })
 }
 

@@ -33,7 +33,7 @@ use crate::db::{Db, MigrationReport};
 use crate::{CoreError, Result};
 
 /// 開中セッション・選択範囲が保持する台帳ブロブのインメモリ参照カウンタ表。
-/// 単方向ロック順 `ingest_* → BlobPin 錠 → Db::write()` を守るため、この錠を持ったまま
+/// 単方向ロック順 `ingest_* → BlobPin ロック → Db::write()` を守るため、このロックを持ったまま
 /// `ingest_*` や `Db::write()` を決して呼ばない。
 #[derive(Debug, Default)]
 struct BlobPinTable {
@@ -108,8 +108,8 @@ impl Drop for BlobPin {
     }
 }
 
-/// `path` のライブラリを開くとマイグレーションを当てるか（開く前に「ライブラリを更新しています」を出すのに使う）。
-/// DB がなければ false。読み取り専用で版（user_version）だけを読む。
+/// `path` のライブラリを開くとマイグレーションを適用するか（開く前に「ライブラリを更新しています」を出すのに使う）。
+/// DB がなければ false。読み取り専用でバージョン（user_version）だけを読む。
 pub fn needs_upgrade(path: &Path) -> Result<bool> {
     let db = path.join(DB_FILE);
     if !db.is_file() {
@@ -127,15 +127,15 @@ pub fn needs_upgrade(path: &Path) -> Result<bool> {
 pub struct Library {
     layout: Layout,
     db: Db,
-    /// 開いたときに当てたマイグレーション。
+    /// 開いたときに適用したマイグレーション。
     migration: MigrationReport,
-    /// 取り込み（files/ に置いてから DB に書くまで）と、台帳から外す・台帳にない中身を置く処理（ゴミ箱を空にする・保存の
-    /// 予告から後始末まで・段 3 の GC）を直列にする鍵（台帳の門）。取り込みどうしは並べてよい（読み取りの側）。
-    /// 台帳の門を通る処理は 1 つだけ（書き込みの側）。
+    /// 取り込み（files/ に置いてから DB に書くまで）と、台帳から外す・台帳にない内容を置く処理（ゴミ箱を空にする・保存の
+    /// 予告から後始末まで・段 3 の GC）を直列にするロック（台帳のゲート）。取り込みどうしは並べてよい（読み取りの側）。
+    /// 台帳のゲートを通る処理は 1 つだけ（書き込みの側）。
     ingest: RwLock<()>,
     /// 開中セッション・選択範囲が保持する台帳ブロブの RAII ピン表（M26 段 2）。
     pins: Arc<BlobPinTable>,
-    /// ライブラリのロック（`library.lock`。ほかのアプリが同じライブラリを開くのを断る）。閉じるときに DB を閉じてから放す
+    /// ライブラリのロック（`library.lock`。ほかのアプリが同じライブラリを開くのを拒否する）。閉じるときに DB を閉じてから放す
     /// （[`Library::close`]）。
     lock: LibraryLock,
 }
@@ -160,8 +160,8 @@ impl Library {
             }
         }
         std::fs::create_dir_all(&path)?;
-        // 根のフォルダを作ってからロックを取る（同じ場所に同時に作るほかのアプリとぶつかれば LibraryInUse）。
-        // 新しい DB（版 0）には当てる前の手順がないので、空きの確かめと知らせは要らない
+        // ルートのフォルダを作ってからロックを取る（同じ場所に同時に作るほかのアプリとぶつかれば LibraryInUse）。
+        // 新しい DB（バージョン 0）には適用する前の手順がないので、空きの確認と通知は要らない
         let lock = LibraryLock::acquire(&path)?;
         Self::open_dir(lock, &UpgradeHooks::default())
     }
@@ -171,11 +171,11 @@ impl Library {
         Self::open_with(path, &UpgradeHooks::default())
     }
 
-    /// 既存のライブラリを開く。新しい版にするときは、当てる前に空きを確かめ（`hooks.free_space`）、始まり・終わり・失敗を
-    /// 知らせる（`hooks.notify`。`upgrade` の冒頭）。ほかのアプリが開いていれば `CoreError::LibraryInUse` で、何もせずに断る。
+    /// 既存のライブラリを開く。新しいバージョンにするときは、適用する前に空きを確認し（`hooks.free_space`）、始まり・終わり・失敗を
+    /// 通知する（`hooks.notify`。`upgrade` の冒頭）。ほかのアプリが開いていれば `CoreError::LibraryInUse` で、何もせずに拒否する。
     pub fn open_with(path: &Path, hooks: &UpgradeHooks) -> Result<Self> {
         ensure_library(path)?;
-        // 何より先にロックを取る（断るときは、フォルダの作り直し・DB・バックアップ・知らせのどれもしない）
+        // 何より先にロックを取る（拒否するときは、フォルダの作り直し・DB・バックアップ・通知のどれもしない）
         let lock = LibraryLock::acquire(path)?;
         Self::open_dir(lock, hooks)
     }
@@ -187,17 +187,17 @@ impl Library {
         Self::open_dir(lock, hooks)
     }
 
-    /// `lock` を取ったライブラリを開く（ロックは呼び手が取る。失敗したら drop で放す）。
+    /// `lock` を取ったライブラリを開く（ロックは呼び出し側が取る。失敗したら drop で放す）。
     fn open_dir(lock: LibraryLock, hooks: &UpgradeHooks) -> Result<Self> {
         let layout = Layout::new(lock.root());
         for dir in SUBDIRS {
             std::fs::create_dir_all(layout.root().join(dir))?;
         }
         let to = crate::db::MIGRATIONS.len();
-        // 当て始めた時刻と版（フックが呼ばれた = 既存の DB に未適用のものがある）
+        // 適用し始めた時刻とバージョン（フックが呼ばれた = 既存の DB に未適用のものがある）
         let started: Cell<Option<(Instant, usize)>> = Cell::new(None);
-        // 未適用のマイグレーションがある既存の DB は、空きを確かめ、当てる前にバックアップを取る（どちらかが失敗したら
-        // 当てずに開くのを失敗にする）
+        // 未適用のマイグレーションがある既存の DB は、空きを確認し、適用する前にバックアップを取る（どちらかが失敗したら
+        // 適用せずに開くのを失敗にする）
         let opened = Db::open_with(&layout.db_path(), |conn, from| {
             started.set(Some((Instant::now(), from)));
             let db_bytes = upgrade::db_bytes(conn)?;
@@ -223,7 +223,7 @@ impl Library {
                     ms,
                     error: error.clone(),
                 }),
-                // 当てたあとの失敗（読み取りの接続・書き込みのスレッドの用意）は、更新は終わっている。理由は戻り値で返る
+                // 適用したあとの失敗（読み取りの接続・書き込みのスレッドの用意）は、更新は終わっている。理由は戻り値で返る
                 Ok(_) | Err(_) => hooks.notify(&UpgradeEvent::Finished { path, from, to, ms }),
             }
         }
@@ -239,7 +239,7 @@ impl Library {
     }
 
     /// 閉じる：DB を閉じてから、ライブラリのロックを放す（何度呼んでもよい）。閉じたあとの DB の読み書きは `DbClosed`。
-    /// `Arc<Library>` を握るもの（IPC・ジョブ）が残っていても、ここで放すので、開き直しやほかのアプリが当たらない。
+    /// `Arc<Library>` を保持するもの（IPC・ジョブ）が残っていても、ここで放すので、開き直しやほかのアプリが該当しない。
     pub fn close(&self) {
         self.db.close();
         self.lock.release();
@@ -250,16 +250,16 @@ impl Library {
         &self.lock
     }
 
-    /// 取り込みの鍵：files/ にファイルを置いてから DB に書き終えるまで持つ（取り込み・ダウンロード・キャプチャ）。
-    /// 持っている間はゴミ箱を空にする処理が待つので、同じ中身を置いたファイルを消されない（docs/data-model.md §4）。
+    /// 取り込みのロック：files/ にファイルを置いてから DB に書き終えるまで持つ（取り込み・ダウンロード・キャプチャ）。
+    /// 持っている間はゴミ箱を空にする処理が待つので、同じ内容を置いたファイルを消されない（docs/data-model.md §4）。
     /// 同じスレッドで重ねて取らないこと。
     pub fn ingest_guard(&self) -> RwLockReadGuard<'_, ()> {
         self.ingest.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// 台帳の門（取り込みの鍵の書き込みの側）：保存の「予告 → 配置 → コミット → 後始末」・ゴミ箱を空にする処理・段 3 の GC が
-    /// 持つ（M12。docs/data-model.md §4「保存と版（M12）」）。持っている間は取り込み・ダウンロード・キャプチャの「置いてから
-    /// DB に書く」が待つので、取り込みが「もう置いてある」と判断した同じ中身のファイルを、台帳に載せる前に消されない。
+    /// 台帳のゲート（取り込みのロックの書き込みの側）：保存の「予告 → 配置 → コミット → 後始末」・ゴミ箱を空にする処理・段 3 の GC が
+    /// 持つ（M12。docs/data-model.md §4「保存とバージョン（M12）」）。持っている間は取り込み・ダウンロード・キャプチャの「置いてから
+    /// DB に書く」が待つので、取り込みが「もう置いてある」と判断した同じ内容のファイルを、台帳に載せる前に消されない。
     /// 描く・エンコードする間は持たない。同じスレッドで重ねて取らないこと（読み取りの側とも）。
     pub fn ingest_exclusive(&self) -> RwLockWriteGuard<'_, ()> {
         self.ingest.write().unwrap_or_else(PoisonError::into_inner)
@@ -267,7 +267,7 @@ impl Library {
 
     /// 台帳ブロブ `hash` を RAII ピンで保護する（M26 段 2。Pin-before-commit 用）。
     /// まだ永続表に参照されない ML 素材を保護するときは、必ず `ingest_guard()` 保持中に呼ぶこと。
-    /// ドロップ時に自動解除され、ロック順 `ingest_* → BlobPin 錠 → Db::write()` を常に保つ。
+    /// ドロップ時に自動解除され、ロック順 `ingest_* → BlobPin ロック → Db::write()` を常に保つ。
     pub fn pin_blob(&self, hash: [u8; 32]) -> BlobPin {
         self.pins.acquire(hash);
         BlobPin {
@@ -291,7 +291,7 @@ impl Library {
         self.pins.snapshot()
     }
 
-    /// 開いたときに当てたマイグレーション（当てていなければ `applied` が空）。
+    /// 開いたときに適用したマイグレーション（適用していなければ `applied` が空）。
     pub fn migration(&self) -> &MigrationReport {
         &self.migration
     }
@@ -325,13 +325,13 @@ impl Library {
         })
     }
 
-    /// ゴミ箱を空にする（docs/data-model.md §4「保存と版（M12）」。段 3 の GC と同じ消す手順）：台帳の門
-    /// （[`Library::ingest_exclusive`]）を取り、(1) 消すアイテムと消しうる中身（アイテムの今と、編集したアイテムの元・猶予中の版・
+    /// ゴミ箱を空にする（docs/data-model.md §4「保存とバージョン（M12）」。段 3 の GC と同じ消す手順）：台帳のゲート
+    /// （[`Library::ingest_exclusive`]）を取り、(1) 消すアイテムと消しうる内容（アイテムの今と、編集したアイテムの元・猶予中のバージョン・
     /// アンカー）を決めて 'delete' で予告してコミット、(2) アイテムの行を消し、使われなくなった台帳の行を解放し、消えたアイテムの
-    /// 文書の部品を片付けてコミット、(3) 解放した中身の実ファイルと派生のファイル（サムネイル・ジャケット・プロキシ・波形・
-    /// アニメの帯）を消し、(4) 予告を消す。途中で落ちても、開くときの予告の照合（`ledger::settle_pending`）が台帳にないファイルを
-    /// 片付ける。猶予中のファイル・元・アンカーも照合せずにすぐ消す（M12 の利用者の決定 6）。ほかのアイテムが同じ中身を持って
-    /// いれば（別名で保存したアイテムの版 0 が持つ元など）、台帳の行もファイルも残る。
+    /// 文書の部品を片付けてコミット、(3) 解放した内容の実ファイルと派生のファイル（サムネイル・ジャケット・プロキシ・波形・
+    /// アニメのストリップ）を消し、(4) 予告を消す。途中で落ちても、開くときの予告の照合（`ledger::settle_pending`）が台帳にないファイルを
+    /// 片付ける。猶予中のファイル・元・アンカーも照合せずにすぐ消す（M12 の利用者の決定 6）。ほかのアイテムが同じ内容を持って
+    /// いれば（別名で保存したアイテムのバージョン 0 が持つ元など）、台帳の行もファイルも残る。
     pub fn empty_trash(&self) -> Result<TrashEmptied> {
         self.empty_trash_with(TrashFault::None)
     }
@@ -344,7 +344,7 @@ impl Library {
 
     fn empty_trash_with(&self, _fault: TrashFault) -> Result<TrashEmptied> {
         let _gate = self.ingest_exclusive();
-        // ロック順 `ingest_exclusive → BlobPin 錠 → Db::write()` を厳守して開中セッション保護ピンをスナップショット
+        // ロック順 `ingest_exclusive → BlobPin ロック → Db::write()` を厳守して開中セッション保護ピンをスナップショット
         let pinned = self.pinned_blobs_snapshot();
         // (1) 予告
         let (plan, pending) = self.db.write(|tx| {
@@ -369,7 +369,7 @@ impl Library {
         // (2) 行を消し、未参照・未ピン `edit_ml_assets` 行を `ledger::release` より先に削除して台帳を解放する
         let (deleted, pending) = self.db.write(move |tx| {
             let deleted = crate::items::delete_trashed_with_pins(tx, &plan.items, &pinned)?;
-            // 予告していない中身は解放しないはずだが（門を持ち、消すアイテムは決めてある）、念のため、解放したものは必ず予告
+            // 予告していない内容は解放しないはずだが（ゲートを持ち、消すアイテムは決めてある）、念のため、解放したものは必ず予告
             // してからファイルを消す（同じトランザクションでコミットするので、消す前にコミットされている）
             let mut pending = pending;
             let announced: std::collections::BTreeSet<&([u8; 32], String)> =
@@ -411,7 +411,7 @@ impl Library {
     }
 }
 
-/// ゴミ箱を空にする処理の、強制終了を写す段（テスト）。
+/// ゴミ箱を空にする処理の、強制終了を再現する段（テスト）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TrashFault {
     None,
@@ -500,8 +500,8 @@ mod tests {
         assert_eq!(lib.empty_trash().unwrap(), TrashEmptied::default());
     }
 
-    /// S16（docs/editing.md §14.1）：編集したアイテムでゴミ箱を空にすると、元・猶予中の版・アンカーのファイルも消え、参照されない
-    /// 台帳の行も DB にないファイルも 0（決定 6）。版の行は、保存のジョブ（段 2 の B）の代わりにテストの補助で入れる。
+    /// S16（docs/editing.md §14.1）：編集したアイテムでゴミ箱を空にすると、元・猶予中のバージョン・アンカーのファイルも消え、参照されない
+    /// 台帳の行も DB にないファイルも 0（決定 6）。バージョンの行は、保存のジョブ（段 2 の B）の代わりにテストの補助で入れる。
     #[test]
     fn empty_trash_removes_the_original_waiting_versions_and_anchors_of_edited_items() {
         use crate::edit::testing::{insert_anchor, insert_item, insert_version};
@@ -597,7 +597,7 @@ mod tests {
 
         let result = lib.empty_trash().unwrap();
         assert_eq!((result.items, result.bytes, result.failed), (1, 10, 0));
-        // 台帳の行が解放され、中身ごとの事実と結果、アイテムごとの設定も消える
+        // 台帳の行が解放され、内容ごとの事実と結果、アイテムごとの設定も消える
         let counts: (i64, i64, i64, i64) = lib
             .db()
             .read(|c| {
@@ -610,7 +610,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(counts, (1, 1, 1, 1));
-        // 実ファイルと、png・jpg のサムネイル・ジャケット・プロキシ・波形・アニメの帯を消す。残すものは残す
+        // 実ファイルと、png・jpg のサムネイル・ジャケット・プロキシ・波形・アニメのストリップを消す。残すものは残す
         assert!(!lib.layout().content_path(&gone, "png").exists());
         for path in lib.layout().derived_paths(&hex(&gone)) {
             assert!(!path.exists(), "{} が残った", path.display());
@@ -635,7 +635,7 @@ mod tests {
             tx.send(()).unwrap();
             result.map(|_| ())
         });
-        // 取り込みが鍵を持っている間は始まらない
+        // 取り込みがロックを持っている間は始まらない
         assert!(
             rx.recv_timeout(std::time::Duration::from_millis(200))
                 .is_err()

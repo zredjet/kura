@@ -1,5 +1,5 @@
 //! プロジェクトのフォルダを見る（M15 段 2。docs/data-model.md §4「プロジェクトと使った記録（M15）」、ADR-204）：エンジンの
-//! 見分けと、照らすファイル（取り込める形式だけ。エンジンのキャッシュと隠しフォルダは見ない。シンボリックリンクはたどらない）。
+//! 見分けと、照合するファイル（取り込める形式だけ。エンジンのキャッシュと隠しフォルダは見ない。シンボリックリンクはたどらない）。
 
 use std::path::Path;
 use std::time::UNIX_EPOCH;
@@ -24,7 +24,7 @@ pub fn excluded_at_root(engine: Engine) -> &'static [&'static str] {
     }
 }
 
-/// フォルダの中身からエンジンを見分ける：`project.godot` があれば Godot、`ProjectSettings/ProjectVersion.txt` と `Assets/` が
+/// フォルダの内容からエンジンを見分ける：`project.godot` があれば Godot、`ProjectSettings/ProjectVersion.txt` と `Assets/` が
 /// あれば Unity、ほかはフォルダ。
 pub fn detect(root: &Path) -> Engine {
     if root.join("project.godot").is_file() {
@@ -51,12 +51,12 @@ pub struct Found {
 /// 見た結果。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Walked {
-    /// 照らすファイル（パスの順）。
+    /// 照合するファイル（パスの順）。
     pub files: Vec<Found>,
-    /// 名前が UTF-8 でないもの・属性を読めなかったもの（飛ばした数）。
+    /// 名前が UTF-8 でないもの・属性を読めなかったもの（スキップした数）。
     pub skipped: usize,
     /// 中を読み切れなかったフォルダ（ルートからの相対パス。ルートは空文字）。この下の前の行は、見えなくても消さない
-    /// （外付けのボリュームが照らしの途中で外れた・許されていないなど。使った記録を黙って落とさない）。
+    /// （外付けのボリュームが照合の途中で外れた・許されていないなど。使った記録を通知なしに落とさない）。
     pub unreadable: Vec<String>,
 }
 
@@ -79,14 +79,14 @@ fn mtime_ns(meta: &std::fs::Metadata) -> i64 {
         .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
 }
 
-/// `root` の中の照らすファイルを集める（パスの順）。`stop` が真を返したら途中でやめて None。ルートを読めなければ誤り。
+/// `root` の中の照合するファイルを集める（パスの順）。`stop` が真を返したら途中でやめて None。ルートを読めなければエラー。
 pub fn walk(
     root: &Path,
     engine: Engine,
     stop: &dyn Fn() -> bool,
 ) -> std::io::Result<Option<Walked>> {
     let mut out = Walked::default();
-    // ルートは読めなければ誤り（見つからない・許されていない）。中のフォルダは飛ばして数える
+    // ルートは読めなければエラー（見つからない・許されていない）。中のフォルダはスキップして数える
     let first = std::fs::read_dir(root)?;
     let mut stack: Vec<(std::fs::ReadDir, String)> = vec![(first, String::new())];
     let mut visited = 0usize;
@@ -235,10 +235,10 @@ mod tests {
         );
         assert!(walked.unreadable.is_empty());
         assert!(walked.files.iter().all(|f| f.mtime_ns > 0));
-        // フォルダとして見れば Library も照らす
+        // フォルダとして見れば Library も照合する
         let walked = walk(&root, Engine::Folder, &|| false).unwrap().unwrap();
         assert!(walked.files.iter().any(|f| f.path == "Library/cache.png"));
-        // 止めれば None。ルートがなければ誤り
+        // 止めれば None。ルートがなければエラー
         let many = dir.path().join("many");
         for k in 0..300 {
             write(&many, &format!("{k}.png"), b"p");

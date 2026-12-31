@@ -33,7 +33,7 @@ import { NumberField } from './CapsulePrimitives';
 
 const t = ja.editor;
 
-/** ベクターペン（P）の下部ガラスカプセル（M25 段 6：開閉トグル・塗り・線・線幅・［詳細 ▾］、選択覆い併用時も ≤ 540px）。 */
+/** ベクターペン（P）の下部ガラスカプセル（M25 段 6：開閉トグル・塗り・線・線幅・［詳細 ▾］、選択オーバーレイ併用時も ≤ 540px）。 */
 export function VectorPenGroup({ compareDisabled }: { compareDisabled: boolean }) {
   const doc = useEditorStore((s) => s.doc);
   const view = useImageStore((s) => s.view);

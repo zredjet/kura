@@ -18,7 +18,7 @@ export interface Bounds {
   h: number;
 }
 
-/** 枠のつかむ所。 */
+/** 枠のつかむ箇所。 */
 export type CropHandle = 'move' | 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
 
 export const CROP_HANDLES: readonly Exclude<CropHandle, 'move'>[] = [

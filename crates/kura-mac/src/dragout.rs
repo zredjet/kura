@@ -2,7 +2,7 @@
 //! （Swift の `kura_dragout_begin`。項目ごとの data provider がファイルを作り終えるまで待つ）。
 //!
 //! 回の受け手（[`DragHandler`]）は回の番号で引く表に置き、Swift からの呼び出し（メインスレッド）はその番号で受け手を引く
-//! （ポインタを渡さないので、終わったあとに求められても受け手の寿命に当たらない）。片付けた受け手は次のドラッグで表から外す。
+//! （ポインタを渡さないので、終わったあとに求められても受け手の寿命に該当しない）。片付けた受け手は次のドラッグで表から外す。
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -24,7 +24,7 @@ pub trait DragHandler: Send + Sync {
     fn wait(&self, index: usize) -> bool;
     /// ドラッグが終わった（`dropped` は落とす先が受けたと AppKit が言ったか。受けても false を返す先がある）。
     fn ended(&self, dropped: bool);
-    /// 片付けた（もう答えない。表から外してよい）。
+    /// 片付けた（もう応答しない。表から外してよい）。
     fn retired(&self) -> bool;
 }
 

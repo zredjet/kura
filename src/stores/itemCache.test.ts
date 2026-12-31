@@ -99,7 +99,7 @@ function unit(id: number, cover: Partial<ItemSummaryDto>): UnitSummaryDto {
   } as UnitSummaryDto;
 }
 
-/** 取りに行った分が届くまで待つ。 */
+/** 取りに行った部分が届くまで待つ。 */
 async function settle() {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }

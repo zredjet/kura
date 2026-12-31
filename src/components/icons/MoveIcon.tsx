@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from './Icon';
 
-/** 移動・変形（画像エディタの道具：レイヤーを移動・拡大縮小する。M22 段 5）。 */
+/** 移動・変形（画像エディタのツール：レイヤーを移動・拡大縮小する。M22 段 5）。 */
 export function MoveIcon(props: IconProps) {
   return (
     <Icon {...props}>

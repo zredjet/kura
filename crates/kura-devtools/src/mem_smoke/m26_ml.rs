@@ -275,7 +275,7 @@ pub(super) fn m26_ml_subject_doc(
 }
 
 /// M26 段 5 共通：主写真＋固定 ML マスク＋差し替え背景の 3 入力文書を `EditorPath`＋`EngineRuntime` で開き、
-/// 段 `level` 初期表示 → `mask.refine` 更新 → `mask.paint` 追記 → `adjust.curves` 更新 →
+/// レベル `level` 初期表示 → `mask.refine` 更新 → `mask.paint` 追記 → `adjust.curves` 更新 →
 /// `layer.blend.offset` 移動 → 等倍（100% ズーム）表示後にクローズし、`0 / 0 B` 復帰を検証する。
 pub(super) fn run_m26_layered_editor_flow(
     rt: &kura_core::edit::EngineRuntime,
@@ -340,7 +340,7 @@ pub(super) fn run_m26_layered_editor_flow(
             Ok(())
         };
 
-        // 1. 段 `level` 初期表示
+        // 1. レベル `level` 初期表示
         render_lv(&mut ed, &mut lease, &mut max_need, level)?;
 
         // 2. ML マスク整え（morph + feather）
@@ -365,7 +365,7 @@ pub(super) fn run_m26_layered_editor_flow(
         })?;
         render_lv(&mut ed, &mut lease, &mut max_need, level)?;
 
-        // 3. ML マスク筆修正（mask.paint AppendItems）
+        // 3. ML マスクブラシ修正（mask.paint AppendItems）
         let stroke = MaskPaintAction {
             mode: MaskPaintMode::Add,
             value: 255,
@@ -425,7 +425,7 @@ pub(super) fn run_m26_layered_editor_flow(
         })?;
         render_lv(&mut ed, &mut lease, &mut max_need, level)?;
 
-        // 6. 等倍（100% ズーム、段 0）表示
+        // 6. 等倍（100% ズーム、レベル 0）表示
         if level > 0 {
             render_lv(&mut ed, &mut lease, &mut max_need, 0)?;
         }
@@ -491,7 +491,7 @@ pub(super) fn synth_vision_subject_rgba(w: u32, h: u32) -> Vec<u8> {
     img
 }
 
-/// 隣にある `kura-devtools` 実行ファイル（`--kura-ml-worker` 働き手）のパスを返す。
+/// 隣にある `kura-devtools` 実行ファイル（`--kura-ml-worker` ワーカー）のパスを返す。
 pub(super) fn ml_worker_devtools_bin() -> Option<std::path::PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let bin = exe.parent()?.parent()?.join("kura-devtools");
@@ -543,7 +543,7 @@ pub(super) fn m26_ml_subject_small_smoke() {
     assert_eq!(used_after, 0, "エディタ終了後に予算使用量が戻っていません");
     assert_eq!(
         reserved_after, 0,
-        "エディタ終了後に取り置きが解放されていません"
+        "エディタ終了後に予約枠が解放されていません"
     );
 
     // 2. 通し保存経路
@@ -615,7 +615,7 @@ pub(super) fn m26_ml_subject_small_smoke() {
     assert_eq!(tight.budget().used().unwrap(), 0);
 }
 
-/// M26 段 5：24MP ML マスク付き合成（通し保存・レイヤーエディタ・狭予算拒否・実機 Apple Vision 働き手）
+/// M26 段 5：24MP ML マスク付き合成（通し保存・レイヤーエディタ・狭予算拒否・実機 Apple Vision ワーカー）
 /// 子プロセス（`photo_24mp_m26_ml_subject_stays_within_budget` が起動）。
 pub(super) fn m26_ml_subject_child() {
     use kura_core::edit::{EngineRuntime, RuntimeConfig};
@@ -1031,14 +1031,14 @@ pub(super) fn photo_24mp_m26_ml_subject_stays_within_budget() {
         assert_eq!(got["used_after"].as_u64(), Some(0));
     }
 
-    // 2. 24MP レイヤーエディタ（段 2 編集 4 手＋100% 等倍ズーム）
+    // 2. 24MP レイヤーエディタ（レベル 2 編集 4 操作＋100% 等倍ズーム）
     {
         let (peak, got) = run("editor-layered", 4 * GIB).unwrap();
         let used = peak.saturating_sub(base);
         let max_need = got["max_need"].as_u64().unwrap_or(0);
         let limit = bound(max_need);
         eprintln!(
-            "24MP ML マスクレイヤーエディタ（段 2 編集 4 手＋等倍ズーム、予算 4 GiB）: 通し {:.1} MiB（基準 {:.1} MiB）・見積最大 {:.1} MiB・上限 {:.1} MiB・終了後使用/取り置き {}/{} B・{:.2} 秒",
+            "24MP ML マスクレイヤーエディタ（レベル 2 編集 4 操作＋等倍ズーム、予算 4 GiB）: 通し {:.1} MiB（基準 {:.1} MiB）・見積最大 {:.1} MiB・上限 {:.1} MiB・終了後使用/予約枠 {}/{} B・{:.2} 秒",
             mib(used),
             mib(base),
             mib(max_need),

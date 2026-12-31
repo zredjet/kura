@@ -2,21 +2,21 @@
 //!
 //! - 解析は `Analysis` を実装し、分類ごとの一覧（`analysis/image/mod.rs`・`analysis/audio/mod.rs` の
 //!   `register_analyses!`）に 1 行足す。全体の登録表（`registry`）は分類ごとの一覧を合わせたもの。
-//! - 約束の単位は（解析 ID, 版）。同じ版・同じ引数・同じ値なら、いつでも同じ結果（正規の形のバイト列）を返す。
-//!   - 操作が申告して使う解析（`Op::NEEDS` にある（ID, 版））は、操作と同じく凍結する。結果を変えるなら版を上げ、
-//!     申告している操作の版がある限り旧版を `legacy` に残す（`Engine::new` が `check_needs` で確かめる）。申告している
-//!     操作の版も上げ、新しい版で解析の今の版を申告する（今の版の操作が旧版の解析を申告していると、表示する値と
-//!     操作が使う値がずれるので、`Engine::new` が `check_current_needs` で断る）。
-//!   - 表示だけの解析は、版を上げたら旧版の実装を消して、`dropped` に（ID, 版）を載せてよい（kura-core が版で作り直す。
-//!     ゴールデンのファイルは残し、照らさない）。
-//!   - 速くする（結果は同じ）変更はそのまま変える（解析のゴールデン `goldens-analysis/` が見張る）。
-//! - 引数（`Params`）は既定値つき：足りない項目は引数の記述（`ParamSchema`）の既定値で補い、知らない項目は拒む。
+//! - 規約の単位は（解析 ID, バージョン）。同じバージョン・同じ引数・同じ値なら、いつでも同じ結果（正規の形のバイト列）を返す。
+//!   - 操作が申告して使う解析（`Op::NEEDS` にある（ID, バージョン））は、操作と同じく凍結する。結果を変えるならバージョンを上げ、
+//!     申告している操作のバージョンがある限り旧バージョンを `legacy` に残す（`Engine::new` が `check_needs` で確認する）。申告している
+//!     操作のバージョンも上げ、新しいバージョンで解析の今のバージョンを申告する（今のバージョンの操作が旧バージョンの解析を申告していると、表示する値と
+//!     操作が使う値がずれるので、`Engine::new` が `check_current_needs` で拒否する）。
+//!   - 表示だけの解析は、バージョンを上げたら旧バージョンの実装を消して、`dropped` に（ID, バージョン）を載せてよい（kura-core がバージョンで作り直す。
+//!     ゴールデンのファイルは残し、照合しない）。
+//!   - 速くする（結果は同じ）変更はそのまま変える（解析のゴールデン `goldens-analysis/` が監視する）。
+//! - 引数（`Params`）は既定値つき：足りない項目は引数の記述（`ParamSchema`）の既定値で補い、未知の項目は拒否する。
 //!   正規の引数（既定値を補って正規の JSON にしたもの）が結果のキーの一部になる。
-//! - 結果は正規の形（`AnalysisOutput`。既定は正規の JSON、波形の段はバイナリ）にして、ダイジェスト・ゴールデン・DB に使う。
+//! - 結果は正規の形（`AnalysisOutput`。既定は正規の JSON、波形のレベルはバイナリ）にして、ダイジェスト・ゴールデン・DB に使う。
 //! - 操作は、実行器が先に解いた（か、その場で同じ関数で解いた）メモリ上の結果だけを使う（`ApplyCx::analysis`）。
 //!   DB から読み直した結果は使わない。申告しない解析は使えない（`Internal`）。
 //! - 決定性の規則は操作と同じ（`par_blocks`・`math`・`BTreeMap`・浮動小数の総和は `sum_blocks` か決まった順）。
-//!   解析は乱数・時刻・環境を使わない（`AnalyzeCx` に種はない）。打ち切りのある数え方は、並列の順に依らない形で結果にする
+//!   解析は乱数・時刻・環境を使わない（`AnalyzeCx` にシードはない）。打ち切りのある数え方は、並列の順に依らない形で結果にする
 //!   （「最初に見つけた n 個」を結果にしない）。
 //! - フレームの列の扱い（各フレームをキャンバスの `offset` に置いたとき、フレームの外（覆われない部分）をどう見るか）は
 //!   解析ごとに決める（`analysis/image/mod.rs` と各ファイルの冒頭。docs/editing.md §11.1）。
@@ -46,7 +46,7 @@ use crate::value::Value;
 
 pub use output::{AnalysisOutput, Encoding, Real, Reasoned};
 
-/// 引数のない解析の引数（`{}`。知らない項目は拒む）。
+/// 引数のない解析の引数（`{}`。未知の項目は拒否する）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NoParams {}
@@ -57,14 +57,14 @@ impl OpParams for NoParams {
     }
 }
 
-/// 解析に渡す文脈（中止・上限・並列）。乱数は渡さない（解析は種を持たない）。
+/// 解析に渡すコンテキスト（中止・上限・並列）。乱数は渡さない（解析はシードを持たない）。
 pub struct AnalyzeCx<'a> {
     pub mon: &'a dyn Monitor,
     pub limits: &'a Limits,
 }
 
 impl AnalyzeCx<'_> {
-    /// 中止を頼まれていればエラーにする。`run` の最初と、フレーム・チャンネルの合間で呼ぶ。
+    /// 中止を要求されていればエラーにする。`run` の最初と、フレーム・チャンネルの合間で呼ぶ。
     pub fn check(&self) -> Result<(), EngineError> {
         if self.mon.canceled() {
             Err(EngineError::Canceled)
@@ -73,7 +73,7 @@ impl AnalyzeCx<'_> {
         }
     }
 
-    /// `0..count` のブロックを並列に計算し、添字の順に返す（`determinism::par_blocks`。ブロックの前で中止を確かめる）。
+    /// `0..count` のブロックを並列に計算し、添字の順に返す（`determinism::par_blocks`。ブロックの前で中止を確認する）。
     pub fn par_blocks<T, F>(&self, count: usize, f: F) -> Result<Vec<T>, EngineError>
     where
         T: Send,
@@ -82,7 +82,7 @@ impl AnalyzeCx<'_> {
         crate::determinism::par_blocks(count, self.mon, f)
     }
 
-    /// 作業領域を確保する（足りなければ `Limit`。大きさは先に `Limits` と見積もりで確かめておく）。
+    /// 作業領域を確保する（足りなければ `Limit`。大きさは先に `Limits` と見積もりで確認しておく）。
     pub fn reserve<T>(&self, n: usize) -> Result<Vec<T>, EngineError> {
         let mut v = Vec::new();
         v.try_reserve_exact(n)
@@ -91,15 +91,15 @@ impl AnalyzeCx<'_> {
     }
 }
 
-/// 解析の見積もり（解く前に上限と照らす）。
+/// 解析の見積もり（解く前に上限と照合する）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct Estimate {
     /// 結果の正規の形の大きさ（バイト）の上の見積もり。`Limits::max_value_bytes` を超えれば解く前に `Limit`
     /// （`Engine::analyze`・`analyze_dyn`、操作の申告は `compile` で `TooLarge`）。
     pub bytes: u64,
-    /// 手間（画素・標本などの数）の目安。本番の道では読まない（`analyze_many` の進捗は済んだ要求の数、
-    /// `Plan::cost` は推論の手間だけ）。テストが使う：ファズ（`testing::fuzz_decode` が読めた値に解析を当てるとき）
-    /// が重い解析を飛ばす目安と、適合テスト（E24）が解析の中で中止を確かめた回数の下限（手間 0 なら入口の 1 回で
+    /// 計算コスト（画素・サンプルなどの数）の目安。本番の経路では読まない（`analyze_many` の進捗は済んだ要求の数、
+    /// `Plan::cost` は推論の計算コストだけ）。テストが使う：ファズ（`testing::fuzz_decode` が読めた値に解析を適用するとき）
+    /// が重い解析をスキップする目安と、適合テスト（E24）が解析の中で中止を確認した回数の下限（計算コスト 0 なら入口の 1 回で
     /// よい）。
     pub cost: u64,
 }
@@ -123,7 +123,7 @@ pub trait Analysis: Send + Sync + 'static {
     const NUMERIC: Numeric;
     /// 内部用（操作だけが申告して使う）。カタログに出さず、kura-core は DB に置かない。凍結は表に出すものと同じ。
     const INTERNAL: bool = false;
-    /// 引数（既定値つき。知らない項目は拒む `deny_unknown_fields`）。引数のないものは `NoParams`。
+    /// 引数（既定値つき。未知の項目は拒否する `deny_unknown_fields`）。引数のないものは `NoParams`。
     type Params: OpParams;
     /// 結果（正規の形を持つ型）。
     type Output: AnalysisOutput;
@@ -132,7 +132,7 @@ pub trait Analysis: Send + Sync + 'static {
     fn accepts(kind: ValueKind) -> bool {
         Self::ACCEPTS.contains(&kind)
     }
-    /// 計算する。受け付けない種類・上限を超える値は呼ぶ側が断っている。最初に `cx.check()` を呼ぶ。
+    /// 計算する。受け付けない種類・上限を超える値は呼ぶ側が拒否している。最初に `cx.check()` を呼ぶ。
     fn run(p: &Self::Params, v: &Value, cx: &AnalyzeCx<'_>) -> Result<Self::Output, EngineError>;
     /// 例（1 つ以上）。
     fn examples() -> Vec<AnalysisExample<Self::Params>>;
@@ -140,30 +140,30 @@ pub trait Analysis: Send + Sync + 'static {
     fn numeric_for(_p: &Self::Params) -> Numeric {
         Self::NUMERIC
     }
-    /// この引数・入力の形で解くときの見積もり（結果の大きさは上の見積もり。適合テストが実際の大きさ以下を確かめる）。
+    /// この引数・入力の形で解くときの見積もり（結果の大きさは上の見積もり。適合テストが実際の大きさ以下を確認する）。
     fn estimate(p: &Self::Params, input: &Shape) -> Estimate;
-    /// 流れの解析（M13 段 1・2）：形 `input` の音声を、頭から順に窓ごとに受けて解くもの（結果は `run` とビット単位で同じ。
+    /// ストリームの解析（M13 段 1・2）：形 `input` の音声を、先頭から順に窓ごとに受けて解くもの（結果は `run` とビット単位で同じ。
     /// E35）。長さの決まった形（`Exact`）と、長さが上限しか分からない形（`AtMost`。実際の長さは `finish` に渡す `StreamEnd`）の
-    /// どちらにも Some を返してよい。流せない解析・形は None（既定）。範囲の描画の流し解き（入力が部分の値のとき）と、解析の
-    /// ジョブの流れのデコード（`Engine::analyze_stream`）が使う。
+    /// どちらにも Some を返してよい。流せない解析・形は None（既定）。範囲の描画のストリーミング求解（入力が部分の値のとき）と、解析の
+    /// ジョブのストリーミングデコード（`Engine::analyze_stream`）が使う。
     fn stream(_p: &Self::Params, _input: &Shape) -> Option<Box<dyn AudioStream>> {
         None
     }
-    /// 形 `input` の音声を流して解き、表示を全体で描き直す 1 手のフレームあたりの時間の推定（ns。M4 Max・プール 3 スレッド・
-    /// release の実測の係数。値には効かない。エディタが「手ごとに正で描くか、流し解きを裏の仕事にするか」を決める。
+    /// 形 `input` の音声をストリーミングで解き、表示を全体で描き直す 1 操作のフレームあたりの時間の推定（ns。M4 Max・プール 3 スレッド・
+    /// release の実測の係数。値には効かない。エディタが「編集操作ごとに正で描くか、ストリーミング求解をバックグラウンド処理にするか」を決める。
     /// docs/editing.md §18.3・§18.5。M17 段 3）。既定は状態を運ばない解析の目安。
     fn solve_ns_per_frame(_p: &Self::Params, _input: &Shape) -> f64 {
         DEFAULT_SOLVE_NS_PER_FRAME
     }
 }
 
-/// 流し解きの推定の既定（ns / フレーム。[`Analysis::solve_ns_per_frame`]）。段 2 の実測の「状態を運ぶ段 0」の分。
+/// ストリーミング求解の推定の既定（ns / フレーム。[`Analysis::solve_ns_per_frame`]）。段 2 の実測の「状態を運ぶ段 0」の値。
 pub const DEFAULT_SOLVE_NS_PER_FRAME: f64 = 12.0;
 
-/// 流れの解析（M13 段 1・2：begin → feed → finish）。`feed` は頭から順に、重ならず、全チャンネルの同じ区間を渡して呼ぶ（窓の
+/// ストリームの解析（M13 段 1・2：begin → feed → finish）。`feed` は先頭から順に、重ならず、全チャンネルの同じ区間を渡して呼ぶ（窓の
 /// 大きさは任意。実行器・デコードはチャンクに揃える）。`finish` の結果は、全体を `Analysis::run` で解いたものと同じ。
 pub trait AudioStream: Send {
-    /// フレーム `start` からの全チャンネルの標本（チャンネルの順・同じ長さ）を受ける。
+    /// フレーム `start` からの全チャンネルのサンプル（チャンネルの順・同じ長さ）を受ける。
     fn feed(
         &mut self,
         start: u64,
@@ -199,7 +199,7 @@ pub trait DynAnalysis: Send + Sync {
     fn internal(&self) -> bool;
     fn encoding(&self) -> Encoding;
     fn schema(&self) -> ParamSchema;
-    /// 引数を読み（足りない項目は既定値で補う）、範囲を確かめ、正規の JSON にしたものを返す。
+    /// 引数を読み（足りない項目は既定値で補う）、範囲を確認し、正規の JSON にしたものを返す。
     fn check_params(&self, raw: &serde_json::Value) -> Result<serde_json::Value, Issues>;
     /// この引数で解くときの数値の性質。
     fn numeric(&self, params: &serde_json::Value) -> Result<Numeric, Issues>;
@@ -214,19 +214,19 @@ pub trait DynAnalysis: Send + Sync {
     ) -> Result<AnyOutput, EngineError>;
     /// 結果を正規の形にする。
     fn encode_any(&self, out: &AnyOutput) -> Result<Vec<u8>, EngineError>;
-    /// 正規の形から読む（テストで偽の値を作るとき、kura-core が DB から読むとき）。
+    /// 正規の形から読む（テストでダミーの値を作るとき、kura-core が DB から読むとき）。
     fn decode_any(&self, bytes: &[u8]) -> Result<AnyOutput, EngineError>;
     /// 例（引数は正規の形）。
     fn examples(&self) -> Result<Vec<DynAnalysisExample>, EngineError>;
     /// 正規の形から読み直して、もう一度正規の形にすると同じバイト列になるか。
     fn round_trip(&self, bytes: &[u8]) -> Result<bool, EngineError>;
-    /// 流れの解析（`Analysis::stream`。流せなければ None）。
+    /// ストリームの解析（`Analysis::stream`。流せなければ None）。
     fn stream_any(
         &self,
         params: &serde_json::Value,
         input: &Shape,
     ) -> Result<Option<Box<dyn AudioStream>>, EngineError>;
-    /// 流し解きの推定（`Analysis::solve_ns_per_frame`。ns / フレーム）。
+    /// ストリーミング求解の推定（`Analysis::solve_ns_per_frame`。ns / フレーム）。
     fn solve_ns_per_frame(
         &self,
         params: &serde_json::Value,
@@ -236,7 +236,7 @@ pub trait DynAnalysis: Send + Sync {
 
 struct Entry<A: Analysis>(PhantomData<fn() -> A>);
 
-/// 引数を読む：足りない項目は既定値で補い、範囲を確かめてから型に読む（知らない項目は型が拒む）。
+/// 引数を読む：足りない項目は既定値で補い、範囲を確認してから型に読む（未知の項目は型が拒否する）。
 fn parse_params<P: OpParams>(id: &str, raw: &serde_json::Value) -> Result<P, Issues> {
     let bad = |m: String| Issues::one(Issue::error(IssueCode::BadParams, m));
     let Some(given) = raw.as_object() else {
@@ -275,8 +275,8 @@ impl<A: Analysis> Entry<A> {
     }
 }
 
-/// 型付きの解析を、登録表に入れるのと同じ包みで型を消した形にする（`Engine::analyze` が `analyze_dyn` と同じ道で
-/// 引数・種類・上限・見積もりを確かめるため。登録されていない試験用の解析にも使える）。
+/// 型付きの解析を、登録表に入れるのと同じ包みで型を消した形にする（`Engine::analyze` が `analyze_dyn` と同じ経路で
+/// 引数・種類・上限・見積もりを確認するため。登録されていない試験用の解析にも使える）。
 pub(crate) fn erased<A: Analysis>() -> impl DynAnalysis {
     Entry::<A>(PhantomData)
 }
@@ -288,7 +288,7 @@ pub(crate) fn typed_params<A: Analysis>(
     parse_params(A::ID, canonical)
 }
 
-/// 型付きの引数を JSON にする（`Need::of` と同じく、正規の形にする前の値。範囲はまだ確かめていない）。
+/// 型付きの引数を JSON にする（`Need::of` と同じく、正規の形にする前の値。範囲はまだ確認していない）。
 pub(crate) fn params_json<P: OpParams>(p: &P) -> Result<serde_json::Value, Issues> {
     serde_json::to_value(p)
         .map_err(|e| Issues::one(Issue::error(IssueCode::BadParams, e.to_string())))
@@ -404,7 +404,7 @@ pub struct AnalysisDescriptor {
     pub schema: ParamSchema,
 }
 
-/// 解析の登録表。（ID, 版）→ 実装。旧版（legacy）も入れる。実装を消した表示だけの解析の版は `dropped` に持つ。
+/// 解析の登録表。（ID, バージョン）→ 実装。旧バージョン（legacy）も入れる。実装を消した表示だけの解析のバージョンは `dropped` に持つ。
 #[derive(Default)]
 pub struct AnalysisRegistry {
     all: BTreeMap<(&'static str, u16), Arc<dyn DynAnalysis>>,
@@ -429,28 +429,28 @@ impl AnalysisRegistry {
         Self::default()
     }
 
-    /// 今の版の解析を足す。同じ ID の今の版が 2 つあればエラー。
+    /// 今のバージョンの解析を足す。同じ ID の今のバージョンが 2 つあればエラー。
     pub fn add_current<A: Analysis>(&mut self) -> Result<(), String> {
         if self.current.insert(A::ID, A::VERSION).is_some() {
-            return Err(format!("{} の今の版が 2 つあります", A::ID));
+            return Err(format!("{} の今のバージョンが 2 つあります", A::ID));
         }
         self.insert::<A>()
     }
 
-    /// 結果を変えた旧版を足す（操作の旧版が申告しているもの）。
+    /// 結果を変えた旧バージョンを足す（操作の旧バージョンが申告しているもの）。
     pub fn add_legacy<A: Analysis>(&mut self) -> Result<(), String> {
         self.insert::<A>()
     }
 
-    /// 実装を消した表示だけの解析の版を足す（ゴールデンのファイルは残り、照らさない）。
+    /// 実装を消した表示だけの解析のバージョンを足す（ゴールデンのファイルは残り、照合しない）。
     pub fn add_dropped(&mut self, id: &'static str, v: u16) -> Result<(), String> {
         if self.all.contains_key(&(id, v)) {
             return Err(format!(
-                "{id} の版 {v} は実装があるので dropped にできません"
+                "{id} のバージョン {v} は実装があるので dropped にできません"
             ));
         }
         if !self.dropped.insert((id, v)) {
-            return Err(format!("{id} の版 {v} が dropped に 2 つあります"));
+            return Err(format!("{id} のバージョン {v} が dropped に 2 つあります"));
         }
         Ok(())
     }
@@ -463,25 +463,33 @@ impl AnalysisRegistry {
             ));
         }
         if A::VERSION == 0 {
-            return Err(format!("{}：版は 1 から", A::ID));
+            return Err(format!("{}：バージョンは 1 から", A::ID));
         }
         if A::ACCEPTS.is_empty() {
             return Err(format!("{}：受け付ける値の種類がありません", A::ID));
         }
         if self.dropped.contains(&(A::ID, A::VERSION)) {
-            return Err(format!("{} の版 {} は dropped です", A::ID, A::VERSION));
+            return Err(format!(
+                "{} のバージョン {} は dropped です",
+                A::ID,
+                A::VERSION
+            ));
         }
         if self
             .all
             .insert((A::ID, A::VERSION), Arc::new(Entry::<A>(PhantomData)))
             .is_some()
         {
-            return Err(format!("{} の版 {} が 2 つあります", A::ID, A::VERSION));
+            return Err(format!(
+                "{} のバージョン {} が 2 つあります",
+                A::ID,
+                A::VERSION
+            ));
         }
         Ok(())
     }
 
-    /// その解析のその版の実装（旧版を含む）。
+    /// その解析のそのバージョンの実装（旧バージョンを含む）。
     pub fn get(&self, id: &str, v: u16) -> Option<Arc<dyn DynAnalysis>> {
         self.all
             .iter()
@@ -489,37 +497,37 @@ impl AnalysisRegistry {
             .map(|(_, a)| a.clone())
     }
 
-    /// 今の版の番号。
+    /// 今のバージョンの番号。
     pub fn current_version(&self, id: &str) -> Option<u16> {
         self.current.get(id).copied()
     }
 
-    /// （ID, 版）を実装に結び付ける。版を省けば今の版。
+    /// （ID, バージョン）を実装に結び付ける。バージョンを省けば今のバージョン。
     pub fn resolve(&self, id: &str, v: Option<u16>) -> Result<Arc<dyn DynAnalysis>, Issue> {
         let v = match v {
             Some(v) => v,
             None => self.current_version(id).ok_or_else(|| {
-                Issue::error(IssueCode::UnknownOp, format!("知らない解析です（{id}）"))
+                Issue::error(IssueCode::UnknownOp, format!("未知の解析です（{id}）"))
             })?,
         };
         self.get(id, v).ok_or_else(|| {
             if self.all.keys().any(|(i, _)| *i == id) || self.is_dropped(id, v) {
                 Issue::error(
                     IssueCode::UnknownVersion,
-                    format!("解析 {id} の版 {v} の実装がありません"),
+                    format!("解析 {id} のバージョン {v} の実装がありません"),
                 )
             } else {
-                Issue::error(IssueCode::UnknownOp, format!("知らない解析です（{id}）"))
+                Issue::error(IssueCode::UnknownOp, format!("未知の解析です（{id}）"))
             }
         })
     }
 
-    /// すべての実装（旧版を含む）。（ID, 版）の順。
+    /// すべての実装（旧バージョンを含む）。（ID, バージョン）の順。
     pub fn all(&self) -> Vec<Arc<dyn DynAnalysis>> {
         self.all.values().cloned().collect()
     }
 
-    /// 今の版の実装（内部用を含む）。
+    /// 今のバージョンの実装（内部用を含む）。
     pub fn current(&self) -> Vec<Arc<dyn DynAnalysis>> {
         self.all
             .iter()
@@ -528,17 +536,17 @@ impl AnalysisRegistry {
             .collect()
     }
 
-    /// 実装を消した表示だけの解析の版。
+    /// 実装を消した表示だけの解析のバージョン。
     pub fn dropped(&self) -> Vec<(&'static str, u16)> {
         self.dropped.iter().copied().collect()
     }
 
-    /// 実装を消した版か。
+    /// 実装を消したバージョンか。
     pub fn is_dropped(&self, id: &str, v: u16) -> bool {
         self.dropped.iter().any(|(i, ver)| *i == id && *ver == v)
     }
 
-    /// カタログ（今の版で、内部用でないもの）。
+    /// カタログ（今のバージョンで、内部用でないもの）。
     pub fn catalog(&self) -> Vec<AnalysisDescriptor> {
         self.current()
             .iter()
@@ -555,8 +563,8 @@ impl AnalysisRegistry {
 }
 
 /// 分類ごとの一覧を書く（`analysis/<分類>/mod.rs` で 1 回使う）。`register(&mut AnalysisRegistry)` を作る。
-/// 解析を足すときは `current` に 1 行足す。結果を変えるなら版を上げ、申告されている旧版は `legacy` に、
-/// 表示だけの旧版は実装を消して `dropped` に（ID, 版）を書く。
+/// 解析を足すときは `current` に 1 行足す。結果を変えるならバージョンを上げ、申告されている旧バージョンは `legacy` に、
+/// 表示だけの旧バージョンは実装を消して `dropped` に（ID, バージョン）を書く。
 macro_rules! register_analyses {
     (current: [$($a:ty),* $(,)?], legacy: [$($old:ty),* $(,)?], dropped: [$(($id:expr, $v:expr)),* $(,)?] $(,)?) => {
         /// この分類の解析を登録表に足す。
@@ -584,7 +592,7 @@ pub fn registry() -> Result<AnalysisRegistry, String> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AnalysisRequest {
     pub id: String,
-    /// 版（省けば今の版）。
+    /// バージョン（省けば今のバージョン）。
     #[serde(default)]
     pub v: Option<u16>,
     /// 引数（足りない項目は既定値）。
@@ -597,7 +605,7 @@ fn empty_object() -> serde_json::Value {
 }
 
 impl AnalysisRequest {
-    /// 今の版・既定の引数の要求。
+    /// 今のバージョン・既定の引数の要求。
     pub fn new(id: impl Into<String>) -> Self {
         Self {
             id: id.into(),
@@ -620,8 +628,8 @@ pub struct Analyzed {
 }
 
 impl Analyzed {
-    /// 結果全体のダイジェスト（ドメイン `kura-analysis-v1`：ID・版・正規の引数・形の種類・結果）。
-    /// 中身（どの値・どのファイルを解析したか）の識別は呼び手が別に持つ。
+    /// 結果全体のダイジェスト（ドメイン `kura-analysis-v1`：ID・バージョン・正規の引数・形の種類・結果）。
+    /// 内容（どの値・どのファイルを解析したか）の識別は呼び出し側が別に持つ。
     pub fn digest(&self) -> Result<Digest, EngineError> {
         Ok(Hasher::new("kura-analysis-v1")
             .bytes_with_len(self.id.as_bytes())
@@ -656,7 +664,7 @@ pub struct Need {
     pub params: serde_json::Value,
 }
 
-/// 先に解いた結果を引くための鍵（入力の番号・ID・版・正規の引数のバイト列）。
+/// 先に解いた結果を引くためのキー（入力の番号・ID・バージョン・正規の引数のバイト列）。
 type NeedKey = (usize, &'static str, u16, Vec<u8>);
 
 impl Need {
@@ -675,7 +683,7 @@ impl Need {
     }
 }
 
-/// 同じ値（同じ中身の共有）か。先に解いた結果を、別の値に使わないための確かめ（結果には効かない）。
+/// 同じ値（同じ内容の共有）か。先に解いた結果を、別の値に使わないための確認（結果には効かない）。
 fn same_value(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Image(x), Value::Image(y)) => Arc::ptr_eq(x, y),
@@ -689,7 +697,7 @@ fn same_value(a: &Value, b: &Value) -> bool {
 #[derive(Default)]
 pub struct Solved {
     map: BTreeMap<NeedKey, (Value, AnyOutput)>,
-    /// その場で解いた数（実行器は、申告と使った解析が食い違えば内部の誤りにする）。
+    /// その場で解いた数（実行器は、申告と使った解析が食い違えば内部エラーにする）。
     in_place: usize,
 }
 
@@ -710,7 +718,7 @@ impl Solved {
         self.in_place
     }
 
-    /// 型付きで引く。なければ（か別の値なら）、その場で同じ関数で解いて覚える（操作を直接呼ぶテスト・核の照合でも同じ値）。
+    /// 型付きで引く。なければ（か別の値なら）、その場で同じ関数で解いて保持する（操作を直接呼ぶテスト・カーネルの照合でも同じ値）。
     pub(crate) fn get_or_run<A: Analysis>(
         &mut self,
         input: usize,
@@ -745,9 +753,9 @@ impl Solved {
     }
 }
 
-/// 実行器が、操作の申告した解析を解く口。既定（`Solve`）はその場で解く。テストでは渡した値を記録したり、偽の値に
-/// 差し替えたりする（E26）。ノードのキャッシュ（段 10）はこの口を使わず、`Engine::render_cached` の中で
-/// （入力の指紋 × ID × 版 × 引数）で引く（`render_with_solver` はキャッシュを使わない）。
+/// 実行器が、操作の申告した解析を解く API。既定（`Solve`）はその場で解く。テストでは渡した値を記録したり、ダミーの値に
+/// 差し替えたりする（E26）。ノードのキャッシュ（段 10）はこの API を使わず、`Engine::render_cached` の中で
+/// （入力の指紋 × ID × バージョン × 引数）で引く（`render_with_solver` はキャッシュを使わない）。
 pub trait Solver: Sync {
     /// ノード `node` の申告 `need` を、その入力の値 `v` について解く。
     fn solve(
@@ -826,10 +834,10 @@ mod tests {
         ));
     }
 
-    /// ダイジェストの式（docs/editing.md §11.1、ADR-152）：`kura-analysis-v1` = BLAKE3（ID（長さ付き）‖ 版 u32 ‖
-    /// 正規の引数（長さ付き）‖ 形の種類 u8（JSON 0・バイナリ 1）‖ 結果（長さ付き））。式を組み立てて照らし、固定の値の
+    /// ダイジェストの式（docs/editing.md §11.1、ADR-152）：`kura-analysis-v1` = BLAKE3（ID（長さ付き）‖ バージョン u32 ‖
+    /// 正規の引数（長さ付き）‖ 形の種類 u8（JSON 0・バイナリ 1）‖ 結果（長さ付き））。式を組み立てて照合し、固定の値の
     /// 16 進も凍結する（式・`Hasher`・正規の JSON のどれが変わっても落ちる）。16 進は、`Hasher` を通さずに式どおり
-    /// 並べたバイト列（長さは u64 LE、ドメインも長さ付き）を BLAKE3 にかけた値と照らして決めた。
+    /// 並べたバイト列（長さは u64 LE、ドメインも長さ付き）を BLAKE3 にかけた値と照合して決めた。
     #[test]
     fn digest_formula_is_frozen() {
         let json = Analyzed {
@@ -868,7 +876,7 @@ mod tests {
             binary.digest().unwrap().to_hex(),
             "e67f179846aea7bdec1de5b9909cf46b7488cd7e2567c81d5fe4d2cb2e917155"
         );
-        // 結果だけのダイジェスト（ゴールデンが照らす `kura-analysis-out-v1`）は別のドメイン
+        // 結果だけのダイジェスト（ゴールデンが照合する `kura-analysis-out-v1`）は別のドメイン
         assert_ne!(json.output_digest(), json.digest().unwrap());
         assert_eq!(
             json.output_digest(),

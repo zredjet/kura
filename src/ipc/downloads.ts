@@ -40,7 +40,7 @@ export function downloadDefaults(): Promise<DownloadOptionsDto> {
   return unwrap(commands.downloadDefaults());
 }
 
-/** ダウンロードを積む。`redownload` なら取得済みの記録にあるものも取り直す。ジョブの ID を返す。 */
+/** ダウンロードを投入する。`redownload` なら取得済みの記録にあるものも取り直す。ジョブの ID を返す。 */
 export function enqueueDownload(
   url: string,
   options: DownloadOptionsDto,

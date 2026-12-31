@@ -2,14 +2,14 @@
 //! 出した記録の表の案（作業の記録。リポジトリにはない。決めたことは `docs/decisions.md` の ADR-149 (13)）。
 //! 時刻を書かないので、同じ入力なら同じ文書になる（コミットの欄を除く）。
 //!
-//! 1. **頭書き**：道具の版（[`TOOL_ID`]）・実行の引数・kura のコミット・エンコーダの識別子と段・デコーダ（指標は kura の読み取り、
-//!    長さと値の照合は lewton）・乱数の種・聴取のレベルの仮定（1019.5 Hz の満幅の正弦 = 92 dB SPL）・同じビットレートでの
+//! 1. **ヘッダ**：ツールのバージョン（[`TOOL_ID`]）・実行の引数・kura のコミット・エンコーダの識別子と段・デコーダ（指標は kura の読み取り、
+//!    長さと値の照合は lewton）・乱数のシード・聴取のレベルの仮定（1019.5 Hz の満幅の正弦 = 92 dB SPL）・同じビットレートでの
 //!    比較の基準の族。続けて指標の短い定義、試験の音（作り方・レート・チャンネル・秒・SHA-256）、参照（音・ラベル・族・段・
 //!    ファイル・SHA-256）。
-//! 2. **表 0**：飛ばした（書けない段）・測れなかった測定を、エンコーダ・種類・理由ごとにまとめる（段・音）。
+//! 2. **表 0**：スキップした（書けない段）・測れなかった測定を、エンコーダ・種類・理由ごとにまとめる（段・音）。
 //! 3. **表 1：段ごとの記録**。1 行 1 測定（音 × 段 × エンコーダ）。欄：音声 kbps（音声のパケット（4 つ目から）のバイト × 8 ÷
 //!    元の秒、（　）は識別ヘッダの公称）・ヘッダ B（識別・コメント・setup の 3 パケット）・ファイル B・上限 kHz・NMR 全体・
-//!    p95・最悪 dB@秒・乱れたフレーム・LSD・長さ（kura／lewton が読んだフレームの数。「=」は元と同じ）・ずれ（標本）。
+//!    p95・最悪 dB@秒・乱れたフレーム・LSD・長さ（kura／lewton が読んだフレームの数。「=」は元と同じ）・ずれ（サンプル）。
 //!    並びは音・段・族（kura が先、参照は渡した順）・ラベル。
 //! 4. **表 2：同じビットレートでの比較**。音ごと・族ごとに、基準の族の曲線に対する点の数・BD-rate・各点の ΔNMR（段@kbps）・
 //!    同じ段の上限の差（kHz）。基準の族の点が 2 つ未満の音は作らない。
@@ -129,7 +129,7 @@ pub fn render(ctx: &Context, sounds: &[Sound], refs: &[Reference], rows: &[Row])
 fn header(out: &mut String, ctx: &Context, sounds: &[Sound], refs: &[Reference]) {
     line!(out, "# Ogg Vorbis の品質の記録");
     line!(out);
-    line!(out, "- 道具：`{TOOL_ID}`");
+    line!(out, "- ツール：`{TOOL_ID}`");
     line!(
         out,
         "- 実行：`cargo run -p kura-devtools --release -- vorbis-quality {}`",
@@ -153,7 +153,7 @@ fn header(out: &mut String, ctx: &Context, sounds: &[Sound], refs: &[Reference])
     );
     line!(
         out,
-        "- 乱数の種：{}（合成の音は ChaCha8 で記述から作り、16 ビットに丸めた値を元とする）",
+        "- 乱数のシード：{}（合成の音は ChaCha8 で記述から作り、16 ビットに丸めた値を元とする）",
         ctx.seed
     );
     line!(
@@ -186,7 +186,7 @@ fn header(out: &mut String, ctx: &Context, sounds: &[Sound], refs: &[Reference])
     );
     line!(
         out,
-        "- **長さ**：kura／lewton の読んだ長さ（「=」は元と同じ）。**ずれ**：相互相関（±4,096 標本、先頭 131,072 標本、チャンネルの和）の最大の遅れ。指標は ずれ をそろえ、共通の長さで測る。"
+        "- **長さ**：kura／lewton の読んだ長さ（「=」は元と同じ）。**ずれ**：相互相関（±4,096 サンプル、先頭 131,072 サンプル、チャンネルの和）の最大の遅れ。指標は ずれ をそろえ、共通の長さで測る。"
     );
     line!(
         out,
@@ -237,7 +237,7 @@ fn header(out: &mut String, ctx: &Context, sounds: &[Sound], refs: &[Reference])
     }
 }
 
-/// 表 0：飛ばした・測れなかった測定（エンコーダ・理由ごと）。
+/// 表 0：スキップした・測れなかった測定（エンコーダ・理由ごと）。
 fn skipped(out: &mut String, sounds: &[Sound], rows: &[Row]) {
     struct Group {
         family: String,
@@ -282,7 +282,7 @@ fn skipped(out: &mut String, sounds: &[Sound], rows: &[Row]) {
             g.sounds.push(row.sound);
         }
     }
-    line!(out, "## 表 0：飛ばした・測れなかった測定");
+    line!(out, "## 表 0：スキップした・測れなかった測定");
     line!(out);
     if groups.is_empty() {
         line!(out, "なし。");

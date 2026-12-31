@@ -1,20 +1,20 @@
-//! エンジンの道のサムネイル（M11 の決定 2・3・4・9、plan の手順 17・defaults 6・21）。
+//! エンジンの経路のサムネイル（M11 の決定 2・3・4・9、plan の手順 17・defaults 6・21）。
 //!
-//! - 画像（png・apng・gif・webp・aseprite・psd・psb・svg）：kura-engine のコーデックの組で読み、先頭のフレームをキャンバスに置き、
+//! - 画像（png・apng・gif・webp・aseprite・psd・psb・svg）：kura-engine のコーデックセットで読み、先頭のフレームをキャンバスに置き、
 //!   Box で長辺 1600・512 に縮める（拡大しない。ドット絵の拡大は表示の側の pixelated と整数倍）。長辺 1600 に透明な画素
 //!   （α < 255）があれば PNG（fast）、なければ JPEG（品質 82。Rgb8 に落として書く）。
-//! - 3D（glb）：kura-engine の model（自前の読み手とソフトウェアの描画。SceneKit を使わない。決定 9）で長辺 1600・512 に描く。
+//! - 3D（glb）：kura-engine の model（自前のリーダーとソフトウェアの描画。SceneKit を使わない。決定 9）で長辺 1600・512 に描く。
 //! - メモリ（決定 2）：ジョブのスレッド（プールの外）で 1 件ずつ形を読んで見積もり、同時の確保が [`INFLIGHT_CAP`]（256 MiB）に
-//!   収まる小分けにして、一括の予算（`Class::Bulk`）から確保してから、実行の場の一括のプール（`kura-edit-bulk-*`）の中で
+//!   収まる分割にして、一括の予算（`Class::Bulk`）から確保してから、実行コンテキストの一括のプール（`kura-edit-bulk-*`）の中で
 //!   アイテムを並べて描く。サムネイルのプール（`kura-thumb-*`）の中ではエンジンを呼ばない（.claude/rules/engine.md）。
 //! - 値が [`VALUE_CAP`]（1 GiB）を超えるもの・`Limit`・`Unsupported`・読めないもの・予算に収まらないものは、画像なら
-//!   [`EngineDone::Fallback`] で ImageIO の道へ回す（ImageIO は縮めて読める）。3D は回す先がないので失敗（種類の絵）。
-//!   ただし別のプロセスで読む SVG が時間の上限を超えたもの（`svg_worker::is_time_limit`）は回さずに失敗（種類の絵）にする
-//!   （ImageIO の道は SVG のサムネイルを作れず、時間を使う SVG をプロセスの中でもう一度開くだけ。決定 23）。SVG の形を読む
+//!   [`EngineDone::Fallback`] で ImageIO の経路へ回す（ImageIO は縮めて読める）。3D は回す先がないので失敗（種類の画像）。
+//!   ただし別のプロセスで読む SVG が時間の上限を超えたもの（`svg_worker::is_time_limit`）は回さずに失敗（種類の画像）にする
+//!   （ImageIO の経路は SVG のサムネイルを作れず、時間を使う SVG をプロセスの中でもう一度開くだけ。決定 23）。SVG の形を読む
 //!   子は、見積もりの段でも中止で止める（`CodecSet::shape_path_monitored`）。
-//! - SVG の働き手を使えない（起動できない・別のビルド。`svg_worker::is_unavailable`。M11 の 3 回目の確認 W2）ものは、アイテムの
-//!   せいではないので [`EngineDone::Unavailable`] にする（何も書かない。pending・stale のまま）。働き手は呼ぶたびに同じく
-//!   使えないので、まだ見積もっていない残りは試さずに同じ結果にする（呼び手のジョブはその場で止める）。
+//! - SVG のワーカーを使えない（起動できない・別のビルド。`svg_worker::is_unavailable`。M11 の 3 回目の確認 W2）ものは、アイテムの
+//!   せいではないので [`EngineDone::Unavailable`] にする（何も書かない。pending・stale のまま）。ワーカーは呼ぶたびに同じく
+//!   使えないので、まだ見積もっていない残りは試さずに同じ結果にする（呼び出し側のジョブはその場で止める）。
 
 use std::fs::File;
 use std::io::Read;
@@ -40,15 +40,15 @@ use crate::library::ThumbSize;
 
 /// 同時に確保するメモリの上限（M11 の決定 2：サムネイルの同時の確保は 256 MiB まで）。
 pub const INFLIGHT_CAP: u64 = 256 << 20;
-/// エンジンで読む値の上限（plan defaults 21。超えたら ImageIO の道へ回す）。
+/// エンジンで読む値の上限（plan defaults 21。超えたら ImageIO の経路へ回す）。
 pub const VALUE_CAP: u64 = 1 << 30;
-/// 透明のない画像の JPEG の品質（ImageIO の道の 0.82 と同じ）。
+/// 透明のない画像の JPEG の品質（ImageIO の経路の 0.82 と同じ）。
 pub const JPEG_QUALITY: u8 = 82;
-/// kura-engine の model の描画の帯の行の数（`model::raster` の `BAND_ROWS`。見積もりに使う）。
+/// kura-engine の model の描画のバンドの行の数（`model::raster` の `BAND_ROWS`。見積もりに使う）。
 const MODEL_BAND_ROWS: u64 = 16;
-/// glb の見出し（12 バイト）と最初の塊の見出し（8 バイト）。
+/// glb の見出し（12 バイト）と最初のチャンクの見出し（8 バイト）。
 const GLB_HEAD: usize = 20;
-/// glb の JSON の塊の種類（"JSON"）。
+/// glb の JSON のチャンクの種類（"JSON"）。
 const CHUNK_JSON: u32 = 0x4E4F_534A;
 
 /// エンジンで作る 1 件。
@@ -77,7 +77,7 @@ pub enum EngineDone {
         size: Option<(u32, u32)>,
         model: Option<Box<ModelInfo>>,
     },
-    /// エンジンでは作らない・作れない（画像だけ）。次の道（ImageIO）へ回す。理由はログに出す。
+    /// エンジンでは作らない・作れない（画像だけ）。次の経路（ImageIO）へ回す。理由はログに出す。
     Fallback(String),
     /// 作れない（3D の描けないもの・書けないなど）。読めた 3D の情報は返す。
     Failed {
@@ -86,11 +86,11 @@ pub enum EngineDone {
     },
     /// 中止・一時停止（何も書かない。pending・stale のまま）。
     Canceled,
-    /// SVG の働き手を使えない（一時的な誤り。理由）。何も書かない（pending・stale のまま）。呼び手はジョブを止める。
+    /// SVG のワーカーを使えない（一時的なエラー。理由）。何も書かない（pending・stale のまま）。呼び出し側はジョブを止める。
     Unavailable(String),
 }
 
-/// 見積もり：描く全体で持つ分と、プールの仕事ごとの分。
+/// 見積もり：描く全体で持つ量と、プールの処理ごとの量。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Estimate {
     pub fixed: u64,
@@ -104,7 +104,7 @@ struct Planned {
     model: Option<model::ModelInfo>,
 }
 
-/// エンジンの道（実行の場・コーデックの組・上限）。ジョブが最初にエンジンの道のアイテムに出会ったときに作る。
+/// エンジンの経路（実行コンテキスト・コーデックセット・上限）。ジョブが最初にエンジンの経路のアイテムに出会ったときに作る。
 pub struct EngineThumbs {
     runtime: Arc<EngineRuntime>,
     codecs: Arc<CodecSet>,
@@ -114,7 +114,7 @@ pub struct EngineThumbs {
 }
 
 impl EngineThumbs {
-    /// ライブラリのエンジンの部品から作る（実行の場・コーデックの組をまだ作っていなければ、ここで作る）。
+    /// ライブラリのエンジンの部品から作る（実行コンテキスト・コーデックセットをまだ作っていなければ、ここで作る）。
     pub fn new(services: &EngineServices) -> crate::Result<Self> {
         Ok(Self {
             runtime: services.runtime()?.clone(),
@@ -131,7 +131,7 @@ impl EngineThumbs {
         self
     }
 
-    /// `jobs` を描く（結果は同じ順）。ジョブのスレッド（プールの外）から呼ぶ。見積もりで SVG の働き手を使えないと分かったら、
+    /// `jobs` を描く（結果は同じ順）。ジョブのスレッド（プールの外）から呼ぶ。見積もりで SVG のワーカーを使えないと分かったら、
     /// まだ見積もっていない残りは試さずに [`EngineDone::Unavailable`] にする（見積もり終えたものは描く）。
     pub fn render(&self, jobs: &[EngineJob], mon: &dyn Monitor) -> Vec<EngineDone> {
         let mut done: Vec<Option<EngineDone>> = vec![None; jobs.len()];
@@ -157,7 +157,7 @@ impl EngineThumbs {
             }
         }
         let threads = self.runtime.bulk_threads() as u64;
-        // 小分けは予算の全体にも収める（全体を超えるのは 1 件だけの小分けになり、それだけが確保で断られる）
+        // 分割は予算の全体にも収める（全体を超えるのは 1 件だけの分割になり、それだけが確保で拒否される）
         let cap = self.cap.min(self.runtime.budget().total());
         for group in groups(planned, cap, threads) {
             let cost = group_cost(&group, threads);
@@ -189,7 +189,7 @@ impl EngineThumbs {
         done.into_iter()
             .map(|d| {
                 d.unwrap_or_else(|| EngineDone::Failed {
-                    error: "サムネイルを描けませんでした（内部の誤り）".into(),
+                    error: "サムネイルを描けませんでした（内部エラー）".into(),
                     model: None,
                 })
             })
@@ -334,7 +334,7 @@ fn boxed(info: &model::ModelInfo) -> Box<ModelInfo> {
     Box::new(ModelInfo::from(info))
 }
 
-/// 描かなかった・描けなかったときの結果：中止はそのまま、SVG の働き手を使えないのは一時的な誤り、画像は ImageIO へ回し、
+/// 描かなかった・描けなかったときの結果：中止はそのまま、SVG のワーカーを使えないのは一時的なエラー、画像は ImageIO へ回し、
 /// 3D は失敗。
 fn not_drawn(job: &EngineJob, err: &EngineError, info: Option<&model::ModelInfo>) -> EngineDone {
     match (err, job.what) {
@@ -345,7 +345,7 @@ fn not_drawn(job: &EngineJob, err: &EngineError, info: Option<&model::ModelInfo>
             error: format!("サムネイルを書けません: {e}"),
             model: info.map(boxed),
         },
-        // 別のプロセスで読む SVG が時間の上限を超えた：止めて種類の絵にする（決定 23）。ImageIO の道は SVG のサムネイルを
+        // 別のプロセスで読む SVG が時間の上限を超えた：止めて種類の画像にする（決定 23）。ImageIO の経路は SVG のサムネイルを
         // 作れず（確認の S の形 12 件はどれも 0.3 秒で失敗）、時間を使う SVG をプロセスの中でもう一度開くだけなので回さない
         (e, _) if svg_worker::is_time_limit(e) => EngineDone::Failed {
             error: e.to_string(),
@@ -372,7 +372,7 @@ fn is_write_error(targets: &ThumbTargets, err: &std::io::Error) -> bool {
         .is_some_and(|p| !p.as_os_str().is_empty())
 }
 
-/// 見積もった件を、同時の確保が `cap` に収まる小分けにする（順を保つ。1 件で `cap` を超えるものは 1 件だけの小分け）。
+/// 見積もった件を、同時の確保が `cap` に収まる分割にする（順を保つ。1 件で `cap` を超えるものは 1 件だけの分割）。
 fn groups(planned: Vec<Planned>, cap: u64, threads: u64) -> Vec<Vec<Planned>> {
     let mut out: Vec<Vec<Planned>> = Vec::new();
     let mut current: Vec<Planned> = Vec::new();
@@ -399,7 +399,7 @@ fn groups(planned: Vec<Planned>, cap: u64, threads: u64) -> Vec<Vec<Planned>> {
     out
 }
 
-/// 小分けの確保の量：持つ分の和と、仕事ごとの分の最大 × 一括のプールのスレッドの数（同時に動く仕事はスレッドの数まで）。
+/// 分割の確保の量：持つ量の和と、処理ごとの部分の最大 × 一括のプールのスレッドの数（同時に動く処理はスレッドの数まで）。
 fn group_cost(group: &[Planned], threads: u64) -> u64 {
     let fixed = group
         .iter()
@@ -421,7 +421,7 @@ pub fn fit(w: u32, h: u32, max: u32) -> (u32, u32) {
     (scale(w), scale(h))
 }
 
-/// 画像の見積もり：読んだ値と読む間の作業、キャンバスに置く写し、縮めた 2 枚と縮める作業、RGBA8 にした 2 枚と、書く作業
+/// 画像の見積もり：読んだ値と読む間の作業、キャンバスに置くコピーし、縮めた 2 枚と縮める作業、RGBA8 にした 2 枚と、書く作業
 /// （PNG・JPEG の多いほう）と書いたバイト列。
 pub fn image_estimate(codecs: &CodecSet, format: &str, shape: &Shape, len: u64) -> Estimate {
     let (w, h, fmt, frames) = match shape {
@@ -516,8 +516,8 @@ pub fn model_estimate(
     }
 }
 
-/// glb の情報を、見出しと JSON の塊だけを読んで数える（BIN は読まない。ジョブのスレッドで見積もりと probe に使う）。
-/// ファイルの長さも返す。JSON の塊の長さは、読む前に上限で確かめる。
+/// glb の情報を、見出しと JSON のチャンクだけを読んで数える（BIN は読まない。ジョブのスレッドで見積もりと probe に使う）。
+/// ファイルの長さも返す。JSON のチャンクの長さは、読む前に上限で確認する。
 pub fn glb_info(path: &Path, limits: &ModelLimits) -> Result<(model::ModelInfo, u64), EngineError> {
     let bad = |message: &str| EngineError::Decode {
         codec: model::GLB_READER.to_string(),
@@ -535,7 +535,7 @@ pub fn glb_info(path: &Path, limits: &ModelLimits) -> Result<(model::ModelInfo, 
         .map_err(|_| bad("glb の見出しが短すぎます"))?;
     let word = |at: usize| u32::from_le_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
     if word(16) != CHUNK_JSON {
-        // 先頭が JSON の塊でない・glb でないものは、読み手にそのまま断らせる（理由をそろえる）
+        // 先頭が JSON のチャンクでない・glb でないものは、リーダーにそのまま拒否させる（理由をそろえる）
         let mut short = head.to_vec();
         short.truncate(GLB_HEAD);
         return model::read_info(&short, limits).map(|info| (info, len));
@@ -548,9 +548,10 @@ pub fn glb_info(path: &Path, limits: &ModelLimits) -> Result<(model::ModelInfo, 
     }
     let total = GLB_HEAD as u64 + json_len;
     if total > len {
-        return Err(bad("JSON の塊がファイルを超えます"));
+        return Err(bad("JSON のチャンクがファイルを超えます"));
     }
-    let total_usize = usize::try_from(total).map_err(|_| bad("JSON の塊がファイルを超えます"))?;
+    let total_usize =
+        usize::try_from(total).map_err(|_| bad("JSON のチャンクがファイルを超えます"))?;
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(total_usize)
@@ -558,9 +559,9 @@ pub fn glb_info(path: &Path, limits: &ModelLimits) -> Result<(model::ModelInfo, 
     bytes.extend_from_slice(&head);
     file.take(json_len).read_to_end(&mut bytes)?;
     if bytes.len() != total_usize {
-        return Err(bad("JSON の塊が途中で切れています"));
+        return Err(bad("JSON のチャンクが途中で切れています"));
     }
-    // 見出しの長さを、JSON の塊までにする（読み手は BIN を読まない。情報は JSON だけから数える）
+    // 見出しの長さを、JSON のチャンクまでにする（リーダーは BIN を読まない。情報は JSON だけから数える）
     let total_u32 = u32::try_from(total).map_err(|_| bad("glb が大きすぎます"))?;
     bytes[8..12].copy_from_slice(&total_u32.to_le_bytes());
     model::read_info(&bytes, limits).map(|info| (info, len))
@@ -589,7 +590,7 @@ pub fn first_frame(value: &Value) -> Result<Raster, EngineError> {
                     .ok_or_else(|| EngineError::Limit("キャンバスが大きすぎます".into()))?,
             )?;
             let (fw, fh) = (first.px.width() as usize, first.px.height() as usize);
-            // Frames::new がキャンバスの中に収まることを確かめてある（offset は 0 以上）
+            // Frames::new がキャンバスの中に収まることを確認してある（offset は 0 以上）
             let ox = usize::try_from(first.offset.x).unwrap_or(0);
             let oy = usize::try_from(first.offset.y).unwrap_or(0);
             for y in 0..fh.min(ch.saturating_sub(oy)) {
@@ -756,7 +757,7 @@ mod tests {
     use super::*;
     use crate::edit::{EngineFactory, RuntimeConfig};
 
-    /// 小さな実行の場（一括 1 スレッド・予算を指定）と固定の段のコーデックの組。
+    /// 小さな実行コンテキスト（一括 1 スレッド・予算を指定）と固定の段のコーデックセット。
     struct SmallFactory {
         budget: u64,
     }
@@ -938,7 +939,7 @@ mod tests {
             .count();
         assert_eq!(opaque, 6, "2 枚目のフレームを描いた");
 
-        // キャンバスいっぱいのフレームは写さずにそのまま
+        // キャンバスいっぱいのフレームはコピーせずにそのまま
         let full = Frames::full(
             vec![(
                 Raster::filled(5, 4, PixelFormat::Gray8, None, &[7]).unwrap(),
@@ -955,7 +956,7 @@ mod tests {
         );
     }
 
-    /// 呼ばれた一括のプールのスレッドの名前を覚える（プールの外の呼び出し（予算の確保を待つ間）は数えない）。
+    /// 呼ばれた一括のプールのスレッドの名前を保持する（プールの外の呼び出し（予算の確保を待つ間）は数えない）。
     #[derive(Default)]
     struct Threads(Mutex<BTreeSet<String>>);
 
@@ -972,7 +973,7 @@ mod tests {
         }
     }
 
-    /// plan tests 12：描くのは一括のプール（`kura-edit-bulk-*`）の中。予算の全体を超える 1 件は確保せずに ImageIO の道へ回し
+    /// plan tests 12：描くのは一括のプール（`kura-edit-bulk-*`）の中。予算の全体を超える 1 件は確保せずに ImageIO の経路へ回し
     /// （panic しない）、収まるものは描く。描き終えたら予算を返す。1 GiB を超える値は形だけで回す。
     #[test]
     fn engine_route_runs_in_the_bulk_pool_and_respects_the_budget() {
@@ -1026,7 +1027,7 @@ mod tests {
             "予算を返していない"
         );
 
-        // 同時の上限を小さくしても、1 件ずつ描ける（小分けは 1 件だけになる）
+        // 同時の上限を小さくしても、1 件ずつ描ける（分割は 1 件だけになる）
         let one_by_one = thumbs(1 << 30).with_cap(1);
         let done = one_by_one.render(&jobs, &NoMonitor);
         assert!(
@@ -1035,7 +1036,7 @@ mod tests {
         );
     }
 
-    /// 中止を頼まれていれば何も描かない（pending・stale のまま残す）。読めないものは ImageIO の道へ回す。
+    /// 中止を要求されていれば何も描かない（pending・stale のまま残す）。読めないものは ImageIO の経路へ回す。
     #[test]
     fn cancel_and_unreadable_files_do_not_write() {
         let dir = tempfile::tempdir().unwrap();
@@ -1131,14 +1132,14 @@ mod tests {
         assert!(!info.unsupported.is_empty());
         assert!(!jobs[1].targets.files(ThumbFormat::Png).0.exists());
 
-        // 情報は見出しと JSON の塊だけから数え、ファイル全体を読んだときと同じ
+        // 情報は見出しと JSON のチャンクだけから数え、ファイル全体を読んだときと同じ
         let (prefix, len) = glb_info(&path, &ModelLimits::default()).unwrap();
         assert_eq!(len, cube.len() as u64);
         assert_eq!(
             prefix,
             model::read_info(cube, &ModelLimits::default()).unwrap()
         );
-        // 壊れたものは panic せずに断る
+        // 壊れたものは panic せずに拒否する
         for bad in [
             &b"glTF"[..],
             b"",
@@ -1151,18 +1152,18 @@ mod tests {
         }
     }
 
-    /// 働き手（/bin/sh の偽物など）か、決まった答えを返す偽のデコーダに SVG を頼む組。
+    /// ワーカー（/bin/sh のダミーなど）か、決まった結果を返すダミーのデコーダに SVG を要求する組。
     struct SvgFactory {
         worker: Option<crate::codec_ext::svg_worker::WorkerCommand>,
         deadlines: crate::codec_ext::svg_worker::Deadlines,
     }
 
-    /// `/bin/sh -c script` の偽の働き手。
+    /// `/bin/sh -c script` のダミーのワーカー。
     fn sh(script: &str) -> crate::codec_ext::svg_worker::WorkerCommand {
         crate::codec_ext::svg_worker::WorkerCommand::new("/bin/sh", ["-c", script])
     }
 
-    /// 形は答えるが、値は時間の上限を超えたと答える SVG のデコーダ（描く段の時間切れ）。
+    /// 形は応答するが、値は時間の上限を超えたと応答する SVG のデコーダ（描く段の時間切れ）。
     struct SlowSvg;
 
     impl kura_engine::codec::Decoder for SlowSvg {
@@ -1226,7 +1227,7 @@ mod tests {
         }
     }
 
-    /// 時刻が来たら中止を頼む見張り。
+    /// 時刻が来たら中止を要求する監視。
     struct CancelAfter(std::time::Instant, std::time::Duration);
 
     impl Monitor for CancelAfter {
@@ -1235,7 +1236,7 @@ mod tests {
         }
     }
 
-    /// `worker` の働き手（None なら値で時間切れになる偽のデコーダ）で SVG を読むエンジンの道（時間の上限 `ms`）。
+    /// `worker` のワーカー（None なら値で時間切れになるダミーのデコーダ）で SVG を読むエンジンの経路（時間の上限 `ms`）。
     fn svg_engine(
         worker: Option<crate::codec_ext::svg_worker::WorkerCommand>,
         ms: u64,
@@ -1255,7 +1256,7 @@ mod tests {
         EngineThumbs::new(&services).unwrap()
     }
 
-    /// 決定 23：別のプロセスで読む SVG が時間の上限を超えたら、ImageIO へ回さずに失敗（種類の絵）にする（形を読む見積もりの段
+    /// 決定 23：別のプロセスで読む SVG が時間の上限を超えたら、ImageIO へ回さずに失敗（種類の画像）にする（形を読む見積もりの段
     /// でも、描く段でも）。見積もりの段で形を読む子も、ジョブの中止で止めて Canceled にする（ライブラリを閉じるのを待たせない）。
     #[test]
     fn svg_time_limits_fail_without_fallback_and_cancel_stops_the_worker() {
@@ -1297,13 +1298,13 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
-        // 時間切れでない失敗（壊れた返事）は、今までどおり ImageIO へ回す
+        // 時間切れでない失敗（壊れた応答）は、今までどおり ImageIO へ回す
         let done = engine(Some("cat >/dev/null; printf x"), 5_000).render(jobs, &NoMonitor);
         assert!(matches!(&done[0], EngineDone::Fallback(_)), "{done:?}");
     }
 
-    /// M11 の 3 回目の確認 W2：SVG の働き手を使えない（起動できない・別のビルド）のは一時的な誤り。失敗にも ImageIO にも
-    /// せずに `Unavailable`（何も書かない）にし、まだ見積もっていない残りは働き手を起動せずに同じ結果にする。
+    /// M11 の 3 回目の確認 W2：SVG のワーカーを使えない（起動できない・別のビルド）のは一時的なエラー。失敗にも ImageIO にも
+    /// せずに `Unavailable`（何も書かない）にし、まだ見積もっていない残りはワーカーを起動せずに同じ結果にする。
     #[test]
     fn an_unavailable_svg_worker_is_not_a_failure_and_stops_the_rest() {
         let dir = tempfile::tempdir().unwrap();
@@ -1336,11 +1337,11 @@ mod tests {
                 .unwrap_or(0)
         };
         let workers = [
-            // 前の版のやり取り（版 1）で答える働き手（置き換えた前のビルド）
+            // 前のバージョンのやり取り（バージョン 1）で応答するワーカー（置き換えた前のビルド）
             counted(r"KURASVG<\001\000\000\000\000\000\000\000"),
-            // 同じ版で、ビルドの印が違う働き手
+            // 同じバージョンで、ビルド識別子が違うワーカー
             counted(r"KURASVG<\002\000\000\000\002\000\000\000{}"),
-            // 働き手でないもの（印が違う）
+            // ワーカーでないもの（フラグが違う）
             counted("this is not a kura svg worker"),
         ];
         for worker in workers {
@@ -1376,7 +1377,7 @@ mod tests {
         assert_eq!(fit(0, 0, 512), (0, 0));
     }
 
-    /// 小分けは順を保ち、同時の確保が上限に収まるように切る（1 件で上限を超えるものは 1 件だけ）。
+    /// 分割は順を保ち、同時の確保が上限に収まるように切る（1 件で上限を超えるものは 1 件だけ）。
     #[test]
     fn groups_keep_the_order_and_the_cap() {
         let p = |index, fixed| Planned {

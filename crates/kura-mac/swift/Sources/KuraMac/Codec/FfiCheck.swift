@@ -1,5 +1,5 @@
 // kura_mac_ffi.h の関数のプロトタイプ（C から取り込んだ宣言）と、@_cdecl で定義した関数の型が同じことを、コンパイル時に
-// 照らす（食い違えばこのファイルがコンパイルできない）。Rust の宣言（bridge.rs）とヘッダは、abi.rs のテストが照らす。
+// 照合する（食い違えばこのファイルがコンパイルできない）。Rust の宣言（bridge.rs）とヘッダは、abi.rs のテストが照合する。
 //
 // 型はヘッダの宣言で決め（1 つ目の文）、定義をその型として受ける（2 つ目の文）。1 つの式にすると、関数の型の変換
 // （引数の Optional を外すなど）で両方に合う型が選ばれて、食い違いを見逃す。
@@ -12,7 +12,7 @@ private struct HeaderSignature<T> {
     func check(_: T) {}
 }
 
-/// 型を照らすだけで、呼ばない。
+/// 型を照合するだけで、呼ばない。
 private func checkFfiSignatures() {
     let ffiAbi = HeaderSignature(kura_ffi_abi)
     ffiAbi.check(kuraFfiAbi)

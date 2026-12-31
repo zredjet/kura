@@ -1,5 +1,5 @@
-//! 時間の写しの連鎖と逆の写し（M13 段 4。docs/editing.md §17 の E45）：`Plan::time_chain` が計画の順・形と合い、
-//! `TimeMap::back`・`back_end` が `pos`・`pos_end` の逆になる（`Segments` は範囲の中で厳密、`Rate` は丸めの分まで）。
+//! 時間の写像の連鎖と逆の写像（M13 段 4。docs/editing.md §17 の E45）：`Plan::time_chain` が計画の順・形と合い、
+//! `TimeMap::back`・`back_end` が `pos`・`pos_end` の逆になる（`Segments` は範囲の中で厳密、`Rate` は丸めの誤差まで）。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -105,7 +105,7 @@ fn random_doc(r: &mut ChaCha8Rng, input: &Shape) -> Graph {
 }
 
 /// 連鎖が計画の順・形と合う：ノードの数・順、各ノードの入力の形が前の出力、出力の形が推論の形、外したノードは
-/// `Identity`、trim は `Segments`・resample は `Rate`（有効でレートが変わるとき）。順に写した位置を逆に戻すと元に近い。
+/// `Identity`、trim は `Segments`・resample は `Rate`（有効でレートが変わるとき）。順に写像した位置を逆に戻すと元に近い。
 #[test]
 fn chain_follows_the_plan() {
     let engine = Engine::new().unwrap();
@@ -153,12 +153,12 @@ fn chain_follows_the_plan() {
                 }
                 _ => {}
             }
-            // 入力の範囲の中の位置を写して戻す：Segments は厳密、Rate は丸めの分まで
+            // 入力の範囲の中の位置を写像して戻す：Segments は厳密、Rate は丸めの誤差まで
             let n = exact_frames(&link.input);
             for _ in 0..8 {
                 let x = below(&mut r, n);
                 if let Some(y) = link.time.pos(x) {
-                    let back = link.time.back(y).expect("写せた位置は戻せる");
+                    let back = link.time.back(y).expect("写像できた位置は戻せる");
                     match link.time {
                         TimeMap::Rate { from, to } => assert!(
                             u128::from(back.abs_diff(x)) * 2 * u128::from(to)
@@ -175,7 +175,7 @@ fn chain_follows_the_plan() {
     }
     assert!(seen > 100, "計画にできた文書が少なすぎます（{seen}）");
 
-    // 出力が入力そのものなら空、知らない出力は None
+    // 出力が入力そのものなら空、未知の出力は None
     let plan = engine
         .compile(
             &Graph::new_single(),
@@ -186,7 +186,7 @@ fn chain_follows_the_plan() {
     assert_eq!(plan.time_chain(OutputId(7)), None);
 }
 
-/// ランダムな重ならない区間の写し。
+/// ランダムな重ならない区間の写像。
 fn random_segments(r: &mut ChaCha8Rng) -> Vec<Seg> {
     let mut segs = Vec::new();
     let (mut src, mut dst) = (below(r, 1_000), below(r, 1_000));
@@ -203,7 +203,7 @@ fn random_segments(r: &mut ChaCha8Rng) -> Vec<Seg> {
     segs
 }
 
-/// `Segments`：範囲の中で `back(pos(x)) == x`、`back_end(pos_end(e)) == e`。写した先の区間の外は None。
+/// `Segments`：範囲の中で `back(pos(x)) == x`、`back_end(pos_end(e)) == e`。写像した先の区間の外は None。
 #[test]
 fn back_inverts_segments() {
     let mut r = determinism::rng(0x45_6261_636b);
@@ -223,7 +223,7 @@ fn back_inverts_segments() {
             let end = map.pos_end(s.src_end).unwrap();
             assert_eq!(map.back_end(end), Some(s.src_end), "case {case}");
         }
-        // どの区間にも入らない写した先の位置は None
+        // どの区間にも入らない写像した先の位置は None
         let last = segs.last().unwrap();
         let past = last.dst_start + (last.src_end - last.src_start);
         let max_dst = segs
@@ -270,7 +270,7 @@ fn rate_back_is_within_half_a_step() {
     }
 }
 
-/// `pos_end` はループの終わりの写し（`map_audio_meta`）と同じ。
+/// `pos_end` はループの終わりの写像（`map_audio_meta`）と同じ。
 #[test]
 fn pos_end_matches_the_loop_mapping() {
     let mut r = determinism::rng(0x4565_6e64);
