@@ -18,7 +18,7 @@ pub enum ModelError {
     #[error("{0}")]
     Busy(String),
     /// 利用者操作により中止した。
-    #[error("AI モデルのダウンロードを中止しました")]
+    #[error("AI モデルの操作を中止しました")]
     Canceled,
     /// ネットワークまたは HTTP 取得の失敗。
     #[error("{0}")]

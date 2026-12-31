@@ -94,6 +94,9 @@ pub enum MlModelStatusDto {
         run_id: u64,
         step: String,
     },
+    Busy {
+        reason: String,
+    },
     Ready {
         size_bytes: u64,
         manifest_digest: String,
@@ -132,6 +135,7 @@ impl From<MlModelStatus> for MlModelStatusDto {
                 current_file,
             },
             MlModelStatus::Compiling { run_id, step } => Self::Compiling { run_id, step },
+            MlModelStatus::Busy { reason } => Self::Busy { reason },
             MlModelStatus::Ready {
                 path: _,
                 size_bytes,
@@ -512,6 +516,20 @@ mod tests {
                 "totalBytes": 100,
                 "currentFile": "LaMa512.mlpackage/Manifest.json",
                 "message": null,
+            })
+        );
+    }
+
+    #[test]
+    fn busy_status_dto_serializes_with_state_busy_and_reason() {
+        let dto = MlModelStatusDto::from(MlModelStatus::Busy {
+            reason: "別プロセスで処理中…".into(),
+        });
+        assert_eq!(
+            serde_json::to_value(&dto).unwrap(),
+            serde_json::json!({
+                "state": "busy",
+                "reason": "別プロセスで処理中…",
             })
         );
     }

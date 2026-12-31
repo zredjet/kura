@@ -18,6 +18,7 @@ import {
   type MlModelsSnapshotDto,
   onMlModelProgress,
 } from '../../ipc/mlModels';
+import { isIpcError } from '../../ipc/result';
 import { formatBytes, tildePath } from '../../lib/format';
 import { notify } from '../../stores/noticeStore';
 import styles from './ModelsTab.module.css';
@@ -66,6 +67,8 @@ export function ModelsTab() {
   const cancelInFlightRef = useRef<Set<string>>(new Set());
   /** 当該コンポーネント内で直接 await 中のオフライン操作（完了トースト重複防止）。 */
   const localAwaitActionRef = useRef<Record<string, 'import' | 'delete'>>({});
+  /** 直接 await 中にキャンセルイベントを受信したモデル ID（catch でエラー枠を残さない）。 */
+  const localCanceledRef = useRef<Set<string>>(new Set());
   /** ボタン置換時のフォーカス維持用カード参照。 */
   const cardRefs = useRef<Record<string, HTMLElement | null>>({});
 
@@ -137,7 +140,11 @@ export function ModelsTab() {
         for (const m of next.models) {
           const cur = copy[m.id];
           const term = terminalRunIdRef.current[m.id] ?? 0;
-          if (m.lastError) {
+          const isStaleInstallError =
+            m.status.state === 'ready' &&
+            m.lastError !== null &&
+            (m.lastError.action === 'download' || m.lastError.action === 'import');
+          if (m.lastError && !isStaleInstallError) {
             const shouldAdopt =
               !cur ||
               (cur.runId ?? 0) < m.lastError.runId ||
@@ -150,8 +157,13 @@ export function ModelsTab() {
               };
               changed = true;
             }
-          } else if (cur && cur.runId !== undefined) {
-            // バックエンド側で直近エラーが解消済み（lastError === null）なら古い runId 紐づきエラーを消す
+          } else if (
+            cur &&
+            (cur.runId !== undefined ||
+              (m.status.state === 'ready' &&
+                (cur.action === 'download' || cur.action === 'import')))
+          ) {
+            // バックエンド側で直近エラーが解消済み（lastError === null）または別プロセス等で導入完了（ready）なら古いエラーを消す
             delete copy[m.id];
             changed = true;
           }
@@ -250,6 +262,17 @@ export function ModelsTab() {
           }
         }
       } else if (ev.phase === 'canceled') {
+        if (localAction) {
+          localCanceledRef.current.add(ev.modelId);
+        }
+        setErrorsById((prev) => {
+          if (!(ev.modelId in prev)) {
+            return prev;
+          }
+          const copy = { ...prev };
+          delete copy[ev.modelId];
+          return copy;
+        });
         if (ev.action === 'import') {
           notify(tm.importCanceled(name));
         } else if (ev.action === 'download') {
@@ -290,6 +313,20 @@ export function ModelsTab() {
       unlisten?.();
     };
   }, [reload, restoreFocusIfLost]);
+
+  const hasBusyModel = snapshot?.models.some((m) => m.status.state === 'busy') ?? false;
+
+  useEffect(() => {
+    if (!hasBusyModel) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void reload();
+    }, 2000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [hasBusyModel, reload]);
 
   const setBusy = (id: string, action: BusyAction | null) => {
     setBusyById((prev) => {
@@ -432,6 +469,7 @@ export function ModelsTab() {
         return;
       }
       localAwaitActionRef.current[model.id] = 'import';
+      localCanceledRef.current.delete(model.id);
       setBusy(model.id, 'importing');
       try {
         await importLocalMlModel(model.id, picked);
@@ -443,6 +481,12 @@ export function ModelsTab() {
         await reload();
       } catch (error) {
         if (!mountedRef.current) {
+          return;
+        }
+        if (isIpcError(error, 'Conflict') || localCanceledRef.current.has(model.id)) {
+          clearError(model.id);
+          restoreFocusIfLost(model.id);
+          void reload();
           return;
         }
         const msg = errorMessage(error);
@@ -458,6 +502,7 @@ export function ModelsTab() {
         });
       } finally {
         delete localAwaitActionRef.current[model.id];
+        localCanceledRef.current.delete(model.id);
         if (mountedRef.current) {
           setBusy(model.id, null);
         }
@@ -483,6 +528,7 @@ export function ModelsTab() {
       }
       clearError(model.id);
       localAwaitActionRef.current[model.id] = 'delete';
+      localCanceledRef.current.delete(model.id);
       setBusy(model.id, 'deleting');
       try {
         await deleteMlModel(model.id);
@@ -494,6 +540,12 @@ export function ModelsTab() {
         await reload();
       } catch (error) {
         if (!mountedRef.current) {
+          return;
+        }
+        if (isIpcError(error, 'Conflict') || localCanceledRef.current.has(model.id)) {
+          clearError(model.id);
+          restoreFocusIfLost(model.id);
+          void reload();
           return;
         }
         const msg = errorMessage(error);
@@ -509,6 +561,7 @@ export function ModelsTab() {
         });
       } finally {
         delete localAwaitActionRef.current[model.id];
+        localCanceledRef.current.delete(model.id);
         if (mountedRef.current) {
           setBusy(model.id, null);
         }
@@ -571,6 +624,14 @@ export function ModelsTab() {
             {snapshot.models.map((model) => {
               const live = progressById[model.id];
               const error = errorsById[model.id];
+              const visibleError =
+                error &&
+                !(
+                  model.status.state === 'ready' &&
+                  (error.action === 'download' || error.action === 'import')
+                )
+                  ? error
+                  : undefined;
               const busy = busyById[model.id];
 
               const isDownloading =
@@ -579,6 +640,7 @@ export function ModelsTab() {
                 live?.phase === 'verifying' || (!live && model.status.state === 'verifying');
               const isCompiling =
                 live?.phase === 'compiling' || (!live && model.status.state === 'compiling');
+              const isExternalBusy = !live && model.status.state === 'busy';
               const isActive = isDownloading || isVerifying || isCompiling;
 
               const doneBytes = live
@@ -610,6 +672,9 @@ export function ModelsTab() {
                 badgeClass = `${styles.badge} ${styles.badgeActive}`;
               } else if (isCompiling) {
                 statusText = tm.statusCompiling;
+                badgeClass = `${styles.badge} ${styles.badgeActive}`;
+              } else if (isExternalBusy) {
+                statusText = tm.statusBusy;
                 badgeClass = `${styles.badge} ${styles.badgeActive}`;
               } else if (model.status.state === 'ready') {
                 statusText = tm.statusReady;
@@ -663,7 +728,7 @@ export function ModelsTab() {
                     </div>
                   )}
 
-                  {isActive && (
+                  {(isActive || isExternalBusy) && (
                     <div className={styles.progressWrap}>
                       <p className={styles.progressLabel} aria-live="polite">
                         {isDownloading
@@ -674,7 +739,11 @@ export function ModelsTab() {
                             )
                           : isVerifying
                             ? tm.verifyingLabel
-                            : compileLabel}
+                            : isCompiling
+                              ? compileLabel
+                              : model.status.state === 'busy'
+                                ? model.status.reason
+                                : tm.statusBusy}
                       </p>
                       <div
                         className={styles.progressTrack}
@@ -692,31 +761,31 @@ export function ModelsTab() {
                     </div>
                   )}
 
-                  {error && (
+                  {visibleError && (
                     <div className={styles.errorBox} role="alert">
-                      <p className={styles.errorText}>{error.message}</p>
-                      {error.action === 'download' && (
+                      <p className={styles.errorText}>{visibleError.message}</p>
+                      {visibleError.action === 'download' && (
                         <Button
                           size="sm"
-                          disabled={isActive || busy !== undefined}
+                          disabled={isActive || isExternalBusy || busy !== undefined}
                           onClick={() => void handleDownload(model)}
                         >
                           {tm.retryDownload}
                         </Button>
                       )}
-                      {error.action === 'import' && (
+                      {visibleError.action === 'import' && (
                         <Button
                           size="sm"
-                          disabled={isActive || busy !== undefined}
+                          disabled={isActive || isExternalBusy || busy !== undefined}
                           onClick={() => void handleImportLocal(model)}
                         >
                           {tm.retryImport}
                         </Button>
                       )}
-                      {error.action === 'delete' && (
+                      {visibleError.action === 'delete' && (
                         <Button
                           size="sm"
-                          disabled={isActive || busy !== undefined}
+                          disabled={isActive || isExternalBusy || busy !== undefined}
                           onClick={() => void handleDelete(model)}
                         >
                           {tm.retryDelete}
@@ -733,6 +802,10 @@ export function ModelsTab() {
                         onClick={() => void handleCancel(model)}
                       >
                         {busy === 'canceling' ? tm.canceling : tm.cancel}
+                      </Button>
+                    ) : isExternalBusy ? (
+                      <Button size="sm" onClick={() => void reload()}>
+                        {tm.reloadBusy}
                       </Button>
                     ) : model.status.state === 'ready' ? (
                       <Button

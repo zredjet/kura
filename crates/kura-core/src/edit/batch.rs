@@ -96,6 +96,9 @@ pub(super) fn birefnet_unavailable_reason(engine: &EngineServices) -> Option<Str
         | crate::ml_models::MlModelStatus::Compiling { .. } => {
             Some("BiRefNet モデルは導入処理中です。完了してからやり直してください".into())
         }
+        crate::ml_models::MlModelStatus::Busy { .. } => {
+            Some("BiRefNet モデルは別プロセスで処理中です。完了してからやり直してください".into())
+        }
     }
 }
 
