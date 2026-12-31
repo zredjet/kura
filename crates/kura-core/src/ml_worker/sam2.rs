@@ -433,8 +433,9 @@ fn is_real_dir(path: &Path) -> bool {
 fn sync_dir_nofollow(dir: &Path) {
     let mut opts = OpenOptions::new();
     opts.read(true);
-    if O_NOFOLLOW != 0 {
-        opts.custom_flags(O_NOFOLLOW);
+    let flags = O_NOFOLLOW | O_NONBLOCK;
+    if flags != 0 {
+        opts.custom_flags(flags);
     }
     if let Ok(fd) = opts.open(dir)
         && fd.metadata().is_ok_and(|m| m.file_type().is_dir())
