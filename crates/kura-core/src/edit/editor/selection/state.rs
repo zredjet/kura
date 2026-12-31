@@ -333,7 +333,7 @@ pub(in crate::edit::editor) fn image_size_status(st: &State) -> ImageSizeStatus 
             }
             ImageSizeStatus::UnresolvedAtMost(shape_size(&shape))
         }
-        Shape::Frames { .. } | Shape::Audio { .. } | Shape::Font { .. } => {
+        Shape::Frames { .. } | Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => {
             ImageSizeStatus::NotSingleImage
         }
     }

@@ -714,6 +714,33 @@ function contextFor<Tag>(holder: { rt: Runtime | null }): EditorAdapterContext<T
   };
 }
 
+/** 今開いているエディタの表示範囲（閉じていれば null）。 */
+export function currentEditorViewport(): EditViewportDto | null {
+  return runtime?.adapter.viewport() ?? null;
+}
+
+/** 外部コマンド（3D LUT 読込等）の結果を現セッションへ反映する（M33b）。 */
+export function applyEditorExternalResult(
+  session: string,
+  result: EditStepResultDto,
+  viewport: EditViewportDto,
+  options: { selectCreated?: boolean; selectCreatedOp?: string | null } = {},
+): void {
+  const rt = runtime;
+  if (!rt || useEditorStore.getState().session !== session) return;
+  const seq = rt.queue?.nextExternalSeq() ?? 0;
+  if (rt.queue && !rt.queue.busy) rt.queue.assumeSent(viewport);
+  if (options.selectCreated) {
+    rt.selectCreated = true;
+    rt.selectCreatedOp = options.selectCreatedOp ?? null;
+  }
+  applyResult(rt, result, seq, viewport, true, rt.queue?.pushedCount ?? null);
+  if (options.selectCreated) {
+    rt.selectCreated = false;
+    rt.selectCreatedOp = null;
+  }
+}
+
 /** エディタを開く（種類の口 `factory` で。前のエディタは閉じる）。 */
 export async function openEditorAs<Tag>(
   factory: EditorAdapterFactory<Tag>,

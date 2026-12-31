@@ -562,7 +562,7 @@ pub struct ImageViewInfo {
 pub fn shape_size(s: &Shape) -> (u64, u64) {
     match *s {
         Shape::Image { w, h, .. } | Shape::Frames { w, h, .. } => (w.max(), h.max()),
-        Shape::Audio { .. } | Shape::Font { .. } => (0, 0),
+        Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => (0, 0),
     }
 }
 

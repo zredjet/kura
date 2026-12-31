@@ -1148,7 +1148,8 @@ impl Engine {
                 )));
             }
         }
-        let mut cx = ApplyCx::new(mon, &self.limits, node_seed(node, source), plan.rules);
+        let mut cx = ApplyCx::new(mon, &self.limits, node_seed(node, source), plan.rules)
+            .with_working_color_space(plan.working_color_space);
         // 申告した解析を先に解く（render_cached では、need_ports の等倍指紋 × ID × 版 × 引数で引いたキャッシュから。
         // preload は Op::apply が実際に受け取る ins[need.input]（段 k なら縮小段の値）に紐づけて登録する）
         for (k, need) in node.needs.iter().enumerate() {
@@ -1504,7 +1505,7 @@ fn image_meta_and_size(v: &Value) -> Option<(&crate::value::ImageMeta, Size)> {
             },
         )),
         Value::Frames(fr) => Some((&fr.meta, fr.canvas())),
-        Value::Audio(_) | Value::Font(_) => None,
+        Value::Audio(_) | Value::Font(_) | Value::Lut(_) => None,
     }
 }
 

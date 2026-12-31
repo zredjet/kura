@@ -50,6 +50,14 @@ use kura_engine::EngineError;
 
 use crate::CoreError;
 
+pub fn fixed_format_id(ext: &str) -> Option<&'static str> {
+    if ext.eq_ignore_ascii_case("cube") {
+        Some(kura_engine::codec::cube::FORMAT)
+    } else {
+        crate::import::format_id(ext)
+    }
+}
+
 /// エンジンのエラーを kura-core のエラーにする（`what` は何をしようとしたか）。文書・部品の誤りは Invalid、上限は TooLarge、
 /// 扱えない形式は Unsupported、記録との食い違いは Mismatch、中止は Invalid（呼び手が先に中止を見分ける）。
 pub(crate) fn from_engine(what: &str, e: EngineError) -> CoreError {

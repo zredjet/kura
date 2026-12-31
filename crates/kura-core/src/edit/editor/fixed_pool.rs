@@ -11,7 +11,7 @@ use super::{
     Editor, EditorEnv, EditorError, FixedInputAdded, LoadedFixed, SaveKind, State,
     commit_doc_checked, editor_of, layers, settle, source,
 };
-use crate::import::format_id;
+use crate::edit::fixed_format_id;
 use crate::library::{Library, hex, ledger};
 
 /// 台帳のハッシュ `hash` が指す固定の素材（画像・フレーム列）をエディタの固定素材プールへ読み込み、
@@ -29,7 +29,7 @@ pub fn add_fixed_input(
     let (blob_id, ext, _) = db
         .read(|c| ledger::blob_of(c, &hash))?
         .ok_or_else(|| EditorError::NotFound(format!("固定の素材（{}）", hex(&hash))))?;
-    let format = format_id(&ext).ok_or_else(|| EditorError::Invalid {
+    let format = fixed_format_id(&ext).ok_or_else(|| EditorError::Invalid {
         message: format!("固定の素材の形式（{ext}）を読めません"),
         issues: Vec::new(),
     })?;
@@ -79,10 +79,11 @@ pub fn add_fixed_input(
         })?;
         if !matches!(
             read.value,
-            Value::Image(_) | Value::Frames(_) | Value::Font(_)
+            Value::Image(_) | Value::Frames(_) | Value::Font(_) | Value::Lut(_)
         ) {
             return Err(EditorError::Invalid {
-                message: "固定の素材として足せるのは画像・フレーム列・フォントだけです".into(),
+                message: "固定の素材として足せるのは画像・フレーム列・フォント・3D LUT だけです"
+                    .into(),
                 issues: Vec::new(),
             });
         }

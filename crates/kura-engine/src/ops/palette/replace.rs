@@ -89,7 +89,9 @@ impl Op for Replace {
         let (fmt, cost) = match inputs[0] {
             Shape::Image { fmt, .. } => (fmt, 1),
             Shape::Frames { fmt, count, .. } => (fmt, count.max()),
-            Shape::Audio { .. } | Shape::Font { .. } => return Err(Issues::none()),
+            Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => {
+                return Err(Issues::none());
+            }
         };
         if fmt != PixelFormat::Indexed8 {
             return Err(bad_input(

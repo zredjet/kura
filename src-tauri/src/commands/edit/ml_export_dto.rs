@@ -96,6 +96,47 @@ impl From<editor::PsdExportResult> for EditPsdExportedDto {
     }
 }
 
+/// 3D LUT（`.cube`）書き出し可否チェック結果（M33b）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditLutExportCheckDto {
+    /// 現在の文書を `.cube` として書き出せるか。
+    pub exportable: bool,
+    /// 書き出しをブロックしている有効操作 ID の一覧。
+    pub blocking_ops: Vec<String>,
+}
+
+impl From<editor::LutExportCheck> for EditLutExportCheckDto {
+    fn from(c: editor::LutExportCheck) -> Self {
+        Self {
+            exportable: c.exportable,
+            blocking_ops: c.blocking_ops,
+        }
+    }
+}
+
+/// 3D LUT（`.cube`）書き出し結果（M33b）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditLutExportedDto {
+    /// 書き出し先のファイルパス。
+    pub path: String,
+    /// 書き出したファイルのバイト長。
+    pub size_bytes: u64,
+    /// 1 辺の格子サイズ（`17` / `33` / `65`）。
+    pub size: u32,
+}
+
+impl From<editor::LutExportResult> for EditLutExportedDto {
+    fn from(r: editor::LutExportResult) -> Self {
+        Self {
+            path: r.path.to_string_lossy().into_owned(),
+            size_bytes: r.size_bytes,
+            size: r.size,
+        }
+    }
+}
+
 /// ML マスク生成器識別子（`edit_ml_select`。M26 段 3）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum EditMlGeneratorDto {

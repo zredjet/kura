@@ -338,7 +338,7 @@ fn canvas_rgba(value: &Value) -> std::result::Result<(u32, u32, Vec<u8>), AnimEr
             )?;
             Ok((w, h, out))
         }
-        Value::Audio(_) | Value::Font(_) => {
+        Value::Audio(_) | Value::Font(_) | Value::Lut(_) => {
             Err(AnimError::NotAnimated("画像ではありません".into()))
         }
     }
@@ -378,7 +378,7 @@ fn plan(shape: &Shape, grid: Option<&GridSetting>) -> std::result::Result<StripL
         (Shape::Image { .. }, None) => Err(AnimError::NotAnimated(
             "1 枚の画像で、格子もありません".into(),
         )),
-        (Shape::Audio { .. } | Shape::Font { .. }, _) => {
+        (Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. }, _) => {
             Err(AnimError::NotAnimated("画像ではありません".into()))
         }
     }
@@ -601,7 +601,7 @@ fn estimate(shape: &Shape, layout: &StripLayout, decode_work: u64) -> u64 {
             .max()
             .saturating_mul(h.max())
             .saturating_mul(fmt.bytes_per_pixel() as u64 + 4),
-        Shape::Audio { .. } | Shape::Font { .. } => 0,
+        Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => 0,
     };
     value
         .saturating_add(decode_work)

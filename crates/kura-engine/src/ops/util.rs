@@ -162,7 +162,7 @@ pub fn map_rasters(
         Value::Frames(fr) => Ok(Value::Frames(Arc::new(map_frames(fr, mon, |i, frame| {
             f(i, &frame.px)
         })?))),
-        Value::Audio(_) | Value::Font(_) => Err(EngineError::Internal(
+        Value::Audio(_) | Value::Font(_) | Value::Lut(_) => Err(EngineError::Internal(
             "画像・フレーム以外には画素の操作を当てられません".into(),
         )),
     }

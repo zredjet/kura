@@ -313,7 +313,9 @@ impl Analysis for Alpha {
         let (pixels, _, _, _) = shape_pixels(input);
         let fmt = match *input {
             Shape::Image { fmt, .. } | Shape::Frames { fmt, .. } => fmt,
-            Shape::Audio { .. } | Shape::Font { .. } => return Estimate::default(),
+            Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => {
+                return Estimate::default();
+            }
         };
         Estimate {
             // {"kind":"partial","opaque":…,"partial":…,"transparent":…,"uncovered":…}（数は 20 桁まで）

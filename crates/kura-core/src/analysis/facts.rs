@@ -84,6 +84,10 @@ impl ReadRecord {
                 bytes: f.byte_len(),
                 faces: f.faces(),
             },
+            Value::Lut(l) => Self::Font {
+                bytes: l.byte_len(),
+                faces: l.size(),
+            },
         }
     }
 

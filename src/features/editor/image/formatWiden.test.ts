@@ -95,6 +95,9 @@ describe('formatWiden（形式拡張バッジの厳密判定）', () => {
     expect(predictAddWiden('adjust.dehaze', 'indexed8')).toBe('indexedToRgba');
     expect(predictAddWiden('adjust.local_tone', 'gray8')).toBeNull();
     expect(predictAddWiden('adjust.dehaze', 'gray8')).toBeNull();
+    expect(predictAddWiden('adjust.lut_3d', 'gray8')).toBe('grayToRgb');
+    expect(predictAddWiden('adjust.lut_3d', 'grayA16')).toBe('grayToRgb');
+    expect(predictAddWiden('adjust.lut_3d', 'indexed8')).toBeNull();
     expect(predictAddWiden('filter.gaussian_blur', 'indexed8')).toBe('indexedToRgba');
     expect(predictAddWiden('image.rotate', 'indexed8')).toBe('indexedToRgba');
     expect(predictAddWiden('image.flip', 'indexed8')).toBeNull();

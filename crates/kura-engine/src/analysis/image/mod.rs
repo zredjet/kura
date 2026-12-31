@@ -76,7 +76,7 @@ pub(crate) fn planes<'a>(v: &'a Value, id: &str) -> Result<(Size, Vec<Plane<'a>>
                 })
                 .collect(),
         )),
-        Value::Audio(_) | Value::Font(_) => Err(EngineError::Internal(format!(
+        Value::Audio(_) | Value::Font(_) | Value::Lut(_) => Err(EngineError::Internal(format!(
             "{id} の入力が画像ではありません"
         ))),
     }
@@ -104,7 +104,7 @@ pub(crate) fn shape_pixels(input: &Shape) -> (u64, u64, u64, u64) {
             w.max(),
             h.max(),
         ),
-        Shape::Audio { .. } | Shape::Font { .. } => (0, 0, 0, 0),
+        Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => (0, 0, 0, 0),
     }
 }
 

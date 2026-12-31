@@ -20,6 +20,7 @@ pub mod hsl;
 pub mod invert;
 pub mod levels;
 pub mod local_tone;
+pub mod lut_3d;
 pub mod posterize;
 pub mod threshold;
 pub mod tone;

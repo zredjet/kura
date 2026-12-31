@@ -35,6 +35,9 @@ mod layer_io_tests;
 #[cfg(test)]
 mod layer_tests;
 pub mod layers;
+pub mod lut;
+#[cfg(test)]
+mod lut_tests;
 pub mod ml;
 #[cfg(test)]
 mod ml_tests;
@@ -95,6 +98,9 @@ pub use layers::{
     ChainTarget, LAYER_THUMB_LONG_EDGE, LayerImportWarning, LayerInterpolation, LayerKind,
     LayerMaskInit, LayerMode, LayerResizeSpec, LayerSummary, LayerThumbInfo, LayerThumbOutcome,
     LayerTree, MAX_LAYER_DEPTH, PaintTarget, layer_thumb,
+};
+pub use lut::{
+    LutExportCheck, LutExportResult, attach_lut_3d, check_lut_exportable, export_lut_cube,
 };
 pub use ml::{
     MlRemoveBgTarget, MlSelectOutcome, MlStepOutcome, cancel_ml, cancel_ml_op, ml_inpaint,

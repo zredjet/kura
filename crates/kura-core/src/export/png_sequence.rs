@@ -825,7 +825,7 @@ fn build_grid_plan(
             frame_to_canvas_raster(fr.first(), fr.canvas())?,
             fr.meta.clone(),
         ),
-        Value::Audio(_) | Value::Font(_) => {
+        Value::Audio(_) | Value::Font(_) | Value::Lut(_) => {
             return Err(CoreError::Invalid("画像ではありません".into()));
         }
     };
@@ -900,7 +900,7 @@ fn precheck_shape(shape: &Shape, mode: &PngSequenceMode, grid: Option<&GridSetti
             };
             let (w, h) = match shape {
                 Shape::Image { w, h, .. } | Shape::Frames { w, h, .. } => (side(*w)?, side(*h)?),
-                Shape::Audio { .. } | Shape::Font { .. } => {
+                Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => {
                     return Err(CoreError::Invalid("画像ではありません".into()));
                 }
             };
@@ -931,7 +931,7 @@ fn precheck_shape(shape: &Shape, mode: &PngSequenceMode, grid: Option<&GridSetti
                 "アニメーションではない静止画です（格子を設定するとスプライトシートとして書き出せます）"
                     .into(),
             )),
-            Shape::Audio { .. } | Shape::Font { .. } => {
+            Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => {
                 Err(CoreError::Invalid("画像ではありません".into()))
             }
         },
@@ -952,7 +952,7 @@ fn estimate_memory(shape: &Shape, decode_work: u64) -> u64 {
                 .saturating_mul(work_bpp)
                 .saturating_mul(4)
         }
-        Shape::Audio { .. } | Shape::Font { .. } => 0,
+        Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => 0,
     };
     value
         .saturating_add(decode_work)
@@ -1624,7 +1624,7 @@ pub(crate) fn export_value_with_hook(
                     "アニメーションではない静止画です".into(),
                 ));
             }
-            Value::Audio(_) | Value::Font(_) => {
+            Value::Audio(_) | Value::Font(_) | Value::Lut(_) => {
                 return Err(CoreError::Invalid("画像ではありません".into()));
             }
         },

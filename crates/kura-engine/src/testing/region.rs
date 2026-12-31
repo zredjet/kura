@@ -76,7 +76,7 @@ fn image_dims(shape: &Shape) -> Option<(u64, u64, PixelFormat, u64)> {
         Shape::Frames {
             w, h, fmt, count, ..
         } => Some((w.max(), h.max(), fmt, count.max())),
-        Shape::Audio { .. } | Shape::Font { .. } => None,
+        Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => None,
     }
 }
 
@@ -1462,7 +1462,7 @@ pub fn palette_change_cases() -> Result<Vec<(String, Graph, Graph, Value)>, Engi
 /// 値 `v` の、範囲 `keep` の外の画素・標本を乱数に替えた値（Indexed8 はパレットの色の数より小さい番号。メタデータ・形は
 /// そのまま）。範囲の外の入力を壊しても範囲の中が変わらないことの確かめ（E18）に使う。
 pub fn corrupt_outside(v: &Value, keep: &Area, seed: u64) -> Result<Value, EngineError> {
-    if keep.is_all() {
+    if keep.is_all() || matches!(v, Value::Font(_) | Value::Lut(_)) {
         return Ok(v.clone());
     }
     if let Value::Audio(a) = v {
@@ -1542,7 +1542,7 @@ pub fn corrupt_outside(v: &Value, keep: &Area, seed: u64) -> Result<Value, Engin
 
 /// 値 `v` の、範囲 `keep` に重なるタイル（値のタイル）だけを有効にした値（ほかは無効。範囲の描画の入力を作る）。
 pub fn only_tiles(v: &Value, keep: &Area) -> Result<Value, EngineError> {
-    if matches!(v, Value::Audio(_)) || keep.is_all() {
+    if matches!(v, Value::Audio(_) | Value::Font(_) | Value::Lut(_)) || keep.is_all() {
         return Ok(v.clone());
     }
     let need = tiles_in(v, keep, TILE);

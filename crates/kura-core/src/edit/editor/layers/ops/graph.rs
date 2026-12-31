@@ -116,7 +116,7 @@ pub(in crate::edit::editor::layers) fn canvas_blank_spec(
             Ok((w, h, blank_fmt))
         }
         Shape::Image { .. } => Err(invalid("大きさが未確定の画像にはレイヤーを追加できません")),
-        Shape::Frames { .. } | Shape::Audio { .. } | Shape::Font { .. } => {
+        Shape::Frames { .. } | Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => {
             Err(invalid("レイヤー操作は 1 枚の画像にだけ使えます"))
         }
     }

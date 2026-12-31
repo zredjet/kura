@@ -304,6 +304,11 @@ pub fn write(
                 "フォント値はアンカー書き出しの対象外です".into(),
             ));
         }
+        Value::Lut(_) => {
+            return Err(EngineError::Unsupported(
+                "3D LUT 値はアンカー書き出しの対象外です".into(),
+            ));
+        }
     };
     let header = AnchorHeader {
         v: HEADER_VERSION,
@@ -361,6 +366,9 @@ pub fn write(
         Value::Font(_) => Err(EngineError::Unsupported(
             "フォント値はアンカー書き出しの対象外です".into(),
         )),
+        Value::Lut(_) => Err(EngineError::Unsupported(
+            "3D LUT 値はアンカー書き出しの対象外です".into(),
+        )),
     })?;
     Ok(AnchorStamp {
         codec: ENC_ID,
@@ -397,7 +405,7 @@ pub fn work_bytes(shape: &Shape) -> u64 {
             shape,
             &serde_json::json!({ "compression": "fast" }),
         )),
-        Shape::Audio { .. } | Shape::Font { .. } => value,
+        Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => value,
     }
 }
 

@@ -200,6 +200,11 @@ fn mat3_mul(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
     out
 }
 
+/// 標準色空間の凍結 3×3 変換行列 `from` → `to`（線形光 RGB、PCS D50 経由。M33b）。
+pub fn rgb_to_rgb_matrix(from: ColorSpace, to: ColorSpace) -> [[f64; 3]; 3] {
+    mat3_mul(xyz_to_space(to), space_to_xyz(from))
+}
+
 /// 標準色空間の凍結 XYZ(D50)→RGB 逆行列。
 fn xyz_to_space(space: ColorSpace) -> [[f64; 3]; 3] {
     static INV_SRGB: OnceLock<[[f64; 3]; 3]> = OnceLock::new();
@@ -928,7 +933,7 @@ pub fn default_working_color_space<'a>(
                 Some(f) => (f.px.format(), fr.meta.icc.as_deref()),
                 None => continue,
             },
-            Value::Audio(_) | Value::Font(_) => continue,
+            Value::Audio(_) | Value::Font(_) | Value::Lut(_) => continue,
         };
         if is_gray(fmt) {
             continue;
@@ -1289,7 +1294,7 @@ pub fn plan_value_conversion(v: &Value, target: ColorSpace, boundary_mode: bool)
             Some(f) => plan_conversion(f.px.format(), &fr.meta, target, boundary_mode),
             None => ConversionPlan::Identity,
         },
-        Value::Audio(_) | Value::Font(_) => ConversionPlan::Identity,
+        Value::Audio(_) | Value::Font(_) | Value::Lut(_) => ConversionPlan::Identity,
     }
 }
 
@@ -1580,7 +1585,7 @@ fn retag_value(v: &Value, icc: Arc<Vec<u8>>) -> Value {
                 Err(_) => v.clone(),
             }
         }
-        Value::Audio(_) | Value::Font(_) => v.clone(),
+        Value::Audio(_) | Value::Font(_) | Value::Lut(_) => v.clone(),
     }
 }
 
@@ -1636,7 +1641,7 @@ fn splice_identity(
                 fr.loop_count,
             )?)))
         }
-        Value::Audio(_) | Value::Font(_) => Ok(v.clone()),
+        Value::Audio(_) | Value::Font(_) | Value::Lut(_) => Ok(v.clone()),
     }
 }
 
@@ -1799,7 +1804,7 @@ fn run_raster_conversion(
                 None,
             ))
         }
-        Value::Audio(_) | Value::Font(_) => Ok((v.clone(), None)),
+        Value::Audio(_) | Value::Font(_) | Value::Lut(_) => Ok((v.clone(), None)),
     }
 }
 

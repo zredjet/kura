@@ -38,13 +38,16 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { isTauri } from '@tauri-apps/api/core';
 
 import { ja } from '../../i18n/ja';
-import { pickPsdSaveLocation } from '../../ipc/dialogs';
+import { pickCubeExportLocation, pickCubeLutFile, pickPsdSaveLocation } from '../../ipc/dialogs';
 import {
+  attachEditLut3d,
+  checkEditLutExportable,
   discardEditDraft,
   type EditAudioLengthDto,
   type EditFormatChoice,
   type EditSaveModeDto,
   type EditWritableFormatDto,
+  exportEditLutCube,
   exportEditPsd,
   listEditFormats,
   listEditVersions,
@@ -71,10 +74,12 @@ import { useViewStore } from '../../stores/viewStore';
 import { selectOne } from '../library/selection';
 import {
   type AfterClose,
+  applyEditorExternalResult,
   applyEditorStatus,
   cancelPsdExport,
   canSaveEditor,
   closeEditor,
+  currentEditorViewport,
   editorSession,
   type EditorSave,
   type EditorState,
@@ -1192,6 +1197,117 @@ export async function requestExportPsd(): Promise<void> {
     }
   } finally {
     psdExportBusy = false;
+  }
+}
+
+// ===== 3D LUT (.cube) 読込・書き出し（M33b） =====
+
+let lutBusy = false;
+
+/** `.cube` 3D LUT を文書に添付し、`adjust.lut_3d` ノードを 1 Undo 手で追加する（M33b）。 */
+export async function requestAttachLut3d(): Promise<void> {
+  const s0 = useEditorStore.getState();
+  const session = editorSession();
+  if (
+    s0.phase !== 'open' ||
+    !session ||
+    s0.kind !== 'image' ||
+    s0.recipe !== null ||
+    s0.sheet !== null ||
+    s0.mlBusy ||
+    lutBusy
+  ) {
+    return;
+  }
+  lutBusy = true;
+  let picked: string | null;
+  try {
+    picked = await pickCubeLutFile(t.lut.importTitle, t.lut.importFilter);
+  } catch (error) {
+    lutBusy = false;
+    notify(t.lut.importFailed(error instanceof Error ? error.message : String(error)));
+    return;
+  }
+  if (!picked || editorSession() !== session || useEditorStore.getState().phase !== 'open') {
+    lutBusy = false;
+    return;
+  }
+  try {
+    await whenEditorSettled();
+    if (editorSession() !== session || useEditorStore.getState().phase !== 'open') {
+      return;
+    }
+    const viewport = currentEditorViewport();
+    if (!viewport) return;
+    const result = await attachEditLut3d(session, picked, 'working', viewport);
+    if (editorSession() === session && useEditorStore.getState().phase === 'open') {
+      applyEditorExternalResult(session, result, viewport, {
+        selectCreated: true,
+        selectCreatedOp: 'adjust.lut_3d',
+      });
+    }
+    notify(t.lut.importDone);
+  } catch (error) {
+    notify(t.lut.importFailed(error instanceof Error ? error.message : String(error)));
+  } finally {
+    lutBusy = false;
+  }
+}
+
+/** 現在の確定頭を `.cube` 3D LUT として書き出す（M33b）。非対応操作があればトーストで知らせる。 */
+export async function requestExportLutCube(): Promise<void> {
+  const s0 = useEditorStore.getState();
+  const session = editorSession();
+  if (
+    s0.phase !== 'open' ||
+    !session ||
+    s0.kind !== 'image' ||
+    s0.recipe !== null ||
+    s0.sheet !== null ||
+    s0.mlBusy ||
+    lutBusy
+  ) {
+    return;
+  }
+  lutBusy = true;
+  try {
+    await whenEditorSettled();
+    if (editorSession() !== session || useEditorStore.getState().phase !== 'open') {
+      return;
+    }
+    const check = await checkEditLutExportable(session);
+    if (editorSession() !== session || useEditorStore.getState().phase !== 'open') {
+      return;
+    }
+    if (!check.exportable) {
+      const names = check.blockingOps
+        .map(
+          (id) =>
+            (t.ops as Record<string, { name: string } | undefined>)[id]?.name ??
+            t.lut.exportBlockedReasons[id] ??
+            id,
+        )
+        .join('・');
+      notify(t.lut.exportBlocked(names));
+      return;
+    }
+    const rawTitle = (s0.item?.title ?? 'lut').replace(/[\\/\0]/g, '-').trim() || 'lut';
+    const defaultStem = rawTitle.replace(/\.[a-z0-9]+$/i, '') || 'lut';
+    const picked = await pickCubeExportLocation(t.lut.exportTitle, defaultStem, t.lut.exportFilter);
+    if (!picked || editorSession() !== session || useEditorStore.getState().phase !== 'open') {
+      return;
+    }
+    const exported = await exportEditLutCube(session, picked, 33, defaultStem);
+    notify(t.lut.exportDone, {
+      label: t.layers.revealInFinder,
+      run: () => {
+        void revealPath(exported.path).catch(() => undefined);
+      },
+    });
+  } catch (error) {
+    notify(t.lut.exportFailed(error instanceof Error ? error.message : String(error)));
+  } finally {
+    lutBusy = false;
   }
 }
 

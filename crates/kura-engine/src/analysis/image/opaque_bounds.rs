@@ -112,10 +112,9 @@ impl Analysis for OpaqueBounds {
                     frames,
                 })
             }
-            Value::Audio(_) | Value::Font(_) => Err(EngineError::Internal(format!(
-                "{} の入力が画像ではありません",
-                Self::ID
-            ))),
+            Value::Audio(_) | Value::Font(_) | Value::Lut(_) => Err(EngineError::Internal(
+                format!("{} の入力が画像ではありません", Self::ID),
+            )),
         }
     }
 
@@ -229,7 +228,9 @@ impl Analysis for OpaqueBounds {
                 w.max().saturating_mul(h.max()).saturating_mul(count.max()),
                 fmt,
             ),
-            Shape::Audio { .. } | Shape::Font { .. } => return Estimate::default(),
+            Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => {
+                return Estimate::default();
+            }
         };
         Estimate {
             // {"canvas":…,"frames":[…],"union":…}

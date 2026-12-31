@@ -25,6 +25,12 @@ function imagePsdExportState(): { tooLarge: boolean; exporting: boolean } | null
   };
 }
 
+function imageLutExportState(): { exporting: boolean } | null {
+  const es = useEditorStore.getState();
+  if (es.recipe !== null) return null;
+  return { exporting: false };
+}
+
 export const IMAGE_EDITOR: EditorKindModule = {
   adapter: IMAGE_ADAPTER,
   ui: {
@@ -37,6 +43,7 @@ export const IMAGE_EDITOR: EditorKindModule = {
     Status: ImageStatus,
     Ops: ImageOps,
     psdExportState: imagePsdExportState,
+    lutExportState: imageLutExportState,
   },
   keys: IMAGE_KEYS,
 };

@@ -379,7 +379,7 @@ fn audio_length(editor: &Editor, st: &State, graph: &Graph) -> Option<AudioLengt
             frames: frames.max(),
             rate,
         }),
-        Shape::Image { .. } | Shape::Frames { .. } | Shape::Font { .. } => None,
+        Shape::Image { .. } | Shape::Frames { .. } | Shape::Font { .. } | Shape::Lut { .. } => None,
     }
 }
 
@@ -424,7 +424,9 @@ fn graph_space_reset(editor: &Editor, st: &State, graph: &Graph) -> Option<bool>
     });
     let (fb_w, fb_h) = match fallback_primary {
         Shape::Image { w, h, .. } | Shape::Frames { w, h, .. } => (w, h),
-        Shape::Audio { .. } | Shape::Font { .. } => (Dim::Exact(64), Dim::Exact(64)),
+        Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => {
+            (Dim::Exact(64), Dim::Exact(64))
+        }
     };
     let fallback_mask = Shape::Image {
         w: fb_w,

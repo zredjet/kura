@@ -544,7 +544,7 @@ pub fn media_of(shape: &Shape) -> Media {
                 duration_ms,
             }
         }
-        Shape::Font { .. } => Media {
+        Shape::Font { .. } | Shape::Lut { .. } => Media {
             width: None,
             height: None,
             duration_ms: None,
@@ -725,7 +725,7 @@ impl Saver {
                         db.read(|c| ledger::blob_of(c, &hash.0))?.ok_or_else(|| {
                             CoreError::NotFound(format!("固定の素材（{}）", hex(&hash.0)))
                         })?;
-                    let fmt = format_id(&ext).ok_or_else(|| {
+                    let fmt = crate::edit::fixed_format_id(&ext).ok_or_else(|| {
                         CoreError::Unsupported(format!("固定の素材の形式（{ext}）を読めません"))
                     })?;
                     let opt_digest = anchors::options_digest(&slot.decode)?;
@@ -1936,7 +1936,7 @@ impl Saver {
                         db.read(|c| ledger::blob_of(c, &hash.0))?.ok_or_else(|| {
                             CoreError::NotFound(format!("固定の素材（{}）", hex(&hash.0)))
                         })?;
-                    let fmt = format_id(&ext).ok_or_else(|| {
+                    let fmt = crate::edit::fixed_format_id(&ext).ok_or_else(|| {
                         CoreError::Unsupported(format!("固定の素材の形式（{ext}）を読めません"))
                     })?;
                     let opt_digest = anchors::options_digest(&slot.decode)?;

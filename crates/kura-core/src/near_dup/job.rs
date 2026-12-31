@@ -158,7 +158,7 @@ fn compute_for_thumb(
             u32::try_from(w.max()).unwrap_or(u32::MAX),
             u32::try_from(h.max()).unwrap_or(u32::MAX),
         ),
-        Shape::Audio { .. } | Shape::Font { .. } => return Ok(None),
+        Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => return Ok(None),
     };
     let est_bytes = shape
         .value_bytes()
@@ -204,7 +204,7 @@ fn compute_for_thumb(
             };
             &first.px
         }
-        Value::Audio(_) | Value::Font(_) => return Ok(None),
+        Value::Audio(_) | Value::Font(_) | Value::Lut(_) => return Ok(None),
     };
 
     let source_w = if candidate.source_w > 0 {

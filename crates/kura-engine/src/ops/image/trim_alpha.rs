@@ -141,7 +141,9 @@ impl Op for TrimAlpha {
                 fmt,
                 w.max().saturating_mul(h.max()).saturating_mul(count.max()),
             ),
-            Shape::Audio { .. } | Shape::Font { .. } => return Err(Issues::none()),
+            Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => {
+                return Err(Issues::none());
+            }
         };
         if !can_be_transparent(fmt) {
             return Ok(Inferred {
@@ -200,7 +202,9 @@ impl Op for TrimAlpha {
                 },
                 SpaceMap::Identity,
             ),
-            (Shape::Audio { .. } | Shape::Font { .. }, _) => return Err(Issues::none()),
+            (Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. }, _) => {
+                return Err(Issues::none());
+            }
         };
         Ok(Inferred {
             shape,
@@ -220,7 +224,7 @@ impl Op for TrimAlpha {
         let fmt = match input {
             Value::Image(img) => img.px.format(),
             Value::Frames(fr) => fr.first().px.format(),
-            Value::Audio(_) | Value::Font(_) => {
+            Value::Audio(_) | Value::Font(_) | Value::Lut(_) => {
                 return Err(EngineError::Internal(
                     "image.trim_alpha の入力が画像ではありません".into(),
                 ));
@@ -334,7 +338,7 @@ impl Op for TrimAlpha {
                     )?))))
                 }
             },
-            Value::Audio(_) | Value::Font(_) => Err(EngineError::Internal(
+            Value::Audio(_) | Value::Font(_) | Value::Lut(_) => Err(EngineError::Internal(
                 "image.trim_alpha の入力が画像ではありません".into(),
             )),
         }

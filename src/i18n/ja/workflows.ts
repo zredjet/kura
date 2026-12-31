@@ -727,6 +727,8 @@ export const jaWorkflows = {
     unsupportedMlTag: 'レシピ非対応',
     unsupportedMlMaskReason: 'クリック選択マスクは画像固有の座標を含むためレシピに含められません',
     unsupportedMlPatchReason: '内容に応じて修復パッチは画像固有のためレシピに含められません',
+    unsupportedLutReason: '3D LUT (.cube) はファイル固有の固定資源を含むためレシピに含められません',
+    unsupportedFixedReason: '固定資源を含む調整・効果はレシピに含められません',
     mlIncludedBadge: 'ML ステップを含む（実行時に各画像へ自動推論）',
     audioTrimSilence: (thresholdDb: number | null = -60, padMs = 10) =>
       `書き出し前に無音を自動トリム（${thresholdDb ?? -60} dBFS / 余白 ${padMs} ms）`,

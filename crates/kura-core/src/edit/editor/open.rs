@@ -269,7 +269,7 @@ fn open_inner(
             let (blob_id, ext, _) = db
                 .read(|c| ledger::blob_of(c, &hash.0))?
                 .ok_or_else(|| EditorError::NotFound(format!("固定の素材（{}）", hex(&hash.0))))?;
-            let fmt = format_id(&ext).ok_or_else(|| EditorError::Invalid {
+            let fmt = crate::edit::fixed_format_id(&ext).ok_or_else(|| EditorError::Invalid {
                 message: format!("固定の素材の形式（{ext}）を読めません"),
                 issues: Vec::new(),
             })?;
@@ -279,10 +279,10 @@ fn open_inner(
                     let path = layout.content_path(&a.hash, &a.ext);
                     (a, path)
                 });
-            // 下書き再開時、`edit_draft_blobs` のみから参照される PNG ブロブ（結合・平坦化で生成された
-            // 一時固定ブロブ等）を識別し、再開後の削除→Undo→保存でも再登録・即時下書き保護が効くようにする。
+            // 下書き再開時、`edit_draft_blobs` のみから参照される PNG / `.cube` ブロブ（結合・平坦化・3D LUT で
+            // 生成された一時固定ブロブ等）を識別し、再開後の削除→Undo→保存でも再登録・即時下書き保護が効くようにする。
             let ephemeral = info.opened
-                && fmt == "png"
+                && matches!(fmt, "png" | "cube")
                 && db.read(|c| is_draft_only_blob(c, blob_id, &hash.0))?;
             fixed_parts.push(OpenFixedPart {
                 source: hash,
@@ -1215,6 +1215,14 @@ fn source_info_from_shape(shape: &Shape) -> SourceInfo {
             format: None,
             audio: None,
         },
+        Shape::Lut { .. } => SourceInfo {
+            kind: "lut",
+            width: 0,
+            height: 0,
+            frames: None,
+            format: None,
+            audio: None,
+        },
     }
 }
 
@@ -1269,6 +1277,14 @@ fn source_info(
         }
         Shape::Font { .. } => SourceInfo {
             kind: "font",
+            width: 0,
+            height: 0,
+            frames: None,
+            format: None,
+            audio: None,
+        },
+        Shape::Lut { .. } => SourceInfo {
+            kind: "lut",
             width: 0,
             height: 0,
             frames: None,

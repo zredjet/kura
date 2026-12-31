@@ -55,6 +55,8 @@ import {
   type EditLiquifyEdgeDto,
   type EditLoudnessDto,
   type EditLoudnessStateDto,
+  type EditLutExportCheckDto,
+  type EditLutExportedDto,
   type EditMaskFillBlendDto,
   type EditMaskViewDto,
   type EditMaskViewResultDto,
@@ -186,6 +188,8 @@ export type {
   EditLiquifyEdgeDto,
   EditLoudnessDto,
   EditLoudnessStateDto,
+  EditLutExportCheckDto,
+  EditLutExportedDto,
   EditMaskFillBlendDto,
   EditMaskViewDto,
   EditMaskViewResultDto,
@@ -592,6 +596,31 @@ export function exportEditPsd(session: string, path: string): Promise<EditPsdExp
 /** 実行中のエディタ PSD 書き出しを中止する（実行中でなければ false）。 */
 export function cancelExportEditPsd(session: string): Promise<boolean> {
   return unwrap(commands.editCancelExportPsd(session));
+}
+
+/** `.cube` 3D LUT を文書添付の一時固定資源として読み込み、`adjust.lut_3d` を 1 Undo 手で追加する（M33b）。 */
+export function attachEditLut3d(
+  session: string,
+  path: string,
+  colorSpace: string | null,
+  viewport: EditViewportDto,
+): Promise<EditStepResultDto> {
+  return unwrap(commands.editAttachLut3d(session, path, colorSpace, viewport));
+}
+
+/** 現在の確定頭を `.cube` 3D LUT として書き出せるか検査する（M33b）。 */
+export function checkEditLutExportable(session: string): Promise<EditLutExportCheckDto> {
+  return unwrap(commands.editCheckLutExportable(session));
+}
+
+/** 現在の確定頭を `.cube` 3D LUT ファイルへ書き出す（M33b）。 */
+export function exportEditLutCube(
+  session: string,
+  path: string,
+  size: number,
+  title: string | null,
+): Promise<EditLutExportedDto> {
+  return unwrap(commands.editExportLutCube(session, path, size, title));
 }
 
 /**

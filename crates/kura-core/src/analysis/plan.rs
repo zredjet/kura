@@ -99,7 +99,7 @@ pub fn plan_for(kind: MediaKind, format: &str) -> Plan {
 pub fn read_after_header(shape: &Shape) -> bool {
     match shape {
         Shape::Image { fmt, .. } | Shape::Frames { fmt, .. } => fmt.has_alpha(),
-        Shape::Audio { .. } | Shape::Font { .. } => false,
+        Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => false,
     }
 }
 

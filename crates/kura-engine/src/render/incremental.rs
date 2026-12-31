@@ -337,7 +337,8 @@ impl Engine {
         source: &Digest,
         mon: &dyn Monitor,
     ) -> Result<Option<NodeRun>, EngineError> {
-        let mut cx = ApplyCx::new(mon, &self.limits, node_seed(node, source), plan.rules);
+        let mut cx = ApplyCx::new(mon, &self.limits, node_seed(node, source), plan.rules)
+            .with_working_color_space(plan.working_color_space);
         let in_refs: Vec<&Value> = ins.iter().collect();
         let Some(applied) = node.op.apply_appended_with_inputs(
             last.params.as_ref(),

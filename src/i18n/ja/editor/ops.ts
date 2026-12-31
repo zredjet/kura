@@ -88,6 +88,20 @@ export const editorOps = {
         radius: '半径',
       },
     },
+    'adjust.lut_3d': {
+      name: '3D LUT',
+      params: {
+        intensity: '強さ',
+        colorSpace: '色空間',
+      },
+      values: {
+        colorSpace: {
+          working: '作業色空間',
+          srgb: 'sRGB',
+          displayP3: 'Display P3',
+        },
+      },
+    },
     'adjust.posterize': { name: 'ポスタリゼーション', params: { levels: '階調の数' } },
     'adjust.threshold': { name: '2 値化', params: { level: 'しきい値' } },
     'adjust.tone': {

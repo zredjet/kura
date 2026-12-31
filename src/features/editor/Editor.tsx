@@ -18,6 +18,7 @@ import {
   openVersions,
   pauseEditorSave,
   requestCloseEditor,
+  requestExportLutCube,
   requestExportPsd,
   requestSave,
   resumeEditorSave,
@@ -95,6 +96,7 @@ function useCanSave(): boolean {
 function saveMenu(
   state: 'idle' | 'running' | 'paused',
   psdExportState?: () => { tooLarge: boolean; exporting: boolean } | null,
+  lutExportState?: () => { exporting: boolean } | null,
 ): MenuEntry[] {
   const busy = state !== 'idle';
   const control: MenuEntry[] = busy
@@ -118,10 +120,23 @@ function saveMenu(
         },
       ]
     : [];
+  const lut = lutExportState?.() ?? null;
+  const lutEntries: MenuEntry[] = lut
+    ? [
+        {
+          label: t.lut.exportMenu,
+          disabled: busy || lut.exporting,
+          onSelect: () => {
+            void requestExportLutCube();
+          },
+        },
+      ]
+    : [];
   return [
     ...control,
     { label: t.saveAs, shortcut: '⌘⇧S', disabled: busy, onSelect: openSaveAs },
     ...psdEntries,
+    ...lutEntries,
     'separator',
     { label: t.revert, disabled: busy, onSelect: openRevert },
     { label: t.versions, onSelect: openVersions },
@@ -198,7 +213,11 @@ function SaveControls({ ui }: { ui: EditorKindUi }) {
             openMenuBelow(
               e.currentTarget,
               t.saveMore,
-              saveMenu(!save ? 'idle' : paused ? 'paused' : 'running', ui.psdExportState),
+              saveMenu(
+                !save ? 'idle' : paused ? 'paused' : 'running',
+                ui.psdExportState,
+                ui.lutExportState,
+              ),
             )
           }
         >

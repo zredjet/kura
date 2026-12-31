@@ -137,6 +137,9 @@ impl Fingerprint {
             Shape::Font { bytes, faces } => {
                 h.u8(4).u64(bytes).u32(faces);
             }
+            Shape::Lut { bytes, size } => {
+                h.u8(5).u64(bytes).u32(size);
+            }
         }
         Self(h.finish())
     }

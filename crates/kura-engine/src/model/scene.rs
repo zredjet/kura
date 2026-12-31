@@ -353,7 +353,7 @@ fn decode_texture(
     let px = match &v {
         Value::Image(i) => &i.px,
         Value::Frames(f) => &f.first().px,
-        Value::Audio(_) | Value::Font(_) => return Err(bad("画像でない")),
+        Value::Audio(_) | Value::Font(_) | Value::Lut(_) => return Err(bad("画像でない")),
     };
     let t = Texture {
         w: px.width(),

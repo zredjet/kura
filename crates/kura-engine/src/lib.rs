@@ -18,6 +18,7 @@ pub mod error;
 pub mod geom;
 pub mod imaging;
 pub mod limits;
+pub mod lut_export;
 pub mod mapping;
 pub mod math;
 pub mod model;

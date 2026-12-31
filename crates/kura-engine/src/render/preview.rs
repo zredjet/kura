@@ -191,7 +191,7 @@ pub fn level_shape(s: &Shape, level: u8) -> Shape {
             fmt,
             full,
         },
-        Shape::Audio { .. } | Shape::Font { .. } => *s,
+        Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => *s,
     }
 }
 
@@ -788,7 +788,7 @@ impl Engine {
             PortRef::Input { .. } => SEAM_NODE,
         };
         match out_full_shape {
-            Shape::Frames { .. } | Shape::Audio { .. } | Shape::Font { .. } => {
+            Shape::Frames { .. } | Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => {
                 return Ok(Err(LevelFallback::NotImage(out_blame)));
             }
             Shape::Image { .. } => {}
@@ -855,6 +855,7 @@ impl Engine {
                 Shape::Frames { .. }
                     | Shape::Audio { .. }
                     | Shape::Font { .. }
+                    | Shape::Lut { .. }
                     | Shape::Image {
                         fmt: PixelFormat::Indexed8,
                         ..
@@ -983,8 +984,8 @@ impl Engine {
                 let f_shape = full_port_shape(src)?;
                 full_shapes.push(f_shape);
                 if is_full_port(src) {
-                    if matches!(f_shape, Shape::Font { .. }) {
-                        // フォント入力は無縮小素通し（Downscale 継ぎ目を挟まず Preview::Scaled ノードへ直接渡す）
+                    if matches!(f_shape, Shape::Font { .. } | Shape::Lut { .. }) {
+                        // フォント・3D LUT 入力は無縮小素通し（Downscale 継ぎ目を挟まず Preview::Scaled ノードへ直接渡す）
                         mapped_inputs.push(*src);
                         in_shapes.push(f_shape);
                     } else {
@@ -1258,7 +1259,7 @@ fn level_value(shape: &Shape, node: NodeId) -> Result<(), LevelFallback> {
             Err(LevelFallback::Indexed(node))
         }
         Shape::Image { .. } => Ok(()),
-        Shape::Frames { .. } | Shape::Audio { .. } | Shape::Font { .. } => {
+        Shape::Frames { .. } | Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => {
             Err(LevelFallback::NotImage(node))
         }
     }

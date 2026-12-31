@@ -742,7 +742,7 @@ fn bake_and_register_ephemeral(
         })
         .map_err(|e| EditorError::from_engine("結合結果を可逆 PNG へエンコードできません", e))?
         .0;
-    let (hash, blob_id, created_new_blob) = place_ephemeral_png_bytes(library, &png_bytes)?;
+    let (hash, blob_id, created_new_blob) = place_ephemeral_bytes(library, "png", &png_bytes)?;
 
     // `save.rs` / `open` と 1 ビット同一の DecodeStamp・Value になるよう自前デコーダで読み直す
     let limits = editor.runtime.preview(|e| e.limits().clone());
@@ -820,15 +820,17 @@ fn rollback_baked(library: &Library, st: &mut State, baked: &BakedEphemeral) {
     }
 }
 
-/// 可逆 PNG バイト列をクラッシュ安全な手順（`announce(Place)` → staging 同期書込 → 原子 rename → `register`＋`clear_pending`）で
+/// 一時固定ブロブ（`"png"` / `"cube"`）のバイト列をクラッシュ安全な手順
+/// （`announce(Place)` → staging 同期書込 → 原子 rename → `register`＋`clear_pending`）で
 /// CAS＋`blobs` 台帳へ登録する。戻り値 `(hash, blob_id, created_new_blob)`。
-fn place_ephemeral_png_bytes(
+pub(in crate::edit::editor) fn place_ephemeral_bytes(
     library: &Library,
-    png_bytes: &[u8],
+    ext: &str,
+    bytes: &[u8],
 ) -> Result<(Digest, i64, bool), EditorError> {
-    let hash_arr = *blake3::hash(png_bytes).as_bytes();
+    let hash_arr = *blake3::hash(bytes).as_bytes();
     let hash = Digest(hash_arr);
-    let size = png_bytes.len() as u64;
+    let size = bytes.len() as u64;
     let db = library.db();
     let layout = library.layout();
     let _gate = library.ingest_exclusive();
@@ -837,30 +839,32 @@ fn place_ephemeral_png_bytes(
     if let Some((blob_id, existing_ext, _)) = db.read(|c| ledger::blob_of(c, &hash_arr))? {
         let final_path = layout.content_path(&hash_arr, &existing_ext);
         if !final_path.exists() {
-            stage_and_place(layout, &hash_arr, &existing_ext, png_bytes)?;
+            stage_and_place(layout, &hash_arr, &existing_ext, bytes)?;
         }
         return Ok((hash, blob_id, false));
     }
 
+    let ext_owned = ext.to_string();
     let pending_id = db.write(move |tx| {
         ledger::announce(
             tx,
             &hash_arr,
-            "png",
+            &ext_owned,
             ledger::PendingKind::Place,
             None,
             now_ms(),
         )
     })?;
 
-    if let Err(err) = stage_and_place(layout, &hash_arr, "png", png_bytes) {
-        let _ = std::fs::remove_file(layout.content_path(&hash_arr, "png"));
+    if let Err(err) = stage_and_place(layout, &hash_arr, ext, bytes) {
+        let _ = std::fs::remove_file(layout.content_path(&hash_arr, ext));
         let _ = db.write(move |tx| ledger::clear_pending(tx, &[pending_id]).map(|_| ()));
         return Err(err);
     }
 
+    let ext_owned = ext.to_string();
     let registered = db.write(move |tx| {
-        let id = ledger::register(tx, &hash_arr, "png", size, now_ms())?;
+        let id = ledger::register(tx, &hash_arr, &ext_owned, size, now_ms())?;
         ledger::clear_pending(tx, &[pending_id])?;
         Ok(id)
     });
@@ -874,7 +878,7 @@ fn place_ephemeral_png_bytes(
                 .flatten()
                 .is_some();
             if !listed {
-                let _ = std::fs::remove_file(layout.content_path(&hash_arr, "png"));
+                let _ = std::fs::remove_file(layout.content_path(&hash_arr, ext));
             }
             let _ = db.write(move |tx| ledger::clear_pending(tx, &[pending_id]).map(|_| ()));
             Err(err.into())
@@ -985,23 +989,35 @@ pub(in crate::edit::editor) fn ensure_head_ephemeral_blobs_in_db(
                     hex(&hash.0)
                 )));
             };
-            if loaded.format != "png" {
-                if ephemeral_only && !created_in_session {
-                    st.ephemeral_fixed_blobs.remove(&hash);
-                    missing_in_db = true;
-                    continue;
+            let bytes = match loaded.format {
+                "png" => {
+                    codecs
+                        .encode_bytes(&loaded.input.value, "png", &json!({}), &NoMonitor)
+                        .map_err(|e| {
+                            EditorError::from_engine("一時固定の素材を再エンコードできません", e)
+                        })?
+                        .0
                 }
-                return Err(EditorError::NotFound(format!(
-                    "固定の素材（{}）がライブラリに見つかりません",
-                    hex(&hash.0)
-                )));
-            }
-            let png_bytes = codecs
-                .encode_bytes(&loaded.input.value, "png", &json!({}), &NoMonitor)
-                .map_err(|e| EditorError::from_engine("一時固定の素材を再エンコードできません", e))?
-                .0;
+                "cube" => match &loaded.input.value {
+                    Value::Lut(lut) => lut.raw_bytes().to_vec(),
+                    _ => {
+                        return Err(EditorError::Failed("一時固定の 3D LUT 値が不正です".into()));
+                    }
+                },
+                _ => {
+                    if ephemeral_only && !created_in_session {
+                        st.ephemeral_fixed_blobs.remove(&hash);
+                        missing_in_db = true;
+                        continue;
+                    }
+                    return Err(EditorError::NotFound(format!(
+                        "固定の素材（{}）がライブラリに見つかりません",
+                        hex(&hash.0)
+                    )));
+                }
+            };
             // CAS・台帳へ配置する前に BLAKE3 ハッシュを照合し、不一致バイト列の混入を防ぐ
-            let re_hash = Digest(*blake3::hash(&png_bytes).as_bytes());
+            let re_hash = Digest(*blake3::hash(&bytes).as_bytes());
             if re_hash != hash {
                 if created_in_session {
                     return Err(EditorError::Failed(format!(
@@ -1011,12 +1027,13 @@ pub(in crate::edit::editor) fn ensure_head_ephemeral_blobs_in_db(
                     )));
                 }
                 if ephemeral_only {
-                    // 下書き再開時に `is_draft_only_blob` で推定した PNG が外部作成の通常 PNG だった場合：
+                    // 下書き再開時に `is_draft_only_blob` で推定した PNG / `.cube` が外部作成の通常素材だった場合：
                     // 追跡から除外して警告のみ出し、対話中の Undo・後続編集を継続可能にする
                     st.ephemeral_fixed_blobs.remove(&hash);
                     tracing::warn!(
                         hash = %hex(&hash.0),
-                        "下書き専有の固定素材 PNG は外部作成のため DB へ再登録せず対話表示のみ継続します"
+                        format = loaded.format,
+                        "下書き専有の固定素材は外部作成のため DB へ再登録せず対話表示のみ継続します"
                     );
                     missing_in_db = true;
                     continue;
@@ -1027,7 +1044,7 @@ pub(in crate::edit::editor) fn ensure_head_ephemeral_blobs_in_db(
                     hex(&hash.0)
                 )));
             }
-            let (_, _, created) = place_ephemeral_png_bytes(library, &png_bytes)?;
+            let (_, _, created) = place_ephemeral_bytes(library, loaded.format, &bytes)?;
             if created {
                 restored.push(hash);
             }

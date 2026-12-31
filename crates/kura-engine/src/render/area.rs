@@ -999,7 +999,8 @@ impl Engine {
         source: &Digest,
         mon: &dyn Monitor,
     ) -> Result<(Value, Vec<Issue>, Vec<Issue>), EngineError> {
-        let mut cx = ApplyCx::new(mon, &self.limits, node_seed(node, source), plan.rules);
+        let mut cx = ApplyCx::new(mon, &self.limits, node_seed(node, source), plan.rules)
+            .with_working_color_space(plan.working_color_space);
         let none = || {
             EngineError::Internal(format!(
                 "{} は範囲の描画を持つと申告しましたが、apply_region が None を返しました",
@@ -1290,7 +1291,7 @@ fn out_geometry(
             .into_iter()
             .map(|(i, px, o)| (i, o, px.width(), px.height()))
             .collect()),
-        Shape::Audio { .. } | Shape::Font { .. } => Err(EngineError::Internal(
+        Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => Err(EngineError::Internal(
             "画像・フレーム以外には範囲の描画を当てられません".into(),
         )),
     }

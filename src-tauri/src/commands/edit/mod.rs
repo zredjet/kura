@@ -43,8 +43,9 @@ pub use input_dto::{
 };
 #[allow(unused_imports)]
 pub use ml_export_dto::{
-    EditFormatsDto, EditMlGeneratorDto, EditMlRemoveBgTargetDto, EditMlSelectOutcomeDto,
-    EditMlStepOutcomeDto, EditPsdExportedDto, EditSamPointDto, EditWritableFormatDto,
+    EditFormatsDto, EditLutExportCheckDto, EditLutExportedDto, EditMlGeneratorDto,
+    EditMlRemoveBgTargetDto, EditMlSelectOutcomeDto, EditMlStepOutcomeDto, EditPsdExportedDto,
+    EditSamPointDto, EditWritableFormatDto,
 };
 pub use output_dto::edit_ops;
 #[allow(unused_imports)]
@@ -498,6 +499,71 @@ pub async fn edit_cancel_export_psd(
             return Ok(false);
         };
         Ok(editor::cancel_export_psd(&env, &session))
+    })
+    .await
+}
+
+/// 3D LUT（`.cube`）ファイルを文書添付の一時固定資源として読み込み、`adjust.lut_3d` を 1 Undo 手で追加する（M33b）。
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_attach_lut_3d(
+    state: State<'_, AppState>,
+    session: String,
+    path: String,
+    color_space: Option<String>,
+    viewport: EditViewportDto,
+) -> Result<EditStepResultDto, AppError> {
+    let lib = state.session()?;
+    blocking(move || {
+        let env = EditorEnv::of(&lib)?;
+        Ok(editor::attach_lut_3d(
+            &env,
+            &session,
+            std::path::Path::new(&path),
+            color_space.as_deref(),
+            &viewport.into(),
+        )?
+        .into())
+    })
+    .await
+}
+
+/// 開いているエディタの確定頭が `.cube` 3D LUT として書き出し可能か検査する（M33b）。
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_check_lut_exportable(
+    state: State<'_, AppState>,
+    session: String,
+) -> Result<EditLutExportCheckDto, AppError> {
+    let lib = state.session()?;
+    blocking(move || {
+        let env = EditorEnv::of(&lib)?;
+        Ok(editor::check_lut_exportable(&env, &session)?.into())
+    })
+    .await
+}
+
+/// 開いているエディタの確定頭を `.cube` 3D LUT ファイルへ原子的に書き出す（M33b）。
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_export_lut_cube(
+    state: State<'_, AppState>,
+    session: String,
+    path: String,
+    size: u32,
+    title: Option<String>,
+) -> Result<EditLutExportedDto, AppError> {
+    let lib = state.session()?;
+    blocking(move || {
+        let env = EditorEnv::of(&lib)?;
+        Ok(editor::export_lut_cube(
+            &env,
+            &session,
+            std::path::Path::new(&path),
+            size,
+            title.as_deref(),
+        )?
+        .into())
     })
     .await
 }
