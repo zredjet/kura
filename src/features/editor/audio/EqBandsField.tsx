@@ -8,7 +8,15 @@ import { EQ_LIMITS } from '../../../ipc/edit';
 import editorStyles from '../Editor.module.css';
 import { useEditorStore } from '../editorStore';
 import styles from './Audio.module.css';
-import { sendEqBands, setEqBand, toggleSolo, useAudioStore, useEqPort } from './audioStore';
+import {
+  openEqMatch,
+  sendEqBands,
+  setEqBand,
+  toggleSolo,
+  useAudioStore,
+  useEqMatchBlocked,
+  useEqPort,
+} from './audioStore';
 import {
   BAND_CHANNELS,
   BAND_TYPES,
@@ -164,6 +172,7 @@ export function EqBandsField({ node }: { node: number }) {
     else delete next.dynamic;
     replace(index, next);
   };
+  const eqMatchBlocked = useEqMatchBlocked();
   return (
     <div className={styles.eqBands}>
       <p className={styles.eqBandsHead}>{ts.bandCount(bands.length, enabledCount)}</p>
@@ -193,19 +202,30 @@ export function EqBandsField({ node }: { node: number }) {
           </div>
         ))}
       </div>
-      <button
-        type="button"
-        className={styles.eqAdd}
-        data-eq-band-add=""
-        disabled={full}
-        onClick={() => {
-          sendEqBands(node, [...bands, newBell(1_000, 0)], 'set');
-          setEqBand(bands.length);
-        }}
-      >
-        <PlusIcon size={14} strokeWidth={2} />
-        {ts.addBand}
-      </button>
+      <div className={styles.eqActions}>
+        <button
+          type="button"
+          className={styles.eqAdd}
+          data-eq-band-add=""
+          disabled={full}
+          onClick={() => {
+            sendEqBands(node, [...bands, newBell(1_000, 0)], 'set');
+            setEqBand(bands.length);
+          }}
+        >
+          <PlusIcon size={14} strokeWidth={2} />
+          {ts.addBand}
+        </button>
+        <button
+          type="button"
+          className={styles.eqAdd}
+          data-eq-match-open=""
+          disabled={eqMatchBlocked}
+          onClick={() => openEqMatch(node)}
+        >
+          {ja.editor.audio.eqMatch.button}
+        </button>
+      </div>
       {full && <p className={editorStyles.note}>{ts.bandsFull(EQ_LIMITS.maxBands)}</p>}
       {band && selected !== null && (
         <div className={styles.eqSelected} role="group" aria-label={bandSummary(band, selected)}>

@@ -102,6 +102,7 @@ register_ops! {
         audio::normalize::Normalize,
         audio::resample::Resample,
         audio::eq::Eq,
+        audio::band_edit::BandEdit,
         audio::compress::Compress,
         audio::limit::Limit,
     ],
@@ -150,6 +151,7 @@ mod tests {
             [
                 "adjust.dehaze",
                 "adjust.local_tone",
+                "audio.band_edit",
                 "audio.compress",
                 "audio.eq",
                 "audio.fade",

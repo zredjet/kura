@@ -265,6 +265,7 @@ export function controlFor(spec: ParamSpec): ParamControl {
     case 'fixedPath':
     case 'paletteEntries':
     case 'eqBands':
+    case 'bandRegions':
     case 'curve':
     case 'quad':
     case 'warpGrid':
@@ -684,6 +685,8 @@ export function valueSummary(op: string, spec: ParamSpec, value: JsonValue): str
       return Array.isArray(value) ? t.strokeCount(formatCount(value.length)) : null;
     case 'eqBands':
       return Array.isArray(value) ? t.bandCount(formatCount(value.length)) : null;
+    case 'bandRegions':
+      return Array.isArray(value) ? `${formatCount(value.length)} 領域` : null;
     case 'curve':
     case 'quad':
     case 'warpGrid':

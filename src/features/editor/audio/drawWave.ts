@@ -16,6 +16,7 @@
  */
 
 import { ja } from '../../../i18n/ja';
+import { bandRegionBadge, lanesForBandChannel, spectroFreqToY } from './bandEditMath';
 import { spectroFreqTicks } from './spectrogramModel';
 import type { WaveScene } from './waveController';
 import { FADE_HANDLE_PX, fadeCurvePoints, frameToX } from './waveMath';
@@ -161,6 +162,7 @@ export function drawWave(canvas: HTMLCanvasElement, s: WaveScene): void {
   }
   ctx.font = scaledFont(s.metrics.font, d);
   if (s.spectro) {
+    drawSpectroBandOverlays(ctx, s, ix, iy, iw, d);
     drawSpectroLabels(ctx, s, ix, iy, iw, d);
   } else {
     ctx.fillStyle = c.label;
@@ -408,6 +410,112 @@ function drawGrScale(
     ctx.fillText(gr.note ? td.grLabelWith(gr.note) : td.grLabel, ix + iw - 4 * d, top + 3 * d);
     ctx.textAlign = 'left';
   }
+}
+
+/** スペクトログラム上に既存の `audio.band_edit` 領域とライブ 2D 帯域選択矩形＋バッジを描く（M34a）。 */
+function drawSpectroBandOverlays(
+  ctx: CanvasRenderingContext2D,
+  s: WaveScene,
+  ix: number,
+  iy: number,
+  iw: number,
+  d: number,
+): void {
+  const spectro = s.spectro;
+  if (!spectro) return;
+  const o = s.overlay;
+  const c = s.colors;
+  const xOf = (frame: number) => ix + frameToX(frame, s.window, s.inner.w) * d;
+  const clampX = (v: number) => Math.min(ix + iw, Math.max(ix, v));
+  const mode = o.bandChannelsMode ?? { type: 'one' as const, channel: { type: 'sum' as const } };
+  const lanes = s.layout.lanes;
+
+  // 1) 既存の `audio.band_edit` 領域（薄く＋破線枠）
+  const regions = o.bandRegions ?? [];
+  if (regions.length > 0) {
+    ctx.save();
+    ctx.fillStyle = c.bandRegionFill;
+    ctx.strokeStyle = c.accent;
+    ctx.lineWidth = Math.max(1, d);
+    ctx.setLineDash([4 * d, 3 * d]);
+    for (const r of regions) {
+      const a = clampX(xOf(r.startFrame));
+      const b = clampX(xOf(r.endFrame));
+      if (b <= a) continue;
+      const targetLanes = lanesForBandChannel(r.channel, mode, lanes.length);
+      for (const li of targetLanes) {
+        const lane = lanes[li];
+        if (!lane) continue;
+        const laneTop = iy + lane.y * d;
+        const laneH = lane.h * d;
+        const yTop = spectroFreqToY(r.highHz, laneTop, laneH, spectro.bands, spectro.nyquist);
+        const yBot = spectroFreqToY(r.lowHz, laneTop, laneH, spectro.bands, spectro.nyquist);
+        const h = Math.max(2 * d, yBot - yTop);
+        ctx.fillRect(a, yTop, b - a, h);
+        ctx.strokeRect(a + 0.5 * d, yTop + 0.5 * d, Math.max(0, b - a - d), Math.max(0, h - d));
+      }
+    }
+    ctx.restore();
+  }
+
+  // 2) ライブ 2D 帯域選択矩形＋周波数・時刻バッジ（対象チャンネルの全影響段へ描画）
+  const sel = o.bandSelection;
+  if (!sel || sel.endFrame <= sel.startFrame || sel.highHz <= sel.lowHz) return;
+  const a = clampX(xOf(sel.startFrame));
+  const b = clampX(xOf(sel.endFrame));
+  if (b <= a) return;
+  const selLanes = lanesForBandChannel(sel.channel, mode, lanes.length);
+  const drawLanes =
+    selLanes.length > 0 ? selLanes : [Math.min(sel.lane, Math.max(0, lanes.length - 1))];
+
+  ctx.save();
+  let badgeLaneTop = iy;
+  let badgeYTop = iy;
+  let badgePlaced = false;
+  for (const li of drawLanes) {
+    const lane = lanes[li];
+    if (!lane) continue;
+    const laneTop = iy + lane.y * d;
+    const laneH = lane.h * d;
+    const yTop = spectroFreqToY(sel.highHz, laneTop, laneH, spectro.bands, spectro.nyquist);
+    const yBot = spectroFreqToY(sel.lowHz, laneTop, laneH, spectro.bands, spectro.nyquist);
+    const h = Math.max(2 * d, yBot - yTop);
+    ctx.fillStyle = c.bandSelectionFill;
+    ctx.fillRect(a, yTop, b - a, h);
+    ctx.strokeStyle = c.accent;
+    ctx.lineWidth = Math.max(1.5, 1.5 * d);
+    ctx.strokeRect(a, yTop, b - a, h);
+    if (!badgePlaced) {
+      badgeLaneTop = laneTop;
+      badgeYTop = yTop;
+      badgePlaced = true;
+    }
+  }
+  if (!badgePlaced) {
+    ctx.restore();
+    return;
+  }
+
+  const baseLabel = bandRegionBadge(sel, s.rate);
+  const showAllCh = sel.allChannelsFallback || (lanes.length > 2 && sel.channel === 'all');
+  const label = showAllCh
+    ? `${baseLabel} · ${ja.editor.audio.bandEdit.allChannelsIndicator}`
+    : baseLabel;
+  ctx.font = scaledFont(s.metrics.font, d);
+  const padX = 6 * d;
+  const badgeH = 18 * d;
+  const textW = ctx.measureText(label).width;
+  const badgeW = textW + padX * 2;
+  const bx = Math.max(ix + 4 * d, Math.min(ix + iw - badgeW - 4 * d, a));
+  const by =
+    badgeYTop - badgeH - 4 * d >= badgeLaneTop ? badgeYTop - badgeH - 4 * d : badgeYTop + 4 * d;
+  ctx.fillStyle = c.bandBadgeBg;
+  ctx.fillRect(bx, by, badgeW, badgeH);
+  ctx.fillStyle = c.bandBadgeText;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, bx + padX, by + badgeH / 2);
+  ctx.restore();
 }
 
 /** スペクトログラムの段の左の周波数と、右上の段の名前（メディアの上の文字）。 */

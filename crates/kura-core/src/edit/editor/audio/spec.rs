@@ -591,7 +591,7 @@ pub(crate) struct Port {
     pub(crate) node: Option<NodeId>,
     pub(crate) side: SpecSide,
     /// 見積もりのポート（ノードのとき）。
-    port_ref: Option<PortRef>,
+    pub(super) port_ref: Option<PortRef>,
     /// ポートの鍵（指紋の頭 16 バイト）。
     pub(crate) key: [u8; 16],
     pub(crate) rate: u32,

@@ -72,6 +72,10 @@ export function resolveWaveColors(host: HTMLElement): WaveColors {
     grFill: read('--gr-fill', d.grFill),
     grTick: read('--stroke-3', d.grTick),
     markerRing: read('--bg-media', d.markerRing),
+    bandSelectionFill: read('--accent-soft', d.bandSelectionFill),
+    bandRegionFill: read('--accent-tint', d.bandRegionFill),
+    bandBadgeBg: read('--scrim', d.bandBadgeBg),
+    bandBadgeText: read('--text-on-media', d.bandBadgeText),
   };
   probe.remove();
   return colors;

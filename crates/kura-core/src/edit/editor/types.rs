@@ -217,6 +217,11 @@ pub enum Step {
         node: Option<NodeId>,
         mode: audio::handles::HandleMode,
     },
+    /// EQ マッチの結果を既存 `audio.eq` ノードへ 1 Undo 手で適用する（無効化されていた場合は同時に有効化する。M34a）。
+    ApplyEqMatch {
+        node: NodeId,
+        bands: Json,
+    },
     /// レベル・ホワイトバランスの［自動］（M19 段 5。docs/editing.md §19.3）：対象ノードの入力 0 を等倍で解析して
     /// 求めた引数を通常の `Edit::SetParams`（取り消し 1 手）で書き込む。1 枚の画像のときだけ通る。
     AutoAdjust {

@@ -475,6 +475,18 @@ fn audio_region_declarations_match() {
             }
             continue;
         }
+        // スペクトログラム帯域編集（M34a）：非恒等時はホップ H = N/4 に揃えた Window（前後 3H）
+        if op.id() == "audio.band_edit" {
+            if reach != Reach::SameTime {
+                assert!(
+                    matches!(reach, Reach::Window { before, after, align, .. }
+                        if before == after && before == 3 * align),
+                    "{name}：{reach:?}"
+                );
+                assert_eq!(op.reach(p.as_ref(), &[input.shape()]).unwrap(), reach);
+            }
+            continue;
+        }
         // 状態を運ぶ操作（M17 段 1・M18 段 1）：変わった範囲は Prefix、核の読みは表の格子に揃えた Aligned（何も変えない引数は
         // SameTime）
         if (op.id() == kura_engine::testing::stateful::OP_ID
@@ -513,6 +525,7 @@ fn audio_region_declarations_match() {
     assert_eq!(
         seen.into_iter().collect::<Vec<_>>(),
         [
+            "audio.band_edit",
             "audio.compress",
             "audio.eq",
             "audio.fade",

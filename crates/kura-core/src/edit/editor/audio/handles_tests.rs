@@ -404,7 +404,7 @@ fn open_with_nodes(
     let marks = shown_audio(&out.view)
         .nodes
         .iter()
-        .map(|n| n.marks)
+        .map(|n| n.marks.clone())
         .collect();
     (s, marks)
 }

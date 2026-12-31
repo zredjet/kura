@@ -29,6 +29,9 @@ import {
   type EditDraftDto,
   type EditEqCurveDto,
   type EditEqFirDto,
+  type EditEqMatchReferenceDto,
+  type EditEqMatchRequestDto,
+  type EditEqMatchResultDto,
   type EditFixedRectDto,
   type EditFormatsDto,
   type EditFrameDto,
@@ -150,6 +153,9 @@ export type {
   EditAudioAutoTrimSilenceRequestDto,
   EditEqCurveDto,
   EditEqFirDto,
+  EditEqMatchReferenceDto,
+  EditEqMatchRequestDto,
+  EditEqMatchResultDto,
   EditFixedRectDto,
   EditAudioLengthDto,
   EditAudioMarksDto,
@@ -538,6 +544,22 @@ export function eqCurve(
   points: number,
 ): Promise<EditEqCurveDto> {
   return unwrap(commands.editEqCurve({ params, rate, channels, points }));
+}
+
+/**
+ * EQ マッチ（M34a）：現在の音声（または指定 `audio.eq` ノードの入力）とリファレンス音声から、
+ * 1/3 オクターブ平滑化差分と `audio.eq` v2 に適用可能なバンド列・プレビュー曲線を計算する。
+ */
+export function computeEqMatch(
+  session: string,
+  request: EditEqMatchRequestDto,
+): Promise<EditEqMatchResultDto> {
+  return unwrap(commands.editEqMatchCompute(session, request));
+}
+
+/** 進行中の EQ マッチ計算を即時中止する（ダイアログ閉鎖・アンマウント時。M34a）。 */
+export function cancelEqMatch(session: string): Promise<boolean> {
+  return unwrap(commands.editEqMatchCancel(session));
 }
 
 /**

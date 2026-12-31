@@ -586,6 +586,7 @@ describe('足す操作', () => {
       [
         'audioSignal',
         [
+          'audio.band_edit',
           'audio.compress',
           'audio.eq',
           'audio.gain',

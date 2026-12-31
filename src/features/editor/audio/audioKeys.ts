@@ -5,7 +5,8 @@
  * |---|---|
  * | Space | 再生・止める（選択があれば選択だけ） |
  * | L | ループを試聴（もう一度で止める） |
- * | B | 聞き比べの元・編集後 |
+ * | B | 聞き比べの元・編集後（すべての面） |
+ * | E | スペクトログラム面で帯域選択（消しゴム）を切り替え |
  * | I・O | 今の道具の始め・終わりを再生位置（鳴っていなければカーソル）に |
  * | ← → | カーソルを 1 秒（⇧で 10 秒） |
  * | Home・End | カーソルを先頭・末尾へ |
@@ -28,6 +29,7 @@ import {
   audioFit,
   audioZoom,
   cancelTrim,
+  clearBandSelection,
   clearSelection,
   cursorToEdge,
   nudgeCursor,
@@ -37,6 +39,7 @@ import {
   toggleAB,
   toggleLoopAudition,
   togglePlay,
+  toggleSpectroTool,
   useAudioStore,
 } from './audioStore';
 import { cancelAudioDrag, confirmTrim, selectAudioTool, setInOut } from './audioTools';
@@ -113,6 +116,12 @@ function down(e: KeyboardEvent, key: string): boolean | null {
     case 'b':
       toggleAB();
       return true;
+    case 'e':
+      if (s.face === 'spectrogram' && !e.shiftKey) {
+        toggleSpectroTool();
+        return true;
+      }
+      return null;
     case 'i':
       setInOut('in');
       return true;
@@ -149,6 +158,7 @@ function escape(): boolean {
     cancelTrim();
     return true;
   }
+  if (clearBandSelection()) return true;
   return clearSelection();
 }
 

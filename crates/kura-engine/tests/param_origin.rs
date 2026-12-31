@@ -38,7 +38,8 @@ fn expected_origin(op: &str, spec: &ParamSpec) -> Option<Origin> {
         | ParamKind::FixedPath
         | ParamKind::MaskStrokes
         | ParamKind::LiquifyStrokes
-        | ParamKind::PreviewPad => Some(Origin::Source),
+        | ParamKind::PreviewPad
+        | ParamKind::BandRegions => Some(Origin::Source),
         ParamKind::Int { .. } if spec.unit == Unit::Samples => Some(Origin::Source),
         ParamKind::Point if FREE_POINTS.contains(&(op, spec.key)) => Some(Origin::Free),
         ParamKind::Point => Some(Origin::Source),

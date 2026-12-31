@@ -22,6 +22,7 @@ pub mod dynamics;
 #[cfg(test)]
 mod dynamics_tests;
 pub mod eq_curve;
+pub mod eq_match;
 pub mod handles;
 #[cfg(test)]
 mod handles_tests;

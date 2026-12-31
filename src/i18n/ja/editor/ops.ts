@@ -123,6 +123,10 @@ export const editorOps = {
       name: 'ホワイトバランス',
       params: { temperature: '色温度', tint: '色かぶり' },
     },
+    'audio.band_edit': {
+      name: '帯域編集',
+      params: { fftSize: 'FFT サイズ', regions: '帯域領域' },
+    },
     'audio.compress': {
       name: 'コンプレッサー',
       params: {

@@ -22,6 +22,7 @@ import {
   useEqPort,
 } from './audioStore';
 import { freqParts } from './spectrumMath';
+import { BandEditRegionsField } from './BandEditRegionsField';
 import { EqBandsField } from './EqBandsField';
 import { DynamicsHeader, dynamicsHeaderAfter } from './DynamicsHeader';
 import { EqPhaseNote } from './EqPhaseNote';
@@ -38,6 +39,7 @@ export { AudioCapsule } from './AudioCapsule';
  */
 const EQ_FIELDS: ParamFieldOverrides = {
   eqBands: EqBandsField,
+  bandRegions: BandEditRegionsField,
   note: EqPhaseNote,
   sidechain: SidechainField,
   header: DynamicsHeader,

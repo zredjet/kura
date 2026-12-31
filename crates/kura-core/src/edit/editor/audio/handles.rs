@@ -15,7 +15,10 @@ use kura_engine::session::{CommitMode, Edit, ParamsView, Snapshot};
 use kura_engine::{Engine, EngineError, Issue, IssueCode, Issues};
 use serde_json::{Value as Json, json};
 
-use super::timeline::{backward, backward_end, forward, forward_end, forward_line, rate_frames};
+use super::timeline::{
+    SourcePiece, backward, backward_end, forward, forward_end, forward_line, rate_frames,
+    source_map,
+};
 
 /// ハンドル（どれも表示している出力のフレーム）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,7 +54,7 @@ pub enum HandleMode {
 }
 
 /// ノードの印（出力のフレーム）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Marks {
     Trim {
         start: u64,
@@ -68,6 +71,10 @@ pub enum Marks {
     Loop {
         start: u64,
         end: u64,
+    },
+    /// 帯域編集ノードの入力座標を出力フレームへ写す区分列（下流の `audio.trim` / `audio.resample` を反映）。
+    BandEdit {
+        map: Vec<SourcePiece>,
     },
 }
 
@@ -315,6 +322,7 @@ pub fn node_views(chain: &[TimeLink], head: &Snapshot) -> Vec<AudioNodeView> {
                         end: forward_end(down, e)?,
                     })
                 }),
+                "audio.band_edit" => source_map(down, &l.input).map(|map| Marks::BandEdit { map }),
                 _ => None,
             };
             Some(AudioNodeView {

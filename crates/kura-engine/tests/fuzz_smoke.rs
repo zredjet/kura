@@ -507,6 +507,7 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
     let [m24_transform_warp_doc, m24_liquify_sel_doc] = m24_seed_docs();
     let [m25_text_fx_doc, m25_shape_fx_doc] = m25_seed_docs();
     let m33a_tone_dehaze_doc = m33a_seed_doc();
+    let m34a_band_edit_doc = m34a_seed_doc();
     vec![
         (
             "png",
@@ -681,6 +682,7 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 m25_text_fx_doc.to_canonical_json().unwrap(),
                 m25_shape_fx_doc.to_canonical_json().unwrap(),
                 m33a_tone_dehaze_doc.to_canonical_json().unwrap(),
+                m34a_band_edit_doc.to_canonical_json().unwrap(),
             ],
         ),
         // M12 の段 2：文書の部品（DB から読み直す外の本文。cargo-fuzz の対象も doc_parts）。文書の JSON と、部品の組
@@ -710,6 +712,7 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 &m25_text_fx_doc,
                 &m25_shape_fx_doc,
                 &m33a_tone_dehaze_doc,
+                &m34a_band_edit_doc,
             ]),
         ),
         // 波形の段のバイナリ（kura-peaks。解析 audio.peaks の正規の形。cargo-fuzz の対象は decode_peaks）
@@ -1145,6 +1148,15 @@ fn recipe_seeds() -> Vec<Vec<u8>> {
         Vec::new(),
     )
     .unwrap();
+    // M34a：スペクトログラム帯域編集レシピ
+    let m34a_recipe = Recipe::new(
+        "帯域編集".into(),
+        "audio.band_edit".into(),
+        RecipeKind::Each,
+        m34a_seed_doc(),
+        Vec::new(),
+    )
+    .unwrap();
     let mut seeds: Vec<Vec<u8>> = [
         sheet,
         padded,
@@ -1166,6 +1178,7 @@ fn recipe_seeds() -> Vec<Vec<u8>> {
         m24_transform_recipe,
         m25_shape_fx_recipe,
         m33a_recipe,
+        m34a_recipe,
     ]
     .iter()
     .map(|r| r.to_file().unwrap())
@@ -5185,5 +5198,70 @@ fn m33a_seeds_pass_their_targets() {
     }
     for s in get("doc_parts") {
         fuzz_doc_parts(&s).unwrap();
+    }
+}
+
+/// M34a の文書・レシピ種（スペクトログラム帯域編集）。
+fn m34a_seed_doc() -> Graph {
+    let mut g = Graph::new_single();
+    g.push_linear(
+        "audio.band_edit",
+        1,
+        json!({
+            "fftSize": 2048,
+            "regions": [
+                {
+                    "startFrame": 500,
+                    "endFrame": 6000,
+                    "lowHz": 800.0,
+                    "highHz": 2400.0,
+                    "gainDb": -48.0,
+                    "featherMs": 10.0,
+                    "featherOct": 0.15,
+                    "channel": "all"
+                },
+                {
+                    "startFrame": 2000,
+                    "endFrame": 8000,
+                    "lowHz": 3000.0,
+                    "highHz": 6000.0,
+                    "gainDb": -12.0,
+                    "featherMs": 5.0,
+                    "featherOct": 0.1,
+                    "channel": "side"
+                }
+            ]
+        }),
+        0,
+    )
+    .unwrap();
+    g
+}
+
+/// `document`・`doc_parts`・`recipe` の M34a（`audio.band_edit`）種がそれぞれの対象の確かめを通る。
+#[test]
+fn m34a_seeds_pass_their_targets() {
+    let all = targets();
+    let get = |name: &str| {
+        all.iter()
+            .find(|(t, _)| *t == name)
+            .map(|(_, s)| s.clone())
+            .unwrap()
+    };
+    let m34a_docs: Vec<Vec<u8>> = get("document")
+        .into_iter()
+        .filter(|s| String::from_utf8_lossy(s).contains("\"audio.band_edit\""))
+        .collect();
+    assert_eq!(m34a_docs.len(), 1);
+    for s in &m34a_docs {
+        fuzz_document(s).unwrap();
+    }
+    let m34a_recipes: Vec<Vec<u8>> = recipe_seeds()
+        .into_iter()
+        .filter(|s| String::from_utf8_lossy(s).contains("\"audio.band_edit\""))
+        .collect();
+    assert_eq!(m34a_recipes.len(), 1);
+    for s in &m34a_recipes {
+        fuzz_recipe(s).unwrap();
     }
 }

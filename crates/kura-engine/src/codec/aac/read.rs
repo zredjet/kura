@@ -355,6 +355,20 @@ impl Decoder for AacCodec {
         self.shape_file_monitored(path, format, opts, limits, &NoMonitor)
     }
 
+    fn shape_stream_monitored(
+        &self,
+        src: &mut (dyn ReadSeek + Send),
+        _format: &str,
+        _opts: &DecodeOptions,
+        limits: &Limits,
+        mon: &dyn Monitor,
+    ) -> Result<Shape, EngineError> {
+        let p = self
+            .probe(&mut Media::Reader(src), limits, mon)
+            .map_err(|e| own(e, self.id()))?;
+        Ok(shape_of(&p))
+    }
+
     fn shape_file_monitored(
         &self,
         path: &Path,

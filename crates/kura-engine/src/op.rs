@@ -122,6 +122,8 @@ pub enum ParamKind {
     LayerEffectSpec,
     /// プレビュー縮小段パディング整合用の 4 辺配列（`[left, top, right, bottom]` または `null`。M25 段 3。`layer.effects`）。
     PreviewPad,
+    /// スペクトログラム帯域編集の領域列（`[{startFrame, endFrame, lowHz, highHz, gainDb, featherMs, featherOct, channel}]`。最大 64 個。M34a。`ops::audio::band_edit`）。
+    BandRegions,
 }
 
 /// 引数の単位。
@@ -290,6 +292,12 @@ impl ParamSchema {
         let mut issues = Issues::none();
         for spec in &self.params {
             let Some(v) = raw.get(spec.key) else { continue };
+            if matches!(spec.kind, ParamKind::BandRegions) {
+                issues.extend(crate::ops::audio::band_edit::check_regions_json(
+                    spec.key, v,
+                ));
+                continue;
+            }
             let bad = match &spec.kind {
                 ParamKind::Int { min, max, step } => v.as_i64().is_some_and(|n| {
                     n < *min || n > *max || (*step > 1 && (n - *min) % *step != 0)
@@ -437,6 +445,7 @@ impl ParamSchema {
                 ParamKind::Bool => v.is_boolean(),
                 ParamKind::Enum { .. } | ParamKind::Text { .. } => v.is_string(),
                 ParamKind::EqBands { .. }
+                | ParamKind::BandRegions
                 | ParamKind::IntList { .. }
                 | ParamKind::FontVariations => v.is_array(),
                 ParamKind::CompressionRatio { .. } => v.is_number() || v.is_string(),

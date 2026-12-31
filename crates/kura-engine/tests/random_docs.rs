@@ -147,6 +147,30 @@ fn random_params(r: &mut ChaCha8Rng, schema: &ParamSchema) -> J {
             ParamKind::EqBands { dynamic } => {
                 kura_engine::testing::region::random_eq_bands_for(r, *dynamic)
             }
+            // スペクトログラム帯域編集の領域列（M34a）
+            ParamKind::BandRegions => {
+                let channels = ["all", "left", "right", "mid", "side"];
+                let n = below(r, 4);
+                J::Array(
+                    (0..n)
+                        .map(|_| {
+                            let start = below(r, 1_500);
+                            let low = 50.0 + below(r, 2_000) as f64 + 0.5;
+                            let high = low + 100.0 + below(r, 4_000) as f64 + 0.25;
+                            json!({
+                                "startFrame": start,
+                                "endFrame": start + 100 + below(r, 2_000),
+                                "lowHz": low,
+                                "highHz": high,
+                                "gainDb": -120.0 + below(r, 144) as f64 + 0.5,
+                                "featherMs": below(r, 50) as f64 + 0.5,
+                                "featherOct": (below(r, 100) as f64 + 0.5) / 100.0,
+                                "channel": channels[below(r, channels.len() as u64) as usize],
+                            })
+                        })
+                        .collect(),
+                )
+            }
             // コンプレッサーの比（M18 段 2）：範囲の数と ∞（ときどき範囲の外）。整数にならない値だけ（正規の JSON は 4.0 を
             // 4 と書くので、整数の値は文書の往復で JSON の数の形が変わる。小数の引数と同じ）
             ParamKind::CompressionRatio { min, max, .. } => match below(r, 8) {

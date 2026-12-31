@@ -4,6 +4,7 @@ import { FadeIcon } from '../../../components/icons/FadeIcon';
 import { RepeatIcon } from '../../../components/icons/RepeatIcon';
 import { ScissorsIcon } from '../../../components/icons/ScissorsIcon';
 import { SelectRangeIcon } from '../../../components/icons/SelectRangeIcon';
+import { Select } from '../../../components/Select/Select';
 import { Segmented } from '../../../components/Segmented/Segmented';
 import { Switch } from '../../../components/Switch/Switch';
 import { ja } from '../../../i18n/ja';
@@ -14,13 +15,33 @@ import styles from './Audio.module.css';
 import {
   AUDIO_TOOLS,
   type AudioTool,
+  applyBandSelection,
   autoTrimSilence,
   cancelTrim,
+  clearBandSelection,
+  openEqMatch,
+  setBandEditDraft,
   setSelection,
+  setSpectroTool,
   toggleBypass,
   useAudioStore,
+  useEqMatchBlocked,
   useSpectrumEdit,
 } from './audioStore';
+import {
+  BAND_EDIT_CHANNELS,
+  BAND_EDIT_DEFAULT_FFT,
+  BAND_EDIT_FEATHER_MS_MAX,
+  BAND_EDIT_FEATHER_MS_MIN,
+  BAND_EDIT_FEATHER_OCT_MAX,
+  BAND_EDIT_FEATHER_OCT_MIN,
+  BAND_EDIT_GAIN_MAX,
+  BAND_EDIT_GAIN_MIN,
+  type BandEditChannel,
+  bandRegionBadge,
+  resolveBandChannelForChannels,
+} from './bandEditMath';
+import { EqMatchDialog } from './EqMatchDialog';
 import {
   clearLoop,
   confirmTrim,
@@ -335,6 +356,7 @@ function SpectrumFields() {
       ? audition.phase.progress
       : null;
   const ts = ja.editor.audio.spectrum;
+  const eqMatchBlocked = useEqMatchBlocked();
   return (
     <div className={styles.specFields}>
       <span id={SPECTRUM_READING_ID} className={styles.specReading}>
@@ -349,6 +371,17 @@ function SpectrumFields() {
           onClick={toggleBypass}
         >
           {ts.bypass}
+        </button>
+      )}
+      {!sidechain && (
+        <button
+          type="button"
+          className={editorStyles.pill}
+          data-eq-match-open=""
+          disabled={eqMatchBlocked}
+          onClick={() => openEqMatch(node)}
+        >
+          {t.eqMatch.button}
         </button>
       )}
       {node !== null && (
@@ -375,30 +408,211 @@ function BandReading({ node }: { node: number }) {
 /** 選んだバンドの読みの要素の ID（面の `aria-describedby`）。 */
 export const SPECTRUM_READING_ID = 'kura-spectrum-reading';
 
+/** スペクトログラム面の帯域選択（消しゴム）ツールの欄（M34a）。 */
+function SpectrogramBandFields({ rate }: { rate: number }) {
+  const sel = useAudioStore((s) => s.bandSelection);
+  const draft = useAudioStore((s) => s.bandEditDraft);
+  const outChannels = useAudioStore((s) => s.view?.channels ?? s.source?.channels ?? 2);
+  const editBusy = useAudioEditBusy();
+  const tb = t.bandEdit;
+  const hasSel = sel !== null && sel.endFrame > sel.startFrame && sel.highHz > sel.lowHz;
+  const isMono = outChannels <= 1;
+  const effectiveChannel = resolveBandChannelForChannels(draft.channel, outChannels);
+  const showAllChIndicator =
+    (sel?.allChannelsFallback ?? false) || (outChannels > 2 && effectiveChannel === 'all');
+  const shortDuration =
+    hasSel && rate > 0 && sel.endFrame - sel.startFrame < BAND_EDIT_DEFAULT_FFT / 4;
+  const hintParts: string[] = [];
+  if (hasSel) {
+    hintParts.push(bandRegionBadge(sel, rate));
+    if (showAllChIndicator) hintParts.push(tb.allChannelsIndicator);
+    if (sel.clampedToMaxHz) hintParts.push(tb.clampedFreqHint);
+    if (shortDuration) hintParts.push(tb.shortDurationHint);
+  } else {
+    hintParts.push(tb.hint);
+    if (showAllChIndicator) hintParts.push(tb.allChannelsIndicator);
+  }
+  return (
+    <div className={styles.bandBar}>
+      <div className={styles.bandPresets} role="group" aria-label={tb.gain}>
+        {(
+          [
+            [-120, tb.presetErase],
+            [-24, tb.presetCut24],
+            [-12, tb.presetCut12],
+          ] as const
+        ).map(([db, label]) => (
+          <button
+            key={db}
+            type="button"
+            className={editorStyles.pill}
+            aria-pressed={Math.abs(draft.gainDb - db) < 0.05}
+            disabled={editBusy}
+            onClick={() => setBandEditDraft({ gainDb: db })}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <label className={styles.bandField}>
+        <span>{tb.gain}</span>
+        <input
+          type="range"
+          min={BAND_EDIT_GAIN_MIN}
+          max={BAND_EDIT_GAIN_MAX}
+          step={1}
+          value={draft.gainDb}
+          aria-label={tb.gain}
+          disabled={editBusy}
+          onChange={(e) => setBandEditDraft({ gainDb: Number(e.target.value) })}
+        />
+        <span className={styles.bandVal}>
+          {draft.gainDb > 0 ? `+${draft.gainDb}` : draft.gainDb} dB
+        </span>
+      </label>
+      <label className={styles.bandField}>
+        <span>{tb.featherMs}</span>
+        <input
+          className={styles.bandNumber}
+          type="number"
+          min={BAND_EDIT_FEATHER_MS_MIN}
+          max={BAND_EDIT_FEATHER_MS_MAX}
+          step={1}
+          value={draft.featherMs}
+          aria-label={tb.featherMs}
+          disabled={editBusy}
+          onChange={(e) => {
+            const v = Number(e.target.value);
+            if (Number.isFinite(v)) {
+              setBandEditDraft({
+                featherMs: Math.min(
+                  BAND_EDIT_FEATHER_MS_MAX,
+                  Math.max(BAND_EDIT_FEATHER_MS_MIN, v),
+                ),
+              });
+            }
+          }}
+        />
+        <span>ms</span>
+      </label>
+      <label className={styles.bandField}>
+        <span>{tb.featherOct}</span>
+        <input
+          className={styles.bandNumber}
+          type="number"
+          min={BAND_EDIT_FEATHER_OCT_MIN}
+          max={BAND_EDIT_FEATHER_OCT_MAX}
+          step={0.05}
+          value={draft.featherOct}
+          aria-label={tb.featherOct}
+          disabled={editBusy}
+          onChange={(e) => {
+            const v = Number(e.target.value);
+            if (Number.isFinite(v)) {
+              setBandEditDraft({
+                featherOct: Math.min(
+                  BAND_EDIT_FEATHER_OCT_MAX,
+                  Math.max(BAND_EDIT_FEATHER_OCT_MIN, v),
+                ),
+              });
+            }
+          }}
+        />
+        <span>oct</span>
+      </label>
+      <Select
+        value={effectiveChannel}
+        aria-label={tb.channel}
+        disabled={editBusy}
+        options={BAND_EDIT_CHANNELS.map((c) => ({
+          value: c,
+          label: tb.channels[c],
+          disabled: isMono && c !== 'all',
+        }))}
+        onChange={(v) =>
+          setBandEditDraft({ channel: v as BandEditChannel }, { manualChannel: true })
+        }
+      />
+      <button
+        type="button"
+        className={`${editorStyles.pill} ${editorStyles.pillPrimary}`}
+        data-band-apply=""
+        disabled={!hasSel || editBusy}
+        onClick={() => applyBandSelection()}
+      >
+        {tb.apply}
+      </button>
+      {hasSel && (
+        <button
+          type="button"
+          className={editorStyles.pill}
+          disabled={editBusy}
+          onClick={() => clearBandSelection()}
+        >
+          {tb.clear}
+        </button>
+      )}
+      <span className={styles.toolHint}>{hintParts.join(' · ')}</span>
+    </div>
+  );
+}
+
+/** スペクトログラム面の道具トグル（時間選択 / 帯域選択（消しゴム）、ショートカット E）。 */
+function SpectrogramToolToggle() {
+  const spectroTool = useAudioStore((s) => s.spectroTool);
+  const editBusy = useAudioEditBusy();
+  const tb = t.bandEdit;
+  return (
+    <Segmented
+      label={tb.toolLabel}
+      value={spectroTool}
+      disabled={editBusy}
+      options={[
+        { value: 'select', label: tb.toolTime },
+        {
+          value: 'band',
+          label: tb.toolBand,
+          title: ja.editor.withKey(tb.toolBand, tb.toolBandKey),
+        },
+      ]}
+      onChange={(v) => setSpectroTool(v as 'select' | 'band')}
+    />
+  );
+}
+
 export function AudioCapsule() {
   const tool = useAudioStore((s) => s.tool);
   const face = useAudioStore((s) => s.face);
+  const spectroTool = useAudioStore((s) => s.spectroTool);
   const rate = useAudioStore((s) => s.view?.rate ?? 0);
   const frames = useAudioStore((s) => s.view?.frames ?? 0);
   return (
-    <div
-      className={`${editorStyles.capsule} ${styles.capsule}`}
-      data-editor-capsule=""
-      role="toolbar"
-      aria-label={ja.editor.toolSettings}
-    >
-      <div className={styles.capsuleRow}>
-        <Transport />
-        <AudioToolSwitch />
+    <>
+      <div
+        className={`${editorStyles.capsule} ${styles.capsule}`}
+        data-editor-capsule=""
+        role="toolbar"
+        aria-label={ja.editor.toolSettings}
+      >
+        <div className={styles.capsuleRow}>
+          <Transport />
+          {face === 'spectrogram' ? <SpectrogramToolToggle /> : <AudioToolSwitch />}
+        </div>
+        <div className={styles.toolFields}>
+          {face === 'spectrum' && <SpectrumFields />}
+          {face === 'spectrogram' && spectroTool === 'band' && (
+            <SpectrogramBandFields rate={rate} />
+          )}
+          {((face === 'wave' && tool === 'select') ||
+            (face === 'spectrogram' && spectroTool === 'select')) && (
+            <SelectFields rate={rate} frames={frames} />
+          )}
+          {face === 'wave' && tool === 'trim' && <TrimFields rate={rate} />}
+          {face === 'wave' && tool === 'fade' && <FadeFields rate={rate} frames={frames} />}
+          {face === 'wave' && tool === 'loop' && <LoopFields rate={rate} frames={frames} />}
+        </div>
       </div>
-      <div className={styles.toolFields}>
-        {face === 'spectrum' && <SpectrumFields />}
-        {/* スペクトログラムの面は選択の欄だけ（道具は「選択」。M17 段 8） */}
-        {face !== 'spectrum' && tool === 'select' && <SelectFields rate={rate} frames={frames} />}
-        {face === 'wave' && tool === 'trim' && <TrimFields rate={rate} />}
-        {face === 'wave' && tool === 'fade' && <FadeFields rate={rate} frames={frames} />}
-        {face === 'wave' && tool === 'loop' && <LoopFields rate={rate} frames={frames} />}
-      </div>
-    </div>
+      <EqMatchDialog />
+    </>
   );
 }

@@ -103,6 +103,12 @@ pub enum EditStepDto {
         node: Option<u32>,
         mode: EditHandleModeDto,
     },
+    /// EQ マッチの結果を既存 `audio.eq` ノードへ 1 Undo 手で適用する（無効化されていた場合は同時に有効化。M34a）。
+    ApplyEqMatch {
+        node: u32,
+        #[specta(type = JsonValue)]
+        bands: serde_json::Value,
+    },
     /// レベル・ホワイトバランスの［自動］（M19 段 5）：対象ノードの入力 0 を等倍で解析して通常の `SetParams` として書く。
     AutoAdjust {
         node: u32,
@@ -573,6 +579,10 @@ impl TryFrom<EditStepDto> for Step {
                 handle: handle.into(),
                 node: node.map(NodeId),
                 mode: mode.into(),
+            },
+            EditStepDto::ApplyEqMatch { node, bands } => Self::ApplyEqMatch {
+                node: NodeId(node),
+                bands,
             },
             EditStepDto::AutoAdjust { node } => Self::AutoAdjust { node: NodeId(node) },
             EditStepDto::WhiteBalancePick {

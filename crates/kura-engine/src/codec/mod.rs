@@ -400,6 +400,18 @@ pub trait Decoder: Send + Sync {
     ) -> Result<Shape, EngineError> {
         self.shape(src, format, opts, limits)
     }
+    /// 流して読む読み口（`ReadSeek + Send`）からファイル全体を読み込まずに形を返す（既定は [`Decoder::shape_monitored`]）。
+    /// `shape` が全体を読み込むデコーダ（FLAC・Ogg Vorbis・ALAC・AAC）が `Media::Reader` で上書きする。
+    fn shape_stream_monitored(
+        &self,
+        src: &mut (dyn ReadSeek + Send),
+        format: &str,
+        opts: &DecodeOptions,
+        limits: &Limits,
+        mon: &dyn Monitor,
+    ) -> Result<Shape, EngineError> {
+        self.shape_monitored(src, format, opts, limits, mon)
+    }
     /// [`Decoder::shape_monitored`] のパスで読む口。既定は [`Decoder::shape_file`]。
     fn shape_file_monitored(
         &self,
@@ -1391,6 +1403,55 @@ impl CodecSet {
         Err(last)
     }
 
+    /// 開いた読み口（検証済みファイルハンドル等）の形を段の順に読む（[`CodecSet::shape_path_staged`] の読み口版。
+    /// パスを再解決せず、呼び手が開いた `src` を先頭へ巻き戻しながら各段で調べることで TOCTOU を防ぐ）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn shape_reader_staged(
+        &self,
+        src: &mut (dyn ReadSeek + Send),
+        len: u64,
+        format: &str,
+        opts: &DecodeOptions,
+        limits: &Limits,
+        mon: &dyn Monitor,
+        after: Option<&str>,
+        prepare: &mut dyn FnMut(&PickedStage) -> Result<(), EngineError>,
+    ) -> Result<(Shape, PickedStage), EngineError> {
+        let decoders = self.decoders_for(format);
+        let start = match after {
+            None => 0,
+            Some(id) => decoders
+                .iter()
+                .position(|d| d.id() == id)
+                .map_or(decoders.len(), |i| i + 1),
+        };
+        let mut last = EngineError::Unsupported(format!("{format} を読めません"));
+        for d in decoders.into_iter().skip(start) {
+            src.rewind()?;
+            let held = contain(d.id(), Stage::Decode, || {
+                d.held_bytes(&mut *src, format, limits)
+            })?;
+            let stage = PickedStage {
+                id: d.id(),
+                held,
+                shape_bytes: d.shape_work_bytes(format, len).saturating_add(held.open),
+            };
+            prepare(&stage)?;
+            src.rewind()?;
+            match contain(d.id(), Stage::Decode, || {
+                d.shape_stream_monitored(&mut *src, format, opts, limits, mon)
+            }) {
+                Ok(shape) => {
+                    limits.check(&shape).map_err(EngineError::Limit)?;
+                    return Ok((shape, stage));
+                }
+                Err(e @ EngineError::Unsupported(_)) => last = e,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last)
+    }
+
     /// 段 `stage`（[`CodecSet::shape_path_staged`] が返したもの）で、形 `shape`・長さ `len` バイトのファイルを流して読む間の
     /// デコーダの作業領域（その段の [`Decoder::stream_work_bytes`] ＋ 頭で数えた保持の量。窓の作業列・ダイジェストの分は
     /// 呼び手が足す）。その段のデコーダがなければ、段の最大に保持の量を足したもの。
@@ -1904,7 +1965,7 @@ impl StreamInput<'_> {
         match self {
             StreamInput::Reader(src) => {
                 src.rewind()?;
-                d.shape_monitored(&mut **src, format, opts, limits, mon)
+                d.shape_stream_monitored(&mut **src, format, opts, limits, mon)
             }
             StreamInput::Path(path) => d.shape_file_monitored(path, format, opts, limits, mon),
         }

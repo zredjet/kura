@@ -68,6 +68,7 @@ const NO_RESET_OPS: ReadonlySet<string> = new Set([
   'paint.actions',
   'audio.trim',
   'audio.set_loop',
+  'audio.band_edit',
 ]);
 
 /** ドラッグ並べ替えを開始する縦移動しきい値（px）。 */
@@ -127,6 +128,7 @@ export interface ParamTime {
  */
 export interface ParamFieldOverrides {
   eqBands?: ComponentType<{ node: number }>;
+  bandRegions?: ComponentType<{ node: number }>;
   sidechain?: ComponentType<{ node: number }>;
   hidden?(op: string, key: string): boolean;
   note?: ComponentType<{ node: number; op: string; param: string }>;
@@ -191,6 +193,7 @@ export function OpParamBody({
     for (const spec of basic) shownKeys.add(spec.key);
     for (const spec of advanced) shownKeys.add(spec.key);
     const EqBands = fields?.eqBands;
+    const BandRegions = fields?.bandRegions;
     const Sidechain = fields?.sidechain;
     const Note = fields?.note;
     const Header = fields?.header;
@@ -199,6 +202,8 @@ export function OpParamBody({
     const bare = (spec: (typeof basic)[number]) =>
       spec.kind.type === 'eqBands' && node.op === 'audio.eq' && EqBands ? (
         <EqBands key={`${node.id}:${spec.key}`} node={node.id} />
+      ) : spec.kind.type === 'bandRegions' && node.op === 'audio.band_edit' && BandRegions ? (
+        <BandRegions key={`${node.id}:${spec.key}`} node={node.id} />
       ) : spec.key === 'sidechain' && node.op === 'audio.compress' && Sidechain ? (
         <Sidechain key={`${node.id}:${spec.key}`} node={node.id} />
       ) : (

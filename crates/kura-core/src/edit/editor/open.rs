@@ -332,6 +332,8 @@ fn open_inner(
         layer_thumb_latest: Latest::new(),
         psd_export_cancel: Mutex::new(None),
         ml_cancel: Mutex::new(super::ml::MlCancelSlot::default()),
+        eq_match_cancel: Mutex::new(None),
+        eq_match_cache: Mutex::new(super::audio::eq_match::EqMatchProfileCache::default()),
         cancel: Arc::new(CancelFlag::default()),
         state: Mutex::new(None),
         opened: AtomicBool::new(false),
