@@ -1712,6 +1712,7 @@ fn region_declarations_match_the_implementation() {
             "adjust.invert",
             "adjust.levels",
             "adjust.local_tone",
+            "adjust.lut_3d",
             "adjust.posterize",
             "adjust.threshold",
             "adjust.tone",

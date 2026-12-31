@@ -30,7 +30,7 @@ use crate::render::preview::Preview;
 use crate::render::region::{Area, FrameTiles, Reach, base_image, pick_of, splice_value};
 use crate::shape::{Shape, ValueKind};
 use crate::testgen::{InputGen, LutPreset};
-use crate::value::{Image, Lut3d, PixelFormat, Value};
+use crate::value::{Frame, Frames, Image, Lut3d, PixelFormat, Value};
 
 /// 3D LUT が想定する色空間。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -102,7 +102,7 @@ impl OpParams for Lut3dParams {
 }
 
 const INPUTS: &[PortSpec] = &[
-    PortSpec::required("image", &[ValueKind::Image]),
+    PortSpec::required("image", &[ValueKind::Image, ValueKind::Frames]),
     PortSpec::required("lut", &[ValueKind::Lut]),
 ];
 
@@ -220,17 +220,47 @@ pub fn eval_tetrahedral(lut: &Lut3d, rgb: [f64; 3]) -> [f64; 3] {
 }
 
 fn source_color_space(cx: &ApplyCx<'_>, meta: &crate::value::ImageMeta) -> ColorSpace {
-    if let Some(ws) = cx.working_color_space {
-        return ColorSpace::from(ws);
+    if let Some(raw_icc) = meta.icc.as_deref() {
+        match icc::classify(raw_icc) {
+            icc::IccKind::DisplayP3 => return ColorSpace::DisplayP3,
+            icc::IccKind::Srgb => return ColorSpace::Srgb,
+            icc::IccKind::GraySrgb | icc::IccKind::Other => {}
+        }
     }
-    if meta
-        .icc
-        .as_deref()
-        .is_some_and(|icc| icc::is_display_p3(icc))
-    {
-        return ColorSpace::DisplayP3;
+    cx.working_color_space
+        .map(ColorSpace::from)
+        .unwrap_or(ColorSpace::Srgb)
+}
+
+/// 符号を保持し `1.0` 超もクリップしない拡張 sRGB OETF（広色域・拡張ドメイン LUT 用）。
+#[inline]
+fn extended_linear_to_srgb(v: f64) -> f64 {
+    if v == 0.0 {
+        return 0.0;
     }
-    ColorSpace::Srgb
+    let abs = v.abs();
+    let enc = if abs <= 0.003_130_8 {
+        abs * 12.92
+    } else {
+        1.055 * crate::math::pow(abs, 1.0 / 2.4) - 0.055
+    };
+    if v < 0.0 { -enc } else { enc }
+}
+
+/// 符号を保持し `1.0` 超もクリップしない拡張 sRGB EOTF（広色域・拡張ドメイン LUT 復路用）。
+#[inline]
+fn extended_srgb_to_linear(v: f64) -> f64 {
+    if v == 0.0 {
+        return 0.0;
+    }
+    let abs = v.abs();
+    let lin = srgb_to_linear(abs);
+    if v < 0.0 { -lin } else { lin }
+}
+
+#[inline]
+fn is_gray_icc(raw: &[u8]) -> bool {
+    raw.get(16..20) == Some(b"GRAY")
 }
 
 fn run(
@@ -248,10 +278,21 @@ fn run(
             Some((tiles, base)) => splice_value(inputs[0], tiles, base),
         };
     }
-    let Value::Image(img) = inputs[0] else {
-        return Err(EngineError::Internal(
-            "adjust.lut_3d の入力 0 が画像ではありません".into(),
-        ));
+    let (in_meta, in_fmt) = match inputs[0] {
+        Value::Image(img) => (&img.meta, img.px.format()),
+        Value::Frames(fr) => {
+            let fmt = fr
+                .frames()
+                .first()
+                .map(|f| f.px.format())
+                .unwrap_or(PixelFormat::Rgba8);
+            (&fr.meta, fmt)
+        }
+        _ => {
+            return Err(EngineError::Internal(
+                "adjust.lut_3d の入力 0 が画像またはフレーム列ではありません".into(),
+            ));
+        }
     };
     let Value::Lut(lut) = inputs[1] else {
         return Err(EngineError::Internal(
@@ -259,12 +300,11 @@ fn run(
         ));
     };
 
-    if p.color_space == LutColorSpace::Working {
-        warn_assumed_linear(cx, &img.meta, None);
-    }
+    // 全 LutColorSpace で未管理 ICC（Adobe RGB・ProPhoto・破損等）の sRGB 伝達関数みなした警告を出す
+    warn_assumed_linear(cx, in_meta, None);
 
+    let src_cs = source_color_space(cx, in_meta);
     let mats = p.color_space.as_color_space().and_then(|lut_cs| {
-        let src_cs = source_color_space(cx, &img.meta);
         if src_cs == lut_cs {
             None
         } else {
@@ -275,74 +315,112 @@ fn run(
         }
     });
 
-    let src = &img.px;
-    let out_fmt = lut::widened(src.format());
-    let six = is_16(src.format());
-    let max_val = if six { 65_535.0 } else { 255.0 };
     let t = clamp01(p.intensity / 100.0);
     let inv_t = 1.0 - t;
     let lut_ref = lut.as_ref();
 
-    let eval_px = |c: [usize; 3]| -> [u16; 3] {
-        let orig = [
-            f64::from(c[0] as u32) / max_val,
-            f64::from(c[1] as u32) / max_val,
-            f64::from(c[2] as u32) / max_val,
-        ];
-        let mapped = if let Some((to_lut, from_lut)) = mats.as_ref() {
-            let lin_src = [
-                srgb_to_linear(orig[0]),
-                srgb_to_linear(orig[1]),
-                srgb_to_linear(orig[2]),
+    let eval_raster = |src: &crate::value::Raster,
+                       frame_idx: u32,
+                       base_px: Option<&crate::value::Raster>,
+                       cx: &mut ApplyCx<'_>|
+     -> Result<crate::value::Raster, EngineError> {
+        let out_fmt = lut::widened(src.format());
+        let six = is_16(src.format());
+        let max_val = if six { 65_535.0 } else { 255.0 };
+        let eval_px = |c: [usize; 3]| -> [u16; 3] {
+            let orig = [
+                f64::from(c[0] as u32) / max_val,
+                f64::from(c[1] as u32) / max_val,
+                f64::from(c[2] as u32) / max_val,
             ];
-            let lin_lut = mul3(to_lut, lin_src);
-            let enc_lut = [
-                linear_to_srgb(clamp01(lin_lut[0])),
-                linear_to_srgb(clamp01(lin_lut[1])),
-                linear_to_srgb(clamp01(lin_lut[2])),
-            ];
-            let looked = eval_tetrahedral(lut_ref, enc_lut);
-            let lin_out = [
-                srgb_to_linear(clamp01(looked[0])),
-                srgb_to_linear(clamp01(looked[1])),
-                srgb_to_linear(clamp01(looked[2])),
-            ];
-            let lin_back = mul3(from_lut, lin_out);
+            let mapped = if let Some((to_lut, from_lut)) = mats.as_ref() {
+                let lin_src = [
+                    srgb_to_linear(orig[0]),
+                    srgb_to_linear(orig[1]),
+                    srgb_to_linear(orig[2]),
+                ];
+                let lin_lut = mul3(to_lut, lin_src);
+                let enc_lut = [
+                    extended_linear_to_srgb(lin_lut[0]),
+                    extended_linear_to_srgb(lin_lut[1]),
+                    extended_linear_to_srgb(lin_lut[2]),
+                ];
+                let looked = eval_tetrahedral(lut_ref, enc_lut);
+                let lin_out = [
+                    extended_srgb_to_linear(looked[0]),
+                    extended_srgb_to_linear(looked[1]),
+                    extended_srgb_to_linear(looked[2]),
+                ];
+                let lin_back = mul3(from_lut, lin_out);
+                [
+                    linear_to_srgb(clamp01(lin_back[0])),
+                    linear_to_srgb(clamp01(lin_back[1])),
+                    linear_to_srgb(clamp01(lin_back[2])),
+                ]
+            } else {
+                let looked = eval_tetrahedral(lut_ref, orig);
+                [clamp01(looked[0]), clamp01(looked[1]), clamp01(looked[2])]
+            };
             [
-                linear_to_srgb(clamp01(lin_back[0])),
-                linear_to_srgb(clamp01(lin_back[1])),
-                linear_to_srgb(clamp01(lin_back[2])),
+                lut::quantize(six, inv_t * orig[0] + t * mapped[0]) as u16,
+                lut::quantize(six, inv_t * orig[1] + t * mapped[1]) as u16,
+                lut::quantize(six, inv_t * orig[2] + t * mapped[2]) as u16,
             ]
-        } else {
-            let looked = eval_tetrahedral(lut_ref, orig);
-            [clamp01(looked[0]), clamp01(looked[1]), clamp01(looked[2])]
         };
-        [
-            lut::quantize(six, inv_t * orig[0] + t * mapped[0]) as u16,
-            lut::quantize(six, inv_t * orig[1] + t * mapped[1]) as u16,
-            lut::quantize(six, inv_t * orig[2] + t * mapped[2]) as u16,
-        ]
+        cx.check()?;
+        let px = match region {
+            None => lut::apply_with(src, out_fmt, cx.mon, None, eval_px)?,
+            Some((tiles, _)) => {
+                let pick = pick_of(tiles, frame_idx, src.width(), src.height());
+                lut::apply_with(src, out_fmt, cx.mon, Some((&pick, base_px)), eval_px)?
+            }
+        };
+        cx.check()?;
+        Ok(px)
     };
 
-    cx.check()?;
-    let px = match region {
-        None => lut::apply_with(src, out_fmt, cx.mon, None, eval_px)?,
-        Some((tiles, base)) => {
-            let pick = pick_of(tiles, 0, src.width(), src.height());
-            lut::apply_with(
-                src,
-                out_fmt,
-                cx.mon,
-                Some((&pick, base_image(base)?)),
-                eval_px,
-            )?
+    let mut out_meta = in_meta.clone();
+    let widened_fmt = lut::widened(in_fmt);
+    // Gray* → Rgb* 拡張時に GRAY ICC プロファイルが RGB 出力へ残らないよう作業色空間 RGB ICC へ置換
+    if widened_fmt != in_fmt && out_meta.icc.as_deref().is_some_and(|raw| is_gray_icc(raw)) {
+        out_meta.icc = Some(color::standard_icc(src_cs));
+    }
+
+    match inputs[0] {
+        Value::Image(img) => {
+            let base_px = match region {
+                Some((_, b)) => base_image(b)?,
+                None => None,
+            };
+            let px = eval_raster(&img.px, 0, base_px, cx)?;
+            Ok(Value::Image(Arc::new(Image { px, meta: out_meta })))
         }
-    };
-    cx.check()?;
-    Ok(Value::Image(Arc::new(Image {
-        px,
-        meta: img.meta.clone(),
-    })))
+        Value::Frames(fr) => {
+            let b_frames = match region {
+                Some((_, Some(Value::Frames(bf)))) => Some(bf.frames()),
+                _ => None,
+            };
+            let mut out_frames = Vec::with_capacity(fr.frames().len());
+            for (i, frame) in fr.frames().iter().enumerate() {
+                let base_px = b_frames.and_then(|fs| fs.get(i)).map(|bf| &bf.px);
+                let px = eval_raster(&frame.px, i as u32, base_px, cx)?;
+                out_frames.push(Frame {
+                    px,
+                    offset: frame.offset,
+                    duration_ms: frame.duration_ms,
+                });
+            }
+            Ok(Value::Frames(Arc::new(Frames::new(
+                out_frames,
+                fr.canvas(),
+                out_meta,
+                fr.loop_count,
+            )?)))
+        }
+        _ => Err(EngineError::Internal(
+            "adjust.lut_3d の入力 0 が画像またはフレーム列ではありません".into(),
+        )),
+    }
 }
 
 /// 3D LUT 適用操作。
@@ -357,9 +435,9 @@ impl Op for Lut3dOp {
     fn signature() -> Signature {
         Signature {
             inputs: INPUTS,
-            lift: Lift::PerFrame,
+            lift: Lift::None,
             numeric: Numeric::Float,
-            meta: MetaAccess::Map,
+            meta: MetaAccess::Write,
         }
     }
 
@@ -373,19 +451,48 @@ impl Op for Lut3dOp {
 
     fn infer(p: &Lut3dParams, inputs: &[Shape], _cx: &InferCx<'_>) -> Result<Inferred, Issues> {
         expect_inputs(inputs, &Self::signature())?;
-        let Shape::Image { w, h, fmt } = inputs[0] else {
-            return Err(Issues::none());
-        };
-        let out_fmt = if p.intensity == 0.0 {
-            fmt
-        } else {
-            lut::widened(fmt)
+        let (shape, cost) = match inputs[0] {
+            Shape::Image { w, h, fmt } => {
+                let out_fmt = if p.intensity == 0.0 {
+                    fmt
+                } else {
+                    lut::widened(fmt)
+                };
+                (
+                    Shape::Image { w, h, fmt: out_fmt },
+                    w.max().saturating_mul(h.max()),
+                )
+            }
+            Shape::Frames {
+                count,
+                w,
+                h,
+                fmt,
+                full,
+            } => {
+                let out_fmt = if p.intensity == 0.0 {
+                    fmt
+                } else {
+                    lut::widened(fmt)
+                };
+                (
+                    Shape::Frames {
+                        count,
+                        w,
+                        h,
+                        fmt: out_fmt,
+                        full,
+                    },
+                    w.max().saturating_mul(h.max()).saturating_mul(count.max()),
+                )
+            }
+            _ => return Err(Issues::none()),
         };
         Ok(Inferred {
-            shape: Shape::Image { w, h, fmt: out_fmt },
+            shape,
             space: SpaceMap::Identity,
             time: TimeMap::Identity,
-            cost: w.max().saturating_mul(h.max()),
+            cost,
         })
     }
 
@@ -480,6 +587,14 @@ impl Op for Lut3dOp {
 
     fn reach(_p: &Lut3dParams, _inputs: &[Shape]) -> Reach {
         Reach::Same
+    }
+
+    fn reach_for(p: &Lut3dParams, _inputs: &[Shape], port: usize) -> Reach {
+        if port == 1 && p.intensity == 0.0 {
+            Reach::Empty
+        } else {
+            Reach::Same
+        }
     }
 
     fn apply_region(

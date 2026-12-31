@@ -314,8 +314,10 @@ export function parseBackboneUnits(doc: GraphDocLike): BackboneUnit[] {
           (opNode.op.startsWith('adjust.') || opNode.op.startsWith('filter.'));
         if (
           opNode &&
-          (opNode.inputs?.length ?? 0) === 1 &&
-          samePort(opNode.inputs?.[0], prev) &&
+          opNode.inputs !== undefined &&
+          opNode.inputs.length >= 1 &&
+          samePort(opNode.inputs[0], prev) &&
+          opNode.inputs.slice(1).every((p) => p.from === 'input') &&
           (consumers.get(topRef.id) ?? 0) === 1 &&
           (hasMask || isAdjustOrFilter)
         ) {

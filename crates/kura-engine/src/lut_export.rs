@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::codec::cube::format_cube;
+use crate::codec::cube::format_cube_monitored;
 use crate::doc::{Graph, InputId, InputRole, Node, NodeId, PortRef, WorkingColorSpace};
 use crate::error::{EngineError, Issue, IssueCode, Issues};
 use crate::imaging::color::{self, ColorSpace};
@@ -131,14 +131,13 @@ fn prune_disabled_for_export(graph: &Graph) -> Result<Graph, Vec<String>> {
 
 /// グラフを `.cube` 3D LUT として書き出せるか検査する。
 ///
-/// 無効（`enabled == false`）なノードは無視し、有効な非許可操作があれば重複を除いて出現順に返す。
+/// 先に無効（`enabled == false`）なノード・未到達枝を刈ってから、到達可能なノードのみを
+/// [`LUT_EXPORT_ALLOWLIST`] と照合する。非許可操作があれば重複を除いて出現順に返す。
 pub fn check_lut_exportable(graph: &Graph) -> Result<(), Vec<String>> {
+    let pruned = prune_disabled_for_export(graph)?;
     let mut blocking: Vec<String> = Vec::new();
-    for node in &graph.nodes {
-        if node.enabled
-            && !LUT_EXPORT_ALLOWLIST.contains(&node.op.as_str())
-            && !blocking.contains(&node.op)
-        {
+    for node in &pruned.nodes {
+        if !LUT_EXPORT_ALLOWLIST.contains(&node.op.as_str()) && !blocking.contains(&node.op) {
             blocking.push(node.op.clone());
         }
     }
@@ -146,7 +145,6 @@ pub fn check_lut_exportable(graph: &Graph) -> Result<(), Vec<String>> {
         return Err(blocking);
     }
 
-    let pruned = prune_disabled_for_export(graph)?;
     let mut primary_count = 0usize;
     for slot in &pruned.inputs {
         match slot.role {
@@ -169,6 +167,7 @@ pub fn check_lut_exportable(graph: &Graph) -> Result<(), Vec<String>> {
 fn build_identity_lattice(
     size: u32,
     working_color_space: Option<WorkingColorSpace>,
+    primary_icc: Option<&Arc<Vec<u8>>>,
     mon: &dyn Monitor,
 ) -> Result<Value, EngineError> {
     let w = size;
@@ -198,6 +197,8 @@ fn build_identity_lattice(
     let mut meta = ImageMeta::default();
     if let Some(ws) = working_color_space {
         meta.icc = Some(color::standard_icc(ColorSpace::from(ws)));
+    } else if let Some(icc) = primary_icc {
+        meta.icc = Some(Arc::clone(icc));
     }
     Ok(Value::Image(Arc::new(Image { px, meta })))
 }
@@ -209,6 +210,7 @@ pub fn export_graph_to_cube(
     graph: &Graph,
     fixed_inputs: &BTreeMap<InputId, FingerprintedInput>,
     working_color_space: Option<WorkingColorSpace>,
+    primary_icc: Option<&Arc<Vec<u8>>>,
     size: u32,
     title: Option<&str>,
     mon: &dyn Monitor,
@@ -226,10 +228,17 @@ pub fn export_graph_to_cube(
         return Err(EngineError::Canceled);
     }
     check_lut_exportable(graph).map_err(|blocking| {
-        EngineError::Unsupported(format!(
-            "3D LUT として書き出せない操作が含まれています：{}",
-            blocking.join("、")
-        ))
+        if blocking == ["input.missing"] {
+            EngineError::Unsupported(
+                "背景が結合された文書など、主画像入力のない構成は 3D LUT として書き出せません"
+                    .into(),
+            )
+        } else {
+            EngineError::Unsupported(format!(
+                "3D LUT として書き出せない操作が含まれています：{}",
+                blocking.join("、")
+            ))
+        }
     })?;
 
     let mut export_graph = prune_disabled_for_export(graph).map_err(|blocking| {
@@ -240,7 +249,7 @@ pub fn export_graph_to_cube(
     })?;
     export_graph.working_color_space = working_color_space;
 
-    let lattice = build_identity_lattice(size, working_color_space, mon)?;
+    let lattice = build_identity_lattice(size, working_color_space, primary_icc, mon)?;
     let lattice_digest = lattice.digest()?;
 
     let mut shapes: BTreeMap<InputId, Shape> = BTreeMap::new();
@@ -283,6 +292,9 @@ pub fn export_graph_to_cube(
 
     let plan = engine.compile(&export_graph, &shapes)?;
     let rendered = engine.render(&plan, &inputs, mon)?;
+    drop(inputs);
+    drop(lattice);
+    drop(plan);
     let out_val = rendered
         .outputs
         .first()
@@ -324,6 +336,7 @@ pub fn export_graph_to_cube(
             }
         }
     }
+    drop(rendered);
 
     let lut = Lut3d::new(
         size,
@@ -333,5 +346,5 @@ pub fn export_graph_to_cube(
         Arc::from(entries),
         Arc::from([]),
     )?;
-    Ok(format_cube(&lut))
+    format_cube_monitored(&lut, mon)
 }

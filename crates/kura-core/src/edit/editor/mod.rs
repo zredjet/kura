@@ -963,7 +963,8 @@ impl Editor {
     }
 
     /// 間引きを待たずに下書きを即時反映する（一時固定ブロブの `edit_draft_blobs` 保護・解放のクラッシュ窓ゼロ化。M22 段 2）。
-    fn schedule_draft_immediate(&self, st: &State) {
+    /// 書き込みに成功したときだけ `true` を返す。
+    fn schedule_draft_immediate(&self, st: &State) -> bool {
         let saving = st
             .saving
             .filter(|s| s.kind != SaveKind::Revert)
@@ -973,9 +974,9 @@ impl Editor {
                 snapshot: st.session.head().clone(),
                 base: st.base,
                 after_job: saving,
-            });
+            })
         } else {
-            self.autosave.request_immediate(DraftJob::Discard);
+            self.autosave.request_immediate(DraftJob::Discard)
         }
     }
 

@@ -11,7 +11,8 @@ use kura_engine::codec::cube::{CubeCodec, DEC_ID, FORMAT, format_cube};
 use kura_engine::codec::{CodecSet, Decoder, format_by_ext, format_by_id};
 use kura_engine::digest::Hasher;
 use kura_engine::doc::{
-    DecodeOptions, Graph, InputId, InputRole, InputSlot, PortRef, WorkingColorSpace,
+    DecodeOptions, Graph, InputId, InputRole, InputSlot, NodeId, OutputId, PortRef,
+    WorkingColorSpace,
 };
 use kura_engine::imaging::color::{self, ColorSpace};
 use kura_engine::limits::Limits;
@@ -564,6 +565,7 @@ fn lut_export_allowlist_checks_and_roundtrip_parity() {
         &g,
         &BTreeMap::new(),
         None,
+        None,
         32,
         Some("bad"),
         &NoMonitor,
@@ -594,6 +596,7 @@ fn lut_export_allowlist_checks_and_roundtrip_parity() {
         &chain,
         &fixed,
         Some(WorkingColorSpace::DisplayP3),
+        None,
         17,
         Some("P3 Chain"),
         &NoMonitor,
@@ -695,4 +698,596 @@ fn lut_export_allowlist_checks_and_roundtrip_parity() {
     } else {
         panic!();
     }
+}
+
+#[test]
+fn h3_source_icc_precedence_all_cs_warnings_extended_domain_and_gray_icc_replacement() {
+    let engine = Engine::new().unwrap();
+
+    // H3a: DisplayP3 文書上で color.convert(sRGB) した下流の adjust.lut_3d(srgb) は sRGB として評価される
+    let warm = InputGen::Lut {
+        preset: LutPreset::WarmFilm4,
+    }
+    .generate()
+    .unwrap();
+    let warm_src = warm.digest().unwrap();
+    let px_p3 = [52_000u16, 12_000, 8_000]
+        .into_iter()
+        .flat_map(u16::to_le_bytes)
+        .collect::<Vec<_>>();
+    let p3_img = Value::Image(Arc::new(Image {
+        px: Raster::filled(8, 8, PixelFormat::Rgb16, None, &px_p3).unwrap(),
+        meta: ImageMeta {
+            icc: Some(color::standard_icc(ColorSpace::DisplayP3)),
+            ..ImageMeta::default()
+        },
+    }));
+    let p3_src = p3_img.digest().unwrap();
+
+    let mut conv_then_lut = Graph::new_single();
+    conv_then_lut.working_color_space = Some(WorkingColorSpace::DisplayP3);
+    conv_then_lut.inputs.push(kura_engine::doc::InputSlot {
+        id: InputId(1),
+        role: InputRole::Fixed {
+            hash: Digest([0x33; 32]),
+        },
+        decode: DecodeOptions::default(),
+    });
+    conv_then_lut.nodes.push(kura_engine::doc::Node {
+        id: NodeId(0),
+        op: "color.convert".into(),
+        v: 1,
+        params: json!({ "target": "srgb" }),
+        inputs: vec![PortRef::Input { id: InputId(0) }],
+        seed: 0,
+        enabled: true,
+        meta: None,
+    });
+    conv_then_lut.nodes.push(kura_engine::doc::Node {
+        id: NodeId(1),
+        op: "adjust.lut_3d".into(),
+        v: 1,
+        params: json!({ "intensity": 100.0, "colorSpace": "srgb" }),
+        inputs: vec![
+            PortRef::Node { id: NodeId(0) },
+            PortRef::Input { id: InputId(1) },
+        ],
+        seed: 0,
+        enabled: true,
+        meta: None,
+    });
+    conv_then_lut.next_id = 2;
+    conv_then_lut.outputs[0].from = PortRef::Node { id: NodeId(1) };
+
+    let plan_conv = engine
+        .compile(
+            &conv_then_lut,
+            &BTreeMap::from([(InputId(0), p3_img.shape()), (InputId(1), warm.shape())]),
+        )
+        .unwrap();
+    let out_conv = engine
+        .render(
+            &plan_conv,
+            &BTreeMap::from([
+                (
+                    InputId(0),
+                    InputValue {
+                        value: p3_img.clone(),
+                        source: p3_src,
+                    },
+                ),
+                (
+                    InputId(1),
+                    InputValue {
+                        value: warm.clone(),
+                        source: warm_src,
+                    },
+                ),
+            ]),
+            &NoMonitor,
+        )
+        .unwrap();
+
+    // 同じ変換済み sRGB 画像へ working LUT を当てた結果と 1 ビット完全一致すること
+    let mut only_conv = Graph::new_single();
+    only_conv.working_color_space = Some(WorkingColorSpace::DisplayP3);
+    only_conv
+        .push_linear("color.convert", 1, json!({ "target": "srgb" }), 0)
+        .unwrap();
+    let srgb_val = engine
+        .render(
+            &engine
+                .compile(&only_conv, &BTreeMap::from([(InputId(0), p3_img.shape())]))
+                .unwrap(),
+            &BTreeMap::from([(
+                InputId(0),
+                InputValue {
+                    value: p3_img.clone(),
+                    source: p3_src,
+                },
+            )]),
+            &NoMonitor,
+        )
+        .unwrap()
+        .outputs[0]
+        .value
+        .clone();
+    let direct_srgb_g = lut_graph(
+        json!({ "intensity": 100.0, "colorSpace": "working" }),
+        Some(WorkingColorSpace::Srgb),
+    );
+    let out_direct = engine
+        .render(
+            &engine
+                .compile(
+                    &direct_srgb_g,
+                    &BTreeMap::from([(InputId(0), srgb_val.shape()), (InputId(1), warm.shape())]),
+                )
+                .unwrap(),
+            &BTreeMap::from([
+                (
+                    InputId(0),
+                    InputValue {
+                        value: srgb_val.clone(),
+                        source: srgb_val.digest().unwrap(),
+                    },
+                ),
+                (
+                    InputId(1),
+                    InputValue {
+                        value: warm.clone(),
+                        source: warm_src,
+                    },
+                ),
+            ]),
+            &NoMonitor,
+        )
+        .unwrap();
+    assert_eq!(
+        out_conv.outputs[0].value.digest().unwrap(),
+        out_direct.outputs[0].value.digest().unwrap()
+    );
+
+    // H3b: 未管理 ICC（Adobe RGB）で srgb / displayP3 の両方でも ColorSpaceAssumed 警告が出る
+    let adobe_img = Value::Image(Arc::new(Image {
+        px: Raster::filled(4, 4, PixelFormat::Rgb8, None, &[120, 140, 160]).unwrap(),
+        meta: ImageMeta {
+            icc: Some(color::standard_icc(ColorSpace::AdobeRgb)),
+            ..ImageMeta::default()
+        },
+    }));
+    let adobe_src = adobe_img.digest().unwrap();
+    for cs in ["working", "srgb", "displayP3"] {
+        let g = lut_graph(json!({ "intensity": 100.0, "colorSpace": cs }), None);
+        let plan = engine
+            .compile(
+                &g,
+                &BTreeMap::from([(InputId(0), adobe_img.shape()), (InputId(1), warm.shape())]),
+            )
+            .unwrap();
+        let out = engine
+            .render(
+                &plan,
+                &BTreeMap::from([
+                    (
+                        InputId(0),
+                        InputValue {
+                            value: adobe_img.clone(),
+                            source: adobe_src,
+                        },
+                    ),
+                    (
+                        InputId(1),
+                        InputValue {
+                            value: warm.clone(),
+                            source: warm_src,
+                        },
+                    ),
+                ]),
+                &NoMonitor,
+            )
+            .unwrap();
+        assert!(
+            out.warnings
+                .iter()
+                .any(|w| w.code == IssueCode::ColorSpaceAssumed),
+            "expected ColorSpaceAssumed for colorSpace={cs}, got {:?}",
+            out.warnings
+        );
+    }
+
+    // H3c: 拡張ドメイン [-0.5, 1.5] の恒等 LUT なら飽和 DisplayP3 赤が sRGB 往復でクリップされない
+    let mut ext_cube =
+        String::from("LUT_3D_SIZE 2\nDOMAIN_MIN -0.5 -0.5 -0.5\nDOMAIN_MAX 1.5 1.5 1.5\n");
+    for b in [-0.5_f32, 1.5] {
+        for g in [-0.5_f32, 1.5] {
+            for r in [-0.5_f32, 1.5] {
+                ext_cube.push_str(&format!("{r} {g} {b}\n"));
+            }
+        }
+    }
+    let ext_lut = CubeCodec
+        .decode(
+            &mut Cursor::new(ext_cube.as_bytes()),
+            FORMAT,
+            &DecodeOptions::default(),
+            &Limits::default(),
+            &NoMonitor,
+        )
+        .unwrap();
+    let px_red = [65_535u16, 0, 0]
+        .into_iter()
+        .flat_map(u16::to_le_bytes)
+        .collect::<Vec<_>>();
+    let sat_p3_red = Value::Image(Arc::new(Image {
+        px: Raster::filled(4, 4, PixelFormat::Rgb16, None, &px_red).unwrap(),
+        meta: ImageMeta {
+            icc: Some(color::standard_icc(ColorSpace::DisplayP3)),
+            ..ImageMeta::default()
+        },
+    }));
+    let ext_g = lut_graph(
+        json!({ "intensity": 100.0, "colorSpace": "srgb" }),
+        Some(WorkingColorSpace::DisplayP3),
+    );
+    let ext_out = engine
+        .render(
+            &engine
+                .compile(
+                    &ext_g,
+                    &BTreeMap::from([
+                        (InputId(0), sat_p3_red.shape()),
+                        (InputId(1), ext_lut.shape()),
+                    ]),
+                )
+                .unwrap(),
+            &BTreeMap::from([
+                (
+                    InputId(0),
+                    InputValue {
+                        value: sat_p3_red.clone(),
+                        source: sat_p3_red.digest().unwrap(),
+                    },
+                ),
+                (
+                    InputId(1),
+                    InputValue {
+                        value: ext_lut,
+                        source: Digest([0x44; 32]),
+                    },
+                ),
+            ]),
+            &NoMonitor,
+        )
+        .unwrap();
+    if let Value::Image(img) = &ext_out.outputs[0].value {
+        let px = img.px.pixel(0, 0).unwrap();
+        let r = u16::from_le_bytes([px[0], px[1]]);
+        let g = u16::from_le_bytes([px[2], px[3]]);
+        let b = u16::from_le_bytes([px[4], px[5]]);
+        assert!(r >= 65_500 && g <= 40 && b <= 40, "got ({r}, {g}, {b})");
+    } else {
+        panic!();
+    }
+
+    // H3d: GRAY ICC タグ付き Gray16 を RGB16 へ拡張したとき、GRAY ICC が残らない
+    let gray_img = Value::Image(Arc::new(Image {
+        px: Raster::filled(4, 4, PixelFormat::Gray16, None, &30_000u16.to_le_bytes()).unwrap(),
+        meta: ImageMeta {
+            icc: Some(color::standard_gray_icc(ColorSpace::Srgb)),
+            ..ImageMeta::default()
+        },
+    }));
+    let gray_g = lut_graph(json!({ "intensity": 100.0, "colorSpace": "working" }), None);
+    let gray_out = engine
+        .render(
+            &engine
+                .compile(
+                    &gray_g,
+                    &BTreeMap::from([(InputId(0), gray_img.shape()), (InputId(1), warm.shape())]),
+                )
+                .unwrap(),
+            &BTreeMap::from([
+                (
+                    InputId(0),
+                    InputValue {
+                        value: gray_img.clone(),
+                        source: gray_img.digest().unwrap(),
+                    },
+                ),
+                (
+                    InputId(1),
+                    InputValue {
+                        value: warm,
+                        source: warm_src,
+                    },
+                ),
+            ]),
+            &NoMonitor,
+        )
+        .unwrap();
+    if let Value::Image(img) = &gray_out.outputs[0].value {
+        assert_eq!(img.px.format(), PixelFormat::Rgb16);
+        let icc_bytes = img.meta.icc.as_deref().expect("rgb icc assigned");
+        assert_ne!(icc_bytes.get(16..20), Some(b"GRAY".as_slice()));
+        assert_eq!(icc_bytes.get(16..20), Some(b"RGB ".as_slice()));
+    } else {
+        panic!();
+    }
+}
+
+#[test]
+fn h4_region_rendering_and_full_invalidation_on_lut_swap() {
+    let engine = Engine::new().unwrap();
+    let img = Value::Image(Arc::new(Image {
+        px: Raster::filled(1024, 1024, PixelFormat::Rgba8, None, &[120, 140, 160, 255]).unwrap(),
+        meta: ImageMeta::default(),
+    }));
+    let img_src = img.digest().unwrap();
+    let warm = InputGen::Lut {
+        preset: LutPreset::WarmFilm4,
+    }
+    .generate()
+    .unwrap();
+    // 同じ Shape（size=4・bytes 一致）の別内容 LUT を作って `pixels_only(Shape::Lut) == false` を検証
+    let Value::Lut(warm_lut) = &warm else {
+        panic!();
+    };
+    let mut inv4_entries = warm_lut.entries().to_vec();
+    for e in &mut inv4_entries {
+        *e = [1.0 - e[0], 1.0 - e[1], 1.0 - e[2]];
+    }
+    let inv4_tmp = Lut3d::new(
+        warm_lut.size(),
+        warm_lut.domain_min(),
+        warm_lut.domain_max(),
+        warm_lut.title().map(str::to_string),
+        Arc::from(inv4_entries),
+        Arc::from(warm_lut.raw_bytes()),
+    )
+    .unwrap();
+    let inv_text = format_cube(&inv4_tmp);
+    let inv_bytes = inv_text.as_bytes();
+    let inv = if inv_bytes.len() == warm_lut.raw_bytes().len() {
+        CubeCodec
+            .decode(
+                &mut Cursor::new(inv_bytes),
+                FORMAT,
+                &DecodeOptions::default(),
+                &Limits::default(),
+                &NoMonitor,
+            )
+            .unwrap()
+    } else {
+        Value::Lut(Arc::new(inv4_tmp))
+    };
+    assert_eq!(warm.shape(), inv.shape());
+    let g = lut_graph(json!({ "intensity": 100.0, "colorSpace": "working" }), None);
+    let plan = engine
+        .compile(
+            &g,
+            &BTreeMap::from([(InputId(0), img.shape()), (InputId(1), warm.shape())]),
+        )
+        .unwrap();
+    let mut cache = NodeCache::new(1 << 28);
+    let req = kura_engine::render::area::AreaRequest {
+        output: OutputId(0),
+        area: Area::rect(0, kura_engine::geom::IRect::new(0, 0, 64, 64)),
+    };
+    let out1 = engine
+        .render_area(
+            &plan,
+            &BTreeMap::from([
+                (
+                    InputId(0),
+                    FingerprintedInput::new(img.clone(), img_src).unwrap(),
+                ),
+                (
+                    InputId(1),
+                    FingerprintedInput::new(warm.clone(), warm.digest().unwrap()).unwrap(),
+                ),
+            ]),
+            &mut cache,
+            &req,
+            None,
+            &NoMonitor,
+        )
+        .unwrap();
+    // 1024x1024 のうち 64x64 だけ描くので全タイル有効ではない（真の領域描画）
+    assert!(!out1.value.is_complete(), "expected partial region render");
+    assert_eq!(out1.stats.region_nodes, 1);
+
+    // LUT 差し替え時は Area::All 無効化され、新しい LUT の画素が返る
+    let out2 = engine
+        .render_area(
+            &plan,
+            &BTreeMap::from([
+                (InputId(0), FingerprintedInput::new(img, img_src).unwrap()),
+                (
+                    InputId(1),
+                    FingerprintedInput::new(inv.clone(), inv.digest().unwrap()).unwrap(),
+                ),
+            ]),
+            &mut cache,
+            &req,
+            None,
+            &NoMonitor,
+        )
+        .unwrap();
+    assert!(!out2.value.is_complete());
+    assert_ne!(
+        out1.value.sample(0, 10, 10).unwrap(),
+        out2.value.sample(0, 10, 10).unwrap()
+    );
+}
+
+#[test]
+fn h5_bom_inline_comments_at_clamp_shape_monitored_and_title_bytes() {
+    // BOM + CRLF + インライン # コメント + TITLE 内の # を受理し、raw_bytes は原本保持
+    let mut raw = b"\xef\xbb\xbf".to_vec();
+    raw.extend_from_slice(
+        b"TITLE \"A # B\" # trailing note\r\nLUT_3D_SIZE 2 # size comment\r\n\
+0 0 0 # black\r\n1 0 0\r\n0 1 0\r\n1 1 0\r\n0 0 1\r\n1 0 1\r\n0 1 1\r\n1 1 1\r\n",
+    );
+    let val = CubeCodec
+        .decode(
+            &mut Cursor::new(&raw),
+            FORMAT,
+            &DecodeOptions::default(),
+            &Limits::default(),
+            &NoMonitor,
+        )
+        .unwrap();
+    let Value::Lut(lut) = val else { panic!() };
+    assert_eq!(lut.title(), Some("A # B"));
+    assert_eq!(lut.raw_bytes(), raw.as_slice());
+    // at(size, size, size) は (size - 1, size - 1, size - 1) へクランプ
+    assert_eq!(lut.at(2, 2, 2), [1.0, 1.0, 1.0]);
+    assert_eq!(lut.at(99, 0, 0), [1.0, 0.0, 0.0]);
+    // byte_len() に title 長が含まれる
+    assert_eq!(
+        lut.byte_len(),
+        lut.entries_byte_len() + raw.len() as u64 + "A # B".len() as u64
+    );
+
+    // shape_work_bytes > 0 かつ shape_monitored がキャンセルを尊重
+    assert!(CubeCodec.shape_work_bytes(FORMAT, raw.len() as u64) > 0);
+    let cancel = kura_engine::monitor::CancelFlag::default();
+    cancel.cancel();
+    let err = CubeCodec
+        .shape_monitored(
+            &mut Cursor::new(&raw),
+            FORMAT,
+            &DecodeOptions::default(),
+            &Limits::default(),
+            &cancel,
+        )
+        .unwrap_err();
+    assert!(matches!(err, EngineError::Canceled), "{err:?}");
+
+    // title バイト長を含む上限超過を拒否
+    let tight = Limits {
+        max_lut_bytes: lut.entries_byte_len() + raw.len() as u64 + 1,
+        ..Limits::default()
+    };
+    let err = CubeCodec
+        .decode(
+            &mut Cursor::new(&raw),
+            FORMAT,
+            &DecodeOptions::default(),
+            &tight,
+            &NoMonitor,
+        )
+        .unwrap_err();
+    assert!(matches!(err, EngineError::Limit(_)), "{err:?}");
+}
+
+#[test]
+fn m1_export_prunes_disabled_branches_inherits_primary_icc_and_explains_fixed_root() {
+    let engine = Engine::new().unwrap();
+
+    // 非表示テキスト／ピクセル枝＋有効 adjust.exposure は書き出し可
+    let mut g = Graph::new_single();
+    g.nodes.push(kura_engine::doc::Node {
+        id: NodeId(0),
+        op: "adjust.exposure".into(),
+        v: 1,
+        params: json!({ "ev": 0.5 }),
+        inputs: vec![PortRef::Input { id: InputId(0) }],
+        seed: 0,
+        enabled: true,
+        meta: None,
+    });
+    g.nodes.push(kura_engine::doc::Node {
+        id: NodeId(1),
+        op: "image.blank".into(),
+        v: 1,
+        params: json!({ "width": 8, "height": 8, "format": "rgba8" }),
+        inputs: vec![],
+        seed: 0,
+        enabled: true,
+        meta: None,
+    });
+    g.nodes.push(kura_engine::doc::Node {
+        id: NodeId(2),
+        op: "layer.blend".into(),
+        v: 1,
+        params: json!({ "mode": "normal", "opacity": 1.0 }),
+        inputs: vec![
+            PortRef::Node { id: NodeId(0) },
+            PortRef::Node { id: NodeId(1) },
+        ],
+        seed: 0,
+        enabled: false,
+        meta: None,
+    });
+    g.next_id = 3;
+    g.outputs[0].from = PortRef::Node { id: NodeId(2) };
+    assert_eq!(check_lut_exportable(&g), Ok(()));
+
+    // wcs == None でも primary_icc(DisplayP3) を格子へ引き継いで書き出す
+    let warm = InputGen::Lut {
+        preset: LutPreset::WarmFilm4,
+    }
+    .generate()
+    .unwrap();
+    let warm_src = warm.digest().unwrap();
+    let p3_icc = color::standard_icc(ColorSpace::DisplayP3);
+    let legacy_g = lut_graph(json!({ "intensity": 100.0, "colorSpace": "srgb" }), None);
+    let fixed = BTreeMap::from([(
+        InputId(1),
+        FingerprintedInput::new(warm.clone(), warm_src).unwrap(),
+    )]);
+    let cube_p3 = export_graph_to_cube(
+        &engine,
+        &legacy_g,
+        &fixed,
+        None,
+        Some(&p3_icc),
+        17,
+        Some("Legacy P3"),
+        &NoMonitor,
+    )
+    .unwrap();
+    let cube_srgb = export_graph_to_cube(
+        &engine,
+        &legacy_g,
+        &fixed,
+        None,
+        None,
+        17,
+        Some("Legacy sRGB"),
+        &NoMonitor,
+    )
+    .unwrap();
+    assert_ne!(cube_p3, cube_srgb);
+
+    // 根が固定素材のみで主入力のないグラフは input.missing＋分かりやすい理由を返す
+    let mut fixed_root = Graph::new_single();
+    fixed_root.inputs = vec![kura_engine::doc::InputSlot {
+        id: InputId(0),
+        role: InputRole::Fixed {
+            hash: Digest([0x55; 32]),
+        },
+        decode: DecodeOptions::default(),
+    }];
+    assert_eq!(
+        check_lut_exportable(&fixed_root),
+        Err(vec!["input.missing".to_string()])
+    );
+    let err = export_graph_to_cube(
+        &engine,
+        &fixed_root,
+        &BTreeMap::new(),
+        None,
+        None,
+        17,
+        None,
+        &NoMonitor,
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("主画像入力のない構成"),
+        "unexpected error: {err}"
+    );
 }

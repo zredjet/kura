@@ -132,11 +132,12 @@ impl Lut3d {
         &self.raw_bytes
     }
 
-    /// 格子点 `(r, g, b)` のエントリを返す（境界外は内部誤りではなく saturating）。
+    /// 格子点 `(r, g, b)` のエントリを返す（境界外は各軸 `size - 1` へクランプ）。
     #[inline]
     pub fn at(&self, r: u32, g: u32, b: u32) -> [f32; 3] {
+        let max = self.size - 1;
         let s = self.size as usize;
-        let idx = ((b as usize) * s + (g as usize)) * s + (r as usize);
+        let idx = ((b.min(max) as usize) * s + (g.min(max) as usize)) * s + (r.min(max) as usize);
         self.entries[idx]
     }
 
@@ -146,11 +147,12 @@ impl Lut3d {
         (self.entries.len() as u64).saturating_mul(12)
     }
 
-    /// エントリ配列と元バイト列を合わせたバイト数（`Shape::Lut.bytes`）。
+    /// エントリ配列・元バイト列・タイトル文字列を合わせたバイト数（`Shape::Lut.bytes`）。
     #[inline]
     pub fn byte_len(&self) -> u64 {
         self.entries_byte_len()
             .saturating_add(self.raw_bytes.len() as u64)
+            .saturating_add(self.title.as_deref().map_or(0, |t| t.len() as u64))
     }
 
     /// キャッシュ・予算の重複排除計上用チャンク `(実体先頭アドレス, バイト長)` を追記する。
@@ -164,6 +166,11 @@ impl Lut3d {
                 self.raw_bytes.as_ptr() as usize,
                 self.raw_bytes.len() as u64,
             ));
+        }
+        if let Some(t) = self.title.as_deref()
+            && !t.is_empty()
+        {
+            out.push((t.as_ptr() as usize, t.len() as u64));
         }
     }
 

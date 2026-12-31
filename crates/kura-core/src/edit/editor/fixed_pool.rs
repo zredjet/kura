@@ -177,11 +177,11 @@ pub fn add_fixed_input(
                 Ok(out) => {
                     if !out.missing_in_db {
                         if !st.ephemeral_fixed_blobs.is_empty() {
-                            editor.schedule_draft_immediate(st);
+                            head_protected_by_draft = editor.schedule_draft_immediate(st);
                         } else {
                             editor.schedule_draft(st);
+                            head_protected_by_draft = true;
                         }
-                        head_protected_by_draft = true;
                     }
                 }
                 Err(err) => {

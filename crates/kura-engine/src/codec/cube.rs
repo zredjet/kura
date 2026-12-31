@@ -173,6 +173,19 @@ fn validate_domain(domain_min: [f32; 3], domain_max: [f32; 3]) -> Result<(), Eng
     Ok(())
 }
 
+/// ダブルクォート文字列外のインライン `#` コメントを取り除く（`TITLE "A # B" # note` 対応）。
+fn strip_inline_comment(line: &str) -> &str {
+    let mut in_quotes = false;
+    for (idx, ch) in line.char_indices() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            '#' if !in_quotes => return &line[..idx],
+            _ => {}
+        }
+    }
+    line
+}
+
 fn parse_cube_bytes(
     bytes: &[u8],
     limits: &Limits,
@@ -190,6 +203,8 @@ fn parse_cube_bytes(
     }
     let text = std::str::from_utf8(bytes)
         .map_err(|_| decode_err(".cube ファイルは UTF-8 テキストである必要があります"))?;
+    // 先頭 UTF-8 BOM は 1 つだけ除去し、`raw_bytes` には元バイト列をそのまま残す
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut title: Option<String> = None;
     let mut saw_title = false;
     let mut size: Option<u32> = None;
@@ -204,8 +219,9 @@ fn parse_cube_bytes(
             return Err(EngineError::Canceled);
         }
         let line_no = idx + 1;
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line).trim();
-        if line.is_empty() || line.starts_with('#') {
+        let stripped = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let line = strip_inline_comment(stripped).trim();
+        if line.is_empty() {
             continue;
         }
         let mut ws = line.split_ascii_whitespace();
@@ -246,7 +262,11 @@ fn parse_cube_bytes(
                         .checked_mul(n as usize)
                         .and_then(|v| v.checked_mul(n as usize))
                         .ok_or_else(|| decode_err("LUT_3D_SIZE の要素数が溢れました"))?;
-                    let total_bytes = (count as u64).saturating_mul(12).saturating_add(raw_len);
+                    let title_bytes = title.as_deref().map_or(0, |t| t.len() as u64);
+                    let total_bytes = (count as u64)
+                        .saturating_mul(12)
+                        .saturating_add(raw_len)
+                        .saturating_add(title_bytes);
                     if total_bytes > limits.max_lut_bytes || total_bytes > limits.max_value_bytes {
                         return Err(EngineError::Limit(format!(
                             "3D LUT の大きさ（{total_bytes} B）が上限を超えます"
@@ -311,7 +331,14 @@ fn parse_cube_bytes(
     }
     let raw_bytes: Arc<[u8]> = Arc::from(bytes);
     let entries: Arc<[[f32; 3]]> = Arc::from(entries);
-    Lut3d::new(size, domain_min, domain_max, title, entries, raw_bytes)
+    let lut = Lut3d::new(size, domain_min, domain_max, title, entries, raw_bytes)?;
+    let total_bytes = lut.byte_len();
+    if total_bytes > limits.max_lut_bytes || total_bytes > limits.max_value_bytes {
+        return Err(EngineError::Limit(format!(
+            "3D LUT の大きさ（{total_bytes} B）が上限を超えます"
+        )));
+    }
+    Ok(lut)
 }
 
 /// `-0.0` を `+0.0` に正規化して 6 桁小数で書く。
@@ -330,6 +357,11 @@ fn sanitize_title(raw: &str) -> String {
 
 /// [`Lut3d`] を決定的な Adobe `.cube` 1.0 テキスト（LF 改行・小数 6 桁・R 最速 / G 中間 / B 最遅）へ変換する。
 pub fn format_cube(lut: &Lut3d) -> String {
+    format_cube_monitored(lut, &crate::monitor::NoMonitor).unwrap_or_default()
+}
+
+/// キャンセルを監視しながら [`Lut3d`] を Adobe `.cube` 1.0 テキストへ変換する。
+pub fn format_cube_monitored(lut: &Lut3d, mon: &dyn Monitor) -> Result<String, EngineError> {
     use std::fmt::Write as _;
     let entries = lut.entries();
     let mut out = String::with_capacity(entries.len().saturating_mul(28) + 128);
@@ -356,7 +388,10 @@ pub fn format_cube(lut: &Lut3d) -> String {
         clean_zero(dmax[1]),
         clean_zero(dmax[2])
     );
-    for e in entries {
+    for (idx, e) in entries.iter().enumerate() {
+        if idx % CANCEL_LINE_INTERVAL == 0 && mon.canceled() {
+            return Err(EngineError::Canceled);
+        }
         let _ = writeln!(
             out,
             "{:.6} {:.6} {:.6}",
@@ -365,7 +400,7 @@ pub fn format_cube(lut: &Lut3d) -> String {
             clean_zero(e[2])
         );
     }
-    out
+    Ok(out)
 }
 
 impl Decoder for CubeCodec {
@@ -385,12 +420,31 @@ impl Decoder for CubeCodec {
         format == FORMAT
     }
 
+    fn shape_work_bytes(&self, format: &str, len: u64) -> u64 {
+        if format == FORMAT {
+            len.saturating_mul(3).saturating_add(4096)
+        } else {
+            0
+        }
+    }
+
     fn shape(
+        &self,
+        src: &mut dyn ReadSeek,
+        format: &str,
+        opts: &DecodeOptions,
+        limits: &Limits,
+    ) -> Result<Shape, EngineError> {
+        self.shape_monitored(src, format, opts, limits, &crate::monitor::NoMonitor)
+    }
+
+    fn shape_monitored(
         &self,
         src: &mut dyn ReadSeek,
         format: &str,
         _opts: &DecodeOptions,
         limits: &Limits,
+        mon: &dyn Monitor,
     ) -> Result<Shape, EngineError> {
         if format != FORMAT {
             return Err(EngineError::Unsupported(format!(
@@ -398,12 +452,14 @@ impl Decoder for CubeCodec {
             )));
         }
         contain(DEC_ID, Stage::Decode, || {
-            let bytes = read_all_bounded(src, limits.max_lut_bytes, &crate::monitor::NoMonitor)?;
-            let lut = parse_cube_bytes(&bytes, limits, &crate::monitor::NoMonitor)?;
-            Ok(Shape::Lut {
+            let bytes = read_all_bounded(src, limits.max_lut_bytes, mon)?;
+            let lut = parse_cube_bytes(&bytes, limits, mon)?;
+            let shape = Shape::Lut {
                 bytes: lut.byte_len(),
                 size: lut.size(),
-            })
+            };
+            limits.check(&shape).map_err(EngineError::Limit)?;
+            Ok(shape)
         })
     }
 

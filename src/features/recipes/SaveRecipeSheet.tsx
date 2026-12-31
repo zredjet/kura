@@ -214,7 +214,9 @@ export function SaveRecipeSheet({
   );
   const unsupportedFixedReasonOf = useMemo(
     () => (it: (typeof saveItems)[number]) => {
-      if (it.primaryOp === 'adjust.lut_3d') return t.unsupportedLutReason;
+      if (it.memberIds.some((id) => doc.nodes[id]?.op === 'adjust.lut_3d')) {
+        return t.unsupportedLutReason;
+      }
       if (
         !isMlLayerUnit(it.memberIds) &&
         hasFixedInput(it) &&
@@ -225,7 +227,7 @@ export function SaveRecipeSheet({
       }
       return null;
     },
-    [hasFixedInput, isMlLayerUnit],
+    [doc.nodes, hasFixedInput, isMlLayerUnit],
   );
   const unsupportedReasonOf = useMemo(
     () => (it: (typeof saveItems)[number]) =>

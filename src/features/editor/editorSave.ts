@@ -38,7 +38,12 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { isTauri } from '@tauri-apps/api/core';
 
 import { ja } from '../../i18n/ja';
-import { pickCubeExportLocation, pickCubeLutFile, pickPsdSaveLocation } from '../../ipc/dialogs';
+import {
+  MEDIA_EXTENSIONS,
+  pickCubeExportLocation,
+  pickCubeLutFile,
+  pickPsdSaveLocation,
+} from '../../ipc/dialogs';
 import {
   attachEditLut3d,
   checkEditLutExportable,
@@ -79,6 +84,7 @@ import {
   cancelPsdExport,
   canSaveEditor,
   closeEditor,
+  currentEditorPushedCount,
   currentEditorViewport,
   editorSession,
   type EditorSave,
@@ -499,7 +505,7 @@ export function submitFormat(format: string): void {
  */
 export function requestSave(closeAfter: AfterClose | null = null): void {
   const s = useEditorStore.getState();
-  if (s.mlBusy) {
+  if (s.mlBusy || s.lutBusy) {
     if (closeAfter !== null) settleClose(false);
     return;
   }
@@ -539,7 +545,7 @@ export function confirmWarnings(): void {
 /** 別名で保存…（⌘⇧S）：名前のシート。 */
 export function openSaveAs(): void {
   const s = useEditorStore.getState();
-  if (s.phase !== 'open' || s.sheet || s.recipe || s.mlBusy) return;
+  if (s.phase !== 'open' || s.sheet || s.recipe || s.mlBusy || s.lutBusy) return;
   if (s.save) {
     notifyBusy(s);
     return;
@@ -564,14 +570,14 @@ export function submitSaveAs(name: string): void {
 /** 元に戻す…：確認のシート。 */
 export function openRevert(): void {
   const s = useEditorStore.getState();
-  if (s.phase !== 'open' || s.sheet || s.recipe || s.mlBusy) return;
+  if (s.phase !== 'open' || s.sheet || s.recipe || s.mlBusy || s.lutBusy) return;
   useEditorStore.setState({ sheet: { kind: 'revert' } });
 }
 
 /** 版の一覧…。 */
 export function openVersions(): void {
   const s = useEditorStore.getState();
-  if (s.phase !== 'open' || s.sheet || s.recipe || s.mlBusy) return;
+  if (s.phase !== 'open' || s.sheet || s.recipe || s.mlBusy || s.lutBusy) return;
   useEditorStore.setState({ sheet: { kind: 'versions' } });
 }
 
@@ -617,7 +623,7 @@ export function dismissSheet(): void {
 /** レシピとして保存…（エディタの ▾。見本で編集では［レシピを保存］）。 */
 export function openSaveRecipe(): void {
   const s = useEditorStore.getState();
-  if (s.phase !== 'open' || s.sheet || s.mlBusy) return;
+  if (s.phase !== 'open' || s.sheet || s.mlBusy || s.lutBusy) return;
   useEditorStore.setState({ sheet: { kind: 'saveRecipe', closeAfter: null } });
 }
 
@@ -729,7 +735,7 @@ function sheetHolds(s: Pick<EditorState, 'phase' | 'sheet'>): boolean {
 export function requestCloseEditor(then: AfterClose = 'none'): Promise<boolean> {
   const s = useEditorStore.getState();
   if (s.phase === 'closed') return Promise.resolve(true);
-  if (sheetHolds(s)) return Promise.resolve(false);
+  if (s.lutBusy || sheetHolds(s)) return Promise.resolve(false);
   if (s.phase !== 'open' || !hasUnsavedChanges(s)) {
     // `edit_close` を終えてから進む（ライブラリを切り替える前に閉じる）
     return closeEditor().then(() => true);
@@ -757,7 +763,7 @@ export function answerUnsaved(answer: 'discard' | 'cancel' | 'save'): void {
     finishClose({ discardDraft: true });
     return;
   }
-  if (s.mlBusy) return;
+  if (s.mlBusy || s.lutBusy) return;
   useEditorStore.setState({ sheet: null });
   requestSave(sheet.then);
 }
@@ -1145,6 +1151,7 @@ export async function requestExportPsd(): Promise<void> {
     s0.recipe !== null ||
     s0.sheet !== null ||
     s0.mlBusy ||
+    s0.lutBusy ||
     s0.psdExport?.running ||
     psdExportBusy
   ) {
@@ -1202,7 +1209,24 @@ export async function requestExportPsd(): Promise<void> {
 
 // ===== 3D LUT (.cube) 読込・書き出し（M33b） =====
 
-let lutBusy = false;
+/** 既知のメディア拡張子だけを取り除き、`photo.2024` のような語幹は保つ。 */
+function stripMediaExtension(title: string): string {
+  const dot = title.lastIndexOf('.');
+  if (dot <= 0) return title;
+  const ext = title.slice(dot + 1).toLowerCase();
+  const known = MEDIA_EXTENSIONS.some((e) => e.toLowerCase() === ext);
+  return known ? title.slice(0, dot) || title : title;
+}
+
+function isSameOpenEditor(session: string): boolean {
+  const s = useEditorStore.getState();
+  return editorSession() === session && s.phase === 'open';
+}
+
+function canContinueLut(session: string): boolean {
+  const s = useEditorStore.getState();
+  return editorSession() === session && s.phase === 'open' && s.sheet === null && !s.mlBusy;
+}
 
 /** `.cube` 3D LUT を文書に添付し、`adjust.lut_3d` ノードを 1 Undo 手で追加する（M33b）。 */
 export async function requestAttachLut3d(): Promise<void> {
@@ -1215,42 +1239,55 @@ export async function requestAttachLut3d(): Promise<void> {
     s0.recipe !== null ||
     s0.sheet !== null ||
     s0.mlBusy ||
-    lutBusy
+    s0.lutBusy
   ) {
     return;
   }
-  lutBusy = true;
+  useEditorStore.setState({ lutBusy: true });
   let picked: string | null;
   try {
     picked = await pickCubeLutFile(t.lut.importTitle, t.lut.importFilter);
   } catch (error) {
-    lutBusy = false;
-    notify(t.lut.importFailed(error instanceof Error ? error.message : String(error)));
+    if (editorSession() === session) {
+      useEditorStore.setState({ lutBusy: false });
+      if (isSameOpenEditor(session)) {
+        notify(t.lut.importFailed(error instanceof Error ? error.message : String(error)));
+      }
+    }
     return;
   }
-  if (!picked || editorSession() !== session || useEditorStore.getState().phase !== 'open') {
-    lutBusy = false;
+  if (!picked || !canContinueLut(session)) {
+    if (editorSession() === session) useEditorStore.setState({ lutBusy: false });
     return;
   }
   try {
     await whenEditorSettled();
-    if (editorSession() !== session || useEditorStore.getState().phase !== 'open') {
+    if (!canContinueLut(session)) return;
+    const viewport = currentEditorViewport();
+    if (!viewport) {
+      if (isSameOpenEditor(session)) {
+        notify(t.lut.importFailed(t.lut.noViewport));
+      }
       return;
     }
-    const viewport = currentEditorViewport();
-    if (!viewport) return;
+    // 送信前に `pushedCount` を捕捉し、読込中に並行投入された手を誤って確定扱いしない
+    const upto = currentEditorPushedCount();
     const result = await attachEditLut3d(session, picked, 'working', viewport);
-    if (editorSession() === session && useEditorStore.getState().phase === 'open') {
-      applyEditorExternalResult(session, result, viewport, {
-        selectCreated: true,
-        selectCreatedOp: 'adjust.lut_3d',
-      });
-    }
+    if (!isSameOpenEditor(session)) return;
+    applyEditorExternalResult(session, result, viewport, {
+      selectCreated: true,
+      selectCreatedOp: 'adjust.lut_3d',
+      upto,
+    });
     notify(t.lut.importDone);
   } catch (error) {
-    notify(t.lut.importFailed(error instanceof Error ? error.message : String(error)));
+    if (isSameOpenEditor(session)) {
+      notify(t.lut.importFailed(error instanceof Error ? error.message : String(error)));
+    }
   } finally {
-    lutBusy = false;
+    if (editorSession() === session) {
+      useEditorStore.setState({ lutBusy: false });
+    }
   }
 }
 
@@ -1265,20 +1302,16 @@ export async function requestExportLutCube(): Promise<void> {
     s0.recipe !== null ||
     s0.sheet !== null ||
     s0.mlBusy ||
-    lutBusy
+    s0.lutBusy
   ) {
     return;
   }
-  lutBusy = true;
+  useEditorStore.setState({ lutBusy: true });
   try {
     await whenEditorSettled();
-    if (editorSession() !== session || useEditorStore.getState().phase !== 'open') {
-      return;
-    }
+    if (!canContinueLut(session)) return;
     const check = await checkEditLutExportable(session);
-    if (editorSession() !== session || useEditorStore.getState().phase !== 'open') {
-      return;
-    }
+    if (!canContinueLut(session)) return;
     if (!check.exportable) {
       const names = check.blockingOps
         .map(
@@ -1292,12 +1325,13 @@ export async function requestExportLutCube(): Promise<void> {
       return;
     }
     const rawTitle = (s0.item?.title ?? 'lut').replace(/[\\/\0]/g, '-').trim() || 'lut';
-    const defaultStem = rawTitle.replace(/\.[a-z0-9]+$/i, '') || 'lut';
+    const defaultStem = stripMediaExtension(rawTitle) || 'lut';
     const picked = await pickCubeExportLocation(t.lut.exportTitle, defaultStem, t.lut.exportFilter);
-    if (!picked || editorSession() !== session || useEditorStore.getState().phase !== 'open') {
-      return;
-    }
+    if (!picked || !canContinueLut(session)) return;
+    await whenEditorSettled();
+    if (!canContinueLut(session)) return;
     const exported = await exportEditLutCube(session, picked, 33, defaultStem);
+    if (!isSameOpenEditor(session)) return;
     notify(t.lut.exportDone, {
       label: t.layers.revealInFinder,
       run: () => {
@@ -1305,9 +1339,13 @@ export async function requestExportLutCube(): Promise<void> {
       },
     });
   } catch (error) {
-    notify(t.lut.exportFailed(error instanceof Error ? error.message : String(error)));
+    if (isSameOpenEditor(session)) {
+      notify(t.lut.exportFailed(error instanceof Error ? error.message : String(error)));
+    }
   } finally {
-    lutBusy = false;
+    if (editorSession() === session) {
+      useEditorStore.setState({ lutBusy: false });
+    }
   }
 }
 

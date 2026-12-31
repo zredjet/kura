@@ -28,7 +28,7 @@ function imagePsdExportState(): { tooLarge: boolean; exporting: boolean } | null
 function imageLutExportState(): { exporting: boolean } | null {
   const es = useEditorStore.getState();
   if (es.recipe !== null) return null;
-  return { exporting: false };
+  return { exporting: es.lutBusy };
 }
 
 export const IMAGE_EDITOR: EditorKindModule = {

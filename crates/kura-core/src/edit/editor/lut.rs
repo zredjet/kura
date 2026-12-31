@@ -2,23 +2,29 @@
 //!
 //! - `.cube` は `import::format_id` や `FORMATS` には登録せず、ライブラリ素材 `items` にはしない。
 //! - 読み込みは絶対パス・通常ファイル・非シンボリックリンク（`O_NOFOLLOW | O_NONBLOCK`）・
-//!   `Limits::max_lut_bytes` 上限を検証し、`CubeCodec` で厳密復号したうえでクラッシュ安全に
-//!   CAS＋`blobs` 台帳へ登録し、1 Undo 手で `InputRole::Fixed`＋`adjust.lut_3d` を追加する。
+//!   `Limits::max_lut_bytes` 上限・事前 `MemoryBudget` 予約を検証し、`EINTR` を再試行して読んだうえで
+//!   `CubeCodec` で厳密復号してクラッシュ安全に CAS＋`blobs` 台帳へ登録し、1 Undo 手で
+//!   `InputRole::Fixed`＋`adjust.lut_3d` を追加する。
 //! - 書き出しは明示的な 13 操作ホワイトリスト（`kura_engine::lut_export`）を通過した場合のみ、
-//!   合成 `Rgb16` 格子画像を実描画して同一ディレクトリの `.kura-lut-*.tmp`（`0600` / `O_CREAT | O_EXCL | O_NOFOLLOW`）
-//!   から `sync_all` → `rename` → 親ディレクトリ `sync_all` で原子的に保存する。
+//!   書き出し先事前検証・キャッシュ退避・実ピーク予算予約のうえで合成 `Rgb16` 格子画像を実描画し、
+//!   同一ディレクトリ（正規化済み親ディレクトリへ束縛）の `.kura-lut-*.tmp`
+//!   （`create_new(true)`・衝突再試行・`O_NOFOLLOW`・`0o644 & ~umask`）から
+//!   `sync_all` → `rename` → 親ディレクトリ `sync_all`（エラー伝搬）で原子的に保存する。
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use kura_engine::Value;
 use kura_engine::budget::Class;
 use kura_engine::codec::cube::FORMAT as CUBE_FORMAT;
 use kura_engine::doc::{
-    DecodeOptions, InputId, InputRole as DocRole, InputSlot, Node, NodeId, PortRef,
+    DecodeOptions, InputId, InputRole as DocRole, InputSlot, MAX_USER_NODE_ID, Node, NodeId,
+    PortRef,
 };
 use kura_engine::lut_export::{EXPORT_LUT_SIZES, export_graph_to_cube};
 use kura_engine::monitor::Monitor;
@@ -28,7 +34,7 @@ use serde_json::json;
 
 use super::super::anchors;
 use super::super::export_psd::check_export_path;
-use super::fixed_pool::register_fixed_external;
+use super::fixed_pool::{drop_ml_pins_outside_lock, register_fixed_external, sync_ml_pins};
 use super::{
     Editor, EditorEnv, EditorError, EphemeralBlobOrigin, LoadedFixed, SaveKind, StepOutcome,
     Viewport, commit_doc_checked, editor_of, layers, selection, settle,
@@ -37,6 +43,7 @@ use super::{
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const READ_CHUNK: usize = 64 * 1024;
+const MAX_TMP_RETRIES: usize = 64;
 
 /// 3D LUT（`.cube`）書き出し可否チェック結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,8 +77,8 @@ fn normalize_color_space(color_space: Option<&str>) -> Result<&'static str, Edit
     }
 }
 
-/// `.cube` 入力ファイルを安全に読む（絶対パス・通常ファイル・非シンボリックリンク・サイズ上限）。
-fn read_cube_file_safe(path: &Path, limit: u64, mon: &dyn Monitor) -> Result<Vec<u8>, EditorError> {
+/// `.cube` 入力ファイルを安全に開いて事前検証する（予算予約前に呼ぶ）。
+fn stat_cube_file_safe(path: &Path, limit: u64) -> Result<(File, u64), EditorError> {
     if !path.is_absolute() || path.file_name().is_none() {
         return Err(EditorError::Invalid {
             message: "3D LUT ファイルのパスが正しくありません".into(),
@@ -105,7 +112,7 @@ fn read_cube_file_safe(path: &Path, limit: u64, mon: &dyn Monitor) -> Result<Vec
             opts.custom_flags(O_NOFOLLOW | O_NONBLOCK);
         }
     }
-    let mut file = opts.open(path).map_err(|e| EditorError::Invalid {
+    let file = opts.open(path).map_err(|e| EditorError::Invalid {
         message: format!("3D LUT ファイルを開けません：{e}"),
         issues: Vec::new(),
     })?;
@@ -131,17 +138,32 @@ fn read_cube_file_safe(path: &Path, limit: u64, mon: &dyn Monitor) -> Result<Vec
             ".cube ファイル（{len} B）が上限 {limit} B を超えます"
         )));
     }
+    Ok((file, len))
+}
 
-    let mut buf = Vec::with_capacity(len.min(64 * 1024) as usize);
+/// 事前検証済みの `.cube` ファイルを読む（`EINTR` 再試行・サイズ上限・キャンセル検査）。
+fn read_cube_file_into(
+    mut file: File,
+    hint_len: u64,
+    limit: u64,
+    mon: &dyn Monitor,
+) -> Result<Vec<u8>, EditorError> {
+    let mut buf = Vec::with_capacity(hint_len.min(64 * 1024) as usize);
     let mut chunk = [0u8; READ_CHUNK];
     loop {
         if mon.canceled() {
             return Err(EditorError::Canceled);
         }
-        let n = file.read(&mut chunk).map_err(|e| EditorError::Invalid {
-            message: format!("3D LUT ファイルを読めません：{e}"),
-            issues: Vec::new(),
-        })?;
+        let n = match file.read(&mut chunk) {
+            Ok(n) => n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => {
+                return Err(EditorError::Invalid {
+                    message: format!("3D LUT ファイルを読めません：{e}"),
+                    issues: Vec::new(),
+                });
+            }
+        };
         if n == 0 {
             break;
         }
@@ -161,9 +183,13 @@ fn read_cube_file_safe(path: &Path, limit: u64, mon: &dyn Monitor) -> Result<Vec
     Ok(buf)
 }
 
-/// 同一ディレクトリの一時ファイル（`0600`・`O_CREAT | O_EXCL | O_NOFOLLOW`）へ書き、`sync_all` → `rename` → 親 `sync_all`。
-fn write_cube_atomic(dest: &Path, bytes: &[u8]) -> Result<(), EditorError> {
-    if let Ok(meta) = std::fs::symlink_metadata(dest) {
+/// 書き出し先パスと正規化済み親ディレクトリを描画前に検証する（壊れたシンボリックリンク・フォルダ・ライブラリ内を拒否）。
+fn check_export_path_and_parent(
+    library: &crate::library::Library,
+    dest_path: &Path,
+) -> Result<(PathBuf, OsString), EditorError> {
+    let checked = check_export_path(library, dest_path)?;
+    if let Ok(meta) = std::fs::symlink_metadata(&checked) {
         if meta.file_type().is_symlink() {
             return Err(EditorError::Invalid {
                 message: "シンボリックリンクの上書きはできません".into(),
@@ -177,12 +203,56 @@ fn write_cube_atomic(dest: &Path, bytes: &[u8]) -> Result<(), EditorError> {
             });
         }
     }
-    let parent = dest.parent().ok_or_else(|| EditorError::Invalid {
-        message: "書き出し先のフォルダが見つかりません".into(),
-        issues: Vec::new(),
-    })?;
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = parent.join(format!(".kura-lut-{}-{seq}.tmp", std::process::id()));
+    let parent = checked
+        .parent()
+        .and_then(|p| p.canonicalize().ok())
+        .ok_or_else(|| EditorError::Invalid {
+            message: "書き出し先のフォルダが見つかりません".into(),
+            issues: Vec::new(),
+        })?;
+    if !parent.is_dir() {
+        return Err(EditorError::Invalid {
+            message: "書き出し先のフォルダが見つかりません".into(),
+            issues: Vec::new(),
+        });
+    }
+    let file_name = checked
+        .file_name()
+        .ok_or_else(|| EditorError::Invalid {
+            message: "書き出し先のファイル名が正しくありません".into(),
+            issues: Vec::new(),
+        })?
+        .to_os_string();
+    Ok((parent, file_name))
+}
+
+/// 正規化済み親ディレクトリへ束縛し、衝突再試行付き一時ファイル（`create_new(true)`・`O_NOFOLLOW`・
+/// `0o644 & ~umask`）へ書いて `sync_all` → 再照合 → `rename` → 親 `sync_all`（失敗を伝搬）で保存する。
+pub(super) fn write_cube_atomic_at(
+    parent_dir: &Path,
+    file_name: &OsString,
+    bytes: &[u8],
+    mon: &dyn Monitor,
+    seq_counter: &AtomicU64,
+) -> Result<PathBuf, EditorError> {
+    if mon.canceled() {
+        return Err(EditorError::Canceled);
+    }
+    let dest = parent_dir.join(file_name);
+    if let Ok(meta) = std::fs::symlink_metadata(&dest) {
+        if meta.file_type().is_symlink() {
+            return Err(EditorError::Invalid {
+                message: "シンボリックリンクの上書きはできません".into(),
+                issues: Vec::new(),
+            });
+        }
+        if meta.is_dir() {
+            return Err(EditorError::Invalid {
+                message: "フォルダには書き出せません".into(),
+                issues: Vec::new(),
+            });
+        }
+    }
 
     struct TmpGuard(PathBuf, bool);
     impl Drop for TmpGuard {
@@ -192,36 +262,87 @@ fn write_cube_atomic(dest: &Path, bytes: &[u8]) -> Result<(), EditorError> {
             }
         }
     }
+
+    let (mut file, tmp_path) = {
+        let mut opened = None;
+        for _ in 0..MAX_TMP_RETRIES {
+            let seq = seq_counter.fetch_add(1, Ordering::Relaxed);
+            let candidate = parent_dir.join(format!(".kura-lut-{}-{seq}.tmp", std::process::id()));
+            let mut opts = OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use crate::project::sync_status::O_NOFOLLOW;
+                use std::os::unix::fs::OpenOptionsExt;
+                // カーネルの live umask が適用され `0o644 & ~umask` になる（`sync_apply` 準拠）。
+                opts.mode(0o644);
+                if O_NOFOLLOW != 0 {
+                    opts.custom_flags(O_NOFOLLOW);
+                }
+            }
+            match opts.open(&candidate) {
+                Ok(f) => {
+                    opened = Some((f, candidate));
+                    break;
+                }
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    return Err(EditorError::Failed(format!(
+                        "一時ファイルを作成できません：{e}"
+                    )));
+                }
+            }
+        }
+        opened.ok_or_else(|| {
+            EditorError::Failed("一時ファイル名の競合を解消できませんでした".into())
+        })?
+    };
+    // `create_new(true)` が成功して自前ファイルを作ったあとでのみ TmpGuard を武装する
     let mut guard = TmpGuard(tmp_path.clone(), true);
 
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use crate::project::sync_status::O_NOFOLLOW;
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-        if O_NOFOLLOW != 0 {
-            opts.custom_flags(O_NOFOLLOW);
-        }
-    }
-    let mut file = opts
-        .open(&tmp_path)
-        .map_err(|e| EditorError::Failed(format!("一時ファイルを作成できません：{e}")))?;
     file.write_all(bytes)
         .map_err(|e| EditorError::Failed(format!("3D LUT を書き込めません：{e}")))?;
     file.sync_all()
         .map_err(|e| EditorError::Failed(format!("3D LUT の同期に失敗しました：{e}")))?;
     drop(file);
 
-    std::fs::rename(&tmp_path, dest)
+    if mon.canceled() {
+        return Err(EditorError::Canceled);
+    }
+    // `rename` 直前に親ディレクトリ実体・対象種別を再照合（TOCTOU 防御）
+    let current_parent = parent_dir
+        .canonicalize()
+        .map_err(|e| EditorError::Failed(format!("書き出し先のフォルダを確認できません：{e}")))?;
+    if current_parent != parent_dir {
+        return Err(EditorError::Invalid {
+            message: "書き出し先のフォルダが変更されました".into(),
+            issues: Vec::new(),
+        });
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(&dest) {
+        if meta.file_type().is_symlink() {
+            return Err(EditorError::Invalid {
+                message: "シンボリックリンクの上書きはできません".into(),
+                issues: Vec::new(),
+            });
+        }
+        if meta.is_dir() {
+            return Err(EditorError::Invalid {
+                message: "フォルダには書き出せません".into(),
+                issues: Vec::new(),
+            });
+        }
+    }
+
+    std::fs::rename(&tmp_path, &dest)
         .map_err(|e| EditorError::Failed(format!("書き出し先へ配置できません：{e}")))?;
     guard.1 = false;
 
-    if let Ok(dir) = File::open(parent) {
-        let _ = dir.sync_all();
-    }
-    Ok(())
+    let dir = File::open(parent_dir)
+        .map_err(|e| EditorError::Failed(format!("書き出し先フォルダを開けません：{e}")))?;
+    dir.sync_all()
+        .map_err(|e| EditorError::Failed(format!("書き出し先フォルダの同期に失敗しました：{e}")))?;
+    Ok(dest)
 }
 
 /// `.cube` 3D LUT ファイルを文書に添付する一時固定資源として読み込み、`adjust.lut_3d` ノードを 1 Undo 手で追加する。
@@ -241,8 +362,10 @@ pub fn attach_lut_3d(
         });
     }
     let limits = {
-        let guard = editor.lock_state();
-        let st = guard.as_ref().ok_or(EditorError::NoSession)?;
+        let mut guard = editor.lock_state();
+        let st = guard.as_mut().ok_or(EditorError::NoSession)?;
+        let mut pre_notices = Vec::new();
+        editor.sync_save(env, st, &mut pre_notices);
         if st.needs_reopen {
             return Err(EditorError::Conflict(
                 "版に戻したので、エディタを開き直してください".into(),
@@ -262,8 +385,15 @@ pub fn attach_lut_3d(
         editor.runtime.preview(|e| e.limits().clone())
     };
 
-    // 錠の外で安全読込・厳密復号・クラッシュ安全 CAS 登録を行う
-    let bytes = read_cube_file_safe(path, limits.max_lut_bytes, editor.cancel.as_ref())?;
+    // 錠の外で事前検証・予算確保・安全読込・厳密復号・クラッシュ安全 CAS 登録を行う
+    let (file, file_len) = stat_cube_file_safe(path, limits.max_lut_bytes)?;
+    let work_bytes = editor.codecs.shape_work_bytes(CUBE_FORMAT, file_len);
+    let decode_lease = editor
+        .runtime
+        .budget()
+        .acquire(work_bytes, Class::Interactive, editor.cancel.as_ref())
+        .map_err(|e| EditorError::from_engine("3D LUT 読み込みのメモリを確保できません", e))?;
+    let bytes = read_cube_file_into(file, file_len, limits.max_lut_bytes, editor.cancel.as_ref())?;
     let (decoded_val, decoded_stamp) = editor
         .runtime
         .preview(|_| {
@@ -279,189 +409,232 @@ pub fn attach_lut_3d(
     if !matches!(decoded_val, Value::Lut(_)) {
         return Err(EditorError::Failed("3D LUT の復号結果が不正です".into()));
     }
+    drop(decode_lease);
+
     let opt_digest = anchors::options_digest(&DecodeOptions::default())?;
     let (hash, blob_id, created_new_blob) =
         layers::merge::place_ephemeral_bytes(env.library, CUBE_FORMAT, &bytes)?;
+    drop(bytes);
 
     let ticket = editor.latest.issue(editor.cancel.clone());
     editor.latest.supersede(ticket.generation());
 
-    let mut guard = editor.lock_state();
-    let rollback_db = |created: bool| {
-        if created {
-            layers::merge::release_ephemeral_blobs(env.library, &[hash]);
-        }
-    };
-    if editor.cancel.canceled() {
-        rollback_db(created_new_blob);
-        return Err(EditorError::Canceled);
-    }
-    let Some(st) = guard.as_mut() else {
-        rollback_db(created_new_blob);
-        return Err(EditorError::NoSession);
-    };
-    if st.needs_reopen {
-        rollback_db(created_new_blob);
-        return Err(EditorError::Conflict(
-            "版に戻したので、エディタを開き直してください".into(),
-        ));
-    }
-    if st.audio.is_some() {
-        rollback_db(created_new_blob);
-        return Err(EditorError::Invalid {
-            message: "音声のエディタには 3D LUT を読み込めません".into(),
-            issues: Vec::new(),
-        });
-    }
-    if st.session.is_provisional() {
-        rollback_db(created_new_blob);
-        return Err(EditorError::Conflict(
-            "操作の途中で 3D LUT は読み込めません".into(),
-        ));
-    }
-
-    let pool_key = (hash, opt_digest);
-    let inserted_into_pool = if !st.fixed_pool.contains_key(&pool_key) {
-        let shape = decoded_val.shape();
-        let fp_input = FingerprintedInput::decoded(decoded_val, hash, &decoded_stamp);
-        if let Err(err) = register_fixed_external(st, &editor.runtime, &fp_input.value) {
+    let (res, evicted_pins) = {
+        let mut guard = editor.lock_state();
+        let rollback_db = |created: bool| {
+            if created {
+                layers::merge::release_ephemeral_blobs(env.library, &[hash]);
+            }
+        };
+        if editor.cancel.canceled() {
             rollback_db(created_new_blob);
-            return Err(err);
+            return Err(EditorError::Canceled);
         }
-        st.fixed_pool.insert(
-            pool_key,
-            LoadedFixed {
-                input: fp_input,
-                shape,
-                blob_id,
-                format: CUBE_FORMAT,
-            },
-        );
-        true
-    } else {
-        false
-    };
+        let Some(st) = guard.as_mut() else {
+            rollback_db(created_new_blob);
+            return Err(EditorError::NoSession);
+        };
+        let mut notices = Vec::new();
+        editor.sync_save(env, st, &mut notices);
+        if st.needs_reopen {
+            rollback_db(created_new_blob);
+            return Err(EditorError::Conflict(
+                "版に戻したので、エディタを開き直してください".into(),
+            ));
+        }
+        if st.audio.is_some() {
+            rollback_db(created_new_blob);
+            return Err(EditorError::Invalid {
+                message: "音声のエディタには 3D LUT を読み込めません".into(),
+                issues: Vec::new(),
+            });
+        }
+        if st.session.is_provisional() {
+            rollback_db(created_new_blob);
+            return Err(EditorError::Conflict(
+                "操作の途中で 3D LUT は読み込めません".into(),
+            ));
+        }
 
-    let inserted_ephemeral = if created_new_blob && !st.ephemeral_fixed_blobs.contains_key(&hash) {
-        st.ephemeral_fixed_blobs.insert(
+        let pool_key = (hash, opt_digest);
+        let prev_blob_id = st.fixed_pool.get(&pool_key).map(|f| f.blob_id);
+        let inserted_into_pool = if let Some(loaded) = st.fixed_pool.get_mut(&pool_key) {
+            // 別アイテムで再利用された既存ブロブでも最新の DB blob_id へ揃える
+            loaded.blob_id = blob_id;
+            false
+        } else {
+            let shape = decoded_val.shape();
+            let fp_input = FingerprintedInput::decoded(decoded_val, hash, &decoded_stamp);
+            if let Err(err) = register_fixed_external(st, &editor.runtime, &fp_input.value) {
+                rollback_db(created_new_blob);
+                return Err(err);
+            }
+            st.fixed_pool.insert(
+                pool_key,
+                LoadedFixed {
+                    input: fp_input,
+                    shape,
+                    blob_id,
+                    format: CUBE_FORMAT,
+                },
+            );
+            true
+        };
+
+        // `.cube` は常に `raw_bytes` から再構成でき `items` 非対象のため、再利用時も必ず追跡登録する
+        let prev_ephemeral = st.ephemeral_fixed_blobs.insert(
             hash,
             EphemeralBlobOrigin {
                 created_in_session: true,
             },
         );
-        true
-    } else {
-        if let Some(origin) = st.ephemeral_fixed_blobs.get_mut(&hash) {
-            origin.created_in_session = true;
-        }
-        false
-    };
 
-    let cleanup_on_err = |st: &mut super::State| {
-        if inserted_into_pool && let Some(removed) = st.fixed_pool.remove(&pool_key) {
-            st.cache.unregister_external(&removed.input.value);
-            settle(st);
-        }
-        if inserted_ephemeral {
-            st.ephemeral_fixed_blobs.remove(&hash);
-        }
-        rollback_db(created_new_blob);
-    };
-
-    let mut g = st.session.head().to_graph();
-    let role = DocRole::Fixed { hash };
-    let decode = DecodeOptions::default();
-    let lut_input_id = if let Some(slot) = g
-        .inputs
-        .iter()
-        .find(|s| s.role == role && s.decode == decode)
-    {
-        slot.id
-    } else {
-        let next_num = g.inputs.iter().map(|s| s.id.0).max().map_or(0, |m| m + 1);
-        let id = InputId(next_num);
-        g.inputs.push(InputSlot { id, role, decode });
-        id
-    };
-    let Some(out_slot) = g.outputs.iter().position(|o| o.id == st.output) else {
-        cleanup_on_err(st);
-        return Err(EditorError::Failed("出力スロットが見つかりません".into()));
-    };
-    let prev_port = g.outputs[out_slot].from;
-    let node_id = NodeId(g.next_id);
-    let Some(next_id) = g.next_id.checked_add(1) else {
-        cleanup_on_err(st);
-        return Err(EditorError::Failed("ノード ID が上限に達しました".into()));
-    };
-    g.next_id = next_id;
-    g.nodes.push(Node {
-        id: node_id,
-        op: "adjust.lut_3d".into(),
-        v: 1,
-        params: json!({
-            "intensity": 100.0,
-            "colorSpace": cs,
-        }),
-        inputs: vec![prev_port, PortRef::Input { id: lut_input_id }],
-        seed: 0,
-        enabled: true,
-        meta: None,
-    });
-    g.outputs[out_slot].from = PortRef::Node { id: node_id };
-
-    let head_before = st.session.head_rev();
-    if let Err(err) = editor
-        .runtime
-        .preview(|e| commit_doc_checked(e, st, Edit::Replace { graph: g }, CommitMode::Step))
-    {
-        cleanup_on_err(st);
-        return Err(EditorError::from_engine(
-            "3D LUT ノードを追加できません",
-            err,
-        ));
-    }
-
-    let draft_wants_head = !editor.autosave.is_off()
-        && (st.session.is_dirty() || st.saving.is_some_and(|s| s.kind != SaveKind::Revert));
-    let mut head_protected_by_draft = false;
-    let mut ensure_res: Result<(), EditorError> = Ok(());
-    if st.session.head_rev() != head_before {
-        if draft_wants_head {
-            match layers::merge::ensure_head_ephemeral_blobs_in_db(
-                env.library,
-                &editor.codecs,
-                st,
-                true,
-            ) {
-                Ok(out) => {
-                    if !out.missing_in_db {
-                        editor.schedule_draft_immediate(st);
-                        head_protected_by_draft = true;
-                    }
+        let cleanup_on_err = |st: &mut super::State| {
+            if inserted_into_pool {
+                if let Some(removed) = st.fixed_pool.remove(&pool_key) {
+                    st.cache.unregister_external(&removed.input.value);
+                    settle(st);
                 }
-                Err(err) => {
-                    ensure_res = Err(err);
+            } else if let Some(old_id) = prev_blob_id
+                && let Some(loaded) = st.fixed_pool.get_mut(&pool_key)
+            {
+                loaded.blob_id = old_id;
+            }
+            match prev_ephemeral {
+                Some(old) => {
+                    st.ephemeral_fixed_blobs.insert(hash, old);
+                }
+                None => {
+                    st.ephemeral_fixed_blobs.remove(&hash);
                 }
             }
-        } else {
-            editor.schedule_draft_immediate(st);
-        }
-    }
-    layers::merge::release_unreferenced_ephemeral_blobs(env.library, st, !head_protected_by_draft);
-    ensure_res?;
+            rollback_db(created_new_blob);
+        };
 
-    let view = editor.render(st, vp, &ticket)?;
-    let ivp = vp.image();
-    let sel = selection::sync_after_step(&editor, st, &ivp);
-    Ok(StepOutcome {
-        status: Editor::status(st),
-        created: vec![node_id],
-        rejected: None,
-        doc: Editor::report_doc(st),
-        view,
-        notices: Vec::new(),
-        selection: sel,
-    })
+        let mut g = st.session.head().to_graph();
+        let role = DocRole::Fixed { hash };
+        let decode = DecodeOptions::default();
+        let lut_input_id = if let Some(slot) = g
+            .inputs
+            .iter()
+            .find(|s| s.role == role && s.decode == decode)
+        {
+            slot.id
+        } else {
+            let next_num = match g.inputs.iter().map(|s| s.id.0).max() {
+                Some(m) => match m.checked_add(1) {
+                    Some(n) => n,
+                    None => {
+                        cleanup_on_err(st);
+                        return Err(EditorError::TooLarge("入力 ID が上限に達しました".into()));
+                    }
+                },
+                None => 0,
+            };
+            let id = InputId(next_num);
+            g.inputs.push(InputSlot { id, role, decode });
+            id
+        };
+        let Some(out_slot) = g.outputs.iter().position(|o| o.id == st.output) else {
+            cleanup_on_err(st);
+            return Err(EditorError::Failed("出力スロットが見つかりません".into()));
+        };
+        if g.next_id >= MAX_USER_NODE_ID {
+            cleanup_on_err(st);
+            return Err(EditorError::TooLarge("ノード ID が上限に達しました".into()));
+        }
+        let prev_port = g.outputs[out_slot].from;
+        let node_id = NodeId(g.next_id);
+        let Some(next_id) = g.next_id.checked_add(1) else {
+            cleanup_on_err(st);
+            return Err(EditorError::TooLarge("ノード ID が上限に達しました".into()));
+        };
+        g.next_id = next_id;
+        g.nodes.push(Node {
+            id: node_id,
+            op: "adjust.lut_3d".into(),
+            v: 1,
+            params: json!({
+                "intensity": 100.0,
+                "colorSpace": cs,
+            }),
+            inputs: vec![prev_port, PortRef::Input { id: lut_input_id }],
+            seed: 0,
+            enabled: true,
+            meta: None,
+        });
+        g.outputs[out_slot].from = PortRef::Node { id: node_id };
+
+        let head_before = st.session.head_rev();
+        if let Err(err) = editor
+            .runtime
+            .preview(|e| commit_doc_checked(e, st, Edit::Replace { graph: g }, CommitMode::Step))
+        {
+            cleanup_on_err(st);
+            return Err(EditorError::from_engine(
+                "3D LUT ノードを追加できません",
+                err,
+            ));
+        }
+
+        // Redo 枝の切り捨て等で履歴全体から参照されなくなった一時固定ブロブを即座に回収する
+        layers::merge::reap_stale_ephemeral_blobs(env.library, st);
+
+        let draft_wants_head = !editor.autosave.is_off()
+            && (st.session.is_dirty() || st.saving.is_some_and(|s| s.kind != SaveKind::Revert));
+        let mut head_protected_by_draft = false;
+        let mut ensure_res: Result<(), EditorError> = Ok(());
+        if st.session.head_rev() != head_before {
+            if draft_wants_head {
+                match layers::merge::ensure_head_ephemeral_blobs_in_db(
+                    env.library,
+                    &editor.codecs,
+                    st,
+                    true,
+                ) {
+                    Ok(out) => {
+                        if !out.missing_in_db {
+                            if editor.schedule_draft_immediate(st) {
+                                head_protected_by_draft = true;
+                            } else {
+                                ensure_res =
+                                    Err(EditorError::Failed("下書きを保存できませんでした".into()));
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        ensure_res = Err(err);
+                    }
+                }
+            } else {
+                let _ = editor.schedule_draft_immediate(st);
+            }
+        }
+        layers::merge::release_unreferenced_ephemeral_blobs(
+            env.library,
+            st,
+            !head_protected_by_draft,
+        );
+        let outcome = (|| -> Result<StepOutcome, EditorError> {
+            ensure_res?;
+            let view = editor.render(st, vp, &ticket)?;
+            let ivp = vp.image();
+            let sel = selection::sync_after_step(&editor, st, &ivp);
+            Ok(StepOutcome {
+                status: Editor::status(st),
+                created: vec![node_id],
+                rejected: None,
+                doc: Editor::report_doc(st),
+                view,
+                notices,
+                selection: sel,
+            })
+        })();
+        let evicted = sync_ml_pins(st);
+        (outcome, evicted)
+    };
+    drop_ml_pins_outside_lock(&editor.library, evicted_pins);
+    res
 }
 
 /// 現在の確定頭を `.cube` 3D LUT として書き出せるか検査する。
@@ -470,8 +643,26 @@ pub fn check_lut_exportable(
     session: &str,
 ) -> Result<LutExportCheck, EditorError> {
     let editor = editor_of(env, session)?;
-    let guard = editor.lock_state();
-    let st = guard.as_ref().ok_or(EditorError::NoSession)?;
+    if editor.recipe.is_some() {
+        return Err(EditorError::Invalid {
+            message: "レシピの見本編集からは 3D LUT (.cube) を書き出せません".into(),
+            issues: Vec::new(),
+        });
+    }
+    let mut guard = editor.lock_state();
+    let st = guard.as_mut().ok_or(EditorError::NoSession)?;
+    let mut notices = Vec::new();
+    editor.sync_save(env, st, &mut notices);
+    if st.needs_reopen {
+        return Err(EditorError::Conflict(
+            "版に戻したので、エディタを開き直してください".into(),
+        ));
+    }
+    if st.session.is_provisional() {
+        return Err(EditorError::Conflict(
+            "操作の途中で 3D LUT の書き出し可否を確認できません".into(),
+        ));
+    }
     if st.audio.is_some() {
         return Ok(LutExportCheck {
             exportable: false,
@@ -505,12 +696,21 @@ pub fn export_lut_cube(
             issues: Vec::new(),
         });
     }
-    let dest = check_export_path(env.library, dest_path)?;
     let editor = editor_of(env, session)?;
+    if editor.recipe.is_some() {
+        return Err(EditorError::Invalid {
+            message: "レシピの見本編集からは 3D LUT (.cube) を書き出せません".into(),
+            issues: Vec::new(),
+        });
+    }
+    // 描画前に書き出し先・親ディレクトリ・壊れたシンボリックリンク・ライブラリ内を厳密検証する
+    let (parent_dir, file_name) = check_export_path_and_parent(env.library, dest_path)?;
 
-    let (graph, wcs, fixed_inputs) = {
-        let guard = editor.lock_state();
-        let st = guard.as_ref().ok_or(EditorError::NoSession)?;
+    let (graph, wcs, primary_icc, fixed_inputs) = {
+        let mut guard = editor.lock_state();
+        let st = guard.as_mut().ok_or(EditorError::NoSession)?;
+        let mut notices = Vec::new();
+        editor.sync_save(env, st, &mut notices);
         if st.needs_reopen {
             return Err(EditorError::Conflict(
                 "版に戻したので、エディタを開き直してください".into(),
@@ -530,22 +730,39 @@ pub fn export_lut_cube(
         let head = st.session.head();
         let graph = head.to_graph();
         let wcs = head.working_color_space();
+        let mut primary_icc: Option<Arc<Vec<u8>>> = None;
         let mut fixed_inputs: BTreeMap<InputId, FingerprintedInput> = BTreeMap::new();
         for slot in &graph.inputs {
-            if let DocRole::Fixed { hash } = slot.role {
-                let opt_digest = anchors::options_digest(&slot.decode)?;
-                if let Some(loaded) = st.fixed_pool.get(&(hash, opt_digest)) {
-                    fixed_inputs.insert(slot.id, loaded.input.clone());
+            match slot.role {
+                DocRole::Primary if primary_icc.is_none() => {
+                    let from_pool = anchors::options_digest(&slot.decode)
+                        .ok()
+                        .and_then(|d| st.primary_pool.get(&d))
+                        .map(|p| &p.input.value);
+                    let val = from_pool.or_else(|| st.inputs.get(&slot.id).map(|i| &i.value));
+                    if let Some(Value::Image(img)) = val {
+                        primary_icc = img.meta.icc.clone();
+                    }
                 }
+                DocRole::Fixed { hash } => {
+                    let opt_digest = anchors::options_digest(&slot.decode)?;
+                    if let Some(loaded) = st.fixed_pool.get(&(hash, opt_digest)) {
+                        fixed_inputs.insert(slot.id, loaded.input.clone());
+                    }
+                }
+                _ => {}
             }
         }
-        (graph, wcs, fixed_inputs)
+        // 大格子（65³）書き出しの予算確保前に追い出し可能なキャッシュを解放する
+        editor.evict_reclaimable_caches(st, None, true);
+        (graph, wcs, primary_icc, fixed_inputs)
     };
 
+    // 格子・描画結果・Vec<[f32;3]>・整形済みテキスト・エンジン作業分を合わせたピーク予算
     let cube_est = u64::from(size)
         .saturating_mul(u64::from(size))
         .saturating_mul(u64::from(size))
-        .saturating_mul(48)
+        .saturating_mul(64)
         .max(1 << 20);
     let _lease = editor
         .runtime
@@ -561,6 +778,7 @@ pub fn export_lut_cube(
                 &graph,
                 &fixed_inputs,
                 wcs,
+                primary_icc.as_ref(),
                 size,
                 title,
                 editor.cancel.as_ref(),
@@ -569,7 +787,13 @@ pub fn export_lut_cube(
         .map_err(|e| EditorError::from_engine("3D LUT (.cube) を書き出せません", e))?;
 
     let bytes = text.as_bytes();
-    write_cube_atomic(&dest, bytes)?;
+    let dest = write_cube_atomic_at(
+        &parent_dir,
+        &file_name,
+        bytes,
+        editor.cancel.as_ref(),
+        &TMP_SEQ,
+    )?;
     Ok(LutExportResult {
         path: dest,
         size_bytes: bytes.len() as u64,

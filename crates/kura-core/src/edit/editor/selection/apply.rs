@@ -1016,8 +1016,14 @@ pub(in crate::edit::editor) fn remove_node_mask(
             message: format!("操作ノード {} が見つかりません", op_id.0),
             issues: Vec::new(),
         })?;
-    if op_node.inputs.len() != 1
+    let extra_inputs_fixed = op_node
+        .inputs
+        .iter()
+        .skip(1)
+        .all(|p| matches!(p, PortRef::Input { .. }));
+    if op_node.inputs.is_empty()
         || op_node.inputs.first().copied() != Some(prev)
+        || !extra_inputs_fixed
         || consumer_count(&head, op_id) != 1
     {
         return Err(EditorError::Invalid {

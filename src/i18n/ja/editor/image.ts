@@ -1051,6 +1051,7 @@ export const editorImage = {
     importRecipeDisabled: 'レシピの見本編集では 3D LUT (.cube) を読み込めません',
     importDone: '3D LUT を追加しました',
     importFailed: (reason: string) => `3D LUT を読み込めませんでした：${reason}`,
+    noViewport: '表示範囲を取得できませんでした',
     exportMenu: '3D LUT (.cube) を書き出す…',
     exportTitle: '3D LUT (.cube) を書き出す',
     exportFilter: '3D LUT（.cube）',
@@ -1060,7 +1061,7 @@ export const editorImage = {
     exportBlockedReasons: {
       'layer.multiple': '複数レイヤー',
       'output.multiple': '複数出力',
-      'input.missing': '主入力なし',
+      'input.missing': '主画像入力のない構成（背景結合済みなど）',
       'input.selection': '選択範囲入力',
       audio: '音声',
     } as Record<string, string>,
