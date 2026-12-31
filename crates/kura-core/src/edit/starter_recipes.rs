@@ -258,6 +258,14 @@ fn build_sfx_fade_inout(meta: &StarterSpec) -> Result<Recipe> {
 }
 
 fn build_subject_cutout_trim_png(meta: &StarterSpec) -> Result<Recipe> {
+    build_cutout_trim_png(meta, "vision.foreground/1")
+}
+
+fn build_hq_cutout_trim_png(meta: &StarterSpec) -> Result<Recipe> {
+    build_cutout_trim_png(meta, "coreml.birefnet/1")
+}
+
+fn build_cutout_trim_png(meta: &StarterSpec, generator: &str) -> Result<Recipe> {
     let slot_name = "subject_mask";
     let mask_input_id = InputId(1);
     let g = Graph {
@@ -327,7 +335,7 @@ fn build_subject_cutout_trim_png(meta: &StarterSpec) -> Result<Recipe> {
     };
     let ml_inputs = vec![MlInputSlot {
         slot: slot_name.into(),
-        generator: "vision.foreground/1".into(),
+        generator: generator.into(),
         params_json: json!({}),
         decode: DecodeOptions::default(),
     }];
@@ -469,6 +477,17 @@ const STARTERS: &[StarterSpec] = &[
             "実行時に各静止画へ ML 推論を行います（同じ入力のマスクはキャッシュ再利用）。任意寸法の画像に対応し、被写体が見つからない画像やアニメーションはスキップされます。",
         ),
         build: build_subject_cutout_trim_png,
+    },
+    StarterSpec {
+        id: "hq-cutout-trim-png",
+        name: "高品質切り抜き＋透明余白トリム（BiRefNet・PNG）",
+        description: "Core ML BiRefNet-lite で髪や輪郭の細部まで高精度に切り抜き、周囲の透明余白を切り落として可逆 PNG で書き出します。",
+        media_kind: StarterMediaKind::Image,
+        ops_summary: "ML: 高品質切り抜き（BiRefNet） → 余白トリム → PNG 出力",
+        note: Some(
+            "設定 › AIモデル から BiRefNet-lite の導入が必要です。実行時に各静止画へ ML 推論を行います（同じ入力のマスクはキャッシュ再利用）。被写体が見つからない画像やアニメーションはスキップされます。",
+        ),
+        build: build_hq_cutout_trim_png,
     },
     StarterSpec {
         id: "audio-trim-lufs14-ogg",
@@ -695,10 +714,14 @@ mod tests {
         assert!(env.lib.db().read(recipes::list).unwrap().is_empty());
 
         let starters = list_starters();
-        assert_eq!(starters.len(), 9);
+        assert_eq!(starters.len(), 10);
 
         let engine = Engine::new().unwrap();
-        let v2_ids = ["subject-cutout-trim-png", "audio-trim-lufs14-ogg"];
+        let v2_ids = [
+            "subject-cutout-trim-png",
+            "hq-cutout-trim-png",
+            "audio-trim-lufs14-ogg",
+        ];
         for meta in &starters {
             let raw = starter_json(meta.id).expect("starter_json exists");
             let v: serde_json::Value = serde_json::from_str(raw).unwrap();

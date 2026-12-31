@@ -17,6 +17,7 @@ use kura_engine::NoMonitor;
 use kura_engine::codec::{CodecSet, try_vec};
 use kura_engine::value::{Image, ImageMeta, PixelFormat, Raster, Value};
 
+use super::birefnet::BIREFNET_BUNDLE_NAME;
 use super::inpaint::{LAMA_BUNDLE_NAME, validate_patch_bbox};
 use super::resize::resize_gray8_bilinear;
 use super::sam2::{
@@ -177,7 +178,10 @@ fn execute(
         )));
     }
     match (req.output_kind, generator) {
-        (MlOutputKind::MaskGray8, MlGenerator::Foreground | MlGenerator::Person)
+        (
+            MlOutputKind::MaskGray8,
+            MlGenerator::Foreground | MlGenerator::Person | MlGenerator::BiRefNet,
+        )
         | (MlOutputKind::PatchRgba8, MlGenerator::Lama)
         | (MlOutputKind::Embedding, MlGenerator::Sam2)
         | (MlOutputKind::MaskGray8, MlGenerator::Sam2) => {}
@@ -245,11 +249,33 @@ fn execute(
     }
     validate_input_path(input_path, expected_input_bytes)?;
     validate_output_parent(output_path)?;
-    if req.output_kind != MlOutputKind::PatchRgba8
+    let model_dir_opt = if generator == MlGenerator::BiRefNet {
+        let model_dir_str = req.model_dir.as_deref().ok_or_else(|| ChildErr {
+            code: WireErrorCode::ModelUnavailable,
+            model_corrupt: Some(false),
+            message: "BiRefNet 要求にモデルディレクトリ（modelDir）がありません".into(),
+        })?;
+        let dir = Path::new(model_dir_str);
+        validate_optional_dir(dir, "モデルディレクトリ").map_err(|(_, msg)| ChildErr {
+            code: WireErrorCode::ModelUnavailable,
+            model_corrupt: Some(true),
+            message: msg,
+        })?;
+        let bundle_dir = dir.join(BIREFNET_BUNDLE_NAME);
+        validate_optional_dir(&bundle_dir, BIREFNET_BUNDLE_NAME).map_err(|(_, msg)| ChildErr {
+            code: WireErrorCode::ModelUnavailable,
+            model_corrupt: Some(true),
+            message: msg,
+        })?;
+        Some(dir)
+    } else if req.output_kind != MlOutputKind::PatchRgba8
         && let Some(model_dir) = req.model_dir.as_deref()
     {
         validate_optional_dir(Path::new(model_dir), "モデルディレクトリ")?;
-    }
+        None
+    } else {
+        None
+    };
     if let Some(mask_path) = req.mask_path.as_deref() {
         validate_optional_file(Path::new(mask_path), "補助マスクファイル")?;
     }
@@ -293,6 +319,7 @@ fn execute(
             &input_buf,
             req.width,
             req.height,
+            model_dir_opt,
         )
         .map_err(map_backend_error)?;
 
@@ -941,6 +968,7 @@ mod tests {
             _rgba: &[u8],
             width: u32,
             height: u32,
+            _model_dir: Option<&Path>,
         ) -> Result<Option<RawMask>, MlBackendError> {
             match self.mode {
                 "empty" => Ok(None),

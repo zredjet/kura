@@ -239,6 +239,21 @@ unsafe extern "C" {
         err: *mut u8,
         err_cap: i64,
     ) -> *mut c_void;
+
+    fn kura_ml_birefnet_run(
+        model_dir: *const c_char,
+        rgba_straight: *const u8,
+        len: i64,
+        width: i64,
+        height: i64,
+        row_bytes: i64,
+        out_w: *mut u32,
+        out_h: *mut u32,
+        out_found: *mut i32,
+        status: *mut i32,
+        err: *mut u8,
+        err_cap: i64,
+    ) -> *mut c_void;
 }
 
 /// エラーの文言を受け取る領域の大きさ。
@@ -1152,6 +1167,99 @@ pub(crate) fn ml_sam2_decode(
     Ok(Some((out_w, out_h, pixels)))
 }
 
+/// Core ML BiRefNet-lite（`.cpuAndGPU` 厳密固定）でストレート `Rgba8`（行幅 `stride`、最終行タイト許容）から
+/// `1024×1024` `Gray8` マスク `(width, height, pixels)` を生成する。未検出時は `Ok(None)`。
+/// モデル欠落・読込失敗時は `BackendError::Mismatch`。
+pub(crate) fn ml_birefnet_run(
+    model_dir: &Path,
+    rgba_straight: &[u8],
+    width: u32,
+    height: u32,
+    stride: usize,
+) -> Result<Option<(u32, u32, Vec<u8>)>, BackendError> {
+    if let Err(msg) = check_abi() {
+        return Err(BackendError::Invalid(msg));
+    }
+    let w_usize =
+        usize::try_from(width).map_err(|_| BackendError::Invalid("画像幅が不正です".into()))?;
+    let h_usize =
+        usize::try_from(height).map_err(|_| BackendError::Invalid("画像高さが不正です".into()))?;
+    let min_row = w_usize
+        .checked_mul(4)
+        .ok_or_else(|| BackendError::Invalid("行幅があふれました".into()))?;
+    if width == 0 || height == 0 || stride < min_row {
+        return Err(BackendError::Invalid(
+            "BiRefNet の入力寸法または行幅が不正です".into(),
+        ));
+    }
+    let required = (h_usize - 1)
+        .checked_mul(stride)
+        .and_then(|v| v.checked_add(min_row))
+        .ok_or_else(|| BackendError::Invalid("バッファ長があふれました".into()))?;
+    if rgba_straight.len() < required {
+        return Err(BackendError::Invalid(format!(
+            "BiRefNet の入力バッファが不足しています（{} < {required}）",
+            rgba_straight.len()
+        )));
+    }
+    let model_c = path_to_cstring(model_dir, "BiRefNet モデルディレクトリ")?;
+    let len = len_i64(rgba_straight.len())?;
+    let stride_i64 = len_i64(stride)?;
+    let mut out_w = 0_u32;
+    let mut out_h = 0_u32;
+    let mut found = 0_i32;
+    let mut status = 0_i32;
+    let mut err = ErrBuf::new();
+    // SAFETY: `model_c` は NUL 終端 C 文字列、`rgba_straight` は `len` バイト読取可能（タイト最終行含め検証済み）。
+    // 出力 4 変数はスタック上の有効な領域、`err` は `err.cap()` バイト書込可能。
+    let ptr = unsafe {
+        kura_ml_birefnet_run(
+            model_c.as_ptr(),
+            rgba_straight.as_ptr(),
+            len,
+            i64::from(width),
+            i64::from(height),
+            stride_i64,
+            &raw mut out_w,
+            &raw mut out_h,
+            &raw mut found,
+            &raw mut status,
+            err.ptr(),
+            err.cap(),
+        )
+    };
+    let handle = NonNull::new(ptr).map(SwiftMlMask);
+    err.check(status)?;
+    if found == 0 {
+        return Ok(None);
+    }
+    let Some(handle) = handle else {
+        return Err(BackendError::Failed(
+            "BiRefNet マスクハンドルが返されませんでした".into(),
+        ));
+    };
+    let byte_len_u64 = u64::from(out_w).saturating_mul(u64::from(out_h));
+    let byte_len = usize::try_from(byte_len_u64)
+        .map_err(|_| BackendError::Limit("出力マスクサイズが扱えません".into()))?;
+    let byte_len_i64 = len_i64(byte_len)?;
+    let mut pixels = kura_engine::codec::try_vec(byte_len, 0u8)
+        .map_err(|e| BackendError::Limit(format!("出力マスク領域を確保できません: {e}")))?;
+    let mut copy_err = ErrBuf::new();
+    // SAFETY: `handle` は生きている `MlMaskHandle`、`pixels` は `byte_len` バイト書込可能。
+    let copy_status = unsafe {
+        kura_ml_mask_copy(
+            handle.0.as_ptr(),
+            pixels.as_mut_ptr(),
+            byte_len_i64,
+            copy_err.ptr(),
+            copy_err.cap(),
+        )
+    };
+    copy_err.check(copy_status)?;
+    drop(handle);
+    Ok(Some((out_w, out_h, pixels)))
+}
+
 fn path_to_cstring(path: &Path, label: &str) -> Result<CString, BackendError> {
     let s = path
         .to_str()
@@ -1433,6 +1541,21 @@ mod tests {
                 10,
                 &pt1
             ),
+            Err(BackendError::Mismatch(_))
+        ));
+
+        // BiRefNet-lite（バッファ不足・stride 不足・モデル不在を拒否しハンドルを漏らさない）
+        assert!(matches!(
+            ml_birefnet_run(Path::new("/nonexistent-birefnet"), &[0u8; 4], 2, 2, 8),
+            Err(BackendError::Invalid(_))
+        ));
+        assert!(matches!(
+            ml_birefnet_run(Path::new("/nonexistent-birefnet"), &[0u8; 32], 2, 2, 4),
+            Err(BackendError::Invalid(_))
+        ));
+        // タイト最終行（stride=16, height=2, len=24）を通過してモデル不在 Mismatch を返す
+        assert!(matches!(
+            ml_birefnet_run(Path::new("/nonexistent-birefnet"), &[0u8; 24], 2, 2, 16),
             Err(BackendError::Mismatch(_))
         ));
 

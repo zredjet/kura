@@ -85,6 +85,8 @@ pub struct Precheck {
     pub notes: Vec<RecipeNote>,
     /// N → 1 のシートの見込み（[`precheck_merge`]。1 件ずつの一括は None）。
     pub sheet: Option<SheetInfo>,
+    /// レシピが必要とする Core ML モデルが未導入・破損している場合の案内文（`ApplySheet` で設定導線を表示）。
+    pub model_unavailable: Option<String>,
 }
 
 /// N → 1 のシートの見込み（大きさ・フレームの数は、形を読めたものから。上限しか分からなければ上限）。
@@ -308,17 +310,39 @@ pub fn precheck(
         &|item| one.check(item),
         &|| Verdict::Skip(internal()),
     )?;
+    let model_unavailable = birefnet_model_unavailable(engine, &resolved.recipe);
     let mut out = Precheck {
         total,
         missing,
         memory_budget: runtime.budget().total(),
         notes: resolved.notes,
+        model_unavailable,
         ..Precheck::default()
     };
     for (item, verdict) in items.iter().zip(verdicts) {
         out.add(*item, verdict);
     }
     Ok(out)
+}
+
+fn birefnet_model_unavailable(engine: &EngineServices, recipe: &Recipe) -> Option<String> {
+    if !recipe
+        .ml_inputs
+        .iter()
+        .any(|s| s.generator == "coreml.birefnet/1")
+    {
+        return None;
+    }
+    let mgr = engine.ml_models()?;
+    match mgr.status(crate::ml_models::MlModelId::BiRefNet) {
+        crate::ml_models::MlModelStatus::NotInstalled => {
+            Some("BiRefNet モデルが未導入です（設定 › AIモデル から導入してください）".into())
+        }
+        crate::ml_models::MlModelStatus::Corrupt { reason } => Some(format!(
+            "BiRefNet モデルが破損しています（設定 › AIモデル から再導入してください）: {reason}"
+        )),
+        _ => None,
+    }
 }
 
 /// N → 1 の 1 件の見込み。

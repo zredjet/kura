@@ -437,6 +437,13 @@ fn lookup_ml_asset_meta(
     if let Some(obj) = params_json.as_object()
         && !obj.is_empty()
     {
+        // `coreml.birefnet/1` の全画面マスク（`{"modelSha256":"<64-hex>"}`）はモデル更新後も
+        // 再利用できるようレシピスロットではポータブルな `"{}"` へ正規化する（配置レイヤーは拒否維持）。
+        if generator == "coreml.birefnet/1"
+            && crate::ml_worker::birefnet::parse_portable_birefnet_params(&params_json).is_some()
+        {
+            return Ok(Some((generator.clone(), serde_json::json!({}))));
+        }
         return Err(CoreError::Invalid(
             "画像固有の配置パラメータ（オフセットや固定キャンバス寸法）を持つ ML マスクはレシピに保存できません"
                 .into(),

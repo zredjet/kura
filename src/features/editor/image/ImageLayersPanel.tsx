@@ -179,6 +179,13 @@ function buildLayerContextMenu(args: {
           if (removeBg.ok) void runMlRemoveBackground(removeBg.target);
         },
       },
+      {
+        label: cm.removeBackgroundBiRefNet,
+        disabled: !removeBg.ok,
+        onSelect: () => {
+          if (removeBg.ok) void runMlRemoveBackground(removeBg.target, 'coreml.birefnet/1');
+        },
+      },
       'separator',
       {
         label: cm.flatten,
@@ -284,13 +291,22 @@ function buildLayerContextMenu(args: {
       onSelect: () => removeLayerMask(layer.id),
     });
   }
-  entries.push({
-    label: cm.removeBackground,
-    disabled: !removeBg.ok,
-    onSelect: () => {
-      if (removeBg.ok) void runMlRemoveBackground(removeBg.target);
+  entries.push(
+    {
+      label: cm.removeBackground,
+      disabled: !removeBg.ok,
+      onSelect: () => {
+        if (removeBg.ok) void runMlRemoveBackground(removeBg.target);
+      },
     },
-  });
+    {
+      label: cm.removeBackgroundBiRefNet,
+      disabled: !removeBg.ok,
+      onSelect: () => {
+        if (removeBg.ok) void runMlRemoveBackground(removeBg.target, 'coreml.birefnet/1');
+      },
+    },
+  );
   entries.push(
     'separator',
     {
@@ -732,6 +748,19 @@ function LayerBlendBar({
           <span>
             {removeBg.ok && removeBg.applied ? t.ml.removeBgAppliedBtn : t.ml.removeBgBtn}
           </span>
+        </button>
+        <button
+          type="button"
+          className={styles.removeBgQuickBtn}
+          data-remove-bg-birefnet-quick="true"
+          disabled={!removeBg.ok}
+          title={removeBg.ok ? t.ml.removeBgBiRefNetMenuItem : removeBg.reason}
+          onClick={() => {
+            if (removeBg.ok) void runMlRemoveBackground(removeBg.target, 'coreml.birefnet/1');
+          }}
+        >
+          <RemoveBgIcon size={13} strokeWidth={1.9} />
+          <span>{t.ml.removeBgBiRefNetBtn}</span>
         </button>
         <button
           type="button"

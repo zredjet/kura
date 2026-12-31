@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /// ABI の版。
-#define KURA_FFI_ABI 6u
+#define KURA_FFI_ABI 7u
 
 /// 状態の番号。
 #define KURA_OK 0
@@ -209,5 +209,12 @@ int32_t kura_ml_sam2_encode(const char *model_dir, const uint8_t *rgba_straight,
 void *kura_ml_sam2_decode(const char *model_dir, const char *emb_dir, int64_t src_w, int64_t src_h, const float *xs,
                           const float *ys, const int32_t *labels, int64_t point_count, uint32_t *out_w, uint32_t *out_h,
                           int32_t *out_found, int32_t *status, uint8_t *err, int64_t err_cap);
+
+/// Core ML BiRefNet-lite（.cpuAndGPU 厳密固定）でストレート RGBA8 画像から 1024×1024 Gray8 マスクを生成し
+/// MlMaskHandle を返す（kura_ml_mask_copy / kura_ml_mask_close で取得・解放）。
+/// 未検出時は out_found=0・status=KURA_OK で NULL、モデル欠落・読込失敗時は KURA_MISMATCH。
+void *kura_ml_birefnet_run(const char *model_dir, const uint8_t *rgba_straight, int64_t len, int64_t width,
+                           int64_t height, int64_t row_bytes, uint32_t *out_w, uint32_t *out_h, int32_t *out_found,
+                           int32_t *status, uint8_t *err, int64_t err_cap);
 
 #endif

@@ -37,9 +37,10 @@ use super::audio::handles::HandleMode;
 use super::layers::tree::{inspect_single_ml_mask_root, parse_graph};
 use super::ml::{
     MlRemoveBgTarget, MlSelectOutcome, MlStepOutcome, cancel_ml, cancel_ml_op, ml_inpaint,
-    ml_inpaint_with_op, ml_regenerate_mask, ml_regenerate_patch, ml_remove_background, ml_sam_end,
-    ml_sam_select, ml_sam_select_with_op, ml_select, reset_test_sam2_render_count,
-    set_test_after_register_png_hook, set_test_before_finish_render_hook, test_sam2_render_count,
+    ml_inpaint_with_op, ml_regenerate_mask, ml_regenerate_patch, ml_remove_background,
+    ml_remove_background_with_generator, ml_sam_end, ml_sam_select, ml_sam_select_with_op,
+    ml_select, reset_test_sam2_render_count, set_test_after_register_png_hook,
+    set_test_before_finish_render_hook, test_sam2_render_count,
 };
 use super::selection::{SelectionCombineMode, SelectionOp, SelectionOpOutcome, selection_op};
 use super::tile::{TileFormat, TileRequest, serve as serve_tile};
@@ -6122,5 +6123,205 @@ fn ml_sam_h4_m4_regenerate_guards_and_ambiguous_recipe_provenance_rejection() {
         ),
     }
     close(&env.engine, &sample.session);
+    assert_consistent(&env.lib);
+}
+
+/// M32b-4: `coreml.birefnet/1` の `ml_select`・`ml_remove_background_with_generator`（背景＋配置レイヤー）・
+/// キャッシュ共有・`ml_regenerate_mask`（鮮度検知＋クリア）・レシピ保存（全画面は `schema:2` / `paramsJson:"{}"`、
+/// 配置レイヤーは拒否）を検証する。
+#[test]
+fn m32b4_birefnet_select_remove_bg_regenerate_and_recipe_portability() {
+    let env = M26Env::new(FakeMode::ReactiveToFirstPixel);
+    let (bg_id, _) = env.add_solid_rgba_png(64, 48, [220, 80, 60, 255], "birefnet-bg");
+    let (sprite_id, _) = env.add_solid_rgba_png(24, 20, [200, 120, 40, 255], "birefnet-sprite");
+    let opened = env.open_img(bg_id);
+    let sid = opened.session.clone();
+
+    // 1. ml_select(BiRefNet) → edit_ml_assets に {"modelSha256":"<64-hex>"} で登録される
+    match ml_select(
+        &env.env(),
+        &sid,
+        MlGenerator::BiRefNet,
+        SelectionCombineMode::Replace,
+        &full_ivp(),
+    )
+    .unwrap()
+    {
+        MlSelectOutcome::Applied(selection) => assert!(selection.active && !selection.empty),
+        other => panic!("expected Applied on BiRefNet ml_select, got {other:?}"),
+    }
+    assert_eq!(env.provider.calls(), 1);
+    assert_eq!(
+        *env.provider.last_generator.lock().unwrap(),
+        Some(MlGenerator::BiRefNet)
+    );
+    let expected_sha = crate::ml_models::manifest::manifest(crate::ml_models::MlModelId::BiRefNet)
+        .manifest_digest();
+    let expected_params = format!(r#"{{"modelSha256":"{expected_sha}"}}"#);
+    let saved_params: String = env
+        .lib
+        .db()
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT params_json FROM edit_ml_assets WHERE generator = 'coreml.birefnet/1' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(saved_params, expected_params);
+
+    // 2. 全画面背景への ml_remove_background_with_generator(BiRefNet) は 100% キャッシュヒット（呼出 0 回）
+    let bg_res = match ml_remove_background_with_generator(
+        &env.env(),
+        &sid,
+        MlRemoveBgTarget::Background,
+        MlGenerator::BiRefNet,
+        &full_vp(),
+    )
+    .unwrap()
+    {
+        MlStepOutcome::Applied(r) => r,
+        other => panic!("expected Applied on BiRefNet bg removal, got {other:?}"),
+    };
+    assert_eq!(env.provider.calls(), 1);
+    let bg_layer = image_view_of(&bg_res)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .first()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        bg_layer.ml_mask_generator.as_deref(),
+        Some("coreml.birefnet/1")
+    );
+    assert!(!bg_layer.ml_mask_stale);
+
+    // 3. 全画面 BiRefNet 背景削除からレシピ保存 → schema:2 / ml_inputs[0].generator == "coreml.birefnet/1" / params_json == {}
+    let g_bg = head_graph(&env.env(), &sid).unwrap();
+    let keep_bg: Vec<NodeId> = g_bg.nodes.iter().map(|n| n.id).collect();
+    let rec_id = recipes::create_from_editor(
+        env.lib.db(),
+        env.engine.runtime().unwrap(),
+        "BiRefNet 全画面切り抜き",
+        "",
+        EditorPick {
+            graph: &g_bg,
+            keep: &keep_bg,
+            with_format: false,
+            bindings: Vec::new(),
+            pre_steps: Vec::new(),
+        },
+    )
+    .unwrap();
+    let loaded = recipes::get(env.lib.db(), env.engine.runtime().unwrap(), rec_id).unwrap();
+    assert_eq!(loaded.recipe.ml_inputs.len(), 1);
+    assert_eq!(loaded.recipe.ml_inputs[0].generator, "coreml.birefnet/1");
+    assert_eq!(loaded.recipe.ml_inputs[0].params_json, json!({}));
+
+    // 4. 上流の「背景」枝へ描画して先頭画素を変更 → stale 検知 → ml_regenerate_mask(BiRefNet) で新鮮化
+    let adj_out = step(
+        &env.env(),
+        &sid,
+        vec![Step::Paint {
+            target: PaintTarget::Layer(bg_layer.id),
+            actions: vec![soft_dot_action(0, 0, [10, 20, 30, 255], 16)],
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let bg_after_adj = image_view_of(&adj_out)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.id == bg_layer.id)
+        .unwrap();
+    assert!(bg_after_adj.ml_mask_stale);
+
+    let regen_res = match ml_regenerate_mask(&env.env(), &sid, bg_layer.id, &full_vp()).unwrap() {
+        MlStepOutcome::Applied(r) => r,
+        other => panic!("expected Applied on BiRefNet regenerate_mask, got {other:?}"),
+    };
+    assert_eq!(env.provider.calls(), 2);
+    let regen_layer = image_view_of(&regen_res)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.id == bg_layer.id)
+        .unwrap();
+    assert_eq!(
+        regen_layer.ml_mask_generator.as_deref(),
+        Some("coreml.birefnet/1")
+    );
+    assert!(!regen_layer.ml_mask_stale);
+
+    // 5. 配置レイヤーの BiRefNet 背景削除は canvas/offset 入り params_json を保存し、レシピ保存は拒否される
+    let added = step(
+        &env.env(),
+        &sid,
+        vec![Step::AddImageLayer {
+            item_id: sprite_id,
+            target: ChainTarget::Root,
+            at: None,
+            name: Some("配置スプライト".into()),
+            offset: Some(IPoint { x: 8, y: 6 }),
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let sprite_layer_id = added.created[0];
+    let placed_res = match ml_remove_background_with_generator(
+        &env.env(),
+        &sid,
+        MlRemoveBgTarget::Layer(sprite_layer_id),
+        MlGenerator::BiRefNet,
+        &full_vp(),
+    )
+    .unwrap()
+    {
+        MlStepOutcome::Applied(r) => r,
+        other => panic!("expected Applied on placed BiRefNet layer, got {other:?}"),
+    };
+    let placed_layer = image_view_of(&placed_res)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.id == sprite_layer_id)
+        .unwrap();
+    assert_eq!(
+        placed_layer.ml_mask_generator.as_deref(),
+        Some("coreml.birefnet/1")
+    );
+
+    let g_placed = head_graph(&env.env(), &sid).unwrap();
+    let keep_placed: Vec<NodeId> = g_placed.nodes.iter().map(|n| n.id).collect();
+    let err = recipes::create_from_editor(
+        env.lib.db(),
+        env.engine.runtime().unwrap(),
+        "配置 BiRefNet は保存不可",
+        "",
+        EditorPick {
+            graph: &g_placed,
+            keep: &keep_placed,
+            with_format: false,
+            bindings: Vec::new(),
+            pre_steps: Vec::new(),
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Invalid(_)),
+        "expected Invalid rejecting placed BiRefNet mask, got {err:?}"
+    );
+
+    close(&env.engine, &sid);
     assert_consistent(&env.lib);
 }

@@ -105,6 +105,9 @@ pub enum EditMlGeneratorDto {
     /// 人物マスク（Apple Vision `VNGeneratePersonSegmentationRequest`）。
     #[serde(rename = "vision.person/1")]
     Person,
+    /// 高精度被写体切り抜きマスク（Core ML BiRefNet-lite `coreml.birefnet/1`）。
+    #[serde(rename = "coreml.birefnet/1")]
+    BiRefNet,
 }
 
 impl From<EditMlGeneratorDto> for MlGenerator {
@@ -112,6 +115,7 @@ impl From<EditMlGeneratorDto> for MlGenerator {
         match g {
             EditMlGeneratorDto::Foreground => Self::Foreground,
             EditMlGeneratorDto::Person => Self::Person,
+            EditMlGeneratorDto::BiRefNet => Self::BiRefNet,
         }
     }
 }

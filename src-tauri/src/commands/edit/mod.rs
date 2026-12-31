@@ -562,7 +562,7 @@ pub async fn edit_ml_sam_end(
     .await
 }
 
-/// 背景または対応レイヤーへ `vision.foreground/1` による非破壊マスクを 1 手で適用する（M26 段 3）。
+/// 背景または対応レイヤーへ `vision.foreground/1` または `coreml.birefnet/1` による非破壊マスクを 1 手で適用する（M26 段 3・M32b-4）。
 #[tauri::command]
 #[specta::specta]
 pub async fn edit_ml_remove_background(
@@ -570,12 +570,23 @@ pub async fn edit_ml_remove_background(
     session: String,
     target: EditMlRemoveBgTargetDto,
     viewport: EditImageViewportDto,
+    generator: Option<EditMlGeneratorDto>,
 ) -> Result<EditMlStepOutcomeDto, AppError> {
     let lib = state.session()?;
+    let ml_generator = generator
+        .map(kura_core::ml_worker::MlGenerator::from)
+        .unwrap_or(kura_core::ml_worker::MlGenerator::Foreground);
     blocking(move || {
         let env = EditorEnv::of(&lib)?;
         let vp = Viewport::Image(viewport.into());
-        Ok(editor::ml_remove_background(&env, &session, target.into(), &vp)?.into())
+        Ok(editor::ml_remove_background_with_generator(
+            &env,
+            &session,
+            target.into(),
+            ml_generator,
+            &vp,
+        )?
+        .into())
     })
     .await
 }

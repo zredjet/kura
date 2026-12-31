@@ -630,17 +630,20 @@ describe('M26 段 4（E93）：下部カプセル・［被写体 ▾］ポップ
       expect(maxHeight).toBeLessThanOrEqual(530 - 8 - 56);
 
       const items = within(menu).getAllByRole('menuitem');
-      expect(items).toHaveLength(3);
-      expect(items[2]).toBeDisabled(); // 調整レイヤーなので「背景を削除」は無効
+      expect(items).toHaveLength(5);
+      expect(items[3]).toBeDisabled(); // 調整レイヤーなので「背景を削除」は無効
+      expect(items[4]).toBeDisabled(); // 調整レイヤーなので「背景を削除（BiRefNet）」も無効
       expect(document.activeElement).toBe(items[0]);
 
-      // ArrowDown → items[1]、さらに ArrowDown → disabled items[2] を飛ばして items[0] へ折り返す
+      // ArrowDown → items[1] → items[2]、さらに ArrowDown → disabled items[3..4] を飛ばして items[0] へ折り返す
       fireEvent.keyDown(menu, { key: 'ArrowDown' });
       expect(document.activeElement).toBe(items[1]);
+      fireEvent.keyDown(menu, { key: 'ArrowDown' });
+      expect(document.activeElement).toBe(items[2]);
       fireEvent.keyDown(menu, { key: 'ArrowDown' });
       expect(document.activeElement).toBe(items[0]);
       fireEvent.keyDown(menu, { key: 'End' });
-      expect(document.activeElement).toBe(items[1]);
+      expect(document.activeElement).toBe(items[2]);
       fireEvent.keyDown(menu, { key: 'Home' });
       expect(document.activeElement).toBe(items[0]);
 

@@ -8,6 +8,7 @@ import { Switch } from '../../components/Switch/Switch';
 import { ja } from '../../i18n/ja';
 import type { BatchPrecheckDto, PrecheckGroupDto } from '../../ipc/batch';
 import { formatBytes, formatCount } from '../../lib/format';
+import { useSettingsStore } from '../../stores/settingsStore';
 import {
   type ApplyMode,
   closeApply,
@@ -53,6 +54,20 @@ function PrecheckBody({ precheck }: { precheck: BatchPrecheckDto }) {
   if (precheck.missing.length > 0) counts.push(t.missing(formatCount(precheck.missing.length)));
   return (
     <>
+      {precheck.modelUnavailable && (
+        <div className={styles.modelWarnCard} data-model-unavailable="true" role="alert">
+          <p className={styles.modelWarnText}>{precheck.modelUnavailable}</p>
+          <Button
+            size="sm"
+            onClick={() => {
+              closeApply();
+              useSettingsStore.getState().show('models');
+            }}
+          >
+            {t.openModelsSettings}
+          </Button>
+        </div>
+      )}
       <p className={styles.counts}>{counts.join(' · ')}</p>
       {precheck.composed.length > 0 && (
         <p className={styles.note}>{t.composed(formatCount(precheck.composed.length))}</p>

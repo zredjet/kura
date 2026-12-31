@@ -396,8 +396,9 @@ export function mlRemoveBackgroundEdit(
   session: string,
   target: EditMlRemoveBgTargetDto,
   viewport: EditImageViewportDto,
+  generator?: EditMlGeneratorDto,
 ): Promise<EditMlStepOutcomeDto> {
-  return unwrap(commands.editMlRemoveBackground(session, target, viewport));
+  return unwrap(commands.editMlRemoveBackground(session, target, viewport, generator ?? null));
 }
 
 /**

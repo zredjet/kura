@@ -136,3 +136,21 @@ Vision／Core ML のテンソル確保は Rust の `ReturningAllocator` の外�
   - Phase 1 で `edit_ml_assets`（`MlAssetFormat::Gray8`）キャッシュを最優先照合（ヒット時はアービタ・ワーカー・画素描画ゼロ、`canvas_pixels + png_len` を厳密予約）、ミス時は `MlArbiter(Interactive) → MemoryBudget` の厳密ロック順で Stage 1（キャッシュミス時のみ）→ Stage 2 を実行し、不要な PNG 複製なしで同時ピーク（復号マスク＋台帳検証＋圧縮 PNG）を予約して `SelectionExpr::FixedMask { hash }`（1 手 Undo）へ適用する。
   - `edit_ml_sam_select(session, points, combine, viewport, op_id)` は `op_id` キャンセル相関・`Dim::AtMost` 解決・`is_provisional()` 拒否・レシピ見本モード拒否・`ModelUnavailable` 誘導（設定 `models` タブ）をすべて備える。
   - クリック座標は画像固有のため `coreml.sam2/1` は `SUPPORTED_ML_GENERATORS` 外とし、`recipes.rs`（曖昧な複数生成器共有をフィルタ前に拒否）・`batch.rs`（デコード前に早期拒否）・`SaveRecipeSheet`（非対応チェックボックスを理由付きで無効化、`keepSet` 混入抑止）でバッチ対象から除外・拒否する。レイヤーマスク化した場合は由来チップ「AI クリック選択」を表示し、`ml_regenerate_mask` はレシピ見本モード・仮プレビュー・曖昧プロンプト由来・元寸法不一致（点が範囲内に収まる縮小／切り抜き後を含む）をすべて拒否し、一意かつ同寸の元プロンプトのみ再推論する。
+
+### 26.11 高精度背景削除・切り抜き（`coreml.birefnet/1`・M32b-4・ADR-291）
+
+- **計算装置ピン留めと ImageNet 前処理（`MlBiRefNet.swift`・`KURA_FFI_ABI = 7`・31 関数）**：
+  - `kura-mac` の `MlBiRefNet.swift`（`kura_ml_birefnet_run`、既存 `MlMaskHandle`／`kura_ml_mask_copy`／`kura_ml_mask_close` を再利用）が `birefnet-lite.mlmodelc`（MIT `Thuul/birefnet-lite-coreml`）を **`MLComputeUnits.cpuAndGPU` 厳密固定** でロードする。
+  - 入力ストレート RGBA8（最終行タイト `(height - 1) * stride + width * 4 <= len` を許容）を `1024×1024` RGB `[0.0, 1.0]` へリサイズ（縮小軸はエリア／ボックス平均、拡大軸は画素中心基準の双線形、`a == 0` 画素は `[0, 0, 0]` 固定）し、ImageNet 平均 `(0.485, 0.456, 0.406)`・標準偏差 `(0.229, 0.224, 0.225)` で正規化して `image` `[1, 3, 1024, 1024]` `Float32` へ `withUnsafeMutableBytes`（非重複ストライド検証・整列安全 `copyBytes`）経由で書き込む。
+- **軟エッジ保持量子化と `isFinite` 防御**：
+  - 出力 `logits` `[1, 1, 1024, 1024]`（`Float32`／`Float16`）を `withUnsafeBytes`（単一チャネル `sc == 0` を許容する非重複ストライド検証・`loadUnaligned`）で読み出し、全論理要素の `isFinite` を検証する。
+  - 数値安定 `sigmoid(x)` を `u8` (`0..=255`) へ量子化し、髪や毛の半透明エッジ（`3..=254`）を保持したまま極低確率の背景ノイズ（`rawQ < 3`、概ね `sigmoid < 0.01`）のみ厳密に `0` へ落とす。少なくとも 1 画素が `logit > 0 && rawQ >= 128` であることを非空検出条件とする（全背景時は `Empty`）。
+- **推論リース保護と `ml_worker` 統合**：
+  - `ProcessMlMaskProvider::generate_mask` は `MlGenerator::BiRefNet` のとき `BusyGuard` 取得後に `acquire_inference_lease_cancellable(MlModelId::BiRefNet, Some(mon))` を子プロセス完了まで保持し、推論中のモデル削除を `Busy` 拒否する。子プロセスは `modelDir` と `birefnet-lite.mlmodelc` の非シンボリックリンク実在を検証（欠損・不正は `ModelUnavailable`）し、`resize_gray8_bilinear` で入力実寸 `(W, H)` の決定的 `Gray8` PNG へ変換する。
+- **キャッシュ鍵のポータビリティとエディタ⇔一括 100% 共有**：
+  - `edit_ml_assets.params_json` は全画面で `{"modelSha256":"<64-hex>"}`、配置レイヤーで `{"canvas":[bw,bh],"modelSha256":"<64-hex>","offset":[ox,oy]}`（キー昇順固定）。
+  - `.kurarecipe`（`MlInputSlot.params_json`）では **`"{}"`** に正規化され（`recipes.rs::lookup_ml_asset_meta` が配置パラメータを拒否維持しつつ全画面 `modelSha256` のみ受理・正規化）、`batch.rs::materialize_ml_inputs` が実行時マニフェストダイジェストから `{"modelSha256":"<64-hex>"}` を導出するため、エディタと一括加工でキャッシュを 100% 共有し、モデル更新後も既存レシピがそのまま再利用できる。
+- **スターターレシピ・事前チェック・UI 導線**：
+  - `schema: 2` 組み込みスターター **`hq-cutout-trim-png`**（「高品質切り抜き＋透明余白トリム（BiRefNet・PNG）」、計 10 種）を追加。
+  - `batch/precheck.rs` が `coreml.birefnet/1` スロットを含むレシピでモデル未導入・破損を検知し、`BatchPrecheckDto.modelUnavailable` 経由で `ApplySheet` に警告と `［AIモデル設定を開く］` CTA を表示する。
+  - 画像エディタは `edit_ml_select` / `edit_ml_remove_background`（省略時 `vision.foreground/1`） / `edit_ml_regenerate_mask` すべてで `coreml.birefnet/1` に対応し、`is_provisional()` ガード・`Dim::AtMost` 実寸同期・由来チップ「AI 切り抜き (BiRefNet)」・`ModelUnavailable` トーストからの設定 `models` タブ誘導を備える。

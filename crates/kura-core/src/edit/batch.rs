@@ -57,7 +57,9 @@ use serde_json::json;
 
 use super::editor::audio::auto_trim::{self, TrimDecision};
 use super::editor::layers::compute_ml_input_key;
-use super::editor::ml::{image_to_premultiplied_rgba8, resolve_ml_color_space};
+use super::editor::ml::{
+    image_to_premultiplied_rgba8, image_to_straight_rgba8, resolve_ml_color_space,
+};
 use super::ml_assets::{self, MlAssetHit, NewMlAsset};
 use super::save::{
     Base, Committed, Flow, GraphExtra, Mode, MultiInputSpec, MultiRead, Record, Saver, StreamCx,
@@ -1753,9 +1755,19 @@ impl BatchHandler {
                     format!("一括処理は ML 生成器 {} に対応していません", slot.generator),
                 ));
             }
+            let runtime_params = if slot.generator == "coreml.birefnet/1"
+                && slot.params_json.as_object().is_some_and(|o| o.is_empty())
+            {
+                let digest =
+                    crate::ml_models::manifest::manifest(crate::ml_models::MlModelId::BiRefNet)
+                        .manifest_digest();
+                serde_json::json!({ "modelSha256": digest })
+            } else {
+                slot.params_json.clone()
+            };
             let params_str = String::from_utf8(
                 kura_engine::digest::canonical_within(
-                    &slot.params_json,
+                    &runtime_params,
                     kura_engine::recipe::MAX_ML_PARAMS_BYTES,
                 )
                 .map_err(|e| failed(from_engine("ML スロット引数を正規化できません", e)))?,
@@ -2043,16 +2055,37 @@ impl BatchHandler {
             return Ok(Flow::Go(out));
         }
 
-        // 4. 単一回 RGBA 変換 → 元画像即解放 → 全未ヒットスロット推論 → 直後に `ml_slot` 解放
+        // 4. 必要形式のみ単一回 RGBA 変換 → 元画像即解放 → 全未ヒットスロット推論 → 直後に `ml_slot` 解放
         let color_space = resolve_ml_color_space(head_doc.working_color_space, &img);
-        let mut rgba_base = Some(
-            image_to_premultiplied_rgba8(&img)
-                .map_err(|e| failed(CoreError::Invalid(e.to_string())))?,
-        );
+        let mut premul_remaining = 0usize;
+        let mut straight_remaining = 0usize;
+        for &idx in &still_missed {
+            let slot = &recipe.ml_inputs[idx];
+            match MlGenerator::parse(&slot.generator) {
+                Some(MlGenerator::BiRefNet) => straight_remaining += 1,
+                Some(MlGenerator::Foreground | MlGenerator::Person) => premul_remaining += 1,
+                _ => {}
+            }
+        }
+        let mut rgba_premul = if premul_remaining > 0 {
+            Some(
+                image_to_premultiplied_rgba8(&img)
+                    .map_err(|e| failed(CoreError::Invalid(e.to_string())))?,
+            )
+        } else {
+            None
+        };
+        let mut rgba_straight = if straight_remaining > 0 {
+            Some(
+                image_to_straight_rgba8(&img)
+                    .map_err(|e| failed(CoreError::Invalid(e.to_string())))?,
+            )
+        } else {
+            None
+        };
         drop(img);
         let mut generated_list = Vec::with_capacity(still_missed.len());
-        let last_pos = still_missed.len() - 1;
-        for (pos, idx) in still_missed.into_iter().enumerate() {
+        for idx in still_missed {
             let slot = &recipe.ml_inputs[idx];
             let Some(generator) = MlGenerator::parse(&slot.generator) else {
                 drop(ml_slot);
@@ -2068,24 +2101,28 @@ impl BatchHandler {
                     format!("一括処理は ML 生成器 {} に対応していません", slot.generator),
                 ));
             }
-            let rgba_premultiplied = if pos == last_pos {
-                rgba_base.take().ok_or_else(|| {
-                    failed(CoreError::Invalid("ML RGBA バッファがありません".into()))
-                })?
+            let rgba_buf = if generator == MlGenerator::BiRefNet {
+                straight_remaining = straight_remaining.saturating_sub(1);
+                if straight_remaining == 0 {
+                    rgba_straight.take()
+                } else {
+                    rgba_straight.clone()
+                }
             } else {
-                rgba_base
-                    .as_ref()
-                    .ok_or_else(|| {
-                        failed(CoreError::Invalid("ML RGBA バッファがありません".into()))
-                    })?
-                    .clone()
-            };
+                premul_remaining = premul_remaining.saturating_sub(1);
+                if premul_remaining == 0 {
+                    rgba_premul.take()
+                } else {
+                    rgba_premul.clone()
+                }
+            }
+            .ok_or_else(|| failed(CoreError::Invalid("ML RGBA バッファがありません".into())))?;
             let req = MlMaskRequest {
                 generator,
                 color_space,
                 width: w,
                 height: h,
-                rgba_premultiplied,
+                rgba_premultiplied: rgba_buf,
                 staging_dir: library.layout().staging_dir(),
             };
             match provider.generate_mask(req, &mon) {
@@ -2116,6 +2153,10 @@ impl BatchHandler {
                 Err(MlWorkerError::Unavailable(m)) => {
                     drop(ml_slot);
                     return Err(Skip::skipped("Unavailable", m));
+                }
+                Err(MlWorkerError::ModelUnavailable { message, .. }) => {
+                    drop(ml_slot);
+                    return Err(Skip::skipped("ModelUnavailable", message));
                 }
                 Err(err) => {
                     drop(ml_slot);

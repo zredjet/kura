@@ -266,6 +266,18 @@ export function MlQuickPopover({ disabled }: { disabled: boolean }) {
               <PersonIcon size={14} strokeWidth={1.9} />
               <span>{t.ml.selectPersonBtn}</span>
             </button>
+            <button
+              type="button"
+              role="menuitem"
+              className={styles.mlQuickItem}
+              onClick={(e) => {
+                setOpen(false);
+                void runMlSelect('coreml.birefnet/1', combineOverrideFromEvent(e));
+              }}
+            >
+              <SelectSubjectIcon size={14} strokeWidth={1.9} />
+              <span>{t.ml.selectBiRefNetBtn}</span>
+            </button>
             <div className={styles.popSep} role="separator" />
             <button
               type="button"
@@ -281,6 +293,21 @@ export function MlQuickPopover({ disabled }: { disabled: boolean }) {
             >
               <RemoveBgIcon size={14} strokeWidth={1.9} />
               <span>{t.ml.removeBgMenuItem}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className={styles.mlQuickItem}
+              disabled={!removeBg.ok}
+              title={removeBg.ok ? t.ml.removeBgBiRefNetMenuItem : removeBg.reason}
+              onClick={() => {
+                if (!removeBg.ok) return;
+                setOpen(false);
+                void runMlRemoveBackground(removeBg.target, 'coreml.birefnet/1');
+              }}
+            >
+              <RemoveBgIcon size={14} strokeWidth={1.9} />
+              <span>{t.ml.removeBgBiRefNetMenuItem}</span>
             </button>
           </div>,
           document.body,
