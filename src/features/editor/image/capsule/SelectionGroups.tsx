@@ -712,6 +712,17 @@ export function SelectSubjectGroup({ disabled }: { disabled: boolean }) {
       >
         {t.ml.selectPersonBtn}
       </button>
+      <button
+        type="button"
+        className={editorStyles.capBtn}
+        data-ml-select-birefnet="true"
+        disabled={disabled}
+        onClick={(e) => {
+          void runMlSelect('coreml.birefnet/1', combineFromClick(e));
+        }}
+      >
+        {t.ml.selectBiRefNetBtn}
+      </button>
     </>
   );
 }

@@ -232,8 +232,8 @@ export const commands = {
 	editExportPsd: (session: string, path: string) => typedError<EditPsdExportedDto, AppError>(__TAURI_INVOKE("edit_export_psd", { session, path })),
 	/**  実行中のエディタ PSD 書き出しを中止する（M22 段 4）。 */
 	editCancelExportPsd: (session: string) => typedError<boolean, AppError>(__TAURI_INVOKE("edit_cancel_export_psd", { session })),
-	/**  静止 1 コマ画像エディタで被写体または人物を検出し、画面選択範囲へ合成する（M26 段 3）。 */
-	editMlSelect: (session: string, generator: EditMlGeneratorDto, combine: EditSelectionCombineDto, viewport: EditImageViewportDto) => typedError<EditMlSelectOutcomeDto, AppError>(__TAURI_INVOKE("edit_ml_select", { session, generator, combine, viewport })),
+	/**  静止 1 コマ画像エディタで被写体または人物を検出し、画面選択範囲へ合成する（M26 段 3・M32b-4）。 */
+	editMlSelect: (session: string, generator: EditMlGeneratorDto, combine: EditSelectionCombineDto, viewport: EditImageViewportDto, opId: number | null) => typedError<EditMlSelectOutcomeDto, AppError>(__TAURI_INVOKE("edit_ml_select", { session, generator, combine, viewport, opId })),
 	/**  静止 1 コマ画像エディタで Core ML SAM 2.1 tiny によるクリック選択を実行し、画面選択範囲へ合成する（M32b-3）。 */
 	editMlSamSelect: (session: string, points: EditSamPointDto[], combine: EditSelectionCombineDto, viewport: EditImageViewportDto, opId: number | null) => typedError<EditMlSelectOutcomeDto, AppError>(__TAURI_INVOKE("edit_ml_sam_select", { session, points, combine, viewport, opId })),
 	/**
@@ -241,10 +241,16 @@ export const commands = {
 	 *  `restore_base == true` で開始前の基準選択 `S0` へ復元し、`false` で確定済み選択を保ったまま閉じる。
 	 */
 	editMlSamEnd: (session: string, restoreBase: boolean, viewport: EditImageViewportDto) => typedError<EditSelectionDto, AppError>(__TAURI_INVOKE("edit_ml_sam_end", { session, restoreBase, viewport })),
-	/**  背景または対応レイヤーへ `vision.foreground/1` による非破壊マスクを 1 手で適用する（M26 段 3）。 */
-	editMlRemoveBackground: (session: string, target: EditMlRemoveBgTargetDto, viewport: EditImageViewportDto) => typedError<EditMlStepOutcomeDto_Serialize, AppError>(__TAURI_INVOKE("edit_ml_remove_background", { session, target, viewport })),
-	/**  単一 ML 根を持つレイヤーマスクを同じ生成器で現入力から再推論し、根の固定素材スロットだけを 1 手差し替える（M26 段 3）。 */
-	editMlRegenerateMask: (session: string, layer: number, viewport: EditImageViewportDto) => typedError<EditMlStepOutcomeDto_Serialize, AppError>(__TAURI_INVOKE("edit_ml_regenerate_mask", { session, layer, viewport })),
+	/**  背景または対応レイヤーへ `vision.foreground/1` または `coreml.birefnet/1` による非破壊マスクを 1 手で適用する（M26 段 3・M32b-4）。 */
+	editMlRemoveBackground: (session: string, target: EditMlRemoveBgTargetDto, viewport: EditImageViewportDto, generator: 
+/**  被写体マスク（Apple Vision `VNGenerateForegroundInstanceMaskRequest`）。 */
+"vision.foreground/1" | 
+/**  人物マスク（Apple Vision `VNGeneratePersonSegmentationRequest`）。 */
+"vision.person/1" | 
+/**  高精度被写体切り抜きマスク（Core ML BiRefNet-lite `coreml.birefnet/1`）。 */
+"coreml.birefnet/1" | null, opId: number | null) => typedError<EditMlStepOutcomeDto_Serialize, AppError>(__TAURI_INVOKE("edit_ml_remove_background", { session, target, viewport, generator, opId })),
+	/**  単一 ML 根を持つレイヤーマスクを同じ生成器で現入力から再推論し、根の固定素材スロットだけを 1 手差し替える（M26 段 3・M32b-4）。 */
+	editMlRegenerateMask: (session: string, layer: number, viewport: EditImageViewportDto, opId: number | null) => typedError<EditMlStepOutcomeDto_Serialize, AppError>(__TAURI_INVOKE("edit_ml_regenerate_mask", { session, layer, viewport, opId })),
 	/**  現在の選択範囲を `coreml.lama/1`（LaMa512）で内容に応じて修復し、「修復」パッチレイヤーを 1 手で追加する（M32b-2）。 */
 	editMlInpaint: (session: string, viewport: EditImageViewportDto, opId: number | null) => typedError<EditMlStepOutcomeDto_Serialize, AppError>(__TAURI_INVOKE("edit_ml_inpaint", { session, viewport, opId })),
 	/**  既存の `coreml.lama/1` 修復パッチレイヤーを現在のベース画像で再推論し、`inputs[1]` と `offset` を 1 手で更新する（M32b-2）。 */
@@ -628,7 +634,7 @@ export const commands = {
 	 *  事前チェック（描かずに、当てられるか・出力の形・失うもの・見積もり・飛ばす理由）。進みは `batch://precheck`（`token`）。
 	 *  `batch_precheck_cancel` で止めると code `Conflict`（kura-core の Canceled）。同じ `token` の事前チェックが動いていれば Busy。
 	 */
-	batchPrecheck: (token: string, request: BatchRequestDto) => typedError<BatchPrecheckDto, AppError>(__TAURI_INVOKE("batch_precheck", { token, request })),
+	batchPrecheck: (token: string, request: BatchRequestDto) => typedError<BatchPrecheckDto_Serialize, AppError>(__TAURI_INVOKE("batch_precheck", { token, request })),
 	/**  事前チェック `token` を止める（まだ始まっていなければ覚えておき、始まったらすぐ code `Conflict` で返す）。 */
 	batchPrecheckCancel: (token: string) => typedError<null, AppError>(__TAURI_INVOKE("batch_precheck_cancel", { token })),
 	/**
@@ -649,7 +655,7 @@ export const commands = {
 	 *  N → 1（スプライトシート）の事前チェック（元ごとの飛ばす理由と、シートの大きさ・セル・メモリ・ディスクの見込み `sheet`）。
 	 *  進み・中止は `batch_precheck` と同じ（`batch://precheck`・`batch_precheck_cancel`）。
 	 */
-	mergePrecheck: (token: string, request: MergeRequestDto) => typedError<BatchPrecheckDto, AppError>(__TAURI_INVOKE("merge_precheck", { token, request })),
+	mergePrecheck: (token: string, request: MergeRequestDto) => typedError<BatchPrecheckDto_Serialize, AppError>(__TAURI_INVOKE("merge_precheck", { token, request })),
 	/**
 	 *  N → 1（スプライトシート）の一括を積む（ジョブの ID を返す）。名前が空・どれもライブラリにないなら Invalid。結果・
 	 *  ［元に戻す…］は `batch_result`・`batch_undo`（作ったアイテムは結果の `created`）。
@@ -1079,7 +1085,10 @@ export type BatchModeDto = { type: "overwrite" } |
 { type: "saveAs"; name: string };
 
 /**  事前チェックの結果（アイテムは ID の列だけ）。 */
-export type BatchPrecheckDto = {
+export type BatchPrecheckDto = BatchPrecheckDto_Serialize | BatchPrecheckDto_Deserialize;
+
+/**  事前チェックの結果（アイテムは ID の列だけ）。 */
+export type BatchPrecheckDto_Deserialize = {
 	/**  確かめた件数（ライブラリにあるもの）。 */
 	total: number,
 	/**  ライブラリにないアイテム（一括は行を入れない）。 */
@@ -1100,6 +1109,34 @@ export type BatchPrecheckDto = {
 	notes: RecipeNote[],
 	/**  N → 1 のシートの見込み（1 件ずつの一括は null）。 */
 	sheet: SheetInfoDto | null,
+	/**  レシピが必要とする Core ML モデルが未導入・破損している場合の案内文。 */
+	modelUnavailable?: string | null,
+};
+
+/**  事前チェックの結果（アイテムは ID の列だけ）。 */
+export type BatchPrecheckDto_Serialize = {
+	/**  確かめた件数（ライブラリにあるもの）。 */
+	total: number,
+	/**  ライブラリにないアイテム（一括は行を入れない）。 */
+	missing: number[],
+	/**  当てる見込み（確かめきれなかったものを含む）。 */
+	apply: number[],
+	skips: PrecheckGroupDto[],
+	/**  当てる側に数えたが確かめきれなかったもの（Busy：形を読めなかった。NoLength：終わりからの秒の長さは当てるときに決まる）。 */
+	unchecked: PrecheckGroupDto[],
+	outputs: OutputGroupDto[],
+	losses: LossGroupDto[],
+	/**  編集済みで、今の中身に続けて当てるもの。 */
+	composed: number[],
+	disk: DiskEstimateDto,
+	memoryPeak: number,
+	memoryBudget: number,
+	bound: BoundExampleDto[],
+	notes: RecipeNote[],
+	/**  N → 1 のシートの見込み（1 件ずつの一括は null）。 */
+	sheet: SheetInfoDto | null,
+	/**  レシピが必要とする Core ML モデルが未導入・破損している場合の案内文。 */
+	modelUnavailable?: string | null,
 };
 
 /**  事前チェックの進み（イベント `batch://precheck`）。 */
@@ -2383,7 +2420,9 @@ export type EditMlGeneratorDto =
 /**  被写体マスク（Apple Vision `VNGenerateForegroundInstanceMaskRequest`）。 */
 "vision.foreground/1" | 
 /**  人物マスク（Apple Vision `VNGeneratePersonSegmentationRequest`）。 */
-"vision.person/1";
+"vision.person/1" | 
+/**  高精度被写体切り抜きマスク（Core ML BiRefNet-lite `coreml.birefnet/1`）。 */
+"coreml.birefnet/1";
 
 /**  非破壊「背景を削除」（`edit_ml_remove_background`）の対象（M26 段 3）。 */
 export type EditMlRemoveBgTargetDto = 

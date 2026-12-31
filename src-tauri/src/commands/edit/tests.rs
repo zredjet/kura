@@ -1500,8 +1500,10 @@ fn m25_stage4_text_shape_effects_step_and_summary_dtos_roundtrip() {
 fn m26_ml_dtos_roundtrip() {
     let fg: EditMlGeneratorDto = serde_json::from_value(json!("vision.foreground/1")).unwrap();
     let person: EditMlGeneratorDto = serde_json::from_value(json!("vision.person/1")).unwrap();
+    let birefnet: EditMlGeneratorDto = serde_json::from_value(json!("coreml.birefnet/1")).unwrap();
     assert_eq!(MlGenerator::from(fg), MlGenerator::Foreground);
     assert_eq!(MlGenerator::from(person), MlGenerator::Person);
+    assert_eq!(MlGenerator::from(birefnet), MlGenerator::BiRefNet);
     assert_eq!(
         serde_json::to_value(fg).unwrap(),
         json!("vision.foreground/1")
@@ -1509,6 +1511,10 @@ fn m26_ml_dtos_roundtrip() {
     assert_eq!(
         serde_json::to_value(person).unwrap(),
         json!("vision.person/1")
+    );
+    assert_eq!(
+        serde_json::to_value(birefnet).unwrap(),
+        json!("coreml.birefnet/1")
     );
 
     let bg: EditMlRemoveBgTargetDto =

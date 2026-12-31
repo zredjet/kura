@@ -543,6 +543,7 @@ describe('M26 段 4（E93）：下部カプセル・［被写体 ▾］ポップ
       'vision.foreground/1',
       'replace',
       expect.objectContaining({ type: 'image' }),
+      expect.any(Number),
     );
     expect(useImageStore.getState().selection).toEqual(sel);
     expect(useImageStore.getState().colorRangeLive).toBe(false);
@@ -557,6 +558,7 @@ describe('M26 段 4（E93）：下部カプセル・［被写体 ▾］ポップ
       'vision.person/1',
       'add',
       expect.anything(),
+      expect.any(Number),
     );
 
     // ⌥ クリック → subtract
@@ -568,6 +570,7 @@ describe('M26 段 4（E93）：下部カプセル・［被写体 ▾］ポップ
       'vision.foreground/1',
       'subtract',
       expect.anything(),
+      expect.any(Number),
     );
 
     // ⇧⌥ クリック → intersect
@@ -579,6 +582,7 @@ describe('M26 段 4（E93）：下部カプセル・［被写体 ▾］ポップ
       'vision.person/1',
       'intersect',
       expect.anything(),
+      expect.any(Number),
     );
   });
 
@@ -630,17 +634,20 @@ describe('M26 段 4（E93）：下部カプセル・［被写体 ▾］ポップ
       expect(maxHeight).toBeLessThanOrEqual(530 - 8 - 56);
 
       const items = within(menu).getAllByRole('menuitem');
-      expect(items).toHaveLength(3);
-      expect(items[2]).toBeDisabled(); // 調整レイヤーなので「背景を削除」は無効
+      expect(items).toHaveLength(5);
+      expect(items[3]).toBeDisabled(); // 調整レイヤーなので「背景を削除」は無効
+      expect(items[4]).toBeDisabled(); // 調整レイヤーなので「背景を削除（BiRefNet）」も無効
       expect(document.activeElement).toBe(items[0]);
 
-      // ArrowDown → items[1]、さらに ArrowDown → disabled items[2] を飛ばして items[0] へ折り返す
+      // ArrowDown → items[1] → items[2]、さらに ArrowDown → disabled items[3..4] を飛ばして items[0] へ折り返す
       fireEvent.keyDown(menu, { key: 'ArrowDown' });
       expect(document.activeElement).toBe(items[1]);
+      fireEvent.keyDown(menu, { key: 'ArrowDown' });
+      expect(document.activeElement).toBe(items[2]);
       fireEvent.keyDown(menu, { key: 'ArrowDown' });
       expect(document.activeElement).toBe(items[0]);
       fireEvent.keyDown(menu, { key: 'End' });
-      expect(document.activeElement).toBe(items[1]);
+      expect(document.activeElement).toBe(items[2]);
       fireEvent.keyDown(menu, { key: 'Home' });
       expect(document.activeElement).toBe(items[0]);
 
@@ -716,6 +723,7 @@ describe('M26 段 4（E93）：下部カプセル・［被写体 ▾］ポップ
       'vision.person/1',
       'add',
       expect.anything(),
+      expect.any(Number),
     );
     expect(screen.queryByRole('menu', { name: t.ml.quickMenuLabel })).toBeNull();
 
@@ -728,6 +736,8 @@ describe('M26 段 4（E93）：下部カプセル・［被写体 ▾］ポップ
       'sess-ml-1',
       { type: 'layer', node: 15 },
       expect.anything(),
+      'vision.foreground/1',
+      expect.any(Number),
     );
   });
 });
@@ -1007,6 +1017,8 @@ describe('M26 段 4（E93）：非破壊「背景を削除」4 入口・対象�
       'sess-ml-1',
       { type: 'background' },
       expect.objectContaining({ type: 'image' }),
+      'vision.foreground/1',
+      expect.any(Number),
     );
     expect(useImageStore.getState().rightTab).toBe('layers');
     expect(useImageStore.getState().selectedLayerId).toBe(101);
@@ -1064,6 +1076,8 @@ describe('M26 段 4（E93）：非破壊「背景を削除」4 入口・対象�
       'sess-ml-1',
       { type: 'layer', node: 10 },
       expect.anything(),
+      'vision.foreground/1',
+      expect.any(Number),
     );
     expect(useImageStore.getState().selectedLayerId).toBe(10);
 
@@ -1153,7 +1167,7 @@ describe('M26 段 4（E93）：非同期結果（empty / canceled / superseded /
       handleEditorKey(esc1);
     });
     expect(cancelMlEdit).toHaveBeenCalledTimes(1);
-    expect(cancelMlEdit).toHaveBeenCalledWith('sess-ml-1');
+    expect(cancelMlEdit).toHaveBeenCalledWith('sess-ml-1', expect.any(Number));
     expect(screen.getByRole('button', { name: t.ml.cancelLabel })).toBeDisabled();
 
     // 2 回目の Esc → 重複送信しない、選択解除しない、エディタを閉じない
@@ -1526,6 +1540,7 @@ describe('M26 段 4（E93）：L4 マスクタブ由来チップ・stale カー�
       'sess-ml-1',
       25,
       expect.objectContaining({ type: 'image' }),
+      expect.any(Number),
     );
     expect(useImageStore.getState().floatingEditor).toEqual({ layerId: 25, tab: 'mask' });
     expect(useEditorStore.getState().status?.rev).toBe(3);

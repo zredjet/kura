@@ -429,6 +429,9 @@ pub struct BatchPrecheckDto {
     pub notes: Vec<RecipeNote>,
     /// N → 1 のシートの見込み（1 件ずつの一括は null）。
     pub sheet: Option<SheetInfoDto>,
+    /// レシピが必要とする Core ML モデルが未導入・破損している場合の案内文。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_unavailable: Option<String>,
 }
 
 impl From<Precheck> for BatchPrecheckDto {
@@ -448,6 +451,7 @@ impl From<Precheck> for BatchPrecheckDto {
             bound: p.bound.into_iter().map(Into::into).collect(),
             notes: p.notes,
             sheet: p.sheet.map(Into::into),
+            model_unavailable: p.model_unavailable,
         }
     }
 }

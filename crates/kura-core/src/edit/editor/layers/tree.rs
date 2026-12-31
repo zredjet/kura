@@ -470,6 +470,7 @@ pub(in crate::edit::editor) fn inspect_single_ml_mask_root(
     let mut cur = mask_port;
     let mut consumer = (layer.id, mask_port_idx);
     let mut allow_refine = true;
+    let mut allow_outer_pure_invert = true;
     let mut steps = 0usize;
     loop {
         match cur {
@@ -495,9 +496,23 @@ pub(in crate::edit::editor) fn inspect_single_ml_mask_root(
                     return None;
                 }
                 let n = by_id.get(&id).copied()?;
-                if ((n.op == "mask.refine" && allow_refine) || n.op == "mask.paint")
-                    && n.inputs.len() == 1
-                {
+                if n.op == "mask.refine" && n.inputs.len() == 1 {
+                    // 既存保存済みレシピ互換：外側の純反転 `mask.refine(morph:0, feather:0.0, invert:true)` を
+                    // 1 段だけ辿り、その直下にある本来の `mask.refine` も許容する。
+                    if allow_outer_pure_invert && n.enabled && is_pure_invert_refine(&n.params) {
+                        allow_outer_pure_invert = false;
+                        consumer = (id, 0);
+                        cur = n.inputs[0];
+                    } else if allow_refine {
+                        allow_outer_pure_invert = false;
+                        allow_refine = false;
+                        consumer = (id, 0);
+                        cur = n.inputs[0];
+                    } else {
+                        return None;
+                    }
+                } else if n.op == "mask.paint" && n.inputs.len() == 1 {
+                    allow_outer_pure_invert = false;
                     allow_refine = false;
                     consumer = (id, 0);
                     cur = n.inputs[0];
@@ -507,6 +522,17 @@ pub(in crate::edit::editor) fn inspect_single_ml_mask_root(
             }
         }
     }
+}
+
+fn is_pure_invert_refine(params: &serde_json::Value) -> bool {
+    params.get("invert").and_then(|v| v.as_bool()) == Some(true)
+        && params.get("morph").and_then(|v| v.as_i64()).unwrap_or(0) == 0
+        && params
+            .get("feather")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0)
+            .abs()
+            <= f64::EPSILON
 }
 
 /// 構造指紋 `input_key`（32 バイト）を、対象入力ポートの等倍構造指紋＋配置 `(body_offset, prev_dims)` から決定的に算出する（docs/editing.md §26.3）。

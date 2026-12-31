@@ -83,4 +83,7 @@ private func checkFfiSignatures() {
     mlSam2Encode.check(kuraMlSam2Encode)
     let mlSam2Decode = HeaderSignature(kura_ml_sam2_decode)
     mlSam2Decode.check(kuraMlSam2Decode)
+
+    let mlBirefnetRun = HeaderSignature(kura_ml_birefnet_run)
+    mlBirefnetRun.check(kuraMlBirefnetRun)
 }

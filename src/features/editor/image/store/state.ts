@@ -467,8 +467,10 @@ export interface SamPoint {
 export type MlBusyKind =
   | 'selectForeground'
   | 'selectPerson'
+  | 'selectBiRefNet'
   | 'selectSam'
   | 'removeBackground'
+  | 'removeBackgroundBiRefNet'
   | 'regenerateMask'
   | 'inpaint'
   | 'regeneratePatch';

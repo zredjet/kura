@@ -86,6 +86,25 @@
   color: var(--danger-text);
 }
 
+.modelWarnCard {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2-5);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--warning) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warning) 36%, transparent);
+}
+
+.modelWarnText {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: var(--leading-body);
+  color: var(--text-primary);
+}
+
 .actions {
   display: flex;
   justify-content: flex-end;

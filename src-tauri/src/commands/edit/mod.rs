@@ -502,7 +502,7 @@ pub async fn edit_cancel_export_psd(
     .await
 }
 
-/// 静止 1 コマ画像エディタで被写体または人物を検出し、画面選択範囲へ合成する（M26 段 3）。
+/// 静止 1 コマ画像エディタで被写体または人物を検出し、画面選択範囲へ合成する（M26 段 3・M32b-4）。
 #[tauri::command]
 #[specta::specta]
 pub async fn edit_ml_select(
@@ -511,12 +511,23 @@ pub async fn edit_ml_select(
     generator: EditMlGeneratorDto,
     combine: EditSelectionCombineDto,
     viewport: EditImageViewportDto,
+    op_id: Option<u64>,
 ) -> Result<EditMlSelectOutcomeDto, AppError> {
     let lib = state.session()?;
     blocking(move || {
         let env = EditorEnv::of(&lib)?;
         let vp: ImageViewport = viewport.into();
-        Ok(editor::ml_select(&env, &session, generator.into(), combine.into(), &vp)?.into())
+        Ok(
+            editor::ml_select_with_op(
+                &env,
+                &session,
+                generator.into(),
+                combine.into(),
+                &vp,
+                op_id,
+            )?
+            .into(),
+        )
     })
     .await
 }
@@ -562,7 +573,7 @@ pub async fn edit_ml_sam_end(
     .await
 }
 
-/// 背景または対応レイヤーへ `vision.foreground/1` による非破壊マスクを 1 手で適用する（M26 段 3）。
+/// 背景または対応レイヤーへ `vision.foreground/1` または `coreml.birefnet/1` による非破壊マスクを 1 手で適用する（M26 段 3・M32b-4）。
 #[tauri::command]
 #[specta::specta]
 pub async fn edit_ml_remove_background(
@@ -570,17 +581,30 @@ pub async fn edit_ml_remove_background(
     session: String,
     target: EditMlRemoveBgTargetDto,
     viewport: EditImageViewportDto,
+    generator: Option<EditMlGeneratorDto>,
+    op_id: Option<u64>,
 ) -> Result<EditMlStepOutcomeDto, AppError> {
     let lib = state.session()?;
+    let ml_generator = generator
+        .map(kura_core::ml_worker::MlGenerator::from)
+        .unwrap_or(kura_core::ml_worker::MlGenerator::Foreground);
     blocking(move || {
         let env = EditorEnv::of(&lib)?;
         let vp = Viewport::Image(viewport.into());
-        Ok(editor::ml_remove_background(&env, &session, target.into(), &vp)?.into())
+        Ok(editor::ml_remove_background_with_generator_op(
+            &env,
+            &session,
+            target.into(),
+            ml_generator,
+            &vp,
+            op_id,
+        )?
+        .into())
     })
     .await
 }
 
-/// 単一 ML 根を持つレイヤーマスクを同じ生成器で現入力から再推論し、根の固定素材スロットだけを 1 手差し替える（M26 段 3）。
+/// 単一 ML 根を持つレイヤーマスクを同じ生成器で現入力から再推論し、根の固定素材スロットだけを 1 手差し替える（M26 段 3・M32b-4）。
 #[tauri::command]
 #[specta::specta]
 pub async fn edit_ml_regenerate_mask(
@@ -588,12 +612,13 @@ pub async fn edit_ml_regenerate_mask(
     session: String,
     layer: u32,
     viewport: EditImageViewportDto,
+    op_id: Option<u64>,
 ) -> Result<EditMlStepOutcomeDto, AppError> {
     let lib = state.session()?;
     blocking(move || {
         let env = EditorEnv::of(&lib)?;
         let vp = Viewport::Image(viewport.into());
-        Ok(editor::ml_regenerate_mask(&env, &session, NodeId(layer), &vp)?.into())
+        Ok(editor::ml_regenerate_mask_with_op(&env, &session, NodeId(layer), &vp, op_id)?.into())
     })
     .await
 }

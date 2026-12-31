@@ -631,7 +631,7 @@ fn subprocess_patch_lama_wire_v2_deterministic_and_lease_blocks_delete() {
     let provider = provider_with_args(&[WORKER_ARG]).with_ml_models(Arc::clone(&mgr));
     assert!(provider.supports(MlGenerator::Lama));
     assert!(provider.supports(MlGenerator::Sam2));
-    assert!(!provider.supports(MlGenerator::BiRefNet));
+    assert!(provider.supports(MlGenerator::BiRefNet));
 
     let (w, h) = (32u32, 24u32);
     let (rgba, mask) = patch_test_inputs(w, h);
@@ -805,6 +805,7 @@ fn child_model_unavailable_emits_structured_corrupt_flag_and_lease_cancels() {
             _rgba: &[u8],
             _width: u32,
             _height: u32,
+            _model_dir: Option<&std::path::Path>,
         ) -> Result<Option<RawMask>, MlBackendError> {
             Ok(None)
         }
@@ -1147,6 +1148,250 @@ fn subprocess_sam2_two_stage_encode_decode_cache_lease_and_unavailable() {
                 }],
                 embedding_dir: enc.embedding_dir.clone(),
                 staging_dir: staging.clone(),
+            },
+            &NoMonitor,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, MlWorkerError::ModelUnavailable { corrupt: true, .. }),
+        "{err:?}"
+    );
+}
+
+/// テスト用に最小限の BiRefNet-lite バンドル + `installed.json` を配置し、`MlModelStatus::Ready` を作る。
+/// `PrecompiledMlModelC` のサイズ検証を満たすためスパースファイル（実ディスク消費ほぼ 0）で作成する。
+#[allow(clippy::unwrap_used)]
+fn install_fake_birefnet_bundle(models_dir: &std::path::Path) -> Arc<MlModelManager> {
+    let m = model_manifest(MlModelId::BiRefNet);
+    let digest = m.manifest_digest();
+    let short = &digest[..16];
+    let target = models_dir.join(MlModelId::BiRefNet.slug()).join(short);
+    let bundle = kura_core::ml_worker::birefnet::BIREFNET_BUNDLE_NAME;
+    let bdir = target.join(bundle);
+    let prefix = format!("{bundle}/");
+
+    let mut rel_entries: Vec<(String, u64)> = Vec::new();
+    let mut total_size = 0u64;
+    for f in m.files {
+        let fp = target.join(f.rel_path);
+        if let Some(parent) = fp.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let file = std::fs::File::create(&fp).unwrap();
+        file.set_len(f.size_bytes).unwrap();
+        total_size += f.size_bytes;
+        let rel = f.rel_path.strip_prefix(&prefix).unwrap().to_string();
+        rel_entries.push((rel, f.size_bytes));
+    }
+    rel_entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let zeros = vec![0u8; 64 * 1024];
+    let mut tree_hasher = kura_core::ml_models::Sha256::new();
+    for (rel, sz) in rel_entries {
+        let mut fhasher = kura_core::ml_models::Sha256::new();
+        let mut rem = sz;
+        while rem > 0 {
+            let chunk = (rem as usize).min(zeros.len());
+            fhasher.update(&zeros[..chunk]);
+            rem -= chunk as u64;
+        }
+        let fsha = fhasher.finalize_hex();
+        tree_hasher.update(rel.as_bytes());
+        tree_hasher.update(b"\t");
+        tree_hasher.update(fsha.as_bytes());
+        tree_hasher.update(b"\t");
+        tree_hasher.update(sz.to_string().as_bytes());
+        tree_hasher.update(b"\n");
+    }
+    assert!(bdir.is_dir());
+    let receipt = InstalledReceipt {
+        model_id: MlModelId::BiRefNet.id().to_string(),
+        manifest_digest: digest,
+        installed_at: 1_700_000_000_000,
+        size_bytes: total_size,
+        source: InstallSource::LocalImport,
+        compiled_artifacts: vec![CompiledArtifactReceipt {
+            name: bundle.to_string(),
+            sha256: tree_hasher.finalize_hex(),
+        }],
+    };
+    std::fs::write(
+        target.join("installed.json"),
+        serde_json::to_vec(&receipt).unwrap(),
+    )
+    .unwrap();
+    Arc::new(MlModelManager::new(
+        models_dir.to_path_buf(),
+        Arc::new(NoopModelDownloader),
+        Arc::new(NoopModelCompiler),
+    ))
+}
+
+/// M32b-4: 実サブプロセス BiRefNet E2E（合成マスク生成・Vision との出力差異・
+/// `ModelDir` 欠落/破損時 `ModelUnavailable`・`MlModelManager` 未導入/破損時 `ModelUnavailable`・
+/// `acquire_inference_lease` が `BiRefNet` でも `delete()` を排他すること）。
+#[test]
+fn subprocess_birefnet_mask_lease_and_unavailable() {
+    use kura_core::ml_worker::wire::{
+        MlOutputKind, PROTOCOL_VERSION, ReplyReader, ReplyStatus, RequestHead, WireErrorCode,
+        write_request,
+    };
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let dir = tempfile::tempdir().unwrap();
+    let staging = dir.path().join("staging");
+    std::fs::create_dir_all(&staging).unwrap();
+    let models_dir = dir.path().join("models");
+    let fake_model_dir = dir.path().join("fake-birefnet");
+    let fake_bundle = fake_model_dir.join(kura_core::ml_worker::birefnet::BIREFNET_BUNDLE_NAME);
+    std::fs::create_dir_all(&fake_bundle).unwrap();
+
+    let (w, h) = (48u32, 36u32);
+    let rgba = half_bright_rgba(w, h);
+    let in_path = staging.join("bi_in.raw");
+    let out_bi = staging.join("bi_out.png");
+    let out_bad = staging.join("bi_bad.png");
+    std::fs::write(&in_path, &rgba).unwrap();
+
+    let stamp = kura_core::ml_worker::build_stamp();
+    let run_worker_raw = |head: &RequestHead| {
+        let mut req_bytes = Vec::new();
+        write_request(&mut req_bytes, head).unwrap();
+        let mut child = Command::new(worker_bin())
+            .arg(WORKER_ARG)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(&req_bytes).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "worker failed: {:?}", output);
+        let mut reader = ReplyReader::new(&stamp);
+        reader.push(&output.stdout).unwrap();
+        reader.finish().unwrap()
+    };
+
+    // 1. 実サブプロセス kura-ml-worker で BiRefNet 合成マスク生成（compute_device == "synthetic-birefnet"）
+    let bi_head = RequestHead {
+        protocol: PROTOCOL_VERSION,
+        stamp: stamp.clone(),
+        generator: MlGenerator::BiRefNet.as_str().to_string(),
+        params: serde_json::json!({}),
+        width: w,
+        height: h,
+        color_space: MlColorSpace::Srgb,
+        input_path: in_path.to_str().unwrap().to_string(),
+        output_path: out_bi.to_str().unwrap().to_string(),
+        deadline_ms: 15_000,
+        output_kind: MlOutputKind::MaskGray8,
+        model_dir: Some(fake_model_dir.to_str().unwrap().to_string()),
+        mask_path: None,
+        embedding_dir: None,
+    };
+    let reply = run_worker_raw(&bi_head);
+    assert_eq!(reply.status, ReplyStatus::Ok, "{reply:?}");
+    assert_eq!((reply.width, reply.height), (w, h));
+    assert_eq!(reply.compute_device, "synthetic-birefnet");
+    assert!(reply.non_zero_pixels > 0);
+    let bi_png = std::fs::read(&out_bi).unwrap();
+
+    // Vision の合成マスクとは明確に異なるバイト列（別生成器として識別可能）
+    let provider_vis = provider_with_args(&[WORKER_ARG]);
+    let MlMaskOutcome::Generated(vis) = provider_vis
+        .generate_mask(
+            MlMaskRequest {
+                generator: MlGenerator::Foreground,
+                color_space: MlColorSpace::Srgb,
+                width: w,
+                height: h,
+                rgba_premultiplied: rgba.clone(),
+                staging_dir: staging.clone(),
+            },
+            &NoMonitor,
+        )
+        .unwrap()
+    else {
+        panic!("expected generated Vision mask");
+    };
+    assert_ne!(bi_png, vis.png_bytes);
+
+    // 2. 子プロセスへ modelDir なし → ModelUnavailable (corrupt: false)、
+    //    birefnet-lite.mlmodelc 欠損 → ModelUnavailable (corrupt: true)
+    let missing_head = RequestHead {
+        model_dir: None,
+        output_path: out_bad.to_str().unwrap().to_string(),
+        ..bi_head.clone()
+    };
+    let r_missing = run_worker_raw(&missing_head);
+    assert_eq!(r_missing.status, ReplyStatus::Error);
+    assert_eq!(r_missing.error_code, Some(WireErrorCode::ModelUnavailable));
+    assert_eq!(r_missing.model_corrupt, Some(false));
+    assert!(!out_bad.exists());
+
+    let empty_model_dir = dir.path().join("empty-model-dir");
+    std::fs::create_dir_all(&empty_model_dir).unwrap();
+    let bad_bundle_head = RequestHead {
+        model_dir: Some(empty_model_dir.to_str().unwrap().to_string()),
+        output_path: out_bad.to_str().unwrap().to_string(),
+        ..bi_head
+    };
+    let r_corrupt = run_worker_raw(&bad_bundle_head);
+    assert_eq!(r_corrupt.status, ReplyStatus::Error);
+    assert_eq!(r_corrupt.error_code, Some(WireErrorCode::ModelUnavailable));
+    assert_eq!(r_corrupt.model_corrupt, Some(true));
+    assert!(!out_bad.exists());
+
+    // 3. 親 ProcessMlMaskProvider::generate_mask(BiRefNet) + MlModelManager：
+    //    未導入 → ModelUnavailable { corrupt: false }
+    let missing_mgr = Arc::new(MlModelManager::new(
+        dir.path().join("missing-birefnet"),
+        Arc::new(NoopModelDownloader),
+        Arc::new(NoopModelCompiler),
+    ));
+    let p_missing = provider_with_args(&[WORKER_ARG]).with_ml_models(missing_mgr);
+    assert!(p_missing.supports(MlGenerator::BiRefNet));
+    let err = p_missing
+        .generate_mask(
+            MlMaskRequest {
+                generator: MlGenerator::BiRefNet,
+                color_space: MlColorSpace::Srgb,
+                width: w,
+                height: h,
+                rgba_premultiplied: rgba.clone(),
+                staging_dir: staging.clone(),
+            },
+            &NoMonitor,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, MlWorkerError::ModelUnavailable { corrupt: false, .. }),
+        "{err:?}"
+    );
+
+    // 4. 破損モデル（領収書・サイズ不一致）→ ModelUnavailable { corrupt: true }
+    let corrupt_mgr = install_fake_birefnet_bundle(&models_dir);
+    let digest = model_manifest(MlModelId::BiRefNet).manifest_digest();
+    let target_dir = models_dir
+        .join(MlModelId::BiRefNet.slug())
+        .join(&digest[..16]);
+    std::fs::remove_file(
+        target_dir
+            .join(kura_core::ml_worker::birefnet::BIREFNET_BUNDLE_NAME)
+            .join("weights/weight.bin"),
+    )
+    .unwrap();
+    let p_corrupt = provider_with_args(&[WORKER_ARG]).with_ml_models(corrupt_mgr);
+    let err = p_corrupt
+        .generate_mask(
+            MlMaskRequest {
+                generator: MlGenerator::BiRefNet,
+                color_space: MlColorSpace::Srgb,
+                width: w,
+                height: h,
+                rgba_premultiplied: rgba,
+                staging_dir: staging,
             },
             &NoMonitor,
         )

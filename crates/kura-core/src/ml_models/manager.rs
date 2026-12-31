@@ -225,6 +225,9 @@ struct ManagerState {
     active: BTreeMap<MlModelId, ActiveTask>,
     inference_leases: BTreeMap<MlModelId, usize>,
     verified_generations: BTreeMap<MlModelId, String>,
+    /// 初回深部検証で破損を検知した導入世代 `(manifest_digest:installed_at, reason)`。
+    /// 削除・再導入・再検証成功まで `status()` が誤って `Ready` を返さないよう保持する。
+    corrupt_generations: BTreeMap<MlModelId, (String, String)>,
     last_errors: BTreeMap<MlModelId, ModelLastError>,
 }
 
@@ -417,6 +420,59 @@ impl MlModelManager {
         fs::symlink_metadata(&self.models_dir).is_ok_and(|m| m.file_type().is_dir())
     }
 
+    #[cfg(test)]
+    pub(crate) fn install_fake_ready_for_test(&self, id: MlModelId) -> InstalledReceipt {
+        let m = manifest(id);
+        self.ensure_models_dir().unwrap();
+        let slug_dir = self.models_dir().join(id.slug());
+        fs::create_dir_all(&slug_dir).unwrap();
+        if m.format == ModelPackageFormat::PrecompiledMlModelC {
+            let target = self.install_target_dir(m);
+            let _ = remove_path_no_follow(&target);
+            fs::create_dir_all(&target).unwrap();
+            for f in m.files {
+                let fp = target.join(f.rel_path);
+                fs::create_dir_all(fp.parent().unwrap()).unwrap();
+                let file = fs::File::create(&fp).unwrap();
+                file.set_len(f.size_bytes).unwrap();
+            }
+            let mut compiled_artifacts = Vec::new();
+            let mut total_size = 0u64;
+            for b in m.bundles {
+                let bdir = target.join(b.compiled_name);
+                total_size = total_size.saturating_add(dir_tree_size(&bdir).unwrap());
+                compiled_artifacts.push(CompiledArtifactReceipt {
+                    name: b.compiled_name.to_string(),
+                    sha256: "0".repeat(64),
+                });
+            }
+            let receipt = InstalledReceipt {
+                model_id: m.id.id().to_string(),
+                manifest_digest: m.manifest_digest(),
+                installed_at: crate::time::now_ms(),
+                size_bytes: total_size,
+                source: InstallSource::LocalImport,
+                compiled_artifacts,
+            };
+            fs::write(
+                target.join(RECEIPT_FILE),
+                serde_json::to_vec(&receipt).unwrap(),
+            )
+            .unwrap();
+            return receipt;
+        }
+        let stage = tempfile::tempdir().unwrap();
+        for b in m.bundles {
+            let bdir = stage.path().join(b.compiled_name);
+            fs::create_dir_all(bdir.join("weights")).unwrap();
+            fs::write(bdir.join("coremldata.bin"), b"coreml").unwrap();
+            fs::write(bdir.join("model.mil"), b"mil").unwrap();
+            fs::write(bdir.join("weights/weight.bin"), b"w").unwrap();
+        }
+        self.finalize_and_install(m, stage.path(), InstallSource::LocalImport, None)
+            .unwrap()
+    }
+
     /// 指定モデルの直近失敗記録を返す（成功・キャンセル・再開始で消去される）。
     pub fn last_error(&self, id: MlModelId) -> Option<ModelLastError> {
         self.lock_state().last_errors.get(&id).cloned()
@@ -545,7 +601,24 @@ impl MlModelManager {
                 };
             }
         }
-        self.inspect_disk_status(id)
+        let disk = self.inspect_disk_status(id);
+        if let MlModelStatus::Ready {
+            ref manifest_digest,
+            installed_at,
+            ..
+        } = disk
+        {
+            let gen_key = format!("{manifest_digest}:{installed_at}");
+            let st = self.lock_state();
+            if let Some((bad_gen, reason)) = st.corrupt_generations.get(&id)
+                && bad_gen == &gen_key
+            {
+                return MlModelStatus::Corrupt {
+                    reason: reason.clone(),
+                };
+            }
+        }
+        disk
     }
 
     /// 全モデルの合計導入済みバイト数。
@@ -645,10 +718,42 @@ impl MlModelManager {
             }
         };
 
+        {
+            let st = self.lock_state();
+            if let Some((bad_gen, reason)) = st.corrupt_generations.get(&id)
+                && bad_gen == &gen_key
+            {
+                return Err(ModelError::Corrupt(format!(
+                    "AI モデル {} が破損しています: {reason}",
+                    id.id()
+                )));
+            }
+        }
+
         if cached_gen.as_deref() != Some(gen_key.as_str()) {
-            self.verify_installed_deep_manifest_mon(manifest(id), mon)?;
-            let mut st = self.lock_state();
-            st.verified_generations.insert(id, gen_key);
+            match self.verify_installed_deep_manifest_mon(manifest(id), mon) {
+                Ok(_) => {
+                    let mut st = self.lock_state();
+                    st.corrupt_generations.remove(&id);
+                    st.verified_generations.insert(id, gen_key);
+                }
+                Err(err) => {
+                    match &err {
+                        ModelError::Corrupt(reason) => {
+                            let mut st = self.lock_state();
+                            st.corrupt_generations
+                                .insert(id, (gen_key.clone(), reason.clone()));
+                        }
+                        d @ ModelError::DigestMismatch { .. } => {
+                            let mut st = self.lock_state();
+                            st.corrupt_generations
+                                .insert(id, (gen_key.clone(), d.to_string()));
+                        }
+                        _ => {}
+                    }
+                    return Err(err);
+                }
+            }
         }
 
         lease_guard.disarm();
@@ -676,40 +781,75 @@ impl MlModelManager {
         m: &ModelManifest,
         mon: Option<&dyn kura_engine::Monitor>,
     ) -> Result<InstalledReceipt, ModelError> {
-        let target = self.install_target_dir(m);
-        let receipt =
-            read_and_validate_receipt(&self.models_dir, &target, m).map_err(ModelError::Corrupt)?;
-        for art in &receipt.compiled_artifacts {
-            if mon.is_some_and(|m| m.canceled()) {
-                return Err(ModelError::Canceled);
-            }
-            let bundle_dir = safe_join_rel(&target, &art.name)?;
-            ensure_no_symlinks_under(&bundle_dir)?;
-            let actual = hash_directory_tree_mon(&bundle_dir, None, mon)?;
-            if actual != art.sha256 {
-                return Err(ModelError::Corrupt(format!(
-                    "{} の整合性ダイジェストが一致しません",
-                    art.name
-                )));
-            }
-        }
-        if m.format == ModelPackageFormat::PrecompiledMlModelC {
-            for f in m.files {
+        let res = (|| -> Result<InstalledReceipt, ModelError> {
+            let target = self.install_target_dir(m);
+            let receipt = read_and_validate_receipt(&self.models_dir, &target, m)
+                .map_err(ModelError::Corrupt)?;
+            for art in &receipt.compiled_artifacts {
                 if mon.is_some_and(|m| m.canceled()) {
                     return Err(ModelError::Canceled);
                 }
-                let fp = safe_join_rel(&target, f.rel_path)?;
-                check_no_symlinks_between(&target, &fp).map_err(ModelError::Corrupt)?;
-                let actual = sha256_file_bounded_mon(&fp, f.size_bytes, None, mon)?;
-                if actual != f.sha256 {
+                let bundle_dir = safe_join_rel(&target, &art.name)?;
+                ensure_no_symlinks_under(&bundle_dir)?;
+                let actual = hash_directory_tree_mon(&bundle_dir, None, mon)?;
+                if actual != art.sha256 {
                     return Err(ModelError::Corrupt(format!(
-                        "{} の SHA-256 がマニフェストと一致しません",
-                        f.rel_path
+                        "{} の整合性ダイジェストが一致しません",
+                        art.name
                     )));
                 }
             }
+            if m.format == ModelPackageFormat::PrecompiledMlModelC {
+                for f in m.files {
+                    if mon.is_some_and(|m| m.canceled()) {
+                        return Err(ModelError::Canceled);
+                    }
+                    let fp = safe_join_rel(&target, f.rel_path)?;
+                    check_no_symlinks_between(&target, &fp).map_err(ModelError::Corrupt)?;
+                    let actual = sha256_file_bounded_mon(&fp, f.size_bytes, None, mon)?;
+                    if actual != f.sha256 {
+                        return Err(ModelError::Corrupt(format!(
+                            "{} の SHA-256 がマニフェストと一致しません",
+                            f.rel_path
+                        )));
+                    }
+                }
+            }
+            Ok(receipt)
+        })();
+        match &res {
+            Ok(_) => {
+                self.lock_state().corrupt_generations.remove(&m.id);
+            }
+            Err(ModelError::Corrupt(reason)) => {
+                if let MlModelStatus::Ready {
+                    manifest_digest,
+                    installed_at,
+                    ..
+                } = self.inspect_disk_status(m.id)
+                {
+                    let gen_key = format!("{manifest_digest}:{installed_at}");
+                    self.lock_state()
+                        .corrupt_generations
+                        .insert(m.id, (gen_key, reason.clone()));
+                }
+            }
+            Err(d @ ModelError::DigestMismatch { .. }) => {
+                if let MlModelStatus::Ready {
+                    manifest_digest,
+                    installed_at,
+                    ..
+                } = self.inspect_disk_status(m.id)
+                {
+                    let gen_key = format!("{manifest_digest}:{installed_at}");
+                    self.lock_state()
+                        .corrupt_generations
+                        .insert(m.id, (gen_key, d.to_string()));
+                }
+            }
+            Err(_) => {}
         }
-        Ok(receipt)
+        res
     }
 
     /// バックグラウンドスレッド起動前にダウンロード占有枠だけを同期確保する（二重起動レース防止）。
@@ -1114,6 +1254,9 @@ impl MlModelManager {
                 }
             })();
             self.record_terminal_error(id, run_id, ModelActionKind::Delete, &res);
+            if res.is_ok() {
+                self.lock_state().corrupt_generations.remove(&id);
+            }
             let term = match &res {
                 Ok(()) => ModelProgress {
                     run_id,
@@ -1565,6 +1708,7 @@ impl MlModelManager {
             }
         }
         sync_dir_best_effort(&slug_dir);
+        self.lock_state().corrupt_generations.remove(&m.id);
         Ok(receipt)
     }
 
@@ -3276,5 +3420,74 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, ModelError::CompileFailed(_)), "{err:?}");
         assert!(non_lock_entries(&models_fail).is_empty());
+    }
+
+    #[test]
+    fn deep_verify_failure_persists_corrupt_status_until_reverified_or_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = Arc::new(MlModelManager::new(
+            dir.path().join("models"),
+            Arc::new(NoopModelDownloader),
+            Arc::new(NoopModelCompiler),
+        ));
+        let receipt = install_fake_ready(&mgr, MlModelId::Lama);
+        let m = manifest(MlModelId::Lama);
+        assert!(matches!(
+            mgr.status(MlModelId::Lama),
+            MlModelStatus::Ready { .. }
+        ));
+
+        let weight = mgr
+            .install_target_dir(m)
+            .join(&receipt.compiled_artifacts[0].name)
+            .join("weights/weight.bin");
+        let original = fs::read(&weight).unwrap();
+        fs::write(&weight, b"X").unwrap();
+
+        let err = mgr.acquire_inference_lease(MlModelId::Lama).err().unwrap();
+        assert!(matches!(err, ModelError::Corrupt(_)), "{err:?}");
+        assert!(
+            matches!(mgr.status(MlModelId::Lama), MlModelStatus::Corrupt { .. }),
+            "深部検証失敗後は status() が Corrupt を維持すること"
+        );
+        // 2 回目のリース取得も即 Corrupt
+        assert!(matches!(
+            mgr.acquire_inference_lease(MlModelId::Lama).err(),
+            Some(ModelError::Corrupt(_))
+        ));
+
+        // 復元＋再検証成功で Ready に戻る
+        fs::write(&weight, &original).unwrap();
+        mgr.verify_installed_deep(MlModelId::Lama).unwrap();
+        assert!(matches!(
+            mgr.status(MlModelId::Lama),
+            MlModelStatus::Ready { .. }
+        ));
+
+        // 再破損 → verify_installed_deep 失敗で Corrupt 記憶 → 予約破棄や失敗した再導入では解除されない
+        fs::write(&weight, b"Z").unwrap();
+        assert!(matches!(
+            mgr.verify_installed_deep(MlModelId::Lama),
+            Err(ModelError::Corrupt(_))
+        ));
+        assert!(matches!(
+            mgr.status(MlModelId::Lama),
+            MlModelStatus::Corrupt { .. }
+        ));
+        drop(mgr.reserve_download(MlModelId::Lama).unwrap());
+        assert!(
+            matches!(mgr.status(MlModelId::Lama), MlModelStatus::Corrupt { .. }),
+            "ダウンロード予約破棄後に Corrupt が誤解除されないこと"
+        );
+        let _ = mgr.import_local(MlModelId::Lama, dir.path());
+        assert!(
+            matches!(mgr.status(MlModelId::Lama), MlModelStatus::Corrupt { .. }),
+            "失敗したローカル再導入後に Corrupt が誤解除されないこと"
+        );
+        mgr.delete(MlModelId::Lama).unwrap();
+        assert!(matches!(
+            mgr.status(MlModelId::Lama),
+            MlModelStatus::NotInstalled
+        ));
     }
 }

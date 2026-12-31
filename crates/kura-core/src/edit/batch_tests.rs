@@ -6975,13 +6975,64 @@ fn ml_batch_with_bindings_on_edited_head_with_fixed_input_saves() {
     assert_consistent(&env.lib);
 }
 
-/// M32b-1 回帰：未実装の Core ML 生成器（`coreml.birefnet/1`）を使うレシピは、
-/// デコードやワーカー（`MlMaskProvider::generate_mask`）を起動せずに早期 `Unsupported` でスキップされること
-/// （Gemini M6 / Codex M8 / Claude M7）。
+struct BatchModelsFactory {
+    inner: FakeEngineFactory,
+    mgr: Arc<crate::ml_models::MlModelManager>,
+    budget: Option<u64>,
+}
+impl EngineFactory for BatchModelsFactory {
+    fn runtime_config(&self) -> crate::edit::RuntimeConfig {
+        let mut cfg = self.inner.runtime_config();
+        if let Some(b) = self.budget {
+            cfg.budget = Some(b);
+        }
+        cfg
+    }
+    fn codecs(&self, work_dir: &std::path::Path) -> CodecSet {
+        self.inner.codecs(work_dir)
+    }
+    fn ml_mask_provider(&self) -> Option<Arc<dyn crate::ml_worker::MlMaskProvider>> {
+        self.inner.ml_mask_provider()
+    }
+    fn ml_model_manager(&self) -> Option<Arc<crate::ml_models::MlModelManager>> {
+        Some(self.mgr.clone())
+    }
+}
+
+fn make_ready_birefnet_mgr(root: &std::path::Path) -> Arc<crate::ml_models::MlModelManager> {
+    let mgr = Arc::new(crate::ml_models::MlModelManager::new(
+        root.join("models"),
+        Arc::new(crate::ml_models::NoopModelDownloader),
+        Arc::new(crate::ml_models::NoopModelCompiler),
+    ));
+    mgr.install_fake_ready_for_test(crate::ml_models::MlModelId::BiRefNet);
+    mgr
+}
+
+/// M32b-4: `coreml.birefnet/1` を含むレシピが一括実行でき、`saved` で完了する。
 #[test]
-fn ml_batch_unimplemented_birefnet_skips_early_without_invoking_worker() {
+fn ml_batch_birefnet_runs_and_saves_output() {
     let (provider, calls) = FakeBatchMlProvider::fixed_box();
-    let env = BatchEnv::with_ml(Arc::new(provider), Hooks::default(), None);
+    let dir = tempfile::tempdir().unwrap();
+    let lib = Arc::new(Library::create(&dir.path().join("L")).unwrap());
+    let mgr = make_ready_birefnet_mgr(dir.path());
+    let factory: Arc<dyn EngineFactory> = Arc::new(BatchModelsFactory {
+        inner: FakeEngineFactory::default().with_ml_provider(Arc::new(provider)),
+        mgr,
+        budget: None,
+    });
+    let engine = Arc::new(EngineServices::new(
+        factory,
+        lib.layout().staging_dir().join(ENGINE_WORK_DIR),
+    ));
+    let jobs = Arc::new(
+        JobManager::new(
+            lib.clone(),
+            vec![(JobKind::Batch, Arc::new(BatchHandler::new(engine.clone())))],
+            Arc::new(|_| {}),
+        )
+        .unwrap(),
+    );
     let mut g = Graph::new_single();
     let slot_digest = kura_engine::recipe::ml_slot_digest("subject_mask");
     g.inputs.push(kura_engine::doc::InputSlot {
@@ -7005,7 +7056,7 @@ fn ml_batch_unimplemented_birefnet_skips_early_without_invoking_worker() {
     g.next_id = 2;
     g.outputs[0].from = kura_engine::doc::PortRef::Node { id: NodeId(1) };
     let recipe = kura_engine::recipe::Recipe {
-        name: "BiRefNet 切り抜き（未実装）".into(),
+        name: "BiRefNet 切り抜き".into(),
         description: String::new(),
         kind: kura_engine::recipe::RecipeKind::Each,
         graph: g,
@@ -7018,26 +7069,37 @@ fn ml_batch_unimplemented_birefnet_skips_early_without_invoking_worker() {
         }],
         pre_steps: Vec::new(),
     };
-    let rec_id = env
-        .lib
+    let rec_id = lib
         .db()
         .write(move |tx| recipes::insert(tx, &recipe, 1))
         .unwrap();
-    let (item, _) = env.png(901);
+    let bytes = sprite(901);
+    let (item, _) = add_item(&lib, &bytes, "png", "birefnet-901");
 
-    let job = env.run(rec_id, &[item], BatchMode::Overwrite);
-    assert_done(&job);
-    let rows = env.rows(job.id);
+    let job = start_batch(
+        lib.db(),
+        &jobs,
+        &engine,
+        &BatchRequest {
+            source: RecipeSource::Recipe(rec_id),
+            items: vec![item],
+            mode: BatchMode::Overwrite,
+            include_drafts: false,
+        },
+    )
+    .unwrap();
+    jobs.start().unwrap();
+    assert!(jobs.wait_idle(WAIT));
+    let rows = rows_of(&lib, job);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].0, item);
-    assert_eq!(rows[0].1, "skipped");
-    assert_eq!(rows[0].2.as_deref(), Some("Unsupported"));
+    assert_eq!(rows[0].1, "saved");
     assert_eq!(
         calls.load(Ordering::SeqCst),
-        0,
-        "未実装生成器ではワーカーを 1 回も起動してはならない"
+        1,
+        "M32b-4 で BiRefNet は有効化済み"
     );
-    assert_consistent(&env.lib);
+    assert_consistent(&lib);
 }
 
 /// M32b-3 M4 回帰：対話専用生成器（`coreml.sam2/1`・`coreml.lama/1`）を含むレシピは、
@@ -7181,4 +7243,867 @@ fn ml_batch_rejects_interactive_only_sam2_and_lama_early_without_invoking_worker
         );
         assert_consistent(&env.lib);
     }
+}
+
+/// M32b-4: `hq-cutout-trim-png` スターターの一括実行（キャッシュミス → キャッシュヒット 0 回）・
+/// エディタ登録済み `{"modelSha256":"<64-hex>"}` キャッシュとの 100% 共有・
+/// `ModelUnavailable` 時のバッチスキップ＋`precheck.model_unavailable` 検知を検証する。
+#[test]
+fn m32b4_birefnet_starter_batch_cache_share_and_precheck_unavailable() {
+    struct BiRefNetUnavailableProvider;
+    impl crate::ml_worker::MlMaskProvider for BiRefNetUnavailableProvider {
+        fn generate_mask(
+            &self,
+            _req: crate::ml_worker::MlMaskRequest,
+            _mon: &dyn Monitor,
+        ) -> std::result::Result<crate::ml_worker::MlMaskOutcome, crate::ml_worker::MlWorkerError>
+        {
+            Err(crate::ml_worker::MlWorkerError::ModelUnavailable {
+                model_id: "coreml.birefnet/1".into(),
+                corrupt: false,
+                message: "BiRefNet モデルが未導入です（設定 › AIモデル から導入してください）"
+                    .into(),
+            })
+        }
+    }
+
+    struct ModelsFactory {
+        inner: FakeEngineFactory,
+        mgr: Arc<crate::ml_models::MlModelManager>,
+    }
+    impl EngineFactory for ModelsFactory {
+        fn runtime_config(&self) -> crate::edit::RuntimeConfig {
+            self.inner.runtime_config()
+        }
+        fn codecs(&self, work_dir: &std::path::Path) -> CodecSet {
+            self.inner.codecs(work_dir)
+        }
+        fn ml_mask_provider(&self) -> Option<Arc<dyn crate::ml_worker::MlMaskProvider>> {
+            self.inner.ml_mask_provider()
+        }
+        fn ml_model_manager(&self) -> Option<Arc<crate::ml_models::MlModelManager>> {
+            Some(self.mgr.clone())
+        }
+    }
+
+    // 1. hq-cutout-trim-png スターター取り込み → 初回キャッシュミス（calls == 1）→
+    //    edit_ml_assets の params_json == {"modelSha256":"<digest>"} → 別名再実行でキャッシュヒット（calls == 1 のまま）
+    let (provider, calls) = FakeBatchMlProvider::fixed_box();
+    let dir1 = tempfile::tempdir().unwrap();
+    let lib1 = Arc::new(Library::create(&dir1.path().join("L1")).unwrap());
+    let mgr1 = make_ready_birefnet_mgr(dir1.path());
+    let factory1: Arc<dyn EngineFactory> = Arc::new(BatchModelsFactory {
+        inner: FakeEngineFactory::default().with_ml_provider(Arc::new(provider)),
+        mgr: mgr1,
+        budget: None,
+    });
+    let engine1 = Arc::new(EngineServices::new(
+        factory1,
+        lib1.layout().staging_dir().join(ENGINE_WORK_DIR),
+    ));
+    let jobs1 = Arc::new(
+        JobManager::new(
+            lib1.clone(),
+            vec![(JobKind::Batch, Arc::new(BatchHandler::new(engine1.clone())))],
+            Arc::new(|_| {}),
+        )
+        .unwrap(),
+    );
+    let rt = engine1.runtime().unwrap().clone();
+    let imported =
+        super::starter_recipes::import_starter(lib1.db(), &rt, "hq-cutout-trim-png").unwrap();
+    let bytes1 = sprite(501);
+    let (item, _) = add_item(&lib1, &bytes1, "png", "item1");
+
+    let job1 = start_batch(
+        lib1.db(),
+        &jobs1,
+        &engine1,
+        &BatchRequest {
+            source: RecipeSource::Recipe(imported.id),
+            items: vec![item],
+            mode: BatchMode::SaveAs {
+                name: "{名前}_bi1".into(),
+            },
+            include_drafts: false,
+        },
+    )
+    .unwrap();
+    jobs1.start().unwrap();
+    assert!(jobs1.wait_idle(WAIT));
+    assert_eq!(rows_of(&lib1, job1)[0].1, "saved");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    let expected_sha = crate::ml_models::manifest::manifest(crate::ml_models::MlModelId::BiRefNet)
+        .manifest_digest();
+    let saved_params: String = lib1
+        .db()
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT params_json FROM edit_ml_assets WHERE generator = 'coreml.birefnet/1' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(
+        saved_params,
+        format!(r#"{{"modelSha256":"{expected_sha}"}}"#)
+    );
+
+    // エディタと同じ params_json で登録済みのため、2 回目の別名実行（同一元画像）はワーカー呼出 0 回で完了する
+    let job2 = start_batch(
+        lib1.db(),
+        &jobs1,
+        &engine1,
+        &BatchRequest {
+            source: RecipeSource::Recipe(imported.id),
+            items: vec![item],
+            mode: BatchMode::SaveAs {
+                name: "{名前}_bi2".into(),
+            },
+            include_drafts: false,
+        },
+    )
+    .unwrap();
+    assert!(jobs1.wait_idle(WAIT));
+    assert_eq!(rows_of(&lib1, job2)[0].1, "existing");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_consistent(&lib1);
+
+    // 2. モデル未導入（ModelUnavailable）の事前チェック検知とバッチスキップ
+    let unavail_dir = tempfile::tempdir().unwrap();
+    let missing_mgr = Arc::new(crate::ml_models::MlModelManager::new(
+        unavail_dir.path().join("missing-models"),
+        Arc::new(crate::ml_models::NoopModelDownloader),
+        Arc::new(crate::ml_models::NoopModelCompiler),
+    ));
+    let lib2 = Arc::new(Library::create(&unavail_dir.path().join("L2")).unwrap());
+    let factory2: Arc<dyn EngineFactory> = Arc::new(ModelsFactory {
+        inner: FakeEngineFactory::default().with_ml_provider(Arc::new(BiRefNetUnavailableProvider)),
+        mgr: missing_mgr,
+    });
+    let engine2 = Arc::new(EngineServices::new(
+        factory2,
+        lib2.layout().staging_dir().join(ENGINE_WORK_DIR),
+    ));
+    let rt2 = engine2.runtime().unwrap().clone();
+    let imported2 =
+        super::starter_recipes::import_starter(lib2.db(), &rt2, "hq-cutout-trim-png").unwrap();
+    let bytes2 = sprite(502);
+    let (item2, _) = add_item(&lib2, &bytes2, "png", "item2");
+    let cancel = AtomicBool::new(false);
+    let pre = precheck::precheck(
+        &lib2,
+        &engine2,
+        &BatchRequest {
+            source: RecipeSource::Recipe(imported2.id),
+            items: vec![item2],
+            mode: BatchMode::Overwrite,
+            include_drafts: false,
+        },
+        &precheck::PrecheckCx {
+            canceled: &cancel,
+            progress: &|_, _| {},
+        },
+    )
+    .unwrap();
+    assert!(
+        pre.model_unavailable
+            .as_deref()
+            .is_some_and(|m| m.contains("BiRefNet") && m.contains("未導入")),
+        "unexpected precheck.model_unavailable: {:?}",
+        pre.model_unavailable
+    );
+
+    let jobs2 = Arc::new(
+        JobManager::new(
+            lib2.clone(),
+            vec![(JobKind::Batch, Arc::new(BatchHandler::new(engine2.clone())))],
+            Arc::new(|_| {}),
+        )
+        .unwrap(),
+    );
+    let job3 = start_batch(
+        lib2.db(),
+        &jobs2,
+        &engine2,
+        &BatchRequest {
+            source: RecipeSource::Recipe(imported2.id),
+            items: vec![item2],
+            mode: BatchMode::Overwrite,
+            include_drafts: false,
+        },
+    )
+    .unwrap();
+    jobs2.start().unwrap();
+    assert!(jobs2.wait_idle(WAIT));
+    let r3 = rows_of(&lib2, job3);
+    assert_eq!(r3.len(), 1);
+    assert_eq!(r3[0].1, "skipped", "{r3:?}");
+    assert_eq!(r3[0].2.as_deref(), Some("ModelUnavailable"), "{r3:?}");
+}
+
+/// M32b-4 /tri-review 回帰（H3・M1・M3）：
+/// - Vision + BiRefNet 混在レシピで BiRefNet がストレート RGBA8、Vision が乗算済み RGBA8 を受け取ること、
+///   および複数スロット時のメモリ予算境界（`ml_extra_bytes`）を検証する。
+/// - 非空 `paramsJson`（旧 digest・canvas/offset・未知キー）を事前チェック・実行時ともに `Unsupported` 拒否し台帳を汚さない。
+/// - `ml_models == None`・`NotInstalled`・`Downloading`・`Corrupt` のとき、未キャッシュ行は描画/ワーカー 0 回で
+///   `ModelUnavailable` スキップ＋事前チェック警告し、キャッシュ済み行は警告ゼロで完了する。
+#[test]
+fn m32b4_tri_review_batch_regressions() {
+    use crate::ml_worker::{
+        MlGeneratedMask, MlGenerator, MlMaskOutcome, MlMaskProvider, MlMaskRequest, MlWorkerError,
+    };
+    use kura_engine::value::{Image, ImageMeta, PixelFormat, Raster};
+
+    struct CapturingProvider {
+        calls: AtomicUsize,
+        seen: Mutex<Vec<(MlGenerator, [u8; 4])>>,
+    }
+    impl MlMaskProvider for CapturingProvider {
+        fn generate_mask(
+            &self,
+            req: MlMaskRequest,
+            _mon: &dyn Monitor,
+        ) -> std::result::Result<MlMaskOutcome, MlWorkerError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let px = [
+                req.rgba_premultiplied[0],
+                req.rgba_premultiplied[1],
+                req.rgba_premultiplied[2],
+                req.rgba_premultiplied[3],
+            ];
+            self.seen.lock().unwrap().push((req.generator, px));
+            let n = (req.width as usize) * (req.height as usize);
+            let mut mask = vec![0u8; n];
+            mask[0] = 255;
+            let val = Value::Image(Arc::new(Image {
+                px: Raster::from_rows(req.width, req.height, PixelFormat::Gray8, None, &mask)
+                    .unwrap(),
+                meta: ImageMeta::default(),
+            }));
+            let png_bytes = CodecSet::pinned()
+                .encode_bytes(&val, "png", &json!({}), &NoMonitor)
+                .unwrap()
+                .0;
+            Ok(MlMaskOutcome::Generated(MlGeneratedMask {
+                png_bytes,
+                width: req.width,
+                height: req.height,
+                non_zero_pixels: 1,
+                os_version: "test".into(),
+                compute_device: "test".into(),
+                elapsed_ms: 1,
+            }))
+        }
+    }
+
+    let make_two_slot_recipe = |g1: &str, g2: &str| {
+        let mut g = Graph::new_single();
+        let d1 = kura_engine::recipe::ml_slot_digest("m1");
+        let d2 = kura_engine::recipe::ml_slot_digest("m2");
+        g.inputs.push(kura_engine::doc::InputSlot {
+            id: InputId(1),
+            role: kura_engine::doc::InputRole::Fixed { hash: d1 },
+            decode: DecodeOptions::default(),
+        });
+        g.inputs.push(kura_engine::doc::InputSlot {
+            id: InputId(2),
+            role: kura_engine::doc::InputRole::Fixed { hash: d2 },
+            decode: DecodeOptions::default(),
+        });
+        g.nodes.push(kura_engine::doc::Node {
+            id: NodeId(1),
+            op: "mask.erase".into(),
+            v: 1,
+            params: json!({ "opacity": 1.0 }),
+            inputs: vec![
+                kura_engine::doc::PortRef::Input { id: InputId(0) },
+                kura_engine::doc::PortRef::Input { id: InputId(1) },
+            ],
+            seed: 0,
+            enabled: true,
+            meta: None,
+        });
+        g.nodes.push(kura_engine::doc::Node {
+            id: NodeId(2),
+            op: "mask.erase".into(),
+            v: 1,
+            params: json!({ "opacity": 1.0 }),
+            inputs: vec![
+                kura_engine::doc::PortRef::Node { id: NodeId(1) },
+                kura_engine::doc::PortRef::Input { id: InputId(2) },
+            ],
+            seed: 0,
+            enabled: true,
+            meta: None,
+        });
+        g.next_id = 3;
+        g.outputs[0].from = kura_engine::doc::PortRef::Node { id: NodeId(2) };
+        kura_engine::recipe::Recipe {
+            name: "mixed-ml".into(),
+            description: String::new(),
+            kind: kura_engine::recipe::RecipeKind::Each,
+            graph: g,
+            bindings: Vec::new(),
+            ml_inputs: vec![
+                kura_engine::recipe::MlInputSlot {
+                    slot: "m1".into(),
+                    generator: g1.into(),
+                    params_json: json!({}),
+                    decode: DecodeOptions::default(),
+                },
+                kura_engine::recipe::MlInputSlot {
+                    slot: "m2".into(),
+                    generator: g2.into(),
+                    params_json: json!({}),
+                    decode: DecodeOptions::default(),
+                },
+            ],
+            pre_steps: Vec::new(),
+        }
+    };
+
+    // --- (H3) 混在レシピのストレート / 乗算済み RGBA8 整合と複数スロット予算式 ---
+    use super::batch::ml_extra_bytes;
+    use crate::ml_models::MlModelId;
+    let pixels = 100u64;
+    assert_eq!(ml_extra_bytes(pixels, 1), pixels * 5);
+    assert_eq!(ml_extra_bytes(pixels, 2), pixels * 10);
+
+    let cap = Arc::new(CapturingProvider {
+        calls: AtomicUsize::new(0),
+        seen: Mutex::new(Vec::new()),
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let lib = Arc::new(Library::create(&dir.path().join("L")).unwrap());
+    let mgr = make_ready_birefnet_mgr(dir.path());
+    let factory: Arc<dyn EngineFactory> = Arc::new(BatchModelsFactory {
+        inner: FakeEngineFactory::default().with_ml_provider(cap.clone()),
+        mgr: mgr.clone(),
+        budget: None,
+    });
+    let engine = Arc::new(EngineServices::new(
+        factory,
+        lib.layout().staging_dir().join(ENGINE_WORK_DIR),
+    ));
+    let jobs = Arc::new(
+        JobManager::new(
+            lib.clone(),
+            vec![(JobKind::Batch, Arc::new(BatchHandler::new(engine.clone())))],
+            Arc::new(|_| {}),
+        )
+        .unwrap(),
+    );
+    // 半透明画像 (r=200, g=100, b=50, a=128)
+    let mut semi = vec![0u8; 8 * 8 * 4];
+    for px in semi.as_chunks_mut::<4>().0 {
+        px.copy_from_slice(&[200, 100, 50, 128]);
+    }
+    let semi_val = Value::Image(Arc::new(Image {
+        px: Raster::from_rows(8, 8, PixelFormat::Rgba8, None, &semi).unwrap(),
+        meta: ImageMeta::default(),
+    }));
+    let semi_png = CodecSet::pinned()
+        .encode_bytes(&semi_val, "png", &json!({}), &NoMonitor)
+        .unwrap()
+        .0;
+    let (item_semi, _) = add_item(&lib, &semi_png, "png", "semi");
+
+    // 意図的に Vision を先、BiRefNet を後に並べて、インプレース乗算化順を検証する
+    let mixed = make_two_slot_recipe("vision.foreground/1", "coreml.birefnet/1");
+    let rec_mixed = lib
+        .db()
+        .write(move |tx| recipes::insert(tx, &mixed, 1))
+        .unwrap();
+    let job_m = start_batch(
+        lib.db(),
+        &jobs,
+        &engine,
+        &BatchRequest {
+            source: RecipeSource::Recipe(rec_mixed),
+            items: vec![item_semi],
+            mode: BatchMode::SaveAs {
+                name: "{名前}_mix".into(),
+            },
+            include_drafts: false,
+        },
+    )
+    .unwrap();
+    jobs.start().unwrap();
+    assert!(jobs.wait_idle(WAIT));
+    assert_eq!(rows_of(&lib, job_m)[0].1, "saved");
+    let seen = cap.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0], (MlGenerator::BiRefNet, [200, 100, 50, 128]));
+    assert_eq!(
+        seen[1],
+        (
+            MlGenerator::Foreground,
+            [
+                ((200u16 * 128 + 127) / 255) as u8,
+                ((100u16 * 128 + 127) / 255) as u8,
+                ((50u16 * 128 + 127) / 255) as u8,
+                128
+            ]
+        )
+    );
+
+    // --- (H3) 複数スロット予算不足の事前チェック検知（Rgba8 / Rgba16） ---
+    let tight_dir = tempfile::tempdir().unwrap();
+    let tight_lib = Arc::new(Library::create(&tight_dir.path().join("LT")).unwrap());
+    let tight_mgr = make_ready_birefnet_mgr(tight_dir.path());
+    // 64x64 = 4096 px; Rgba8 + 2 slots => 4096 * (4 + 10) = 57,344 B。
+    // 予算を 40,000 B に絞ると単一スロット(36,864 B)より大きくても 2 スロットは TooLarge で拒否される。
+    let tight_factory: Arc<dyn EngineFactory> = Arc::new(BatchModelsFactory {
+        inner: FakeEngineFactory::default().with_ml_provider(cap.clone()),
+        mgr: tight_mgr,
+        budget: Some(40_000),
+    });
+    let tight_engine = Arc::new(EngineServices::new(
+        tight_factory,
+        tight_lib.layout().staging_dir().join(ENGINE_WORK_DIR),
+    ));
+    let mut big_buf = vec![255u8; 64 * 64 * 4];
+    for i in (0..big_buf.len()).step_by(4) {
+        big_buf[i] = (i % 251) as u8;
+    }
+    let big_png = CodecSet::pinned()
+        .encode_bytes(
+            &Value::Image(Arc::new(Image {
+                px: Raster::from_rows(64, 64, PixelFormat::Rgba8, None, &big_buf).unwrap(),
+                meta: ImageMeta::default(),
+            })),
+            "png",
+            &json!({}),
+            &NoMonitor,
+        )
+        .unwrap()
+        .0;
+    let (item_big, _) = add_item(&tight_lib, &big_png, "png", "big");
+    let two_bi = make_two_slot_recipe("coreml.birefnet/1", "coreml.birefnet/1");
+    let rec_two = tight_lib
+        .db()
+        .write(move |tx| recipes::insert(tx, &two_bi, 1))
+        .unwrap();
+    let cancel = AtomicBool::new(false);
+    let pre_tight = precheck::precheck(
+        &tight_lib,
+        &tight_engine,
+        &BatchRequest {
+            source: RecipeSource::Recipe(rec_two),
+            items: vec![item_big],
+            mode: BatchMode::Overwrite,
+            include_drafts: false,
+        },
+        &precheck::PrecheckCx {
+            canceled: &cancel,
+            progress: &|_, _| {},
+        },
+    )
+    .unwrap();
+    assert!(pre_tight.apply.is_empty());
+    assert!(
+        pre_tight.skips.iter().any(|g| g.code == "TooLarge"),
+        "expected TooLarge skip for 2-slot recipe under tight budget: {:?}",
+        pre_tight.skips
+    );
+
+    // --- (M1) 非空 paramsJson を事前チェック・バッチともに Unsupported 拒否し台帳無汚染 ---
+    for (generator, bad_params) in [
+        (
+            "coreml.birefnet/1",
+            json!({ "modelSha256": "a".repeat(64) }),
+        ),
+        (
+            "coreml.birefnet/1",
+            json!({ "canvas": [64, 64], "offset": [1, 2] }),
+        ),
+        ("vision.foreground/1", json!({ "unknown": true })),
+        ("vision.person/1", json!({ "offset": [0, 0] })),
+    ] {
+        let mut g = Graph::new_single();
+        g.inputs.push(kura_engine::doc::InputSlot {
+            id: InputId(1),
+            role: kura_engine::doc::InputRole::Fixed {
+                hash: kura_engine::recipe::ml_slot_digest("m"),
+            },
+            decode: DecodeOptions::default(),
+        });
+        g.nodes.push(kura_engine::doc::Node {
+            id: NodeId(1),
+            op: "mask.erase".into(),
+            v: 1,
+            params: json!({ "opacity": 1.0 }),
+            inputs: vec![
+                kura_engine::doc::PortRef::Input { id: InputId(0) },
+                kura_engine::doc::PortRef::Input { id: InputId(1) },
+            ],
+            seed: 0,
+            enabled: true,
+            meta: None,
+        });
+        g.next_id = 2;
+        g.outputs[0].from = kura_engine::doc::PortRef::Node { id: NodeId(1) };
+        let bad_rec = kura_engine::recipe::Recipe {
+            name: "bad-params".into(),
+            description: String::new(),
+            kind: kura_engine::recipe::RecipeKind::Each,
+            graph: g,
+            bindings: Vec::new(),
+            ml_inputs: vec![kura_engine::recipe::MlInputSlot {
+                slot: "m".into(),
+                generator: generator.into(),
+                params_json: bad_params,
+                decode: DecodeOptions::default(),
+            }],
+            pre_steps: Vec::new(),
+        };
+        let bad_id = lib
+            .db()
+            .write(move |tx| recipes::insert(tx, &bad_rec, 1))
+            .unwrap();
+        let pre_bad = precheck::precheck(
+            &lib,
+            &engine,
+            &BatchRequest {
+                source: RecipeSource::Recipe(bad_id),
+                items: vec![item_semi],
+                mode: BatchMode::Overwrite,
+                include_drafts: false,
+            },
+            &precheck::PrecheckCx {
+                canceled: &cancel,
+                progress: &|_, _| {},
+            },
+        )
+        .unwrap();
+        assert!(
+            pre_bad.skips.iter().any(|g| g.code == "Unsupported"),
+            "{generator}: {:?}",
+            pre_bad.skips
+        );
+        let calls_before = cap.calls.load(Ordering::SeqCst);
+        let ml_before: i64 = lib
+            .db()
+            .read(|c| Ok(c.query_row("SELECT count(*) FROM edit_ml_assets", [], |r| r.get(0))?))
+            .unwrap();
+        let job_bad = start_batch(
+            lib.db(),
+            &jobs,
+            &engine,
+            &BatchRequest {
+                source: RecipeSource::Recipe(bad_id),
+                items: vec![item_semi],
+                mode: BatchMode::Overwrite,
+                include_drafts: false,
+            },
+        )
+        .unwrap();
+        assert!(jobs.wait_idle(WAIT));
+        let rows_bad = rows_of(&lib, job_bad);
+        assert_eq!(rows_bad[0].1, "skipped");
+        assert_eq!(rows_bad[0].2.as_deref(), Some("Unsupported"));
+        assert_eq!(cap.calls.load(Ordering::SeqCst), calls_before);
+        let ml_after: i64 = lib
+            .db()
+            .read(|c| Ok(c.query_row("SELECT count(*) FROM edit_ml_assets", [], |r| r.get(0))?))
+            .unwrap();
+        assert_eq!(ml_after, ml_before);
+    }
+
+    // --- (M3) ml_models == None / Downloading / 未キャッシュスキップ & キャッシュ済み成功 ---
+    // 1) item_v1 に v1 版（item_version_inputs 記録済み）を作り、モデル Ready 中に starter を SaveAs してキャッシュを温める。
+    //    その後モデル削除して NotInstalled にしても、キャッシュ済み項目は precheck 警告ゼロ・ワーカー 0 回で成功する！
+    let rt_lib = engine.runtime().unwrap().clone();
+    let starter =
+        super::starter_recipes::import_starter(lib.db(), &rt_lib, "hq-cutout-trim-png").unwrap();
+    let mut noop_g = Graph::new_single();
+    noop_g.nodes.push(kura_engine::doc::Node {
+        id: NodeId(1),
+        op: "adjust.exposure".into(),
+        v: 1,
+        params: json!({ "ev": 0.1 }),
+        inputs: vec![kura_engine::doc::PortRef::Input { id: InputId(0) }],
+        seed: 0,
+        enabled: true,
+        meta: None,
+    });
+    noop_g.next_id = 2;
+    noop_g.outputs[0].from = kura_engine::doc::PortRef::Node { id: NodeId(1) };
+    let exp_rec = kura_engine::recipe::Recipe {
+        name: "exp-v1".into(),
+        description: String::new(),
+        kind: kura_engine::recipe::RecipeKind::Each,
+        graph: noop_g,
+        bindings: Vec::new(),
+        ml_inputs: Vec::new(),
+        pre_steps: Vec::new(),
+    };
+    let exp_id = lib
+        .db()
+        .write(move |tx| recipes::insert(tx, &exp_rec, 1))
+        .unwrap();
+    let mut v1_rgba = semi.clone();
+    v1_rgba[0] = 201;
+    let v1_png = CodecSet::pinned()
+        .encode_bytes(
+            &Value::Image(Arc::new(Image {
+                px: Raster::from_rows(8, 8, PixelFormat::Rgba8, None, &v1_rgba).unwrap(),
+                meta: ImageMeta::default(),
+            })),
+            "png",
+            &json!({}),
+            &NoMonitor,
+        )
+        .unwrap()
+        .0;
+    let (item_v1, _) = add_item(&lib, &v1_png, "png", "cached-v1");
+    let job_v1 = start_batch(
+        lib.db(),
+        &jobs,
+        &engine,
+        &BatchRequest {
+            source: RecipeSource::Recipe(exp_id),
+            items: vec![item_v1],
+            mode: BatchMode::Overwrite,
+            include_drafts: false,
+        },
+    )
+    .unwrap();
+    assert!(jobs.wait_idle(WAIT));
+    assert_eq!(rows_of(&lib, job_v1)[0].1, "saved");
+    let job_warm = start_batch(
+        lib.db(),
+        &jobs,
+        &engine,
+        &BatchRequest {
+            source: RecipeSource::Recipe(starter.id),
+            items: vec![item_v1],
+            mode: BatchMode::SaveAs {
+                name: "{名前}_warm".into(),
+            },
+            include_drafts: false,
+        },
+    )
+    .unwrap();
+    assert!(jobs.wait_idle(WAIT));
+    assert_eq!(rows_of(&lib, job_warm)[0].1, "saved");
+
+    mgr.delete(MlModelId::BiRefNet).unwrap();
+    let pre_cached = precheck::precheck(
+        &lib,
+        &engine,
+        &BatchRequest {
+            source: RecipeSource::Recipe(starter.id),
+            items: vec![item_v1],
+            mode: BatchMode::SaveAs {
+                name: "{名前}_cached".into(),
+            },
+            include_drafts: false,
+        },
+        &precheck::PrecheckCx {
+            canceled: &cancel,
+            progress: &|_, _| {},
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        pre_cached.model_unavailable, None,
+        "全適用候補がキャッシュ済みなら model_unavailable を出さない"
+    );
+    let calls_before_c = cap.calls.load(Ordering::SeqCst);
+    let job_c = start_batch(
+        lib.db(),
+        &jobs,
+        &engine,
+        &BatchRequest {
+            source: RecipeSource::Recipe(starter.id),
+            items: vec![item_v1],
+            mode: BatchMode::SaveAs {
+                name: "{名前}_cached".into(),
+            },
+            include_drafts: false,
+        },
+    )
+    .unwrap();
+    assert!(jobs.wait_idle(WAIT));
+    let rc = rows_of(&lib, job_c);
+    assert!(rc[0].1 == "saved" || rc[0].1 == "existing", "{rc:?}");
+    assert_eq!(cap.calls.load(Ordering::SeqCst), calls_before_c);
+
+    // 2) Downloading（reserve_download 保持中）＋未キャッシュ画像 → precheck 警告 & ModelUnavailable スキップ（呼出 0 回）
+    let (item_new, _) = add_item(&lib, &sprite(777), "png", "uncached-dl");
+    let _dl_guard = mgr.reserve_download(MlModelId::BiRefNet).unwrap();
+    let pre_dl = precheck::precheck(
+        &lib,
+        &engine,
+        &BatchRequest {
+            source: RecipeSource::Recipe(starter.id),
+            items: vec![item_new],
+            mode: BatchMode::Overwrite,
+            include_drafts: false,
+        },
+        &precheck::PrecheckCx {
+            canceled: &cancel,
+            progress: &|_, _| {},
+        },
+    )
+    .unwrap();
+    assert!(
+        pre_dl
+            .model_unavailable
+            .as_deref()
+            .is_some_and(|m| m.contains("導入処理中")),
+        "unexpected downloading warning: {:?}",
+        pre_dl.model_unavailable
+    );
+    let calls_before_dl = cap.calls.load(Ordering::SeqCst);
+    let job_dl = start_batch(
+        lib.db(),
+        &jobs,
+        &engine,
+        &BatchRequest {
+            source: RecipeSource::Recipe(starter.id),
+            items: vec![item_new],
+            mode: BatchMode::Overwrite,
+            include_drafts: false,
+        },
+    )
+    .unwrap();
+    assert!(jobs.wait_idle(WAIT));
+    let rdl = rows_of(&lib, job_dl);
+    assert_eq!(rdl[0].1, "skipped", "{rdl:?}");
+    assert_eq!(rdl[0].2.as_deref(), Some("ModelUnavailable"), "{rdl:?}");
+    assert_eq!(cap.calls.load(Ordering::SeqCst), calls_before_dl);
+    drop(_dl_guard);
+
+    // 3) ml_models == None のエンジンでも未キャッシュ BiRefNet は precheck 警告 & ModelUnavailable スキップ
+    let none_env = BatchEnv::with_ml(cap.clone(), Hooks::default(), None);
+    let none_rt = none_env.engine.runtime().unwrap().clone();
+    let none_starter =
+        super::starter_recipes::import_starter(none_env.lib.db(), &none_rt, "hq-cutout-trim-png")
+            .unwrap();
+    let (none_item, _) = none_env.png(888);
+    let pre_none = precheck::precheck(
+        &none_env.lib,
+        &none_env.engine,
+        &BatchRequest {
+            source: RecipeSource::Recipe(none_starter.id),
+            items: vec![none_item],
+            mode: BatchMode::Overwrite,
+            include_drafts: false,
+        },
+        &precheck::PrecheckCx {
+            canceled: &cancel,
+            progress: &|_, _| {},
+        },
+    )
+    .unwrap();
+    assert!(pre_none.model_unavailable.is_some());
+    let job_none = none_env.run(none_starter.id, &[none_item], BatchMode::Overwrite);
+    assert_done(&job_none);
+    let r_none = none_env.rows(job_none.id);
+    assert_eq!(r_none[0].1, "skipped");
+    assert_eq!(r_none[0].2.as_deref(), Some("ModelUnavailable"));
+
+    // 4) Vision スロットで MlWorkerError::Busy を受けた場合は ModelUnavailable ではなく failed(Busy)
+    struct BusyVisionProvider;
+    impl MlMaskProvider for BusyVisionProvider {
+        fn generate_mask(
+            &self,
+            _req: MlMaskRequest,
+            _mon: &dyn Monitor,
+        ) -> std::result::Result<MlMaskOutcome, MlWorkerError> {
+            Err(MlWorkerError::Busy("worker busy".into()))
+        }
+    }
+    let busy_env = BatchEnv::with_ml(Arc::new(BusyVisionProvider), Hooks::default(), None);
+    let mut vg = Graph::new_single();
+    vg.inputs.push(kura_engine::doc::InputSlot {
+        id: InputId(1),
+        role: kura_engine::doc::InputRole::Fixed {
+            hash: kura_engine::recipe::ml_slot_digest("subject_mask"),
+        },
+        decode: DecodeOptions::default(),
+    });
+    vg.nodes.push(kura_engine::doc::Node {
+        id: NodeId(1),
+        op: "mask.erase".into(),
+        v: 1,
+        params: json!({ "opacity": 1.0 }),
+        inputs: vec![
+            kura_engine::doc::PortRef::Input { id: InputId(0) },
+            kura_engine::doc::PortRef::Input { id: InputId(1) },
+        ],
+        seed: 0,
+        enabled: true,
+        meta: None,
+    });
+    vg.next_id = 2;
+    vg.outputs[0].from = kura_engine::doc::PortRef::Node { id: NodeId(1) };
+    let v_rec = kura_engine::recipe::Recipe {
+        name: "vision-busy".into(),
+        description: String::new(),
+        kind: kura_engine::recipe::RecipeKind::Each,
+        graph: vg,
+        bindings: Vec::new(),
+        ml_inputs: vec![kura_engine::recipe::MlInputSlot {
+            slot: "subject_mask".into(),
+            generator: "vision.foreground/1".into(),
+            params_json: json!({}),
+            decode: DecodeOptions::default(),
+        }],
+        pre_steps: Vec::new(),
+    };
+    let v_rec_id = busy_env
+        .lib
+        .db()
+        .write(move |tx| recipes::insert(tx, &v_rec, 1))
+        .unwrap();
+    let (v_item, _) = busy_env.png(889);
+    let v_job = busy_env.run(v_rec_id, &[v_item], BatchMode::Overwrite);
+    assert_done(&v_job);
+    let v_rows = busy_env.rows(v_job.id);
+    assert_eq!(v_rows[0].1, "failed", "{v_rows:?}");
+    assert_eq!(v_rows[0].2.as_deref(), Some("Busy"), "{v_rows:?}");
+
+    // 5) 全件がメモリ一時不足で Verdict::Unchecked(Busy) でも BiRefNet 未導入なら model_unavailable を返す
+    let budget_lease = none_env
+        .engine
+        .runtime()
+        .unwrap()
+        .budget()
+        .try_acquire(
+            none_env.engine.runtime().unwrap().budget().total(),
+            kura_engine::budget::Class::Interactive,
+        )
+        .unwrap()
+        .unwrap();
+    let pre_unchecked = precheck::precheck(
+        &none_env.lib,
+        &none_env.engine,
+        &BatchRequest {
+            source: RecipeSource::Recipe(none_starter.id),
+            items: vec![none_item],
+            mode: BatchMode::Overwrite,
+            include_drafts: false,
+        },
+        &precheck::PrecheckCx {
+            canceled: &cancel,
+            progress: &|_, _| {},
+        },
+    )
+    .unwrap();
+    drop(budget_lease);
+    assert!(
+        !pre_unchecked.unchecked.is_empty(),
+        "expected Unchecked(Busy): {:?}",
+        pre_unchecked
+    );
+    assert!(
+        pre_unchecked.model_unavailable.is_some(),
+        "全件 Unchecked でも BiRefNet 未導入警告を返すこと"
+    );
 }

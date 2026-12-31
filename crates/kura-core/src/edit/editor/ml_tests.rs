@@ -37,9 +37,10 @@ use super::audio::handles::HandleMode;
 use super::layers::tree::{inspect_single_ml_mask_root, parse_graph};
 use super::ml::{
     MlRemoveBgTarget, MlSelectOutcome, MlStepOutcome, cancel_ml, cancel_ml_op, ml_inpaint,
-    ml_inpaint_with_op, ml_regenerate_mask, ml_regenerate_patch, ml_remove_background, ml_sam_end,
-    ml_sam_select, ml_sam_select_with_op, ml_select, reset_test_sam2_render_count,
-    set_test_after_register_png_hook, set_test_before_finish_render_hook, test_sam2_render_count,
+    ml_inpaint_with_op, ml_regenerate_mask, ml_regenerate_patch, ml_remove_background,
+    ml_remove_background_with_generator, ml_sam_end, ml_sam_select, ml_sam_select_with_op,
+    ml_select, reset_test_sam2_render_count, set_test_after_register_png_hook,
+    set_test_before_finish_render_hook, test_sam2_render_count,
 };
 use super::selection::{SelectionCombineMode, SelectionOp, SelectionOpOutcome, selection_op};
 use super::tile::{TileFormat, TileRequest, serve as serve_tile};
@@ -6123,4 +6124,734 @@ fn ml_sam_h4_m4_regenerate_guards_and_ambiguous_recipe_provenance_rejection() {
     }
     close(&env.engine, &sample.session);
     assert_consistent(&env.lib);
+}
+
+/// M32b-4: `coreml.birefnet/1` の `ml_select`・`ml_remove_background_with_generator`（背景＋配置レイヤー）・
+/// キャッシュ共有・`ml_regenerate_mask`（鮮度検知＋クリア）・レシピ保存（全画面は `schema:2` / `paramsJson:"{}"`、
+/// 配置レイヤーは拒否）を検証する。
+#[test]
+fn m32b4_birefnet_select_remove_bg_regenerate_and_recipe_portability() {
+    let env = M26Env::new(FakeMode::ReactiveToFirstPixel);
+    let (bg_id, _) = env.add_solid_rgba_png(64, 48, [220, 80, 60, 255], "birefnet-bg");
+    let (sprite_id, _) = env.add_solid_rgba_png(24, 20, [200, 120, 40, 255], "birefnet-sprite");
+    let opened = env.open_img(bg_id);
+    let sid = opened.session.clone();
+
+    // 1. ml_select(BiRefNet) → edit_ml_assets に {"modelSha256":"<64-hex>"} で登録される
+    match ml_select(
+        &env.env(),
+        &sid,
+        MlGenerator::BiRefNet,
+        SelectionCombineMode::Replace,
+        &full_ivp(),
+    )
+    .unwrap()
+    {
+        MlSelectOutcome::Applied(selection) => assert!(selection.active && !selection.empty),
+        other => panic!("expected Applied on BiRefNet ml_select, got {other:?}"),
+    }
+    assert_eq!(env.provider.calls(), 1);
+    assert_eq!(
+        *env.provider.last_generator.lock().unwrap(),
+        Some(MlGenerator::BiRefNet)
+    );
+    let expected_sha = crate::ml_models::manifest::manifest(crate::ml_models::MlModelId::BiRefNet)
+        .manifest_digest();
+    let expected_params = format!(r#"{{"modelSha256":"{expected_sha}"}}"#);
+    let saved_params: String = env
+        .lib
+        .db()
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT params_json FROM edit_ml_assets WHERE generator = 'coreml.birefnet/1' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(saved_params, expected_params);
+
+    // 2. 全画面背景への ml_remove_background_with_generator(BiRefNet) は 100% キャッシュヒット（呼出 0 回）
+    let bg_res = match ml_remove_background_with_generator(
+        &env.env(),
+        &sid,
+        MlRemoveBgTarget::Background,
+        MlGenerator::BiRefNet,
+        &full_vp(),
+    )
+    .unwrap()
+    {
+        MlStepOutcome::Applied(r) => r,
+        other => panic!("expected Applied on BiRefNet bg removal, got {other:?}"),
+    };
+    assert_eq!(env.provider.calls(), 1);
+    let bg_layer = image_view_of(&bg_res)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .first()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        bg_layer.ml_mask_generator.as_deref(),
+        Some("coreml.birefnet/1")
+    );
+    assert!(!bg_layer.ml_mask_stale);
+
+    // 3. 全画面 BiRefNet 背景削除からレシピ保存 → schema:2 / ml_inputs[0].generator == "coreml.birefnet/1" / params_json == {}
+    let g_bg = head_graph(&env.env(), &sid).unwrap();
+    let keep_bg: Vec<NodeId> = g_bg.nodes.iter().map(|n| n.id).collect();
+    let rec_id = recipes::create_from_editor(
+        env.lib.db(),
+        env.engine.runtime().unwrap(),
+        "BiRefNet 全画面切り抜き",
+        "",
+        EditorPick {
+            graph: &g_bg,
+            keep: &keep_bg,
+            with_format: false,
+            bindings: Vec::new(),
+            pre_steps: Vec::new(),
+        },
+    )
+    .unwrap();
+    let loaded = recipes::get(env.lib.db(), env.engine.runtime().unwrap(), rec_id).unwrap();
+    assert_eq!(loaded.recipe.ml_inputs.len(), 1);
+    assert_eq!(loaded.recipe.ml_inputs[0].generator, "coreml.birefnet/1");
+    assert_eq!(loaded.recipe.ml_inputs[0].params_json, json!({}));
+
+    // 4. 上流の「背景」枝へ描画して先頭画素を変更 → stale 検知 → ml_regenerate_mask(BiRefNet) で新鮮化
+    let adj_out = step(
+        &env.env(),
+        &sid,
+        vec![Step::Paint {
+            target: PaintTarget::Layer(bg_layer.id),
+            actions: vec![soft_dot_action(0, 0, [10, 20, 30, 255], 16)],
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let bg_after_adj = image_view_of(&adj_out)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.id == bg_layer.id)
+        .unwrap();
+    assert!(bg_after_adj.ml_mask_stale);
+
+    let regen_res = match ml_regenerate_mask(&env.env(), &sid, bg_layer.id, &full_vp()).unwrap() {
+        MlStepOutcome::Applied(r) => r,
+        other => panic!("expected Applied on BiRefNet regenerate_mask, got {other:?}"),
+    };
+    assert_eq!(env.provider.calls(), 2);
+    let regen_layer = image_view_of(&regen_res)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.id == bg_layer.id)
+        .unwrap();
+    assert_eq!(
+        regen_layer.ml_mask_generator.as_deref(),
+        Some("coreml.birefnet/1")
+    );
+    assert!(!regen_layer.ml_mask_stale);
+
+    // 5. 配置レイヤーの BiRefNet 背景削除は canvas/offset 入り params_json を保存し、レシピ保存は拒否される
+    let added = step(
+        &env.env(),
+        &sid,
+        vec![Step::AddImageLayer {
+            item_id: sprite_id,
+            target: ChainTarget::Root,
+            at: None,
+            name: Some("配置スプライト".into()),
+            offset: Some(IPoint { x: 8, y: 6 }),
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let sprite_layer_id = added.created[0];
+    let placed_res = match ml_remove_background_with_generator(
+        &env.env(),
+        &sid,
+        MlRemoveBgTarget::Layer(sprite_layer_id),
+        MlGenerator::BiRefNet,
+        &full_vp(),
+    )
+    .unwrap()
+    {
+        MlStepOutcome::Applied(r) => r,
+        other => panic!("expected Applied on placed BiRefNet layer, got {other:?}"),
+    };
+    let placed_layer = image_view_of(&placed_res)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.id == sprite_layer_id)
+        .unwrap();
+    assert_eq!(
+        placed_layer.ml_mask_generator.as_deref(),
+        Some("coreml.birefnet/1")
+    );
+
+    let g_placed = head_graph(&env.env(), &sid).unwrap();
+    let keep_placed: Vec<NodeId> = g_placed.nodes.iter().map(|n| n.id).collect();
+    let err = recipes::create_from_editor(
+        env.lib.db(),
+        env.engine.runtime().unwrap(),
+        "配置 BiRefNet は保存不可",
+        "",
+        EditorPick {
+            graph: &g_placed,
+            keep: &keep_placed,
+            with_format: false,
+            bindings: Vec::new(),
+            pre_steps: Vec::new(),
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Invalid(_)),
+        "expected Invalid rejecting placed BiRefNet mask, got {err:?}"
+    );
+
+    close(&env.engine, &sid);
+    assert_consistent(&env.lib);
+}
+
+/// M32b-4 /tri-review 回帰（H1・H2・H4・H5・M1・M2）：
+/// - H1: 背景削除レイヤーの実 DTO `fixed_input` が `Some(InputId(0))`。
+/// - H2: エディタ BiRefNet 背景削除 → レシピ保存（`mask.refine` が 1 段に折り畳まれる）→
+///   別アイテムへ実 `batch` 上書き適用 → `editor::open` で `ml_mask_generator == Some("coreml.birefnet/1")`・
+///   新鮮 → 上流 `Step::Paint` で `ml_mask_stale == true` → `ml_regenerate_mask` で新鮮化。
+///   加えて旧保存済み 2 段 `mask.refine`（外側純反転）の読込互換も検証。
+/// - H4: タイト予算下で `Rgba16` BiRefNet が元画像サイズ不足で拒否される。
+/// - H5: `image.trim_alpha` 縮小ビューポート（`scale < 0.5`）での BiRefNet `ml_select` が
+///   `Superseded` でなく `Applied` になる。
+/// - M1: 同一マスク PNG に異なる 2 種のポータブル BiRefNet digest が登録されていても保存でき、
+///   配置パラメータ（`canvas`/`offset`）混在は拒否される。
+/// - M2: 事前到達 `cancel_ml_op(Some(id))` が一致する BiRefNet 操作のみを中止し、他操作を誤中止しない。
+#[test]
+fn m32b4_tri_review_editor_regressions() {
+    use crate::edit::batch::{BatchHandler, BatchMode, BatchRequest, RecipeSource, start_batch};
+    use crate::ml_models::{MlModelId, MlModelManager, NoopModelCompiler, NoopModelDownloader};
+
+    struct ModelsFactory {
+        inner: FakeEngineFactory,
+        mgr: Arc<MlModelManager>,
+    }
+    impl EngineFactory for ModelsFactory {
+        fn runtime_config(&self) -> crate::edit::RuntimeConfig {
+            self.inner.runtime_config()
+        }
+        fn codecs(&self, work_dir: &std::path::Path) -> CodecSet {
+            self.inner.codecs(work_dir)
+        }
+        fn ml_mask_provider(&self) -> Option<Arc<dyn MlMaskProvider>> {
+            self.inner.ml_mask_provider()
+        }
+        fn ml_model_manager(&self) -> Option<Arc<MlModelManager>> {
+            Some(self.mgr.clone())
+        }
+    }
+
+    // --- H1 & H2: 実 E2E エディタ → レシピ保存 → バッチ上書き → 開く → stale → 再生成 ---
+    let dir = tempfile::tempdir().unwrap();
+    let lib = Arc::new(Library::create(&dir.path().join("LE")).unwrap());
+    let provider = FakeMlProvider::new(FakeMode::DistinctByGenerator);
+    let mgr = Arc::new(MlModelManager::new(
+        dir.path().join("models"),
+        Arc::new(NoopModelDownloader),
+        Arc::new(NoopModelCompiler),
+    ));
+    mgr.install_fake_ready_for_test(MlModelId::BiRefNet);
+    let factory: Arc<dyn EngineFactory> = Arc::new(ModelsFactory {
+        inner: FakeEngineFactory::default().with_ml_provider(provider.clone()),
+        mgr,
+    });
+    let engine = Arc::new(EngineServices::new(
+        factory,
+        lib.layout().staging_dir().join(ENGINE_WORK_DIR),
+    ));
+    let jobs = Arc::new(
+        JobManager::new(
+            lib.clone(),
+            vec![
+                (JobKind::Edit, Arc::new(EditHandler::new(engine.clone()))),
+                (JobKind::Batch, Arc::new(BatchHandler::new(engine.clone()))),
+            ],
+            Arc::new(|_| {}),
+        )
+        .unwrap(),
+    );
+    jobs.start().unwrap();
+    let eenv = EditorEnv {
+        library: &lib,
+        jobs: &jobs,
+        engine: &engine,
+    };
+
+    let make_png = |w: u32, h: u32, rgb: [u8; 3]| -> Vec<u8> {
+        let mut buf = Vec::with_capacity((w * h * 4) as usize);
+        for _ in 0..(w * h) {
+            buf.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+        }
+        CodecSet::pinned()
+            .encode_bytes(
+                &Value::Image(Arc::new(Image {
+                    px: Raster::from_rows(w, h, PixelFormat::Rgba8, None, &buf).unwrap(),
+                    meta: ImageMeta::default(),
+                })),
+                "png",
+                &json!({}),
+                &NoMonitor,
+            )
+            .unwrap()
+            .0
+    };
+    let add_png_item = |bytes: &[u8], title: &str| -> i64 {
+        let blob_hash = *blake3::hash(bytes).as_bytes();
+        let path = lib.layout().content_path(&blob_hash, "png");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        let size = bytes.len() as u64;
+        let t = title.to_string();
+        let orig = format!("{title}.png");
+        lib.db()
+            .write(move |tx| {
+                ledger::register(tx, &blob_hash, "png", size, 1_000)?;
+                tx.execute(
+                    "INSERT INTO items (hash, ext, kind, size_bytes, title, original_name,
+                                        source_site, imported_at, updated_at, proxy_state, analysis_state)
+                     VALUES (?1, 'png', 'image', ?2, ?3, ?4, 'local', 1000, 1000, 'not_needed', 'not_needed')",
+                    rusqlite::params![&blob_hash[..], size as i64, &t, &orig],
+                )?;
+                Ok(tx.last_insert_rowid())
+            })
+            .unwrap()
+    };
+
+    let open_item = |item_id: i64, vp: Viewport| -> Opened {
+        open(
+            &eenv,
+            &OpenRequest {
+                item_id,
+                viewport: vp,
+                from_draft: false,
+                flatten_layers: false,
+            },
+        )
+        .unwrap()
+    };
+
+    let item1 = add_png_item(&make_png(32, 32, [100, 120, 140]), "src1");
+    let item2 = add_png_item(&make_png(32, 32, [140, 100, 90]), "src2");
+
+    let opened1 = open_item(item1, full_vp());
+    let s1 = opened1.session.clone();
+    let rm_res = match ml_remove_background_with_generator(
+        &eenv,
+        &s1,
+        MlRemoveBgTarget::Background,
+        MlGenerator::BiRefNet,
+        &full_vp(),
+    )
+    .unwrap()
+    {
+        MlStepOutcome::Applied(r) => r,
+        other => panic!("expected Applied, got {other:?}"),
+    };
+    let bg_l = &image_view_of(&rm_res).layers.as_ref().unwrap().layers[0];
+    // H1: 実エディタ DTO の fixed_input は Some(InputId(0))
+    assert_eq!(bg_l.fixed_input, Some(InputId(0)));
+    assert_eq!(bg_l.ml_mask_generator.as_deref(), Some("coreml.birefnet/1"));
+
+    // H2: レシピ保存で mask.refine が 1 段に折り畳まれる
+    let g1 = head_graph(&eenv, &s1).unwrap();
+    let keep1: Vec<NodeId> = g1.nodes.iter().map(|n| n.id).collect();
+    let rec_id = recipes::create_from_editor(
+        lib.db(),
+        engine.runtime().unwrap(),
+        "BiRefNet H2",
+        "",
+        EditorPick {
+            graph: &g1,
+            keep: &keep1,
+            with_format: false,
+            bindings: Vec::new(),
+            pre_steps: Vec::new(),
+        },
+    )
+    .unwrap();
+    close(&engine, &s1);
+    let rec_dto = recipes::get(lib.db(), engine.runtime().unwrap(), rec_id).unwrap();
+    let refine_nodes: Vec<_> = rec_dto
+        .recipe
+        .graph
+        .nodes
+        .iter()
+        .filter(|n| n.op == "mask.refine")
+        .collect();
+    assert_eq!(
+        refine_nodes.len(),
+        1,
+        "rewrite_ml_background_cutouts must fold invert into existing mask.refine: {:?}",
+        rec_dto.recipe.graph.nodes
+    );
+    assert_eq!(refine_nodes[0].params.get("invert"), Some(&json!(true)));
+
+    // 別アイテム item2 へバッチ上書き適用 → editor::open で由来・鮮度・再生成が維持される
+    let batch_job = start_batch(
+        lib.db(),
+        &jobs,
+        &engine,
+        &BatchRequest {
+            source: RecipeSource::Recipe(rec_id),
+            items: vec![item2],
+            mode: BatchMode::Overwrite,
+            include_drafts: false,
+        },
+    )
+    .unwrap();
+    assert!(jobs.wait_idle(WAIT));
+    let b_state: String = lib
+        .db()
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT state FROM batch_items WHERE job_id = ?1 AND item_id = ?2",
+                rusqlite::params![batch_job, item2],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(b_state, "saved");
+
+    let opened2 = open_item(item2, full_vp());
+    let s2 = opened2.session.clone();
+    let l2 = image_view_of(&opened2.outcome)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.has_mask)
+        .expect("applied batch item must expose ML mask layer");
+    let l2_id = l2.id;
+    assert_eq!(l2.ml_mask_generator.as_deref(), Some("coreml.birefnet/1"));
+    assert!(!l2.ml_mask_stale);
+
+    // 上流描画（背景）→ stale == true → ml_regenerate_mask → stale == false
+    let painted = step(
+        &eenv,
+        &s2,
+        vec![Step::Paint {
+            target: PaintTarget::Background,
+            actions: vec![soft_dot_action(0, 0, [5, 10, 15, 255], 12)],
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    assert_eq!(painted.rejected, None);
+    let l2_stale = image_view_of(&painted)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.id == l2_id)
+        .unwrap();
+    assert!(l2_stale.ml_mask_stale);
+
+    let regen = match ml_regenerate_mask_with_op(&eenv, &s2, l2_id, &full_vp(), Some(42)).unwrap() {
+        MlStepOutcome::Applied(r) => r,
+        other => panic!("expected Applied on regen after batch, got {other:?}"),
+    };
+    let l2_fresh = image_view_of(&regen)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.id == l2_id)
+        .unwrap();
+    assert_eq!(
+        l2_fresh.ml_mask_generator.as_deref(),
+        Some("coreml.birefnet/1")
+    );
+    assert!(!l2_fresh.ml_mask_stale);
+    close(&engine, &s2);
+
+    // H2 後方互換：既存の 2 段 mask.refine（外側が純反転）でも由来を認識する
+    let compat_g = {
+        let o = open_item(item2, full_vp());
+        let mut g = head_graph(&eenv, &o.session).unwrap();
+        close(&engine, &o.session);
+        let erase_node_idx = g.nodes.iter().position(|n| n.op == "mask.erase").unwrap();
+        let old_mask = g.nodes[erase_node_idx].inputs[1];
+        let extra_id = NodeId(g.next_id);
+        g.next_id += 1;
+        g.nodes.push(kura_engine::doc::Node {
+            id: extra_id,
+            op: "mask.refine".into(),
+            v: 1,
+            params: json!({ "morph": 0, "feather": 0.0, "invert": true }),
+            inputs: vec![old_mask],
+            seed: 0,
+            enabled: true,
+            meta: None,
+        });
+        g.nodes[erase_node_idx].inputs[1] = PortRef::Node { id: extra_id };
+        g
+    };
+    let parsed_compat = parse_graph(&compat_g, OutputId(0)).unwrap();
+    let compat_layer = parsed_compat
+        .layers
+        .iter()
+        .find(|l| l.mask_port.is_some())
+        .expect("double-refine compat graph must have masked layer");
+    let compat_root = inspect_single_ml_mask_root(&compat_g, compat_layer)
+        .expect("outer pure-invert double mask.refine must still resolve ML root");
+    let compat_gen: Option<String> = lib
+        .db()
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT a.generator FROM edit_ml_assets a
+                 JOIN blobs b ON b.id = a.blob_id
+                 WHERE b.hash = ?1 LIMIT 1",
+                [&compat_root.hash.0[..]],
+                |r| r.get(0),
+            )?)
+        })
+        .ok();
+    assert_eq!(compat_gen.as_deref(), Some("coreml.birefnet/1"));
+
+    // --- M2: 事前到達 cancel_ml_op(Some(id)) の相関キャンセル ---
+    let opened_c = open_item(item1, full_vp());
+    let sc = opened_c.session.clone();
+    assert!(!cancel_ml_op(&eenv, &sc, Some(999)));
+    let canceled = ml_select_with_op(
+        &eenv,
+        &sc,
+        MlGenerator::BiRefNet,
+        SelectionCombineMode::Replace,
+        &full_ivp(),
+        Some(999),
+    )
+    .unwrap();
+    assert!(
+        matches!(canceled, MlSelectOutcome::Canceled),
+        "{canceled:?}"
+    );
+    let applied_other = ml_select_with_op(
+        &eenv,
+        &sc,
+        MlGenerator::BiRefNet,
+        SelectionCombineMode::Replace,
+        &full_ivp(),
+        Some(1000),
+    )
+    .unwrap();
+    assert!(
+        matches!(applied_other, MlSelectOutcome::Applied(_)),
+        "{applied_other:?}"
+    );
+    close(&engine, &sc);
+
+    // --- M1: 同一マスク PNG に 2 種のポータブル BiRefNet digest は保存可、配置パラメータ混在は拒否 ---
+    let mask_row: (i64, Vec<u8>) = lib
+        .db()
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT blob_id, input_digest FROM edit_ml_assets WHERE generator = 'coreml.birefnet/1' LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?)
+        })
+        .unwrap();
+    let digest_b = "b".repeat(64);
+    let digest_c = "c".repeat(64);
+    let input_digest_b = mask_row.1.clone();
+    lib.db()
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO edit_ml_assets (blob_id, generator, params_json, input_digest, os_version, compute_device, created_at)
+                 VALUES (?1, 'coreml.birefnet/1', ?2, ?3, 't', 't', 2)",
+                rusqlite::params![
+                    mask_row.0,
+                    format!(r#"{{"modelSha256":"{digest_b}"}}"#),
+                    &input_digest_b[..]
+                ],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let rec_two_digests = recipes::create_from_editor(
+        lib.db(),
+        engine.runtime().unwrap(),
+        "BiRefNet 2 digest",
+        "",
+        EditorPick {
+            graph: &g1,
+            keep: &keep1,
+            with_format: false,
+            bindings: Vec::new(),
+            pre_steps: Vec::new(),
+        },
+    )
+    .unwrap();
+    let loaded_two = recipes::get(lib.db(), engine.runtime().unwrap(), rec_two_digests).unwrap();
+    assert_eq!(loaded_two.recipe.ml_inputs[0].params_json, json!({}));
+
+    let input_digest_c = mask_row.1;
+    lib.db()
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO edit_ml_assets (blob_id, generator, params_json, input_digest, os_version, compute_device, created_at)
+                 VALUES (?1, 'coreml.birefnet/1', ?2, ?3, 't', 't', 3)",
+                rusqlite::params![
+                    mask_row.0,
+                    format!(r#"{{"canvas":[32,32],"modelSha256":"{digest_c}","offset":[1,2]}}"#),
+                    &input_digest_c[..]
+                ],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let mixed_err = recipes::create_from_editor(
+        lib.db(),
+        engine.runtime().unwrap(),
+        "BiRefNet mixed placed",
+        "",
+        EditorPick {
+            graph: &g1,
+            keep: &keep1,
+            with_format: false,
+            bindings: Vec::new(),
+            pre_steps: Vec::new(),
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(mixed_err, CoreError::Invalid(_)), "{mixed_err:?}");
+
+    // --- H4: タイト予算下で Rgba16 BiRefNet が拒否される ---
+    let mut r16 = Vec::with_capacity(64 * 64 * 8);
+    for _ in 0..(64 * 64) {
+        for v in [30_000u16, 40_000, 50_000, 65_535] {
+            r16.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    let png16 = CodecSet::pinned()
+        .encode_bytes(
+            &Value::Image(Arc::new(Image {
+                px: Raster::from_rows(64, 64, PixelFormat::Rgba16, None, &r16).unwrap(),
+                meta: ImageMeta::default(),
+            })),
+            "png",
+            &json!({}),
+            &NoMonitor,
+        )
+        .unwrap()
+        .0;
+    // 64x64=4096px; open の見積り 65,536B は通過し、元画像常駐(32,768B)後の残余は ~33,232B。
+    // 旧見積り(20,480B)は通ってしまうが、新見積り Rgba16(32,768B)+Rgba8(16,384B)=49,152B は拒否される！
+    let env_tight = M26Env::with_budget(FakeMode::DistinctByGenerator, Some(66_000));
+    let (id16, _) = env_tight.add_blob_item(&png16, "png", MediaKind::Image, "rgba16-tight");
+    let op16 = env_tight.open_img(id16);
+    let out16 = ml_select_with_op(
+        &env_tight.env(),
+        &op16.session,
+        MlGenerator::BiRefNet,
+        SelectionCombineMode::Replace,
+        &full_ivp(),
+        None,
+    )
+    .unwrap();
+    assert!(
+        matches!(out16, MlSelectOutcome::Failed(_)),
+        "expected Failed (budget exceeded) for Rgba16 BiRefNet, got {out16:?}"
+    );
+    close(&env_tight.engine, &op16.session);
+
+    // --- H5: image.trim_alpha 縮小ビューポート (scale < 0.5) での BiRefNet ml_select ---
+    let env_trim = M26Env::new(FakeMode::DistinctByGenerator);
+    let mut border_rgba = vec![0u8; 64 * 64 * 4];
+    for y in 16..48 {
+        for x in 16..48 {
+            let i = (y * 64 + x) * 4;
+            border_rgba[i] = 200;
+            border_rgba[i + 1] = 100;
+            border_rgba[i + 2] = 50;
+            border_rgba[i + 3] = 255;
+        }
+    }
+    let trim_png = CodecSet::pinned()
+        .encode_bytes(
+            &Value::Image(Arc::new(Image {
+                px: Raster::from_rows(64, 64, PixelFormat::Rgba8, None, &border_rgba).unwrap(),
+                meta: ImageMeta::default(),
+            })),
+            "png",
+            &json!({}),
+            &NoMonitor,
+        )
+        .unwrap()
+        .0;
+    let (trim_id, _) = env_trim.add_blob_item(&trim_png, "png", MediaKind::Image, "trim-birefnet");
+    let op_trim = env_trim.open_img(trim_id);
+    // 先に trim_alpha 適用済みの文書を閉じて縮小ビューポートで開き直す
+    let _ = step(
+        &env_trim.env(),
+        &op_trim.session,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 0,
+                op: "image.trim_alpha".into(),
+                v: 1,
+                params: json!({ "threshold": 0, "mode": "union" }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let _ = save(&env_trim.env(), &op_trim.session, SaveMode::Overwrite, None).unwrap();
+    assert!(env_trim.jobs.wait_idle(WAIT));
+    close(&env_trim.engine, &op_trim.session);
+    let shrunk_ivp = ImageViewport {
+        scale: 0.25,
+        ..ImageViewport::whole()
+    };
+    let op_trim2 = open(
+        &env_trim.env(),
+        &OpenRequest {
+            item_id: trim_id,
+            viewport: Viewport::Image(shrunk_ivp.clone()),
+            from_draft: false,
+            flatten_layers: false,
+        },
+    )
+    .unwrap();
+    let trim_sel = ml_select_with_op(
+        &env_trim.env(),
+        &op_trim2.session,
+        MlGenerator::BiRefNet,
+        SelectionCombineMode::Replace,
+        &shrunk_ivp,
+        None,
+    )
+    .unwrap();
+    assert!(
+        matches!(trim_sel, MlSelectOutcome::Applied(_)),
+        "expected Applied on shrunk trim_alpha BiRefNet ml_select (not Superseded), got {trim_sel:?}"
+    );
+    close(&env_trim.engine, &op_trim2.session);
 }

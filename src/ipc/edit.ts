@@ -360,8 +360,9 @@ export function mlSelectEdit(
   generator: EditMlGeneratorDto,
   combine: EditSelectionCombineDto,
   viewport: EditImageViewportDto,
+  opId?: number,
 ): Promise<EditMlSelectOutcomeDto> {
-  return unwrap(commands.editMlSelect(session, generator, combine, viewport));
+  return unwrap(commands.editMlSelect(session, generator, combine, viewport, opId ?? null));
 }
 
 /**
@@ -396,8 +397,12 @@ export function mlRemoveBackgroundEdit(
   session: string,
   target: EditMlRemoveBgTargetDto,
   viewport: EditImageViewportDto,
+  generator?: EditMlGeneratorDto,
+  opId?: number,
 ): Promise<EditMlStepOutcomeDto> {
-  return unwrap(commands.editMlRemoveBackground(session, target, viewport));
+  return unwrap(
+    commands.editMlRemoveBackground(session, target, viewport, generator ?? null, opId ?? null),
+  );
 }
 
 /**
@@ -407,8 +412,9 @@ export function mlRegenerateMaskEdit(
   session: string,
   layer: number,
   viewport: EditImageViewportDto,
+  opId?: number,
 ): Promise<EditMlStepOutcomeDto> {
-  return unwrap(commands.editMlRegenerateMask(session, layer, viewport));
+  return unwrap(commands.editMlRegenerateMask(session, layer, viewport, opId ?? null));
 }
 
 /**

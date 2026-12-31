@@ -80,6 +80,9 @@ function showMlProblemToast(code: string, message: string): void {
     showStageToast(message, 'warn', {
       label: t.ml.openModelsSettings,
       onClick: () => {
+        if (typeof document !== 'undefined') {
+          document.querySelector<HTMLElement>('[data-editor-top] button:not(:disabled)')?.focus();
+        }
         dismissStageToast();
         useSettingsStore.getState().show('models');
       },
@@ -115,6 +118,7 @@ export function isBlankRootDocument(
 export function mlMaskOriginLabel(generator: string | null | undefined): string | null {
   if (generator === 'vision.foreground/1') return t.ml.originForeground;
   if (generator === 'vision.person/1') return t.ml.originPerson;
+  if (generator === 'coreml.birefnet/1') return t.ml.originBiRefNet;
   if (generator === 'coreml.sam2/1') return t.ml.originSam;
   return null;
 }
@@ -134,6 +138,7 @@ export function resolveRemoveBackgroundTarget(args: {
   layers: EditLayerTreeDto | null | undefined;
   doc: EditorDoc;
   selectedLayer: EditLayerSummaryDto | null;
+  generator?: EditMlGeneratorDto;
 }): RemoveBackgroundDecision {
   const r = t.ml.disabledReasons;
   if (!args.open) return { ok: false, reason: r.notOpen };
@@ -158,12 +163,15 @@ export function resolveRemoveBackgroundTarget(args: {
   if (layer.kind === 'passThroughGroup') return { ok: false, reason: r.passThroughGroup };
   if (layer.kind === 'text') return { ok: false, reason: r.text };
   if (layer.kind === 'shape') return { ok: false, reason: r.shape };
-  const applied = Boolean(layer.hasMask && layer.mlMaskGenerator === 'vision.foreground/1');
+  const expectedGen = args.generator ?? 'vision.foreground/1';
+  const applied = Boolean(layer.hasMask && layer.mlMaskGenerator === expectedGen);
   return { ok: true, target: { type: 'layer', node: layer.id }, applied };
 }
 
 /** 現在のエディタ状態から非破壊「背景を削除」の対象可否を解決する。 */
-export function resolveCurrentRemoveBackgroundTarget(): RemoveBackgroundDecision {
+export function resolveCurrentRemoveBackgroundTarget(
+  generator?: EditMlGeneratorDto,
+): RemoveBackgroundDecision {
   const es = useEditorStore.getState();
   const s = useImageStore.getState();
   const layers = s.view?.layers;
@@ -176,6 +184,7 @@ export function resolveCurrentRemoveBackgroundTarget(): RemoveBackgroundDecision
     layers,
     doc: es.doc,
     selectedLayer,
+    ...(generator ? { generator } : {}),
   });
 }
 
@@ -257,7 +266,12 @@ export async function runMlSelect(
   }
   if (!prepareForMlOperation(img)) return null;
   const combine = combineOverride ?? useToolStore.getState().selectionCombine;
-  const kind: MlBusyKind = generator === 'vision.person/1' ? 'selectPerson' : 'selectForeground';
+  const kind: MlBusyKind =
+    generator === 'vision.person/1'
+      ? 'selectPerson'
+      : generator === 'coreml.birefnet/1'
+        ? 'selectBiRefNet'
+        : 'selectForeground';
   const seq = beginMl(img, kind, session);
   try {
     await whenEditorSettled();
@@ -267,7 +281,7 @@ export async function runMlSelect(
       async () => {
         if (live() !== img || img.mlSeq !== seq || img.mlCanceledSeq === seq) return null;
         const vp = img.controller.viewport();
-        const res = await mlSelectEdit(session, generator, combine, vp);
+        const res = await mlSelectEdit(session, generator, combine, vp, seq);
         if (live() !== img || img.mlSeq !== seq) return null;
         if (res.type === 'applied') {
           img.lastSelectionScale = vp.scale;
@@ -275,21 +289,30 @@ export async function runMlSelect(
           return res.selection;
         }
         if (res.type === 'empty') {
-          const fallback = generator === 'vision.person/1' ? t.ml.emptyPerson : t.ml.emptySubject;
+          const fallback =
+            generator === 'vision.person/1'
+              ? t.ml.emptyPerson
+              : generator === 'coreml.birefnet/1'
+                ? t.ml.emptyBiRefNet
+                : t.ml.emptySubject;
           showStageToast(res.message || fallback, 'info');
           return null;
         }
         if (res.type === 'canceled' || res.type === 'superseded') {
           return null;
         }
-        showStageToast(res.problem.message, 'warn');
+        showMlProblemToast(res.problem.code, res.problem.message);
         return null;
       },
       true,
     );
   } catch (error) {
     if (live() === img && img.mlSeq === seq) {
-      showStageToast(t.ml.failed(isIpcError(error) ? error.message : String(error)), 'warn');
+      if (isIpcError(error, 'ModelUnavailable')) {
+        showMlProblemToast(error.code, error.message);
+      } else {
+        showStageToast(t.ml.failed(isIpcError(error) ? error.message : String(error)), 'warn');
+      }
     }
     return null;
   } finally {
@@ -300,6 +323,7 @@ export async function runMlSelect(
 /** 機械学習で背景を非破壊マスクとして 1 手で削除する（`edit_ml_remove_background`）。 */
 export async function runMlRemoveBackground(
   explicitTarget?: EditMlRemoveBgTargetDto,
+  generator: EditMlGeneratorDto = 'vision.foreground/1',
 ): Promise<boolean> {
   const img = opened();
   const session = img?.ctx.session();
@@ -321,15 +345,18 @@ export async function runMlRemoveBackground(
         doc: es.doc,
         selectedLayer:
           explicitTarget.type === 'layer' ? findLayer(layers, explicitTarget.node) : null,
+        generator,
       })
-    : resolveCurrentRemoveBackgroundTarget();
+    : resolveCurrentRemoveBackgroundTarget(generator);
   if (!decision.ok) {
     showStageToast(decision.reason, 'warn');
     return false;
   }
   const target = decision.target;
   if (!prepareForMlOperation(img)) return false;
-  const seq = beginMl(img, 'removeBackground', session);
+  const busyKind: MlBusyKind =
+    generator === 'coreml.birefnet/1' ? 'removeBackgroundBiRefNet' : 'removeBackground';
+  const seq = beginMl(img, busyKind, session);
   try {
     await whenEditorSettled();
     if (live() !== img || img.mlSeq !== seq || img.mlCanceledSeq === seq) return false;
@@ -338,7 +365,7 @@ export async function runMlRemoveBackground(
       async () => {
         if (live() !== img || img.mlSeq !== seq || img.mlCanceledSeq === seq) return false;
         const vp = img.controller.viewport();
-        const res = await mlRemoveBackgroundEdit(session, target, vp);
+        const res = await mlRemoveBackgroundEdit(session, target, vp, generator, seq);
         if (live() !== img || img.mlSeq !== seq) return false;
         if (res.type === 'applied') {
           if (target.type === 'layer') {
@@ -356,20 +383,28 @@ export async function runMlRemoveBackground(
           return true;
         }
         if (res.type === 'empty') {
-          showStageToast(res.message || t.ml.emptySubject, 'info');
+          showStageToast(
+            res.message ||
+              (generator === 'coreml.birefnet/1' ? t.ml.emptyBiRefNet : t.ml.emptySubject),
+            'info',
+          );
           return false;
         }
         if (res.type === 'canceled' || res.type === 'superseded') {
           return false;
         }
-        showStageToast(res.problem.message, 'warn');
+        showMlProblemToast(res.problem.code, res.problem.message);
         return false;
       },
       true,
     );
   } catch (error) {
     if (live() === img && img.mlSeq === seq) {
-      showStageToast(t.ml.failed(isIpcError(error) ? error.message : String(error)), 'warn');
+      if (isIpcError(error, 'ModelUnavailable')) {
+        showMlProblemToast(error.code, error.message);
+      } else {
+        showStageToast(t.ml.failed(isIpcError(error) ? error.message : String(error)), 'warn');
+      }
     }
     return false;
   } finally {
@@ -406,7 +441,7 @@ export async function runMlRegenerateMask(layerId: number): Promise<boolean> {
       async () => {
         if (live() !== img || img.mlSeq !== seq || img.mlCanceledSeq === seq) return false;
         const vp = img.controller.viewport();
-        const res = await mlRegenerateMaskEdit(session, layerId, vp);
+        const res = await mlRegenerateMaskEdit(session, layerId, vp, seq);
         if (live() !== img || img.mlSeq !== seq) return false;
         if (res.type === 'applied') {
           img.ctx.applyExternalResult(res.result, vp);
@@ -416,9 +451,11 @@ export async function runMlRegenerateMask(layerId: number): Promise<boolean> {
           const fallback =
             layer.mlMaskGenerator === 'vision.person/1'
               ? t.ml.emptyPerson
-              : layer.mlMaskGenerator === 'coreml.sam2/1'
-                ? t.ml.emptySam
-                : t.ml.emptySubject;
+              : layer.mlMaskGenerator === 'coreml.birefnet/1'
+                ? t.ml.emptyBiRefNet
+                : layer.mlMaskGenerator === 'coreml.sam2/1'
+                  ? t.ml.emptySam
+                  : t.ml.emptySubject;
           showStageToast(res.message || fallback, 'info');
           return false;
         }
@@ -817,11 +854,7 @@ export function cancelMlOperation(): boolean {
   }
   if (!busy.canceling) {
     useImageStore.setState({ mlBusy: { ...busy, canceling: true } });
-    if (busy.kind === 'inpaint' || busy.kind === 'regeneratePatch' || busy.kind === 'selectSam') {
-      void cancelMlEdit(busy.session, busy.seq).catch(() => undefined);
-    } else {
-      void cancelMlEdit(busy.session).catch(() => undefined);
-    }
+    void cancelMlEdit(busy.session, busy.seq).catch(() => undefined);
   }
   return true;
 }

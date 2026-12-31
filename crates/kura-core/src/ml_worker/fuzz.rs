@@ -48,6 +48,7 @@ impl MlBackend for FuzzBackend {
         _rgba: &[u8],
         _width: u32,
         _height: u32,
+        _model_dir: Option<&std::path::Path>,
     ) -> Result<Option<RawMask>, MlBackendError> {
         Ok(None)
     }

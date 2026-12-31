@@ -424,8 +424,9 @@ impl MlMaskProvider for ProcessMlMaskProvider {
     fn supports(&self, generator: MlGenerator) -> bool {
         match generator {
             MlGenerator::Foreground | MlGenerator::Person => true,
-            MlGenerator::Lama | MlGenerator::Sam2 => self.ml_models.is_some(),
-            MlGenerator::BiRefNet => false,
+            MlGenerator::Lama | MlGenerator::Sam2 | MlGenerator::BiRefNet => {
+                self.ml_models.is_some()
+            }
         }
     }
 
@@ -455,11 +456,47 @@ impl MlMaskProvider for ProcessMlMaskProvider {
             )));
         }
 
+        if generator == MlGenerator::BiRefNet && self.ml_models.is_none() {
+            return Err(MlWorkerError::Unsupported(
+                "Core ML モデル管理主体が構成されていないため BiRefNet を実行できません".into(),
+            ));
+        }
+
         // 同時実行 1 本上限（重複要求は Busy で即拒否）
         let Some(_busy_guard) = BusyGuard::try_acquire(&self.busy) else {
             return Err(MlWorkerError::Busy(
                 "ほかの ML 処理が実行中です。完了するか中止してからやり直してください".into(),
             ));
+        };
+
+        // BiRefNet は推論完了までモデル削除・置換を排他するため、モデルリースを子プロセス完了まで保持する
+        let model_lease = if generator == MlGenerator::BiRefNet {
+            let ml_models = self.ml_models.as_ref().ok_or_else(|| {
+                MlWorkerError::Unsupported(
+                    "Core ML モデル管理主体が構成されていないため BiRefNet を実行できません".into(),
+                )
+            })?;
+            let lease = ml_models
+                .acquire_inference_lease_cancellable(MlModelId::BiRefNet, Some(mon))
+                .map_err(|e| map_model_lease_error(MlModelId::BiRefNet, e))?;
+            if mon.canceled() {
+                return Err(MlWorkerError::Canceled);
+            }
+            Some(lease)
+        } else {
+            None
+        };
+        let model_dir_str = match model_lease.as_ref() {
+            Some(lease) => Some(
+                lease
+                    .model_dir()
+                    .to_str()
+                    .ok_or_else(|| {
+                        MlWorkerError::Invalid("モデルパスが UTF-8 で表せません".into())
+                    })?
+                    .to_string(),
+            ),
+            None => None,
         };
 
         let (work_dir, _dir_guard) = self.create_work_dir(&staging_dir)?;
@@ -494,7 +531,7 @@ impl MlMaskProvider for ProcessMlMaskProvider {
             output_path: output_path_str,
             deadline_ms: u64::try_from(self.deadline.as_millis()).unwrap_or(u64::MAX),
             output_kind: MlOutputKind::MaskGray8,
-            model_dir: None,
+            model_dir: model_dir_str,
             mask_path: None,
             embedding_dir: None,
         };

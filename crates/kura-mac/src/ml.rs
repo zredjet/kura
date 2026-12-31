@@ -3,6 +3,8 @@
 //! macOS 以外では「利用できません」を返す空の実装になり、ワークスペース全体および Ubuntu `minimal` CI が
 //! 警告ゼロでビルドできる。
 
+#[cfg(target_os = "macos")]
+use kura_core::ml_worker::birefnet;
 use kura_core::ml_worker::{
     MlBackend, MlBackendError, MlBackendMeta, MlColorSpace, MlGenerator, RawMask, RawPatch, sam2,
 };
@@ -67,6 +69,7 @@ impl MlBackend for VisionMlBackend {
             let compute_device = match generator {
                 MlGenerator::Lama => kura_core::ml_worker::inpaint::LAMA_COMPUTE_DEVICE.to_string(),
                 MlGenerator::Sam2 => sam2::SAM2_COMPUTE_DEVICE.to_string(),
+                MlGenerator::BiRefNet => birefnet::BIREFNET_COMPUTE_DEVICE.to_string(),
                 _ => dev,
             };
             MlBackendMeta {
@@ -88,9 +91,30 @@ impl MlBackend for VisionMlBackend {
         rgba: &[u8],
         width: u32,
         height: u32,
+        model_dir: Option<&std::path::Path>,
     ) -> Result<Option<RawMask>, MlBackendError> {
         #[cfg(target_os = "macos")]
         {
+            if generator == MlGenerator::BiRefNet {
+                let Some(dir) = model_dir else {
+                    return Err(MlBackendError::ModelUnavailable {
+                        corrupt: false,
+                        message: "BiRefNet モデルディレクトリが指定されていません".into(),
+                    });
+                };
+                let stride = usize::try_from(width)
+                    .ok()
+                    .and_then(|w| w.checked_mul(4))
+                    .ok_or_else(|| MlBackendError::Invalid("画像行幅があふれました".into()))?;
+                let res = crate::bridge::ml_birefnet_run(dir, rgba, width, height, stride)
+                    .map_err(map_coreml_backend_err)?;
+                return Ok(res.map(|(mw, mh, pixels)| RawMask {
+                    width: mw,
+                    height: mh,
+                    pixels,
+                }));
+            }
+            let _ = model_dir;
             let kind = match generator {
                 MlGenerator::Foreground => 1,
                 MlGenerator::Person => 2,
@@ -115,9 +139,9 @@ impl MlBackend for VisionMlBackend {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (generator, color_space, rgba, width, height);
+            let _ = (generator, color_space, rgba, width, height, model_dir);
             Err(MlBackendError::Unsupported(
-                "この環境では Apple Vision マスク生成を利用できません".into(),
+                "この環境では Apple Vision / Core ML マスク生成を利用できません".into(),
             ))
         }
     }
@@ -292,7 +316,14 @@ mod tests {
         assert!(meta.os_version.is_empty());
         assert!(meta.compute_device.is_empty());
         let err = backend
-            .run(MlGenerator::Foreground, MlColorSpace::Srgb, &[0; 16], 2, 2)
+            .run(
+                MlGenerator::Foreground,
+                MlColorSpace::Srgb,
+                &[0; 16],
+                2,
+                2,
+                None,
+            )
             .unwrap_err();
         assert!(matches!(err, MlBackendError::Unsupported(_)));
         let patch_err = backend
@@ -756,12 +787,19 @@ mod tests {
         // 2. 不正寸法・不足バッファはクラッシュせず Err を返す
         assert!(
             backend
-                .run(MlGenerator::Foreground, MlColorSpace::Srgb, &[], 0, 0)
+                .run(MlGenerator::Foreground, MlColorSpace::Srgb, &[], 0, 0, None)
                 .is_err()
         );
         assert!(
             backend
-                .run(MlGenerator::Foreground, MlColorSpace::Srgb, &[0u8; 8], 8, 8)
+                .run(
+                    MlGenerator::Foreground,
+                    MlColorSpace::Srgb,
+                    &[0u8; 8],
+                    8,
+                    8,
+                    None,
+                )
                 .is_err()
         );
 
@@ -774,14 +812,22 @@ mod tests {
                     MlColorSpace::Srgb,
                     &solid,
                     128,
-                    128
+                    128,
+                    None,
                 )
                 .unwrap(),
             None
         );
         assert_eq!(
             backend
-                .run(MlGenerator::Person, MlColorSpace::Srgb, &solid, 128, 128)
+                .run(
+                    MlGenerator::Person,
+                    MlColorSpace::Srgb,
+                    &solid,
+                    128,
+                    128,
+                    None,
+                )
                 .unwrap(),
             None
         );
@@ -818,7 +864,14 @@ mod tests {
             }
         }
         let fg = backend
-            .run(MlGenerator::Foreground, MlColorSpace::DisplayP3, &img, w, h)
+            .run(
+                MlGenerator::Foreground,
+                MlColorSpace::DisplayP3,
+                &img,
+                w,
+                h,
+                None,
+            )
             .unwrap()
             .expect("明瞭な前景球体が検出されるはず");
         assert_eq!((fg.width, fg.height), (w, h));
@@ -832,7 +885,7 @@ mod tests {
 
         // 5. vision.person/1 が正常実行できること（球体のみなので未検出または有効な Gray8 寸法）
         let person = backend
-            .run(MlGenerator::Person, MlColorSpace::Srgb, &img, w, h)
+            .run(MlGenerator::Person, MlColorSpace::Srgb, &img, w, h, None)
             .unwrap();
         if let Some(p) = person {
             assert!(p.width > 0 && p.height > 0);
@@ -915,6 +968,7 @@ mod tests {
                 &odd_img,
                 ow,
                 oh,
+                None,
             )
             .unwrap()
             .expect("非整列奇数寸法 333×251 でも前景球体が検出されるはず");
@@ -932,11 +986,122 @@ mod tests {
             "333×251 行ストライドずれ疑い: center={odd_center}, corners={corners:?}"
         );
         let odd_person = backend
-            .run(MlGenerator::Person, MlColorSpace::Srgb, &odd_img, ow, oh)
+            .run(
+                MlGenerator::Person,
+                MlColorSpace::Srgb,
+                &odd_img,
+                ow,
+                oh,
+                None,
+            )
             .unwrap();
         if let Some(p) = odd_person {
             assert!(p.width > 0 && p.height > 0);
             assert_eq!(p.pixels.len(), (p.width * p.height) as usize);
         }
+    }
+
+    /// 実機 M4 Max 向け BiRefNet-lite（`.cpuAndGPU` 固定）スモークテスト（M32b-4）。
+    /// `KURA_TEST_BIREFNET_MODEL_DIR` に `birefnet-lite.mlmodelc` を含むディレクトリを指定して `--ignored` 実行する。
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn real_birefnet_coreml_cpu_and_gpu_smoke_test() {
+        let dir_str = std::env::var("KURA_TEST_BIREFNET_MODEL_DIR").expect(
+            "KURA_TEST_BIREFNET_MODEL_DIR must point to directory containing birefnet-lite.mlmodelc",
+        );
+        let model_dir = std::path::PathBuf::from(dir_str);
+        assert!(
+            model_dir.join(birefnet::BIREFNET_BUNDLE_NAME).is_dir(),
+            "missing {} in {}",
+            birefnet::BIREFNET_BUNDLE_NAME,
+            model_dir.display()
+        );
+
+        let backend = VisionMlBackend;
+        let meta = backend.env_meta_for(MlGenerator::BiRefNet);
+        assert_eq!(meta.compute_device, birefnet::BIREFNET_COMPUTE_DEVICE);
+
+        // 暗い背景上に明瞭な立体楕円被写体（ストレート RGBA8）を描画
+        let (w, h) = (512u32, 384u32);
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        let (cx, cy, rx, ry) = (256.0_f64, 192.0_f64, 105.0_f64, 118.0_f64);
+        for y in 0..h {
+            for x in 0..w {
+                let off = ((y * w + x) * 4) as usize;
+                let nx = (f64::from(x) - cx) / rx;
+                let ny = (f64::from(y) - cy) / ry;
+                let d2 = nx * nx + ny * ny;
+                let (r, g, b) = if d2 <= 1.0 {
+                    let z = (1.0 - d2).sqrt();
+                    let lx = (-0.35 * nx - 0.45 * ny + 0.8 * z).clamp(0.18, 1.0);
+                    (
+                        (242.0 * lx).round() as u8,
+                        (118.0 * lx).round() as u8,
+                        (62.0 * lx).round() as u8,
+                    )
+                } else {
+                    (18, 22, 30)
+                };
+                rgba[off] = r;
+                rgba[off + 1] = g;
+                rgba[off + 2] = b;
+                rgba[off + 3] = 255;
+            }
+        }
+
+        // ウォームアップ 1 回
+        let _ = backend
+            .run(
+                MlGenerator::BiRefNet,
+                MlColorSpace::Srgb,
+                &rgba,
+                w,
+                h,
+                Some(&model_dir),
+            )
+            .unwrap()
+            .expect("warmup should detect oval subject");
+
+        // 計測実行（< 500ms）
+        let t0 = std::time::Instant::now();
+        let mask = backend
+            .run(
+                MlGenerator::BiRefNet,
+                MlColorSpace::Srgb,
+                &rgba,
+                w,
+                h,
+                Some(&model_dir),
+            )
+            .unwrap()
+            .expect("BiRefNet should detect oval subject");
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!((mask.width, mask.height), (1024, 1024));
+        assert_eq!(mask.pixels.len(), 1024 * 1024);
+
+        let fg_center = mask.pixels[512 * 1024 + 512];
+        let bg_corner = mask.pixels[0];
+        let soft_edge_count = mask
+            .pixels
+            .iter()
+            .filter(|&&v| (3..=254).contains(&v))
+            .count();
+        eprintln!(
+            "BiRefNet M4 Max smoke: elapsed={elapsed_ms:.1}ms, fg_center={fg_center}, bg_corner={bg_corner}, soft_edge_count={soft_edge_count}"
+        );
+        assert!(
+            fg_center >= 240,
+            "前景中央のアルファ値が低すぎます: {fg_center}"
+        );
+        assert_eq!(bg_corner, 0, "背景四隅は厳密に 0 であるべき: {bg_corner}");
+        assert!(
+            soft_edge_count > 0,
+            "柔らかいエッジ画素（3..=254）が含まれるべき"
+        );
+        assert!(
+            elapsed_ms < 500.0,
+            "M4 Max 実機推論が遅すぎます: {elapsed_ms:.1}ms"
+        );
     }
 }

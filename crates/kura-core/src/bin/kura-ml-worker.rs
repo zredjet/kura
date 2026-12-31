@@ -107,6 +107,7 @@ impl MlBackend for SyntheticMlBackend {
         rgba: &[u8],
         width: u32,
         height: u32,
+        model_dir: Option<&std::path::Path>,
     ) -> Result<Option<RawMask>, MlBackendError> {
         match self.fault {
             FaultMode::Empty => return Ok(None),
@@ -182,12 +183,70 @@ impl MlBackend for SyntheticMlBackend {
                     }))
                 }
             }
-            MlGenerator::Lama | MlGenerator::Sam2 | MlGenerator::BiRefNet => {
-                Err(MlBackendError::Unsupported(format!(
-                    "Core ML 生成器 {} はテスト働き手で未対応です",
-                    generator.as_str()
-                )))
+            MlGenerator::BiRefNet => {
+                // モデルディレクトリと birefnet-lite.mlmodelc の実在を確認し、テストでも ModelUnavailable 経路を検証する
+                let Some(dir) = model_dir else {
+                    return Err(MlBackendError::ModelUnavailable {
+                        corrupt: false,
+                        message: "BiRefNet モデルが指定されていません".into(),
+                    });
+                };
+                if !dir.join(ml_worker::birefnet::BIREFNET_BUNDLE_NAME).is_dir() {
+                    return Err(MlBackendError::ModelUnavailable {
+                        corrupt: true,
+                        message: "birefnet-lite.mlmodelc が見つからないか破損しています".into(),
+                    });
+                }
+                // Vision と区別できる滑らかなエッジ付き中央楕円被写体マスク（R>=128 の明るい領域のみ対象）を返す
+                let side = width.max(height).clamp(2, 128);
+                let mut out = vec![0u8; (side as usize).saturating_mul(side as usize)];
+                let cx = f64::from(side) * 0.5;
+                let cy = f64::from(side) * 0.5;
+                let rx = (f64::from(side) * 0.35).max(1.0);
+                let ry = (f64::from(side) * 0.4).max(1.0);
+                let mut any_solid = false;
+                for y in 0..side {
+                    for x in 0..side {
+                        let sx = ((u64::from(x) * u64::from(width)) / u64::from(side))
+                            .min(u64::from(width - 1)) as u32;
+                        let sy = ((u64::from(y) * u64::from(height)) / u64::from(side))
+                            .min(u64::from(height - 1)) as u32;
+                        let off = ((sy * width + sx) * 4) as usize;
+                        let r = rgba[off];
+                        if r < 128 {
+                            continue;
+                        }
+                        let nx = (f64::from(x) + 0.5 - cx) / rx;
+                        let ny = (f64::from(y) + 0.5 - cy) / ry;
+                        let d = (nx * nx + ny * ny).sqrt();
+                        let q = if d <= 0.75 {
+                            255u8
+                        } else if d < 1.15 {
+                            let t = (1.15 - d) / 0.4;
+                            (t * 255.0).round().clamp(0.0, 255.0) as u8
+                        } else {
+                            0u8
+                        };
+                        if q >= 128 {
+                            any_solid = true;
+                        }
+                        out[(y * side + x) as usize] = if q < 3 { 0 } else { q };
+                    }
+                }
+                if !any_solid {
+                    Ok(None)
+                } else {
+                    Ok(Some(RawMask {
+                        width: side,
+                        height: side,
+                        pixels: out,
+                    }))
+                }
             }
+            MlGenerator::Lama | MlGenerator::Sam2 => Err(MlBackendError::Unsupported(format!(
+                "Core ML 生成器 {} はテスト働き手で未対応です",
+                generator.as_str()
+            ))),
         }
     }
 
@@ -200,6 +259,10 @@ impl MlBackend for SyntheticMlBackend {
             MlGenerator::Sam2 => MlBackendMeta {
                 os_version: "test-os 1.0".into(),
                 compute_device: "synthetic-sam2".into(),
+            },
+            MlGenerator::BiRefNet => MlBackendMeta {
+                os_version: "test-os 1.0".into(),
+                compute_device: "synthetic-birefnet".into(),
             },
             _ => self.env_meta(),
         }

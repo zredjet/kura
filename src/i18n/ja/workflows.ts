@@ -812,6 +812,7 @@ export const jaWorkflows = {
     bound: 'アイテムごとに決まる値の例',
     mlNote:
       'ML ステップを含みます：実行時に各静止画へ自動推論します（同じ入力のマスクはキャッシュを再利用）。',
+    openModelsSettings: 'AIモデル設定を開く',
     preStepSilenceNote:
       '事前解析を含みます：実行時に各音声の前後無音をストリーミング解析して自動トリムします。',
     notes: '古い版の操作を含みます（そのまま当てられます）',
@@ -895,6 +896,7 @@ export const jaWorkflows = {
       MlInference: 'ML マスクは実行時に自動推論',
       TooLarge: '大きすぎる',
       Unsupported: '扱えない形式',
+      ModelUnavailable: 'AIモデルを利用できません（未導入・破損・導入中）',
       Invalid: '中身が正しくない',
       Internal: '内部の誤り',
       Io: 'ファイルを読み書きできなかった',

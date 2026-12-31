@@ -9,6 +9,7 @@
 //!   [`MlBackend`] トレイト経由で各 `main.rs` から注入する。テスト用バイナリ `kura-ml-worker` により Linux CI でも
 //!   全プロセス隔離・中止・タイムアウト・クラッシュ・`AllocMeter` 超過テストが動作する。
 
+pub mod birefnet;
 pub mod child;
 pub mod fuzz;
 pub mod inpaint;
@@ -116,11 +117,11 @@ impl MlGenerator {
         }
     }
 
-    /// 現行ビルドで推論ランナーが実装済みか（Vision 2 種＋Core ML LaMa・SAM 2.1。BiRefNet は M32b-4 で有効化）。
+    /// 現行ビルドで推論ランナーが実装済みか（Vision 2 種＋Core ML LaMa・SAM 2.1・BiRefNet-lite）。
     pub const fn is_implemented(self) -> bool {
         matches!(
             self,
-            Self::Foreground | Self::Person | Self::Lama | Self::Sam2
+            Self::Foreground | Self::Person | Self::Lama | Self::Sam2 | Self::BiRefNet
         )
     }
 }
@@ -194,7 +195,8 @@ pub trait MlBackend: Send + Sync {
         self.env_meta()
     }
 
-    /// 乗算済み `Rgba8` 画像（`width * height * 4` バイト）から `Gray8` マスクを推論する。
+    /// `Rgba8` 画像（`width * height * 4` バイト）から `Gray8` マスクを推論する。
+    /// Vision は乗算済み `Rgba8`（`model_dir = None`）、BiRefNet はストレート `Rgba8` とモデルディレクトリを受け取る。
     /// 検出対象 0 件または全画素 0 のときは `Ok(None)` を返す。
     fn run(
         &self,
@@ -203,6 +205,7 @@ pub trait MlBackend: Send + Sync {
         rgba: &[u8],
         width: u32,
         height: u32,
+        model_dir: Option<&std::path::Path>,
     ) -> Result<Option<RawMask>, MlBackendError>;
 
     /// ストレート `Rgba8` 画像と等倍 `Gray8` マスクから修復パッチを生成する（M32b-2 LaMa 用）。
@@ -626,12 +629,7 @@ mod tests {
             (MlGenerator::Person, false, None, true),
             (MlGenerator::Lama, true, Some(MlModelId::Lama), true),
             (MlGenerator::Sam2, true, Some(MlModelId::Sam2), true),
-            (
-                MlGenerator::BiRefNet,
-                true,
-                Some(MlModelId::BiRefNet),
-                false,
-            ),
+            (MlGenerator::BiRefNet, true, Some(MlModelId::BiRefNet), true),
         ] {
             assert_eq!(generator.id(), generator.as_str());
             assert_eq!(MlGenerator::parse(generator.as_str()), Some(generator));

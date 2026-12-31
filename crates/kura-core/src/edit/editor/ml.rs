@@ -60,7 +60,7 @@ use crate::library::BlobPin;
 use crate::ml_models::{MlModelId, manifest};
 use crate::ml_worker::{
     MlColorSpace, MlGenerator, MlMaskOutcome, MlMaskProvider, MlMaskRequest, MlPatchOutcome,
-    MlPatchRequest, MlSamDecodeRequest, MlSamEncodeRequest, MlWorkerError, inpaint, sam2,
+    MlPatchRequest, MlSamDecodeRequest, MlSamEncodeRequest, MlWorkerError, birefnet, inpaint, sam2,
 };
 
 /// 推論対象として受理する最大辺（px。docs/editing.md §26.1）。
@@ -228,10 +228,6 @@ impl Drop for MlCancelGuard<'_> {
             .unwrap_or_else(PoisonError::into_inner);
         slot.active = None;
     }
-}
-
-fn acquire_ml_slot(editor: &Editor) -> Result<(MlCancelGuard<'_>, CombinedCancel), Problem> {
-    acquire_ml_slot_with_op(editor, None)
 }
 
 fn acquire_ml_slot_with_op(
@@ -407,7 +403,8 @@ fn check_ml_dims(w: u64, h: u64, label: &str) -> Result<(u32, u32), EditorError>
     Ok((w32, h32))
 }
 
-/// 正規 `params_json` を算出する（全画面 `(0, 0)` 同寸法時は `"{}"` で選択と 100% キャッシュ共有）。
+/// 正規 `params_json` を算出する（全画面 `(0, 0)` 同寸法時は Vision は `"{}"`、
+/// BiRefNet は `{"modelSha256":"<digest>"}` で選択・背景削除・一括のキャッシュを 100% 共有）。
 fn canonical_params_json(
     target_w: u32,
     target_h: u32,
@@ -422,6 +419,29 @@ fn canonical_params_json(
             "{{\"canvas\":[{canvas_w},{canvas_h}],\"offset\":[{},{}]}}",
             body_offset.x, body_offset.y
         )
+    }
+}
+
+fn canonical_params_json_for(
+    generator: MlGenerator,
+    target_w: u32,
+    target_h: u32,
+    canvas_w: u32,
+    canvas_h: u32,
+    body_offset: IPoint,
+) -> String {
+    if generator == MlGenerator::BiRefNet {
+        let model_sha256 = manifest::manifest(MlModelId::BiRefNet).manifest_digest();
+        birefnet::birefnet_canonical_params_json(
+            target_w,
+            target_h,
+            canvas_w,
+            canvas_h,
+            body_offset,
+            &model_sha256,
+        )
+    } else {
+        canonical_params_json(target_w, target_h, canvas_w, canvas_h, body_offset)
     }
 }
 
@@ -792,17 +812,18 @@ where
         let canvas_bytes =
             u64::from(prepared.canvas_w).saturating_mul(u64::from(prepared.canvas_h));
         drop(prepared.image);
-        let lease = match acquire_ml_budget(editor, canvas_bytes) {
+        let path = editor
+            .library
+            .layout()
+            .content_path(&hit.record.hash, &hit.record.ext);
+        let png_len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let lease = match acquire_ml_budget(editor, canvas_bytes.saturating_add(png_len)) {
             Ok(l) => l,
             Err(err) => {
                 drop(hit.pin);
                 return Err(err);
             }
         };
-        let path = editor
-            .library
-            .layout()
-            .content_path(&hit.record.hash, &hit.record.ext);
         let png_bytes = match std::fs::read(&path) {
             Ok(b) => b,
             Err(err) => {
@@ -854,12 +875,14 @@ where
         || prepared.target_h != prepared.canvas_h;
     let target_pixels = u64::from(prepared.target_w).saturating_mul(u64::from(prepared.target_h));
     let canvas_pixels = u64::from(prepared.canvas_w).saturating_mul(u64::from(prepared.canvas_h));
+    let src_bytes = raster_byte_len(&prepared.image);
     let peak_bytes = if needs_embed {
-        // 推論段階（乗算済み RGBA8 + 出力 PNG 復号）と、埋込符号化段階（大キャンバス canvas_buf + Raster + PNG 出力余裕）の
-        // 同時確保ピークの大きい方を保守的に予約する（大キャンバス上の小配置レイヤーでも実ピークを下回らない）。
+        // 推論段階（元画像 + 乗算/ストレート RGBA8 + 出力 PNG 復号）と、埋込符号化段階（大キャンバス canvas_buf + Raster + PNG 出力余裕）の
+        // 同時確保ピークの大きい方を保守的に予約する（大キャンバス上の小配置レイヤーや Rgba16 入力でも実ピークを下回らない）。
         let worker_phase_peak = target_pixels
             .saturating_mul(4)
-            .saturating_add(target_pixels);
+            .saturating_add(target_pixels)
+            .max(src_bytes.saturating_add(target_pixels.saturating_mul(4)));
         let embed_phase_peak = canvas_pixels
             .saturating_mul(2)
             .saturating_add(target_pixels.max(canvas_pixels / 2))
@@ -869,6 +892,7 @@ where
         target_pixels
             .saturating_mul(4)
             .saturating_add(canvas_pixels)
+            .max(src_bytes.saturating_add(target_pixels.saturating_mul(4)))
     };
     let lease = acquire_ml_budget(editor, peak_bytes)?;
 
@@ -876,7 +900,11 @@ where
         return Ok(ResolvedMask::Canceled);
     }
 
-    let rgba_premultiplied = image_to_premultiplied_rgba8(&prepared.image)?;
+    let rgba_buf = if generator == MlGenerator::BiRefNet {
+        image_to_straight_rgba8(&prepared.image)?
+    } else {
+        image_to_premultiplied_rgba8(&prepared.image)?
+    };
     // 変換直後に描画済み元画像ハンドルを解放してピーク実メモリを抑える
     drop(prepared.image);
 
@@ -889,7 +917,7 @@ where
         color_space: prepared.color_space,
         width: prepared.target_w,
         height: prepared.target_h,
-        rgba_premultiplied,
+        rgba_premultiplied: rgba_buf,
         staging_dir: editor.library.layout().staging_dir(),
     };
     let generated_res = provider.generate_mask(req, mon);
@@ -1071,8 +1099,8 @@ fn default_blend_params_json() -> Result<serde_json::Value, EditorError> {
     .map_err(|e| EditorError::Failed(format!("layer.blend の引数を直列化できません: {e}")))
 }
 
-/// 1 コマ静止画エディタで被写体（`Foreground`）または人物（`Person`）を検出し、現在の選択範囲へ
-/// `combine` モードで合成する（`edit_ml_select` の本体。docs/editing.md §26.4）。
+/// 1 コマ静止画エディタで被写体（`Foreground`）・人物（`Person`）・高精度切り抜き（`BiRefNet`）を検出し、
+/// 現在の選択範囲へ `combine` モードで合成する（`edit_ml_select` の本体。docs/editing.md §26.4・§26.11）。
 pub fn ml_select(
     env: &EditorEnv<'_>,
     session: &str,
@@ -1080,7 +1108,22 @@ pub fn ml_select(
     combine: SelectionCombineMode,
     vp: &ImageViewport,
 ) -> Result<MlSelectOutcome, EditorError> {
-    if !matches!(generator, MlGenerator::Foreground | MlGenerator::Person) {
+    ml_select_with_op(env, session, generator, combine, vp, None)
+}
+
+/// キャンセル相関 ID `op_id` 付きで被写体・人物・BiRefNet を選択範囲へ合成する（M32b-4）。
+pub fn ml_select_with_op(
+    env: &EditorEnv<'_>,
+    session: &str,
+    generator: MlGenerator,
+    combine: SelectionCombineMode,
+    vp: &ImageViewport,
+    op_id: Option<u64>,
+) -> Result<MlSelectOutcome, EditorError> {
+    if !matches!(
+        generator,
+        MlGenerator::Foreground | MlGenerator::Person | MlGenerator::BiRefNet
+    ) {
         return Ok(MlSelectOutcome::Failed(
             EditorError::Unavailable(format!(
                 "この版では生成器 {} のワンクリック選択に対応していません",
@@ -1090,7 +1133,7 @@ pub fn ml_select(
         ));
     }
     let editor = editor_of(env, session)?;
-    let (_slot_guard, mon) = match acquire_ml_slot(&editor) {
+    let (_slot_guard, mon) = match acquire_ml_slot_with_op(&editor, op_id) {
         Ok(ok) => ok,
         Err(problem) => return Ok(MlSelectOutcome::Failed(problem)),
     };
@@ -1105,6 +1148,14 @@ pub fn ml_select(
         if st.audio.is_some() {
             return Ok(MlSelectOutcome::Failed(
                 invalid_err("音声のエディタでは機械学習の選択を使えません").problem(),
+            ));
+        }
+        if generator == MlGenerator::BiRefNet && st.session.is_provisional() {
+            return Ok(MlSelectOutcome::Failed(
+                EditorError::Conflict(
+                    "確定していないプレビュー中は高精度切り抜き（BiRefNet）を実行できません".into(),
+                )
+                .problem(),
             ));
         }
         let (full, _) = match require_single_image(st) {
@@ -1154,14 +1205,17 @@ pub fn ml_select(
                 Ok(ok) => ok,
                 Err(e) => return Ok(MlSelectOutcome::Failed(e.problem())),
             };
+            st.remember_resolved_size(st.session.rev(), actual);
             let actual_key = compute_ml_input_key(port_fp, IPoint { x: 0, y: 0 }, actual);
             let cs = resolve_ml_color_space(snap.working_color_space(), &img);
+            let params_json =
+                canonical_params_json_for(generator, aw, ah, aw, ah, IPoint { x: 0, y: 0 });
             (
                 PreparedMlInput {
                     image: img,
                     input_digest,
                     input_key: actual_key,
-                    params_json: "{}".to_string(),
+                    params_json,
                     color_space: cs,
                     target_w: aw,
                     target_h: ah,
@@ -1176,12 +1230,14 @@ pub fn ml_select(
             )
         } else {
             let cs = resolve_ml_color_space(snap.working_color_space(), &img);
+            let params_json =
+                canonical_params_json_for(generator, w32, h32, w32, h32, IPoint { x: 0, y: 0 });
             (
                 PreparedMlInput {
                     image: img,
                     input_digest,
                     input_key,
-                    params_json: "{}".to_string(),
+                    params_json,
                     color_space: cs,
                     target_w: w32,
                     target_h: h32,
@@ -1439,12 +1495,44 @@ pub fn ml_remove_background(
     target: MlRemoveBgTarget,
     vp: &Viewport,
 ) -> Result<MlStepOutcome, EditorError> {
+    ml_remove_background_with_generator(env, session, target, MlGenerator::Foreground, vp)
+}
+
+/// 生成器（`vision.foreground/1` または `coreml.birefnet/1`）を指定して非破壊レイヤーマスクを 1 手で適用する
+/// （M32b-4。docs/editing/ml-selection.md §26.11）。
+pub fn ml_remove_background_with_generator(
+    env: &EditorEnv<'_>,
+    session: &str,
+    target: MlRemoveBgTarget,
+    generator: MlGenerator,
+    vp: &Viewport,
+) -> Result<MlStepOutcome, EditorError> {
+    ml_remove_background_with_generator_op(env, session, target, generator, vp, None)
+}
+
+/// 生成器およびキャンセル相関 ID `op_id` を指定して非破壊レイヤーマスクを 1 手で適用する（M32b-4）。
+pub fn ml_remove_background_with_generator_op(
+    env: &EditorEnv<'_>,
+    session: &str,
+    target: MlRemoveBgTarget,
+    generator: MlGenerator,
+    vp: &Viewport,
+    op_id: Option<u64>,
+) -> Result<MlStepOutcome, EditorError> {
+    if !matches!(generator, MlGenerator::Foreground | MlGenerator::BiRefNet) {
+        return Ok(MlStepOutcome::Failed(
+            EditorError::Unavailable(format!(
+                "この版では生成器 {} の背景削除に対応していません",
+                generator.as_str()
+            ))
+            .problem(),
+        ));
+    }
     let editor = editor_of(env, session)?;
-    let (_slot_guard, mon) = match acquire_ml_slot(&editor) {
+    let (_slot_guard, mon) = match acquire_ml_slot_with_op(&editor, op_id) {
         Ok(ok) => ok,
         Err(problem) => return Ok(MlStepOutcome::Failed(problem)),
     };
-    let generator = MlGenerator::Foreground;
 
     // Phase 1: State 錠内で対象検証・等倍入力描画・スナップショット採取
     let (prepared, snap_rev, snap_head_rev, verify) = {
@@ -1462,6 +1550,14 @@ pub fn ml_remove_background(
             return Ok(MlStepOutcome::Failed(
                 EditorError::Conflict("版に戻したので、エディタを開き直してください".into())
                     .problem(),
+            ));
+        }
+        if generator == MlGenerator::BiRefNet && st.session.is_provisional() {
+            return Ok(MlStepOutcome::Failed(
+                EditorError::Conflict(
+                    "確定していないプレビュー中は背景削除（BiRefNet）を実行できません".into(),
+                )
+                .problem(),
             ));
         }
         if let Err(e) = require_single_image(st) {
@@ -1687,6 +1783,10 @@ pub fn ml_remove_background(
             ch = actual_th;
             *canvas_w = actual_tw;
             *canvas_h = actual_th;
+            st.remember_resolved_size(
+                st.session.rev(),
+                (u64::from(actual_tw), u64::from(actual_th)),
+            );
             let actual_key = compute_ml_input_key(
                 port_fp,
                 IPoint { x: 0, y: 0 },
@@ -1696,7 +1796,8 @@ pub fn ml_remove_background(
             input_key = actual_key;
         }
         let cs = resolve_ml_color_space(head.working_color_space(), &img);
-        let params_json = canonical_params_json(actual_tw, actual_th, cw, ch, body_offset);
+        let params_json =
+            canonical_params_json_for(generator, actual_tw, actual_th, cw, ch, body_offset);
         let outside_actual = !intersects_canvas(actual_tw, actual_th, cw, ch, body_offset);
         (
             PreparedMlInput {
@@ -2012,8 +2113,19 @@ pub fn ml_regenerate_mask(
     layer_id: NodeId,
     vp: &Viewport,
 ) -> Result<MlStepOutcome, EditorError> {
+    ml_regenerate_mask_with_op(env, session, layer_id, vp, None)
+}
+
+/// キャンセル相関 ID `op_id` 付きで単一 ML 根のレイヤーマスクを再生成する（M32b-4）。
+pub fn ml_regenerate_mask_with_op(
+    env: &EditorEnv<'_>,
+    session: &str,
+    layer_id: NodeId,
+    vp: &Viewport,
+    op_id: Option<u64>,
+) -> Result<MlStepOutcome, EditorError> {
     let editor = editor_of(env, session)?;
-    let (_slot_guard, mon) = match acquire_ml_slot(&editor) {
+    let (_slot_guard, mon) = match acquire_ml_slot_with_op(&editor, op_id) {
         Ok(ok) => ok,
         Err(problem) => return Ok(MlStepOutcome::Failed(problem)),
     };
@@ -2146,6 +2258,14 @@ pub fn ml_regenerate_mask(
                 .problem(),
             ));
         };
+        if generator == MlGenerator::BiRefNet && st.session.is_provisional() {
+            return Ok(MlStepOutcome::Failed(
+                EditorError::Conflict(
+                    "確定していないプレビュー中は BiRefNet マスクを作り直せません".into(),
+                )
+                .problem(),
+            ));
+        }
         if generator == MlGenerator::Sam2 {
             if editor.recipe.is_some() {
                 return Ok(MlStepOutcome::Failed(
@@ -2268,7 +2388,7 @@ pub fn ml_regenerate_mask(
             (pj, Some(q_points))
         } else {
             (
-                canonical_params_json(actual_tw, actual_th, cw, ch, body_offset),
+                canonical_params_json_for(generator, actual_tw, actual_th, cw, ch, body_offset),
                 None,
             )
         };

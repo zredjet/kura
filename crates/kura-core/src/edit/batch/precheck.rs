@@ -85,6 +85,8 @@ pub struct Precheck {
     pub notes: Vec<RecipeNote>,
     /// N → 1 のシートの見込み（[`precheck_merge`]。1 件ずつの一括は None）。
     pub sheet: Option<SheetInfo>,
+    /// レシピが必要とする Core ML モデルが未導入・破損している場合の案内文（`ApplySheet` で設定導線を表示）。
+    pub model_unavailable: Option<String>,
 }
 
 /// N → 1 のシートの見込み（大きさ・フレームの数は、形を読めたものから。上限しか分からなければ上限）。
@@ -267,6 +269,8 @@ struct Applies {
     bound: Option<serde_json::Value>,
     /// 当てる側に数えるが、確かめきれなかったこと（複数可：無音トリム・終わりからの秒・ML 推論）。
     notes: Vec<(&'static str, String)>,
+    /// BiRefNet スロットのうちキャッシュ未ヒットの可能性がある（事前チェック警告の要否判定）。
+    birefnet_uncached: bool,
 }
 
 /// 頼み `req` の事前チェック（モジュールの説明）。レシピに当てられない理由がある・N → 1 のレシピ・元に戻した一括の写しは
@@ -308,17 +312,48 @@ pub fn precheck(
         &|item| one.check(item),
         &|| Verdict::Skip(internal()),
     )?;
+    let mut any_birefnet_uncached = false;
+    for verdict in &verdicts {
+        match verdict {
+            Verdict::Apply(a) if a.birefnet_uncached => {
+                any_birefnet_uncached = true;
+                break;
+            }
+            Verdict::Unchecked { .. } => {
+                any_birefnet_uncached = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    let model_unavailable = if any_birefnet_uncached {
+        birefnet_model_unavailable(engine, &resolved.recipe)
+    } else {
+        None
+    };
     let mut out = Precheck {
         total,
         missing,
         memory_budget: runtime.budget().total(),
         notes: resolved.notes,
+        model_unavailable,
         ..Precheck::default()
     };
     for (item, verdict) in items.iter().zip(verdicts) {
         out.add(*item, verdict);
     }
     Ok(out)
+}
+
+fn birefnet_model_unavailable(engine: &EngineServices, recipe: &Recipe) -> Option<String> {
+    if !recipe
+        .ml_inputs
+        .iter()
+        .any(|s| s.generator == "coreml.birefnet/1")
+    {
+        return None;
+    }
+    super::birefnet_unavailable_reason(engine)
 }
 
 /// N → 1 の 1 件の見込み。
@@ -818,9 +853,41 @@ impl OneCx<'_> {
                 "無音の自動トリム範囲は、当てるときに解析して決めます".into(),
             ));
         }
+        let mut birefnet_uncached = false;
+        let mut ml_extra_bytes = 0u64;
         // 記号 ML 入力スロットがある場合、事前チェックでは head_doc の既存 Fixed 実形状を含めた
         // コンパイル後出力形状から Recipe::precheck_shapes でプレースホルダ Gray8 形へ展開する。
         let (graph, bound, read, compile_shapes) = if self.recipe.has_ml_inputs() {
+            for slot in &self.recipe.ml_inputs {
+                let parsed_gen = crate::ml_worker::MlGenerator::parse(&slot.generator);
+                if matches!(
+                    parsed_gen,
+                    Some(crate::ml_worker::MlGenerator::Lama | crate::ml_worker::MlGenerator::Sam2)
+                ) {
+                    return Ok(Verdict::Skip(Skip::skipped(
+                        "Unsupported",
+                        format!("一括処理は ML 生成器 {} に対応していません", slot.generator),
+                    )));
+                }
+                let is_empty_obj = slot.params_json.as_object().is_some_and(|o| o.is_empty());
+                if matches!(
+                    parsed_gen,
+                    Some(
+                        crate::ml_worker::MlGenerator::Foreground
+                            | crate::ml_worker::MlGenerator::Person
+                            | crate::ml_worker::MlGenerator::BiRefNet
+                    )
+                ) && !is_empty_obj
+                {
+                    return Ok(Verdict::Skip(Skip::skipped(
+                        "Unsupported",
+                        format!(
+                            "ML 生成器 {} では空以外のパラメータを指定できません",
+                            slot.generator
+                        ),
+                    )));
+                }
+            }
             let read = match self.read(item, &head_doc)? {
                 Read::Go(read) => read,
                 Read::Denied => return unchecked("Busy", busy),
@@ -877,6 +944,48 @@ impl OneCx<'_> {
                 )));
             }
             let recipe_shapes = self.recipe.precheck_shapes(&primary_out_shape);
+            ml_extra_bytes =
+                super::ml_extra_bytes(w_px.saturating_mul(h_px), self.recipe.ml_inputs.len());
+            let has_birefnet = self
+                .recipe
+                .ml_inputs
+                .iter()
+                .any(|m| m.generator == "coreml.birefnet/1");
+            if has_birefnet {
+                let digest =
+                    crate::ml_models::manifest::manifest(crate::ml_models::MlModelId::BiRefNet)
+                        .manifest_digest();
+                let params_str = format!(r#"{{"modelSha256":"{digest}"}}"#);
+                let hk = super::head_recorded_input_key(
+                    self.library,
+                    self.runtime,
+                    item,
+                    head.version,
+                    &head_doc,
+                    &head_shapes,
+                    (w_px, h_px),
+                );
+                birefnet_uncached = match hk {
+                    Some(key) => self
+                        .recipe
+                        .ml_inputs
+                        .iter()
+                        .filter(|m| m.generator == "coreml.birefnet/1")
+                        .any(|_| {
+                            !matches!(
+                                crate::edit::ml_assets::lookup_cached_by_input_key(
+                                    self.library,
+                                    &key,
+                                    "coreml.birefnet/1",
+                                    &params_str,
+                                    Some((w_px as u32, h_px as u32)),
+                                ),
+                                Ok(Some(_))
+                            )
+                        }),
+                    None => true,
+                };
+            }
             let ml_map = self.recipe.ml_slot_map();
             let fallback_mask = Shape::Image {
                 w,
@@ -1129,7 +1238,7 @@ impl OneCx<'_> {
         let tasks = self.runtime.bulk_threads();
         let anchored = read.anchor.is_some();
         let in_shape = compile_shape;
-        let peak = if streams(&codecs, head.kind, &out_format) {
+        let mut peak = if streams(&codecs, head.kind, &out_format) {
             // 流して書く：源は LRU だけ持つ。再現しない読みでアンカーがなければ、昇格の照らしの分
             let reproducible = read.stage.as_ref().is_none_or(|stage| {
                 codecs
@@ -1212,6 +1321,14 @@ impl OneCx<'_> {
                     est.peak.max(anchor_need)
                 })
         };
+        if ml_extra_bytes > 0 {
+            peak = peak.max(
+                in_shape
+                    .value_bytes()
+                    .max(out_shape.value_bytes())
+                    .saturating_add(ml_extra_bytes),
+            );
+        }
         if peak > self.runtime.budget().total() {
             return Ok(Verdict::Skip(Skip::failed(&CoreError::TooLarge(
                 "メモリの予算を超える見込みなので、当てると失敗します".into(),
@@ -1234,6 +1351,7 @@ impl OneCx<'_> {
             peak,
             bound,
             notes,
+            birefnet_uncached,
         })))
     }
 

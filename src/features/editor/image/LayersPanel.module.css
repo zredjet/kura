@@ -357,13 +357,14 @@
 
 .blendQuickRow {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1-5);
   padding-top: var(--space-0-5);
 }
 
 .removeBgQuickBtn {
-  flex: 1 1 0;
+  flex: 1 1 112px;
   min-width: 0;
   height: 26px;
   padding: 0 var(--space-2);
@@ -397,7 +398,8 @@
 }
 
 .removeBgQuickBtn[data-applied='true'] {
-  color: var(--folder-teal);
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--folder-teal) 16%, var(--fill-2));
   border-color: color-mix(in srgb, var(--folder-teal) 45%, transparent);
 }
 

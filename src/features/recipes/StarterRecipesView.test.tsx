@@ -116,6 +116,24 @@ const STARTERS: StarterRecipeMetaDto[] = [
     preSteps: [],
   },
   {
+    id: 'hq-cutout-trim-png',
+    name: '高品質切り抜き＋透明余白トリム（BiRefNet・PNG）',
+    description:
+      'Core ML BiRefNet-lite で髪や輪郭まで高精度に切り抜き、透明余白を切り落として PNG で書き出します。',
+    mediaKind: 'image',
+    opsSummary: 'ML: 高品質切り抜き（BiRefNet） → 余白トリム → PNG 出力',
+    note: '設定 › AIモデル から BiRefNet-lite の導入が必要です。',
+    mlInputs: [
+      {
+        slot: 'subject_mask',
+        generator: 'coreml.birefnet/1',
+        paramsJson: {},
+        decode: {},
+      },
+    ],
+    preSteps: [],
+  },
+  {
     id: 'audio-trim-lufs14-ogg',
     name: '無音トリム＋ラウドネス正規化＋Ogg 書き出し',
     description:
@@ -197,9 +215,9 @@ describe('StarterRecipesView とサイドバー導線', () => {
       expect(screen.getByText('可逆 WebP 変換')).toBeInTheDocument();
     });
 
-    // 空オンボーディング案内と全 9 件
+    // 空オンボーディング案内と全 10 件
     expect(screen.getByText(t.emptyHint)).toBeInTheDocument();
-    expect(screen.getByText(t.count('9'))).toBeInTheDocument();
+    expect(screen.getByText(t.count('10'))).toBeInTheDocument();
     for (const starter of STARTERS) {
       expect(screen.getByText(starter.name)).toBeInTheDocument();
       expect(screen.getByText(starter.opsSummary)).toBeInTheDocument();
@@ -208,9 +226,10 @@ describe('StarterRecipesView とサイドバー導線', () => {
       }
     }
     expect(screen.getByText(ja.recipes.mlBadge('vision.foreground/1'))).toBeInTheDocument();
+    expect(screen.getByText(ja.recipes.mlBadge('coreml.birefnet/1'))).toBeInTheDocument();
     expect(screen.getByText(ja.recipes.preStepSilenceBadge)).toBeInTheDocument();
 
-    // 絞り込み（画像 6 件・音声 3 件・すべて 9 件）
+    // 絞り込み（画像 7 件・音声 3 件・すべて 10 件）
     const filterGroup = screen.getByRole('group', { name: t.filterLabel });
     fireEvent.click(within(filterGroup).getByRole('button', { name: t.filterAudio }));
     expect(screen.queryByText('可逆 WebP 変換')).toBeNull();

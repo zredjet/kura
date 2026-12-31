@@ -298,12 +298,15 @@ export async function startApply(): Promise<void> {
   const items = s.precheck.apply;
   const request = requestOf(s, items);
   if (!request || items.length === 0) return;
+  const mine = opened;
   useApplyStore.setState({ starting: true, error: null });
   try {
     await startBatch(request);
+    if (opened !== mine) return;
     notify(ja.batch.started(s.recipeName));
     closeApply();
   } catch (error) {
+    if (opened !== mine) return;
     useApplyStore.setState({
       starting: false,
       error: error instanceof Error ? error.message : String(error),

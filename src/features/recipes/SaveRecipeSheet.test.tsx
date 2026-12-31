@@ -124,7 +124,7 @@ describe('SaveRecipeSheet（M32a ML・無音自動トリム）', () => {
               hasMask: true,
               maskRef: { node: 3, port: 2 },
               mlMaskGenerator: 'vision.foreground/1',
-              fixedInput: null,
+              fixedInput: 0,
               effectsCount: 0,
               text: null,
               shape: null,
@@ -145,6 +145,120 @@ describe('SaveRecipeSheet（M32a ML・無音自動トリム）', () => {
     expect(screen.getByText(ja.saveRecipe.mlIncludedBadge)).toBeInTheDocument();
     expect(screen.getByText(ja.recipes.mlBadge('vision.foreground/1'))).toBeInTheDocument();
     expect(screen.getAllByRole('checkbox')[0]).toBeChecked();
+  });
+
+  it('BiRefNet 背景削除（coreml.birefnet/1）を既定チェックし CoreML バッジを表示して schema:2 で保存する', async () => {
+    const blank: EditNodeDto = {
+      id: 2,
+      op: 'image.blank',
+      v: 1,
+      enabled: true,
+      inputs: [],
+      params: { width: 64, height: 64, color: [0, 0, 0, 0] },
+      log: null,
+    } as EditNodeDto;
+    const refine: EditNodeDto = {
+      id: 1,
+      op: 'mask.refine',
+      v: 1,
+      enabled: true,
+      inputs: [{ from: 'input', id: 1 }],
+      params: { morph: 0, feather: 0, invert: false },
+      log: null,
+    } as unknown as EditNodeDto;
+    const blend: EditNodeDto = {
+      id: 3,
+      op: 'layer.blend',
+      v: 1,
+      enabled: true,
+      inputs: [
+        { from: 'node', id: 2 },
+        { from: 'input', id: 0 },
+        { from: 'node', id: 1 },
+      ],
+      params: { mode: 'normal', composite: 'over', opacity: 1, offset: { x: 0, y: 0 } },
+      log: null,
+    } as unknown as EditNodeDto;
+
+    useEditorStore.setState({
+      phase: 'open',
+      session: 'sess-birefnet',
+      kind: 'image',
+      source: { kind: 'image', width: 64, height: 64, frames: null, format: 'rgba8', audio: null },
+      doc: {
+        order: [2, 1, 3],
+        nodes: { 2: blank, 1: refine, 3: blend },
+        outputs: [
+          {
+            id: 0,
+            from: { from: 'node', id: 3 },
+            format: { type: 'to', format: 'png', options: {} },
+            expand: { type: 'one' },
+          },
+        ],
+      },
+      recipe: null,
+      pendingSteps: false,
+      layersUnfolded: false,
+    });
+    useImageStore.setState({
+      view: {
+        rev: 1,
+        level: 0,
+        fullWidth: 64,
+        fullHeight: 64,
+        frames: [],
+        format: 'rgba8',
+        colorSpace: 'srgb',
+        unmanagedColorProfile: null,
+        fallback: null,
+        nodes: [],
+        layers: {
+          layers: [
+            {
+              id: 3,
+              name: '背景',
+              kind: 'image',
+              visible: true,
+              opacity: 1,
+              mode: 'normal',
+              composite: 'over',
+              offset: { x: 0, y: 0 },
+              locked: false,
+              effectivelyLocked: false,
+              parentId: null,
+              depth: 0,
+              hasMask: true,
+              maskRef: { node: 3, port: 2 },
+              mlMaskGenerator: 'coreml.birefnet/1',
+              fixedInput: 0,
+              effectsCount: 0,
+              text: null,
+              shape: null,
+              adjustOp: null,
+              blendClipped: false,
+              hasSelection: false,
+              isolated: false,
+              expanded: true,
+              childCount: 0,
+            },
+          ],
+          canvas: { width: 64, height: 64 },
+        },
+      } as unknown as NonNullable<ReturnType<typeof useImageStore.getState>['view']>,
+    });
+
+    render(<SaveRecipeSheet closeAfter={null} />);
+    expect(screen.getByText(ja.saveRecipe.mlIncludedBadge)).toBeInTheDocument();
+    expect(screen.getByText(ja.recipes.mlBadge('coreml.birefnet/1'))).toBeInTheDocument();
+    expect(screen.getAllByRole('checkbox')[0]).toBeChecked();
+    fireEvent.change(screen.getByRole('textbox', { name: ja.saveRecipe.name }), {
+      target: { value: 'BiRefNet 切り抜き' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: ja.saveRecipe.save }));
+    await waitFor(() => {
+      expect(createRecipe).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('配置画像レイヤー（fixedInput !== null）に ML マスクが付いた場合は既定で除外する', () => {
@@ -472,7 +586,7 @@ describe('SaveRecipeSheet（M32a ML・無音自動トリム）', () => {
               hasMask: true,
               maskRef: { node: 2, port: 1 },
               mlMaskGenerator: 'vision.foreground/1',
-              fixedInput: null,
+              fixedInput: 0,
               effectsCount: 0,
               text: null,
               shape: null,
