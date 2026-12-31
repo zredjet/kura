@@ -698,6 +698,12 @@ impl Editor {
                 let icc_slice = icc.map(Vec::as_slice);
                 let wcs = st.session.current().working_color_space();
                 let limits = self.runtime.preview(|e| e.limits().clone());
+                if vr.level() == 0
+                    && let Some(r) = value.frame_rect(0)
+                {
+                    st.remember_resolved_size(st.session.rev(), (u64::from(r.w), u64::from(r.h)));
+                }
+                let resolved_output_size = st.resolved_size(st.session.rev());
                 let info = ImageViewInfo {
                     rev,
                     level: vr.level(),
@@ -722,6 +728,7 @@ impl Editor {
                             remembered_generators: &st.ml_remembered_generators,
                             remembered_hash_generators: &st.ml_remembered_hash_generators,
                             meta_cache: &mut st.ml_meta_cache,
+                            resolved_output_size,
                         }),
                     ),
                     space_reset: st.plan.has_space_reset(st.output),
@@ -733,11 +740,6 @@ impl Editor {
                     ms: started.elapsed().as_secs_f64() * 1000.0,
                 };
                 self.publish(rev, info.level, vr.view.clone(), wcs);
-                if info.level == 0
-                    && let Some(r) = vr.view.value().frame_rect(0)
-                {
-                    st.remember_resolved_size(st.session.rev(), (u64::from(r.w), u64::from(r.h)));
-                }
                 st.view = Some(vr.view);
                 st.view_rev = Some(st.session.rev());
                 Ok(ViewOutcome::Shown(ViewInfo::Image(Box::new(info))))

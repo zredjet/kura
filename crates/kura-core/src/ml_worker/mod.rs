@@ -11,6 +11,7 @@
 
 pub mod child;
 pub mod fuzz;
+pub mod inpaint;
 pub mod parent;
 pub mod resize;
 pub mod wire;
@@ -39,10 +40,10 @@ pub const DEFAULT_DEADLINE: Duration = Duration::from_secs(30);
 pub const SELF_GRACE: Duration = Duration::from_secs(2);
 
 /// 確保上限超過時のエラー文言。
-pub const MEMORY_LIMIT: &str = "ML マスク生成でメモリの上限を超えました";
+pub const MEMORY_LIMIT: &str = "AI 処理でメモリの上限を超えました";
 
 /// タイムアウト超過時のエラー文言。
-pub const TIME_LIMIT: &str = "ML マスク生成に時間がかかりすぎます";
+pub const TIME_LIMIT: &str = "AI 処理に時間がかかりすぎます";
 
 /// 子が自発終了するときの終了コード（EX_TEMPFAIL）。
 const SELF_DEADLINE_EXIT: i32 = 75;
@@ -114,9 +115,9 @@ impl MlGenerator {
         }
     }
 
-    /// 現行ビルドで推論ランナーが実装済みか（M32b-1 時点では Vision 2 種のみ、Core ML は M32b-2..4 で有効化）。
+    /// 現行ビルドで推論ランナーが実装済みか（Vision 2 種＋Core ML LaMa。SAM 2.1 / BiRefNet は M32b-3/4 で有効化）。
     pub const fn is_implemented(self) -> bool {
-        matches!(self, Self::Foreground | Self::Person)
+        matches!(self, Self::Foreground | Self::Person | Self::Lama)
     }
 }
 
@@ -141,6 +142,15 @@ pub struct RawMask {
     pub pixels: Vec<u8>,
 }
 
+/// 推論バックエンドが返す生の修復パッチ（ストレート `Rgba8`、`bbox = [bx, by, bw, bh]`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawPatch {
+    /// 元画像上の矩形 `[x, y, w, h]`（`w >= 1, h >= 1`）。
+    pub bbox: [u32; 4],
+    /// ストレート `Rgba8` 画素列（`bw * bh * 4` バイト、`mask == 0` は `[0, 0, 0, 0]`）。
+    pub rgba_straight: Vec<u8>,
+}
+
 /// 推論バックエンドの実行環境メタデータ（`edit_ml_assets` 記録専用。文書 JSON には含めない）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MlBackendMeta {
@@ -156,6 +166,9 @@ pub enum MlBackendError {
     /// 未対応環境・未対応生成器。
     #[error("{0}")]
     Unsupported(String),
+    /// 必要な Core ML モデルが未導入・欠損または破損している。
+    #[error("{message}")]
+    ModelUnavailable { corrupt: bool, message: String },
     /// 不正な入力。
     #[error("{0}")]
     Invalid(String),
@@ -172,6 +185,11 @@ pub trait MlBackend: Send + Sync {
     /// 実行環境のメタデータを返す。
     fn env_meta(&self) -> MlBackendMeta;
 
+    /// 生成器に応じた実行環境のメタデータを返す（既定は [`Self::env_meta`]）。
+    fn env_meta_for(&self, _generator: MlGenerator) -> MlBackendMeta {
+        self.env_meta()
+    }
+
     /// 乗算済み `Rgba8` 画像（`width * height * 4` バイト）から `Gray8` マスクを推論する。
     /// 検出対象 0 件または全画素 0 のときは `Ok(None)` を返す。
     fn run(
@@ -182,6 +200,25 @@ pub trait MlBackend: Send + Sync {
         width: u32,
         height: u32,
     ) -> Result<Option<RawMask>, MlBackendError>;
+
+    /// ストレート `Rgba8` 画像と等倍 `Gray8` マスクから修復パッチを生成する（M32b-2 LaMa 用）。
+    /// マスクが全画素 0 のときは `Ok(None)` を返す。
+    #[allow(clippy::too_many_arguments)]
+    fn run_patch(
+        &self,
+        generator: MlGenerator,
+        _color_space: MlColorSpace,
+        _rgba_straight: &[u8],
+        _mask_gray8: &[u8],
+        _width: u32,
+        _height: u32,
+        _model_dir: &std::path::Path,
+    ) -> Result<Option<RawPatch>, MlBackendError> {
+        Err(MlBackendError::Unsupported(format!(
+            "修復パッチ生成（{}）はこのバックエンドでは未対応です",
+            generator.as_str()
+        )))
+    }
 }
 
 /// 親側から [`MlMaskProvider`] へ渡す ML マスク生成要求。
@@ -232,6 +269,55 @@ pub enum MlMaskOutcome {
     Empty,
 }
 
+/// 親側から [`MlMaskProvider::generate_patch`] へ渡す修復パッチ生成要求（M32b-2 LaMa）。
+#[derive(Debug, Clone)]
+pub struct MlPatchRequest {
+    /// 生成器識別子（`MlGenerator::Lama`）。
+    pub generator: MlGenerator,
+    /// 入力画像の色空間。
+    pub color_space: MlColorSpace,
+    /// 入力画像の幅（px）。
+    pub width: u32,
+    /// 入力画像の高さ（px）。
+    pub height: u32,
+    /// ストレート `Rgba8` 生バイト列（`width * height * 4` バイト）。一時ファイル書き出し後に即解放される。
+    pub rgba_straight: Vec<u8>,
+    /// 等倍 `Gray8` マスク（`width * height` バイト、`> 0` が修復対象）。一時ファイル書き出し後に即解放される。
+    pub mask_gray8: Vec<u8>,
+    /// 一時フォルダ `ml-<pid>-<seq>/` を置くライブラリの `staging/` ディレクトリ。
+    pub staging_dir: PathBuf,
+}
+
+/// 非空修復パッチの生成結果（決定的ストレート `Rgba8` PNG バイト列＋`bbox`＋環境メタデータ）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MlGeneratedPatch {
+    /// `CodecSet::pinned().encode_bytes`（`png-kura-enc/1`）で符号化した決定的ストレート `Rgba8` PNG。
+    pub png_bytes: Vec<u8>,
+    /// 元画像上の配置矩形 `[bx, by, bw, bh]`。
+    pub bbox: [u32; 4],
+    /// 出力パッチの幅（`bbox[2]` と一致）。
+    pub width: u32,
+    /// 出力パッチの高さ（`bbox[3]` と一致）。
+    pub height: u32,
+    /// 非透明画素数（1 以上）。
+    pub non_zero_pixels: u64,
+    /// 実行時 OS 版。
+    pub os_version: String,
+    /// 実行装置情報。
+    pub compute_device: String,
+    /// 子側処理時間（ミリ秒）。
+    pub elapsed_ms: u64,
+}
+
+/// [`MlMaskProvider::generate_patch`] の正常戻り値。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MlPatchOutcome {
+    /// 非空修復パッチを生成した。
+    Generated(MlGeneratedPatch),
+    /// マスクが全画素 0（文書・台帳を変更しない）。
+    Empty,
+}
+
 /// [`MlMaskProvider::generate_mask`] の失敗理由。
 #[derive(Debug, Error)]
 pub enum MlWorkerError {
@@ -256,6 +342,13 @@ pub enum MlWorkerError {
     /// 未対応環境・未対応生成器。
     #[error("{0}")]
     Unsupported(String),
+    /// 必要な Core ML モデルが未導入または破損している（UI が設定画面「AIモデル」へ誘導する）。
+    #[error("{message}")]
+    ModelUnavailable {
+        model_id: String,
+        corrupt: bool,
+        message: String,
+    },
     /// 不正な入力引数・寸法。
     #[error("{0}")]
     Invalid(String),
@@ -281,6 +374,18 @@ pub trait MlMaskProvider: Send + Sync {
         req: MlMaskRequest,
         mon: &dyn Monitor,
     ) -> Result<MlMaskOutcome, MlWorkerError>;
+
+    /// 要求に従い、クロップ領域の決定的ストレート `Rgba8` 修復パッチ PNG を生成する（M32b-2 LaMa）。
+    fn generate_patch(
+        &self,
+        req: MlPatchRequest,
+        _mon: &dyn Monitor,
+    ) -> Result<MlPatchOutcome, MlWorkerError> {
+        Err(MlWorkerError::Unsupported(format!(
+            "修復パッチ生成（{}）はこのプロバイダでは未対応です",
+            req.generator.as_str()
+        )))
+    }
 }
 
 /// 親と子が同一ビルドであることを確認するビルド印（`protocol`・`core` 版・`engine` 版・`profile`・`arch`）。
@@ -303,6 +408,12 @@ pub fn alloc_limit_bytes(width: u32, height: u32) -> u64 {
         .saturating_add(pixels)
         .max(pixels.saturating_mul(3))
         .saturating_add(64 << 20)
+}
+
+/// 修復パッチ用子プロセスの `AllocMeter` 上限式：`input(4*px) + mask(px) + patch(最大4*px) + 64 MiB`。
+pub fn alloc_limit_bytes_patch(width: u32, height: u32) -> u64 {
+    let pixels = u64::from(width).saturating_mul(u64::from(height));
+    pixels.saturating_mul(9).saturating_add(64 << 20)
 }
 
 /// コマンドライン引数が厳密に `<exe> --kura-ml-worker`（追加引数なし）か。各 `main.rs` の先頭で判定する。
@@ -393,7 +504,7 @@ mod tests {
         for (generator, expected_coreml, expected_model, expected_impl) in [
             (MlGenerator::Foreground, false, None, true),
             (MlGenerator::Person, false, None, true),
-            (MlGenerator::Lama, true, Some(MlModelId::Lama), false),
+            (MlGenerator::Lama, true, Some(MlModelId::Lama), true),
             (MlGenerator::Sam2, true, Some(MlModelId::Sam2), false),
             (
                 MlGenerator::BiRefNet,

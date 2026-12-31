@@ -97,7 +97,8 @@ pub use layers::{
     LayerTree, MAX_LAYER_DEPTH, PaintTarget, layer_thumb,
 };
 pub use ml::{
-    MlRemoveBgTarget, MlSelectOutcome, MlStepOutcome, cancel_ml, ml_regenerate_mask,
+    MlRemoveBgTarget, MlSelectOutcome, MlStepOutcome, cancel_ml, cancel_ml_op, ml_inpaint,
+    ml_inpaint_with_op, ml_regenerate_mask, ml_regenerate_patch, ml_regenerate_patch_with_op,
     ml_remove_background, ml_select,
 };
 pub use open::{open, open_recipe};
@@ -710,8 +711,8 @@ pub struct Editor {
     layer_thumb_latest: Arc<Latest>,
     /// レイヤー付き PSD 書き出しの中止フラグ（実行中のみ `Some`。M22 段 4）。
     psd_export_cancel: Mutex<Option<Arc<CancelFlag>>>,
-    /// ML 働き手推論の中止フラグ（実行中のみ `Some`。M26 段 3）。
-    ml_cancel: Mutex<Option<Arc<CancelFlag>>>,
+    /// ML 働き手推論の中止スロット（実行中 `(op_id, flag)` と先行中止 `op_id` の有界記録。M26 段 3・M32b-2）。
+    ml_cancel: Mutex<ml::MlCancelSlot>,
     cancel: Arc<CancelFlag>,
     /// None：開いている途中か閉じた。
     state: Mutex<Option<State>>,
@@ -826,10 +827,11 @@ impl Editor {
     /// スレッドを止め、未参照の一時固定ブロブを解放する。2 回目からは何もしない。
     pub(crate) fn shutdown(&self) {
         self.cancel.cancel();
-        if let Some(flag) = self
+        if let Some((_, flag)) = self
             .ml_cancel
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .active
             .as_ref()
         {
             flag.cancel();

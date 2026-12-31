@@ -19,12 +19,14 @@ import { ClipArrowIcon } from '../../../components/icons/ClipArrowIcon';
 import { EyeIcon } from '../../../components/icons/EyeIcon';
 import { EyeOffIcon } from '../../../components/icons/EyeOffIcon';
 import { FolderIcon } from '../../../components/icons/FolderIcon';
+import { HealBrushIcon } from '../../../components/icons/HealBrushIcon';
 import { ImageIcon } from '../../../components/icons/ImageIcon';
 import { LockIcon } from '../../../components/icons/LockIcon';
 import { MaskOverlayIcon } from '../../../components/icons/MaskOverlayIcon';
 import { MoreIcon } from '../../../components/icons/MoreIcon';
 import { PlusIcon } from '../../../components/icons/PlusIcon';
 import { RemoveBgIcon } from '../../../components/icons/RemoveBgIcon';
+import { ResetIcon } from '../../../components/icons/ResetIcon';
 import { ShapeRoundedRectIcon } from '../../../components/icons/ShapeRoundedRectIcon';
 import { SlidersIcon } from '../../../components/icons/SlidersIcon';
 import { TextToolIcon } from '../../../components/icons/TextToolIcon';
@@ -62,6 +64,7 @@ import {
   isMultiFrameImage,
   mergeDownLayer,
   mergeSelectedLayers,
+  mlPatchOriginLabel,
   moveLayerStep,
   openAddImageLayerPicker,
   openFloatingEditor,
@@ -70,6 +73,8 @@ import {
   removeLayerMask,
   removeSelectedLayer,
   resolveRemoveBackgroundTarget,
+  runMlInpaint,
+  runMlRegeneratePatch,
   runMlRemoveBackground,
   sealLayerBlend,
   selectLayer,
@@ -576,6 +581,21 @@ function LayerBlendBar({
     doc,
     selectedLayer,
   });
+  const inpaintDisabled =
+    !open || mlBusy || compareHold || multiFrame || isRecipeMode || !hasActiveSelection;
+  const inpaintTitle = !open
+    ? t.ml.disabledReasons.notOpen
+    : mlBusy
+      ? t.ml.disabledReasons.busy
+      : compareHold
+        ? t.ml.disabledReasons.compare
+        : isRecipeMode
+          ? t.ml.inpaintDisabledRecipeMode
+          : multiFrame
+            ? t.ml.inpaintDisabledMultiFrame
+            : !hasActiveSelection
+              ? t.ml.inpaintDisabledNoSelection
+              : t.ml.inpaintTitle;
 
   return (
     <div className={styles.layerBlendBar}>
@@ -712,6 +732,19 @@ function LayerBlendBar({
           <span>
             {removeBg.ok && removeBg.applied ? t.ml.removeBgAppliedBtn : t.ml.removeBgBtn}
           </span>
+        </button>
+        <button
+          type="button"
+          className={styles.removeBgQuickBtn}
+          data-ml-inpaint-quick="true"
+          disabled={inpaintDisabled}
+          title={inpaintTitle}
+          onClick={() => {
+            if (!inpaintDisabled) void runMlInpaint();
+          }}
+        >
+          <HealBrushIcon size={13} strokeWidth={1.9} />
+          <span>{t.ml.inpaintBtn}</span>
         </button>
       </div>
     </div>
@@ -970,6 +1003,8 @@ const LayerRow = memo(function LayerRow({
   dropKind,
   floatingTab,
   mlBusy,
+  compareHold,
+  isRecipeMode,
   onSelect,
   onStartRename,
   onCommitRename,
@@ -987,6 +1022,8 @@ const LayerRow = memo(function LayerRow({
   dropKind: 'before' | 'after' | 'into' | null;
   floatingTab: FloatingEditorTab | null;
   mlBusy: boolean;
+  compareHold: boolean;
+  isRecipeMode: boolean;
   onSelect: (id: number, e: ReactMouseEvent<HTMLButtonElement>) => void;
   onStartRename: (id: number) => void;
   onCommitRename: (id: number, nextName: string) => void;
@@ -998,6 +1035,18 @@ const LayerRow = memo(function LayerRow({
   const { layer, visualDepth, effectiveVisible, effectiveLocked, isGroup, collapsed, displayName } =
     row;
   const metaLine = layerMetaSummary(layer, doc);
+  const patchOriginLabel = mlPatchOriginLabel(layer.mlPatchGenerator);
+  const patchStale = Boolean(patchOriginLabel && layer.mlPatchStale);
+  const patchRegenDisabled = effectiveLocked || mlBusy || compareHold || isRecipeMode;
+  const patchRegenReason = effectiveLocked
+    ? t.ml.patchLocked
+    : mlBusy
+      ? t.ml.disabledReasons.busy
+      : compareHold
+        ? t.ml.disabledReasons.compare
+        : isRecipeMode
+          ? t.ml.inpaintDisabledRecipeMode
+          : undefined;
   const canOpenEdit =
     layer.opNode !== null || layer.hasMask || layer.kind === 'text' || layer.kind === 'shape';
   const defaultEditTab: FloatingEditorTab =
@@ -1163,7 +1212,19 @@ const LayerRow = memo(function LayerRow({
               }
             }}
           >
-            <span className={styles.layerName}>{displayName}</span>
+            {patchOriginLabel ? (
+              <span className={styles.layerNameRow}>
+                <span className={styles.layerName}>{displayName}</span>
+                <span
+                  className={`${styles.mlOriginChip} ${styles.mlRowChip}`}
+                  data-ml-patch-origin={layer.mlPatchGenerator ?? undefined}
+                >
+                  {patchOriginLabel}
+                </span>
+              </span>
+            ) : (
+              <span className={styles.layerName}>{displayName}</span>
+            )}
             {metaLine && <span className={styles.layerMeta}>{metaLine}</span>}
           </button>
         )}
@@ -1242,6 +1303,37 @@ const LayerRow = memo(function LayerRow({
           </button>
         </div>
       </div>
+      {patchStale && (
+        <div
+          className={`${styles.staleCard} ${styles.layerPatchStaleCard}`}
+          data-ml-patch-stale-card={layer.id}
+          role="status"
+        >
+          <div className={styles.staleHead}>
+            <span className={styles.staleIcon} aria-hidden="true">
+              <WarningIcon size={13} />
+            </span>
+            <div>
+              {t.ml.patchStaleTitle}
+              <span className={styles.staleSub}>{t.ml.patchStaleBody}</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            className={styles.regenBtn}
+            data-ml-regenerate-patch-btn={layer.id}
+            disabled={patchRegenDisabled}
+            title={patchRegenReason}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!patchRegenDisabled) void runMlRegeneratePatch(layer.id);
+            }}
+          >
+            <ResetIcon size={13} strokeWidth={2} />
+            <span>{t.ml.regeneratePatchBtn}</span>
+          </button>
+        </div>
+      )}
     </li>
   );
 });
@@ -1600,6 +1692,8 @@ export function ImageLayersPanel() {
                 dropKind={dropKind}
                 floatingTab={floatingTab}
                 mlBusy={mlBusy}
+                compareHold={compareHold}
+                isRecipeMode={isRecipeMode}
                 onSelect={onSelectRow}
                 onStartRename={onStartRename}
                 onCommitRename={onCommitRename}

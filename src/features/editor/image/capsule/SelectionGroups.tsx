@@ -23,6 +23,7 @@ import { Switch } from '../../../../components/Switch/Switch';
 import { ja } from '../../../../i18n/ja';
 import type { EditSelectionCombineDto } from '../../../../ipc/edit';
 import { isImeKey } from '../../../../lib/ime';
+import { useEditorStore } from '../../editorStore';
 import editorStyles from '../../Editor.module.css';
 import opsStyles from '../../OpsPanel.module.css';
 import styles from '../ToolCapsule.module.css';
@@ -38,6 +39,7 @@ import {
   clearSelection,
   invertSelection,
   previewSelectionRefine,
+  runMlInpaint,
   runMlSelect,
   startSelectionMaskTransform,
   startSelectionPixelsTransform,
@@ -578,6 +580,8 @@ function SelectionRefinePopover({ disabled = false }: { disabled?: boolean }) {
 
 /** 案 2A 上段：選択範囲がある間だけ出すアクション帯（1280pt `nowrap`）。 */
 export function SelectionActionRow({ disabled = false }: { disabled?: boolean }) {
+  const isRecipeMode = useEditorStore((s) => s.recipe !== null);
+  const inpaintDisabled = disabled || isRecipeMode;
   return (
     <div
       className={`${editorStyles.capsuleRow} ${editorStyles.actionRow}`}
@@ -585,6 +589,18 @@ export function SelectionActionRow({ disabled = false }: { disabled?: boolean })
       aria-label={t.selection.actionsLabel}
     >
       <SelectionAdjustPopover disabled={disabled} />
+      <button
+        type="button"
+        className={editorStyles.capBtn}
+        data-ml-inpaint-action="true"
+        disabled={inpaintDisabled}
+        title={isRecipeMode ? t.ml.inpaintDisabledRecipeMode : t.ml.inpaintTitle}
+        onClick={() => {
+          if (!inpaintDisabled) void runMlInpaint();
+        }}
+      >
+        {t.ml.inpaintBtn}
+      </button>
       <button
         type="button"
         className={editorStyles.capBtn}

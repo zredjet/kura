@@ -456,6 +456,27 @@
   line-height: var(--leading-tight);
 }
 
+.stageToastActionBtn {
+  flex: none;
+  height: 24px;
+  padding: 0 var(--space-2-5);
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+}
+
+.stageToastActionBtn:hover {
+  background: var(--accent-hover);
+}
+
+.stageToastActionBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
 .psdExportBanner {
   display: inline-flex;
   align-items: center;

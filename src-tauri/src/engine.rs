@@ -59,9 +59,13 @@ impl EngineFactory for MacEngineFactory {
     }
 
     fn ml_mask_provider(&self) -> Option<std::sync::Arc<dyn kura_core::ml_worker::MlMaskProvider>> {
-        Some(std::sync::Arc::new(
-            kura_core::ml_worker::ProcessMlMaskProvider::own_exe(kura_mac::current_executable),
-        ))
+        let provider =
+            kura_core::ml_worker::ProcessMlMaskProvider::own_exe(kura_mac::current_executable);
+        let provider = match &self.ml_models {
+            Some(models) => provider.with_ml_models(Arc::clone(models)),
+            None => provider,
+        };
+        Some(Arc::new(provider))
     }
 
     fn ml_model_manager(&self) -> Option<Arc<MlModelManager>> {

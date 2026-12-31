@@ -7,7 +7,7 @@
 //!    `create_new(true)`（POSIX `O_CREAT | O_EXCL`：シンボリックリンク非追従・`0600`）で `outputPath` へ書き出す。
 
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{BufWriter, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::Arc;
@@ -17,12 +17,16 @@ use kura_engine::NoMonitor;
 use kura_engine::codec::{CodecSet, try_vec};
 use kura_engine::value::{Image, ImageMeta, PixelFormat, Raster, Value};
 
+use super::inpaint::{LAMA_BUNDLE_NAME, validate_patch_bbox};
 use super::resize::resize_gray8_bilinear;
 use super::wire::{
     self, MAX_DIM, MAX_PIXELS, MlOutputKind, ReplyHead, ReplyStatus, RequestError, RequestHead,
     WireErrorCode,
 };
-use super::{MEMORY_LIMIT, MlBackend, MlBackendError, MlGenerator, alloc_limit_bytes};
+use super::{
+    MEMORY_LIMIT, MlBackend, MlBackendError, MlGenerator, alloc_limit_bytes,
+    alloc_limit_bytes_patch,
+};
 use crate::codec_ext::svg_worker::AllocMeter;
 
 /// 読んだ要求（失敗なら理由）を処理し、標準出力 `output` へ応答フレームを書き出す。
@@ -58,21 +62,29 @@ pub fn serve_request(
     }
 
     let started = Instant::now();
-    let meta = backend.env_meta();
+    let meta = MlGenerator::parse(&req.generator)
+        .map(|g| backend.env_meta_for(g))
+        .unwrap_or_else(|| backend.env_meta());
     match execute(backend, &req, meter) {
-        Ok(ExecOutcome::Generated { non_zero_pixels }) => wire::write_reply(
+        Ok(ExecOutcome::Generated {
+            width,
+            height,
+            non_zero_pixels,
+            bbox,
+        }) => wire::write_reply(
             output,
             &ReplyHead {
                 stamp: stamp.to_string(),
                 status: ReplyStatus::Ok,
-                width: req.width,
-                height: req.height,
+                width,
+                height,
                 non_zero_pixels,
                 os_version: meta.os_version,
                 compute_device: meta.compute_device,
                 elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 output_kind: req.output_kind,
-                bbox: None,
+                bbox,
+                model_corrupt: None,
                 error_code: None,
                 message: None,
             },
@@ -90,17 +102,18 @@ pub fn serve_request(
                 elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 output_kind: req.output_kind,
                 bbox: None,
+                model_corrupt: None,
                 error_code: None,
                 message: None,
             },
         ),
-        Err((code, msg)) => {
-            let (code, msg) = if meter.is_some_and(|m| m.refused() > 0) {
-                (WireErrorCode::MemoryLimit, MEMORY_LIMIT.to_string())
+        Err(err) => {
+            let (code, model_corrupt, msg) = if meter.is_some_and(|m| m.refused() > 0) {
+                (WireErrorCode::MemoryLimit, None, MEMORY_LIMIT.to_string())
             } else {
-                (code, msg)
+                (err.code, err.model_corrupt, err.message)
             };
-            wire::write_error(output, stamp, code, msg)
+            wire::write_error_with_corrupt(output, stamp, code, model_corrupt, msg)
         }
     }
 }
@@ -117,71 +130,101 @@ pub fn serve_with(
 }
 
 enum ExecOutcome {
-    Generated { non_zero_pixels: u64 },
+    Generated {
+        width: u32,
+        height: u32,
+        non_zero_pixels: u64,
+        bbox: Option<[u32; 4]>,
+    },
     Empty,
+}
+
+struct ChildErr {
+    code: WireErrorCode,
+    model_corrupt: Option<bool>,
+    message: String,
+}
+
+impl From<(WireErrorCode, String)> for ChildErr {
+    fn from((code, message): (WireErrorCode, String)) -> Self {
+        Self {
+            code,
+            model_corrupt: None,
+            message,
+        }
+    }
 }
 
 fn execute(
     backend: &dyn MlBackend,
     req: &RequestHead,
     meter: Option<&AllocMeter>,
-) -> Result<ExecOutcome, (WireErrorCode, String)> {
+) -> Result<ExecOutcome, ChildErr> {
     let generator = MlGenerator::parse(&req.generator).ok_or_else(|| {
-        (
+        ChildErr::from((
             WireErrorCode::Unsupported,
             format!("未対応の ML 生成器です: {}", req.generator),
-        )
+        ))
     })?;
     if !generator.is_implemented() {
-        return Err((
+        return Err(ChildErr::from((
             WireErrorCode::Unsupported,
             format!("ML 生成器 {} はこのビルドでは未実装です", req.generator),
-        ));
+        )));
     }
-    if req.output_kind != MlOutputKind::MaskGray8 {
-        return Err((
-            WireErrorCode::Unsupported,
-            format!("出力種別 {:?} はこのビルドでは未対応です", req.output_kind),
-        ));
+    match (req.output_kind, generator) {
+        (MlOutputKind::MaskGray8, MlGenerator::Foreground | MlGenerator::Person)
+        | (MlOutputKind::PatchRgba8, MlGenerator::Lama) => {}
+        _ => {
+            return Err(ChildErr::from((
+                WireErrorCode::Unsupported,
+                format!(
+                    "生成器 {} と出力種別 {:?} の組み合わせはこのビルドでは未対応です",
+                    req.generator, req.output_kind
+                ),
+            )));
+        }
     }
     if !req.params.is_object() {
-        return Err((
+        return Err(ChildErr::from((
             WireErrorCode::Invalid,
             "ML パラメータは JSON オブジェクトである必要があります".into(),
-        ));
+        )));
     }
     if req.width == 0 || req.height == 0 || req.width > MAX_DIM || req.height > MAX_DIM {
-        return Err((
+        return Err(ChildErr::from((
             WireErrorCode::Invalid,
             format!("画像寸法 {}×{} が対応範囲外です", req.width, req.height),
-        ));
+        )));
     }
     let pixels = u64::from(req.width).saturating_mul(u64::from(req.height));
     if pixels > MAX_PIXELS {
-        return Err((
+        return Err(ChildErr::from((
             WireErrorCode::Limit,
             format!("画像画素数 {pixels} が上限（{MAX_PIXELS}）を超えています"),
-        ));
+        )));
     }
     let expected_input_bytes = pixels.saturating_mul(4);
     let expected_input_len = usize::try_from(expected_input_bytes).map_err(|_| {
-        (
+        ChildErr::from((
             WireErrorCode::Limit,
             "入力画素バッファの大きさが扱えません".into(),
-        )
+        ))
     })?;
 
     let input_path = Path::new(&req.input_path);
     let output_path = Path::new(&req.output_path);
     if !input_path.is_absolute() || !output_path.is_absolute() {
-        return Err((
+        return Err(ChildErr::from((
             WireErrorCode::Invalid,
             "入出力パスは絶対パスである必要があります".into(),
-        ));
+        )));
     }
     validate_input_path(input_path, expected_input_bytes)?;
     validate_output_parent(output_path)?;
-    if let Some(model_dir) = req.model_dir.as_deref() {
+    if req.output_kind != MlOutputKind::PatchRgba8
+        && let Some(model_dir) = req.model_dir.as_deref()
+    {
         validate_optional_dir(Path::new(model_dir), "モデルディレクトリ")?;
     }
     if let Some(mask_path) = req.mask_path.as_deref() {
@@ -189,6 +232,18 @@ fn execute(
     }
     if let Some(embedding_dir) = req.embedding_dir.as_deref() {
         validate_optional_dir(Path::new(embedding_dir), "埋め込みディレクトリ")?;
+    }
+
+    if req.output_kind == MlOutputKind::PatchRgba8 {
+        return execute_patch(
+            backend,
+            req,
+            generator,
+            pixels,
+            expected_input_bytes,
+            expected_input_len,
+            meter,
+        );
     }
 
     // 入力読込の前に AllocMeter 上限を `max(input_bytes + w*h, w*h*3) + 64 MiB` へ引き上げる
@@ -200,35 +255,12 @@ fn execute(
     }
 
     // 入力 Rgba8 生バイト列を読み込む
-    let mut input_buf = try_vec(expected_input_len, 0u8)
-        .map_err(|e| (WireErrorCode::MemoryLimit, format!("{MEMORY_LIMIT}: {e}")))?;
-    {
-        let mut f = fs::File::open(input_path)
-            .map_err(|e| (WireErrorCode::Io, format!("入力ファイルを開けません: {e}")))?;
-        let meta = f.metadata().map_err(|e| {
-            (
-                WireErrorCode::Io,
-                format!("入力ファイル情報を読めません: {e}"),
-            )
-        })?;
-        if !meta.file_type().is_file() {
-            return Err((
-                WireErrorCode::Invalid,
-                "開いた入力ファイルが通常ファイルではありません".into(),
-            ));
-        }
-        if meta.len() != expected_input_bytes {
-            return Err((
-                WireErrorCode::Invalid,
-                format!(
-                    "入力ファイルのバイト長が一致しません（期待 {expected_input_bytes}、実測 {}）",
-                    meta.len()
-                ),
-            ));
-        }
-        f.read_exact(&mut input_buf)
-            .map_err(|e| (WireErrorCode::Io, format!("入力ファイルを読めません: {e}")))?;
-    }
+    let input_buf = read_exact_regular_file(
+        input_path,
+        expected_input_bytes,
+        expected_input_len,
+        "入力ファイル",
+    )?;
 
     // バックエンドで推論を実行
     let raw_opt = backend
@@ -256,24 +288,24 @@ fn execute(
     // 必要なら凍結純整数双線形リサイズで厳密等倍 Gray8 へ揃え、元バッファを即解放する
     let mask_pixels = if raw_w == req.width && raw_h == req.height {
         let expected_mask = usize::try_from(pixels).map_err(|_| {
-            (
+            ChildErr::from((
                 WireErrorCode::Limit,
                 "出力マスクの大きさが扱えません".into(),
-            )
+            ))
         })?;
         if raw_pixels.len() != expected_mask {
-            return Err((
+            return Err(ChildErr::from((
                 WireErrorCode::Failed,
                 format!(
                     "推論出力マスクのバイト長が寸法と一致しません（期待 {expected_mask}、実測 {}）",
                     raw_pixels.len()
                 ),
-            ));
+            )));
         }
         raw_pixels
     } else {
         let resized = resize_gray8_bilinear(&raw_pixels, raw_w, raw_h, req.width, req.height)
-            .map_err(|e| (WireErrorCode::Failed, e))?;
+            .map_err(|e| ChildErr::from((WireErrorCode::Failed, e)))?;
         drop(raw_pixels);
         resized
     };
@@ -283,37 +315,227 @@ fn execute(
         return Ok(ExecOutcome::Empty);
     }
 
-    // `CodecSet::pinned().encode_bytes`（png-kura-enc/1）で決定的に Gray8 PNG 符号化
-    let raster = Raster::from_rows(
+    encode_and_write_png(
+        output_path,
         req.width,
         req.height,
         PixelFormat::Gray8,
-        None,
-        &mask_pixels,
+        mask_pixels,
+        "マスク",
+    )?;
+    Ok(ExecOutcome::Generated {
+        width: req.width,
+        height: req.height,
+        non_zero_pixels,
+        bbox: None,
+    })
+}
+
+fn execute_patch(
+    backend: &dyn MlBackend,
+    req: &RequestHead,
+    generator: MlGenerator,
+    pixels: u64,
+    expected_input_bytes: u64,
+    expected_input_len: usize,
+    meter: Option<&AllocMeter>,
+) -> Result<ExecOutcome, ChildErr> {
+    let model_dir_str = req.model_dir.as_deref().ok_or_else(|| ChildErr {
+        code: WireErrorCode::ModelUnavailable,
+        model_corrupt: Some(false),
+        message: "修復パッチ要求にモデルディレクトリ（modelDir）がありません".into(),
+    })?;
+    let model_dir = Path::new(model_dir_str);
+    validate_optional_dir(model_dir, "モデルディレクトリ").map_err(|(_, msg)| ChildErr {
+        code: WireErrorCode::ModelUnavailable,
+        model_corrupt: Some(true),
+        message: msg,
+    })?;
+    let bundle_dir = model_dir.join(LAMA_BUNDLE_NAME);
+    validate_optional_dir(&bundle_dir, "LaMa512.mlmodelc").map_err(|(_, msg)| ChildErr {
+        code: WireErrorCode::ModelUnavailable,
+        model_corrupt: Some(true),
+        message: msg,
+    })?;
+
+    let mask_path_str = req.mask_path.as_deref().ok_or_else(|| {
+        ChildErr::from((
+            WireErrorCode::Invalid,
+            "修復パッチ要求に補助マスクパス（maskPath）がありません".into(),
+        ))
+    })?;
+    let mask_path = Path::new(mask_path_str);
+    let expected_mask_len = usize::try_from(pixels).map_err(|_| {
+        ChildErr::from((
+            WireErrorCode::Limit,
+            "補助マスクの大きさが扱えません".into(),
+        ))
+    })?;
+    validate_input_path(mask_path, pixels)?;
+
+    if let Some(m) = meter {
+        m.set_limit(
+            m.used()
+                .saturating_add(alloc_limit_bytes_patch(req.width, req.height)),
+        );
+    }
+
+    let input_buf = read_exact_regular_file(
+        Path::new(&req.input_path),
+        expected_input_bytes,
+        expected_input_len,
+        "入力ファイル",
+    )?;
+    let mask_buf = read_exact_regular_file(mask_path, pixels, expected_mask_len, "補助マスク")?;
+
+    let patch_opt = backend
+        .run_patch(
+            generator,
+            req.color_space,
+            &input_buf,
+            &mask_buf,
+            req.width,
+            req.height,
+            model_dir,
+        )
+        .map_err(map_backend_error)?;
+
+    // ピークメモリ抑制のため、推論完了直後に入力画像と補助マスクを明示解放する
+    drop(input_buf);
+    drop(mask_buf);
+
+    let Some(super::RawPatch {
+        bbox,
+        rgba_straight,
+    }) = patch_opt
+    else {
+        return Ok(ExecOutcome::Empty);
+    };
+    validate_patch_bbox(bbox, req.width, req.height)
+        .map_err(|e| ChildErr::from((WireErrorCode::Failed, e)))?;
+    let [_, _, bw, bh] = bbox;
+    let expected_patch = usize::try_from(
+        u64::from(bw)
+            .saturating_mul(u64::from(bh))
+            .saturating_mul(4),
     )
-    .map_err(|e| {
+    .map_err(|_| {
+        ChildErr::from((
+            WireErrorCode::Limit,
+            "修復パッチの大きさが扱えません".into(),
+        ))
+    })?;
+    if rgba_straight.len() != expected_patch {
+        return Err(ChildErr::from((
+            WireErrorCode::Failed,
+            format!(
+                "修復パッチのバイト長が bbox と一致しません（期待 {expected_patch}、実測 {}）",
+                rgba_straight.len()
+            ),
+        )));
+    }
+
+    let non_zero_pixels = rgba_straight
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[3] != 0)
+        .count() as u64;
+    if non_zero_pixels == 0 {
+        return Ok(ExecOutcome::Empty);
+    }
+
+    encode_and_write_png(
+        Path::new(&req.output_path),
+        bw,
+        bh,
+        PixelFormat::Rgba8,
+        rgba_straight,
+        "修復パッチ",
+    )?;
+    Ok(ExecOutcome::Generated {
+        width: bw,
+        height: bh,
+        non_zero_pixels,
+        bbox: Some(bbox),
+    })
+}
+
+fn read_exact_regular_file(
+    path: &Path,
+    expected_bytes: u64,
+    expected_len: usize,
+    label: &str,
+) -> Result<Vec<u8>, (WireErrorCode, String)> {
+    let mut buf = try_vec(expected_len, 0u8)
+        .map_err(|e| (WireErrorCode::MemoryLimit, format!("{MEMORY_LIMIT}: {e}")))?;
+    let mut f = fs::File::open(path)
+        .map_err(|e| (WireErrorCode::Io, format!("{label}を開けません: {e}")))?;
+    let meta = f
+        .metadata()
+        .map_err(|e| (WireErrorCode::Io, format!("{label}情報を読めません: {e}")))?;
+    if !meta.file_type().is_file() {
+        return Err((
+            WireErrorCode::Invalid,
+            format!("開いた{label}が通常ファイルではありません"),
+        ));
+    }
+    if meta.len() != expected_bytes {
+        return Err((
+            WireErrorCode::Invalid,
+            format!(
+                "{label}のバイト長が一致しません（期待 {expected_bytes}、実測 {}）",
+                meta.len()
+            ),
+        ));
+    }
+    f.read_exact(&mut buf)
+        .map_err(|e| (WireErrorCode::Io, format!("{label}を読めません: {e}")))?;
+    Ok(buf)
+}
+
+fn encode_and_write_png(
+    output_path: &Path,
+    width: u32,
+    height: u32,
+    format: PixelFormat,
+    pixels: Vec<u8>,
+    label: &str,
+) -> Result<(), (WireErrorCode, String)> {
+    // 途中失敗時に部分出力ファイルが残らないよう RAII 掃除ガードを張る
+    struct PartialFileGuard<'a> {
+        path: &'a Path,
+        armed: bool,
+    }
+    impl Drop for PartialFileGuard<'_> {
+        fn drop(&mut self) {
+            if self.armed {
+                let _ = fs::remove_file(self.path);
+            }
+        }
+    }
+
+    let raster = Raster::from_rows(width, height, format, None, &pixels).map_err(|e| {
         (
             WireErrorCode::Failed,
-            format!("マスク Raster を組めません: {e}"),
+            format!("{label} Raster を組めません: {e}"),
         )
     })?;
-    drop(mask_pixels);
+    drop(pixels);
     let val = Value::Image(Arc::new(Image {
         px: raster,
         meta: ImageMeta::default(),
     }));
-    let (png_bytes, _encoded_stamp) = CodecSet::pinned()
-        .encode_bytes(&val, "png", &serde_json::json!({}), &NoMonitor)
-        .map_err(|e| {
-            (
-                WireErrorCode::Failed,
-                format!("マスク PNG を符号化できません: {e}"),
-            )
-        })?;
-    drop(val);
+    let codecs = CodecSet::pinned();
+    let encoder = codecs.encoder("png", &val.shape()).ok_or_else(|| {
+        (
+            WireErrorCode::Failed,
+            format!("{label} PNG エンコーダが利用できません"),
+        )
+    })?;
 
     // POSIX `O_CREAT | O_EXCL`（`create_new(true)`）は既存ファイルとシンボリックリンク（壊れリンク含む）を必ず拒否する
-    let mut out_file = OpenOptions::new()
+    let out_file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
@@ -321,23 +543,39 @@ fn execute(
         .map_err(|e| {
             (
                 WireErrorCode::Io,
-                format!("出力マスクファイルを作成できません: {e}"),
+                format!("出力{label}ファイルを作成できません: {e}"),
             )
         })?;
-    out_file.write_all(&png_bytes).map_err(|e| {
+    let mut partial = PartialFileGuard {
+        path: output_path,
+        armed: true,
+    };
+
+    // 全バイト列をメモリへ二重保持せず、`BufWriter` 経由で直接ストリーミング符号化する
+    let mut writer = BufWriter::new(out_file);
+    encoder
+        .encode(&val, "png", &serde_json::json!({}), &mut writer, &NoMonitor)
+        .map_err(|e| {
+            (
+                WireErrorCode::Failed,
+                format!("{label} PNG を符号化できません: {e}"),
+            )
+        })?;
+    drop(val);
+    let mut out_file = writer.into_inner().map_err(|e| {
         (
             WireErrorCode::Io,
-            format!("出力マスクファイルを書き込めません: {e}"),
+            format!("出力{label}ファイルを書き込めません: {e}"),
         )
     })?;
     out_file.flush().map_err(|e| {
         (
             WireErrorCode::Io,
-            format!("出力マスクファイルをフラッシュできません: {e}"),
+            format!("出力{label}ファイルをフラッシュできません: {e}"),
         )
     })?;
-
-    Ok(ExecOutcome::Generated { non_zero_pixels })
+    partial.armed = false;
+    Ok(())
 }
 
 fn validate_input_path(path: &Path, expected_len: u64) -> Result<(), (WireErrorCode, String)> {
@@ -423,12 +661,17 @@ fn validate_optional_file(path: &Path, label: &str) -> Result<(), (WireErrorCode
     Ok(())
 }
 
-fn map_backend_error(e: MlBackendError) -> (WireErrorCode, String) {
+fn map_backend_error(e: MlBackendError) -> ChildErr {
     match e {
-        MlBackendError::Unsupported(m) => (WireErrorCode::Unsupported, m),
-        MlBackendError::Invalid(m) => (WireErrorCode::Invalid, m),
-        MlBackendError::Limit(m) => (WireErrorCode::Limit, m),
-        MlBackendError::Failed(m) => (WireErrorCode::Failed, m),
+        MlBackendError::Unsupported(m) => ChildErr::from((WireErrorCode::Unsupported, m)),
+        MlBackendError::ModelUnavailable { corrupt, message } => ChildErr {
+            code: WireErrorCode::ModelUnavailable,
+            model_corrupt: Some(corrupt),
+            message,
+        },
+        MlBackendError::Invalid(m) => ChildErr::from((WireErrorCode::Invalid, m)),
+        MlBackendError::Limit(m) => ChildErr::from((WireErrorCode::Limit, m)),
+        MlBackendError::Failed(m) => ChildErr::from((WireErrorCode::Failed, m)),
     }
 }
 

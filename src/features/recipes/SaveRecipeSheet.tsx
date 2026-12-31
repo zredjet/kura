@@ -193,7 +193,7 @@ export function SaveRecipeSheet({
       ? it.isBackbone &&
         it.enabled &&
         (it.primaryOp.startsWith('adjust.') || it.primaryOp.startsWith('filter.'))
-      : sample ||
+      : (sample && !isFixedLayer(it.memberIds)) ||
         (it.enabled && !EXCLUDED_BY_DEFAULT.includes(it.primaryOp) && !isLayerExcluded(it));
 
   // 利用者が付け外しした単位だけを覚え、ほかは既定（シートを開いたあとに応えの届いた手も既定で含める）
@@ -206,14 +206,14 @@ export function SaveRecipeSheet({
           ? it.isBackbone &&
             it.enabled &&
             (it.primaryOp.startsWith('adjust.') || it.primaryOp.startsWith('filter.'))
-          : sample ||
+          : (sample && !isFixedLayer(it.memberIds)) ||
             (it.enabled && !EXCLUDED_BY_DEFAULT.includes(it.primaryOp) && !isLayerExcluded(it));
       if (toggled[it.key] ?? fallback) {
         for (const id of it.memberIds) ids.add(id);
       }
     }
     return ids;
-  }, [saveItems, toggled, sample, isPresetMode, hasAdjustOrFilter, isLayerExcluded]);
+  }, [saveItems, toggled, sample, isPresetMode, hasAdjustOrFilter, isLayerExcluded, isFixedLayer]);
   const keep = useMemo(() => doc.order.filter((id) => keepSet.has(id)), [doc.order, keepSet]);
 
   const [name, setName] = useState(() => {

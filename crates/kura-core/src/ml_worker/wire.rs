@@ -105,6 +105,8 @@ pub enum WireErrorCode {
     Foreign,
     /// 未対応環境・未対応生成器。
     Unsupported,
+    /// 必要な Core ML モデルが未導入または破損している。
+    ModelUnavailable,
     /// 不正な入力・引数。
     Invalid,
     /// 上限超過。
@@ -145,6 +147,9 @@ pub struct ReplyHead {
     /// 修復パッチ出力時の元画像上の矩形 `[x, y, w, h]`（M32b-2 LaMa 用）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bbox: Option<[u32; 4]>,
+    /// `errorCode == ModelUnavailable` 時の破損フラグ（`Some(true)` = 破損、`Some(false)` = 未導入。文字列判定廃止用）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_corrupt: Option<bool>,
     /// `status == Error` 時のエラー種別。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_code: Option<WireErrorCode>,
@@ -224,6 +229,17 @@ pub fn write_error(
     code: WireErrorCode,
     message: impl Into<String>,
 ) -> std::io::Result<()> {
+    write_error_with_corrupt(w, stamp, code, None, message)
+}
+
+/// 子のエラー応答を `model_corrupt` 情報付きで書き出す。
+pub fn write_error_with_corrupt(
+    w: &mut dyn Write,
+    stamp: &str,
+    code: WireErrorCode,
+    model_corrupt: Option<bool>,
+    message: impl Into<String>,
+) -> std::io::Result<()> {
     write_reply(
         w,
         &ReplyHead {
@@ -237,6 +253,7 @@ pub fn write_error(
             elapsed_ms: 0,
             output_kind: MlOutputKind::MaskGray8,
             bbox: None,
+            model_corrupt,
             error_code: Some(code),
             message: Some(message.into()),
         },
@@ -451,6 +468,7 @@ mod tests {
             elapsed_ms: 12,
             output_kind: MlOutputKind::PatchRgba8,
             bbox: Some([10, 20, 64, 48]),
+            model_corrupt: None,
             error_code: None,
             message: None,
         };

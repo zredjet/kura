@@ -49,6 +49,13 @@ pub enum EditorError {
     /// エンジンを使えない。
     #[error("エンジンを使えません: {0}")]
     Unavailable(String),
+    /// 必要な Core ML モデルが未導入または破損している（UI が設定画面「AIモデル」へ誘導する）。
+    #[error("{message}")]
+    ModelUnavailable {
+        model_id: String,
+        corrupt: bool,
+        message: String,
+    },
     #[error("見つかりません: {0}")]
     NotFound(String),
     /// 手・文書・入力が正しくない（指摘はノード・引数つき）。
@@ -127,6 +134,7 @@ impl EditorError {
             Self::TooLarge(_) => ProblemCode::TooLarge,
             Self::Busy(_) | Self::SavePending { .. } => ProblemCode::Busy,
             Self::ToolMissing(_) => ProblemCode::ToolMissing,
+            Self::ModelUnavailable { .. } => ProblemCode::ModelUnavailable,
             Self::Conflict(_) | Self::Mismatch(_) | Self::Canceled | Self::NoSession => {
                 ProblemCode::Conflict
             }
@@ -153,6 +161,7 @@ pub enum ProblemCode {
     TooLarge,
     Busy,
     ToolMissing,
+    ModelUnavailable,
     Conflict,
     Failed,
 }

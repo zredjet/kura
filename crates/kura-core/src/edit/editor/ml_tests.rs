@@ -36,9 +36,9 @@ const FIXED_SCALE: i64 = 256;
 use super::audio::handles::HandleMode;
 use super::layers::tree::{inspect_single_ml_mask_root, parse_graph};
 use super::ml::{
-    MlRemoveBgTarget, MlSelectOutcome, MlStepOutcome, cancel_ml, ml_regenerate_mask,
-    ml_remove_background, ml_select, set_test_after_register_png_hook,
-    set_test_before_finish_render_hook,
+    MlRemoveBgTarget, MlSelectOutcome, MlStepOutcome, cancel_ml, cancel_ml_op, ml_inpaint,
+    ml_inpaint_with_op, ml_regenerate_mask, ml_regenerate_patch, ml_remove_background, ml_select,
+    set_test_after_register_png_hook, set_test_before_finish_render_hook,
 };
 use super::selection::{SelectionCombineMode, SelectionOp, SelectionOpOutcome, selection_op};
 use super::tile::{TileFormat, TileRequest, serve as serve_tile};
@@ -55,7 +55,8 @@ use crate::import::MediaKind;
 use crate::jobs::{EventSink, JobKind, JobManager};
 use crate::library::{Library, ledger};
 use crate::ml_worker::{
-    MlGeneratedMask, MlGenerator, MlMaskOutcome, MlMaskProvider, MlMaskRequest, MlWorkerError,
+    MlGeneratedMask, MlGeneratedPatch, MlGenerator, MlMaskOutcome, MlMaskProvider, MlMaskRequest,
+    MlPatchOutcome, MlPatchRequest, MlWorkerError, inpaint as ml_inpaint_prep,
 };
 use crate::time::now_ms;
 
@@ -81,8 +82,13 @@ struct BarrierControl {
 struct FakeMlProvider {
     mode: Mutex<FakeMode>,
     calls: AtomicUsize,
+    patch_calls: AtomicUsize,
+    /// `Some((corrupt, message))` のときは `MlWorkerError::ModelUnavailable` を返す。
+    patch_unavailable: Mutex<Option<(bool, String)>>,
     last_generator: Mutex<Option<MlGenerator>>,
     last_color_space: Mutex<Option<crate::ml_worker::MlColorSpace>>,
+    last_patch_rgba: Mutex<Option<Vec<u8>>>,
+    last_patch_color_space: Mutex<Option<crate::ml_worker::MlColorSpace>>,
     barrier: Mutex<Option<Arc<BarrierControl>>>,
     saw_cancel: AtomicBool,
 }
@@ -92,11 +98,23 @@ impl FakeMlProvider {
         Arc::new(Self {
             mode: Mutex::new(mode),
             calls: AtomicUsize::new(0),
+            patch_calls: AtomicUsize::new(0),
+            patch_unavailable: Mutex::new(None),
             last_generator: Mutex::new(None),
             last_color_space: Mutex::new(None),
+            last_patch_rgba: Mutex::new(None),
+            last_patch_color_space: Mutex::new(None),
             barrier: Mutex::new(None),
             saw_cancel: AtomicBool::new(false),
         })
+    }
+
+    fn patch_calls(&self) -> usize {
+        self.patch_calls.load(Ordering::SeqCst)
+    }
+
+    fn set_patch_unavailable(&self, val: Option<(bool, String)>) {
+        *self.patch_unavailable.lock().unwrap() = val;
     }
 
     fn set_mode(&self, mode: FakeMode) {
@@ -231,6 +249,76 @@ impl MlMaskProvider for FakeMlProvider {
             os_version: "macOS 26.2 (Fake)".into(),
             compute_device: "FakeVision".into(),
             elapsed_ms: 1,
+        }))
+    }
+
+    fn generate_patch(
+        &self,
+        req: MlPatchRequest,
+        mon: &dyn Monitor,
+    ) -> Result<MlPatchOutcome, MlWorkerError> {
+        self.patch_calls.fetch_add(1, Ordering::SeqCst);
+        *self.last_patch_rgba.lock().unwrap() = Some(req.rgba_straight.clone());
+        *self.last_patch_color_space.lock().unwrap() = Some(req.color_space);
+        if let Some(ctrl) = self.barrier.lock().unwrap().clone() {
+            if let Some(tx) = ctrl.entered_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            let _ = ctrl.release_rx.lock().unwrap().recv();
+        }
+        if mon.canceled() {
+            self.saw_cancel.store(true, Ordering::SeqCst);
+            return Err(MlWorkerError::Canceled);
+        }
+        if let Some((corrupt, message)) = self.patch_unavailable.lock().unwrap().clone() {
+            return Err(MlWorkerError::ModelUnavailable {
+                model_id: "coreml.lama/1".into(),
+                corrupt,
+                message,
+            });
+        }
+        let Some(bbox) =
+            ml_inpaint_prep::compute_inpaint_bbox(&req.mask_gray8, req.width, req.height)
+        else {
+            return Ok(MlPatchOutcome::Empty);
+        };
+        let [bx, by, bw, bh] = bbox;
+        let first_r = req.rgba_straight.first().copied().unwrap_or(0);
+        let fill = [first_r, 128u8, 200u8];
+        let mut rgba = vec![0u8; (bw * bh * 4) as usize];
+        let mut non_zero = 0u64;
+        for py in 0..bh {
+            for px in 0..bw {
+                let m = req.mask_gray8[((by + py) * req.width + (bx + px)) as usize];
+                let off = ((py * bw + px) * 4) as usize;
+                if m > 0 {
+                    rgba[off] = fill[0];
+                    rgba[off + 1] = fill[1];
+                    rgba[off + 2] = fill[2];
+                    rgba[off + 3] = m;
+                    non_zero += 1;
+                }
+            }
+        }
+        let px = Raster::from_rows(bw, bh, PixelFormat::Rgba8, None, &rgba)
+            .map_err(|e| MlWorkerError::Failed(e.to_string()))?;
+        let val = Value::Image(Arc::new(Image {
+            px,
+            meta: ImageMeta::default(),
+        }));
+        let png_bytes = CodecSet::pinned()
+            .encode_bytes(&val, "png", &json!({}), &NoMonitor)
+            .map_err(|e| MlWorkerError::Failed(e.to_string()))?
+            .0;
+        Ok(MlPatchOutcome::Generated(MlGeneratedPatch {
+            png_bytes,
+            bbox,
+            width: bw,
+            height: bh,
+            non_zero_pixels: non_zero,
+            os_version: "macOS 26.2 (Fake)".into(),
+            compute_device: ml_inpaint_prep::LAMA_COMPUTE_DEVICE.to_string(),
+            elapsed_ms: 2,
         }))
     }
 }
@@ -3755,5 +3843,969 @@ fn m27_2_regenerate_mask_refuses_moved_group_around_wrapped_text() {
 
     close(&env.engine, &sid);
     discard_draft(&env.env(), bg_id).unwrap();
+    assert_consistent(&env.lib);
+}
+
+fn select_rect(env: &M26Env, sid: &str, x: i64, y: i64, w: u64, h: u64) {
+    let out = selection_op(
+        &env.env(),
+        sid,
+        SelectionOp::Shape {
+            kind: ShapeKind::Rect,
+            rect: FixedRect {
+                x: x * FIXED_SCALE,
+                y: y * FIXED_SCALE,
+                w: w * (FIXED_SCALE as u64),
+                h: h * (FIXED_SCALE as u64),
+            },
+            path: Vec::new(),
+            fill_rule: FillRule::Nonzero,
+            antialias: false,
+            combine: SelectionCombineMode::Replace,
+            preview: false,
+        },
+        &full_ivp(),
+    )
+    .unwrap();
+    assert!(matches!(out, SelectionOpOutcome::Shown(_)), "{out:?}");
+}
+
+#[test]
+fn ml_inpaint_patch_undo_cache_key_stale_regenerate_and_recipe_rejection() {
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+    let (item_id, _) = env.add_solid_rgba_png(64, 48, [40, 80, 120, 255], "inpaint-base");
+    let opened = env.open_img(item_id);
+    let sid = opened.session;
+
+    // 1. 選択範囲 A で ml_inpaint → 「修復」パッチレイヤー追加＋選択自動解除
+    select_rect(&env, &sid, 8, 8, 12, 10);
+    let MlStepOutcome::Applied(step_a) = ml_inpaint(&env.env(), &sid, &full_vp()).unwrap() else {
+        panic!("expected Applied for inpaint A");
+    };
+    assert_eq!(env.provider.patch_calls(), 1);
+    assert_eq!(step_a.created.len(), 1);
+    let patch_layer_id = step_a.created[0];
+    assert!(
+        step_a.selection.is_none() || !step_a.selection.as_ref().unwrap().active,
+        "修復後に選択範囲が自動解除されるはず"
+    );
+    let patch_summary = image_view_of(&step_a)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.id == patch_layer_id)
+        .unwrap();
+    assert_eq!(patch_summary.name.as_deref(), Some("修復"));
+    assert_eq!(
+        patch_summary.ml_patch_generator.as_deref(),
+        Some("coreml.lama/1")
+    );
+    assert!(!patch_summary.ml_patch_stale);
+    assert_eq!(patch_summary.ml_mask_generator, None);
+    assert!(!patch_summary.ml_mask_stale);
+
+    // 2. 単一 Undo でレイヤー削除＋直前の選択範囲 A を同時復元
+    let undone = step(&env.env(), &sid, vec![Step::UnifiedUndo], &full_vp()).unwrap();
+    assert!(undone.selection.as_ref().is_some_and(|s| s.active));
+    assert!(
+        !image_view_of(&undone)
+            .layers
+            .as_ref()
+            .unwrap()
+            .layers
+            .iter()
+            .any(|l| l.id == patch_layer_id)
+    );
+
+    // 3. 同一選択範囲 A で再実行 → 0019_ml_assets キャッシュヒット（provider 未呼出！）
+    let MlStepOutcome::Applied(_step_a_cached) = ml_inpaint(&env.env(), &sid, &full_vp()).unwrap()
+    else {
+        panic!("expected Applied for cached inpaint A");
+    };
+    assert_eq!(
+        env.provider.patch_calls(),
+        1,
+        "同一マスク・同一入力はキャッシュヒットしてワーカーを呼ばないはず"
+    );
+
+    // 4. Undo → 別選択範囲 B で実行 → 同一 input_digest でも params_json(maskDigest/bbox) が異なるため
+    //    キャッシュ衝突せず再推論される（provider 呼出 = 2）。なお A は Redo 枝から落ちて GC 済みになるため
+    //    A・B 両方を同時に重ねた状態では 2 件の edit_ml_assets 行が共存することも確認する。
+    let _ = step(&env.env(), &sid, vec![Step::UnifiedUndo], &full_vp()).unwrap();
+    select_rect(&env, &sid, 32, 20, 14, 12);
+    let MlStepOutcome::Applied(step_b) = ml_inpaint(&env.env(), &sid, &full_vp()).unwrap() else {
+        panic!("expected Applied for inpaint B");
+    };
+    assert_eq!(
+        env.provider.patch_calls(),
+        2,
+        "別マスクは params_json(maskDigest/bbox) が異なるため別エントリで推論されるはず"
+    );
+    // 同じ文書上へ選択範囲 A も重ねると 2 件の coreml.lama/1 行が共存する
+    select_rect(&env, &sid, 8, 8, 12, 10);
+    let MlStepOutcome::Applied(_step_ab) = ml_inpaint(&env.env(), &sid, &full_vp()).unwrap() else {
+        panic!("expected Applied for inpaint A on top of B");
+    };
+    let lama_rows: i64 = env
+        .lib
+        .db()
+        .read(|tx| {
+            tx.query_row(
+                "SELECT COUNT(*) FROM edit_ml_assets WHERE generator = 'coreml.lama/1'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(Into::into)
+        })
+        .unwrap();
+    assert_eq!(lama_rows, 2);
+    // A を取り消して B 単体状態へ戻す（後続のレシピ拒否・stale 検知テスト用）
+    let _ = step(&env.env(), &sid, vec![Step::UnifiedUndo], &full_vp()).unwrap();
+    let patch_b_id = step_b.created[0];
+    let calls_before_stale = env.provider.patch_calls();
+    let g_head = head_graph(&env.env(), &sid).unwrap();
+    let keep_ids: Vec<NodeId> = g_head.nodes.iter().map(|n| n.id).collect();
+    let runtime = env.engine.runtime().unwrap();
+    let rec_err = recipes::create_from_editor(
+        env.lib.db(),
+        runtime,
+        "LaMa不可",
+        "",
+        EditorPick {
+            graph: &g_head,
+            keep: &keep_ids,
+            with_format: false,
+            bindings: Vec::new(),
+            pre_steps: Vec::new(),
+        },
+    );
+    assert!(
+        rec_err.is_err(),
+        "LaMa 固定パッチレイヤーはレシピ化できないはず"
+    );
+
+    // 6. パッチレイヤーの名前・不透明度を変更し、上流（ベース）に露出調整を追加 → ml_patch_stale = true
+    let _ = step(
+        &env.env(),
+        &sid,
+        vec![
+            Step::SetLayerMeta {
+                layer: patch_b_id,
+                name: Some(Some("電線消し".into())),
+                locked: None,
+            },
+            Step::SetLayerBlend {
+                layer: patch_b_id,
+                mode: None,
+                opacity: Some(0.8),
+                commit_mode: HandleMode::Commit(CommitMode::Step),
+            },
+        ],
+        &full_vp(),
+    )
+    .unwrap();
+    let exposure_step = step(
+        &env.env(),
+        &sid,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 0,
+                op: "adjust.exposure".into(),
+                v: 1,
+                params: json!({ "ev": 1.5 }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let patch_after_upstream = image_view_of(&exposure_step)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.id == patch_b_id)
+        .unwrap();
+    assert_eq!(
+        patch_after_upstream.ml_patch_generator.as_deref(),
+        Some("coreml.lama/1")
+    );
+    assert!(
+        patch_after_upstream.ml_patch_stale,
+        "上流露出変更で ml_patch_stale が true になるはず"
+    );
+    assert!(!patch_after_upstream.ml_mask_stale);
+
+    // 7. ml_regenerate_patch → 1 手で再生成、ml_patch_stale クリア、名前・不透明度を維持
+    let MlStepOutcome::Applied(regen_out) =
+        ml_regenerate_patch(&env.env(), &sid, patch_b_id, &full_vp()).unwrap()
+    else {
+        panic!("expected Applied for regenerate patch");
+    };
+    assert_eq!(env.provider.patch_calls(), calls_before_stale + 1);
+    let regen_patch = image_view_of(&regen_out)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.id == patch_b_id)
+        .unwrap();
+    assert_eq!(regen_patch.name.as_deref(), Some("電線消し"));
+    assert!((regen_patch.opacity - 0.8).abs() < 1e-6);
+    assert!(!regen_patch.ml_patch_stale);
+
+    // 1 手 Undo で stale 状態へ戻る
+    let undone_regen = step(&env.env(), &sid, vec![Step::UnifiedUndo], &full_vp()).unwrap();
+    assert!(
+        image_view_of(&undone_regen)
+            .layers
+            .as_ref()
+            .unwrap()
+            .layers
+            .iter()
+            .find(|l| l.id == patch_b_id)
+            .unwrap()
+            .ml_patch_stale
+    );
+
+    close(&env.engine, &sid);
+    discard_draft(&env.env(), item_id).unwrap();
+    assert_consistent(&env.lib);
+}
+
+#[test]
+fn ml_inpaint_maps_model_unavailable_to_problem_code() {
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+    let (item_id, _) = env.add_solid_rgba_png(32, 24, [40, 80, 120, 255], "unavail");
+    let opened = env.open_img(item_id);
+    let sid = opened.session;
+    select_rect(&env, &sid, 4, 4, 8, 8);
+
+    for corrupt in [false, true] {
+        env.provider.set_patch_unavailable(Some((
+            corrupt,
+            if corrupt {
+                "破損".into()
+            } else {
+                "未導入".into()
+            },
+        )));
+        let out = ml_inpaint(&env.env(), &sid, &full_vp()).unwrap();
+        match out {
+            MlStepOutcome::Failed(p) => {
+                assert_eq!(p.code, ProblemCode::ModelUnavailable);
+            }
+            other => panic!("expected ModelUnavailable Failed, got {other:?}"),
+        }
+    }
+
+    close(&env.engine, &sid);
+    discard_draft(&env.env(), item_id).unwrap();
+    assert_consistent(&env.lib);
+}
+
+#[test]
+fn ml_inpaint_timeline_single_entry_and_move_patch_stale_roundtrip() {
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+    let (item_id, _) = env.add_solid_rgba_png(64, 48, [40, 80, 120, 255], "move-stale");
+    let opened = env.open_img(item_id);
+    let sid = opened.session;
+
+    select_rect(&env, &sid, 10, 10, 12, 10);
+    let editor = env.engine.editor_for(&sid).unwrap();
+    let before_len = editor
+        .lock_state()
+        .as_ref()
+        .unwrap()
+        .selection
+        .timeline_undo_len();
+
+    let MlStepOutcome::Applied(applied) = ml_inpaint(&env.env(), &sid, &full_vp()).unwrap() else {
+        panic!("expected Applied");
+    };
+    let after_len = editor
+        .lock_state()
+        .as_ref()
+        .unwrap()
+        .selection
+        .timeline_undo_len();
+    assert_eq!(
+        after_len,
+        before_len + 1,
+        "ml_inpaint は統合タイムラインへ TimelineEntry::Apply 1 件だけ積むはず"
+    );
+    let patch_id = applied.created[0];
+
+    // 正方向へ移動 → 即座に ml_patch_stale = true
+    let moved_pos = step(
+        &env.env(),
+        &sid,
+        vec![Step::SetLayerTransform {
+            layer: patch_id,
+            offset: Some(IPoint { x: 4, y: 3 }),
+            delta: None,
+            resize: None,
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    assert!(
+        image_view_of(&moved_pos)
+            .layers
+            .as_ref()
+            .unwrap()
+            .layers
+            .iter()
+            .find(|l| l.id == patch_id)
+            .unwrap()
+            .ml_patch_stale
+    );
+
+    // 元位置 (0, 0) へ戻す → ml_patch_stale = false
+    let moved_back = step(
+        &env.env(),
+        &sid,
+        vec![Step::SetLayerTransform {
+            layer: patch_id,
+            offset: Some(IPoint { x: 0, y: 0 }),
+            delta: None,
+            resize: None,
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    assert!(
+        !image_view_of(&moved_back)
+            .layers
+            .as_ref()
+            .unwrap()
+            .layers
+            .iter()
+            .find(|l| l.id == patch_id)
+            .unwrap()
+            .ml_patch_stale
+    );
+
+    // 負方向へ移動 → stale → 再生成でクリア
+    let moved_neg = step(
+        &env.env(),
+        &sid,
+        vec![Step::SetLayerTransform {
+            layer: patch_id,
+            offset: Some(IPoint { x: -2, y: -1 }),
+            delta: None,
+            resize: None,
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    assert!(
+        image_view_of(&moved_neg)
+            .layers
+            .as_ref()
+            .unwrap()
+            .layers
+            .iter()
+            .find(|l| l.id == patch_id)
+            .unwrap()
+            .ml_patch_stale
+    );
+    let MlStepOutcome::Applied(regen) =
+        ml_regenerate_patch(&env.env(), &sid, patch_id, &full_vp()).unwrap()
+    else {
+        panic!("expected Applied after move regenerate");
+    };
+    assert!(
+        !image_view_of(&regen)
+            .layers
+            .as_ref()
+            .unwrap()
+            .layers
+            .iter()
+            .find(|l| l.id == patch_id)
+            .unwrap()
+            .ml_patch_stale
+    );
+
+    close(&env.engine, &sid);
+    discard_draft(&env.env(), item_id).unwrap();
+    assert_consistent(&env.lib);
+}
+
+#[test]
+fn ml_inpaint_isolated_group_identity_and_moved_rejection() {
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+    let (item_id, _) = env.add_solid_rgba_png(64, 48, [40, 80, 120, 255], "iso-patch");
+    let opened = env.open_img(item_id);
+    let sid = opened.session;
+
+    select_rect(&env, &sid, 8, 8, 12, 10);
+    let MlStepOutcome::Applied(applied) = ml_inpaint(&env.env(), &sid, &full_vp()).unwrap() else {
+        panic!("expected Applied");
+    };
+    let patch_id = applied.created[0];
+
+    // 修復パッチをグループ化（既定 PassThrough → IsolatedGroup へ切替）
+    let grouped = step(
+        &env.env(),
+        &sid,
+        vec![Step::GroupLayers {
+            layers: vec![patch_id],
+            name: Some("修復グループ".into()),
+            pass_through: true,
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let gid = grouped.created[0];
+    let iso = step(
+        &env.env(),
+        &sid,
+        vec![Step::SetLayerBlend {
+            layer: gid,
+            mode: Some(super::layers::LayerMode::Blend(
+                kura_engine::ops::layer::blend::LayerBlendMode::Normal,
+            )),
+            opacity: None,
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let patch_in_iso = image_view_of(&iso)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.id == patch_id)
+        .unwrap();
+    assert_eq!(
+        patch_in_iso.ml_patch_generator.as_deref(),
+        Some("coreml.lama/1")
+    );
+    assert!(!patch_in_iso.ml_patch_stale);
+
+    // 恒等 IsolatedGroup 内での再生成：ルート露出変更でキャッシュミスを起こし、
+    // 透明黒 [0,0,0,0] ではなく実 RGB（露出後の明るい非透明色）が渡ることを検証！
+    let _ = step(
+        &env.env(),
+        &sid,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 0,
+                op: "adjust.exposure".into(),
+                v: 1,
+                params: json!({ "ev": 0.5 }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let _ = env.provider.last_patch_rgba.lock().unwrap().take();
+    let MlStepOutcome::Applied(_) =
+        ml_regenerate_patch(&env.env(), &sid, patch_id, &full_vp()).unwrap()
+    else {
+        panic!("expected Applied inside identity IsolatedGroup");
+    };
+    let rgba = env
+        .provider
+        .last_patch_rgba
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap();
+    assert_eq!(rgba[3], 255);
+    assert!(
+        rgba[0] > 40 && rgba[1] > 80 && rgba[2] > 120,
+        "恒等 IsolatedGroup 内で露出後の実 RGB が渡っていません: {:?}",
+        &rgba[..4]
+    );
+
+    // グループを移動（非恒等）→ 再生成は透明 g0 へ誤推論せず明示拒否
+    let _ = step(
+        &env.env(),
+        &sid,
+        vec![Step::SetLayerTransform {
+            layer: gid,
+            offset: None,
+            delta: Some(IPoint { x: 4, y: 2 }),
+            resize: None,
+            commit_mode: HandleMode::Commit(CommitMode::Step),
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let calls_before = env.provider.patch_calls();
+    match ml_regenerate_patch(&env.env(), &sid, patch_id, &full_vp()).unwrap() {
+        MlStepOutcome::Failed(p) => {
+            assert!(
+                p.message.contains("分離グループ"),
+                "unexpected: {}",
+                p.message
+            );
+        }
+        other => panic!("expected Failed on moved IsolatedGroup, got {other:?}"),
+    }
+    assert_eq!(env.provider.patch_calls(), calls_before);
+
+    close(&env.engine, &sid);
+    discard_draft(&env.env(), item_id).unwrap();
+    assert_consistent(&env.lib);
+}
+
+#[test]
+fn ml_inpaint_dim_at_most_trim_alpha_and_provisional_rejection() {
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+    let (w, h) = (320u32, 240u32);
+    let mut rows = vec![0u8; (w * h * 4) as usize];
+    for y in 16..224 {
+        for x in 16..304 {
+            let off = ((y * w + x) * 4) as usize;
+            rows[off] = 80;
+            rows[off + 1] = 160;
+            rows[off + 2] = 220;
+            rows[off + 3] = 255;
+        }
+    }
+    let px = Raster::from_rows(w, h, PixelFormat::Rgba8, None, &rows).unwrap();
+    let val = Value::Image(Arc::new(Image {
+        px,
+        meta: ImageMeta::default(),
+    }));
+    let png = CodecSet::pinned()
+        .encode_bytes(&val, "png", &json!({}), &NoMonitor)
+        .unwrap()
+        .0;
+    let (item_id, _) = env.add_blob_item(&png, "png", MediaKind::Image, "trim-alpha");
+    let opened = env.open_img(item_id);
+    let sid = opened.session;
+
+    // image.trim_alpha を入れて Dim::AtMost 文書にする
+    let trim_out = step(
+        &env.env(),
+        &sid,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 0,
+                op: "image.trim_alpha".into(),
+                v: 1,
+                params: json!({ "threshold": 0, "mode": "union" }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    assert_eq!(trim_out.rejected, None);
+    assert_eq!(image_view_of(&trim_out).canvas, (288, 208));
+
+    // provisional 中は ml_inpaint / ml_regenerate_patch ともに Conflict 拒否
+    select_rect(&env, &sid, 4, 4, 8, 8);
+    let _ = step(
+        &env.env(),
+        &sid,
+        vec![Step::Preview {
+            edit: Edit::AddNode {
+                at: 0,
+                op: "adjust.exposure".into(),
+                v: 1,
+                params: json!({ "ev": 0.5 }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    match ml_inpaint(&env.env(), &sid, &full_vp()).unwrap() {
+        MlStepOutcome::Failed(p) => assert_eq!(p.code, ProblemCode::Conflict),
+        other => panic!("expected Conflict during provisional, got {other:?}"),
+    }
+    let _ = step(&env.env(), &sid, vec![Step::CancelPreview], &full_vp()).unwrap();
+
+    // Dim::AtMost 確定文書での ml_inpaint → 縮小表示 (level > 0) でも ml_patch_generator 保持
+    let downscaled_vp = Viewport::Image(ImageViewport {
+        frame: 0,
+        rect: None,
+        scale: 0.25,
+        interacting: true,
+        focus: None,
+    });
+    select_rect(&env, &sid, 4, 4, 10, 8);
+    let MlStepOutcome::Applied(inpainted) = ml_inpaint(&env.env(), &sid, &downscaled_vp).unwrap()
+    else {
+        panic!("expected Applied on Dim::AtMost");
+    };
+    let patch_id = inpainted.created[0];
+    let inpainted_view = image_view_of(&inpainted);
+    let p_summary = inpainted_view
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.id == patch_id)
+        .unwrap();
+    assert_eq!(
+        p_summary.ml_patch_generator.as_deref(),
+        Some("coreml.lama/1")
+    );
+    assert!(!p_summary.ml_patch_stale);
+    // `view_level` は `Dim::AtMost` を常に level 0 として扱う（`view.rs` 規約）ため、
+    // `step.rs` が描画後・`build_layer_tree` 前に `remember_resolved_size` していることで
+    // 新規 `rev` 初回表示でも `ml_patch_generator`／`ml_patch_stale` が欠落しないことを下で検証する。
+    assert_eq!(inpainted_view.level, 0);
+
+    // さらに `resolved_sizes` が空の状態から `st.remember_resolved_size` を経由しても保持されることを確認するため、
+    // 上流 adjust.exposure 追加（新規 `rev`）直後の初回表示で `ml_patch_generator` 保持＋`ml_patch_stale == true` を検証
+    let exposed = step(
+        &env.env(),
+        &sid,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 0,
+                op: "adjust.exposure".into(),
+                v: 1,
+                params: json!({ "ev": 0.5 }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+        &downscaled_vp,
+    )
+    .unwrap();
+    let exposed_layer = image_view_of(&exposed)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.id == patch_id)
+        .unwrap();
+    assert_eq!(
+        exposed_layer.ml_patch_generator.as_deref(),
+        Some("coreml.lama/1")
+    );
+    assert!(exposed_layer.ml_patch_stale);
+
+    let MlStepOutcome::Applied(regen_dim) =
+        ml_regenerate_patch(&env.env(), &sid, patch_id, &downscaled_vp).unwrap()
+    else {
+        panic!("expected Applied regenerate on Dim::AtMost");
+    };
+    let regen_layer = image_view_of(&regen_dim)
+        .layers
+        .as_ref()
+        .unwrap()
+        .layers
+        .iter()
+        .find(|l| l.id == patch_id)
+        .unwrap();
+    assert_eq!(
+        regen_layer.ml_patch_generator.as_deref(),
+        Some("coreml.lama/1")
+    );
+    assert!(!regen_layer.ml_patch_stale);
+
+    // provisional 中の ml_regenerate_patch も Conflict 拒否
+    let _ = step(
+        &env.env(),
+        &sid,
+        vec![Step::Preview {
+            edit: Edit::AddNode {
+                at: 0,
+                op: "adjust.exposure".into(),
+                v: 1,
+                params: json!({ "ev": 0.25 }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    match ml_regenerate_patch(&env.env(), &sid, patch_id, &full_vp()).unwrap() {
+        MlStepOutcome::Failed(p) => assert_eq!(p.code, ProblemCode::Conflict),
+        other => panic!("expected Conflict on provisional regenerate, got {other:?}"),
+    }
+
+    close(&env.engine, &sid);
+    discard_draft(&env.env(), item_id).unwrap();
+    assert_consistent(&env.lib);
+}
+
+#[test]
+fn ml_inpaint_supports_rgba16_indexed8_and_display_p3_icc() {
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+    let (w, h) = (24u32, 16u32);
+
+    // 1. Rgba16
+    let mut rows16 = Vec::with_capacity((w * h * 8) as usize);
+    for _ in 0..(w * h) {
+        for c in [16_384u16, 32_768, 49_152, 65_535] {
+            rows16.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    let px16 = Raster::from_rows(w, h, PixelFormat::Rgba16, None, &rows16).unwrap();
+    let png16 = CodecSet::pinned()
+        .encode_bytes(
+            &Value::Image(Arc::new(Image {
+                px: px16,
+                meta: ImageMeta::default(),
+            })),
+            "png",
+            &json!({}),
+            &NoMonitor,
+        )
+        .unwrap()
+        .0;
+    let (id16, _) = env.add_blob_item(&png16, "png", MediaKind::Image, "rgba16");
+    let s16 = env.open_img(id16).session;
+    select_rect(&env, &s16, 4, 4, 8, 8);
+    assert!(matches!(
+        ml_inpaint(&env.env(), &s16, &full_vp()).unwrap(),
+        MlStepOutcome::Applied(_)
+    ));
+    close(&env.engine, &s16);
+    discard_draft(&env.env(), id16).unwrap();
+
+    // 2. Indexed8
+    let palette = kura_engine::value::Palette {
+        colors: vec![[30, 60, 90, 255], [200, 100, 50, 255]],
+    };
+    let idx_rows = vec![0u8; (w * h) as usize];
+    let px_idx = Raster::from_rows(w, h, PixelFormat::Indexed8, Some(palette), &idx_rows).unwrap();
+    let png_idx = CodecSet::pinned()
+        .encode_bytes(
+            &Value::Image(Arc::new(Image {
+                px: px_idx,
+                meta: ImageMeta::default(),
+            })),
+            "png",
+            &json!({}),
+            &NoMonitor,
+        )
+        .unwrap()
+        .0;
+    let (id_idx, _) = env.add_blob_item(&png_idx, "png", MediaKind::Image, "indexed8");
+    let s_idx = env.open_img(id_idx).session;
+    select_rect(&env, &s_idx, 4, 4, 8, 8);
+    assert!(matches!(
+        ml_inpaint(&env.env(), &s_idx, &full_vp()).unwrap(),
+        MlStepOutcome::Applied(_)
+    ));
+    close(&env.engine, &s_idx);
+    discard_draft(&env.env(), id_idx).unwrap();
+
+    // 3. DisplayP3（ICC 保持＋MlColorSpace::DisplayP3 伝達）
+    let (id_p3, _) = env.add_p3_exif_dpi_png(w, h, "p3-inpaint");
+    let s_p3 = env.open_img(id_p3).session;
+    select_rect(&env, &s_p3, 4, 4, 8, 8);
+    let MlStepOutcome::Applied(p3_step) = ml_inpaint(&env.env(), &s_p3, &full_vp()).unwrap() else {
+        panic!("expected Applied on DisplayP3");
+    };
+    assert_eq!(
+        *env.provider.last_patch_color_space.lock().unwrap(),
+        Some(crate::ml_worker::MlColorSpace::DisplayP3)
+    );
+    assert_eq!(
+        image_view_of(&p3_step).color_space,
+        DisplayColorSpace::DisplayP3
+    );
+    close(&env.engine, &s_p3);
+    discard_draft(&env.env(), id_p3).unwrap();
+    assert_consistent(&env.lib);
+}
+
+#[test]
+fn ml_inpaint_budget_and_arbiter_lock_order() {
+    // 1. 厳しい予算上限で初回 ml_inpaint（およびキャッシュヒット／再生成）が TooLarge 拒否される
+    let env_tight = M26Env::with_budget(FakeMode::DistinctByGenerator, Some(512 * 1024));
+    let (id_tl, _) = env_tight.add_solid_rgba_png(256, 256, [50, 100, 150, 255], "inpaint-tl");
+    let s_tl = env_tight.open_img(id_tl).session;
+    select_rect(&env_tight, &s_tl, 16, 16, 32, 32);
+    let tight_before = env_tight.engine.runtime().unwrap().budget().used().unwrap();
+    match ml_inpaint(&env_tight.env(), &s_tl, &full_vp()).unwrap() {
+        MlStepOutcome::Failed(p) => assert_eq!(p.code, ProblemCode::TooLarge),
+        other => panic!("expected TooLarge on tight budget, got {other:?}"),
+    }
+    assert!(
+        env_tight.engine.runtime().unwrap().budget().used().unwrap() <= tight_before,
+        "予算超過拒否後に ml_inpaint のリースが残ってはいけません"
+    );
+    close(&env_tight.engine, &s_tl);
+    discard_draft(&env_tight.env(), id_tl).unwrap();
+
+    // 2. MlArbiter 待機中は MemoryBudget リースを一切保持していないこと
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+    let (id, _) = env.add_solid_rgba_png(64, 48, [40, 80, 120, 255], "arbiter-order");
+    let sid = env.open_img(id).session;
+    select_rect(&env, &sid, 8, 8, 12, 10);
+    let wait_before = env.engine.runtime().unwrap().budget().used().unwrap();
+
+    let arbiter_slot = env
+        .engine
+        .ml_arbiter()
+        .acquire(crate::edit::services::MlPriority::Interactive, &NoMonitor)
+        .unwrap();
+    let lib = Arc::clone(&env.lib);
+    let jobs = Arc::clone(&env.jobs);
+    let engine = Arc::clone(&env.engine);
+    let sid_bg = sid.clone();
+    let h = std::thread::spawn(move || {
+        let e = EditorEnv {
+            library: &lib,
+            jobs: &jobs,
+            engine: &engine,
+        };
+        ml_inpaint(&e, &sid_bg, &full_vp())
+    });
+    std::thread::sleep(Duration::from_millis(80));
+    assert!(
+        env.engine.runtime().unwrap().budget().used().unwrap() <= wait_before,
+        "MlArbiter 待機中は ml_inpaint の MemoryBudget リースを保持してはならない"
+    );
+    drop(arbiter_slot);
+    assert!(matches!(
+        h.join().unwrap().unwrap(),
+        MlStepOutcome::Applied(_)
+    ));
+    close(&env.engine, &sid);
+    discard_draft(&env.env(), id).unwrap();
+    assert_consistent(&env.lib);
+}
+
+#[test]
+fn ml_inpaint_op_id_cancel_isolation() {
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+    let (item_id, _) = env.add_solid_rgba_png(32, 24, [40, 80, 120, 255], "op-cancel");
+    let sid = env.open_img(item_id).session;
+    select_rect(&env, &sid, 4, 4, 8, 8);
+
+    // 1. 事前キャンセル記録された op_id=101 は起動直後に即座に Canceled になる
+    assert!(!cancel_ml_op(&env.env(), &sid, Some(101)));
+    let early = ml_inpaint_with_op(&env.env(), &sid, &full_vp(), Some(101)).unwrap();
+    assert!(matches!(early, MlStepOutcome::Canceled), "{early:?}");
+    assert_eq!(env.provider.patch_calls(), 0);
+
+    // 2. 実行中の op_id=202 に対して古い op_id=101 の遅延キャンセルが届いても中止されない
+    let (entered_rx, release_tx) = env.provider.set_barrier();
+    let lib = Arc::clone(&env.lib);
+    let jobs = Arc::clone(&env.jobs);
+    let engine = Arc::clone(&env.engine);
+    let sid_bg = sid.clone();
+    let h = std::thread::spawn(move || {
+        let e = EditorEnv {
+            library: &lib,
+            jobs: &jobs,
+            engine: &engine,
+        };
+        ml_inpaint_with_op(&e, &sid_bg, &full_vp(), Some(202))
+    });
+    entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(!cancel_ml_op(&env.env(), &sid, Some(101)));
+    release_tx.send(()).unwrap();
+    env.provider.clear_barrier();
+    assert!(matches!(
+        h.join().unwrap().unwrap(),
+        MlStepOutcome::Applied(_)
+    ));
+
+    close(&env.engine, &sid);
+    discard_draft(&env.env(), item_id).unwrap();
+    assert_consistent(&env.lib);
+}
+
+#[test]
+fn ml_inpaint_and_regenerate_patch_rejected_in_recipe_mode() {
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+    let (item_id, _) = env.add_solid_rgba_png(32, 24, [40, 80, 120, 255], "recipe-guard");
+    let opened = env.open_img(item_id);
+    let sid = opened.session;
+    let _ = step(
+        &env.env(),
+        &sid,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 0,
+                op: "adjust.exposure".into(),
+                v: 1,
+                params: json!({ "ev": 0.25 }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let g = head_graph(&env.env(), &sid).unwrap();
+    let keep: Vec<NodeId> = g.nodes.iter().map(|n| n.id).collect();
+    let runtime = env.engine.runtime().unwrap();
+    let recipe_id = recipes::create_from_editor(
+        env.lib.db(),
+        runtime,
+        "修復拒否テスト",
+        "",
+        EditorPick {
+            graph: &g,
+            keep: &keep,
+            with_format: false,
+            bindings: Vec::new(),
+            pre_steps: Vec::new(),
+        },
+    )
+    .unwrap();
+    close(&env.engine, &sid);
+    discard_draft(&env.env(), item_id).unwrap();
+
+    let sample = open_recipe(
+        &env.env(),
+        &OpenRequest {
+            item_id,
+            viewport: full_vp(),
+            from_draft: false,
+            flatten_layers: false,
+        },
+        recipe_id,
+    )
+    .unwrap();
+    let calls_before = env.provider.patch_calls();
+    select_rect(&env, &sample.session, 4, 4, 8, 8);
+    match ml_inpaint(&env.env(), &sample.session, &full_vp()).unwrap() {
+        MlStepOutcome::Failed(p) => assert!(
+            p.message.contains("レシピ見本モード"),
+            "unexpected: {}",
+            p.message
+        ),
+        other => panic!("expected recipe mode rejection for inpaint, got {other:?}"),
+    }
+    match ml_regenerate_patch(&env.env(), &sample.session, NodeId(10), &full_vp()).unwrap() {
+        MlStepOutcome::Failed(p) => assert!(
+            p.message.contains("レシピ見本モード"),
+            "unexpected: {}",
+            p.message
+        ),
+        other => panic!("expected recipe mode rejection for regenerate, got {other:?}"),
+    }
+    assert_eq!(env.provider.patch_calls(), calls_before);
+
+    close(&env.engine, &sample.session);
     assert_consistent(&env.lib);
 }

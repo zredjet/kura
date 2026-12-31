@@ -453,9 +453,14 @@ export interface VectorPenHandleDraft {
   part: 'anchor' | 'handleIn' | 'handleOut';
 }
 
-/** 機械学習推論中の処理種別（M26 段 4）。 */
+/** 機械学習推論中の処理種別（M26 段 4・M32b-2）。 */
 export type MlBusyKind =
-  'selectForeground' | 'selectPerson' | 'removeBackground' | 'regenerateMask';
+  | 'selectForeground'
+  | 'selectPerson'
+  | 'removeBackground'
+  | 'regenerateMask'
+  | 'inpaint'
+  | 'regeneratePatch';
 
 /** 機械学習推論中の状態（進捗ピル表示・`Esc` 中止・競合操作抑止に使う。M26 段 4）。 */
 export interface MlBusyState {
@@ -465,11 +470,18 @@ export interface MlBusyState {
   canceling: boolean;
 }
 
-/** キャンバス上の控えめな案内トースト（未検出・エラー等。L4 編集面・カプセル非重畳。M26 段 4）。 */
+/** キャンバストースト内の補助アクションボタン。 */
+export interface StageToastAction {
+  label: string;
+  onClick: () => void;
+}
+
+/** キャンバス上の控えめな案内トースト（未検出・エラー等。L4 編集面・カプセル非重畳。M26 段 4・M32b-2）。 */
 export interface StageToastState {
   id: number;
   message: string;
   tone: 'info' | 'warn';
+  action?: StageToastAction;
 }
 
 /** 非破壊「背景を削除」の対象解決と無効理由（Rust `ml_remove_background` と 1:1 一致）。 */

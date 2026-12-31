@@ -557,10 +557,51 @@ pub async fn edit_ml_regenerate_mask(
     .await
 }
 
-/// 実行中の ML 働き手推論を中止する（M26 段 3）。
+/// 現在の選択範囲を `coreml.lama/1`（LaMa512）で内容に応じて修復し、「修復」パッチレイヤーを 1 手で追加する（M32b-2）。
 #[tauri::command]
 #[specta::specta]
-pub async fn edit_cancel_ml(state: State<'_, AppState>, session: String) -> Result<bool, AppError> {
+pub async fn edit_ml_inpaint(
+    state: State<'_, AppState>,
+    session: String,
+    viewport: EditImageViewportDto,
+    op_id: Option<u64>,
+) -> Result<EditMlStepOutcomeDto, AppError> {
+    let lib = state.session()?;
+    blocking(move || {
+        let env = EditorEnv::of(&lib)?;
+        let vp = Viewport::Image(viewport.into());
+        Ok(editor::ml_inpaint_with_op(&env, &session, &vp, op_id)?.into())
+    })
+    .await
+}
+
+/// 既存の `coreml.lama/1` 修復パッチレイヤーを現在のベース画像で再推論し、`inputs[1]` と `offset` を 1 手で更新する（M32b-2）。
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_ml_regenerate_patch(
+    state: State<'_, AppState>,
+    session: String,
+    layer: u32,
+    viewport: EditImageViewportDto,
+    op_id: Option<u64>,
+) -> Result<EditMlStepOutcomeDto, AppError> {
+    let lib = state.session()?;
+    blocking(move || {
+        let env = EditorEnv::of(&lib)?;
+        let vp = Viewport::Image(viewport.into());
+        Ok(editor::ml_regenerate_patch_with_op(&env, &session, NodeId(layer), &vp, op_id)?.into())
+    })
+    .await
+}
+
+/// 実行中の ML 働き手推論を中止する（M26 段 3）。`op_id` 指定時は一致操作のみ中止する。
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_cancel_ml(
+    state: State<'_, AppState>,
+    session: String,
+    op_id: Option<u64>,
+) -> Result<bool, AppError> {
     let Some(lib) = state.current() else {
         return Ok(false);
     };
@@ -568,7 +609,7 @@ pub async fn edit_cancel_ml(state: State<'_, AppState>, session: String) -> Resu
         let Ok(env) = EditorEnv::of(&lib) else {
             return Ok(false);
         };
-        Ok(editor::cancel_ml(&env, &session))
+        Ok(editor::cancel_ml_op(&env, &session, op_id))
     })
     .await
 }

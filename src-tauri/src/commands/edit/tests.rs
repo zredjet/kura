@@ -1467,6 +1467,8 @@ fn m25_stage4_text_shape_effects_step_and_summary_dtos_roundtrip() {
         has_downstream_transform: false,
         ml_mask_generator: Some("vision.foreground/1".into()),
         ml_mask_stale: true,
+        ml_patch_generator: Some("coreml.lama/1".into()),
+        ml_patch_stale: true,
     };
     let dto: EditLayerSummaryDto = summary.into();
     let val = serde_json::to_value(&dto).unwrap();
@@ -1481,6 +1483,16 @@ fn m25_stage4_text_shape_effects_step_and_summary_dtos_roundtrip() {
     assert_eq!(val["hasDownstreamTransform"], json!(false));
     assert_eq!(val["mlMaskGenerator"], json!("vision.foreground/1"));
     assert_eq!(val["mlMaskStale"], json!(true));
+    assert_eq!(val["mlPatchGenerator"], json!("coreml.lama/1"));
+    assert_eq!(val["mlPatchStale"], json!(true));
+
+    let err = EditorError::ModelUnavailable {
+        model_id: "coreml.lama/1".into(),
+        corrupt: false,
+        message: "未導入".into(),
+    };
+    let app_err = AppError::from(err);
+    assert_eq!(app_err.code, crate::error::AppErrorCode::ModelUnavailable);
 }
 
 /// M26 段 3（E92）ML コマンド入力・出力 DTO のシリアライズ／デシリアライズ往復検証。

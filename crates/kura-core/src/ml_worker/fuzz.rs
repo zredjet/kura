@@ -252,6 +252,7 @@ fn fuzz_structured_heads(body: &[u8]) {
         } else {
             None
         },
+        model_corrupt: None,
         error_code,
         message: if status == ReplyStatus::Error {
             Some("error".into())
@@ -617,6 +618,7 @@ pub fn ml_wire_seeds() -> Vec<Vec<u8>> {
         elapsed_ms: 15,
         output_kind: MlOutputKind::MaskGray8,
         bbox: None,
+        model_corrupt: None,
         error_code: None,
         message: None,
     };
