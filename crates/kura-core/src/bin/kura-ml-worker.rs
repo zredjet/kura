@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use kura_core::ml_worker::{
     self, AllocMeter, MlBackend, MlBackendError, MlBackendMeta, MlColorSpace, MlGenerator, RawMask,
-    RawPatch, WORKER_ARG, inpaint,
+    RawPatch, WORKER_ARG, inpaint, sam2,
 };
 
 /// 確保の量を数える `System`（`kura-svg-worker` と同型）。
@@ -197,6 +197,10 @@ impl MlBackend for SyntheticMlBackend {
                 os_version: "test-os 1.0".into(),
                 compute_device: "synthetic-lama".into(),
             },
+            MlGenerator::Sam2 => MlBackendMeta {
+                os_version: "test-os 1.0".into(),
+                compute_device: "synthetic-sam2".into(),
+            },
             _ => self.env_meta(),
         }
     }
@@ -292,6 +296,162 @@ impl MlBackend for SyntheticMlBackend {
             bbox,
             rgba_straight: out,
         }))
+    }
+
+    fn run_sam_encode(
+        &self,
+        generator: MlGenerator,
+        _color_space: MlColorSpace,
+        rgba_straight: &[u8],
+        width: u32,
+        height: u32,
+        _model_dir: &std::path::Path,
+        out_emb_dir: &std::path::Path,
+    ) -> Result<(), MlBackendError> {
+        if generator != MlGenerator::Sam2 {
+            return Err(MlBackendError::Unsupported(format!(
+                "生成器 {} は SAM 2.1 エンコードに対応していません",
+                generator.as_str()
+            )));
+        }
+        match self.fault {
+            FaultMode::Sleep => {
+                std::thread::sleep(Duration::from_secs(15));
+                return Ok(());
+            }
+            FaultMode::Crash => std::process::abort(),
+            FaultMode::AllocBomb => {
+                let mut huge: Vec<u8> = Vec::new();
+                huge.try_reserve_exact(256 << 20)
+                    .map_err(|e| MlBackendError::Failed(format!("確保失敗: {e}")))?;
+                return Ok(());
+            }
+            FaultMode::None
+            | FaultMode::Empty
+            | FaultMode::Corrupt
+            | FaultMode::WrongStamp
+            | FaultMode::BadBbox
+            | FaultMode::BadPngDims => {}
+        }
+
+        // 入力画像の先頭輝度要約から決定的かつ有限な Float16 ビット（0x3800 = 0.5 付近）を 3 ファイル（計 8.00 MiB）へ書く
+        let lum = rgba_straight.first().copied().unwrap_or(128);
+        let fill_bits: u16 = 0x3800 | u16::from(lum & 0x3F);
+        let le = fill_bits.to_le_bytes();
+        let _ = (width, height);
+        for (name, len) in [
+            (sam2::FEATS_S0_FILE, sam2::FEATS_S0_BYTES as usize),
+            (sam2::FEATS_S1_FILE, sam2::FEATS_S1_BYTES as usize),
+            (sam2::IMAGE_EMB_FILE, sam2::IMAGE_EMB_BYTES as usize),
+        ] {
+            let mut buf = vec![0u8; len];
+            for chunk in buf.as_chunks_mut::<2>().0 {
+                *chunk = le;
+            }
+            std::fs::write(out_emb_dir.join(name), &buf)
+                .map_err(|e| MlBackendError::Failed(format!("埋め込み {name} 書込失敗: {e}")))?;
+        }
+        Ok(())
+    }
+
+    fn run_sam_decode(
+        &self,
+        generator: MlGenerator,
+        src_width: u32,
+        src_height: u32,
+        points: &[sam2::SamPoint],
+        _model_dir: &std::path::Path,
+        emb_dir: &std::path::Path,
+    ) -> Result<Option<RawMask>, MlBackendError> {
+        if generator != MlGenerator::Sam2 {
+            return Err(MlBackendError::Unsupported(format!(
+                "生成器 {} は SAM 2.1 デコードに対応していません",
+                generator.as_str()
+            )));
+        }
+        match self.fault {
+            FaultMode::Empty => return Ok(None),
+            FaultMode::Sleep => {
+                std::thread::sleep(Duration::from_secs(15));
+                return Ok(None);
+            }
+            FaultMode::Crash => std::process::abort(),
+            FaultMode::AllocBomb => {
+                let mut huge: Vec<u8> = Vec::new();
+                huge.try_reserve_exact(256 << 20)
+                    .map_err(|e| MlBackendError::Failed(format!("確保失敗: {e}")))?;
+                return Ok(None);
+            }
+            FaultMode::None
+            | FaultMode::Corrupt
+            | FaultMode::WrongStamp
+            | FaultMode::BadBbox
+            | FaultMode::BadPngDims => {}
+        }
+
+        // 3 つの 8.00 MiB 埋め込みファイルの厳密バイト長を検証する
+        for (name, expected) in [
+            (sam2::FEATS_S0_FILE, sam2::FEATS_S0_BYTES),
+            (sam2::FEATS_S1_FILE, sam2::FEATS_S1_BYTES),
+            (sam2::IMAGE_EMB_FILE, sam2::IMAGE_EMB_BYTES),
+        ] {
+            let meta = std::fs::symlink_metadata(emb_dir.join(name)).map_err(|e| {
+                MlBackendError::Invalid(format!("埋め込み {name} がありません: {e}"))
+            })?;
+            if !meta.file_type().is_file() || meta.len() != expected {
+                return Err(MlBackendError::Invalid(format!(
+                    "埋め込み {name} の形式または大きさが不正です"
+                )));
+            }
+        }
+
+        // 256×256 マスクを合成：positive 点の周辺半径 36 px を 255、negative 点の周辺半径 28 px を 0 でくり抜く
+        let ms = sam2::SAM2_MASK_SIZE;
+        let mut pixels = vec![0u8; (ms * ms) as usize];
+        let pos_r2 = 36.0_f64 * 36.0_f64;
+        let neg_r2 = 28.0_f64 * 28.0_f64;
+        let mut non_zero = 0u64;
+        for y in 0..ms {
+            let my = f64::from(y) + 0.5;
+            for x in 0..ms {
+                let mx = f64::from(x) + 0.5;
+                let mut inside = false;
+                for p in points {
+                    let px = (f64::from(p.x) + 0.5) * f64::from(ms) / f64::from(src_width);
+                    let py = (f64::from(p.y) + 0.5) * f64::from(ms) / f64::from(src_height);
+                    let d2 = (mx - px) * (mx - px) + (my - py) * (my - py);
+                    if p.positive && d2 <= pos_r2 {
+                        inside = true;
+                    }
+                }
+                if inside {
+                    for p in points {
+                        if !p.positive {
+                            let px = (f64::from(p.x) + 0.5) * f64::from(ms) / f64::from(src_width);
+                            let py = (f64::from(p.y) + 0.5) * f64::from(ms) / f64::from(src_height);
+                            let d2 = (mx - px) * (mx - px) + (my - py) * (my - py);
+                            if d2 <= neg_r2 {
+                                inside = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if inside {
+                    pixels[(y * ms + x) as usize] = 255;
+                    non_zero += 1;
+                }
+            }
+        }
+        if non_zero == 0 {
+            Ok(None)
+        } else {
+            Ok(Some(RawMask {
+                width: ms,
+                height: ms,
+                pixels,
+            }))
+        }
     }
 }
 

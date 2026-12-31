@@ -4,7 +4,7 @@
 //! 警告ゼロでビルドできる。
 
 use kura_core::ml_worker::{
-    MlBackend, MlBackendError, MlBackendMeta, MlColorSpace, MlGenerator, RawMask, RawPatch,
+    MlBackend, MlBackendError, MlBackendMeta, MlColorSpace, MlGenerator, RawMask, RawPatch, sam2,
 };
 
 #[cfg(target_os = "macos")]
@@ -24,7 +24,7 @@ fn map_backend_err(e: kura_engine::codec::platform::BackendError) -> MlBackendEr
 }
 
 #[cfg(target_os = "macos")]
-fn map_lama_backend_err(e: kura_engine::codec::platform::BackendError) -> MlBackendError {
+fn map_coreml_backend_err(e: kura_engine::codec::platform::BackendError) -> MlBackendError {
     match e {
         kura_engine::codec::platform::BackendError::Mismatch(m) => {
             MlBackendError::ModelUnavailable {
@@ -66,6 +66,7 @@ impl MlBackend for VisionMlBackend {
             let (os_version, dev) = crate::bridge::ml_env_info();
             let compute_device = match generator {
                 MlGenerator::Lama => kura_core::ml_worker::inpaint::LAMA_COMPUTE_DEVICE.to_string(),
+                MlGenerator::Sam2 => sam2::SAM2_COMPUTE_DEVICE.to_string(),
                 _ => dev,
             };
             MlBackendMeta {
@@ -160,7 +161,7 @@ impl MlBackend for VisionMlBackend {
             )
             .map_err(MlBackendError::Invalid)?;
             let rgb_chw = crate::bridge::ml_lama_run(model_dir, &image_chw, &mask_chw)
-                .map_err(map_lama_backend_err)?;
+                .map_err(map_coreml_backend_err)?;
             let rgba_patch = kura_core::ml_worker::inpaint::compose_lama_patch(
                 &rgb_chw, mask_gray8, width, height, bbox,
             )
@@ -182,6 +183,98 @@ impl MlBackend for VisionMlBackend {
             );
             Err(MlBackendError::Unsupported(
                 "この環境では Core ML 修復を利用できません".into(),
+            ))
+        }
+    }
+
+    fn run_sam_encode(
+        &self,
+        generator: MlGenerator,
+        _color_space: MlColorSpace,
+        rgba_straight: &[u8],
+        width: u32,
+        height: u32,
+        model_dir: &std::path::Path,
+        out_emb_dir: &std::path::Path,
+    ) -> Result<(), MlBackendError> {
+        #[cfg(target_os = "macos")]
+        {
+            if generator != MlGenerator::Sam2 {
+                return Err(MlBackendError::Unsupported(format!(
+                    "埋め込みエンコード（{}）は未対応です",
+                    generator.as_str()
+                )));
+            }
+            if !model_dir.join(sam2::SAM2_IMAGE_ENCODER_BUNDLE).is_dir() {
+                return Err(MlBackendError::ModelUnavailable {
+                    corrupt: true,
+                    message:
+                        "SAM2_1TinyImageEncoderFLOAT16.mlmodelc が見つからないか破損しています"
+                            .into(),
+                });
+            }
+            crate::bridge::ml_sam2_encode(model_dir, rgba_straight, width, height, out_emb_dir)
+                .map_err(map_coreml_backend_err)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (
+                generator,
+                rgba_straight,
+                width,
+                height,
+                model_dir,
+                out_emb_dir,
+            );
+            Err(MlBackendError::Unsupported(
+                "この環境では Core ML SAM 2.1 を利用できません".into(),
+            ))
+        }
+    }
+
+    fn run_sam_decode(
+        &self,
+        generator: MlGenerator,
+        src_width: u32,
+        src_height: u32,
+        points: &[sam2::SamPoint],
+        model_dir: &std::path::Path,
+        emb_dir: &std::path::Path,
+    ) -> Result<Option<RawMask>, MlBackendError> {
+        #[cfg(target_os = "macos")]
+        {
+            if generator != MlGenerator::Sam2 {
+                return Err(MlBackendError::Unsupported(format!(
+                    "クリック選択デコード（{}）は未対応です",
+                    generator.as_str()
+                )));
+            }
+            sam2::validate_sam_points(points, src_width, src_height)
+                .map_err(MlBackendError::Invalid)?;
+            if !model_dir.join(sam2::SAM2_PROMPT_ENCODER_BUNDLE).is_dir()
+                || !model_dir.join(sam2::SAM2_MASK_DECODER_BUNDLE).is_dir()
+            {
+                return Err(MlBackendError::ModelUnavailable {
+                    corrupt: true,
+                    message:
+                        "SAM 2.1 の PromptEncoder / MaskDecoder が見つからないか破損しています"
+                            .into(),
+                });
+            }
+            let res =
+                crate::bridge::ml_sam2_decode(model_dir, emb_dir, src_width, src_height, points)
+                    .map_err(map_coreml_backend_err)?;
+            Ok(res.map(|(mw, mh, pixels)| RawMask {
+                width: mw,
+                height: mh,
+                pixels,
+            }))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (generator, src_width, src_height, points, model_dir, emb_dir);
+            Err(MlBackendError::Unsupported(
+                "この環境では Core ML SAM 2.1 を利用できません".into(),
             ))
         }
     }
@@ -214,6 +307,33 @@ mod tests {
             )
             .unwrap_err();
         assert!(matches!(patch_err, MlBackendError::Unsupported(_)));
+        let sam_enc_err = backend
+            .run_sam_encode(
+                MlGenerator::Sam2,
+                MlColorSpace::Srgb,
+                &[0; 16],
+                2,
+                2,
+                std::path::Path::new("/nonexistent"),
+                std::path::Path::new("/nonexistent"),
+            )
+            .unwrap_err();
+        assert!(matches!(sam_enc_err, MlBackendError::Unsupported(_)));
+        let sam_dec_err = backend
+            .run_sam_decode(
+                MlGenerator::Sam2,
+                2,
+                2,
+                &[sam2::SamPoint {
+                    x: 1.0,
+                    y: 1.0,
+                    positive: true,
+                }],
+                std::path::Path::new("/nonexistent"),
+                std::path::Path::new("/nonexistent"),
+            )
+            .unwrap_err();
+        assert!(matches!(sam_dec_err, MlBackendError::Unsupported(_)));
     }
 
     #[cfg(target_os = "macos")]
@@ -372,6 +492,250 @@ mod tests {
         assert!(
             avg_b > avg_r && avg_g > 80,
             "LaMa output looks corrupted or unfilled: avg_rgb=({avg_r},{avg_g},{avg_b})"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sam2_env_meta_and_invalid_inputs() {
+        let backend = VisionMlBackend;
+        let meta = backend.env_meta_for(MlGenerator::Sam2);
+        assert!(meta.os_version.starts_with("macOS "));
+        assert_eq!(meta.compute_device, sam2::SAM2_COMPUTE_DEVICE);
+
+        // モデル不在は ModelUnavailable { corrupt: true }
+        let enc_err = backend
+            .run_sam_encode(
+                MlGenerator::Sam2,
+                MlColorSpace::Srgb,
+                &[128u8; 4 * 4 * 4],
+                4,
+                4,
+                std::path::Path::new("/nonexistent-sam2-dir"),
+                std::path::Path::new("/tmp"),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            enc_err,
+            MlBackendError::ModelUnavailable { corrupt: true, .. }
+        ));
+
+        // 点数 0 は Invalid
+        let dec_zero = backend
+            .run_sam_decode(
+                MlGenerator::Sam2,
+                16,
+                16,
+                &[],
+                std::path::Path::new("/nonexistent-sam2-dir"),
+                std::path::Path::new("/tmp"),
+            )
+            .unwrap_err();
+        assert!(matches!(dec_zero, MlBackendError::Invalid(_)));
+
+        // 点数 15 は Invalid
+        let pts15: Vec<sam2::SamPoint> = (0..15)
+            .map(|i| sam2::SamPoint {
+                x: i as f32,
+                y: 1.0,
+                positive: true,
+            })
+            .collect();
+        let dec_15 = backend
+            .run_sam_decode(
+                MlGenerator::Sam2,
+                16,
+                16,
+                &pts15,
+                std::path::Path::new("/nonexistent-sam2-dir"),
+                std::path::Path::new("/tmp"),
+            )
+            .unwrap_err();
+        assert!(matches!(dec_15, MlBackendError::Invalid(_)));
+    }
+
+    /// 実機 Core ML SAM 2.1 tiny 2 段階スモークテスト（ImageEncoder `.cpuAndNeuralEngine` → 8.00 MiB →
+    /// PromptEncoder + MaskDecoder `.cpuOnly`、positive + negative 点プロンプト）。
+    /// `KURA_TEST_SAM2_MODEL_DIR` に 3 つの `.mlmodelc` を含むディレクトリを指定して `--ignored` 実行する。
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn sam2_real_model_two_stage_smoke_ane_and_cpu() {
+        let dir_str = std::env::var("KURA_TEST_SAM2_MODEL_DIR").expect(
+            "KURA_TEST_SAM2_MODEL_DIR must point to directory containing SAM2_1Tiny*.mlmodelc",
+        );
+        let model_dir = std::path::Path::new(&dir_str);
+        for bundle in [
+            sam2::SAM2_IMAGE_ENCODER_BUNDLE,
+            sam2::SAM2_PROMPT_ENCODER_BUNDLE,
+            sam2::SAM2_MASK_DECODER_BUNDLE,
+        ] {
+            assert!(
+                model_dir.join(bundle).is_dir(),
+                "missing {bundle} in {dir_str}"
+            );
+        }
+
+        let backend = VisionMlBackend;
+        let meta = backend.env_meta_for(MlGenerator::Sam2);
+        assert_eq!(meta.compute_device, sam2::SAM2_COMPUTE_DEVICE);
+
+        // 640×480 の暗いスレート背景に、左右 2 つの明るい矩形（左=オレンジ, 右=青緑）を描いた合成画像
+        let (w, h) = (640u32, 480u32);
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let off = ((y * w + x) * 4) as usize;
+                let in_left = (100..260).contains(&x) && (140..340).contains(&y);
+                let in_right = (380..540).contains(&x) && (140..340).contains(&y);
+                let (r, g, b) = if in_left {
+                    (240, 140, 50)
+                } else if in_right {
+                    (60, 210, 190)
+                } else {
+                    (24, 30, 42)
+                };
+                rgba[off] = r;
+                rgba[off + 1] = g;
+                rgba[off + 2] = b;
+                rgba[off + 3] = 255;
+            }
+        }
+
+        let emb_tmp = tempfile::tempdir().unwrap();
+        let t_enc = std::time::Instant::now();
+        backend
+            .run_sam_encode(
+                MlGenerator::Sam2,
+                MlColorSpace::Srgb,
+                &rgba,
+                w,
+                h,
+                model_dir,
+                emb_tmp.path(),
+            )
+            .unwrap();
+        let enc_elapsed = t_enc.elapsed();
+
+        // 3 つの .f16 ファイルが厳密 8.00 MiB で書かれていること
+        assert_eq!(
+            std::fs::metadata(emb_tmp.path().join(sam2::FEATS_S0_FILE))
+                .unwrap()
+                .len(),
+            sam2::FEATS_S0_BYTES
+        );
+        assert_eq!(
+            std::fs::metadata(emb_tmp.path().join(sam2::FEATS_S1_FILE))
+                .unwrap()
+                .len(),
+            sam2::FEATS_S1_BYTES
+        );
+        assert_eq!(
+            std::fs::metadata(emb_tmp.path().join(sam2::IMAGE_EMB_FILE))
+                .unwrap()
+                .len(),
+            sam2::IMAGE_EMB_BYTES
+        );
+
+        // Stage 2 (1 click): 左オレンジ矩形の中心 (180, 240) を positive クリック
+        let t_dec1 = std::time::Instant::now();
+        let mask1 = backend
+            .run_sam_decode(
+                MlGenerator::Sam2,
+                w,
+                h,
+                &[sam2::SamPoint {
+                    x: 180.0,
+                    y: 240.0,
+                    positive: true,
+                }],
+                model_dir,
+                emb_tmp.path(),
+            )
+            .unwrap()
+            .expect("1-click positive mask expected");
+        let dec1_elapsed = t_dec1.elapsed();
+        assert_eq!((mask1.width, mask1.height), (256, 256));
+        assert_eq!(mask1.pixels.len(), 256 * 256);
+
+        let sample_at = |m: &RawMask, img_x: u32, img_y: u32| -> u8 {
+            let mx = (img_x * m.width / w).min(m.width - 1);
+            let my = (img_y * m.height / h).min(m.height - 1);
+            m.pixels[(my * m.width + mx) as usize]
+        };
+        let left_v = sample_at(&mask1, 180, 240);
+        let right_v = sample_at(&mask1, 460, 240);
+        let bg_v = sample_at(&mask1, 20, 20);
+        assert!(
+            left_v >= 200 && right_v <= 50 && bg_v <= 50,
+            "1-click SAM2 mask mismatch: left={left_v}, right={right_v}, bg={bg_v}"
+        );
+
+        // Stage 2 (2 clicks: positive 左 + positive 右、さらに negative で右を除外)
+        let t_dec2 = std::time::Instant::now();
+        let mask_both = backend
+            .run_sam_decode(
+                MlGenerator::Sam2,
+                w,
+                h,
+                &[
+                    sam2::SamPoint {
+                        x: 180.0,
+                        y: 240.0,
+                        positive: true,
+                    },
+                    sam2::SamPoint {
+                        x: 460.0,
+                        y: 240.0,
+                        positive: true,
+                    },
+                ],
+                model_dir,
+                emb_tmp.path(),
+            )
+            .unwrap()
+            .expect("2-click positive mask expected");
+        let dec2_elapsed = t_dec2.elapsed();
+        let mask_refined = backend
+            .run_sam_decode(
+                MlGenerator::Sam2,
+                w,
+                h,
+                &[
+                    sam2::SamPoint {
+                        x: 180.0,
+                        y: 240.0,
+                        positive: true,
+                    },
+                    sam2::SamPoint {
+                        x: 460.0,
+                        y: 240.0,
+                        positive: false,
+                    },
+                ],
+                model_dir,
+                emb_tmp.path(),
+            )
+            .unwrap()
+            .expect("positive+negative mask expected");
+        let both_left = sample_at(&mask_both, 180, 240);
+        let both_right = sample_at(&mask_both, 460, 240);
+        let ref_left = sample_at(&mask_refined, 180, 240);
+        let ref_right = sample_at(&mask_refined, 460, 240);
+        let ref_bg = sample_at(&mask_refined, 20, 20);
+        eprintln!(
+            "SAM 2.1 tiny smoke ok: enc={enc_elapsed:?}, dec1={dec1_elapsed:?}, dec2={dec2_elapsed:?}, \
+             1click=(L:{left_v},R:{right_v},BG:{bg_v}), both=(L:{both_left},R:{both_right}), \
+             pos+neg=(L:{ref_left},R:{ref_right},BG:{ref_bg}), device={}",
+            meta.compute_device
+        );
+        assert!(
+            both_left >= 180 && both_right >= 180,
+            "2-positive mask should cover both rects: left={both_left}, right={both_right}"
+        );
+        assert!(
+            ref_left >= 200 && ref_right <= 50 && ref_bg <= 50,
+            "pos+neg mask mismatch: left={ref_left}, right={ref_right}, bg={ref_bg}"
         );
     }
 

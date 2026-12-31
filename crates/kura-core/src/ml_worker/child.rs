@@ -19,13 +19,17 @@ use kura_engine::value::{Image, ImageMeta, PixelFormat, Raster, Value};
 
 use super::inpaint::{LAMA_BUNDLE_NAME, validate_patch_bbox};
 use super::resize::resize_gray8_bilinear;
+use super::sam2::{
+    SAM2_IMAGE_ENCODER_BUNDLE, SAM2_MASK_DECODER_BUNDLE, SAM2_PROMPT_ENCODER_BUNDLE,
+    decode_wire_params,
+};
 use super::wire::{
     self, MAX_DIM, MAX_PIXELS, MlOutputKind, ReplyHead, ReplyStatus, RequestError, RequestHead,
     WireErrorCode,
 };
 use super::{
     MEMORY_LIMIT, MlBackend, MlBackendError, MlGenerator, alloc_limit_bytes,
-    alloc_limit_bytes_patch,
+    alloc_limit_bytes_patch, alloc_limit_bytes_sam_decode, alloc_limit_bytes_sam_encode,
 };
 use crate::codec_ext::svg_worker::AllocMeter;
 
@@ -174,7 +178,9 @@ fn execute(
     }
     match (req.output_kind, generator) {
         (MlOutputKind::MaskGray8, MlGenerator::Foreground | MlGenerator::Person)
-        | (MlOutputKind::PatchRgba8, MlGenerator::Lama) => {}
+        | (MlOutputKind::PatchRgba8, MlGenerator::Lama)
+        | (MlOutputKind::Embedding, MlGenerator::Sam2)
+        | (MlOutputKind::MaskGray8, MlGenerator::Sam2) => {}
         _ => {
             return Err(ChildErr::from((
                 WireErrorCode::Unsupported,
@@ -211,6 +217,23 @@ fn execute(
             "入力画素バッファの大きさが扱えません".into(),
         ))
     })?;
+
+    if generator == MlGenerator::Sam2 {
+        return match req.output_kind {
+            MlOutputKind::Embedding => execute_sam_encode(
+                backend,
+                req,
+                expected_input_bytes,
+                expected_input_len,
+                meter,
+            ),
+            MlOutputKind::MaskGray8 => execute_sam_decode(backend, req, pixels, meter),
+            MlOutputKind::PatchRgba8 => Err(ChildErr::from((
+                WireErrorCode::Unsupported,
+                "SAM 2.1 は PatchRgba8 出力に対応していません".into(),
+            ))),
+        };
+    }
 
     let input_path = Path::new(&req.input_path);
     let output_path = Path::new(&req.output_path);
@@ -458,6 +481,223 @@ fn execute_patch(
         height: bh,
         non_zero_pixels,
         bbox: Some(bbox),
+    })
+}
+
+fn execute_sam_encode(
+    backend: &dyn MlBackend,
+    req: &RequestHead,
+    expected_input_bytes: u64,
+    expected_input_len: usize,
+    meter: Option<&AllocMeter>,
+) -> Result<ExecOutcome, ChildErr> {
+    if !req.output_path.is_empty() {
+        return Err(ChildErr::from((
+            WireErrorCode::Invalid,
+            "SAM 2.1 エンコード要求では outputPath を空にする必要があります".into(),
+        )));
+    }
+    let input_path = Path::new(&req.input_path);
+    if !input_path.is_absolute() {
+        return Err(ChildErr::from((
+            WireErrorCode::Invalid,
+            "入力パスは絶対パスである必要があります".into(),
+        )));
+    }
+    let model_dir_str = req.model_dir.as_deref().ok_or_else(|| ChildErr {
+        code: WireErrorCode::ModelUnavailable,
+        model_corrupt: Some(false),
+        message: "SAM 2.1 エンコード要求にモデルディレクトリ（modelDir）がありません".into(),
+    })?;
+    let emb_dir_str = req.embedding_dir.as_deref().ok_or_else(|| {
+        ChildErr::from((
+            WireErrorCode::Invalid,
+            "SAM 2.1 エンコード要求に埋め込み出力ディレクトリ（embeddingDir）がありません".into(),
+        ))
+    })?;
+    let model_dir = Path::new(model_dir_str);
+    validate_optional_dir(model_dir, "モデルディレクトリ").map_err(|(_, msg)| ChildErr {
+        code: WireErrorCode::ModelUnavailable,
+        model_corrupt: Some(true),
+        message: msg,
+    })?;
+    validate_optional_dir(
+        &model_dir.join(SAM2_IMAGE_ENCODER_BUNDLE),
+        SAM2_IMAGE_ENCODER_BUNDLE,
+    )
+    .map_err(|(_, msg)| ChildErr {
+        code: WireErrorCode::ModelUnavailable,
+        model_corrupt: Some(true),
+        message: msg,
+    })?;
+    let emb_dir = Path::new(emb_dir_str);
+    validate_optional_dir(emb_dir, "埋め込み出力ディレクトリ")?;
+    validate_input_path(input_path, expected_input_bytes)?;
+
+    if let Some(m) = meter {
+        m.set_limit(
+            m.used()
+                .saturating_add(alloc_limit_bytes_sam_encode(req.width, req.height)),
+        );
+    }
+
+    let input_buf = read_exact_regular_file(
+        input_path,
+        expected_input_bytes,
+        expected_input_len,
+        "入力ファイル",
+    )?;
+
+    let res = backend
+        .run_sam_encode(
+            MlGenerator::Sam2,
+            req.color_space,
+            &input_buf,
+            req.width,
+            req.height,
+            model_dir,
+            emb_dir,
+        )
+        .map_err(map_backend_error);
+    drop(input_buf);
+    res?;
+
+    Ok(ExecOutcome::Generated {
+        width: req.width,
+        height: req.height,
+        non_zero_pixels: 0,
+        bbox: None,
+    })
+}
+
+fn execute_sam_decode(
+    backend: &dyn MlBackend,
+    req: &RequestHead,
+    pixels: u64,
+    meter: Option<&AllocMeter>,
+) -> Result<ExecOutcome, ChildErr> {
+    if !req.input_path.is_empty() {
+        return Err(ChildErr::from((
+            WireErrorCode::Invalid,
+            "SAM 2.1 デコード要求では inputPath を空にする必要があります".into(),
+        )));
+    }
+    let output_path = Path::new(&req.output_path);
+    if !output_path.is_absolute() {
+        return Err(ChildErr::from((
+            WireErrorCode::Invalid,
+            "出力パスは絶対パスである必要があります".into(),
+        )));
+    }
+    let points = decode_wire_params(&req.params, req.width, req.height)
+        .map_err(|e| ChildErr::from((WireErrorCode::Invalid, e)))?;
+    let model_dir_str = req.model_dir.as_deref().ok_or_else(|| ChildErr {
+        code: WireErrorCode::ModelUnavailable,
+        model_corrupt: Some(false),
+        message: "SAM 2.1 デコード要求にモデルディレクトリ（modelDir）がありません".into(),
+    })?;
+    let emb_dir_str = req.embedding_dir.as_deref().ok_or_else(|| {
+        ChildErr::from((
+            WireErrorCode::Invalid,
+            "SAM 2.1 デコード要求に埋め込みディレクトリ（embeddingDir）がありません".into(),
+        ))
+    })?;
+    let model_dir = Path::new(model_dir_str);
+    validate_optional_dir(model_dir, "モデルディレクトリ").map_err(|(_, msg)| ChildErr {
+        code: WireErrorCode::ModelUnavailable,
+        model_corrupt: Some(true),
+        message: msg,
+    })?;
+    validate_optional_dir(
+        &model_dir.join(SAM2_PROMPT_ENCODER_BUNDLE),
+        SAM2_PROMPT_ENCODER_BUNDLE,
+    )
+    .map_err(|(_, msg)| ChildErr {
+        code: WireErrorCode::ModelUnavailable,
+        model_corrupt: Some(true),
+        message: msg,
+    })?;
+    validate_optional_dir(
+        &model_dir.join(SAM2_MASK_DECODER_BUNDLE),
+        SAM2_MASK_DECODER_BUNDLE,
+    )
+    .map_err(|(_, msg)| ChildErr {
+        code: WireErrorCode::ModelUnavailable,
+        model_corrupt: Some(true),
+        message: msg,
+    })?;
+    let emb_dir = Path::new(emb_dir_str);
+    validate_optional_dir(emb_dir, "埋め込みディレクトリ")?;
+    validate_output_parent(output_path)?;
+
+    if let Some(m) = meter {
+        m.set_limit(
+            m.used()
+                .saturating_add(alloc_limit_bytes_sam_decode(req.width, req.height)),
+        );
+    }
+
+    let raw_opt = backend
+        .run_sam_decode(
+            MlGenerator::Sam2,
+            req.width,
+            req.height,
+            &points,
+            model_dir,
+            emb_dir,
+        )
+        .map_err(map_backend_error)?;
+    let Some(super::RawMask {
+        width: raw_w,
+        height: raw_h,
+        pixels: raw_pixels,
+    }) = raw_opt
+    else {
+        return Ok(ExecOutcome::Empty);
+    };
+
+    let mask_pixels = if raw_w == req.width && raw_h == req.height {
+        let expected_mask = usize::try_from(pixels).map_err(|_| {
+            ChildErr::from((
+                WireErrorCode::Limit,
+                "出力マスクの大きさが扱えません".into(),
+            ))
+        })?;
+        if raw_pixels.len() != expected_mask {
+            return Err(ChildErr::from((
+                WireErrorCode::Failed,
+                format!(
+                    "推論出力マスクのバイト長が寸法と一致しません（期待 {expected_mask}、実測 {}）",
+                    raw_pixels.len()
+                ),
+            )));
+        }
+        raw_pixels
+    } else {
+        let resized = resize_gray8_bilinear(&raw_pixels, raw_w, raw_h, req.width, req.height)
+            .map_err(|e| ChildErr::from((WireErrorCode::Failed, e)))?;
+        drop(raw_pixels);
+        resized
+    };
+
+    let non_zero_pixels = mask_pixels.iter().filter(|&&b| b != 0).count() as u64;
+    if non_zero_pixels == 0 {
+        return Ok(ExecOutcome::Empty);
+    }
+
+    encode_and_write_png(
+        output_path,
+        req.width,
+        req.height,
+        PixelFormat::Gray8,
+        mask_pixels,
+        "マスク",
+    )?;
+    Ok(ExecOutcome::Generated {
+        width: req.width,
+        height: req.height,
+        non_zero_pixels,
+        bbox: None,
     })
 }
 

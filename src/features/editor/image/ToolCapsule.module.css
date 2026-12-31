@@ -764,3 +764,20 @@
 .refineTransformRow > button {
   flex: 1;
 }
+
+/* M32b-3：AI クリック選択の点数表示 */
+
+.samCount {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--stroke-2);
+  border-radius: var(--radius-pill);
+  background: var(--fill-1);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}

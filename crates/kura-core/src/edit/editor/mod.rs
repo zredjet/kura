@@ -99,7 +99,7 @@ pub use layers::{
 pub use ml::{
     MlRemoveBgTarget, MlSelectOutcome, MlStepOutcome, cancel_ml, cancel_ml_op, ml_inpaint,
     ml_inpaint_with_op, ml_regenerate_mask, ml_regenerate_patch, ml_regenerate_patch_with_op,
-    ml_remove_background, ml_select,
+    ml_remove_background, ml_sam_select, ml_sam_select_with_op, ml_select,
 };
 pub use open::{open, open_recipe};
 pub use save_ops::{cancel_export_psd, discard_draft, export_psd, save};
@@ -875,6 +875,7 @@ impl Editor {
         {
             tracing::warn!(%err, "セッション終了時の未参照 ML 固定素材を回収できませんでした");
         }
+        crate::ml_worker::sam2::clear_embedding_cache(&self.library.layout().staging_dir());
         tracing::debug!(
             session = self.id,
             item_id = self.item_id,

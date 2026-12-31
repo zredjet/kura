@@ -234,6 +234,8 @@ export const commands = {
 	editCancelExportPsd: (session: string) => typedError<boolean, AppError>(__TAURI_INVOKE("edit_cancel_export_psd", { session })),
 	/**  静止 1 コマ画像エディタで被写体または人物を検出し、画面選択範囲へ合成する（M26 段 3）。 */
 	editMlSelect: (session: string, generator: EditMlGeneratorDto, combine: EditSelectionCombineDto, viewport: EditImageViewportDto) => typedError<EditMlSelectOutcomeDto, AppError>(__TAURI_INVOKE("edit_ml_select", { session, generator, combine, viewport })),
+	/**  静止 1 コマ画像エディタで Core ML SAM 2.1 tiny によるクリック選択を実行し、画面選択範囲へ合成する（M32b-3）。 */
+	editMlSamSelect: (session: string, points: EditSamPointDto[], combine: EditSelectionCombineDto, viewport: EditImageViewportDto, opId: number | null) => typedError<EditMlSelectOutcomeDto, AppError>(__TAURI_INVOKE("edit_ml_sam_select", { session, points, combine, viewport, opId })),
 	/**  背景または対応レイヤーへ `vision.foreground/1` による非破壊マスクを 1 手で適用する（M26 段 3）。 */
 	editMlRemoveBackground: (session: string, target: EditMlRemoveBgTargetDto, viewport: EditImageViewportDto) => typedError<EditMlStepOutcomeDto_Serialize, AppError>(__TAURI_INVOKE("edit_ml_remove_background", { session, target, viewport })),
 	/**  単一 ML 根を持つレイヤーマスクを同じ生成器で現入力から再推論し、根の固定素材スロットだけを 1 手差し替える（M26 段 3）。 */
@@ -2689,6 +2691,16 @@ export type EditRotateCanvasDto =
 "keep" | 
 /**  補正後の外接矩形に合わせてキャンバスを広げる。 */
 "expand";
+
+/**  SAM 2.1 クリック選択の入力点 1 件（キャンバス座標系・正例／負例。M32b-3）。 */
+export type EditSamPointDto = {
+	/**  キャンバス X 座標（px、`0..=width`）。 */
+	x: number | null,
+	/**  キャンバス Y 座標（px、`0..=height`）。 */
+	y: number | null,
+	/**  正例（追加点）なら真、負例（除外点）なら偽。 */
+	positive: boolean,
+};
 
 /**  スポイトで拾った 1 画素。 */
 export type EditSampleDto = {

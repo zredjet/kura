@@ -121,3 +121,17 @@ Vision／Core ML のテンソル確保は Rust の `ReturningAllocator` の外�
   - `coreml.lama/1` は `SUPPORTED_ML_GENERATORS` 外のため、`recipes.rs` および `SaveRecipeSheet` は固定パッチレイヤーとしてバッチ対象から除外・拒否する。
 - **モデル未導入・破損時の構造化エラー**：`ModelError::NotInstalled`／`Corrupt` は `MlWorkerError::ModelUnavailable` → `ProblemCode::ModelUnavailable` → `AppErrorCode::ModelUnavailable` として返り、フロントはトースト内の `［AIモデル設定を開く］` から設定画面 `models` タブへ直接誘導する。
 - **推論リース保護**：`ProcessMlMaskProvider::generate_patch` は子プロセス起動前に `MlModelManager::acquire_inference_lease(MlModelId::Lama)` を取得し、完了まで保持することで推論中の `delete()` を `Busy` 拒否する。
+
+### 26.10 クリック選択（`coreml.sam2/1`・M32b-3・ADR-290）
+
+- **二段階ステートレス設計＋`staging/sam2-emb/` 8.00 MiB キャッシュ（常駐デーモン不要）**：
+  - Stage 1（`OutputKind::Embedding`）：`kura-mac` の `MlSam2.swift`（`KURA_FFI_ABI = 6`・30 関数）が `SAM2_1TinyImageEncoderFLOAT16.mlmodelc` を **`MLComputeUnits.cpuAndNeuralEngine` 固定**でロードし、入力ストレート RGBA8 を決定的双線形リサイズで `1024×1024` BGRA（`A=255`）`CVPixelBuffer` へ詰めて推論する。出力 3 テンソル（`feats_s0` `[1, 32, 256, 256]` = `4,194,304 B`、`feats_s1` `[1, 64, 128, 128]` = `2,097,152 B`、`image_embedding` `[1, 256, 64, 64]` = `2,097,152 B`、計 `8.00 MiB`）の全 Float16 要素を `withUnsafeBytes`＋非重複正ストライド検証＋`loadUnaligned`＋`isFinite` で検査し、`O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW`（`0600`）で一時ディレクトリへ書き出す。親は 3 ファイルの厳密サイズ・全要素 `isFinite`・BLAKE3 を検証して `meta.json` とともに `staging/sam2-emb/<key>/` へ原子的リネーム配置し、最大 4 エントリ（`SAM2_CACHE_MAX_ENTRIES = 4`）で LRU 追出しする（`Editor::shutdown` 時にも掃除）。
+  - Stage 2（`OutputKind::MaskGray8`・**`input.raw` 書出ゼロ**）：`SAM2_1TinyPromptEncoderFLOAT16.mlmodelc` と `SAM2_1TinyMaskDecoderFLOAT16.mlmodelc` を **`MLComputeUnits.cpuOnly` 固定**でロードする（`.all` は毎回 ~1,065 ms のリロード遅延が生じるため禁止）。キャッシュ済み 3 `.f16` ファイルを `O_NOFOLLOW`＋厳密サイズ＋`isFinite` 検証つきで `MLMultiArray` へ読み込み、`PromptEncoder` の複数形出力 `dense_embeddings`／`sparse_embeddings` を `MaskDecoder` の単数形入力 **`dense_embedding`／`sparse_embedding`** へ対応付けて推論する。`scores` `[1, 3]` の `argmax` で最良マスクを選び、`low_res_masks` `[1, 3, 256, 256]` へオーバーフロー安全 `sigmoid` を掛けて `Gray8`（`256×256`）を生成し、子プロセス内で決定的双線形リサイズ `resize_gray8_bilinear` により実寸 `(W, H)` `Gray8` PNG（上限 `128 MiB`）へ書き出す。2 打目以降は画像再描画・`input.raw` 書出・ImageEncoder 実行をすべて省略できる。
+- **点数上限（最大 14 点）と座標正規化**：
+  - `MaskDecoder.sparse_embedding` の列挙形状が `[1, 2..15, 256]` かつ `PromptEncoder` が末尾パディング 1 トークンを加えて `N + 1` トークンを出力するため、入力点は厳密に **`1 <= N <= 14`**（`SAM2_MAX_POINTS = 14`）とする。
+  - 各点は有限座標・`0 <= x <= W`・`0 <= y <= H` を検証して `0.1 px` 単位へ量子化し、`((x + 0.5) * 1024 / W).clamp(0, 1024)` でモデル座標へ写像する。
+- **正規 `params_json`・キャッシュ階層・鮮度検知・レシピ除外**：
+  - キー昇順固定：`{"modelSha256":"<manifest-64hex>","points":[[x10,y10,1],...],"preprocessVersion":1}`。
+  - Phase 1 で `edit_ml_assets`（`MlAssetFormat::Gray8`）キャッシュを最優先照合（ヒット時はアービタ・ワーカー呼出ゼロ）、ミス時は `MlArbiter(Interactive) → MemoryBudget` の厳密ロック順で Stage 1（キャッシュミス時のみ）→ Stage 2 を実行し、適用は既存 `SelectionExpr::FixedMask { hash }`（1 手 Undo・`Replace`/`Add`/`Subtract`/`Intersect` 対応）へ接続する。
+  - `edit_ml_sam_select(session, points, combine, viewport, op_id)` は `op_id` キャンセル相関・`Dim::AtMost` 解決・`is_provisional()` 拒否・レシピ見本モード拒否・`ModelUnavailable` 誘導（設定 `models` タブ）をすべて備える。
+  - クリック座標は画像固有のため `coreml.sam2/1` は `SUPPORTED_ML_GENERATORS` 外とし、`recipes.rs` および `SaveRecipeSheet`（通常・見本モード両方）でバッチ対象から除外・拒否する。レイヤーマスク化した場合は由来チップ「AI クリック選択」を表示し、`ml_regenerate_mask` は保存済み `params_json` の点列が現在キャンバス範囲内なら再推論・範囲外や欠損時は明快な日本語エラーを返す。

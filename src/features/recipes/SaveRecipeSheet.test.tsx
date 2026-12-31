@@ -638,4 +638,129 @@ describe('SaveRecipeSheet（M32a ML・無音自動トリム）', () => {
     resolveCreate(303);
     await waitFor(() => expect(saveBtn).toBeEnabled());
   });
+
+  it('SAM 2.1 クリック選択マスク（coreml.sam2/1）は通常モード・見本モードの両方で既定除外する', () => {
+    const refine: EditNodeDto = {
+      id: 1,
+      op: 'mask.refine',
+      v: 1,
+      enabled: true,
+      inputs: [{ from: 'input', id: 1 }],
+      params: { morph: 0, feather: 0, invert: false },
+      log: null,
+    } as unknown as EditNodeDto;
+    const adj: EditNodeDto = {
+      id: 2,
+      op: 'adjust.exposure',
+      v: 1,
+      enabled: true,
+      inputs: [{ from: 'input', id: 0 }],
+      params: { ev: 1.0 },
+      log: null,
+    } as unknown as EditNodeDto;
+    const blend: EditNodeDto = {
+      id: 3,
+      op: 'layer.blend',
+      v: 2,
+      enabled: true,
+      inputs: [
+        { from: 'input', id: 0 },
+        { from: 'node', id: 2 },
+        { from: 'node', id: 1 },
+      ],
+      params: { mode: 'normal', composite: 'over', opacity: 1, offset: { x: 0, y: 0 } },
+      log: null,
+    } as unknown as EditNodeDto;
+
+    const samView = {
+      rev: 1,
+      level: 0,
+      fullWidth: 64,
+      fullHeight: 64,
+      frames: [],
+      format: 'rgba8',
+      colorSpace: 'srgb',
+      unmanagedColorProfile: null,
+      fallback: null,
+      nodes: [],
+      layers: {
+        layers: [
+          {
+            id: 3,
+            name: '露光量',
+            kind: 'adjustment',
+            visible: true,
+            opacity: 1,
+            mode: 'normal',
+            composite: 'over',
+            offset: { x: 0, y: 0 },
+            locked: false,
+            effectivelyLocked: false,
+            parentId: null,
+            depth: 0,
+            hasMask: true,
+            maskRef: { node: 3, port: 2 },
+            mlMaskGenerator: 'coreml.sam2/1',
+            fixedInput: null,
+            effectsCount: 0,
+            text: null,
+            shape: null,
+            adjustOp: 'adjust.exposure',
+            blendClipped: false,
+            hasSelection: false,
+            isolated: false,
+            expanded: true,
+            childCount: 0,
+          },
+        ],
+        canvas: { width: 64, height: 64 },
+      },
+    } as unknown as NonNullable<ReturnType<typeof useImageStore.getState>['view']>;
+
+    // 通常モード（recipe === null）
+    useEditorStore.setState({
+      phase: 'open',
+      session: 'sess-sam-normal',
+      kind: 'image',
+      source: { kind: 'image', width: 64, height: 64, frames: null, format: 'rgba8', audio: null },
+      doc: {
+        order: [1, 2, 3],
+        nodes: { 1: refine, 2: adj, 3: blend },
+        outputs: [
+          {
+            id: 0,
+            from: { from: 'node', id: 3 },
+            format: { type: 'keep' },
+            expand: { type: 'one' },
+          },
+        ],
+      },
+      recipe: null,
+      pendingSteps: false,
+      layersUnfolded: false,
+    });
+    useImageStore.setState({ view: samView });
+
+    const { unmount } = render(<SaveRecipeSheet closeAfter={null} />);
+    expect(screen.queryByText(ja.saveRecipe.mlIncludedBadge)).toBeNull();
+    expect(screen.getAllByRole('checkbox')[0]).not.toBeChecked();
+    unmount();
+
+    // 見本モード（recipe !== null）でも既定除外
+    useEditorStore.setState({
+      recipe: {
+        id: 11,
+        name: '見本',
+        description: '',
+        bindings: [],
+        withFormat: false,
+        preSteps: [],
+        savedFormat: null,
+        savedHead: 1,
+      },
+    });
+    render(<SaveRecipeSheet closeAfter={null} />);
+    expect(screen.queryByText(ja.saveRecipe.mlIncludedBadge)).toBeNull();
+    expect(screen.getAllByRole('checkbox')[0]).not.toBeChecked();
+  });
 });

@@ -78,4 +78,9 @@ private func checkFfiSignatures() {
     mlLamaCopy.check(kuraMlLamaCopy)
     let mlLamaClose = HeaderSignature(kura_ml_lama_close)
     mlLamaClose.check(kuraMlLamaClose)
+
+    let mlSam2Encode = HeaderSignature(kura_ml_sam2_encode)
+    mlSam2Encode.check(kuraMlSam2Encode)
+    let mlSam2Decode = HeaderSignature(kura_ml_sam2_decode)
+    mlSam2Decode.check(kuraMlSam2Decode)
 }

@@ -8,12 +8,14 @@ import {
   type EditLayerTreeDto,
   type EditMlGeneratorDto,
   type EditMlRemoveBgTargetDto,
+  type EditSamPointDto,
   type EditSelectionCombineDto,
   type EditSelectionDto,
   mlInpaintEdit,
   mlRegenerateMaskEdit,
   mlRegeneratePatchEdit,
   mlRemoveBackgroundEdit,
+  mlSamSelectEdit,
   mlSelectEdit,
 } from '../../../../ipc/edit';
 import { isIpcError } from '../../../../ipc/result';
@@ -27,11 +29,13 @@ import { cancelLayerBlend } from './layers';
 import { imageLifecycle } from './lifecycle';
 import { cancelLiquifyStream } from './perspectiveAndLiquify';
 import { enqueueSerial, type ImageRuntime, live, opened } from './runtime';
-import { cancelSelectionRefine } from './selection';
+import { cancelSelectionRefine, clearSelection } from './selection';
 import {
   isMultiFrameImage,
   type MlBusyKind,
   type RemoveBackgroundDecision,
+  SAM_MAX_POINTS,
+  type SamPoint,
   type StageToastAction,
   t,
   useImageStore,
@@ -110,6 +114,7 @@ export function isBlankRootDocument(
 export function mlMaskOriginLabel(generator: string | null | undefined): string | null {
   if (generator === 'vision.foreground/1') return t.ml.originForeground;
   if (generator === 'vision.person/1') return t.ml.originPerson;
+  if (generator === 'coreml.sam2/1') return t.ml.originSam;
   return null;
 }
 
@@ -405,7 +410,11 @@ export async function runMlRegenerateMask(layerId: number): Promise<boolean> {
         }
         if (res.type === 'empty') {
           const fallback =
-            layer.mlMaskGenerator === 'vision.person/1' ? t.ml.emptyPerson : t.ml.emptySubject;
+            layer.mlMaskGenerator === 'vision.person/1'
+              ? t.ml.emptyPerson
+              : layer.mlMaskGenerator === 'coreml.sam2/1'
+                ? t.ml.emptySam
+                : t.ml.emptySubject;
           showStageToast(res.message || fallback, 'info');
           return false;
         }
@@ -419,11 +428,201 @@ export async function runMlRegenerateMask(layerId: number): Promise<boolean> {
     );
   } catch (error) {
     if (live() === img && img.mlSeq === seq) {
-      showStageToast(t.ml.failed(isIpcError(error) ? error.message : String(error)), 'warn');
+      if (isIpcError(error, 'ModelUnavailable')) {
+        showMlProblemToast(error.code, error.message);
+      } else {
+        showStageToast(t.ml.failed(isIpcError(error) ? error.message : String(error)), 'warn');
+      }
     }
     return false;
   } finally {
     endMl(img, seq);
+  }
+}
+
+type SamSelectRunResult =
+  { ok: true; selection: EditSelectionDto } | { ok: false; hardError: boolean };
+
+async function runMlSamSelectInternal(
+  points: readonly SamPoint[],
+  combineOverride?: EditSelectionCombineDto,
+): Promise<SamSelectRunResult> {
+  const img = opened();
+  const session = img?.ctx.session();
+  if (!img || !session) return { ok: false, hardError: false };
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (s.mlBusy !== null || es.mlBusy) return { ok: false, hardError: false };
+  if (es.recipe !== null) {
+    showStageToast(t.ml.samDisabledRecipeMode, 'info');
+    return { ok: false, hardError: false };
+  }
+  if (isMultiFrameImage(s.view, es.source)) {
+    notify(t.selection.framesUnavailable);
+    return { ok: false, hardError: false };
+  }
+  if (points.length === 0) return { ok: false, hardError: false };
+  if (points.length > SAM_MAX_POINTS) {
+    showStageToast(t.ml.samMaxPointsHint, 'info');
+    return { ok: false, hardError: false };
+  }
+  if (!prepareForMlOperation(img)) return { ok: false, hardError: false };
+  const combine = combineOverride ?? useToolStore.getState().selectionCombine;
+  const wirePoints: EditSamPointDto[] = points.map((p) => ({
+    x: p.x,
+    y: p.y,
+    positive: p.positive,
+  }));
+  const seq = beginMl(img, 'selectSam', session);
+  try {
+    await whenEditorSettled();
+    if (live() !== img || img.mlSeq !== seq || img.mlCanceledSeq === seq) {
+      return { ok: false, hardError: false };
+    }
+    return await enqueueSerial(
+      img,
+      async (): Promise<SamSelectRunResult> => {
+        if (live() !== img || img.mlSeq !== seq || img.mlCanceledSeq === seq) {
+          return { ok: false, hardError: false };
+        }
+        const vp = img.controller.viewport();
+        const res = await mlSamSelectEdit(session, wirePoints, combine, vp, seq);
+        if (live() !== img || img.mlSeq !== seq) return { ok: false, hardError: false };
+        if (res.type === 'applied') {
+          img.lastSelectionScale = vp.scale;
+          useImageStore.setState({ selection: res.selection, colorRangeLive: false });
+          return { ok: true, selection: res.selection };
+        }
+        if (res.type === 'empty') {
+          showStageToast(res.message || t.ml.emptySam, 'info');
+          return { ok: false, hardError: false };
+        }
+        if (res.type === 'canceled' || res.type === 'superseded') {
+          return { ok: false, hardError: false };
+        }
+        showMlProblemToast(res.problem.code, res.problem.message);
+        return { ok: false, hardError: true };
+      },
+      true,
+    );
+  } catch (error) {
+    if (live() === img && img.mlSeq === seq) {
+      if (isIpcError(error, 'ModelUnavailable')) {
+        showMlProblemToast(error.code, error.message);
+      } else {
+        showStageToast(t.ml.samFailed(isIpcError(error) ? error.message : String(error)), 'warn');
+      }
+    }
+    return { ok: false, hardError: true };
+  } finally {
+    endMl(img, seq);
+  }
+}
+
+/** Core ML SAM 2.1 tiny で指定点群から選択範囲を生成する（`edit_ml_sam_select`。M32b-3）。 */
+export async function runMlSamSelect(
+  points: readonly SamPoint[],
+  combineOverride?: EditSelectionCombineDto,
+): Promise<EditSelectionDto | null> {
+  const res = await runMlSamSelectInternal(points, combineOverride);
+  return res.ok ? res.selection : null;
+}
+
+/** SAM 2.1 クリック選択へ正例（+）または負例（−）の 1 点を追加し、即座に推論を実行する（最大 14 点）。 */
+export async function addSamPoint(
+  x: number,
+  y: number,
+  positive: boolean,
+): Promise<EditSelectionDto | null> {
+  const img = opened();
+  const es = useEditorStore.getState();
+  const s = useImageStore.getState();
+  if (!img || es.phase !== 'open') return null;
+  if (s.mlBusy !== null || es.mlBusy) return null;
+  if (es.recipe !== null) {
+    showStageToast(t.ml.samDisabledRecipeMode, 'info');
+    return null;
+  }
+  if (isMultiFrameImage(s.view, es.source)) {
+    notify(t.selection.framesUnavailable);
+    return null;
+  }
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const prevPoints = s.samPoints;
+  if (prevPoints.length >= SAM_MAX_POINTS) {
+    showStageToast(t.ml.samMaxPointsHint, 'info');
+    return null;
+  }
+  const nextPoint: SamPoint = {
+    x: Math.round(x * 10) / 10,
+    y: Math.round(y * 10) / 10,
+    positive,
+  };
+  const nextPoints = [...prevPoints, nextPoint];
+  useImageStore.setState({ samPoints: nextPoints });
+  const res = await runMlSamSelectInternal(nextPoints);
+  if (!res.ok && res.hardError && useImageStore.getState().samPoints === nextPoints) {
+    useImageStore.setState({ samPoints: prevPoints });
+  }
+  return res.ok ? res.selection : null;
+}
+
+/** SAM 2.1 の既存指定点 `index` を削除し、残り点があれば再推論・0 点になれば選択範囲を解除する。 */
+export async function removeSamPoint(index: number): Promise<void> {
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (s.mlBusy !== null || es.mlBusy) return;
+  if (index < 0 || index >= s.samPoints.length) return;
+  const nextPoints = s.samPoints.filter((_, i) => i !== index);
+  useImageStore.setState({ samPoints: nextPoints });
+  if (nextPoints.length > 0) {
+    await runMlSamSelectInternal(nextPoints);
+  } else if (useImageStore.getState().selection?.active) {
+    clearSelection();
+  }
+}
+
+/** SAM 2.1 の最後に追加した指定点を 1 点取り消す（`［1点戻す］`）。 */
+export async function undoSamPoint(): Promise<void> {
+  const pts = useImageStore.getState().samPoints;
+  if (pts.length === 0) return;
+  await removeSamPoint(pts.length - 1);
+}
+
+/** SAM 2.1 の指定点一覧をすべて消去し、選択範囲があれば解除する（`［点をクリア］`）。 */
+export function clearSamPoints(): void {
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (s.mlBusy !== null || es.mlBusy) return;
+  if (s.samPoints.length > 0) {
+    useImageStore.setState({ samPoints: [] });
+  }
+  if (useImageStore.getState().selection?.active) {
+    clearSelection();
+  }
+}
+
+/** SAM 2.1 の選択範囲を確定し、一時ピンを消去して `sam` 道具から抜ける（マーチングアンツ選択はそのまま保持）。 */
+export function confirmSamSelection(): void {
+  const s = useImageStore.getState();
+  const es = useEditorStore.getState();
+  if (s.mlBusy !== null || es.mlBusy) return;
+  if (s.samPoints.length > 0) {
+    useImageStore.setState({ samPoints: [] });
+  }
+  if (useToolStore.getState().tool === 'sam') {
+    imageLifecycle().selectTool('selectRect');
+  }
+}
+
+/** SAM 2.1 の一時指定点と実行中推論を安全に掃除する（ツール切替・セッション閉鎖向け）。 */
+export function resetSamState(): void {
+  const s = useImageStore.getState();
+  if (s.mlBusy?.kind === 'selectSam') {
+    cancelMlOperation();
+  }
+  if (s.samPoints.length > 0) {
+    useImageStore.setState({ samPoints: [] });
   }
 }
 
@@ -571,7 +770,7 @@ export function cancelMlOperation(): boolean {
   }
   if (!busy.canceling) {
     useImageStore.setState({ mlBusy: { ...busy, canceling: true } });
-    if (busy.kind === 'inpaint' || busy.kind === 'regeneratePatch') {
+    if (busy.kind === 'inpaint' || busy.kind === 'regeneratePatch' || busy.kind === 'selectSam') {
       void cancelMlEdit(busy.session, busy.seq).catch(() => undefined);
     } else {
       void cancelMlEdit(busy.session).catch(() => undefined);

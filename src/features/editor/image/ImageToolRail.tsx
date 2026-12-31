@@ -13,6 +13,7 @@ import { createPortal } from 'react-dom';
 import { BlurDropIcon } from '../../../components/icons/BlurDropIcon';
 import { BucketIcon } from '../../../components/icons/BucketIcon';
 import { BurnIcon } from '../../../components/icons/BurnIcon';
+import { ClickSelectIcon } from '../../../components/icons/ClickSelectIcon';
 import { CloneStampIcon } from '../../../components/icons/CloneStampIcon';
 import { ColorRangeIcon } from '../../../components/icons/ColorRangeIcon';
 import { CropIcon } from '../../../components/icons/CropIcon';
@@ -101,6 +102,7 @@ const TOOL_ICONS: Record<EditorTool, ReactNode> = {
   selectColorRange: <ColorRangeIcon size={16} />,
   selectBrush: <SelectBrushIcon size={16} />,
   selectSubject: <SelectSubjectIcon size={16} />,
+  sam: <ClickSelectIcon size={16} />,
   softBrush: <SoftBrushIcon size={16} />,
   pen: <PenIcon size={16} />,
   eraser: <EraserIcon size={16} />,
@@ -195,6 +197,7 @@ function computeGroupPopoverPos(
 export function ImageToolRail() {
   const open = useEditorStore((s) => s.phase === 'open');
   const source = useEditorStore((s) => s.source);
+  const isRecipeMode = useEditorStore((s) => s.recipe !== null);
   const view = useImageStore((s) => s.view);
   const selectedLayerId = useImageStore((s) => s.selectedLayerId);
   const temporary = useImageStore((s) => s.temporary);
@@ -265,13 +268,22 @@ export function ImageToolRail() {
     if (gray && itemTool === 'sponge') {
       return t.brush.graySpongeUnavailable;
     }
+    if (isRecipeMode && itemTool === 'sam') {
+      return t.ml.samDisabledRecipeMode;
+    }
     return null;
   };
 
   const rememberedToolOf = (group: ToolRailGroup): EditorTool => {
     if (group === 'transform') return multiFrame ? 'hand' : toolGroups.transform;
     if (group === 'cropPerspective') return multiFrame ? 'crop' : toolGroups.cropPerspective;
-    if (isSelectionGroup(group)) return selectionGroups[group];
+    if (isSelectionGroup(group)) {
+      const remembered = selectionGroups[group];
+      if (group === 'colorBrush' && isRecipeMode && remembered === 'sam') {
+        return 'selectWand';
+      }
+      return remembered;
+    }
     if (group === 'brush') return indexed ? 'pen' : toolGroups.brush;
     if (group === 'paintFill') return indexed ? 'fill' : toolGroups.paintFill;
     if (group === 'vector') return toolGroups.vector;
@@ -590,6 +602,7 @@ export function ImageToolRail() {
                 {renderPopItem('selectBrush')}
                 <div className={styles.popSep} role="separator" />
                 {renderPopItem('selectSubject')}
+                {renderPopItem('sam')}
               </>
             ) : effectiveOpenGroup === 'vector' ? (
               <>

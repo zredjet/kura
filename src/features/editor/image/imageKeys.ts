@@ -64,6 +64,7 @@ import {
   canUseEraser,
   clearActiveSnapLines,
   clearNodeMaskOverlay,
+  clearSamPoints,
   clearSelection,
   closeFloatingEditor,
   commitPenCreateDraft,
@@ -72,6 +73,7 @@ import {
   confirmCrop,
   confirmFreeTransform,
   confirmPerspective,
+  confirmSamSelection,
   deleteActiveGuideOrSelection,
   deleteSelectedPenAnchor,
   duplicateSelectedLayer,
@@ -347,6 +349,10 @@ function preDown(e: KeyboardEvent): boolean {
         cancelMlOperation();
         return true;
       }
+      if (useToolStore.getState().tool === 'sam' && s.samPoints.length > 0) {
+        clearSamPoints();
+        return true;
+      }
       if (s.selectionDraft) {
         cancelSelectionDraft();
         return true;
@@ -473,6 +479,15 @@ function preDown(e: KeyboardEvent): boolean {
         commitPenCreateDraft();
         return true;
       }
+    }
+    if (
+      useToolStore.getState().tool === 'sam' &&
+      s.samPoints.length > 0 &&
+      e.key === 'Enter' &&
+      !isKeyControl(e.target)
+    ) {
+      confirmSamSelection();
+      return true;
     }
   }
   if (s.mlBusy !== null) return false;

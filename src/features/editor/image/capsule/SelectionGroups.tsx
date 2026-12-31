@@ -36,15 +36,19 @@ import {
   applySelectionFill,
   applySelectionRefine,
   cancelSelectionRefine,
+  clearSamPoints,
   clearSelection,
+  confirmSamSelection,
   invertSelection,
   previewSelectionRefine,
   runMlInpaint,
   runMlSelect,
+  SAM_MAX_POINTS,
   startSelectionMaskTransform,
   startSelectionPixelsTransform,
   toggleMaskOverlay,
   toggleMaskOverlayTone,
+  undoSamPoint,
   useImageStore,
 } from '../imageStore';
 import { BRUSH_MAX, BRUSH_MIN, SELECTION_COMBINE_MODES, useToolStore } from '../toolStore';
@@ -707,6 +711,61 @@ export function SelectSubjectGroup({ disabled }: { disabled: boolean }) {
         }}
       >
         {t.ml.selectPersonBtn}
+      </button>
+    </>
+  );
+}
+
+/** AI クリック選択（SAM 2.1 tiny。M32b-3）の下部カプセル設定：組み合わせ 4 択・点数・案内・1点戻す・点をクリア・確定。 */
+export function SelectSamGroup({ disabled }: { disabled: boolean }) {
+  const samPoints = useImageStore((s) => s.samPoints);
+  const count = samPoints.length;
+  const posCount = samPoints.filter((p) => p.positive).length;
+  const negCount = count - posCount;
+  const atLimit = count >= SAM_MAX_POINTS;
+  return (
+    <>
+      <SelectionCombineGroup />
+      <span className={styles.capDivider} aria-hidden="true" />
+      <span className={styles.samCount} data-sam-count="true">
+        {t.ml.samCount(String(count), String(SAM_MAX_POINTS), String(posCount), String(negCount))}
+      </span>
+      <span className={styles.hint} data-sam-hint="true">
+        {atLimit ? t.ml.samMaxPointsHint : t.ml.samHint}
+      </span>
+      <span className={styles.capDivider} aria-hidden="true" />
+      <button
+        type="button"
+        className={editorStyles.capBtn}
+        data-sam-undo="true"
+        disabled={disabled || count === 0}
+        onClick={() => {
+          void undoSamPoint();
+        }}
+      >
+        {t.ml.samUndoPoint}
+      </button>
+      <button
+        type="button"
+        className={editorStyles.capBtn}
+        data-sam-clear="true"
+        disabled={disabled || count === 0}
+        onClick={() => {
+          clearSamPoints();
+        }}
+      >
+        {t.ml.samClearPoints}
+      </button>
+      <button
+        type="button"
+        className={`${editorStyles.capBtn} ${editorStyles.capBtnPrimary}`}
+        data-sam-confirm="true"
+        disabled={disabled}
+        onClick={() => {
+          confirmSamSelection();
+        }}
+      >
+        {t.ml.samConfirm}
       </button>
     </>
   );

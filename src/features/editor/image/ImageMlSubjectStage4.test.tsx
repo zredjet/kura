@@ -419,10 +419,12 @@ describe('M26 段 4（E93）：左レール 12 枠・フライアウト・⇧W �
 
     const flyout = screen.getByRole('menu', { name: t.selection.groups.colorBrush });
     const items = within(flyout).getAllByRole('menuitemradio');
-    expect(items).toHaveLength(4);
+    expect(items).toHaveLength(5);
     expect(within(flyout).getByRole('separator')).toBeInTheDocument();
     expect(items[3]).toHaveTextContent(t.toolNames.selectSubject);
     expect(items[3]).toHaveTextContent(t.toolKeys.selectSubject);
+    expect(items[4]).toHaveTextContent(t.toolNames.sam);
+    expect(items[4]).toHaveTextContent(t.toolKeys.sam);
 
     fireEvent.click(items[3]!);
     expect(useToolStore.getState().tool).toBe('selectSubject');
@@ -446,13 +448,15 @@ describe('M26 段 4（E93）：左レール 12 枠・フライアウト・⇧W �
     press('W', true, true);
     expect(useToolStore.getState().tool).toBe('selectWand');
 
-    // ⇧W 4 巡回：selectWand -> selectColorRange -> selectBrush -> selectSubject -> selectWand
+    // ⇧W 5 巡回：selectWand -> selectColorRange -> selectBrush -> selectSubject -> sam -> selectWand
     press('W', true);
     expect(useToolStore.getState().tool).toBe('selectColorRange');
     press('W', true);
     expect(useToolStore.getState().tool).toBe('selectBrush');
     press('W', true);
     expect(useToolStore.getState().tool).toBe('selectSubject');
+    press('W', true);
+    expect(useToolStore.getState().tool).toBe('sam');
     press('W', true);
     expect(useToolStore.getState().tool).toBe('selectWand');
 

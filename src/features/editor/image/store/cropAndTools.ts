@@ -226,6 +226,10 @@ export function selectTool(tool: EditorTool): void {
   const multiFrame = isMultiFrameImage(s.view, es.source);
   const targetFmt = targetPixelFormat(s.view, s.selectedLayerId);
   const indexed = targetFmt === 'indexed8';
+  if (tool === 'sam' && es.recipe !== null) {
+    notify(t.ml.samDisabledRecipeMode);
+    return;
+  }
   if (isSelectionTool(tool) && multiFrame) {
     notify(t.selection.framesUnavailable);
     return;
@@ -323,6 +327,9 @@ export function selectTool(tool: EditorTool): void {
   }
   if (s.crop) cancelCrop();
   const prev = useToolStore.getState().tool;
+  if (prev === 'sam' && tool !== 'sam' && useImageStore.getState().samPoints.length > 0) {
+    useImageStore.setState({ samPoints: [] });
+  }
   useToolStore.getState().setTool(tool);
   if (tool === 'text') {
     void ensureLibraryFonts();
@@ -469,12 +476,15 @@ export function activateSelectionToolGroup(group: SelectionToolGroup, cycle: boo
   const tools = useToolStore.getState();
   const remembered = tools.selectionGroups[group];
   const currentGroup = groupOfSelectionTool(tools.tool);
-  const next = cycle
+  let next = cycle
     ? nextToolInGroup(
         group,
         currentGroup === group ? (tools.tool as typeof remembered) : remembered,
       )
     : remembered;
+  if (es.recipe !== null && next === 'sam') {
+    next = cycle ? nextToolInGroup(group, next) : 'selectWand';
+  }
   if (es.phase === 'open') selectTool(next);
   else tools.setTool(next);
 }

@@ -299,6 +299,11 @@ function createImageAdapter(
       useToolStore
         .getState()
         .applyDefaultBrushForImage(opened.pixelArt, opened.source.format ?? null);
+      if (opened.recipe !== null && useToolStore.getState().tool === 'sam') {
+        useToolStore
+          .getState()
+          .setTool(defaultBrushFor(opened.pixelArt, opened.source.format ?? null));
+      }
       if (opened.layersUnfolded) {
         img.rightTabInitialized = true;
       }

@@ -75,6 +75,7 @@ import {
   type EditPsdExportedDto,
   type EditRectDto,
   type EditRotateCanvasDto,
+  type EditSamPointDto,
   type EditSampleDto,
   type EditSaveModeDto,
   type EditSaveStartedDto_Serialize,
@@ -203,6 +204,7 @@ export type {
   EditPsdExportedDto,
   EditRectDto,
   EditRotateCanvasDto,
+  EditSamPointDto,
   EditSampleDto,
   EditSaveModeDto,
   EditSelectionCombineDto,
@@ -360,6 +362,19 @@ export function mlSelectEdit(
   viewport: EditImageViewportDto,
 ): Promise<EditMlSelectOutcomeDto> {
   return unwrap(commands.editMlSelect(session, generator, combine, viewport));
+}
+
+/**
+ * Core ML SAM 2.1 tiny によるクリック選択を実行して画面選択範囲へ合成する（M32b-3。`EditSession` は変更しない）。
+ */
+export function mlSamSelectEdit(
+  session: string,
+  points: EditSamPointDto[],
+  combine: EditSelectionCombineDto,
+  viewport: EditImageViewportDto,
+  opId?: number,
+): Promise<EditMlSelectOutcomeDto> {
+  return unwrap(commands.editMlSamSelect(session, points, combine, viewport, opId ?? null));
 }
 
 /**

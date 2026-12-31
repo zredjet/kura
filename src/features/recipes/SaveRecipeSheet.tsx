@@ -39,6 +39,9 @@ import styles from './Recipes.module.css';
 
 const t = ja.saveRecipe;
 
+/** バッチレシピへそのまま含められる ML マスク生成器（`kura_engine::recipe::SUPPORTED_ML_GENERATORS` と 1:1）。 */
+const BATCH_SUPPORTED_ML_GENERATORS = new Set(['vision.foreground/1', 'vision.person/1']);
+
 /** 欄の選び方を選択の値にする。 */
 function choiceValue(c: BindChoice): string {
   if (c.type === 'setting') return `setting:${c.key}`;
@@ -145,13 +148,23 @@ export function SaveRecipeSheet({
   );
   const fixedLayerIds = useMemo(
     () =>
-      new Set((imageLayers?.layers ?? []).filter((l) => l.fixedInput !== null).map((l) => l.id)),
+      new Set(
+        (imageLayers?.layers ?? [])
+          .filter(
+            (l) =>
+              l.fixedInput !== null ||
+              (l.mlMaskGenerator != null && !BATCH_SUPPORTED_ML_GENERATORS.has(l.mlMaskGenerator)),
+          )
+          .map((l) => l.id),
+      ),
     [imageLayers],
   );
   const mlLayerGenerators = useMemo(() => {
     const map = new Map<number, string>();
     for (const l of imageLayers?.layers ?? []) {
-      if (l.mlMaskGenerator) map.set(l.id, l.mlMaskGenerator);
+      if (l.mlMaskGenerator && BATCH_SUPPORTED_ML_GENERATORS.has(l.mlMaskGenerator)) {
+        map.set(l.id, l.mlMaskGenerator);
+      }
     }
     return map;
   }, [imageLayers]);
@@ -192,6 +205,7 @@ export function SaveRecipeSheet({
     isPresetMode && hasAdjustOrFilter
       ? it.isBackbone &&
         it.enabled &&
+        !isFixedLayer(it.memberIds) &&
         (it.primaryOp.startsWith('adjust.') || it.primaryOp.startsWith('filter.'))
       : (sample && !isFixedLayer(it.memberIds)) ||
         (it.enabled && !EXCLUDED_BY_DEFAULT.includes(it.primaryOp) && !isLayerExcluded(it));
@@ -205,6 +219,7 @@ export function SaveRecipeSheet({
         isPresetMode && hasAdjustOrFilter
           ? it.isBackbone &&
             it.enabled &&
+            !isFixedLayer(it.memberIds) &&
             (it.primaryOp.startsWith('adjust.') || it.primaryOp.startsWith('filter.'))
           : (sample && !isFixedLayer(it.memberIds)) ||
             (it.enabled && !EXCLUDED_BY_DEFAULT.includes(it.primaryOp) && !isLayerExcluded(it));

@@ -44,7 +44,7 @@ pub use input_dto::{
 #[allow(unused_imports)]
 pub use ml_export_dto::{
     EditFormatsDto, EditMlGeneratorDto, EditMlRemoveBgTargetDto, EditMlSelectOutcomeDto,
-    EditMlStepOutcomeDto, EditPsdExportedDto, EditWritableFormatDto,
+    EditMlStepOutcomeDto, EditPsdExportedDto, EditSamPointDto, EditWritableFormatDto,
 };
 pub use output_dto::edit_ops;
 #[allow(unused_imports)]
@@ -517,6 +517,28 @@ pub async fn edit_ml_select(
         let env = EditorEnv::of(&lib)?;
         let vp: ImageViewport = viewport.into();
         Ok(editor::ml_select(&env, &session, generator.into(), combine.into(), &vp)?.into())
+    })
+    .await
+}
+
+/// 静止 1 コマ画像エディタで Core ML SAM 2.1 tiny によるクリック選択を実行し、画面選択範囲へ合成する（M32b-3）。
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_ml_sam_select(
+    state: State<'_, AppState>,
+    session: String,
+    points: Vec<EditSamPointDto>,
+    combine: EditSelectionCombineDto,
+    viewport: EditImageViewportDto,
+    op_id: Option<u64>,
+) -> Result<EditMlSelectOutcomeDto, AppError> {
+    let lib = state.session()?;
+    blocking(move || {
+        let env = EditorEnv::of(&lib)?;
+        let vp: ImageViewport = viewport.into();
+        let pts: Vec<kura_core::ml_worker::sam2::SamPoint> =
+            points.into_iter().map(Into::into).collect();
+        Ok(editor::ml_sam_select_with_op(&env, &session, &pts, combine.into(), &vp, op_id)?.into())
     })
     .await
 }

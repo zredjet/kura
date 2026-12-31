@@ -211,6 +211,34 @@ unsafe extern "C" {
         err_cap: i64,
     ) -> i32;
     fn kura_ml_lama_close(handle: *mut c_void);
+
+    fn kura_ml_sam2_encode(
+        model_dir: *const c_char,
+        rgba_straight: *const u8,
+        len: i64,
+        width: i64,
+        height: i64,
+        row_bytes: i64,
+        out_emb_dir: *const c_char,
+        err: *mut u8,
+        err_cap: i64,
+    ) -> i32;
+    fn kura_ml_sam2_decode(
+        model_dir: *const c_char,
+        emb_dir: *const c_char,
+        src_w: i64,
+        src_h: i64,
+        xs: *const f32,
+        ys: *const f32,
+        labels: *const i32,
+        point_count: i64,
+        out_w: *mut u32,
+        out_h: *mut u32,
+        out_found: *mut i32,
+        status: *mut i32,
+        err: *mut u8,
+        err_cap: i64,
+    ) -> *mut c_void;
 }
 
 /// エラーの文言を受け取る領域の大きさ。
@@ -989,6 +1017,141 @@ pub(crate) fn ml_lama_run(
     Ok(out)
 }
 
+/// Core ML SAM 2.1 tiny ImageEncoder（`.cpuAndNeuralEngine` 厳密固定）でストレート RGBA8 画像を
+/// エンコードし、`out_emb_dir` へ 3 つの `.f16` ファイル（計 8.00 MiB）を書き出す。
+pub(crate) fn ml_sam2_encode(
+    model_dir: &Path,
+    rgba_straight: &[u8],
+    width: u32,
+    height: u32,
+    out_emb_dir: &Path,
+) -> Result<(), BackendError> {
+    if let Err(msg) = check_abi() {
+        return Err(BackendError::Invalid(msg));
+    }
+    let w_i64 = i64::from(width);
+    let h_i64 = i64::from(height);
+    let stride = w_i64
+        .checked_mul(4)
+        .ok_or_else(|| BackendError::Invalid("行幅があふれました".into()))?;
+    let expected = stride
+        .checked_mul(h_i64)
+        .ok_or_else(|| BackendError::Invalid("画素数があふれました".into()))?;
+    let len = len_i64(rgba_straight.len())?;
+    if width == 0 || height == 0 || len < expected {
+        return Err(BackendError::Invalid(
+            "SAM 2.1 エンコードの入力バッファが不足しています".into(),
+        ));
+    }
+    let model_dir_c = path_to_cstring(model_dir, "SAM 2.1 モデルディレクトリ")?;
+    let out_emb_c = path_to_cstring(out_emb_dir, "SAM 2.1 埋め込み出力ディレクトリ")?;
+    let mut err = ErrBuf::new();
+    // SAFETY: `model_dir_c`・`out_emb_c` は NUL 終端、`rgba_straight` は `len` バイト読込可能、
+    // `err` は `err.cap()` バイト書込可能。Swift は呼び出し中のみ読み書きする。
+    let status = unsafe {
+        kura_ml_sam2_encode(
+            model_dir_c.as_ptr(),
+            rgba_straight.as_ptr(),
+            len,
+            w_i64,
+            h_i64,
+            stride,
+            out_emb_c.as_ptr(),
+            err.ptr(),
+            err.cap(),
+        )
+    };
+    err.check(status)
+}
+
+/// Core ML SAM 2.1 tiny PromptEncoder + MaskDecoder（ともに `.cpuOnly` 厳密固定）で
+/// `emb_dir` の 8.00 MiB 埋め込みと点プロンプト（`1..=14` 点）から `256×256` `Gray8` マスクを生成する。
+/// 全画素 0 時は `Ok(None)` を返す。
+pub(crate) fn ml_sam2_decode(
+    model_dir: &Path,
+    emb_dir: &Path,
+    src_width: u32,
+    src_height: u32,
+    points: &[kura_core::ml_worker::sam2::SamPoint],
+) -> Result<Option<(u32, u32, Vec<u8>)>, BackendError> {
+    if let Err(msg) = check_abi() {
+        return Err(BackendError::Invalid(msg));
+    }
+    if points.is_empty() || points.len() > kura_core::ml_worker::sam2::SAM2_MAX_POINTS {
+        return Err(BackendError::Invalid(format!(
+            "SAM 2.1 のクリック点数は 1〜{} 点である必要があります（指定: {}）",
+            kura_core::ml_worker::sam2::SAM2_MAX_POINTS,
+            points.len()
+        )));
+    }
+    let model_dir_c = path_to_cstring(model_dir, "SAM 2.1 モデルディレクトリ")?;
+    let emb_dir_c = path_to_cstring(emb_dir, "SAM 2.1 埋め込みディレクトリ")?;
+    let mut xs = Vec::with_capacity(points.len());
+    let mut ys = Vec::with_capacity(points.len());
+    let mut labels = Vec::with_capacity(points.len());
+    for p in points {
+        xs.push(p.x);
+        ys.push(p.y);
+        labels.push(i32::from(p.positive));
+    }
+    let point_count = len_i64(points.len())?;
+    let mut out_w = 0_u32;
+    let mut out_h = 0_u32;
+    let mut found = 0_i32;
+    let mut status = 0_i32;
+    let mut err = ErrBuf::new();
+    // SAFETY: `model_dir_c`・`emb_dir_c` は NUL 終端、`xs`・`ys`・`labels` は `point_count` 要素分読込可能、
+    // 出力 4 変数と `err` は書き込み可能。成功かつ非空時のみ `MlMaskHandle` が返され `SwiftMlMask` で解放される。
+    let ptr = unsafe {
+        kura_ml_sam2_decode(
+            model_dir_c.as_ptr(),
+            emb_dir_c.as_ptr(),
+            i64::from(src_width),
+            i64::from(src_height),
+            xs.as_ptr(),
+            ys.as_ptr(),
+            labels.as_ptr(),
+            point_count,
+            &raw mut out_w,
+            &raw mut out_h,
+            &raw mut found,
+            &raw mut status,
+            err.ptr(),
+            err.cap(),
+        )
+    };
+    let handle = NonNull::new(ptr).map(SwiftMlMask);
+    err.check(status)?;
+    if found == 0 {
+        return Ok(None);
+    }
+    let Some(handle) = handle else {
+        return Err(BackendError::Failed(
+            "SAM 2.1 マスクハンドルが返されませんでした".into(),
+        ));
+    };
+    let byte_len_u64 = u64::from(out_w).saturating_mul(u64::from(out_h));
+    let byte_len = usize::try_from(byte_len_u64)
+        .map_err(|_| BackendError::Limit("出力マスクサイズが扱えません".into()))?;
+    let byte_len_i64 = len_i64(byte_len)?;
+    let mut pixels = kura_engine::codec::try_vec(byte_len, 0u8)
+        .map_err(|e| BackendError::Limit(format!("出力マスク領域を確保できません: {e}")))?;
+    let mut copy_err = ErrBuf::new();
+    // SAFETY: `handle` は生きている `MlMaskHandle`、`pixels` は `byte_len` バイト書込可能。
+    let copy_status = unsafe {
+        kura_ml_mask_copy(
+            handle.0.as_ptr(),
+            pixels.as_mut_ptr(),
+            byte_len_i64,
+            copy_err.ptr(),
+            copy_err.cap(),
+        )
+    };
+    copy_err.check(copy_status)?;
+    drop(handle);
+    Ok(Some((out_w, out_h, pixels)))
+}
+
 fn path_to_cstring(path: &Path, label: &str) -> Result<CString, BackendError> {
     let s = path
         .to_str()
@@ -1225,6 +1388,53 @@ mod tests {
         let (os_ver, dev) = ml_env_info();
         assert!(os_ver.starts_with("macOS "), "{os_ver}");
         assert_eq!(dev, "Apple Vision");
+
+        // SAM 2.1（モデル不在・点数 0・点数 15・バッファ長不足を拒否しハンドルを漏らさない）
+        assert!(matches!(
+            ml_sam2_encode(
+                Path::new("/nonexistent-sam2"),
+                &[0u8; 4],
+                2,
+                2,
+                Path::new("/tmp")
+            ),
+            Err(BackendError::Invalid(_))
+        ));
+        assert!(matches!(
+            ml_sam2_encode(
+                Path::new("/nonexistent-sam2"),
+                &[0u8; 16],
+                2,
+                2,
+                Path::new("/tmp")
+            ),
+            Err(BackendError::Mismatch(_))
+        ));
+        assert!(matches!(
+            ml_sam2_decode(
+                Path::new("/nonexistent-sam2"),
+                Path::new("/tmp"),
+                10,
+                10,
+                &[]
+            ),
+            Err(BackendError::Invalid(_))
+        ));
+        let pt1 = [kura_core::ml_worker::sam2::SamPoint {
+            x: 5.0,
+            y: 5.0,
+            positive: true,
+        }];
+        assert!(matches!(
+            ml_sam2_decode(
+                Path::new("/nonexistent-sam2"),
+                Path::new("/tmp"),
+                10,
+                10,
+                &pt1
+            ),
+            Err(BackendError::Mismatch(_))
+        ));
 
         assert_eq!(stats().0, live);
     }

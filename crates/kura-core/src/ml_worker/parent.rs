@@ -21,14 +21,16 @@ use kura_engine::value::PixelFormat;
 use kura_engine::{Limits, Monitor, Shape};
 
 use super::inpaint::validate_patch_bbox;
+use super::sam2;
 use super::wire::{
     self, MAX_DIM, MAX_PIXELS, MlOutputKind, PROTOCOL_VERSION, ReplyError, ReplyHead, ReplyReader,
     ReplyStatus, RequestHead, WireErrorCode,
 };
 use super::{
     DEFAULT_DEADLINE, MEMORY_LIMIT, MlGeneratedMask, MlGeneratedPatch, MlGenerator, MlMaskOutcome,
-    MlMaskProvider, MlMaskRequest, MlPatchOutcome, MlPatchRequest, MlWorkerError,
-    SELF_DEADLINE_EXIT, TIME_LIMIT, WORKER_ARG, build_stamp,
+    MlMaskProvider, MlMaskRequest, MlPatchOutcome, MlPatchRequest, MlSamDecodeRequest,
+    MlSamEncodeOutcome, MlSamEncodeRequest, MlWorkerError, SELF_DEADLINE_EXIT, TIME_LIMIT,
+    WORKER_ARG, build_stamp,
 };
 use crate::codec_ext::svg_worker::WorkerCommand;
 use crate::ml_models::{MlModelId, MlModelManager, ModelError};
@@ -67,11 +69,24 @@ impl Drop for BusyGuard {
 /// 一時作業フォルダ `staging/ml-<pid>-<seq>/` を正常・エラー・中止・パニック全経路で削除する RAII ガード。
 struct TempDirGuard {
     path: PathBuf,
+    armed: bool,
+}
+
+impl TempDirGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
 }
 
 impl Drop for TempDirGuard {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
+        if self.armed {
+            let _ = fs::remove_dir_all(&self.path);
+        }
     }
 }
 
@@ -146,9 +161,7 @@ impl ProcessMlMaskProvider {
         let seq = WORK_SEQ.fetch_add(1, Ordering::Relaxed);
         let work_dir = staging_abs.join(format!("ml-{}-{seq}", std::process::id()));
         DirBuilder::new().mode(0o700).create(&work_dir)?;
-        let guard = TempDirGuard {
-            path: work_dir.clone(),
-        };
+        let guard = TempDirGuard::new(work_dir.clone());
         Ok((work_dir, guard))
     }
 
@@ -411,8 +424,8 @@ impl MlMaskProvider for ProcessMlMaskProvider {
     fn supports(&self, generator: MlGenerator) -> bool {
         match generator {
             MlGenerator::Foreground | MlGenerator::Person => true,
-            MlGenerator::Lama => self.ml_models.is_some(),
-            MlGenerator::Sam2 | MlGenerator::BiRefNet => false,
+            MlGenerator::Lama | MlGenerator::Sam2 => self.ml_models.is_some(),
+            MlGenerator::BiRefNet => false,
         }
     }
 
@@ -686,6 +699,270 @@ impl MlMaskProvider for ProcessMlMaskProvider {
                 Ok(MlPatchOutcome::Generated(MlGeneratedPatch {
                     png_bytes,
                     bbox,
+                    width: reply.width,
+                    height: reply.height,
+                    non_zero_pixels: reply.non_zero_pixels,
+                    os_version: reply.os_version,
+                    compute_device: reply.compute_device,
+                    elapsed_ms: reply.elapsed_ms,
+                }))
+            }
+        }
+    }
+
+    fn sam_encode(
+        &self,
+        req: MlSamEncodeRequest,
+        mon: &dyn Monitor,
+    ) -> Result<MlSamEncodeOutcome, MlWorkerError> {
+        let MlSamEncodeRequest {
+            color_space,
+            width,
+            height,
+            rgba_straight,
+            cache_key,
+            staging_dir,
+        } = req;
+        if mon.canceled() {
+            return Err(MlWorkerError::Canceled);
+        }
+        let pixels = validate_dims(width, height)?;
+        let expected_rgba = usize::try_from(pixels.saturating_mul(4))
+            .map_err(|_| MlWorkerError::Invalid("入力画像サイズが扱えません".into()))?;
+        if rgba_straight.len() != expected_rgba {
+            return Err(MlWorkerError::Invalid(format!(
+                "入力 Rgba8 バイト長が寸法と一致しません（期待 {expected_rgba}、実測 {}）",
+                rgba_straight.len()
+            )));
+        }
+        if !sam2::is_valid_cache_key(&cache_key) {
+            return Err(MlWorkerError::Invalid(
+                "SAM 2.1 埋め込みキャッシュキーが不正です".into(),
+            ));
+        }
+        let Some(ml_models) = self.ml_models.as_ref() else {
+            return Err(MlWorkerError::Unsupported(
+                "Core ML モデル管理主体が構成されていないためクリック選択を実行できません".into(),
+            ));
+        };
+
+        let Some(_busy_guard) = BusyGuard::try_acquire(&self.busy) else {
+            return Err(MlWorkerError::Busy(
+                "ほかの ML 処理が実行中です。完了するか中止してからやり直してください".into(),
+            ));
+        };
+
+        let model_lease = ml_models
+            .acquire_inference_lease_cancellable(MlModelId::Sam2, Some(mon))
+            .map_err(|e| map_model_lease_error(MlModelId::Sam2, e))?;
+        if mon.canceled() {
+            return Err(MlWorkerError::Canceled);
+        }
+
+        let (work_dir, _work_guard) = self.create_work_dir(&staging_dir)?;
+        let input_path = work_dir.join("input.raw");
+        let input_path_str = input_path
+            .to_str()
+            .ok_or_else(|| MlWorkerError::Invalid("一時入力パスが UTF-8 で表せません".into()))?
+            .to_string();
+
+        let staging_abs = std::path::absolute(&staging_dir)?;
+        let cache_root = sam2::embedding_cache_root(&staging_abs);
+        if !cache_root.exists() {
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&cache_root)?;
+        }
+        let tmp_seq = WORK_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_emb_dir = cache_root.join(format!(".tmp-{}-{tmp_seq}", std::process::id()));
+        DirBuilder::new().mode(0o700).create(&tmp_emb_dir)?;
+        let mut tmp_emb_guard = TempDirGuard::new(tmp_emb_dir.clone());
+        let tmp_emb_str = tmp_emb_dir
+            .to_str()
+            .ok_or_else(|| MlWorkerError::Invalid("埋め込み一時パスが UTF-8 で表せません".into()))?
+            .to_string();
+        let model_dir_str = model_lease
+            .model_dir()
+            .to_str()
+            .ok_or_else(|| MlWorkerError::Invalid("モデルパスが UTF-8 で表せません".into()))?
+            .to_string();
+
+        write_private_file(&input_path, &rgba_straight)?;
+        // 子プロセス起動前に親側の画像バッファを即解放する
+        drop(rgba_straight);
+
+        if mon.canceled() {
+            return Err(MlWorkerError::Canceled);
+        }
+
+        let head = RequestHead {
+            protocol: PROTOCOL_VERSION,
+            stamp: self.stamp.clone(),
+            generator: MlGenerator::Sam2.as_str().to_string(),
+            params: serde_json::json!({}),
+            width,
+            height,
+            color_space,
+            input_path: input_path_str,
+            output_path: String::new(),
+            deadline_ms: u64::try_from(self.deadline.as_millis()).unwrap_or(u64::MAX),
+            output_kind: MlOutputKind::Embedding,
+            model_dir: Some(model_dir_str),
+            mask_path: None,
+            embedding_dir: Some(tmp_emb_str),
+        };
+        let reply = self.execute_worker(&head, mon)?;
+
+        match reply.status {
+            ReplyStatus::Error => Err(map_wire_error(reply, Some(MlModelId::Sam2))),
+            ReplyStatus::Empty => Err(MlWorkerError::Failed(
+                "SAM 2.1 エンコードが予期しない Empty 応答を返しました".into(),
+            )),
+            ReplyStatus::Ok => {
+                if reply.output_kind != MlOutputKind::Embedding {
+                    return Err(MlWorkerError::Failed(format!(
+                        "ML 働き手の出力種別 {:?} が期待（Embedding）と一致しません",
+                        reply.output_kind
+                    )));
+                }
+                let final_dir =
+                    sam2::publish_embedding_atomic(&cache_root, &tmp_emb_dir, &cache_key)
+                        .map_err(MlWorkerError::Failed)?;
+                tmp_emb_guard.disarm();
+                Ok(MlSamEncodeOutcome {
+                    embedding_dir: final_dir,
+                    os_version: reply.os_version,
+                    compute_device: reply.compute_device,
+                    elapsed_ms: reply.elapsed_ms,
+                })
+            }
+        }
+    }
+
+    fn sam_decode(
+        &self,
+        req: MlSamDecodeRequest,
+        mon: &dyn Monitor,
+    ) -> Result<MlMaskOutcome, MlWorkerError> {
+        let MlSamDecodeRequest {
+            width,
+            height,
+            points,
+            embedding_dir,
+            staging_dir,
+        } = req;
+        if mon.canceled() {
+            return Err(MlWorkerError::Canceled);
+        }
+        let _pixels = validate_dims(width, height)?;
+        sam2::validate_sam_points(&points, width, height).map_err(MlWorkerError::Invalid)?;
+        let Some(ml_models) = self.ml_models.as_ref() else {
+            return Err(MlWorkerError::Unsupported(
+                "Core ML モデル管理主体が構成されていないためクリック選択を実行できません".into(),
+            ));
+        };
+
+        let Some(_busy_guard) = BusyGuard::try_acquire(&self.busy) else {
+            return Err(MlWorkerError::Busy(
+                "ほかの ML 処理が実行中です。完了するか中止してからやり直してください".into(),
+            ));
+        };
+
+        let model_lease = ml_models
+            .acquire_inference_lease_cancellable(MlModelId::Sam2, Some(mon))
+            .map_err(|e| map_model_lease_error(MlModelId::Sam2, e))?;
+        if mon.canceled() {
+            return Err(MlWorkerError::Canceled);
+        }
+
+        let emb_abs = std::path::absolute(&embedding_dir)?;
+        let emb_meta = fs::symlink_metadata(&emb_abs).map_err(|e| {
+            MlWorkerError::Invalid(format!("埋め込みキャッシュが見つかりません: {e}"))
+        })?;
+        if !emb_meta.file_type().is_dir() {
+            return Err(MlWorkerError::Invalid(
+                "埋め込みキャッシュパスが通常ディレクトリではありません".into(),
+            ));
+        }
+
+        // Stage 2 デコードは `input.raw` を一切書かず、`output.png` のみを受け取る
+        let (work_dir, _dir_guard) = self.create_work_dir(&staging_dir)?;
+        let output_path = work_dir.join("output.png");
+        let output_path_str = output_path
+            .to_str()
+            .ok_or_else(|| MlWorkerError::Invalid("一時出力パスが UTF-8 で表せません".into()))?
+            .to_string();
+        let emb_dir_str = emb_abs
+            .to_str()
+            .ok_or_else(|| {
+                MlWorkerError::Invalid("埋め込みディレクトリが UTF-8 で表せません".into())
+            })?
+            .to_string();
+        let model_dir_str = model_lease
+            .model_dir()
+            .to_str()
+            .ok_or_else(|| MlWorkerError::Invalid("モデルパスが UTF-8 で表せません".into()))?
+            .to_string();
+
+        if mon.canceled() {
+            return Err(MlWorkerError::Canceled);
+        }
+
+        let head = RequestHead {
+            protocol: PROTOCOL_VERSION,
+            stamp: self.stamp.clone(),
+            generator: MlGenerator::Sam2.as_str().to_string(),
+            params: sam2::encode_decode_wire_params(&points),
+            width,
+            height,
+            color_space: super::MlColorSpace::Srgb,
+            input_path: String::new(),
+            output_path: output_path_str,
+            deadline_ms: u64::try_from(self.deadline.as_millis()).unwrap_or(u64::MAX),
+            output_kind: MlOutputKind::MaskGray8,
+            model_dir: Some(model_dir_str),
+            mask_path: None,
+            embedding_dir: Some(emb_dir_str),
+        };
+        let reply = self.execute_worker(&head, mon)?;
+
+        match reply.status {
+            ReplyStatus::Empty => Ok(MlMaskOutcome::Empty),
+            ReplyStatus::Error => Err(map_wire_error(reply, Some(MlModelId::Sam2))),
+            ReplyStatus::Ok => {
+                if reply.output_kind != MlOutputKind::MaskGray8 {
+                    return Err(MlWorkerError::Failed(format!(
+                        "ML 働き手の出力種別 {:?} が期待（MaskGray8）と一致しません",
+                        reply.output_kind
+                    )));
+                }
+                if reply.bbox.is_some() {
+                    return Err(MlWorkerError::Failed(
+                        "MaskGray8 応答に予期しない bbox が含まれています".into(),
+                    ));
+                }
+                if reply.width != width || reply.height != height {
+                    return Err(MlWorkerError::Failed(format!(
+                        "ML 働き手の出力寸法 {}×{} が入力 {width}×{height} と一致しません",
+                        reply.width, reply.height
+                    )));
+                }
+                if reply.non_zero_pixels == 0 {
+                    return Ok(MlMaskOutcome::Empty);
+                }
+                let png_bytes =
+                    read_validated_output_png(&output_path, MAX_MASK_OUTPUT_PNG_BYTES, "マスク")?;
+                verify_output_png_shape(
+                    &png_bytes,
+                    reply.width,
+                    reply.height,
+                    PixelFormat::Gray8,
+                    reply.non_zero_pixels,
+                    "マスク",
+                )?;
+                Ok(MlMaskOutcome::Generated(MlGeneratedMask {
+                    png_bytes,
                     width: reply.width,
                     height: reply.height,
                     non_zero_pixels: reply.non_zero_pixels,

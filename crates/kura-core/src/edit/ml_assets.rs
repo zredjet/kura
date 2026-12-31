@@ -893,6 +893,25 @@ pub fn has_asset_for_hash(conn: &Connection, hash: &[u8; 32]) -> Result<bool> {
     Ok(stmt.query_row([&hash[..]], |r| r.get(0))?)
 }
 
+/// 指定ハッシュ＋生成器に紐づく最新の `params_json` を返す（`coreml.sam2/1` のマスク再生成用）。
+pub fn latest_params_json_by_hash(
+    conn: &Connection,
+    hash: &[u8; 32],
+    generator: &str,
+) -> Result<Option<String>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT a.params_json
+           FROM blobs b
+           JOIN edit_ml_assets a ON a.blob_id = b.id
+          WHERE b.hash = ?1 AND a.generator = ?2
+          ORDER BY a.created_at DESC, a.id DESC
+          LIMIT 1",
+    )?;
+    Ok(stmt
+        .query_row(params![&hash[..], generator], |r| r.get(0))
+        .optional()?)
+}
+
 /// 永続表（`items`・`item_versions`・`edit_anchors`・`item_version_inputs`・`edit_draft_blobs`・
 /// `edit_job_blobs`）のいずれからも参照されていない `edit_ml_assets` 行を列挙する問い合わせ。
 const UNREFERENCED_ASSETS_SQL: &str = "SELECT a.id, b.hash, b.ext

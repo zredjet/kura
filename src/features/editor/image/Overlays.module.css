@@ -1395,3 +1395,60 @@
   align-items: center;
   gap: var(--space-1);
 }
+
+/* ===== M32b-3：AI クリック選択（SAM 2.1 tiny）ピンオーバーレイ ===== */
+
+.samOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.samPin {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: var(--radius-pill);
+  font-size: var(--text-md);
+  font-weight: var(--weight-bold);
+  line-height: 1;
+  transform: translate(-50%, -50%);
+  box-shadow:
+    0 0 0 1px var(--selection-stroke-dark),
+    var(--shadow-panel);
+  cursor: pointer;
+  pointer-events: auto;
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.samPin[data-sam-pin='positive'] {
+  border: 2px solid var(--text-on-media);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.samPin[data-sam-pin='negative'] {
+  border: 2px solid var(--danger-text);
+  background: var(--bg-elevated);
+  color: var(--danger-text);
+}
+
+.samPin:hover:not(:disabled) {
+  transform: translate(-50%, -50%) scale(1.14);
+}
+
+.samPin:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.samPin:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}

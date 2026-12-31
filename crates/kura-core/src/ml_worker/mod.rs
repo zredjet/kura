@@ -14,6 +14,7 @@ pub mod fuzz;
 pub mod inpaint;
 pub mod parent;
 pub mod resize;
+pub mod sam2;
 pub mod wire;
 
 use std::ffi::OsStr;
@@ -115,9 +116,12 @@ impl MlGenerator {
         }
     }
 
-    /// 現行ビルドで推論ランナーが実装済みか（Vision 2 種＋Core ML LaMa。SAM 2.1 / BiRefNet は M32b-3/4 で有効化）。
+    /// 現行ビルドで推論ランナーが実装済みか（Vision 2 種＋Core ML LaMa・SAM 2.1。BiRefNet は M32b-4 で有効化）。
     pub const fn is_implemented(self) -> bool {
-        matches!(self, Self::Foreground | Self::Person | Self::Lama)
+        matches!(
+            self,
+            Self::Foreground | Self::Person | Self::Lama | Self::Sam2
+        )
     }
 }
 
@@ -216,6 +220,42 @@ pub trait MlBackend: Send + Sync {
     ) -> Result<Option<RawPatch>, MlBackendError> {
         Err(MlBackendError::Unsupported(format!(
             "修復パッチ生成（{}）はこのバックエンドでは未対応です",
+            generator.as_str()
+        )))
+    }
+
+    /// ストレート `Rgba8` 画像から SAM 2.1 の 8.00 MiB 埋め込みテンソル群を `out_emb_dir` へ書き出す（M32b-3）。
+    #[allow(clippy::too_many_arguments)]
+    fn run_sam_encode(
+        &self,
+        generator: MlGenerator,
+        _color_space: MlColorSpace,
+        _rgba_straight: &[u8],
+        _width: u32,
+        _height: u32,
+        _model_dir: &std::path::Path,
+        _out_emb_dir: &std::path::Path,
+    ) -> Result<(), MlBackendError> {
+        Err(MlBackendError::Unsupported(format!(
+            "埋め込みエンコード（{}）はこのバックエンドでは未対応です",
+            generator.as_str()
+        )))
+    }
+
+    /// キャッシュ済み 8.00 MiB 埋め込み（`emb_dir`）と点プロンプト（`1..=14` 点）から
+    /// `256×256` `Gray8` マスクを生成する（M32b-3）。全画素 0 時は `Ok(None)`。
+    #[allow(clippy::too_many_arguments)]
+    fn run_sam_decode(
+        &self,
+        generator: MlGenerator,
+        _src_width: u32,
+        _src_height: u32,
+        _points: &[sam2::SamPoint],
+        _model_dir: &std::path::Path,
+        _emb_dir: &std::path::Path,
+    ) -> Result<Option<RawMask>, MlBackendError> {
+        Err(MlBackendError::Unsupported(format!(
+            "クリック選択デコード（{}）はこのバックエンドでは未対応です",
             generator.as_str()
         )))
     }
@@ -318,6 +358,52 @@ pub enum MlPatchOutcome {
     Empty,
 }
 
+/// 親側から [`MlMaskProvider::sam_encode`] へ渡す SAM 2.1 Stage 1 エンコード要求（M32b-3）。
+#[derive(Debug, Clone)]
+pub struct MlSamEncodeRequest {
+    /// 入力画像の色空間。
+    pub color_space: MlColorSpace,
+    /// 入力画像の幅（px）。
+    pub width: u32,
+    /// 入力画像の高さ（px）。
+    pub height: u32,
+    /// ストレート `Rgba8` 生バイト列（`width * height * 4` バイト）。一時ファイル書き出し後に即解放される。
+    pub rgba_straight: Vec<u8>,
+    /// 内容アドレス埋め込みキャッシュキー（64 桁 16 進 BLAKE3）。
+    pub cache_key: String,
+    /// ライブラリの `staging/` ディレクトリ。
+    pub staging_dir: PathBuf,
+}
+
+/// [`MlMaskProvider::sam_encode`] の正常戻り値。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MlSamEncodeOutcome {
+    /// 原子的に公開・検証済みの埋め込みキャッシュディレクトリ（`staging/sam2-emb/<key>/`）。
+    pub embedding_dir: PathBuf,
+    /// 実行時 OS 版。
+    pub os_version: String,
+    /// 実行装置情報。
+    pub compute_device: String,
+    /// 子側処理時間（ミリ秒）。
+    pub elapsed_ms: u64,
+}
+
+/// 親側から [`MlMaskProvider::sam_decode`] へ渡す SAM 2.1 Stage 2 デコード要求（M32b-3）。
+/// 画像本体 `input.raw` は一切書き出さず、`embedding_dir` と点列のみを渡す。
+#[derive(Debug, Clone)]
+pub struct MlSamDecodeRequest {
+    /// 元画像の幅（px）。
+    pub width: u32,
+    /// 元画像の高さ（px）。
+    pub height: u32,
+    /// クリック点プロンプト（`1..=14` 点）。
+    pub points: Vec<sam2::SamPoint>,
+    /// 検証済み埋め込みキャッシュディレクトリ（`staging/sam2-emb/<key>/`）。
+    pub embedding_dir: PathBuf,
+    /// ライブラリの `staging/` ディレクトリ（出力 PNG 一時フォルダ作成用）。
+    pub staging_dir: PathBuf,
+}
+
 /// [`MlMaskProvider::generate_mask`] の失敗理由。
 #[derive(Debug, Error)]
 pub enum MlWorkerError {
@@ -386,6 +472,28 @@ pub trait MlMaskProvider: Send + Sync {
             req.generator.as_str()
         )))
     }
+
+    /// SAM 2.1 Stage 1: 画像をエンコードし `staging/sam2-emb/<key>/` へ原子的に公開する（M32b-3）。
+    fn sam_encode(
+        &self,
+        _req: MlSamEncodeRequest,
+        _mon: &dyn Monitor,
+    ) -> Result<MlSamEncodeOutcome, MlWorkerError> {
+        Err(MlWorkerError::Unsupported(
+            "SAM 2.1 埋め込みエンコードはこのプロバイダでは未対応です".into(),
+        ))
+    }
+
+    /// SAM 2.1 Stage 2: キャッシュ済み埋め込みと点プロンプトから等倍の決定的 `Gray8` マスク PNG を生成する（M32b-3）。
+    fn sam_decode(
+        &self,
+        _req: MlSamDecodeRequest,
+        _mon: &dyn Monitor,
+    ) -> Result<MlMaskOutcome, MlWorkerError> {
+        Err(MlWorkerError::Unsupported(
+            "SAM 2.1 クリック選択デコードはこのプロバイダでは未対応です".into(),
+        ))
+    }
 }
 
 /// 親と子が同一ビルドであることを確認するビルド印（`protocol`・`core` 版・`engine` 版・`profile`・`arch`）。
@@ -414,6 +522,18 @@ pub fn alloc_limit_bytes(width: u32, height: u32) -> u64 {
 pub fn alloc_limit_bytes_patch(width: u32, height: u32) -> u64 {
     let pixels = u64::from(width).saturating_mul(u64::from(height));
     pixels.saturating_mul(9).saturating_add(64 << 20)
+}
+
+/// SAM 2.1 Stage 1（エンコード）子プロセスの `AllocMeter` 上限式：`input(4*px) + 80 MiB`。
+pub fn alloc_limit_bytes_sam_encode(width: u32, height: u32) -> u64 {
+    let pixels = u64::from(width).saturating_mul(u64::from(height));
+    pixels.saturating_mul(4).saturating_add(80 << 20)
+}
+
+/// SAM 2.1 Stage 2（デコード）子プロセスの `AllocMeter` 上限式（`input.raw` 読込なし）：`mask(2*px) + 80 MiB`。
+pub fn alloc_limit_bytes_sam_decode(width: u32, height: u32) -> u64 {
+    let pixels = u64::from(width).saturating_mul(u64::from(height));
+    pixels.saturating_mul(2).saturating_add(80 << 20)
 }
 
 /// コマンドライン引数が厳密に `<exe> --kura-ml-worker`（追加引数なし）か。各 `main.rs` の先頭で判定する。
@@ -505,7 +625,7 @@ mod tests {
             (MlGenerator::Foreground, false, None, true),
             (MlGenerator::Person, false, None, true),
             (MlGenerator::Lama, true, Some(MlModelId::Lama), true),
-            (MlGenerator::Sam2, true, Some(MlModelId::Sam2), false),
+            (MlGenerator::Sam2, true, Some(MlModelId::Sam2), true),
             (
                 MlGenerator::BiRefNet,
                 true,
