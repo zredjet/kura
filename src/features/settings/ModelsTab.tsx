@@ -314,6 +314,20 @@ export function ModelsTab() {
     };
   }, [reload, restoreFocusIfLost]);
 
+  const hasBusyModel = snapshot?.models.some((m) => m.status.state === 'busy') ?? false;
+
+  useEffect(() => {
+    if (!hasBusyModel) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void reload();
+    }, 2000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [hasBusyModel, reload]);
+
   const setBusy = (id: string, action: BusyAction | null) => {
     setBusyById((prev) => {
       if (action === null) {
@@ -626,6 +640,7 @@ export function ModelsTab() {
                 live?.phase === 'verifying' || (!live && model.status.state === 'verifying');
               const isCompiling =
                 live?.phase === 'compiling' || (!live && model.status.state === 'compiling');
+              const isExternalBusy = !live && model.status.state === 'busy';
               const isActive = isDownloading || isVerifying || isCompiling;
 
               const doneBytes = live
@@ -657,6 +672,9 @@ export function ModelsTab() {
                 badgeClass = `${styles.badge} ${styles.badgeActive}`;
               } else if (isCompiling) {
                 statusText = tm.statusCompiling;
+                badgeClass = `${styles.badge} ${styles.badgeActive}`;
+              } else if (isExternalBusy) {
+                statusText = tm.statusBusy;
                 badgeClass = `${styles.badge} ${styles.badgeActive}`;
               } else if (model.status.state === 'ready') {
                 statusText = tm.statusReady;
@@ -710,7 +728,7 @@ export function ModelsTab() {
                     </div>
                   )}
 
-                  {isActive && (
+                  {(isActive || isExternalBusy) && (
                     <div className={styles.progressWrap}>
                       <p className={styles.progressLabel} aria-live="polite">
                         {isDownloading
@@ -721,7 +739,11 @@ export function ModelsTab() {
                             )
                           : isVerifying
                             ? tm.verifyingLabel
-                            : compileLabel}
+                            : isCompiling
+                              ? compileLabel
+                              : model.status.state === 'busy'
+                                ? model.status.reason
+                                : tm.statusBusy}
                       </p>
                       <div
                         className={styles.progressTrack}
@@ -745,7 +767,7 @@ export function ModelsTab() {
                       {visibleError.action === 'download' && (
                         <Button
                           size="sm"
-                          disabled={isActive || busy !== undefined}
+                          disabled={isActive || isExternalBusy || busy !== undefined}
                           onClick={() => void handleDownload(model)}
                         >
                           {tm.retryDownload}
@@ -754,7 +776,7 @@ export function ModelsTab() {
                       {visibleError.action === 'import' && (
                         <Button
                           size="sm"
-                          disabled={isActive || busy !== undefined}
+                          disabled={isActive || isExternalBusy || busy !== undefined}
                           onClick={() => void handleImportLocal(model)}
                         >
                           {tm.retryImport}
@@ -763,7 +785,7 @@ export function ModelsTab() {
                       {visibleError.action === 'delete' && (
                         <Button
                           size="sm"
-                          disabled={isActive || busy !== undefined}
+                          disabled={isActive || isExternalBusy || busy !== undefined}
                           onClick={() => void handleDelete(model)}
                         >
                           {tm.retryDelete}
@@ -780,6 +802,10 @@ export function ModelsTab() {
                         onClick={() => void handleCancel(model)}
                       >
                         {busy === 'canceling' ? tm.canceling : tm.cancel}
+                      </Button>
+                    ) : isExternalBusy ? (
+                      <Button size="sm" onClick={() => void reload()}>
+                        {tm.reloadBusy}
                       </Button>
                     ) : model.status.state === 'ready' ? (
                       <Button

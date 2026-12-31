@@ -4487,7 +4487,7 @@ export type MlModelProgressEvent = {
 export type MlModelProgressPhaseDto = "downloading" | "verifying" | "compiling" | "completed" | "canceled" | "failed";
 
 /**  Core ML モデルの導入状態。 */
-export type MlModelStatusDto = { state: "notInstalled" } | { state: "downloading"; runId: number; bytesDownloaded: number; totalBytes: number; currentFile: string } | { state: "verifying"; runId: number; bytesDownloaded: number; totalBytes: number; currentFile: string } | { state: "compiling"; runId: number; step: string } | { state: "ready"; sizeBytes: number; manifestDigest: string; installedAt: number; source: string } | { state: "corrupt"; reason: string };
+export type MlModelStatusDto = { state: "notInstalled" } | { state: "downloading"; runId: number; bytesDownloaded: number; totalBytes: number; currentFile: string } | { state: "verifying"; runId: number; bytesDownloaded: number; totalBytes: number; currentFile: string } | { state: "compiling"; runId: number; step: string } | { state: "busy"; reason: string } | { state: "ready"; sizeBytes: number; manifestDigest: string; installedAt: number; source: string } | { state: "corrupt"; reason: string };
 
 /**  設定画面「AIモデル」タブへ返す一覧スナップショット。 */
 export type MlModelsSnapshotDto = {

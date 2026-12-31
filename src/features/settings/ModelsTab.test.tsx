@@ -762,4 +762,95 @@ describe('ModelsTab', () => {
     expect(samAlert).toHaveTextContent('推論で使用中のため削除できません');
     expect(within(samAlert).getByRole('button', { name: tm.retryDelete })).toBeInTheDocument();
   });
+
+  it('busy 状態は中立な「処理中…」表示・キャンセル非表示・再読込ボタン・2 秒自動ポーリングで ready 遷移後に停止し、アンマウント時も掃除する', async () => {
+    vi.useFakeTimers();
+    try {
+      const busySnap = sampleSnapshot();
+      const lamaBusy = busySnap.models[0];
+      if (!lamaBusy) throw new Error('missing sample lama entry');
+      lamaBusy.status = { state: 'busy', reason: '別プロセスで処理中…' };
+      lamaBusy.lastError = {
+        runId: 90,
+        action: 'download',
+        message: '別プロセスが処理中のため開始できませんでした',
+      };
+
+      const readySnap = sampleSnapshot();
+      const lamaReady = readySnap.models[0];
+      if (!lamaReady) throw new Error('missing sample lama entry');
+      lamaReady.status = {
+        state: 'ready',
+        sizeBytes: 103_000_000,
+        manifestDigest: 'deadbeef',
+        installedAt: 1_700_000_020_000,
+        source: 'download',
+      };
+
+      vi.mocked(listMlModels)
+        .mockResolvedValueOnce(busySnap)
+        .mockResolvedValueOnce(busySnap)
+        .mockResolvedValueOnce(readySnap);
+
+      const { unmount } = render(<ModelsTab />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      const lamaCard = screen.getByRole('article', { name: 'LaMa 修復' });
+      expect(within(lamaCard).getByText(tm.statusBusy)).toBeInTheDocument();
+      expect(within(lamaCard).queryByText(tm.statusCompiling)).not.toBeInTheDocument();
+      expect(within(lamaCard).getByText('別プロセスで処理中…')).toBeInTheDocument();
+      expect(within(lamaCard).getByRole('progressbar')).not.toHaveAttribute('aria-valuenow');
+      expect(within(lamaCard).queryByRole('button', { name: tm.cancel })).not.toBeInTheDocument();
+      expect(within(lamaCard).queryByRole('button', { name: tm.download })).not.toBeInTheDocument();
+      expect(
+        within(lamaCard).queryByRole('button', { name: tm.importLocal }),
+      ).not.toBeInTheDocument();
+      expect(within(lamaCard).queryByRole('button', { name: tm.delete })).not.toBeInTheDocument();
+      // エラー枠内の再試行ボタンも busy 中は無効化される
+      expect(within(lamaCard).getByRole('button', { name: tm.retryDownload })).toBeDisabled();
+
+      // 手動「再読込」ボタンで listMlModels が再実行される
+      expect(listMlModels).toHaveBeenCalledTimes(1);
+      fireEvent.click(within(lamaCard).getByRole('button', { name: tm.reloadBusy }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(listMlModels).toHaveBeenCalledTimes(2);
+      expect(within(lamaCard).getByText(tm.statusBusy)).toBeInTheDocument();
+
+      // 2 秒後の自動ポーリングで ready へ遷移し、以降はポーリングが停止する
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(listMlModels).toHaveBeenCalledTimes(3);
+      expect(within(lamaCard).getByText(tm.statusReady)).toBeInTheDocument();
+      expect(
+        within(lamaCard).queryByRole('button', { name: tm.reloadBusy }),
+      ).not.toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6000);
+      });
+      expect(listMlModels).toHaveBeenCalledTimes(3);
+      unmount();
+
+      // busy のままアンマウントしたときもインターバルが確実に掃除される
+      vi.mocked(listMlModels).mockClear();
+      vi.mocked(listMlModels).mockResolvedValue(busySnap);
+      const second = render(<ModelsTab />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(listMlModels).toHaveBeenCalledTimes(1);
+      second.unmount();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6000);
+      });
+      expect(listMlModels).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

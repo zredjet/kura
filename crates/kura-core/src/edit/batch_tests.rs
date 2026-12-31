@@ -7979,6 +7979,27 @@ fn m32b4_tri_review_batch_regressions() {
     assert_eq!(cap.calls.load(Ordering::SeqCst), calls_before_dl);
     drop(_dl_guard);
 
+    // 2b) Busy（別プロセスが Level 2 EX ロック保持中）→ 中立な「別プロセスで処理中です」を返す（導入処理中ではない）
+    {
+        let lock_path = mgr.models_dir().join(".kura-model-coreml-birefnet-1.lock");
+        let lock_file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .unwrap();
+        lock_file.try_lock().unwrap();
+        let busy_reason = super::batch::birefnet_unavailable_reason(&engine);
+        assert!(
+            busy_reason
+                .as_deref()
+                .is_some_and(|m| m.contains("別プロセスで処理中です") && !m.contains("導入処理中")),
+            "unexpected busy reason: {busy_reason:?}"
+        );
+        let _ = lock_file.unlock();
+    }
+
     // 3) ml_models == None のエンジンでも未キャッシュ BiRefNet は precheck 警告 & ModelUnavailable スキップ
     let none_env = BatchEnv::with_ml(cap.clone(), Hooks::default(), None);
     let none_rt = none_env.engine.runtime().unwrap().clone();
