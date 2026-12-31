@@ -840,7 +840,7 @@ pub(super) fn ensure_plan(e: &Engine, st: &mut State) -> Result<(), Issues> {
     Ok(())
 }
 
-/// ヘッドに編集操作を適用した文書で計画を作れるか確認してから、仮の値にする（`EditSession::preview_if`）。作れなければ拒否、状態を
+/// ヘッドに編集操作を適用した文書で計画を作れるか確認してから、仮の値にする（`EditSession::preview_if`）。作れなければ拒否し、状態を
 /// 変えない（前の仮の値・その計画・表示もそのまま）。作った計画はバージョンごとの計画に保持する。
 pub(super) fn preview_checked(e: &Engine, st: &mut State, edit: Edit) -> Result<(), EngineError> {
     let (primary_pool, fixed_pool, shapes, prev) =
@@ -858,8 +858,8 @@ pub(super) fn preview_checked(e: &Engine, st: &mut State, edit: Edit) -> Result<
     Ok(())
 }
 
-/// 今の文書（仮の値があればその続き、なければ確定したヘッド）に編集操作を追加重ねて計画を作れるか確認してから、
-/// 仮の値を更新する（`EditSession::preview_continue_if`、M23 段 4）。作れなければ拒否、状態は一切変えない。
+/// 今の文書（仮の値があればその続き、なければ確定したヘッド）に編集操作を重ねて計画を作れるか確認してから、
+/// 仮の値を更新する（`EditSession::preview_continue_if`、M23 段 4）。作れなければ拒否し、状態は一切変えない。
 pub(super) fn preview_continue_checked(
     e: &Engine,
     st: &mut State,
@@ -907,7 +907,7 @@ pub(super) fn commit_doc_checked(
     Ok(c)
 }
 
-/// 描画の動作を 1 手またはストリーム仮追記にする編集操作（[`Step::Paint`] / [`Step::PaintStream`] の `BackboneTail` 共用）：
+/// 描画の動作を 1 操作またはストリーム仮追記にする編集操作（[`Step::Paint`] / [`Step::PaintStream`] の `BackboneTail` 共用）：
 /// メインチェーン末尾が有効な `paint.actions` ならそこへ追記、ほかならメインチェーン末尾に足す。
 pub fn paint_edit(e: &Engine, head: &Snapshot, actions: Vec<Json>) -> Result<Edit, EngineError> {
     const OP: &str = "paint.actions";
@@ -1215,7 +1215,7 @@ fn apply_one_step(e: &Engine, st: &mut State, step: Step) -> Result<Option<NodeI
 
 /// ハンドルの編集操作の下流の写像に使う時間の写像の連鎖。切り詰めは、今の文書（仮の値を含む）で対象のノードを外した計画の連鎖
 /// （ハンドルの座標は対象を外した表示のもの：切り詰めのツールは対象を仮に外して入力を出している間に枠を出す。確定が
-/// `[cancelPreview, handle]` でも `handle` だけでも同じにコピーする。後ろに `end: null` の trim があると、対象の有無で下流の写像が
+/// `[cancelPreview, handle]` でも `handle` だけでも同じに写像する。後ろに `end: null` の trim があると、対象の有無で下流の写像が
 /// 変わる）。ほかのハンドルは今の計画の連鎖。
 fn handle_chain(
     e: &Engine,
@@ -1232,7 +1232,7 @@ fn handle_chain(
         None => now(),
         Some(Ok(plan)) => plan.time_chain(st.output).unwrap_or_default(),
         Some(Err(issues)) => {
-            // 外すと計画を作れない文書ではツールを開けない（仮に外す編集操作が拒否される）。今の計画でコピーする
+            // 外すと計画を作れない文書ではツールを開けない（仮に外す編集操作が拒否される）。今の計画で写像する
             tracing::debug!(?issues, "対象を外した文書の計画を作れません");
             now()
         }
@@ -1265,7 +1265,7 @@ pub fn step(
     editor_of(env, session)?.run(env, steps, viewport)
 }
 
-/// 表示だけ（パン・ズーム・段の変更。保存の終わりもここで取得する）。
+/// 表示だけ（パン・ズーム・レベルの変更。保存の終わりもここで取得する）。
 pub fn view(
     env: &EditorEnv<'_>,
     session: &str,

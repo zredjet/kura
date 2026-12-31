@@ -16,7 +16,7 @@ pub enum ExternalPlayer {
 /// `path` を外部プレイヤーで開く（待たずに戻る）。
 pub fn open_in_player(path: &Path) -> Result<ExternalPlayer, String> {
     if let Some(mpv) = find("mpv") {
-        // 起動は kura-core の起動のキーを通す（ほかの起動のパイプの端を、長く生きる mpv が受け継がないように）
+        // 起動は kura-core の起動のロックを通す（ほかの起動のパイプの端を、長く生きる mpv が受け継がないように）
         let mut child = tools::spawn(
             Command::new(mpv)
                 .arg("--force-window=immediate")

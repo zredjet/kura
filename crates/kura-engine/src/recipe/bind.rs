@@ -1,11 +1,11 @@
 //! 結び付け（docs/editing.md §4.3。M14 段 1）：レシピの見本の値を、アイテムの値（素材の設定・秒）で上書きして、
 //! 具体的な値だけの文書にする。
 //!
-//! - `Engine::instantiate(base, recipe, 入力の形, Facts)`：レシピを確認（`check_recipe`）、先頭の文書に末尾に連結し
+//! - `Engine::instantiate(base, recipe, 入力の形, Facts)`：レシピを確認（`check_recipe`）、ヘッドの文書の末尾に連結し
 //!   （`doc::compose`）、結び付けのあるノードを文書の順に 1 つずつ、そのノードの入力の形（前の部分の文書を compile した
 //!   推論）から値を作って引数を上書きし、そのノードまでを compile して確認する。返すのは継いだ文書と、読んだ値の記録。
-//! - 素材の設定（格子・ピボット・ループ）は先頭（今のファイル）の座標・フレームで書かれているので、先頭の出力からそのノードの
-//!   入力 0 までのレシピのノードのコピー方法（格子・ピボットは `SpaceMap`、ループは `TimeMap`）がすべて恒等でなければ拒否する
+//! - 素材の設定（格子・ピボット・ループ）はヘッド（今のファイル）の座標・フレームで書かれているので、ヘッドの出力からそのノードの
+//!   入力 0 までのレシピのノードの写像方法（格子・ピボットは `SpaceMap`、ループは `TimeMap`）がすべて恒等でなければ拒否する
 //!   （`Moved`）。外したノードは恒等。コマの時間と秒は座標を持たないので見ない（秒はノードの入力のレートと長さで直す）。
 //! - 純粋：同じ（base・レシピ・入力の形・`Facts`）から同じ文書と同じ記録。乱数・時刻・環境を読まず、並びは文書の順と
 //!   結び付けの並び。浮動小数はピボットの `f64::floor` だけ（IEEE で一意）、秒の修正は整数（i128）。シードは変えない。
@@ -32,7 +32,7 @@ use crate::ops::util::GridParam;
 use crate::render::Engine;
 use crate::shape::Shape;
 
-/// アイテムの素材の設定（kura-core が `asset_settings` から読んで渡す。ない欄・壊れた欄は None）。先頭（今のファイル）の
+/// アイテムの素材の設定（kura-core が `asset_settings` から読んで渡す。ない欄・壊れた欄は None）。ヘッド（今のファイル）の
 /// 座標・フレーム。大きさ・レート・長さは入れない（結び付けたノードの入力の形から取る）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -125,7 +125,7 @@ pub enum BindError {
         param: String,
         key: SettingKey,
     },
-    /// 前の操作（`by`）で座標・時刻が変わるので、先頭の座標の素材の設定を使えない。
+    /// 前の操作（`by`）で座標・時刻が変わるので、ヘッドの座標の素材の設定を使えない。
     #[error("ノード {} の {param} の前で、ノード {} が座標・時刻を変えます", node.0, by.0)]
     Moved {
         node: NodeId,
@@ -338,7 +338,7 @@ pub enum MaterializedPreStep {
 }
 
 impl Engine {
-    /// レシピをアイテムに適用する（末尾に連結しと結び付け。モジュールの冒頭）。`inputs` は `base` の入力の形（kura-core が先頭の
+    /// レシピをアイテムに適用する（末尾への連結と結び付け。モジュールの冒頭）。`inputs` は `base` の入力の形（kura-core がヘッドの
     /// 入力のヘッダから渡すもの）。結び付けのないレシピでは `compose` と同じ文書を返す（compile しない）。
     /// `ml_inputs` や `pre_steps` を持つレシピは [`Engine::instantiate_with_inputs`] を使う。
     pub fn instantiate(
@@ -686,7 +686,7 @@ impl Engine {
     }
 }
 
-/// 先頭の出力からノードの入力 0 までのレシピのノード（ID が `offset` 以上）のコピー方法が恒等か（格子・ピボットは `SpaceMap`、
+/// ヘッドの出力からノードの入力 0 までのレシピのノード（ID が `offset` 以上）の写像方法が恒等か（格子・ピボットは `SpaceMap`、
 /// ループは `TimeMap`）。違えば、最初に動かしたノード（文書の順で最も前のもの）の `Moved`。
 fn moved(
     b: &Binding,
@@ -713,7 +713,7 @@ fn moved(
             None => break,
         }
     }
-    // 2：チェーンのノードのコピー方法（計画を 1 度だけ走査する）。計画にないノードで止める。
+    // 2：チェーンのノードの写像方法（計画を 1 度だけ走査する）。計画にないノードで止める。
     //    0 入力ノード（image.blank 等）は元の入力座標・時刻との対応を断つため非恒等として扱う。
     let ids: BTreeSet<NodeId> = chain.iter().copied().collect();
     let maps = before.nodes_maps(&ids);

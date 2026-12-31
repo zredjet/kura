@@ -268,7 +268,7 @@ struct FrameHead {
     duration_ms: u32,
 }
 
-/// エラーのコピー（読み取りで起きるものだけ。ほかは内部エラーにする）。
+/// エラーの変換（読み取りで起きるものだけ。ほかは内部エラーにする）。
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 enum WireError {
@@ -296,7 +296,7 @@ enum WireError {
     },
 }
 
-/// コピーする入出力のエラーの種類（ほかは `Other`）。
+/// 変換する入出力のエラーの種類（ほかは `Other`）。
 const IO_KINDS: [(std::io::ErrorKind, &str); 8] = [
     (std::io::ErrorKind::NotFound, "notFound"),
     (std::io::ErrorKind::PermissionDenied, "permissionDenied"),
@@ -1032,7 +1032,7 @@ impl ValueSink {
     }
 
     fn feed(&mut self, mut data: &[u8]) -> Result<(), String> {
-        let internal = |e: EngineError| format!("画素を組めません: {e}");
+        let internal = |e: EngineError| format!("画素を組み立てられません: {e}");
         while !data.is_empty() {
             if self.meta.len() < self.meta_len {
                 if self.meta.capacity() == 0 {
@@ -1090,7 +1090,7 @@ impl ValueSink {
         if self.done.len() != self.sizes.len() || self.builder.is_some() {
             return Err("画素が足りません".into());
         }
-        let internal = |e: EngineError| format!("値を組めません: {e}");
+        let internal = |e: EngineError| format!("値を組み立てられません: {e}");
         let mut meta = self.head.meta;
         let icc_len = usize::try_from(self.head.icc.unwrap_or(0)).map_err(|e| e.to_string())?;
         let (icc, exif) = self.meta.split_at(icc_len.min(self.meta.len()));
@@ -1230,7 +1230,7 @@ mod tests {
             ..Limits::default()
         };
         for (op, input) in [
-            (Op::Shape, Input::Path(Path::new("/tmp/画像 1.svg"))),
+            (Op::Shape, Input::Path(Path::new("/tmp/絵 1.svg"))),
             (Op::Decode, Input::Bytes(b"<svg/>")),
         ] {
             let b = request(STAMP, op, input, &limits);
@@ -1563,7 +1563,7 @@ mod tests {
         let mut b = value_reply(&idx);
         let last = b.len() - 1;
         b[last] = 255;
-        assert!(refused(&b, Op::Decode).contains("組めません"));
+        assert!(refused(&b, Op::Decode).contains("組み立てられません"));
         // 形の応答の後ろの余分
         let mut b = reply_bytes(&Ok(Answer::Shape(v.shape())));
         b.push(1);

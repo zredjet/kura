@@ -1979,7 +1979,7 @@ pub fn random_audio_input(r: &mut ChaCha8Rng) -> InputGen {
 }
 
 /// 長い音声の入力の作り方（ストリームの窓 `STREAM_CHUNKS` が 2〜3 つになる長さ：16C+1〜34C。8 kHz・1〜2 チャンネル（2 は 4 回に
-/// 1 回）。E37・E39 のテスト群で、窓をまたぐ流れ・ストリーミング求解を通す。デバッグのビルドで重くならないよう、低いレートで数を絞って使う）。
+/// 1 回）。E37・E39 のテスト群で、窓をまたぐストリーム・ストリーミング求解を通す。デバッグのビルドで重くならないよう、低いレートで数を絞って使う）。
 pub fn random_long_audio_input(r: &mut ChaCha8Rng) -> InputGen {
     let c = crate::value::AUDIO_CHUNK as u64;
     let w = crate::audio::stream::STREAM_CHUNKS as u64 * c;

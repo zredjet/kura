@@ -382,7 +382,7 @@ fn preview(ctx: &mut Ctx, timed: bool, check: bool) -> Result<(), String> {
                 (photo.value.clone(), source8)
             };
             let level = PHOTO_LEVEL;
-            let item = format!("{}（段 {level}）", pc.item);
+            let item = format!("{}（レベル {level}）", pc.item);
             let load = load1();
             let mut editor =
                 Editor::open(&rt, &pc.graph, input, src, pc.node, level).map_err(at(pc.case))?;

@@ -112,7 +112,7 @@ export const editorCore = {
   },
   preset: {
     button: 'プリセット',
-    title: 'プリセットを足す',
+    title: 'プリセットを追加',
     searchPlaceholder: 'プリセット名で探す',
     searchLabel: 'プリセットを探す',
     empty: '画像のプリセット（レシピ）はまだありません',

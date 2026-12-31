@@ -942,7 +942,7 @@ export function liquifyStreamStart(fixedPt: Point): boolean {
   return img.activeRetouch?.gen === gen;
 }
 
-/** ゆがみドラッグ中の `1/256 px` キャンバス座標列をバッファへ投入、単一 in-flight で合流送出する。 */
+/** ゆがみドラッグ中の `1/256 px` キャンバス座標列をバッファへ追加し、単一 in-flight で合流送出する。 */
 export function liquifyStreamMove(fixedPoints: readonly Point[]): void {
   const img = live();
   const stream = img?.activeRetouch;

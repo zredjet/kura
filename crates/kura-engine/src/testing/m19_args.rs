@@ -194,7 +194,7 @@ impl M19Op {
 /// 見出し（[`M19_ARGS_HEADER`] バイト。不足分は 0）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct M19ArgsHead {
-    /// 対象の M19 操作番号（`M19Op::of` でコピーする）。
+    /// 対象の M19 操作番号（`M19Op::of` で変換する）。
     pub op: u8,
     /// 入力の画素形式番号（全 9 形式の剰余）。
     pub fmt: u8,

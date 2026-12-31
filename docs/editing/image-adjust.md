@@ -11,7 +11,7 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
 ### 19.1 共通の規約
 
 - **操作の分け方**：調整ごとに 1 つの操作（ADR-251 (2)）。ID は調整が `adjust.*`、効果が `filter.*`、回転は `image.rotate`。どれも v1。
-- **画素の形式**（`value::PixelFormat` の 9 つ。§5.2 の一覧は段 1 で 9 つに変換した）：Gray8・GrayA8・Rgb8・Rgba8・Gray16・GrayA16・Rgb16・Rgba16・Indexed8。
+- **画素の形式**（`value::PixelFormat` の 9 つ。§5.2 の一覧は段 1 で 9 つに修正した）：Gray8・GrayA8・Rgb8・Rgba8・Gray16・GrayA16・Rgb16・Rgba16・Indexed8。
   - **グレーを RGB に広げる**（ADR-251 (6)）：Gray8 → Rgb8、GrayA8 → Rgba8、Gray16 → Rgb16、GrayA16 → Rgba16（値は R = G = B。大きさは 3 倍か 2 倍）。
   - **アルファを足す**：`imaging::pixels::with_alpha`（Gray8 → GrayA8、Rgb8 → Rgba8、Gray16 → GrayA16、Rgb16 → Rgba16）。
 - **グレーの入力をどうするか**（推論で引数から決まる。段 1 から）：
@@ -75,7 +75,7 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
   - B：操作 `adjust.auto_levels`（`clip`・`perChannel`）と `adjust.auto_white_balance`（`amount`）。`Lift::None`・1 枚の画像だけ。グレー入力は出力もグレーのまま維持する（`auto_white_balance` はグレー入力や `amount == 0` で `needs` 空・`Reach::Same`、`amount == 0` のみ `Numeric::Exact`・他は `Float`）。`image.histogram` を申告し（§11.2）、一括加工ではアイテムごとに決まる。
 - **B のプレビューのレベル（案 1 を採用・実装。ADR-256）**：
   - **案 1（`Preview::ScaledFullAnalysis`）**を採用した（§12.7）。線形のチェーンの継ぎ目は「最後の有効な `FullOnly`」と「最後の有効かつ解析を申告する `ScaledFullAnalysis` の直前」の後ろのほうに 1 つだけ置き（自動操作が 2 つ並べば最後の自動操作の直前が継ぎ目になり、手前の自動操作は等倍で実行）、継ぎ目直後の自動操作は `PlannedNode::need_ports` に等倍の継ぎ目ポートを結んで解析を等倍で解き（キャッシュキーは等倍計画・［自動］と完全共有、`focus_pins` でも解析をピン固定）、`Op::apply` だけを段 k の値へ適用する。解析キャッシュと `SEAM_NODE` が両方該当する高速パス（`!verify_hits`）では未キャッシュの等倍上流ノードを実行せず、`estimate.rs` でも過大計上しない。`image_regional` は変えず全体描画のままとし、座標依存の解析（将来の操作）には `LevelFallback::Analysis` を温存する。自動の操作の引数変更は NFR-11（25 ms）内で動作し、自動の操作より上流の編集操作は等倍の再描画と解析を伴うため NFR-11 対象外として実測を記録する（§19.10）。
-- **表示のヒストグラム（`edit_histogram`・ADR-256）**：操作を止めたあと（アイドル時）、出力の `frame` 全体を粗いレベル（長辺 ≥ 512 px の最粗段 `coarse_level_for_long_edge`。Indexed8・フレームの列・`Dim::AtMost` 等はレベル 0）で描いた値（段 7 の傾き提案とも共有可能な内部口 `render_coarse_whole`）から、`count_partial`（`count_raster` を共有）で数えて IPC `edit_histogram(session, frame)` で送る（`{ rev, frame, r, g, b, y, count }?`）。段の値なので解析キャッシュには登録せず、出力指紋＋フレームごとに最大 8 件をセッション内でキャッシュする。`render_area(..., Area::whole_frame(frame))` を使い、`SEAM_NODE` の `cache.last` は保存・復元して表示段とのピンポンを防ぎ、進行中の表示（`edit_step`・`edit_view`）を止めず新しい要求が来たら即中断して null を返す（フロントは古い `rev` や null を破棄する）。フレームの列は表示しているフレーム 1 枚を数える。ヒストグラムの本格的な描画 UI と傾き提案の Vision 連携は段 7 のモック承認へ送る。
+- **表示のヒストグラム（`edit_histogram`・ADR-256）**：操作を止めたあと（アイドル時）、出力の `frame` 全体を粗いレベル（長辺 ≥ 512 px の最も粗いレベル `coarse_level_for_long_edge`。Indexed8・フレームの列・`Dim::AtMost` 等はレベル 0）で描いた値（段 7 の傾き提案とも共有可能な内部口 `render_coarse_whole`）から、`count_partial`（`count_raster` を共有）で数えて IPC `edit_histogram(session, frame)` で送る（`{ rev, frame, r, g, b, y, count }?`）。段の値なので解析キャッシュには登録せず、出力指紋＋フレームごとに最大 8 件をセッション内でキャッシュする。`render_area(..., Area::whole_frame(frame))` を使い、`SEAM_NODE` の `cache.last` は保存・復元して表示段とのピンポンを防ぎ、進行中の表示（`edit_step`・`edit_view`）を止めず新しい要求が来たら即中断して null を返す（フロントは古い `rev` や null を破棄する）。フレームの列は表示しているフレーム 1 枚を数える。ヒストグラムの本格的な描画 UI と傾き提案の Vision 連携は段 7 のモック承認へ送る。
 
 ### 19.4 効果（段 3）
 
@@ -87,14 +87,14 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
   - σ < 2：本物のガウスのカーネル（半径 ⌈3σ⌉。重みは f64 の `math::exp` で求め、和が 2^16 になる整数にして端数を中心に寄せる）を横・縦に 1 回ずつ。
   - 画像の外は端の画素を延ばす。届く範囲は σ ≥ 2 で `⌈3d/2⌉`、σ < 2 で `⌈3σ⌉`（どちらも保守的）。
   - アルファのない形式はアルファを 1 として同じ経路。グレーはグレーのまま。
-- **`filter.unsharp_mask` v1**（`amount` 0〜500%（100）、`radius` 0.1〜250 px（1）、`threshold` 0〜255（0））：符号化された値 v と α から、上と同じぼかしの経路（線形光へのコピーを除く）で `B = blur(v·α)`・`Bα = blur(α)` を作り、ぼかした値 `b = B/Bα`（Bα = 0 なら b = v）。チャンネルごとに `diff = v − b`、`|diff|`（8 ビットの尺度。16 ビットはしきい値を 257 倍して比べる）がしきい値未満なら変えず、ほかは `v′ = clamp(v + amount·diff)`。アルファは変えない。
+- **`filter.unsharp_mask` v1**（`amount` 0〜500%（100）、`radius` 0.1〜250 px（1）、`threshold` 0〜255（0））：符号化された値 v と α から、上と同じぼかしの経路（線形光への変換を除く）で `B = blur(v·α)`・`Bα = blur(α)` を作り、ぼかした値 `b = B/Bα`（Bα = 0 なら b = v）。チャンネルごとに `diff = v − b`、`|diff|`（8 ビットの尺度。16 ビットはしきい値を 257 倍して比べる）がしきい値未満なら変えず、ほかは `v′ = clamp(v + amount·diff)`。アルファは変えない。
 - **`filter.vignette` v1**（`amount` −100〜100（−50。負で暗く、正で明るく）、`midpoint` 0〜100（50）、`roundness` −100〜100（0）、`feather` 0〜100（50））：
   - 中心からの正規化した座標 `u = (x + 0.5 − W/2)/(W/2)`、`w = (y + 0.5 − H/2)/(H/2)`（W・H は画像。持ち上げのフレームも同じ）。丸さ r > 0 は円に寄せて `u·lerp(1, W/m, r)`・`w·lerp(1, H/m, r)`（m = min(W, H)）、r < 0 は角を残して指数 `p = 2 + 6|r|`（r ≥ 0 は p = 2）。`d = (|u|^p + |w|^p)^(1/p)`。
   - `e = smoothstep(m0 − f0/2, m0 + f0/2, d)`（`m0 = lerp(0.4, 1.4, midpoint)`、`f0 = lerp(0.05, 1.5, feather)`）。
   - 線形光で、暗く（a < 0）は `L·(1 + a·e)`、明るく（a > 0）は `L + (1 − L)·a·e`。戻りは `encode`。
   - `|u|^p`・`|w|^p` は列・行ごとの表にし、画素ごとの超越関数は `(·)^(1/p)` だけ（p = 2 は `sqrt`）。
 - **`filter.noise` v1**（`amount` 0〜100、小数（10）、`monochrome`（真））：
-  - 乱数：流れ = 画素の行 y、1 画素に k 語（モノクロ 4、色 12）で `word = x·k`（色はチャンネル c の 4 語を `x·12 + c·4` から）。`rng_at` の規約どおり。生成器は画素ごとに作らず、行の区間の先頭で 1 回作って順に読む（値は同じ）。
+  - 乱数：ストリーム = 画素の行 y、1 画素に k 語（モノクロ 4、色 12）で `word = x·k`（色はチャンネル c の 4 語を `x·12 + c·4` から）。`rng_at` の規約どおり。生成器は画素ごとに作らず、行の区間の先頭で 1 回作って順に読む（値は同じ）。
   - 値：4 つの u32 の和から平均を引いた `D = Σu − (2^33 − 2)`（Irwin–Hall。正規に近い。標準偏差は 2^32/√3）。量を整数 `A = ⌊amount·2^16/100 + 0.5⌋` にし、`n = (D·A·K·M + 2^79) >> 80`（i128 の算術シフト。`K = ⌊(√3/4)·2^32 + 0.5⌋ = 1_859_775_393`（`0x6ed9_eba1`））を足して [0, M] に切る。標準偏差は符号化の値の尺度で `0.25·amount/100`。整数だけ（`Numeric::Exact`）。
   - モノクロは 1 つの値を R・G・B に、色のノイズはチャンネルごとに別の値。
 
@@ -111,7 +111,7 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
   - `size` があれば、canvas の規則で決めた矩形の中心に揃えて、その大きさで切るか広げる（外の取り方は canvas の規則のまま）。`w == 0 || h == 0` は `OutOfRange`、`> max_dim` は `TooLarge`。
   - `Dim::AtMost` 入力：`crop` の出力高さは `(W, H)` に対して非単調のため、`size == None` の `crop`（±90°・任意角とも）は保守的に `Dim::AtMost(w.max()) × Dim::AtMost(h.max())` を推論し、`apply` 側で `clamp(1, W)`・`clamp(1, H)` に収める。また `apply`/`apply_region` 冒頭で必ず `cx.limits.check` を呼んで極端アスペクト比の `expand` によるメモリ上限超えを事前に拒否する。
 - **90° の倍数**（0°・±90°・±180°）：補間せず、画素を整数で動かすだけ（`Numeric::Exact`）。大きさは三角関数を使わず整数で決める：`±90° expand` は縦横を入れ替え、`±180°` はそのまま、`±90° crop` は `s = min(W/H, H/W)` を整数の比で求め、`W ≥ H` なら `H × max(1, ⌊H²/W⌋)`、`W < H` なら `max(1, ⌊W²/H⌋) × W` とし、`keep` はそのまま。`0°`（`size: None`）は入力をそのまま返す（タイル共有、`effect = Empty`、`SpaceMap::Identity`）。`size == None` で `expand` の `±90°` と全 `canvas` の `±180°` は `image.rotate90` と画素・形式（`Indexed8`・`Rgb8` 等を維持）・メタデータの写像（`SpaceMap::Affine`）とも完全に一致する。それ以外の 90° 倍数（`±90° crop/keep` や `size: Some(...)` 指定時）は `geom::anchor_offset(outer, inner, 1)`（偶数端数中央、奇数端数は左・上寄り）で中心揃えし（90° 倍数 `crop` は `Indexed8` 含む入力形式を維持、それ以外の `keep`/`expand` は `with_alpha(smooth_format(fmt))`）、メタデータは `SpaceMap::Reset` で警告して落とす。
-- **メタデータ**：`0°`（`size == None`）は `SpaceMap::Identity`、`size == None` で `rotate90` と同じになる場合（`±180°` 全 `canvas`・`±90° expand`）は `SpaceMap::Affine`（推論で入力が `Dim::AtMost` のときは `SpaceMap::Unknown`）でコピーする。ほかは格子・ピボット・スライスを警告して落とす（`SpaceMap::Reset`）。
+- **メタデータ**：`0°`（`size == None`）は `SpaceMap::Identity`、`size == None` で `rotate90` と同じになる場合（`±180°` 全 `canvas`・`±90° expand`）は `SpaceMap::Affine`（推論で入力が `Dim::AtMost` のときは `SpaceMap::Unknown`）で写像する。ほかは格子・ピボット・スライスを警告して落とす（`SpaceMap::Reset`）。
 - **届く範囲**：`Reach::Rotate { angle, radius, clamp_edge, in_size, out_size }`（`maps_positions() == true`）。逆写像は出力矩形の 4 隅を逆回転して `±(radius + 1)` 広げ、`clamp_edge == true`（`crop`）では完全に外へ出たタイルでも `[0..=W-1] × [0..=H-1]` にクランプした 1 px 端範囲を残す。順写像は、`clamp_edge == true` で入力変更矩形が入力の 4 辺に接するとき出力全体を返し、接しないときは入力座標系で `±(radius + 1)` 広げてから 4 隅を順回転し、出力側にも丸め余裕 `±1`（`floor(min − 1) .. ceil(max + 1)`）を加えて出力矩形で切る。90° 倍数でも `crop` かつ `size` が回転後サイズを超える場合は端クランプ対応のため `Reach::Rotate` を使う。
 - **作業領域（`work_bytes`）**：恒等および 90° 倍数は `Work::ZERO`（`0`）。任意角では出力タイル 1 枚（256×256）の最大逆回転窓（最大 `⌈256√2⌉ + 2(R + 1) + 2`、入力寸法で上限）に対して、`nearest` は `raw` のみ、`bilinear`・`lanczos3` は `raw + lin`（線形光 `f32` バッファ）を `per_task` として申告する。実装も必ずクランプ後の有効入力矩形のみを `try_reserve_exact` で確保し（小入力＋大 `size` での爆発防止）、交差が空の透明タイルは `read_rect`・確保自体を省く。
 - **プレビューのレベル**：`Scaled`。角度はそのまま、`lanczos3` は段 1 以上で `bilinear` に替える。`0°`・`±180°`（全 `canvas`）と `±90° keep`/`expand` は `size: None` を維持し、`±90° crop` と任意角（`Exact` 入力）では等倍出力の `⌈n/2^k⌉` を `size` に入れる。`Dim::AtMost` 入力でも `lanczos3 -> bilinear` と既存 `size` の縮小を行う。
@@ -150,7 +150,7 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
 
 ### 19.8 一括加工（段 8。2026-12-20 完了、ADR-259）
 
-- 調整 12・効果 4（シード付き `filter.noise` を含む）・任意角回転 1・自動補正 2 の全 19 操作はレシピに載り、一括で適用できる（上書き・別名・編集済みへの末尾に連結し・一括 Undo とも通し確認済み）。
+- 調整 12・効果 4（シード付き `filter.noise` を含む）・任意角回転 1・自動補正 2 の全 19 操作はレシピに載り、一括で適用できる（上書き・別名・編集済みアイテムのヘッドへの連結・一括 Undo とも通し確認済み）。
 - **E4 バイト一致・アイテム別解析・決定性**：`batch_tests::b18_m19_image_recipes_match_editor_e4` で 7 種入力（`Rgb8` 暗暖・明寒、`Rgba8`、`Gray8`、`Indexed8`、Display P3 ICC 付き、`Rgb16`）すべてについて、実エディタ保存（`editor::open` → `Edit::Replace` → `editor::save`）と一括保存の出力ファイル BLAKE3 ハッシュがバイト単位で完全一致すること、自動補正がアイテムごとに独立に解析されること、シード付き `filter.noise` がスレッド数（1 vs 4）によらずバイト一致することを確認した。さらに `kura-devtools bench batch --adjust`（640×480 JPEG 100 件・M19 10 操作レシピ・`MacDurability`）でも E4 対象 10 件の食い違い 0 件を確認した。
 - **事前チェック見積もり（ADR-195）**：`batch_tests::c6_m19_precheck_work_bytes_format_widening_and_skips` で、`filter.gaussian_blur(σ=250)`・`filter.unsharp_mask(r=250)`・`image.rotate(15°, expand/crop, lanczos3)` の `Op::work_bytes` が `precheck(...).memory_peak` に確実に反映されること（同一出力サイズの `rotate(expand, nearest)` より大きいことを含む）、狭いメモリ予算での成功／`TooLarge` 予測が実一括実行結果と完全一致すること、`Gray8 → Rgb8` の 3 倍ディスク見積もり・`rotate(keep)`＋JPEG の `Loss::Alpha`・`auto_*` の音声／`Frames` に対する `NotApplicable` スキップ予測が実結果と一致することを確認した。
 
@@ -173,7 +173,7 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
 - 回転の大きさの丸め・90° の倍数の中心の揃え方・`Reach::Rotate` の形・`size` を画面に出さないフラグ → 段 4 で凍結した（`crop` = `floor`・`expand` = `ceil`・`abs_cos_sin` 対称化・`anchor_offset(outer, inner, 1)`・`Reach::Rotate`・`ParamSpec.hidden`。§19.5・§19.10・ADR-255）
 - 自動の操作のプレビューの形（案 1 か案 2）→ 段 5 で案 1（`Preview::ScaledFullAnalysis`・単一継ぎ目・`need_ports`）に決めて実装した（§12.7・§19.3・§19.10・ADR-256）
 - P3 の PNG のタイルの扱い → 段 6 で、既定の RGBA8 タイルは `ImageData('display-p3') → createImageBitmap` を採用し、`.png` タイルも `display_color_space == DisplayP3` のとき元 ICC を `iCCP` に埋め込む形に決めて実装した（§19.6・§19.10・ADR-257）
-- 元と比べるキー、プリセットの足し方（末尾に連結しの広げ方か新しい編集操作か）と保存の場所 → 段 7 で、比較キーは `\` / `¥`（`IntlYen`）・`⇧\` / `⇧¥`（JIS の `]`/`}` 除外、ホールド比較のみ）、プリセットは既存の画像 `each` レシピ（`edit_recipes`）を `doc::compose_at`＋`Edit::Replace` による `Step::ApplyPreset` で選択直後へ 1 手差し込む形に決めて実装した（§4.3・§19.7・§19.10・ADR-258）。
+- 元と比べるキー、プリセットの足し方（末尾への連結の広げ方か新しい編集操作か）と保存の場所 → 段 7 で、比較キーは `\` / `¥`（`IntlYen`）・`⇧\` / `⇧¥`（JIS の `]`/`}` 除外、ホールド比較のみ）、プリセットは既存の画像 `each` レシピ（`edit_recipes`）を `doc::compose_at`＋`Edit::Replace` による `Step::ApplyPreset` で選択直後へ 1 手差し込む形に決めて実装した（§4.3・§19.7・§19.10・ADR-258）。
 
 危うい箇所：
 
@@ -357,7 +357,7 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
   - **プレビューのレベル（案 1 `Preview::ScaledFullAnalysis`）**：`render/{preview,mod,cache,area,delta,estimate}.rs` に単一継ぎ目 `seam_at`＋`PlannedNode::need_ports` を実装した。`run_node` は解決済み解析を `Op::apply` が受け取る段 k の入力 `&ins[need.input]` に紐づけて `cx.preload` 登録しつつ `need_ports` がすべてレベル 0 であることを検査する（`Solved::same_value` 維持・キャッシュヒット時は等倍値不要）。`release_schedule` は `need_ports` も走査し、`region_needs`・`render_cached_inner`（`needed_for_outputs`）・`estimate.rs`（`render_stage`）は `SEAM_NODE`＋解析キャッシュヒット（`!verify_hits`）の高速パスで未キャッシュの等倍上流ノードを実行も過大計上もしない。`analysis_fingerprint`・`verify_hit`・`focus_pins`/`pin_before` はすべて等倍 `need_ports` の指紋で統一し、`delta.rs::same_frame` に `p.need_ports == n.need_ports` を追加した。`image_regional` は変えず、`LevelFallback::Analysis` は座標依存解析のために温存した。
   - **エディタ統合（`kura-core`・`src-tauri`・フロント）**：
     - ［自動］（A）は `Step::AutoAdjust { node }` として `edit_step` / `RequestQueue` に統合（`Editor::run` で rayon プール外から `admit_preview` を確保し、`outside_the_pools` を厳守）。入力 0 は解析キャッシュ → 入力直読み/`peek_value` → 部分計画の `render_area(&prefix_plan, ..., Area::All)` で取得（下流の `cache.last` や `focus` ピンを破壊しない）し、`Edit::SetParams` の 1 操作（Undo 1 操作）として確定する（`adjust.levels` は `master` のみ設定し `red`・`green`・`blue` を既定恒等へ戻す）。
-    - 表示用ヒストグラムは IPC `edit_histogram(session, frame)`（`EditHistogramDto { rev, frame, r, g, b, y, count }`）を追加。`coarse_level_for_long_edge(full, 512)` で長辺 ≥ 512 px の最粗段を選び、段 7 の傾き提案とも共有できる内部基盤 `render_coarse_whole`（`CoarseTarget::{Output, NodeInput}`）が `render_area(..., Area::whole_frame(frame))` で描画しつつ `SEAM_NODE` の `cache.last` を `take_last`/`restore_last` で保護する。`Latest` は supersede せず自身のキャンセルを監視して中断時は `null` を返し、`State::histograms` に最大 8 件キャッシュする。フロントは `imageStore.ts` でアイドル時に取得し古い `rev`/`frame` を破棄、`ImageParts.tsx` で 1 枚の画像の `adjust.levels`・`adjust.white_balance` に［自動］ボタンを追加した（本格ヒストグラム UI と Vision 傾き提案は段 7 のモック承認へ送る）。
+    - 表示用ヒストグラムは IPC `edit_histogram(session, frame)`（`EditHistogramDto { rev, frame, r, g, b, y, count }`）を追加。`coarse_level_for_long_edge(full, 512)` で長辺 ≥ 512 px の最も粗いレベルを選び、段 7 の傾き提案とも共有できる内部基盤 `render_coarse_whole`（`CoarseTarget::{Output, NodeInput}`）が `render_area(..., Area::whole_frame(frame))` で描画しつつ `SEAM_NODE` の `cache.last` を `take_last`/`restore_last` で保護する。`Latest` は supersede せず自身のキャンセルを監視して中断時は `null` を返し、`State::histograms` に最大 8 件キャッシュする。フロントは `imageStore.ts` でアイドル時に取得し古い `rev`/`frame` を破棄、`ImageParts.tsx` で 1 枚の画像の `adjust.levels`・`adjust.white_balance` に［自動］ボタンを追加した（本格ヒストグラム UI と Vision 傾き提案は段 7 のモック承認へ送る）。
 - **プレビューのレベルの近さ**（E32：`tests/preview.rs` の `preview_approximates`。`Photo 640×424`、段 1・2）：
   - `adjust.auto_levels`（`clip: 1.0, perChannel: false`）：最大の差 23 / 21、PSNR 50.0 / 48.0 dB（上限 32）。
   - `adjust.auto_levels`（`clip: 1.0, perChannel: true`）：最大の差 16 / 18、PSNR 53.2 / 52.7 dB（上限 32）。
@@ -410,7 +410,7 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
 **段 8（一括と締め）**（2026-12-20。ADR-259）：
 
 - **一括加工通し E4 と事前チェック C6（`crates/kura-core/src/edit/batch_tests.rs`・`crates/kura-devtools/src/bench_app/batch.rs`）**：
-  - `b18_m19_image_recipes_match_editor_e4`（B18）：M19 全 19 操作を含むレシピを `Rgb8`（暗暖・明寒）・`Rgba8`・`Gray8`・`Indexed8`・Display P3 ICC 付き・`Rgb16` の 7 アイテムへ一括適用（上書き・別名・編集済み末尾に連結し・一括 Undo）し、実エディタ保存との BLAKE3 バイト完全一致（E4）、Display P3 ICC 保持、アイテム別自動補正解析、シード付き `filter.noise` のスレッド数非依存決定性（1 vs 4 スレッド）を検証した。
+  - `b18_m19_image_recipes_match_editor_e4`（B18）：M19 全 19 操作を含むレシピを `Rgb8`（暗暖・明寒）・`Rgba8`・`Gray8`・`Indexed8`・Display P3 ICC 付き・`Rgb16` の 7 アイテムへ一括適用（上書き・別名・編集済みアイテムへの末尾への連結・一括 Undo）し、実エディタ保存との BLAKE3 バイト完全一致（E4）、Display P3 ICC 保持、アイテム別自動補正解析、シード付き `filter.noise` のスレッド数非依存決定性（1 vs 4 スレッド）を検証した。
   - `c6_m19_precheck_work_bytes_format_widening_and_skips`（C6）：`gaussian_blur(σ=250)`・`unsharp_mask(r=250)`・`image.rotate(15°, expand/crop, lanczos3)` の `Op::work_bytes` が `precheck(...).memory_peak` に反映されること（`rotate(expand, lanczos3) > rotate(expand, nearest)` および `rotate(crop, lanczos3) > exposure`）、狭い予算での成功／`TooLarge` 予測と実実行結果の完全一致、`Gray8 → Rgb8` 3 倍ディスク見積もり・`rotate(keep)`＋JPEG の `Loss::Alpha`・`auto_*` の音声／`Frames` `NotApplicable` スキップ予測一致を検証した。
   - `kura-devtools bench batch --adjust` を追加し、640×480 JPEG 100 件への M19 10 操作レシピ適用（3/4/16 スレッド 上書き 1,733 / 1,340 / 532 ms、別名 1,747 / 1,342 / 544 ms、後のジョブ 15 ms）と実エディタ保存 10 件の E4 完全一致を確認した。
 - **ファズ網羅（`crates/kura-engine/src/testing/m19_args.rs`・`fuzz/fuzz_targets/m19_args.rs`・`crates/kura-engine/tests/fuzz_smoke.rs`）**：

@@ -30,7 +30,7 @@ export const POLYGON_CLOSE_RADIUS_PX = 8;
 /** 選択マスクタイルの同時取得上限（メインタイル `MAX_LOADS = 6` と揃える）。 */
 export const MAX_MASK_TILE_LOADS = 6;
 
-/** `(tx, ty)` を 32bit SMI 整数キーへコピーするストライド（最大画像幅 16384px / 256 = 64 に対し十分な余裕）。 */
+/** `(tx, ty)` を 32bit SMI 整数キーへ変換するストライド（最大画像幅 16384px / 256 = 64 に対し十分な余裕）。 */
 const TILE_KEY_STRIDE = 65536;
 
 function tileKeyOf(tx: number, ty: number): number {

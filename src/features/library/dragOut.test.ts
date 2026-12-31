@@ -69,7 +69,7 @@ describe('beginDragOut', () => {
     expect(isOwnDrop([nfd])).toBe(true);
   });
 
-  it('スキップしたアイテムは始めたときだけ通知、始められなかった理由を通知する', async () => {
+  it('スキップしたアイテムは始めたときだけ通知し、始められなかった理由を通知する', async () => {
     vi.mocked(startDragOut).mockResolvedValueOnce({
       started: true,
       dir: '/L.kuralib/staging/dragout/2',
@@ -168,7 +168,7 @@ describe('watchDrag', () => {
 });
 
 describe('useDragOutEvents', () => {
-  it('渡せなかった項目と、渡したフォルダの中で作れなかったファイルを通知、外すと受けるのをやめる', async () => {
+  it('渡せなかった項目と、渡したフォルダの中で作れなかったファイルを通知し、外すと受けるのをやめる', async () => {
     let handler: ((event: DragOutEnded) => void) | null = null;
     const unlisten = vi.fn();
     vi.mocked(onDragOutEnded).mockImplementationOnce(async (h) => {

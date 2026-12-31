@@ -6,7 +6,7 @@
 //! 1. `--library` の場所に新しいライブラリを作る（もう何かあれば拒否する）。ドット絵の PNG を N 個（シード 1, 2, …。元の内容・期待する
 //!    結果の内容がほかと重なるシードはスキップする）アプリと同じ取り込みのジョブで入れ、レシピ「トリム・4 倍」（`image.trim_alpha` →
 //!    `image.resize` 4 倍・nearest。NFR-14 と同じ編集操作）を 1 つ DB に足す（`edit::recipes::insert`。`recipes::get` で適用できる
-//!    ことも確認する）。アイテムごとに、固定の段のコーデックとエンジンで 1 回適用した結果の内容（期待する先頭）を先に求めておく。
+//!    ことも確認する）。アイテムごとに、固定の段のコーデックとエンジンで 1 回適用した結果の内容（期待するヘッド）を先に求めておく。
 //! 2. 回ごとに子（`edit crash-loop-child --batch [--save-as]`）を起こす。子はアプリと同じ渡しもの（MacEngineFactory：アプリと
 //!    同じコーデックセット・`MacDurability`。GC の時計は保存の子と同じく 8 日進める）で開き、一括のジョブがなければ全件に上書き
 //!    （`--save-as` なら別名）の一括を投入（`start_batch`。下書きは含めない）、あれば開いたときに再開したジョブが動くに任せる。
@@ -27,7 +27,7 @@
 //!      このジョブで、土台の次のバージョン）を指さない行、pending なのに一括のバージョンがあるアイテム、ほかの状態なのに一括のバージョンがある
 //!      アイテム、ヘッドの内容が期待と違うアイテム（済んだ行は 1 回適用した結果、pending と投入前は元）。
 //!    - 別名：元のアイテムに一括のバージョンがある・ヘッドの内容が元と違う。saved の行の out_item_id が空・ないアイテム・元のアイテムを
-//!      指す、2 行以上が同じコピーを指す、指すコピーの先頭が 1 回適用した結果と違う・バージョン 0 が行の元と違う（コピーのバージョン 0 は元の
+//!      指す、2 行以上が同じコピーを指す、指すコピーのヘッドが 1 回適用した結果と違う・バージョン 0 が行の元と違う（コピーのバージョン 0 は元の
 //!      アイテムの元を共有する）、version_id がそのコピーの一括のバージョン（バージョン 1・記録の `batch.job` がこのジョブ）を指さない。
 //!      コピー（元でないアイテム）の数が saved の行の数と違う、どの saved の行も指さないコピー（孤立したコピー）、バージョン 0 が
 //!      どの元とも違うコピー、コピーが 2 つ以上ある元、pending なのにコピーがある元、アイテムの数が N ＋ saved の行でない。
@@ -778,8 +778,8 @@ impl Check {
         }
     }
 
-    /// 別名の確認：元のアイテムは変わらない（一括のバージョンがない・先頭は元のまま）。saved の行の out_item_id は、それぞれ別の、
-    /// 存在するコピーを指し、その先頭は 1 回適用した結果・バージョン 0 は行の元・version_id はそのバージョン 1。コピー（元でないアイテム）は
+    /// 別名の確認：元のアイテムは変わらない（一括のバージョンがない・ヘッドは元のまま）。saved の行の out_item_id は、それぞれ別の、
+    /// 存在するコピーを指し、そのヘッドは 1 回適用した結果・バージョン 0 は行の元・version_id はそのバージョン 1。コピー（元でないアイテム）は
     /// saved の行と同じ数で、どれも saved の行が指し、どの元にも 1 つまで、pending の元にはない。アイテムの数は N ＋ saved の行。
     fn save_as_issues(&self, fx: &Fixture, out: &mut Vec<String>) {
         let n = fx.items.len();
@@ -1256,13 +1256,13 @@ mod tests {
         [k; 32]
     }
 
-    /// アイテム 1..=3（元は 10 + k、1 回適用した結果は 20 + k）と、`states` の行・一括のバージョン・先頭のある確認の結果（上書き）。
+    /// アイテム 1..=3（元は 10 + k、1 回適用した結果は 20 + k）と、`states` の行・一括のバージョン・ヘッドのある確認の結果（上書き）。
     fn sample(states: [&str; 3]) -> (Fixture, Check) {
         sample_in(states, false)
     }
 
-    /// [`sample`] の向きを選べるもの。別名（`save_as`）では、saved の行の元 k にコピー 10 + k（先頭は 1 回適用した結果・バージョン 0 は
-    /// 元・一括のバージョン 1 つ）があり、行の out_item_id が指す。元の先頭は元のまま。
+    /// [`sample`] の向きを選べるもの。別名（`save_as`）では、saved の行の元 k にコピー 10 + k（ヘッドは 1 回適用した結果・バージョン 0 は
+    /// 元・一括のバージョン 1 つ）があり、行の out_item_id が指す。元のヘッドは元のまま。
     fn sample_in(states: [&str; 3], save_as: bool) -> (Fixture, Check) {
         let fx = Fixture {
             root: PathBuf::from("/nonexistent"),
@@ -1349,7 +1349,7 @@ mod tests {
         issues.iter().any(|i| i.contains(needle))
     }
 
-    /// 途中の様子として正しいもの（済んだ行はバージョンを 1 つ指し、先頭は 1 回適用した結果。pending の先頭は元）は食い違い 0。
+    /// 途中の様子として正しいもの（済んだ行はバージョンを 1 つ指し、ヘッドは 1 回適用した結果。pending のヘッドは元）は食い違い 0。
     #[test]
     fn a_consistent_midway_state_has_no_issues() {
         let (fx, check) = sample(["saved", "pending", "pending"]);
@@ -1363,7 +1363,7 @@ mod tests {
         assert!(has(&last, "ちょうど 1 つのアイテムが 1 個"), "{last:?}");
     }
 
-    /// 2 回適用した（バージョンが 2 つ・先頭がどちらでもない）、バージョンがあるのに pending、済んだ行が消えた・バージョンを指し替えた、バージョンを指さない行、
+    /// 2 回適用した（バージョンが 2 つ・ヘッドがどちらでもない）、バージョンがあるのに pending、済んだ行が消えた・バージョンを指し替えた、バージョンを指さない行、
     /// failed の行を数える。
     #[test]
     fn issues_catch_double_application_and_lost_rows() {
@@ -1371,7 +1371,7 @@ mod tests {
         // アイテム 1 に 2 回適用した
         check.batch_versions_of.insert(1, 2);
         check.heads.insert(1, hash(99));
-        // アイテム 2 はバージョンも先頭も適用したのに、行は pending のまま
+        // アイテム 2 はバージョンもヘッドも適用したのに、行は pending のまま
         check.batch_versions_of.insert(2, 1);
         check.heads.insert(2, hash(22));
         let issues = check.issues(&fx, &BTreeMap::new());
@@ -1464,11 +1464,11 @@ mod tests {
         assert!(has(&issues, "1（元のまま）"), "{issues:?}");
     }
 
-    /// 別名：元が変わった（先頭・一括のバージョン）、pending の元のコピー・孤立したコピー・2 つ目のコピー、行の指すコピーがない・
-    /// 元を指す・2 行が同じコピーを指す・先頭やバージョン 0 が違う、unchanged の行、バージョンを指さない行、前の回と違うコピーを数える。
+    /// 別名：元が変わった（ヘッド・一括のバージョン）、pending の元のコピー・孤立したコピー・2 つ目のコピー、行の指すコピーがない・
+    /// 元を指す・2 行が同じコピーを指す・ヘッドやバージョン 0 が違う、unchanged の行、バージョンを指さない行、前の回と違うコピーを数える。
     #[test]
     fn save_as_issues_catch_changed_originals_and_stray_copies() {
-        // 元のアイテム 1 に適用してしまった（先頭が適用した結果・一括のバージョンがある）
+        // 元のアイテム 1 に適用してしまった（ヘッドが適用した結果・一括のバージョンがある）
         let (fx, mut check) = sample_in(["saved", "pending", "pending"], true);
         check.heads.insert(1, hash(21));
         check.batch_versions_of.insert(1, 1);
@@ -1541,7 +1541,7 @@ mod tests {
         );
         assert!(has(&issues, "孤立したコピー）が 3 個"), "{issues:?}");
 
-        // 2 行が同じコピーを指す・コピーの先頭がどちらでもない・バージョン 0 が別の元・unchanged の行・バージョンを指さない行
+        // 2 行が同じコピーを指す・コピーのヘッドがどちらでもない・バージョン 0 が別の元・unchanged の行・バージョンを指さない行
         let (fx, mut check) = sample_in(["saved", "saved", "unchanged"], true);
         check.rows[1].out_item = Some(11);
         check.heads.insert(11, hash(99));

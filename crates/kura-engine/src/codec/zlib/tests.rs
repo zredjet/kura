@@ -215,7 +215,7 @@ fn the_output_limit_is_exact() {
     ));
 }
 
-/// 途中で切った流れはどこで切ってもエラー（切れた流れか壊れた流れ）で、panic しない。
+/// 途中で切ったストリームはどこで切ってもエラー（切れたストリームか壊れたストリーム）で、panic しない。
 #[test]
 fn truncated_streams_are_refused_everywhere() {
     let mut rng = crate::determinism::rng(4);
@@ -229,7 +229,7 @@ fn truncated_streams_are_refused_everywhere() {
     }
 }
 
-/// 壊した流れ（ビットを反転・バイトを差し替え）を miniz_oxide と照合する：両方が読めれば同じ出力、片方だけが読むのは、記録した
+/// 壊したストリーム（ビットを反転・バイトを差し替え）を miniz_oxide と照合する：両方が読めれば同じ出力、片方だけが読むのは、記録した
 /// 違い（miniz は不完全な符号の表を一部許す）のときだけ。panic しない。
 #[test]
 fn damaged_streams_agree_with_miniz() {
@@ -267,7 +267,7 @@ fn damaged_streams_agree_with_miniz() {
     assert!(both_ok > 100 && both_err > 100, "{both_ok} {both_err}");
 }
 
-/// 手動で組み立てた流れのビットのライター（下位から）。
+/// 手動で組み立てたストリームのビットのライター（下位から）。
 struct BitW {
     out: Vec<u8>,
     acc: u64,
@@ -634,8 +634,8 @@ fn stored_zlib_round_trips() {
     }
 }
 
-/// fdeflate の受け付け（PNG・iCCP）を fdeflate 0.3.7 と照合する：miniz_oxide で圧縮したものを壊した流れと、固定のブロックの
-/// 286・287 を混ぜた流れで、`decompress_to_vec`（入力の終わりまで・Adler-32 を照合する）と同じく読めるか拒否するか、読めれば同じ値。
+/// fdeflate の受け付け（PNG・iCCP）を fdeflate 0.3.7 と照合する：miniz_oxide で圧縮したものを壊したストリームと、固定のブロックの
+/// 286・287 を混ぜたストリームで、`decompress_to_vec`（入力の終わりまで・Adler-32 を照合する）と同じく読めるか拒否するか、読めれば同じ値。
 #[test]
 fn fdeflate_flavor_matches_fdeflate() {
     let mut rng = crate::determinism::rng(10);
@@ -646,7 +646,7 @@ fn fdeflate_flavor_matches_fdeflate() {
         let level = (rng.next_u32() % 10) as u8;
         let mut z = miniz_oxide::deflate::compress_to_vec_zlib(&data, level);
         if round % 7 == 0 {
-            // 固定のブロックに 286・287 を入れた生の流れを zlib で包む（fdeflate はブロックの終わりとして読む）
+            // 固定のブロックに 286・287 を入れた生のストリームを zlib で包む（fdeflate はブロックの終わりとして読む）
             let mut w = BitW::new();
             w.put(0, 1);
             w.put(1, 2);
@@ -702,7 +702,7 @@ fn fdeflate_flavor_matches_fdeflate() {
     assert!(same > 500 && both_err > 300, "{same} {both_err}");
 }
 
-/// 固定のブロックの表は、続く固定のブロックで作り直さない（空の固定のブロックを並べた流れで、ブロックごとに作らない）。
+/// 固定のブロックの表は、続く固定のブロックで作り直さない（空の固定のブロックを並べたストリームで、ブロックごとに作らない）。
 #[test]
 fn fixed_tables_are_built_once() {
     let mut w = BitW::new();

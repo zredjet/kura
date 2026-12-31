@@ -2,7 +2,7 @@
 //!
 //! - `item_asset_get`：解析の事実・利用者の設定・実効値・フォントと 3D の情報（DB だけを読む）。
 //! - `item_asset_settings_set`：右クリックの複数の選択にも使う（画像の欄は画像だけ、試聴のループ（M13）は音声だけに付ける）。
-//! - `item_anim_get`：見たものだけ、その場でバンドの PNG を作る（ジョブにしない。決定 8）。バンドは kura:// の `/anim/{hash}/1`
+//! - `item_anim_get`：見たものだけ、その場でストリップの PNG を作る（ジョブにしない。決定 8）。ストリップは kura:// の `/anim/{hash}/1`
 //!   （`rev` が 0 でなければ `?r={rev}` を付ける）で読む。大きすぎれば `TooLarge`、混んでいれば `Busy`。
 //!
 //! DTO はほかの班の dto.rs の変更とぶつからないよう、このファイルに置く（名前は `Asset`・`Anim` で始める）。
@@ -199,7 +199,7 @@ pub struct AssetEffectiveDto {
     pub pixel_art: bool,
     /// アニメとして回せるか（コマが 2 つ以上か、格子がある）。
     pub animated: bool,
-    /// コマの数（格子があればバンドで使う数）。
+    /// コマの数（格子があればストリップで使う数）。
     pub frame_count: Option<u32>,
 }
 
@@ -531,15 +531,15 @@ impl From<AnimTag> for AnimTagDto {
     }
 }
 
-/// アニメのストリップの情報。バンドは `/anim/{hash}/{version}`（`rev` が 0 でなければ `?r={rev}`）。バンドの中のコマ f の左上は
+/// アニメのストリップの情報。ストリップは `/anim/{hash}/{version}`（`rev` が 0 でなければ `?r={rev}`）。ストリップの中のコマ f の左上は
 /// `((f % cols) × canvasW, ⌊f / cols⌋ × canvasH)`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AnimDto {
     pub hash: String,
-    /// バンドの並べ方のバージョン（今は 1）。
+    /// ストリップの並べ方のバージョン（今は 1）。
     pub version: u32,
-    /// 格子のバンドなら 1 以上（格子を変えると変わる）、ファイルのコマなら 0。
+    /// 格子のストリップなら 1 以上（格子を変えると変わる）、ファイルのコマなら 0。
     pub rev: u32,
     pub canvas_w: u32,
     pub canvas_h: u32,
@@ -583,7 +583,7 @@ impl From<AnimError> for AppError {
     }
 }
 
-/// アニメのストリップの情報。バンドがまだなければ、その場で作って `anim/ab/<hash>-1.png` に書く（長くても 0.4 秒ほど。ジョブにしない）。
+/// アニメのストリップの情報。ストリップがまだなければ、その場で作って `anim/ab/<hash>-1.png` に書く（長くても 0.4 秒ほど。ジョブにしない）。
 #[tauri::command]
 #[specta::specta]
 pub async fn item_anim_get(state: State<'_, AppState>, item_id: i64) -> Result<AnimDto, AppError> {
@@ -847,7 +847,7 @@ mod tests {
         assert_eq!(err.code, AppErrorCode::Invalid);
     }
 
-    /// バンドの情報とタグの向きは timeline.ts と同じ綴り。バンドの失敗は画面で分ける code にする。
+    /// ストリップの情報とタグの向きは timeline.ts と同じ綴り。ストリップの失敗は画面で分ける code にする。
     #[test]
     fn anim_dto_and_errors_serialize_for_the_front() {
         let dto = AnimDto::from(AnimInfo {

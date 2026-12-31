@@ -104,7 +104,7 @@ pub async fn library_restore(app: AppHandle) -> Result<LibraryRestoreDto, AppErr
     .await
 }
 
-/// 起動時に `path` のライブラリを開く（呼び出し側が [`AppState::opening`] のキーを持っている）。開けなければ理由を `error` に
+/// 起動時に `path` のライブラリを開く（呼び出し側が [`AppState::opening`] のロックを持っている）。開けなければ理由を `error` に
 /// 入れて返す。
 fn restore_from(
     app: &AppHandle,
@@ -141,7 +141,7 @@ fn restore_from(
 }
 
 /// 開いたことをログに残す。DB を新しいバージョンにした回（更新後の初回）は `upgraded` と時間を付ける（NFR-01 は 2 回目以降で
-/// 計測、初回はその外として分けて記録する。docs/requirements.md）。
+/// 計測し、初回はその外として分けて記録する。docs/requirements.md）。
 fn log_opened(session: &LibrarySession, what: &str) {
     let report = session.library().migration();
     tracing::info!(

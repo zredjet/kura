@@ -82,7 +82,7 @@ pub(crate) fn infer_format(fmt: PixelFormat, fill: Option<[u8; 4]>) -> Result<Pi
     Ok(out_fmt)
 }
 
-/// 新しいキャンバス `rect`（入力の座標）のコピー方法（入力の左上は出力の (−x, −y)）。`image.pad`・`image.fit_canvas` も使う。
+/// 新しいキャンバス `rect`（入力の座標）の写像方法（入力の左上は出力の (−x, −y)）。`image.pad`・`image.fit_canvas` も使う。
 pub(crate) fn space_of(rect: IRect) -> SpaceMap {
     SpaceMap::Affine {
         m: IntAffine::translate(-rect.x, -rect.y),

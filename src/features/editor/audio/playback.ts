@@ -493,7 +493,7 @@ export interface PlayRequest {
 
 export type PlayOutcome = 'playing' | 'rateUnsupported' | 'failed';
 
-/** 聞き比べで替える先（位置は、替える時刻 T に鳴っている位置を `map` でコピーして決める）。 */
+/** 聞き比べで替える先（位置は、替える時刻 T に鳴っている位置を `map` で写像して決める）。 */
 export interface SwitchRequest {
   source: PlaySource;
   info: SourceInfo;
@@ -501,7 +501,7 @@ export interface SwitchRequest {
   end?: number | null;
   /** ループを試聴する区間（替える先のフレーム）。 */
   loop?: FrameSpan | null;
-  /** 今鳴らしている音の位置を、替える先の位置にする（コピーできなければ null）。替える時刻に呼ぶ。 */
+  /** 今鳴らしている音の位置を、替える先の位置にする（写像できなければ null）。替える時刻に呼ぶ。 */
   map(pos: number): number | null;
 }
 

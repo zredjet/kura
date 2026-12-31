@@ -204,7 +204,7 @@ function enqueueAnimTagWrite(sessionSeq: number, itemId: number, entry: AnimTagW
 
 /**
  * 選択した Aseprite タグを `asset_settings.anim_tag` へ直列永続化し、他ペイン（インスペクタ⇔クイックルック）へ
- * 同期するフック。進行中の連続変更は最新値 1 件へ合ストリーミング、保存失敗時は永続化済みタグへロールバックする。
+ * 同期するフック。進行中の連続変更は最新値 1 件へ合流し、保存失敗時は永続化済みタグへロールバックする。
  */
 function usePersistAnimTag(itemId: number): {
   onTagChange: (tagName: string | null) => void;
@@ -325,7 +325,7 @@ export function QuickLookAnim({
 
 /**
  * インスペクタのプレビューを置き換えるもの（アニメ・フォントの見本）。置き換えないときは null（今のプレビューの枠の
- * まま。バーを作れない・フォントを読めないときもサムネイルに戻る）。
+ * まま。ストリップを作れない・フォントを読めないときもサムネイルに戻る）。
  */
 export function useAssetStage(
   data: AssetData,

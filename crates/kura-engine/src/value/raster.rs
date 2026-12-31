@@ -924,7 +924,7 @@ impl Raster {
             }
             let mut guard = cells[i]
                 .lock()
-                .map_err(|_| EngineError::Internal("タイルのキーが壊れています".into()))?;
+                .map_err(|_| EngineError::Internal("タイルのロックが壊れています".into()))?;
             if matches!(*guard, Tile::Zero) {
                 let len = rect.w as usize * rect.h as usize * bpp;
                 *guard = Tile::Data(Arc::new(alloc_zeroed(len)?));
@@ -953,7 +953,7 @@ impl Raster {
         for c in cells {
             tiles.push(
                 c.into_inner()
-                    .map_err(|_| EngineError::Internal("タイルのキーが壊れています".into()))?,
+                    .map_err(|_| EngineError::Internal("タイルのロックが壊れています".into()))?,
             );
         }
         // 途中で失敗しても、タイルは元の位置に戻す（書きかけのタイルが残るので、呼ぶ側は失敗した画像を捨てる）
@@ -982,7 +982,7 @@ impl Raster {
             let len = rect.w as usize * rect.h as usize * bpp;
             let mut guard = cells[i]
                 .lock()
-                .map_err(|_| EngineError::Internal("タイルのキーが壊れています".into()))?;
+                .map_err(|_| EngineError::Internal("タイルのロックが壊れています".into()))?;
             // 独自所有の Tile::Data はそのまま再利用し、共有中または Tile::Zero は旧画素をコピーせず新規確保する
             let reusable = match &mut *guard {
                 Tile::Data(arc) => Arc::get_mut(arc).is_some(),
@@ -1015,7 +1015,7 @@ impl Raster {
         for c in cells {
             tiles.push(
                 c.into_inner()
-                    .map_err(|_| EngineError::Internal("タイルのキーが壊れています".into()))?,
+                    .map_err(|_| EngineError::Internal("タイルのロックが壊れています".into()))?,
             );
         }
         self.tiles = tiles;
@@ -1086,7 +1086,7 @@ impl Raster {
 
     /// ダイジェストに足す（タイルの分け方によらない：大きさ・形式・パレット・行を左から順に）。
     ///
-    /// 足すバイト列は行を左から順に読んだもので、足し方（何バイトずつ渡すか）は値に効かない（BLAKE3 は流れのハッシュ）。
+    /// 足すバイト列は行を左から順に読んだもので、足し方（何バイトずつ渡すか）は値に効かない（BLAKE3 はストリームのハッシュ）。
     /// 速くするために、行を [`DIGEST_BAND_BYTES`] までのバンドに詰めてからまとめて足す（細切れに渡すと BLAKE3 の SIMD の
     /// 経路に乗らない）。幅が 1 タイルに収まる画像は、タイルの内容が行を詰めたものなのでそのまま足す。
     pub fn digest_into(&self, h: &mut Hasher) {

@@ -1143,15 +1143,15 @@ pub(super) fn audio_60min_loop_crossfade_save_stays_within_n() {
 
 /// 子プロセスに渡すエディタのケース。
 pub(super) const EDITOR_CASE: &str = "audio-editor-60min";
-/// 同じ通しのあとに、8 段の最小位相のイコライザを足してストリーミング求解、アナライザのタイル（48 チャンク）とスペクトログラムの全体を
-/// 要求切るケース（M17 段 9）。
+/// 同じ通しのあとに、8 段の最小位相のイコライザを足してストリーミングで求解し、アナライザのタイル（48 チャンク）とスペクトログラムの全体を
+/// すべて要求し終えるケース（M17 段 9）。
 pub(super) const EDITOR_EQ_CASE: &str = "audio-editor-60min-eq";
-/// 同じ通しのあとに、コンプ（クリーン）を足してストリーミング求解、圧縮量のレベルを曲の全体を見る表示で要求切る（重ねとメーター。
+/// 同じ通しのあとに、コンプ（クリーン）を足してストリーミングで求解し、圧縮量のレベルを曲の全体を見る表示ですべて要求し終える（重ねとメーター。
 /// M18 段 6）ケース。
 pub(super) const EDITOR_DYN_CASE: &str = "audio-editor-60min-dyn";
 /// 子プロセスに渡すアイテムの ID（`FILE_ENV` はライブラリの場所）。
 pub(super) const ITEM_ENV: &str = "KURA_MEM_SMOKE_ITEM";
-/// 子プロセスが結果の JSON の行の先頭に付けるフラグ。
+/// 子プロセスが結果の JSON の行の先頭に付ける目印。
 pub(super) const RESULT_MARK: &str = "KURA_MEM_SMOKE_RESULT ";
 /// エディタの N：保存の N（ソースの LRU の上限 ＋ 128 MiB：窓・作業領域・ストリーミング求解の結果。バックグラウンド処理は保存と
 /// 同じく出力を窓ごとに流す）に、エディタが保持量の上限 70 MiB（design-stage46.md §1.7：区間の表示 24 MiB × 2 ＋
@@ -1172,7 +1172,7 @@ pub(super) const EDITOR_STEPS: usize = 8;
 /// 済ませ、フェードインの終わり・trim の終わり・ループ点・gain の編集操作を種類ごとに適用し、gain のあとのバックグラウンド処理を済ませて
 /// 閉じる。エディタの数（キャッシュ・保持量・確保の見積もりのピークの最大）を 1 行の JSON で標準出力に書く。
 /// [`EDITOR_EQ_CASE`] では、閉じる前にイコライザ・アナライザ・スペクトログラムを足す（[`EDITOR_EQ_CASE`] の説明）。
-/// [`EDITOR_DYN_CASE`] では、閉じる前にコンプを足して圧縮量のレベルを要求切る（[`EDITOR_DYN_CASE`] の説明）。
+/// [`EDITOR_DYN_CASE`] では、閉じる前にコンプを足して圧縮量のレベルをすべて要求し終える（[`EDITOR_DYN_CASE`] の説明）。
 pub(super) fn editor_child() {
     use crate::bench_edit::audio::{self, AudioEditor, Kind};
     let Ok(spec) = std::env::var(CASE_ENV) else {
@@ -1328,7 +1328,7 @@ pub(super) fn audio_editor_60min_stays_within_n() {
 }
 
 /// M17 段 9（NFR-17 の続き）：[`audio_editor_60min_stays_within_n`] の通しのあとに、8 段の最小位相のイコライザを足して
-/// ストリーミング求解、アナライザのタイル（48 チャンク）とスペクトログラムの全体（幅 1,200 px・分ける）を要求切る。判定は同じ
+/// ストリーミングで求解し、アナライザのタイル（48 チャンク）とスペクトログラムの全体（幅 1,200 px・分ける）をすべて要求し終える。判定は同じ
 /// （N・見積もり × 1.25 ＋ 4 MiB・閉じたら戻る）で、N と保持量の上限にはスペクトルのストアの 16 MiB を足す
 /// （[`SPEC_STORE`]。保持量は 86 MiB 以下）。重いので、ふだんは回さない：
 /// `cargo test --release -p kura-devtools mem_smoke::tests::audio_editor_60min_eq -- --ignored --nocapture`。
@@ -1336,8 +1336,8 @@ pub(super) fn audio_editor_60min_eq_stays_within_n() {
     editor_60min(EDITOR_EQ_CASE);
 }
 
-/// M18 段 6（NFR-17 の続き）：[`audio_editor_60min_stays_within_n`] の通しのあとに、コンプ（クリーン）を足してストリーミング求解、
-/// 圧縮量のレベル（重ねとメーター）を曲の全体を見る表示（幅 1,200 px）で要求切る。判定は同じで、N と保持量の上限には
+/// M18 段 6（NFR-17 の続き）：[`audio_editor_60min_stays_within_n`] の通しのあとに、コンプ（クリーン）を足してストリーミングで求解し、
+/// 圧縮量のレベル（重ねとメーター）を曲の全体を見る表示（幅 1,200 px）ですべて要求し終える。判定は同じで、N と保持量の上限には
 /// ダイナミクスのストアの 8 MiB を足す（[`DYN_STORE`]。保持量は 78 MiB 以下）。重いので、ふだんは回さない：
 /// `cargo test --release -p kura-devtools mem_smoke::tests::audio_editor_60min_dyn -- --ignored --nocapture`。
 pub(super) fn audio_editor_60min_dyn_stays_within_n() {

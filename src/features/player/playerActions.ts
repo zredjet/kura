@@ -428,7 +428,7 @@ export function updatePlayerPrefs(patch: Partial<PlayerPrefsDto>): void {
 }
 
 /**
- * ウィンドウのフルスクリーンを監視する（シアターのボタン・F・緑のボタン・メニューのどれで変えても）。
+ * ウインドウのフルスクリーンを監視する（シアターのボタン・F・緑のボタン・メニューのどれで変えても）。
  * 入ったらシアターの右のパネルを閉じ、出たら戻す（ADR-128）。戻り値で止める。
  */
 export function watchFullscreen(): () => void {
@@ -451,7 +451,7 @@ export function watchFullscreen(): () => void {
         unlisten = stop;
       }
     })
-    .catch((error: unknown) => console.warn('ウィンドウの大きさを監視できませんでした', error));
+    .catch((error: unknown) => console.warn('ウインドウの大きさを監視できませんでした', error));
   return () => {
     stopped = true;
     unlisten?.();

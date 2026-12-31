@@ -318,7 +318,7 @@ impl BatchEnv {
 
     fn png(&self, seed: u64) -> (i64, Vec<u8>) {
         let bytes = sprite(seed);
-        let (id, _) = add_item(&self.lib, &bytes, "png", &format!("画像{seed}"));
+        let (id, _) = add_item(&self.lib, &bytes, "png", &format!("絵{seed}"));
         (id, bytes)
     }
 
@@ -477,8 +477,8 @@ fn b2_save_as_makes_named_copies() {
             })
             .unwrap();
         let k = id;
-        assert_eq!(title, format!("画像{k} のコピー"));
-        assert_eq!(name, format!("画像{k} のコピー.png"));
+        assert_eq!(title, format!("絵{k} のコピー"));
+        assert_eq!(name, format!("絵{k} のコピー.png"));
         assert_eq!(head(&env.lib, copy).hash, hash_of(&render_png(png, &g)));
         assert!(versions_of(&env.lib, *id).is_empty(), "元は変えない");
     }
@@ -891,7 +891,7 @@ fn a_panicking_item_fails_alone() {
     assert_consistent(&env.lib);
 }
 
-/// 準備の途中（先頭を読んだあと）でゴミ箱に入れられたアイテムは、ヘッドを読み直してやり直し、skipped（Trashed）になる（failed にしない）。
+/// 準備の途中（ヘッドを読んだあと）でゴミ箱に入れられたアイテムは、ヘッドを読み直してやり直し、skipped（Trashed）になる（failed にしない）。
 #[test]
 fn an_item_trashed_while_preparing_is_skipped_as_trashed() {
     let once = Arc::new(AtomicBool::new(false));
@@ -1079,7 +1079,7 @@ fn b6_skip_rules() {
     assert_consistent(&env.lib);
 }
 
-/// B8：編集済みのアイテムにはヘッドの文書に末尾に連結する（バージョン 2 の文書は先頭の操作とレシピの操作。値は両方を適用したもの）。
+/// B8：編集済みのアイテムにはヘッドの文書の末尾に連結する（バージョン 2 の文書はヘッドの操作とレシピの操作。値は両方を適用したもの）。
 #[test]
 fn b8_edited_items_compose_onto_the_head() {
     let env = BatchEnv::new();
@@ -1289,7 +1289,7 @@ fn b16_eq_recipes_match_the_sequential_render() {
         ),
     ];
     for (n, (phase, mode)) in modes.into_iter().enumerate() {
-        // 編集済みのアイテムにはヘッドの文書に末尾に連結する（B8）ので、向きごとに未編集のアイテムを置く
+        // 編集済みのアイテムにはヘッドの文書の末尾に連結する（B8）ので、向きごとに未編集のアイテムを置く
         let sources: Vec<(i64, [u8; 32], Value, &str)> =
             [("wav", 2u16, 3 * 65_536 + 77), ("flac", 1, 70_001)]
                 .iter()
@@ -1489,7 +1489,7 @@ fn overwrite_outside(lib: &Library, engine: &Arc<EngineServices>, item: i64) {
         .unwrap();
 }
 
-/// B7：準備してからコミットするまでにヘッドが変われば（一括の外の保存）、1 回だけヘッドを読み直してやり直し、新しいヘッドに末尾に連結する。
+/// B7：準備してからコミットするまでにヘッドが変われば（一括の外の保存）、1 回だけヘッドを読み直してやり直し、新しいヘッドの文書の末尾に連結する。
 /// コミットのたびに変わり続ければ、2 回目で skipped（Conflict）にして先へ進む。
 #[test]
 fn b7_a_conflict_is_retried_once() {
@@ -1754,7 +1754,7 @@ fn an_overwrite_matching_another_item_is_existing() {
         .unwrap()
         .0;
     assert_ne!(fast, png);
-    let (b, _) = add_item(&env.lib, &fast, "png", "画像のコピー");
+    let (b, _) = add_item(&env.lib, &fast, "png", "絵の写し");
     let recipe = env.recipe("反転", &doc(&[flip("vertical")], None), Vec::new());
     let record = env.run(recipe, &[a, b], BatchMode::Overwrite);
     assert_done(&record);
@@ -2168,7 +2168,7 @@ fn c1_the_precheck_predicts_the_rows() {
 }
 
 /// C2：出力の形（元 24×20 → 4 倍の 96×80、例と変わる件数）、失うもの（JPEG は非可逆・透明。上書きで大きさが変わり格子の
-/// 設定があれば素材の設定。別名は設定をコピーしないので出さない）、編集済みに末尾に連結するもの、ディスクの目安（元の大きさ × 値の比 16、
+/// 設定があれば素材の設定。別名は設定をコピーしないので出さない）、編集済みの文書の末尾に連結するもの、ディスクの目安（元の大きさ × 値の比 16、
 /// 上書きはバージョン 1 以上の今のファイルが置き換わる）、メモリの見積もり。透明のある画像は JPEG に書けずに失敗する（描かないので
 /// 「透明」は書けないかもしれないという見込み）。PNG なら適用すると見込みの大きさになる。
 #[test]
@@ -2291,7 +2291,7 @@ fn c2_the_precheck_reports_shapes_losses_and_disk() {
         .encode_bytes(&indexed, "png", &json!({}), &NoMonitor)
         .unwrap()
         .0;
-    let (pal, _) = add_item(&env.lib, &pal_png, "png", "パレットの画像");
+    let (pal, _) = add_item(&env.lib, &pal_png, "png", "パレットの絵");
     let p = precheck_of(
         &env,
         RecipeSource::Recipe(recipe),
@@ -3217,7 +3217,7 @@ fn sources_of(lib: &Library, item: i64) -> Vec<(Option<i64>, i64, Vec<u8>, i64)>
 fn m1_a_sheet_is_made_from_the_selection_in_order() {
     let env = BatchEnv::new();
     let (a, _) = env.png(1);
-    let small = solid_png(&env, 10, 8, [0, 200, 0, 255], "小さい画像");
+    let small = solid_png(&env, 10, 8, [0, 200, 0, 255], "小さい絵");
     let anim = anim_gif(&env);
     let pinned = CodecSet::pinned();
     let (sound, _) = add_audio(
@@ -3284,7 +3284,7 @@ fn m1_a_sheet_is_made_from_the_selection_in_order() {
             )
         })
         .unwrap();
-    assert_eq!(title, "画像1 のシート");
+    assert_eq!(title, "絵1 のシート");
     let src = sources_of(&env.lib, made);
     assert_eq!(
         src.iter().map(|s| (s.0, s.3)).collect::<Vec<_>>(),
@@ -3574,7 +3574,7 @@ fn m6_a_pending_merge_does_not_block_its_sources() {
     assert!(env.jobs.wait_idle(WAIT));
     assert_done(&env.jobs.get(job).unwrap());
     let made = env.rows(job)[0].4.unwrap();
-    // 来歴は読んだときの先頭（保存のあとならバージョン 1、前ならバージョン 0）
+    // 来歴は読んだときのヘッド（保存のあとならバージョン 1、前ならバージョン 0）
     let src = sources_of(&env.lib, made);
     assert_eq!(src.len(), 2);
     assert!(matches!(src[0].1, 0 | 1), "{src:?}");
@@ -3930,7 +3930,7 @@ fn editor_save_hash(bytes: &[u8], graph: &Graph) -> [u8; 32] {
 /// B18（M19 段 8。docs/editing.md §19.8・roadmap M19 完了条件）：
 /// M19 の全 19 操作（調整 12・効果 4［シード付き noise 込み］・任意角回転 1・自動補正 2）を含むレシピを
 /// `Rgb8`（暗暖・明寒）・`Rgba8`・`Gray8`・`Indexed8`・Display P3 ICC 付き・`Rgb16` の 7 アイテムに一括適用し、次を確認する：
-/// 1. 上書き・別名・編集済みアイテムへの末尾に連結し・一括 Undo がすべて正しく動く。
+/// 1. 上書き・別名・編集済みアイテムのヘッドへの連結・一括 Undo がすべて正しく動く。
 /// 2. E4：全アイテムでエディタ保存（`editor::open` → `Edit::Replace` → `editor::save`）と一括保存の出力ファイル BLAKE3 ハッシュが
 ///    バイト単位で完全一致する。Display P3 ICC も保持される。
 /// 3. 自動補正（`auto_levels`・`auto_white_balance`）はアイテムごとに独立に解析される。
@@ -4045,7 +4045,7 @@ fn b18_m19_image_recipes_match_editor_e4() {
         );
     }
 
-    // 4. 編集済みアイテムへの末尾に連結し（exposure 適用済み → レシピ B を上書き）
+    // 4. 編集済みアイテムのヘッドへの連結（exposure 適用済み → レシピ B を上書き）
     let mut pre_edit = Graph::new_single();
     pre_edit
         .push_linear("adjust.exposure", 1, json!({ "ev": 0.5 }), 0)
@@ -4065,7 +4065,7 @@ fn b18_m19_image_recipes_match_editor_e4() {
     assert_eq!(
         head(&env.lib, items[0].0).hash,
         editor_save_hash(items[0].3, &combined),
-        "編集済みアイテムへの末尾に連結しが E4 違反"
+        "編集済みアイテムのヘッドへの連結が E4 違反"
     );
 
     // 5. 自動補正のアイテム別解析検証（明暗・色かぶりの異なる 2 枚でそれぞれ固有の解析結果が該当する）
@@ -4704,7 +4704,7 @@ fn m21_mask_erase_graph(opacity: f64, out_fmt: Option<&str>) -> Graph {
 /// 異なる大きさ・形式（JPEG `Rgb8` 64×48・PNG `Rgba8` 48×64・PNG `Gray8` 40×32・PNG `Rgb16` 56×40・
 /// Display P3 ICC 付き PNG `Rgb8` 72×48）の 5 アイテムへ一括適用し、次を確認する：
 /// 1. エディタ文書（外す 0 入力レイヤー付き）から `recipes::create_from_editor` で保存・一覧取得・`.kurarecipe` 往復ができる。
-/// 2. E4：上書き・別名・既存マスク編集済みアイテムへの末尾に連結し・一括 Undo で全件がエディタ保存と BLAKE3 バイト完全一致する。
+/// 2. E4：上書き・別名・既存マスク編集済みアイテムのヘッドへの連結・一括 Undo で全件がエディタ保存と BLAKE3 バイト完全一致する。
 /// 3. Display P3 ICC が保存後も保持され、スレッド数（1 vs 4）に依らず決定的に一致する。
 #[test]
 fn b19_m21_mask_recipes_match_editor_e4() {
@@ -4907,7 +4907,7 @@ fn b19_m21_mask_recipes_match_editor_e4() {
     assert_eq!(
         head(&env.lib, items[1].0).hash,
         editor_save_hash_ext(items[1].4, items[1].3, &combined),
-        "マスク編集済みアイテムへのマスクレシピ末尾に連結しが E4 違反"
+        "マスク編集済みアイテムへのマスクレシピの末尾への連結が E4 違反"
     );
 
     // 5. スレッド数非依存決定性（1 vs 4 スレッド）
@@ -5939,7 +5939,7 @@ fn ml_batch_budget_overflow_fails_promptly_and_no_deadlock_with_editor() {
         .unwrap()
     });
     std::thread::sleep(Duration::from_millis(80));
-    // Batch が Arbiter 待機中に MemoryBudget を一切握っていないことを検証（全量 4 MiB を即確保可能）
+    // Batch が Arbiter 待機中に MemoryBudget を一切確保していないことを検証（全量 4 MiB を即確保可能）
     let whole_budget = budget_clone
         .try_acquire(4 << 20, kura_engine::budget::Class::Interactive)
         .expect("Batch は Arbiter 待機中に MemoryBudget を保持していないこと");
@@ -6539,7 +6539,7 @@ fn ml_batch_precheck_existing_fixed_mask_over_64mp_and_audio_notes() {
     });
     head_g.next_id = 2;
     head_g.outputs[0].from = kura_engine::doc::PortRef::Node { id: NodeId(1) };
-    // 先頭バージョンとして直接保存（簡易登録）
+    // ヘッドバージョンとして直接保存（簡易登録）
     env.lib
         .db()
         .write(move |tx| {

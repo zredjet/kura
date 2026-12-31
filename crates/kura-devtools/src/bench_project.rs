@@ -286,7 +286,7 @@ fn item_count(library: &Library) -> Result<i64, String> {
         .map_err(|e| e.to_string())
 }
 
-/// 再照合のジョブを 1 本積み、終わるまで待つ（ジョブを投入してから Done まで。ほかの種類のジョブは見ない）。
+/// 再照合のジョブを 1 件投入し、終わるまで待つ（ジョブを投入してから Done まで。ほかの種類のジョブは見ない）。
 fn scan(jobs: &JobManager) -> Result<(f64, ScanResult), String> {
     let started = Instant::now();
     let id = project::queue_scan(jobs)

@@ -3,7 +3,7 @@
  *
  * - 表示の設定（チャンネルの分け方・下限）は見た目の設定なので localStorage（`kura.audioSpectrogram.v1`）。表示対象（ポート）は
  *   エディタを開いている間だけ保持する（文書にも localStorage にも入れない）。
- * - チャンネル：分ける（既定。波形と同じくチャンネルごとのレベル）・和・L・R・M・S（ステレオだけ）・各チャンネル（3 つ以上）。
+ * - チャンネル：分ける（既定。波形と同じくチャンネルごとのレーン）・和・L・R・M・S（ステレオだけ）・各チャンネル（3 つ以上）。
  *   選べないもの（表示対象のチャンネルの数が変わった）は分けるに戻して要求する（Rust の `valid_for` と同じ判定）。
  * - 表示対象の形（レート・チャンネルの数）は、Rust の応答（`spectro`）が届くまでノードの入力の形から見積もる。
  */
@@ -95,7 +95,7 @@ export function channelsLabel(ch: EditSpectroChannelsDto, channels: number): str
   return ch.type === 'split' ? tg.split : channelName(ch.channel, channels);
 }
 
-/** レベルの名前（右上。分けるならチャンネルごと（モノラルは空、ステレオは L・R）、1 つならその名前）。 */
+/** レーンの名前（右上。分けるならチャンネルごと（モノラルは空、ステレオは L・R）、1 つならその名前）。 */
 export function spectroLaneNames(ch: EditSpectroChannelsDto, channels: number): string[] {
   if (ch.type === 'one') return [channelName(ch.channel, channels)];
   return Array.from({ length: Math.max(1, channels) }, (_, i) => t.channelLabel(i, channels));
@@ -178,7 +178,7 @@ export function spectroPortLabel(port: SpectroPort, nodes: readonly EditAudioNod
   return n ? tg.portOf(n.name, port.side) : tg.portOutput;
 }
 
-/** 段の左の周波数の目盛り（100・1k・10k のうちナイキストより下のもの）と、レベルの中の高さの割合（下が 0）。 */
+/** レーンの左の周波数の目盛り（100・1k・10k のうちナイキストより下のもの）と、レーンの中の高さの割合（下が 0）。 */
 export function spectroFreqTicks(bands: number, nyquist: number): { label: string; at: number }[] {
   if (!(bands > 0) || !(nyquist > 0)) return [];
   const out: { label: string; at: number }[] = [];

@@ -1030,7 +1030,7 @@ fn aseprite_bytes(
         }
     };
     let zlib = |d: &[u8]| crate::codec::zlib::store_zlib(d);
-    // 画素の値（流れはフレームと層、位置は画素の番号）
+    // 画素の値（ストリームはフレームと層、位置は画素の番号）
     let pixel = |stream: u64, i: u64| -> Vec<u8> {
         let mut r =
             determinism::rng_at(determinism::splitmix64(seed ^ stream), 0, u128::from(i) * 4);

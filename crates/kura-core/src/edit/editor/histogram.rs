@@ -449,7 +449,7 @@ pub fn histogram(
     histogram_target(env, session, frame, HistogramTarget::Output)
 }
 
-/// 表示用ヒストグラム（`edit_histogram` の実体）：出力全体または指定ノードの入力 0 全体を長辺 ≥ 512 px の最粗段で描いて数える。
+/// 表示用ヒストグラム（`edit_histogram` の実体）：出力全体または指定ノードの入力 0 全体を長辺 ≥ 512 px の最も粗いレベルで描いて数える。
 /// `Latest` を supersede せず（キャンバス描画を止めない）、新しい `edit_step`/`edit_view` が来たら自ら中断して `Ok(None)` を返す。
 pub fn histogram_target(
     env: &EditorEnv<'_>,

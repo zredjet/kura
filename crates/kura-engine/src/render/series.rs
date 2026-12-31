@@ -1,5 +1,5 @@
 //! 表示だけの系列を流す API（M18 段 1。docs/editing.md §18.8）：ノードのカーネルが出す系列（ダイナミクスの圧縮量など。出力の値では
-//! なく操作の内部の値）を、出力の流れと同じ窓（`stream_windows`）ごとに描いて渡す。
+//! なく操作の内部の値）を、出力のストリームと同じ窓（`stream_windows`）ごとに描いて渡す。
 //!
 //! - 窓ごとに、ノードの入力 0 を、そのノードの `audio_reach` で窓から逆に写像した区間だけ範囲の描画で描き
 //!   （`window_value`。上流のノードは今どおりキャッシュを使う）、ノードのカーネルを作って `AudioKernel::render_series` で描く。
@@ -116,7 +116,7 @@ impl Engine {
         )
     }
 
-    /// [`Engine::stream_node_series`] に、ノードの入力・出力の平面を添えたもの（M18 段 5。[`SeriesExtras`]）。流れの
+    /// [`Engine::stream_node_series`] に、ノードの入力・出力の平面を添えたもの（M18 段 5。[`SeriesExtras`]）。ストリームの
     /// チャンネルは、系列（申告した数）・入力のチャンネル（`extras.input`）・出力のチャンネル（`extras.output`）の順。
     #[allow(clippy::too_many_arguments)]
     pub fn stream_node_series_with(

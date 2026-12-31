@@ -587,7 +587,7 @@ export function previewLayerText(
 
 /**
  * L4「文字」タブまたは下部カプセルから既存文字レイヤーへ `merge` / `step` 確定更新を送る。
- * 送出した手チケット（`acked` 照合用）を返す（インライン編集中や未送出時は `null`）。
+ * 送出した操作チケット（`acked` 照合用）を返す（インライン編集中や未送出時は `null`）。
  */
 export function commitLayerText(
   layerId: number,

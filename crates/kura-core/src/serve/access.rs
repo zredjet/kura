@@ -1,8 +1,8 @@
 //! kura:// の受け付けと応答のヘッダ、CSP の確認（docs/architecture.md §4.1）。
 //!
-//! Tauri に依らない純粋な関数にして、CI（Linux）で回す。src-tauri はこれを HTTP の型にコピーするだけ。
+//! Tauri に依らない純粋な関数にして、CI（Linux）で回す。src-tauri はこれを HTTP の型に変換するだけ。
 
-/// kura:// を受け付ける WebView のラベル（メインウィンドウ）。
+/// kura:// を受け付ける WebView のラベル（メインウインドウ）。
 pub const MAIN_WEBVIEW: &str = "main";
 
 /// `tauri build` のページの origin（macOS）。

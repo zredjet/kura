@@ -7,8 +7,8 @@
 //! - 受け付け（RFC 1951 のとおり）：ブロックの型 3、stored の LEN と NLEN の食い違い、長さの符号 286・287、距離の符号 30・31、
 //!   出力の先頭より前を指す距離、過剰な符号の長さ、文字と長さの符号の不完全な符号（距離の符号は 1 つだけなら長さ 1 の不完全を許す。
 //!   zlib と同じ）、end-of-block の符号のない動的ブロック、繰り返しの符号が数を超える・最初の符号が前の長さの繰り返し、は壊れた
-//!   流れ。途中で切れた流れは [`ZError::Truncated`]。呼び出し側の要る受け付けの違い（PNG の甘さ）は [`Options`] で選ぶ。
-//! - zlibのヘッダ（CMF・FLG）は方式 8・窓 32 KiB 以下・FCHECK・FDICT なしを確認し、Adler-32 は [`Options::check_adler`] のとき
+//!   ストリーム。途中で切れたストリームは [`ZError::Truncated`]。呼び出し側の要る受け付けの違い（PNG の甘さ）は [`Options`] で選ぶ。
+//! - zlib のヘッダ（CMF・FLG）は方式 8・窓 32 KiB 以下・FCHECK・FDICT なしを確認し、Adler-32 は [`Options::check_adler`] のとき
 //!   だけ照合する。ストリームの終わりのあとのデータは読まない（呼び出し側が決める）。
 //! - 整数だけで決まるので、どのターゲットでも同じ出力。`unsafe` は使わない。
 
@@ -127,18 +127,18 @@ pub fn adler32(data: &[u8]) -> u32 {
 
 // ---------------------------------------------------------------- 展開
 
-/// 展開のエラー（呼び出し側が自分のコーデックのエラーにコピーする）。
+/// 展開のエラー（呼び出し側が自分のコーデックのエラーに変換する）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZError {
-    /// 流れが途中で切れた。
+    /// ストリームが途中で切れた。
     Truncated,
-    /// 流れが壊れている（理由）。
+    /// ストリームが壊れている（理由）。
     Corrupt(&'static str),
     /// 出力が上限を超えた。
     TooLong,
     /// Adler-32 が合わない。
     Adler,
-    /// 流れが終わったが、出力が求めた大きさに足りない（[`inflate_exact`]）。
+    /// ストリームが終わったが、出力が求めた大きさに足りない（[`inflate_exact`]）。
     Short,
     /// ストアを確保できない（バイト）。
     Alloc(usize),
@@ -192,7 +192,7 @@ impl Input for SliceInput<'_> {
 /// 展開の設定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
-    /// zlibのヘッダと Adler-32 の末尾がある（偽なら生の deflate）。
+    /// zlib のヘッダと Adler-32 の末尾がある（偽なら生の deflate）。
     pub zlib: bool,
     /// Adler-32 を照合する（zlib のときだけ）。
     pub check_adler: bool,
@@ -202,7 +202,7 @@ pub struct Options {
     pub flavor: Flavor,
 }
 
-/// 受け付けの細部（照合する相手の実装に合わせる。どれも正しい流れの値は同じ）。
+/// 受け付けの細部（照合する相手の実装に合わせる。どれも正しいストリームの値は同じ）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flavor {
     /// zlib（inftrees.c）：文字と長さ・距離の表の不完全な符号は、1 つだけの長さ 1 の符号と符号のない距離の表だけ許す。固定の
@@ -534,7 +534,7 @@ pub struct Inflate<I: Input> {
     /// ビットのストア（下位から読む）と、その中の数。
     bits: u64,
     nbits: u32,
-    /// 入力の終わりのあとに追加した 0 のバイトの数（切れた流れを見つける）。
+    /// 入力の終わりのあとに追加した 0 のバイトの数（切れたストリームを見つける）。
     pad: u32,
     /// 出力のストア：[0, r) は渡し済み（窓）、[r, w) はまだ渡していない、[w, ..) は空き。
     out: Vec<u8>,
@@ -614,7 +614,7 @@ impl<I: Input> Inflate<I> {
         &mut self.input
     }
 
-    /// 同じ入力で新しい流れを始める（読み置いた入力・出力・状態を捨てる。APNG のフレームごとの流れ）。
+    /// 同じ入力で新しいストリームを始める（読み置いた入力・出力・状態を捨てる。APNG のフレームごとのストリーム）。
     pub fn restart(&mut self) {
         self.inbuf.clear();
         self.pos = 0;
@@ -665,7 +665,7 @@ impl<I: Input> Inflate<I> {
             + ((self.nbits / 8) as usize).saturating_sub(self.pad as usize)
     }
 
-    /// まだ渡していない出力が `want` バイト以上になるか、流れが終わるまで展開する。まだ渡していない出力のバイト数を返す。
+    /// まだ渡していない出力が `want` バイト以上になるか、ストリームが終わるまで展開する。まだ渡していない出力のバイト数を返す。
     pub fn fill(&mut self, want: usize) -> Result<usize, Error> {
         // 窓 ＋ 求める長さ ＋ 詰める回数を減らす余り（詰めるたびに窓の 32 KiB をコピーするので、その 8 倍ほど書いてから詰める）。総量の
         // 見込みがあれば、それ（と一致のはみ出しの長さ）より大きくしない
@@ -691,7 +691,7 @@ impl<I: Input> Inflate<I> {
                     self.grow_to(self.out.len().saturating_add(more))?;
                 }
             }
-            // 要る部分を出したら先を読まない（PNG：最後の行のあとの流れは読まない）。総量の見込みがあれば、その終わりまでは先に
+            // 要る部分を出したら先を読まない（PNG：最後の行のあとのストリームは読まない）。総量の見込みがあれば、その終わりまでは先に
             // 展開してよい（ストアの空きのかぎり。行ごとに止めない）
             let mut goal = self.r + want;
             if let Some(h) = self.hint {
@@ -734,7 +734,7 @@ impl<I: Input> Inflate<I> {
         self.adler_at = self.w;
     }
 
-    /// ビットのストアに 56 ビット以上積む（入力の終わりのあとは 0 を追加し、その数を数える）。
+    /// ビットのストアに 56 ビット以上になるまで補充する（入力の終わりのあとは 0 を追加し、その数を数える）。
     #[inline]
     fn refill(&mut self) -> Result<(), Error> {
         if self.pos + 8 <= self.inbuf.len() {
@@ -791,7 +791,7 @@ impl<I: Input> Inflate<I> {
         Ok(())
     }
 
-    /// `n` ビットを読み捨てる（追加してある前提）。入力の終わりのあとの 0 まで読んだら切れた流れ。
+    /// `n` ビットを読み捨てる（追加してある前提）。入力の終わりのあとの 0 まで読んだら切れたストリーム。
     #[inline]
     fn drop_bits(&mut self, n: u32) -> Result<(), ZError> {
         self.bits >>= n;
@@ -854,7 +854,7 @@ impl<I: Input> Inflate<I> {
                     return Err(ZError::Corrupt("zlib の窓が大きすぎます").into());
                 }
                 if ((cmf << 8) | flg) % 31 != 0 {
-                    return Err(ZError::Corrupt("zlibのヘッダの検査が合いません").into());
+                    return Err(ZError::Corrupt("zlib のヘッダの検査が合いません").into());
                 }
                 if flg & 0x20 != 0 {
                     return Err(ZError::Corrupt("zlib の辞書は使えません").into());
@@ -910,7 +910,7 @@ impl<I: Input> Inflate<I> {
                 self.state = State::Stored(len);
             }
             1 => {
-                // 直前も固定のブロックなら表はそのまま（同じ表。空の固定のブロックを並べた流れで作り直さない）
+                // 直前も固定のブロックなら表はそのまま（同じ表。空の固定のブロックを並べたストリームで作り直さない）
                 if !self.fixed_tables {
                     let mut lens = [0u8; 320];
                     lens[..144].fill(8);
@@ -1132,8 +1132,8 @@ impl<I: Input> Inflate<I> {
         Ok(())
     }
 
-    /// 速い経路：入力に 8 バイト以上（追加足しが 1 回の読みで済む）、出力に一致の最大より広い空き、上限までの余りがあるあいだ、ビットの
-    /// ストアと位置を手元に持って読む。1 回の追加足し（56 ビット以上）で文字の項目（1 つ 15 ビットまで）を 3 つまで続けて読み、
+    /// 速い経路：入力に 8 バイト以上（補充が 1 回の読みで済む）、出力に一致の最大より広い空き、上限までの余りがあるあいだ、ビットの
+    /// ストアと位置を手元に持って読む。1 回の補充（56 ビット以上）で文字の項目（1 つ 15 ビットまで）を 3 つまで続けて読み、
     /// 長さと距離（合わせて 48 ビットまで）の前で足りなければ追加足す。end-of-block まで読めば真。条件が崩れたらふつうの経路に戻す
     /// （偽）。値と受け付けはふつうの経路と同じ。
     fn fast(&mut self, goal: usize) -> Result<bool, Error> {
@@ -1180,7 +1180,7 @@ impl<I: Input> Inflate<I> {
             }
             refill!();
             let mut e = lit[(b & lit_mask) as usize];
-            // 文字の項目を 3 つまで（追加足した 56 ビットで足りる）
+            // 文字の項目を 3 つまで（補充た 56 ビットで足りる）
             if o < lit_end {
                 let mut k = 0;
                 while k < 3 {
@@ -1354,7 +1354,7 @@ impl<I: Input> Inflate<I> {
     }
 }
 
-/// zlib の `src` を、ちょうど `expect` バイトに展開する（Adler-32 を照合する。多くても少なくても壊れた流れ）。ストリームの終わりの
+/// zlib の `src` を、ちょうど `expect` バイトに展開する（Adler-32 を照合する。多くても少なくても壊れたストリーム）。ストリームの終わりの
 /// あとのデータは読まない。不完全な符号の受け付けは miniz_oxide と同じ（aseprite のセル。前の miniz_oxide の
 /// `decompress_slice_iter_to_slice` と同じ受け付け）。
 pub fn inflate_exact(src: &[u8], expect: usize) -> Result<Vec<u8>, Error> {

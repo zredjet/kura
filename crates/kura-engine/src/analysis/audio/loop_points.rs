@@ -78,7 +78,7 @@ pub fn read(a: &Audio) -> LoopReport {
     read_parts(&a.meta, a.frames() as u64, a.rate())
 }
 
-/// メタデータ `meta`・長さ `frames`・レート `rate` から読む（`read` と流れの `finish` が同じ関数を通る。M13 段 2）。
+/// メタデータ `meta`・長さ `frames`・レート `rate` から読む（`read` とストリームの `finish` が同じ関数を通る。M13 段 2）。
 pub fn read_parts(meta: &AudioMeta, frames: u64, rate: u32) -> LoopReport {
     let range = writable_loop(meta.loop_range, frames)
         .map(|LoopRange { start, end }| FrameSpan { start, end });
@@ -104,7 +104,7 @@ pub fn read_parts(meta: &AudioMeta, frames: u64, rate: u32) -> LoopReport {
     }
 }
 
-/// ループ点とマーカーの流れ（M13 段 2）：サンプルは数えるだけで、`finish` で終わりのメタデータと長さから読む（`read` と同じ）。
+/// ループ点とマーカーのストリーム（M13 段 2）：サンプルは数えるだけで、`finish` で終わりのメタデータと長さから読む（`read` と同じ）。
 struct LoopStream {
     rate: u32,
     channels: usize,
@@ -173,7 +173,7 @@ impl Analysis for LoopAnalysis {
     type Params = NoParams;
     type Output = LoopReport;
 
-    /// 流れ（M13 段 2）：サンプルは数えるだけ（長さの決まった形も上限の形も）。
+    /// ストリーム（M13 段 2）：サンプルは数えるだけ（長さの決まった形も上限の形も）。
     fn stream(_p: &NoParams, input: &Shape) -> Option<Box<dyn AudioStream>> {
         let Shape::Audio {
             rate,

@@ -73,7 +73,7 @@ export function secondsText(ms: number): string {
   return String(Number((Math.max(0, ms) / 1000).toFixed(2)));
 }
 
-/** アニメ「8 コマ · 0.8 秒」（バーの長さがあれば秒も。1 周の長さで、0ms のコマは 100ms）。1 コマなら「なし」。 */
+/** アニメ「8 コマ · 0.8 秒」（ストリップの長さがあれば秒も。1 周の長さで、0ms のコマは 100ms）。1 コマなら「なし」。 */
 export function animText(frameCount: number | null, anim: AnimDto | null): string {
   const frames = anim?.frameCount ?? frameCount;
   if (frames === null || frames === undefined || frames < 2) {
@@ -86,7 +86,7 @@ export function animText(frameCount: number | null, anim: AnimDto | null): strin
   return t.animFramesSeconds(formatCount(frames), secondsText(total));
 }
 
-/** 格子「16 × 16 · 12 コマ」か「なし」。`frames` は実効のコマの数（格子があればバーで使う数）。 */
+/** 格子「16 × 16 · 12 コマ」か「なし」。`frames` は実効のコマの数（格子があればストリップで使う数）。 */
 export function gridText(grid: AssetGridDto | null, frames: number | null): string {
   if (!grid) {
     return t.gridNone;

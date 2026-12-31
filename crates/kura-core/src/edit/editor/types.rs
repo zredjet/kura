@@ -40,7 +40,7 @@ impl<'a> EditorEnv<'a> {
     }
 }
 
-/// エディタのエラー（src-tauri が `AppError` の code にコピーする）。
+/// エディタのエラー（src-tauri が `AppError` の code に変換する）。
 #[derive(Debug, thiserror::Error)]
 pub enum EditorError {
     /// エディタがない（閉じた・別のアイテムを開いた・開いている途中）。
@@ -154,7 +154,7 @@ impl EditorError {
     }
 }
 
-/// 拒否・失敗の種類（src-tauri の `AppErrorCode` にコピーする）。
+/// 拒否・失敗の種類（src-tauri の `AppErrorCode` に変換する）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProblemCode {
     Invalid,

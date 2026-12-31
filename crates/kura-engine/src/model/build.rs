@@ -390,7 +390,7 @@ pub fn sample_glbs() -> Result<Vec<(&'static str, Vec<u8>)>, EngineError> {
     b.root(n);
     out.push(("alpha", b.build()));
 
-    // バンドと扇（索引なし）と、KHR_mesh_quantization の正規化した u16 の位置
+    // 三角形ストリップと三角形ファン（インデックスなし）と、KHR_mesh_quantization の正規化した u16 の位置
     let mut b = GlbBuilder::new();
     let strip = b.floats(
         &[

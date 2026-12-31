@@ -6,7 +6,7 @@
  * - 切り詰め：切り抜きと同じ流れ（`trim.ts`）。端をドラッグ・数の欄で直し、↵ で確定、esc・ほかのツール・ほかの編集操作でやめる。
  * - フェード：段の上の角の三角をドラッグして `handle{fadeIn|fadeOut, node, preview}`、離したら `commitPreview`。
  *   フェード・ループのドラッグは esc でやめられる（`cancelAudioDrag`。仮の値を捨てる）。
- * - ループ：目盛りのレベルのマーカー 2 本をドラッグして `handle{loop, preview}`。手元の値はストアに持ち、ループを試聴していれば
+ * - ループ：目盛りの行のマーカー 2 本をドラッグして `handle{loop, preview}`。手元の値はストアに持ち、ループを試聴していれば
  *   次の折り返しから替える（サンプルは変わらないので Rust を待たない）。離したら、吸着がオンなら `edit_snap(frame,
  *   round(rate × 0.005))` で寄せた値を `preview` → `commitPreview` で送る。［ループ点を消す］は `handle{loop: null, step}`。
  * - I／O：今のツールの始め・終わりを、再生位置（鳴っていなければカーソル）にする。

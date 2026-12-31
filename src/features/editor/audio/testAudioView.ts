@@ -88,7 +88,7 @@ export function tileBytes(
   return buf;
 }
 
-/** 圧縮量のレベルの状態（M18 段 5。L/R の 2 系列・恒等のコピー）。 */
+/** 圧縮量のレベルの状態（M18 段 5。L/R の 2 系列・恒等の写像）。 */
 export function dynamicsInfo(over: Partial<EditDynamicsDto> = {}): EditDynamicsDto {
   const frames = over.frames ?? 48_000 * 60;
   return {

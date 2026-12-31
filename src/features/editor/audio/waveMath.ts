@@ -26,7 +26,7 @@ export const TICK_MIN_PX = 72;
 export const TICK_STEPS: readonly number[] = [
   0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600,
 ];
-/** チャンネルの段の高さの下限（CSS px）。 */
+/** チャンネルのレーンの高さの下限（CSS px）。 */
 export const MIN_LANE = 24;
 /** 当たり判定の幅（CSS px。端・マーカー）。 */
 export const HIT_PX = 6;
@@ -43,7 +43,7 @@ export interface FadePoint {
  * フェードの曲線の点。フェードは見かけの始まり `from` から見かけの終わり `to`（出力のフレーム。下流で先頭・終わりを
  * 切られていれば出力の範囲の外もある）に掛かり、`rising`（フェードイン）なら from で 0・to で 1、そうでなければ
  * from で 1・to で 0。形は `equalPower` なら sin(πu/2)、ほかは直線（u は見かけの区間で測る）。出力の範囲 [0, total] で
- * 切った区間を `steps` 等分した点を返す。端が null（コピーできない）・切った区間が空なら空（曲線を描かない）。
+ * 切った区間を `steps` 等分した点を返す。端が null（写像できない）・切った区間が空なら空（曲線を描かない）。
  */
 export function fadeCurvePoints(
   from: number | null,
@@ -208,7 +208,7 @@ export interface Band {
   h: number;
 }
 
-/** 面の縦の割り付け：上から目盛り・全体図・チャンネルのレベル。 */
+/** 面の縦の割り付け：上から目盛り・全体図・チャンネルのレーン。 */
 export interface LaneLayout {
   ruler: Band;
   overview: Band;
@@ -216,7 +216,7 @@ export interface LaneLayout {
 }
 
 /**
- * 縦の割り付け（`height` は面の中の描く高さ）。チャンネルのレベルは残りを等分し、1 レベルは `MIN_LANE` px 以上（入らなければ
+ * 縦の割り付け（`height` は面の中の描く高さ）。チャンネルのレーンは残りを等分し、1 レーンは `MIN_LANE` px 以上（入らなければ
  * 下にはみ出す）。
  */
 export function laneLayout(

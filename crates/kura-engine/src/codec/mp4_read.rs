@@ -161,7 +161,7 @@ impl<'a> Source<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Head {
     kind: [u8; 4],
-    /// ボックスの先頭の位置。
+    /// ボックスのヘッダの位置。
     at: u64,
     /// 内容の先頭。
     body: u64,

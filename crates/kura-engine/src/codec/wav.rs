@@ -517,7 +517,7 @@ impl SetLen for std::io::Cursor<Vec<u8>> {
     }
 }
 
-/// 作業用の f32 WAV のライター（M13 段 2。docs/editing.md §9.11）：流れのデコード（`DecodeSink`）を、アンカーの中と同じ並びの
+/// 作業用の f32 WAV のライター（M13 段 2。docs/editing.md §9.11）：ストリーミングデコード（`DecodeSink`）を、アンカーの中と同じ並びの
 /// f32 の WAV（2 チャンネル以下は形式 3、3 チャンネル以上は拡張形式で既定のマスク）に書く。`begin` で先頭から書き直し
 /// （大きさ 0 のヘッダ）、`feed` でインターリーブの f32 LE（ビットはそのまま）を 1 MiB の作業列を通して書き、`end` で
 /// data と RIFF の大きさを書き直す。このあと `anchor::seal_wav` で封をすれば、`anchor::write` と同じバイト列のアンカーになる。
@@ -911,7 +911,7 @@ impl Encoder for WavCodec {
         src.produce(None, &mut data, mon)?;
         if data.frames() != frames {
             return Err(EngineError::Internal(format!(
-                "流した長さが形と違います（{} / {frames}）",
+                "ストリームの長さが形と違います（{} / {frames}）",
                 data.frames()
             )));
         }

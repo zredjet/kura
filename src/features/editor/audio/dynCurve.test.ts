@@ -105,7 +105,7 @@ describe('伝達の曲線（M18 段 5）', () => {
     expect(ratioThrough(-8, -14.5, -20, 'punch')).toBe(RATIO_MAX);
   });
 
-  it('軸：−60〜0 dB を 0〜size に（範囲の外もコピーする）。曲線の path は M から始まり steps + 1 点', () => {
+  it('軸：−60〜0 dB を 0〜size に（範囲の外も写像する）。曲線の path は M から始まり steps + 1 点', () => {
     expect(axisOf(CURVE_MIN_DB, 176)).toBe(0);
     expect(axisOf(0, 176)).toBe(176);
     expect(axisOf(-30, 176)).toBe(88);

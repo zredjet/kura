@@ -1,8 +1,8 @@
 /**
  * 種類ごとのエディタの表と、アイテムを開く API（M13 の段 6a）。
  *
- * - 種類ごとのモジュール（画像は `image/imageKind.ts`）は、カーネルのアダプタの作り方・画面の部品・キーをまとめて持つ。カーネル
- *   （`editorStore.ts`）はここを読まない（種類のモジュールがカーネルを読むので、輪にしない）。画面のシェル（`Editor.tsx`）とキー
+ * - 種類ごとのモジュール（画像は `image/imageKind.ts`）は、コアのアダプタの作り方・画面の部品・キーをまとめて持つ。コア
+ *   （`editorStore.ts`）はここを読まない（種類のモジュールがコアを読むので、輪にしない）。画面のシェル（`Editor.tsx`）とキー
  *   （`editorKeys.ts`）は、開いている種類（`useEditorStore` の `kind`）でここから部品を引く。
  * - 種類を足すときは `kindTraits.ts` の `EditorKind`・性質と、ここの表に 1 行足す（音声は M13 の段 6。開けるのは
  *   `kindTraits.ts` の `OPENABLE` にある種類だけ）。
@@ -38,7 +38,7 @@ export interface EditorKindUi {
   Capsule: ComponentType;
   /** 左下・右下の表示（座標・倍率など）。 */
   Status: ComponentType;
-  /** 右パネルの「操作」（カーネルの `OpsPanel` に、引数の欄の大きさ・出力の行を種類ごとに渡す）。 */
+  /** 右パネルの「操作」（コアの `OpsPanel` に、引数の欄の大きさ・出力の行を種類ごとに渡す）。 */
   Ops: ComponentType;
   /**
    * レイヤー付き PSD 書き出しメニュー項目を出せるか（画像エディタの 1 枚画像のみ。M22 段 6）。

@@ -4,13 +4,13 @@
 //! - ハンドシェイク：`GET <path>` に `Upgrade: websocket`・`Connection: Upgrade`・`Sec-WebSocket-Key`（16 バイトの乱数の base64）・
 //!   `Sec-WebSocket-Version: 13` を付けて送り、応答は 101 で、`Upgrade` が websocket、`Connection` に Upgrade があり、
 //!   `Sec-WebSocket-Accept` がキーと GUID の SHA-1 の base64 と同じこと。要求していないサブプロトコル・拡張の応答は拒否する。
-//!   先頭は 16 KiB・124 行まで。先頭のあとに届いたバイトはフレームとして読む。
+//!   ヘッダは 16 KiB・124 行まで。ヘッダのあとに届いたバイトはフレームとして読む。
 //! - 送る：テキストのフレーム 1 つ（FIN つき）。マスクのキーは ChaCha8（シードは `/dev/urandom` の 32 バイト。`random` の規則
 //!   どおり ChaCha8 だけを使う）。
 //! - 読む：テキスト・バイナリ・続き（分割）・ping（すぐ pong を返す）・pong・close（close を返して閉じる）。予約のビット・
 //!   マスクしたサーバーのフレーム・125 バイトを超えるか分割した制御のフレーム・未知の種類・順の合わない続き・壊れた
-//!   UTF-8・長さ 1 の close はエラー（種類と制御の長さは先頭で拒否する）。フレームは 16 MiB、メッセージは 64 MiB まで（前の
-//!   tungstenite の既定と同じ。長さの先頭で拒否し、確保しない）。close の応答は同じ番号（送ってはならない番号は 1002）。読み取りの
+//!   UTF-8・長さ 1 の close はエラー（種類と制御の長さはヘッダで拒否する）。フレームは 16 MiB、メッセージは 64 MiB まで（前の
+//!   tungstenite の既定と同じ。長さのヘッダで拒否し、確保しない）。close の応答は同じ番号（送ってはならない番号は 1002）。読み取りの
 //!   時間切れ（`WouldBlock`・`TimedOut`）は「まだない」で、途中まで届いたフレームは持ち越す。close のないまま切れたら閉じた
 //!   （`WsError::Closed`）として伝える。
 
@@ -128,7 +128,7 @@ impl<S: Read + Write> WebSocket<S> {
         );
         stream.write_all(request.as_bytes())?;
         stream.flush()?;
-        // 応答の先頭（空行まで）を読む
+        // 応答のヘッダ（空行まで）を読む
         let mut buf: Vec<u8> = Vec::new();
         let head_end = loop {
             if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -160,7 +160,7 @@ impl<S: Read + Write> WebSocket<S> {
         })
     }
 
-    /// 下の流れ（時間切れの設定などに使う）。
+    /// 下位のストリーム（時間切れの設定などに使う）。
     pub fn get_ref(&self) -> &S {
         &self.stream
     }
@@ -366,7 +366,7 @@ impl<S: Read + Write> WebSocket<S> {
         if len > MAX_FRAME as u64 {
             return Err(WsError::Protocol("フレームが大きすぎます".into()));
         }
-        // 種類と制御の長さは先頭で拒否する（内容をためない）
+        // 種類と制御の長さはヘッダで拒否する（内容をためない）
         let opcode = b0 & 0x0F;
         match opcode {
             0x0..=0x2 => {}
@@ -407,7 +407,7 @@ impl<S: Read + Write> WebSocket<S> {
     }
 }
 
-/// ハンドシェイクの応答の先頭（空行を除く）を確認する。
+/// ハンドシェイクの応答のヘッダ（空行を除く）を確認する。
 fn check_response(head: &[u8], accept: &str) -> Result<(), WsError> {
     let text = std::str::from_utf8(head)
         .map_err(|_| WsError::Handshake("応答のヘッダが UTF-8 ではありません".into()))?;
@@ -433,7 +433,7 @@ fn check_response(head: &[u8], accept: &str) -> Result<(), WsError> {
         };
         let value = value.trim();
         match name.trim().to_ascii_lowercase().as_str() {
-            // 同じ名前の先頭が重なれば：Upgrade・Connection はどれかが合えばよく、Accept はどれも合うこと
+            // 同じ名前のヘッダが重なれば：Upgrade・Connection はどれかが合えばよく、Accept はどれも合うこと
             "upgrade" => upgrade |= value.eq_ignore_ascii_case("websocket"),
             "connection" => {
                 connection |= value

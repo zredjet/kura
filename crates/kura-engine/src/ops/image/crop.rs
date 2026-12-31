@@ -257,7 +257,7 @@ impl Op for Crop {
         Some(crop_region(p, inputs, tiles, base, cx))
     }
 
-    // 段 10：プレビューのレベル（矩形を床・天井で縮め、段の入力に収める）
+    // 段 10：プレビューのレベル（矩形を床・天井で縮め、レベルの入力に収める）
     fn preview(_p: &CropParams) -> Preview {
         Preview::Scaled
     }

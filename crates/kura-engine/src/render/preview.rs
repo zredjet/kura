@@ -160,7 +160,7 @@ pub fn image_bounds(s: &Shape) -> Option<(u32, u32)> {
 }
 
 /// 長さを段 `level` に割り切れるときだけ縮める（2^level で割り切れなければ None）。格子をレベルの座標に写像するのに使う
-/// （`mapping::map_grid` の倍率の写像方法と同じく、割り切れない格子はコピーしない）。
+/// （`mapping::map_grid` の倍率の写像方法と同じく、割り切れない格子は写像しない）。
 pub fn scale_exact(n: u32, level: u8) -> Option<u32> {
     let d = 1u32.checked_shl(u32::from(level))?;
     n.is_multiple_of(d).then_some(n / d)
@@ -248,7 +248,7 @@ fn level_dims(w: u32, h: u32, level: u8) -> (u32, u32) {
 }
 
 /// 等倍の値が `prev` から `next` に変わったとき、縮め直す段 `level` のタイル（値のタイル [`TILE`]）。内容の変わりうる等倍の
-/// タイルは、タイルの実体の同一性（`Raster::shares_tile`）で求め、`Reach::Resample` でレベルへコピーする。大きさ・形式・パレットが
+/// タイルは、タイルの実体の同一性（`Raster::shares_tile`）で求め、`Reach::Resample` でレベルへ写像する。大きさ・形式・パレットが
 /// 違えば None（全体を縮め直す）。
 pub fn rescale_tiles(prev: &Raster, next: &Raster, level: u8) -> Option<Tiles> {
     if prev.width() != next.width()
@@ -344,7 +344,7 @@ impl OpParams for DownscaleParams {
 }
 
 /// 継ぎ目の縮小（レベルの計画の中にだけ置く操作。登録表には入れない）：等倍の画像をレベルに縮め、メタデータをレベルの座標に写像する
-/// （コピーできない格子・はみ出した点は消す。レベルの警告は保証しないので出さない）。
+/// （写像できない格子・はみ出した点は消す。レベルの警告は保証しないので出さない）。
 pub(crate) struct Downscale;
 
 /// 縮小の写像方法（入力からレベルの大きさへの倍率）。
@@ -379,7 +379,7 @@ fn downscale_value(
         }
     };
     let space = downscale_space(w, h, lw, lh);
-    // レベルの警告は保証しない（等倍の計画・描画の警告が正）ので、コピーしたときの警告は出さない
+    // レベルの警告は保証しない（等倍の計画・描画の警告が正）ので、写像したときの警告は出さない
     let (meta, _warnings) = map_image_meta_for(cx.rules, &img.meta, Size { w, h }, &space)?;
     Ok(Applied {
         value: Value::Image(Arc::new(Image { px, meta })),
@@ -1150,7 +1150,7 @@ impl Engine {
                         id: n.id,
                         op: n.op.clone(),
                         params,
-                        // キーは等倍の文書のもの（レベルの引数はキー・レベル・入力の形から規則、指紋にレベルが入る）
+                        // キーは等倍の文書のもの（レベルの引数はキー・レベル・入力の形から決まり、指紋にレベルが入る）
                         key: n.key,
                         inputs: mapped_inputs.to_vec(),
                         seed: n.seed,

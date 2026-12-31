@@ -1,10 +1,10 @@
 /**
  * 音声エディタの表示・再生・選択の状態と操作（M13 の段 6。設計 §2.1〜§2.5、design.md §3.1 の「音声エディタ」の案文）。
  *
- * - カーネルの `EditorAdapter` を音声で作る（`AUDIO_ADAPTER`）。波形の面は React の外の `WaveController`、編集中の試聴は
+ * - コアの `EditorAdapter` を音声で作る（`AUDIO_ADAPTER`）。波形の面は React の外の `WaveController`、編集中の試聴は
  *   `EditorPlayer`（PCM は `PcmFeed`）。開くたびに作り、閉じたら捨てる。
  * - 画面に出すもの（表示の要約・見ている区間・カーソル・選択・ツール・切り詰めの枠・ドラッグの手元の値・再生の状態・
- *   聞き比べ・ラウドネス・波形のレベルの状態）は Zustand（`useAudioStore`）。文書・状態・保存はカーネルのストア。
+ *   聞き比べ・ラウドネス・波形のレベルの状態）は Zustand（`useAudioStore`）。文書・状態・保存はコアのストア。
  * - 結果 1 つ分の変更はためて、`settle` で 1 回で適用する（画像と同じ）。
  * - 選択は文書に入れない（⌘Z の外）。Space はカーソルから鳴らし、止めた位置が新しいカーソル。選択があれば選択の始めから
  *   終わりまで鳴らして止まる（カーソルは動かさない。途中で止めたら止めた位置）。
@@ -455,7 +455,7 @@ export function overlayOf(s: AudioEditorState): WaveOverlay {
   const marks = fadeNode?.marks?.type === 'fade' ? fadeNode.marks : null;
   const inEnd = s.local?.fadeIn ?? marks?.inEnd ?? 0;
   const outStart = s.local?.fadeOut ?? marks?.outStart ?? total;
-  // 曲線の見かけの始まり・終わり（マークのまま。null はコピーできないので描かない）。ノードがなければ末尾に足す（下流がない）ので
+  // 曲線の見かけの始まり・終わり（マークのまま。null は写像できないので描かない）。ノードがなければ末尾に足す（下流がない）ので
   // 0 と出力の長さ
   const inStart = fadeNode === null ? 0 : (marks?.inStart ?? null);
   const outEnd = fadeNode === null ? total : (marks?.outEnd ?? null);
@@ -1213,13 +1213,13 @@ function toPlayPos(s: AudioEditorState, ab: PlaySource, pos: number): number | n
   return toSource(pos, s.view?.sourceMap ?? null);
 }
 
-/** 鳴らしている音の位置を出力の位置にする（コピーできなければ null）。 */
+/** 鳴らしている音の位置を出力の位置にする（写像できなければ null）。 */
 function toOutputPos(s: AudioEditorState, ab: PlaySource, pos: number): number | null {
   if (ab === 'edited') return pos;
   return fromSource(pos, s.view?.sourceMap ?? null);
 }
 
-/** 再生位置（出力のフレーム。鳴らしていない・コピーできなければ null）。波形の面が描く時刻ごとに読む。 */
+/** 再生位置（出力のフレーム。鳴らしていない・写像できなければ null）。波形の面が描く時刻ごとに読む。 */
 export function audioPlayhead(): number | null {
   const rt = live();
   const pos = rt?.player.position() ?? null;
@@ -1590,7 +1590,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     ) {
       syncSpectrum(false);
     }
-    // スペクトログラム（M17 段 8。細い波形のバーを戻したあとで）
+    // スペクトログラム（M17 段 8。細い波形のストリップを戻したあとで）
     if (
       s.face !== before.face ||
       s.spectrogram !== before.spectrogram ||
@@ -1835,7 +1835,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
         rt.patch.bandEditDraft = { ...s.bandEditDraft, channel: 'all' };
       }
       // 切り詰めの枠：その操作の入力（仮に無効にした結果）を表示し終えたら、その表示のマークと長さで枠を置く。外した表示
-      // でもコピーできなければ、枠を出さずに引数パネルで直すよう通知する（仮の値は結果を受け終えてから捨てる）
+      // でも写像できなければ、枠を出さずに引数パネルで直すよう通知する（仮の値は結果を受け終えてから捨てる）
       const trim = s.trim;
       if (!stale && trim && trim.bounds === null && (!trim.previewed || info.provisional)) {
         const framed = trimFrameOf(trim, view.nodes, view.frames);
@@ -2151,7 +2151,7 @@ function silenceOthers(): void {
   audioRuntime().sfx.stop();
 }
 
-/** 鳴らす（出力の位置で要求する。聞き比べの「元」ならコピーする）。 */
+/** 鳴らす（出力の位置で要求する。聞き比べの「元」なら写像する）。 */
 function startPlayback(
   rt: AudioRuntime,
   o: { from: number; end?: number | null; loop?: FrameSpan | null; mode: AudioPlayState['mode'] },
@@ -2179,14 +2179,14 @@ function toPlayEnd(s: AudioEditorState, ab: PlaySource, end: number): number | n
   return last === null ? null : last + 1;
 }
 
-/** 出力のループの区間を鳴らす音の区間にする（コピーできなければ null）。 */
+/** 出力のループの区間を鳴らす音の区間にする（写像できなければ null）。 */
 function toPlayLoop(s: AudioEditorState, ab: PlaySource, loop: FrameSpan): FrameSpan | null {
   const a = toPlayPos(s, ab, loop.start);
   const b = toPlayEnd(s, ab, loop.end);
   return a === null || b === null ? null : { start: a, end: b };
 }
 
-/** 鳴らす要求（元なら位置・止める箇所・ループをコピーする。コピーできなければ null）。 */
+/** 鳴らす要求（元なら位置・止める箇所・ループを写像する。写像できなければ null）。 */
 function requestFor(
   s: AudioEditorState,
   ab: PlaySource,
@@ -2238,7 +2238,7 @@ export function followLoopAudition(): void {
 }
 
 /**
- * 形が変わった（レート・長さ・チャンネル数）：元を通して位置を写像し、止めてから始め直す。コピーできない・始め直せない（3 kHz
+ * 形が変わった（レート・長さ・チャンネル数）：元を通して位置を写像し、止めてから始め直す。写像できない・始め直せない（3 kHz
  * 未満など）なら止めて（始め直せなければ通知）、先読みの区間を外す。
  */
 function restartAfterReshape(rt: AudioRuntime, prev: EditAudioView, view: EditAudioView): void {
@@ -2272,7 +2272,7 @@ function restartAfterReshape(rt: AudioRuntime, prev: EditAudioView, view: EditAu
   }
 }
 
-/** 終わりまで鳴った（選択だけなら、カーソルは動かさない）。位置は鳴らしていた音 `source` でコピーする。 */
+/** 終わりまで鳴った（選択だけなら、カーソルは動かさない）。位置は鳴らしていた音 `source` で写像する。 */
 function playEnded(pos: number, source: PlaySource): void {
   live()?.controller.setPlaybackSpans([]);
   const s = useAudioStore.getState();
@@ -2535,7 +2535,7 @@ export function cancelTrim(): void {
   endTrim();
 }
 
-/** 仮に外した表示でもコピーできない：仮の値を捨て、その操作を選んで引数パネルで直すよう通知する。 */
+/** 仮に外した表示でも写像できない：仮の値を捨て、その操作を選んで引数パネルで直すよう通知する。 */
 function trimUnmappable(rt: AudioRuntime, node: number): void {
   rt.ctx.send([{ step: { type: 'cancelPreview' } }]);
   useEditorStore.setState({ selected: node, panel: 'ops' });
@@ -2559,7 +2559,7 @@ function formatTrimmedDuration(frames: number, rate: number): string {
 }
 
 /**
- * 1 クリック無音自動トリム（M27 段 3）：現在の出力へ流れの `audio.silence` v1 をストリーミング、
+ * 1 クリック無音自動トリム（M27 段 3）：現在の出力へストリームの `audio.silence` v1 を流し、
  * 前後の無音を `Dim::Exact` な `audio.trim` 1 操作として確定する。
  *
  * - `mlBusy`（エディタ全体排他ゲート）を `whenEditorSettled()` の前から完了まで保持し、

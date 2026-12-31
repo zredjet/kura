@@ -30,7 +30,7 @@
   --leading-body: 1.55;
 
   /* ---- 地の色 ---- */
-  --bg-window: #121214;          /* ウィンドウ全体の地 */
+  --bg-window: #121214;          /* ウインドウ全体の地 */
   --bg-base: #121214;            /* ベース面（--bg-window と同値） */
   --bg-elevated: #1C1C20;        /* 1 段浮いた面 */
   --bg-surface: #18181B;         /* 補助面 */
@@ -124,8 +124,8 @@
   --spec-pre: color-mix(in srgb, var(--text-tertiary) 55%, transparent);         /* 前のスペクトルの線 */
   --spec-hold: color-mix(in srgb, var(--text-primary) 26%, transparent);         /* 最大の保持（点線） */
   --eq-band: color-mix(in srgb, var(--text-tertiary) 70%, transparent);          /* 各バンドの曲線 */
-  --eq-band-fill: color-mix(in srgb, var(--accent) 16%, transparent);            /* 選んだバンドが効くバー */
-  --h-spec-strip-lane: 52px;  /* スペクトルの面の上の細い波形のバー（目盛りの下の 1 段） */
+  --eq-band-fill: color-mix(in srgb, var(--accent) 16%, transparent);            /* 選んだバンドが効く帯域 */
+  --h-spec-strip-lane: 52px;  /* スペクトルの面の上の細い波形のストリップ（目盛りの下の 1 段） */
 
   /* ---- スペクトログラム（M17 段 8。弱い → 強い。メディアの表示として扱い、アクセントを含めない無彩色の明るさの段） ---- */
   --spectro-0: var(--bg-media);

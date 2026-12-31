@@ -1,4 +1,4 @@
-//! 流れのデコードの受け入れテスト（M13 段 2。docs/editing.md §17 の E42・E35）。
+//! ストリーミングデコードの受け入れテスト（M13 段 2。docs/editing.md §17 の E42・E35）。
 //!
 //! - streamed_decode_equals_decode：すべての音声のフィクスチャと、作り方で作った WAV・AIFF で、`decode_stream(_path)` の
 //!   読み取りの記録（`value_digest` を含む）が `decode(_path)` と同じ。受けた窓を連結すると値と同じで、窓はチャンクに揃って
@@ -6,7 +6,7 @@
 //! - unsupported_falls_through_and_begins_again：`Unsupported` で次の段へ回ると `begin` が呼び直され、受け手は後の段の値だけを持つ。
 //! - mispredicted_length_reads_the_digest_again：見込みの長さが外れたデコーダ（ダミーの `MispredictingDecoder`）でも、2 度目の
 //!   読みで正しいダイジェストになり、呼び出し側の受け手には 1 度だけ流れる。
-//! - fan_over_decoders_equals_analyze_many（E35）：解析のファンアウトを流れのデコードに通した結果が `analyze_many(decode)` と同じ。
+//! - fan_over_decoders_equals_analyze_many（E35）：解析のファンアウトをストリーミングデコードに通した結果が `analyze_many(decode)` と同じ。
 //! - fan_begins_again_when_a_decoder_falls_through・canceling_stops_the_fan（E35。M13 段 2 の検証後の修正）：次の段へ回ると
 //!   ファンアウトは作り直して後の段の値だけで解き、中止すると全部の要求が `Canceled`。
 //! - staged_shapes_follow_the_stage_order：段ごとに形を読む API（`shape_path_staged`）が段の順・`after`・`prepare` を守る。
@@ -407,7 +407,7 @@ fn mispredicted_length_reads_the_digest_again() {
     assert!(matches!(got, Err(EngineError::Decode { .. })), "{got:?}");
 }
 
-/// E35：解析のファンアウトを流れのデコードに通した結果は、値に読んで `analyze_many` したものと同じ（フィクスチャ）。
+/// E35：解析のファンアウトをストリーミングデコードに通した結果は、値に読んで `analyze_many` したものと同じ（フィクスチャ）。
 #[test]
 fn fan_over_decoders_equals_analyze_many() {
     let engine = Engine::new().unwrap();
@@ -529,7 +529,7 @@ impl Monitor for CancelAfter {
     }
 }
 
-/// E35（M13 段 2 の検証後の修正）：流れのデコードの途中で中止すると `Canceled` で止まり、ファンアウトの `finish` もどの要求も
+/// E35（M13 段 2 の検証後の修正）：ストリーミングデコードの途中で中止すると `Canceled` で止まり、ファンアウトの `finish` もどの要求も
 /// `Canceled`（ほかの要求の結果を返さない）。読み終えてから `finish` の時点で中止しても同じ。
 #[test]
 fn canceling_stops_the_fan() {

@@ -450,7 +450,7 @@ impl Editor {
             }
         }
         let remaining = run.patch.missing().count() as u64 * AUDIO_CHUNK as u64;
-        // バックグラウンド処理の区切りなら、その中だけ流す（残りが少なくても区切りを守る）。編集操作の中では、修正できる量なら区切らずにストリーミング、
+        // バックグラウンド処理の区切りなら、その中だけ流す（残りが少なくても区切りを守る）。編集操作の中では、修正できる量なら区切らずに流し、
         // 超える部分はバックグラウンド処理に回す
         let mut limit = match limit {
             Some(l) => Some(l),
@@ -639,10 +639,10 @@ pub fn serve_peaks(
         .published_peaks(generation)
         .ok_or_else(|| TileError::NotFound(format!("世代 {generation} の波形のレベル")))?;
     if !PEAK_BINS.contains(&bin) {
-        return Err(TileError::NotFound(format!("段 {bin}")));
+        return Err(TileError::NotFound(format!("レベル {bin}")));
     }
     tile_bytes(&peaks, bin, tile)
-        .ok_or_else(|| TileError::NotFound(format!("段 {bin} のタイル {tile}")))
+        .ok_or_else(|| TileError::NotFound(format!("レベル {bin} のタイル {tile}")))
 }
 
 #[cfg(test)]

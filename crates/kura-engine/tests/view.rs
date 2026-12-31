@@ -1024,7 +1024,7 @@ fn view_at_levels_equals_the_level_render() {
             value: json!({ "x": i * 3, "y": i, "w": 860 - i * 5, "h": 600 }),
         })
     };
-    // (手, レベル, 短いブラシか)
+    // (編集操作, レベル, 短いブラシか)
     let photo_steps: Vec<(Step, u8, bool)> = vec![
         (rect(1), 2, false),
         (rect(2), 2, false),
@@ -1083,7 +1083,7 @@ fn view_at_levels_equals_the_level_render() {
             let g = bulk.load(&ed.document().unwrap()).unwrap();
             let plan = bulk.compile(&g, &shapes).unwrap();
             let lp = bulk.plan_level(&plan, level).unwrap();
-            assert_eq!(lp.plan.level(), level, "段 {level} の計画にできない");
+            assert_eq!(lp.plan.level(), level, "レベル {level} の計画にできない");
             let mut cold = NodeCache::new(0);
             bulk.render_cached(
                 &lp.plan,
@@ -1108,7 +1108,7 @@ fn view_at_levels_equals_the_level_render() {
         for (i, (step, next_level, is_stroke)) in steps.into_iter().enumerate() {
             let switched = next_level != level;
             let got = ed.show(&engine, step, next_level).unwrap();
-            let what = format!("{} 手目（段 {level} → {next_level}）", i + 1);
+            let what = format!("{} 操作目（レベル {level} → {next_level}）", i + 1);
             assert_eq!(got.level, next_level, "{what}");
             let next = level_want(&ed, next_level);
             let view = &got.rendered;

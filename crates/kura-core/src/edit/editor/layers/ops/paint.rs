@@ -23,7 +23,7 @@ use crate::edit::editor::{
 pub(in crate::edit::editor) enum PaintExecMode {
     /// 確定したヘッドへ適用し 1 回の Undo として即確定する（`Step::Paint`）。
     Commit,
-    /// 現在の仮の値（なければ先頭）へ積み重ねて仮更新する（`Step::PaintStream`）。
+    /// 現在の仮の値（なければヘッド）へ重ねて仮更新する（`Step::PaintStream`）。
     Stream,
 }
 
@@ -397,7 +397,7 @@ fn paint_on_layer(
         .ok_or_else(|| EditorError::Failed("レイヤーのブランチ出力がありません".into()))?;
 
     // ブランチ末尾が有効・排他の paint.actions ならそこへ O(1) AppendItems、
-    // それ以外（空の image.blank / image.resize 直後 / Input(Fixed|Primary) 直後）はブランチ末尾（image.resize の下流！）へ新規 paint.actions を投入する
+    // それ以外（空の image.blank / image.resize 直後 / Input(Fixed|Primary) 直後）はブランチ末尾（image.resize の下流！）へ新規 paint.actions を追加する
     let edit = if let Some(paint_id) = layer.paint_node {
         Edit::AppendItems {
             node: paint_id,

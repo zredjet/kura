@@ -626,7 +626,7 @@ fn add_primitive(
     if (scene.triangles.len() as u64).saturating_add(n_tris) > limits.max_triangles {
         return Err(EngineError::Limit("三角形が多すぎます".into()));
     }
-    // 三角形にする（バンドは奇数番めの向きを戻し、扇は先頭の頂点を共有する）
+    // 三角形にする（三角形ストリップは奇数番めの向きを戻し、三角形ファンは先頭の頂点を共有する）
     let mut tris: Vec<[u32; 3]> = Vec::new();
     tris.try_reserve_exact(n_tris as usize)
         .map_err(|_| EngineError::Limit("三角形を確保できません".into()))?;

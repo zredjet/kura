@@ -8,7 +8,7 @@
 //!    （`decoding = 1`）は、同じファイルで落ち続けないよう `failed`（`Crashed`）にする。
 //! 2. 末尾に連結し：ヘッドの文書（バージョンがなければ空の文書）にレシピをつなぎ、素材の設定（格子・ピボット・試聴のループ・コマの時間）と秒で
 //!    結び付ける（`Engine::instantiate`。一括のプールで。結び付けがあるときだけ、保存と同じ読み方で入力の形を読む。MP3・AAC の
-//!    終わりからの秒はストリーミングで数えた長さで）。値がない・適用できない編集操作は `skipped`。土台は処理するときの先頭（ADR-190 (9)）。
+//!    終わりからの秒はストリーミングで数えた長さで）。値がない・適用できない編集操作は `skipped`。土台は処理するときのヘッド（ADR-190 (9)）。
 //! 3. 準備（k 本のワーカー。k は一括のプールのスレッドの数）：`Saver::prepare_graph`（文書は DB に置かず、部品はトランザクション 2 で
 //!    置く）。1 件の実行コンテキスト [`BatchUnit`]：止める指示はジョブの、読む前のフラグは行の `decoding`、バージョンの持ち主は空（`batch_items.version_id`
 //!    で引く。ADR-192 (1)）、書きかけのフラグは `{ジョブ}-{順}`、ファイルの同期は fsync（`Durability::sync_file`）。ライターのない形式
@@ -2182,7 +2182,7 @@ impl BatchHandler {
 
         if img.px.width() != w || img.px.height() != h {
             return Err(failed(CoreError::Conflict(
-                "ML 推論中に先頭画像の寸法が変わりました".into(),
+                "ML 推論中にヘッドの画像の寸法が変わりました".into(),
             )));
         }
 
@@ -2950,7 +2950,7 @@ impl BatchHandler {
                 frames: Dim::Exact(frames),
             })),
             (Ok(_), None) => Err(CoreError::Invalid(
-                "元の長さを数えられません（流れが終わりませんでした）".into(),
+                "元の長さを数えられません（ストリームが終わりませんでした）".into(),
             )),
             (Err(e), _) if matches!(e.root(), EngineError::Canceled) => {
                 Ok(Flow::Stop(JobEnd::Paused))
@@ -3209,7 +3209,7 @@ fn kept_keys(db: &Db, item: i64, head_doc: &Graph) -> Vec<WorkKey> {
 
 /// スキップする規則（ジョブの段 1・事前チェック・元に戻す一括で同じ）：ないアイテム（Gone）・ゴミ箱にある（Trashed）・画像と音声で
 /// ない（Kind）・エディタで開いている（Open）・前の保存が終わっていない（SavePending）・保存していない下書きがある（Draft。
-/// `drafts` が真のとき）。適用できるなら先頭を返す。
+/// `drafts` が真のとき）。適用できるならヘッドを返す。
 fn skip_rules(
     engine: &EngineServices,
     db: &Db,

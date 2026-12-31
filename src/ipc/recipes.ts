@@ -55,7 +55,7 @@ export interface RecipePick {
   preSteps?: PreAnalysisStepInput[];
 }
 
-/** エディタの先頭の文書からレシピを作る（レシピとして保存…）。ID を返す。 */
+/** エディタのヘッドの文書からレシピを作る（レシピとして保存…）。ID を返す。 */
 export function createRecipe(name: string, description: string, pick: RecipePick): Promise<number> {
   return unwrap(
     commands.recipeCreate(
@@ -70,7 +70,7 @@ export function createRecipe(name: string, description: string, pick: RecipePick
   );
 }
 
-/** レシピの内容をエディタの先頭の文書から作り直して差し替える（見本で編集の保存。ID・名前・説明・並びはそのまま）。 */
+/** レシピの内容をエディタのヘッドの文書から作り直して差し替える（見本で編集の保存。ID・名前・説明・並びはそのまま）。 */
 export function replaceRecipe(id: number, pick: RecipePick): Promise<null> {
   return unwrap(
     commands.recipeReplace(

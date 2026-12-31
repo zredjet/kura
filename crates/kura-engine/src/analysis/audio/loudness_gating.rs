@@ -67,7 +67,7 @@ impl AnalysisOutput for Measured {
 /// ゲーティングの計測（内部用）。
 pub struct LoudnessGating;
 
-/// 流れの計測（窓のカーネルを包んだもの）。
+/// ストリームの計測（窓のカーネルを包んだもの）。
 struct GatingStream(LoudnessScan);
 
 impl AudioStream for GatingStream {
@@ -103,7 +103,7 @@ impl Analysis for LoudnessGating {
     type Params = NoParams;
     type Output = Measured;
 
-    /// 流れ（M13 段 1・2）：窓のカーネル（`LoudnessScan`）でストリーミングで解ける（`run` とビット単位で同じ）。長さが上限しか分からない形は
+    /// ストリーム（M13 段 1・2）：窓のカーネル（`LoudnessScan`）でストリーミングで解ける（`run` とビット単位で同じ）。長さが上限しか分からない形は
     /// `LoudnessScan::open` で受ける。
     fn stream(_p: &NoParams, input: &Shape) -> Option<Box<dyn AudioStream>> {
         let Shape::Audio {

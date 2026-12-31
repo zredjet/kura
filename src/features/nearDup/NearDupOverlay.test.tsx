@@ -299,7 +299,7 @@ describe('NearDupOverlay（M30）', () => {
     });
     expect(screen.getByText('JPG')).toBeInTheDocument();
 
-    // 裏のキー操作（ライブラリ・シアター・トリアージ）が遮断される
+    // 背後のキー操作（ライブラリ・シアター・トリアージ）が遮断される
     useTriageStore.setState({ open: true });
     expect(handleLibraryKey(new KeyboardEvent('keydown', { key: 'a' }))).toBe(false);
     expect(handlePlayerKey(new KeyboardEvent('keydown', { key: ' ' }))).toBe(false);
@@ -341,7 +341,7 @@ describe('NearDupOverlay（M30）', () => {
           itemId: 103,
           blobId: 3,
           hash: 'cc'.repeat(32),
-          title: 'クレジット無しバージョン',
+          title: 'クレジット無し版',
           credit: null,
         },
       ],
@@ -384,7 +384,7 @@ describe('NearDupOverlay（M30）', () => {
     const creditGroup = screen.getByRole('radiogroup', { name: ja.nearDup.cleanupCreditTitle });
     const creditRadios = creditGroup.querySelectorAll<HTMLInputElement>('input[type="radio"]');
     expect(creditRadios).toHaveLength(2);
-    expect(creditGroup.textContent).not.toContain('クレジット無しバージョン');
+    expect(creditGroup.textContent).not.toContain('クレジット無し版');
 
     // バックグラウンドで groups が変わってもダイアログ表示中のスナップショットは固定される
     act(() => {

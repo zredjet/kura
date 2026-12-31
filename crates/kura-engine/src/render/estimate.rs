@@ -127,7 +127,7 @@ pub struct EstimateSpec<'a> {
     /// 範囲を持つ音声のノードは描くチャンクの範囲だけ、要らないノードは 0、ストリーミング求解は入力の窓 1 つを流す量と解析の結果を数える
     /// （画像は全体のまま。保守的）。
     pub area: Option<(OutputId, crate::render::region::Area)>,
-    /// 流れ（`Engine::stream_audio` の全体）の見積もり：出力の窓（`STREAM_CHUNKS` チャンク）1 つを描く間のピークを、どの窓を
+    /// ストリーム（`Engine::stream_audio` の全体）の見積もり：出力の窓（`STREAM_CHUNKS` チャンク）1 つを描く間のピークを、どの窓を
     /// 描いても超えないように数える（M13 段 1 の検証後の修正。窓 0 の区間だけの見積もりは、窓ごとの最大ではない）。`area` より
     /// 先に見る。その出力を書き出すなら（`outputs`）、ストリーミングで書く量で数える（M13 段 3：窓の出力 ＋ エンコーダの
     /// `Encoder::stream_work_bytes` ＋ 値のダイジェストの作業領域 ＋ 遅延の入力の `resident`。書いたバイト列は持たない）。
@@ -580,7 +580,7 @@ impl Engine {
         let Some(out) = spec.stream else {
             return self.estimate_with(plan, spec, cache, false, None);
         };
-        // 流れ：どの窓を描いても超えない見積もり（窓の候補ごとの見積もりの、ピークの最大）
+        // ストリーム：どの窓を描いても超えない見積もり（窓の候補ごとの見積もりの、ピークの最大）
         let (from, frames) = match plan.outputs.iter().find(|o| o.0 == out) {
             Some((_, from, Shape::Audio { frames, .. }, _)) => (
                 match from {
@@ -814,7 +814,7 @@ impl Engine {
             }
         } else if let Some((port, area)) = &spec.port_area {
             // 流す窓のコピー（`read_planes`）と、コピーする間も持っている窓の値。帳簿は最後の利用側の表どおりにポートのノードの値を
-            // 落としているが、流れはその値を持ったままコピーする（出力のポートは表から外れているので、出力の流れでは起きない）。
+            // 落としているが、ストリームはその値を持ったままコピーする（出力のポートは表から外れているので、出力のストリームでは起きない）。
             // 新しく作る値ならその大きさ、キャッシュにヒットする・外したノード・計画の入力（遅延のソースから読む窓）はコピーと同じ大きさ
             let shape = super::area::Shapes::of(plan).port(port);
             if let Some(

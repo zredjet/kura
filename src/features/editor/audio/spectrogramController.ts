@@ -1,17 +1,17 @@
 /**
  * スペクトログラムの面の描画側（M17 段 8。React の外。docs/design.md「スペクトログラム」、docs/editing.md §18.4、ADR-240）。
  *
- * - 波形の面（WaveController）の下に敷く canvas に、時間 × 周波数のタイルを描く。時間の窓・レベルの割り付け・描く領域は波形の
+ * - 波形の面（WaveController）の下に敷く canvas に、時間 × 周波数のタイルを描く。時間の窓・レーンの割り付け・描く領域は波形の
  *   面から受け（`setGeometry`）、目盛り・全体図・選択・マーカー・再生位置は波形の面が上に描く。
  * - 要求（`request`）：見るポート（出力か、ノードの前・後）・チャンネルの選び方・面の幅（CSS px）・作り始め位置（再生位置か
  *   カーソル）。レベルは Rust が選び、表示の結果の `spectro` で返る（`level`・`perColumn`・`ready`）。
  * - タイル：`/edit/{s}/spec/{key}/{ch}/{level}/{tile}`。今のレベルの、見えている部分の `ready` に入ったタイルだけを取り（同時に
  *   `MAX_LOADS` 本まで）、色の表（`spectroLut.ts`）で塗って ImageBitmap にし、手元の表（`SpectroBitmapCache`。上限を超えたら
  *   長く使っていないものから `close()`）に持つ。404 はストアから追い出されたので、表示を再要求して次の結果まで待つ。
- * - 描く：レベルごとに、タイルの列（1 列 f·hop サンプル。中心 ± hop/2）をポートのコピー（`map`。下流の resample・trim）で出力の
- *   フレームへ写像、写像の区分ごとに `drawImage` で伸ばす。今のレベルのタイルがない部分は、同じキーのほかのレベル（粗いレベルから、1 段細かい
+ * - 描く：レーンごとに、タイルの列（1 列 f·hop サンプル。中心 ± hop/2）をポートの写像（`map`。下流の resample・trim）で出力の
+ *   フレームへ写像し、写像の区分ごとに `drawImage` で伸ばす。今のレベルのタイルがない部分は、同じキーのほかのレベル（粗いレベルから、1 段階細かい
  *   レベルまで）で埋める。キーが替わった（編集した）ら、新しいキーの今のレベルが見えている部分でそろうまで、前に描けていたキーの画像を、そのキーの
- *   コピーで下に描く（レート・帯域・チャンネルが違えば捨てる）。描き直しは rAF に 1 回。
+ *   写像で下に描く（レート・帯域・チャンネルが違えば捨てる）。描き直しは rAF に 1 回。
  * - 下限・色を替えたら、手元のタイルを塗り直す（Rust のタイルは作り直さない）。塗り直すまでは前の色で描く。
  */
 
@@ -102,7 +102,7 @@ export function answersChannels(
 /** 描く領域と時間の窓（波形の面から。CSS px）。 */
 export interface SpectroGeometry {
   inner: { x: number; y: number; w: number; h: number };
-  /** チャンネルのレベル（描く領域の中の y と高さ）。 */
+  /** チャンネルのレーン（描く領域の中の y と高さ）。 */
   lanes: readonly { y: number; h: number }[];
   window: WaveWindow;
 }
@@ -114,7 +114,7 @@ export interface SpectroBitmap {
   close?(): void;
 }
 
-/** 1 枚のタイルの描き方（ビットマップの列の範囲 → 面の x の範囲。y はレベル）。 */
+/** 1 枚のタイルの描き方（ビットマップの列の範囲 → 面の x の範囲。y はレーン）。 */
 export interface SpectroDraw {
   bitmap: SpectroBitmap;
   sx: number;
@@ -177,7 +177,7 @@ function perChunk(info: Pick<EditSpectroDto, 'hop'>): number {
   return SPEC_CHUNK_FRAMES / Math.max(1, info.hop);
 }
 
-/** ポートの段 `level` のタイルの数。 */
+/** ポートのレベル `level` のタイルの数。 */
 export function tileCount(info: Pick<EditSpectroDto, 'hop' | 'frames'>, level: number): number {
   const f = levelFrames(perChunk(info), level);
   if (f === null) return 0;
@@ -185,7 +185,7 @@ export function tileCount(info: Pick<EditSpectroDto, 'hop' | 'frames'>, level: n
 }
 
 /**
- * 段 `level` のタイル `t` が覆うポートのサンプルの区間（列 c は STFT のフレーム [first + c·f, first + (c+1)·f) で、フレーム j は
+ * レベル `level` のタイル `t` が覆うポートのサンプルの区間（列 c は STFT のフレーム [first + c·f, first + (c+1)·f) で、フレーム j は
  * 中心 j·hop ± hop/2）と列の数。
  */
 export function tileSamples(
@@ -225,7 +225,7 @@ export function outToPort(
 }
 
 /**
- * 時間の窓に掛かる段 `level` のタイルの番号（重ねずに昇順）。タイル t はサンプル [t·S − hop/2, (t+1)·S − hop/2)（S は f_l チャンク）。
+ * 時間の窓に掛かるレベル `level` のタイルの番号（重ねずに昇順）。タイル t はサンプル [t·S − hop/2, (t+1)·S − hop/2)（S は f_l チャンク）。
  */
 export function visibleTiles(info: EditSpectroDto, level: number, w: WaveWindow): number[] {
   const f = levelFrames(perChunk(info), level);
@@ -520,7 +520,7 @@ export class SpectrogramController {
     return this.settings;
   }
 
-  /** 色のレベル（`--spectro-0`〜`4` を読んだもの）とレベルの地。 */
+  /** 色のレベル（`--spectro-0`〜`4` を読んだもの）とレーンの地。 */
   setColors(stops: readonly Rgba[], background: string): void {
     // 面を開き直しただけ（同じ色）なら塗り直さない
     if (background === this.background && JSON.stringify(stops) === JSON.stringify(this.stops)) {
@@ -706,7 +706,7 @@ export class SpectrogramController {
         const status =
           err instanceof WaveHttpError ? err.status : (err as { status?: unknown }).status;
         if (status === 404) {
-          // ストアから追い出された：表示を再要求、その結果の ready で取り直す（マークは付けない）
+          // ストアから追い出された：表示を再要求し、その結果の ready で取り直す（マークは付けない）
           this.waitingView.add(k);
           this.options.onStale?.();
         } else {
@@ -781,7 +781,7 @@ export class SpectrogramController {
     });
   }
 
-  /** 1 つの状態（今か前のキー）の、段 `level` のタイルの描き方を足す（あるものだけ）。描けた数を返す。 */
+  /** 1 つの状態（今か前のキー）の、レベル `level` のタイルの描き方を足す（あるものだけ）。描けた数を返す。 */
   private place(info: EditSpectroDto, level: number, draws: SpectroDraw[], lanes: number): number {
     const g = this.geometry;
     let n = 0;
@@ -802,7 +802,7 @@ export class SpectrogramController {
     return n;
   }
 
-  /** 今のレベルが見えている部分でそろっているか（どのレベルのチャンネルも）。 */
+  /** 今のレベルが見えている部分でそろっているか（どのレーンのチャンネルも）。 */
   private complete(info: EditSpectroDto): boolean {
     for (const t of visibleTiles(info, info.level, this.geometry.window)) {
       for (const ch of info.channels) {
@@ -842,7 +842,7 @@ export class SpectrogramController {
     };
   }
 
-  /** 段 `level` のタイルがない部分を埋めるレベル（粗いレベルから、最後に 1 段細かいレベル。今のレベルは含めない）。 */
+  /** レベル `level` のタイルがない部分を埋めるレベル（粗いレベルから、最後に 1 段階細かいレベル。今のレベルは含めない）。 */
   private fallbackLevels(info: EditSpectroDto, level: number): number[] {
     const count = levelCount(perChunk(info));
     const out: number[] = [];

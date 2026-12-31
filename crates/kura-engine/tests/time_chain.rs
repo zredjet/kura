@@ -1,4 +1,4 @@
-//! 時間の写像の連鎖と逆のコピー（M13 段 4。docs/editing.md §17 の E45）：`Plan::time_chain` が計画の順・形と合い、
+//! 時間の写像の連鎖と逆の写像（M13 段 4。docs/editing.md §17 の E45）：`Plan::time_chain` が計画の順・形と合い、
 //! `TimeMap::back`・`back_end` が `pos`・`pos_end` の逆になる（`Segments` は範囲の中で厳密、`Rate` は丸めの誤差まで）。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -158,7 +158,7 @@ fn chain_follows_the_plan() {
             for _ in 0..8 {
                 let x = below(&mut r, n);
                 if let Some(y) = link.time.pos(x) {
-                    let back = link.time.back(y).expect("コピーできた位置は戻せる");
+                    let back = link.time.back(y).expect("写像できた位置は戻せる");
                     match link.time {
                         TimeMap::Rate { from, to } => assert!(
                             u128::from(back.abs_diff(x)) * 2 * u128::from(to)
@@ -270,7 +270,7 @@ fn rate_back_is_within_half_a_step() {
     }
 }
 
-/// `pos_end` はループの終わりのコピー（`map_audio_meta`）と同じ。
+/// `pos_end` はループの終わりの写像（`map_audio_meta`）と同じ。
 #[test]
 fn pos_end_matches_the_loop_mapping() {
     let mut r = determinism::rng(0x4565_6e64);

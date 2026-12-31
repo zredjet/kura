@@ -1095,7 +1095,7 @@ pub(in crate::edit::editor) fn release_unreferenced_ephemeral_blobs(
     release_ephemeral_blobs(library, &targets);
 }
 
-/// セッション履歴全体（Undo・先頭・Redo・仮の値）のどこからも参照されなくなった一時固定ブロブを
+/// セッション履歴全体（Undo・ヘッド・Redo・仮の値）のどこからも参照されなくなった一時固定ブロブを
 /// `fixed_pool`・キャッシュ・`blobs` 台帳・CAS から即座に解放する（Undo→別編集の Redo ブランチの切り捨て対応）。
 pub(in crate::edit::editor) fn reap_stale_ephemeral_blobs(library: &Library, st: &mut State) {
     if st.ephemeral_fixed_blobs.is_empty() {

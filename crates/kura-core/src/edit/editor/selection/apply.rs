@@ -894,7 +894,7 @@ pub(in crate::edit::editor) fn paint_node_mask(
                         }
                     }
                 } else {
-                    // 反転済み mask.refine の手前に描くと足す／引くが画面と逆になるため、後ろに mask.paint → 新 mask.refine(恒等) を投入する
+                    // 反転済み mask.refine の手前に描くと足す／引くが画面と逆になるため、後ろに mask.paint → 新 mask.refine(恒等) を追加する
                     Edit::InsertSubgraph {
                         nodes: vec![
                             SubgraphNode {
@@ -968,7 +968,7 @@ pub(in crate::edit::editor) fn paint_node_mask(
     let committed = editor
         .runtime
         .preview(|e| commit_doc_checked(e, st, edit, CommitMode::Step))
-        .map_err(|e| EditorError::from_engine("マスクへブラシを加筆できません", e))?;
+        .map_err(|e| EditorError::from_engine("マスクへブラシで加筆できません", e))?;
     Ok(committed.created.into_iter().collect())
 }
 

@@ -250,7 +250,7 @@ mod tests {
             let (format, seed) = &seeds[(rng.next_u32() as usize) % seeds.len()];
             let mut b = seed.clone();
             for _ in 0..1 + rng.next_u32() % 6 {
-                // ボックスのヘッダ・ADTSのヘッダの多い前のほうを多めに
+                // ボックスのヘッダ・ADTS のヘッダの多い前のほうを多めに
                 let span = if rng.next_u32().is_multiple_of(2) {
                     b.len().min(4_096)
                 } else {

@@ -773,7 +773,7 @@ export function retouchStreamStart(tool: StreamingRetouchTool, fixedPt: Point): 
   return img.activeRetouch?.gen === gen;
 }
 
-/** ストリーミング修正ドラッグ中の `1/256 px` 座標列をバッファへ投入、待機中でなければ即 1 チャンクへ合流送信する。 */
+/** ストリーミング修正ドラッグ中の `1/256 px` 座標列をバッファへ追加し、待機中でなければ即 1 チャンクへ合流送信する。 */
 export function retouchStreamMove(fixedPoints: readonly Point[]): void {
   const img = live();
   const stream = img?.activeRetouch;

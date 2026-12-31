@@ -18,7 +18,7 @@ function rgba(lut: Uint32Array, q: number): number[] {
 const q = (db: number) => (db + 120) * 2;
 
 describe('スペクトログラムの色の表', () => {
-  it('無彩色のレベルなら、どの値も無彩色で、明るさは下限から 0 dB へ単調に増える', () => {
+  it('無彩色の段階なら、どの値も無彩色で、明るさは下限から 0 dB へ単調に増える', () => {
     for (const floor of [-60, -90, -120]) {
       const lut = buildSpectroLut(DEFAULT_SPECTRO_STOPS, floor);
       let last = -1;

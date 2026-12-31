@@ -145,7 +145,7 @@ pub trait Analysis: Send + Sync + 'static {
     /// ストリームの解析（M13 段 1・2）：形 `input` の音声を、先頭から順に窓ごとに受けて解くもの（結果は `run` とビット単位で同じ。
     /// E35）。長さの決まった形（`Exact`）と、長さが上限しか分からない形（`AtMost`。実際の長さは `finish` に渡す `StreamEnd`）の
     /// どちらにも Some を返してよい。流せない解析・形は None（既定）。範囲の描画のストリーミング求解（入力が部分の値のとき）と、解析の
-    /// ジョブの流れのデコード（`Engine::analyze_stream`）が使う。
+    /// ジョブのストリーミングデコード（`Engine::analyze_stream`）が使う。
     fn stream(_p: &Self::Params, _input: &Shape) -> Option<Box<dyn AudioStream>> {
         None
     }
@@ -739,7 +739,7 @@ impl Solved {
         }
         if !A::accepts(v.kind()) {
             return Err(EngineError::Internal(format!(
-                "{} は {:?} を解析できません（操作の申告のエラー）",
+                "{} は {:?} を解析できません（操作の申告の誤り）",
                 A::ID,
                 v.kind()
             )));

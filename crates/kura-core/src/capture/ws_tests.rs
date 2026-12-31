@@ -25,7 +25,7 @@ fn rng() -> ChaCha8Rng {
     ChaCha8Rng::from_seed([7; 32])
 }
 
-/// 手動で組み立てた流れ：読むと、置いたチャンクを順に返す（`None` のチャンクは時間切れ）。書いたものは保持する。
+/// 手動で組み立てたストリーム：読むと、置いたチャンクを順に返す（`None` のチャンクは時間切れ）。書いたものは保持する。
 struct Script {
     input: VecDeque<Option<Vec<u8>>>,
     out: Vec<u8>,
@@ -172,10 +172,10 @@ fn bad_handshake_responses_are_refused() {
     for c in cases {
         assert!(connect(vec![Some(c.clone().into_bytes())]).is_err(), "{c}");
     }
-    // 先頭が長すぎる
+    // ヘッダが長すぎる
     let long = format!("HTTP/1.1 101 x\r\nX: {}\r\n", "a".repeat(20_000));
     assert!(connect(vec![Some(long.into_bytes())]).is_err());
-    // 大文字小文字・Connection の列・先頭のあとのフレームは受け付ける
+    // 大文字小文字・Connection の列・ヘッダのあとのフレームは受け付ける
     let mut ok = format!(
         "HTTP/1.1 101 x\r\nupgrade: WebSocket\r\nconnection: keep-alive, upgrade\r\nsec-websocket-accept: {accept}\r\n\r\n"
     )
@@ -286,7 +286,7 @@ fn protocol_violations_are_errors() {
     huge.extend_from_slice(&((MAX_FRAME as u64) + 1).to_be_bytes());
     let mut msb = vec![0x81, 127];
     msb.extend_from_slice(&(1u64 << 63).to_be_bytes());
-    // 内容なしで先頭だけ：16 MiB を名乗る ping は内容をためずに拒否する
+    // 内容なしでヘッダだけ：16 MiB を名乗る ping は内容をためずに拒否する
     let mut long_ping = vec![0x89, 127];
     long_ping.extend_from_slice(&((MAX_FRAME as u64) - 1).to_be_bytes());
     let cases: Vec<(&str, Vec<u8>, &str)> = vec![
@@ -299,7 +299,7 @@ fn protocol_violations_are_errors() {
             frame(true, 9, &[0; 126]),
             "制御のフレームが長すぎ",
         ),
-        ("先頭だけの長い ping", long_ping, "制御のフレームが長すぎ"),
+        ("ヘッダだけの長い ping", long_ping, "制御のフレームが長すぎ"),
         (
             "分割した制御のフレーム",
             frame(false, 9, b"x"),
@@ -387,7 +387,7 @@ fn close_replies_use_allowed_codes() {
     }
 }
 
-/// 同じ名前の先頭が重なれば：Connection はどれかに Upgrade があればよく、Accept はどれも合うこと。
+/// 同じ名前のヘッダが重なれば：Connection はどれかに Upgrade があればよく、Accept はどれも合うこと。
 #[test]
 fn repeated_headers_are_read_carefully() {
     let accept = expected_accept();
@@ -429,7 +429,7 @@ fn random_bytes_never_panic() {
         let n = (r.next_u32() % 400) as usize;
         let mut body: Vec<u8> = (0..n).map(|_| r.next_u32() as u8).collect();
         if r.next_u32().is_multiple_of(2) && !body.is_empty() {
-            // 先頭のビットを読める形に寄せる（マスクなし・予約なし）
+            // ヘッダのビットを読める形に寄せる（マスクなし・予約なし）
             body[0] &= 0x8F;
             if body.len() > 1 {
                 body[1] &= 0x7F;

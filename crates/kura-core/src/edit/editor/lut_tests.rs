@@ -224,7 +224,7 @@ fn attach_undo_redo_draft_reopen_and_recipe_rejection() {
     assert_eq!(ext, "cube");
 
     // 2) 閉じて下書きから再開すると、下書きが新しい基準頭として復元され ephemeral .cube 追跡も引き継がれる
-    // （`open(from_draft: true)` では下書きの先頭が rev 0 になるため `can_undo` は false）
+    // （`open(from_draft: true)` では下書きのヘッドが rev 0 になるため `can_undo` は false）
     env.engine.close_editor();
     let reopened = env.open(item_id, true);
     let session2 = reopened.session.clone();

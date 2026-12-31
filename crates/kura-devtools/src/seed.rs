@@ -297,7 +297,7 @@ fn fake_peaks(frames: u64, seed: u64) -> Result<Vec<u8>, String> {
     }
     let mut out = vec![PeakLevel { bin: finest, data }];
     for b in bins.iter().skip(1) {
-        let prev = out.last().ok_or("段がありません")?;
+        let prev = out.last().ok_or("レベルがありません")?;
         let group = (b / prev.bin) as usize * channels * 2;
         let mut up = Vec::with_capacity(prev.data.len() / 4 + channels * 2);
         for chunk in prev.data.chunks(group) {

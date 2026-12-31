@@ -4,7 +4,7 @@
 //! 1. **後ろ向き**：窓を後ろから流し（`AudioProducer::produce` に窓 1 つの区間）、Vorbis の並びにして `sanitize` したサンプルを
 //!    窓の中も後ろから [`block::PreLpc`] に足す（前の外挿の自己相関。和の順は一度に渡す形の `preextrapolate_aut` と同じ
 //!    なのでビット単位で同じ）。同じ回で生産者のダイジェストが全体を覆うので、シリアル番号（A10）を作れる。
-//! 2. **前向き**：窓を前からストリーミング、`vorbis_analysis_buffer` → 書く → `vorbis_analysis_wrote_streaming`（前の外挿を呼ばない）。
+//! 2. **前向き**：窓を前から流し、`vorbis_analysis_buffer` → 書く → `vorbis_analysis_wrote_streaming`（前の外挿を呼ばない）。
 //!    最初の窓のあとで、後ろ向きの回の自己相関で前の外挿を適用する（入力が 32 サンプル以下なら適用せずにフラグだけ）。窓ごとに
 //!    `vorbis_analysis_plan` が None を返すまで計画を追加し、`segment_blocks` 個たまったら [`BlockAnalyzer`] で区間を
 //!    パケットにして [`StreamMux`] に渡し、読み終えた pcm と envelope のフラグを落とす。終わりに `vorbis_analysis_wrote(0)`
@@ -278,7 +278,7 @@ impl Forward<'_> {
         Ok(())
     }
 
-    /// 計画を追加できるだけ追加、区間がたまったらパケットにする（`all` なら残りも）。
+    /// 計画を追加できるだけ追加し、区間がたまったらパケットにする（`all` なら残りも）。
     fn plan(&mut self, all: bool, mon: &dyn Monitor) -> Result<(), EngineError> {
         while let Some(p) = block::vorbis_analysis_plan(&mut self.vd, mon)? {
             self.plans.push(p);

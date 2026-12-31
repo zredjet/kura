@@ -7,7 +7,7 @@
 //!   画素レイヤーへの逆写像／`image.resize` 後下流 `paint.actions` 追記、軸平行拡大縮小、通過グループ一括移動。
 //! - [`merge`]：下のレイヤーと結合／選択結合／画像を統合（平坦化）の決定的可逆 PNG（`png-kura-enc/1`）一時固定素材登録と、
 //!   Undo・Redo ブランチの切り捨て・未保存クローズ・下書き破棄・保存／バージョンの復元全経路での厳密な GC（`unreferenced == 0`）。
-//! - [`thumb`]：右パネル `32×24px` レイヤーサムネイル用の `edit_layer_thumb`（長辺 96px 最粗段・32 MiB 予算 LRU・lock-free・`relieve` 優先解放）。
+//! - [`thumb`]：右パネル `32×24px` レイヤーサムネイル用の `edit_layer_thumb`（長辺 96px 最も粗いレベル・32 MiB 予算 LRU・lock-free・`relieve` 優先解放）。
 
 pub(in crate::edit) mod import;
 pub(super) mod merge;

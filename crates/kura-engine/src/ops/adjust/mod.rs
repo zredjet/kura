@@ -47,7 +47,7 @@ const INPUTS: &[PortSpec] = &[PortSpec {
     optional: false,
 }];
 
-/// 調整の記述（入力 1 つ・各フレームに持ち上げる・メタデータをコピーする）。
+/// 調整の記述（入力 1 つ・各フレームに持ち上げる・メタデータを写像する）。
 pub fn signature(numeric: Numeric) -> Signature {
     Signature {
         inputs: INPUTS,
@@ -362,7 +362,7 @@ mod tests {
         }
     }
 
-    /// Indexed8 はパレットに当て（番号はそのまま）、Rgba8 に広げてから適用した値と同じ色になる。
+    /// Indexed8 はパレットに適用し（番号はそのまま）、Rgba8 に広げてから適用した値と同じ色になる。
     #[test]
     fn palette_matches_rgba8() {
         let engine = Engine::new().unwrap();

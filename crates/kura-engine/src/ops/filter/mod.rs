@@ -31,7 +31,7 @@ const INPUTS: &[PortSpec] = &[PortSpec {
     optional: false,
 }];
 
-/// 効果の記述（入力 1 つ・各フレームに持ち上げる・メタデータをコピーする）。
+/// 効果の記述（入力 1 つ・各フレームに持ち上げる・メタデータを写像する）。
 pub fn signature(numeric: Numeric) -> Signature {
     Signature {
         inputs: INPUTS,

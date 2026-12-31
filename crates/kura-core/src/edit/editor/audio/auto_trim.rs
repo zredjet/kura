@@ -1,7 +1,7 @@
 //! 音声エディタの 1 クリック無音自動トリム（M27 段 3）。
 //!
 //! - 現在の確定出力（`st.plan`）に対して決定的なストリームの解析 `audio.silence` v1（`Analysis::stream`）を
-//!   有界な窓（[`MEASURE_WINDOW_CHUNKS`] チャンク）でストリーミング、`MemoryBudget`（`admit_preview` + `settle`）と
+//!   有界な窓（[`MEASURE_WINDOW_CHUNKS`] チャンク）で流し、`MemoryBudget`（`admit_preview` + `settle`）と
 //!   読み通し（`read_through`）を守りながら前後の無音区間を計測する。60 分級の音声でも全体を RAM へ展開しない。
 //! - 全体が無音（または 0 フレーム）のときは `AllSilent` を返して文書・履歴を一切変えない。
 //! - 削る前後無音が無い（`min_ms` 未満・`pad_ms` 適用後に全範囲と一致）ときは `NoChange` を返して
@@ -365,7 +365,7 @@ fn ensure_scan_still_valid(st: &State, start_rev: Rev, start_head: Rev) -> Resul
 }
 
 impl Editor {
-    /// 現在の音声出力へ流れの `audio.silence` v1 をストリーミング、前後の無音を `Dim::Exact` な `audio.trim` 1 操作として確定する。
+    /// 現在の音声出力へストリームの `audio.silence` v1 を流し、前後の無音を `Dim::Exact` な `audio.trim` 1 操作として確定する。
     pub fn auto_trim_silence(
         &self,
         env: &EditorEnv<'_>,
@@ -494,7 +494,7 @@ impl Editor {
             )
         };
 
-        // 2. 流れの `audio.silence` v1 を有界な窓（MEASURE_WINDOW_CHUNKS チャンク）で走査する。
+        // 2. ストリームの `audio.silence` v1 を有界な窓（MEASURE_WINDOW_CHUNKS チャンク）で走査する。
         //    各窓の間で `self.lock_state()` を解放し、長尺音声の走査中も他操作（状態確認・中止等）を飢餓させない。
         let req = AnalysisRequest {
             id: SilenceAnalysis::ID.into(),

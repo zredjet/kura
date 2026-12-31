@@ -22,7 +22,7 @@ use crate::error::{AppError, AppErrorCode};
 use crate::shortcut;
 use crate::state::AppState;
 
-/// アプリ内ブラウザのウィンドウのラベル。
+/// アプリ内ブラウザのウインドウのラベル。
 const BROWSER: &str = "capture-browser";
 
 /// http / https の URL だけ受け付ける。
@@ -178,7 +178,7 @@ pub async fn capture_login(
     Ok(())
 }
 
-/// ログイン用の Chrome が開いているか（撮影中で編集操作が離せなければ開いているとみなす）。
+/// ログイン用の Chrome が開いているか（撮影中で確認できなければ開いているとみなす）。
 /// ユーザーが Chrome を閉じていたら片付けて、撮るキーも外す。
 #[tauri::command]
 #[specta::specta]
@@ -297,7 +297,7 @@ pub async fn capture_login_close(
     .await
 }
 
-/// アプリ内ブラウザで URL を開く（開いていればそのウィンドウで移動する）。
+/// アプリ内ブラウザで URL を開く（開いていればそのウインドウで移動する）。
 #[tauri::command]
 #[specta::specta]
 pub async fn browser_open(app: AppHandle, url: String) -> Result<(), AppError> {
@@ -345,7 +345,7 @@ pub async fn browser_snapshot(
     let window = app.get_webview_window(BROWSER).ok_or_else(|| {
         AppError::new(
             AppErrorCode::NotFound,
-            "見たままキャプチャのウィンドウが開いていません",
+            "見たままキャプチャのウインドウが開いていません",
         )
     })?;
     let staging = session.library().layout().staging_dir();

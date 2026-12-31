@@ -1,5 +1,5 @@
 //! E26 の音声の分：意味の対・対のない解析・ダミーの値の作り方・カーネルの経路の登録（`tests/analysis_ops.rs` が読む）。
-//! 音声の解析を足す班は、ここに行を足す。対の検査は行（`Pair`）を受け取り、行のバージョンの操作を当て（`Pair::apply`）、
+//! 音声の解析を足す班は、ここに行を足す。対の検査は行（`Pair`）を受け取り、行のバージョンの操作を適用し（`Pair::apply`）、
 //! 解析は登録表の（ID, バージョン）で引く（`Pair::analyze`・`analyze_at`）。補助に使うほかの操作は今のバージョンで適用する。
 
 use std::sync::Arc;
@@ -282,7 +282,7 @@ fn eq_matches_the_sequential_reference(engine: &Engine, p: &Pair) -> Result<(), 
 }
 
 /// コンプレッサー（M18 段 2）：表を使うどの例でも、出力は先頭から順に流した参照（試験の操作 `test.dyn` の素朴な参照に引数を
-/// コピーしたもの。状態の表を使わない）とビット一致する。表を使わない例（利得だけ・何も変えない）は入力 × 倍率。
+/// 変換したもの。状態の表を使わない）とビット一致する。表を使わない例（利得だけ・何も変えない）は入力 × 倍率。
 fn compress_matches_the_sequential_reference(engine: &Engine, p: &Pair) -> Result<(), String> {
     use kura_engine::ops::audio::compress::CompressParams;
     use kura_engine::testing::dynamics::{DynParams, reference};
@@ -322,7 +322,7 @@ fn compress_matches_the_sequential_reference(engine: &Engine, p: &Pair) -> Resul
 }
 
 /// リミッター（M18 段 3）：どの例でも、出力は全体を順に流して修正した参照（`testing::limiter::reference`。凍結したブロックと
-/// 回数）とビット一致する（表の解析で解いた状態から区間を描き、ブロックごとに変換した値が、全体を順に変換した値と同じ）。
+/// 回数）とビット一致する（表の解析で解いた状態から区間を描き、ブロックごとに修正した値が、全体を順に修正した値と同じ）。
 fn limit_matches_the_sequential_reference(engine: &Engine, p: &Pair) -> Result<(), String> {
     use kura_engine::audio::limiter::{FIX_BLOCK, FIX_PASSES};
     use kura_engine::ops::audio::limit::LimitParams;

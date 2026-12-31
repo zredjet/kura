@@ -684,7 +684,7 @@ fn preserves_sync_save_notices_and_status_on_no_change_and_all_silent() {
 }
 
 /// 回帰 ⑤：窓走査の合間（ロック解放中）に他操作で文書 rev が進むと `EditorError::Conflict` になり、
-/// 古い計測結果で誤った `audio.trim` を投入しないこと。
+/// 古い計測結果で誤った `audio.trim` を追加しないこと。
 #[test]
 fn mid_scan_document_mutation_returns_conflict_without_committing_trim() {
     let env = Env::new();
@@ -721,7 +721,7 @@ fn mid_scan_document_mutation_returns_conflict_without_committing_trim() {
     assert!(mutated, "コールバックが発火すること");
     assert!(matches!(err, EditorError::Conflict(_)), "{err:?}");
 
-    // 誤った audio.trim は投入されず、audio.gain の 1 操作のみが残る
+    // 誤った audio.trim は追加されず、audio.gain の 1 操作のみが残る
     let after = env.step(&s, Vec::new(), &Viewport::audio_idle());
     let ops: Vec<&str> = shown_audio(&after.view)
         .nodes

@@ -119,7 +119,7 @@ export function liquifyStrokeJson(args: {
 
 /**
  * ゆがみ（`image.liquify`）のクライアント側ストリーミングチャンク生成器。
- * - `start(rawFixed)` で始点 `[P_0]` をバッファへ投入、初回 `takeChunk()` で必ず 1 ダブ以上を発火させて
+ * - `start(rawFixed)` で始点 `[P_0]` をバッファへ追加し、初回 `takeChunk()` で必ず 1 ダブ以上を発火させて
  *   `skipFirst: false, carryRem: 0`（`prevDab` なし）を送出する。
  * - 継続 `takeChunk()` では `[lastSentPoint, ...buffer]` を連結し、`skipFirst: true`・前回 `carryRem`・
  *   （`tool === 'push'` のときのみ）直前発火ダブ `prevDab` を 1 ビット厳密に引き継ぐ。

@@ -1,11 +1,11 @@
 //! リーダーが音声でない部分で持つ量を、ファイルのヘッダだけを見て安く数える（M13 段 2 の検証後の修正。[`Held`]）。
 //!
-//! リーダーは、開くときにタグ・ボックス・先頭のパケットを読み込み、読み終えるまで持ち続ける（Oggのヘッダのパケットのコメントと
+//! リーダーは、開くときにタグ・ボックス・先頭のパケットを読み込み、読み終えるまで持ち続ける（Ogg のヘッダのパケットのコメントと
 //! METADATA_BLOCK_PICTURE、m4a のサンプルの表と 7 つのキーのタグ。M16 段 1 の自作の FLAC のリーダーは VORBIS_COMMENT のタグだけで、
 //! PICTURE・APPLICATION・SEEKTABLE・CUESHEET は読み飛ばす。前の symphonia のリーダー（段 10 で外した）は m4a の moov と ilst の
 //! covr も持った）。
 //! 形を読む間・ストリーミングで読む間の作業領域の見積もり（`CodecSet::shape_path_staged`・`stage_stream_work_bytes`）に、ここで数えた量を
-//! 足す。数えるのはボックス・ページのヘッダと、数を決める数バイトだけ（内容は読まずにシークで飛ばす。Oggのヘッダのページは CRC を照合する
+//! 足す。数えるのはボックス・ページのヘッダと、数を決める数バイトだけ（内容は読まずにシークで飛ばす。Ogg のヘッダのページは CRC を照合する
 //! ために読むが、確保は 1 ページ分だけ）。
 //!
 //! 量は実測（数える確保器。realloc はコピーする間に前と新しい領域を両方持つと数える。tests/stream_held.rs・kura-devtools の
@@ -519,7 +519,7 @@ pub(crate) fn ogg(src: &mut dyn ReadSeek, limits: &Limits) -> Result<Held, Engin
         let crc = u32::from_le_bytes([h[22], h[23], h[24], h[25]]);
         page[22..26].fill(0);
         if h[4] != 0 || crate::codec::ogg::crc32(&page) != crc {
-            // 合わないページ：フラグの次から探し直す
+            // 合わないページ：マジックナンバーの次から探し直す
             w.goto(at + 4)?;
             continue;
         }

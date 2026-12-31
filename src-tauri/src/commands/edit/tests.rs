@@ -314,12 +314,12 @@ fn steps_are_read_from_the_front_json() {
         );
     }
     let mode: EditSaveModeDto =
-        serde_json::from_value(json!({ "type": "saveAs", "title": "コピー", "stem": "copy" }))
+        serde_json::from_value(json!({ "type": "saveAs", "title": "写し", "stem": "copy" }))
             .unwrap();
     assert_eq!(
         SaveMode::from(mode),
         SaveMode::SaveAs {
-            title: "コピー".into(),
+            title: "写し".into(),
             stem: "copy".into()
         }
     );

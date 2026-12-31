@@ -241,12 +241,12 @@ describe('コピーとレベル', () => {
   });
 });
 
-describe('レベルの割り当て（ADR-247）', () => {
-  it('L/R で数が同じならレベルごと', () => {
+describe('レーンの割り当て（ADR-247）', () => {
+  it('L/R で数が同じならレーンごと', () => {
     expect(grLanes([channel(0), channel(1)], 2, 2)).toEqual({ lanes: [[0], [1]], merged: null });
   });
 
-  it('M/S は、どのレベルにも深いほう', () => {
+  it('M/S は、どのレーンにも深いほう', () => {
     const ms: EditSeriesSlotDto[] = [
       { band: null, signal: { type: 'mid' }, active: true },
       { band: null, signal: { type: 'side' }, active: true },
@@ -260,7 +260,7 @@ describe('レベルの割り当て（ADR-247）', () => {
     });
   });
 
-  it('数が違えば、どのレベルにもすべての系列', () => {
+  it('数が違えば、どのレーンにもすべての系列', () => {
     expect(grLanes([channel(0), channel(1)], 2, 1)).toEqual({
       lanes: [[0, 1]],
       merged: 'channels',
@@ -341,7 +341,7 @@ describe('重ねの列を埋める', () => {
     expect([...out]).toEqual([-1, -1, -1, -1]);
   });
 
-  it('タイルのない列・コピーの外の列は埋めない（深さ 0 だけなら最も深い箇所はない）', () => {
+  it('タイルのない列・写像の外の列は埋めない（深さ 0 だけなら最も深い箇所はない）', () => {
     const cache = new DynTileCache();
     cache.put(
       'k',
@@ -384,7 +384,7 @@ describe('重ねの列を埋める', () => {
     expect([...has]).toEqual([0, 0, 0, 0]);
   });
 
-  it('レベルごとに系列を分ける・深いほうを描く', () => {
+  it('レーンごとに系列を分ける・深いほうを描く', () => {
     const cache = new DynTileCache();
     const data = new Int16Array(8 * 6);
     for (let i = 0; i < 8; i++) data.set([-200, 0, -500, 0, -600, -900], i * 6);

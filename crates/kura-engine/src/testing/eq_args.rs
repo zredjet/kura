@@ -82,7 +82,7 @@ pub const EQ_CHUNKS: [usize; 16] = [
 /// 見出し（[`EQ_ARGS_HEADER`] バイト。不足分は 0）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EqArgsHead {
-    /// レート（Hz。8,000〜768,000 の外は 8,000 + 値 mod 760,001 にコピーする。[`EqArgsHead::rate_hz`]）。
+    /// レート（Hz。8,000〜768,000 の外は 8,000 + 値 mod 760,001 に写像する。[`EqArgsHead::rate_hz`]）。
     pub rate: u32,
     /// チャンネル（1 + 値 mod 3）。
     pub channels: u8,

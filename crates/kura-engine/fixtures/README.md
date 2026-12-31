@@ -171,7 +171,7 @@ FFmpeg 9.0.2 の APNG のデコーダ（8 ビットは `rgba`、16 ビットは 
 
 | ファイル | 作り方 | 照合するもの |
 |---|---|---|
-| `aac-lc-6ch.aac` | `ffmpeg -f lavfi -i sine=frequency=440:duration=0.5:sample_rate=48000 -ac 6 -c:a aac -b:a 192k -f adts aac-lc-6ch.aac`（AAC-LC の ADTS・48 kHz・5.1） | symphonia の AAC は 1・2 チャンネルだけ（"aac too complex"）。チャンネルの構成があるので開けるが、固定の段は形の段階で拒否（`Unsupported`）、形も読みも後の段へ回す（修正する前は `aac-adts-symphonia-dec/2` が形を結果、読みで拒否していた）。M16 段 4 から自作の `aac-adts-kura-dec/1` が読む（元は 1 チャンネルを広げたもので、音は FC の面だけ。ほかの面は 0） |
+| `aac-lc-6ch.aac` | `ffmpeg -f lavfi -i sine=frequency=440:duration=0.5:sample_rate=48000 -ac 6 -c:a aac -b:a 192k -f adts aac-lc-6ch.aac`（AAC-LC の ADTS・48 kHz・5.1） | symphonia の AAC は 1・2 チャンネルだけ（"aac too complex"）。チャンネルの構成があるので開けるが、固定の段は形の段階で拒否（`Unsupported`）、形も読みも後の段へ回す（修正する前は `aac-adts-symphonia-dec/2` が形を返し、読みで拒否していた）。M16 段 4 から自作の `aac-adts-kura-dec/1` が読む（元は 1 チャンネルを広げたもので、音は FC の面だけ。ほかの面は 0） |
 | `aac-lc-5ch.m4a` | `ffmpeg -f lavfi -i sine=frequency=440:duration=0.5:sample_rate=48000 -ac 5 -c:a aac -b:a 160k -f mp4 aac-lc-5ch.m4a`（AAC-LC の m4a・48 kHz・5.0） | 同上（`m4a-aac-symphonia-dec/2`）。M16 段 4 から自作の `m4a-aac-kura-dec/1` が読む（音は FC の面だけ） |
 
 ## 多チャンネルの AAC-LC（M16 段 4）

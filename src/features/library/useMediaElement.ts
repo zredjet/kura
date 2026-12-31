@@ -1,7 +1,7 @@
 import { useCallback, useSyncExternalStore } from 'react';
 
 /**
- * `<video>`・`<audio>` の状態を React にコピーする（クイックルックのカプセル。ADR-230）。
+ * `<video>`・`<audio>` の状態を React に反映する（クイックルックのカプセル。ADR-230）。
  *
  * 要素のイベント（再生・一時停止・終わり・長さ・音量・シーク）と、鳴っている間は描くたびに位置を読み、変わったときだけ
  * 新しい値にする（`useSyncExternalStore` の getSnapshot は同じ値なら同じオブジェクトを返す必要があるので、値は購読の

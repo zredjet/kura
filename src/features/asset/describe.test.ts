@@ -67,7 +67,7 @@ describe('素材の欄の値', () => {
     expect(pixelAutoText(undefined)).toBe('自動の判定：まだ判定していません');
   });
 
-  it('アニメはバーがあれば 1 周の秒も（0ms のコマは 100ms）', () => {
+  it('アニメはストリップがあれば 1 周の秒も（0ms のコマは 100ms）', () => {
     const anim = { frameCount: 8, durations: [100, 100, 100, 100, 100, 100, 100, 0] } as AnimDto;
     expect(animText(8, anim)).toBe('8 コマ · 0.8 秒');
     expect(animText(8, null)).toBe('8 コマ');

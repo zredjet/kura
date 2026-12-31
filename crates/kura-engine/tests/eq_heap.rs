@@ -88,7 +88,7 @@ impl HeapMeter for Meter {
     }
 }
 
-/// シードとランダムな引数をストリーミング、見つけたものを返す。
+/// シードとランダムな引数を流し、見つけたものを返す。
 fn run_all(meter: &Meter) -> Vec<String> {
     // 描くプール・パニックの受け手の初めの確保をピークに入れない
     eq_args_case(&eq_args_warm_input(), None).unwrap();

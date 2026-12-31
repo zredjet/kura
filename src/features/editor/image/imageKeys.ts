@@ -792,7 +792,7 @@ function down(e: KeyboardEvent, key: string): boolean | null {
     return true;
   }
 
-  // 移動ツール時のキャンバス側矢印キー 1px / ⇧10px 微調整（右パネル内フォーカス時はカーネルへ回す）
+  // 移動ツール時のキャンバス側矢印キー 1px / ⇧10px 微調整（右パネル内フォーカス時はコアへ回す）
   const shownTool = s.temporary ?? useToolStore.getState().tool;
   const multiFrame = isMultiFrameImage(s.view, useEditorStore.getState().source);
   if (

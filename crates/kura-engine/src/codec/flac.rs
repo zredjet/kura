@@ -849,7 +849,7 @@ impl Encoder for FlacCodec {
         src.produce(None, &mut sink, mon)?;
         if sink.next != total64 {
             return Err(EngineError::Internal(format!(
-                "流した長さが形と違います（{} / {total64}）",
+                "ストリームの長さが形と違います（{} / {total64}）",
                 sink.next
             )));
         }

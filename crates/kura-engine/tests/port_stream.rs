@@ -8,7 +8,7 @@
 //!   `Unsupported`（`missing_port_solves` に処理が 1 つ）、上流のポートは流せる。`PresolveJob` で解いたあとは下流も流せる。
 //! - port_fingerprints_match：`port_fingerprint` が `fingerprints` の `nodes`・入力の指紋と合い、そのノードで切った文書の出力の
 //!   指紋とも同じ。外したノードの出力は入力と同じ指紋・同じ値。別のエンジンの計画は拒否する。
-//! - regions_stream_with_fresh_caches：窓が 2 つになる長さで、区間ごとに新しいキャッシュ（解いた表は外の解析で入れる）でストリーミング、
+//! - regions_stream_with_fresh_caches：窓が 2 つになる長さで、区間ごとに新しいキャッシュ（解いた表は外の解析で入れる）で流し、
 //!   範囲の描画を本当に通る（`region_nodes > 0`）こと、窓の中で解析を解かない（`analysis_solved` が増えない）こと、値が全体の
 //!   描画と同じことを確認する。
 
@@ -148,7 +148,7 @@ fn spans_list() -> Vec<(&'static str, Option<Spans>)> {
     ]
 }
 
-/// 流れを集める。
+/// ストリームを集める。
 #[derive(Default)]
 struct Collect {
     info: Option<StreamInfo>,
@@ -180,7 +180,7 @@ impl AudioSink for Collect {
     }
 }
 
-/// 集めた流れが参照 `want` の `spans` の窓とビット一致する。
+/// 集めたストリームが参照 `want` の `spans` の窓とビット一致する。
 fn check(sink: &Collect, want: &Value, spans: Option<&Spans>, what: &str) {
     let Value::Audio(a) = want else {
         panic!("{what}：参照が音声ではありません");

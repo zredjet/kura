@@ -2101,7 +2101,7 @@ fn e74_8_psd_mask36_lsct_luni_aseprite_edges_and_spine_space_chain() {
     extra36.extend_from_slice(&mask36);
     extra36.extend_from_slice(&0u32.to_be_bytes()); // blending ranges
     extra36.extend_from_slice(&[0u8; 4]); // Pascal empty name
-    // luni：孤立サロゲート 0xD800 + "画像" + 末尾 NUL パディング 0x0000（さらに奇数バイト長ブロック）
+    // luni：孤立サロゲート 0xD800 + "絵" + 末尾 NUL パディング 0x0000（さらに奇数バイト長ブロック）
     let mut luni_odd = Vec::new();
     luni_odd.extend_from_slice(&3u32.to_be_bytes());
     luni_odd.extend_from_slice(&0xD800u16.to_be_bytes()); // 孤立サロゲート

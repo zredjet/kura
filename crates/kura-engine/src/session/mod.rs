@@ -468,7 +468,7 @@ impl EditSession {
             .map(|(rev, ())| rev)
     }
 
-    /// [`Self::preview`] と同じだが、先頭に `edit` を適用した文書を先に `check` に渡し（呼び出し側が計画を作れるかを確認する）、`check`
+    /// [`Self::preview`] と同じだが、ヘッドに `edit` を適用した文書を先に `check` に渡し（呼び出し側が計画を作れるかを確認する）、`check`
     /// が通ったときだけ仮の値を出す（前の仮の値は捨てる）。`edit` か `check` が拒否すれば、状態は変えない（前の仮の値も残す）。
     /// 返すのは今の番号（何も変えなければヘッドの番号）と `check` の結果。
     pub fn preview_if<T, E: From<EngineError>>(
@@ -494,7 +494,7 @@ impl EditSession {
         Ok((rev, checked))
     }
 
-    /// 今の仮の値（なければ確定したヘッド）を土台に `edit` を積み重ねて仮の値を更新する（M23 段 3。docs/editing.md §23.5）。
+    /// 今の仮の値（なければ確定したヘッド）を土台に `edit` を重ねて仮の値を更新する（M23 段 3。docs/editing.md §23.5）。
     ///
     /// ドラッグ中の連続 `AppendItems` ストリーミング用：
     /// - 前の仮の値で作成された `created`・`created_input` を引き継ぐ（同一仮列内で削除・剪定された ID は除外）。
@@ -749,7 +749,7 @@ impl EditSession {
         self.saved = Some(self.head_rev());
     }
 
-    /// 番号 `rev` の編集操作を保存したことにする（M12：保存のジョブは投入時の先頭を描き、その間も編集を続けるので、ジョブが
+    /// 番号 `rev` の編集操作を保存したことにする（M12：保存のジョブは投入時のヘッドを描き、その間も編集を続けるので、ジョブが
     /// 終わったときに投入時の番号にフラグを付ける）。番号は内容ごとに振るので、履歴から捨てた編集操作・今のヘッドでない編集操作の番号でも
     /// よい（その編集操作に戻ったときだけ `is_dirty` が偽になる）。
     pub fn mark_saved_at(&mut self, rev: Rev) {
@@ -1079,7 +1079,7 @@ mod tests {
             serde_json::from_value::<Edit>(json!({ "type": "removeNode", "node": 1, "extra": 0 }))
                 .is_err()
         );
-        // M20 段 5 DAG 構造手の camelCase 表現と未知項目拒否
+        // M20 段 5 DAG 構造の編集操作の camelCase 表現と未知項目拒否
         assert_eq!(
             serde_json::to_value(Edit::RemoveUnusedInputs {}).unwrap(),
             json!({ "type": "removeUnusedInputs" })
@@ -1142,7 +1142,7 @@ mod tests {
     }
 
     /// 確認してから出す仮の値：`check` か編集操作が拒否すれば、前の仮の値・番号を残す（M12 のエディタが計画を作れない編集操作を拒否するとき）。
-    /// 通れば前の仮の値を捨てて新しい仮の値になる。先頭と同じ内容なら仮の値を消してヘッドの番号。
+    /// 通れば前の仮の値を捨てて新しい仮の値になる。ヘッドと同じ内容なら仮の値を消してヘッドの番号。
     #[test]
     fn preview_if_keeps_the_previous_provisional_when_refused() {
         let engine = Engine::new().unwrap();
@@ -1166,7 +1166,7 @@ mod tests {
         assert!(r.is_err());
         assert_eq!(s.rev(), p);
         assert!(s.current().same_content(&kept));
-        // 手そのものが拒否される（未知のノード）
+        // 編集操作そのものが拒否される（未知のノード）
         let bad = Edit::SetParam {
             node: NodeId(9),
             key: "axis".into(),
@@ -1190,7 +1190,7 @@ mod tests {
             .unwrap();
         assert_ne!(rev, p, "出し直した仮の値には新しい番号");
         assert_eq!((s.rev(), nodes), (rev, 1));
-        // 先頭と同じ内容なら仮の値を消してヘッドの番号
+        // ヘッドと同じ内容なら仮の値を消してヘッドの番号
         let (rev, ()) = s
             .preview_if(&engine, axis("vertical"), |_| Ok::<(), EngineError>(()))
             .unwrap();

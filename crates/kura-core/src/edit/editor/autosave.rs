@@ -20,7 +20,7 @@ use crate::library::Library;
 /// 下書きを置く間隔の下限。
 pub const INTERVAL: Duration = Duration::from_secs(3);
 
-/// 置く要求し。
+/// 置く要求。
 pub(super) enum DraftJob {
     /// ヘッドの文書（`snapshot`）と土台を置く。`after_job` はエディタが投入した保存のジョブ（`base` はその土台）。
     Put {

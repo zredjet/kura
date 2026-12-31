@@ -686,7 +686,7 @@ fn node_ports_follow_the_time_map() {
     assert!(shown_audio(&out.view).spec.is_empty());
 }
 
-/// A34：ノードの入力の区間の平均：出力の区間をポートにコピーして求め、値はそのノードまでの文書の全体の描画から求めたものと同じ。
+/// A34：ノードの入力の区間の平均：出力の区間をポートに写像して求め、値はそのノードまでの文書の全体の描画から求めたものと同じ。
 #[test]
 fn node_port_averages_follow_the_time_map() {
     let env = Env::new();

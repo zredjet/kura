@@ -158,7 +158,7 @@
        * UI 部品の色・余白・角丸・文字は ../tokens.css の既存トークンのみを使用します。
        */
       :root {
-        /* 模擬ウィンドウ枠の macOS 信号機色（実アプリ UI 部品ではない） */
+        /* 模擬ウインドウ枠の macOS 信号機色（実アプリ UI 部品ではない） */
         --tl-close: #ff5f57;
         --tl-min: #febc2e;
         --tl-zoom: #28c840;
@@ -349,7 +349,7 @@
         color: var(--warning);
       }
 
-      /* ===== 模擬 macOS ウィンドウ（transition なし・実寸採寸同期） ===== */
+      /* ===== 模擬 macOS ウインドウ（transition なし・実寸採寸同期） ===== */
       .windowOuter {
         max-width: 1320px;
         margin: 0 auto;
@@ -917,7 +917,7 @@
         min-width: 0;
       }
 
-      /* 960×600 最小ウィンドウ：左下ステータス・右下ズームより上（54px）に退避し、左レールと非衝突 */
+      /* 960×600 最小ウインドウ：左下ステータス・右下ズームより上（54px）に退避し、左レールと非衝突 */
       .window[data-narrow='true'] .capsule {
         bottom: 54px;
         left: calc(50% + 22px);
@@ -1849,8 +1849,8 @@
 
     <section class="docControls" aria-label="検証条件の切り替え">
       <div class="docRow">
-        <div class="docAxis" role="group" aria-label="ウィンドウ寸法">
-          <span class="docAxisLabel">ウィンドウ実寸</span>
+        <div class="docAxis" role="group" aria-label="ウインドウ寸法">
+          <span class="docAxisLabel">ウインドウ実寸</span>
           <button type="button" class="docBtn" data-axis="size" data-val="1280" aria-pressed="true">
             1280 × 800 pt（基準）
           </button>
@@ -1915,7 +1915,7 @@
     <section class="metricsBar" aria-label="実測レイアウト指標">
       <div class="metricGroup">
         <span class="metricItem">
-          <span class="metricLabel">ウィンドウ</span>
+          <span class="metricLabel">ウインドウ</span>
           <span class="metricVal" id="mWinSize">1280 × 800 pt</span>
         </span>
         <span class="metricItem" id="mRailWrap">

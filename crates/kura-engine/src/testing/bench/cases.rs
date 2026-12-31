@@ -528,7 +528,7 @@ mod tests {
                 );
                 assert_eq!(
                     out.level, s.level,
-                    "{}: 段 {} で描けていない",
+                    "{}: レベル {} で描けていない",
                     s.case, s.level
                 );
                 if s.level == 0 {

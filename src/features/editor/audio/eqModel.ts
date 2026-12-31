@@ -164,7 +164,7 @@ export function bandsParamOf(op: string | undefined): BandsParam {
 
 /**
  * 操作の引数から面が修正するバンドの列を読む（M18 段 5）：コンプレッサーはサイドチェーンのフィルタ（最小位相・利得 0。
- * チャンネルの指定と動きは見ない：エンジンは 1 チャンネルとして適用、動きは拒否する）。ほかは `readEq`。
+ * チャンネルの指定と動きは見ない：エンジンは 1 チャンネルとして適用し、動きは拒否する）。ほかは `readEq`。
  */
 export function readEqOf(op: string | undefined, params: JsonValue | undefined): EqParams {
   if (op !== 'audio.compress') return readEq(params);

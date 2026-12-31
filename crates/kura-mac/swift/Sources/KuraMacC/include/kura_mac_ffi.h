@@ -1,6 +1,6 @@
 // Kura の Platform のコーデック（ImageIO・AudioToolbox）の C API。Swift（@_cdecl）と Rust（crates/kura-mac/src/bridge.rs・
 // abi.rs）の正本で、関数のプロトタイプ・構造体・番号をすべてここに書く。関数・構造体・番号を変えたら KURA_FFI_ABI を上げ、
-// Swift の定義と Rust の宣言を同じに変換する（食い違いは未定義動作）。照合方法：
+// Swift の定義と Rust の宣言を同じに修正する（食い違いは未定義動作）。照合方法：
 // - Swift の @_cdecl の定義の型は、Codec/FfiCheck.swift がこのプロトタイプとコンパイル時に照合する。
 // - Rust の extern の宣言（bridge.rs）・#[repr(C)] の構造体と番号（abi.rs）は、abi.rs のテストがこのファイルの文字列と照合する
 //   （macOS 以外でも回る）。

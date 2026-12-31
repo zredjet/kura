@@ -99,7 +99,7 @@ impl M20Op {
 /// 見出し（[`M20_ARGS_HEADER`] バイト。不足分は 0）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct M20ArgsHead {
-    /// 対象の M20 操作番号（`M20Op::of` でコピーする）。
+    /// 対象の M20 操作番号（`M20Op::of` で変換する）。
     pub op: u8,
     /// `base`（または単一入力）の画素形式番号（全 9 形式の剰余）。
     pub fmt_base: u8,
@@ -1177,11 +1177,17 @@ pub fn check_m20_text(
                     &NoMonitor,
                 ) && !matches!(e, EngineError::Limit(_))
                 {
-                    return Err(internal(format!("段 {level} の描画が失敗しました: {e}")));
+                    return Err(internal(format!(
+                        "レベル {level} の描画が失敗しました: {e}"
+                    )));
                 }
             }
             Err(EngineError::Limit(_)) => {}
-            Err(e) => return Err(internal(format!("段 {level} の計画が失敗しました: {e}"))),
+            Err(e) => {
+                return Err(internal(format!(
+                    "レベル {level} の計画が失敗しました: {e}"
+                )));
+            }
         }
     }
 

@@ -204,7 +204,7 @@ fn build_interactive_mesh_pack_produces_aligned_kmsh_and_enforces_limits() {
     assert_eq!(t_data_off + t_data_len, pack.len());
     assert_eq!(KMSH_TEXTURE_BYTES, 16);
 
-    // 上限超過は Limit エラーを返す（413 へコピーされる）
+    // 上限超過は Limit エラーを返す（413 へ変換される）
     let cube = sample("cube");
     let tight_verts = InteractiveModelLimits {
         max_vertices: 10,

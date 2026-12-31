@@ -1,6 +1,6 @@
 //! M20 段 3 受け入れテスト（docs/editing.md §20.3・§17 E65）：
 //! 分岐 DAG に対する `Engine::plan_level`（2 パス `full_set`・共有 `Downscale` 継ぎ目・
-//! 非衝突合成 ID `MAX_USER_NODE_ID`・複数継ぎ目差分再縮小の独立性・枝別 `Indexed8`・ランダム DAG 決定性）。
+//! 非衝突合成 ID `MAX_USER_NODE_ID`・複数継ぎ目差分再縮小の独立性・ブランチ別 `Indexed8`・ランダム DAG 決定性）。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -759,7 +759,7 @@ fn e65_multi_seam_branch_edit_preserves_spine_seam_cache() {
         .unwrap();
     assert_eq!(r1.stats.rescaled, 0);
 
-    // 2 本目のブラシを上のブランチへ追加：メインチェーンの継ぎ目はヒット、上のブランチだけ差分追記＋差分再縮小！
+    // 2 本目のブラシを上のブランチへ追加：メインチェーンの継ぎ目はヒットし、上のブランチだけ差分追記＋差分再縮小！
     let r2 = engine
         .render_cached(
             &lp2.plan,
@@ -798,7 +798,7 @@ fn e65_multi_seam_branch_edit_preserves_spine_seam_cache() {
     );
 }
 
-/// E65-4：枝別の `Indexed8` 処理。大きな `Rgb8` 写真のメインチェーンの上に `Indexed8` スタンプブランチ
+/// E65-4：ブランチ別の `Indexed8` 処理。大きな `Rgb8` 写真のメインチェーンの上に `Indexed8` スタンプブランチ
 /// （そのまま合成・`palette.replace` 経由の合成）が乗っても文書全体は `LevelFallback::Indexed` に落ちず
 /// 段 2 で計画・描画できること。一方、最終出力が `Indexed8` の経路は従来どおり `LevelFallback::Indexed` に落ちること。
 #[test]

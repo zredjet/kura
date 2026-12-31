@@ -15,7 +15,7 @@
 //! - 試聴のループは始め < 終わりで、解析の読み取りの記録（`kura.read`）で長さが分かっていれば終わり ≤ 長さ。ファイルは
 //!   変えず、検索の `ループ:あり`（ファイルのループ点。`media_facts.has_loop`）にも効かない。
 //! - 格子は、セルが 1 つもできない値と、セルの数を超えるコマの数を拒否する（大きさの分からない画像は、セルの幅・高さが
-//!   1 以上かだけを見る）。バンドで使うコマの数は [`anim::MAX_FRAMES`] まで。
+//!   1 以上かだけを見る）。ストリップで使うコマの数は [`anim::MAX_FRAMES`] まで。
 //! - DB だけを読む（ファイルは読まない）。内容に依る事実は台帳の行の ID（`items.blob_id`。0010）で引く。
 //! - 格子の推定（[`GridEstimate`]。格子のシートの「推定を使う」。M12）は、解析の結果の表の `image.sprite_grid` を、今の
 //!   エンジンのバージョンのときだけ正規の形から読み、最良の候補を返す（[`grid_estimate_from`]）。自動では適用しない。
@@ -49,7 +49,7 @@ pub fn effective_pixel_art(setting: Option<bool>, auto: Option<bool>) -> bool {
     setting.or(auto).unwrap_or(false)
 }
 
-/// アニメとして回せるか：格子を設定してあるか、なければコマが 2 つ以上あるか（[`anim`] がバンドを作れる見込み）。表示（タイルのフラグ・
+/// アニメとして回せるか：格子を設定してあるか、なければコマが 2 つ以上あるか（[`anim`] がストリップを作れる見込み）。表示（タイルのフラグ・
 /// 素材の欄）と検索の「アニメ:あり」はこの規則で決める（「格子の設定 ?? 解析のコマ」。M11 のユーザーの決定 16）。
 pub fn effective_animated(frame_count: Option<u32>, has_grid: bool) -> bool {
     has_grid || frame_count.is_some_and(|n| n >= 2)
@@ -193,7 +193,7 @@ impl GridSetting {
         cells_on_axis(u64::from(w), self.offset_x, self.cell_w, self.gap_x)
     }
 
-    /// バンドで使うコマの数：min(設定のコマの数 ?? すべて, セルの数, [`anim::MAX_FRAMES`])。
+    /// ストリップで使うコマの数：min(設定のコマの数 ?? すべて, セルの数, [`anim::MAX_FRAMES`])。
     pub fn frames_used(&self, w: u32, h: u32) -> u32 {
         let cells = self.cells(w, h);
         let want = self.count.map_or(cells, u64::from);
@@ -275,7 +275,7 @@ pub struct Effective {
     pub pixel_art: bool,
     /// アニメとして回せるか（[`effective_animated`]）。
     pub animated: bool,
-    /// コマの数（格子があればバンドで使うコマの数、なければ解析のコマの数）。
+    /// コマの数（格子があればストリップで使うコマの数、なければ解析のコマの数）。
     pub frame_count: Option<u32>,
 }
 
@@ -319,7 +319,7 @@ pub struct ModelFacts {
 /// これで埋める。自動では適用しない）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GridEstimate {
-    /// 推定の格子。`count` は内容のあるセルの数（[`Self::filled`]）で、すべてのセルに内容があるとき・バンドで使うコマの上限
+    /// 推定の格子。`count` は内容のあるセルの数（[`Self::filled`]）で、すべてのセルに内容があるとき・ストリップで使うコマの上限
     /// （[`anim::MAX_FRAMES`]）に届くときは None（すべて）。
     pub grid: GridSetting,
     /// 列の数・行の数。
@@ -499,7 +499,7 @@ pub fn grid_estimate_from(
     };
     let best = parsed.best?;
     let cells = u64::from(best.cols).saturating_mul(u64::from(best.rows));
-    // 内容のあるセルがすべてなら「すべて」（入力欄は空）。バンドの上限に届くなら、上限で切るのは「すべて」と同じ
+    // 内容のあるセルがすべてなら「すべて」（入力欄は空）。ストリップの上限に届くなら、上限で切るのは「すべて」と同じ
     let limit = cells.min(u64::from(anim::MAX_FRAMES));
     let count = (best.filled >= 1 && u64::from(best.filled) < limit).then_some(best.filled);
     let g = best.grid;
@@ -694,7 +694,7 @@ pub struct EffectiveInputs<'a> {
 }
 
 /// 実効値（素材の欄と一覧のタイル（items.rs の SUMMARY）で同じ規則）。画像でなければドット絵・アニメは偽で、コマの数は None。
-/// コマの数は、格子があればバンドで使う数（大きさが分からなければ設定のコマの数）、なければ解析のコマの数。
+/// コマの数は、格子があればストリップで使う数（大きさが分からなければ設定のコマの数）、なければ解析のコマの数。
 pub fn effective(
     kind: MediaKind,
     size: (Option<u32>, Option<u32>),
@@ -709,7 +709,7 @@ pub fn effective(
     }
     let frame_count = match (inputs.grid, size) {
         (Some(grid), (Some(w), Some(h))) => Some(grid.frames_used(w, h)),
-        // 大きさが分からなければ設定のコマの数（バンドを作るときに画像から数える）
+        // 大きさが分からなければ設定のコマの数（ストリップを作るときに画像から数える）
         (Some(grid), _) => grid.count,
         (None, _) => inputs.frame_count,
     };
@@ -1135,7 +1135,7 @@ mod tests {
         );
         assert_eq!((info.font.clone(), info.model.clone()), (None, None));
 
-        // 設定は自動の判定より優先される。格子があればアニメとして回せ、コマの数はバンドで使う数
+        // 設定は自動の判定より優先される。格子があればアニメとして回せ、コマの数はストリップで使う数
         conn.execute(
             r#"INSERT INTO asset_settings (item_id, pixel_art, grid_json, frame_ms, anim_tag, updated_at)
                VALUES (1, 0, '{"v":1,"cellW":16,"cellH":16,"offsetX":0,"offsetY":0,"gapX":0,"gapY":0,"count":6}',
@@ -1581,7 +1581,7 @@ mod tests {
         );
     }
 
-    /// 推定のコマの数：内容のあるセルがバンドの上限に届くなら「すべて」と同じなので None。0（起きないはず）も None。
+    /// 推定のコマの数：内容のあるセルがストリップの上限に届くなら「すべて」と同じなので None。0（起きないはず）も None。
     #[test]
     fn grid_estimate_count_stays_within_the_strip_limit() {
         let count = |filled: u32, cols: u32, rows: u32| {

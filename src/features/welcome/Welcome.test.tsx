@@ -258,7 +258,7 @@ describe('Welcome（最近使ったライブラリ。FR-SYS-04）', () => {
       expect(await screen.findByText('Photo')).toBeInTheDocument();
       expect(screen.getByText(ja.welcome.missingBadge)).toBeInTheDocument();
 
-      // ウィンドウ復帰（focus）で最新状態を再取得し、不在バッジが消える
+      // ウインドウ復帰（focus）で最新状態を再取得し、不在バッジが消える
       fireEvent.focus(window);
       await waitFor(() => expect(screen.queryByText(ja.welcome.missingBadge)).toBeNull());
 

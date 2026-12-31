@@ -774,7 +774,7 @@ impl Ctx<'_> {
             format!("{}-level{level}", s.case)
         };
         let label = if s.level > 0 {
-            format!("{}（段 {level}）", s.item)
+            format!("{}（レベル {level}）", s.item)
         } else {
             s.item.to_string()
         };

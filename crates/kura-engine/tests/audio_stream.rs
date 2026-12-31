@@ -3,10 +3,10 @@
 //! - streamed_windows_concatenate_to_render：ランダムな音声の文書（量子化を含む）で、`Engine::stream_audio` の窓を連結したものが
 //!   `render` の出力と同じ。窓は先頭から順・重ならず・チャンクに揃う。区間を要求すると、その区間に掛かるチャンクだけを流す。
 //! - streamed_digest_equals_value_digest：`Engine::digest_audio_output` が `render` の出力のダイジェストと同じ。
-//! - presolved_measurement_equals_run：ストリームの解析（`audio.loudness_gating` の流れ）を窓（1・7・4,096・C・ランダム）で解いた結果が
+//! - presolved_measurement_equals_run：ストリームの解析（`audio.loudness_gating` のストリーム）を窓（1・7・4,096・C・ランダム）で解いた結果が
 //!   `run` と同じ正規の形（長さの決まった形と、長さが上限しか分からない形。M13 段 2）。
-//! - patcher_equals_compute（E40）：波形のレベルの部分更新を流れに載せた `Patcher` が `compute` と同じ。
-//! - e35_stream_lengths_are_checked_for_every_analysis（E35。M13 段 2 の検証後の修正）：音声の解析の流れのどれも、終わりの長さ・
+//! - patcher_equals_compute（E40）：波形のレベルの部分更新をストリームに載せた `Patcher` が `compute` と同じ。
+//! - e35_stream_lengths_are_checked_for_every_analysis（E35。M13 段 2 の検証後の修正）：音声の解析のストリームのどれも、終わりの長さ・
 //!   形の長さ・窓の順・チャンネルの数・上限を照合して `Internal`。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -54,7 +54,7 @@ fn render(engine: &Engine, plan: &Plan, input: &Value, source: Digest) -> Option
     Some((out.value, out.digest))
 }
 
-/// 流れを集める（窓の順・揃い・メタデータを確認する）。
+/// ストリームを集める（窓の順・揃い・メタデータを確認する）。
 #[derive(Default)]
 struct Collect {
     info: Option<StreamInfo>,
@@ -174,7 +174,7 @@ fn windows_concatenate(seed: u64, cases: usize, stateful: bool) -> (usize, usize
                         .iter()
                         .zip(want.iter())
                         .all(|(a, b)| a.to_bits() == b.to_bits()),
-                "{case}：流れが render と違う\n{doc}"
+                "{case}：ストリーミングの結果が render と違う\n{doc}"
             );
         }
         assert_eq!(stats.windows as usize, sink.windows.len());
@@ -280,7 +280,7 @@ fn output_stream_reproduces_render_in_any_order() {
                         .iter()
                         .zip(want.iter())
                         .all(|(a, b)| a.to_bits() == b.to_bits()),
-                "{case}：流れが render と違う\n{doc}"
+                "{case}：ストリーミングの結果が render と違う\n{doc}"
             );
         }
         let presolved = out.stats().area.presolved;
@@ -332,7 +332,7 @@ fn lazy(v: &Value) -> Value {
 }
 
 /// 検証後の修正（M13 段 1）：ストリームの窓（`STREAM_CHUNKS` チャンク）が 2 つ以上になる長さで、窓を連結したもの・流して取った
-/// ダイジェスト・窓の境（16C）をまたぐ区間の範囲の描画が `render` と同じ。量子化（窓ごとの `only`）・リサンプルの窓が流れの
+/// ダイジェスト・窓の境（16C）をまたぐ区間の範囲の描画が `render` と同じ。量子化（窓ごとの `only`）・リサンプルの窓がストリームの
 /// 窓の境をまたぐもの・窓をまたぐストリーミング求解（normalize の入力が部分の値）・遅延の入力を通す。決まった文書 3 つと、ランダムな
 /// 長い文書（`random_long_audio_input`。デバッグのビルドで重くならないようリサンプルなし・8 kHz）。
 #[test]
@@ -465,7 +465,7 @@ fn long_streams_cross_windows_and_equal_render() {
                             .iter()
                             .zip(want.iter())
                             .all(|(a, b)| a.to_bits() == b.to_bits()),
-                    "{what}：流れが render と違う（常駐 {resident}）"
+                    "{what}：ストリーミングの結果が render と違う（常駐 {resident}）"
                 );
             }
             multi += usize::from(stats.windows >= 2);
@@ -504,7 +504,7 @@ fn long_streams_cross_windows_and_equal_render() {
             }
         }
     }
-    assert!(multi >= 10, "窓が 2 つ以上の流れ {multi}");
+    assert!(multi >= 10, "窓が 2 つ以上のストリーム {multi}");
 }
 
 /// E39：流して取ったダイジェストは `render` の出力のダイジェストと同じ（量子化・長い音声のチャンクの境を含む）。
@@ -666,7 +666,7 @@ fn presolved_measurement_equals_run() {
     ));
 }
 
-/// E40：波形のレベルの部分更新を流れに載せた `Patcher` は、変わった区間（推論）のチャンクだけを流して、新しい出力を `compute`
+/// E40：波形のレベルの部分更新をストリームに載せた `Patcher` は、変わった区間（推論）のチャンクだけを流して、新しい出力を `compute`
 /// したものと同じ段を組む。フェードの長さ・ゲインの編集操作と、`finest`／`coarsest` の組で。
 #[test]
 fn patcher_equals_compute() {
@@ -916,7 +916,7 @@ fn e35_streamed_analyses_equal_run() {
     assert!(checked > 150, "{checked}");
 }
 
-/// E35：どの音声の解析も、長さの決まった形と上限の形の両方で流れを返す。
+/// E35：どの音声の解析も、長さの決まった形と上限の形の両方でストリームを返す。
 #[test]
 fn audio_analyses_all_stream() {
     let engine = engine();
@@ -948,7 +948,7 @@ fn audio_analyses_all_stream() {
     }
 }
 
-/// E35（M13 段 2 の検証後の修正）：音声の解析の流れはどれも、受けた長さと終わりの長さ・形の長さを照合する。長さの決まった形で
+/// E35（M13 段 2 の検証後の修正）：音声の解析のストリームはどれも、受けた長さと終わりの長さ・形の長さを照合する。長さの決まった形で
 /// 終わりの長さが受けた長さ・形と違う、上限の形で終わりの長さが受けた長さと違う、重なる窓・飛んだ窓・チャンネルの数の
 /// 違う窓・上限を超えて受けるものは、どれも `Internal`（短い・長い結果を通知なしに作らない）。
 #[test]

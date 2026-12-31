@@ -190,9 +190,9 @@ pub(super) struct BatchCase {
 
 /// M14 段 8（NFR-17。利用者の決定 3）：ドット絵の PNG 1,000 件（bench batch・NFR-14 と同じ画像）をアプリの取り込みのジョブで
 /// 入れ、レシピ「トリム・4 倍」を足したライブラリを作り、ケースごとにコピーして子プロセスで一括を回す（`batch_child`）。
-/// 子が見た予算の一括の使用量が予算を超えない。小さな予算でも待って全部当て（上書き・別名 128 MiB。N → 1 の 1 枚の
+/// 子が見た予算の一括の使用量が予算を超えない。小さな予算でも待ってすべて適用し（上書き・別名 128 MiB。N → 1 の 1 枚の
 /// シート（1,000 コマ・8192² ほど）はアプリの予算の上限 4 GiB）、ピークから基準を引いた量が予算 × 1.25 ＋ 4 MiB 以下。
-/// 入らない予算では落ちずに TooLarge で失敗する（上書き 1 MiB は小さな画像だけ適用、N → 1 64 MiB は全部失敗）。重い（1,000 件を書いて取り込む）ので、ふだんは回さない：
+/// 入らない予算では落ちずに TooLarge で失敗する（上書き 1 MiB は小さな画像だけ適用し、N → 1 64 MiB は全部失敗）。重い（1,000 件を書いて取り込む）ので、ふだんは回さない：
 /// `cargo test --release -p kura-devtools mem_smoke::tests::batch_1000 -- --ignored --nocapture`。
 pub(super) fn batch_1000_stays_within_the_budget() {
     use crate::bench_app::batch::{RECIPE_NAME, insert_recipe, write_inputs};
@@ -260,7 +260,7 @@ pub(super) fn batch_1000_stays_within_the_budget() {
 
 /// M18 段 6（NFR-17 の一括のメモリ。利用者の決定 Q3）：10 秒・48 kHz ステレオの WAV 1,000 件（bench batch --audio と同じ
 /// 音）をアプリの取り込みのジョブで入れ、レシピ「コンプ → リミッター」を足したライブラリを作り、上書きと別名の一括を
-/// 子プロセスで回す（`batch_child`）。子が見た予算の一括の使用量が予算を超えず、128 MiB でも全部適用、ピークから基準を
+/// 子プロセスで回す（`batch_child`）。子が見た予算の一括の使用量が予算を超えず、128 MiB でもすべて適用し、ピークから基準を
 /// 引いた量が予算 × 1.25 ＋ 4 MiB 以下。重いので、ふだんは回さない：
 /// `cargo test --release -p kura-devtools mem_smoke::tests::batch_audio_1000 -- --ignored --nocapture`。
 pub(super) fn batch_audio_1000_stays_within_the_budget() {

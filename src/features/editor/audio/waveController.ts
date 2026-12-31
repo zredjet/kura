@@ -1,7 +1,7 @@
 /**
  * 音声エディタの波形の面の制御（React の外。M13 の段 6。設計 §2.4、docs/editing.md §12.13）。
  *
- * - 1 枚の `<canvas>` に、上から目盛り・全体図・チャンネルのレベルを描く（描く関数は `drawWave.ts`。差し込める）。再生位置は
+ * - 1 枚の `<canvas>` に、上から目盛り・全体図・チャンネルのレーンを描く（描く関数は `drawWave.ts`。差し込める）。再生位置は
  *   canvas の上の要素を `transform` で動かすので、ここでは描かない（`xOf` で位置だけ出す）。
  * - 描く範囲：見ている区間（小数のフレーム）と、幅 × DPR の列の数から 1 列のフレーム数を出す。256 以上なら `pickBin` で
  *   選んだレベルのタイルで描き、足りないタイルは粗いレベルで埋めてから取りに行く（キーごとに 1 本、今の `peaks.rev` の URL で）。
@@ -19,13 +19,13 @@
  * - ズーム・パンで描き直すのは `requestAnimationFrame` の 1 回だけ（汚れたときだけ）。止まって 150 ms で今の区間を再要求する。
  *   列ごとの [min, max] は使い回す型付きの配列に入れる。
  * - 公開されているレベルの長さが今の出力と違う間（末尾を作り直している）は、重なる部分だけ描く（レベルの長さで切る）。レートが
- *   違う間（レートを変えた直後）は、レベルを時刻でコピーして描き、タイルも時刻で写像した区間で選ぶ。
- * - スペクトログラムの面（M17 段 8。`setSpectrogram`）：レベルの内容は下に敷いた canvas（`SpectrogramController`）が描き、ここは
- *   目盛り・全体図・選択・マーカー・カーソルと、レベルの周波数の目盛り・名前だけを描く。レベルの数はスペクトログラムのチャンネルの数。見えて
+ *   違う間（レートを変えた直後）は、レベルを時刻で写像して描き、タイルも時刻で写像した区間で選ぶ。
+ * - スペクトログラムの面（M17 段 8。`setSpectrogram`）：レーンの内容は下に敷いた canvas（`SpectrogramController`）が描き、ここは
+ *   目盛り・全体図・選択・マーカー・カーソルと、レーンの周波数の目盛り・名前だけを描く。レーンの数はスペクトログラムのチャンネルの数。見えて
  *   いる区間のレベルと PCM は取らない（全体図の最も粗いレベルだけ）。要求に `spectro` を載せ、描くたびに `onRender` で下の面に同じ
  *   窓と割り付けを渡す。
  * - 圧縮量の重ね（M18 段 5。`setDynamics`）：要求に `dynamics` を載せ、届いたレベル（`DynamicsFeed`）から、コンプレッサー・
- *   リミッターを選んでいる波形の面では列ごと・レベルごとの最も深い量を場面の `gr` に入れる（描くのは `drawWave`）。メーター・
+ *   リミッターを選んでいる波形の面では列ごと・レーンごとの最も深い量を場面の `gr` に入れる（描くのは `drawWave`）。メーター・
  *   ダイナミック EQ の今の利得も同じレベルを読む（`dyn.sampleAt`）。
  * - 描く関数・取得・時計は差し込める（テスト）。
  */
@@ -137,7 +137,7 @@ export interface WaveColors {
   label: string;
   overviewWindow: string;
   overviewFrame: string;
-  /** メディアの上の文字（スペクトログラムのレベルの周波数と名前。M17 段 8）。 */
+  /** メディアの上の文字（スペクトログラムのレーンの周波数と名前。M17 段 8）。 */
   mediaText: string;
   /** 圧縮量の重ねの塗り・目盛りの線・最も深い箇所のマークの縁（M18 段 5）。 */
   grFill: string;
@@ -183,13 +183,13 @@ export interface WaveOverlay {
   bandSelection?: BandEditSelection | null;
   /** 既存 `audio.band_edit` ノードの帯域領域一覧（スペクトログラム上に薄く重ねる。M34a）。 */
   bandRegions?: readonly BandEditRegion[];
-  /** スペクトログラムの現在のチャンネル表示モード（L/R・M/S レベルの対応付け用。M34a）。 */
+  /** スペクトログラムの現在のチャンネル表示モード（L/R・M/S レーンの対応付け用。M34a）。 */
   bandChannelsMode?: EditSpectroChannelsDto;
 }
 
-/** スペクトログラムのレベルの目盛り（M17 段 8。レベルの内容は描かず、周波数とチャンネルの名前だけ）。 */
+/** スペクトログラムのレーンの目盛り（M17 段 8。レーンの内容は描かず、周波数とチャンネルの名前だけ）。 */
 export interface SpectroLabels {
-  /** レベルの名前（右上。レベルの数）。 */
+  /** レーンの名前（右上。レーンの数）。 */
   names: readonly string[];
   /** 帯域の数とポートのナイキスト（Hz）：周波数の目盛りの位置。 */
   bands: number;
@@ -208,14 +208,14 @@ export const EMPTY_OVERLAY: WaveOverlay = {
   bandRegions: [],
 };
 
-/** 圧縮量の重ね（M18 段 5。各段の上から下へ、波形の後ろに描く）。 */
+/** 圧縮量の重ね（M18 段 5。各レーンの上から下へ、波形の後ろに描く）。 */
 export interface WaveGr {
-  /** 列 → レベルの最も深い量（dB。0 以下）と、埋めた列。 */
+  /** 列 → レーンの最も深い量（dB。0 以下）と、埋めた列。 */
   values: Float32Array;
   has: Uint8Array;
-  /** 尺（dB）：段の高さの `GR_HEIGHT` の割合がこの深さ。 */
+  /** 尺（dB）：レーンの高さの `GR_HEIGHT` の割合がこの深さ。 */
   scale: GrScale;
-  /** ラベルに添える言葉（どのレベルにも系列の最も深い量を描くとき。チャンネルごとなら null）。 */
+  /** ラベルに添える言葉（どのレーンにも系列の最も深い量を描くとき。チャンネルごとなら null）。 */
   note: 'midSide' | 'channels' | null;
   /** 見えている範囲の最も深い箇所（マークと吹き出し）。 */
   deepest: GrDeepest | null;
@@ -251,7 +251,7 @@ export interface WaveScene {
   overlay: WaveOverlay;
   colors: WaveColors;
   metrics: WaveMetrics;
-  /** スペクトログラムの面ならレベルの目盛り（レベルの内容を描かない）。 */
+  /** スペクトログラムの面ならレーンの目盛り（レーンの内容を描かない）。 */
   spectro: SpectroLabels | null;
   /** 圧縮量の重ね（出さなければ null）。 */
   gr: WaveGr | null;
@@ -400,10 +400,10 @@ export class WaveController {
   private spec: EditSpecRequestDto[] | null = null;
   /** 一時的に外して聞くノード（M17 段 6）。 */
   private auditionBypass: number | null = null;
-  /** 細い波形のバー（スペクトルの面の上。曲の全体・1 レベルにまとめる・ズームしない）と、入る前の区間。 */
+  /** 細い波形のストリップ（スペクトルの面の上。曲の全体・1 レーンにまとめる・ズームしない）と、入る前の区間。 */
   private strip = false;
   private beforeStrip: { w: WaveWindow; fit: boolean } | null = null;
-  /** スペクトログラムの面のレベルの目盛りと要求（M17 段 8）。 */
+  /** スペクトログラムの面のレーンの目盛りと要求（M17 段 8）。 */
   private spectroLabels: SpectroLabels | null = null;
   private spectroReq: EditSpectroRequestDto | null = null;
   /** 圧縮量を波形に重ねるか（コンプレッサー・リミッターを選んでいる波形の面。M18 段 5）。 */
@@ -585,7 +585,7 @@ export class WaveController {
   }
 
   /**
-   * 要求を送った（カーネルの `sent`。`work` は、編集操作を含まない `work: true` の要求＝バックグラウンドの要求か）。ほかの要求（編集操作・再生・
+   * 要求を送った（コアの `sent`。`work` は、編集操作を含まない `work: true` の要求＝バックグラウンドの要求か）。ほかの要求（編集操作・再生・
    * 表示の要求）が出たら、そちらが先なので連鎖をやめ、また操作が止まって 150 ms から始める。
    */
   noteSent(work: boolean): void {
@@ -619,7 +619,7 @@ export class WaveController {
   }
 
   /**
-   * 細い波形のバーにする（スペクトルの面の上。M17 段 5）：曲の全体を 1 レベルにまとめて描き、ズーム・パンしない。見えている区間は
+   * 細い波形のストリップにする（スペクトルの面の上。M17 段 5）：曲の全体を 1 レーンにまとめて描き、ズーム・パンしない。見えている区間は
    * 全体を要求し、PCM の区間は要求しない。戻すと前の区間に戻る。
    */
   setStrip(on: boolean): void {
@@ -638,7 +638,7 @@ export class WaveController {
     this.changed(true);
   }
 
-  /** 細い波形のバーか。 */
+  /** 細い波形のストリップか。 */
   get stripMode(): boolean {
     return this.strip;
   }
@@ -649,7 +649,7 @@ export class WaveController {
   }
 
   /**
-   * スペクトログラムの面にする（M17 段 8）：レベルの内容を描かず、レベルの数は `labels.names` の数。見えている区間のレベルと PCM は取らない
+   * スペクトログラムの面にする（M17 段 8）：レーンの内容を描かず、レーンの数は `labels.names` の数。見えている区間のレベルと PCM は取らない
    * （全体図の最も粗いレベルだけ）。null で波形に戻す。
    */
   setSpectrogram(labels: SpectroLabels | null): void {
@@ -771,7 +771,7 @@ export class WaveController {
     });
   }
 
-  /** 面の中の y（CSS px）が含まれるスペクトログラムレベルの位置（CSS px）を返す。 */
+  /** 面の中の y（CSS px）が含まれるスペクトログラムレーンの位置（CSS px）を返す。 */
   spectroLaneAt(y: number): { index: number; top: number; height: number } | null {
     const inner = this.inner();
     const layout = this.layout();
@@ -784,7 +784,7 @@ export class WaveController {
     return null;
   }
 
-  /** 指定段番号 `index` の最新のスペクトログラムレベルジオメトリ（リサイズ後も追従）。 */
+  /** 指定レーン番号 `index` の最新のスペクトログラムレーンジオメトリ（リサイズ後も追従）。 */
   spectroLane(index: number): { index: number; top: number; height: number } | null {
     const inner = this.inner();
     const layout = this.layout();
@@ -873,7 +873,7 @@ export class WaveController {
           }
         : null;
     const spans: EditSpanDto[] = [...this.extraSpans];
-    // 細い波形のバー（スペクトルの面）では、拡大の PCM の区間は要求しない
+    // 細い波形のストリップ（スペクトルの面）では、拡大の PCM の区間は要求しない
     if (visible && this.pcmMode() && !this.strip) {
       const aligned = alignSpan(visible.start, visible.end, total);
       if (aligned) spans.push(aligned);
@@ -951,8 +951,8 @@ export class WaveController {
         this.stopChain();
         this.scheduleIdle(stallWaitMs(this.stalls));
       } else if (requestedWork) {
-        // 連鎖の要求の応答しなら、次のタスクで次を要求する（応答の直後にカーネルが送る、ためていた編集操作・表示の要求を先にする。それが
-        // 出たら `noteSent` が連鎖をやめる）。ほかの要求の応答しなら、そのあとに出る連鎖の要求の応答を待つ
+        // 連鎖の要求の応答なら、次のタスクで次を要求する（応答の直後にコアが送る、ためていた編集操作・表示の要求を先にする。それが
+        // 出たら `noteSent` が連鎖をやめる）。ほかの要求の応答なら、そのあとに出る連鎖の要求の応答を待つ
         this.scheduleChain();
       }
     } else {
@@ -969,7 +969,7 @@ export class WaveController {
       if (this.interacting && !this.solving) return;
       const vp = this.viewport();
       if (this.workWanted) {
-        // 送るとすぐカーネルの `sent` が `noteSent` を呼ぶので、先に連鎖に入る
+        // 送るとすぐコアの `sent` が `noteSent` を呼ぶので、先に連鎖に入る
         this.chaining = true;
         this.options.onIdle?.({ ...vp, work: true }, true);
       } else {
@@ -1028,7 +1028,7 @@ export class WaveController {
 
   /**
    * レベルのフレーム ÷ 出力のフレーム。公開されているレベルのレートが今の出力と違う間（レートを変えた直後、長い音声のレベルを作り
-   * 修正している）は、レベルを時刻でコピーして描く・選ぶ（フレームの番号のまま描くと縮んで末尾が平らになる）。同じなら 1。
+   * 修正している）は、レベルを時刻で写像して描く・選ぶ（フレームの番号のまま描くと縮んで末尾が平らになる）。同じなら 1。
    */
   private peaksScale(): number {
     const peaks = this.peaks;
@@ -1048,7 +1048,7 @@ export class WaveController {
     return { chosen, order: bins.slice(at) };
   }
 
-  /** 足りないタイル・PCM を取りに行く（全体図の最も粗いレベル → 見ている区間の段 → PCM の順）。 */
+  /** 足りないタイル・PCM を取りに行く（全体図の最も粗いレベル → 見ている区間のレベル → PCM の順）。 */
   private pump(): void {
     if (this.disposed || !this.session) return;
     this.dyn.pump(this.w);
@@ -1248,11 +1248,11 @@ export class WaveController {
       peaks !== null && peaks.rev !== null && peaks.channels === channels && peaks.frames > 0;
     if (peaksOk && peaks) {
       const { chosen, order } = this.binsToTry();
-      // レベルのフレームで読む（レートが違う間は時刻でコピーする）。公開されているレベルの長さが今の出力と違う間は、重なる部分だけ描く
+      // レベルのフレームで読む（レートが違う間は時刻で写像する）。公開されているレベルの長さが今の出力と違う間は、重なる部分だけ描く
       const k = this.peaksScale();
       const frames = Math.min(peaks.frames, Math.round(total * k));
       if (this.spectroLabels) {
-        // スペクトログラムの面：レベルの内容は下の canvas（全体図だけ埋める）
+        // スペクトログラムの面：レーンの内容は下の canvas（全体図だけ埋める）
       } else if (chosen === null && this.view) {
         mode = 'pcm';
         const filled = fillPcmColumns(
@@ -1325,7 +1325,7 @@ export class WaveController {
       }
     }
     this.lastMode = mode;
-    // 細い波形のバー：チャンネルを 1 レベルにまとめる（列ごとに最小・最大）
+    // 細い波形のストリップ：チャンネルを 1 レーンにまとめる（列ごとに最小・最大）
     let lanes = this.lanes;
     let has = this.has;
     let shownChannels = channels;

@@ -516,7 +516,7 @@ fn count_bytes(t: &mut [[u32; 256]; 4], data: &[u8]) {
 }
 
 impl Deflate {
-    /// 段 `level` の圧縮器（zlibのヘッダを書いた状態）。
+    /// 圧縮レベル `level` の圧縮器（zlib のヘッダを書いた状態）。
     pub fn new(level: Level) -> Self {
         Self::with_base(level, 0)
     }
@@ -627,7 +627,7 @@ impl Deflate {
         &mut self.bits.out
     }
 
-    /// 段 `level` の圧縮器が入力 `total` バイトで持つ領域の上限（バイト。`with_hint` で作ったとき。書いたバイト
+    /// 圧縮レベル `level` の圧縮器が入力 `total` バイトで持つ領域の上限（バイト。`with_hint` で作ったとき。書いたバイト
     /// （[`Deflate::output`]）は呼び出し側が取り出す分なので含めない）：窓（[`BUF_MAX`] か入力の全部）、ハッシュの表、記号、
     /// 頻度の表と、`High` の解き方の作業領域（1 ブロック。位置ごとの候補はチェーンの長さまで）。
     pub(crate) fn held_bytes(level: Level, total: u64) -> u64 {
@@ -680,7 +680,7 @@ impl Deflate {
             self.end.saturating_sub(LOOKAHEAD)
         };
         if self.params.optimal > 0 {
-            // 最適に近い解き方：OPT_BLOCK バイトずつ（揃うまで待つ。終わりは残り）を 1 つのブロックにする。流れの最後の
+            // 最適に近い解き方：OPT_BLOCK バイトずつ（揃うまで待つ。終わりは残り）を 1 つのブロックにする。ストリームの最後の
             // ブロックは `finish` が閉じる
             let block = self.params.opt_block;
             while self.pos < self.end && (fin || self.pos + block <= limit) {

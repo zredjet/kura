@@ -4,7 +4,7 @@
 //! - エディタの経路：`EditSession` の編集操作 → `Engine::compile_snapshot`（前の計画から差分で）→ `Engine::render_cached`（差分の
 //!   適用を含む。3 スレッドのプール。キャッシュの上限は 0・4 KiB・64 KiB・1 GiB）。ときどき中止を挟む。
 //! - 一括の経路：`Snapshot::to_canonical_json` → 別のエンジンで `load` → `compile` → `render`（キャッシュなし。1・16 スレッド）。
-//! - 差分の計画は `compile(&to_graph())` と同じ計画（各ノードの形・コピー方法・計算コスト・申告・キー、出力の形、最後の利用側、指摘）。
+//! - 差分の計画は `compile(&to_graph())` と同じ計画（各ノードの形・写像方法・計算コスト・申告・キー、出力の形、最後の利用側、指摘）。
 //! - 実行器の差分の適用（E21）：描画の例を切れ目ごとに追記して描いた値が、全体を再適用したものとビット単位で同じ（取り消しの
 //!   あとに別のブラシを足しても）。
 //! - セッションのキーと compile のキーは、同じ文書で同じ（指紋の材料のセッションの側）。
@@ -101,7 +101,7 @@ impl Kind {
                 count: 3,
                 seed,
             },
-            // 格子・スライス・ピボットのコピー方法にも届くように
+            // 格子・スライス・ピボットの写像方法にも届くように
             Kind::Sheet => InputGen::WithMeta {
                 base: Box::new(InputGen::Sheet {
                     cols: 3,
@@ -787,7 +787,7 @@ impl Prepared {
     }
 }
 
-/// 列のエディタの経路の状態（キャッシュ・前の計画・描く目当てのノード）。
+/// 列のエディタの経路の状態（キャッシュ・前の計画・描く対象のノード）。
 struct Track {
     cache: NodeCache,
     prev: Option<Plan>,
@@ -909,7 +909,7 @@ fn check_step(
     result
 }
 
-/// 1 つの列：エディタの経路と一括の経路を、各手のあとに照合する。
+/// 1 つの列：エディタの経路と一括の経路を、各編集操作のあとに照合する。
 #[allow(clippy::too_many_arguments)]
 fn run_e4_sequence(
     seed: u64,

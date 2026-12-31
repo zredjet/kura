@@ -1,11 +1,11 @@
-//! ストリームの解析のファンアウト（M13 段 2。docs/editing.md §11.4）：1 つの音声の流れ（デコードの窓・値の窓）を、複数の解析の流れ
+//! ストリームの解析のファンアウト（M13 段 2。docs/editing.md §11.4）：1 つの音声のストリーム（デコードの窓・値の窓）を、複数の解析のストリーム
 //! （`Analysis::stream`）へ同時に渡し、`analyze_many` と同じ形の結果を返す。解析のジョブが、音声の値を丸ごと持たずに
 //! 解く API（`Engine::analyze_stream` → `codec::stream::DecodeSink`）。
 //!
 //! - 要求ごとの確認は `Engine::analyze_dyn` の `prepare` と同じ順（引数を正規の形に・受け付ける種類・`Limits::check`・結果の
 //!   見積もり）で、値の代わりに形（長さの上限の形を含む）で行う。流せない解析は `Unsupported`。
-//! - `begin` で流れを作り直す（デコーダが次の段へ回ったら、前の試みで受けたものを捨てる）。
-//! - `feed` は窓を各流れに渡す。1 つのストリームのエラーはその要求に保持して、ほかは続ける。中止（`Canceled`）は全体を止める。
+//! - `begin` でストリームを作り直す（デコーダが次の段へ回ったら、前の試みで受けたものを捨てる）。
+//! - `feed` は窓を各ストリームに渡す。1 つのストリームのエラーはその要求に保持して、ほかは続ける。中止（`Canceled`）は全体を止める。
 //! - `finish` は `finish(end)` → `encode_any` → `Analyzed`（結果の大きさを `max_value_bytes` で確認する）。結果は値に
 //!   `analyze_many` したものとビット単位で同じ（E35）。
 
@@ -23,7 +23,7 @@ use crate::shape::{Shape, ValueKind};
 enum State {
     /// 流している。
     Live(Box<dyn AudioStream>),
-    /// エラーで止めた（確認で拒否した・流れがエラーを返した）。
+    /// エラーで止めた（確認で拒否した・ストリームがエラーを返した）。
     Failed(EngineError),
 }
 
@@ -38,7 +38,7 @@ struct Slot {
 pub struct AnalysisFan {
     limits: Limits,
     slots: Vec<Slot>,
-    /// 流れを作った形（最後の `restart`。デコーダが次の段へ回ったら、その段の形）。
+    /// ストリームを作った形（最後の `restart`。デコーダが次の段へ回ったら、その段の形）。
     input: Shape,
     pos: u64,
     end: Option<StreamEnd>,
@@ -74,7 +74,7 @@ impl Engine {
                     Ok(a) => Slot {
                         analysis: Some(a),
                         state: State::Failed(EngineError::Internal(
-                            "流れがまだ始まっていません".into(),
+                            "ストリームがまだ始まっていません".into(),
                         )),
                     },
                     Err(e) => Slot {
@@ -97,7 +97,7 @@ impl Engine {
 }
 
 impl AnalysisFan {
-    /// 形 `input` で流れを作り直す（前に受けたものは捨てる）。確認は `prepare` と同じ順。
+    /// 形 `input` でストリームを作り直す（前に受けたものは捨てる）。確認は `prepare` と同じ順。
     pub fn restart(&mut self, input: &Shape) {
         self.pos = 0;
         self.end = None;
@@ -117,7 +117,7 @@ impl AnalysisFan {
         }
     }
 
-    /// フレーム `start` からの全チャンネルのサンプルを、生きている流れへ渡す。1 つのストリームのエラーはその要求に保持する。中止は
+    /// フレーム `start` からの全チャンネルのサンプルを、生きているストリームへ渡す。1 つのストリームのエラーはその要求に保持する。中止は
     /// `Canceled` を返して全体を止める。
     pub fn feed(
         &mut self,
@@ -156,7 +156,7 @@ impl AnalysisFan {
         self.end.as_ref()
     }
 
-    /// 流れを作った形（デコーダが読み始めた形。レート・チャンネルの数）。
+    /// ストリームを作った形（デコーダが読み始めた形。レート・チャンネルの数）。
     pub fn input(&self) -> &Shape {
         &self.input
     }
@@ -248,7 +248,7 @@ fn finish_one(
 }
 
 impl crate::codec::stream::DecodeSink for AnalysisFan {
-    /// デコーダが読み始めた形で流れを作り直す（前の試みで受けたものは捨てる）。
+    /// デコーダが読み始めた形でストリームを作り直す（前の試みで受けたものは捨てる）。
     fn begin(&mut self, info: &crate::codec::stream::DecodeInfo) -> Result<(), EngineError> {
         let channels = u16::try_from(info.channels)
             .map_err(|_| EngineError::Limit("チャンネルが多すぎます".into()))?;

@@ -257,7 +257,7 @@ export function gridCells(w: number, h: number, g: Grid, limit = MAX_FRAMES): Ce
 }
 
 /**
- * バー（`/anim/{hash}/1` の PNG）の中のコマ f の左上。バーはキャンバスの大きさのセルを行ごとに左から `cols` 個ずつ、
+ * ストリップ（`/anim/{hash}/1` の PNG）の中のコマ f の左上。ストリップはキャンバスの大きさのセルを行ごとに左から `cols` 個ずつ、
  * 隙間なく並べたもの。
  */
 export function stripCell(

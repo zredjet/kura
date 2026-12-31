@@ -72,7 +72,7 @@ export function spectrumKeyUp(e: KeyboardEvent): boolean {
 }
 
 /**
- * 面・行のキー（取ったら真、面・行の外なら null）。`audioKeys` の `down` が、⌥ をカーネルへ回す前に呼ぶ。
+ * 面・行のキー（取ったら真、面・行の外なら null）。`audioKeys` の `down` が、⌥ をコアへ回す前に呼ぶ。
  */
 export function spectrumKey(e: KeyboardEvent, key: string): boolean | null {
   const target = e.target instanceof Element ? e.target : null;
@@ -95,7 +95,7 @@ export function spectrumKey(e: KeyboardEvent, key: string): boolean | null {
       sendEqBands(eq.node, next, 'set');
       announce(next, null);
       // フォーカスを残った行（なければ［＋ バンドを追加する］）へ移す（消えた行と一緒にフォーカスが本文へ落ちると、次の ⌫ が
-      // カーネルの「操作を消す」になる）
+      // コアの「操作を消す」になる）
       const list = row.closest('[role="list"]');
       const to = Math.min(i, next.length - 1);
       const field = list?.parentElement ?? null;

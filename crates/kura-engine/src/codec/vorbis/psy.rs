@@ -23,7 +23,7 @@
 //! | `flag_lossless` | 4584–4624 | `res[j] = mdct[j]/floor[j]`、3 値のフラグ（1 lossless・0 point・−1 保留）。`point1 -= enpeak[j]`（M9 の epeak） |
 //! | `lossless_coupling`・`lossless_couplingf` | 4626–4658 | square polar（int と float） |
 //! | `min_indemnity_dipole_hypot` | 4660–4673 | aoTuV の hypot（`thnor = 0.94`。移す） |
-//! | `ssort` | 4709–4726 | 部分的な選択ソート（**そのままコピーする**。`sort` に置き換えない。mod.rs の規則 8） |
+//! | `ssort` | 4709–4726 | 部分的な選択ソート（**そのまま移植する**。`sort` に置き換えない。mod.rs の規則 8） |
 //! | `noise_normalize` | 4732–4854 | `acc = 0` から（4742）。`rint`・`sqrt`・`unitnorm`。`acc += acc*nepeak*nepeak`（M8 の npeak）、`nepeak < -0.5`（M2・M3 の −1）なら noise normalization をしない |
 //! | `_vp_couple_quantize_normalize` | 4858–5142 | partition ごと：floor（`vorbis_tables::FLOOR1_FROMDB_LOOKUP`。psy.c:4517 の表は floor1.c の表と同じ値）、`flag_lossless`、チャンネルごとの noise normalization、coupling（**M6** 5007–5047、lossless 5052–5063、point 5064–5111 と aoTuV の hypot）、point の partition の再 normalization、lowpassr より上を 0、nonzero を組で立てる |
 //! | `lb_loudnoise_fix` | 5144–5180 | **M5**。48/44.1/32 kHz（m_val ≥ .5）の q3 未満（normal_thresh ≤ .45）だけ。過渡と長いブロックの境（2↔3）で `n25p`〜`n75p` の logmdct の和（double。−130 で下を止める）÷ n から 0〜1（−1 は使わない）。ほかのブロックは前の値をそのまま返す。mapping0 の段 2 が呼ぶ |
@@ -36,7 +36,7 @@
 //! - C の式の `double` の定数を `float` に入れる場所（`p->m_val = .93;`・`mp->noise_rate = 0.3;` など）は [`d2f`] で double から
 //!   丸める（10 進から直接 f32 に丸めると、まれに 2 回の丸めの結果と違いうるため）。
 //! - C の `max`・`min` マクロ（M2・M3・M7・M8 の `min(min(poste,30.f), …)` など）は [`c_max`]・[`c_min`]（比較の形のまま）。
-//!   `if(temp<=0)continue;` のような比較の向きも変えない（NaN の扱いが同じになるように、`continue` の形のままコピーする）。
+//!   `if(temp<=0)continue;` のような比較の向きも変えない（NaN の扱いが同じになるように、`continue` の形のまま移植する）。
 //! - aoTuV の M3 の状態の型：`local_mod3_psy`（psy.h:165–172）は `LocalMod3Psy`（関数の中だけ）、`local_mod4_psy` は
 //!   `_vp_offset_and_mix` の中の変数（`lp_pos` は M4 の本体で使わないので持たない）。lastmdct・tempmdct はチャンネルの領域を
 //!   引数で受け取る（C の `b->mblock + i*2048`・`b->tblock + i*256`。持ち主は mapping0.rs の `AotuvState`）。
@@ -69,7 +69,7 @@
 //! # 移さないもの
 //!
 //! - SSE のブランチと表（`findex` など）、`_vp_psy_clear`・`_vi_psy_free` など。
-//! - ビットレートの管理だけが通るブランチ（`_vp_offset_and_mix` の `offset_select` 0・2 と `bit_managed`）は C のとおりコピーするが、VBR は
+//! - ビットレートの管理だけが通るブランチ（`_vp_offset_and_mix` の `offset_select` 0・2 と `bit_managed`）は C のとおり移植するが、VBR は
 //!   通らない。
 //!
 //! # 型の対応
@@ -84,7 +84,7 @@
 //! ライセンス：aoTuV b6.03・libvorbis・libogg の C を移したもの（Copyright (c) 2003-2021 Aoyumi、Copyright (c) 2002-2020
 //! Xiph.org Foundation）。BSD-3-Clause で、条件と免責は同じディレクトリの `LICENSE`（ADR-149）。
 
-// C の関数を 1 対 1 にコピーするので、添字のループを C の形のまま書く。
+// C の関数を 1 対 1 に移植するので、添字のループを C の形のまま書く。
 #![allow(clippy::needless_range_loop)]
 
 use vorbis_tables::{

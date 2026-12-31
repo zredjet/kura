@@ -185,7 +185,7 @@ fn gc_waits_seven_days_and_for_backups_made_before_the_replacement() {
 
 // ---- S11：照合が合わない ----
 
-/// 同じ識別子・段で、別の画像を読むデコーダ（デコーダが変わって元を読んだ値が記録と違う場合をコピーする）。
+/// 同じ識別子・段で、別の画像を読むデコーダ（デコーダが変わって元を読んだ値が記録と違う場合を再現する）。
 struct OtherPixels(Arc<dyn Decoder>);
 
 impl Decoder for OtherPixels {
@@ -339,7 +339,7 @@ fn gc_releases_a_version_whose_recorded_encoder_is_retired() {
 
 // ---- S12：作り直している間に同じ内容を使う ----
 
-/// 照合が一致したあと・ゲートを取る前に一度だけ止まる GC の割り込み。止まったら `reached` に通知、`go` を待つ。
+/// 照合が一致したあと・ゲートを取る前に一度だけ止まる GC の割り込み。止まったら `reached` に通知し、`go` を待つ。
 fn pause_after_verify() -> (GcHook, mpsc::Receiver<()>, mpsc::Sender<()>) {
     let (reached_tx, reached_rx) = mpsc::channel::<()>();
     let (go_tx, go_rx) = mpsc::channel::<()>();
@@ -844,7 +844,7 @@ fn canceling_an_idle_save_marks_its_parts() {
         Arc::new(|_| {}),
     )
     .unwrap();
-    let (a, hash) = add_item(&lib, &sprite(58), "png", "画像");
+    let (a, hash) = add_item(&lib, &sprite(58), "png", "絵");
     let marked = || lib.db().read(gc::parts_marked).unwrap();
     let clear = || {
         lib.db()
@@ -873,7 +873,7 @@ fn canceling_an_idle_save_marks_its_parts() {
         let action = if save_as {
             SaveAction::SaveAs {
                 graph: graph.clone(),
-                title: "コピー".into(),
+                title: "写し".into(),
                 stem: "copy".into(),
             }
         } else {

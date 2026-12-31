@@ -71,7 +71,7 @@ export function pcmUrl(hash: string, start: number, end: number): string {
 }
 
 /**
- * アニメのストリップの PNG（immutable）。`rev` は `item_anim_get` の `AnimDto.rev`（格子のバーは格子ごとに変わる。ファイルのコマなら 0）。
+ * アニメのストリップの PNG（immutable）。`rev` は `item_anim_get` の `AnimDto.rev`（格子のストリップは格子ごとに変わる。ファイルのコマなら 0）。
  */
 export function animUrl(hash: string, rev: number): string {
   return `${BASE}/anim/${hash}/${ANIM_V}${revQuery(rev)}`;

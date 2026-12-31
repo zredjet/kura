@@ -5,7 +5,7 @@
 //! グリッドの実波形（`/wave`。M13）は、波形のレベルのファイルからその場で棒の PNG にする（kura-core の `asset::wave`）。
 //!
 //! 受け付けの判定（WebView のラベル・Origin・メソッド）と応答のヘッダは kura-core の `serve::access`
-//! （§4.1。CI で回す純粋な関数）が決め、ここは HTTP の型にコピーするだけ。
+//! （§4.1。CI で回す純粋な関数）が決め、ここは HTTP の型に変換するだけ。
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -75,7 +75,7 @@ pub fn gate(label: &str, request: &Request<Vec<u8>>, origin: &AppOrigin) -> Gate
         origin = request_origin.unwrap_or("-"),
         status = response.status().as_u16(),
         acao = acao_of(&response),
-        "kura://（受け付けで答えました）"
+        "kura://（受付時に応答しました）"
     );
     Gate::Done(response)
 }
@@ -128,7 +128,7 @@ struct Served<'a> {
     db: Option<&'a kura_core::db::Db>,
 }
 
-/// ライブラリ（開いていなければ None で 503）から結果、main への応答のヘッダを付ける。
+/// ライブラリ（開いていなければ None で 503）から応答し、main への応答のヘッダを付ける。
 fn reply(
     served: Option<&Served<'_>>,
     request: &Request<Vec<u8>>,
@@ -438,7 +438,7 @@ fn pcm_response(
     bytes_response(body, "audio/wav", cache_control, head)
 }
 
-/// その場で作った PCM（エディタの `/edit/…/pcm/…`）の応答：エラーは状態（404・416・503・500）にコピーする。
+/// その場で作った PCM（エディタの `/edit/…/pcm/…`）の応答：エラーは状態（404・416・503・500）に変換する。
 fn pcm_body_response(
     body: Result<Vec<u8>, pcm::PcmError>,
     cache_control: Option<&str>,
@@ -1040,7 +1040,7 @@ mod tests {
     }
 
     /// 試聴の PCM はその場で WAV にして返す（no-store）。範囲の外は 416、エンジンがなければ 503、音声がなければ 404。
-    /// 波形のレベルとバンドは作ってあれば immutable で返す。どの応答にも 4 つのヘッダ。
+    /// 波形のレベルとストリップは作ってあれば immutable で返す。どの応答にも 4 つのヘッダ。
     #[test]
     fn pcm_peaks_and_anim_are_served_and_errors_carry_the_headers() {
         let (_dir, layout) = library();
@@ -1113,7 +1113,7 @@ mod tests {
                 StatusCode::NOT_FOUND,
             ),
             (
-                "404（バンドはまだ）",
+                "404（ストリップはまだ）",
                 &with,
                 format!("/anim/{HASH}/1"),
                 StatusCode::NOT_FOUND,

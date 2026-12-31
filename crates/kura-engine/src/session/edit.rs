@@ -121,7 +121,7 @@ fn upgraded(reg: &Registry, node: &SNode) -> Result<Option<SNode>, EngineError> 
     .map(Some)
 }
 
-/// 先頭とノードからスナップショットを作り、文書の大きさを確認する。
+/// ヘッダとノードからスナップショットを作り、文書の大きさを確認する。
 fn sized(head: Arc<Head>, nodes: Vec<Arc<SNode>>) -> Result<Snapshot, EngineError> {
     let snap = Snapshot::from_parts(head, nodes);
     if snap.encoded_len() > MAX_DOC_BYTES {
@@ -215,7 +215,7 @@ fn backbone_chain(cur: &Snapshot) -> Result<(PortRef, Vec<NodeId>), EngineError>
     backbone_chain_refs(&cur.head.inputs, &refs, &cur.head.outputs)
 }
 
-/// `next_id` と出力 0 の from を替えた先頭（同じなら元の先頭を共有する）。
+/// `next_id` と出力 0 の from を替えたヘッダ（同じなら元のヘッダを共有する）。
 fn head_with(cur: &Arc<Head>, next_id: u32, out0: PortRef) -> Result<Arc<Head>, EngineError> {
     if cur.next_id == next_id && cur.outputs.first().map(|o| o.from) == Some(out0) {
         return Ok(cur.clone());
@@ -246,7 +246,7 @@ fn canonical_format(format: &FormatChoice) -> Result<FormatChoice, EngineError> 
 }
 
 /// 文書からスナップショットを作る（開くとき・置き換え）。形・大きさ・深さ・読み直せること（E8）を全体で確認する。
-/// `reuse` があれば、内容が同じノード・先頭はその `Arc` を共有する。
+/// `reuse` があれば、内容が同じノード・ヘッダはその `Arc` を共有する。
 pub(crate) fn from_graph(
     engine: &Engine,
     g: &Graph,

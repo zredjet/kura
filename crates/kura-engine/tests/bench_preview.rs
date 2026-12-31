@@ -194,7 +194,7 @@ fn bench_photo_param_change() {
                     }
                 }
                 let s = Stats::from_samples(samples).unwrap();
-                row(&format!("段 {level}・{name}・{threads}"), &s);
+                row(&format!("レベル {level}・{name}・{threads}"), &s);
             }
         }
     }
@@ -277,7 +277,7 @@ fn bench_adjust_param_change() {
                         }
                     }
                     let s = Stats::from_samples(samples).unwrap();
-                    row(&format!("{depth}・段 {level}・{name}・{threads}"), &s);
+                    row(&format!("{depth}・レベル {level}・{name}・{threads}"), &s);
                 }
             }
         }
@@ -380,7 +380,7 @@ fn bench_color_param_change() {
                         }
                     }
                     let s = Stats::from_samples(samples).unwrap();
-                    row(&format!("{depth}・段 {level}・{name}・{threads}"), &s);
+                    row(&format!("{depth}・レベル {level}・{name}・{threads}"), &s);
                 }
             }
         }
@@ -572,7 +572,7 @@ fn bench_seam_downscale_and_stroke() {
                 })
                 .unwrap()
             });
-            row(&format!("24MP を段 {level} に縮める・{threads}"), &s);
+            row(&format!("24MP をレベル {level} に縮める・{threads}"), &s);
         }
         // ブラシを足していく（毎回 1 本）。キャッシュは使い続ける（エディタと同じ）
         let mut actions = Vec::new();
@@ -858,7 +858,7 @@ fn bench_filter_effects() {
                 }
                 let s = Stats::from_samples(samples).unwrap();
                 row(
-                    &format!("{}・段 {level}・{name}・{threads}", kind.label()),
+                    &format!("{}・レベル {level}・{name}・{threads}", kind.label()),
                     &s,
                 );
             }
@@ -1022,7 +1022,7 @@ fn bench_typical_chain_m19() {
                         }
                     }
                     let s = Stats::from_samples(samples).unwrap();
-                    row(&format!("{depth}・段 {level}・{label}・{threads}"), &s);
+                    row(&format!("{depth}・レベル {level}・{label}・{threads}"), &s);
                 }
             }
         }
@@ -1229,7 +1229,7 @@ fn bench_rotate_preview_24mp() {
                         }
                     }
                     let s = Stats::from_samples(samples).unwrap();
-                    row(&format!("{depth}・段 {level}・{label}・{threads}"), &s);
+                    row(&format!("{depth}・レベル {level}・{label}・{threads}"), &s);
                 }
             }
         }

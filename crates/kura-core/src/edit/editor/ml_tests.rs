@@ -2448,7 +2448,7 @@ fn e92_9_gc_all_three_paths_close_discard_prune_empty_trash_and_gc_job_with_pin_
             Step::AddPixelLayer {
                 target: ChainTarget::Root,
                 at: None,
-                name: Some("別ブランチ".into()),
+                name: Some("別枝".into()),
             },
         ],
         &full_vp(),
@@ -3507,7 +3507,7 @@ fn e94_cross_env_os_independent_1bit_determinism_without_vision() {
     assert_eq!(png_b, v1_png_a);
     close(&engine_b, &s2);
 
-    // 3c. Revert 後の先頭（バージョン 3 == バージョン 1 相当）を開き直し、Vision 0 回呼出で PSD 再書き出しも 1 バイト完全一致
+    // 3c. Revert 後のヘッド（バージョン 3 == バージョン 1 相当）を開き直し、Vision 0 回呼出で PSD 再書き出しも 1 バイト完全一致
     let reopened_v3 = open(
         &eenv_b,
         &OpenRequest {

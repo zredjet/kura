@@ -31,7 +31,7 @@ const WARM_LIMIT: Duration = Duration::from_secs(120);
 /// 長いと 10 秒を超える。同じファイルの 2 回目からは 10 ms ほど）。検出の問い合わせは時間で打ち切るので（最初の
 /// `-version` は 30 秒、残りは 5 秒。`env` の `FIRST_QUERY_TIMEOUT`・`QUERY_TIMEOUT`）、検査の待ちをテストの中の
 /// 問い合わせに持ち込まないように、上限の大きいここで先に済ませる。
-/// 起動は本番と同じ起動のキーを通し、書いた直後の ETXTBSY はやり直す（`tools::spawn_retrying`）。終わり方は見ない
+/// 起動は本番と同じ起動のロックを通し、書いた直後の ETXTBSY はやり直す（`tools::spawn_retrying`）。終わり方は見ない
 /// （失敗するダミーもある）。[`WARM_LIMIT`] を過ぎても終わらなければ止めて失敗にする。
 pub(crate) fn warm(paths: &[&Path]) {
     let started = Instant::now();

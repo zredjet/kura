@@ -1195,12 +1195,12 @@ fn e87_7_preview_scaled_multithread_determinism_work_bytes_and_cancel() {
         assert_eq!(
             lp.plan.level(),
             lvl,
-            "段 {lvl} へフォールバックせず乗ること"
+            "レベル {lvl} へフォールバックせず乗ること"
         );
         assert_eq!(
             lp.plan.output_shapes()[0].1,
             level_shape(&full_shape, lvl),
-            "段 {lvl} の推論形が level_shape と一致"
+            "レベル {lvl} の推論形が level_shape と一致"
         );
 
         let mut rows_by_threads: Vec<Vec<u8>> = Vec::new();

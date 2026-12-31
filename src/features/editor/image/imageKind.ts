@@ -1,5 +1,5 @@
 /**
- * 画像エディタのモジュール（カーネルのアダプタの作り方・画面の部品・キー。`../editorKinds.ts` の表に載せる）。
+ * 画像エディタのモジュール（コアのアダプタの作り方・画面の部品・キー。`../editorKinds.ts` の表に載せる）。
  */
 
 import type { EditorKindModule } from '../editorKinds';

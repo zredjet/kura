@@ -70,7 +70,7 @@ export function handleDragDrop(payload: DropPayload): void {
   }
 }
 
-/** ウィンドウへのドラッグ＆ドロップを受け付ける（docs/architecture.md §11）。 */
+/** ウインドウへのドラッグ＆ドロップを受け付ける（docs/architecture.md §11）。 */
 export function useFileDrop(): void {
   useEffect(() => {
     if (!isTauri()) {

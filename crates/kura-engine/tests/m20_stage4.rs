@@ -1,5 +1,5 @@
 //! M20 段 4 受け入れテスト（docs/editing.md §20.4・§17 E66）：
-//! - `NodeCache` の合流先非編集側入力ピン保持（上の枝編集中に下層メインチェーンを再計算しない・レベル 0 での容量安全弁・ダイヤモンドの正確な `affected` 判定）
+//! - `NodeCache` の合流先非編集側入力ピン保持（上のブランチ編集中に下層メインチェーンを再計算しない・レベル 0 での容量安全弁・ダイヤモンドの正確な `affected` 判定）
 //! - DAG の決定的 DFS トポロジ順正規化（幅優先入力でも `compile`/`compile_snapshot`/`plan_level` の `estimate.peak` が $O(1)$ に収まる）
 //! - 疎な全ゼロ `image.blank` の出力バイト数 0 見積もり（`Op::output_bytes`）
 

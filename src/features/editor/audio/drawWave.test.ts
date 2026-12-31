@@ -38,7 +38,7 @@ function recordingCanvas() {
 }
 
 describe('波形を描く', () => {
-  it('段の列・L R のマーカー・ループ・選択・切り詰めの外・フェード・カーソル・目盛り・全体図の枠を描く', async () => {
+  it('レーンの列・L R のマーカー・ループ・選択・切り詰めの外・フェード・カーソル・目盛り・全体図の枠を描く', async () => {
     const clock = fakeClock();
     const total = 48_000 * 10;
     const c = new WaveController({
@@ -110,7 +110,7 @@ describe('波形を描く', () => {
     const names = none.calls.map(([n]) => n);
     expect(names).not.toContain('stroke');
     expect(names.filter((n) => n === 'fill').length).toBe(2);
-    // 見かけの始まり −4,800（先頭のゲインは 1/2）：曲線の最初の点は段の下ではなく、半分の高さ
+    // 見かけの始まり −4,800（先頭のゲインは 1/2）：曲線の最初の点はレーンの下ではなく、半分の高さ
     c.setOverlay(overlay(-4800, null));
     const half = recordingCanvas();
     drawWave(half.canvas, c.scene());
@@ -134,7 +134,7 @@ describe('波形を描く', () => {
     expect(y1).toBeCloseTo(top, 6);
   });
 
-  it('スペクトログラムの面：段の線を描かず、周波数（100・1k・10k）と段の名前、選択の両端の線を描く', async () => {
+  it('スペクトログラムの面：レーンの線を描かず、周波数（100・1k・10k）とレーンの名前、選択の両端の線を描く', async () => {
     const clock = fakeClock();
     const total = 48_000 * 10;
     const make = async (spectro: boolean) => {
@@ -163,11 +163,11 @@ describe('波形を描く', () => {
     const wave = await make(false);
     const spectro = await make(true);
     const rects = (calls: [string, unknown[]][]) => calls.filter(([n]) => n === 'fillRect').length;
-    // 段の線（1 列 1 本）がないぶん少ない
+    // レーンの線（1 列 1 本）がないぶん少ない
     expect(rects(wave.calls)).toBeGreaterThan(rects(spectro.calls) + 500);
     const texts = spectro.calls.filter(([n]) => n === 'fillText').map(([, a]) => a[0]);
     for (const label of ['100', '1k', '10k', 'L', 'R']) expect(texts).toContain(label);
-    // 選択の両端の 1px（段の高さいっぱいで幅 1 の矩形。波形の面にはない）
+    // 選択の両端の 1px（レーンの高さいっぱいで幅 1 の矩形。波形の面にはない）
     const { inner, layout } = spectro.scene;
     const a = Math.round(inner.x + (48_000 / total) * inner.w);
     const b = Math.round(inner.x + (96_000 / total) * inner.w);
@@ -181,7 +181,7 @@ describe('波形を描く', () => {
     expect(edges(wave.calls)).toEqual([]);
   });
 
-  it('圧縮量の重ね（M18 段 5）：段の上から下への塗りと線、尺の目盛りとラベル、最も深い箇所のマーカー（吹き出しの位置）', async () => {
+  it('圧縮量の重ね（M18 段 5）：レーンの上から下への塗りと線、尺の目盛りとラベル、最も深い箇所のマーカー（吹き出しの位置）', async () => {
     const clock = fakeClock();
     const total = 48_000 * 10;
     const c = new WaveController({
@@ -215,13 +215,13 @@ describe('波形を描く', () => {
     expect(texts).toContain('−6');
     expect(texts).toContain('−12');
     expect(calls.some(([n]) => n === 'arc')).toBe(true);
-    // 目盛りとラベルは波形の上（段ごとの重ねの線を描き終えてから）
+    // 目盛りとラベルは波形の上（レーンごとの重ねの線を描き終えてから）
     const firstLabel = calls.findIndex(([n, a]) => n === 'fillText' && a[0] === '圧縮量');
     const arc = calls.findIndex(([n]) => n === 'arc');
     const lines = calls.flatMap(([n], i) => (n === 'stroke' && i < arc ? [i] : []));
     expect(lines).toHaveLength(2);
     expect(firstLabel).toBeGreaterThan(lines[1] ?? Infinity);
-    // 最も深い箇所（列 3 のチャンク：−12 dB）は尺 12 dB の底（段の高さの GR_HEIGHT）
+    // 最も深い箇所（列 3 のチャンク：−12 dB）は尺 12 dB の底（レーンの高さの GR_HEIGHT）
     const at = grMarkerAt(scene);
     const lane = scene.layout.lanes[0];
     expect(at).not.toBeNull();

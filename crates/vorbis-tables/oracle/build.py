@@ -11,7 +11,7 @@
    ワークスペースの依存ではないので cargo fetch では落ちない：crates.io の .crate を空のディレクトリに展開して --src で渡す）の
    使うファイルの SHA-256 を oracle/inputs.sha256 と照合する（1 つでも違えば止まる）。gen/inputs.sha256 と重なるファイルは、そちらの値とも同じことを確認する。
 2. 出力先の csrc/ にソースをコピー（並びはソースのまま：csrc/vorbis_vendor/lib/… など）、patches/01-abl.diff・
-   patches/02-kura-port.diff を順に当て（コンテキストが 1 行でも合わなければ止まる。ずらしも曖昧な適用方法もしない）、
+   patches/02-kura-port.diff を順に適用し（コンテキストが 1 行でも合わなければ止まる。ずらしも曖昧な適用方法もしない）、
    lib/ の新しいファイル（abl.h・kura_libm.h・kura_port.h・kura_port.c）を足し、codebook の名前の表
    （kura_booknames.h）を books/*/*.h から作る。
 3. 照合のテストが読む入力（test/in/ の synth_*.f32。NaN が途中に出るもの）を scripts/mkinput.py で作る。
@@ -144,7 +144,7 @@ OGGSRC = ["csrc/ogg_vendor/src/bitwise.c", "csrc/ogg_vendor/src/framing.c"]
 # C を組む共通のフラグ（照合用のエンコーダ・oracle_setup・確認のバージョンのすべて）。CODEGEN は値に効くもの：
 # -ffp-contract=off・-fno-fast-math：FMA に縮約しない・浮動小数の演算を組み替えない（移植の規則 2・3）。
 # -fwrapv：符号付き整数のあふれを 2 の補数の折り返しと定める。極端な振幅（サンプルの絶対値がおよそ 1e9 以上）で residue の
-#   量子化が INT_MIN・INT_MAX に張り付くと res0.c・psy.c の int があふれる（未定義動作）。移植は wrapping でコピーしている
+#   量子化が INT_MIN・INT_MAX に張り付くと res0.c・psy.c の int があふれる（未定義動作）。移植は wrapping で再現している
 #   （codebook.rs・res0.rs・psy.rs の冒頭）ので、C でもそう定める。-fwrapv がないと -O2 と -O0 で出力が変わる（README.md §7.2）。
 CFLAGS = ["-std=gnu99", "-w", "-DKURA_PORT", "-DHAVE_STDINT_H"]
 CODEGEN = ["-ffp-contract=off", "-fno-fast-math", "-fwrapv"]
@@ -241,7 +241,7 @@ def compare_hashes(expected, actual, name):
 
 
 def parse_patch(path):
-    """[(相対パス, [(old_start, old_count, new_start, new_count, [(フラグ, 行のバイト列)])])]"""
+    """[(相対パス, [(old_start, old_count, new_start, new_count, [(記号, 行のバイト列)])])]"""
     with open(path, "rb") as f:
         lines = f.read().splitlines(keepends=True)
     files = []
@@ -254,7 +254,7 @@ def parse_patch(path):
                 die(f"{path}: --- の次が +++ でない（{i + 1} 行目）")
             new = lines[i + 1][4:].rstrip(b"\r\n").split(b"\t")[0].decode()
             if not new.startswith("b/"):
-                die(f"{path}: +++ の経路は b/ で始める（{new}）")
+                die(f"{path}: +++ のパスは b/ で始める（{new}）")
             files.append((new[2:], []))
             i += 2
             continue
@@ -282,7 +282,7 @@ def parse_patch(path):
                 elif mark == b"+":
                     n_seen += 1
                 else:
-                    die(f"{path}: 未知の行のフラグ {mark!r}（{i + 1} 行目）")
+                    die(f"{path}: 未知の行の記号 {mark!r}（{i + 1} 行目）")
                 body.append((mark, text))
                 i += 1
             if o_seen != oc or n_seen != nc:
@@ -303,7 +303,7 @@ def apply_patch(root, path):
         for os_, oc, _ns, _nc, body in hunks:
             start = os_ - 1 if oc > 0 else os_
             if start < cursor:
-                die(f"{path}: {rel} の @@ -{os_} が前のチャンクと重なる")
+                die(f"{path}: {rel} の @@ -{os_} が前のハンクと重なる")
             old = [t for m, t in body if m in (b" ", b"-")]
             new = [t for m, t in body if m in (b" ", b"+")]
             if orig[start : start + len(old)] != old:
@@ -336,7 +336,7 @@ def booknames(lib):
             seen.add(name)
             rows.append((name, rel))
     out = [
-        "/* 生成物：crates/vorbis-tables/oracle/build.py（手動で直さない）。books/*.h の codebook の名前とポインタの対応。 */",
+        "/* 生成物：crates/vorbis-tables/oracle/build.py（手で直さない）。books/*.h の codebook の名前とポインタの対応。 */",
         "typedef struct { const static_codebook *book; const char *name; const char *file; } kura_bookname;",
         "const int kura_booknames_count = %d;" % len(rows),
         "const kura_bookname kura_booknames[%d] = {" % len(rows),

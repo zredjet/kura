@@ -1212,7 +1212,7 @@ fn shape_vertical_column(
     }
 }
 
-/// `skrifa::outline::OutlinePen` を `tiny_skia::PathBuilder` へコピーするアダプタ（Y 上向き→Y 下向き変換＋縦書き 90° 回転対応）。
+/// `skrifa::outline::OutlinePen` を `tiny_skia::PathBuilder` へ変換するアダプタ（Y 上向き→Y 下向き変換＋縦書き 90° 回転対応）。
 struct SkiaPen<'a> {
     pb: &'a mut PathBuilder,
     origin_x: f32,

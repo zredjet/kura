@@ -262,7 +262,7 @@ fn parse(file: &[u8], limits: &Limits) -> Result<Sprite, EngineError> {
         );
         let bytes = fh.u32()? as usize;
         if fh.u16()? != 0xF1FA {
-            return Err(err("フレームのフラグが正しくありません"));
+            return Err(err("フレームのマジックナンバーが正しくありません"));
         }
         let old_chunks = fh.u16()?;
         let duration = u32::from(fh.u16()?);
@@ -1414,8 +1414,8 @@ fn inflate(
     let src = file
         .get(start..start.saturating_add(len))
         .ok_or_else(|| err("圧縮したデータが途中で切れています"))?;
-    // 自作の展開（M16 段 6。前の miniz_oxide の `decompress_slice_iter_to_slice` と同じ受け付け：zlibのヘッダ・Adler-32 を照合し、
-    // 1 つだけの符号の不完全な表を許し、流れのあとのデータは読まない）
+    // 自作の展開（M16 段 6。前の miniz_oxide の `decompress_slice_iter_to_slice` と同じ受け付け：zlib のヘッダ・Adler-32 を照合し、
+    // 1 つだけの符号の不完全な表を許し、ストリームのあとのデータは読まない）
     match crate::codec::zlib::inflate_exact(src, expect) {
         Ok(out) => Ok(out),
         Err(crate::codec::zlib::Error::Z(crate::codec::zlib::ZError::Short)) => {

@@ -1160,7 +1160,7 @@ pub(super) fn bench(ctx: &mut Ctx, check: bool) -> Result<(), String> {
         let judged = threads == ctx.opts.preview_threads;
         for tc in &cases {
             let level = PHOTO_LEVEL;
-            let item = format!("{}（段 {level}）", tc.item);
+            let item = format!("{}（レベル {level}）", tc.item);
             let case_name = format!("{}{}", tc.case, photo.suffix);
             let mut editor =
                 open_editor_for_case(&rt, &photo.value, source, tc).map_err(at(tc.case))?;
@@ -1280,7 +1280,7 @@ mod tests {
                 let r = editor.step(Step::Preview(edit), PHOTO_LEVEL).unwrap();
                 assert_eq!(
                     r.level, PHOTO_LEVEL,
-                    "{}: 段 {PHOTO_LEVEL} がフォールバックしました (level={})",
+                    "{}: レベル {PHOTO_LEVEL} がフォールバックしました (level={})",
                     tc.case, r.level
                 );
                 if let Some(limit) = tc.expect_max_misses {

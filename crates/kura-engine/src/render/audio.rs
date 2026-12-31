@@ -3,13 +3,13 @@
 //! - 音声の範囲を持つノード（[`Engine::audio_regional`]）：有効で、出力と入力 0 が音声で、`Op::audio_reach`（カーネルが入力 0 の
 //!   どこを読むか）が `Global` でないもの。申告した解析（normalize のラウドネス）は先に解く（キャッシュ・入力が完全な値なら
 //!   そのまま適用する）。
-//! - 要る区間は出力のチャンク（`AUDIO_CHUNK`）に揃え（[`round_to_chunks`]）、`audio_reach` で入力 0 へコピーする。前から描くときは、
+//! - 要る区間は出力のチャンク（`AUDIO_CHUNK`）に揃え（[`round_to_chunks`]）、`audio_reach` で入力 0 へ写像する。前から描くときは、
 //!   揃えた区間に掛かるチャンクだけをカーネルで描き（`audio::render_chunks`。ずらしたコピーは入力の実体を共有）、ほかのチャンクは
 //!   前の値のもの（継ぎはぎ）か無効にする。
 //! - 部分の値はキャッシュに入れない。全体を描いたノードは `render_cached` の外れの経路と同じ（由来 Exact で入れる）。
 //! - 申告した解析の入力が部分の値でキャッシュにもなければ、入力のポートを窓ごとに描いてストリームの解析（`Analysis::stream`）で
 //!   解く（ストリーミング求解。結果はキャッシュに入れる）。
-//! - 流れ（[`Engine::stream_audio`]）：出力を `STREAM_CHUNKS` チャンクの窓ごとに描いて `AudioSink` に渡す。
+//! - ストリーム（[`Engine::stream_audio`]）：出力を `STREAM_CHUNKS` チャンクの窓ごとに描いて `AudioSink` に渡す。
 //!   [`Engine::digest_audio_output`] は 1 回流してダイジェストを取る（`audio::digest::PcmTreeDigest`）。
 //! - 何度でも区間を選んで流せる出力（[`Engine::output_stream`]・[`OutputStream`]。M13 段 3）：ストリーミング求解の結果を呼び出しを
 //!   またいで持ち、警告を（ノード・符号・文で重複を除いて）計画の順に集める。保存の `Encoder::encode_stream` が読む。
@@ -313,7 +313,7 @@ impl Engine {
 
     /// 音声の範囲を持つノード 1 つを、`rounded`（出力のチャンクに揃えた区間）のチャンクだけ描く（`draw` があれば、そのチャンク
     /// だけ。継ぎはぎの出力のノードが、前の値と共有するチャンクを描き直さないように集合で渡す）。全体の描画と同じ `apply_node`
-    /// を通る（コピー方法の確認・メタデータの写像は同じ）。申告した解析は先に解く（ストリーミング求解した結果 → キャッシュ → 入力が完全な
+    /// を通る（写像方法の確認・メタデータの写像は同じ）。申告した解析は先に解く（ストリーミング求解した結果 → キャッシュ → 入力が完全な
     /// 値なら解いて入れる）。カーネルのメタデータ（`meta()`、なければ入力 0 のもの）を付けて描き、コピー方法は実行器が再適用する。
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run_audio_region(
@@ -337,7 +337,7 @@ impl Engine {
         );
         // 描くチャンクがない（継ぎはぎで前の値とすべて共有する・要求した区間がない）ノードで、申告した解析がこの描画の表にも
         // キャッシュにもない（解くには入力を流すか値に適用する）ときは、解かず、カーネルも作らない（上流の編集操作で表の入力が変わっても、
-        // 表示の外なら長い入力を流し直さない。M17 段 1）。メタデータをコピーする操作で、出力の形が入力 0 と同じときだけ（メタデータは
+        // 表示の外なら長い入力を流し直さない。M17 段 1）。メタデータを写像する操作で、出力の形が入力 0 と同じときだけ（メタデータは
         // 入力 0 のもの。このノードの警告は出ない：警告は描いたノードの範囲だけ）。解析が手元にあれば、カーネルを作って警告を出す
         if let Some(blank) = blank_region(node, ins, rounded, draw)
             && !self.needs_at_hand(cx, cache, node, presolved)?
@@ -472,7 +472,7 @@ impl crate::audio::AudioKernel for Blank {
     }
 }
 
-/// 申告した解析のある音声の範囲のノードで、描くチャンクがなく、メタデータをコピーする操作（`MetaAccess::Map`）で出力の形が入力 0 と
+/// 申告した解析のある音声の範囲のノードで、描くチャンクがなく、メタデータを写像する操作（`MetaAccess::Map`）で出力の形が入力 0 と
 /// 同じなら、その形（解析を解かず、カーネルを作らずに、前の値のチャンクか無効なチャンクだけの値を作る）。
 pub(super) fn blank_region(
     node: &PlannedNode,
@@ -531,7 +531,7 @@ impl Engine {
         Ok(true)
     }
 
-    /// [`blank_region`] のノードを描く（前の値のチャンクを共有し、ほかは無効。メタデータは入力 0 のものをコピーする）。
+    /// [`blank_region`] のノードを描く（前の値のチャンクを共有し、ほかは無効。メタデータは入力 0 のものを写像する）。
     fn blank_audio_region(
         &self,
         cx: &PassCx<'_>,
@@ -580,7 +580,7 @@ impl Engine {
     }
 }
 
-/// 流れの数（[`Engine::stream_audio`] の 1 回の量）。
+/// ストリームの数（[`Engine::stream_audio`] の 1 回の量）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StreamStats {
     /// 描いて渡した窓の数。
@@ -589,7 +589,7 @@ pub struct StreamStats {
     pub area: AreaStats,
 }
 
-/// ストリーミング求解の途中の流れ（描画の中のストリーミング求解と、区切りで進める処理 `PresolveJob` が同じものを使う。M17 段 3）：解析の流れ・
+/// ストリーミング求解の途中のストリーム（描画の中のストリーミング求解と、区切りで進める処理 `PresolveJob` が同じものを使う。M17 段 3）：解析のストリーム・
 /// ストリームの形とメタデータ（最初の窓で決まる）・受け手が消費し終えた位置（フレーム）。
 pub(super) struct Solving {
     pub stream: Box<dyn AudioStream>,
@@ -611,7 +611,7 @@ impl Solving {
     }
 }
 
-/// 流れを解析に渡す包み（ストリーミング求解）。`begin` の形とメタデータを保持し、消費し終えた位置を進める。`atomic` なら `feed` に中止
+/// ストリームを解析に渡す包み（ストリーミング求解）。`begin` の形とメタデータを保持し、消費し終えた位置を進める。`atomic` なら `feed` に中止
 /// しない監視を渡す（区切りで進める処理：窓を描く側だけが中止を見るので、受け手の状態は窓の境でしか止まらず、続きから
 /// 流せる。`TableBuilder::feed` は中止で一部の組だけ進むため。M17 段 3）。
 struct AnalysisFeed<'a> {
@@ -742,8 +742,8 @@ impl Engine {
         )
     }
 
-    /// 流し終えた流れを結果にしてキャッシュに入れる（大きさは解析の見積もり）。`finish` には中止しない監視を渡す（終わりの
-    /// 残りの格子の範囲だけで軽い。途中で止めると流れを失うため）。
+    /// 流し終えたストリームを結果にしてキャッシュに入れる（大きさは解析の見積もり）。`finish` には中止しない監視を渡す（終わりの
+    /// 残りの格子の範囲だけで軽い。途中で止めるとストリームを失うため）。
     #[allow(clippy::too_many_arguments)]
     pub(super) fn finish_solving(
         &self,
@@ -862,7 +862,7 @@ impl Engine {
         sink.finish()
     }
 
-    /// ストリームの窓 1 つ（`area`）を描いた音声（量子化を適用したもの）。系列の流れ（`render/series.rs`）も入力の窓を描くのに使う。
+    /// ストリームの窓 1 つ（`area`）を描いた音声（量子化を適用したもの）。系列のストリーム（`render/series.rs`）も入力の窓を描くのに使う。
     #[allow(clippy::too_many_arguments)]
     pub(super) fn window_value(
         &self,
@@ -1038,7 +1038,7 @@ impl Engine {
         self.stream_audio(plan, inputs, cache, output, None, &mut sink, mon)?;
         let meta = sink
             .meta
-            .ok_or_else(|| EngineError::Internal("流れのメタデータがありません".into()))?;
+            .ok_or_else(|| EngineError::Internal("ストリームのメタデータがありません".into()))?;
         sink.digest.finish(&meta)
     }
 }
@@ -1051,7 +1051,7 @@ pub(super) fn start_solving(
 ) -> Result<Solving, EngineError> {
     let stream = a.stream_any(&need.params, shape)?.ok_or_else(|| {
         EngineError::Internal(format!(
-            "解析 {} は入力をストリーミングで解けません（範囲の描画の判定のエラー）",
+            "解析 {} は入力をストリーミングで解けません（範囲の描画の判定の誤り）",
             need.id
         ))
     })?;
@@ -1108,7 +1108,7 @@ impl OutputStream<'_> {
         &self.warnings
     }
 
-    /// これまでの流れの数（窓・範囲の描画の数の和）。
+    /// これまでのストリームの数（窓・範囲の描画の数の和）。
     pub fn stats(&self) -> StreamStats {
         self.stats
     }

@@ -428,7 +428,7 @@ fn items_sharing_an_original_link_to_one_anchor() {
     let (env, shared) = env_with(None);
     let (a, source) = legacy_item(&env, 41, 1);
     let bytes = std::fs::read(env.lib.layout().content_path(&source, "ogg")).unwrap();
-    // A の先頭は WAV になったので、同じ内容を別のアイテムとして取り込める
+    // A のヘッドは WAV になったので、同じ内容を別のアイテムとして取り込める
     let (c, c_source) = add_audio(&env.lib, &bytes, "ogg", "C");
     assert_eq!(c_source, source);
     assert_done(&env.overwrite(c, audio_doc(-4.0, Some("wav"))));
@@ -551,7 +551,7 @@ fn an_empty_library_only_sets_the_mark() {
     );
 }
 
-/// 1 件目のあと・2 件目の前で一度だけ止まる割り込み。止まったら `reached` に通知、`go` を待つ。
+/// 1 件目のあと・2 件目の前で一度だけ止まる割り込み。止まったら `reached` に通知し、`go` を待つ。
 fn pause_before(second: Arc<Mutex<i64>>) -> (RetireHook, mpsc::Receiver<()>, mpsc::Sender<()>) {
     let (reached_tx, reached_rx) = mpsc::channel::<()>();
     let (go_tx, go_rx) = mpsc::channel::<()>();

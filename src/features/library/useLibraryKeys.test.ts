@@ -189,7 +189,7 @@ describe('handleLibraryKey（⌘E：編集…。M12）', () => {
     expect(press({ key: 'e', code: 'KeyE', metaKey: true })).toBe(false);
   });
 
-  it('トリアージを開いている間は、裏のライブラリキー（⌘A・矢印・単一キー・Space）を受けない', () => {
+  it('トリアージを開いている間は、背後のライブラリキー（⌘A・矢印・単一キー・Space）を受けない', () => {
     const triage = document.createElement('div');
     triage.setAttribute('data-triage', 'true');
     document.body.append(triage);

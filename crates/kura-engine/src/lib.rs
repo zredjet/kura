@@ -48,5 +48,5 @@ pub use render::{Engine, Plan, Rendered};
 pub use shape::{Dim, Shape, ValueKind};
 pub use value::Value;
 
-/// このクレートのバージョン（kura-core の SVG のワーカーが、親と子が同じビルドかを照合するフラグに入れる。M11 の決定 23）。
+/// このクレートのバージョン（kura-core の SVG のワーカーが、親と子が同じビルドかを照合する識別子に入れる。M11 の決定 23）。
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

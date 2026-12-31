@@ -23,7 +23,7 @@ vi.mock('../../ipc/batch', () => ({
   cancelPrecheck: vi.fn(async () => null),
   onPrecheckProgress: vi.fn(async () => () => undefined),
   startBatch: vi.fn(async () => 42),
-  batchResult: vi.fn(async () => ({ recipe: 'コピーのレシピ', mlInputs: [], preSteps: [] })),
+  batchResult: vi.fn(async () => ({ recipe: '写しのレシピ', mlInputs: [], preSteps: [] })),
 }));
 vi.mock('../../ipc/recipes', () => ({
   getRecipe: vi.fn(async (id: number) => ({
@@ -171,7 +171,7 @@ describe('applyStore', () => {
     await flush();
     await flush();
     expect(useApplyStore.getState().phase).toBe('checking');
-    expect(useApplyStore.getState().recipeName).toBe('コピーのレシピ');
+    expect(useApplyStore.getState().recipeName).toBe('写しのレシピ');
     closeApply();
     expect(cancelPrecheck).toHaveBeenCalled();
     expect(useApplyStore.getState().phase).toBe('closed');

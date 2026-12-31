@@ -143,7 +143,7 @@ fn run_sweep(s: &Sweep, level: u8) {
         let label = if fallback {
             PHOTO_FALLBACK.to_string()
         } else if level > 0 {
-            format!("{}（段 {level}）", s.item)
+            format!("{}（レベル {level}）", s.item)
         } else {
             s.item.to_string()
         };

@@ -10,7 +10,7 @@
 //! | `_ve_envelope_mark` | 683–707 | 今の窓の範囲にフラグがあるか（impulse か padding か） |
 //! | `_ve_envelope_shift` | 709–728 | mark を `shift/searchstep` だけずらし、current・curmark・cursor を引く |
 //!
-//! - `max`・`min` は os.h のマクロ（`((x)<(y)?(y):(x))`）のまま比較でコピーする（534–541）。`stretch = max(VE_MINSTRETCH, stretch/2)` は int。
+//! - `max`・`min` は os.h のマクロ（`((x)<(y)?(y):(x))`）のまま比較で移植する（534–541）。`stretch = max(VE_MINSTRETCH, stretch/2)` は int。
 //! - `penalty = stretch_penalty - (stretch/2 - VE_MINSTRETCH)`（float と int）を 0〜stretch_penalty に止める。
 //! - 12 帯域すべてを見る（aoTuV の「envelope の 12 帯域」は移す。7 帯域にする ABL(ENV) のブランチは作らない）。
 //! - 閾値 `gi->preecho_thresh[j]`・`postecho_thresh[j]` は setup.rs が先頭 4 帯域だけ補間したもの。

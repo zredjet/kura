@@ -320,7 +320,7 @@ fn spawn(library: &Path) -> Result<(J, Option<u64>), String> {
     let out = match timed.output() {
         Ok(out) => out,
         Err(err) => {
-            tracing::warn!(%err, "/usr/bin/time を起動できないので、ピークは測りません");
+            tracing::warn!(%err, "/usr/bin/time を起動できないので、ピークは計測しません");
             let mut plain = Command::new(&exe);
             child_args(&mut plain);
             plain.output().map_err(|e| e.to_string())?

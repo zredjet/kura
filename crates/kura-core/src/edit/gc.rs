@@ -558,7 +558,7 @@ pub(crate) enum GcStage {
 #[cfg(test)]
 pub(crate) type GcHook = Arc<dyn Fn(GcStage) + Send + Sync>;
 
-/// S13 の試験の、強制終了をコピーする段（その段の直後に、後始末を通らずに失敗する）。
+/// S13 の試験の、強制終了を再現する段（その段の直後に、後始末を通らずに失敗する）。
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GcFault {

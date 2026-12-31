@@ -768,7 +768,7 @@ fn base128(mut v: u32, out: &mut Vec<u8>) {
     out.extend_from_slice(&bytes);
 }
 
-/// Brotli の「非圧縮ブロック」だけの流れ（WBITS 24。チャンクは 2^16 バイトずつ）。
+/// Brotli の「非圧縮ブロック」だけのストリーム（WBITS 24。チャンクは 2^16 バイトずつ）。
 fn brotli_stored(data: &[u8]) -> Vec<u8> {
     struct Bits {
         out: Vec<u8>,

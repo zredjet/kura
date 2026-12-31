@@ -1189,7 +1189,7 @@ fn e76_6_e18_e21_e31_e32_multithread_and_view_delta_parity() {
         full_b.outputs[0].digest
     );
 
-    // 3. E32：段 2 縮小プレビュー（paint.actions v2 → adjust.exposure）で追記が差分縮小にヒット、
+    // 3. E32：段 2 縮小プレビュー（paint.actions v2 → adjust.exposure）で追記が差分縮小にヒットし、
     // フレッシュな段 2 描画と 1 ビット完全一致する
     sess.commit(
         &engine,

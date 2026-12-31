@@ -86,7 +86,7 @@ pub struct SilenceReport {
 }
 crate::json_output!(SilenceReport);
 
-/// 1 チャンネルの走査の状態（M13 段 2：全体の `run` と流れの `feed` が同じ [`ChannelState::scan`] を通る）。クリップの列は
+/// 1 チャンネルの走査の状態（M13 段 2：全体の `run` とストリームの `feed` が同じ [`ChannelState::scan`] を通る）。クリップの列は
 /// 区間（チャンク・窓）の境をまたいで運ぶ。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct ChannelState {
@@ -213,7 +213,7 @@ pub fn scan(
     Ok(report(&scans, a.frames() as u64))
 }
 
-/// 前後の無音とクリップの流れ（M13 段 2。`Analysis::stream`）：窓ごとに、チャンネルごとの状態を `par_blocks` で進める。
+/// 前後の無音とクリップのストリーム（M13 段 2。`Analysis::stream`）：窓ごとに、チャンネルごとの状態を `par_blocks` で進める。
 /// `finish` で列を閉じ、終わりの長さで報告を組む（`scan` と同じ）。
 struct SilenceStream {
     t: f64,
@@ -287,7 +287,7 @@ impl Analysis for SilenceAnalysis {
     type Params = SilenceParams;
     type Output = SilenceReport;
 
-    /// 流れ（M13 段 2）：長さによらない状態でストリーミングで解ける（`scan` と同じ）。
+    /// ストリーム（M13 段 2）：長さによらない状態でストリーミングで解ける（`scan` と同じ）。
     fn stream(p: &SilenceParams, input: &Shape) -> Option<Box<dyn AudioStream>> {
         let Shape::Audio {
             channels, frames, ..

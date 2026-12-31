@@ -717,7 +717,7 @@ pub struct ItemSummary {
     pub pixel_art_setting: Option<bool>,
     /// アニメとして回せるか（実効値）。
     pub animated: bool,
-    /// コマの数（実効値。格子があればバンドで使う数）。
+    /// コマの数（実効値。格子があればストリップで使う数）。
     pub frame_count: Option<u32>,
     /// 解析で分かったループ点があるか（音声）。
     pub has_loop: bool,
@@ -1504,7 +1504,7 @@ mod tests {
             assert_eq!(&detail(&conn, *id).unwrap().summary, row, "{id}");
         }
 
-        // アニメ：解析のコマの数、格子（バンドで使う数）。半透明。サムネイルの作り直しの回数
+        // アニメ：解析のコマの数、格子（ストリップで使う数）。半透明。サムネイルの作り直しの回数
         put(40, "image", "gif", Some((32, 32)));
         facts(
             40,

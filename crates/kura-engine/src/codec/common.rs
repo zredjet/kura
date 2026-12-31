@@ -61,7 +61,7 @@ pub(crate) fn read_all(src: &mut dyn ReadSeek, limits: &Limits) -> Result<Vec<u8
 /// NaN を 1 つのビット列（`0x7fc00000`。値のダイジェスト `kura-pcm-v1` がそろえる形と同じ）にする。ほかの値はそのまま。
 ///
 /// 壊れた Vorbis・AAC では、デコードの途中で inf − inf・0 · inf などが起きて NaN が出る。そのビット列（符号・ペイロード）は
-/// CPU の既定の NaN（x86 の SSE は `0xffc00000`、ARM は `0x7fc00000`）と演算の順で規則、arm64 と x86_64 で違う
+/// CPU の既定の NaN（x86 の SSE は `0xffc00000`、ARM は `0x7fc00000`）と演算の順で決まり、arm64 と x86_64 で違う
 /// （値のダイジェストは同じでも、f32 の WAV に書いたバイト列が違った。段 9 の検証）。値に入れる前にそろえて、読んだ値を
 /// ビット単位でどの環境でも同じにする。ダイジェストはもともと NaN をそろえるので、デコーダの識別子は変えない。
 pub(crate) fn canonical_nan(s: f32) -> f32 {

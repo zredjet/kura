@@ -984,7 +984,7 @@ fn sealed_work_file_equals_anchor_write() {
     }
 }
 
-/// E42（M13 段 2）：流れのデコードを作業用の f32 WAV に書いて、読んだ記録で封をすると、デコードした値を `anchor::write` で
+/// E42（M13 段 2）：ストリーミングデコードを作業用の f32 WAV に書いて、読んだ記録で封をすると、デコードした値を `anchor::write` で
 /// 書いたものと同じバイト列になる（Platform のダミーのデコーダの読み取りの記録）。
 #[test]
 fn streamed_decode_into_the_work_file_is_an_anchor() {

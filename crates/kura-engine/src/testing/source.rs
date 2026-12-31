@@ -10,7 +10,7 @@ use rand_chacha::rand_core::Rng;
 use crate::audio::source::{AudioSource, ChunkLru, SourceStats, chunk_span};
 use crate::error::EngineError;
 
-/// 合成のソース。サンプルは −0.5〜0.5 の一様な乱数（チャンネル `ch` の位置 i は `rng_at(seed, ch, i)` の流れの u32。チャンクの
+/// 合成のソース。サンプルは −0.5〜0.5 の一様な乱数（チャンネル `ch` の位置 i は `rng_at(seed, ch, i)` のストリームの u32。チャンクの
 /// 区切りによらず位置で決まる）。
 pub struct SyntheticSource {
     rate: u32,

@@ -1536,11 +1536,17 @@ pub fn check_m21_text(
                     &NoMonitor,
                 ) && !matches!(e, EngineError::Limit(_))
                 {
-                    return Err(internal(format!("段 {level} の描画が失敗しました: {e}")));
+                    return Err(internal(format!(
+                        "レベル {level} の描画が失敗しました: {e}"
+                    )));
                 }
             }
             Err(EngineError::Limit(_)) => {}
-            Err(e) => return Err(internal(format!("段 {level} の計画が失敗しました: {e}"))),
+            Err(e) => {
+                return Err(internal(format!(
+                    "レベル {level} の計画が失敗しました: {e}"
+                )));
+            }
         }
     }
 
@@ -1611,7 +1617,7 @@ pub fn check_m21_text(
             for level in [1u8, 2u8] {
                 let lp = engine
                     .plan_level(&cp, level)
-                    .map_err(|e| internal(format!("ダミーキャリア段 {level} 計画失敗: {e}")))?;
+                    .map_err(|e| internal(format!("ダミーキャリアレベル {level} 計画失敗: {e}")))?;
                 let mut c = NodeCache::new(16 << 20);
                 let lp_in: BTreeMap<InputId, FingerprintedInput> = lp
                     .plan
@@ -1627,7 +1633,9 @@ pub fn check_m21_text(
                     &NoMonitor,
                 ) && !matches!(e, EngineError::Limit(_))
                 {
-                    return Err(internal(format!("ダミーキャリア段 {level} 描画失敗: {e}")));
+                    return Err(internal(format!(
+                        "ダミーキャリアレベル {level} 描画失敗: {e}"
+                    )));
                 }
             }
         }

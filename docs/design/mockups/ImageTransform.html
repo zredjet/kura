@@ -159,7 +159,7 @@
        * UI 部品の色・余白・角丸・文字は ../tokens.css の既存トークンのみを使用します。
        */
       :root {
-        /* 模擬ウィンドウ枠の macOS 信号機色（実アプリ UI 部品ではない） */
+        /* 模擬ウインドウ枠の macOS 信号機色（実アプリ UI 部品ではない） */
         --tl-close: #ff5f57;
         --tl-min: #febc2e;
         --tl-zoom: #28c840;
@@ -365,7 +365,7 @@
         line-height: var(--leading-body);
       }
 
-      /* ===== 模擬 macOS ウィンドウ ===== */
+      /* ===== 模擬 macOS ウインドウ ===== */
       .windowOuter {
         max-width: 1320px;
         margin: 0 auto;
@@ -1643,7 +1643,7 @@
         </button>
       </div>
       <div class="docSep" aria-hidden="true"></div>
-      <div class="docGroup" role="group" aria-label="ウィンドウ幅">
+      <div class="docGroup" role="group" aria-label="ウインドウ幅">
         <span class="docGroupLabel">窓寸法</span>
         <button type="button" class="docBtn" data-viewport="1280" aria-pressed="true">
           1280×800
@@ -5395,7 +5395,7 @@
             return;
           }
 
-          // ポップオーバー開中は裏の単キーショートカットを抑止
+          // ポップオーバー開中は背後の単キーショートカットを抑止
           if (state.openPopover !== null) return;
 
           if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.altKey) {

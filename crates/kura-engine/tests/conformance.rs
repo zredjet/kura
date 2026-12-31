@@ -386,7 +386,7 @@ fn render_checks_inputs_against_the_plan() {
     assert!(engine.render(&plan, &with(small), &NoMonitor).is_ok());
 }
 
-/// 落としたメタデータの警告に、どのノードのものかが付く。コピーできないものは落とし、そのほかは運ぶ。
+/// 落としたメタデータの警告に、どのノードのものかが付く。写像できないものは落とし、そのほかは運ぶ。
 #[test]
 fn warnings_and_carried_metadata() {
     let engine = engine();

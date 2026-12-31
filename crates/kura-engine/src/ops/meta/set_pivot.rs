@@ -186,7 +186,7 @@ impl Op for SetPivot {
         Some(splice_value(inputs[0], tiles, base).and_then(|v| Self::apply(p, &[&v], cx)))
     }
 
-    // 段 10：プレビューのレベル。画素は描かず、ピボットをレベルの座標で書く（段の入力に収める。docs/editing.md §12.7）
+    // 段 10：プレビューのレベル。画素は描かず、ピボットをレベルの座標で書く（レベルの入力に収める。docs/editing.md §12.7）
     fn preview(_p: &SetPivotParams) -> Preview {
         Preview::Skip
     }

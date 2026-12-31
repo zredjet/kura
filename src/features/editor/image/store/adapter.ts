@@ -1,5 +1,5 @@
 /**
- * 画像エディタのカーネルアダプタ（IMAGE_ADAPTER）およびドメイン間ライフサイクル登録。
+ * 画像エディタのコアアダプタ（IMAGE_ADAPTER）およびドメイン間ライフサイクル登録。
  */
 
 import { getAsset } from '../../../../ipc/asset';

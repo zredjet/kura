@@ -549,7 +549,7 @@ fn build_cases(w: u32, h: u32) -> Result<Vec<TransformCase>, String> {
             focus: n_free,
             edit: set(n_free, "corners", |i| json!(free_transform_corners(i + 1))),
             step_kind: StepKind::Preview,
-            note: "段 2 Preview::Scaled（1500×1000）・線形光ホモグラフィ",
+            note: "レベル 2 Preview::Scaled（1500×1000）・線形光ホモグラフィ",
             expect_max_misses: Some(1),
             expect_appended: false,
         },
@@ -573,7 +573,7 @@ fn build_cases(w: u32, h: u32) -> Result<Vec<TransformCase>, String> {
             focus: n_persp_s,
             edit: persp_s_edit,
             step_kind: StepKind::Preview,
-            note: "段 2 Preview::Scaled・最大内接矩形自動 crop",
+            note: "レベル 2 Preview::Scaled・最大内接矩形自動 crop",
             expect_max_misses: Some(1),
             expect_appended: false,
         },
@@ -585,7 +585,7 @@ fn build_cases(w: u32, h: u32) -> Result<Vec<TransformCase>, String> {
             focus: n_persp_q,
             edit: set(n_persp_q, "quad", |i| json!(perspective_quad(i + 1))),
             step_kind: StepKind::Preview,
-            note: "段 2 Preview::Scaled・4 点正面化ホモグラフィ",
+            note: "レベル 2 Preview::Scaled・4 点正面化ホモグラフィ",
             expect_max_misses: Some(1),
             expect_appended: false,
         },
@@ -597,7 +597,7 @@ fn build_cases(w: u32, h: u32) -> Result<Vec<TransformCase>, String> {
             focus: n_warp3,
             edit: set(n_warp3, "points", |i| json!(warp_grid_points(3, 3, i + 1))),
             step_kind: StepKind::Preview,
-            note: "段 2 Preview::Scaled・双 3 次 Bézier 凸包＋32 分割三角メッシュ逆写像",
+            note: "レベル 2 Preview::Scaled・双 3 次 Bézier 凸包＋32 分割三角メッシュ逆写像",
             expect_max_misses: Some(1),
             expect_appended: false,
         },
@@ -609,7 +609,7 @@ fn build_cases(w: u32, h: u32) -> Result<Vec<TransformCase>, String> {
             focus: n_warp8,
             edit: set(n_warp8, "points", |i| json!(warp_grid_points(8, 8, i + 1))),
             step_kind: StepKind::Preview,
-            note: "段 2 Preview::Scaled・最大 8×8 格子 64 セル",
+            note: "レベル 2 Preview::Scaled・最大 8×8 格子 64 セル",
             expect_max_misses: Some(1),
             expect_appended: false,
         },
@@ -635,7 +635,7 @@ fn build_cases(w: u32, h: u32) -> Result<Vec<TransformCase>, String> {
                 ],
             }),
             step_kind: StepKind::CommitStep,
-            note: "段 2 Preview::Scaled・SparseDispField OpState 差分 apply_appended_with_inputs",
+            note: "レベル 2 Preview::Scaled・SparseDispField OpState 差分 apply_appended_with_inputs",
             expect_max_misses: Some(1),
             expect_appended: true,
         },
@@ -661,7 +661,7 @@ fn build_cases(w: u32, h: u32) -> Result<Vec<TransformCase>, String> {
                 ],
             }),
             step_kind: StepKind::CommitStep,
-            note: "段 2 Preview::Scaled・渦回転 SparseDispField 差分追記",
+            note: "レベル 2 Preview::Scaled・渦回転 SparseDispField 差分追記",
             expect_max_misses: Some(1),
             expect_appended: true,
         },
@@ -687,7 +687,7 @@ fn build_cases(w: u32, h: u32) -> Result<Vec<TransformCase>, String> {
                 ],
             }),
             step_kind: StepKind::CommitStep,
-            note: "段 2 Preview::Scaled・変位減衰＋全 0 タイル None 再圧縮",
+            note: "レベル 2 Preview::Scaled・変位減衰＋全 0 タイル None 再圧縮",
             expect_max_misses: Some(1),
             expect_appended: true,
         },
@@ -737,7 +737,7 @@ pub(super) fn bench(ctx: &mut Ctx, check: bool) -> Result<(), String> {
         let judged = threads == ctx.opts.preview_threads;
         for tc in &cases {
             let level = PHOTO_LEVEL;
-            let item = format!("{}（段 {level}）", tc.item);
+            let item = format!("{}（レベル {level}）", tc.item);
             let case_name = format!("{}{}", tc.case, photo.suffix);
             let mut editor =
                 open_editor_for_case(&rt, &photo.value, source, tc).map_err(at(tc.case))?;
@@ -876,7 +876,7 @@ mod tests {
                 let r = editor.step(step, PHOTO_LEVEL).unwrap();
                 assert_eq!(
                     r.level, PHOTO_LEVEL,
-                    "{}: 段 {PHOTO_LEVEL} がフォールバックしました (level={})",
+                    "{}: レベル {PHOTO_LEVEL} がフォールバックしました (level={})",
                     tc.case, r.level
                 );
                 if let Some(limit) = tc.expect_max_misses {

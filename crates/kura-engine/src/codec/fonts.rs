@@ -134,7 +134,7 @@ impl SvgFonts {
         }
     }
 
-    /// 総称の書体に適用する書体名（作らずに返す。kura-core の SVG のワーカーが、親と子が同じ設定かを照合するフラグに入れる）。
+    /// 総称の書体に適用する書体名（作らずに返す。kura-core の SVG のワーカーが、親と子が同じ設定かを照合する識別子に入れる）。
     pub fn generic(&self) -> &GenericFamilies {
         &self.inner.generic
     }

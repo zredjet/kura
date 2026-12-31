@@ -528,7 +528,7 @@ impl Encoder for Mp3FfmpegEncoder {
                 Ok(()) if sink.next == total => Ok(()),
                 Ok(()) => {
                     let e = EngineError::Internal(format!(
-                        "流した長さが形と違います（{} / {total}）",
+                        "ストリームの長さが形と違います（{} / {total}）",
                         sink.next
                     ));
                     let io = std::io::Error::other(e.to_string());

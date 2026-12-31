@@ -130,7 +130,7 @@ export interface RetouchStreamSpec {
 /**
  * ストリーミング修正 5 種のクライアント側チャンク生成器。
  * - `start(rawFixed)` で始点 `[P_0]` を確定し、`add(rawFixed)` で後続点を `PulledStringStabilizer` 経由で蓄積する。
- * - `takeChunk()` で未送信点列を 1 つの `PaintAction::Retouch` へ合ストリーミング、チャンク 2 以降は直前末尾点を先頭へ連結して
+ * - `takeChunk()` で未送信点列を 1 つの `PaintAction::Retouch` へ合流し、チャンク 2 以降は直前末尾点を先頭へ連結して
  *   `skipFirst: true`・`carryRem`・（`smudge` 専用）`prevDab` を 1 ビット厳密引き継ぎする。
  */
 export class RetouchStreamBuilder {

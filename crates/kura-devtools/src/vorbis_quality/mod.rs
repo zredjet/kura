@@ -252,7 +252,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         }
     });
     if let Some(q) = qs.iter().find(|q| !(-1..=10).contains(*q)) {
-        return Err(format!("段 {q} は −1〜10 の外です"));
+        return Err(format!("品質 {q} は −1〜10 の外です"));
     }
     Ok(Options {
         out: out.ok_or(USAGE)?,
@@ -720,7 +720,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         sounds = sounds.len(),
         references = refs.len(),
         jobs = jobs.len(),
-        "計測ます"
+        "計測します"
     );
     let rows: Vec<Row> = jobs
         .par_iter()
@@ -732,7 +732,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     label = %row.label,
                     kbps = format!("{:.1}", m.kbps_audio),
                     nmr = format!("{:.2}", m.nmr.total_db),
-                    "計測ました"
+                    "計測しました"
                 ),
                 Outcome::Skipped(r) => {
                     tracing::debug!(sound = %sounds[row.sound].name, label = %row.label, "スキップしました：{r}")

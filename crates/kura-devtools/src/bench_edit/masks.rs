@@ -501,7 +501,7 @@ fn preview_cases(w: u32, h: u32) -> Vec<PreviewCase> {
             node: n_wand_g,
             edit: set(n_wand_g, "tolerance", |i| json!(21 + (i % 40))),
             step_kind: StepKind::Preview,
-            note: "Preview::Scaled 段 2 全域同色選択",
+            note: "Preview::Scaled レベル 2 全域同色選択",
             check_nfr16: true,
             expect_max_misses: Some(1),
         },
@@ -512,7 +512,7 @@ fn preview_cases(w: u32, h: u32) -> Vec<PreviewCase> {
             node: n_cr,
             edit: set(n_cr, "tolerance", |i| json!(25 + (i % 60))),
             step_kind: StepKind::Preview,
-            note: "Preview::Scaled 段 2・Origin::Free ユークリッド色域",
+            note: "Preview::Scaled レベル 2・Origin::Free ユークリッド色域",
             check_nfr16: true,
             expect_max_misses: Some(1),
         },
@@ -622,7 +622,7 @@ fn preview(ctx: &mut Ctx, timed: bool, check: bool) -> Result<(), String> {
                 continue;
             }
             let level = PHOTO_LEVEL;
-            let item = format!("{}（段 {level}）", pc.item);
+            let item = format!("{}（レベル {level}）", pc.item);
             let load = load1();
             let mut editor =
                 Editor::open(&rt, &pc.graph, photo.value.clone(), source, pc.node, level)
@@ -872,7 +872,7 @@ mod tests {
     /// 全 11 件の M21 プレビュースイープが初期パラメータと一度も交差せず 40 回すべて一意であること、
     /// マスク付き調整ドラッグでマスクブランチが再計算 0 回（`misses <= 2`）、上流メインチェーンドラッグで `Reach::Empty` 形指紋により
     /// `mask.shape → mask.refine` が 100% キャッシュヒットすること（`misses <= 3`）、
-    /// およびメインチェーン上流＋`mask.shape(empty) → mask.paint` でメインチェーンが段 2 に留まることを常時検証する。
+    /// およびメインチェーン上流＋`mask.shape(empty) → mask.paint` でメインチェーンがレベル 2 に留まることを常時検証する。
     #[test]
     fn preview_sweeps_never_hit_initial_params_and_reach_empty_keeps_mask_hits() {
         let cases = preview_cases(6000, 4000);
@@ -950,7 +950,7 @@ mod tests {
             }
         }
 
-        // メインチェーン上流の調整 ＋ mask.shape(empty, spine) → mask.paint のダイヤモンドでメインチェーンが段 2 に留まることを検証する
+        // メインチェーン上流の調整 ＋ mask.shape(empty, spine) → mask.paint のダイヤモンドでメインチェーンがレベル 2 に留まることを検証する
         let mut g = Graph::new_single();
         let adj = push_node(
             &mut g,
@@ -1004,7 +1004,7 @@ mod tests {
         assert_eq!(
             lp.plan.node_level(adj),
             Some(PHOTO_LEVEL),
-            "Reach::Empty によりメインチェーンの adjust.exposure は段 2 に留まる必要があります"
+            "Reach::Empty によりメインチェーンの adjust.exposure はレベル 2 に留まる必要があります"
         );
     }
 

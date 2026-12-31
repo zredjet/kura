@@ -533,7 +533,7 @@ pub fn fuzz_state_table(data: &[u8]) -> Result<(), String> {
 
 /// ファズの対象（`fuzz/` の `inflate` と `tests/fuzz_smoke.rs` の `inflate`。M16 段 6）：zlib と生の deflate を、3 つの受け付け
 /// （zlib・miniz_oxide・fdeflate）で、出力の上限 1 MiB・いろいろな取り方で展開する。見つけたい不具合（panic・上限を超えた
-/// 出力・進まない読み・zlib と miniz の受け付けの両方が読めたのに値が違う）は `Err`、壊れた流れとしてのエラーは `Ok`。
+/// 出力・進まない読み・zlib と miniz の受け付けの両方が読めたのに値が違う）は `Err`、壊れたストリームとしてのエラーは `Ok`。
 pub fn fuzz_inflate(data: &[u8]) -> Result<(), String> {
     use crate::codec::zlib::{Flavor, Inflate, Options, SliceInput};
     const LIMIT: u64 = 1 << 20;
@@ -733,7 +733,7 @@ pub fn fuzz_png_write(data: &[u8]) -> Result<(), String> {
 }
 
 /// ファズの対象（`fuzz/` の `lzw` と `tests/fuzz_smoke.rs` の `lzw`。M16 段 8）：入力の先頭のバイトで最小の符号の長さを決め、
-/// 残りを (1) そのまま LZW の流れとして展開し（出力は 4 KiB まで。panic・進まない読みを見つける）、(2) 番号の列として圧縮して
+/// 残りを (1) そのまま LZW のストリームとして展開し（出力は 4 KiB まで。panic・進まない読みを見つける）、(2) 番号の列として圧縮して
 /// 展開し直すと元に戻ることを、入力を渡す切れ目を変えて確認する。見つけたい不具合は `Err`。
 pub fn fuzz_lzw(data: &[u8]) -> Result<(), String> {
     use crate::codec::lzw;
@@ -785,7 +785,7 @@ pub fn fuzz_lzw(data: &[u8]) -> Result<(), String> {
 
 /// ファズの対象（`fuzz/` の `icc` と `tests/fuzz_smoke.rs` の `icc`。M19 段 6・M20 段 6）：
 /// ICC プロファイルの分類・説明文の読み取り（`imaging::icc`）と、Matrix+TRC 解析・小画像の色空間変換
-/// （`imaging::color`）に任意のバイト列をストリーミング、panic・分類関数同士の食い違い・説明文の長さ上限超え・変換失敗を見つける。
+/// （`imaging::color`）に任意のバイト列を流し、panic・分類関数同士の食い違い・説明文の長さ上限超え・変換失敗を見つける。
 pub fn fuzz_icc(data: &[u8]) -> Result<(), String> {
     use crate::imaging::color::{self, ColorSpace};
     use crate::imaging::icc::{self, IccKind};
@@ -1178,7 +1178,7 @@ fn ogg_comment_entries(bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
             .get(at..at + 27)
             .ok_or("ページの見出しが途中で切れています")?;
         if &head[..4] != b"OggS" {
-            return Err(format!("ページのフラグがありません（{at}）"));
+            return Err(format!("ページのマジックナンバーがありません（{at}）"));
         }
         let n = usize::from(head[26]);
         let lacing = bytes
@@ -1202,7 +1202,7 @@ fn ogg_comment_entries(bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
     }
     let p = packets.get(1).ok_or("コメントヘッダがありません")?;
     if p.get(..7) != Some(b"\x03vorbis".as_slice()) {
-        return Err("コメントヘッダのフラグがありません".into());
+        return Err("コメントヘッダのマジックナンバーがありません".into());
     }
     let mut pos = 7usize;
     let vendor = take_u32(p, &mut pos)?;
@@ -1333,7 +1333,7 @@ pub fn fuzz_encode(format: &str, data: &[u8]) -> Result<(), String> {
         planes.into_iter().map(Arc::new).collect(),
         meta.clone(),
     )
-    .map_err(|e| format!("入力を組めません: {e}"))?;
+    .map_err(|e| format!("入力を組み立てられません: {e}"))?;
     let value = Value::Audio(Arc::new(audio));
     let shape = value.shape();
     let writable = encoder.can_encode(format, &shape);
@@ -1900,7 +1900,7 @@ pub fn fuzz_document(data: &[u8]) -> Result<(), String> {
 }
 
 /// ファズの対象：レシピのファイル（`.kurarecipe`。M14 段 1）を上限を絞ったエンジンで読み、読めたなら書いて読み直すと同じ
-/// レシピ・同じフラグ・同じバイト列になることを照合する。そのうえで決まった先頭の文書（空・編集済みの画像・編集済みの音声）・入力の形
+/// レシピ・同じフラグ・同じバイト列になることを照合する。そのうえで決まったヘッドの文書（空・編集済みの画像・編集済みの音声）・入力の形
 /// （画像・フレームの列・長さの決まった音声・長さの決まらない音声）・素材の設定 2 通り（全部ある・全部ない）で適用し
 /// （`Engine::instantiate`）、適用した文書が保存の形にでき、読み直すと同じ文書で、compile を通せる（通らなくても落ちない）こと。
 /// 見つけたいのは自前のコードの panic と `Internal`（往復の食い違いも `Internal` として返す）。

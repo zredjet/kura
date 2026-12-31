@@ -545,7 +545,7 @@ describe('聞き比べ', () => {
     expect(fresh?.buffer?.length).toBe(CHUNK - shifted(T - first));
   });
 
-  it('コピーできなければ替えない・レートが違えば今の位置を写像して止めてから始め直す', () => {
+  it('写像できなければ替えない・レートが違えば今の位置を写像して止めてから始め直す', () => {
     const t = setup();
     for (let i = 0; i < 8; i++) t.chunks.source.set(i, makeChunk(i, CHUNK * 8));
     t.player.play({ from: 0, source: 'edited', info: t.info });

@@ -459,7 +459,7 @@ describe('案 3A：右パネル OpsPanel のマスク付き操作とマスクタ
     expect(imageStoreMod.removeNodeMask).toHaveBeenCalledWith(4);
   });
 
-  it('C1：下流に有効な幾何操作があるマスク付き操作ではオーバーレイ・ブラシで直す・選択に戻すを無効化して理由を表示し、無効化で復帰する', () => {
+  it('C1：下流に有効な幾何操作があるマスク付き操作ではオーバーレイ・ブラシで修正・選択に戻すを無効化して理由を表示し、無効化で復帰する', () => {
     setupOpenDoc(maskedExposureAndFlipDoc(), 3);
     render(<ImageOps />);
 

@@ -622,7 +622,7 @@ fn eq_with_dynamics(
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
 
-    /// E16：音声のトリムを 2 回するのは、合成した 1 回のトリムと同じ（ループ点・マーカーのコピー方法も含めて）。
+    /// E16：音声のトリムを 2 回するのは、合成した 1 回のトリムと同じ（ループ点・マーカーの写像方法も含めて）。
     #[test]
     fn e16_trim_composes(n in 8u64..3_000, a in 0u64..1_000, b in 0u64..1_000, c in 0u64..1_000, d in 0u64..1_000) {
         let (a1, b1) = (a % n, b % n);
@@ -1333,7 +1333,7 @@ fn without_serial(ogg: &[u8]) -> Vec<u8> {
     let mut b = ogg.to_vec();
     let mut at = 0usize;
     while at < b.len() {
-        assert_eq!(&b[at..at + 4], b"OggS", "ページのフラグ（{at}）");
+        assert_eq!(&b[at..at + 4], b"OggS", "ページのマジックナンバー（{at}）");
         let n = usize::from(b[at + 26]);
         let body: usize = b[at + 27..at + 27 + n]
             .iter()

@@ -126,7 +126,7 @@ pub struct AudioViewInfo {
     pub valid: Vec<(u64, u64)>,
     /// 波形のレベルの状態（`/edit/{s}/{peaks.rev}/peaks/{bin}/{tile}` で取る）。
     pub peaks: peaks::PeaksInfo,
-    /// 出力のフレームを元（文書の入力）のフレームへ写像する区分（コピーできなければ None：聞き比べを出さない）。
+    /// 出力のフレームを元（文書の入力）のフレームへ写像する区分（写像できなければ None：聞き比べを出さない）。
     pub source_map: Option<Vec<timeline::SourcePiece>>,
     /// 出力につながるノード（入力 → 出力の順）の入力のレート・長さとハンドルの位置。
     pub nodes: Vec<handles::AudioNodeView>,
@@ -502,7 +502,7 @@ impl Editor {
         if vr.area.fallbacks > 0 {
             tracing::warn!(
                 fallbacks = vr.area.fallbacks,
-                "音声の範囲の描画が全体の描画に切り替わりました（申告のエラー）"
+                "音声の範囲の描画が全体の描画に切り替わりました（申告の誤り）"
             );
         }
         let id = match self

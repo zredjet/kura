@@ -472,7 +472,7 @@ export function maskViewEdit(
 }
 
 /**
- * レイヤーサムネイル（長辺 96 px 目標の最粗段）を用意する（M22 段 2）。
+ * レイヤーサムネイル（長辺 96 px 目標の最も粗いレベル）を用意する（M22 段 2）。
  * タイルは `src/ipc/media.ts` の `editLayerTileUrl` で取得する。
  */
 export function layerThumbEdit(session: string, node: number): Promise<EditLayerThumbResultDto> {
@@ -490,7 +490,7 @@ export function sampleEdit(
 }
 
 /**
- * 表示用ヒストグラム（M19 段 5・段 7）：今の rev の出力全体（または指定ノードの入力 0 全体）を長辺 ≥ 512 px の最粗段で
+ * 表示用ヒストグラム（M19 段 5・段 7）：今の rev の出力全体（または指定ノードの入力 0 全体）を長辺 ≥ 512 px の最も粗いレベルで
  * 描いて数える。進行中の表示は止めず、新しい要求に取って代わられたら null。
  */
 export function histogramEdit(
@@ -534,7 +534,7 @@ export function findLoopPointsEdit(
 }
 
 /**
- * 音声エディタの 1 クリック無音自動トリム（M27 段 3）：現在の出力へ流れの `audio.silence` v1 をストリーミング、
+ * 音声エディタの 1 クリック無音自動トリム（M27 段 3）：現在の出力へストリームの `audio.silence` v1 を流し、
  * 前後の無音を `Dim::Exact` な `audio.trim` 1 操作として確定する。
  */
 export function autoTrimAudioSilenceEdit(
@@ -587,7 +587,7 @@ export function measureEdit(
 }
 
 /**
- * スペクトルの区間の平均と最大（M17 段 4。`kura-spec/1`）：今の rev の出力の区間（出力のフレーム）のバーごとの平均（パワーの
+ * スペクトルの区間の平均と最大（M17 段 4。`kura-spec/1`）：今の rev の出力の区間（出力のフレーム）の帯域ごとの平均（パワーの
  * 領域）と最大（dB）。求めるチャンクが少なければその場で `ready`、多ければ予約して `measuring`（`work: true` の表示を要求し続け、
  * 表示の結果の `specAverage` が `ready` になったら再要求する）。
  */
@@ -659,7 +659,7 @@ export function exportEditLutCube(
 }
 
 /**
- * 書ける形式の一覧（M13）：確定した先頭の出力の形を、保存のジョブと同じ今のコーデックセットで書けるか（形式の表の順で、
+ * 書ける形式の一覧（M13）：確定したヘッドの出力の形を、保存のジョブと同じ今のコーデックセットで書けるか（形式の表の順で、
  * アイテムの種類の行すべて）と、今の出力の形式に書けないときの代わり（`fallback`）。保存が `FormatUnavailable` で
  * 拒否されたときの形式を選ぶシートに使う。
  */

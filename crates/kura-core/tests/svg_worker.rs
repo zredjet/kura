@@ -546,7 +546,7 @@ fn missing_or_foreign_workers_are_unavailable() {
     };
     svg_worker::install_with(&mut set, &fonts, worker(), generous).unwrap();
     unavailable(&set, "別のビルドです（fonts");
-    // フラグは設定とビルドで決まる（同じ設定なら同じ、フォントの有無で違う）
+    // ビルド識別子は設定とビルドで決まる（同じ設定なら同じ、フォントの有無で違う）
     assert_eq!(
         svg_worker::build_stamp(&PinnedOptions::default()),
         svg_worker::build_stamp(&PinnedOptions::default())

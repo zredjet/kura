@@ -1,5 +1,5 @@
 /**
- * エディタのカーネルをダミーのアダプタで試す（M13 の段 6a。画像の部分を通さずに、カーネルの関数だけで開く・編集操作・結果・閉じるが回ることの
+ * エディタのコアをダミーのアダプタで試す（M13 の段 6a。画像の部分を通さずに、コアの関数だけで開く・編集操作・結果・閉じるが回ることの
  * 裏付け。音声のアダプタもこの関数で差し込む）。
  */
 
@@ -44,7 +44,7 @@ vi.mock('../../ipc/edit', async (importOriginal) => ({
   discardEditDraft: vi.fn(async () => true),
 }));
 
-/** 種類によらないカーネルの試し：画像でないアイテム（音声）でも、アダプタの関数だけで回る。 */
+/** 種類によらないコアの試し：画像でないアイテム（音声）でも、アダプタの関数だけで回る。 */
 const AUDIO = {
   id: 9,
   hash: 'cd'.repeat(32),
@@ -177,7 +177,7 @@ function fakeKind(over: Partial<EditorAdapter<string>> = {}) {
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-/** 開いて、開いたあとの再要求をストリーミング、書き残しを空にする。 */
+/** 開いて、開いたあとの再要求を処理し、書き残しを空にする。 */
 async function openFake(over: Partial<EditorAdapter<string>> = {}): Promise<FakeAdapter> {
   const { factory, made } = fakeKind(over);
   vi.mocked(openEdit).mockResolvedValueOnce(opened('aa01'));
@@ -209,7 +209,7 @@ afterEach(() => {
   closeEditor();
 });
 
-describe('カーネルと種類ごとのアダプタ', () => {
+describe('コアと種類ごとのアダプタ', () => {
   it('開く：アダプタの見積もりで edit_open を呼び、begin → initialViewport → opened → 結果の順。開いたらアダプタの今の表示の要求で再要求する', async () => {
     const { factory, made } = fakeKind();
     vi.mocked(openEdit).mockResolvedValueOnce(opened('aa01'));
@@ -254,7 +254,7 @@ describe('カーネルと種類ごとのアダプタ', () => {
     expect(viewEdit).toHaveBeenCalledWith('aa01', viewport(1));
   });
 
-  it('編集操作の結果：送るときにマークつきで sent、拒否されたら onRejected → applyView → settle（acked・指摘・通知はカーネル）', async () => {
+  it('編集操作の結果：送るときにマークつきで sent、拒否されたら onRejected → applyView → settle（acked・指摘・通知はコア）', async () => {
     const adapter = await openFake();
     vi.mocked(stepEdit).mockResolvedValueOnce(
       result({
@@ -286,7 +286,7 @@ describe('カーネルと種類ごとのアダプタ', () => {
     expect(useEditorStore.getState().acked).toBe(1);
   });
 
-  it('表示できなければ onFailed → settle で、失敗はカーネルが持つ。要求そのものが通らなければ onFailed だけ', async () => {
+  it('表示できなければ onFailed → settle で、失敗はコアが持つ。要求そのものが通らなければ onFailed だけ', async () => {
     const adapter = await openFake();
     vi.mocked(stepEdit).mockResolvedValueOnce(
       result({
@@ -312,7 +312,7 @@ describe('カーネルと種類ごとのアダプタ', () => {
     expect(useEditorStore.getState().failure).toMatchObject({ kind: 'request', code: 'NotFound' });
   });
 
-  it('カーネルの編集操作（右パネル）も先に beforeSteps を呼ぶ。send は呼ばず、selectCreated なら足したノードを選ぶ', async () => {
+  it('コアの編集操作（右パネル）も先に beforeSteps を呼ぶ。send は呼ばず、selectCreated なら足したノードを選ぶ', async () => {
     const adapter = await openFake();
     setNodeEnabled(3, false);
     await flush();

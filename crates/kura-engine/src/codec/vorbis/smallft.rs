@@ -13,7 +13,7 @@
 //! | `drft_forward` | 6770–6800 | SSE でない経路は `drftf1(n, data, trigcache, trigcache + n, splitcache)`（6799）。`n == 1` は何もしない |
 //! | `drft_init` | 6811–6819 | `trigcache` は 3n 個（0 で埋める）、`splitcache` は 32 個 |
 //!
-//! - FFTPACK の添字の計算（`t0`〜`t6` など）をそのままコピーする。式の演算の順を変えない。
+//! - FFTPACK の添字の計算（`t0`〜`t6` など）をそのまま移植する。式の演算の順を変えない。
 //! - 出力の形（`data` に実部・虚部が交互。`data[0]` は直流）は C のまま（mapping0.c:848–884 がそれを読む）。
 //!
 //! # 移さないもの

@@ -187,7 +187,7 @@ fn infer_cases(
 
 /// パレットの変化の決まった場合（段 10 の検証）：Indexed8 の上流でパレットだけが変わる（palette.replace の引数の
 /// 変更・外す・入れる、Indexed8 への convert の引数の変更）と、後ろの canvas（広げる）・反転・最近傍の拡大の出力のパレットも
-/// 変わるので、推論は全体（入力をコピーした画素の矩形に絞らない）。
+/// 変わるので、推論は全体（入力を写像した画素の矩形に絞らない）。
 #[test]
 fn palette_changes_upstream_stay_all() {
     let engine = engine();
@@ -480,7 +480,7 @@ fn lifted_param_change_spans_all_frames() {
             vec![0, 1, 2],
             "{a} → {b}"
         );
-        // 入力をコピーした内側（5..45 × 4..34）は含まない
+        // 入力を写像した内側（5..45 × 4..34）は含まない
         assert!(!area.contains_pixel(1, 20, 15), "{a} → {b}: {area:?}");
     }
 }

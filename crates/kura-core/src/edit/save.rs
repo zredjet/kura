@@ -569,7 +569,7 @@ fn base_conflict(head: &Head, base: &Base) -> Option<String> {
 
 // ---- ジョブ ----
 
-/// S9 の試験の、強制終了をコピーする段（その段の直後に、後始末を通らずに失敗する）。
+/// S9 の試験の、強制終了を再現する段（その段の直後に、後始末を通らずに失敗する）。
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(clippy::enum_variant_names)] // 段の「あと」を名前で言う（設計の S9 の 4 段の名前のまま）
@@ -607,8 +607,8 @@ pub(crate) enum Stage {
 #[cfg(test)]
 pub(crate) type Hook = Arc<dyn Fn(Stage) + Send + Sync>;
 
-/// 保存の手順を 1 件ずつ動かすもの（M14 段 2。ジョブのコンテキストによらない：[`UnitCx`]）。準備（レベル 0〜5：[`Saver::prepare`]・
-/// [`Saver::prepare_rebuild`]）は 1 件ごとに別のスレッドで並べてよい。コミット（段 6〜8：[`Saver::commit`]・
+/// 保存の手順を 1 件ずつ動かすもの（M14 段 2。ジョブのコンテキストによらない：[`UnitCx`]）。準備（段階 0〜5：[`Saver::prepare`]・
+/// [`Saver::prepare_rebuild`]）は 1 件ごとに別のスレッドで並べてよい。コミット（段階 6〜8：[`Saver::commit`]・
 /// [`Saver::revert_reuse`]）は台帳のゲートを持つので、呼び出し側が 1 件ずつ順に呼ぶ。エンジンの部品（実行コンテキスト・コーデックセット）は、
 /// このライブラリのもの。
 pub(crate) struct Saver {
@@ -1692,7 +1692,7 @@ impl Saver {
         None
     }
 
-    /// 上書き・別名で保存のレベル 0〜5：文書（`doc`。投入前に DB に置いたもの）を読み、土台を確認し、元を読み（アンカーを作り）、
+    /// 上書き・別名で保存の段階 0〜5：文書（`doc`。投入前に DB に置いたもの）を読み、土台を確認し、元を読み（アンカーを作り）、
     /// 描いて staging に書く。`names` は別名で保存の (表示名, 語幹)。止める指示（一時停止・中止）は `Flow::Stop`。
     pub(crate) fn prepare(
         &self,
@@ -1731,7 +1731,7 @@ impl Saver {
         )
     }
 
-    /// 上書き・別名で保存のレベル 0〜5 を、DB にまだない文書 `graph` で（一括で末尾に連結した文書。M14 段 4）。文書の部品は
+    /// 上書き・別名で保存の段階 0〜5 を、DB にまだない文書 `graph` で（一括で末尾に連結した文書。M14 段 4）。文書の部品は
     /// トランザクション 2 でバージョンと一緒に置く（止めた・拒否した 1 件の部品が DB に残らない）。
     pub(crate) fn prepare_graph(
         &self,
@@ -1771,7 +1771,7 @@ impl Saver {
         )
     }
 
-    /// レベル 0〜5 の本体。
+    /// 段階 0〜5 の本体。
     fn prepare_doc(&self, ctx: &dyn UnitCx, a: DocArgs, graph: &Graph) -> Result<Flow<Written>> {
         let DocArgs {
             mode,
@@ -2202,7 +2202,7 @@ impl Saver {
         }))
     }
 
-    /// レベル 0〜5 のストリーミングで書く経路（M13 段 3。音声）：遅延の入力から計画の出力を窓ごとに描いてストリーミングで書く（save/stream.rs）。
+    /// 段階 0〜5 のストリーミングで書く経路（M13 段 3。音声）：遅延の入力から計画の出力を窓ごとに描いてストリーミングで書く（save/stream.rs）。
     /// 一時停止で止めるときは作業用の PCM を残すフラグを立てる（再開は初めから。残っているものを使い回す）。
     fn prepare_stream(&self, ctx: &dyn UnitCx, d: Decided<'_>) -> Result<Flow<Written>> {
         let mut work: Option<crate::edit::work_pcm::WorkHandle> = None;

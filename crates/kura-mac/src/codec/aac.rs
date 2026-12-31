@@ -13,7 +13,7 @@ use crate::codec::caps::MacCaps;
 use crate::codec::convert;
 
 /// 書くチャンネルの数の上限。7・8 チャンネルは、kura の並び（WAV のマスク 0x70F・0x63F）と AAC の配置（6.1 の Cs・7.1 の
-/// Lc・Rc）のラベルが合わず、AudioToolbox がチャンネルをコピー替える（読み直しても並びを確認できない）ので書かない。
+/// Lc・Rc）のラベルが合わず、AudioToolbox がチャンネルを入れ替える（読み直しても並びを確認できない）ので書かない。
 pub const AAC_MAX_CHANNELS: u16 = 6;
 
 /// AudioToolbox の AAC の書き出しの backend。

@@ -330,7 +330,7 @@ fn disabled_nodes_do_not_solve() {
     assert!(plan.node_needs(g.nodes[0].id).unwrap().is_empty());
 }
 
-/// 申告のエラー：NEEDS にない申告は計画で拒否する。申告せずに使う・needs と食い違うのは内部エラー。
+/// 申告の誤り：NEEDS にない申告は計画で拒否する。申告せずに使う・needs と食い違うのは内部エラー。
 #[test]
 fn wrong_declarations_are_caught() {
     let engine = engine();

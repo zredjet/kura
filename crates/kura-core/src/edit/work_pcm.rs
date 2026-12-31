@@ -705,7 +705,7 @@ mod tests {
         assert!(store.find(&key(3)).is_none());
     }
 
-    /// M13 段 3：中止（デコーダの `Canceled`・読み終えたあとの `mon` の中止）は `CoreError::Canceled`（ジョブが止め方にコピーする）。
+    /// M13 段 3：中止（デコーダの `Canceled`・読み終えたあとの `mon` の中止）は `CoreError::Canceled`（ジョブが止め方に変換する）。
     /// 書きかけの .part は残らない。
     #[test]
     fn cancel_is_reported_as_canceled() {

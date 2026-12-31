@@ -3,7 +3,7 @@
  *
  * - 見るポート：イコライザのノード（選んだもの・なければ最後のもの）の入力（前）と出力（後）。ノードがなければ文書の出力（後）
  *   だけ。表示の要求の `spec`（[後, 前] の順）を組み（`specRequests`）、WaveController がすべての要求に載せる。
- * - 再生中：鳴っている位置（出力のフレーム）をポートのコピー（`spec[].map`）でポートのフレームに写像し、そのフレームのタイルの列を
+ * - 再生中：鳴っている位置（出力のフレーム）をポートの写像（`spec[].map`）でポートのフレームに写像し、そのフレームのタイルの列を
  *   出す。描く時刻が 1 hop より遅れたら、前に出したフレームから今のフレームまでの最大を出す（過渡を落とさない）。表示は
  *   落ちる速さで下げ、最大の保持を溜める。
  * - 止まっているとき：選択があれば区間の平均（`edit_spec_average`。前・後）。要求とそのときのポートのキーを保持し、表示の
@@ -709,7 +709,7 @@ export class SpectrumController {
             const status =
               err instanceof WaveHttpError ? err.status : (err as { status?: unknown }).status;
             if (status === 404) {
-              // ストアから追い出された：表示を再要求、その結果の ready で取り直す（マーカーは付けない）
+              // ストアから追い出された：表示を再要求し、その結果の ready で取り直す（マーカーは付けない）
               this.waitingView.add(key);
               this.options.onStale?.();
             } else {

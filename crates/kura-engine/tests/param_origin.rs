@@ -49,7 +49,7 @@ fn expected_origin(op: &str, spec: &ParamSpec) -> Option<Origin> {
         ParamKind::Point if FREE_POINTS.contains(&(op, spec.key)) => Some(Origin::Free),
         ParamKind::Point => Some(Origin::Source),
         ParamKind::Length | ParamKind::Margin | ParamKind::CanvasLength => Some(Origin::Ratio),
-        // 値の高さ・曲線の点（0〜1 の値どうしのコピー）・ミキサーの行（%）・正規化 4 隅（M24 段 1）・正規化ワープ格子（M24 段 2）・
+        // 値の高さ・曲線の点（0〜1 の値どうしの写像）・ミキサーの行（%）・正規化 4 隅（M24 段 1）・正規化ワープ格子（M24 段 2）・
         // 文字組版／ベクター塗り・縁取り・可変軸（M25 段 1）は元画像の画素座標でない
         ParamKind::Levels
         | ParamKind::Curve

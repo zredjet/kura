@@ -186,7 +186,7 @@ export function EqBandsField({ node }: { node: number }) {
               data-eq-band-row={i}
               data-eq-node={node}
               onClick={(e) => {
-                // WebKit は押したボタンにフォーカスを移さない：移さないと次の ⌫ が行に届かず、カーネルの「操作を消す」になる
+                // WebKit は押したボタンにフォーカスを移さない：移さないと次の ⌫ が行に届かず、コアの「操作を消す」になる
                 e.currentTarget.focus();
                 setEqBand(i);
               }}

@@ -11,7 +11,7 @@ export type AnimState =
   | { status: 'none' }
   | { status: 'loading' }
   | { status: 'ready'; anim: AnimDto }
-  /** バーの 1 辺・画素の数・予算の全体を超える（先頭のコマで止める）。 */
+  /** ストリップの 1 辺・画素の数・予算の全体を超える（先頭のコマで止める）。 */
   | { status: 'tooLarge' }
   | { status: 'failed' };
 
@@ -25,11 +25,11 @@ export interface AssetData {
 
 /** 解析の進捗の通知が続けて来ても、読み直すのはこの間隔に 1 回。 */
 const ANALYSIS_RELOAD_MS = 500;
-/** 混んでいてバーを作れなかったときに待ってやり直す間隔と回数。 */
+/** 混んでいてストリップを作れなかったときに待ってやり直す間隔と回数。 */
 const BUSY_RETRY_MS = 800;
 const BUSY_RETRIES = 2;
 
-/** バーを作り直すきっかけ（内容・格子・コマの長さ）。 */
+/** ストリップを作り直すきっかけ（内容・格子・コマの長さ）。 */
 function animKey(asset: AssetDto): string | null {
   if (asset.kind !== 'image' || !asset.effective.animated) {
     return null;
@@ -38,7 +38,7 @@ function animKey(asset: AssetDto): string | null {
 }
 
 /**
- * 1 件の素材の欄を読む（item_asset_get。インスペクタ・クイックルック。null なら読まない）。アニメならバー
+ * 1 件の素材の欄を読む（item_asset_get。インスペクタ・クイックルック。null なら読まない）。アニメならストリップ
  * （item_anim_get）も読む。
  * - 選ぶものが変わった・ライブラリのデータが変わったら読み直す（読み直す間は前の内容を出したまま）。
  * - 解析を待っているものは先に解析してもらい（request_analysis）、解析のジョブが進むたびに読み直す。

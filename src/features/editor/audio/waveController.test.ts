@@ -241,7 +241,7 @@ describe('PCM で描く拡大の上限', () => {
 });
 
 describe('レートが変わった直後のレベル', () => {
-  it('公開されているレベルのレートが今の出力と違う間は、レベルを時刻でコピーして描く（タイルも時刻で選ぶ）', async () => {
+  it('公開されているレベルのレートが今の出力と違う間は、レベルを時刻で写像して描く（タイルも時刻で選ぶ）', async () => {
     const clock = fakeClock();
     const io = fakeFetch();
     const c = new WaveController({ fetch: io.fetch, scheduler: clock.scheduler, now: clock.now });
@@ -351,7 +351,7 @@ describe('バックグラウンドの要求の連鎖', () => {
     const { c, clock, idle } = started();
     for (let n = 2; n <= 5; n++) {
       c.applyView(busy(), true);
-      // 応答を受けている間には送らない（カーネルがためた編集操作を先に送れるように、次のタスクで）
+      // 応答を受けている間には送らない（コアがためた編集操作を先に送れるように、次のタスクで）
       expect(idle).toHaveLength(n - 1);
       clock.advance(0);
       expect(idle).toHaveLength(n);
@@ -378,7 +378,7 @@ describe('バックグラウンドの要求の連鎖', () => {
   it('編集操作が送られたら連鎖をやめ、操作が止まって 150 ms から始め直す', () => {
     const { c, clock, idle } = started();
     c.applyView(busy(), true);
-    // 応答の直後にカーネルがためていた編集操作を送った
+    // 応答の直後にコアがためていた編集操作を送った
     c.noteSent(false);
     clock.advance(0);
     expect(idle).toHaveLength(1);
@@ -682,7 +682,7 @@ describe('ズームと再生位置', () => {
   });
 });
 
-describe('スペクトルの面の要求と細い波形のバー（M17 段 5）', () => {
+describe('スペクトルの面の要求と細い波形のストリップ（M17 段 5）', () => {
   const spec = [
     {
       node: 3,
@@ -737,7 +737,7 @@ describe('スペクトルの面の要求と細い波形のバー（M17 段 5）'
     expect(idle[idle.length - 1]?.[0].work).toBe(true);
   });
 
-  it('帯域：曲の全体を 1 レベルにまとめ（列ごとの最小・最大）、ズーム・パンしない。見えている区間は全体で PCM の区間は要求しない。戻すと前の区間', async () => {
+  it('帯域：曲の全体を 1 レーンにまとめ（列ごとの最小・最大）、ズーム・パンしない。見えている区間は全体で PCM の区間は要求しない。戻すと前の区間', async () => {
     const { c, io } = setup();
     c.applyView(audioView({ peaks: { rev: 3 } }));
     c.zoomStep(1);
@@ -771,7 +771,7 @@ describe('スペクトログラムの面（M17 段 8）', () => {
   };
   const labels = { names: ['L', 'R'], bands: 491, nyquist: 24_000 };
 
-  it('レベルの内容を描かず、レベルの数は名前の数。見えている区間のレベルと PCM は取らず、全体図のレベルだけ', async () => {
+  it('レーンの内容を描かず、レーンの数は名前の数。見えている区間のレベルと PCM は取らず、全体図のレベルだけ', async () => {
     const { c, io } = setup();
     c.setSpectrogram({ ...labels, names: ['和'] });
     c.applyView(audioView({ peaks: { rev: 3 } }));

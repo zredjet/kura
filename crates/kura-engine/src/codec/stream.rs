@@ -1,4 +1,4 @@
-//! 流れのデコード（M13 段 2。docs/editing.md §9.1・§9.11）：音声のデコーダがサンプルを渡す API [`DecodeOut`] と、流れを受ける
+//! ストリーミングデコード（M13 段 2。docs/editing.md §9.1・§9.11）：音声のデコーダがサンプルを渡す API [`DecodeOut`] と、ストリームを受ける
 //! [`DecodeSink`]。
 //!
 //! - デコーダはサンプルを `DecodeOut` に渡す（API は `AudioBuilder` と同じ形：`begin`・`window`・`push_frames`・`push_interleaved`・
@@ -6,7 +6,7 @@
 //!   - 組み立て側の形（[`collect`]）：`AudioBuilder` にそのまま渡して値にする（今と同じコピーの数）。音声のデコーダの `decode` は
 //!     この形で `decode_stream` を通すので、実装が 1 つになり値は同じ。
 //!   - 流す形（`CodecSet::decode_stream*`）：渡されたサンプルを、チャンクに揃えた窓（`STREAM_CHUNKS` チャンク。最後だけ短い）に
-//!     まとめて呼び出し側の `DecodeSink` へストリーミング、値のダイジェスト（`PcmTreeDigest`）も同時に取る。持つ量は窓 1 つとダイジェストの
+//!     まとめて呼び出し側の `DecodeSink` へ流し、値のダイジェスト（`PcmTreeDigest`）も同時に取る。持つ量は窓 1 つとダイジェストの
 //!     作業列だけ。
 //! - `DecodeSink` の規約：試すデコーダごとに `begin`（前の試みで受けたものは捨てる）→ 先頭から順・重ならない窓の `feed` →
 //!   `end`。このあと `decode_stream` が `Err` を返したら、受けたものはすべて無効（FLAC の MD5 は最後に照合する）。
@@ -34,7 +34,7 @@ pub struct DecodeInfo {
     pub expect: u64,
 }
 
-/// 流れのデコードを受けるもの（解析のファンアウト・作業用の WAV のライター・ダイジェストだけを取るもの）。
+/// ストリーミングデコードを受けるもの（解析のファンアウト・作業用の WAV のライター・ダイジェストだけを取るもの）。
 pub trait DecodeSink: Send {
     /// 試すデコーダごとに呼ぶ（前の試みで受けたものは捨てる）。
     fn begin(&mut self, info: &DecodeInfo) -> Result<(), EngineError>;
@@ -238,7 +238,7 @@ impl<'a> DecodeOut<'a> {
             Ok(())
         } else {
             Err(EngineError::Internal(
-                "デコードの流れが始まっていません".into(),
+                "デコードのストリームが始まっていません".into(),
             ))
         }
     }
@@ -428,7 +428,7 @@ impl Streaming<'_> {
         {
             match d.push_window(self.start, &views, mon) {
                 Ok(()) => {}
-                // 見込みの長さを超えた：このダイジェストは使えない（呼び出し側の流れは続ける）
+                // 見込みの長さを超えた：このダイジェストは使えない（呼び出し側のストリームは続ける）
                 Err(EngineError::Internal(_)) => self.mispredicted = true,
                 Err(e) => return Err(e),
             }

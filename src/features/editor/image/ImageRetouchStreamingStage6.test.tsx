@@ -363,7 +363,7 @@ afterEach(async () => {
 // ===== 1. ストリーミング修正 5 種：単一 in-flight 合流・E21 チャンク境界・1 操作確定 =====
 
 describe('M23 段 6：修正ストリーミング 5 種の単一 in-flight 合流・E21 境界・確定', () => {
-  it('指先（Smudge）：飛行中の複数 pointermove を 1 チャンクへ合ストリーミング、0 ダブ微小区間を挟んでも prevDab/carryRem を維持して commitPreview(step) で確定する', async () => {
+  it('指先（Smudge）：飛行中の複数 pointermove を 1 チャンクへ合流し、0 ダブ微小区間を挟んでも prevDab/carryRem を維持して commitPreview(step) で確定する', async () => {
     await openTestEditor();
     selectTool('smudge');
     useToolStore.setState({

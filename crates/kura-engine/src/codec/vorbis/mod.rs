@@ -49,7 +49,7 @@
 //! 2. `-ffp-contract=off`（FMA に縮約しない）。SSE でない経路（`__SSE__` を定義しない：aarch64 で組む）。
 //!    `-fwrapv`（符号付き整数のあふれを 2 の補数の折り返しと定める）：サンプルの絶対値がおよそ 1e9 を超えると residue の量子化が
 //!    INT_MIN・INT_MAX に張り付き、res0.c の `_01class`（`abs(INT_MIN)`・`ent` の和）・`local_book_besterror`、psy.c の M6
-//!    （`out*out`）・coupling で `int` があふれる。移植はそこを wrapping でコピーしている（codebook.rs・res0.rs・psy.rs の冒頭）ので、
+//!    （`out*out`）・coupling で `int` があふれる。移植はそこを wrapping で移植している（codebook.rs・res0.rs・psy.rs の冒頭）ので、
 //!    C でもそう定める（`-fwrapv` のない `-O2` は `-O0` と違うパケットを出す。`stream_tests` の極端な振幅の照合）。浮動小数 →
 //!    整数の範囲の外の変換は C では未定義のままで、aarch64 の飽和（NaN は 0。Rust の `as` と同じ）に頼る（規則 2）。
 //! 3. 超越関数を Rust の `libm =0.2.16` と同じ実装に差し替える（`oracle/lib/kura_libm.h`：`sin`・`cos`・`log`・`exp`・`atan`・
@@ -122,11 +122,11 @@
 //!
 //! # 移植の規則（ビット一致のため。すべてのファイルで守る）
 //!
-//! 1. **型をそのままコピーする**：C の `float` は `f32`、`double` は `f64`、`int` は `i32`、`long` は `i64`（照合は LP64）、
+//! 1. **型をそのまま移植する**：C の `float` は `f32`、`double` は `f64`、`int` は `i32`、`long` は `i64`（照合は LP64）、
 //!    `ogg_int64_t` は `i64`、`ogg_uint32_t` は `u32`、codebook の長さの `char` は `u8`。構造体のフィールドの名前は C の名前の
 //!    snake_case、関数の名前は C の名前の snake_case で先頭の `_` を外す（`_vp_noisemask` → `vp_noisemask`、数字で始まる
 //!    `_01forward` → `forward_01`、`_2class` → `class_2`）。
-//! 2. **C の暗黙の型変換をそのままコピーする**（いちばん間違えやすい）：
+//! 2. **C の暗黙の型変換をそのまま移植する**（いちばん間違えやすい）：
 //!    - `float` と `double` の演算は `double` で行う（`f * .5` は double、`f * .5f` は float）。リテラルの `f` の有無を見る。
 //!    - `float` への代入・`float` の引数は 1 回だけ丸める（`float x = d1 * d2;` は double で掛けてから f32 に）。
 //!      複合代入 `f *= 0.5` は `f = (float)((double)f * 0.5)`。
@@ -147,13 +147,13 @@
 //! 6. **超越関数は `crate::math` だけ**（`sin`・`cos`・`ln`（C の `log`）・`exp`・`atan`・`pow`・`ldexp`）。C は double の関数を
 //!    呼ぶので、float の引数は `f64` にして渡し、結果の型は C の式のとおり。`M_PI` は `std::f64::consts::PI`。超越関数を使うのは
 //!    初期化（表・窓・Bark・オクターブ）だけで、ブロックごとの処理は四則・`sqrt`・`fabs`・丸め・ビット操作だけ。
-//! 7. **C の `max`・`min` マクロ**（os.h:80–86：`max(x,y) ((x)<(y)?(y):(x))`）は比較の形のままコピーする。`math::max32` は ±0 と NaN の
+//! 7. **C の `max`・`min` マクロ**（os.h:80–86：`max(x,y) ((x)<(y)?(y):(x))`）は比較の形のまま移植する。`math::max32` は ±0 と NaN の
 //!    扱いが違うので使わない（`f32::max` は clippy で禁止）。
 //! 8. **並べ替え**：エンコーダの経路の `qsort` は floor1.c:209（`floor1_look` のポストの位置）だけ。C の `qsort` は安定でなく、
 //!    同点の並びは libc で変わりうるが、ポストの位置は重ならない（vorbis-tables のテスト `floor_posts_are_distinct` で全テンプレート
 //!    を確認した）ので、どの正しい並べ替えでも同じ結果 → Rust の安定な `sort_by_key` でよい。floor1.c:170（unpack）と
 //!    sharedbook.c:370（decode の init）はデコーダだけ。noise normalization（psy.c:4836）は `qsort` でなく aoTuV の部分的な選択ソート
-//!    `ssort`（psy.c:4709–4726。`<` なので同点は先のものが優先され、入れ替えで残りの並びが動く）なので、`sort` に置き換えず**そのままコピーする**。
+//!    `ssort`（psy.c:4709–4726。`<` なので同点は先のものが優先され、入れ替えで残りの並びが動く）なので、`sort` に置き換えず**そのまま移植する**。
 //! 9. **SSE のブランチは移さない**：各ファイルの `#ifdef __SSE__ … #else … #endif` は `#else` の側（照合用も SSE なし）。
 //! 10. **範囲の外の読み取り**：psy.c:500–501・504–505 は `noiseoff[j][17]`・`ntfix_offset[17]` を読む（大きさ 17。`del = 0` で
 //!     0 倍されるので結果に効かない）。移植では読まない形にする（`inthalfoc + 1 < P_BANDS` のときだけ足す。照合用の patch と同じ）。
@@ -196,7 +196,7 @@
 //! ライセンス：aoTuV b6.03・libvorbis・libogg の C を移したもの（Copyright (c) 2003-2021 Aoyumi、Copyright (c) 2002-2020
 //! Xiph.org Foundation）。BSD-3-Clause で、条件と免責は同じディレクトリの `LICENSE`（ADR-149）。
 
-// C の関数と 1 対 1 にコピーするので引数が多い。
+// C の関数と 1 対 1 に移植するので引数が多い。
 #![allow(clippy::too_many_arguments)]
 
 pub(crate) mod bitpack;

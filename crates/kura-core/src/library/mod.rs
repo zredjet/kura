@@ -411,7 +411,7 @@ impl Library {
     }
 }
 
-/// ゴミ箱を空にする処理の、強制終了をコピーする段（テスト）。
+/// ゴミ箱を空にする処理の、強制終了を再現する段（テスト）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TrashFault {
     None,

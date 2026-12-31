@@ -220,7 +220,7 @@ pub(crate) fn scan(src: &mut dyn ReadSeek, limits: &Limits) -> Result<Scan, Engi
     };
     let mut sig = [0u8; 6];
     if !s.fill(&mut sig)? {
-        return Err(err("GIFのヘッダが足りません"));
+        return Err(err("GIF のヘッダが足りません"));
     }
     if &sig != b"GIF87a" && &sig != b"GIF89a" {
         return Err(err("GIF の署名がありません"));
@@ -417,7 +417,7 @@ pub(crate) fn scan(src: &mut dyn ReadSeek, limits: &Limits) -> Result<Scan, Engi
 /// 展開した行を受け取る関数（画像の行と、左からの番号）。
 type RowFn<'a> = dyn FnMut(usize, &[u8]) -> Result<(), EngineError> + 'a;
 
-/// フレーム `f` の番号を 1 行ずつ展開し、`row(y, 番号)` に渡す（y は画像の行。インターレースは流れの順に並べ替えた行。
+/// フレーム `f` の番号を 1 行ずつ展開し、`row(y, 番号)` に渡す（y は画像の行。インターレースはストリームの順に並べ替えた行。
 /// 番号は左から。フレームのストアは持たない）。ファイルが途中で切れたフレームは届いた画素まで（最後の行は短い）。データの
 /// サブブロックが終わりまであるのに画素が足りなければエラー（前と同じ）。表にない符号もエラー。
 pub(crate) fn decode_frame(
@@ -429,7 +429,7 @@ pub(crate) fn decode_frame(
     if w == 0 || h == 0 {
         return Ok(());
     }
-    // 流れの k 番目の行 → 画像の行
+    // ストリームの k 番目の行 → 画像の行
     let order: Vec<u32> = if f.interlaced {
         [(0u32, 8u32), (4, 8), (2, 4), (1, 2)]
             .iter()

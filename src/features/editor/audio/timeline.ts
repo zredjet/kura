@@ -1,9 +1,9 @@
 /**
  * 出力と元のフレームの写像（M13 の段 6。設計 §2.5 の聞き比べ）。表示の結果の `sourceMap`（出力の区分ごとに、元の
- * 先頭のフレームとレートの比。Rust の `audio/timeline.rs` の `source_map`）でコピーする。
+ * 先頭のフレームとレートの比。Rust の `audio/timeline.rs` の `source_map`）で写像する。
  *
  * - `toSource`：出力の `[outStart, outEnd)` の位置 `p` → 元の `inStart + round((p − outStart) × inRate / outRate)`。
- * - `fromSource`：元の位置 → 出力の位置（区分を先頭から見て、最初に元の区間に入る区分でコピーする。ループで同じ元を 2 度
+ * - `fromSource`：元の位置 → 出力の位置（区分を先頭から見て、最初に元の区間に入る区分で写像する。ループで同じ元を 2 度
  *   使う出力はないので、ふつうは 1 つ）。
  * - 区分の外・コピーがない（null）は null（聞き比べで再生位置を出さない）。
  */

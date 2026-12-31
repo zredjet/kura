@@ -152,7 +152,7 @@ impl std::fmt::Display for Fingerprint {
 }
 
 /// 有効なノードの指紋：blake3("kura-fp-node-v1" ‖ ノードのキー ‖ 規則 ‖ 派生したシード ‖ 段 ‖ 入力の数 ‖ 入力の指紋（順）)。
-/// 派生したシードは操作に渡すシード（`determinism::seed(ノードの種, 元, 操作 ID)`）。ノード ID は入れない（末尾に連結しでずれる）。
+/// 派生したシードは操作に渡すシード（`determinism::seed(ノードの種, 元, 操作 ID)`）。ノード ID は入れない（末尾への連結でずれる）。
 pub fn node_fingerprint(
     key: &Digest,
     rules: u32,
@@ -332,7 +332,7 @@ pub struct LastRun {
     pub output: Fingerprint,
     /// 操作の警告（ノードを付ける前）。
     pub apply_warnings: Vec<Issue>,
-    /// メタデータをコピーしたときの警告（ノードを付ける前）。
+    /// メタデータを写像したときの警告（ノードを付ける前）。
     pub map_warnings: Vec<Issue>,
 }
 

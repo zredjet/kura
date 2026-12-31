@@ -91,7 +91,7 @@ pub fn formats(env: &EditorEnv<'_>, session: &str) -> Result<EditFormats, Editor
     Ok(formats_for(&codecs, &choice, source, &shape))
 }
 
-/// 確定したヘッドの最初の出力の形。今の計画かバージョンごとの計画がヘッドのものならそれから読み、なければ（プレビューの途中で保持していない先頭など）
+/// 確定したヘッドの最初の出力の形。今の計画かバージョンごとの計画がヘッドのものならそれから読み、なければ（プレビューの途中で保持していないヘッドなど）
 /// 今の計画からの差分で作る（全体を compile しない）。
 pub(super) fn head_shape(editor: &Editor, st: &State) -> Result<Shape, EditorError> {
     let rev = st.session.head_rev();

@@ -85,7 +85,7 @@ fn gain_db(
     let Some(mut db) = m.gain_to(p.target) else {
         cx.warn(Issue::warning(
             IssueCode::LoudnessUnmeasurable,
-            "無音か、短い（4 区間 ≒ 400 ms に満たない）か、レートが低い（3,363 Hz 以下）か、NaN や ∞ を含むので、ラウドネスを計れず正規化しませんでした",
+            "無音か、短い（4 区間 ≒ 400 ms に満たない）か、レートが低い（3,363 Hz 以下）か、NaN や ∞ を含むので、ラウドネスを計測できず正規化しませんでした",
         ));
         return Ok(None);
     };

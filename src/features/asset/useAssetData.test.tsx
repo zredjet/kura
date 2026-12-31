@@ -36,7 +36,7 @@ describe('useAssetData（素材の欄とアニメのストリップを読む）'
 
   afterEach(() => vi.useRealTimers());
 
-  it('素材の欄を読み、保持しておく（L のキーがすぐ使う）。アニメでなければバーは読まない', async () => {
+  it('素材の欄を読み、保持しておく（L のキーがすぐ使う）。アニメでなければストリップは読まない', async () => {
     vi.mocked(getAsset).mockResolvedValue(audioAsset());
     const { result } = renderHook(() => useAssetData(2));
     await waitFor(() => expect(result.current.asset?.itemId).toBe(2));
@@ -46,7 +46,7 @@ describe('useAssetData（素材の欄とアニメのストリップを読む）'
     expect(requestAnalysis).not.toHaveBeenCalled();
   });
 
-  it('アニメならバーを読む。データが変わっても格子が同じなら作り直さない', async () => {
+  it('アニメならストリップを読む。データが変わっても格子が同じなら作り直さない', async () => {
     vi.mocked(getAsset).mockResolvedValue(imageAsset());
     vi.mocked(getAnim).mockResolvedValue(ANIM);
     const { result } = renderHook(() => useAssetData(1));
@@ -67,7 +67,7 @@ describe('useAssetData（素材の欄とアニメのストリップを読む）'
     await waitFor(() => expect(getAnim).toHaveBeenCalledTimes(2));
   });
 
-  it('大きすぎるバーは tooLarge、混んでいれば待って 2 回までやり直す', async () => {
+  it('大きすぎるストリップは tooLarge、混んでいれば待って 2 回までやり直す', async () => {
     vi.mocked(getAsset).mockResolvedValue(imageAsset());
     vi.mocked(getAnim).mockRejectedValue(new IpcError({ code: 'TooLarge', message: '大きい' }));
     const big = renderHook(() => useAssetData(1));

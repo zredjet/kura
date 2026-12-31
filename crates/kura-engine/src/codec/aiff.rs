@@ -785,7 +785,7 @@ impl Encoder for AiffCodec {
         src.produce(None, &mut data, mon)?;
         if data.frames() != frames {
             return Err(EngineError::Internal(format!(
-                "流した長さが形と違います（{} / {frames}）",
+                "ストリームの長さが形と違います（{} / {frames}）",
                 data.frames()
             )));
         }

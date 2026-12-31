@@ -4,11 +4,11 @@
 //!   （チャンクの途中から・境の 2 フレーム・離れた 2 つ・最後の半端なチャンク）で流した値が、ノードの入力（gain まで描いた値）に
 //!   素朴な参照を適用した系列とビット一致する（窓は `stream_windows` のもの・窓の中で解き直さない・ノードの出力をキャッシュに
 //!   入れない）。リンク・先読み・C を割り切らない格子と、M/S・サイドチェーン・実物の格子の 2 つの引数で。登録した操作
-//!   `audio.compress`（M18 段 2。オプト・実効値・リンク・先読み・サイドチェーン）でも同じ（参照は引数をコピーした `test.dyn`）。
+//!   `audio.compress`（M18 段 2。オプト・実効値・リンク・先読み・サイドチェーン）でも同じ（参照は引数を変換した `test.dyn`）。
 //!   `audio.limit`（M18 段 3。リンク 50%・先読み 2 ms。参照は `testing::limiter::reference` の系列）でも同じ。
 //! - series_keeps_the_upstream_tables：上流に状態を運ぶノード（`test.iir1`）があるチェーンで、流す前に解いた表（上流の iir1 の表と
 //!   `test.dyn` の表）を窓の中で解き直さない（表を解いた数が流す前後で同じ）。キャッシュの上限が小さく、全体の窓の値で
-//!   窓を描く途中に表が追い出されるときも同じ（要る結果はこのストリームの表に入れて持つ。追い出された表は、次の流れの前に
+//!   窓を描く途中に表が追い出されるときも同じ（要る結果はこのストリームの表に入れて持つ。追い出された表は、次のストリームの前に
 //!   呼び出し側が解き直す）。値は参照とビット一致。
 //! - series_waits_for_the_table：表がキャッシュにないと流さずに `Unsupported`（`missing_port_solves` の出力の処理に表が 1 つ）、
 //!   `PresolveJob` で解いたあとは流せる。
@@ -20,8 +20,8 @@
 //! - eq_series_like_the_reference（M18 段 5）：動くバンドのある `audio.eq` v2 の系列（動くバンド × 組の幅。値は適用している
 //!   段の利得の差）が、素朴な参照 `testing::eq::reference_series` とビット一致する。L/R の幅 1（全体・L だけ・動かない
 //!   バンドを混ぜる）と、M/S の幅 2 で。系列の数は操作の申告（`Op::series_layout`）と同じで、出力のチャンネルの数を超える。
-//! - series_extras_like_the_parts（M18 段 5）：入力・出力の平面を添えた流れ（`stream_node_series_with`）は、系列が添えない
-//!   流れと、入力の平面がノードの入力（gain まで描いた値）と、出力の平面がノードの出力（全体で描いた値）とビット一致する
+//! - series_extras_like_the_parts（M18 段 5）：入力・出力の平面を添えたストリーム（`stream_node_series_with`）は、系列が添えない
+//!   ストリームと、入力の平面がノードの入力（gain まで描いた値）と、出力の平面がノードの出力（全体で描いた値）とビット一致する
 //!   （出力は系列と 1 回のストリーミングで描く `AudioKernel::render_lane_with_series`）。`test.dyn`・`audio.compress`・`audio.limit`・
 //!   `audio.eq` v2 で、区間の組ごとに。見積もり（`series_extras`）は添えない見積もりより大きい。
 
@@ -92,7 +92,7 @@ fn mid_side() -> DynParams {
     }
 }
 
-/// オプト・実効値・リンク 50%・先読み 2 ms・サイドチェーンの `audio.compress`（M18 段 2）と、参照にコピーした引数。
+/// オプト・実効値・リンク 50%・先読み 2 ms・サイドチェーンの `audio.compress`（M18 段 2）と、参照に変換した引数。
 fn compress() -> (serde_json::Value, DynParams) {
     use kura_engine::ops::audio::compress::{CompressParams, Style};
     let p = CompressParams {
@@ -313,7 +313,7 @@ fn head_value(
     a
 }
 
-/// 流れを集める。
+/// ストリームを集める。
 #[derive(Default)]
 struct Collect {
     info: Option<StreamInfo>,
@@ -567,7 +567,7 @@ fn series_keeps_the_upstream_tables() {
     let plan = compile(&engine, &g, &input);
     // 512 MiB は窓の値も入る。3 MiB は全体の窓（1 つのウインドウが全体を覆い、上流のノードの値が全体の値としてキャッシュに入る。
     // 1 つ約 1.6 MiB）の値で、窓を描く途中に表が追い出される（ノード自身の表はこのストリームの表に入れてあるのでカーネルを作れる。
-    // 次の流れの前に呼び出し側が解き直す）。64 KiB は窓の値が入らない。区間だけの窓の値（部分の値）はキャッシュに入らない
+    // 次のストリームの前に呼び出し側が解き直す）。64 KiB は窓の値が入らない。区間だけの窓の値（部分の値）はキャッシュに入らない
     for limit in [512u64 << 20, 3 << 20, 64 << 10] {
         let mut cache = NodeCache::new(limit);
         solve(&engine, &plan, &input, &mut cache, node);

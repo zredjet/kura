@@ -236,7 +236,7 @@ export function sameRectF(a: Rect, b: Rect): boolean {
 }
 
 /**
- * 単位正方形 `[0, 1]²` の 4 隅を `dst = [TL, TR, BR, BL]` へコピーする 3×3 ホモグラフィ行列（9 要素、行優先）を閉形式で求める。
+ * 単位正方形 `[0, 1]²` の 4 隅を `dst = [TL, TR, BR, BL]` へ写像する 3×3 ホモグラフィ行列（9 要素、行優先）を閉形式で求める。
  * 退化していれば `null`。
  */
 export function solveUnitSquareHomography(dst: Quad): readonly number[] | null {

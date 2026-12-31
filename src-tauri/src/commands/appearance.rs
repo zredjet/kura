@@ -39,7 +39,7 @@ pub fn appearance_get(state: State<'_, AppState>) -> Result<Appearance, AppError
     Ok(appearance)
 }
 
-/// アプリのテーマ設定を保存し、ネイティブの main ウィンドウのテーマと背景色を即時反映する。
+/// アプリのテーマ設定を保存し、ネイティブの main ウインドウのテーマと背景色を即時反映する。
 #[tauri::command]
 #[specta::specta]
 pub async fn appearance_set_theme(

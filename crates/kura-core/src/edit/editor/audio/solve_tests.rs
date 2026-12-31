@@ -95,7 +95,7 @@ fn work_until_solved(env: &Env, s: &str, spans: &[(u64, u64)], n: u64) -> (usize
     panic!("解き終わらない");
 }
 
-/// 応答の先頭の rev と表示。
+/// 応答のヘッドの rev と表示。
 struct AudioOut {
     head: u64,
     info: crate::edit::editor::AudioViewInfo,
@@ -155,7 +155,7 @@ fn heavy_steps_draw_the_held_plan_until_solved() {
     // 区切りで進めて解き終える（151 チャンクを 40 ずつ）
     let (calls, done) = work_until_solved(&env, &s, &view, 40);
     assert!((4..=6).contains(&calls), "区切り {calls}");
-    assert_eq!(done.info.rev, done.head, "解き終えたら先頭の rev");
+    assert_eq!(done.info.rev, done.head, "解き終えたらヘッドの rev");
     assert!(
         !matches!(&done.info.changed, ChangedSpans::Spans(v) if v.is_empty()),
         "前の表示から変わった区間"
@@ -302,8 +302,8 @@ fn the_boundary_decides_by_the_estimate() {
     same_as(&env, &s, rev, 0, frames, &rendered(&bytes, "wav", &g));
 }
 
-/// A23：表示が古い間、ハンドルをコピーする時間の写像の列が表示した計画と違う編集操作（EQ の上流の trim のツールで対象を外した直後）は
-/// 拒否、解き終えれば通る。コピーが同じ編集操作（EQ の後ろのフェード）は通る。
+/// A23：表示が古い間、ハンドルを写像する時間の写像の列が表示した計画と違う編集操作（EQ の上流の trim のツールで対象を外した直後）は
+/// 拒否し、解き終えれば通る。コピーが同じ編集操作（EQ の後ろのフェード）は通る。
 #[test]
 fn handles_wait_while_the_time_map_differs() {
     let env = Env::new();

@@ -765,7 +765,7 @@ impl M22DocBuilder {
         PortRef::Node { id }
     }
 
-    /// メインチェーン上に下層の多レイヤー（疎画素・固定素材・調整、指定モード配列）を `count` 層積む。
+    /// メインチェーン上に下層の多レイヤー（疎画素・固定素材・調整、指定モード配列）を `count` 層重ねる。
     fn push_lower_layers(&mut self, count: usize, modes: &[&str], seed_offset: u64) {
         let wi = i64::from(self.w);
         let hi = i64::from(self.h);
@@ -1519,7 +1519,7 @@ fn preview(ctx: &mut Ctx, assets: &LayerAssets, timed: bool, check: bool) -> Res
                 .preview_inputs(pc.adobe_primary)
                 .map_err(at(pc.case))?;
             let level = PHOTO_LEVEL;
-            let item = format!("{}（段 {level}）", pc.item);
+            let item = format!("{}（レベル {level}）", pc.item);
             let load = load1();
             let mut editor =
                 Editor::open_multi(&rt, &pc.graph, inputs, pc.node, level).map_err(at(pc.case))?;
@@ -1984,7 +1984,7 @@ mod tests {
             };
             let mut editor =
                 Editor::open_multi(&rt, &pc.graph, inputs, pc.node, PHOTO_LEVEL).unwrap();
-            // M1：初期出力と全スイープ編集操作の出力画像ダイジェストが互いにすべて異なる（1 手たりとも空振りしない）ことを強制する
+            // M1：初期出力と全スイープ編集操作の出力画像ダイジェストが互いにすべて異なる（1 操作たりとも空振りしない）ことを強制する
             let init_out = editor.render(PHOTO_LEVEL).unwrap();
             let mut digests = std::collections::BTreeSet::new();
             digests.insert(view_digest(init_out.rendered.view.value()));
@@ -1996,7 +1996,7 @@ mod tests {
                 assert_eq!(out.level, PHOTO_LEVEL, "{}: レベル 0 に落ちました", pc.case);
                 assert!(
                     out.rendered.stats.misses >= 1,
-                    "{}: i={i} で段 {PHOTO_LEVEL} がキャッシュヒット（misses=0）しました",
+                    "{}: i={i} でレベル {PHOTO_LEVEL} がキャッシュヒット（misses=0）しました",
                     pc.case
                 );
                 assert!(

@@ -12,12 +12,12 @@
  * | Home・End | カーソルを先頭・末尾へ |
  * | S・T・F・R | 選択・切り詰め・フェード・ループ |
  * | ↵ | 切り詰めを確定 |
- * | esc | フェード・ループのドラッグ中ならやめる → 切り詰めをやめる → 選択を外す →（カーネルが）閉じる |
+ * | esc | フェード・ループのドラッグ中ならやめる → 切り詰めをやめる → 選択を外す →（コアが）閉じる |
  * | ⌘A | すべてを選択（編集メニューの項目も `selectAll` を通る） |
  * | ⌘0・⌘+・⌘− | 全体を表示・拡大・縮小（表示メニューの項目もこのキー。スペクトルの面のときは何もしない） |
  * | ⌘1・⌘2 | 表示を波形・スペクトルに（M17 段 5。表示メニューの項目もこのキー） |
  *
- * ↑↓・⌫・⌘Z・⌘S・⌘I はカーネルのまま。メニューが押したことにした文字のキー・Space（ライブラリ向けの T・F・L・Space の
+ * ↑↓・⌫・⌘Z・⌘S・⌘I はコアのまま。メニューが押したことにした文字のキー・Space（ライブラリ向けの T・F・L・Space の
  * 項目）は受けない。
  */
 
@@ -96,7 +96,7 @@ function down(e: KeyboardEvent, key: string): boolean | null {
     confirmTrim();
     return true;
   }
-  // スペクトルの面・バンドの表の行のキー（⌥ で細かく、をカーネルへ回す前に取る。M17 段 5）
+  // スペクトルの面・バンドの表の行のキー（⌥ で細かく、をコアへ回す前に取る。M17 段 5）
   const spectrum = spectrumKey(e, key);
   if (spectrum !== null) return spectrum;
   if (e.altKey) return null;
@@ -147,7 +147,7 @@ function down(e: KeyboardEvent, key: string): boolean | null {
 
 /**
  * esc：伝達の曲線・スペクトルの面の点・フェード・ループのドラッグ中ならやめる（仮の値を捨てる）→ 切り詰めをやめる →
- * 選択を外す（どれもなければカーネルが閉じる）。
+ * 選択を外す（どれもなければコアが閉じる）。
  */
 function escape(): boolean {
   if (useEditorStore.getState().mlBusy || useAudioStore.getState().autoTrimBusy) return true;

@@ -1168,7 +1168,7 @@ fn e81_6_reach_transform_region_delta_and_preview_bounds_alignment() {
             let lvl_ly = cy * lh - want_pb.y as f64;
             assert!(
                 (lvl_lx - full_lx).abs() <= 0.5 + 1e-9 && (lvl_ly - full_ly).abs() <= 0.5 + 1e-9,
-                "段 {level} 隅位置ズレ過大: ({lvl_lx},{lvl_ly}) vs ({full_lx},{full_ly})"
+                "レベル {level} 隅位置ズレ過大: ({lvl_lx},{lvl_ly}) vs ({full_lx},{full_ly})"
             );
         }
     }
@@ -1323,7 +1323,7 @@ fn bench_m24_stage1_24mp_level2_nfr11() {
 
         let mut samples = Vec::new();
         for iter in 1..=18usize {
-            // 毎回わずかに引数を変えてドラッグ操作を模擬（継ぎ目キャッシュはヒット、変形ノード本体のみ再描画）
+            // 毎回わずかに引数を変えてドラッグ操作を模擬（継ぎ目キャッシュはヒットし、変形ノード本体のみ再描画）
             let delta = (iter as f64) * 0.001;
             let params = match *op {
                 "image.transform" => json!({

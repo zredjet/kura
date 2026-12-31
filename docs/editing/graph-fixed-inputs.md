@@ -25,7 +25,7 @@ M20（分岐の文書と固定の素材・UI なし）で作るものの仕様�
     - `format`：`ParamKind::Enum`（`"gray8" | "grayA8" | "rgb8" | "rgba8" | "gray16" | "grayA16" | "rgb16" | "rgba16"`、既定 `"rgba8"`。パレットを持たないため `Indexed8` は受けない）。
     - `color`：`ParamKind::Color { alpha: true }`、既定 `[0, 0, 0, 0]`（8 ビット RGBA）。既存の `imaging::pixels::color_bytes(format, color)` で検証・変換する（16 ビット形式は §5.2 の深さ変換 `× 257` で展開、グレー形式は `r == g == b` のみ、アルファなし形式は `a == 255` のみ。`rgba8`/`rgba16`/`grayA8`/`grayA16` の `[0, 0, 0, 0]` や `rgb*`/`gray*` の黒 `[0, 0, 0, 255]` など、形式の 1 画素表現が全バイト `0` になる場合は全タイルを `Tile::Zero` とし、24MP でもヒープ確保 ≒ 0 B で生成する）。
   - `REGION = true`（`apply_region` は要求タイルだけを生成または `Tile::Zero` を置く）、`Preview::Scaled`（`preview_params` で `width`・`height` を `⌈n / 2^k⌉` に縮める）、`work_bytes` は `Work::ZERO`。
-  - **0 入力ノードの境界安全性**：入力 0 を持たない操作は `enabled = false` を `compile`（および `EditSession`）で拒否する（入出力の型が同じ操作だけ外せる §4.1 の規則どおり）。また `Plan::space_chain`・`Plan::time_chain`・`pass_through` 等が 0 入力ノードを安全に扱えること（入力 0 がなければ `None`／エラー、メインチェーン走査で枝先の 0 入力ノードを踏まないこと）を単体テストで固定する。
+  - **0 入力ノードの境界安全性**：入力 0 を持たない操作は `enabled = false` を `compile`（および `EditSession`）で拒否する（入出力の型が同じ操作だけ外せる §4.1 の規則どおり）。また `Plan::space_chain`・`Plan::time_chain`・`pass_through` 等が 0 入力ノードを安全に扱えること（入力 0 がなければ `None`／エラー、メインチェーン走査でブランチ先の 0 入力ノードを踏まないこと）を単体テストで固定する。
 - **任意入力ポート（`PortSpec::optional`）**：
   - `op::PortSpec` に `pub optional: bool`（既存操作はすべて `false`）を足し、末尾の連続する任意ポートを省略できるようにする（途中のポートだけ `optional: true` で後ろに必須ポートがある定義は登録表・適合テストで拒否する）。
   - `op::expect_inputs` は `必須数 <= inputs.len() <= sig.inputs.len()` を確認し、渡されたポートごとに `accepts` を照合する。`specta` の型出力（`src/ipc/bindings.ts`）に `optional: boolean` を反映する。
@@ -68,14 +68,14 @@ M20（分岐の文書と固定の素材・UI なし）で作るものの仕様�
   - `Op` trait に `fn reach_for(p: &Self::Params, inputs: &[Shape], port: usize) -> Reach` を足す（既定実装は `port == 0` なら既存の `Self::reach(p, inputs)` を呼び、`port >= 1` は `Reach::Global`）。`DynOp` も同様に `reach_for` を公開する。既存操作の変更は不要。
   - `layer.blend` の `reach_for`：
     - `port == 0`（`base`）：`Reach::Same`（`opacity == 0` や範囲外でも保守的に `Same` で十分軽い）。
-    - `port == 1`（`top`）：`opacity_u16(p.opacity) == 0` なら `Reach::Empty`（上流の不要計算を完全に省く）。それ以外で `base` と `top` の大きさが確定（`Exact`）のときは `Reach::Affine { m: IntAffine::translate(ox, oy), in_size: top_size, out_size }`（`out_size` は確定 `mask` があれば `min(base_size, mask_size)`、なければ `base_size`。`Reach::Affine.m` は入力→出力の順方向写像で、逆写像が出力 `[x0, x1) × [y0, y1)` を `top` 座標 `[x0 − ox, x1 − ox) × [y0 − oy, y1 − oy)` へコピー、`top` の範囲外はクリップされ空になりうる）。大きさが `Dim::AtMost` のときは保守的に `Reach::Global`。
+    - `port == 1`（`top`）：`opacity_u16(p.opacity) == 0` なら `Reach::Empty`（上流の不要計算を完全に省く）。それ以外で `base` と `top` の大きさが確定（`Exact`）のときは `Reach::Affine { m: IntAffine::translate(ox, oy), in_size: top_size, out_size }`（`out_size` は確定 `mask` があれば `min(base_size, mask_size)`、なければ `base_size`。`Reach::Affine.m` は入力→出力の順方向写像で、逆写像が出力 `[x0, x1) × [y0, y1)` を `top` 座標 `[x0 − ox, x1 − ox) × [y0 − oy, y1 − oy)` へ写像し、`top` の範囲外はクリップされ空になりうる）。大きさが `Dim::AtMost` のときは保守的に `Reach::Global`。
     - `port == 2`（`mask`）：`opacity_u16(p.opacity) == 0` なら `Reach::Empty`。それ以外で `base` と `mask` の大きさが確定（`Exact`）のときは `Reach::Affine { m: IntAffine::translate(0, 0), in_size: mask_size, out_size: base_size }` でマスク外タイルの不要評価を省き、`Dim::AtMost` のときは `Reach::Same` とする。
 - **範囲の描画（`render/area.rs`）**：
   - `region_needs` の後ろからの走査で、`image_regional` が真のノードは `node.inputs` の各ポート `k` ごとに `reach_for(..., k)` の `backward_in` で必要範囲を逆写像して上流へ加算する（従来の「入力 0 だけ逆写像し、2 つ目以降は一律 `Area::All`」を改める）。
   - `image_regional` は、`node.op.region()` が真・申告解析なし・音声でないことに加え、**全入力ポートの `reach_for` が `Reach::Global` でない**こと（または 0 入力の `image.blank` であること）を条件とする（1 つでも `Global` のポートがあれば全体描画へ落とす）。
   - `apply_region` の検証：`holes_read` 検査は全入力 `ins` に対してすでに走っている（`area.rs:709`）ため、どの入力ポートの依存外タイルを読んでも `PassError::Hole` で安全に全体描き直しへ落ち、テストは `fallbacks == 0` を確認する。
 - **変わった範囲（`render/delta.rs`）**：
-  - `delta::forward` の「2 つ目からの入力が非空なら一律 `Area::All`」を改め、各入力ポート `k` の上流変化範囲 `ins[k]`（非空のもの）を `reach_for(..., k).forward_in` で出力座標系へコピーした**和集合**を返す（`Indexed8` 入力のパレット変更は `pixels_only` に従い `All` を維持する）。
+  - `delta::forward` の「2 つ目からの入力が非空なら一律 `Area::All`」を改め、各入力ポート `k` の上流変化範囲 `ins[k]`（非空のもの）を `reach_for(..., k).forward_in` で出力座標系へ写像した**和集合**を返す（`Indexed8` 入力のパレット変更は `pixels_only` に従い `All` を維持する）。
   - `layer.blend` の `param_change`・`effect`：`opacity` のみの変更や `enabled` 切替では、`top` の配置矩形（`mask` があればその交差）に絞った範囲を返す（`offset` 変更時は旧配置矩形 ∪ 新配置矩形）。
 - **性質テスト拡張**：`tests/region.rs` の `reach_is_sound` を全入力ポート（`port = 0..inputs.len()`）で依存外を破壊して検証する形に広げ、E18・E31 のランダム文書生成（`testing::region`）に分岐・`layer.blend`・`image.blank` を加える。
 
@@ -97,7 +97,7 @@ M20（分岐の文書と固定の素材・UI なし）で作るものの仕様�
        - 段 1 以上で推論できない・`Preview::Scaled` で解析を申告する等、フォールバック条件の事前検査対象。
        - （帰結：自動補正レイヤーの直下にある `base` 側の合成チェーンは `full_set` に入り等倍で評価される。自動補正の引数ドラッグ時は解析キャッシュ＋共有継ぎ目ヒットで高速パスに入り、上流変更時は等倍再計算で NFR-11 対象外となる点は M19 段 5 と一貫する。）
     2. **パス 2（共有継ぎ目挿入と段 k 構築）**：`full_set` 内のノードは等倍のまま共有し、`full_set` のポート `P` が `full_set` 外（段 k で描くノード）から参照される**境界出力ポート `P` ごとに、`Downscale` 継ぎ目ノードを高々 1 つだけ生成・共有**する（同じ `base` を複数ノードが段 k で読むダイヤモンドでも縮小は 1 回だけ）。`full_set` 外のノードは、段 k 入力の形と等倍入力の形を渡して `preview_params`・再推論を行う（`ScaledFullAnalysis` の `need_ports` は元の等倍ポート `P` をそのまま指す）。
-- **枝別 `Indexed8` の扱い**：
+- **ブランチ別 `Indexed8` の扱い**：
   - 従来はチェーンのどこかに `Indexed8` があると計画全体が `LevelFallback::Indexed` でレベル 0 に落ちていた。分岐文書では、ドット絵スタンプ等の `Indexed8` 固定素材枝が 24MP 写真のメインチェーン全体をレベル 0 へ落とさないよう切り分ける。
   - **規則**：最終出力または段 k で `Indexed8` のまま扱う必要があるチェーンは従来どおり `LevelFallback::Indexed` でレベル 0 に落とすが、`Indexed8` のポートが `full_set` の境界にある場合、その下流（例：`layer.blend` が `Rgba8`/`Rgb8` へ広げる）でパレット番号の意味を保たなくてよいなら、`Downscale`（`smooth_format(Indexed8) == Rgba8`）を通して段 k の `Rgba8` に縮めて合成に参加させる。パレット操作（`palette.replace` 等）や最終出力が `Indexed8` のままの経路は従来どおりレベル 0 に落とす。
 - **部分計画（`compile_port_plan`）の入力射影整合**：
@@ -129,7 +129,7 @@ M20（分岐の文書と固定の素材・UI なし）で作るものの仕様�
 - **検証・差分計画・テスト**：
   - `session/edit.rs` は変更部分の検証＋位相順（DFS 順）・非循環・`MAX_DOC_BYTES`・予約ノード ID バンドの保護・E8 を確認する。
   - `Engine::compile_snapshot` は変更されないブランチ・メインチェーンの `PlannedNode` を `Arc` 共有する。
-  - 受け入れテスト E33（素朴な参照モデルとの一致）と E4（エディタ経路 vs 一括経路の完全一致）に、枝追加・ダイヤモンド挿入・部分木削除・入力付け替え・固定入力追加を混ぜたランダム編集列を追加する。
+  - 受け入れテスト E33（素朴な参照モデルとの一致）と E4（エディタ経路 vs 一括経路の完全一致）に、ブランチ追加・ダイヤモンド挿入・部分木削除・入力付け替え・固定入力追加を混ぜたランダム編集列を追加する。
 
 ### 20.6 色の管理：ICC 行列＋TRC 変換と作業の色空間（段 6）
 
@@ -151,10 +151,10 @@ M20（分岐の文書と固定の素材・UI なし）で作るものの仕様�
   - **原色行列と色順応（凍結）**：
     - ICC PCS は D50 基準。`rXYZ`・`gXYZ`・`bXYZ` の符号付き `s15Fixed16Number` 列ベクトルで 3×3 行列 $M_{\text{src}}$ を組み、行列式が特異でないこと・白点の和が D50（`[0.9642, 1.0, 0.8249]`）と妥当範囲内であることを検証する。変換先の標準行列 $M_{\text{sRGB}}$・$M_{\text{P3}}$・$M_{\text{AdobeRGB}}$（Bradford D65→D50 順応済みの定数）および $M_{\text{ProPhoto}}$（D50 原生）と各逆行列を f64 定数で凍結する。
   - **変換式（Relative Colorimetric・D50 PCS・凍結）**：
-    1. 入力の符号化値（8 ビット $v \in [0..255]$・16 ビット $v \in [0..65535]$）を、ソース TRC から f64 で構築した 1D 復号表（256 または 65,536 項目）で線形光 $(R_s, G_s, B_s)$ にコピーする。
+    1. 入力の符号化値（8 ビット $v \in [0..255]$・16 ビット $v \in [0..65535]$）を、ソース TRC から f64 で構築した 1D 復号表（256 または 65,536 項目）で線形光 $(R_s, G_s, B_s)$ に変換する。
     2. 合成行列 $M = M_{\text{dst}}^{-1} \cdot M_{\text{src}}$（f64）を掛け、$[0.0, 1.0]$ へクランプして作業空間の線形光 $(R_d, G_d, B_d)$ を得る。
     3. 変換先 TRC（作業空間 `Srgb`/`DisplayP3` なら既存の `imaging::linear::Tables::encode` とビット一致；`AdobeRGB`/`ProPhoto` はそれぞれの凍結符号化関数・表）で 8/16 ビット整数へ戻す。
-    4. アルファは変換せずそのまま保つ。`Indexed8` はパレットの各色（最大 256 色）へ同じ変換を適用して `Indexed8` のまま保つ。`Gray*` は `kTRC` を線形光化して作業空間 TRC へコピーする（`GraySrgb` → `Srgb`/`DisplayP3` は恒等近道）。
+    4. アルファは変換せずそのまま保つ。`Indexed8` はパレットの各色（最大 256 色）へ同じ変換を適用して `Indexed8` のまま保つ。`Gray*` は `kTRC` を線形光化して作業空間 TRC へ変換する（`GraySrgb` → `Srgb`/`DisplayP3` は恒等近道）。
     5. ソースと変換先が同一プロファイル種別（例：`Srgb`→`Srgb`、`DisplayP3`→`DisplayP3`）なら恒等近道で画素を触らずタイル共有する。
     6. **変換不能プロファイル**：CLUT（`A2B*`/`B2A*`）・CMYK・破損・特異行列などの `Other` プロファイルは変換せず元の画素・ICC のまま通し、入力境界で `ColorSpaceAssumed` 警告（`node: None`）を 1 回出す（落ちない。ファズ `icc` ターゲットで破損入力耐性を検証）。なお、その下流に線形光で計算する調整／フィルタ操作がある場合は、元の非対応 ICC がそのまま届くため操作側でも sRGB TRC 仮定の `ColorSpaceAssumed` 警告（`node: Some(id)`）が別途出る。
 - **入力境界での適用・保存時の出力 ICC・明示的変換操作 `color.convert` v1**：
@@ -189,9 +189,9 @@ M20（分岐の文書と固定の素材・UI なし）で作るものの仕様�
 - **受け入れテスト**（§17 に E63〜、§14.1 に S25〜 として段ごとに追加）：
   - **E63（段 1）**：疎なゼロタイル（全バイト 0 のみ `Tile::Zero`、Straight Alpha `α = 0` RGB 保持、既存ダイジェスト完全一致、`Value::chunks` 0 バイト計上）、`image.blank` v1（0 入力・24MP 全ゼロのヒープ ≒ 0・`enabled = false` 拒否）、任意 `PortSpec`、`layer.blend` v1 のゴールデン・適合・性質（不透明下地維持・`α_eff == 0` での `base` 保持と任意 `offset` のタイル共有短絡・マスク範囲外 0・`offset` 境界、`top` ブランチを持つ `layer.blend(enabled = false)` の `render`／`render_area`／`render_cached` パススルー）。
   - **E64（段 2）**：多入力の `Op::reach_for`・`render_area`・`render_view`・`delta` が分岐文書で全体描画とビット一致、`fallbacks == 0`・`rebased == 0`、全入力ポートの `reach_is_sound`。
-  - **E65（段 3）**：分岐 DAG の `plan_level`（複数継ぎ目非衝突、ダイヤモンド × `ScaledFullAnalysis` 共有継ぎ目 1 個、枝別 `Indexed8`、E32 近似精度・レベル 0 一致・保存拒否、`SeamLastGuard` 複数継ぎ目保護）。
-  - **E66（段 4）**：メインチェーンキャッシュピンによる上の枝編集時の下層ヒット（再計算 0 回）、DFS トポロジ順での `estimate.peak` 非爆発（10 レイヤー 24MP が予算内）、`mem_smoke` 24MP 多レイヤー。
-  - **E67（段 5）**：DAG `EditSession`（メインチェーン互換 3 操作＋枝挿入・プライベート部分木削除・接続変更・固定入力管理）の素朴参照モデル一致（E33 拡張）とエディタ／一括完全一致（E4 拡張）。
+  - **E65（段 3）**：分岐 DAG の `plan_level`（複数継ぎ目非衝突、ダイヤモンド × `ScaledFullAnalysis` 共有継ぎ目 1 個、ブランチ別 `Indexed8`、E32 近似精度・レベル 0 一致・保存拒否、`SeamLastGuard` 複数継ぎ目保護）。
+  - **E66（段 4）**：メインチェーンキャッシュピンによる上のブランチ編集時の下層ヒット（再計算 0 回）、DFS トポロジ順での `estimate.peak` 非爆発（10 レイヤー 24MP が予算内）、`mem_smoke` 24MP 多レイヤー。
+  - **E67（段 5）**：DAG `EditSession`（メインチェーン互換 3 操作＋ブランチ挿入・プライベート部分木削除・接続変更・固定入力管理）の素朴参照モデル一致（E33 拡張）とエディタ／一括完全一致（E4 拡張）。
   - **E68（段 6）**：ICC Matrix+TRC（sRGB・Display P3・Adobe RGB・ProPhoto・`curv` `n=0/1/LUT`・`para` 0..4）の決定的変換・往復精度・作業色空間（`Srgb`/`DisplayP3`）・`color.convert` v1・スキーマ 3 完全互換・CLUT/破損の無変換警告とファズ `icc` 耐性。
   - **S25〜S29（段 7）**：固定素材を含む上書き・別名保存・バージョンの復元（GC 後再構築）・元アイテムをゴミ箱から空にしても固定素材が消えないこと・最後の参照消滅（ゴミ箱空にし／下書き破棄／7 日後の失敗ジョブ掃除）で固定素材が解放され `unreferenced == 0` になること・`Fixed` 入力のアンカー作成と OS デコーダなし再構築・`Fixed` 入力の退役デコーダ移行（`retire`）・`crash-loop` 強制終了で食い違い 0 件・`Recipe` での `Fixed` 拒否維持。
 - **ベンチマークと確定した目標（段 8 で実測し、利用者承認により NFR-11・NFR-17・NFR-28 を `docs/requirements.md` に確定。ADR-261）**：
@@ -264,10 +264,10 @@ M20（分岐の文書と固定の素材・UI なし）で作るものの仕様�
 
 - **非衝突合成 ID 予約帯（`doc.rs`・`session/edit.rs`）**：
   - `doc::MAX_USER_NODE_ID = u32::MAX - 0x10000`（`0xFFFE_FFFF`）を導入し、`Graph::check_structure`・`doc::load_value`・`Graph::push_linear`・`doc::compose_at`・`Edit::AddNode` ですべてのユーザーノードを `< MAX_USER_NODE_ID`（`next_id <= MAX_USER_NODE_ID`）に制約した。合成 `Downscale` 継ぎ目ノードは `SEAM_NODE`（`u32::MAX`）から降順（上限 `MAX_SEAMS = 0x10000`）で予約帯のみを使うため、外部 JSON とも絶対に衝突せず、単一継ぎ目の先頭スロットは従来どおり `SEAM_NODE` を保つ。`PortRef` に `PartialOrd, Ord` を導出した。
-- **2 パス DAG `plan_level`・共有継ぎ目・枝別 `Indexed8`（`render/preview.rs`・`render/mod.rs`・`testing/preview.rs`）**：
+- **2 パス DAG `plan_level`・共有継ぎ目・ブランチ別 `Indexed8`（`render/preview.rs`・`render/mod.rs`・`testing/preview.rs`）**：
   - `LevelFallback::NotLinear` を撤廃し（複数出力・量子化は `LevelFallback::NotImage(SEAM_NODE)`）、`LevelPlan` に `seams: Vec<(PortRef, NodeId)>`（単一継ぎ目互換補助 `seam` は維持）、`Plan` に `seam_node_ids()`・`input_ids()` を追加した。
   - 出力から到達可能なノードのみを対象に、パス 1 で `FullOnly`・`ScaledFullAnalysis` の `need_ports`・中間 `Indexed8`／非画像ノードをシードとして逆位相順 1 走査で `full_set` を上向き閉包し、パス 2 で `SeamBuilder` により境界ポートごとに共有 `Downscale` を高々 1 個だけ挿入する。無効ノードの `pass()` も変換済み `mapped_inputs` 全体を保持し、有効／無効切替時の `delta` 整合を保った。
-  - 枝別 `Indexed8`：最終出力が `Indexed8` の経路は `LevelFallback::Indexed` でレベル 0 に落とし、中間ブランチの `Indexed8` ノード（`palette.replace` 等）は `full_set` に残して等倍評価したのち非 `Indexed8` 合流境界の `Downscale`（`smooth_format(Indexed8) == Rgba8`）で段 k へ展開することで、大きな `Rgb8` メインチェーンがレベル 0 へ落ちないようにした。
+  - ブランチ別 `Indexed8`：最終出力が `Indexed8` の経路は `LevelFallback::Indexed` でレベル 0 に落とし、中間ブランチの `Indexed8` ノード（`palette.replace` 等）は `full_set` に残して等倍評価したのち非 `Indexed8` 合流境界の `Downscale`（`smooth_format(Indexed8) == Rgba8`）で段 k へ展開することで、大きな `Rgb8` メインチェーンがレベル 0 へ落ちないようにした。
   - `testing::preview::check_levels` を複数継ぎ目の全等倍祖先検証へ拡張し、受け入れテスト `tests/m20_stage3.rs`（E65。ランダム分岐 DAG 60 件 × 3 段 = 180 描画で異常・フォールバック 0 件）を追加した。
 - **エディタ複数継ぎ目保護と部分計画入力射影（`render/cache.rs`・`kura-core/src/edit/editor/{view,histogram,image_tools,tests}.rs`）**：
   - `NodeCache::seam_last_ids()` を追加し、`SeamLastGuard::new(cache, &plan.seam_node_ids())` が `cache.seam_last_ids()` と今回計画の継ぎ目の和集合を退避・復元するように一般化した（`compare_view` の `render_view` → `unpin_after` でもメインキャンバスの第 2 継ぎ目以降が消されないことを単体テストで検証）。
@@ -296,14 +296,14 @@ M20（分岐の文書と固定の素材・UI なし）で作るものの仕様�
 
 - **既存線形 3 操作のメインチェーン互換一般化（`crates/kura-engine/src/session/edit.rs`）**：
   - `backbone_chain`（出力 0 から入力 0 をたどって文書の入力に着く主チェーンを $O(N \log N)$ で抽出）と、反復 3 色 DFS による非再帰循環検査＋決定的 DFS トポロジ順整列 `topo_dfs_indices`／`reorder_snodes` を導入した。
-  - `AddNode`・`RemoveNode`・`MoveNode` は分岐文書でもメインチェーンに対して互換動作し、枝付き `layer.blend` の `MoveNode` はブランチノード列ごと合流直前の DFS 順で移動する。0 入力根文書・メインチェーン外ノード・他枝やダイヤモンド子孫から参照されるノードの削除・循環を生む移動はすべて `IssueCode::BadGraph` で無汚染拒否する。
+  - `AddNode`・`RemoveNode`・`MoveNode` は分岐文書でもメインチェーンに対して互換動作し、ブランチ付き `layer.blend` の `MoveNode` はブランチノード列ごと合流直前の DFS 順で移動する。0 入力根文書・メインチェーン外ノード・他枝やダイヤモンド子孫から参照されるノードの削除・循環を生む移動はすべて `IssueCode::BadGraph` で無汚染拒否する。
 - **最小 DAG 構造手 5 種とバインディング同期（`session/{mod,edit,snapshot}.rs`・`src/ipc/bindings.ts`）**：
   - `SubgraphPort::{Input, Node, New}`・`SubgraphNode`・`SubgraphSplice::{Output, NodeInput, ReplaceConsumers}` と、`Edit::{InsertSubgraph, RemoveSubgraph, RewireNode, AddInput, RemoveUnusedInputs}`（すべて serde `camelCase`・`deny_unknown_fields`・`specta::Type`）を追加した。
   - `Committed.created_input: Option<InputId>` と `Snapshot::find_input` を追加し、`export_bindings` で `src/ipc/bindings.ts` を同期した。
   - どの構造手も未変更ノードの `Arc<SNode>` を共有し、差分計画 `Engine::compile_snapshot` で `Arc<PlannedNode>` 共有および `NodeCache` ヒットが維持されることを確認した。
 - **受け入れ・性質テスト（`tests/m20_stage5.rs`・`tests/session.rs`・`tests/e4.rs`）**：
   - E67（`tests/m20_stage5.rs` 5 本）：レイヤーブランチ追加・ブランチ上 `AppendItems`/`SetParam`・メインチェーン 3 操作・マスク任意ポート着脱・レイヤー順入れ替え・M21 マスク付き調整ダイヤモンドの 1 操作挿入／1 回の Undo・`RemoveSubgraph` 共有保護・`AddInput`/`RemoveUnusedInputs`（`Primary` 絶対保護）と Undo/Redo・不正操作および型不一致 `preview_if` 無汚染拒否・ブランチ上巨大 `paint.actions` の `Arc<SNode>`/`Arc<PlannedNode>` 共有を検証した。
-  - E33（`tests/session.rs`）：素朴参照モデルとランダム生成を全 14 操作・分岐 DAG へ拡張し、16 シード × 180 操作＝2,880 操作で全手の `ok`・`invalid`・`noop`・`limit` 網羅と 100% 一致を確認した。
+  - E33（`tests/session.rs`）：素朴参照モデルとランダム生成を全 14 操作・分岐 DAG へ拡張し、16 シード × 180 操作＝2,880 操作で全操作の `ok`・`invalid`・`noop`・`limit` 網羅と 100% 一致を確認した。
   - E4（`tests/e4.rs` `editor_path_matches_batch_path_on_branching_dag_edits`）：4 キャッシュ上限（0・4 KiB・64 KiB・1 GiB）× 45 操作の分岐 DAG ランダム編集列で、エディタ経路（3 スレッド・差分計画・キャッシュ）と一括経路（別エンジン `load → compile → render`・1/8 スレッド）の計画・ダイジェスト・警告・PNG 書き出しバイト列が全手一致することを確認した。
 
 **段 6（色の管理：ICC 行列＋TRC 変換と作業の色空間）**（2026-12-20。ADR-260）：

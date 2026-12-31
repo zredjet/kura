@@ -38,7 +38,7 @@ import {
 } from './editorStore';
 import { cancelParamDrag } from './paramSend';
 
-/** 種類ごとのキー（カーネルのキーの間に差し込む）。`key` は 1 文字なら小文字にしたもの。 */
+/** 種類ごとのキー（コアのキーの間に差し込む）。`key` は 1 文字なら小文字にしたもの。 */
 export interface EditorKindKeys {
   /** ⌘ の組み合わせ（⌥ 付き含む、⌃ を含むものは来ない。非 ⌥ ショートカットは `!e.altKey` を明示確認する）。処理したら true。 */
   meta?(e: KeyboardEvent, key: string): boolean;
@@ -47,7 +47,7 @@ export interface EditorKindKeys {
    * 比較ホールド（`\` / `⇧\`）や比較解除の Escape のように、スライダー・ボタン上でも効かせたいキーに使う（C8）。
    */
   preDown?(e: KeyboardEvent): boolean;
-  /** ⌘・⌃ のないキー。処理したら true、受けない（カーネルも見ない）なら false、カーネルへ回すなら null。 */
+  /** ⌘・⌃ のないキー。処理したら true、受けない（コアも見ない）なら false、コアへ回すなら null。 */
   down?(e: KeyboardEvent, key: string): boolean | null;
   /** esc で閉じる前（描いている途中のブラシを取り消したら true）。 */
   escape?(): boolean;

@@ -98,7 +98,7 @@ fn fixture(name: &str) -> Vec<u8> {
     .unwrap()
 }
 
-/// 形を読む段・ストリーミングで読む段のピークが見積もりを下回らないことを確認し、(形のピーク, 形の見積もり, 流れのピーク, ストリームの見積もり)。
+/// 形を読む段・ストリーミングで読む段のピークが見積もりを下回らないことを確認し、(形のピーク, 形の見積もり, ストリームのピーク, ストリームの見積もり)。
 fn check(name: &str, path: &Path, format: &str) -> (u64, u64, u64, u64) {
     let set = CodecSet::pinned();
     let opts = DecodeOptions::default();
@@ -134,7 +134,7 @@ fn check(name: &str, path: &Path, format: &str) -> (u64, u64, u64, u64) {
     let stamp = r.unwrap();
     assert_eq!(stamp.codec, stage.id, "{name}");
     eprintln!(
-        "{name}: 形 {:.1} MiB（見積もり {:.1}）・流れ {:.1} MiB（見積もり {:.1}）",
+        "{name}: 形 {:.1} MiB（見積もり {:.1}）・ストリーム {:.1} MiB（見積もり {:.1}）",
         mib(shape_peak),
         mib(shape_est),
         mib(stream_peak),

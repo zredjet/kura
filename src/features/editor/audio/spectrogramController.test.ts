@@ -53,7 +53,7 @@ function info(over: Partial<EditSpectroDto> = {}): EditSpectroDto {
   };
 }
 
-/** 段 `level`（1 列 f フレーム）のタイル t のバイト列（チャンネルの番号 ch）。 */
+/** レベル `level`（1 列 f フレーム）のタイル t のバイト列（チャンネルの番号 ch）。 */
 function levelTile(level: number, t: number, ch = 0, value = 100): ArrayBuffer {
   const f = 4 ** level;
   const first = t * f * PER;
@@ -136,7 +136,7 @@ describe('スペクトログラムのコピー', () => {
     expect(tileSamples(i, 2, 3)).toBeNull();
   });
 
-  it('見えているタイルは、出力の窓をポートのコピー（trim・resample）でコピーしたもの', () => {
+  it('見えているタイルは、出力の窓をポートの写像（trim・resample）で写像したもの', () => {
     // 出力（16 kHz）の 0..20C はポートの 3C+100 .. 13C+100
     const i = info({
       map: [
@@ -156,7 +156,7 @@ describe('スペクトログラムのコピー', () => {
     expect(p?.sw).toBeCloseTo(512, 6);
     expect(p?.dx).toBeCloseTo(x((4 * C - 64 - 3 * C - 100) * 2), 6);
     expect(p?.dw).toBeCloseTo(x(2 * C), 6);
-    // コピーの外（trim で切った前）は描かない：タイル 3 は 3C+100 から
+    // 写像の外（trim で切った前）は描かない：タイル 3 は 3C+100 から
     const [q] = placeTile(i, 0, 3, w, 1000);
     expect(q?.sx).toBeCloseTo((100 + 64) / HOP, 6);
     expect(q?.dx).toBeCloseTo(0, 6);
@@ -192,7 +192,7 @@ describe('スペクトログラムの面の制御', () => {
     expect(onRequest).toHaveBeenCalledTimes(3);
   });
 
-  it('今のレベルの、見えている部分の ready のタイルだけを取り、塗ってレベルごとに描く。404 は再要求する', async () => {
+  it('今のレベルの、見えている部分の ready のタイルだけを取り、塗ってレーンごとに描く。404 は再要求する', async () => {
     const { c, io, clock, scenes, onStale } = setup();
     c.applyView(
       audioView({ rate: RATE, frames: FRAMES, spectro: info({ ready: [{ start: 0, end: 2 }] }) }),

@@ -69,7 +69,7 @@ const ANIM: AnimDto = {
   ],
 };
 
-/** コマ f のバーの中の矩形（4 列のバー）。 */
+/** コマ f のストリップの中の矩形（4 列のストリップ）。 */
 function cell(f: number): Cell {
   return { x: (f % 4) * 16, y: Math.floor(f / 4) * 16, w: 16, h: 16 };
 }
@@ -91,7 +91,7 @@ function player(
 }
 
 describe('AnimPlayer（canvas のアニメのプレビュー）', () => {
-  it('バーは kura:// の anim から読み、経過時間でコマを進める（タイマーの刻みに依らない）', async () => {
+  it('ストリップは kura:// の anim から読み、経過時間でコマを進める（タイマーの刻みに依らない）', async () => {
     const c = fakeClock();
     const r = recorder();
     player({ clock: c.clock, draw: r.draw });
@@ -319,7 +319,7 @@ describe('AnimPlayer（canvas のアニメのプレビュー）', () => {
     });
   });
 
-  it('バーを読めなければ理由を出す', async () => {
+  it('ストリップを読めなければ理由を出す', async () => {
     const c = fakeClock();
     render(
       <AnimPlayer

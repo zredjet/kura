@@ -43,7 +43,7 @@ export async function syncAppearance(
 
 /**
  * OS の表示設定の変更に追いつく。設定はシステム設定（別のアプリ）で変えるので、
- * ウィンドウが前面に戻ったとき・見えるようになったときに読み直し、さらに
+ * ウインドウが前面に戻ったとき・見えるようになったときに読み直し、さらに
  * `prefers-color-scheme` の変化もリアルタイムで監視する。戻り値でやめる。
  */
 export function watchAppearance(

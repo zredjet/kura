@@ -398,7 +398,7 @@ describe('LevelsEditor（adjust.levels）', () => {
 });
 
 describe('ColorBalanceEditor（adjust.color_balance）', () => {
-  it('3 階調タブを切り替えてバーごとのスライダーと「輝度を保つ」を編集できる', () => {
+  it('3 階調タブを切り替えて階調ごとのスライダーと「輝度を保つ」を編集できる', () => {
     const n = makeNode(3, 'adjust.color_balance', {
       shadowsCyanRed: 15,
       midtonesCyanRed: 0,

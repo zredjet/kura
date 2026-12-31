@@ -248,7 +248,7 @@ struct JobTimes {
     call: u64,
     /// `start_save` の前から動き始めの通知まで。
     queue: u64,
-    /// 動き始めの知らせから終わりの通知まで。
+    /// 動き始めの通知から終わりの通知まで。
     body: u64,
     /// `start_save` の前から終わりの通知まで。
     total: u64,

@@ -1,5 +1,5 @@
 //! 波形のレベルの分割の部分更新（M13 段 4。docs/editing.md §17 の E46）：`PeaksPatch` に R のチャンクを `feed_chunk` と
-//! 流れの API（`partial`）で何回にも分けて渡すと、`assemble` が新しい値を `compute` したものと同じレベルを組む。
+//! ストリームの API（`partial`）で何回にも分けて渡すと、`assemble` が新しい値を `compute` したものと同じレベルを組む。
 //!
 //! - incremental_patch_equals_compute：ランダムな値・汚れの区間・長さの変化・窓の切り方（1・3・`STREAM_CHUNKS`）・
 //!   `feed_chunk` と `partial` の混ぜ方で。`fresh`（前のレベルなし）も。R を受け切る前の `assemble` は `Internal`。
@@ -62,7 +62,7 @@ fn random_params(r: &mut ChaCha8Rng) -> PeaksParams {
 }
 
 /// `patch` の R のチャンクを、ランダムに `feed_chunk`（値からコピーせずに借りる）とストリームの窓（1・3・`STREAM_CHUNKS` チャンク）に
-/// 分けて渡す。流れは何回にも分け、窓の前に `begin` を呼ぶ。
+/// 分けて渡す。ストリームは何回にも分け、窓の前に `begin` を呼ぶ。
 fn feed_randomly(r: &mut ChaCha8Rng, patch: &mut PeaksPatch, new: &Audio) {
     let frames = new.frames();
     let todo: Vec<usize> = patch.missing().iter().collect();
@@ -173,7 +173,7 @@ fn incremental_patch_equals_compute() {
         assert_eq!(fresh.assemble(&NoMonitor).unwrap(), want, "{case}: fresh");
     }
 
-    // 形の違うチャンク・流れは拒否する
+    // 形の違うチャンク・ストリームは拒否する
     let a = audio(vec![vec![0.25; 10]]);
     let p = PeaksParams::default();
     let mut patch = PeaksPatch::fresh(p, 8_000, 1, 10);

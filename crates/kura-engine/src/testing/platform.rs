@@ -35,7 +35,7 @@ use crate::value::{Audio, AudioSource, Frame, Frames, PixelFormat, Raster, Value
 pub enum FakeRead {
     /// いつも同じ値（同じ OS で読み直したとき）。
     Stable,
-    /// 読むたびに値が変わる（OS の更新・HE-AAC の揺れをコピーする）：n 回目（0 から）の読み取りは、最初のサンプルのビット列に n を
+    /// 読むたびに値が変わる（OS の更新・HE-AAC の揺れを再現する）：n 回目（0 から）の読み取りは、最初のサンプルのビット列に n を
     /// 足す（画像は最初の画素の最初のバイトに n を足す。256 回ごとに同じ値に戻る。パレットの画像は色の数で割った余り）。
     DriftPerRead,
     /// 失敗する。
@@ -51,7 +51,7 @@ pub enum FakeFailure {
     Decode,
 }
 
-/// ダミーの Platform（か External）のデコーダ。値は `input` の作り方で規則、入力のバイト列は（`max_value_bytes` まで）読むが
+/// ダミーの Platform（か External）のデコーダ。値は `input` の作り方で決まり、入力のバイト列は（`max_value_bytes` まで）読むが
 /// 値には使わない。`decode` を呼んだ回数を数える（`shape` は数えない）。
 pub struct FakePlatformDecoder {
     id: &'static str,

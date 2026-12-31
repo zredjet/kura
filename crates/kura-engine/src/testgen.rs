@@ -113,7 +113,7 @@ pub enum InputGen {
     /// 元の作り方の値にメタデータを付ける（コーデックのゴールデンでメタデータのチャンクを凍結する）。
     WithMeta { base: Box<InputGen>, meta: MetaGen },
     /// 衝撃の繰り返し（Ogg Vorbis の短い窓と aoTuV の M3 に届く入力。44.1 kHz・品質 0 では M2 にも届く。M9 は `Swell`）：`period` フレームごとに、16 フレームの
-    /// 雑音（振幅 0.95。チャンネルごとの ChaCha8 の流れから順に取る）と、そのあと `rate × 200 / 44,100` フレーム（約 4.5 ms）
+    /// 雑音（振幅 0.95。チャンネルごとの ChaCha8 のストリームから順に取る）と、そのあと `rate × 200 / 44,100` フレーム（約 4.5 ms）
     /// だけ続いて急に止まる 700 Hz の正弦波（振幅 0.3。位相はフレームの位置から）。残りは無音。
     Bursts {
         rate: u32,
@@ -162,7 +162,7 @@ pub enum InputGen {
     /// 12 個の円（色を −64〜64 ずらす）を足して 0〜255 に切る。格子の色と雑音は `splitmix64`、円は ChaCha8 でシードから決める。
     Photo { w: u32, h: u32, seed: u64 },
     /// ドット絵のスプライト（`fmt` は Rgba8 か Indexed8。色は 16 色のパレットで、0 番は透明）：各辺に透明な余白
-    /// （1〜max(1, ⌊辺/4⌋) 画素）を残した内側の楕円を、2〜4 画素のチャンクごとに 1〜15 番の色で塗る（余白とチャンクの大きさは
+    /// （1〜max(1, ⌊辺/4⌋) 画素）を残した内側の楕円を、2〜4 画素のブロックごとに 1〜15 番の色で塗る（余白とブロックの大きさは
     /// ChaCha8、チャンクの色は `splitmix64` でシードから決める）。Rgba8 はパレットの色（透明は [0,0,0,0]）。
     PixelSprite {
         w: u32,
@@ -325,7 +325,7 @@ fn upscale(px: &Raster, kx: u32, ky: u32) -> Result<Raster, EngineError> {
 fn photo(w: u32, h: u32, seed: u64) -> Result<Raster, EngineError> {
     let coarse = (w.max(h) / 6).max(16);
     let fine = (coarse / 8).max(2);
-    // 格子の点の色（層ごとに別の流れ。画素の位置から決まるので、タイルの分け方によらない）
+    // 格子の点の色（層ごとに別のストリーム。画素の位置から決まるので、タイルの分け方によらない）
     let lattice = |layer: u64, gx: u32, gy: u32| -> [i64; 3] {
         let v = determinism::splitmix64(
             determinism::splitmix64(seed ^ layer) ^ (u64::from(gy) << 32 | u64::from(gx)),

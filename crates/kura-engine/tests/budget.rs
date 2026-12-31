@@ -890,7 +890,7 @@ fn cache_hits_are_not_counted() {
             .all(|n| n.hit && n.value == 0 && n.work == 0)
     );
     assert_eq!((warm.render, warm.retained), (0, 0));
-    // 最後のノードだけを変える：前の 2 つはヒット、最後は外れ
+    // 最後のノードだけを変える：前の 2 つはヒットし、最後は外れ
     let changed = engine.compile(&chain(200), &shapes_of(&inputs)).unwrap();
     let est = engine
         .estimate(
@@ -1665,7 +1665,7 @@ fn stream_estimate_covers_every_window() {
                 .estimate(&plan, &spec().stream(OutputId(0)), None)
                 .unwrap();
             let what = format!(
-                "{from}→{to}・始まり {start}：窓 0 {first}・窓ごとの最大 {most:?}・流れ {}",
+                "{from}→{to}・始まり {start}：窓 0 {first}・窓ごとの最大 {most:?}・ストリーム {}",
                 stream.render
             );
             assert!(stream.render >= most.0, "{what}");

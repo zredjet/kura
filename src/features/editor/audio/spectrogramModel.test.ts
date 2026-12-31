@@ -91,7 +91,7 @@ describe('スペクトログラムの表示の設定', () => {
     expect(channelsLabel({ type: 'one', channel: { type: 'index', index: 1 } }, 2)).toBe('R');
   });
 
-  it('レベルの名前：分けるならチャンネルごと（モノラルは空）、1 つならその名前', () => {
+  it('レーンの名前：分けるならチャンネルごと（モノラルは空）、1 つならその名前', () => {
     expect(spectroLaneNames({ type: 'split' }, 2)).toEqual(['L', 'R']);
     expect(spectroLaneNames({ type: 'split' }, 1)).toEqual(['']);
     expect(spectroLaneNames({ type: 'split' }, 3)).toEqual(['L', 'R', '3']);

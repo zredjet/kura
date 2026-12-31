@@ -1173,7 +1173,7 @@ impl CodecSet {
     /// なら、ヘッダとメタデータだけを読んで遅延の値（チャンクを読むときに `opener` で開いたリーダーから読む）を返す。値は
     /// `decode` と同じ（同じヘッダの読み・同じサンプルの変換）。それ以外の形式・この組の最初のデコーダが固定の段の WAV・AIFF・
     /// アンカーのデコーダでないとき・サンプルの変換が単純でない変種（`Unsupported`）は None（呼び出し側は作業用のファイルへ
-    /// 回す）。開くときに全体を読まないので、アンカーの値のダイジェストはここでは照合しない（保存の流れで照合する）。
+    /// 回す）。開くときに全体を読まないので、アンカーの値のダイジェストはここでは照合しない（ストリーミング保存で照合する）。
     /// `lru_bytes` はソースの LRU の上限（予算で数える）。
     pub fn open_audio_source(
         &self,
@@ -1511,7 +1511,7 @@ impl CodecSet {
         )
     }
 
-    /// 記録した識別子のデコーダでストリーミングで読む（[`CodecSet::decode_with`] の流れのバージョン）。
+    /// 記録した識別子のデコーダでストリーミングで読む（[`CodecSet::decode_with`] のストリームのバージョン）。
     #[allow(clippy::too_many_arguments)]
     pub fn decode_stream_with(
         &self,
@@ -1651,7 +1651,7 @@ impl CodecSet {
         encode_stream_one(e, src, format, opts, out, mon)
     }
 
-    /// 識別子で選んだライターでストリーミングで書く（[`CodecSet::encode_bytes_with`] の流れのバージョン）。
+    /// 識別子で選んだライターでストリーミングで書く（[`CodecSet::encode_bytes_with`] のストリームのバージョン）。
     pub fn encode_stream_with(
         &self,
         id: &str,
@@ -1995,7 +1995,7 @@ impl StreamInput<'_> {
 }
 
 /// 1 つのデコーダでストリーミングで読む：形を上限で確認してから、サンプルを窓にまとめて `sink` へ流しながらダイジェストを取り、ヘッダと
-/// 内容が合うか確認する（[`decode_one`] の流れのバージョン）。見込みの長さが外れたら、同じデコーダでダイジェストだけをもう 1 度読む。
+/// 内容が合うか確認する（[`decode_one`] のストリームのバージョン）。見込みの長さが外れたら、同じデコーダでダイジェストだけをもう 1 度読む。
 fn decode_stream_one(
     d: &Arc<dyn Decoder>,
     input: &mut StreamInput<'_>,
@@ -2019,7 +2019,7 @@ fn decode_stream_one(
     };
     let (Some(end), Some(info)) = (out.stream_end().cloned(), out.info()) else {
         return Err(EngineError::Internal(format!(
-            "{} が流れを読み終えませんでした",
+            "{} がストリームを読み終えませんでした",
             d.id()
         )));
     };
@@ -3000,7 +3000,7 @@ mod tests {
     fn encode_bytes_with_picks_the_writer_by_id() {
         use crate::codec::platform::aac::PlatformAacEncoder;
         use crate::testing::platform::FakeAacBackend;
-        /// 書くときに panic するダミーのライター（第三者のコードの異常をコピーする）。
+        /// 書くときに panic するダミーのライター（第三者のコードの異常を再現する）。
         struct Panicky;
         impl Encoder for Panicky {
             fn id(&self) -> &'static str {

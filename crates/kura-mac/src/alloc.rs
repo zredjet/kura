@@ -29,7 +29,7 @@ pub const LARGE: usize = 1 << 20;
 /// メモリが増えるだけ。`mem_smoke` が見積もりとの照合で気づく）。起動のときに読まれるので、走り出してからは変えられない。
 pub const SPACE_EFFICIENT_ENV: &str = "MallocSpaceEfficient";
 
-/// 大きな確保を OS へすぐ返す確保器（確保の量を数える目フラグ付き）。
+/// 大きな確保を OS へすぐ返す確保器（確保の量を数える目印付き）。
 #[derive(Debug, Default)]
 pub struct ReturningAllocator {
     meter: AllocMeter,

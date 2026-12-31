@@ -255,7 +255,7 @@ function job(over: Partial<JobDto> = {}): JobDto {
 
 const flush = () => act(() => new Promise((r) => setTimeout(r, 0)));
 
-/** 保存を投入した結果（ジョブ 9、先頭 2 を保存している）。 */
+/** 保存を投入した結果（ジョブ 9、ヘッド 2 を保存している）。 */
 function started() {
   return {
     job: 9,
@@ -298,7 +298,7 @@ function event(
   };
 }
 
-/** Rust が保存の終わりを見たあとの取り直し（保存のマークが付き、知らせ「保存しました」）。 */
+/** Rust が保存の終わりを見たあとの取り直し（保存のマークが付き、通知「保存しました」）。 */
 function savedRefresh(notices = ['保存しました']) {
   vi.mocked(viewEdit).mockResolvedValue(
     result({
@@ -331,7 +331,7 @@ function audioItem(over: Partial<ItemSummaryDto> = {}): ItemSummaryDto {
 }
 
 /**
- * 音声のアイテムを未保存で開く。カーネルの保存の流れ（保存を投入する・形式のシート・大きさの確認）だけを見るので、表示は画像の
+ * 音声のアイテムを未保存で開く。コアの保存の流れ（保存を投入する・形式のシート・大きさの確認）だけを見るので、表示は画像の
  * アダプタで受け、種類だけを音声にする（音声の表示の流れは `audio/audioStore.test.ts`）。
  */
 async function openAudioDirty(over: Partial<ItemSummaryDto> = {}, originalFormat?: string) {
@@ -433,7 +433,7 @@ describe('保存（上書き）', () => {
     expect(useNoticeStore.getState().message).toBe(t.unchanged);
   });
 
-  it('ほかのジョブのイベントは見ない。保存が待っている間に投入すると Busy の知らせ', async () => {
+  it('ほかのジョブのイベントは見ない。保存が待っている間に投入すると Busy の通知', async () => {
     await openDirty();
     requestSave();
     await flush();
@@ -446,7 +446,7 @@ describe('保存（上書き）', () => {
     expect(useNoticeStore.getState().message).toBe(t.saveBusy);
   });
 
-  it('Rust が保存を拒否したら（Busy）知らせだけ、ほかはシート', async () => {
+  it('Rust が保存を拒否したら（Busy）通知だけ、ほかはシート', async () => {
     await openDirty();
     vi.mocked(saveEdit).mockRejectedValueOnce(
       new IpcError({ code: 'Busy', message: '待っています' }),
@@ -486,7 +486,7 @@ describe('保存（上書き）', () => {
     await openDirty();
     requestSave();
     await flush();
-    // 保存を投入したあとに編集操作を足した（保存の rev より先の先頭）：閉じると未保存のシート
+    // 保存を投入したあとに編集操作を足した（保存の rev より先のヘッド）：閉じると未保存のシート
     const status = useEditorStore.getState().status;
     if (!status) throw new Error('状態がない');
     useEditorStore.setState({ status: { ...status, head: status.head + 1 } });
@@ -694,20 +694,20 @@ describe('書けない形式（FormatUnavailable）', () => {
       useEditorStore.setState({ save: null, status: status() });
     });
     vi.mocked(saveEdit).mockRejectedValueOnce(formatUnavailable());
-    act(() => submitSaveAs('コピー'));
+    act(() => submitSaveAs('写し'));
     await flush();
     expect(useEditorStore.getState().sheet).toMatchObject({
       kind: 'format',
-      mode: { type: 'saveAs', title: 'コピー', stem: 'コピー' },
+      mode: { type: 'saveAs', title: '写し', stem: '写し' },
     });
     fireEvent.click(screen.getByRole('button', { name: t.save }));
     await flush();
     expect(saveEdit).toHaveBeenLastCalledWith(
       'aa01',
-      { type: 'saveAs', title: 'コピー', stem: 'コピー' },
+      { type: 'saveAs', title: '写し', stem: '写し' },
       { type: 'to', format: 'ogg' },
     );
-    expect(useEditorStore.getState().save).toMatchObject({ mode: 'saveAs', title: 'コピー' });
+    expect(useEditorStore.getState().save).toMatchObject({ mode: 'saveAs', title: '写し' });
   });
 
   it('MP3 に書けない理由が形（96 kHz・3 チャンネル以上など）なら、ffmpeg の案内を出さずに形の理由を言う', async () => {
@@ -1584,7 +1584,7 @@ describe('閉じる流れの順番', () => {
     act(() => answerUnsaved('save'));
     await flush();
     expect(saveEdit).toHaveBeenCalledTimes(1);
-    // 保存したのは先頭 2。保存の間に先頭 3 まで進んだ
+    // 保存したのはヘッド 2。保存の間にヘッド 3 まで進んだ
     vi.mocked(viewEdit).mockResolvedValue(
       result({
         status: status({ rev: 3, head: 3, dirty: true, saving: null }),

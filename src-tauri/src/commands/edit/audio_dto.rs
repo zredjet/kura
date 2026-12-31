@@ -211,7 +211,7 @@ pub struct EditSpecRequestDto {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum EditSpectroChannelsDto {
-    /// チャンネルごとの段（波形と同じ。モノラルは 1 段）。
+    /// チャンネルごとのレーン（波形と同じ。モノラルは 1 レーン）。
     Split {},
     /// 1 つ（和・M・S・各チャンネル）。
     One { channel: EditSpecChannelDto },
@@ -337,7 +337,7 @@ pub enum EditAudioMarksDto {
     Trim { start: u64, end: u64 },
     /// フェード。`inEnd`・`outStart` は三角の位置（フェードインの終わり・フェードアウトの始まり）。`inStart`・`outEnd` は
     /// 曲線を引く見かけの始まり・終わり（フェードの区間の写像を延ばした位置。符号つきで、下流で先頭・終わりを切られていれば
-    /// 出力の範囲の外）。どれも長さ 0・コピーできなければ null（`inStart`・`outEnd` が null なら曲線を描かない）。
+    /// 出力の範囲の外）。どれも長さ 0・写像できなければ null（`inStart`・`outEnd` が null なら曲線を描かない）。
     Fade {
         in_start: Option<i64>,
         in_end: Option<u64>,
@@ -346,7 +346,7 @@ pub enum EditAudioMarksDto {
     },
     /// ループの区間。
     Loop { start: u64, end: u64 },
-    /// 帯域編集ノードの入力座標から出力フレームへのコピー（下流の `audio.trim` / `audio.resample` を反映）。
+    /// 帯域編集ノードの入力座標から出力フレームへの写像（下流の `audio.trim` / `audio.resample` を反映）。
     BandEdit { map: Vec<EditSourcePieceDto> },
 }
 
@@ -384,7 +384,7 @@ pub struct EditAudioNodeDto {
     pub in_rate: u32,
     pub in_frames: u64,
     pub in_channels: u16,
-    /// ハンドルの位置（コピーできない・フラグのない操作は null）。
+    /// ハンドルの位置（写像できない・フラグのない操作は null）。
     pub marks: Option<EditAudioMarksDto>,
 }
 
@@ -510,7 +510,7 @@ pub struct EditAudioViewDto {
     pub valid: Vec<EditSpanDto>,
     /// 波形のレベルの状態。
     pub peaks: EditPeaksInfoDto,
-    /// 出力のフレームを元のフレームへ写像する区分（コピーできなければ null：聞き比べを出さない）。
+    /// 出力のフレームを元のフレームへ写像する区分（写像できなければ null：聞き比べを出さない）。
     pub source_map: Option<Vec<EditSourcePieceDto>>,
     /// 出力につながるノード。
     pub nodes: Vec<EditAudioNodeDto>,
@@ -525,8 +525,8 @@ pub struct EditAudioViewDto {
     pub drawn_nodes: u64,
     /// 描くのにかかった時間（ミリ秒）。
     pub ms: f64,
-    /// ストリーミング求解の進み（0〜1。M17 段 3）。null でなければ、先頭の文書のストリーミング求解をバックグラウンドで進めていて、この表示（`rev`）は最後に
-    /// 公開した rev の計画で描いた先頭より古いもの。フロントは古い表示として当て（手元の値・枠を戻さない）、`work: true` を
+    /// ストリーミング求解の進み（0〜1。M17 段 3）。null でなければ、ヘッドの文書のストリーミング求解をバックグラウンドで進めていて、この表示（`rev`）は最後に
+    /// 公開した rev の計画で描いた先頭より古いもの。フロントは古い表示として適用し（手元の値・枠を戻さない）、`work: true` を
     /// 要求し続ける（ドラッグ中も操作が止まったら）。解き終えると新しい rev の表示になる。
     pub solving: Option<f64>,
     /// 要求したスペクトルのポートの状態（M17 段 4。`/edit/{session}/spec/{key}/{channel}/0/{chunk}` でタイルを取る）。
@@ -676,7 +676,7 @@ pub struct EditSpecPortDto {
     /// ポートのレート・長さ（フレーム）。
     pub rate: u32,
     pub frames: u64,
-    /// 式 `kura-spec/1` のウインドウの大きさ・hop・帯域の数。
+    /// 式 `kura-spec/1` の窓の大きさ・hop・帯域の数。
     pub n: u32,
     pub hop: u32,
     pub bands: u32,
@@ -725,7 +725,7 @@ pub struct EditSpectroDto {
     /// ポートのレート・長さ（フレーム）。
     pub rate: u32,
     pub frames: u64,
-    /// 式 `kura-spec/1` のウインドウの大きさ・hop・帯域の数。
+    /// 式 `kura-spec/1` の窓の大きさ・hop・帯域の数。
     pub n: u32,
     pub hop: u32,
     pub bands: u32,

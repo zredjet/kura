@@ -8,7 +8,7 @@
 //!   読み取り・m4a の時刻の書き換え・入力のサンプルの修正）は、すべてこの層の Rust（整数の式）で行う。OS に依存するのは
 //!   backend が書いた画素・PCM・AAC のバイト列だけ。Linux ではダミーの backend（`testing::platform`）で同じ adapter を通す。
 //! - 2 段の呼び出し：adapter が入力を `max_value_bytes` まで読み → backend が開いて形を返す → adapter が上限・予算を
-//!   確認して `try_reserve_exact` で確保 → backend が adapter の領域に書く（画像は帯域、音声・AAC はチャンクごと。合間で
+//!   確認して `try_reserve_exact` で確保 → backend が adapter の領域に書く（画像はバンド、音声・AAC はチャンクごと。合間で
 //!   adapter が中止を見て進捗を出す）。backend は渡された領域を呼び出しのあいだだけ書き、保持しない。backend の
 //!   ハンドル（開いたもの）は `Drop` で 1 度だけ閉じる。
 //! - 段は `Tier::Platform`、`reproducible()` は偽（読んだ元に初めて保存するとき（保存のジョブが描くのと同じ読み取りから作る。docs/editing.md §9.4）
@@ -41,7 +41,7 @@ pub const STATUS_UNSUPPORTED: i32 = 1;
 pub const STATUS_FAILED: i32 = 2;
 /// 状態の番号：中止した（Swift の中のループが中止のコールバックを見た）。
 pub const STATUS_CANCELED: i32 = 3;
-/// 状態の番号：呼び方のエラー（範囲の外の帯域・小さすぎる領域・閉じたハンドル。kura の内部エラー）。
+/// 状態の番号：呼び方のエラー（範囲の外のバンド・小さすぎる領域・閉じたハンドル。kura の内部エラー）。
 pub const STATUS_INVALID: i32 = 4;
 /// 状態の番号：ヘッダと内容の大きさ・形式が合わない。
 pub const STATUS_MISMATCH: i32 = 5;
@@ -177,7 +177,7 @@ mod tests {
         ));
     }
 
-    /// エンジンのエラーへのコピー：扱えない変種は次の段へ回る `Unsupported`、呼び方のエラーは内部エラー。
+    /// エンジンのエラーへの変換：扱えない変種は次の段へ回る `Unsupported`、呼び方のエラーは内部エラー。
     #[test]
     fn maps_to_engine_errors() {
         let id = "x-dec/1";

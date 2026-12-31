@@ -1,6 +1,6 @@
 //! Swift の Platform のコーデック（ImageIO・AudioToolbox）の C API。Platform のコーデックの `unsafe` はここだけに置き、外へは
 //! 安全な型（[`SwiftImage`]・[`SwiftAudio`]・[`SwiftAac`]）を出す。正本は `swift/Sources/KuraMacC/include/kura_mac_ffi.h`
-//! （関数のプロトタイプ・構造体・番号。変えたら KURA_FFI_ABI・[`ABI`] を上げ、下の extern の宣言と `abi.rs` を同じに変換する）。
+//! （関数のプロトタイプ・構造体・番号。変えたら KURA_FFI_ABI・[`ABI`] を上げ、下の extern の宣言と `abi.rs` を同じに修正する）。
 //! 下の extern の宣言は、`abi.rs` のテストがヘッダのプロトタイプと文字列で照合する（Swift の定義とヘッダは
 //! `Codec/FfiCheck.swift` がコンパイル時に照合する）。
 //!

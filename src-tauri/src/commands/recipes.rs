@@ -172,7 +172,7 @@ fn runtime_of(session: &LibrarySession) -> Result<Arc<EngineRuntime>, AppError> 
     Ok(engine.runtime()?.clone())
 }
 
-/// エディタの先頭の文書を読んで、選んだものを作る（`f` に渡す）。
+/// エディタのヘッドの文書を読んで、選んだものを作る（`f` に渡す）。
 /// 見本編集でバインディング解決された未編集パラメータは元の見本リテラルへ復元される（ADR-200）。
 fn with_editor_pick<T>(
     session: &LibrarySession,
@@ -223,7 +223,7 @@ pub async fn recipe_get(state: State<'_, AppState>, id: i64) -> Result<RecipeDto
     .await
 }
 
-/// エディタ（`session`）の先頭の文書からレシピを作る（`keep` のノードだけを含める。`withFormat` が偽なら出力は「元と同じ」。
+/// エディタ（`session`）のヘッドの文書からレシピを作る（`keep` のノードだけを含める。`withFormat` が偽なら出力は「元と同じ」。
 /// 結び付けはエディタの文書のノードで指す）。ID を返す。
 #[tauri::command]
 #[specta::specta]
@@ -262,7 +262,7 @@ pub async fn recipe_create(
     .await
 }
 
-/// レシピ `id` の内容（文書・結び付け・ML 入力・事前解析）を、エディタ（`session`）の先頭の文書から作り直して差し替える（ID・名前・説明・並びは
+/// レシピ `id` の内容（文書・結び付け・ML 入力・事前解析）を、エディタ（`session`）のヘッドの文書から作り直して差し替える（ID・名前・説明・並びは
 /// そのまま。見本で編集の保存）。
 #[tauri::command]
 #[specta::specta]
@@ -374,7 +374,7 @@ fn library_root(session: &LibrarySession) -> Result<PathBuf, AppError> {
         .map_err(|e| AppError::internal(e.to_string()))
 }
 
-/// 書き出し・読み込みのパス：絶対パスで、ライブラリ（`root`。たどったもの）の外。親のフォルダはたどって確認、もうある名前は
+/// 書き出し・読み込みのパス：絶対パスで、ライブラリ（`root`。たどったもの）の外。親のフォルダはたどって確認し、もうある名前は
 /// リンクをたどった先も確認する（ライブラリの中を指すシンボリックリンクを選んでも、ライブラリのファイルに触れない）。
 fn outside_library(root: &Path, path: &str) -> Result<PathBuf, AppError> {
     let path = PathBuf::from(path);

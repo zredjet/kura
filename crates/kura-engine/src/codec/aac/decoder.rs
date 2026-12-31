@@ -2,7 +2,7 @@
 //! section・scalefactor・pulse・TNS・スペクトル）、逆量子化、PNS・M/S・intensity・TNS、フィルタバンク。
 //!
 //! ツールの順は ISO と同じ：逆量子化 → PNS → M/S → intensity → TNS → フィルタバンク。PNS の雑音は ChaCha8（ADR-220 (3)。
-//! 決まったシードから流れの先頭から順に使う）。M/S は両方のチャンネルのバンドが普通の符号表（1〜11）のときだけ、PNS のバンドは M/S の
+//! 決まったシードからストリームの先頭から順に使う）。M/S は両方のチャンネルのバンドが普通の符号表（1〜11）のときだけ、PNS のバンドは M/S の
 //! フラグがあれば両方のチャンネルに同じ乱数の並びを使う（ISO 4.6.13.3）。
 
 use rand_chacha::ChaCha8Rng;
@@ -247,7 +247,11 @@ impl AacDecoder {
                     next += 1;
                     self.pair(&mut bits, a, b)?;
                 }
-                2 => return Err(unsupported("CCE（coupling）のある AAC は次の段で読みます")),
+                2 => {
+                    return Err(unsupported(
+                        "CCE（coupling）のある AAC にはまだ対応していません",
+                    ));
+                }
                 // DSE
                 4 => {
                     bits.read(4)?;
@@ -273,7 +277,7 @@ impl AacDecoder {
                     if count > 0 {
                         let ext = bits.read(4)?;
                         if ext == 13 || ext == 14 {
-                            return Err(unsupported("HE-AAC（SBR）は次の段で読みます"));
+                            return Err(unsupported("HE-AAC（SBR）にはまだ対応していません"));
                         }
                         bits.skip(count * 8 - 4)?;
                     }
@@ -583,7 +587,7 @@ impl Ctx<'_> {
         // gain_control_data
         if bits.bit()? {
             return Err(unsupported(
-                "gain control（SSR）のある AAC は次の段で読みます",
+                "gain control（SSR）のある AAC にはまだ対応していません",
             ));
         }
         // spectral_data（窓の組ごとに、バンドごとに組の窓を順に）。pulse がなければ（ほとんど）読みながら逆量子化まで、あれば
@@ -936,7 +940,7 @@ fn tns(ctx: &Ctx<'_>, ics: &mut Ics, max_long: usize, max_short: usize) {
 /// 要素の並びが channel_configuration の配置（ISO の表 1.19）と合わない（2 チャンネルに SCE が 2 つ・要素が足りないなど）。
 /// 壊れたファイルと決めつけず、ほかの並べ方で読める次の段（AudioToolbox・ffmpeg）へ回す。
 fn mismatch() -> EngineError {
-    unsupported("要素の並びが配置（channel_configuration）と合わない AAC は次の段で読みます")
+    unsupported("要素の並びが配置（channel_configuration）と合わない AAC にはまだ対応していません")
 }
 
 /// PCE を読み飛ばす（ISO/IEC 14496-3 4.4.1.1 program_config_element）。

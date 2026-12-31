@@ -707,7 +707,7 @@ pub(crate) fn make_work(
             options: cx.opts.clone(),
         };
         let id = stage.id;
-        // 読みのエラーは、ストアのエラーにコピーされる前の形で保持する（ツールがない・中止・次の段へ回す、を見分ける）。ライター（作業用の
+        // 読みのエラーは、ストアのエラーに変換される前の形で保持する（ツールがない・中止・次の段へ回す、を見分ける）。ライター（作業用の
         // ファイル）の Io は読みのエラーと分けて保持する
         let mut read_err: Option<(EditorError, bool)> = None;
         let mut write_err: Option<(std::io::Error, u64)> = None;

@@ -1241,7 +1241,7 @@ pub(super) fn photo_24mp_multilayer_editor_reserved_check() {
             );
             assert_eq!(
                 lv2_evicted, 0,
-                "{label} Display P3 段 2 で追い出しが起きています"
+                "{label} Display P3 レベル 2 で追い出しが起きています"
             );
         }
     }

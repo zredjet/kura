@@ -101,7 +101,7 @@ pub fn start_merge(jobs: &JobManager, req: &MergeRequest) -> Result<JobId> {
     })
 }
 
-/// N → 1 でスキップする規則（ゴミ箱・画像でない・前の保存。開いている・下書きはスキップしない）。並べられるなら先頭。
+/// N → 1 でスキップする規則（ゴミ箱・画像でない・前の保存。開いている・下書きはスキップしない）。並べられるならヘッド。
 pub(super) fn merge_skip(
     engine: &crate::edit::EngineServices,
     db: &Db,
@@ -147,7 +147,7 @@ pub(super) struct Piece {
     pub(super) read: InputRead,
 }
 
-/// 先頭 `head` のアイテムの今の内容の形を読む（段の順。`hooks` で予算とフラグ）。読めなければ Err（行の失敗）。
+/// ヘッド `head` のアイテムの今の内容の形を読む（段の順。`hooks` で予算とフラグ）。読めなければ Err（行の失敗）。
 pub(super) fn read_piece(
     engine: &crate::edit::EngineServices,
     library: &crate::library::Library,

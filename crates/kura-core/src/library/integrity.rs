@@ -78,7 +78,7 @@ const BLOB_ID_MISMATCH: &str =
     "SELECT i.id FROM items i LEFT JOIN blobs b ON b.id = i.blob_id WHERE b.hash IS NOT i.hash";
 
 /// `items.blob_id`（台帳の行の ID のコピー。0010 のトリガが入れる）が hash の台帳の行と食い違うアイテムを修正し、修正した数を返す。
-/// トリガがコピーするので食い違わないはずだが、事実の検索とタイルの事実はこの列で引くので、いま確認するときに変換する（items を 1 回
+/// トリガがコピーするので食い違わないはずだが、事実の検索とタイルの事実はこの列で引くので、いま確認するときに修正する（items を 1 回
 /// 走査して台帳を整数の主キーで引く。10 万件で約 10ms。食い違いがあるときだけ書く。全件の走査なので起動ごとには呼ばない）。
 pub fn repair_blob_ids(db: &Db) -> Result<u64> {
     let mismatched: i64 = db.read(|conn| {

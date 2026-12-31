@@ -785,7 +785,7 @@ fn encode_and_write_png(
     let raster = Raster::from_rows(width, height, format, None, &pixels).map_err(|e| {
         (
             WireErrorCode::Failed,
-            format!("{label} Raster を組めません: {e}"),
+            format!("{label} Raster を組み立てられません: {e}"),
         )
     })?;
     drop(pixels);

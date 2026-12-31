@@ -123,7 +123,7 @@ export const editorAudio = {
   // 素材の設定
   assetSettingsCheckAudio:
     '長さが変わりました。試聴のループが新しい長さに合っているか確認してください',
-  /** チャンネルの段の左上のマーク（モノラルは出さない。ステレオは L・R、3 つ目からは番号）。 */
+  /** チャンネルのレーンの左上のマーク（モノラルは出さない。ステレオは L・R、3 つ目からは番号）。 */
   channelLabel: (i: number, channels: number) =>
     channels <= 1 ? '' : i === 0 ? 'L' : i === 1 ? 'R' : String(i + 1),
   zoomIn: '拡大（⌘+）',
@@ -170,7 +170,7 @@ export const editorAudio = {
   },
   // ダイナミクス（M18 段 5）
   dynamics: {
-    /** 波形のレベルの右上のラベル（圧縮量の重ね）。 */
+    /** 波形のレーンの右上のラベル（圧縮量の重ね）。 */
     grLabel: '圧縮量',
     /** ラベルに添える（どの段にも系列の最も深い量を描くとき）。 */
     grLabelWith: (note: 'midSide' | 'channels') =>

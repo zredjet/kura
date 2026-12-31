@@ -1,4 +1,4 @@
-/* Main.dc.html の外枠：ウィンドウの余白 8px、ペインの間隔 8px */
+/* Main.dc.html の外枠：ウインドウの余白 8px、ペインの間隔 8px */
 
 .shell {
   position: relative;
@@ -17,7 +17,7 @@
 
 /*
  * サイドバーを隠したとき：信号機（x=25〜85、y=26〜40。architecture.md §11）を避けるよう、
- * ツールバーは左を、ほかの画面は上をあける。信号機のまわりはウィンドウのドラッグ領域にする
+ * ツールバーは左を、ほかの画面は上をあける。信号機のまわりはウインドウのドラッグ領域にする
  */
 .shell[data-sidebar='hidden'] .main {
   --traffic-inset: calc(var(--space-6) * 3 + var(--space-1));

@@ -10,7 +10,7 @@
 //!   （段 l 以上の列 × チャンネル。[`chunk_bytes`]）が [`SPECTRO_BYTES`] を超えれば 1 レベルずつ粗くし、いちばん粗いレベルでも
 //!   超えれば作り始め位置から遠いタイルを切る（切ったタイルは `ready`・`pending` に入らない）。
 //! - 作る順：段 l のタイル（f_l チャンク）を作り始め位置に近い順に並べ、ストアに欠けたチャンクを続いたまとまり（
-//!   `group_chunks` まで）ごとに作る。1 つのまとまりはポートを 1 回だけストリーミング、要るチャンネルをすべて式に通して、段 l 以上の
+//!   `group_chunks` まで）ごとに作る。1 つのまとまりはポートを 1 回だけ流し、要るチャンネルをすべて式に通して、段 l 以上の
 //!   列をストア（アナライザと分け合う。面はどちらか一方）に入れる。
 //! - 1 回の要求で作る量：バックグラウンドの要求は区切りの締め切りで（波形のレベル・計測が残っていれば半分。`Limit::split`）、ほかの要求
 //!   （編集操作・表示・ストリーミング求解の間の表示）は `INLINE_CHUNKS` チャンクまで。速さの見積もりはアナライザと分ける（1 チャンクで
@@ -44,7 +44,7 @@ pub const SPECTRO_BYTES: u64 = SPEC_STORE_BYTES / 2;
 /// スペクトログラムのチャンネルの選び方。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpectroChannels {
-    /// チャンネルごとのレベル（波形と同じ。モノラルは 1 レベル）。
+    /// チャンネルごとのレーン（波形と同じ。モノラルは 1 レベル）。
     Split,
     /// 1 つ（和・M・S・各チャンネル）。
     One(SpecChannel),
@@ -141,7 +141,7 @@ pub fn pick_level(params: &SpecParams, span: u64, width: u32) -> u8 {
     level
 }
 
-/// 1 チャンク・1 チャンネルの段 `level` 以上の列の量（バイト。ストアに入れる量）。
+/// 1 チャンク・1 チャンネルのレベル `level` 以上の列の量（バイト。ストアに入れる量）。
 pub fn chunk_bytes(params: &SpecParams, level: u8) -> u64 {
     let (per, bands) = (params.frames_per_chunk(), params.bands().len() as u64);
     (level..params.levels())
@@ -217,7 +217,7 @@ impl Editor {
         let codes: Vec<u16> = channels.iter().map(|c| chan_code(*c)).collect();
         let size = AUDIO_CHUNK as u64;
         let total = port.frames.div_ceil(size);
-        // 見えている区間（なければ全体）と作り始め位置をポートにコピーする
+        // 見えている区間（なければ全体）と作り始め位置をポートに写像する
         let spans = port.to_port(&[avp.visible.unwrap_or((0, out_frames))]);
         let from = req
             .anchor
@@ -365,7 +365,7 @@ impl Editor {
         })
     }
 
-    /// ポートのチャンク [c0, c1) を 1 回だけストリーミング、チャンネル `channels` を式に通して、段 `level` 以上の列をストアに入れる。
+    /// ポートのチャンク [c0, c1) を 1 回だけ流し、チャンネル `channels` を式に通して、段 `level` 以上の列をストアに入れる。
     #[allow(clippy::too_many_arguments)]
     fn build_spectro(
         &self,

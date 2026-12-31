@@ -1617,7 +1617,7 @@ impl SvgCodec {
         }
         if images.load(Ordering::Relaxed) {
             return Err(EngineError::Unsupported(
-                "画像（埋め込みの SVG・ラスター画像・外部のファイル）を含む SVG は、この段では読めません".into(),
+                "画像（埋め込みの SVG・ラスター画像・外部のファイル）を含む SVG は、まだ読み込めません".into(),
             ));
         }
         Ok((tree, guard.left()))
@@ -3167,7 +3167,7 @@ mod tests {
             "<g/>".repeat(12_000)
         );
         assert!(matches!(decode(&many), Err(EngineError::Limit(_))));
-        // 深い入れ子のどの段にも参照の多い規則がヒット、その中に図形が並ぶ（図形はどれも受け継いだ参照をすべて使う）
+        // 深い入れ子のどの段にも参照の多い規則が一致し、その中に図形が並ぶ（図形はどれも受け継いだ参照をすべて使う）
         let rules: String = (0..4_000)
             .map(|i| format!("g{{fill:url(#p{i})}}"))
             .collect();
@@ -3280,12 +3280,12 @@ mod tests {
         let svg = r#"xmlns="http://www.w3.org/2000/svg" width="4" height="4""#;
         for doc in [
             format!(
-                r#"<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY ns "鞍"><!-- コメント -->]><svg {svg}/>"#
+                r#"<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY ns "鞍"><!-- 注釈 -->]><svg {svg}/>"#
             ),
             format!(r#"<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY ns "x">]>鞍<svg {svg}/>"#),
             r#"<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY ns "x"><circle/></svg>ü鞍"#.to_string(),
             format!(r#"<?xml version="1.0"?><!DOCTYPE svg [ü鞍 'あ' "い" <?pi う?>]><svg {svg}/>"#),
-            format!(r#"<!-- 前置きのコメント --><?pi え?><svg {svg}/>"#),
+            format!(r#"<!-- 前置きの注釈 --><?pi え?><svg {svg}/>"#),
         ] {
             let r = crate::testing::catch_own_panic(|| decode(&doc));
             assert!(r.is_ok(), "{doc}: {r:?}");

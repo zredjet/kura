@@ -340,7 +340,7 @@ impl AudioProducer for OneChunk<'_> {
     }
 }
 
-/// 内側の流れの begin・finish を呼び出し側へ渡さず、窓だけを渡す包み。
+/// 内側のストリームの begin・finish を呼び出し側へ渡さず、窓だけを渡す包み。
 struct Forward<'s> {
     sink: &'s mut dyn AudioSink,
     begun: bool,

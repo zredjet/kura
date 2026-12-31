@@ -119,7 +119,7 @@ impl AacCodec {
                     // esds に DecoderSpecificInfo がない（前の symphonia はコンテナのレートとチャンネルで LC とみなした）。
                     // 形を決めきれないので次の段へ
                     return Err(super::unsupported(
-                        "AudioSpecificConfig のない m4a の AAC は次の段で読みます",
+                        "AudioSpecificConfig のない m4a の AAC にはまだ対応していません",
                     ));
                 }
                 let cfg = config::parse_asc(&t.cookie)?;

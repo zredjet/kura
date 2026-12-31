@@ -941,7 +941,7 @@ fn chunk_lru_loads_once_and_wakes_waiters() {
 }
 
 /// E36：ソースの LRU は上限を超えない（1 つで上限を超えるものは入れない）。ファイルのソースは、開くときに読まず、同じチャンクは
-/// LRU にヒット、上限の小さいソースでも値は同じ（読み直すだけ）。値のソース（`MemorySource`）は実体をコピーせずに返す。
+/// LRU にヒットし、上限の小さいソースでも値は同じ（読み直すだけ）。値のソース（`MemorySource`）は実体をコピーせずに返す。
 #[test]
 fn source_lru_stays_within_its_capacity() {
     let chunk = |n: usize, v: f32| vec![Arc::new(vec![v; n]), Arc::new(vec![v; n])];

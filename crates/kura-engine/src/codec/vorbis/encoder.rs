@@ -915,7 +915,7 @@ mod tests {
             .collect()
     }
 
-    /// lewton の `OggStreamReader`（inside_ogg.rs:140–205）の末尾の切り詰めをコピーしたもの：音声パケットごとの lewton の出力の
+    /// lewton の `OggStreamReader`（inside_ogg.rs:140–205）の末尾の切り詰めを移植したもの：音声パケットごとの lewton の出力の
     /// 長さ `outs` と Ogg のページから、リーダーが返す総数を出す（ogg 0.8 の `last_in_page`・`last_in_stream`・`absgp_page`）。
     fn lewton_reader_total(outs: &[u64], ps: &[Page], spans: &[(usize, usize)]) -> u64 {
         let mut cur: Option<u64> = None;

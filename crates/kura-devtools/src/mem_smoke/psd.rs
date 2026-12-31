@@ -1377,7 +1377,7 @@ pub(super) fn generate_m22_verify_sample() {
         vec![pt_entry, PortRef::Node { id: pt_c1_paint }],
         62,
         meta(
-            "通過子・ハイライトバンド（スクリーン）",
+            "通過子・ハイライト帯（スクリーン）",
             LayerRole::Pixel,
             false,
         ),
@@ -1439,7 +1439,7 @@ pub(super) fn generate_m22_verify_sample() {
         ],
         67,
         meta(
-            "通過グループ（仕上げバンド）",
+            "通過グループ（仕上げ帯）",
             LayerRole::PassThroughGroup,
             false,
         ),

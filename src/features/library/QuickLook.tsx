@@ -50,7 +50,7 @@ export function QuickLook() {
 
   const index = selectedId !== null && ids ? ids.indexOf(selectedId) : -1;
   const item = selectedId !== null ? getCached(selectedId) : undefined;
-  // 素材（M11）：アニメはバーを canvas で回し、音声は波形と再生の位置を出す
+  // 素材（M11）：アニメはストリップを canvas で回し、音声は波形と再生の位置を出す
   const assetData = useAssetData(open && item && item.kind !== 'video' ? item.id : null);
   const asset = assetData.asset?.itemId === item?.id ? assetData.asset : null;
   const anim = asset && assetData.anim.status === 'ready' ? assetData.anim.anim : null;
@@ -150,7 +150,7 @@ export function QuickLook() {
         )}
         {item?.kind === 'image' && !anim && (
           // 元のファイル（ブラウザで表示できない形式は大きいサムネイル）。透過は市松模様、ドット絵は整数倍。
-          // アニメはバーを待つ間・作れないときも先頭のコマ（WebKit が <img> で回さないように大きいサムネイル）
+          // アニメはストリップを待つ間・作れないときも先頭のコマ（WebKit が <img> で回さないように大きいサムネイル）
           <MediaImage
             key={item.id}
             source={item}

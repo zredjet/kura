@@ -96,7 +96,7 @@ fn build_all(env: &Env, s: &str, view: &Viewport, n: u64) -> DynamicsInfo {
     panic!("作り終えません");
 }
 
-/// 流れを絶対の位置で集める。
+/// ストリームを絶対の位置で集める。
 struct Collect {
     planes: Vec<Vec<f32>>,
 }

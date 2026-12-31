@@ -9,8 +9,8 @@
  *   （`crates/kura-core/tests/vectors/edit/dyn_tile.json`）で Rust と照合する。
  * - 手元の表（`DynTileCache`）は (キー, bin, tile) → タイル。キーはノードの出力のポートの指紋なので内容は変わらない。上限を
  *   超えたら長く使っていないものから捨てる。
- * - レベルの割り当て（ADR-247）：系列がすべてチャンネル（L/R…）で、ノードの出力のチャンネルの数がレベルの数と同じなら、レベルごとに
- *   そのチャンネルの系列を描く。M/S のとき・数が違うときは、どのレベルにもすべての系列の最も深い量を描き、ラベルに添える。
+ * - レーンの割り当て（ADR-247）：系列がすべてチャンネル（L/R…）で、ノードの出力のチャンネルの数がレーンの数と同じなら、レーンごとに
+ *   そのチャンネルの系列を描く。M/S のとき・数が違うときは、どのレーンにもすべての系列の最も深い量を描き、ラベルに添える。
  * - 尺：曲の全体の最も深い量で 12・24・48 dB を選ぶ（`grScale`）。
  */
 
@@ -183,7 +183,7 @@ export function outSpanToNode(
   return out;
 }
 
-/** ノードの出力のフレームの区間 `[a, b)` に掛かる段 `bin` のタイルの番号の範囲 `[first, last)`（レベルの中に収める）。 */
+/** ノードの出力のフレームの区間 `[a, b)` に掛かるレベル `bin` のタイルの番号の範囲 `[first, last)`（レベルの中に収める）。 */
 export function dynTileRange(a: number, b: number, bin: number, frames: number): [number, number] {
   if (!(frames > 0)) return [0, 0];
   const n = Math.ceil(Math.ceil(frames / bin) / DYN_TILE_BINS);
@@ -239,7 +239,7 @@ export function dynSampleAt(
   return null;
 }
 
-/** レベルの割り当て：レベルごとに描く系列の番号と、ラベルに添える言葉（チャンネルごとなら null）。 */
+/** レーンの割り当て：レーンごとに描く系列の番号と、ラベルに添える言葉（チャンネルごとなら null）。 */
 export interface GrLanes {
   lanes: number[][];
   merged: 'midSide' | 'channels' | null;
@@ -282,8 +282,8 @@ export function bandMotion(
 }
 
 /**
- * 系列の並び `layout` をレベル（`lanes` レベル）に割り当てる。系列がすべてチャンネルで、ノードの出力のチャンネルの数 `outChannels` が
- * レベルの数と同じで、どのレベルにもそのチャンネルの系列があればレベルごと。そうでなければ、どのレベルにもすべての系列（最も深い量）。
+ * 系列の並び `layout` をレーン（`lanes` レーン）に割り当てる。系列がすべてチャンネルで、ノードの出力のチャンネルの数 `outChannels` が
+ * レーンの数と同じで、どのレーンにもそのチャンネルの系列があればレーンごと。そうでなければ、どのレーンにもすべての系列（最も深い量）。
  */
 export function grLanes(
   layout: readonly EditSeriesSlotDto[],
@@ -326,7 +326,7 @@ export interface GrColumnsInput {
   map: readonly EditSourcePieceDto[];
   /** 試すレベル（`dynBinOrder`）。 */
   bins: readonly number[];
-  /** レベルごとの系列の番号（`grLanes`）。 */
+  /** レーンごとの系列の番号（`grLanes`）。 */
   lanes: readonly (readonly number[])[];
   /** 描く区間（出力の小数のフレーム）と列の数。 */
   start: number;
@@ -345,7 +345,7 @@ export interface GrDeepest {
 }
 
 /**
- * 列ごと・レベルごとの最も深い量（dB。0 以下）を `out`（列 → レベル。長さは列 × レベル）に、埋めたかを `has`（列ごと）に書く。コピーの
+ * 列ごと・レーンごとの最も深い量（dB。0 以下）を `out`（列 → レーン。長さは列 × レーン）に、埋めたかを `has`（列ごと）に書く。写像の
  * 区分の外・手元にタイルのない列は埋めない。最も深い箇所を返す（深さ 0 だけなら null）。
  */
 export function fillGrColumns(

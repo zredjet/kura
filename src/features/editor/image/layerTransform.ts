@@ -223,7 +223,7 @@ export function ancestorIsolatedGroupInfo(
 }
 
 /**
- * 自身の枝下流または祖先 `IsolatedGroup` に幾何変形があるため、
+ * 自身のブランチ下流または祖先 `IsolatedGroup` に幾何変形があるため、
  * キャンバス上の図形／パスハンドルや文字ボックス幅ハンドルを抑止すべきか。
  */
 export function hasVectorCanvasTransform(

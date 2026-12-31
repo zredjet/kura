@@ -5,7 +5,7 @@
 //!   予算の確保はプールの外）。保存（`edit_save`）だけが保存のジョブを投入する。
 //! - `edit_open` → `{ session, …, result }`：前のエディタは閉じる。下書きがあれば `draft.exists`（`fromDraft: true` で開き直すと
 //!   下書きの文書で開く）。
-//! - `edit_step`（編集操作をまとめて適用、描くのは最後に 1 回）・`edit_view`（パン・ズーム・段の変更だけ）→ 状態・文書の差分・表示。
+//! - `edit_step`（編集操作をまとめて適用し、描くのは最後に 1 回）・`edit_view`（パン・ズーム・レベルの変更だけ）→ 状態・文書の差分・表示。
 //!   表示のタイルは kura:// の `/edit/{session}/{rev}/{level}/{frame}/{tx}/{ty}`（`.png` で PNG）で、`view.changed` のタイル
 //!   だけを今の rev で取り直す。新しい要求が来ると前の描画は止まり、`view.type` が `superseded` になる（適用した編集操作は残る）。
 //! - 編集操作は kura-engine の `Edit`（feature `specta` で TS に出す）。拒否した編集操作は `rejected`（指摘はノード・引数つき）、描けなければ
@@ -160,7 +160,7 @@ pub async fn edit_step(
     .await
 }
 
-/// 表示だけ（パン・ズーム・段の変更。保存が終わったあとの状態もこれで取り直す）。
+/// 表示だけ（パン・ズーム・レベルの変更。保存が終わったあとの状態もこれで取り直す）。
 #[tauri::command]
 #[specta::specta]
 pub async fn edit_view(
@@ -194,7 +194,7 @@ pub async fn edit_sample(
     .await
 }
 
-/// 表示用ヒストグラム：今の rev の出力全体（または指定ノードの入力 0 全体）を長辺 ≥ 512 px の最粗段で描いて数える。
+/// 表示用ヒストグラム：今の rev の出力全体（または指定ノードの入力 0 全体）を長辺 ≥ 512 px の最も粗いレベルで描いて数える。
 /// 進行中の表示は止めず、新しい要求に取って代わられたら null を返す。
 #[tauri::command]
 #[specta::specta]
@@ -267,7 +267,7 @@ pub async fn edit_mask_view(
     .await
 }
 
-/// 指定レイヤーのブランチ出力を長辺 96 px 目標の最粗段で評価してサムネイルタイル配信可能にする（M22 段 2）。
+/// 指定レイヤーのブランチ出力を長辺 96 px 目標の最も粗いレベルで評価してサムネイルタイル配信可能にする（M22 段 2）。
 #[tauri::command]
 #[specta::specta]
 pub async fn edit_layer_thumb(
@@ -387,7 +387,7 @@ pub async fn edit_find_loop_points(
     .await
 }
 
-/// 音声のエディタ：現在の出力へ流れの `audio.silence` v1 をストリーミング、前後の無音を `Dim::Exact` な `audio.trim` 1 操作として確定する（M27 段 3）。
+/// 音声のエディタ：現在の出力へストリームの `audio.silence` v1 を流し、前後の無音を `Dim::Exact` な `audio.trim` 1 操作として確定する（M27 段 3）。
 #[tauri::command]
 #[specta::specta]
 pub async fn edit_audio_auto_trim_silence(
@@ -480,7 +480,7 @@ pub async fn edit_eq_match_cancel(
     .await
 }
 
-/// 書ける形式の一覧（確定した先頭の出力の形で、保存のジョブと同じ今のコーデックセットで確認する）。保存が `FormatUnavailable` で
+/// 書ける形式の一覧（確定したヘッドの出力の形で、保存のジョブと同じ今のコーデックセットで確認する）。保存が `FormatUnavailable` で
 /// 拒否されたときに、フロントが形式を選ぶシートに使う。
 #[tauri::command]
 #[specta::specta]
@@ -809,7 +809,7 @@ pub async fn edit_cancel_ml(
     .await
 }
 
-/// 保存のジョブを投入する（確定した先頭を保存する。`format` を渡すと先に出力の形式を変える編集操作を確定する）。保存が待っている間は
+/// 保存のジョブを投入する（確定したヘッドを保存する。`format` を渡すと先に出力の形式を変える編集操作を確定する）。保存が待っている間は
 /// Busy。
 #[tauri::command]
 #[specta::specta]

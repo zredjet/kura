@@ -1,7 +1,7 @@
 //! レシピ（docs/editing.md §4.3・§17 の E48・E49・E50。M14 段 1）。
 //!
 //! - E48：`.kurarecipe` の読み書き（往復・正規でない JSON・`requires` の照合・段ごとのエラー・壊れた入力・読み書きの上限の対称）。
-//! - E49：末尾に連結し（`doc::compose`）の出力の継ぎ方・ランダムな文書での構造・値・結合則・空のレシピ。
+//! - E49：末尾への連結（`doc::compose`）の出力の継ぎ方・ランダムな文書での構造・値・結合則・空のレシピ。
 //! - E50：結び付け（`Engine::instantiate`）の値の作り方・エラー・純粋さ・エディタの経路との一致。
 
 // テストの補助関数は #[test] の外にあるので、テストと同じく unwrap などを許す（clippy.toml の allow-*-in-tests が届かない）
@@ -1282,7 +1282,7 @@ fn bindings_json_round_trips() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// E49：末尾に連結し
+// E49：末尾への連結
 // ---------------------------------------------------------------------------------------------
 
 fn quantize(r: &mut ChaCha8Rng) -> Quantize {
@@ -1326,7 +1326,7 @@ fn random_output(r: &mut ChaCha8Rng, g: &mut Graph, audio: bool, recipe: bool) {
     };
 }
 
-/// 継いだ文書の出力は §4.3 の表どおり（Keep は先頭の形式・設定・量子化、To はレシピのもの）。
+/// 継いだ文書の出力は §4.3 の表どおり（Keep はヘッドの形式・設定・量子化、To はレシピのもの）。
 fn expected_output(base: &Graph, recipe: &Graph) -> (FormatChoice, Option<Quantize>) {
     match recipe.outputs[0].format {
         FormatChoice::Keep => (base.outputs[0].format.clone(), base.outputs[0].quantize),
@@ -1351,7 +1351,7 @@ fn compose_follows_the_rules_on_random_documents() {
         let len = below(&mut r, 4) as usize;
         let mut base = random_chain(&engine, &mut r, &input.shape(), len, false);
         random_output(&mut r, &mut base, audio, false);
-        // 出力の ID は 0 とは限らない（継いだ文書は先頭の ID を継ぐ）
+        // 出力の ID は 0 とは限らない（継いだ文書はヘッドの ID を継ぐ）
         base.outputs[0].id = OutputId(below(&mut r, 3) as u16);
         let shape_after = |g: &Graph| {
             engine
@@ -1392,7 +1392,7 @@ fn compose_follows_the_rules_on_random_documents() {
         assert_eq!(g.outputs[0].expand, Expand::One, "{at}");
         assert_eq!(
             g.outputs[0].id, base.outputs[0].id,
-            "{at}：出力の ID は先頭のもの"
+            "{at}：出力の ID はヘッドのもの"
         );
         kept += usize::from(r1.outputs[0].format == FormatChoice::Keep);
         // (c) 値：量子化を外した base の値に、出力を継いだレシピを適用した値と同じ
@@ -1826,7 +1826,7 @@ fn seconds_become_frames_at_the_node_rate() {
         .instantiate(&base, &resampled, &one_shape(shape), &Facts::default())
         .unwrap();
     assert_eq!(inst.graph.nodes[1].params["start"], json!(72_000));
-    // 先頭の文書の resample も効く（入力の形は継いだ文書の推論）
+    // ヘッドの文書の resample も効く（入力の形は継いだ文書の推論）
     let head = chain(&[("audio.resample", json!({ "rate": 22_050 }))]);
     let inst = engine
         .instantiate(
@@ -1900,7 +1900,7 @@ fn binding_errors_are_specific() {
             ..
         })
     ));
-    // Moved：格子の前に座標を変える操作（crop・flip）。外したノードは恒等。先頭の文書の操作は数えない
+    // Moved：格子の前に座標を変える操作（crop・flip）。外したノードは恒等。ヘッドの文書の操作は数えない
     let moved = |steps: &[(&str, J)], enabled: bool| {
         let mut g = chain(steps);
         g.push_linear(
@@ -2074,7 +2074,7 @@ fn binding_errors_are_specific() {
         engine.instantiate(&base, &merge_recipe(), &shapes(&sheet), &full_facts()),
         Err(BindError::Kind)
     ));
-    // Recipe：規則のバージョンの違う先頭・壊したレシピ
+    // Recipe：規則のバージョンの違うヘッド・壊したレシピ
     let mut other_rules = base.clone();
     other_rules.rules = doc::RULES + 1;
     assert!(matches!(
@@ -2095,7 +2095,7 @@ fn binding_errors_are_specific() {
 }
 
 /// 相対の指定の操作（`image.pad`・`image.fit_canvas`・`meta.anchor_pivot`）を、結び付けたノードの後ろに置いたレシピ：
-/// 結び付けた値のまま、相対の指定はアイテムの形で規則、計算した矩形・点の `image.canvas`・`meta.set_pivot` を具体的な
+/// 結び付けた値のまま、相対の指定はアイテムの形で決まり、計算した矩形・点の `image.canvas`・`meta.set_pivot` を具体的な
 /// 値で並べた文書と同じ値になる。座標を変える pad・fit_canvas を結び付けたノードの前に置くと `Moved`（anchor_pivot は
 /// 座標を変えないので前に置いてよい）。anchor_pivot の引数には結び付けを置けない。
 #[test]
@@ -2316,8 +2316,8 @@ fn bound_records_and_fact_digests() {
 /// 描いた出力（値のダイジェストと、固定のコーデックで書いた PNG・WAV のバイト列）。
 type Outputs = Vec<(Digest, Vec<u8>)>;
 
-/// エディタの経路：先頭を `EditSession` で開き、レシピのノードを結び付けた値で末尾に足して（外したノードは外し、レシピの
-/// 出力が To ならその形式・量子化を出力に置く。Keep なら先頭の出力に触らない）、差分の計画とキャッシュで描く。
+/// エディタの経路：ヘッドを `EditSession` で開き、レシピのノードを結び付けた値で末尾に足して（外したノードは外し、レシピの
+/// 出力が To ならその形式・量子化を出力に置く。Keep ならヘッドの出力に触らない）、差分の計画とキャッシュで描く。
 fn editor_render(
     engine: &Engine,
     base: &Graph,
@@ -2463,7 +2463,7 @@ fn contents(g: &Graph) -> Vec<(String, u16, J, u64, bool)> {
 }
 
 /// E50（E4 の延長）：結び付けた文書を一括の経路（正規の JSON・別のエンジン・キャッシュなしの render）で描いた値・PNG と
-/// WAV のバイト列・警告が、エディタの経路と同じ。ランダムな先頭の文書と、格子・ピボット・ループ・秒・コマの時間を結ぶ決まった
+/// WAV のバイト列・警告が、エディタの経路と同じ。ランダムなヘッドの文書と、格子・ピボット・ループ・秒・コマの時間を結ぶ決まった
 /// レシピ 8 つ（うち 2 つは結び付けたノードの後ろに相対の指定の操作 `image.pad`・`image.fit_canvas`・`meta.anchor_pivot`）。
 /// 継いだ文書とエディタの文書は、ノード ID を除いて同じ。
 #[test]
@@ -2562,10 +2562,10 @@ fn bound_documents_match_the_editor_path() {
             let at = format!("レシピ {k} の {round}");
             let input = make.generate().unwrap();
             let source = Digest(*blake3::hash(format!("{k}-{round}").as_bytes()).as_bytes());
-            // 先頭の文書：ランダムな編集（素材の設定は先頭の座標なので、先頭が座標を変えても適用できる）
+            // ヘッドの文書：ランダムな編集（素材の設定はヘッドの座標なので、ヘッドが座標を変えても適用できる）
             let len = below(&mut r, 3) as usize;
             let mut base = random_chain(&editor, &mut r, &input.shape(), len, false);
-            // 先頭の出力も形式・量子化を持つ（Keep のレシピは、エディタで足したときと同じくそれを継ぐ）
+            // ヘッドの出力も形式・量子化を持つ（Keep のレシピは、エディタで足したときと同じくそれを継ぐ）
             random_output(
                 &mut r,
                 &mut base,
@@ -2624,7 +2624,7 @@ fn bound_documents_match_the_editor_path() {
     }
     eprintln!("E50 の照合した回（レシピごと）：{matched_by:?}");
     assert!(matched >= 32, "{matched}");
-    // どの決まったレシピも照合している（先頭の編集で適用できない回ばかりにならない）
+    // どの決まったレシピも照合している（ヘッドの編集で適用できない回ばかりにならない）
     assert!(matched_by.iter().all(|n| *n >= 2), "{matched_by:?}");
 }
 

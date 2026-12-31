@@ -113,7 +113,7 @@ fn collect_tree_opts(
 }
 
 /// 生 PSD / PSB バイト列を `inspect_layers`・1 パス `shapes_batch`/`decode_batch`・個別 `shape`/`decode`・
-/// 境界インデックスプローブへストリーミング、パニック・`Internal`・1 パスとの 1 ビット不一致を検知する。
+/// 境界インデックスプローブへ流し、パニック・`Internal`・1 パスとの 1 ビット不一致を検知する。
 fn verify_raw_psd(bytes: &[u8], expect_valid: bool) -> Result<PsdFuzzOutcome, EngineError> {
     let limits = psd_fuzz_limits();
     let codecs = CodecSet::pinned();

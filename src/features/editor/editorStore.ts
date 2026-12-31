@@ -1,10 +1,10 @@
 /**
- * エディタのカーネルの状態と操作（M12 の段 5。M13 の段 6a で画像の部分を `image/imageStore.ts` へ分けた。docs/editing.md
+ * エディタのコアの状態と操作（M12 の段 5。M13 の段 6a で画像の部分を `image/imageStore.ts` へ分けた。docs/editing.md
  * §12.8・§12.12、design.md §3.1「画像エディタ」）。
  *
- * - カーネルが持つのは種類によらないもの：セッション・文書・状態・保存・シート・選んだ操作・指摘・結果が確定した編集操作の番号
+ * - コアが持つのは種類によらないもの：セッション・文書・状態・保存・シート・選んだ操作・指摘・結果が確定した編集操作の番号
  *   （`acked`）・応答の来ていない編集操作（`pendingSteps`）・種類（`kind`）。表示（タイル・波形・ズーム・ツール）は種類ごとの
- *   `EditorAdapter` が持ち、カーネルはその関数だけを呼ぶ。画面に出すものは Zustand に置き、要求は `RequestQueue`（1 つだけ出す）。
+ *   `EditorAdapter` が持ち、コアはその関数だけを呼ぶ。画面に出すものは Zustand に置き、要求は `RequestQueue`（1 つだけ出す）。
  *   開くたびにアダプタを作り、閉じたら捨てる（`dispose`）。
  * - 開く（`openEditorAs`）：前のエディタは閉じる。下書きがあれば下書きのシート（段 5b）。同じアイテムの前の保存が終わって
  *   いなければ Rust が拒否するので、開かずに `waiting` で止める（ADR-189）。種類からアダプタを選ぶ関数は
@@ -314,7 +314,7 @@ export interface EditorViewInfo {
 }
 
 /**
- * 種類ごとの違い（画像・音声。開くたびに作り、閉じたら捨てる）。カーネルは文書・状態・保存を持ち、表示はアダプタが持つ。
+ * 種類ごとの違い（画像・音声。開くたびに作り、閉じたら捨てる）。コアは文書・状態・保存を持ち、表示はアダプタが持つ。
  *
  * 呼ぶ順：作る（`EditorAdapterFactory`）→ `begin`（開き始め。応答の前）→ `initialViewport`（開く要求）→ `opened`
  * （セッションが届いた）→ 結果ごとに `onRejected`（拒否された編集操作があれば）→ `applyView`（表示が出た）か `onFailed`（表示
@@ -322,7 +322,7 @@ export interface EditorViewInfo {
  * 開き直すと `dispose`。`Tag` は編集操作に付けるマーク（画像は仮のストローク）。
  */
 export interface EditorAdapter<Tag = unknown> {
-  /** 開き始め（カーネルの状態を「開いている途中」にしたあと。仮の表示を置く）。 */
+  /** 開き始め（コアの状態を「開いている途中」にしたあと。仮の表示を置く）。 */
   begin?(): void;
   /** 開く要求に添える表示の要求（ウインドウの大きさから見積もる）。 */
   initialViewport(): EditViewportDto;
@@ -351,7 +351,7 @@ export interface EditorAdapter<Tag = unknown> {
   beforeSteps?(): void;
   /**
    * 終了待機中ストリーム（`finishingRetouch`）や保留 FIFO 排出中に届いた後続ステップ群を到着順 FIFO へ保留する。
-   * `true` を返した場合はアダプタ側で保留済み（`RequestQueue` へ直接積まない）。
+   * `true` を返した場合はアダプタ側で保留済み（`RequestQueue` へ直接追加しない）。
    */
   deferSteps?(steps: QueuedStep<Tag>[], options?: StepSendOptions): boolean;
   /** アダプタ側 FIFO に保留中のステップがあるか（`pendingSteps` 整合用）。 */
@@ -378,7 +378,7 @@ export interface StepSendOptions {
   bypassGate?: boolean;
 }
 
-/** アダプタからカーネルを呼ぶ API（開いたエディタ 1 つ分。閉じた・開き直したあとは何もしない）。 */
+/** アダプタからコアを呼ぶ API（開いたエディタ 1 つ分。閉じた・開き直したあとは何もしない）。 */
 export interface EditorAdapterContext<Tag = unknown> {
   /** このエディタが今のものか。 */
   current(): boolean;
@@ -397,9 +397,9 @@ export interface EditorAdapterContext<Tag = unknown> {
   pushedCount(): number;
   /** アダプタ側の保留状態変化に合わせて `pendingSteps` を即時再同期する（`finishingRetouch` 遷移用）。 */
   syncPending(): void;
-  /** 機械学習の推論実行状態をカーネルストアへ同期する（保存・ショートカット・右パネルの競合抑止用。M26 段 4）。 */
+  /** 機械学習の推論実行状態をコアストアへ同期する（保存・ショートカット・右パネルの競合抑止用。M26 段 4）。 */
   setMlBusy(busy: boolean): void;
-  /** キュー外 IPC（`edit_ml_remove_background` / `edit_ml_regenerate_mask`）が返した確定ステップ結果をカーネルストア・アダプタへ一括反映する。 */
+  /** キュー外 IPC（`edit_ml_remove_background` / `edit_ml_regenerate_mask`）が返した確定ステップ結果をコアストア・アダプタへ一括反映する。 */
   applyExternalResult(
     result: EditStepResultDto,
     viewport: EditViewportDto,
@@ -657,7 +657,7 @@ function cancelOpening(itemId: number): Promise<void> {
   return canceling;
 }
 
-/** アダプタからカーネルを呼ぶ API を作る（`rt` が今のものでなければ何もしない）。 */
+/** アダプタからコアを呼ぶ API を作る（`rt` が今のものでなければ何もしない）。 */
 function contextFor<Tag>(holder: { rt: Runtime | null }): EditorAdapterContext<Tag> {
   const live = (): Runtime | null => {
     const rt = holder.rt;

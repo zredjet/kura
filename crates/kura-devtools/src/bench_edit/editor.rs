@@ -244,7 +244,7 @@ fn run_sweep(
         (format!("{}-level{level}", s.case), s.item.to_string())
     };
     let item = if level > 0 {
-        format!("{item}（段 {level}）")
+        format!("{item}（レベル {level}）")
     } else {
         item
     };
@@ -933,7 +933,7 @@ pub(super) fn paint_m23(ctx: &mut Ctx, timed: bool, check: bool) -> Result<(), S
                     case,
                     case,
                     &format!(
-                        "柔らかいストローク 1 本（{soft_24m_pts} 点・{soft_24m_size}px・硬さ 50%・間隔 15%・{pw}×{ph} 段 {PHOTO_LEVEL}）"
+                        "柔らかいストローク 1 本（{soft_24m_pts} 点・{soft_24m_size}px・硬さ 50%・間隔 15%・{pw}×{ph} レベル {PHOTO_LEVEL}）"
                     ),
                     threads,
                     stats,
@@ -1096,7 +1096,7 @@ pub(super) fn paint_m23(ctx: &mut Ctx, timed: bool, check: bool) -> Result<(), S
                     "retouch-chunk-24mp-64px",
                     &case,
                     &format!(
-                        "修正 1 チャンク（{ja}・16 点・{retouch_24m_size}px・{pw}×{ph} 段 {PHOTO_LEVEL}）"
+                        "修正 1 チャンク（{ja}・16 点・{retouch_24m_size}px・{pw}×{ph} レベル {PHOTO_LEVEL}）"
                     ),
                     threads,
                     stats,
@@ -1128,14 +1128,14 @@ pub(super) fn paint_m23(ctx: &mut Ctx, timed: bool, check: bool) -> Result<(), S
         for (case, item_label, mode, size, reference) in [
             (
                 "heal-spot-24mp-64px",
-                format!("スポット修復（直径 {heal_64_size}px・{pw}×{ph} 段 {PHOTO_LEVEL}）"),
+                format!("スポット修復（直径 {heal_64_size}px・{pw}×{ph} レベル {PHOTO_LEVEL}）"),
                 HealMode::Spot,
                 heal_64_size,
                 false,
             ),
             (
                 "heal-source-24mp-64px",
-                format!("ソース指定修復（直径 {heal_64_size}px・{pw}×{ph} 段 {PHOTO_LEVEL}）"),
+                format!("ソース指定修復（直径 {heal_64_size}px・{pw}×{ph} レベル {PHOTO_LEVEL}）"),
                 HealMode::Source {
                     delta: IPoint {
                         x: -heal_dx * FIXED_SCALE,
@@ -1147,7 +1147,9 @@ pub(super) fn paint_m23(ctx: &mut Ctx, timed: bool, check: bool) -> Result<(), S
             ),
             (
                 "heal-spot-24mp-128px",
-                format!("スポット修復（直径 {heal_128_size}px・{pw}×{ph} 段 {PHOTO_LEVEL}・参考）"),
+                format!(
+                    "スポット修復（直径 {heal_128_size}px・{pw}×{ph} レベル {PHOTO_LEVEL}・参考）"
+                ),
                 HealMode::Spot,
                 heal_128_size,
                 true,

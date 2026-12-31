@@ -1,4 +1,4 @@
-//! 音声の流れ（M13 段 1。docs/editing.md §12.1・§12.5）：値や計画の出力を、先頭から順に窓（`STREAM_CHUNKS` チャンク）ごとに
+//! 音声のストリーム（M13 段 1。docs/editing.md §12.1・§12.5）：値や計画の出力を、先頭から順に窓（`STREAM_CHUNKS` チャンク）ごとに
 //! 描いて渡す API。段 2 のストリームの解析・段 3 の保存がこの API に乗る。
 //!
 //! - [`AudioSink`]：`begin`（形とメタデータ）→ `feed`（先頭から順・重ならず・チャンクに揃えた窓の全チャンネル）→ `finish`。
@@ -37,7 +37,7 @@ pub struct StreamEnd {
     pub meta: AudioMeta,
 }
 
-/// 流れを受けるもの。
+/// ストリームを受けるもの。
 pub trait AudioSink {
     /// 流し始める（窓の前に 1 度）。
     fn begin(&mut self, info: &StreamInfo) -> Result<(), EngineError>;
@@ -139,7 +139,7 @@ impl AudioProducer for ValueProducer<'_> {
 
 /// 生産者を包み、流れたサンプルを一度だけ値のダイジェスト（`kura-pcm-v1`。区間の順によらない `PcmTreeDigest`）に足す
 /// （M13 段 3。R1 を流しながら取る）。同じ区間を何度流しても（Ogg Vorbis の 2 回目）、足すのは初めて流れた部分だけ。
-/// [`AudioProducer::digest`] は全体をオーバーレイ終えていれば Some。
+/// [`AudioProducer::digest`] は全体を処理し終えていれば Some。
 pub struct DigestingProducer<'a> {
     inner: &'a mut dyn AudioProducer,
     state: DigestState,
@@ -438,7 +438,7 @@ mod tests {
         assert_eq!(m.into_iter().collect::<Vec<_>>(), vec![(0, 10)]);
     }
 
-    /// ダイジェストの包み：後ろから・何度流しても、値のダイジェストと同じ（オーバーレイ終えるまでは None）。
+    /// ダイジェストの包み：後ろから・何度流しても、値のダイジェストと同じ（全体を処理し終えるまでは None）。
     #[test]
     fn digesting_producer_counts_each_frame_once() {
         let frames = 3 * AUDIO_CHUNK + 5;

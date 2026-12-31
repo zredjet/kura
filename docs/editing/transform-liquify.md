@@ -30,7 +30,7 @@ M24（変形、`docs/roadmap.md` M24）の仕様と実装記録（2026-12-22 計
     - 物理 4 隅 $Q_k = (c_{k,0} \cdot W,\; c_{k,1} \cdot H)$ に対し、`canvas: keep` は原点 $(x_0, y_0) = (0, 0)$・寸法 $(W, H)$。`canvas: expand` は $x_0 = \lfloor \min_k Q_{k,x} \rfloor,\; y_0 = \lfloor \min_k Q_{k,y} \rfloor,\; x_1 = \lceil \max_k Q_{k,x} \rceil,\; y_1 = \lceil \max_k Q_{k,y} \rceil$ として $(ow, oh) = (\max(1, x_1 - x_0),\; \max(1, y_1 - y_0))$（`Dim::AtMost` 入力時は上限サイズから保守推論し、`apply` 冒頭で `cx.limits.check` を必ず実行）。
     - `preview_params(p, level, _inputs, full)` では、`lanczos3 → bilinear` に切替え、等倍入力が `Exact(iw, ih)` なら等倍出力矩形 `(x0, y0, ow, oh)` から `previewBounds = Some({ x: scale_point(x0, level), y: scale_point(y0, level), w: scale_len(ow, level), h: scale_len(oh, level) })` を注入する（`layer.blend::preview_params` の `scale_point(offset, level)` と丸め規則を一致させ、段 2 とレベル 0 の 4 隅位置ズレを `≤ 0.5 段 px` に抑える）。
   - **閉形式ホモグラフィと消失線裏側安全除外**：
-    - ローカル 4 隅 $q_k = Q_k - (x_0, y_0)$ に対し、単位正方形 $(0,0)\mapsto q_0,(1,0)\mapsto q_1,(1,1)\mapsto q_2,(0,1)\mapsto q_3$ をコピーする射影行列 $H$ を純 `f64` 四則の閉形式で算出：
+    - ローカル 4 隅 $q_k = Q_k - (x_0, y_0)$ に対し、単位正方形 $(0,0)\mapsto q_0,(1,0)\mapsto q_1,(1,1)\mapsto q_2,(0,1)\mapsto q_3$ を写像する射影行列 $H$ を純 `f64` 四則の閉形式で算出：
       - $\Delta x_1 = q_{1,x} - q_{2,x},\; \Delta x_2 = q_{3,x} - q_{2,x},\; \Sigma x = q_{0,x} - q_{1,x} + q_{2,x} - q_{3,x}$
       - $\Delta y_1 = q_{1,y} - q_{2,y},\; \Delta y_2 = q_{3,y} - q_{2,y},\; \Sigma y = q_{0,y} - q_{1,y} + q_{2,y} - q_{3,y}$
       - $D = \Delta x_1 \Delta y_2 - \Delta x_2 \Delta y_1$（$|D| \le 10^{-12} \cdot \max(1, (W + H)^2)$ は特異拒否）
@@ -60,7 +60,7 @@ M24（変形、`docs/roadmap.md` M24）の仕様と実装記録（2026-12-22 計
   - **恒等**：`size.is_none()` かつ（`mode == Sliders && vertical == 0.0 && horizontal == 0.0 && aspect == 0.0`、または `mode == Quad && quad == 単位正方形`）なら入力をそのまま返す（`SpaceMap::Identity`・`Numeric::Exact`）。
   - **`sliders` モード**：
     - 傾斜係数 $k_v = 0.35 \cdot (\text{vertical} / 100),\; k_h = 0.35 \cdot (\text{horizontal} / 100)$（$|k_v| + |k_h| \le 0.70 < 1$ により 4 隅すべての分母 $1 + k_h \xi + k_v \eta \ge 0.30$ が保証され特異点 0%）、縦横比倍率 $s_a = \text{math::pow}(2.0,\; 0.5 \cdot \text{aspect} / 100)$。
-    - 4 隅 $(\xi_k, \eta_k) \in \{(-1,-1),(1,-1),(1,1),(-1,1)\}$ を $(\xi'_k, \eta'_k) = (\frac{\xi_k s_a}{1 + k_h \xi_k + k_v \eta_k},\; \frac{\eta_k / s_a}{1 + k_h \xi_k + k_v \eta_k})$ へコピー、物理 4 隅 $Q_k = (\frac{\xi'_k + 1}{2} W,\; \frac{\eta'_k + 1}{2} H)$ を得る。
+    - 4 隅 $(\xi_k, \eta_k) \in \{(-1,-1),(1,-1),(1,1),(-1,1)\}$ を $(\xi'_k, \eta'_k) = (\frac{\xi_k s_a}{1 + k_h \xi_k + k_v \eta_k},\; \frac{\eta_k / s_a}{1 + k_h \xi_k + k_v \eta_k})$ へ写像し、物理 4 隅 $Q_k = (\frac{\xi'_k + 1}{2} W,\; \frac{\eta'_k + 1}{2} H)$ を得る。
     - `canvas: crop`（端延長 `clamp`・形式 `smooth_format` 維持）：凸四角形 $Q_0 Q_1 Q_2 Q_3$ の各辺（時計回り法線内向き $a_i x + b_i y + c_i \ge 0$）に対し、中心 $(x_c, y_c) = (W/2, H/2)$ 発で元縦横比 $W:H$ を保つ最大内接スケール $s_{\max} = \min_{i=0..4} \frac{a_i x_c + b_i y_c + c_i}{|a_i|(W/2) + |b_i|(H/2)}$（純 `f64` 四則のみ）を求め、出力寸法 $(ow, oh) = (\max(1, \lfloor s_{\max} W \rfloor),\; \max(1, \lfloor s_{\max} H \rfloor))$、出力領域を $[x_c - ow/2,\; x_c + ow/2] \times [y_c - oh/2,\; y_c + oh/2]$ として共有ホモグラフィカーネルへ渡す（透明余白ゼロ）。
     - `canvas: keep`（外透明・`with_alpha`）：$[0, W) \times [0, H)$。`canvas: expand`（外透明・`with_alpha`）：$Q_k$ の外接矩形（`Limits` 検査）。
   - **`quad` モード（4 点正面化）**：
@@ -88,7 +88,7 @@ M24（変形、`docs/roadmap.md` M24）の仕様と実装記録（2026-12-22 計
   - 出力画素中心 $(x + 0.5, y + 0.5)$ は自タイルバケットの三角形を昇順走査し、重心座標 $\lambda_0, \lambda_1, \lambda_2 \ge -10^{-9}$ を満たす三角形から所属セル $(c_x, c_y)$ の初期局所座標 $(s_0, t_0) \in [0, 1]^2$ を得る（自己交差による重なりは **昇順最後優先の決定的 z-order** で 1 三角形を一意選択）。
   - 続いて所属セルの双 3 次 Bézier 曲面 $F(s, t)$ に対して固定回数 $k_{\text{iter}}$（段 `k ≥ 1` は $1$ 回、等倍は $2$ 回）の 2×2 Newton 精密化 $J(s,t)\Delta = (x+0.5, y+0.5) - F(s,t)$ を適用する。1 回あたりステップ上限 $\delta_{\max} = \frac{1.5}{\min(S_x, S_y)}$、総変位マージン $\text{margin} = k_{\text{iter}} \cdot \delta_{\max}$ とし、各反復で $|\det J| \le 10^{-8} \cdot \max(1, (W+H)^2)$ または $\|\Delta\|_\infty > \delta_{\max}$ なら **その反復を棄却して直前の受理済み解で打ち切る**（2 回目棄却なら 1 回目受理済みの $(s_1, t_1)$、1 回目から棄却なら初期重心座標 $(s_0, t_0)$ を採用）。受理した解は毎回 **「初期三角形の $(s, t)$ 外接矩形 $\pm \text{margin}$」と $[0, 1]^2$ の共通部分へクランプ** し、$(u, v) = ((c_x + s)/\text{cols},\; (c_y + t)/\text{rows})$ から共有線形光畳み込みカーネルで描く。
 - **`Reach::Warp`・`SpaceMap::Reset`・`work_bytes`**：
-  - `backward`：出力タイルバケット内の全三角形について、三角形のセル局所 $(s, t)$ 外接矩形を **Newton 最大変位マージン $\pm \text{margin} = \pm k_{\text{iter}} \cdot \frac{1.5}{\min(S_x, S_y)}$ だけ広げて $[0, 1]^2$ にクランプ** してから物理入力座標 $(u W, v H)$ へコピー、全三角形の和集合外接矩形をさらにフィルタ半径 **`±(R + 1)`** 拡張する（Newton 精密化で隣接領域へ最大移動しても必ず入力有効範囲内に収まり、ホールタイル踏み・`fallbacks > 0` を構造的に絶つ）。`clamp_edge` かつ範囲が空／入力外でも 1 px 端を残す。`fallbacks == 0`。
+  - `backward`：出力タイルバケット内の全三角形について、三角形のセル局所 $(s, t)$ 外接矩形を **Newton 最大変位マージン $\pm \text{margin} = \pm k_{\text{iter}} \cdot \frac{1.5}{\min(S_x, S_y)}$ だけ広げて $[0, 1]^2$ にクランプ** してから物理入力座標 $(u W, v H)$ へ写像し、全三角形の和集合外接矩形をさらにフィルタ半径 **`±(R + 1)`** 拡張する（Newton 精密化で隣接領域へ最大移動しても必ず入力有効範囲内に収まり、ホールタイル踏み・`fallbacks > 0` を構造的に絶つ）。`clamp_edge` かつ範囲が空／入力外でも 1 px 端を残す。`fallbacks == 0`。
   - `forward`：`clamp_edge` が真かつ入力変更矩形 `r` が入力 4 辺のいずれかに接する場合は出力全体へ保守フォールバック。それ以外は **入力変更矩形 `r` を先にフィルタ半径 `±(R + 1)` 拡張** してから各セルの入力矩形 $[c_x W/\text{cols}, (c_x+1)W/\text{cols}] \times [c_y H/\text{rows}, (c_y+1)H/\text{rows}]$ と交差判定し、交差セルの Bézier 16 制御点出力外接矩形の和集合へ画素中心丸め **`±1 px`** を加えて出力矩形へクリップする（セル境界跨ぎの Lanczos3 参照漏れによる E31 違反を防止）。
   - 非恒等時は `SpaceMap::Reset`・`Numeric::Float`。`work_bytes` は共有細分化メッシュ＋タイルバケット（`shared`）とタイルごと有効入力 `lin` 窓（`per_task`）を申告する。
 - **プリセット（画面側純粋生成）**：文書には標準の `cols`/`rows`/`points` のみを保存し、操作仕様へプリセット列挙を混ぜない（アーチ・フラグ・膨らみ・魚眼・波）。
@@ -146,7 +146,7 @@ M24（変形、`docs/roadmap.md` M24）の仕様と実装記録（2026-12-22 計
   - **通過グループ・背景**：通過グループは移動のみ（変形時は分離グループ化を案内）。レイヤー文書の「背景」ターゲット選択中の自由変形・ワープ・ゆがみは、`root_input`（または `root_paint_node`）直後に `canvas: keep` で適用して上位レイヤー群の座標基準を維持する。なおレイヤーブランチ内の `SpaceMap::Reset` はメインチェーン合流 `layer.blend`（`SpaceMap::Identity`）で遮断されるため、レイヤー単体の変形で文書全体の格子・ピボットは消さない。
 - **`SpaceMap::Reset` の 2 層通知（D5 案 R-A）**：
   1. **エンジン `ImageMeta`**：親メインチェーン上の非恒等な変形 4 操作は `SpaceMap::Reset` により `grid`/`pivot`/`slices` を落として `IssueCode::MetadataDropped` を自動発行。右パネル（`レイヤー`・`操作` 両タブ）の警告表示と、素材設定を持つ画像へ初回確定したときの控えめなトーストで通知する。
-  2. **DB `asset_settings`**：M12 決定 11 どおりバージョンの復元可逆性のため DB 上の `asset_settings` は残しつつ、`Plan` の空間写像連鎖が `SpaceMap::Reset` を含むか（`space_reset: bool`）を `ImageView` / 保存・一括事前チェックへストリーミング、**出力寸法が変わらない変形（ワープ・ゆがみ・`keep` 変形等）でも `editorSave.ts`（`checkAssetFit`）の保存後通知と `batch/precheck.rs` の `Loss::Settings` 事前警告が必ず出る**ようにする。
+  2. **DB `asset_settings`**：M12 決定 11 どおりバージョンの復元可逆性のため DB 上の `asset_settings` は残しつつ、`Plan` の空間写像連鎖が `SpaceMap::Reset` を含むか（`space_reset: bool`）を `ImageView` / 保存・一括事前チェックへ流し、**出力寸法が変わらない変形（ワープ・ゆがみ・`keep` 変形等）でも `editorSave.ts`（`checkAssetFit`）の保存後通知と `batch/precheck.rs` の `Loss::Settings` 事前警告が必ず出る**ようにする。
 - **レシピ E4・PSD 連携**：
   - 変形 4 操作を含む文書は `Recipe::from_doc` でそのままレシピ化でき、異サイズ画像への一括適用結果がエディタ保存結果と 1 バイト一致する（E4）。`image.transform`・`image.perspective`・`image.warp` は正規化座標／スライダーのため異サイズ画像でも比例再現され、`image.liquify` は `paint.actions` と同じくキャンバス外安全クリップで E4 一致を保つ。
   - `export_psd.rs` はレイヤーブランチ内の変形を部分木描画して画素レイヤー書き出し、親メインチェーン上の `SpaceMap::Reset` 変形を既存バリア判定（`export_psd.rs:728-763`）で下地 `"背景"` へ焼き込む。

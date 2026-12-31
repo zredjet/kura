@@ -22,7 +22,7 @@ use crate::edit::editor::view::{DisplayColorSpace, display_color_space_with_work
 use crate::edit::editor::{EditorEnv, EditorError, Problem, ProblemCode, editor_of, settle};
 use crate::library::hex;
 
-/// レイヤーサムネイルの目標長辺（px。右パネル `32×24px` ＠ Retina 2x〜3x を十分に覆う最粗段）。
+/// レイヤーサムネイルの目標長辺（px。右パネル `32×24px` ＠ Retina 2x〜3x を十分に覆う最も粗いレベル）。
 pub const LAYER_THUMB_LONG_EDGE: u32 = 96;
 
 /// 公開レイヤーサムネイル LRU の最大件数。
@@ -146,7 +146,7 @@ fn tile_has_nonzero_alpha(value: &PartialValue, tx: u32, ty: u32, fmt: PixelForm
     }
 }
 
-/// 指定レイヤー `node` のサムネイルを長辺 96 px 目標の最粗段で評価して公開する（`edit_layer_thumb` の本体）。
+/// 指定レイヤー `node` のサムネイルを長辺 96 px 目標の最も粗いレベルで評価して公開する（`edit_layer_thumb` の本体）。
 /// 複数行の並列サムネイル要求を潰さないよう `layer_thumb_latest` で間引かず `cancel` のみ監視する。
 pub fn layer_thumb(
     env: &EditorEnv<'_>,

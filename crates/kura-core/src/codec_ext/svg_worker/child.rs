@@ -251,7 +251,7 @@ mod tests {
             svg::MAX_SOURCE,
         )
         .unwrap();
-        // 要求した親（フラグ other）から見ると別のビルド
+        // 要求した親（ビルド識別子 other）から見ると別のビルド
         let mut r = wire::ReplyReader::new(Op::Decode, &Limits::default(), other);
         let err = r.push(&out).unwrap_err();
         assert!(err.contains("別のビルド"), "{err}");

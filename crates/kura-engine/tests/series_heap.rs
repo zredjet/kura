@@ -1,13 +1,13 @@
 //! 表示だけの系列を流す間の確保のピークが、見積もり（`EstimateSpec::series_area`）＋ 小さな定数の内（M18 段 1。
 //! docs/editing.md §12.10・§18.8）。数える確保器（このテストのバイナリだけの `#[global_allocator]`）で、gain → `test.dyn`
-//! → gain の文書の `test.dyn` の系列を、表を解いたあとに 1 つのウインドウで流して測る。
+//! → gain の文書の `test.dyn` の系列を、表を解いたあとに 1 つの窓で流して測る。
 //!
 //! 系列のストリームは、ノードの入力の窓の値（カーネルが持つ）・チャンクごとの系列・つないだ平面を同時に持つ。前の見積もりは、描いたあとに
 //! ノードの入力を落とした帳簿に平面 2 つを足していたので、処理の数が少ないと入力の範囲だけ足りなかった（8 kHz ステレオ・
 //! 16 チャンクの窓で、見積もり 17.3 MiB に対してピーク 24.0 MiB。レビューで見つけた）。
 //!
 //! M18 段 5：系列の数を操作の申告（`Op::series_layout`）で数える。出力のチャンネルの数より多い系列を出す `audio.eq` v2
-//! （動くバンド × チャンネル）と、入力・出力の平面を添えた流れ（`SeriesExtras`・`EstimateSpec::series_extras`）も測る。
+//! （動くバンド × チャンネル）と、入力・出力の平面を添えたストリーム（`SeriesExtras`・`EstimateSpec::series_extras`）も測る。
 
 #![allow(
     clippy::unwrap_used,
@@ -161,7 +161,7 @@ type Case = (
     SeriesExtras,
 );
 
-/// 引数の組と入力のチャンネルの数・窓ごとに、表を解いてから 1 つのウインドウの系列をストリーミング、ピークと見積もりを比べる。見つけたものを返す。
+/// 引数の組と入力のチャンネルの数・窓ごとに、表を解いてから 1 つの窓の系列を流し、ピークと見積もりを比べる。見つけたものを返す。
 fn run_all(tasks: u64) -> Vec<String> {
     let c = AUDIO_CHUNK as u64;
     let engine = kura_engine::testing::stateful::engine().unwrap();

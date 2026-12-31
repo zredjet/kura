@@ -78,7 +78,7 @@ fn add_item_as(lib: &Library, bytes: &[u8], ext: &'static str, w: i64, h: i64) -
             tx.execute(
                 "INSERT INTO items (hash, ext, kind, mime, size_bytes, width, height, title, original_name, original_path,
                                     source_site, imported_at, updated_at, thumb_state, proxy_state, analysis_state)
-                 VALUES (?1, ?5, 'image', 'image/' || ?5, ?2, ?3, ?4, '絵', '画像.' || ?5, '/src/画像.' || ?5, 'local', 1, 1,
+                 VALUES (?1, ?5, 'image', 'image/' || ?5, ?2, ?3, ?4, '絵', '絵.' || ?5, '/src/絵.' || ?5, 'local', 1, 1,
                          'ready', 'not_needed', 'ready')",
                 params![&hash[..], size, w, h, ext],
             )?;
@@ -1005,7 +1005,7 @@ fn save_as_marks_saved_and_revert_requires_reopening() {
         &env.env(),
         s,
         SaveMode::SaveAs {
-            title: "コピー".into(),
+            title: "写し".into(),
             stem: "copy".into(),
         },
         None,
@@ -1023,7 +1023,7 @@ fn save_as_marks_saved_and_revert_requires_reopening() {
             "元のアイテムは変わらない"
         );
     }
-    // 上書きしてから元に戻す（別名で作ったアイテムの今と同じ内容の上書きは Conflict なので、もう 1 手当ててから）
+    // 上書きしてから元に戻す（別名で作ったアイテムの今と同じ内容の上書きは Conflict なので、もう 1 操作を適用してから）
     env.step(s, vec![flip("vertical")]);
     save(&env.env(), s, SaveMode::Overwrite, None).unwrap();
     assert!(env.jobs.wait_idle(WAIT));
@@ -1147,8 +1147,8 @@ fn audio_saves_report_the_lengths_before_and_after() {
         &env.env(),
         s,
         SaveMode::SaveAs {
-            title: "コピー".into(),
-            stem: "コピー".into(),
+            title: "写し".into(),
+            stem: "写し".into(),
         },
         None,
     )
@@ -1492,7 +1492,7 @@ fn rejected_steps_keep_the_previous_provisional() {
     assert_tiles_match(&env, s, c.status.rev, 0, 0, &rendered(&png, &g));
 }
 
-/// 利用者が保存を中止した（一時停止の間に中止した）：失敗の言葉を出さず、中止したと通知、保存していない変更のまま次の保存を
+/// 利用者が保存を中止した（一時停止の間に中止した）：失敗の言葉を出さず、中止したと通知し、保存していない変更のまま次の保存を
 /// 投入できる（ADR-189）。
 #[test]
 fn canceling_a_save_tells_it_was_canceled_and_allows_the_next_save() {
@@ -1738,7 +1738,7 @@ fn resuming_the_pending_save_lets_the_next_save_succeed() {
     assert!(!after.status.dirty);
     close(&env.engine, s);
 
-    // 下書きを使わずに開いても、先頭の上で編集して保存できる（別名で保存も）
+    // 下書きを使わずに開いても、ヘッドの上で編集して保存できる（別名で保存も）
     let fresh = env.open(id);
     assert!(!fresh.draft.exists, "保存した文書と同じ下書きは消える");
     assert_eq!(fresh.base_version, 2);
@@ -1753,7 +1753,7 @@ fn resuming_the_pending_save_lets_the_next_save_succeed() {
         &env.env(),
         s,
         SaveMode::SaveAs {
-            title: "コピー".into(),
+            title: "写し".into(),
             stem: "copy".into(),
         },
         None,
@@ -1789,7 +1789,7 @@ fn a_draft_of_the_same_doc_is_gone_after_the_pending_save() {
     close(&env.engine, &again.session);
 }
 
-/// 中止したら開ける：先頭は変わらず、下書きは同じ土台のまま開けて、保存のあとの編集操作まで保存できる（前の問題：中止すると編集が失われた）。
+/// 中止したら開ける：ヘッドは変わらず、下書きは同じ土台のまま開けて、保存のあとの編集操作まで保存できる（前の問題：中止すると編集が失われた）。
 #[test]
 fn canceling_the_pending_save_opens_from_the_draft() {
     let env = Env::new();
@@ -1878,7 +1878,7 @@ fn a_paused_save_still_refuses_opening_after_a_restart() {
 
 /// 迷う形も `save::pending_save` の見方に揃える：別名で保存（ジョブの入力のアイテムは元のアイテム）・バージョンに戻すが待っている間も、
 /// 元のアイテムは開かない（次の保存を Busy で拒否するのと同じ条件）。別名で保存が終われば元のアイテムの土台は変わらず、バージョンに戻すが
-/// 終われば先頭が進む。
+/// 終わればヘッドが進む。
 #[test]
 fn save_as_and_revert_hold_the_item_they_came_from() {
     let env = Env::new();
@@ -1890,7 +1890,7 @@ fn save_as_and_revert_hold_the_item_they_came_from() {
         &env.env(),
         s,
         SaveMode::SaveAs {
-            title: "コピー".into(),
+            title: "写し".into(),
             stem: "copy".into(),
         },
         None,
@@ -2048,7 +2048,7 @@ impl EngineFactory for Machine {
 }
 
 /// 書ける形式が読む確定したヘッドの出力の形は、全体を compile した形と同じ：編集操作のあと（今の計画）・取り消しのあと・プレビューの途中
-/// （バージョンごとの計画）・バージョンごとの計画から先頭が追い出されたあと（今の計画からの差分）。
+/// （バージョンごとの計画）・バージョンごとの計画からヘッドが追い出されたあと（今の計画からの差分）。
 #[test]
 fn formats_read_the_head_shape_without_a_whole_compile() {
     let env = Env::new();
@@ -2098,7 +2098,7 @@ fn formats_read_the_head_shape_without_a_whole_compile() {
     let out = env.step(s, vec![preview(crop(1, 4, 4))]);
     assert_eq!(out.rejected, None);
     check("プレビューの途中", (8, 6));
-    // バージョンごとの計画から先頭が追い出されても（仮の値を 8 つより多く替えた）、今の計画からの差分で作る
+    // バージョンごとの計画からヘッドが追い出されても（仮の値を 8 つより多く替えた）、今の計画からの差分で作る
     for i in 0..10 {
         let out = env.step(s, vec![preview(crop(1, 1 + i % 8, 1 + i % 6))]);
         assert_eq!(out.rejected, None);

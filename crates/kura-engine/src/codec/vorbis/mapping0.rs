@@ -43,7 +43,7 @@
 //!
 //! - レベル 0′ [`AotuvWindowState::next`]：aoTuV の窓の状態（block_mode の列だけで決まる。1297–1305）。
 //! - 段 1 [`mapping0_analyze`]：上の 2（M2 の poste・窓・MDCT・FFT・logfft・local_ampmax）と、3 のうち `logmdct`（そのチャンネルの
-//!   MDCT だけで規則、M1 で MDCT を書き換える前に作る。C と同じ値）。前のブロックの段 1〜3 に依らない（窓の状態はレベル 0′）。
+//!   MDCT だけで決まり、M1 で MDCT を書き換える前に作る。C と同じ値）。前のブロックの段 1〜3 に依らない（窓の状態はレベル 0′）。
 //! - 段 2 [`mapping0_ampmax`]：`global_ampmax` を `local_ampmax` でチャンネルの順に更新する（C の 902 行。比較の形のまま）。
 //!   [`mapping0_lowcomp`]：M5 の lowcomp を進める（970–975。前の値とこのブロックの logmdct だけ）。[`mapping0_lastmdct`]：
 //!   このブロックが読む lastmdct（先頭 n/2 個）をコピーし、M3 SET lastmdct（psy.c:4461–4501）で進める（このブロックの logmdct・

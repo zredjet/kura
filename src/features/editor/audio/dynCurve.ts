@@ -116,7 +116,7 @@ export function limitOut(x: number, c: LimitCurve): number {
   return Math.min(x + c.inputGainDb, c.ceilingDb);
 }
 
-/** 軸の dB を 0〜`size` の座標に（左・下が `CURVE_MIN_DB`）。範囲の外もコピーする。 */
+/** 軸の dB を 0〜`size` の座標に（左・下が `CURVE_MIN_DB`）。範囲の外も写像する。 */
 export function axisOf(db: number, size: number): number {
   return ((db - CURVE_MIN_DB) / -CURVE_MIN_DB) * size;
 }

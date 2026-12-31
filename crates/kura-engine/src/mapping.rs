@@ -1,7 +1,7 @@
 //! メタデータの写像方法（docs/editing.md §6）。
 //!
-//! 操作は「座標をどうコピーするか」（`SpaceMap`）と「時刻をどうコピーするか」（`TimeMap`）を申告するだけでよい。
-//! 格子・ピボット・スライス・ループ点・マーカーは、ここでまとめてコピーする。範囲からはみ出したものは警告を出して落とす。
+//! 操作は「座標をどう写像するか」（`SpaceMap`）と「時刻をどう写像するか」（`TimeMap`）を申告するだけでよい。
+//! 格子・ピボット・スライス・ループ点・マーカーは、ここでまとめて写像する。範囲からはみ出したものは警告を出して落とす。
 //! 整数の計算はすべてあふれを確認し、あふれたものは「範囲の外」として落とす（落ちない。docs/editing.md §13）。
 
 use serde::{Deserialize, Serialize};
@@ -94,7 +94,7 @@ impl IntAffine {
         }
     }
 
-    /// 点をコピーする。あふれたら None（範囲の外として扱う）。
+    /// 点を写像する。あふれたら None（範囲の外として扱う）。
     pub fn point(&self, p: IPoint) -> Option<IPoint> {
         let x = self
             .a
@@ -142,7 +142,7 @@ impl IntAffine {
         Some(Self { a, b, c, d, e, f })
     }
 
-    /// 矩形（画素の集合 `[x, x+w) × [y, y+h)`）を写像した矩形。角をコピーして並べ直すので、軸に沿った写像では正確。
+    /// 矩形（画素の集合 `[x, x+w) × [y, y+h)`）を写像した矩形。角を写像して並べ直すので、軸に沿った写像では正確。
     /// 空の矩形・あふれるときは None。
     pub fn map_rect(&self, r: IRect) -> Option<IRect> {
         if r.w == 0 || r.h == 0 {
@@ -207,7 +207,7 @@ fn dropped(what: &str) -> Issue {
     )
 }
 
-/// 文書の全体の規則のバージョン `rules` の写像方法で、画像のメタデータをコピーする（§8.4）。規則のバージョンを上げたら、古いバージョンの写像方法も残して、
+/// 文書の全体の規則のバージョン `rules` の写像方法で、画像のメタデータを写像する（§8.4）。規則のバージョンを上げたら、古いバージョンの写像方法も残して、
 /// ここでバージョンごとに選ぶ。実行器と、メタデータを自分で書く操作（`MetaAccess::Write`）の両方がこれを使う。
 pub fn map_image_meta_for(
     rules: u32,
@@ -224,7 +224,7 @@ pub fn map_image_meta_for(
     }
 }
 
-/// 文書の全体の規則のバージョン `rules` の写像方法で、音声のメタデータをコピーする。
+/// 文書の全体の規則のバージョン `rules` の写像方法で、音声のメタデータを写像する。
 pub fn map_audio_meta_for(
     rules: u32,
     meta: &AudioMeta,
@@ -239,7 +239,7 @@ pub fn map_audio_meta_for(
     }
 }
 
-/// 規則 1 の画像のメタデータの写像方法。`input` は入力の大きさ。返すのはコピーしたものと警告。
+/// 規則 1 の画像のメタデータの写像方法。`input` は入力の大きさ。返すのは写像したものと警告。
 pub fn map_image_meta(meta: &ImageMeta, input: Size, map: &SpaceMap) -> (ImageMeta, Vec<Issue>) {
     let mut out = meta.clone();
     let mut warnings = Vec::new();
@@ -320,14 +320,14 @@ pub fn map_image_meta(meta: &ImageMeta, input: Size, map: &SpaceMap) -> (ImageMe
         if out.grid.is_none() {
             warnings.push(Issue::warning(
                 IssueCode::MetadataDropped,
-                "格子が写像できなかったので消しました",
+                "操作のあとの大きさに格子を合わせられないため、格子を消しました",
             ));
         }
     }
     (out, warnings)
 }
 
-/// 格子をコピーする。軸に沿った整数の写像か、割り切れる倍率のときだけコピーできる。写像できなければ None。
+/// 格子を写像する。軸に沿った整数の写像か、割り切れる倍率のときだけ写像できる。写像できなければ None。
 pub fn map_grid(g: &Grid, input: Size, map: &SpaceMap) -> Option<Grid> {
     if g.cell_w == 0 || g.cell_h == 0 {
         return None;
@@ -438,7 +438,7 @@ fn fit_grid(x: i128, y: i128, g: Grid, out: Size) -> Option<Grid> {
 }
 
 impl TimeMap {
-    /// 位置（フレーム）をコピーする。区間の外・あふれるときは None。
+    /// 位置（フレーム）を写像する。区間の外・あふれるときは None。
     pub fn pos(&self, pos: u64) -> Option<u64> {
         match self {
             Self::Identity => Some(pos),
@@ -454,7 +454,7 @@ impl TimeMap {
         }
     }
 
-    /// 区間の終わり（含まない位置）をコピーする。`Segments` では区間の終わりちょうどもコピーする。
+    /// 区間の終わり（含まない位置）を写像する。`Segments` では区間の終わりちょうども写像する。
     pub fn pos_end(&self, end: u64) -> Option<u64> {
         match self {
             Self::Segments { segs } => segs
@@ -502,7 +502,7 @@ impl TimeMap {
     }
 }
 
-/// 規則 1 の音声のメタデータの写像方法。`out_frames` は出力の長さ（これより後ろに出たものは詰めるか落とす）。返すのはコピーしたものと警告。
+/// 規則 1 の音声のメタデータの写像方法。`out_frames` は出力の長さ（これより後ろに出たものは詰めるか落とす）。返すのは写像したものと警告。
 pub fn map_audio_meta(meta: &AudioMeta, map: &TimeMap, out_frames: u64) -> (AudioMeta, Vec<Issue>) {
     let mut out = meta.clone();
     let mut warnings = Vec::new();
@@ -518,7 +518,7 @@ pub fn map_audio_meta(meta: &AudioMeta, map: &TimeMap, out_frames: u64) -> (Audi
         return (out, warnings);
     }
 
-    // ループ区間：区間の写像で重なった部分をコピーし、出力の長さで詰める
+    // ループ区間：区間の写像で重なった部分を写像し、出力の長さで詰める
     out.loop_range = None;
     if let Some(l) = meta.loop_range {
         let mapped = match map {
@@ -578,7 +578,7 @@ mod tests {
     use super::*;
     use crate::value::Marker;
 
-    /// 逆の写像は、コピーしてから戻すと元の点・矩形になる（平行移動・反転・回転）。倍率や斜めの写像は None。
+    /// 逆の写像は、写像してから戻すと元の点・矩形になる（平行移動・反転・回転）。倍率や斜めの写像は None。
     #[test]
     fn inverse_and_map_rect_round_trip() {
         let maps = [

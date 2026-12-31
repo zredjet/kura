@@ -8,7 +8,7 @@
 //! - `vorbis_lpc_predict`（lpc.c:132–159）：`work[0..m] = prime`（`prime` が NULL なら 0）、`y = 0; y -= work[o++]*coeff[--p]`
 //!   （float）、`data[i] = work[o] = y`。作業領域は m + n 個。
 //!
-//! 和の順・double と float の区別を C のままコピーする（`(double)data[i]*data[i-j]` は double の積、`y -= work*coeff` は float）。
+//! 和の順・double と float の区別を C のまま移植する（`(double)data[i]*data[i-j]` は double の積、`y -= work*coeff` は float）。
 //!
 //! # 型の対応
 //!

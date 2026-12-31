@@ -112,7 +112,7 @@ describe('AssetSection（インスペクタの素材の欄）', () => {
     expect(setAssetSettings).toHaveBeenCalledWith([1], { pixelArt: 'auto' }, null);
   });
 
-  it('大きすぎてバーを作れないものは理由を添える', () => {
+  it('大きすぎてストリップを作れないものは理由を添える', () => {
     render(
       <AssetSection data={data(imageAsset(), { anim: { status: 'tooLarge' } })} item={summary()} />,
     );
@@ -200,7 +200,7 @@ describe('AssetSection（インスペクタの素材の欄）', () => {
     );
   });
 
-  it('試聴の設定が長さを超えていれば通知、波形はファイルのループ点に戻す', () => {
+  it('試聴の設定が長さを超えていれば通知し、波形はファイルのループ点に戻す', () => {
     const asset = withAuditionLoop(audioAsset(), 441_000, AUDIO_FACTS.frames! + 1);
     render(
       <AssetSection

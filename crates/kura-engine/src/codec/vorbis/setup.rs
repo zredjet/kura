@@ -840,7 +840,7 @@ pub(crate) fn get_setup_template(
 }
 
 /// `vorbis_encode_setup_init`（vorbisenc.c:722–905）。
-// 上下の止め方は C の 2 つの比較のままコピーする（移植の規則 7。`clamp` に置き換えない）
+// 上下の止め方は C の 2 つの比較のまま移植する（移植の規則 7。`clamp` に置き換えない）
 #[allow(clippy::manual_clamp)]
 fn vorbis_encode_setup_init(vi: &mut VorbisInfo) -> Result<(), EngineError> {
     let mut i0 = 0usize;

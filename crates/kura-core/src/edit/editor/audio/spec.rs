@@ -12,9 +12,9 @@
 //!   チャンクで、内容は変わらない（immutable）。1 つでも欠けていれば（追い出された・作っていない）404 で、フロントは再要求する。
 //! - 1 回の要求で作る量：バックグラウンドの要求（`work`）は区切りの締め切りの残りで（ストリーミング求解のあと、波形のレベルの前）、ほかの要求
 //!   （編集操作・表示）は `INLINE_CHUNKS` チャンクまで。操作中は向きが出力のポート（編集操作ごとにキーが変わる「後」）は作らない（画面は
-//!   前 ＋ 曲線で描く）。残りは `pending` で通知、フロントはバックグラウンド処理を要求する。
+//!   前 ＋ 曲線で描く）。残りは `pending` で通知し、フロントはバックグラウンド処理を要求する。
 //! - ポートは [`Port`]（`Editor::resolve_port`）：文書の出力か、出力の時間の写像の連鎖（`Plan::time_chain`）にあるノードの
-//!   入力 0・出力。キーはポートの指紋（`Engine::fingerprints`・`Engine::port_fingerprint`）、コピーはポートより下流の連鎖の
+//!   入力 0・出力。キーはポートの指紋（`Engine::fingerprints`・`Engine::port_fingerprint`）、写像はポートより下流の連鎖の
 //!   `source_map`。文書の出力のサンプルは、公開した表示の値が覆っていればそこから読み、覆っていなければ出力を区間で流す
 //!   （`stream_audio`）。ノードのポートは `Engine::stream_node_port` で流す（ポートに届く申告した解析が手元になければ
 //!   拒否されるので、作らずに `pending` のまま）。どちらも読みはソースの LRU に入れず、窓の前後 2N を足す。
@@ -124,10 +124,10 @@ pub struct SpecPortInfo {
 /// チャンクのキー：（ポートのキー, チャンネルの符号, チャンク）（チャンクの要約）。
 pub(crate) type TileKey = ([u8; 16], u16, u64);
 
-/// ストアのキー：（ポートのキー, チャンネルの符号, レベル, チャンク）。内容はそのチャンクのレベルの列（列 × 帯域の u8。先頭なし）。
+/// ストアのキー：（ポートのキー, チャンネルの符号, レベル, チャンク）。内容はそのチャンクのレベルの列（列 × 帯域の u8。ヘッダなし）。
 pub(crate) type LevelKey = ([u8; 16], u16, u8, u64);
 
-/// ストアが保持するポートの形（配るときにタイルの先頭を書き、まとめる範囲を決める）。
+/// ストアが保持するポートの形（配るときにタイルのヘッダを書き、まとめる範囲を決める）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PortMeta {
     pub(crate) rate: u32,
@@ -265,7 +265,7 @@ impl SpecStore {
     }
 }
 
-/// チャンネルの符号（タイルの先頭とキー）：番号はそのまま、M = 0xFFFD、S = 0xFFFE、和 = 0xFFFF。
+/// チャンネルの符号（タイルのヘッダとキー）：番号はそのまま、M = 0xFFFD、S = 0xFFFE、和 = 0xFFFF。
 pub fn chan_code(c: SpecChannel) -> u16 {
     match c {
         SpecChannel::Index(i) => i.min(0xFFFC),
@@ -329,7 +329,7 @@ fn tile_chunks(meta: &PortMeta, level: u8, tile: u64) -> Option<(u64, u64)> {
     (c0 < total).then(|| (c0, c0.saturating_add(f).min(total)))
 }
 
-/// タイルの先頭（`kst1`。リトルエンディアン）：フラグ・式の番号（u16）・チャンネルの符号（u16）・レート（u32）・N（u32）・
+/// タイルのヘッダ（`kst1`。リトルエンディアン）：マジックナンバー・式の番号（u16）・チャンネルの符号（u16）・レート（u32）・N（u32）・
 /// hop（u32）・帯域の数（u16）・1 列のフレーム数（u16。段 l で f_l）・最初のフレームの番号（u64）・列の数（u32）・予約（u32 の 0）。
 /// 続けて列 × 帯域の u8（列が外）。
 fn tile_header(meta: &PortMeta, code: u16, per_column: u16, first: u64, columns: u32) -> Vec<u8> {
@@ -603,7 +603,7 @@ pub(crate) struct Port {
 }
 
 impl Port {
-    /// 出力のフレームの区間の列を、ポートのフレームの区間の列に写像する（区分の中は比でコピーし、先頭は切り捨て・終わりは切り上げ）。
+    /// 出力のフレームの区間の列を、ポートのフレームの区間の列に写像する（区分の中は比で写像し、先頭は切り捨て・終わりは切り上げ）。
     pub(crate) fn to_port(&self, spans: &[(u64, u64)]) -> Vec<(u64, u64)> {
         let mut out = Vec::new();
         for &(a, b) in spans {
@@ -640,7 +640,7 @@ impl From<SpecSide> for PortSide {
 
 impl Editor {
     /// 要求のポートを計画 `plan` で解く：ノードがなければ文書の出力（向きは出力だけ）、あればそのノードの入力 0・出力（出力の
-    /// 時間の写像の連鎖にあるノードだけ）。コピーできない（`Unknown`・`Reset`）・長さの分からないポートは None。
+    /// 時間の写像の連鎖にあるノードだけ）。写像できない（`Unknown`・`Reset`）・長さの分からないポートは None。
     pub(in crate::edit::editor) fn resolve_port(
         &self,
         st: &State,

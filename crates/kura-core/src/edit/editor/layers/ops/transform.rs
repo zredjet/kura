@@ -77,7 +77,7 @@ pub(in crate::edit::editor) fn set_layer_transform(
                 .ok_or_else(|| invalid("通過グループの移動量（delta）を指定してください"))?;
             if d == (IPoint { x: 0, y: 0 }) {
                 if matches!(mode, HandleMode::Preview) {
-                    // プレビュー中に (0, 0) へ戻ったら元の仮値を解除して先頭に合わせる
+                    // プレビュー中に (0, 0) へ戻ったら元の仮値を解除してヘッドに合わせる
                     st.paint_stream = None;
                     st.session.cancel_preview();
                     editor

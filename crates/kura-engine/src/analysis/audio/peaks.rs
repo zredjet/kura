@@ -7,7 +7,7 @@
 //! - 段 B のビン b は `[b·B, min((b+1)·B, frames))`。ビンの数は ⌈frames / B⌉（最後のビンは半端でもよい。長さ 0 なら 0 個）。
 //!   最も細かいレベルだけをサンプルから作り、上のレベルのビン i は下のレベルのビン 4i〜4i+3（あるものだけ）の min の min・max の max
 //!   （整数なので、並列の分け方・スレッド数・ターゲットによらない。⌈⌈n/a⌉/b⌉ = ⌈n/(ab)⌉ なので、半端なビンもサンプルから
-//!   直接求めた値と同じ）。ビンの中は f32 の min・max（NaN を除く）を取ってから両端だけ格子に写像する（格子へのコピーは
+//!   直接求めた値と同じ）。ビンの中は f32 の min・max（NaN を除く）を取ってから両端だけ格子に写像する（格子への写像は
 //!   単調なので、サンプルごとにコピーしたものと同じ。NaN があったビンは 0 も含める）。
 //! - 結果の正規の形はバイナリ `kura-peaks` バージョン 1（リトルエンディアン。M11 の kura:// で配る形）：
 //!
@@ -32,7 +32,7 @@
 //!   ビンの数・位置・詰め物が 0・長さがちょうど・min ≤ max を確認する（確保の前に大きさを照合する）。
 //! - 整数だけ（`Numeric::Exact`）。
 //! - 部分更新（M13 段 1）：どのレベルのビンもチャンク（65,536 フレーム）の中で閉じるので、変わったチャンクのビンだけを作り直せる
-//!   （[`patch`]・流れに載せる [`Patcher`]）。結果は `compute` と同じ（整数だけ）。
+//!   （[`patch`]・ストリームに載せる [`Patcher`]）。結果は `compute` と同じ（整数だけ）。
 
 use std::collections::BTreeMap;
 use std::ops::Deref;
@@ -694,9 +694,9 @@ pub fn patch<C: Deref<Target = [f32]>>(
     assemble(old, p, frames, &r, &fresh, cx.mon)
 }
 
-/// 波形のレベルの部分更新を流れに載せるもの（`AudioSink`）：`Engine::stream_audio` に [`Patcher::spans`]（R のチャンクの区間）を
+/// 波形のレベルの部分更新をストリームに載せるもの（`AudioSink`）：`Engine::stream_audio` に [`Patcher::spans`]（R のチャンクの区間）を
 /// 渡して流すと、R のチャンクのビンを作り、`finish` でレベルを組む（[`Patcher::into_peaks`] で取り出す）。表示の中のチャンクは
-/// 表示の値から渡してもよい（流れも区間も同じ値）。
+/// 表示の値から渡してもよい（ストリームも区間も同じ値）。
 pub struct Patcher {
     old: Peaks,
     params: PeaksParams,
@@ -900,7 +900,7 @@ impl PeaksPatch {
         Ok(())
     }
 
-    /// 流れで受ける API（`begin` で形を確認し、`feed` の窓の R のチャンクを受け、`finish` は何もしない）。窓は R の一部でよい
+    /// ストリームで受ける API（`begin` で形を確認し、`feed` の窓の R のチャンクを受け、`finish` は何もしない）。窓は R の一部でよい
     /// （何回にも分けて流してよい）。
     pub fn partial(&mut self) -> PeaksPatchSink<'_> {
         PeaksPatchSink { patch: self }
@@ -940,7 +940,7 @@ impl PeaksPatch {
     }
 }
 
-/// [`PeaksPatch::partial`] の流れの API。
+/// [`PeaksPatch::partial`] のストリームの API。
 pub struct PeaksPatchSink<'a> {
     patch: &'a mut PeaksPatch,
 }
@@ -989,7 +989,7 @@ impl AudioSink for PeaksPatchSink<'_> {
     }
 }
 
-/// 波形のレベルの流れ（M13 段 2。`Analysis::stream`）：チャンク（`JOB_FRAMES`）に揃ったところまでを `chunk_finest` で最も細かいレベルに
+/// 波形のレベルのストリーム（M13 段 2。`Analysis::stream`）：チャンク（`JOB_FRAMES`）に揃ったところまでを `chunk_finest` で最も細かいレベルに
 /// 足し（揃ったチャンクは `par_blocks` でチャンクごと）、半端な残り（C 未満）だけを作業列に持つ。`finish` で最後の半端な
 /// チャンクを足し、上のレベルを `compute` と同じ `upper_level` で組む。結果は `compute` と同じ（整数だけ）。
 struct PeaksStream {
@@ -1154,7 +1154,7 @@ impl Analysis for PeaksAnalysis {
     type Params = PeaksParams;
     type Output = Peaks;
 
-    /// 流れ（M13 段 2）：長さの決まった形も、上限しか分からない形もストリーミングで解ける（`compute` と同じ）。
+    /// ストリーム（M13 段 2）：長さの決まった形も、上限しか分からない形もストリーミングで解ける（`compute` と同じ）。
     fn stream(p: &PeaksParams, input: &Shape) -> Option<Box<dyn AudioStream>> {
         let Shape::Audio {
             rate,
@@ -1471,7 +1471,7 @@ mod tests {
                     let got: Vec<(i16, i16)> = (0..want.len() as u64)
                         .map(|b| p.get(k, b, ch as u16).unwrap())
                         .collect();
-                    assert_eq!(got, want, "{frames} フレーム・段 {}・ch {ch}", l.bin);
+                    assert_eq!(got, want, "{frames} フレーム・レベル {}・ch {ch}", l.bin);
                     assert_eq!(p.get(k, want.len() as u64, ch as u16), None);
                 }
             }
@@ -1509,7 +1509,7 @@ mod tests {
                 let got: Vec<(i16, i16)> = (0..want.len() as u64)
                     .map(|b| p.get(k, b, ch as u16).unwrap())
                     .collect();
-                assert_eq!(got, want, "段 {}・ch {ch}", l.bin);
+                assert_eq!(got, want, "レベル {}・ch {ch}", l.bin);
             }
         }
         // ch 0：ビン 1 は正の正弦と NaN（最小は 0）、ビン 4 は NaN だけ。ch 1：ビン 0 は +∞、ビン 2 は −∞

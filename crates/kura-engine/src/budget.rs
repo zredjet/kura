@@ -133,7 +133,7 @@ fn poisoned<T>(_: PoisonError<T>) -> EngineError {
 
 fn lock_broken() -> EngineError {
     EngineError::Internal(
-        "メモリの予算のキーが壊れています（キーを持ったまま止まったスレッドがあります）".into(),
+        "メモリの予算のロックが壊れています（ロックを持ったまま止まったスレッドがあります）".into(),
     )
 }
 
@@ -746,7 +746,11 @@ mod tests {
         assert_eq!(before, (0, 0, false), "描く間だけの対話では待機しない");
         assert_eq!(after, (1, 50));
         assert_eq!(passed, Some(10), "待たない確保が、待機しない 55 に塞がれた");
-        assert_eq!(queued, Some(10), "待つ確保が、待機しない 55 に塞がれた");
+        assert_eq!(
+            queued,
+            Some(10),
+            "待っている確保が、待機列に入らない 55 に塞がれた"
+        );
         assert_eq!(back, (0, false), "申告を下げたら 55 は先頭に戻る");
         assert_eq!(r55.unwrap(), 55);
         assert_eq!(b.used().unwrap(), 0);
@@ -816,7 +820,7 @@ mod tests {
         let l = b.acquire(10, Class::Bulk, &NoMonitor).unwrap();
         let _ = catch_unwind(AssertUnwindSafe(|| {
             let _g = b.state.lock();
-            panic!("キーを持ったまま止まる");
+            panic!("ロックを持ったまま止まる");
         }));
         assert!(matches!(
             b.try_acquire(1, Class::Bulk),

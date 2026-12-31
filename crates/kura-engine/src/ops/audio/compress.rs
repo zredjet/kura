@@ -762,7 +762,7 @@ mod tests {
             .collect()
     }
 
-    /// 試験の操作 `test.dyn` の引数にコピーする（素朴な参照で照合するため）。hold が参照の切り捨てと同じフレームになることを確認する。
+    /// 試験の操作 `test.dyn` の引数に変換する（素朴な参照で照合するため）。hold が参照の切り捨てと同じフレームになることを確認する。
     fn to_dyn(p: &CompressParams, rate: u32, channels: usize) -> DynParams {
         assert_eq!(
             crate::audio::dynamics::frames_of(p.hold_ms / 1_000.0, rate),
@@ -791,7 +791,7 @@ mod tests {
         StatefulKernel::new(Arc::new(m), STATE_GRID, Arc::new(t), a.clone()).unwrap()
     }
 
-    /// すべての例で、エンジンで描いた値が素朴な参照（`test.dyn` の参照に引数をコピーしたもの。状態の表を使わない）とビット一致し、
+    /// すべての例で、エンジンで描いた値が素朴な参照（`test.dyn` の参照に引数を変換したもの。状態の表を使わない）とビット一致し、
     /// 警告が推論の扱いのとおり。表を使う例は、カーネルの系列も参照と一致し、7 フレームずつ逆順に描いても同じ。
     #[test]
     fn examples_match_the_reference() {

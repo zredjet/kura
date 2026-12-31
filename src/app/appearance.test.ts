@@ -102,7 +102,7 @@ describe('syncAppearance', () => {
 });
 
 describe('watchAppearance', () => {
-  it('ウィンドウが前面に戻ったら読み直し、システムテーマ変化にも追従し、やめたら解除する', async () => {
+  it('ウインドウが前面に戻ったら読み直し、システムテーマ変化にも追従し、やめたら解除する', async () => {
     const mm = mockMatchMedia(true);
     try {
       const root = document.createElement('html');

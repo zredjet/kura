@@ -931,7 +931,7 @@ fn selection_op_locked(
                     actions,
                 }),
                 None => {
-                    // 空選択への減算ストロークのみなら空のまま（無意味なノードを投入しない）
+                    // 空選択への減算ストロークのみなら空のまま（無意味なノードを追加しない）
                     if actions.iter().all(|a| a.mode == MaskPaintMode::Subtract) {
                         None
                     } else {

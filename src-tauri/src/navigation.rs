@@ -16,13 +16,13 @@ use tauri::{App, Manager, Theme, Url, WebviewWindow, WebviewWindowBuilder, Windo
 use crate::config::ThemePreference;
 use crate::state::AppState;
 
-/// ダークモード時のウィンドウ背景色（`tokens.css` の `--bg-window: #121214` と一致）。
+/// ダークモード時のウインドウ背景色（`tokens.css` の `--bg-window: #121214` と一致）。
 pub const DARK_WINDOW_BG: Color = Color(0x12, 0x12, 0x14, 0xFF);
 
-/// ライトモード時のウィンドウ背景色（`tokens.css` の `--bg-window: #F3F3F5` と一致）。
+/// ライトモード時のウインドウ背景色（`tokens.css` の `--bg-window: #F3F3F5` と一致）。
 pub const LIGHT_WINDOW_BG: Color = Color(0xF3, 0xF3, 0xF5, 0xFF);
 
-/// `ThemePreference` を Tauri ネイティブウィンドウのテーマ指定へ変換する（`System` は `None` で OS 追従）。
+/// `ThemePreference` を Tauri ネイティブウインドウのテーマ指定へ変換する（`System` は `None` で OS 追従）。
 pub fn native_theme_for(pref: ThemePreference) -> Option<Theme> {
     match pref {
         ThemePreference::System => None,
@@ -31,7 +31,7 @@ pub fn native_theme_for(pref: ThemePreference) -> Option<Theme> {
     }
 }
 
-/// 解決済みテーマに対応するネイティブウィンドウ背景色。
+/// 解決済みテーマに対応するネイティブウインドウ背景色。
 pub fn window_bg_for_theme(theme: Theme) -> Color {
     match theme {
         Theme::Light => LIGHT_WINDOW_BG,
@@ -66,10 +66,10 @@ pub fn theme_init_script(pref: ThemePreference) -> String {
     )
 }
 
-/// 実行中の main ウィンドウへネイティブテーマと背景色を適用する。
+/// 実行中の main ウインドウへネイティブテーマと背景色を適用する。
 pub fn apply_window_theme(window: &WebviewWindow, pref: ThemePreference) {
     if let Err(err) = window.set_theme(native_theme_for(pref)) {
-        tracing::warn!(%err, ?pref, "ウィンドウのテーマを切り替えられませんでした");
+        tracing::warn!(%err, ?pref, "ウインドウのテーマを切り替えられませんでした");
     }
     let resolved = match pref {
         ThemePreference::Dark => Theme::Dark,
@@ -77,7 +77,7 @@ pub fn apply_window_theme(window: &WebviewWindow, pref: ThemePreference) {
         ThemePreference::System => window.theme().unwrap_or(Theme::Dark),
     };
     if let Err(err) = window.set_background_color(Some(window_bg_for_theme(resolved))) {
-        tracing::warn!(%err, ?pref, "ウィンドウの背景色を更新できませんでした");
+        tracing::warn!(%err, ?pref, "ウインドウの背景色を更新できませんでした");
     }
 }
 

@@ -285,7 +285,7 @@ describe('App（前回のライブラリを開けたとき）', () => {
     expect(useSidebarStore.getState().folders.map((f) => f.name)).toEqual(['B 専用フォルダ']);
   });
 
-  it('サイドバーの先頭行とツールバーがウィンドウのドラッグ領域になっている', async () => {
+  it('サイドバーの先頭行とツールバーがウインドウのドラッグ領域になっている', async () => {
     render(<App />);
 
     const nav = await screen.findByRole('navigation', { name: ja.sidebar.label });

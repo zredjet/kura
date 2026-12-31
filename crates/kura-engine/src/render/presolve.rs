@@ -58,7 +58,7 @@ impl SolveTask {
 pub struct MissingSolves {
     /// ストリーミングで解けるもの（上流から順。同じキーは 1 つ）。
     pub tasks: Vec<SolveTask>,
-    /// ストリーミングで解けないもの（長さの分からない入力・流れを持たない解析）があれば true（区切りでは解けない。描画の中で解く）。
+    /// ストリーミングで解けないもの（長さの分からない入力・ストリームを持たない解析）があれば true（区切りでは解けない。描画の中で解く）。
     pub unstreamable: bool,
     /// 出力を描くのに要るすべての解析（キャッシュにあるものも。上流から順。同じキーは 1 つ）のキーと、キャッシュで数える大きさ
     /// （解析の見積もり）。エディタが処理を見分け（同じものを要る間は続ける）、公開した計画の結果を保持するのに使う。
@@ -96,11 +96,11 @@ pub struct Progress {
     pub frames_total: u64,
     /// この区切りで流したチャンクの数。
     pub chunks: u64,
-    /// この区切りの流れの数（窓・範囲の描画の和）。
+    /// この区切りのストリームの数（窓・範囲の描画の和）。
     pub stream: StreamStats,
 }
 
-/// 区切りで進めるストリーミング求解（借用を持たない。`Send`・`Sync`：流れ（`AudioStream` は `Sync` でない）はロックに入れ、`step` の中は
+/// 区切りで進めるストリーミング求解（借用を持たない。`Send`・`Sync`：ストリーム（`AudioStream` は `Sync` でない）はロックに入れ、`step` の中は
 /// `&mut self` でロックを取らずに触る）。[`Engine::missing_solves`] の処理から作る。
 pub struct PresolveJob {
     tasks: Vec<SolveTask>,

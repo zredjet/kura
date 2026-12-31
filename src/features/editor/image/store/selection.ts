@@ -470,7 +470,7 @@ export function applySelectionCrop(): boolean {
   });
 }
 
-// ===== 確定済みマスクのキャンバスオーバーレイ・選択範囲復元・ブラシで直す・マスクを外す（M21 段 6） =====
+// ===== 確定済みマスクのキャンバスオーバーレイ・選択範囲復元・ブラシで修正・マスクを外す（M21 段 6） =====
 
 /** 確定済みマスク付き操作のマスクタイルを `edit_mask_view` で取得し、キャンバスオーバーレイ表示へ反映する。 */
 export async function requestNodeMaskOverlay(repId: number): Promise<EditMaskViewDto | null> {

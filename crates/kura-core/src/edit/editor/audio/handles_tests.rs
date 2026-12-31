@@ -91,7 +91,7 @@ fn source_map_and_marks_follow_the_chain() {
     assert_eq!((n[0].in_rate, n[0].in_frames), (8_000, frames));
     assert_eq!((n[1].in_rate, n[1].in_frames), (8_000, 49_000));
     assert_eq!((n[2].in_rate, n[2].in_frames), (16_000, 98_000));
-    // trim の枠は自分のコピーを適用せず、下流の resample でコピーする（入力を出しているときの位置）
+    // trim の枠は自分の写像を適用せず、下流の resample で写像する（入力を出しているときの位置）
     assert_eq!(
         n[0].marks,
         Some(Marks::Trim {
@@ -140,7 +140,7 @@ fn source_map_and_marks_follow_the_chain() {
     }
 }
 
-/// A12：ノードがなければ末尾に足し、あれば SetParams。下流に resample があっても、コピーした引数でその位置に効く。
+/// A12：ノードがなければ末尾に足し、あれば SetParams。下流に resample があっても、写像した引数でその位置に効く。
 #[test]
 fn handles_map_back_through_the_chain() {
     let env = Env::new();
@@ -295,7 +295,7 @@ fn handle_drags_are_one_step_and_refusals_keep_the_state() {
     for (step, why) in [
         (
             handle(Handle::FadeIn { end: 5_000 }, Some(1), STEP),
-            "写像できない",
+            "対応が決まらない",
         ),
         (
             handle(
@@ -731,7 +731,7 @@ fn fade_in_can_reach_the_end_of_a_downstream_trim() {
 }
 
 /// 後ろに trim（と resample）があるチェーンでも、フェードインの終わりを出力の先頭（0）に、フェードアウトの始めを出力の終わりに
-/// 置く編集操作は、コピーせずにフェードを 0 にする（三角を端まで・欄に 0・I/O）。ほかの値の写像方法は変わらない。
+/// 置く編集操作は、写像せずにフェードを 0 にする（三角を端まで・欄に 0・I/O）。ほかの値の写像方法は変わらない。
 #[test]
 fn fades_can_be_cleared_through_a_downstream_trim() {
     let env = Env::new();
@@ -786,7 +786,7 @@ fn fades_can_be_cleared_through_a_downstream_trim() {
             "{i}"
         );
     }
-    // ほかの値はこれまでどおりコピーする（trim の始め 1,000 の範囲だけ戻す）
+    // ほかの値はこれまでどおり写像する（trim の始め 1,000 の範囲だけ戻す）
     let (s, _) = open_with_nodes(
         &env,
         8_000,

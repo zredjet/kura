@@ -602,7 +602,7 @@ pub fn load_value(value: serde_json::Value) -> Result<Graph, EngineError> {
     let mut graph: Graph = serde_json::from_value(value).map_err(|e| {
         EngineError::Invalid(Issues::one(Issue::error(
             IssueCode::BadGraph,
-            format!("文書の形が正しくありません: {e}"),
+            format!("文書の構造が正しくありません: {e}"),
         )))
     })?;
     if graph.next_id > MAX_USER_NODE_ID {
@@ -1170,7 +1170,7 @@ pub fn retain_used_inputs(inputs: &[InputSlot], used: &BTreeSet<InputId>) -> Vec
 /// - レシピは入力 1 つ（Primary・読み方は既定）の文書。その入力を `base` の出力 0 に結び付ける。継いだ文書の入力（と読み方）は
 ///   `base` のもの。
 /// - レシピのノード ID は `base.next_id` だけずらす。シードはそのまま（元のハッシュと合わせて乱数が決まるので、結果は末尾に連結しても変わらない）。
-/// - 出力：レシピの形式が `Keep`（元と同じ）なら `base` の出力 0 の形式・設定・量子化を継ぐ（エディタで先頭を開いて同じ操作を
+/// - 出力：レシピの形式が `Keep`（元と同じ）なら `base` の出力 0 の形式・設定・量子化を継ぐ（エディタでヘッドを開いて同じ操作を
 ///   足したときと同じ文書になる）。`To` ならレシピの形式・設定・量子化（`base` の量子化は捨てる）。`Keep` に量子化を付けた
 ///   レシピは拒否する。展開はレシピのもの。出力の ID は `base` のもの（レシピの出力の ID によらない）。`base`・レシピとも出力は
 ///   ちょうど 1 つで `Expand::One`（保存できる文書）。
@@ -1194,7 +1194,7 @@ pub fn compose_with_inputs(
 
 /// 文書 `base` のメインチェーン単位列の `at` 番目（`0..=backbone.len()`）の境界に、1 入力 1 出力のレシピ `recipe` を末尾に連結する（M19 段 7・M21 段 3）。
 ///
-/// - `at == backbone.len()` は末尾への連結し（`compose` と同じく末尾へ追記する）。
+/// - `at == backbone.len()` は末尾への末尾への連結（`compose` と同じく末尾へ追記する）。
 /// - `at < backbone.len()` の途中挿入は、直後のメインチェーン単位 `backbone[at]` が有効な `BackboneUnit` であることを確認し、
 ///   その単位の全入口ポート（`entry_ports`）をレシピ出力へ一括張り替えして決定的 DFS 後行順に整列する。
 /// - 戻り値は合成後の文書と、挿入されたレシピノードの新しい ID 列（元のレシピ順）。
@@ -1271,7 +1271,7 @@ pub fn compose_at_with_inputs(
     finish_composed(base, inputs, ordered, outputs, next_id, inserted)
 }
 
-/// 末尾への連結し（任意の単一出力 `base` を受け付け、元のノード並びを保って結合則 E49 を維持する）。
+/// 末尾への末尾への連結（任意の単一出力 `base` を受け付け、元のノード並びを保って結合則 E49 を維持する）。
 fn compose_tail(
     base: &Graph,
     recipe: &Graph,
@@ -1449,7 +1449,7 @@ fn composed_output_spec(
     from: PortRef,
     output: ComposeOutput,
 ) -> OutputSpec {
-    // 「元と同じ」は先頭の出力の形式・設定・量子化（KeepBase は常に base の形式・量子化・展開を保つ）
+    // 「元と同じ」はヘッドの出力の形式・設定・量子化（KeepBase は常に base の形式・量子化・展開を保つ）
     let (format, quantize, expand) = match output {
         ComposeOutput::KeepBase => (head.format.clone(), head.quantize, head.expand.clone()),
         ComposeOutput::FollowRecipe => match tail.format {
@@ -1457,7 +1457,7 @@ fn composed_output_spec(
             FormatChoice::To { .. } => (tail.format.clone(), tail.quantize, tail.expand.clone()),
         },
     };
-    // 出力の ID は先頭のもの（エディタで先頭を開いて同じ操作を足した文書と同じにする。レシピの出力の ID によらない）
+    // 出力の ID はヘッドのもの（エディタでヘッドを開いて同じ操作を足した文書と同じにする。レシピの出力の ID によらない）
     OutputSpec {
         id: head.id,
         from,
@@ -1782,7 +1782,7 @@ mod tests {
         }
     }
 
-    /// 末尾に連結しの出力（E49 の表）：レシピが Keep なら先頭の出力 0 の形式・設定・量子化を継ぎ、To ならレシピのもの（先頭の
+    /// 末尾への連結の出力（E49 の表）：レシピが Keep ならヘッドの出力 0 の形式・設定・量子化を継ぎ、To ならレシピのもの（ヘッドの
     /// 量子化は捨てる）。展開はレシピのもの。
     #[test]
     fn compose_keeps_the_head_output_when_the_recipe_keeps() {
@@ -1790,18 +1790,18 @@ mod tests {
         recipe
             .push_linear("image.flip", 1, json!({ "axis": "vertical" }), 0)
             .unwrap();
-        // 画像：先頭が To{png}（jpg を png で保存したアイテム）＋ Keep → To{png}
+        // 画像：ヘッドが To{png}（jpg を png で保存したアイテム）＋ Keep → To{png}
         let mut base = sample();
         base.outputs[0].format = to("png", json!({}));
         let g = compose(&base, &recipe).unwrap();
         assert_eq!(g.outputs[0].format, to("png", json!({})));
         assert_eq!(g.outputs[0].expand, Expand::One);
-        // 先頭が Keep なら Keep のまま（元の形式）
+        // ヘッドが Keep なら Keep のまま（元の形式）
         assert_eq!(
             compose(&sample(), &recipe).unwrap().outputs[0].format,
             FormatChoice::Keep
         );
-        // 音声：先頭が To{wav,{bits:16}}＋量子化 Q ＋ Keep → 同じ形式・Q
+        // 音声：ヘッドが To{wav,{bits:16}}＋量子化 Q ＋ Keep → 同じ形式・Q
         let q = Quantize {
             v: QUANTIZE_VERSION,
             bits: 16,
@@ -1820,7 +1820,7 @@ mod tests {
         let g = compose(&audio, &gain).unwrap();
         assert_eq!(g.outputs[0].format, to("wav", json!({ "bits": 16 })));
         assert_eq!(g.outputs[0].quantize, Some(q));
-        // 先頭が Keep でも量子化は継ぐ（エディタで先頭を開いて足したときと同じ）
+        // ヘッドが Keep でも量子化は継ぐ（エディタでヘッドを開いて足したときと同じ）
         let mut keep_q = audio.clone();
         keep_q.outputs[0].format = FormatChoice::Keep;
         let g = compose(&keep_q, &gain).unwrap();
@@ -1828,7 +1828,7 @@ mod tests {
             (g.outputs[0].format.clone(), g.outputs[0].quantize),
             (FormatChoice::Keep, Some(q))
         );
-        // レシピが To{flac}・量子化なし → To{flac}・量子化なし（先頭の量子化は捨てる）
+        // レシピが To{flac}・量子化なし → To{flac}・量子化なし（ヘッドの量子化は捨てる）
         let mut flac = gain.clone();
         flac.outputs[0].format = to("flac", json!({}));
         let g = compose(&audio, &flac).unwrap();
@@ -1851,7 +1851,7 @@ mod tests {
         assert!(compose(&audio, &bad).is_err());
     }
 
-    /// 先頭とレシピの出力はちょうど 1 つで `One`（保存できる文書）。違えば拒否する。
+    /// ヘッドとレシピの出力はちょうど 1 つで `One`（保存できる文書）。違えば拒否する。
     #[test]
     fn compose_needs_one_saved_output_on_both_sides() {
         let recipe = Graph::new_single();

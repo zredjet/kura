@@ -204,9 +204,9 @@ fn masked_adjust_recipe(ev: f64, output_fmt: FormatChoice) -> Graph {
 }
 
 /// E71-1：`BackboneUnit` による `AddNode`/`RemoveNode`/`MoveNode` の一般化。
-/// マスク付き調整ダイヤモンド（複数 `prev` 参照を持つ `mask.combine(mask.shape, mask.color_range)` 枝含む）・
+/// マスク付き調整ダイヤモンド（複数 `prev` 参照を持つ `mask.combine(mask.shape, mask.color_range)` ブランチ含む）・
 /// `mask.fill`（`mask.wand` ブランチ）・`mask.erase`（0 入力 `image.blank → mask.paint` ブランチ）に対して、
-/// 全 `entry_ports` の一括張り替え・プライベート枝一括回収・`Arc` 共有・1 回の Undo/Redo・描画一致を確認する。
+/// 全 `entry_ports` の一括張り替え・プライベートブランチ一括回収・`Arc` 共有・1 回の Undo/Redo・描画一致を確認する。
 #[test]
 fn e71_backbone_unit_add_remove_move_on_masked_diamonds_and_fill_erase() {
     let engine = engine();

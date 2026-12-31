@@ -25,7 +25,7 @@ import {
 const BINS = [256, 1024, 4096, 16384, 65536];
 
 describe('フレームと x', () => {
-  it('見ている区間を幅にコピーし、戻すと同じ', () => {
+  it('見ている区間を幅に写像し、戻すと同じ', () => {
     const w = { start: 1000, span: 4000 };
     expect(frameToX(1000, w, 800)).toBe(0);
     expect(frameToX(5000, w, 800)).toBe(800);
@@ -147,7 +147,7 @@ describe('レベルを選ぶ', () => {
 });
 
 describe('縦の割り付け', () => {
-  it('上から目盛り 20・全体図 24・チャンネルのレベルを等分', () => {
+  it('上から目盛り 20・全体図 24・チャンネルのレーンを等分', () => {
     const l = laneLayout(244, 2, 20, 24);
     expect(l.ruler).toEqual({ y: 0, h: 20 });
     expect(l.overview).toEqual({ y: 20, h: 24 });
@@ -177,7 +177,7 @@ describe('当たり判定', () => {
     selection: null,
   };
 
-  it('ループのマーカー（目盛りのレベル）> フェードのハンドル > 切り詰めの端 > 選択の端', () => {
+  it('ループのマーカー（目盛りの行）> フェードのハンドル > 切り詰めの端 > 選択の端', () => {
     const all: HitScene = {
       ...base,
       loop: { start: 100, end: 600 },
@@ -193,7 +193,7 @@ describe('当たり判定', () => {
     expect(hitTest(300, 120, all)).toEqual({ kind: 'lanes' });
   });
 
-  it('全体図・目盛り・レベル・外', () => {
+  it('全体図・目盛り・レーン・外', () => {
     expect(hitTest(10, 30, base)).toEqual({ kind: 'overview' });
     expect(hitTest(10, 5, base)).toEqual({ kind: 'ruler' });
     expect(hitTest(10, 100, base)).toEqual({ kind: 'lanes' });
@@ -256,7 +256,7 @@ describe('フェードの曲線の点', () => {
     ]);
   });
 
-  it('見かけの始まり・終わりが null（コピーできない）・出力に写る箇所がない・長さ 0 なら描かない', () => {
+  it('見かけの始まり・終わりが null（写像できない）・出力に写る箇所がない・長さ 0 なら描かない', () => {
     expect(fadeCurvePoints(null, 2000, true, 10_000, 'linear', 4)).toEqual([]);
     expect(fadeCurvePoints(9000, null, false, 10_000, 'linear', 4)).toEqual([]);
     expect(fadeCurvePoints(0, 0, true, 10_000, 'linear', 4)).toEqual([]);

@@ -17,7 +17,7 @@ Kura Library.kuralib/
   art/ab/<blake3>.jpg           # 音楽のジャケット画像
   proxies/ab/<blake3>.mp4       # 再生用プロキシ（WKWebView で再生できない形式だけ）
   peaks/ab/<blake3>.peaks       # 音声の波形のレベル（kura-peaks バージョン 1。解析のジョブが staging/peaks-<blake3>.part に書いてから改名する。M11）
-  anim/ab/<blake3>-1.png        # アニメのストリップ（見たときにその場で作る。末尾はバンドの並べ方のバージョン ANIM_V。tEXt `kura-anim` にバンドの情報と作った元のキー。
+  anim/ab/<blake3>-1.png        # アニメのストリップ（見たときにその場で作る。末尾はストリップの並べ方のバージョン ANIM_V。tEXt `kura-anim` にストリップの情報と作った元のキー。
                                 #   staging/anim-<pid>-<連番>.png.part に書いてから改名する。M11）
   staging/                      # 取り込み・ダウンロード・キャプチャの一時フォルダ。M11 から、波形のレベル・アニメのストリップの書きかけと、
                                 #   エンジンの ffmpeg の段の一時ファイル（staging/engine/）も置く。M13 から、作業用の PCM
@@ -590,7 +590,7 @@ CREATE TABLE edit_anchors (
 );
 CREATE INDEX idx_edit_anchors_blob ON edit_anchors(blob_id);
 
--- ===== バージョン（0011。アイテムごとに 0..n。バージョン 0＝元は最初の保存のときに足す。行がなければ「バージョン 0 は暗に今、先頭は 0」）=====
+-- ===== バージョン（0011。アイテムごとに 0..n。バージョン 0＝元は最初の保存のときに足す。行がなければ「バージョン 0 は暗に今、ヘッドは 0」）=====
 CREATE TABLE item_versions (
   id            INTEGER PRIMARY KEY,
   item_id       INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
@@ -614,7 +614,7 @@ CREATE TABLE item_versions (
                 -- hold：今か元（消さない）／waiting：ヘッドでなくなった（7 日と、置き換えより前のバックアップの条件で段 3 の GC が消す）／
                 -- kept：GC の照合が合わず残す（もう GC の候補にならない）／released：もうファイルを持たない
   replaced_at   INTEGER,                              -- ヘッドでなくなった時刻（hold のときだけ NULL）
-  job_id        INTEGER,                              -- 先頭になった行を作った保存のジョブ（再開でバージョンを 2 つ足さない）
+  job_id        INTEGER,                              -- ヘッドになった行を作った保存のジョブ（再開でバージョンを 2 つ足さない）
   created_at    INTEGER NOT NULL,
   UNIQUE (item_id, version),
   CONSTRAINT item_versions_original CHECK ((version = 0) = (kind = 'original')),
@@ -631,7 +631,7 @@ CREATE INDEX idx_item_versions_doc       ON item_versions(doc_id);
 CREATE INDEX idx_item_versions_waiting   ON item_versions(replaced_at) WHERE file_state = 'waiting';   -- 段 3 の GC の候補
 CREATE UNIQUE INDEX idx_item_versions_job ON item_versions(job_id) WHERE job_id IS NOT NULL;
 -- 不変条件（`edit::versions::check_invariants`。§4「保存とバージョン（M12）」の「不変条件」に全部）：バージョンの行は 0 個か 2 個以上で 0..n に欠けなく並ぶ。
--- バージョン 0 と先頭は hold（ほかのバージョンは hold でない）。先頭の output_hash・ext は items.hash・ext に等しい。hold・waiting・kept の file_blob_id が指す
+-- バージョン 0 とヘッドは hold（ほかのバージョンは hold でない）。ヘッドの output_hash・ext は items.hash・ext に等しい。hold・waiting・kept の file_blob_id が指す
 -- 台帳の行の hash は output_hash と同じ。土台は 1 つ前のバージョン。edit は入力 0 を持ち、revert は戻した先と文書・値・入力の数が同じ
 
 -- ===== バージョンの入力（0011、0018 で blob_id を追加。バージョンごとの入力の記録）=====
@@ -757,7 +757,7 @@ CREATE TABLE batch_items (
   state         TEXT    NOT NULL DEFAULT 'pending' CONSTRAINT batch_items_state
                 CHECK (state IN ('pending','saved','unchanged','existing','skipped','failed','canceled')),
   decoding      INTEGER NOT NULL DEFAULT 0 CONSTRAINT batch_items_decoding CHECK (decoding IN (0, 1)),  -- OS のデコーダで読んでいるフラグ
-  base_hash     BLOB,                                -- 処理したときの先頭（末尾に連結した土台）
+  base_hash     BLOB,                                -- 処理したときのヘッド（末尾に連結した土台）
   base_version  INTEGER,
   version_id    INTEGER REFERENCES item_versions(id) ON DELETE SET NULL,   -- 足したバージョン（一括のバージョンは item_versions.job_id が NULL）
   out_item_id   INTEGER REFERENCES items(id) ON DELETE SET NULL,          -- 別名・N → 1 で作ったアイテム（N → 1 は同じ内容の既存のアイテムも）
@@ -1073,7 +1073,7 @@ C（バージョンに戻す・下書き・不変条件）と、段 3（GC・ゴ
   SELECT o.id, o.digest, o.kind, o.body FROM edit_objects o WHERE o.id IN (SELECT id FROM t);         -- 部品は行の ID で引く
   ```
 
-- **バージョンを読む**（`edit::versions`）：先頭は `SELECT i.hash, i.ext, i.kind, i.trashed_at IS NOT NULL, (SELECT coalesce(max(v.version), 0)
+- **バージョンを読む**（`edit::versions`）：ヘッドは `SELECT i.hash, i.ext, i.kind, i.trashed_at IS NOT NULL, (SELECT coalesce(max(v.version), 0)
   FROM item_versions v WHERE v.item_id = i.id) FROM items i WHERE i.id = ?`（バージョンの行がなければバージョン 0。max は `UNIQUE(item_id, version)` の
   索引）。元はバージョン 0 の行、なければアイテムの今。再開の確認は `WHERE job_id = ?`（部分の一意の索引 `idx_item_versions_job`）。バージョンの一覧は
   `WHERE item_id = ? ORDER BY version`、入力は主キー `(version_id, input)`（テスト `queries_use_their_indexes` の EXPLAIN）。
@@ -1332,7 +1332,7 @@ C（バージョンに戻す・下書き・不変条件）と、段 3（GC・ゴ
   別名で保存では元のアイテム A の下書きに同じ規則を適用する（土台は A のヘッドのまま）。下書きの部品の行は消さない（置き換える・捨てると
   `'gc.parts'` のフラグを置き、GC が片付ける。上の「文書の部品の片付け」）。
 - **不変条件**（`edit::versions::check_invariants`。表を走査するので、テスト・crash-loop・整合性の確認だけで呼び、起動の経路では呼ばない）：
-  1. バージョンの行は 0 個か 2 個以上で 0..n に欠けなく並ぶ。バージョン 0 と先頭は hold、ほかのバージョンは hold でない。先頭の output_hash・ext は items.hash・ext。
+  1. バージョンの行は 0 個か 2 個以上で 0..n に欠けなく並ぶ。バージョン 0 とヘッドは hold、ほかのバージョンは hold でない。ヘッドの output_hash・ext は items.hash・ext。
   2. released でない行の `file_blob_id` が指す台帳の行の hash は output_hash と同じ。
   3. バージョン 0 でないバージョンの `base_version` は `version - 1`。文書を持つバージョン・下書き・レシピ（M14）の文書はルート（`kind = 'doc'`）の部品で、部品をつなぎ直せる
      （`load_doc_bytes`。本文からダイジェストを求め直す）。
@@ -1397,14 +1397,14 @@ C（バージョンに戻す・下書き・不変条件）と、段 3（GC・ゴ
 - **結果と元に戻す**（M14 段 5。表は変えない）：結果のシートは `SELECT item_id, state, code, out_item_id FROM batch_items WHERE job_id = ?
   ORDER BY ord`（主キー）で状態と理由ごとに群にし、1 件ずつの行は `... WHERE job_id = ?1 AND (?2 IS NULL OR state = ?2) AND (?3 IS NULL
   OR code = ?3) ORDER BY ord LIMIT ? OFFSET ?`（主キーの先頭）。元に戻す一括（`jobs.input_json` の `mode.type = 'undo'`・`mode.of` が元の
-  一括）の行も `batch_items` に持ち、`item_id` は戻すアイテム（別名なら作ったアイテム）、`base_hash`・`base_version` は処理したときの先頭、
+  一括）の行も `batch_items` に持ち、`item_id` は戻すアイテム（別名なら作ったアイテム）、`base_hash`・`base_version` は処理したときのヘッド、
   `version_id` は戻したバージョン（kind = revert。別名をゴミ箱へ入れた行は NULL）。投入するときは元の一括の `SELECT item_id, out_item_id FROM
   batch_items WHERE job_id = ? AND state IN ('saved','unchanged') AND (version_id IS NOT NULL OR ?N→1) ORDER BY ord`（N → 1 の行は
   バージョンを持たないので、作ったアイテムを 1 つにまとめて対象にする）から、前に戻した一括で
   saved・unchanged の行（`UNIQUE (job_id, item_id)`）を除く。ある一括を戻す一括は `SELECT id, state FROM jobs WHERE kind = 'batch' AND
   json_extract(input_json, '$.mode.type') = 'undo' AND json_extract(input_json, '$.mode.of') = ?`（ジョブの表は小さいので走査する）。
   1 件を戻すときは元の行を `WHERE job_id = ? AND item_id = ?`（上書き。`UNIQUE (job_id, item_id)`）・`WHERE out_item_id = ? AND job_id = ?`
-  （別名。`idx_batch_items_out_item`）で引き、`item_versions` を ID で結んで一括のバージョンの番号を読む。別名の戻しは、先頭を照合してからゴミ箱へ
+  （別名。`idx_batch_items_out_item`）で引き、`item_versions` を ID で結んで一括のバージョンの番号を読む。別名の戻しは、ヘッドを照合してからゴミ箱へ
   入れ（`UPDATE items SET trashed_at = ?`）、行を saved にするのを 1 つのトランザクションで行う。
 
 ### ライセンスとクレジット（M15。`crates/kura-core/src/credits/`。ADR-202・203）
@@ -1507,7 +1507,7 @@ C（バージョンに戻す・下書き・不変条件）と、段 3（GC・ゴ
   `json_extract` が問い合わせごと失敗させるので、`json_valid` で守って対象にしない）。バージョンの入力の全件の走査で、
   移し終えたフラグ（settings の `'edit.retired'`）が今の退役の識別子の一覧と同じになるまでの一度きり（例外。`target_queries_use_the_primary_key`）。
   進み具合の数え上げ（同じ条件の `count(*)`）も、ジョブを始める・再開するときだけ。
-- **1 件**：`primary` は記録の元がアイテムの元（`versions::original`）と同じか確認、`fixed`（M20 段 7）は `item_version_inputs.blob_id` から
+- **1 件**：`primary` は記録の元がアイテムの元（`versions::original`）と同じか確認し、`fixed`（M20 段 7）は `item_version_inputs.blob_id` から
   `ledger::blob_by_id` で台帳のファイルを引きハッシュ一致を確認する。退役のキー（`anchors::retired_key`）のアンカーがあれば、記録の
   読み取りの記録（`DecodeStamp` の全体）が同じで、アンカーのファイルがあるときだけ結び付ける（書くトランザクションの中で
   `anchors::get` で再確認し、決めたあとに片付けられていれば、もう一度決めて作る）。なければ元を記録の識別子のデコーダで読み直す（音声は作業用の PCM へストリーミングで読み `files/<hash>.wav`、画像は `CodecSet::decode_with_path` で読み `files/<hash>.png`［M20 段 7］）、値の
@@ -1659,7 +1659,7 @@ set ユニットの件数・合計時間・種類は表示のたびに集計し�
    `.<名前>.<プロセス ID>-<通し番号>.part` で、同じ秒に同じライブラリを開くほかのプロセスと取り合わない。同じ秒の名前の
    バックアップがあってバージョンが違えば（同時に開いた別のプロセスが、先に適用する前の内容を残してから適用し始めた）、それを置き換えない。
 3. **適用する**：1 つずつ、それぞれ 1 つのトランザクション（`BEGIN IMMEDIATE`）で適用する。トランザクションの中でバージョンを読み直し、
-   すでに適用されていればスキップ、1 つ前のバージョンでなければ拒否する（別のプロセスが同じライブラリを同時に開くと、バージョンを読んでから適用するまでの
+   すでに適用されていればスキップし、1 つ前のバージョンでなければ拒否する（別のプロセスが同じライブラリを同時に開くと、バージョンを読んでから適用するまでの
    間に先に適用していることがある。再適用してバージョンを下げない。テスト `a_migration_another_connection_applied_is_skipped_without_lowering_the_version`）。
    - `Plain`：そのまま適用する。
    - `Rebuild`（ほかの表から参照される表の作り直し。0007）：トランザクションの中からは拒否する。トランザクションの外で `foreign_keys` を

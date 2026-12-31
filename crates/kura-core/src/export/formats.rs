@@ -36,7 +36,7 @@ pub enum FormatTarget {
 pub enum Plan {
     /// 今のファイルをそのままコピーする。
     Copy,
-    /// 元＋先頭の文書から、この形式でエンジンで描いて書く。
+    /// 元＋ヘッドの文書から、この形式でエンジンで描いて書く。
     Convert { format: String },
 }
 

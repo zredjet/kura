@@ -1742,7 +1742,7 @@ fn edit_name(e: &Edit) -> &'static str {
     }
 }
 
-/// ランダムな列をセッションと参照の実装の両方に適用し、各手のあとに照合する。各手の結果を返す。
+/// ランダムな列をセッションと参照の実装の両方に適用し、各編集操作のあとに照合する。各編集操作の結果を返す。
 fn run_sequence(seed: u64, steps: usize, max_steps: usize) -> Vec<StepTrace> {
     let engine = Engine::new().unwrap();
     let mut r = determinism::rng(seed);
@@ -2263,7 +2263,7 @@ fn noop_commits_do_not_add_steps() {
 // 仮の値と番号
 // ---------------------------------------------------------------------------------------------
 
-/// preview は履歴に入らず、次の preview で置き換わる。cancel でヘッドに戻る。commit は仮の値ではなく先頭に該当する。
+/// preview は履歴に入らず、次の preview で置き換わる。cancel でヘッドに戻る。commit は仮の値ではなくヘッドに該当する。
 /// undo で仮の値は捨てられる。commit_preview は仮の値の番号で確定する。
 #[test]
 fn previews_stay_out_of_history() {
@@ -2279,7 +2279,7 @@ fn previews_stay_out_of_history() {
     assert_eq!(s.head_rev(), head);
     assert_eq!(s.history_len(), 1);
     assert!(!s.can_undo());
-    // 次の preview は先頭にヒット、前の仮の値を置き換える
+    // 次の preview はヘッドに適用され、前の仮の値を置き換える
     let p2 = s
         .preview(
             &engine,
@@ -2294,7 +2294,7 @@ fn previews_stay_out_of_history() {
     assert_eq!(s.cancel_preview(), None);
     assert!(!s.is_provisional());
     assert_eq!(snap_json(s.current()), json_of(&g));
-    // commit は先頭にヒット、仮の値を捨てる
+    // commit はヘッドに適用され、仮の値を捨てる
     s.preview(&engine, set_param(2, "axis", json!("vertical")))
         .unwrap();
     let c = s
@@ -3305,7 +3305,7 @@ fn reopening_from_the_head_gives_the_same_document_and_keys() {
 // 実行器とのつなぎ（段 10 では to_graph → compile）
 // ---------------------------------------------------------------------------------------------
 
-/// ブラシの追記・引数の変更・足すのあとの先頭を to_graph して compile・render すると、同じ文書を素直に組んで描いたものと同じ。
+/// ブラシの追記・引数の変更・足すのあとのヘッドを to_graph して compile・render すると、同じ文書を素直に組んで描いたものと同じ。
 #[test]
 fn to_graph_compiles_and_renders_like_the_plain_document() {
     let engine = Engine::new().unwrap();

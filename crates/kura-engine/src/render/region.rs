@@ -704,7 +704,7 @@ pub enum Reach {
         out_size: Size,
     },
     /// ホモグラフィ変形（`image.transform`・`image.perspective`。M24 段 1）：出力画素→入力画素の逆写像 `inv` と
-    /// 入力画素→出力画素の順写像 `fwd`（どちらも重心符号正規化済み分母 `w_center > 0`）で 4 隅をコピーし、カーネルの半径
+    /// 入力画素→出力画素の順写像 `fwd`（どちらも重心符号正規化済み分母 `w_center > 0`）で 4 隅を写像し、カーネルの半径
     /// `radius` と丸めの余裕を足す。1 隅でも消失線裏側（`w <= 1e-6 * w_center`）に落ちる場合は全面へ保守フォールバックする。
     Transform {
         inv: [[f64; 3]; 3],
@@ -717,7 +717,7 @@ pub enum Reach {
         out_size: Size,
     },
     /// 制御格子ワープ（`image.warp`。M24 段 2）：出力タイルバケット内三角形の Newton 変位マージン拡張後
-    /// 入力範囲（`backward`）およびフィルタ半径先行拡張＋交差セル Bézier 凸包（`forward`）で保守的にコピーする。
+    /// 入力範囲（`backward`）およびフィルタ半径先行拡張＋交差セル Bézier 凸包（`forward`）で保守的に写像する。
     Warp(Arc<WarpReachData>),
     /// レイヤー効果（`layer.effects`。M25 段 3）：非対称パディング平行移動 `(pad_left, pad_top)` と
     /// 各有効効果の厳密ハロー和 `(halo_left, halo_top, halo_right, halo_bottom)` で逆写像・順写像を厳密に行う。
@@ -742,7 +742,7 @@ pub enum Reach {
     /// どちらの向きも [0, frames) で切る。
     Prefix { after: u64, frames: u64 },
     /// 音声：状態の表を使うカーネルの読み（`Op::audio_reach`）。出力 [a, b) を描くのに入力
-    /// [⌊(a − before)/grid⌋·grid − lead, b + after) を読む（表の格子 `grid` の境からストリーミング、処理が先読みより長い過去を読むなら
+    /// [⌊(a − before)/grid⌋·grid − lead, b + after) を読む（表の格子 `grid` の境から流し、処理が先読みより長い過去を読むなら
     /// 境より前を `lead` だけ読む。M18 段 3）。順方向に写像するのは [a − after, n)（保守的）。`grid` は表の格子で、`AUDIO_CHUNK` の
     /// 倍数であることに頼らない（0 は 1 とみなす）。
     Aligned {
@@ -896,7 +896,7 @@ impl Reach {
         }
     }
 
-    /// 位置を写像する申告（Affine・Resample・Segments・Rate・Prefix・Aligned・Window）なら true（`All` を開いてからコピーすると狭く
+    /// 位置を写像する申告（Affine・Resample・Segments・Rate・Prefix・Aligned・Window）なら true（`All` を開いてから写像すると狭く
     /// 求まるもの）。型を足したら、どちらかに入れる（網羅の match）。
     fn maps_positions(&self) -> bool {
         match self {
@@ -919,7 +919,7 @@ impl Reach {
         }
     }
 
-    /// [`Reach::backward`] の、出力の形 `out_shape` で `All` を開いてからコピーするバージョン（位置を写像しない申告は `All` のまま）。
+    /// [`Reach::backward`] の、出力の形 `out_shape` で `All` を開いてから写像するバージョン（位置を写像しない申告は `All` のまま）。
     pub fn backward_in(&self, out: &Area, out_shape: &Shape) -> Area {
         if self.maps_positions() {
             self.backward(&out.expand(out_shape))
@@ -928,7 +928,7 @@ impl Reach {
         }
     }
 
-    /// [`Reach::forward`] の、対象入力ポートの形 `in_shape` で `All` を開いてからコピーするバージョン（位置を写像しない申告は `All` のまま）。
+    /// [`Reach::forward`] の、対象入力ポートの形 `in_shape` で `All` を開いてから写像するバージョン（位置を写像しない申告は `All` のまま）。
     pub fn forward_in(&self, d: &Area, in_shape: &Shape) -> Area {
         if self.maps_positions() {
             self.forward(&d.expand(in_shape))
@@ -1248,7 +1248,7 @@ enum BoxProj {
     Fallback,
 }
 
-/// 連続矩形 `[x0, x1] × [y0, y1]` の 4 隅をホモグラフィ行列 `m`（重心正分母 `w_center`）でコピーした外接範囲。
+/// 連続矩形 `[x0, x1] × [y0, y1]` の 4 隅をホモグラフィ行列 `m`（重心正分母 `w_center`）で写像した外接範囲。
 fn transform_box_bounds(
     (x0, x1): (f64, f64),
     (y0, y1): (f64, f64),
@@ -1810,8 +1810,8 @@ fn expand_pixels(area: &Area, rx: u32, ry: u32) -> Area {
     Area::pixels(out)
 }
 
-/// 画素の範囲を、フレームごと・矩形ごとにコピーする（`from` の大きさで切ってから `f` でコピーし、`to` の大きさで切る）。
-/// `f` が None（写像できない）なら `All`。フレーム全体は `from` の矩形としてコピーする。
+/// 画素の範囲を、フレームごと・矩形ごとに写像する（`from` の大きさで切ってから `f` で写像し、`to` の大きさで切る）。
+/// `f` が None（写像できない）なら `All`。フレーム全体は `from` の矩形として写像する。
 fn map_pixels(area: &Area, from: Size, to: Size, f: impl Fn(IRect) -> Option<IRect>) -> Area {
     let Area::Pixels(map) = area else {
         return match area {
@@ -2576,7 +2576,7 @@ mod tests {
         };
         assert!(!far.backward(&Area::span(5, 6)).is_empty());
         assert!(!far.forward(&Area::span(5, 6)).is_empty());
-        // 位置を写像する申告なので、`All` は長さで開いてからコピーする
+        // 位置を写像する申告なので、`All` は長さで開いてから写像する
         let shape = Shape::Audio {
             rate: 48_000,
             channels: 2,

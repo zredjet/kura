@@ -978,7 +978,7 @@ fn rotate_arbitrary(
     }
 }
 
-/// 全体の描画と範囲の描画の共通本体（値・コピー方法・上限チェックを共有）。
+/// 全体の描画と範囲の描画の共通本体（値・写像方法・上限チェックを共有）。
 fn rotate_value(
     p: &RotateParams,
     inputs: &[&Value],

@@ -593,7 +593,7 @@ export interface ImageEditorState {
   floatingEditor: FloatingEditorState | null;
   /** 移動・拡大縮小ドラッグ中の仮矩形（60fps 即時追従用）。 */
   transformDraft: TransformDraftState | null;
-  /** 確定／merge 変形手の応答待ち楽観矩形（スナップバック・他軸巻き戻り・二重 delta 防止）。 */
+  /** 確定／merge 変形操作の応答待ち楽観矩形（スナップバック・他軸巻き戻り・二重 delta 防止）。 */
   pendingTransformRect: { layerId: number; seq: number; rect: Rect } | null;
   /** 自由変形（⌘T）・ワープの確定モード状態（M24 段 5）。 */
   freeTransform: FreeTransformSession | null;

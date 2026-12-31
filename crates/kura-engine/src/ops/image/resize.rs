@@ -163,7 +163,7 @@ fn out_dim(p: &ResizeParams, w: Dim, h: Dim, max_dim: u64) -> (Dim, Dim) {
     (axis(p.width, w, p.height), axis(p.height, h, p.width))
 }
 
-/// 全体の描画と範囲の描画（`region` のタイルだけ）の本体。値・警告・コピー方法は同じ。
+/// 全体の描画と範囲の描画（`region` のタイルだけ）の本体。値・警告・写像方法は同じ。
 fn resize_value(
     p: &ResizeParams,
     inputs: &[&Value],

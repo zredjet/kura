@@ -256,7 +256,7 @@ describe('BGM（docs/playlists.md §6.2）', () => {
     expect(second?.volume).toBe(1);
   });
 
-  it('画像の間も直前の音楽をストリーミング、オフなら止める', async () => {
+  it('画像の間も直前の音楽を流し、オフなら止める', async () => {
     const h = setup([item(1, 'audio'), item(2, 'image'), item(3, 'image')]);
     h.controller.start(queueOf([1, 2, 3]));
     await advance(0);

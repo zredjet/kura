@@ -114,7 +114,7 @@ fn add_png_item(lib: &Library, bytes: &[u8], w: i64, h: i64) -> i64 {
             tx.execute(
                 "INSERT INTO items (hash, ext, kind, mime, size_bytes, width, height, title, original_name, original_path,
                                     source_site, imported_at, updated_at, thumb_state, proxy_state, analysis_state)
-                 VALUES (?1, 'png', 'image', 'image/png', ?2, ?3, ?4, '絵', '画像.png', '/src/画像.png', 'local', 1, 1,
+                 VALUES (?1, 'png', 'image', 'image/png', ?2, ?3, ?4, '絵', '絵.png', '/src/絵.png', 'local', 1, 1,
                          'ready', 'not_needed', 'ready')",
                 params![&hash[..], size, w, h],
             )?;
@@ -980,7 +980,7 @@ fn node_summary_inputs_and_diamond_transparent_tools() {
     let opened = env.open(id);
     let s = &opened.session;
 
-    // マスク付き adjust.levels（右半分のみ）とマスク付き adjust.white_balance（全面寄り）を投入し、さらに後ろに image.crop(10, 10, 80, 70) を投入する
+    // マスク付き adjust.levels（右半分のみ）とマスク付き adjust.white_balance（全面寄り）を投入し、さらに後ろに image.crop(10, 10, 80, 70) を追加する
     env.sel(s, rect_op(60, 0, 60, 100, SelectionCombineMode::Replace));
     let lv_out = env.step(
         s,
@@ -1227,7 +1227,7 @@ fn stage6_confirmed_mask_view_load_paint_and_remove_mask() {
     let paint_node = g_p2.nodes.iter().find(|n| n.op == "mask.paint").unwrap();
     assert_eq!(paint_node.params["actions"].as_array().unwrap().len(), 2);
 
-    // 反転した mask.refine に対して PaintNodeMask(Add) すると、反転後の手前ではなく後ろへ mask.paint → 新 mask.refine が投入され、
+    // 反転した mask.refine に対して PaintNodeMask(Add) すると、反転後の手前ではなく後ろへ mask.paint → 新 mask.refine が追加され、
     // 塗った箇所 (90, 70) が本当にマスク 255 になる
     let refine_id = g_p2
         .nodes
@@ -2377,7 +2377,7 @@ fn m2_trim_alpha_atmost_restores_selection_on_unified_undo_and_defers_clear_on_s
 /// 14. M3 ＋ Minor 8・9 回帰：
 ///     - M3：評価失敗時に古い世代の公開選択マスクがクリアされ、新しい式と食い違わない
 ///     - Minor 8：`RemoveNodeMask` が孤立 `layer.blend`・非ゼロ `offset`・2 入力 op を安全に拒否する
-///     - Minor 9：`PaintNodeMask` が無効化済み `mask.refine(invert: true)` の後ろに `mask.refine` を二重積みしない
+///     - Minor 9：`PaintNodeMask` が無効化済み `mask.refine(invert: true)` の後ろに `mask.refine` を二重に追加しない
 #[test]
 fn m3_and_minors_clear_stale_published_on_eval_error_and_mask_guards() {
     let env = SelEnv::new();
@@ -2417,7 +2417,7 @@ fn m3_and_minors_clear_stale_published_on_eval_error_and_mask_guards() {
         assert!(editor.published_selection_value(s1.generation, 0).is_none());
     }
 
-    // 2. Minor 9：無効化済み mask.refine(invert: true) への PaintNodeMask は mask.refine を二重積みしない
+    // 2. Minor 9：無効化済み mask.refine(invert: true) への PaintNodeMask は mask.refine を二重に追加しない
     env.sel(s, rect_op(8, 8, 24, 24, SelectionCombineMode::Replace));
     env.sel(s, SelectionOp::Invert);
     let adj = env.step(
@@ -2474,7 +2474,7 @@ fn m3_and_minors_clear_stale_published_on_eval_error_and_mask_guards() {
             .filter(|n| n.op == "mask.refine")
             .count(),
         1,
-        "無効化済み mask.refine(invert: true) の後ろに mask.refine を二重積みしない"
+        "無効化済み mask.refine(invert: true) の後ろに mask.refine を二重に追加しない"
     );
 
     // 3. Minor 8：RemoveNodeMask が非ゼロ offset・孤立 layer.blend・2 入力 op を拒否する

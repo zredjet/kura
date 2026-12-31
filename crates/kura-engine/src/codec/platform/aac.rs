@@ -349,7 +349,7 @@ impl<B: AacBackend> Encoder for PlatformAacEncoder<B> {
         src.produce(None, &mut sink, mon)?;
         if sink.next != frames {
             return Err(EngineError::Internal(format!(
-                "流した長さが形と違います（{} / {frames}）",
+                "ストリームの長さが形と違います（{} / {frames}）",
                 sink.next
             )));
         }

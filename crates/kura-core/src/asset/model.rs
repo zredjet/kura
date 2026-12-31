@@ -72,7 +72,7 @@ pub enum ModelServeError {
 }
 
 impl ModelServeError {
-    /// HTTP ステータスコードへコピーする。
+    /// HTTP ステータスコードへ変換する。
     pub fn status(&self) -> u16 {
         match self {
             Self::NotFound(_) => 404,

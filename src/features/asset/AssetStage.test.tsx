@@ -258,7 +258,7 @@ describe('インスペクタのプレビューを置き換えるもの', () => {
       useViewStore.setState({ quickLook: false });
     });
 
-    it('anim_tag 永続化は直列化・最新値へ合ストリーミング、確定時に再生位置をコマ 0 へ戻さず、失敗時はロールバックする（M29-2 回帰）', async () => {
+    it('anim_tag 永続化は直列化・最新値へ合流し、確定時に再生位置をコマ 0 へ戻さず、失敗時はロールバックする（M29-2 回帰）', async () => {
       const deferred = <T,>() => {
         let resolve!: (v: T) => void;
         let reject!: (e: unknown) => void;

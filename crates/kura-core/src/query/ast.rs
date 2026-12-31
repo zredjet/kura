@@ -334,7 +334,7 @@ pub enum FieldCond {
         op: Op,
         value: Orientation,
     },
-    // ---- クレジット（M15 段 1。アイテム自身のクレジット `item_credits` で規則、来歴の元は見ない）----
+    // ---- クレジット（M15 段 1。アイテム自身のクレジット `item_credits` で決まり、来歴の元は見ない）----
     /// ライセンス。
     License {
         op: Op,

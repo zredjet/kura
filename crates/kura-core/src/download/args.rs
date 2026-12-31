@@ -85,7 +85,7 @@ pub struct RunPaths {
     pub deno: Option<PathBuf>,
 }
 
-/// 進捗の行のフラグ（タブ区切りの先頭）。
+/// 進捗の行の接頭辞（タブ区切りの先頭）。
 pub const MARK: &str = "KURA";
 
 /// yt-dlp の引数（ツールのパスは含めない）。

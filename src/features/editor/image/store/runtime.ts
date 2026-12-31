@@ -158,7 +158,7 @@ export interface ImageRuntime {
   transformHasPreviewed: boolean;
   /** 矢印キー・数値欄の `merge` 変形手が未封印か。 */
   transformMergePending: boolean;
-  /** 確定／merge 変形手の送信世代番号（最新送信の応答完了時のみ `pendingTransformRect` を解放する）。 */
+  /** 確定／merge 変形操作の送信世代番号（最新送信の応答完了時のみ `pendingTransformRect` を解放する）。 */
   transformCommitSeq: number;
   /** 飛行中の確定／merge 変形手を含む要求の `(req.seq, commitSeq)`。 */
   transformCommitFlying: { reqSeq: number; commitSeq: number } | null;
@@ -375,7 +375,7 @@ export function editorController(): CanvasController | null {
   return current?.controller ?? null;
 }
 
-/** 今のエディタの画像の持ち物（カーネルが閉じた・開き直したあとは null）。 */
+/** 今のエディタの画像の持ち物（コアが閉じた・開き直したあとは null）。 */
 export function live(): ImageRuntime | null {
   return current?.ctx.current() ? current : null;
 }

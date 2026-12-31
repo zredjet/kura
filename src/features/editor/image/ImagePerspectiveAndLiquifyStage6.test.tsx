@@ -1133,7 +1133,7 @@ describe('M24 段 6：ゆがみ（Y）ストリーミング UI', () => {
       expect(liquifyStreamStart([100 * 256, 100 * 256])).toBe(true);
     });
     expect(useImageStore.getState().liquifyStreaming).toBe(true);
-    // 1 チャンク目が in-flight の間に移動を 2 回積む → まだ 2 回目の stepEdit は飛んでいない
+    // 1 チャンク目が in-flight の間に移動を 2 回追加する → まだ 2 回目の stepEdit は飛んでいない
     act(() => {
       liquifyStreamMove([
         [120 * 256, 100 * 256],

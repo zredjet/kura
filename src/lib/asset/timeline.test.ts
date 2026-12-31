@@ -216,7 +216,7 @@ describe('格子のセル（エンジンと共有のベクタ。sprite.split_gri
     expect(gridCells(2 ** 32 - 1, 2 ** 32 - 1, one)).toHaveLength(MAX_FRAMES);
   });
 
-  it('バーの中のコマの位置（行ごとに左から cols 個ずつ）', () => {
+  it('ストリップの中のコマの位置（行ごとに左から cols 個ずつ）', () => {
     expect(stripCell(0, 4, 32, 24)).toEqual({ x: 0, y: 0 });
     expect(stripCell(5, 4, 32, 24)).toEqual({ x: 32, y: 24 });
     expect(stripCell(3, 1, 32, 24)).toEqual({ x: 0, y: 72 });

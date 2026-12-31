@@ -379,7 +379,7 @@ fn transform_parts(v: &str) -> Option<TransformParts<'_>> {
 /// 「ありうる」とする。拡大の上限の積 `s` が 1 未満のときだけ呼ぶ（合成の誤差は 関数の数 × 2⁻⁵² × s 以下で、10⁻⁶ に比べて
 /// 十分小さい）。
 fn may_be_invalid(list: &[TransformFn<'_>], t: f64) -> bool {
-    // 線形の部分 [a b c d]（点 (x, y) を (a x + c y, b x + d y) にコピーする）
+    // 線形の部分 [a b c d]（点 (x, y) を (a x + c y, b x + d y) に写像する）
     let mut m = [1.0f64, 0.0, 0.0, 1.0];
     for (name, nums) in list {
         let at = |k: usize| nums.get(k).copied().unwrap_or(0.0);
@@ -420,7 +420,7 @@ pub(crate) fn transform_scale(v: &str) -> f64 {
     })
 }
 
-/// 変形のリストが点 p をコピーする先の大きさの上限 `s × |p| + t` の (s, t)（左の関数ほど外側。|p| は長さ）。読めなければ無限大。
+/// 変形のリストが点 p を写像する先の大きさの上限 `s × |p| + t` の (s, t)（左の関数ほど外側。|p| は長さ）。読めなければ無限大。
 /// 1 より小さい拡大はそのまま使う（座標を小さくする）が、usvg が無効として変形なしに置き換えうる変形（拡大がほぼ 0。
 /// [`may_be_invalid`]）では、変形なしの (1, 0) も含むように s を 1 にする。
 pub(crate) fn transform_bound(v: &str) -> (f64, f64) {

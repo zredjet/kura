@@ -1,4 +1,4 @@
-// ImageIO の読み取り（imageio-dec/1。Platform）：開く（ヘッダだけ）→ フレームを 1 度だけ展開 → 帯域ずつ kura の並びに変換 → ICC。
+// ImageIO の読み取り（imageio-dec/1。Platform）：開く（ヘッダだけ）→ フレームを 1 度だけ展開 → バンドずつ kura の並びに変換 → ICC。
 //
 // 規約（変えたら識別子のバージョンを上げる。kura-engine の codec::platform::image と合わせて 1 つの規約）：
 // - 入力のバイト列は Swift の CFData にコピーする（ImageIO に Rust の領域を貸さない）。CGImageSource はキャッシュなし。
@@ -7,7 +7,7 @@
 // - CGImageSourceCreateImageAtIndex（キャッシュなし・浮動小数を許さない。切り抜き・縮小・サムネイル・向きの変形は使わない）
 //   のあと、CGDataProviderCopyData で全体を 1 度だけ展開する。展開できたかは取り出したデータが NULL でないことで確認する
 //   （vImageBuffer_InitWithCGImage は展開に失敗しても 0 で埋めて成功を返す）。
-// - 帯域ごとに vImageConvert_AnyToAny で kura の並び（グレー／RGB、＋α、8・16 ビット LE）にコピーする。行き先の色空間は元の色空間
+// - バンドごとに vImageConvert_AnyToAny で kura の並び（グレー／RGB、＋α、8・16 ビット LE）に変換する。行き先の色空間は元の色空間
 //   そのもの（パレットは基の色空間）なので色は変換しない。CMYK・Lab だけは sRGB に変換する。アルファはストレートか
 //   プレマルチプライドのまま（戻しは Rust の整数の式）。向きは適用せずに報告する。
 // - HDR・浮動小数（浮動小数の成分・ITU-R 2100 の伝達関数・拡張範囲の色空間）は扱えない（KURA_UNSUPPORTED。フラグ KURA_IMG_HDR）。
@@ -34,7 +34,7 @@ struct PixelLayout: Equatable {
     var bytesPerPixel: Int { channels * bytesPerComponent }
 }
 
-/// CGImage を kura の並びにコピーする規則。
+/// CGImage を kura の並びに変換する規則。
 struct ConvertPlan {
     let layout: PixelLayout
     /// 行き先の色空間（元のまま。パレットは基の色空間、CMYK・Lab は sRGB）。
@@ -42,7 +42,7 @@ struct ConvertPlan {
     let converted: Bool
 }
 
-/// コピー方法を決めた結果。
+/// 変換方法を決めた結果。
 enum PlanResult {
     case plan(ConvertPlan)
     case hdr
@@ -65,7 +65,7 @@ private func modelName(_ m: CGColorSpaceModel) -> String {
     }
 }
 
-/// CGImage（展開しない属性だけ）からコピー方法を決める。
+/// CGImage（展開しない属性だけ）から変換方法を決める。
 func convertPlan(_ image: CGImage, isFloat: Bool) -> PlanResult {
     guard let space = image.colorSpace else {
         return .unsupported("色空間がありません")
@@ -470,7 +470,7 @@ public func kuraImgReadRows(
           stride == want, let total = nonNegative(len), let need = mulChecked(n, stride), total == need,
           let offset = mulChecked(y, frame.bytesPerRow)
     else {
-        return report(.invalid("帯域の範囲か領域の長さが正しくありません"), err, errCap)
+        return report(.invalid("バンドの範囲か領域の長さが正しくありません"), err, errCap)
     }
     var s = vImage_Buffer(
         data: UnsafeMutableRawPointer(mutating: frame.base + offset), height: vImagePixelCount(n),

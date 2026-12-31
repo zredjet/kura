@@ -688,7 +688,7 @@ fn sixty_minutes_linear_eq() {
         let ms = t.elapsed().as_secs_f64() * 1e3;
         let info = shown_audio(&out.view);
         println!(
-            "{what}：{ms:.1} ms（表示の rev {}・先頭 {}・solving {:?}）",
+            "{what}：{ms:.1} ms（表示の rev {}・ヘッド {}・solving {:?}）",
             info.rev, out.status.rev, info.solving
         );
         (info.rev, out.status.rev)
@@ -891,7 +891,7 @@ fn spectro_until(env: &Env, s: &str, view: &Viewport, label: &str) -> super::spe
         }
         if !info.pending && peaks.is_some() && loud.is_some() {
             println!(
-                "[{label}] 段 {}（1 列 {} フレーム）・{} チャンク・区切り {slices} 回（1 回の最大 {most:.1} ms）・{:.2} 秒・\
+                "[{label}] レベル {}（1 列 {} フレーム）・{} チャンク・区切り {slices} 回（1 回の最大 {most:.1} ms）・{:.2} 秒・\
                  最初のタイル {first:?} 秒・波形のレベル {peaks:?} 秒・計測 {loud:?} 秒・extra 最大 {:.1} MiB",
                 info.level,
                 info.per_column,
@@ -1134,7 +1134,7 @@ fn long_compressor_dynamics() {
             anchor: Some(at),
         };
         let anchor_tile = at / (256 * super::dynamics::DYN_TILE_BINS as u64);
-        // 圧縮量のレベルを要求切る（メーターのタイルまでの ms と回、全体の秒、区切りの数、1 回の最大 ms）
+        // 圧縮量のレベルをすべて要求し終える（メーターのタイルまでの ms と回、全体の秒、区切りの数、1 回の最大 ms）
         let build = || {
             let (mut slices, mut most, mut meter) = (0u32, 0.0f64, None);
             let t = Instant::now();
@@ -1163,7 +1163,7 @@ fn long_compressor_dynamics() {
             }
             let (meter_ms, meter_slices) = meter.expect("メーターのタイルができない");
             format!(
-                "メーターのタイル {meter_ms:.1} ms（{meter_slices} 回目）・全体の段 {:.2} 秒（区切り {slices} 回・1 回の最大 {most:.1} ms）",
+                "メーターのタイル {meter_ms:.1} ms（{meter_slices} 回目）・全体のレベル {:.2} 秒（区切り {slices} 回・1 回の最大 {most:.1} ms）",
                 t.elapsed().as_secs_f64()
             )
         };

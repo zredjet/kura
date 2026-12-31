@@ -445,7 +445,7 @@ fn px_shrunk(orig: &serde_json::Value, got: &serde_json::Value, level: u8, what:
                 let bound = level_size(a.unsigned_abs(), level) + 1;
                 assert!(
                     b.unsigned_abs() <= bound,
-                    "{what}：段 {level} で {a} が {b} です（⌈|n|/2^k⌉+1 = {bound} 以下に縮めること）"
+                    "{what}：レベル {level} で {a} が {b} です（⌈|n|/2^k⌉+1 = {bound} 以下に縮めること）"
                 );
             } else {
                 let (a, b) = (a.as_f64().unwrap(), b.as_f64().unwrap());
@@ -453,7 +453,7 @@ fn px_shrunk(orig: &serde_json::Value, got: &serde_json::Value, level: u8, what:
                 let bound = a.abs() / div + 1e-9;
                 assert!(
                     b.abs() <= bound,
-                    "{what}：段 {level} で {a} が {b} です（|n|/2^k = {:.6} 以下に縮めること）",
+                    "{what}：レベル {level} で {a} が {b} です（|n|/2^k = {:.6} 以下に縮めること）",
                     a.abs() / div
                 );
             }
@@ -503,7 +503,7 @@ fn scaled_params_infer() {
                 let scaled = op
                     .preview_params(params.as_ref(), level, &ins, &full)
                     .unwrap();
-                let what = format!("{} {} 段 {level}", op.id(), ex.name);
+                let what = format!("{} {} レベル {level}", op.id(), ex.name);
                 let scaled_inferred = match op.infer(scaled.as_ref(), &ins, &cx) {
                     Ok(inf) => inf,
                     Err(e) => panic!("{what}：レベルの引数が推論を通りません（{e:?}）"),
@@ -522,7 +522,7 @@ fn scaled_params_infer() {
                         assert_eq!(
                             got_lvl,
                             u64::from(level),
-                            "{what}：scaleLevel が段 {level} へ設定されていません（{got_lvl}）"
+                            "{what}：scaleLevel がレベル {level} へ設定されていません（{got_lvl}）"
                         );
                         let full_inferred = op.infer(params.as_ref(), &full, &cx).unwrap();
                         assert_eq!(
@@ -648,7 +648,7 @@ fn pad_after_trim_draws_at_every_level() {
         );
         for level in 1..=3 {
             let lp = engine.plan_level(&plan, level).unwrap();
-            assert_eq!(lp.fallback, None, "{l} {r} {t} {b} 段 {level}");
+            assert_eq!(lp.fallback, None, "{l} {r} {t} {b} レベル {level}");
             let mut cache = NodeCache::new(1 << 30);
             engine
                 .render_cached(
@@ -658,7 +658,7 @@ fn pad_after_trim_draws_at_every_level() {
                     &RenderOptions::default(),
                     &NoMonitor,
                 )
-                .unwrap_or_else(|e| panic!("{l} {r} {t} {b} 段 {level}：{e}"));
+                .unwrap_or_else(|e| panic!("{l} {r} {t} {b} レベル {level}：{e}"));
         }
     }
 }
@@ -776,7 +776,7 @@ fn preview_shape_close() {
                 let want = level_size(full.max(), level);
                 assert!(
                     got.max().abs_diff(want) <= scaled,
-                    "段 {level}：{} と ⌈{}/2^k⌉ = {want} の差が {scaled} を超えます（{make:?} {g:?}）",
+                    "レベル {level}：{} と ⌈{}/2^k⌉ = {want} の差が {scaled} を超えます（{make:?} {g:?}）",
                     got.max(),
                     full.max()
                 );
@@ -1019,7 +1019,7 @@ fn preview_approximates() {
             } else {
                 10.0 * kura_engine::math::log10(255.0 * 255.0 / mse)
             };
-            let what = format!("{} {} 段 {level}", g.nodes[0].op, g.nodes[0].params);
+            let what = format!("{} {} レベル {level}", g.nodes[0].op, g.nodes[0].params);
             eprintln!("{what}：差 {diff}・PSNR {psnr:.1} dB");
             assert!(diff <= bound, "{what}：差 {diff}");
             assert!(psnr >= 40.0, "{what}：PSNR {psnr:.1} dB");
@@ -1077,11 +1077,11 @@ fn preview_noise_matches_stddev() {
             let s_want = stddev(&want_px);
             let rel = (s_got - s_want).abs() / kura_engine::math::max(s_want, 1e-6);
             eprintln!(
-                "filter.noise mono={monochrome} 段 {level}：std got={s_got:.2} want={s_want:.2} (rel={rel:.4})"
+                "filter.noise mono={monochrome} レベル {level}：std got={s_got:.2} want={s_want:.2} (rel={rel:.4})"
             );
             assert!(
                 rel < 0.08,
-                "filter.noise mono={monochrome} 段 {level}：標準偏差が離れています（got={s_got:.2} want={s_want:.2}）"
+                "filter.noise mono={monochrome} レベル {level}：標準偏差が離れています（got={s_got:.2} want={s_want:.2}）"
             );
         }
     }
@@ -1240,7 +1240,7 @@ fn preview_rotate_approximates() {
         let full_px = image_of(&full.outputs[0].value).px.clone();
         for level in 1..=2u8 {
             let lp = engine.plan_level(&plan, level).unwrap();
-            assert_eq!(lp.fallback, None, "{label} 段 {level}");
+            assert_eq!(lp.fallback, None, "{label} レベル {level}");
             let got_px = image_of(&render_level(&engine, &lp.plan, &inputs))
                 .px
                 .clone();
@@ -1248,9 +1248,9 @@ fn preview_rotate_approximates() {
             assert_eq!(
                 (got_px.width(), got_px.height()),
                 (want_px.width(), want_px.height()),
-                "{label} 段 {level}"
+                "{label} レベル {level}"
             );
-            assert_eq!(got_px.format(), want_px.format(), "{label} 段 {level}");
+            assert_eq!(got_px.format(), want_px.format(), "{label} レベル {level}");
             let (a, b) = (got_px.to_rows().unwrap(), want_px.to_rows().unwrap());
             let (max_diff, psnr) = if got_px.format() == PixelFormat::Rgba8 {
                 let mut md = 0u32;
@@ -1303,7 +1303,7 @@ fn preview_rotate_approximates() {
                 (md, psnr)
             };
             eprintln!(
-                "{label} ({}×{} -> {}×{}) 段 {level}：差 {max_diff}・PSNR {psnr:.1} dB",
+                "{label} ({}×{} -> {}×{}) レベル {level}：差 {max_diff}・PSNR {psnr:.1} dB",
                 full_px.width(),
                 full_px.height(),
                 got_px.width(),
@@ -1311,11 +1311,11 @@ fn preview_rotate_approximates() {
             );
             assert!(
                 max_diff <= max_bound,
-                "{label} 段 {level}：差 {max_diff} > {max_bound}"
+                "{label} レベル {level}：差 {max_diff} > {max_bound}"
             );
             assert!(
                 psnr >= min_psnr,
-                "{label} 段 {level}：PSNR {psnr:.1} dB < {min_psnr}"
+                "{label} レベル {level}：PSNR {psnr:.1} dB < {min_psnr}"
             );
         }
     }
@@ -1531,7 +1531,7 @@ fn level_values_are_not_for_saving() {
             &NoMonitor,
         )
         .unwrap();
-    // trim_alpha（継ぎ目）がヒット、その上流の resize は不要なのでスキップして SEAM_NODE・flip だけ描く
+    // trim_alpha（継ぎ目）がヒットし、その上流の resize は不要なのでスキップして SEAM_NODE・flip だけ描く
     assert_eq!(
         (r.stats.analysis_solved, r.stats.hits, r.stats.misses),
         (0, 1, 2)

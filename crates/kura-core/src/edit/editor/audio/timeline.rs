@@ -1,8 +1,8 @@
 //! 時間の写像の連鎖（M13 段 4。純粋な関数）：`Plan::time_chain` の `TimeLink` の列を順・逆にたどる・元への写像の区分。
 //!
-//! - [`forward`]・[`forward_end`]：連鎖を順にコピーする（入力 → 出力）。区間の終わりは `_end`（`Segments` の終わりちょうどもコピーする）。
-//! - [`backward`]・[`backward_end`]：逆にコピーする（出力 → 入力）。`Rate` の往復は丸めの分（from/(2·to) + 1/2 フレーム）までずれうる。
-//! - [`forward_line`]：区間の出力に写る部分のコピー（1 本の直線）を延ばす（フェードの見かけの始まり・終わり。符号つき）。
+//! - [`forward`]・[`forward_end`]：連鎖を順に写像する（入力 → 出力）。区間の終わりは `_end`（`Segments` の終わりちょうども写像する）。
+//! - [`backward`]・[`backward_end`]：逆に写像する（出力 → 入力）。`Rate` の往復は丸めの分（from/(2·to) + 1/2 フレーム）までずれうる。
+//! - [`forward_line`]：区間の出力に写る部分の写像（1 本の直線）を延ばす（フェードの見かけの始まり・終わり。符号つき）。
 //! - [`source_map`]：出力のフレームを元（入力 0）のフレームへ写像する区分の列。意味は
 //!   `in = in_start + round((out − out_start) × in_rate / out_rate)`。`Unknown`・`Reset` があれば None。ふつうは 1 区分。
 
@@ -33,22 +33,22 @@ pub(crate) fn rate_frames(s: &Shape) -> Option<(u32, u64)> {
     }
 }
 
-/// 位置を連鎖の順にコピーする。
+/// 位置を連鎖の順に写像する。
 pub fn forward(links: &[TimeLink], pos: u64) -> Option<u64> {
     links.iter().try_fold(pos, |p, l| l.time.pos(p))
 }
 
-/// 区間の終わりを連鎖の順にコピーする。
+/// 区間の終わりを連鎖の順に写像する。
 pub fn forward_end(links: &[TimeLink], end: u64) -> Option<u64> {
     links.iter().try_fold(end, |p, l| l.time.pos_end(p))
 }
 
-/// 位置を連鎖の逆にコピーする。
+/// 位置を連鎖の逆に写像する。
 pub fn backward(links: &[TimeLink], pos: u64) -> Option<u64> {
     links.iter().rev().try_fold(pos, |p, l| l.time.back(p))
 }
 
-/// 区間の終わりを連鎖の逆にコピーする。
+/// 区間の終わりを連鎖の逆に写像する。
 pub fn backward_end(links: &[TimeLink], end: u64) -> Option<u64> {
     links.iter().rev().try_fold(end, |p, l| l.time.back_end(p))
 }
@@ -64,7 +64,7 @@ fn gcd(mut a: i128, mut b: i128) -> i128 {
 /// 写像した出力の位置（符号つき。出力の先頭より前なら負、出力の終わりより後もある）。フェードの見かけの始まり・終わりに使う。
 ///
 /// 直線は区間が通る区分のずらし（`Segments`）とレートの比（`Rate`）を重ねた有理数の式で持ち、最後に 1 回 round half even で
-/// 丸める（`Rate` のコピーと同じ丸め）。区間の出力に写る部分が `Segments` の 2 つ以上の区分にかかる（継ぎ目）・どれにも
+/// 丸める（`Rate` の写像と同じ丸め）。区間の出力に写る部分が `Segments` の 2 つ以上の区分にかかる（継ぎ目）・どれにも
 /// かからない・空、`Unknown`・`Reset`・あふれは None。
 pub fn forward_line(links: &[TimeLink], range: (u64, u64), at: u64) -> Option<i64> {
     let (mut lo, mut hi) = range;
@@ -362,7 +362,7 @@ mod tests {
             forward_line(std::slice::from_ref(&cut), (0, 3_000), 0),
             None
         );
-        // 継ぎ目の後ろだけにかかる区間は 1 本でコピーできる
+        // 継ぎ目の後ろだけにかかる区間は 1 本で写像できる
         assert_eq!(forward_line(&[cut], (7_000, 10_000), 10_000), Some(9_000));
         // どこにも写らない（trim の外）
         assert_eq!(

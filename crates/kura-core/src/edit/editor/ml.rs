@@ -1010,7 +1010,7 @@ fn discard_unused_pin(library: &crate::library::Library, pin: BlobPin) {
 }
 
 /// Phase 4 共通：`fixed_pool` へ復号済みマスクを登録（未登録時のみ `register_fixed_external`）し、
-/// 呼び出し側側でロールバックできるよう `(opt_digest, inserted_into_pool)` を返す。
+/// 呼び出し側でロールバックできるよう `(opt_digest, inserted_into_pool)` を返す。
 fn ensure_mask_in_fixed_pool(
     editor: &Editor,
     st: &mut State,

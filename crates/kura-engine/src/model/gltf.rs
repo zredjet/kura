@@ -1091,7 +1091,7 @@ pub(crate) fn local(node: &NodeDef) -> Mat4 {
     ]
 }
 
-/// 点をコピーする。
+/// 点を変換する。
 pub(crate) fn transform_point(m: &Mat4, p: [f64; 3]) -> [f64; 3] {
     [
         m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
@@ -1106,7 +1106,7 @@ pub(crate) fn det3(m: &Mat4) -> f64 {
         + m[8] * (m[1] * m[6] - m[5] * m[2])
 }
 
-/// 法線をコピーする行列（左上の 3×3 の逆の転置。行列式に比例した余因子の行列で、向きだけを使う）。列優先の 3×3。
+/// 法線を変換する行列（左上の 3×3 の逆の転置。行列式に比例した余因子の行列で、向きだけを使う）。列優先の 3×3。
 pub(crate) fn normal_matrix(m: &Mat4) -> [f64; 9] {
     let (a, b, c) = (m[0], m[4], m[8]);
     let (d, e, f) = (m[1], m[5], m[9]);
@@ -1156,7 +1156,7 @@ pub(crate) fn walk(root: &Root) -> Result<Vec<Instance>, EngineError> {
             (0..n as u32).filter(|i| !child[*i as usize]).collect()
         }
     };
-    // 追加するときにフラグを付ける（同じノードを 2 度積まない。追加する数はノードの数まで）
+    // 追加するときにフラグを付ける（同じノードを 2 度追加しない。追加する数はノードの数まで）
     let mut queued = crate::codec::try_vec(n, false)?;
     let mut out = Vec::new();
     let mut stack: Vec<(u32, Mat4)> = Vec::new();
@@ -1483,7 +1483,7 @@ mod tests {
         assert!(count("[1,2,{}]").heap_bytes(8) > small + OBJECT_HEAP);
     }
 
-    /// 検証 S3：確保を抑えたコンテナは、前の型（`String`・`BTreeMap`・`Vec`）と同じ値を結果、同じものを拒否する。
+    /// 検証 S3：確保を抑えたコンテナは、前の型（`String`・`BTreeMap`・`Vec`）と同じ値を返し、同じものを拒否する。
     #[test]
     fn bounded_fields_read_like_the_plain_types() {
         let root: Root = serde_json::from_str(

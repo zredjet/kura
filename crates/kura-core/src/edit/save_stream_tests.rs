@@ -1189,7 +1189,7 @@ fn s23_streamed_rebuild_verifies_audio_versions() {
     let env = Env::new();
     let pinned = CodecSet::pinned();
     let original = noise_file(&pinned, "wav", 2, 3 * 65_536 + 77, 23);
-    let (a, _) = add_audio(&env.lib, &original, "wav", "バージョンの声");
+    let (a, _) = add_audio(&env.lib, &original, "wav", "版の声");
     assert_done(&env.overwrite(a, audio_doc(-2.0, Some("flac"))));
     let v1 = versions_of(&env.lib, a)[1].clone();
     let path1 = env.lib.layout().content_path(&v1.output_hash, &v1.ext);
@@ -1333,7 +1333,7 @@ fn unverified_lent_input_that_does_not_match_is_not_used() {
     let env = Env::new();
     let pinned = CodecSet::pinned();
     let original = noise_file(&pinned, "wav", 1, 70_001, 21);
-    let (item, hash) = add_audio(&env.lib, &original, "wav", "照合する声");
+    let (item, hash) = add_audio(&env.lib, &original, "wav", "照らす声");
     let value = decode_pinned(&original, "wav");
     // 別の値を貸す（記録のダイジェストは元のもの）
     let other = decode_pinned(&noise_file(&pinned, "wav", 1, 70_001, 22), "wav");
@@ -1456,7 +1456,7 @@ fn s22_mp3_without_ffmpeg_needs_another_format() {
     assert_consistent(&env.lib);
 }
 
-/// 保存の流れの進捗の文言（GC の照合では送らない）。
+/// ストリーミング保存の進捗の文言（GC の照合では送らない）。
 const STREAM_MESSAGES: [&str; 7] = [
     "元の大きさを確認しています",
     "元を照合しています",

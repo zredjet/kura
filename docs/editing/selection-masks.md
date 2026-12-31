@@ -163,7 +163,7 @@ M21（選択範囲とマスク）で作るものの仕様（2026-12-20 の計画
   - **選択範囲を塗る**：`SelectionExpr` 展開（末尾 `mask.refine`）＋ `mask.fill(base, mask_refine)` を `InsertSubgraph` 1 操作で挿入する。
   - **選択範囲を消す**：`SelectionExpr` 展開（末尾 `mask.refine`）＋ `mask.erase(base, mask_refine)` を `InsertSubgraph` 1 操作で挿入する。
   - **選択範囲で切り抜く**：
-    - `SelectionExpr` が「単一矩形（整数座標・`morph == 0`・`feather == 0`・`invert == false`）」なら、外接矩形 `bounds` で通常の **`image.crop(rect: bounds)`** 1 ノードだけを投入する（元の不透明形式を維持する）。
+    - `SelectionExpr` が「単一矩形（整数座標・`morph == 0`・`feather == 0`・`invert == false`）」なら、外接矩形 `bounds` で通常の **`image.crop(rect: bounds)`** 1 ノードだけを追加する（元の不透明形式を維持する）。
     - 非矩形・ぼかしあり・反転ありのときは、`SelectionExpr` 展開（末尾の `mask.refine` で `invert` を反転）→ `mask.erase(base, mask_inv)` → `image.crop(rect: bounds)` を `InsertSubgraph` 1 操作で挿入する（`bounds` が空のときは何もしない）。
   - **適用後の選択範囲と統合 `⌘Z`**：
     - 上記いずれかの適用操作が成功したら画面の選択範囲を自動解除する。

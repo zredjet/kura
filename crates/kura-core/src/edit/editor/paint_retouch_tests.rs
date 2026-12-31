@@ -181,7 +181,7 @@ fn add_item(lib: &Library, ext: &str, mime: &str, bytes: &[u8], w: i64, h: i64) 
             tx.execute(
                 "INSERT INTO items (hash, ext, kind, mime, size_bytes, width, height, title, original_name, original_path,
                                     source_site, imported_at, updated_at, thumb_state, proxy_state, analysis_state)
-                 VALUES (?1, ?2, 'image', ?3, ?4, ?5, ?6, '絵', '絵', '/src/画像', 'local', 1, 1,
+                 VALUES (?1, ?2, 'image', ?3, ?4, ?5, ?6, '絵', '絵', '/src/絵', 'local', 1, 1,
                          'ready', 'not_needed', 'ready')",
                 params![&hash[..], ext_owned, mime_owned, size, w, h],
             )?;
@@ -881,7 +881,7 @@ fn e79_1_paint_stream_lifecycle_four_targets_and_e21_parity() {
     assert_eq!(env.sample_rgba(s_img, 20, 22), [250, 220, 0, 255]);
     assert_eq!(env.sample_rgba(s_img, 32, 22), [250, 220, 0, 255]);
 
-    // 画像レイヤー描画後の再リサイズ（40×40 → 20×20）：p1_id 下流に新規 image.resize(rz2) が投入されること
+    // 画像レイヤー描画後の再リサイズ（40×40 → 20×20）：p1_id 下流に新規 image.resize(rz2) が追加されること
     let rz2_out = env.ok_step(
         s_img,
         vec![Step::SetLayerTransform {
@@ -912,7 +912,7 @@ fn e79_1_paint_stream_lifecycle_four_targets_and_e21_parity() {
     // ローカル (10, 10) @ 40×40 → (5, 5) @ 20×20 → キャンバス (15, 17) に黄が縮小移動していること
     assert_eq!(env.sample_rgba(s_img, 15, 17), [250, 220, 0, 255]);
 
-    // 再リサイズ後にさらに描画すると rz2 の下流へ新規 paint.actions(p2) が投入されること
+    // 再リサイズ後にさらに描画すると rz2 の下流へ新規 paint.actions(p2) が追加されること
     let p2_out = env.ok_step(
         s_img,
         vec![Step::Paint {
@@ -1397,7 +1397,7 @@ fn e79_3_paint_rejections_locked_hidden_kind_geometry_and_resized_group() {
         .is_some(),
         "下流 image.crop ありでは Layer 描画も拒否"
     );
-    // crop を外して背景へ描画したあと、再度 crop を投入すると既存 root_paint_node への追記も拒否されること
+    // crop を外して背景へ描画したあと、再度 crop を追加すると既存 root_paint_node への追記も拒否されること
     env.ok_step(
         s,
         vec![Step::Commit {

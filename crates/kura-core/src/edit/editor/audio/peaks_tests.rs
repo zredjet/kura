@@ -253,7 +253,7 @@ fn place_analysis(lib: &Library, id: i64, bytes: &[u8], peaks: &Peaks) {
 
 /// A9：編集操作を適用していない元はライブラリの解析のレベルを土台にし、開いた瞬間に出す。長い音声のライブラリのレベル（解析のジョブの
 /// 引数 `peaks_params(frames)`）は粗いレベルだけなので、それを仮の世代として出し（`bins` は持っているレベルだけ・pending）、
-/// 細かいレベルはバックグラウンド処理で全体を作ってから新しい世代で出す。全体に効く手動で作り直す。
+/// 細かいレベルはバックグラウンド処理で全体を作ってから新しい世代で出す。全体に効く編集操作で作り直す。
 #[test]
 fn library_peaks_are_the_base() {
     let env = Env::new();
@@ -473,7 +473,7 @@ fn interacting() -> Viewport {
     })
 }
 
-/// 下書きを置く（バージョン 0 の先頭に `g` を適用した文書）。
+/// 下書きを置く（バージョン 0 のヘッドに `g` を適用した文書）。
 fn place_draft(lib: &Library, id: i64, bytes: &[u8], g: &Graph) {
     let hash = *blake3::hash(bytes).as_bytes();
     crate::edit::drafts::save(
@@ -661,7 +661,7 @@ fn background_peaks_stop_mid_window_and_resume() {
     let out = env.step(&s, Vec::new(), &work);
     assert!(shown_audio(&out.view).peaks.pending);
     assert_eq!(missing(), Some(total - 3), "窓の途中で止まる");
-    // 渡した数だけストリーミング、続きから流す
+    // 渡した数だけ流し、続きから流す
     let mut r = kura_engine::determinism::rng(29);
     let mut left = total - 3;
     let generation = loop {
@@ -834,7 +834,7 @@ fn background_peaks_report_a_stall_while_the_source_cannot_be_read() {
     assert_eq!(t.warned(), 1);
 }
 
-/// 段 7 の検証後の修正（バックグラウンド処理の空回り）：窓の確保が拒否された（「あとにします」）区切りも `work_stalled` で通知、組みかけは残す。
+/// 段 7 の検証後の修正（バックグラウンド処理の空回り）：窓の確保が拒否された（「あとにします」）区切りも `work_stalled` で通知し、組みかけは残す。
 /// 予算が空けば進む。
 #[test]
 fn background_peaks_report_a_stall_while_the_budget_refuses() {

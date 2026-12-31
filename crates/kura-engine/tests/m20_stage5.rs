@@ -252,7 +252,7 @@ fn e67_layer_branch_insert_edit_backbone_and_layer_reorder() {
         "メインチェーン AddNode でブランチの paint1 は Arc 共有のまま"
     );
 
-    // MoveNode で blend1（枝付き）をメインチェーンの先頭（index 0: flip の前）へ動かす → ブランチも合流直前へ移動！
+    // MoveNode で blend1（ブランチ付き）をメインチェーンの先頭（index 0: flip の前）へ動かす → ブランチも合流直前へ移動！
     sess.commit(
         &engine,
         Edit::MoveNode {
@@ -1282,7 +1282,7 @@ fn e67_invalid_dag_edits_refused_without_corrupting_state() {
 
     // 0 入力の `image.blank` がメインチェーンのルートにある文書（M22 段 3 レイヤー展開文書）：
     // `image.blank` 自体（NodeId(1)）の RemoveNode / MoveNode は引き続き BadGraph で保護され、
-    // AddNode はキャンバス起点直後へ安全に挿入できる。非 `image.blank` の 0 入力根は 3 手すべて BadGraph。
+    // AddNode はキャンバス起点直後へ安全に挿入できる。非 `image.blank` の 0 入力根は 3 操作すべて BadGraph。
     let mut g_blank = Graph::new_single();
     g_blank.nodes.push(kura_engine::Node {
         id: NodeId(1),

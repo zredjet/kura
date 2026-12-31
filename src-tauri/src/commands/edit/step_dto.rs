@@ -87,7 +87,7 @@ pub enum EditStepDto {
         #[specta(optional)]
         target: Option<EditPaintTargetDto>,
     },
-    /// 描画・修正の動作を `EditSession::preview_continue_if` で現在の仮の値へ積み重ねる（M23 段 4）。
+    /// 描画・修正の動作を `EditSession::preview_continue_if` で現在の仮の値へ重ねる（M23 段 4）。
     /// ポインタ離上時は `CommitPreview { mode: "step" }` で 1 操作確定、中止時は `CancelPreview` で 0 汚染破棄する。
     PaintStream {
         #[specta(type = Vec<JsonValue>)]
@@ -97,7 +97,7 @@ pub enum EditStepDto {
         target: EditPaintTargetDto,
     },
     /// 音声のハンドル（表示している出力のフレーム）を、ノード `node` の引数にする（なければ末尾に足す）。Rust が下流の時間の
-    /// コピーを逆にたどってノードの座標にする。外したノードは有効に戻す。コピーできなければ拒否する。
+    /// 写像を逆にたどってノードの座標にする。外したノードは有効に戻す。写像できなければ拒否する。
     Handle {
         handle: EditHandleDto,
         node: Option<u32>,

@@ -1,4 +1,4 @@
-//! 保存の流れ（M13 段 3。docs/editing.md §14）：音声を値に組まずに、遅延の入力（アンカー・WAV/AIFF のソース・作業用の PCM）から
+//! ストリーミング保存（M13 段 3。docs/editing.md §14）：音声を値に組まずに、遅延の入力（アンカー・WAV/AIFF のソース・作業用の PCM）から
 //! 計画の出力を窓ごとに描き、エンコーダがストリーミングで書く（`Engine::output_stream` → `CodecSet::encode_stream`）。
 //!
 //! 1. 入力（[`read_input`]）：アンカーがあれば `anchor::verify_stream` で照合してからソースとして開く（使えなければ元を記録の
@@ -8,7 +8,7 @@
 //! 2. 計画：遅延の値の形で compile し、ストリーミングで書く見積もり（`EstimateSpec::stream`・`Source::Lazy`）で確保する。
 //! 3. アンカーの昇格：再現しない読み（Platform・External）なら、作業用のファイルを staging にコピー（`reflink_or_copy`）、
 //!    `verify_stream` で照合してアンカーにする（値を書き直さない。封をしたファイルは `anchor::write` と同じバイト列）。
-//! 4. 描いて書く：一括のプールで `output_stream` を `encode_stream` にストリーミング、.part を `sync_all`。
+//! 4. 描いて書く：一括のプールで `output_stream` を `encode_stream` に流し、.part を `sync_all`。
 //! 5. R2：.part を 1 回読んで、生の BLAKE3（台帳）と `kura-file-v1`（書き出しの記録）を取る。
 //!
 //! 進捗はパスの重み（入力 1（作業用のファイル・ソースの照合の回、アンカーなら照合の回 0.5）・書く回 × 1・昇格の照合 0.5・R2 の

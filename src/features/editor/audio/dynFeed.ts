@@ -101,7 +101,7 @@ export class DynamicsFeed {
     return true;
   }
 
-  /** 出力のフレームをノードの側にコピーする（状態がない・コピーの外ならそのまま）。 */
+  /** 出力のフレームをノードの側に写像する（状態がない・写像の外ならそのまま）。 */
   private nodeFrame(frame: number): number {
     const map = this.info?.map;
     return (map ? outToNode(map, frame) : null) ?? frame;

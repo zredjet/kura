@@ -335,7 +335,7 @@ mod tests {
         assert_eq!(pivot_for(&at(Anchor::Center, i64::MAX, 0), 10, 6), None);
     }
 
-    /// 段の引数は、ずれを縮めて段の入力に収める。
+    /// レベルの引数は、ずれを縮めてレベルの入力に収める。
     #[test]
     fn preview_offsets_stay_inside() {
         let stage = [Shape::Image {

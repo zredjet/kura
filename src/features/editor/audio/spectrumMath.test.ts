@@ -42,7 +42,7 @@ describe('スペクトルの面の計算', () => {
     expect(specBands(0)).toEqual([]);
   });
 
-  it('対数の軸と dB のコピーは往復する', () => {
+  it('対数の軸と dB の変換は往復する', () => {
     const axis = freqAxis(48_000);
     expect(axis).toEqual({ lo: 20, hi: 24_000 });
     expect(freqToX(20, axis, 600)).toBeCloseTo(0, 9);

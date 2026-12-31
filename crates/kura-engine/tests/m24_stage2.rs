@@ -1019,7 +1019,10 @@ fn e82_6_region_delta_and_preview_levels() {
         .unwrap();
     for level in 1..=MAX_LEVEL {
         let lp = eng.plan_level(&plan_prev, level).unwrap();
-        assert_eq!(lp.fallback, None, "段 {level} がフォールバックせず乗ること");
+        assert_eq!(
+            lp.fallback, None,
+            "レベル {level} がフォールバックせず乗ること"
+        );
         assert_eq!(lp.plan.level(), level);
     }
     let photo_fin = BTreeMap::from([(

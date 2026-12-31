@@ -10,7 +10,7 @@
   overflow-y: auto;
 }
 
-/* 信号機の高さまでをウィンドウのドラッグ領域にする */
+/* 信号機の高さまでをウインドウのドラッグ領域にする */
 .dragRegion {
   position: absolute;
   top: 0;

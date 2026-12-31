@@ -35,7 +35,7 @@
   --leading-body: 1.55;
 
   /* ---- 地の色 ---- */
-  --bg-window: #121214;          /* ウィンドウ全体の地 */
+  --bg-window: #121214;          /* ウインドウ全体の地 */
   --bg-theater: #08080A;         /* シアター表示の地 */
   --bg-media: #0B0B0D;           /* プレビュー枠の地 */
   --bg-input: rgba(0, 0, 0, 0.22);
@@ -322,7 +322,7 @@ tr[data-off] .bn { border-style: dashed; color: var(--text-tertiary); }
   <div class="fit"><div class="win"></div></div>
   <ol class="notes">
     <li><span class="num">1</span><span><b>表示の切り替え</b>（ADR-232）。上部の中央に「波形｜スペクトル｜スペクトログラム」（⌘1・⌘2・⌘3。表示のメニューにも足す）。イコライザを足したとき・波形を見ていてイコライザを選んだときにスペクトルへ替わる。ADR-177 の改訂。左の名前と情報の行は切り替えの左端までで省略し、「未保存」は名前の横のマークにする（画像エディタも揃える）。</span></li>
-    <li><span class="num">2</span><span><b>細い波形のバー</b>。曲の全体・選択・再生位置を残し、選択はここで行う。切り詰め・フェード・ループのツール（T・F・R）を押すと波形に戻る。止まっているときのアナライザは、この選択の平均。</span></li>
+    <li><span class="num">2</span><span><b>細い波形のストリップ</b>。曲の全体・選択・再生位置を残し、選択はここで行う。切り詰め・フェード・ループのツール（T・F・R）を押すと波形に戻る。止まっているときのアナライザは、この選択の平均。</span></li>
     <li><span class="num">3</span><span><b>アナライザ</b>（docs/editing.md §18.4）。後（塗り）・前（実線）・最大の保持（点線）を線の形で分ける。再生中は鳴っている位置、止まっていれば選択の平均。左の目盛りがイコライザの dB、右がスペクトルの dBFS。</span></li>
     <li><span class="num">4</span><span><b>曲線</b>。合成の曲線は柿色。選んだバンドだけ細い曲線と効く帯域の塗りを出し、ほかのバンドの曲線はポインタを載せたときだけ。左右の小さなマークのドラッグで Q。オフのバンドは点線の点で、合成に入らない。</span></li>
     <li><span class="num">5</span><span><b>ピークをつかむ</b>。ポインタの近くのスペクトルのピークにマークを出し、そこからドラッグするとその周波数にベルができる。ホバーで周波数・音名とセント・スペクトルと曲線の dB。</span></li>
@@ -336,7 +336,7 @@ tr[data-off] .bn { border-style: dashed; color: var(--text-tertiary); }
   <h2>2. スペクトログラム（M17）</h2>
   <div class="fit"><div class="win"></div></div>
   <ol class="notes">
-    <li><span class="num">1</span><span><b>時間×周波数の面</b>。チャンネルごとの段・目盛り・全体図は波形と同じで、ズーム・パン・選択・ループのマーカー・再生位置もそのまま使える。縦は対数の周波数。</span></li>
+    <li><span class="num">1</span><span><b>時間×周波数の面</b>。チャンネルごとのレーン・目盛り・全体図は波形と同じで、ズーム・パン・選択・ループのマーカー・再生位置もそのまま使える。縦は対数の周波数。</span></li>
     <li><span class="num">2</span><span><b>色の表</b>はトークンの案 <code>--spectro-0〜4</code>。メディアの表示として扱い、アクセントを含めない無彩色の明るさの段にする（再生位置・ループの柿色と選択の白が埋もれない）。凡例は表示の設定の並びに。</span></li>
     <li><span class="num">3</span><span><b>表示の設定</b>（どのノードの前・後を見るか、チャンネルを分ける｜和・L・R・M・S、下限の dB）。表示だけの設定で文書に入らない。</span></li>
     <li><span class="num">4</span><span><b>2.8 kHz の細い線</b>はイコライザのバンド 3 で減らした共振（「イコライザの前」に替えると強く見える）。後の候補「時間×周波数の範囲を選んで減らす」はこの面の上に作る（M17 は表示だけ）。</span></li>
@@ -518,7 +518,7 @@ function preSpec(f, r) {
 // ===== 画面 1：スペクトル =====
 function screen1(win) {
   const SW = 1070, SH = 880;
-  // 周波数と dB のコピー（面の中の座標）
+  // 周波数と dB の写像（面の中の座標）
   const PL = 16, PT = 148, PW = SW - 32, PH = SH - PT - 140;
   const X0 = 36, X1 = PW - 44, Y0 = 30, Y1 = PH - 20;
   const fx = (f) => X0 + (X1 - X0) * Math.log(f / 20) / Math.log(24000 / 20);
@@ -617,7 +617,7 @@ function screen1(win) {
     right: '<span class="tag dim">20 Hz – 24 kHz</span>',
     badges: [[1, 10 + 760, 10 + 17], [2, 10 + 4, 10 + 92], [3, 10 + 16 + 36 + 236, 10 + 148 + 4], [4, 590, 520], [5, 10 + 16 + 540, 10 + 148 + 238], [6, 1066, 300], [7, 479, 757], [8, 930, 360]],
   });
-  // 細い波形のバー（目盛り 20px＋曲の全体 52px。選択・再生位置）
+  // 細い波形のストリップ（目盛り 20px＋曲の全体 52px。選択・再生位置）
   const strip = win.querySelector('#s1-strip');
   const w = SW - 32;
   strip.insertAdjacentHTML('beforeend', `<svg class="layer" style="left:0;top:0" width="${w}" height="20">${rulerSvg(w, 0, DUR)}</svg>`);

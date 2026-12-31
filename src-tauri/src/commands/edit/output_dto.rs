@@ -35,7 +35,7 @@ pub struct EditStatusDto {
     pub provisional: bool,
     pub can_undo: bool,
     pub can_redo: bool,
-    /// 確定した先頭が保存したものと違う（閉じるときに確認する）。
+    /// 確定したヘッドが保存したものと違う（閉じるときに確認する）。
     pub dirty: bool,
     /// 動いている保存のジョブ（終わったら `edit_view` で状態を取り直す）。
     pub saving: Option<i64>,

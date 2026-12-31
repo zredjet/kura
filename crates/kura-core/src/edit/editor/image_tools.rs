@@ -548,7 +548,7 @@ pub fn compare_view(
             frame: cmp_frame,
             rect: vp.rect.and_then(|r| inverse_compare_rect(r, m)),
             scale: if vp.scale.is_finite() && vp.scale > 0.0 {
-                // 異方性リサイズ時は拡大側の軸（大きい倍率）で段を選び、拡大軸が粗いレベルになってぼやけるのを防ぐ
+                // 異方性リサイズ時は拡大側の軸（大きい倍率）でレベルを選び、拡大軸が粗いレベルになってぼやけるのを防ぐ
                 vp.scale * m.scale_x.max(m.scale_y)
             } else {
                 1.0

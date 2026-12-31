@@ -60,19 +60,19 @@ pub fn key_from_seed(seed: u64) -> [u8; 32] {
     key
 }
 
-/// シードから乱数生成器を作る（流れ 0、先頭から）。
+/// シードから乱数生成器を作る（ストリーム 0、先頭から）。
 pub fn rng(seed: u64) -> ChaCha8Rng {
     ChaCha8Rng::from_seed(key_from_seed(seed))
 }
 
-/// シードとストリームの番号から乱数生成器を作る（同じシードでも、流れごとに独立した列になる）。
+/// シードとストリームの番号から乱数生成器を作る（同じシードでも、ストリームごとに独立した列になる）。
 pub fn rng_stream(seed: u64, stream: u64) -> ChaCha8Rng {
     let mut r = rng(seed);
     r.set_stream(stream);
     r
 }
 
-/// 絶対位置の乱数：流れ `stream`（画像なら行、音声ならチャンネル）の、`word` 番目の 32 ビット語から読む生成器。
+/// 絶対位置の乱数：ストリーム `stream`（画像なら行、音声ならチャンネル）の、`word` 番目の 32 ビット語から読む生成器。
 /// 1 画素に k 語使うなら `word = x * k`。タイルやブロックの分け方によらず、同じ位置には同じ乱数が出る。
 pub fn rng_at(seed: u64, stream: u64, word: u128) -> ChaCha8Rng {
     let mut r = rng_stream(seed, stream);

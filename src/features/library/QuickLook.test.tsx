@@ -85,7 +85,7 @@ describe('QuickLook の素材（M11）', () => {
     expect(still.container.querySelector('img')).not.toBeNull();
   });
 
-  it('アニメの画像は、バーを待つ間・作れないときも元のファイルを <img> に置かない（先頭のコマのサムネイル）', () => {
+  it('アニメの画像は、ストリップを待つ間・作れないときも元のファイルを <img> に置かない（先頭のコマのサムネイル）', () => {
     // <img> に元の GIF・APNG・アニメの WebP を置くと WebKit が自分で回す（prefers-reduced-motion も見ない）
     const gif = summary({ ext: 'gif', animated: true, frameCount: 8 });
     const states: AssetData['anim'][] = [

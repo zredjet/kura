@@ -7,7 +7,7 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	/**  OS の表示設定とテーマ設定を返す。AppKit を呼ぶので同期コマンド（メインスレッドで実行）にしている。 */
 	appearanceGet: () => typedError<Appearance, AppError>(__TAURI_INVOKE("appearance_get")),
-	/**  アプリのテーマ設定を保存し、ネイティブの main ウィンドウのテーマと背景色を即時反映する。 */
+	/**  アプリのテーマ設定を保存し、ネイティブの main ウインドウのテーマと背景色を即時反映する。 */
 	appearanceSetTheme: (theme: ThemePreference) => typedError<AppearanceTheme, AppError>(__TAURI_INVOKE("appearance_set_theme", { theme })),
 	/**  フロントで測った結果（JSON の文字列）をログに書く。 */
 	benchReport: (name: string, result: string) => typedError<null, AppError>(__TAURI_INVOKE("bench_report", { name, result })),
@@ -96,7 +96,7 @@ export const commands = {
 	 *  どれも変えずに `Invalid`。`session_id` 指定時は現在のライブラリセッションと一致しなければ `Conflict`。
 	 */
 	itemAssetSettingsSet: (ids: number[], patch: AssetSettingsPatchDto, sessionId: number | null) => typedError<number, AppError>(__TAURI_INVOKE("item_asset_settings_set", { ids, patch, sessionId })),
-	/**  アニメのストリップの情報。バンドがまだなければ、その場で作って `anim/ab/<hash>-1.png` に書く（長くても 0.4 秒ほど。ジョブにしない）。 */
+	/**  アニメのストリップの情報。ストリップがまだなければ、その場で作って `anim/ab/<hash>-1.png` に書く（長くても 0.4 秒ほど。ジョブにしない）。 */
 	itemAnimGet: (itemId: number) => typedError<AnimDto, AppError>(__TAURI_INVOKE("item_anim_get", { itemId })),
 	/**
 	 *  3D モデル（glb）のメッシュ・材質・アニメーション・拡張機能の詳細をオンデマンドで取得する。
@@ -115,7 +115,7 @@ export const commands = {
 	editOpenRecipe: (itemId: number, viewport: EditViewportDto, recipe: number) => typedError<EditOpenedDto_Serialize, AppError>(__TAURI_INVOKE("edit_open_recipe", { itemId, viewport, recipe })),
 	/**  編集操作をまとめて適用して表示する（描くのは最後に 1 回）。 */
 	editStep: (session: string, steps: EditStepDto_Deserialize[], viewport: EditViewportDto) => typedError<EditStepResultDto_Serialize, AppError>(__TAURI_INVOKE("edit_step", { session, steps, viewport })),
-	/**  表示だけ（パン・ズーム・段の変更。保存が終わったあとの状態もこれで取り直す）。 */
+	/**  表示だけ（パン・ズーム・レベルの変更。保存が終わったあとの状態もこれで取り直す）。 */
 	editView: (session: string, viewport: EditViewportDto) => typedError<EditStepResultDto_Serialize, AppError>(__TAURI_INVOKE("edit_view", { session, viewport })),
 	/**  画像エディタの比較表示（M19 段 7。通常 `edit_view` / `EditSession` とは完全に独立した読み取り専用経路）。 */
 	editCompareView: (session: string, viewport: EditImageViewportDto, target: EditImageCompareDto) => typedError<EditCompareViewResultDto, AppError>(__TAURI_INVOKE("edit_compare_view", { session, viewport, target })),
@@ -123,7 +123,7 @@ export const commands = {
 	editSelectionOp: (session: string, op: EditSelectionOpDto, viewport: EditImageViewportDto) => typedError<EditSelectionResultDto, AppError>(__TAURI_INVOKE("edit_selection_op", { session, op, viewport })),
 	/**  確定済みマスク付き操作（`layer.blend` / `mask.fill` / `mask.erase`）のマスクブランチを評価してタイル配信可能にする（M21 段 4・段 6）。 */
 	editMaskView: (session: string, node: number, viewport: EditImageViewportDto) => typedError<EditMaskViewResultDto, AppError>(__TAURI_INVOKE("edit_mask_view", { session, node, viewport })),
-	/**  指定レイヤーのブランチ出力を長辺 96 px 目標の最粗段で評価してサムネイルタイル配信可能にする（M22 段 2）。 */
+	/**  指定レイヤーのブランチ出力を長辺 96 px 目標の最も粗いレベルで評価してサムネイルタイル配信可能にする（M22 段 2）。 */
 	editLayerThumb: (session: string, node: number) => typedError<EditLayerThumbResultDto, AppError>(__TAURI_INVOKE("edit_layer_thumb", { session, node })),
 	/**  スポイト：今の rev の等倍の値の 1 画素（キャンバスの座標）。画像の外は null。 */
 	editSample: (session: string, frame: number, x: number, y: number) => typedError<{
@@ -133,7 +133,7 @@ export const commands = {
 	index: number | null,
 } | null, AppError>(__TAURI_INVOKE("edit_sample", { session, frame, x, y })),
 	/**
-	 *  表示用ヒストグラム：今の rev の出力全体（または指定ノードの入力 0 全体）を長辺 ≥ 512 px の最粗段で描いて数える。
+	 *  表示用ヒストグラム：今の rev の出力全体（または指定ノードの入力 0 全体）を長辺 ≥ 512 px の最も粗いレベルで描いて数える。
 	 *  進行中の表示は止めず、新しい要求に取って代わられたら null を返す。
 	 */
 	editHistogram: (session: string, frame: number, target: 
@@ -171,7 +171,7 @@ export const commands = {
 	editSnap: (session: string, frame: number, radius: number) => typedError<EditSnapDto, AppError>(__TAURI_INVOKE("edit_snap", { session, frame, radius })),
 	/**  音声のエディタ：確定済みの出力から相互相関＋ゼロ交差でシームレスなループ点を探索する（M34b）。 */
 	editFindLoopPoints: (session: string, start: number, end: number, radiusFrames: number | null) => typedError<EditLoopSnapDto, AppError>(__TAURI_INVOKE("edit_find_loop_points", { session, start, end, radiusFrames })),
-	/**  音声のエディタ：現在の出力へ流れの `audio.silence` v1 をストリーミング、前後の無音を `Dim::Exact` な `audio.trim` 1 操作として確定する（M27 段 3）。 */
+	/**  音声のエディタ：現在の出力へストリームの `audio.silence` v1 を流し、前後の無音を `Dim::Exact` な `audio.trim` 1 操作として確定する（M27 段 3）。 */
 	editAudioAutoTrimSilence: (session: string, request: {
 	/**  無音とみなす閾値（dBFS、−120.0〜0.0。省略時は −60.0 dBFS）。 */
 	thresholdDb?: number | null,
@@ -213,7 +213,7 @@ export const commands = {
 	 */
 	editSpecAverage: (session: string, request: EditSpecAverageRequestDto) => typedError<EditSpecAverageDto, AppError>(__TAURI_INVOKE("edit_spec_average", { session, request })),
 	/**
-	 *  書ける形式の一覧（確定した先頭の出力の形で、保存のジョブと同じ今のコーデックセットで確認する）。保存が `FormatUnavailable` で
+	 *  書ける形式の一覧（確定したヘッドの出力の形で、保存のジョブと同じ今のコーデックセットで確認する）。保存が `FormatUnavailable` で
 	 *  拒否されたときに、フロントが形式を選ぶシートに使う。
 	 */
 	editFormats: (session: string) => typedError<EditFormatsDto, AppError>(__TAURI_INVOKE("edit_formats", { session })),
@@ -226,7 +226,7 @@ export const commands = {
 	 */
 	editCancelOpen: (itemId: number) => typedError<null, AppError>(__TAURI_INVOKE("edit_cancel_open", { itemId })),
 	/**
-	 *  保存のジョブを投入する（確定した先頭を保存する。`format` を渡すと先に出力の形式を変える編集操作を確定する）。保存が待っている間は
+	 *  保存のジョブを投入する（確定したヘッドを保存する。`format` を渡すと先に出力の形式を変える編集操作を確定する）。保存が待っている間は
 	 *  Busy。
 	 */
 	editSave: (session: string, mode: EditSaveModeDto, format: 
@@ -371,7 +371,7 @@ export const commands = {
 	 */
 	captureLogin: (url: string | null) => typedError<null, AppError>(__TAURI_INVOKE("capture_login", { url })),
 	/**
-	 *  ログイン用の Chrome が開いているか（撮影中で編集操作が離せなければ開いているとみなす）。
+	 *  ログイン用の Chrome が開いているか（撮影中で確認できなければ開いているとみなす）。
 	 *  ユーザーが Chrome を閉じていたら片付けて、撮るキーも外す。
 	 */
 	captureLoginStatus: () => __TAURI_INVOKE<boolean>("capture_login_status"),
@@ -382,7 +382,7 @@ export const commands = {
 	captureLoginSnapshot: (fullPage: boolean) => typedError<SnapshotResultDto, AppError>(__TAURI_INVOKE("capture_login_snapshot", { fullPage })),
 	/**  ログイン用の Chrome を閉じる。 */
 	captureLoginClose: () => typedError<null, AppError>(__TAURI_INVOKE("capture_login_close")),
-	/**  アプリ内ブラウザで URL を開く（開いていればそのウィンドウで移動する）。 */
+	/**  アプリ内ブラウザで URL を開く（開いていればそのウインドウで移動する）。 */
 	browserOpen: (url: string) => typedError<null, AppError>(__TAURI_INVOKE("browser_open", { url })),
 	/**  アプリ内ブラウザで開いているページの URL（開いていなければ None）。 */
 	browserStatus: () => __TAURI_INVOKE<string | null>("browser_status"),
@@ -618,12 +618,12 @@ export const commands = {
 	/**  1 件のレシピ。 */
 	recipeGet: (id: number) => typedError<RecipeDto_Serialize, AppError>(__TAURI_INVOKE("recipe_get", { id })),
 	/**
-	 *  エディタ（`session`）の先頭の文書からレシピを作る（`keep` のノードだけを含める。`withFormat` が偽なら出力は「元と同じ」。
+	 *  エディタ（`session`）のヘッドの文書からレシピを作る（`keep` のノードだけを含める。`withFormat` が偽なら出力は「元と同じ」。
 	 *  結び付けはエディタの文書のノードで指す）。ID を返す。
 	 */
 	recipeCreate: (session: string, name: string, description: string, keep: NodeId[], withFormat: boolean, bindings: Binding_Deserialize[], preSteps: PreAnalysisStep[]) => typedError<number, AppError>(__TAURI_INVOKE("recipe_create", { session, name, description, keep, withFormat, bindings, preSteps })),
 	/**
-	 *  レシピ `id` の内容（文書・結び付け・ML 入力・事前解析）を、エディタ（`session`）の先頭の文書から作り直して差し替える（ID・名前・説明・並びは
+	 *  レシピ `id` の内容（文書・結び付け・ML 入力・事前解析）を、エディタ（`session`）のヘッドの文書から作り直して差し替える（ID・名前・説明・並びは
 	 *  そのまま。見本で編集の保存）。
 	 */
 	recipeReplace: (id: number, session: string, keep: NodeId[], withFormat: boolean, bindings: Binding_Deserialize[], preSteps: PreAnalysisStep[]) => typedError<null, AppError>(__TAURI_INVOKE("recipe_replace", { id, session, keep, withFormat, bindings, preSteps })),
@@ -772,14 +772,14 @@ export type Anchor = "topLeft" | "top" | "topRight" | "left" | "center" | "right
 export type AnimDirectionDto = "forward" | "reverse" | "pingPong" | "pingPongReverse";
 
 /**
- *  アニメのストリップの情報。バンドは `/anim/{hash}/{version}`（`rev` が 0 でなければ `?r={rev}`）。バンドの中のコマ f の左上は
+ *  アニメのストリップの情報。ストリップは `/anim/{hash}/{version}`（`rev` が 0 でなければ `?r={rev}`）。ストリップの中のコマ f の左上は
  *  `((f % cols) × canvasW, ⌊f / cols⌋ × canvasH)`。
  */
 export type AnimDto = {
 	hash: string,
-	/**  バンドの並べ方のバージョン（今は 1）。 */
+	/**  ストリップの並べ方のバージョン（今は 1）。 */
 	version: number,
-	/**  格子のバンドなら 1 以上（格子を変えると変わる）、ファイルのコマなら 0。 */
+	/**  格子のストリップなら 1 以上（格子を変えると変わる）、ファイルのコマなら 0。 */
 	rev: number,
 	canvasW: number,
 	canvasH: number,
@@ -932,7 +932,7 @@ export type AssetEffectiveDto = {
 	pixelArt: boolean,
 	/**  アニメとして回せるか（コマが 2 つ以上か、格子がある）。 */
 	animated: boolean,
-	/**  コマの数（格子があればバンドで使う数）。 */
+	/**  コマの数（格子があればストリップで使う数）。 */
 	frameCount: number | null,
 };
 
@@ -1701,12 +1701,12 @@ export type EditAudioMarksDto =
 /**
  *  フェード。`inEnd`・`outStart` は三角の位置（フェードインの終わり・フェードアウトの始まり）。`inStart`・`outEnd` は
  *  曲線を引く見かけの始まり・終わり（フェードの区間の写像を延ばした位置。符号つきで、下流で先頭・終わりを切られていれば
- *  出力の範囲の外）。どれも長さ 0・コピーできなければ null（`inStart`・`outEnd` が null なら曲線を描かない）。
+ *  出力の範囲の外）。どれも長さ 0・写像できなければ null（`inStart`・`outEnd` が null なら曲線を描かない）。
  */
 { type: "fade"; inStart: number | null; inEnd: number | null; outStart: number | null; outEnd: number | null } | 
 /**  ループの区間。 */
 { type: "loop"; start: number; end: number } | 
-/**  帯域編集ノードの入力座標から出力フレームへのコピー（下流の `audio.trim` / `audio.resample` を反映）。 */
+/**  帯域編集ノードの入力座標から出力フレームへの写像（下流の `audio.trim` / `audio.resample` を反映）。 */
 { type: "bandEdit"; map: EditSourcePieceDto[] };
 
 /**  出力につながるノード 1 つ（入力 → 出力の順）。 */
@@ -1718,7 +1718,7 @@ export type EditAudioNodeDto = {
 	inRate: number,
 	inFrames: number,
 	inChannels: number,
-	/**  ハンドルの位置（コピーできない・フラグのない操作は null）。 */
+	/**  ハンドルの位置（写像できない・フラグのない操作は null）。 */
 	marks: EditAudioMarksDto | null,
 };
 
@@ -1757,7 +1757,7 @@ export type EditAudioViewDto = {
 	valid: EditSpanDto[],
 	/**  波形のレベルの状態。 */
 	peaks: EditPeaksInfoDto,
-	/**  出力のフレームを元のフレームへ写像する区分（コピーできなければ null：聞き比べを出さない）。 */
+	/**  出力のフレームを元のフレームへ写像する区分（写像できなければ null：聞き比べを出さない）。 */
 	sourceMap: EditSourcePieceDto[] | null,
 	/**  出力につながるノード。 */
 	nodes: EditAudioNodeDto[],
@@ -1775,8 +1775,8 @@ export type EditAudioViewDto = {
 	/**  描くのにかかった時間（ミリ秒）。 */
 	ms: number | null,
 	/**
-	 *  ストリーミング求解の進み（0〜1。M17 段 3）。null でなければ、先頭の文書のストリーミング求解をバックグラウンドで進めていて、この表示（`rev`）は最後に
-	 *  公開した rev の計画で描いた先頭より古いもの。フロントは古い表示として当て（手元の値・枠を戻さない）、`work: true` を
+	 *  ストリーミング求解の進み（0〜1。M17 段 3）。null でなければ、ヘッドの文書のストリーミング求解をバックグラウンドで進めていて、この表示（`rev`）は最後に
+	 *  公開した rev の計画で描いた先頭より古いもの。フロントは古い表示として適用し（手元の値・枠を戻さない）、`work: true` を
 	 *  要求し続ける（ドラッグ中も操作が止まったら）。解き終えると新しい rev の表示になる。
 	 */
 	solving: number | null,
@@ -3036,7 +3036,7 @@ export type EditSpecPortDto = {
 	/**  ポートのレート・長さ（フレーム）。 */
 	rate: number,
 	frames: number,
-	/**  式 `kura-spec/1` のウインドウの大きさ・hop・帯域の数。 */
+	/**  式 `kura-spec/1` の窓の大きさ・hop・帯域の数。 */
 	n: number,
 	hop: number,
 	bands: number,
@@ -3065,7 +3065,7 @@ export type EditSpecSideDto = "input" | "output";
 
 /**  スペクトログラムのチャンネルの選び方（M17 段 8）。 */
 export type EditSpectroChannelsDto = 
-/**  チャンネルごとの段（波形と同じ。モノラルは 1 段）。 */
+/**  チャンネルごとのレーン（波形と同じ。モノラルは 1 レーン）。 */
 { type: "split" } | 
 /**  1 つ（和・M・S・各チャンネル）。 */
 { type: "one"; channel: EditSpecChannelDto };
@@ -3083,7 +3083,7 @@ export type EditSpectroDto = {
 	/**  ポートのレート・長さ（フレーム）。 */
 	rate: number,
 	frames: number,
-	/**  式 `kura-spec/1` のウインドウの大きさ・hop・帯域の数。 */
+	/**  式 `kura-spec/1` の窓の大きさ・hop・帯域の数。 */
 	n: number,
 	hop: number,
 	bands: number,
@@ -3122,7 +3122,7 @@ export type EditStatusDto = {
 	provisional: boolean,
 	canUndo: boolean,
 	canRedo: boolean,
-	/**  確定した先頭が保存したものと違う（閉じるときに確認する）。 */
+	/**  確定したヘッドが保存したものと違う（閉じるときに確認する）。 */
 	dirty: boolean,
 	/**  動いている保存のジョブ（終わったら `edit_view` で状態を取り直す）。 */
 	saving: number | null,
@@ -3152,13 +3152,13 @@ export type EditStepDto_Deserialize =
  */
 ({ type: "paint"; actions: JsonValue[]; targetLayer?: number | null; target?: EditPaintTargetDto | null }) & { anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**
- *  描画・修正の動作を `EditSession::preview_continue_if` で現在の仮の値へ積み重ねる（M23 段 4）。
+ *  描画・修正の動作を `EditSession::preview_continue_if` で現在の仮の値へ重ねる（M23 段 4）。
  *  ポインタ離上時は `CommitPreview { mode: "step" }` で 1 操作確定、中止時は `CancelPreview` で 0 汚染破棄する。
  */
 ({ type: "paintStream"; actions: JsonValue[]; target?: EditPaintTargetDto }) & { anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**
  *  音声のハンドル（表示している出力のフレーム）を、ノード `node` の引数にする（なければ末尾に足す）。Rust が下流の時間の
- *  コピーを逆にたどってノードの座標にする。外したノードは有効に戻す。コピーできなければ拒否する。
+ *  写像を逆にたどってノードの座標にする。外したノードは有効に戻す。写像できなければ拒否する。
  */
 ({ type: "handle"; handle: EditHandleDto; node: number | null; mode: EditHandleModeDto }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; name?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**  EQ マッチの結果を既存 `audio.eq` ノードへ 1 Undo 単位で適用する（無効化されていた場合は同時に有効化。M34a）。 */
@@ -3276,13 +3276,13 @@ export type EditStepDto_Serialize =
  */
 ({ type: "paint"; actions: JsonValue[]; targetLayer?: number | null; target?: EditPaintTargetDto | null }) & { anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**
- *  描画・修正の動作を `EditSession::preview_continue_if` で現在の仮の値へ積み重ねる（M23 段 4）。
+ *  描画・修正の動作を `EditSession::preview_continue_if` で現在の仮の値へ重ねる（M23 段 4）。
  *  ポインタ離上時は `CommitPreview { mode: "step" }` で 1 操作確定、中止時は `CancelPreview` で 0 汚染破棄する。
  */
 ({ type: "paintStream"; actions: JsonValue[]; target?: EditPaintTargetDto }) & { anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; handle?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; mode?: never; name?: never; node?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**
  *  音声のハンドル（表示している出力のフレーム）を、ノード `node` の引数にする（なければ末尾に足す）。Rust が下流の時間の
- *  コピーを逆にたどってノードの座標にする。外したノードは有効に戻す。コピーできなければ拒否する。
+ *  写像を逆にたどってノードの座標にする。外したノードは有効に戻す。写像できなければ拒否する。
  */
 ({ type: "handle"; handle: EditHandleDto; node: number | null; mode: EditHandleModeDto }) & { actions?: never; anchor?: never; anchorDelta?: never; aspect?: never; at?: never; attachSelection?: never; bands?: never; blend?: never; canvas?: never; clearName?: never; clipped?: never; color?: never; cols?: never; commitMode?: never; corners?: never; delta?: never; edge?: never; edit?: never; fallbackFontItemIds?: never; filter?: never; fontItemId?: never; fontItemIds?: never; frame?: never; horizontal?: never; inNodeSpace?: never; init?: never; itemId?: never; layer?: never; layers?: never; locked?: never; name?: never; offset?: never; op?: never; opacity?: never; outside?: never; params?: never; passThrough?: never; points?: never; quad?: never; recipeId?: never; resize?: never; rows?: never; stream?: never; strokes?: never; target?: never; targetLayer?: never; v?: never; vertical?: never; visible?: never; x?: never; y?: never } | 
 /**  EQ マッチの結果を既存 `audio.eq` ノードへ 1 Undo 単位で適用する（無効化されていた場合は同時に有効化。M34a）。 */
@@ -4414,7 +4414,7 @@ export type MergeRequestDto = {
 
 /**  メタデータの扱い。 */
 export type MetaAccess = 
-/**  エンジンが `SpaceMap`・`TimeMap` でコピーする（ふつう）。 */
+/**  エンジンが `SpaceMap`・`TimeMap` で写像する（ふつう）。 */
 "map" | 
 /**  操作が自分で書く（格子・ループ点を設定する操作）。 */
 "write";
@@ -5422,7 +5422,7 @@ export type RecipeImportedDto = {
 
 /**  レシピの種類。 */
 export type RecipeKind = 
-/**  1 件ずつ適用する（入力は Primary 1 つ。先頭に末尾に連結する）。 */
+/**  1 件ずつ適用する（入力は Primary 1 つ。ヘッドの文書の末尾に連結する）。 */
 "each" | 
 /**  N → 1（入力は Selection 1 つ。M14 段 6。段 1 は形の確認だけで、結び付けは持てない）。 */
 "merge";
@@ -5613,7 +5613,7 @@ export type SortKeyDto = "imported" | "captured" | "name" | "rating" | "duration
 
 /**  結び付けの出どころ。 */
 export type Source = 
-/**  素材の設定（アイテムごとの利用者の設定。先頭の座標・フレーム）。`{"type":"setting","key":"grid"}`。 */
+/**  素材の設定（アイテムごとの利用者の設定。ヘッドの座標・フレーム）。`{"type":"setting","key":"grid"}`。 */
 { type: "setting"; key: SettingKey } | 
 /**
  *  秒（ms）。そのノードの入力のレートでフレームに変換する。`anchor` が end なら終わりから。

@@ -6,7 +6,7 @@
 //! - 画素レイヤー描画ルーティング（累積 `offset` 逆写像・`image.resize` 後下流 `paint.actions` 監査 M1・ロック／非画素拒否）
 //! - 軸平行拡大縮小（`SetMultiParams`）・通過グループ一括移動（`offset`＋`mask.shape` `rect`/`path`、分離グループ子二重移動なし 監査 M5）
 //! - 結合（`MergeDown`・`MergeLayers`）・平坦化（`FlattenLayers`）：8/16bit・Display P3 1 ビット一致、1 Undo 復元、全ライフサイクルでの `assert_consistent`（`unreferenced == 0`）＋ E4 一致
-//! - レイヤーサムネイル `edit_layer_thumb`・`tile::serve_layer`（96px 最粗段・透明 404 vs 不透明黒 `Tile::Zero` 200・lock-free・32 MiB LRU・`relieve()` 優先解放）
+//! - レイヤーサムネイル `edit_layer_thumb`・`tile::serve_layer`（96px 最も粗いレベル・透明 404 vs 不透明黒 `Tile::Zero` 200・lock-free・32 MiB LRU・`relieve()` 優先解放）
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -165,7 +165,7 @@ fn add_png_item(lib: &Library, bytes: &[u8], w: i64, h: i64) -> i64 {
             tx.execute(
                 "INSERT INTO items (hash, ext, kind, mime, size_bytes, width, height, title, original_name, original_path,
                                     source_site, imported_at, updated_at, thumb_state, proxy_state, analysis_state)
-                 VALUES (?1, 'png', 'image', 'image/png', ?2, ?3, ?4, '絵', '画像.png', '/src/画像.png', 'local', 1, 1,
+                 VALUES (?1, 'png', 'image', 'image/png', ?2, ?3, ?4, '絵', '絵.png', '/src/絵.png', 'local', 1, 1,
                          'ready', 'not_needed', 'ready')",
                 params![&hash[..], size, w, h],
             )?;
@@ -1008,7 +1008,7 @@ fn e73_pixel_paint_routing_after_resize_and_pass_through_batch_translate() {
     assert_eq!(env.sample_rgba(s, 10, 10), [10, 10, 10, 255]);
 
     // 監査 M1：画素レイヤーを 32×32 に拡大縮小したあと、さらにキャンバス座標 (25, 25) へ緑を描画 →
-    // image.resize の「下流」に新規 paint.actions が投入され、縮まず正確にキャンバス (25, 25) に緑が載る
+    // image.resize の「下流」に新規 paint.actions が追加され、縮まず正確にキャンバス (25, 25) に緑が載る
     let resized = env.ok_step(
         s,
         vec![Step::SetLayerTransform {
@@ -1040,7 +1040,7 @@ fn e73_pixel_paint_routing_after_resize_and_pass_through_batch_translate() {
     assert_eq!(
         paint2_node.inputs[0],
         PortRef::Node { id: rz_id },
-        "image.resize の下流に新規 paint.actions が投入されるべきです"
+        "image.resize の下流に新規 paint.actions が追加されるべきです"
     );
     assert_eq!(env.sample_rgba(s, 25, 25), [0, 255, 0, 255]);
 
@@ -1643,7 +1643,7 @@ fn e73_recipe_mode_rejects_merge_unified_undo_and_legacy_paint_compat() {
     assert_consistent(&env.lib);
 }
 
-/// 6. `edit_layer_thumb`・`tile::serve_layer`（96px 最粗段・透明 404 vs 不透明黒 `Tile::Zero` 200・lock-free・32 MiB LRU・`relieve()` 優先解放）。
+/// 6. `edit_layer_thumb`・`tile::serve_layer`（96px 最も粗いレベル・透明 404 vs 不透明黒 `Tile::Zero` 200・lock-free・32 MiB LRU・`relieve()` 優先解放）。
 #[test]
 fn e73_layer_thumb_serve_opaque_zero_lru_relieve_and_lock_free() {
     let env = LayerEnv::new();
@@ -1670,7 +1670,7 @@ fn e73_layer_thumb_serve_opaque_zero_lru_relieve_and_lock_free() {
     };
     assert!(empty_thumb.empty);
     assert!(empty_thumb.tiles.is_empty());
-    // 1024×512 に対して長辺 96px 目標の最粗段（MAX_LEVEL = 3 → 128×64）が選ばれる
+    // 1024×512 に対して長辺 96px 目標の最も粗いレベル（MAX_LEVEL = 3 → 128×64）が選ばれる
     assert_eq!(empty_thumb.level, 3);
     assert_eq!(empty_thumb.canvas, (128, 64));
     let zero_err = tile::serve_layer(
@@ -2501,7 +2501,7 @@ fn e73_reg_c3_ephemeral_blob_draft_resume_single_batch_undo_and_busy_save_rollba
         );
         assert_consistent(&lib);
 
-        // 先行する待機中保存ジョブ（空グラフの上書き）を 1 件積んで Busy 条件を作る
+        // 先行する待機中保存ジョブ（空グラフの上書き）を 1 件投入して Busy 条件を作る
         let head_ver = lib
             .db()
             .read(|c| crate::edit::versions::head(c, bg_c))
@@ -3251,7 +3251,7 @@ fn m23_stage1_soft_stroke_on_offset_pixel_layer_shifts_fixed_points() {
             vec![Step::AddPixelLayer {
                 target: ChainTarget::Root,
                 at: None,
-                name: Some("ソフトブラシ".into()),
+                name: Some("ソフト筆".into()),
             }],
         )
         .created[0];

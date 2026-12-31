@@ -16,10 +16,10 @@ paths:
   - `peaksUrl(hash)`：`/peaks/{hash}`（波形のレベル `kura-peaks`。immutable）。`fetch` して `src/lib/asset/peaks.ts` の `parsePeaks` で読む。
   - `waveUrl(hash)`：`/wave/{hash}/1`（ジャケットのない音声のタイルの小さな波形。棒のアルファの PNG を `mask-image` に使う。immutable。形を変えたら番号を上げる）。呼ぶのは `src/features/library/TileWave.tsx` だけ。
   - `pcmUrl(hash, start, end)`：`/pcm/{hash}/{start}-{end}`（試聴の PCM。フレームの半開区間で、0 以上の整数・`start < end`。キャッシュしない）。`fetch` して `src/lib/asset/wav.ts` の `readPcmWav` で読む（`decodeAudioData` は使わない。コンテキストのレートに変換されてループ点がサンプルで合わなくなる）。
-  - `animUrl(hash, rev)`：`/anim/{hash}/1`（アニメのストリップの PNG。immutable。バンドの並べ方を変えたら番号を上げる）。`rev` は `item_anim_get` の `AnimDto.rev`（格子のバンドは格子ごとに変わる）で、0 より大きいときだけ `?r={rev}`。
+  - `animUrl(hash, rev)`：`/anim/{hash}/1`（アニメのストリップの PNG。immutable。ストリップの並べ方を変えたら番号を上げる）。`rev` は `item_anim_get` の `AnimDto.rev`（格子のストリップは格子ごとに変わる）で、0 より大きいときだけ `?r={rev}`。
   - `editTileUrl(session, rev, level, frame, tx, ty, format)`：`/edit/{session}/{rev}/{レベル}/{frame}/{tx}/{ty}`（エディタの表示のタイル。
     1 辺 256。`format` が `png` なら `.png`、`rgba` なら RGBA8 の行。immutable。M12）。rev は「そのタイルが最後に変わった rev」で、
-    段は Rust が決めた `view.level`。session・rev・段・番号の形が合わなければ RangeError。
+    レベルは Rust が決めた `view.level`。session・rev・レベル・番号の形が合わなければ RangeError。
   - `media.test.ts` が、`kura://` の組み立て・`thumbUrl` の呼び出し・`thumbState` の `'ready'` だけの判定がほかのファイルにないことを監視する（コメントは除く。自己点検の `src/dev/selftest.ts` は壊れた URL を意図的に組み立てるので外す）。
 - ループの試聴は `src/lib/assetAudio.ts` の `Audition` を通す。`AudioBufferSourceNode` の `loopStart`・`loopEnd` を使わない（秒に変換するとサンプルがずれる。本体だけのバッファを `loop` で回す）。コンテキストは `ContextPool` から元のレートで取る。
   - 画面からは `src/features/asset/auditionStore.ts`（始める・止める・L のキー。プレーヤーを一時停止する）を通し、コンテキストの持ち主は `src/features/asset/audioRuntime.ts`（試聴と効果音で分け合い、ライブラリの画面を離れるときに閉じる）。試聴は `Audition.startProbed`（/pcm の先頭の 1 フレームの応答で、PCM と同じ読み取りの長さ・ループ点を知る）で始める。`item_asset_get` の `facts.audio.frames` は解析のときの長さで、試聴のループの長さ超えの表示と波形の区間に使う（デコーダが変わるとサンプルがずれるので、鳴らす区間の計画には使わない）。

@@ -228,7 +228,9 @@ pub fn serve(engine: &EngineServices, req: &TileRequest<'_>) -> Result<Vec<u8>, 
         .ok_or_else(|| TileError::NotFound(format!("エディタ {}", req.session)))?;
     let (value, working) = editor
         .published_value_with_wcs(req.rev, req.level)
-        .ok_or_else(|| TileError::NotFound(format!("rev {}・段 {} の表示", req.rev, req.level)))?;
+        .ok_or_else(|| {
+            TileError::NotFound(format!("rev {}・レベル {} の表示", req.rev, req.level))
+        })?;
     serve_value(
         engine,
         &editor,
@@ -251,7 +253,7 @@ pub fn serve_compare(
         .published_compare_tile_with_wcs(req.key, req.level, req.frame, req.tx, req.ty)
         .ok_or_else(|| {
             TileError::NotFound(format!(
-                "比較 {}・段 {}・タイル {},{} の表示",
+                "比較 {}・レベル {}・タイル {},{} の表示",
                 req.key, req.level, req.tx, req.ty
             ))
         })?;
@@ -344,7 +346,7 @@ pub fn serve_selection(
         .published_selection_value(req.generation, req.level)
         .ok_or_else(|| {
             TileError::NotFound(format!(
-                "選択範囲 世代 {}・段 {}",
+                "選択範囲 世代 {}・レベル {}",
                 req.generation, req.level
             ))
         })?;
@@ -361,7 +363,7 @@ pub fn serve_mask(
         .ok_or_else(|| TileError::NotFound(format!("エディタ {}", req.session)))?;
     let value = editor
         .published_mask_value(req.key, req.level)
-        .ok_or_else(|| TileError::NotFound(format!("マスク {}・段 {}", req.key, req.level)))?;
+        .ok_or_else(|| TileError::NotFound(format!("マスク {}・レベル {}", req.key, req.level)))?;
     tile_mask_gray8(&value, req.tx, req.ty)
 }
 
@@ -379,7 +381,10 @@ pub fn serve_layer(
     let value = editor
         .published_layer_thumb_value(req.key, req.level)
         .ok_or_else(|| {
-            TileError::NotFound(format!("レイヤーサムネイル {}・段 {}", req.key, req.level))
+            TileError::NotFound(format!(
+                "レイヤーサムネイル {}・レベル {}",
+                req.key, req.level
+            ))
         })?;
     let missing = || TileError::NotFound(format!("レイヤータイル {},{}", req.tx, req.ty));
     let fmt = value.format().unwrap_or(PixelFormat::Rgba8);

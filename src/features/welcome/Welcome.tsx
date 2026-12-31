@@ -93,7 +93,7 @@ export function Welcome() {
     };
   }, []);
 
-  // 初回表示とウィンドウ復帰時に最近使った一覧を再取得（外付けドライブ再接続時の exists 復帰を反映）
+  // 初回表示とウインドウ復帰時に最近使った一覧を再取得（外付けドライブ再接続時の exists 復帰を反映）
   useEffect(() => {
     loadRecents();
     const onFocus = () => loadRecents();

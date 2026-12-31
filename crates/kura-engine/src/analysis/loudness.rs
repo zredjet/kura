@@ -32,7 +32,7 @@
 //!   確認（`SUM_BLOCK` ずつのブロック）を 1 つの `par_blocks` で計測する。トゥルーピークは作業列に写像してから足し、内側で
 //!   範囲を確認しない。段 6 の実装をテストの参照に残し、ビット一致を確認する。
 //! - 窓のカーネル（M13 段 1。値は同じ）：走査は窓を順に受ける `LoudnessScan`（K 特性の状態・区間のパワー・直前の 11 サンプル・ピークを
-//!   運ぶ）。`analyze`・`analyze_detailed` は値をチャンクの窓でストリーミング、範囲の描画のストリーミング求解（`audio.loudness_gating` の流れ）は
+//!   運ぶ）。`analyze`・`analyze_detailed` は値をチャンクの窓で流し、範囲の描画のストリーミング求解（`audio.loudness_gating` のストリーム）は
 //!   計画のノードの出力を窓ごとに描いて流す。どの切り方でも同じ（`scan_by_windows_equals_the_reference`）。
 
 use crate::determinism::{SUM_BLOCK, par_blocks, sum_ordered};
@@ -440,7 +440,7 @@ pub fn interpolated_peak(win: &[f64; 12], coef: &[[f64; 12]; 4]) -> f64 {
 /// ラウドネスの窓のカーネル（M13 段 1）：音声を先頭から順に窓（任意の長さ。実行器はチャンクに揃える）で受けて、全体を 1 度に
 /// 走査したもの（段 8 の `scan`）とビット単位で同じ結果を出す。持つ状態はチャンネルごとの K 特性の状態と区間のパワー・
 /// 直前の 11 サンプル（トゥルーピーク用）・ピークの最大・有限か。`analyze`・`analyze_detailed` とストリーミング求解（`audio.loudness_gating`
-/// の流れ）が同じカーネルを通る。
+/// のストリーム）が同じカーネルを通る。
 pub struct LoudnessScan {
     rate: u32,
     channels: usize,

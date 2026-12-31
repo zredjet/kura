@@ -892,7 +892,7 @@ export const jaWorkflows = {
       Crashed: '読む途中でアプリが終了した',
       Gone: 'ライブラリにない',
       Changed: 'そのあと変わった',
-      Busy: '処理が混み合っていて確認できなかった',
+      Busy: '処理が混み合っていて確認しきれなかった',
       NoLength: '長さは適用するときに決まる',
       AllSilent: '全体が無音のためトリム不可',
       AudioTrimSilence: '無音範囲は実行時に解析して決めます',

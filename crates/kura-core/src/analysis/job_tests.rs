@@ -569,7 +569,7 @@ fn cancel_or_crash_leaves_items_pending() {
     );
 }
 
-/// 音声をストリーミングで解いている途中で中止すると、解いていたものは捨てて pending のまま（流れのデコード・解析のファンアウトの中止。
+/// 音声をストリーミングで解いている途中で中止すると、解いていたものは捨てて pending のまま（ストリーミングデコード・解析のファンアウトの中止。
 /// M13 段 2 の検証後の修正）。前に解いたものは書く。
 #[test]
 fn cancel_while_streaming_audio_leaves_it_pending() {
@@ -1782,13 +1782,13 @@ fn streamed_results_equal_whole_results() {
     }
 }
 
-/// M13 段 2：長い音声もストリーミングで解く。10 分の合成の WAV（8 kHz モノラル）を実際にストリーミング、事実が値の長さで書かれる。値の 3 倍の
+/// M13 段 2：長い音声もストリーミングで解く。10 分の合成の WAV（8 kHz モノラル）を実際に流し、事実が値の長さで書かれる。値の 3 倍の
 /// 見積もり（前の上限）を超える予算の小さな場でも、ストリームの見積もりは長さによらないので解ける。
 #[test]
 fn long_audio_is_analyzed_by_streaming() {
     let frames = 8_000 * 600;
     let body = wav(frames, None);
-    // 値は 19 MB（f32）。予算 24 MiB（1 件の上限は 12 MiB）では値を持って解けないが、流れなら収まる
+    // 値は 19 MB（f32）。予算 24 MiB（1 件の上限は 12 MiB）では値を持って解けないが、ストリーミングなら収まる
     let env = Env::with(|log, _| watched_set(log, None, Vec::new()), 24 << 20);
     let hash = env.add(1, "audio", "wav", &body);
     let job = env.run();
@@ -1832,7 +1832,7 @@ impl Decoder for RefusingStream {
         _limits: &Limits,
         _mon: &dyn Monitor,
     ) -> Result<Value, EngineError> {
-        Err(EngineError::Unsupported("この段では読まない".into()))
+        Err(EngineError::Unsupported("まだ対応していない".into()))
     }
     fn streams(&self, _format: &str) -> bool {
         true
@@ -1847,7 +1847,7 @@ impl Decoder for RefusingStream {
         _out: &mut kura_engine::codec::DecodeOut<'_>,
         _mon: &dyn Monitor,
     ) -> Result<(), EngineError> {
-        Err(EngineError::Unsupported("この段では読まない".into()))
+        Err(EngineError::Unsupported("まだ対応していない".into()))
     }
 }
 

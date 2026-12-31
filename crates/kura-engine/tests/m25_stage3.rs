@@ -911,7 +911,7 @@ fn e88_6_preview_scaled_preview_pad_and_blur_radii() {
     )]);
     for level in 0..=3u8 {
         let lp = eng.plan_level(&plan, level).unwrap();
-        assert_eq!(lp.fallback, None, "段 {level} でフォールバックしました");
+        assert_eq!(lp.fallback, None, "レベル {level} でフォールバックしました");
         let mut c1 = NodeCache::new(64 << 20);
         let mut c2 = NodeCache::new(64 << 20);
         let r1 = eng
@@ -940,7 +940,7 @@ fn e88_6_preview_scaled_preview_pad_and_blur_radii() {
         assert_eq!(
             image_of(&r1.outputs[0].value).px.to_rows().unwrap(),
             image_of(&r2.outputs[0].value).px.to_rows().unwrap(),
-            "段 {level} でスレッド差が出ました"
+            "レベル {level} でスレッド差が出ました"
         );
     }
 }

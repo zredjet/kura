@@ -145,7 +145,7 @@ impl LoudnessReport {
     }
 }
 
-/// ラウドネスの流れ（M13 段 2）：窓のカーネル（`LoudnessScan`）で受け、`finish` で `finish_detailed_at`（終わりの長さ）から報告を
+/// ラウドネスのストリーム（M13 段 2）：窓のカーネル（`LoudnessScan`）で受け、`finish` で `finish_detailed_at`（終わりの長さ）から報告を
 /// 組む（`run` と同じ）。
 struct LoudnessStream(LoudnessScan);
 
@@ -182,7 +182,7 @@ impl Analysis for LoudnessAnalysis {
     type Params = NoParams;
     type Output = LoudnessReport;
 
-    /// 流れ（M13 段 2）：長さの決まった形は `LoudnessScan::new`、上限の形は `open` で受ける（`run` と同じ）。
+    /// ストリーム（M13 段 2）：長さの決まった形は `LoudnessScan::new`、上限の形は `open` で受ける（`run` と同じ）。
     fn stream(_p: &NoParams, input: &Shape) -> Option<Box<dyn AudioStream>> {
         let Shape::Audio {
             rate,

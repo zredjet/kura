@@ -55,7 +55,7 @@ const FALLBACK_FILL_HEIGHT = 480;
 /** FPS セレクタのモード。 */
 type FpsMode = 'source' | 'preset' | 'custom';
 
-/** 回すコマの元（バーの PNG か、格子を切る元の画像）。 */
+/** 回すコマの元（ストリップの PNG か、格子を切る元の画像）。 */
 export interface AnimSource {
   url: string;
   /** 1 コマの大きさ（キャンバス・セル）。 */
@@ -69,7 +69,7 @@ export interface AnimSource {
   rect(frame: number): Cell;
 }
 
-/** item_anim_get のバー（キャンバスの大きさのセルを行ごとに左から cols 個ずつ並べた PNG）。 */
+/** item_anim_get のストリップ（キャンバスの大きさのセルを行ごとに左から cols 個ずつ並べた PNG）。 */
 export function stripSource(anim: AnimDto): AnimSource {
   return {
     url: animUrl(anim.hash, anim.rev),

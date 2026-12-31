@@ -547,7 +547,7 @@ fn triangle_glb() -> Vec<u8> {
     out
 }
 
-/// 文書として開かれてスクリプトが動けば、親へ通知、フラグの付いた要求を出す SVG（F4 で動かないことを見る）。
+/// 文書として開かれてスクリプトが動けば、親へ通知し、フラグの付いた要求を出す SVG（F4 で動かないことを見る）。
 /// 目録の名前に `?p=svg-script-ran` を付けて読むので、動けばログに残る。
 const SCRIPT_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
 <rect width="32" height="32" fill="#2c4a63"/>

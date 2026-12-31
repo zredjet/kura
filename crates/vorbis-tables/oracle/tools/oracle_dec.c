@@ -1,6 +1,6 @@
 /* 照合用のデコーダ（M16 段 2・ADR-217）：libogg と libvorbis で Ogg Vorbis を読み、合成した PCM（float）をそのまま書く。
    使い方: oracle_dec in.ogg out.pcm
-   流れは libvorbis の examples/decoder_example.c と同じ（最初の論理ストリームの 3 つのヘッダ → vorbis_synthesis_init →
+   ストリームは libvorbis の examples/decoder_example.c と同じ（最初の論理ストリームの 3 つのヘッダ → vorbis_synthesis_init →
    パケットごとに vorbis_synthesis が 0 なら vorbis_synthesis_blockin → vorbis_synthesis_pcmout / vorbis_synthesis_read）。
    連結・多重化は扱わない（照合の入力は 1 つの論理ストリームのファイルだけ）。
    出力：'KDEC'、チャンネルの数（u32 LE）、レート（u32 LE）、そのあとにサンプル（f32 のビットを LE で、時刻の順・Vorbis の

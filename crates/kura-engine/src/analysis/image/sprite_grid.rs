@@ -24,7 +24,7 @@
 //!   正方形のセルを選ぶ。`alternatives` は、片方の軸だけを次の順位の格子に替えたもの（横・縦を交互に。`MAX_ALTERNATIVES`
 //!   まで）。
 //! - 溝から両軸とも分けられず、長い辺が短い辺のちょうど m 倍（m ≥ 2）で、長い辺の向きのどの列にも内容があれば
-//!   （溝のないバンド）、短い辺の正方形の格子を `source: "square"` の候補にする（確からしさは低い）。
+//!   （溝のないストリップ）、短い辺の正方形の格子を `source: "square"` の候補にする（確からしさは低い）。
 //! - どの候補も、`sprite.split_grid` の `grid` にそのまま渡せて、内容の画素を 1 つも落とさない（内容はすべてセルの中）。
 //!   `filled` はセル（2 次元）のうち内容のあるものの数（透明が空なら `split_grid` の `skipEmpty` で残るセルの数）。
 //! - 不規則な配置（詰め込んだアトラス）・溝のないタイルセットは見つけない（null）。
@@ -83,7 +83,7 @@ pub enum GridFit {
 pub enum GridSource {
     /// 空の溝から。
     Gutter,
-    /// 溝のないバンドを短い辺の正方形で切る（確からしさは低い）。
+    /// 溝のないストリップを短い辺の正方形で切る（確からしさは低い）。
     Square,
 }
 
@@ -722,7 +722,7 @@ fn count_filled(
     Ok(())
 }
 
-/// 溝のないバンドの正方形の格子（両軸とも溝から分けられないとき）。
+/// 溝のないストリップの正方形の格子（両軸とも溝から分けられないとき）。
 fn square_strip(axes: &Axes, w: u32, h: u32) -> Option<GridGuess> {
     let (long, short, occ) = if w >= h {
         (w, h, &axes.occ_x)
@@ -1144,7 +1144,7 @@ mod tests {
         );
         let best = out.best.unwrap();
         assert_eq!((best.cols, best.rows), (4, 2));
-        // 溝のないバンド（横は隙間なく続き、上下に透明な行がある 30×6）は正方形
+        // 溝のないストリップ（横は隙間なく続き、上下に透明な行がある 30×6）は正方形
         let strip = InputGen::SpriteSheet {
             cols: 5,
             rows: 1,

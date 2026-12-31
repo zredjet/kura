@@ -1004,7 +1004,7 @@ struct Timed {
     follow_ns: u64,
 }
 
-/// 一括を 1 本積んで終わるまで待つ。どの行も saved でなければ失敗。
+/// 一括を 1 件投入して終わるまで待つ。どの行も saved でなければ失敗。
 fn one_batch(
     session: &LibrarySession,
     rec: &Recorder,

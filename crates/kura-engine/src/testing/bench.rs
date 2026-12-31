@@ -505,14 +505,14 @@ pub const TARGETS: [Target; 50] = [
     Target {
         nfr: 25,
         case: "dyn-whole-5min",
-        item: "圧縮量のレベル：ストリーミング求解のあと、曲の全体の段ができるまで（5 分）",
+        item: "圧縮量のレベル：ストリーミング求解のあと、曲の全体のレベルができるまで（5 分）",
         judge: Judge::Total,
         limit_ns: Some(2_000 * MS),
     },
     Target {
         nfr: 25,
         case: "dyn-whole-60min",
-        item: "圧縮量のレベル：ストリーミング求解のあと、曲の全体の段ができるまで（60 分）",
+        item: "圧縮量のレベル：ストリーミング求解のあと、曲の全体のレベルができるまで（60 分）",
         judge: Judge::Total,
         limit_ns: Some(20_000 * MS),
     },

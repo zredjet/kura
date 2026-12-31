@@ -264,7 +264,7 @@ impl FfmpegAudioDecoder {
         }
     }
 
-    /// 読み取りのメタデータ（タグ・ループ点・元の形式。`decode_file` と流れが同じ式を通る）。
+    /// 読み取りのメタデータ（タグ・ループ点・元の形式。`decode_file` とストリームが同じ式を通る）。
     fn meta_of(&self, plan: &Plan, frames: u64, rate: u32, limits: &Limits) -> AudioMeta {
         let mut meta = meta_from_tags(&plan.probe.tags, frames, self.kind.tags, limits);
         let bits = match plan.probe.codec_name.as_str() {

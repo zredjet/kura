@@ -161,7 +161,7 @@ impl Plan {
             .map(|n| n.inferred.shape)
     }
 
-    /// ノードの推論のコピー方法（入力 0 → 出力の `SpaceMap`・`TimeMap`。外したノードは `Identity`。M14 段 1 のレシピの結び付けが、
+    /// ノードの推論の写像方法（入力 0 → 出力の `SpaceMap`・`TimeMap`。外したノードは `Identity`。M14 段 1 のレシピの結び付けが、
     /// 素材の設定の座標・時刻が動かないかを見るのに使う）。ないノードは None。
     pub fn node_maps(&self, id: NodeId) -> Option<(SpaceMap, TimeMap)> {
         self.nodes
@@ -170,7 +170,7 @@ impl Plan {
             .map(|n| (n.inferred.space.clone(), n.inferred.time.clone()))
     }
 
-    /// `ids` のノードのコピー方法を 1 度の走査で（[`Plan::node_maps`] の多くのノードのバージョン。ないノードは入らない）。
+    /// `ids` のノードの写像方法を 1 度の走査で（[`Plan::node_maps`] の多くのノードのバージョン。ないノードは入らない）。
     pub fn nodes_maps(
         &self,
         ids: &std::collections::BTreeSet<NodeId>,
@@ -254,7 +254,7 @@ impl Plan {
     }
 
     /// 出力 `output` の時間の写像の連鎖（M13 段 4。エディタのハンドル・元への写像）：出力のポートから各ノードの入力 0 を
-    /// 逆にたどり、文書の入力に着いたら、入力 → 出力の順に並べて返す（出力が入力そのものなら空）。外したノードのコピーは
+    /// 逆にたどり、文書の入力に着いたら、入力 → 出力の順に並べて返す（出力が入力そのものなら空）。外したノードの写像は
     /// `Identity`（計画の推論のまま）。出力がない・入力のないノードに着いた・ノードが見つからなければ None。
     pub fn time_chain(&self, output: OutputId) -> Option<Vec<TimeLink>> {
         let (_, mut at, _, _) = *self.outputs.iter().find(|o| o.0 == output)?;
@@ -288,7 +288,7 @@ impl Plan {
     }
 
     /// 出力 `output` の空間の写像の連鎖（M19 段 7。比較ビューポート写像・WB スポイトの逆写像）：出力のポートから各ノードの
-    /// 入力 0 を逆にたどり、文書の入力に着いたら入力 → 出力の順に並べて返す（出力が入力そのものなら空）。外したノードのコピーは
+    /// 入力 0 を逆にたどり、文書の入力に着いたら入力 → 出力の順に並べて返す（出力が入力そのものなら空）。外したノードの写像は
     /// `Identity`。出力がない・入力のないノードに着いた・ノードが見つからなければ None。
     pub fn space_chain(&self, output: OutputId) -> Option<Vec<SpaceLink>> {
         self.space_chain_inner(output, false)
@@ -543,7 +543,7 @@ impl Engine {
 
     /// 操作と解析の登録表を指定したエンジン。操作が申告しうる解析（`Op::NEEDS`）がすべて登録されていること
     /// （旧バージョンの操作が使う旧バージョンの解析を含む）を確認する。今のバージョンの操作が解析の今のバージョンを申告しているか
-    /// （`check_current_needs`）は確認しない（試験用の登録表は、申告のエラーを試すために旧バージョンを申告する操作を入れる）。
+    /// （`check_current_needs`）は確認しない（試験用の登録表は、申告の誤りを試すために旧バージョンを申告する操作を入れる）。
     pub fn with_registries(
         registry: Registry,
         analyses: AnalysisRegistry,
@@ -1202,8 +1202,8 @@ type ApplyFn<'a> = dyn FnMut(&[&Value], Option<usize>, &mut ApplyCx<'_>) -> Resu
 /// [`apply_node`] の戻り値（出力値・任意の随伴状態・メタデータコピー警告）。
 type AppliedNode = (Value, Option<Arc<dyn OpState>>, Vec<Issue>);
 
-/// ノード 1 つを実行し、メタデータをコピーする（全体の描画と範囲の描画が同じ経路を通る：持ち上げ・コピー方法の確認・メタデータの
-/// コピー。操作の呼び方だけを `call` で替える）。返すのは値・随伴状態（持ち上げ時は `None`）・コピーしたときの警告。
+/// ノード 1 つを実行し、メタデータを写像する（全体の描画と範囲の描画が同じ経路を通る：持ち上げ・写像方法の確認・メタデータの
+/// 写像。操作の呼び方だけを `call` で替える）。返すのは値・随伴状態（持ち上げ時は `None`）・写像したときの警告。
 fn apply_node(
     rules: u32,
     node: &PlannedNode,
@@ -1253,7 +1253,7 @@ fn apply_node(
                 applied.space,
                 &SpaceMap::Unknown,
             )?;
-            // 結果は 1 つのキャンバスにそろう必要がある。フレームごとに大きさやコピー方法が変わる操作は適用できない
+            // 結果は 1 つのキャンバスにそろう必要がある。フレームごとに大きさや写像方法が変わる操作は適用できない
             // （推論で大きさが決まらない入力では、描くまで分からない）
             match &space {
                 None => space = Some(actual),
@@ -1509,7 +1509,7 @@ fn image_meta_and_size(v: &Value) -> Option<(&crate::value::ImageMeta, Size)> {
     }
 }
 
-/// 入力 0 のメタデータを、文書の規則のバージョンのコピー方法でコピーして出力に付ける（バージョンの選び方は `mapping::map_*_for`）。
+/// 入力 0 のメタデータを、文書の規則のバージョンの写像方法で写像して出力に付ける（バージョンの選び方は `mapping::map_*_for`）。
 fn with_mapped_meta(
     rules: u32,
     out: Value,

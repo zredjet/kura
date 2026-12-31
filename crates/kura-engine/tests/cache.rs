@@ -486,7 +486,7 @@ fn first_fp(
     fps.nodes[&g.nodes[0].id]
 }
 
-/// E4・E26：指紋は、シード・元・有効か・引数・実装のバージョン・入力（値と順）・規則・段のどれを変えても変わる。ノード ID（末尾に連結しで
+/// E4・E26：指紋は、シード・元・有効か・引数・実装のバージョン・入力（値と順）・規則・段のどれを変えても変わる。ノード ID（末尾への連結で
 /// ずれるもの）と JSON の書き方（空白・キーの順）では変わらない。外したノードの指紋は入力 0 の指紋。
 #[test]
 fn fingerprint_components() {
@@ -533,7 +533,7 @@ fn fingerprint_components() {
     moved.outputs[0].from = PortRef::Node { id: NodeId(41) };
     moved.next_id = 42;
     assert_eq!(base, first_fp(&engine, &moved, &inputs));
-    // 末尾に連結し（compose）で ID がずれても、同じ位置の同じノードは同じ
+    // 末尾への連結（compose）で ID がずれても、同じ位置の同じノードは同じ
     let mut recipe = Graph::new_single();
     recipe
         .push_linear("image.flip", 1, json!({"axis": "vertical"}), 9)
@@ -578,7 +578,7 @@ fn fingerprint_components() {
         plain(&te, &p1, &inputs).unwrap().outputs[0].digest,
         plain(&te, &p2, &inputs).unwrap().outputs[0].digest
     );
-    // 同じバージョンを同じ値で描けばヒット、バージョンを変えれば外れる
+    // 同じバージョンを同じ値で描けばヒットし、バージョンを変えれば外れる
     let mut cache = NodeCache::new(1 << 30);
     cached(&te, &p1, &inputs, &mut cache, false).unwrap();
     assert_eq!(
@@ -680,7 +680,7 @@ fn quantized_outputs_have_their_own_fingerprint() {
     );
 }
 
-/// E4：警告を出す例は、ヒットしても同じ警告を同じ順に出す。警告を出すノードがヒット、後ろのノードが外れるチェーンでも同じ。
+/// E4：警告を出す例は、ヒットしても同じ警告を同じ順に出す。警告を出すノードがヒットし、後ろのノードが外れるチェーンでも同じ。
 #[test]
 fn warnings_are_replayed_on_hits() {
     let mut with_warnings = 0;

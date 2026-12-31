@@ -1,5 +1,5 @@
 //! テストの補助：バージョン・アンカーの行を入れる（重複の判定・ゴミ箱を空にする処理・下書き・不変条件の試験に使う）。バージョンの行の不変条件
-//! （バージョン 0 は original、先頭は hold、hold・waiting・kept は出力の台帳の行を指す、描いたバージョンは入力 0 を持つ）に沿って入れる。
+//! （バージョン 0 は original、ヘッドは hold、hold・waiting・kept は出力の台帳の行を指す、描いたバージョンは入力 0 を持つ）に沿って入れる。
 
 use kura_engine::Graph;
 use kura_engine::doc_parts::split;

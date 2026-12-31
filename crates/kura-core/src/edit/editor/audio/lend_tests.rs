@@ -86,7 +86,7 @@ fn source_cap(value: &Value) -> u64 {
     }
 }
 
-/// 保存の流れの計画の確保の直前に、見積もりのソースの LRU とアンカーに昇格するかを記す割り込みを入れる（記したものを返す）。
+/// ストリーミング保存の計画の確保の直前に、見積もりのソースの LRU とアンカーに昇格するかを記す割り込みを入れる（記したものを返す）。
 fn watch_admits(env: &Env) -> Arc<Mutex<Vec<(u64, bool)>>> {
     let seen: Arc<Mutex<Vec<(u64, bool)>>> = Arc::default();
     let log = seen.clone();

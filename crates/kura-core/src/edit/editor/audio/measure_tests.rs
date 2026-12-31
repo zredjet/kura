@@ -389,7 +389,7 @@ fn background_work_keeps_the_visible_chunks_in_the_source_lru() {
     );
 }
 
-/// 段 7 の検証後の修正（バックグラウンド処理の空回り）：計測の窓の確保が拒否されたら、1 チャンクも進まないことを通知、計測かけは残す。空いたら
+/// 段 7 の検証後の修正（バックグラウンド処理の空回り）：計測の窓の確保が拒否されたら、1 チャンクも進まないことを通知し、計測かけは残す。空いたら
 /// 続きから進む。
 #[test]
 fn long_measure_reports_a_refused_budget() {

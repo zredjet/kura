@@ -217,7 +217,7 @@ impl<'a> Bits<'a> {
     }
 
     /// 適応 Golomb-Rice の 1 つの値（`w` は escape の幅）。1 つの値が読むのは最大 9 + 32 ビットなので、残りが 64 ビット
-    /// 以上なら 1 つのウインドウから読む（読むビットと値は下の 1 つずつの形と同じ）。
+    /// 以上なら 1 つの窓から読む（読むビットと値は下の 1 つずつの形と同じ）。
     #[inline]
     fn rice(&mut self, k: u32, w: u32) -> Result<u32, EngineError> {
         if self.remaining() >= 64 && w > 0 {

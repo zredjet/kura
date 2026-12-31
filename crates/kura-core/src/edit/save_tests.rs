@@ -446,7 +446,7 @@ impl Env {
 
     pub(super) fn png(&self, seed: u64) -> (i64, [u8; 32], Vec<u8>) {
         let bytes = sprite(seed);
-        let (id, hash) = add_item(&self.lib, &bytes, "png", &format!("画像{seed}"));
+        let (id, hash) = add_item(&self.lib, &bytes, "png", &format!("絵{seed}"));
         (id, hash, bytes)
     }
 
@@ -630,7 +630,7 @@ fn s1_overwrite_keeps_identity_and_adds_versions_0_and_1() {
             play_count,
             mime.as_str()
         ),
-        ("画像1", "画像1.png", "pending", "pending", 3, "image/png")
+        ("絵1", "絵1.png", "pending", "pending", 3, "image/png")
     );
     let pivot: f64 = one(
         &env.lib,
@@ -1073,7 +1073,7 @@ fn s7_conflict_with_other_current_including_trash() {
         let env = Env::new();
         let (a, _, png) = env.png(10);
         let graph = doc(&[flip("vertical")], None);
-        let (b, _) = add_item(&env.lib, &render_png(&png, &graph), "png", "先に同じ内容");
+        let (b, _) = add_item(&env.lib, &render_png(&png, &graph), "png", "先に同じ中身");
         if trashed {
             env.lib
                 .db()
@@ -1148,7 +1148,7 @@ fn s8_png_to_webp_changes_ext_mime_and_ledger() {
         .unwrap();
     assert_eq!(
         (mime.as_str(), title.as_str(), name.as_str()),
-        ("image/webp", "画像12", "画像12.png")
+        ("image/webp", "絵12", "絵12.png")
     );
     assert_eq!(
         env.lib
@@ -1555,7 +1555,7 @@ fn a_save_that_crashed_while_decoding_fails_once() {
     );
     assert!(env.jobs.wait_idle(WAIT));
     assert_done(&env.jobs.get(id).unwrap());
-    // 同じ形の 2 本目を、途中経過つきで直接積む
+    // 同じ形の 2 本目を、途中経過つきで直接投入する
     let input = env.jobs.get(id).unwrap().input_json;
     let input = input
         .replace(&format!("\"version\":{}", 0), "\"version\":1")
@@ -1594,7 +1594,7 @@ fn a_save_that_crashed_while_decoding_fails_once() {
     assert_consistent(&env.lib);
 }
 
-/// 見出し（形）を読むときに、動いている保存のジョブの途中経過をコピー取るダミーの HEIC のデコーダ（`fail` が真なら見出しで
+/// 見出し（形）を読むときに、動いている保存のジョブの途中経過をコピーするダミーの HEIC のデコーダ（`fail` が真なら見出しで
 /// 失敗する）。OS のデコーダのフラグが、見出しを読む前にコミットされているかを確認する。
 struct HeaderProbe {
     inner: FakePlatformDecoder,
@@ -1872,8 +1872,8 @@ fn s3_revert_to_original_restores_bytes() {
             Some(r#"{"bitDepth":8}"#),
             24,
             20,
-            "画像20",
-            "画像20.png",
+            "絵20",
+            "絵20.png",
             "pending"
         )
     );
@@ -2100,7 +2100,7 @@ fn revert_rebuild_that_does_not_match_the_record_is_refused() {
     assert_done(&env.overwrite(a, doc(&[flip("vertical")], None)));
     assert_done(&env.overwrite(a, doc(&[flip("horizontal")], None)));
     gc_version(&env, a, 1);
-    // バージョン 1 の値の記録を、作り直しと合わない値にする（デコーダ・エンジンの変化で記録と違う値になった場合をコピーする）
+    // バージョン 1 の値の記録を、作り直しと合わない値にする（デコーダ・エンジンの変化で記録と違う値になった場合を再現する）
     env.lib
         .db()
         .write(move |tx| {
@@ -2134,7 +2134,7 @@ fn revert_to_contents_another_item_holds_is_a_conflict() {
     assert_done(&env.overwrite(a, g1.clone()));
     let h1 = head(&env.lib, a).hash;
     assert_done(&env.overwrite(a, doc(&[flip("horizontal")], None)));
-    let (_, hb) = add_item(&env.lib, &render_png(&png, &g1), "png", "コピー");
+    let (_, hb) = add_item(&env.lib, &render_png(&png, &g1), "png", "写し");
     assert_eq!(hb, h1);
     let before = snapshot(&env.lib);
     let record = env.revert(a, 1);

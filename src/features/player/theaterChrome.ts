@@ -73,7 +73,7 @@ export interface TheaterChromeState {
 }
 
 /**
- * ウィンドウのフルスクリーンが `on` になったときのパネルと退避状態（ADR-128・ADR-274）。
+ * ウインドウのフルスクリーンが `on` になったときのパネルと退避状態（ADR-128・ADR-274）。
  * 操作非表示（`chromeHidden`）とフルスクリーンの出入りが交差しても元の右パネルを失わない。
  */
 export function onFullscreenChange(state: TheaterChromeState, on: boolean): TheaterChromeState {

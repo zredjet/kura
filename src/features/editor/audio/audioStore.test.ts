@@ -436,7 +436,7 @@ describe('音声のアダプタ', () => {
     expect(useAudioStore.getState().local).toBeNull();
   });
 
-  it('ラウドネス：仮でない結果で今の出力を計測していなければ 1 回だけ要求、届いた値を出す（仮の結果では要求しない）', async () => {
+  it('ラウドネス：仮でない結果で今の出力を計測していなければ 1 回だけ要求し、届いた値を出す（仮の結果では要求しない）', async () => {
     vi.mocked(measureEdit).mockImplementation(async () => ({
       type: 'ready',
       samplesId: '00112233aabbccdd',
@@ -480,7 +480,7 @@ describe('音声のアダプタ', () => {
     }) as const;
   const ID = '00112233aabbccdd';
 
-  it('音量を合わせて聞く（M17 段 6）：初めて押したら元を 1 回だけ計測、大きいほう（編集後）を下げる。押した状態は閉じても保持する', async () => {
+  it('音量を合わせて聞く（M17 段 6）：初めて押したら元を 1 回だけ計測し、大きいほう（編集後）を下げる。押した状態は閉じても保持する', async () => {
     vi.mocked(measureEdit).mockImplementation(async (_s, target) =>
       target === 'input' ? READY('aaaa000000000000', -20) : READY(ID, -14),
     );
@@ -709,7 +709,7 @@ describe('フェードの曲線', () => {
     expect(overlayOf(useAudioStore.getState()).fade).toMatchObject({ inEnd: 2000, handles: true });
   });
 
-  it('曲線の見かけの始まり・終わりはマークのまま渡す（下流で切られると出力の外・コピーできなければ null）。ノードがなければ 0 と出力の長さ', async () => {
+  it('曲線の見かけの始まり・終わりはマークのまま渡す（下流で切られると出力の外・写像できなければ null）。ノードがなければ 0 と出力の長さ', async () => {
     await open(
       view({
         nodes: [
@@ -724,7 +724,7 @@ describe('フェードの曲線', () => {
       outStart: TOTAL - 500,
       outEnd: TOTAL + 700,
     });
-    // コピーできない：null のまま（曲線を描かない）。三角の位置は今のまま
+    // 写像できない：null のまま（曲線を描かない）。三角の位置は今のまま
     useAudioStore.setState({
       view: {
         ...(useAudioStore.getState().view as AudioViewSummary),
@@ -835,7 +835,7 @@ describe('編集中の試聴と排他', () => {
     expect(useAudioStore.getState().play.status).toBe('idle');
   });
 
-  it('形が変わって始め直せない（3 kHz 未満・コピーできない）ときは止めて通知、先読みの区間を外す', async () => {
+  it('形が変わって始め直せない（3 kHz 未満・写像できない）ときは止めて通知し、先読みの区間を外す', async () => {
     await open();
     togglePlay();
     await deliver(0);
@@ -942,7 +942,7 @@ describe('編集中の試聴と排他', () => {
     expect(player?.loop).toEqual({ start: 1000, end: 2000 });
   });
 
-  it('聞き比べ：写像できない位置で B を押しても替わらない（表示も鳴る音も元のまま）。止まったら鳴らした音でコピーする', async () => {
+  it('聞き比べ：写像できない位置で B を押しても替わらない（表示も鳴る音も元のまま）。止まったら鳴らした音で写像する', async () => {
     // 出力は元の [0, 48000) に切り詰めたもの
     const cut = view({
       frames: 48_000,
@@ -1022,7 +1022,7 @@ describe('スペクトルの面（M17 段 5）', () => {
     outputs: [],
   } as never;
 
-  it('スペクトルにすると細い波形のバーになり、要求に spec（文書の出力の後）が載る。波形に戻すと載らない', async () => {
+  it('スペクトルにすると細い波形のストリップになり、要求に spec（文書の出力の後）が載る。波形に戻すと載らない', async () => {
     await open();
     setAudioFace('spectrum');
     await flush(WAVE_IDLE_MS + 200);
@@ -1696,7 +1696,7 @@ describe('圧縮量のレベルの店のつなぎ（M18 段 6）', () => {
     { outStart: 0, outEnd: frames, inStart: 0, inRate: 48_000, outRate: 48_000 },
   ];
 
-  it('段が届いた・替わったら受け手（右パネルのメーター）に通知、スペクトルの面なら描き直す', async () => {
+  it('段が届いた・替わったら受け手（右パネルのメーター）に通知し、スペクトルの面なら描き直す', async () => {
     await open();
     useEditorStore.setState({ doc: compDoc, selected: 4 });
     const heard = vi.fn();

@@ -2,7 +2,7 @@
 //!
 //! - バージョン 0（元）は最初の保存のときに足す（10 万件のライブラリに行を足さない）。バージョンの行がないアイテムは「バージョン 0 は暗に今、ヘッドのバージョンは
 //!   0」と読む（[`head`]・[`original`]）。
-//! - 先頭（いちばん新しいバージョン）の出力はアイテムの今（`items.hash`・`ext`）に等しい。バージョン 0 と先頭は `hold`、ヘッドでなくなったバージョンは
+//! - ヘッド（いちばん新しいバージョン）の出力はアイテムの今（`items.hash`・`ext`）に等しい。バージョン 0 とヘッドは `hold`、ヘッドでなくなったバージョンは
 //!   `waiting`（段 3 の GC が消す）か、出力が新しいヘッドかバージョン 0 と同じなら、すぐ `released`（ファイルを持たない）。
 //! - 書く API（[`insert_original`]・[`supersede_head`]・[`insert_version`]・[`insert_inputs`]）は保存のジョブ（`edit::save`）の
 //!   トランザクションの中からだけ呼ぶ。不変条件は [`check_invariants`] で照合する（テストと整合性の確認）。
@@ -468,7 +468,7 @@ pub fn doc_of(conn: &Connection, engine: &Engine, item_id: i64, version: i64) ->
 
 /// バージョン・入力・アンカー・下書きの不変条件を照合し、破れているものを文で返す（空なら正しい。docs/data-model.md §4
 /// 「保存とバージョン（M12）」の不変条件）：
-/// - バージョンの行は 0 個か 2 個以上で 0..n に欠けなく並ぶ。バージョン 0 と先頭は hold、ほかのバージョンは hold でない。先頭の output_hash・ext は
+/// - バージョンの行は 0 個か 2 個以上で 0..n に欠けなく並ぶ。バージョン 0 とヘッドは hold、ほかのバージョンは hold でない。ヘッドの output_hash・ext は
 ///   items.hash・ext に等しい。released でない行の file_blob_id が指す台帳の行の hash は output_hash と同じ。
 /// - バージョン 0 でないバージョンの土台は 1 つ前のバージョン（`base_version = version - 1`）。文書を持つバージョンの文書はルート（doc）の部品。
 /// - 描いたバージョン（edit）は入力 0（Primary）の行を持つ。
@@ -502,7 +502,7 @@ pub fn check_invariants(conn: &Connection) -> Result<Vec<String>> {
             "アイテム {item}：バージョンの行が {n} 個（{min}〜{max}）で、0..n に欠けなく並んでいません"
         ));
     }
-    // hold はバージョン 0 と先頭だけ、先頭は items の今と同じ
+    // hold はバージョン 0 とヘッドだけ、ヘッドは items の今と同じ
     let mut stmt = conn.prepare_cached(
         "SELECT v.item_id, v.version, v.file_state, v.output_hash = i.hash AND v.ext = i.ext,
                 v.version = (SELECT max(w.version) FROM item_versions w WHERE w.item_id = v.item_id)
@@ -523,7 +523,7 @@ pub fn check_invariants(conn: &Connection) -> Result<Vec<String>> {
         if (version == 0 || is_head) && !hold {
             out.push(format!(
                 "アイテム {item}：バージョン {version}（{}）が hold ではありません（{state}）",
-                if version == 0 { "元" } else { "先頭" }
+                if version == 0 { "元" } else { "ヘッド" }
             ));
         }
         if version != 0 && !is_head && hold {
@@ -983,7 +983,7 @@ mod tests {
         ));
     }
 
-    /// 不変条件の破れを文で返す：バージョン 1 つだけ、hold でない先頭、先頭がアイテムの今と違う、ヘッドでも元でもない hold。
+    /// 不変条件の破れを文で返す：バージョン 1 つだけ、hold でないヘッド、ヘッドがアイテムの今と違う、ヘッドでも元でもない hold。
     #[test]
     fn check_invariants_reports_each_break() {
         let conn = test_conn();
@@ -1008,7 +1008,7 @@ mod tests {
         assert!(
             found
                 .iter()
-                .any(|m| m.contains("バージョン 2（先頭）が hold ではありません"))
+                .any(|m| m.contains("バージョン 2（ヘッド）が hold ではありません"))
         );
         assert!(found.iter().any(|m| m.contains("アイテムの今と違います")));
 

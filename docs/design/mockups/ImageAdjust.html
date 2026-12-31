@@ -2242,7 +2242,7 @@
             <!-- 下のガラスカプセル -->
             <div class="capsule" id="bottomCapsule" role="toolbar" aria-label="ツールの設定"></div>
 
-            <!-- 操作の知らせ -->
+            <!-- 操作の通知 -->
             <div class="toast" id="toast" role="status" hidden>
               <span id="toastMsg"></span>
               <button type="button" class="toastBtn" id="toastUndo" hidden>元に戻す</button>
@@ -2564,7 +2564,7 @@
           <li>
             <span class="num">2</span>
             <span>
-              <b>操作の並びと形式拡大の知らせ</b>（§19.1・§19.9）。行の高さ
+              <b>操作の並びと形式拡大の通知</b>（§19.1・§19.9）。行の高さ
               34〜36px・有効スイッチ・並べ替え・消すは今の画像エディタと同じ作り。グレー入力から RGB
               へ、またはパレット（Indexed8）から RGBA8
               へ広がる操作では、理由とメモリ増加の目安を控えめに通知します（「入力の状態」切替で確認できます）。
@@ -6066,7 +6066,7 @@
         } else if (state.horizonState === 'notFound') {
           horizonFeedback = `<p class="horizonMsg" role="status">水平線が見つかりませんでした。角度ダイヤルで手動調整できます。</p>`;
         } else if (state.horizonState === 'lowConfidence') {
-          horizonFeedback = `<p class="horizonMsg warn" role="status">建物などの斜め線を取得している可能性があります（提案：45.0°）。必要なときだけ適用してください。</p>`;
+          horizonFeedback = `<p class="horizonMsg warn" role="status">建物などの斜め線を検出している可能性があります（提案：45.0°）。必要なときだけ適用してください。</p>`;
         }
 
         body.innerHTML = `

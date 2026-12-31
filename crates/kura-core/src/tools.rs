@@ -172,21 +172,21 @@ fn parse_version(name: &str, line: &str) -> Option<String> {
     Some(version.trim_start_matches('v').to_string())
 }
 
-/// 子の起動のキー（プロセスで 1 つ）。[`spawn`] を見る。
+/// 子の起動のロック（プロセスで 1 つ）。[`spawn`] を見る。
 static SPAWN_LOCK: Mutex<()> = Mutex::new(());
 
 /// 子を起動する（kura の本番のコードは、子をすべてここか [`status`] で起動する。M11 の 3 回目の確認 W1）。
 ///
 /// macOS の std はパイプを `pipe()` で作ってから別の呼び出しで FD_CLOEXEC を付けるので、その間に別のスレッドが子を起動すると、
 /// その子がパイプの端を受け継ぐ（受け継いだ子が長く生きると、パイプの相手の EOF が来ない。SVG のワーカーが兄弟の遅い子の
-/// せいで時間切れになった）。起動（パイプを作るところから子が生まれるまで）を、プロセスで 1 つのキーで順にする。キーを持つのは
-/// `Command::spawn` のあいだだけ（待つのはキーの外）。`tests` の `production_code_spawns_through_the_lock` が src を監視する。
+/// せいで時間切れになった）。起動（パイプを作るところから子が生まれるまで）を、プロセスで 1 つのロックで順にする。ロックを持つのは
+/// `Command::spawn` のあいだだけ（待つのはロックの外）。`tests` の `production_code_spawns_through_the_lock` が src を監視する。
 pub fn spawn(command: &mut Command) -> std::io::Result<Child> {
     let _guard = SPAWN_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     command.spawn()
 }
 
-/// `Command::status` の代わり：キーの中で起動し（[`spawn`]）、キーの外で終わるのを待つ。標準入出力は、指定がなければ親のものを
+/// `Command::status` の代わり：ロックの中で起動し（[`spawn`]）、ロックの外で終わるのを待つ。標準入出力は、指定がなければ親のものを
 /// 受け継ぐ（`status` と同じ）。
 pub fn status(command: &mut Command) -> std::io::Result<ExitStatus> {
     spawn(command)?.wait()
@@ -984,7 +984,7 @@ pub fn signal_group(pid: u32, sig: &str) -> bool {
     .is_ok()
 }
 
-// ---- バイナリの流れ（ffmpeg のコーデックの段。標準入力に書き、標準出力をそのまま受け取る） ----
+// ---- バイナリのストリーム（ffmpeg のコーデックの段。標準入力に書き、標準出力をそのまま受け取る） ----
 
 /// [`run_binary`] の予算。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1429,7 +1429,7 @@ impl Drop for CloseGuard<'_> {
 }
 
 /// 落ちても・エラーで戻っても、子をグループごと止めて回収する（ゾンビ・孤児を残さない）。グループへの SIGKILL は、
-/// 監視がもう送っていれば送らない（1 回だけ）。子はキーの中に置く（受け手を呼び出し側のスレッドで回す形では、監視が
+/// 監視がもう送っていれば送らない（1 回だけ）。子はロックの中に置く（受け手を呼び出し側のスレッドで回す形では、監視が
 /// `try_wait` で子の終わりを知る）。
 struct Reaper<'a> {
     child: Mutex<Option<Child>>,
@@ -1485,8 +1485,8 @@ fn stop_from_code(c: u8) -> Option<Stopped> {
     })
 }
 
-/// 起動する（[`spawn`]。起動のキーの中で）。書いたばかりの実行ファイルを、別のスレッドの fork が書き込みのまま持っている
-/// （ETXTBSY）ときは少し待ってやり直す（ダミーのツールを書いてすぐ動かすテストで起きる。待つのはキーの外）。
+/// 起動する（[`spawn`]。起動のロックの中で）。書いたばかりの実行ファイルを、別のスレッドの fork が書き込みのまま持っている
+/// （ETXTBSY）ときは少し待ってやり直す（ダミーのツールを書いてすぐ動かすテストで起きる。待つのはロックの外）。
 pub(crate) fn spawn_retrying(cmd: &mut Command) -> std::io::Result<Child> {
     let mut tries = 0;
     loop {
@@ -1515,7 +1515,7 @@ fn spawn_pipe_thread(
         .map(drop)
 }
 
-/// 外部のツールをバイナリの流れで動かす（ffmpeg のコーデックの段。docs/editing.md §13 の安全）。
+/// 外部のツールをバイナリのストリームで動かす（ffmpeg のコーデックの段。docs/editing.md §13 の安全）。
 ///
 /// - 起動：環境変数を消し（`PATH=/usr/bin:/bin`・`LC_ALL=C` だけ）、`cwd` で、新しいプロセスグループにする。
 ///   `feed` がなければ標準入力は閉じる。
@@ -1555,7 +1555,7 @@ pub fn run_binary(
 }
 
 /// [`run_binary`] と同じだが、標準出力の受け手 `on_chunk` を呼び出し側のスレッドで回す（M13 段 2）。受け手がエンジンを呼ぶ
-/// とき（流れのデコードの窓・解析の `par_blocks`）に、エンジンを呼び出し側の一括のプールの中で使うため（受け手のスレッドから
+/// とき（ストリーミングデコードの窓・解析の `par_blocks`）に、エンジンを呼び出し側の一括のプールの中で使うため（受け手のスレッドから
 /// 呼ぶと、プールの外でエンジンを使うことになる。.claude/rules/engine.md）。標準入力は書かない（デコードは使わない）。
 /// 監視（中止・無出力・時間切れ・出力の上限・子孫の片付け）は [`run_binary`] と同じ：呼び出し側は標準出力が閉じるまで子を
 /// 待たないので、監視が `try_wait` で子の終わりを知り、パイプを持つ子孫が残っていれば片付けに移る（グループの外の子孫が
@@ -2681,8 +2681,8 @@ mod tests {
 
     /// `mark` を含むコマンドのプロセスがなくなる（10 秒たっても残っていれば偽）。止めて戻ったあと、SIGKILL を受けた
     /// 子孫が消えるまでの一瞬を待つ（200 ms 眠ってから 1 回だけ見ていたときは、負荷が高いと消える前に見ることがありえた。
-    /// 目印の sleep は 31 秒以上なので、止め損ねたものは残って見つかる）。`ps` も起動のキー（[`spawn`]）を通して起動する
-    /// （キーの外で作るパイプの端を、同時に起動したダミーのツールが受け継ぐと、そのツールが終わるまで読み終わらない）。
+    /// 目印の sleep は 31 秒以上なので、止め損ねたものは残って見つかる）。`ps` も起動のロック（[`spawn`]）を通して起動する
+    /// （ロックの外で作るパイプの端を、同時に起動したダミーのツールが受け継ぐと、そのツールが終わるまで読み終わらない）。
     fn gone(mark: &str) -> bool {
         use std::io::Read;
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -3763,9 +3763,9 @@ mod tests {
         assert!(matches!(r, Err(RunError::Stopped(Stopped::OutputLimit))));
     }
 
-    /// kura の本番のコード（kura-core・kura-mac・src-tauri の src の、テストだけのモジュールより前）は、子を起動のキー（[`spawn`]・
+    /// kura の本番のコード（kura-core・kura-mac・src-tauri の src の、テストだけのモジュールより前）は、子を起動のロック（[`spawn`]・
     /// [`status`]）を通して起動する（M11 の 3 回目の確認 W1）。`std::process::Command` を使うファイルに `.spawn()`・`.status()`・
-    /// `.output()` があれば、キーの外の起動として拒否する（このファイルの [`spawn`] の中の 1 か所を除く）。キーがないと、同時の起動で
+    /// `.output()` があれば、ロックの外の起動として拒否する（このファイルの [`spawn`] の中の 1 か所を除く）。ロックがないと、同時の起動で
     /// パイプの端が子に漏れることは `tests/spawn_lock.rs` が確認する。
     #[test]
     fn production_code_spawns_through_the_lock() {
@@ -3826,7 +3826,7 @@ mod tests {
                 }
             }
         }
-        assert!(found.is_empty(), "起動のキーの外の起動: {found:#?}");
+        assert!(found.is_empty(), "起動のロックの外の起動: {found:#?}");
         assert_eq!(in_tools, 1, "tools.rs の起動は spawn の中の 1 か所だけ");
     }
 

@@ -466,7 +466,7 @@ mod tests {
         }
     }
 
-    /// 段 1 は値の種類で規則、段 2（格子の推定）は 1 枚の画像で透過があるか 256 色以下のときだけ。
+    /// 段 1 は値の種類で決まり、段 2（格子の推定）は 1 枚の画像で透過があるか 256 色以下のときだけ。
     #[test]
     fn stages_follow_the_value_and_the_first_results() {
         assert_eq!(

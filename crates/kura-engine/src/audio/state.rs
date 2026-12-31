@@ -167,7 +167,7 @@ pub trait Stateful: Send + Sync {
     /// 組 `lane` の入力の窓（消費するサンプルは絶対位置 `pos` から m 個。[`Feed`]）を消費して状態 `st` を進め、`out` の書く先
     /// （[`Outs`]）に t 番目の入力を消費したときの出力・系列（位置 pos + t − after）を書く。区切り方によらない（[p, q) と
     /// [q, r) に分けて呼んでも、[p, r) を 1 度に呼んでも同じ状態・出力・系列）。状態の進み方は `out` に何を要求したか（なし・
-    /// 音・系列・両方）によらない（表の生成側は何も書かせずにストリーミング、カーネルは音と系列で続きのキャッシュを分け合う。出力によって状態を
+    /// 音・系列・両方）によらない（表の生成側は何も書かせずに流し、カーネルは音と系列で続きのキャッシュを分け合う。出力によって状態を
     /// 変える処理は、この規約の外）。
     fn run(&self, lane: usize, st: &mut [f64], pos: u64, input: &Feed<'_>, out: &mut Outs<'_, '_>);
 }
@@ -533,7 +533,9 @@ impl TableBuilder {
         let end = start
             .checked_add(m as u64)
             .filter(|e| *e <= self.frames.max())
-            .ok_or_else(|| EngineError::Internal("状態の表の流れが長さを超えました".into()))?;
+            .ok_or_else(|| {
+                EngineError::Internal("状態の表のストリームが長さを超えました".into())
+            })?;
         let w = self.machine.lane_width();
         let past = past_of(self.machine.as_ref());
         let flags = par_blocks(self.lanes.len(), cx.mon, |lane| {
@@ -707,7 +709,7 @@ impl TableBuilder {
     }
 }
 
-/// 流れの生成側（`Analysis::stream` の `AudioStream`）。
+/// ストリームの生成側（`Analysis::stream` の `AudioStream`）。
 pub struct TableStream(pub TableBuilder);
 
 impl AudioStream for TableStream {
@@ -729,7 +731,7 @@ impl AudioStream for TableStream {
     }
 }
 
-/// 入力の形から流れの生成側を作る（音声でない・チャンネルの数が違えば None）。
+/// 入力の形からストリームの生成側を作る（音声でない・チャンネルの数が違えば None）。
 pub fn table_stream(
     machine: Arc<dyn Stateful>,
     grid: u64,
@@ -1487,7 +1489,7 @@ mod tests {
         }
     }
 
-    /// 流れの生成側は、順でない窓・形の違う窓・長さを超える窓・終わりの長さの違いを `Internal` で拒否する。カーネルは形の合わない表を
+    /// ストリームの生成側は、順でない窓・形の違う窓・長さを超える窓・終わりの長さの違いを `Internal` で拒否する。カーネルは形の合わない表を
     /// 拒否する。組の幅がチャンネルの数を割り切らない処理は作れない。
     #[test]
     fn shapes_are_checked() {

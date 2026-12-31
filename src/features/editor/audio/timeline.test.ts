@@ -9,7 +9,7 @@ describe('出力と元のフレームの写像', () => {
     { outStart: 0, outEnd: 2500, inStart: 1000, inRate: 48_000, outRate: 24_000 },
   ];
 
-  it('区分の中は元の先頭からレートの比でコピーする（丸める）', () => {
+  it('区分の中は元の先頭からレートの比で写像する（丸める）', () => {
     expect(toSource(0, map)).toBe(1000);
     expect(toSource(1, map)).toBe(1002);
     expect(toSource(2499, map)).toBe(1000 + 4998);
@@ -27,7 +27,7 @@ describe('出力と元のフレームの写像', () => {
     expect(toSource(10, null)).toBeNull();
   });
 
-  it('区分が 2 つ：それぞれの区分でコピーする', () => {
+  it('区分が 2 つ：それぞれの区分で写像する', () => {
     const two: EditSourcePieceDto[] = [
       { outStart: 0, outEnd: 100, inStart: 0, inRate: 8000, outRate: 8000 },
       { outStart: 200, outEnd: 300, inStart: 100, inRate: 8000, outRate: 8000 },

@@ -71,7 +71,7 @@ pub fn check_levels(
         if let Some(f) = &lp.fallback {
             if lp.plan.level() != 0 {
                 return Err(internal(format!(
-                    "段 {level} の計画がレベル 0 に落ちた（{f:?}）のに、レベルが {} です",
+                    "レベル {level} の計画がレベル 0 に落ちた（{f:?}）のに、レベルが {} です",
                     lp.plan.level()
                 )));
             }
@@ -80,7 +80,7 @@ pub fn check_levels(
         }
         if lp.plan.level() != level {
             return Err(internal(format!(
-                "段 {level} の計画のレベルが {} です",
+                "レベル {level} の計画のレベルが {} です",
                 lp.plan.level()
             )));
         }
@@ -116,7 +116,7 @@ pub fn check_levels(
                 || (same_inputs && !lp.plan.shares_node(plan, id))
             {
                 return Err(internal(format!(
-                    "段 {level} の計画の継ぎ目までのノード {} が等倍の計画と違います",
+                    "レベル {level} の計画の継ぎ目までのノード {} が等倍の計画と違います",
                     id.0
                 )));
             }
@@ -131,11 +131,11 @@ pub fn check_levels(
         let cold = match cold {
             Ok(c) => c,
             Err(EngineError::Internal(m)) => {
-                return Err(internal(format!("段 {level} の描画：{m}")));
+                return Err(internal(format!("レベル {level} の描画：{m}")));
             }
             Err(e) if full_ok => {
                 return Err(internal(format!(
-                    "等倍では描けるのに、段 {level} では描けません（{e}）"
+                    "等倍では描けるのに、レベル {level} では描けません（{e}）"
                 )));
             }
             Err(_) => {
@@ -145,12 +145,12 @@ pub fn check_levels(
         };
         if cold.outputs.iter().any(|o| o.digest.is_some()) {
             return Err(internal(format!(
-                "段 {level} の描画がダイジェストを返しました"
+                "レベル {level} の描画がダイジェストを返しました"
             )));
         }
         let warm = engine
             .render_cached(&lp.plan, inputs, &mut cache, &verify, &NoMonitor)
-            .map_err(|e| internal(format!("段 {level} の温まった描画：{e}")))?;
+            .map_err(|e| internal(format!("レベル {level} の温まった描画：{e}")))?;
         let digests = |vs: Vec<&Value>| -> Result<Vec<_>, EngineError> {
             vs.into_iter().map(Value::digest).collect()
         };
@@ -158,7 +158,7 @@ pub fn check_levels(
         let b = digests(warm.outputs.iter().map(|o| &o.value).collect())?;
         if a != b {
             return Err(internal(format!(
-                "段 {level} の冷えた描画と温まった描画が違います"
+                "レベル {level} の冷えた描画と温まった描画が違います"
             )));
         }
         // 範囲の描画（全体と、選んだ範囲）：有効なタイルは全体の描画と同じ
@@ -175,14 +175,14 @@ pub fn check_levels(
             let mut fresh = NodeCache::new(1 << 30);
             let r = engine
                 .render_area(&lp.plan, inputs, &mut fresh, &req, None, &NoMonitor)
-                .map_err(|e| internal(format!("段 {level} の範囲の描画（{what}）：{e}")))?;
+                .map_err(|e| internal(format!("レベル {level} の範囲の描画（{what}）：{e}")))?;
             if r.value.exact().is_some() {
                 return Err(internal(format!(
-                    "段 {level} の範囲の描画（{what}）の由来が等倍の値になっています"
+                    "レベル {level} の範囲の描画（{what}）の由来が等倍の値になっています"
                 )));
             }
             super::region::check_same_inside(r.value.value(), &out.value, &area)
-                .map_err(|m| internal(format!("段 {level} の範囲の描画（{what}）：{m}")))?;
+                .map_err(|m| internal(format!("レベル {level} の範囲の描画（{what}）：{m}")))?;
         }
         counts.drawn += 1;
     }

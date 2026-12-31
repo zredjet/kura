@@ -130,7 +130,7 @@ impl Watchdog {
         let deadline = Instant::now().checked_add(limit);
         let mut slot = lock(&shared.slot);
         // 待つ → 戻っていれば値 → 時間切れ・中止なら見捨てる、を繰り返す（すぐ戻る処理では中止を尋ねない）。判断と
-        // 見捨てるフラグは、処理が結果を置くのと同じキーの中で行う（数え漏れを作らない）
+        // 見捨てるフラグは、処理が結果を置くのと同じロックの中で行う（数え漏れを作らない）
         loop {
             let now = Instant::now();
             let wait = deadline.map_or(POLL, |d| d.saturating_duration_since(now).min(POLL));

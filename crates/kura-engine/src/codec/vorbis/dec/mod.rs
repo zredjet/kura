@@ -125,7 +125,7 @@ pub(crate) fn open<'a>(
     };
     if id.channels > 8 {
         return Err(EngineError::Unsupported(format!(
-            "{DEC_ID}: 9 チャンネル以上の Vorbis は次の段で読みます"
+            "{DEC_ID}: 9 チャンネル以上の Vorbis にはまだ対応していません"
         )));
     }
     if id.channels as u64 > limits.max_channels {

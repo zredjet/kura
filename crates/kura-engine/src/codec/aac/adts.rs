@@ -3,7 +3,7 @@
 //! 先頭の見つけ方は symphonia の `AdtsReader`（前のリーダー）と同じ：先頭ごとに同期の語（`0xFFF` と layer 0）まで 1 バイトずつ
 //! 探し、終わりまで（か、先頭の途中で終わるまで）に見つからなければストリームの終わり（末尾の ID3v1・APEv2・Lyrics3・0 の詰め物を
 //! 読まずに終わる）。ファイルの先頭の ID3v2 は、大きさを読んでスキップする（symphonia は中を探したので、タグの中の同期の語に
-//! 似たバイトを先頭と取り違えうった）。最初の先頭が見つからなければ `Decode`（symphonia も開けない）。1 つのフレームに
+//! 似たバイトを先頭と取り違えうった）。最初のヘッダが見つからなければ `Decode`（symphonia も開けない）。1 つのフレームに
 //! raw_data_block が 2 つ以上のもの（number_of_raw_data_blocks_in_frame > 0）は `Unsupported`。先頭のあとのフレームが途中で
 //! 切れていれば `Decode`（symphonia も同じ）。違うのは、形（profile・レート・配置）が途中で変わるものを `Decode` にする箇所
 //! （symphonia は最初の形のまま読み進めた。ADR-221 (6)）。
@@ -34,7 +34,7 @@ fn header(b: &[u8]) -> Option<Header> {
         return None;
     }
     let sync = (u16::from(b[0]) << 8) | u16::from(b[1]);
-    // 同期の語 0xFFF と layer 0（symphonia の `is_sync_word` と同じフラグ）
+    // 同期の語 0xFFF と layer 0（symphonia の `is_sync_word` と同じパターン）
     if sync & 0xfff6 != 0xfff0 {
         return None;
     }
@@ -69,7 +69,7 @@ pub(crate) struct Adts<'a> {
     frame: Vec<u8>,
 }
 
-/// 同期の語（`0xFFF` と layer 0。symphonia の `is_sync_word` と同じフラグ）か。
+/// 同期の語（`0xFFF` と layer 0。symphonia の `is_sync_word` と同じパターン）か。
 fn is_sync(b0: u8, b1: u8) -> bool {
     ((u16::from(b0) << 8) | u16::from(b1)) & 0xfff6 == 0xfff0
 }
@@ -137,7 +137,7 @@ pub(crate) fn open<'a>(
     let mut input = Input::new(media, mon, ADTS_ID)?;
     skip_id3v2(&mut input)?;
     let Some(first) = read_header(&mut input)? else {
-        return Err(broken("ADTSのヘッダが見つかりません"));
+        return Err(broken("ADTS のヘッダが見つかりません"));
     };
     let cfg = config::from_adts(first.profile, first.index, first.layout)?;
     Ok(Adts {
@@ -166,7 +166,7 @@ impl Adts<'_> {
         }
         if h.blocks != 0 {
             return Err(unsupported(
-                "1 つの ADTS のフレームに 2 つ以上の AAC のフレームがあるものは次の段で読みます",
+                "1 つの ADTS のフレームに 2 つ以上の AAC のフレームがあるものにはまだ対応していません",
             ));
         }
         if h.len < h.head {

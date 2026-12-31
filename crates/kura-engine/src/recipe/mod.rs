@@ -169,7 +169,7 @@ fn canonicalize_ml_inputs(list: &mut [MlInputSlot]) -> Result<(), EngineError> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RecipeKind {
-    /// 1 件ずつ適用する（入力は Primary 1 つ。先頭に末尾に連結する）。
+    /// 1 件ずつ適用する（入力は Primary 1 つ。ヘッドの文書の末尾に連結する）。
     Each,
     /// N → 1（入力は Selection 1 つ。M14 段 6。段 1 は形の確認だけで、結び付けは持てない）。
     Merge,
@@ -222,7 +222,7 @@ pub struct Binding {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "type", deny_unknown_fields)]
 pub enum Source {
-    /// 素材の設定（アイテムごとの利用者の設定。先頭の座標・フレーム）。`{"type":"setting","key":"grid"}`。
+    /// 素材の設定（アイテムごとの利用者の設定。ヘッドの座標・フレーム）。`{"type":"setting","key":"grid"}`。
     Setting { key: SettingKey },
     /// 秒（ms）。そのノードの入力のレートでフレームに変換する。`anchor` が end なら終わりから。
     /// `{"type":"time","ms":2000,"anchor":"start"}`。

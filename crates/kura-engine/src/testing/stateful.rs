@@ -1,6 +1,6 @@
 //! 試験用の状態を運ぶ操作（M17 段 1。登録しない。docs/editing.md §18.1）：1 次の IIR `test.iir1` v1 と、その状態の表の
 //! 内部用の解析 `test.iir1_state` v1。状態の表・表から区間を描くカーネル（`audio::state`）と、実行器のストリーミング求解・範囲の描画・
-//! 流れ・保存を、実物の EQ（段 2）の前に確認するためのもの。
+//! ストリーム・保存を、実物の EQ（段 2）の前に確認するためのもの。
 //!
 //! - 組（独立なら各チャンネル、`link` なら全チャンネルが 1 組）ごとに、入力 x を消費するたびに
 //!   u = x ＋（link なら 0.5 · 組の平均）、v = b0·u + b1·u₋₁ − a1·v₋₁（f64）。
@@ -68,7 +68,7 @@ pub fn solves(p: &Iir1StateParams) -> u64 {
         .unwrap_or(0)
 }
 
-/// 解き終えたら数える流れ（`Analysis::stream` の包み）。
+/// 解き終えたら数えるストリーム（`Analysis::stream` の包み）。
 struct Counted {
     inner: Box<dyn AudioStream>,
     params: Iir1StateParams,

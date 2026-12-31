@@ -66,7 +66,7 @@ export function setAssetSettings(
   return unwrap(commands.itemAssetSettingsSet(ids, patch, sessionId));
 }
 
-/** アニメのストリップの情報（その場でバーを作る。大きすぎれば `TooLarge`、混んでいれば `Busy`）。 */
+/** アニメのストリップの情報（その場でストリップを作る。大きすぎれば `TooLarge`、混んでいれば `Busy`）。 */
 export function getAnim(itemId: number): Promise<AnimDto> {
   return unwrap(commands.itemAnimGet(itemId));
 }

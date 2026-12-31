@@ -123,7 +123,7 @@ export interface ParamTime {
 }
 
 /**
- * 引数の欄の差し込み（種類のモジュールが渡す。カーネルは画像・音声のストアを読まない）：
+ * 引数の欄の差し込み（種類のモジュールが渡す。コアは画像・音声のストアを読まない）：
  * - `eqBands` / `sidechain` / `hidden` / `note` / `header` / `headerAfter`：汎用 `ParamField` への差し込み
  * - `hasCustomBody` / `customBody`：画像の 6 種専用調整・回転部品のように本体全体を置き換える差し込み（M19 段 7）
  */

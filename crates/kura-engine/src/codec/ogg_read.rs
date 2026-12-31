@@ -359,7 +359,7 @@ const TAGGED: Select = Select {
     name: "Vorbis・Opus・FLAC",
 };
 
-/// Ogg の FLACのヘッダのパケットの数の上限（識別のパケットの数を書かない（0）ファイルで、メタデータのブロックを探すのをやめる数）。
+/// Ogg の FLAC のヘッダのパケットの数の上限（識別のパケットの数を書かない（0）ファイルで、メタデータのブロックを探すのをやめる数）。
 const FLAC_HEADER_PACKETS: usize = 1_024;
 
 /// 最初の BOS の組の Vorbis・Opus・FLAC の論理ストリームの最初のもののタグ（キー, 値。出た順）を読む（M16 段 10。Platform・

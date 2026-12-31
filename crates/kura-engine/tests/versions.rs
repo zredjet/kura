@@ -350,7 +350,7 @@ fn migrated_versions_render_like_the_removed_implementation() {
     );
 }
 
-/// E3：一括加工の末尾に連結しは「元＋編集＋レシピ」の累積の文書で、編集の結果にレシピを適用したものと同じ。
+/// E3：一括加工の末尾への連結は「元＋編集＋レシピ」の累積の文書で、編集の結果にレシピを適用したものと同じ。
 #[test]
 fn composed_documents_equal_applying_the_recipe_to_the_edit() {
     let engine = today();

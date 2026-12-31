@@ -36,7 +36,7 @@ pub fn endpoint_from_port_file(text: &str) -> Option<String> {
     Some(format!("ws://127.0.0.1:{port}{path}"))
 }
 
-/// 接続先が 127.0.0.1 の ws:// か確認、ポートとパス（`/` から）を返す。
+/// 接続先が 127.0.0.1 の ws:// か確認し、ポートとパス（`/` から）を返す。
 fn local_endpoint(url: &str) -> Option<(u16, &str)> {
     let rest = url.strip_prefix("ws://127.0.0.1:")?;
     let (port, path) = match rest.find('/') {

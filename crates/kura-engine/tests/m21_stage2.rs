@@ -296,7 +296,7 @@ fn e70_mask_wand_connectivity_formats_and_out_of_bounds() {
     );
     assert_eq!(wand_op.preview(p_global.as_ref()).unwrap(), Preview::Scaled);
 
-    // 25×25 画像で level 2（7×7）へコピーするとき：
+    // 25×25 画像で level 2（7×7）へ写像するとき：
     // - 等倍内 (24, 24) は [0, 6] に収まる
     // - 等倍外 (25, 5) や (-1, 5) は段でも必ず画像外（>= 7 または < 0）を保つ
     let full_s = vec![Shape::Image {
@@ -339,7 +339,7 @@ fn e70_mask_wand_connectivity_formats_and_out_of_bounds() {
             let y = sj["at"]["y"].as_i64().unwrap();
             assert!(
                 x < 0 || x >= lw as i64 || y < 0 || y >= lw as i64,
-                "等倍で画像外 ({oob:?}) なのに段 {level} ({lw}×{lw}) で画像内 ({x},{y}) になった"
+                "等倍で画像外 ({oob:?}) なのにレベル {level} ({lw}×{lw}) で画像内 ({x},{y}) になった"
             );
         }
     }

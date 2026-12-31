@@ -79,7 +79,7 @@ describe('圧縮量のレベルの取得（DynamicsFeed。M18 段 6）', () => {
     expect(onStale).toHaveBeenCalledTimes(1);
   });
 
-  it('恒等でないコピー：見ている区間（出力のフレーム）をノードのフレームに写像して、その区間のタイルを取る', () => {
+  it('恒等でない写像：見ている区間（出力のフレーム）をノードのフレームに写像して、その区間のタイルを取る', () => {
     const { feed, io } = feedOf();
     const frames = PER * 8;
     // 出力の [0, 100k) はそのまま、[100k, 500k) はノードの 1.2M から 2 倍のレート（下流でレートを下げた）
@@ -96,7 +96,7 @@ describe('圧縮量のレベルの取得（DynamicsFeed。M18 段 6）', () => {
       [256, 0],
       [256, 4],
     ]);
-    // コピーの外の区間は取らない
+    // 写像の外の区間は取らない
     feed.pump({ start: 600_000, span: 50_000 });
     expect(io.calls).toHaveLength(2);
     // ready の外のタイルは取らない
@@ -109,7 +109,7 @@ describe('圧縮量のレベルの取得（DynamicsFeed。M18 段 6）', () => {
     ]);
   });
 
-  it('作り始め位置は、コピーしたノードのフレームでタイル 1 枚をまたいだときだけ替える', () => {
+  it('作り始め位置は、写像したノードのフレームでタイル 1 枚をまたいだときだけ替える', () => {
     const { feed } = feedOf();
     expect(feed.setAnchor(0)).toBe(true);
     feed.apply(

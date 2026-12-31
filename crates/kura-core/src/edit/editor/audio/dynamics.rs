@@ -74,7 +74,7 @@ const C: u64 = AUDIO_CHUNK as u64;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DynamicsRequest {
     pub node: NodeId,
-    /// 面の幅（CSS の画素。段を選ぶ。0 は 1 として扱う）。
+    /// 面の幅（CSS の画素。レベルを選ぶ。0 は 1 として扱う）。
     pub width: u32,
     /// 作り始め位置（再生位置か、止まっていればカーソル。出力のフレーム）。None は見えている区間の先頭から。
     pub anchor: Option<u64>,
@@ -278,7 +278,7 @@ impl DynColumns {
 const LANES: usize = 8;
 
 /// 平面の最小・最大（NaN はスキップする：`f32::min`・`max` は NaN でない側を返す。値がなければ (∞, −∞)）。M18 段 6 で、
-/// NaN を除く `filter` の 1 つずつの回りを、並びで縮める形にした（値は同じ。曲の全体の段の時間の約 15% だった）。
+/// NaN を除く `filter` の 1 つずつの回りを、並びで縮める形にした（値は同じ。曲の全体のレベルの時間の約 15% だった）。
 fn min_max(p: &[f32]) -> (f32, f32) {
     let mut lo = [f32::INFINITY; LANES];
     let mut hi = [f32::NEG_INFINITY; LANES];
@@ -326,7 +326,7 @@ fn le_bytes(vals: &[i16]) -> Vec<u8> {
     out
 }
 
-/// タイルの先頭（リトルエンディアン。`crates/kura-core/tests/vectors/edit/dyn_tile.json` が正）：`"kdy1"`・u16 幅（1 列の値の
+/// タイルのヘッダ（リトルエンディアン。`crates/kura-core/tests/vectors/edit/dyn_tile.json` が正）：`"kdy1"`・u16 幅（1 列の値の
 /// 数）・u16 0・u32 bin・u32 tile・u32 列の数・u32 0・u64 frames（ノードの出力の長さ）。続けて列の数 × 幅 × i16。
 pub fn tile_header(width: u16, bin: u32, tile: u32, columns: u32, frames: u64) -> Vec<u8> {
     let mut out = Vec::with_capacity(DYN_TILE_HEADER);
@@ -462,7 +462,7 @@ fn tile_chunks(frames: u64, level: u8, tile: u64) -> Option<(u64, u64)> {
     (c0 < total).then(|| (c0, c0.saturating_add(per).min(total)))
 }
 
-/// 段を選ぶ：1 列のフレーム × 幅 `width` が区間の長さ `span` 以下の、最も粗いレベル（レベル 0 でも収まらなければ 0）。
+/// レベルを選ぶ：1 列のフレーム × 幅 `width` が区間の長さ `span` 以下の、最も粗いレベル（レベル 0 でも収まらなければ 0）。
 pub fn pick_level(span: u64, width: u32) -> u8 {
     let width = u64::from(width.max(1));
     let mut level = 0;

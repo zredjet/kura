@@ -229,7 +229,7 @@ function SpectrumControls() {
 }
 
 /**
- * スペクトルの面の舞台（M17 段 5）：上に細い波形のバー（曲の全体・選択・再生位置。`WaveStage` を帯域の高さで描く）、下に面の
+ * スペクトルの面の舞台（M17 段 5）：上に細い波形のストリップ（曲の全体・選択・再生位置。`WaveStage` を帯域の高さで描く）、下に面の
  * canvas（描くのは `SpectrumController`）と右上のラベル。面は `role="group"` で、点は飾り（読み上げとキーの経路は右パネルの表）。
  */
 export function SpectrumStage() {

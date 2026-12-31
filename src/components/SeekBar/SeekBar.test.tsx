@@ -196,7 +196,7 @@ describe('SeekBar', () => {
     expect(onSeek).toHaveBeenLastCalledWith(30_000);
   });
 
-  it('ドラッグ中に disabled になったら、進行中のドラッグを破棄して終わりを通知、復帰後に再びドラッグできる（ADR-274）', () => {
+  it('ドラッグ中に disabled になったら、進行中のドラッグを破棄して終わりを通知し、復帰後に再びドラッグできる（ADR-274）', () => {
     const { onSeek, onScrubStart, onScrubEnd, rerender } = setup();
     const bar = barOf();
     fireEvent.pointerDown(bar, { button: 0, pointerId: 1, clientX: 400 });

@@ -15,9 +15,9 @@ export interface TextRangeSliderProps {
   scopeKey: number | string | null;
   /** ドラッグ中のライブプレビュー送信。 */
   onPreview: (v: number) => void;
-  /** ポインタ離上／blur 確定（送出した手チケットを返す。インライン編集／既定値更新は null）。 */
+  /** ポインタ離上／blur 確定（送出した操作チケットを返す。インライン編集／既定値更新は null）。 */
   onCommit: (v: number) => number | null;
-  /** キーボード操作による連続 `merge` 更新（手チケットを返す。非レイヤー時は null）。 */
+  /** キーボード操作による連続 `merge` 更新（操作チケットを返す。非レイヤー時は null）。 */
   onMerge: (v: number) => number | null;
   /** `Escape` / `pointercancel` / 強制中断時のキャンセル処理（ドラッグ開始時の値を渡す）。 */
   onCancel: (startValue: number) => void;

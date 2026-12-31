@@ -149,7 +149,7 @@ fn out_of_range_indices_are_refused() {
     assert_eq!(min_size_for(&[255]), 8);
 }
 
-/// 乱数のバイト列（壊れた流れを含む）を weezl と同じに読む：weezl がエラーなく出したものは同じ値（自作は出力が満ちたら
+/// 乱数のバイト列（壊れたストリームを含む）を weezl と同じに読む：weezl がエラーなく出したものは同じ値（自作は出力が満ちたら
 /// 次の符号を読まないので、weezl が満ちたあとの符号でエラーにしたものも読める）。自作がエラーにするのは weezl もエラーにするもの
 /// だけ。
 #[test]
@@ -160,7 +160,7 @@ fn random_streams_match_weezl() {
         let len = rng.next_u32() as usize % 300;
         let mut z: Vec<u8> = (0..len).map(|_| rng.next_u32() as u8).collect();
         if i % 3 == 0 {
-            // 正しい流れを少し壊す
+            // 正しいストリームを少し壊す
             let data = sample(&mut rng, 200, 1 << min.min(8));
             let m = min.clamp(2, 8);
             z.clear();

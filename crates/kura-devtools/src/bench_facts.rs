@@ -1,7 +1,7 @@
 //! `bench query --library <path> --fake-facts`：素材の事実のフィールド（透過・ループ・ラウドネスなど。M11）で
 //! 検索する速さを測る（NFR-03 の 50ms。docs/search-query.md §3）。
 //!
-//! - 画像・音声のアイテムに、擬似の事実（`media_facts`）と素材の設定（`asset_settings`。ドット絵と格子）を入れてから計測、
+//! - 画像・音声のアイテムに、擬似の事実（`media_facts`）と素材の設定（`asset_settings`。ドット絵と格子）を入れてから計測し、
 //!   終わったら消す。
 //!   擬似の行は `media_facts.decoder = 'kura-devtools-fake'`・`asset_settings.updated_at = 1` で見分ける。
 //! - 本物の解析の結果・素材の設定があるライブラリでは拒否する（seed のコピーに使う）。

@@ -1,7 +1,7 @@
 //! 操作の trait と登録表（docs/editing.md §7）。
 //!
 //! 操作を 1 つ足すときは `ops/<分類>/<名前>.rs` を作って `Op` を実装し、`ops/mod.rs` の `register_ops!` に 1 行足す。
-//! メタデータは自分でコピーせず、`infer` で `SpaceMap`・`TimeMap` を申告する（エンジンがコピーする）。
+//! メタデータは自分で写像せず、`infer` で `SpaceMap`・`TimeMap` を申告する（エンジンが写像する）。
 
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -574,7 +574,7 @@ pub enum Numeric {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MetaAccess {
-    /// エンジンが `SpaceMap`・`TimeMap` でコピーする（ふつう）。
+    /// エンジンが `SpaceMap`・`TimeMap` で写像する（ふつう）。
     Map,
     /// 操作が自分で書く（格子・ループ点を設定する操作）。
     Write,
@@ -678,7 +678,7 @@ impl Debug for Applied {
 }
 
 impl Applied {
-    /// コピー方法を推論のままにする結果。
+    /// 写像方法を推論のままにする結果。
     pub fn value(value: Value) -> Self {
         Self {
             value,
@@ -780,7 +780,7 @@ impl<'a> ApplyCx<'a> {
         }
     }
 
-    /// 絶対位置の乱数（流れは画像なら行・音声ならチャンネル、`word` はその中の位置）。
+    /// 絶対位置の乱数（ストリームは画像なら行・音声ならチャンネル、`word` はその中の位置）。
     /// タイル・ブロック・フレームの番号を使わないので、分け方や持ち上げによらず同じ値になる（docs/editing.md §8.2）。
     pub fn rng_at(&self, stream: u64, word: u128) -> ChaCha8Rng {
         determinism::rng_at(self.seed, stream, word)
@@ -872,8 +872,8 @@ pub trait Op: Send + Sync + 'static {
     /// 追記だけの引数（描画）の差分の適用：`prev_out` が引数 `prev` の出力のとき、引数 `p` の出力を返す。
     /// `p` が `prev` に追記したものでなければ None（全体を再適用する）。結果は `apply` で全体を再適用したものと
     /// ビット単位で同じであること（E21。docs/editing.md §10）。警告は追加分だけを出す（前の部分は実行器が前回の警告を
-    /// 前に足す）。実行器（`render_cached`）は、メタデータをコピーする操作（`MetaAccess::Map`）でコピー方法が恒等（`Identity`）の
-    /// ときだけ、前回の描画の出力（メタデータをコピーしたあとの値。コピーする前の値と同じ）を `prev_out` に渡して使う。
+    /// 前に足す）。実行器（`render_cached`）は、メタデータを写像する操作（`MetaAccess::Map`）で写像方法が恒等（`Identity`）の
+    /// ときだけ、前回の描画の出力（メタデータを写像したあとの値。写像する前の値と同じ）を `prev_out` に渡して使う。
     fn apply_appended(
         _prev: &Self::Params,
         _prev_out: &Value,
@@ -978,7 +978,7 @@ pub trait Op: Send + Sync + 'static {
     }
     /// 範囲の描画：`tiles` のタイル（フレームごと。値のタイル）だけを `apply` と同じ値で描き、ほかのタイルは `base`（前の出力。
     /// 大きさ・形式・パレットが同じ）のタイルを共有するか、無効なタイル（読むとエラー）にする。各入力ポートは `reach_for` の逆写像で求めた
-    /// 範囲（`tiles` の矩形から）を覆うタイルだけが有効で、その外を読むとエラーになる。メタデータ・コピー方法・警告は `apply` と
+    /// 範囲（`tiles` の矩形から）を覆うタイルだけが有効で、その外を読むとエラーになる。メタデータ・写像方法・警告は `apply` と
     /// 同じにする（範囲によらない）。持ち上げる操作は 1 フレームずつ呼ばれる。実装しない操作は None（既定）。
     fn apply_region(
         _p: &Self::Params,
@@ -1000,7 +1000,7 @@ pub trait Op: Send + Sync + 'static {
     }
     /// 引数を段 `level`（1〜3。各軸 1/2^level）に縮めたもの（`preview` が Scaled・ScaledFullAnalysis・Skip のときだけ呼ぶ）。`inputs` は段の入力の形、
     /// `full` は等倍の計画での同じノードの入力の形（どちらも `infer` に渡すのと同じ形）。矩形を入力の中に収める必要のある操作は、
-    /// 段の入力に収める（clamp。docs/editing.md §7.1）。大きさを決める操作は、等倍の出力の大きさの ⌈n/2^level⌉ を目指す。
+    /// レベルの入力に収める（clamp。docs/editing.md §7.1）。大きさを決める操作は、等倍の出力の大きさの ⌈n/2^level⌉ を目指す。
     /// 結果は段の形で推論し直す（通らなければ Scaled・ScaledFullAnalysis は計画をレベル 0 に落とし、Skip はこのノードを外す）。既定は同じ引数。
     fn preview_params(
         p: &Self::Params,
@@ -1578,7 +1578,7 @@ pub fn params_digest_with_chain(
 }
 
 /// ノードのキー（段 10）：操作 ID・文書に書いたバージョン・引数の指紋（[`params_digest`]。文書に書いた引数の正規の形から）・シード・
-/// 有効か。ノード ID と入力は含めない（ID は末尾に連結しでずれ、入力は実行器の指紋が足す）。同じ登録表なら、キーが同じノードは
+/// 有効か。ノード ID と入力は含めない（ID は末尾への連結でずれ、入力は実行器の指紋が足す）。同じ登録表なら、キーが同じノードは
 /// 同じ実装・同じ引数に解決される。セッションと実行器が同じ式で求める。メモリの中だけで使う。
 pub fn node_key(op: &str, v: u16, params: &Digest, seed: u64, enabled: bool) -> Digest {
     Hasher::new("kura-node-key-v1")

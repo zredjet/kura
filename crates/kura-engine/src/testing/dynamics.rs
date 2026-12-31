@@ -70,7 +70,7 @@ pub fn solves(p: &DynStateParams) -> u64 {
         .unwrap_or(0)
 }
 
-/// 解き終えたら数える流れ。
+/// 解き終えたら数えるストリーム。
 struct Counted {
     inner: Box<dyn AudioStream>,
     params: DynStateParams,
@@ -312,7 +312,7 @@ impl DynParams {
 }
 
 impl DynParams {
-    /// `audio.compress` v1 の引数をコピーする（素朴な参照 [`reference`] で照合するため。M18 段 2）：RMS の窓・オプトの定数・リンク・
+    /// `audio.compress` v1 の引数を変換する（素朴な参照 [`reference`] で照合するため。M18 段 2）：RMS の窓・オプトの定数・リンク・
     /// mix の割合・パンチの先読み 0・チャンネルが 2 でない M/S を、コンプの凍結した扱いのとおりに。hold は参照の切り捨て
     /// （⌊hold/1,000 × rate⌋）で数えるので、コンプの ⌊hold·rate/1,000⌋ と同じフレームになる値だけで使う。
     pub fn of_compress(

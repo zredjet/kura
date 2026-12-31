@@ -72,7 +72,7 @@ pub(crate) fn measure<T: Serialize + ?Sized>(
     Ok(n.saturating_sub(pad))
 }
 
-/// 文書の先頭（ノードの外）。
+/// 文書のヘッダ（ノードの外）。
 #[derive(Debug, PartialEq)]
 pub(crate) struct Head {
     pub(crate) schema: u32,
@@ -86,7 +86,7 @@ pub(crate) struct Head {
 }
 
 impl Head {
-    /// 先頭を作り、正規の JSON の長さを数える（深さ・大きさの上限を超えれば `Limit`）。
+    /// ヘッダを作り、正規の JSON の長さを数える（深さ・大きさの上限を超えれば `Limit`）。
     pub(crate) fn new(
         schema: u32,
         rules: u32,
@@ -558,7 +558,7 @@ pub struct SnapshotDiff {
 }
 
 impl Snapshot {
-    /// 先頭とノードから作る（長さを足し合わせる）。
+    /// ヘッダとノードから作る（長さを足し合わせる）。
     pub(crate) fn from_parts(head: Arc<Head>, nodes: Vec<Arc<SNode>>) -> Self {
         let len = nodes
             .iter()
@@ -681,7 +681,7 @@ impl Snapshot {
         }
     }
 
-    /// 内容が同じか（先頭と、各ノードの ID・入力・キー。保存の正規の JSON が同じことと同値）。
+    /// 内容が同じか（ヘッダと、各ノードの ID・入力・キー。保存の正規の JSON が同じことと同値）。
     pub(crate) fn same_content(&self, other: &Snapshot) -> bool {
         (Arc::ptr_eq(&self.head, &other.head) || self.head == other.head)
             && self.nodes.len() == other.nodes.len()
@@ -692,7 +692,7 @@ impl Snapshot {
                 .all(|(a, b)| Arc::ptr_eq(a, b) || a.same(b))
     }
 
-    /// `older` と共有していない部分の見積もり（バイト。履歴の上限に使う）：変えた先頭・ノードの正規の JSON の長さ。追記なら
+    /// `older` と共有していない部分の見積もり（バイト。履歴の上限に使う）：変えたヘッダ・ノードの正規の JSON の長さ。追記なら
     /// 足した要素の長さと、写像した切れ目・切れ目の列の番地の量。
     pub(crate) fn unshared_bytes(&self, older: &Snapshot) -> u64 {
         let mut bytes = if Arc::ptr_eq(&self.head, &older.head) {

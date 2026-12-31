@@ -317,7 +317,7 @@ fn e75_core_editor_adjustment_baking_groups_clipping_p3_fixed_roundtrip() {
         vec![Step::AddPixelLayer {
             target: ChainTarget::Root,
             at: None,
-            name: Some("ブラシレイヤー🎨".into()),
+            name: Some("筆レイヤー🎨".into()),
         }],
     );
     let px_layer_id = r_px.created[0];
@@ -814,7 +814,7 @@ fn e75_core_library_export_layered_psd_mixed_and_has_layered_items() {
     env.wait_done(saved.job);
     close(&env.engine, s);
 
-    // 上書き後（先頭ファイル自体は PNG）でも Item A はレイヤー文書持ちとして判定される！
+    // 上書き後（ヘッドファイル自体は PNG）でも Item A はレイヤー文書持ちとして判定される！
     assert!(has(&[item_a]));
     assert!(!has(&[item_b]));
     assert!(has(&[item_b, item_a]));

@@ -134,7 +134,7 @@ fn names(paths: &[PathBuf]) -> Vec<String> {
     n
 }
 
-/// 上書きの準備（レベル 0〜5）が止まらずに書き終える。
+/// 上書きの準備（段階 0〜5）が止まらずに書き終える。
 fn prepared(saver: &Saver, unit: &TestUnit<'_>, item: i64, g: &Graph) -> super::save::Written {
     let root = put(unit.lib, g);
     match saver

@@ -14,7 +14,7 @@ interface NoticeState {
   /** 画面下に出す一行（操作の失敗・完了の通知）。 */
   message: string | null;
   action: NoticeAction | null;
-  /** 何回目の知らせか（同じ文言でも出し直すため）。 */
+  /** 何回目の通知か（同じ文言でも出し直すため）。 */
   serial: number;
   show: (message: string, action?: NoticeAction) => void;
   clear: () => void;
