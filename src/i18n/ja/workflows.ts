@@ -724,6 +724,9 @@ export const jaWorkflows = {
       'PSD／Aseprite から展開したレイヤー構造は汎用レシピにできません。調整・効果のみを選んで保存するか、通常の画像編集から作成してください',
     fixedLayersNote:
       '画像レイヤーや結合済みレイヤー（固定素材）はほかのアイテムへ汎用適用できないため、初めは外しています',
+    unsupportedMlTag: 'レシピ非対応',
+    unsupportedMlMaskReason: 'クリック選択マスクは画像固有の座標を含むためレシピに含められません',
+    unsupportedMlPatchReason: '内容に応じて修復パッチは画像固有のためレシピに含められません',
     mlIncludedBadge: 'ML ステップを含む（実行時に各画像へ自動推論）',
     audioTrimSilence: (thresholdDb: number | null = -60, padMs = 10) =>
       `書き出し前に無音を自動トリム（${thresholdDb ?? -60} dBFS / 余白 ${padMs} ms）`,

@@ -893,23 +893,41 @@ pub fn has_asset_for_hash(conn: &Connection, hash: &[u8; 32]) -> Result<bool> {
     Ok(stmt.query_row([&hash[..]], |r| r.get(0))?)
 }
 
-/// 指定ハッシュ＋生成器に紐づく最新の `params_json` を返す（`coreml.sam2/1` のマスク再生成用）。
-pub fn latest_params_json_by_hash(
+/// 指定ハッシュ＋生成器に紐づく `params_json` の一意照合結果（`coreml.sam2/1` 再生成用・M32b-3 H4）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UniqueParamsLookup {
+    /// 該当行なし。
+    Missing,
+    /// 一意の `params_json` が見つかった。
+    Unique(String),
+    /// 同一 `(blob_hash, generator)` に異なる `params_json` が複数紐づき曖昧。
+    Ambiguous,
+}
+
+/// 指定ハッシュ＋生成器に紐づく `params_json` を一意に返す（`coreml.sam2/1` のマスク再生成用・H4）。
+/// 異なる `params_json` が複数存在する場合は最新 1 件を黙って返さず [`UniqueParamsLookup::Ambiguous`] を返す。
+pub fn unique_params_json_by_hash(
     conn: &Connection,
     hash: &[u8; 32],
     generator: &str,
-) -> Result<Option<String>> {
+) -> Result<UniqueParamsLookup> {
     let mut stmt = conn.prepare_cached(
-        "SELECT a.params_json
+        "SELECT DISTINCT a.params_json
            FROM blobs b
            JOIN edit_ml_assets a ON a.blob_id = b.id
           WHERE b.hash = ?1 AND a.generator = ?2
-          ORDER BY a.created_at DESC, a.id DESC
-          LIMIT 1",
+          LIMIT 2",
     )?;
-    Ok(stmt
-        .query_row(params![&hash[..], generator], |r| r.get(0))
-        .optional()?)
+    let rows: Vec<String> = stmt
+        .query_map(params![&hash[..], generator], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    match rows.len() {
+        0 => Ok(UniqueParamsLookup::Missing),
+        1 => Ok(UniqueParamsLookup::Unique(
+            rows.into_iter().next().unwrap_or_default(),
+        )),
+        _ => Ok(UniqueParamsLookup::Ambiguous),
+    }
 }
 
 /// 永続表（`items`・`item_versions`・`edit_anchors`・`item_version_inputs`・`edit_draft_blobs`・

@@ -616,7 +616,7 @@ export function EditorCanvas() {
       const pt = imageFloatOf(e);
       const p = pointOf(e);
       if (pt && p && editorController()?.contains(p)) {
-        const positive = e.button === 0 && !e.altKey;
+        const positive = e.button === 0 && !e.altKey && !e.ctrlKey;
         void addSamPoint(pt[0], pt[1], positive);
       }
       return;

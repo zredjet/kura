@@ -37,9 +37,9 @@ use super::audio::handles::HandleMode;
 use super::layers::tree::{inspect_single_ml_mask_root, parse_graph};
 use super::ml::{
     MlRemoveBgTarget, MlSelectOutcome, MlStepOutcome, cancel_ml, cancel_ml_op, ml_inpaint,
-    ml_inpaint_with_op, ml_regenerate_mask, ml_regenerate_patch, ml_remove_background,
-    ml_sam_select, ml_sam_select_with_op, ml_select, set_test_after_register_png_hook,
-    set_test_before_finish_render_hook,
+    ml_inpaint_with_op, ml_regenerate_mask, ml_regenerate_patch, ml_remove_background, ml_sam_end,
+    ml_sam_select, ml_sam_select_with_op, ml_select, reset_test_sam2_render_count,
+    set_test_after_register_png_hook, set_test_before_finish_render_hook, test_sam2_render_count,
 };
 use super::selection::{SelectionCombineMode, SelectionOp, SelectionOpOutcome, selection_op};
 use super::tile::{TileFormat, TileRequest, serve as serve_tile};
@@ -5385,5 +5385,742 @@ fn ml_sam_mask_layer_origin_regenerate_and_recipe_rejection() {
 
     close(&env.engine, &sid);
     discard_draft(&env.env(), item_id).unwrap();
+    assert_consistent(&env.lib);
+}
+
+fn selection_pixel_at(engine: &EngineServices, sid: &str, x: u32, y: u32) -> u8 {
+    let ed = engine.editor_for(sid).unwrap();
+    let pub_guard = ed.lock_published();
+    let Some(sel) = pub_guard.selection_now.as_ref() else {
+        return 0;
+    };
+    let Some(rect) = sel.value.frame_rect(0) else {
+        return 0;
+    };
+    if x >= rect.w || y >= rect.h || sel.value.is_zero_tile(0, 0, 0) {
+        return 0;
+    }
+    let bytes = sel.value.tile(0, 0, 0).unwrap();
+    if sel.value.format() == Some(PixelFormat::Gray16) {
+        let off = ((y as usize) * (rect.w as usize) + (x as usize)) * 2;
+        if off + 1 >= bytes.len() {
+            return 0;
+        }
+        let v16 = u16::from_le_bytes([bytes[off], bytes[off + 1]]);
+        ((u32::from(v16) * 255 + 32768) / 65535) as u8
+    } else {
+        let idx = (y as usize) * (rect.w as usize) + (x as usize);
+        bytes.get(idx).copied().unwrap_or(0)
+    }
+}
+
+fn set_rect_selection(
+    env: &M26Env,
+    sid: &str,
+    x: i64,
+    y: i64,
+    w: u64,
+    h: u64,
+    ivp: &ImageViewport,
+) {
+    let res = selection_op(
+        &env.env(),
+        sid,
+        SelectionOp::Shape {
+            kind: ShapeKind::Rect,
+            rect: FixedRect {
+                x: x * 256,
+                y: y * 256,
+                w: w * 256,
+                h: h * 256,
+            },
+            path: Vec::new(),
+            fill_rule: FillRule::Nonzero,
+            antialias: false,
+            combine: SelectionCombineMode::Replace,
+            preview: false,
+        },
+        ivp,
+    )
+    .unwrap();
+    assert!(matches!(res, SelectionOpOutcome::Shown(_)), "{res:?}");
+}
+
+/// H1 回帰：
+/// - 空選択（`S0 == None`）での `Subtract` / `Intersect` はワーカー起動前に `Invalid` で拒否されること。
+/// - `Replace` / `Add` / `Subtract` / `Intersect` 全 4 モードで、毎クリックが直前 SAM 結果の累積ではなく
+///   常に `combine(S0, SAM(allPoints))` で評価され、負例クリック・ピン削除で画素厳密に絞り込めること。
+/// - `ml_sam_end(restore_base = true)` で開始前 `S0` へ画素厳密に復元でき、Undo/Redo も整合すること。
+#[test]
+fn ml_sam_h1_all_four_modes_combine_against_s0_and_restore_base_pixel_exact() {
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+    // R=10 (< 32) でフェイクデコーダの shift == 0（点中心ど真ん中：+ 半径 5、- 半径 3）
+    let (item_id, _) = env.add_solid_rgba_png(64, 48, [10, 80, 120, 255], "sam-h1-modes");
+    let sid = env.open_img(item_id).session;
+    let ivp = full_vp().image();
+
+    let p1 = sam2::SamPoint {
+        x: 32.0,
+        y: 24.0,
+        positive: true,
+    };
+    let p2_neg = sam2::SamPoint {
+        x: 35.0,
+        y: 24.0,
+        positive: false,
+    };
+    let p3_pos = sam2::SamPoint {
+        x: 42.0,
+        y: 24.0,
+        positive: true,
+    };
+
+    // 1. 空選択 S0 == None での Subtract / Intersect は推論前に即時拒否（encode/decode 0 回）
+    for mode in [
+        SelectionCombineMode::Subtract,
+        SelectionCombineMode::Intersect,
+    ] {
+        match ml_sam_select(&env.env(), &sid, &[p1], mode, &ivp).unwrap() {
+            MlSelectOutcome::Failed(p) => assert_eq!(p.code, ProblemCode::Invalid),
+            other => panic!("expected Invalid on empty S0 for {mode:?}, got {other:?}"),
+        }
+    }
+    assert_eq!(env.provider.sam_encode_calls(), 0);
+    assert_eq!(env.provider.sam_decode_calls(), 0);
+
+    // 2. Add モード（S0 = 左端矩形 [0..16, 0..48]）：
+    //    [p1+] → (35,24)=255、[p1+, p2-] → (35,24)=0（M1 のはみ出しが削れる！）かつ S0 画素 (8,24)=255 保持、
+    //    ピン削除 [p1+] → (35,24)=255 復帰、ml_sam_end(true) → S0 へ厳密復元
+    set_rect_selection(&env, &sid, 0, 0, 16, 48, &ivp);
+    assert_eq!(selection_pixel_at(&env.engine, &sid, 8, 24), 255);
+    assert_eq!(selection_pixel_at(&env.engine, &sid, 32, 24), 0);
+
+    assert!(matches!(
+        ml_sam_select(&env.env(), &sid, &[p1], SelectionCombineMode::Add, &ivp).unwrap(),
+        MlSelectOutcome::Applied(_)
+    ));
+    assert_eq!(selection_pixel_at(&env.engine, &sid, 8, 24), 255);
+    assert_eq!(selection_pixel_at(&env.engine, &sid, 32, 24), 255);
+    assert_eq!(selection_pixel_at(&env.engine, &sid, 35, 24), 255);
+
+    assert!(matches!(
+        ml_sam_select(
+            &env.env(),
+            &sid,
+            &[p1, p2_neg],
+            SelectionCombineMode::Add,
+            &ivp
+        )
+        .unwrap(),
+        MlSelectOutcome::Applied(_)
+    ));
+    assert_eq!(selection_pixel_at(&env.engine, &sid, 8, 24), 255);
+    assert_eq!(selection_pixel_at(&env.engine, &sid, 29, 24), 255);
+    assert_eq!(
+        selection_pixel_at(&env.engine, &sid, 35, 24),
+        0,
+        "Add モードで負例クリック p2- が M1 のはみ出しを削ること"
+    );
+
+    // ピン p2- を削除して [p1+] へ戻す
+    assert!(matches!(
+        ml_sam_select(&env.env(), &sid, &[p1], SelectionCombineMode::Add, &ivp).unwrap(),
+        MlSelectOutcome::Applied(_)
+    ));
+    assert_eq!(selection_pixel_at(&env.engine, &sid, 35, 24), 255);
+
+    // ml_sam_end(restore_base = true) で S0 へ復元（S0 が消えない！）
+    let restored_add = ml_sam_end(&env.env(), &sid, true, &ivp).unwrap();
+    assert!(restored_add.active);
+    assert_eq!(selection_pixel_at(&env.engine, &sid, 8, 24), 255);
+    assert_eq!(selection_pixel_at(&env.engine, &sid, 32, 24), 0);
+
+    // Undo / Redo で ml_sam_end 復元前へ戻し再度復元できること
+    let _ = step(&env.env(), &sid, vec![Step::UnifiedUndo], &full_vp()).unwrap();
+    assert_eq!(selection_pixel_at(&env.engine, &sid, 32, 24), 255);
+    let _ = step(&env.env(), &sid, vec![Step::UnifiedRedo], &full_vp()).unwrap();
+    assert_eq!(selection_pixel_at(&env.engine, &sid, 32, 24), 0);
+    assert_eq!(selection_pixel_at(&env.engine, &sid, 8, 24), 255);
+
+    // 3. Subtract モード（S0 = 全画面 [0..64, 0..48]）：
+    //    [p1+] → (35,24)=0、[p1+, p2-] → (35,24)=255 へ回復（旧累積方式では回復不能だった）
+    set_rect_selection(&env, &sid, 0, 0, 64, 48, &ivp);
+    assert!(matches!(
+        ml_sam_select(
+            &env.env(),
+            &sid,
+            &[p1],
+            SelectionCombineMode::Subtract,
+            &ivp
+        )
+        .unwrap(),
+        MlSelectOutcome::Applied(_)
+    ));
+    assert_eq!(selection_pixel_at(&env.engine, &sid, 35, 24), 0);
+    assert_eq!(selection_pixel_at(&env.engine, &sid, 29, 24), 0);
+
+    assert!(matches!(
+        ml_sam_select(
+            &env.env(),
+            &sid,
+            &[p1, p2_neg],
+            SelectionCombineMode::Subtract,
+            &ivp
+        )
+        .unwrap(),
+        MlSelectOutcome::Applied(_)
+    ));
+    assert_eq!(
+        selection_pixel_at(&env.engine, &sid, 35, 24),
+        255,
+        "Subtract モードで負例クリック p2- が除外領域を S0 へ戻すこと"
+    );
+    assert_eq!(selection_pixel_at(&env.engine, &sid, 29, 24), 0);
+    let restored_sub = ml_sam_end(&env.env(), &sid, true, &ivp).unwrap();
+    assert!(restored_sub.active);
+    assert_eq!(selection_pixel_at(&env.engine, &sid, 29, 24), 255);
+
+    // 4. Intersect モード（S0 = 中央帯 [24..50, 0..48]）：
+    //    [p1+] → (42,24)=0、[p1+, p3+] → (42,24)=255 へ拡張（旧累積方式では拡張不能だった）
+    set_rect_selection(&env, &sid, 24, 0, 26, 48, &ivp);
+    assert!(matches!(
+        ml_sam_select(
+            &env.env(),
+            &sid,
+            &[p1],
+            SelectionCombineMode::Intersect,
+            &ivp
+        )
+        .unwrap(),
+        MlSelectOutcome::Applied(_)
+    ));
+    assert_eq!(selection_pixel_at(&env.engine, &sid, 32, 24), 255);
+    assert_eq!(selection_pixel_at(&env.engine, &sid, 42, 24), 0);
+
+    assert!(matches!(
+        ml_sam_select(
+            &env.env(),
+            &sid,
+            &[p1, p3_pos],
+            SelectionCombineMode::Intersect,
+            &ivp
+        )
+        .unwrap(),
+        MlSelectOutcome::Applied(_)
+    ));
+    assert_eq!(
+        selection_pixel_at(&env.engine, &sid, 42, 24),
+        255,
+        "Intersect モードで追加正例 p3+ が S0 内の交差領域を広げられること"
+    );
+    let restored_inter = ml_sam_end(&env.env(), &sid, true, &ivp).unwrap();
+    assert!(restored_inter.active);
+    assert_eq!(selection_pixel_at(&env.engine, &sid, 25, 24), 255);
+    assert_eq!(selection_pixel_at(&env.engine, &sid, 10, 24), 0);
+
+    // 5. Replace モード（S0 = 中央帯）：置換後に ml_sam_end(true) で S0 復元、ml_sam_end(false) で置換結果を確定保持
+    assert!(matches!(
+        ml_sam_select(&env.env(), &sid, &[p1], SelectionCombineMode::Replace, &ivp).unwrap(),
+        MlSelectOutcome::Applied(_)
+    ));
+    assert_eq!(selection_pixel_at(&env.engine, &sid, 25, 24), 0);
+    assert_eq!(selection_pixel_at(&env.engine, &sid, 32, 24), 255);
+    let _ = ml_sam_end(&env.env(), &sid, true, &ivp).unwrap();
+    assert_eq!(selection_pixel_at(&env.engine, &sid, 25, 24), 255);
+
+    assert!(matches!(
+        ml_sam_select(&env.env(), &sid, &[p1], SelectionCombineMode::Replace, &ivp).unwrap(),
+        MlSelectOutcome::Applied(_)
+    ));
+    let kept = ml_sam_end(&env.env(), &sid, false, &ivp).unwrap();
+    assert!(kept.active);
+    assert_eq!(selection_pixel_at(&env.engine, &sid, 32, 24), 255);
+    assert_eq!(selection_pixel_at(&env.engine, &sid, 25, 24), 0);
+
+    close(&env.engine, &sid);
+    discard_draft(&env.env(), item_id).unwrap();
+    assert_consistent(&env.lib);
+}
+
+/// H3 回帰：複数エディタ切替や進行中 SAM キャッシュ利用中は `Editor::shutdown()` が
+/// `staging/sam2-emb/` を誤削除せず、最後のエディタ終了かつ進行中操作 0 で片付くこと。
+#[test]
+fn ml_sam_h3_embedding_cache_survives_concurrent_session_and_in_flight_use() {
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+    let (item1, _) = env.add_solid_rgba_png(48, 48, [10, 80, 120, 255], "sam-h3-a");
+    let (item2, _) = env.add_solid_rgba_png(48, 48, [20, 90, 130, 255], "sam-h3-b");
+    let sid1 = env.open_img(item1).session;
+    let ivp = full_vp().image();
+
+    let p = [sam2::SamPoint {
+        x: 24.0,
+        y: 24.0,
+        positive: true,
+    }];
+    assert!(matches!(
+        ml_sam_select(&env.env(), &sid1, &p, SelectionCombineMode::Replace, &ivp).unwrap(),
+        MlSelectOutcome::Applied(_)
+    ));
+    let cache_root = sam2::embedding_cache_root(&env.lib.layout().staging_dir());
+    assert!(cache_root.is_dir());
+
+    // 1. 別アイテムを開く（install_editor が旧 sid1.shutdown() を呼ぶ）→ sid2 が活性のためキャッシュは消えない
+    let sid2 = env.open_img(item2).session;
+    assert!(
+        cache_root.is_dir(),
+        "別セッションが開いている間の旧セッション終了で sam2-emb を消してはならない"
+    );
+
+    // 2. 進行中 SAM 利用ガード（Sam2CacheUseGuard）保持中に最後のエディタを閉じても、ガード解放まで消えない
+    let use_guard = env
+        .engine
+        .acquire_sam2_cache_use(env.lib.layout().staging_dir());
+    close(&env.engine, &sid2);
+    assert!(
+        cache_root.is_dir(),
+        "進行中 SAM 操作のガード保持中はキャッシュを削除してはならない"
+    );
+    drop(use_guard);
+    assert!(
+        !cache_root.exists(),
+        "最後のエディタ終了かつ進行中操作 0 で sam2-emb が片付くこと"
+    );
+
+    discard_draft(&env.env(), item1).unwrap();
+    discard_draft(&env.env(), item2).unwrap();
+    assert_consistent(&env.lib);
+}
+
+/// M3 回帰：未変更文書での 2 回目以降クリックは O(1) 指紋メモ化で `render_port_level0` が 0 回、
+/// かつ埋め込みキャッシュが外部掃除された場合はオンデマンド再描画へ安全フォールバックすること。
+#[test]
+fn ml_sam_m3_second_click_zero_render_memoization_and_eviction_fallback() {
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+    let (item_id, _) = env.add_solid_rgba_png(64, 48, [10, 80, 120, 255], "sam-m3-memo");
+    let sid = env.open_img(item_id).session;
+    let ivp = full_vp().image();
+
+    reset_test_sam2_render_count();
+    let p1 = [sam2::SamPoint {
+        x: 20.0,
+        y: 24.0,
+        positive: true,
+    }];
+    let p2 = [
+        p1[0],
+        sam2::SamPoint {
+            x: 24.0,
+            y: 24.0,
+            positive: false,
+        },
+    ];
+    let p3 = [
+        p1[0],
+        sam2::SamPoint {
+            x: 40.0,
+            y: 24.0,
+            positive: true,
+        },
+    ];
+
+    // 1 回目：初回描画 1 回・エンコード 1 回・デコード 1 回
+    assert!(matches!(
+        ml_sam_select(&env.env(), &sid, &p1, SelectionCombineMode::Replace, &ivp).unwrap(),
+        MlSelectOutcome::Applied(_)
+    ));
+    assert_eq!(test_sam2_render_count(), 1);
+    assert_eq!(env.provider.sam_encode_calls(), 1);
+    assert_eq!(env.provider.sam_decode_calls(), 1);
+
+    // 2 回目（別点列）：ゼロ描画・ゼロ再エンコードで Stage 2 デコードのみ実行
+    assert!(matches!(
+        ml_sam_select(&env.env(), &sid, &p2, SelectionCombineMode::Replace, &ivp).unwrap(),
+        MlSelectOutcome::Applied(_)
+    ));
+    assert_eq!(
+        test_sam2_render_count(),
+        1,
+        "2 回目クリックで画素描画を行ってはならない"
+    );
+    assert_eq!(env.provider.sam_encode_calls(), 1);
+    assert_eq!(env.provider.sam_decode_calls(), 2);
+
+    // 3 回目（同一点列・edit_ml_assets ヒット）：ゼロ描画・ゼロエンコード・ゼロデコード
+    assert!(matches!(
+        ml_sam_select(&env.env(), &sid, &p2, SelectionCombineMode::Replace, &ivp).unwrap(),
+        MlSelectOutcome::Applied(_)
+    ));
+    assert_eq!(test_sam2_render_count(), 1);
+    assert_eq!(env.provider.sam_encode_calls(), 1);
+    assert_eq!(env.provider.sam_decode_calls(), 2);
+
+    // 4 回目：外部で sam2-emb を消去した状態で新規点列 → オンデマンド再描画＋再エンコードへ自動回復
+    sam2::clear_embedding_cache(&env.lib.layout().staging_dir());
+    assert!(matches!(
+        ml_sam_select(&env.env(), &sid, &p3, SelectionCombineMode::Replace, &ivp).unwrap(),
+        MlSelectOutcome::Applied(_)
+    ));
+    assert_eq!(test_sam2_render_count(), 2);
+    assert_eq!(env.provider.sam_encode_calls(), 2);
+    assert_eq!(env.provider.sam_decode_calls(), 3);
+
+    close(&env.engine, &sid);
+    discard_draft(&env.env(), item_id).unwrap();
+    assert_consistent(&env.lib);
+}
+
+/// H4＋M4 回帰：
+/// - `ml_regenerate_mask`（SAM 2.1）が仮プレビュー（`provisional`）・レシピ見本モード・
+///   元寸法不一致（点が範囲内に収まる縮小切り抜き後）・曖昧プロンプト由来をすべて明示拒否すること。
+/// - `recipes::create_from_editor` が `coreml.sam2/1` と `vision.foreground/1` の同一 PNG 共有時に
+///   `vision.foreground/1` へすり替えず曖昧由来エラーで拒否すること。
+#[test]
+fn ml_sam_h4_m4_regenerate_guards_and_ambiguous_recipe_provenance_rejection() {
+    let env = M26Env::new(FakeMode::DistinctByGenerator);
+    let (item_id, _) = env.add_solid_rgba_png(64, 48, [10, 80, 120, 255], "sam-h4-m4");
+    let sid = env.open_img(item_id).session;
+    let ivp = full_vp().image();
+
+    // 1. (16, 16) に SAM 選択を作成して調整レイヤーマスクへ適用
+    let p_in = [sam2::SamPoint {
+        x: 16.0,
+        y: 16.0,
+        positive: true,
+    }];
+    assert!(matches!(
+        ml_sam_select(&env.env(), &sid, &p_in, SelectionCombineMode::Replace, &ivp).unwrap(),
+        MlSelectOutcome::Applied(_)
+    ));
+    let adj_out = step(
+        &env.env(),
+        &sid,
+        vec![Step::AddAdjustmentLayer {
+            target: ChainTarget::Root,
+            at: None,
+            op: "adjust.exposure".into(),
+            v: 1,
+            params: json!({ "ev": 0.5 }),
+            name: Some("露出".into()),
+            attach_selection: false,
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let layer_id = adj_out.created[0];
+    let _ = step(
+        &env.env(),
+        &sid,
+        vec![Step::AddLayerMask {
+            layer: layer_id,
+            init: LayerMaskInit::FromSelection,
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+
+    // 2. provisional 中は Conflict で拒否（SAM 2.1）
+    let _ = step(
+        &env.env(),
+        &sid,
+        vec![Step::Preview {
+            edit: Edit::AddNode {
+                at: 0,
+                op: "adjust.exposure".into(),
+                v: 1,
+                params: json!({ "ev": 0.2 }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    match ml_regenerate_mask(&env.env(), &sid, layer_id, &full_vp()).unwrap() {
+        MlStepOutcome::Failed(p) => assert_eq!(p.code, ProblemCode::Conflict),
+        other => {
+            panic!("expected Conflict on SAM2 ml_regenerate_mask during provisional, got {other:?}")
+        }
+    }
+    let _ = step(&env.env(), &sid, vec![Step::CancelPreview], &full_vp()).unwrap();
+
+    // 3. キャンバスを 48×40 へ切り抜き（保存点 (16,16) は依然 48×40 の範囲内だが元寸法 64×48 と不一致）→ Invalid 拒否
+    let crop_out = step(
+        &env.env(),
+        &sid,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 0,
+                op: "image.crop".into(),
+                v: 1,
+                params: json!({ "rect": { "x": 0, "y": 0, "w": 48, "h": 40 } }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    assert!(crop_out.rejected.is_none(), "{:?}", crop_out.rejected);
+    assert_eq!(image_view_of(&crop_out).canvas, (48, 40));
+    match ml_regenerate_mask(&env.env(), &sid, layer_id, &full_vp()).unwrap() {
+        MlStepOutcome::Failed(p) => assert_eq!(p.code, ProblemCode::Invalid),
+        other => {
+            panic!("expected Invalid on SAM2 ml_regenerate_mask after canvas shrink, got {other:?}")
+        }
+    }
+    // 切り抜きを戻して 64×48 に復帰
+    let _ = step(&env.env(), &sid, vec![Step::UnifiedUndo], &full_vp()).unwrap();
+
+    // 4. 同一マスク PNG に対して別クリック点列の edit_ml_assets 行を追加登録 → 曖昧由来として Invalid 拒否
+    let g_now = head_graph(&env.env(), &sid).unwrap();
+    let mask_hash = g_now
+        .inputs
+        .iter()
+        .find_map(|s| match s.role {
+            kura_engine::doc::InputRole::Fixed { hash } => Some(hash.0),
+            _ => None,
+        })
+        .expect("SAM mask fixed hash");
+    let mask_png = std::fs::read(env.lib.layout().content_path(&mask_hash, "png")).unwrap();
+    let model_sha =
+        crate::ml_models::manifest::manifest(crate::ml_models::MlModelId::Sam2).manifest_digest();
+    let alt_params = sam2::sam2_params_json(
+        &[sam2::SamPoint {
+            x: 20.0,
+            y: 20.0,
+            positive: true,
+        }],
+        64,
+        48,
+        &model_sha,
+    )
+    .unwrap();
+    let alt_hit = crate::edit::ml_assets::register_png_with_dims(
+        &env.lib,
+        &mask_png,
+        &crate::edit::ml_assets::NewMlAsset {
+            generator: MlGenerator::Sam2.as_str(),
+            params_json: &alt_params,
+            input_digest: [0x99; 32],
+            input_key: [0x88; 32],
+            os_version: "macOS 26.2 (Fake)",
+            compute_device: sam2::SAM2_COMPUTE_DEVICE,
+        },
+        Some((64, 48)),
+    )
+    .unwrap();
+    assert_eq!(alt_hit.record.hash, mask_hash);
+    drop(alt_hit.pin);
+
+    match ml_regenerate_mask(&env.env(), &sid, layer_id, &full_vp()).unwrap() {
+        MlStepOutcome::Failed(p) => {
+            assert_eq!(p.code, ProblemCode::Invalid);
+            assert!(
+                p.message.contains("複数のクリック選択条件"),
+                "unexpected message: {}",
+                p.message
+            );
+        }
+        other => panic!("expected Invalid on ambiguous SAM2 params_json, got {other:?}"),
+    }
+
+    // 5. M4: 同じマスク PNG を vision.foreground/1 でも登録し、recipes::create_from_editor が
+    //    SUPPORTED_ML_GENERATORS フィルタ前の曖昧由来エラーで拒否すること（vision.foreground/1 へすり替わらない）
+    let fg_hit = crate::edit::ml_assets::register_png_with_dims(
+        &env.lib,
+        &mask_png,
+        &crate::edit::ml_assets::NewMlAsset {
+            generator: MlGenerator::Foreground.as_str(),
+            params_json: "{}",
+            input_digest: [0x77; 32],
+            input_key: [0x66; 32],
+            os_version: "macOS 26.2 (Fake)",
+            compute_device: "Apple Vision",
+        },
+        Some((64, 48)),
+    )
+    .unwrap();
+    assert_eq!(fg_hit.record.hash, mask_hash);
+    drop(fg_hit.pin);
+
+    let keep_all: Vec<NodeId> = g_now.nodes.iter().map(|n| n.id).collect();
+    let rec_err = recipes::create_from_editor(
+        env.lib.db(),
+        env.engine.runtime().unwrap(),
+        "曖昧マスクすり替わり防止",
+        "",
+        EditorPick {
+            graph: &g_now,
+            keep: &keep_all,
+            with_format: false,
+            bindings: Vec::new(),
+            pre_steps: Vec::new(),
+        },
+    )
+    .unwrap_err();
+    match rec_err {
+        CoreError::Invalid(msg) => {
+            assert!(
+                msg.contains("複数の ML 生成器"),
+                "expected multi-generator ambiguity error, got: {msg}"
+            );
+        }
+        other => {
+            panic!("expected CoreError::Invalid for shared SAM2/Foreground PNG, got {other:?}")
+        }
+    }
+
+    close(&env.engine, &sid);
+    discard_draft(&env.env(), item_id).unwrap();
+
+    // 6. H4: レシピ見本モードでの SAM 2.1 ml_regenerate_mask 拒否
+    let (item_rec, _) = env.add_solid_rgba_png(64, 48, [30, 90, 140, 255], "sam-h4-recipe");
+    let sid_rec = env.open_img(item_rec).session;
+    let _ = step(
+        &env.env(),
+        &sid_rec,
+        vec![Step::Commit {
+            edit: Edit::AddNode {
+                at: 0,
+                op: "adjust.exposure".into(),
+                v: 1,
+                params: json!({ "ev": 0.3 }),
+                seed: None,
+                extra_inputs: Vec::new(),
+            },
+            mode: CommitMode::Step,
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let g_plain = head_graph(&env.env(), &sid_rec).unwrap();
+    let keep_plain: Vec<NodeId> = g_plain.nodes.iter().map(|n| n.id).collect();
+    let rec_id = recipes::create_from_editor(
+        env.lib.db(),
+        env.engine.runtime().unwrap(),
+        "SAM再生成レシピ見本拒否",
+        "",
+        EditorPick {
+            graph: &g_plain,
+            keep: &keep_plain,
+            with_format: false,
+            bindings: Vec::new(),
+            pre_steps: Vec::new(),
+        },
+    )
+    .unwrap();
+    close(&env.engine, &sid_rec);
+    discard_draft(&env.env(), item_rec).unwrap();
+
+    let sample = open_recipe(
+        &env.env(),
+        &OpenRequest {
+            item_id: item_rec,
+            viewport: full_vp(),
+            from_draft: false,
+            flatten_layers: false,
+        },
+        rec_id,
+    )
+    .unwrap();
+    // 見本エディタ内に単一 ML 根レイヤーを作成し由来を coreml.sam2/1 へ設定してレシピ見本ガードを検証
+    assert!(matches!(
+        ml_select(
+            &env.env(),
+            &sample.session,
+            MlGenerator::Foreground,
+            SelectionCombineMode::Replace,
+            &ivp,
+        )
+        .unwrap(),
+        MlSelectOutcome::Applied(_)
+    ));
+    let sample_adj = step(
+        &env.env(),
+        &sample.session,
+        vec![Step::AddAdjustmentLayer {
+            target: ChainTarget::Root,
+            at: None,
+            op: "adjust.exposure".into(),
+            v: 1,
+            params: json!({ "ev": 0.4 }),
+            name: Some("見本露出".into()),
+            attach_selection: false,
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let sample_layer = sample_adj.created[0];
+    let _ = step(
+        &env.env(),
+        &sample.session,
+        vec![Step::AddLayerMask {
+            layer: sample_layer,
+            init: LayerMaskInit::FromSelection,
+        }],
+        &full_vp(),
+    )
+    .unwrap();
+    let sample_ed = env.engine.editor_for(&sample.session).unwrap();
+    let sample_mask_hash = head_graph(&env.env(), &sample.session)
+        .unwrap()
+        .inputs
+        .iter()
+        .find_map(|s| match s.role {
+            kura_engine::doc::InputRole::Fixed { hash } => Some(hash.0),
+            _ => None,
+        })
+        .expect("sample mask fixed hash");
+    let sample_mask_png =
+        std::fs::read(env.lib.layout().content_path(&sample_mask_hash, "png")).unwrap();
+    let sam_hit = crate::edit::ml_assets::register_png_with_dims(
+        &env.lib,
+        &sample_mask_png,
+        &crate::edit::ml_assets::NewMlAsset {
+            generator: MlGenerator::Sam2.as_str(),
+            params_json: &alt_params,
+            input_digest: [0x55; 32],
+            input_key: [0x44; 32],
+            os_version: "macOS 26.2 (Fake)",
+            compute_device: sam2::SAM2_COMPUTE_DEVICE,
+        },
+        Some((64, 48)),
+    )
+    .unwrap();
+    drop(sam_hit.pin);
+    env.lib
+        .db()
+        .write(move |tx| {
+            tx.execute(
+                "DELETE FROM edit_ml_assets
+                  WHERE generator = 'vision.foreground/1'
+                    AND blob_id = (SELECT id FROM blobs WHERE hash = ?1)",
+                [&sample_mask_hash[..]],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    {
+        let mut g = sample_ed.lock_state();
+        g.as_mut()
+            .unwrap()
+            .ml_remembered_generators
+            .insert(sample_layer, MlGenerator::Sam2.as_str().to_string());
+    }
+    match ml_regenerate_mask(&env.env(), &sample.session, sample_layer, &full_vp()).unwrap() {
+        MlStepOutcome::Failed(p) => {
+            assert_eq!(p.code, ProblemCode::Invalid);
+            assert!(
+                p.message.contains("レシピ見本モード"),
+                "unexpected message: {}",
+                p.message
+            );
+        }
+        other => panic!(
+            "expected Invalid on SAM2 ml_regenerate_mask in recipe sample mode, got {other:?}"
+        ),
+    }
+    close(&env.engine, &sample.session);
     assert_consistent(&env.lib);
 }

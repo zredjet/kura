@@ -66,6 +66,8 @@ const VERIFY_CHUNK_BYTES: usize = 64 * 1024;
 
 /// 同一ミリ秒内でも LRU 順序が一意になる単調増加タイムスタンプ。
 static LRU_CLOCK: AtomicU64 = AtomicU64::new(1);
+/// `touch_embedding_entry` の一時ファイル名衝突を防ぐ連番カウンタ（H3）。
+static META_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn next_lru_stamp() -> u64 {
     let wall = u64::try_from(now_ms()).unwrap_or(0);
@@ -147,13 +149,26 @@ pub fn quantize_sam_points(
         .collect())
 }
 
-/// `edit_ml_assets.params_json` 用の正規 JSON 構造体（キー順を `modelSha256`, `points`, `preprocessVersion` 固定）。
+/// `edit_ml_assets.params_json` 用の正規 JSON 構造体（キー順を `height`, `modelSha256`, `points`, `preprocessVersion`, `width` 固定）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CanonicalSam2Params {
+    height: u32,
     model_sha256: String,
     points: Vec<[i32; 3]>,
     preprocess_version: u32,
+    width: u32,
+}
+
+/// `edit_ml_assets.params_json` から復元した SAM 2.1 の元プロンプト情報（M32b-3・H4）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedSam2Params {
+    /// マスク生成時の対象画像幅（px）。
+    pub width: u32,
+    /// マスク生成時の対象画像高さ（px）。
+    pub height: u32,
+    /// 保存済みクリック点列（0.1 px 量子化済み）。
+    pub points: Vec<SamPoint>,
 }
 
 /// `edit_ml_assets.params_json` に格納する決定的な正規パラメータ JSON を生成する。
@@ -175,15 +190,17 @@ pub fn sam2_params_json(
         })
         .collect();
     let payload = CanonicalSam2Params {
+        height,
         model_sha256: model_sha256.to_string(),
         points: encoded_pts,
         preprocess_version: SAM2_PREPROCESS_VERSION,
+        width,
     };
     serde_json::to_string(&payload).map_err(|e| format!("SAM 2.1 パラメータの直列化に失敗: {e}"))
 }
 
-/// `edit_ml_assets.params_json` から保存済みクリック点列を復元する（`ml_regenerate_mask` 用）。
-pub fn parse_sam2_params_json(params_json: &str) -> Result<Vec<SamPoint>, String> {
+/// `edit_ml_assets.params_json` から保存済み元寸法＋クリック点列を復元する（`ml_regenerate_mask` 用・H4）。
+pub fn parse_sam2_params_json(params_json: &str) -> Result<ParsedSam2Params, String> {
     let parsed: CanonicalSam2Params = serde_json::from_str(params_json)
         .map_err(|e| format!("SAM 2.1 のクリック点情報を読み込めません: {e}"))?;
     if parsed.preprocess_version != SAM2_PREPROCESS_VERSION {
@@ -192,15 +209,25 @@ pub fn parse_sam2_params_json(params_json: &str) -> Result<Vec<SamPoint>, String
             parsed.preprocess_version
         ));
     }
+    if parsed.width == 0 || parsed.height == 0 {
+        return Err("保存された対象画像寸法が不正です".into());
+    }
     if parsed.points.is_empty() || parsed.points.len() > SAM2_MAX_POINTS {
         return Err(format!(
             "保存されたクリック点数（{}）が範囲（1..={SAM2_MAX_POINTS}）外です",
             parsed.points.len()
         ));
     }
+    let max_x10 = i64::from(parsed.width).saturating_mul(10);
+    let max_y10 = i64::from(parsed.height).saturating_mul(10);
     let mut out = Vec::with_capacity(parsed.points.len());
     for (i, [x10, y10, lbl]) in parsed.points.into_iter().enumerate() {
-        if x10 < 0 || y10 < 0 || (lbl != 0 && lbl != 1) {
+        if x10 < 0
+            || y10 < 0
+            || i64::from(x10) > max_x10
+            || i64::from(y10) > max_y10
+            || (lbl != 0 && lbl != 1)
+        {
             return Err(format!("保存されたクリック点 #{} の値が不正です", i + 1));
         }
         out.push(SamPoint {
@@ -209,7 +236,11 @@ pub fn parse_sam2_params_json(params_json: &str) -> Result<Vec<SamPoint>, String
             positive: lbl == 1,
         });
     }
-    Ok(out)
+    Ok(ParsedSam2Params {
+        width: parsed.width,
+        height: parsed.height,
+        points: out,
+    })
 }
 
 /// 親→子ワイヤ `RequestHead.params` 用の Stage 2 デコード引数。
@@ -399,6 +430,19 @@ fn is_real_dir(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_dir())
 }
 
+fn sync_dir_nofollow(dir: &Path) {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    if O_NOFOLLOW != 0 {
+        opts.custom_flags(O_NOFOLLOW);
+    }
+    if let Ok(fd) = opts.open(dir)
+        && fd.metadata().is_ok_and(|m| m.file_type().is_dir())
+    {
+        let _ = fd.sync_all();
+    }
+}
+
 /// キャッシュ済み `staging/sam2-emb/<key>/` の非シンボリックリンク性・`meta.json`・3 ファイル厳密サイズ・
 /// 全要素有限性・BLAKE3 ダイジェストをすべて検証する。
 pub fn validate_cached_embedding(emb_dir: &Path, expected_key: &str) -> bool {
@@ -443,16 +487,19 @@ pub fn touch_embedding_entry(emb_dir: &Path) {
     let Ok(bytes) = serde_json::to_vec(&meta) else {
         return;
     };
-    let tmp_meta = emb_dir.join(format!(".meta-{}.tmp", std::process::id()));
+    let seq = META_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_meta = emb_dir.join(format!(".meta-{}-{seq}.tmp", std::process::id()));
     let _ = fs::remove_file(&tmp_meta);
-    if let Ok(mut f) = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp_meta)
-    {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true).mode(0o600);
+    if O_NOFOLLOW != 0 {
+        opts.custom_flags(O_NOFOLLOW);
+    }
+    if let Ok(mut f) = opts.open(&tmp_meta) {
         if f.write_all(&bytes).is_ok() && f.flush().is_ok() {
-            let _ = fs::rename(&tmp_meta, emb_dir.join(EMB_META_FILE));
+            if fs::rename(&tmp_meta, emb_dir.join(EMB_META_FILE)).is_err() {
+                let _ = fs::remove_file(&tmp_meta);
+            }
         } else {
             let _ = fs::remove_file(&tmp_meta);
         }
@@ -473,14 +520,25 @@ pub fn publish_embedding_atomic(
     if !is_real_dir(tmp_dir) {
         return Err("SAM 2.1 一時埋め込みディレクトリが見つからないか不正です".into());
     }
-    if !cache_root.exists() {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(cache_root)
-            .map_err(|e| format!("SAM 2.1 キャッシュルートを作成できません: {e}"))?;
-    } else if !is_real_dir(cache_root) {
-        return Err("SAM 2.1 キャッシュルートが通常ディレクトリではありません".into());
+    match fs::symlink_metadata(cache_root) {
+        Ok(meta) => {
+            if !meta.file_type().is_dir() {
+                return Err("SAM 2.1 キャッシュルートが通常ディレクトリではありません".into());
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(cache_root)
+                .map_err(|e| format!("SAM 2.1 キャッシュルートを作成できません: {e}"))?;
+            if !is_real_dir(cache_root) {
+                return Err("SAM 2.1 キャッシュルートが通常ディレクトリではありません".into());
+            }
+        }
+        Err(err) => {
+            return Err(format!("SAM 2.1 キャッシュルートを確認できません: {err}"));
+        }
     }
 
     let s0_path = tmp_dir.join(FEATS_S0_FILE);
@@ -520,9 +578,7 @@ pub fn publish_embedding_atomic(
             .map_err(|e| format!("meta.json をフラッシュできません: {e}"))?;
         let _ = f.sync_all();
     }
-    if let Ok(dir_fd) = fs::File::open(tmp_dir) {
-        let _ = dir_fd.sync_all();
-    }
+    sync_dir_nofollow(tmp_dir);
 
     let final_dir = cache_root.join(key);
     if fs::symlink_metadata(&final_dir).is_ok() {
@@ -540,11 +596,23 @@ pub fn publish_embedding_atomic(
         }
     }
 
-    fs::rename(tmp_dir, &final_dir)
-        .map_err(|e| format!("SAM 2.1 埋め込みキャッシュを原子的に公開できません: {e}"))?;
-    if let Ok(root_fd) = fs::File::open(cache_root) {
-        let _ = root_fd.sync_all();
+    if let Err(err) = fs::rename(tmp_dir, &final_dir) {
+        // 並行ワーカーが先に同一キーを公開した場合は検証済みエントリを採用する（H3）
+        if matches!(
+            err.kind(),
+            std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::DirectoryNotEmpty
+        ) && validate_cached_embedding(&final_dir, key)
+        {
+            touch_embedding_entry(&final_dir);
+            let _ = fs::remove_dir_all(tmp_dir);
+            evict_lru_embeddings(cache_root, Some(key));
+            return Ok(final_dir);
+        }
+        return Err(format!(
+            "SAM 2.1 埋め込みキャッシュを原子的に公開できません: {err}"
+        ));
     }
+    sync_dir_nofollow(cache_root);
     evict_lru_embeddings(cache_root, Some(key));
     Ok(final_dir)
 }
@@ -591,8 +659,17 @@ pub fn evict_lru_embeddings(cache_root: &Path, protect_key: Option<&str>) {
         if protect_key == Some(name.as_str()) {
             continue;
         }
-        let _ = fs::remove_dir_all(&path);
-        remaining = remaining.saturating_sub(1);
+        match fs::remove_dir_all(&path) {
+            Ok(()) => {
+                remaining = remaining.saturating_sub(1);
+            }
+            Err(_) if !path.exists() => {
+                remaining = remaining.saturating_sub(1);
+            }
+            Err(err) => {
+                tracing::warn!(%err, path = %path.display(), "古い SAM 2.1 埋め込みキャッシュを削除できませんでした");
+            }
+        }
     }
 }
 
@@ -670,10 +747,17 @@ mod tests {
         assert_eq!(a, b);
         assert_eq!(
             a,
-            r#"{"modelSha256":"abc123","points":[[123,568,1],[1000,2000,0]],"preprocessVersion":1}"#
+            r#"{"height":300,"modelSha256":"abc123","points":[[123,568,1],[1000,2000,0]],"preprocessVersion":1,"width":300}"#
         );
         let parsed = parse_sam2_params_json(&a).unwrap();
-        assert_eq!(parsed, vec![pt(12.3, 56.8, true), pt(100.0, 200.0, false)]);
+        assert_eq!(
+            parsed,
+            ParsedSam2Params {
+                width: 300,
+                height: 300,
+                points: vec![pt(12.3, 56.8, true), pt(100.0, 200.0, false)],
+            }
+        );
     }
 
     #[test]
@@ -720,5 +804,97 @@ mod tests {
         // clear_embedding_cache で全体掃除
         clear_embedding_cache(dir.path());
         assert!(!cache_root.exists());
+    }
+
+    #[test]
+    fn publish_handles_existing_valid_dir_and_touch_leaves_no_tmp_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache_root = embedding_cache_root(dir.path());
+        let key = embedding_cache_key(&[0x42; 32], "model-sha", 64, 48);
+
+        let tmp1 = cache_root.join(".tmp-race-1");
+        write_valid_f16_set(&tmp1, 0x3800);
+        let pub1 = publish_embedding_atomic(&cache_root, &tmp1, &key).unwrap();
+        assert!(validate_cached_embedding(&pub1, &key));
+
+        // 同一キーを別一時ディレクトリから再公開（並行公開競合の再現）
+        let tmp2 = cache_root.join(".tmp-race-2");
+        write_valid_f16_set(&tmp2, 0x3800);
+        let pub2 = publish_embedding_atomic(&cache_root, &tmp2, &key).unwrap();
+        assert_eq!(pub1, pub2);
+        assert!(!tmp2.exists());
+        assert!(validate_cached_embedding(&pub2, &key));
+
+        // 連続 touch 後に一時ファイルが一切残らないこと
+        touch_embedding_entry(&pub2);
+        touch_embedding_entry(&pub2);
+        for entry in fs::read_dir(&pub2).unwrap().flatten() {
+            let name = entry.file_name();
+            assert!(
+                !name.to_string_lossy().starts_with(".meta-"),
+                "一時 meta ファイルが残留: {name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn lru_eviction_skips_undeletable_entry_and_still_evicts_other_oldest() {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct RestorePerm(PathBuf);
+        impl Drop for RestorePerm {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let cache_root = embedding_cache_root(dir.path());
+        fs::create_dir_all(&cache_root).unwrap();
+
+        let mut keys = Vec::new();
+        for i in 0..6u8 {
+            let key = embedding_cache_key(&[0xA0 + i; 32], "model-sha", 32, 32);
+            let entry_dir = cache_root.join(&key);
+            write_valid_f16_set(&entry_dir, 0x3800);
+            let meta = EmbMeta {
+                version: EMB_META_VERSION,
+                key: key.clone(),
+                feats_s0_blake3: "0".repeat(64),
+                feats_s1_blake3: "0".repeat(64),
+                image_embedding_blake3: "0".repeat(64),
+                touched_ms: u64::from(i) + 1,
+            };
+            fs::write(
+                entry_dir.join(EMB_META_FILE),
+                serde_json::to_vec(&meta).unwrap(),
+            )
+            .unwrap();
+            keys.push(key);
+        }
+
+        // 最古エントリ keys[0] を 0500 にして子ファイル削除を失敗させる（root 実行時はスキップ）
+        let locked = cache_root.join(&keys[0]);
+        let _restore = RestorePerm(locked.clone());
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+        if fs::remove_dir_all(&locked).is_ok() {
+            // 特権ユーザ環境では 0500 でも削除が成功してしまうため以降をスキップ
+            return;
+        }
+
+        // 6 件中上限 4 件へ追出し：keys[0] が失敗しても remaining を誤減算せず keys[1], keys[2] の 2 件を追い出す
+        evict_lru_embeddings(&cache_root, Some(&keys[5]));
+        assert!(locked.exists(), "削除不可の keys[0] は残存");
+        assert!(
+            !cache_root.join(&keys[1]).exists(),
+            "削除失敗で枠を消費せず keys[1] を追い出すこと"
+        );
+        assert!(
+            !cache_root.join(&keys[2]).exists(),
+            "削除失敗で枠を消費せず keys[2] を追い出すこと"
+        );
+        assert!(cache_root.join(&keys[3]).exists());
+        assert!(cache_root.join(&keys[4]).exists());
+        assert!(cache_root.join(&keys[5]).exists());
     }
 }

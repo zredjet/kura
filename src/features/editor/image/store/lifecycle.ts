@@ -21,6 +21,7 @@ export interface ImageLifecycle {
   clearNodeMaskOverlay: () => void;
   commitPenCreateDraft: () => boolean;
   commitTextEdit: () => boolean;
+  resetSamState: (notifyBackend?: boolean) => void;
   sealLayerBlend: () => void;
   sealLayerEffects: () => void;
   sealLayerShape: () => void;

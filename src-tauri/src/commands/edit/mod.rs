@@ -543,6 +543,25 @@ pub async fn edit_ml_sam_select(
     .await
 }
 
+/// 進行中の SAM 2.1 クリック選択プロンプトセッションを終了する（M32b-3 H1）。
+/// `restore_base == true` で開始前の基準選択 `S0` へ復元し、`false` で確定済み選択を保ったまま閉じる。
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_ml_sam_end(
+    state: State<'_, AppState>,
+    session: String,
+    restore_base: bool,
+    viewport: EditImageViewportDto,
+) -> Result<EditSelectionDto, AppError> {
+    let lib = state.session()?;
+    blocking(move || {
+        let env = EditorEnv::of(&lib)?;
+        let vp: ImageViewport = viewport.into();
+        Ok(editor::ml_sam_end(&env, &session, restore_base, &vp)?.into())
+    })
+    .await
+}
+
 /// 背景または対応レイヤーへ `vision.foreground/1` による非破壊マスクを 1 手で適用する（M26 段 3）。
 #[tauri::command]
 #[specta::specta]

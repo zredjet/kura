@@ -768,11 +768,26 @@ impl MlMaskProvider for ProcessMlMaskProvider {
 
         let staging_abs = std::path::absolute(&staging_dir)?;
         let cache_root = sam2::embedding_cache_root(&staging_abs);
-        if !cache_root.exists() {
-            DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&cache_root)?;
+        match fs::symlink_metadata(&cache_root) {
+            Ok(meta) => {
+                if !meta.file_type().is_dir() {
+                    return Err(MlWorkerError::Failed(
+                        "SAM 2.1 キャッシュルートが通常ディレクトリではありません".into(),
+                    ));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(&cache_root)?;
+                if !fs::symlink_metadata(&cache_root).is_ok_and(|m| m.file_type().is_dir()) {
+                    return Err(MlWorkerError::Failed(
+                        "SAM 2.1 キャッシュルートが通常ディレクトリではありません".into(),
+                    ));
+                }
+            }
+            Err(err) => return Err(err.into()),
         }
         let tmp_seq = WORK_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp_emb_dir = cache_root.join(format!(".tmp-{}-{tmp_seq}", std::process::id()));

@@ -24,6 +24,9 @@ pub(in crate::edit::editor) fn record_doc_commit(
     if committed.noop {
         return;
     }
+    if st.selection.sam_session.take().is_some() {
+        st.selection.bump_change_seq();
+    }
     st.selection.timeline_redo.clear();
     if committed.merged {
         if let Some(TimelineEntry::Doc {
@@ -61,6 +64,9 @@ pub(in crate::edit::editor) fn on_direct_doc_undo(
     let after_rev = st.session.head_rev();
     if after_rev == before_rev {
         return;
+    }
+    if st.selection.sam_session.take().is_some() {
+        st.selection.bump_change_seq();
     }
     if let Some(TimelineEntry::Apply {
         before_rev: br,
@@ -116,6 +122,9 @@ pub(in crate::edit::editor) fn on_direct_doc_redo(
     if after_rev == before_rev {
         return;
     }
+    if st.selection.sam_session.take().is_some() {
+        st.selection.bump_change_seq();
+    }
     if matches!(
         st.selection.timeline_redo.last(),
         Some(TimelineEntry::Apply {
@@ -147,6 +156,9 @@ pub(in crate::edit::editor) fn unified_undo(
     st: &mut State,
     vp: &ImageViewport,
 ) -> Result<Vec<NodeId>, EditorError> {
+    if st.selection.sam_session.take().is_some() {
+        st.selection.bump_change_seq();
+    }
     if st.selection.provisional.take().is_some() {
         st.selection.bump_change_seq();
     }
@@ -271,6 +283,9 @@ pub(in crate::edit::editor) fn unified_redo(
     st: &mut State,
     vp: &ImageViewport,
 ) -> Result<Vec<NodeId>, EditorError> {
+    if st.selection.sam_session.take().is_some() {
+        st.selection.bump_change_seq();
+    }
     if st.selection.provisional.take().is_some() {
         st.selection.bump_change_seq();
     }
@@ -408,6 +423,15 @@ pub(in crate::edit::editor) fn sync_after_step(
         }
         ImageSizeStatus::Exact(full) => full,
     };
+    if st
+        .selection
+        .sam_session
+        .as_ref()
+        .is_some_and(|s| s.base_doc_rev != st.session.rev() || s.base_canvas != full)
+    {
+        st.selection.sam_session = None;
+        st.selection.bump_change_seq();
+    }
     if let Some(prev_size) = st.selection.canvas
         && prev_size != full
     {

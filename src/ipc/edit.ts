@@ -378,6 +378,18 @@ export function mlSamSelectEdit(
 }
 
 /**
+ * 進行中の SAM 2.1 クリック選択プロンプトセッションを終了する（M32b-3 H1）。
+ * `restoreBase === true` で開始前の基準選択 `S0` へ復元し、`false` で確定済み選択を保ったまま閉じる。
+ */
+export function mlSamEndEdit(
+  session: string,
+  restoreBase: boolean,
+  viewport: EditImageViewportDto,
+): Promise<EditSelectionDto> {
+  return unwrap(commands.editMlSamEnd(session, restoreBase, viewport));
+}
+
+/**
  * 機械学習で背景を非破壊マスクとして 1 手で削除する（M26 段 3）。
  */
 export function mlRemoveBackgroundEdit(

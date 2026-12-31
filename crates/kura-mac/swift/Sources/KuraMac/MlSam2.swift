@@ -24,6 +24,13 @@ private let sam2MaxPixels: Int = 64_000_000
 private let sam2ImageSize: Int = 1024
 private let sam2MaskSize: Int = 256
 private let sam2MaxPoints: Int = 14
+/// 極低確率の背景ノイズ裾（sigmoid 量子化値 1..15、確率 < ~6.1%）を厳密に 0 へ落とす閾値（M2）。
+private let sam2LowProbZeroCutoff: UInt8 = 16
+
+private func sam2AddChecked(_ a: Int, _ b: Int) -> Int? {
+    let (res, overflow) = a.addingReportingOverflow(b)
+    return overflow ? nil : res
+}
 
 private let sam2ImageEncoderBundle: String = "SAM2_1TinyImageEncoderFLOAT16.mlmodelc"
 private let sam2PromptEncoderBundle: String = "SAM2_1TinyPromptEncoderFLOAT16.mlmodelc"
@@ -343,9 +350,9 @@ private func sam2WriteExclusiveFile(atPath path: String, bytes: [UInt8]) throws 
     completed = true
 }
 
-/// `O_RDONLY | O_NOFOLLOW` で通常ファイルを開き、厳密バイト長と全 Float16 要素の `isFinite` を検証して読み込む。
+/// `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` で通常ファイルを開き、厳密バイト長と全 Float16 要素の `isFinite` を検証して読み込む。
 private func sam2ReadExactFloat16File(atPath path: String, expectedBytes: Int, label: String) throws -> [UInt8] {
-    let fd = open(path, O_RDONLY | O_NOFOLLOW)
+    let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
     guard fd >= 0 else {
         throw CodecFailure.invalid("SAM 2.1 埋め込みファイル \(label) を開けません（errno=\(errno)）")
     }
@@ -410,6 +417,10 @@ func sam2FillPackedFloat16Array(
 ) throws {
     guard expectedShape.count == 4, expectedShape[0] == 1 else {
         throw CodecFailure.invalid("期待形状が不正です（\(label)）")
+    }
+    let actualShape = array.shape.map { $0.intValue }
+    guard actualShape == expectedShape else {
+        throw CodecFailure.failed("SAM 2.1 埋め込み \(label) の形状 \(actualShape) が想定 \(expectedShape) と一致しません")
     }
     guard array.dataType == .float16 else {
         throw CodecFailure.failed("SAM 2.1 埋め込み \(label) のテンソル型が Float16 ではありません")
@@ -660,8 +671,9 @@ func sam2BuildPromptInputs(
         guard lbl == 0 || lbl == 1 else {
             throw CodecFailure.invalid("SAM 2.1 のラベルは 0 または 1 である必要があります（指定: \(lbl)）")
         }
-        let mx = min(max((Double(x) + 0.5) * Double(sam2ImageSize) / Double(srcW), 0.0), Double(sam2ImageSize))
-        let my = min(max((Double(y) + 0.5) * Double(sam2ImageSize) / Double(srcH), 0.0), Double(sam2ImageSize))
+        // 連続画像座標系 [0, srcW] × [0, srcH] -> モデル入力座標系 [0, 1024] × [0, 1024]（半画素ズレなし）
+        let mx = min(max(Double(x) * Double(sam2ImageSize) / Double(srcW), 0.0), Double(sam2ImageSize))
+        let my = min(max(Double(y) * Double(sam2ImageSize) / Double(srcH), 0.0), Double(sam2ImageSize))
         guard let bx = sam2EncodeFloatToFloat16Bits(Float(mx)),
               let by = sam2EncodeFloatToFloat16Bits(Float(my)),
               let bl = sam2EncodeFloatToFloat16Bits(Float(lbl))
@@ -796,12 +808,89 @@ func sam2SelectBestMaskIndex(from scoresArray: MLMultiArray) throws -> Int {
     }
 }
 
-/// MaskDecoder の出力 `low_res_masks` (`[1, 3, 256, 256]`) から指定インデックス `bestIdx` の
-/// `256×256` ロジットを全要素 `isFinite` 検証 + `sigmoid` → `Gray8`（`0..=255`）へ変換する。
+/// 任意次元 `MLMultiArray` の形状・データ型・非重複ストライド・全論理要素の `isFinite`（パディング領域はスキップ）を検証する。
+func sam2ValidateMultiArrayLogicalFinite(
+    _ array: MLMultiArray,
+    expectedShape: [Int],
+    label: String
+) throws {
+    let shape = array.shape.map { $0.intValue }
+    guard shape == expectedShape else {
+        throw CodecFailure.failed("SAM 2.1 のテンソル \(label) 形状 \(shape) が想定 \(expectedShape) と一致しません")
+    }
+    let strides = array.strides.map { $0.intValue }
+    let dataType = array.dataType
+    let elemSize: Int
+    switch dataType {
+    case .float16: elemSize = MemoryLayout<UInt16>.size
+    case .float32: elemSize = MemoryLayout<Float>.size
+    case .double: elemSize = MemoryLayout<Double>.size
+    default:
+        throw CodecFailure.unsupported("未対応の SAM 2.1 \(label) データ型です（\(dataType.rawValue)）")
+    }
+    try array.withUnsafeBytes { rawBuf in
+        guard sam2ValidateNonOverlappingStrides(
+            shape: expectedShape,
+            strides: strides,
+            elemSize: elemSize,
+            byteCount: rawBuf.count
+        ) else {
+            throw CodecFailure.failed("SAM 2.1 のテンソル \(label) のストライドまたはバッファ長が不正です")
+        }
+        let rank = expectedShape.count
+        guard rank > 0 else { return }
+        var coords = [Int](repeating: 0, count: rank)
+        var done = false
+        while !done {
+            var elemOff = 0
+            var d = 0
+            while d < rank {
+                elemOff += coords[d] * strides[d]
+                d += 1
+            }
+            let byteOff = elemOff * elemSize
+            switch dataType {
+            case .float16:
+                let bits = rawBuf.loadUnaligned(fromByteOffset: byteOff, as: UInt16.self)
+                guard sam2IsFiniteFloat16Bits(bits) else {
+                    throw CodecFailure.failed("SAM 2.1 のテンソル \(label) に無効な数値（NaN/Inf）が含まれています")
+                }
+            case .float32:
+                let f = rawBuf.loadUnaligned(fromByteOffset: byteOff, as: Float.self)
+                guard f.isFinite else {
+                    throw CodecFailure.failed("SAM 2.1 のテンソル \(label) に無効な数値（NaN/Inf）が含まれています")
+                }
+            case .double:
+                let v = rawBuf.loadUnaligned(fromByteOffset: byteOff, as: Double.self)
+                guard v.isFinite else {
+                    throw CodecFailure.failed("SAM 2.1 のテンソル \(label) に無効な数値（NaN/Inf）が含まれています")
+                }
+            default:
+                throw CodecFailure.unsupported("未対応の SAM 2.1 \(label) データ型です")
+            }
+            var axis = rank - 1
+            while axis >= 0 {
+                coords[axis] += 1
+                if coords[axis] < expectedShape[axis] {
+                    break
+                }
+                coords[axis] = 0
+                if axis == 0 {
+                    done = true
+                }
+                axis -= 1
+            }
+        }
+    }
+}
+
+/// MaskDecoder の出力 `low_res_masks` (`[1, 3, 256, 256]`) の全 3 プレーン論理要素を `isFinite` 検証し、
+/// 指定インデックス `bestIdx` の `256×256` ロジットへ `sigmoid`＋極低確率裾ゼロ化（`rawQ < 16 → 0`）を適用して `Gray8` を返す。
+/// 検出判定には前景確信画素数（`logit > 0 && q >= 128`）を返す。
 func sam2ExtractLowResMaskGray8(
     from lowResArray: MLMultiArray,
     bestIdx: Int
-) throws -> (bytes: [UInt8], nonZero: Int) {
+) throws -> (bytes: [UInt8], foregroundCount: Int) {
     guard bestIdx >= 0, bestIdx < 3 else {
         throw CodecFailure.invalid("SAM 2.1 マスクインデックスが範囲外です（\(bestIdx)）")
     }
@@ -836,54 +925,62 @@ func sam2ExtractLowResMaskGray8(
         let sx = strides[3]
         let planeLen = sam2MaskSize * sam2MaskSize
         var out = [UInt8](repeating: 0, count: planeLen)
-        var nonZero = 0
-        let cOff = bestIdx * sc
+        var foregroundCount = 0
 
         try out.withUnsafeMutableBufferPointer { dst in
             guard let dstBase = dst.baseAddress else { return }
-            var y = 0
-            while y < sam2MaskSize {
-                let rowOff = cOff + y * sy
-                let dstRow = y * sam2MaskSize
-                var x = 0
-                while x < sam2MaskSize {
-                    let byteOff = (rowOff + x * sx) * elemSize
-                    let logit: Double
-                    switch dataType {
-                    case .float16:
-                        let bits = rawBuf.loadUnaligned(fromByteOffset: byteOff, as: UInt16.self)
-                        let f = sam2DecodeFloat16Bits(bits)
-                        guard f.isFinite else {
-                            throw CodecFailure.failed("SAM 2.1 の出力マスクに無効な数値（NaN/Inf）が含まれています")
+            var c = 0
+            while c < 3 {
+                let cOff = c * sc
+                let isBest = (c == bestIdx)
+                var y = 0
+                while y < sam2MaskSize {
+                    let rowOff = cOff + y * sy
+                    let dstRow = y * sam2MaskSize
+                    var x = 0
+                    while x < sam2MaskSize {
+                        let byteOff = (rowOff + x * sx) * elemSize
+                        let logit: Double
+                        switch dataType {
+                        case .float16:
+                            let bits = rawBuf.loadUnaligned(fromByteOffset: byteOff, as: UInt16.self)
+                            let f = sam2DecodeFloat16Bits(bits)
+                            guard f.isFinite else {
+                                throw CodecFailure.failed("SAM 2.1 の出力マスクに無効な数値（NaN/Inf）が含まれています")
+                            }
+                            logit = Double(f)
+                        case .float32:
+                            let f = rawBuf.loadUnaligned(fromByteOffset: byteOff, as: Float.self)
+                            guard f.isFinite else {
+                                throw CodecFailure.failed("SAM 2.1 の出力マスクに無効な数値（NaN/Inf）が含まれています")
+                            }
+                            logit = Double(f)
+                        case .double:
+                            let d = rawBuf.loadUnaligned(fromByteOffset: byteOff, as: Double.self)
+                            guard d.isFinite else {
+                                throw CodecFailure.failed("SAM 2.1 の出力マスクに無効な数値（NaN/Inf）が含まれています")
+                            }
+                            logit = d
+                        default:
+                            throw CodecFailure.unsupported("未対応の SAM 2.1 low_res_masks データ型です")
                         }
-                        logit = Double(f)
-                    case .float32:
-                        let f = rawBuf.loadUnaligned(fromByteOffset: byteOff, as: Float.self)
-                        guard f.isFinite else {
-                            throw CodecFailure.failed("SAM 2.1 の出力マスクに無効な数値（NaN/Inf）が含まれています")
+                        if isBest {
+                            let prob = sam2StableSigmoid(logit)
+                            let rawQ = UInt8(clamping: Int((prob * 255.0).rounded()))
+                            let q: UInt8 = rawQ < sam2LowProbZeroCutoff ? 0 : rawQ
+                            dstBase[dstRow + x] = q
+                            if logit > 0.0 && q >= 128 {
+                                foregroundCount += 1
+                            }
                         }
-                        logit = Double(f)
-                    case .double:
-                        let d = rawBuf.loadUnaligned(fromByteOffset: byteOff, as: Double.self)
-                        guard d.isFinite else {
-                            throw CodecFailure.failed("SAM 2.1 の出力マスクに無効な数値（NaN/Inf）が含まれています")
-                        }
-                        logit = d
-                    default:
-                        throw CodecFailure.unsupported("未対応の SAM 2.1 low_res_masks データ型です")
+                        x += 1
                     }
-                    let prob = sam2StableSigmoid(logit)
-                    let q = UInt8(clamping: Int((prob * 255.0).rounded()))
-                    dstBase[dstRow + x] = q
-                    if q != 0 {
-                        nonZero += 1
-                    }
-                    x += 1
+                    y += 1
                 }
-                y += 1
+                c += 1
             }
         }
-        return (out, nonZero)
+        return (out, foregroundCount)
     }
 }
 
@@ -920,9 +1017,11 @@ public func kuraMlSam2Encode(
             writeError("SAM 2.1 エンコードの対象寸法（\(w)×\(h)）が範囲外です", err, errCap)
             return kuraInvalid
         }
+        // 末尾行パディングなしの RGBA バッファ `(height - 1) * stride + width * 4` も安全に受理する
         guard let minRow = mulChecked(w, 4),
               stride >= minRow,
-              let needed = mulChecked(stride, h),
+              let priorRows = mulChecked(h - 1, stride),
+              let needed = sam2AddChecked(priorRows, minRow),
               byteLen >= needed
         else {
             writeError("SAM 2.1 エンコードの画素バッファ長が不足しています", err, errCap)
@@ -1109,7 +1208,7 @@ public func kuraMlSam2Decode(
         }
 
         do {
-            let (maskBytes, nonZero): ([UInt8], Int) = try autoreleasepool {
+            let (maskBytes, foregroundCount): ([UInt8], Int) = try autoreleasepool {
                 let (pointsArr, labelsArr) = try sam2BuildPromptInputs(
                     xs: xs,
                     ys: ys,
@@ -1166,6 +1265,16 @@ public func kuraMlSam2Decode(
                 else {
                     throw CodecFailure.failed("SAM 2.1 PromptEncoder の出力 feature（dense_embeddings / sparse_embeddings）が見つかりません")
                 }
+                try sam2ValidateMultiArrayLogicalFinite(
+                    denseEmbeddings,
+                    expectedShape: sam2ImageEmbShape,
+                    label: "dense_embeddings"
+                )
+                try sam2ValidateMultiArrayLogicalFinite(
+                    sparseEmbeddings,
+                    expectedShape: [1, n + 1, 256],
+                    label: "sparse_embeddings"
+                )
 
                 // 重要：MaskDecoder 入力は単数形（dense_embedding / sparse_embedding）
                 let decIn = try MLDictionaryFeatureProvider(dictionary: [
@@ -1186,7 +1295,7 @@ public func kuraMlSam2Decode(
                 return try sam2ExtractLowResMaskGray8(from: lowResArr, bestIdx: bestIdx)
             }
 
-            guard nonZero > 0 else {
+            guard foregroundCount > 0 else {
                 status.pointee = kuraOK
                 outFound.pointee = 0
                 return nil

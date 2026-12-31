@@ -270,6 +270,8 @@ export interface ImageRuntime {
   mlCanceledSeq: number;
   /** 現在実行中の ML 推論が紐づくセッション（閉鎖・切替時の `edit_cancel_ml` 用）。 */
   activeMlSession: string | null;
+  /** Rust 側 `SelectionState.sam_session`（基準選択 `S0` スナップショット）が開いているか（M32b-3 H1）。 */
+  samSessionActive: boolean;
   /** ステージトーストの自動消去タイマー。 */
   stageToastTimer: ReturnType<typeof setTimeout> | null;
 }

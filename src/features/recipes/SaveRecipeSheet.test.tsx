@@ -743,10 +743,16 @@ describe('SaveRecipeSheet（M32a ML・無音自動トリム）', () => {
 
     const { unmount } = render(<SaveRecipeSheet closeAfter={null} />);
     expect(screen.queryByText(ja.saveRecipe.mlIncludedBadge)).toBeNull();
-    expect(screen.getAllByRole('checkbox')[0]).not.toBeChecked();
+    const normalCb = screen.getAllByRole('checkbox')[0]!;
+    expect(normalCb).not.toBeChecked();
+    expect(normalCb).toBeDisabled();
+    expect(screen.getByText(ja.saveRecipe.unsupportedMlMaskReason)).toBeInTheDocument();
+    // 無効化されたチェックボックスをクリックしてもチェックされず keep に混入しない（M4）
+    fireEvent.click(normalCb);
+    expect(normalCb).not.toBeChecked();
     unmount();
 
-    // 見本モード（recipe !== null）でも既定除外
+    // 見本モード（recipe !== null）でも無効化＋既定除外
     useEditorStore.setState({
       recipe: {
         id: 11,
@@ -759,8 +765,42 @@ describe('SaveRecipeSheet（M32a ML・無音自動トリム）', () => {
         savedHead: 1,
       },
     });
-    render(<SaveRecipeSheet closeAfter={null} />);
+    const { unmount: unmountSample } = render(<SaveRecipeSheet closeAfter={null} />);
     expect(screen.queryByText(ja.saveRecipe.mlIncludedBadge)).toBeNull();
-    expect(screen.getAllByRole('checkbox')[0]).not.toBeChecked();
+    const sampleCb = screen.getAllByRole('checkbox')[0]!;
+    expect(sampleCb).not.toBeChecked();
+    expect(sampleCb).toBeDisabled();
+    fireEvent.click(sampleCb);
+    expect(sampleCb).not.toBeChecked();
+    unmountSample();
+
+    // coreml.lama/1 修復パッチも同様に理由付きでチェックボックス無効化されること（M4）
+    const lamaView = {
+      ...samView,
+      layers: {
+        ...samView.layers,
+        layers: [
+          {
+            ...samView.layers!.layers[0],
+            id: 3,
+            name: '修復',
+            kind: 'pixel',
+            hasMask: false,
+            maskRef: null,
+            mlMaskGenerator: null,
+            mlPatchGenerator: 'coreml.lama/1',
+            mlPatchStale: false,
+            adjustOp: null,
+          },
+        ],
+      },
+    } as unknown as NonNullable<ReturnType<typeof useImageStore.getState>['view']>;
+    useEditorStore.setState({ recipe: null });
+    useImageStore.setState({ view: lamaView });
+    render(<SaveRecipeSheet closeAfter={null} />);
+    const lamaCb = screen.getAllByRole('checkbox')[0]!;
+    expect(lamaCb).not.toBeChecked();
+    expect(lamaCb).toBeDisabled();
+    expect(screen.getByText(ja.saveRecipe.unsupportedMlPatchReason)).toBeInTheDocument();
   });
 });

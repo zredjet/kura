@@ -10,7 +10,7 @@ use kura_engine::{Dim, Shape};
 
 use super::super::view::shape_size;
 use super::super::{Editor, EditorError, State};
-use super::expr::{SELECTION_HISTORY_MAX, SelectionExpr, SelectionSummary};
+use super::expr::{SELECTION_HISTORY_MAX, SelectionCombineMode, SelectionExpr, SelectionSummary};
 
 /// 確定済みマスク枝プレビューの公開 LRU 件数・バイト上限（段 6 サムネイル・覆い表示用。C2）。
 pub(in crate::edit::editor) const PUBLISHED_MASK_LRU: usize = 16;
@@ -68,11 +68,24 @@ pub(super) struct EvalMeta {
     pub(super) empty: bool,
 }
 
+/// 進行中 SAM 2.1 クリック選択プロンプトセッションの基準選択スナップショット（M32b-3・H1）。
+/// 複数クリック・負例クリック・ピン削除のたびに常に `combine(base_expr, SAM(allPoints))` を
+/// 評価し、全ピン削除／クリア／`Esc` で元の選択 `base_expr`（`S0`）へ厳密復元する。
+#[derive(Debug, Clone)]
+pub(in crate::edit::editor) struct SamSelectionSession {
+    pub(in crate::edit::editor) base_expr: Option<SelectionExpr>,
+    pub(in crate::edit::editor) base_doc_rev: Rev,
+    pub(in crate::edit::editor) base_canvas: (u64, u64),
+    pub(in crate::edit::editor) combine: SelectionCombineMode,
+}
+
 /// `editor::State` 内に持つセッション外の選択状態。
 #[derive(Debug, Default)]
 pub(in crate::edit::editor) struct SelectionState {
     pub(super) current: Option<SelectionExpr>,
     pub(super) provisional: Option<SelectionExpr>,
+    /// 進行中の SAM 2.1 クリック選択セッション基準選択（確定・外部操作・Undo/Redo・文書変更で破棄）。
+    pub(in crate::edit::editor) sam_session: Option<SamSelectionSession>,
     /// 選択範囲が紐づく出力 0 の等倍寸法（寸法変化の自動クリア判定用）。
     pub(super) canvas: Option<(u64, u64)>,
     /// 選択範囲専用の軽量履歴（最大 `SELECTION_HISTORY_MAX = 32` 手）。
@@ -98,6 +111,10 @@ impl SelectionState {
         self.provisional.as_ref().or(self.current.as_ref())
     }
 
+    pub(in crate::edit::editor) fn current_expr(&self) -> Option<&SelectionExpr> {
+        self.current.as_ref()
+    }
+
     /// 選択範囲の現在変更世代（ML 非同期推論中の選択変化を検出するために比較する。M26 段 3）。
     pub(in crate::edit::editor) fn change_seq(&self) -> u64 {
         self.change_seq
@@ -120,6 +137,9 @@ impl SelectionState {
             e.collect_fixed_hashes(&mut out);
         }
         if let Some(e) = self.provisional.as_ref() {
+            e.collect_fixed_hashes(&mut out);
+        }
+        if let Some(e) = self.sam_session.as_ref().and_then(|s| s.base_expr.as_ref()) {
             e.collect_fixed_hashes(&mut out);
         }
         for e in self.undo_stack.iter().flatten() {
@@ -245,11 +265,15 @@ impl SelectionState {
 
 /// 現在選択中・公開中のマスクをクリアし、`NodeCache` 外部登録と `lease.extra` も解放する。
 pub(super) fn clear_active_and_published(editor: &Editor, st: &mut State) {
-    if st.selection.current.is_some() || st.selection.provisional.is_some() {
+    if st.selection.current.is_some()
+        || st.selection.provisional.is_some()
+        || st.selection.sam_session.is_some()
+    {
         st.selection.bump_change_seq();
     }
     st.selection.current = None;
     st.selection.provisional = None;
+    st.selection.sam_session = None;
     st.selection.canvas = None;
     st.selection.eval = None;
     editor.clear_published_selection(st);

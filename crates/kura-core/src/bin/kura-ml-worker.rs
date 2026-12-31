@@ -417,8 +417,8 @@ impl MlBackend for SyntheticMlBackend {
                 let mx = f64::from(x) + 0.5;
                 let mut inside = false;
                 for p in points {
-                    let px = (f64::from(p.x) + 0.5) * f64::from(ms) / f64::from(src_width);
-                    let py = (f64::from(p.y) + 0.5) * f64::from(ms) / f64::from(src_height);
+                    let px = f64::from(p.x) * f64::from(ms) / f64::from(src_width);
+                    let py = f64::from(p.y) * f64::from(ms) / f64::from(src_height);
                     let d2 = (mx - px) * (mx - px) + (my - py) * (my - py);
                     if p.positive && d2 <= pos_r2 {
                         inside = true;
@@ -427,8 +427,8 @@ impl MlBackend for SyntheticMlBackend {
                 if inside {
                     for p in points {
                         if !p.positive {
-                            let px = (f64::from(p.x) + 0.5) * f64::from(ms) / f64::from(src_width);
-                            let py = (f64::from(p.y) + 0.5) * f64::from(ms) / f64::from(src_height);
+                            let px = f64::from(p.x) * f64::from(ms) / f64::from(src_width);
+                            let py = f64::from(p.y) * f64::from(ms) / f64::from(src_height);
                             let d2 = (mx - px) * (mx - px) + (my - py) * (my - py);
                             if d2 <= neg_r2 {
                                 inside = false;

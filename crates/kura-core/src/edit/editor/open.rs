@@ -56,6 +56,30 @@ fn open_inner(
         .runtime()
         .map_err(|e| EditorError::Unavailable(e.to_string()))?
         .clone();
+    // H3: 新セッション ID を旧エディタ終了より先に活性集合へ登録し、アイテム切替中の
+    // `old.shutdown()` で `staging/sam2-emb/` が誤削除されないようにする（途中失敗時は Drop で解除）
+    struct OpenSam2RegGuard<'a> {
+        engine: &'a Arc<super::EngineServices>,
+        staging_dir: std::path::PathBuf,
+        id: String,
+        armed: bool,
+    }
+    impl Drop for OpenSam2RegGuard<'_> {
+        fn drop(&mut self) {
+            if self.armed {
+                self.engine
+                    .unregister_editor_session(&self.id, &self.staging_dir);
+            }
+        }
+    }
+    let new_session_id = session_id();
+    env.engine.register_editor_session(&new_session_id);
+    let mut sam2_reg_guard = OpenSam2RegGuard {
+        engine: env.engine,
+        staging_dir: env.library.layout().staging_dir(),
+        id: new_session_id.clone(),
+        armed: true,
+    };
     // 前のエディタを閉じる（取り置き・キャッシュを外してから開く）
     if let Some(old) = env.engine.take_editor(None) {
         old.shutdown();
@@ -291,7 +315,7 @@ fn open_inner(
     // ここからは閉じる・ほかを開く・開く途中の中止（`cancel_open`）で止まる（エディタを置き場に入れてから読む）
     let codecs = env.engine.codecs();
     let editor = Arc::new(Editor {
-        id: session_id(),
+        id: new_session_id,
         item_id,
         original_path: original_path.clone(),
         original_format: format,
@@ -318,7 +342,9 @@ fn open_inner(
             Autosave::start(env.library.clone(), item_id, draft_interval())
         },
         recipe: recipe_id,
+        sam2_registered: AtomicBool::new(true),
     });
+    sam2_reg_guard.armed = false;
     env.engine.install_editor(editor.clone());
     // 置いたあとに確かめ直す（上の確かめと置くまでの間に、このアイテムを含む一括が積まれたら開かない。一括を積む口は置き場の
     // 錠を持ったまま開いているアイテムを読んで行を入れるので、置く前に積んだ一括はここで見え、置いたあとに積む一括は Open で
@@ -892,6 +918,7 @@ fn finish_open(
         audio: audio_state,
         sample_bound_literals,
         histograms: Vec::new(),
+        last_ml_head_digest: None,
     };
     if let (Some(a), Some(input)) = (&st.audio, st.inputs.get(&InputId(0))) {
         editor.lock_published().input = Some((input.value.clone(), a.input.decoder.clone()));

@@ -221,7 +221,12 @@ export function nudgeCropRect(key: string, shift: boolean): boolean {
 /** 道具を選ぶ（切り抜きは枠を出す。ほかの道具を選んだら切り抜き・WB スポイト・仮選択・変形・進行中描画／グラデをやめる）。 */
 export function selectTool(tool: EditorTool): void {
   const s = useImageStore.getState();
-  if (s.mlBusy !== null) return;
+  if (s.mlBusy !== null) {
+    if (s.mlBusy.kind === 'selectSam' && tool !== 'sam') {
+      imageLifecycle().resetSamState(true);
+    }
+    return;
+  }
   const es = useEditorStore.getState();
   const multiFrame = isMultiFrameImage(s.view, es.source);
   const targetFmt = targetPixelFormat(s.view, s.selectedLayerId);
@@ -306,6 +311,9 @@ export function selectTool(tool: EditorTool): void {
   if (useImageStore.getState().selectedGuideId !== null) {
     useImageStore.setState({ selectedGuideId: null });
   }
+  if (tool !== 'sam') {
+    imageLifecycle().resetSamState(true);
+  }
   if (tool === 'freeTransform') {
     startFreeTransform('free');
     return;
@@ -327,9 +335,6 @@ export function selectTool(tool: EditorTool): void {
   }
   if (s.crop) cancelCrop();
   const prev = useToolStore.getState().tool;
-  if (prev === 'sam' && tool !== 'sam' && useImageStore.getState().samPoints.length > 0) {
-    useImageStore.setState({ samPoints: [] });
-  }
   useToolStore.getState().setTool(tool);
   if (tool === 'text') {
     void ensureLibraryFonts();

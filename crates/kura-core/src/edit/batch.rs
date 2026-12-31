@@ -1743,6 +1743,16 @@ impl BatchHandler {
         let mut params_list: Vec<String> = Vec::with_capacity(recipe.ml_inputs.len());
         let mut missed: Vec<usize> = Vec::new();
         for slot in &recipe.ml_inputs {
+            // 対話専用生成器（LaMa / SAM 2.1）はデコード・キャッシュ照合前に明示早期拒否する（M4）
+            if matches!(
+                MlGenerator::parse(&slot.generator),
+                Some(MlGenerator::Lama | MlGenerator::Sam2)
+            ) {
+                return Err(Skip::skipped(
+                    "Unsupported",
+                    format!("一括処理は ML 生成器 {} に対応していません", slot.generator),
+                ));
+            }
             let params_str = String::from_utf8(
                 kura_engine::digest::canonical_within(
                     &slot.params_json,
@@ -1876,7 +1886,8 @@ impl BatchHandler {
                     format!("この環境は ML 生成器 {} に対応していません", slot.generator),
                 ));
             };
-            if !provider.supports(gen_id) {
+            if matches!(gen_id, MlGenerator::Lama | MlGenerator::Sam2) || !provider.supports(gen_id)
+            {
                 return Err(Skip::skipped(
                     "Unsupported",
                     format!("この環境は ML 生成器 {} に対応していません", slot.generator),
@@ -2050,6 +2061,13 @@ impl BatchHandler {
                     format!("この環境は ML 生成器 {} に対応していません", slot.generator),
                 ));
             };
+            if matches!(generator, MlGenerator::Lama | MlGenerator::Sam2) {
+                drop(ml_slot);
+                return Err(Skip::skipped(
+                    "Unsupported",
+                    format!("一括処理は ML 生成器 {} に対応していません", slot.generator),
+                ));
+            }
             let rgba_premultiplied = if pos == last_pos {
                 rgba_base.take().ok_or_else(|| {
                     failed(CoreError::Invalid("ML RGBA バッファがありません".into()))
