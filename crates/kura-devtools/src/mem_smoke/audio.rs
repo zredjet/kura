@@ -803,6 +803,187 @@ pub(super) fn audio_60min_eq_save_stays_within_n() {
     assert!(failed.is_empty(), "{failed:?}");
 }
 
+// ---- M34b：60 分のシームレスループクロスフェード保存（流して書く） ----
+
+pub(super) const LOOP_XFADE_CASE: &str = "audio-60min-loop-crossfade";
+
+fn loop_crossfade_graph() -> Graph {
+    let r = AUDIO_RATE;
+    single_node_graph(
+        "audio.loop_crossfade",
+        1,
+        json!({
+            "loop": { "start": 5 * 60 * r, "end": 55 * 60 * r },
+            "fadeMs": 500.0,
+            "curve": "equalPower"
+        }),
+    )
+    .unwrap()
+}
+
+fn loop_crossfade_estimate(format: &str, opts: &serde_json::Value) -> u64 {
+    let frames = AUDIO_SECONDS * AUDIO_RATE;
+    let engine = Engine::new().unwrap();
+    let codecs = CodecSet::pinned();
+    let shape = kura_engine::Shape::Audio {
+        rate: AUDIO_RATE as u32,
+        channels: 2,
+        frames: kura_engine::Dim::Exact(frames),
+    };
+    let plan = engine
+        .compile(
+            &loop_crossfade_graph(),
+            &BTreeMap::from([(InputId(0), shape)]),
+        )
+        .unwrap();
+    let spec = EstimateSpec::new(TASKS as u64)
+        .stream(OutputId(0))
+        .digests(true)
+        .input(
+            InputId(0),
+            Source::Lazy {
+                resident: AUDIO_LRU,
+            },
+        )
+        .output(
+            OutputId(0),
+            Sink::Encode {
+                codecs: &codecs,
+                format,
+                opts,
+            },
+        );
+    engine.estimate(&plan, &spec, None).unwrap().peak
+}
+
+fn loop_crossfade_flow(format: &str, opts: &serde_json::Value, out: &Path) -> (u64, u64) {
+    use kura_engine::render::cache::{Fingerprint, FingerprintedInput, NodeCache};
+    use kura_engine::testing::source::SyntheticSource;
+    use kura_engine::value::{Audio, AudioMeta};
+    use std::io::Write;
+    use std::sync::Arc;
+    let frames = AUDIO_SECONDS * AUDIO_RATE;
+    let engine = Engine::new().unwrap();
+    let codecs = CodecSet::pinned();
+    let src = Arc::new(SyntheticSource::new(
+        AUDIO_RATE as u32,
+        2,
+        frames,
+        7,
+        AUDIO_LRU,
+    ));
+    let value = Value::Audio(Arc::new(
+        Audio::from_source(src, AudioMeta::default()).unwrap(),
+    ));
+    let shapes = BTreeMap::from([(InputId(0), value.shape())]);
+    let inputs = BTreeMap::from([(
+        InputId(0),
+        FingerprintedInput {
+            value,
+            source: Digest([1; 32]),
+            fingerprint: Fingerprint(Digest([2; 32])),
+        },
+    )]);
+    let plan = engine.compile(&loop_crossfade_graph(), &shapes).unwrap();
+    let mut cache = NodeCache::new(0);
+    let mut stream = engine
+        .output_stream(&plan, &inputs, &mut cache, OutputId(0), &NoMonitor)
+        .unwrap();
+    let mut file = std::io::BufWriter::new(std::fs::File::create(out).unwrap());
+    let se = codecs
+        .encode_stream(&mut stream, format, opts, &mut file, &NoMonitor)
+        .unwrap();
+    file.flush().unwrap();
+    (se.bytes, stream.stats().area.fallbacks)
+}
+
+pub(super) fn loop_crossfade_child() {
+    let Ok(spec) = std::env::var(CASE_ENV) else {
+        return;
+    };
+    let Some((name, stage)) = spec.split_once(':') else {
+        return;
+    };
+    if name != LOOP_XFADE_CASE || stage == "base" {
+        return;
+    }
+    let path = std::path::PathBuf::from(std::env::var(FILE_ENV).unwrap());
+    let format = std::env::var(FORMAT_ENV).unwrap_or_else(|_| "wav".into());
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(TASKS)
+        .build()
+        .unwrap();
+    let t = std::time::Instant::now();
+    let (bytes, fallbacks) =
+        pool.install(|| loop_crossfade_flow(&format, &save_opts(&format), &path));
+    assert_eq!(fallbacks, 0, "{LOOP_XFADE_CASE}: fallbacks must be 0");
+    eprintln!(
+        "{name}・{format}: {bytes} バイト・fallbacks={fallbacks}・{:.2} 秒",
+        t.elapsed().as_secs_f64()
+    );
+}
+
+pub(super) fn audio_60min_loop_crossfade_save_stays_within_n() {
+    let dir = tempfile::tempdir().unwrap();
+    let format = "wav";
+    let est = loop_crossfade_estimate(format, &save_opts(format));
+    let path = dir.path().join("loop-xfade.wav");
+    let exe = std::env::current_exe().unwrap();
+    let run = |stage: &str| -> Option<(u64, String)> {
+        let out = time_l()
+            .arg(&exe)
+            .args([
+                "--exact",
+                "mem_smoke::tests::loop_crossfade_child",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+                "-q",
+            ])
+            .env(CASE_ENV, format!("{LOOP_XFADE_CASE}:{stage}"))
+            .env(FILE_ENV, &path)
+            .env(FORMAT_ENV, format)
+            .output()
+            .ok()?;
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        let footprint = stderr
+            .lines()
+            .find(|l| l.contains("peak memory footprint"))
+            .and_then(|l| l.split_whitespace().next())
+            .and_then(|n| n.parse().ok())?;
+        assert!(out.status.success(), "{stage}: {stderr}");
+        Some((footprint, stderr))
+    };
+    let (Some((base, _)), Some((peak, log))) = (run("base"), run("run")) else {
+        eprintln!(
+            "/usr/bin/time -l が使えないので、ループクロスフェード保存の煙テストを見送ります"
+        );
+        return;
+    };
+    let used = peak.saturating_sub(base);
+    let line = log
+        .lines()
+        .find(|l| l.contains(LOOP_XFADE_CASE))
+        .unwrap_or("")
+        .to_string();
+    eprintln!(
+        "{LOOP_XFADE_CASE}・{format}: 通し {:.1} MiB（N {:.1}・見積もり {:.1}）・bound {:.1} MiB・基準 {:.1} MiB・{line}",
+        mib(used),
+        mib(SAVE_N),
+        mib(est),
+        mib(bound(est)),
+        mib(base),
+    );
+    assert!(
+        used <= SAVE_N,
+        "{LOOP_XFADE_CASE}: 実測 {used} バイト > N {SAVE_N}"
+    );
+    assert!(
+        used <= bound(est),
+        "{LOOP_XFADE_CASE}: 実測 {used} バイト > 見積もり {est} × 1.25 ＋ 4 MiB"
+    );
+}
+
 // ---- M13 段 4C（F15）：60 分の音声のエディタの 1 手（kura-core のエディタの道） ----
 
 /// 子プロセスに渡すエディタのケース。

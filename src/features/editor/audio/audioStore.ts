@@ -327,6 +327,8 @@ export interface AudioEditorState {
   matchOn: boolean;
   /** 無音自動トリムの実行中フラグ（二重実行・操作競合の抑止。M27 段 3）。 */
   autoTrimBusy: boolean;
+  /** 最適ループ点探索の実行中フラグ（M34b）。 */
+  loopSnapBusy: boolean;
   /**
    * 合わせている様子（押してある間だけ）：鳴らす音ごとの下げる量（dB）と、比べる音を計っているか。
    */
@@ -383,6 +385,7 @@ function initialState(
     soloHeld: false,
     matchOn: keep?.matchOn ?? false,
     autoTrimBusy: false,
+    loopSnapBusy: false,
     matchInfo: null,
     spectrum: keep?.spectrum ?? loadSpectrumSettings(),
     spectrogram: keep?.spectrogram ?? loadSpectroSettings(),

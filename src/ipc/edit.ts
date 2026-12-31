@@ -56,6 +56,7 @@ import {
   type EditLayerThumbResultDto,
   type EditLayerTreeDto,
   type EditLiquifyEdgeDto,
+  type EditLoopSnapDto,
   type EditLoudnessDto,
   type EditLoudnessStateDto,
   type EditLutExportCheckDto,
@@ -518,6 +519,18 @@ export function detectHorizonEdit(
  */
 export function snapEdit(session: string, frame: number, radius: number): Promise<EditSnapDto> {
   return unwrap(commands.editSnap(session, frame, radius));
+}
+
+/**
+ * 相互相関とゼロ交差でシームレスなループ点を探索する（M34b）。
+ */
+export function findLoopPointsEdit(
+  session: string,
+  start: number,
+  end: number,
+  radiusFrames: number | null = null,
+): Promise<EditLoopSnapDto> {
+  return unwrap(commands.editFindLoopPoints(session, start, end, radiusFrames));
 }
 
 /**

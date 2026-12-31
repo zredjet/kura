@@ -161,6 +161,18 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "audio_60min_loop_crossfade_save_stays_within_n が子プロセスとして起こす"]
+    fn loop_crossfade_child() {
+        super::audio::loop_crossfade_child();
+    }
+
+    #[test]
+    #[ignore = "重い（--release で --ignored を付けて回す）"]
+    fn audio_60min_loop_crossfade_save_stays_within_n() {
+        super::audio::audio_60min_loop_crossfade_save_stays_within_n();
+    }
+
+    #[test]
     #[ignore = "audio_editor_60min_stays_within_n・audio_editor_60min_eq_stays_within_n・audio_editor_60min_dyn_stays_within_n が子プロセスとして起こす"]
     fn editor_child() {
         super::audio::editor_child();

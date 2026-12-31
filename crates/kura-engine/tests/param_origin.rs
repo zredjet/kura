@@ -16,6 +16,11 @@ const FREE_POINTS: &[(&str, &str)] = &[("meta.anchor_pivot", "offset")];
 const BOUND: &[(&str, &str, &[BindKind])] = &[
     ("audio.fade", "fadeIn", &[BindKind::Time]),
     ("audio.fade", "fadeOut", &[BindKind::Time]),
+    (
+        "audio.loop_crossfade",
+        "loop",
+        &[BindKind::Loop, BindKind::Time],
+    ),
     ("audio.set_loop", "loop", &[BindKind::Loop, BindKind::Time]),
     ("audio.trim", "end", &[BindKind::Time]),
     ("audio.trim", "start", &[BindKind::Time]),

@@ -504,6 +504,16 @@ fn audio_region_declarations_match() {
             );
             assert!(matches!(reach, Reach::Aligned { before: 0, .. }), "{name}");
         }
+        // シームレスループクロスフェード（M34b）：Reach::Global 禁止（SameTime または Segments 2 本）
+        if op.id() == "audio.loop_crossfade" {
+            assert!(
+                matches!(reach, Reach::SameTime)
+                    || matches!(&reach, Reach::Segments(segs) if segs.len() == 2),
+                "{name}：{reach:?}"
+            );
+            assert_eq!(op.reach(p.as_ref(), &[input.shape()]).unwrap(), reach);
+            continue;
+        }
         // リミッター（M18 段 3）：変わった範囲は Prefix、核の読みは格子の境から過去を読み直し（lead = 先読み）、直す段の
         // ブロックの前後の重なりを足した Aligned
         if op.id() == "audio.limit" {
@@ -531,6 +541,7 @@ fn audio_region_declarations_match() {
             "audio.fade",
             "audio.gain",
             "audio.limit",
+            "audio.loop_crossfade",
             "audio.mono",
             "audio.normalize",
             "audio.resample",

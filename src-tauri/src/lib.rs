@@ -96,6 +96,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::edit::edit_histogram,
             commands::edit::edit_detect_horizon,
             commands::edit::edit_snap,
+            commands::edit::edit_find_loop_points,
             commands::edit::edit_audio_auto_trim_silence,
             commands::edit::edit_eq_curve,
             commands::edit::edit_eq_match_compute,

@@ -237,7 +237,11 @@ pub fn handle_edit(
     let view = head
         .node(id)
         .ok_or_else(|| invalid(format!("ノード {} はありません", id.0)))?;
-    if view.op != op {
+    let accepts_op = match handle {
+        Handle::Loop { .. } => view.op == "audio.set_loop" || view.op == "audio.loop_crossfade",
+        _ => view.op == op,
+    };
+    if !accepts_op {
         return Err(invalid(format!("このノードは {op} ではありません")));
     }
     let enabled = view.enabled;
@@ -315,7 +319,7 @@ pub fn node_views(chain: &[TimeLink], head: &Snapshot) -> Vec<AudioNodeView> {
                     num("fadeIn").unwrap_or(0),
                     num("fadeOut").unwrap_or(0),
                 )),
-                "audio.set_loop" => p.get("loop").and_then(|r| {
+                "audio.set_loop" | "audio.loop_crossfade" => p.get("loop").and_then(|r| {
                     let (s, e) = (r.get("start")?.as_u64()?, r.get("end")?.as_u64()?);
                     Some(Marks::Loop {
                         start: forward(down, s)?,

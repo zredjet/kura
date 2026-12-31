@@ -67,6 +67,51 @@ export function targetNode(doc: EditorDoc, selected: number | null, op: string):
   return null;
 }
 
+const LOOP_OPS: readonly string[] = ['audio.set_loop', 'audio.loop_crossfade'];
+
+/**
+ * ループハンドル（ドラッグ・始め/終わり・消去）の対象ノード：
+ * 選択中のノードが `audio.set_loop` または `audio.loop_crossfade` ならそれ、
+ * なければ末尾側の有効なループノード（なければ末尾側の無効なループノード）。
+ */
+export function targetLoopNode(doc: EditorDoc, selected: number | null): number | null {
+  if (selected !== null) {
+    const op = doc.nodes[selected]?.op;
+    if (op !== undefined && LOOP_OPS.includes(op)) return selected;
+  }
+  for (let i = doc.order.length - 1; i >= 0; i--) {
+    const id = doc.order[i];
+    if (id === undefined) continue;
+    const node = doc.nodes[id];
+    if (node && node.enabled && LOOP_OPS.includes(node.op)) return id;
+  }
+  for (let i = doc.order.length - 1; i >= 0; i--) {
+    const id = doc.order[i];
+    if (id === undefined) continue;
+    const node = doc.nodes[id];
+    if (node && LOOP_OPS.includes(node.op)) return id;
+  }
+  return null;
+}
+
+/**
+ * シームレスループ作成時に再利用できる有効な `audio.loop_crossfade` ノードを返す。
+ * 下流に有効な `audio.set_loop`・`audio.trim`・`audio.resample` がある場合は再利用せず新規追加する。
+ */
+export function reusableLoopCrossfadeNode(doc: EditorDoc): number | null {
+  for (let i = doc.order.length - 1; i >= 0; i--) {
+    const id = doc.order[i];
+    if (id === undefined) continue;
+    const node = doc.nodes[id];
+    if (!node || !node.enabled) continue;
+    if (node.op === 'audio.set_loop' || node.op === 'audio.trim' || node.op === 'audio.resample') {
+      return null;
+    }
+    if (node.op === 'audio.loop_crossfade') return id;
+  }
+  return null;
+}
+
 /** 表示の結果のノード（出力につながるもの）。 */
 export function viewNode(
   nodes: readonly EditAudioNodeDto[],

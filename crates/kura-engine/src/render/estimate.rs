@@ -347,6 +347,91 @@ fn stream_windows_bound(frames: u64) -> Vec<(crate::render::region::Area, bool)>
     }
 }
 
+/// 計画内の `Reach::Segments` の副セグメント（`audio.loop_crossfade` のドナー重ね等）が中央の窓に
+/// あっても見積もりが過小にならないよう、該当区間へ掛かる窓も候補に加える。
+fn stream_windows_bound_for(
+    plan: &Plan,
+    target: Option<NodeId>,
+    frames: u64,
+) -> Result<Vec<(crate::render::region::Area, bool)>, EngineError> {
+    use crate::render::region::{Area, Reach};
+    let mut windows = stream_windows_bound(frames);
+    let Some(target_id) = target else {
+        return Ok(windows);
+    };
+    let w = (crate::audio::stream::STREAM_CHUNKS * crate::value::AUDIO_CHUNK) as u64;
+    let count = frames.div_ceil(w);
+    if count <= 3 {
+        return Ok(windows);
+    }
+    let shapes = super::area::Shapes::of(plan);
+    let mut secondary: BTreeMap<NodeId, Area> = BTreeMap::new();
+    for node in &plan.nodes {
+        if !matches!(node.inferred.shape, Shape::Audio { .. }) {
+            if node.id == target_id {
+                break;
+            }
+            continue;
+        }
+        let mut area = Area::Empty;
+        if !node.enabled {
+            if let Some(PortRef::Node { id }) = node.inputs.first()
+                && let Some(prev) = secondary.get(id)
+            {
+                area = prev.clone();
+            }
+        } else {
+            let in_shapes = shapes.inputs_of(node)?;
+            let op_in = super::op_shapes(node, &in_shapes);
+            let reach = node.op.audio_reach(node.params.as_ref(), &op_in)?;
+            if let Reach::Segments(segs) = &reach {
+                for seg in segs.iter().skip(1) {
+                    let len = seg.src_end.saturating_sub(seg.src_start);
+                    if len > 0 {
+                        area.union_with(&Area::span(
+                            seg.dst_start,
+                            seg.dst_start.saturating_add(len),
+                        ));
+                    }
+                }
+            }
+            if let Some(PortRef::Node { id }) = node.inputs.first()
+                && let Some(prev) = secondary.get(id)
+                && let Some(in_shape) = op_in.first()
+            {
+                area.union_with(&reach.forward_in(prev, in_shape));
+            }
+        }
+        if !area.is_empty() {
+            secondary.insert(node.id, area);
+        }
+        if node.id == target_id {
+            break;
+        }
+    }
+    let Some(Area::Samples(spans)) = secondary.get(&target_id) else {
+        return Ok(windows);
+    };
+    let mut seen: BTreeSet<u64> = [0, 1, count - 1].into_iter().collect();
+    let span = |k: u64| Area::span(k * w, (k.saturating_add(1) * w).min(frames));
+    for &(a, b) in spans.spans() {
+        let a = a.min(frames);
+        let b = b.min(frames);
+        if a >= b {
+            continue;
+        }
+        let k0 = (a / w).min(count - 1);
+        let k_end = ((b - 1) / w).min(count - 1);
+        let candidates = [k0, (k0 + 1).min(k_end), k_end];
+        for k in candidates {
+            if seen.insert(k) {
+                windows.push((span(k), k > 0 && k + 1 < count));
+            }
+        }
+    }
+    Ok(windows)
+}
+
 /// 範囲の描画の量（[`Engine::estimate`] の `EstimateSpec::area`）。
 #[derive(Default)]
 struct RegionCost {
@@ -398,8 +483,14 @@ impl Engine {
             return self.estimate_with(plan, spec, cache, false, None);
         };
         // 流れ：どの窓を描いても超えない見積もり（窓の候補ごとの見積もりの、ピークの最大）
-        let frames = match plan.outputs.iter().find(|o| o.0 == out) {
-            Some((_, _, Shape::Audio { frames, .. }, _)) => frames.max(),
+        let (from, frames) = match plan.outputs.iter().find(|o| o.0 == out) {
+            Some((_, from, Shape::Audio { frames, .. }, _)) => (
+                match from {
+                    PortRef::Node { id } => Some(*id),
+                    PortRef::Input { .. } => None,
+                },
+                frames.max(),
+            ),
             Some(_) => {
                 return Err(EngineError::Unsupported(
                     "音声でない出力は流せません".into(),
@@ -413,7 +504,7 @@ impl Engine {
             }
         };
         let mut most: Option<MemoryEstimate> = None;
-        for (window, pad) in stream_windows_bound(frames) {
+        for (window, pad) in stream_windows_bound_for(plan, from, frames)? {
             let mut one = spec.clone();
             one.stream = None;
             one.area = Some((out, window));
@@ -1218,7 +1309,9 @@ impl Engine {
                                     // 窓 0 の区間だけでは窓ごとの最大にならない（縮めるリサンプルでは、間の窓が上流のノードごとに
                                     // 1 チャンク多く掛かる）ので、どの窓でも超えない数え方（`stream_windows_bound`）の最大
                                     let (mut most, mut inner_held) = (0u64, Held::new());
-                                    for (window, pad) in stream_windows_bound(m) {
+                                    for (window, pad) in
+                                        stream_windows_bound_for(plan, Some(*up), m)?
+                                    {
                                         let inner = self.region_cost(
                                             plan,
                                             *up,

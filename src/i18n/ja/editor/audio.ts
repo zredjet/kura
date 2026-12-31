@@ -47,6 +47,27 @@ export const editorAudio = {
   curve: '曲線',
   loopClear: 'ループ点を消す',
   snapZero: 'ゼロ交差に吸着',
+  loopSnap: {
+    button: '最適ループ点を探す',
+    busy: '探索中…',
+    applied: (start: string, end: string, score: string) =>
+      `最適ループ点へ吸着しました（${start} – ${end}・一致度 ${score}）`,
+    failed: (reason: string) => `最適ループ点の探索に失敗しました：${reason}`,
+    stale: '編集状態が更新されたため、もう一度探索してください',
+  },
+  loopCrossfade: {
+    button: 'シームレスループを作成',
+    fadeMs: 'クロスフェード長',
+    curve: '曲線',
+    equalPower: '等パワー',
+    linear: '直線',
+    hintStartZero: '開始位置を 0 より後ろにするとクロスフェードできます',
+    hintShortIntro: '開始位置がフェード長より短いため自動短縮されます',
+    applied: (fadeMs: number, curve: string) =>
+      `シームレスループ（${fadeMs} ms・${curve}）を作成しました`,
+    updated: (fadeMs: number, curve: string) =>
+      `シームレスループ（${fadeMs} ms・${curve}）を更新しました`,
+  },
   // 選択
   selectionToTrim: '選択の範囲に切り詰める',
   selectionToLoop: '選択をループにする',

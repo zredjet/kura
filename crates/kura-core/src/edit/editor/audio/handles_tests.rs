@@ -972,3 +972,58 @@ fn fade_marks_extend_to_the_apparent_start_and_end() {
         })
     );
 }
+
+/// M34b：`Handle::Loop` が `audio.loop_crossfade` ノードの `loop` だけを更新し、`fadeMs` と `curve` を保持すること。
+#[test]
+fn loop_handle_updates_loop_crossfade_node_and_emits_marks() {
+    let env = Env::new();
+    let bytes = noise_wav(48_000, 2, 24_000, 342);
+    let id = add_audio(&env.lib, &bytes, "wav");
+    let opened = env.open(id);
+    let s = opened.session.clone();
+    let vp = Viewport::audio_idle();
+    let out = env.step(
+        &s,
+        vec![add(
+            0,
+            "audio.loop_crossfade",
+            json!({
+                "loop": { "start": 4_000, "end": 18_000 },
+                "fadeMs": 40.0,
+                "curve": "linear"
+            }),
+        )],
+        &vp,
+    );
+    assert!(out.rejected.is_none(), "{:?}", out.rejected);
+    let info = shown_audio(&out.view);
+    assert_eq!(info.loop_range, Some((4_000, 18_000)));
+    assert_eq!(
+        info.nodes[0].marks,
+        Some(Marks::Loop {
+            start: 4_000,
+            end: 18_000,
+        })
+    );
+    let out = env.step(
+        &s,
+        vec![handle(
+            Handle::Loop {
+                range: Some((5_000, 19_000)),
+            },
+            Some(1),
+            STEP,
+        )],
+        &vp,
+    );
+    assert!(out.rejected.is_none(), "{:?}", out.rejected);
+    assert_eq!(
+        params(&env, &s, 1),
+        json!({
+            "loop": { "start": 5_000, "end": 19_000 },
+            "fadeMs": 40,
+            "curve": "linear"
+        })
+    );
+    assert_eq!(shown_audio(&out.view).loop_range, Some((5_000, 19_000)));
+}
