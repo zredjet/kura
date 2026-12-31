@@ -506,6 +506,7 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
     let [m23_soft_grad_doc, m23_retouch_heal_doc] = m23_seed_docs();
     let [m24_transform_warp_doc, m24_liquify_sel_doc] = m24_seed_docs();
     let [m25_text_fx_doc, m25_shape_fx_doc] = m25_seed_docs();
+    let m33a_tone_dehaze_doc = m33a_seed_doc();
     vec![
         (
             "png",
@@ -679,6 +680,7 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 m24_liquify_sel_doc.to_canonical_json().unwrap(),
                 m25_text_fx_doc.to_canonical_json().unwrap(),
                 m25_shape_fx_doc.to_canonical_json().unwrap(),
+                m33a_tone_dehaze_doc.to_canonical_json().unwrap(),
             ],
         ),
         // M12 の段 2：文書の部品（DB から読み直す外の本文。cargo-fuzz の対象も doc_parts）。文書の JSON と、部品の組
@@ -707,6 +709,7 @@ fn targets() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 &m24_liquify_sel_doc,
                 &m25_text_fx_doc,
                 &m25_shape_fx_doc,
+                &m33a_tone_dehaze_doc,
             ]),
         ),
         // 波形の段のバイナリ（kura-peaks。解析 audio.peaks の正規の形。cargo-fuzz の対象は decode_peaks）
@@ -1133,6 +1136,15 @@ fn recipe_seeds() -> Vec<Vec<u8>> {
         Vec::new(),
     )
     .unwrap();
+    // M33a：局所トーン＋かすみの除去レシピ
+    let m33a_recipe = Recipe::new(
+        "局所トーンとかすみ除去".into(),
+        "adjust.local_tone ＋ adjust.dehaze".into(),
+        RecipeKind::Each,
+        m33a_seed_doc(),
+        Vec::new(),
+    )
+    .unwrap();
     let mut seeds: Vec<Vec<u8>> = [
         sheet,
         padded,
@@ -1153,6 +1165,7 @@ fn recipe_seeds() -> Vec<Vec<u8>> {
         m23_brush_recipe,
         m24_transform_recipe,
         m25_shape_fx_recipe,
+        m33a_recipe,
     ]
     .iter()
     .map(|r| r.to_file().unwrap())
@@ -5111,6 +5124,63 @@ fn m25_seeds_pass_their_targets() {
         .collect();
     assert_eq!(m25_recipes.len(), 1);
     for s in &m25_recipes {
+        fuzz_recipe(s).unwrap();
+    }
+    for s in get("doc_parts") {
+        fuzz_doc_parts(&s).unwrap();
+    }
+}
+
+/// M33a の文書・レシピ種（局所トーン＋かすみの除去）。
+fn m33a_seed_doc() -> Graph {
+    let mut g = Graph::new_single();
+    g.push_linear(
+        "adjust.local_tone",
+        1,
+        json!({ "clarity": 40.0, "shadows": 35.0, "highlights": -25.0, "radius": 16.0 }),
+        0,
+    )
+    .unwrap();
+    g.push_linear(
+        "adjust.dehaze",
+        1,
+        json!({ "amount": 60.0, "radius": 12.0 }),
+        0,
+    )
+    .unwrap();
+    g
+}
+
+/// `document`・`doc_parts`・`recipe` の M33a（`adjust.local_tone`・`adjust.dehaze`）種がそれぞれの対象の確かめを通る。
+#[test]
+fn m33a_seeds_pass_their_targets() {
+    let all = targets();
+    let get = |name: &str| {
+        all.iter()
+            .find(|(t, _)| *t == name)
+            .map(|(_, s)| s.clone())
+            .unwrap()
+    };
+    let m33a_docs: Vec<Vec<u8>> = get("document")
+        .into_iter()
+        .filter(|s| {
+            let txt = String::from_utf8_lossy(s);
+            txt.contains("\"adjust.local_tone\"") && txt.contains("\"adjust.dehaze\"")
+        })
+        .collect();
+    assert_eq!(m33a_docs.len(), 1);
+    for s in &m33a_docs {
+        fuzz_document(s).unwrap();
+    }
+    let m33a_recipes: Vec<Vec<u8>> = recipe_seeds()
+        .into_iter()
+        .filter(|s| {
+            let txt = String::from_utf8_lossy(s);
+            txt.contains("\"adjust.local_tone\"") && txt.contains("\"adjust.dehaze\"")
+        })
+        .collect();
+    assert_eq!(m33a_recipes.len(), 1);
+    for s in &m33a_recipes {
         fuzz_recipe(s).unwrap();
     }
     for s in get("doc_parts") {

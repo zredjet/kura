@@ -156,6 +156,30 @@ describe('操作の並び', () => {
     fireEvent.click(within(pop).getByRole('menuitem', { name: '切り抜き' }));
     expect(addOp).toHaveBeenCalledWith('image.crop');
   });
+
+  it('静止画では局所トーンとかすみの除去の両方が出て、アニメーション（Frames）ではかすみの除去が除外される（M33a）', () => {
+    setDoc([]);
+    const { unmount } = render(<OpsPanel />);
+    fireEvent.click(screen.getByRole('button', { name: t.addOp }));
+    const stillPop = screen.getByRole('dialog', { name: t.addOpMenu });
+    expect(within(stillPop).getByRole('menuitem', { name: '局所トーン' })).toBeInTheDocument();
+    expect(within(stillPop).getByRole('menuitem', { name: 'かすみの除去' })).toBeInTheDocument();
+    unmount();
+
+    useEditorStore.setState({
+      source: { kind: 'frames', width: 64, height: 32, frames: 4, format: 'rgba8', audio: null },
+    });
+    render(<OpsPanel />);
+    fireEvent.click(screen.getByRole('button', { name: t.addOp }));
+    const framesPop = screen.getByRole('dialog', { name: t.addOpMenu });
+    expect(within(framesPop).getByRole('menuitem', { name: '局所トーン' })).toBeInTheDocument();
+    expect(
+      within(framesPop).queryByRole('menuitem', { name: 'かすみの除去' }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(framesPop).queryByRole('menuitem', { name: '自動レベル補正' }),
+    ).not.toBeInTheDocument();
+  });
 });
 
 describe('引数パネル', () => {

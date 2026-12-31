@@ -131,6 +131,9 @@ pub fn tone_base(base: f64, shadows: f64, highlights: f64) -> f64 {
 /// 目標輝度 `y_new` へ色相と彩度を保って RGB を再構成する（v1 に凍結）。
 #[inline]
 pub fn reconstruct_rgb(rgb: [f64; 3], y: f64, y_new: f64) -> [f64; 3] {
+    if y_new <= 0.0 {
+        return [0.0, 0.0, 0.0];
+    }
     if rgb[0] == rgb[1] && rgb[1] == rgb[2] {
         return [y_new, y_new, y_new];
     }
@@ -182,7 +185,7 @@ fn write_local_tone_row(
     y_global: u32,
     sa: &[i64],
     sb: &[i64],
-    area: u64,
+    sw2: &[u64],
     dst: &mut [u8],
 ) -> Result<(), EngineError> {
     let in_fmt = src.format();
@@ -203,10 +206,11 @@ fn write_local_tone_row(
     let in_row_start = local_y * tr.w as usize * in_bpp;
     let in_row = &in_tile[in_row_start..in_row_start + tr.w as usize * in_bpp];
 
-    for (((raw_px, &sa_v), &sb_v), dst_px) in in_row
+    for ((((raw_px, &sa_v), &sb_v), &n2), dst_px) in in_row
         .chunks_exact(in_bpp)
         .zip(sa.iter())
         .zip(sb.iter())
+        .zip(sw2.iter())
         .zip(dst.chunks_exact_mut(out_bpp))
     {
         if gray {
@@ -220,8 +224,13 @@ fn write_local_tone_row(
                 ),
                 _ => unreachable!(),
             };
+            if has_alpha && a_u32 == 0 {
+                dst_px.copy_from_slice(raw_px);
+                continue;
+            }
+            debug_assert!(n2 > 0);
             let y_fp = fp_lut[g_u32 as usize];
-            let base_fp = eval_guided(sa_v, sb_v, y_fp, area);
+            let base_fp = eval_guided(sa_v, sb_v, y_fp, n2);
             let y_f = f64::from(y_fp) * INV_FP_ONE_F64;
             let base_f = f64::from(base_fp) * INV_FP_ONE_F64;
             let base_t = tone_base(base_f, p.shadows, p.highlights);
@@ -279,12 +288,21 @@ fn write_local_tone_row(
                 }
                 _ => unreachable!(),
             };
+            if has_alpha && a_u32 == 0 {
+                if in_fmt == PixelFormat::Indexed8 {
+                    dst_px.copy_from_slice(&[r_u32 as u8, g_u32 as u8, b_u32 as u8, 0]);
+                } else {
+                    dst_px.copy_from_slice(raw_px);
+                }
+                continue;
+            }
+            debug_assert!(n2 > 0);
             let y_fp = luma_fp(
                 fp_lut[r_u32 as usize],
                 fp_lut[g_u32 as usize],
                 fp_lut[b_u32 as usize],
             );
-            let base_fp = eval_guided(sa_v, sb_v, y_fp, area);
+            let base_fp = eval_guided(sa_v, sb_v, y_fp, n2);
             let y_f = f64::from(y_fp) * INV_FP_ONE_F64;
             let base_f = f64::from(base_fp) * INV_FP_ONE_F64;
             let base_t = tone_base(base_f, p.shadows, p.highlights);
@@ -346,8 +364,8 @@ fn apply_local_tone_value(
         GUIDED_EPS,
         mon,
         pick_ref,
-        |tx, ty, y, sa, sb, area, dst| {
-            write_local_tone_row(src, out_fmt, p, tx, ty, y, sa, sb, area, dst)
+        |tx, ty, y, sa, sb, sw2, dst| {
+            write_local_tone_row(src, out_fmt, p, tx, ty, y, sa, sb, sw2, dst)
         },
     )?;
     Ok(filter::wrap_image(px, img.meta.clone()))
@@ -390,7 +408,8 @@ impl Op for LocalTone {
                 ));
             }
         }
-        // プレビュー縮小段（level 1..=3）では半径を 1.0 まで縮めるため、`> 0.0 && <= 64.0` を受理する
+        // プレビュー縮小段（level 1..=3）では `filter::scale_positive` により `radius / 2^level` へ縮小される
+        // （例：`radius = 2.0` の段 3 は `0.25`）ため `> 0.0 && <= 64.0` を受理し、実計算の整数箱半径は `box_radius` で 1 以上へ丸める
         if !p.radius.is_finite() || p.radius <= 0.0 || p.radius > 64.0 {
             return Err(Issues::one(
                 Issue::error(
@@ -478,6 +497,14 @@ impl Op for LocalTone {
 
     fn effect(p: &LocalToneParams, _inputs: &[Shape]) -> Area {
         if p.identity() { Area::Empty } else { Area::All }
+    }
+
+    fn param_change(old: &LocalToneParams, new: &LocalToneParams, _inputs: &[Shape]) -> Area {
+        if old == new || (old.identity() && new.identity()) {
+            Area::Empty
+        } else {
+            Area::All
+        }
     }
 
     const REGION: bool = true;
@@ -686,5 +713,295 @@ mod tests {
 
         let id = LocalToneParams::default();
         assert!(LocalTone::preview_params(&id, 3, &lvl, &full).identity());
+    }
+
+    /// H1：`a == 0` 透明画素の隠れ RGB（`[0,0,0,0]` vs `[255,0,255,0]` 等）が異なっても、
+    /// `GrayA8`/`GrayA16`/`Rgba8`/`Rgba16`/`Indexed8` 全形式で `a > 0` 出力が 0 LSB 完全一致し、`a == 0` 出力バイトが不変。
+    #[test]
+    fn transparent_hidden_rgb_invariance_and_unchanged_transparent_bytes() {
+        use crate::value::Palette;
+
+        let p = LocalToneParams {
+            clarity: 75.0,
+            shadows: 50.0,
+            highlights: -40.0,
+            radius: 8.0,
+        };
+        let (w, h) = (40u32, 32u32);
+        let mk_val = |px: Raster| {
+            Value::Image(Arc::new(Image {
+                px,
+                meta: ImageMeta::default(),
+            }))
+        };
+
+        for fmt in [
+            PixelFormat::GrayA8,
+            PixelFormat::GrayA16,
+            PixelFormat::Rgba8,
+            PixelFormat::Rgba16,
+            PixelFormat::Indexed8,
+        ] {
+            let (in_a, in_b) = match fmt {
+                PixelFormat::GrayA8 => {
+                    let mut a = vec![0u8; (w * h * 2) as usize];
+                    let mut b = vec![0u8; (w * h * 2) as usize];
+                    for y in 0..h {
+                        for x in 0..w {
+                            let off = ((y * w + x) * 2) as usize;
+                            if x < 16 || y < 8 {
+                                a[off..off + 2].copy_from_slice(&[0, 0]);
+                                b[off..off + 2].copy_from_slice(&[255, 0]);
+                            } else {
+                                let g = ((x * 5 + y * 7) % 220 + 20) as u8;
+                                let al = if (x + y) % 5 == 0 { 1 } else { 255 };
+                                a[off..off + 2].copy_from_slice(&[g, al]);
+                                b[off..off + 2].copy_from_slice(&[g, al]);
+                            }
+                        }
+                    }
+                    (
+                        Raster::from_rows(w, h, fmt, None, &a).unwrap(),
+                        Raster::from_rows(w, h, fmt, None, &b).unwrap(),
+                    )
+                }
+                PixelFormat::GrayA16 => {
+                    let mut a = vec![0u8; (w * h * 4) as usize];
+                    let mut b = vec![0u8; (w * h * 4) as usize];
+                    for y in 0..h {
+                        for x in 0..w {
+                            let off = ((y * w + x) * 4) as usize;
+                            if x < 16 || y < 8 {
+                                a[off..off + 2].copy_from_slice(&0u16.to_le_bytes());
+                                a[off + 2..off + 4].copy_from_slice(&0u16.to_le_bytes());
+                                b[off..off + 2].copy_from_slice(&65535u16.to_le_bytes());
+                                b[off + 2..off + 4].copy_from_slice(&0u16.to_le_bytes());
+                            } else {
+                                let g = (((x * 137 + y * 211) % 50000) + 5000) as u16;
+                                let al = if (x + y) % 5 == 0 { 1u16 } else { 65535u16 };
+                                for buf in [&mut a, &mut b] {
+                                    buf[off..off + 2].copy_from_slice(&g.to_le_bytes());
+                                    buf[off + 2..off + 4].copy_from_slice(&al.to_le_bytes());
+                                }
+                            }
+                        }
+                    }
+                    (
+                        Raster::from_rows(w, h, fmt, None, &a).unwrap(),
+                        Raster::from_rows(w, h, fmt, None, &b).unwrap(),
+                    )
+                }
+                PixelFormat::Rgba8 => {
+                    let mut a = vec![0u8; (w * h * 4) as usize];
+                    let mut b = vec![0u8; (w * h * 4) as usize];
+                    for y in 0..h {
+                        for x in 0..w {
+                            let off = ((y * w + x) * 4) as usize;
+                            if x < 16 || y < 8 {
+                                a[off..off + 4].copy_from_slice(&[0, 0, 0, 0]);
+                                b[off..off + 4].copy_from_slice(&[255, 0, 255, 0]);
+                            } else {
+                                let px = [
+                                    ((x * 6 + y * 3) % 210 + 20) as u8,
+                                    ((x * 3 + y * 7) % 210 + 20) as u8,
+                                    ((x * 5 + y * 5) % 210 + 20) as u8,
+                                    if (x + y) % 7 == 0 { 1 } else { 255 },
+                                ];
+                                a[off..off + 4].copy_from_slice(&px);
+                                b[off..off + 4].copy_from_slice(&px);
+                            }
+                        }
+                    }
+                    (
+                        Raster::from_rows(w, h, fmt, None, &a).unwrap(),
+                        Raster::from_rows(w, h, fmt, None, &b).unwrap(),
+                    )
+                }
+                PixelFormat::Rgba16 => {
+                    let mut a = vec![0u8; (w * h * 8) as usize];
+                    let mut b = vec![0u8; (w * h * 8) as usize];
+                    for y in 0..h {
+                        for x in 0..w {
+                            let off = ((y * w + x) * 8) as usize;
+                            if x < 16 || y < 8 {
+                                a[off..off + 8].fill(0);
+                                b[off..off + 2].copy_from_slice(&65535u16.to_le_bytes());
+                                b[off + 2..off + 4].copy_from_slice(&0u16.to_le_bytes());
+                                b[off + 4..off + 6].copy_from_slice(&65535u16.to_le_bytes());
+                                b[off + 6..off + 8].copy_from_slice(&0u16.to_le_bytes());
+                            } else {
+                                let ch = [
+                                    (((x * 211 + y * 103) % 50000) + 5000) as u16,
+                                    (((x * 131 + y * 257) % 50000) + 5000) as u16,
+                                    (((x * 179 + y * 193) % 50000) + 5000) as u16,
+                                    if (x + y) % 7 == 0 { 1u16 } else { 65535u16 },
+                                ];
+                                for buf in [&mut a, &mut b] {
+                                    for (ci, v) in ch.iter().enumerate() {
+                                        buf[off + ci * 2..off + ci * 2 + 2]
+                                            .copy_from_slice(&v.to_le_bytes());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    (
+                        Raster::from_rows(w, h, fmt, None, &a).unwrap(),
+                        Raster::from_rows(w, h, fmt, None, &b).unwrap(),
+                    )
+                }
+                PixelFormat::Indexed8 => {
+                    let mut pal_a = vec![[0u8, 0, 0, 0]];
+                    let mut pal_b = vec![[255u8, 0, 255, 0]];
+                    for i in 1u8..=8 {
+                        let c = [
+                            i * 25,
+                            250 - i * 20,
+                            i * 18 + 30,
+                            if i == 1 { 1 } else { 255 },
+                        ];
+                        pal_a.push(c);
+                        pal_b.push(c);
+                    }
+                    let mut rows = vec![0u8; (w * h) as usize];
+                    for y in 0..h {
+                        for x in 0..w {
+                            rows[(y * w + x) as usize] = if x < 16 || y < 8 {
+                                0
+                            } else {
+                                (((x + y) % 8) + 1) as u8
+                            };
+                        }
+                    }
+                    (
+                        Raster::from_rows(w, h, fmt, Some(Palette { colors: pal_a }), &rows)
+                            .unwrap(),
+                        Raster::from_rows(w, h, fmt, Some(Palette { colors: pal_b }), &rows)
+                            .unwrap(),
+                    )
+                }
+                _ => unreachable!(),
+            };
+
+            let out_a =
+                apply_local_tone_value(&p, &[&mk_val(in_a.clone())], &NoMonitor, None).unwrap();
+            let out_b =
+                apply_local_tone_value(&p, &[&mk_val(in_b.clone())], &NoMonitor, None).unwrap();
+            let (Value::Image(oa), Value::Image(ob)) = (&out_a, &out_b) else {
+                panic!()
+            };
+
+            for y in 0..h {
+                for x in 0..w {
+                    let pa = oa.px.pixel(x, y).unwrap();
+                    let pb = ob.px.pixel(x, y).unwrap();
+                    if x < 16 || y < 8 {
+                        // 透明画素のバイト列は元のまま（非ゼロ RGB へ書き換えない）
+                        if fmt == PixelFormat::Indexed8 {
+                            assert_eq!(pa, &[0, 0, 0, 0], "{fmt:?} ({x},{y})");
+                            assert_eq!(pb, &[255, 0, 255, 0], "{fmt:?} ({x},{y})");
+                        } else {
+                            assert_eq!(pa, in_a.pixel(x, y).unwrap(), "{fmt:?} ({x},{y})");
+                            assert_eq!(pb, in_b.pixel(x, y).unwrap(), "{fmt:?} ({x},{y})");
+                        }
+                    } else {
+                        assert_eq!(pa, pb, "隠れ色汚染: {fmt:?} ({x},{y})");
+                    }
+                }
+            }
+        }
+    }
+
+    /// H1：一様な不透明領域＋透明背景境界で `clarity = 100` が完全不変（ハローゼロ）かつ
+    /// タイル境界を跨ぐ透過領域での E18 範囲描画が全体描画と 1 ビット一致する。
+    #[test]
+    fn uniform_opaque_on_transparent_bg_clarity_100_is_exact_and_region_matches() {
+        let (w, h) = (300u32, 280u32);
+        let mut rows = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let off = ((y * w + x) * 4) as usize;
+                if (180..290).contains(&x) && (180..270).contains(&y) {
+                    rows[off..off + 4].copy_from_slice(&[110, 140, 175, 255]);
+                } else {
+                    rows[off..off + 4].copy_from_slice(&[255, 0, 255, 0]);
+                }
+            }
+        }
+        let px = Raster::from_rows(w, h, PixelFormat::Rgba8, None, &rows).unwrap();
+        let v = Value::Image(Arc::new(Image {
+            px,
+            meta: ImageMeta::default(),
+        }));
+
+        // clarity = 100 のみ：一様な不透明矩形の縁にもハローが出ず、全画素が入力と完全一致
+        let out_clarity = apply_local_tone_value(
+            &LocalToneParams {
+                clarity: 100.0,
+                shadows: 0.0,
+                highlights: 0.0,
+                radius: 16.0,
+            },
+            &[&v],
+            &NoMonitor,
+            None,
+        )
+        .unwrap();
+        assert_eq!(out_clarity.digest().unwrap(), v.digest().unwrap());
+
+        // 透過境界がタイル (0,0)-(1,1) を跨ぐ状態での E18 範囲描画一致
+        let p = LocalToneParams {
+            clarity: 60.0,
+            shadows: 45.0,
+            highlights: -30.0,
+            radius: 16.0,
+        };
+        let full = apply_local_tone_value(&p, &[&v], &NoMonitor, None).unwrap();
+        let Value::Image(fimg) = &full else { panic!() };
+        let mut pick = Tiles::none(w, h, TILE);
+        pick.insert(0, 0);
+        pick.insert(1, 1);
+        let region_map = std::collections::BTreeMap::from([(0, pick.clone())]);
+        let part =
+            apply_local_tone_value(&p, &[&v], &NoMonitor, Some((&region_map, None))).unwrap();
+        let Value::Image(pimg) = &part else { panic!() };
+        for &(tx, ty) in &[(0u32, 0u32), (1, 1)] {
+            assert_eq!(pimg.px.tile(tx, ty), fimg.px.tile(tx, ty));
+        }
+    }
+
+    /// 飽和近黒色での厳密黒アンカー（`y_new <= 0.0` で常に `[0.0; 3]`）と、`param_change` の恒等間 `Area::Empty`。
+    #[test]
+    fn reconstruct_rgb_strict_black_anchor_and_param_change_identity() {
+        for (max_v, samples) in [
+            (255.0, &[[0u32, 0, 1], [1, 0, 0], [0, 0, 3], [2, 0, 1]][..]),
+            (
+                65_535.0,
+                &[[0u32, 0, 1], [0, 0, 20], [20, 0, 0], [10, 0, 30]][..],
+            ),
+        ] {
+            for &[r, g, b] in samples {
+                let rgb = [r as f64 / max_v, g as f64 / max_v, b as f64 / max_v];
+                let y = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+                assert_eq!(reconstruct_rgb(rgb, y, 0.0), [0.0, 0.0, 0.0]);
+                assert_eq!(reconstruct_rgb(rgb, y, -0.01), [0.0, 0.0, 0.0]);
+            }
+        }
+
+        let id_a = LocalToneParams {
+            radius: 8.0,
+            ..LocalToneParams::default()
+        };
+        let id_b = LocalToneParams {
+            radius: 32.0,
+            ..LocalToneParams::default()
+        };
+        let non_id = LocalToneParams {
+            clarity: 20.0,
+            ..LocalToneParams::default()
+        };
+        assert_eq!(LocalTone::param_change(&id_a, &id_b, &[]), Area::Empty);
+        assert_eq!(LocalTone::param_change(&non_id, &non_id, &[]), Area::Empty);
+        assert_eq!(LocalTone::param_change(&id_a, &non_id, &[]), Area::All);
     }
 }

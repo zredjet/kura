@@ -991,6 +991,7 @@ export function OpsPanel({
   addOpBadge,
   hasActiveSelection,
   onAddWithSelection,
+  isFrames,
   nodeBadge,
   nodeNote,
   renderMaskThumb,
@@ -1014,6 +1015,8 @@ export function OpsPanel({
   hasActiveSelection?: boolean;
   /** 選択範囲をマスクとして操作を追加するハンドラ。 */
   onAddWithSelection?: (opId: string) => void;
+  /** アニメーション（複数フレーム）文書を開いているか。 */
+  isFrames?: boolean;
   /** スタック行に出すバッジ（最初に形式拡張を起こす 1 ノードの `RGB へ` / `RGBA へ`）。 */
   nodeBadge?: (nodeId: number) => string | null;
   /** 展開ボディ内に添えるノード単位の注記（形式拡張の理由など）。 */
@@ -1060,6 +1063,7 @@ export function OpsPanel({
               opBadge={addOpBadge}
               hasActiveSelection={hasActiveSelection}
               onAddWithSelection={onAddWithSelection}
+              isFrames={isFrames}
             />
             {headerActions}
           </fieldset>

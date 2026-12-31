@@ -589,6 +589,8 @@ fn scaled_params_infer() {
         "adjust.channel_mixer",
         "adjust.auto_levels",
         "adjust.auto_white_balance",
+        "adjust.local_tone",
+        "adjust.dehaze",
         "filter.gaussian_blur",
         "filter.unsharp_mask",
         "filter.vignette",

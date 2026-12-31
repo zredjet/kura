@@ -158,7 +158,7 @@ fn write_dehaze_row(
     y_global: u32,
     sa: &[i64],
     sb: &[i64],
-    area: u64,
+    sw2: &[u64],
     dst: &mut [u8],
 ) -> Result<(), EngineError> {
     let in_fmt = src.format();
@@ -178,10 +178,11 @@ fn write_dehaze_row(
     let in_row_start = local_y * tr.w as usize * in_bpp;
     let in_row = &in_tile[in_row_start..in_row_start + tr.w as usize * in_bpp];
 
-    for (((raw_px, &sa_v), &sb_v), dst_px) in in_row
+    for ((((raw_px, &sa_v), &sb_v), &n2), dst_px) in in_row
         .chunks_exact(in_bpp)
         .zip(sa.iter())
         .zip(sb.iter())
+        .zip(sw2.iter())
         .zip(dst.chunks_exact_mut(out_bpp))
     {
         if gray {
@@ -195,8 +196,13 @@ fn write_dehaze_row(
                 ),
                 _ => unreachable!(),
             };
+            if has_alpha && a_u32 == 0 {
+                dst_px.copy_from_slice(raw_px);
+                continue;
+            }
+            debug_assert!(n2 > 0);
             let y_fp = fp_lut[g_u32 as usize];
-            let q_fp = eval_guided(sa_v, sb_v, y_fp, area);
+            let q_fp = eval_guided(sa_v, sb_v, y_fp, n2);
             let q = f64::from(q_fp) * INV_FP_ONE_F64;
             let v_in = f64::from(g_u32) * inv_max;
             let v_out = if remove {
@@ -204,7 +210,8 @@ fn write_dehaze_row(
                 lut::clamp01((v_in - airlight_gray) / t + airlight_gray)
             } else {
                 let veil = q.clamp(0.0, 0.95);
-                lut::clamp01(v_in * (1.0 - veil) + airlight_gray * veil)
+                let keep = 1.0 - veil;
+                lut::clamp01(v_in * keep + airlight_gray * veil)
             };
             let out_q = lut::quantize(six, v_out);
             if six {
@@ -259,12 +266,21 @@ fn write_dehaze_row(
                 }
                 _ => unreachable!(),
             };
+            if has_alpha && a_u32 == 0 {
+                if in_fmt == PixelFormat::Indexed8 {
+                    dst_px.copy_from_slice(&[r_u32 as u8, g_u32 as u8, b_u32 as u8, 0]);
+                } else {
+                    dst_px.copy_from_slice(raw_px);
+                }
+                continue;
+            }
+            debug_assert!(n2 > 0);
             let y_fp = luma_fp(
                 fp_lut[r_u32 as usize],
                 fp_lut[g_u32 as usize],
                 fp_lut[b_u32 as usize],
             );
-            let q_fp = eval_guided(sa_v, sb_v, y_fp, area);
+            let q_fp = eval_guided(sa_v, sb_v, y_fp, n2);
             let q = f64::from(q_fp) * INV_FP_ONE_F64;
             let c_in = [
                 f64::from(r_u32) * inv_max,
@@ -272,11 +288,11 @@ fn write_dehaze_row(
                 f64::from(b_u32) * inv_max,
             ];
             let c_out = if remove {
-                let inv_t = 1.0 / math::max(T_MIN, q);
+                let t = math::max(T_MIN, q);
                 [
-                    lut::clamp01((c_in[0] - airlight[0]) * inv_t + airlight[0]),
-                    lut::clamp01((c_in[1] - airlight[1]) * inv_t + airlight[1]),
-                    lut::clamp01((c_in[2] - airlight[2]) * inv_t + airlight[2]),
+                    lut::clamp01((c_in[0] - airlight[0]) / t + airlight[0]),
+                    lut::clamp01((c_in[1] - airlight[1]) / t + airlight[1]),
+                    lut::clamp01((c_in[2] - airlight[2]) / t + airlight[2]),
                 ]
             } else {
                 let veil = q.clamp(0.0, 0.95);
@@ -344,7 +360,7 @@ pub(crate) fn apply_dehaze_raster(
             };
             ((p_val * FP_ONE_F64 + 0.5) as u32).min(FP_ONE)
         },
-        |tx, ty, y, sa, sb, area, dst| {
+        |tx, ty, y, sa, sb, sw2, dst| {
             write_dehaze_row(
                 src,
                 out_fmt,
@@ -356,7 +372,7 @@ pub(crate) fn apply_dehaze_raster(
                 y,
                 sa,
                 sb,
-                area,
+                sw2,
                 dst,
             )
         },
@@ -411,7 +427,8 @@ impl Op for Dehaze {
                 .param("amount"),
             ));
         }
-        // プレビュー縮小段（level 1..=3）では半径を 2.0 まで縮めるため、`> 0.0 && <= 64.0` を受理する
+        // プレビュー縮小段（level 1..=3）では `filter::scale_positive` により `radius / 2^level` へ縮小される
+        // （例：`radius = 4.0` の段 3 は `0.5`）ため `> 0.0 && <= 64.0` を受理し、実計算の整数半径 `(r_gf, r_dcp)` は `guided_radii` で `(2, 1)` 以上へ丸める
         if !p.radius.is_finite() || p.radius <= 0.0 || p.radius > 64.0 {
             return Err(Issues::one(
                 Issue::error(
@@ -496,7 +513,11 @@ impl Op for Dehaze {
     }
 
     fn param_change(old: &DehazeParams, new: &DehazeParams, _inputs: &[Shape]) -> Area {
-        if old == new { Area::Empty } else { Area::All }
+        if old == new || (old.identity() && new.identity()) {
+            Area::Empty
+        } else {
+            Area::All
+        }
     }
 
     fn examples() -> Vec<Example<DehazeParams>> {
@@ -562,19 +583,22 @@ impl Op for Dehaze {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::doc::{Graph, InputId, InputRole, InputSlot, Node, NodeId, PortRef};
     use crate::geom::IRect;
     use crate::monitor::NoMonitor;
     use crate::render::Engine;
     use crate::render::region::Area;
     use crate::testing::region::only_tiles;
     use crate::testing::{render_with, single_node_graph};
+    use crate::value::{ImageMeta, Palette};
 
-    /// DCP+GF 核の任意タイル切り出し描画（厳密ハロー `2 * r_gf + r_dcp` の外は無効タイル）が、
+    /// DCP+GF 核の任意タイル切り出し描画（5×5 タイル格子の内側タイル `(2, 2)`、厳密ハロー `2 * r_gf + r_dcp` の外は穴タイル＋書換）が、
     /// スレッド数 1・3・16 で全体 `apply()` と 1 ビット完全一致し、ハロー外を一切読まない。
     #[test]
     fn dcp_gf_tile_crop_with_exact_halo_is_bit_identical_across_threads() {
         let engine = Engine::new().unwrap();
-        let (w, h) = (600u32, 560u32);
+        // 5×5 タイル（1280×1280）：内側タイル (2, 2) のハロー（最大 2*64+7=135 < 256）は 3×3 に収まり、外周 16 タイルが真の穴になる
+        let (w, h) = (TILE * 5, TILE * 5);
         let input = InputGen::Noise {
             w,
             h,
@@ -583,12 +607,14 @@ mod tests {
         }
         .generate()
         .unwrap();
+        let Value::Image(in_img) = &input else {
+            panic!()
+        };
 
         for (amount, radius) in [(75.0, 40.0), (-60.0, 16.0)] {
             let (r_gf, r_dcp) = guided_radii(radius);
             let halo = 2 * r_gf + r_dcp;
 
-            // 大気光を正規に取得し、全体 apply() の結果を得る
             let atmos = engine
                 .analyze::<DehazeAtmos>(&input, &NoParams {}, &NoMonitor)
                 .unwrap();
@@ -600,29 +626,49 @@ mod tests {
                 panic!()
             };
 
-            // 選んだタイル（単一・L字・飛びタイル）
             let mut pick = Tiles::none(w, h, TILE);
-            for &(tx, ty) in &[(1u32, 1u32), (2, 0), (0, 2)] {
-                pick.insert(tx, ty);
-            }
-            // 各選択タイルの厳密ハロー `2 * r_gf + r_dcp` 内だけを有効にし、外を穴タイルへ
+            pick.insert(2, 2);
+            let tr = full_img.px.tile_rect(2, 2);
+            let halo_rect = IRect::new(
+                tr.x - i64::from(halo),
+                tr.y - i64::from(halo),
+                tr.w + 2 * halo,
+                tr.h + 2 * halo,
+            );
             let mut need_rects = crate::render::region::Rects::new();
-            for (tx, ty) in pick.iter() {
-                let r = full_img.px.tile_rect(tx, ty);
-                need_rects.push(IRect::new(
-                    r.x - i64::from(halo),
-                    r.y - i64::from(halo),
-                    r.w + 2 * halo,
-                    r.h + 2 * halo,
-                ));
-            }
+            need_rects.push(halo_rect);
             let need_area = Area::frame(0, need_rects).expand(&input.shape());
 
+            // 厳密ハローの 1 px 外側（隣接タイル (1,2)/(3,2)/(2,1)/(2,3) の内側も含む）を反転させたラスタを作る
+            let mut mutated_rows = in_img.px.to_rows().unwrap();
+            let hx0 = halo_rect.x as u32;
+            let hy0 = halo_rect.y as u32;
+            let hx1 = (halo_rect.x + i64::from(halo_rect.w)) as u32;
+            let hy1 = (halo_rect.y + i64::from(halo_rect.h)) as u32;
+            for y in 0..h {
+                for x in 0..w {
+                    if x < hx0 || x >= hx1 || y < hy0 || y >= hy1 {
+                        let off = ((y * w + x) * 4) as usize;
+                        for b in &mut mutated_rows[off..off + 4] {
+                            *b ^= 0xFF;
+                        }
+                    }
+                }
+            }
+            let mutated_val = Value::Image(Arc::new(Image {
+                px: Raster::from_rows(w, h, PixelFormat::Rgba8, None, &mutated_rows).unwrap(),
+                meta: ImageMeta::default(),
+            }));
+
             for threads in [1usize, 3, 16] {
-                let partial_input = only_tiles(&input, &need_area).unwrap();
+                let partial_input = only_tiles(&mutated_val, &need_area).unwrap();
                 let Value::Image(part_in_img) = &partial_input else {
                     panic!()
                 };
+                assert!(
+                    !part_in_img.px.is_complete() && part_in_img.px.is_hole(0, 0),
+                    "5×5 格子で内側タイル (2,2) のハロー外に穴タイルがあるはず"
+                );
                 let pool = rayon::ThreadPoolBuilder::new()
                     .num_threads(threads)
                     .build()
@@ -741,5 +787,447 @@ mod tests {
 
         let id = DehazeParams::default();
         assert!(Dehaze::preview_params(&id, 3, &lvl, &full).identity());
+    }
+
+    /// H1：`a == 0` 透明画素の隠れ RGB（`[0,0,0,0]` vs `[255,0,255,0]` 等）が異なっても、
+    /// `GrayA8`/`GrayA16`/`Rgba8`/`Rgba16`/`Indexed8` 全形式・正負両側で `a > 0` 出力が 0 LSB 完全一致し、
+    /// `a == 0` 出力バイトが不変。さらに `mask.erase -> adjust.dehaze` で輪郭と内部が一致しハローが出ない。
+    #[test]
+    fn transparent_hidden_rgb_invariance_and_mask_erase_halo_free() {
+        let engine = Engine::new().unwrap();
+        let (w, h) = (40u32, 32u32);
+        let mk_val = |px: Raster| {
+            Value::Image(Arc::new(Image {
+                px,
+                meta: ImageMeta::default(),
+            }))
+        };
+
+        for fmt in [
+            PixelFormat::GrayA8,
+            PixelFormat::GrayA16,
+            PixelFormat::Rgba8,
+            PixelFormat::Rgba16,
+            PixelFormat::Indexed8,
+        ] {
+            let (in_a, in_b) = match fmt {
+                PixelFormat::GrayA8 => {
+                    let mut a = vec![0u8; (w * h * 2) as usize];
+                    let mut b = vec![0u8; (w * h * 2) as usize];
+                    for y in 0..h {
+                        for x in 0..w {
+                            let off = ((y * w + x) * 2) as usize;
+                            if x < 16 || y < 8 {
+                                a[off..off + 2].copy_from_slice(&[0, 0]);
+                                b[off..off + 2].copy_from_slice(&[255, 0]);
+                            } else {
+                                let g = ((x * 5 + y * 7) % 160 + 80) as u8;
+                                let al = if (x + y) % 5 == 0 { 1 } else { 255 };
+                                a[off..off + 2].copy_from_slice(&[g, al]);
+                                b[off..off + 2].copy_from_slice(&[g, al]);
+                            }
+                        }
+                    }
+                    (
+                        Raster::from_rows(w, h, fmt, None, &a).unwrap(),
+                        Raster::from_rows(w, h, fmt, None, &b).unwrap(),
+                    )
+                }
+                PixelFormat::GrayA16 => {
+                    let mut a = vec![0u8; (w * h * 4) as usize];
+                    let mut b = vec![0u8; (w * h * 4) as usize];
+                    for y in 0..h {
+                        for x in 0..w {
+                            let off = ((y * w + x) * 4) as usize;
+                            if x < 16 || y < 8 {
+                                a[off..off + 4].fill(0);
+                                b[off..off + 2].copy_from_slice(&65535u16.to_le_bytes());
+                                b[off + 2..off + 4].copy_from_slice(&0u16.to_le_bytes());
+                            } else {
+                                let g = (((x * 137 + y * 211) % 40000) + 18000) as u16;
+                                let al = if (x + y) % 5 == 0 { 1u16 } else { 65535u16 };
+                                for buf in [&mut a, &mut b] {
+                                    buf[off..off + 2].copy_from_slice(&g.to_le_bytes());
+                                    buf[off + 2..off + 4].copy_from_slice(&al.to_le_bytes());
+                                }
+                            }
+                        }
+                    }
+                    (
+                        Raster::from_rows(w, h, fmt, None, &a).unwrap(),
+                        Raster::from_rows(w, h, fmt, None, &b).unwrap(),
+                    )
+                }
+                PixelFormat::Rgba8 => {
+                    let mut a = vec![0u8; (w * h * 4) as usize];
+                    let mut b = vec![0u8; (w * h * 4) as usize];
+                    for y in 0..h {
+                        for x in 0..w {
+                            let off = ((y * w + x) * 4) as usize;
+                            if x < 16 || y < 8 {
+                                a[off..off + 4].copy_from_slice(&[0, 0, 0, 0]);
+                                b[off..off + 4].copy_from_slice(&[255, 0, 255, 0]);
+                            } else {
+                                let px = [
+                                    ((x * 6 + y * 3) % 150 + 85) as u8,
+                                    ((x * 3 + y * 7) % 150 + 85) as u8,
+                                    ((x * 5 + y * 5) % 150 + 85) as u8,
+                                    if (x + y) % 7 == 0 { 1 } else { 255 },
+                                ];
+                                a[off..off + 4].copy_from_slice(&px);
+                                b[off..off + 4].copy_from_slice(&px);
+                            }
+                        }
+                    }
+                    (
+                        Raster::from_rows(w, h, fmt, None, &a).unwrap(),
+                        Raster::from_rows(w, h, fmt, None, &b).unwrap(),
+                    )
+                }
+                PixelFormat::Rgba16 => {
+                    let mut a = vec![0u8; (w * h * 8) as usize];
+                    let mut b = vec![0u8; (w * h * 8) as usize];
+                    for y in 0..h {
+                        for x in 0..w {
+                            let off = ((y * w + x) * 8) as usize;
+                            if x < 16 || y < 8 {
+                                a[off..off + 8].fill(0);
+                                b[off..off + 2].copy_from_slice(&65535u16.to_le_bytes());
+                                b[off + 2..off + 4].copy_from_slice(&0u16.to_le_bytes());
+                                b[off + 4..off + 6].copy_from_slice(&65535u16.to_le_bytes());
+                                b[off + 6..off + 8].copy_from_slice(&0u16.to_le_bytes());
+                            } else {
+                                let ch = [
+                                    (((x * 211 + y * 103) % 38000) + 20000) as u16,
+                                    (((x * 131 + y * 257) % 38000) + 20000) as u16,
+                                    (((x * 179 + y * 193) % 38000) + 20000) as u16,
+                                    if (x + y) % 7 == 0 { 1u16 } else { 65535u16 },
+                                ];
+                                for buf in [&mut a, &mut b] {
+                                    for (ci, v) in ch.iter().enumerate() {
+                                        buf[off + ci * 2..off + ci * 2 + 2]
+                                            .copy_from_slice(&v.to_le_bytes());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    (
+                        Raster::from_rows(w, h, fmt, None, &a).unwrap(),
+                        Raster::from_rows(w, h, fmt, None, &b).unwrap(),
+                    )
+                }
+                PixelFormat::Indexed8 => {
+                    let mut pal_a = vec![[0u8, 0, 0, 0]];
+                    let mut pal_b = vec![[255u8, 0, 255, 0]];
+                    for i in 1u8..=8 {
+                        let c = [
+                            80 + i * 20,
+                            240 - i * 15,
+                            90 + i * 16,
+                            if i == 1 { 1 } else { 255 },
+                        ];
+                        pal_a.push(c);
+                        pal_b.push(c);
+                    }
+                    let mut rows = vec![0u8; (w * h) as usize];
+                    for y in 0..h {
+                        for x in 0..w {
+                            rows[(y * w + x) as usize] = if x < 16 || y < 8 {
+                                0
+                            } else {
+                                (((x + y) % 8) + 1) as u8
+                            };
+                        }
+                    }
+                    (
+                        Raster::from_rows(w, h, fmt, Some(Palette { colors: pal_a }), &rows)
+                            .unwrap(),
+                        Raster::from_rows(w, h, fmt, Some(Palette { colors: pal_b }), &rows)
+                            .unwrap(),
+                    )
+                }
+                _ => unreachable!(),
+            };
+
+            for amount in [75.0, -60.0] {
+                let g =
+                    single_node_graph(Dehaze::ID, 1, json!({ "amount": amount, "radius": 8.0 }))
+                        .unwrap();
+                let Value::Image(oa) = render_with(
+                    &engine,
+                    &g,
+                    mk_val(in_a.clone()),
+                    Default::default(),
+                    &NoMonitor,
+                )
+                .unwrap() else {
+                    panic!()
+                };
+                let Value::Image(ob) = render_with(
+                    &engine,
+                    &g,
+                    mk_val(in_b.clone()),
+                    Default::default(),
+                    &NoMonitor,
+                )
+                .unwrap() else {
+                    panic!()
+                };
+                for y in 0..h {
+                    for x in 0..w {
+                        let pa = oa.px.pixel(x, y).unwrap();
+                        let pb = ob.px.pixel(x, y).unwrap();
+                        if x < 16 || y < 8 {
+                            if fmt == PixelFormat::Indexed8 {
+                                assert_eq!(pa, &[0, 0, 0, 0], "{fmt:?} amt={amount} ({x},{y})");
+                                assert_eq!(pb, &[255, 0, 255, 0], "{fmt:?} amt={amount} ({x},{y})");
+                            } else {
+                                assert_eq!(
+                                    pa,
+                                    in_a.pixel(x, y).unwrap(),
+                                    "{fmt:?} amt={amount} ({x},{y})"
+                                );
+                                assert_eq!(
+                                    pb,
+                                    in_b.pixel(x, y).unwrap(),
+                                    "{fmt:?} amt={amount} ({x},{y})"
+                                );
+                            }
+                        } else {
+                            assert_eq!(pa, pb, "隠れ色汚染: {fmt:?} amt={amount} ({x},{y})");
+                        }
+                    }
+                }
+            }
+        }
+
+        // `mask.erase -> adjust.dehaze`：明るい空ブロック（大気光の源）から十分離れた位置（距離 > 2*r_gf + r_dcp = 18px）に
+        // 一様な暗い不透明領域を置き、周囲を `mask.erase` で `[0,0,0,0]` 消去してかすみ除去しても、
+        // 輪郭と内部が 0 LSB 完全一致（ハローゼロ・実際に暗く回復）かつ消去済み透明画素は [0,0,0,0] のまま
+        let (cw, ch) = (96u32, 96u32);
+        let mut base_rows = vec![0u8; (cw * ch * 4) as usize];
+        let mut mask_rows = vec![255u8; (cw * ch) as usize];
+        for y in 0..ch {
+            for x in 0..cw {
+                let off = ((y * cw + x) * 4) as usize;
+                if x < 16 && y < 16 {
+                    // 明るい空パッチ（大気光 ≈ [235, 240, 245] / 255）
+                    base_rows[off..off + 4].copy_from_slice(&[235, 240, 245, 255]);
+                    mask_rows[(y * cw + x) as usize] = 0;
+                } else {
+                    base_rows[off..off + 4].copy_from_slice(&[120, 130, 140, 255]);
+                    if (48..88).contains(&x) && (48..88).contains(&y) {
+                        mask_rows[(y * cw + x) as usize] = 0; // 40×40 の一様被写体を残す
+                    }
+                }
+            }
+        }
+        let base_px = Raster::from_rows(cw, ch, PixelFormat::Rgba8, None, &base_rows).unwrap();
+        let mask_px = Raster::from_rows(cw, ch, PixelFormat::Gray8, None, &mask_rows).unwrap();
+        let mut g = Graph::new_single();
+        g.inputs.push(InputSlot {
+            id: InputId(1),
+            role: InputRole::Fixed {
+                hash: crate::digest::Digest([2; 32]),
+            },
+            decode: Default::default(),
+        });
+        let erase_id = NodeId(1);
+        g.nodes.push(Node {
+            id: erase_id,
+            op: "mask.erase".into(),
+            v: 1,
+            inputs: vec![
+                PortRef::Input { id: InputId(0) },
+                PortRef::Input { id: InputId(1) },
+            ],
+            params: json!({ "opacity": 1.0 }),
+            enabled: true,
+            seed: 0,
+            meta: None,
+        });
+        let dehaze_id = NodeId(2);
+        g.nodes.push(Node {
+            id: dehaze_id,
+            op: Dehaze::ID.into(),
+            v: 1,
+            inputs: vec![PortRef::Node { id: erase_id }],
+            params: json!({ "amount": 80.0, "radius": 8.0 }),
+            enabled: true,
+            seed: 0,
+            meta: None,
+        });
+        g.next_id = 3;
+        g.outputs[0].from = PortRef::Node { id: dehaze_id };
+        let inputs = std::collections::BTreeMap::from([
+            (
+                InputId(0),
+                crate::render::InputValue {
+                    value: mk_val(base_px),
+                    source: crate::digest::Digest([1; 32]),
+                },
+            ),
+            (
+                InputId(1),
+                crate::render::InputValue {
+                    value: mk_val(mask_px),
+                    source: crate::digest::Digest([2; 32]),
+                },
+            ),
+        ]);
+        let plan = engine
+            .compile(
+                &g,
+                &inputs.iter().map(|(&k, v)| (k, v.value.shape())).collect(),
+            )
+            .unwrap();
+        let Value::Image(out) =
+            &engine.render(&plan, &inputs, &NoMonitor).unwrap().outputs[0].value
+        else {
+            panic!()
+        };
+        let center = out.px.pixel(68, 68).unwrap();
+        assert!(
+            center[0] < 100,
+            "かすみ除去が実際に効いているはず: center={center:?}"
+        );
+        for y in 0..ch {
+            for x in 0..cw {
+                let got = out.px.pixel(x, y).unwrap();
+                if (48..88).contains(&x) && (48..88).contains(&y) {
+                    assert_eq!(
+                        got, center,
+                        "切り抜き境界ハロー検出 ({x},{y}): {got:?} != {center:?}"
+                    );
+                } else if !(x < 16 && y < 16) {
+                    assert_eq!(got, &[0, 0, 0, 0], "消去画素が書き換わった ({x},{y})");
+                }
+            }
+        }
+    }
+
+    /// Low：グレー分岐と RGB 分岐の除算式（`/ t`）統一により、`Gray*` と同値無彩色 `Rgb*`/`Rgba*` が
+    /// 正負両側で 1 ビット完全一致する。また `param_change` は恒等間の半径変更で `Area::Empty` を返す。
+    #[test]
+    fn gray_and_neutral_rgb_are_bit_identical_and_param_change_identity() {
+        let engine = Engine::new().unwrap();
+        let (w, h) = (37u32, 29u32);
+        let mk = |px: Raster| {
+            Value::Image(Arc::new(Image {
+                px,
+                meta: ImageMeta::default(),
+            }))
+        };
+
+        for (g_fmt, c_fmt) in [
+            (PixelFormat::Gray8, PixelFormat::Rgb8),
+            (PixelFormat::GrayA8, PixelFormat::Rgba8),
+            (PixelFormat::Gray16, PixelFormat::Rgb16),
+            (PixelFormat::GrayA16, PixelFormat::Rgba16),
+        ] {
+            let six = is_16(g_fmt);
+            let has_a = g_fmt.has_alpha();
+            let g_bpp = g_fmt.bytes_per_pixel();
+            let c_bpp = c_fmt.bytes_per_pixel();
+            let mut g_rows = vec![0u8; (w * h) as usize * g_bpp];
+            let mut c_rows = vec![0u8; (w * h) as usize * c_bpp];
+            for y in 0..h {
+                for x in 0..w {
+                    let idx = (y * w + x) as usize;
+                    let transparent = has_a && x < 7 && y < 7;
+                    if six {
+                        let v = (((x * 541 + y * 997) % 55000) + 5000) as u16;
+                        let a = if transparent { 0u16 } else { 65535u16 };
+                        g_rows[idx * g_bpp..idx * g_bpp + 2].copy_from_slice(&v.to_le_bytes());
+                        c_rows[idx * c_bpp..idx * c_bpp + 2].copy_from_slice(&v.to_le_bytes());
+                        c_rows[idx * c_bpp + 2..idx * c_bpp + 4].copy_from_slice(&v.to_le_bytes());
+                        c_rows[idx * c_bpp + 4..idx * c_bpp + 6].copy_from_slice(&v.to_le_bytes());
+                        if has_a {
+                            g_rows[idx * g_bpp + 2..idx * g_bpp + 4]
+                                .copy_from_slice(&a.to_le_bytes());
+                            c_rows[idx * c_bpp + 6..idx * c_bpp + 8]
+                                .copy_from_slice(&a.to_le_bytes());
+                        }
+                    } else {
+                        let v = ((x * 13 + y * 29) % 210 + 25) as u8;
+                        let a = if transparent { 0u8 } else { 255u8 };
+                        g_rows[idx * g_bpp] = v;
+                        c_rows[idx * c_bpp] = v;
+                        c_rows[idx * c_bpp + 1] = v;
+                        c_rows[idx * c_bpp + 2] = v;
+                        if has_a {
+                            g_rows[idx * g_bpp + 1] = a;
+                            c_rows[idx * c_bpp + 3] = a;
+                        }
+                    }
+                }
+            }
+            let g_in = mk(Raster::from_rows(w, h, g_fmt, None, &g_rows).unwrap());
+            let c_in = mk(Raster::from_rows(w, h, c_fmt, None, &c_rows).unwrap());
+
+            for amount in [70.0, -55.0] {
+                let graph =
+                    single_node_graph(Dehaze::ID, 1, json!({ "amount": amount, "radius": 10.0 }))
+                        .unwrap();
+                let Value::Image(g_out) = render_with(
+                    &engine,
+                    &graph,
+                    g_in.clone(),
+                    Default::default(),
+                    &NoMonitor,
+                )
+                .unwrap() else {
+                    panic!()
+                };
+                let Value::Image(c_out) = render_with(
+                    &engine,
+                    &graph,
+                    c_in.clone(),
+                    Default::default(),
+                    &NoMonitor,
+                )
+                .unwrap() else {
+                    panic!()
+                };
+                for y in 0..h {
+                    for x in 0..w {
+                        let gp = g_out.px.pixel(x, y).unwrap();
+                        let cp = c_out.px.pixel(x, y).unwrap();
+                        if six {
+                            assert_eq!(&cp[0..2], &gp[0..2], "{g_fmt:?} amt={amount} ({x},{y}) R");
+                            assert_eq!(&cp[2..4], &gp[0..2], "{g_fmt:?} amt={amount} ({x},{y}) G");
+                            assert_eq!(&cp[4..6], &gp[0..2], "{g_fmt:?} amt={amount} ({x},{y}) B");
+                            if has_a {
+                                assert_eq!(&cp[6..8], &gp[2..4], "{g_fmt:?} ({x},{y}) A");
+                            }
+                        } else {
+                            assert_eq!(cp[0], gp[0], "{g_fmt:?} amt={amount} ({x},{y}) R");
+                            assert_eq!(cp[1], gp[0], "{g_fmt:?} amt={amount} ({x},{y}) G");
+                            assert_eq!(cp[2], gp[0], "{g_fmt:?} amt={amount} ({x},{y}) B");
+                            if has_a {
+                                assert_eq!(cp[3], gp[1], "{g_fmt:?} ({x},{y}) A");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let id_a = DehazeParams {
+            amount: 0.0,
+            radius: 8.0,
+        };
+        let id_b = DehazeParams {
+            amount: 0.0,
+            radius: 48.0,
+        };
+        let non_id = DehazeParams {
+            amount: 25.0,
+            radius: 16.0,
+        };
+        assert_eq!(Dehaze::param_change(&id_a, &id_b, &[]), Area::Empty);
+        assert_eq!(Dehaze::param_change(&non_id, &non_id, &[]), Area::Empty);
+        assert_eq!(Dehaze::param_change(&id_a, &non_id, &[]), Area::All);
     }
 }

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { ja } from '../../i18n/ja';
 import { EDIT_CATALOG, type EditNodeDto, type ParamSpec } from '../../ipc/edit';
+import type { RecipeSummaryDto } from '../../ipc/recipes';
+import { isImagePresetRecipe } from './image/PresetPopover';
 import {
   canvasDefault,
   makeCanvasLength,
@@ -25,6 +27,7 @@ import {
   maskableAdjustOps,
   numberRange,
   opCategory,
+  opSupportsFrames,
   editableSpec,
   opSpec,
   readColor,
@@ -702,5 +705,56 @@ describe('移せる古い版（M18 段 4）', () => {
     expect(editableSpec('audio.eq', 3)).toBeNull();
     expect(editableSpec('audio.gain', 0)).toBeNull();
     expect(editableSpec('no.such', 1)).toBeNull();
+  });
+});
+
+describe('アニメーション（Frames）での Lift::None 画像専用操作の除外（M33a）', () => {
+  it('静止画では局所トーンとかすみの除去の両方を出し、アニメーションでは adjust.dehaze 等の Lift::None 画像専用操作を除外する', () => {
+    expect(opSupportsFrames(spec('adjust.local_tone'))).toBe(true);
+    expect(opSupportsFrames(spec('adjust.dehaze'))).toBe(false);
+    expect(opSupportsFrames(spec('adjust.auto_levels'))).toBe(false);
+    expect(opSupportsFrames(spec('adjust.auto_white_balance'))).toBe(false);
+    expect(opSupportsFrames(spec('image.rotate'))).toBe(false);
+    expect(opSupportsFrames(spec('sprite.split_grid'))).toBe(false);
+    expect(opSupportsFrames(spec('sprite.pack_grid'))).toBe(true);
+    expect(opSupportsFrames(spec('image.convert'))).toBe(true);
+
+    const stillIds = addableOps('image').flatMap((g) => g.ops.map((o) => o.id));
+    expect(stillIds).toContain('adjust.local_tone');
+    expect(stillIds).toContain('adjust.dehaze');
+
+    const framesIds = addableOps('image', undefined, { frames: true }).flatMap((g) =>
+      g.ops.map((o) => o.id),
+    );
+    expect(framesIds).toContain('adjust.local_tone');
+    expect(framesIds).toContain('sprite.pack_grid');
+    expect(framesIds).not.toContain('adjust.dehaze');
+    expect(framesIds).not.toContain('adjust.auto_levels');
+    expect(framesIds).not.toContain('adjust.auto_white_balance');
+    expect(framesIds).not.toContain('image.rotate');
+    expect(framesIds).not.toContain('sprite.split_grid');
+
+    const baseRecipe: RecipeSummaryDto = {
+      id: 1,
+      name: 'テスト',
+      description: '',
+      kind: 'each',
+      nodes: 2,
+      ops: ['adjust.local_tone'],
+      bindings: 0,
+      mlInputs: [],
+      preSteps: [],
+      createdAt: 0,
+      updatedAt: 0,
+    };
+    const dehazeRecipe: RecipeSummaryDto = {
+      ...baseRecipe,
+      id: 2,
+      ops: ['adjust.local_tone', 'adjust.dehaze'],
+    };
+    expect(isImagePresetRecipe(baseRecipe, { frames: false })).toBe(true);
+    expect(isImagePresetRecipe(baseRecipe, { frames: true })).toBe(true);
+    expect(isImagePresetRecipe(dehazeRecipe, { frames: false })).toBe(true);
+    expect(isImagePresetRecipe(dehazeRecipe, { frames: true })).toBe(false);
   });
 });

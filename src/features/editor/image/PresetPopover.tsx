@@ -4,12 +4,13 @@ import { createPortal } from 'react-dom';
 import { RecipeIcon } from '../../../components/icons/RecipeIcon';
 import { SearchIcon } from '../../../components/icons/SearchIcon';
 import { ja } from '../../../i18n/ja';
+import { EDIT_CATALOG, type OpDescriptor } from '../../../ipc/edit';
 import type { RecipeSummaryDto } from '../../../ipc/recipes';
 import { isImeKey } from '../../../lib/ime';
 import { useRecipeStore } from '../../recipes/recipeStore';
 import styles from '../OpsPanel.module.css';
 import { applyPreset, openSavePreset, useEditorStore } from '../editorStore';
-import { opName } from '../opsCatalog';
+import { opName, opSpec, opSupportsFrames } from '../opsCatalog';
 
 const t = ja.editor.preset;
 
@@ -17,16 +18,32 @@ const POPOVER_W = 304;
 const POPOVER_MAX_H = 380;
 const EDGE_GAP = 8;
 
-/** 画像エディタのプリセット一覧に出すレシピか（1 件ごと＋操作あり＋音声操作なし）。 */
-export function isImagePresetRecipe(r: RecipeSummaryDto): boolean {
-  return (
+/**
+ * 画像エディタのプリセット一覧に出すレシピか（1 件ごと＋操作あり＋音声操作なし）。
+ * `options.frames` が true（アニメーション画像）のときは、`Lift::None` の画像専用操作を含むレシピを除外する（M33a）。
+ */
+export function isImagePresetRecipe(
+  r: RecipeSummaryDto,
+  options?: { frames?: boolean; catalog?: readonly OpDescriptor[] },
+): boolean {
+  if (!(
     r.kind === 'each' &&
     r.nodes > 0 &&
     r.ops.length > 0 &&
     r.ops.every((op) => !op.startsWith('audio.')) &&
     r.mlInputs.length === 0 &&
     r.preSteps.length === 0
-  );
+  )) {
+    return false;
+  }
+  if (options?.frames) {
+    const catalog = options.catalog ?? EDIT_CATALOG;
+    return r.ops.every((opId) => {
+      const desc = opSpec(opId, undefined, catalog);
+      return desc !== null && opSupportsFrames(desc);
+    });
+  }
+  return true;
 }
 
 function clampPopoverPos(anchor: DOMRect): { left: number; top: number } {
@@ -47,9 +64,11 @@ function clampPopoverPos(anchor: DOMRect): { left: number; top: number } {
  * - 下部から「今の調整・効果をプリセットとして保存…」を開ける。
  * - レシピ見本モード（`recipe !== null`）では表示しない（C7：呼び出し側の `ImageOps` で出し分け）。
  */
-export function PresetPopover() {
+export function PresetPopover({ isFrames }: { isFrames?: boolean } = {}) {
   const openEditor = useEditorStore((s) => s.phase === 'open');
   const hasOps = useEditorStore((s) => s.doc.order.length > 0);
+  const sourceKind = useEditorStore((s) => s.source?.kind ?? null);
+  const frames = isFrames ?? sourceKind === 'frames';
   const recipes = useRecipeStore((s) => s.list);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -58,7 +77,10 @@ export function PresetPopover() {
   const popRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
-  const presets = useMemo(() => recipes.filter(isImagePresetRecipe), [recipes]);
+  const presets = useMemo(
+    () => recipes.filter((r) => isImagePresetRecipe(r, { frames })),
+    [recipes, frames],
+  );
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return presets;
