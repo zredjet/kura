@@ -52,6 +52,7 @@ export const editorAudio = {
     busy: '探索中…',
     applied: (start: string, end: string, score: string) =>
       `最適ループ点へ吸着しました（${start} – ${end}・一致度 ${score}）`,
+    unchanged: '現在の位置が最適です',
     failed: (reason: string) => `最適ループ点の探索に失敗しました：${reason}`,
     stale: '編集状態が更新されたため、もう一度探索してください',
   },
@@ -63,6 +64,8 @@ export const editorAudio = {
     linear: '直線',
     hintStartZero: '開始位置を 0 より後ろにするとクロスフェードできます',
     hintShortIntro: '開始位置がフェード長より短いため自動短縮されます',
+    hintShortLoop: 'ループ長がフェード長の 2 倍より短いため自動短縮されます',
+    hintShortBoth: '開始位置およびループ長が短いためフェード長は自動短縮されます',
     applied: (fadeMs: number, curve: string) =>
       `シームレスループ（${fadeMs} ms・${curve}）を作成しました`,
     updated: (fadeMs: number, curve: string) =>

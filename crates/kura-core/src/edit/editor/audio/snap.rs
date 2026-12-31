@@ -7,12 +7,22 @@
 //!   位置で、|g − f| ≤ r のもの（読む区間の左端 f − r − 1 は前の標本との比べのためだけに読む）。|g − f| が最も小さいもの
 //!   （同じなら小さい g）。なければ `found: false` で f を返す。
 
+use std::collections::BinaryHeap;
+
 use kura_engine::Shape;
+use kura_engine::audio::source::read_through;
+use kura_engine::audio::stream::{AudioSink, StreamInfo};
 use kura_engine::budget::Class;
+use kura_engine::codec::try_vec;
+use kura_engine::doc::PortRef;
+use kura_engine::error::EngineError;
+use kura_engine::mapping::TimeMap;
+use kura_engine::monitor::Monitor;
 use kura_engine::render::area::AreaRequest;
 use kura_engine::render::cache::NodeCache;
 use kura_engine::render::estimate::{CacheProbe, EstimateSpec, Source};
-use kura_engine::render::region::{Area, PartialValue};
+use kura_engine::render::port::PortSide;
+use kura_engine::render::region::{Area, PartialValue, Spans};
 
 use super::super::{EditorEnv, EditorError, ProblemCode, editor_of, settle};
 
@@ -207,7 +217,76 @@ fn mix_mono(planes: &[Vec<f32>]) -> Vec<f64> {
         .collect()
 }
 
-/// 候補位置と傾き符号（`+1` 立ち上がり、`-1` 立ち下がり、`0` その他）を集める。
+#[derive(Eq, PartialEq)]
+struct LoopCand {
+    dist: u64,
+    rank: u8,
+    g: u64,
+    slope: i8,
+}
+
+impl Ord for LoopCand {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.dist, self.rank, self.g).cmp(&(other.dist, other.rank, other.g))
+    }
+}
+
+impl PartialOrd for LoopCand {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// 2 窓 `[s_lo, s_hi)`・`[e_lo, e_hi)` だけをストリーミング受領する有界シンク。
+struct WindowPairSink {
+    s_lo: u64,
+    s_planes: Vec<Vec<f32>>,
+    e_lo: u64,
+    e_planes: Vec<Vec<f32>>,
+}
+
+impl WindowPairSink {
+    fn copy_into(dst_lo: u64, dst_planes: &mut [Vec<f32>], start: u64, src_planes: &[&[f32]]) {
+        for (dst, src) in dst_planes.iter_mut().zip(src_planes) {
+            let dst_end = dst_lo.saturating_add(dst.len() as u64);
+            let src_end = start.saturating_add(src.len() as u64);
+            let (a, b) = (start.max(dst_lo), src_end.min(dst_end));
+            if a >= b {
+                continue;
+            }
+            let da = (a - dst_lo) as usize;
+            let sa = (a - start) as usize;
+            let len = (b - a) as usize;
+            dst[da..da + len].copy_from_slice(&src[sa..sa + len]);
+        }
+    }
+}
+
+impl AudioSink for WindowPairSink {
+    fn begin(&mut self, _info: &StreamInfo) -> Result<(), EngineError> {
+        Ok(())
+    }
+
+    fn feed(
+        &mut self,
+        start: u64,
+        planes: &[&[f32]],
+        mon: &dyn Monitor,
+    ) -> Result<(), EngineError> {
+        if mon.canceled() {
+            return Err(EngineError::Canceled);
+        }
+        Self::copy_into(self.s_lo, &mut self.s_planes, start, planes);
+        Self::copy_into(self.e_lo, &mut self.e_planes, start, planes);
+        Ok(())
+    }
+
+    fn finish(&mut self) -> Result<(), EngineError> {
+        Ok(())
+    }
+}
+
+/// 候補位置と傾き符号（`+1` 立ち上がり、`-1` 立ち下がり、`0` その他）を有界ヒープで集める。
 fn collect_candidates(
     mono: &[f64],
     offset: u64,
@@ -222,13 +301,11 @@ fn collect_candidates(
         return Vec::new();
     }
     let win_end = offset + mono.len() as u64;
-    let mut crossings: Vec<(u64, i8)> = Vec::new();
-    for g in lo..=hi {
-        if g < offset || g > win_end {
-            continue;
-        }
-        if g == win_end {
-            // クリップ終端（`end == frames`）の直前サンプル
+    let scan_hi = hi.saturating_add(1).min(win_end.saturating_sub(1));
+    let mut heap: BinaryHeap<LoopCand> = BinaryHeap::with_capacity(LOOP_CANDIDATE_CAP + 1);
+    let mut prev_cand_g: Option<u64> = None;
+    for g in lo..=scan_hi {
+        if g < offset || g >= win_end {
             continue;
         }
         let idx = (g - offset) as usize;
@@ -256,28 +333,31 @@ fn collect_candidates(
         } else {
             continue;
         };
-        if cand_g < min_pos || cand_g > max_pos {
+        if cand_g < lo || cand_g > hi {
             continue;
         }
-        if crossings
-            .last()
-            .is_some_and(|&(prev_g, _)| prev_g == cand_g)
-        {
+        if prev_cand_g == Some(cand_g) {
             continue;
         }
-        crossings.push((cand_g, slope));
+        prev_cand_g = Some(cand_g);
+        let cand = LoopCand {
+            dist: cand_g.abs_diff(target),
+            rank: if slope > 0 { 0u8 } else { 1u8 },
+            g: cand_g,
+            slope,
+        };
+        if heap.len() < LOOP_CANDIDATE_CAP {
+            heap.push(cand);
+        } else if heap.peek().is_some_and(|worst| cand < *worst) {
+            heap.pop();
+            heap.push(cand);
+        }
     }
-    crossings.sort_by_key(|&(g, slope)| {
-        let rising_rank = if slope > 0 { 0u8 } else { 1u8 };
-        (g.abs_diff(target), rising_rank, g)
-    });
-    crossings.truncate(LOOP_CANDIDATE_CAP);
+    let mut cands = heap.into_vec();
+    cands.sort_by_key(|c| (c.dist, c.rank, c.g));
+    let mut crossings: Vec<(u64, i8)> = cands.into_iter().map(|c| (c.g, c.slope)).collect();
 
     if crossings.len() < LOOP_MIN_ZERO_CROSSINGS {
-        let clamped_target = target.clamp(lo, hi);
-        if !crossings.iter().any(|&(g, _)| g == clamped_target) {
-            crossings.push((clamped_target, 0));
-        }
         let span = hi - lo;
         let step_count = (LOOP_FALLBACK_CANDIDATES - 1).max(1) as u64;
         for k in 0..=step_count {
@@ -289,9 +369,13 @@ fn collect_candidates(
                 crossings.push((g, 0));
             }
         }
-        if max_pos == win_end && hi == max_pos && !crossings.iter().any(|&(x, _)| x == max_pos) {
-            crossings.push((max_pos, 0));
-        }
+    }
+    // 元の位置（`end == frames` を含む）と終端 `frames` はゼロ交差数によらず常に候補に残す
+    if target >= lo && target <= hi && !crossings.iter().any(|&(x, _)| x == target) {
+        crossings.push((target, 0));
+    }
+    if max_pos == win_end && hi == max_pos && !crossings.iter().any(|&(x, _)| x == max_pos) {
+        crossings.push((max_pos, 0));
     }
     crossings
 }
@@ -316,6 +400,67 @@ fn norm_corr(a: &[f64], b: &[f64]) -> f64 {
     (dot / denom).clamp(-1.0, 1.0)
 }
 
+/// 外側コンテキストがない場合（`[0, frames)` 等）の継ぎ目連続性スコア（無音・平坦 DC は `0.0`）。
+fn seam_continuity(
+    s_mono: &[f64],
+    s_lo: u64,
+    s_hi: u64,
+    s: u64,
+    e_mono: &[f64],
+    e_lo: u64,
+    e: u64,
+) -> (f64, i8, i8) {
+    if s + 1 >= s_hi || e < e_lo + 2 {
+        return (0.0, 0, 0);
+    }
+    let m = 16usize.min((s_hi - s) as usize).min((e - e_lo) as usize);
+    let si = (s - s_lo) as usize;
+    let ei = (e - e_lo) as usize;
+    let mut amp_sq = 0.0;
+    let mut diff_sq = 0.0;
+    let mut count = 0usize;
+    let mut dcount = 0usize;
+    for k in 0..m {
+        let hv = s_mono[si + k];
+        let tv = e_mono[ei - m + k];
+        amp_sq += hv * hv + tv * tv;
+        count += 2;
+        if k > 0 {
+            let dh = hv - s_mono[si + k - 1];
+            let dt = tv - e_mono[ei - m + k - 1];
+            diff_sq += dh * dh + dt * dt;
+            dcount += 2;
+        }
+    }
+    let a_rms = (amp_sq / count.max(1) as f64).sqrt();
+    if a_rms <= 1e-9 {
+        return (0.0, 0, 0);
+    }
+    let d_rms = (diff_sq / dcount.max(1) as f64).sqrt();
+    if d_rms <= 1e-12 {
+        return (0.0, 0, 0);
+    }
+    let s_pred = 2.0 * e_mono[ei - 1] - e_mono[ei - 2];
+    let e_pred = 2.0 * s_mono[si] - s_mono[si + 1];
+    let seam_err = 0.5 * ((s_mono[si] - s_pred).abs() + (e_mono[ei - 1] - e_pred).abs());
+    let rel = (seam_err / d_rms - 0.01).max(0.0);
+    let corr = (1.0 - rel.min(2.0)).clamp(-1.0, 1.0);
+    let sign = |d: f64| {
+        if d > 0.0 {
+            1
+        } else if d < 0.0 {
+            -1
+        } else {
+            0
+        }
+    };
+    (
+        corr,
+        sign(s_mono[si + 1] - s_mono[si]),
+        sign(e_mono[ei - 1] - e_mono[ei - 2]),
+    )
+}
+
 /// 読み込み済み窓 `s_planes` (`[s_lo, s_hi)`)・`e_planes` (`[e_lo, e_hi)`) から最適ループ点を探索する純粋関数。
 #[allow(clippy::too_many_arguments)]
 pub fn find_loop_points_in_windows(
@@ -329,55 +474,140 @@ pub fn find_loop_points_in_windows(
     radius: u64,
     corr_win: u64,
 ) -> (u64, u64, f64) {
+    find_loop_points_in_windows_cancellable(
+        s_planes,
+        s_lo,
+        e_planes,
+        e_lo,
+        frames,
+        start,
+        end,
+        radius,
+        corr_win,
+        &|| false,
+    )
+    .unwrap_or((start, end, 0.0))
+}
+
+/// 中止確認付き [`find_loop_points_in_windows`]（中止時は `None`）。
+#[allow(clippy::too_many_arguments)]
+pub fn find_loop_points_in_windows_cancellable(
+    s_planes: &[Vec<f32>],
+    s_lo: u64,
+    e_planes: &[Vec<f32>],
+    e_lo: u64,
+    frames: u64,
+    start: u64,
+    end: u64,
+    radius: u64,
+    corr_win: u64,
+    canceled: &dyn Fn() -> bool,
+) -> Option<(u64, u64, f64)> {
+    if canceled() {
+        return None;
+    }
     let s_mono = mix_mono(s_planes);
     let e_mono = mix_mono(e_planes);
     if s_mono.is_empty() || e_mono.is_empty() || frames < 2 || start >= end {
-        return (start, end, 0.0);
+        return Some((start, end, 0.0));
     }
     let s_hi = s_lo + s_mono.len() as u64;
     let e_hi = e_lo + e_mono.len() as u64;
     let s_cands = collect_candidates(&s_mono, s_lo, start, 0, frames - 1, radius);
     let e_cands = collect_candidates(&e_mono, e_lo, end, 1, frames, radius);
+    if canceled() {
+        return None;
+    }
     let min_loop_len = ((end - start) / 2).max(1);
-    let w = corr_win as usize;
+    let min_w = if frames < 16 { 1 } else { 16 };
     let r_norm = (2.0 * radius.max(1) as f64).max(1.0);
 
-    let mut best: Option<(u64, u64, f64, f64)> = None;
+    let score_pair = |s: u64, s_slope: i8, e: u64, e_slope: i8| -> Option<(f64, f64)> {
+        if s < s_lo || s >= s_hi || e <= s || e <= e_lo || e > e_hi {
+            return None;
+        }
+        let mut corr_sum = 0.0;
+        let mut corr_weight = 0.0;
+        let pre_w = corr_win
+            .min(s.saturating_sub(s_lo))
+            .min(e.saturating_sub(e_lo));
+        if pre_w >= min_w {
+            let w_us = pre_w as usize;
+            let sa = (s - pre_w - s_lo) as usize;
+            let ea = (e - pre_w - e_lo) as usize;
+            corr_sum += norm_corr(&e_mono[ea..ea + w_us], &s_mono[sa..sa + w_us]) * pre_w as f64;
+            corr_weight += pre_w as f64;
+        }
+        let post_w = corr_win
+            .min(s_hi.saturating_sub(s))
+            .min(e_hi.saturating_sub(e));
+        if post_w >= min_w {
+            let w_us = post_w as usize;
+            let sa = (s - s_lo) as usize;
+            let ea = (e - e_lo) as usize;
+            corr_sum += norm_corr(&e_mono[ea..ea + w_us], &s_mono[sa..sa + w_us]) * post_w as f64;
+            corr_weight += post_w as f64;
+        }
+        let mut eff_s_slope = s_slope;
+        let mut eff_e_slope = e_slope;
+        let corr = if corr_weight > 0.0 {
+            corr_sum / corr_weight
+        } else {
+            let (c, ss, es) = seam_continuity(&s_mono, s_lo, s_hi, s, &e_mono, e_lo, e);
+            if eff_s_slope == 0 {
+                eff_s_slope = ss;
+            }
+            if eff_e_slope == 0 {
+                eff_e_slope = es;
+            }
+            c
+        };
+        let wrap_jump = (e_mono[(e - 1 - e_lo) as usize] - s_mono[(s - s_lo) as usize]).abs();
+        let slope_bonus = if eff_s_slope != 0 && eff_e_slope != 0 {
+            if eff_s_slope == eff_e_slope {
+                0.02
+            } else {
+                -0.02
+            }
+        } else {
+            0.0
+        };
+        let dist_penalty = 1e-4 * (s.abs_diff(start) + e.abs_diff(end)) as f64 / r_norm;
+        let score = corr - 0.1 * wrap_jump + slope_bonus - dist_penalty;
+        Some((corr, score))
+    };
+
+    let s_orig_slope = s_cands
+        .iter()
+        .find(|&&(g, _)| g == start)
+        .map_or(0, |&(_, sl)| sl);
+    let e_orig_slope = e_cands
+        .iter()
+        .find(|&&(g, _)| g == end)
+        .map_or(0, |&(_, sl)| sl);
+    // 元の (start, end) を必ずベースラインとして評価し、厳密に上回る候補がなければ維持する
+    let mut best: Option<(u64, u64, f64, f64)> =
+        score_pair(start, s_orig_slope, end, e_orig_slope).map(|(c, sc)| (start, end, c, sc));
+
+    let mut pair_counter = 0u32;
     for &(s, s_slope) in &s_cands {
+        if canceled() {
+            return None;
+        }
         if s < s_lo || s >= s_hi {
             continue;
         }
         for &(e, e_slope) in &e_cands {
+            pair_counter = pair_counter.wrapping_add(1);
+            if pair_counter.is_multiple_of(16) && canceled() {
+                return None;
+            }
             if e <= s || e - s < min_loop_len || e <= e_lo || e > e_hi {
                 continue;
             }
-            let mut corr_sum = 0.0;
-            let mut corr_n = 0u32;
-            if s >= corr_win && e >= corr_win && s - corr_win >= s_lo && e - corr_win >= e_lo {
-                let sa = (s - corr_win - s_lo) as usize;
-                let ea = (e - corr_win - e_lo) as usize;
-                corr_sum += norm_corr(&e_mono[ea..ea + w], &s_mono[sa..sa + w]);
-                corr_n += 1;
-            }
-            if s + corr_win <= s_hi && e + corr_win <= e_hi {
-                let sa = (s - s_lo) as usize;
-                let ea = (e - e_lo) as usize;
-                corr_sum += norm_corr(&e_mono[ea..ea + w], &s_mono[sa..sa + w]);
-                corr_n += 1;
-            }
-            let corr = if corr_n > 0 {
-                corr_sum / f64::from(corr_n)
-            } else {
-                0.0
+            let Some((corr, score)) = score_pair(s, s_slope, e, e_slope) else {
+                continue;
             };
-            let wrap_jump = (e_mono[(e - 1 - e_lo) as usize] - s_mono[(s - s_lo) as usize]).abs();
-            let slope_bonus = if s_slope != 0 && e_slope != 0 {
-                if s_slope == e_slope { 0.02 } else { -0.02 }
-            } else {
-                0.0
-            };
-            let dist_penalty = 1e-4 * (s.abs_diff(start) + e.abs_diff(end)) as f64 / r_norm;
-            let score = corr - 0.1 * wrap_jump + slope_bonus - dist_penalty;
             if best.is_none_or(|b| {
                 score > b.3 + 1e-12
                     || ((score - b.3).abs() <= 1e-12
@@ -388,13 +618,13 @@ pub fn find_loop_points_in_windows(
             }
         }
     }
-    match best {
+    Some(match best {
         Some((s, e, corr, _)) => (s, e, if corr.is_finite() { corr } else { 0.0 }),
         None => (start, end, 0.0),
-    }
+    })
 }
 
-/// 確定済み出力から相互相関＋ゼロ交差でシームレスなループ点を探索する（完全ロック外・有界窓）。
+/// 確定済み出力（または有効な `audio.loop_crossfade` の入力ポート）から相互相関＋ゼロ交差でシームレスなループ点を探索する（完全ロック外・有界窓）。
 pub fn find_seamless_loop_points(
     env: &EditorEnv<'_>,
     session: &str,
@@ -405,17 +635,17 @@ pub fn find_seamless_loop_points(
     let editor = editor_of(env, session)?;
     enum SourceData {
         Ready {
-            s_planes: Vec<Vec<f32>>,
-            e_planes: Vec<Vec<f32>>,
+            value: PartialValue,
         },
         Render {
-            plan: kura_engine::render::Plan,
+            plan: Box<kura_engine::render::Plan>,
             inputs: std::collections::BTreeMap<
                 kura_engine::doc::InputId,
                 kura_engine::render::cache::FingerprintedInput,
             >,
             local_cache: Box<NodeCache>,
             output: kura_engine::doc::OutputId,
+            eval_port: Option<(kura_engine::doc::NodeId, PortRef)>,
             area: Area,
         },
     }
@@ -480,17 +710,47 @@ pub fn find_seamless_loop_points(
         let area = Area::span(s_lo, s_hi).union(&Area::span(e_lo, e_hi));
         let channels = usize::from(channels);
 
-        let data = match editor.published_audio_covering(head_rev.0, &area) {
-            Some((value, _)) => SourceData::Ready {
-                s_planes: read(&value, channels, s_lo, s_hi)?,
-                e_planes: read(&value, channels, e_lo, e_hi)?,
-            },
+        // 実効ループ書き手が有効な audio.loop_crossfade で下流が時間恒等のみなら、
+        // 既存クロスフェードの合成済み末尾に引っ張られないよう入力ポートを評価する
+        let eval_port = st.plan.time_chain(st.output).and_then(|chain| {
+            let last_idx = chain.iter().rposition(|l| {
+                l.enabled && (l.op == "audio.set_loop" || l.op == "audio.loop_crossfade")
+            })?;
+            let target = &chain[last_idx];
+            if target.op != "audio.loop_crossfade" {
+                return None;
+            }
+            if !chain[last_idx + 1..]
+                .iter()
+                .all(|l| !l.enabled || matches!(l.time, TimeMap::Identity))
+            {
+                return None;
+            }
+            let pr = st.plan.node_port(target.node, PortSide::Input).ok()?;
+            Some((target.node, pr))
+        });
+
+        let data = match if eval_port.is_none() {
+            editor.published_audio_covering(head_rev.0, &area)
+        } else {
+            None
+        } {
+            Some((value, _)) => SourceData::Ready { value },
             None => {
                 let plan = st.plan.clone();
                 let p_inputs = st.plan_inputs(&plan);
                 let missing = editor
                     .runtime
-                    .preview(|e| e.missing_solves(&plan, &p_inputs, &st.cache, st.output))
+                    .preview(|e| match eval_port {
+                        Some((node, _)) => e.missing_port_solves(
+                            &plan,
+                            &p_inputs,
+                            &st.cache,
+                            node,
+                            PortSide::Input,
+                        ),
+                        None => e.missing_solves(&plan, &p_inputs, &st.cache, st.output),
+                    })
                     .map_err(|e| EditorError::from_engine("上流の解析状態を確認できません", e))?;
                 if missing.unstreamable || !missing.tasks.is_empty() {
                     return Err(EditorError::Busy(
@@ -507,10 +767,11 @@ pub fn find_seamless_loop_points(
                     local_cache.register_external_analysis(*key, out, *bytes);
                 }
                 SourceData::Render {
-                    plan,
+                    plan: Box::new(plan),
                     inputs: p_inputs,
                     local_cache: Box::new(local_cache),
                     output: st.output,
+                    eval_port,
                     area,
                 }
             }
@@ -520,19 +781,64 @@ pub fn find_seamless_loop_points(
         )
     };
 
-    let (s_planes, e_planes) = match data {
-        SourceData::Ready { s_planes, e_planes } => (s_planes, e_planes),
+    if editor.cancel.canceled() {
+        return Err(EditorError::Canceled);
+    }
+
+    let budget = editor.runtime.budget().clone();
+    let sample_count = (s_hi - s_lo).saturating_add(e_hi - e_lo);
+    let planes_bytes = sample_count
+        .saturating_mul(channels as u64)
+        .saturating_mul(4);
+    let mono_bytes = sample_count.saturating_mul(8);
+    let buf_bytes = planes_bytes.saturating_add(mono_bytes);
+    let acquire = |need: u64| -> Result<Option<kura_engine::budget::Lease>, EditorError> {
+        if need > budget.total() {
+            return Err(EditorError::TooLarge(format!(
+                "ループ点探索がメモリ予算を超えます（見積もり {need} B）"
+            )));
+        }
+        if need == 0 {
+            return Ok(None);
+        }
+        match budget.try_acquire(need, Class::Interactive) {
+            Ok(Some(l)) => Ok(Some(l)),
+            Ok(None) => Err(EditorError::Busy(
+                "メモリが空くのを待ってからループ点探索を再試行してください".into(),
+            )),
+            Err(e) => Err(EditorError::Busy(e.to_string())),
+        }
+    };
+
+    let (_lease, s_planes, e_planes) = match data {
+        SourceData::Ready { value } => {
+            let lease = acquire(buf_bytes)?;
+            if editor.cancel.canceled() {
+                return Err(EditorError::Canceled);
+            }
+            (
+                lease,
+                read(&value, channels, s_lo, s_hi)?,
+                read(&value, channels, e_lo, e_hi)?,
+            )
+        }
         SourceData::Render {
             plan,
             inputs,
             mut local_cache,
             output,
+            eval_port,
             area,
         } => {
-            let budget = editor.runtime.budget().clone();
-            let spec = EstimateSpec::new(0)
-                .all_inputs(&plan, Source::Held)
-                .area(output, area.clone());
+            let threads = editor.runtime.preview_threads() as u64;
+            let spec = match eval_port {
+                Some((_, pr)) => EstimateSpec::new(threads)
+                    .all_inputs(&plan, Source::Held)
+                    .port_area(pr, area.clone()),
+                None => EstimateSpec::new(threads)
+                    .all_inputs(&plan, Source::Held)
+                    .area(output, area.clone()),
+            };
             let est = editor
                 .runtime
                 .preview(|e| {
@@ -548,49 +854,103 @@ pub fn find_seamless_loop_points(
                 .map_err(|e| {
                     EditorError::from_engine("ループ点探索のメモリ見積もりに失敗しました", e)
                 })?;
-            if est.peak > budget.total() {
-                return Err(EditorError::TooLarge(format!(
-                    "ループ点探索がメモリ予算を超えます（見積もり {} B）",
-                    est.peak
-                )));
+            let lease = acquire(est.peak.saturating_add(buf_bytes))?;
+            if editor.cancel.canceled() {
+                return Err(EditorError::Canceled);
             }
-            let _lease = if est.peak > 0 {
-                match budget.try_acquire(est.peak, Class::Interactive) {
-                    Ok(Some(l)) => Some(l),
-                    Ok(None) => {
-                        return Err(EditorError::Busy(
-                            "メモリが空くのを待ってからループ点探索を再試行してください".into(),
-                        ));
+            let (s_planes, e_planes) = match eval_port {
+                Some((node, _)) => {
+                    let s_len = (s_hi - s_lo) as usize;
+                    let e_len = (e_hi - e_lo) as usize;
+                    let mut s_planes = Vec::with_capacity(channels);
+                    let mut e_planes = Vec::with_capacity(channels);
+                    for _ in 0..channels {
+                        s_planes.push(try_vec(s_len, 0.0f32).map_err(|e| {
+                            EditorError::from_engine("標本バッファを確保できません", e)
+                        })?);
+                        e_planes.push(try_vec(e_len, 0.0f32).map_err(|e| {
+                            EditorError::from_engine("標本バッファを確保できません", e)
+                        })?);
                     }
-                    Err(e) => return Err(EditorError::Busy(e.to_string())),
+                    let mut spans = Spans::new();
+                    spans.push(s_lo, s_hi);
+                    spans.push(e_lo, e_hi);
+                    let mut sink = WindowPairSink {
+                        s_lo,
+                        s_planes,
+                        e_lo,
+                        e_planes,
+                    };
+                    editor
+                        .runtime
+                        .preview(|e| {
+                            read_through(|| {
+                                e.stream_node_port(
+                                    &plan,
+                                    &inputs,
+                                    &mut local_cache,
+                                    node,
+                                    PortSide::Input,
+                                    Some(&spans),
+                                    &mut sink,
+                                    editor.cancel.as_ref(),
+                                )
+                            })
+                        })
+                        .map_err(|e| {
+                            if matches!(e.root(), EngineError::Canceled) {
+                                EditorError::Canceled
+                            } else {
+                                EditorError::from_engine("ループ点探索の区間を読めません", e)
+                            }
+                        })?;
+                    (sink.s_planes, sink.e_planes)
                 }
-            } else {
-                None
-            };
-            let req = AreaRequest { output, area };
-            let drawn = editor
-                .runtime
-                .preview(|e| {
-                    e.render_area(
-                        &plan,
-                        &inputs,
-                        &mut local_cache,
-                        &req,
-                        None,
-                        editor.cancel.as_ref(),
+                None => {
+                    let req = AreaRequest { output, area };
+                    let drawn = editor
+                        .runtime
+                        .preview(|e| {
+                            e.render_area(
+                                &plan,
+                                &inputs,
+                                &mut local_cache,
+                                &req,
+                                None,
+                                editor.cancel.as_ref(),
+                            )
+                        })
+                        .map_err(|e| {
+                            if matches!(e.root(), EngineError::Canceled) {
+                                EditorError::Canceled
+                            } else {
+                                EditorError::from_engine("ループ点探索の区間を描けません", e)
+                            }
+                        })?;
+                    (
+                        read(&drawn.value, channels, s_lo, s_hi)?,
+                        read(&drawn.value, channels, e_lo, e_hi)?,
                     )
-                })
-                .map_err(|e| EditorError::from_engine("ループ点探索の区間を描けません", e))?;
-            (
-                read(&drawn.value, channels, s_lo, s_hi)?,
-                read(&drawn.value, channels, e_lo, e_hi)?,
-            )
+                }
+            };
+            (lease, s_planes, e_planes)
         }
     };
-    let _ = (s_hi, e_hi);
 
-    let (best_start, best_end, correlation) =
-        find_loop_points_in_windows(&s_planes, s_lo, &e_planes, e_lo, frames, start, end, r, w);
+    let (best_start, best_end, correlation) = find_loop_points_in_windows_cancellable(
+        &s_planes,
+        s_lo,
+        &e_planes,
+        e_lo,
+        frames,
+        start,
+        end,
+        r,
+        w,
+        &|| editor.cancel.canceled(),
+    )
+    .ok_or(EditorError::Canceled)?;
+    drop(_lease);
 
     {
         let guard = editor.lock_state();
@@ -778,5 +1138,112 @@ mod tests {
             }],
             &vp,
         );
+    }
+
+    #[test]
+    fn loop_snap_respects_radius_zero_preserves_silent_end_and_optimal_full_clip() {
+        // 半径 0 では候補が半径外へ動かない
+        let edge = vec![vec![-0.1f32, -0.1, 1.0, -0.1]];
+        let (s, e, _) = find_loop_points_in_windows(&edge, 0, &edge, 0, 4, 2, 4, 0, 1);
+        assert_eq!((s, e), (2, 4));
+
+        // 無音 [0, 200) 半径 50 では終端 200 を落とさず (0, 200) を維持
+        let silent = vec![vec![0.0f32; 200]];
+        let (s, e, corr) = find_loop_points_in_windows(&silent, 0, &silent, 0, 200, 0, 200, 50, 64);
+        assert_eq!((s, e), (0, 200));
+        assert_eq!(corr, 0.0);
+
+        // 既に完全周期な [0, frames) ループを壊さない（半径が周期より小さくても大きくても）
+        let rate = 48_000u32;
+        let frames = 4_800u64; // 100 Hz (period 480) × 10 周期
+        let sine: Vec<f32> = (0..frames)
+            .map(|i| {
+                (0.7 * (2.0 * std::f64::consts::PI * 100.0 * i as f64 / f64::from(rate)).sin())
+                    as f32
+            })
+            .collect();
+        let full = vec![sine];
+        for r in [50u64, 600] {
+            let (s, e, corr) =
+                find_loop_points_in_windows(&full, 0, &full, 0, frames, 0, frames, r, 1_024);
+            assert_eq!((s, e), (0, frames), "radius={r}");
+            assert!(corr > 0.99, "radius={r} corr={corr}");
+        }
+
+        // 中止確認が None を返す
+        let canceled = find_loop_points_in_windows_cancellable(
+            &full,
+            0,
+            &full,
+            0,
+            frames,
+            0,
+            frames,
+            50,
+            1_024,
+            &|| true,
+        );
+        assert_eq!(canceled, None);
+    }
+
+    #[test]
+    fn editor_find_seamless_loop_points_reads_pre_crossfade_input() {
+        use super::super::session_tests::*;
+        use crate::edit::editor::Viewport;
+        let env = Env::new();
+        let rate = 8_000u32;
+        let frames = 8_000u64;
+        // 100 Hz → 周期 80 サンプル
+        let wav_bytes = {
+            let sig: Vec<f32> = (0..frames)
+                .map(|i| {
+                    (0.6 * (2.0 * std::f64::consts::PI * 100.0 * i as f64 / f64::from(rate)).sin())
+                        as f32
+                })
+                .collect();
+            let a = kura_engine::value::Audio::new(
+                rate,
+                vec![std::sync::Arc::new(sig)],
+                kura_engine::value::AudioMeta::default(),
+            )
+            .unwrap();
+            kura_engine::codec::CodecSet::pinned()
+                .encode_bytes(
+                    &kura_engine::Value::Audio(std::sync::Arc::new(a)),
+                    "wav",
+                    &serde_json::json!({ "bits": 16 }),
+                    &kura_engine::NoMonitor,
+                )
+                .unwrap()
+                .0
+        };
+        let id = add_audio(&env.lib, &wav_bytes, "wav");
+        let opened = env.open(id);
+        let s = opened.session.clone();
+        let vp = Viewport::audio_idle();
+        // あえて非整数周期 [1_623, 6_459) に長い 200 ms クロスフェードを掛けた状態で探索する
+        let out = env.step(
+            &s,
+            vec![add(
+                0,
+                "audio.loop_crossfade",
+                serde_json::json!({
+                    "loop": { "start": 1_623, "end": 6_459 },
+                    "fadeMs": 200.0,
+                    "curve": "equalPower",
+                }),
+            )],
+            &vp,
+        );
+        assert!(out.rejected.is_none(), "{:?}", out.rejected);
+        let editor_env = env.env();
+        let found = find_seamless_loop_points(&editor_env, &s, 1_623, 6_459, Some(200)).unwrap();
+        assert!(found.correlation > 0.99, "corr={}", found.correlation);
+        assert_eq!(
+            (found.end - found.start) % 80,
+            0,
+            "must snap to true pre-crossfade period: {found:?}"
+        );
+        assert_ne!((found.start, found.end), (1_623, 6_459));
     }
 }

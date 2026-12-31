@@ -1027,3 +1027,150 @@ fn loop_handle_updates_loop_crossfade_node_and_emits_marks() {
     );
     assert_eq!(shown_audio(&out.view).loop_range, Some((5_000, 19_000)));
 }
+
+/// M34b：上流の `audio.set_loop` や埋め込みループを持つ入力でも、`audio.loop_crossfade` への `Handle::Loop { range: None }` が
+/// 出力のループを完全に消去すること。
+#[test]
+fn loop_handle_clear_on_loop_crossfade_clears_upstream_and_embedded_loop() {
+    let env = Env::new();
+    let vp = Viewport::audio_idle();
+
+    // 1. set_loop + loop_crossfade -> Handle::Loop { range: None }
+    let bytes = noise_wav(48_000, 1, 16_000, 348);
+    let id = add_audio(&env.lib, &bytes, "wav");
+    let s = env.open(id).session.clone();
+    let out = env.step(
+        &s,
+        vec![
+            add(
+                0,
+                "audio.set_loop",
+                json!({ "loop": { "start": 1_000, "end": 12_000 } }),
+            ),
+            add(
+                1,
+                "audio.loop_crossfade",
+                json!({
+                    "loop": { "start": 2_000, "end": 14_000 },
+                    "fadeMs": 20.0,
+                    "curve": "equalPower",
+                }),
+            ),
+        ],
+        &vp,
+    );
+    assert!(out.rejected.is_none(), "{:?}", out.rejected);
+    assert_eq!(shown_audio(&out.view).loop_range, Some((2_000, 14_000)));
+    let out = env.step(
+        &s,
+        vec![handle(Handle::Loop { range: None }, Some(2), STEP)],
+        &vp,
+    );
+    assert!(out.rejected.is_none(), "{:?}", out.rejected);
+    assert_eq!(params(&env, &s, 2)["loop"], json!(null));
+    assert_eq!(shown_audio(&out.view).loop_range, None);
+
+    // 2. 埋め込みループ（WAV smpl）を持つ入力 + loop_crossfade -> Handle::Loop { range: None }
+    let embedded_wav = {
+        let a = kura_engine::value::Audio::new(
+            48_000,
+            vec![std::sync::Arc::new(vec![0.25f32; 16_000])],
+            kura_engine::value::AudioMeta {
+                loop_range: Some(kura_engine::value::LoopRange {
+                    start: 3_000,
+                    end: 9_000,
+                }),
+                ..kura_engine::value::AudioMeta::default()
+            },
+        )
+        .unwrap();
+        kura_engine::codec::CodecSet::pinned()
+            .encode_bytes(
+                &kura_engine::Value::Audio(std::sync::Arc::new(a)),
+                "wav",
+                &json!({ "bits": 16 }),
+                &kura_engine::NoMonitor,
+            )
+            .unwrap()
+            .0
+    };
+    let id2 = add_audio(&env.lib, &embedded_wav, "wav");
+    let s2 = env.open(id2).session.clone();
+    let out = env.step(
+        &s2,
+        vec![add(
+            0,
+            "audio.loop_crossfade",
+            json!({
+                "loop": { "start": 4_000, "end": 12_000 },
+                "fadeMs": 20.0,
+                "curve": "linear",
+            }),
+        )],
+        &vp,
+    );
+    assert!(out.rejected.is_none(), "{:?}", out.rejected);
+    assert_eq!(shown_audio(&out.view).loop_range, Some((4_000, 12_000)));
+    let out = env.step(
+        &s2,
+        vec![handle(Handle::Loop { range: None }, Some(1), STEP)],
+        &vp,
+    );
+    assert!(out.rejected.is_none(), "{:?}", out.rejected);
+    assert_eq!(params(&env, &s2, 1)["loop"], json!(null));
+    assert_eq!(shown_audio(&out.view).loop_range, None);
+}
+
+/// M34b：下流の `audio.trim` で片端が切られたループの `Marks::Loop` と、動かしていない端の保持。
+#[test]
+fn loop_marks_and_handle_preserve_trim_clipped_boundary() {
+    let env = Env::new();
+    let vp = Viewport::audio_idle();
+    let bytes = noise_wav(48_000, 1, 2_000, 349);
+    let id = add_audio(&env.lib, &bytes, "wav");
+    let s = env.open(id).session.clone();
+    let out = env.step(
+        &s,
+        vec![
+            add(
+                0,
+                "audio.loop_crossfade",
+                json!({
+                    "loop": { "start": 100, "end": 1_000 },
+                    "fadeMs": 1.0,
+                    "curve": "equalPower",
+                }),
+            ),
+            add(1, "audio.trim", json!({ "start": 200, "end": 1_200 })),
+        ],
+        &vp,
+    );
+    assert!(out.rejected.is_none(), "{:?}", out.rejected);
+    let info = shown_audio(&out.view);
+    assert_eq!(
+        info.nodes[0].marks,
+        Some(Marks::Loop { start: 0, end: 800 })
+    );
+    assert_eq!(info.loop_range, Some((0, 800)));
+    // 表示上の終わりだけを 700 へ動かすと、切られていた元の開始 100 は 200 へ上書きされず保持される
+    let out = env.step(
+        &s,
+        vec![handle(
+            Handle::Loop {
+                range: Some((0, 700)),
+            },
+            Some(1),
+            STEP,
+        )],
+        &vp,
+    );
+    assert!(out.rejected.is_none(), "{:?}", out.rejected);
+    assert_eq!(
+        params(&env, &s, 1)["loop"],
+        json!({ "start": 100, "end": 900 })
+    );
+    assert_eq!(
+        shown_audio(&out.view).nodes[0].marks,
+        Some(Marks::Loop { start: 0, end: 700 })
+    );
+}

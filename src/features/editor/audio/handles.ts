@@ -71,41 +71,69 @@ const LOOP_OPS: readonly string[] = ['audio.set_loop', 'audio.loop_crossfade'];
 
 /**
  * ループハンドル（ドラッグ・始め/終わり・消去）の対象ノード：
- * 選択中のノードが `audio.set_loop` または `audio.loop_crossfade` ならそれ、
- * なければ末尾側の有効なループノード（なければ末尾側の無効なループノード）。
+ * 選択中のノードが有効かつ下流に有効なループ書き手がない場合のみそれを選び、
+ * そうでなければ末尾側の有効なループ書き手（なければ null。無効なノードを自動で有効に戻さない）。
  */
 export function targetLoopNode(doc: EditorDoc, selected: number | null): number | null {
+  let lastEnabled: number | null = null;
+  let lastEnabledIdx = -1;
+  for (let i = doc.order.length - 1; i >= 0; i--) {
+    const id = doc.order[i];
+    if (id === undefined) continue;
+    const node = doc.nodes[id];
+    if (node && node.enabled && LOOP_OPS.includes(node.op)) {
+      lastEnabled = id;
+      lastEnabledIdx = i;
+      break;
+    }
+  }
   if (selected !== null) {
-    const op = doc.nodes[selected]?.op;
-    if (op !== undefined && LOOP_OPS.includes(op)) return selected;
+    const sel = doc.nodes[selected];
+    if (sel && sel.enabled && LOOP_OPS.includes(sel.op)) {
+      const selIdx = doc.order.indexOf(selected);
+      if (selIdx >= lastEnabledIdx) return selected;
+    }
   }
-  for (let i = doc.order.length - 1; i >= 0; i--) {
-    const id = doc.order[i];
-    if (id === undefined) continue;
-    const node = doc.nodes[id];
-    if (node && node.enabled && LOOP_OPS.includes(node.op)) return id;
-  }
-  for (let i = doc.order.length - 1; i >= 0; i--) {
-    const id = doc.order[i];
-    if (id === undefined) continue;
-    const node = doc.nodes[id];
-    if (node && LOOP_OPS.includes(node.op)) return id;
-  }
-  return null;
+  return lastEnabled;
 }
 
 /**
  * シームレスループ作成時に再利用できる有効な `audio.loop_crossfade` ノードを返す。
- * 下流に有効な `audio.set_loop`・`audio.trim`・`audio.resample` がある場合は再利用せず新規追加する。
+ * 下流に有効な `audio.set_loop` や、恒等でない `audio.trim`・`audio.resample` がある場合は再利用せず新規追加する。
  */
-export function reusableLoopCrossfadeNode(doc: EditorDoc): number | null {
+export function reusableLoopCrossfadeNode(
+  doc: EditorDoc,
+  view?: { rate: number; frames: number; nodes?: readonly EditAudioNodeDto[] } | null,
+  sourceRate?: number,
+): number | null {
   for (let i = doc.order.length - 1; i >= 0; i--) {
     const id = doc.order[i];
     if (id === undefined) continue;
     const node = doc.nodes[id];
     if (!node || !node.enabled) continue;
-    if (node.op === 'audio.set_loop' || node.op === 'audio.trim' || node.op === 'audio.resample') {
-      return null;
+    if (node.op === 'audio.set_loop') return null;
+    if (node.op === 'audio.trim') {
+      const p = node.params;
+      const start = p && typeof p === 'object' && !Array.isArray(p) ? p.start : undefined;
+      const end = p && typeof p === 'object' && !Array.isArray(p) ? p.end : undefined;
+      const vn = view?.nodes?.find((n) => n.id === id);
+      const frames = vn?.inFrames ?? view?.frames;
+      const isIdentity = start === 0 && (end === null || (frames !== undefined && end === frames));
+      if (!isIdentity) return null;
+      continue;
+    }
+    if (node.op === 'audio.resample') {
+      const p = node.params;
+      const rate = p && typeof p === 'object' && !Array.isArray(p) ? p.rate : undefined;
+      const vn = view?.nodes?.find((n) => n.id === id);
+      const hasUpstreamResample = doc.order.slice(0, i).some((uid) => {
+        const u = doc.nodes[uid];
+        return u !== undefined && u.enabled && u.op === 'audio.resample';
+      });
+      const inRate = vn?.inRate ?? (hasUpstreamResample ? undefined : (sourceRate ?? view?.rate));
+      const isIdentity = inRate !== undefined && rate === inRate;
+      if (!isIdentity) return null;
+      continue;
     }
     if (node.op === 'audio.loop_crossfade') return id;
   }

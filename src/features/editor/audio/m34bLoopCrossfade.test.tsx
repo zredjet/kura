@@ -3,6 +3,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const findLoopPointsMock = vi.fn();
 const pushEditorStepsMock = vi.fn<(...args: unknown[]) => boolean>(() => true);
+let resultListeners = new Set<(result: unknown, hadSteps: boolean) => void>();
+let settleImpl: () => Promise<void> = () => Promise.resolve();
+
+function emitStepResult(
+  over: { rejected?: { index: number; problem: { message: string } } | null } = {},
+) {
+  const result = { rejected: over.rejected ?? null };
+  for (const fn of resultListeners) {
+    fn(result, true);
+  }
+}
 
 vi.mock('../../../ipc/edit', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../ipc/edit')>();
@@ -17,6 +28,13 @@ vi.mock('../editorStore', async (importOriginal) => {
   return {
     ...actual,
     pushEditorSteps: (...args: unknown[]) => pushEditorStepsMock(...args),
+    onEditorResult: (fn: (result: unknown, hadSteps: boolean) => void) => {
+      resultListeners.add(fn);
+      return () => {
+        resultListeners.delete(fn);
+      };
+    },
+    whenEditorSettled: () => settleImpl(),
   };
 });
 
@@ -70,9 +88,16 @@ function setupLoopState(
     loop?: { start: number; end: number } | null;
     selection?: { start: number; end: number } | null;
     doc?: EditorDoc;
+    selected?: number | null;
     status?: Partial<EditStatusDto>;
     mlBusy?: boolean;
+    lutBusy?: boolean;
+    pendingSteps?: boolean;
     autoTrimBusy?: boolean;
+    loopSnapBusy?: boolean;
+    solving?: number | null;
+    sourceRate?: number;
+    viewNodes?: audioStore.AudioViewSummary['nodes'];
   } = {},
 ) {
   const doc = over.doc ?? makeDoc([]);
@@ -81,17 +106,31 @@ function setupLoopState(
     kind: 'audio',
     session: 'sess-1',
     doc,
-    selected: null,
+    selected: over.selected ?? null,
     mlBusy: over.mlBusy ?? false,
+    lutBusy: over.lutBusy ?? false,
+    pendingSteps: over.pendingSteps ?? false,
     status: makeStatus(over.status),
   });
   audioStore.useAudioStore.setState({
     face: 'wave',
     tool: 'loop',
     autoTrimBusy: over.autoTrimBusy ?? false,
-    loopSnapBusy: false,
+    loopSnapBusy: over.loopSnapBusy ?? false,
+    loopCurveHint: null,
     selection: over.selection ?? null,
     local: null,
+    source:
+      over.sourceRate === undefined
+        ? null
+        : ({
+            rate: over.sourceRate,
+            channels: 2,
+            frames: 96_000,
+            bits: 16,
+            float: false,
+            format: 'wav',
+          } as unknown as audioStore.AudioEditorState['source']),
     view: {
       rev: 3,
       rate: 48_000,
@@ -102,8 +141,8 @@ function setupLoopState(
       samplesId: 'abcd',
       valid: [{ start: 0, end: 96_000 }],
       sourceMap: null,
-      nodes: [],
-      solving: null,
+      nodes: over.viewNodes ?? [],
+      solving: over.solving ?? null,
       audition: null,
     },
   });
@@ -122,7 +161,12 @@ describe('M34b: ループ点探索・シームレスループ作成', () => {
   beforeEach(() => {
     findLoopPointsMock.mockReset();
     pushEditorStepsMock.mockReset();
-    pushEditorStepsMock.mockReturnValue(true);
+    resultListeners = new Set();
+    settleImpl = () => Promise.resolve();
+    pushEditorStepsMock.mockImplementation(() => {
+      emitStepResult();
+      return true;
+    });
     useNoticeStore.getState().clear();
     resetAudioDrag();
     openedSpy = vi.spyOn(audioStore, 'openedAudio');
@@ -140,24 +184,110 @@ describe('M34b: ループ点探索・シームレスループ作成', () => {
       { id: 2, op: 'audio.loop_crossfade', enabled: true },
     ]);
     expect(targetLoopNode(doc1, null)).toBe(2);
-    expect(targetLoopNode(doc1, 1)).toBe(1);
+    // 上流の set_loop を選択していても、下流の有効な loop_crossfade を優先する
+    expect(targetLoopNode(doc1, 1)).toBe(2);
     expect(reusableLoopCrossfadeNode(doc1)).toBe(2);
+
+    // 無効な loop_crossfade を自動で対象にして再有効化しない
+    const docDisabled = makeDoc([{ id: 1, op: 'audio.loop_crossfade', enabled: false }]);
+    expect(targetLoopNode(docDisabled, null)).toBeNull();
+    expect(targetLoopNode(docDisabled, 1)).toBeNull();
+
+    const docDisabledAfterEnabled = makeDoc([
+      { id: 1, op: 'audio.set_loop', enabled: true },
+      { id: 2, op: 'audio.loop_crossfade', enabled: false },
+    ]);
+    expect(targetLoopNode(docDisabledAfterEnabled, 2)).toBe(1);
 
     const doc2 = makeDoc([
       { id: 1, op: 'audio.loop_crossfade', enabled: true },
       { id: 2, op: 'audio.set_loop', enabled: true },
     ]);
     expect(targetLoopNode(doc2, null)).toBe(2);
+    expect(targetLoopNode(doc2, 2)).toBe(2);
     expect(reusableLoopCrossfadeNode(doc2)).toBeNull();
 
     const doc3 = makeDoc([
       { id: 1, op: 'audio.loop_crossfade', enabled: true },
-      { id: 2, op: 'audio.trim', enabled: true },
+      { id: 2, op: 'audio.trim', enabled: true, params: { start: 100, end: 500 } },
     ]);
     expect(reusableLoopCrossfadeNode(doc3)).toBeNull();
+
+    // 恒等な audio.trim / audio.resample の下流では再利用可能
+    const docIdentityTrim = makeDoc([
+      { id: 1, op: 'audio.loop_crossfade', enabled: true },
+      { id: 2, op: 'audio.trim', enabled: true, params: { start: 0, end: null } },
+    ]);
+    expect(reusableLoopCrossfadeNode(docIdentityTrim)).toBe(1);
+
+    const docIdentityTrimFrames = makeDoc([
+      { id: 1, op: 'audio.loop_crossfade', enabled: true },
+      { id: 2, op: 'audio.trim', enabled: true, params: { start: 0, end: 96_000 } },
+    ]);
+    expect(
+      reusableLoopCrossfadeNode(docIdentityTrimFrames, {
+        rate: 48_000,
+        frames: 96_000,
+        nodes: [
+          {
+            id: 2,
+            op: 'audio.trim',
+            enabled: true,
+            inRate: 48_000,
+            inFrames: 96_000,
+            inChannels: 2,
+            marks: null,
+          },
+        ],
+      }),
+    ).toBe(1);
+
+    const docIdentityResample = makeDoc([
+      { id: 1, op: 'audio.loop_crossfade', enabled: true },
+      { id: 2, op: 'audio.resample', enabled: true, params: { rate: 48_000 } },
+    ]);
+    expect(
+      reusableLoopCrossfadeNode(docIdentityResample, {
+        rate: 48_000,
+        frames: 96_000,
+        nodes: [
+          {
+            id: 2,
+            op: 'audio.resample',
+            enabled: true,
+            inRate: 48_000,
+            inFrames: 96_000,
+            inChannels: 2,
+            marks: null,
+          },
+        ],
+      }),
+    ).toBe(1);
+
+    const docRealResample = makeDoc([
+      { id: 1, op: 'audio.loop_crossfade', enabled: true },
+      { id: 2, op: 'audio.resample', enabled: true, params: { rate: 44_100 } },
+    ]);
+    expect(
+      reusableLoopCrossfadeNode(docRealResample, {
+        rate: 44_100,
+        frames: 88_200,
+        nodes: [
+          {
+            id: 2,
+            op: 'audio.resample',
+            enabled: true,
+            inRate: 48_000,
+            inFrames: 96_000,
+            inChannels: 2,
+            marks: null,
+          },
+        ],
+      }),
+    ).toBeNull();
   });
 
-  it('開始位置が 0 またはフェード長より短い場合は日本語ヒントを表示する', () => {
+  it('開始位置が 0・短イントロ・短ループ長の場合に日本語ヒントを表示する', () => {
     setupLoopState({ loop: { start: 0, end: 48_000 } });
     render(<AudioCapsule />);
     expect(screen.getByText(ja.editor.audio.loopCrossfade.hintStartZero)).toBeInTheDocument();
@@ -166,15 +296,24 @@ describe('M34b: ループ点探索・シームレスループ作成', () => {
     setupLoopState({ loop: { start: 500, end: 48_000 } });
     render(<AudioCapsule />);
     expect(screen.getByText(ja.editor.audio.loopCrossfade.hintShortIntro)).toBeInTheDocument();
+
+    // start は十分長いが (end - start) / 2 < fadeFrames (2400 @ 50ms/48kHz)
+    cleanup();
+    setupLoopState({ loop: { start: 10_000, end: 13_000 } });
+    render(<AudioCapsule />);
+    expect(screen.getByText(ja.editor.audio.loopCrossfade.hintShortLoop)).toBeInTheDocument();
   });
 
-  it('ビジー・保存中・開き直し待ち・仮値・範囲なしではボタンが無効化される', () => {
+  it('ビジー・保存中・開き直し待ち・仮値・pendingSteps・solving・範囲なしではボタンが無効化される', () => {
     for (const over of [
       { loop: null, selection: null },
       { status: { saving: 1 } },
       { status: { needsReopen: true } },
       { status: { provisional: true } },
       { mlBusy: true },
+      { lutBusy: true },
+      { pendingSteps: true },
+      { solving: 0.5 },
       { autoTrimBusy: true },
     ]) {
       cleanup();
@@ -187,7 +326,7 @@ describe('M34b: ループ点探索・シームレスループ作成', () => {
     }
   });
 
-  it('最適ループ点を探すが headRev 一致時に 1 Undo 手で適用し、陳腐化した応答は拒否する', async () => {
+  it('最適ループ点を探すが headRev 一致時に 1 Undo 手で適用し、高相関時は直線曲線を既定選択する', async () => {
     setupLoopState();
     findLoopPointsMock.mockResolvedValueOnce({
       start: 12_120,
@@ -210,7 +349,15 @@ describe('M34b: ループ点探索・シームレスループ作成', () => {
       ],
       { selectCreated: true },
     );
-    expect(useNoticeStore.getState().message).toContain('100%');
+    await waitFor(() => expect(useNoticeStore.getState().message).toContain('100%'));
+    // 相関 >= 0.85 で曲線既定が直線に切り替わり、利用者は等パワーへ戻せる
+    expect(
+      screen.getByRole('button', { name: ja.editor.audio.loopCrossfade.linear }),
+    ).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByRole('button', { name: ja.editor.audio.loopCrossfade.equalPower }));
+    expect(
+      screen.getByRole('button', { name: ja.editor.audio.loopCrossfade.equalPower }),
+    ).toHaveAttribute('aria-pressed', 'true');
 
     // 陳腐化した headRev は適用しない
     pushEditorStepsMock.mockClear();
@@ -226,16 +373,93 @@ describe('M34b: ループ点探索・シームレスループ作成', () => {
       expect(useNoticeStore.getState().message).toBe(ja.editor.audio.loopSnap.stale),
     );
     expect(pushEditorStepsMock).not.toHaveBeenCalled();
+
+    // 位置が変わらない場合は冗長な Undo 手を積まず no-op 通知する
+    pushEditorStepsMock.mockClear();
+    useNoticeStore.getState().clear();
+    findLoopPointsMock.mockResolvedValueOnce({
+      start: 12_000,
+      end: 60_000,
+      correlation: 0.95,
+      headRev: 3,
+    });
+    fireEvent.click(screen.getByRole('button', { name: ja.editor.audio.loopSnap.button }));
+    await waitFor(() =>
+      expect(useNoticeStore.getState().message).toBe(ja.editor.audio.loopSnap.unchanged),
+    );
+    expect(pushEditorStepsMock).not.toHaveBeenCalled();
   });
 
-  it('シームレスループを作成が新規追加および既存末尾ノード更新を 1 Undo 手で行う', () => {
-    setupLoopState();
+  it('探索中に選択が変わった場合は応答を破棄し、拒否された手では成功通知を出さない', async () => {
+    setupLoopState({ loop: null, selection: { start: 10_000, end: 50_000 } });
+    let resolveSnap!: (v: unknown) => void;
+    findLoopPointsMock.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveSnap = resolve;
+      }),
+    );
     render(<AudioCapsule />);
-    fireEvent.change(screen.getByLabelText(ja.editor.audio.loopCrossfade.fadeMs), {
-      target: { value: '80' },
+    fireEvent.click(screen.getByRole('button', { name: ja.editor.audio.loopSnap.button }));
+    act(() => {
+      audioStore.setSelection({ start: 20_000, end: 60_000 });
     });
+    await act(async () => {
+      resolveSnap({ start: 10_100, end: 50_100, correlation: 0.95, headRev: 3 });
+    });
+    await waitFor(() =>
+      expect(useNoticeStore.getState().message).toBe(ja.editor.audio.loopSnap.stale),
+    );
+    expect(pushEditorStepsMock).not.toHaveBeenCalled();
+
+    // 拒否された手では成功通知を出さない
+    cleanup();
+    setupLoopState();
+    useNoticeStore.getState().clear();
+    pushEditorStepsMock.mockImplementationOnce(() => {
+      emitStepResult({ rejected: { index: 0, problem: { message: '拒否' } } });
+      return true;
+    });
+    findLoopPointsMock.mockResolvedValueOnce({
+      start: 12_240,
+      end: 60_240,
+      correlation: 0.98,
+      headRev: 3,
+    });
+    render(<AudioCapsule />);
+    fireEvent.click(screen.getByRole('button', { name: ja.editor.audio.loopSnap.button }));
+    await waitFor(() => expect(pushEditorStepsMock).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(useNoticeStore.getState().message).toBeNull();
+  });
+
+  it('シームレスループを作成が二重クリック・拒否手・既存ノード設定同期・空入力下書きを正しく扱う', async () => {
+    setupLoopState();
+    let resolveSettle!: () => void;
+    settleImpl = () =>
+      new Promise<void>((resolve) => {
+        resolveSettle = resolve;
+      });
+    render(<AudioCapsule />);
+    const fadeInput = screen.getByLabelText(
+      ja.editor.audio.loopCrossfade.fadeMs,
+    ) as HTMLInputElement;
+    // Backspace で空にしたときに "0" へ飛ばず、作成ボタンが無効になり、blur で直前の有効値へ戻る
+    fireEvent.change(fadeInput, { target: { value: '' } });
+    expect(fadeInput.value).toBe('');
+    expect(
+      screen.getByRole('button', { name: ja.editor.audio.loopCrossfade.button }),
+    ).toBeDisabled();
+    fireEvent.blur(fadeInput);
+    expect(fadeInput.value).toBe('50');
+
+    fireEvent.change(fadeInput, { target: { value: '80' } });
     fireEvent.click(screen.getByRole('button', { name: ja.editor.audio.loopCrossfade.linear }));
-    fireEvent.click(screen.getByRole('button', { name: ja.editor.audio.loopCrossfade.button }));
+    const createBtn = screen.getByRole('button', { name: ja.editor.audio.loopCrossfade.button });
+    // 高速二重クリックでも 1 手しか積まない
+    fireEvent.click(createBtn);
+    fireEvent.click(createBtn);
     expect(pushEditorStepsMock).toHaveBeenCalledTimes(1);
     expect(pushEditorStepsMock).toHaveBeenCalledWith(
       [
@@ -259,21 +483,50 @@ describe('M34b: ループ点探索・シームレスループ作成', () => {
       ],
       { selectCreated: true },
     );
-
-    // 既存末尾の有効な audio.loop_crossfade があれば setParams で更新
-    pushEditorStepsMock.mockClear();
-    act(() => {
-      useEditorStore.setState({
-        doc: makeDoc([
-          {
-            id: 7,
-            op: 'audio.loop_crossfade',
-            enabled: true,
-            params: { loop: { start: 100, end: 200 }, fadeMs: 50, curve: 'equalPower' },
-          },
-        ]),
-      });
+    // ack 前に成功通知を出さない
+    expect(useNoticeStore.getState().message).toBeNull();
+    await act(async () => {
+      resolveSettle();
     });
+    await waitFor(() =>
+      expect(useNoticeStore.getState().message).toBe(
+        ja.editor.audio.loopCrossfade.applied(80, ja.editor.audio.loopCrossfade.linear),
+      ),
+    );
+
+    // 拒否された場合は成功通知を出さない
+    useNoticeStore.getState().clear();
+    settleImpl = () => Promise.resolve();
+    pushEditorStepsMock.mockImplementationOnce(() => {
+      emitStepResult({ rejected: { index: 0, problem: { message: '拒否' } } });
+      return true;
+    });
+    fireEvent.click(createBtn);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(useNoticeStore.getState().message).toBeNull();
+
+    // 既存末尾の有効な audio.loop_crossfade（200 ms / linear）が設定へ同期され setParams で更新される
+    cleanup();
+    setupLoopState({
+      doc: makeDoc([
+        {
+          id: 7,
+          op: 'audio.loop_crossfade',
+          enabled: true,
+          params: { loop: { start: 100, end: 200 }, fadeMs: 200, curve: 'linear' },
+        },
+      ]),
+    });
+    pushEditorStepsMock.mockClear();
+    render(<AudioCapsule />);
+    expect(
+      (screen.getByLabelText(ja.editor.audio.loopCrossfade.fadeMs) as HTMLInputElement).value,
+    ).toBe('200');
+    expect(
+      screen.getByRole('button', { name: ja.editor.audio.loopCrossfade.linear }),
+    ).toHaveAttribute('aria-pressed', 'true');
     fireEvent.click(screen.getByRole('button', { name: ja.editor.audio.loopCrossfade.button }));
     expect(pushEditorStepsMock).toHaveBeenCalledTimes(1);
     expect(pushEditorStepsMock).toHaveBeenCalledWith(
@@ -285,7 +538,7 @@ describe('M34b: ループ点探索・シームレスループ作成', () => {
             node: 7,
             params: {
               loop: { start: 12_000, end: 60_000 },
-              fadeMs: 80,
+              fadeMs: 200,
               curve: 'linear',
             },
           },

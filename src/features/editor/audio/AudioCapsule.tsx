@@ -58,7 +58,7 @@ import {
   setTrimFrame,
 } from './audioTools';
 import { bandSummary, useEqBands } from './EqBandsField';
-import { targetNode } from './handles';
+import { reusableLoopCrossfadeNode, targetNode } from './handles';
 import { TimeField } from './TimeField';
 import { Transport } from './Transport';
 
@@ -99,11 +99,12 @@ export function AudioToolSwitch() {
   );
 }
 
-/** 音声エディタ全体の排他処理中か（無音自動トリム走査中など）。 */
+/** 音声エディタ全体の排他処理中か（無音自動トリム走査中・ループ点探索中など）。 */
 function useAudioEditBusy(): boolean {
   const mlBusy = useEditorStore((s) => s.mlBusy);
   const autoTrimBusy = useAudioStore((s) => s.autoTrimBusy);
-  return mlBusy || autoTrimBusy;
+  const loopSnapBusy = useAudioStore((s) => s.loopSnapBusy);
+  return mlBusy || autoTrimBusy || loopSnapBusy;
 }
 
 /** 無音自動トリムボタンの実行可否・処理中状態（M27 段 3）。 */
@@ -293,30 +294,107 @@ function FadeFields({ rate, frames }: { rate: number; frames: number }) {
   );
 }
 
+/** クロスフェード長の下書き文字列を数値へ解析する（空・範囲外・非有限は null）。 */
+function parseFadeMsDraft(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (trimmed === '') return null;
+  const v = Number(trimmed);
+  if (!Number.isFinite(v) || v < 0 || v > 10_000) return null;
+  return v;
+}
+
 /** ループ：始め・終わり、［ループ点を消す］、「ゼロ交差に吸着」、［最適ループ点を探す］、［シームレスループを作成］。 */
 function LoopFields({ rate, frames }: { rate: number; frames: number }) {
   const loop = useAudioStore((s) =>
     s.local && 'loop' in s.local ? (s.local.loop ?? null) : (s.view?.loop ?? null),
   );
   const selection = useAudioStore((s) => s.selection);
+  const view = useAudioStore((s) => s.view);
+  const sourceRate = useAudioStore((s) => s.source?.rate);
+  const solving = useAudioStore((s) => s.view?.solving ?? null);
   const snap = useAudioStore((s) => s.snapZero);
   const loopSnapBusy = useAudioStore((s) => s.loopSnapBusy);
+  const loopCurveHint = useAudioStore((s) => s.loopCurveHint);
   const editBusy = useAudioEditBusy();
+  const phase = useEditorStore((s) => s.phase);
+  const pendingSteps = useEditorStore((s) => s.pendingSteps);
+  const lutBusy = useEditorStore((s) => s.lutBusy);
   const saving = useEditorStore((s) => s.status?.saving != null);
   const needsReopen = useEditorStore((s) => s.status?.needsReopen === true);
   const provisional = useEditorStore((s) => s.status?.provisional === true);
-  const [fadeMs, setFadeMs] = useState(50);
-  const [curve, setCurve] = useState<'equalPower' | 'linear'>('equalPower');
+  const doc = useEditorStore((s) => s.doc);
+  const reusableId = reusableLoopCrossfadeNode(doc, view, sourceRate);
+  const reusableParams = reusableId === null ? null : doc.nodes[reusableId]?.params;
+  const reusableFadeMs =
+    reusableParams &&
+    typeof reusableParams === 'object' &&
+    !Array.isArray(reusableParams) &&
+    typeof reusableParams.fadeMs === 'number' &&
+    Number.isFinite(reusableParams.fadeMs)
+      ? Math.min(10_000, Math.max(0, reusableParams.fadeMs))
+      : 50;
+  const reusableCurve: 'equalPower' | 'linear' =
+    reusableParams &&
+    typeof reusableParams === 'object' &&
+    !Array.isArray(reusableParams) &&
+    reusableParams.curve === 'linear'
+      ? 'linear'
+      : 'equalPower';
+  const syncKey = reusableId === null ? 'none' : `${reusableId}:${reusableFadeMs}:${reusableCurve}`;
+
+  const [fadeMsText, setFadeMsText] = useState<string>(() =>
+    reusableId !== null ? String(reusableFadeMs) : '50',
+  );
+  const [lastValidFadeMs, setLastValidFadeMs] = useState<number>(() =>
+    reusableId !== null ? reusableFadeMs : 50,
+  );
+  const [curve, setCurve] = useState<'equalPower' | 'linear'>(() =>
+    reusableId !== null ? reusableCurve : 'equalPower',
+  );
+  const [prevSyncKey, setPrevSyncKey] = useState<string>(syncKey);
+  if (prevSyncKey !== syncKey) {
+    setPrevSyncKey(syncKey);
+    if (reusableId !== null) {
+      setFadeMsText(String(reusableFadeMs));
+      setLastValidFadeMs(reusableFadeMs);
+      setCurve(reusableCurve);
+    }
+  }
+  const [prevHintSeq, setPrevHintSeq] = useState<number>(loopCurveHint?.seq ?? 0);
+  if (loopCurveHint && loopCurveHint.seq !== prevHintSeq) {
+    setPrevHintSeq(loopCurveHint.seq);
+    setCurve(loopCurveHint.curve);
+  }
+
+  const parsedFadeMs = parseFadeMsDraft(fadeMsText);
   const activeSpan = loop ?? (selection && selection.end > selection.start ? selection : null);
-  const blocked = editBusy || saving || needsReopen || provisional;
-  const fadeFrames = rate > 0 && fadeMs > 0 ? Math.floor((fadeMs * rate) / 1000 + 0.5) : 0;
+  const blocked =
+    phase !== 'open' ||
+    editBusy ||
+    pendingSteps ||
+    lutBusy ||
+    saving ||
+    needsReopen ||
+    provisional ||
+    solving !== null;
+  const fadeFrames =
+    rate > 0 && parsedFadeMs !== null && parsedFadeMs > 0
+      ? Math.floor((parsedFadeMs * rate) / 1000 + 0.5)
+      : 0;
+  const halfLoop = activeSpan ? Math.floor((activeSpan.end - activeSpan.start) / 2) : 0;
+  const shortIntro = activeSpan !== null && activeSpan.start < fadeFrames;
+  const shortLoop = activeSpan !== null && halfLoop < fadeFrames;
   const loopWarn =
     activeSpan && fadeFrames > 0
       ? activeSpan.start === 0
         ? t.loopCrossfade.hintStartZero
-        : activeSpan.start < fadeFrames
-          ? t.loopCrossfade.hintShortIntro
-          : null
+        : shortIntro && shortLoop
+          ? t.loopCrossfade.hintShortBoth
+          : shortIntro
+            ? t.loopCrossfade.hintShortIntro
+            : shortLoop
+              ? t.loopCrossfade.hintShortLoop
+              : null
       : null;
   return (
     <>
@@ -369,13 +447,20 @@ function LoopFields({ rate, frames }: { rate: number; frames: number }) {
             min={0}
             max={10000}
             step={1}
-            value={fadeMs}
+            value={fadeMsText}
             aria-label={t.loopCrossfade.fadeMs}
             disabled={editBusy || loopSnapBusy}
             onChange={(e) => {
-              const v = Number(e.target.value);
-              if (Number.isFinite(v)) {
-                setFadeMs(Math.min(10000, Math.max(0, v)));
+              const raw = e.target.value;
+              setFadeMsText(raw);
+              const parsed = parseFadeMsDraft(raw);
+              if (parsed !== null) {
+                setLastValidFadeMs(parsed);
+              }
+            }}
+            onBlur={() => {
+              if (parseFadeMsDraft(fadeMsText) === null) {
+                setFadeMsText(String(lastValidFadeMs));
               }
             }}
           />
@@ -395,8 +480,12 @@ function LoopFields({ rate, frames }: { rate: number; frames: number }) {
           type="button"
           className={`${editorStyles.pill} ${editorStyles.pillPrimary}`}
           data-loop-crossfade-create=""
-          disabled={!activeSpan || blocked || loopSnapBusy}
-          onClick={() => createSeamlessLoop(fadeMs, curve)}
+          disabled={!activeSpan || blocked || loopSnapBusy || parsedFadeMs === null}
+          onClick={() => {
+            if (parsedFadeMs !== null) {
+              createSeamlessLoop(parsedFadeMs, curve);
+            }
+          }}
         >
           {t.loopCrossfade.button}
         </button>

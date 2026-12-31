@@ -7,12 +7,12 @@
 //! - 実効フェード長：`fade = req_fade.min(start).min((end - start) / 2)`。
 //!   - `req_fade > 0 && fade < req_fade` のときは警告（`IssueCode::OutOfRange` / `Severity::Warning`）を
 //!     `apply` と `audio_kernel` の双方で同じように出す。
-//!   - `loop` が `None` または `fade == 0` のときは標本を一切変えず（`WithMeta` / `Identity`、
-//!     `Reach::SameTime`、`Numeric::Exact`）、負フレーム読み出しを起こさない。
+//!   - `loop` が `None` または `fade == 0` のときは標本を一切変えず（`WithMeta`、
+//!     `passthrough() == Some(0)`、`Reach::SameTime`、`Numeric::Exact`、`Work::ZERO`）、負フレーム読み出しを起こさない。
 //! - 依存範囲：`fade > 0` のときは有界な `Reach::Segments`（全体恒等セグメント＋ドナーセグメント 1 本）を申告し、
 //!   **絶対に `Reach::Global` を返さない**。
 //! - メタデータ：`MetaAccess::Write`。`loop` が `Some(r)` のときは `AudioMeta.loop_range = Some(LoopRange { start, end })`
-//!   を書き、`None` のときは入力のメタデータをそのまま持ち越す。
+//!   を書き、`None` のときは `AudioMeta.loop_range = None` へ消去する（`audio.set_loop` と同じ意味）。
 
 use std::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
@@ -20,7 +20,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::audio::{AudioKernel, Identity, WithMeta, render_all, render_all_work};
+use crate::audio::{AudioKernel, WithMeta, render_all, render_all_work};
 use crate::codec::try_vec;
 use crate::error::{EngineError, Issue, IssueCode, Issues};
 use crate::mapping::{Seg, SpaceMap, TimeMap};
@@ -173,10 +173,9 @@ fn resolve(
     validate_params(p).map_err(EngineError::Invalid)?;
     let frames = audio.frames() as u64;
     let Some(r) = p.loop_range else {
-        return Ok(Resolved {
-            meta: audio.meta.clone(),
-            active: None,
-        });
+        let mut meta = audio.meta.clone();
+        meta.loop_range = None;
+        return Ok(Resolved { meta, active: None });
     };
     if !fits(r, frames) {
         return Err(EngineError::Invalid(bad_range()));
@@ -256,7 +255,11 @@ impl AudioKernel for LoopCrossfadeKernel {
             let tail = clean_sample(out[out_idx]);
             let donor_s = clean_sample(d);
             let mixed = tail * w_out + donor_s * w_in;
-            out[out_idx] = if mixed.is_finite() { mixed as f32 } else { 0.0 };
+            out[out_idx] = if mixed.is_finite() {
+                mixed.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32
+            } else {
+                0.0
+            };
         }
         Ok(())
     }
@@ -317,10 +320,12 @@ impl Op for LoopCrossfade {
     }
 
     fn numeric_for(p: &LoopCrossfadeParams) -> Numeric {
-        if p.loop_range.is_none() || p.fade_ms == 0.0 {
-            Numeric::Exact
-        } else {
-            Numeric::Float
+        match p.loop_range {
+            None => Numeric::Exact,
+            Some(r) if p.fade_ms == 0.0 || r.start == 0 || r.end.saturating_sub(r.start) < 2 => {
+                Numeric::Exact
+            }
+            _ => Numeric::Float,
         }
     }
 
@@ -380,7 +385,16 @@ impl Op for LoopCrossfade {
     }
 
     fn work_bytes(p: &LoopCrossfadeParams, _inputs: &[Shape], out: &Shape) -> Work {
-        if p.loop_range.is_none() || p.fade_ms == 0.0 {
+        let Some(r) = p.loop_range else {
+            return Work::ZERO;
+        };
+        let Some((rate, _, frames_dim)) = audio_shape(out) else {
+            return Work::ZERO;
+        };
+        let frames = match frames_dim {
+            Dim::Exact(n) | Dim::AtMost(n) => n,
+        };
+        if !fits(r, frames) || effective_fade(r, p.fade_ms, rate).1 == 0 {
             Work::ZERO
         } else {
             render_all_work(out)
@@ -405,13 +419,11 @@ impl Op for LoopCrossfade {
                     fade_start: r.end - fade,
                     curve: p.curve,
                 }))
-            } else if p.loop_range.is_some() {
+            } else {
                 Ok(Box::new(WithMeta {
                     meta: res.meta,
                     audio: audio.clone(),
                 }))
-            } else {
-                Ok(Box::new(Identity(audio.clone())))
             }
         };
         Some(run())
@@ -564,6 +576,21 @@ impl Op for LoopCrossfade {
                     curve: LoopCrossfadeCurve::EqualPower,
                 },
                 inputs: vec![noise(8_000, 2, 131_109, 346)],
+            },
+            Example {
+                name: "clear-loop",
+                params: LoopCrossfadeParams {
+                    loop_range: None,
+                    fade_ms: 50.0,
+                    curve: LoopCrossfadeCurve::EqualPower,
+                },
+                inputs: vec![InputGen::Sine {
+                    rate: 22_050,
+                    channels: 2,
+                    frames: 8_000,
+                    freq: 220,
+                    loop_range: Some(LoopRange { start: 10, end: 20 }),
+                }],
             },
         ]
     }
@@ -991,5 +1018,195 @@ mod tests {
             large_fade_peak > zero_fade_peak,
             "10s mid-file crossfade estimate ({large_fade_peak}) must exceed 0ms ({zero_fade_peak})"
         );
+    }
+
+    #[test]
+    fn clear_loop_clears_upstream_set_loop_and_embedded_meta() {
+        let engine = crate::render::Engine::new().unwrap();
+        let op = engine
+            .registry()
+            .all()
+            .into_iter()
+            .find(|o| o.id() == LoopCrossfade::ID && o.version() == 1)
+            .unwrap();
+        let embedded = AudioMeta {
+            loop_range: Some(LoopRange {
+                start: 1_000,
+                end: 4_000,
+            }),
+            ..AudioMeta::default()
+        };
+        let input = Value::Audio(Arc::new(
+            Audio::new(48_000, vec![Arc::new(vec![0.25f32; 8_000])], embedded).unwrap(),
+        ));
+        let p = op
+            .parse(&json!({ "loop": null, "fadeMs": 50.0, "curve": "equalPower" }))
+            .unwrap();
+        let lim = limits();
+        let mut apply_cx = ApplyCx::new(&NoMonitor, &lim, 0, crate::doc::RULES);
+        let applied = op.apply(p.as_ref(), &[&input], &mut apply_cx).unwrap();
+        let Value::Audio(a) = applied.value else {
+            panic!()
+        };
+        assert_eq!(a.meta.loop_range, None);
+
+        let mut kern_cx = ApplyCx::new(&NoMonitor, &lim, 0, crate::doc::RULES);
+        let kernel = op
+            .audio_kernel(p.as_ref(), &[&input], &mut kern_cx)
+            .unwrap()
+            .unwrap();
+        assert_eq!(kernel.passthrough(), Some(0));
+        assert_eq!(kernel.meta().and_then(|m| m.loop_range), None);
+
+        // audio.set_loop -> audio.loop_crossfade { loop: null }
+        let plain = sine_audio(48_000, 1, 8_000, 440.0, 0.0);
+        let mut g = crate::doc::Graph::new_single();
+        g.push_linear(
+            "audio.set_loop",
+            1,
+            json!({ "loop": { "start": 500, "end": 5_000 } }),
+            1,
+        )
+        .unwrap();
+        g.push_linear(
+            LoopCrossfade::ID,
+            1,
+            json!({ "loop": null, "fadeMs": 50.0, "curve": "equalPower" }),
+            2,
+        )
+        .unwrap();
+        let plan = engine
+            .compile(
+                &g,
+                &std::collections::BTreeMap::from([(crate::doc::InputId(0), plain.shape())]),
+            )
+            .unwrap();
+        let rendered = engine
+            .render(
+                &plan,
+                &std::collections::BTreeMap::from([(
+                    crate::doc::InputId(0),
+                    crate::render::InputValue {
+                        value: plain,
+                        source: crate::digest::Digest([0; 32]),
+                    },
+                )]),
+                &NoMonitor,
+            )
+            .unwrap();
+        let Value::Audio(out_a) = &rendered.outputs[0].value else {
+            panic!()
+        };
+        assert_eq!(out_a.meta.loop_range, None);
+    }
+
+    #[test]
+    fn equal_power_f32_max_clamps_without_infinity() {
+        let input = Value::Audio(Arc::new(
+            Audio::new(
+                1_000,
+                vec![Arc::new(vec![f32::MAX; 10])],
+                AudioMeta::default(),
+            )
+            .unwrap(),
+        ));
+        let out = render_value(
+            LoopCrossfade::ID,
+            1,
+            json!({
+                "loop": { "start": 2, "end": 8 },
+                "fadeMs": 1.0,
+                "curve": "equalPower",
+            }),
+            input,
+        )
+        .unwrap();
+        let Value::Audio(a) = out else { panic!() };
+        let planes = a.to_planes().unwrap();
+        assert!(planes[0][7].is_finite(), "got {}", planes[0][7]);
+        assert_eq!(planes[0][7], f32::MAX);
+    }
+
+    #[test]
+    fn numeric_for_and_work_bytes_are_exact_when_fade_is_zero() {
+        let shape = Shape::Audio {
+            rate: 48_000,
+            channels: 2,
+            frames: Dim::Exact(10_000),
+        };
+        let cases = [
+            LoopCrossfadeParams {
+                loop_range: None,
+                fade_ms: 50.0,
+                curve: LoopCrossfadeCurve::EqualPower,
+            },
+            LoopCrossfadeParams {
+                loop_range: Some(FrameRange {
+                    start: 1_000,
+                    end: 5_000,
+                }),
+                fade_ms: 0.0,
+                curve: LoopCrossfadeCurve::EqualPower,
+            },
+            LoopCrossfadeParams {
+                loop_range: Some(FrameRange {
+                    start: 0,
+                    end: 5_000,
+                }),
+                fade_ms: 50.0,
+                curve: LoopCrossfadeCurve::EqualPower,
+            },
+            LoopCrossfadeParams {
+                loop_range: Some(FrameRange {
+                    start: 100,
+                    end: 101,
+                }),
+                fade_ms: 50.0,
+                curve: LoopCrossfadeCurve::EqualPower,
+            },
+        ];
+        for p in &cases {
+            assert_eq!(LoopCrossfade::numeric_for(p), Numeric::Exact, "{p:?}");
+            assert_eq!(
+                LoopCrossfade::work_bytes(p, &[shape], &shape),
+                Work::ZERO,
+                "{p:?}"
+            );
+            assert_eq!(LoopCrossfade::reach(p, &[shape]), Reach::SameTime, "{p:?}");
+        }
+        let active = LoopCrossfadeParams {
+            loop_range: Some(FrameRange {
+                start: 1_000,
+                end: 5_000,
+            }),
+            fade_ms: 50.0,
+            curve: LoopCrossfadeCurve::EqualPower,
+        };
+        assert_eq!(LoopCrossfade::numeric_for(&active), Numeric::Float);
+        assert_ne!(
+            LoopCrossfade::work_bytes(&active, &[shape], &shape),
+            Work::ZERO
+        );
+
+        // 1 フレームのループも apply / audio_kernel 双方で標本不変・メタデータ更新
+        let input = sine_audio(48_000, 1, 1_000, 440.0, 0.0);
+        let out = render_value(
+            LoopCrossfade::ID,
+            1,
+            json!({ "loop": { "start": 100, "end": 101 }, "fadeMs": 50.0 }),
+            input.clone(),
+        )
+        .unwrap();
+        let (Value::Audio(src), Value::Audio(dst)) = (&input, &out) else {
+            panic!()
+        };
+        assert_eq!(
+            dst.meta.loop_range,
+            Some(LoopRange {
+                start: 100,
+                end: 101
+            })
+        );
+        assert_eq!(dst.to_planes().unwrap(), src.to_planes().unwrap());
     }
 }
