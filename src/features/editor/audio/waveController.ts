@@ -38,8 +38,10 @@ import type {
   EditPeaksInfoDto,
   EditSpanDto,
   EditSpecRequestDto,
+  EditSpectroChannelsDto,
   EditSpectroRequestDto,
 } from '../../../ipc/edit';
+import type { BandEditRegion, BandEditSelection } from './bandEditMath';
 import { editPcmUrl, editPeaksUrl } from '../../../ipc/media';
 import { readPcmWav } from '../../../lib/asset/wav';
 import { DynamicsFeed } from './dynFeed';
@@ -141,6 +143,11 @@ export interface WaveColors {
   grFill: string;
   grTick: string;
   markerRing: string;
+  /** スペクトログラム帯域選択・既存帯域領域・ラベル（M34a）。 */
+  bandSelectionFill: string;
+  bandRegionFill: string;
+  bandBadgeBg: string;
+  bandBadgeText: string;
 }
 
 /** 描く大きさ（CSS px）と文字。 */
@@ -172,6 +179,12 @@ export interface WaveOverlay {
   /** ループの旗をつかめるか（ループの道具）。 */
   loopFlags: boolean;
   markers: readonly EditMarkerDto[];
+  /** スペクトログラム上の 2D 帯域選択（適用前のライブ矩形。M34a）。 */
+  bandSelection?: BandEditSelection | null;
+  /** 既存 `audio.band_edit` ノードの帯域領域一覧（スペクトログラム上に薄く重ねる。M34a）。 */
+  bandRegions?: readonly BandEditRegion[];
+  /** スペクトログラムの現在のチャンネル表示モード（L/R・M/S 段の対応付け用。M34a）。 */
+  bandChannelsMode?: EditSpectroChannelsDto;
 }
 
 /** スペクトログラムの段の目盛り（M17 段 8。段の中身は描かず、周波数とチャンネルの名前だけ）。 */
@@ -191,6 +204,8 @@ export const EMPTY_OVERLAY: WaveOverlay = {
   loop: null,
   loopFlags: false,
   markers: [],
+  bandSelection: null,
+  bandRegions: [],
 };
 
 /** 圧縮量の重ね（M18 段 5。各段の上から下へ、波形の後ろに描く）。 */
@@ -330,6 +345,10 @@ export const DEFAULT_COLORS: WaveColors = {
   grFill: 'orange',
   grTick: 'gray',
   markerRing: 'black',
+  bandSelectionFill: 'rgba(128, 128, 128, 0.25)',
+  bandRegionFill: 'rgba(128, 128, 128, 0.14)',
+  bandBadgeBg: 'black',
+  bandBadgeText: 'white',
 };
 
 export const DEFAULT_METRICS: WaveMetrics = { ruler: 20, overview: 24, font: '11px sans-serif' };
@@ -750,6 +769,19 @@ export class WaveController {
       window: this.w,
       width: inner.w,
     });
+  }
+
+  /** 面の中の y（CSS px）が含まれるスペクトログラム段の位置（CSS px）を返す。 */
+  spectroLaneAt(y: number): { index: number; top: number; height: number } | null {
+    const inner = this.inner();
+    const layout = this.layout();
+    for (const [index, lane] of layout.lanes.entries()) {
+      const top = inner.y + lane.y;
+      if (y >= top && y <= top + lane.h) {
+        return { index, top, height: lane.h };
+      }
+    }
+    return null;
   }
 
   // ===== ズーム・パン =====

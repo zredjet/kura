@@ -6,7 +6,8 @@ use kura_core::edit::editor::audio::peaks::PeaksInfo;
 use kura_core::edit::editor::audio::timeline::SourcePiece;
 use kura_core::edit::editor::{
     AudioLength, AudioSourceInfo, AudioViewInfo, AutoTrimSilenceOutcome, AutoTrimSilenceParams,
-    ChangedSpans,
+    ChangedSpans, DEFAULT_MAX_BANDS, DEFAULT_MAX_GAIN_DB, DEFAULT_STRENGTH, EqMatchReference,
+    EqMatchRequest, EqMatchResult,
 };
 use kura_engine::Issue;
 use kura_engine::doc::NodeId;
@@ -1173,5 +1174,109 @@ impl From<AutoTrimSilenceOutcome> for EditAudioAutoTrimSilenceOutcomeDto {
                 notices,
             },
         }
+    }
+}
+
+/// EQ マッチのリファレンス音声指定（M34a）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum EditEqMatchReferenceDto {
+    /// ライブラリ内の音声アイテム。
+    Item { item_id: String },
+    /// 外部の音声ファイル（絶対パス）。
+    File { path: String },
+}
+
+impl From<EditEqMatchReferenceDto> for EqMatchReference {
+    fn from(r: EditEqMatchReferenceDto) -> Self {
+        match r {
+            EditEqMatchReferenceDto::Item { item_id } => Self::Item { item_id },
+            EditEqMatchReferenceDto::File { path } => Self::File { path },
+        }
+    }
+}
+
+/// EQ マッチの計算要求（M34a）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EditEqMatchRequestDto {
+    /// 対象の `audio.eq` ノード ID（省略時は出力ポートを解析して新規ノード向けバンドを返す）。
+    #[serde(default)]
+    pub node_id: Option<u32>,
+    pub reference: EditEqMatchReferenceDto,
+    /// 適用強度（0.0..=1.0。省略時は 0.75）。
+    #[serde(default)]
+    pub strength: Option<f64>,
+    /// 最大バンド数（4..=16。省略時は 10）。
+    #[serde(default)]
+    pub max_bands: Option<u8>,
+    /// 最大ゲイン幅（dB、上限 24.0。省略時は 18.0）。
+    #[serde(default)]
+    pub max_gain_db: Option<f64>,
+    /// ターゲット側の解析範囲（出力フレーム `[start, end)`）。
+    #[serde(default)]
+    pub range: Option<EditSpanDto>,
+}
+
+impl From<EditEqMatchRequestDto> for EqMatchRequest {
+    fn from(r: EditEqMatchRequestDto) -> Self {
+        Self {
+            node_id: r.node_id.map(NodeId),
+            reference: r.reference.into(),
+            strength: r.strength.unwrap_or(DEFAULT_STRENGTH),
+            max_bands: r.max_bands.unwrap_or(DEFAULT_MAX_BANDS),
+            max_gain_db: r.max_gain_db.unwrap_or(DEFAULT_MAX_GAIN_DB),
+            range: r.range.map(|s| (s.start, s.end)),
+        }
+    }
+}
+
+/// EQ マッチの計算結果（M34a）。
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditEqMatchResultDto {
+    /// `audio.eq` v2 の `bands` 引数へそのまま渡せるバンド列。
+    #[specta(type = Vec<JsonValue>)]
+    pub bands: Vec<serde_json::Value>,
+    /// プレビュー用の対数周波数グリッド（Hz）。
+    pub freqs_hz: Vec<f64>,
+    /// 目標差分カーブ（dB）。
+    pub diff_db: Vec<f64>,
+    /// フィット済み `audio.eq` v2 実応答カーブ（dB）。
+    pub fitted_db: Vec<f64>,
+    /// −70 dB フロアを通過した有効帯域数。
+    pub active_band_count: u32,
+    /// リファレンス音声のサンプルレート（Hz）。
+    pub reference_rate: u32,
+    /// ターゲット音声のサンプルレート（Hz）。
+    pub target_rate: u32,
+    /// 無音・帯域不足などの注意メッセージ。
+    pub warning: Option<String>,
+}
+
+impl TryFrom<EqMatchResult> for EditEqMatchResultDto {
+    type Error = serde_json::Error;
+
+    fn try_from(r: EqMatchResult) -> Result<Self, Self::Error> {
+        let bands = r
+            .bands
+            .into_iter()
+            .map(serde_json::to_value)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
+            bands,
+            freqs_hz: r.freqs_hz,
+            diff_db: r.diff_db,
+            fitted_db: r.fitted_db,
+            active_band_count: r.active_band_count,
+            reference_rate: r.reference_rate,
+            target_rate: r.target_rate,
+            warning: r.warning,
+        })
     }
 }

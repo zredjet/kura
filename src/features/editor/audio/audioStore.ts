@@ -96,6 +96,17 @@ import {
   type SpectroSettings,
 } from './spectrogramController';
 import {
+  BAND_EDIT_DEFAULT_FFT,
+  type BandEditDraft,
+  type BandEditRegion,
+  type BandEditSelection,
+  DEFAULT_BAND_EDIT_DRAFT,
+  MAX_BAND_REGIONS,
+  bandRegionsJson,
+  clampBandRegion,
+  readBandRegions,
+} from './bandEditMath';
+import {
   parseSpectroSettings,
   type PortShapeOf,
   SPECTRO_SETTINGS_KEY,
@@ -263,6 +274,14 @@ export interface AudioEditorState {
   snapZero: boolean;
   /** 舞台の面（波形・スペクトル・スペクトログラム）。 */
   face: AudioFace;
+  /** スペクトログラム面の道具（時間選択 vs 帯域選択・消しゴム。M34a）。 */
+  spectroTool: 'select' | 'band';
+  /** スペクトログラム上の 2D 帯域ドラッグ選択（適用前。M34a）。 */
+  bandSelection: BandEditSelection | null;
+  /** 帯域選択ツールの現在の減衰・フェザー・チャンネル設定（M34a）。 */
+  bandEditDraft: BandEditDraft;
+  /** EQ マッチダイアログの開閉と対象 `audio.eq` ノード（null は新規追加。M34a）。 */
+  eqMatchDialog: { node: number | null } | null;
   /** スペクトルの面の表示の設定。 */
   spectrum: SpectrumSettings;
   /** スペクトログラムの面の表示の設定（M17 段 8。localStorage に覚える）。 */
@@ -340,6 +359,10 @@ function initialState(
     loudnessTarget: keep?.loudnessTarget ?? -23,
     snapZero: keep?.snapZero ?? true,
     face: 'wave',
+    spectroTool: 'select',
+    bandSelection: null,
+    bandEditDraft: DEFAULT_BAND_EDIT_DRAFT,
+    eqMatchDialog: null,
     eqBand: null,
     eqHover: null,
     sidechainEdit: null,
@@ -425,6 +448,11 @@ export function overlayOf(s: AudioEditorState): WaveOverlay {
     s.face !== 'spectrogram' &&
     (s.tool === 'fade' || (marks !== null && (inEnd > 0 || outStart < total)));
   const loop = s.local && 'loop' in s.local ? (s.local.loop ?? null) : view.loop;
+  const bandRegions = s.face === 'spectrogram' ? activeBandEditRegions() : [];
+  const bandChannelsMode =
+    s.face === 'spectrogram'
+      ? usableSpectroChannels(s.spectrogram.channels, s.spectroState?.portChannels ?? view.channels)
+      : undefined;
   return {
     cursor: Math.min(total, Math.max(0, s.cursor)),
     selection: s.selection,
@@ -442,7 +470,20 @@ export function overlayOf(s: AudioEditorState): WaveOverlay {
     loop,
     loopFlags: s.tool === 'loop' || loop !== null,
     markers: view.markers,
+    bandSelection: s.face === 'spectrogram' ? s.bandSelection : null,
+    bandRegions,
+    bandChannelsMode,
   };
+}
+
+/** 選択中または最新の有効な `audio.band_edit` ノードの領域一覧（スペクトログラム重ね表示用）。 */
+function activeBandEditRegions(): BandEditRegion[] {
+  const { doc, selected } = useEditorStore.getState();
+  const nodeId = targetNode(doc, selected, 'audio.band_edit');
+  if (nodeId === null) return [];
+  const node = doc.nodes[nodeId];
+  if (!node || !node.enabled) return [];
+  return readBandRegions(node.params);
 }
 
 /** フェードの曲線（ノードの引数。なければ直線）。 */
@@ -708,10 +749,136 @@ export function setAudioFace(face: AudioFace): void {
   }
   if (face !== 'wave') {
     if (s.trim) cancelTrim();
-    useAudioStore.setState({ face, tool: 'select', local: null });
+    useAudioStore.setState({
+      face,
+      tool: 'select',
+      local: null,
+      ...(face !== 'spectrogram' ? { bandSelection: null } : {}),
+    });
   } else {
-    useAudioStore.setState({ face });
+    useAudioStore.setState({ face, bandSelection: null });
   }
+}
+
+/** EQ マッチダイアログを開く（`node` が null なら適用時に新規 `audio.eq` を追加。M34a）。 */
+export function openEqMatch(node: number | null): void {
+  if (isAudioEditBusy()) return;
+  useAudioStore.setState({ eqMatchDialog: { node } });
+}
+
+/** EQ マッチダイアログを閉じる（M34a）。 */
+export function closeEqMatch(): void {
+  if (useAudioStore.getState().eqMatchDialog !== null) {
+    useAudioStore.setState({ eqMatchDialog: null });
+  }
+}
+
+/** スペクトログラム面の道具（時間選択 / 帯域選択）を切り替える（M34a）。 */
+export function setSpectroTool(spectroTool: 'select' | 'band'): void {
+  if (isAudioEditBusy()) return;
+  const s = useAudioStore.getState();
+  if (s.spectroTool === spectroTool) return;
+  useAudioStore.setState({
+    spectroTool,
+    ...(spectroTool === 'select' ? { bandSelection: null } : {}),
+  });
+}
+
+/** スペクトログラム面の道具をトグルする（B キー。M34a）。 */
+export function toggleSpectroTool(): void {
+  const cur = useAudioStore.getState().spectroTool;
+  setSpectroTool(cur === 'band' ? 'select' : 'band');
+}
+
+/** スペクトログラム上の 2D 帯域選択を更新する（M34a）。 */
+export function setBandSelection(bandSelection: BandEditSelection | null): void {
+  useAudioStore.setState({ bandSelection });
+}
+
+/** スペクトログラム上の 2D 帯域選択を解除する（Esc 等。解除できたら true。M34a）。 */
+export function clearBandSelection(): boolean {
+  if (useAudioStore.getState().bandSelection === null) return false;
+  useAudioStore.setState({ bandSelection: null });
+  return true;
+}
+
+/** 帯域選択ツールのドラフト設定を更新する（M34a）。 */
+export function setBandEditDraft(patch: Partial<BandEditDraft>): void {
+  const cur = useAudioStore.getState().bandEditDraft;
+  useAudioStore.setState({ bandEditDraft: { ...cur, ...patch } });
+}
+
+/**
+ * 現在の 2D 帯域選択を `audio.band_edit` v1 へ 1 Undo 手で適用する（M34a）。
+ * 選択中または最新の有効な `audio.band_edit` ノード（下流に時間変換操作がない場合）へ追記し、
+ * なければ末尾に新規ノードを追加する。64 領域上限を超える場合は日本語通知して中止する。
+ */
+export function applyBandSelection(): boolean {
+  if (isAudioEditBusy()) return false;
+  const rt = live();
+  const s = useAudioStore.getState();
+  const sel = s.bandSelection;
+  if (!rt || !sel || sel.endFrame <= sel.startFrame || sel.highHz <= sel.lowHz) return false;
+
+  const { doc, selected } = useEditorStore.getState();
+  const draft = s.bandEditDraft;
+  const region = clampBandRegion({
+    startFrame: sel.startFrame,
+    endFrame: sel.endFrame,
+    lowHz: sel.lowHz,
+    highHz: sel.highHz,
+    gainDb: draft.gainDb,
+    featherMs: draft.featherMs,
+    featherOct: draft.featherOct,
+    channel: draft.channel,
+  });
+
+  // 既存 `audio.band_edit` ノードへ追記できるのは、下流に時間座標を変える操作（trim / resample）がない場合のみ
+  const candidate = targetNode(doc, selected, 'audio.band_edit');
+  const canAppend = (() => {
+    if (candidate === null) return false;
+    const idx = doc.order.indexOf(candidate);
+    if (idx < 0) return false;
+    for (let i = idx + 1; i < doc.order.length; i++) {
+      const id = doc.order[i];
+      const n = id === undefined ? undefined : doc.nodes[id];
+      if (n && n.enabled && (n.op === 'audio.trim' || n.op === 'audio.resample')) {
+        return false;
+      }
+    }
+    return true;
+  })();
+
+  if (canAppend && candidate !== null) {
+    const existing = readBandRegions(doc.nodes[candidate]?.params);
+    if (existing.length >= MAX_BAND_REGIONS) {
+      notify(t.bandEdit.regionsFull(MAX_BAND_REGIONS));
+      return false;
+    }
+    const ticket = sendParam(candidate, 'regions', {
+      kind: 'set',
+      value: bandRegionsJson([...existing, region]),
+    });
+    if (ticket === null) return false;
+    useAudioStore.setState({ bandSelection: null });
+    notify(t.bandEdit.appliedNotice);
+    return true;
+  }
+
+  const desc = opSpec('audio.band_edit');
+  if (!desc) return false;
+  const params = {
+    fftSize: BAND_EDIT_DEFAULT_FFT,
+    regions: bandRegionsJson([region]),
+  } as unknown as Record<string, never>;
+  const pushed = rt.ctx.push(
+    addSteps(doc.order.length, desc.id, desc.version, params).map((step) => ({ step })),
+    { selectCreated: true },
+  );
+  if (!pushed) return false;
+  useAudioStore.setState({ bandSelection: null });
+  notify(t.bandEdit.appliedNotice);
+  return true;
 }
 
 /**

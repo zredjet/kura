@@ -1,5 +1,6 @@
 //! 音声の操作。
 
+pub mod band_edit;
 pub mod compress;
 pub mod eq;
 pub mod eq_dynamic;

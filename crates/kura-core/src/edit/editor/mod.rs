@@ -90,6 +90,10 @@ pub use audio::auto_trim::{
     AutoTrimSilenceOutcome, AutoTrimSilenceParams, DEFAULT_AUTO_TRIM_THRESHOLD_DB,
     MAX_THRESHOLD_DB, MIN_THRESHOLD_DB, auto_trim_silence,
 };
+pub use audio::eq_match::{
+    DEFAULT_MAX_BANDS, DEFAULT_MAX_GAIN_DB, DEFAULT_STRENGTH, EqMatchReference, EqMatchRequest,
+    EqMatchResult, HARD_MAX_GAIN_DB, MAX_MAX_BANDS, MIN_MAX_BANDS, compute_eq_match,
+};
 pub use audio::{AudioViewInfo, ChangedSpans};
 pub use fixed_pool::{add_fixed_input, add_fixed_item, prune_fixed_pool};
 pub use histogram::{DisplayHistogram, HistogramTarget, histogram, histogram_target};

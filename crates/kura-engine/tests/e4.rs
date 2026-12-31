@@ -311,6 +311,30 @@ fn random_params(r: &mut ChaCha8Rng, schema: &ParamSchema, kind: Kind) -> J {
             ParamKind::EqBands { dynamic } => {
                 kura_engine::testing::region::random_eq_bands_for(r, *dynamic)
             }
+            // スペクトログラム帯域編集の領域列（M34a）
+            ParamKind::BandRegions => {
+                let channels = ["all", "left", "right", "mid", "side"];
+                let n = below(r, 4);
+                J::Array(
+                    (0..n)
+                        .map(|_| {
+                            let start = below(r, 1_500);
+                            let low = 50.0 + below(r, 2_000) as f64 + 0.5;
+                            let high = low + 100.0 + below(r, 4_000) as f64 + 0.25;
+                            json!({
+                                "startFrame": start,
+                                "endFrame": start + 100 + below(r, 2_000),
+                                "lowHz": low,
+                                "highHz": high,
+                                "gainDb": -120.0 + below(r, 144) as f64 + 0.5,
+                                "featherMs": below(r, 50) as f64 + 0.5,
+                                "featherOct": (below(r, 100) as f64 + 0.5) / 100.0,
+                                "channel": channels[below(r, channels.len() as u64) as usize],
+                            })
+                        })
+                        .collect(),
+                )
+            }
             // コンプレッサーの比（M18 段 2）：範囲の内外の数・∞・知らない文字列
             ParamKind::CompressionRatio { min, max, .. } => match below(r, 6) {
                 0 => json!("inf"),

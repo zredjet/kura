@@ -122,6 +122,23 @@ export function pickModelFolder(title: string): Promise<string | null> {
 /** 3D LUT ファイルの拡張子（M33b。`MEDIA_EXTENSIONS` には含めない）。 */
 export const CUBE_EXTENSION = 'cube';
 
+/** リファレンス音声ファイルの拡張子（M34a）。 */
+export const AUDIO_EXTENSIONS = ['wav', 'aif', 'aiff', 'flac', 'mp3', 'm4a', 'aac', 'ogg', 'opus'];
+
+/** EQ マッチ用のリファレンス音声ファイルを選ぶ。キャンセルなら null（M34a）。 */
+export async function pickAudioReferenceFile(
+  title: string,
+  filterName: string,
+): Promise<string | null> {
+  const picked = await open({
+    title,
+    multiple: false,
+    directory: false,
+    filters: [{ name: filterName, extensions: AUDIO_EXTENSIONS }],
+  });
+  return typeof picked === 'string' ? picked : null;
+}
+
 /** 文書に添付する `.cube` 3D LUT を選ぶ。キャンセルなら null（M33b）。 */
 export async function pickCubeLutFile(title: string, filterName: string): Promise<string | null> {
   const picked = await open({

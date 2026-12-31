@@ -26,7 +26,8 @@ pub use audio_dto::{
     EditAudioLengthsDto, EditAudioMarksDto, EditAudioNodeDto, EditAudioSourceDto, EditAudioViewDto,
     EditAudioViewportDto, EditAuditionDto, EditAuditionPhaseDto, EditAuditionRequestDto,
     EditDbRangeDto, EditDynamicsDto, EditDynamicsRequestDto, EditEqBandCurveDto, EditEqCurveDto,
-    EditEqCurveRequestDto, EditEqFirDto, EditLoudnessDto, EditLoudnessStateDto, EditMarkerDto,
+    EditEqCurveRequestDto, EditEqFirDto, EditEqMatchReferenceDto, EditEqMatchRequestDto,
+    EditEqMatchResultDto, EditLoudnessDto, EditLoudnessStateDto, EditMarkerDto,
     EditMeasureTargetDto, EditPeaksInfoDto, EditSeriesSignalDto, EditSeriesSlotDto, EditSnapDto,
     EditSourcePieceDto, EditSpecAverageDto, EditSpecAveragePhaseDto, EditSpecAverageRequestDto,
     EditSpecAverageStatusDto, EditSpecChannelDto, EditSpecPortDto, EditSpecRequestDto,
@@ -413,6 +414,25 @@ pub async fn edit_eq_curve(request: EditEqCurveRequestDto) -> Result<EditEqCurve
                 })
                 .collect(),
         })
+    })
+    .await
+}
+
+/// EQ マッチ（M34a）：現在の音声（または指定 `audio.eq` ノードの入力）とリファレンス音声から、
+/// 1/3 オクターブ平滑化差分と `audio.eq` v2 に適用可能なバンド列・プレビュー曲線を返す（0 新エンジン操作）。
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_eq_match_compute(
+    state: State<'_, AppState>,
+    session: String,
+    request: EditEqMatchRequestDto,
+) -> Result<EditEqMatchResultDto, AppError> {
+    let lib = state.session()?;
+    blocking(move || {
+        let env = EditorEnv::of(&lib)?;
+        let req = request.into();
+        let res = editor::compute_eq_match(&env, &session, &req)?;
+        EditEqMatchResultDto::try_from(res).map_err(|e| AppError::internal(e.to_string()))
     })
     .await
 }

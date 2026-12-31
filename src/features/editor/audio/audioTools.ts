@@ -31,10 +31,15 @@ import {
   setAudioDragging,
   setAudioFace,
   setAudioLocal,
+  setBandEditDraft,
+  setBandSelection,
   setCursor,
   setSelection,
   useAudioStore,
 } from './audioStore';
+import { type BandEditChannel, defaultChannelForSpectroLane, yToSpectroFreq } from './bandEditMath';
+import { specBands } from './spectrumMath';
+import { usableSpectroChannels } from './spectrogramModel';
 import {
   CANCEL_DRAG,
   COMMIT_DRAG,
@@ -258,6 +263,18 @@ type Drag =
   | { kind: 'trim'; edge: 'start' | 'end' }
   | { kind: 'fade'; edge: 'in' | 'out'; node: number | null; frame: number; moved: boolean }
   | {
+      kind: 'band';
+      lane: number;
+      laneTop: number;
+      laneH: number;
+      anchorFrame: number;
+      anchorHz: number;
+      bands: number;
+      nyquist: number;
+      channel: BandEditChannel;
+      moved: boolean;
+    }
+  | {
       kind: 'loop';
       edge: 'start' | 'end' | 'new';
       node: number | null;
@@ -436,6 +453,31 @@ export const AUDIO_POINTER: WavePointer = {
         }
         return false;
       case 'lanes':
+        if (s.face === 'spectrogram' && s.spectroTool === 'band') {
+          const lane = c.spectroLaneAt(y);
+          if (!lane) return false;
+          const rate = s.spectroState?.rate ?? s.view.rate;
+          const totalCh = s.spectroState?.portChannels ?? s.view.channels;
+          const bands = specBands(rate).length;
+          const nyquist = rate / 2;
+          const anchorHz = yToSpectroFreq(y, lane.top, lane.height, bands, nyquist);
+          const mode = usableSpectroChannels(s.spectrogram.channels, totalCh);
+          const channel = defaultChannelForSpectroLane(mode, lane.index, totalCh);
+          setBandEditDraft({ channel });
+          drag = {
+            kind: 'band',
+            lane: lane.index,
+            laneTop: lane.top,
+            laneH: lane.height,
+            anchorFrame: f,
+            anchorHz,
+            bands,
+            nyquist,
+            channel,
+            moved: false,
+          };
+          return true;
+        }
         if (s.tool === 'select') {
           if (e.shiftKey) {
             // ⇧クリック：選択（なければカーソル）から広げる
@@ -454,13 +496,32 @@ export const AUDIO_POINTER: WavePointer = {
         return false;
     }
   },
-  move(_e, x) {
+  move(_e, x, y) {
     const c = audioController();
     const d = drag;
     if (!c || !d) return;
     const f = c.frameAt(x);
     const s = state();
     switch (d.kind) {
+      case 'band': {
+        const hz = yToSpectroFreq(y, d.laneTop, d.laneH, d.bands, d.nyquist);
+        const startFrame = Math.min(d.anchorFrame, f);
+        const endFrame = Math.max(d.anchorFrame, f);
+        const lowHz = Math.min(d.anchorHz, hz);
+        const highHz = Math.max(d.anchorHz, hz);
+        if (endFrame > startFrame && highHz > lowHz) {
+          d.moved = true;
+          setBandSelection({
+            startFrame,
+            endFrame,
+            lowHz,
+            highHz,
+            lane: d.lane,
+            channel: d.channel,
+          });
+        }
+        return;
+      }
       case 'select':
         if (f !== d.anchor) d.moved = true;
         if (d.moved) setSelection(spanOf(d.anchor, f));
@@ -508,6 +569,11 @@ export const AUDIO_POINTER: WavePointer = {
     if (!c || !d) return;
     const f = c.frameAt(x);
     switch (d.kind) {
+      case 'band':
+        if (canceled || !d.moved) {
+          setBandSelection(null);
+        }
+        return;
       case 'select':
         if (!d.moved) {
           setSelection(null);
@@ -540,6 +606,9 @@ export const AUDIO_POINTER: WavePointer = {
       return 'ew';
     }
     if (hit.kind === 'overview') return 'grab';
+    if (hit.kind === 'lanes' && s.face === 'spectrogram' && s.spectroTool === 'band') {
+      return 'crosshair';
+    }
     if (hit.kind === 'lanes' && s.tool === 'select') return 'text';
     return undefined;
   },
@@ -552,6 +621,11 @@ export const AUDIO_POINTER: WavePointer = {
  */
 export function cancelAudioDrag(): boolean {
   const d = drag;
+  if (d?.kind === 'band') {
+    drag = null;
+    setBandSelection(null);
+    return true;
+  }
   if (d?.kind === 'fade') {
     drag = null;
     finishFade(d, true);

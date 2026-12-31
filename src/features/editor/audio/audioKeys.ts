@@ -28,6 +28,7 @@ import {
   audioFit,
   audioZoom,
   cancelTrim,
+  clearBandSelection,
   clearSelection,
   cursorToEdge,
   nudgeCursor,
@@ -37,6 +38,7 @@ import {
   toggleAB,
   toggleLoopAudition,
   togglePlay,
+  toggleSpectroTool,
   useAudioStore,
 } from './audioStore';
 import { cancelAudioDrag, confirmTrim, selectAudioTool, setInOut } from './audioTools';
@@ -111,7 +113,8 @@ function down(e: KeyboardEvent, key: string): boolean | null {
       toggleLoopAudition();
       return true;
     case 'b':
-      toggleAB();
+      if (s.face === 'spectrogram') toggleSpectroTool();
+      else toggleAB();
       return true;
     case 'i':
       setInOut('in');
@@ -149,6 +152,7 @@ function escape(): boolean {
     cancelTrim();
     return true;
   }
+  if (clearBandSelection()) return true;
   return clearSelection();
 }
 
