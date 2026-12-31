@@ -15,6 +15,7 @@ import {
   onMlModelProgress,
 } from '../../ipc/mlModels';
 import { ModelsTab } from './ModelsTab';
+import { IpcError } from '../../ipc/result';
 import { notify } from '../../stores/noticeStore';
 
 vi.mock('@tauri-apps/api/path', () => ({ homeDir: async () => '/Users/me' }));
@@ -631,5 +632,134 @@ describe('ModelsTab', () => {
     vi.mocked(askConfirm).mockResolvedValueOnce(true);
     fireEvent.click(within(samCard).getByRole('button', { name: tm.delete }));
     await waitFor(() => expect(deleteMlModel).toHaveBeenCalledWith('coreml.sam2/1'));
+  });
+
+  it('削除およびローカル読込がキャンセルされたときはエラー枠や再試行ボタンを残さずクリアする', async () => {
+    render(<ModelsTab />);
+    const samCard = await screen.findByRole('article', { name: 'SAM 2.1 クリック選択' });
+    const lamaCard = screen.getByRole('article', { name: 'LaMa 修復' });
+
+    // 1. 削除が canceled イベント + Conflict IPC エラーで中断された場合、エラー枠を残さない
+    vi.mocked(deleteMlModel).mockImplementationOnce(async () => {
+      emitProgress?.({
+        runId: 70,
+        action: 'delete',
+        modelId: 'coreml.sam2/1',
+        phase: 'canceled',
+        bytesDownloaded: 0,
+        totalBytes: 0,
+        currentFile: null,
+        message: 'キャンセルしました',
+      });
+      throw new IpcError({
+        code: 'Conflict',
+        message: 'AI モデルの操作を中止しました',
+      });
+    });
+
+    fireEvent.click(within(samCard).getByRole('button', { name: tm.delete }));
+    await waitFor(() => expect(deleteMlModel).toHaveBeenCalledWith('coreml.sam2/1'));
+    expect(within(samCard).queryByRole('alert')).not.toBeInTheDocument();
+    expect(within(samCard).queryByRole('button', { name: tm.retryDelete })).not.toBeInTheDocument();
+
+    // 2. ローカル読込が Conflict でキャンセルされた場合もエラー枠・ローカル再読込ボタンを残さない
+    vi.mocked(pickModelFolder).mockResolvedValueOnce('/Users/me/Downloads/LaMa512.mlpackage');
+    vi.mocked(importLocalMlModel).mockImplementationOnce(async () => {
+      emitProgress?.({
+        runId: 71,
+        action: 'import',
+        modelId: 'coreml.lama/1',
+        phase: 'canceled',
+        bytesDownloaded: 0,
+        totalBytes: 100,
+        currentFile: null,
+        message: 'キャンセルしました',
+      });
+      throw new IpcError({
+        code: 'Conflict',
+        message: 'AI モデルの操作を中止しました',
+      });
+    });
+
+    fireEvent.click(within(lamaCard).getByRole('button', { name: tm.importLocal }));
+    await waitFor(() => expect(importLocalMlModel).toHaveBeenCalledTimes(1));
+    expect(within(lamaCard).queryByRole('alert')).not.toBeInTheDocument();
+    expect(
+      within(lamaCard).queryByRole('button', { name: tm.retryImport }),
+    ).not.toBeInTheDocument();
+    expect(notify).toHaveBeenCalledWith(tm.importCanceled('LaMa 修復'));
+  });
+
+  it('別プロセス等でモデルが ready になったら古い download/import エラーと再試行ボタンを抑止し、delete エラーは保持する', async () => {
+    const busySnap = sampleSnapshot();
+    const lamaBusy = busySnap.models[0];
+    if (!lamaBusy) throw new Error('missing sample lama entry');
+    lamaBusy.lastError = {
+      runId: 80,
+      action: 'download',
+      message: '別プロセスで処理中です',
+    };
+
+    const readyWithStaleErr = sampleSnapshot();
+    const lamaReady = readyWithStaleErr.models[0];
+    const samWithDelErr = readyWithStaleErr.models[1];
+    if (!lamaReady || !samWithDelErr) throw new Error('missing sample model entry');
+    lamaReady.status = {
+      state: 'ready',
+      sizeBytes: 103_000_000,
+      manifestDigest: 'feedface',
+      installedAt: 1_700_000_010_000,
+      source: 'download',
+    };
+    lamaReady.lastError = {
+      runId: 80,
+      action: 'download',
+      message: '別プロセスで処理中です',
+    };
+    samWithDelErr.lastError = {
+      runId: 81,
+      action: 'delete',
+      message: '推論で使用中のため削除できません',
+    };
+
+    vi.mocked(listMlModels)
+      .mockResolvedValueOnce(busySnap)
+      .mockResolvedValueOnce(readyWithStaleErr);
+
+    render(<ModelsTab />);
+    const lamaCard = await screen.findByRole('article', { name: 'LaMa 修復' });
+    const samCard = screen.getByRole('article', { name: 'SAM 2.1 クリック選択' });
+
+    // 未導入時は download 失敗と再ダウンロードボタンが表示される
+    const initialAlert = await within(lamaCard).findByRole('alert');
+    expect(initialAlert).toHaveTextContent('別プロセスで処理中です');
+    expect(
+      within(initialAlert).getByRole('button', { name: tm.retryDownload }),
+    ).toBeInTheDocument();
+
+    // 終端イベントをきっかけに再取得して LaMa が ready になると、古い download エラーと再ダウンロードボタンは消える
+    act(() => {
+      emitProgress?.({
+        runId: 82,
+        action: 'delete',
+        modelId: 'coreml.birefnet/1',
+        phase: 'canceled',
+        bytesDownloaded: 0,
+        totalBytes: 0,
+        currentFile: null,
+        message: 'キャンセルしました',
+      });
+    });
+
+    await waitFor(() => expect(within(lamaCard).getByText(tm.statusReady)).toBeInTheDocument());
+    expect(within(lamaCard).queryByRole('alert')).not.toBeInTheDocument();
+    expect(
+      within(lamaCard).queryByRole('button', { name: tm.retryDownload }),
+    ).not.toBeInTheDocument();
+
+    // 一方、ready モデルの delete エラーと「もう一度削除」ボタンは正しく表示され続ける
+    const samAlert = await within(samCard).findByRole('alert');
+    expect(samAlert).toHaveTextContent('推論で使用中のため削除できません');
+    expect(within(samAlert).getByRole('button', { name: tm.retryDelete })).toBeInTheDocument();
   });
 });

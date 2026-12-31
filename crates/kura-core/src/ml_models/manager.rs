@@ -280,12 +280,26 @@ impl Drop for ActiveGuard<'_> {
     }
 }
 
+/// OS ファイルロック（`flock`）の RAII ガード。
+///
+/// ドロップ時に fd を閉じる前に明示的に `unlock()` を実行することで、
+/// 並行スレッドが子プロセス（`--kura-ml-worker` / `ffmpeg` 等）を `fork`→`exec` する一瞬に
+/// fd が複製されていても OS ロックが残留するのを防ぐ（`library::lock::LibraryLock::release` と同等）。
+struct FlockGuard(File);
+
+impl Drop for FlockGuard {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// `acquire_inference_lease` のロック外検証中に仮リースおよびモデル単位共有ロックを保護し、
 /// 失敗・パニック時に確実に戻すガード。
 struct LeaseCountGuard<'a> {
     manager: &'a MlModelManager,
     id: MlModelId,
-    model_shared_lock: Option<File>,
+    model_shared_lock: Option<FlockGuard>,
+    invalidate_verified_on_drop: bool,
     armed: bool,
 }
 
@@ -295,15 +309,20 @@ impl<'a> LeaseCountGuard<'a> {
             manager,
             id,
             model_shared_lock: None,
+            invalidate_verified_on_drop: false,
             armed: true,
         }
     }
 
-    fn set_lock(&mut self, lock: Option<File>) {
+    fn set_lock(&mut self, lock: Option<FlockGuard>) {
         self.model_shared_lock = lock;
     }
 
-    fn into_lock(mut self) -> Option<File> {
+    fn mark_invalidate_verified(&mut self) {
+        self.invalidate_verified_on_drop = true;
+    }
+
+    fn into_lock(mut self) -> Option<FlockGuard> {
         self.armed = false;
         self.model_shared_lock.take()
     }
@@ -316,7 +335,9 @@ impl Drop for LeaseCountGuard<'_> {
         if self.armed {
             let mut st = self.manager.lock_state();
             decrement_lease(&mut st.inference_leases, self.id);
-            st.verified_generations.remove(&self.id);
+            if self.invalidate_verified_on_drop {
+                st.verified_generations.remove(&self.id);
+            }
         }
     }
 }
@@ -370,7 +391,7 @@ pub struct ModelInferenceLease {
     manager: Arc<MlModelManager>,
     id: MlModelId,
     model_dir: PathBuf,
-    model_shared_lock: Option<File>,
+    model_shared_lock: Option<FlockGuard>,
 }
 
 impl ModelInferenceLease {
@@ -403,6 +424,8 @@ pub struct MlModelManager {
     state: Mutex<ManagerState>,
     #[cfg(test)]
     verify_hook: Option<Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    l1_would_block_hook: Option<Arc<dyn Fn(MlModelId) + Send + Sync>>,
 }
 
 impl std::fmt::Debug for MlModelManager {
@@ -429,6 +452,8 @@ impl MlModelManager {
             state: Mutex::new(ManagerState::default()),
             #[cfg(test)]
             verify_hook: None,
+            #[cfg(test)]
+            l1_would_block_hook: None,
         }
     }
 
@@ -506,45 +531,118 @@ impl MlModelManager {
 
     /// 起動時に中断残骸（`.tmp-*`・`.old-*`）を安全に掃除し、2 段階置換途中で落ちた `.old-*` を復元する。
     ///
-    /// Level 1（`<models_dir>/.kura-models.lock`）の非ブロッキング排他ロック（`flock(LOCK_EX | LOCK_NB)`）を
-    /// 取得できたときだけルート `.tmp-*` を掃除し、各モデルディレクトリはさらに Level 2
-    /// （`<models_dir>/.kura-model-<slug>.lock`）の非ブロッキング排他ロックを取得できたモデルだけを
-    /// 掃除・復元する（別プロセスが推論リース保持中のモデルのみスキップし、他モデルの掃除は継続する）。
+    /// - Level 1（`<models_dir>/.kura-models.lock`）の非ブロッキング排他ロック（`flock(LOCK_EX | LOCK_NB)`）を
+    ///   実取得できたときだけルート `.tmp-*` を掃除し、各モデルディレクトリの掃除・復元へ進む。
+    /// - Level 1 排他が `Busy` のときは他プロセスが特定モデルを変更中（Level 1 共有保持中）の可能性があるため、
+    ///   非ブロッキング Level 1 共有ロックへフォールバックし、ルート `.tmp-*` はスキップしつつ未競合モデルの
+    ///   Level 2 排他掃除・`.old-*` 復元のみを実行する（常に `Level 1 → Level 2` 順序を厳守）。
+    /// - 各 `<slug>` は事前に残骸（`.tmp-*` / `.old-*`）または `target` 欠損の有無を軽量確認し、
+    ///   健全な導入済みモデルには不要な Level 2 排他ロックを取らない。
+    /// - `flock` 非対応ファイルシステム（`Ok(None)`）では警告を出して破壊的掃除を安全に見送る。
     pub fn cleanup_stale_staging(&self) -> usize {
         if !self.lock_state().active.is_empty() {
             return 0;
         }
-        let Ok(meta) = fs::symlink_metadata(&self.models_dir) else {
-            return 0;
-        };
-        if !meta.file_type().is_dir() {
-            return 0;
+        match fs::symlink_metadata(&self.models_dir) {
+            Ok(meta) if meta.file_type().is_dir() => {}
+            Ok(_) => {
+                tracing::warn!(
+                    models_dir = %self.models_dir.display(),
+                    "モデル保存先が通常ディレクトリではないため起動時掃除を見送ります"
+                );
+                return 0;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return 0,
+            Err(err) => {
+                tracing::warn!(
+                    %err,
+                    models_dir = %self.models_dir.display(),
+                    "モデル保存先の状態確認に失敗したため起動時掃除を見送ります"
+                );
+                return 0;
+            }
         }
-        let Ok(_excl_lock) = try_acquire_models_exclusive_lock(&self.models_dir) else {
-            return 0;
-        };
+        let (_root_lock, can_clean_root_tmp) =
+            match try_acquire_models_exclusive_lock(&self.models_dir) {
+                Ok(Some(guard)) => (guard, true),
+                Ok(None) => {
+                    tracing::warn!(
+                        models_dir = %self.models_dir.display(),
+                        "flock 非対応ファイルシステムのため AI モデル起動時掃除を見送ります"
+                    );
+                    return 0;
+                }
+                Err(ModelError::Busy(_)) => {
+                    match try_acquire_models_shared_lock_nonblocking(&self.models_dir) {
+                        Ok(Some(guard)) => (guard, false),
+                        Ok(None) => {
+                            tracing::warn!(
+                                models_dir = %self.models_dir.display(),
+                                "flock 非対応ファイルシステムのため AI モデル起動時掃除を見送ります"
+                            );
+                            return 0;
+                        }
+                        Err(ModelError::Busy(_)) => return 0,
+                        Err(err) => {
+                            tracing::warn!(
+                                %err,
+                                models_dir = %self.models_dir.display(),
+                                "AI モデルルートロック取得失敗のため起動時掃除を見送ります"
+                            );
+                            return 0;
+                        }
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        %err,
+                        models_dir = %self.models_dir.display(),
+                        "AI モデルルートロック取得失敗のため起動時掃除を見送ります"
+                    );
+                    return 0;
+                }
+            };
         let mut cleaned = 0usize;
-        cleaned += clean_prefix_children(&self.models_dir, ".tmp-");
+        if can_clean_root_tmp {
+            cleaned += clean_prefix_children(&self.models_dir, ".tmp-");
+        }
         for id in MlModelId::ALL {
-            if self
-                .lock_state()
-                .inference_leases
-                .get(&id)
-                .copied()
-                .unwrap_or(0)
-                > 0
             {
-                continue;
+                let st = self.lock_state();
+                if st.active.contains_key(&id)
+                    || st.inference_leases.get(&id).copied().unwrap_or(0) > 0
+                {
+                    continue;
+                }
             }
             let m = manifest(id);
             let slug_dir = self.models_dir.join(id.slug());
+            let target = self.install_target_dir(m);
             if let Ok(sm) = fs::symlink_metadata(&slug_dir)
                 && sm.file_type().is_dir()
+                && slug_needs_staging_cleanup(&slug_dir, &target)
             {
-                let Ok(_model_excl) = try_acquire_model_exclusive_lock(&self.models_dir, id) else {
-                    continue;
-                };
-                cleaned += self.cleanup_slug_staging(&slug_dir, m);
+                match try_acquire_model_exclusive_lock(&self.models_dir, id) {
+                    Ok(Some(_model_excl)) => {
+                        cleaned += self.cleanup_slug_staging(&slug_dir, m);
+                    }
+                    Ok(None) => {
+                        tracing::warn!(
+                            model = id.id(),
+                            models_dir = %self.models_dir.display(),
+                            "flock 非対応ファイルシステムのためモデル別起動時掃除を見送ります"
+                        );
+                    }
+                    Err(ModelError::Busy(_)) => {}
+                    Err(err) => {
+                        tracing::warn!(
+                            %err,
+                            model = id.id(),
+                            models_dir = %self.models_dir.display(),
+                            "モデル別ロック取得失敗のため起動時掃除を見送ります"
+                        );
+                    }
+                }
             }
         }
         cleaned
@@ -641,7 +739,26 @@ impl MlModelManager {
                 };
             }
         }
+        let _model_shared = match try_acquire_model_shared_lock_for_read(&self.models_dir, id) {
+            Ok(lock) => lock,
+            Err(ModelError::NotInstalled(_)) => return MlModelStatus::NotInstalled,
+            Err(ModelError::Busy(_)) => {
+                return MlModelStatus::Compiling {
+                    run_id: 0,
+                    step: "別プロセスで処理中…".into(),
+                };
+            }
+            Err(ModelError::Corrupt(reason)) | Err(ModelError::Invalid(reason)) => {
+                return MlModelStatus::Corrupt { reason };
+            }
+            Err(err) => {
+                return MlModelStatus::Corrupt {
+                    reason: format!("モデル状態を確認できません: {err}"),
+                };
+            }
+        };
         let disk = self.inspect_disk_status(id);
+        drop(_model_shared);
         if let MlModelStatus::Ready {
             ref manifest_digest,
             installed_at,
@@ -727,7 +844,15 @@ impl MlModelManager {
         };
         let mut lease_guard = LeaseCountGuard::new(self, id);
 
-        let model_shared_lock = try_acquire_model_shared_lock_for_read(&self.models_dir, id)?;
+        let model_shared_lock = match try_acquire_model_shared_lock_for_read(&self.models_dir, id) {
+            Ok(lock) => lock,
+            Err(err) => {
+                if !matches!(err, ModelError::Busy(_) | ModelError::Canceled) {
+                    lease_guard.mark_invalidate_verified();
+                }
+                return Err(err);
+            }
+        };
         lease_guard.set_lock(model_shared_lock);
 
         #[cfg(test)]
@@ -743,12 +868,14 @@ impl MlModelManager {
                 ..
             } => (path, format!("{manifest_digest}:{installed_at}")),
             MlModelStatus::NotInstalled => {
+                lease_guard.mark_invalidate_verified();
                 return Err(ModelError::NotInstalled(format!(
                     "AI モデル {} は未導入です",
                     id.id()
                 )));
             }
             MlModelStatus::Corrupt { reason } => {
+                lease_guard.mark_invalidate_verified();
                 return Err(ModelError::Corrupt(format!(
                     "AI モデル {} が破損しています: {reason}",
                     id.id()
@@ -765,10 +892,15 @@ impl MlModelManager {
         };
 
         {
-            let st = self.lock_state();
-            if let Some((bad_gen, reason)) = st.corrupt_generations.get(&id)
-                && bad_gen == &gen_key
-            {
+            let corrupt_reason = {
+                let st = self.lock_state();
+                st.corrupt_generations
+                    .get(&id)
+                    .filter(|(bad_gen, _)| bad_gen == &gen_key)
+                    .map(|(_, reason)| reason.clone())
+            };
+            if let Some(reason) = corrupt_reason {
+                lease_guard.mark_invalidate_verified();
                 return Err(ModelError::Corrupt(format!(
                     "AI モデル {} が破損しています: {reason}",
                     id.id()
@@ -776,30 +908,33 @@ impl MlModelManager {
             }
         }
 
-        if cached_gen.as_deref() != Some(gen_key.as_str()) {
-            match self.verify_installed_deep_manifest_mon(manifest(id), mon) {
-                Ok(_) => {
-                    let mut st = self.lock_state();
-                    st.corrupt_generations.remove(&id);
-                    st.verified_generations.insert(id, gen_key);
-                }
-                Err(err) => {
-                    match &err {
-                        ModelError::Corrupt(reason) => {
-                            let mut st = self.lock_state();
-                            st.corrupt_generations
-                                .insert(id, (gen_key.clone(), reason.clone()));
-                        }
-                        d @ ModelError::DigestMismatch { .. } => {
-                            let mut st = self.lock_state();
-                            st.corrupt_generations
-                                .insert(id, (gen_key.clone(), d.to_string()));
-                        }
-                        _ => {}
-                    }
-                    return Err(err);
-                }
+        if cached_gen.as_deref() == Some(gen_key.as_str()) {
+            if mon.is_some_and(|m| m.canceled()) {
+                return Err(ModelError::Canceled);
             }
+            let (corrupt_reason, still_verified) = {
+                let st = self.lock_state();
+                let corrupt_reason = st
+                    .corrupt_generations
+                    .get(&id)
+                    .filter(|(bad_gen, _)| bad_gen == &gen_key)
+                    .map(|(_, reason)| reason.clone());
+                let still_verified =
+                    st.verified_generations.get(&id).map(String::as_str) == Some(gen_key.as_str());
+                (corrupt_reason, still_verified)
+            };
+            if let Some(reason) = corrupt_reason {
+                lease_guard.mark_invalidate_verified();
+                return Err(ModelError::Corrupt(format!(
+                    "AI モデル {} が破損しています: {reason}",
+                    id.id()
+                )));
+            }
+            if !still_verified {
+                self.run_deep_verify_for_lease(id, &gen_key, mon, &mut lease_guard)?;
+            }
+        } else {
+            self.run_deep_verify_for_lease(id, &gen_key, mon, &mut lease_guard)?;
         }
 
         let model_shared_lock = lease_guard.into_lock();
@@ -809,6 +944,50 @@ impl MlModelManager {
             model_dir: path,
             model_shared_lock,
         })
+    }
+
+    fn run_deep_verify_for_lease(
+        &self,
+        id: MlModelId,
+        gen_key: &str,
+        mon: Option<&dyn kura_engine::Monitor>,
+        lease_guard: &mut LeaseCountGuard<'_>,
+    ) -> Result<(), ModelError> {
+        match self.verify_installed_deep_manifest_mon(manifest(id), mon) {
+            Ok(_) => {
+                let mut st = self.lock_state();
+                if st
+                    .corrupt_generations
+                    .get(&id)
+                    .is_some_and(|(bad_gen, _)| bad_gen == gen_key)
+                {
+                    st.corrupt_generations.remove(&id);
+                }
+                st.verified_generations.insert(id, gen_key.to_string());
+                Ok(())
+            }
+            Err(err) => {
+                if !matches!(err, ModelError::Busy(_) | ModelError::Canceled) {
+                    lease_guard.mark_invalidate_verified();
+                }
+                match &err {
+                    ModelError::Corrupt(reason) => {
+                        let mut st = self.lock_state();
+                        st.verified_generations.remove(&id);
+                        st.corrupt_generations
+                            .insert(id, (gen_key.to_string(), reason.clone()));
+                    }
+                    d @ ModelError::DigestMismatch { .. } => {
+                        let mut st = self.lock_state();
+                        st.verified_generations.remove(&id);
+                        st.corrupt_generations
+                            .insert(id, (gen_key.to_string(), d.to_string()));
+                    }
+                    _ => {}
+                }
+                Err(err)
+            }
+        }
     }
 
     /// 導入済みモデルの全コンパイル成果物（および `PrecompiledMlModelC` の全ファイル）を SHA-256 で深部検証する。
@@ -881,8 +1060,16 @@ impl MlModelManager {
             Ok(receipt)
         })();
         match &res {
-            Ok(_) => {
-                self.lock_state().corrupt_generations.remove(&m.id);
+            Ok(receipt) => {
+                let gen_key = format!("{}:{}", receipt.manifest_digest, receipt.installed_at);
+                let mut st = self.lock_state();
+                if st
+                    .corrupt_generations
+                    .get(&m.id)
+                    .is_some_and(|(bad_gen, _)| bad_gen == &gen_key)
+                {
+                    st.corrupt_generations.remove(&m.id);
+                }
             }
             Err(ModelError::Corrupt(reason)) => {
                 if let MlModelStatus::Ready {
@@ -892,9 +1079,12 @@ impl MlModelManager {
                 } = self.inspect_disk_status(m.id)
                 {
                     let gen_key = format!("{manifest_digest}:{installed_at}");
-                    self.lock_state()
-                        .corrupt_generations
+                    let mut st = self.lock_state();
+                    st.verified_generations.remove(&m.id);
+                    st.corrupt_generations
                         .insert(m.id, (gen_key, reason.clone()));
+                } else {
+                    self.lock_state().verified_generations.remove(&m.id);
                 }
             }
             Err(d @ ModelError::DigestMismatch { .. }) => {
@@ -905,9 +1095,12 @@ impl MlModelManager {
                 } = self.inspect_disk_status(m.id)
                 {
                     let gen_key = format!("{manifest_digest}:{installed_at}");
-                    self.lock_state()
-                        .corrupt_generations
+                    let mut st = self.lock_state();
+                    st.verified_generations.remove(&m.id);
+                    st.corrupt_generations
                         .insert(m.id, (gen_key, d.to_string()));
+                } else {
+                    self.lock_state().verified_generations.remove(&m.id);
                 }
             }
             Err(_) => {}
@@ -1173,7 +1366,7 @@ impl MlModelManager {
                 }
 
                 self.ensure_models_dir()?;
-                let _mutation_lock = ModelMutationLock::acquire(&self.models_dir, id, &cancel)?;
+                let _mutation_lock = self.acquire_mutation_lock(id, &cancel)?;
                 let staging_root = self.create_staging_dir(m)?;
                 let mut staging_guard = StagingDirGuard::new(staging_root.clone());
                 let src_stage = staging_root.join("src");
@@ -1301,7 +1494,7 @@ impl MlModelManager {
                     Err(e) => return Err(ModelError::Io(e)),
                 }
 
-                let _mutation_lock = ModelMutationLock::acquire(&self.models_dir, id, &cancel)?;
+                let _mutation_lock = self.acquire_mutation_lock(id, &cancel)?;
                 if cancel.load(Ordering::Acquire) {
                     return Err(ModelError::Canceled);
                 }
@@ -1353,7 +1546,7 @@ impl MlModelManager {
             return Err(ModelError::Canceled);
         }
         self.ensure_models_dir()?;
-        let _mutation_lock = ModelMutationLock::acquire(&self.models_dir, id, cancel)?;
+        let _mutation_lock = self.acquire_mutation_lock(id, cancel)?;
         let staging_root = self.create_staging_dir(m)?;
         let mut staging_guard = StagingDirGuard::new(staging_root.clone());
         let src_stage = staging_root.join("src");
@@ -1916,6 +2109,31 @@ impl MlModelManager {
             && task.run_id == run_id
         {
             task.phase = phase;
+        }
+    }
+
+    fn acquire_mutation_lock(
+        &self,
+        id: MlModelId,
+        cancel: &AtomicBool,
+    ) -> Result<ModelMutationLock, ModelError> {
+        #[cfg(test)]
+        {
+            let hook_cb = self.l1_would_block_hook.as_ref().map(|h| {
+                let h = Arc::clone(h);
+                move || h(id)
+            });
+            ModelMutationLock::acquire_with_timeout_and_hook(
+                &self.models_dir,
+                id,
+                cancel,
+                MODELS_LOCK_MAX_WAIT,
+                hook_cb.as_ref().map(|f| f as &dyn Fn()),
+            )
+        }
+        #[cfg(not(test))]
+        {
+            ModelMutationLock::acquire(&self.models_dir, id, cancel)
         }
     }
 
@@ -2542,6 +2760,23 @@ fn clean_prefix_children(dir: &Path, prefix: &str) -> usize {
     count
 }
 
+fn slug_needs_staging_cleanup(slug_dir: &Path, target: &Path) -> bool {
+    let target_exists = fs::symlink_metadata(target).is_ok();
+    let Ok(entries) = fs::read_dir(slug_dir) else {
+        return false;
+    };
+    let mut has_stale = false;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let s = name.to_string_lossy();
+        if s.starts_with(".tmp-") || s.starts_with(".old-") {
+            has_stale = true;
+            break;
+        }
+    }
+    has_stale || !target_exists
+}
+
 fn models_lock_path(models_dir: &Path) -> PathBuf {
     models_dir.join(MODELS_LOCK_FILE)
 }
@@ -2563,14 +2798,52 @@ fn verify_models_dir_is_dir(models_dir: &Path) -> Result<(), ModelError> {
     }
 }
 
-fn validate_opened_lock_file(file: File, lock_path: &Path) -> Result<File, ModelError> {
-    let meta = file.metadata()?;
-    if !meta.file_type().is_file() {
+/// 開放済み（または `flock` 取得直後）のロックファイルが、現時点の `models_dir` 配下にある
+/// 同一通常ファイル `(dev, ino)` であることを再検証し、開放途中のシンボリックリンク／ディレクトリ差し替え TOCTOU を防ぐ。
+fn verify_lock_file_identity(
+    models_dir: &Path,
+    file: &File,
+    lock_path: &Path,
+) -> Result<(), ModelError> {
+    verify_models_dir_is_dir(models_dir)?;
+    let fd_meta = file.metadata()?;
+    if !fd_meta.file_type().is_file() {
         return Err(ModelError::Invalid(format!(
             "ロックファイルが通常ファイルではありません: {}",
             lock_path.display()
         )));
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let path_meta = fs::symlink_metadata(lock_path).map_err(|e| {
+            ModelError::Invalid(format!(
+                "ロックファイルの検証に失敗しました（{}）: {e}",
+                lock_path.display()
+            ))
+        })?;
+        if !path_meta.file_type().is_file() {
+            return Err(ModelError::Invalid(format!(
+                "ロックファイルが通常ファイルではありません: {}",
+                lock_path.display()
+            )));
+        }
+        if (fd_meta.dev(), fd_meta.ino()) != (path_meta.dev(), path_meta.ino()) {
+            return Err(ModelError::Invalid(format!(
+                "ロックファイルが開放中に差し替えられました: {}",
+                lock_path.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_opened_lock_file(
+    models_dir: &Path,
+    file: File,
+    lock_path: &Path,
+) -> Result<File, ModelError> {
+    verify_lock_file_identity(models_dir, &file, lock_path)?;
     Ok(file)
 }
 
@@ -2593,7 +2866,7 @@ fn map_lock_open_error(err: std::io::Error, lock_path: &Path) -> ModelError {
 }
 
 /// `models_dir` が通常ディレクトリであることを検証し、`O_NOFOLLOW | O_NONBLOCK` かつ
-/// `0o600`・通常ファイル確認付きでロックファイルを開く（必要時は作成、決して unlink しない）。
+/// `0o600`・通常ファイル＋`(dev, ino)` 確認付きでロックファイルを開く（必要時は作成、決して unlink しない）。
 fn open_regular_lock_file_create(models_dir: &Path, lock_path: &Path) -> Result<File, ModelError> {
     verify_models_dir_is_dir(models_dir)?;
     let file = OpenOptions::new()
@@ -2604,11 +2877,11 @@ fn open_regular_lock_file_create(models_dir: &Path, lock_path: &Path) -> Result<
         .mode(0o600)
         .open(lock_path)
         .map_err(|e| map_lock_open_error(e, lock_path))?;
-    validate_opened_lock_file(file, lock_path)
+    validate_opened_lock_file(models_dir, file, lock_path)
 }
 
 /// `models_dir` が通常ディレクトリであることを検証し、既存のロックファイルだけを
-/// `O_NOFOLLOW | O_NONBLOCK` かつ通常ファイル確認付きで開く（不在時は `Ok(None)`・一切作成しない）。
+/// `O_NOFOLLOW | O_NONBLOCK` かつ通常ファイル＋`(dev, ino)` 確認付きで開く（不在時は `Ok(None)`・一切作成しない）。
 fn open_regular_lock_file_existing(
     models_dir: &Path,
     lock_path: &Path,
@@ -2628,23 +2901,60 @@ fn open_regular_lock_file_existing(
         .custom_flags(open_flags::O_NOFOLLOW | open_flags::O_NONBLOCK)
         .open(lock_path)
     {
-        Ok(file) => validate_opened_lock_file(file, lock_path).map(Some),
+        Ok(file) => validate_opened_lock_file(models_dir, file, lock_path).map(Some),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(map_lock_open_error(e, lock_path)),
     }
 }
 
+/// OS 別に `flock` 非対応エラーのみを判定する（`ENOLCK` 等の一時／資源枯渇エラーは絶対に呑み込まない）。
 fn is_flock_unsupported(err: &std::io::Error) -> bool {
-    err.kind() == std::io::ErrorKind::Unsupported
-        || matches!(err.raw_os_error(), Some(37 | 45 | 77 | 95 | 102))
+    if err.kind() == std::io::ErrorKind::Unsupported {
+        return true;
+    }
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        // ENOTSUP (45), ENOSYS (78), EOPNOTSUPP (102) のみ。ENOLCK (77)・EALREADY (37)・EMULTIHOP (95) は除外
+        matches!(err.raw_os_error(), Some(45 | 78 | 102))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // ENOSYS (38), EOPNOTSUPP/ENOTSUP (95) のみ。ENOLCK (37) 等は除外
+        matches!(err.raw_os_error(), Some(38 | 95))
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        false
+    }
 }
 
 fn try_flock_exclusive(
+    models_dir: &Path,
+    lock_path: &Path,
     file: File,
     busy_msg: impl FnOnce() -> String,
-) -> Result<Option<File>, ModelError> {
+) -> Result<Option<FlockGuard>, ModelError> {
     match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
+        Ok(()) => {
+            let guard = FlockGuard(file);
+            verify_lock_file_identity(models_dir, &guard.0, lock_path)?;
+            Ok(Some(guard))
+        }
         Err(TryLockError::WouldBlock) => Err(ModelError::Busy(busy_msg())),
         Err(TryLockError::Error(e)) if is_flock_unsupported(&e) => Ok(None),
         Err(TryLockError::Error(e)) => Err(ModelError::Io(e)),
@@ -2652,11 +2962,17 @@ fn try_flock_exclusive(
 }
 
 fn try_flock_shared(
+    models_dir: &Path,
+    lock_path: &Path,
     file: File,
     busy_msg: impl FnOnce() -> String,
-) -> Result<Option<File>, ModelError> {
+) -> Result<Option<FlockGuard>, ModelError> {
     match file.try_lock_shared() {
-        Ok(()) => Ok(Some(file)),
+        Ok(()) => {
+            let guard = FlockGuard(file);
+            verify_lock_file_identity(models_dir, &guard.0, lock_path)?;
+            Ok(Some(guard))
+        }
         Err(TryLockError::WouldBlock) => Err(ModelError::Busy(busy_msg())),
         Err(TryLockError::Error(e)) if is_flock_unsupported(&e) => Ok(None),
         Err(TryLockError::Error(e)) => Err(ModelError::Io(e)),
@@ -2664,11 +2980,22 @@ fn try_flock_shared(
 }
 
 /// Level 1（`.kura-models.lock`）の非ブロッキング排他ロック（起動時掃除用）。
-fn try_acquire_models_exclusive_lock(models_dir: &Path) -> Result<Option<File>, ModelError> {
+fn try_acquire_models_exclusive_lock(models_dir: &Path) -> Result<Option<FlockGuard>, ModelError> {
     let lock_path = models_lock_path(models_dir);
     let file = open_regular_lock_file_create(models_dir, &lock_path)?;
-    try_flock_exclusive(file, || {
+    try_flock_exclusive(models_dir, &lock_path, file, || {
         "別プロセスが AI モデルを操作中のため一時掃除を見送ります".into()
+    })
+}
+
+/// Level 1（`.kura-models.lock`）の単発非ブロッキング共有ロック（起動時掃除の個別モデル復元フォールバック用）。
+fn try_acquire_models_shared_lock_nonblocking(
+    models_dir: &Path,
+) -> Result<Option<FlockGuard>, ModelError> {
+    let lock_path = models_lock_path(models_dir);
+    let file = open_regular_lock_file_create(models_dir, &lock_path)?;
+    try_flock_shared(models_dir, &lock_path, file, || {
+        "別プロセスが AI モデルの起動時掃除を実行中のため見送ります".into()
     })
 }
 
@@ -2677,20 +3004,34 @@ fn acquire_models_shared_lock_cancellable(
     models_dir: &Path,
     cancel: &AtomicBool,
     max_wait: std::time::Duration,
-) -> Result<Option<File>, ModelError> {
+    #[cfg(test)] on_first_would_block: Option<&dyn Fn()>,
+) -> Result<Option<FlockGuard>, ModelError> {
     if cancel.load(Ordering::Acquire) {
         return Err(ModelError::Canceled);
     }
     let lock_path = models_lock_path(models_dir);
     let file = open_regular_lock_file_create(models_dir, &lock_path)?;
     let start = std::time::Instant::now();
+    #[cfg(test)]
+    let mut notified_would_block = false;
     loop {
         if cancel.load(Ordering::Acquire) {
             return Err(ModelError::Canceled);
         }
         match file.try_lock_shared() {
-            Ok(()) => return Ok(Some(file)),
+            Ok(()) => {
+                let guard = FlockGuard(file);
+                verify_lock_file_identity(models_dir, &guard.0, &lock_path)?;
+                return Ok(Some(guard));
+            }
             Err(TryLockError::WouldBlock) => {
+                #[cfg(test)]
+                if !notified_would_block {
+                    notified_would_block = true;
+                    if let Some(cb) = on_first_would_block {
+                        cb();
+                    }
+                }
                 let elapsed = start.elapsed();
                 if elapsed >= max_wait {
                     return Err(ModelError::Busy(
@@ -2711,10 +3052,10 @@ fn acquire_models_shared_lock_cancellable(
 fn try_acquire_model_exclusive_lock(
     models_dir: &Path,
     id: MlModelId,
-) -> Result<Option<File>, ModelError> {
+) -> Result<Option<FlockGuard>, ModelError> {
     let lock_path = model_lock_path(models_dir, id);
     let file = open_regular_lock_file_create(models_dir, &lock_path)?;
-    try_flock_exclusive(file, || {
+    try_flock_exclusive(models_dir, &lock_path, file, || {
         format!(
             "{} は別プロセスで処理中または推論で使用中です。完了してからやり直してください",
             manifest(id).display_name
@@ -2722,17 +3063,20 @@ fn try_acquire_model_exclusive_lock(
     })
 }
 
-/// Level 2（`.kura-model-<slug>.lock`）の非ブロッキング共有ロック（推論リース・深部検証用）。
+/// Level 2（`.kura-model-<slug>.lock`）の非ブロッキング共有ロック（推論リース・深部検証・状態確認用）。
 ///
 /// ディスク不作成規約：
 /// - `models_dir` 不在時は何も作成せず `NotInstalled` を返す（シンボリックリンク・非ディレクトリは `Invalid`）。
 /// - `<slug>` 不在時は `create(false)` で既存ロックのみ確認し、ロック不在なら何も作成せず `NotInstalled`、
 ///   別プロセスが導入・削除中（排他保持中）なら `Busy` を返す。
-/// - `<slug>` 存在時は `create(true)` でロックを開き（旧版導入済みモデル互換）、共有ロックを取得する。
+/// - `<slug>` が通常ディレクトリ以外の異常状態かつ既存ロック不在のときは何も作成せず `Corrupt` を返す
+///   （`Ok(None)` は `is_flock_unsupported` 時のみ）。
+/// - `<slug>` が通常ディレクトリとして存在するときは `create(true)` でロックを開き（旧版導入済みモデル互換）、
+///   共有ロックを取得する。
 fn try_acquire_model_shared_lock_for_read(
     models_dir: &Path,
     id: MlModelId,
-) -> Result<Option<File>, ModelError> {
+) -> Result<Option<FlockGuard>, ModelError> {
     match fs::symlink_metadata(models_dir) {
         Ok(meta) if meta.file_type().is_dir() => {}
         Ok(_) => {
@@ -2757,7 +3101,12 @@ fn try_acquire_model_shared_lock_for_read(
         }
         Ok(_) => match open_regular_lock_file_existing(models_dir, &lock_path)? {
             Some(f) => f,
-            None => return Ok(None),
+            None => {
+                return Err(ModelError::Corrupt(format!(
+                    "AI モデル {} のフォルダが通常ディレクトリではありません",
+                    id.id()
+                )));
+            }
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             match open_regular_lock_file_existing(models_dir, &lock_path)? {
@@ -2773,7 +3122,7 @@ fn try_acquire_model_shared_lock_for_read(
         Err(e) => return Err(ModelError::Io(e)),
     };
 
-    try_flock_shared(file, || {
+    try_flock_shared(models_dir, &lock_path, file, || {
         format!(
             "AI モデル {} は別プロセスで導入または削除の処理中です",
             id.id()
@@ -2786,8 +3135,8 @@ fn try_acquire_model_shared_lock_for_read(
 /// フィールド宣言順によりドロップ時は必ず Level 2（モデル別排他）を先に解放し、
 /// その後に Level 1（ルート共有）を解放する。
 struct ModelMutationLock {
-    _model_exclusive: Option<File>,
-    _models_shared: Option<File>,
+    _model_exclusive: Option<FlockGuard>,
+    _models_shared: Option<FlockGuard>,
 }
 
 impl ModelMutationLock {
@@ -2801,8 +3150,39 @@ impl ModelMutationLock {
         cancel: &AtomicBool,
         models_lock_wait: std::time::Duration,
     ) -> Result<Self, ModelError> {
-        let models_shared =
-            acquire_models_shared_lock_cancellable(models_dir, cancel, models_lock_wait)?;
+        #[cfg(test)]
+        {
+            Self::acquire_with_timeout_and_hook(models_dir, id, cancel, models_lock_wait, None)
+        }
+        #[cfg(not(test))]
+        {
+            let models_shared =
+                acquire_models_shared_lock_cancellable(models_dir, cancel, models_lock_wait)?;
+            if cancel.load(Ordering::Acquire) {
+                return Err(ModelError::Canceled);
+            }
+            let model_exclusive = try_acquire_model_exclusive_lock(models_dir, id)?;
+            Ok(Self {
+                _model_exclusive: model_exclusive,
+                _models_shared: models_shared,
+            })
+        }
+    }
+
+    #[cfg(test)]
+    fn acquire_with_timeout_and_hook(
+        models_dir: &Path,
+        id: MlModelId,
+        cancel: &AtomicBool,
+        models_lock_wait: std::time::Duration,
+        on_first_would_block: Option<&dyn Fn()>,
+    ) -> Result<Self, ModelError> {
+        let models_shared = acquire_models_shared_lock_cancellable(
+            models_dir,
+            cancel,
+            models_lock_wait,
+            on_first_would_block,
+        )?;
         if cancel.load(Ordering::Acquire) {
             return Err(ModelError::Canceled);
         }
@@ -2850,13 +3230,38 @@ fn sync_dir_best_effort(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::sync::Barrier;
+    use std::sync::mpsc;
     use std::time::Duration;
 
     use super::*;
     use crate::ml_models::manifest::{CompiledBundleSpec, ModelFileSpec};
     use crate::ml_models::sha256::sha256_hex;
     use crate::ml_models::transport::{DownloadResult, NoopModelCompiler, NoopModelDownloader};
+
+    const TEST_SYNC_TIMEOUT: Duration = Duration::from_secs(10);
+
+    /// `Barrier::wait()` の無期限待機を避け、パニックや早期失敗でもワーカースレッドを自動解放する RAII ガード。
+    struct ReleaseGuard(Option<mpsc::SyncSender<()>>);
+
+    impl ReleaseGuard {
+        fn new(tx: mpsc::SyncSender<()>) -> Self {
+            Self(Some(tx))
+        }
+
+        fn release(mut self) {
+            if let Some(tx) = self.0.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    impl Drop for ReleaseGuard {
+        fn drop(&mut self) {
+            if let Some(tx) = self.0.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
 
     /// テスト用コンパイラ：`.mlpackage` から最小の疑似 `.mlmodelc` 構造を作成する。
     struct FakeCompiler {
@@ -2906,9 +3311,9 @@ mod tests {
         payloads: HashMap<String, Vec<u8>>,
         oversize_url: Option<String>,
         slow_ms: u64,
-        on_start: Option<Arc<Barrier>>,
-        on_release: Option<Arc<Barrier>>,
-        barrier_fired: AtomicBool,
+        on_start_tx: Option<Mutex<Option<mpsc::SyncSender<()>>>>,
+        on_release_rx: Option<Mutex<mpsc::Receiver<()>>>,
+        gate_fired: AtomicBool,
     }
 
     impl ModelDownloader for FakeDownloader {
@@ -2920,14 +3325,17 @@ mod tests {
             on_progress: &mut (dyn FnMut(u64, u64) + Send),
             cancel: &AtomicBool,
         ) -> Result<DownloadResult, ModelError> {
-            if (self.on_start.is_some() || self.on_release.is_some())
-                && !self.barrier_fired.swap(true, Ordering::AcqRel)
+            if (self.on_start_tx.is_some() || self.on_release_rx.is_some())
+                && !self.gate_fired.swap(true, Ordering::AcqRel)
             {
-                if let Some(b) = &self.on_start {
-                    b.wait();
+                if let Some(tx_slot) = &self.on_start_tx
+                    && let Some(tx) = tx_slot.lock().unwrap().take()
+                {
+                    let _ = tx.send(());
                 }
-                if let Some(b) = &self.on_release {
-                    b.wait();
+                if let Some(rx_slot) = &self.on_release_rx {
+                    let rx = rx_slot.lock().unwrap();
+                    let _ = rx.recv_timeout(TEST_SYNC_TIMEOUT);
                 }
             }
             if self.oversize_url.as_deref() == Some(url) {
@@ -3151,10 +3559,10 @@ mod tests {
     fn mid_download_cancel_and_concurrent_download_rejection() {
         let dir = tempfile::tempdir().unwrap();
         let models_dir = dir.path().join("models");
-        let barrier = Arc::new(Barrier::new(2));
+        let (start_tx, start_rx) = mpsc::sync_channel(1);
         let dl = FakeDownloader {
             slow_ms: 5_000,
-            on_start: Some(Arc::clone(&barrier)),
+            on_start_tx: Some(Mutex::new(Some(start_tx))),
             ..FakeDownloader::default()
         };
         let mgr = Arc::new(MlModelManager::new(
@@ -3166,7 +3574,9 @@ mod tests {
         let mgr_bg = Arc::clone(&mgr);
         let t = std::thread::spawn(move || mgr_bg.download(MlModelId::Lama, |_| {}));
 
-        barrier.wait();
+        start_rx
+            .recv_timeout(TEST_SYNC_TIMEOUT)
+            .expect("worker did not enter download_file in time");
 
         let dup = mgr.download(MlModelId::Lama, |_| {}).unwrap_err();
         assert!(matches!(dup, ModelError::Busy(_)), "{dup:?}");
@@ -3241,8 +3651,9 @@ mod tests {
         ));
     }
 
-    /// 終端イベント受信時点で `ActiveGuard` が既に解放され、`status()` が完了状態かつ
-    /// 即座に `reserve_download` できること（Gemini H1 / Codex M1 / Claude M1）。
+    /// 終端イベント受信時点で `ActiveGuard` および Level 1 / Level 2 の OS ロックが既に解放され、
+    /// `status()`・`reserve_download`・別マネージャからの Level 1 排他・Level 2 `delete` が即座に成功すること
+    /// （Gemini H1 / Codex M1 / Claude M1・PR #60 強化）。
     #[test]
     fn terminal_event_fires_after_active_guard_drop_so_status_and_reserve_succeed() {
         let dir = tempfile::tempdir().unwrap();
@@ -3254,7 +3665,7 @@ mod tests {
             vec![0x99; m.files[0].size_bytes as usize],
         );
         let mgr = Arc::new(MlModelManager::new(
-            models_dir,
+            models_dir.clone(),
             Arc::new(dl),
             Arc::new(FakeCompiler::ok()),
         ));
@@ -3262,13 +3673,30 @@ mod tests {
         let resv = mgr.reserve_download(MlModelId::BiRefNet).unwrap();
         let expected_run_id = resv.run_id();
         let mgr_obs = Arc::clone(&mgr);
+        let models_dir_obs = models_dir;
         let saw_terminal_unlocked = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&saw_terminal_unlocked);
         let err = mgr
             .run_reserved_download(resv, move |ev| {
                 assert_eq!(ev.run_id, expected_run_id);
                 if ev.phase == ModelProgressPhase::Failed {
-                    // ActiveGuard 解放済みのため status() は NotInstalled、reserve_download も即成功する
+                    // ActiveGuard と ModelMutationLock（Level 1 / Level 2 OS ロック）が解放済みであること
+                    let l1_excl = try_acquire_models_exclusive_lock(&models_dir_obs)
+                        .expect("Level 1 OS lock should already be released before terminal event");
+                    assert!(
+                        l1_excl.is_some(),
+                        "expected real Level 1 OS exclusive lock ownership"
+                    );
+                    drop(l1_excl);
+
+                    let mgr2 = MlModelManager::new(
+                        models_dir_obs.clone(),
+                        Arc::new(NoopModelDownloader),
+                        Arc::new(NoopModelCompiler),
+                    );
+                    mgr2.delete(MlModelId::BiRefNet)
+                        .expect("Level 2 OS lock should already be released before terminal event");
+
                     assert_eq!(
                         mgr_obs.status(MlModelId::BiRefNet),
                         MlModelStatus::NotInstalled
@@ -3425,6 +3853,7 @@ mod tests {
             &models_dir,
             &AtomicBool::new(false),
             MODELS_LOCK_MAX_WAIT,
+            None,
         )
         .unwrap();
         assert_eq!(mgr1.cleanup_stale_staging(), 0);
@@ -3443,10 +3872,11 @@ mod tests {
     #[test]
     fn acquire_inference_lease_validation_does_not_block_other_model_cancel() {
         let dir = tempfile::tempdir().unwrap();
-        let entered = Arc::new(Barrier::new(2));
-        let release = Arc::new(Barrier::new(2));
-        let entered_h = Arc::clone(&entered);
-        let release_h = Arc::clone(&release);
+        let (entered_tx, entered_rx) = mpsc::sync_channel(1);
+        let (release_tx, release_rx) = mpsc::sync_channel(1);
+        let release_guard = ReleaseGuard::new(release_tx);
+        let entered_slot = Mutex::new(Some(entered_tx));
+        let release_slot = Mutex::new(release_rx);
 
         let mut mgr_inner = MlModelManager::new(
             dir.path().join("models"),
@@ -3454,8 +3884,10 @@ mod tests {
             Arc::new(FakeCompiler::ok()),
         );
         mgr_inner.verify_hook = Some(Arc::new(move || {
-            entered_h.wait();
-            release_h.wait();
+            if let Some(tx) = entered_slot.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            let _ = release_slot.lock().unwrap().recv_timeout(TEST_SYNC_TIMEOUT);
         }));
         let mgr = Arc::new(mgr_inner);
         install_fake_ready(&mgr, MlModelId::Lama);
@@ -3467,7 +3899,9 @@ mod tests {
         let t = std::thread::spawn(move || mgr_bg.acquire_inference_lease(MlModelId::Lama));
 
         // Lama の acquire_inference_lease がロック外ディスク検証に入った状態で待つ
-        entered.wait();
+        entered_rx
+            .recv_timeout(TEST_SYNC_TIMEOUT)
+            .expect("worker did not reach verify_hook in time");
         // ManagerState ロックは解放済みなので Sam2 の cancel()・status() は即座に返る（デッドロックしない）
         assert!(mgr.cancel(MlModelId::Sam2));
         // 一方、Lama 自身の仮リースは保持中のため削除は Busy で拒否される
@@ -3476,7 +3910,7 @@ mod tests {
             Err(ModelError::Busy(_))
         ));
 
-        release.wait();
+        release_guard.release();
         let lease = t.join().unwrap().unwrap();
         drop(lease);
         // リース解放後は削除できる
@@ -3806,11 +4240,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let models_dir = dir.path().join("models");
 
-        let started = Arc::new(Barrier::new(2));
-        let release = Arc::new(Barrier::new(2));
+        let (start_tx, start_rx) = mpsc::sync_channel(1);
+        let (release_tx, release_rx) = mpsc::sync_channel(1);
+        let release_guard = ReleaseGuard::new(release_tx);
         let mut dl_a = FakeDownloader {
-            on_start: Some(Arc::clone(&started)),
-            on_release: Some(Arc::clone(&release)),
+            on_start_tx: Some(Mutex::new(Some(start_tx))),
+            on_release_rx: Some(Mutex::new(release_rx)),
             ..FakeDownloader::default()
         };
         dl_a.payloads
@@ -3840,7 +4275,9 @@ mod tests {
         });
 
         // Manager A が ModelMutationLock（Level 1 SH + Level 2 EX）を保持してダウンロードに入ったことを確認
-        started.wait();
+        start_rx
+            .recv_timeout(TEST_SYNC_TIMEOUT)
+            .expect("Manager A did not enter download_file in time");
 
         // Manager B からの同一モデル操作（delete / import_local / download / reserved download / inference lease / deep verify）はすべて即 Busy
         assert!(matches!(
@@ -3881,7 +4318,7 @@ mod tests {
         ));
 
         // Manager A の導入を完了させる
-        release.wait();
+        release_guard.release();
         let receipt = t.join().unwrap().unwrap();
         assert_eq!(receipt.source, InstallSource::Download);
 
@@ -3901,14 +4338,15 @@ mod tests {
     fn cross_process_mutation_lock_protects_existing_installation() {
         let dir = tempfile::tempdir().unwrap();
         let models_dir = dir.path().join("models");
-        let started = Arc::new(Barrier::new(2));
-        let release = Arc::new(Barrier::new(2));
+        let (start_tx, start_rx) = mpsc::sync_channel(1);
+        let (release_tx, release_rx) = mpsc::sync_channel(1);
+        let release_guard = ReleaseGuard::new(release_tx);
 
         let mgr_a = Arc::new(MlModelManager::new(
             models_dir.clone(),
             Arc::new(FakeDownloader {
-                on_start: Some(Arc::clone(&started)),
-                on_release: Some(Arc::clone(&release)),
+                on_start_tx: Some(Mutex::new(Some(start_tx))),
+                on_release_rx: Some(Mutex::new(release_rx)),
                 ..FakeDownloader::default()
             }),
             Arc::new(FakeCompiler::ok()),
@@ -3925,7 +4363,9 @@ mod tests {
         // Manager A が既存 Lama の再ダウンロードを開始して Level 2 EX を保持する
         let mgr_a_bg = Arc::clone(&mgr_a);
         let t = std::thread::spawn(move || mgr_a_bg.download(MlModelId::Lama, |_| {}));
-        started.wait();
+        start_rx
+            .recv_timeout(TEST_SYNC_TIMEOUT)
+            .expect("Manager A did not enter download_file in time");
 
         assert!(matches!(
             mgr_b.delete(MlModelId::Lama),
@@ -3950,7 +4390,7 @@ mod tests {
 
         // Manager A をキャンセルして解放すると既存導入は 100% そのまま残っている
         assert!(mgr_a.cancel(MlModelId::Lama));
-        release.wait();
+        release_guard.release();
         assert!(matches!(t.join().unwrap(), Err(ModelError::Canceled)));
 
         match mgr_b.status(MlModelId::Lama) {
@@ -3997,11 +4437,12 @@ mod tests {
         )
         .unwrap();
 
-        let started = Arc::new(Barrier::new(2));
-        let release = Arc::new(Barrier::new(2));
+        let (start_tx, start_rx) = mpsc::sync_channel(1);
+        let (release_tx, release_rx) = mpsc::sync_channel(1);
+        let release_guard = ReleaseGuard::new(release_tx);
         let mut dl_a = FakeDownloader {
-            on_start: Some(Arc::clone(&started)),
-            on_release: Some(Arc::clone(&release)),
+            on_start_tx: Some(Mutex::new(Some(start_tx))),
+            on_release_rx: Some(Mutex::new(release_rx)),
             ..FakeDownloader::default()
         };
         dl_a.payloads
@@ -4032,7 +4473,9 @@ mod tests {
                 &mut |_| {},
             )
         });
-        started.wait();
+        start_rx
+            .recv_timeout(TEST_SYNC_TIMEOUT)
+            .expect("Manager A did not enter download_file in time");
 
         // Manager A が Lama の Level 1 SH + Level 2 EX(Lama) を保持したまま、
         // Manager B は BiRefNet のローカル導入・深部検証・削除、および Sam2 の推論リース・削除を即座に完遂できる
@@ -4053,7 +4496,7 @@ mod tests {
         assert!(!models_dir.join(MlModelId::Sam2.slug()).exists());
 
         // Manager A の Lama 導入を完了させて整合検証
-        release.wait();
+        release_guard.release();
         t.join().unwrap().unwrap();
         mgr_b.verify_installed_deep_manifest(&tiny_lama).unwrap();
     }
@@ -4181,22 +4624,51 @@ mod tests {
         mgr_b.verify_installed_deep(MlModelId::Lama).unwrap();
     }
 
-    /// 5. Level 1 排他ロック競合時に `download` / `delete_with_progress` が `cancel()` へ即応し、`Canceled` 終端イベントを通知すること。
+    /// 5. Level 1 排他ロック競合時に `download` / `import_local_with_progress` / `delete_with_progress` のすべてが
+    ///    確実にポーリングループへ入った後で `cancel()` および `cancel_all()` へ即応し、`Canceled` 終端イベントを通知すること。
     #[test]
     fn level1_exclusive_contention_responds_promptly_to_cancel_and_times_out_to_busy() {
         let dir = tempfile::tempdir().unwrap();
         let models_dir = dir.path().join("models");
-        let mgr = Arc::new(MlModelManager::new(
+        let import_src = dir.path().join("import_src");
+        fs::create_dir_all(&import_src).unwrap();
+
+        let (wb_tx, wb_rx) = mpsc::channel::<MlModelId>();
+        let mut mgr_inner = MlModelManager::new(
             models_dir.clone(),
             Arc::new(NoopModelDownloader),
             Arc::new(NoopModelCompiler),
-        ));
+        );
+        mgr_inner.l1_would_block_hook = Some(Arc::new(move |id| {
+            let _ = wb_tx.send(id);
+        }));
+        let mgr = Arc::new(mgr_inner);
         mgr.ensure_models_dir().unwrap();
 
         // 他プロセスの cleanup_stale_staging を模擬して Level 1 (.kura-models.lock) の排他ロックを保持
         let held_l1_excl = try_acquire_models_exclusive_lock(&models_dir).unwrap();
 
+        let wait_all_entered_poll = |rx: &mpsc::Receiver<MlModelId>| {
+            let mut seen = BTreeSet::new();
+            let deadline = std::time::Instant::now() + TEST_SYNC_TIMEOUT;
+            while seen.len() < 3 {
+                let rem = deadline
+                    .checked_duration_since(std::time::Instant::now())
+                    .expect("workers did not enter Level 1 WouldBlock poll loop in time");
+                let id = rx
+                    .recv_timeout(rem)
+                    .expect("workers did not enter Level 1 WouldBlock poll loop in time");
+                seen.insert(id);
+            }
+            assert_eq!(
+                seen,
+                BTreeSet::from([MlModelId::Lama, MlModelId::Sam2, MlModelId::BiRefNet])
+            );
+        };
+
+        // 5a. 個別 cancel() で download / import_local_with_progress / delete_with_progress の全 3 操作が即応すること
         let dl_phases = Arc::new(Mutex::new(Vec::new()));
+        let imp_phases = Arc::new(Mutex::new(Vec::new()));
         let del_phases = Arc::new(Mutex::new(Vec::new()));
 
         let mgr_dl = Arc::clone(&mgr);
@@ -4204,6 +4676,15 @@ mod tests {
         let t_dl = std::thread::spawn(move || {
             mgr_dl.download(MlModelId::Lama, move |ev| {
                 dl_phases_bg.lock().unwrap().push(ev.phase);
+            })
+        });
+
+        let mgr_imp = Arc::clone(&mgr);
+        let imp_src_bg = import_src.clone();
+        let imp_phases_bg = Arc::clone(&imp_phases);
+        let t_imp = std::thread::spawn(move || {
+            mgr_imp.import_local_with_progress(MlModelId::Sam2, &imp_src_bg, move |ev| {
+                imp_phases_bg.lock().unwrap().push(ev.phase);
             })
         });
 
@@ -4215,40 +4696,31 @@ mod tests {
             })
         });
 
-        // 両スレッドが active 登録されて Level 1 ポーリング待機に入るのを確定待ち
-        let wait_start = std::time::Instant::now();
-        loop {
-            let active_both = {
-                let st = mgr.lock_state();
-                st.active.contains_key(&MlModelId::Lama)
-                    && st.active.contains_key(&MlModelId::BiRefNet)
-            };
-            if active_both {
-                break;
-            }
-            assert!(
-                wait_start.elapsed() < Duration::from_secs(2),
-                "worker threads did not register active tasks in time"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        wait_all_entered_poll(&wb_rx);
 
         let cancel_start = std::time::Instant::now();
         assert!(mgr.cancel(MlModelId::Lama));
+        assert!(mgr.cancel(MlModelId::Sam2));
         assert!(mgr.cancel(MlModelId::BiRefNet));
 
         let dl_res = t_dl.join().unwrap();
+        let imp_res = t_imp.join().unwrap();
         let del_res = t_del.join().unwrap();
         let cancel_elapsed = cancel_start.elapsed();
 
         assert!(
             cancel_elapsed < Duration::from_secs(1),
-            "Level 1 ポーリング中のキャンセル応答が遅すぎます: {cancel_elapsed:?}"
+            "Level 1 ポーリング中の個別キャンセル応答が遅すぎます: {cancel_elapsed:?}"
         );
         assert!(matches!(dl_res, Err(ModelError::Canceled)), "{dl_res:?}");
+        assert!(matches!(imp_res, Err(ModelError::Canceled)), "{imp_res:?}");
         assert!(matches!(del_res, Err(ModelError::Canceled)), "{del_res:?}");
         assert_eq!(
             dl_phases.lock().unwrap().as_slice(),
+            &[ModelProgressPhase::Canceled]
+        );
+        assert_eq!(
+            imp_phases.lock().unwrap().as_slice(),
             &[ModelProgressPhase::Canceled]
         );
         assert_eq!(
@@ -4256,6 +4728,64 @@ mod tests {
             &[ModelProgressPhase::Canceled]
         );
         assert!(mgr.last_error(MlModelId::Lama).is_none());
+        assert!(mgr.last_error(MlModelId::Sam2).is_none());
+        assert!(mgr.last_error(MlModelId::BiRefNet).is_none());
+
+        // 5b. cancel_all() でも全 3 操作がポーリング待機から即応して Canceled で終了すること
+        let dl2_phases = Arc::new(Mutex::new(Vec::new()));
+        let imp2_phases = Arc::new(Mutex::new(Vec::new()));
+        let del2_phases = Arc::new(Mutex::new(Vec::new()));
+
+        let mgr_dl2 = Arc::clone(&mgr);
+        let dl2_bg = Arc::clone(&dl2_phases);
+        let t_dl2 = std::thread::spawn(move || {
+            mgr_dl2.download(MlModelId::Lama, move |ev| {
+                dl2_bg.lock().unwrap().push(ev.phase);
+            })
+        });
+
+        let mgr_imp2 = Arc::clone(&mgr);
+        let imp2_bg = Arc::clone(&imp2_phases);
+        let t_imp2 = std::thread::spawn(move || {
+            mgr_imp2.import_local_with_progress(MlModelId::Sam2, &import_src, move |ev| {
+                imp2_bg.lock().unwrap().push(ev.phase);
+            })
+        });
+
+        let mgr_del2 = Arc::clone(&mgr);
+        let del2_bg = Arc::clone(&del2_phases);
+        let t_del2 = std::thread::spawn(move || {
+            mgr_del2.delete_with_progress(MlModelId::BiRefNet, move |ev| {
+                del2_bg.lock().unwrap().push(ev.phase);
+            })
+        });
+
+        wait_all_entered_poll(&wb_rx);
+
+        let cancel_all_start = std::time::Instant::now();
+        mgr.cancel_all();
+        assert!(matches!(t_dl2.join().unwrap(), Err(ModelError::Canceled)));
+        assert!(matches!(t_imp2.join().unwrap(), Err(ModelError::Canceled)));
+        assert!(matches!(t_del2.join().unwrap(), Err(ModelError::Canceled)));
+        let cancel_all_elapsed = cancel_all_start.elapsed();
+        assert!(
+            cancel_all_elapsed < Duration::from_secs(1),
+            "Level 1 ポーリング中の cancel_all 応答が遅すぎます: {cancel_all_elapsed:?}"
+        );
+        assert_eq!(
+            dl2_phases.lock().unwrap().as_slice(),
+            &[ModelProgressPhase::Canceled]
+        );
+        assert_eq!(
+            imp2_phases.lock().unwrap().as_slice(),
+            &[ModelProgressPhase::Canceled]
+        );
+        assert_eq!(
+            del2_phases.lock().unwrap().as_slice(),
+            &[ModelProgressPhase::Canceled]
+        );
+        assert!(mgr.last_error(MlModelId::Lama).is_none());
+        assert!(mgr.last_error(MlModelId::Sam2).is_none());
         assert!(mgr.last_error(MlModelId::BiRefNet).is_none());
 
         // タイムアウト超過時は Busy で返ることも検証
@@ -4364,17 +4894,27 @@ mod tests {
         fs::remove_dir(&l2_lama).unwrap();
 
         // 6d. Unix ドメインソケットにすり替えたロックファイルをブロックせず Invalid 拒否
-        let _sock = std::os::unix::net::UnixListener::bind(&l2_lama).unwrap();
+        //     ($TMPDIR 長に依存せず macOS の sun_path 104 バイト上限に抵触しないよう /tmp 直下を使用)
+        let sock_dir = tempfile::tempdir_in("/tmp").unwrap();
+        let sock_models = sock_dir.path().join("m");
+        let sock_mgr = Arc::new(MlModelManager::new(
+            sock_models.clone(),
+            Arc::new(NoopModelDownloader),
+            Arc::new(NoopModelCompiler),
+        ));
+        sock_mgr.ensure_models_dir().unwrap();
+        let sock_l2 = model_lock_path(&sock_models, MlModelId::Lama);
+        let _sock = std::os::unix::net::UnixListener::bind(&sock_l2).unwrap();
         assert!(matches!(
-            mgr.delete(MlModelId::Lama),
+            sock_mgr.delete(MlModelId::Lama),
             Err(ModelError::Invalid(_))
         ));
         assert!(matches!(
-            mgr.acquire_inference_lease(MlModelId::Lama),
+            sock_mgr.acquire_inference_lease(MlModelId::Lama),
             Err(ModelError::Invalid(_))
         ));
         drop(_sock);
-        fs::remove_file(&l2_lama).unwrap();
+        fs::remove_file(&sock_l2).unwrap();
 
         // 6e. FIFO（名前付きパイプ）を O_NONBLOCK でブロックせず即座に Invalid 拒否（Level 1 / Level 2 双方）
         let mkfifo_status = std::process::Command::new("mkfifo")
@@ -4463,5 +5003,358 @@ mod tests {
             Err(ModelError::Invalid(_))
         ));
         assert_eq!(link_mgr.cleanup_stale_staging(), 0);
+    }
+
+    /// 7. `<slug>` が非ディレクトリ（通常ファイル・シンボリックリンク）かつ既存ロック不在のとき、
+    ///    ロックファイルを作らずに即時 `ModelError::Corrupt`（`status()` は `Corrupt`）を返すこと（PR #60 項目 1）。
+    #[test]
+    fn non_dir_slug_without_lock_file_returns_corrupt_without_creating_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let models_dir = dir.path().join("models");
+        let mgr = Arc::new(MlModelManager::new(
+            models_dir.clone(),
+            Arc::new(NoopModelDownloader),
+            Arc::new(NoopModelCompiler),
+        ));
+        mgr.ensure_models_dir().unwrap();
+
+        // 通常ファイルで置き換えた <slug>（ロックファイル未作成）
+        let lama_slug = models_dir.join(MlModelId::Lama.slug());
+        fs::write(&lama_slug, b"not-a-directory").unwrap();
+        assert!(matches!(
+            mgr.acquire_inference_lease_cancellable(MlModelId::Lama, None),
+            Err(ModelError::Corrupt(_))
+        ));
+        assert!(matches!(
+            mgr.verify_installed_deep(MlModelId::Lama),
+            Err(ModelError::Corrupt(_))
+        ));
+        assert!(matches!(
+            mgr.status(MlModelId::Lama),
+            MlModelStatus::Corrupt { .. }
+        ));
+        assert!(
+            !model_lock_path(&models_dir, MlModelId::Lama).exists(),
+            "非ディレクトリ <slug> の破損検知でロックファイルを作成してはならない"
+        );
+
+        // シンボリックリンクで置き換えた <slug>（ロックファイル未作成）
+        let decoy = dir.path().join("decoy_dir");
+        fs::create_dir_all(&decoy).unwrap();
+        let sam_slug = models_dir.join(MlModelId::Sam2.slug());
+        std::os::unix::fs::symlink(&decoy, &sam_slug).unwrap();
+        assert!(matches!(
+            mgr.acquire_inference_lease_cancellable(MlModelId::Sam2, None),
+            Err(ModelError::Corrupt(_))
+        ));
+        assert!(matches!(
+            mgr.verify_installed_deep(MlModelId::Sam2),
+            Err(ModelError::Corrupt(_))
+        ));
+        assert!(matches!(
+            mgr.status(MlModelId::Sam2),
+            MlModelStatus::Corrupt { .. }
+        ));
+        assert!(!model_lock_path(&models_dir, MlModelId::Sam2).exists());
+    }
+
+    /// 8. OS 別 `is_flock_unsupported` が `ENOLCK` 等を絶対に呑み込まず、真の非対応 errno のみ受理すること（PR #60 項目 2）。
+    #[test]
+    fn is_flock_unsupported_excludes_enolck_and_accepts_platform_unsupported_errnos() {
+        assert!(is_flock_unsupported(&std::io::Error::from(
+            std::io::ErrorKind::Unsupported
+        )));
+        assert!(!is_flock_unsupported(&std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied
+        )));
+
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))]
+        {
+            for code in [45, 78, 102] {
+                assert!(
+                    is_flock_unsupported(&std::io::Error::from_raw_os_error(code)),
+                    "BSD/macOS unsupported errno {code} should return true"
+                );
+            }
+            for code in [37, 77, 95, 5, 13] {
+                assert!(
+                    !is_flock_unsupported(&std::io::Error::from_raw_os_error(code)),
+                    "BSD/macOS errno {code} (including ENOLCK=77) must NEVER be treated as unsupported"
+                );
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            for code in [38, 95] {
+                assert!(
+                    is_flock_unsupported(&std::io::Error::from_raw_os_error(code)),
+                    "Linux unsupported errno {code} should return true"
+                );
+            }
+            for code in [37, 45, 77, 102, 5, 13] {
+                assert!(
+                    !is_flock_unsupported(&std::io::Error::from_raw_os_error(code)),
+                    "Linux errno {code} (including ENOLCK=37) must NEVER be treated as unsupported"
+                );
+            }
+        }
+    }
+
+    /// 9. 開放／`flock` 後の `(dev, ino)` および `models_dir` 再検証が差し替え TOCTOU を `Invalid` で拒否すること（PR #60 項目 4）。
+    #[test]
+    fn verify_lock_file_identity_rejects_swapped_lock_file_and_models_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let models_dir = dir.path().join("models");
+        fs::create_dir_all(&models_dir).unwrap();
+        let lock_path = model_lock_path(&models_dir, MlModelId::Lama);
+
+        let file = open_regular_lock_file_create(&models_dir, &lock_path).unwrap();
+        assert!(verify_lock_file_identity(&models_dir, &file, &lock_path).is_ok());
+
+        // 1. lock_path を別 inode の通常ファイルへ差し替えた場合 -> Invalid
+        fs::remove_file(&lock_path).unwrap();
+        fs::write(&lock_path, b"swapped").unwrap();
+        assert!(matches!(
+            verify_lock_file_identity(&models_dir, &file, &lock_path),
+            Err(ModelError::Invalid(_))
+        ));
+
+        // 2. lock_path をシンボリックリンクへ差し替えた場合 -> Invalid
+        let decoy = dir.path().join("decoy.lock");
+        fs::write(&decoy, b"decoy").unwrap();
+        fs::remove_file(&lock_path).unwrap();
+        std::os::unix::fs::symlink(&decoy, &lock_path).unwrap();
+        assert!(matches!(
+            verify_lock_file_identity(&models_dir, &file, &lock_path),
+            Err(ModelError::Invalid(_))
+        ));
+
+        // 3. lock_path をディレクトリへ差し替えた場合 -> Invalid
+        fs::remove_file(&lock_path).unwrap();
+        fs::create_dir(&lock_path).unwrap();
+        assert!(matches!(
+            verify_lock_file_identity(&models_dir, &file, &lock_path),
+            Err(ModelError::Invalid(_))
+        ));
+
+        // 4. models_dir がシンボリックリンクへ差し替わった場合 -> Invalid
+        let sym_models = dir.path().join("sym_models");
+        std::os::unix::fs::symlink(&models_dir, &sym_models).unwrap();
+        assert!(matches!(
+            verify_lock_file_identity(&sym_models, &file, &lock_path),
+            Err(ModelError::Invalid(_))
+        ));
+    }
+
+    /// 10. `cleanup_stale_staging` の Level 1 SH フォールバック（他モデル変更中でも未競合モデルの `.old-*` を復元しつつ
+    ///     ルート `.tmp-*` には触れない）と、健全導入済みモデルへの不要な Level 2 EX 回避（PR #60 項目 5）。
+    #[test]
+    fn cleanup_stale_staging_restores_uncontested_model_via_level1_sh_fallback_and_skips_clean_models()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let models_dir = dir.path().join("models");
+        let mgr_a = Arc::new(MlModelManager::new(
+            models_dir.clone(),
+            Arc::new(NoopModelDownloader),
+            Arc::new(FakeCompiler::ok()),
+        ));
+        let mgr_b = Arc::new(MlModelManager::new(
+            models_dir.clone(),
+            Arc::new(NoopModelDownloader),
+            Arc::new(FakeCompiler::ok()),
+        ));
+
+        // Lama: target -> .old-*（置換途中クラッシュ状態）＋ 内部 .tmp-*
+        install_fake_ready(&mgr_a, MlModelId::Lama);
+        let lama_m = manifest(MlModelId::Lama);
+        let lama_slug = models_dir.join(MlModelId::Lama.slug());
+        let lama_target = mgr_a.install_target_dir(lama_m);
+        let lama_old = lama_slug.join(".old-4242-1");
+        let lama_tmp = lama_slug.join(".tmp-4242-2");
+        fs::rename(&lama_target, &lama_old).unwrap();
+        fs::create_dir_all(&lama_tmp).unwrap();
+
+        // Sam2: 健全な導入済みモデル（.tmp-* / .old-* なし・ロックファイル未作成）
+        install_fake_ready(&mgr_a, MlModelId::Sam2);
+        assert!(!model_lock_path(&models_dir, MlModelId::Sam2).exists());
+
+        // ルートに BiRefNet 用の進行中 .tmp-* を置き、他プロセス相当が BiRefNet の変更ロック（Level 1 SH + Level 2 EX）を保持
+        let biref_root_tmp = models_dir.join(".tmp-coreml-birefnet-1-active-1");
+        fs::create_dir_all(&biref_root_tmp).unwrap();
+        let biref_mutation_lock =
+            ModelMutationLock::acquire(&models_dir, MlModelId::BiRefNet, &AtomicBool::new(false))
+                .unwrap();
+
+        // Level 1 EX は Busy だが Level 1 SH フォールバックにより:
+        // - ルート .tmp-* は BiRefNet 作業中のため絶対に消さない
+        // - 未競合 Lama の .old-* は復元され、内部 .tmp-* は掃除される
+        // - 健全な Sam2 は事前 peek でスキップされ Level 2 EX ロック自体を取得しない（ロックファイル不作成＆推論リース非競合）
+        let cleaned = mgr_b.cleanup_stale_staging();
+        assert_eq!(cleaned, 1);
+        assert!(
+            biref_root_tmp.is_dir(),
+            "Level 1 SH フォールバック中はルート .tmp-* を消してはいけない"
+        );
+        assert!(
+            lama_target.is_dir() && !lama_old.exists() && !lama_tmp.exists(),
+            "他モデル変更中でも未競合モデルの .old-* は復元されること"
+        );
+        assert!(matches!(
+            mgr_b.status(MlModelId::Lama),
+            MlModelStatus::Ready { .. }
+        ));
+        assert!(
+            !model_lock_path(&models_dir, MlModelId::Sam2).exists(),
+            "健全モデルに対して不要な Level 2 EX ロックを取らないこと"
+        );
+
+        // 健全モデルの推論リース取得中も cleanup_stale_staging と競合せず正常完了する
+        let sam_lease = mgr_b.acquire_inference_lease(MlModelId::Sam2).unwrap();
+        drop(biref_mutation_lock);
+        assert_eq!(mgr_b.cleanup_stale_staging(), 1);
+        assert!(!biref_root_tmp.exists());
+        assert!(matches!(
+            mgr_b.status(MlModelId::Sam2),
+            MlModelStatus::Ready { .. }
+        ));
+        drop(sam_lease);
+    }
+
+    /// 11. `verified_generations` が一時 `Busy` で無意味に消去されず、`verify_installed_deep` の破損検知時は確実に無効化されること（PR #60 項目 5）。
+    #[test]
+    fn verified_generations_survives_busy_and_clears_on_deep_verify_corrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        let models_dir = dir.path().join("models");
+        let mgr = Arc::new(MlModelManager::new(
+            models_dir.clone(),
+            Arc::new(NoopModelDownloader),
+            Arc::new(FakeCompiler::ok()),
+        ));
+        let receipt = install_fake_ready(&mgr, MlModelId::Lama);
+
+        // 初回リースで verified_generations を温める
+        let lease = mgr.acquire_inference_lease(MlModelId::Lama).unwrap();
+        drop(lease);
+        assert!(
+            mgr.lock_state()
+                .verified_generations
+                .contains_key(&MlModelId::Lama)
+        );
+
+        // 別プロセス相当の Level 2 EX による一時 Busy で verified_generations を捨てない
+        let held_excl = try_acquire_model_exclusive_lock(&models_dir, MlModelId::Lama).unwrap();
+        assert!(matches!(
+            mgr.acquire_inference_lease(MlModelId::Lama),
+            Err(ModelError::Busy(_))
+        ));
+        assert!(
+            mgr.lock_state()
+                .verified_generations
+                .contains_key(&MlModelId::Lama),
+            "一時 Busy で verified_generations を破棄してはならない"
+        );
+        drop(held_excl);
+
+        // 重み改ざん後の verify_installed_deep 失敗で verified_generations が確実に消去され、
+        // 後続 acquire_inference_lease が古いキャッシュをすり抜けないこと
+        let m = manifest(MlModelId::Lama);
+        let weight = mgr
+            .install_target_dir(m)
+            .join(&receipt.compiled_artifacts[0].name)
+            .join("weights/weight.bin");
+        fs::write(&weight, b"X").unwrap();
+        assert!(matches!(
+            mgr.verify_installed_deep(MlModelId::Lama),
+            Err(ModelError::Corrupt(_))
+        ));
+        assert!(
+            !mgr.lock_state()
+                .verified_generations
+                .contains_key(&MlModelId::Lama)
+        );
+        assert!(matches!(
+            mgr.acquire_inference_lease(MlModelId::Lama),
+            Err(ModelError::Corrupt(_))
+        ));
+    }
+
+    /// 12. `status()` が非作成 Level 2 共有ロックで保護され、別プロセスの置換途中ギャップで一過性 `Corrupt`/`NotInstalled` を返さないこと（PR #60 項目 6）。
+    #[test]
+    fn status_uses_non_creating_shared_lock_and_avoids_transient_corrupt_during_swap() {
+        // 12a. 未作成 models_dir・未導入モデルで一切ディスク作成しない
+        let empty_dir = tempfile::tempdir().unwrap();
+        let missing_models = empty_dir.path().join("missing-models");
+        let mgr_empty = MlModelManager::new(
+            missing_models.clone(),
+            Arc::new(NoopModelDownloader),
+            Arc::new(NoopModelCompiler),
+        );
+        assert_eq!(
+            mgr_empty.status(MlModelId::Lama),
+            MlModelStatus::NotInstalled
+        );
+        assert!(!missing_models.exists());
+
+        let dir = tempfile::tempdir().unwrap();
+        let models_dir = dir.path().join("models");
+        let mgr_a = MlModelManager::new(
+            models_dir.clone(),
+            Arc::new(NoopModelDownloader),
+            Arc::new(FakeCompiler::ok()),
+        );
+        let mgr_b = MlModelManager::new(
+            models_dir.clone(),
+            Arc::new(NoopModelDownloader),
+            Arc::new(FakeCompiler::ok()),
+        );
+
+        install_fake_ready(&mgr_a, MlModelId::Lama);
+        assert_eq!(mgr_b.status(MlModelId::Sam2), MlModelStatus::NotInstalled);
+        assert!(
+            !model_lock_path(&models_dir, MlModelId::Sam2).exists(),
+            "未導入モデルへの status() でロックファイルを作成してはならない"
+        );
+
+        // 12b. 別プロセスが Level 2 EX を保持して target -> .old-* へ移動した置換ギャップ中でも、
+        //      mgr_b.status() は Corrupt/NotInstalled を返さず処理中（Busy 相当）として安全に報告する
+        let held_excl = try_acquire_model_exclusive_lock(&models_dir, MlModelId::Lama).unwrap();
+        let m = manifest(MlModelId::Lama);
+        let target = mgr_a.install_target_dir(m);
+        let old = models_dir.join(MlModelId::Lama.slug()).join(".old-swap-1");
+        fs::rename(&target, &old).unwrap();
+
+        assert!(matches!(
+            mgr_b.status(MlModelId::Lama),
+            MlModelStatus::Compiling { run_id: 0, .. }
+        ));
+        assert!(matches!(
+            mgr_b.resolve_installed(MlModelId::Lama),
+            Err(ModelError::Busy(_))
+        ));
+
+        // 置換完了後に Level 2 EX を解放すれば即 Ready に戻る
+        fs::rename(&old, &target).unwrap();
+        drop(held_excl);
+        assert!(matches!(
+            mgr_b.status(MlModelId::Lama),
+            MlModelStatus::Ready { .. }
+        ));
+    }
+
+    /// 13. `ModelError::Canceled` の表示文言が全操作（ダウンロード／ローカル読込／削除）に対し中立であること（PR #60 項目 7）。
+    #[test]
+    fn canceled_error_display_is_action_neutral() {
+        assert_eq!(
+            ModelError::Canceled.to_string(),
+            "AI モデルの操作を中止しました"
+        );
     }
 }
