@@ -896,7 +896,7 @@ export const jaWorkflows = {
       MlInference: 'ML マスクは実行時に自動推論',
       TooLarge: '大きすぎる',
       Unsupported: '扱えない形式',
-      ModelUnavailable: 'AIモデルが未導入',
+      ModelUnavailable: 'AIモデルを利用できません（未導入・破損・導入中）',
       Invalid: '中身が正しくない',
       Internal: '内部の誤り',
       Io: 'ファイルを読み書きできなかった',

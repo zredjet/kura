@@ -302,6 +302,8 @@ export const editorImage = {
     removeBgBtn: '背景を削除',
     removeBgBiRefNetBtn: '背景を削除 (BiRefNet)',
     removeBgBiRefNetMenuItem: '背景を削除（高精度・BiRefNet）',
+    removeBgBiRefNetAppliedBtn: '背景を削除済み (BiRefNet)',
+    removeBgBiRefNetReapplyTitle: '背景を削除済み（BiRefNet・クリックで再実行）',
     removeBgAppliedBtn: '背景を削除済み',
     removeBgReapplyTitle: '背景を削除済み（クリックで再実行）',
     removeBgMenuItem: '背景を削除（非破壊マスク）',

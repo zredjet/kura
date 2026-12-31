@@ -265,4 +265,47 @@ final class MlBiRefNetTests: XCTestCase {
         bad[0] = .infinity
         XCTAssertThrowsError(try birefnetFillImageTensor(into: arr, chw: bad, size: 2))
     }
+
+    func testDoubleLogitsAndNilOutPointerInitializesStatus() throws {
+        // Float64 / double [1, 1, 2, 2]
+        let dblArr = try MLMultiArray(shape: [1, 1, 2, 2], dataType: .double)
+        let dblVals: [Double] = [-9.0, -0.5, 0.0, 6.0]
+        dblArr.withUnsafeMutableBytes { rawBuf, strides in
+            let sy = strides[2]
+            let sx = strides[3]
+            for y in 0..<2 {
+                for x in 0..<2 {
+                    var v = dblVals[y * 2 + x]
+                    let off = (y * sy + x * sx) * MemoryLayout<Double>.size
+                    withUnsafeBytes(of: &v) { b in
+                        rawBuf[off..<(off + MemoryLayout<Double>.size)].copyBytes(from: b)
+                    }
+                }
+            }
+        }
+        let (dblMask, dblSolid) = try birefnetExtractLogitsMask(from: dblArr, size: 2)
+        XCTAssertEqual(dblMask[0], 0)
+        XCTAssertTrue(dblMask[1] >= 3 && dblMask[1] < 128)
+        XCTAssertEqual(dblMask[2], 128)
+        XCTAssertTrue(dblMask[3] >= 254)
+        XCTAssertEqual(dblSolid, 1)
+
+        // Non-finite Float64 => rejected
+        let nanDbl = try MLMultiArray(shape: [1, 1, 2, 2], dataType: .double)
+        nanDbl.withUnsafeMutableBytes { rawBuf, _ in
+            var v: Double = .nan
+            withUnsafeBytes(of: &v) { b in
+                rawBuf[0..<MemoryLayout<Double>.size].copyBytes(from: b)
+            }
+        }
+        XCTAssertThrowsError(try birefnetExtractLogitsMask(from: nanDbl, size: 2))
+
+        // nil outW with non-nil status => status must be initialized to kuraInvalid
+        var status: Int32 = 0
+        var outH: UInt32 = 99
+        var outFound: Int32 = 99
+        let res = kuraMlBirefnetRun(nil, nil, 0, 0, 0, 0, nil, &outH, &outFound, &status, nil, 0)
+        XCTAssertNil(res)
+        XCTAssertEqual(status, kuraInvalid)
+    }
 }

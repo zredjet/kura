@@ -232,8 +232,8 @@ export const commands = {
 	editExportPsd: (session: string, path: string) => typedError<EditPsdExportedDto, AppError>(__TAURI_INVOKE("edit_export_psd", { session, path })),
 	/**  実行中のエディタ PSD 書き出しを中止する（M22 段 4）。 */
 	editCancelExportPsd: (session: string) => typedError<boolean, AppError>(__TAURI_INVOKE("edit_cancel_export_psd", { session })),
-	/**  静止 1 コマ画像エディタで被写体または人物を検出し、画面選択範囲へ合成する（M26 段 3）。 */
-	editMlSelect: (session: string, generator: EditMlGeneratorDto, combine: EditSelectionCombineDto, viewport: EditImageViewportDto) => typedError<EditMlSelectOutcomeDto, AppError>(__TAURI_INVOKE("edit_ml_select", { session, generator, combine, viewport })),
+	/**  静止 1 コマ画像エディタで被写体または人物を検出し、画面選択範囲へ合成する（M26 段 3・M32b-4）。 */
+	editMlSelect: (session: string, generator: EditMlGeneratorDto, combine: EditSelectionCombineDto, viewport: EditImageViewportDto, opId: number | null) => typedError<EditMlSelectOutcomeDto, AppError>(__TAURI_INVOKE("edit_ml_select", { session, generator, combine, viewport, opId })),
 	/**  静止 1 コマ画像エディタで Core ML SAM 2.1 tiny によるクリック選択を実行し、画面選択範囲へ合成する（M32b-3）。 */
 	editMlSamSelect: (session: string, points: EditSamPointDto[], combine: EditSelectionCombineDto, viewport: EditImageViewportDto, opId: number | null) => typedError<EditMlSelectOutcomeDto, AppError>(__TAURI_INVOKE("edit_ml_sam_select", { session, points, combine, viewport, opId })),
 	/**
@@ -248,9 +248,9 @@ export const commands = {
 /**  人物マスク（Apple Vision `VNGeneratePersonSegmentationRequest`）。 */
 "vision.person/1" | 
 /**  高精度被写体切り抜きマスク（Core ML BiRefNet-lite `coreml.birefnet/1`）。 */
-"coreml.birefnet/1" | null) => typedError<EditMlStepOutcomeDto_Serialize, AppError>(__TAURI_INVOKE("edit_ml_remove_background", { session, target, viewport, generator })),
-	/**  単一 ML 根を持つレイヤーマスクを同じ生成器で現入力から再推論し、根の固定素材スロットだけを 1 手差し替える（M26 段 3）。 */
-	editMlRegenerateMask: (session: string, layer: number, viewport: EditImageViewportDto) => typedError<EditMlStepOutcomeDto_Serialize, AppError>(__TAURI_INVOKE("edit_ml_regenerate_mask", { session, layer, viewport })),
+"coreml.birefnet/1" | null, opId: number | null) => typedError<EditMlStepOutcomeDto_Serialize, AppError>(__TAURI_INVOKE("edit_ml_remove_background", { session, target, viewport, generator, opId })),
+	/**  単一 ML 根を持つレイヤーマスクを同じ生成器で現入力から再推論し、根の固定素材スロットだけを 1 手差し替える（M26 段 3・M32b-4）。 */
+	editMlRegenerateMask: (session: string, layer: number, viewport: EditImageViewportDto, opId: number | null) => typedError<EditMlStepOutcomeDto_Serialize, AppError>(__TAURI_INVOKE("edit_ml_regenerate_mask", { session, layer, viewport, opId })),
 	/**  現在の選択範囲を `coreml.lama/1`（LaMa512）で内容に応じて修復し、「修復」パッチレイヤーを 1 手で追加する（M32b-2）。 */
 	editMlInpaint: (session: string, viewport: EditImageViewportDto, opId: number | null) => typedError<EditMlStepOutcomeDto_Serialize, AppError>(__TAURI_INVOKE("edit_ml_inpaint", { session, viewport, opId })),
 	/**  既存の `coreml.lama/1` 修復パッチレイヤーを現在のベース画像で再推論し、`inputs[1]` と `offset` を 1 手で更新する（M32b-2）。 */

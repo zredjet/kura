@@ -180,7 +180,7 @@ export function SaveRecipeSheet({
         (imageLayers?.layers ?? [])
           .filter(
             (l) =>
-              l.fixedInput !== null ||
+              (l.fixedInput !== null && l.fixedInput > 0) ||
               l.mlPatchGenerator != null ||
               (l.mlMaskGenerator != null && !BATCH_SUPPORTED_ML_GENERATORS.has(l.mlMaskGenerator)),
           )

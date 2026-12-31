@@ -80,6 +80,9 @@ function showMlProblemToast(code: string, message: string): void {
     showStageToast(message, 'warn', {
       label: t.ml.openModelsSettings,
       onClick: () => {
+        if (typeof document !== 'undefined') {
+          document.querySelector<HTMLElement>('[data-editor-top] button:not(:disabled)')?.focus();
+        }
         dismissStageToast();
         useSettingsStore.getState().show('models');
       },
@@ -166,7 +169,9 @@ export function resolveRemoveBackgroundTarget(args: {
 }
 
 /** 現在のエディタ状態から非破壊「背景を削除」の対象可否を解決する。 */
-export function resolveCurrentRemoveBackgroundTarget(): RemoveBackgroundDecision {
+export function resolveCurrentRemoveBackgroundTarget(
+  generator?: EditMlGeneratorDto,
+): RemoveBackgroundDecision {
   const es = useEditorStore.getState();
   const s = useImageStore.getState();
   const layers = s.view?.layers;
@@ -179,6 +184,7 @@ export function resolveCurrentRemoveBackgroundTarget(): RemoveBackgroundDecision
     layers,
     doc: es.doc,
     selectedLayer,
+    ...(generator ? { generator } : {}),
   });
 }
 
@@ -275,7 +281,7 @@ export async function runMlSelect(
       async () => {
         if (live() !== img || img.mlSeq !== seq || img.mlCanceledSeq === seq) return null;
         const vp = img.controller.viewport();
-        const res = await mlSelectEdit(session, generator, combine, vp);
+        const res = await mlSelectEdit(session, generator, combine, vp, seq);
         if (live() !== img || img.mlSeq !== seq) return null;
         if (res.type === 'applied') {
           img.lastSelectionScale = vp.scale;
@@ -341,7 +347,7 @@ export async function runMlRemoveBackground(
           explicitTarget.type === 'layer' ? findLayer(layers, explicitTarget.node) : null,
         generator,
       })
-    : resolveCurrentRemoveBackgroundTarget();
+    : resolveCurrentRemoveBackgroundTarget(generator);
   if (!decision.ok) {
     showStageToast(decision.reason, 'warn');
     return false;
@@ -359,10 +365,7 @@ export async function runMlRemoveBackground(
       async () => {
         if (live() !== img || img.mlSeq !== seq || img.mlCanceledSeq === seq) return false;
         const vp = img.controller.viewport();
-        const res =
-          generator === 'vision.foreground/1'
-            ? await mlRemoveBackgroundEdit(session, target, vp)
-            : await mlRemoveBackgroundEdit(session, target, vp, generator);
+        const res = await mlRemoveBackgroundEdit(session, target, vp, generator, seq);
         if (live() !== img || img.mlSeq !== seq) return false;
         if (res.type === 'applied') {
           if (target.type === 'layer') {
@@ -438,7 +441,7 @@ export async function runMlRegenerateMask(layerId: number): Promise<boolean> {
       async () => {
         if (live() !== img || img.mlSeq !== seq || img.mlCanceledSeq === seq) return false;
         const vp = img.controller.viewport();
-        const res = await mlRegenerateMaskEdit(session, layerId, vp);
+        const res = await mlRegenerateMaskEdit(session, layerId, vp, seq);
         if (live() !== img || img.mlSeq !== seq) return false;
         if (res.type === 'applied') {
           img.ctx.applyExternalResult(res.result, vp);
@@ -851,11 +854,7 @@ export function cancelMlOperation(): boolean {
   }
   if (!busy.canceling) {
     useImageStore.setState({ mlBusy: { ...busy, canceling: true } });
-    if (busy.kind === 'inpaint' || busy.kind === 'regeneratePatch' || busy.kind === 'selectSam') {
-      void cancelMlEdit(busy.session, busy.seq).catch(() => undefined);
-    } else {
-      void cancelMlEdit(busy.session).catch(() => undefined);
-    }
+    void cancelMlEdit(busy.session, busy.seq).catch(() => undefined);
   }
   return true;
 }

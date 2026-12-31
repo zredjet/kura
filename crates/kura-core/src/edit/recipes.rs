@@ -424,32 +424,39 @@ fn lookup_ml_asset_meta(
     if supported.is_empty() {
         return Ok(None);
     }
-    let (generator, params_raw) = &supported[0];
-    // 同一生成器で異なる params_json が混在する場合も曖昧なので拒否
-    if supported.iter().any(|(_, p)| p != params_raw) {
+    let mut parsed: Vec<(String, serde_json::Value)> = Vec::with_capacity(supported.len());
+    for (generator, params_raw) in supported {
+        let params_val: serde_json::Value = serde_json::from_str(&params_raw)
+            .map_err(|e| CoreError::Invalid(format!("ML 生成パラメータを読めません: {e}")))?;
+        let Some(obj) = params_val.as_object() else {
+            return Err(CoreError::Invalid(
+                "ML 生成パラメータが JSON オブジェクトではありません".into(),
+            ));
+        };
+        let normalized = if obj.is_empty() {
+            serde_json::json!({})
+        } else if generator == "coreml.birefnet/1"
+            && crate::ml_worker::birefnet::parse_portable_birefnet_params(&params_val).is_some()
+        {
+            // `coreml.birefnet/1` の全画面マスク（`{"modelSha256":"<64-hex>"}`）はモデル更新後も
+            // 再利用できるよう複数行比較の前にポータブルな `"{}"` へ正規化する（配置レイヤーは拒否維持）。
+            serde_json::json!({})
+        } else {
+            return Err(CoreError::Invalid(
+                "画像固有の配置パラメータ（オフセットや固定キャンバス寸法）を持つ ML マスクはレシピに保存できません"
+                    .into(),
+            ));
+        };
+        parsed.push((generator, normalized));
+    }
+    let (generator, params_json) = &parsed[0];
+    if parsed.iter().any(|(_, p)| p != params_json) {
         return Err(CoreError::Invalid(
             "このマスク画像は異なる生成パラメータで共有されており、レシピへ一意に保存できません"
                 .into(),
         ));
     }
-    let params_json: serde_json::Value = serde_json::from_str(params_raw)
-        .map_err(|e| CoreError::Invalid(format!("ML 生成パラメータを読めません: {e}")))?;
-    if let Some(obj) = params_json.as_object()
-        && !obj.is_empty()
-    {
-        // `coreml.birefnet/1` の全画面マスク（`{"modelSha256":"<64-hex>"}`）はモデル更新後も
-        // 再利用できるようレシピスロットではポータブルな `"{}"` へ正規化する（配置レイヤーは拒否維持）。
-        if generator == "coreml.birefnet/1"
-            && crate::ml_worker::birefnet::parse_portable_birefnet_params(&params_json).is_some()
-        {
-            return Ok(Some((generator.clone(), serde_json::json!({}))));
-        }
-        return Err(CoreError::Invalid(
-            "画像固有の配置パラメータ（オフセットや固定キャンバス寸法）を持つ ML マスクはレシピに保存できません"
-                .into(),
-        ));
-    }
-    Ok(Some((generator.clone(), params_json)))
+    Ok(Some((generator.clone(), params_json.clone())))
 }
 
 /// `ml_remove_background` が生成する `image.blank(color=[0,0,0,0]) + layer.blend(blank, src, mask_chain)` パターンを、
@@ -469,6 +476,20 @@ fn rewrite_ml_background_cutouts(
     let mut next_id = g.next_id;
     let by_id: std::collections::BTreeMap<NodeId, Node> =
         g.nodes.iter().map(|n| (n.id, n.clone())).collect();
+    let mut consumer_counts: std::collections::BTreeMap<NodeId, usize> =
+        std::collections::BTreeMap::new();
+    for n in &g.nodes {
+        for p in &n.inputs {
+            if let PortRef::Node { id } = *p {
+                *consumer_counts.entry(id).or_insert(0) += 1;
+            }
+        }
+    }
+    for o in &g.outputs {
+        if let PortRef::Node { id } = o.from {
+            *consumer_counts.entry(id).or_insert(0) += 1;
+        }
+    }
     let mask_reaches_ml = |start: PortRef| -> bool {
         let mut stack = vec![start];
         let mut seen = std::collections::BTreeSet::new();
@@ -493,6 +514,8 @@ fn rewrite_ml_background_cutouts(
         false
     };
     let mut replacements: Vec<(NodeId, NodeId, Vec<Node>)> = Vec::new();
+    let mut refine_flips: std::collections::BTreeMap<NodeId, bool> =
+        std::collections::BTreeMap::new();
     for node in &g.nodes {
         if !next_keep.contains(&node.id) || node.op != "layer.blend" || node.inputs.len() != 3 {
             continue;
@@ -540,21 +563,6 @@ fn rewrite_ml_background_cutouts(
                     .into(),
             ));
         }
-        let Some(invert_id) = next_id
-            .checked_add(0)
-            .filter(|&v| v < kura_engine::doc::MAX_USER_NODE_ID)
-            .map(NodeId)
-        else {
-            continue;
-        };
-        let Some(erase_id) = next_id
-            .checked_add(1)
-            .filter(|&v| v < kura_engine::doc::MAX_USER_NODE_ID)
-            .map(NodeId)
-        else {
-            continue;
-        };
-        next_id += 2;
         let opacity = node
             .params
             .get("opacity")
@@ -572,27 +580,83 @@ fn rewrite_ml_background_cutouts(
                     .into(),
             ));
         }
-        let invert_node = Node {
-            id: invert_id,
-            op: "mask.refine".into(),
-            v: 1,
-            params: json!({ "morph": 0, "feather": 0.0, "invert": true }),
-            inputs: vec![mask_port],
-            seed: 0,
-            enabled: true,
-            meta: None,
+        // 既存の排他的・有効な `mask.refine` が直下にある場合は新規ノードを足さず `invert` を折り畳み、
+        // 適用後のエディタが単一 ML 根（鮮度検知・マスク再生成）をそのまま認識できるようにする。
+        let foldable_refine = match mask_port {
+            PortRef::Node { id } => by_id.get(&id).filter(|rn| {
+                rn.op == "mask.refine"
+                    && rn.enabled
+                    && rn.inputs.len() == 1
+                    && rn.params.is_object()
+                    && consumer_counts.get(&id).copied().unwrap_or(0) == 1
+                    && !refine_flips.contains_key(&id)
+            }),
+            PortRef::Input { .. } => None,
         };
-        let erase_node = Node {
-            id: erase_id,
-            op: "mask.erase".into(),
-            v: 1,
-            params: json!({ "opacity": 1.0 }),
-            inputs: vec![node.inputs[1], PortRef::Node { id: invert_id }],
-            seed: node.seed,
-            enabled: true,
-            meta: None,
-        };
-        replacements.push((node.id, erase_id, vec![invert_node, erase_node]));
+        if let Some(rn) = foldable_refine {
+            let Some(erase_id) = next_id
+                .checked_add(0)
+                .filter(|&v| v < kura_engine::doc::MAX_USER_NODE_ID)
+                .map(NodeId)
+            else {
+                continue;
+            };
+            next_id += 1;
+            let old_invert = rn
+                .params
+                .get("invert")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            refine_flips.insert(rn.id, !old_invert);
+            let erase_node = Node {
+                id: erase_id,
+                op: "mask.erase".into(),
+                v: 1,
+                params: json!({ "opacity": 1.0 }),
+                inputs: vec![node.inputs[1], mask_port],
+                seed: node.seed,
+                enabled: true,
+                meta: None,
+            };
+            replacements.push((node.id, erase_id, vec![erase_node]));
+        } else {
+            let Some(invert_id) = next_id
+                .checked_add(0)
+                .filter(|&v| v < kura_engine::doc::MAX_USER_NODE_ID)
+                .map(NodeId)
+            else {
+                continue;
+            };
+            let Some(erase_id) = next_id
+                .checked_add(1)
+                .filter(|&v| v < kura_engine::doc::MAX_USER_NODE_ID)
+                .map(NodeId)
+            else {
+                continue;
+            };
+            next_id += 2;
+            let invert_node = Node {
+                id: invert_id,
+                op: "mask.refine".into(),
+                v: 1,
+                params: json!({ "morph": 0, "feather": 0.0, "invert": true }),
+                inputs: vec![mask_port],
+                seed: 0,
+                enabled: true,
+                meta: None,
+            };
+            let erase_node = Node {
+                id: erase_id,
+                op: "mask.erase".into(),
+                v: 1,
+                params: json!({ "opacity": 1.0 }),
+                inputs: vec![node.inputs[1], PortRef::Node { id: invert_id }],
+                seed: node.seed,
+                enabled: true,
+                meta: None,
+            };
+            replacements.push((node.id, erase_id, vec![invert_node, erase_node]));
+        }
     }
     if replacements.is_empty() {
         return Ok((graph.clone(), keep.to_vec()));
@@ -600,12 +664,17 @@ fn rewrite_ml_background_cutouts(
     let mut port_remap = std::collections::BTreeMap::new();
     let mut old_ids = std::collections::BTreeSet::new();
     let mut new_nodes = Vec::new();
-    for n in g.nodes.drain(..) {
+    for mut n in g.nodes.drain(..) {
         if let Some((_, erase_id, added)) = replacements.iter().find(|(old, _, _)| *old == n.id) {
             port_remap.insert(n.id, *erase_id);
             old_ids.insert(n.id);
             new_nodes.extend(added.iter().cloned());
         } else {
+            if let Some(&new_invert) = refine_flips.get(&n.id)
+                && let Some(obj) = n.params.as_object_mut()
+            {
+                obj.insert("invert".into(), json!(new_invert));
+            }
             new_nodes.push(n);
         }
     }

@@ -321,6 +321,7 @@ func birefnetExtractLogitsMask(from array: MLMultiArray, size: Int = birefnetSiz
         switch dataType {
         case .float32: elemSize = MemoryLayout<Float>.size
         case .float16: elemSize = MemoryLayout<UInt16>.size
+        case .double: elemSize = MemoryLayout<Double>.size
         default:
             throw CodecFailure.unsupported("未対応の BiRefNet 出力データ型です（\(dataType.rawValue)）")
         }
@@ -364,6 +365,12 @@ func birefnetExtractLogitsMask(from array: MLMultiArray, size: Int = birefnetSiz
                         throw CodecFailure.failed("BiRefNet 出力テンソルに無効な数値（NaN/Inf）が含まれています")
                     }
                     logit = Double(v)
+                case .double:
+                    let v = rawBuf.loadUnaligned(fromByteOffset: byteOff, as: Double.self)
+                    guard v.isFinite else {
+                        throw CodecFailure.failed("BiRefNet 出力テンソルに無効な数値（NaN/Inf）が含まれています")
+                    }
+                    logit = v
                 default:
                     throw CodecFailure.unsupported("未対応の BiRefNet 出力データ型です（\(dataType.rawValue)）")
                 }
@@ -401,14 +408,18 @@ public func kuraMlBirefnetRun(
     _ errCap: Int64
 ) -> UnsafeMutableRawPointer? {
     autoreleasepool {
-        guard let status, let outW, let outH, let outFound else {
+        guard let status else {
+            writeError("BiRefNet 出力ポインタが不正です", err, errCap)
+            return nil
+        }
+        status.pointee = kuraInvalid
+        guard let outW, let outH, let outFound else {
             writeError("BiRefNet 出力ポインタが不正です", err, errCap)
             return nil
         }
         outW.pointee = 0
         outH.pointee = 0
         outFound.pointee = 0
-        status.pointee = kuraInvalid
 
         guard let modelDirPtr, let rgbaPtr,
               let byteLen = nonNegative(len),

@@ -57,9 +57,7 @@ use serde_json::json;
 
 use super::editor::audio::auto_trim::{self, TrimDecision};
 use super::editor::layers::compute_ml_input_key;
-use super::editor::ml::{
-    image_to_premultiplied_rgba8, image_to_straight_rgba8, resolve_ml_color_space,
-};
+use super::editor::ml::{image_to_straight_rgba8, resolve_ml_color_space};
 use super::ml_assets::{self, MlAssetHit, NewMlAsset};
 use super::save::{
     Base, Committed, Flow, GraphExtra, Mode, MultiInputSpec, MultiRead, Record, Saver, StreamCx,
@@ -78,6 +76,151 @@ use crate::library::{BlobPin, Library, ledger};
 use crate::ml_worker::wire::{MAX_DIM, MAX_PIXELS};
 use crate::ml_worker::{MlGenerator, MlMaskOutcome, MlMaskRequest, MlWorkerError};
 use crate::text::nfc;
+
+/// BiRefNet モデルが利用できない理由（利用可能なら `None`）。
+/// `batch.rs` の事前チェック・実行時早期スキップと `precheck.rs` の両方で共有する。
+pub(super) fn birefnet_unavailable_reason(engine: &EngineServices) -> Option<String> {
+    let Some(mgr) = engine.ml_models() else {
+        return Some("BiRefNet モデルを利用できません（モデル管理が未初期化です）".into());
+    };
+    match mgr.status(crate::ml_models::MlModelId::BiRefNet) {
+        crate::ml_models::MlModelStatus::Ready { .. } => None,
+        crate::ml_models::MlModelStatus::NotInstalled => {
+            Some("BiRefNet モデルが未導入です（設定 › AIモデル から導入してください）".into())
+        }
+        crate::ml_models::MlModelStatus::Corrupt { reason } => Some(format!(
+            "BiRefNet モデルが破損しています（設定 › AIモデル から再導入してください）: {reason}"
+        )),
+        crate::ml_models::MlModelStatus::Downloading { .. }
+        | crate::ml_models::MlModelStatus::Verifying { .. }
+        | crate::ml_models::MlModelStatus::Compiling { .. } => {
+            Some("BiRefNet モデルは導入処理中です。完了してからやり直してください".into())
+        }
+    }
+}
+
+/// ML マスク推論時に元画像と並行して確保される追加メモリ見積り。
+/// 単一スロット時は `rgba(4) + mask(1) = 5 B/px`、複数・混在スロット時は
+/// `rgba(4) + clone(4) + masks(slot_count) B/px`（インプレース乗算化で RGBA 2 種同時保持はしない）。
+pub(super) fn ml_extra_bytes(pixels: u64, slot_count: usize) -> u64 {
+    if slot_count == 0 {
+        return 0;
+    }
+    let rgba_base = pixels.saturating_mul(4);
+    let clone_extra = if slot_count >= 2 { rgba_base } else { 0 };
+    let masks_extra = pixels.saturating_mul(slot_count as u64);
+    rgba_base
+        .saturating_add(clone_extra)
+        .saturating_add(masks_extra)
+}
+
+/// ストレート RGBA8 バッファをインプレースで乗算済み RGBA8（`r' = (r * a + 127) / 255`）へ変換する。
+fn premultiply_rgba8_in_place(buf: &mut [u8]) {
+    for px in buf.as_chunks_mut::<4>().0 {
+        let a = px[3];
+        if a == 0 {
+            px[0] = 0;
+            px[1] = 0;
+            px[2] = 0;
+        } else if a < 255 {
+            let a16 = u16::from(a);
+            px[0] = ((u16::from(px[0]) * a16 + 127) / 255) as u8;
+            px[1] = ((u16::from(px[1]) * a16 + 127) / 255) as u8;
+            px[2] = ((u16::from(px[2]) * a16 + 127) / 255) as u8;
+        }
+    }
+}
+
+/// 事前チェック向け：DB 記録（アンカー／`item_version_inputs`）からデコードゼロで ML `input_key` を算出する。
+pub(super) fn head_recorded_input_key(
+    library: &Library,
+    runtime: &EngineRuntime,
+    item: i64,
+    head_version: i64,
+    head_doc: &Graph,
+    head_shapes: &BTreeMap<InputId, Shape>,
+    dims: (u64, u64),
+) -> Option<[u8; 32]> {
+    let out_def = head_doc.outputs.first()?;
+    let db = library.db();
+    let original = db.read(|c| versions::original(c, item)).ok()??;
+    let mut recorded: BTreeMap<InputId, ([u8; 32], [u8; 32])> = BTreeMap::new();
+    for slot in &head_doc.inputs {
+        let src_hash = match slot.role {
+            InputRole::Primary => original.hash,
+            InputRole::Fixed { hash } => hash.0,
+            InputRole::Selection => return None,
+        };
+        let opt_digest = anchors::options_digest(&slot.decode).ok()?;
+        if let Ok(Some(a)) = db.read(|c| anchors::find(c, &src_hash, &opt_digest)) {
+            recorded.insert(slot.id, (src_hash, a.decoded.value_digest.0));
+        }
+    }
+    if recorded.len() < head_doc.inputs.len()
+        && head_version > 0
+        && let Ok(Some(ver_id)) = db.read(|c| {
+            Ok(c.prepare_cached(
+                "SELECT id FROM item_versions WHERE item_id = ?1 AND version = ?2",
+            )?
+            .query_row(params![item, head_version], |r| r.get::<_, i64>(0))
+            .optional()?)
+        })
+        && let Ok(rows) = db.read(|c| {
+            let mut stmt = c.prepare_cached(
+                "SELECT input, value_digest FROM item_version_inputs WHERE version_id = ?1",
+            )?;
+            let list = stmt.query_map([ver_id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
+            })?;
+            Ok(list.collect::<std::result::Result<Vec<_>, _>>()?)
+        })
+    {
+        for (inp_id, vd) in rows {
+            if let (Ok(id_u16), Ok(hash)) =
+                (u16::try_from(inp_id), <[u8; 32]>::try_from(vd.as_slice()))
+                && let Some(slot) = head_doc.inputs.iter().find(|s| s.id == InputId(id_u16))
+            {
+                let src_hash = match slot.role {
+                    InputRole::Primary => original.hash,
+                    InputRole::Fixed { hash } => hash.0,
+                    InputRole::Selection => return None,
+                };
+                recorded.entry(InputId(id_u16)).or_insert((src_hash, hash));
+            }
+        }
+    }
+    if recorded.len() < head_doc.inputs.len() {
+        return None;
+    }
+    let head_plan = runtime.bulk(|e| e.compile(head_doc, head_shapes)).ok()?;
+    let mut fp_inputs = BTreeMap::new();
+    for (id, (src_hash, vd)) in recorded {
+        let raster = kura_engine::value::Raster::from_rows(
+            1,
+            1,
+            kura_engine::value::PixelFormat::Gray8,
+            None,
+            &[0],
+        )
+        .ok()?;
+        fp_inputs.insert(
+            id,
+            kura_engine::render::cache::FingerprintedInput {
+                value: kura_engine::Value::Image(Arc::new(kura_engine::value::Image {
+                    px: raster,
+                    meta: kura_engine::value::ImageMeta::default(),
+                })),
+                source: Digest(src_hash),
+                fingerprint: Fingerprint(Digest(vd)),
+            },
+        );
+    }
+    runtime
+        .bulk(|e| e.fingerprints(&head_plan, &fp_inputs))
+        .ok()
+        .and_then(|fps| fps.port(out_def.from))
+        .map(|port_fp| compute_ml_input_key(port_fp, IPoint { x: 0, y: 0 }, dims))
+}
 use crate::time::now_ms;
 use crate::{CoreError, Result};
 
@@ -1746,18 +1889,30 @@ impl BatchHandler {
         let mut missed: Vec<usize> = Vec::new();
         for slot in &recipe.ml_inputs {
             // 対話専用生成器（LaMa / SAM 2.1）はデコード・キャッシュ照合前に明示早期拒否する（M4）
-            if matches!(
-                MlGenerator::parse(&slot.generator),
-                Some(MlGenerator::Lama | MlGenerator::Sam2)
-            ) {
+            let parsed_gen = MlGenerator::parse(&slot.generator);
+            if matches!(parsed_gen, Some(MlGenerator::Lama | MlGenerator::Sam2)) {
                 return Err(Skip::skipped(
                     "Unsupported",
                     format!("一括処理は ML 生成器 {} に対応していません", slot.generator),
                 ));
             }
-            let runtime_params = if slot.generator == "coreml.birefnet/1"
-                && slot.params_json.as_object().is_some_and(|o| o.is_empty())
+            // Vision・BiRefNet 取り込みレシピは空オブジェクト `{}` のみ受理し、
+            // 旧 modelSha256・canvas/offset・未知キー等の非空引数は照合・推論前に拒否する。
+            let is_empty_obj = slot.params_json.as_object().is_some_and(|o| o.is_empty());
+            if matches!(
+                parsed_gen,
+                Some(MlGenerator::Foreground | MlGenerator::Person | MlGenerator::BiRefNet)
+            ) && !is_empty_obj
             {
+                return Err(Skip::skipped(
+                    "Unsupported",
+                    format!(
+                        "ML 生成器 {} では空以外のパラメータを指定できません",
+                        slot.generator
+                    ),
+                ));
+            }
+            let runtime_params = if parsed_gen == Some(MlGenerator::BiRefNet) {
                 let digest =
                     crate::ml_models::manifest::manifest(crate::ml_models::MlModelId::BiRefNet)
                         .manifest_digest();
@@ -1906,11 +2061,20 @@ impl BatchHandler {
                 ));
             }
         }
+        // 未キャッシュの BiRefNet スロットがあるときは、予算確保・描画・RGBA 変換・ワーカー起動前に
+        // モデル管理状態（None・未導入・破損・導入中）を確認して即座に ModelUnavailable スキップする。
+        if missed
+            .iter()
+            .any(|&idx| recipe.ml_inputs[idx].generator == "coreml.birefnet/1")
+            && let Some(reason) = birefnet_unavailable_reason(self.engine.as_ref())
+        {
+            return Err(Skip::skipped("ModelUnavailable", reason));
+        }
 
         let est = runtime
             .bulk(|e| e.estimate(&head_plan, &est_spec, None))
             .map_err(|e| failed(from_engine("ML 入力のメモリを見積もれません", e)))?;
-        let extra_bytes = pixels.saturating_mul(4).saturating_add(pixels);
+        let extra_bytes = ml_extra_bytes(pixels, missed.len());
         let mut need = est
             .peak
             .max(out_shape.value_bytes().saturating_add(extra_bytes));
@@ -2055,36 +2219,11 @@ impl BatchHandler {
             return Ok(Flow::Go(out));
         }
 
-        // 4. 必要形式のみ単一回 RGBA 変換 → 元画像即解放 → 全未ヒットスロット推論 → 直後に `ml_slot` 解放
+        // 4. 単一回ストレート RGBA8 変換 → 元画像即解放 → BiRefNet を先に全実行 →
+        //    Vision スロットがあれば同バッファをインプレースで乗算済み RGBA8 へ変換して実行（同時保持 RGBA 1 本）。
         let color_space = resolve_ml_color_space(head_doc.working_color_space, &img);
-        let mut premul_remaining = 0usize;
-        let mut straight_remaining = 0usize;
-        for &idx in &still_missed {
-            let slot = &recipe.ml_inputs[idx];
-            match MlGenerator::parse(&slot.generator) {
-                Some(MlGenerator::BiRefNet) => straight_remaining += 1,
-                Some(MlGenerator::Foreground | MlGenerator::Person) => premul_remaining += 1,
-                _ => {}
-            }
-        }
-        let mut rgba_premul = if premul_remaining > 0 {
-            Some(
-                image_to_premultiplied_rgba8(&img)
-                    .map_err(|e| failed(CoreError::Invalid(e.to_string())))?,
-            )
-        } else {
-            None
-        };
-        let mut rgba_straight = if straight_remaining > 0 {
-            Some(
-                image_to_straight_rgba8(&img)
-                    .map_err(|e| failed(CoreError::Invalid(e.to_string())))?,
-            )
-        } else {
-            None
-        };
-        drop(img);
-        let mut generated_list = Vec::with_capacity(still_missed.len());
+        let mut birefnet_indices: Vec<usize> = Vec::new();
+        let mut vision_indices: Vec<(usize, MlGenerator)> = Vec::new();
         for idx in still_missed {
             let slot = &recipe.ml_inputs[idx];
             let Some(generator) = MlGenerator::parse(&slot.generator) else {
@@ -2094,27 +2233,55 @@ impl BatchHandler {
                     format!("この環境は ML 生成器 {} に対応していません", slot.generator),
                 ));
             };
-            if matches!(generator, MlGenerator::Lama | MlGenerator::Sam2) {
-                drop(ml_slot);
-                return Err(Skip::skipped(
-                    "Unsupported",
-                    format!("一括処理は ML 生成器 {} に対応していません", slot.generator),
-                ));
+            match generator {
+                MlGenerator::BiRefNet => birefnet_indices.push(idx),
+                MlGenerator::Foreground | MlGenerator::Person => {
+                    vision_indices.push((idx, generator));
+                }
+                MlGenerator::Lama | MlGenerator::Sam2 => {
+                    drop(ml_slot);
+                    return Err(Skip::skipped(
+                        "Unsupported",
+                        format!("一括処理は ML 生成器 {} に対応していません", slot.generator),
+                    ));
+                }
             }
-            let rgba_buf = if generator == MlGenerator::BiRefNet {
-                straight_remaining = straight_remaining.saturating_sub(1);
-                if straight_remaining == 0 {
-                    rgba_straight.take()
-                } else {
-                    rgba_straight.clone()
+        }
+        let mut rgba_buf_opt = if !birefnet_indices.is_empty() || !vision_indices.is_empty() {
+            Some(
+                image_to_straight_rgba8(&img)
+                    .map_err(|e| failed(CoreError::Invalid(e.to_string())))?,
+            )
+        } else {
+            None
+        };
+        drop(img);
+
+        let mut run_order: Vec<(usize, MlGenerator, bool)> =
+            Vec::with_capacity(birefnet_indices.len() + vision_indices.len());
+        let has_vision = !vision_indices.is_empty();
+        for (pos, idx) in birefnet_indices.iter().copied().enumerate() {
+            let is_last_overall = !has_vision && pos + 1 == birefnet_indices.len();
+            run_order.push((idx, MlGenerator::BiRefNet, is_last_overall));
+        }
+        for (pos, (idx, generator)) in vision_indices.iter().copied().enumerate() {
+            let is_last_overall = pos + 1 == vision_indices.len();
+            run_order.push((idx, generator, is_last_overall));
+        }
+
+        let mut premultiplied_in_place = false;
+        let mut generated_list = Vec::with_capacity(run_order.len());
+        for (idx, generator, take_buf) in run_order {
+            if generator != MlGenerator::BiRefNet && !premultiplied_in_place {
+                if let Some(buf) = rgba_buf_opt.as_mut() {
+                    premultiply_rgba8_in_place(buf);
                 }
+                premultiplied_in_place = true;
+            }
+            let rgba_buf = if take_buf {
+                rgba_buf_opt.take()
             } else {
-                premul_remaining = premul_remaining.saturating_sub(1);
-                if premul_remaining == 0 {
-                    rgba_premul.take()
-                } else {
-                    rgba_premul.clone()
-                }
+                rgba_buf_opt.clone()
             }
             .ok_or_else(|| failed(CoreError::Invalid("ML RGBA バッファがありません".into())))?;
             let req = MlMaskRequest {
@@ -2154,7 +2321,8 @@ impl BatchHandler {
                     drop(ml_slot);
                     return Err(Skip::skipped("Unavailable", m));
                 }
-                Err(MlWorkerError::ModelUnavailable { message, .. }) => {
+                Err(MlWorkerError::ModelUnavailable { message, .. })
+                | Err(MlWorkerError::Busy(message)) => {
                     drop(ml_slot);
                     return Err(Skip::skipped("ModelUnavailable", message));
                 }

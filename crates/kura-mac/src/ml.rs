@@ -3,9 +3,10 @@
 //! macOS 以外では「利用できません」を返す空の実装になり、ワークスペース全体および Ubuntu `minimal` CI が
 //! 警告ゼロでビルドできる。
 
+#[cfg(target_os = "macos")]
+use kura_core::ml_worker::birefnet;
 use kura_core::ml_worker::{
-    MlBackend, MlBackendError, MlBackendMeta, MlColorSpace, MlGenerator, RawMask, RawPatch,
-    birefnet, sam2,
+    MlBackend, MlBackendError, MlBackendMeta, MlColorSpace, MlGenerator, RawMask, RawPatch, sam2,
 };
 
 #[cfg(target_os = "macos")]
@@ -1081,7 +1082,11 @@ mod tests {
 
         let fg_center = mask.pixels[512 * 1024 + 512];
         let bg_corner = mask.pixels[0];
-        let soft_edge_count = mask.pixels.iter().filter(|&&v| (3..=254).contains(&v)).count();
+        let soft_edge_count = mask
+            .pixels
+            .iter()
+            .filter(|&&v| (3..=254).contains(&v))
+            .count();
         eprintln!(
             "BiRefNet M4 Max smoke: elapsed={elapsed_ms:.1}ms, fg_center={fg_center}, bg_corner={bg_corner}, soft_edge_count={soft_edge_count}"
         );

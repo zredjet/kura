@@ -597,6 +597,16 @@ function LayerBlendBar({
     doc,
     selectedLayer,
   });
+  const removeBgBiRefNet = resolveRemoveBackgroundTarget({
+    open,
+    mlBusy,
+    compareHold,
+    multiFrame,
+    layers,
+    doc,
+    selectedLayer,
+    generator: 'coreml.birefnet/1',
+  });
   const inpaintDisabled =
     !open || mlBusy || compareHold || multiFrame || isRecipeMode || !hasActiveSelection;
   const inpaintTitle = !open
@@ -753,14 +763,27 @@ function LayerBlendBar({
           type="button"
           className={styles.removeBgQuickBtn}
           data-remove-bg-birefnet-quick="true"
-          disabled={!removeBg.ok}
-          title={removeBg.ok ? t.ml.removeBgBiRefNetMenuItem : removeBg.reason}
+          data-applied={removeBgBiRefNet.ok && removeBgBiRefNet.applied ? 'true' : 'false'}
+          disabled={!removeBgBiRefNet.ok}
+          title={
+            removeBgBiRefNet.ok
+              ? removeBgBiRefNet.applied
+                ? t.ml.removeBgBiRefNetReapplyTitle
+                : t.ml.removeBgBiRefNetMenuItem
+              : removeBgBiRefNet.reason
+          }
           onClick={() => {
-            if (removeBg.ok) void runMlRemoveBackground(removeBg.target, 'coreml.birefnet/1');
+            if (removeBgBiRefNet.ok) {
+              void runMlRemoveBackground(removeBgBiRefNet.target, 'coreml.birefnet/1');
+            }
           }}
         >
           <RemoveBgIcon size={13} strokeWidth={1.9} />
-          <span>{t.ml.removeBgBiRefNetBtn}</span>
+          <span>
+            {removeBgBiRefNet.ok && removeBgBiRefNet.applied
+              ? t.ml.removeBgBiRefNetAppliedBtn
+              : t.ml.removeBgBiRefNetBtn}
+          </span>
         </button>
         <button
           type="button"

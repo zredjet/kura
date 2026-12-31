@@ -14,6 +14,7 @@ import {
   mlRegenerateMaskEdit,
   mlRemoveBackgroundEdit,
   mlSelectEdit,
+  cancelMlEdit,
   openEdit,
   viewEdit,
 } from '../../../ipc/edit';
@@ -25,8 +26,9 @@ import { closeEditor, useEditorStore } from '../editorStore';
 import { EditorCanvas } from './EditorCanvas';
 import { ImageLayersPanel } from './ImageLayersPanel';
 import { ImageMaskPane } from './ImageMaskPane';
-import { dismissStageToast, useImageStore } from './imageStore';
+import { cancelMlOperation, dismissStageToast, useImageStore } from './imageStore';
 import { layerMetaSummary } from './layerTree';
+import { MlQuickPopover } from './MlQuickPopover';
 import { ToolSettings } from './ToolSettings';
 import { useToolStore } from './toolStore';
 
@@ -338,6 +340,7 @@ describe('ImageMlBiRefNet (M32b-4)', () => {
         'coreml.birefnet/1',
         'replace',
         expect.any(Object),
+        expect.any(Number),
       );
     });
     expect(useImageStore.getState().selection?.active).toBe(true);
@@ -365,6 +368,7 @@ describe('ImageMlBiRefNet (M32b-4)', () => {
         { type: 'background' },
         expect.any(Object),
         'coreml.birefnet/1',
+        expect.any(Number),
       );
     });
   });
@@ -417,7 +421,91 @@ describe('ImageMlBiRefNet (M32b-4)', () => {
     expect(screen.getByText(t.ml.originBiRefNet)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: t.ml.regenerateMaskBtn }));
     await waitFor(() => {
-      expect(mlRegenerateMaskEdit).toHaveBeenCalledWith('sess-bi-1', 10, expect.any(Object));
+      expect(mlRegenerateMaskEdit).toHaveBeenCalledWith(
+        'sess-bi-1',
+        10,
+        expect.any(Object),
+        expect.any(Number),
+      );
     });
+  });
+
+  it('BiRefNet 適用済みレイヤーで data-applied=true と再実行ラベルを表示し、Vision 側は未適用になる', async () => {
+    const biLayer = makeLayer({ mlMaskGenerator: 'coreml.birefnet/1', fixedInput: 0 });
+    await openImageFixture(makeTree([biLayer]));
+    useImageStore.setState({ selectedLayerId: 10, selectedLayerIds: [10] });
+    render(<ImageLayersPanel />);
+    const biBtn = document.querySelector('[data-remove-bg-birefnet-quick="true"]');
+    const visionBtn = document.querySelector('[data-remove-bg-quick="true"]');
+    expect(biBtn).toHaveAttribute('data-applied', 'true');
+    expect(biBtn).toHaveAttribute('title', t.ml.removeBgBiRefNetReapplyTitle);
+    expect(biBtn).toHaveTextContent(t.ml.removeBgBiRefNetAppliedBtn);
+    expect(visionBtn).toHaveAttribute('data-applied', 'false');
+  });
+
+  it('BiRefNet 選択中の cancelMlOperation が同じ opId を cancelMlEdit へ渡す', async () => {
+    let resolveSel!: (v: Awaited<ReturnType<typeof mlSelectEdit>>) => void;
+    vi.mocked(mlSelectEdit).mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolveSel = res;
+        }),
+    );
+    await openImageFixture(null);
+    render(<ToolSettings />);
+    fireEvent.click(screen.getByRole('button', { name: t.ml.selectBiRefNetBtn }));
+    await waitFor(() => {
+      expect(mlSelectEdit).toHaveBeenCalledTimes(1);
+    });
+    const opSeq = vi.mocked(mlSelectEdit).mock.calls[0]?.[4];
+    expect(typeof opSeq).toBe('number');
+    expect(cancelMlOperation()).toBe(true);
+    expect(cancelMlEdit).toHaveBeenCalledWith('sess-bi-1', opSeq);
+    resolveSel({ type: 'canceled' });
+  });
+
+  it('設定ダイアログが開くと MlQuickPopover を自動的に閉じる', async () => {
+    await openImageFixture(null);
+    render(<MlQuickPopover disabled={false} />);
+    const trigger = screen.getByRole('button', { name: t.ml.quickTrigger });
+    fireEvent.click(trigger);
+    expect(screen.getByRole('menu', { name: t.ml.quickMenuLabel })).toBeInTheDocument();
+    useSettingsStore.setState({ open: true, tab: 'models' });
+    await waitFor(() => {
+      expect(screen.queryByRole('menu', { name: t.ml.quickMenuLabel })).toBeNull();
+    });
+  });
+
+  it('ModelUnavailable トースト CTA クリックでトースト消去前に安定要素へフォーカスを移す', async () => {
+    vi.mocked(mlSelectEdit).mockRejectedValueOnce(
+      new IpcError({
+        code: 'ModelUnavailable',
+        message: 'BiRefNet モデルが未導入です',
+      }),
+    );
+    await openImageFixture(null);
+    const top = document.createElement('div');
+    top.setAttribute('data-editor-top', 'true');
+    const topBtn = document.createElement('button');
+    topBtn.textContent = '戻る';
+    top.appendChild(topBtn);
+    document.body.appendChild(top);
+    try {
+      render(
+        <>
+          <ToolSettings />
+          <EditorCanvas />
+        </>,
+      );
+      fireEvent.click(screen.getByRole('button', { name: t.ml.selectBiRefNetBtn }));
+      const cta = await screen.findByRole('button', { name: t.ml.openModelsSettings });
+      cta.focus();
+      fireEvent.click(cta);
+      expect(document.activeElement).toBe(topBtn);
+      expect(useSettingsStore.getState().open).toBe(true);
+      expect(useSettingsStore.getState().tab).toBe('models');
+    } finally {
+      top.remove();
+    }
   });
 });

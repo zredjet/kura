@@ -15,6 +15,7 @@ import { SelectSubjectIcon } from '../../../components/icons/SelectSubjectIcon';
 import { ja } from '../../../i18n/ja';
 import type { EditSelectionCombineDto } from '../../../ipc/edit';
 import { isImeKey } from '../../../lib/ime';
+import { useSettingsStore } from '../../../stores/settingsStore';
 import editorStyles from '../Editor.module.css';
 import styles from './ToolCapsule.module.css';
 import { useEditorStore } from '../editorStore';
@@ -96,10 +97,12 @@ export function MlQuickPopover({ disabled }: { disabled: boolean }) {
   const selectedLayerId = useImageStore((s) => s.selectedLayerId);
   const compare = useImageStore((s) => s.compare);
   const mlBusy = useImageStore((s) => s.mlBusy !== null);
+  const settingsOpen = useSettingsStore((s) => s.open);
 
   const compareHold = compare !== null && compare.source !== 'wbPick';
   const multiFrame = isMultiFrameImage(view, source);
-  const effectiveDisabled = disabled || !openEditor || mlBusy || compareHold || multiFrame;
+  const effectiveDisabled =
+    disabled || !openEditor || mlBusy || compareHold || multiFrame || settingsOpen;
 
   const layers = view?.layers;
   const selectedLayer = findLayer(layers, selectedLayerId);

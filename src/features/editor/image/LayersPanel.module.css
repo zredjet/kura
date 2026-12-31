@@ -398,7 +398,8 @@
 }
 
 .removeBgQuickBtn[data-applied='true'] {
-  color: var(--folder-teal);
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--folder-teal) 16%, var(--fill-2));
   border-color: color-mix(in srgb, var(--folder-teal) 45%, transparent);
 }
 

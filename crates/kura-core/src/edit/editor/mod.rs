@@ -98,9 +98,10 @@ pub use layers::{
 };
 pub use ml::{
     MlRemoveBgTarget, MlSelectOutcome, MlStepOutcome, cancel_ml, cancel_ml_op, ml_inpaint,
-    ml_inpaint_with_op, ml_regenerate_mask, ml_regenerate_patch, ml_regenerate_patch_with_op,
-    ml_remove_background, ml_remove_background_with_generator, ml_sam_end, ml_sam_select,
-    ml_sam_select_with_op, ml_select,
+    ml_inpaint_with_op, ml_regenerate_mask, ml_regenerate_mask_with_op, ml_regenerate_patch,
+    ml_regenerate_patch_with_op, ml_remove_background, ml_remove_background_with_generator,
+    ml_remove_background_with_generator_op, ml_sam_end, ml_sam_select, ml_sam_select_with_op,
+    ml_select, ml_select_with_op,
 };
 pub use open::{open, open_recipe};
 pub use save_ops::{cancel_export_psd, discard_draft, export_psd, save};

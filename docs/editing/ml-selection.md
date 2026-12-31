@@ -141,7 +141,7 @@ Vision／Core ML のテンソル確保は Rust の `ReturningAllocator` の外�
 
 - **計算装置ピン留めと ImageNet 前処理（`MlBiRefNet.swift`・`KURA_FFI_ABI = 7`・31 関数）**：
   - `kura-mac` の `MlBiRefNet.swift`（`kura_ml_birefnet_run`、既存 `MlMaskHandle`／`kura_ml_mask_copy`／`kura_ml_mask_close` を再利用）が `birefnet-lite.mlmodelc`（MIT `Thuul/birefnet-lite-coreml`）を **`MLComputeUnits.cpuAndGPU` 厳密固定** でロードする。
-  - 入力ストレート RGBA8（最終行タイト `(height - 1) * stride + width * 4 <= len` を許容）を `1024×1024` RGB `[0.0, 1.0]` へリサイズ（縮小軸はエリア／ボックス平均、拡大軸は画素中心基準の双線形、`a == 0` 画素は `[0, 0, 0]` 固定）し、ImageNet 平均 `(0.485, 0.456, 0.406)`・標準偏差 `(0.229, 0.224, 0.225)` で正規化して `image` `[1, 3, 1024, 1024]` `Float32` へ `withUnsafeMutableBytes`（非重複ストライド検証・整列安全 `copyBytes`）経由で書き込む。
+  - 入力ストレート RGBA8（sRGB 前提。最終行タイト `(height - 1) * stride + width * 4 <= len` を許容）を `1024×1024` RGB `[0.0, 1.0]` へリサイズ（縮小軸はエリア／ボックス平均、拡大軸は画素中心基準の双線形、`a == 0` 画素は `[0, 0, 0]` 固定）し、ImageNet 平均 `(0.485, 0.456, 0.406)`・標準偏差 `(0.229, 0.224, 0.225)` で正規化して `image` `[1, 3, 1024, 1024]` `Float32` へ `withUnsafeMutableBytes`（非重複ストライド検証・整列安全 `copyBytes`）経由で書き込む。
 - **軟エッジ保持量子化と `isFinite` 防御**：
   - 出力 `logits` `[1, 1, 1024, 1024]`（`Float32`／`Float16`）を `withUnsafeBytes`（単一チャネル `sc == 0` を許容する非重複ストライド検証・`loadUnaligned`）で読み出し、全論理要素の `isFinite` を検証する。
   - 数値安定 `sigmoid(x)` を `u8` (`0..=255`) へ量子化し、髪や毛の半透明エッジ（`3..=254`）を保持したまま極低確率の背景ノイズ（`rawQ < 3`、概ね `sigmoid < 0.01`）のみ厳密に `0` へ落とす。少なくとも 1 画素が `logit > 0 && rawQ >= 128` であることを非空検出条件とする（全背景時は `Empty`）。

@@ -45,6 +45,7 @@ function SkipGroups({ groups }: { groups: PrecheckGroupDto[] }) {
 
 /** 確かめの結果。 */
 function PrecheckBody({ precheck }: { precheck: BatchPrecheckDto }) {
+  const starting = useApplyStore((s) => s.starting);
   const skipped = precheck.skips.reduce((n, g) => n + g.items.length, 0);
   const examples = precheck.outputs.flatMap((o) => o.examples.map((e) => e.itemId));
   const boundIds = precheck.bound.map((b) => b.itemId);
@@ -59,6 +60,7 @@ function PrecheckBody({ precheck }: { precheck: BatchPrecheckDto }) {
           <p className={styles.modelWarnText}>{precheck.modelUnavailable}</p>
           <Button
             size="sm"
+            disabled={starting}
             onClick={() => {
               closeApply();
               useSettingsStore.getState().show('models');

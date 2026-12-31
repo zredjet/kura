@@ -230,10 +230,6 @@ impl Drop for MlCancelGuard<'_> {
     }
 }
 
-fn acquire_ml_slot(editor: &Editor) -> Result<(MlCancelGuard<'_>, CombinedCancel), Problem> {
-    acquire_ml_slot_with_op(editor, None)
-}
-
 fn acquire_ml_slot_with_op(
     editor: &Editor,
     op_id: Option<u64>,
@@ -816,17 +812,18 @@ where
         let canvas_bytes =
             u64::from(prepared.canvas_w).saturating_mul(u64::from(prepared.canvas_h));
         drop(prepared.image);
-        let lease = match acquire_ml_budget(editor, canvas_bytes) {
+        let path = editor
+            .library
+            .layout()
+            .content_path(&hit.record.hash, &hit.record.ext);
+        let png_len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let lease = match acquire_ml_budget(editor, canvas_bytes.saturating_add(png_len)) {
             Ok(l) => l,
             Err(err) => {
                 drop(hit.pin);
                 return Err(err);
             }
         };
-        let path = editor
-            .library
-            .layout()
-            .content_path(&hit.record.hash, &hit.record.ext);
         let png_bytes = match std::fs::read(&path) {
             Ok(b) => b,
             Err(err) => {
@@ -878,12 +875,14 @@ where
         || prepared.target_h != prepared.canvas_h;
     let target_pixels = u64::from(prepared.target_w).saturating_mul(u64::from(prepared.target_h));
     let canvas_pixels = u64::from(prepared.canvas_w).saturating_mul(u64::from(prepared.canvas_h));
+    let src_bytes = raster_byte_len(&prepared.image);
     let peak_bytes = if needs_embed {
-        // 推論段階（乗算済み RGBA8 + 出力 PNG 復号）と、埋込符号化段階（大キャンバス canvas_buf + Raster + PNG 出力余裕）の
-        // 同時確保ピークの大きい方を保守的に予約する（大キャンバス上の小配置レイヤーでも実ピークを下回らない）。
+        // 推論段階（元画像 + 乗算/ストレート RGBA8 + 出力 PNG 復号）と、埋込符号化段階（大キャンバス canvas_buf + Raster + PNG 出力余裕）の
+        // 同時確保ピークの大きい方を保守的に予約する（大キャンバス上の小配置レイヤーや Rgba16 入力でも実ピークを下回らない）。
         let worker_phase_peak = target_pixels
             .saturating_mul(4)
-            .saturating_add(target_pixels);
+            .saturating_add(target_pixels)
+            .max(src_bytes.saturating_add(target_pixels.saturating_mul(4)));
         let embed_phase_peak = canvas_pixels
             .saturating_mul(2)
             .saturating_add(target_pixels.max(canvas_pixels / 2))
@@ -893,6 +892,7 @@ where
         target_pixels
             .saturating_mul(4)
             .saturating_add(canvas_pixels)
+            .max(src_bytes.saturating_add(target_pixels.saturating_mul(4)))
     };
     let lease = acquire_ml_budget(editor, peak_bytes)?;
 
@@ -1108,6 +1108,18 @@ pub fn ml_select(
     combine: SelectionCombineMode,
     vp: &ImageViewport,
 ) -> Result<MlSelectOutcome, EditorError> {
+    ml_select_with_op(env, session, generator, combine, vp, None)
+}
+
+/// キャンセル相関 ID `op_id` 付きで被写体・人物・BiRefNet を選択範囲へ合成する（M32b-4）。
+pub fn ml_select_with_op(
+    env: &EditorEnv<'_>,
+    session: &str,
+    generator: MlGenerator,
+    combine: SelectionCombineMode,
+    vp: &ImageViewport,
+    op_id: Option<u64>,
+) -> Result<MlSelectOutcome, EditorError> {
     if !matches!(
         generator,
         MlGenerator::Foreground | MlGenerator::Person | MlGenerator::BiRefNet
@@ -1121,7 +1133,7 @@ pub fn ml_select(
         ));
     }
     let editor = editor_of(env, session)?;
-    let (_slot_guard, mon) = match acquire_ml_slot(&editor) {
+    let (_slot_guard, mon) = match acquire_ml_slot_with_op(&editor, op_id) {
         Ok(ok) => ok,
         Err(problem) => return Ok(MlSelectOutcome::Failed(problem)),
     };
@@ -1193,6 +1205,7 @@ pub fn ml_select(
                 Ok(ok) => ok,
                 Err(e) => return Ok(MlSelectOutcome::Failed(e.problem())),
             };
+            st.remember_resolved_size(st.session.rev(), actual);
             let actual_key = compute_ml_input_key(port_fp, IPoint { x: 0, y: 0 }, actual);
             let cs = resolve_ml_color_space(snap.working_color_space(), &img);
             let params_json =
@@ -1494,6 +1507,18 @@ pub fn ml_remove_background_with_generator(
     generator: MlGenerator,
     vp: &Viewport,
 ) -> Result<MlStepOutcome, EditorError> {
+    ml_remove_background_with_generator_op(env, session, target, generator, vp, None)
+}
+
+/// 生成器およびキャンセル相関 ID `op_id` を指定して非破壊レイヤーマスクを 1 手で適用する（M32b-4）。
+pub fn ml_remove_background_with_generator_op(
+    env: &EditorEnv<'_>,
+    session: &str,
+    target: MlRemoveBgTarget,
+    generator: MlGenerator,
+    vp: &Viewport,
+    op_id: Option<u64>,
+) -> Result<MlStepOutcome, EditorError> {
     if !matches!(generator, MlGenerator::Foreground | MlGenerator::BiRefNet) {
         return Ok(MlStepOutcome::Failed(
             EditorError::Unavailable(format!(
@@ -1504,7 +1529,7 @@ pub fn ml_remove_background_with_generator(
         ));
     }
     let editor = editor_of(env, session)?;
-    let (_slot_guard, mon) = match acquire_ml_slot(&editor) {
+    let (_slot_guard, mon) = match acquire_ml_slot_with_op(&editor, op_id) {
         Ok(ok) => ok,
         Err(problem) => return Ok(MlStepOutcome::Failed(problem)),
     };
@@ -1758,6 +1783,10 @@ pub fn ml_remove_background_with_generator(
             ch = actual_th;
             *canvas_w = actual_tw;
             *canvas_h = actual_th;
+            st.remember_resolved_size(
+                st.session.rev(),
+                (u64::from(actual_tw), u64::from(actual_th)),
+            );
             let actual_key = compute_ml_input_key(
                 port_fp,
                 IPoint { x: 0, y: 0 },
@@ -2084,8 +2113,19 @@ pub fn ml_regenerate_mask(
     layer_id: NodeId,
     vp: &Viewport,
 ) -> Result<MlStepOutcome, EditorError> {
+    ml_regenerate_mask_with_op(env, session, layer_id, vp, None)
+}
+
+/// キャンセル相関 ID `op_id` 付きで単一 ML 根のレイヤーマスクを再生成する（M32b-4）。
+pub fn ml_regenerate_mask_with_op(
+    env: &EditorEnv<'_>,
+    session: &str,
+    layer_id: NodeId,
+    vp: &Viewport,
+    op_id: Option<u64>,
+) -> Result<MlStepOutcome, EditorError> {
     let editor = editor_of(env, session)?;
-    let (_slot_guard, mon) = match acquire_ml_slot(&editor) {
+    let (_slot_guard, mon) = match acquire_ml_slot_with_op(&editor, op_id) {
         Ok(ok) => ok,
         Err(problem) => return Ok(MlStepOutcome::Failed(problem)),
     };
