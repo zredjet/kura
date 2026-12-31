@@ -3,9 +3,9 @@ import { useState } from 'react';
 import { Select } from '../../../components/Select/Select';
 import { ja } from '../../../i18n/ja';
 import editorStyles from '../Editor.module.css';
-import { sendParam, useEditorStore } from '../editorStore';
+import { useEditorStore } from '../editorStore';
 import styles from './Audio.module.css';
-import { useAudioStore } from './audioStore';
+import { sendBandRegions, useAudioStore } from './audioStore';
 import {
   BAND_EDIT_CHANNELS,
   BAND_EDIT_FEATHER_MS_MAX,
@@ -18,9 +18,8 @@ import {
   type BandEditRegion,
   MAX_BAND_REGIONS,
   bandRegionDetail,
-  bandRegionsJson,
-  clampBandRegion,
-  readBandRegions,
+  parseBandRegionsExact,
+  patchBandRegionField,
 } from './bandEditMath';
 
 const tb = ja.editor.audio.bandEdit;
@@ -75,20 +74,27 @@ function RegionNumberField({
  */
 export function BandEditRegionsField({ node }: { node: number }) {
   const params = useEditorStore((s) => s.doc.nodes[node]?.params);
-  const rate = useAudioStore((s) => s.view?.rate ?? s.source?.rate ?? 48_000);
-  const regions = readBandRegions(params);
+  const localRegions = useAudioStore((s) => s.bandRegionsLocal[node]?.regions);
+  const nodeView = useAudioStore((s) => s.view?.nodes.find((n) => n.id === node));
+  const rate = useAudioStore(
+    (s) =>
+      s.view?.nodes.find((n) => n.id === node)?.inRate ?? s.view?.rate ?? s.source?.rate ?? 48_000,
+  );
+  const inChannels = nodeView?.inChannels ?? useAudioStore.getState().view?.channels ?? 2;
+  const isMono = inChannels <= 1;
+  const regions = localRegions ?? parseBandRegionsExact(params);
   const [selected, setSelected] = useState<number | null>(regions.length > 0 ? 0 : null);
   const activeIndex = selected !== null && selected < regions.length ? selected : null;
   const active = activeIndex !== null ? regions[activeIndex] : undefined;
 
   const commitRegions = (next: BandEditRegion[]) => {
-    sendParam(node, 'regions', { kind: 'set', value: bandRegionsJson(next) });
+    sendBandRegions(node, next);
   };
 
   const patchRegion = (index: number, patch: Partial<BandEditRegion>) => {
     const cur = regions[index];
     if (!cur) return;
-    const next = regions.map((r, i) => (i === index ? clampBandRegion({ ...r, ...patch }) : r));
+    const next = regions.map((r, i) => (i === index ? patchBandRegionField(r, patch) : r));
     commitRegions(next);
   };
 
@@ -112,7 +118,11 @@ export function BandEditRegionsField({ node }: { node: number }) {
                 className={styles.eqRowButton}
                 aria-pressed={i === activeIndex}
                 data-band-region-row={i}
-                onClick={() => setSelected(i)}
+                onClick={(e) => {
+                  // WKWebView は押したボタンへ自動でフォーカスを移さないため明示的に移す
+                  e.currentTarget.focus();
+                  setSelected(i);
+                }}
               >
                 <span className={styles.eqIndex}>{i + 1}</span>
                 <span>{bandRegionDetail(r, rate, tb.channels)}</span>
@@ -127,6 +137,7 @@ export function BandEditRegionsField({ node }: { node: number }) {
       {active && activeIndex !== null && (
         <div className={styles.eqSelected} role="group" aria-label={`${activeIndex + 1}`}>
           <RegionNumberField
+            key={`${activeIndex}:gain`}
             label={`${tb.gain}（dB）`}
             value={active.gainDb}
             min={BAND_EDIT_GAIN_MIN}
@@ -136,6 +147,7 @@ export function BandEditRegionsField({ node }: { node: number }) {
             onCommit={(v) => patchRegion(activeIndex, { gainDb: v })}
           />
           <RegionNumberField
+            key={`${activeIndex}:featherMs`}
             label={`${tb.featherMs}（ms）`}
             value={active.featherMs}
             min={BAND_EDIT_FEATHER_MS_MIN}
@@ -145,6 +157,7 @@ export function BandEditRegionsField({ node }: { node: number }) {
             onCommit={(v) => patchRegion(activeIndex, { featherMs: v })}
           />
           <RegionNumberField
+            key={`${activeIndex}:featherOct`}
             label={`${tb.featherOct}（oct）`}
             value={active.featherOct}
             min={BAND_EDIT_FEATHER_OCT_MIN}
@@ -156,8 +169,12 @@ export function BandEditRegionsField({ node }: { node: number }) {
           <label className={editorStyles.paramRow}>
             <span className={editorStyles.paramLabel}>{tb.channel}</span>
             <Select
-              value={active.channel}
-              options={BAND_EDIT_CHANNELS.map((c) => ({ value: c, label: tb.channels[c] }))}
+              value={isMono ? 'all' : active.channel}
+              options={BAND_EDIT_CHANNELS.map((c) => ({
+                value: c,
+                label: tb.channels[c],
+                disabled: isMono && c !== 'all',
+              }))}
               onChange={(v) => patchRegion(activeIndex, { channel: v as BandEditChannel })}
             />
           </label>

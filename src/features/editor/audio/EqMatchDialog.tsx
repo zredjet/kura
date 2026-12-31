@@ -7,6 +7,7 @@ import { Switch } from '../../../components/Switch/Switch';
 import { ja } from '../../../i18n/ja';
 import { pickAudioReferenceFile } from '../../../ipc/dialogs';
 import {
+  cancelEqMatch,
   computeEqMatch,
   type EditEqMatchReferenceDto,
   type EditEqMatchResultDto,
@@ -18,11 +19,11 @@ import { useEditorStore } from '../editorStore';
 import styles from './Audio.module.css';
 import {
   addEqNode,
+  applyEqMatchToNode,
   closeEqMatch,
   openedAudio,
-  sendEqBands,
-  setEqBand,
   useAudioStore,
+  useEqMatchBlocked,
 } from './audioStore';
 import { readEq } from './eqModel';
 
@@ -93,6 +94,9 @@ export function EqMatchDialog() {
 function EqMatchDialogBody({ dialog }: { dialog: { node: number | null } }) {
   const selection = useAudioStore((s) => s.selection);
   const currentItemId = useEditorStore((s) => s.item?.id ?? null);
+  const session = useEditorStore((s) => s.session);
+  const headRev = useEditorStore((s) => s.status?.head ?? null);
+  const blocked = useEqMatchBlocked();
   const titleId = useId();
 
   const hasSelection = selection !== null && selection.end > selection.start;
@@ -107,6 +111,7 @@ function EqMatchDialogBody({ dialog }: { dialog: { node: number | null } }) {
   const [strengthPct, setStrengthPct] = useState(75);
   const [maxBands, setMaxBands] = useState(10);
   const [selectionOnly, setSelectionOnly] = useState(hasSelection);
+  const [retryNonce, setRetryNonce] = useState(0);
 
   const [matchState, setMatchState] = useState<{
     key: string;
@@ -114,6 +119,19 @@ function EqMatchDialogBody({ dialog }: { dialog: { node: number | null } }) {
     error: string | null;
   } | null>(null);
   const reqGen = useRef(0);
+  const activeSession = session ?? openedAudio()?.ctx.session() ?? null;
+
+  // ダイアログ閉鎖・セッション切替・アンマウント時に進行中の Rust 側 EQ マッチ解析を即時中止する
+  useEffect(() => {
+    return () => {
+      if (activeSession) void cancelEqMatch(activeSession).catch(() => undefined);
+    };
+  }, [activeSession]);
+
+  const handleClose = () => {
+    if (activeSession) void cancelEqMatch(activeSession).catch(() => undefined);
+    closeEqMatch();
+  };
 
   const effectiveSelectionOnly = hasSelection && selectionOnly;
   const trimmedSearch = search.trim();
@@ -158,18 +176,28 @@ function EqMatchDialogBody({ dialog }: { dialog: { node: number | null } }) {
 
   const rangeStart = effectiveSelectionOnly && selection ? selection.start : null;
   const rangeEnd = effectiveSelectionOnly && selection ? selection.end : null;
-  const requestKey = reference
-    ? JSON.stringify([dialog.node, reference, strengthPct, maxBands, rangeStart, rangeEnd])
-    : null;
+  const requestKey =
+    reference && activeSession
+      ? JSON.stringify([
+          activeSession,
+          headRev,
+          dialog.node,
+          reference,
+          strengthPct,
+          maxBands,
+          rangeStart,
+          rangeEnd,
+          retryNonce,
+        ])
+      : null;
 
-  // リファレンス・スライダー・範囲変更時にデバウンスしてライブ解析
+  // リファレンス・スライダー・範囲・セッション・headRev 変更時にデバウンスしてライブ解析
   useEffect(() => {
-    if (!reference || !requestKey) return;
-    const session = openedAudio()?.ctx.session();
-    if (!session) return;
+    if (!reference || !requestKey || !activeSession) return;
     const gen = ++reqGen.current;
+    const capturedSession = activeSession;
     const timer = setTimeout(() => {
-      computeEqMatch(session, {
+      computeEqMatch(capturedSession, {
         nodeId: dialog.node,
         reference,
         strength: strengthPct / 100,
@@ -180,10 +208,16 @@ function EqMatchDialogBody({ dialog }: { dialog: { node: number | null } }) {
       })
         .then((res) => {
           if (gen !== reqGen.current) return;
+          const liveSession = openedAudio()?.ctx.session() ?? useEditorStore.getState().session;
+          if (liveSession !== capturedSession) return;
+          const curHead = useEditorStore.getState().status?.head ?? null;
+          if (curHead !== null && res.headRev !== undefined && curHead !== res.headRev) return;
           setMatchState({ key: requestKey, result: res, error: null });
         })
         .catch((err: unknown) => {
           if (gen !== reqGen.current) return;
+          const liveSession = openedAudio()?.ctx.session() ?? useEditorStore.getState().session;
+          if (liveSession !== capturedSession) return;
           setMatchState({
             key: requestKey,
             result: null,
@@ -192,7 +226,18 @@ function EqMatchDialogBody({ dialog }: { dialog: { node: number | null } }) {
         });
     }, 140);
     return () => clearTimeout(timer);
-  }, [dialog.node, reference, requestKey, strengthPct, maxBands, rangeStart, rangeEnd]);
+  }, [
+    activeSession,
+    headRev,
+    dialog.node,
+    reference,
+    requestKey,
+    strengthPct,
+    maxBands,
+    rangeStart,
+    rangeEnd,
+    retryNonce,
+  ]);
 
   const matched = requestKey !== null && matchState?.key === requestKey ? matchState : null;
   const computing = requestKey !== null && matched === null;
@@ -202,7 +247,10 @@ function EqMatchDialogBody({ dialog }: { dialog: { node: number | null } }) {
   const maxF = result ? Math.max(200, Math.min(24_000, result.targetRate / 2)) : 24_000;
   const diffPath = result ? curvePath(result.freqsHz, result.diffDb, maxF) : '';
   const fittedPath = result ? curvePath(result.freqsHz, result.fittedDb, maxF) : '';
-  const canApply = !computing && result !== null && result.bands.length > 0;
+  const resultFresh =
+    result !== null &&
+    (headRev === null || result.headRev === undefined || result.headRev === headRev);
+  const canApply = !blocked && !computing && resultFresh && result.bands.length > 0;
 
   const handlePickFile = async () => {
     const picked = await pickAudioReferenceFile(tm.pickFileTitle, tm.pickFileFilter);
@@ -210,21 +258,40 @@ function EqMatchDialogBody({ dialog }: { dialog: { node: number | null } }) {
   };
 
   const handleApply = () => {
-    if (!result || result.bands.length === 0) return;
+    if (blocked || !result || result.bands.length === 0) return;
+    const liveSession = openedAudio()?.ctx.session() ?? useEditorStore.getState().session;
+    const curHead = useEditorStore.getState().status?.head ?? null;
+    if (
+      (activeSession !== null && liveSession !== activeSession) ||
+      (curHead !== null && result.headRev !== undefined && curHead !== result.headRev)
+    ) {
+      notify(tm.staleNotice);
+      setRetryNonce((n) => n + 1);
+      return;
+    }
     const bands = readEq({ bands: result.bands }).bands;
     if (bands.length === 0) return;
+    let applied: boolean;
     if (dialog.node !== null) {
-      sendEqBands(dialog.node, bands, 'set');
-      setEqBand(0);
+      const targetNode = useEditorStore.getState().doc.nodes[dialog.node];
+      if (!targetNode || targetNode.op !== 'audio.eq') {
+        notify(tm.applyFailed);
+        return;
+      }
+      applied = applyEqMatchToNode(dialog.node, bands);
     } else {
-      addEqNode(bands);
+      applied = addEqNode(bands);
+    }
+    if (!applied) {
+      notify(tm.applyFailed);
+      return;
     }
     notify(tm.appliedNotice(bands.length));
     closeEqMatch();
   };
 
   return (
-    <Dialog labelledBy={titleId} onClose={closeEqMatch} size="md">
+    <Dialog labelledBy={titleId} onClose={handleClose} size="md">
       <h2 id={titleId} className={editorStyles.sheetTitle}>
         {tm.title}
       </h2>
@@ -382,7 +449,19 @@ function EqMatchDialogBody({ dialog }: { dialog: { node: number | null } }) {
             </div>
             <div className={styles.eqMatchStatus}>
               {computing && <span>{tm.computing}</span>}
-              {!computing && error && <span className={styles.eqMatchError}>{error}</span>}
+              {!computing && error && (
+                <>
+                  <span className={styles.eqMatchError}>{error}</span>{' '}
+                  <button
+                    type="button"
+                    className={editorStyles.pill}
+                    data-eq-match-retry=""
+                    onClick={() => setRetryNonce((n) => n + 1)}
+                  >
+                    {tm.retry}
+                  </button>
+                </>
+              )}
               {!computing && !error && result?.warning && (
                 <span className={styles.eqMatchWarning}>{result.warning}</span>
               )}
@@ -399,7 +478,7 @@ function EqMatchDialogBody({ dialog }: { dialog: { node: number | null } }) {
       </div>
 
       <footer className={editorStyles.sheetActions}>
-        <Button variant="secondary" onClick={closeEqMatch}>
+        <Button variant="secondary" onClick={handleClose}>
           {tm.cancel}
         </Button>
         <Button variant="primary" disabled={!canApply} onClick={handleApply}>

@@ -784,6 +784,15 @@ export class WaveController {
     return null;
   }
 
+  /** 指定段番号 `index` の最新のスペクトログラム段ジオメトリ（リサイズ後も追従）。 */
+  spectroLane(index: number): { index: number; top: number; height: number } | null {
+    const inner = this.inner();
+    const layout = this.layout();
+    const lane = layout.lanes[index];
+    if (!lane) return null;
+    return { index, top: inner.y + lane.y, height: lane.h };
+  }
+
   // ===== ズーム・パン =====
 
   /** 全体を表示（⌘0）。 */

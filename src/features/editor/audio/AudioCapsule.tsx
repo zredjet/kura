@@ -25,10 +25,12 @@ import {
   setSpectroTool,
   toggleBypass,
   useAudioStore,
+  useEqMatchBlocked,
   useSpectrumEdit,
 } from './audioStore';
 import {
   BAND_EDIT_CHANNELS,
+  BAND_EDIT_DEFAULT_FFT,
   BAND_EDIT_FEATHER_MS_MAX,
   BAND_EDIT_FEATHER_MS_MIN,
   BAND_EDIT_FEATHER_OCT_MAX,
@@ -37,6 +39,7 @@ import {
   BAND_EDIT_GAIN_MIN,
   type BandEditChannel,
   bandRegionBadge,
+  resolveBandChannelForChannels,
 } from './bandEditMath';
 import { EqMatchDialog } from './EqMatchDialog';
 import {
@@ -353,6 +356,7 @@ function SpectrumFields() {
       ? audition.phase.progress
       : null;
   const ts = ja.editor.audio.spectrum;
+  const eqMatchBlocked = useEqMatchBlocked();
   return (
     <div className={styles.specFields}>
       <span id={SPECTRUM_READING_ID} className={styles.specReading}>
@@ -374,7 +378,7 @@ function SpectrumFields() {
           type="button"
           className={editorStyles.pill}
           data-eq-match-open=""
-          disabled={editBusy}
+          disabled={eqMatchBlocked}
           onClick={() => openEqMatch(node)}
         >
           {t.eqMatch.button}
@@ -408,9 +412,26 @@ export const SPECTRUM_READING_ID = 'kura-spectrum-reading';
 function SpectrogramBandFields({ rate }: { rate: number }) {
   const sel = useAudioStore((s) => s.bandSelection);
   const draft = useAudioStore((s) => s.bandEditDraft);
+  const outChannels = useAudioStore((s) => s.view?.channels ?? s.source?.channels ?? 2);
   const editBusy = useAudioEditBusy();
   const tb = t.bandEdit;
   const hasSel = sel !== null && sel.endFrame > sel.startFrame && sel.highHz > sel.lowHz;
+  const isMono = outChannels <= 1;
+  const effectiveChannel = resolveBandChannelForChannels(draft.channel, outChannels);
+  const showAllChIndicator =
+    (sel?.allChannelsFallback ?? false) || (outChannels > 2 && effectiveChannel === 'all');
+  const shortDuration =
+    hasSel && rate > 0 && sel.endFrame - sel.startFrame < BAND_EDIT_DEFAULT_FFT / 4;
+  const hintParts: string[] = [];
+  if (hasSel) {
+    hintParts.push(bandRegionBadge(sel, rate));
+    if (showAllChIndicator) hintParts.push(tb.allChannelsIndicator);
+    if (sel.clampedToMaxHz) hintParts.push(tb.clampedFreqHint);
+    if (shortDuration) hintParts.push(tb.shortDurationHint);
+  } else {
+    hintParts.push(tb.hint);
+    if (showAllChIndicator) hintParts.push(tb.allChannelsIndicator);
+  }
   return (
     <div className={styles.bandBar}>
       <div className={styles.bandPresets} role="group" aria-label={tb.gain}>
@@ -500,11 +521,17 @@ function SpectrogramBandFields({ rate }: { rate: number }) {
         <span>oct</span>
       </label>
       <Select
-        value={draft.channel}
+        value={effectiveChannel}
         aria-label={tb.channel}
         disabled={editBusy}
-        options={BAND_EDIT_CHANNELS.map((c) => ({ value: c, label: tb.channels[c] }))}
-        onChange={(v) => setBandEditDraft({ channel: v as BandEditChannel })}
+        options={BAND_EDIT_CHANNELS.map((c) => ({
+          value: c,
+          label: tb.channels[c],
+          disabled: isMono && c !== 'all',
+        }))}
+        onChange={(v) =>
+          setBandEditDraft({ channel: v as BandEditChannel }, { manualChannel: true })
+        }
       />
       <button
         type="button"
@@ -525,12 +552,12 @@ function SpectrogramBandFields({ rate }: { rate: number }) {
           {tb.clear}
         </button>
       )}
-      <span className={styles.toolHint}>{hasSel ? bandRegionBadge(sel, rate) : tb.hint}</span>
+      <span className={styles.toolHint}>{hintParts.join(' · ')}</span>
     </div>
   );
 }
 
-/** スペクトログラム面の道具トグル（時間選択 / 帯域選択（消しゴム）、ショートカット B）。 */
+/** スペクトログラム面の道具トグル（時間選択 / 帯域選択（消しゴム）、ショートカット E）。 */
 function SpectrogramToolToggle() {
   const spectroTool = useAudioStore((s) => s.spectroTool);
   const editBusy = useAudioEditBusy();

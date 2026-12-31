@@ -6,7 +6,7 @@
  * - 領域の上限・範囲定数は `crates/kura-engine/src/ops/audio/band_edit.rs` と一致させる。
  */
 
-import type { EditSpectroChannelsDto, JsonValue } from '../../../ipc/edit';
+import type { EditSourcePieceDto, EditSpectroChannelsDto, JsonValue } from '../../../ipc/edit';
 import { dbText, freqText } from './eqModel';
 import { timeText } from './timeText';
 
@@ -50,6 +50,10 @@ export interface BandEditSelection {
   highHz: number;
   lane: number;
   channel: BandEditChannel;
+  /** ドラッグ上端が 30 kHz（または出力ナイキスト）上限で丸められたか。 */
+  clampedToMaxHz?: boolean;
+  /** 多チャンネル（>2ch）の 3 段目以降から全チャンネル対象へフォールバックしたか。 */
+  allChannelsFallback?: boolean;
 }
 
 /** 帯域選択ツールの設定値（カプセルの下の段）。 */
@@ -115,6 +119,71 @@ export function defaultChannelForSpectroLane(
     if (ch.index === 1) return 'right';
   }
   return 'all';
+}
+
+/** 出力チャンネル数に応じて有効な帯域チャンネルへ整える（モノラルは常に `'all'`）。 */
+export function resolveBandChannelForChannels(
+  channel: BandEditChannel,
+  totalChannels: number,
+): BandEditChannel {
+  if (totalChannels <= 1) return 'all';
+  return BAND_EDIT_CHANNELS.includes(channel) ? channel : 'all';
+}
+
+/**
+ * スペクトログラム上の 2 点周波数 `[hzA, hzB]` を編集可能周波数上限
+ * `min(spectroNyquist, outputNyquist, BAND_EDIT_FREQ_MAX)`（最大 30 kHz）へ交差クランプする。
+ * 全体が上限より上（空交差）なら `null` を返し、`29999..30000 Hz` への不自然なずらしを防ぐ。
+ */
+export function clampSpectroBandFreqs(
+  hzA: number,
+  hzB: number,
+  spectroNyquist: number,
+  outputNyquist: number,
+): { lowHz: number; highHz: number; clamped: boolean } | null {
+  const maxEditableHz = Math.min(spectroNyquist, outputNyquist, BAND_EDIT_FREQ_MAX);
+  if (!Number.isFinite(maxEditableHz) || maxEditableHz <= BAND_EDIT_FREQ_MIN) return null;
+  const lo = Math.max(BAND_EDIT_FREQ_MIN, Math.min(hzA, hzB));
+  const hi = Math.max(hzA, hzB);
+  if (lo >= maxEditableHz) return null;
+  const clampedHi = Math.min(hi, maxEditableHz);
+  if (clampedHi <= lo) return null;
+  return {
+    lowHz: lo,
+    highHz: clampedHi,
+    clamped: hi > maxEditableHz,
+  };
+}
+
+/**
+ * `audio.band_edit` ノード座標の領域一覧を下流の時間変換写像（`Marks::BandEdit.map`）で
+ * 出力フレーム座標へ順射影する。切り詰め外の領域は自動で除外し、写像不能（`null`）時は空を返す。
+ */
+export function projectBandRegions(
+  regions: readonly BandEditRegion[],
+  map: readonly EditSourcePieceDto[] | null | undefined,
+): BandEditRegion[] {
+  if (map === undefined) return [...regions];
+  if (map === null) return [];
+  const out: BandEditRegion[] = [];
+  for (const r of regions) {
+    for (const piece of map) {
+      const k = piece.inRate / Math.max(1, piece.outRate);
+      const pieceInEnd = piece.inStart + (piece.outEnd - piece.outStart) * k;
+      const a = Math.max(r.startFrame, piece.inStart);
+      const b = Math.min(r.endFrame, pieceInEnd);
+      if (a >= b) continue;
+      const outStart = piece.outStart + (a - piece.inStart) / k;
+      const outEnd = piece.outStart + (b - piece.inStart) / k;
+      if (outEnd <= outStart) continue;
+      out.push({
+        ...r,
+        startFrame: outStart,
+        endFrame: outEnd,
+      });
+    }
+  }
+  return out;
 }
 
 /** 表示チャンネルと領域の対象チャンネルが一致する段インデックス一覧を返す。 */
@@ -188,8 +257,63 @@ export function clampBandRegion(r: BandEditRegion): BandEditRegion {
   };
 }
 
-/** `audio.band_edit` ノードの `params` から領域配列を読む。 */
-export function readBandRegions(params: JsonValue | undefined): BandEditRegion[] {
+/** 単一フィールド編集のみ契約範囲へ正規化し、未編集フィールドの浮動小数精度をビット完全保持する。 */
+export function patchBandRegionField(
+  cur: BandEditRegion,
+  patch: Partial<BandEditRegion>,
+): BandEditRegion {
+  const next: BandEditRegion = { ...cur };
+  if (patch.startFrame !== undefined) {
+    next.startFrame = Math.max(
+      0,
+      Math.round(Number.isFinite(patch.startFrame) ? patch.startFrame : cur.startFrame),
+    );
+    if (next.endFrame <= next.startFrame) next.endFrame = next.startFrame + 1;
+  }
+  if (patch.endFrame !== undefined) {
+    next.endFrame = Math.max(
+      next.startFrame + 1,
+      Math.round(Number.isFinite(patch.endFrame) ? patch.endFrame : cur.endFrame),
+    );
+  }
+  if (patch.lowHz !== undefined) {
+    const lo = clampNum(patch.lowHz, BAND_EDIT_FREQ_MIN, BAND_EDIT_FREQ_MAX - 0.1, cur.lowHz);
+    next.lowHz = round1(lo);
+    if (next.highHz <= next.lowHz)
+      next.highHz = Math.min(BAND_EDIT_FREQ_MAX, round1(next.lowHz + 0.1));
+  }
+  if (patch.highHz !== undefined) {
+    const hi = clampNum(patch.highHz, next.lowHz + 0.1, BAND_EDIT_FREQ_MAX, cur.highHz);
+    next.highHz = round1(hi);
+  }
+  if (patch.gainDb !== undefined) {
+    next.gainDb = round1(
+      clampNum(patch.gainDb, BAND_EDIT_GAIN_MIN, BAND_EDIT_GAIN_MAX, cur.gainDb),
+    );
+  }
+  if (patch.featherMs !== undefined) {
+    next.featherMs = round1(
+      clampNum(patch.featherMs, BAND_EDIT_FEATHER_MS_MIN, BAND_EDIT_FEATHER_MS_MAX, cur.featherMs),
+    );
+  }
+  if (patch.featherOct !== undefined) {
+    next.featherOct = round2(
+      clampNum(
+        patch.featherOct,
+        BAND_EDIT_FEATHER_OCT_MIN,
+        BAND_EDIT_FEATHER_OCT_MAX,
+        cur.featherOct,
+      ),
+    );
+  }
+  if (patch.channel !== undefined) {
+    next.channel = BAND_EDIT_CHANNELS.includes(patch.channel) ? patch.channel : cur.channel;
+  }
+  return next;
+}
+
+/** `audio.band_edit` ノードの `params` から既存の正確な浮動小数精度を保ったまま領域配列を読む（丸め・1 Hz 拡張しない）。 */
+export function parseBandRegionsExact(params: JsonValue | undefined): BandEditRegion[] {
   if (!params || typeof params !== 'object' || Array.isArray(params)) return [];
   const raw = (params as Record<string, unknown>).regions;
   if (!Array.isArray(raw)) return [];
@@ -197,46 +321,97 @@ export function readBandRegions(params: JsonValue | undefined): BandEditRegion[]
   for (const item of raw) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const o = item as Record<string, unknown>;
-    const startFrame = typeof o.startFrame === 'number' ? o.startFrame : 0;
-    const endFrame = typeof o.endFrame === 'number' ? o.endFrame : startFrame + 1;
-    const lowHz = typeof o.lowHz === 'number' ? o.lowHz : 20;
-    const highHz = typeof o.highHz === 'number' ? o.highHz : Math.max(lowHz + 1, 1_000);
-    const gainDb = typeof o.gainDb === 'number' ? o.gainDb : -48;
-    const featherMs = typeof o.featherMs === 'number' ? o.featherMs : BAND_EDIT_DEFAULT_FEATHER_MS;
+    const startFrame =
+      typeof o.startFrame === 'number' && Number.isFinite(o.startFrame)
+        ? Math.max(0, Math.round(o.startFrame))
+        : 0;
+    const endFrame =
+      typeof o.endFrame === 'number' && Number.isFinite(o.endFrame)
+        ? Math.max(startFrame + 1, Math.round(o.endFrame))
+        : startFrame + 1;
+    const lowHz =
+      typeof o.lowHz === 'number' && Number.isFinite(o.lowHz)
+        ? Math.min(BAND_EDIT_FREQ_MAX, Math.max(BAND_EDIT_FREQ_MIN, o.lowHz))
+        : 20;
+    const highHz =
+      typeof o.highHz === 'number' && Number.isFinite(o.highHz) && o.highHz > lowHz
+        ? Math.min(BAND_EDIT_FREQ_MAX, o.highHz)
+        : Math.min(BAND_EDIT_FREQ_MAX, Math.max(lowHz + 0.1, 1_000));
+    const gainDb =
+      typeof o.gainDb === 'number' && Number.isFinite(o.gainDb)
+        ? Math.min(BAND_EDIT_GAIN_MAX, Math.max(BAND_EDIT_GAIN_MIN, o.gainDb))
+        : -48;
+    const featherMs =
+      typeof o.featherMs === 'number' && Number.isFinite(o.featherMs)
+        ? Math.min(BAND_EDIT_FEATHER_MS_MAX, Math.max(BAND_EDIT_FEATHER_MS_MIN, o.featherMs))
+        : BAND_EDIT_DEFAULT_FEATHER_MS;
     const featherOct =
-      typeof o.featherOct === 'number' ? o.featherOct : BAND_EDIT_DEFAULT_FEATHER_OCT;
+      typeof o.featherOct === 'number' && Number.isFinite(o.featherOct)
+        ? Math.min(BAND_EDIT_FEATHER_OCT_MAX, Math.max(BAND_EDIT_FEATHER_OCT_MIN, o.featherOct))
+        : BAND_EDIT_DEFAULT_FEATHER_OCT;
     const channel = BAND_EDIT_CHANNELS.includes(o.channel as BandEditChannel)
       ? (o.channel as BandEditChannel)
       : 'all';
-    out.push(
-      clampBandRegion({
-        startFrame,
-        endFrame,
-        lowHz,
-        highHz,
-        gainDb,
-        featherMs,
-        featherOct,
-        channel,
-      }),
-    );
+    out.push({
+      startFrame,
+      endFrame,
+      lowHz,
+      highHz,
+      gainDb,
+      featherMs,
+      featherOct,
+      channel,
+    });
   }
   return out;
 }
 
-/** `BandEditRegion[]` を IPC / 文書向けの `JsonValue` へ変換する。 */
+/** `audio.band_edit` ノードの `params` から領域配列を読む（既存精度をそのまま保持）。 */
+export function readBandRegions(params: JsonValue | undefined): BandEditRegion[] {
+  return parseBandRegionsExact(params);
+}
+
+/** `BandEditRegion[]` を IPC / 文書向けの `JsonValue` へ変換する（既存有効値の精度を丸めずに保持）。 */
 export function bandRegionsJson(regions: readonly BandEditRegion[]): JsonValue {
   return regions.map((r) => {
-    const c = clampBandRegion(r);
+    const startFrame = Math.max(0, Math.round(Number.isFinite(r.startFrame) ? r.startFrame : 0));
+    const endFrame = Math.max(
+      startFrame + 1,
+      Math.round(Number.isFinite(r.endFrame) ? r.endFrame : startFrame + 1),
+    );
+    const lowHz = clampNum(r.lowHz, BAND_EDIT_FREQ_MIN, BAND_EDIT_FREQ_MAX, 20);
+    const highHz =
+      Number.isFinite(r.highHz) && r.highHz > lowHz
+        ? Math.min(BAND_EDIT_FREQ_MAX, r.highHz)
+        : Math.min(BAND_EDIT_FREQ_MAX, lowHz + 1);
+    const gainDb = clampNum(
+      r.gainDb,
+      BAND_EDIT_GAIN_MIN,
+      BAND_EDIT_GAIN_MAX,
+      BAND_EDIT_DEFAULT_GAIN,
+    );
+    const featherMs = clampNum(
+      r.featherMs,
+      BAND_EDIT_FEATHER_MS_MIN,
+      BAND_EDIT_FEATHER_MS_MAX,
+      BAND_EDIT_DEFAULT_FEATHER_MS,
+    );
+    const featherOct = clampNum(
+      r.featherOct,
+      BAND_EDIT_FEATHER_OCT_MIN,
+      BAND_EDIT_FEATHER_OCT_MAX,
+      BAND_EDIT_DEFAULT_FEATHER_OCT,
+    );
+    const channel = BAND_EDIT_CHANNELS.includes(r.channel) ? r.channel : 'all';
     return {
-      startFrame: c.startFrame,
-      endFrame: c.endFrame,
-      lowHz: c.lowHz,
-      highHz: c.highHz,
-      gainDb: c.gainDb,
-      featherMs: c.featherMs,
-      featherOct: c.featherOct,
-      channel: c.channel,
+      startFrame,
+      endFrame,
+      lowHz,
+      highHz,
+      gainDb,
+      featherMs,
+      featherOct,
+      channel,
     };
   });
 }

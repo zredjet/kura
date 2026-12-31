@@ -557,6 +557,11 @@ export function computeEqMatch(
   return unwrap(commands.editEqMatchCompute(session, request));
 }
 
+/** 進行中の EQ マッチ計算を即時中止する（ダイアログ閉鎖・アンマウント時。M34a）。 */
+export function cancelEqMatch(session: string): Promise<boolean> {
+  return unwrap(commands.editEqMatchCancel(session));
+}
+
 /**
  * 音声のラウドネスを計る（M13）：今の rev の出力（量子化のあと）の積分ラウドネス・LRA・トゥルーピーク。覚えていれば
  * それを返す。長い音声は裏の仕事で計る（`measuring`）。

@@ -458,35 +458,57 @@ function drawSpectroBandOverlays(
     ctx.restore();
   }
 
-  // 2) ライブ 2D 帯域選択矩形＋周波数・時刻バッジ
+  // 2) ライブ 2D 帯域選択矩形＋周波数・時刻バッジ（対象チャンネルの全影響段へ描画）
   const sel = o.bandSelection;
   if (!sel || sel.endFrame <= sel.startFrame || sel.highHz <= sel.lowHz) return;
-  const lane = lanes[sel.lane] ?? lanes[0];
-  if (!lane) return;
   const a = clampX(xOf(sel.startFrame));
   const b = clampX(xOf(sel.endFrame));
   if (b <= a) return;
-  const laneTop = iy + lane.y * d;
-  const laneH = lane.h * d;
-  const yTop = spectroFreqToY(sel.highHz, laneTop, laneH, spectro.bands, spectro.nyquist);
-  const yBot = spectroFreqToY(sel.lowHz, laneTop, laneH, spectro.bands, spectro.nyquist);
-  const h = Math.max(2 * d, yBot - yTop);
+  const selLanes = lanesForBandChannel(sel.channel, mode, lanes.length);
+  const drawLanes =
+    selLanes.length > 0 ? selLanes : [Math.min(sel.lane, Math.max(0, lanes.length - 1))];
 
   ctx.save();
-  ctx.fillStyle = c.bandSelectionFill;
-  ctx.fillRect(a, yTop, b - a, h);
-  ctx.strokeStyle = c.accent;
-  ctx.lineWidth = Math.max(1.5, 1.5 * d);
-  ctx.strokeRect(a, yTop, b - a, h);
+  let badgeLaneTop = iy;
+  let badgeYTop = iy;
+  let badgePlaced = false;
+  for (const li of drawLanes) {
+    const lane = lanes[li];
+    if (!lane) continue;
+    const laneTop = iy + lane.y * d;
+    const laneH = lane.h * d;
+    const yTop = spectroFreqToY(sel.highHz, laneTop, laneH, spectro.bands, spectro.nyquist);
+    const yBot = spectroFreqToY(sel.lowHz, laneTop, laneH, spectro.bands, spectro.nyquist);
+    const h = Math.max(2 * d, yBot - yTop);
+    ctx.fillStyle = c.bandSelectionFill;
+    ctx.fillRect(a, yTop, b - a, h);
+    ctx.strokeStyle = c.accent;
+    ctx.lineWidth = Math.max(1.5, 1.5 * d);
+    ctx.strokeRect(a, yTop, b - a, h);
+    if (!badgePlaced) {
+      badgeLaneTop = laneTop;
+      badgeYTop = yTop;
+      badgePlaced = true;
+    }
+  }
+  if (!badgePlaced) {
+    ctx.restore();
+    return;
+  }
 
-  const label = bandRegionBadge(sel, s.rate);
+  const baseLabel = bandRegionBadge(sel, s.rate);
+  const showAllCh = sel.allChannelsFallback || (lanes.length > 2 && sel.channel === 'all');
+  const label = showAllCh
+    ? `${baseLabel} · ${ja.editor.audio.bandEdit.allChannelsIndicator}`
+    : baseLabel;
   ctx.font = scaledFont(s.metrics.font, d);
   const padX = 6 * d;
   const badgeH = 18 * d;
   const textW = ctx.measureText(label).width;
   const badgeW = textW + padX * 2;
   const bx = Math.max(ix + 4 * d, Math.min(ix + iw - badgeW - 4 * d, a));
-  const by = yTop - badgeH - 4 * d >= laneTop ? yTop - badgeH - 4 * d : yTop + 4 * d;
+  const by =
+    badgeYTop - badgeH - 4 * d >= badgeLaneTop ? badgeYTop - badgeH - 4 * d : badgeYTop + 4 * d;
   ctx.fillStyle = c.bandBadgeBg;
   ctx.fillRect(bx, by, badgeW, badgeH);
   ctx.fillStyle = c.bandBadgeText;

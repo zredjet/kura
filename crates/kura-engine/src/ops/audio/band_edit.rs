@@ -349,6 +349,57 @@ struct Resolved {
     has_ms: bool,
 }
 
+/// 単一周波数ビン `f` の重みを計算する（`build_freq_weights`・`freq_weights_nonzero` 共通）。
+#[inline]
+fn freq_bin_weight(f: f64, lo: f64, hi: f64, f_oct: f64) -> f64 {
+    if f >= lo && f <= hi {
+        1.0
+    } else if f_oct <= 0.0 {
+        0.0
+    } else if f < lo {
+        if f <= 0.0 {
+            0.0
+        } else {
+            let oct = math::log2(lo / f);
+            if oct >= f_oct {
+                0.0
+            } else {
+                0.5 * (1.0 + math::cos(PI * oct / f_oct))
+            }
+        }
+    } else {
+        let oct = math::log2(f / hi);
+        if oct >= f_oct {
+            0.0
+        } else {
+            0.5 * (1.0 + math::cos(PI * oct / f_oct))
+        }
+    }
+}
+
+/// 周波数ビン `0..=n/2` のいずれかに非ゼロの重みがあるかを割り当てなしで判定する（`build_freq_weights` と完全一致）。
+fn freq_weights_nonzero(r: &BandRegion, rate: u32, n: usize) -> bool {
+    let fs = f64::from(rate.max(1));
+    let nyquist = 0.5 * fs;
+    if r.low_hz >= nyquist {
+        return false;
+    }
+    let lo = math::max(r.low_hz, 0.0);
+    let hi = math::min(r.high_hz, nyquist);
+    if lo >= hi {
+        return false;
+    }
+    let half = n / 2 + 1;
+    let f_oct = math::max(r.feather_oct, 0.0);
+    for k in 0..half {
+        let f = (k as f64) * fs / (n as f64);
+        if freq_bin_weight(f, lo, hi, f_oct) > 0.0 {
+            return true;
+        }
+    }
+    false
+}
+
 /// 周波数ビン `0..=n/2` の重みを計算する。すべて 0 なら `None`。
 fn build_freq_weights(
     r: &BandRegion,
@@ -371,29 +422,7 @@ fn build_freq_weights(
     let mut any_nonzero = false;
     for (k, slot) in weights.iter_mut().enumerate() {
         let f = (k as f64) * fs / (n as f64);
-        let w = if f >= lo && f <= hi {
-            1.0
-        } else if f_oct <= 0.0 {
-            0.0
-        } else if f < lo {
-            if f <= 0.0 {
-                0.0
-            } else {
-                let oct = math::log2(lo / f);
-                if oct >= f_oct {
-                    0.0
-                } else {
-                    0.5 * (1.0 + math::cos(PI * oct / f_oct))
-                }
-            }
-        } else {
-            let oct = math::log2(f / hi);
-            if oct >= f_oct {
-                0.0
-            } else {
-                0.5 * (1.0 + math::cos(PI * oct / f_oct))
-            }
-        };
+        let w = freq_bin_weight(f, lo, hi, f_oct);
         if w > 0.0 {
             any_nonzero = true;
         }
@@ -438,7 +467,14 @@ fn resolve(
             (BandChannel::Mid, _) => Target::Mid,
             (BandChannel::Side, _) => Target::Side,
         };
-        if frames == 0 {
+        // クリップ末尾以降から始まる領域は [0, frames) と交わらないため即座に除外する
+        // （ends_at_clip_end が誤発動してクリップ末尾を消去しないように先に交差を取る）。
+        if frames == 0 || r.start_frame >= frames {
+            continue;
+        }
+        let start = r.start_frame;
+        let end = r.end_frame.min(frames);
+        if start >= end {
             continue;
         }
         let feather_frames = math::max(r.feather_ms * fs / 1000.0, 0.0);
@@ -446,15 +482,17 @@ fn resolve(
         let hop = (n / 4) as f64;
         let max_t_c = ((frames - 1) / (n as u64 / 4)) as f64 * hop + 0.5 * (n as f64);
         let min_t_c = -3.0 * hop + 0.5 * (n as f64);
-        let active_lo = if r.start_frame == 0 {
+        let starts_at_zero = start == 0;
+        let ends_at_clip_end = end == frames;
+        let active_lo = if starts_at_zero {
             f64::NEG_INFINITY
         } else {
-            r.start_frame as f64 - feather_frames
+            start as f64 - feather_frames
         };
-        let active_hi = if r.end_frame >= frames {
+        let active_hi = if ends_at_clip_end {
             f64::INFINITY
         } else {
-            r.end_frame as f64 + feather_frames
+            end as f64 + feather_frames
         };
         if active_lo > max_t_c || active_hi < min_t_c {
             continue;
@@ -465,8 +503,7 @@ fn resolve(
             };
             w
         } else {
-            let nyquist = 0.5 * fs;
-            if r.low_hz >= nyquist {
+            if !freq_weights_nonzero(r, rate, n) {
                 continue;
             }
             Vec::new()
@@ -480,10 +517,10 @@ fn resolve(
             math::db_to_gain(r.gain_db)
         };
         regions.push(ResolvedRegion {
-            start_frame: r.start_frame as f64,
-            end_frame: r.end_frame as f64,
-            starts_at_zero: r.start_frame == 0,
-            ends_at_clip_end: r.end_frame >= frames,
+            start_frame: start as f64,
+            end_frame: end as f64,
+            starts_at_zero,
+            ends_at_clip_end,
             feather_frames,
             target_gain,
             target,
@@ -742,20 +779,28 @@ impl BandEditKernel {
         for k in 0..half {
             let gl = math::min(g_all[k] * g_l[k], MAX_COMBINED_GAIN);
             let gr = math::min(g_all[k] * g_r[k], MAX_COMBINED_GAIN);
-            let l1_re = gl * l_re[k];
-            let l1_im = gl * l_im[k];
-            let r1_re = gr * r_re[k];
-            let r1_im = gr * r_im[k];
+            let gm = g_m[k];
+            let gs = g_s[k];
 
-            let m_re = 0.5 * (l1_re + r1_re) * g_m[k];
-            let m_im = 0.5 * (l1_im + r1_im) * g_m[k];
-            let s_re = 0.5 * (l1_re - r1_re) * g_s[k];
-            let s_im = 0.5 * (l1_im - r1_im) * g_s[k];
+            // 合成 2×2 ゲイン行列の ∞-ノルム（最大行絶対値和）を MAX_COMBINED_GAIN に統一制限し、
+            // All/L/R と Mid/Side の重複加算で MAX_COMBINED_GAIN を超える暴走を防ぐ。
+            let mut a_ll = 0.5 * (gm + gs) * gl;
+            let mut a_lr = 0.5 * (gm - gs) * gr;
+            let mut a_rl = 0.5 * (gm - gs) * gl;
+            let mut a_rr = 0.5 * (gm + gs) * gr;
+            let norm = math::max(a_ll.abs() + a_lr.abs(), a_rl.abs() + a_rr.abs());
+            if norm > MAX_COMBINED_GAIN {
+                let scale = MAX_COMBINED_GAIN / norm;
+                a_ll *= scale;
+                a_lr *= scale;
+                a_rl *= scale;
+                a_rr *= scale;
+            }
 
-            dl_re[k] = (m_re + s_re) - l_re[k];
-            dl_im[k] = (m_im + s_im) - l_im[k];
-            dr_re[k] = (m_re - s_re) - r_re[k];
-            dr_im[k] = (m_im - s_im) - r_im[k];
+            dl_re[k] = (a_ll * l_re[k] + a_lr * r_re[k]) - l_re[k];
+            dl_im[k] = (a_ll * l_im[k] + a_lr * r_im[k]) - l_im[k];
+            dr_re[k] = (a_rl * l_re[k] + a_rr * r_re[k]) - r_re[k];
+            dr_im[k] = (a_rl * l_im[k] + a_rr * r_im[k]) - r_im[k];
         }
 
         self.fft.inverse(&dl_re, &dl_im, &mut delta_l, &mut work);
@@ -1064,9 +1109,15 @@ impl Op for BandEdit {
                 .any(|r| matches!(r.channel, BandChannel::Mid | BandChannel::Side));
         let w = if has_ms { 2u64 } else { 1u64 };
         let lanes = (channels / w).max(1);
-        let memo_bytes = lanes.saturating_mul(4 * w * n * 8);
+        let memo_slot_overhead = 128u64;
+        let memo_lane_overhead = 128u64;
+        let memo_bytes = lanes.saturating_mul(
+            memo_lane_overhead.saturating_add(4u64.saturating_mul(memo_slot_overhead + w * n * 8)),
+        );
         let chunk_acc = (AUDIO_CHUNK as u64).saturating_mul(8).saturating_mul(w);
-        let fft_scratch = n * 4 + n * 8 + (n / 2) * 16 + half * 16 * (w * 2) + half * 8 * 5;
+        let delta_buf = w.saturating_mul(n * 8);
+        let fft_scratch =
+            n * 4 + n * 8 + (n / 2) * 16 + half * 16 * (w * 2) + half * 8 * 5 + delta_buf;
         let base = render_all_work(out);
         Work {
             shared: base
@@ -1235,6 +1286,21 @@ impl Op for BandEdit {
                 name: "identity",
                 params: BandEditParams::default(),
                 inputs: vec![noise(8_000, 2, 4_000, 348)],
+            },
+            Example {
+                name: "overlapping-all-and-mid-boost",
+                params: BandEditParams {
+                    fft_size: 2048,
+                    regions: vec![
+                        on(reg(500, 6_000, 400.0, 2_000.0, 24.0), BandChannel::All),
+                        on(reg(500, 6_000, 400.0, 2_000.0, 24.0), BandChannel::All),
+                        on(reg(500, 6_000, 400.0, 2_000.0, 24.0), BandChannel::All),
+                        on(reg(500, 6_000, 400.0, 2_000.0, 24.0), BandChannel::Mid),
+                        on(reg(500, 6_000, 400.0, 2_000.0, 24.0), BandChannel::Mid),
+                        on(reg(500, 6_000, 400.0, 2_000.0, 24.0), BandChannel::Mid),
+                    ],
+                },
+                inputs: vec![noise(48_000, 2, 8_000, 350)],
             },
             Example {
                 name: "zero-gain-identity",
@@ -1789,5 +1855,233 @@ mod tests {
                 "R single {i}"
             );
         }
+    }
+
+    /// クリップ末尾以降から始まる領域は完全に無視され、Reach::SameTime / Identity となって
+    /// 出力がビット完全一致する（部分的に末尾をはみ出す領域のみ末尾まで交差して処理する）。
+    #[test]
+    fn out_of_clip_regions_do_not_erase_tail() {
+        // 1) 48 kHz・4,096 フレーム・N=2048・全帯域消去 [4096, 4608), feather=0 -> ビット完全一致
+        let input_4k = InputGen::AudioNoise {
+            rate: 48_000,
+            channels: 2,
+            frames: 4_096,
+            seed: 4_096,
+        }
+        .generate()
+        .unwrap();
+        let Value::Audio(ref orig_4k) = input_4k else {
+            unreachable!();
+        };
+        let p_at_end = BandEditParams {
+            fft_size: 2048,
+            regions: vec![BandRegion {
+                start_frame: 4_096,
+                end_frame: 4_608,
+                low_hz: 0.0,
+                high_hz: 24_000.0,
+                gain_db: -120.0,
+                feather_ms: 0.0,
+                feather_oct: 0.0,
+                channel: BandChannel::All,
+            }],
+        };
+        assert_eq!(
+            BandEdit::reach(&p_at_end, &[input_4k.shape()]),
+            Reach::SameTime
+        );
+        assert_eq!(
+            BandEdit::audio_reach(&p_at_end, &[input_4k.shape()]),
+            Reach::SameTime
+        );
+        let out_4k = run(&p_at_end, &input_4k);
+        for (ch, plane) in out_4k.iter().enumerate() {
+            let mut want = vec![0f32; 4_096];
+            orig_4k.read(ch, 0, &mut want).unwrap();
+            for i in 0..4_096 {
+                assert_eq!(
+                    plane[i].to_bits(),
+                    want[i].to_bits(),
+                    "4k ch={ch} frame={i} が変化"
+                );
+            }
+        }
+
+        // 2) 48 kHz・48,000 フレーム・[48100, 48600) -> ビット完全一致
+        let input_48k = InputGen::AudioNoise {
+            rate: 48_000,
+            channels: 1,
+            frames: 48_000,
+            seed: 48_000,
+        }
+        .generate()
+        .unwrap();
+        let Value::Audio(ref orig_48k) = input_48k else {
+            unreachable!();
+        };
+        let p_past_end = BandEditParams {
+            fft_size: 2048,
+            regions: vec![BandRegion {
+                start_frame: 48_100,
+                end_frame: 48_600,
+                low_hz: 20.0,
+                high_hz: 24_000.0,
+                gain_db: -120.0,
+                feather_ms: 50.0,
+                feather_oct: 0.2,
+                channel: BandChannel::All,
+            }],
+        };
+        assert_eq!(
+            BandEdit::reach(&p_past_end, &[input_48k.shape()]),
+            Reach::SameTime
+        );
+        let out_48k = run(&p_past_end, &input_48k);
+        let mut want_48k = vec![0f32; 48_000];
+        orig_48k.read(0, 0, &mut want_48k).unwrap();
+        for i in 0..48_000 {
+            assert_eq!(
+                out_48k[0][i].to_bits(),
+                want_48k[i].to_bits(),
+                "48k frame={i} が変化"
+            );
+        }
+
+        // 3) 部分重なり [3584, 5000) は [3584, 4096) と交差して末尾まで作用し、先頭は無傷
+        let p_partial = BandEditParams {
+            fft_size: 2048,
+            regions: vec![BandRegion {
+                start_frame: 3_584,
+                end_frame: 5_000,
+                low_hz: 0.0,
+                high_hz: 24_000.0,
+                gain_db: -120.0,
+                feather_ms: 0.0,
+                feather_oct: 0.0,
+                channel: BandChannel::All,
+            }],
+        };
+        assert!(matches!(
+            BandEdit::reach(&p_partial, &[input_4k.shape()]),
+            Reach::Window { .. }
+        ));
+        let out_partial = run(&p_partial, &input_4k);
+        let mut want_ch0 = vec![0f32; 4_096];
+        orig_4k.read(0, 0, &mut want_ch0).unwrap();
+        for i in 0..1_024 {
+            assert_eq!(
+                out_partial[0][i].to_bits(),
+                want_ch0[i].to_bits(),
+                "部分重なりの先頭 frame={i} が変化"
+            );
+        }
+        let tail_rms = (out_partial[0][3_800..4_096]
+            .iter()
+            .map(|&v| f64::from(v) * f64::from(v))
+            .sum::<f64>()
+            / 296.0)
+            .sqrt();
+        assert!(
+            tail_rms < 0.05,
+            "部分重なり末尾が消去されていません: {tail_rms}"
+        );
+    }
+
+    /// 同一 L=R 信号へ +24 dB All × 3 と +24 dB Mid × 3 を重ねても合成ゲインが
+    /// MAX_COMBINED_GAIN (1024.0) の統一上限を超えない。
+    #[test]
+    fn stereo_ms_combined_gain_respects_unified_ceiling() {
+        let rate = 48_000u32;
+        let fs = f64::from(rate);
+        let frames = 16_384usize;
+        let amp = 1.0e-4f64;
+        let tone: Vec<f32> = (0..frames)
+            .map(|i| (amp * math::sin(2.0 * PI * 1_000.0 * (i as f64) / fs)) as f32)
+            .collect();
+        let input = make_audio(rate, vec![tone.clone(), tone]);
+        let reg = |channel| BandRegion {
+            start_frame: 0,
+            end_frame: frames as u64,
+            low_hz: 200.0,
+            high_hz: 4_000.0,
+            gain_db: 24.0,
+            feather_ms: 0.0,
+            feather_oct: 0.1,
+            channel,
+        };
+        let p = BandEditParams {
+            fft_size: 2048,
+            regions: vec![
+                reg(BandChannel::All),
+                reg(BandChannel::All),
+                reg(BandChannel::All),
+                reg(BandChannel::Mid),
+                reg(BandChannel::Mid),
+                reg(BandChannel::Mid),
+            ],
+        };
+        let out = run(&p, &input);
+        let max_out = out
+            .iter()
+            .flat_map(|ch| ch[4_096..12_288].iter())
+            .map(|&v| f64::from(v.abs()))
+            .fold(0.0f64, math::max);
+        let ratio = max_out / amp;
+        assert!(
+            ratio <= MAX_COMBINED_GAIN * 1.05,
+            "合成ゲイン上限 1024 を超過しました: ratio={ratio}"
+        );
+        assert!(
+            ratio >= MAX_COMBINED_GAIN * 0.90,
+            "統一上限近傍まで増幅されていません: ratio={ratio}"
+        );
+    }
+
+    /// `work_bytes` が合成 `delta` バッファ（`w * n * 8`）とリングキャッシュ管理領域を含む。
+    #[test]
+    fn work_bytes_accounts_for_delta_and_memo_overhead() {
+        let shape = Shape::Audio {
+            rate: 48_000,
+            channels: 2,
+            frames: Dim::Exact(48_000),
+        };
+        let p_ms = BandEditParams {
+            fft_size: 2048,
+            regions: vec![BandRegion {
+                start_frame: 0,
+                end_frame: 10_000,
+                low_hz: 200.0,
+                high_hz: 2_000.0,
+                gain_db: -12.0,
+                feather_ms: 10.0,
+                feather_oct: 0.15,
+                channel: BandChannel::Mid,
+            }],
+        };
+        let work = BandEdit::work_bytes(&p_ms, &[shape], &shape);
+        let n = 2048u64;
+        let half = n / 2 + 1;
+        let w = 2u64;
+        let old_per_task_no_delta = render_all_work(&shape).per_task
+            + (AUDIO_CHUNK as u64) * 8 * w
+            + n * 4
+            + n * 8
+            + (n / 2) * 16
+            + half * 16 * (w * 2)
+            + half * 8 * 5;
+        assert_eq!(
+            work.per_task,
+            old_per_task_no_delta + w * n * 8,
+            "per_task に delta バッファ w*n*8 が含まれる"
+        );
+        let old_shared_no_overhead = render_all_work(&shape).shared
+            + ((n / 2) * 4 + (n / 4 + half) * 16)
+            + n * 8 * 2
+            + half * 8
+            + 4 * w * n * 8;
+        assert!(
+            work.shared > old_shared_no_overhead,
+            "shared にリングキャッシュ管理領域が含まれる"
+        );
     }
 }

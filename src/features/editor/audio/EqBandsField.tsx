@@ -14,6 +14,7 @@ import {
   setEqBand,
   toggleSolo,
   useAudioStore,
+  useEqMatchBlocked,
   useEqPort,
 } from './audioStore';
 import {
@@ -171,6 +172,7 @@ export function EqBandsField({ node }: { node: number }) {
     else delete next.dynamic;
     replace(index, next);
   };
+  const eqMatchBlocked = useEqMatchBlocked();
   return (
     <div className={styles.eqBands}>
       <p className={styles.eqBandsHead}>{ts.bandCount(bands.length, enabledCount)}</p>
@@ -218,6 +220,7 @@ export function EqBandsField({ node }: { node: number }) {
           type="button"
           className={styles.eqAdd}
           data-eq-match-open=""
+          disabled={eqMatchBlocked}
           onClick={() => openEqMatch(node)}
         >
           {ja.editor.audio.eqMatch.button}

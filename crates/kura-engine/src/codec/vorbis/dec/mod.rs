@@ -347,6 +347,17 @@ impl Decoder for VorbisDecoder {
         self.shape_file_monitored(path, format, opts, limits, &NoMonitor)
     }
 
+    fn shape_stream_monitored(
+        &self,
+        src: &mut (dyn ReadSeek + Send),
+        _format: &str,
+        _opts: &DecodeOptions,
+        limits: &Limits,
+        mon: &dyn Monitor,
+    ) -> Result<Shape, EngineError> {
+        Ok(shape_of(&probe(&mut Media::Reader(src), limits, mon)?))
+    }
+
     fn shape_file_monitored(
         &self,
         path: &Path,

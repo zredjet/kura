@@ -92,7 +92,8 @@ pub use audio::auto_trim::{
 };
 pub use audio::eq_match::{
     DEFAULT_MAX_BANDS, DEFAULT_MAX_GAIN_DB, DEFAULT_STRENGTH, EqMatchReference, EqMatchRequest,
-    EqMatchResult, HARD_MAX_GAIN_DB, MAX_MAX_BANDS, MIN_MAX_BANDS, compute_eq_match,
+    EqMatchResult, HARD_MAX_GAIN_DB, MAX_MAX_BANDS, MIN_MAX_BANDS, cancel_eq_match,
+    compute_eq_match,
 };
 pub use audio::{AudioViewInfo, ChangedSpans};
 pub use fixed_pool::{add_fixed_input, add_fixed_item, prune_fixed_pool};
@@ -736,6 +737,10 @@ pub struct Editor {
     psd_export_cancel: Mutex<Option<Arc<CancelFlag>>>,
     /// ML 働き手推論の中止スロット（実行中 `(op_id, flag)` と先行中止 `op_id` の有界記録。M26 段 3・M32b-2）。
     ml_cancel: Mutex<ml::MlCancelSlot>,
+    /// EQ マッチ要求ごとの中止フラグ（新規要求で先行要求を上書き中止し、ダイアログ閉鎖時にも即時中止する。M34a）。
+    eq_match_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    /// EQ マッチの 1 スロット帯域パワーキャッシュ（ターゲット・リファレンス各 1 件、~4 KiB/件。M34a）。
+    eq_match_cache: Mutex<audio::eq_match::EqMatchProfileCache>,
     cancel: Arc<CancelFlag>,
     /// None：開いている途中か閉じた。
     state: Mutex<Option<State>>,
@@ -867,6 +872,11 @@ impl Editor {
         {
             flag.cancel();
         }
+        self.cancel_eq_match();
+        self.eq_match_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         // State 錠を即解放してから下の掃除へ進む（BlobPin 解放を絶対に State 錠内で行わない）
         let state = self.lock_state().take();
         // 貸すのは開き終える状態の錠の中（`finish_open`）なので、錠を取ったあとに引き上げれば貸し残さない。保存が借りている

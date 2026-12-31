@@ -437,6 +437,25 @@ pub async fn edit_eq_match_compute(
     .await
 }
 
+/// 進行中の EQ マッチ計算を即時中止する（ダイアログ閉鎖・アンマウント時。M34a）。
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_eq_match_cancel(
+    state: State<'_, AppState>,
+    session: String,
+) -> Result<bool, AppError> {
+    let Some(lib) = state.current() else {
+        return Ok(false);
+    };
+    blocking(move || {
+        let Ok(env) = EditorEnv::of(&lib) else {
+            return Ok(false);
+        };
+        Ok(editor::cancel_eq_match(&env, &session))
+    })
+    .await
+}
+
 /// 書ける形式の一覧（確定した頭の出力の形で、保存のジョブと同じ今のコーデックの組で確かめる）。保存が `FormatUnavailable` で
 /// 断られたときに、フロントが形式を選ぶシートに使う。
 #[tauri::command]

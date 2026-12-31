@@ -326,7 +326,7 @@ impl From<SourcePiece> for EditSourcePieceDto {
 }
 
 /// ノードの引数の位置を出力のフレームに写したもの。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -346,6 +346,8 @@ pub enum EditAudioMarksDto {
     },
     /// ループの区間。
     Loop { start: u64, end: u64 },
+    /// 帯域編集ノードの入力座標から出力フレームへの写し（下流の `audio.trim` / `audio.resample` を反映）。
+    BandEdit { map: Vec<EditSourcePieceDto> },
 }
 
 impl From<Marks> for EditAudioMarksDto {
@@ -364,6 +366,9 @@ impl From<Marks> for EditAudioMarksDto {
                 out_end,
             },
             Marks::Loop { start, end } => Self::Loop { start, end },
+            Marks::BandEdit { map } => Self::BandEdit {
+                map: map.into_iter().map(Into::into).collect(),
+            },
         }
     }
 }
@@ -1255,6 +1260,8 @@ pub struct EditEqMatchResultDto {
     pub reference_rate: u32,
     /// ターゲット音声のサンプルレート（Hz）。
     pub target_rate: u32,
+    /// 解析に使った確定済みの文書リビジョン（`head_rev`）。フロントの陳腐化検知に使う。
+    pub head_rev: u64,
     /// 無音・帯域不足などの注意メッセージ。
     pub warning: Option<String>,
 }
@@ -1276,6 +1283,7 @@ impl TryFrom<EqMatchResult> for EditEqMatchResultDto {
             active_band_count: r.active_band_count,
             reference_rate: r.reference_rate,
             target_rate: r.target_rate,
+            head_rev: r.head_rev,
             warning: r.warning,
         })
     }

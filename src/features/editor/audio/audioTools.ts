@@ -37,7 +37,13 @@ import {
   setSelection,
   useAudioStore,
 } from './audioStore';
-import { type BandEditChannel, defaultChannelForSpectroLane, yToSpectroFreq } from './bandEditMath';
+import {
+  type BandEditChannel,
+  clampSpectroBandFreqs,
+  defaultChannelForSpectroLane,
+  resolveBandChannelForChannels,
+  yToSpectroFreq,
+} from './bandEditMath';
 import { specBands } from './spectrumMath';
 import { usableSpectroChannels } from './spectrogramModel';
 import {
@@ -265,14 +271,15 @@ type Drag =
   | {
       kind: 'band';
       lane: number;
-      laneTop: number;
-      laneH: number;
       anchorFrame: number;
       anchorHz: number;
       bands: number;
       nyquist: number;
+      outputNyquist: number;
       channel: BandEditChannel;
+      allChannelsFallback: boolean;
       moved: boolean;
+      aboveMax: boolean;
     }
   | {
       kind: 'loop';
@@ -297,6 +304,7 @@ function hitScene(s: AudioEditorState) {
   }
   const o = overlayOf(s);
   const trimming = s.trim !== null;
+  const bandTool = s.face === 'spectrogram' && s.spectroTool === 'band';
   return {
     loop: !trimming && (s.tool === 'loop' || o.loop) ? o.loop : null,
     fade:
@@ -304,7 +312,7 @@ function hitScene(s: AudioEditorState) {
         ? { inEnd: o.fade.inEnd, outStart: o.fade.outStart }
         : null,
     trim: s.trim && s.trim.bounds !== null ? { start: s.trim.start, end: s.trim.end } : null,
-    selection: s.tool === 'select' ? s.selection : null,
+    selection: !bandTool && s.tool === 'select' ? s.selection : null,
   };
 }
 
@@ -457,25 +465,36 @@ export const AUDIO_POINTER: WavePointer = {
           const lane = c.spectroLaneAt(y);
           if (!lane) return false;
           const rate = s.spectroState?.rate ?? s.view.rate;
-          const totalCh = s.spectroState?.portChannels ?? s.view.channels;
+          const portCh = s.spectroState?.portChannels ?? s.view.channels;
+          const outCh = s.view.channels;
           const bands = specBands(rate).length;
           const nyquist = rate / 2;
+          const outputNyquist = s.view.rate / 2;
           const anchorHz = yToSpectroFreq(y, lane.top, lane.height, bands, nyquist);
-          const mode = usableSpectroChannels(s.spectrogram.channels, totalCh);
-          const channel = defaultChannelForSpectroLane(mode, lane.index, totalCh);
-          setBandEditDraft({ channel });
+          const mode = usableSpectroChannels(s.spectrogram.channels, portCh);
+          const laneChannel = defaultChannelForSpectroLane(mode, lane.index, portCh);
+          const channel = resolveBandChannelForChannels(
+            s.bandChannelAuto ? laneChannel : s.bandEditDraft.channel,
+            outCh,
+          );
+          const allChannelsFallback = outCh > 2 && mode.type === 'split' && lane.index >= 2;
+          if (s.bandChannelAuto || s.bandEditDraft.channel !== channel) {
+            setBandEditDraft({ channel });
+          }
           drag = {
             kind: 'band',
             lane: lane.index,
-            laneTop: lane.top,
-            laneH: lane.height,
             anchorFrame: f,
             anchorHz,
             bands,
             nyquist,
+            outputNyquist,
             channel,
+            allChannelsFallback,
             moved: false,
+            aboveMax: false,
           };
+          setAudioDragging(true);
           return true;
         }
         if (s.tool === 'select') {
@@ -504,22 +523,37 @@ export const AUDIO_POINTER: WavePointer = {
     const s = state();
     switch (d.kind) {
       case 'band': {
-        const hz = yToSpectroFreq(y, d.laneTop, d.laneH, d.bands, d.nyquist);
+        const lane = c.spectroLane(d.lane) ?? c.spectroLaneAt(y);
+        if (!lane) return;
+        const hz = yToSpectroFreq(y, lane.top, lane.height, d.bands, d.nyquist);
         const startFrame = Math.min(d.anchorFrame, f);
         const endFrame = Math.max(d.anchorFrame, f);
-        const lowHz = Math.min(d.anchorHz, hz);
-        const highHz = Math.max(d.anchorHz, hz);
-        if (endFrame > startFrame && highHz > lowHz) {
-          d.moved = true;
-          setBandSelection({
-            startFrame,
-            endFrame,
-            lowHz,
-            highHz,
-            lane: d.lane,
-            channel: d.channel,
-          });
+        const rawLo = Math.min(d.anchorHz, hz);
+        const rawHi = Math.max(d.anchorHz, hz);
+        if (endFrame <= startFrame || rawHi <= rawLo) {
+          d.aboveMax = false;
+          setBandSelection(null);
+          return;
         }
+        const clamped = clampSpectroBandFreqs(d.anchorHz, hz, d.nyquist, d.outputNyquist);
+        if (!clamped) {
+          d.moved = true;
+          d.aboveMax = true;
+          setBandSelection(null);
+          return;
+        }
+        d.moved = true;
+        d.aboveMax = false;
+        setBandSelection({
+          startFrame,
+          endFrame,
+          lowHz: clamped.lowHz,
+          highHz: clamped.highHz,
+          lane: d.lane,
+          channel: d.channel,
+          clampedToMaxHz: clamped.clamped,
+          allChannelsFallback: d.allChannelsFallback,
+        });
         return;
       }
       case 'select':
@@ -562,18 +596,51 @@ export const AUDIO_POINTER: WavePointer = {
       }
     }
   },
-  up(_e, x, _y, canceled) {
+  up(_e, x, y, canceled) {
     const c = audioController();
     const d = drag;
     drag = null;
     if (!c || !d) return;
     const f = c.frameAt(x);
     switch (d.kind) {
-      case 'band':
-        if (canceled || !d.moved) {
+      case 'band': {
+        setAudioDragging(false);
+        if (canceled) {
           setBandSelection(null);
+          return;
         }
+        const lane = c.spectroLane(d.lane) ?? c.spectroLaneAt(y);
+        if (!lane) {
+          setBandSelection(null);
+          return;
+        }
+        const hz = yToSpectroFreq(y, lane.top, lane.height, d.bands, d.nyquist);
+        const startFrame = Math.min(d.anchorFrame, f);
+        const endFrame = Math.max(d.anchorFrame, f);
+        const rawLo = Math.min(d.anchorHz, hz);
+        const rawHi = Math.max(d.anchorHz, hz);
+        if (endFrame <= startFrame || rawHi <= rawLo) {
+          setBandSelection(null);
+          return;
+        }
+        const clamped = clampSpectroBandFreqs(d.anchorHz, hz, d.nyquist, d.outputNyquist);
+        if (!clamped) {
+          setBandSelection(null);
+          notify(t.bandEdit.aboveFreqMaxNotice);
+          return;
+        }
+        setBandSelection({
+          startFrame,
+          endFrame,
+          lowHz: clamped.lowHz,
+          highHz: clamped.highHz,
+          lane: d.lane,
+          channel: d.channel,
+          clampedToMaxHz: clamped.clamped,
+          allChannelsFallback: d.allChannelsFallback,
+        });
         return;
+      }
       case 'select':
         if (!d.moved) {
           setSelection(null);
@@ -623,6 +690,7 @@ export function cancelAudioDrag(): boolean {
   const d = drag;
   if (d?.kind === 'band') {
     drag = null;
+    setAudioDragging(false);
     setBandSelection(null);
     return true;
   }

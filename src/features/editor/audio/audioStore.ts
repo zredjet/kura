@@ -104,7 +104,9 @@ import {
   MAX_BAND_REGIONS,
   bandRegionsJson,
   clampBandRegion,
-  readBandRegions,
+  parseBandRegionsExact,
+  projectBandRegions,
+  resolveBandChannelForChannels,
 } from './bandEditMath';
 import {
   parseSpectroSettings,
@@ -280,6 +282,12 @@ export interface AudioEditorState {
   bandSelection: BandEditSelection | null;
   /** 帯域選択ツールの現在の減衰・フェザー・チャンネル設定（M34a）。 */
   bandEditDraft: BandEditDraft;
+  /** クリック段からチャンネルを自動設定してよいか（ドロップダウンで手動選択すると false。分割切替・ノード/セッション切替で true に戻す）。 */
+  bandChannelAuto: boolean;
+  /**
+   * 連続適用・連続編集で先の未応答変更が失われないように持つチケット付き手元 `regions`（`eqLocal` と同じ設計。M34a）。
+   */
+  bandRegionsLocal: Record<number, { regions: BandEditRegion[]; ticket: number | null }>;
   /** EQ マッチダイアログの開閉と対象 `audio.eq` ノード（null は新規追加。M34a）。 */
   eqMatchDialog: { node: number | null } | null;
   /** スペクトルの面の表示の設定。 */
@@ -362,6 +370,8 @@ function initialState(
     spectroTool: 'select',
     bandSelection: null,
     bandEditDraft: DEFAULT_BAND_EDIT_DRAFT,
+    bandChannelAuto: true,
+    bandRegionsLocal: {},
     eqMatchDialog: null,
     eqBand: null,
     eqHover: null,
@@ -448,7 +458,7 @@ export function overlayOf(s: AudioEditorState): WaveOverlay {
     s.face !== 'spectrogram' &&
     (s.tool === 'fade' || (marks !== null && (inEnd > 0 || outStart < total)));
   const loop = s.local && 'loop' in s.local ? (s.local.loop ?? null) : view.loop;
-  const bandRegions = s.face === 'spectrogram' ? activeBandEditRegions() : [];
+  const bandRegions = s.face === 'spectrogram' ? activeBandEditRegions(s) : [];
   const bandChannelsMode =
     s.face === 'spectrogram'
       ? usableSpectroChannels(s.spectrogram.channels, s.spectroState?.portChannels ?? view.channels)
@@ -476,14 +486,25 @@ export function overlayOf(s: AudioEditorState): WaveOverlay {
   };
 }
 
-/** 選択中または最新の有効な `audio.band_edit` ノードの領域一覧（スペクトログラム重ね表示用）。 */
-function activeBandEditRegions(): BandEditRegion[] {
+/** ノードの現在の `regions`（未応答のチケット付きローカル状態優先・既存浮動小数精度を保持）。 */
+export function bandRegionsForNode(node: number): BandEditRegion[] {
+  const local = useAudioStore.getState().bandRegionsLocal[node];
+  if (local) return local.regions;
+  return parseBandRegionsExact(useEditorStore.getState().doc.nodes[node]?.params);
+}
+
+/** 選択中または最新の有効な `audio.band_edit` ノードの領域一覧（下流 trim / resample を順射影して重ね表示）。 */
+function activeBandEditRegions(s: AudioEditorState): BandEditRegion[] {
   const { doc, selected } = useEditorStore.getState();
   const nodeId = targetNode(doc, selected, 'audio.band_edit');
   if (nodeId === null) return [];
   const node = doc.nodes[nodeId];
   if (!node || !node.enabled) return [];
-  return readBandRegions(node.params);
+  const regions = s.bandRegionsLocal[nodeId]?.regions ?? parseBandRegionsExact(node.params);
+  const viewNode = s.view?.nodes.find((n) => n.id === nodeId);
+  if (!viewNode) return regions;
+  const map = viewNode.marks?.type === 'bandEdit' ? viewNode.marks.map : null;
+  return projectBandRegions(regions, map);
 }
 
 /** フェードの曲線（ノードの引数。なければ直線）。 */
@@ -730,6 +751,30 @@ export function isAudioEditBusy(): boolean {
   return useEditorStore.getState().mlBusy || useAudioStore.getState().autoTrimBusy;
 }
 
+/** EQ マッチの起動・適用を抑止すべき状態か（編集中ビジー・保存中・開き直し待ち・仮値プレビュー中）。 */
+export function isEqMatchBlocked(): boolean {
+  const ed = useEditorStore.getState();
+  return (
+    isAudioEditBusy() ||
+    ed.status?.saving != null ||
+    Boolean(ed.status?.needsReopen) ||
+    Boolean(ed.status?.provisional)
+  );
+}
+
+/** EQ マッチの抑止状態（React コンポーネント用）。 */
+export function useEqMatchBlocked(): boolean {
+  const autoTrimBusy = useAudioStore((s) => s.autoTrimBusy);
+  const edBlocked = useEditorStore(
+    (s) =>
+      s.mlBusy ||
+      s.status?.saving != null ||
+      Boolean(s.status?.needsReopen) ||
+      Boolean(s.status?.provisional),
+  );
+  return autoTrimBusy || edBlocked;
+}
+
 /**
  * 面を替える（スペクトル・スペクトログラムへ替えるときは切り詰め・フェード・ループの道具を片付けて「選択」に戻す。どちらの
  * 面でも切り詰め・フェード・ループは波形に戻して行う）。
@@ -762,7 +807,7 @@ export function setAudioFace(face: AudioFace): void {
 
 /** EQ マッチダイアログを開く（`node` が null なら適用時に新規 `audio.eq` を追加。M34a）。 */
 export function openEqMatch(node: number | null): void {
-  if (isAudioEditBusy()) return;
+  if (isEqMatchBlocked()) return;
   useAudioStore.setState({ eqMatchDialog: { node } });
 }
 
@@ -784,7 +829,7 @@ export function setSpectroTool(spectroTool: 'select' | 'band'): void {
   });
 }
 
-/** スペクトログラム面の道具をトグルする（B キー。M34a）。 */
+/** スペクトログラム面の道具をトグルする（E キー。M34a）。 */
 export function toggleSpectroTool(): void {
   const cur = useAudioStore.getState().spectroTool;
   setSpectroTool(cur === 'band' ? 'select' : 'band');
@@ -802,16 +847,40 @@ export function clearBandSelection(): boolean {
   return true;
 }
 
-/** 帯域選択ツールのドラフト設定を更新する（M34a）。 */
-export function setBandEditDraft(patch: Partial<BandEditDraft>): void {
-  const cur = useAudioStore.getState().bandEditDraft;
-  useAudioStore.setState({ bandEditDraft: { ...cur, ...patch } });
+/** 帯域選択ツールのドラフト設定を更新する（`manualChannel` 指定時は自動追従を止め手動選択を保持。M34a）。 */
+export function setBandEditDraft(
+  patch: Partial<BandEditDraft>,
+  opts?: { manualChannel?: boolean },
+): void {
+  const s = useAudioStore.getState();
+  const outCh = s.view?.channels ?? s.source?.channels ?? 2;
+  const merged = { ...s.bandEditDraft, ...patch };
+  merged.channel = resolveBandChannelForChannels(merged.channel, outCh);
+  useAudioStore.setState({
+    bandEditDraft: merged,
+    ...(opts?.manualChannel ? { bandChannelAuto: false } : {}),
+  });
+}
+
+/** `audio.band_edit` ノードの `regions` をチケット付き手元バッファ経由で 1 Undo 手送信する（連続操作ロスト防止。M34a）。 */
+export function sendBandRegions(node: number, regions: BandEditRegion[]): number | null {
+  if (isAudioEditBusy()) return null;
+  const ticket = sendParam(node, 'regions', {
+    kind: 'set',
+    value: bandRegionsJson(regions),
+  });
+  if (ticket === null && live() !== null) return null;
+  const cur = useAudioStore.getState().bandRegionsLocal;
+  useAudioStore.setState({
+    bandRegionsLocal: { ...cur, [node]: { regions, ticket } },
+  });
+  return ticket;
 }
 
 /**
  * 現在の 2D 帯域選択を `audio.band_edit` v1 へ 1 Undo 手で適用する（M34a）。
- * 選択中または最新の有効な `audio.band_edit` ノード（下流に時間変換操作がない場合）へ追記し、
- * なければ末尾に新規ノードを追加する。64 領域上限を超える場合は日本語通知して中止する。
+ * 選択中または最新の有効かつ空きのある `audio.band_edit` ノード（下流に時間変換操作がない場合）へ追記し、
+ * 無効ノード・64 領域満杯・下流 trim/resample ありの場合は末尾へ新規有効ノードを追加する。
  */
 export function applyBandSelection(): boolean {
   if (isAudioEditBusy()) return false;
@@ -822,6 +891,8 @@ export function applyBandSelection(): boolean {
 
   const { doc, selected } = useEditorStore.getState();
   const draft = s.bandEditDraft;
+  const outChannels = s.view?.channels ?? s.source?.channels ?? 2;
+  const effectiveChannel = resolveBandChannelForChannels(draft.channel, outChannels);
   const region = clampBandRegion({
     startFrame: sel.startFrame,
     endFrame: sel.endFrame,
@@ -830,13 +901,17 @@ export function applyBandSelection(): boolean {
     gainDb: draft.gainDb,
     featherMs: draft.featherMs,
     featherOct: draft.featherOct,
-    channel: draft.channel,
+    channel: effectiveChannel,
   });
 
-  // 既存 `audio.band_edit` ノードへ追記できるのは、下流に時間座標を変える操作（trim / resample）がない場合のみ
+  // 既存 `audio.band_edit` ノードへ追記できるのは、有効で 64 領域未満かつ下流に時間変換操作がない場合のみ
   const candidate = targetNode(doc, selected, 'audio.band_edit');
+  const candidateExisting = candidate !== null ? bandRegionsForNode(candidate) : [];
   const canAppend = (() => {
     if (candidate === null) return false;
+    const node = doc.nodes[candidate];
+    if (!node || !node.enabled) return false;
+    if (candidateExisting.length >= MAX_BAND_REGIONS) return false;
     const idx = doc.order.indexOf(candidate);
     if (idx < 0) return false;
     for (let i = idx + 1; i < doc.order.length; i++) {
@@ -850,15 +925,7 @@ export function applyBandSelection(): boolean {
   })();
 
   if (canAppend && candidate !== null) {
-    const existing = readBandRegions(doc.nodes[candidate]?.params);
-    if (existing.length >= MAX_BAND_REGIONS) {
-      notify(t.bandEdit.regionsFull(MAX_BAND_REGIONS));
-      return false;
-    }
-    const ticket = sendParam(candidate, 'regions', {
-      kind: 'set',
-      value: bandRegionsJson([...existing, region]),
-    });
+    const ticket = sendBandRegions(candidate, [...candidateExisting, region]);
     if (ticket === null) return false;
     useAudioStore.setState({ bandSelection: null });
     notify(t.bandEdit.appliedNotice);
@@ -1017,25 +1084,45 @@ export function setEqHover(band: number | null): void {
 
 /**
  * イコライザを足す（面のダブルクリック・山からのドラッグで、イコライザがないとき。P5・P6）：正規化があればその前、なければ
- * 末尾に、バンドの列 `bands` で 1 手で足し、足したノードを選ぶ。
+ * 末尾に、バンドの列 `bands` で 1 手で足し、足したノードを選ぶ。送信できたか真偽を返す。
  */
-export function addEqNode(bands: EqBand[]): void {
-  if (isAudioEditBusy()) return;
+export function addEqNode(bands: EqBand[]): boolean {
+  if (isAudioEditBusy()) return false;
   const rt = live();
-  if (!rt) return;
+  if (!rt) return false;
   const order = useEditorStore.getState().doc.order;
   const nodes = useEditorStore.getState().doc.nodes;
   const norm = order.findIndex((id) => nodes[id]?.op === 'audio.normalize');
   const at = norm >= 0 ? norm : order.length;
   const desc = opSpec('audio.eq');
-  if (!desc) return;
+  if (!desc) return false;
   const params = eqJson({ bands, phase: 'minimum', gainDb: 0 }) as Record<string, never>;
   const pushed = rt.ctx.push(
     addSteps(at, desc.id, desc.version, params).map((step) => ({ step })),
     { selectCreated: true },
   );
-  if (!pushed) return;
+  if (!pushed) return false;
   useAudioStore.setState({ eqLocal: null, eqBand: 0 });
+  return true;
+}
+
+/**
+ * EQ マッチ結果を既存 `audio.eq` ノードへ 1 Undo 手で適用する（無効ノードは同時に有効化。M34a）。
+ * 送信できたか真偽を返す。
+ */
+export function applyEqMatchToNode(node: number, bands: EqBand[]): boolean {
+  if (isEqMatchBlocked()) return false;
+  const rt = live();
+  if (!rt) return false;
+  const target = useEditorStore.getState().doc.nodes[node];
+  if (!target || target.op !== 'audio.eq') return false;
+  const pushed = rt.ctx.push(
+    [{ step: { type: 'applyEqMatch', node, bands: bandsJson(bands) } }],
+    {},
+  );
+  if (!pushed) return false;
+  useAudioStore.setState({ eqLocal: null, eqBand: 0 });
+  return true;
 }
 
 /** スペクトルの面の表示の設定を替える（覚える）。 */
@@ -1047,16 +1134,25 @@ export function setSpectrumSettings(patch: Partial<SpectrumSettings>): void {
 
 /** スペクトログラムの表示の設定を替える（M17 段 8。見た目の設定なので localStorage に覚える）。 */
 export function setSpectrogramSettings(patch: Partial<SpectroSettings>): void {
-  const next = { ...useAudioStore.getState().spectrogram, ...patch };
+  const cur = useAudioStore.getState().spectrogram;
+  const next = { ...cur, ...patch };
   saveSpectroSettings(next);
-  useAudioStore.setState({ spectrogram: next });
+  const channelsChanged =
+    patch.channels !== undefined && JSON.stringify(patch.channels) !== JSON.stringify(cur.channels);
+  useAudioStore.setState({
+    spectrogram: next,
+    ...(channelsChanged ? { bandChannelAuto: true } : {}),
+  });
 }
 
 /** スペクトログラムの見る所を替える（M17 段 8。開いている間だけ覚える）。 */
 export function setSpectroPort(port: SpectroPort): void {
   const now = useAudioStore.getState().spectroPort;
   if (samePort(now, port)) return;
-  useAudioStore.setState({ spectroPort: port.node === null ? OUTPUT_PORT : port });
+  useAudioStore.setState({
+    spectroPort: port.node === null ? OUTPUT_PORT : port,
+    bandChannelAuto: true,
+  });
 }
 
 /** 選んでよいチャンネルにする（入力のチャンネル数で選べないものは和に）。 */
@@ -1520,6 +1616,29 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
         JSON.stringify(readEqOf(n?.op, n?.params).bands) === JSON.stringify(local.bands);
       if (acked || same) useAudioStore.setState({ eqLocal: null });
     }
+    // チケット付き帯域領域ローカルバッファ：ack 済み・削除済みノード分を解放する（M34a）
+    const bandLocal = useAudioStore.getState().bandRegionsLocal;
+    const bandIds = Object.keys(bandLocal);
+    if (bandIds.length > 0) {
+      let changed = false;
+      const nextLocal: Record<number, { regions: BandEditRegion[]; ticket: number | null }> = {};
+      for (const k of bandIds) {
+        const nid = Number(k);
+        const entry = bandLocal[nid];
+        if (!entry) continue;
+        const acked = entry.ticket !== null && now.acked >= entry.ticket;
+        const missing = now.doc.nodes[nid] === undefined;
+        if (acked || missing) {
+          changed = true;
+        } else {
+          nextLocal[nid] = entry;
+        }
+      }
+      if (changed) useAudioStore.setState({ bandRegionsLocal: nextLocal });
+    }
+    if (now.selected !== before.selected) {
+      useAudioStore.setState({ bandChannelAuto: true });
+    }
     // サイドチェーンを直している：ほかのノードを選んだ・ノードが消えた（コンプレッサーでなくなった）らやめる（M18 段 5）
     const chain = useAudioStore.getState().sidechainEdit;
     if (
@@ -1627,6 +1746,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
       }
       // ドラッグの手元の値は捨てる（文書の値を出す）
       rt.patch.local = null;
+      rt.patch.bandRegionsLocal = {};
     },
     applyView(view, info) {
       if (view.type !== 'audio') return;
@@ -1692,6 +1812,20 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
       if (s.selection && s.selection.end > view.frames) {
         const end = view.frames;
         rt.patch.selection = s.selection.start < end ? { start: s.selection.start, end } : null;
+      }
+      // タイムライン座標系（長さ・レート・sourceMap）が変わったら進行中の帯域選択をクリアする
+      if (
+        s.bandSelection !== null &&
+        prev &&
+        (prev.frames !== view.frames ||
+          prev.rate !== view.rate ||
+          JSON.stringify(prev.sourceMap) !== JSON.stringify(view.sourceMap))
+      ) {
+        rt.patch.bandSelection = null;
+      }
+      // モノラル出力時はドラフトチャンネルを `'all'` へ強制整列する
+      if (view.channels <= 1 && s.bandEditDraft.channel !== 'all') {
+        rt.patch.bandEditDraft = { ...s.bandEditDraft, channel: 'all' };
       }
       // 切り詰めの枠：その操作の入力（仮に無効にした結果）を表示し終えたら、その表示の印と長さで枠を置く。外した表示
       // でも写せなければ、枠を出さずに引数パネルで直すよう知らせる（仮の値は結果を受け終えてから捨てる）

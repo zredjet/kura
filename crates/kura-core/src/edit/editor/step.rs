@@ -1108,6 +1108,54 @@ fn apply_one_step(e: &Engine, st: &mut State, step: Step) -> Result<Option<NodeI
                     })
             }
         }
+        Step::ApplyEqMatch { node, bands } => {
+            use kura_engine::{Issue, IssueCode};
+            let head = st.session.head();
+            let Some(view) = head.node(node) else {
+                return Err(EngineError::Invalid(Issues::one(Issue::error(
+                    IssueCode::BadParams,
+                    format!("ノード {} はありません", node.0),
+                ))));
+            };
+            if view.op != "audio.eq" {
+                return Err(EngineError::Invalid(Issues::one(Issue::error(
+                    IssueCode::BadParams,
+                    "このノードは audio.eq ではありません",
+                ))));
+            }
+            let mut params = match view.params {
+                kura_engine::session::ParamsView::Json(v) => v.clone(),
+                kura_engine::session::ParamsView::Log { shell, .. } => shell.clone(),
+            };
+            match &mut params {
+                Json::Object(map) => {
+                    map.insert("bands".into(), bands);
+                }
+                _ => {
+                    params = serde_json::json!({
+                        "bands": bands,
+                        "phase": "minimum",
+                        "gainDb": 0.0,
+                    });
+                }
+            }
+            let edit = if view.enabled {
+                Edit::SetParams { node, params }
+            } else {
+                let mut graph = head.to_graph();
+                let Some(n) = graph.nodes.iter_mut().find(|n| n.id == node) else {
+                    return Err(EngineError::Invalid(Issues::one(Issue::error(
+                        IssueCode::BadParams,
+                        format!("ノード {} はありません", node.0),
+                    ))));
+                };
+                n.params = params;
+                n.enabled = true;
+                Edit::Replace { graph }
+            };
+            let c = commit_doc_checked(e, st, edit, CommitMode::Step)?;
+            Ok(c.created)
+        }
         Step::AutoAdjust { .. }
         | Step::WhiteBalancePick { .. }
         | Step::ApplyPreset { .. }
