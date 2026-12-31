@@ -35,6 +35,7 @@ import {
   SelectBrushGroup,
   SelectionActionRow,
   SelectionCombineGroup,
+  SelectSamGroup,
   SelectSubjectGroup,
 } from './capsule/SelectionGroups';
 import { TextGroup } from './capsule/TextGroup';
@@ -70,6 +71,7 @@ export function ToolSettings() {
   const view = useImageStore((s) => s.view);
   const selectedLayerId = useImageStore((s) => s.selectedLayerId);
   const source = useEditorStore((s) => s.source);
+  const isRecipeMode = useEditorStore((s) => s.recipe !== null);
   const indexed = targetPixelFormat(view, selectedLayerId) === 'indexed8';
   const colorSpace = view?.colorSpace ?? 'srgb';
   const crop = useImageStore((s) => s.crop);
@@ -240,6 +242,10 @@ export function ToolSettings() {
 
               {tool === 'selectSubject' && (
                 <SelectSubjectGroup disabled={mlBusy || compareHold || multiFrame} />
+              )}
+
+              {tool === 'sam' && (
+                <SelectSamGroup disabled={mlBusy || compareHold || multiFrame || isRecipeMode} />
               )}
 
               {tool === 'selectWand' && (

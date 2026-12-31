@@ -188,7 +188,9 @@ export function layerMetaSummary(layer: EditLayerSummaryDto, doc: EditorDoc): st
         ? t.ml.originForeground
         : layer.mlMaskGenerator === 'vision.person/1'
           ? t.ml.originPerson
-          : null;
+          : layer.mlMaskGenerator === 'coreml.sam2/1'
+            ? t.ml.originSam
+            : null;
     if (origin) parts.push(origin);
     if (layer.mlMaskStale) parts.push(t.ml.staleTag);
   }

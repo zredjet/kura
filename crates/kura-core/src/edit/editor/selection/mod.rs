@@ -31,7 +31,8 @@ pub(super) use apply::{
     port_to_subgraph, remove_node_mask,
 };
 pub(super) use eval::{
-    apply_fixed_mask_selection, ensure_fixed_slot_in_graph, evaluate_selection_expr,
+    apply_fixed_mask_selection, apply_fixed_mask_selection_from_base, ensure_fixed_slot_in_graph,
+    evaluate_selection_expr, restore_selection_expr,
 };
 #[allow(unused_imports)]
 pub(super) use eval::{evaluate_and_publish_or_clear, scan_mask_tiles};
@@ -41,7 +42,8 @@ pub(super) use mask_view::{
 };
 pub(super) use state::{
     ImageSizeStatus, PUBLISHED_MASK_LRU, PUBLISHED_MASK_MAX_BYTES, PublishedMask,
-    PublishedSelection, SelectionState, image_size_status, require_single_image,
+    PublishedSelection, SamSelectionSession, SelectionState, image_size_status,
+    require_single_image,
 };
 pub(super) use timeline::{
     on_direct_doc_redo, on_direct_doc_undo, record_doc_commit, sync_after_step, unified_redo,

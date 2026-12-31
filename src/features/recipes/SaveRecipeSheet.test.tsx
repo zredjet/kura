@@ -638,4 +638,169 @@ describe('SaveRecipeSheet（M32a ML・無音自動トリム）', () => {
     resolveCreate(303);
     await waitFor(() => expect(saveBtn).toBeEnabled());
   });
+
+  it('SAM 2.1 クリック選択マスク（coreml.sam2/1）は通常モード・見本モードの両方で既定除外する', () => {
+    const refine: EditNodeDto = {
+      id: 1,
+      op: 'mask.refine',
+      v: 1,
+      enabled: true,
+      inputs: [{ from: 'input', id: 1 }],
+      params: { morph: 0, feather: 0, invert: false },
+      log: null,
+    } as unknown as EditNodeDto;
+    const adj: EditNodeDto = {
+      id: 2,
+      op: 'adjust.exposure',
+      v: 1,
+      enabled: true,
+      inputs: [{ from: 'input', id: 0 }],
+      params: { ev: 1.0 },
+      log: null,
+    } as unknown as EditNodeDto;
+    const blend: EditNodeDto = {
+      id: 3,
+      op: 'layer.blend',
+      v: 2,
+      enabled: true,
+      inputs: [
+        { from: 'input', id: 0 },
+        { from: 'node', id: 2 },
+        { from: 'node', id: 1 },
+      ],
+      params: { mode: 'normal', composite: 'over', opacity: 1, offset: { x: 0, y: 0 } },
+      log: null,
+    } as unknown as EditNodeDto;
+
+    const samView = {
+      rev: 1,
+      level: 0,
+      fullWidth: 64,
+      fullHeight: 64,
+      frames: [],
+      format: 'rgba8',
+      colorSpace: 'srgb',
+      unmanagedColorProfile: null,
+      fallback: null,
+      nodes: [],
+      layers: {
+        layers: [
+          {
+            id: 3,
+            name: '露光量',
+            kind: 'adjustment',
+            visible: true,
+            opacity: 1,
+            mode: 'normal',
+            composite: 'over',
+            offset: { x: 0, y: 0 },
+            locked: false,
+            effectivelyLocked: false,
+            parentId: null,
+            depth: 0,
+            hasMask: true,
+            maskRef: { node: 3, port: 2 },
+            mlMaskGenerator: 'coreml.sam2/1',
+            fixedInput: null,
+            effectsCount: 0,
+            text: null,
+            shape: null,
+            adjustOp: 'adjust.exposure',
+            blendClipped: false,
+            hasSelection: false,
+            isolated: false,
+            expanded: true,
+            childCount: 0,
+          },
+        ],
+        canvas: { width: 64, height: 64 },
+      },
+    } as unknown as NonNullable<ReturnType<typeof useImageStore.getState>['view']>;
+
+    // 通常モード（recipe === null）
+    useEditorStore.setState({
+      phase: 'open',
+      session: 'sess-sam-normal',
+      kind: 'image',
+      source: { kind: 'image', width: 64, height: 64, frames: null, format: 'rgba8', audio: null },
+      doc: {
+        order: [1, 2, 3],
+        nodes: { 1: refine, 2: adj, 3: blend },
+        outputs: [
+          {
+            id: 0,
+            from: { from: 'node', id: 3 },
+            format: { type: 'keep' },
+            expand: { type: 'one' },
+          },
+        ],
+      },
+      recipe: null,
+      pendingSteps: false,
+      layersUnfolded: false,
+    });
+    useImageStore.setState({ view: samView });
+
+    const { unmount } = render(<SaveRecipeSheet closeAfter={null} />);
+    expect(screen.queryByText(ja.saveRecipe.mlIncludedBadge)).toBeNull();
+    const normalCb = screen.getAllByRole('checkbox')[0]!;
+    expect(normalCb).not.toBeChecked();
+    expect(normalCb).toBeDisabled();
+    expect(screen.getByText(ja.saveRecipe.unsupportedMlMaskReason)).toBeInTheDocument();
+    // 無効化されたチェックボックスをクリックしてもチェックされず keep に混入しない（M4）
+    fireEvent.click(normalCb);
+    expect(normalCb).not.toBeChecked();
+    unmount();
+
+    // 見本モード（recipe !== null）でも無効化＋既定除外
+    useEditorStore.setState({
+      recipe: {
+        id: 11,
+        name: '見本',
+        description: '',
+        bindings: [],
+        withFormat: false,
+        preSteps: [],
+        savedFormat: null,
+        savedHead: 1,
+      },
+    });
+    const { unmount: unmountSample } = render(<SaveRecipeSheet closeAfter={null} />);
+    expect(screen.queryByText(ja.saveRecipe.mlIncludedBadge)).toBeNull();
+    const sampleCb = screen.getAllByRole('checkbox')[0]!;
+    expect(sampleCb).not.toBeChecked();
+    expect(sampleCb).toBeDisabled();
+    fireEvent.click(sampleCb);
+    expect(sampleCb).not.toBeChecked();
+    unmountSample();
+
+    // coreml.lama/1 修復パッチも同様に理由付きでチェックボックス無効化されること（M4）
+    const lamaView = {
+      ...samView,
+      layers: {
+        ...samView.layers,
+        layers: [
+          {
+            ...samView.layers!.layers[0],
+            id: 3,
+            name: '修復',
+            kind: 'pixel',
+            hasMask: false,
+            maskRef: null,
+            mlMaskGenerator: null,
+            mlPatchGenerator: 'coreml.lama/1',
+            mlPatchStale: false,
+            adjustOp: null,
+          },
+        ],
+      },
+    } as unknown as NonNullable<ReturnType<typeof useImageStore.getState>['view']>;
+    useEditorStore.setState({ recipe: null });
+    useImageStore.setState({ view: lamaView });
+    render(<SaveRecipeSheet closeAfter={null} />);
+    const lamaCb = screen.getAllByRole('checkbox')[0]!;
+    expect(lamaCb).not.toBeChecked();
+    expect(lamaCb).toBeDisabled();
+    expect(screen.getByText(ja.saveRecipe.unsupportedMlPatchReason)).toBeInTheDocument();
+  });
 });

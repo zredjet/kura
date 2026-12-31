@@ -19,7 +19,7 @@
 //!   ごとに作り直す）。試聴の `/pcm` の作業用のファイル作りなど、ジョブでないその場の用意が見張りに使い、閉じたら止まる
 //!   （作りかけの `.part` は消える）。エディタの開く途中の中止（`editor::cancel_open`・`close_editor`）とは別の道。
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -142,9 +142,44 @@ pub struct EngineServices {
     ml_models: OnceLock<Option<Arc<crate::ml_models::MlModelManager>>>,
     /// アプリ全体で ML 推論の実行枠（同時 1 本）を優先度付きで調停するキュー（M32a）。
     ml_arbiter: Arc<MlArbiter>,
+    /// `staging/sam2-emb/` 埋め込みキャッシュのライフサイクル調停（H3：最後のエディタ終了かつ進行中 SAM 操作 0 のときだけ片付ける）。
+    sam2_cache_gate: Mutex<Sam2CacheGate>,
     /// テストの割り込み（保存の流れの途中の段。保存のジョブの割り込みと同じもの。M13 段 3 の検証の直し）。
     #[cfg(test)]
     hook: Mutex<Option<crate::edit::save::Hook>>,
+}
+
+/// `staging/sam2-emb/` 埋め込みキャッシュの活性エディタ集合と進行中 SAM 推論数（H3）。
+#[derive(Default)]
+struct Sam2CacheGate {
+    editors: BTreeSet<String>,
+    in_flight_ops: usize,
+    clear_pending: bool,
+}
+
+/// SAM 2.1 埋め込みキャッシュ利用中であることを示す RAII ガード（H3）。
+/// 保持中は `Editor::shutdown()` からのキャッシュ全体削除を遅延させ、最後のエディタ終了かつ
+/// 進行中 SAM 操作が 0 になった時点で安全に片付ける。
+pub(crate) struct Sam2CacheUseGuard {
+    services: Arc<EngineServices>,
+    staging_dir: PathBuf,
+}
+
+impl Drop for Sam2CacheUseGuard {
+    fn drop(&mut self) {
+        let mut gate = self
+            .services
+            .sam2_cache_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        gate.in_flight_ops = gate.in_flight_ops.saturating_sub(1);
+        if gate.in_flight_ops == 0 && gate.editors.is_empty() && gate.clear_pending {
+            gate.clear_pending = false;
+            // M-R1: リーフ錠 `sam2_cache_gate` を保持したまま掃除し、
+            //       新セッション登録・キャッシュ利用との TOCTOU 競合を塞ぐ。
+            crate::ml_worker::sam2::clear_embedding_cache(&self.staging_dir);
+        }
+    }
 }
 
 /// 貸す入力のアンカーの使い方（保存の `AnchorUse` の、作ったものを除いた形）。
@@ -204,6 +239,7 @@ impl EngineServices {
             ml_provider: OnceLock::new(),
             ml_models: OnceLock::new(),
             ml_arbiter: Arc::new(MlArbiter::new()),
+            sam2_cache_gate: Mutex::new(Sam2CacheGate::default()),
             #[cfg(test)]
             hook: Mutex::new(None),
         }
@@ -233,6 +269,55 @@ impl EngineServices {
     /// アプリ全体の ML 推論優先度調停キュー（Editor = `Interactive`、Batch = `Bulk`。M32a）。
     pub fn ml_arbiter(&self) -> &Arc<MlArbiter> {
         &self.ml_arbiter
+    }
+
+    /// 開設中のエディタセッションを SAM 2.1 埋め込みキャッシュの活性集合へ登録する（H3）。
+    pub(crate) fn register_editor_session(&self, session_id: &str) {
+        let mut gate = self
+            .sam2_cache_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        gate.editors.insert(session_id.to_string());
+        gate.clear_pending = false;
+    }
+
+    /// 終了するエディタセッションを SAM 2.1 埋め込みキャッシュの活性集合から外し、
+    /// 最後のエディタ終了かつ進行中 SAM 操作 0 のときだけ `staging/sam2-emb/` を掃除する（H3・M-R1）。
+    pub(crate) fn unregister_editor_session(&self, session_id: &str, staging_dir: &Path) {
+        let mut gate = self
+            .sam2_cache_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !gate.editors.remove(session_id) {
+            return;
+        }
+        if gate.editors.is_empty() {
+            if gate.in_flight_ops == 0 {
+                gate.clear_pending = false;
+                // M-R1: リーフ錠 `sam2_cache_gate` を保持したまま掃除し、
+                //       新セッション登録・キャッシュ利用との TOCTOU 競合を塞ぐ。
+                crate::ml_worker::sam2::clear_embedding_cache(staging_dir);
+            } else {
+                gate.clear_pending = true;
+            }
+        }
+    }
+
+    /// SAM 2.1 の埋め込みキャッシュ参照・生成・復号の実行期間を守る RAII ガードを取得する（H3）。
+    pub(crate) fn acquire_sam2_cache_use(
+        self: &Arc<Self>,
+        staging_dir: PathBuf,
+    ) -> Sam2CacheUseGuard {
+        let mut gate = self
+            .sam2_cache_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        gate.in_flight_ops = gate.in_flight_ops.saturating_add(1);
+        drop(gate);
+        Sam2CacheUseGuard {
+            services: Arc::clone(self),
+            staging_dir,
+        }
     }
 
     /// ライブラリを閉じる・切り替える：中止の印（[`EngineServices::closing`]）を立てる。試聴の `/pcm` の作業用のファイル作り
@@ -875,5 +960,97 @@ mod tests {
         // WaiterGuard アンワインドで残骸が消えているため、直後の Bulk も即座に取得可能
         drop(next);
         assert!(arbiter.acquire(MlPriority::Bulk, &NoMonitor).is_ok());
+    }
+
+    /// M32b-3 M-R1 回帰：`unregister_editor_session` および `Sam2CacheUseGuard::drop` のキャッシュ掃除が
+    /// `sam2_cache_gate` 保持下で直列化され、並行する新規セッション登録・使用が書き込んだエントリを
+    /// TOCTOU で誤削除しないこと。
+    #[test]
+    fn sam2_cache_gate_serializes_clear_against_concurrent_new_session() {
+        use std::sync::Barrier;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (_, services) = services();
+        let services = Arc::new(services);
+        let staging = dir.path().to_path_buf();
+        let cache_root = crate::ml_worker::sam2::embedding_cache_root(&staging);
+
+        // 1. `unregister_editor_session`（即時掃除経路）と新規セッション登録・使用の並行競合
+        for round in 0..40usize {
+            let old_id = format!("old-unreg-{round}");
+            let new_id = format!("new-unreg-{round}");
+            std::fs::create_dir_all(&cache_root).unwrap();
+            std::fs::write(cache_root.join("stale.marker"), b"old").unwrap();
+            services.register_editor_session(&old_id);
+
+            let barrier = Arc::new(Barrier::new(2));
+            let s1 = Arc::clone(&services);
+            let st1 = staging.clone();
+            let b1 = Arc::clone(&barrier);
+            let t1 = std::thread::spawn(move || {
+                b1.wait();
+                s1.unregister_editor_session(&old_id, &st1);
+            });
+
+            barrier.wait();
+            services.register_editor_session(&new_id);
+            let guard = services.acquire_sam2_cache_use(staging.clone());
+            std::fs::create_dir_all(&cache_root).unwrap();
+            let fresh_file = cache_root.join(format!("fresh-unreg-{round}.marker"));
+            std::fs::write(&fresh_file, b"new").unwrap();
+
+            t1.join().unwrap();
+            assert!(
+                fresh_file.exists(),
+                "round {round}: 新セッション登録後に作成したキャッシュが旧セッション終了の TOCTOU で消えてはならない"
+            );
+
+            drop(guard);
+            services.unregister_editor_session(&new_id, &staging);
+            assert!(
+                !cache_root.exists(),
+                "round {round}: 最後のセッション終了でキャッシュが片付くこと"
+            );
+        }
+
+        // 2. `Sam2CacheUseGuard::drop`（遅延掃除経路）と新規セッション登録・使用の並行競合
+        for round in 0..40usize {
+            let old_id = format!("old-guard-{round}");
+            let new_id = format!("new-guard-{round}");
+            std::fs::create_dir_all(&cache_root).unwrap();
+            std::fs::write(cache_root.join("stale.marker"), b"old").unwrap();
+            services.register_editor_session(&old_id);
+            let old_guard = services.acquire_sam2_cache_use(staging.clone());
+            // 先に旧セッション終了 → clear_pending = true で掃除を遅延
+            services.unregister_editor_session(&old_id, &staging);
+            assert!(cache_root.exists());
+
+            let barrier = Arc::new(Barrier::new(2));
+            let b1 = Arc::clone(&barrier);
+            let t1 = std::thread::spawn(move || {
+                b1.wait();
+                drop(old_guard);
+            });
+
+            barrier.wait();
+            services.register_editor_session(&new_id);
+            let new_guard = services.acquire_sam2_cache_use(staging.clone());
+            std::fs::create_dir_all(&cache_root).unwrap();
+            let fresh_file = cache_root.join(format!("fresh-guard-{round}.marker"));
+            std::fs::write(&fresh_file, b"new").unwrap();
+
+            t1.join().unwrap();
+            assert!(
+                fresh_file.exists(),
+                "round {round}: 新セッション登録後に作成したキャッシュが旧ガード解放の TOCTOU で消えてはならない"
+            );
+
+            drop(new_guard);
+            services.unregister_editor_session(&new_id, &staging);
+            assert!(
+                !cache_root.exists(),
+                "round {round}: 最後のセッション終了でキャッシュが片付くこと"
+            );
+        }
     }
 }

@@ -733,6 +733,9 @@ fn selection_op_locked(
             ))));
         }
         SelectionOp::CommitPreview => {
+            if st.selection.sam_session.take().is_some() {
+                st.selection.bump_change_seq();
+            }
             if let Some(prov) = st.selection.provisional.take() {
                 st.selection.bump_change_seq();
                 let prev = st.selection.current.clone();
@@ -764,6 +767,9 @@ fn selection_op_locked(
             ))));
         }
         SelectionOp::CancelPreview => {
+            if st.selection.sam_session.take().is_some() {
+                st.selection.bump_change_seq();
+            }
             if st.selection.provisional.take().is_some() {
                 st.selection.bump_change_seq();
                 if let Err(e) = evaluate_and_publish_or_clear(editor, st, vp, mon) {
@@ -777,6 +783,9 @@ fn selection_op_locked(
             ))));
         }
         SelectionOp::Undo => {
+            if st.selection.sam_session.take().is_some() {
+                st.selection.bump_change_seq();
+            }
             let had_prov = st.selection.provisional.take().is_some();
             if let Some(prev) = st.selection.undo_stack.pop_back() {
                 st.selection.bump_change_seq();
@@ -807,6 +816,9 @@ fn selection_op_locked(
             ))));
         }
         SelectionOp::Redo => {
+            if st.selection.sam_session.take().is_some() {
+                st.selection.bump_change_seq();
+            }
             let had_prov = st.selection.provisional.take().is_some();
             if let Some(next) = st.selection.redo_stack.pop() {
                 st.selection.bump_change_seq();
@@ -1131,6 +1143,9 @@ fn selection_op_locked(
         None => None,
     };
 
+    if st.selection.sam_session.take().is_some() {
+        st.selection.bump_change_seq();
+    }
     if is_preview {
         if st.selection.provisional != candidate {
             st.selection.bump_change_seq();
@@ -1202,6 +1217,22 @@ pub(in crate::edit::editor) fn apply_fixed_mask_selection(
     vp: &ImageViewport,
     mon: &dyn Monitor,
 ) -> Result<SelectionSummary, EditorError> {
+    st.selection.sam_session = None;
+    let base_expr = st.selection.current.clone();
+    apply_fixed_mask_selection_from_base(editor, st, base_expr, hash, combine, vp, mon)
+}
+
+/// 基準選択式 `base_expr`（`S0`）に対して固定素材マスク `hash` を `combine` モードで合成し、
+/// 選択履歴・統合タイムライン・公開タイルを更新する（M32b-3 H1：SAM 2.1 の複数クリック絞り込み用）。
+pub(in crate::edit::editor) fn apply_fixed_mask_selection_from_base(
+    editor: &Editor,
+    st: &mut State,
+    base_expr: Option<SelectionExpr>,
+    hash: Digest,
+    combine: SelectionCombineMode,
+    vp: &ImageViewport,
+    mon: &dyn Monitor,
+) -> Result<SelectionSummary, EditorError> {
     let (full, full_shape) = require_single_image(st)?;
     let want = view_level(&full_shape, vp.scale, vp.interacting, st.pixel_art);
     if matches!(image_size_status(st), ImageSizeStatus::Exact(exact_full) if st.selection.canvas.is_some_and(|prev| prev != exact_full))
@@ -1209,7 +1240,35 @@ pub(in crate::edit::editor) fn apply_fixed_mask_selection(
         auto_clear_for_size_change(editor, st);
     }
     let leaf = SelectionExpr::FixedMask { hash };
-    let candidate = combine_expr(st.selection.current.clone(), leaf, combine);
+    let candidate = combine_expr(base_expr, leaf, combine);
+    commit_selection_expr(editor, st, candidate, full, want, mon)
+}
+
+/// 任意の選択式 `target`（`S0` 復元用、`None` なら選択解除）を評価・確定して公開タイルと履歴を更新する（M32b-3 H1）。
+pub(in crate::edit::editor) fn restore_selection_expr(
+    editor: &Editor,
+    st: &mut State,
+    target: Option<SelectionExpr>,
+    vp: &ImageViewport,
+    mon: &dyn Monitor,
+) -> Result<SelectionSummary, EditorError> {
+    let (full, full_shape) = require_single_image(st)?;
+    let want = view_level(&full_shape, vp.scale, vp.interacting, st.pixel_art);
+    if matches!(image_size_status(st), ImageSizeStatus::Exact(exact_full) if st.selection.canvas.is_some_and(|prev| prev != exact_full))
+    {
+        auto_clear_for_size_change(editor, st);
+    }
+    commit_selection_expr(editor, st, target, full, want, mon)
+}
+
+fn commit_selection_expr(
+    editor: &Editor,
+    st: &mut State,
+    candidate: Option<SelectionExpr>,
+    full: (u64, u64),
+    want: u8,
+    mon: &dyn Monitor,
+) -> Result<SelectionSummary, EditorError> {
     let eval_res = match &candidate {
         Some(expr) => Some(evaluate_selection_expr(editor, st, expr, full, want, mon)?),
         None => None,

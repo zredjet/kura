@@ -7039,3 +7039,146 @@ fn ml_batch_unimplemented_birefnet_skips_early_without_invoking_worker() {
     );
     assert_consistent(&env.lib);
 }
+
+/// M32b-3 M4 回帰：対話専用生成器（`coreml.sam2/1`・`coreml.lama/1`）を含むレシピは、
+/// (1) `start_batch` で即時 `Invalid` 拒否され、
+/// (2) 仮にジョブ入力 JSON に直接残存していても `BatchHandler` がデコード・ワーカー起動前に
+///     早期 `Unsupported` でスキップすること（ワーカー呼出 0 回）。
+#[test]
+fn ml_batch_rejects_interactive_only_sam2_and_lama_early_without_invoking_worker() {
+    for gen_id in ["coreml.sam2/1", "coreml.lama/1"] {
+        let (provider, calls) = FakeBatchMlProvider::fixed_box();
+        let env = BatchEnv::build_with_runtime(
+            None,
+            None,
+            false,
+            Hooks::default(),
+            None,
+            Some(1),
+            Some(Arc::new(provider)),
+        );
+        let mut g = Graph::new_single();
+        let slot_digest = kura_engine::recipe::ml_slot_digest("subject_mask");
+        g.inputs.push(kura_engine::doc::InputSlot {
+            id: InputId(1),
+            role: kura_engine::doc::InputRole::Fixed { hash: slot_digest },
+            decode: DecodeOptions::default(),
+        });
+        g.nodes.push(kura_engine::doc::Node {
+            id: NodeId(1),
+            op: "mask.erase".into(),
+            v: 1,
+            params: json!({ "opacity": 1.0 }),
+            inputs: vec![
+                kura_engine::doc::PortRef::Input { id: InputId(0) },
+                kura_engine::doc::PortRef::Input { id: InputId(1) },
+            ],
+            seed: 0,
+            enabled: true,
+            meta: None,
+        });
+        g.next_id = 2;
+        g.outputs[0].from = kura_engine::doc::PortRef::Node { id: NodeId(1) };
+
+        // 1. start_batch は非対応生成器をレシピ検査で即時 Invalid 拒否する
+        let bad_recipe = kura_engine::recipe::Recipe {
+            name: format!("対話専用 {gen_id}"),
+            description: String::new(),
+            kind: kura_engine::recipe::RecipeKind::Each,
+            graph: g.clone(),
+            bindings: Vec::new(),
+            ml_inputs: vec![kura_engine::recipe::MlInputSlot {
+                slot: "subject_mask".into(),
+                generator: gen_id.into(),
+                params_json: json!({}),
+                decode: DecodeOptions::default(),
+            }],
+            pre_steps: Vec::new(),
+        };
+        let bad_rec_id = env
+            .lib
+            .db()
+            .write(move |tx| recipes::insert(tx, &bad_recipe, 1))
+            .unwrap();
+        let (item, _) = env.png(910);
+        let err = start_batch(
+            env.lib.db(),
+            &env.jobs,
+            &env.engine,
+            &BatchRequest {
+                source: RecipeSource::Recipe(bad_rec_id),
+                items: vec![item],
+                mode: BatchMode::Overwrite,
+                include_drafts: false,
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, crate::CoreError::Invalid(_)),
+            "start_batch should reject {gen_id} as Invalid, got {err:?}"
+        );
+
+        // 2. 既に積まれたジョブの input_json が対話専用生成器を指していても、
+        //    BatchHandler がデコード・ワーカー起動前に Unsupported で早期スキップする
+        let ok_recipe = kura_engine::recipe::Recipe {
+            name: format!("置換前 {gen_id}"),
+            description: String::new(),
+            kind: kura_engine::recipe::RecipeKind::Each,
+            graph: g,
+            bindings: Vec::new(),
+            ml_inputs: vec![kura_engine::recipe::MlInputSlot {
+                slot: "subject_mask".into(),
+                generator: "vision.foreground/1".into(),
+                params_json: json!({}),
+                decode: DecodeOptions::default(),
+            }],
+            pre_steps: Vec::new(),
+        };
+        let ok_rec_id = env
+            .lib
+            .db()
+            .write(move |tx| recipes::insert(tx, &ok_recipe, 1))
+            .unwrap();
+        let job_id = env.start(ok_rec_id, &[item], BatchMode::Overwrite, false);
+        let gen_owned = gen_id.to_string();
+        env.lib
+            .db()
+            .write(move |tx| {
+                let raw: String =
+                    tx.query_row("SELECT input_json FROM jobs WHERE id = ?1", [job_id], |r| {
+                        r.get(0)
+                    })?;
+                let patched = raw.replace("vision.foreground/1", &gen_owned);
+                assert_ne!(raw, patched);
+                tx.execute(
+                    "UPDATE jobs SET input_json = ?1 WHERE id = ?2",
+                    params![patched, job_id],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        env.jobs.start().unwrap();
+        assert!(env.jobs.wait_idle(WAIT));
+        let job = env.jobs.get(job_id).unwrap();
+        assert_eq!(
+            job.state,
+            crate::jobs::JobState::Failed,
+            "generator={gen_id}"
+        );
+        assert!(
+            job.message
+                .as_deref()
+                .is_some_and(|m| m.contains("未対応の ML 生成器")),
+            "unexpected error for {gen_id}: {:?} {:?}",
+            job.message,
+            job.error_code
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "対話専用生成器 {gen_id} でワーカーを起動してはならない"
+        );
+        assert_consistent(&env.lib);
+    }
+}

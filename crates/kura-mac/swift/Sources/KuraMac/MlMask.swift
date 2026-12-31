@@ -17,8 +17,8 @@ private let mlKindForeground: Int32 = 1
 private let mlKindPerson: Int32 = 2
 private let mlColorSpaceDisplayP3: Int32 = 1
 
-/// Vision が生成した `Gray8` マスク（`CVPixelBuffer` 等はすでに解放済み）を Rust へ受け渡す不透明ハンドル。
-private final class MlMaskHandle {
+/// Vision・Core ML が生成した `Gray8` マスク（`CVPixelBuffer` 等はすでに解放済み）を Rust へ受け渡す不透明ハンドル。
+internal final class MlMaskHandle {
     let bytes: [UInt8]
 
     init(bytes: [UInt8]) {

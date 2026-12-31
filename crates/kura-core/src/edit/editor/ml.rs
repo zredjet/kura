@@ -43,8 +43,9 @@ use super::layers::tree::{
     resolve_port_image_dims_and_fmt,
 };
 use super::selection::{
-    self, ImageSizeStatus, SelectionCombineMode, SelectionSummary, apply_fixed_mask_selection,
-    ensure_fixed_slot_in_graph, evaluate_selection_expr, image_size_status, require_single_image,
+    self, ImageSizeStatus, SamSelectionSession, SelectionCombineMode, SelectionSummary,
+    apply_fixed_mask_selection, apply_fixed_mask_selection_from_base, ensure_fixed_slot_in_graph,
+    evaluate_selection_expr, image_size_status, require_single_image, restore_selection_expr,
 };
 use super::view::{ImageViewport, Viewport};
 use super::{
@@ -53,19 +54,39 @@ use super::{
     register_fixed_external, settle, sync_ml_pins,
 };
 use crate::edit::anchors;
-use crate::edit::ml_assets::{self, MlAssetFormat, MlAssetHit, NewMlAsset};
-use crate::edit::services::{MlArbiter, MlPriority};
+use crate::edit::ml_assets::{self, MlAssetFormat, MlAssetHit, NewMlAsset, UniqueParamsLookup};
+use crate::edit::services::{EngineServices, MlArbiter, MlPriority};
 use crate::library::BlobPin;
 use crate::ml_models::{MlModelId, manifest};
 use crate::ml_worker::{
     MlColorSpace, MlGenerator, MlMaskOutcome, MlMaskProvider, MlMaskRequest, MlPatchOutcome,
-    MlPatchRequest, MlWorkerError, inpaint,
+    MlPatchRequest, MlSamDecodeRequest, MlSamEncodeRequest, MlWorkerError, inpaint, sam2,
 };
 
 /// 推論対象として受理する最大辺（px。docs/editing.md §26.1）。
 const MAX_ML_SIDE: u64 = 16_384;
 /// 推論対象として受理する最大画素数（64MP。docs/editing.md §26.1）。
 const MAX_ML_PIXELS: u64 = 64_000_000;
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_SAM2_RENDER_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn bump_test_sam2_render_count() {
+    TEST_SAM2_RENDER_COUNT.with(|c| c.set(c.get() + 1));
+}
+
+#[cfg(test)]
+pub(super) fn test_sam2_render_count() -> usize {
+    TEST_SAM2_RENDER_COUNT.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(super) fn reset_test_sam2_render_count() {
+    TEST_SAM2_RENDER_COUNT.with(|c| c.set(0));
+}
 
 #[cfg(test)]
 type MlTestHook = Box<dyn FnOnce()>;
@@ -1059,10 +1080,10 @@ pub fn ml_select(
     combine: SelectionCombineMode,
     vp: &ImageViewport,
 ) -> Result<MlSelectOutcome, EditorError> {
-    if !generator.is_implemented() {
+    if !matches!(generator, MlGenerator::Foreground | MlGenerator::Person) {
         return Ok(MlSelectOutcome::Failed(
             EditorError::Unavailable(format!(
-                "この版では生成器 {} に対応していません",
+                "この版では生成器 {} のワンクリック選択に対応していません",
                 generator.as_str()
             ))
             .problem(),
@@ -1931,8 +1952,12 @@ fn verify_regenerate_still_fresh(
     snap_rev: Rev,
     snap_head_rev: Rev,
     verify: &RegenerateVerify,
+    reject_provisional_and_recipe: bool,
 ) -> bool {
     if st.session.rev() != snap_rev || st.session.head_rev() != snap_head_rev || st.needs_reopen {
+        return false;
+    }
+    if reject_provisional_and_recipe && (st.session.is_provisional() || editor.recipe.is_some()) {
         return false;
     }
     let head = st.session.head();
@@ -1994,7 +2019,7 @@ pub fn ml_regenerate_mask(
     };
 
     // Phase 1: State 錠内で単一 ML 根・生成器識別子・現入力描画・スナップショット採取
-    let (prepared, generator, snap_rev, snap_head_rev, verify) = {
+    let (prepared, generator, sam_points, snap_rev, snap_head_rev, verify) = {
         let mut guard = editor.lock_state();
         let st = guard.as_mut().ok_or(EditorError::NoSession)?;
         if mon.canceled() {
@@ -2121,6 +2146,21 @@ pub fn ml_regenerate_mask(
                 .problem(),
             ));
         };
+        if generator == MlGenerator::Sam2 {
+            if editor.recipe.is_some() {
+                return Ok(MlStepOutcome::Failed(
+                    invalid_err("レシピ見本モードではクリック選択マスクを作り直せません").problem(),
+                ));
+            }
+            if st.session.is_provisional() {
+                return Ok(MlStepOutcome::Failed(
+                    EditorError::Conflict(
+                        "確定していないプレビュー中はクリック選択マスクを作り直せません".into(),
+                    )
+                    .problem(),
+                ));
+            }
+        }
 
         let (cw, ch) = match check_ml_dims(prev_dims.0, prev_dims.1, "マスク対象キャンバス")
         {
@@ -2162,7 +2202,76 @@ pub fn ml_regenerate_mask(
             Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
         };
         let cs = resolve_ml_color_space(head.working_color_space(), &img);
-        let params_json = canonical_params_json(actual_tw, actual_th, cw, ch, body_offset);
+        let (params_json, sam_points) = if generator == MlGenerator::Sam2 {
+            if body_offset != (IPoint { x: 0, y: 0 }) || actual_tw != cw || actual_th != ch {
+                return Ok(MlStepOutcome::Failed(
+                    invalid_err(
+                        "画像サイズや配置が変わったため、クリック選択の元座標でマスクを作り直せません",
+                    )
+                    .problem(),
+                ));
+            }
+            let saved_params = match editor.library.db().read(|c| {
+                ml_assets::unique_params_json_by_hash(c, &root.hash.0, MlGenerator::Sam2.as_str())
+            }) {
+                Ok(UniqueParamsLookup::Unique(p)) => p,
+                Ok(UniqueParamsLookup::Missing) => {
+                    return Ok(MlStepOutcome::Failed(
+                        invalid_err(
+                            "クリック選択の元座標情報が見つからないため、マスクを作り直せません",
+                        )
+                        .problem(),
+                    ));
+                }
+                Ok(UniqueParamsLookup::Ambiguous) => {
+                    return Ok(MlStepOutcome::Failed(
+                        invalid_err(
+                            "同じマスク画像に複数のクリック選択条件が紐づいているため、元座標を一意に特定できずマスクを作り直せません",
+                        )
+                        .problem(),
+                    ));
+                }
+                Err(e) => return Ok(MlStepOutcome::Failed(EditorError::from(e).problem())),
+            };
+            let parsed_params = match sam2::parse_sam2_params_json(&saved_params) {
+                Ok(p) => p,
+                Err(e) => return Ok(MlStepOutcome::Failed(invalid_err(e).problem())),
+            };
+            if parsed_params.width != actual_tw || parsed_params.height != actual_th {
+                return Ok(MlStepOutcome::Failed(
+                    invalid_err(
+                        "画像サイズが変わったため、クリック選択の元座標でマスクを作り直せません",
+                    )
+                    .problem(),
+                ));
+            }
+            let q_points = match sam2::quantize_sam_points(
+                &parsed_params.points,
+                actual_tw,
+                actual_th,
+            ) {
+                Ok(pts) => pts,
+                Err(_) => {
+                    return Ok(MlStepOutcome::Failed(
+                            invalid_err(
+                                "画像サイズが変わったため、クリック選択の元座標でマスクを作り直せません",
+                            )
+                            .problem(),
+                        ));
+                }
+            };
+            let model_sha256 = manifest::manifest(MlModelId::Sam2).manifest_digest();
+            let pj = match sam2::sam2_params_json(&q_points, actual_tw, actual_th, &model_sha256) {
+                Ok(p) => p,
+                Err(e) => return Ok(MlStepOutcome::Failed(invalid_err(e).problem())),
+            };
+            (pj, Some(q_points))
+        } else {
+            (
+                canonical_params_json(actual_tw, actual_th, cw, ch, body_offset),
+                None,
+            )
+        };
         let outside_actual = !intersects_canvas(actual_tw, actual_th, cw, ch, body_offset);
         (
             PreparedMlInput {
@@ -2179,6 +2288,7 @@ pub fn ml_regenerate_mask(
                 completely_outside: outside_actual,
             },
             generator,
+            sam_points,
             st.session.rev(),
             st.session.head_rev(),
             RegenerateVerify {
@@ -2192,27 +2302,50 @@ pub fn ml_regenerate_mask(
     // Phase 2〜3: State 錠の外でキャッシュ照合・推論・埋込・台帳登録
     let provider = env.engine.ml_mask_provider();
     let arbiter = env.engine.ml_arbiter();
-    let resolved = match resolve_or_generate_mask(
-        &editor,
-        arbiter,
-        provider,
-        generator,
-        prepared,
-        &mon,
-        || {
-            let guard = editor.lock_state();
-            let Some(st) = guard.as_ref() else {
-                return Ok(false);
-            };
-            Ok(verify_regenerate_still_fresh(
-                &editor,
-                st,
-                snap_rev,
-                snap_head_rev,
-                &verify,
-            ))
-        },
-    ) {
+    let reject_prov_and_recipe = generator == MlGenerator::Sam2;
+    let pre_check = || {
+        let guard = editor.lock_state();
+        let Some(st) = guard.as_ref() else {
+            return Ok(false);
+        };
+        Ok(verify_regenerate_still_fresh(
+            &editor,
+            st,
+            snap_rev,
+            snap_head_rev,
+            &verify,
+            reject_prov_and_recipe,
+        ))
+    };
+    let resolved = match if let Some(points) = sam_points {
+        resolve_or_generate_sam2_mask(
+            &editor,
+            env.engine,
+            arbiter,
+            provider,
+            PreparedSam2Input {
+                image: Some(prepared.image),
+                input_digest: prepared.input_digest,
+                input_key: prepared.input_key,
+                params_json: prepared.params_json,
+                color_space: prepared.color_space,
+                target_w: prepared.target_w,
+                target_h: prepared.target_h,
+                canvas_w: prepared.canvas_w,
+                canvas_h: prepared.canvas_h,
+                body_offset: prepared.body_offset,
+                completely_outside: prepared.completely_outside,
+            },
+            &points,
+            &mon,
+            pre_check,
+            || Ok(None),
+        )
+    } else {
+        resolve_or_generate_mask(
+            &editor, arbiter, provider, generator, prepared, &mon, pre_check,
+        )
+    } {
         Ok(r) => r,
         Err(EditorError::Canceled) => return Ok(MlStepOutcome::Canceled),
         Err(e) => return Ok(MlStepOutcome::Failed(e.problem())),
@@ -2245,7 +2378,14 @@ pub fn ml_regenerate_mask(
             unused_pin = Some(hit.pin);
             Ok(MlStepOutcome::Canceled)
         } else if let Some(st) = guard.as_mut() {
-            if !verify_regenerate_still_fresh(&editor, st, snap_rev, snap_head_rev, &verify) {
+            if !verify_regenerate_still_fresh(
+                &editor,
+                st,
+                snap_rev,
+                snap_head_rev,
+                &verify,
+                reject_prov_and_recipe,
+            ) {
                 drop(lease);
                 unused_pin = Some(hit.pin);
                 Ok(MlStepOutcome::Superseded)
@@ -3790,4 +3930,752 @@ fn apply_regenerate_patch_graph(
         .preview(|e| commit_doc_checked(e, st, Edit::Replace { graph: next_g }, CommitMode::Step))
         .map_err(|e| EditorError::from_engine("修復を作り直せません", e))?;
     Ok(())
+}
+
+// ===== M32b-3: Core ML SAM 2.1 tiny クリック選択（`coreml.sam2/1`） =====
+
+/// SAM 2.1 用の入力スナップショット（2 回目以降の未変更クリックでは `image == None` でゼロ描画・ゼロ走査を実現。M3）。
+struct PreparedSam2Input {
+    image: Option<Arc<Image>>,
+    input_digest: [u8; 32],
+    input_key: [u8; 32],
+    params_json: String,
+    color_space: MlColorSpace,
+    target_w: u32,
+    target_h: u32,
+    canvas_w: u32,
+    canvas_h: u32,
+    body_offset: IPoint,
+    completely_outside: bool,
+}
+
+/// Phase 2〜3（`State` 錠非保持下）共通：
+/// 1. `edit_ml_assets` キャッシュ照合（ヒット時は Arbiter・ワーカー・画素描画 0 回、`canvas_pixels + png_len` を厳密予約）
+/// 2. ミス時は厳密ロック順 **`MlArbiter(Interactive) → MemoryBudget`** を守り、
+///    `Sam2CacheUseGuard` 保持下で `staging/sam2-emb/<emb_key>/` を検証。健全なら Stage 1 エンコードと
+///    画像描画/変換を完全スキップして Stage 2 デコードのみ実行する。ワーカー完了直後に `MlArbiter` 枠を解放し、
+///    不要な PNG 複製なしで同時ピーク（復号マスク＋登録検証＋圧縮 PNG）を予約して復号・台帳登録を行う。
+#[allow(clippy::too_many_arguments)]
+fn resolve_or_generate_sam2_mask<F, R>(
+    editor: &Editor,
+    services: &Arc<EngineServices>,
+    arbiter: &MlArbiter,
+    provider: Option<Arc<dyn MlMaskProvider>>,
+    mut prepared: PreparedSam2Input,
+    points: &[sam2::SamPoint],
+    mon: &CombinedCancel,
+    pre_register_check: F,
+    render_on_demand: R,
+) -> Result<ResolvedMask, EditorError>
+where
+    F: Fn() -> Result<bool, EditorError>,
+    R: FnOnce() -> Result<Option<Arc<Image>>, EditorError>,
+{
+    if mon.canceled() {
+        return Ok(ResolvedMask::Canceled);
+    }
+    if prepared.completely_outside {
+        return Ok(ResolvedMask::Empty);
+    }
+    if !pre_register_check()? {
+        return Ok(ResolvedMask::Superseded);
+    }
+
+    // 1. `edit_ml_assets` キャッシュ照合（同一画像・同一モデル・同一点列は Arbiter もワーカーも起動しない）
+    if let Some(hit) = ml_assets::lookup_cached_verified_format(
+        &editor.library,
+        &prepared.input_digest,
+        MlGenerator::Sam2.as_str(),
+        &prepared.params_json,
+        &prepared.input_key,
+        Some((prepared.canvas_w, prepared.canvas_h)),
+        MlAssetFormat::Gray8,
+    )? {
+        if mon.canceled() {
+            discard_unused_pin(&editor.library, hit.pin);
+            return Ok(ResolvedMask::Canceled);
+        }
+        let canvas_bytes =
+            u64::from(prepared.canvas_w).saturating_mul(u64::from(prepared.canvas_h));
+        drop(prepared.image.take());
+        let path = editor
+            .library
+            .layout()
+            .content_path(&hit.record.hash, &hit.record.ext);
+        let png_len = match std::fs::metadata(&path) {
+            Ok(m) => m.len(),
+            Err(err) => {
+                discard_unused_pin(&editor.library, hit.pin);
+                return Err(EditorError::Failed(format!(
+                    "キャッシュ済みクリック選択マスクを読み込めません: {err}"
+                )));
+            }
+        };
+        // キャッシュヒット時も復号 Gray8 + 読込 PNG バイト列の同時ピークを厳密予約（M3）
+        let cache_peak = canvas_bytes.saturating_add(png_len).max(64 * 1024);
+        let lease = match acquire_ml_budget(editor, cache_peak) {
+            Ok(l) => l,
+            Err(err) => {
+                discard_unused_pin(&editor.library, hit.pin);
+                return Err(err);
+            }
+        };
+        let png_bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(err) => {
+                drop(lease);
+                discard_unused_pin(&editor.library, hit.pin);
+                return Err(EditorError::Failed(format!(
+                    "キャッシュ済みクリック選択マスクを読み込めません: {err}"
+                )));
+            }
+        };
+        let (decoded_val, decoded_stamp) = match decode_mask_png(editor, &png_bytes, mon) {
+            Ok(pair) => pair,
+            Err(err) => {
+                drop(lease);
+                discard_unused_pin(&editor.library, hit.pin);
+                if matches!(err, EditorError::Canceled) || mon.canceled() {
+                    return Ok(ResolvedMask::Canceled);
+                }
+                return Err(err);
+            }
+        };
+        drop(png_bytes);
+        return Ok(ResolvedMask::Ready(Box::new(ResolvedMaskReady {
+            hit,
+            decoded_val,
+            decoded_stamp,
+            lease,
+        })));
+    }
+
+    // 2. キャッシュミス：統一ロック順（MlArbiter → MemoryBudget）。この時点でリース保持なし！
+    let Some(provider) = provider.filter(|p| p.supports(MlGenerator::Sam2)) else {
+        return Err(EditorError::Unavailable(
+            "この環境では AI クリック選択（SAM 2.1）を利用できません".into(),
+        ));
+    };
+    let ml_slot = match arbiter.acquire(MlPriority::Interactive, mon) {
+        Ok(guard) => guard,
+        Err(MlWorkerError::Canceled) => return Ok(ResolvedMask::Canceled),
+        Err(err) => return Err(worker_err_to_editor(err)),
+    };
+    if mon.canceled() {
+        return Ok(ResolvedMask::Canceled);
+    }
+    if !pre_register_check()? {
+        return Ok(ResolvedMask::Superseded);
+    }
+
+    let staging_dir = editor.library.layout().staging_dir();
+    // H3: 埋め込みキャッシュ検証・エンコード・デコード中は他セッション終了によるキャッシュ掃除を抑止する
+    let sam2_cache_guard = services.acquire_sam2_cache_use(staging_dir.clone());
+
+    let model_sha256 = manifest::manifest(MlModelId::Sam2).manifest_digest();
+    let emb_key = sam2::embedding_cache_key(
+        &prepared.input_digest,
+        &model_sha256,
+        prepared.target_w,
+        prepared.target_h,
+    );
+    let candidate_emb_dir =
+        sam2::embedding_entry_dir(&staging_dir, &emb_key).map_err(EditorError::Failed)?;
+    let emb_cached = sam2::validate_cached_embedding(&candidate_emb_dir, &emb_key);
+
+    let target_pixels = u64::from(prepared.target_w).saturating_mul(u64::from(prepared.target_h));
+    let canvas_pixels = u64::from(prepared.canvas_w).saturating_mul(u64::from(prepared.canvas_h));
+    let emb_dir = if emb_cached {
+        // 2 回目以降のクリック：元画像参照も RGBA8 変換も Stage 1 エンコードも行わない
+        drop(prepared.image.take());
+        sam2::touch_embedding_entry(&candidate_emb_dir);
+        candidate_emb_dir
+    } else {
+        let img = match prepared.image.take() {
+            Some(img) => img,
+            None => match render_on_demand()? {
+                Some(img) => img,
+                None => return Ok(ResolvedMask::Superseded),
+            },
+        };
+        let base_bytes = raster_byte_len(&img);
+        let encode_peak = base_bytes
+            .saturating_add(target_pixels.saturating_mul(4))
+            .max(64 * 1024);
+        let encode_lease = acquire_ml_budget(editor, encode_peak)?;
+        if mon.canceled() {
+            return Ok(ResolvedMask::Canceled);
+        }
+        let rgba_straight = image_to_straight_rgba8(&img)?;
+        drop(img);
+        if mon.canceled() {
+            return Ok(ResolvedMask::Canceled);
+        }
+        let enc_res = provider.sam_encode(
+            MlSamEncodeRequest {
+                color_space: prepared.color_space,
+                width: prepared.target_w,
+                height: prepared.target_h,
+                rgba_straight,
+                cache_key: emb_key,
+                staging_dir: staging_dir.clone(),
+            },
+            mon,
+        );
+        // 入力バッファは子プロセス起動前に解放済みのため、Stage 1 完了直後にエンコード予算を解放する
+        drop(encode_lease);
+        let enc = match enc_res {
+            Ok(ok) => ok,
+            Err(MlWorkerError::Canceled) => return Ok(ResolvedMask::Canceled),
+            Err(err) => {
+                if mon.canceled() {
+                    return Ok(ResolvedMask::Canceled);
+                }
+                return Err(worker_err_to_editor(err));
+            }
+        };
+        if mon.canceled() {
+            return Ok(ResolvedMask::Canceled);
+        }
+        if !pre_register_check()? {
+            return Ok(ResolvedMask::Superseded);
+        }
+        enc.embedding_dir
+    };
+
+    let dec_res = provider.sam_decode(
+        MlSamDecodeRequest {
+            width: prepared.target_w,
+            height: prepared.target_h,
+            points: points.to_vec(),
+            embedding_dir: emb_dir,
+            staging_dir,
+        },
+        mon,
+    );
+    // 推論完了直後に埋め込み利用ガードと Arbiter 枠を解放し、復号・台帳登録を跨いで保持しない
+    drop(sam2_cache_guard);
+    drop(ml_slot);
+    let generated = match dec_res {
+        Ok(MlMaskOutcome::Generated(g)) => g,
+        Ok(MlMaskOutcome::Empty) => return Ok(ResolvedMask::Empty),
+        Err(MlWorkerError::Canceled) => return Ok(ResolvedMask::Canceled),
+        Err(err) => {
+            if mon.canceled() {
+                return Ok(ResolvedMask::Canceled);
+            }
+            return Err(worker_err_to_editor(err));
+        }
+    };
+
+    if mon.canceled() {
+        return Ok(ResolvedMask::Canceled);
+    }
+
+    // M3: 等寸・原点配置では不要な PNG 複製（to_vec）を省き、復号マスク＋台帳検証＋圧縮 PNG の同時ピークを厳密予約する
+    let needs_embed = prepared.body_offset != (IPoint { x: 0, y: 0 })
+        || prepared.target_w != prepared.canvas_w
+        || prepared.target_h != prepared.canvas_h;
+    let (final_png, lease) = if !needs_embed {
+        let png_len = generated.png_bytes.len() as u64;
+        let post_peak = canvas_pixels
+            .saturating_mul(2)
+            .saturating_add(png_len)
+            .max(64 * 1024);
+        let lease = acquire_ml_budget(editor, post_peak)?;
+        (generated.png_bytes, lease)
+    } else {
+        let png_len = generated.png_bytes.len() as u64;
+        let embed_peak = canvas_pixels
+            .saturating_mul(2)
+            .saturating_add(target_pixels.max(png_len))
+            .saturating_add(64 * 1024);
+        let lease = acquire_ml_budget(editor, embed_peak)?;
+        let embedded = match embed_mask_png_to_canvas(
+            editor,
+            &generated.png_bytes,
+            (prepared.target_w, prepared.target_h),
+            (prepared.canvas_w, prepared.canvas_h),
+            prepared.body_offset,
+            mon,
+        )? {
+            Some(bytes) => bytes,
+            None => return Ok(ResolvedMask::Empty),
+        };
+        drop(generated.png_bytes);
+        (embedded, lease)
+    };
+
+    if mon.canceled() {
+        return Ok(ResolvedMask::Canceled);
+    }
+    if !pre_register_check()? {
+        return Ok(ResolvedMask::Superseded);
+    }
+
+    let (decoded_val, decoded_stamp) = match decode_mask_png(editor, &final_png, mon) {
+        Ok(pair) => pair,
+        Err(err) if matches!(err, EditorError::Canceled) || mon.canceled() => {
+            return Ok(ResolvedMask::Canceled);
+        }
+        Err(err) => return Err(err),
+    };
+    if mon.canceled() {
+        return Ok(ResolvedMask::Canceled);
+    }
+    if !pre_register_check()? {
+        return Ok(ResolvedMask::Superseded);
+    }
+
+    let hit = ml_assets::register_png_with_dims(
+        &editor.library,
+        &final_png,
+        &NewMlAsset {
+            generator: MlGenerator::Sam2.as_str(),
+            params_json: &prepared.params_json,
+            input_digest: prepared.input_digest,
+            input_key: prepared.input_key,
+            os_version: &generated.os_version,
+            compute_device: &generated.compute_device,
+        },
+        Some((prepared.canvas_w, prepared.canvas_h)),
+    )?;
+    drop(final_png);
+
+    #[cfg(test)]
+    fire_test_after_register_png_hook();
+
+    Ok(ResolvedMask::Ready(Box::new(ResolvedMaskReady {
+        hit,
+        decoded_val,
+        decoded_stamp,
+        lease,
+    })))
+}
+
+/// 1 コマ静止画エディタで SAM 2.1 クリック選択（`1..=14` 点の positive/negative プロンプト）を実行し、
+/// セッション基準選択 `S0` へ `combine` モードで合成する（`edit_ml_sam_select` の本体。M32b-3）。
+pub fn ml_sam_select(
+    env: &EditorEnv<'_>,
+    session: &str,
+    points: &[sam2::SamPoint],
+    combine: SelectionCombineMode,
+    vp: &ImageViewport,
+) -> Result<MlSelectOutcome, EditorError> {
+    ml_sam_select_with_op(env, session, points, combine, vp, None)
+}
+
+/// 操作 ID 紐付け付き [`ml_sam_select`]（M32b-3）。
+pub fn ml_sam_select_with_op(
+    env: &EditorEnv<'_>,
+    session: &str,
+    points: &[sam2::SamPoint],
+    combine: SelectionCombineMode,
+    vp: &ImageViewport,
+    op_id: Option<u64>,
+) -> Result<MlSelectOutcome, EditorError> {
+    let editor = editor_of(env, session)?;
+    let (_slot_guard, mon) = match acquire_ml_slot_with_op(&editor, op_id) {
+        Ok(ok) => ok,
+        Err(problem) => return Ok(MlSelectOutcome::Failed(problem)),
+    };
+
+    // Phase 1: 短時間だけ State 錠を取り、仮状態・レシピ見本・基準選択 S0・点数/座標検証・
+    // 寸法確定・O(1) 指紋計算（未変更の 2 回目以降はゼロ描画メモ化で画素描画 0 回）を行う。
+    let (prepared, q_points, base_expr, out_port, snap_rev, snap_head_rev, snap_sel_seq, snap_full) = {
+        let mut guard = editor.lock_state();
+        let st = guard.as_mut().ok_or(EditorError::NoSession)?;
+        if mon.canceled() {
+            return Ok(MlSelectOutcome::Canceled);
+        }
+        if st.audio.is_some() {
+            return Ok(MlSelectOutcome::Failed(
+                invalid_err("音声のエディタでは AI クリック選択を使えません").problem(),
+            ));
+        }
+        if st.needs_reopen {
+            return Ok(MlSelectOutcome::Failed(
+                EditorError::Conflict("版に戻したので、エディタを開き直してください".into())
+                    .problem(),
+            ));
+        }
+        if editor.recipe.is_some() {
+            return Ok(MlSelectOutcome::Failed(
+                invalid_err("レシピ見本モードでは AI クリック選択を実行できません").problem(),
+            ));
+        }
+        if st.session.is_provisional() {
+            return Ok(MlSelectOutcome::Failed(
+                EditorError::Conflict(
+                    "確定していないプレビュー中は AI クリック選択を実行できません".into(),
+                )
+                .problem(),
+            ));
+        }
+        let head = st.session.head().clone();
+        let out_port = match head.outputs().iter().find(|o| o.id == st.output) {
+            Some(o) => o.from,
+            None => {
+                return Ok(MlSelectOutcome::Failed(
+                    EditorError::Failed("文書に出力がありません".into()).problem(),
+                ));
+            }
+        };
+        let (full, pre_rendered) = match image_size_status(st) {
+            ImageSizeStatus::NotSingleImage => match require_single_image(st) {
+                Ok((sz, _)) => (sz, None),
+                Err(e) => return Ok(MlSelectOutcome::Failed(e.problem())),
+            },
+            ImageSizeStatus::Exact(sz) => (sz, None),
+            ImageSizeStatus::UnresolvedAtMost(_) => {
+                #[cfg(test)]
+                bump_test_sam2_render_count();
+                let (img, digest) = match render_port_level0(&editor, st, &head, out_port, &mon) {
+                    Ok(ok) => ok,
+                    Err(EditorError::Canceled) => return Ok(MlSelectOutcome::Canceled),
+                    Err(e) => return Ok(MlSelectOutcome::Failed(e.problem())),
+                };
+                let actual = (u64::from(img.px.width()), u64::from(img.px.height()));
+                st.remember_resolved_size(st.session.rev(), actual);
+                (actual, Some((img, digest)))
+            }
+        };
+
+        // H1: 進行中 SAM セッションの基準選択 S0 を引き継ぐ（同一 doc rev・寸法・合成モードなら S0 再利用）
+        let base_expr = match st.selection.sam_session.as_ref() {
+            Some(s)
+                if s.base_doc_rev == st.session.rev()
+                    && s.base_canvas == full
+                    && s.combine == combine =>
+            {
+                s.base_expr.clone()
+            }
+            _ => st.selection.current_expr().cloned(),
+        };
+        if base_expr.is_none()
+            && matches!(
+                combine,
+                SelectionCombineMode::Subtract | SelectionCombineMode::Intersect
+            )
+        {
+            return Ok(MlSelectOutcome::Failed(
+                invalid_err(
+                    "選択範囲がないため、除外または重なりでの AI クリック選択は実行できません",
+                )
+                .problem(),
+            ));
+        }
+
+        let (w32, h32) = match check_ml_dims(full.0, full.1, "キャンバス画像") {
+            Ok(ok) => ok,
+            Err(e) => return Ok(MlSelectOutcome::Failed(e.problem())),
+        };
+        let q_points = match sam2::quantize_sam_points(points, w32, h32) {
+            Ok(pts) => pts,
+            Err(e) => return Ok(MlSelectOutcome::Failed(invalid_err(e).problem())),
+        };
+        let (head_plan, _) = match compile_head_plan(&editor, st, &head) {
+            Ok(ok) => ok,
+            Err(e) => return Ok(MlSelectOutcome::Failed(e.problem())),
+        };
+        let head_inputs = st.fingerprinted_inputs_for(&head);
+        let plan_in = plan_inputs(&head_plan, &head_inputs);
+        let fps = match editor
+            .runtime
+            .preview(|e| e.fingerprints(&head_plan, &plan_in))
+        {
+            Ok(f) => f,
+            Err(e) => {
+                return Ok(MlSelectOutcome::Failed(
+                    EditorError::from_engine("出力指紋を計算できません", e).problem(),
+                ));
+            }
+        };
+        let Some(port_fp) = fps.port(out_port) else {
+            return Ok(MlSelectOutcome::Failed(
+                EditorError::Failed("出力ポートの指紋がありません".into()).problem(),
+            ));
+        };
+
+        // M3: 未変更文書での 2 回目以降クリックは O(1) 指紋一致により画素描画と全画素ダイジェスト走査を完全スキップ
+        let (image, input_digest, cs) = if let Some((img, digest)) = pre_rendered {
+            if img.px.width() != w32 || img.px.height() != h32 {
+                return Ok(MlSelectOutcome::Failed(
+                    invalid_err(
+                        "画像の実寸が計画寸法と一致しないため AI クリック選択を実行できません",
+                    )
+                    .problem(),
+                ));
+            }
+            let cs = resolve_ml_color_space(head.working_color_space(), &img);
+            st.last_ml_head_digest = Some(super::MlHeadDigestMemo {
+                port_fp,
+                full,
+                digest,
+                color_space: cs,
+            });
+            (Some(img), digest, cs)
+        } else if let Some(memo) = st.last_ml_head_digest
+            && memo.port_fp == port_fp
+            && memo.full == full
+        {
+            (None, memo.digest, memo.color_space)
+        } else {
+            #[cfg(test)]
+            bump_test_sam2_render_count();
+            let (img, digest) = match render_port_level0(&editor, st, &head, out_port, &mon) {
+                Ok(ok) => ok,
+                Err(EditorError::Canceled) => return Ok(MlSelectOutcome::Canceled),
+                Err(e) => return Ok(MlSelectOutcome::Failed(e.problem())),
+            };
+            if img.px.width() != w32 || img.px.height() != h32 {
+                return Ok(MlSelectOutcome::Failed(
+                    invalid_err(
+                        "画像の実寸が計画寸法と一致しないため AI クリック選択を実行できません",
+                    )
+                    .problem(),
+                ));
+            }
+            let cs = resolve_ml_color_space(head.working_color_space(), &img);
+            st.last_ml_head_digest = Some(super::MlHeadDigestMemo {
+                port_fp,
+                full,
+                digest,
+                color_space: cs,
+            });
+            (Some(img), digest, cs)
+        };
+
+        let input_key = compute_ml_input_key(port_fp, IPoint { x: 0, y: 0 }, full);
+        let model_sha256 = manifest::manifest(MlModelId::Sam2).manifest_digest();
+        let params_json = match sam2::sam2_params_json(&q_points, w32, h32, &model_sha256) {
+            Ok(p) => p,
+            Err(e) => return Ok(MlSelectOutcome::Failed(invalid_err(e).problem())),
+        };
+        (
+            PreparedSam2Input {
+                image,
+                input_digest,
+                input_key,
+                params_json,
+                color_space: cs,
+                target_w: w32,
+                target_h: h32,
+                canvas_w: w32,
+                canvas_h: h32,
+                body_offset: IPoint { x: 0, y: 0 },
+                completely_outside: false,
+            },
+            q_points,
+            base_expr,
+            out_port,
+            st.session.rev(),
+            st.session.head_rev(),
+            st.selection.change_seq(),
+            full,
+        )
+    };
+
+    let check_sam_fresh = |st: &State| -> bool {
+        if st.session.rev() != snap_rev
+            || st.session.head_rev() != snap_head_rev
+            || st.selection.change_seq() != snap_sel_seq
+            || st.needs_reopen
+            || st.session.is_provisional()
+        {
+            return false;
+        }
+        matches!(require_single_image(st), Ok((full, _)) if full == snap_full)
+    };
+
+    let expected_w32 = prepared.target_w;
+    let expected_h32 = prepared.target_h;
+
+    // Phase 2〜3: State 錠の外でキャッシュ照合・Arbiter 取得・2 段階推論・復号・台帳登録
+    let provider = env.engine.ml_mask_provider();
+    let arbiter = env.engine.ml_arbiter();
+    let resolved = match resolve_or_generate_sam2_mask(
+        &editor,
+        env.engine,
+        arbiter,
+        provider,
+        prepared,
+        &q_points,
+        &mon,
+        || {
+            let guard = editor.lock_state();
+            let Some(st) = guard.as_ref() else {
+                return Ok(false);
+            };
+            Ok(check_sam_fresh(st))
+        },
+        || {
+            // メモ化ヒット後に埋め込みキャッシュが外部掃除等で消えていた場合だけオンデマンド描画する
+            let mut guard = editor.lock_state();
+            let Some(st) = guard.as_mut() else {
+                return Ok(None);
+            };
+            if !check_sam_fresh(st) {
+                return Ok(None);
+            }
+            let head = st.session.head().clone();
+            #[cfg(test)]
+            bump_test_sam2_render_count();
+            let (img, _digest) = render_port_level0(&editor, st, &head, out_port, &mon)?;
+            if img.px.width() != expected_w32 || img.px.height() != expected_h32 {
+                return Err(invalid_err(
+                    "画像の実寸が計画寸法と一致しないため AI クリック選択を実行できません",
+                ));
+            }
+            Ok(Some(img))
+        },
+    ) {
+        Ok(r) => r,
+        Err(EditorError::Canceled) => return Ok(MlSelectOutcome::Canceled),
+        Err(e) => return Ok(MlSelectOutcome::Failed(e.problem())),
+    };
+
+    let (hit, decoded_val, decoded_stamp, lease) = match resolved {
+        ResolvedMask::Ready(ready) => (
+            ready.hit,
+            ready.decoded_val,
+            ready.decoded_stamp,
+            ready.lease,
+        ),
+        ResolvedMask::Empty => {
+            return Ok(MlSelectOutcome::Empty {
+                message: empty_message(MlGenerator::Sam2),
+            });
+        }
+        ResolvedMask::Canceled => return Ok(MlSelectOutcome::Canceled),
+        ResolvedMask::Superseded => return Ok(MlSelectOutcome::Superseded),
+    };
+
+    // Phase 4: State 錠再取得 → fixed_pool & ml_pins 登録 → 基準選択 S0 へ 1 手合成
+    let mut redundant_pins: Vec<BlobPin> = Vec::new();
+    let mut unused_pin: Option<BlobPin> = None;
+    let mut evicted_pins: Vec<BlobPin> = Vec::new();
+    let outcome = {
+        let mut guard = editor.lock_state();
+        if mon.canceled() {
+            drop(lease);
+            unused_pin = Some(hit.pin);
+            Ok(MlSelectOutcome::Canceled)
+        } else if let Some(st) = guard.as_mut() {
+            if !check_sam_fresh(st) {
+                drop(lease);
+                unused_pin = Some(hit.pin);
+                Ok(MlSelectOutcome::Superseded)
+            } else {
+                let hash = Digest(hit.record.hash);
+                let sel_ticket = editor.selection_latest.issue(editor.cancel.clone());
+                editor.selection_latest.supersede(sel_ticket.generation());
+                match ensure_mask_in_fixed_pool(
+                    &editor,
+                    st,
+                    hash,
+                    hit.record.blob_id,
+                    decoded_val,
+                    &decoded_stamp,
+                    lease,
+                ) {
+                    Ok((pool_key, inserted_into_pool)) => {
+                        match apply_fixed_mask_selection_from_base(
+                            &editor,
+                            st,
+                            base_expr.clone(),
+                            hash,
+                            combine,
+                            vp,
+                            &mon,
+                        ) {
+                            Ok(summary) => {
+                                st.selection.sam_session = Some(SamSelectionSession {
+                                    base_expr,
+                                    base_doc_rev: snap_rev,
+                                    base_canvas: snap_full,
+                                    combine,
+                                });
+                                st.remember_resolved_size(st.session.rev(), snap_full);
+                                if let Some(old) = st.ml_pins.insert(hit.record.hash, hit.pin) {
+                                    redundant_pins.push(old);
+                                }
+                                st.had_ml_activity = true;
+                                st.ml_remembered_hash_generators
+                                    .insert(hash, MlGenerator::Sam2.as_str().to_string());
+                                st.ml_meta_cache.clear();
+                                evicted_pins = sync_ml_pins(st);
+                                Ok(MlSelectOutcome::Applied(Box::new(summary)))
+                            }
+                            Err(err) => {
+                                rollback_fixed_pool_insert(st, pool_key, inserted_into_pool);
+                                unused_pin = Some(hit.pin);
+                                if matches!(err, EditorError::Canceled) || mon.canceled() {
+                                    Ok(MlSelectOutcome::Canceled)
+                                } else {
+                                    Ok(MlSelectOutcome::Failed(err.problem()))
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        unused_pin = Some(hit.pin);
+                        Ok(MlSelectOutcome::Failed(err.problem()))
+                    }
+                }
+            }
+        } else {
+            drop(lease);
+            unused_pin = Some(hit.pin);
+            Ok(MlSelectOutcome::Canceled)
+        }
+    };
+    drop(redundant_pins);
+    if let Some(pin) = unused_pin {
+        discard_unused_pin(&editor.library, pin);
+    }
+    drop_ml_pins_outside_lock(&editor.library, evicted_pins);
+    outcome
+}
+
+/// 進行中の SAM 2.1 クリック選択プロンプトセッションを終了する（`edit_ml_sam_end` の本体。M32b-3・H1）。
+/// - `restore_base == false`（確定・道具切替）：現在の選択範囲を保持したまま `sam_session` を終了する。
+/// - `restore_base == true`（全ピン削除・点をクリア・`Esc`）：開始前の基準選択 `S0` へ厳密に復元する。
+pub fn ml_sam_end(
+    env: &EditorEnv<'_>,
+    session: &str,
+    restore_base: bool,
+    vp: &ImageViewport,
+) -> Result<SelectionSummary, EditorError> {
+    let editor = editor_of(env, session)?;
+    let (res, evicted_pins) = {
+        let mut guard = editor.lock_state();
+        let st = guard.as_mut().ok_or(EditorError::NoSession)?;
+        if st.audio.is_some() {
+            return Err(invalid_err(
+                "音声のエディタでは AI クリック選択セッションを操作できません",
+            ));
+        }
+        let (full, _) = require_single_image(st)?;
+        let sam_sess = st.selection.sam_session.take();
+        if sam_sess.is_some() {
+            st.selection.bump_change_seq();
+        }
+        let summary = if restore_base
+            && let Some(sess) = sam_sess
+            && sess.base_doc_rev == st.session.rev()
+            && sess.base_canvas == full
+        {
+            let sel_ticket = editor.selection_latest.issue(editor.cancel.clone());
+            editor.selection_latest.supersede(sel_ticket.generation());
+            restore_selection_expr(&editor, st, sess.base_expr, vp, editor.cancel.as_ref())?
+        } else {
+            st.selection
+                .summary(full, st.session.can_undo(), st.session.can_redo())
+        };
+        let evicted = sync_ml_pins(st);
+        (Ok(summary), evicted)
+    };
+    drop_ml_pins_outside_lock(&editor.library, evicted_pins);
+    res
 }

@@ -61,6 +61,10 @@ export async function runSelectionOp(op: EditSelectionOpDto): Promise<EditSelect
   if (isMultiFrameImage(useImageStore.getState().view, useEditorStore.getState().source)) {
     return null;
   }
+  // H2: 外部の選択操作（⌘D・図形選択・反転・全選択・Undo 等）が走ったら SAM ピンを同期クリアする
+  if (op.type !== 'view') {
+    imageLifecycle().resetSamState(false);
+  }
   const preview = isPreviewSelectionOp(op);
 
   const execOp = async (

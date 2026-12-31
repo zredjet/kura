@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /// ABI の版。
-#define KURA_FFI_ABI 5u
+#define KURA_FFI_ABI 6u
 
 /// 状態の番号。
 #define KURA_OK 0
@@ -197,5 +197,17 @@ void *kura_ml_lama_run(const char *model_dir, const float *image_chw, int64_t im
 int32_t kura_ml_lama_copy(void *handle, float *buf, int64_t len, uint8_t *err, int64_t err_cap);
 /// LaMa512 結果ハンドルを閉じる（1 度だけ）。
 void kura_ml_lama_close(void *handle);
+
+/// Core ML SAM 2.1 tiny ImageEncoder（.cpuAndNeuralEngine 厳密固定）でストレート RGBA8 画像を
+/// 1024×1024 BGRA へリサイズしてエンコードし、out_emb_dir へ feats_s0.f16 / feats_s1.f16 / image_embedding.f16
+/// （計 8.00 MiB、全要素 isFinite 検証済み）を書き出す。モデル欠落・読込失敗時は KURA_MISMATCH。
+int32_t kura_ml_sam2_encode(const char *model_dir, const uint8_t *rgba_straight, int64_t len, int64_t width,
+                            int64_t height, int64_t row_bytes, const char *out_emb_dir, uint8_t *err, int64_t err_cap);
+/// Core ML SAM 2.1 tiny PromptEncoder + MaskDecoder（ともに .cpuOnly 厳密固定）で emb_dir の 8.00 MiB 埋め込みと
+/// 点プロンプト（1..=14 点、ラベル 0/1）から 256×256 Gray8 マスクを生成し MlMaskHandle を返す
+/// （kura_ml_mask_copy / kura_ml_mask_close で取得・解放）。全画素 0 時は out_found=0・status=KURA_OK で NULL。
+void *kura_ml_sam2_decode(const char *model_dir, const char *emb_dir, int64_t src_w, int64_t src_h, const float *xs,
+                          const float *ys, const int32_t *labels, int64_t point_count, uint32_t *out_w, uint32_t *out_h,
+                          int32_t *out_found, int32_t *status, uint8_t *err, int64_t err_cap);
 
 #endif

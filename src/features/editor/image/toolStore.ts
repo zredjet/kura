@@ -80,7 +80,8 @@ export type SelectionTool =
   | 'selectWand'
   | 'selectColorRange'
   | 'selectBrush'
-  | 'selectSubject';
+  | 'selectSubject'
+  | 'sam';
 
 export const SELECTION_TOOLS: readonly SelectionTool[] = [
   'selectRect',
@@ -91,6 +92,7 @@ export const SELECTION_TOOLS: readonly SelectionTool[] = [
   'selectColorRange',
   'selectBrush',
   'selectSubject',
+  'sam',
 ];
 
 /** 左ツールレールの選択 3 組（案 1C）。 */
@@ -100,7 +102,7 @@ export const SELECTION_TOOL_GROUPS: Readonly<Record<SelectionToolGroup, readonly
   {
     shape: ['selectRect', 'selectEllipse'],
     path: ['selectLasso', 'selectPolygon'],
-    colorBrush: ['selectWand', 'selectColorRange', 'selectBrush', 'selectSubject'],
+    colorBrush: ['selectWand', 'selectColorRange', 'selectBrush', 'selectSubject', 'sam'],
   };
 
 /** 移動・変形・ナビ組の道具（M25 案 R-A1：`手のひら (H)` を枠 1 へ統合）。 */
@@ -265,7 +267,13 @@ export function isMultiFrameUnsupportedTool(tool: EditorTool): boolean {
 export function groupOfSelectionTool(tool: EditorTool): SelectionToolGroup | null {
   if (tool === 'selectRect' || tool === 'selectEllipse') return 'shape';
   if (tool === 'selectLasso' || tool === 'selectPolygon') return 'path';
-  if (tool === 'selectWand' || tool === 'selectColorRange' || tool === 'selectBrush') {
+  if (
+    tool === 'selectWand' ||
+    tool === 'selectColorRange' ||
+    tool === 'selectBrush' ||
+    tool === 'selectSubject' ||
+    tool === 'sam'
+  ) {
     return 'colorBrush';
   }
   return null;
@@ -437,7 +445,7 @@ export function isBrushCursorTool(tool: EditorTool, eraserMode: EraserMode): boo
 export interface SelectionGroupMemory {
   shape: 'selectRect' | 'selectEllipse';
   path: 'selectLasso' | 'selectPolygon';
-  colorBrush: 'selectWand' | 'selectColorRange' | 'selectBrush' | 'selectSubject';
+  colorBrush: 'selectWand' | 'selectColorRange' | 'selectBrush' | 'selectSubject' | 'sam';
 }
 
 /** 選択 3 組以外の左レール 6 組の直近記憶（案 R-A1）。 */
@@ -955,7 +963,8 @@ function parseSelectionGroups(raw: unknown): SelectionGroupMemory {
       r.colorBrush === 'selectWand' ||
       r.colorBrush === 'selectColorRange' ||
       r.colorBrush === 'selectBrush' ||
-      r.colorBrush === 'selectSubject'
+      r.colorBrush === 'selectSubject' ||
+      r.colorBrush === 'sam'
         ? r.colorBrush
         : d.colorBrush,
   };
@@ -1007,7 +1016,8 @@ function rememberSelectionGroupTool(
     tool === 'selectWand' ||
     tool === 'selectColorRange' ||
     tool === 'selectBrush' ||
-    tool === 'selectSubject'
+    tool === 'selectSubject' ||
+    tool === 'sam'
   ) {
     return groups.colorBrush === tool ? groups : { ...groups, colorBrush: tool };
   }

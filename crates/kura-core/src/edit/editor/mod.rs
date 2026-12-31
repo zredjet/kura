@@ -99,7 +99,7 @@ pub use layers::{
 pub use ml::{
     MlRemoveBgTarget, MlSelectOutcome, MlStepOutcome, cancel_ml, cancel_ml_op, ml_inpaint,
     ml_inpaint_with_op, ml_regenerate_mask, ml_regenerate_patch, ml_regenerate_patch_with_op,
-    ml_remove_background, ml_select,
+    ml_remove_background, ml_sam_end, ml_sam_select, ml_sam_select_with_op, ml_select,
 };
 pub use open::{open, open_recipe};
 pub use save_ops::{cancel_export_psd, discard_draft, export_psd, save};
@@ -357,6 +357,15 @@ fn restore_untouched_sample_bindings(
     }
 }
 
+/// 直近の ML 対象出力 0 の画素ダイジェスト＋色空間メモ（M3：未変更文書での 2 回目以降 SAM クリックでゼロ描画）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MlHeadDigestMemo {
+    port_fp: kura_engine::render::cache::Fingerprint,
+    full: (u64, u64),
+    digest: [u8; 32],
+    color_space: crate::ml_worker::MlColorSpace,
+}
+
 /// 開いているエディタの状態（`Editor::state` の錠の中）。
 struct State {
     session: EditSession,
@@ -417,6 +426,8 @@ struct State {
         (kura_engine::render::cache::Fingerprint, u8, u32),
         kura_engine::analysis::image::histogram::HistogramOutput,
     )>,
+    /// 直近の ML 対象出力 0 の画素ダイジェスト＋色空間メモ（未変更文書での 2 回目以降 SAM 2.1 クリックで画素描画とダイジェスト計算を 0 回にする。M3）。
+    last_ml_head_digest: Option<MlHeadDigestMemo>,
 }
 
 /// 任意のスナップショット `snap` に合わせた入力の形マップを、主入力プールと固定素材プールから組む。
@@ -723,6 +734,14 @@ pub struct Editor {
     autosave: Autosave,
     /// レシピの見本のモードで開いたレシピ（保存を断る）。
     recipe: Option<i64>,
+    /// `EngineServices` の SAM 2.1 埋め込みキャッシュ活性エディタ集合へ登録済みか（H3）。
+    sam2_registered: AtomicBool,
+}
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        self.unregister_sam2_session();
+    }
 }
 
 impl std::fmt::Debug for Editor {
@@ -875,11 +894,24 @@ impl Editor {
         {
             tracing::warn!(%err, "セッション終了時の未参照 ML 固定素材を回収できませんでした");
         }
+        self.unregister_sam2_session();
         tracing::debug!(
             session = self.id,
             item_id = self.item_id,
             "エディタを閉じました"
         );
+    }
+
+    fn unregister_sam2_session(&self) {
+        if !self.sam2_registered.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let staging_dir = self.library.layout().staging_dir();
+        if let Some(services) = self.services.upgrade() {
+            services.unregister_editor_session(&self.id, &staging_dir);
+        } else {
+            crate::ml_worker::sam2::clear_embedding_cache(&staging_dir);
+        }
     }
 
     /// 状態から結果の状態を作る。

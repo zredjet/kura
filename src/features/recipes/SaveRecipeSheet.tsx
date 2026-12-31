@@ -39,6 +39,13 @@ import styles from './Recipes.module.css';
 
 const t = ja.saveRecipe;
 
+/** バッチレシピへそのまま含められる ML マスク生成器（`kura_engine::recipe::SUPPORTED_ML_GENERATORS` と 1:1）。 */
+const BATCH_SUPPORTED_ML_GENERATORS = new Set([
+  'vision.foreground/1',
+  'vision.person/1',
+  'coreml.birefnet/1',
+]);
+
 /** 欄の選び方を選択の値にする。 */
 function choiceValue(c: BindChoice): string {
   if (c.type === 'setting') return `setting:${c.key}`;
@@ -143,15 +150,50 @@ export function SaveRecipeSheet({
       ),
     [saveItems],
   );
+  const unsupportedMlLayerReasons = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const l of imageLayers?.layers ?? []) {
+      if (l.mlPatchGenerator != null) {
+        map.set(l.id, t.unsupportedMlPatchReason);
+      } else if (
+        l.mlMaskGenerator != null &&
+        !BATCH_SUPPORTED_ML_GENERATORS.has(l.mlMaskGenerator)
+      ) {
+        map.set(l.id, t.unsupportedMlMaskReason);
+      }
+    }
+    return map;
+  }, [imageLayers]);
+  const unsupportedMlReasonOf = useMemo(
+    () => (memberIds: readonly number[]) => {
+      for (const id of memberIds) {
+        const reason = unsupportedMlLayerReasons.get(id);
+        if (reason) return reason;
+      }
+      return null;
+    },
+    [unsupportedMlLayerReasons],
+  );
   const fixedLayerIds = useMemo(
     () =>
-      new Set((imageLayers?.layers ?? []).filter((l) => l.fixedInput !== null).map((l) => l.id)),
+      new Set(
+        (imageLayers?.layers ?? [])
+          .filter(
+            (l) =>
+              l.fixedInput !== null ||
+              l.mlPatchGenerator != null ||
+              (l.mlMaskGenerator != null && !BATCH_SUPPORTED_ML_GENERATORS.has(l.mlMaskGenerator)),
+          )
+          .map((l) => l.id),
+      ),
     [imageLayers],
   );
   const mlLayerGenerators = useMemo(() => {
     const map = new Map<number, string>();
     for (const l of imageLayers?.layers ?? []) {
-      if (l.mlMaskGenerator) map.set(l.id, l.mlMaskGenerator);
+      if (l.mlMaskGenerator && BATCH_SUPPORTED_ML_GENERATORS.has(l.mlMaskGenerator)) {
+        map.set(l.id, l.mlMaskGenerator);
+      }
     }
     return map;
   }, [imageLayers]);
@@ -192,6 +234,7 @@ export function SaveRecipeSheet({
     isPresetMode && hasAdjustOrFilter
       ? it.isBackbone &&
         it.enabled &&
+        !isFixedLayer(it.memberIds) &&
         (it.primaryOp.startsWith('adjust.') || it.primaryOp.startsWith('filter.'))
       : (sample && !isFixedLayer(it.memberIds)) ||
         (it.enabled && !EXCLUDED_BY_DEFAULT.includes(it.primaryOp) && !isLayerExcluded(it));
@@ -201,10 +244,12 @@ export function SaveRecipeSheet({
   const keepSet = useMemo(() => {
     const ids = new Set<number>();
     for (const it of saveItems) {
+      if (unsupportedMlReasonOf(it.memberIds) !== null) continue;
       const fallback =
         isPresetMode && hasAdjustOrFilter
           ? it.isBackbone &&
             it.enabled &&
+            !isFixedLayer(it.memberIds) &&
             (it.primaryOp.startsWith('adjust.') || it.primaryOp.startsWith('filter.'))
           : (sample && !isFixedLayer(it.memberIds)) ||
             (it.enabled && !EXCLUDED_BY_DEFAULT.includes(it.primaryOp) && !isLayerExcluded(it));
@@ -213,7 +258,16 @@ export function SaveRecipeSheet({
       }
     }
     return ids;
-  }, [saveItems, toggled, sample, isPresetMode, hasAdjustOrFilter, isLayerExcluded, isFixedLayer]);
+  }, [
+    saveItems,
+    toggled,
+    sample,
+    isPresetMode,
+    hasAdjustOrFilter,
+    isLayerExcluded,
+    isFixedLayer,
+    unsupportedMlReasonOf,
+  ]);
   const keep = useMemo(() => doc.order.filter((id) => keepSet.has(id)), [doc.order, keepSet]);
 
   const [name, setName] = useState(() => {
@@ -270,6 +324,8 @@ export function SaveRecipeSheet({
   const disabled = saveItems.some((it) => !it.enabled);
   const hasFixedLayers = saveItems.some((it) => isLayerExcluded(it));
   const toggle = (key: number, on: boolean) => {
+    const item = saveItems.find((it) => it.key === key);
+    if (item && unsupportedMlReasonOf(item.memberIds) !== null) return;
     setToggled((t0) => ({ ...t0, [key]: on }));
   };
   const choose = (slot: BindSlot, value: string) => {
@@ -417,21 +473,34 @@ export function SaveRecipeSheet({
             <h3 className={styles.sectionTitle}>{t.ops}</h3>
             <ul className={styles.checkList}>
               {saveItems.map((it) => {
-                const checked = toggled[it.key] ?? isDefaultIncluded(it);
+                const unsupportedReason = unsupportedMlReasonOf(it.memberIds);
+                const isDisabledItem = unsupportedReason !== null;
+                const checked = isDisabledItem ? false : (toggled[it.key] ?? isDefaultIncluded(it));
                 return (
                   <li key={it.key}>
-                    <label className={styles.check}>
+                    <label
+                      className={`${styles.check}${isDisabledItem ? ` ${styles.checkDisabled}` : ''}`}
+                      title={unsupportedReason ?? undefined}
+                    >
                       <input
                         type="checkbox"
                         checked={checked}
+                        disabled={isDisabledItem}
                         onChange={(e) => toggle(it.key, e.target.checked)}
                       />
                       <span className={styles.checkName}>{it.name}</span>
                       {it.masked && (
                         <span className={styles.checkBadge}>{ja.editor.selection.maskedTag}</span>
                       )}
+                      {isDisabledItem && (
+                        <span className={styles.checkBadge}>{t.unsupportedMlTag}</span>
+                      )}
                       <span className={styles.checkSummary}>
-                        {it.enabled ? it.summary : ja.recipes.disabled}
+                        {isDisabledItem
+                          ? unsupportedReason
+                          : it.enabled
+                            ? it.summary
+                            : ja.recipes.disabled}
                       </span>
                     </label>
                   </li>

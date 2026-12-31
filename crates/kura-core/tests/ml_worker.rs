@@ -17,7 +17,8 @@ use kura_core::ml_models::{
 };
 use kura_core::ml_worker::{
     MlColorSpace, MlGenerator, MlMaskOutcome, MlMaskProvider, MlMaskRequest, MlPatchOutcome,
-    MlPatchRequest, MlWorkerError, ProcessMlMaskProvider, WORKER_ARG, WorkerCommand,
+    MlPatchRequest, MlSamDecodeRequest, MlSamEncodeRequest, MlWorkerError, ProcessMlMaskProvider,
+    WORKER_ARG, WorkerCommand, sam2,
 };
 use kura_engine::codec::CodecSet;
 use kura_engine::doc::DecodeOptions;
@@ -629,7 +630,7 @@ fn subprocess_patch_lama_wire_v2_deterministic_and_lease_blocks_delete() {
     let mgr = install_fake_lama_bundle(&models_dir);
     let provider = provider_with_args(&[WORKER_ARG]).with_ml_models(Arc::clone(&mgr));
     assert!(provider.supports(MlGenerator::Lama));
-    assert!(!provider.supports(MlGenerator::Sam2));
+    assert!(provider.supports(MlGenerator::Sam2));
     assert!(!provider.supports(MlGenerator::BiRefNet));
 
     let (w, h) = (32u32, 24u32);
@@ -881,4 +882,277 @@ fn child_model_unavailable_emits_structured_corrupt_flag_and_lease_cancels() {
         Err(e) => e,
     };
     assert!(matches!(err, ModelError::Canceled), "{err:?}");
+}
+
+/// テスト用に最小限の SAM 2.1 tiny 3 バンドル + `installed.json` を配置し、`MlModelStatus::Ready` を作る。
+#[allow(clippy::unwrap_used)]
+fn install_fake_sam2_bundles(models_dir: &std::path::Path) -> Arc<MlModelManager> {
+    let m = model_manifest(MlModelId::Sam2);
+    let digest = m.manifest_digest();
+    let short = &digest[..16];
+    let target = models_dir.join(MlModelId::Sam2.slug()).join(short);
+    let mut artifacts = Vec::new();
+    let mut total_size = 0u64;
+    for bundle in [
+        sam2::SAM2_IMAGE_ENCODER_BUNDLE,
+        sam2::SAM2_PROMPT_ENCODER_BUNDLE,
+        sam2::SAM2_MASK_DECODER_BUNDLE,
+    ] {
+        let bdir = target.join(bundle);
+        std::fs::create_dir_all(bdir.join("weights")).unwrap();
+        let files: [(&str, &[u8]); 3] = [
+            ("coremldata.bin", b"coreml-meta"),
+            ("model.mil", b"program(1.3) {}"),
+            ("weights/weight.bin", bundle.as_bytes()),
+        ];
+        let mut tree_hasher = kura_core::ml_models::Sha256::new();
+        for (rel, body) in files {
+            std::fs::write(bdir.join(rel), body).unwrap();
+            total_size += body.len() as u64;
+            let fsha = sha256_hex(body);
+            tree_hasher.update(rel.as_bytes());
+            tree_hasher.update(b"\t");
+            tree_hasher.update(fsha.as_bytes());
+            tree_hasher.update(b"\t");
+            tree_hasher.update(body.len().to_string().as_bytes());
+            tree_hasher.update(b"\n");
+        }
+        artifacts.push(CompiledArtifactReceipt {
+            name: bundle.to_string(),
+            sha256: tree_hasher.finalize_hex(),
+        });
+    }
+    let receipt = InstalledReceipt {
+        model_id: MlModelId::Sam2.id().to_string(),
+        manifest_digest: digest,
+        installed_at: 1_700_000_000_000,
+        size_bytes: total_size,
+        source: InstallSource::LocalImport,
+        compiled_artifacts: artifacts,
+    };
+    std::fs::write(
+        target.join("installed.json"),
+        serde_json::to_vec(&receipt).unwrap(),
+    )
+    .unwrap();
+    Arc::new(MlModelManager::new(
+        models_dir.to_path_buf(),
+        Arc::new(NoopModelDownloader),
+        Arc::new(NoopModelCompiler),
+    ))
+}
+
+/// M32b-3: 実サブプロセス SAM 2.1 2 段階 E2E（Stage 1 エンコード → 8 MiB 埋め込みキャッシュ公開 →
+/// Stage 2 再エンコードなし positive/negative デコード・`ModelInferenceLease` 排他・未導入/破損時 `ModelUnavailable`）。
+#[test]
+fn subprocess_sam2_two_stage_encode_decode_cache_lease_and_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let staging = dir.path().join("staging");
+    let models_dir = dir.path().join("models");
+    let mgr = install_fake_sam2_bundles(&models_dir);
+    let provider = provider_with_args(&[WORKER_ARG]).with_ml_models(Arc::clone(&mgr));
+    assert!(provider.supports(MlGenerator::Sam2));
+
+    let (w, h) = (64u32, 48u32);
+    let rgba = half_bright_rgba(w, h);
+    let model_sha = model_manifest(MlModelId::Sam2).manifest_digest();
+    let cache_key = sam2::embedding_cache_key(&[0x55u8; 32], &model_sha, w, h);
+
+    // 1. Stage 1 エンコード → staging/sam2-emb/<key>/ へ 8.00 MiB を原子的に公開
+    let enc = provider
+        .sam_encode(
+            MlSamEncodeRequest {
+                color_space: MlColorSpace::Srgb,
+                width: w,
+                height: h,
+                rgba_straight: rgba,
+                cache_key: cache_key.clone(),
+                staging_dir: staging.clone(),
+            },
+            &NoMonitor,
+        )
+        .unwrap();
+    assert!(sam2::validate_cached_embedding(
+        &enc.embedding_dir,
+        &cache_key
+    ));
+    assert_eq!(enc.compute_device, "synthetic-sam2");
+
+    // 2. Stage 2 デコード（1 点 positive、再エンコードなし・input.raw 作成なし）
+    let MlMaskOutcome::Generated(m1) = provider
+        .sam_decode(
+            MlSamDecodeRequest {
+                width: w,
+                height: h,
+                points: vec![sam2::SamPoint {
+                    x: 16.0,
+                    y: 24.0,
+                    positive: true,
+                }],
+                embedding_dir: enc.embedding_dir.clone(),
+                staging_dir: staging.clone(),
+            },
+            &NoMonitor,
+        )
+        .unwrap()
+    else {
+        panic!("expected generated SAM2 mask");
+    };
+    assert_eq!((m1.width, m1.height), (w, h));
+    assert!(m1.non_zero_pixels > 0);
+    // 同じ点での再実行は 1 バイト一致
+    let MlMaskOutcome::Generated(m1_again) = provider
+        .sam_decode(
+            MlSamDecodeRequest {
+                width: w,
+                height: h,
+                points: vec![sam2::SamPoint {
+                    x: 16.0,
+                    y: 24.0,
+                    positive: true,
+                }],
+                embedding_dir: enc.embedding_dir.clone(),
+                staging_dir: staging.clone(),
+            },
+            &NoMonitor,
+        )
+        .unwrap()
+    else {
+        panic!("expected deterministic repeat SAM2 mask");
+    };
+    assert_eq!(m1.png_bytes, m1_again.png_bytes);
+
+    // 3. Stage 2 デコード（positive + negative クリックで除外が効いて非ゼロ画素数が減ること）
+    let MlMaskOutcome::Generated(m2) = provider
+        .sam_decode(
+            MlSamDecodeRequest {
+                width: w,
+                height: h,
+                points: vec![
+                    sam2::SamPoint {
+                        x: 16.0,
+                        y: 24.0,
+                        positive: true,
+                    },
+                    sam2::SamPoint {
+                        x: 20.0,
+                        y: 24.0,
+                        positive: false,
+                    },
+                ],
+                embedding_dir: enc.embedding_dir.clone(),
+                staging_dir: staging.clone(),
+            },
+            &NoMonitor,
+        )
+        .unwrap()
+    else {
+        panic!("expected pos+neg SAM2 mask");
+    };
+    assert!(
+        m2.non_zero_pixels < m1.non_zero_pixels,
+        "negative click should shrink mask: {} vs {}",
+        m2.non_zero_pixels,
+        m1.non_zero_pixels
+    );
+
+    // 4. 推論実行中は ModelInferenceLease により delete(Sam2) が Busy 拒否されること
+    let sleeper = Arc::new(
+        provider_with_args(&[WORKER_ARG, "--fault=sleep"]).with_ml_models(Arc::clone(&mgr)),
+    );
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    let s1 = Arc::clone(&sleeper);
+    let f1 = Arc::clone(&cancel_flag);
+    let emb_for_thread = enc.embedding_dir.clone();
+    let stg_for_thread = staging.clone();
+    let handle = std::thread::spawn(move || {
+        s1.sam_decode(
+            MlSamDecodeRequest {
+                width: w,
+                height: h,
+                points: vec![sam2::SamPoint {
+                    x: 16.0,
+                    y: 24.0,
+                    positive: true,
+                }],
+                embedding_dir: emb_for_thread,
+                staging_dir: stg_for_thread,
+            },
+            &FlagMonitor { canceled: f1 },
+        )
+    });
+    let wait_start = Instant::now();
+    while !sleeper.is_busy() && wait_start.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(sleeper.is_busy());
+    let del_err = mgr.delete(MlModelId::Sam2).unwrap_err();
+    assert!(matches!(del_err, ModelError::Busy(_)), "{del_err:?}");
+    cancel_flag.store(true, Ordering::Release);
+    assert!(matches!(
+        handle.join().unwrap(),
+        Err(MlWorkerError::Canceled)
+    ));
+
+    // 5. 未導入モデルは ModelUnavailable { corrupt: false }
+    let missing_mgr = Arc::new(MlModelManager::new(
+        dir.path().join("missing-sam2"),
+        Arc::new(NoopModelDownloader),
+        Arc::new(NoopModelCompiler),
+    ));
+    let p_missing = provider_with_args(&[WORKER_ARG]).with_ml_models(missing_mgr);
+    let err = p_missing
+        .sam_decode(
+            MlSamDecodeRequest {
+                width: w,
+                height: h,
+                points: vec![sam2::SamPoint {
+                    x: 16.0,
+                    y: 24.0,
+                    positive: true,
+                }],
+                embedding_dir: enc.embedding_dir.clone(),
+                staging_dir: staging.clone(),
+            },
+            &NoMonitor,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, MlWorkerError::ModelUnavailable { corrupt: false, .. }),
+        "{err:?}"
+    );
+
+    // 6. 破損モデルは ModelUnavailable { corrupt: true }
+    let corrupt_dir = dir.path().join("corrupt-sam2");
+    let corrupt_mgr = install_fake_sam2_bundles(&corrupt_dir);
+    let target_dir = corrupt_dir
+        .join(MlModelId::Sam2.slug())
+        .join(&model_sha[..16]);
+    std::fs::remove_file(
+        target_dir
+            .join(sam2::SAM2_MASK_DECODER_BUNDLE)
+            .join("weights/weight.bin"),
+    )
+    .unwrap();
+    let p_corrupt = provider_with_args(&[WORKER_ARG]).with_ml_models(corrupt_mgr);
+    let err = p_corrupt
+        .sam_decode(
+            MlSamDecodeRequest {
+                width: w,
+                height: h,
+                points: vec![sam2::SamPoint {
+                    x: 16.0,
+                    y: 24.0,
+                    positive: true,
+                }],
+                embedding_dir: enc.embedding_dir.clone(),
+                staging_dir: staging.clone(),
+            },
+            &NoMonitor,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, MlWorkerError::ModelUnavailable { corrupt: true, .. }),
+        "{err:?}"
+    );
 }

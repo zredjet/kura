@@ -27,6 +27,7 @@ import { RULER_SIZE, RulersOverlay } from './RulersOverlay';
 import { findLayer } from './layerTransform';
 import { insertTargetAboveLayer, layerDisplayName } from './layerTree';
 import {
+  addSamPoint,
   addShapeLayerFromDrag,
   buildDefaultShapeParams,
   cancelGradientDrag,
@@ -76,6 +77,7 @@ import {
   setSelectionDraft,
   setShapeCreateDraft,
   setTextDragBox,
+  showStageToast,
   softStrokeMove,
   softStrokeStart,
   startInlineTextEditForLayer,
@@ -92,6 +94,7 @@ import {
 } from './imageStore';
 import { isStreamingRetouchTool } from './retouchStream';
 import { POLYGON_CLOSE_RADIUS_PX } from './selectionDraw';
+import { SamOverlay } from './SamOverlay';
 import { SelectionOverlay } from './SelectionOverlay';
 import { ShapeOverlay } from './ShapeOverlay';
 import {
@@ -587,6 +590,35 @@ export function EditorCanvas() {
       e.currentTarget.setPointerCapture(e.pointerId);
       pan.current = { x: e.clientX, y: e.clientY, id: e.pointerId };
       setPanning(true);
+      return;
+    }
+    if (
+      now === 'sam' &&
+      (e.button === 0 || e.button === 2) &&
+      !comparePanOnly &&
+      !activeWbPick &&
+      !activeMaskPaint &&
+      imgState.freeTransform === null &&
+      imgState.perspective === null
+    ) {
+      if (e.button === 2) e.preventDefault();
+      selectGuide(null);
+      if (imgState.textEdit !== null) {
+        commitTextEdit();
+        return;
+      }
+      const es = useEditorStore.getState();
+      if (isMultiFrameImage(imgState.view, es.source)) return;
+      if (es.recipe !== null) {
+        showStageToast(t.ml.samDisabledRecipeMode, 'info');
+        return;
+      }
+      const pt = imageFloatOf(e);
+      const p = pointOf(e);
+      if (pt && p && editorController()?.contains(p)) {
+        const positive = e.button === 0 && !e.altKey && !e.ctrlKey;
+        void addSamPoint(pt[0], pt[1], positive);
+      }
       return;
     }
     if (e.button !== 0 || comparePanOnly) return;
@@ -1770,6 +1802,7 @@ export function EditorCanvas() {
         </div>
       )}
       <SelectionOverlay />
+      <SamOverlay />
       <GuidesOverlay />
       <TransformOverlay />
       <TextInlineOverlay />

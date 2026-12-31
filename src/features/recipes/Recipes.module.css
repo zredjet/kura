@@ -120,6 +120,15 @@
   background: var(--fill-1);
 }
 
+.checkDisabled {
+  cursor: not-allowed;
+  color: var(--text-secondary);
+}
+
+.checkDisabled:hover {
+  background: transparent;
+}
+
 .check input {
   flex: none;
   margin: 0;

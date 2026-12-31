@@ -116,6 +116,28 @@ impl From<EditMlGeneratorDto> for MlGenerator {
     }
 }
 
+/// SAM 2.1 クリック選択の入力点 1 件（キャンバス座標系・正例／負例。M32b-3）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditSamPointDto {
+    /// キャンバス X 座標（px、`0..=width`）。
+    pub x: f32,
+    /// キャンバス Y 座標（px、`0..=height`）。
+    pub y: f32,
+    /// 正例（追加点）なら真、負例（除外点）なら偽。
+    pub positive: bool,
+}
+
+impl From<EditSamPointDto> for kura_core::ml_worker::sam2::SamPoint {
+    fn from(p: EditSamPointDto) -> Self {
+        Self {
+            x: p.x,
+            y: p.y,
+            positive: p.positive,
+        }
+    }
+}
+
 /// 非破壊「背景を削除」（`edit_ml_remove_background`）の対象（M26 段 3）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase")]

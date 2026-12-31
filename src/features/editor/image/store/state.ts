@@ -453,10 +453,21 @@ export interface VectorPenHandleDraft {
   part: 'anchor' | 'handleIn' | 'handleOut';
 }
 
-/** 機械学習推論中の処理種別（M26 段 4・M32b-2）。 */
+/** SAM 2.1 クリック選択の最大指定点数（MaskDecoder.sparse_embedding 上限 15 トークン = 14 点 + 1 padding）。 */
+export const SAM_MAX_POINTS = 14;
+
+/** SAM 2.1 クリック選択の指定点 1 件（キャンバス座標・正例／負例。M32b-3）。 */
+export interface SamPoint {
+  x: number;
+  y: number;
+  positive: boolean;
+}
+
+/** 機械学習推論中の処理種別（M26 段 4・M32b-2・M32b-3）。 */
 export type MlBusyKind =
   | 'selectForeground'
   | 'selectPerson'
+  | 'selectSam'
   | 'removeBackground'
   | 'regenerateMask'
   | 'inpaint'
@@ -606,6 +617,8 @@ export interface ImageEditorState {
   penSelection: VectorPenSelection | null;
   /** 機械学習の選択・背景削除・マスク作り直し実行中状態（M26 段 4）。 */
   mlBusy: MlBusyState | null;
+  /** SAM 2.1 クリック選択の一時指定点一覧（最大 14 点。確定・切替・セッション閉鎖でクリア。M32b-3）。 */
+  samPoints: SamPoint[];
   /** キャンバス上の案内トースト（未検出・エラー等。L4・カプセル非重畳。M26 段 4）。 */
   stageToast: StageToastState | null;
   /** セッションローカルのガイド線一覧（開く・閉じるで初期化。M27-1）。 */
@@ -668,6 +681,7 @@ export function initialState(pixelArt: boolean): ImageEditorState {
     penHandleDraft: null,
     penSelection: null,
     mlBusy: null,
+    samPoints: [],
     stageToast: null,
     guides: [],
     selectedGuideId: null,

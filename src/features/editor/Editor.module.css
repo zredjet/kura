@@ -109,6 +109,7 @@
 .canvasHost[data-cursor='selectColorRange'] .canvas,
 .canvasHost[data-cursor='selectBrush'] .canvas,
 .canvasHost[data-cursor='selectSubject'] .canvas,
+.canvasHost[data-cursor='sam'] .canvas,
 .canvasHost[data-cursor='shapeRect'] .canvas,
 .canvasHost[data-cursor='shapeRoundedRect'] .canvas,
 .canvasHost[data-cursor='shapeEllipse'] .canvas,

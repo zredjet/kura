@@ -40,6 +40,7 @@ import {
   sealLayerTransform,
 } from './layers';
 import { registerImageLifecycle } from './lifecycle';
+import { resetSamState } from './ml';
 import {
   cancelGradientDrag,
   cancelRetouchStream,
@@ -240,6 +241,7 @@ function createImageAdapter(
     mlSeq: 0,
     mlCanceledSeq: 0,
     activeMlSession: null,
+    samSessionActive: false,
     stageToastTimer: null,
   };
   setCurrentRuntime(img);
@@ -274,6 +276,12 @@ function createImageAdapter(
       clearNodeMaskOverlay();
     }
   });
+  const unsubTool = useToolStore.subscribe((st, prev) => {
+    if (live() !== img) return;
+    if (st.selectionCombine !== prev.selectionCombine) {
+      resetSamState(true);
+    }
+  });
   return {
     unifiedHistory: true,
     runSerialized: (fn, options) => enqueueSerial(img, fn, options?.supersedePreview ?? true),
@@ -299,6 +307,11 @@ function createImageAdapter(
       useToolStore
         .getState()
         .applyDefaultBrushForImage(opened.pixelArt, opened.source.format ?? null);
+      if (opened.recipe !== null && useToolStore.getState().tool === 'sam') {
+        useToolStore
+          .getState()
+          .setTool(defaultBrushFor(opened.pixelArt, opened.source.format ?? null));
+      }
       if (opened.layersUnfolded) {
         img.rightTabInitialized = true;
       }
@@ -306,6 +319,10 @@ function createImageAdapter(
     },
     viewport: () => controller.viewport(),
     sent(req) {
+      // H2: Undo / Redo（unifiedUndo / unifiedRedo）や文書変更ステップが送信されたら SAM ピンを同期クリアする
+      if (req.steps.length > 0) {
+        resetSamState(false);
+      }
       const retouchTags: { gen: number; phase: 'chunk' | 'finish' }[] = [];
       let gateId: number | null = null;
       req.steps.forEach((s, i) => {
@@ -1276,6 +1293,7 @@ function createImageAdapter(
       return defaultParams(desc, atEnd ? (crop ? crop.output : outputSize()) : null);
     },
     dispose(closing) {
+      unsubTool();
       unsubEditor();
       cancelActiveGuideDrag();
       nextCompareSeq();
@@ -1360,6 +1378,7 @@ function createImageAdapter(
         img.stageToastTimer = null;
       }
       img.mlSeq++;
+      img.samSessionActive = false;
       const activeMlSess = img.activeMlSession;
       img.activeMlSession = null;
       if (activeMlSess !== null) {
@@ -1402,6 +1421,7 @@ registerImageLifecycle({
   clearNodeMaskOverlay,
   commitPenCreateDraft,
   commitTextEdit,
+  resetSamState,
   sealLayerBlend,
   sealLayerEffects,
   sealLayerShape,

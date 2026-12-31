@@ -107,6 +107,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::edit::edit_export_psd,
             commands::edit::edit_cancel_export_psd,
             commands::edit::edit_ml_select,
+            commands::edit::edit_ml_sam_select,
+            commands::edit::edit_ml_sam_end,
             commands::edit::edit_ml_remove_background,
             commands::edit::edit_ml_regenerate_mask,
             commands::edit::edit_ml_inpaint,

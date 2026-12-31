@@ -404,20 +404,25 @@ fn lookup_ml_asset_meta(
     let rows: Vec<(String, String)> = stmt
         .query_map([&hash[..]], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    // 曖昧な帰属検査は SUPPORTED_ML_GENERATORS フィルタより前に実行する（M4：
+    // coreml.sam2/1 と vision.foreground/1 等が同一 PNG を共有した場合のすり替わり防止）
+    let all_generators: std::collections::BTreeSet<&str> =
+        rows.iter().map(|(g, _)| g.as_str()).collect();
+    if all_generators.len() > 1 {
+        return Err(CoreError::Invalid(format!(
+            "このマスク画像は複数の ML 生成器（{}）で共有されており、レシピへ一意に保存できません",
+            all_generators.into_iter().collect::<Vec<_>>().join(" / ")
+        )));
+    }
     let supported: Vec<(String, String)> = rows
         .into_iter()
         .filter(|(g, _)| SUPPORTED_ML_GENERATORS.contains(&g.as_str()))
         .collect();
     if supported.is_empty() {
         return Ok(None);
-    }
-    let generators: std::collections::BTreeSet<&str> =
-        supported.iter().map(|(g, _)| g.as_str()).collect();
-    if generators.len() > 1 {
-        return Err(CoreError::Invalid(format!(
-            "このマスク画像は複数の ML 生成器（{}）で共有されており、レシピへ一意に保存できません",
-            generators.into_iter().collect::<Vec<_>>().join(" / ")
-        )));
     }
     let (generator, params_raw) = &supported[0];
     // 同一生成器で異なる params_json が混在する場合も曖昧なので拒否
