@@ -57,6 +57,10 @@ export const editorOps = {
       name: 'トーンカーブ',
       params: { master: '全体', red: 'レッド', green: 'グリーン', blue: 'ブルー' },
     },
+    'adjust.dehaze': {
+      name: 'かすみの除去',
+      params: { amount: '強さ', radius: '半径' },
+    },
     'adjust.exposure': { name: '露出', params: { ev: '露出' } },
     'adjust.hsl': {
       name: '色相・彩度・明度',
@@ -74,6 +78,15 @@ export const editorOps = {
     'adjust.levels': {
       name: 'レベル補正',
       params: { master: '全体', red: 'レッド', green: 'グリーン', blue: 'ブルー' },
+    },
+    'adjust.local_tone': {
+      name: '局所トーン',
+      params: {
+        clarity: '明瞭度',
+        shadows: 'シャドウ',
+        highlights: 'ハイライト',
+        radius: '半径',
+      },
     },
     'adjust.posterize': { name: 'ポスタリゼーション', params: { levels: '階調の数' } },
     'adjust.threshold': { name: '2 値化', params: { level: 'しきい値' } },

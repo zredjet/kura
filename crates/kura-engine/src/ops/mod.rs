@@ -68,6 +68,8 @@ register_ops! {
         adjust::channel_mixer::ChannelMixer,
         adjust::auto_levels::AutoLevels,
         adjust::auto_white_balance::AutoWhiteBalance,
+        adjust::local_tone::LocalTone,
+        adjust::dehaze::Dehaze,
         filter::gaussian_blur::GaussianBlur,
         filter::unsharp_mask::UnsharpMask,
         filter::vignette::Vignette,
@@ -145,6 +147,8 @@ mod tests {
         assert_eq!(
             nonzero,
             [
+                "adjust.dehaze",
+                "adjust.local_tone",
                 "audio.compress",
                 "audio.eq",
                 "audio.fade",

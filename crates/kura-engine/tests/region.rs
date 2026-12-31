@@ -206,6 +206,21 @@ fn cases(engine: &Engine) -> Vec<RegionCase> {
             noise(513, 300, PixelFormat::Rgb8, 24),
         ),
         (
+            "adjust.local_tone",
+            json!({ "clarity": 55.0, "shadows": 40.0, "highlights": -35.0, "radius": 40.0 }),
+            noise(513, 300, PixelFormat::Rgba8, 35),
+        ),
+        (
+            "adjust.local_tone",
+            json!({ "clarity": -40.0, "shadows": 25.0, "highlights": -20.0, "radius": 4.0 }),
+            noise(257, 1, PixelFormat::Gray8, 36),
+        ),
+        (
+            "adjust.local_tone",
+            json!({ "clarity": 30.0, "shadows": -20.0, "highlights": 20.0, "radius": 2.0 }),
+            noise(1, 1, PixelFormat::Rgb16, 37),
+        ),
+        (
             "filter.vignette",
             json!({ "amount": -70.0, "midpoint": 45.0, "roundness": -60.0, "feather": 60.0 }),
             noise(513, 300, PixelFormat::Rgba8, 25),
@@ -1696,6 +1711,7 @@ fn region_declarations_match_the_implementation() {
             "adjust.hsl",
             "adjust.invert",
             "adjust.levels",
+            "adjust.local_tone",
             "adjust.posterize",
             "adjust.threshold",
             "adjust.tone",

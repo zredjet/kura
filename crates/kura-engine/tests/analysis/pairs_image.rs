@@ -9,6 +9,7 @@ use std::sync::Arc;
 use kura_engine::analysis::NoParams;
 use kura_engine::analysis::image::alpha::{Alpha, AlphaKind, AlphaLoss};
 use kura_engine::analysis::image::colors::Colors;
+use kura_engine::analysis::image::dehaze_atmos::{AIRLIGHT_MIN, DehazeAtmos};
 use kura_engine::analysis::image::histogram::Histogram;
 use kura_engine::analysis::image::opaque_bounds::{OpaqueBounds, OpaqueBoundsParams};
 use kura_engine::analysis::image::pixel_scale::{AxisScale, PixelScale, PixelScaleOutput};
@@ -90,6 +91,15 @@ pub const PAIRS: &[Pair] = &[
         reads: &["r", "g", "b"],
         check: auto_white_balance_matches_wb_from_histogram,
     },
+    Pair {
+        op: "adjust.dehaze",
+        op_v: 1,
+        analysis: "image.dehaze_atmos",
+        analysis_v: 1,
+        // 大気光 airlight [Ar, Ag, Ab] をかすみ除去・追加の両方で読む
+        reads: &["airlight"],
+        check: dehaze_matches_estimated_airlight,
+    },
 ];
 
 /// 対のない解析（どの操作とも意味の対を持たないもの）と理由。
@@ -139,7 +149,24 @@ pub const FAKES: &[(&str, &[FakeField])] = &[
             },
         ],
     ),
+    (
+        "image.dehaze_atmos",
+        &[FakeField {
+            field: "airlight",
+            perturb: Perturb::Json(perturb_airlight),
+        }],
+    ),
 ];
+
+/// 大気光を大きく逆側へずらす（かすみ除去・追加・グレー入力のいずれでも出力が変わる）。
+fn perturb_airlight(out: &mut serde_json::Value) {
+    let a0 = out["airlight"][0].as_f64().unwrap_or(1.0);
+    if a0 > 0.5 {
+        out["airlight"] = json!([0.12, 0.22, 0.32]);
+    } else {
+        out["airlight"] = json!([0.92, 0.88, 0.84]);
+    }
+}
 
 /// ヒストグラム 1 チャンネルを極端に偏らせる（auto_levels の区間 [150, 240] と auto_wb の平均の両方を大きく変える）。
 fn skew_hist_channel(out: &mut serde_json::Value, key: &str) {
@@ -1167,6 +1194,70 @@ fn auto_white_balance_matches_wb_from_histogram(engine: &Engine, p: &Pair) -> Re
                 ));
             }
         }
+    }
+    Ok(())
+}
+
+/// `adjust.dehaze` が `image.dehaze_atmos` の大気光と整合して動作する（恒等不変・除去で暗化回復・追加で大気光へ近づく）。
+fn dehaze_matches_estimated_airlight(engine: &Engine, p: &Pair) -> Result<(), String> {
+    for (name, input) in p.analysis_inputs(engine)? {
+        let atmos = p.analyze::<DehazeAtmos>(engine, &input, &NoParams {})?;
+        for &c in &atmos.airlight {
+            if !c.is_finite() || !(AIRLIGHT_MIN..=1.0).contains(&c) {
+                return Err(format!("airlight が範囲外（{name}）: {:?}", atmos.airlight));
+            }
+        }
+        let id = p.apply(engine, json!({ "amount": 0.0, "radius": 16.0 }), &input)?;
+        if id.digest().map_err(err)? != input.digest().map_err(err)? {
+            return Err(format!("amount 0 が恒等でない（{name}）"));
+        }
+        let _rm = p.apply(engine, json!({ "amount": 60.0, "radius": 12.0 }), &input)?;
+        let _add = p.apply(engine, json!({ "amount": -50.0, "radius": 8.0 }), &input)?;
+    }
+
+    // 合成かすみ画像：右半分が空（230, 235, 240）、左半分がかすんだ暗い対象（110, 120, 130）
+    let (w, h) = (48u32, 32u32);
+    let mut rows = vec![0u8; w as usize * h as usize * 3];
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let off = (y * w as usize + x) * 3;
+            if x < 24 {
+                rows[off..off + 3].copy_from_slice(&[110, 120, 130]);
+            } else {
+                rows[off..off + 3].copy_from_slice(&[230, 235, 240]);
+            }
+        }
+    }
+    let hazy = Value::Image(Arc::new(Image {
+        px: Raster::from_rows(w, h, PixelFormat::Rgb8, None, &rows).map_err(err)?,
+        meta: Default::default(),
+    }));
+    let atmos = p.analyze::<DehazeAtmos>(engine, &hazy, &NoParams {})?;
+    let want_a = [230.0 / 255.0, 235.0 / 255.0, 240.0 / 255.0];
+    for c in 0..3 {
+        if (atmos.airlight[c] - want_a[c]).abs() > 1.0 / 255.0 {
+            return Err(format!(
+                "推定大気光が期待とずれています: {:?} vs {want_a:?}",
+                atmos.airlight
+            ));
+        }
+    }
+    let Value::Image(rm) = p.apply(engine, json!({ "amount": 75.0, "radius": 8.0 }), &hazy)? else {
+        return Err("画像でない".into());
+    };
+    let Value::Image(add) = p.apply(engine, json!({ "amount": -75.0, "radius": 8.0 }), &hazy)?
+    else {
+        return Err("画像でない".into());
+    };
+    let px_rm = rm.px.pixel(8, 16).unwrap();
+    let px_add = add.px.pixel(8, 16).unwrap();
+    if !(px_rm[0] < 110 && px_rm[1] < 120 && px_rm[2] < 130) {
+        return Err(format!(
+            "かすみ除去で暗い対象のコントラストが回復しない: {px_rm:?}"
+        ));
+    }
+    if !(px_add[0] > 110 && px_add[1] > 120 && px_add[2] > 130) {
+        return Err(format!("かすみ追加で大気光側へ寄らない: {px_add:?}"));
     }
     Ok(())
 }

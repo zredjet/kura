@@ -29,9 +29,9 @@ pub const SCALE_F64: f64 = 16_777_216.0;
 pub const INV_SCALE_F64: f64 = 1.0 / SCALE_F64;
 
 /// 1 タイルごとから縦帯（最大 2 タイル列）へ切り替える実支持半径の境。
-const STRIP_THRESHOLD_R: u32 = 64;
+pub(crate) const STRIP_THRESHOLD_R: u32 = 64;
 /// 縦帯の最大幅（タイル列の数：2 列 = 最大 512 px）。
-const STRIP_TILE_COLS: u32 = 2;
+pub(crate) const STRIP_TILE_COLS: u32 = 2;
 
 /// 固定小数へ変換する空間。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -251,7 +251,7 @@ fn encoded_u24(sixteen: bool) -> &'static [u32] {
 }
 
 /// 失敗時に `Limit` を返す 0 埋め確保。
-fn try_vec_zeroed<T: Copy + Default>(len: usize) -> Result<Vec<T>, EngineError> {
+pub(crate) fn try_vec_zeroed<T: Copy + Default>(len: usize) -> Result<Vec<T>, EngineError> {
     let mut v = Vec::new();
     v.try_reserve_exact(len).map_err(|_| {
         EngineError::Limit(format!(
@@ -789,15 +789,15 @@ fn decode_segment(
 
 /// 処理する連続タイル矩形（すべての含まれるタイルが要求対象）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Strip {
-    tx0: u32,
-    tx1: u32,
-    ty0: u32,
-    ty1: u32,
+pub(crate) struct Strip {
+    pub(crate) tx0: u32,
+    pub(crate) tx1: u32,
+    pub(crate) ty0: u32,
+    pub(crate) ty1: u32,
 }
 
 /// 要求されたタイル集合を、未要求タイルを 1 つも含まない縦帯へ分割する。
-fn build_strips(
+pub(crate) fn build_strips(
     tx_n: u32,
     ty_n: u32,
     support: u32,
@@ -1112,7 +1112,7 @@ where
 }
 
 /// 1 タイル行ぶんの出力タイルバッファ（最大 2 列）を確保する。
-fn alloc_tile_row(
+pub(crate) fn alloc_tile_row(
     img_w: u32,
     img_h: u32,
     tx0: u32,

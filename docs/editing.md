@@ -871,6 +871,9 @@ impl Engine {
 | `image.pixel_scale` | なし | 軸ごとの `k`（倍率）・`phase`（位相）・`lines`、`lossless` | ドット絵の表示（最近傍）、「1/k に戻す」 |
 | `image.sprite_grid`（推定） | なし | 背景（透明か四隅の色）、`best`（`sprite.split_grid` にそのまま渡せる `GridParam`、列・行・中身のあるセルの数・当てはまり方）、候補 3 つまで | 分割の候補 |
 | `image.histogram` | なし | R・G・B・輝度 Y の 256 の箱の数（`u64`）と数えた画素の数 `count` | 自動補正（`adjust.auto_levels`・`adjust.auto_white_balance` が申告して使う）、［自動］、表示のヒストグラム（数える関数を共有） |
+| `image.dehaze_atmos`（内部用） | なし | 大気光 `airlight: [f64; 3]`（各チャンネル `[0.05, 1.0]` クランプ。全面透明は `[1.0, 1.0, 1.0]`） | かすみの除去（`adjust.dehaze` v1 が申告して使う。E26） |
+
+- **dehaze_atmos**（M33a。§27・ADR-292）：1 枚の画像だけを受ける内部解析（`INTERNAL = true`、`Numeric::Float`）。タイル幅 `TILE = 256` に整合する 8×8 ブロックごとに非透明画素（16 ビットは元の深さ `a != 0`）の最小チャンネル `dark` と平均 RGB（8 ビットは `up8` で 16 ビット尺度へ揃え、グレーは `R = G = B`、Indexed8 はパレット色）を 64 タイルバッチで並列走査し、一意全順序 `(dark DESC, luma DESC, by ASC, bx ASC)` で上位 `0.1%`（`max(1, ⌈valid_blocks / 1000⌉)`）を選んで厳密 `u64` 整数和から `[0.05, 1.0]` の大気光を求める。作業メモリは 16384² でも 2 MiB 未満。
 
 - **histogram**（M19 段 5。§19.3）：1 枚の画像だけ（フレームの列は受けない）。アルファ 0 の画素は数えない（16 ビットは元の深さの `a == 0` で除き、色は §5.2 の `⌊(2v + 257)/514⌋` で 8 ビットの箱に落とす。輝度 Y は `luma(down16(r), down16(g), down16(b))`）。グレーは R = G = B = Y。Indexed8 はタイルごとに 256 個の番号の頻度を数えてからパレット（`a != 0`）で畳む（未使用パレットを含めず、Rgba8 に広げて数えた結果と一致）。ライブラリ取り込みの解析計画（`plan.rs`）には入れず、編集時の申告・［自動］・表示のヒストグラムだけで使う。
 
@@ -2063,3 +2066,11 @@ M26「機械学習による選択と非破壊切り抜き」の技術仕様お�
 固定素材台帳 `edit_ml_assets`・`edit_ml_asset_keys`・ピン保護・GC、M21 マスク鎖統合・非破壊「背景を削除」・上流変更 `stale` 検知＆作り直し、レシピ拒否、画面・IPC、および 24MP 実測・耐久・ファズ結果を収録する。
 
 - 収録する節（§26.1〜§26.8）：§26.1 境界原則と生成器一覧（D1：案 M-A）／§26.2 別プロセス働き手 `--kura-ml-worker`（D2：案 W-A）／§26.3 固定素材台帳 `edit_ml_assets`・`edit_ml_asset_keys`・ピン保護・GC（D3：案 L-A）／§26.4 M21 マスク鎖統合・非破壊「背景を削除」・上流変更時の作り直し／§26.5 レシピの扱い（D4：案 B-A）／§26.6 画面設計と IPC（D5：案 U-A）／§26.7 性能・メモリ・決定性の目標と実測（2026-12-26・段 5 完了・ADR-273）／§26.8 段割り計画と進捗
+
+## 27. 局所トーンとかすみの除去（M33a・ADR-292）
+
+M33a では、OS 非依存・1 ビット決定的な厳密整数有界ストリーミング・ガイドフィルタ核（`ops/filter/guided_core.rs`）の上に、局所トーン補正 `adjust.local_tone` v1 と DCP＋ガイドフィルタかすみ除去 `adjust.dehaze` v1（内部大気光解析 `image.dehaze_atmos` v1）を追加する。
+
+- **共有ガイドフィルタ＆2 次元最小値核（`ops/filter/guided_core.rs`）**：符号化輝度 `Y`・入力 `p` を固定小数 `u32`（`FP_SHIFT = 18`, `FP_ONE = 2^18`）へ変換し、第 1 パス（`I, p, I², I·p`）および第 2 パス（`a, b`、固定小数 `i32`）の水平・縦スライディング窓和をすべて丸めなしの厳密整数加減算で実行する。`blur_core::build_strips`（`STRIP_TILE_COLS = 2`）による縦帯流し処理により画像全体の作業平面を持たず、作業領域は画像高さに依らない `O(strip_width · r)`（`Op::work_bytes` 計上）。暗チャンネル最小値（半径 `r_dcp`）は水平単調デック＋縦 2 スタック最小値キューで償却 `O(1)` 流し処理を行う。
+- **`adjust.local_tone` v1（局所トーン）**：引数 `clarity`（−100〜100）・`shadows`（−100〜100）・`highlights`（−100〜100）・`radius`（2〜64 px、既定 16）。`Lift::PerFrame`・`REGION = true`・`Reach::Neighborhood { rx: 2r, ry: 2r }`・`Preview::Scaled`（`radius` を `scale_positive` で縮小、整数半径 `r ≥ 1` 下止め）。自己ガイドフィルタ（`ε = 0.02`）で `Y = base + detail` に分離し、ベース層へ端点固定・厳密単調曲線（`LOCAL_SH_GAIN = 0.90`）、ディテール層へ `(1 + clarity/100)` を当てて色相・彩度保存再構成を行う。恒等時は入力タイル共有・`Numeric::Exact`・`Indexed8` 保持、非恒等時は `smooth_format`・元アルファ不変。
+- **`image.dehaze_atmos` v1 ＋ `adjust.dehaze` v1（かすみの除去）**：`adjust.dehaze` の引数 `amount`（−100〜100、既定 0）・`radius`（4〜64 px、既定 16）。`NEEDS = &[("image.dehaze_atmos", 1)]`・`Lift::None`・`Reach::Global`（恒等時は `Reach::Same`・申告なし）・`Preview::ScaledFullAnalysis`（等倍で大気光を解析し、`radius` を `scale_positive` で縮小、`(r_gf, r_dcp)` は `(2, 1)` 以上）。`amount > 0` で暗チャンネル事前分布＋相互ガイドフィルタ（`ε = 1e-3`, `ω_max = 0.95`, `t_min = 0.1`）による大気散乱復元、`amount < 0` で暗チャンネル重み付きガイドベール（`VEIL_MAX = 0.75`）による大気かすみ追加を行う。総空間支持半径は厳密 `2·r_gf + r_dcp`、恒等時は入力タイル共有・`Numeric::Exact`、非恒等時は `smooth_format`・元アルファ不変。
