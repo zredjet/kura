@@ -484,7 +484,7 @@ mod tests {
         );
     }
 
-    /// 極小 `amount > 0`（プレビュー高段等で `A == 0` になる値）でも、推論どおり形式を広げて返す（`Internal` にならない）。
+    /// 極小 `amount > 0`（プレビューの粗いレベル等で `A == 0` になる値）でも、推論どおり形式を広げて返す（`Internal` にならない）。
     #[test]
     fn tiny_positive_amount_still_widens_format() {
         let gray = Raster::filled(8, 8, PixelFormat::Gray8, None, &[50]).unwrap();

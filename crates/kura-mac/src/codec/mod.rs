@@ -128,13 +128,13 @@ pub fn codec_set(opts: &PinnedOptions) -> CodecSet {
     for d in platform_decoders() {
         let id = d.id();
         if let Err(e) = set.add_decoder(d) {
-            tracing::warn!("デコーダ {id} を足せません: {e}");
+            tracing::warn!("デコーダ {id} を追加できません: {e}");
         }
     }
     for e in platform_encoders() {
         let id = e.id();
         if let Err(err) = set.add_encoder(e) {
-            tracing::warn!("エンコーダ {id} を足せません: {err}");
+            tracing::warn!("エンコーダ {id} を追加できません: {err}");
         }
     }
     set
@@ -145,7 +145,7 @@ pub fn codec_set(opts: &PinnedOptions) -> CodecSet {
 pub fn full_codec_set(opts: &PinnedOptions, work_dir: &std::path::Path) -> CodecSet {
     let mut set = codec_set(opts);
     if let Err(e) = kura_core::codec_ext::ffmpeg::add_ffmpeg_codecs(&mut set, work_dir) {
-        tracing::warn!("ffmpeg の段を足せません: {e}");
+        tracing::warn!("ffmpeg の段を追加できません: {e}");
     }
     set
 }

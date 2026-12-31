@@ -741,7 +741,7 @@ pub(in crate::edit::editor) struct MlLayerMetaCtx<'a> {
 
 /// 公開用の [`LayerTree`] を `Plan`・入力形・読み込み済み入力・`Limits`・`Snapshot` から組む（画像ビュー情報に載せる用）。
 /// `Dim::AtMost` 出力（`text.render` ブランチおよびその下流変形・効果）は `resolve_port_image_dims_and_fmt` により
-/// 冷キャッシュ・段 2 プレビュー時でも実寸法を厳密解決し、上界 `Dim::AtMost::max()` を UI バウンディングボックスへ絶対に出さない。
+/// 冷キャッシュ・レベル 2 プレビュー時でも実寸法を厳密解決し、上界 `Dim::AtMost::max()` を UI バウンディングボックスへ絶対に出さない。
 /// `ml_ctx` が与えられ、かつ単一 ML 根候補を持つレイヤーが存在するときのみ、画素描画 0 の `Engine::fingerprints` と
 /// `edit_ml_assets`/`edit_ml_asset_keys` の O(1) 索引照合（＋セッション内キャッシュ）で `ml_mask_generator`・`ml_mask_stale` を埋める。
 pub(in crate::edit::editor) fn build_layer_tree(
@@ -998,7 +998,7 @@ pub(in crate::edit::editor) fn build_layer_tree(
     })
 }
 
-/// ポート `port` の等倍実寸法と画素形式 `(w, h, fmt)` を冷キャッシュ・縮小段プレビュー時にも決定的に解決する（M25 段 4）。
+/// ポート `port` の等倍実寸法と画素形式 `(w, h, fmt)` を冷キャッシュ・縮小レベルプレビュー時にも決定的に解決する（M25 段 4）。
 /// `Dim::Exact` は即返し、`Dim::AtMost`（`text.render` ブランチおよびその下流変形・効果）は `text_layout_metrics` と
 /// 下流操作の決定的寸法伝播から真の実寸を算出し、`Dim::AtMost::max()` 上界は絶対に返さない。
 pub(in crate::edit::editor) fn resolve_port_image_dims_and_fmt(

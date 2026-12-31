@@ -52,9 +52,9 @@ pub struct EditImageViewportDto {
     pub frame: u32,
     /// 表示する範囲（等倍のキャンバスの座標）。null は全体。
     pub rect: Option<EditRectDto>,
-    /// 等倍の 1 画素あたりの装置の画素（拡大率 × devicePixelRatio）。段は Rust が決める。
+    /// 等倍の 1 画素あたりの装置の画素（拡大率 × devicePixelRatio）。レベルは Rust が決める。
     pub scale: f64,
-    /// 操作中（ドラッグ・ズームの途中）なら 1 段粗く描く。
+    /// 操作中（ドラッグ・ズームの途中）なら 1 段階粗く描く。
     pub interacting: bool,
     /// 編集中のノード（キャッシュに固定する）。
     pub focus: Option<u32>,

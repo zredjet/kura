@@ -9,7 +9,7 @@
 //!   照合は等倍の全体（`render_cached`）のダイジェストで。
 //! - ワークロードは `kura_engine::testing::bench`（`kura-devtools bench edit` と同じもの）。ここは固定のコーデックだけで、
 //!   Linux でも回る。macOS のコーデック・ファイルの読み書き・予算の確保の経路・子プロセスのピークのメモリは bench edit。
-//! - 写真のプレビュー（NFR-11 の 24MP）は縮小のレベルの計画（`Engine::plan_level`）で、段 `PHOTO_LEVEL`（2）で判定し、段 1 も
+//! - 写真のプレビュー（NFR-11 の 24MP）は縮小のレベルの計画（`Engine::plan_level`）で、レベル `PHOTO_LEVEL`（2）で判定し、レベル 1 も
 //!   記録する。
 
 #![allow(
@@ -112,7 +112,7 @@ fn assert_paths_match(engine: &Engine, ed: &mut EditorPath, what: &str) {
     }
 }
 
-/// 引数を動かす（スライダー）：仮の値を出して、差分の計画と表示の経路（変わったタイルの一覧を含む）。写真は段 `level`
+/// 引数を動かす（スライダー）：仮の値を出して、差分の計画と表示の経路（変わったタイルの一覧を含む）。写真はレベル `level`
 /// （`s.level` でなければ記録だけ）。
 fn run_sweep(s: &Sweep, level: u8) {
     for threads in THREADS {
@@ -155,7 +155,7 @@ fn run_sweep(s: &Sweep, level: u8) {
     }
 }
 
-/// NFR-11：ドット絵 2048² の等倍・音声 5 分・写真 24MP（縮小の段 2。段 1 は記録）の引数の変更。
+/// NFR-11：ドット絵 2048² の等倍・音声 5 分・写真 24MP（縮小のレベル 2。レベル 1 は記録）の引数の変更。
 #[test]
 #[ignore]
 fn e30_preview() {

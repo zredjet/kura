@@ -265,7 +265,7 @@ describe('レートが変わった直後のレベル', () => {
       io.resolve(url, tileBytes(bin, tile, peaksFrames, 2, 1000));
     }
     await settle();
-    // 要求足したタイルにも応答する（粗いレベルのあとに細かいレベル）
+    // 追加で要求したタイルにも応答する（粗いレベルのあとに細かいレベル）
     for (const url of io.pending()) {
       const m = /\/peaks\/(\d+)\/(\d+)$/.exec(url);
       if (m) io.resolve(url, tileBytes(Number(m[1]), Number(m[2]), peaksFrames, 2, 1000));
@@ -737,7 +737,7 @@ describe('スペクトルの面の要求と細い波形のストリップ（M17 
     expect(idle[idle.length - 1]?.[0].work).toBe(true);
   });
 
-  it('帯域：曲の全体を 1 レーンにまとめ（列ごとの最小・最大）、ズーム・パンしない。見えている区間は全体で PCM の区間は要求しない。戻すと前の区間', async () => {
+  it('ストリップ：曲の全体を 1 レーンにまとめ（列ごとの最小・最大）、ズーム・パンしない。見えている区間は全体で PCM の区間は要求しない。戻すと前の区間', async () => {
     const { c, io } = setup();
     c.applyView(audioView({ peaks: { rev: 3 } }));
     c.zoomStep(1);

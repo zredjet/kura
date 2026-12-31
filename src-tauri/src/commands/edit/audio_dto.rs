@@ -52,7 +52,7 @@ pub struct EditAudioViewportDto {
 pub struct EditDynamicsRequestDto {
     /// ノード（出力の時間の写像の連鎖にあるもの。系列を出さないノードなら状態は null）。
     pub node: u32,
-    /// 面の幅（CSS の画素）。段は Rust が見えている区間とこの幅から選ぶ（1 画素に 1 列以上の最も粗いレベル）。
+    /// 面の幅（CSS の画素）。レベルは Rust が見えている区間とこの幅から選ぶ（1 画素に 1 列以上の最も粗いレベル）。
     pub width: u32,
     /// 作り始め位置（再生位置か、止まっていればカーソル。出力のフレーム）。null は見えている区間の先頭から。
     pub anchor: Option<u64>,
@@ -234,7 +234,7 @@ pub struct EditSpectroRequestDto {
     pub node: Option<u32>,
     pub side: EditSpecSideDto,
     pub channels: EditSpectroChannelsDto,
-    /// 面の幅（CSS の画素）。段は Rust が見えている区間とこの幅から選ぶ（1 画素に 1 列以上の最も粗いレベル）。
+    /// 面の幅（CSS の画素）。レベルは Rust が見えている区間とこの幅から選ぶ（1 画素に 1 列以上の最も粗いレベル）。
     pub width: u32,
     /// 作り始め位置（再生位置か、止まっていればカーソル。出力のフレーム）。null は見えている区間の先頭から。
     pub anchor: Option<u64>,
@@ -270,20 +270,20 @@ fn span((start, end): (u64, u64)) -> EditSpanDto {
 #[serde(rename_all = "camelCase")]
 pub struct EditPeaksInfoDto {
     /// 公開した今のレベルの世代（`/edit/{s}/{rev}/peaks/…` に使う番号。なければ null）。文書の rev とは別の数で、セッションの
-    /// 中で公開のたびに増え、同じ番号のタイルの内容は変わらない（immutable）。修正している途中（`pending`）は、前の文書の段か、
-    /// 開いたときの仮の段（ライブラリの解析の段）のことがある。
+    /// 中で公開のたびに増え、同じ番号のタイルの内容は変わらない（immutable）。修正している途中（`pending`）は、前の文書のレベルか、
+    /// 開いたときの仮のレベル（ライブラリの解析のレベル）のことがある。
     pub rev: Option<u64>,
-    /// その段のレート・チャンネル数・長さ。
+    /// そのレベルのレート・チャンネル数・長さ。
     pub rate: u32,
     pub channels: u16,
     pub frames: u64,
-    /// その段が持つレベルのビンのフレーム数（細かい順。ライブラリの粗いレベルだけを仮に出しているときはその段だけ）。
+    /// そのレベルが持つレベルのビンのフレーム数（細かい順。ライブラリの粗いレベルだけを仮に出しているときはそのレベルだけ）。
     pub bins: Vec<u32>,
     /// タイル 1 枚のビンの数（1,024）。
     pub tile_bins: u32,
-    /// 前に返した世代の段から変わった区間（この区間に掛かるタイルを取り直す）。
+    /// 前に返した世代のレベルから変わった区間（この区間に掛かるタイルを取り直す）。
     pub changed: EditSpansChangeDto,
-    /// 修正している途中（古い段・仮の段を出している。操作が止まったら `work: true` で再要求する）。
+    /// 修正している途中（古いレベル・仮のレベルを出している。操作が止まったら `work: true` で再要求する）。
     pub pending: bool,
 }
 
@@ -526,7 +526,7 @@ pub struct EditAudioViewDto {
     /// 描くのにかかった時間（ミリ秒）。
     pub ms: f64,
     /// ストリーミング求解の進み（0〜1。M17 段 3）。null でなければ、ヘッドの文書のストリーミング求解をバックグラウンドで進めていて、この表示（`rev`）は最後に
-    /// 公開した rev の計画で描いた先頭より古いもの。フロントは古い表示として適用し（手元の値・枠を戻さない）、`work: true` を
+    /// 公開した rev の計画で描いたヘッドより古いもの。フロントは古い表示として適用し（手元の値・枠を戻さない）、`work: true` を
     /// 要求し続ける（ドラッグ中も操作が止まったら）。解き終えると新しい rev の表示になる。
     pub solving: Option<f64>,
     /// 要求したスペクトルのポートの状態（M17 段 4。`/edit/{session}/spec/{key}/{channel}/0/{chunk}` でタイルを取る）。

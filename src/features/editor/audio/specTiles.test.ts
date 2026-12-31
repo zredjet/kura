@@ -83,7 +83,7 @@ describe('スペクトルのタイル（kst1）', () => {
     ).toBe(t.token);
   });
 
-  it.each(levels.tiles)('レベルつきの共有のベクタ 段 $level・$tile を読む', (t) => {
+  it.each(levels.tiles)('レベルつきの共有のベクタ レベル $level・$tile を読む', (t) => {
     const got = parseEditSpecTile(bytesOf(t.hex));
     if (!got) throw new Error('読めません');
     expect([got.level, got.perColumn, got.chunk]).toEqual([t.level, t.perColumn, t.tile]);

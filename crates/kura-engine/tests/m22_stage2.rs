@@ -470,7 +470,7 @@ fn e73_pass_through_vs_isolated_group_and_multi_layer_invariants() {
     check_region_and_delta_multi(&engine, &g_pass, &raw_vals, 731).expect("pass-through E18/E31");
     check_region_and_delta_multi(&engine, &g_iso, &raw_vals, 732).expect("isolated E18/E31");
 
-    // E32：1・3・16 スレッド決定性（等倍および縮小段 1・2）
+    // E32：1・3・16 スレッド決定性（等倍および縮小レベル 1・2）
     for plan in [&p_pass, &p_iso] {
         for level in 0..=2u8 {
             let lp = engine.plan_level(plan, level).unwrap();

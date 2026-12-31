@@ -57,7 +57,7 @@ M20（分岐の文書と固定の素材・UI なし）で作るものの仕様�
       6. なお $a_{\text{out}} == 0$ となる合成結果は常に全チャンネル `0` を返し、疎な `Tile::Zero` 性を保つ（`"normal"` では規則 1 に包含され、M22 で追加する他合成モードでも崩さないための不変条件。規則 1 で `base` の既存 `α = 0` RGB を保つ場合を除く）。
   - **タイル単位の高速短絡（ビット完全一致）**：
     - 出力形式が `base` と同じとき、`opacity == 0.0`・出力タイルが `top` の配置矩形と交差しない・出力タイル位置の `mask` が範囲外または `Tile::Zero`・出力タイルが重なる `top` 側タイル（`offset` が 256 の倍数でない任意位置でも最大 4 枚）のすべてが範囲外または `Tile::Zero` のいずれかなら、O(1) 判定で **`base` タイルを `Arc` のままゼロコピー共有**する（規則 1 とビット完全一致）。
-    - `REGION = true`（`apply_region` 対応）、`Preview::Scaled`（`preview_params` で `offset` を `scale_point` で段 `level` へ縮める。`mode`・`opacity` はそのまま）。`enabled = false` は入力 0（`base`）をそのまま通す（レイヤー非表示と同等）。
+    - `REGION = true`（`apply_region` 対応）、`Preview::Scaled`（`preview_params` で `offset` を `scale_point` でレベル `level` へ縮める。`mode`・`opacity` はそのまま）。`enabled = false` は入力 0（`base`）をそのまま通す（レイヤー非表示と同等）。
 - **多入力ノードの `!node.enabled` パススルー修正と 0〜N 入力への周辺一般化（段 1）**：
   - **実行器の `!node.enabled` パススルー**：`render/area.rs`（`region_needs`）と `render/cache.rs`（`needed_for_outputs`）は `!node.enabled` のとき `inputs[0]` だけを描画対象にして `inputs[1..]`（`top`・`mask` ブランチ）をスキップする一方、現行の実行ループ（`area.rs:654-658, 702`・`cache.rs:1027-1029`・`render/mod.rs:314, 897`）は全 `node.inputs` を引いてしまい `Internal("入力の値がありません")` や誤った `ins_exact`／`release_schedule` を起こしうる。段 1 で **`!node.enabled` 時は `inputs[0]` のみを参照・`exact` 判定・`release_schedule` 登録**するよう統一する（0 入力操作の `enabled = false` は上で述べたとおり `compile` で拒否する）。
   - **現行 UI `addableOps` の単一必須入力ガードとテスト基盤の 0〜N 入力一般化**：`src/features/editor/opsCatalog.ts` の `addableOps()` は現状 `inputs[0]` のみを見ており 2 入力の `layer.blend` が現行の線形「操作を追加」メニューへ漏れ出るため、段 1 で **`inputs.filter(p => !p.optional).length === 1` の操作だけ**を `addableOps` に出すガード（および `EDIT_CATALOG` を全走査するテスト・`ja.ts` との整合）を入れる。また `crates/kura-engine/src/ops/mod.rs` および `crates/kura-engine/tests/{conformance,golden,random_docs,fuzz_smoke}.rs` 等の単一入力前提を 0〜N 入力（`image.blank` 0 入力・`layer.blend` 2〜3 入力）へ一般化する。
@@ -88,7 +88,7 @@ M20（分岐の文書と固定の素材・UI なし）で作るものの仕様�
   - **対策**：
     - 文書ノードの ID 空間と合成継ぎ目ノードの ID 空間を構造的に分離する（例：文書ノードの最大 ID 上限を `MAX_USER_NODE_ID = u32::MAX - 0x10000` と明示して `check_structure`・`doc::load` で予約領域を保護し、`Downscale` 継ぎ目ノードは予約帯または `Plan` 内の継ぎ目表 `(source: PortRef, level: u8) -> NodeId` で一意割り当てする。線形文書で継ぎ目が 1 つだけのときは従来の `SEAM_NODE`（先頭スロット）を使い、既存テストとの互換も保つ）。
     - `LevelPlan` に全継ぎ目の対応（`seams: Vec<(PortRef, NodeId)>`。単一継ぎ目互換の `seam` 補助も残す）を持たせ、`cache.rs` の `DOWNSCALE_ID` 差分再縮小判定は `node.op.id() == DOWNSCALE_ID`（既に ID ではなく操作 ID で判定済み）と各継ぎ目ノード自身の `LastRun` を使う。
-    - `kura-core/src/edit/editor/histogram.rs` の `SeamLastGuard` および `image_tools.rs` は単一の `SEAM_NODE` ではなく、粗いレベル計画が生成する**すべての `DOWNSCALE_ID` 継ぎ目ノード**（`plan.seam_node_ids()`）の `cache.last` を退避・復元する形に一般化する。
+    - `kura-core/src/edit/editor/histogram.rs` の `SeamLastGuard` および `image_tools.rs` は単一の `SEAM_NODE` ではなく、粗いレベルの計画が生成する**すべての `DOWNSCALE_ID` 継ぎ目ノード**（`plan.seam_node_ids()`）の `cache.last` を退避・復元する形に一般化する。
 - **ダイヤモンド × `ScaledFullAnalysis` の 2 パス規則**：
   - M21 のマスク付き自動補正（`base` が `adjust.auto_levels` と `layer.blend` の両方に分かれ、さらに `blend` の下で別の調整・合成が続く形）で 24MP `base` を二重縮小せず、かつ `ScaledFullAnalysis` の `need_ports` が常に等倍（レベル 0）を指すことを保証するため、次の 2 パスで計画を組む：
     1. **パス 1（`full_set` の決定）**：等倍の計画（位相順）で、以下をすべて等倍必須集合 `full_set`（ポート集合：入力＋ノード）に入れる：
@@ -96,10 +96,10 @@ M20（分岐の文書と固定の素材・UI なし）で作るものの仕様�
        - 有効かつ解析を申告する `Preview::ScaledFullAnalysis` ノードの解析入力ポート（`need_ports` が指す上流ポート）と、そのすべての祖先ポート。
        - 段 1 以上で推論できない・`Preview::Scaled` で解析を申告する等、フォールバック条件の事前検査対象。
        - （帰結：自動補正レイヤーの直下にある `base` 側の合成チェーンは `full_set` に入り等倍で評価される。自動補正の引数ドラッグ時は解析キャッシュ＋共有継ぎ目ヒットで高速パスに入り、上流変更時は等倍再計算で NFR-11 対象外となる点は M19 段 5 と一貫する。）
-    2. **パス 2（共有継ぎ目挿入と段 k 構築）**：`full_set` 内のノードは等倍のまま共有し、`full_set` のポート `P` が `full_set` 外（段 k で描くノード）から参照される**境界出力ポート `P` ごとに、`Downscale` 継ぎ目ノードを高々 1 つだけ生成・共有**する（同じ `base` を複数ノードが段 k で読むダイヤモンドでも縮小は 1 回だけ）。`full_set` 外のノードは、段 k 入力の形と等倍入力の形を渡して `preview_params`・再推論を行う（`ScaledFullAnalysis` の `need_ports` は元の等倍ポート `P` をそのまま指す）。
+    2. **パス 2（共有継ぎ目挿入とレベル k 構築）**：`full_set` 内のノードは等倍のまま共有し、`full_set` のポート `P` が `full_set` 外（レベル k で描くノード）から参照される**境界出力ポート `P` ごとに、`Downscale` 継ぎ目ノードを高々 1 つだけ生成・共有**する（同じ `base` を複数ノードがレベル k で読むダイヤモンドでも縮小は 1 回だけ）。`full_set` 外のノードは、レベル k 入力の形と等倍入力の形を渡して `preview_params`・再推論を行う（`ScaledFullAnalysis` の `need_ports` は元の等倍ポート `P` をそのまま指す）。
 - **ブランチ別 `Indexed8` の扱い**：
   - 従来はチェーンのどこかに `Indexed8` があると計画全体が `LevelFallback::Indexed` でレベル 0 に落ちていた。分岐文書では、ドット絵スタンプ等の `Indexed8` 固定素材枝が 24MP 写真のメインチェーン全体をレベル 0 へ落とさないよう切り分ける。
-  - **規則**：最終出力または段 k で `Indexed8` のまま扱う必要があるチェーンは従来どおり `LevelFallback::Indexed` でレベル 0 に落とすが、`Indexed8` のポートが `full_set` の境界にある場合、その下流（例：`layer.blend` が `Rgba8`/`Rgb8` へ広げる）でパレット番号の意味を保たなくてよいなら、`Downscale`（`smooth_format(Indexed8) == Rgba8`）を通して段 k の `Rgba8` に縮めて合成に参加させる。パレット操作（`palette.replace` 等）や最終出力が `Indexed8` のままの経路は従来どおりレベル 0 に落とす。
+  - **規則**：最終出力またはレベル k で `Indexed8` のまま扱う必要があるチェーンは従来どおり `LevelFallback::Indexed` でレベル 0 に落とすが、`Indexed8` のポートが `full_set` の境界にある場合、その下流（例：`layer.blend` が `Rgba8`/`Rgb8` へ広げる）でパレット番号の意味を保たなくてよいなら、`Downscale`（`smooth_format(Indexed8) == Rgba8`）を通してレベル k の `Rgba8` に縮めて合成に参加させる。パレット操作（`palette.replace` 等）や最終出力が `Indexed8` のままの経路は従来どおりレベル 0 に落とす。
 - **部分計画（`compile_port_plan`）の入力射影整合**：
   - `histogram.rs` や `Step::AutoAdjust` が中間ポートまでの部分計画を組む際、到達可能なノードと**到達可能な `InputId` のみ**を部分計画の `inputs` に含める（または呼び出し側が `inputs` マップを部分計画の `plan.inputs` でフィルタして渡す）ことで、固定素材が複数ある文書でも `inputs.len() != plan.inputs.len()` エラーを起こさずに部分計画を描画できる。
 
@@ -108,7 +108,7 @@ M20（分岐の文書と固定の素材・UI なし）で作るものの仕様�
 - **メインチェーン合成結果のキャッシュピン保持（`render/cache.rs`）**：
   - 現状の `focus_pins` は `focus` ノード自身の入力・出力・解析しか固定しないため、上のブランチのノードを編集中に、合流先の `layer.blend` の入力 0（下のメインチェーンすべての合成結果）や固定マスクが LRU から追い出されうる。
   - **改定**：`focus` ノードが指定されているとき、`focus` から出力へ至る依存経路（下流）をたどり、経路上で合流する多入力ノード（`layer.blend` 等）について、**`focus` の子孫ではない側の入力ポート（＝下のメインチェーンの合成結果・変更されないマスク・他枝の出力）の指紋も `focus_pins` に含める**。
-  - **メモリ圧迫の安全弁（確定）**：段 1〜3 の縮小計画ではキャッシュ上限の 75%（24MP 段 2 は 1 枚約 6 MiB のため 10〜20 レイヤー分すべてが余裕で収まる）、レベル 0（等倍、24MP RGBA8 で 1 枚 96 MiB）ではキャッシュ上限の 50% を追加ピンの安全弁とし、`focus` に最も近い合流点（ポート番号昇順＝メインチェーン優先）から固定して、超過する追加ピンは張らない（既存の `focus` 自身の入出力・解析ピンは常に最優先）。`unpin_after` でも描画後の実チャンク量に対して安全弁を再評価するため、疎なゼロタイルを含む層は実バイト数（数 MiB／0 B）で正確に計上される。
+  - **メモリ圧迫の安全弁（確定）**：レベル 1〜3 の縮小計画ではキャッシュ上限の 75%（24MP レベル 2 は 1 枚約 6 MiB のため 10〜20 レイヤー分すべてが余裕で収まる）、レベル 0（等倍、24MP RGBA8 で 1 枚 96 MiB）ではキャッシュ上限の 50% を追加ピンの安全弁とし、`focus` に最も近い合流点（ポート番号昇順＝メインチェーン優先）から固定して、超過する追加ピンは張らない（既存の `focus` 自身の入出力・解析ピンは常に最優先）。`unpin_after` でも描画後の実チャンク量に対して安全弁を再評価するため、疎なゼロタイルを含む層は実バイト数（数 MiB／0 B）で正確に計上される。
 - **DFS トポロジ順と `estimate.peak` の抑制（`render/mod.rs`・`render/incremental.rs`・`render/preview.rs`・`render/estimate.rs`・`session`）**：
   - DAG のノード配列を幅優先（すべてのブランチの中間ラスタを先に作り、最後に `layer.blend` を並べる）にすると、`release_schedule` が全枝の中間値を合流まで解放できず、`estimate.peak` がレイヤー数 $L$ に比例して $O(L)$ 爆発する（24MP 10 レイヤーで 1 GiB 超）。
   - **標準順序（深さ優先・合流直前配置）**：`compile`・`compile_snapshot`・`plan_level` が `dfs_order`（明示的反復スタックの後行順 DFS）で計画ノード列を決定的に正規化し、さらに `EditSession` の DAG 構造手（§20.5）も DFS 順で文書を生成する（`Primary → spine_op → [branch_1_nodes] → blend_1 → [branch_2_nodes] → blend_2 → ...`）。合流ノード直前でブランチを消費し `release_schedule` で即座に中間ラスタを落とすため、生きている中間値は常に「メインチェーンの現在値 1 枚＋現在評価中のブランチ 1 本分」の $O(1)$ に収まる（疎なゼロタイルにより空／部分レイヤーは実メモリも極小）。
@@ -127,7 +127,7 @@ M20（分岐の文書と固定の素材・UI なし）で作るものの仕様�
     3. **`RewireNode`**：既存ノードの入力ポート列（`inputs: Vec<PortRef>`）を付け替える（例：M22 のマスク任意ポート着脱・差し替え、入力接続先変更）。存在しないポート・自己参照・閉路・0 入力無効化・DFS 位相順再整列を検証し、無変更時は noop とする。
     4. **`AddInput` / `RemoveUnusedInputs`**：文書に非 `Primary` 入力スロット（`role: InputRole`・`decode: DecodeOptions`、`InputRole::Primary` は `BadGraph` で拒否）を既存最大 ID ＋ 1 で追加する編集操作（`reuse_existing: true` で同一 `(role, decode)` の既存スロットがあれば noop、`Committed.created_input` に新規追加 ID、`Snapshot::find_input` で検索可）と、どのノード・出力からも参照されていない非 `Primary` 入力スロットを掃除する編集操作（`InputRole::Primary` は絶対に消さない、無変更時は noop）。
 - **検証・差分計画・テスト**：
-  - `session/edit.rs` は変更部分の検証＋位相順（DFS 順）・非循環・`MAX_DOC_BYTES`・予約ノード ID バンドの保護・E8 を確認する。
+  - `session/edit.rs` は変更部分の検証＋位相順（DFS 順）・非循環・`MAX_DOC_BYTES`・予約ノード ID の範囲の保護・E8 を確認する。
   - `Engine::compile_snapshot` は変更されないブランチ・メインチェーンの `PlannedNode` を `Arc` 共有する。
   - 受け入れテスト E33（素朴な参照モデルとの一致）と E4（エディタ経路 vs 一括経路の完全一致）に、ブランチ追加・ダイヤモンド挿入・部分木削除・入力付け替え・固定入力追加を混ぜたランダム編集列を追加する。
 
@@ -158,7 +158,7 @@ M20（分岐の文書と固定の素材・UI なし）で作るものの仕様�
     5. ソースと変換先が同一プロファイル種別（例：`Srgb`→`Srgb`、`DisplayP3`→`DisplayP3`）なら恒等近道で画素を触らずタイル共有する。
     6. **変換不能プロファイル**：CLUT（`A2B*`/`B2A*`）・CMYK・破損・特異行列などの `Other` プロファイルは変換せず元の画素・ICC のまま通し、入力境界で `ColorSpaceAssumed` 警告（`node: None`）を 1 回出す（落ちない。ファズ `icc` ターゲットで破損入力耐性を検証）。なお、その下流に線形光で計算する調整／フィルタ操作がある場合は、元の非対応 ICC がそのまま届くため操作側でも sRGB TRC 仮定の `ColorSpaceAssumed` 警告（`node: Some(id)`）が別途出る。
 - **入力境界での適用・保存時の出力 ICC・明示的変換操作 `color.convert` v1**：
-  - **入力境界変換**：`plan.working_color_space == Some(ws)` の計画では、実行器（`render`・`render_cached`・`render_area`・`plan_level`）が画像入力（`Primary`・`Fixed`）をノードへ渡す前に `ws` へ変換し、`ImageMeta.icc` を更新する（段 6 確定規則：恒等近道［無印→`Srgb`・`Srgb`→`Srgb`・`DisplayP3`→`DisplayP3`・`Gray*` sRGB TRC→`Srgb`/`DisplayP3`］ではゼロコピーで元 `ImageMeta.icc` をそのまま保ち、別色空間から変換したときだけ凍結最小 ICC v4 プロファイル［`standard_icc(ws)`／グレーは `standard_gray_icc(ws)`］を付与する。これにより無印 PNG・ドット絵へ不要な `iCCP` を増やさず、Display P3 や Adobe RGB・ProPhoto 変換後には必ず正確な `iCCP`/`APP2`/`ICCP` が付く）。入力境界変換の結果は派生指紋 `working_input_fingerprint(raw, ws)` で `NodeCache` へ静かにキャッシュし、1 操作ごとに再変換せず、未キャッシュかつ未使用の入力（縮小段キャッシュヒット時等）は画素変換を省く。
+  - **入力境界変換**：`plan.working_color_space == Some(ws)` の計画では、実行器（`render`・`render_cached`・`render_area`・`plan_level`）が画像入力（`Primary`・`Fixed`）をノードへ渡す前に `ws` へ変換し、`ImageMeta.icc` を更新する（段 6 確定規則：恒等近道［無印→`Srgb`・`Srgb`→`Srgb`・`DisplayP3`→`DisplayP3`・`Gray*` sRGB TRC→`Srgb`/`DisplayP3`］ではゼロコピーで元 `ImageMeta.icc` をそのまま保ち、別色空間から変換したときだけ凍結最小 ICC v4 プロファイル［`standard_icc(ws)`／グレーは `standard_gray_icc(ws)`］を付与する。これにより無印 PNG・ドット絵へ不要な `iCCP` を増やさず、Display P3 や Adobe RGB・ProPhoto 変換後には必ず正確な `iCCP`/`APP2`/`ICCP` が付く）。入力境界変換の結果は派生指紋 `working_input_fingerprint(raw, ws)` で `NodeCache` へ静かにキャッシュし、1 操作ごとに再変換せず、未キャッシュかつ未使用の入力（縮小レベルキャッシュヒット時等）は画素変換を省く。
   - **明示的変換操作 `color.convert` v1**（`ops/color/convert.rs`）：作業色空間（例：`DisplayP3`）で編集した結果を出力直前に別プロファイル（`target: "srgb" | "displayP3" | "adobeRgb" | "proPhoto"`）へ明示的に変換・ICC 付与したい用途のための操作（`accepts: &[Image, Frames]`、`Lift::None`、`Reach::Same`、`REGION = true`、`Preview::Scaled`、`MetaAccess::Write` で画像・フレーム列とも `meta.icc` を凍結標準 ICC へ更新）。`working_color_space` と同じ凍結変換核を共有する。M20 は UI なしのため線形追加メニュー（`addableOps`）からは隠し、文言・カタログ・バインディングのみ同期する。
 
 ### 20.7 固定の素材（`InputRole::Fixed`）の永続化・GC・保存・エディタ API（段 7）
@@ -202,9 +202,9 @@ M20（分岐の文書と固定の素材・UI なし）で作るものの仕様�
 
 | 項目 | 確定目標（`docs/requirements.md`・ADR-261） | 段 8 実測（3 スレッド静穏回 3 回の幅） |
 |---|---|---|
-| 24MP・10 レイヤー構成の最上段のブランチの 1 操作（段 2 プレビュー、`photo-layers10-top`） | **NFR-11**（p95 25 ms 以内） | p95 **2.24〜2.81 ms**（`misses = 2`、達成） |
+| 24MP・10 レイヤー構成の最上段のブランチの 1 操作（レベル 2 プレビュー、`photo-layers10-top`） | **NFR-11**（p95 25 ms 以内） | p95 **2.24〜2.81 ms**（`misses = 2`、達成） |
 | 24MP・10 レイヤー構成＋Display P3 作業色空間（Adobe RGB 主入力＋sRGB 固定素材 2＋ブランチの `color.convert`）の最上段 1 操作（`photo-layers10-p3-top`） | **NFR-11**（p95 25 ms 以内） | p95 **2.20〜3.32 ms**（`misses = 2`、達成） |
-| 24MP・20 レイヤー構成の最上段のブランチの 1 操作（段 2 プレビュー、`photo-layers20-top`） | **NFR-11**（p95 25 ms 以内） | p95 **2.43〜2.58 ms**（`misses = 2`、達成） |
+| 24MP・20 レイヤー構成の最上段のブランチの 1 操作（レベル 2 プレビュー、`photo-layers20-top`） | **NFR-11**（p95 25 ms 以内） | p95 **2.43〜2.58 ms**（`misses = 2`、達成） |
 | 24MP・10 レイヤー構成の中段編集（5 層目 `adjust.hsl`、`photo-layers10-mid`） | 参考記録 | p95 **10.72〜12.61 ms**（`misses = 4`） |
 | 24MP・10 レイヤー構成の等倍保存（JPEG q90）増分（`photo-save-layers10`） | **NFR-28**（中央値 **500 ms** 以内） | 中央値 **311.3〜335.8 ms**（達成） |
 | 24MP・10 レイヤー構成＋Display P3 作業色空間＋出力 `color.convert(srgb)` の等倍保存（JPEG q90）増分（`photo-save-layers10-p3`） | **NFR-28**（中央値 **900 ms** 以内） | 中央値 **579.1〜612.9 ms**（達成） |
@@ -215,7 +215,7 @@ M20（分岐の文書と固定の素材・UI なし）で作るものの仕様�
 
 - 疎なゼロタイルの静的ゼロ領域の配置と自動圧縮コスト → 段 1 で確定（512 KiB `.bss` 静的ゼロ配列 `ZERO_TILE`、8 バイト単位 `is_all_zero` 自動圧縮）。
 - 予約ノード ID 上限 `MAX_USER_NODE_ID` と複数継ぎ目 `LevelPlan` API → 段 3 で確定（`MAX_USER_NODE_ID = u32::MAX - 0x10000`、`LevelPlan.seams: Vec<(PortRef, NodeId)>`）。
-- レベル 0 でのメインチェーンキャッシュ追加ピンの上限割合とエディタの予約枠 `default_reserved` → 段 4 で確定（レベル 0 は 50%・段 1〜3 は 75% 安全弁、`default_reserved = min(1 GiB, 予算 / 2)` 維持）。
+- レベル 0 でのメインチェーンキャッシュ追加ピンの上限割合とエディタの予約枠 `default_reserved` → 段 4 で確定（レベル 0 は 50%・レベル 1〜3 は 75% 安全弁、`default_reserved = min(1 GiB, 予算 / 2)` 維持）。
 - `WorkingColorSpace::Srgb` 時の出力 `ImageMeta.icc` 方針 → 段 6 で確定（無印入力→`Srgb` は恒等近道で無印のまま保持、他空間からの変換時と `color.convert` 明示変換時は凍結最小 ICC v4 プロファイル `standard_icc` / `standard_gray_icc` を付与）。
 - 固定素材ブロブの 10 万件ライブラリでの `0018` マイグレーション時間と `EXPLAIN QUERY PLAN` → 段 7 で実測確定（`0018_fixed_inputs` 単体 **0.42〜0.43 ms**、v6→v18 合計 1,008〜1,030 ms、新規 3 索引を含む計 6 索引すべて `SEARCH ... USING INDEX`・意図外 `SCAN` 0 件）。
 - 最終的な NFR-11・NFR-17・NFR-28 の数値 → 段 8 の実測後に利用者承認で確定（NFR-11 に 10 層・Display P3 10 層・20 層の最上段 1 操作を追加、NFR-28 は 500 / 900 / 1,000 ms で凍結。ADR-261）。
@@ -224,7 +224,7 @@ M20（分岐の文書と固定の素材・UI なし）で作るものの仕様�
 
 - Straight Alpha の「α = 0 の RGB 保持」を破って α = 0 タイルを無条件に `Tile::Zero` 化すると既存ドット絵のダイジェストが壊れる → 全バイト `0` のタイルだけを `Tile::Zero` にする制約で防ぐ（段 1）。
 - 外部 JSON の `NodeId` と合成継ぎ目ノード ID の衝突 → 予約帯または明示的上限で構造的に分離する（段 3）。
-- ダイヤモンド構造＋`ScaledFullAnalysis` で `base` の二重縮小やレベル 0/段 k 混在が起きる → `full_set` 2 パス規則で境界出力ポートごとに共有継ぎ目を高々 1 つだけ置く（段 3）。
+- ダイヤモンド構造＋`ScaledFullAnalysis` で `base` の二重縮小やレベル 0/レベル k 混在が起きる → `full_set` 2 パス規則で境界出力ポートごとに共有継ぎ目を高々 1 つだけ置く（段 3）。
 - 幅優先のノード順で中間ラスタが合流まで生き残り 24MP 10 レイヤーでメモリが爆発する → DFS トポロジ順を標準にしてブランチごとに解放する（段 4）。
 - 固定素材を参照するバージョン・下書き・待機中保存ジョブのいずれかが `REFERRERS` から漏れると GC／ゴミ箱空にしで素材が消失し、逆に解放候補収集から漏れると孤立ブロブが残り続ける → 3 系統すべてを `REFERRERS` と `empty_trash`／GC 解放候補の両方に登録し、`integrity` 検査と `crash-loop` で検証する（段 7）。
 
@@ -267,7 +267,7 @@ M20（分岐の文書と固定の素材・UI なし）で作るものの仕様�
 - **2 パス DAG `plan_level`・共有継ぎ目・ブランチ別 `Indexed8`（`render/preview.rs`・`render/mod.rs`・`testing/preview.rs`）**：
   - `LevelFallback::NotLinear` を撤廃し（複数出力・量子化は `LevelFallback::NotImage(SEAM_NODE)`）、`LevelPlan` に `seams: Vec<(PortRef, NodeId)>`（単一継ぎ目互換補助 `seam` は維持）、`Plan` に `seam_node_ids()`・`input_ids()` を追加した。
   - 出力から到達可能なノードのみを対象に、パス 1 で `FullOnly`・`ScaledFullAnalysis` の `need_ports`・中間 `Indexed8`／非画像ノードをシードとして逆位相順 1 走査で `full_set` を上向き閉包し、パス 2 で `SeamBuilder` により境界ポートごとに共有 `Downscale` を高々 1 個だけ挿入する。無効ノードの `pass()` も変換済み `mapped_inputs` 全体を保持し、有効／無効切替時の `delta` 整合を保った。
-  - ブランチ別 `Indexed8`：最終出力が `Indexed8` の経路は `LevelFallback::Indexed` でレベル 0 に落とし、中間ブランチの `Indexed8` ノード（`palette.replace` 等）は `full_set` に残して等倍評価したのち非 `Indexed8` 合流境界の `Downscale`（`smooth_format(Indexed8) == Rgba8`）で段 k へ展開することで、大きな `Rgb8` メインチェーンがレベル 0 へ落ちないようにした。
+  - ブランチ別 `Indexed8`：最終出力が `Indexed8` の経路は `LevelFallback::Indexed` でレベル 0 に落とし、中間ブランチの `Indexed8` ノード（`palette.replace` 等）は `full_set` に残して等倍評価したのち非 `Indexed8` 合流境界の `Downscale`（`smooth_format(Indexed8) == Rgba8`）でレベル k へ展開することで、大きな `Rgb8` メインチェーンがレベル 0 へ落ちないようにした。
   - `testing::preview::check_levels` を複数継ぎ目の全等倍祖先検証へ拡張し、受け入れテスト `tests/m20_stage3.rs`（E65。ランダム分岐 DAG 60 件 × 3 段 = 180 描画で異常・フォールバック 0 件）を追加した。
 - **エディタ複数継ぎ目保護と部分計画入力射影（`render/cache.rs`・`kura-core/src/edit/editor/{view,histogram,image_tools,tests}.rs`）**：
   - `NodeCache::seam_last_ids()` を追加し、`SeamLastGuard::new(cache, &plan.seam_node_ids())` が `cache.seam_last_ids()` と今回計画の継ぎ目の和集合を退避・復元するように一般化した（`compare_view` の `render_view` → `unpin_after` でもメインキャンバスの第 2 継ぎ目以降が消されないことを単体テストで検証）。
@@ -277,7 +277,7 @@ M20（分岐の文書と固定の素材・UI なし）で作るものの仕様�
 
 - **メインチェーン合成結果のキャッシュピン保持（`render/cache.rs`・`render/view.rs`）**：
   - `merge_pin_candidates` と `NodeCache::select_focus_pins` を実装した。`focus` ノードから順方向 BFS で影響集合 `affected` と最短ホップ数 `dist` を求め、出力到達集合 `reaches_output` との交差にある有効な多入力合流ノードを `(dist, 位相順)` 昇順で走査し、各合流ノードの `affected` に含まれない入力ポート（ポート 0＝下のメインチェーン合成結果を最優先、次いで不変マスク・他枝）を重複除去して収集する。
-  - 安全弁はレベル 0 が `capacity / 2`（50%）、段 1〜3 が `capacity * 3 / 4`（75%）とし、既存の `focus` 自身の入出力・解析ピンは常に維持した上で超過する追加ピンを張らない。`unpin_after` で描画後の実チャンク量に対して安全弁を再評価するため、疎なゼロタイルを含む層は実メモリどおりに計上され、レベル 0 小容量キャッシュでの `admit_cached` 破綻も起きない。
+  - 安全弁はレベル 0 が `capacity / 2`（50%）、レベル 1〜3 が `capacity * 3 / 4`（75%）とし、既存の `focus` 自身の入出力・解析ピンは常に維持した上で超過する追加ピンを張らない。`unpin_after` で描画後の実チャンク量に対して安全弁を再評価するため、疎なゼロタイルを含む層は実メモリどおりに計上され、レベル 0 小容量キャッシュでの `admit_cached` 破綻も起きない。
 - **決定的 DFS トポロジ順正規化と疎な出力見積もり（`render/{mod,incremental,preview,estimate}.rs`・`op.rs`・`ops/image/blank.rs`）**：
   - `render::dfs_order`（明示的反復スタックによる後行順 DFS。10,000 ノードの深い線形チェーンでもスタックあふれせず、線形チェーン・既 DFS 文書では元の順と完全一致、未到達ノードは末尾に元の順で保持）を `Engine::compile`・`Engine::compile_snapshot`・`Engine::plan_level` の 3 箇所すべてに適用した（`plan_level` では `Downscale` 継ぎ目が等倍ソース直後に配置され、次枝へ移る前に等倍中間値を解放する）。
   - `Op::output_bytes`（既定 `out.value_bytes()`）を追加し、`image.blank` が全バイト 0 塗り時に `0` を返すよう実装、`estimate.rs` の `render_stage` と `tests/budget.rs` へ反映した。幅優先 24MP 10 レイヤーの `estimate.peak` は正規化前の 1,056 MB（1,007 MiB）から 264 MB（252 MiB）へ削減され、20 レイヤーでも完全同値（$O(1)$）であることを `tests/m20_stage4.rs`（E66）で確認した。
@@ -287,9 +287,9 @@ M20（分岐の文書と固定の素材・UI なし）で作るものの仕様�
     - `jpeg-24mp-10layer-rgba-bfs-png`（RGBA8 メインチェーン＋幅優先 10 層 → PNG）：読む 138.5 MiB（見積 274.7）・通し **237.6 MiB**（見積 670.3、描く見積 **366.2 MiB**）
     - `jpeg-24mp-20layer-sparse-jpeg`（幅優先 20 層 → JPEG）：読む 138.5 MiB（見積 274.7）・通し **195.7 MiB**（見積 801.1、描く見積 **320.4 MiB**。10 層比 +6.2 MiB、見積は完全同値）
   - エディタ予約枠（`default_reserved = min(1 GiB, 予算 / 2)`、8 GB Mac 2 GiB 予算・16 GB Mac 4 GiB 予算）：
-    - 24MP 10 レイヤー RGBA8：外部入力 68.7 MiB、段 2 キャッシュ **150.9 MiB**（ピン 9.0 MiB、追い出し 0、最上段 1 回のドラッグ **1.78〜2.20 ms**・下層 0 再計算）、レベル 0 100% 部分表示キャッシュ **158.3 MiB**（ピン 6.5 MiB）、レベル 0 全体見積 **274.7 MiB**。
-    - 24MP 20 レイヤー RGBA8：段 2 キャッシュ **211.2 MiB**（ピン 8.3 MiB、追い出し 0、最上段ドラッグ **1.87〜2.25 ms**・下層 0 再計算）、レベル 0 全体見積 **274.7 MiB**。
-    - 24MP 10 レイヤー RGBA8＋フルサイズ 24MP RGBA8 固定素材 3 枚（外部入力計 343.3 MiB）：段 2 キャッシュ **425.6 MiB**（追い出し 0、最上段ドラッグ **1.74〜2.17 ms**）、レベル 0 部分キャッシュ **432.9 MiB**、レベル 0 全体も `admit_cached` 通過。
+    - 24MP 10 レイヤー RGBA8：外部入力 68.7 MiB、レベル 2 キャッシュ **150.9 MiB**（ピン 9.0 MiB、追い出し 0、最上段 1 回のドラッグ **1.78〜2.20 ms**・下層 0 再計算）、レベル 0 100% 部分表示キャッシュ **158.3 MiB**（ピン 6.5 MiB）、レベル 0 全体見積 **274.7 MiB**。
+    - 24MP 20 レイヤー RGBA8：レベル 2 キャッシュ **211.2 MiB**（ピン 8.3 MiB、追い出し 0、最上段ドラッグ **1.87〜2.25 ms**・下層 0 再計算）、レベル 0 全体見積 **274.7 MiB**。
+    - 24MP 10 レイヤー RGBA8＋フルサイズ 24MP RGBA8 固定素材 3 枚（外部入力計 343.3 MiB）：レベル 2 キャッシュ **425.6 MiB**（追い出し 0、最上段ドラッグ **1.74〜2.17 ms**）、レベル 0 部分キャッシュ **432.9 MiB**、レベル 0 全体も `admit_cached` 通過。
   - **結論**：疎なゼロタイル＋DFS 解放＋メインチェーンピンにより 1 GiB 枠に対して 57% 以上の余力を残して動作するため、`budget::default_reserved` は現行の `min(1 GiB, 予算 / 2)` を維持する。
 
 **段 5（セッションの編集操作：`EditSession` の DAG ブランチ操作）**（2026-12-20。ADR-260）：
@@ -345,7 +345,7 @@ M20（分岐の文書と固定の素材・UI なし）で作るものの仕様�
 
 - **多レイヤーベンチマークハーネスと NFR-11・NFR-28 凍結（`kura-engine/src/testing/bench.rs`・`kura-devtools/src/bench_edit.rs`・`kura-devtools/src/bench_edit/{editor,batch,layers,report}.rs`・`tests/bench_edit.rs`）**：
   - `Editor::open_multi`・`batch::save_once_multi_timed`・`batch::save_fresh_multi` と新モジュール `bench_edit::layers`（`--only 28`）を実装した。24MP JPEG 写真（`Rgb8` 下地、`layer.blend` 不透明下地維持）＋`Rgba8` 疎レイヤー（非ゼロタイル充填率 5〜10% を単体テストで検証）＋`InputRole::Fixed` PNG 2 枚（面積 ~6.25%）＋ダイヤモンドのマスク付き調整を含む調整レイヤー構成で、初期値非交差・40 回一意・下層再計算 0 回（`misses <= 2`）・色管理時無警告を単体テストで常時検証する。
-  - リリース実測（Apple M4 Max・`MallocSpaceEfficient=1`・3 スレッド静穏回 3 回の幅、`load = 4.24〜7.43 < 8.0`、4・16 スレッド比較付き）により、24MP 段 2 プレビューの 10 層最上段（p95 2.24〜2.81 ms）・Display P3 10 層最上段（2.20〜3.32 ms）・20 層最上段（2.43〜2.58 ms）の 3 件を NFR-11（25 ms）判定対象、中段編集（10.72〜12.61 ms）を参考記録とし、等倍保存増分（311.3〜335.8・579.1〜612.9・597.0〜648.5 ms）に安全余裕約 1.47〜1.54 倍を持たせた **NFR-28（500 / 900 / 1,000 ms）** を利用者承認で確定して `testing::bench::TARGETS`・`docs/requirements.md`・`docs/architecture.md §13` に凍結した。NFR-16 決定性照合（5 ケース × 3 回＝15/15、1/3/16 スレッド）も全件一致を確認した。
+  - リリース実測（Apple M4 Max・`MallocSpaceEfficient=1`・3 スレッド静穏回 3 回の幅、`load = 4.24〜7.43 < 8.0`、4・16 スレッド比較付き）により、24MP レベル 2 プレビューの 10 層最上段（p95 2.24〜2.81 ms）・Display P3 10 層最上段（2.20〜3.32 ms）・20 層最上段（2.43〜2.58 ms）の 3 件を NFR-11（25 ms）判定対象、中段編集（10.72〜12.61 ms）を参考記録とし、等倍保存増分（311.3〜335.8・579.1〜612.9・597.0〜648.5 ms）に安全余裕約 1.47〜1.54 倍を持たせた **NFR-28（500 / 900 / 1,000 ms）** を利用者承認で確定して `testing::bench::TARGETS`・`docs/requirements.md`・`docs/architecture.md §13` に凍結した。NFR-16 決定性照合（5 ケース × 3 回＝15/15、1/3/16 スレッド）も全件一致を確認した。
 - **24MP 色管理＋固定素材 `mem_smoke` 最終確認（`kura-devtools/src/mem_smoke.rs`）**：
   - `photo_24mp_multilayer_color_fixed_stays_within_the_estimate`（24MP Adobe RGB 主入力＋sRGB `InputRole::Fixed` 2 枚＋`WorkingColorSpace::DisplayP3`＋10 層＋`color.convert(srgb)`：読む 132.4 MiB［見積 297.5］・通し 285.8 MiB［見積 904.1］・狭予算 128 MiB `Limit` 拒否）および `photo_24mp_multilayer_editor_reserved_check` への Display P3＋固定素材 2 枚追加（8 GB / 16 GB Mac でキャッシュ 226.7 MiB・ピン 88.1 MiB・追い出し 0・ドラッグ 2.17〜2.50 ms）を実測通過し、`default_reserved = min(1 GiB, 予算 / 2)` 維持を最終確認した。
 - **構造化ファズ `m20_args`・多入力 `fuzz_document` 拡張・リリース長時間ファズ（`testing/m20_args.rs`・`testing/{mod,region,snapshot}.rs`・`tests/fuzz_smoke.rs`・`fuzz/`）**：

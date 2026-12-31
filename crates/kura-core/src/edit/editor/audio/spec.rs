@@ -7,7 +7,7 @@
 //!   出力のフレームで受け、時間の写像でポートのフレームに写像する（応答に写像の区分を返す）。
 //! - 作ったタイルは公開のストア（`SpecStore`。`Published` の中、16 MiB の LRU）に置き、配信（`/edit/{s}/spec/{key}/{ch}/{レベル}/{番号}`）
 //!   はそれを読んでまとめるだけ（描かない・状態のロックを待たない）。ストアはチャンクごと・時間の縮小のレベル（M17 段 8。
-//!   `kura-spec/1` の段 l の 1 列は f_l フレーム）ごとの列で持ち、段 l のタイル t はチャンク [t·f_l, (t+1)·f_l) の列を
+//!   `kura-spec/1` のレベル l の 1 列は f_l フレーム）ごとの列で持ち、レベル l のタイル t はチャンク [t·f_l, (t+1)·f_l) の列を
 //!   まとめたもの（1 チャンクのフレームの数ぶんの列。レベル 0 はチャンク 1 つ）。キーはポートの指紋の先頭 16 バイトとチャンネルとレベルと
 //!   チャンクで、内容は変わらない（immutable）。1 つでも欠けていれば（追い出された・作っていない）404 で、フロントは再要求する。
 //! - 1 回の要求で作る量：バックグラウンドの要求（`work`）は区切りの締め切りの残りで（ストリーミング求解のあと、波形のレベルの前）、ほかの要求
@@ -164,7 +164,7 @@ impl PortMeta {
 /// ストアが形を保持するポートの数。
 const MAX_PORT_METAS: usize = 16;
 
-/// ストアの 1 項目の、列のほかの量（2 つの BTreeMap の項目・`Arc` の先頭・確保の丸め。見積もり。段 3 の列は 491 バイトなので、
+/// ストアの 1 項目の、列のほかの量（2 つの BTreeMap の項目・`Arc` の先頭・確保の丸め。見積もり。レベル 3 の列は 491 バイトなので、
 /// 数えないと量を 3〜4 割少なく数える）。
 const ENTRY_OVERHEAD: u64 = 160;
 
@@ -215,7 +215,7 @@ impl SpecStore {
         self.ports.iter().find(|(k, _)| k == key).map(|(_, m)| *m)
     }
 
-    /// 段 `level` のタイル `tile` のバイト列（`kst1`）：まとめるチャンクの列がすべてストアにあるときだけ。
+    /// レベル `level` のタイル `tile` のバイト列（`kst1`）：まとめるチャンクの列がすべてストアにあるときだけ。
     pub(crate) fn tile(
         &mut self,
         key: &[u8; 16],
@@ -321,7 +321,7 @@ pub fn parse_key_hex(s: &str) -> Option<[u8; 16]> {
     Some(out)
 }
 
-/// 段 `level` のタイル `tile` がまとめるチャンクの区間 [t·f_l, (t+1)·f_l)（長さで切る。レベルの外・長さの外は None）。
+/// レベル `level` のタイル `tile` がまとめるチャンクの区間 [t·f_l, (t+1)·f_l)（長さで切る。レベルの外・長さの外は None）。
 fn tile_chunks(meta: &PortMeta, level: u8, tile: u64) -> Option<(u64, u64)> {
     let f = level_frames_for(meta.per_chunk(), level)?;
     let c0 = tile.checked_mul(f)?;
@@ -330,7 +330,7 @@ fn tile_chunks(meta: &PortMeta, level: u8, tile: u64) -> Option<(u64, u64)> {
 }
 
 /// タイルのヘッダ（`kst1`。リトルエンディアン）：マジックナンバー・式の番号（u16）・チャンネルの符号（u16）・レート（u32）・N（u32）・
-/// hop（u32）・帯域の数（u16）・1 列のフレーム数（u16。段 l で f_l）・最初のフレームの番号（u64）・列の数（u32）・予約（u32 の 0）。
+/// hop（u32）・帯域の数（u16）・1 列のフレーム数（u16。レベル l で f_l）・最初のフレームの番号（u64）・列の数（u32）・予約（u32 の 0）。
 /// 続けて列 × 帯域の u8（列が外）。
 fn tile_header(meta: &PortMeta, code: u16, per_column: u16, first: u64, columns: u32) -> Vec<u8> {
     let mut out = Vec::with_capacity(TILE_HEADER);
@@ -356,7 +356,7 @@ pub fn tile_bytes(p: &SpecParams, chan: SpecChannel, chunk: &SpecChunk) -> Vec<u
     out
 }
 
-/// チャンク `chunk` の段 `level` の列（レベル 0 は `data`）。
+/// チャンク `chunk` のレベル `level` の列（レベル 0 は `data`）。
 fn level_columns(chunk: &SpecChunk, level: u8) -> Option<&[u8]> {
     match level {
         0 => Some(&chunk.data),
@@ -891,7 +891,7 @@ impl Editor {
     }
 
     /// 部分の作り直し（文書の出力だけ）：タイルを作ったキーの列のうち、変わった区間 ±(4N − hop) に掛からないチャンク `chunks`
-    /// のものを、今のキーへコピーする（チャンネルの符号 `codes`・段 `levels`。値は同じ）。今のキーの形も保持する（前のキーの形は長さが
+    /// のものを、今のキーへコピーする（チャンネルの符号 `codes`・レベル `levels`。値は同じ）。今のキーの形も保持する（前のキーの形は長さが
     /// 違うことがあるのでコピーしない。コピーだけで作らない編集操作が続いても、配信が形を引ける）。
     pub(super) fn inherit_tiles(
         &self,
@@ -1141,7 +1141,7 @@ impl Editor {
         Ok(sink.planes)
     }
 
-    /// 公開のストアの段 `level` のタイル `tile`（配信用。まとめるチャンクが 1 つでもなければ None）。
+    /// 公開のストアのレベル `level` のタイル `tile`（配信用。まとめるチャンクが 1 つでもなければ None）。
     pub fn published_spec(
         &self,
         key: &[u8; 16],

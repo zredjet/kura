@@ -123,7 +123,7 @@ fn short(ctx: &mut Ctx, rate: u32) -> Result<(), String> {
             let (ns, info) = ed.eq_step(eq_params(rate, gain_of(i), "minimum"))?;
             if info.solving.is_some() || info.samples_id == before {
                 return Err(format!(
-                    "イコライザの {i} 回目の編集操作が編集操作の中で効いていません（solving {:?}）",
+                    "イコライザの {i} 回目の編集操作が、その処理の中で反映されていません（solving {:?}）",
                     info.solving
                 ));
             }

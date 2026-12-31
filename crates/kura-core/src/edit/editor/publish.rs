@@ -14,7 +14,7 @@ impl Editor {
         self.published_value_with_wcs(rev, level).map(|(v, _)| v)
     }
 
-    /// 表示した今か直前の表示のうち、rev と段が同じものの値と作業色空間（PNG タイル `iCCP` フォールバック用。M26 段 3）。
+    /// 表示した今か直前の表示のうち、rev とレベルが同じものの値と作業色空間（PNG タイル `iCCP` フォールバック用。M26 段 3）。
     pub(super) fn published_value_with_wcs(
         &self,
         rev: u64,

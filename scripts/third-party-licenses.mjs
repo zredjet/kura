@@ -4,7 +4,7 @@
 //   pnpm run licenses          … 生成する
 //   pnpm run licenses:check    … 生成物が最新か確認する（依存を変えたのに作り直していなければ失敗）
 //
-// リポジトリの third_party/ に置いたコピー（kura が編集操作を入れ、ルートの `[patch.crates-io]` で差し替えたクレート）は、
+// リポジトリの third_party/ に置いたコピー（kura が変更を加え、ルートの `[patch.crates-io]` で差し替えたクレート）は、
 // crates.io の同じバージョンと見分けられるよう、名前に改変したことと改変後のソースの在り処（リポジトリの URL と場所）を添える
 // （`crateLabel`）。kura の自前のクレート（kura- で始まるもの）は、kura 自身のライセンスの表示は載せず、第三者のコードを
 // 移した部分の表示だけを、どの部分かの説明を付けて載せる（`rustGroups`・`KURA_PORTED`）。

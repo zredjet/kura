@@ -631,7 +631,7 @@ pub(super) fn m23_brush_heal_child() {
             }
             .generate()
             .unwrap();
-            // 24MP 段 2 プレビュー＋背景 root_paint_node 上の大型修復（size=256, span=640px → ~898×898）
+            // 24MP レベル 2 プレビュー＋背景 root_paint_node 上の大型修復（size=256, span=640px → ~898×898）
             let res = run_m23_layered_editor_flow(&rt, bg_val, fixed_val, 2, 256, 640);
             if stage == "tight-editor" {
                 let err = res.unwrap_err();
@@ -761,7 +761,7 @@ pub(super) fn photo_24mp_m23_brush_and_heal_stays_within_budget() {
         assert_eq!(got["used_after"].as_u64(), Some(0));
     }
 
-    // レイヤー文書（背景 root_paint_node＋画像レイヤー）での 24MP 段 2 エディタ編集＋クローズ後 0 復帰
+    // レイヤー文書（背景 root_paint_node＋画像レイヤー）での 24MP レベル 2 エディタ編集＋クローズ後 0 復帰
     {
         let (peak, got) = run("editor-layered", 4 * GIB).unwrap();
         let used = peak.saturating_sub(base);

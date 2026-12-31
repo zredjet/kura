@@ -38,7 +38,7 @@ final class AacEncodeHandle {
         handleOpened()
     }
 
-    /// ExtAudioFile と AudioFile を閉じる（ExtAudioFile が先。Dispose がエンコーダの残りと m4a の先頭を書く）。
+    /// ExtAudioFile と AudioFile を閉じる（ExtAudioFile が先。Dispose がエンコーダの残りと m4a のヘッダを書く）。
     func closeFiles() -> OSStatus {
         var status = noErr
         if let ext {

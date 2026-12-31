@@ -69,7 +69,7 @@ fn bad_input(id: NodeId, message: &str) -> EngineError {
     ))
 }
 
-/// 値を、文書の中で `depth` 段の入れ子の中にあるものとして確認（深さ・大きさ）、正規の形にする。
+/// 値を、文書の中で `depth` 段の入れ子の中にあるものとして確認し（深さ・大きさ）、正規の形にする。
 /// 深さを先に数えるので、深すぎる値で正規化の再帰があふれない。
 fn canonical(
     value: &Value,
@@ -568,7 +568,7 @@ pub(crate) fn apply(engine: &Engine, cur: &Snapshot, edit: &Edit) -> Result<Outc
             let (source, chain) = backbone_chain(cur)?;
             if *at > chain.len() {
                 return Err(bad_graph(format!(
-                    "足す位置（{at}）がメインチェーンの外です（メインチェーンは {} 個）",
+                    "追加する位置（{at}）がメインチェーンの外です（メインチェーンは {} 個）",
                     chain.len()
                 )));
             }

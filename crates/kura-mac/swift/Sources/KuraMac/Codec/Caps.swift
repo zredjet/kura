@@ -1,5 +1,5 @@
 // 能力と環境（kura_codec_caps）：OS のバージョン・フレームワークのバージョン・ImageIO の読める UTI・AudioToolbox のコンテナと内容の形式・
-// AAC-LC のレートとビットレートを、事実だけ JSON で返す。kura の形式の ID へのコピーと、何を登録するかは Rust が決める。
+// AAC-LC のレートとビットレートを、事実だけ JSON で返す。kura の形式の ID への対応付けと、何を登録するかは Rust が決める。
 // プロセスで 1 度だけ調べる（Swift の大域の let は最初に使うときに 1 度だけ作られ、スレッドの間で安全）。
 import AudioToolbox
 import Foundation

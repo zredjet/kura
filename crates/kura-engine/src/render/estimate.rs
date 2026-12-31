@@ -721,7 +721,7 @@ impl Engine {
             }
             (None, None, None) => None,
         };
-        // 縮小段の計画で region == None のとき（エディタの admit_preview）も、SEAM_NODE ヒット＋解析キャッシュヒットで
+        // 縮小レベルの計画で region == None のとき（エディタの admit_preview）も、SEAM_NODE ヒット＋解析キャッシュヒットで
         // 描かれない等倍上流ノードと不要入力を過大計上しない（render_cached / render_area の実際の走査と一致させる）
         let needed_nodes = if region.is_none()
             && plan.level != 0

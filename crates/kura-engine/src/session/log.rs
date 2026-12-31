@@ -194,7 +194,7 @@ impl AppendLog {
         n
     }
 
-    /// `older` と共有していない部分の見積もり（バイト）：共有していない要素の正規の JSON の長さと、写像した切れ目・切れ目の列の
+    /// `older` と共有していない部分の見積もり（バイト）：共有していない要素の正規の JSON の長さと、コピーした切れ目・切れ目の列の
     /// 番地の分（要素 1 つ 16 バイト、切れ目 1 つ 8 バイト）。履歴の上限に使う（アロケータの値ではなく決定的な見積もり）。
     pub(crate) fn unshared_bytes(&self, older: &AppendLog) -> u64 {
         let mut bytes = (self.chunks.len() as u64).saturating_mul(8);

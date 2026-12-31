@@ -482,7 +482,7 @@ mod tests {
 
     #[test]
     fn axis_from_marks() {
-        // 変わり目 4・8 と 6・10（レンガ追加）の合併は 2 の格子
+        // 変わり目 4・8 と 6・10（レンガ積み）の合併は 2 の格子
         let mut m = vec![0u8; 12];
         for i in [4, 6, 8, 10] {
             m[i] = VIS | RAW;

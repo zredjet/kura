@@ -1175,7 +1175,7 @@ fn verify_paint_v2(
         }
     }
 
-    // 縮小プレビュー段 1・段 2（plan_level）がパニックせず通ること
+    // 縮小プレビューレベル 1・レベル 2（plan_level）がパニックせず通ること
     for lv in [1u8, 2u8] {
         let lp = engine.plan_level(&plan, lv)?;
         let mut lvl_cache = NodeCache::new(32 << 20);

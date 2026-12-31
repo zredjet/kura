@@ -157,7 +157,7 @@ pub trait Analysis: Send + Sync + 'static {
     }
 }
 
-/// ストリーミング求解の推定の既定（ns / フレーム。[`Analysis::solve_ns_per_frame`]）。段 2 の実測の「状態を運ぶレベル 0」の値。
+/// ストリーミング求解の推定の既定（ns / フレーム。[`Analysis::solve_ns_per_frame`]）。段 2 の実測の「状態を運ぶ段 0」の値。
 pub const DEFAULT_SOLVE_NS_PER_FRAME: f64 = 12.0;
 
 /// ストリームの解析（M13 段 1・2：begin → feed → finish）。`feed` は先頭から順に、重ならず、全チャンネルの同じ区間を渡して呼ぶ（窓の

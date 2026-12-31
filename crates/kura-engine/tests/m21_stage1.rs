@@ -4,7 +4,7 @@
 //!    - `Fingerprint::of_shape` による `Dim::Exact` 確定形ポートの指紋分離（上流調整変更でマスク・整えキャッシュ 100% ヒット、
 //!      寸法変化で再計算、無効ノードは従来どおり入力 0 の画素指紋パススルー、`verify_hits: true` 完全一致）。
 //!    - `plan_level` パス 1 の `full_set` 閉包除外とパス 2 `SeamBuilder` 0 入力 `image.blank` ダミーキャリア合成
-//!      （新規筆マスク `mask.shape(empty) → mask.paint` でもメインチェーンが段 2 のまま高速評価され、等倍と段 2 でキャッシュ共有）。
+//!      （新規筆マスク `mask.shape(empty) → mask.paint` でもメインチェーンがレベル 2 のまま高速評価され、等倍とレベル 2 でキャッシュ共有）。
 //!    - `image.trim_alpha`（`Dim::AtMost`）下流では `mask.shape` が `Reach::Global` を返し実寸変化に安全追従する。
 //! 2. `mask.shape` v1（`empty`/`rect`/`ellipse`/`path`・`1/256 px` 固定小数点・`1/512 px` 256 ビット整数楕円・
 //!    `i128` `div_round_half_even` パス交点・非 AA 画素中心点包含・`Gray8`/`Gray16`・素朴参照一致・範囲描画・プレビューレベル）。
@@ -346,7 +346,7 @@ fn e69_plan_level_empty_carrier_keeps_spine_scaled_for_mask_paint() {
     assert!(lp.fallback.is_none(), "fallback={:?}", lp.fallback);
     assert_eq!(lp.plan.level(), 2);
 
-    // メインチェーン exp は段 2 のまま、mask.shape と mask.paint だけ等倍（レベル 0）
+    // メインチェーン exp はレベル 2 のまま、mask.shape と mask.paint だけ等倍（レベル 0）
     assert_eq!(
         lp.plan.node_level(exp),
         Some(2),
@@ -365,7 +365,7 @@ fn e69_plan_level_empty_carrier_keeps_spine_scaled_for_mask_paint() {
     assert!(lp.plan.node_inputs(carrier_id).unwrap().is_empty());
     assert_eq!(lp.plan.node_level(carrier_id), Some(0));
 
-    // 等倍でキャッシュに入れた mask.shape / mask.paint が段 2 でそのままヒットする（verify_hits 通過）
+    // 等倍でキャッシュに入れた mask.shape / mask.paint がレベル 2 でそのままヒットする（verify_hits 通過）
     let fi = fin(img);
     let mut cache = NodeCache::new(64 << 20);
     let opts0 = RenderOptions {

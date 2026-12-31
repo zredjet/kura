@@ -273,7 +273,7 @@ fn library_peaks_are_the_base() {
     assert_eq!(
         lib_peaks.levels[..],
         full.levels[2..],
-        "粗いレベルは全段の同じレベルと同じ"
+        "粗いレベルは全レベルの同じレベルと同じ"
     );
     place_analysis(&env.lib, id, &bytes, &lib_peaks);
     let opened = env.open_with(
@@ -301,7 +301,7 @@ fn library_peaks_are_the_base() {
     ));
     let (done, _) = work_until_done_info(&env, &s);
     let g1 = done.peaks.rev.unwrap();
-    assert!(g1 > g0, "全段は新しい世代");
+    assert!(g1 > g0, "全レベルは新しい世代");
     assert_eq!(done.peaks.bins, vec![256, 1_024, 4_096, 16_384, 65_536]);
     assert_eq!(done.peaks.changed, crate::edit::editor::ChangedSpans::All);
     assert_eq!(*published(&env, &s, g1), full);
@@ -509,7 +509,7 @@ fn draft_base_is_provisional_and_generations_never_change() {
     let frames = 3 * C + 17;
     let bytes = noise_wav(8_000, 1, frames, 36);
     let id = add_audio(&env.lib, &bytes, "wav");
-    // 短い音声のライブラリのレベルは全段（解析のジョブの引数がエディタと同じ）なので、部分更新の元にもなる
+    // 短い音声のライブラリのレベルは全レベル（解析のジョブの引数がエディタと同じ）なので、部分更新の元にもなる
     let lib_peaks = library_peaks_of(&rendered(&bytes, "wav", &Graph::new_single()));
     assert_eq!(lib_peaks.levels.len(), 5);
     place_analysis(&env.lib, id, &bytes, &lib_peaks);
@@ -773,7 +773,7 @@ impl Stuck {
         self.with_job(|a| a.peaks.warned)
     }
 
-    /// 終わるまで要求（進まない応答はない）、組み終えたレベルが全体の描画のレベルと同じことを確認する。
+    /// 終わるまで要求し（進まない応答はない）、組み終えたレベルが全体の描画のレベルと同じことを確認する。
     fn finish_like_compute(&self) {
         let generation = loop {
             let info = self.work(1_000);

@@ -10,7 +10,7 @@
 //!   窓 w = I0(β·√(1 − x²)) / I0(β)（β = 14.8、|x| ≥ 1 なら 0。I0 は級数）、g = sinc(fc·τ)·w（sinc(u) = sin(πu) / (πu)、
 //!   `math::sin`）。相ごとに Σ_k g（k の順）で割る（直流がちょうど通る）。阻止域は入力・出力の低いほうのナイキストから
 //!   −142 dB 以下、−0.1 dB の点は 0.942·ナイキスト（調べた値。ADR-148）。
-//! - 出力の長さは round_half_even(frames · to / from)（`TimeMap::Rate` の位置の写像方と同じ）。
+//! - 出力の長さは round_half_even(frames · to / from)（`TimeMap::Rate` の位置の写像方法と同じ）。
 
 use crate::error::EngineError;
 use crate::math;

@@ -2263,7 +2263,7 @@ fn noop_commits_do_not_add_steps() {
 // 仮の値と番号
 // ---------------------------------------------------------------------------------------------
 
-/// preview は履歴に入らず、次の preview で置き換わる。cancel でヘッドに戻る。commit は仮の値ではなくヘッドに該当する。
+/// preview は履歴に入らず、次の preview で置き換わる。cancel でヘッドに戻る。commit は仮の値ではなくヘッドに適用される。
 /// undo で仮の値は捨てられる。commit_preview は仮の値の番号で確定する。
 #[test]
 fn previews_stay_out_of_history() {
@@ -2491,7 +2491,7 @@ fn byte_limit_drops_the_oldest_steps() {
     assert!(!t.can_undo());
 }
 
-/// 追記の編集操作のバイトは、足した要素と写像した切れ目の範囲だけ（文書全体ではない）。
+/// 追記の編集操作のバイトは、足した要素とコピーした切れ目の範囲だけ（文書全体ではない）。
 #[test]
 fn append_steps_count_only_what_they_add() {
     let engine = Engine::new().unwrap();

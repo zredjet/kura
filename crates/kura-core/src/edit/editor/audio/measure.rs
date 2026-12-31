@@ -15,7 +15,7 @@
 //!   適用した解析とビット単位で同じ（E35・E39。A16。窓の切り方によらない）で、結果の LRU に入れる。
 //!   - 順と区切りの予算：1 回の区切り（`WORK_SLICE`）は波形のレベルを先に進め、残った時間で計測を進める（波形は画面の主で、
 //!     どちらも同じ出力を全体に流すので、順に済ませたほうがどちらも早く済む。段 4B の決定）。
-//!   - 操作中（`interacting`）は進めない。計測かけを捨てるのは、操作中でない確定の表示（仮の値がない）で今の出力の
+//!   - 操作中（`interacting`）は進めない。途中の計測を捨てるのは、操作中でない確定の表示（仮の値がない）で今の出力の
 //!     `samplesId` が計測している出力と違うときと、`edit_measure` がほかの出力を予約したときだけ（ドラッグ中・仮の値の表示では
 //!     残し、CancelPreview で同じ出力に戻れば続きから計測する。段 4B の検証後の修正）。確定の編集操作でサンプルが替わったあと取り消しで
 //!     戻っても、再計測は `edit_measure` から。計測している間は表示の情報の `work` を真にする。バックグラウンド処理は `edit_view
@@ -23,8 +23,8 @@
 //! - `Latest` の世代を払い出さない（表示を止めない）。止まるのは閉じたときだけ。表示の情報の `loudness` にも、保持している状態を
 //!   毎回載せる（計測している途中なら `Measuring`、保持していなければ `Idle`）。
 //! - **計測する音の役**（M17 段 6。音量を合わせて聞く。[`MeasureTarget`]）：今の出力のほかに、元（全部のノードを外した計画の出力。
-//!   入力の全体で、編集しても id は変わらない）と、外して聞く音（試聴の計画の出力）を計測できる。計測かけは役ごとに 1 つ持ち
-//!   （`retarget` は出力の計測かけだけを捨てる）、バックグラウンド処理の区切りは出力 → 外して聞く音 → 元の順に進める。結果はどれも出力の
+//!   入力の全体で、編集しても id は変わらない）と、外して聞く音（試聴の計画の出力）を計測できる。途中の計測は役ごとに 1 つ持ち
+//!   （`retarget` は出力の途中の計測だけを捨てる）、バックグラウンド処理の区切りは出力 → 外して聞く音 → 元の順に進める。結果はどれも出力の
 //!   指紋で同じ LRU に保持する。
 
 use std::sync::{Mutex, PoisonError};
@@ -104,7 +104,7 @@ fn level(l: &Reasoned<f64, Unmeasured>) -> Option<f64> {
     l.value().copied().filter(|v| v.is_finite())
 }
 
-/// 解析の結果を値にする（`analysis::facts::project` と同じ写像方法）。
+/// 解析の結果を値にする（`analysis::facts::project` と同じ変換方法）。
 pub fn values_of(r: &LoudnessReport) -> LoudnessValues {
     LoudnessValues {
         loudness: level(&r.integrated),
@@ -126,7 +126,7 @@ pub enum MeasureTarget {
     Audition,
 }
 
-/// 長い音声の計測かけ（バックグラウンド処理で窓ごとに進める）。
+/// 長い音声の途中の計測（バックグラウンド処理で窓ごとに進める）。
 struct MeasureRun {
     /// 計測する音の役と、流す計画。
     role: MeasureTarget,
@@ -153,12 +153,12 @@ impl MeasureRun {
     }
 }
 
-/// 計測の結果の LRU と、長い音声の計測かけ（`AudioState` が持つ）。
+/// 計測の結果の LRU と、長い音声の途中の計測（`AudioState` が持つ）。
 #[derive(Default)]
 pub(crate) struct MeasureJob {
     /// (samplesId, 状態)。古い順。
     results: Vec<(String, LoudnessState)>,
-    /// 計測かけ（役ごとに 1 つまで）。
+    /// 途中の計測（役ごとに 1 つまで）。
     runs: Vec<MeasureRun>,
     /// 元を計測する計画の出力の id（一度計ると保持する。表示の情報の `inputLoudness` を引く）。
     pub(crate) input_id: Option<String>,
@@ -186,25 +186,25 @@ impl MeasureJob {
         self.runs.iter().any(|r| r.samples_id == id)
     }
 
-    /// バックグラウンド処理が残っているか（今の出力 `id` の計測かけか、元・外して聞く音の計測かけ）。
+    /// バックグラウンド処理が残っているか（今の出力 `id` の途中の計測か、元・外して聞く音の途中の計測）。
     pub(crate) fn has_work(&self, id: &str) -> bool {
         self.runs
             .iter()
             .any(|r| r.role != MeasureTarget::Output || r.samples_id == id)
     }
 
-    /// 操作中でない確定の表示の出力が `id` になった：ほかの出力の計測かけを捨てる（仮の表示では呼ばない。元・外して聞く音の
-    /// 計測かけは捨てない）。
+    /// 操作中でない確定の表示の出力が `id` になった：ほかの出力の途中の計測を捨てる（仮の表示では呼ばない。元・外して聞く音の
+    /// 途中の計測は捨てない）。
     pub(crate) fn retarget(&mut self, id: &str) {
         self.retarget_role(MeasureTarget::Output, id);
     }
 
-    /// 役 `role` の計測する音が `id` になった：その役のほかの音の計測かけを捨てる。
+    /// 役 `role` の計測する音が `id` になった：その役のほかの音の途中の計測を捨てる。
     pub(crate) fn retarget_role(&mut self, role: MeasureTarget, id: &str) {
         self.runs.retain(|r| r.role != role || r.samples_id == id);
     }
 
-    /// 役 `role` の計測かけを捨てる（外して聞くのをやめた。M17 段 6）。
+    /// 役 `role` の途中の計測を捨てる（外して聞くのをやめた。M17 段 6）。
     pub(crate) fn drop_role(&mut self, role: MeasureTarget) {
         self.runs.retain(|r| r.role != role);
     }
@@ -217,7 +217,7 @@ impl MeasureJob {
         }
     }
 
-    /// 計測かけの出力・流し終えたチャンクの数・チャンクの数（テスト）。
+    /// 途中の計測の出力・流し終えたチャンクの数・チャンクの数（テスト）。
     #[cfg(test)]
     pub(crate) fn run_position(&self) -> Option<(String, usize, usize)> {
         let c = AUDIO_CHUNK as u64;
@@ -284,10 +284,10 @@ fn finished(id: &str, results: Vec<Result<Analyzed, EngineError>>) -> LoudnessSt
 }
 
 impl Editor {
-    /// 長い音声の計測をバックグラウンド処理で進める（モジュールの説明）。今の出力 `id` の計測かけがあれば、区切り `limit` の中で窓
+    /// 長い音声の計測をバックグラウンド処理で進める（モジュールの説明）。今の出力 `id` の途中の計測があれば、区切り `limit` の中で窓
     /// （[`MEASURE_WINDOW_CHUNKS`] まで。締め切りが近ければ窓の途中まで）を 1 つずつ先頭から流し（窓の前にその区間だけの見積もりで
     /// 確保する。空いていなければあとにする）、流し終えたら解いて結果の LRU に入れる。中止（新しい要求・閉じる）は窓の境で
-    /// 止め、計測かけを残す（途中で中止した窓は次の区切りで流し直す）。進捗は `progress` に足す。
+    /// 止め、途中の計測を残す（途中で中止した窓は次の区切りで流し直す）。進捗は `progress` に足す。
     pub(super) fn advance_measure(
         &self,
         st: &mut State,
@@ -296,7 +296,7 @@ impl Editor {
         progress: &mut WorkProgress,
         ticket: &Ticket,
     ) {
-        // 出力（今の出力の計測かけだけ）→ 外して聞く音 → 元の順（M17 段 6）
+        // 出力（今の出力の途中の計測だけ）→ 外して聞く音 → 元の順（M17 段 6）
         for role in [
             MeasureTarget::Output,
             MeasureTarget::Audition,
@@ -320,7 +320,7 @@ impl Editor {
         }
     }
 
-    /// 計測かけ `id`（計画 `plan`）を区切りの中で流す。流し終えて解いたら真（続けて次の役の計測へ）、区切り・予算・中止・エラーで
+    /// 途中の計測 `id`（計画 `plan`）を区切りの中で流す。流し終えて解いたら真（続けて次の役の計測へ）、区切り・予算・中止・エラーで
     /// 止まったら偽。
     fn advance_run_measure(
         &self,
@@ -421,7 +421,7 @@ impl Editor {
                 }
             }
         }
-        // 流し終えた：解く（短い計算なので中止を見ない。新しい要求に取って代わられても計測かけを無駄にしない）
+        // 流し終えた：解く（短い計算なので中止を見ない。新しい要求に取って代わられても途中の計測を無駄にしない）
         let Some(a) = st.audio.as_mut() else {
             return false;
         };

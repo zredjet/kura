@@ -12,7 +12,7 @@
 //!   全 9 形式 × 1/3/16 スレッド決定性（E1）・`Frames` 持ち上げ・`work_bytes` 有界確認
 //! - E82-6: `Reach::Warp` 複数タイル `render_area == render`（`fallbacks == 0`）・`Engine::delta` 局所化と
 //!   `clamp_edge` 辺接触フォールバック・`Preview::Scaled`（`previewBounds`/`previewLevel`・`check_levels` E32）
-//! - `bench_m24_stage2_24mp_level2_nfr11`（`#[ignore]`）：24MP（6000×4000）段 2・3 スレッド `--release` で
+//! - `bench_m24_stage2_24mp_level2_nfr11`（`#[ignore]`）：24MP（6000×4000）レベル 2・3 スレッド `--release` で
 //!   `3×3` 格子・`8×8` 格子の双方が `p95 ≤ 25 ms` を達成する実測検証
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -955,7 +955,7 @@ fn e82_6_region_delta_and_preview_levels() {
         other => panic!("全面を期待: {other:?}"),
     }
 
-    // 3. Preview::Scaled：段 1..=3 の previewBounds（scale_point + scale_len）・previewLevel・E32 check_levels 通過
+    // 3. Preview::Scaled：レベル 1..=3 の previewBounds（scale_point + scale_len）・previewLevel・E32 check_levels 通過
     assert_eq!(Warp::preview(&WarpParams::default()), Preview::Scaled);
     let wp_expand = WarpParams {
         cols: 3,
@@ -1123,7 +1123,7 @@ fn e82_6_c1_tile_boundary_exact_pad_never_reads_hole_tile() {
     }
 }
 
-/// 24MP（6000×4000）段 2・3 スレッド `--release` 実測（`3×3` 格子と最大 `8×8` 格子の双方が NFR-11 `p95 ≤ 25 ms`）。
+/// 24MP（6000×4000）レベル 2・3 スレッド `--release` 実測（`3×3` 格子と最大 `8×8` 格子の双方が NFR-11 `p95 ≤ 25 ms`）。
 ///
 /// 実行例：`cargo test --release -p kura-engine --test suite m24_stage2::bench_m24_stage2_24mp_level2_nfr11 -- --ignored --nocapture`
 #[test]
@@ -1199,7 +1199,7 @@ fn bench_m24_stage2_24mp_level2_nfr11() {
         .unwrap();
         let plan0 = eng.compile(&g0, &shapes).unwrap();
         let lp0 = eng.plan_level(&plan0, 2).unwrap();
-        assert_eq!(lp0.plan.level(), 2, "{label}: 段 2 に乗ること");
+        assert_eq!(lp0.plan.level(), 2, "{label}: レベル 2 に乗ること");
 
         let mut cache = NodeCache::new(1 << 30);
         // 継ぎ目（Downscale）をキャッシュへ温める

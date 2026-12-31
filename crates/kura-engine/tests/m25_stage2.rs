@@ -7,7 +7,7 @@
 //! - 破線（奇数長複製・オフセット・負オフセット・不正破線／過剰繰り返し拒否）・先端／角／マイター
 //! - 0 長さ `line`/`arrow` 退化キャップ・短軸 `arrow` 比例クランプ・過剰ノード／過剰空サブパス拒否
 //! - 純粋変換 `shape_to_vector_path` 全 7 種 1 ビット完全一致・`shape_bounds`
-//! - `Preview::Scaled` レベル 0〜3・1/3/16 スレッド決定性・`work_bytes`・E15 中止・24MP 段 2 予備実測
+//! - `Preview::Scaled` レベル 0〜3・1/3/16 スレッド決定性・`work_bytes`・E15 中止・24MP レベル 2 予備実測
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -1323,13 +1323,13 @@ fn e87_7_preview_scaled_multithread_determinism_work_bytes_and_cancel() {
         let issues = small_lim
             .compile(&shape_graph(&p_lvl), &BTreeMap::new())
             .err()
-            .expect("等倍超過は段を問わず拒否されること");
+            .expect("等倍超過はレベルを問わず拒否されること");
         assert!(issues.0.iter().any(|i| i.code == IssueCode::TooLarge));
     }
 }
 
 /// E87-8（`#[ignore]`）：24MP（6000×4000）背景＋全面グラデーション角丸図形（外側ストローク付き）の
-/// 段 2（1500×1000）プレビュー 1 操作を 3 スレッド（`--release`）で計測し、p95 ≤ 25 ms を確認する。
+/// レベル 2（1500×1000）プレビュー 1 操作を 3 スレッド（`--release`）で計測し、p95 ≤ 25 ms を確認する。
 #[test]
 #[ignore]
 #[allow(clippy::disallowed_methods)]
@@ -1484,7 +1484,7 @@ fn e87_8_bench_24mp_gradient_shape_preview_stage2() {
         );
         assert!(
             p95 <= 25.0,
-            "24MP 段 2 全面グラデ図形プレビュー p95={p95:.2} ms > 25 ms"
+            "24MP レベル 2 全面グラデ図形プレビュー p95={p95:.2} ms > 25 ms"
         );
     });
 }

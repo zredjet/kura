@@ -872,7 +872,7 @@ pub(super) fn photo_24mp_multilayer_color_fixed_stays_within_the_estimate() {
 }
 
 /// M20 段 4（docs/editing.md §20.4・§20.9）：現行の `budget::default_reserved`（`min(1 GiB, 予算 / 2)`）で
-/// 24MP 10 レイヤー・20 レイヤー（段 2 プレビュードラッグ・レベル 0 100% ズーム部分ドラッグ・レベル 0 全体）および
+/// 24MP 10 レイヤー・20 レイヤー（レベル 2 プレビュードラッグ・レベル 0 100% ズーム部分ドラッグ・レベル 0 全体）および
 /// 24MP フルサイズ固定素材 3 枚重ねが追い出しスラッシングや `Limit` なく収まることを実測する。
 /// `cargo test --release -p kura-devtools mem_smoke::tests::photo_24mp_multilayer_editor_reserved_check -- --ignored --nocapture`。
 pub(super) fn photo_24mp_multilayer_editor_reserved_check() {
@@ -947,7 +947,7 @@ pub(super) fn photo_24mp_multilayer_editor_reserved_check() {
             let lp0 = engine.plan_level(&p0, 2).unwrap();
             assert_eq!(lp0.fallback, None);
 
-            // (1) 段 2 プレビュー初回 + 4 回の最上段ドラッグ
+            // (1) レベル 2 プレビュー初回 + 4 回の最上段ドラッグ
             let spec_lv2 = EstimateSpec::new(TASKS as u64).all_inputs(&lp0.plan, Source::Held);
             let est_lv2 = engine
                 .admit_cached(&lp0.plan, &spec_lv2, &inputs, &mut cache, &mut lease)

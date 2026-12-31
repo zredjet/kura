@@ -1,4 +1,4 @@
-//! `kura_codec_caps`（Swift が調べた事実の JSON）を読み、何を登録するか・環境の記録・形式の ID へのコピーを決める。OS によらない
+//! `kura_codec_caps`（Swift が調べた事実の JSON）を読み、何を登録するか・環境の記録・形式の ID への対応付けを決める。OS によらない
 //! （JSON を与えて Linux でもテストする）。
 
 // macOS 以外では使う側（bridge と backend）がない（Linux ではテストだけが使う）

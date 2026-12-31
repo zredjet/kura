@@ -29,7 +29,7 @@ pub fn serve_with(
     )
 }
 
-/// 読んだ要求（読めなかったら理由）に応答して応答を書く（[`serve_with`] の後半。要求の時間の上限を見てから、確保の上限を
+/// 読んだ要求（読めなかったら理由）を処理して応答を書く（[`serve_with`] の後半。要求の時間の上限を見てから、確保の上限を
 /// 付けて応答したい呼び出し側（`serve`）が使う）。`meter` が確保を拒否していて読めなかったら、エラーを [`MEMORY_LIMIT`] にする。
 pub fn serve_request(
     decoder: &dyn Decoder,

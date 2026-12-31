@@ -25,7 +25,7 @@ pub const MAX_HEAD: u32 = 64 << 10;
 pub const MAX_DIM: u32 = 16_384;
 /// 最大画素数（64MP。docs/editing.md §26.1）。
 pub const MAX_PIXELS: u64 = 64_000_000;
-/// 固定先頭長（マジック 8B + JSON 長 4B）。
+/// 固定ヘッダ長（マジック 8B + JSON 長 4B）。
 const LEAD: usize = 12;
 
 /// ワーカーとの入出力形式種別（M32b-1 ワイヤプロトコル v2）。
@@ -272,7 +272,7 @@ struct RequestProbe {
 pub fn read_request(r: &mut dyn Read, expected_stamp: &str) -> Result<RequestHead, RequestError> {
     let mut lead = [0u8; LEAD];
     r.read_exact(&mut lead)
-        .map_err(|e| RequestError::Broken(format!("要求の先頭を読めません: {e}")))?;
+        .map_err(|e| RequestError::Broken(format!("要求のヘッダを読めません: {e}")))?;
     if lead[..8] != REQUEST_MAGIC {
         return Err(RequestError::Foreign(
             "別のビルドまたは不正な先頭マジックの親からの要求です".into(),
@@ -366,7 +366,7 @@ impl ReplyReader {
     /// 子プロセス終了後に応答を確定・検証する。
     pub fn finish(mut self) -> Result<ReplyHead, ReplyError> {
         let Some(total) = self.expected_total else {
-            return Err(ReplyError::Broken("応答の先頭が途中で切れました".into()));
+            return Err(ReplyError::Broken("応答のヘッダが途中で切れました".into()));
         };
         if self.buf.len() != total {
             return Err(ReplyError::Broken(format!(

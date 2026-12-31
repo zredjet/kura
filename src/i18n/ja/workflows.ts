@@ -629,7 +629,7 @@ export const jaWorkflows = {
     delete: 'レシピを削除…',
     deleteTitle: 'レシピを削除',
     deleteMessage: (name: string) =>
-      `レシピ「${name}」を削除します。実行中の一括処理は、開始時のコピーで続きます。`,
+      `レシピ「${name}」を削除します。実行中の一括処理は、投入時のコピーで続きます。`,
     deleteConfirm: '削除する',
   },
   recipes: {

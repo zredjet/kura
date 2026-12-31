@@ -438,14 +438,18 @@ fn long_input_loudness_runs_beside_the_output() {
         measure_target(&env.env(), &s, MeasureTarget::Input).unwrap(),
         LoudnessState::Measuring { .. }
     ));
-    // 出力を替えて（確定の表示）出力の計測かけは捨てても、元の計測かけは残る
+    // 出力を替えて（確定の表示）出力の途中の計測は捨てても、元の途中の計測は残る
     let out = env.step(&s, vec![set(1, json!({ "db": -5.0 }))], &idle);
     let info = shown_audio(&out.view);
     assert!(matches!(
         info.input_loudness,
         LoudnessState::Measuring { .. }
     ));
-    assert_eq!(info.loudness, LoudnessState::Idle, "出力の計測かけは捨てる");
+    assert_eq!(
+        info.loudness,
+        LoudnessState::Idle,
+        "出力の途中の計測は捨てる"
+    );
     assert!(info.work, "元を計測している間はバックグラウンド処理がある");
     let mut got = None;
     for _ in 0..1_000 {
@@ -497,7 +501,7 @@ fn bypassing_a_node_disabled_in_the_doc_clears_the_audition_values() {
 }
 
 /// 長い音声：止まっていて描く区間がない間も、解き終えた試聴の計画の解析は保持する（表示の描画に追い出されない）。外して聞く
-/// のをやめたら、保持したものを戻し、外して聞く音の計測かけも捨てる（バックグラウンド処理を残さない）。
+/// のをやめたら、保持したものを戻し、外して聞く音の途中の計測も捨てる（バックグラウンド処理を残さない）。
 #[test]
 fn long_audition_pins_its_tables_and_cleans_up_when_it_ends() {
     use super::measure::{LoudnessState, MeasureTarget, measure_target};
@@ -575,7 +579,7 @@ fn long_audition_pins_its_tables_and_cleans_up_when_it_ends() {
     assert!(a.audition.tables.is_empty());
     assert!(
         !a.measure.has_work(&ready.samples_id),
-        "外して聞く音の計測かけは捨てる"
+        "外して聞く音の途中の計測は捨てる"
     );
     let external = st.cache.external_analysis_keys();
     let held: Vec<_> = a

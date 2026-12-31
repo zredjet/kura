@@ -621,7 +621,7 @@ fn populate_coarse_neighbor_bits(
     }
 }
 
-/// 細格子 `prev` から 1 段粗い `MgLevel` を非一様ノード間引きで構築する。
+/// 細格子 `prev` から 1 段階粗い `MgLevel` を非一様ノード間引きで構築する。
 ///
 /// 粗格子での純 Neumann 特異系（$A_c \mathbf{1} = 0$ による発散）を完全に防ぐため、
 /// 1. 細格子ノードが `FLAG_NEUMANN` のとき間引き軸 `±1` 近傍（最大 3×3）に `FLAG_DIRICHLET`

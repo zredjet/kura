@@ -769,7 +769,7 @@ fn long_flac_streams_and_md5_is_checked_last() {
     assert_eq!(got, stamp);
     assert_eq!(sink.windows.len(), 2);
     check_windows(&sink, &want, "長い FLAC");
-    // MD5（STREAMINFO の最後の 16 バイト：fLaC 4 ＋ ボックスの先頭 4 ＋ 18）を壊す
+    // MD5（STREAMINFO の最後の 16 バイト：fLaC 4 ＋ ブロックのヘッダ 4 ＋ 18）を壊す
     assert_eq!(&bytes[..4], b"fLaC");
     let mut broken = bytes;
     broken[30] ^= 0x5a;

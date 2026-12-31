@@ -39,7 +39,7 @@ use super::{
 /// 表示用ヒストグラムで要求する最小長辺（docs/editing.md §19.3）。
 pub const HISTOGRAM_MIN_LONG_EDGE: u32 = 512;
 
-/// 表示用ヒストグラムのキャッシュ上限（出力指紋 × 段 × フレーム。出力とノード入力が共存できるよう 16 件）。
+/// 表示用ヒストグラムのキャッシュ上限（出力指紋 × レベル × フレーム。出力とノード入力が共存できるよう 16 件）。
 pub(super) const HISTOGRAM_LRU: usize = 16;
 
 /// `image.histogram` のキャッシュ見積もりバイト数（`Histogram::estimate` と合わせる）。
@@ -370,7 +370,7 @@ fn render_prepared_coarse(
     mon: &dyn Monitor,
 ) -> Result<PartialValue, EditorError> {
     let level = prepared.lp.plan.level();
-    // すでに同じ rev・同じ段の公開済み表示が対象フレーム全体を覆っていれば再描画せず再利用する
+    // すでに同じ rev・同じレベルの公開済み表示が対象フレーム全体を覆っていれば再描画せず再利用する
     if matches!(target, CoarseTarget::Output)
         && let Some(pv) = editor.published_value(st.session.rev().0, level)
         && pv.covers(&prepared.area)
@@ -405,7 +405,7 @@ fn render_prepared_coarse(
 }
 
 /// 出力全体（またはノードの入力 0 全体）を、長辺が `min_long_edge` px・短辺が `min_short_edge` px 以上になる
-/// 最も粗いレベルで描く共通ヘルパ（`(値, 段, 出力指紋, 実際に描いたフレーム番号)`）。
+/// 最も粗いレベルで描く共通ヘルパ（`(値, レベル, 出力指紋, 実際に描いたフレーム番号)`）。
 /// 必ずプールの外から呼び、`admit_preview` をプール外で行う。
 pub(super) fn render_coarse_whole_min_short(
     editor: &Editor,
@@ -488,7 +488,7 @@ pub(super) fn histogram_with_monitor(
     let level = prepared.lp.plan.level();
     let ef = prepared.effective_frame;
     let key = (prepared.out_fp, level, ef);
-    // LRU キャッシュヒット（同じ対象ポート指紋・段・フレームなら 0 ms で返し、最近使ったフラグとして末尾へ移す）
+    // LRU キャッシュヒット（同じ対象ポート指紋・レベル・フレームなら 0 ms で返し、最近使ったフラグとして末尾へ移す）
     if let Some(pos) = st.histograms.iter().position(|(k, _)| *k == key) {
         let entry = st.histograms.remove(pos);
         let res = DisplayHistogram::from_output(rev, ef, node, &entry.1);
@@ -693,7 +693,7 @@ mod tests {
 
     #[test]
     fn coarse_level_uses_long_edge_not_both_axes() {
-        // 24MP (6000×4000) → 段 3 で 750×500（長辺 750 ≥ 512）
+        // 24MP (6000×4000) → レベル 3 で 750×500（長辺 750 ≥ 512）
         let photo = Shape::Image {
             w: Dim::Exact(6000),
             h: Dim::Exact(4000),
@@ -701,14 +701,14 @@ mod tests {
         };
         assert_eq!(coarse_level_for_long_edge(&photo, 512), 3);
         assert_eq!(coarse_level_for_long_edge(&photo, 1024), 2);
-        // 横長パノラマ (4000×600)：choose_level(512, 512) だと短辺 600 でレベル 0 に落ちるが、長辺判定では段 2 (1000×150)
+        // 横長パノラマ (4000×600)：choose_level(512, 512) だと短辺 600 でレベル 0 に落ちるが、長辺判定ではレベル 2 (1000×150)
         let pano = Shape::Image {
             w: Dim::Exact(4000),
             h: Dim::Exact(600),
             fmt: PixelFormat::Rgb8,
         };
         assert_eq!(coarse_level_for_long_edge(&pano, 512), 2);
-        // 小さい画像 (800×600)：段 1 で 400×300 (< 512) なのでレベル 0
+        // 小さい画像 (800×600)：レベル 1 で 400×300 (< 512) なのでレベル 0
         let small = Shape::Image {
             w: Dim::Exact(800),
             h: Dim::Exact(600),
@@ -736,7 +736,7 @@ mod tests {
             fmt: PixelFormat::Rgb8,
         };
         assert_eq!(coarse_level_for_long_edge(&at_most, 512), 0);
-        // 短辺下限あり：2048×12 は min_short=8 で段 1 (1024×6) へ落とさずレベル 0 を維持する
+        // 短辺下限あり：2048×12 は min_short=8 でレベル 1 (1024×6) へ落とさずレベル 0 を維持する
         let narrow = Shape::Image {
             w: Dim::Exact(2048),
             h: Dim::Exact(12),

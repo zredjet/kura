@@ -15,7 +15,7 @@
 //! - チャンネル：番号・M = (L+R)/2・S = (L−R)/2（ステレオだけ。L・R の複素スペクトルの和と差から）・和（各チャンネルの
 //!   パワーの和）。
 //! - タイルの量子化：u8 で dB = q/2 − 120（偶数への丸め、範囲の外は端で止める。P ≤ 0 は 0）。
-//! - 時間の縮小のレベル（M17 段 8。スペクトログラム）：段 l の 1 列は f_l = min(4^l, 1 チャンクのフレームの数) フレーム。列の
+//! - 時間の縮小のレベル（M17 段 8。スペクトログラム）：レベル l の 1 列は f_l = min(4^l, 1 チャンクのフレームの数) フレーム。列の
 //!   値は、その列のフレームの P のパワーの平均（フレームの順に足して数で割る）を量子化したもの。列はチャンクの中で閉じる
 //!   ので、区切り方によらない。最後のレベルは 1 チャンク＝1 列（`quantize(sum / frames)`）。
 
@@ -246,7 +246,7 @@ impl SpecParams {
         levels_for(self.frames_per_chunk())
     }
 
-    /// 段 `level` の 1 列のフレームの数（レベルの外は None。[`level_frames_for`]）。
+    /// レベル `level` の 1 列のフレームの数（レベルの外は None。[`level_frames_for`]）。
     pub fn level_frames(&self, level: u8) -> Option<u64> {
         level_frames_for(self.frames_per_chunk(), level)
     }
@@ -453,7 +453,7 @@ pub fn dequantize(q: u8) -> f64 {
     f64::from(q) * DB_STEP + DB_FLOOR
 }
 
-/// 段 `level` の 1 列のフレームの数 min(4^l, per)。
+/// レベル `level` の 1 列のフレームの数 min(4^l, per)。
 fn level_factor(level: u8, per: u64) -> u64 {
     let f = 1u64.checked_shl(2 * u32::from(level)).unwrap_or(u64::MAX);
     f.min(per)
@@ -470,7 +470,7 @@ pub fn levels_for(per: u64) -> u8 {
     l + 1
 }
 
-/// 1 チャンクのフレームの数が `per` のときの、段 `level` の 1 列のフレームの数（レベルの外は None）。
+/// 1 チャンクのフレームの数が `per` のときの、レベル `level` の 1 列のフレームの数（レベルの外は None）。
 pub fn level_frames_for(per: u64, level: u8) -> Option<u64> {
     (level < levels_for(per)).then(|| level_factor(level, per.max(1)))
 }
@@ -510,7 +510,7 @@ pub struct SpecChunk {
     /// 帯域ごとの P の和（f64。フレームの順に足す）と最大。区間の平均に使う。
     pub sum: Vec<f64>,
     pub max: Vec<f64>,
-    /// 段 1 以降の列（`levels[l − 1]` が段 l。列 × 帯域の u8、列が外）。列 i はチャンクのフレーム [i·f_l, (i+1)·f_l) の P の
+    /// レベル 1 以降の列（`levels[l − 1]` がレベル l。列 × 帯域の u8、列が外）。列 i はチャンクのフレーム [i·f_l, (i+1)·f_l) の P の
     /// 平均（末尾の列は短い）。
     pub levels: Vec<Vec<u8>>,
 }

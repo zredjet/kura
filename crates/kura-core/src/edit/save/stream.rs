@@ -6,7 +6,7 @@
 //!    取り、ほかは作業用の PCM（`WorkPcmStore::ensure`。段ごとに形を読んで見積もり、形を読めた段でストリーミングで読む）にして、封の
 //!    記録を元の読み取りの記録にする。OS のデコーダを通りうるなら `decoding` のフラグを立てて読む。
 //! 2. 計画：遅延の値の形で compile し、ストリーミングで書く見積もり（`EstimateSpec::stream`・`Source::Lazy`）で確保する。
-//! 3. アンカーの昇格：再現しない読み（Platform・External）なら、作業用のファイルを staging にコピー（`reflink_or_copy`）、
+//! 3. アンカーの昇格：再現しない読み（Platform・External）なら、作業用のファイルを staging にコピーし（`reflink_or_copy`）、
 //!    `verify_stream` で照合してアンカーにする（値を書き直さない。封をしたファイルは `anchor::write` と同じバイト列）。
 //! 4. 描いて書く：一括のプールで `output_stream` を `encode_stream` に流し、.part を `sync_all`。
 //! 5. R2：.part を 1 回読んで、生の BLAKE3（台帳）と `kura-file-v1`（書き出しの記録）を取る。
@@ -716,7 +716,7 @@ impl StreamRead {
 }
 
 /// 段 1：入力を得る。アンカー `found` があれば記録と照合してからソースとして開き、使えなければ元を記録の識別子のデコーダで読み
-/// 修正して値を記録と照合する（通知を `warnings` に足す。`read::read_recorded_input` と同じ分かれ方）。段の順なら元を段の順に
+/// 直して値を記録と照合する（通知を `warnings` に足す。`read::read_recorded_input` と同じ分かれ方）。段の順なら元を段の順に
 /// 読む。作業用の PCM を作ったら `slot` に入れる（呼び出し側が一時停止のときに残すフラグを立てる）。`cant` は何ができないかの言葉。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn read_input(
@@ -875,7 +875,7 @@ fn source_resident(value: &Value) -> u64 {
 type Borrowed = (StreamInput, Option<WorkHandle>);
 
 /// エディタが貸している入力を借りる（M13 段 3。`EngineServices::borrow_input`）：同じアイテム・元・読み方のものがあれば、
-/// 照合していなければ照合の回で値を記録と照合（違えば使わない）、アンカーに昇格する読み（再現しない読み）なのに作業用の
+/// 照合していなければ照合の回で値を記録と照合し（違えば使わない）、アンカーに昇格する読み（再現しない読み）なのに作業用の
 /// PCM がなければ使わない。昇格する読みでも、保存のときのアンカー `found` が同じ記録なら昇格せずにそのアンカーを使う。
 /// 使えれば（入力・作業用の PCM）。
 pub(super) fn borrowed(
@@ -913,7 +913,7 @@ pub(super) fn borrowed(
     }
     let tasks = cx.runtime.bulk_threads();
     let shape = lent.value.shape();
-    // 貸した値のソースの LRU は貸し編集操作（エディタ）の式の上限で開いている（多チャンネル・多コアでは保存の式より大きい）。保存が流して
+    // 貸した値のソースの LRU は貸し出し側（エディタ）の式の上限で開いている（多チャンネル・多コアでは保存の式より大きい）。保存が流して
     // 読む間にソースの LRU はその上限まで埋まり、エディタが先に閉じれば二重に数えた部分も外れるので、上限どおりに数える（M13 段 4C の
     // 検証後の修正）
     let resident = lru_bytes(&shape, tasks).max(source_resident(&lent.value));

@@ -106,7 +106,7 @@ pub enum PcmError {
     /// 読めない・書けない。
     #[error("試聴の PCM を作れませんでした（{0}）")]
     Failed(String),
-    /// ライブラリを閉じた・切り替えたので、読むのをやめた（作業用のファイルの書きかけは消した。M13 段 7。中止のコピーは
+    /// ライブラリを閉じた・切り替えたので、読むのをやめた（作業用のファイルの書きかけは消した。M13 段 7。中止の変換は
     /// エディタ・ジョブと同じく競合（`EditorError::Canceled`・`CoreError::Canceled` の IPC の code は `Conflict`））。
     #[error("ライブラリを閉じたので、試聴の PCM を作るのをやめました")]
     Canceled,
@@ -790,7 +790,7 @@ pub(crate) fn serve_with(
     let runtime = engine
         .runtime()
         .map_err(|err| PcmError::Unavailable(err.to_string()))?;
-    // 区間をチャンネルごとの連続した列に写像する（コピーした部分も予算で数える。応答を渡したら返す）
+    // 区間をチャンネルごとの連続した列にコピーする（コピーした部分も予算で数える。応答を渡したら返す）
     let _copy = acquire(runtime.budget(), floats)?;
     let owned = audio
         .read_planes(from, to)

@@ -16,7 +16,7 @@
 //! 4. 描く（`Engine::render`）。5. 書く：エンコードしてハッシュ H を取り、`staging/edit-<job>-out.<ext>.part` に書いて
 //!    `sync_all`。ここで予算と値を手放す。5 までは一時停止・中止で止まる（staging を消す）。
 //! 6. 予告：台帳のゲート（`Library::ingest_exclusive`）を取り、トランザクション 1 で土台と、読んだアンカーの行が残っていることを
-//!    再確認（ゴミ箱を空にして片付けられていれば Conflict）、H の持ち主で Conflict か existing を決め、拡張子を決め
+//!    再確認し（ゴミ箱を空にして片付けられていれば Conflict）、H の持ち主で Conflict か existing を決め、拡張子を決め
 //!    （台帳に行があればその拡張子）、台帳にない出力とアンカーを予告する（`ledger::announce`）。
 //! 7. 配置：`files/` へ同じボリュームの中で改名する（同じ内容がもうあれば staging を消す）。
 //! 8. コミット：トランザクション 2 で土台を再確認し、バージョン 0（最初の保存）・アンカー・アイテムの置き換え（か新しいアイテム）・
@@ -417,7 +417,7 @@ pub fn live_roots(conn: &Connection) -> Result<Vec<Digest>> {
 /// GC の部品の片付けで残す保存のジョブと一括のジョブ（M14。レシピの文書のコピー）のルート（docs/data-model.md §4「保存とバージョン（M12）」）：
 /// 終わっていないジョブと、`since` 以後に
 /// 失敗・中止したジョブ（利用者がやり直せるように。前回 OS のデコーダで読んでいる途中で落ちた保存は、失敗にしてやり直しで
-/// 読み直す。docs/editing.md §14 のレベル 0）。どちらも `idx_jobs_queue`（状態）で引く。
+/// 読み直す。docs/editing.md §14 の段 0）。どちらも `idx_jobs_queue`（状態）で引く。
 pub fn gc_roots(conn: &Connection, since: i64) -> Result<Vec<Digest>> {
     let mut stmt = conn.prepare_cached(
         "SELECT input_json FROM jobs WHERE state IN ('queued', 'running', 'paused') AND kind IN ('edit', 'batch')
@@ -1101,7 +1101,7 @@ struct Prepared {
     base: Base,
     act: Act,
     kind: MediaKind,
-    /// 拡張子の編集操作がかり：出力の形式がこの拡張子の形式と同じなら、この拡張子のまま（`apng` を `png` にしない。上書き・別名は
+    /// 拡張子の手がかり：出力の形式がこの拡張子の形式と同じなら、この拡張子のまま（`apng` を `png` にしない。上書き・別名は
     /// 今の拡張子、バージョンに戻すのはバージョン k の拡張子）。
     ext_hint: String,
     original: OriginalFile,
@@ -1151,7 +1151,7 @@ impl Prepared {
     }
 }
 
-/// レベル 0 で決めたもの（ストリーミングで書く経路 `prepare_stream` に渡す）。
+/// 段 0 で決めたもの（ストリーミングで書く経路 `prepare_stream` に渡す）。
 struct Decided<'a> {
     /// 予算の枠（[`GraphExtra::interactive`] なら対話）。
     class: Class,

@@ -187,7 +187,7 @@ pub struct LayerEffectsParams {
     pub outer_glow: Option<OuterGlowEffect>,
     /// 内側光彩（省略・`null` で無効）。
     pub inner_glow: Option<InnerGlowEffect>,
-    /// プレビュー縮小段でのパディング丸め整合用隠し引数 `[left, top, right, bottom]`。
+    /// プレビュー縮小レベルでのパディング丸め整合用隠し引数 `[left, top, right, bottom]`。
     pub preview_pad: Option<[u32; 4]>,
 }
 
@@ -2534,7 +2534,7 @@ impl OpParams for LayerEffectsParams {
 /// レイヤー効果（境界線・ドロップシャドウ・外側光彩・内側光彩）`layer.effects` v1 操作。
 pub struct LayerEffects;
 
-/// 縮小段 `level` 用の `u32` 偶数丸め除算（`layer.blend::scale_point` と一貫丸め）。
+/// 縮小レベル `level` 用の `u32` 偶数丸め除算（`layer.blend::scale_point` と一貫丸め）。
 #[inline]
 fn scale_u32_even(v: u32, level: u8) -> u32 {
     let d = 1i128 << u32::from(level.min(62));

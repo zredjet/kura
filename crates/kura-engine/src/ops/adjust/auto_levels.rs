@@ -4,7 +4,7 @@
 //!   符号化値の LUT で適用する（`gamma` は常に 1.0）。
 //! - 1 枚の画像だけを受け付け（`Lift::None`）、グレー入力はグレーのまま保つ（R = G = B = Y のため `perChannel: true`
 //!   でも全チャンネル同じ写像になる）。Indexed8 はパレットのみ書き換え、形式を保つ。
-//! - プレビューのレベルは [`Preview::ScaledFullAnalysis`]（等倍入力で解析し、段 k の画素へ LUT を適用する）。
+//! - プレビューのレベルは [`Preview::ScaledFullAnalysis`]（等倍入力で解析し、レベル k の画素へ LUT を適用する）。
 
 use std::sync::Arc;
 

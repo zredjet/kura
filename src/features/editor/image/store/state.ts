@@ -236,7 +236,7 @@ export interface NodeMaskOverlayState {
   node: number;
   /** `edit_mask_view` が返した最新のマスクタイル情報（取得中は null）。 */
   view: EditMaskViewDto | null;
-  /** 取得したときのメイン表示の rev（バージョン・段ズレによる無駄な再取得を防ぐ）。 */
+  /** 取得したときのメイン表示の rev（バージョン・レベルの違いによる無駄な再取得を防ぐ）。 */
   forViewRev: number | null;
   /** 取得したときのメイン表示の level。 */
   forViewLevel: number | null;
@@ -317,7 +317,7 @@ export function draftShapeRect(
   return { x: x0, y: y0, w: Math.abs(dx), h: Math.abs(dy) };
 }
 
-/** 表示の要約（段・大きさ・フレーム・画素の形式・色空間・ノード形式情報）。 */
+/** 表示の要約（レベル・大きさ・フレーム・画素の形式・色空間・ノード形式情報）。 */
 export interface EditorView {
   rev: number;
   level: number;
@@ -845,7 +845,7 @@ export function summarizeView(view: EditImageView): EditorView {
   };
 }
 
-/** 開く前の見積もりの要求：ウインドウの大きさから「全体を表示」の倍率を見積もる（段を Rust が決めるのに使う）。 */
+/** 開く前の見積もりの要求：ウインドウの大きさから「全体を表示」の倍率を見積もる（レベルを Rust が決めるのに使う）。 */
 export function guessViewport(
   item: Pick<ItemSummaryDto, 'width' | 'height' | 'pixelArt'>,
 ): EditImageViewport {

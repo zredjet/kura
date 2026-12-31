@@ -32,7 +32,7 @@
 //! - 壊れた表は `Decode`：stsz の数（可変）・定数の stsz の sample_count が stts の数と違う（symphonia は stts の数で通知なしに
 //!   終わる）、大きさ 0 のサンプル（trun の既定の大きさ 0 を含む。ALAC は空のパケットを読めない）、サンプルがファイルの外
 //!   （symphonia もエラー）、サンプルのある moof のあとに mdat がないまま終わる・途中で切れた最後の mdat（symphonia はその断片を
-//!   通知なしに捨てる）。断片を読み進めるときの終わりの切れた先頭は、symphonia と同じく終わりとみなす。
+//!   通知なしに捨てる）。断片を読み進めるときの終わりの切れたヘッダは、symphonia と同じく終わりとみなす。
 //! - symphonia が正しいファイルを読み違える形は `Unsupported`（次の段の AudioToolbox・ffmpeg が正しく読む）：chunk・trun の
 //!   位置が前のサンプルの終わりより前（symphonia は前の終わりから続けて読む。chunk の並びが前後しているファイル）、1 つの
 //!   moof に同じトラックの traf が 2 つ以上（symphonia は最後のものだけを読む）、trex の track_id が trak と違う（symphonia
@@ -181,7 +181,7 @@ struct Boxes {
     end: u64,
     top: bool,
     depth: u32,
-    /// 終わりの切れた先頭をエラーにせず終わりとする（断片を読み進めるとき。symphonia の `try_read_more_segments` が
+    /// 終わりの切れたヘッダをエラーにせず終わりとする（断片を読み進めるとき。symphonia の `try_read_more_segments` が
     /// UnexpectedEof を見逃すのと同じ）。
     lenient_end: bool,
 }
@@ -718,7 +718,7 @@ fn trak_codec(src: &mut Source<'_>, trak: &Head) -> Result<Codec, EngineError> {
     if !AUDIO_ENTRIES.iter().any(|k| **k == entry.kind) {
         return Ok(Codec::Null);
     }
-    // 音声の見本：バージョンごとの先頭の長さ
+    // 音声の見本：バージョンごとのヘッダの長さ
     if entry.len() < 28 {
         return Ok(Codec::Null);
     }
@@ -817,7 +817,7 @@ fn lpcm_known(bits: u32, flags: u32) -> bool {
     }
 }
 
-/// esds の内容（symphonia と同じく、ES_Descriptor の先頭のあとの記述子を順に見て、DecoderConfigDescriptor（tag 4）の
+/// esds の内容（symphonia と同じく、ES_Descriptor のヘッダのあとの記述子を順に見て、DecoderConfigDescriptor（tag 4）の
 /// 最後のものの objectTypeIndication と、その中の DecoderSpecificInfo（tag 5）の最後のもの）。AAC（0x40・0x66・0x67）なら
 /// [`Codec::Aac`]、ほかの音声（MP3・AC-3・E-AC-3・DTS）なら [`Codec::Other`]、ほか・読めない形は None（前の子のまま）。
 fn esds_codec(src: &mut Source<'_>, h: &Head) -> Result<Option<Codec>, EngineError> {
@@ -1672,7 +1672,7 @@ pub(crate) mod m4a_gen {
         /// stsz のあとに、内容の違う stz2 を足す（symphonia は stz2 を見ない）。
         pub extra_stz2: bool,
         /// 断片の付け足し：traf にサンプル 0 の trun（first_sample_flags に 0x4・0x200）、最後に mdat のない空の moof、
-        /// 終わりに 16 バイトに満たない 64 ビットの大きさの先頭。
+        /// 終わりに 16 バイトに満たない 64 ビットの大きさのヘッダ。
         pub frag_extras: bool,
     }
 
@@ -2012,7 +2012,7 @@ pub(crate) mod m4a_gen {
                     out.extend_from_slice(&bx(b"mdat", &data));
                 }
                 if self.frag_extras {
-                    // mdat のない空の moof と、終わりの切れた 64 ビットの大きさの先頭
+                    // mdat のない空の moof と、終わりの切れた 64 ビットの大きさのヘッダ
                     let tfhd = full(b"tfhd", 0, 0x02_0000, &id.to_be_bytes());
                     let trun = full(b"trun", 0, 0, &0u32.to_be_bytes());
                     let mfhd = full(b"mfhd", 0, 0, &999u32.to_be_bytes());

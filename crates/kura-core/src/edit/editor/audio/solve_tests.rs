@@ -303,7 +303,7 @@ fn the_boundary_decides_by_the_estimate() {
 }
 
 /// A23：表示が古い間、ハンドルを写像する時間の写像の列が表示した計画と違う編集操作（EQ の上流の trim のツールで対象を外した直後）は
-/// 拒否し、解き終えれば通る。コピーが同じ編集操作（EQ の後ろのフェード）は通る。
+/// 拒否し、解き終えれば通る。写像が同じ編集操作（EQ の後ろのフェード）は通る。
 #[test]
 fn handles_wait_while_the_time_map_differs() {
     let env = Env::new();
@@ -326,7 +326,7 @@ fn handles_wait_while_the_time_map_differs() {
         &vp(&view, false, false),
     );
     work_until_solved(&env, &s, &view, 200);
-    // コピーが同じ編集操作：通る（表は変わらないので解き直しもない）
+    // 写像が同じ編集操作：通る（表は変わらないので解き直しもない）
     let out = env.step(
         &s,
         vec![Step::Handle {

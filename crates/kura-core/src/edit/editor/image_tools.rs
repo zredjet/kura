@@ -1208,7 +1208,7 @@ pub(super) fn apply_preset_step(
 ) -> Result<Vec<NodeId>, EditorError> {
     if editor.recipe.is_some() {
         return Err(EditorError::Invalid {
-            message: "レシピの見本モードではプリセットを足せません".into(),
+            message: "レシピの見本モードではプリセットを追加できません".into(),
             issues: Vec::new(),
         });
     }
@@ -1222,19 +1222,19 @@ pub(super) fn apply_preset_step(
     let recipe = stored.recipe;
     if recipe.kind != RecipeKind::Each {
         return Err(EditorError::Invalid {
-            message: "複数の素材をまとめるレシピはプリセットとして足せません".into(),
+            message: "複数の素材をまとめるレシピはプリセットとして追加できません".into(),
             issues: Vec::new(),
         });
     }
     if recipe.is_v2() {
         return Err(EditorError::Invalid {
-            message: "ML 入力や事前解析ステップを含むレシピはプリセットとして足せません".into(),
+            message: "ML 入力や事前解析ステップを含むレシピはプリセットとして追加できません".into(),
             issues: Vec::new(),
         });
     }
     if recipe.graph.nodes.is_empty() {
         return Err(EditorError::Invalid {
-            message: "操作のないプリセットは足せません".into(),
+            message: "操作のないプリセットは追加できません".into(),
             issues: Vec::new(),
         });
     }
@@ -1247,9 +1247,9 @@ pub(super) fn apply_preset_step(
     if is_audio_doc != has_audio_op {
         return Err(EditorError::Invalid {
             message: if is_audio_doc {
-                "画像のプリセットは音声エディタには足せません".into()
+                "画像のプリセットは音声エディタには追加できません".into()
             } else {
-                "音声のプリセットは画像エディタには足せません".into()
+                "音声のプリセットは画像エディタには追加できません".into()
             },
             issues: Vec::new(),
         });
@@ -1258,10 +1258,10 @@ pub(super) fn apply_preset_step(
     let base = st.session.head().to_graph();
     let (graph, inserted) = if recipe.bindings.is_empty() {
         kura_engine::doc::compose_at(&base, &recipe.graph, at, ComposeOutput::KeepBase)
-            .map_err(|e| EditorError::from_engine("プリセットを足せません", e))?
+            .map_err(|e| EditorError::from_engine("プリセットを追加できません", e))?
     } else {
         let prefix = kura_engine::doc::backbone_prefix(&base, at)
-            .map_err(|e| EditorError::from_engine("プリセットを足せません", e))?;
+            .map_err(|e| EditorError::from_engine("プリセットを追加できません", e))?;
 
         // C7：`base` のメインチェーン `at` より前で空間／時刻が変わっていれば `SettingKey::{Grid, Pivot, Loop}` を拒否する
         let needs_space_id = recipe.bindings.iter().any(|b| {
@@ -1292,7 +1292,7 @@ pub(super) fn apply_preset_step(
             if needs_space_id {
                 let Some(links) = prefix_plan.spine_space_chain(st.output) else {
                     return Err(EditorError::Invalid {
-                        message: "前の操作の座標の対応を確認できないため、素材の設定に結び付けたプリセットは足せません"
+                        message: "前の操作の座標の対応を確認できないため、素材の設定に結び付けたプリセットは追加できません"
                             .into(),
                         issues: Vec::new(),
                     });
@@ -1305,7 +1305,7 @@ pub(super) fn apply_preset_step(
                 }) {
                     return Err(EditorError::Invalid {
                         message:
-                            "前の操作で座標が変わっているため、素材の設定に結び付けたプリセットは足せません"
+                            "前の操作で座標が変わっているため、素材の設定に結び付けたプリセットは追加できません"
                                 .into(),
                         issues: Vec::new(),
                     });
@@ -1314,7 +1314,7 @@ pub(super) fn apply_preset_step(
             if needs_time_id {
                 let Some(links) = prefix_plan.time_chain(st.output) else {
                     return Err(EditorError::Invalid {
-                        message: "前の操作の時刻の対応を確認できないため、ループ点に結び付けたプリセットは足せません"
+                        message: "前の操作の時刻の対応を確認できないため、ループ点に結び付けたプリセットは追加できません"
                             .into(),
                         issues: Vec::new(),
                     });
@@ -1325,7 +1325,7 @@ pub(super) fn apply_preset_step(
                 {
                     return Err(EditorError::Invalid {
                         message:
-                            "前の操作で時刻が変わっているため、ループ点に結び付けたプリセットは足せません"
+                            "前の操作で時刻が変わっているため、ループ点に結び付けたプリセットは追加できません"
                                 .into(),
                         issues: Vec::new(),
                     });
@@ -1370,6 +1370,6 @@ pub(super) fn apply_preset_step(
     editor
         .runtime
         .preview(|e| commit_doc_checked(e, st, Edit::Replace { graph }, CommitMode::Step))
-        .map_err(|e| EditorError::from_engine("プリセットを足せません", e))?;
+        .map_err(|e| EditorError::from_engine("プリセットを追加できません", e))?;
     Ok(inserted)
 }

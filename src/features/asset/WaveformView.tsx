@@ -42,17 +42,17 @@ interface WaveformViewProps {
   loop: readonly [number, number] | null;
   /** 試聴中なら、鳴っている元のファイルの位置（フレーム）を返す。 */
   position?: (() => number | null) | null;
-  /** 再生している位置（秒）を返す（クイックルックの <audio> の currentTime。段のレートでフレームにする）。 */
+  /** 再生している位置（秒）を返す（クイックルックの <audio> の currentTime。波形のレベルのレートでフレームにする）。 */
   positionSeconds?: (() => number | null) | null;
-  /** 再生している位置（ms。シアターのプレーヤーの位置。段のレートでフレームにする）。 */
+  /** 再生している位置（ms。シアターのプレーヤーの位置。波形のレベルのレートでフレームにする）。 */
   positionMs?: number | null;
   /** 大きさを変えるとき（クイックルックなど。既定は高さ --h-waveform、幅いっぱい）。 */
   className?: string;
   /** レベルのファイルがない・読んでいる間に出すもの（シアターの飾りの波形）。既定は何も出さない。 */
   fallback?: ReactNode;
   /**
-   * 押した位置・ドラッグでシークする（ms。クイックルック・シアター。ADR-230）。段を読めたときだけ効き、飛び先は位置の
-   * 線と同じ段のフレームとレートからの逆算（終わりの手前で止める）。渡さなければ見るだけ（インスペクタ）。
+   * 押した位置・ドラッグでシークする（ms。クイックルック・シアター。ADR-230）。波形のレベルを読めたときだけ効き、飛び先は位置の
+   * 線と同じレベルのフレームとレートからの逆算（終わりの手前で止める）。渡さなければ見るだけ（インスペクタ）。
    */
   onSeek?: (ms: number) => void;
   /** ドラッグを始めた・終えた（再生を止めて戻すのは呼ぶ側）。 */
@@ -65,7 +65,7 @@ interface WaveformViewProps {
 }
 
 /**
- * 波形（design.md §3.1「波形」）：`/peaks/{hash}` の段から、列ごとの縦の線を SVG で描く（チャンネルはまとめて 1 本、
+ * 波形（design.md §3.1「波形」）：`/peaks/{hash}` のレベルから、列ごとの縦の線を SVG で描く（チャンネルはまとめて 1 本、
  * 色は currentColor）。ループの区間は `--loop-region` の矩形と両端の 1px の `--accent` の線、試聴中の位置は 1.5px の線。
  * レベルのファイルがない（解析の前・失敗）ときは何も描かない。`onSeek` があれば押す・ドラッグでシークする（ADR-230。
  * ⌥ で 1/10 の速さ。フォーカスは取らず、キーはシークバーに任せる）。
@@ -191,7 +191,7 @@ export function WaveformView({
       data-loaded={data ? 'true' : 'false'}
       data-seekable={seekable || undefined}
       data-scrubbing={scrubMs !== null || undefined}
-      // 段を読み直している間（version が替わった）もドラッグの終わりを受けられるよう、onSeek があれば付けたままにする
+      // 波形のレベルを読み直している間（version が替わった）もドラッグの終わりを受けられるよう、onSeek があれば付けたままにする
       // （押せない間は useScrub が押すのを無視する）
       {...(onSeek ? handlers : {})}
     >

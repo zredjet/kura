@@ -50,7 +50,7 @@ impl Dim {
         }
     }
 
-    /// 同じ種類のまま値をコピーする（`Exact` は `Exact`、`AtMost` は `AtMost`）。
+    /// 同じ種類のまま値を変換する（`Exact` は `Exact`、`AtMost` は `AtMost`）。
     pub fn map(self, f: impl FnOnce(u64) -> u64) -> Self {
         match self {
             Self::Exact(n) => Self::Exact(f(n)),

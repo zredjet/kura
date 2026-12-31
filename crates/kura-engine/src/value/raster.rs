@@ -278,7 +278,7 @@ impl Raster {
         }
     }
 
-    /// タイル (tx, ty) を別の [`Raster`] とゼロコピー共有するための持ち編集操作を返す（M21 段 1）。
+    /// タイル (tx, ty) を別の [`Raster`] とゼロコピー共有するためのハンドルを返す（M21 段 1）。
     /// 無効なタイルだった場合は読んだことを記録してエラーを返す。
     pub fn share_tile(&self, tx: u32, ty: u32) -> Result<SharedTile, EngineError> {
         if tx >= self.tiles_x() || ty >= self.tiles_y() {
@@ -908,7 +908,7 @@ impl Raster {
         let tx_n = self.tiles_x();
         let palette_len = self.palette.as_ref().map(|p| p.colors.len());
         let holes = self.holes.clone();
-        // 各タイルを 1 つのスレッドだけが触るように、タイルごとのキーに入れて渡す（キーの取り合いは起きない）
+        // 各タイルを 1 つのスレッドだけが触るように、タイルごとのロックに入れて渡す（ロックの競合は起きない）
         let cells: Vec<std::sync::Mutex<Tile>> = std::mem::take(&mut self.tiles)
             .into_iter()
             .map(std::sync::Mutex::new)
@@ -1108,7 +1108,7 @@ impl Raster {
         self.digest_bands_into(h, digest_band_rows(row_len));
     }
 
-    /// 行を `rows` 行ずつのバンドに詰めて足す（先頭は足さない）。
+    /// 行を `rows` 行ずつのバンドに詰めて足す（ヘッダは足さない）。
     fn digest_bands_into(&self, h: &mut Hasher, rows: usize) {
         let row_len = self.w as usize * self.bpp();
         let rows = rows.max(1);
@@ -1134,7 +1134,7 @@ impl Raster {
         }
     }
 
-    /// ダイジェストの先頭（大きさ・形式・パレット）。
+    /// ダイジェストのヘッダ（大きさ・形式・パレット）。
     fn digest_header(&self, h: &mut Hasher) {
         h.u32(self.w).u32(self.h).u8(self.fmt.code());
         match &self.palette {

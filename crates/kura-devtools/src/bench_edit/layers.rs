@@ -6,7 +6,7 @@
 //!   `InputRole::Fixed` PNG 素材 2［面積 ~6.25%］）＋調整レイヤー 4（ダイヤモンドのマスク付き調整
 //!   `layer.blend(base, adjust.tone(base), mask)` を含む）。純 `Rgba8` メインチェーンは `mem_smoke` の
 //!   `jpeg-24mp-10layer-rgba-bfs-png` で別途検証済み。
-//! - NFR-11（24MP 写真の段 2 プレビュー、1500×1000。p95 ≤ 25 ms）：
+//! - NFR-11（24MP 写真のレベル 2 プレビュー、1500×1000。p95 ≤ 25 ms）：
 //!   1. `photo-layers10-top`：10 レイヤー構成の最上段のブランチの 1 操作（判定。メインチェーンピンヒットで下層再計算 0 回）。
 //!   2. `photo-layers10-p3-top`：色管理有効（`WorkingColorSpace::DisplayP3`：広色域 Adobe RGB 主入力＋sRGB 固定素材 2 枚＋
 //!      ブランチの `color.convert`）での 10 レイヤー最上段 1 操作（判定。変換済み入力ピン保持込みで下層再計算 0 回）。
@@ -1329,7 +1329,7 @@ fn preview_cases(
     let top_oy = (hi / 5).max(8);
 
     // どのスイープも初期パラメータ（ev = 0.20, saturation = 8.0, 初期 offset）を横切らず、40 回すべて互いに異なる値にする。
-    // offset 移動は段 2（1/4 縮小）でも編集操作ごとに必ずキャッシュミスするよう 4 px 刻み（+4*(i+1)）で動かす。
+    // offset 移動はレベル 2（1/4 縮小）でも編集操作ごとに必ずキャッシュミスするよう 4 px 刻み（+4*(i+1)）で動かす。
     Ok(vec![
         PreviewCase {
             case: "photo-layers10-top",
@@ -1493,7 +1493,7 @@ pub(super) fn bench(ctx: &mut Ctx, check: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// NFR-11：24MP 段 2 の多レイヤー・固定素材・色管理プレビュー。
+/// NFR-11：24MP レベル 2 の多レイヤー・固定素材・色管理プレビュー。
 fn preview(ctx: &mut Ctx, assets: &LayerAssets, timed: bool, check: bool) -> Result<(), String> {
     let photo_note = if assets.photo.suffix.is_empty() {
         String::new()
@@ -1842,7 +1842,7 @@ mod tests {
     use kura_engine::value::Raster;
 
     /// すべての M20/M22 プレビュースイープが初期値と一致せず（NodeCache ヒット混入ゼロ）、40 回すべて互いに異なり、
-    /// 縮小段（PHOTO_LEVEL）で編集操作ごとに必ず再計算（`misses >= 1`）かつ下層メインチェーンがピンヒット（`misses <= expect_max_misses`）であることを検証する。
+    /// 縮小レベル（PHOTO_LEVEL）で編集操作ごとに必ず再計算（`misses >= 1`）かつ下層メインチェーンがピンヒット（`misses <= expect_max_misses`）であることを検証する。
     #[test]
     fn preview_sweeps_never_hit_initial_params_and_keep_spine_hits() {
         let h1 = Digest([0x11; 32]);
@@ -1907,7 +1907,7 @@ mod tests {
             }
         }
 
-        // 実際に縮小段（PHOTO_LEVEL）で 3 回ドラッグし、編集操作ごとにキャッシュミス >= 1 かつ下層ピン保持（misses <= expect_max_misses）を確認する
+        // 実際に縮小レベル（PHOTO_LEVEL）で 3 回ドラッグし、編集操作ごとにキャッシュミス >= 1 かつ下層ピン保持（misses <= expect_max_misses）を確認する
         let rt = runtime(3, 3, Some(1 << 30)).unwrap();
         let photo = InputGen::Photo {
             w: 120,

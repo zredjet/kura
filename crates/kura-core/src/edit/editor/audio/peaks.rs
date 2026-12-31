@@ -599,7 +599,7 @@ pub(crate) fn read_base(
 
 /// 波形のレベルのタイルの並び（リトルエンディアン。`crates/kura-core/tests/vectors/edit/peaks_tile.json` が正）：
 /// `"kpt1"`・u16 チャンネル数・u16 0・u32 bin・u32 tile・u32 count・u32 0・u64 frames・count × C × [min i16, max i16]。
-/// 段 `bin` がない・タイルが範囲の外なら None。
+/// レベル `bin` がない・タイルが範囲の外なら None。
 pub fn tile_bytes(p: &Peaks, bin: u32, tile: u32) -> Option<Vec<u8>> {
     let level = p.levels.iter().find(|l| l.bin == bin)?;
     let c = usize::from(p.channels);

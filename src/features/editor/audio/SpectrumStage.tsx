@@ -33,7 +33,7 @@ const ts = t.spectrum;
 
 /** 上部からさらにあける量（CSS px）。 */
 const GAP = 12;
-/** 帯域の 1 段が測れないときの高さ（CSS px）。 */
+/** 領域の 1 レーンが測れないときの高さ（CSS px）。 */
 const DEFAULT_LANE = 52;
 /** 面の中の目盛りのための余白（CSS px）：上はラベル、左はイコライザの dB、右はスペクトルの dB、下は周波数。 */
 const AXIS = { top: 40, left: 36, right: 40, bottom: 20 };
@@ -229,7 +229,7 @@ function SpectrumControls() {
 }
 
 /**
- * スペクトルの面の舞台（M17 段 5）：上に細い波形のストリップ（曲の全体・選択・再生位置。`WaveStage` を帯域の高さで描く）、下に面の
+ * スペクトルの面の舞台（M17 段 5）：上に細い波形のストリップ（曲の全体・選択・再生位置。`WaveStage` を領域の高さで描く）、下に面の
  * canvas（描くのは `SpectrumController`）と右上のラベル。面は `role="group"` で、点は飾り（読み上げとキーの経路は右パネルの表）。
  */
 export function SpectrumStage() {
@@ -244,7 +244,7 @@ export function SpectrumStage() {
   const pointer = useRef<number | null>(null);
   const announce = useAudioStore((s) => s.eqAnnounce);
 
-  // 帯域の高さ：上部の下から目盛りと 1 段
+  // 領域の高さ：上部の下から目盛りと 1 レーン
   useLayoutEffect(() => {
     const root = rootRef.current;
     if (!root) return;

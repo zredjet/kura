@@ -1,6 +1,6 @@
 //! 長い音声のラウドネス（A16。M13 段 4B）：`edit_measure` は計測を予約して `Measuring` を返し、バックグラウンド処理（`edit_view { work }`
 //! の区切り）で窓ごとにストリーミングで解く。区切りは波形のレベルを先に進め、残った時間で計測を進める。結果は全体の描画に適用した解析と
-//! ビット単位で同じ。操作中は進めず、操作中でない確定の表示で出力のサンプルが変わったら計測かけを捨てる（仮の表示では残す）。
+//! ビット単位で同じ。操作中は進めず、操作中でない確定の表示で出力のサンプルが変わったら途中の計測を捨てる（仮の表示では残す）。
 
 use kura_engine::analysis::NoParams;
 use kura_engine::analysis::audio::loudness::LoudnessAnalysis;
@@ -62,7 +62,7 @@ fn work_until_measured(env: &Env, s: &str, work: &Viewport) -> (LoudnessState, u
             LoudnessState::Ready { .. } | LoudnessState::Failed { .. } => {
                 return (info.loudness.clone(), calls);
             }
-            LoudnessState::Idle => panic!("計測かけが消えました"),
+            LoudnessState::Idle => panic!("途中の計測が消えました"),
         }
     }
     panic!("計測し終えません");
@@ -133,7 +133,7 @@ fn long_measure_runs_in_the_background_and_equals_the_whole_analysis() {
     );
 }
 
-/// A16：操作中は計測を進めない。出力のサンプルが変わったら計測かけを捨て、取り消しで同じサンプルに戻っても計測かけは戻らない
+/// A16：操作中は計測を進めない。出力のサンプルが変わったら途中の計測を捨て、取り消しで同じサンプルに戻っても途中の計測は戻らない
 /// （再計測は `edit_measure` から）。
 #[test]
 fn long_measure_waits_while_interacting_and_drops_stale_runs() {
@@ -170,13 +170,13 @@ fn long_measure_waits_while_interacting_and_drops_stale_runs() {
         assert_eq!(shown_audio(&out.view).loudness, measuring);
     }
     assert_eq!(position(), Some((a.clone(), 0, chunks)));
-    // サンプルが変わった：計測かけを捨てる
+    // サンプルが変わった：途中の計測を捨てる
     let out = env.step(&s, vec![set(1, json!({ "db": -7.0 }))], &idle);
     let info = shown_audio(&out.view);
     assert_ne!(info.samples_id, a);
     assert_eq!(info.loudness, LoudnessState::Idle);
     assert_eq!(position(), None);
-    // 取り消しで同じサンプルに戻っても、計測かけはない
+    // 取り消しで同じサンプルに戻っても、途中の計測はない
     let out = env.step(&s, vec![Step::Undo], &idle);
     let info = shown_audio(&out.view);
     assert_eq!(info.samples_id, a);
@@ -185,8 +185,8 @@ fn long_measure_waits_while_interacting_and_drops_stale_runs() {
     assert_eq!(position(), Some((a, 0, chunks)));
 }
 
-/// 段 4B の検証後の修正 1：計測の途中の仮の表示（ドラッグ中の Preview。サンプルが違う）では計測かけを捨てない。CancelPreview で
-/// 同じ出力に戻れば、計測かけが残っていて、バックグラウンド処理の区切りで計測し終える（結果は全体の解析とビット単位で同じ）。捨てるのは
+/// 段 4B の検証後の修正 1：計測の途中の仮の表示（ドラッグ中の Preview。サンプルが違う）では途中の計測を捨てない。CancelPreview で
+/// 同じ出力に戻れば、途中の計測が残っていて、バックグラウンド処理の区切りで計測し終える（結果は全体の解析とビット単位で同じ）。捨てるのは
 /// 操作中でない確定の表示でサンプルが替わったときだけ。
 #[test]
 fn long_measure_survives_a_canceled_preview() {
@@ -223,7 +223,7 @@ fn long_measure_survives_a_canceled_preview() {
             params: json!({ "db": db }),
         },
     };
-    // ドラッグ中の仮の表示（別のサンプル）：計測かけは残る（進めない）
+    // ドラッグ中の仮の表示（別のサンプル）：途中の計測は残る（進めない）
     let dragging = vp(&[(0, C)], true, true);
     for db in [-7.0, -8.0] {
         let out = env.step(&s, vec![preview(db)], &dragging);
@@ -240,7 +240,7 @@ fn long_measure_survives_a_canceled_preview() {
     let out = env.step(&s, vec![preview(-9.0)], &idle);
     assert_ne!(shown_audio(&out.view).samples_id, a);
     assert_eq!(position().map(|p| p.0), Some(a.clone()));
-    // 取り消して同じ出力に戻る：計測かけがそのまま見え、バックグラウンド処理で計測し終える
+    // 取り消して同じ出力に戻る：途中の計測がそのまま見え、バックグラウンド処理で計測し終える
     let out = env.step(&s, vec![Step::CancelPreview], &idle);
     let info = shown_audio(&out.view);
     assert_eq!(info.samples_id, a);
@@ -249,7 +249,7 @@ fn long_measure_survives_a_canceled_preview() {
         "{:?}",
         info.loudness
     );
-    assert!(info.work, "計測かけがあるのでバックグラウンド処理がある");
+    assert!(info.work, "途中の計測があるのでバックグラウンド処理がある");
     let (state, _) = work_until_measured(&env, &s, &vp(&[(0, C)], true, false));
     let LoudnessState::Ready { samples_id, values } = &state else {
         panic!("{state:?}")
@@ -278,7 +278,7 @@ fn long_measure_survives_a_canceled_preview() {
 }
 
 /// 段 4B の検証後の修正 6（#8）：計測の窓の途中で中止されたら（新しい要求・閉じる）、その窓はファンアウトに渡さず次の窓の番号を進めない
-/// （次の区切りで同じ窓を流し直す）。Failed にせず計測かけを残し、そのあとの普通の区切りで計測し終えた結果は、全体の描画に
+/// （次の区切りで同じ窓を流し直す）。Failed にせず途中の計測を残し、そのあとの普通の区切りで計測し終えた結果は、全体の描画に
 /// 適用した解析とビット単位で同じ（窓をスキップしたり、ファンアウトに半端に渡したりしていない）。
 #[test]
 fn long_measure_redoes_a_window_canceled_midway() {
@@ -312,7 +312,10 @@ fn long_measure_redoes_a_window_canceled_midway() {
         editor.advance_measure(st, &sid, &mut limit, &mut progress, &ticket);
         assert!(!progress.stalled(), "中止は進まなかったことにしない");
         let a = st.audio.as_ref().unwrap();
-        let (run, next, _) = a.measure.run_position().expect("中止で計測かけを捨てない");
+        let (run, next, _) = a
+            .measure
+            .run_position()
+            .expect("中止で途中の計測を捨てない");
         assert_eq!(run, sid);
         if n == 2 {
             assert_eq!(next, before, "途中で中止した窓は進めない");
@@ -389,7 +392,7 @@ fn background_work_keeps_the_visible_chunks_in_the_source_lru() {
     );
 }
 
-/// 段 7 の検証後の修正（バックグラウンド処理の空回り）：計測の窓の確保が拒否されたら、1 チャンクも進まないことを通知し、計測かけは残す。空いたら
+/// 段 7 の検証後の修正（バックグラウンド処理の空回り）：計測の窓の確保が拒否されたら、1 チャンクも進まないことを通知し、途中の計測は残す。空いたら
 /// 続きから進む。
 #[test]
 fn long_measure_reports_a_refused_budget() {
@@ -429,7 +432,7 @@ fn long_measure_reports_a_refused_budget() {
     };
     let (progress, at) = advance();
     assert!(progress.stalled(), "{progress:?}");
-    assert_eq!(at, 0, "計測かけは残す");
+    assert_eq!(at, 0, "途中の計測は残す");
     drop(held);
     let (progress, at) = advance();
     assert_eq!(progress.moved, MEASURE_WINDOW_CHUNKS);

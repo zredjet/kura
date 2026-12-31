@@ -13,7 +13,7 @@
 //! - 2 回で同じ（決定的）：別のエンジンで描き直しても出力ダイジェストと警告が一致する。
 //! - 範囲の描画が全体と一致する（`apply == apply_region` かつ `fallbacks == 0`）。
 //! - キャッシュの経路（冷えた・温まった `verify_hits`）がキャッシュなしとダイジェスト・警告で一致する。
-//! - プレビュー段 1・段 2（`plan_level(1)`・`plan_level(2)`）の計画と描画が落ちずに終わる。
+//! - プレビューレベル 1・レベル 2（`plan_level(1)`・`plan_level(2)`）の計画と描画が落ちずに終わる。
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -854,7 +854,7 @@ pub fn out_of_frozen_range(op: M20Op, v: &serde_json::Value, max_dim: u64) -> Op
 pub enum M20Outcome {
     /// 読み込み・compile・上限検査が拒否した。
     Refused,
-    /// 描画・決定性・`apply == apply_region`・キャッシュ一致・プレビュー段 1/2 の全検査を通過した。
+    /// 描画・決定性・`apply == apply_region`・キャッシュ一致・プレビューレベル 1/2 の全検査を通過した。
     Rendered,
 }
 
@@ -971,7 +971,7 @@ pub fn m20_args_case(data: &[u8]) -> Result<M20Outcome, EngineError> {
     check_m20_text(&engine, &limits, op, text.as_bytes(), &inputs, &head)
 }
 
-/// 引数の JSON テキストを 1 ノード文書に差し込み、検証・描画・決定性・範囲一致・キャッシュ一致・段 1/2 プレビューを照合する。
+/// 引数の JSON テキストを 1 ノード文書に差し込み、検証・描画・決定性・範囲一致・キャッシュ一致・レベル 1/2 プレビューを照合する。
 pub fn check_m20_text(
     engine: &Engine,
     limits: &Limits,
@@ -1164,7 +1164,7 @@ pub fn check_m20_text(
         }
     }
 
-    // 4. プレビュー段 1・段 2 の計画と描画（無パニック・非 Internal 確認）
+    // 4. プレビューレベル 1・レベル 2 の計画と描画（無パニック・非 Internal 確認）
     for level in [1u8, 2u8] {
         match engine.plan_level(&plan, level) {
             Ok(lp) => {

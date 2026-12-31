@@ -442,7 +442,7 @@ export function hasUnsavedChanges(
 ): boolean {
   if (s.pendingSteps) return true;
   const st = s.status;
-  // レシピの見本：レシピに保存した先頭から変わっていれば未保存（アイテムの保存とは関係しない）
+  // レシピの見本：レシピに保存したヘッドから変わっていれば未保存（アイテムの保存とは関係しない）
   if (s.recipe) return !!st && st.head !== s.recipe.savedHead;
   if (!st?.dirty) return false;
   const save = s.save;

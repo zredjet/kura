@@ -151,7 +151,7 @@ function playEachWay(row: HTMLElement) {
     shortcut = first.shortcut;
     first.onSelect();
   });
-  // メニューの編集操作がかりの ↩ が、同じ行で同じことをする
+  // メニューのショートカット表示の ↩ が、同じ行で同じことをする
   expect(shortcut).toBe('↩');
   const enter = played(() => {
     fireEvent.click(row);

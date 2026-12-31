@@ -371,7 +371,7 @@ describe('snapRect / snapPoint / snapResizeRect', () => {
     expect(snapped.dx).toBe(2);
     expect(snapped.lines[0]?.source).toBe('guide');
 
-    // より近い候補（151 が距離 1px、148 にあるガイドは距離 2px）は距離優先で優先される
+    // より近い候補（151 が距離 1px、148 にあるガイドは距離 2px）は距離優先で選ばれる
     const closerCandidates = collectSnapCandidates({
       fullWidth: 800,
       fullHeight: 600,

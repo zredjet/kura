@@ -256,7 +256,7 @@ impl MemoryBudget {
             s = match self.cv.wait_timeout(s, POLL) {
                 Ok((guard, _)) => guard,
                 Err(e) => {
-                    // 毒されたキーでも、待ちの列から外してから返す（後ろの一括を塞がない）
+                    // 毒されたロックでも、待ちの列から外してから返す（後ろの一括を塞がない）
                     let (mut guard, _) = e.into_inner();
                     guard.waiting.remove(&ticket);
                     self.cv.notify_all();
@@ -386,7 +386,7 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        // キーが毒されていても返す（返さないと、ほかの確保がずっと通らない）
+        // ロックが毒されていても返す（返さないと、ほかの確保がずっと通らない）
         let mut s = self
             .budget
             .state
@@ -813,7 +813,7 @@ mod tests {
         assert_eq!(bulk.class(), Class::Bulk);
     }
 
-    /// キーが毒されたら Internal。毒されていても Lease は落とせる（返す）。
+    /// ロックが毒されたら Internal。毒されていても Lease は落とせる（返す）。
     #[test]
     fn a_poisoned_lock_is_internal() {
         let b = MemoryBudget::new(100);

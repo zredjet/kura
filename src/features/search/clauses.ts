@@ -28,7 +28,7 @@ export function fieldOf(name: string): string | null {
 /** 半角と同じに扱う記号（Rust の字句解析の表 `QUERY_SYMBOLS`：全角の記号・U+2212・読点など）。 */
 const SYMBOLS = new Map<string, string>(QUERY_SYMBOLS.map(({ from, to }) => [from, to]));
 
-/** 記号を Rust の字句解析と同じに変換する（引用符の中はそのまま。引用符自身の全角は修正する）。 */
+/** 記号を Rust の字句解析と同じに変換する（引用符の中はそのまま。引用符自身の全角は変換する）。 */
 function normalize(text: string): string {
   let quoted = false;
   return Array.from(text, (c) => {

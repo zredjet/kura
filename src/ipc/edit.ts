@@ -2,7 +2,7 @@
  * 画像エディタのセッション（M12。docs/editing.md §12.8・§12.12・§12.13、docs/architecture.md §3）。
  *
  * - 開く（`openEdit`）→ 編集操作（`stepEdit`）・表示だけ（`viewEdit`）→ 閉じる（`closeEdit`）。表示のタイルは IPC で送らず、
- *   `src/ipc/media.ts` の `editTileUrl` で kura:// から読む（変わったタイルだけを、結果の今の rev・段で）。
+ *   `src/ipc/media.ts` の `editTileUrl` で kura:// から読む（変わったタイルだけを、結果の今の rev・レベルで）。
  * - 段は Rust が決める（フロントは表示する範囲・倍率 × DPR を送るだけ）。
  * - 操作のカタログは bindings の定数 `EDIT_OPS`（表示の条件は `schema.params[].visible`・`hidden`）。
  */

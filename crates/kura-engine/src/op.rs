@@ -120,7 +120,7 @@ pub enum ParamKind {
     VectorStroke,
     /// レイヤー効果の個別設定（境界線・ドロップシャドウ・外側光彩・内側光彩、または `null`。M25 段 3。`layer.effects`）。
     LayerEffectSpec,
-    /// プレビュー縮小段パディング整合用の 4 辺配列（`[left, top, right, bottom]` または `null`。M25 段 3。`layer.effects`）。
+    /// プレビュー縮小レベルパディング整合用の 4 辺配列（`[left, top, right, bottom]` または `null`。M25 段 3。`layer.effects`）。
     PreviewPad,
     /// スペクトログラム帯域編集の領域列（`[{startFrame, endFrame, lowHz, highHz, gainDb, featherMs, featherOct, channel}]`。最大 64 個。M34a。`ops::audio::band_edit`）。
     BandRegions,
@@ -655,7 +655,7 @@ impl dyn OpState {
     }
 }
 
-/// 実行の結果。`space`・`time` は実際のコピー方法：推論が `Unknown` なら必ず返し、そうでなければ返さないか、推論と同じものを返す
+/// 実行の結果。`space`・`time` は実際の写像方法：推論が `Unknown` なら必ず返し、そうでなければ返さないか、推論と同じものを返す
 /// （実行器が確認し、食い違えば内部エラーにする。E9）。`state` は追記差分適用でキャッシュへ随伴保持する任意の内部状態（既定 `None`）。
 #[derive(Clone)]
 pub struct Applied {
@@ -701,7 +701,7 @@ pub struct ApplyCx<'a> {
     /// この操作のシード（ノードのシード・元のハッシュ・操作の ID から作ったもの）。
     pub seed: u64,
     /// 文書の全体の規則のバージョン（`doc::Graph::rules`）。メタデータを自分で書く操作（`MetaAccess::Write`）が座標を写像するときは、
-    /// `mapping::map_image_meta_for` にこれを渡して、文書の規則のコピー方法を使う（§8.4）。
+    /// `mapping::map_image_meta_for` にこれを渡して、文書の規則の写像方法を使う（§8.4）。
     pub rules: u32,
     /// 文書の作業色空間（`doc::Graph::working_color_space`。M33b `adjust.lut_3d` が参照）。
     pub working_color_space: Option<crate::doc::WorkingColorSpace>,
@@ -992,16 +992,16 @@ pub trait Op: Send + Sync + 'static {
 
     // 段 10：プレビューのレベル（render/preview.rs）。既定のままで正しく、等倍で描く（チェーンの継ぎ目になる）だけ。
 
-    /// プレビューのレベルでの扱い（`Preview::Scaled`：引数を段に縮めて描ける、`Preview::ScaledFullAnalysis`：入力 0 の解析だけを
-    /// 等倍の継ぎ目ポートで解き適用は段 k の値で行う、`Preview::Skip`：画素を描かずメタデータをレベルの座標で書く）。
-    /// 既定は `Preview::FullOnly`（等倍でしか描けない。ここまでを等倍で描き、出力を縮めてから後ろを段で描く）。
+    /// プレビューのレベルでの扱い（`Preview::Scaled`：引数をレベルに縮めて描ける、`Preview::ScaledFullAnalysis`：入力 0 の解析だけを
+    /// 等倍の継ぎ目ポートで解き適用はレベル k の値で行う、`Preview::Skip`：画素を描かずメタデータをレベルの座標で書く）。
+    /// 既定は `Preview::FullOnly`（等倍でしか描けない。ここまでを等倍で描き、出力を縮めてから後ろをレベルで描く）。
     fn preview(_p: &Self::Params) -> Preview {
         Preview::FullOnly
     }
-    /// 引数を段 `level`（1〜3。各軸 1/2^level）に縮めたもの（`preview` が Scaled・ScaledFullAnalysis・Skip のときだけ呼ぶ）。`inputs` は段の入力の形、
+    /// 引数をレベル `level`（1〜3。各軸 1/2^level）に縮めたもの（`preview` が Scaled・ScaledFullAnalysis・Skip のときだけ呼ぶ）。`inputs` はレベルの入力の形、
     /// `full` は等倍の計画での同じノードの入力の形（どちらも `infer` に渡すのと同じ形）。矩形を入力の中に収める必要のある操作は、
     /// レベルの入力に収める（clamp。docs/editing.md §7.1）。大きさを決める操作は、等倍の出力の大きさの ⌈n/2^level⌉ を目指す。
-    /// 結果は段の形で推論し直す（通らなければ Scaled・ScaledFullAnalysis は計画をレベル 0 に落とし、Skip はこのノードを外す）。既定は同じ引数。
+    /// 結果はレベルの形で推論し直す（通らなければ Scaled・ScaledFullAnalysis は計画をレベル 0 に落とし、Skip はこのノードを外す）。既定は同じ引数。
     fn preview_params(
         p: &Self::Params,
         _level: u8,
@@ -1150,7 +1150,7 @@ pub trait DynOp: Send + Sync {
     ) -> Option<Result<Applied, EngineError>>;
     /// プレビューのレベルでの扱い（`Op::preview`）。
     fn preview(&self, p: &AnyParams) -> Result<Preview, EngineError>;
-    /// 引数を段に縮めたもの（`Op::preview_params`）。
+    /// 引数をレベルに縮めたもの（`Op::preview_params`）。
     fn preview_params(
         &self,
         p: &AnyParams,

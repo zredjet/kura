@@ -682,7 +682,7 @@ fn shrinking_without_allow_crop_is_refused() {
     assert!(matches!(e.root(), EngineError::Invalid(_)), "{e:?}");
 }
 
-/// 格子・ピボット・スライスは平行移動で写り、はみ出たものは警告付きで落ちる（canvas と同じコピー方法）。
+/// 格子・ピボット・スライスは平行移動で写り、はみ出たものは警告付きで落ちる（canvas と同じ写像方法）。
 #[test]
 fn metadata_moves_by_translation() {
     let engine = engine();

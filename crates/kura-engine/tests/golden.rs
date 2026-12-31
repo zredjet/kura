@@ -185,7 +185,7 @@ fn goldens_match_and_are_complete() {
                 Ok(d) => {
                     let _ = writeln!(
                         failures,
-                        "{op} v{v} {}（{}）：凍結した値 {} と違う結果 {d}。結果を変えるなら操作のバージョンを上げて旧バージョンを legacy に残す。全体の規則を変えたなら RULES を上げ、古い規則のコピー方法を残す（docs/editing.md §8.4）",
+                        "{op} v{v} {}（{}）：凍結した値 {} と違う結果 {d}。結果を変えるなら操作のバージョンを上げて旧バージョンを legacy に残す。全体の規則を変えたなら RULES を上げ、古い規則の写像方法を残す（docs/editing.md §8.4）",
                         line.name, line.target, line.digest
                     );
                 }

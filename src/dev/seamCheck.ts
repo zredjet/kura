@@ -25,7 +25,7 @@ import type { ScheduledAudition } from '../lib/assetAudio';
 
 /** 継ぎ目のあとに照合する長さ（秒）。 */
 const AFTER_SECONDS = 1;
-/** 1 つのウインドウで描く長さの上限（秒）。 */
+/** 1 つの窓で描く長さの上限（秒）。 */
 const MAX_WINDOW_SECONDS = 30;
 
 /** 窓の中の 1 つのバッファの置き方（pcm は読んだ順の番号）。 */

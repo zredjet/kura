@@ -42,7 +42,7 @@ const WHOLE: EditImageViewport = {
   focus: null,
 };
 
-/** 編集操作で進める時計。 */
+/** 手動で進める時計。 */
 function fakeScheduler() {
   const frames: (() => void)[] = [];
   const timers = new Map<number, { cb: () => void; ms: number }>();
@@ -78,7 +78,7 @@ interface FakeBitmap extends TileBitmap {
   close: Mock<() => void>;
 }
 
-/** 読み込みを編集操作で返すダミー。 */
+/** 読み込みを手動で返すダミー。 */
 function fakeLoader() {
   const pending = new Map<
     string,
@@ -301,7 +301,7 @@ describe('表示の結果とタイル', () => {
     c.setZoom(1);
     c.applyView(big({}), 1, WHOLE);
     expect(c.scene().tiles.some((t) => t.clip !== null)).toBe(true);
-    // 反転のように全体が変わった：段 2 の画像は編集の前の内容
+    // 反転のように全体が変わった：レベル 2 の画像は編集の前の内容
     c.applyView(big({ rev: 5 }), 2, WHOLE);
     c.panBy(-300, -200);
     expect(c.scene().tiles).toHaveLength(0);

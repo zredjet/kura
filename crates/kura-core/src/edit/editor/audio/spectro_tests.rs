@@ -77,7 +77,7 @@ fn build_all(env: &Env, s: &str, view: &Viewport, n: u64) -> SpectroInfo {
     panic!("作り終えません");
 }
 
-/// 全体の描画にかけた `kura-spec/1` の段 `level` のタイル `tiles`（チャンネル `chan`）。
+/// 全体の描画にかけた `kura-spec/1` のレベル `level` のタイル `tiles`（チャンネル `chan`）。
 fn want_tiles(
     bytes: &[u8],
     graph: &Graph,
@@ -155,7 +155,7 @@ fn spectrogram_tiles_match_the_whole_render() {
     );
     let mut g = Graph::new_single();
     g.push_linear("audio.gain", 1, gain, 1).unwrap();
-    // 20 チャンクを 1,000 画素で：段 1（4 フレーム）。タイル 2〜7（チャンク 8〜31）を、20C の近く（タイル 5）から
+    // 20 チャンクを 1,000 画素で：レベル 1（4 フレーム）。タイル 2〜7（チャンク 8〜31）を、20C の近く（タイル 5）から
     let visible = (10 * C, 30 * C);
     let r = req(SpectroChannels::Split, 1_000, Some(20 * C + 5));
     let out = env.step(&s, Vec::new(), &vp(visible, r.clone(), false, false));
@@ -187,7 +187,7 @@ fn spectrogram_tiles_match_the_whole_render() {
                 "チャンネル {ch}・タイル {t}"
             );
         }
-        // 粗いレベル：段 2 のタイル 1（チャンク 16〜31）はそろう。タイル 0（0〜15）は欠ける
+        // 粗いレベル：レベル 2 のタイル 1（チャンク 16〜31）はそろう。タイル 0（0〜15）は欠ける
         let want = want_tiles(&bytes, &g, chan, 2, &[1]);
         assert_eq!(served(&env, &s, &info.key, chan, 2, 1).unwrap(), want[0]);
         assert!(served(&env, &s, &info.key, chan, 2, 0).is_none());
@@ -232,7 +232,7 @@ fn split_streams_the_port_once() {
 }
 
 /// A40：操作中は、前の要求からキーが変わったポートを作らない（前の画像のまま）。出力の後ろだけを変える編集操作では、変わった区間に
-/// 掛からないチャンクの列を前のキーから全段コピーする（値は新しい文書を全体で描いたものと同じ）。全体を変える編集操作ではコピーせず、
+/// 掛からないチャンクの列を前のキーから全レベルでコピーする（値は新しい文書を全体で描いたものと同じ）。全体を変える編集操作ではコピーせず、
 /// キーが同じ次の要求から作る。
 #[test]
 fn interacting_keeps_the_old_key() {
@@ -250,7 +250,7 @@ fn interacting_keeps_the_old_key() {
         ],
         &spans(&[(0, C)]),
     );
-    // 16 チャンクを 1,000 画素で：段 1。タイル 4〜7（チャンク 16〜31）と、窓の右端の半列（チャンク 32 の先頭のフレームの列）の
+    // 16 チャンクを 1,000 画素で：レベル 1。タイル 4〜7（チャンク 16〜31）と、窓の右端の半列（チャンク 32 の先頭のフレームの列）の
     // タイル 8
     let visible = (16 * C, 32 * C);
     let r = req(SpectroChannels::Split, 1_000, None);
@@ -313,8 +313,8 @@ fn node_ports_pick_levels_in_port_frames() {
         ],
         &spans(&[(0, C)]),
     );
-    // 出力（16 kHz）の 40C..56C は gain の出力（8 kHz）の 20C..28C。300 画素で、ポートの 8 チャンクは段 1（出力の 16 チャンク
-    // なら段 2）
+    // 出力（16 kHz）の 40C..56C は gain の出力（8 kHz）の 20C..28C。300 画素で、ポートの 8 チャンクはレベル 1（出力の 16 チャンク
+    // ならレベル 2）
     let p = SpecParams::for_rate(8_000).unwrap();
     assert_eq!(pick_level(&p, 8 * C, 300), 1);
     assert_eq!(pick_level(&p, 16 * C, 300), 2);

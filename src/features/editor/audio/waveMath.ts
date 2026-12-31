@@ -202,7 +202,7 @@ export function pickBin(
   return best;
 }
 
-/** 縦の帯域（CSS px）。 */
+/** 縦の領域（CSS px）。 */
 export interface Band {
   y: number;
   h: number;

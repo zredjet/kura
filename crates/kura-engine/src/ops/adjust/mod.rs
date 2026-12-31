@@ -170,7 +170,7 @@ pub fn luma_f(v: [f64; 3]) -> f64 {
 }
 
 /// 画素ごとに色を混ぜる関数 `f`（符号化された値 `c/M` の (R, G, B)（グレーは (v, v, v)）→ 出力の値。範囲の外は切る）を
-/// 適用、`⌊clamp(y)·M + 0.5⌋` で戻す（[`lut::quantize`]。M は形式の深さ、Indexed8 はパレットの 255）。グレーのまま描く
+/// 適用し、`⌊clamp(y)·M + 0.5⌋` で戻す（[`lut::quantize`]。M は形式の深さ、Indexed8 はパレットの 255）。グレーのまま描く
 /// ときは R の値を書く（`lut::apply_with`）。
 pub fn mix(
     src: &Raster,

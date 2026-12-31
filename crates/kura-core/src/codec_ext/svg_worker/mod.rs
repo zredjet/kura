@@ -274,7 +274,7 @@ mod tests {
     use kura_engine::codec::svg::{RenderPlan, TreePlan};
     use kura_engine::doc::DecodeOptions;
 
-    /// `body` を `op` で要求し、確保の上限を付けて応答した応答。
+    /// `body` を `op` で要求し、確保の上限を付けて返した応答。
     fn answered(
         meter: &'static AllocMeter,
         metered: bool,

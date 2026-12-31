@@ -1,6 +1,6 @@
 //! `bench edit` の選択範囲とマスク（M21 段 7。docs/editing.md §21.7〜§21.8・requirements.md NFR-11・NFR-16）：
 //!
-//! - NFR-11（24MP 写真の段 2 プレビュー、1500×1000。p95 ≤ 25 ms）：
+//! - NFR-11（24MP 写真のレベル 2 プレビュー、1500×1000。p95 ≤ 25 ms）：
 //!   1. 選択の編集操作（7 種すべて＋整え）：
 //!      - `photo-mask-rect`：`mask.shape(kind = "rect")` の矩形ドラッグスイープ
 //!      - `photo-mask-ellipse`：`mask.shape(kind = "ellipse")` の楕円ドラッグスイープ
@@ -496,7 +496,7 @@ fn preview_cases(w: u32, h: u32) -> Vec<PreviewCase> {
         },
         PreviewCase {
             case: "photo-mask-wand-global",
-            item: "選択の編集操作：自動選択（mask.wand contiguous=false、縮小段）の許容差 1 操作",
+            item: "選択の編集操作：自動選択（mask.wand contiguous=false、縮小レベル）の許容差 1 操作",
             graph: g_wand_g,
             node: n_wand_g,
             edit: set(n_wand_g, "tolerance", |i| json!(21 + (i % 40))),
@@ -594,7 +594,7 @@ pub(super) fn bench(ctx: &mut Ctx, check: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// NFR-11：24MP 段 2 の選択の編集操作（7 種＋整え）とマスク付き調整・マスク整えドラッグ。
+/// NFR-11：24MP レベル 2 の選択の編集操作（7 種＋整え）とマスク付き調整・マスク整えドラッグ。
 fn preview(ctx: &mut Ctx, timed: bool, check: bool) -> Result<(), String> {
     let photo = ctx.photo()?.clone();
     let photo_note = if photo.suffix.is_empty() {
@@ -911,7 +911,7 @@ mod tests {
             }
         }
 
-        // 小画像で全ケースを段 2 実行し、misses 契約とフォールバックなしを検証する
+        // 小画像で全ケースをレベル 2 実行し、misses 契約とフォールバックなしを検証する
         let rt = runtime(3, 3, Some(1 << 30)).unwrap();
         let photo = InputGen::Photo {
             w: 120,

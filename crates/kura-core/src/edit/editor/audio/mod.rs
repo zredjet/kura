@@ -543,7 +543,7 @@ impl Editor {
         let settled = !avp.interacting && !st.session.is_provisional();
         if let Some(a) = st.audio.as_mut() {
             a.peaks.note(rev, (rate, channels, frames), &changed);
-            // 操作中でない確定の表示で出力が変わったときだけ、前の出力の計測かけを捨てる（ドラッグ中・仮の値の表示では残す。
+            // 操作中でない確定の表示で出力が変わったときだけ、前の出力の途中の計測を捨てる（ドラッグ中・仮の値の表示では残す。
             // 取り消して同じ出力に戻れば続きから計測する。段 4B の検証後の修正）
             if settled {
                 a.measure.retarget(&id);

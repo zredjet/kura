@@ -2,7 +2,7 @@
 //!
 //! libvorbis 1.3.7（aoTuV b6.03 に同梱。書き出しの照合用の C と同じソース）の読み取りを、書き出しと同じ規則（`super` の
 //! 「移植の規則」12 か条）で移したもの。正しさの基準は、照合用の C（`crates/vorbis-tables/oracle/` の `oracle_dec`。libogg と
-//! libvorbis で `decoder_example` と同じストリームに読む）と、出した PCM がビット単位で一致すること。
+//! libvorbis で `decoder_example` と同じ手順で読む）と、出した PCM がビット単位で一致すること。
 //!
 //! # 流れ（C の `decoder_example` と同じ）
 //!

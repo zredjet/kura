@@ -349,7 +349,7 @@ fn selection_ops_do_not_mutate_session_and_serve_gray8_tiles_with_zero_tile_404(
     .unwrap_err();
     assert_eq!(err_zero.status(), 404);
 
-    // 範囲外・不正世代・不正段・未知セッションも 404
+    // 範囲外・不正世代・不正レベル・未知セッションも 404
     for req in [
         SelectionTileRequest {
             session: s,
@@ -1434,7 +1434,7 @@ fn selection_apply_save_matches_e4_and_close_releases_all() {
 }
 
 /// 8. ロック非競合配信（`Editor::state` のロックを保持したままでも `serve_selection`・`serve_mask` が即座に返る）と、
-///    縮小表示段（`level > 0`）での選択プレビュー → `ApplySelectionCrop` の等倍厳密外接矩形切り抜き。
+///    縮小表示レベル（`level > 0`）での選択プレビュー → `ApplySelectionCrop` の等倍厳密外接矩形切り抜き。
 #[test]
 fn selection_and_mask_tile_serving_never_waits_for_state_lock_and_zoomed_crop_uses_exact_level0() {
     let env = SelEnv::new();
@@ -1789,7 +1789,7 @@ fn c2_published_masks_budget_accounting_32mib_cap_and_relieve_without_cache_entr
         settle(st);
     }
 
-    // 2. 段 > 0（Scaled）選択マスクは lease.extra に計上され、Clear で 0 に戻る
+    // 2. レベル > 0（Scaled）選択マスクは lease.extra に計上され、Clear で 0 に戻る
     let zoomed = ImageViewport {
         frame: 0,
         rect: None,

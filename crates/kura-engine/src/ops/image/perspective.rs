@@ -9,7 +9,7 @@
 //! - `quad` モード（4 点正面化）：元画像上の歪んだ凸四角形 `quad`（`[-1.0, 2.0]` 範囲の厳密凸四角形）を、対辺長平均で
 //!   求めた出力矩形 `[0, ow) × [0, oh)` へ直接逆写像する。全 4 点が `[0, 1]²` 内なら `clamp`（不透明維持）、画面外ピンが
 //!   あれば `transparent` へ昇格する。
-//! - 隠し引数 `size: Option<Size>`（`Preview::Scaled` 用）：段 `k ≥ 1` で等倍出力の `scale_len` を引き渡す。
+//! - 隠し引数 `size: Option<Size>`（`Preview::Scaled` 用）：レベル `k ≥ 1` で等倍出力の `scale_len` を引き渡す。
 
 use std::sync::Arc;
 

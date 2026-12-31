@@ -351,7 +351,7 @@ fn a18_check(
     counts
 }
 
-/// 保持量の上限（design-stage46.md §1.7 の「区間の表示 24 MiB × 2 ＋ 段 3 つ 22 MB で 70 MB 程度」）。
+/// 保持量の上限（design-stage46.md §1.7 の「区間の表示 24 MiB × 2 ＋ レベル 3 つ 22 MB で 70 MB 程度」）。
 const A18_EXTRA: u64 = 70 << 20;
 const MIB: f64 = (1u64 << 20) as f64;
 
@@ -372,7 +372,7 @@ fn reads(env: &Env, s: &str) -> u64 {
 /// - ソースの読みは区間の範囲だけ：開いて 8 操作を適用するまでにソースから読んだチャンクが区間のチャンク以下（全体は 2,637 チャンク）。
 ///   バックグラウンド処理（全体を流す）の読みはソースの LRU に入れない（段 7）ので、波形のレベルを作り直したあとも区間は LRU に残り、fade の編集操作は
 ///   編集操作の中で直す波形のレベルの汚れ（`PEAKS_SYNC_FRAMES`）まで、gain の編集操作は 0。
-/// - 保持量（`extra`）：編集操作のあとも、バックグラウンド処理で 60 分の波形のレベルを作り直す間（公開した全段の段 2 つを持ったまま組み直す
+/// - 保持量（`extra`）：編集操作のあとも、バックグラウンド処理で 60 分の波形のレベルを作り直す間（公開した全レベルの組 2 つを持ったまま組み直す
 ///   gain のあとを含む）も 70 MiB 以下。
 /// - 閉じると予約枠・対話・保持量・作業用のファイルが 0。
 #[test]
@@ -481,7 +481,7 @@ fn a18_sixty_minutes_one_step_draws_only_the_spans() {
         "ソースの読み {step_reads} チャンク > 区間 {A18_AREA} チャンク"
     );
 
-    // バックグラウンド処理で 60 分の波形のレベルを作り直す（区間の表示 2 つと、公開した段・組んでいる段を持つ間も 70 MiB 以下）
+    // バックグラウンド処理で 60 分の波形のレベルを作り直す（区間の表示 2 つと、公開したレベル・組んでいるレベルを持つ間も 70 MiB 以下）
     let work = Viewport::Audio(AudioViewport {
         work: true,
         ..match vp.clone() {
@@ -518,7 +518,7 @@ fn a18_sixty_minutes_one_step_draws_only_the_spans() {
     };
     background("8 操作のあと");
 
-    // 段がそろったあとの fade の編集操作：変わった区間（先頭の数チャンク）は編集操作の中で直す
+    // レベルがそろったあとの fade の編集操作：変わった区間（先頭の数チャンク）は編集操作の中で直す
     let before = reads(&env, &s);
     let t = Instant::now();
     let out = env.step(
@@ -529,7 +529,15 @@ fn a18_sixty_minutes_one_step_draws_only_the_spans() {
         )],
         &vp,
     );
-    a18_check(&env, &s, "段がそろったあとの fade の長さ", t, &out, 4, area);
+    a18_check(
+        &env,
+        &s,
+        "レベルがそろったあとの fade の長さ",
+        t,
+        &out,
+        4,
+        area,
+    );
     assert!(
         !shown_audio(&out.view).peaks.pending,
         "fade の汚れは編集操作の中で直す"
@@ -543,15 +551,23 @@ fn a18_sixty_minutes_one_step_draws_only_the_spans() {
         fade_reads <= sync,
         "ソースの読み {fade_reads} チャンク > 編集操作の中で直す汚れ {sync}"
     );
-    // 全体に効く gain の編集操作：区間だけを描き、段はバックグラウンド処理に回す。バックグラウンド処理の読みはソースの LRU に入れない（読み通し。段 7）ので、
+    // 全体に効く gain の編集操作：区間だけを描き、レベルはバックグラウンド処理に回す。バックグラウンド処理の読みはソースの LRU に入れない（読み通し。段 7）ので、
     // 区間のチャンクは LRU に残り、読み直さない
     let before = reads(&env, &s);
     let t = Instant::now();
     let out = env.step(&s, vec![set(1, json!({ "db": -5.0 }))], &vp);
-    a18_check(&env, &s, "段がそろったあとの gain の引数", t, &out, 4, area);
+    a18_check(
+        &env,
+        &s,
+        "レベルがそろったあとの gain の引数",
+        t,
+        &out,
+        4,
+        area,
+    );
     assert!(
         shown_audio(&out.view).peaks.pending,
-        "gain の段はバックグラウンド処理で直す"
+        "gain のレベルはバックグラウンド処理で直す"
     );
     let gain_reads = reads(&env, &s) - before;
     println!(
@@ -561,7 +577,7 @@ fn a18_sixty_minutes_one_step_draws_only_the_spans() {
         gain_reads, 0,
         "バックグラウンド処理のあとの gain の編集操作は区間をソースから読み直さない"
     );
-    // 公開した段 2 つ（どちらも全段）を持ったまま組み直す：保持量がいちばん大きくなる形
+    // 公開したレベル 2 つ（どちらも全レベル）を持ったまま組み直す：保持量がいちばん大きくなる形
     background("gain のあと");
 
     crate::edit::editor::close(&env.engine, &s);
@@ -1080,7 +1096,7 @@ fn sixty_minutes_spectrogram() {
 
 /// M18 段 5・6 の手動での計測：5 分・60 分の WAV（48 kHz ステレオ）にコンプを足してストリーミング求解（状態の表）を終えたあと、曲の全体を見る
 /// 表示（幅 1,200 px）で圧縮量のレベルを要求する。作り始め位置（10% の位置）のビン 256 のタイル（メーター）ができるまでと、曲の全体の
-/// 段を作り終えるまでの時間・バックグラウンド処理の区切りの数・1 回の最大を出す（プール 2 スレッド・予算 2 GiB）。段 6 で 2 つに分けた：
+/// レベルを作り終えるまでの時間・バックグラウンド処理の区切りの数・1 回の最大を出す（プール 2 スレッド・予算 2 GiB）。段 6 で 2 つに分けた：
 /// 「単独」は波形のレベル・ラウドネスの作り直しを先に終えてから要求する（あとでコンプを選んだとき）、「編集操作のあと」はしきい値の編集操作の
 /// ストリーミング求解のすぐあとに要求する（波形の作り直しとバックグラウンド処理の区切りを半分ずつ分け合う）。
 ///

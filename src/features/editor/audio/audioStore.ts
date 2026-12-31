@@ -12,7 +12,7 @@
  * - ラウドネスは、仮でない結果が届いたときに、今の出力（`samplesId`）を計測していなければ `edit_measure` で要求する。計測して
  *   いる間・古い間は前の値を出す（`loudnessFresh` が偽）。長い音声を計測している間（Measuring）は、計測が進むよう
  *   work: true で要求し続ける。一時的なエラー（Busy）は保持せずに再要求する。
- * - スペクトログラムの面（M17 段 8）：波形の面（`WaveController`）の段の内容を、下に敷いた `SpectrogramController` が描く。
+ * - スペクトログラムの面（M17 段 8）：波形の面（`WaveController`）のレーンの内容を、下に敷いた `SpectrogramController` が描く。
  *   表示の設定（チャンネル・下限）は localStorage、表示対象は開いている間だけ保持する。
  */
 
@@ -282,7 +282,7 @@ export interface AudioEditorState {
   bandSelection: BandEditSelection | null;
   /** 帯域選択ツールの現在の減衰・フェザー・チャンネル設定（M34a）。 */
   bandEditDraft: BandEditDraft;
-  /** クリック段からチャンネルを自動設定してよいか（ドロップダウンで手動選択すると false。分割切替・ノード/セッション切替で true に戻す）。 */
+  /** クリックしたレーンからチャンネルを自動設定してよいか（ドロップダウンで手動選択すると false。分割切替・ノード/セッション切替で true に戻す）。 */
   bandChannelAuto: boolean;
   /**
    * 連続適用・連続編集で先の未応答変更が失われないように持つチケット付き手元 `regions`（`eqLocal` と同じ設計。M34a）。
@@ -539,7 +539,7 @@ interface AudioRuntime {
   measuredFor: string | null;
   /** 計測している（Measuring）出力。計測し終えるまで work: true で要求し続ける。 */
   measuringFor: string | null;
-  /** 計測していると分かったときに送り終えていた要求の番号（それより後の要求の表示だけで「計測かけを捨てた」とみる）。 */
+  /** 計測していると分かったときに送り終えていた要求の番号（それより後の要求の表示だけで「途中の計測を捨てた」とみる）。 */
   measuringAfter: number;
   /** 最後に送った要求の番号。 */
   lastSentSeq: number;
@@ -1207,7 +1207,7 @@ function outputInfo(s: AudioEditorState): SourceInfo | null {
   return v ? { rate: v.rate, channels: v.channels, frames: v.frames } : null;
 }
 
-/** 出力の位置を鳴らす音の位置にする（元なら sourceMap で。コピーできなければ null）。 */
+/** 出力の位置を鳴らす音の位置にする（元なら sourceMap で。写像できなければ null）。 */
 function toPlayPos(s: AudioEditorState, ab: PlaySource, pos: number): number | null {
   if (ab === 'edited') return pos;
   return toSource(pos, s.view?.sourceMap ?? null);
@@ -1257,7 +1257,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
         try {
           f();
         } catch (e) {
-          // 受け手のエラーで、段の取得（pump）・表示の当てはめを止めない
+          // 受け手のエラーで、レベルの取得（pump）・表示の当てはめを止めない
           console.error(e);
         }
       }
@@ -1351,7 +1351,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     },
   });
   /**
-   * スペクトログラムの面の入力（表示対象・チャンネル・下限・作り始め位置・段の目盛り）を渡し、要求の spectro を替える
+   * スペクトログラムの面の入力（表示対象・チャンネル・下限・作り始め位置・レーンの目盛り）を渡し、要求の spectro を替える
    * （M17 段 8）。チャンネルは表示対象のチャンネルの数で選べるものにする（選べなければ分ける。保持した設定は変えない）。
    */
   const syncSpectrogram = () => {
@@ -1383,7 +1383,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
     controller.setSpectro(spectrogram.request());
   };
   /**
-   * 圧縮量のレベルの要求（M18 段 5）：選んだノードがコンプレッサー・リミッターなら、そのノードを要求（右パネルのメーター・曲線の
+   * 圧縮量のレベルの要求（M18 段 5）：選んだノードがコンプレッサー・リミッターなら、そのノードを要求し（右パネルのメーター・曲線の
    * 点も読む）、波形の面なら波形に重ねる。作り始め位置は、鳴らしていれば再生位置、止まっていればカーソル。
    */
   const syncDynamics = () => {
@@ -1772,7 +1772,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
         syncTarget();
         controller.setSpec(spectrum.specRequests());
       }
-      // スペクトログラム（M17 段 8）：表示対象の形・段・ストアのタイルを受け、ラベルと左下の様子を替える
+      // スペクトログラム（M17 段 8）：表示対象の形・レベル・ストアのタイルを受け、ラベルと左下の様子を替える
       spectrogram.applyView(view);
       syncSpectrogram();
       const spectroState: SpectroState | null = view.spectro
@@ -1915,7 +1915,7 @@ export function keepLastLoudness(
 /**
  * 表示の結果のラウドネスを適用する。今の出力の確かな値なら出し、計測している間（Measuring）は前の値を残して、計測が
  * 進むよう work: true で要求し続ける（長い音声は edit_view のバックグラウンド処理の区切りでだけ進む）。どちらもなければ、仮でない
- * 結果のときに edit_measure を要求する。計測していたはずの今の出力を表示が計測していない（Idle。Rust が計測かけを捨てた）なら
+ * 結果のときに edit_measure を要求する。計測していたはずの今の出力を表示が計測していない（Idle。Rust が途中の計測を捨てた）なら
  * 再要求する。
  */
 function applyLoudness(
@@ -1945,7 +1945,7 @@ function applyLoudness(
     rt.patch.loudnessFresh = false;
     // ストリーミング求解の間の表示はヘッドより古いので、その出力の計測は要求しない（解き終えた表示で要求する）
     if (!info.provisional && view.solving === null) {
-      // 計測していると分かったあとに要求した表示が、今の出力を計測していない：計測かけを捨てたので再要求する
+      // 計測していると分かったあとに要求した表示が、今の出力を計測していない：途中の計測を捨てたので再要求する
       if (l.type === 'idle' && rt.measuringFor === id && info.seq > rt.measuringAfter) {
         rt.measuringFor = null;
         rt.measuredFor = null;

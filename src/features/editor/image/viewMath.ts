@@ -2,7 +2,7 @@
  * エディタのキャンバスの座標の計算（DOM に触れない純粋な関数。docs/editing.md §12.7・§12.13）。
  *
  * - 座標は 3 つ：画面（キャンバスの面の左上からの CSS px）・画像（等倍のキャンバスの座標。整数の画素の左上が整数）・
- *   段 k の画像（各軸 ⌈n/2^k⌉。レベルの画素 i は等倍の [i·2^k, (i+1)·2^k) を覆う。右端・下端は等倍の大きさで切る）。
+ *   レベル k の画像（各軸 ⌈n/2^k⌉。レベルの画素 i は等倍の [i·2^k, (i+1)·2^k) を覆う。右端・下端は等倍の大きさで切る）。
  * - 表示の変換は `{ zoom, ox, oy }`：画像の画素 1 つが画面の `zoom` CSS px で、画像の (0, 0) が画面の (ox, oy)。
  * - 100% は画像の 1 画素を 1pt（CSS px）。ドット絵は装置の画素の整数倍に吸着し（縮めるときは吸着しない）、位置も装置の
  *   画素にそろえる（最近傍の境目がにじまない）。
@@ -244,7 +244,7 @@ export interface TileRange {
 }
 
 /**
- * 等倍の矩形 `rect`（キャンバスの座標）を覆う、段 `level` のフレームのタイルの範囲（フレームの画像の座標・1 辺 `tile`）。
+ * 等倍の矩形 `rect`（キャンバスの座標）を覆う、レベル `level` のフレームのタイルの範囲（フレームの画像の座標・1 辺 `tile`）。
  * レベルの座標には始まりを床・終わりを天井で直す（Rust の `view_area` と同じ）。重ならなければ null。
  */
 export function tileRange(
@@ -290,7 +290,7 @@ export function tileSize(frame: FrameRect, tx: number, ty: number, tile: number)
   };
 }
 
-/** 段 `level` のタイルが覆う等倍の矩形（キャンバスの座標。右端・下端はレベルの大きさのまま 2^level 倍）。 */
+/** レベル `level` のタイルが覆う等倍の矩形（キャンバスの座標。右端・下端はレベルの大きさのまま 2^level 倍）。 */
 export function tileImageRect(
   level: number,
   frame: FrameRect,
@@ -330,7 +330,7 @@ export function zoomPercent(zoom: number): string {
   return `${Math.round(p * 10) / 10}%`;
 }
 
-/** ホイールの量を CSS px にする（行・ページ単位のものを修正する）。 */
+/** ホイールの量を CSS px にする（行・ページ単位のものを変換する）。 */
 export function wheelPixels(delta: number, mode: number, page: number): number {
   if (mode === 1) return delta * 16;
   if (mode === 2) return delta * page;

@@ -1,6 +1,6 @@
 //! `bench edit` の文字・図形・レイヤー効果（M25 段 7。`--group text_shapes`。docs/editing.md §25.7〜§25.9・requirements.md NFR-11・NFR-16）：
 //!
-//! - NFR-11（合成 24MP 写真 `6000×4000` の段 2 プレビュー `1500×1000`、`p95 ≤ 25 ms`）：
+//! - NFR-11（合成 24MP 写真 `6000×4000` のレベル 2 プレビュー `1500×1000`、`p95 ≤ 25 ms`）：
 //!   1. `photo-text-box-horiz-40ch`：日英混在 40 字横書きボックス折り返し（グラデ塗り＋外側縁取り、`SetMultiParams` で `text.render`＋`layer.blend.offset` 同期）
 //!   2. `photo-text-vertical`：日英混在縦書き文字（`vertical`・`vrt2`/`vert`、`SetMultiParams` で `text.render`＋`layer.blend.offset` 同期）
 //!   3. `photo-text-layers10-top`：10 層レイヤー文書・最上段文字レイヤー（主＋補助フォントフォールバック）編集（下層メインチェーンキャッシュピン保持 `misses <= 2`）
@@ -1241,7 +1241,7 @@ mod tests {
     use super::*;
 
     /// M25 段 7：全 7 ケースの空振り 0 件（初期出力・全スイープ出力がすべて一意）・
-    /// 縮小段 2 適用（フォールバック 0）・下層キャッシュピン保持（`misses <= 上限`）・
+    /// 縮小レベル 2 適用（フォールバック 0）・下層キャッシュピン保持（`misses <= 上限`）・
     /// エディタ等倍⇔一括 1T 1 ビット一致を常時検証する。
     #[test]
     fn text_shapes_bench_cases_are_unique_and_hit_fast_paths() {

@@ -5,7 +5,7 @@
 //! - `text.render` v1（空ガード・`GSUB(liga, vert, vrt2)`・`GPOS(kern)`・IVS・補助面・TTC face 切替・フォールバック・
 //!   可変フォント `fvar`/`gvar`・ボックス折り返し＆禁則＆無限ループ防止・UAX #9 BiDi・縦書き `unicode-vo`・
 //!   アンカー原点 `text_layout_metrics`・半透明塗り＋縁取り `Clear`+`Plus` 内部非汚染・`Preview::Scaled` フォント素通し・
-//!   1/3/16 スレッド決定性・E9 上界保証・24MP 段 2 ベンチ）
+//!   1/3/16 スレッド決定性・E9 上界保証・24MP レベル 2 ベンチ）
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -923,7 +923,7 @@ fn e86_8_fill_stroke_knockout_no_interior_bleed_and_gradients() {
     }
 }
 
-/// E86-9：`Preview::Scaled` で `Font` 入力が `Downscale` 継ぎ目なしで素通しされ、段 2 合成が通る＆1/3/16T 決定性。
+/// E86-9：`Preview::Scaled` で `Font` 入力が `Downscale` 継ぎ目なしで素通しされ、レベル 2 合成が通る＆1/3/16T 決定性。
 #[test]
 fn e86_9_preview_scaled_font_passthrough_and_multithread_determinism() {
     let engine = Engine::new().unwrap();
@@ -937,7 +937,7 @@ fn e86_9_preview_scaled_font_passthrough_and_multithread_determinism() {
     let font = generate_font_value(FontPreset::Standard).unwrap();
 
     let text_params = TextRenderParams {
-        text: "Kura 文字レイヤー\nPreview 段 2".into(),
+        text: "Kura 文字レイヤー\nPreview レベル 2".into(),
         font_size: 64.0,
         stroke: Some(TextStroke {
             color: [0, 0, 0, 255],
@@ -1011,7 +1011,7 @@ fn e86_9_preview_scaled_font_passthrough_and_multithread_determinism() {
     assert_eq!(
         lvl_plan.plan.level(),
         2,
-        "Font 入力が full_set へ引きずり込まれず段 2 で組めること（fallback={:?}）",
+        "Font 入力が full_set へ引きずり込まれずレベル 2 で組めること（fallback={:?}）",
         lvl_plan.fallback
     );
     assert!(lvl_plan.fallback.is_none());
@@ -1031,7 +1031,7 @@ fn e86_9_preview_scaled_font_passthrough_and_multithread_determinism() {
         ),
     ]);
 
-    // 1 / 3 / 16 スレッドでレベル 0・段 2 とも 1 ビット完全一致
+    // 1 / 3 / 16 スレッドでレベル 0・レベル 2 とも 1 ビット完全一致
     for plan in [&full_plan, &lvl_plan.plan] {
         let mut results = Vec::new();
         for threads in [1usize, 3, 16] {
@@ -1146,7 +1146,7 @@ fn e86_9_preview_scaled_font_passthrough_and_multithread_determinism() {
     }
 }
 
-/// E86-10（`#[ignore]`）：24MP（6000×4000）背景＋40 字日英混在文字レイヤーの段 2（1500×1000）
+/// E86-10（`#[ignore]`）：24MP（6000×4000）背景＋40 字日英混在文字レイヤーのレベル 2（1500×1000）
 /// 編集プレビュー 1 操作を 3 スレッド（`--release`）で計測し、p95 ≤ 25 ms を確認する。
 #[test]
 #[ignore]
@@ -1268,7 +1268,7 @@ fn e86_10_bench_24mp_text_preview_stage2() {
 
     pool.install(|| {
         let mut cache = NodeCache::new(512 << 20);
-        // ウォームアップ（背景の段 2 Downscale をキャッシュへ乗せる）
+        // ウォームアップ（背景のレベル 2 Downscale をキャッシュへ乗せる）
         let g0 = make_graph(0);
         let p0 = engine.compile(&g0, &shapes).unwrap();
         let l0 = engine.plan_level(&p0, 2).unwrap();
@@ -1302,7 +1302,7 @@ fn e86_10_bench_24mp_text_preview_stage2() {
             "[M25 Stage 1 24MP level-2 text preview, 3T] p50={p50:.2} ms, p95={p95:.2} ms, max={:.2} ms",
             samples_ms[samples_ms.len() - 1]
         );
-        assert!(p95 <= 25.0, "24MP 段 2 文字プレビュー p95={p95:.2} ms > 25 ms");
+        assert!(p95 <= 25.0, "24MP レベル 2 文字プレビュー p95={p95:.2} ms > 25 ms");
     });
 }
 

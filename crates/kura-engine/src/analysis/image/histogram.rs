@@ -299,7 +299,7 @@ pub fn count_raster(px: &Raster, mon: &dyn Monitor) -> Result<HistogramOutput, E
 }
 
 /// 表示用ヒストグラム：`PartialValue` の型バリアを保ったまま、指定フレームの全タイルが揃っていることを確認して
-/// [`count_raster`] で数える（解析キャッシュには登録しない。縮小段・範囲描画の値から呼ばれる）。
+/// [`count_raster`] で数える（解析キャッシュには登録しない。縮小レベル・範囲描画の値から呼ばれる）。
 pub fn count_partial(
     pv: &PartialValue,
     frame: u32,

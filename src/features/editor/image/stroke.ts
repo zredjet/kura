@@ -8,8 +8,8 @@
  *   `Uint16Array` 累積マスクで 60fps 仮描画する（単クリックでも始点 1 ダブ保証、エンジン `apply_soft_stroke` と 1 ビット同一規則）。
  * - `GradientOverlay`：M23 グラデーションのドラッグ中 60fps ライブ仮描画。`applyGradientRgba8`（凍結 64×64 ブルーノイズ共有）
  *   と整数 15 合成モードで描画し、確定後は `OverlayTracker` により Rust タイル到着まで 0 ms フリッカーなしで引き継ぐ。
- * - `StrokeOverlay`：仮の画素を 256 の区画ごとの RGBA のバー（色）とオーバーレイ（アルファ）に持つ。描き方は重ねる（色を
- *   source-over または整数 15 合成モード）・置き換え（オーバーレイで destination-out してから色）・消しゴム（オーバーレイで destination-out）・
+ * - `StrokeOverlay`：仮の画素を 256 の区画ごとの RGBA の配列（色）とカバレッジ（アルファ）に持つ。描き方は重ねる（色を
+ *   source-over または整数 15 合成モード）・置き換え（カバレッジで destination-out してから色）・消しゴム（カバレッジで destination-out）・
  *   `eraseGuide`（レイヤー文書での非破壊仮軌跡：背景をくり抜かずに表示）。
  * - `OverlayTracker`：仮のストローク・グラデーションの寿命管理。
  */
@@ -238,7 +238,7 @@ export interface OverlayChunk {
   readonly cy: number;
   /** 色（RGBA のストレート。置いた画素だけ）。 */
   readonly color: Uint8ClampedArray;
-  /** オーバーレイ（置いた画素のアルファ `0..=255`）。 */
+  /** カバレッジ（置いた画素のアルファ `0..=255`）。 */
   readonly mask: Uint8ClampedArray;
   /** 内容が変わるたびに増える（描く側が貼り直す）。 */
   version: number;

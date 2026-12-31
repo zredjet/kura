@@ -5,19 +5,19 @@
 //!
 //! - 表示の要求（`AudioViewport::spectro`）が、ポート（ノードの入力・出力。なければ出力）・チャンネルの選び方（分ける・1 つ）・
 //!   面の幅（CSS の画素）・作り始め位置（再生位置か、止まっていればカーソル。出力のフレーム）を指す。
-//! - レベル：見えている区間（`AudioViewport::visible`。なければ全体）をポートのフレームに写像（下流の resample・trim のコピーを
+//! - レベル：見えている区間（`AudioViewport::visible`。なければ全体）をポートのフレームに写像し（下流の resample・trim の写像を
 //!   通す）、「1 画素に 1 列以上」の最も粗いレベルを選ぶ（[`pick_level`]：1 列のサンプル f_l·hop × 幅 ≤ 区間のサンプル）。要求する量
-//!   （段 l 以上の列 × チャンネル。[`chunk_bytes`]）が [`SPECTRO_BYTES`] を超えれば 1 レベルずつ粗くし、いちばん粗いレベルでも
+//!   （レベル l 以上の列 × チャンネル。[`chunk_bytes`]）が [`SPECTRO_BYTES`] を超えれば 1 レベルずつ粗くし、いちばん粗いレベルでも
 //!   超えれば作り始め位置から遠いタイルを切る（切ったタイルは `ready`・`pending` に入らない）。
-//! - 作る順：段 l のタイル（f_l チャンク）を作り始め位置に近い順に並べ、ストアに欠けたチャンクを続いたまとまり（
-//!   `group_chunks` まで）ごとに作る。1 つのまとまりはポートを 1 回だけ流し、要るチャンネルをすべて式に通して、段 l 以上の
+//! - 作る順：レベル l のタイル（f_l チャンク）を作り始め位置に近い順に並べ、ストアに欠けたチャンクを続いたまとまり（
+//!   `group_chunks` まで）ごとに作る。1 つのまとまりはポートを 1 回だけ流し、要るチャンネルをすべて式に通して、レベル l 以上の
 //!   列をストア（アナライザと分け合う。面はどちらか一方）に入れる。
 //! - 1 回の要求で作る量：バックグラウンドの要求は区切りの締め切りで（波形のレベル・計測が残っていれば半分。`Limit::split`）、ほかの要求
 //!   （編集操作・表示・ストリーミング求解の間の表示）は `INLINE_CHUNKS` チャンクまで。速さの見積もりはアナライザと分ける（1 チャンクで
 //!   流すのは同じでも、通すチャンネルの数が違う）。操作中は、前の要求からキーが変わったポートを作らない（画面は前のキーの画像のまま。
 //!   アナライザと同じ規則）。
 //! - 部分の作り直し：文書の出力は、アナライザと同じキーの移り（`Lineage`）で、変わった区間に掛からないチャンクの列を前のキーから
-//!   全段コピーする。
+//!   全レベルでコピーする。
 
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -254,7 +254,7 @@ impl Editor {
             .spectro
             .same_key(req.node, req.side, key);
         let may_build = !avp.interacting || same_key;
-        // 部分の作り直し（文書の出力だけ）：前のキーの列のうち、変わった区間に掛からないものをコピーする（要求する段以上だけ）
+        // 部分の作り直し（文書の出力だけ）：前のキーの列のうち、変わった区間に掛からないものをコピーする（要求するレベル以上だけ）
         self.inherit_tiles(st, &port, &params, &codes, &wanted, level..params.levels());
         let has = |p: &super::super::Published, c: u64| {
             codes
@@ -365,7 +365,7 @@ impl Editor {
         })
     }
 
-    /// ポートのチャンク [c0, c1) を 1 回だけ流し、チャンネル `channels` を式に通して、段 `level` 以上の列をストアに入れる。
+    /// ポートのチャンク [c0, c1) を 1 回だけ流し、チャンネル `channels` を式に通して、レベル `level` 以上の列をストアに入れる。
     #[allow(clippy::too_many_arguments)]
     fn build_spectro(
         &self,
@@ -427,15 +427,15 @@ mod tests {
         assert_eq!(pick_level(&p, 1_000 * col(3), 1_000), 3);
         assert_eq!(pick_level(&p, u64::MAX, 1_000), 3, "いちばん粗いレベルまで");
         assert_eq!(pick_level(&p, 10, 0), 0, "幅 0 は 1");
-        // 60 分の 48 kHz を 1,500 画素で：段 3（1 列 65,536 サンプル）
+        // 60 分の 48 kHz を 1,500 画素で：レベル 3（1 列 65,536 サンプル）
         assert_eq!(pick_level(&p, 60 * 60 * 48_000, 1_500), 3);
-        // 192 kHz は段 2（16 フレーム）まで
+        // 192 kHz はレベル 2（16 フレーム）まで
         let hi = params(192_000);
         assert_eq!(hi.levels(), 3);
         assert_eq!(pick_level(&hi, u64::MAX, 1), 2);
     }
 
-    /// 1 チャンクの量は段 l 以上の列の和。
+    /// 1 チャンクの量はレベル l 以上の列の和。
     #[test]
     fn chunk_bytes_sum_the_coarser_levels() {
         let p = params(48_000);
@@ -473,7 +473,7 @@ mod tests {
     fn plans_coarsen_then_cut() {
         let p = params(48_000);
         let c = AUDIO_CHUNK as u64;
-        // レベル 0 を選ぶ幅で 300 チャンク・2 チャンネル：レベル 0 は約 25 MB で収まらず、段 1 で収まる
+        // レベル 0 を選ぶ幅で 300 チャンク・2 チャンネル：レベル 0 は約 25 MB で収まらず、レベル 1 で収まる
         let span = [(0, 300 * c)];
         let width = u32::try_from(300 * 64).unwrap();
         assert_eq!(pick_level(&p, 300 * c, width), 0);

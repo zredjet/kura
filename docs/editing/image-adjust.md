@@ -28,11 +28,11 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
 - **整数だけの操作**（反転・ポスタリゼーション・しきい値・ノイズ）：`Numeric::Exact`。
 - **輝度 Y と灰色の係数**：Rec. 709 の係数 0.2126・0.7152・0.0722 にそろえる（f64 の Y、色相彩度明度の行列、チャンネルミキサーのモノクロの既定）。整数の Y（しきい値）は §5.2 のグレーへの変換の式。Display P3 の画像でも同じ係数を使う（M20 で作業の色空間を入れるまで）。
 - **範囲**（`reach`）：表の操作・画素ごとの操作・ビネット・ノイズは `Same`。ぼかし・アンシャープマスクは近傍の型（§19.4）、回転は回転の型（§19.5）。
-- **プレビューのレベル**（`Op::preview`）：表の操作・画素ごとの操作・ビネットは `Scaled`（引数はそのまま）。ぼかし・アンシャープマスクは半径を 2^k で割る（下限 0.1 を下回ってよい。引数の範囲を見るのは読み込み（`parse`）だけで、段の引数は通らないので、操作の `infer` では範囲を見直さない）。ノイズは量を 2^k で割る（等倍のノイズを box で縮めた値の標準偏差に合わせる。そのため `amount` は小数）。回転は §19.5。§12.7 の表に段ごとに足す。
+- **プレビューのレベル**（`Op::preview`）：表の操作・画素ごとの操作・ビネットは `Scaled`（引数はそのまま）。ぼかし・アンシャープマスクは半径を 2^k で割る（下限 0.1 を下回ってよい。引数の範囲を見るのは読み込み（`parse`）だけで、レベルの引数は通らないので、操作の `infer` では範囲を見直さない）。ノイズは量を 2^k で割る（等倍のノイズを box で縮めた値の標準偏差に合わせる。そのため `amount` は小数）。回転は §19.5。§12.7 の表に段ごとに足す。
 - **メタデータ**：調整・効果はすべて保つ。回転は §19.5。
 - **引数の種類**：新しい種類は `Levels`（チャンネル 1 つのレベル）・`Curve`（点の列）・`MixerRow`（`{r, g, b, constant}`）。カラーバランスは平らな 9 つの小数の引数にする（画面で 3 つの範囲に分けて出す）。表示の条件（`Visible`）は列挙の引数だけをキーにできるので、色相彩度明度・チャンネルミキサーのモードは列挙にする。段 4 では画面に出さない内部固定引数のフラグ `ParamSpec.hidden` を足した（`image.rotate` の `size`）。単位に `Ev` を足す。新しい種類は E53（`param_origin`）にも載せる（段 1 で `Levels`・`Curve`、段 2 で `MixerRow` を `free`、段 4 で `Size` を `source` として載せた）。フロントの `controlFor` は段 1・2 では数の欄で組み、専用の部品は段 7。
 - **§5.2 を改める箇所**（その段で直す）：形式の一覧（段 1 で直した）／「色を計算する操作は RGB(A) の 8/16 ビットだけを受ける」（M19 の調整はグレーを受け、Indexed8 をパレットのまま扱う。段 1 で直した）／「f32 と線形光はフィルタの行のバンドの中だけ」（露出・ホワイトバランスの表は段 1 で直した。ぼかし・ビネットは段 3 で直した。任意角の回転のタイル内有効入力窓と `Indexed8` の扱い・`Tables::encode` 共有は段 4 で直した）。
-- **テスト**（§17 に E58 から段ごとに足す）：ゴールデン（追記）・適合（`examples`・引数のファズ）・性質。性質は、恒等の引数で入力と同じ／単調な引数（レベルの ob ≤ ow、y が減らない点の列のカーブ、トーン・露出）で表が単調／パレットに適用した値と Rgba8 に広げてから適用した値の一致／カーブが点を通り、はみ出さない／ぼかしで一様な画像が変わらない／範囲の描画と全体の描画の一致（`reach_is_sound`）／回転の §19.5 の等しさ／自動補正の式。解析を申告する自動の操作は、E26 の対の表（`reads`・`FAKES`）・`register_analyses`・`goldens-analysis` にも足す。E32（`preview_approximates`）は、ノイズを画素の差でなく標準偏差で比べる（段の値はレベルの座標で別の乱数を引くため）。
+- **テスト**（§17 に E58 から段ごとに足す）：ゴールデン（追記）・適合（`examples`・引数のファズ）・性質。性質は、恒等の引数で入力と同じ／単調な引数（レベルの ob ≤ ow、y が減らない点の列のカーブ、トーン・露出）で表が単調／パレットに適用した値と Rgba8 に広げてから適用した値の一致／カーブが点を通り、はみ出さない／ぼかしで一様な画像が変わらない／範囲の描画と全体の描画の一致（`reach_is_sound`）／回転の §19.5 の等しさ／自動補正の式。解析を申告する自動の操作は、E26 の対の表（`reads`・`FAKES`）・`register_analyses`・`goldens-analysis` にも足す。E32（`preview_approximates`）は、ノイズを画素の差でなく標準偏差で比べる（レベルの値はレベルの座標で別の乱数を引くため）。
 
 ### 19.2 調整の操作（段 1・2）
 
@@ -74,8 +74,8 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
   - A：レベル・ホワイトバランスの引数パネルの［自動］（1 枚の画像のときだけ表示）。`edit_step` / `RequestQueue` に統合した `Step::AutoAdjust { node }` として実行し、`DocDelta.base` 連鎖や切り抜き解除・保存待機と競合させない。対象ノードの入力 0 の等倍指紋でまず解析キャッシュを引き、ミス時のみ入力直読み・値キャッシュ・部分計画（プール外 `admit_preview` ＋ `render_area(&prefix_plan, ..., Area::All)` で下流の `cache.last` や `focus` ピンを壊さない）から `image.histogram` を解いてキャッシュへ登録し、上の関数（自動レベルは既定の `clip = 0.1`・`perChannel = false` で `master` を設定し `red`・`green`・`blue` を既定恒等へ戻す；自動 WB は `amount = 100.0`）で求めた引数を `Edit::SetParams` の 1 操作（取り消し 1 操作）として確定する。文書には数が残る。
   - B：操作 `adjust.auto_levels`（`clip`・`perChannel`）と `adjust.auto_white_balance`（`amount`）。`Lift::None`・1 枚の画像だけ。グレー入力は出力もグレーのまま維持する（`auto_white_balance` はグレー入力や `amount == 0` で `needs` 空・`Reach::Same`、`amount == 0` のみ `Numeric::Exact`・他は `Float`）。`image.histogram` を申告し（§11.2）、一括加工ではアイテムごとに決まる。
 - **B のプレビューのレベル（案 1 を採用・実装。ADR-256）**：
-  - **案 1（`Preview::ScaledFullAnalysis`）**を採用した（§12.7）。線形のチェーンの継ぎ目は「最後の有効な `FullOnly`」と「最後の有効かつ解析を申告する `ScaledFullAnalysis` の直前」の後ろのほうに 1 つだけ置き（自動操作が 2 つ並べば最後の自動操作の直前が継ぎ目になり、手前の自動操作は等倍で実行）、継ぎ目直後の自動操作は `PlannedNode::need_ports` に等倍の継ぎ目ポートを結んで解析を等倍で解き（キャッシュキーは等倍計画・［自動］と完全共有、`focus_pins` でも解析をピン固定）、`Op::apply` だけを段 k の値へ適用する。解析キャッシュと `SEAM_NODE` が両方該当する高速パス（`!verify_hits`）では未キャッシュの等倍上流ノードを実行せず、`estimate.rs` でも過大計上しない。`image_regional` は変えず全体描画のままとし、座標依存の解析（将来の操作）には `LevelFallback::Analysis` を温存する。自動の操作の引数変更は NFR-11（25 ms）内で動作し、自動の操作より上流の編集操作は等倍の再描画と解析を伴うため NFR-11 対象外として実測を記録する（§19.10）。
-- **表示のヒストグラム（`edit_histogram`・ADR-256）**：操作を止めたあと（アイドル時）、出力の `frame` 全体を粗いレベル（長辺 ≥ 512 px の最も粗いレベル `coarse_level_for_long_edge`。Indexed8・フレームの列・`Dim::AtMost` 等はレベル 0）で描いた値（段 7 の傾き提案とも共有可能な内部口 `render_coarse_whole`）から、`count_partial`（`count_raster` を共有）で数えて IPC `edit_histogram(session, frame)` で送る（`{ rev, frame, r, g, b, y, count }?`）。段の値なので解析キャッシュには登録せず、出力指紋＋フレームごとに最大 8 件をセッション内でキャッシュする。`render_area(..., Area::whole_frame(frame))` を使い、`SEAM_NODE` の `cache.last` は保存・復元して表示段とのピンポンを防ぎ、進行中の表示（`edit_step`・`edit_view`）を止めず新しい要求が来たら即中断して null を返す（フロントは古い `rev` や null を破棄する）。フレームの列は表示しているフレーム 1 枚を数える。ヒストグラムの本格的な描画 UI と傾き提案の Vision 連携は段 7 のモック承認へ送る。
+  - **案 1（`Preview::ScaledFullAnalysis`）**を採用した（§12.7）。線形のチェーンの継ぎ目は「最後の有効な `FullOnly`」と「最後の有効かつ解析を申告する `ScaledFullAnalysis` の直前」の後ろのほうに 1 つだけ置き（自動操作が 2 つ並べば最後の自動操作の直前が継ぎ目になり、手前の自動操作は等倍で実行）、継ぎ目直後の自動操作は `PlannedNode::need_ports` に等倍の継ぎ目ポートを結んで解析を等倍で解き（キャッシュキーは等倍計画・［自動］と完全共有、`focus_pins` でも解析をピン固定）、`Op::apply` だけをレベル k の値へ適用する。解析キャッシュと `SEAM_NODE` が両方該当する高速パス（`!verify_hits`）では未キャッシュの等倍上流ノードを実行せず、`estimate.rs` でも過大計上しない。`image_regional` は変えず全体描画のままとし、座標依存の解析（将来の操作）には `LevelFallback::Analysis` を温存する。自動の操作の引数変更は NFR-11（25 ms）内で動作し、自動の操作より上流の編集操作は等倍の再描画と解析を伴うため NFR-11 対象外として実測を記録する（§19.10）。
+- **表示のヒストグラム（`edit_histogram`・ADR-256）**：操作を止めたあと（アイドル時）、出力の `frame` 全体を粗いレベル（長辺 ≥ 512 px の最も粗いレベル `coarse_level_for_long_edge`。Indexed8・フレームの列・`Dim::AtMost` 等はレベル 0）で描いた値（段 7 の傾き提案とも共有可能な内部口 `render_coarse_whole`）から、`count_partial`（`count_raster` を共有）で数えて IPC `edit_histogram(session, frame)` で送る（`{ rev, frame, r, g, b, y, count }?`）。レベルの値なので解析キャッシュには登録せず、出力指紋＋フレームごとに最大 8 件をセッション内でキャッシュする。`render_area(..., Area::whole_frame(frame))` を使い、`SEAM_NODE` の `cache.last` は保存・復元して表示中のレベルとのピンポンを防ぎ、進行中の表示（`edit_step`・`edit_view`）を止めず新しい要求が来たら即中断して null を返す（フロントは古い `rev` や null を破棄する）。フレームの列は表示しているフレーム 1 枚を数える。ヒストグラムの本格的な描画 UI と傾き提案の Vision 連携は段 7 のモック承認へ送る。
 
 ### 19.4 効果（段 3）
 
@@ -114,7 +114,7 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
 - **メタデータ**：`0°`（`size == None`）は `SpaceMap::Identity`、`size == None` で `rotate90` と同じになる場合（`±180°` 全 `canvas`・`±90° expand`）は `SpaceMap::Affine`（推論で入力が `Dim::AtMost` のときは `SpaceMap::Unknown`）で写像する。ほかは格子・ピボット・スライスを警告して落とす（`SpaceMap::Reset`）。
 - **届く範囲**：`Reach::Rotate { angle, radius, clamp_edge, in_size, out_size }`（`maps_positions() == true`）。逆写像は出力矩形の 4 隅を逆回転して `±(radius + 1)` 広げ、`clamp_edge == true`（`crop`）では完全に外へ出たタイルでも `[0..=W-1] × [0..=H-1]` にクランプした 1 px 端範囲を残す。順写像は、`clamp_edge == true` で入力変更矩形が入力の 4 辺に接するとき出力全体を返し、接しないときは入力座標系で `±(radius + 1)` 広げてから 4 隅を順回転し、出力側にも丸め余裕 `±1`（`floor(min − 1) .. ceil(max + 1)`）を加えて出力矩形で切る。90° 倍数でも `crop` かつ `size` が回転後サイズを超える場合は端クランプ対応のため `Reach::Rotate` を使う。
 - **作業領域（`work_bytes`）**：恒等および 90° 倍数は `Work::ZERO`（`0`）。任意角では出力タイル 1 枚（256×256）の最大逆回転窓（最大 `⌈256√2⌉ + 2(R + 1) + 2`、入力寸法で上限）に対して、`nearest` は `raw` のみ、`bilinear`・`lanczos3` は `raw + lin`（線形光 `f32` バッファ）を `per_task` として申告する。実装も必ずクランプ後の有効入力矩形のみを `try_reserve_exact` で確保し（小入力＋大 `size` での爆発防止）、交差が空の透明タイルは `read_rect`・確保自体を省く。
-- **プレビューのレベル**：`Scaled`。角度はそのまま、`lanczos3` は段 1 以上で `bilinear` に替える。`0°`・`±180°`（全 `canvas`）と `±90° keep`/`expand` は `size: None` を維持し、`±90° crop` と任意角（`Exact` 入力）では等倍出力の `⌈n/2^k⌉` を `size` に入れる。`Dim::AtMost` 入力でも `lanczos3 -> bilinear` と既存 `size` の縮小を行う。
+- **プレビューのレベル**：`Scaled`。角度はそのまま、`lanczos3` はレベル 1 以上で `bilinear` に替える。`0°`・`±180°`（全 `canvas`）と `±90° keep`/`expand` は `size: None` を維持し、`±90° crop` と任意角（`Exact` 入力）では等倍出力の `⌈n/2^k⌉` を `size` に入れる。`Dim::AtMost` 入力でも `lanczos3 -> bilinear` と既存 `size` の縮小を行う。
 - **傾きの提案**（任意。ADR-251 (7)・ADR-250）：段 4 のエンジン＋最小欄には入れず、粗いレベルの全体描画の API が入る段 5（表示のヒストグラム）および専用の回転 UI モックと合わせる段 7 以降で検討・実装する（`docs/research/m26-ml-survey.md` の実測では `VNDetectHorizonRequest` が風景 47.4% で未検出・建物 56% で 45°/90° 誤検出するため、単独ボタンは誤提案しやすく角度ガイド付きの回転 UI と合わせて設計する。ADR-255）。
 
 ### 19.6 Display P3 の表示（段 6。2026-12-20 実装、ADR-257）
@@ -160,8 +160,8 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
 
 | 項目 | 確定した目標と結果（24MP 6000×4000・3 スレッド静穏回） |
 |---|---|
-| 調整・効果・回転の引数のドラッグ（24MP の段 2） | **NFR-11（エンジンの中 p95 ≤ 25 ms）**：16 ビット `levels`（65,536 × 3 LUT 毎回再構築）p95 4.94〜5.47 ms、ぼかし σ = 50 p95 9.10〜10.87 ms・σ = 250（8 ビット 9.59〜9.83 ms・16 ビット 17.65〜17.73 ms）、任意角回転 `crop` 8.61〜8.75 ms・`expand` 11.86〜12.07 ms、自動補正引数変更 2.00〜2.09 ms。すべて達成（ビネット `roundness < 0` のみ §19.10 段 3 のとおり記録して受け入れ） |
-| 調整を重ねたチェーン（24MP の段 2） | **NFR-11（8 ビット判定・16 ビット記録）**：典型 6 操作チェーン（露出 → トーン → カーブ → 色相彩度明度 → 自然な彩度 → ビネット `roundness = 0`）の先頭 `exposure` 変更は 8 ビット p95 18.80〜21.31 ms で達成、16 ビットは p95 31.70〜32.23 ms（4 スレッド 25.37〜26.57 ms・16 スレッド 12.34〜12.81 ms。ADR-254 のとおり記録して受け入れ） |
+| 調整・効果・回転の引数のドラッグ（24MP のレベル 2） | **NFR-11（エンジンの中 p95 ≤ 25 ms）**：16 ビット `levels`（65,536 × 3 LUT 毎回再構築）p95 4.94〜5.47 ms、ぼかし σ = 50 p95 9.10〜10.87 ms・σ = 250（8 ビット 9.59〜9.83 ms・16 ビット 17.65〜17.73 ms）、任意角回転 `crop` 8.61〜8.75 ms・`expand` 11.86〜12.07 ms、自動補正引数変更 2.00〜2.09 ms。すべて達成（ビネット `roundness < 0` のみ §19.10 段 3 のとおり記録して受け入れ） |
+| 調整を重ねたチェーン（24MP のレベル 2） | **NFR-11（8 ビット判定・16 ビット記録）**：典型 6 操作チェーン（露出 → トーン → カーブ → 色相彩度明度 → 自然な彩度 → ビネット `roundness = 0`）の先頭 `exposure` 変更は 8 ビット p95 18.80〜21.31 ms で達成、16 ビットは p95 31.70〜32.23 ms（4 スレッド 25.37〜26.57 ms・16 スレッド 12.34〜12.81 ms。ADR-254 のとおり記録して受け入れ） |
 | 自動の操作より前の編集操作 | **NFR-11 対象外（範囲外の記録）**：案 1（`Preview::ScaledFullAnalysis`）により上流変更は等倍ヒストグラムを再計算するため対象外（`OUT_OF_SCOPE_AUTO_UPSTREAM`、3 スレッド p50 89.61〜95.97 ms・p95 92.32〜102.03 ms） |
 | 保存（24MP 等倍、JPEG q90） | **NFR-27（空グラフ基準との壁時計差の中央値）**：ガウスぼかし σ = 50 **≤ 200 ms**（実測 90.2〜93.0 ms・純描画増分 +133 ms）、ガウスぼかし σ = 250 **≤ 250 ms**（実測 133.4〜137.1 ms・純描画増分 +182 ms）、任意角回転 12.5° `crop` Lanczos3 **≤ 350 ms**（実測 211.7〜216.7 ms・純描画増分 +288 ms）。すべて達成（典型 6 チェーン +287.8〜+290.4 ms・回転 `expand` PNG fast +646.4〜+648.2 ms は参考記録） |
 
@@ -182,7 +182,7 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
 - 画像全体の曲線のハイライト・シャドウは、局所の形（Lightroom）より不自然になる場面がある → 後の候補。
 - WKWebView の P3 の canvas が期待どおりに動かない → 段 6 で実機 WKWebView（macOS 26）の `selftest` `P9` で検証し、`getContext('2d', { colorSpace: 'display-p3' })`・`ImageData('display-p3') → createImageBitmap`・`iCCP` 付き PNG タイル・ブラシの仮描画・CSS `linear-gradient(in display-p3 to right, ...)` のすべてが sRGB クランプなしで動作することを確認した（ただし `createImageBitmap(p3Canvas)` のみ sRGB にクランプされるため使わない。§19.10・`docs/architecture.md` §4.2・ADR-257）。
 - 自動の操作のプレビューの改め方（§12.7）がレベルの計画の規約（等倍の部分の共有・継ぎ目）に触れる → 段 5 で案 1 と案 2 を比較・敵対的レビューに出したうえで、単一継ぎ目＋`need_ports` による案 1（`Preview::ScaledFullAnalysis`）として実装し、全トポロジ・キャッシュ追い出し・見積もり・`verify_hits` をテストで確認した（§12.7・§19.10・ADR-256）。
-- 大きな半径のぼかしは等倍で窓が大きく、作業領域と時間がかさむ → 段 3 で適応縦帯 3 段リングバッファにより作業領域を σ = 250・Rgba でも約 11.2 MiB／処理に抑え、`mem_smoke`（24MP・σ=250）と段 2・等倍保存の時間を確認した（§19.10・ADR-254）。
+- 大きな半径のぼかしは等倍で窓が大きく、作業領域と時間がかさむ → 段 3 で適応縦帯 3 段リングバッファにより作業領域を σ = 250・Rgba でも約 11.2 MiB／処理に抑え、`mem_smoke`（24MP・σ=250）とレベル 2・等倍保存の時間を確認した（§19.10・ADR-254）。
 
 ### 19.10 段の記録
 
@@ -203,7 +203,7 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
 | 8 ビット・レベル 0（等倍。参考） | 53.0（最大 57.8。10 回） | 10.6 |
 | 16 ビット・レベル 0（等倍。参考） | 75.7（最大 77.3。10 回） | 14.4 |
 
-  24MP の段 2 は、16 ビットの 5 つのチェーンでも NFR-11 のエンジンの中（p95 25 ms）に収まる。16 ビットの表（65,536 項目）を作る時間は、1 つの操作で 1〜2 ms ほど（レベルで R も変えると 3 つの表）。4・16 スレッドの値はベンチの出力に出る。
+  24MP のレベル 2 は、16 ビットの 5 つのチェーンでも NFR-11 のエンジンの中（p95 25 ms）に収まる。16 ビットの表（65,536 項目）を作る時間は、1 つの操作で 1〜2 ms ほど（レベルで R も変えると 3 つの表）。4・16 スレッドの値はベンチの出力に出る。
 
 **段 2（色の調整）**（2026-12-18・定数確定 2026-12-19。ADR-253）：
 
@@ -217,7 +217,7 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
 - **恒等と形式**：恒等の引数は色相彩度明度の調整のモードで 3 つが 0（色付けは彩度 0 でも輝度の灰色になるので恒等にしない）、ミキサーの色のモードの単位の行（隠れたグレーの行は見ない）、カラーバランスの 9 つが 0（輝度を保つかによらない）、ホワイトバランス・自然な彩度の 2 つが 0。恒等でない引数はどれも `Float`（ゴールデンはターゲットごと）。グレーの入力は、ホワイトバランス・カラーバランス・色付け・ミキサーの色のモードで RGB に広げ、ほかはグレーのまま（§19.1）。
 - **定数**：ホワイトバランスの k_t = 1・k_g = 0.25、カラーバランスの k_b = 0.3（`white_balance::K_T`・`K_G`・`color_balance::K_B`）は計画の案のまま凍結した（2026-12-19、利用者の決定）。±100 で動く R/B は 2^(±2k_t) 倍：k_t = 0.5 で 2 倍、1 で 4 倍、1.5 で 8 倍。補正なしの白熱灯（標準光源 A）の線形光の R/B は約 7.9 倍なので k_t = 1 の 1 つでは修正しきらないが、1 目盛りの細かさを優先し、極端なかぶりは必要なら重ねる前提で k_t = 1 に確定した。
 - **引数の種類**：`ParamKind::MixerRow`（`{r, g, b, constant}`。4 つとも欠かせない。範囲は読み込みで見る：`channel_mixer::out_of_range`）。E53 の表には `free`。行そのものを欠いた引数は行ごとの既定。色相彩度明度・チャンネルミキサーのモードは列挙で、モードの引数を表示の条件で出し分ける。フロントの欄は、ミキサーの行を 4 つの % の欄（レベルの欄と同じ部品 `NumberGroupParam`。ない項目は既定値で埋めて行全体を送る）。
-- **プレビューのレベルの近さ**（E32 の `preview_approximates`。段 1・2 の最大の差）：ホワイトバランス 7〜9・色相彩度明度 35〜36・色付け 15〜17・自然な彩度 52〜62・カラーバランス 9・チャンネルミキサー 7〜8（PSNR 41.0〜55.9 dB）。自然な彩度は F_max で色ごとに倍率が変わる部分で差が大きい。
+- **プレビューのレベルの近さ**（E32 の `preview_approximates`。レベル 1・2 の最大の差）：ホワイトバランス 7〜9・色相彩度明度 35〜36・色付け 15〜17・自然な彩度 52〜62・カラーバランス 9・チャンネルミキサー 7〜8（PSNR 41.0〜55.9 dB）。自然な彩度は F_max で色ごとに倍率が変わる部分で差が大きい。
 - **実測**（M4 Max・release。`tests/bench_preview.rs` の `bench_color_param_change`。24MP の写真に 露出 → トーン → カーブ → ホワイトバランス → 色相彩度明度 → 自然な彩度 → カラーバランス → チャンネルミキサー の 8 つのチェーン、1 つの引数を変えて描き直す。エンジンの中、p50／p95 ms、3 スレッド。計測の開始の 1 分の load average 3.7）：
 
 | 深さ・段 | 先頭（露出）を変える＝8 つを描き直す | 色相彩度明度から後ろの 4 つ | 最後（チャンネルミキサー）だけ |
@@ -227,7 +227,7 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
 | 8 ビット・段 1（参考） | 68.18／71.28 | 55.28／56.13 | 7.62／7.80 |
 | 16 ビット・段 1（参考） | 75.39／76.51 | 57.48／57.94 | 8.61／8.84 |
 
-  24MP の段 2 は、16 ビットの 8 つのチェーンでも NFR-11 のエンジンの中（p95 25 ms）に収まる。余裕は約 3 ms なので、段 3 でビネットを足した典型のチェーン（§19.9）を再計測する。段 2 で 1 つの操作が足す時間（p50 の差。8 ビット）は、自然な彩度が約 6 ms でいちばん長く、色相彩度明度が約 3 ms、カラーバランスが約 3 ms、チャンネルミキサーが約 2 ms、表の操作は 1 ms 前後。段 1（拡大して見るとき）は 1 つのチェーンに色を混ぜる操作を重ねると 25 ms を大きく超える。
+  24MP のレベル 2 は、16 ビットの 8 つのチェーンでも NFR-11 のエンジンの中（p95 25 ms）に収まる。余裕は約 3 ms なので、段 3 でビネットを足した典型のチェーン（§19.9）を再計測する。段 2 で 1 つの操作が足す時間（p50 の差。8 ビット）は、自然な彩度が約 6 ms でいちばん長く、色相彩度明度が約 3 ms、カラーバランスが約 3 ms、チャンネルミキサーが約 2 ms、表の操作は 1 ms 前後。段 1（拡大して見るとき）は 1 つのチェーンに色を混ぜる操作を重ねると 25 ms を大きく超える。
 
 **段 3（効果）**（2026-12-19。ADR-254）：
 
@@ -236,7 +236,7 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
   - `ops::filter::blur_core`（`filter.gaussian_blur` と `filter.unsharp_mask` で共有）：乗算済み固定小数 `2^24`（`u32`）・和 `u64`（乗算逆数による厳密一致除算）。端の画素の延長は入力の段で行い、ボックスぼかしの 3 回は延長した値へそのまま適用する（偶数の `d` の左右半画素寄せが端でも打ち消し、`σ = 2` の境で本物のガウスと連続し、窓・バンドの分け方に依らない）。実支持半径 `r ≤ 64` は 1 タイルごと、`r > 64` は要求タイルのみで構成した最大 2 タイル列（512 px 幅）の縦帯に分け（`Raster::from_ready_tiles`）、縦方向は 3 段の流しリングバッファ（最大 σ=250・Rgba でも 1 処理あたり 11,702,272 B = 約 11.2 MiB、画像高さに依らない）で処理する。冒頭で `pick` 格子・`base` の寸法・形式と中止を検証し、`work_bytes` を両操作で申告し、大型確保は `try_reserve_exact` で失敗時に `Limit` を返す。
   - `imaging::linear::Tables::encode`：8 ビットは 4,096 バケット（8 KiB）、16 ビットは 1,024 分割の区分線形推定表（4 KiB）＋ `enc` 照合で、全 `f32` 値（しきい値 ±1 ULP・特殊値・100 万点）について `encode(l, &t.enc)` とビット単位で一致する高速化を入れた。
   - `filter.vignette`：列・行ごとの `|u|^p`・`|w|^p` 表を事前計算し、滑らか補間は仕様式どおり真の除算 `(d - e0) / (e1 - e0)` を使い、`s ≤ s_lo`（`e = 0` で入力コピー）・`s ≥ s_hi`（`e = 1`）の安全余裕 `1e-12` による短絡で素朴式とビット単位で一致する（`feather = 17`・`33` 等の非 2 冪を含む）。
-  - `filter.noise`：`K = 1_859_775_393`（`0x6ed9_eba1`）、`rng_at(seed, y, x·k)` を行区間の先頭で 1 回作って順に読む。極小 `amount > 0`（プレビュー高段等で量子化振幅 `A == 0` になる場合やサブノーマル値が `preview_params` で 0 に落ちるのを `scale_positive` で防ぐ場合を含む）でも推論どおり形式を広げて返す。
+  - `filter.noise`：`K = 1_859_775_393`（`0x6ed9_eba1`）、`rng_at(seed, y, x·k)` を行区間の先頭で 1 回作って順に読む。極小 `amount > 0`（プレビューの粗いレベル等で量子化振幅 `A == 0` になる場合やサブノーマル値が `preview_params` で 0 に落ちるのを `scale_positive` で防ぐ場合を含む）でも推論どおり形式を広げて返す。
   - 警告：`ColorSpaceAssumed` は段 1・2（露出・ホワイトバランス）とそろえて段 3 では出さず、段 6（§19.6）で一括して見直す。
   - UI：「操作を追加」の分類に「画像の効果」（`filter`）を「画像の調整」の直後に追加（`opsCatalog.ts`・`ja.ts`・`bindings.ts`）。
 - **凍結した定数**（2026-12-19、利用者の決定）：ビネットの `m0 = 0.4〜1.4`・`f0 = 0.05〜1.5`・`p = 2 + 6|r|`、ノイズの標準偏差 `0.25·amount/100`・`K = 1_859_775_393`（`0x6ed9_eba1`）、ぼかしの固定小数 `2^24`・本物のガウスとの境 `σ = 2.0` はすべて計画（§19.4）の案のまま凍結した。
@@ -249,7 +249,7 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
   - `jpeg-blur-unsharp-png`（1536×1024・σ=100 ぼかし → r=100 アンシャープ → PNG fast。常時ケース）：読む 9.2 MiB（見積もり 18.0）・通し実測 **23.7 MiB**（見積もりピーク 48.2 MiB：描く 23.7・書く 20.0・持ち越し 13.5＋14.7・基準 2.4 MiB）。
   - `jpeg-24mp-blur250-jpeg`（24MP Rgb8・σ=250 → JPEG）：読む 138.5 MiB（見積もり 274.7）・通し実測 **209.5 MiB**（見積もりピーク 643.1 MiB：描く 162.4・書く 412.0・持ち越し 206.0＋25.1・基準 2.4 MiB）。
   - `jpeg-24mp-rgba-blur250-png`（24MP Rgba8・σ=250 → PNG fast）：読む 138.4 MiB（見積もり 274.7）・通し実測 **276.7 MiB**（見積もりピーク 589.3 MiB：描く 285.3・書く 258.3・持ち越し 206.0＋125.0・基準 2.4 MiB）。
-- **実測：効果単体（24MP・段 2、3 スレッド、p50／p95 ms）**（M4 Max・release。`tests/bench_preview.rs` の `bench_filter_effects`。`Est16`＋ビネット真の除算適用後、load average 5.36）：
+- **実測：効果単体（24MP・レベル 2、3 スレッド、p50／p95 ms）**（M4 Max・release。`tests/bench_preview.rs` の `bench_filter_effects`。`Est16`＋ビネット真の除算適用後、load average 5.36）：
 
 | 効果 | 8 ビット・段 2（3 スレッド） | 16 ビット・段 2（3 スレッド） | 備考 |
 |---|---|---|---|
@@ -265,7 +265,7 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
 | ノイズ（モノクロ） | 5.80／6.38 | 5.82／6.35 | NFR-11 内 |
 | ノイズ（カラー） | 14.02／15.12 | 15.91／19.02 | NFR-11 内 |
 
-- **実測：§19.9 典型のチェーン（24MP・段 2、3／4／16 スレッド、p50／p95 ms）**（M4 Max・release。`tests/bench_preview.rs` の `bench_typical_chain_m19`。`Est16` 適用後・load average 7.17。ビネットの滑らか補間を真の除算 `/ span` に統一する前の計測だが、上の単体表で影響が誤差範囲内と確認済み）：
+- **実測：§19.9 典型のチェーン（24MP・レベル 2、3／4／16 スレッド、p50／p95 ms）**（M4 Max・release。`tests/bench_preview.rs` の `bench_typical_chain_m19`。`Est16` 適用後・load average 7.17。ビネットの滑らか補間を真の除算 `/ span` に統一する前の計測だが、上の単体表で影響が誤差範囲内と確認済み）：
 
 | 深さ・チェーン・編集操作 | 3 スレッド | 4 スレッド | 16 スレッド |
 |---|---|---|---|
@@ -313,7 +313,7 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
   - `jpeg-rotate-lanczos3-png`（1536×1024・17.5° `expand` `lanczos3` → PNG fast。常時ケース）：読む 9.1 MiB（見積もり 18.0）・通し実測 **14.1 MiB**（見積もりピーク 51.5 MiB：描く 21.8・書く 30.5・持ち越し 13.5＋7.6・基準 2.4 MiB）。
   - `jpeg-24mp-rotate-crop-jpeg`（24MP Rgb8・15.0° `crop` `lanczos3` → JPEG）：読む 138.4 MiB（見積もり 274.7）・通し実測 **143.1 MiB**（見積もりピーク 469.4 MiB：描く 113.7・書く 255.8・持ち越し 206.0＋7.6・基準 2.4 MiB）。
   - `jpeg-24mp-rotate-expand-png`（24MP Rgb8・15.0° `expand` `lanczos3` → PNG fast）：読む 138.4 MiB（見積もり 274.7）・通し実測 **183.5 MiB**（見積もりピーク 571.1 MiB：描く 217.4・書く 357.5・持ち越し 206.0＋7.6・基準 2.4 MiB）。
-- **実測：24MP 回転プレビュー（段 2・段 1、p50／p95 ms）**（M4 Max・release。`tests/bench_preview.rs` の `bench_rotate_preview_24mp`。12.5° ↔ 12.7° ドラッグ、load average 6.91）：
+- **実測：24MP 回転プレビュー（レベル 2・レベル 1、p50／p95 ms）**（M4 Max・release。`tests/bench_preview.rs` の `bench_rotate_preview_24mp`。12.5° ↔ 12.7° ドラッグ、load average 6.91）：
 
 | 深さ・段・回転 | 3 スレッド | 4 スレッド | 16 スレッド | 備考 |
 |---|---|---|---|---|
@@ -354,7 +354,7 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
     - `auto_levels_params(&HistogramOutput, clip, per_channel) -> LevelsParams`（`u128` 万分率乗算＋飽和加算、`count == 0`・未発見・`b_hi <= b_lo` は恒等、`hist.count` を実参照）。
     - `auto_white_balance_params(&HistogramOutput, amount) -> WhiteBalanceParams`（ビン `8..=247` の `dec8` 線形平均、`white_balance::K_T`/`K_G` 共有、クランプ前の `t_T` から `t_U` を算出、凍結式 `(t * (amount / 100.0) * 100.0).clamp(-100.0, 100.0)`、非有限は `0.0`）。
     - `adjust.auto_levels` v1・`adjust.auto_white_balance` v1 は専用 `Signature`（`Lift::None`、`accepts: &[ValueKind::Image]`、`MetaAccess::Map`）とし、グレー入力は出力形式もグレーのまま維持する。`Op::reach` は `Reach::Global`（`auto_white_balance` は `amount == 0.0` またはグレー入力で `Reach::Same`・`Area::Empty`・`needs` 空、`numeric_for` は `amount == 0.0` のみ `Exact`・他は `Float`）。E26 対の表・`FAKES`・`EMPTY_PLAN`・`DIRECT_NG`・`current_ops_declare_the_current_analyses` をすべて配線した。
-  - **プレビューのレベル（案 1 `Preview::ScaledFullAnalysis`）**：`render/{preview,mod,cache,area,delta,estimate}.rs` に単一継ぎ目 `seam_at`＋`PlannedNode::need_ports` を実装した。`run_node` は解決済み解析を `Op::apply` が受け取る段 k の入力 `&ins[need.input]` に紐づけて `cx.preload` 登録しつつ `need_ports` がすべてレベル 0 であることを検査する（`Solved::same_value` 維持・キャッシュヒット時は等倍値不要）。`release_schedule` は `need_ports` も走査し、`region_needs`・`render_cached_inner`（`needed_for_outputs`）・`estimate.rs`（`render_stage`）は `SEAM_NODE`＋解析キャッシュヒット（`!verify_hits`）の高速パスで未キャッシュの等倍上流ノードを実行も過大計上もしない。`analysis_fingerprint`・`verify_hit`・`focus_pins`/`pin_before` はすべて等倍 `need_ports` の指紋で統一し、`delta.rs::same_frame` に `p.need_ports == n.need_ports` を追加した。`image_regional` は変えず、`LevelFallback::Analysis` は座標依存解析のために温存した。
+  - **プレビューのレベル（案 1 `Preview::ScaledFullAnalysis`）**：`render/{preview,mod,cache,area,delta,estimate}.rs` に単一継ぎ目 `seam_at`＋`PlannedNode::need_ports` を実装した。`run_node` は解決済み解析を `Op::apply` が受け取るレベル k の入力 `&ins[need.input]` に紐づけて `cx.preload` 登録しつつ `need_ports` がすべてレベル 0 であることを検査する（`Solved::same_value` 維持・キャッシュヒット時は等倍値不要）。`release_schedule` は `need_ports` も走査し、`region_needs`・`render_cached_inner`（`needed_for_outputs`）・`estimate.rs`（`render_stage`）は `SEAM_NODE`＋解析キャッシュヒット（`!verify_hits`）の高速パスで未キャッシュの等倍上流ノードを実行も過大計上もしない。`analysis_fingerprint`・`verify_hit`・`focus_pins`/`pin_before` はすべて等倍 `need_ports` の指紋で統一し、`delta.rs::same_frame` に `p.need_ports == n.need_ports` を追加した。`image_regional` は変えず、`LevelFallback::Analysis` は座標依存解析のために温存した。
   - **エディタ統合（`kura-core`・`src-tauri`・フロント）**：
     - ［自動］（A）は `Step::AutoAdjust { node }` として `edit_step` / `RequestQueue` に統合（`Editor::run` で rayon プール外から `admit_preview` を確保し、`outside_the_pools` を厳守）。入力 0 は解析キャッシュ → 入力直読み/`peek_value` → 部分計画の `render_area(&prefix_plan, ..., Area::All)` で取得（下流の `cache.last` や `focus` ピンを破壊しない）し、`Edit::SetParams` の 1 操作（Undo 1 操作）として確定する（`adjust.levels` は `master` のみ設定し `red`・`green`・`blue` を既定恒等へ戻す）。
     - 表示用ヒストグラムは IPC `edit_histogram(session, frame)`（`EditHistogramDto { rev, frame, r, g, b, y, count }`）を追加。`coarse_level_for_long_edge(full, 512)` で長辺 ≥ 512 px の最も粗いレベルを選び、段 7 の傾き提案とも共有できる内部基盤 `render_coarse_whole`（`CoarseTarget::{Output, NodeInput}`）が `render_area(..., Area::whole_frame(frame))` で描画しつつ `SEAM_NODE` の `cache.last` を `take_last`/`restore_last` で保護する。`Latest` は supersede せず自身のキャンセルを監視して中断時は `null` を返し、`State::histograms` に最大 8 件キャッシュする。フロントは `imageStore.ts` でアイドル時に取得し古い `rev`/`frame` を破棄、`ImageParts.tsx` で 1 枚の画像の `adjust.levels`・`adjust.white_balance` に［自動］ボタンを追加した（本格ヒストグラム UI と Vision 傾き提案は段 7 のモック承認へ送る）。
@@ -362,7 +362,7 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
   - `adjust.auto_levels`（`clip: 1.0, perChannel: false`）：最大の差 23 / 21、PSNR 50.0 / 48.0 dB（上限 32）。
   - `adjust.auto_levels`（`clip: 1.0, perChannel: true`）：最大の差 16 / 18、PSNR 53.2 / 52.7 dB（上限 32）。
   - `adjust.auto_white_balance`（`amount: 100.0`）：最大の差 13 / 11、PSNR 54.6 / 54.3 dB（上限 16）。
-- **実測：24MP ヒストグラム解析・表示用ヒストグラム・段 2 自動補正（案 1）**（M4 Max・release。`tests/bench_preview.rs` の `bench_auto_adjust_preview_24mp`、load average 5.53 5.13 5.39、p50／p95 ms、上流変更のみ 10 回の p50／最大 ms）：
+- **実測：24MP ヒストグラム解析・表示用ヒストグラム・レベル 2 自動補正（案 1）**（M4 Max・release。`tests/bench_preview.rs` の `bench_auto_adjust_preview_24mp`、load average 5.53 5.13 5.39、p50／p95 ms、上流変更のみ 10 回の p50／最大 ms）：
 
 | 項目（24MP `Photo` 6000×4000） | 3 スレッド | 4 スレッド | 16 スレッド | 備考 |
 |---|---|---|---|---|
@@ -410,7 +410,7 @@ M19（画像の調整と効果）で作るものの仕様（2026-12-18 の計画
 **段 8（一括と締め）**（2026-12-20。ADR-259）：
 
 - **一括加工通し E4 と事前チェック C6（`crates/kura-core/src/edit/batch_tests.rs`・`crates/kura-devtools/src/bench_app/batch.rs`）**：
-  - `b18_m19_image_recipes_match_editor_e4`（B18）：M19 全 19 操作を含むレシピを `Rgb8`（暗暖・明寒）・`Rgba8`・`Gray8`・`Indexed8`・Display P3 ICC 付き・`Rgb16` の 7 アイテムへ一括適用（上書き・別名・編集済みアイテムへの末尾への連結・一括 Undo）し、実エディタ保存との BLAKE3 バイト完全一致（E4）、Display P3 ICC 保持、アイテム別自動補正解析、シード付き `filter.noise` のスレッド数非依存決定性（1 vs 4 スレッド）を検証した。
+  - `b18_m19_image_recipes_match_editor_e4`（B18）：M19 全 19 操作を含むレシピを `Rgb8`（暗暖・明寒）・`Rgba8`・`Gray8`・`Indexed8`・Display P3 ICC 付き・`Rgb16` の 7 アイテムへ一括適用（上書き・別名・編集済みアイテムのヘッドへの連結・一括 Undo）し、実エディタ保存との BLAKE3 バイト完全一致（E4）、Display P3 ICC 保持、アイテム別自動補正解析、シード付き `filter.noise` のスレッド数非依存決定性（1 vs 4 スレッド）を検証した。
   - `c6_m19_precheck_work_bytes_format_widening_and_skips`（C6）：`gaussian_blur(σ=250)`・`unsharp_mask(r=250)`・`image.rotate(15°, expand/crop, lanczos3)` の `Op::work_bytes` が `precheck(...).memory_peak` に反映されること（`rotate(expand, lanczos3) > rotate(expand, nearest)` および `rotate(crop, lanczos3) > exposure`）、狭い予算での成功／`TooLarge` 予測と実実行結果の完全一致、`Gray8 → Rgb8` 3 倍ディスク見積もり・`rotate(keep)`＋JPEG の `Loss::Alpha`・`auto_*` の音声／`Frames` `NotApplicable` スキップ予測一致を検証した。
   - `kura-devtools bench batch --adjust` を追加し、640×480 JPEG 100 件への M19 10 操作レシピ適用（3/4/16 スレッド 上書き 1,733 / 1,340 / 532 ms、別名 1,747 / 1,342 / 544 ms、後のジョブ 15 ms）と実エディタ保存 10 件の E4 完全一致を確認した。
 - **ファズ網羅（`crates/kura-engine/src/testing/m19_args.rs`・`fuzz/fuzz_targets/m19_args.rs`・`crates/kura-engine/tests/fuzz_smoke.rs`）**：

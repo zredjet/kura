@@ -7,8 +7,8 @@
 //!   - 等倍の全体（[`EditorPath::render`]・[`EditorPath::step`]・[`EditorPath::digests`]）：`Engine::render_cached`（キャッシュ・
 //!     差分の適用・変わった範囲）。NFR-16 の照合（ダイジェスト）に使う。
 //!
-//!   M12 のエディタと同じストリームで、予算の確保（`admit_cached`）は呼び出し側が編集操作の適用（[`EditorPath::apply`]）・レベルの計画
-//!   （[`EditorPath::plan_view`]）と描画の間に挟む（kura-core の `EngineRuntime::admit_preview` はプールの外で呼ぶため、段を
+//!   M12 のエディタと同じ手順で、予算の確保（`admit_cached`）は呼び出し側が編集操作の適用（[`EditorPath::apply`]）・レベルの計画
+//!   （[`EditorPath::plan_view`]）と描画の間に挟む（kura-core の `EngineRuntime::admit_preview` はプールの外で呼ぶため、レベルを
 //!   分けてある）。
 //! - 一括の経路（[`bulk_render`]）：正規の JSON → `Engine::load` → `compile` → `render`（キャッシュなし）。E4・NFR-16 の比べる相手。
 //!
@@ -46,7 +46,7 @@ pub enum Step {
 /// 表示の経路で描いた結果（[`EditorPath::render_view`]・[`EditorPath::render_preview`]）。
 #[derive(Debug)]
 pub struct LevelRender {
-    /// 実際に描いた段（レベルの計画にできなければ 0）。
+    /// 実際に描いたレベル（レベルの計画にできなければ 0）。
     pub level: u8,
     /// レベル 0 に落ちた理由（レベルの計画にできたか、レベル 0 を求めたときは None）。
     pub fallback: Option<LevelFallback>,
@@ -151,8 +151,8 @@ impl EditorPath {
         self.render(engine, false, &NoMonitor)
     }
 
-    /// 表示する段 `level` の計画を作る（`Engine::plan_level`。レベル 0 は今の計画のまま）。描く前の予算の確保
-    /// （[`EditorPath::view_parts`]）と表示の経路（[`EditorPath::render_view`]）が使う。実際に描く段を返す（レベルの計画に
+    /// 表示するレベル `level` の計画を作る（`Engine::plan_level`。レベル 0 は今の計画のまま）。描く前の予算の確保
+    /// （[`EditorPath::view_parts`]）と表示の経路（[`EditorPath::render_view`]）が使う。実際に描くレベルを返す（レベルの計画に
     /// できなければ 0）。
     pub fn plan_view(&mut self, engine: &Engine, level: u8) -> Result<u8, EngineError> {
         let lp = engine.plan_level(&self.plan, level)?;
@@ -193,7 +193,7 @@ impl EditorPath {
     }
 
     /// プレビューのレベル `level` で、表示の経路で描く（[`EditorPath::plan_view`] → [`EditorPath::render_view`]。NFR-11 の写真は
-    /// 段 [`super::cases::PHOTO_LEVEL`]）。返す [`LevelRender::level`] が実際に描いた段で、呼び出し側は `level` と違えば
+    /// レベル [`super::cases::PHOTO_LEVEL`]）。返す [`LevelRender::level`] が実際に描いたレベルで、呼び出し側は `level` と違えば
     /// [`super::PHOTO_FALLBACK`] を表に出す。
     pub fn render_preview(
         &mut self,
@@ -204,7 +204,7 @@ impl EditorPath {
         self.render_view(engine, &NoMonitor)
     }
 
-    /// 編集操作を適用して、段 `level` で表示の経路で描く（[`EditorPath::apply`] → [`EditorPath::render_preview`]）。
+    /// 編集操作を適用して、レベル `level` で表示の経路で描く（[`EditorPath::apply`] → [`EditorPath::render_preview`]）。
     pub fn show(
         &mut self,
         engine: &Engine,
@@ -474,7 +474,7 @@ mod tests {
         assert_eq!(ed.session().history_len(), 3);
         // 入力はキャッシュの外の値として数えている
         assert!(ed.cache().bytes() >= 40 * 30 * 4);
-        // 表示の経路：段 2 の計画で描き、レベル 0 に戻すと全体を描き直す。予算の確保に渡すのは表示する計画
+        // 表示の経路：レベル 2 の計画で描き、レベル 0 に戻すと全体を描き直す。予算の確保に渡すのは表示する計画
         let lv = ed.render_preview(&engine, 2).unwrap();
         assert_eq!((lv.level, lv.fallback.clone()), (2, None));
         let (plan, inputs, cache) = ed.view_parts();

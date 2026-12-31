@@ -224,7 +224,7 @@ fn build_layered_dag(
 
 /// E66-1：10 レイヤー・20 レイヤー DAG で最上段のブランチのノードを `focus` にして連続編集したとき、
 /// タイトなキャッシュ容量でも合流先の下側メインチェーン合成結果（`spine_{L-1}`）がピン保持されて、
-/// 下層レイヤー（1..L-1）の再計算が 0 回（キャッシュヒット）になること（段 2 とレベル 0 の両方）。
+/// 下層レイヤー（1..L-1）の再計算が 0 回（キャッシュヒット）になること（レベル 2 とレベル 0 の両方）。
 #[test]
 fn e66_focus_pins_keep_spine_merge_input_and_avoid_lower_recompute() {
     let engine = engine();
@@ -233,7 +233,7 @@ fn e66_focus_pins_keep_spine_merge_input_and_avoid_lower_recompute() {
     let inputs = fin_one(&bg);
 
     for layers in [10usize, 20usize] {
-        // (a) 段 2 プレビュー（128×96 RGBA8 ≒ 48 KiB／枚）：上限を 8 枚分（全 20 層分より遥かに小さい）に絞る
+        // (a) レベル 2 プレビュー（128×96 RGBA8 ≒ 48 KiB／枚）：上限を 8 枚分（全 20 層分より遥かに小さい）に絞る
         let (g0, ops0, blends0) = build_layered_dag(512, 384, layers, 0.1, false);
         let focus_op = ops0[layers - 1];
         let spine_below = blends0[layers - 2];
@@ -569,7 +569,7 @@ fn e66_bfs_graph_normalized_to_dfs_keeps_estimate_peak_o1() {
 
 /// E66-5：疎な全ゼロ `image.blank` の見積もりが 0 B であること（非ゼロ塗りは通常の 96 MiB）、
 /// および 24MP 10 レイヤー基準構成（背景 1＋疎レイヤー 5＋調整 4）が 8 GB Mac 予算（2 GiB・予約枠 1 GiB）の
-/// `CacheLease` で段 2 プレビュー・レベル 0 見積もりともに余裕をもって通ること。
+/// `CacheLease` でレベル 2 プレビュー・レベル 0 見積もりともに余裕をもって通ること。
 #[test]
 fn e66_sparse_blank_estimate_zero_bytes_and_24mp_10layer_fits_default_reserved() {
     let engine = engine();
@@ -721,7 +721,7 @@ fn e66_sparse_blank_estimate_zero_bytes_and_24mp_10layer_fits_default_reserved()
         .unwrap();
     assert!(
         est10_lv2.peak < 350 * MIB,
-        "24MP 10 レイヤー段 2 見積もり {} MiB が 350 MiB 未満に収まること",
+        "24MP 10 レイヤー・レベル 2 の見積もり {} MiB が 350 MiB 未満に収まること",
         est10_lv2.peak / MIB
     );
 

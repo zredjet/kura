@@ -109,7 +109,7 @@ describe('解いた画像', () => {
     expect(t.count).toBe(2);
   });
 
-  it('段を替えたとき、その段の古い rev の画像は捨てる', () => {
+  it('レベルを替えたとき、そのレベルの古い rev の画像は捨てる', () => {
     const t = new TileTable();
     const old = bitmap();
     const keep = bitmap();

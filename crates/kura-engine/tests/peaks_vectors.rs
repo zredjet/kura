@@ -96,7 +96,7 @@ fn valid() -> (Json, Vec<u8>) {
             &audio(22_050, 1, 1_000),
             Some((256, 4_096)),
         ),
-        // 3 チャンネル：段 256 は 3 ビン × 3 チャンネル（36 バイト）で詰め物 4 バイト
+        // 3 チャンネル：レベル 256 は 3 ビン × 3 チャンネル（36 バイト）で詰め物 4 バイト
         valid_case("three-channels", &audio(48_000, 3, 700), Some((256, 1_024))),
         // NaN・±∞・1 を超える値（16 ビットの格子で端に止まる。NaN のあるビンは 0 を含む）、全部が NaN のビン（3 つ目）
         valid_case(
@@ -145,7 +145,7 @@ fn invalid(good: &[u8]) -> Json {
     let put_u64 =
         |b: &mut Vec<u8>, at: usize, v: u64| b[at..at + 8].copy_from_slice(&v.to_le_bytes());
     let get_u64 = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
-    // レベル 0 のデータの位置と、段 1 のデータの終わり（段 2 の前の詰め物）
+    // レベル 0 のデータの位置と、レベル 1 のデータの終わり（レベル 2 の前の詰め物）
     let level0 = get_u64(good, 32 + 16) as usize;
     let level1 = get_u64(good, 32 + 24 + 16) as usize;
     let level2 = get_u64(good, 32 + 48 + 16) as usize;

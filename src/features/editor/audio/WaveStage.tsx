@@ -26,7 +26,7 @@ const DEFAULT_INSETS: WaveInsets = { top: 64, right: 16, bottom: 96, left: 16 };
 
 /** 上部（`data-editor-top`）と下のカプセル（`data-editor-capsule`）を避ける余白。左右は --space-4。 */
 export function measureWaveInsets(host: HTMLElement): WaveInsets {
-  // スペクトルの面の帯域（M17 段 5）は舞台の中の枠に入るので、エディタのルートから探す
+  // スペクトルの面の領域（M17 段 5）は舞台の中の枠に入るので、エディタのルートから探す
   const stage = host.closest('[data-editor]') ?? host.parentElement;
   const box = host.getBoundingClientRect();
   const top = stage?.querySelector('[data-editor-top]')?.getBoundingClientRect();

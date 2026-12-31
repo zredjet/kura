@@ -656,7 +656,7 @@ impl Snapshot {
             .map(|n| NodeView::of(n))
     }
 
-    /// 出力 0 から入力 0 をたどるメインチェーン主チェーンのノード ID 列（起点側 → 出力 0 側）を返す。
+    /// 出力 0 から入力 0 をたどるメインチェーンのノード ID 列（起点側 → 出力 0 側）を返す。
     pub fn backbone_chain(&self) -> Result<Vec<NodeId>, EngineError> {
         let refs: Vec<(NodeId, &str, &[PortRef])> = self
             .nodes
@@ -693,7 +693,7 @@ impl Snapshot {
     }
 
     /// `older` と共有していない部分の見積もり（バイト。履歴の上限に使う）：変えたヘッダ・ノードの正規の JSON の長さ。追記なら
-    /// 足した要素の長さと、写像した切れ目・切れ目の列の番地の量。
+    /// 足した要素の長さと、コピーした切れ目・切れ目の列の番地の量。
     pub(crate) fn unshared_bytes(&self, older: &Snapshot) -> u64 {
         let mut bytes = if Arc::ptr_eq(&self.head, &older.head) {
             0

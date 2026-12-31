@@ -1,6 +1,6 @@
 //! `bench edit` の変形 4 操作（M24 段 7。`--group transform`。docs/editing.md §24.7〜§24.8・requirements.md NFR-11・NFR-16）：
 //!
-//! - NFR-11（合成 24MP 写真 `6000×4000` の段 2 プレビュー `1500×1000`、`p95 ≤ 25 ms`）：
+//! - NFR-11（合成 24MP 写真 `6000×4000` のレベル 2 プレビュー `1500×1000`、`p95 ≤ 25 ms`）：
 //!   1. `photo-transform-free-expand`：単一画像 `image.transform` v1（`expand`/`transparent`/`lanczos3`）射影 4 隅ハンドルドラッグ 1 操作
 //!   2. `photo-transform-layers10-top`：10 層レイヤー文書・最上段レイヤー自由変形ハンドルドラッグ（`Edit::SetMultiParams` で `image.transform` と `layer.blend.offset` を同時更新、下層メインチェーンピン保持 `misses <= 2`）
 //!   3. `photo-perspective-sliders`：`image.perspective` v1（`sliders`/`crop`/`lanczos3`）垂直・水平ドラッグ 1 操作
@@ -708,7 +708,7 @@ fn open_editor_for_case<'r>(
     Editor::open_multi(rt, &tc.graph, inputs, tc.focus, PHOTO_LEVEL)
 }
 
-/// 入口：選んだ NFR（11・16）に応じて M24 変形 4 系統の 24MP 段 2 プレビューと NFR-16 決定性を測る。
+/// 入口：選んだ NFR（11・16）に応じて M24 変形 4 系統の 24MP レベル 2 プレビューと NFR-16 決定性を測る。
 pub(super) fn bench(ctx: &mut Ctx, check: bool) -> Result<(), String> {
     let timed = ctx.wants(11);
     if !timed && !check {

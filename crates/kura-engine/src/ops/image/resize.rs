@@ -321,7 +321,7 @@ impl Op for Resize {
         else {
             return Work::ZERO;
         };
-        // 大きさが変わらない平滑なフィルタは、混ぜずに形式をコピーするだけ
+        // 大きさが変わらない平滑なフィルタは、混ぜずに形式を変換するだけ
         if (iw.max(), ih.max()) == (ow.max(), oh.max())
             && iw.exact().is_some()
             && ih.exact().is_some()
@@ -434,7 +434,7 @@ impl Op for Resize {
         };
         let out_size = Size { w, h };
         match p.filter {
-            // 大きさが変わらない平滑なフィルタは、画素ごとに形式をコピーするだけ
+            // 大きさが変わらない平滑なフィルタは、画素ごとに形式を変換するだけ
             ResizeFilter::Box | ResizeFilter::Bilinear | ResizeFilter::Lanczos3
                 if out_size == in_size =>
             {
@@ -459,7 +459,7 @@ impl Op for Resize {
     }
 
     // 段 10：プレビューのレベル。等倍の入力の大きさが決まっていれば、等倍の出力の大きさの ⌈n/2^k⌉ を画素で指す（比・自動の丸めが
-    // 段の入力の大きさの丸めで広がらないように）。決まっていなければ、画素の長さを ⌈n/2^k⌉ にし、比・自動はそのまま。
+    // レベルの入力の大きさの丸めで広がらないように）。決まっていなければ、画素の長さを ⌈n/2^k⌉ にし、比・自動はそのまま。
     fn preview(_p: &ResizeParams) -> Preview {
         Preview::Scaled
     }

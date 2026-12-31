@@ -442,7 +442,7 @@ mod tests {
         );
     }
 
-    /// フェードの区間の出力に写る部分が継ぎ目にかかる（中央を抜いて継ぐ）・コピーが分からないと、見かけの始まり・終わりは
+    /// フェードの区間の出力に写る部分が継ぎ目にかかる（中央を抜いて継ぐ）・写像が分からないと、見かけの始まり・終わりは
     /// None（三角はそれぞれ写像できれば出す）。
     #[test]
     fn fade_marks_refuse_seams_and_unknown_maps() {
@@ -468,7 +468,7 @@ mod tests {
                 out_end: None,
             }
         );
-        // コピーが分からない：三角も見かけの位置も None
+        // 写像が分からない：三角も見かけの位置も None
         for time in [TimeMap::Unknown, TimeMap::Reset] {
             let l = TimeLink {
                 node: NodeId(9),

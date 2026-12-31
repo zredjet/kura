@@ -120,7 +120,7 @@ impl AnalyzeHandler {
     }
 }
 
-/// ジョブの指示（一時停止・中止・終了）をエンジンの中止にコピーする。
+/// ジョブの指示（一時停止・中止・終了）をエンジンの中止に変換する。
 struct JobMonitor<'a>(&'a JobContext);
 
 impl Monitor for JobMonitor<'_> {

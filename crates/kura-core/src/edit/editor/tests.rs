@@ -613,7 +613,7 @@ fn paint_steps_append_to_the_last_paint_node_and_sample_reads_them() {
     assert_eq!(sample(&env.env(), s, 0, -1, 0).unwrap(), None);
 }
 
-/// タイルは表示した今か直前の rev・段にだけ応答する（ほかは 404）。PNG は RGBA8 と同じ画素。
+/// タイルは表示した今か直前の rev・レベルにだけ応答する（ほかは 404）。PNG は RGBA8 と同じ画素。
 #[test]
 fn tiles_answer_only_the_published_views() {
     let env = Env::new();
@@ -647,10 +647,10 @@ fn tiles_answer_only_the_published_views() {
         256 * 256 * 4
     );
     let rev2 = shown(&env.step(&s, vec![flip("vertical")]).view).rev;
-    // 2 つ前の表示・違う段・範囲の外・違うセッションは 404
+    // 2 つ前の表示・違うレベル・範囲の外・違うセッションは 404
     for (what, r) in [
         ("2 つ前", req(rev0, 0, 0, 0, TileFormat::Rgba)),
-        ("段", req(rev2, 1, 0, 0, TileFormat::Rgba)),
+        ("レベル", req(rev2, 1, 0, 0, TileFormat::Rgba)),
         ("範囲の外", req(rev2, 0, 2, 0, TileFormat::Rgba)),
         ("フレーム", {
             tile::serve(
@@ -703,7 +703,7 @@ fn tiles_answer_only_the_published_views() {
     );
 }
 
-/// 縮小して見るとレベルの計画で描き（レベルのタイル）、操作中は 1 段粗い。範囲を指すと範囲のタイルが有効になる。
+/// 縮小して見るとレベルの計画で描き（レベルのタイル）、操作中は 1 段階粗い。範囲を指すと範囲のタイルが有効になる。
 #[test]
 fn zoomed_out_views_use_coarser_levels() {
     let env = Env::new();
@@ -729,7 +729,7 @@ fn zoomed_out_views_use_coarser_levels() {
     assert_eq!(
         shown(&out.view).changed,
         ChangedTiles::All,
-        "段を替えると全体"
+        "レベルを替えると全体"
     );
     // 等倍で一部だけを見る
     let part = Viewport::from(ImageViewport {
@@ -1657,7 +1657,7 @@ fn saved_then_edited_and_closed(env: &Env, item_id: i64) -> JobId {
     job
 }
 
-/// 保存のジョブが正しく終わったことを確認（Conflict で失敗していない）、アイテムのヘッドのバージョンを返す。
+/// 保存のジョブが正しく終わったことを確認し（Conflict で失敗していない）、アイテムのヘッドのバージョンを返す。
 fn assert_saved(env: &Env, item_id: i64, job: JobId) -> i64 {
     let record = env.jobs.get(job).unwrap();
     assert_eq!(record.state, JobState::Done, "{:?}", record.message);
@@ -1704,7 +1704,7 @@ fn a_pending_save_refuses_opening_and_keeps_the_draft() {
 }
 
 /// 再開して終わったら開ける：下書きは新しいヘッドの上で開け、続きの保存は Conflict にならずバージョンが増える（結果まで確認する。下書きから
-/// でも、下書きを使わずに先頭から編集しても。上書きでも別名で保存でも）。
+/// でも、下書きを使わずにヘッドから編集しても。上書きでも別名で保存でも）。
 #[test]
 fn resuming_the_pending_save_lets_the_next_save_succeed() {
     let env = Env::new();
@@ -2222,7 +2222,7 @@ fn formats_with_many_strokes() {
 
 /// 1 操作の往復の目安（Rust の中だけ：編集操作を適用する → 計画 → 確保 → 表示の経路 → 文書の差分。IPC・タイルの配信・WebKit は
 /// 含めない。NFR-11 の全体は段 6 で測る）。2048² の写真に 8px のブラシ（40 点）を 1 本ずつ足す：等倍の全体の表示と、縮小
-/// （scale 0.25 → 段 2）の表示。release で
+/// （scale 0.25 → レベル 2）の表示。release で
 /// `cargo test --release -p kura-core --lib editor_step_latency -- --ignored --nocapture`。
 #[test]
 #[ignore]
@@ -2232,7 +2232,7 @@ fn editor_step_latency() {
     for (what, vp) in [
         ("等倍の全体", Viewport::whole()),
         (
-            "縮小（段 2）",
+            "縮小（レベル 2）",
             Viewport::from(ImageViewport {
                 scale: 0.25,
                 ..ImageViewport::whole()
@@ -2893,7 +2893,7 @@ fn auto_adjust_step_writes_exact_params_and_undoes_in_one_step() {
 }
 
 /// M19 段 5：表示用ヒストグラム（`editor::histogram`）が 1 枚画像・フレームの列の両方で動作し、
-/// `SEAM_NODE` の前回段を壊さず、ズーム中で `View` が部分タイルでも画像全体を数えること。
+/// `SEAM_NODE` の前回レベルを壊さず、ズーム中で `View` が部分タイルでも画像全体を数えること。
 #[test]
 fn display_histogram_counts_whole_output_and_preserves_seam_last() {
     use kura_engine::render::preview::SEAM_NODE;
@@ -2937,7 +2937,7 @@ fn display_histogram_counts_whole_output_and_preserves_seam_last() {
         &zoomed,
     )
     .unwrap();
-    // 1200×800 の粗いレベル（長辺 ≥ 512）は段 1（600×400 = 240,000 画素）。部分 View (200×200) ではなく全体が数えられる
+    // 1200×800 の粗いレベル（長辺 ≥ 512）はレベル 1（600×400 = 240,000 画素）。部分 View (200×200) ではなく全体が数えられる
     let h1 = histogram(&env.env(), s, 0).unwrap().unwrap();
     assert_eq!(h1.rev, step_res.status.rev);
     assert_eq!(h1.frame, 0);
@@ -2948,7 +2948,7 @@ fn display_histogram_counts_whole_output_and_preserves_seam_last() {
     let h2 = histogram(&env.env(), s, 0).unwrap().unwrap();
     assert_eq!(h1, h2);
 
-    // キャンバスを段 2 で表示したあとに段 1 のヒストグラムを呼んでも SEAM_NODE の last.level が上書きされない
+    // キャンバスをレベル 2 で表示したあとにレベル 1 のヒストグラムを呼んでも SEAM_NODE の last.level が上書きされない
     let zoomed_out = Viewport::Image(ImageViewport {
         frame: 0,
         rect: None,
@@ -2968,7 +2968,10 @@ fn display_histogram_counts_whole_output_and_preserves_seam_last() {
         let g = ed.lock_state();
         g.as_ref().unwrap().cache.last(SEAM_NODE).map(|l| l.level)
     };
-    assert_eq!(before_level, after_level, "SEAM_NODE の前回段を壊さない");
+    assert_eq!(
+        before_level, after_level,
+        "SEAM_NODE の前回レベルを壊さない"
+    );
     close(&env.engine, s);
 
     // フレームの列（GIF）：指定フレームのみを 1 枚の画像として数える
@@ -3003,7 +3006,7 @@ fn display_histogram_counts_whole_output_and_preserves_seam_last() {
 /// M19 段 5：
 /// - `edit_histogram` は進行中の表示（`Latest`）を supersede せず、逆に自身が supersede されたら `Ok(None)` で即中断する。
 /// - `SEAM_NODE` の前回記録が無い状態（`None`）で粗いレベル描画をしても Drop ガードで `None` のまま保つ。
-/// - `compile_port_plan` が下流ノードを切り詰め、下流に重い操作があるチェーンの `CoarseTarget::NodeInput` も粗いレベル（段 1）で描ける。
+/// - `compile_port_plan` が下流ノードを切り詰め、下流に重い操作があるチェーンの `CoarseTarget::NodeInput` も粗いレベル（レベル 1）で描ける。
 #[test]
 fn display_histogram_cancel_and_coarse_node_input_pruning() {
     use kura_engine::render::preview::SEAM_NODE;
@@ -3061,7 +3064,7 @@ fn display_histogram_cancel_and_coarse_node_input_pruning() {
     }
 
     // 3. exposure -> levels -> gaussian_blur のチェーンで levels の入力 0 を粗いレベル描画：
-    //    下流の levels・gaussian_blur が切り詰められ、NotLinear に落ちず段 1 (600×400) で描ける
+    //    下流の levels・gaussian_blur が切り詰められ、NotLinear に落ちずレベル 1 (600×400) で描ける
     let added = env.step(
         s,
         vec![
@@ -3128,7 +3131,10 @@ fn display_histogram_cancel_and_coarse_node_input_pruning() {
             &kura_engine::NoMonitor,
         )
         .unwrap();
-        assert_eq!(level, 1, "NotLinear でレベル 0 に落ちず段 1 で描けること");
+        assert_eq!(
+            level, 1,
+            "NotLinear でレベル 0 に落ちずレベル 1 で描けること"
+        );
         assert_eq!(ef, 0);
         let cnt =
             kura_engine::analysis::image::histogram::count_partial(&pv, 0, &kura_engine::NoMonitor)
@@ -4864,7 +4870,7 @@ fn m19_stage7_wb_pick_flip_rotate_crop_edge_and_out_of_bounds() {
     close(&env.engine, s2);
 }
 
-/// M19 段 7 修正（Major 4・Minor 3）：異方性リサイズ時の比較ミップ段が拡大側の軸（`.max()`）で選ばれること、
+/// M19 段 7 修正（Major 4・Minor 3）：異方性リサイズ時の比較ミップレベルが拡大側の軸（`.max()`）で選ばれること、
 /// 同じ `(key, level)` を再表示しても `ChangedTiles::All` が返りフロントキャッシュ破棄後も全タイル取得できること。
 #[test]
 fn m19_stage7_compare_view_anisotropic_mip_and_reentry_changed() {
@@ -4900,7 +4906,7 @@ fn m19_stage7_compare_view_anisotropic_mip_and_reentry_changed() {
     );
     assert!(resized.rejected.is_none(), "{:?}", resized.rejected);
 
-    // vp.scale = 0.6：拡大側 X は 0.6 * 2.0 = 1.2 → レベル 0（旧 .min() だと 0.6 * 0.5 = 0.3 → 段 1 でぼやけていた）
+    // vp.scale = 0.6：拡大側 X は 0.6 * 2.0 = 1.2 → レベル 0（旧 .min() だと 0.6 * 0.5 = 0.3 → レベル 1 でぼやけていた）
     let vp = ImageViewport {
         frame: 0,
         rect: None,
@@ -5062,7 +5068,7 @@ fn m19_stage7_apply_preset_with_bindings_preserves_per_element_expand() {
 }
 
 /// M20 段 3：複数 `Downscale` 継ぎ目を持つ分岐 DAG で、`SeamLastGuard` が
-/// `edit_histogram`（別段の 2 継ぎ目）および `compare_view`（`unpin_after` を伴う 1 継ぎ目）の両方で
+/// `edit_histogram`（別のレベルの 2 継ぎ目）および `compare_view`（`unpin_after` を伴う 1 継ぎ目）の両方で
 /// メインキャンバスの全継ぎ目の `cache.last` を壊さず（かつ元々 `None` の継ぎ目も掃除して）保つこと。
 #[test]
 fn m20_stage3_multi_seam_guard_protects_all_seams_across_histogram_and_compare() {
@@ -5162,7 +5168,7 @@ fn m20_stage3_multi_seam_guard_protects_all_seams_across_histogram_and_compare()
     );
     assert!(step.rejected.is_none(), "{:?}", step.rejected);
 
-    // メインキャンバスを scale=0.25（段 2）で描き、2 つの継ぎ目の cache.last を段 2 で埋める
+    // メインキャンバスを scale=0.25（レベル 2）で描き、2 つの継ぎ目の cache.last をレベル 2 で埋める
     let vp_l2 = ImageViewport {
         frame: 0,
         rect: None,
@@ -5184,7 +5190,7 @@ fn m20_stage3_multi_seam_guard_protects_all_seams_across_histogram_and_compare()
         assert_eq!(st.cache.last(seam1).map(|l| l.level), Some(2));
     }
 
-    // 1. ヒストグラム（長辺 ≥ 512 px → 段 1 で 2 継ぎ目を描画）：両方の継ぎ目が段 2 のまま保たれる
+    // 1. ヒストグラム（長辺 ≥ 512 px → レベル 1 で 2 継ぎ目を描画）：両方の継ぎ目がレベル 2 のまま保たれる
     let hist = histogram(&env.env(), s, 0).unwrap();
     assert!(hist.is_some());
     {
@@ -5193,12 +5199,12 @@ fn m20_stage3_multi_seam_guard_protects_all_seams_across_histogram_and_compare()
         assert_eq!(
             st.cache.last(seam0).map(|l| l.level),
             Some(2),
-            "histogram 後も seam0 の段 2 を保つ"
+            "histogram 後も seam0 のレベル 2 を保つ"
         );
         assert_eq!(
             st.cache.last(seam1).map(|l| l.level),
             Some(2),
-            "histogram 後も seam1 の段 2 を保つ"
+            "histogram 後も seam1 のレベル 2 を保つ"
         );
     }
 
@@ -5253,7 +5259,7 @@ fn m20_stage3_multi_seam_guard_protects_all_seams_across_histogram_and_compare()
 
 /// M20 段 3：複数入力（`Primary`＋`Fixed`）を持つ分岐 DAG で、`compile_port_plan` が到達可能な
 /// 入力スロットのみへ絞り（主入力は種共有のため常に残す）、`histogram_target`・`compare_view` が
-/// 入力数の食い違いなしに部分計画を段計画・描画できること。
+/// 入力数の食い違いなしに部分計画をレベルの計画にし、描画できること。
 #[test]
 fn m20_stage3_compile_port_plan_projects_reachable_inputs_for_multi_input_dag() {
     use kura_engine::doc::{DecodeOptions, InputRole, InputSlot, Node, NodeId, PortRef};

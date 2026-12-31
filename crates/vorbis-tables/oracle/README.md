@@ -83,7 +83,7 @@ python3 -I crates/vorbis-tables/oracle/build.py
   内容は `inputs.sha256` で照合するので、違うバージョンなら止まる。
 - 手順：
   1. ソースの 73 個のファイルの SHA-256 を `inputs.sha256` と照合する（1 つでも違えば止まる）。
-  2. 出力先の `csrc/` にソースをコピー（並びはソースのまま：`csrc/vorbis_vendor/lib/…`・`csrc/ogg_vendor/…`）、`patches/01-abl.diff`・
+  2. 出力先の `csrc/` にソースをコピーし（並びはソースのまま：`csrc/vorbis_vendor/lib/…`・`csrc/ogg_vendor/…`）、`patches/01-abl.diff`・
      `patches/02-kura-port.diff` を順に適用する（自前の厳密な適用方法：コンテキストが 1 行でも合わなければ止まる。ずらしも曖昧な適用方法もしない）。
      `lib/` の 4 個を `csrc/vorbis_vendor/lib/` に足し、`kura_booknames.h`（812 冊）を作る。
   3. 照合のテストが読む入力（`test/in/synth_32000_1.f32`・`synth_32000_2.f32`・`synth_192000_1.f32`。NaN が途中に出るもの。§8.3）を

@@ -54,7 +54,7 @@ pub(crate) struct GifOut {
 }
 
 impl GifOut {
-    /// 先頭・論理画面・大域パレット・繰り返しを書く。
+    /// ヘッダ・論理画面・大域パレット・繰り返しを書く。
     pub(crate) fn new(
         width: u16,
         height: u16,

@@ -562,8 +562,8 @@ fn model_orbit_response(
     bytes_response(body, "image/png", cache_control, head)
 }
 
-/// エディタの表示のタイル（RGBA8 の行か PNG）をその場で作って返す（Range は見ない）。表示した今か直前の rev・段の有効な
-/// タイルでなければ 404、エンジンがなければ 503。内容は (セッション, rev, 段, フレーム, タイル) で決まるので immutable。
+/// エディタの表示のタイル（RGBA8 の行か PNG）をその場で作って返す（Range は見ない）。表示した今か直前の rev・レベルの有効な
+/// タイルでなければ 404、エンジンがなければ 503。内容は (セッション, rev, レベル, フレーム, タイル) で決まるので immutable。
 fn edit_response(
     served: &Served<'_>,
     req: &TileRequest<'_>,
@@ -1177,7 +1177,7 @@ mod tests {
         );
         assert_decorated(&missing, &origin, "wave 404");
 
-        // 60 ビン・モノラルの段（65,536 フレーム/ビン）
+        // 60 ビン・モノラルのレベル（65,536 フレーム/ビン）
         let peaks = Peaks {
             rate: 44_100,
             channels: 1,
@@ -1244,8 +1244,8 @@ mod tests {
         assert_eq!(r.status(), StatusCode::FORBIDDEN);
     }
 
-    /// エディタのタイル（/edit）：開いたエディタが表示した rev・段の有効なタイルは 200（RGBA8 の行と PNG。immutable）、古い
-    /// rev・違う段・範囲の外・未知のセッション・読めない綴りは 404、エンジンがなければ 503。どの応答にも 4 つのヘッダ。
+    /// エディタのタイル（/edit）：開いたエディタが表示した rev・レベルの有効なタイルは 200（RGBA8 の行と PNG。immutable）、古い
+    /// rev・違うレベル・範囲の外・未知のセッション・読めない綴りは 404、エンジンがなければ 503。どの応答にも 4 つのヘッダ。
     /// main でない WebView は受け付けで 403（ファイルにもエディタにも触らない）。
     #[test]
     fn edit_tiles_are_served_from_the_open_editor() {
@@ -1359,7 +1359,7 @@ mod tests {
                 StatusCode::NOT_FOUND,
             ),
             (
-                "違う段",
+                "違うレベル",
                 &with,
                 format!("/edit/{s}/{rev}/1/0/0/0"),
                 StatusCode::NOT_FOUND,
@@ -1578,7 +1578,7 @@ mod tests {
             format!("/edit/abc/spec/{key}/sum/0/0"),
             format!("/edit/{s}/spec/{key}/sum/0/00"),
             format!("/edit/{s}/spec/{key}/sum/00/0"),
-            // 段の入らない古い形
+            // レベルの入らない古い形
             format!("/edit/{s}/spec/{key}/sum/0"),
         ] {
             assert_eq!(
@@ -1963,7 +1963,7 @@ mod tests {
                 StatusCode::NOT_FOUND,
             ),
             (
-                "違う段",
+                "違うレベル",
                 &with,
                 format!("/edit/{s}/selection/{g}/1/0/0"),
                 StatusCode::NOT_FOUND,

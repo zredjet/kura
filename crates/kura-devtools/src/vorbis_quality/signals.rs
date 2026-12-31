@@ -624,7 +624,7 @@ mod tests {
         assert_eq!(a[0][0], 0);
     }
 
-    /// WAV の先頭と内容。
+    /// WAV のヘッダと内容。
     #[test]
     fn wav_layout() {
         let w = wav16(48_000, &[vec![1, -2], vec![3, 4]]);

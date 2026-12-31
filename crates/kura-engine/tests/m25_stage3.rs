@@ -1,7 +1,7 @@
 //! M25 段 3 受け入れテスト E88（docs/editing.md §17 E88・§25.4）：
 //! レイヤー効果 `layer.effects` v1（境界線 3 配置・ドロップシャドウ・外側光彩・内側光彩、
 //! 純整数 `Numeric::Exact`・Gustavson `edtaa3` サブピクセル EDT・専用純整数 1ch ぼかしカーネル・
-//! `REGION = true`・`Preview::Scaled`・全 9 形式・`Dim::AtMost` チェーン・24MP 段 2 実測）。
+//! `REGION = true`・`Preview::Scaled`・全 9 形式・`Dim::AtMost` チェーン・24MP レベル 2 実測）。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -827,7 +827,7 @@ fn e88_5_dim_at_most_chain_text_render_to_layer_effects_and_spacemap() {
     );
 }
 
-/// E88-6: `Preview::Scaled`（段 1〜3）・`previewPad` 注入と `effective_pad` 非クリップ、
+/// E88-6: `Preview::Scaled`（レベル 1〜3）・`previewPad` 注入と `effective_pad` 非クリップ、
 /// `blur == 1` vs `blur >= 2` の支持半径一致を検証する。
 #[test]
 fn e88_6_preview_scaled_preview_pad_and_blur_radii() {
@@ -1168,7 +1168,7 @@ fn e88_8_work_bytes_narrow_budget_limit_and_cancel() {
 }
 
 /// E88-9（`#[ignore]`・`--release` 実測用）:
-/// 24MP（6000×4000）背景＋図形レイヤーへの 4 効果同時適用（段 2・3 スレッド）が
+/// 24MP（6000×4000）背景＋図形レイヤーへの 4 効果同時適用（レベル 2・3 スレッド）が
 /// NFR-11 目標 `p95 <= 25 ms` を満たすことを確認する。
 #[test]
 #[ignore]
@@ -1296,7 +1296,7 @@ fn e88_9_bench_24mp_stage2_all_four_effects_preview() {
         .build()
         .unwrap();
 
-    // 初回ウォームアップ（背景の段 2 縮小と shape.render をキャッシュに乗せる）
+    // 初回ウォームアップ（背景のレベル 2 縮小と shape.render をキャッシュに乗せる）
     let mut cache = NodeCache::new(512 << 20);
     let g0 = make_graph(16, 12);
     let p0 = eng.compile(&g0, &shapes).unwrap();

@@ -546,7 +546,7 @@ fn e89_1_import_font_file_dedup_security_and_library_list() {
     assert_consistent(&env.lib);
 }
 
-/// E89-2：文字レイヤーの追加・冷キャッシュ＆縮小段プレビュー時の `Dim::AtMost` 実寸解決・
+/// E89-2：文字レイヤーの追加・冷キャッシュ＆縮小レベルプレビュー時の `Dim::AtMost` 実寸解決・
 /// 移動／自由変形／ワープ連携・0 ドリフト再編集・フォント差し替え・保存＆再オープン 1 ビット一致。
 #[test]
 fn e89_2_text_layer_cold_cache_atmost_dims_transform_warp_and_0_drift_edit() {
@@ -557,7 +557,7 @@ fn e89_2_text_layer_cold_cache_atmost_dims_transform_warp_and_0_drift_edit() {
         env.import_preset_font(font_dir.path(), "Fallback.ttf", FontPreset::FallbackExtra);
     let img_id = env.add_png("canvas.png", 320, 240, [240, 240, 240, 255]);
 
-    // 段 2 縮小プレビュー（冷キャッシュ・interacting: true）のビューポートで開いて操作する
+    // レベル 2 縮小プレビュー（冷キャッシュ・interacting: true）のビューポートで開いて操作する
     let scaled_vp = Viewport::Image(ImageViewport {
         frame: 0,
         rect: None,

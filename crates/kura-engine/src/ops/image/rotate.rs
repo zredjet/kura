@@ -16,7 +16,7 @@
 //!   - `keep`：`W × H`。画像の外は透明 `(0, 0, 0, 0)` として畳む。
 //!   - `expand`：`max(1, ⌈W|cos θ| + H|sin θ|⌉) × max(1, ⌈W|sin θ| + H|cos θ|⌉)`（`ceil`）。画像の外は透明として畳む。
 //! - 隠し引数 `size`（`Option<Size>`、`hidden: true`、`Origin::Source`）：指定時はその大きさで中心揃えにする
-//!   （プレビューレベル `k ≥ 1` で等倍出力の `⌈n/2^k⌉` を指定するために用いる。段 1 以上では `lanczos3` を `bilinear` へ替える）。
+//!   （プレビューレベル `k ≥ 1` で等倍出力の `⌈n/2^k⌉` を指定するために用いる。レベル 1 以上では `lanczos3` を `bilinear` へ替える）。
 
 use std::sync::Arc;
 
@@ -1389,7 +1389,7 @@ impl Op for Rotate {
             RotateFilter::Lanczos3 => RotateFilter::Bilinear,
             other => other,
         };
-        // 90° 倍数かつ size なしのうち、±90° crop 以外は段入力から自然に ⌈等倍/2^k⌉ になるため size: None を維持
+        // 90° 倍数かつ size なしのうち、±90° crop 以外はレベル入力から自然に ⌈等倍/2^k⌉ になるため size: None を維持
         if p.size.is_none()
             && let Some(ra) = right_angle(p.angle)
             && !(matches!(ra, RightAngle::Cw90 | RightAngle::Ccw90)

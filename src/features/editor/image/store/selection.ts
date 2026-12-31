@@ -131,7 +131,7 @@ export async function runSelectionOp(op: EditSelectionOpDto): Promise<EditSelect
   });
 }
 
-/** 現在のビューポート段に合わせて選択マスクタイルを取り直す。 */
+/** 現在のビューポートのレベルに合わせて選択マスクタイルを取り直す。 */
 export function refreshSelectionView(): Promise<EditSelectionDto | null> {
   return runSelectionOp({ type: 'view' });
 }

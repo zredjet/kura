@@ -140,7 +140,7 @@ impl Decoder for Mp3Codec {
         true
     }
 
-    /// ファイル全体（長さ `len`）と 1 フレームの写像（1 MiB を見込む）。
+    /// ファイル全体（長さ `len`）と 1 フレームのコピー（1 MiB を見込む）。
     fn stream_work_bytes(&self, _format: &str, _shape: &Shape, len: u64) -> u64 {
         len.saturating_add(1 << 20)
     }

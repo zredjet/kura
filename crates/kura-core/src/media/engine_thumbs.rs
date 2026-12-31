@@ -939,7 +939,7 @@ mod tests {
             .count();
         assert_eq!(opaque, 6, "2 枚目のフレームを描いた");
 
-        // キャンバスいっぱいのフレームは写像せずにそのまま
+        // キャンバスいっぱいのフレームはコピーせずにそのまま
         let full = Frames::full(
             vec![(
                 Raster::filled(5, 4, PixelFormat::Gray8, None, &[7]).unwrap(),

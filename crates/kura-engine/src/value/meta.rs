@@ -1,4 +1,4 @@
-//! 値に付くメタデータ（docs/editing.md §6）。座標・時刻を持つものは、エンジンが `mapping` でまとめてコピーする。
+//! 値に付くメタデータ（docs/editing.md §6）。座標・時刻を持つものは、エンジンが `mapping` でまとめて写像する。
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

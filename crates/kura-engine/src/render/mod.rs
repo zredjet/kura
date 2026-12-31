@@ -3,7 +3,7 @@
 //! - load：文書を読み、スキーマ・未対応の操作・新しすぎるバージョンを確認する（E8）。
 //! - compile：形の正しさ → 操作のバージョンの解決（旧バージョン・移行）→ 引数の読み込みと範囲 → 形の推論 → 上限。描かない。
 //! - render：入力の値を計画の形と上限に照合してから、ノードを順に実行する。フレームの列への持ち上げと、
-//!   メタデータの写像はここで行う。実際の形・コピー方法が推論と合わなければ内部エラー（操作の不具合）として止める。
+//!   メタデータの写像はここで行う。実際の形・写像方法が推論と合わなければ内部エラー（操作の不具合）として止める。
 //!   使い終えた中間の値は、最後の利用側のあとで落とす。進捗は推論の計算コスト（`Inferred::cost`）の累積で出す。
 //! - render_cached（cache.rs）：ノードのキャッシュを引きながら描く（段 10。値は render と同じ）。
 //! - compile_snapshot と差分の適用（incremental.rs）：セッションのスナップショットから前の計画との差分で計画を作り、
@@ -12,8 +12,8 @@
 //! - 範囲（region.rs）・変わった範囲（delta.rs）・範囲の描画（area.rs の render_area）：段 10。
 //! - エディタの表示の経路（view.rs の render_view）：変わった範囲を推論し、前の表示の値に変わったタイルだけを描き直して
 //!   継ぎはぎする（段 10。値は表示にだけ使う）。
-//! - プレビューのレベル（preview.rs の plan_level）：等倍の計画から、継ぎ目までを等倍のまま共有し、後ろを段の形で推論し直した
-//!   計画を作る（段 10。段の値は近似で、`render`・`render_with_solver` はレベルの計画を拒否する）。
+//! - プレビューのレベル（preview.rs の plan_level）：等倍の計画から、継ぎ目までを等倍のまま共有し、後ろをレベルの形で推論し直した
+//!   計画を作る（段 10。レベルの値は近似で、`render`・`render_with_solver` はレベルの計画を拒否する）。
 
 pub mod area;
 pub mod audio;
@@ -222,7 +222,7 @@ impl Plan {
         self.level
     }
 
-    /// ポートの段（入力は 0、ノードはそのノードの段）。
+    /// ポートのレベル（入力は 0、ノードはそのノードのレベル）。
     pub(super) fn port_level(&self, r: &PortRef) -> Option<u8> {
         match r {
             PortRef::Input { .. } => Some(0),
@@ -238,7 +238,7 @@ impl Plan {
             .map(|n| n.inputs.as_slice())
     }
 
-    /// 指定したノードのプレビューレベル（0 は等倍、1〜MAX_LEVEL は縮小段）。
+    /// 指定したノードのプレビューレベル（0 は等倍、1〜MAX_LEVEL は縮小レベル）。
     pub fn node_level(&self, id: NodeId) -> Option<u8> {
         self.nodes.iter().find(|n| n.id == id).map(|n| n.level)
     }
@@ -573,7 +573,7 @@ impl Engine {
         self.analyses.catalog()
     }
 
-    /// 解析する（型付き）。`analyze_dyn` と同じ経路で確認する：引数を正規の形にして記述の範囲を確認（範囲の外・
+    /// 解析する（型付き）。`analyze_dyn` と同じ経路で確認する：引数を正規の形にして記述の範囲を確認し（範囲の外・
     /// 読めない引数は `Invalid`）、受け付けない種類は `Invalid`、上限を超える値・結果は解く前に `Limit`。解くのは
     /// 正規の形から読み直した引数（`analyze_dyn`・操作の申告と同じ値）。
     pub fn analyze<A: Analysis>(
@@ -1019,7 +1019,7 @@ impl Engine {
     }
 
     /// 描く（申告された解析を `solver` で解く。テストの記録と差し替えに使う。キャッシュは `render_cached` の経路で引く）。
-    /// 縮小のレベルの計画（`plan_level`）は拒否する（`Unsupported`。段の値は保存・一括に使わない）。
+    /// 縮小のレベルの計画（`plan_level`）は拒否する（`Unsupported`。レベルの値は保存・一括に使わない）。
     pub fn render_with_solver(
         &self,
         plan: &Plan,
@@ -1121,7 +1121,7 @@ impl Engine {
         Ok(())
     }
 
-    /// 有効なノード 1 つを描く：申告した解析を `solve` で解いてコンテキストに入れ、操作を適用してメタデータをコピーする。
+    /// 有効なノード 1 つを描く：申告した解析を `solve` で解いてコンテキストに入れ、操作を適用してメタデータを写像する。
     /// 操作が申告していない解析をその場で解いたら内部エラー。`render` と `render_cached` が同じ経路を通る。
     #[allow(clippy::too_many_arguments)]
     fn run_node(
@@ -1134,7 +1134,7 @@ impl Engine {
         mon: &dyn Monitor,
         solve: &mut SolveFn<'_>,
     ) -> Result<NodeRun, EngineError> {
-        // 段の値は解析に使わない：縮小段のノードが解析を申告できるのは、全 need_ports が等倍（level 0）を指すときだけ
+        // レベルの値は解析に使わない：縮小レベルのノードが解析を申告できるのは、全 need_ports が等倍（level 0）を指すときだけ
         if node.level != 0 && !node.needs.is_empty() {
             let all_full = node.need_ports.len() == node.needs.len()
                 && node
@@ -1151,7 +1151,7 @@ impl Engine {
         let mut cx = ApplyCx::new(mon, &self.limits, node_seed(node, source), plan.rules)
             .with_working_color_space(plan.working_color_space);
         // 申告した解析を先に解く（render_cached では、need_ports の等倍指紋 × ID × バージョン × 引数で引いたキャッシュから。
-        // preload は Op::apply が実際に受け取る ins[need.input]（段 k なら縮小段の値）に紐づけて登録する）
+        // preload は Op::apply が実際に受け取る ins[need.input]（レベル k なら縮小レベルの値）に紐づけて登録する）
         for (k, need) in node.needs.iter().enumerate() {
             let a = self.solvable(need)?;
             let apply_v = ins
@@ -1199,7 +1199,7 @@ impl Engine {
 type ApplyFn<'a> = dyn FnMut(&[&Value], Option<usize>, &mut ApplyCx<'_>) -> Result<crate::op::Applied, EngineError>
     + 'a;
 
-/// [`apply_node`] の戻り値（出力値・任意の随伴状態・メタデータコピー警告）。
+/// [`apply_node`] の戻り値（出力値・任意の随伴状態・メタデータの写像の警告）。
 type AppliedNode = (Value, Option<Arc<dyn OpState>>, Vec<Issue>);
 
 /// ノード 1 つを実行し、メタデータを写像する（全体の描画と範囲の描画が同じ経路を通る：持ち上げ・写像方法の確認・メタデータの
@@ -1474,7 +1474,7 @@ fn check_current_needs(ops: &Registry, analyses: &AnalysisRegistry) -> Result<()
     Ok(())
 }
 
-/// 推論のコピー方法と、実行が返したコピー方法を合わせる（E9）。推論が Unknown なら実行の値が必要。
+/// 推論の写像方法と、実行が返した写像方法を合わせる（E9）。推論が Unknown なら実行の値が必要。
 /// そうでなければ、実行の値は無いか推論と同じであること。
 fn settle<T: Clone + PartialEq + std::fmt::Debug>(
     op: &str,
@@ -1551,7 +1551,7 @@ type SolveFn<'a> = dyn FnMut(
     ) -> Result<AnyOutput, EngineError>
     + 'a;
 
-/// 有効なノード 1 つを描いた結果。警告は、操作の警告とメタデータをコピーしたときの警告を分けて持つ（並びは操作 → コピー）。
+/// 有効なノード 1 つを描いた結果。警告は、操作の警告とメタデータを写像したときの警告を分けて持つ（並びは操作 → 写像）。
 struct NodeRun {
     value: Value,
     state: Option<Arc<dyn OpState>>,

@@ -272,7 +272,7 @@ fn e15_metadata_follows_the_space_maps() {
             .iter()
             .any(|w| w.code == IssueCode::MetadataDropped)
     );
-    // トリム：内容で決まるコピー方法（実行が返す平行移動）
+    // トリム：内容で決まる写像方法（実行が返す平行移動）
     let sprite = InputGen::Sprite {
         w: 20,
         h: 20,
@@ -1140,7 +1140,7 @@ fn linear_light_ops_color_space_assumed_warning() {
             assert_eq!(count_assumed(&ar.warnings), 1, "{op_id} render_area");
         }
 
-        // 5. plan_level（段 1）でもレベル 0 と同じく 1 回
+        // 5. plan_level（レベル 1）でもレベル 0 と同じく 1 回
         let lp1 = engine.plan_level(&plan, 1).unwrap();
         let mut cache = NodeCache::new(1 << 24);
         let r1 = engine

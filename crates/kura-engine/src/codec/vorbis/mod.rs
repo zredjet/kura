@@ -79,9 +79,9 @@
 //! block::vorbis_analysis_init                          block.c：dsp と private_state（MDCT・FFT・envelope・psy・floor・residue の look、
 //!                                                      codebook の encode 用の表）
 //! block::vorbis_analysis_buffer + wrote(N) + wrote(0)  block.c：全入力、前後の LPC 外挿（lpc.c）
-//! レベル 0（直列）loop block::vorbis_analysis_plan        block.c の blockout：envelope.c で次の窓の長短 → ブロックの計画
+//! 段 0（直列）loop block::vorbis_analysis_plan        block.c の blockout：envelope.c で次の窓の長短 → ブロックの計画
 //! 区間ごと（encoder::analyze_blocks）：
-//!   レベル 0′（直列）mapping0::AotuvWindowState::next   aoTuV の窓の状態（lW_block_mode・lW_no・impadnum。block_mode の列だけで決まる）
+//!   段 0′（直列）mapping0::AotuvWindowState::next   aoTuV の窓の状態（lW_block_mode・lW_no・impadnum。block_mode の列だけで決まる）
 //!   段 1（par_blocks）mapping0::mapping0_analyze      M2 の poste（psy::postnoise_detection。窓の前の PCM）→ 窓（window）→
 //!                                                     MDCT（mdct）→ FFT（smallft）→ logfft・logmdct（scales::todb）
 //!   段 2（直列）block::blockout_ampmax + mapping0::mapping0_ampmax   ampmax の減衰とブロックの最大（スカラーの再帰）
@@ -166,8 +166,8 @@
 //!
 //!     | 状態（C） | 決まる箇所 | 読む箇所 | 依るもの |
 //!     |---|---|---|---|
-//!     | envelope の状態・窓の長短・グラニュール | レベル 0（直列） | 段 1〜3 | 入力 |
-//!     | `lW_block_mode`・`lW_no`・`impadnum`（mapping0.c:1297–1305） | レベル 0′（直列） | 段 1（M2）・段 2（M5）・段 3（M3） | block_mode の列 |
+//!     | envelope の状態・窓の長短・グラニュール | 段 0（直列） | 段 1〜3 | 入力 |
+//!     | `lW_block_mode`・`lW_no`・`impadnum`（mapping0.c:1297–1305） | 段 0′（直列） | 段 1（M2）・段 2（M5）・段 3（M3） | block_mode の列 |
 //!     | `vbi->ampmax`・`g->ampmax`（block.c:657–659・mapping0.c:756・1184） | 段 2（直列） | 段 3（tonemask） | 段 1 の local_ampmax |
 //!     | `lownoise_compand_level`（M5。mapping0.c:970–975） | 段 2（直列） | 段 3（noisemask・offset_and_mix） | 段 1 の logmdct |
 //!     | `mblock`（lastmdct。psy.c:4461–4501） | 段 2（直列。読む値をコピーしてから進める） | 段 3（M9・M3） | 段 1 の logmdct・block_mode・nW |
@@ -176,7 +176,7 @@
 //!     tempmdct だけが前のブロックの段 3 の結果（noise・tone から決まる上書き）に依るが、触るのは 26 kHz 以上の impulse の
 //!     ブロックだけで、前が impulse でなければ lastmdct から作り直す（`set_m3p`）。そこで段 3 は「続いた impulse のブロック」を
 //!     1 つの処理として順に回し、ほかは 1 ブロックずつ並列にした（区間の最初の処理は前の区間の最後の tempmdct を引き継ぐ）。
-//!     直列で C と同じ順に作って一致を確認したうえで、ブロックの計画（envelope。直列）→ 区間ごとにレベル 0′（直列）→ 段 1（並列）→
+//!     直列で C と同じ順に作って一致を確認したうえで、ブロックの計画（envelope。直列）→ 区間ごとに段 0′（直列）→ 段 1（並列）→
 //!     段 2（直列）→ 段 3（並列）に分けた（結果はスレッド数・区間の大きさによらない。encoder.rs と stream_tests.rs のテスト）。
 //!     前の外挿の自己相関（入力の全体）もチャンネル × ずれごとに並列（各和の順は C のまま）。
 //!

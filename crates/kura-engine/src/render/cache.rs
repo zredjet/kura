@@ -1,13 +1,13 @@
 //! ノードのキャッシュ（docs/editing.md §12。段 10）。値の指紋・`NodeCache`・`Engine::render_cached`。
 //!
-//! - 指紋：ノードのキー（`op::node_key`）・規則・派生したシード・段・入力の指紋（順を含む）から作る。外したノードは入力 0 の
+//! - 指紋：ノードのキー（`op::node_key`）・規則・派生したシード・レベル・入力の指紋（順を含む）から作る。外したノードは入力 0 の
 //!   指紋をそのまま使う。入力の指紋は値のダイジェスト（読むときに取った `DecodeStamp::value_digest` を使い回す）。
 //!   指紋はメモリの中だけで使い、保存しない（バージョンをまたいで保つ規約はない）。
-//! - 保持するのは、等倍で全体を描いた値（由来 `Exact`）と、その警告（操作の警告とコピーの警告を分けて）だけ。エラー・中止・
+//! - 保持するのは、等倍で全体を描いた値（由来 `Exact`）と、その警告（操作の警告と写像の警告を分けて）だけ。エラー・中止・
 //!   部分の値は入れない。ヒットに使うのは `Exact` だけ。ヒットしたら警告を同じ順で再生する。
 //! - 申告した解析は (入力の指紋, ID, バージョン, 正規の引数) のキーで同じ表に入れる（Solver の trait は変えない）。
 //! - 追い出しは使った順の番号（tick）で行う（時刻を使わない）。共有したタイル・チャンネルは実体の番地ごとに 1 度だけ
-//!   数える。番地は、表がその実体を持っている間だけ数え、項目を消すのと同じ編集操作で数を減らす（解放した番地の使い回しで
+//!   数える。番地は、表がその実体を持っている間だけ数え、項目を消すのと同じ処理の中で数を減らす（解放した番地の使い回しで
 //!   数を誤らない）。
 //! - 固定：描く前に「ヒットする予定のもの」と focus の入力・出力を固定し、描いたあとは focus の入力・出力だけを残す。
 //! - 1 つのキャッシュは 1 つのエンジンでだけ使う（エンジンの通し番号が違えば `Internal`）。
@@ -77,7 +77,7 @@ impl Fingerprint {
         Self(stamp.value_digest)
     }
 
-    /// 親の指紋から派生した指紋（縮小した段の入力・アンカーから読んだ値など）。`domain` は用途、`args` は用途の引数。
+    /// 親の指紋から派生した指紋（縮小したレベルの入力・アンカーから読んだ値など）。`domain` は用途、`args` は用途の引数。
     pub fn derive(domain: &str, parent: Fingerprint, args: &[u8]) -> Self {
         Self(
             Hasher::new("kura-fp-derived-v1")
@@ -151,7 +151,7 @@ impl std::fmt::Display for Fingerprint {
     }
 }
 
-/// 有効なノードの指紋：blake3("kura-fp-node-v1" ‖ ノードのキー ‖ 規則 ‖ 派生したシード ‖ 段 ‖ 入力の数 ‖ 入力の指紋（順）)。
+/// 有効なノードの指紋：blake3("kura-fp-node-v1" ‖ ノードのキー ‖ 規則 ‖ 派生したシード ‖ レベル ‖ 入力の数 ‖ 入力の指紋（順）)。
 /// 派生したシードは操作に渡すシード（`determinism::seed(ノードの種, 元, 操作 ID)`）。ノード ID は入れない（末尾への連結でずれる）。
 pub fn node_fingerprint(
     key: &Digest,
@@ -250,7 +250,7 @@ pub struct RenderOptions {
 }
 
 /// 項目の由来。ヒット・差分の適用・解析・スポイトに使うのは `Exact` だけ（プレビューのレベルの計画のノードの値も、指紋のレベルで
-/// 等倍と分かれるので `Exact` で入る。段の値が等倍の指紋にヒットすることはない）。
+/// 等倍と分かれるので `Exact` で入る。レベルの値が等倍の指紋にヒットすることはない）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
     /// 等倍で全体を描いた値。
@@ -336,7 +336,7 @@ pub struct LastRun {
     pub map_warnings: Vec<Issue>,
 }
 
-/// [`NodeCache::take_last`] で退避した前回の描画（不透明な持ち編集操作）。
+/// [`NodeCache::take_last`] で退避した前回の描画（不透明なハンドル）。
 pub struct SavedLast(LastRun);
 
 /// 項目の内容。
@@ -574,7 +574,7 @@ impl NodeCache {
         self.last.get(&id)
     }
 
-    /// ノードの前回の描画を一時退避する（表示用ヒストグラム等の別段描画が `SEAM_NODE` の前回段を上書きして
+    /// ノードの前回の描画を一時退避する（表示用ヒストグラム等の別のレベルの描画が `SEAM_NODE` の前回レベルを上書きして
     /// 差分再縮小が外れるのを防ぐ）。
     pub fn take_last(&mut self, id: NodeId) -> Option<SavedLast> {
         self.last.remove(&id).map(SavedLast)
@@ -1000,7 +1000,7 @@ impl NodeCache {
         self.bind(token)
     }
 
-    /// 等倍で全体を描いた値を引く（値・操作の警告・コピーの警告）。ヒットの数を数える。
+    /// 等倍で全体を描いた値を引く（値・操作の警告・写像の警告）。ヒットの数を数える。
     pub(crate) fn hit(&mut self, fp: &Fingerprint) -> Option<(Value, Vec<Issue>, Vec<Issue>)> {
         let hit = self.get_value(fp)?;
         self.stats.hits += 1;
@@ -1102,7 +1102,7 @@ impl NodeCache {
     /// focus の基本ピン（自身の入出力・申告解析）に加え、focus から出力へ至る経路上にある合流ノードの
     /// 非編集側入力（メインチェーン合成結果・固定マスク等）と、作業色空間の変換済み入力（`self.entries` に実在するもの）を
     /// 優先して固定する（M20 段 4・段 6。docs/editing.md §20.4・§20.6）。
-    /// レベル 0 はキャッシュ上限の 50%、段 1〜3 は上限の 75% を追加ピンの安全弁とし、キャッシュ圧迫による `Limit` 破綻を防ぐ。
+    /// レベル 0 はキャッシュ上限の 50%、レベル 1〜3 は上限の 75% を追加ピンの安全弁とし、キャッシュ圧迫による `Limit` 破綻を防ぐ。
     ///
     /// - `before_render == true`（`pin_before`）：未登録のノードも `Op::output_bytes`（全ゼロ `image.blank` は 0 B）で保守的に見積もる。
     /// - `before_render == false`（`unpin_after`）：描画完了後に `self.entries` に載っていない指紋（レベル 0 部分表示の
@@ -1352,7 +1352,7 @@ impl Engine {
             let ins =
                 node_input_fingerprints_with_shapes(plan, &node_shapes, node, &nodes, &input_fps)?;
             let fp = if node.enabled && node.op.id() == super::preview::DOWNSCALE_ID {
-                // プレビューのレベルの継ぎ目の縮小：段の入力の派生の指紋
+                // プレビューのレベルの継ぎ目の縮小：レベルの入力の派生の指紋
                 let seam = ins.first().ok_or_else(|| {
                     EngineError::Internal("継ぎ目の縮小に入力がありません".into())
                 })?;
@@ -1411,7 +1411,7 @@ impl Engine {
         }
         if plan.level != 0 && opts.digests {
             return Err(EngineError::Unsupported(
-                "縮小のレベルの値のダイジェストは取りません（段の値は保存・照合に使いません）"
+                "縮小のレベルの値のダイジェストは取りません（レベルの値は保存・照合に使いません）"
                     .into(),
             ));
         }
@@ -1448,8 +1448,8 @@ impl Engine {
         mon: &dyn Monitor,
     ) -> Result<(Vec<CachedOutput>, Vec<Issue>), EngineError> {
         let source = primary_source(plan, inputs);
-        // 縮小段の計画（!verify_hits）では、SEAM_NODE ヒット＋解析キャッシュヒットのときに
-        // 追い出された等倍上流ノードを描き直さない（段の警告は保証しない。docs/editing.md §12.7）
+        // 縮小レベルの計画（!verify_hits）では、SEAM_NODE ヒット＋解析キャッシュヒットのときに
+        // 追い出された等倍上流ノードを描き直さない（レベルの警告は保証しない。docs/editing.md §12.7）
         let needed = if plan.level != 0 && !opts.verify_hits {
             let cache_ref = &*cache;
             Some(needed_for_outputs(
@@ -1943,7 +1943,7 @@ pub(super) fn node_need_fingerprints(
         .ok_or_else(|| bad_input("解析する入力の指紋がありません"))
 }
 
-/// 縮小段の計画で、出力を作るために実際に値が必要なノードの集合を後ろ向きに求める（`render_cached` と `estimate` が共有）。
+/// 縮小レベルの計画で、出力を作るために実際に値が必要なノードの集合を後ろ向きに求める（`render_cached` と `estimate` が共有）。
 /// キャッシュにヒットするノードで止め、外れるノードは `inputs` と「解析キャッシュにない `need_ports`」だけを要求する。
 pub(super) fn needed_for_outputs(
     plan: &Plan,
@@ -2124,7 +2124,7 @@ mod tests {
         Fingerprint(Digest([n; 32]))
     }
 
-    /// 同じ実体は 1 度だけ数え、項目を消したときに同じ編集操作で減らす。上限を超えたら古い順に、固定を除いて追い出す。
+    /// 同じ実体は 1 度だけ数え、項目を消したときに同じ処理の中で減らす。上限を超えたら古い順に、固定を除いて追い出す。
     #[test]
     fn counts_shared_chunks_once_and_evicts_oldest_unpinned() {
         let a = image(512, 512, 1); // 4 タイル × 64 KiB

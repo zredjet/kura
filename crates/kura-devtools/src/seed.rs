@@ -48,7 +48,7 @@ const SHAPES: [(u32, u32); 8] = [
     (1131, 1600),
 ];
 
-/// ひな形の色（地・丸・下のバンド）。Main.dc.html のタイルと同じ配色。
+/// ひな形の色（地・丸・下の帯）。Main.dc.html のタイルと同じ配色。
 const PALETTES: [([u8; 3], [u8; 3], [u8; 3]); 6] = [
     ([0x2C, 0x4A, 0x63], [0xF2, 0xA6, 0x5A], [0x1B, 0x32, 0x47]),
     ([0x24, 0x1E, 0x33], [0x8E, 0x6B, 0xFF], [0x17, 0x12, 0x1F]),
@@ -215,7 +215,7 @@ fn clone(src: &Path, dst: &Path) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", dst.display()))
 }
 
-/// 地・丸・下のバンドの JPEG を書く。
+/// 地・丸・下の帯の JPEG を書く。
 fn write_jpeg(path: &Path, w: u32, h: u32, palette: usize) -> Result<(), String> {
     let (bg, fg, band) = PALETTES[palette % PALETTES.len()];
     let (cx, cy) = (w as f32 * 0.62, h as f32 * 0.38);

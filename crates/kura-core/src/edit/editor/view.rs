@@ -1,7 +1,7 @@
 //! エディタの表示の決め方と、フロントへ返す形（純粋な関数。docs/editing.md §12.7・§12.8・§12.13）。
 //!
 //! - レベル（[`view_level`]）：Rust が `choose_level` で決める。要る装置の画素は「等倍の大きさ × 1 画素あたりの装置の画素」。
-//!   操作中（ドラッグ・ズームの途中）は 1 段粗く（その形で許される最も粗いレベルまで）、止まったら細かいレベル。ドット絵（DB の実効値）・
+//!   操作中（ドラッグ・ズームの途中）は 1 段階粗く（その形で許される最も粗いレベルまで）、止まったら細かいレベル。ドット絵（DB の実効値）・
 //!   Indexed8・フレームの列は `choose_level` がレベル 0 にする。
 //! - 範囲（[`view_area`]）：ビューポートの矩形（等倍のキャンバスの座標）をレベルの座標に変換する（始まりは床・終わりは天井）。矩形が
 //!   なければ全体（フレームの列は見ているフレームの全体）。
@@ -129,7 +129,7 @@ pub struct ImageViewport {
     pub rect: Option<IRect>,
     /// 等倍の 1 画素あたりの装置の画素（拡大率 × devicePixelRatio）。0 以下・有限でなければ 1。
     pub scale: f64,
-    /// 操作中（ドラッグ・ズームの途中）なら 1 段粗く描く。
+    /// 操作中（ドラッグ・ズームの途中）なら 1 段階粗く描く。
     pub interacting: bool,
     /// 編集中のノード（その入力と出力をキャッシュに固定する）。
     pub focus: Option<NodeId>,
@@ -161,7 +161,7 @@ fn exact_image(full: &Shape) -> Option<(u64, u64)> {
 }
 
 /// 表示するレベル（0〜[`MAX_LEVEL`]）：`full` は等倍の出力の形。各軸が「等倍の大きさ × `scale`」を下回らない最も粗いレベル
-/// （`choose_level`）。操作中は 1 段粗く（その形で許される最も粗いレベルまで）。ドット絵・Indexed8・フレームの列・音声は 0。
+/// （`choose_level`）。操作中は 1 段階粗く（その形で許される最も粗いレベルまで）。ドット絵・Indexed8・フレームの列・音声は 0。
 pub fn view_level(full: &Shape, scale: f64, interacting: bool, pixel_art: bool) -> u8 {
     let hint = LevelHint { pixel_art };
     let Some((w, h)) = exact_image(full) else {
@@ -211,7 +211,7 @@ fn ceil_shift(v: i64, level: u8) -> i64 {
     v.saturating_add(d - 1) >> k
 }
 
-/// 表示する範囲（段 `level` のキャンバスの座標）：ビューポートの矩形をレベルに変換する（始まりは床・終わりは天井）。矩形が
+/// 表示する範囲（レベル `level` のキャンバスの座標）：ビューポートの矩形をレベルに変換する（始まりは床・終わりは天井）。矩形が
 /// なければ全体（フレームの列は見ているフレームの全体）。
 pub fn view_area(full: &Shape, vp: &ImageViewport, level: u8) -> Area {
     let Some(r) = vp.rect else {
@@ -633,7 +633,7 @@ mod tests {
         }
     }
 
-    /// レベル：縮小して見るほど粗いレベル。操作中は 1 段粗い（許される最も粗いレベルまで）。ドット絵・Indexed8・フレームの列は 0。
+    /// レベル：縮小して見るほど粗いレベル。操作中は 1 段階粗い（許される最も粗いレベルまで）。ドット絵・Indexed8・フレームの列は 0。
     #[test]
     fn level_follows_the_zoom_and_interaction() {
         let photo = image(6000, 4000, PixelFormat::Rgba8);
@@ -644,7 +644,7 @@ mod tests {
         assert_eq!(
             view_level(&photo, 0.3, false, false),
             1,
-            "0.3 は段 2 では足りない"
+            "0.3 はレベル 2 では足りない"
         );
         assert_eq!(view_level(&photo, 1.0, true, false), 1);
         assert_eq!(view_level(&photo, 0.01, true, false), MAX_LEVEL);

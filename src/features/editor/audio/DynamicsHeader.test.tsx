@@ -20,7 +20,7 @@ vi.mock('../editorStore', async (importOriginal) => ({
   sendParams: vi.fn(() => 1),
 }));
 
-/** 圧縮量のレベルの受け手（店の `subscribeDynamics`。段が届いた・替わったことをテストから通知する）。 */
+/** 圧縮量のレベルの受け手（店の `subscribeDynamics`。レベルが届いた・替わったことをテストから通知する）。 */
 const dynListeners = vi.hoisted(() => new Set<() => void>());
 
 vi.mock('./audioStore', async (importOriginal) => ({
@@ -34,7 +34,7 @@ vi.mock('./audioStore', async (importOriginal) => ({
   },
 }));
 
-/** 段が届いた・替わった（店の `onDynamics`）。 */
+/** レベルが届いた・替わった（店の `onDynamics`）。 */
 function dynChanged() {
   for (const f of [...dynListeners]) f();
 }
@@ -205,7 +205,7 @@ describe('ダイナミクスの見出し（M18 段 5）', () => {
     expect(sendParams).toHaveBeenLastCalledWith(5, {}, 'release');
   });
 
-  it('メーター：段がなければ「—」。列が届いたら入力・出力・圧縮量の値と高さ、曲線の点を出す', () => {
+  it('メーター：レベルがなければ「—」。列が届いたら入力・出力・圧縮量の値と高さ、曲線の点を出す', () => {
     setDoc('audio.compress', { thresholdDb: -18, ratio: 4, kneeDb: 0 });
     const sample: DynSample = { series: [-4.5, -1, -2, 0], input: -6, output: -10.5, bin: 256 };
     const dyn = { target: 5, state: { key: 'k' }, sampleAt: vi.fn(() => sample) };
@@ -222,7 +222,7 @@ describe('ダイナミクスの見出し（M18 段 5）', () => {
     expect(point.getAttribute('visibility')).toBe('visible');
     // 静的な曲線の上：−6 dB の入力は −18 + 12/4 = −15 dB
     expect(Number(point.getAttribute('cy'))).toBeCloseTo(SIZE - px(-15), 1);
-    // 要求するノードが違えば読まない（要求するノードが替わると段の通知が来る）
+    // 要求するノードが違えば読まない（要求するノードが替わるとレベルの通知が来る）
     vi.mocked(audioController).mockReturnValue({ dyn: { ...dyn, target: 7 } } as never);
     dynChanged();
     tick();
@@ -230,7 +230,7 @@ describe('ダイナミクスの見出し（M18 段 5）', () => {
     expect(point.getAttribute('visibility')).toBe('hidden');
   });
 
-  it('描く時刻のループは鳴らしている間だけ回し、止まっている間はカーソル・再生・段が替わったときだけ 1 回読む（M18 段 6）', () => {
+  it('描く時刻のループは鳴らしている間だけ回し、止まっている間はカーソル・再生・レベルが替わったときだけ 1 回読む（M18 段 6）', () => {
     setDoc('audio.compress', { thresholdDb: -18, ratio: 4, kneeDb: 0 });
     useAudioStore.setState({ cursor: 0, play: { status: 'idle', mode: 'cursor' } });
     const at = (frame: number): DynSample => ({
@@ -259,7 +259,7 @@ describe('ダイナミクスの見出し（M18 段 5）', () => {
     expect(sampleAt).toHaveBeenLastCalledWith(4);
     expect(meters).toHaveAccessibleName(d.meterLabel('−6.0', '−9.0', '−4.0'));
     expect(frames).toHaveLength(0);
-    // 段が届いた（止まっていても読み直す）
+    // レベルが届いた（止まっていても読み直す）
     sampleAt.mockClear();
     dynChanged();
     tick();

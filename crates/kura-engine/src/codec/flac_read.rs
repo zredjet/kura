@@ -11,7 +11,7 @@
 //!   METADATA_BLOCK_PICTURE・COVERART（画像。大文字と小文字を区別しない）はタグにしない。ブロックの中で切れていれば壊れたファイル。
 //!   ほかのブロック（PICTURE・SEEKTABLE・APPLICATION・CUESHEET・PADDING・未知の種類）は読み飛ばし、持たない（symphonia は
 //!   内容が壊れていれば拒否したが、値に効かないので受け付ける）。
-//! - 最後のブロックのあと、最初のフレームのヘッダ（同期・先頭の CRC-8・STREAMINFO との照合が通るもの）まで読み飛ばす。
+//! - 最後のブロックのあと、最初のフレームのヘッダ（同期・ヘッダの CRC-8・STREAMINFO との照合が通るもの）まで読み飛ばす。
 //! - フレームのヘッダの照合（symphonia の strict check）：レート・ビット数は書いてあれば STREAMINFO と同じ、ブロックは STREAMINFO の
 //!   最大以下、チャンネルの数は STREAMINFO と同じ、番号は STREAMINFO のブロックの最小 = 最大なら固定（フレームの番号）・違えば
 //!   可変（サンプルの番号）で、2 つ前のフレームの番号より大きいか 0（[`fits`]）。同期の 2 バイト目の予約のビットは見ない。
@@ -127,7 +127,7 @@ const fn crc16_slices() -> [[u16; 256]; 8] {
     t
 }
 
-/// CRC-8（多項式 0x07、初期値 0。フレームの先頭）。
+/// CRC-8（多項式 0x07、初期値 0。フレームのヘッダ）。
 static CRC8: [u8; 256] = crc8_table();
 /// CRC-16（多項式 0x8005、初期値 0。フレーム全体）。
 static CRC16: [u16; 256] = crc16_table();
@@ -326,7 +326,7 @@ struct FrameHeader {
     rate: Option<u32>,
     bps: Option<u32>,
     assign: Assign,
-    /// 先頭のバイト数（CRC-8 を含む）。
+    /// ヘッダのバイト数（CRC-8 を含む）。
     len: usize,
 }
 
@@ -441,7 +441,7 @@ fn parse_header(b: &[u8]) -> Option<FrameHeader> {
 }
 
 /// フレームのヘッダが STREAMINFO と前のフレームに合うか（symphonia の strict check）。番号は `last_seq`（なければ 0）より
-/// 大きいか 0。`last_seq` は 2 つ前のフレームの番号（symphonia はフレームの終わりを次の先頭で決め、そのときの「前」はまだ
+/// 大きいか 0。`last_seq` は 2 つ前のフレームの番号（symphonia はフレームの終わりを次のヘッダで決め、そのときの「前」はまだ
 /// 組んでいない今のフレームの 1 つ前なので）。
 fn fits(info: &StreamInfo, h: &FrameHeader, last_seq: Option<u64>) -> bool {
     if h.rate.is_some_and(|r| r != info.rate) || h.bps.is_some_and(|b| b != info.bps) {
@@ -887,7 +887,7 @@ fn read_subframe_wide(
 /// 次に来るもの。
 enum Next {
     Frame(FrameHeader),
-    /// フレームの先頭でないもの。
+    /// フレームのヘッダでないもの。
     Other,
     End,
 }
@@ -1003,7 +1003,7 @@ impl Reader<'_> {
         })
     }
 
-    /// フレームの先頭でないものが来たときに、そのあとにフレームのヘッダがあるか（読み進める）。
+    /// フレームのヘッダでないものが来たときに、そのあとにフレームのヘッダがあるか（読み進める）。
     fn frame_follows(&mut self) -> Result<bool, EngineError> {
         let mut scanned = 0u32;
         loop {
@@ -1165,7 +1165,7 @@ impl Reader<'_> {
             self.input.release_at(body + 2);
             return Ok(());
         }
-        // 次の先頭か終わりで区切る（symphonia の断片の区切り。比べる番号は、今のフレームの 1 つ前）。最初の区切りだけを見る
+        // 次のヘッダか終わりで区切る（symphonia の断片の区切り。比べる番号は、今のフレームの 1 つ前）。最初の区切りだけを見る
         // （先の区切りまで探すと、偶然 CRC-16 の合う箇所までのフレームを通知なしにスキップしうる）
         let mut end = body + 3;
         let mut scanned = 0u32;
@@ -1911,7 +1911,7 @@ mod tests {
                 put_subframe(r, &mut w, bps + u32::from(side), b as usize);
             }
             w.align();
-            // ときどき、詰め物と CRC-16 のあいだに余分なバイトを入れる（symphonia は CRC-16 を次の先頭の直前で照合するので読めた）
+            // ときどき、詰め物と CRC-16 のあいだに余分なバイトを入れる（symphonia は CRC-16 を次のヘッダの直前で照合するので読めた）
             if below(r, 12) == 0 {
                 for _ in 0..1 + below(r, 3) {
                     w.put(below(r, 0xf0), 8);

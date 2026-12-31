@@ -244,7 +244,7 @@ button { font: inherit; color: inherit; border: 0; background: none; padding: 0;
 .legend { display: flex; align-items: center; gap: var(--space-1-5); }
 .legend .bar { width: 96px; height: 8px; border-radius: var(--radius-xs); background: linear-gradient(90deg, var(--spectro-0), var(--spectro-1), var(--spectro-2), var(--spectro-3), var(--spectro-4)); border: 1px solid var(--stroke-2); }
 
-/* 下のカプセル（音声エディタ：左下 204px・右下 160px を避けた帯域の中央。2 段） */
+/* 下のカプセル（音声エディタ：左下 204px・右下 160px を避けた領域の中央。2 段） */
 .capsule { position: absolute; bottom: var(--space-5); left: calc(var(--space-4) + 204px + var(--space-2)); right: calc(var(--space-4) + 160px + var(--space-2)); width: fit-content; margin-inline: auto; display: flex; flex-direction: column; gap: var(--space-1-5); padding: var(--space-2) var(--space-3); border: 1px solid var(--stroke-3); border-radius: var(--radius-2xl); background: var(--glass-capsule); box-shadow: var(--shadow-capsule); -webkit-backdrop-filter: var(--glass-blur-strong); backdrop-filter: var(--glass-blur-strong); font-size: var(--text-sm); white-space: nowrap; }
 .row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2-5); }
 .grp { display: flex; align-items: center; gap: var(--space-1-5); }
@@ -347,7 +347,7 @@ tr[data-off] .bn { border-style: dashed; color: var(--text-tertiary); }
   <h2>3. ダイナミクス：コンプレッサーと圧縮量の重ね（M18）</h2>
   <div class="fit"><div class="win"></div></div>
   <ol class="notes">
-    <li><span class="num">1</span><span><b>圧縮量を曲の全体に重ねる</b>。コンプレッサー・リミッターを選んでいるときだけ、各段の上から下へ、波形の後ろに描く（大きな音のピークを隠さない）。見えている範囲で最も深い箇所にマーク。あとから描くので、再生しなくても全体が見える。</span></li>
+    <li><span class="num">1</span><span><b>圧縮量を曲の全体に重ねる</b>。コンプレッサー・リミッターを選んでいるときだけ、各レーンの上から下へ、波形の後ろに描く（大きな音のピークを隠さない）。見えている範囲で最も深い箇所にマーク。あとから描くので、再生しなくても全体が見える。</span></li>
     <li><span class="num">2</span><span><b>伝達の曲線</b>。しきい値・比・ニーをドラッグで直す。点は再生位置（止まっていればカーソル）の入力のレベル。</span></li>
     <li><span class="num">3</span><span><b>メーター</b>（入力・出力・圧縮量）。ADR-177 で退けたメーターを入れる改訂。</span></li>
     <li><span class="num">4</span><span><b>スタイル</b>（docs/editing.md §18.8：クリーン｜パンチ｜オプト）と引数。パンチ（帰還型）では先読みの欄を出さない。サイドチェーンのフィルタは［スペクトルで直す］でスペクトルの面に移って修正する。</span></li>
@@ -668,7 +668,7 @@ function spectroLane(ctx, w, h, t0, t1, seed) {
 }
 
 function lanesFrame(SW, t0, t1) {
-  // 目盛り 20px・全体図 24px・段 2 つ（波形の面と同じ並び）
+  // 目盛り 20px・全体図 24px・レーン 2 つ（波形の面と同じ並び）
   const w = SW - 32, top = 60, laneTop = top + 20 + 24 + 8, laneH = Math.floor((880 - laneTop - 140 - 6) / 2);
   return { w, top, laneTop, laneH };
 }

@@ -4,7 +4,7 @@
 //! - NFR-11：引数を動かすスライダー（[`Sweep`]）。i 回目の編集操作は i ごとに違う値にする（キャッシュに適用しない）。ドット絵 2048² の
 //!   等倍（[`pixel_sweeps`]）、音声 5 分（[`audio_sweeps`]。正規化の解析はキャッシュにヒットする。レート変換は手前の利得を動かして
 //!   変換を全体で描き直す）、写真 24MP（[`photo_sweeps`]。
-//!   縮小のレベル [`PHOTO_LEVEL`] で判定し、段 1 も記録する。`EditorPath::render_preview` が `Engine::plan_level` でレベルの計画にする）。
+//!   縮小のレベル [`PHOTO_LEVEL`] で判定し、レベル 1 も記録する。`EditorPath::render_preview` が `Engine::plan_level` でレベルの計画にする）。
 //! - NFR-12：ブラシ・塗りつぶしの文書（[`paint_doc`]・[`prior_strokes`]・[`stroke_item`]・[`fill_item`]・[`nearest4`]）。
 //! - NFR-13：保存（[`save_doc`]・[`save_jpeg`]）。NFR-14：一括（[`bulk_doc`]・[`bulk_png`]、入力は `super::sprite_batch`）。
 //!   NFR-15：解析（[`analysis_requests`]、入力は `super::program_audio`）。
@@ -25,7 +25,7 @@ use crate::testgen::InputGen;
 use crate::testing::source_of;
 use crate::value::{PixelFormat, Value};
 
-/// 写真のプレビューを描く段（24MP → 1500×1000。NFR-11 の判定の段。docs/editing.md §16）。
+/// 写真のプレビューを描くレベル（24MP → 1500×1000。NFR-11 の判定のレベル。docs/editing.md §16）。
 pub const PHOTO_LEVEL: u8 = 2;
 
 /// i 回目の編集操作を作る（スライダーの i 段目）。
@@ -45,7 +45,7 @@ pub struct Sweep {
     pub node: NodeId,
     /// i 回目の編集操作。
     pub edit: EditFn,
-    /// 描く段（写真は [`PHOTO_LEVEL`]、ほかは等倍の 0）。
+    /// 描くレベル（写真は [`PHOTO_LEVEL`]、ほかは等倍の 0）。
     pub level: u8,
     /// 判定に使うか（偽は目標の範囲の外。測っても判定しない範囲外の記録。NFR-11 の減色とレート変換のプレビュー）。
     pub judged: bool,

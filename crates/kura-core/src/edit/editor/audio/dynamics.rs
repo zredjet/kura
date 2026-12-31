@@ -8,12 +8,12 @@
 //!   面の幅（CSS の画素）・作り始め位置（出力のフレーム）を指す。
 //! - 列（[`DynColumns`]）：1 列は系列ごとの最も低い値・最も高い値（0.01 dB の i16。圧縮量は 0 以下）と、入力・出力の
 //!   チャンネルの最大の |サンプル| の dBFS（0.01 dB の i16。無音は [`SILENT`]）。幅は 2 × 系列の数 ＋ 2。レベル 0 はビン 256 の
-//!   列で、上の段は下の段の 4 列ずつ（低いほうの最小・高いほうの最大・水準の最大）。
+//!   列で、上のレベルは下のレベルの 4 列ずつ（低いほうの最小・高いほうの最大・水準の最大）。
 //! - 流し：チャンクの区間（続いた欠け。[`MAX_GROUP_CHUNKS`] まで）ごとに `Engine::stream_node_series_with`（入力・出力を
 //!   添える）で 1 回だけ流す（予算は `EstimateSpec::series_area` ＋ `series_extras`）。ノードに届く申告した解析がまだなければ
 //!   拒否されるので、作らずに `pending` のまま（出力の前解きが解く。スペクトログラムと同じ）。
-//! - ストア（[`DynStore`]。`Published` の中、[`DYN_STORE_BYTES`] の LRU）はチャンク（65,536 フレーム）ごと・段ごとの列で
-//!   持ち、段 l のタイル t（1,024 列。[`DYN_TILE_BINS`]）は、そのチャンクの列をまとめたもの。キーはノードの出力のポートの指紋の
+//! - ストア（[`DynStore`]。`Published` の中、[`DYN_STORE_BYTES`] の LRU）はチャンク（65,536 フレーム）ごと・レベルごとの列で
+//!   持ち、レベル l のタイル t（1,024 列。[`DYN_TILE_BINS`]）は、そのチャンクの列をまとめたもの。キーはノードの出力のポートの指紋の
 //!   先頭 16 バイト（系列は引数と入力だけで決まるので、出力のポートのキーが内容を決める）で、内容は変わらない（immutable）。
 //!   1 つでも欠けていれば 404（作っていない・追い出された・閉じた）。スペクトルのストアとは分ける（列の形が違い、表示の
 //!   重ねは別の面と同時に出る）。
@@ -113,7 +113,7 @@ pub struct DynamicsInfo {
 type Extent = (i16, i16);
 /// チャンクごとの要約。
 type ChunkExtents = BTreeMap<u64, Extent>;
-/// 1 チャンクの段ごとの列のバイト列と要約。
+/// 1 チャンクのレベルごとの列のバイト列と要約。
 type ChunkCols = (u64, Vec<(u8, Vec<u8>)>, Option<Extent>);
 
 /// セッションの圧縮量のレベルの処理（`AudioState` の中）。
@@ -184,14 +184,14 @@ pub fn level_db(peak: f32) -> i16 {
     centi_db(20.0 * f64::from(peak).log10())
 }
 
-/// 段 `level` の 1 チャンクの列の数（256 → 256 列、65,536 → 1 列）。
+/// レベル `level` の 1 チャンクの列の数（256 → 256 列、65,536 → 1 列）。
 pub fn columns_per_chunk(level: u8) -> u64 {
     DYN_BINS
         .get(usize::from(level))
         .map_or(1, |b| C / u64::from(*b))
 }
 
-/// 段 `level` のタイル 1 枚がまとめるチャンクの数。
+/// レベル `level` のタイル 1 枚がまとめるチャンクの数。
 pub fn chunks_per_tile(level: u8) -> u64 {
     (u64::from(DYN_TILE_BINS) / columns_per_chunk(level).max(1)).max(1)
 }
@@ -234,7 +234,7 @@ impl DynColumns {
         out.push(level_db(peak(output)));
     }
 
-    /// 下の段の列 `cols` の 4 列ずつを縮めた上の段（低いほうは最小・高いほうと水準は最大。端の半端は残りだけで）。
+    /// 下のレベルの列 `cols` の 4 列ずつを縮めた上のレベル（低いほうは最小・高いほうと水準は最大。端の半端は残りだけで）。
     pub fn reduce(&self, cols: &[i16]) -> Vec<i16> {
         let w = self.width.max(1);
         let n = cols.len() / w;
@@ -341,7 +341,7 @@ pub fn tile_header(width: u16, bin: u32, tile: u32, columns: u32, frames: u64) -
     out
 }
 
-/// ストアのキー（ポートのキー・段・チャンク）。
+/// ストアのキー（ポートのキー・レベル・チャンク）。
 type DynKey = ([u8; 16], u8, u64);
 
 /// ストアの 1 項目の、列のほかの量（見積もり。スペクトルのストアと同じ）。
@@ -403,7 +403,7 @@ impl DynStore {
         Some(bytes)
     }
 
-    /// 段 `level` のタイル `tile` のバイト列（`kdy1`）：まとめるチャンクの列がすべてストアにあるときだけ。
+    /// レベル `level` のタイル `tile` のバイト列（`kdy1`）：まとめるチャンクの列がすべてストアにあるときだけ。
     pub(crate) fn tile(&mut self, key: &[u8; 16], level: u8, tile: u64) -> Option<Vec<u8>> {
         let (_, frames, width) = *self.ports.iter().find(|(k, _, _)| k == key)?;
         let bin = *DYN_BINS.get(usize::from(level))?;
@@ -454,7 +454,7 @@ impl DynStore {
     }
 }
 
-/// 段 `level` のタイル `tile` がまとめるチャンクの区間（長さ `frames` で切る。外なら None）。
+/// レベル `level` のタイル `tile` がまとめるチャンクの区間（長さ `frames` で切る。外なら None）。
 fn tile_chunks(frames: u64, level: u8, tile: u64) -> Option<(u64, u64)> {
     let per = chunks_per_tile(level);
     let c0 = tile.checked_mul(per)?;
@@ -476,7 +476,7 @@ pub fn pick_level(span: u64, width: u32) -> u8 {
     level
 }
 
-/// 区間（ノードの出力のフレームの区間の列）に掛かる段 `level` のタイル（チャンクの数 `total` の内）を、タイル `from` に近い
+/// 区間（ノードの出力のフレームの区間の列）に掛かるレベル `level` のタイル（チャンクの数 `total` の内）を、タイル `from` に近い
 /// 順に並べる（同じ近さは前を先に）。
 fn tiles_near(spans: &[(u64, u64)], level: u8, total: u64, from: u64) -> Vec<u64> {
     let per = chunks_per_tile(level);
@@ -493,7 +493,7 @@ fn tiles_near(spans: &[(u64, u64)], level: u8, total: u64, from: u64) -> Vec<u64
     out
 }
 
-/// 1 チャンクの段 `level` 以上の列の量（バイト。ストアに入れる量）。
+/// 1 チャンクのレベル `level` 以上の列の量（バイト。ストアに入れる量）。
 fn chunk_bytes(cols: DynColumns, level: u8) -> u64 {
     (level..=TOP)
         .map(|l| columns_per_chunk(l) * cols.width as u64 * 2 + ENTRY_OVERHEAD)
@@ -562,7 +562,7 @@ impl AudioSink for DynSink {
     }
 }
 
-/// レベル 0 の列（チャンク c0 から続く）を、チャンクごとに段 `levels` の列のバイト列と要約にする。
+/// レベル 0 の列（チャンク c0 から続く）を、チャンクごとにレベル `levels` の列のバイト列と要約にする。
 fn split_chunks(
     cols: DynColumns,
     data: &[i16],
@@ -651,7 +651,7 @@ impl Editor {
             .filter(|t| t.saturating_mul(chunks_per_tile(0)) < total)
             .take(usize::try_from(DYN_STORE_BYTES / 4 / fine_bytes.max(1)).unwrap_or(usize::MAX))
             .collect();
-        // 作る順：（チャンク, 段, 曲の全体の要約のためか）。全体の値は要約があれば足り、ストアから追い出されていても
+        // 作る順：（チャンク, レベル, 曲の全体の要約のためか）。全体の値は要約があれば足り、ストアから追い出されていても
         // 作り直さない
         let mut order: Vec<(u64, u8, bool)> = Vec::new();
         for &t in &fine {
@@ -718,7 +718,7 @@ impl Editor {
             if want == 0 {
                 break;
             }
-            // 先頭から続いた、同じ段の欠けを want まで
+            // 先頭から続いた、同じレベルの欠けを want まで
             let mut c1 = c0 + 1;
             while c1 - c0 < want && need.get(&c1) == Some(&l0) {
                 c1 += 1;
@@ -798,7 +798,7 @@ impl Editor {
         })
     }
 
-    /// ノードのチャンク [c0, c1) を 1 回だけ流し（入力・出力を添える）、段 `level` 以上の列をストアに、要約を処理に入れる。
+    /// ノードのチャンク [c0, c1) を 1 回だけ流し（入力・出力を添える）、レベル `level` 以上の列をストアに、要約を処理に入れる。
     #[allow(clippy::too_many_arguments)]
     fn build_dynamics(
         &self,
@@ -915,7 +915,7 @@ pub fn serve_dynamics(
 mod tests {
     use super::*;
 
-    /// dB のコピー：0.01 dB に丸めて ±327.67 に止める。水準の 0・NaN は無音、∞ は上限。
+    /// dB の変換：0.01 dB に丸めて ±327.67 に止める。水準の 0・NaN は無音、∞ は上限。
     #[test]
     fn decibels_round_to_hundredths() {
         assert_eq!(centi_db(-4.876), -488);
@@ -998,7 +998,7 @@ mod tests {
         }
     }
 
-    /// 上の段：4 列ずつの低いほうの最小・高いほうと水準の最大（端の半端は残りだけで）。
+    /// 上のレベル：4 列ずつの低いほうの最小・高いほうと水準の最大（端の半端は残りだけで）。
     #[test]
     fn upper_levels_reduce_four_columns() {
         let cols = DynColumns::new(1);
@@ -1014,7 +1014,7 @@ mod tests {
         assert_eq!(DynColumns::new(0).extent(&[0, 0]), None);
     }
 
-    /// 段の大きさ：レベル 0 のタイルは 4 チャンク・段 4 は 1,024 チャンク。段は 1 画素に 1 列以上の最も粗いもの。
+    /// レベルの大きさ：レベル 0 のタイルは 4 チャンク・レベル 4 は 1,024 チャンク。レベルは 1 画素に 1 列以上の最も粗いもの。
     #[test]
     fn levels_and_tiles() {
         assert_eq!(columns_per_chunk(0), 256);
@@ -1031,7 +1031,7 @@ mod tests {
         assert_eq!(tile_chunks(10 * C, 0, 3), None);
     }
 
-    /// 受け手：続いた窓をビン 256 の列にし、チャンクごとに段の列へ分ける（最後のチャンクは半端）。
+    /// 受け手：続いた窓をビン 256 の列にし、チャンクごとにレベルの列へ分ける（最後のチャンクは半端）。
     #[test]
     fn sink_splits_into_chunks() {
         let cols = DynColumns::new(1);
@@ -1064,7 +1064,7 @@ mod tests {
         assert_eq!(parts[0].0, 7);
         let levels: Vec<u8> = parts[0].1.iter().map(|(l, _)| *l).collect();
         assert_eq!(levels, vec![3, 4]);
-        // 段 3（16,384）は 4 列、段 4 は 1 列。半端なチャンクは 1 列ずつ
+        // レベル 3（16,384）は 4 列、レベル 4 は 1 列。半端なチャンクは 1 列ずつ
         assert_eq!(parts[0].1[0].1.len(), 4 * cols.width * 2);
         assert_eq!(parts[1].1[1].1.len(), cols.width * 2);
         assert_eq!(parts[0].2, Some((-255, 0)));

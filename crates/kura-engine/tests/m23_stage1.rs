@@ -980,7 +980,7 @@ fn e76_5_soft_eraser_zero_normalization_and_zero_tile_recompression() {
 }
 
 /// E76-6：E18（1/3/16 スレッド並列一致）・E21（全分割点 `apply_appended`）・E31（`delta`＋`render_view`）・
-/// E32（24MP 縮小段 `plan_level(2)` の `downscale_changed` 一致）。
+/// E32（24MP 縮小レベル `plan_level(2)` の `downscale_changed` 一致）。
 #[test]
 fn e76_6_e18_e21_e31_e32_multithread_and_view_delta_parity() {
     let engine = Engine::new().unwrap();
@@ -1189,8 +1189,8 @@ fn e76_6_e18_e21_e31_e32_multithread_and_view_delta_parity() {
         full_b.outputs[0].digest
     );
 
-    // 3. E32：段 2 縮小プレビュー（paint.actions v2 → adjust.exposure）で追記が差分縮小にヒットし、
-    // フレッシュな段 2 描画と 1 ビット完全一致する
+    // 3. E32：レベル 2 縮小プレビュー（paint.actions v2 → adjust.exposure）で追記が差分縮小にヒットし、
+    // フレッシュなレベル 2 描画と 1 ビット完全一致する
     sess.commit(
         &engine,
         Edit::AddNode {

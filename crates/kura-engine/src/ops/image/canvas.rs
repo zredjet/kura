@@ -106,7 +106,9 @@ pub fn fill_pixel(
             Some(c) => palette_index(p, c),
         };
         let (p, i) = found.ok_or_else(|| {
-            EngineError::Unsupported("パレットが 256 色でいっぱいなので、塗る色を足せません".into())
+            EngineError::Unsupported(
+                "パレットが 256 色でいっぱいなので、塗る色を追加できません".into(),
+            )
         })?;
         return Ok((vec![i], Some(p)));
     }

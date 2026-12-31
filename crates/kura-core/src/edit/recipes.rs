@@ -281,7 +281,7 @@ pub(crate) fn unchanged(
     Ok(pre_steps == stored.recipe.pre_steps)
 }
 
-/// レシピの文書のルートのダイジェスト（一括のジョブの入力に写像する）。
+/// レシピの文書のルートのダイジェスト（一括のジョブの入力にコピーする）。
 pub fn doc_root(conn: &Connection, id: i64) -> Result<kura_engine::Digest> {
     let digest: Vec<u8> = conn
         .prepare_cached(

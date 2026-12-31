@@ -1776,7 +1776,7 @@ export type EditAudioViewDto = {
 	ms: number | null,
 	/**
 	 *  ストリーミング求解の進み（0〜1。M17 段 3）。null でなければ、ヘッドの文書のストリーミング求解をバックグラウンドで進めていて、この表示（`rev`）は最後に
-	 *  公開した rev の計画で描いた先頭より古いもの。フロントは古い表示として適用し（手元の値・枠を戻さない）、`work: true` を
+	 *  公開した rev の計画で描いたヘッドより古いもの。フロントは古い表示として適用し（手元の値・枠を戻さない）、`work: true` を
 	 *  要求し続ける（ドラッグ中も操作が止まったら）。解き終えると新しい rev の表示になる。
 	 */
 	solving: number | null,
@@ -1864,7 +1864,7 @@ export type EditChainTargetDto = { type: "root" } | { type: "group"; node: numbe
 
 /**  変わったタイル。 */
 export type EditChangedDto = 
-/**  すべて取り直す（最初の表示・段や形が変わった）。 */
+/**  すべて取り直す（最初の表示・レベルや形が変わった）。 */
 { type: "all" } | 
 /**  このタイルだけ取り直す（空なら何も変わっていない）。 */
 { type: "tiles"; frames: EditFrameTilesDto[] };
@@ -1962,7 +1962,7 @@ export type EditDynamicsDto = {
 export type EditDynamicsRequestDto = {
 	/**  ノード（出力の時間の写像の連鎖にあるもの。系列を出さないノードなら状態は null）。 */
 	node: number,
-	/**  面の幅（CSS の画素）。段は Rust が見えている区間とこの幅から選ぶ（1 画素に 1 列以上の最も粗いレベル）。 */
+	/**  面の幅（CSS の画素）。レベルは Rust が見えている区間とこの幅から選ぶ（1 画素に 1 列以上の最も粗いレベル）。 */
 	width: number,
 	/**  作り始め位置（再生位置か、止まっていればカーソル。出力のフレーム）。null は見えている区間の先頭から。 */
 	anchor: number | null,
@@ -2217,9 +2217,9 @@ export type EditImageNodeInfoDto = {
 /**  画像の表示した結果。 */
 export type EditImageViewDto = {
 	rev: number,
-	/**  描いた段（0 は等倍。段 k は各軸 ⌈n/2^k⌉）。タイルの URL の `{level}`。 */
+	/**  描いたレベル（0 は等倍。レベル k は各軸 ⌈n/2^k⌉）。タイルの URL の `{level}`。 */
 	level: number,
-	/**  求めた段からレベル 0 に落ちた理由。 */
+	/**  求めたレベルからレベル 0 に落ちた理由。 */
 	fallback: string | null,
 	/**  等倍の出力の大きさ。 */
 	fullWidth: number,
@@ -2256,9 +2256,9 @@ export type EditImageViewportDto = {
 	frame: number,
 	/**  表示する範囲（等倍のキャンバスの座標）。null は全体。 */
 	rect: EditRectDto | null,
-	/**  等倍の 1 画素あたりの装置の画素（拡大率 × devicePixelRatio）。段は Rust が決める。 */
+	/**  等倍の 1 画素あたりの装置の画素（拡大率 × devicePixelRatio）。レベルは Rust が決める。 */
 	scale: number | null,
-	/**  操作中（ドラッグ・ズームの途中）なら 1 段粗く描く。 */
+	/**  操作中（ドラッグ・ズームの途中）なら 1 段階粗く描く。 */
 	interacting: boolean,
 	/**  編集中のノード（キャッシュに固定する）。 */
 	focus: number | null,
@@ -2628,7 +2628,7 @@ export type EditOpenedDto_Deserialize = {
 	 *  ある：HEIC の元を PNG で保存したあとなど）。
 	 */
 	originalFormat: string,
-	/**  ドット絵として表示する（段は 0、拡大は最近傍・装置の画素の整数倍）。 */
+	/**  ドット絵として表示する（レベルは 0、拡大は最近傍・装置の画素の整数倍）。 */
 	pixelArt: boolean,
 	draft: EditDraftDto,
 	/**  開いたときの状態・文書（全体）・表示。 */
@@ -2653,7 +2653,7 @@ export type EditOpenedDto_Serialize = {
 	 *  ある：HEIC の元を PNG で保存したあとなど）。
 	 */
 	originalFormat: string,
-	/**  ドット絵として表示する（段は 0、拡大は最近傍・装置の画素の整数倍）。 */
+	/**  ドット絵として表示する（レベルは 0、拡大は最近傍・装置の画素の整数倍）。 */
 	pixelArt: boolean,
 	draft: EditDraftDto,
 	/**  開いたときの状態・文書（全体）・表示。 */
@@ -2691,21 +2691,21 @@ export type EditPaintTargetDto =
 export type EditPeaksInfoDto = {
 	/**
 	 *  公開した今のレベルの世代（`/edit/{s}/{rev}/peaks/…` に使う番号。なければ null）。文書の rev とは別の数で、セッションの
-	 *  中で公開のたびに増え、同じ番号のタイルの内容は変わらない（immutable）。修正している途中（`pending`）は、前の文書の段か、
-	 *  開いたときの仮の段（ライブラリの解析の段）のことがある。
+	 *  中で公開のたびに増え、同じ番号のタイルの内容は変わらない（immutable）。修正している途中（`pending`）は、前の文書のレベルか、
+	 *  開いたときの仮のレベル（ライブラリの解析のレベル）のことがある。
 	 */
 	rev: number | null,
-	/**  その段のレート・チャンネル数・長さ。 */
+	/**  そのレベルのレート・チャンネル数・長さ。 */
 	rate: number,
 	channels: number,
 	frames: number,
-	/**  その段が持つレベルのビンのフレーム数（細かい順。ライブラリの粗いレベルだけを仮に出しているときはその段だけ）。 */
+	/**  そのレベルが持つレベルのビンのフレーム数（細かい順。ライブラリの粗いレベルだけを仮に出しているときはそのレベルだけ）。 */
 	bins: number[],
 	/**  タイル 1 枚のビンの数（1,024）。 */
 	tileBins: number,
-	/**  前に返した世代の段から変わった区間（この区間に掛かるタイルを取り直す）。 */
+	/**  前に返した世代のレベルから変わった区間（この区間に掛かるタイルを取り直す）。 */
 	changed: EditSpansChangeDto,
-	/**  修正している途中（古い段・仮の段を出している。操作が止まったら `work: true` で再要求する）。 */
+	/**  修正している途中（古いレベル・仮のレベルを出している。操作が止まったら `work: true` で再要求する）。 */
 	pending: boolean,
 };
 
@@ -3107,7 +3107,7 @@ export type EditSpectroRequestDto = {
 	node: number | null,
 	side: EditSpecSideDto,
 	channels: EditSpectroChannelsDto,
-	/**  面の幅（CSS の画素）。段は Rust が見えている区間とこの幅から選ぶ（1 画素に 1 列以上の最も粗いレベル）。 */
+	/**  面の幅（CSS の画素）。レベルは Rust が見えている区間とこの幅から選ぶ（1 画素に 1 列以上の最も粗いレベル）。 */
 	width: number,
 	/**  作り始め位置（再生位置か、止まっていればカーソル。出力のフレーム）。null は見えている区間の先頭から。 */
 	anchor: number | null,
@@ -3117,7 +3117,7 @@ export type EditSpectroRequestDto = {
 export type EditStatusDto = {
 	/**  今の文書の番号（仮の値があればその番号）。タイルはこの番号で取る。 */
 	rev: number,
-	/**  確定した先頭の番号。 */
+	/**  確定したヘッドの番号。 */
 	head: number,
 	provisional: boolean,
 	canUndo: boolean,
@@ -4869,7 +4869,7 @@ export type ParamKind = { type: "int"; min: number; max: number; step: number } 
 { type: "vectorStroke" } | 
 /**  レイヤー効果の個別設定（境界線・ドロップシャドウ・外側光彩・内側光彩、または `null`。M25 段 3。`layer.effects`）。 */
 { type: "layerEffectSpec" } | 
-/**  プレビュー縮小段パディング整合用の 4 辺配列（`[left, top, right, bottom]` または `null`。M25 段 3。`layer.effects`）。 */
+/**  プレビュー縮小レベルパディング整合用の 4 辺配列（`[left, top, right, bottom]` または `null`。M25 段 3。`layer.effects`）。 */
 { type: "previewPad" } | 
 /**  スペクトログラム帯域編集の領域列（`[{startFrame, endFrame, lowHz, highHz, gainDb, featherMs, featherOct, channel}]`。最大 64 個。M34a。`ops::audio::band_edit`）。 */
 { type: "bandRegions" };

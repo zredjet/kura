@@ -264,7 +264,7 @@ fn short(ctx: &mut Ctx, rate: u32) -> Result<(), String> {
                 let (ns, info) = ed.set_step(case.hand, (case.params)(rate, i))?;
                 if info.solving.is_some() || info.samples_id == before {
                     return Err(format!(
-                        "{} の {i} 回目の編集操作が編集操作の中で効いていません（solving {:?}）",
+                        "{} の {i} 回目の編集操作が、その処理の中で反映されていません（solving {:?}）",
                         case.what, info.solving
                     ));
                 }

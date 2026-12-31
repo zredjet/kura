@@ -641,7 +641,7 @@ fn changed_spans_follow_the_edit() {
         "{sp:?}"
     );
     assert!(!info.meta_changed);
-    // ループ点だけ：サンプルは変わらない。足した編集操作は前の表示とチャンクの実体を共有せず、全区間（下の「足す編集操作は、編集操作の前の状態に
+    // ループ点だけ：サンプルは変わらない。足した編集操作は前の表示とチャンクの実体を共有せず、全区間（下の「足す編集操作は、その前の状態に
     // よっては」と同じ）。引数だけを変えた編集操作は空
     let out = env.step(
         &s,
@@ -738,7 +738,7 @@ fn changed_spans_follow_the_edit() {
         info.changed,
         ChangedSpans::Spans(vec![(2 * C, 3 * C - 100)])
     );
-    // 足す編集操作は、編集操作の前の状態によっては前の表示とチャンクの実体を共有せず、残った全区間になる（多めの報告。上の set_loop を
+    // 足す編集操作は、その前の状態によっては前の表示とチャンクの実体を共有せず、残った全区間になる（多めの報告。上の set_loop を
     // 足す編集操作と同じ。編集操作を適用していない遅延の入力の上・gain の直後に trim を足す）
     for first in [None, Some(add(0, "audio.gain", json!({ "db": -1.0 })))] {
         let s = env.open(id).session.clone();
@@ -782,7 +782,7 @@ fn long_audio_steps_hold_only_the_spans() {
     let editor = env.editor(&s);
     let guard = editor.lock_state();
     let st = guard.as_ref().unwrap();
-    // 今と直前の 2 つの表示の値 × 2 チャンク ＋ 波形のレベル（公開した 2 つと組んでいる 1 つ。上の段を含めて最も細かいレベルの 2 倍まで）
+    // 今と直前の 2 つの表示の値 × 2 チャンク ＋ 波形のレベル（公開した 2 つと組んでいる 1 つ。上のレベルを含めて最も細かいレベルの 2 倍まで）
     let peaks = frames.div_ceil(256) * 4 * 2;
     assert!(
         st.lease.extra() <= 2 * 2 * C * 4 + 3 * peaks,

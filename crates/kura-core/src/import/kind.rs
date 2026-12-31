@@ -260,7 +260,7 @@ mod tests {
         assert_eq!(names(MediaKind::is_playable), ["image", "video", "audio"]);
         assert_eq!(names(MediaKind::needs_proxy), ["video", "audio"]);
         assert_eq!(names(MediaKind::has_duration), ["video", "audio"]);
-        // エンジンの種類はすべてコピーできる（網羅の From）
+        // エンジンの種類はすべて変換できる（網羅の From）
         for (item, name) in [
             (ItemKind::Image, "image"),
             (ItemKind::Video, "video"),

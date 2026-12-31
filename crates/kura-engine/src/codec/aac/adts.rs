@@ -1,10 +1,10 @@
 //! ADTS のリーダー（ISO/IEC 13818-7 6.2・ISO/IEC 14496-3 1.A.3）：フレームのヘッダを読み、raw_data_block を順に返す。
 //!
-//! 先頭の見つけ方は symphonia の `AdtsReader`（前のリーダー）と同じ：先頭ごとに同期の語（`0xFFF` と layer 0）まで 1 バイトずつ
-//! 探し、終わりまで（か、先頭の途中で終わるまで）に見つからなければストリームの終わり（末尾の ID3v1・APEv2・Lyrics3・0 の詰め物を
+//! ヘッダの見つけ方は symphonia の `AdtsReader`（前のリーダー）と同じ：ヘッダごとに同期の語（`0xFFF` と layer 0）まで 1 バイトずつ
+//! 探し、終わりまで（か、ヘッダの途中で終わるまで）に見つからなければストリームの終わり（末尾の ID3v1・APEv2・Lyrics3・0 の詰め物を
 //! 読まずに終わる）。ファイルの先頭の ID3v2 は、大きさを読んでスキップする（symphonia は中を探したので、タグの中の同期の語に
-//! 似たバイトを先頭と取り違えうった）。最初のヘッダが見つからなければ `Decode`（symphonia も開けない）。1 つのフレームに
-//! raw_data_block が 2 つ以上のもの（number_of_raw_data_blocks_in_frame > 0）は `Unsupported`。先頭のあとのフレームが途中で
+//! 似たバイトをヘッダと取り違えうった）。最初のヘッダが見つからなければ `Decode`（symphonia も開けない）。1 つのフレームに
+//! raw_data_block が 2 つ以上のもの（number_of_raw_data_blocks_in_frame > 0）は `Unsupported`。ヘッダのあとのフレームが途中で
 //! 切れていれば `Decode`（symphonia も同じ）。違うのは、形（profile・レート・配置）が途中で変わるものを `Decode` にする箇所
 //! （symphonia は最初の形のまま読み進めた。ADR-221 (6)）。
 
@@ -22,9 +22,9 @@ struct Header {
     profile: u32,
     index: u32,
     layout: u32,
-    /// フレームの長さ（先頭を含む）。
+    /// フレームの長さ（ヘッダを含む）。
     len: usize,
-    /// 先頭の長さ（CRC があれば 9）。
+    /// ヘッダの長さ（CRC があれば 9）。
     head: usize,
     blocks: u32,
 }
@@ -114,7 +114,7 @@ fn skip_id3v2(input: &mut Input<'_>) -> Result<(), EngineError> {
     }
 }
 
-/// 同期の語のあとの先頭を読む。先頭が途中で終われば None（ストリームの終わり。symphonia と同じ）。
+/// 同期の語のあとのヘッダを読む。ヘッダが途中で終われば None（ストリームの終わり。symphonia と同じ）。
 fn read_header(input: &mut Input<'_>) -> Result<Option<Header>, EngineError> {
     if !sync(input)? {
         return Ok(None);
@@ -129,7 +129,7 @@ fn read_header(input: &mut Input<'_>) -> Result<Option<Header>, EngineError> {
     Ok(Some(h))
 }
 
-/// 開いて最初の先頭から読む形を決める。
+/// 開いて最初のヘッダから読む形を決める。
 pub(crate) fn open<'a>(
     media: &'a mut Media<'_>,
     mon: &'a dyn Monitor,
@@ -200,7 +200,7 @@ mod tests {
     }
 
     /// 前のリーダー（symphonia）と同じく、先頭の ID3v2・末尾の ID3v1・APEv2・0 の詰め物・フレームのあいだのゴミがあっても
-    /// 読み、先頭のない入力・最後のフレームが切れたものは `Decode`（レビューの指摘）。
+    /// 読み、ヘッダのない入力・最後のフレームが切れたものは `Decode`（レビューの指摘）。
     #[test]
     fn tags_and_padding_around_frames_are_skipped() {
         let base = fixture("aac-lc.aac");
@@ -225,7 +225,7 @@ mod tests {
             | usize::from(base[5] >> 5);
         let mid = [&base[..first], &[0x12, 0x34, 0x56][..], &base[first..]].concat();
         assert_eq!(frames(&mid).unwrap(), n);
-        // 先頭のない入力・最後のフレームが切れたもの
+        // ヘッダのない入力・最後のフレームが切れたもの
         assert!(matches!(
             frames(&[0u8; 64]),
             Err(EngineError::Decode { .. })

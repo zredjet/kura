@@ -577,7 +577,7 @@ pub(crate) fn mdct_backward(init: &MdctLookup, x: &mut [f32]) {
         *o2 = b;
     }
 
-    // iX = [n2, n2+n4) を終わりから読み、oX1 = [0, n4) に同じ位置でコピー（`oX1[j] = iX[j]`）、oX2 = [n4, n2) に先頭から
+    // iX = [n2, n2+n4) を終わりから読み、oX1 = [0, n4) に同じ位置でコピーし（`oX1[j] = iX[j]`）、oX2 = [n4, n2) に先頭から
     // 符号を変えて逆の順に書く（`oX2[0] = -oX1[3]` …。`oX2[m] = -iX[n4−1−m]`）
     let (l1, l2) = lo.split_at_mut(n4);
     l1.copy_from_slice(ha);

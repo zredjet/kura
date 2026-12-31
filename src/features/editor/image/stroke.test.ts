@@ -135,7 +135,7 @@ describe('仮のストローク（StrokeBuilder）', () => {
 });
 
 describe('仮の画素（StrokeOverlay）', () => {
-  it('範囲の外と置いた画素は置かない。区画ごとに色とオーバーレイを持つ', () => {
+  it('範囲の外と置いた画素は置かない。区画ごとに色とカバレッジを持つ', () => {
     const o = new StrokeOverlay(0, { x: 0, y: 0, w: 300, h: 10 }, 'replace', [1, 2, 3, 128]);
     expect(o.plot(-1, 0)).toBe(false);
     expect(o.plot(300, 0)).toBe(false);

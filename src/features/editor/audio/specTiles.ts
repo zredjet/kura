@@ -7,7 +7,7 @@
  *   u32 N・u32 hop・u16 帯域の数・u16 1 列のフレーム数・u64 最初のフレーム・u32 列の数・u32 0、続けて 列 × 帯域 の u8
  *   （列が外。dB = q/2 − 120）。共有のベクタ（`crates/kura-core/tests/vectors/edit/spec_tile.json`・
  *   `spec_tile_levels.json`）で Rust と照合する。
- * - 時間の縮小のレベル（M17 段 8）：段 l の 1 列は f_l = min(4^l, 1 チャンクのフレーム数) フレームのパワーの平均。段 l のタイル t は
+ * - 時間の縮小のレベル（M17 段 8）：レベル l の 1 列は f_l = min(4^l, 1 チャンクのフレーム数) フレームのパワーの平均。レベル l のタイル t は
  *   チャンク [t·f_l, (t+1)·f_l) の列をまとめたもの（列は 1 チャンクのフレーム数まで。チャンクごとに ⌈フレーム数 / f_l⌉ 列）。
  *   レベル 0 のタイルはチャンク 1 つ（アナライザ）。
  * - 手元の表（`SpecTileCache`）は (キー, チャンネル, チャンク) → タイル。キーはポートの指紋なので内容は変わらない。上限を
@@ -72,7 +72,7 @@ export function specDb(q: number): number {
   return q * SPEC_DB_STEP + SPEC_DB_FLOOR;
 }
 
-/** 1 チャンクのフレームの数が `perChunk` のときの、段 `level` の 1 列のフレームの数 min(4^l, perChunk)。レベルの外は null。 */
+/** 1 チャンクのフレームの数が `perChunk` のときの、レベル `level` の 1 列のフレームの数 min(4^l, perChunk)。レベルの外は null。 */
 export function levelFrames(perChunk: number, level: number): number | null {
   if (!Number.isInteger(level) || level < 0) return null;
   let f = 1;

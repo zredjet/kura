@@ -1,7 +1,7 @@
 //! グリッドの実波形（kura:// の `/wave/{hash}/1`。M13 段 5。docs/design.md §4 のタイル・docs/architecture.md §4）。
 //!
 //! - ジャケットのない音声のタイルに出す小さな波形。解析のジョブが書いた波形のレベルのファイル（`kura-peaks` バージョン 1。
-//!   `peaks/ab/<hash>.peaks`。並びは kura-engine の `analysis::audio::peaks`）の見出しとレベルの表、それに段 1 つだけを読み、
+//!   `peaks/ab/<hash>.peaks`。並びは kura-engine の `analysis::audio::peaks`）の見出しとレベルの表、それにレベル 1 つだけを読み、
 //!   [`BARS`] 本の棒をアルファの PNG（GrayA8。灰は 0、形はアルファ）にして返す。フロントはフォントのサムネイルと同じく
 //!   CSS の `mask-image` にして、色を tokens から付ける（`src/features/library/TileWave.tsx`）。
 //! - 読むレベルは、ビンの数が [`BARS`] 以上のレベルのうちいちばん粗いもの（なければいちばん細かいレベル）。長い音声は最も粗いレベル
@@ -69,7 +69,7 @@ pub const QUIET_FLOOR: u32 = 328;
 /// 届かない。これを超えるのは壊れたファイルだけ。
 const MAX_LEVEL_BYTES: u64 = 4 << 20;
 
-/// `kura-peaks` の先頭（バージョン 1 で凍結。kura-engine の `analysis::audio::peaks` の並び）。
+/// `kura-peaks` のヘッダ（バージョン 1 で凍結。kura-engine の `analysis::audio::peaks` の並び）。
 const MAGIC: &[u8; 8] = b"kurapeak";
 /// 見出しのバイト数。
 const HEADER_BYTES: u64 = 32;
@@ -103,7 +103,7 @@ impl WaveError {
     }
 }
 
-/// レベルのファイルから読んだ段 1 つ。
+/// レベルのファイルから読んだレベル 1 つ。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WaveLevel {
     /// 音声のフレーム数。
@@ -152,7 +152,7 @@ pub fn serve(
     Ok(png)
 }
 
-/// 段 1 つから棒を数え、PNG に書く（プレビューのプールの中で）。プールの中から呼ばない。
+/// レベル 1 つから棒を数え、PNG に書く（プレビューのプールの中で）。プールの中から呼ばない。
 pub fn draw(runtime: &EngineRuntime, level: &WaveLevel) -> Result<Vec<u8>, WaveError> {
     runtime
         .preview(|_| encode_png(&render(&bar_heights(level, BARS))))

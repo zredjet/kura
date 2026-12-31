@@ -112,7 +112,7 @@ export interface ImageRuntime {
   previewRunnerGen: number;
   /** 選択範囲応答の単調世代（古いプレビューや `view` が新しい確定選択を上書きするのを防ぐ）。 */
   selectionSeq: number;
-  /** 直近に選択マスクを評価した表示スケール（段変更時のみ `view` 再評価するための記録）。 */
+  /** 直近に選択マスクを評価した表示スケール（レベル変更時のみ `view` 再評価するための記録）。 */
   lastSelectionScale: number | null;
   /** 筆開始時に検証・確定した送信先ターゲット（M23 段 5）。 */
   pendingPaintTarget: EditPaintTargetDto | null;

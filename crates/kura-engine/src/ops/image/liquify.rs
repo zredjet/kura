@@ -6,7 +6,7 @@
 //!   `NodeCache` へ随伴保持）。未接触タイルは `None`（0 B）、接触タイルのみ 512 KiB を `try_reserve_exact` 確保し、
 //!   ストリーミング追記（`Op::apply_appended_with_inputs`）時は触れたタイルだけを複製・更新して
 //!   元画像 `inputs[0]` から 1 回だけ線形光補間（`imaging::warp` 共有核）で再サンプリングする（累積ボケ 0%）。
-//! - プレビュー縮小段（`Preview::Scaled`）では隠し引数 `scaleLevel`（`0..=3`）だけを設定し、
+//! - プレビュー縮小レベル（`Preview::Scaled`）では隠し引数 `scaleLevel`（`0..=3`）だけを設定し、
 //!   `strokes` の `Arc` チャンクを一切書き換えずに $O(1)$ で共有する。
 
 use std::collections::BTreeSet;
@@ -215,7 +215,7 @@ pub struct LiquifyParams {
     pub filter: WarpFilter,
     /// キャンバス外参照の扱い（`clamp | transparent`、既定 `clamp`）。
     pub edge: LiquifyEdge,
-    /// プレビュー縮小段（`0..=3`、既定 `0`。隠し引数：`preview_params` が `strokes` を共有したまま設定する）。
+    /// プレビュー縮小レベル（`0..=3`、既定 `0`。隠し引数：`preview_params` が `strokes` を共有したまま設定する）。
     pub scale_level: u8,
 }
 
@@ -413,13 +413,13 @@ fn f64_clamp(v: f64, lo: f64, hi: f64) -> f64 {
     }
 }
 
-/// 段 `scale_level` での座標縮小係数 $2^{-k}$（IEEE-754 厳密 2 進浮動小数）。
+/// レベル `scale_level` での座標縮小係数 $2^{-k}$（IEEE-754 厳密 2 進浮動小数）。
 #[inline]
 fn level_scale(scale_level: u8) -> f64 {
     1.0 / f64::from(1u32 << u32::from(scale_level.min(MAX_LEVEL)))
 }
 
-/// 段 `scale_level` でのブラシ半径 $R = \max((\text{size}/2) \cdot 2^{-k}, 0.5)$。
+/// レベル `scale_level` でのブラシ半径 $R = \max((\text{size}/2) \cdot 2^{-k}, 0.5)$。
 #[inline]
 fn scaled_radius(size: u16, scale_level: u8) -> f64 {
     let r = (f64::from(size) * 0.5) * level_scale(scale_level);
@@ -432,7 +432,7 @@ fn snap_radius(radius: f64) -> i64 {
     (1.25 * radius).ceil() as i64 + 2
 }
 
-/// ストローク 1 本の計算コスト見積もり（常に `>= 1`、段 `scale_level` に関して単調非増加）。
+/// ストローク 1 本の計算コスト見積もり（常に `>= 1`、レベル `scale_level` に関して単調非増加）。
 fn stroke_work(stroke: &LiquifyStroke, scale_level: u8, w: u64, h: u64) -> u64 {
     let step = liquify_dab_step(stroke.size, stroke.spacing);
     let dabs = dabs_bound(&stroke.points.0, step);
@@ -446,7 +446,7 @@ fn stroke_work(stroke: &LiquifyStroke, scale_level: u8, w: u64, h: u64) -> u64 {
     stamp.saturating_add(tiles).max(1)
 }
 
-/// ストローク 1 本が段 `scale_level` のキャンバス `[0, w) × [0, h)` 内で触れうる外接矩形（半径 `radius + extra_pad` 拡張）。
+/// ストローク 1 本がレベル `scale_level` のキャンバス `[0, w) × [0, h)` 内で触れうる外接矩形（半径 `radius + extra_pad` 拡張）。
 fn stroke_bounds_rect(
     stroke: &LiquifyStroke,
     scale_level: u8,

@@ -10,7 +10,7 @@
 //!    切り抜き端透明隣接 Neumann（黒フリンジ 0）、孤立島（純 Neumann 特異系）直接コピー＆透明不変フォールバック、
 //!    16 ビット滑らかさ、`1500×20` 電線通過 vs 大面積 `TooLarge` 事前拒否、`work_bytes == bbox_area * 64`、途中キャンセル。
 //! 5. **E78-5（E4・E18・E31・E32・`preview_continue_if`）**：1/3/16 スレッド決定性、レシピ E4 一致、
-//!    `param_change` 追記タイト領域 vs 末尾非局所保守拡大＆`render_view` 一致、24MP 段 2 `downscale_changed` 一致、
+//!    `param_change` 追記タイト領域 vs 末尾非局所保守拡大＆`render_view` 一致、24MP レベル 2 `downscale_changed` 一致、
 //!    `EditSession::preview_continue_if` ストリーミング→取消／確定の結合検証。
 //! 6. **NFR-12 予備実測（`#[ignore]`）**：`retouch-chunk-4096-32px`（≤ 25ms）・`retouch-chunk-24mp-64px`（≤ 25ms）・
 //!    `heal-spot-24mp-64px`（≤ 40ms）の 3 スレッド `--release` 計測。
@@ -2182,7 +2182,7 @@ fn e78_4_heal_poisson_seamless_spot_source_neumann_island_and_limits() {
 }
 
 /// E78-5：E18（1/3/16 スレッド決定性）・E4（レシピ一致）・E31（`param_change` 保守拡大＋`render_view`）・
-/// E32（段 2 `downscale_changed`）・`EditSession::preview_continue_if` ストリーミング結合。
+/// E32（レベル 2 `downscale_changed`）・`EditSession::preview_continue_if` ストリーミング結合。
 #[test]
 fn e78_5_multithread_recipe_e4_param_change_e31_and_preview_level2_e32() {
     let engine = Engine::new().unwrap();
@@ -2509,7 +2509,7 @@ fn e78_5_multithread_recipe_e4_param_change_e31_and_preview_level2_e32() {
         "E31 render_view が末尾 Clone 越しでも完全描画と 1 ビット一致すること"
     );
 
-    // 4. E32（段 2 downscale_changed ＆ EditSession::preview_continue_if 連続追記結合）
+    // 4. E32（レベル 2 downscale_changed ＆ EditSession::preview_continue_if 連続追記結合）
     let big_img = InputGen::Noise {
         w: 600,
         h: 400,
@@ -2563,7 +2563,7 @@ fn e78_5_multithread_recipe_e4_param_change_e31_and_preview_level2_e32() {
     let lv1 = engine.plan_level(&plan1, 2).unwrap();
     assert!(lv1.fallback.is_none());
 
-    // チャンク 2：AppendItems を preview_continue_if で仮追記 → 段 2 差分描画が完全段 2 と 1 ビット一致
+    // チャンク 2：AppendItems を preview_continue_if で仮追記 → レベル 2 差分描画が、レベル 2 の全体の描画と 1 ビット一致
     let (r2, ()) = session
         .preview_continue_if(
             &engine,
@@ -2621,7 +2621,7 @@ fn e78_5_multithread_recipe_e4_param_change_e31_and_preview_level2_e32() {
     assert_eq!(
         inc_lv2.outputs[0].value.digest().unwrap(),
         full_lv2.outputs[0].value.digest().unwrap(),
-        "E32 段 2 downscale_changed 差分描画が完全段 2 と 1 ビット一致すること"
+        "E32 レベル 2 downscale_changed 差分描画が、レベル 2 の全体の描画と 1 ビット一致すること"
     );
 
     // 取消 0 汚染 → 再度 2 チャンク追加して commit_preview(Step) 1 操作確定＆created 引き継ぎ
@@ -2665,7 +2665,7 @@ fn e78_5_multithread_recipe_e4_param_change_e31_and_preview_level2_e32() {
 
 /// NFR-12 予備実測（3 スレッド `--release`）：
 /// - `retouch-chunk-4096-32px`（4096²・32px・16 点チャンク、目標 ≤ 25 ms）
-/// - `retouch-chunk-24mp-64px`（24MP 6000×4000 段 2・64px・16 点チャンク、目標 ≤ 25 ms）
+/// - `retouch-chunk-24mp-64px`（24MP 6000×4000 レベル 2・64px・16 点チャンク、目標 ≤ 25 ms）
 /// - `heal-spot-24mp-64px`（24MP 6000×4000・直径 64px スポット／ソース修復、目標 ≤ 40 ms）
 #[test]
 #[ignore = "計測（--release -- --ignored --nocapture）"]

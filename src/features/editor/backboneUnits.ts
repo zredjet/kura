@@ -3,7 +3,7 @@
  *
  * - Rust の `kura_engine::doc::{backbone_chain_refs, backbone_unit_refs}` および
  *   `kura_core::edit::editor::selection::{remove_node_mask, paint_node_mask}` と 1:1 で一致する規則で、
- *   出力 0 から入力 0 を辿るメインチェーン主チェーンと各代表ノードのプライベートブランチ（マスク付き調整ダイヤモンド・
+ *   出力 0 から入力 0 を辿るメインチェーンと各代表ノードのプライベートブランチ（マスク付き調整ダイヤモンド・
  *   `mask.fill`・`mask.erase`）を 1 行の `BackboneUnit` へ集約する。
  * - `Edit::{AddNode, MoveNode}`・`Step::{ApplyPreset, ApplySelection*}` が受け取る `at` / `to` は
  *   すべてメインチェーン単位インデックス（`0..units.length`）であるため、本モジュールの `units` を単一の正本とする。

@@ -65,7 +65,7 @@ unsafe impl GlobalAlloc for Counting {
         unsafe { System.dealloc(p, l) };
         CUR.fetch_sub(l.size(), Ordering::Relaxed);
     }
-    /// 伸ばす・縮めるときは、新しい領域に写像してから古い領域を返すとみなす（その間は両方を持つ。macOS の大きな確保の
+    /// 伸ばす・縮めるときは、新しい領域にコピーしてから古い領域を返すとみなす（その間は両方を持つ。macOS の大きな確保の
     /// realloc はコピーするので、peak memory footprint もそう数える）。
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
         // SAFETY: 呼び出し側の規約をそのまま System に渡す。

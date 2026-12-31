@@ -39,10 +39,10 @@ const tg = t.spectrogram;
 /** ノードがないとき（同じ配列を返して描き直しを増やさない）。 */
 const NO_NODES: readonly EditAudioNodeDto[] = [];
 
-/** ラベルを段の上端からあける量（CSS px。画面のイメージの 6px）。 */
+/** ラベルをレーンの上端からあける量（CSS px。画面のイメージの 6px）。 */
 const CHIP_GAP = 6;
 
-/** 色の段（`--spectro-0`〜`4`）を計算した色で読む（読めない段は既定）と、段の地（`--spectro-0`）。 */
+/** 色の段（`--spectro-0`〜`4`）を計算した色で読む（読めない段は既定）と、レーンの地（`--spectro-0`）。 */
 export function resolveSpectroColors(host: HTMLElement): { stops: Rgba[]; background: string } {
   const probe = document.createElement('span');
   probe.style.display = 'none';
@@ -96,7 +96,7 @@ function SpectroCanvas() {
   return <canvas ref={ref} className={styles.wave} aria-hidden="true" />;
 }
 
-/** 最初の段の上端（舞台の中の CSS px。波形の面が割り付けたあとに測る）。 */
+/** 最初のレーンの上端（舞台の中の CSS px。波形の面が割り付けたあとに測る）。 */
 function useLanesTop(ref: RefObject<HTMLElement | null>): number | null {
   const [top, setTop] = useState<number | null>(null);
   const openId = useEditorStore((s) => s.openId);

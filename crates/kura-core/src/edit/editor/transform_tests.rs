@@ -1178,7 +1178,7 @@ fn e84_2_liquify_streaming_cancel_undo_offset_isolation_and_tight_budget() {
     match open_res {
         Err(EditorError::TooLarge(_) | EditorError::Busy(_)) => {}
         Ok(op) => {
-            // 開けた場合（段縮小で収まる等）は Liquify 実行時に Failed(TooLarge|Busy) で安全拒否され CancelPreview で復帰
+            // 開けた場合（レベルの縮小で収まる等）は Liquify 実行時に Failed(TooLarge|Busy) で安全拒否され CancelPreview で復帰
             let out = tight.step(
                 &op.session,
                 vec![Step::LiquifyStream {

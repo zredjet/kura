@@ -217,9 +217,9 @@ pub(crate) struct Chunks<R: Read> {
     left: u32,
     /// 今のチャンクの CRC（型と、ここまでの内容）。
     crc: u32,
-    /// 列が終わった（次の先頭を読んで違う型だった・ファイルが終わった）。
+    /// 列が終わった（次のヘッダを読んで違う型だった・ファイルが終わった）。
     ended: bool,
-    /// 列のあとの次のチャンクの先頭（型・長さ）。
+    /// 列のあとの次のチャンクのヘッダ（型・長さ）。
     pending: Option<([u8; 4], u32)>,
     /// このストリームで渡したバイトの数。
     delivered: u64,
@@ -829,7 +829,7 @@ fn parse_iccp(d: &[u8], budget: &mut Budget) -> Option<Vec<u8>> {
     Some(profile)
 }
 
-/// zlib を上限 `limit` までに展開する（fdeflate の `decompress_to_vec_bounded` と同じ：先頭と Adler-32 を照合し、末尾まで要る。
+/// zlib を上限 `limit` までに展開する（fdeflate の `decompress_to_vec_bounded` と同じ：ヘッダと Adler-32 を照合し、末尾まで要る。
 /// あとのデータは無視。超えれば None）。
 fn inflate_bounded(src: &[u8], limit: u64) -> Option<Vec<u8>> {
     let mut z = Inflate::new(

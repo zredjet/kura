@@ -304,7 +304,7 @@ export function audioFaceItemOptions(
 }
 
 /**
- * 音声エディタの表示メニューの、面で替わる部品（切り替えのチェックと、時間のウインドウのある面（波形・スペクトログラム）のときだけ
+ * 音声エディタの表示メニューの、面で替わる部品（切り替えのチェックと、時間の表示範囲のある面（波形・スペクトログラム）のときだけ
  * 押せる全体・拡大・縮小）。
  */
 export interface AudioFaceMenuItems {
@@ -313,7 +313,7 @@ export interface AudioFaceMenuItems {
 }
 
 /**
- * 面の切り替えのチェックと、時間のウインドウのある面のときだけ押せる項目を今の面に合わせる関数（`force` は押したあと：自分で反転
+ * 面の切り替えのチェックと、時間の表示範囲のある面のときだけ押せる項目を今の面に合わせる関数（`force` は押したあと：自分で反転
  * するので）。
  */
 export function audioFaceSyncer(
@@ -843,7 +843,7 @@ export async function installAppMenu(): Promise<void> {
       const objects = await toMenuObjects(editorViewItemOptions(run, kind));
       if (kind === 'audio') {
         // 面の切り替え（チェック項目の実体）を先頭に足し、全体・拡大・縮小（先頭の 3 つ）を面に合わせて押せなくする
-        // （スペクトルの面には時間のウインドウがない）
+        // （スペクトルの面には時間の表示範囲がない）
         const face = useAudioStore.getState().face;
         const faceOptions = audioFaceItemOptions(
           (action) => {

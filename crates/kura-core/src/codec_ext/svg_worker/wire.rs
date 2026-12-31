@@ -1,16 +1,16 @@
 //! SVG のワーカーとのやり取りの形（決定 23）。子の標準入力に要求を 1 つ、子の標準出力に応答を 1 つ。どちらもバージョン付き・長さ付き・
 //! 上限付きで、数はリトルエンディアン。
 //!
-//! - 先頭（要求も応答も同じ）：マジックナンバー（要求 `KURASVG>`・応答 `KURASVG<`）・やり取りのバージョン u32・ビルド識別子の長さ u32・ビルド識別子
+//! - ヘッダ（要求も応答も同じ）：マジックナンバー（要求 `KURASVG>`・応答 `KURASVG<`）・やり取りのバージョン u32・ビルド識別子の長さ u32・ビルド識別子
 //!   （[`super::build_stamp`]。SVG のデコーダの識別子・kura-core と kura-engine のバージョン・ビルドの種類・CPU・フォント。M11 の 3 回目の
 //!   確認 W2）。バージョンとマジックナンバーは、それより後ろの形を読む前に照合する（別のビルドなら後ろの形が違いうる）。
-//! - 要求（親 → 子）：先頭・何を u8（1 形・2 値）・見出しの長さ u32・見出し（JSON：形式・読み方・上限・時間の上限（子は親が
+//! - 要求（親 → 子）：ヘッダ・何を u8（1 形・2 値）・見出しの長さ u32・見出し（JSON：形式・読み方・上限・時間の上限（子は親が
 //!   いなくなっても、これに猶予を足したら自分で終わる））・入力の種類 u8（1 パス・2 バイト列）・長さ u64・内容（パスのバイト列
 //!   か、ファイルの内容）。子は長さどおりに読んだら応答する（標準入力の EOF を待たない。M11 の 3 回目の確認 W1：同時に起動した
-//!   兄弟の子がライターを受け継いでいると、EOF が来ない）。
-//! - 応答（子 → 親）：先頭・種類 u8（1 形・2 値・3 エラー）・見出しの長さ u32・見出し（JSON）・内容の長さ u64・内容。値の内容は
+//!   兄弟の子が書き込み側の端を受け継いでいると、EOF が来ない）。
+//! - 応答（子 → 親）：ヘッダ・種類 u8（1 形・2 値・3 エラー）・見出しの長さ u32・見出し（JSON）・内容の長さ u64・内容。値の内容は
 //!   ICC・EXIF・フレームごとの画素の行（上から、行を詰めて）の順。形とエラーの内容は空。
-//! - バージョンかマジックナンバーが違う（別のビルド）：子は要求の後ろを読まずに、専用のエラー（`foreign`）を自分のビルド識別子で返す。親は応答の先頭でバージョン・マジックナンバーを
+//! - バージョンかマジックナンバーが違う（別のビルド）：子は要求の後ろを読まずに、専用のエラー（`foreign`）を自分のビルド識別子で返す。親は応答のヘッダでバージョン・マジックナンバーを
 //!   照合し、違えば（マジックナンバー `KURASVG<` でないものも）「別のビルド」として受け取りをやめる（[`ReplyReader::foreign`]。親は一時的な
 //!   エラーにする。`super::is_unavailable`）。
 //! - 親は子の応答を信用しない（[`ReplyReader`]）：バージョン・マジックナンバー・種類・見出しの大きさ（[`MAX_HEAD`]）・JSON の形（未知の項目は
@@ -34,7 +34,7 @@ use kura_engine::value::{
 };
 use kura_engine::{EngineError, Limits, Shape, Value};
 
-/// やり取りの形のバージョン（形を変えたら上げる。親と子が違うバージョンなら、どちらも別のビルドとして拒否する）。2：先頭にビルド識別子を入れ、
+/// やり取りの形のバージョン（形を変えたら上げる。親と子が違うバージョンなら、どちらも別のビルドとして拒否する）。2：ヘッダにビルド識別子を入れ、
 /// 子が要求の後ろの EOF を待たない（M11 の 3 回目の確認 W1・W2）。
 pub const VERSION: u32 = 2;
 /// 要求のマジックナンバー。
@@ -47,7 +47,7 @@ pub const MAX_HEAD: u32 = 1 << 20;
 pub const MAX_PATH: u64 = 16 << 10;
 /// ビルド識別子の長さの上限。
 pub const MAX_STAMP: u32 = 4 << 10;
-/// 先頭の固定部：マジックナンバー・バージョン・ビルド識別子の長さ。
+/// ヘッダの固定部：マジックナンバー・バージョン・ビルド識別子の長さ。
 const LEAD: usize = 8 + 4 + 4;
 /// マジックナンバーのあとの固定部：何を（種類）・見出しの長さ。
 const FIXED: usize = 1 + 4;
@@ -362,7 +362,7 @@ fn json<T: Serialize>(v: &T) -> std::io::Result<Vec<u8>> {
     Ok(b)
 }
 
-/// 先頭（マジックナンバー・バージョン・ビルド識別子）を書く。
+/// ヘッダ（マジックナンバー・バージョン・ビルド識別子）を書く。
 fn write_lead(out: &mut dyn Write, magic: &[u8; 8], stamp: &str) -> std::io::Result<()> {
     let len = u32::try_from(stamp.len())
         .ok()
@@ -374,7 +374,7 @@ fn write_lead(out: &mut dyn Write, magic: &[u8; 8], stamp: &str) -> std::io::Res
     out.write_all(stamp.as_bytes())
 }
 
-/// 先頭のあとの固定部（種類・見出しの長さ）と見出しを書く。
+/// ヘッダのあとの固定部（種類・見出しの長さ）と見出しを書く。
 fn write_fixed(out: &mut dyn Write, kind: u8, head: &[u8]) -> std::io::Result<()> {
     out.write_all(&[kind])?;
     let len = u32::try_from(head.len()).map_err(std::io::Error::other)?;
@@ -382,7 +382,7 @@ fn write_fixed(out: &mut dyn Write, kind: u8, head: &[u8]) -> std::io::Result<()
     out.write_all(head)
 }
 
-/// ビルド識別子の違いの説明（違う項目と両方の値。JSON の対応表として読めなければ先頭だけ）。`ours`・`theirs` は呼び名。
+/// ビルド識別子の違いの説明（違う項目と両方の値。JSON の対応表として読めなければヘッダだけ）。`ours`・`theirs` は呼び名。
 fn stamp_mismatch(mine: &str, other: &[u8], ours: &str, theirs: &str) -> String {
     type Fields = std::collections::BTreeMap<String, serde_json::Value>;
     let parsed = (
@@ -465,7 +465,7 @@ fn read_bytes(src: &mut dyn Read, len: u64, max: u64, what: &str) -> Result<Vec<
 }
 
 /// 要求を読む（子）。`stamp` は子のビルド識別子、バイト列の入力は `max_bytes` まで。やり取りのバージョンかマジックナンバーが違えば、後ろを読まずに
-/// [`RequestError::Foreign`]。長さどおりに読んだら返す（後ろの EOF を待たない。同時に起動した兄弟の子が標準入力のライターを
+/// [`RequestError::Foreign`]。長さどおりに読んだら返す（後ろの EOF を待たない。同時に起動した兄弟の子が標準入力の書き込み側の端を
 /// 受け継いでいると EOF が来ないため。M11 の 3 回目の確認 W1）。
 pub fn read_request(
     src: &mut dyn Read,
@@ -1249,7 +1249,7 @@ mod tests {
                 (Input::Bytes(a), Source::Bytes(b)) => assert_eq!(a, b.as_slice()),
                 other => panic!("{other:?}"),
             }
-            // 後ろに何があっても読まない（標準入力のライターが兄弟の子に残っていても、待たずに応答する）
+            // 後ろに何があっても読まない（標準入力の書き込み側の端が兄弟の子に残っていても、待たずに応答する）
             let mut extra = b.clone();
             extra.extend_from_slice(b"rest");
             let mut rest = extra.as_slice();
@@ -1410,7 +1410,7 @@ mod tests {
         reply_bytes(&Ok(Answer::Value(v.clone())))
     }
 
-    /// 先頭（マジックナンバー・バージョン・ビルド識別子）のあとの固定部（種類・見出しの長さ）の位置。
+    /// ヘッダ（マジックナンバー・バージョン・ビルド識別子）のあとの固定部（種類・見出しの長さ）の位置。
     fn fixed_at(b: &[u8]) -> usize {
         LEAD + u32::from_le_bytes([b[12], b[13], b[14], b[15]]) as usize
     }

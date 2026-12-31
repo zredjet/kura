@@ -56,7 +56,7 @@ describe('bandEditMath (スペクトログラム 1/48 オクターブ逆変換�
     }
   });
 
-  it('段の上端・下端を超える y は [20 Hz, nyquist] にクランプされる', () => {
+  it('レーンの上端・下端を超える y は [20 Hz, nyquist] にクランプされる', () => {
     const nyquist = 24_000;
     const bands = specBands(48_000).length;
     expect(yToSpectroFreq(0, 50, 200, bands, nyquist)).toBeCloseTo(nyquist, 6);
@@ -66,7 +66,7 @@ describe('bandEditMath (スペクトログラム 1/48 オクターブ逆変換�
     expect(yToSpectroFreq(100, 50, 0, bands, nyquist)).toBe(20);
   });
 
-  it('スペクトログラム段の表示モードとレーン番号から既定チャンネルが決まる', () => {
+  it('スペクトログラムのレーンの表示モードとレーン番号から既定チャンネルが決まる', () => {
     expect(defaultChannelForSpectroLane({ type: 'split' }, 0, 2)).toBe('left');
     expect(defaultChannelForSpectroLane({ type: 'split' }, 1, 2)).toBe('right');
     expect(defaultChannelForSpectroLane({ type: 'one', channel: { type: 'mid' } }, 0, 2)).toBe(
@@ -84,7 +84,7 @@ describe('bandEditMath (スペクトログラム 1/48 オクターブ逆変換�
     expect(defaultChannelForSpectroLane({ type: 'split' }, 0, 1)).toBe('all');
   });
 
-  it('lanesForBandChannel は対象チャンネルに対応する段インデックスを返す', () => {
+  it('lanesForBandChannel は対象チャンネルに対応するレーンのインデックスを返す', () => {
     expect(lanesForBandChannel('left', { type: 'split' }, 2)).toEqual([0]);
     expect(lanesForBandChannel('right', { type: 'split' }, 2)).toEqual([1]);
     expect(lanesForBandChannel('all', { type: 'split' }, 2)).toEqual([0, 1]);
@@ -231,7 +231,7 @@ describe('bandEditMath (スペクトログラム 1/48 オクターブ逆変換�
     expect(projectBandRegions([base], null)).toEqual([]);
   });
 
-  it('6 チャンネルの 3 段目クリックは全チャンネル（全 6 段）対象になり、モノラルは all のみになる', () => {
+  it('6 チャンネルの 3 レーン目クリックは全チャンネル（全 6 レーン）対象になり、モノラルは all のみになる', () => {
     expect(defaultChannelForSpectroLane({ type: 'split' }, 2, 6)).toBe('all');
     expect(lanesForBandChannel('all', { type: 'split' }, 6)).toEqual([0, 1, 2, 3, 4, 5]);
     expect(resolveBandChannelForChannels('left', 1)).toBe('all');

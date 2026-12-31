@@ -206,7 +206,7 @@ describe('手元のタイルの表', () => {
   });
 });
 
-describe('コピーとレベル', () => {
+describe('写像とレベル', () => {
   it('出力のフレームをノードのフレームに写像する', () => {
     const map: EditSourcePieceDto[] = [
       { outStart: 0, outEnd: 100, inStart: 1_000, inRate: 48_000, outRate: 48_000 },

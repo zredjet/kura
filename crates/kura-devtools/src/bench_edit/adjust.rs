@@ -1,6 +1,6 @@
 //! `bench edit` の画像調整・効果・回転・自動補正（M19 段 8。docs/editing.md §19.9・requirements.md NFR-11・NFR-16・NFR-27）：
 //!
-//! - NFR-11（24MP 写真の段 2 プレビュー、1500×1000。p95 ≤ 25 ms）：
+//! - NFR-11（24MP 写真のレベル 2 プレビュー、1500×1000。p95 ≤ 25 ms）：
 //!   1. 典型 6 操作チェーン（`exposure → tone → curves → hsl → vibrance → vignette`）の先頭 `exposure` 変更：8bit は判定、16bit は記録。
 //!   2. 16bit `levels`（`red`・`blue` 非恒等により 65,536 × 3 LUT を毎回再構築）：判定。
 //!   3. 効果：`gaussian_blur σ=50`（8bit）・`gaussian_blur σ=250`（8bit・16bit）：判定。
@@ -352,7 +352,7 @@ pub(super) fn bench(ctx: &mut Ctx, check: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// NFR-11：24MP 段 2 の調整・効果・回転・自動補正プレビュー。
+/// NFR-11：24MP レベル 2 の調整・効果・回転・自動補正プレビュー。
 fn preview(ctx: &mut Ctx, timed: bool, check: bool) -> Result<(), String> {
     let photo = ctx.photo()?.clone();
     let photo_note = if photo.suffix.is_empty() {

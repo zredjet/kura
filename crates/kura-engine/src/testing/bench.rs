@@ -224,8 +224,8 @@ const MS: u64 = 1_000_000;
 /// （JPEG q90）で増える時間の目標（実測のあとの利用者の決定で σ = 50 200 ms・σ = 250 250 ms・回転 12.5° crop Lanczos3
 /// 350 ms。ADR-259）。NFR-28 は M20 段 8 で足した 24MP 多レイヤー等倍保存（JPEG q90）で増える時間の目標（実測のあとの
 /// 利用者の決定で 10 レイヤー標準 500 ms・10 レイヤー＋Display P3 作業色空間＋`color.convert(srgb)` 900 ms・20 レイヤー
-/// 1,000 ms。ADR-261）。M23 段 7 では NFR-12 に柔らかいブラシ（4096² 32px 15 ms・24MP 段 2 64px 25 ms）・グラデーション
-/// （4096² 25 ms）・修正ストリーミング 1 チャンク（4096² 32px 25 ms・24MP 段 2 64px 25 ms）・修復ブラシ（24MP 段 2
+/// 1,000 ms。ADR-261）。M23 段 7 では NFR-12 に柔らかいブラシ（4096² 32px 15 ms・24MP レベル 2 64px 25 ms）・グラデーション
+/// （4096² 25 ms）・修正ストリーミング 1 チャンク（4096² 32px 25 ms・24MP レベル 2 64px 25 ms）・修復ブラシ（24MP レベル 2
 /// 直径 64px 40 ms）の 6 目標を追加した（ADR-266・ADR-267）。
 pub const TARGETS: [Target; 50] = [
     Target {
@@ -260,7 +260,7 @@ pub const TARGETS: [Target; 50] = [
     Target {
         nfr: 12,
         case: "soft-stroke-24mp-64px",
-        item: "柔らかいストローク 1 本（200 点・太さ 64px・硬さ 50%・間隔 15%・24MP 段 2 縮小更新込み）の確定",
+        item: "柔らかいストローク 1 本（200 点・太さ 64px・硬さ 50%・間隔 15%・24MP レベル 2 縮小更新込み）の確定",
         judge: Judge::P95,
         limit_ns: Some(25 * MS),
     },
@@ -281,14 +281,14 @@ pub const TARGETS: [Target; 50] = [
     Target {
         nfr: 12,
         case: "retouch-chunk-24mp-64px",
-        item: "修正ブラシのストリーミング 1 チャンク（16 点・太さ 64px・24MP 段 2 縮小更新込み）",
+        item: "修正ブラシのストリーミング 1 チャンク（16 点・太さ 64px・24MP レベル 2 縮小更新込み）",
         judge: Judge::P95,
         limit_ns: Some(25 * MS),
     },
     Target {
         nfr: 12,
         case: "heal-spot-24mp-64px",
-        item: "修復ブラシ（スポット／ソース・直径 64px・24MP 段 2 縮小更新込み・動的 V-cycle Poisson）",
+        item: "修復ブラシ（スポット／ソース・直径 64px・24MP レベル 2 縮小更新込み・動的 V-cycle Poisson）",
         judge: Judge::P95,
         limit_ns: Some(40 * MS),
     },

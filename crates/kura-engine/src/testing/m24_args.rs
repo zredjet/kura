@@ -1118,7 +1118,7 @@ fn verify_single_op(
         }
     }
 
-    // 縮小プレビュー段 1・段 2（plan_level）がパニックせず通ること（出力が制限を超える縮小は拒否許容）
+    // 縮小プレビューレベル 1・レベル 2（plan_level）がパニックせず通ること（出力が制限を超える縮小は拒否許容）
     for lv in [1u8, 2u8] {
         let lp = match engine.plan_level(&plan, lv) {
             Ok(lp) => lp,

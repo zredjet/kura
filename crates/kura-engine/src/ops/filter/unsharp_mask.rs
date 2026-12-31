@@ -479,7 +479,7 @@ mod tests {
         }
     }
 
-    /// 高いしきい値（255）ではエッジ以外は一切変わらない。また、プレビュー高段の極小半径（< 0.1）でも安全に動く。
+    /// 高いしきい値（255）ではエッジ以外は一切変わらない。また、プレビューの粗いレベルの極小半径（< 0.1）でも安全に動く。
     #[test]
     fn high_threshold_and_tiny_preview_radius() {
         let noisy = InputGen::Noise {
@@ -504,7 +504,7 @@ mod tests {
         .unwrap();
         assert_eq!(out.digest().unwrap(), noisy.digest().unwrap());
 
-        // プレビュー段 3 で radius = 0.1 / 8 = 0.0125 になっても推論・描画できる
+        // プレビューレベル 3 で radius = 0.1 / 8 = 0.0125 になっても推論・描画できる
         let tiny = UnsharpMaskParams {
             amount: 100.0,
             radius: 0.0125,

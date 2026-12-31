@@ -14,11 +14,11 @@
 //!    丸ごと読む上限 [`whole_limit`]）以下なら今の経路で丸ごと読み、超えれば作業用のファイル（`WorkPcmStore`。封をした f32 WAV＝
 //!    アンカーの形）にストリーミングで書いてから遅延のソースで開く（[`make_work`]・[`open_work`]。M13 段 4B）。記録はストリームのダイジェストから
 //!    作ったもの（作業用のファイルの封の記録）で、丸ごと読んだときと同じ値・同じ記録・同じ指紋になる。作業用のファイルの参照
-//!    （[`WorkRef`]）は `InputInfo` が持ち、閉じると落ちて、ほかに使い編集操作（試聴の `/pcm`・保存）がなければ消える。
+//!    （[`WorkRef`]）は `InputInfo` が持ち、閉じると落ちて、ほかに利用側（試聴の `/pcm`・保存）がなければ消える。
 //!    - 作る間の予算は対話の枠で**待たずに**確保する（予算の全体を超えれば TooLarge、空いていなければ Busy）。見積もりは段ごと
 //!      （`CodecSet::shape_path_staged` でその段の形の読み取りに必要な量を確保し直して形を読み、形を読めた段の `stage_stream_work_bytes` ＋
 //!      窓 ＋ ダイジェスト ＋ ライターの作業列で確保し直して、その段でストリーミングで読む。その段が `Unsupported` なら次の段で形から読み
-//!      修正する。段 2 の解析のジョブと同じ考え方）。中止は呼び出し側の監視（エディタは `editor.cancel`）。
+//!      直す。段 2 の解析のジョブと同じ考え方）。中止は呼び出し側の監視（エディタは `editor.cancel`）。
 //!    - アンカーがあって遅延で使えなかったものは、設計どおり今の経路（記録のデコーダで読み直す）に落ち、丸ごと読む上限を超えれば
 //!      TooLarge のまま。
 //!
@@ -660,7 +660,7 @@ impl DecodeSink for WriteGuard<'_> {
 
 /// 作業用のファイルに書く途中のエラー（ライターの Io）をストアのエラーに：空きの不足（ENOSPC。`CoreError::is_no_space`）は
 /// `NoSpace`（要る空きは書く値の大きさ `need`、いまの空きは書けたもの `written` を目安にする）、ほかは `Io`。どちらも
-/// `EditorError::Core`（src-tauri のコピーは NoSpace → `AppErrorCode::NoSpace`、Io → `AppErrorCode::Io`）。
+/// `EditorError::Core`（src-tauri の変換は NoSpace → `AppErrorCode::NoSpace`、Io → `AppErrorCode::Io`）。
 fn write_error(e: std::io::Error, need: u64, written: u64) -> EditorError {
     let core = CoreError::Io(e);
     if core.is_no_space() {

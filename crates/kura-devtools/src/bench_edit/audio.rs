@@ -415,9 +415,9 @@ impl<'s> AudioEditor<'s> {
                 }],
                 &Viewport::Audio(vp),
             )
-            .map_err(|e| format!("{op} を足せません: {e}"))?;
+            .map_err(|e| format!("{op} を追加できません: {e}"))?;
             if let Some(r) = out.rejected {
-                return Err(format!("{op} を足せません: {:?}", r.problem));
+                return Err(format!("{op} を追加できません: {:?}", r.problem));
             }
             let id = out
                 .created
@@ -461,9 +461,9 @@ impl<'s> AudioEditor<'s> {
             }],
             &Viewport::Audio(vp),
         )
-        .map_err(|e| format!("audio.resample を足せません: {e}"))?;
+        .map_err(|e| format!("audio.resample を追加できません: {e}"))?;
         if let Some(r) = out.rejected {
-            return Err(format!("audio.resample を足せません: {:?}", r.problem));
+            return Err(format!("audio.resample を追加できません: {:?}", r.problem));
         }
         self.samples = shown(out.view)?.samples_id;
         Ok(())
@@ -506,9 +506,9 @@ impl<'s> AudioEditor<'s> {
             }],
             &Viewport::Audio(vp),
         )
-        .map_err(|e| format!("{op} を足せません: {e}"))?;
+        .map_err(|e| format!("{op} を追加できません: {e}"))?;
         if let Some(r) = out.rejected {
-            return Err(format!("{op} を足せません: {:?}", r.problem));
+            return Err(format!("{op} を追加できません: {:?}", r.problem));
         }
         self.added.push(
             out.created

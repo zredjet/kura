@@ -52,7 +52,7 @@ const MAX_SOLVE_ERRORS: u32 = 3;
 pub(crate) struct Held {
     pub(crate) rev: u64,
     pub(crate) plan: Plan,
-    /// その rev の文書（表示の情報のノード・元のコピーを作る）。
+    /// その rev の文書（表示の情報のノード・元への写像を作る）。
     pub(crate) doc: Snapshot,
     pub(crate) samples_id: String,
     /// 保持している結果（キー・結果・数える大きさ）。キャッシュを空にしたあとも入れ直せるように持つ。
@@ -401,7 +401,7 @@ pub(in crate::edit::editor) fn restore_finished(
 }
 
 /// 古い計画の経路でハンドルの編集操作を拒否するか：保持用の計画で描いた表示を出している間（`stale`）、その表示の計画の時間の写像の列が、
-/// ハンドルを写像する列（ヘッドの計画。切り詰めは対象を外したもの）と違えば拒否する（利用者が見ている出力の座標を、先頭の写像で引数に
+/// ハンドルを写像する列（ヘッドの計画。切り詰めは対象を外したもの）と違えば拒否する（利用者が見ている出力の座標を、ヘッドの写像で引数に
 /// 戻すと違う位置になる）。
 pub(in crate::edit::editor) fn handle_blocked(
     st: &State,

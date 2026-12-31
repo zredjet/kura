@@ -251,7 +251,7 @@ impl CodecEnv {
 pub struct PickedStage {
     /// デコーダの識別子。
     pub id: &'static str,
-    /// 先頭で数えた、リーダーが音声でない部分で持つ量（[`Decoder::held_bytes`]）。
+    /// ヘッダで数えた、リーダーが音声でない部分で持つ量（[`Decoder::held_bytes`]）。
     pub held: Held,
     /// この段で形を読む間の作業領域（[`Decoder::shape_work_bytes`] ＋ `held.open`）。
     pub shape_bytes: u64,
@@ -534,7 +534,7 @@ pub trait Decoder: Send + Sync {
     /// ファイルのヘッダだけを見て安く数える、この段のリーダーが音声でない部分（埋め込みの画像・タグ・ボックス・コーデックの表）で持つ量
     /// （M13 段 2 の検証後の修正。[`Held`]）。[`Decoder::shape_work_bytes`]・[`Decoder::stream_work_bytes`] には入らないので、
     /// 呼び出し側が足す（[`CodecSet::shape_path_staged`]・[`CodecSet::stage_stream_work_bytes`]）。既定は 0（持たないか、
-    /// ファイル全体を読む段で長さに入っているもの）。I/O のエラーのほかはエラーにしない（数えられない先頭はそこまでの量）。
+    /// ファイル全体を読む段で長さに入っているもの）。I/O のエラーのほかはエラーにしない（数えられないヘッダはそこまでの量）。
     fn held_bytes(
         &self,
         _src: &mut dyn ReadSeek,
@@ -831,7 +831,7 @@ impl CodecSet {
     fn check_new_decoder(&self, id: &str) -> Result<(), EngineError> {
         if RETIRED_DECODERS.contains(&id) {
             return Err(EngineError::Internal(format!(
-                "外した識別子のデコーダは足せません（{id}）。記録の識別子が別の読み方を指すことになります"
+                "外した識別子のデコーダは追加できません（{id}）。記録の識別子が別の読み方を指すことになります"
             )));
         }
         if self.decoder_by_id(id).is_some() {
@@ -1354,7 +1354,7 @@ impl CodecSet {
     }
 
     /// ファイルの形を段の順に読み（[`CodecSet::shape_path_monitored`] と同じ段・同じ形）、各段で形を読む前に `prepare` に
-    /// その段（識別子・先頭で数えた保持の量・形を読む間の作業領域）を渡す（M13 段 2 の検証後の修正。呼び出し側は、その段で形を
+    /// その段（識別子・ヘッダで数えた保持の量・形を読む間の作業領域）を渡す（M13 段 2 の検証後の修正。呼び出し側は、その段で形を
     /// 読むために必要な量の予算を確保し直す。`prepare` のエラーはそのまま返す）。`after` があれば、その識別子の段より後ろの段から試す
     /// （ストリーミングで読んだ段が `Unsupported` を返したときに、次の段を読む。段の順で `decode_stream_path` と同じ段に該当する）。
     /// 読めた形（上限で確認したもの）とその段を返す。
@@ -1453,7 +1453,7 @@ impl CodecSet {
     }
 
     /// 段 `stage`（[`CodecSet::shape_path_staged`] が返したもの）で、形 `shape`・長さ `len` バイトのファイルをストリーミングで読む間の
-    /// デコーダの作業領域（その段の [`Decoder::stream_work_bytes`] ＋ 先頭で数えた保持の量。窓の作業列・ダイジェストの使用量は
+    /// デコーダの作業領域（その段の [`Decoder::stream_work_bytes`] ＋ ヘッダで数えた保持の量。窓の作業列・ダイジェストの使用量は
     /// 呼び出し側が足す）。その段のデコーダがなければ、段の最大に保持の量を足したもの。
     pub fn stage_stream_work_bytes(
         &self,
@@ -1685,7 +1685,7 @@ fn producer_shape(src: &dyn crate::audio::stream::AudioProducer) -> Result<Shape
     })
 }
 
-/// 1 つのエンコーダでストリーミングで書く：設定を正規の JSON に変換して確認（[`encode_one`] と同じ）、生産者をダイジェストの包みで
+/// 1 つのエンコーダでストリーミングで書く：設定を正規の JSON に変換して確認し（[`encode_one`] と同じ）、生産者をダイジェストの包みで
 /// 包んで panic を受け止めて書き、全体を流したダイジェストと記録を返す。
 fn encode_stream_one(
     e: &Arc<dyn Encoder>,

@@ -150,7 +150,7 @@ describe('WaveformView（/peaks の波形）', () => {
     await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
   });
 
-  it('再生の位置は ms（シアター）か秒（クイックルックの <audio>）でも受け、段のレートでフレームにする', async () => {
+  it('再生の位置は ms（シアター）か秒（クイックルックの <audio>）でも受け、波形のレベルのレートでフレームにする', async () => {
     // default-five-levels：48kHz・70,000 フレーム
     const { buf } = vector('default-five-levels');
     const ms = render(
@@ -237,7 +237,7 @@ describe('WaveformView（/peaks の波形）', () => {
       vi.restoreAllMocks();
     });
 
-    it('ドラッグ中に段を読み直しても（version が替わった）、終わりを通知して次は押せる', async () => {
+    it('ドラッグ中に波形のレベルを読み直しても（version が替わった）、終わりを通知して次は押せる', async () => {
       mockRect();
       const { buf } = vector('default-five-levels');
       const onSeek = vi.fn();
@@ -276,7 +276,7 @@ describe('WaveformView（/peaks の波形）', () => {
       vi.restoreAllMocks();
     });
 
-    it('段がなければ押しても飛ばない', async () => {
+    it('波形のレベルがなければ押しても飛ばない', async () => {
       mockRect();
       const onSeek = vi.fn();
       const load = vi.fn(async () => null);

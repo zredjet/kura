@@ -1,4 +1,4 @@
-//! AudioSpecificConfig（ISO/IEC 14496-3 1.6.2.1）と ADTS の先頭から、読める形（AAC-LC・1024 フレーム・配置 1〜7）を決める。
+//! AudioSpecificConfig（ISO/IEC 14496-3 1.6.2.1）と ADTS のヘッダから、読める形（AAC-LC・1024 フレーム・配置 1〜7）を決める。
 
 use super::{decode_err, unsupported};
 use crate::error::EngineError;
@@ -95,7 +95,7 @@ pub(crate) fn parse_asc(asc: &[u8]) -> Result<Config, EngineError> {
     Config::new(rate, layout)
 }
 
-/// ADTS の先頭から読む形（profile は object type − 1）。
+/// ADTS のヘッダから読む形（profile は object type − 1）。
 pub(crate) fn from_adts(profile: u32, rate_index: u32, layout: u32) -> Result<Config, EngineError> {
     if profile != 1 {
         return Err(unsupported("AAC-LC でない ADTS にはまだ対応していません"));

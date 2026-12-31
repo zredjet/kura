@@ -244,7 +244,7 @@ impl Op for AnchorPivot {
         Some(splice_value(inputs[0], tiles, base).and_then(|v| Self::apply(p, &[&v], cx)))
     }
 
-    // 段 10：プレビューのレベル。画素は描かず、ずれを段に縮めて、段の入力の大きさから点を求め直す（段の入力に収まるように、
+    // 段 10：プレビューのレベル。画素は描かず、ずれをレベルに縮めて、レベルの入力の大きさから点を求め直す（レベルの入力に収まるように、
     // ずれを詰める。docs/editing.md §12.7）
     fn preview(_p: &AnchorPivotParams) -> Preview {
         Preview::Skip

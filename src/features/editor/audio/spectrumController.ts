@@ -373,7 +373,7 @@ export class SpectrumController {
 
   /**
    * ダイナミック EQ のバンドのいま動いている利得を読む API（M18 段 5。描くたびに呼ぶ。再生中は描き続けるので付いて行く。
-   * 止まっているときに段が届いたら、呼び出し側が `invalidate` する）。
+   * 止まっているときにレベルが届いたら、呼び出し側が `invalidate` する）。
    */
   setMotion(read: ((band: number) => number | null) | null): void {
     this.motion = read;

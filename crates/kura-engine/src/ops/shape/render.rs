@@ -1367,7 +1367,7 @@ fn compile_and_measure(
 
 /// [`ShapeRenderParams`] から決定的な切り出し原点・寸法 [`ShapeBounds`] を一意算出する（docs/editing.md §25.3）。
 ///
-/// 事前に [`ShapeRenderParams::validate`] を通して不正引数を拒否した上で、等倍・縮小段の両方の寸法を返す。
+/// 事前に [`ShapeRenderParams::validate`] を通して不正引数を拒否した上で、等倍・縮小レベルの両方の寸法を返す。
 pub fn shape_bounds(params: &ShapeRenderParams) -> Result<ShapeBounds, EngineError> {
     params.validate().map_err(EngineError::Invalid)?;
     let (_, bounds) = compile_and_measure(params)?;
@@ -1454,7 +1454,7 @@ impl Op for ShapeRender {
             EngineError::Invalid(i) => i,
             other => Issues::one(Issue::error(IssueCode::TooLarge, other.to_string())),
         })?;
-        // 等倍・縮小段とも Limits::check を通し、レベル 0 と段 k の上限判定を完全対称にする
+        // 等倍・縮小レベルとも Limits::check を通し、レベル 0 とレベル k の上限判定を完全対称にする
         let full_shape = Shape::Image {
             w: Dim::Exact(u64::from(bounds.full_width)),
             h: Dim::Exact(u64::from(bounds.full_height)),

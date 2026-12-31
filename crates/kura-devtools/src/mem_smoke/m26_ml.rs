@@ -275,7 +275,7 @@ pub(super) fn m26_ml_subject_doc(
 }
 
 /// M26 段 5 共通：主写真＋固定 ML マスク＋差し替え背景の 3 入力文書を `EditorPath`＋`EngineRuntime` で開き、
-/// 段 `level` 初期表示 → `mask.refine` 更新 → `mask.paint` 追記 → `adjust.curves` 更新 →
+/// レベル `level` 初期表示 → `mask.refine` 更新 → `mask.paint` 追記 → `adjust.curves` 更新 →
 /// `layer.blend.offset` 移動 → 等倍（100% ズーム）表示後にクローズし、`0 / 0 B` 復帰を検証する。
 pub(super) fn run_m26_layered_editor_flow(
     rt: &kura_core::edit::EngineRuntime,
@@ -340,7 +340,7 @@ pub(super) fn run_m26_layered_editor_flow(
             Ok(())
         };
 
-        // 1. 段 `level` 初期表示
+        // 1. レベル `level` 初期表示
         render_lv(&mut ed, &mut lease, &mut max_need, level)?;
 
         // 2. ML マスク整え（morph + feather）
@@ -1031,14 +1031,14 @@ pub(super) fn photo_24mp_m26_ml_subject_stays_within_budget() {
         assert_eq!(got["used_after"].as_u64(), Some(0));
     }
 
-    // 2. 24MP レイヤーエディタ（段 2 編集 4 操作＋100% 等倍ズーム）
+    // 2. 24MP レイヤーエディタ（レベル 2 編集 4 操作＋100% 等倍ズーム）
     {
         let (peak, got) = run("editor-layered", 4 * GIB).unwrap();
         let used = peak.saturating_sub(base);
         let max_need = got["max_need"].as_u64().unwrap_or(0);
         let limit = bound(max_need);
         eprintln!(
-            "24MP ML マスクレイヤーエディタ（段 2 編集 4 操作＋等倍ズーム、予算 4 GiB）: 通し {:.1} MiB（基準 {:.1} MiB）・見積最大 {:.1} MiB・上限 {:.1} MiB・終了後使用/予約枠 {}/{} B・{:.2} 秒",
+            "24MP ML マスクレイヤーエディタ（レベル 2 編集 4 操作＋等倍ズーム、予算 4 GiB）: 通し {:.1} MiB（基準 {:.1} MiB）・見積最大 {:.1} MiB・上限 {:.1} MiB・終了後使用/予約枠 {}/{} B・{:.2} 秒",
             mib(used),
             mib(base),
             mib(max_need),

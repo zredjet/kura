@@ -336,7 +336,7 @@ mod tests {
         );
     }
 
-    /// 区間の出力に写る部分が 1 本の直線で写像できない（区分の継ぎ目にかかる・どこにも写らない）、コピーが分からない、あふれは None。
+    /// 区間の出力に写る部分が 1 本の直線で写像できない（区分の継ぎ目にかかる・どこにも写らない）、写像が分からない、あふれは None。
     #[test]
     fn forward_line_refuses_seams_and_unknown_maps() {
         // 区間 [0, 3,000) が 2 つの区分にかかる（中央を抜いて継ぐ）
@@ -371,7 +371,7 @@ mod tests {
         );
         // 区間が空
         assert_eq!(forward_line(&[], (0, 0), 0), None);
-        // コピーが分からない
+        // 写像が分からない
         for time in [TimeMap::Unknown, TimeMap::Reset] {
             let l = link(time, audio(8_000, 10), audio(8_000, 10));
             assert_eq!(forward_line(&[l], (0, 5), 0), None);

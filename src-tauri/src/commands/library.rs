@@ -76,7 +76,7 @@ pub async fn library_open(app: AppHandle, path: String) -> Result<LibraryInfoDto
 pub async fn library_restore(app: AppHandle) -> Result<LibraryRestoreDto, AppError> {
     blocking(move || {
         let state = app.state::<AppState>();
-        // 開いているかを確認してから開くまでを 1 つのキーで（StrictMode などで並んで呼ばれても、開くのは 1 回）
+        // 開いているかを確認してから開くまでを 1 つのロックで（StrictMode などで並んで呼ばれても、開くのは 1 回）
         let _opening = state.opening();
         // 計測用：環境変数 KURA_LIBRARY のライブラリを、設定を書き換えずに開く
         if let Some(path) = std::env::var_os(LIBRARY_ENV).filter(|_| state.current().is_none()) {

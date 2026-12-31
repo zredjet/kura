@@ -190,7 +190,7 @@ mod tests {
         assert!(events.lock().unwrap().is_empty());
     }
 
-    /// 空きが見積もりに足りなければ、バックアップも取らずに拒否（バージョンはそのまま）、失敗を通知する。空きができれば開ける。
+    /// 空きが見積もりに足りなければ、バックアップも取らずに拒否し（バージョンはそのまま）、失敗を通知する。空きができれば開ける。
     #[test]
     fn short_space_refuses_before_the_backup() {
         let dir = tempfile::tempdir().unwrap();

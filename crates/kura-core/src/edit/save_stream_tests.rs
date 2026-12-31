@@ -712,7 +712,7 @@ fn s20_case(at: StopAt, out: &str, frames: u64, pause: bool) {
 }
 
 /// 読む途中でゲートに止まるダミーの Platform のデコーダ（`inner` に読ませる前に、構えていればテストに通知して「進め」を待ち、止める
-/// 指示が出ていれば中止を返す）。作業用の PCM を作る途中の一時停止・中止をコピーする。
+/// 指示が出ていれば中止を返す）。作業用の PCM を作る途中の一時停止・中止を変換する。
 struct GatedDecoder {
     inner: Arc<FakePlatformDecoder>,
     reached: Mutex<mpsc::Sender<()>>,

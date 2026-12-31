@@ -22,7 +22,7 @@ export interface TileBitmap {
 /** フロントが持つタイルのバイトの上限。 */
 export const TILE_BUDGET = 64 * 1024 * 1024;
 
-/** タイルのキー（段・フレーム・位置）。 */
+/** タイルのキー（レベル・フレーム・位置）。 */
 export function tileKey(level: number, frame: number, tx: number, ty: number): string {
   return `${level}/${frame}/${tx}/${ty}`;
 }
@@ -37,7 +37,7 @@ interface Entry<B extends TileBitmap> {
 }
 
 export class TileTable<B extends TileBitmap = TileBitmap> {
-  /** 段ごとの「すべて」の rev（`changed: all`）。 */
+  /** レベルごとの「すべて」の rev（`changed: all`）。 */
   private readonly base = new Map<number, number>();
   /** そのあとに変わったタイルの rev。 */
   private readonly changed = new Map<string, number>();
@@ -59,7 +59,7 @@ export class TileTable<B extends TileBitmap = TileBitmap> {
     return n;
   }
 
-  /** 段 `level` のタイルがすべて rev `rev` で変わった（最初の表示・段や形が変わった）。 */
+  /** レベル `level` のタイルがすべて rev `rev` で変わった（最初の表示・レベルや形が変わった）。 */
   markAll(level: number, rev: number): void {
     const prefix = `${level}/`;
     for (const key of [...this.changed.keys()]) {
@@ -171,7 +171,7 @@ export class TileTable<B extends TileBitmap = TileBitmap> {
   }
 
   /**
-   * 段 `level` の画像のうち rev `rev` でないものを捨てる（段を替えて戻ってきたとき、ずっと前の内容を出さずに前の段の
+   * レベル `level` の画像のうち rev `rev` でないものを捨てる（レベルを替えて戻ってきたとき、ずっと前の内容を出さずに前のレベルの
    * タイルで埋めるため）。読み込み中のマークは残す。
    */
   dropStale(level: number, rev: number): void {

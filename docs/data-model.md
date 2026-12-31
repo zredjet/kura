@@ -992,13 +992,13 @@ GROUP BY item_id HAVING COUNT(*) = 3;
   `import::store::find_owner`（アイテムの今 → 元 → 過去のバージョン。下の「保存とバージョン（M12）」。M11 は items の `find_by_hash` だけ）。
 - 整合性チェック：`files/` にあるはずのファイルは台帳の `(hash, ext)` から作る。どの表からも参照されない台帳の行も数える
   （`unreferencedBlobs`）。起動時と設定の「いま確認する」は同じ `library::check_integrity` で、いま確認するとき（`Full`）だけ
-  `items.blob_id` が hash の台帳の行と食い違うアイテムを修正（`repair_blob_ids`。M12）、GC が残したバージョン・7 日を過ぎた削除待ちのバージョンを
+  `items.blob_id` が hash の台帳の行と食い違うアイテムを修正し（`repair_blob_ids`。M12）、GC が残したバージョン・7 日を過ぎた削除待ちのバージョンを
   数える（M12 の段 3。下の「保存とバージョン（M12）」の「整合性の数」）。
 - ゴミ箱を空にする：items の行を消したのと同じトランザクションで、どの表からも参照されなくなった台帳の行を `ledger::release` で
   消す（事実・結果は CASCADE）。編集したアイテム（M12）は、バージョンの行が持つファイルとアンカーも解放し、文書の部品も片付ける。消しうる
   内容は先に 'delete' で予告してコミットし、コミットのあとで解放した内容の実ファイルと派生のファイルを消してから予告を消す（M12 の
   段 3。手順は下の「保存とバージョン（M12）」の「ゴミ箱を空にする処理」。落ちても開くときの予告の照合が片付ける）。
-  取り込み（files/ に置く → DB に書く）とは `Library` の 1 つのキーで直列にする（置いたばかりの同じ内容を消さないように。
+  取り込み（files/ に置く → DB に書く）とは `Library` の 1 つのロックで直列にする（置いたばかりの同じ内容を消さないように。
   ゴミ箱を空にする処理は書きの側 `Library::ingest_exclusive`、取り込みは読みの側 `ingest_guard`）。
 - 「どの表からも参照されない」は、`blobs` を参照する CASCADE でない外部キーをすべて見る（`ledger::REFERRERS`：`items.hash`・
   `item_versions.file_blob_id`・`edit_anchors.blob_id`（M12）・`item_version_inputs.blob_id`・`edit_draft_blobs.blob_id`・
@@ -1029,7 +1029,7 @@ C（バージョンに戻す・下書き・不変条件）と、段 3（GC・ゴ
 
   持ち主が見つかれば（どの役割でも）そのアイテムの重複（所属・タグを追加し、ゴミ箱から戻す）。置いたコピーの扱いは上の「台帳で数える」。
 - **台帳のゲート**：台帳にまだない内容を `files/` に置いて台帳に載せる処理（保存の「予告 → 配置 → コミット → 後始末」）と、台帳から外して
-  ファイルを消す処理（ゴミ箱を空にする・GC）は、取り込みのキーの書きの側（`Library::ingest_exclusive`）を持つ。取り込み・
+  ファイルを消す処理（ゴミ箱を空にする・GC）は、取り込みのロックの書き込みの側（`Library::ingest_exclusive`）を持つ。取り込み・
   ダウンロード・キャプチャは「置いてから DB に書く」まで読みの側を持つので、取り込みが「もう置いてある」と判断した同じ内容を、
   保存が台帳に載せる前に消すことがない。描く・エンコードする間は持たない。
 - **予告と照合**（`ledger::announce`・`clear_announced`・`clear_pending`・`settle_pending`）：台帳にない内容を置く前に `ledger_pending` に
@@ -1087,7 +1087,7 @@ C（バージョンに戻す・下書き・不変条件）と、段 3（GC・ゴ
   `anchor_id` から `anchors::get` でだけ引ける。
 - **保存のトランザクション 1（予告）**（`edit::save`。台帳のゲートを持って）：土台（`versions::head`）を再確認し、読んだすべての
   固定素材（`InputRole::Fixed`。M20 段 7）の `blobs.id` が台帳にまだ残っていることを `ledger::blob_by_id` で再確認し、さらに読んだ
-  アンカー（前からあったもの。Primary・Fixed 共通）の行がまだ同じ台帳の行を指して残っていることを `anchors::get` で再確認（描いている
+  アンカー（前からあったもの。Primary・Fixed 共通）の行がまだ同じ台帳の行を指して残っていることを `anchors::get` で再確認し（描いている
   間にゴミ箱を空にして片付けられていれば、何も置かずに Conflict。トランザクション 2 の外部キーのエラーにしない）、出力の内容 H の持ち主を
   `find_owner` で引いて決める（上書き：ほかのアイテムの今なら Conflict、自分の今ならバージョンだけ足す、元・過去のバージョンなら通す。別名：持ち主が
   いれば existing。別名で existing に落ちたときも台帳のゲートの中で `finish_existing` がそのジョブの `edit_job_blobs` を掃除・`ledger::release` し、
@@ -1128,7 +1128,7 @@ C（バージョンに戻す・下書き・不変条件）と、段 3（GC・ゴ
   `anchor_id`。最後にこの 1 件の予告を行の ID で消し（`DELETE FROM ledger_pending WHERE id = ?`）、結果を呼び出し側の行に書く（保存の
   ジョブは途中経過 `{"v":1,"committed":{…結果…}}`（`jobs.result_json`）、一括はアイテムの行。どちらも同じトランザクション。M14 段 2 の
   `Record`）。
-- **別名の写像方法**（別名のトランザクション 2）：元のアイテム A の土台を再確認し、H の持ち主がいないことを再確認してから、新しい
+- **別名のコピー方法**（別名のトランザクション 2）：元のアイテム A の土台を再確認し、H の持ち主がいないことを再確認してから、新しい
   アイテム B を `import::store::insert_item` で入れ（original_name は「語幹．拡張子」、original_path は NULL、幅・高さ・長さは出力から）、
 
   ```sql
@@ -1150,7 +1150,7 @@ C（バージョンに戻す・下書き・不変条件）と、段 3（GC・ゴ
   p.job_id = ? AND NOT EXISTS (SELECT 1 FROM blobs b WHERE b.hash = p.hash AND b.ext = p.ext)` のファイルを消し、予告を消す（予告の表は
   走査の例外）。
 - **ゴミ箱を空にする処理**（`Library::empty_trash`・`items::plan_empty_trash`・`items::delete_trashed`。段 3 で GC と同じ部品の上に作り
-  修正した。利用者の決定 6：猶予中のファイル・元・アンカーも照合せずにすぐ消す）：台帳のゲートを持って、
+  直した。利用者の決定 6：猶予中のファイル・元・アンカーも照合せずにすぐ消す）：台帳のゲートを持って、
   1. トランザクション 1：消すアイテム（ゴミ箱の部分索引 `idx_items_trashed` の順に `SELECT id FROM items WHERE trashed_at IS NOT NULL
      ORDER BY trashed_at, id`。`ORDER BY id` にすると items を走査する）と、消しうる内容（アイテムの今・バージョンが持つファイル・バージョンの入力が
      使うアンカーのファイル・バージョンの固定素材入力 `item_version_inputs.blob_id`・下書きの固定素材 `edit_draft_blobs.blob_id`［M20 段 7］）を
@@ -1421,7 +1421,7 @@ C（バージョンに戻す・下書き・不変条件）と、段 3（GC・ゴ
   ユニット（メンバー全員。`unit::members`）を重なりを除いた列にし、1 件ずつ今の行を読んでパッチの項目だけを変え、変わったものだけ
   `INSERT … ON CONFLICT(item_id) DO UPDATE` で書く（全部空になれば `DELETE`）。文の項目は前後の空白を除いた NFC、空は NULL、
   4,000 文字まで。ない ID はスキップし、ないライセンスは `NotFound`。`items.updated_at` は変えない。
-- **別名で保存**は、評価・メモ・出どころと同じトランザクションでクレジットの行をコピーする（全部空の行はコピーしない。§4「保存とバージョン（M12）」の「別名の写像方法」。
+- **別名で保存**は、評価・メモ・出どころと同じトランザクションでクレジットの行をコピーする（全部空の行はコピーしない。§4「保存とバージョン（M12）」の「別名のコピー方法」。
   段 1 の決定 2）。N → 1 で作ったシートにはコピーしない（元が N 件あり、一覧では `item_sources` の元からたどる）。
 - **集める**（`credits::collect`）：使ったアイテムから、`item_derivations`（別名の元）と `item_sources`（N → 1 の元。`ord` の順）を
   主キーでたどり（`SELECT … FROM items i LEFT JOIN item_credits c ON c.item_id = i.id WHERE i.id = ?`。どれも主キー・`idx` を引く）、
@@ -1469,7 +1469,7 @@ C（バージョンに戻す・下書き・不変条件）と、段 3（GC・ゴ
      （`project::scan::match_hash`：今 → 元 → 過去のバージョンは取り込みの重複の判定と同じ `find_owner`、なければ `item_outputs` の ID の小さい
      アイテム。段 2 の決定 3）`INSERT … ON CONFLICT(project_id, path) DO UPDATE` で書く（`seen_at` はこの回のフラグ = max(今, 前の `scanned_at` + 1)）。
      止めてもハッシュした部分は書く（次の回で大きさと時刻で使い直す）。
-  5. フォルダがまだあることを再確認（なければ `missing = 1` にして何も消さない）、`seen_at` がこの回のフラグより古い行のうち、読み切れな
+  5. フォルダがまだあることを再確認し（なければ `missing = 1` にして何も消さない）、`seen_at` がこの回のフラグより古い行のうち、読み切れな
      かったフォルダの下でないものを消し（見えなくなったファイル。使った記録は今あるもの）、`missing = 0`・エンジン・`scanned_at` を
      1 つのトランザクションで書く。
   一時停止・中止・譲るは区切りで止め（止めた理由は止めたときに保持したもの）、次は初めから（変わっていないファイルと止める前にハッシュ
@@ -1511,7 +1511,7 @@ C（バージョンに戻す・下書き・不変条件）と、段 3（GC・ゴ
   `ledger::blob_by_id` で台帳のファイルを引きハッシュ一致を確認する。退役のキー（`anchors::retired_key`）のアンカーがあれば、記録の
   読み取りの記録（`DecodeStamp` の全体）が同じで、アンカーのファイルがあるときだけ結び付ける（書くトランザクションの中で
   `anchors::get` で再確認し、決めたあとに片付けられていれば、もう一度決めて作る）。なければ元を記録の識別子のデコーダで読み直す（音声は作業用の PCM へストリーミングで読み `files/<hash>.wav`、画像は `CodecSet::decode_with_path` で読み `files/<hash>.png`［M20 段 7］）、値の
-  ダイジェストと封の読み取りの記録がバージョンの記録と同じなら（進捗はジョブが対象の数で送り、読みの回は送らない）、staging にコピーして照合（音声は `anchor::verify_stream`、画像は `anchor::write`）、台帳のゲートを持って
+  ダイジェストと封の読み取りの記録がバージョンの記録と同じなら（進捗はジョブが対象の数で送り、読みの回は送らない）、staging にコピーして照合し（音声は `anchor::verify_stream`、画像は `anchor::write`）、台帳のゲートを持って
   予告（`ledger::announce(…, 'place', job)`）→ `files/<hash>.<wav|png>` へ置く → 1 つのトランザクションで `ledger::register`・アンカーの行
   （退役のキー）・結び付け・予告の消去（`ledger::clear_pending`）・途中経過。結び付けは、同じアイテムのバージョンの入力のうちアンカーがなく、記録
   の元・形式・読み方・読み取りの記録が同じもの（戻したバージョンのコピーを含む）にまとめて `anchor_id` と記録の `anchor` を付ける：
@@ -1546,7 +1546,7 @@ C（バージョンに戻す・下書き・不変条件）と、段 3（GC・ゴ
 - **取り出し**：`SELECT id, hash, ext, kind FROM items WHERE analysis_state = 'pending' ORDER BY imported_at DESC, id DESC LIMIT 16`
   （`idx_items_analysis_pending` だけを読む）。インスペクタで選んだもの（`request_analysis`）は ID で引いて先に解く。
 - **計画**：画像は透過・色数・倍率（段 1）と、1 枚の画像で透過があるか 256 色以下ならスプライトの格子の推定（段 2）。音声は
-  ラウドネス・ループ・無音・波形のレベル（最も細かいレベルはビンが 4,096 以下になる段、粗い方は 65,536 フレーム）。JPEG は
+  ラウドネス・ループ・無音・波形のレベル（最も細かいレベルはビンが 4,096 以下になるレベル、粗い方は 65,536 フレーム）。JPEG は
   読まずに形式から事実を書く（透過なし・色数は計測しない・ドット絵でない・1 コマ。`decoder` は NULL）。HEIC・HEIF は見出し
   （Platform の段の形。ImageIO が開くだけで展開しない `CGImage` のアルファの扱い）を読み、アルファを持つものだけを読んで
   ほかの画像と同じく解析し、ほかと見出しを読めないものは JPEG と同じく形式から書く（決定 15。見出しを読む前にも処理中のフラグを
@@ -1684,7 +1684,7 @@ set ユニットの件数・合計時間・種類は表示のたびに集計し�
    開いたことのログ（「起動から前回のライブラリを開くまで」「起動から最初のタイルの詳細を返すまで」）に `upgraded`（この起動で
    新しいバージョンにした）と `upgrade_ms` を付け、更新後の初回を NFR-01 の外として 2 回目以降と分けて記録できるようにする。
 7. アプリの中では `quick_check`・FTS の照合・VACUUM をしない。照合はテストと `kura-devtools bench migrate` で行う。
-8. アプリはライブラリを開く・作る・戻すを 1 つのキー（`AppState::opening`）で順に行う。起動の restore と開く操作が重なっても、
+8. アプリはライブラリを開く・作る・戻すを 1 つのロック（`AppState::opening`）で順に行う。起動の restore と開く操作が重なっても、
    新しいバージョンにするのとその前のバックアップは 1 回だけ（2 回目は適用し終えたバージョンを開く。src-tauri の
    `opening_the_same_library_in_parallel_upgrades_once`）。別のプロセス（Kura を 2 つ動かした・開発版と本番版）が同じライブラリを
    開くのは、M12 からライブラリのロック（§1）が 2 つ目を `LibraryInUse` で拒否する（`a_library_held_by_another_app_is_refused_before_anything_happens`）。

@@ -9,11 +9,11 @@
 //!   予約枠（`default_reserved`）を立て、キャッシュの確保（`CacheLease`）を開く。下書きの有無・このまま保存できるか
 //!   （`fresh`）を返す。前のエディタは閉じる。
 //! - **編集操作**（[`step()`]）：編集操作をまとめて適用し（確定する編集操作は仮の値で計画を作れることを確認してから確定する。作れなければ拒否し、
-//!   前の仮の値を含めて状態を変えない）、描くのは最後に 1 回。段は Rust が決め（[`view::view_level`]。ドット絵は DB の実効値）、確保は
+//!   前の仮の値を含めて状態を変えない）、描くのは最後に 1 回。レベルは Rust が決め（[`view::view_level`]。ドット絵は DB の実効値）、確保は
 //!   プールの外、描くのはプレビューのプール。新しい要求が来たら前の描画を止め（`Latest::supersede`。適用した編集操作は残す）、止めた
 //!   描画は `Superseded` で返す。バージョンごとの計画を小さな LRU で持つ（取り消しで描画のノードを読み直さない。§12.4）。
 //! - **表示だけ**（[`view()`]）：編集操作のない [`step()`]。保存の終わり・予算の待機もここで取得する。
-//! - **スポイト**（[`sample`]）：今の rev の等倍の計画で `spoit`（段の値からは取得しない）。描いている途中の表示は止めない。
+//! - **スポイト**（[`sample`]）：今の rev の等倍の計画で `spoit`（レベルの値からは取得しない）。描いている途中の表示は止めない。
 //! - **保存**（[`save`]）：確定したヘッドを保存のジョブへ（`start_save`）。保存の間も編集を続けられ、同じアイテムの保存が待って
 //!   いる間は次の保存を拒否する（Busy。このエディタが投入したものに加えて DB の保存のジョブで見るので、閉じて開き直しても効く）。ジョブが終わったら（次の要求で `jobs` を見る）、結果のバージョン・内容で土台を更新して
 //!   `mark_saved_at(投入時の rev)`。バージョンに戻したあとは開き直す（`needs_reopen`）。保存が予算を待って待機しているときは、
@@ -199,7 +199,7 @@ struct Published {
     before: Option<Shown>,
     /// 音声の元（文書の入力の値と、読んだデコーダの識別子。`/edit/{s}/input/pcm` が読む）。
     input: Option<(kura_engine::Value, String)>,
-    /// 公開した今と直前の波形のレベル（レベルの世代と段。`/edit/{s}/{世代}/peaks/…` が読む。同じ世代の内容は変わらない）。
+    /// 公開した今と直前の波形のレベル（レベルの世代とレベル。`/edit/{s}/{世代}/peaks/…` が読む。同じ世代の内容は変わらない）。
     peaks_now: Option<(u64, Arc<kura_engine::analysis::audio::peaks::Peaks>)>,
     peaks_before: Option<(u64, Arc<kura_engine::analysis::audio::peaks::Peaks>)>,
     /// スペクトルのタイルのストア（M17 段 4。`/edit/{s}/spec/…` が読む。内容は変わらない）。
@@ -435,7 +435,7 @@ struct State {
     audio: Option<audio::AudioState>,
     /// レシピ見本編集でバインディング解決により差し替えた見本リテラルの記録（ADR-200 無編集ラウンドトリップ復元用）。
     sample_bound_literals: Vec<SampleBoundLiteral>,
-    /// 表示用ヒストグラムのキャッシュ（出力指紋 × 段 × フレーム → 結果。古い順）。
+    /// 表示用ヒストグラムのキャッシュ（出力指紋 × レベル × フレーム → 結果。古い順）。
     histograms: Vec<(
         (kura_engine::render::cache::Fingerprint, u8, u32),
         kura_engine::analysis::image::histogram::HistogramOutput,

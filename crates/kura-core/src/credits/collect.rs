@@ -64,7 +64,7 @@ pub struct Assembled {
 }
 
 /// 使ったアイテム `used` から来歴をたどってクレジットを集める（DB に触れない）。`nodes` にないアイテムは、使ったものなら
-/// スキップ、元なら消えた元とみなす。
+/// スキップし、元なら消えた元とみなす。
 pub fn assemble(nodes: &BTreeMap<i64, Node>, used: &[i64]) -> Assembled {
     let mut lines: BTreeMap<CreditKey, (BTreeSet<i64>, BTreeSet<i64>)> = BTreeMap::new();
     let mut unset: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();

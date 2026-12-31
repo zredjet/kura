@@ -2,7 +2,7 @@
 //!
 //! - 解析 `image.dehaze_atmos` v1 を申告し（§11.2）、等倍入力で推定した大気光 `A = [Ar, Ag, Ab]` を受け取る。
 //! - 1 枚の画像だけを受け付け（`Lift::None`）、プレビューのレベルは [`Preview::ScaledFullAnalysis`]
-//!   （等倍入力で大気光を推定し、段 k の画像へ縮小した `radius` で適用する）。
+//!   （等倍入力で大気光を推定し、レベル k の画像へ縮小した `radius` で適用する）。
 //! - 暗チャンネル最小値（半径 `r_dcp = clamp(⌊r_gf / 4⌋, 1, 7)`）と相互ガイドフィルタ（ガイド `Y`、半径 `r_gf`、
 //!   `ε = 1e-3`）を単一の有界メモリ縦帯流し処理（[`guided_core::apply_dcp_guided`]）で実行する。
 //!   1 画素の厳密な空間支持半径は `2 * r_gf + r_dcp`。
@@ -427,8 +427,8 @@ impl Op for Dehaze {
                 .param("amount"),
             ));
         }
-        // プレビュー縮小段（level 1..=3）では `filter::scale_positive` により `radius / 2^level` へ縮小される
-        // （例：`radius = 4.0` の段 3 は `0.5`）ため `> 0.0 && <= 64.0` を受理し、実計算の整数半径 `(r_gf, r_dcp)` は `guided_radii` で `(2, 1)` 以上へ丸める
+        // プレビュー縮小レベル（level 1..=3）では `filter::scale_positive` により `radius / 2^level` へ縮小される
+        // （例：`radius = 4.0` のレベル 3 は `0.5`）ため `> 0.0 && <= 64.0` を受理し、実計算の整数半径 `(r_gf, r_dcp)` は `guided_radii` で `(2, 1)` 以上へ丸める
         if !p.radius.is_finite() || p.radius <= 0.0 || p.radius > 64.0 {
             return Err(Issues::one(
                 Issue::error(
@@ -760,7 +760,7 @@ mod tests {
         }
     }
 
-    /// プレビュー縮小段 3 で下限 radius = 4.0 が 0.5 へ縮んでも推論が通り、`guided_radii` が `(2, 1)` 以上を保つ。
+    /// プレビュー縮小レベル 3 で下限 radius = 4.0 が 0.5 へ縮んでも推論が通り、`guided_radii` が `(2, 1)` 以上を保つ。
     #[test]
     fn preview_params_scales_min_radius_and_preserves_identity() {
         let limits = crate::limits::Limits::default();

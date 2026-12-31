@@ -648,7 +648,7 @@ pub enum SelectionOp {
         node: NodeId,
         combine: SelectionCombineMode,
     },
-    /// 現在の選択範囲を新しいビューポート段で評価し直す（拡大・縮小時のタイル段切替）。
+    /// 現在の選択範囲を新しいビューポートのレベルで評価し直す（拡大・縮小時のタイルのレベルの切り替え）。
     View,
 }
 

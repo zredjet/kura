@@ -60,7 +60,7 @@ pub struct Record {
     pub nfr: u8,
     pub case: String,
     pub item: String,
-    /// 描いた段（プレビュー。ほかは None）。
+    /// 描いたレベル（プレビュー。ほかは None）。
     pub stage: Option<u8>,
     pub threads: usize,
     /// 一括を同時に流したか（段 10 では流さない）。

@@ -511,7 +511,7 @@ pub fn smooth_work(
 }
 
 /// 非負重みフィルタ（Box / Bilinear）での `Gray8` → `Gray8` タイル縮小（汎用経路と 1 ビット完全一致）。
-/// ゼロ元タイル行・列を O(1) でスキップし、単調な `ys` をカーソル走査して `mask.wand` / `mask.paint` の段縮小を高速化する。
+/// ゼロ元タイル行・列を O(1) でスキップし、単調な `ys` をカーソル走査して `mask.wand` / `mask.paint` のレベルの縮小を高速化する。
 #[allow(clippy::too_many_arguments)]
 fn smooth_gray8_nonneg_tile(
     px: &Raster,

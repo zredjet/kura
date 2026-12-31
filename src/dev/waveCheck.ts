@@ -51,7 +51,7 @@ import { stats } from './tileCheck';
 const BATCH = 20;
 /** 継ぎ目を照合する回数の上限（1 回の起動で）。 */
 const MAX_SEAM_CHECKS = 6;
-/** 1 つのウインドウにためる区間の数。 */
+/** 1 つの窓にためる区間の数。 */
 const RUN_SEGMENTS = 6;
 /** 描画を測るフレームの数。 */
 export const BENCH_FRAMES = 240;

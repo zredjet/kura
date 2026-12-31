@@ -153,7 +153,7 @@ FFmpeg 9.0.2 の APNG のデコーダ（8 ビットは `rgba`、16 ビットは 
 
 | ファイル | 作り方 | 照合するもの |
 |---|---|---|
-| `aac-he.aac` | `afconvert -f adts -d aach -b 64000 audio-src16.wav aac-he.aac`（HE-AAC の ADTS。見出しは LC・22,050 Hz・2 チャンネルで、SBR は帯域の中（各フレームの fill 要素）にだけある。ffprobe は HE-AAC・44,100 Hz） | コピーのデコーダが最初のパケットから SBR の拡張を通知する。固定の段は形の段階で拒否（`Unsupported`）、後の段へ回す（修正する前は `aac-adts-symphonia-dec/2` が 22,050 Hz・25,600 フレームで読んでいた） |
+| `aac-he.aac` | `afconvert -f adts -d aach -b 64000 audio-src16.wav aac-he.aac`（HE-AAC の ADTS。見出しは LC・22,050 Hz・2 チャンネルで、SBR は帯域の中（各フレームの fill 要素）にだけある。ffprobe は HE-AAC・44,100 Hz） | コピーのデコーダが最初のパケットから SBR の拡張を通知する。固定の段は形の段階で拒否し（`Unsupported`）、後の段へ回す（修正する前は `aac-adts-symphonia-dec/2` が 22,050 Hz・25,600 フレームで読んでいた） |
 | `aac-he-implicit.m4a` | `ffmpeg -i aac-he.aac -c copy -f mp4 aac-he-implicit.m4a`（ASC は `13 90`：LC・22,050 Hz・2 チャンネルだけで、SBR のフラグがない。コンテナは 44,100 Hz と書く） | 同上（`m4a-aac-symphonia-dec/2`。ASC の明示のフラグでは見分けられない。修正する前はコンテナの 44,100 Hz を名乗って、芯の 25,600 フレームを読んでいた（長さが半分）） |
 | `aac-lc-then-he.aac` | `afconvert -f adts -d aac@22050 -b 64000 audio-src16.wav lc22.aac`（AAC-LC・22,050 Hz・24 パケット）のあとに `aac-he.aac` をつないだもの（`cat lc22.aac aac-he.aac > aac-lc-then-he.aac`） | SBR の拡張は 24 パケット目から。形を決めるときに見る先頭の 16 パケットにはないので、形は固定の段が LC（22,050 Hz）として応答するが、読むときに全部のパケットを見て拒否する |
 | `ogg-vorbis-3ch-nan.ogg` | `ogg-vorbis-3ch.ogg` の 4 バイトを変え（`cmp -l` の位置（1 始まり）・元・後（8 進）：2817 34→36、3829 7→207 は setup ヘッダのページ、5221 230→330、7065 316→314 は音声のページ）、変わったページの CRC（81〜84、3976〜3979）を修正したもの（段 9 の検証で崩した 3,500 個の Ogg のうちの #215） | 壊れた入力で NaN を 34,628 個出す。NaN のビット列は修正する前は CPU で違った（arm64 は正 27,874・負 6,754、x86_64 は正 10,116・負 24,512）。読み取りが `0x7fc00000` にそろえるので、生のビット・f32 の WAV のバイト列が arm64 と x86_64 で同じ（凍結した値と照合する） |
@@ -171,7 +171,7 @@ FFmpeg 9.0.2 の APNG のデコーダ（8 ビットは `rgba`、16 ビットは 
 
 | ファイル | 作り方 | 照合するもの |
 |---|---|---|
-| `aac-lc-6ch.aac` | `ffmpeg -f lavfi -i sine=frequency=440:duration=0.5:sample_rate=48000 -ac 6 -c:a aac -b:a 192k -f adts aac-lc-6ch.aac`（AAC-LC の ADTS・48 kHz・5.1） | symphonia の AAC は 1・2 チャンネルだけ（"aac too complex"）。チャンネルの構成があるので開けるが、固定の段は形の段階で拒否（`Unsupported`）、形も読みも後の段へ回す（修正する前は `aac-adts-symphonia-dec/2` が形を返し、読みで拒否していた）。M16 段 4 から自作の `aac-adts-kura-dec/1` が読む（元は 1 チャンネルを広げたもので、音は FC の面だけ。ほかの面は 0） |
+| `aac-lc-6ch.aac` | `ffmpeg -f lavfi -i sine=frequency=440:duration=0.5:sample_rate=48000 -ac 6 -c:a aac -b:a 192k -f adts aac-lc-6ch.aac`（AAC-LC の ADTS・48 kHz・5.1） | symphonia の AAC は 1・2 チャンネルだけ（"aac too complex"）。チャンネルの構成があるので開けるが、固定の段は形の段階で拒否し（`Unsupported`）、形も読みも後の段へ回す（修正する前は `aac-adts-symphonia-dec/2` が形を返し、読みで拒否していた）。M16 段 4 から自作の `aac-adts-kura-dec/1` が読む（元は 1 チャンネルを広げたもので、音は FC の面だけ。ほかの面は 0） |
 | `aac-lc-5ch.m4a` | `ffmpeg -f lavfi -i sine=frequency=440:duration=0.5:sample_rate=48000 -ac 5 -c:a aac -b:a 160k -f mp4 aac-lc-5ch.m4a`（AAC-LC の m4a・48 kHz・5.0） | 同上（`m4a-aac-symphonia-dec/2`）。M16 段 4 から自作の `m4a-aac-kura-dec/1` が読む（音は FC の面だけ） |
 
 ## 多チャンネルの AAC-LC（M16 段 4）

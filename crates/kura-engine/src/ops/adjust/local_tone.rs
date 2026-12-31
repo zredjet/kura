@@ -408,8 +408,8 @@ impl Op for LocalTone {
                 ));
             }
         }
-        // プレビュー縮小段（level 1..=3）では `filter::scale_positive` により `radius / 2^level` へ縮小される
-        // （例：`radius = 2.0` の段 3 は `0.25`）ため `> 0.0 && <= 64.0` を受理し、実計算の整数ボックス半径は `box_radius` で 1 以上へ丸める
+        // プレビュー縮小レベル（level 1..=3）では `filter::scale_positive` により `radius / 2^level` へ縮小される
+        // （例：`radius = 2.0` のレベル 3 は `0.25`）ため `> 0.0 && <= 64.0` を受理し、実計算の整数ボックス半径は `box_radius` で 1 以上へ丸める
         if !p.radius.is_finite() || p.radius <= 0.0 || p.radius > 64.0 {
             return Err(Issues::one(
                 Issue::error(
@@ -684,7 +684,7 @@ mod tests {
         }
     }
 
-    /// プレビュー縮小段 3 で下限 radius = 2.0 が 0.25 へ縮んでも推論が通り、`box_radius` が 1 以上を保つ。
+    /// プレビュー縮小レベル 3 で下限 radius = 2.0 が 0.25 へ縮んでも推論が通り、`box_radius` が 1 以上を保つ。
     #[test]
     fn preview_params_scales_min_radius_and_preserves_identity() {
         let limits = crate::limits::Limits::default();

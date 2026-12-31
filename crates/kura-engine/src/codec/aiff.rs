@@ -324,7 +324,7 @@ fn parse(src: &mut dyn ReadSeek, limits: &Limits) -> Result<Header, EngineError>
         }
         crate::codec::seek_to(src, pos)?;
         let mut ch = [0u8; 8];
-        read_exact_or(src, &mut ch, "チャンクの先頭")?;
+        read_exact_or(src, &mut ch, "チャンクのヘッダ")?;
         let id: [u8; 4] = [ch[0], ch[1], ch[2], ch[3]];
         let size = u64::from(u32::from_be_bytes([ch[4], ch[5], ch[6], ch[7]]));
         let body = pos + 8;

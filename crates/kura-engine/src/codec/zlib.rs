@@ -212,7 +212,7 @@ pub enum Flavor {
     Miniz,
     /// fdeflate 0.3.7（png 0.18.1 の中）：文字と長さの表は完全な符号だけ（end-of-block だけの 1 つの符号もエラー）。距離の表は
     /// 1 つだけの長さ 1 の符号と、符号のない表を許す。固定のブロックの 286・287 は end-of-block として読む（続くビットは次の
-    /// ブロックの先頭）。
+    /// ブロックのヘッダ）。
     Fdeflate,
 }
 
@@ -502,9 +502,9 @@ fn pair_literals(table: &mut [u32], bits: u32) {
 /// 展開の段。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
-    /// zlib の先頭の前。
+    /// zlib のヘッダの前。
     Header,
-    /// ブロックの先頭の前。
+    /// ブロックのヘッダの前。
     Block,
     /// stored のブロックの残り。
     Stored(u32),
@@ -1134,7 +1134,7 @@ impl<I: Input> Inflate<I> {
 
     /// 速い経路：入力に 8 バイト以上（補充が 1 回の読みで済む）、出力に一致の最大より広い空き、上限までの余りがあるあいだ、ビットの
     /// ストアと位置を手元に持って読む。1 回の補充（56 ビット以上）で文字の項目（1 つ 15 ビットまで）を 3 つまで続けて読み、
-    /// 長さと距離（合わせて 48 ビットまで）の前で足りなければ追加足す。end-of-block まで読めば真。条件が崩れたらふつうの経路に戻す
+    /// 長さと距離（合わせて 48 ビットまで）の前で足りなければ補充する。end-of-block まで読めば真。条件が崩れたらふつうの経路に戻す
     /// （偽）。値と受け付けはふつうの経路と同じ。
     fn fast(&mut self, goal: usize) -> Result<bool, Error> {
         let Self {
@@ -1180,7 +1180,7 @@ impl<I: Input> Inflate<I> {
             }
             refill!();
             let mut e = lit[(b & lit_mask) as usize];
-            // 文字の項目を 3 つまで（補充た 56 ビットで足りる）
+            // 文字の項目を 3 つまで（補充した 56 ビットで足りる）
             if o < lit_end {
                 let mut k = 0;
                 while k < 3 {

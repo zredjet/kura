@@ -24,7 +24,7 @@
 //!   から変わったタイルの一覧ができるまで）。1 操作 ＋ タイルは NFR-11 の 50 ms のうち Rust の中の時間として記録する（IPC・WebKit
 //!   を含まないので判定しない）。
 //! - NFR-17：ケースごとに、開く前と閉じたあとの予算の使用量（予約枠・対話・保持量・一括）が同じかを数える。各回の
-//!   最後に、自分を子として `/usr/bin/time -l` で起動し（`--child base|photo`）、24MP を開いて段 2 と等倍で編集操作を適用したときの
+//!   最後に、自分を子として `/usr/bin/time -l` で起動し（`--child base|photo`）、24MP を開いてレベル 2 と等倍で編集操作を適用したときの
 //!   予算で数えた使用量の最大（200 µs ごとに見る）と peak memory footprint（基準の子との差）を記録する。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -765,7 +765,7 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    /// NFR-11：スライダー（`Step::Preview`）。写真は段 2 で判定し、段 1 も記録する。
+    /// NFR-11：スライダー（`Step::Preview`）。写真はレベル 2 で判定し、レベル 1 も記録する。
     fn sweep(&mut self, s: &Sweep, item: i64, scale: f64, level: u8) -> Result<(), String> {
         let load = load1();
         let case = if level == s.level {
@@ -802,7 +802,7 @@ impl Ctx<'_> {
             judge: s.judged && level == s.level && !fallback,
             out_of_scope: (!s.judged).then_some(s.note),
             note: if fallback {
-                "求めた段で描けなかった"
+                "求めたレベルで描けなかった"
             } else {
                 ""
             },
@@ -829,7 +829,7 @@ impl Ctx<'_> {
     fn photo(&mut self, photo: &kura_engine::Value) -> Result<(), String> {
         let item = self.item(PHOTO)?;
         for s in photo_sweeps(photo.clone()).map_err(|e| e.to_string())? {
-            // 段 2（判定）は 1/4 倍、段 1（記録）は 1/2 倍で見ている
+            // レベル 2（判定）は 1/4 倍、レベル 1（記録）は 1/2 倍で見ている
             self.sweep(&s, item, 0.25, PHOTO_LEVEL)?;
             self.sweep(&s, item, 0.5, 1)?;
         }
@@ -1263,7 +1263,7 @@ fn memory(opts: &Opts, lib: &Path, photo: i64, run: usize) -> Result<Vec<Row>, S
     let total = got["total"].as_u64().unwrap_or(0);
     let mut rows = Vec::new();
     let field = |k: &str| got[k].as_u64().unwrap_or(0);
-    let item = "24MP の JPEG をエディタで開く（段 2 でチェーンの切り抜きを動かし、等倍に切り替えて編集操作を適用し、閉じる）";
+    let item = "24MP の JPEG をエディタで開く（レベル 2 でチェーンの切り抜きを動かし、等倍に切り替えて編集操作を適用し、閉じる）";
     let restored = got["restored"].as_bool().unwrap_or(false);
     rows.push(
         Row::value(
@@ -1304,7 +1304,7 @@ fn memory(opts: &Opts, lib: &Path, photo: i64, run: usize) -> Result<Vec<Row>, S
         "mem-photo-level2",
         item,
         "max-level2",
-        "予算で数えた使用量の最大（段 2）",
+        "予算で数えた使用量の最大（レベル 2）",
         t,
         mib(field("max_used_level2")),
         "MiB",
@@ -1370,7 +1370,7 @@ fn usage_json(u: &Usage) -> J {
     json!({ "total": u.total, "interactive": u.interactive, "bulk": u.bulk, "reserved": u.reserved, "standing": u.standing })
 }
 
-/// 子：`base` はライブラリを開いて実行コンテキストとコーデックセットを作るだけ。`photo` は写真をエディタで開き、段 2 で編集操作を適用し、等倍に
+/// 子：`base` はライブラリを開いて実行コンテキストとコーデックセットを作るだけ。`photo` は写真をエディタで開き、レベル 2 で編集操作を適用し、等倍に
 /// 切り替えて編集操作を適用して閉じる。予算の使用量を 200 µs ごとに見て最大を出す。結果を 1 行の JSON で標準出力に書く。
 fn child_main(opts: &Opts, case: &str) -> Result<(), String> {
     let lib = opts.library.clone().ok_or("--library がありません")?;

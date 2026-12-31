@@ -1047,7 +1047,7 @@ function createImageAdapter(
         for (const reqSeq of doneGateSeqs) img.deferredFlyingBySeq.delete(reqSeq);
         for (const gateId of doneGateIds) completeDeferredGateBatch(img, gateId);
       }
-      // ズーム段が変わって選択マスクの段とずれていればバックグラウンドで選択マスクも最新段へ追従する
+      // ズームレベルが変わって選択マスクのレベルとずれていればバックグラウンドで選択マスクも最新のレベルへ追従する
       const after = useImageStore.getState();
       if (
         after.selection?.active &&
@@ -1086,7 +1086,7 @@ function createImageAdapter(
       // 待機中の WB スポイト対象ノードが消えていたら解除する
       const wb = useImageStore.getState().whiteBalancePick;
       if (wb && !doc.order.includes(wb.node)) cancelWhiteBalancePick();
-      // 確定マスクブラシ編集モード・キャンバスオーバーレイ表示の対象ノード消失・下流幾何付与・バージョン更新・段変化を追従する（M21 段 6・M22 段 6）
+      // 確定マスクブラシ編集モード・キャンバスオーバーレイ表示の対象ノード消失・下流幾何付与・バージョン更新・レベルの変化を追従する（M21 段 6・M22 段 6）
       const stAfter = useImageStore.getState();
       // Undo 等で doc.nodes のサブパス／ノード数や種別が変わったときに範囲外 penSelection を即時掃除（M25 段 6 M1）
       if (stAfter.penSelection && stAfter.penSelection.layerId !== null) {

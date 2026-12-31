@@ -60,7 +60,7 @@ pub enum Route {
         start: u64,
         end: u64,
     },
-    /// アニメのストリップの PNG。`version` はバンドの並べ方のバージョン（1 から）。
+    /// アニメのストリップの PNG。`version` はストリップの並べ方のバージョン（1 から）。
     Anim {
         hash: String,
         version: u32,
@@ -78,8 +78,8 @@ pub enum Route {
     ModelOrbit {
         hash: String,
     },
-    /// エディタの表示のタイル（M12）：セッション・文書の番号・段（0〜3）・フレーム・タイルの位置（1 辺 256、フレームの画像の
-    /// 座標）。`png` なら PNG、ほかは行を詰めた RGBA8。(セッション, rev, 段, フレーム, タイル) の内容は変わらない。
+    /// エディタの表示のタイル（M12）：セッション・文書の番号・レベル（0〜3）・フレーム・タイルの位置（1 辺 256、フレームの画像の
+    /// 座標）。`png` なら PNG、ほかは行を詰めた RGBA8。(セッション, rev, レベル, フレーム, タイル) の内容は変わらない。
     Edit {
         session: String,
         rev: u64,
@@ -148,8 +148,8 @@ pub enum Route {
         start: u64,
         end: u64,
     },
-    /// 音声のエディタの波形のレベルのタイル：公開したレベルの世代 `rev`（表示の情報の `peaks.rev`。文書の rev ではない）の段 `bin`
-    /// （1 ビンのフレーム数）のタイル `tile`（1,024 ビンずつ）。(セッション, 世代, 段, タイル) の内容は変わらない。
+    /// 音声のエディタの波形のレベルのタイル：公開したレベルの世代 `rev`（表示の情報の `peaks.rev`。文書の rev ではない）のレベル `bin`
+    /// （1 ビンのフレーム数）のタイル `tile`（1,024 ビンずつ）。(セッション, 世代, レベル, タイル) の内容は変わらない。
     EditPeaks {
         session: String,
         /// レベルの世代。
@@ -158,7 +158,7 @@ pub enum Route {
         tile: u32,
     },
     /// 音声のエディタのスペクトルのタイル（M17 段 4・8）：ポートのキー（32 文字の 16 進）・チャンネル（`0` から・`m`・`s`・`sum`）・
-    /// 時間の縮小のレベル（0〜[`MAX_SPEC_LEVEL`]）・タイルの番号（レベル 0 はチャンク）。(セッション, キー, チャンネル, 段, 番号) の内容は
+    /// 時間の縮小のレベル（0〜[`MAX_SPEC_LEVEL`]）・タイルの番号（レベル 0 はチャンク）。(セッション, キー, チャンネル, レベル, 番号) の内容は
     /// 変わらない。
     EditSpec {
         session: String,
@@ -177,7 +177,7 @@ pub enum Route {
     },
 }
 
-/// スペクトルのタイルのレベルの上限（`kura-spec/1` の段は 1 チャンクのフレームの数で決まり、多くて 6。読める綴りの上限）。
+/// スペクトルのタイルのレベルの上限（`kura-spec/1` のレベルは 1 チャンクのフレームの数で決まり、多くて 6。読める綴りの上限）。
 pub const MAX_SPEC_LEVEL: u8 = 15;
 
 /// 内容が変わらないものの `Cache-Control`。
@@ -272,8 +272,8 @@ pub fn parse_route(path: &str) -> Option<Route> {
 }
 
 /// `/edit/{session}/{rev}/{レベル}/{frame}/{tx}/{ty}`（`{ty}` は `.png`・`.rgba` を付けてよい）、`/edit/{session}/{rev}/pcm/{a}-{b}`、
-/// `/edit/{session}/input/pcm/{a}-{b}` の `edit` より後を読む。セッションは小文字の 16 進（1〜64 文字）、段は 0〜[`MAX_LEVEL`]、
-/// ほかは符号・空白のない 10 進（あふれたら None）。段は 10 進なので `input`・`pcm` と綴りは重ならない。
+/// `/edit/{session}/input/pcm/{a}-{b}` の `edit` より後を読む。セッションは小文字の 16 進（1〜64 文字）、レベルは 0〜[`MAX_LEVEL`]、
+/// ほかは符号・空白のない 10 進（あふれたら None）。レベルは 10 進なので `input`・`pcm` と綴りは重ならない。
 fn parse_edit<'a>(mut parts: impl Iterator<Item = &'a str>) -> Option<Route> {
     let session = parts.next().filter(|s| is_session_id(s))?.to_string();
     let second = parts.next()?;
@@ -282,7 +282,7 @@ fn parse_edit<'a>(mut parts: impl Iterator<Item = &'a str>) -> Option<Route> {
         crate::edit::editor::audio::spec::parse_key_hex(key)?;
         let channel = parts.next()?;
         crate::edit::editor::audio::spec::parse_chan_token(channel)?;
-        // 段と番号は先頭に 0 を付けない（immutable なので、同じ内容を指す別の URL を作らない。チャンネルの綴りと揃える）
+        // レベルと番号は先頭に 0 を付けない（immutable なので、同じ内容を指す別の URL を作らない。チャンネルの綴りと揃える）
         let canonical = |t: &str| parse_decimal(t).filter(|_| t.len() == 1 || !t.starts_with('0'));
         let level = u8::try_from(canonical(parts.next()?)?)
             .ok()
@@ -919,7 +919,7 @@ mod tests {
         }
     }
 
-    /// エディタのタイル：セッション（小文字の 16 進）・rev・段（0〜3）・フレーム・タイル。`.png` で PNG、`.rgba` か拡張子なしで
+    /// エディタのタイル：セッション（小文字の 16 進）・rev・レベル（0〜3）・フレーム・タイル。`.png` で PNG、`.rgba` か拡張子なしで
     /// RGBA8。ファイルではないので resolve は None。ほかの綴りは 404 になる（None）。
     #[test]
     fn parses_edit_tile_routes() {
@@ -947,9 +947,9 @@ mod tests {
         let long = "a".repeat(64);
         assert!(parse_route(&format!("/edit/{long}/1/0/0/0/0")).is_some());
         for bad in [
-            "/edit/3fa9c0de/12/4/0/0/0".to_string(),       // 段は 3 まで
-            "/edit/3FA9/12/0/0/0/0".to_string(),           // 大文字
-            "/edit/xyz/12/0/0/0/0".to_string(),            // 16 進でない
+            "/edit/3fa9c0de/12/4/0/0/0".to_string(), // レベルは 3 まで
+            "/edit/3FA9/12/0/0/0/0".to_string(),     // 大文字
+            "/edit/xyz/12/0/0/0/0".to_string(),      // 16 進でない
             format!("/edit/{}/1/0/0/0/0", "a".repeat(65)), // 長すぎる
             "/edit//12/0/0/0/0".to_string(),
             "/edit/3fa9/12/0/0/0".to_string(),     // 足りない
@@ -1086,7 +1086,7 @@ mod tests {
         ] {
             assert_eq!(parse_route(&bad), None, "{bad}");
         }
-        // 圧縮量のレベルのタイル（M18 段 5）：ビンは段のどれか、番号は先頭に 0 を付けない
+        // 圧縮量のレベルのタイル（M18 段 5）：ビンはレベルのどれか、番号は先頭に 0 を付けない
         for (bin, tile) in [(256u32, 0u64), (65_536, 12)] {
             let route = parse_route(&format!("/edit/3fa9c0de/dyn/{key}/{bin}/{tile}")).unwrap();
             assert_eq!(
@@ -1123,7 +1123,7 @@ mod tests {
         std::fs::write(path, bytes).unwrap();
     }
 
-    /// 波形のレベルとバンドは、作ってあれば派生のファイルを返す（作るのは解析のジョブと item_anim_get）。バンドは今のバージョンだけ。
+    /// 波形のレベルとストリップは、作ってあれば派生のファイルを返す（作るのは解析のジョブと item_anim_get）。ストリップは今のバージョンだけ。
     /// PCM はファイルではない（その場で作る。[`pcm_source`]）。
     #[test]
     fn peaks_and_anim_resolve_to_their_derived_files() {
@@ -1147,13 +1147,13 @@ mod tests {
             None,
             "実波形はレベルのファイルから毎回作る"
         );
-        // バンドのバージョンが違えば（古い・新しい並べ方）404
+        // ストリップのバージョンが違えば（古い・新しい並べ方）404
         let other = parse_route(&format!("/anim/{HASH}/2")).unwrap();
         assert_eq!(resolve(&layout, &other), None);
         assert_eq!(
             content_type(&layout.anim_path(HASH)),
             "image/png",
-            "バンドは PNG"
+            "ストリップは PNG"
         );
     }
 
@@ -1354,8 +1354,8 @@ mod tests {
         for bad in [
             "/edit/3fa9c0de/selection/0/0/0/0",          // 世代は 1 以上
             "/edit/3fa9c0de/selection/01/0/0/0",         // 先頭ゼロ
-            "/edit/3fa9c0de/selection/1/00/0/0",         // 段の先頭ゼロ
-            "/edit/3fa9c0de/selection/1/4/0/0",          // 段は 3 まで
+            "/edit/3fa9c0de/selection/1/00/0/0",         // レベルの先頭ゼロ
+            "/edit/3fa9c0de/selection/1/4/0/0",          // レベルは 3 まで
             "/edit/3fa9c0de/selection/1/0/0/0.png",      // 拡張子不可
             "/edit/3fa9c0de/selection/1/0/0",            // 足りない
             "/edit/3fa9c0de/selection/1/0/0/0/0",        // 多い

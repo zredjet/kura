@@ -11,7 +11,7 @@
 //! - 落ちない・`Internal` を返さない・出力の形が `plan.output_shapes()` の推論と一致する。
 //! - 2 回で同じ（決定的）：別のエンジンで描き直しても出力ダイジェストと警告が一致する。
 //! - 範囲の描画が全体と一致する（`apply == apply_region`）：見出しで決めた矩形を `render_area` で描き、全体の同じ矩形とバイト一致。
-//! - プレビュー段 1（`plan_level(1)`）の計画と描画が落ちずに終わる（`ScaledFullAnalysis`・`preview_params` の検証）。
+//! - プレビューレベル 1（`plan_level(1)`）の計画と描画が落ちずに終わる（`ScaledFullAnalysis`・`preview_params` の検証）。
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -1317,7 +1317,7 @@ pub fn out_of_frozen_range(op: M19Op, v: &serde_json::Value, max_dim: u64) -> Op
 pub enum M19Outcome {
     /// 読み込み・compile・上限検査が拒否した。
     Refused,
-    /// 描画・決定性・`apply == apply_region`・プレビュー段 1 の全検査を通過した。
+    /// 描画・決定性・`apply == apply_region`・プレビューレベル 1 の全検査を通過した。
     Rendered,
 }
 
@@ -1391,7 +1391,7 @@ pub fn m19_args_case(data: &[u8]) -> Result<M19Outcome, EngineError> {
     check_m19_text(&engine, &limits, op, text.as_bytes(), &input, &head)
 }
 
-/// 引数の JSON テキストを 1 ノード文書に差し込み、検証・描画・決定性・範囲一致・段 1 プレビューを照合する。
+/// 引数の JSON テキストを 1 ノード文書に差し込み、検証・描画・決定性・範囲一致・レベル 1 プレビューを照合する。
 pub fn check_m19_text(
     engine: &Engine,
     limits: &Limits,
@@ -1523,7 +1523,7 @@ pub fn check_m19_text(
         }
     }
 
-    // 3. プレビュー段 1 の計画と描画（Scaled / ScaledFullAnalysis / preview_params の無パニック確認）
+    // 3. プレビューレベル 1 の計画と描画（Scaled / ScaledFullAnalysis / preview_params の無パニック確認）
     let fp_in_lvl = BTreeMap::from([(InputId(0), FingerprintedInput::new(input.clone(), source)?)]);
     match engine.plan_level(&plan, 1) {
         Ok(lp) => {

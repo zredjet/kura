@@ -1273,7 +1273,7 @@ fn b15_audio_items_stream() {
 /// B16（M17 段 9。roadmap M17 の完了条件「一括加工のレシピで EQ を使える」「保存・一括の値は先頭から順に流した参照と
 /// ビット一致する」）：イコライザを含むレシピ（最小位相は状態の表のストリーミング求解、直線位相は重なり保存のブロック。どちらも後ろに
 /// 正規化）を、音声のアイテム（WAV のステレオ・FLAC のモノラル）に上書き・別名で適用すると、書いたファイルが同じ文書を全体で
-/// 1 回描いた値（先頭から順に流した正）を書いたものと同じバイト列になる。画像のアイテムは適用せずにスキップ（NotApplicable）、
+/// 1 回描いた値（先頭から順に流した正）を書いたものと同じバイト列になる。画像のアイテムは適用せずにスキップし（NotApplicable）、
 /// 事前チェックは同じ見込みと 0 でないメモリの見積もりを出す。
 #[test]
 fn b16_eq_recipes_match_the_sequential_render() {
@@ -1352,7 +1352,7 @@ fn b16_eq_recipes_match_the_sequential_render() {
 /// B17（M18 段 6。roadmap M18 の完了条件「一括加工で 1,000 件にコンプ＋リミッターをかけられる」の値の側）：コンプ →
 /// リミッター（正規化を挟む）と、ダイナミック EQ → リミッターのレシピ（[`dyn_doc`]）を、音声のアイテム（WAV のステレオ・
 /// FLAC のモノラル）に上書き・別名で適用すると、書いたファイルが同じ文書を全体で 1 回描いた値（先頭から順に流した正）を
-/// 書いたものと同じバイト列になる。画像のアイテムは適用せずにスキップ（NotApplicable）、事前チェックは同じ見込みと 0 でない
+/// 書いたものと同じバイト列になる。画像のアイテムは適用せずにスキップし（NotApplicable）、事前チェックは同じ見込みと 0 でない
 /// メモリの見積もりを出す。1,000 件の通し（時間・メモリ・エディタの保存とのバイト一致）は `kura-devtools bench batch --audio`。
 #[test]
 fn b17_dynamics_recipes_match_the_sequential_render() {
@@ -1681,7 +1681,7 @@ fn b9_an_end_anchored_time_binds_an_mp3_by_its_decoded_length() {
 
 /// B6（書けない・読めない・合わない）：上書きでライターのない形式（SVG）は skipped（FormatUnavailable）で、別名なら PNG で書く。
 /// 元をどの段も読めない（MP3 の内容が Layer II）なら、上書きでも別名でも failed（書けない形式とは数えず、代わりの形式で読み
-/// 修正しない）。画像のレシピを音声に適用すると skipped（NotApplicable）。
+/// 直さない）。画像のレシピを音声に適用すると skipped（NotApplicable）。
 #[test]
 fn b6_unwritable_unreadable_and_unfit_items() {
     let env = BatchEnv::new();

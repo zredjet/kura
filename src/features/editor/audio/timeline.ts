@@ -5,7 +5,7 @@
  * - `toSource`：出力の `[outStart, outEnd)` の位置 `p` → 元の `inStart + round((p − outStart) × inRate / outRate)`。
  * - `fromSource`：元の位置 → 出力の位置（区分を先頭から見て、最初に元の区間に入る区分で写像する。ループで同じ元を 2 度
  *   使う出力はないので、ふつうは 1 つ）。
- * - 区分の外・コピーがない（null）は null（聞き比べで再生位置を出さない）。
+ * - 区分の外・写像がない（null）は null（聞き比べで再生位置を出さない）。
  */
 
 import type { EditSourcePieceDto } from '../../../ipc/edit';

@@ -470,7 +470,7 @@ fn fix_channel(
             vhi = vhi.saturating_sub(R);
         }
     }
-    // 回数の上限のあと：最後に修正した箇所の窓を確認する（ほかのウインドウは修正する前に計測して超えていない）
+    // 回数の上限のあと：最後に修正した箇所の窓を確認する（ほかの窓は修正する前に計測して超えていない）
     let mut last: Vec<(usize, f64)> = if settled {
         Vec::new()
     } else {

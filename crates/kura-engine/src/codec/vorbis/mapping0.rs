@@ -39,11 +39,11 @@
 //! # 段に分ける（mod.rs の移植の規則 12）
 //!
 //! `mapping0_forward` を、ブロックをまたぐ値の前後で分けた。直列の `mapping0_forward`（テストの基準）は、これらを C と同じ値になる
-//! 順に続けて呼ぶだけ。並列の書き出し（encoder.rs）は段 1・段 3 をブロックごとに並列に、レベル 0′・段 2 を直列に回す。
+//! 順に続けて呼ぶだけ。並列の書き出し（encoder.rs）は段 1・段 3 をブロックごとに並列に、段 0′・段 2 を直列に回す。
 //!
-//! - レベル 0′ [`AotuvWindowState::next`]：aoTuV の窓の状態（block_mode の列だけで決まる。1297–1305）。
+//! - 段 0′ [`AotuvWindowState::next`]：aoTuV の窓の状態（block_mode の列だけで決まる。1297–1305）。
 //! - 段 1 [`mapping0_analyze`]：上の 2（M2 の poste・窓・MDCT・FFT・logfft・local_ampmax）と、3 のうち `logmdct`（そのチャンネルの
-//!   MDCT だけで決まり、M1 で MDCT を書き換える前に作る。C と同じ値）。前のブロックの段 1〜3 に依らない（窓の状態はレベル 0′）。
+//!   MDCT だけで決まり、M1 で MDCT を書き換える前に作る。C と同じ値）。前のブロックの段 1〜3 に依らない（窓の状態は段 0′）。
 //! - 段 2 [`mapping0_ampmax`]：`global_ampmax` を `local_ampmax` でチャンネルの順に更新する（C の 902 行。比較の形のまま）。
 //!   [`mapping0_lowcomp`]：M5 の lowcomp を進める（970–975。前の値とこのブロックの logmdct だけ）。[`mapping0_lastmdct`]：
 //!   このブロックが読む lastmdct（先頭 n/2 個）をコピーし、M3 SET lastmdct（psy.c:4461–4501）で進める（このブロックの logmdct・
@@ -100,7 +100,7 @@ pub(crate) fn block_mode_of(blocktype: i32, w: i64) -> i32 {
 }
 
 /// aoTuV の窓の状態（`private_state` の `lW_block_mode`・`lW_no`・`impadnum`。codec_internal.h:90–92）。ブロックの
-/// `block_mode` の列だけで決まる（書き出しはレベル 0 の計画のあとに直列に作る）。初めは 0（`_vds_shared_init` の calloc と
+/// `block_mode` の列だけで決まる（書き出しは段 0 の計画のあとに直列に作る）。初めは 0（`_vds_shared_init` の calloc と
 /// block.c:317）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct AotuvWindowState {
@@ -138,7 +138,7 @@ impl AotuvWindowState {
 }
 
 /// aoTuV が `private_state` に持つブロックをまたぐ状態（codec_internal.h:85–92。block.c:313–317 で 0 に初期化）。
-/// 直列の C の形（`mapping0_forward`）はこれを 1 つ持って進める。並列の書き出し（encoder.rs）は窓の状態をレベル 0、lowcomp・lastmdct を
+/// 直列の C の形（`mapping0_forward`）はこれを 1 つ持って進める。並列の書き出し（encoder.rs）は窓の状態を段 0、lowcomp・lastmdct を
 /// 段 2、tempmdct を段 3 で進める（値は同じ）。
 #[derive(Debug, Clone, Default)]
 pub(crate) struct AotuvState {
@@ -185,7 +185,7 @@ fn wi(w: i64) -> usize {
 
 /// 段 1（mapping0.c:783–902 と 936–950）：`pcm`（チャンネルごとに `blocksizes[W]` 個。この関数が持ち、logfft・logmdct の
 /// 領域に使い回す）から、M2 の poste・窓・MDCT・FFT・logfft・local_ampmax・logmdct。`lw_block_mode` は aoTuV の窓の状態
-/// （前のブロックの block_mode。レベル 0 の計画から決まる）。
+/// （前のブロックの block_mode。段 0 の計画から決まる）。
 pub(crate) fn mapping0_analyze(
     vd: &VorbisDspState,
     lw: i64,

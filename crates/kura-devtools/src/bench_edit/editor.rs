@@ -51,7 +51,7 @@ pub(super) struct Editor<'r> {
 }
 
 impl<'r> Editor<'r> {
-    /// 文書を開く：予約枠（min(1 GiB, 予算/2)）を置き、キャッシュの上限をその量にして確保し、段 `level` で最初の表示を
+    /// 文書を開く：予約枠（min(1 GiB, 予算/2)）を置き、キャッシュの上限をその量にして確保し、レベル `level` で最初の表示を
     /// する。
     pub fn open(
         rt: &'r EngineRuntime,
@@ -89,7 +89,7 @@ impl<'r> Editor<'r> {
         Ok(editor)
     }
 
-    /// 今の文書を段 `level` で表示する：レベルの計画（プレビューのプール）→ 確保（表示する計画で。プールの外）→ 表示の経路
+    /// 今の文書をレベル `level` で表示する：レベルの計画（プレビューのプール）→ 確保（表示する計画で。プールの外）→ 表示の経路
     /// （プレビューのプール）→ 確保を戻す。
     pub fn render(&mut self, level: u8) -> Result<LevelRender, EngineError> {
         let ed = &mut self.ed;
@@ -223,8 +223,8 @@ pub(super) fn check_paths(
     Ok(())
 }
 
-/// スライダー 1 つ：仮の値を出して段 `level` で表示する（i 回目は i ごとに違う値）。`level` が `s.level` でなければ記録だけ
-/// （写真の段 1）。
+/// スライダー 1 つ：仮の値を出してレベル `level` で表示する（i 回目は i ごとに違う値）。`level` が `s.level` でなければ記録だけ
+/// （写真のレベル 1）。
 #[allow(clippy::too_many_arguments)]
 fn run_sweep(
     ctx: &mut Ctx,
@@ -298,7 +298,7 @@ fn run_sweep(
     Ok(())
 }
 
-/// NFR-11：ドット絵の等倍・音声・写真（縮小の段 2 で判定し、段 1 も記録）の引数の変更。
+/// NFR-11：ドット絵の等倍・音声・写真（縮小のレベル 2 で判定し、レベル 1 も記録）の引数の変更。
 pub(super) fn preview(ctx: &mut Ctx, timed: bool, check: bool) -> Result<(), String> {
     let z = ctx.sizes.clone();
     let photo = ctx.photo()?.clone();
@@ -326,7 +326,7 @@ pub(super) fn preview(ctx: &mut Ctx, timed: bool, check: bool) -> Result<(), Str
         for (sweeps, note) in &groups {
             for s in sweeps {
                 run_sweep(ctx, &rt, threads, s, s.level, timed, check, note)?;
-                // 写真は段 1 も記録する（段 2 の判定の参考）
+                // 写真はレベル 1 も記録する（レベル 2 の判定の参考）
                 if s.level > 1 {
                     run_sweep(ctx, &rt, threads, s, 1, timed, false, note)?;
                 }
@@ -800,11 +800,11 @@ fn heal_item(mode: HealMode, size: u16, w: u32, h: u32, i: usize) -> Result<J, E
 
 /// M23 段 7（NFR-12 拡張 6 目標＋修復 128px 参考＋NFR-16 照合）：
 /// - `soft-stroke-4096-32px`（≤ 15 ms）
-/// - `soft-stroke-24mp-64px`（≤ 25 ms・段 2）
+/// - `soft-stroke-24mp-64px`（≤ 25 ms・レベル 2）
 /// - `gradient-4096-{linear,radial,angular}`（`gradient-4096` ≤ 25 ms）
 /// - `retouch-chunk-4096-32px-{smudge,clone,dodge,sponge,blur}`（`retouch-chunk-4096-32px` ≤ 25 ms）
-/// - `retouch-chunk-24mp-64px-{smudge,clone,dodge,sponge,blur}`（`retouch-chunk-24mp-64px` ≤ 25 ms・段 2）
-/// - `heal-spot-24mp-64px`・`heal-source-24mp-64px`（`heal-spot-24mp-64px` ≤ 40 ms・段 2）＋ `heal-spot-24mp-128px`（参考）
+/// - `retouch-chunk-24mp-64px-{smudge,clone,dodge,sponge,blur}`（`retouch-chunk-24mp-64px` ≤ 25 ms・レベル 2）
+/// - `heal-spot-24mp-64px`・`heal-source-24mp-64px`（`heal-spot-24mp-64px` ≤ 40 ms・レベル 2）＋ `heal-spot-24mp-128px`（参考）
 pub(super) fn paint_m23(ctx: &mut Ctx, timed: bool, check: bool) -> Result<(), String> {
     let z = ctx.sizes.clone();
     let flat_4k = flat_canvas(z.canvas).map_err(|e| e.to_string())?;
@@ -892,7 +892,7 @@ pub(super) fn paint_m23(ctx: &mut Ctx, timed: bool, check: bool) -> Result<(), S
             }
         }
 
-        // 2. soft-stroke-24mp-64px（24MP 段 2・200 点・64px・apply_appended＋downscale_changed・目標 ≤ 25 ms）
+        // 2. soft-stroke-24mp-64px（24MP レベル 2・200 点・64px・apply_appended＋downscale_changed・目標 ≤ 25 ms）
         {
             let case = "soft-stroke-24mp-64px";
             let (g, paint) = paint_doc_v2().map_err(at(case))?;
@@ -1061,7 +1061,7 @@ pub(super) fn paint_m23(ctx: &mut Ctx, timed: bool, check: bool) -> Result<(), S
             }
         }
 
-        // 5. retouch-chunk-24mp-64px-{smudge,clone,dodge,sponge,blur}（24MP 段 2・16 点・64px・目標 ≤ 25 ms）
+        // 5. retouch-chunk-24mp-64px-{smudge,clone,dodge,sponge,blur}（24MP レベル 2・16 点・64px・目標 ≤ 25 ms）
         let dx_24m = (i64::from(pw) / 12).clamp(8, 200);
         let dy_24m = (i64::from(ph) / 12).clamp(6, 150);
         for (slug, ja, kind) in retouch_stream_kinds(dx_24m, dy_24m) {
@@ -1270,7 +1270,7 @@ mod tests {
             }
         }
 
-        // 2. soft-stroke-24mp-64px（小寸・段 2）
+        // 2. soft-stroke-24mp-64px（小寸・レベル 2）
         {
             let (g, paint) = paint_doc_v2().unwrap();
             let mut ed =
@@ -1331,7 +1331,7 @@ mod tests {
             }
         }
 
-        // 5. retouch-chunk 5 種（小寸写真・段 2）
+        // 5. retouch-chunk 5 種（小寸写真・レベル 2）
         for (slug, _, kind) in retouch_stream_kinds(10, 6) {
             let (g, paint) = paint_doc_v2().unwrap();
             let mut ed =
@@ -1354,7 +1354,7 @@ mod tests {
             }
         }
 
-        // 6. heal 3 種（Spot 64相当・Source 64相当・Spot 128相当・段 2）
+        // 6. heal 3 種（Spot 64相当・Source 64相当・Spot 128相当・レベル 2）
         for (label, mode, size) in [
             ("spot-64", HealMode::Spot, 24u16),
             (

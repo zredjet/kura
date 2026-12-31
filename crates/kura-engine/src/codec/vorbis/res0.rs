@@ -8,7 +8,7 @@
 //! | `_encodepart` | 380–404 | `step = n/dim` 回 `local_book_besterror`（codebook.rs）と `vorbis_book_encode` |
 //! | `_01class` | 406–468 | partition ごと・チャンネルごとに max と `ent`（|値| の和）、`ent *= scale`（`scale = 100./samples_per_partition` を float に。`int *= float` は float で掛けて int に切り捨て）、`classmetric1`・`classmetric2` で class を選ぶ |
 //! | `_2class` | 473–526 | 交互に並べた partition で、mag（チャンネル 0）と ang（残り）の |値| の最大で class を選ぶ（`l` は `begin/ch` から） |
-//! | `_01forward` | 528–640 | 段 s ごとに、partition の語（レベル 0 だけ。`partitions_per_word` 個をまとめて phrasebook で。`val < entries` のときだけ書く）、partition ごと・チャンネルごとに、その class のその段の book があれば `_encodepart`。`resbits`・`resvals` は統計なので持たない |
+//! | `_01forward` | 528–640 | 段 s ごとに、partition の語（段 0 だけ。`partitions_per_word` 個をまとめて phrasebook で。`val < entries` のときだけ書く）、partition ごと・チャンネルごとに、その class のその段の book があれば `_encodepart`。`resbits`・`resvals` は統計なので持たない |
 //! | `res1_class` | 735–745 | nonzero のチャンネルだけを前に詰めて `_01class`（C は呼ぶ側の配列 `in` を詰め直す。mapping0.c:1287–1290 が forward の前に詰め直す） |
 //! | `res1_forward` | 715–733 | 同じく詰めて `_01forward` |
 //! | `res2_class` | 759–768 | nonzero が 1 つでもあれば `_2class`（全チャンネル） |

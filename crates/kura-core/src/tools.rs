@@ -1780,7 +1780,7 @@ fn run_binary_with(
                     seen = wake.wait(seen, WATCH_TICK);
                     // 受け手を呼び出し側のスレッドで回す形では、呼び出し側は標準出力が閉じるまで子を待たない：子の終わりをここで
                     // 知る（グループの外の子孫が標準出力を持ったまま残っても、子孫の片付けに移れるように。回収した状態は
-                    // 呼び出し側の `wait` が受け取る）。呼び出し側が `wait` でキーを持っていれば待たずにスキップする
+                    // 呼び出し側の `wait` が受け取る）。呼び出し側が `wait` でロックを持っていれば待たずにスキップする
                     if watch_child
                         && !child_exited.load(Ordering::SeqCst)
                         && let Ok(mut slot) = reaper.child.try_lock()
@@ -2748,7 +2748,7 @@ mod tests {
 
     const MODES: [Mode; 2] = [Mode::Thread, Mode::Here];
 
-    /// ダミーのツール `script` を [`SH`] に読ませ、`mode` の受け手動で動かす（標準入力は書かない。`signal` はグループに
+    /// ダミーのツール `script` を [`SH`] に読ませ、`mode` の受け手で動かす（標準入力は書かない。`signal` はグループに
     /// シグナルを送る関数）。
     fn run_in(
         mode: Mode,

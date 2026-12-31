@@ -240,7 +240,7 @@ describe('appMenuItems', () => {
     // 押したあと（自分で反転する）は変わっていなくても合わせ直す
     sync(true);
     expect(checked.spectrum).toHaveBeenCalledTimes(2);
-    // スペクトログラムは時間のウインドウがあるので、全体・拡大・縮小を押せる（M17 段 8）
+    // スペクトログラムは時間の表示範囲があるので、全体・拡大・縮小を押せる（M17 段 8）
     face = 'spectrogram';
     sync(false);
     expect(checked.spectrogram).toHaveBeenLastCalledWith(true);

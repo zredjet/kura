@@ -427,7 +427,7 @@ describe('音声のアダプタ', () => {
       result(view(), {
         rejected: {
           index: 0,
-          problem: { code: 'Invalid', message: 'コピーできません', issues: [] },
+          problem: { code: 'Invalid', message: '写像できません', issues: [] },
         },
       }),
     );
@@ -625,7 +625,7 @@ describe('音声のアダプタ', () => {
     );
     pushEditorSteps([{ type: 'preview', edit: { type: 'setEnabled', node: 1, enabled: false } }]);
     await flush();
-    // esc で戻った：A の表示は Idle（Rust が計測かけを捨てた）
+    // esc で戻った：A の表示は Idle（Rust が途中の計測を捨てた）
     vi.mocked(stepEdit).mockResolvedValueOnce(result(view({ rev: 1 })));
     pushEditorSteps([{ type: 'cancelPreview' }]);
     await flush();
@@ -933,7 +933,7 @@ describe('編集中の試聴と排他', () => {
       result(view({ loop: { start: 1000, end: 2000 } }), {
         rejected: {
           index: 0,
-          problem: { code: 'Invalid', message: 'コピーできません', issues: [] },
+          problem: { code: 'Invalid', message: '写像できません', issues: [] },
         },
       }),
     );
@@ -1117,7 +1117,7 @@ describe('スペクトログラムの面（M17 段 8）', () => {
     return vp && vp.type === 'audio' ? vp : null;
   };
 
-  it('⌘3 の面にすると要求に spectro（出力・分ける・カーソルのチャンクから）が載り、段の内容を描かない。波形に戻すと載らない', async () => {
+  it('⌘3 の面にすると要求に spectro（出力・分ける・カーソルのチャンクから）が載り、レーンの内容を描かない。波形に戻すと載らない', async () => {
     await open();
     setCursor(1000);
     setAudioFace('spectrogram');
@@ -1538,7 +1538,7 @@ describe('圧縮量のレベルを要求するノード（M18 段 5）', () => {
     expect(audioController()?.viewport().dynamics).toBeUndefined();
   });
 
-  it('スペクトルの面の今の利得は、要求しているイコライザの列（止まっていればカーソル）から読む。ほかのノードの段は読まない', async () => {
+  it('スペクトルの面の今の利得は、要求しているイコライザの列（止まっていればカーソル）から読む。ほかのノードのレベルは読まない', async () => {
     await open();
     useEditorStore.setState({ doc: docOf([{ ...bell, dynamic }]), selected: 5 });
     setAudioFace('spectrum');
@@ -1696,7 +1696,7 @@ describe('圧縮量のレベルの店のつなぎ（M18 段 6）', () => {
     { outStart: 0, outEnd: frames, inStart: 0, inRate: 48_000, outRate: 48_000 },
   ];
 
-  it('段が届いた・替わったら受け手（右パネルのメーター）に通知し、スペクトルの面なら描き直す', async () => {
+  it('レベルが届いた・替わったら受け手（右パネルのメーター）に通知し、スペクトルの面なら描き直す', async () => {
     await open();
     useEditorStore.setState({ doc: compDoc, selected: 4 });
     const heard = vi.fn();
@@ -1725,7 +1725,7 @@ describe('圧縮量のレベルの店のつなぎ（M18 段 6）', () => {
     expect(heard).toHaveBeenCalled();
     expect(invalidate).toHaveBeenCalled();
     expect(dyn.sampleAt(0)?.series[0]).toBe(-3);
-    // 選びを外すと段も外れ、通知する
+    // 選びを外すとレベルも外れ、通知する
     heard.mockClear();
     useEditorStore.setState({ selected: null });
     expect(heard).toHaveBeenCalled();

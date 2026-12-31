@@ -3,12 +3,12 @@
 //! - 制御格子 `cols × rows`（各 `1..=8`、既定 `3×3`）の `(cols + 1) × (rows + 1)` 制御点（正規化座標 `[-4.0, 5.0]`）を
 //!   線形反射外挿で拡張し、横→縦の 1D Catmull-Rom → 3 次 Bézier 閉形式変換で各セル等価な双 3 次 Bézier 16 制御点
 //!   $B_{r,s}$ を算出する（Catmull-Rom の 1/8 オーバーシュートを凸包へ厳密包含）。
-//! - 総分割数基準（等倍 `previewLevel == 0` は `64`、段 `k >= 1` は `32`）でセルあたり分割数
+//! - 総分割数基準（等倍 `previewLevel == 0` は `64`、レベル `k >= 1` は `32`）でセルあたり分割数
 //!   $S_x = \max(4, \lceil N_{\text{tot}} / \text{cols} \rceil),\; S_y = \max(4, \lceil N_{\text{tot}} / \text{rows} \rceil)$
 //!   を凍結し、固定対角線（左上–右下）の細分化三角メッシュを厳密昇順 `(cell_y, cell_x, sub_y, sub_x, tri)` で
 //!   `256×256` 出力タイルバケット（CSR 形式、上限超過時は 0 バイト直接走査）へ登録する。
 //! - 逆写像は重心座標 $\lambda_0, \lambda_1, \lambda_2 \ge -10^{-9}$ の昇順最後優先 z-order（逆順走査の先頭優先と 1 ビット同一）で
-//!   1 三角形を一意選択し、所属セルの双 3 次 Bézier $F(s, t)$ に対する固定回数（等倍 2 回・段 `k >= 1` は 1 回）の
+//!   1 三角形を一意選択し、所属セルの双 3 次 Bézier $F(s, t)$ に対する固定回数（等倍 2 回・レベル `k >= 1` は 1 回）の
 //!   2×2 Newton 精密化（特異・過大ステップ時はその反復を棄却して直前受理解で打ち切り、毎回三角形局所外接矩形
 //!   `±margin` と `[0, 1]²` の共通部分へクランプ）を経て、`imaging::warp` の共有線形光畳み込みカーネルで描く。
 //! - 本番コードでは OS `libm`・`mul_add`・`HashMap`・`unreachable!()`・`unwrap()`・`expect()`・`panic!` を一切使わず、
@@ -1947,7 +1947,7 @@ fn warp_mesh_raster(
         let safe_y_min = ry0.max(0);
         let safe_y_max = ry_max.min(ih_i - 1);
 
-        // 最頻ホットパス（段 1〜3 プレビュー＆8 ビット透明カラー出力：Bilinear + RGBA8）の分岐なし特化ループ
+        // 最頻ホットパス（レベル 1〜3 プレビュー＆8 ビット透明カラー出力：Bilinear + RGBA8）の分岐なし特化ループ
         if smooth == SmoothFilter::Bilinear && !is_mask && ch == 4 && out_fmt == PixelFormat::Rgba8
         {
             for (step, &ti) in candidates.iter().rev().enumerate() {

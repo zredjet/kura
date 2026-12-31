@@ -11,14 +11,14 @@
 //! 5. `block::vorbis_analysis_init`、全入力を `vorbis_analysis_buffer(N)` に書いて `wrote(N)`、`wrote(0)`
 //!    （N = 0 なら `wrote(0)` だけ）。1〜5 は [`prepare`]。
 //! 6. ブロックの解析（mod.rs の規則 12。[`analyze_blocks`]）：
-//!    - レベル 0（直列）：`block::vorbis_analysis_plan` を全ブロックについて回して計画の列（envelope・窓の長短・blocktype・
+//!    - 段 0（直列）：`block::vorbis_analysis_plan` を全ブロックについて回して計画の列（envelope・窓の長短・blocktype・
 //!      グラニュール・PCM の位置）。C の `vorbis_analysis_blockout` の順のまま。
-//!    - 区間（[`segment_blocks`] ブロック）ごとに、レベル 0′（aoTuV の窓の状態 `AotuvWindowState`。block_mode の列だけ）を直列 →
+//!    - 区間（[`segment_blocks`] ブロック）ごとに、段 0′（aoTuV の窓の状態 `AotuvWindowState`。block_mode の列だけ）を直列 →
 //!      段 1（`mapping0_analyze`：M2 の poste・窓・MDCT・FFT・logfft・logmdct・local_ampmax）を `par_blocks` → 段 2（ampmax の
 //!      再帰。block.c:657–659 と mapping0.c:900–902・1184。M5 の lowcomp。M3・M9 の lastmdct をコピーして進める）を直列 → 段 3
 //!      （`mapping0_encode`：心理モデル・floor・coupling・residue・パケット）を `par_blocks`。
 //!    - ブロックをまたぐ状態（mod.rs の規則 12 の表）：ampmax のスカラー 2 つ（C の `g->ampmax` と `vbi->ampmax`）、aoTuV の窓の
-//!      状態、lowcomp、lastmdct はレベル 0′・段 2 が運び、段 3 はその値を読むだけ。M3 の tempmdct だけは前のブロックの段 3 に依る
+//!      状態、lowcomp、lastmdct は段 0′・段 2 が運び、段 3 はその値を読むだけ。M3 の tempmdct だけは前のブロックの段 3 に依る
 //!      （26 kHz 以上で、前も impulse の impulse のブロック）ので、段 3 は続いた impulse のブロックを 1 つの処理として順に回す
 //!      （`stage3_units`。区間の最初の処理は前の区間の最後の tempmdct を引き継ぐ）。`par_blocks` は添字の順に集めるので、結果は
 //!      スレッド数・区間の大きさによらない（このファイルのテストと照合で確認する）。メモリは区間ずつ（全体の段 1 の結果を持たない）。
@@ -157,7 +157,7 @@ pub(crate) fn encode_packets_with(
 ) -> Result<Encoded, EngineError> {
     let Prepared { headers, mut vd } = prepare(audio, quality, mon)?;
 
-    // 6. ブロックの解析：レベル 0（計画。直列）→ 区間ごとに段 1（並列）・段 2（直列）・段 3（並列）
+    // 6. ブロックの解析：段 0（計画。直列）→ 区間ごとに段 1（並列）・段 2（直列）・段 3（並列）
     let mut plans: Vec<BlockPlan> = Vec::new();
     while let Some(p) = block::vorbis_analysis_plan(&mut vd, mon)? {
         plans.push(p);
@@ -360,7 +360,7 @@ pub(crate) fn analyze_blocks(
     Ok(packets)
 }
 
-/// 区間をまたいで運ぶブロックの解析の状態（[`analyze_blocks`] のレベル 0′・段 2・段 3 の状態を構造体に出したもの。流して
+/// 区間をまたいで運ぶブロックの解析の状態（[`analyze_blocks`] の段 0′・段 2・段 3 の状態を構造体に出したもの。流して
 /// 書く形（`stream.rs`）も同じものを区間ごとに回す。M13 段 3）。
 pub(crate) struct BlockAnalyzer {
     channels: usize,
@@ -368,7 +368,7 @@ pub(crate) struct BlockAnalyzer {
     g_ampmax: f32,
     /// C の vbi->ampmax（vorbis_block_init の −9999）。
     vbi_ampmax: f32,
-    /// aoTuV のブロックをまたぐ状態（C の private_state の欄）。レベル 0・段 2・段 3 がそれぞれの部分を進める。
+    /// aoTuV のブロックをまたぐ状態（C の private_state の欄）。段 0・段 2・段 3 がそれぞれの部分を進める。
     st: AotuvState,
     /// M3 が tempmdct を使うか（26 kHz 以上。psy の look のレートはどれも同じ）。
     m3: bool,
@@ -400,7 +400,7 @@ impl BlockAnalyzer {
     ) -> Result<Vec<OggPacket>, EngineError> {
         let channels = self.channels;
         let st = &mut self.st;
-        // レベル 0 の続き（直列）：aoTuV の窓の状態（block_mode の列だけで決まる。mapping0.c:1297–1305）
+        // 段 0 の続き（直列）：aoTuV の窓の状態（block_mode の列だけで決まる。mapping0.c:1297–1305）
         let mut windows = Vec::with_capacity(chunk.len());
         for p in chunk {
             windows.push(st.window);

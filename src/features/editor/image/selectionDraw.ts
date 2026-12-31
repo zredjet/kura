@@ -60,7 +60,7 @@ export type MaskTileGrid = Pick<
   'width' | 'height' | 'level' | 'tile' | 'tiles' | 'empty'
 >;
 
-/** ラン結合済み輪郭線分 `[x0, y0, x1, y1]`（段の画素座標）。 */
+/** ラン結合済み輪郭線分 `[x0, y0, x1, y1]`（レベルの画素座標）。 */
 export type ContourSegment = readonly [number, number, number, number];
 
 /** CSS の `rgb(...)` / `rgba(...)` / `#rrggbb` を `[r, g, b, a(0..1)]` に分解する（未解決・不正値は null）。 */
@@ -134,7 +134,7 @@ export function resolveSelectionColors(el: Element): SelectionOverlayColors {
   }
 }
 
-/** タイルの大きさ（段の画素。右端・下端は小さい）。 */
+/** タイルの大きさ（レベルの画素。右端・下端は小さい）。 */
 export function maskTileSize(
   width: number,
   height: number,
@@ -435,7 +435,7 @@ export class SelectionTileCache {
   }
 
   /**
-   * 選択の世代・段・ビューポートに合わせてキャッシュを同期し、
+   * 選択の世代・レベル・ビューポートに合わせてキャッシュを同期し、
    * 表示範囲＋周囲 1 タイル環の未取得非空タイルを最大同時 6 本で取得する。
    */
   sync(

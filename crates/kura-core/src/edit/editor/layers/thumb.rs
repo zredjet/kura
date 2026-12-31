@@ -235,7 +235,7 @@ pub fn layer_thumb(
         }));
     }
 
-    // Dim::AtMost（text.render ブランチ）は上界ではなく実寸からサムネイル段・等倍寸法を決定する（M25 段 4）
+    // Dim::AtMost（text.render ブランチ）は上界ではなく実寸からサムネイルのレベル・等倍寸法を決定する（M25 段 4）
     let limits = editor.runtime.preview(|e| e.limits().clone());
     let resolved_full_shape = match full_shape {
         Shape::Image {

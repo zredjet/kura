@@ -56,7 +56,7 @@ export function decodePng(blob: Blob): Promise<DecodedTile> {
   return createImageBitmap(blob);
 }
 
-/** タイルを読んで解く（`w`・`h` は段の画素のタイルの大きさ。RGBA8 の長さの確認に使う）。 */
+/** タイルを読んで解く（`w`・`h` はレベルの画素のタイルの大きさ。RGBA8 の長さの確認に使う）。 */
 export async function loadTile(
   url: string,
   format: EditTileFormat,

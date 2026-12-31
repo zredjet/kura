@@ -17,7 +17,7 @@ describe('出力と元のフレームの写像', () => {
     expect(toSource(-1, map)).toBeNull();
   });
 
-  it('元から出力へ戻す（区分の外・コピーがなければ null）', () => {
+  it('元から出力へ戻す（区分の外・写像がなければ null）', () => {
     expect(fromSource(1000, map)).toBe(0);
     expect(fromSource(1002, map)).toBe(1);
     expect(fromSource(1003, map)).toBe(2);

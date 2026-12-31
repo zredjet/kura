@@ -52,7 +52,7 @@ export interface BandEditSelection {
   channel: BandEditChannel;
   /** ドラッグ上端が 30 kHz（または出力ナイキスト）上限で丸められたか。 */
   clampedToMaxHz?: boolean;
-  /** 多チャンネル（>2ch）の 3 段目以降から全チャンネル対象へフォールバックしたか。 */
+  /** 多チャンネル（>2ch）の 3 レーン目以降から全チャンネル対象へフォールバックしたか。 */
   allChannelsFallback?: boolean;
 }
 
@@ -99,7 +99,7 @@ export function spectroFreqToY(
   return laneTop + (1 - at) * laneH;
 }
 
-/** クリックしたスペクトログラム段の表示モードに応じた既定チャンネルを返す。 */
+/** クリックしたスペクトログラムのレーンの表示モードに応じた既定チャンネルを返す。 */
 export function defaultChannelForSpectroLane(
   channelsMode: EditSpectroChannelsDto,
   laneIndex: number,
@@ -186,7 +186,7 @@ export function projectBandRegions(
   return out;
 }
 
-/** 表示チャンネルと領域の対象チャンネルが一致する段インデックス一覧を返す。 */
+/** 表示チャンネルと領域の対象チャンネルが一致するレーンのインデックス一覧を返す。 */
 export function lanesForBandChannel(
   channel: BandEditChannel,
   channelsMode: EditSpectroChannelsDto,

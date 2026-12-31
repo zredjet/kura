@@ -30,7 +30,7 @@ use crate::error::{AppError, AppErrorCode};
 pub struct EditStatusDto {
     /// 今の文書の番号（仮の値があればその番号）。タイルはこの番号で取る。
     pub rev: u64,
-    /// 確定した先頭の番号。
+    /// 確定したヘッドの番号。
     pub head: u64,
     pub provisional: bool,
     pub can_undo: bool,
@@ -162,7 +162,7 @@ pub struct EditFrameTilesDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum EditChangedDto {
-    /// すべて取り直す（最初の表示・段や形が変わった）。
+    /// すべて取り直す（最初の表示・レベルや形が変わった）。
     All,
     /// このタイルだけ取り直す（空なら何も変わっていない）。
     Tiles { frames: Vec<EditFrameTilesDto> },
@@ -549,9 +549,9 @@ impl From<LayerTree> for EditLayerTreeDto {
 #[serde(rename_all = "camelCase")]
 pub struct EditImageViewDto {
     pub rev: u64,
-    /// 描いた段（0 は等倍。段 k は各軸 ⌈n/2^k⌉）。タイルの URL の `{level}`。
+    /// 描いたレベル（0 は等倍。レベル k は各軸 ⌈n/2^k⌉）。タイルの URL の `{level}`。
     pub level: u8,
-    /// 求めた段からレベル 0 に落ちた理由。
+    /// 求めたレベルからレベル 0 に落ちた理由。
     pub fallback: Option<String>,
     /// 等倍の出力の大きさ。
     pub full_width: u64,
@@ -795,7 +795,7 @@ pub struct EditOpenedDto {
     /// 元のファイルの形式の ID（`png`・`mp3` など。出力の形式の「元と同じ」が書く形式で、アイテムの今の拡張子とは違うことが
     /// ある：HEIC の元を PNG で保存したあとなど）。
     pub original_format: String,
-    /// ドット絵として表示する（段は 0、拡大は最近傍・装置の画素の整数倍）。
+    /// ドット絵として表示する（レベルは 0、拡大は最近傍・装置の画素の整数倍）。
     pub pixel_art: bool,
     pub draft: EditDraftDto,
     /// 開いたときの状態・文書（全体）・表示。

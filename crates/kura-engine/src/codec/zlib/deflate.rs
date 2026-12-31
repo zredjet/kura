@@ -1344,7 +1344,7 @@ fn costs_of(freq: &[u32], limit: u32, out: &mut [u32]) {
     }
 }
 
-/// `data` を段 `level` の zlib にする。
+/// `data` をレベル `level` の zlib にする。
 pub fn deflate_zlib(data: &[u8], level: Level) -> Vec<u8> {
     let mut d = Deflate::new(level);
     d.write(data);

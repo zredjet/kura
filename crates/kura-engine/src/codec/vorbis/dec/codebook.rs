@@ -39,7 +39,7 @@
 //!
 //! ordered の codebook は数十ビットで 2^24 − 1 項目まで宣言できる（C は長さの表 `entries` バイトをそのまま確保する）。
 //! 小さなファイルで大量に確保させないよう、確保の前に [`book_bytes`] の和を予算（`min(max_value_bytes, 256 MiB)`）で
-//! 確認、超えれば `Unsupported`（前の symphonia と同じく次の段へ）。同じ式を、値を持たずに setup を数える
+//! 確認し、超えれば `Unsupported`（前の symphonia と同じく次の段へ）。同じ式を、値を持たずに setup を数える
 //! [`setup_table_bytes`] が使う（リーダーが持つ量の見積もり `codec::held::ogg`）。量は setup の静的な表（開く間に持つ。形を
 //! 読む間も）と復号の表（値を作るときだけ。形を読む間は作らない）に分ける（[`TableBytes`]）。
 
@@ -652,7 +652,7 @@ impl DecodeBook {
     }
 
     /// `decode_packed_entry_number`（codebook.c:452–505）。並べ替えた番号か −1。パケットの終わりまで 8 バイト以上あれば、
-    /// まとめて読んだ語で C と同じストリームをたどる（覗きは −1 にならない。モジュールの説明）。
+    /// まとめて読んだ語で C と同じ処理の流れをたどる（覗きは −1 にならない。モジュールの説明）。
     #[inline]
     fn decode_packed_entry_number(&self, b: &mut OggpackReader<'_>) -> i64 {
         let Some(word) = b.peek_word() else {
@@ -1225,7 +1225,7 @@ mod tests {
                 let len = 1 + (rng.next_u32() % 48) as usize;
                 let bytes: Vec<u8> = (0..len).map(|_| rng.next_u32() as u8).collect();
                 let (mut rc, mut rw) = (OggpackReader::new(&bytes), OggpackReader::new(&bytes));
-                // C のストリームの番号と、各回のあとの位置
+                // C の処理で得た番号と、各回のあとの位置
                 let mut seq = Vec::new();
                 loop {
                     if rw.peek_word().is_some() {

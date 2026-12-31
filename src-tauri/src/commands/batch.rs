@@ -2,7 +2,7 @@
 //! 一括を投入する・結果・1 件ずつの行・［元に戻す…］。一時停止・再開・中止はジョブの API（`job_*`）。ロジックは
 //! `kura_core::edit::batch`。
 //!
-//! 事前チェックはジョブにしない（利用者がその場で待つ確認し。ADR-195）：spawn_blocking で動かし、進捗はイベント
+//! 事前チェックはジョブにしない（利用者がその場で待つ確認。ADR-195）：spawn_blocking で動かし、進捗はイベント
 //! `batch://precheck`（呼び出し側の決めた `token` で見分ける。100 ms ごとと最後）、シートを閉じたら `batch_precheck_cancel` で止める
 //! （止めた事前チェックは kura-core の `Canceled`、IPC の code は `Conflict` を返す。エディタを開く途中の中止と同じ）。
 

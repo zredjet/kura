@@ -178,7 +178,7 @@ afterEach(() => {
 });
 
 describe('レシピの見本のモード（M14 段 7）', () => {
-  it('見本で開く API を呼び、レシピを持つ。下書きのシートは出さず、レシピに保存した先頭からの変化を未保存と数える', async () => {
+  it('見本で開く API を呼び、レシピを持つ。下書きのシートは出さず、レシピに保存したヘッドからの変化を未保存と数える', async () => {
     vi.mocked(openEditRecipe).mockResolvedValue({
       ...opened(RECIPE),
       draft: { exists: true, fresh: true, updatedAt: 1, opened: false },

@@ -150,7 +150,7 @@ function pressEscape(): boolean {
 
 /** フレームの x（面は幅 1000・余白なし）。 */
 const xOf = (f: number) => (f / TOTAL) * 1000;
-/** 段の中の y（目盛り 20・全体図 24 の下）。 */
+/** レーンの中の y（目盛り 20・全体図 24 の下）。 */
 const LANE_Y = 120;
 
 beforeEach(() => {
@@ -404,7 +404,7 @@ describe('フェード・ループのドラッグ', () => {
     ]);
   });
 
-  it('スペクトルの面の細い帯域ではループのマーカーをつかめない（選択とカーソルだけ。M17 段 5）', async () => {
+  it('スペクトルの面の細いストリップではループのマーカーをつかめない（選択とカーソルだけ。M17 段 5）', async () => {
     await open(view({ loop: { start: 1000, end: 4000 } }));
     setAudioFace('spectrum');
     AUDIO_POINTER.down({ shiftKey: false }, xOf(1000), 5);

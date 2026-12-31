@@ -158,7 +158,7 @@ fn first_difference(got: &Encoded, want: &[oracle::Packet]) -> Option<String> {
     None
 }
 
-/// 一致しないときの編集操作がかり：照合用のダンプ（レベル 2）と、kura の直列の段 1 の値を比べて、最初に違うブロック・記録。
+/// 一致しないときの手がかり：照合用のダンプ（レベル 2）と、kura の直列の段 1 の値を比べて、最初に違うブロック・記録。
 fn locate(input: &[Vec<f32>], rate: u32, q: i32, got: &Encoded, want: &[oracle::Packet]) -> String {
     use super::block;
     use super::mapping0::{AotuvState, mapping0_ampmax, mapping0_analyze, mapping0_lowcomp};

@@ -47,7 +47,7 @@ pub struct AppState {
     engine: Arc<dyn EngineFactory>,
     /// Core ML モデルの管理主体（`<app_support>/models`、M32b-1）。
     ml_models: Arc<MlModelManager>,
-    /// ライブラリを開く・作る・戻すのを 1 つずつにするキー（同じライブラリを並んで開くと、新しいバージョンにする前のバックアップが
+    /// ライブラリを開く・作る・戻すのを 1 つずつにするロック（同じライブラリを並んで開くと、新しいバージョンにする前のバックアップが
     /// ぶつかって両方失敗する。起動の restore と開く操作が重なっても、2 回目は適用し終えたバージョンを開く）。
     opening: Mutex<()>,
 }
@@ -122,7 +122,7 @@ impl AppState {
         self.ml_models.cancel_all();
     }
 
-    /// ライブラリを開く・作る・戻す間持つキー（[`AppState::replace_session`] は自分で取る。restore のように「開いているか」を
+    /// ライブラリを開く・作る・戻す間持つロック（[`AppState::replace_session`] は自分で取る。restore のように「開いているか」を
     /// 確認してから開くときは、これを持ったまま [`AppState::replace_session_locked`] を呼ぶ）。
     pub fn opening(&self) -> MutexGuard<'_, ()> {
         self.opening.lock().unwrap_or_else(PoisonError::into_inner)
@@ -296,7 +296,7 @@ impl AppState {
         self.replace_session_locked(target, make_sink, services, remember)
     }
 
-    /// [`AppState::replace_session`] の、キー（[`AppState::opening`]）を持っている呼び出し側のためのもの。
+    /// [`AppState::replace_session`] の、ロック（[`AppState::opening`]）を持っている呼び出し側のためのもの。
     pub fn replace_session_locked(
         &self,
         target: LibraryTarget<'_>,
@@ -561,7 +561,7 @@ mod tests {
             .unwrap();
     }
 
-    /// 同じライブラリを並んで開いても（起動の restore と開く操作が重なるなど）、開く・作る・戻すは 1 つのキーで順に行うので、
+    /// 同じライブラリを並んで開いても（起動の restore と開く操作が重なるなど）、開く・作る・戻すは 1 つのロックで順に行うので、
     /// 新しいバージョンにするのと、その前のバックアップは 1 回だけ（2 回目は適用し終えたバージョンを開く）。
     #[test]
     fn opening_the_same_library_in_parallel_upgrades_once() {

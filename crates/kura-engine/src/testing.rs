@@ -337,7 +337,7 @@ pub fn fuzz_decode(format: &str, data: &[u8]) -> Result<(), String> {
     let opts = crate::doc::DecodeOptions::default();
     for d in set.all_decoders_for(format) {
         let r = catch_own_panic(|| {
-            // 先頭で数えるリーダーの保持の量（M13 段 2 の検証後の修正。壊れた先頭でも落ちず、必ず終わる）
+            // ヘッダで数えるリーダーの保持の量（M13 段 2 の検証後の修正。壊れたヘッダでも落ちず、必ず終わる）
             d.held_bytes(&mut Cursor::new(data), format, &limits)?;
             let s = d.shape(&mut Cursor::new(data), format, &opts, &limits)?;
             limits.check(&s).map_err(EngineError::Limit)?;
@@ -1756,8 +1756,8 @@ pub(crate) fn fuzz_doc_inputs(
 /// ファズの対象：文書の JSON を読み、形を確認し、エンジン（上限を絞ったもの）で読み込んで、小さな入力（画像・パレットの画像・
 /// フレームの列・音声）で計画を作って描く。見つけたいのは自前のコードの panic と `Internal`（推論と実際の食い違い、
 /// 差分の適用と全体の食い違い、キャッシュの経路とキャッシュなしの食い違い・キャッシュのヒットと描き直しの食い違い、
-/// 範囲の描画と全体の食い違い・変わった範囲の推論の外の変化、プレビューのレベルの計画が作れない・等倍で描けるのに段で描けない・
-/// 段の値が経路によって違うことを含む）。
+/// 範囲の描画と全体の食い違い・変わった範囲の推論の外の変化、プレビューのレベルの計画が作れない・等倍で描けるのにレベルで描けない・
+/// レベルの値が経路によって違うことを含む）。
 pub fn fuzz_document(data: &[u8]) -> Result<(), String> {
     use crate::geom::{IPoint, IRect};
     use crate::testgen::MetaGen;
@@ -1876,7 +1876,7 @@ pub fn fuzz_document(data: &[u8]) -> Result<(), String> {
                 &raw_inputs,
                 crate::determinism::fnv1a64(data),
             )?;
-            // 段 10・M20 段 8：プレビューのレベルの計画（作れるかレベル 0 に落ちる。等倍で描けるなら段でも描け、キャッシュの経路と範囲の描画で同じ）
+            // 段 10・M20 段 8：プレビューのレベルの計画（作れるかレベル 0 に落ちる。等倍で描けるならレベルでも描け、キャッシュの経路と範囲の描画で同じ）
             preview::check_levels(
                 &engine,
                 &plan,

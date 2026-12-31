@@ -7,7 +7,7 @@ import {
   registerQuickLookMedia,
 } from './quickLookMedia';
 
-/** 止まっている・鳴っているを編集操作で決められる要素。 */
+/** 止まっている・鳴っているを手動で決められる要素。 */
 function media(over: { paused: boolean; autoplay?: boolean; played?: number }) {
   const el = document.createElement('audio');
   el.autoplay = over.autoplay ?? false;

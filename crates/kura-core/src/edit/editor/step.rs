@@ -632,7 +632,7 @@ impl Editor {
         Ok((created, None))
     }
 
-    /// 今の文書を表示の経路で描く（段は Rust が決める）。描けなければ `Failed`、新しい要求に取って代わられたら `Superseded`、
+    /// 今の文書を表示の経路で描く（レベルは Rust が決める）。描けなければ `Failed`、新しい要求に取って代わられたら `Superseded`、
     /// 閉じたら Canceled。
     pub(super) fn render(
         &self,
@@ -1239,7 +1239,7 @@ fn handle_chain(
     }
 }
 
-/// 文書 `doc` のコピーでノード `id` を外した（`enabled = false`）計画（文書は変えない。切り詰めのツールのコピー・試聴の計画。
+/// 文書 `doc` のコピーでノード `id` を外した（`enabled = false`）計画（文書は変えない。切り詰めのツールの写像・試聴の計画。
 /// M17 段 6）。ノードがない・もう外してあれば None。
 pub(crate) fn compile_without(
     e: &Engine,

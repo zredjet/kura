@@ -1194,7 +1194,7 @@ pub fn compose_with_inputs(
 
 /// 文書 `base` のメインチェーン単位列の `at` 番目（`0..=backbone.len()`）の境界に、1 入力 1 出力のレシピ `recipe` を末尾に連結する（M19 段 7・M21 段 3）。
 ///
-/// - `at == backbone.len()` は末尾への末尾への連結（`compose` と同じく末尾へ追記する）。
+/// - `at == backbone.len()` は末尾への連結（`compose` と同じく末尾へ追記する）。
 /// - `at < backbone.len()` の途中挿入は、直後のメインチェーン単位 `backbone[at]` が有効な `BackboneUnit` であることを確認し、
 ///   その単位の全入口ポート（`entry_ports`）をレシピ出力へ一括張り替えして決定的 DFS 後行順に整列する。
 /// - 戻り値は合成後の文書と、挿入されたレシピノードの新しい ID 列（元のレシピ順）。
@@ -1271,7 +1271,7 @@ pub fn compose_at_with_inputs(
     finish_composed(base, inputs, ordered, outputs, next_id, inserted)
 }
 
-/// 末尾への末尾への連結（任意の単一出力 `base` を受け付け、元のノード並びを保って結合則 E49 を維持する）。
+/// 末尾への連結（任意の単一出力 `base` を受け付け、元のノード並びを保って結合則 E49 を維持する）。
 fn compose_tail(
     base: &Graph,
     recipe: &Graph,

@@ -27,7 +27,7 @@ describe('selftest の判定', () => {
 
   it('外れた試しか予期しない違反があれば不合格、見送りは数えない', () => {
     const ok: Check = { ok: true, detail: null };
-    const skipped: Check = { ok: null, detail: 'F2 は編集操作で' };
+    const skipped: Check = { ok: null, detail: 'F2 は手動で' };
     const failed: Check = { ok: false, detail: 'img error' };
 
     const pass = judge({ P1: ok, F2: skipped }, [v('F4')]);

@@ -20,7 +20,7 @@
 //!   （形を読む間も）、復号の表はストリーミングで読む間だけ。setup が [`SETUP_MAX`] を超えて組み立てられないときは、リーダーが受け付ける
 //!   上限（`min(max_value_bytes, 256 MiB)`）とみなす。
 //!
-//! 数えられない先頭（壊れたボックス・違う形式）は、そこまでの量を返す（リーダーはそこで拒否するか、読み飛ばしたところで止まる）。
+//! 数えられないヘッダ（壊れたボックス・違う形式）は、そこまでの量を返す（リーダーはそこで拒否するか、読み飛ばしたところで止まる）。
 //! I/O のエラーだけを返す。
 
 use std::io::SeekFrom;
@@ -317,7 +317,7 @@ fn kura_tags(w: &mut Walk<'_>, s: u64, e: u64) -> Result<u64, EngineError> {
     Ok(total)
 }
 
-/// `[at, end)` のボックスを先頭だけ読んでたどる（symphonia の `AtomIterator` と同じ形：大きさ 0 は範囲の終わりまで、1 は 64 ビット。
+/// `[at, end)` のボックスをヘッダだけ読んでたどる（symphonia の `AtomIterator` と同じ形：大きさ 0 は範囲の終わりまで、1 は 64 ビット。
 /// 壊れたボックスで止まる）。
 struct Boxes {
     at: u64,
@@ -384,12 +384,12 @@ struct Stream {
     head: Vec<u8>,
 }
 
-/// Ogg の先頭で数えたもの。
+/// Ogg のヘッダで数えたもの。
 #[derive(Default)]
 struct OggCount {
     /// 最初の Vorbis の論理ストリーム（自作のリーダーが読むもの）。
     vorbis_serial: Option<u32>,
-    /// その setup を数え終えた（自作のリーダーは、ここまでの先頭を読んで開く）。
+    /// その setup を数え終えた（自作のリーダーは、ここまでのヘッダを読んで開く）。
     vorbis_setup_done: bool,
     comments: u64,
     /// Vorbis の codebook の表のうち、開いている間に持つ量の見積もりの最大。
@@ -632,7 +632,7 @@ mod tests {
         assert!(h.decode > 0 && h.decode < 8 << 20, "{h:?}");
     }
 
-    /// 自作のリーダーが開くときに読む先頭（識別ヘッダが 30 バイトでない・先頭のページのグラニュールが 0 でない）でも、setup の
+    /// 自作のリーダーが開くときに読むヘッダ（識別ヘッダが 30 バイトでない・先頭のページのグラニュールが 0 でない）でも、setup の
     /// codebook の表を数える（ordered の 2^22 項目の codebook。setup は数十バイト）。前の symphonia の数え方はどちらも数えな
     /// かった。
     #[test]
@@ -710,7 +710,7 @@ mod tests {
         assert_eq!(h.decode, 0, "{h:?}");
     }
 
-    /// 違う形式・空・壊れた先頭でも、落ちずにリーダーの緩衝だけを返す。
+    /// 違う形式・空・壊れたヘッダでも、落ちずにリーダーの緩衝だけを返す。
     #[test]
     fn foreign_bytes_count_nothing() {
         let limits = Limits::default();

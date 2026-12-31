@@ -516,7 +516,7 @@ fn canonical(lens: &[u8]) -> Vec<u32> {
         .collect()
 }
 
-/// zlib の先頭：方式・窓・検査・辞書のエラーと、Adler-32 のエラー（照合しない設定なら通る）。
+/// zlib のヘッダ：方式・窓・検査・辞書のエラーと、Adler-32 のエラー（照合しない設定なら通る）。
 #[test]
 fn zlib_header_and_trailer() {
     let data = b"hello hello hello";

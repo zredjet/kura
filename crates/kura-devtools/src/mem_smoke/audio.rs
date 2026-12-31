@@ -1154,8 +1154,8 @@ pub(super) const ITEM_ENV: &str = "KURA_MEM_SMOKE_ITEM";
 /// 子プロセスが結果の JSON の行の先頭に付ける目印。
 pub(super) const RESULT_MARK: &str = "KURA_MEM_SMOKE_RESULT ";
 /// エディタの N：保存の N（ソースの LRU の上限 ＋ 128 MiB：窓・作業領域・ストリーミング求解の結果。バックグラウンド処理は保存と
-/// 同じく出力を窓ごとに流す）に、エディタが保持量の上限 70 MiB（design-stage46.md §1.7：区間の表示 24 MiB × 2 ＋
-/// 波形の段 3 つ）を足したもの。
+/// 同じく出力を窓ごとに流す）に、エディタの保持量の上限 70 MiB（design-stage46.md §1.7：区間の表示 24 MiB × 2 ＋
+/// 波形のレベル 3 つ）を足したもの。
 pub(super) const EDITOR_N: u64 = SAVE_N + 70 * MIB;
 /// 保持量（`CacheLease::extra`）の上限（A18 と同じ）。
 pub(super) const EDITOR_EXTRA: u64 = 70 * MIB;

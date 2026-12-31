@@ -5,7 +5,7 @@
 //!   [`WhiteBalanceParams::raster`] と同じ表の操作で適用する。
 //! - 1 枚の画像だけを受け付け（`Lift::None`）、グレー入力と `amount == 0` は常に恒等（解析を申告しない・グレーのまま保つ）。
 //!   Indexed8 はパレットのみ書き換え、形式を保つ。
-//! - プレビューのレベルは [`Preview::ScaledFullAnalysis`]（等倍入力で解析し、段 k の画素へ LUT を適用する）。
+//! - プレビューのレベルは [`Preview::ScaledFullAnalysis`]（等倍入力で解析し、レベル k の画素へ LUT を適用する）。
 
 use std::sync::Arc;
 

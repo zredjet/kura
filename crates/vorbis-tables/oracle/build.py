@@ -10,7 +10,7 @@
 1. ソース（crates.io の aotuv_lancer_vorbis_sys 0.1.6。--src がなければ $CARGO_HOME と ~/.cargo の registry/src/*/ から探す。
    ワークスペースの依存ではないので cargo fetch では落ちない：crates.io の .crate を空のディレクトリに展開して --src で渡す）の
    使うファイルの SHA-256 を oracle/inputs.sha256 と照合する（1 つでも違えば止まる）。gen/inputs.sha256 と重なるファイルは、そちらの値とも同じことを確認する。
-2. 出力先の csrc/ にソースをコピー（並びはソースのまま：csrc/vorbis_vendor/lib/… など）、patches/01-abl.diff・
+2. 出力先の csrc/ にソースをコピーし（並びはソースのまま：csrc/vorbis_vendor/lib/… など）、patches/01-abl.diff・
    patches/02-kura-port.diff を順に適用し（コンテキストが 1 行でも合わなければ止まる。ずらしも曖昧な適用方法もしない）、
    lib/ の新しいファイル（abl.h・kura_libm.h・kura_port.h・kura_port.c）を足し、codebook の名前の表
    （kura_booknames.h）を books/*/*.h から作る。

@@ -4,7 +4,7 @@
 //!   フレーム数）で、その間のレベルだけを作る（既定は 5 レベルとも）。
 //! - サンプル → i16 は 16 ビットで書き出すときと同じ格子（`codec::pcm::quantize(x, 16)`：x·32768 を偶数への丸め、
 //!   [−32768, 32767] で止める、NaN は 0、±∞ は端）。16 ビットの元を読んだ値はファイルの整数そのものに戻る。
-//! - 段 B のビン b は `[b·B, min((b+1)·B, frames))`。ビンの数は ⌈frames / B⌉（最後のビンは半端でもよい。長さ 0 なら 0 個）。
+//! - レベル B のビン b は `[b·B, min((b+1)·B, frames))`。ビンの数は ⌈frames / B⌉（最後のビンは半端でもよい。長さ 0 なら 0 個）。
 //!   最も細かいレベルだけをサンプルから作り、上のレベルのビン i は下のレベルのビン 4i〜4i+3（あるものだけ）の min の min・max の max
 //!   （整数なので、並列の分け方・スレッド数・ターゲットによらない。⌈⌈n/a⌉/b⌉ = ⌈n/(ab)⌉ なので、半端なビンもサンプルから
 //!   直接求めた値と同じ）。ビンの中は f32 の min・max（NaN を除く）を取ってから両端だけ格子に写像する（格子への写像は
@@ -22,7 +22,7 @@
 //!   20  u32  0（予約）
 //!   24  u64  フレーム数 N
 //!   32  L × 24 バイト：{ u32 ビンのフレーム数 B, u32 0, u64 ビンの数（= ⌈N/B⌉）, u64 データの位置 }
-//!   …   各段のデータ：ビンの順 → チャンネルの順 → [min i16, max i16]（レベルの間は 8 バイト境界まで 0 で詰める）
+//!   …   各レベルのデータ：ビンの順 → チャンネルの順 → [min i16, max i16]（レベルの間は 8 バイト境界まで 0 で詰める）
 //!   ```
 //!
 //!   ビンが外側・チャンネルが内側なので、範囲 [a, b) のビンはレベルごとに 1 つの連続したバイト列になる（Range で取れる）。
@@ -154,7 +154,7 @@ impl PeaksParams {
     }
 }
 
-/// 段 1 つ。
+/// レベル 1 つ。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeakLevel {
     /// 1 ビンのフレーム数。
@@ -196,7 +196,7 @@ impl Peaks {
         })
     }
 
-    /// 段 `level` のビン `bin` のチャンネル `ch` の (min, max)。
+    /// レベル `level` のビン `bin` のチャンネル `ch` の (min, max)。
     pub fn get(&self, level: usize, bin: u64, ch: u16) -> Option<(i16, i16)> {
         let l = self.levels.get(level)?;
         let at = usize::try_from(
@@ -478,7 +478,7 @@ fn chunk_of(i: usize, bin: u32) -> usize {
     i.saturating_mul(bin as usize) / JOB_FRAMES
 }
 
-/// 下の段 `prev` から上のレベル（ビンの大きさ `bin`）を作る（下のレベルの ratio 個ずつの min の min・max の max）。`reuse` が
+/// 下のレベル `prev` から上のレベル（ビンの大きさ `bin`）を作る（下のレベルの ratio 個ずつの min の min・max の max）。`reuse` が
 /// あれば、`R` に属さないチャンクのビンは前のレベル（同じ大きさ・同じ位置）からコピーする（波形の部分更新）。
 fn upper_level(
     prev: &PeakLevel,
@@ -597,7 +597,7 @@ pub fn patch_chunks(old_frames: u64, frames: u64, changed: &Spans) -> ChunkSet {
     r
 }
 
-/// 前の段 `old` と、R のチャンクの最も細かいレベルのビン（`fresh`）から、長さ `frames` の新しい値のレベルを組む。R に属さない
+/// 前のレベル `old` と、R のチャンクの最も細かいレベルのビン（`fresh`）から、長さ `frames` の新しい値のレベルを組む。R に属さない
 /// チャンクのビンは前のレベルの同じ位置からコピーする（整数だけなので、`compute` と同じ）。
 fn assemble(
     old: &Peaks,
@@ -665,7 +665,7 @@ fn assemble(
     })
 }
 
-/// 波形のレベルの部分更新（M13 段 1。docs/editing.md §11.4）：前の段 `old`（引数 `p`）から、長さ `frames` の新しい値のレベルを、
+/// 波形のレベルの部分更新（M13 段 1。docs/editing.md §11.4）：前のレベル `old`（引数 `p`）から、長さ `frames` の新しい値のレベルを、
 /// 変わった区間 `changed`（保守的でよい）に掛かるチャンク R（[`patch_chunks`]）だけサンプルから作り直して求める。`chunk(j)` は
 /// 新しい値のチャンク j の全チャンネルの内容（R のチャンクだけ呼ぶ）。結果は新しい値を `compute` したものと同じ（E40）。
 /// レート・チャンネルの数は前と同じであること。
@@ -707,7 +707,7 @@ pub struct Patcher {
 }
 
 impl Patcher {
-    /// 前の段 `old`（引数 `params`）から、長さ `frames` の新しい値のレベルを、変わった区間 `changed` だけ作り直す準備をする。
+    /// 前のレベル `old`（引数 `params`）から、長さ `frames` の新しい値のレベルを、変わった区間 `changed` だけ作り直す準備をする。
     pub fn new(old: Peaks, params: PeaksParams, frames: u64, changed: &Spans) -> Self {
         let r = patch_chunks(old.frames, frames, changed);
         Self {
@@ -807,7 +807,7 @@ pub struct PeaksPatch {
 }
 
 impl PeaksPatch {
-    /// 前の段 `old`（引数 `params`）から、長さ `frames` の新しい値のレベルを、変わった区間 `changed` に掛かるチャンク
+    /// 前のレベル `old`（引数 `params`）から、長さ `frames` の新しい値のレベルを、変わった区間 `changed` に掛かるチャンク
     /// （[`patch_chunks`]）だけ作り直す準備をする。レート・チャンネルの数は前のレベルと同じ。
     pub fn new(old: Arc<Peaks>, params: PeaksParams, frames: u64, changed: &Spans) -> Self {
         let r = patch_chunks(old.frames, frames, changed);
@@ -1350,7 +1350,7 @@ mod tests {
         .unwrap()
     }
 
-    /// 段 B をサンプルから直接（サンプルごとに格子へ写像して）求めたもの。
+    /// レベル B をサンプルから直接（サンプルごとに格子へ写像して）求めたもの。
     fn direct(x: &[f32], bin: usize) -> Vec<(i16, i16)> {
         x.chunks(bin)
             .map(|c| {
@@ -1446,7 +1446,7 @@ mod tests {
         }
     }
 
-    /// 下のレベルから作った段 = サンプルから直接求めたレベル（すべてのレベル・半端なビン・端の長さ・NaN・±∞・±1・格子の境）。
+    /// 下のレベルから作ったレベル = サンプルから直接求めたレベル（すべてのレベル・半端なビン・端の長さ・NaN・±∞・±1・格子の境）。
     #[test]
     fn levels_match_the_direct_computation() {
         for (frames, channels, seed) in [

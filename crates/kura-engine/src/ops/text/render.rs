@@ -176,7 +176,7 @@ pub struct TextRenderParams {
     /// 縁取り（任意）。
     #[serde(default)]
     pub stroke: Option<TextStroke>,
-    /// プレビュー縮小段（隠し引数、`0..=3`、`Preview::Scaled` 用）。
+    /// プレビュー縮小レベル（隠し引数、`0..=3`、`Preview::Scaled` 用）。
     #[serde(default)]
     pub scale_level: u8,
 }
@@ -1662,7 +1662,7 @@ fn build_text_layout(
     let out_w = scale_len(full_w, p.scale_level);
     let out_h = scale_len(full_h, p.scale_level);
 
-    // E9 数学的保証：等倍・縮小段とも推論上界を超えていれば Limit で安全拒否する（レベル 0 と段 k の対称性維持）
+    // E9 数学的保証：等倍・縮小レベルとも推論上界を超えていれば Limit で安全拒否する（レベル 0 とレベル k の対称性維持）
     let (bw0, bh0) = text_infer_full_bounds(p, limits);
     let bound_w = level_size(bw0, p.scale_level);
     let bound_h = level_size(bh0, p.scale_level);
@@ -1672,7 +1672,7 @@ fn build_text_layout(
         || u64::from(out_h) > bound_h
     {
         return Err(EngineError::Limit(format!(
-            "文字の出力寸法（等倍 {full_w}×{full_h}・段出力 {out_w}×{out_h}）が推論上界（等倍 {bw0}×{bh0}・段上界 {bound_w}×{bound_h}）を超えました"
+            "文字の出力寸法（等倍 {full_w}×{full_h}・縮小レベルの出力 {out_w}×{out_h}）が推論上界（等倍 {bw0}×{bh0}・縮小レベルの上界 {bound_w}×{bound_h}）を超えました"
         )));
     }
 

@@ -125,7 +125,7 @@ impl Engine {
             )));
         }
         // 要る結果をこのストリームの表に入れる（窓を描く間に全体で描いたノードがキャッシュに入って追い出しても、窓の中で解き
-        // 修正しない。`PresolveJob::seed` と同じ）
+        // 直さない。`PresolveJob::seed` と同じ）
         let mut presolved = Presolved::new();
         for (key, _) in &missing.needed {
             if let Some(out) = cache.peek_analysis(key) {

@@ -2975,7 +2975,7 @@ describe('M25 段 6：図形 7 種・ベクターペン（P）・L4 図形／効
     expect(textStep?.type === 'addTextLayer' && textStep.anchor).toEqual({ x: 150, y: 120 });
   });
 
-  it('ShapeOverlay 作成プレビューの寸法バッジ：上部ツールバーバーは下側反転し、左右ステージ端へクランプされる', async () => {
+  it('ShapeOverlay 作成プレビューの寸法バッジ：上部ツールバーは下側反転し、左右ステージ端へクランプされる', async () => {
     // 1. 純粋関数ユニット検証（通常・上部反転・左右端クランプ）
     expect(computePreviewBadgePosition(250, 200, 280, 800, 600)).toEqual({
       left: 250,

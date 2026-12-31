@@ -212,8 +212,8 @@ impl JobHandler for DownloadHandler {
             match archive::merge(&paths.archive, &main_archive, tool) {
                 Ok(n) => ctx.log(&format!("取得済みの記録に {n} 件を足しました")),
                 Err(err) => {
-                    tracing::warn!(%err, "再ダウンロードの記録を足せませんでした");
-                    ctx.log(&format!("取得済みの記録に足せませんでした: {err}"));
+                    tracing::warn!(%err, "再ダウンロードの記録を追加できませんでした");
+                    ctx.log(&format!("取得済みの記録に追加できませんでした: {err}"));
                 }
             }
         }

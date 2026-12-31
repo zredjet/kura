@@ -324,7 +324,7 @@ fn delta_handles_frames_and_inputs() {
     }
 }
 
-/// §12.6 の「規則・段・エンジン・元が違えば全体」（段 10 の検証）：入力の値（指紋）が同じで元だけが違う（元はシードと
+/// §12.6 の「規則・レベル・エンジン・元が違えば全体」（段 10 の検証）：入力の値（指紋）が同じで元だけが違う（元はシードと
 /// TPDF のディザに入る）・別のエンジンの計画・段の違う計画は、どのノード・出力も全体。元の違いは render_cached の報告にも出る。
 /// 規則の違う計画は作れない（文書の規則は 1〜RULES で、RULES は 1）。
 #[test]
@@ -418,7 +418,7 @@ fn delta_falls_to_all_for_other_sources_engines_or_levels() {
             .is_empty()
     );
     assert!(all_of(&engine.delta(&p1, &fin, &p2, &fin).unwrap()));
-    // 段の違う計画（等倍 → 段 1）
+    // レベルの違う計画（等倍 → レベル 1）
     let lp = engine.plan_level(&p1, 1).unwrap();
     assert_eq!(lp.plan.level(), 1, "{:?}", lp.fallback);
     assert!(all_of(&engine.delta(&p1, &fin, &lp.plan, &fin).unwrap()));

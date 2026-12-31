@@ -1517,7 +1517,7 @@ pub fn check_m21_text(
         }
     }
 
-    // 4. プレビュー段 1・段 2 の計画と描画（flags & 2 で上流 adjust.exposure＋Reach::Empty ダミーキャリアも検証）
+    // 4. プレビューレベル 1・レベル 2 の計画と描画（flags & 2 で上流 adjust.exposure＋Reach::Empty ダミーキャリアも検証）
     for level in [1u8, 2u8] {
         match engine.plan_level(&plan, level) {
             Ok(lp) => {

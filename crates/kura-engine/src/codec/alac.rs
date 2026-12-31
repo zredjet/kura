@@ -66,7 +66,7 @@ fn open<'a>(
     Ok(r)
 }
 
-/// パケットの大きさの上限（どの正しい ALAC のパケットも、非圧縮のサンプルと先頭に収まる。超えるものは作業領域の見積もりの外
+/// パケットの大きさの上限（どの正しい ALAC のパケットも、非圧縮のサンプルとヘッダに収まる。超えるものは作業領域の見積もりの外
 /// なので `Limit`。symphonia は読んだ。docs/editing.md §9.6）。
 fn packet_max(r: &Mp4Track<'_>) -> u64 {
     let fl = crate::codec::alac_read::Cookie::parse(&r.cookie)
@@ -621,7 +621,7 @@ mod tests {
     }
 
     /// レビューで見つけた、symphonia と食い違っていた形（M16 段 3）：stsz と stz2 の両方、UTF-16 の長さの境目、前の trak の
-    /// esds の記述子の並び・v2 の PCM の見本、断片のサンプル 0 の trun・mdat のない空の moof・終わりの切れた先頭。段 3〜9 は前の
+    /// esds の記述子の並び・v2 の PCM の見本、断片のサンプル 0 の trun・mdat のない空の moof・終わりの切れたヘッダ。段 3〜9 は前の
     /// リーダーと同じ値か、同じく `Unsupported` であることを確認していた（値は凍結したダイジェスト）。
     #[test]
     fn review_shapes_keep_their_values() {

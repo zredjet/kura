@@ -159,7 +159,7 @@ export const editorCore = {
   colorCount: (n: string) => `${n} 色`,
   laterPaint: '後ろの描画の位置はそのままです',
   legacyOp: 'この操作は古いバージョンで作られています。設定は変えられません',
-  unknownOp: 'このバージョンの Kura が未対応の操作です',
+  unknownOp: 'このバージョンの Kura では未対応の操作です',
   none: 'なし',
   specifyParam: (label: string) => `${label}を指定する`,
   transparent: '透明',

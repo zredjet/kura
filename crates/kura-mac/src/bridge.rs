@@ -887,7 +887,7 @@ pub(crate) fn ml_compile_model(
     err.check(status)
 }
 
-/// `AtomicBool` ベースの中止確認トランポリン（パニックは中止扱いで保持つぶし FFI 越境を防ぐ）。
+/// `AtomicBool` ベースの中止確認トランポリン（パニックは中止扱いで握りつぶし、FFI 越境を防ぐ）。
 extern "C" fn cancel_atomic_trampoline(ctx: *mut c_void) -> bool {
     if ctx.is_null() {
         return false;

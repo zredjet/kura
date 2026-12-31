@@ -230,7 +230,7 @@ mod tests {
             fmt: PixelFormat::Gray8,
         }];
 
-        // 色 noise：Gray8 → Rgb8 の非恒等性が段 3 でも保たれる
+        // 色 noise：Gray8 → Rgb8 の非恒等性がレベル 3 でも保たれる
         let np = super::noise::NoiseParams {
             amount: tiny,
             monochrome: false,
@@ -256,7 +256,7 @@ mod tests {
             }
         );
 
-        // gaussian_blur：Indexed8 → Rgba8 の非恒等性が段 3 でも保たれ、BlurPlan も安全
+        // gaussian_blur：Indexed8 → Rgba8 の非恒等性がレベル 3 でも保たれ、BlurPlan も安全
         let idx_full = [Shape::Image {
             w: Dim::Exact(64),
             h: Dim::Exact(64),

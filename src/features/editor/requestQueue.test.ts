@@ -16,7 +16,7 @@ function vp(x: number): EditViewportDto {
 
 const RESULT = { status: { rev: 1 } } as unknown as EditStepResultDto;
 
-/** 応答を編集操作で返せるダミーの IPC。 */
+/** 応答を手動で返せるダミーの IPC。 */
 function fakeIpc() {
   const calls: {
     kind: 'step' | 'view';
@@ -175,7 +175,7 @@ describe('要求の振り分け', () => {
     expect(done[2]?.upto).toBe(3);
   });
 
-  it('閉じたら待っている呼び出し側を起動する', async () => {
+  it('閉じたら待っている呼び出し側を再開させる', async () => {
     const { ipc } = fakeIpc();
     const q = new RequestQueue(ipc, { done: () => undefined, error: () => undefined });
     q.push([{ step: { type: 'undo' } }], vp(1));

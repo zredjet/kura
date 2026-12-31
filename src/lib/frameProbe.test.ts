@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { watchFrames } from './frameProbe';
 
-/** rVFC を編集操作で回せるダミーの動画。 */
+/** rVFC を手動で進められるダミーの動画。 */
 function fakeVideo() {
   const video = document.createElement('video');
   let cb: VideoFrameRequestCallback | null = null;

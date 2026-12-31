@@ -96,7 +96,7 @@ describe('clauses', () => {
     // 記号は Rust の字句解析と同じ表で直す（全角の「：」、U+2212 の「−」の除外）
     expect(clauseParts('透過：あり').field).toBe('alpha');
     expect(clauseParts('−透過:あり')).toMatchObject({ negated: true, field: 'alpha' });
-    // 引用符の中は修正しない（Rust の字句解析と同じ）
+    // 引用符の中は変換しない（Rust の字句解析と同じ）
     expect(clauseParts('フォルダ:"写真、旅行"').value).toBe('写真、旅行');
     expect(clauseParts('名前:“Ａ：Ｂ”').value).toBe('Ａ：Ｂ');
     // 表のすべての名前がフィールドとして読める

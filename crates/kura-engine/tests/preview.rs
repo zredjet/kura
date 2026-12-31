@@ -1,15 +1,15 @@
 //! プレビューのレベルの受け入れテスト（段 10。docs/editing.md §12.7・§17 の E32、ADR-154 (8)）。
 //!
 //! - level0_equals_render：レベル 0（求めたものと、落ちたもの）は `Engine::render` とビット単位で同じ。
-//! - preview_deterministic：段 1〜3 の値は 1・3・16 スレッドのプールで同じ（照合のためにテストの中で取るだけで、ゴールデンには
+//! - preview_deterministic：レベル 1〜3 の値は 1・3・16 スレッドのプールで同じ（照合のためにテストの中で取るだけで、ゴールデンには
 //!   入れない）。範囲の描画も同じ。
 //! - prefix_before_switch_is_exact：等倍でしか描けない操作（paint・trim）を含むチェーンで、継ぎ目までの等倍の値が、全体の描画の
 //!   同じノードとビット単位で同じ（計画のノードを共有し、キャッシュのヒットを描き直して照合する）。
-//! - scaled_params_infer：Scaled・Skip の操作のすべての例で、段 1〜3 の引数が推論を通り、Px の引数が縮んでいる。
-//! - preview_shape_close・preview_approximates：段 k の大きさは ⌈等倍/2^k⌉ から縮めたノードの数以内、写真らしい入力では
+//! - scaled_params_infer：Scaled・Skip の操作のすべての例で、レベル 1〜3 の引数が推論を通り、Px の引数が縮んでいる。
+//! - preview_shape_close・preview_approximates：レベル k の大きさは ⌈等倍/2^k⌉ から縮めたノードの数以内、写真らしい入力では
 //!   等倍を縮めたものとの差が小さい（画素を動かす操作・色を混ぜない変換・box は最大 2 以内。グレー・bilinear・Lanczos は
 //!   別の上限。PSNR 40 dB 以上）。
-//! - choose_level_rules・random_chains_plan_or_fall_back（レベル 0 の計画が通るなら段 k の計画も通るかレベル 0 に落ちる）・
+//! - choose_level_rules・random_chains_plan_or_fall_back（レベル 0 の計画が通るならレベル k の計画も通るかレベル 0 に落ちる）・
 //!   level_values_are_not_for_saving（レベルの値は保存・解析・スポイト・ダイジェストに使えない）・
 //!   level_plans_estimate_and_admit（見積もりと予算の照合がレベルの計画にも効く）・seam_is_downscaled_once・
 //!   seam_rescales_only_changed_tiles・skip_ops_write_metadata_in_level_coordinates・fallback_reasons・
@@ -140,7 +140,7 @@ fn render_level(
         .value
 }
 
-/// 写真のチェーンの例（どれも段 1〜3 の計画になる）。
+/// 写真のチェーンの例（どれもレベル 1〜3 の計画になる）。
 fn photo_chains() -> Vec<(&'static str, Graph)> {
     vec![
         (
@@ -283,7 +283,7 @@ fn level0_equals_render() {
     }
 }
 
-/// 段 1〜3 の値は、1・3・16 スレッドのプールで同じ（キャッシュの経路と範囲の描画）。
+/// レベル 1〜3 の値は、1・3・16 スレッドのプールで同じ（キャッシュの経路と範囲の描画）。
 #[test]
 fn preview_deterministic() {
     let engine = engine();
@@ -436,7 +436,7 @@ fn level_op_shapes_all(op: &dyn DynOp, inputs: &[Shape], level: u8) -> Vec<Shape
     out
 }
 
-/// `orig` の Px の数（比の num・den を除く）が、段 `level` で縮んでいること（整数は ⌈|n|/2^level⌉ + 1 以下、
+/// `orig` の Px の数（比の num・den を除く）が、レベル `level` で縮んでいること（整数は ⌈|n|/2^level⌉ + 1 以下、
 /// 小数は |n|/2^level 以下）。返すのは見た数。
 fn px_shrunk(orig: &serde_json::Value, got: &serde_json::Value, level: u8, what: &str) -> usize {
     match (orig, got) {
@@ -473,7 +473,7 @@ fn px_shrunk(orig: &serde_json::Value, got: &serde_json::Value, level: u8, what:
     }
 }
 
-/// Scaled・Skip の操作のすべての例で、段 1〜3 の引数がレベルの入力の形で推論を通り、Px の引数が縮んでいる（縮め忘れを捕まえる）。
+/// Scaled・Skip の操作のすべての例で、レベル 1〜3 の引数がレベルの入力の形で推論を通り、Px の引数が縮んでいる（縮め忘れを捕まえる）。
 #[test]
 fn scaled_params_infer() {
     let engine = engine();
@@ -602,7 +602,7 @@ fn scaled_params_infer() {
     assert!(px_seen > 30, "{px_seen}");
 }
 
-/// 大きさが内容で決まる入力（trim の後ろ）の image.pad で、負の余白はレベルでも描ける（等倍で 1 px 以上残るなら、段 1〜3 でも
+/// 大きさが内容で決まる入力（trim の後ろ）の image.pad で、負の余白はレベルでも描ける（等倍で 1 px 以上残るなら、レベル 1〜3 でも
 /// 残る。床で丸めると削る量が等倍の比より大きくなり、レベルで幅 0 になって描けなかった）。正負を混ぜた余白でも同じ。
 #[test]
 fn pad_after_trim_draws_at_every_level() {
@@ -737,7 +737,7 @@ fn shrinking_chain(r: &mut ChaCha8Rng, engine: &Engine, input: &Shape, len: usiz
     g
 }
 
-/// 段 k の大きさの各軸は、⌈等倍/2^k⌉ から、縮めたノード（継ぎ目の後ろの有効なノード）の数以内。
+/// レベル k の大きさの各軸は、⌈等倍/2^k⌉ から、縮めたノード（継ぎ目の後ろの有効なノード）の数以内。
 #[test]
 fn preview_shape_close() {
     let engine = engine();
@@ -787,7 +787,7 @@ fn preview_shape_close() {
     assert!(checked >= 150, "{checked}");
 }
 
-/// 写真らしい入力に、反転・回転・2^k に揃えた切り抜きとキャンバス・形式の変換（Indexed8 以外）・リサイズ・画像の調整を適用すると、段 1・2 の
+/// 写真らしい入力に、反転・回転・2^k に揃えた切り抜きとキャンバス・形式の変換（Indexed8 以外）・リサイズ・画像の調整を適用すると、レベル 1・2 の
 /// 値と、等倍の値を縮めたもの（`downscale`）との差は小さい（近似の程度。testgen の Photo 640×424 で測った値を添える）：
 /// - 画素を動かすだけの操作・色を混ぜない形式の変換・box は最大 2 以内（実測 0〜1）。
 /// - グレーへの変換は符号化された値のまま輝度を取る（`pixels::luma`）ので、線形光で縮めるのと順を入れ替えると色の境で差が出る
@@ -798,7 +798,7 @@ fn preview_shape_close() {
 ///   符号化された値の曲線で、線形光で縮める平均と食い違い、曲線の傾きが大きいほど差も大きい。露出は線形光で掛けるので
 ///   平均とは入れ替えられるが、1 で切る位置（白飛び）で差が出る（反転 24・露出 32・トーン 40・カーブ 48・レベル 64 で監視する。実測は反転 19〜20・露出 23〜26・
 ///   トーン 31・カーブ 31〜34・レベル 51、PSNR 42.2〜51.4 dB）。ポスタリゼーション・しきい値は値が飛ぶ（境の 1 の差が
-///   レベルの幅になる）ので、画素の差の上限に意味がなく、ここに入れない（レベルの値はレベルの解像度で正しく n レベル・2 値になる。
+///   1 段の幅になる）ので、画素の差の上限に意味がなく、ここに入れない（レベルの値はレベルの解像度で正しく n 段・2 値になる。
 ///   `scaled_params_infer` が推論の一致を見る）。
 /// - 段 2 の色の調整（M19 段 2）も同じ理由で差が出る。線形光の表のホワイトバランスと、ほぼ線形のカラーバランス・
 ///   チャンネルミキサーは小さく、色相彩度明度は彩度を上げると、自然な彩度は F_max で倍率を抑える箇所（色ごとに倍率が
@@ -808,7 +808,7 @@ fn preview_shape_close() {
 ///   強調（実測 26、PSNR 44.5〜46.4 dB）、ビネットは滑らかな乗算（実測 1、PSNR 56.5〜57.5 dB）。ノイズは別のテストで
 ///   標準偏差を比べる（`preview_noise_matches_stddev`）。
 /// - 段 4 の任意角回転（M19 段 4）：`crop` の `bilinear` はここ（実測 27〜30、PSNR 40.2〜41.3 dB）で、透明な外ができる
-///   `keep` / `expand`（見た目どおりの乗算済み RGB＋α で比べる）と `lanczos3`（段 1 以上で `bilinear` に降りる）は
+///   `keep` / `expand`（見た目どおりの乗算済み RGB＋α で比べる）と `lanczos3`（レベル 1 以上で `bilinear` に降りる）は
 ///   別のテストで比べる（`preview_rotate_approximates`）。
 /// - どれも PSNR 40 dB 以上。
 #[test]
@@ -1028,7 +1028,7 @@ fn preview_approximates() {
 }
 
 /// E32（ノイズ）：レベルの値はレベルの座標で別の乱数を引くため画素差でなく標準偏差で比べる（docs/editing.md §19.1）。
-/// 等倍の一様な灰色に適用したノイズを box で段 k へ縮めた標準偏差と、段 k で `amount / 2^k` を適用した標準偏差が近いこと。
+/// 等倍の一様な灰色に適用したノイズを box でレベル k へ縮めた標準偏差と、レベル k で `amount / 2^k` を適用した標準偏差が近いこと。
 #[test]
 fn preview_noise_matches_stddev() {
     let engine = engine();
@@ -1087,7 +1087,7 @@ fn preview_noise_matches_stddev() {
     }
 }
 
-/// M19 段 3（docs/editing.md §19.1）：`filter.unsharp_mask` の下限半径 `0.1` がプレビュー段 3 で `0.0125 < 0.1` に
+/// M19 段 3（docs/editing.md §19.1）：`filter.unsharp_mask` の下限半径 `0.1` がプレビューレベル 3 で `0.0125 < 0.1` に
 /// 縮んでも、`Engine::plan_level` がレベル 0 へ落ちず（`fallback == None`）そのまま描画できること。
 #[test]
 fn unsharp_mask_min_radius_plans_and_renders_at_level3() {
@@ -1169,7 +1169,7 @@ fn rotate_preview_preserves_identity_and_at_most() {
     assert_eq!(j_am["filter"], json!("bilinear"));
     assert_eq!(j_am["size"], json!({ "w": 75, "h": 50 }));
 
-    // 実際に 601×401 の 0° crop を段 2 で描画しても元と 1px もずれず出力大きさ = ceil(601/4)×ceil(401/4) = 151×101
+    // 実際に 601×401 の 0° crop をレベル 2 で描画しても元と 1px もずれず出力大きさ = ceil(601/4)×ceil(401/4) = 151×101
     let (v, src) = input(&photo(601, 401));
     let g0 = chain(&[(
         "image.rotate",
@@ -1183,7 +1183,7 @@ fn rotate_preview_preserves_identity_and_at_most() {
     assert_eq!((px.width(), px.height()), (151, 101));
 }
 
-/// E32（回転）：`image.rotate`（`crop` / `keep` / `expand` × `bilinear` / `lanczos3`）の段 1・2 の近似精度。
+/// E32（回転）：`image.rotate`（`crop` / `keep` / `expand` × `bilinear` / `lanczos3`）のレベル 1・2 の近似精度。
 /// `keep` / `expand` は斜め境界に透明（α = 0〜極小）が生まれるため、非乗算 RGB の生バイトではなく見た目どおりの
 /// 乗算済み（黒下地合成の RGB、および α）で比べて PSNR と最大差を確認する。
 #[test]
@@ -1378,8 +1378,8 @@ fn choose_level_rules() {
     assert_eq!(choose_level(&at_most, need(10, 10), none), 0);
 }
 
-/// ランダムな文書（random_docs の生成器のチェーン）で、レベル 0 の計画が通るなら、段 1〜3 の計画も通るかレベル 0 に落ちる。レベルの計画は
-/// 等倍で描けるなら描け、キャッシュの経路と範囲の描画で同じ値になる（`testing::preview::check_levels`）。段 1〜3 の値は
+/// ランダムな文書（random_docs の生成器のチェーン）で、レベル 0 の計画が通るなら、レベル 1〜3 の計画も通るかレベル 0 に落ちる。レベルの計画は
+/// 等倍で描けるなら描け、キャッシュの経路と範囲の描画で同じ値になる（`testing::preview::check_levels`）。レベル 1〜3 の値は
 /// 1 と 16 スレッドで同じ。
 #[test]
 fn random_chains_plan_or_fall_back() {
@@ -1930,7 +1930,7 @@ fn fallback_reasons_of_level_nodes() {
         )
     };
     let flip = ("image.flip", json!({ "axis": "horizontal" }));
-    // レベルの形で推論が通らない Scaled（等倍の幅 120 なら通り、段 1 の 60 では通らない）
+    // レベルの形で推論が通らない Scaled（等倍の幅 120 なら通り、レベル 1 の 60 では通らない）
     let g = chain(&[flip.clone(), probe(100, false, false)]);
     let plan = compile(&engine, &g, &v);
     let lp = engine.plan_level(&plan, 1).unwrap();
@@ -2007,7 +2007,7 @@ fn fallback_reasons_of_level_nodes() {
 /// M19 段 5（案 1 `Preview::ScaledFullAnalysis`）：
 /// - 先頭自動操作（`i == 0`）、上流あり（`exposure -> auto -> curves`）、`Disabled -> Auto`、`Auto -> Auto`、
 ///   `Paint(FullOnly) -> Auto`、`Auto -> Paint(FullOnly)`、`Gray -> AutoWhiteBalance` の全トポロジで継ぎ目位置と出力が正しい。
-/// - 解析キャッシュは等倍・縮小段で完全共有され、自動操作の引数ドラッグで解析も `SEAM_NODE` も再計算しない。
+/// - 解析キャッシュは等倍・縮小レベルで完全共有され、自動操作の引数ドラッグで解析も `SEAM_NODE` も再計算しない。
 /// - 等倍の上流ノードがキャッシュから追い出されても、`SEAM_NODE` ヒット＋解析キャッシュヒット時は上流を描き直さない
 ///   （`render_cached`・`render_area`・`estimate` のすべてで一致）。
 /// - 逆に解析キャッシュだけ追い出されたら等倍上流を自動で引き直して正しく解く。
@@ -2018,7 +2018,7 @@ fn scaled_full_analysis_topologies_cache_and_estimate() {
     let (v, src) = input(&photo(640, 424));
     let inputs = fin(&v, src);
 
-    // 1. 先頭自動操作（i == 0）：seam = None（入力が継ぎ目）、段 2 で通り等倍解析キャッシュと共有
+    // 1. 先頭自動操作（i == 0）：seam = None（入力が継ぎ目）、レベル 2 で通り等倍解析キャッシュと共有
     let g_head = chain(&[(
         "adjust.auto_levels",
         json!({"clip": 1.0, "perChannel": false}),
@@ -2041,7 +2041,7 @@ fn scaled_full_analysis_topologies_cache_and_estimate() {
         )
         .unwrap();
     assert_eq!(r_full.stats.analysis_solved, 1);
-    // 同じキャッシュで段 2 を描く：ヒストグラムは等倍指紋でヒット 0 回解き直し！
+    // 同じキャッシュでレベル 2 を描く：ヒストグラムは等倍指紋でヒット 0 回解き直し！
     let r_lv = engine
         .render_cached(
             &lp_head.plan,
@@ -2120,12 +2120,12 @@ fn scaled_full_analysis_topologies_cache_and_estimate() {
     assert_eq!(drag.stats.rescaled, 0, "SEAM_NODE は再縮小しない");
 
     // 3. キャッシュ逼迫で等倍 exposure が追い出された場合：
-    //    SEAM_NODE（段 2）とヒストグラム（focus ピン対象）だけ残し、exposure を追い出す
+    //    SEAM_NODE（レベル 2）とヒストグラム（focus ピン対象）だけ残し、exposure を追い出す
     let fps1 = engine.fingerprints(&lp1.plan, &inputs).unwrap();
     let exp_bytes = v.shape().value_bytes();
     let small_cap = exp_bytes / 2;
     let mut tight = NodeCache::new(1 << 30);
-    // まず段 2 を focus = auto_levels で描いてピンを張る
+    // まずレベル 2 を focus = auto_levels で描いてピンを張る
     engine
         .render_cached(&lp1.plan, &inputs, &mut tight, &opts_focus, &NoMonitor)
         .unwrap();
@@ -2232,7 +2232,7 @@ fn scaled_full_analysis_topologies_cache_and_estimate() {
         .unwrap();
     assert_eq!(got_rows, fresh_px.to_rows().unwrap());
 
-    // 5. Auto -> Auto：前の Auto が等倍・継ぎ目になり、後ろの Auto が段 2 で動く
+    // 5. Auto -> Auto：前の Auto が等倍・継ぎ目になり、後ろの Auto がレベル 2 で動く
     let g_two = chain(&[
         (
             "adjust.auto_levels",
@@ -2281,7 +2281,7 @@ fn scaled_full_analysis_topologies_cache_and_estimate() {
     );
     let _ = render_level(&engine, &lp_paint.plan, &inputs);
 
-    // 7b. Paint(FullOnly) -> Auto：Paint が継ぎ目、Auto は段 2 で動き引数ドラッグで解析・SEAM_NODE とも再利用
+    // 7b. Paint(FullOnly) -> Auto：Paint が継ぎ目、Auto はレベル 2 で動き引数ドラッグで解析・SEAM_NODE とも再利用
     let mk_paint_auto = |clip: f64| {
         chain(&[
             ("paint.actions", json!({"actions": []})),
@@ -2329,7 +2329,7 @@ fn scaled_full_analysis_topologies_cache_and_estimate() {
         (1, 1, 1, 0)
     );
 
-    // 8. Gray -> AutoWhiteBalance（needs 空）：継ぎ目を押し上げずに seam = None で段 2
+    // 8. Gray -> AutoWhiteBalance（needs 空）：継ぎ目を押し上げずに seam = None でレベル 2
     let gray = InputGen::Noise {
         w: 128,
         h: 96,

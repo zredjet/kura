@@ -3,8 +3,8 @@
  *
  * - タイルは画像の矩形の中だけに `drawImage`。拡大は最近傍（`imageSmoothingEnabled = false`）、縮小は補間。
  * - 仮のストロークの区画は、広げるときは最近傍、縮めるときは補間で描く。重ねるは色を source-over（柔らかいブラシは整数 15 合成
- *   モード：Canvas2D W3C 対応 11 種はネイティブ合成、残り 4 種は共有 `compositeOverInt8` で合成）、置き換えはオーバーレイで
- *   destination-out してから色、消しゴムはオーバーレイで destination-out（レイヤー文書の `eraseGuide` は非破壊の半透明白ガイド）。
+ *   モード：Canvas2D W3C 対応 11 種はネイティブ合成、残り 4 種は共有 `compositeOverInt8` で合成）、置き換えはカバレッジで
+ *   destination-out してから色、消しゴムはカバレッジで destination-out（レイヤー文書の `eraseGuide` は非破壊の半透明白ガイド）。
  * - グラデーションのライブ仮描画は `src/lib/paint.ts` の `applyGradientRgba8`（64×64 ブルーノイズ共有）でオフスクリーン
  *   生成し、整数 15 合成モード＆作業色空間（sRGB / Display P3）で合成する。
  * - 市松模様は canvas の下の要素の位置・大きさを決め、模様を面に固定する（`background-position`）。

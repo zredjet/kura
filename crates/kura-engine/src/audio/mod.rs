@@ -65,7 +65,7 @@ pub trait AudioKernel: Send + Sync {
     fn passthrough(&self) -> Option<u64> {
         None
     }
-    /// メタデータを書く操作（`MetaAccess::Write`）が書く出力のメタデータ（`apply` の出力と同じもの）。コピーする操作
+    /// メタデータを書く操作（`MetaAccess::Write`）が書く出力のメタデータ（`apply` の出力と同じもの）。写像する操作
     /// （`MetaAccess::Map`）は None（実行器が入力 0 のメタデータを写像する）。既定は None。
     fn meta(&self) -> Option<AudioMeta> {
         None

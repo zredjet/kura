@@ -122,12 +122,12 @@ async function serveAll(io: ReturnType<typeof fakeFetch>, key = KEY, value = 100
   await settle();
 }
 
-describe('スペクトログラムのコピー', () => {
+describe('スペクトログラムの写像', () => {
   it('タイルのサンプルの区間：列は f·hop サンプルで、中心 ± hop/2。末尾のタイルは列が少ない', () => {
     const i = info();
     expect(tileSamples(i, 1, 0)).toEqual({ start: -64, columnSamples: 512, columns: 512 });
     expect(tileSamples(i, 0, 3)).toEqual({ start: 3 * C - 64, columnSamples: 128, columns: 512 });
-    // 40 チャンクを段 2（16 チャンク）で：タイル 2 は 8 チャンクぶん
+    // 40 チャンクをレベル 2（16 チャンク）で：タイル 2 は 8 チャンクぶん
     expect(tileSamples(i, 2, 2)).toEqual({
       start: 32 * C - 64,
       columnSamples: 16 * HOP,
@@ -197,7 +197,7 @@ describe('スペクトログラムの面の制御', () => {
     c.applyView(
       audioView({ rate: RATE, frames: FRAMES, spectro: info({ ready: [{ start: 0, end: 2 }] }) }),
     );
-    // 窓 0..10C は段 1 のタイル 0..2（タイル 2 は ready の外）
+    // 窓 0..10C はレベル 1 のタイル 0..2（タイル 2 は ready の外）
     const urls = io.pending();
     expect(urls.sort()).toEqual(
       [
@@ -297,7 +297,7 @@ describe('スペクトログラムの面の制御', () => {
       }),
     );
     await serveAll(io);
-    // ズームして段 1 に：タイルが届くまで段 2 で描く
+    // ズームしてレベル 1 に：タイルが届くまでレベル 2 で描く
     c.applyView(audioView({ rate: RATE, frames: FRAMES, spectro: info({ ready: [] }) }));
     clock.flushFrames();
     const coarse = scenes[scenes.length - 1]?.draws ?? [];
@@ -409,7 +409,7 @@ describe('スペクトログラムの面の制御', () => {
     );
     await serveAll(io);
     clock.flushFrames();
-    // 段 1 にズーム（タイルはまだ）：段 2 で埋める
+    // レベル 1 にズーム（タイルはまだ）：レベル 2 で埋める
     c.applyView(audioView({ rate: RATE, frames: FRAMES, spectro: info({ ready: [] }) }));
     clock.flushFrames();
     await settle();

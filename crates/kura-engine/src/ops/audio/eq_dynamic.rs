@@ -619,7 +619,7 @@ mod tests {
         assert_eq!(gain_of(&d(6.0, 2.0), 120, DYN_STEP_DB), 8.0);
         assert_eq!(gain_of(&d(30.0, 20.0), 600, DYN_STEP_DB), GAIN_MAX);
         assert_eq!(gain_of(&d(-30.0, -20.0), 600, DYN_STEP_DB), -GAIN_MAX);
-        // レベル 0 の設計は動いていないときの段とビット単位で同じ
+        // 段 0 の設計は動いていないときの段とビット単位で同じ
         let r = d(-6.0, 3.0);
         assert_eq!(
             design(&r, gain_of(&r, 0, DYN_STEP_DB)),

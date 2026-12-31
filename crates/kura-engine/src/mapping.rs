@@ -109,7 +109,7 @@ impl IntAffine {
         Some(IPoint { x, y })
     }
 
-    /// 平行移動を除いた部分でベクトルをコピーする。あふれたら None。
+    /// 平行移動を除いた部分でベクトルを写像する。あふれたら None。
     pub fn vector(&self, x: i64, y: i64) -> Option<(i64, i64)> {
         let vx = self.a.checked_mul(x)?.checked_add(self.b.checked_mul(y)?)?;
         let vy = self.d.checked_mul(x)?.checked_add(self.e.checked_mul(y)?)?;
@@ -157,7 +157,7 @@ impl IntAffine {
     }
 }
 
-/// 座標の写像方。
+/// 座標の写像方法。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "type")]
 pub enum SpaceMap {
@@ -173,7 +173,7 @@ pub enum SpaceMap {
     Reset,
 }
 
-/// 音声の区間の写像方の 1 区間：`[src_start, src_end)` を `dst_start` から並べる。
+/// 音声の区間の写像方法の 1 区間：`[src_start, src_end)` を `dst_start` から並べる。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Seg {

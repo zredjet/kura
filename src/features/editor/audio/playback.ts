@@ -894,7 +894,7 @@ export class EditorPlayer {
     return 'playing';
   }
 
-  /** 待っている聞き比べの替えを試す（替えたら true）。コピーできなくなったらやめて通知する。 */
+  /** 待っている聞き比べの替えを試す（替えたら true）。写像できなくなったらやめて通知する。 */
   private trySwitch(): boolean {
     const req = this.pendingSwitch;
     if (!req) return false;

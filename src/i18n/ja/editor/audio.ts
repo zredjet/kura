@@ -165,14 +165,14 @@ export const editorAudio = {
     legendLow: (v: number) => `${v < 0 ? '−' : ''}${Math.abs(v)}`,
     legendHigh: '0 dB',
     legendLabel: (v: number) => `色の凡例：${v < 0 ? '−' : ''}${Math.abs(v)} dB から 0 dB`,
-    /** 段の左の周波数の目盛り（Hz。1000 から k）。 */
+    /** レーンの左の周波数の目盛り（Hz。1000 から k）。 */
     freqLabel: (f: number) => (f >= 1000 ? `${f / 1000}k` : String(f)),
   },
   // ダイナミクス（M18 段 5）
   dynamics: {
     /** 波形のレーンの右上のラベル（圧縮量の重ね）。 */
     grLabel: '圧縮量',
-    /** ラベルに添える（どの段にも系列の最も深い量を描くとき）。 */
+    /** ラベルに添える（どのレーンにも系列の最も深い量を描くとき）。 */
     grLabelWith: (note: 'midSide' | 'channels') =>
       `圧縮量（${note === 'midSide' ? 'M/S の深いほう' : 'チャンネルの深いほう'}）`,
     /** 重ねの目盛り（「−6」）。 */

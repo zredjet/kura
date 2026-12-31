@@ -2,7 +2,7 @@
 //!
 //! - 書く：封筒 `{ kura: "recipe", schema, name, description, kind, requires, graph, bindings }` を正規の JSON にする
 //!   （キーを並べ、空白なし、BOM なし）。`requires` は文書から求め直したもの、`bindings` は並べたもの。
-//! - 読む：正規でない JSON（編集操作で整えたもの）も受け、先頭の UTF-8 の BOM は外す。確認は
+//! - 読む：正規でない JSON（手動で整えたもの）も受け、先頭の UTF-8 の BOM は外す。確認は
 //!   0 生の長さ → 1 JSON → 2 `kura` → 3 `schema`（新しすぎる・移行）→ 4 封筒の型と名前・説明 → 5 文書（`doc::load` と同じ）と
 //!   正規の形の長さ・深さ → 6・7 登録表と形（`Engine::check_recipe`。指摘を集める）→ 8 `requires` の照合、の順で、最初に
 //!   該当したところで返す。新しい Kura で作ったレシピに「壊れている」ではなく「新しい Kura が要る」と出すため、3 を 4 より前、

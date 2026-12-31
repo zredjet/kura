@@ -85,7 +85,7 @@ fn reads_info_from_a_minimal_glb() {
     assert_eq!((b.min, b.max), ([-0.5; 3], [0.5; 3]));
 
     let sf = read_info(&sample("strip_fan_quantized"), &ModelLimits::default()).unwrap();
-    // バンド 5 頂点 → 3 枚、扇 4 頂点 → 2 枚
+    // ストリップ 5 頂点 → 3 枚、扇 4 頂点 → 2 枚
     assert_eq!((sf.vertices, sf.triangles), (9, 5));
     assert_eq!(sf.extensions_required, ["KHR_mesh_quantization"]);
     assert!(sf.unsupported.is_empty());
