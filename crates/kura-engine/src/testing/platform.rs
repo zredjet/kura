@@ -169,6 +169,7 @@ fn drift(v: Value, n: u64) -> Result<Value, EngineError> {
             Value::Audio(Arc::new(Audio::new(a.rate(), planes, a.meta.clone())?))
         }
         Value::Font(f) => Value::Font(f),
+        Value::Lut(l) => Value::Lut(l),
     })
 }
 

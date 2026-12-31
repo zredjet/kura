@@ -75,7 +75,7 @@ export function handleEditorKey(e: KeyboardEvent): boolean {
   const kind = editorKindKeys(s.kind);
   // ML 推論中は入力欄フォーカス残存時も含め競合ショートカット・メニュー再送キーをすべて抑止する
   // （比較解除優先の Esc 中止、Tab フォーカス移動、［中止］ボタン上の Enter/Space は通す）
-  if (s.mlBusy) {
+  if (s.mlBusy || s.lutBusy) {
     if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey) {
       kind?.escape?.();
       return true;
@@ -155,7 +155,7 @@ export function handleEditorKey(e: KeyboardEvent): boolean {
 export function editorSelectAll(): boolean {
   const s = useEditorStore.getState();
   if (s.phase === 'closed' || isBlocked()) return false;
-  if (s.mlBusy) return true;
+  if (s.mlBusy || s.lutBusy) return true;
   return editorKindKeys(s.kind)?.selectAll?.() ?? false;
 }
 

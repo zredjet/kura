@@ -71,7 +71,7 @@ fn planes(v: &Value) -> (Size, Vec<(Raster, i64, i64)>) {
                 .map(|f| (f.px.clone(), f.offset.x, f.offset.y))
                 .collect(),
         ),
-        Value::Audio(_) | Value::Font(_) => panic!("画像でない"),
+        Value::Audio(_) | Value::Font(_) | Value::Lut(_) => panic!("画像でない"),
     }
 }
 

@@ -1065,7 +1065,7 @@ impl LayerExportCx<'_> {
             Shape::Image { fmt, .. } | Shape::Frames { fmt, .. } => {
                 fmt.has_alpha() || fmt == PixelFormat::Indexed8
             }
-            Shape::Audio { .. } | Shape::Font { .. } => true,
+            Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => true,
         })
     }
 

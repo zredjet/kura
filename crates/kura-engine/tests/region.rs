@@ -1250,7 +1250,7 @@ fn spoit_via_region() {
             let (w, h) = match out {
                 Value::Image(img) => (img.px.width(), img.px.height()),
                 Value::Frames(fr) => (fr.canvas().w, fr.canvas().h),
-                Value::Audio(_) | Value::Font(_) => (1, 1),
+                Value::Audio(_) | Value::Font(_) | Value::Lut(_) => (1, 1),
             };
             let x = below(&mut r, u64::from(w) + 4) as i64 - 2;
             let y = below(&mut r, u64::from(h) + 4) as i64 - 2;
@@ -1712,6 +1712,7 @@ fn region_declarations_match_the_implementation() {
             "adjust.invert",
             "adjust.levels",
             "adjust.local_tone",
+            "adjust.lut_3d",
             "adjust.posterize",
             "adjust.threshold",
             "adjust.tone",

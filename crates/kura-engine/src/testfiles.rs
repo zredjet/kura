@@ -120,6 +120,8 @@ pub enum FileGen {
     Font {
         preset: crate::testing::font_gen::FontPreset,
     },
+    /// 決定的な合成 3D LUT（`.cube`。M33b）。
+    Cube { preset: crate::testgen::LutPreset },
 }
 
 /// aseprite の層。
@@ -249,6 +251,7 @@ impl FileGen {
             Self::Wav { .. } => "wav",
             Self::Anchor { .. } => crate::codec::anchor::FORMAT,
             Self::Font { preset } => crate::testing::font_gen::preset_format(*preset),
+            Self::Cube { .. } => crate::codec::cube::FORMAT,
         }
     }
 
@@ -388,6 +391,16 @@ impl FileGen {
             )),
             Self::Anchor { input } => anchor_bytes(input),
             Self::Font { preset } => Ok(crate::testing::font_gen::preset_bytes(*preset)),
+            Self::Cube { preset } => {
+                let crate::Value::Lut(lut) =
+                    crate::testgen::InputGen::Lut { preset: *preset }.generate()?
+                else {
+                    return Err(EngineError::Internal(
+                        "3D LUT 生成結果が Lut ではありません".into(),
+                    ));
+                };
+                Ok(lut.raw_bytes().to_vec())
+            }
         }
     }
 }

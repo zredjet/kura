@@ -181,7 +181,7 @@ pub fn shape(inputs: &[Shape], p: &SheetParams) -> Result<Shape, EngineError> {
                 any_unknown |= full == Fullness::Unknown;
                 any_trimmed |= full == Fullness::Trimmed;
             }
-            Shape::Audio { .. } | Shape::Font { .. } => {
+            Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => {
                 return Err(invalid("画像とアニメ以外はスプライトシートにできません"));
             }
         }
@@ -225,7 +225,7 @@ fn parts(v: &Value) -> Result<(Size, Vec<Frame>), EngineError> {
             vec![Frame::full(img.px.clone(), STILL_MS)],
         )),
         Value::Frames(fr) => Ok((fr.canvas(), fr.frames().to_vec())),
-        Value::Audio(_) | Value::Font(_) => {
+        Value::Audio(_) | Value::Font(_) | Value::Lut(_) => {
             Err(invalid("画像とアニメ以外はスプライトシートにできません"))
         }
     }
@@ -244,7 +244,7 @@ fn meta_of(v: &Value) -> Option<&ImageMeta> {
     match v {
         Value::Image(img) => Some(&img.meta),
         Value::Frames(fr) => Some(&fr.meta),
-        Value::Audio(_) | Value::Font(_) => None,
+        Value::Audio(_) | Value::Font(_) | Value::Lut(_) => None,
     }
 }
 

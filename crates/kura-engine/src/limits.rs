@@ -27,6 +27,8 @@ pub struct Limits {
     pub max_meta_bytes: u64,
     /// フォント 1 件の展開後バイト数（大型 CJK TTC に対応。既定 128 MiB。M25 段 1）。
     pub max_font_bytes: u64,
+    /// 3D LUT（`.cube`）1 件の上限バイト数（既定 16 MiB。M33b）。
+    pub max_lut_bytes: u64,
 }
 
 impl Default for Limits {
@@ -44,6 +46,7 @@ impl Default for Limits {
             max_markers: 10_000,
             max_meta_bytes: 16 << 20,
             max_font_bytes: 128 << 20,
+            max_lut_bytes: 16 << 20,
         }
     }
 }
@@ -113,6 +116,28 @@ impl Limits {
                     return Err(format!(
                         "フォントの大きさが上限（{} B）を超えます（{bytes} B）",
                         self.max_font_bytes
+                    ));
+                }
+                if *bytes > self.max_value_bytes {
+                    return Err("値の大きさが上限を超えます".to_string());
+                }
+                Ok(())
+            }
+            Shape::Lut { bytes, size } => {
+                if !(crate::value::MIN_LUT_SIZE..=crate::value::MAX_LUT_SIZE).contains(size) {
+                    return Err(format!(
+                        "3D LUT のサイズ {size} が範囲外です（{}〜{}）",
+                        crate::value::MIN_LUT_SIZE,
+                        crate::value::MAX_LUT_SIZE
+                    ));
+                }
+                if *bytes == 0 {
+                    return Err("3D LUT が空です".to_string());
+                }
+                if *bytes > self.max_lut_bytes {
+                    return Err(format!(
+                        "3D LUT の大きさが上限（{} B）を超えます（{bytes} B）",
+                        self.max_lut_bytes
                     ));
                 }
                 if *bytes > self.max_value_bytes {

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
 
-use kura_engine::doc::{FormatChoice, InputId, InputRole as DocRole, NodeId};
+use kura_engine::doc::{FormatChoice, InputId, InputRole as DocRole, NodeId, PortRef};
 use kura_engine::monitor::CancelFlag;
 use kura_engine::session::{CommitMode, Edit};
 use kura_engine::{Graph, Shape};
@@ -379,7 +379,7 @@ fn audio_length(editor: &Editor, st: &State, graph: &Graph) -> Option<AudioLengt
             frames: frames.max(),
             rate,
         }),
-        Shape::Image { .. } | Shape::Frames { .. } | Shape::Font { .. } => None,
+        Shape::Image { .. } | Shape::Frames { .. } | Shape::Font { .. } | Shape::Lut { .. } => None,
     }
 }
 
@@ -413,7 +413,7 @@ fn save_lengths(
 /// 文書 `graph` の最初の出力の親背骨が `SpaceMap::Reset` を含むか（描かずに compile のみで判定）。
 /// 過去版に現セッション未読の `Fixed` 素材や `Primary(Mask)` スロットが含まれる場合でも
 /// 親背骨判定用のフォールバック `Shape` を補って `compile` 失敗による黙殺を防ぐ（M24 段 4）。
-fn graph_space_reset(editor: &Editor, st: &State, graph: &Graph) -> Option<bool> {
+pub(super) fn graph_space_reset(editor: &Editor, st: &State, graph: &Graph) -> Option<bool> {
     use kura_engine::shape::Dim;
     use kura_engine::value::PixelFormat;
 
@@ -424,7 +424,9 @@ fn graph_space_reset(editor: &Editor, st: &State, graph: &Graph) -> Option<bool>
     });
     let (fb_w, fb_h) = match fallback_primary {
         Shape::Image { w, h, .. } | Shape::Frames { w, h, .. } => (w, h),
-        Shape::Audio { .. } | Shape::Font { .. } => (Dim::Exact(64), Dim::Exact(64)),
+        Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => {
+            (Dim::Exact(64), Dim::Exact(64))
+        }
     };
     let fallback_mask = Shape::Image {
         w: fb_w,
@@ -468,7 +470,14 @@ fn graph_space_reset(editor: &Editor, st: &State, graph: &Graph) -> Option<bool>
                     .ok()
                     .and_then(|d| st.fixed_pool.get(&(hash, d)))
                     .map(|f| f.shape);
-                let sh = from_pool.unwrap_or(if is_mask_slot {
+                let is_lut_slot = graph.nodes.iter().any(|n| {
+                    n.op == "adjust.lut_3d"
+                        && n.inputs.get(1).copied() == Some(PortRef::Input { id: slot.id })
+                });
+                let sh = from_pool.unwrap_or(if is_lut_slot {
+                    // `Limits::check` は `bytes == 0` を拒否するため最小 2³ 格子相当（96 B）を渡す
+                    Shape::Lut { bytes: 96, size: 2 }
+                } else if is_mask_slot {
                     fallback_mask
                 } else {
                     fallback_rgba

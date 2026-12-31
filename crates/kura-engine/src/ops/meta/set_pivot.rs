@@ -74,7 +74,9 @@ impl Op for SetPivot {
         expect_inputs(inputs, &Self::signature())?;
         let (w, h) = match inputs[0] {
             Shape::Image { w, h, .. } | Shape::Frames { w, h, .. } => (w, h),
-            Shape::Audio { .. } | Shape::Font { .. } => return Err(Issues::none()),
+            Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => {
+                return Err(Issues::none());
+            }
         };
         if let Some(pt) = p.pivot {
             let ok = match exact_size(w, h) {
@@ -121,7 +123,7 @@ impl Op for SetPivot {
                 fr.meta.pivot = p.pivot;
                 Value::Frames(Arc::new(fr))
             }
-            Value::Audio(_) | Value::Font(_) => {
+            Value::Audio(_) | Value::Font(_) | Value::Lut(_) => {
                 return Err(EngineError::Internal(
                     "meta.set_pivot の入力が画像ではありません".into(),
                 ));

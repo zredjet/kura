@@ -1043,4 +1043,27 @@ export const editorImage = {
   cropWaiting: '切り抜く前の画像を表示しています…',
   cropUseParams:
     'この切り抜きの後ろに大きさや向きを変える操作があるので、枠では直せません。右の欄で範囲を直してください',
+  // ===== 3D LUT (.cube) =====
+  lut: {
+    importMenu: '3D LUT (.cube) を読み込む…',
+    importTitle: '3D LUT (.cube) を読み込む',
+    importFilter: '3D LUT（.cube）',
+    importRecipeDisabled: 'レシピの見本編集では 3D LUT (.cube) を読み込めません',
+    importDone: '3D LUT を追加しました',
+    importFailed: (reason: string) => `3D LUT を読み込めませんでした：${reason}`,
+    noViewport: '表示範囲を取得できませんでした',
+    exportMenu: '3D LUT (.cube) を書き出す…',
+    exportTitle: '3D LUT (.cube) を書き出す',
+    exportFilter: '3D LUT（.cube）',
+    exportBlocked: (ops: string) => `3D LUT (.cube) として書き出せない操作が含まれています：${ops}`,
+    exportDone: '3D LUT (.cube) を書き出しました',
+    exportFailed: (reason: string) => `3D LUT (.cube) を書き出せませんでした：${reason}`,
+    exportBlockedReasons: {
+      'layer.multiple': '複数レイヤー',
+      'output.multiple': '複数出力',
+      'input.missing': '主画像入力のない構成（背景結合済みなど）',
+      'input.selection': '選択範囲入力',
+      audio: '音声',
+    } as Record<string, string>,
+  },
 } as const;

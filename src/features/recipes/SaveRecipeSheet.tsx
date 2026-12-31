@@ -139,17 +139,7 @@ export function SaveRecipeSheet({
   }, [doc]);
   const sample = recipe !== null;
   const isPresetMode = presetDefaults && !sample;
-  // プリセット保存の既定：背骨上の有効な調整・効果のみ（非標準共有枝の単独 ON による 0 ノード剪定を防ぐ）
-  const hasAdjustOrFilter = useMemo(
-    () =>
-      saveItems.some(
-        (it) =>
-          it.isBackbone &&
-          it.enabled &&
-          (it.primaryOp.startsWith('adjust.') || it.primaryOp.startsWith('filter.')),
-      ),
-    [saveItems],
-  );
+  // プリセット保存の既定（`hasAdjustOrFilter`）は `unsupportedReasonOf` 定義後で算出する
   const unsupportedMlLayerReasons = useMemo(() => {
     const map = new Map<number, string>();
     for (const l of imageLayers?.layers ?? []) {
@@ -222,6 +212,28 @@ export function SaveRecipeSheet({
     },
     [doc.nodes, isFixedLayer, isMlLayerUnit],
   );
+  const unsupportedFixedReasonOf = useMemo(
+    () => (it: (typeof saveItems)[number]) => {
+      if (it.memberIds.some((id) => doc.nodes[id]?.op === 'adjust.lut_3d')) {
+        return t.unsupportedLutReason;
+      }
+      if (
+        !isMlLayerUnit(it.memberIds) &&
+        hasFixedInput(it) &&
+        it.isBackbone &&
+        (it.primaryOp.startsWith('adjust.') || it.primaryOp.startsWith('filter.'))
+      ) {
+        return t.unsupportedFixedReason;
+      }
+      return null;
+    },
+    [doc.nodes, hasFixedInput, isMlLayerUnit],
+  );
+  const unsupportedReasonOf = useMemo(
+    () => (it: (typeof saveItems)[number]) =>
+      unsupportedMlReasonOf(it.memberIds) ?? unsupportedFixedReasonOf(it),
+    [unsupportedFixedReasonOf, unsupportedMlReasonOf],
+  );
   const isLayerExcluded = useMemo(
     () => (it: (typeof saveItems)[number]) => {
       if (isFixedLayer(it.memberIds)) return true;
@@ -230,28 +242,45 @@ export function SaveRecipeSheet({
     },
     [hasFixedInput, isFixedLayer, isMlLayerUnit],
   );
+  // プリセット保存の既定：背骨上の有効な調整・効果のみ（非標準共有枝や固定資源ノードは除外）
+  const hasAdjustOrFilter = useMemo(
+    () =>
+      saveItems.some(
+        (it) =>
+          it.isBackbone &&
+          it.enabled &&
+          !hasFixedInput(it) &&
+          unsupportedReasonOf(it) === null &&
+          (it.primaryOp.startsWith('adjust.') || it.primaryOp.startsWith('filter.')),
+      ),
+    [hasFixedInput, saveItems, unsupportedReasonOf],
+  );
   const isDefaultIncluded = (it: (typeof saveItems)[number]): boolean =>
-    isPresetMode && hasAdjustOrFilter
-      ? it.isBackbone &&
-        it.enabled &&
-        !isFixedLayer(it.memberIds) &&
-        (it.primaryOp.startsWith('adjust.') || it.primaryOp.startsWith('filter.'))
-      : (sample && !isFixedLayer(it.memberIds)) ||
-        (it.enabled && !EXCLUDED_BY_DEFAULT.includes(it.primaryOp) && !isLayerExcluded(it));
+    unsupportedReasonOf(it) !== null
+      ? false
+      : isPresetMode && hasAdjustOrFilter
+        ? it.isBackbone &&
+          it.enabled &&
+          !isFixedLayer(it.memberIds) &&
+          !hasFixedInput(it) &&
+          (it.primaryOp.startsWith('adjust.') || it.primaryOp.startsWith('filter.'))
+        : (sample && !isFixedLayer(it.memberIds) && !hasFixedInput(it)) ||
+          (it.enabled && !EXCLUDED_BY_DEFAULT.includes(it.primaryOp) && !isLayerExcluded(it));
 
   // 利用者が付け外しした単位だけを覚え、ほかは既定（シートを開いたあとに応えの届いた手も既定で含める）
   const [toggled, setToggled] = useState<Record<number, boolean>>({});
   const keepSet = useMemo(() => {
     const ids = new Set<number>();
     for (const it of saveItems) {
-      if (unsupportedMlReasonOf(it.memberIds) !== null) continue;
+      if (unsupportedReasonOf(it) !== null) continue;
       const fallback =
         isPresetMode && hasAdjustOrFilter
           ? it.isBackbone &&
             it.enabled &&
             !isFixedLayer(it.memberIds) &&
+            !hasFixedInput(it) &&
             (it.primaryOp.startsWith('adjust.') || it.primaryOp.startsWith('filter.'))
-          : (sample && !isFixedLayer(it.memberIds)) ||
+          : (sample && !isFixedLayer(it.memberIds) && !hasFixedInput(it)) ||
             (it.enabled && !EXCLUDED_BY_DEFAULT.includes(it.primaryOp) && !isLayerExcluded(it));
       if (toggled[it.key] ?? fallback) {
         for (const id of it.memberIds) ids.add(id);
@@ -266,7 +295,8 @@ export function SaveRecipeSheet({
     hasAdjustOrFilter,
     isLayerExcluded,
     isFixedLayer,
-    unsupportedMlReasonOf,
+    hasFixedInput,
+    unsupportedReasonOf,
   ]);
   const keep = useMemo(() => doc.order.filter((id) => keepSet.has(id)), [doc.order, keepSet]);
 
@@ -325,7 +355,7 @@ export function SaveRecipeSheet({
   const hasFixedLayers = saveItems.some((it) => isLayerExcluded(it));
   const toggle = (key: number, on: boolean) => {
     const item = saveItems.find((it) => it.key === key);
-    if (item && unsupportedMlReasonOf(item.memberIds) !== null) return;
+    if (item && unsupportedReasonOf(item) !== null) return;
     setToggled((t0) => ({ ...t0, [key]: on }));
   };
   const choose = (slot: BindSlot, value: string) => {
@@ -473,7 +503,7 @@ export function SaveRecipeSheet({
             <h3 className={styles.sectionTitle}>{t.ops}</h3>
             <ul className={styles.checkList}>
               {saveItems.map((it) => {
-                const unsupportedReason = unsupportedMlReasonOf(it.memberIds);
+                const unsupportedReason = unsupportedReasonOf(it);
                 const isDisabledItem = unsupportedReason !== null;
                 const checked = isDisabledItem ? false : (toggled[it.key] ?? isDefaultIncluded(it));
                 return (

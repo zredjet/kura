@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import formatsRs from '../../crates/kura-engine/src/codec/formats.rs?raw';
-import { MEDIA_EXTENSIONS } from './dialogs';
+import { CUBE_EXTENSION, MEDIA_EXTENSIONS } from './dialogs';
 
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn(), save: vi.fn() }));
 
@@ -23,5 +23,6 @@ describe('取り込むファイルを選ぶダイアログ', () => {
     expect(engine).toContain('ttf');
     expect(engine).toContain('glb');
     expect([...MEDIA_EXTENSIONS].sort()).toEqual([...engine].sort());
+    expect(MEDIA_EXTENSIONS).not.toContain(CUBE_EXTENSION);
   });
 });

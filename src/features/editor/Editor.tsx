@@ -18,6 +18,7 @@ import {
   openVersions,
   pauseEditorSave,
   requestCloseEditor,
+  requestExportLutCube,
   requestExportPsd,
   requestSave,
   resumeEditorSave,
@@ -95,6 +96,7 @@ function useCanSave(): boolean {
 function saveMenu(
   state: 'idle' | 'running' | 'paused',
   psdExportState?: () => { tooLarge: boolean; exporting: boolean } | null,
+  lutExportState?: () => { exporting: boolean } | null,
 ): MenuEntry[] {
   const busy = state !== 'idle';
   const control: MenuEntry[] = busy
@@ -118,10 +120,23 @@ function saveMenu(
         },
       ]
     : [];
+  const lut = lutExportState?.() ?? null;
+  const lutEntries: MenuEntry[] = lut
+    ? [
+        {
+          label: t.lut.exportMenu,
+          disabled: busy || lut.exporting,
+          onSelect: () => {
+            void requestExportLutCube();
+          },
+        },
+      ]
+    : [];
   return [
     ...control,
     { label: t.saveAs, shortcut: '⌘⇧S', disabled: busy, onSelect: openSaveAs },
     ...psdEntries,
+    ...lutEntries,
     'separator',
     { label: t.revert, disabled: busy, onSelect: openRevert },
     { label: t.versions, onSelect: openVersions },
@@ -133,7 +148,7 @@ function saveMenu(
 /** レシピの見本の主ボタン「レシピを保存」（⌘S。応えの来ていない手があれば待つ。M14 段 7）。 */
 function RecipeSaveControls() {
   const ready = useEditorStore(
-    (s) => s.phase === 'open' && !s.pendingSteps && !s.sheet && !s.mlBusy,
+    (s) => s.phase === 'open' && !s.pendingSteps && !s.sheet && !s.mlBusy && !s.lutBusy,
   );
   return (
     <div className={styles.saveArea}>
@@ -157,6 +172,7 @@ function RecipeSaveControls() {
 function SaveControls({ ui }: { ui: EditorKindUi }) {
   const open = useEditorStore((s) => s.phase === 'open');
   const mlBusy = useEditorStore((s) => s.mlBusy);
+  const lutBusy = useEditorStore((s) => s.lutBusy);
   const save = useEditorStore((s) => s.save);
   const slow = useEditorStore((s) => s.save?.slow ?? false);
   const canSave = useCanSave();
@@ -193,12 +209,16 @@ function SaveControls({ ui }: { ui: EditorKindUi }) {
           aria-label={t.saveMore}
           title={t.saveMore}
           aria-haspopup="menu"
-          disabled={!open || mlBusy}
+          disabled={!open || mlBusy || lutBusy}
           onClick={(e) =>
             openMenuBelow(
               e.currentTarget,
               t.saveMore,
-              saveMenu(!save ? 'idle' : paused ? 'paused' : 'running', ui.psdExportState),
+              saveMenu(
+                !save ? 'idle' : paused ? 'paused' : 'running',
+                ui.psdExportState,
+                ui.lutExportState,
+              ),
             )
           }
         >

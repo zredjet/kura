@@ -687,7 +687,7 @@ pub fn apply_actions_from<'a>(
                 fr.loop_count,
             )?)))
         }
-        Value::Audio(_) | Value::Font(_) => Err(EngineError::Internal(
+        Value::Audio(_) | Value::Font(_) | Value::Lut(_) => Err(EngineError::Internal(
             "画像・フレーム以外には描けません".into(),
         )),
     }

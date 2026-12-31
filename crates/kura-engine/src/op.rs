@@ -694,6 +694,8 @@ pub struct ApplyCx<'a> {
     /// 文書の全体の規則の版（`doc::Graph::rules`）。メタデータを自分で書く操作（`MetaAccess::Write`）が座標を写すときは、
     /// `mapping::map_image_meta_for` にこれを渡して、文書の規則の写し方を使う（§8.4）。
     pub rules: u32,
+    /// 文書の作業色空間（`doc::Graph::working_color_space`。M33b `adjust.lut_3d` が参照）。
+    pub working_color_space: Option<crate::doc::WorkingColorSpace>,
     pub warnings: Vec<Issue>,
     /// 実行器が先に解いた解析と、その場で解いた解析（§11.2）。
     analyses: Solved,
@@ -709,10 +711,17 @@ impl<'a> ApplyCx<'a> {
             limits,
             seed,
             rules,
+            working_color_space: None,
             warnings: Vec::new(),
             analyses: Solved::default(),
             declared: &[],
         }
+    }
+
+    /// 文書の作業色空間を文脈へ設定する。
+    pub fn with_working_color_space(mut self, ws: Option<crate::doc::WorkingColorSpace>) -> Self {
+        self.working_color_space = ws;
+        self
     }
 
     /// 申告した解析の結果（入力 `input` の値 `v` を、引数 `p` で解いたもの）。実行器が先に解いていればそれを、

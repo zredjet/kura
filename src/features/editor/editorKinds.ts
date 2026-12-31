@@ -46,6 +46,10 @@ export interface EditorKindUi {
    */
   psdExportState?: () => { tooLarge: boolean; exporting: boolean } | null;
   /**
+   * 3D LUT（`.cube`）書き出しメニュー項目を出せるか（画像エディタの通常編集のみ。M33b）。
+   */
+  lutExportState?: () => { exporting: boolean } | null;
+  /**
    * 形式を選ぶシート（保存が書けない形式で断られたとき。`EditorSheets.tsx`）で、選んだ形式で失うもの（音声のループ点・
    * マーカー・非可逆など）。なければ出さない。
    */

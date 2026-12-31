@@ -6,6 +6,7 @@ import { PlusIcon } from '../../components/icons/PlusIcon';
 import { ja } from '../../i18n/ja';
 import { isImeKey } from '../../lib/ime';
 import styles from './OpsPanel.module.css';
+import { requestAttachLut3d } from './editorSave';
 import { addOp, useEditorStore } from './editorStore';
 import { addableOps, maskableAdjustOps, type OpCategory, opName } from './opsCatalog';
 
@@ -61,6 +62,9 @@ export function AddOpPopover({
   const openEditor = useEditorStore((s) => s.phase === 'open');
   const kind = useEditorStore((s) => s.kind);
   const sourceKind = useEditorStore((s) => s.source?.kind ?? null);
+  const isRecipeMode = useEditorStore((s) => s.recipe !== null);
+  const mlBusy = useEditorStore((s) => s.mlBusy);
+  const lutBusy = useEditorStore((s) => s.lutBusy);
   const frames = isFrames ?? sourceKind === 'frames';
   const [open, setOpen] = useState(false);
   const [useSelectionMask, setUseSelectionMask] = useState(true);
@@ -130,7 +134,7 @@ export function AddOpPopover({
     };
   }, [open]);
 
-  const disabled = !openEditor || groups.length === 0;
+  const disabled = !openEditor || groups.length === 0 || mlBusy || lutBusy;
 
   return (
     <>
@@ -219,6 +223,35 @@ export function AddOpPopover({
                   </button>
                 );
               })}
+              {kind === 'image' &&
+                effectiveCategory === 'adjust' &&
+                (() => {
+                  const lutDisabled = isRecipeMode || mlBusy || lutBusy;
+                  const lutBadge = !isRecipeMode ? (opBadge?.('adjust.lut_3d') ?? null) : null;
+                  return (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={styles.addOpItemBtn}
+                      disabled={lutDisabled}
+                      title={isRecipeMode ? t.lut.importRecipeDisabled : undefined}
+                      onClick={() => {
+                        if (lutDisabled) return;
+                        setOpen(false);
+                        void requestAttachLut3d();
+                      }}
+                    >
+                      <span className={styles.addOpItemLabel}>{t.lut.importMenu}</span>
+                      {isRecipeMode ? (
+                        <span className={styles.opWidenBadge}>
+                          {ja.saveRecipe.unsupportedMlTag}
+                        </span>
+                      ) : (
+                        lutBadge && <span className={styles.opWidenBadge}>{lutBadge}</span>
+                      )}
+                    </button>
+                  );
+                })()}
             </div>
           </div>,
           document.body,

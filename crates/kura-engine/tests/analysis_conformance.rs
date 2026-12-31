@@ -175,7 +175,7 @@ fn tighter(shape: &Shape) -> Limits {
                 }
             }
         }
-        Shape::Font { bytes, .. } => Limits {
+        Shape::Font { bytes, .. } | Shape::Lut { bytes, .. } => Limits {
             max_font_bytes: bytes.saturating_sub(1),
             ..base
         },

@@ -554,8 +554,13 @@
   text-align: left;
 }
 
-.addOpItemBtn:hover {
+.addOpItemBtn:hover:not(:disabled) {
   background: var(--fill-selected);
+}
+
+.addOpItemBtn:disabled {
+  color: var(--text-tertiary);
+  cursor: not-allowed;
 }
 
 .addOpItemLabel {

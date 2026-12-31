@@ -73,6 +73,7 @@ pub mod m25_stage1;
 pub mod m25_stage2;
 pub mod m25_stage3;
 pub mod m25_stage7;
+pub mod m33b_lut;
 pub mod model;
 pub mod model_interactive;
 pub mod ogg_vorbis;

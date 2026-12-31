@@ -176,7 +176,7 @@ impl ShapeInfo {
                 channels,
                 frames: exact(frames),
             },
-            Shape::Font { .. } => Self::Image {
+            Shape::Font { .. } | Shape::Lut { .. } => Self::Image {
                 w: None,
                 h: None,
                 frames: None,
@@ -1378,7 +1378,7 @@ impl OneCx<'_> {
                         .ok_or_else(|| {
                             Skip::failed(&CoreError::NotFound("固定の素材が見つかりません".into()))
                         })?;
-                    let fmt = format_id(&ext).ok_or_else(|| {
+                    let fmt = crate::edit::fixed_format_id(&ext).ok_or_else(|| {
                         Skip::skipped("NotApplicable", format!("固定の形式（{ext}）を読めません"))
                     })?;
                     let opt_digest = crate::edit::anchors::options_digest(&slot.decode)
@@ -1595,7 +1595,7 @@ fn losses_of(caps: Option<&MetaCaps>, out: &Shape, has_loop: bool) -> Vec<Loss> 
                 out_losses.push(Loss::LoopPoints);
             }
         }
-        Shape::Font { .. } => {}
+        Shape::Font { .. } | Shape::Lut { .. } => {}
     }
     out_losses
 }

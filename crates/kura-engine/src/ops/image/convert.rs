@@ -112,7 +112,7 @@ fn rasters(v: &Value) -> Vec<&Raster> {
     match v {
         Value::Image(img) => vec![&img.px],
         Value::Frames(fr) => fr.frames().iter().map(|f| &f.px).collect(),
-        Value::Audio(_) | Value::Font(_) => Vec::new(),
+        Value::Audio(_) | Value::Font(_) | Value::Lut(_) => Vec::new(),
     }
 }
 
@@ -184,7 +184,7 @@ fn pixels_of(input: &Shape) -> (u64, u64) {
     match input {
         Shape::Image { w, h, .. } => (w.max().saturating_mul(h.max()), 1),
         Shape::Frames { count, w, h, .. } => (w.max().saturating_mul(h.max()), count.max()),
-        Shape::Audio { .. } | Shape::Font { .. } => (0, 0),
+        Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => (0, 0),
     }
 }
 
@@ -280,7 +280,9 @@ impl Op for Convert {
                 },
                 w.max().saturating_mul(h.max()).saturating_mul(count.max()),
             ),
-            Shape::Audio { .. } | Shape::Font { .. } => return Err(Issues::none()),
+            Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => {
+                return Err(Issues::none());
+            }
         };
         Ok(Inferred {
             shape,

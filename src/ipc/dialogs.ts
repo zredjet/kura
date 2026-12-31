@@ -119,6 +119,34 @@ export function pickModelFolder(title: string): Promise<string | null> {
   return open({ title, directory: true, multiple: false });
 }
 
+/** 3D LUT ファイルの拡張子（M33b。`MEDIA_EXTENSIONS` には含めない）。 */
+export const CUBE_EXTENSION = 'cube';
+
+/** 文書に添付する `.cube` 3D LUT を選ぶ。キャンセルなら null（M33b）。 */
+export async function pickCubeLutFile(title: string, filterName: string): Promise<string | null> {
+  const picked = await open({
+    title,
+    multiple: false,
+    directory: false,
+    filters: [{ name: filterName, extensions: [CUBE_EXTENSION] }],
+  });
+  return typeof picked === 'string' ? picked : null;
+}
+
+/** `.cube` 3D LUT の書き出し先を選ぶ。キャンセルなら null（M33b）。 */
+export function pickCubeExportLocation(
+  title: string,
+  defaultName: string,
+  filterName: string,
+): Promise<string | null> {
+  return save({
+    title,
+    defaultPath: `${defaultName}.${CUBE_EXTENSION}`,
+    canCreateDirectories: true,
+    filters: [{ name: filterName, extensions: [CUBE_EXTENSION] }],
+  });
+}
+
 /** クレジットの一覧の保存先を選ぶ（`defaultPath` はプロジェクトのフォルダの CREDITS.md など）。キャンセルなら null。 */
 export function pickCreditsPath(
   title: string,

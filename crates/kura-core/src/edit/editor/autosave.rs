@@ -41,6 +41,10 @@ struct Queue {
     flush: bool,
     stop: bool,
     last: Option<Instant>,
+    /// 完了した書き込みの通し番号。
+    write_gen: u64,
+    /// 直近の書き込みが成功したか。
+    last_write_ok: bool,
 }
 
 type Shared = Arc<(Mutex<Queue>, Condvar)>;
@@ -107,7 +111,7 @@ impl Autosave {
             return;
         }
         if !self.threaded {
-            write(&self.library, self.item_id, job);
+            let _ = write(&self.library, self.item_id, job);
             return;
         }
         let mut q = self.lock();
@@ -115,19 +119,20 @@ impl Autosave {
         self.shared.1.notify_all();
     }
 
-    /// 間引きを待たずに即座に書き、書き終えるまで待つ（レイヤー結合・統合直後の一時固定ブロブ保護用。M22 段 2）。
-    pub(super) fn request_immediate(&self, job: DraftJob) {
+    /// 間引きを待たずに即座に書き、書き終えるまで待つ（一時固定ブロブ保護用。M22 段 2）。
+    /// 実際に下書きの書き込みに成功したときだけ `true` を返す（`off`・停止済み・DB 失敗時は `false`）。
+    pub(super) fn request_immediate(&self, job: DraftJob) -> bool {
         if self.off {
-            return;
+            return false;
         }
         if !self.threaded {
-            write(&self.library, self.item_id, job);
-            return;
+            return write(&self.library, self.item_id, job).is_ok();
         }
         let mut q = self.lock();
         if q.stop {
-            return;
+            return false;
         }
+        let start_gen = q.write_gen;
         q.pending = Some(job);
         q.flush = true;
         self.shared.1.notify_all();
@@ -139,6 +144,7 @@ impl Autosave {
                 .unwrap_or_else(PoisonError::into_inner);
         }
         q.flush = false;
+        q.write_gen > start_gen && q.last_write_ok
     }
 
     /// 待っている頼みを取り消す（下書きを捨てる前）。
@@ -227,17 +233,21 @@ fn run(shared: &Shared, library: &Library, item_id: i64, interval: Duration) {
                 }
             }
         };
-        if let Some(job) = job {
-            write(library, item_id, job);
-        }
+        let ok = if let Some(job) = job {
+            write(library, item_id, job).is_ok()
+        } else {
+            false
+        };
         let mut q = lock.lock().unwrap_or_else(PoisonError::into_inner);
         q.busy = false;
         q.last = Some(Instant::now());
+        q.write_gen = q.write_gen.wrapping_add(1);
+        q.last_write_ok = ok;
         cv.notify_all();
     }
 }
 
-fn write(library: &Library, item_id: i64, job: DraftJob) {
+fn write(library: &Library, item_id: i64, job: DraftJob) -> crate::Result<()> {
     let started = Instant::now();
     let r = match job {
         DraftJob::Put {
@@ -247,7 +257,7 @@ fn write(library: &Library, item_id: i64, job: DraftJob) {
         } => drafts::save_in(library, item_id, &snapshot.to_graph(), base, after_job).map(|_| ()),
         DraftJob::Discard => drafts::discard_in(library, item_id).map(|_| ()),
     };
-    match r {
+    match &r {
         Ok(()) => tracing::debug!(
             item_id,
             ms = started.elapsed().as_secs_f64() * 1000.0,
@@ -255,6 +265,7 @@ fn write(library: &Library, item_id: i64, job: DraftJob) {
         ),
         Err(err) => tracing::warn!(%err, item_id, "下書きを置けませんでした"),
     }
+    r
 }
 
 #[cfg(test)]

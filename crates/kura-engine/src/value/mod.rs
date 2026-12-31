@@ -2,6 +2,7 @@
 
 pub mod audio;
 pub mod font;
+pub mod lut;
 pub mod meta;
 pub mod pixel;
 pub mod raster;
@@ -10,6 +11,7 @@ use std::sync::Arc;
 
 pub use audio::{AUDIO_CHUNK, Audio, AudioBuilder, Chunk, ChunkData, ChunkSet, SourceRef};
 pub use font::{FontData, FontFormat};
+pub use lut::{Lut3d, MAX_LUT_SIZE, MIN_LUT_SIZE};
 pub use meta::{
     AnimTag, AudioMeta, AudioSource, Grid, ImageMeta, LoopRange, Marker, Slice, TagDirection,
 };
@@ -165,6 +167,8 @@ pub enum Value {
     Audio(Arc<Audio>),
     /// フォントデータ（TTF / OTF / TTC / WOFF 1.0 展開済み SFNT。M25 段 1）。
     Font(Arc<FontData>),
+    /// 3D LUT データ（Adobe Cube LUT 1.0。M33b）。
+    Lut(Arc<Lut3d>),
 }
 
 impl Value {
@@ -175,6 +179,7 @@ impl Value {
             Self::Frames(_) => ValueKind::Frames,
             Self::Audio(_) => ValueKind::Audio,
             Self::Font(_) => ValueKind::Font,
+            Self::Lut(_) => ValueKind::Lut,
         }
     }
 
@@ -206,10 +211,14 @@ impl Value {
                 bytes: f.byte_len(),
                 faces: f.faces(),
             },
+            Self::Lut(l) => Shape::Lut {
+                bytes: l.byte_len(),
+                size: l.size(),
+            },
         }
     }
 
-    /// 中身の実体（画像のタイル・音声のチャンネル・フォントバイト列）ごとの（番地, バイト数）を `out` に足す（キャッシュが共有を 1 度だけ
+    /// 中身の実体（画像のタイル・音声のチャンネル・フォントバイト列・LUT）ごとの（番地, バイト数）を `out` に足す（キャッシュが共有を 1 度だけ
     /// 数えるため。同じ実体が 2 度出ることがある）。番地は値に効かず、その実体を持つ値が生きている間だけ意味を持つ。
     pub(crate) fn chunks(&self, out: &mut Vec<(usize, u64)>) {
         match self {
@@ -221,6 +230,7 @@ impl Value {
             }
             Self::Audio(a) => a.chunks_into(out),
             Self::Font(f) => out.push(f.chunk()),
+            Self::Lut(l) => l.chunks_into(out),
         }
     }
 
@@ -230,7 +240,7 @@ impl Value {
             Self::Image(img) => img.px.is_complete(),
             Self::Frames(fr) => fr.frames().iter().all(|f| f.px.is_complete()),
             Self::Audio(a) => a.is_complete(),
-            Self::Font(_) => true,
+            Self::Font(_) | Self::Lut(_) => true,
         }
     }
 
@@ -241,7 +251,7 @@ impl Value {
             Self::Image(img) => img.px.holes_read(),
             Self::Frames(fr) => fr.frames().iter().any(|f| f.px.holes_read()),
             Self::Audio(a) => a.holes_read(),
-            Self::Font(_) => false,
+            Self::Font(_) | Self::Lut(_) => false,
         }
     }
 
@@ -281,6 +291,11 @@ impl Value {
                 let mut h = Hasher::new("kura-font-v1");
                 h.u32(f.faces());
                 h.raw(f.bytes());
+                Ok(h.finish())
+            }
+            Self::Lut(l) => {
+                let mut h = Hasher::new("kura-lut-v1");
+                l.digest_into(&mut h);
                 Ok(h.finish())
             }
         }

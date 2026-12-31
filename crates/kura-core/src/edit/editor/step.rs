@@ -80,11 +80,11 @@ impl Editor {
                     Ok(out) => {
                         if !out.missing_in_db {
                             if immediate_draft {
-                                self.schedule_draft_immediate(st);
+                                head_protected_by_draft = self.schedule_draft_immediate(st);
                             } else {
                                 self.schedule_draft(st);
+                                head_protected_by_draft = true;
                             }
-                            head_protected_by_draft = true;
                         }
                     }
                     Err(err) => {
@@ -932,6 +932,58 @@ pub fn paint_edit(e: &Engine, head: &Snapshot, actions: Vec<Json>) -> Result<Edi
     })
 }
 
+/// `Edit::RemoveNode` が `InputRole::Fixed` 入力を参照するノード（例：`adjust.lut_3d` やマスク付き
+/// `adjust.lut_3d`）を消して未使用の `Fixed` スロットを残す場合、1 手の原子的 `Edit::Replace`
+/// （ノード削除＋未使用 `Fixed` 入力の整理）へ書き換える（M33b H1）。
+fn rewrite_remove_fixed_node(e: &Engine, head: &Snapshot, node: NodeId) -> Option<Edit> {
+    let fixed_ids: std::collections::BTreeSet<kura_engine::doc::InputId> = head
+        .inputs()
+        .iter()
+        .filter(|s| matches!(s.role, kura_engine::doc::InputRole::Fixed { .. }))
+        .map(|s| s.id)
+        .collect();
+    if fixed_ids.is_empty() {
+        return None;
+    }
+    let used_in = |snap: &Snapshot| -> std::collections::BTreeSet<kura_engine::doc::InputId> {
+        let mut used = std::collections::BTreeSet::new();
+        for o in snap.outputs() {
+            if let kura_engine::doc::PortRef::Input { id } = o.from {
+                used.insert(id);
+            }
+        }
+        for n in snap.nodes() {
+            for &p in n.inputs {
+                if let kura_engine::doc::PortRef::Input { id } = p {
+                    used.insert(id);
+                }
+            }
+        }
+        used
+    };
+    let before_used = used_in(head);
+    let g = head.to_graph();
+    let mut tmp = kura_engine::session::EditSession::open(
+        e,
+        &g,
+        kura_engine::Digest::default(),
+        kura_engine::session::HistoryLimits::default(),
+    )
+    .ok()?;
+    tmp.commit(e, Edit::RemoveNode { node }, CommitMode::Step)
+        .ok()?;
+    let after_used = used_in(tmp.head());
+    let freed_fixed = fixed_ids
+        .iter()
+        .any(|id| before_used.contains(id) && !after_used.contains(id));
+    if !freed_fixed {
+        return None;
+    }
+    let mut pruned = tmp.head().to_graph();
+    pruned.inputs = kura_engine::doc::retain_used_inputs(&pruned.inputs, &after_used);
+    Some(Edit::Replace { graph: pruned })
+}
+
 /// プール内で完結する手 1 つを当てる（[`Step::AutoAdjust`] はプール外で予算確保を伴うため呼び出し側で処理する）。
 fn apply_one_step(e: &Engine, st: &mut State, step: Step) -> Result<Option<NodeId>, EngineError> {
     match step {
@@ -942,6 +994,12 @@ fn apply_one_step(e: &Engine, st: &mut State, step: Step) -> Result<Option<NodeI
                     Some(rewritten) => rewritten,
                     None => edit,
                 };
+            let edit = match &edit {
+                Edit::RemoveNode { node } => {
+                    rewrite_remove_fixed_node(e, st.session.head(), *node).unwrap_or(edit)
+                }
+                _ => edit,
+            };
             let c = commit_doc_checked(e, st, edit, mode)?;
             if explicit_cs {
                 st.explicit_color_space = true;
@@ -954,6 +1012,12 @@ fn apply_one_step(e: &Engine, st: &mut State, step: Step) -> Result<Option<NodeI
                     Some(rewritten) => rewritten,
                     None => edit,
                 };
+            let edit = match &edit {
+                Edit::RemoveNode { node } => {
+                    rewrite_remove_fixed_node(e, st.session.head(), *node).unwrap_or(edit)
+                }
+                _ => edit,
+            };
             preview_checked(e, st, edit).map(|()| None)
         }
         Step::CommitPreview { mode } => {

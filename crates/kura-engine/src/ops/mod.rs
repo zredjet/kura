@@ -70,6 +70,7 @@ register_ops! {
         adjust::auto_white_balance::AutoWhiteBalance,
         adjust::local_tone::LocalTone,
         adjust::dehaze::Dehaze,
+        adjust::lut_3d::Lut3dOp,
         filter::gaussian_blur::GaussianBlur,
         filter::unsharp_mask::UnsharpMask,
         filter::vignette::Vignette,

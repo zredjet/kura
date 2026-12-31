@@ -174,6 +174,20 @@ pub enum InputGen {
     Font {
         preset: crate::testing::font_gen::FontPreset,
     },
+    /// 決定的な合成 3D LUT（`.cube`。M33b）。
+    Lut { preset: LutPreset },
+}
+
+/// [`InputGen::Lut`] の決定的なプリセット。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LutPreset {
+    /// 2×2×2 恒等 LUT。
+    Identity2,
+    /// 4×4×4 暖色フィルム風 LUT。
+    WarmFilm4,
+    /// 3×3×3 反転 LUT。
+    Invert3,
 }
 
 /// `InputGen::NonFinite` で置く値。
@@ -566,6 +580,7 @@ impl InputGen {
                         Value::Audio(Arc::new(a))
                     }
                     Value::Font(f) => Value::Font(f),
+                    Value::Lut(l) => Value::Lut(l),
                 });
             }
         }
@@ -766,7 +781,7 @@ impl InputGen {
                             fr.loop_count,
                         )?)))
                     }
-                    Value::Audio(_) | Value::Font(_) => {
+                    Value::Audio(_) | Value::Font(_) | Value::Lut(_) => {
                         Err(EngineError::Internal("画像以外は拡大できません".into()))
                     }
                 }
@@ -1049,10 +1064,58 @@ impl InputGen {
                 meta: ImageMeta::default(),
             }))),
             Self::Font { preset } => crate::testing::font_gen::generate_font_value(preset),
+            Self::Lut { preset } => generate_lut_preset(preset),
             // 上で扱った
             Self::WithMeta { .. } => Err(EngineError::Internal("WithMeta は上で扱う".into())),
         }
     }
+}
+
+/// [`LutPreset`] から決定的な 3D LUT 値を生成する（`raw_bytes` も `.cube` 正規テキストで保持）。
+fn generate_lut_preset(preset: LutPreset) -> Result<Value, EngineError> {
+    type LutFn = fn(f32, f32, f32) -> [f32; 3];
+    let (size, title, f): (u32, &str, LutFn) = match preset {
+        LutPreset::Identity2 => (2, "Kura Identity 2", |r, g, b| [r, g, b]),
+        LutPreset::WarmFilm4 => (4, "Kura Warm Film 4", |r, g, b| {
+            [
+                (r * 1.06 + 0.02).clamp(0.0, 1.0),
+                (g * 0.99 + 0.01).clamp(0.0, 1.0),
+                (b * 0.88).clamp(0.0, 1.0),
+            ]
+        }),
+        LutPreset::Invert3 => (3, "Kura Invert 3", |r, g, b| [1.0 - r, 1.0 - g, 1.0 - b]),
+    };
+    let max_idx = (size - 1) as f32;
+    let mut entries = Vec::with_capacity((size * size * size) as usize);
+    for bi in 0..size {
+        for gi in 0..size {
+            for ri in 0..size {
+                entries.push(f(
+                    ri as f32 / max_idx,
+                    gi as f32 / max_idx,
+                    bi as f32 / max_idx,
+                ));
+            }
+        }
+    }
+    let tmp = crate::value::Lut3d::new(
+        size,
+        [0.0, 0.0, 0.0],
+        [1.0, 1.0, 1.0],
+        Some(title.to_string()),
+        Arc::from(entries.clone()),
+        Arc::from([]),
+    )?;
+    let text = crate::codec::cube::format_cube(&tmp);
+    let lut = crate::value::Lut3d::new(
+        size,
+        [0.0, 0.0, 0.0],
+        [1.0, 1.0, 1.0],
+        Some(title.to_string()),
+        Arc::from(entries),
+        Arc::from(text.into_bytes()),
+    )?;
+    Ok(Value::Lut(Arc::new(lut)))
 }
 
 #[cfg(test)]

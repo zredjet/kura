@@ -35,6 +35,9 @@ mod layer_io_tests;
 #[cfg(test)]
 mod layer_tests;
 pub mod layers;
+pub mod lut;
+#[cfg(test)]
+mod lut_tests;
 pub mod ml;
 #[cfg(test)]
 mod ml_tests;
@@ -95,6 +98,9 @@ pub use layers::{
     ChainTarget, LAYER_THUMB_LONG_EDGE, LayerImportWarning, LayerInterpolation, LayerKind,
     LayerMaskInit, LayerMode, LayerResizeSpec, LayerSummary, LayerThumbInfo, LayerThumbOutcome,
     LayerTree, MAX_LAYER_DEPTH, PaintTarget, layer_thumb,
+};
+pub use lut::{
+    LutExportCheck, LutExportResult, attach_lut_3d, check_lut_exportable, export_lut_cube,
 };
 pub use ml::{
     MlRemoveBgTarget, MlSelectOutcome, MlStepOutcome, cancel_ml, cancel_ml_op, ml_inpaint,
@@ -957,7 +963,8 @@ impl Editor {
     }
 
     /// 間引きを待たずに下書きを即時反映する（一時固定ブロブの `edit_draft_blobs` 保護・解放のクラッシュ窓ゼロ化。M22 段 2）。
-    fn schedule_draft_immediate(&self, st: &State) {
+    /// 書き込みに成功したときだけ `true` を返す。
+    fn schedule_draft_immediate(&self, st: &State) -> bool {
         let saving = st
             .saving
             .filter(|s| s.kind != SaveKind::Revert)
@@ -967,9 +974,9 @@ impl Editor {
                 snapshot: st.session.head().clone(),
                 base: st.base,
                 after_job: saving,
-            });
+            })
         } else {
-            self.autosave.request_immediate(DraftJob::Discard);
+            self.autosave.request_immediate(DraftJob::Discard)
         }
     }
 

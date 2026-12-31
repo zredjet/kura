@@ -2437,7 +2437,7 @@ impl BatchHandler {
                         .ok_or_else(|| {
                             failed(CoreError::NotFound("固定の素材が見つかりません".into()))
                         })?;
-                    let fmt = format_id(&ext).ok_or_else(|| {
+                    let fmt = crate::edit::fixed_format_id(&ext).ok_or_else(|| {
                         Skip::skipped("NotApplicable", format!("固定の形式（{ext}）を読めません"))
                     })?;
                     let opt_digest = anchors::options_digest(&slot.decode).map_err(failed)?;

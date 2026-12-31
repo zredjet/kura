@@ -76,7 +76,7 @@ impl Op for Convert {
             Shape::Frames { count, w, h, .. } => {
                 w.max().saturating_mul(h.max()).saturating_mul(count.max())
             }
-            Shape::Audio { .. } | Shape::Font { .. } => 0,
+            Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => 0,
         };
         Ok(Inferred {
             shape: inputs[0],

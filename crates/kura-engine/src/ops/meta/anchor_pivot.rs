@@ -84,7 +84,7 @@ fn value_size(v: &Value) -> Result<(u64, u64), EngineError> {
     match v {
         Value::Image(img) => Ok((u64::from(img.px.width()), u64::from(img.px.height()))),
         Value::Frames(fr) => Ok((u64::from(fr.canvas().w), u64::from(fr.canvas().h))),
-        Value::Audio(_) | Value::Font(_) => Err(EngineError::Internal(
+        Value::Audio(_) | Value::Font(_) | Value::Lut(_) => Err(EngineError::Internal(
             "meta.anchor_pivot の入力が画像ではありません".into(),
         )),
     }
@@ -116,7 +116,9 @@ impl Op for AnchorPivot {
         expect_inputs(inputs, &Self::signature())?;
         let (w, h) = match inputs[0] {
             Shape::Image { w, h, .. } | Shape::Frames { w, h, .. } => (w, h),
-            Shape::Audio { .. } | Shape::Font { .. } => return Err(Issues::none()),
+            Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => {
+                return Err(Issues::none());
+            }
         };
         // 大きさが決まらなければ実行で確かめる
         if let Some(s) = exact_size(w, h)

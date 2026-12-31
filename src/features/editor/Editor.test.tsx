@@ -269,6 +269,7 @@ describe('保存の一時停止・再開・中止（▾ とボタン）', () => 
     expect(screen.getByRole('button', { name: t.save })).toBeEnabled();
     expect(labels(openMore())).toEqual([
       t.saveAs,
+      t.lut.exportMenu,
       '-',
       t.revert,
       t.versions,
@@ -290,6 +291,7 @@ describe('保存の一時停止・再開・中止（▾ とボタン）', () => 
       t.saveCancel,
       '-',
       t.saveAs,
+      t.lut.exportMenu,
       '-',
       t.revert,
       t.versions,
@@ -318,6 +320,7 @@ describe('保存の一時停止・再開・中止（▾ とボタン）', () => 
       t.saveCancel,
       '-',
       t.saveAs,
+      t.lut.exportMenu,
       '-',
       t.revert,
       t.versions,

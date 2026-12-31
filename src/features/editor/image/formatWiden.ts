@@ -98,6 +98,7 @@ const GRAY_WIDENING_OPS: ReadonlySet<string> = new Set([
   'adjust.hsl',
   'adjust.curves',
   'adjust.levels',
+  'adjust.lut_3d',
   'filter.noise',
 ]);
 

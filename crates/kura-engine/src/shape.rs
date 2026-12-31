@@ -14,6 +14,8 @@ pub enum ValueKind {
     Audio,
     /// フォント（TTF・OTF・TTC・展開済み WOFF 1.0。M25 段 1）。
     Font,
+    /// 3D LUT（Adobe Cube LUT 1.0。M33b）。
+    Lut,
 }
 
 /// 大きさ。中身で決まる操作（透明・無音のトリム）は `AtMost`。
@@ -103,6 +105,11 @@ pub enum Shape {
         bytes: u64,
         faces: u32,
     },
+    /// 3D LUT（エントリ＋生バイトの合計バイト数と 1 辺サイズ `2..=65`。M33b）。
+    Lut {
+        bytes: u64,
+        size: u32,
+    },
 }
 
 impl Shape {
@@ -113,6 +120,7 @@ impl Shape {
             Self::Frames { .. } => ValueKind::Frames,
             Self::Audio { .. } => ValueKind::Audio,
             Self::Font { .. } => ValueKind::Font,
+            Self::Lut { .. } => ValueKind::Lut,
         }
     }
 
@@ -168,6 +176,13 @@ impl Shape {
                     faces: af,
                 },
             ) => bytes == ab && faces == af,
+            (
+                Self::Lut { bytes, size },
+                Self::Lut {
+                    bytes: ab,
+                    size: asize,
+                },
+            ) => bytes == ab && size == asize,
             _ => false,
         }
     }
@@ -193,7 +208,7 @@ impl Shape {
                 .max()
                 .saturating_mul(u64::from(*channels))
                 .saturating_mul(4),
-            Self::Font { bytes, .. } => *bytes,
+            Self::Font { bytes, .. } | Self::Lut { bytes, .. } => *bytes,
         }
     }
 

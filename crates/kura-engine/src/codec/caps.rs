@@ -190,7 +190,7 @@ pub fn probe_shapes(format: &str) -> Vec<Shape> {
                     }
                 }
             }
-            ValueKind::Font => {}
+            ValueKind::Font | ValueKind::Lut => {}
         }
     }
     out
