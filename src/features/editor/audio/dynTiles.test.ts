@@ -170,7 +170,7 @@ describe('手元のタイルの表', () => {
     expect(cache.size).toBe(0);
   });
 
-  it('列を読む・重ねを埋めると使ったマークが付く（読んでいるタイルを追い出さない）', () => {
+  it('列を読む・重ねを埋めると使用順が更新される（読んでいるタイルを追い出さない）', () => {
     const frames = 65_536 * 1024 * 3;
     const tile = (t: number) => grTile(65_536, t, frames, () => -100);
     const one = tile(0).data.byteLength + 64;

@@ -30,7 +30,7 @@ export type {
   TriageSnapshotDto,
 };
 
-/** 一覧でユニットを表す ID のマーク（`LIST_FLAG | unitId`。docs/architecture.md §3）。 */
+/** 一覧でユニットを表す ID のフラグ（`LIST_FLAG | unitId`。docs/architecture.md §3）。 */
 export const LIST_FLAG = 0x8000_0000;
 
 /** 一覧の ID がユニットか。 */

@@ -27,7 +27,7 @@ describe('タイルの rev の表', () => {
 });
 
 describe('解いた画像', () => {
-  it('同じ rev を二重に取りに行かず、失敗した rev は取り直さない（失敗のマークは消せる）', () => {
+  it('同じ rev を二重に取りに行かず、失敗した rev は取り直さない（失敗のフラグは消せる）', () => {
     const t = new TileTable();
     const key = tileKey(0, 0, 0, 0);
     expect(t.needsLoad(key, 3)).toBe(true);

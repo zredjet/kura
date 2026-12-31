@@ -564,7 +564,7 @@ describe('案 3A：右パネル OpsPanel のマスク付き操作とマスクタ
     expect(screen.getByRole('button', { name: t.selection.paintMask })).toBeTruthy();
   });
 
-  it('［ブラシで直す］でキャンバスブラシ編集とカプセルが切り替わり、ドラッグで paintNodeMask・Q/⌘A/比較抑止・Esc で終了する', () => {
+  it('［ブラシで修正］でキャンバスブラシ編集とカプセルが切り替わり、ドラッグで paintNodeMask・Q/⌘A/比較抑止・Esc で終了する', () => {
     setupOpenDoc(maskedExposureAndToneDoc(), 3, ACTIVE_SELECTION);
     render(
       <>
@@ -574,7 +574,7 @@ describe('案 3A：右パネル OpsPanel のマスク付き操作とマスクタ
       </>,
     );
 
-    // マスクタブで［ブラシで直す］を開始
+    // マスクタブで［ブラシで修正］を開始
     fireEvent.click(screen.getByRole('tab', { name: t.selection.tabMask }));
     fireEvent.click(screen.getByRole('button', { name: t.selection.paintMask }));
 

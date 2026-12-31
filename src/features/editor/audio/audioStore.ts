@@ -455,7 +455,7 @@ export function overlayOf(s: AudioEditorState): WaveOverlay {
   const marks = fadeNode?.marks?.type === 'fade' ? fadeNode.marks : null;
   const inEnd = s.local?.fadeIn ?? marks?.inEnd ?? 0;
   const outStart = s.local?.fadeOut ?? marks?.outStart ?? total;
-  // 曲線の見かけの始まり・終わり（マークのまま。null は写像できないので描かない）。ノードがなければ末尾に足す（下流がない）ので
+  // 曲線の見かけの始まり・終わり（マーカーのまま。null は写像できないので描かない）。ノードがなければ末尾に足す（下流がない）ので
   // 0 と出力の長さ
   const inStart = fadeNode === null ? 0 : (marks?.inStart ?? null);
   const outEnd = fadeNode === null ? total : (marks?.outEnd ?? null);
@@ -790,7 +790,7 @@ export function setAudioFace(face: AudioFace): void {
   if (isAudioEditBusy()) return;
   const s = useAudioStore.getState();
   if (s.face === face) return;
-  // ドラッグの途中は替えない（面を替えると押した要素が消えて離す編集操作が来ず、ドラッグのマーク・仮の値が残る）
+  // ドラッグの途中は替えない（面を替えると押した要素が消えて離す編集操作が来ず、ドラッグのフラグ・仮の値が残る）
   if (live()?.dragging) return;
   // 外して聞くのはスペクトルの面のイコライザだけ（M17 段 6）：面を替えたらやめる
   if (s.bypass !== null) useAudioStore.setState({ bypass: null });
@@ -1609,7 +1609,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
       syncDynamics();
     }
   });
-  // 選んだ操作・文書が変わったら、フェードのマークを出し直し、面の見るノードを決め直す。イコライザをポインタで選んだ・足した
+  // 選んだ操作・文書が変わったら、フェードのマーカーを出し直し、面の見るノードを決め直す。イコライザをポインタで選んだ・足した
   // ときは、波形からスペクトルへ替える（↑↓ でたどって通っただけでは替えない）
   const offEditor = useEditorStore.subscribe((now, before) => {
     // 手元のバンドの列：送った編集操作の結果が確定したらやめる（ドラッグの間は残す。途中の結果がたまたま同じ値でもやめない：
@@ -1834,7 +1834,7 @@ function createAudioAdapter(_item: ItemSummaryDto, ctx: EditorAdapterContext): E
       if (view.channels <= 1 && s.bandEditDraft.channel !== 'all') {
         rt.patch.bandEditDraft = { ...s.bandEditDraft, channel: 'all' };
       }
-      // 切り詰めの枠：その操作の入力（仮に無効にした結果）を表示し終えたら、その表示のマークと長さで枠を置く。外した表示
+      // 切り詰めの枠：その操作の入力（仮に無効にした結果）を表示し終えたら、その表示のマーカーと長さで枠を置く。外した表示
       // でも写像できなければ、枠を出さずに引数パネルで直すよう通知する（仮の値は結果を受け終えてから捨てる）
       const trim = s.trim;
       if (!stale && trim && trim.bounds === null && (!trim.previewed || info.provisional)) {

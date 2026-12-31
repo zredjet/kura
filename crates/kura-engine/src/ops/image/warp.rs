@@ -94,7 +94,7 @@ pub fn uniform_warp_grid(cols: u8, rows: u8) -> Vec<[f64; 2]> {
 pub enum WarpPreset {
     /// アーチ（放物線状の曲げ）。
     Arch,
-    /// フラグ（正弦波の上下うねり）。
+    /// 旗（正弦波の上下うねり）。
     Flag,
     /// 膨らみ（中心からの放射膨張・収縮）。
     Bulge,

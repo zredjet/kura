@@ -123,7 +123,7 @@ export const editorAudio = {
   // 素材の設定
   assetSettingsCheckAudio:
     '長さが変わりました。試聴のループが新しい長さに合っているか確認してください',
-  /** チャンネルのレーンの左上のマーク（モノラルは出さない。ステレオは L・R、3 つ目からは番号）。 */
+  /** チャンネルのレーンの左上のラベル（モノラルは出さない。ステレオは L・R、3 つ目からは番号）。 */
   channelLabel: (i: number, channels: number) =>
     channels <= 1 ? '' : i === 0 ? 'L' : i === 1 ? 'R' : String(i + 1),
   zoomIn: '拡大（⌘+）',

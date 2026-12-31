@@ -82,7 +82,7 @@ export function applyVolume(el: HTMLMediaElement, volume: number): void {
 const resume = new WeakMap<HTMLMediaElement, boolean>();
 
 /**
- * ドラッグを始める：止める（鳴っていたかを保持する）。止まっている要素には pause を呼ばない（自動再生のマークが消えて、
+ * ドラッグを始める：止める（鳴っていたかを保持する）。止まっている要素には pause を呼ばない（自動再生のフラグが消えて、
  * 開いた直後に押すと鳴らなくなるため）。自動再生でまだ一度も鳴っていなければ、離したときに鳴らす。
  */
 export function beginMediaScrub(el: HTMLMediaElement): void {

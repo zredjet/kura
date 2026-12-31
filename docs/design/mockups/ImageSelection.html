@@ -2290,7 +2290,7 @@
             data-val="maskBrush"
             aria-pressed="false"
           >
-            マスクをブラシで直す中
+            マスクをブラシで修正中
           </button>
           <button
             type="button"
@@ -3143,7 +3143,7 @@
         selRy: 0.34,
         // ブラシで足した／削ったストローク
         maskStrokes: [],
-        // 「マスクをブラシで直す中」の対象操作 ID
+        // 「マスクをブラシで修正中」の対象操作 ID
         maskEditOpId: 2,
 
         // 比較・UI状態
@@ -4876,7 +4876,7 @@
             </div>
             <div class="maskActions">
               <button type="button" class="smallBtn" data-mask-act="toSelection" data-opid="${op.id}">選択範囲に戻す</button>
-              <button type="button" class="smallBtn" data-mask-act="paintMask" data-opid="${op.id}">ブラシで直す</button>
+              <button type="button" class="smallBtn" data-mask-act="paintMask" data-opid="${op.id}">ブラシで修正</button>
               <button type="button" class="smallBtn danger" data-mask-act="removeMask" data-opid="${op.id}">マスクを外す</button>
             </div>
           </div>

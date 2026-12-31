@@ -71,7 +71,7 @@ export function ExportOptionsFields({
   value: ExportPresetDto;
   onChange: (value: ExportPresetDto) => void;
   formats: ExportFormatsDto | null;
-  /** 名前のプレビューに使う一覧の ID（ユニットはマーク付き。空なら見本を出さない）。 */
+  /** 名前のプレビューに使う一覧の ID（ユニットはフラグ付き。空なら見本を出さない）。 */
   entries: readonly number[];
   /** 書き出す件数が分かったら通知する（見本と同じ数え方）。 */
   onTotal?: (total: number) => void;

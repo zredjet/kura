@@ -38,7 +38,7 @@ function recordingCanvas() {
 }
 
 describe('波形を描く', () => {
-  it('レーンの列・L R のマーカー・ループ・選択・切り詰めの外・フェード・カーソル・目盛り・全体図の枠を描く', async () => {
+  it('レーンの列・L R のラベル・ループ・選択・切り詰めの外・フェード・カーソル・目盛り・全体図の枠を描く', async () => {
     const clock = fakeClock();
     const total = 48_000 * 10;
     const c = new WaveController({

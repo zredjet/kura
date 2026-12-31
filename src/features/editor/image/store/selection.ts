@@ -542,7 +542,7 @@ export function clearNodeMaskOverlay(): void {
   useImageStore.setState({ nodeMaskOverlay: null });
 }
 
-/** 確定済みマスクのブラシ編集モード（`［ブラシで直す］`）を開始する。自動でキャンバスオーバーレイ表示を ON にする。 */
+/** 確定済みマスクのブラシ編集モード（`［ブラシで修正］`）を開始する。自動でキャンバスオーバーレイ表示を ON にする。 */
 export function startMaskPaintMode(repId: number): void {
   const s = useImageStore.getState();
   if (s.mlBusy !== null) return;

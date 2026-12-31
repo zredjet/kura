@@ -2,7 +2,7 @@
  * 音声エディタの編集中の試聴（M13 の段 6。設計 §2.5、利用者の決定：交差フェード・試聴だけのループ・聞き比べ）。
  *
  * - コンテキストは `ContextPool` から鳴らす音のレートで取る（3〜384 kHz の外は鳴らさない）。鳴らしている間は `pool.hold(rate)`
- *   と `holdAudio()` で使用中のマークを立て、効果音・試聴にコンテキストを閉じられないようにする。
+ *   と `holdAudio()` で使用中のフラグを立て、効果音・試聴にコンテキストを閉じられないようにする。
  * - 計画（`planSegments`。純粋な関数）：鳴らす区間をチャンクの境で切った `[a, b)` の列。選択があれば選択の終わりで
  *   止め、ループを試聴するときは終わりのあとに始めから続ける。置く時刻はフレームで決める。
  * - 置き方：始めの時刻を `startFrame = ceil((ctx.currentTime + 0.05) × rate)` にし、区間ごとにそのサンプルだけのバッファの
@@ -213,7 +213,7 @@ export function playbackChange(
 
 /**
  * 試聴の PCM のチャンクを取る（出力は表示の `valid` に覆われるものだけ。元はいつでも）。出力の表は波形の拡大と分け合い
- * （捨てるのは波形の面）、元の表はここで持つ（元は変わらない）。届いたら `onLoaded`。取れなかったチャンクはマークを付け、
+ * （捨てるのは波形の面）、元の表はここで持つ（元は変わらない）。届いたら `onLoaded`。取れなかったチャンクはフラグを付け、
  * 期限（1 秒から倍々で 8 秒まで。`FailureMarks`）が過ぎたら取り直す（503 の Busy のような一時的な失敗があるため）。
  * 取れなかったら `onFailed` に続けて失敗した回数を渡す。
  */
@@ -335,7 +335,7 @@ export class PcmFeed {
       });
   }
 
-  /** 取れなかったマークを付けて通知する。 */
+  /** 取れなかったフラグを付けて通知する。 */
   private failed(failKey: string, source: PlaySource, index: number): void {
     const count = this.failures.fail(failKey);
     this.deps.onFailed?.(source, index, count);
@@ -434,7 +434,7 @@ export interface PlayerDeps {
    * 音ごとの利得（倍率。M17 段 6 の音量を合わせて聞く：大きいほうを下げる。省けば 1）。値が替わったら `relevel` を呼ぶ。
    */
   level?(source: PlaySource): number;
-  /** コンテキストを使っているマーク（`holdAudio`）。戻り値で外す。 */
+  /** コンテキストを使っているフラグ（`holdAudio`）。戻り値で外す。 */
   hold?(): () => void;
   timer?: PlayerTimer;
   /** 時計（ms。交差フェードの間隔）。 */

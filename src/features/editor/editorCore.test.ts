@@ -254,7 +254,7 @@ describe('コアと種類ごとのアダプタ', () => {
     expect(viewEdit).toHaveBeenCalledWith('aa01', viewport(1));
   });
 
-  it('編集操作の結果：送るときにマークつきで sent、拒否されたら onRejected → applyView → settle（acked・指摘・通知はコア）', async () => {
+  it('編集操作の結果：送るときにタグつきで sent、拒否されたら onRejected → applyView → settle（acked・指摘・通知はコア）', async () => {
     const adapter = await openFake();
     vi.mocked(stepEdit).mockResolvedValueOnce(
       result({

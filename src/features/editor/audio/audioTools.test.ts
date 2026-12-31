@@ -231,7 +231,7 @@ describe('切り詰めのツール', () => {
     ]);
   });
 
-  it('仮に外した表示でも写像できない（マークが null）なら、枠を出さずに通知し、その操作を選んで仮の値を捨てる', async () => {
+  it('仮に外した表示でも写像できない（マーカーが null）なら、枠を出さずに通知し、その操作を選んで仮の値を捨てる', async () => {
     const trimNode = {
       id: 5,
       op: 'audio.trim',
@@ -262,8 +262,8 @@ describe('切り詰めのツール', () => {
     ]);
   });
 
-  it('外す前のマークでは写像できなくても（後ろに end: null の切り詰め）、外した表示のマークで枠を出して修正できる', async () => {
-    // [trim A {1000, 2000}, trim B {100, null}]：A が有効なとき、B の写像では A のマークが範囲の外
+  it('外す前のマーカーでは写像できなくても（後ろに end: null の切り詰め）、外した表示のマーカーで枠を出して修正できる', async () => {
+    // [trim A {1000, 2000}, trim B {100, null}]：A が有効なとき、B の写像では A のマーカーが範囲の外
     const a = {
       id: 1,
       op: 'audio.trim',
@@ -291,7 +291,7 @@ describe('切り詰めのツール', () => {
       [node(1, 'audio.trim'), node(2, 'audio.trim')],
     );
     useEditorStore.setState({ selected: 1 });
-    // A を仮に外した表示：B は [100, 20000) で、A のマークは 900..1900
+    // A を仮に外した表示：B は [100, 20000) で、A のマーカーは 900..1900
     vi.mocked(stepEdit).mockImplementationOnce(async () => ({
       ...result(
         view({

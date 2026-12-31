@@ -58,7 +58,7 @@ export const FAIL_RETRY_MS = 1000;
 export const FAIL_RETRY_MAX_MS = 8000;
 
 /**
- * 取れなかったマーク（キーごと。503 の Busy のような一時的な失敗もあるので、期限が来たら取り直してよい）。期限は 1 秒から
+ * 取れなかったフラグ（キーごと。503 の Busy のような一時的な失敗もあるので、期限が来たら取り直してよい）。期限は 1 秒から
  * 続けて失敗するたびに倍にして 8 秒まで。取れたら消す（数え直す）。
  */
 export class FailureMarks {
@@ -80,18 +80,18 @@ export class FailureMarks {
     return m !== undefined && this.now() < m.until;
   }
 
-  /** 次に取り直してよくなるまでの ms（マークがなければ null）。 */
+  /** 次に取り直してよくなるまでの ms（フラグがなければ null）。 */
   waitOf(key: string): number | null {
     const m = this.marks.get(key);
     return m ? Math.max(0, m.until - this.now()) : null;
   }
 
-  /** 取れた（マークを消す）。 */
+  /** 取れた（フラグを消す）。 */
   ok(key: string): void {
     this.marks.delete(key);
   }
 
-  /** 先頭が `prefix` のマークを消す（省けば全部）。 */
+  /** 先頭が `prefix` のフラグを消す（省けば全部）。 */
   clear(prefix = ''): void {
     for (const k of [...this.marks.keys()]) if (k.startsWith(prefix)) this.marks.delete(k);
   }
@@ -126,7 +126,7 @@ export class PcmChunkCache {
     return e;
   }
 
-  /** 使ったマークを付けずに見る（描く前の確認）。 */
+  /** 使用順を更新せずに見る（描く前の確認）。 */
   peek(index: number): PcmChunk | undefined {
     return this.entries.get(index);
   }

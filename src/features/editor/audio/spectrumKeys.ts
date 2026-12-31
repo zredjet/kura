@@ -20,10 +20,10 @@ import {
 import { bandSummary } from './EqBandsField';
 import { type EqBand, clampFreq, clampGain, clampQ, hasGain, soloBandOf } from './eqModel';
 
-/** 面・行のマーカー（キーの行き先の見分け）。 */
+/** 面・行の識別用の属性（キーの行き先の見分け）。 */
 export const FACE_ATTR = 'data-spectrum-face';
 export const ROW_ATTR = 'data-eq-band-row';
-/** ［＋ バンドを追加する］のマーカー（行を消したあとのフォーカスの行き先）。 */
+/** ［＋ バンドを追加］の識別用の属性（行を消したあとのフォーカスの行き先）。 */
 export const ADD_ATTR = 'data-eq-band-add';
 
 /** 1 回のキーの量（⇧ ×4・⌥ ÷5）。 */
@@ -94,7 +94,7 @@ export function spectrumKey(e: KeyboardEvent, key: string): boolean | null {
       setEqBand(null);
       sendEqBands(eq.node, next, 'set');
       announce(next, null);
-      // フォーカスを残った行（なければ［＋ バンドを追加する］）へ移す（消えた行と一緒にフォーカスが本文へ落ちると、次の ⌫ が
+      // フォーカスを残った行（なければ［＋ バンドを追加］）へ移す（消えた行と一緒にフォーカスが本文へ落ちると、次の ⌫ が
       // コアの「操作を消す」になる）
       const list = row.closest('[role="list"]');
       const to = Math.min(i, next.length - 1);

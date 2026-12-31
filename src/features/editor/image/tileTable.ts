@@ -152,7 +152,7 @@ export class TileTable<B extends TileBitmap = TileBitmap> {
     return true;
   }
 
-  /** 読み込みをやめた（失敗のマークは付けない）。 */
+  /** 読み込みをやめた（失敗のフラグは付けない）。 */
   cancelLoad(key: string, rev: number): void {
     const e = this.entries.get(key);
     if (e?.loadingRev === rev) e.loadingRev = null;
@@ -165,14 +165,14 @@ export class TileTable<B extends TileBitmap = TileBitmap> {
     e.failedRev = rev;
   }
 
-  /** 失敗のマークを消す（新しい表示が来たら取り直してよい）。 */
+  /** 失敗のフラグを消す（新しい表示が来たら取り直してよい）。 */
   clearFailures(): void {
     for (const e of this.entries.values()) e.failedRev = null;
   }
 
   /**
    * レベル `level` の画像のうち rev `rev` でないものを捨てる（レベルを替えて戻ってきたとき、ずっと前の内容を出さずに前のレベルの
-   * タイルで埋めるため）。読み込み中のマークは残す。
+   * タイルで埋めるため）。読み込み中のフラグは残す。
    */
   dropStale(level: number, rev: number): void {
     const prefix = `${level}/`;

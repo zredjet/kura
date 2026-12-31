@@ -298,7 +298,7 @@ export function OpacityRow({
  * - 大きめマスクサムネイル（96×64px）＋「白＝適用 · 黒＝保護」＋［キャンバスにオーバーレイを表示］トグル
  * - 不透明度（`layer.blend` / `mask.fill` / `mask.erase` の `opacity`）
  * - `mask.refine` の 3 項目（境界のぼかし `0..250`・広げる／狭める `-100..100`・マスクを反転）
- * - 3 アクション（［選択範囲に戻す］・［ブラシで直す］・［マスクを外す／削除］）
+ * - 3 アクション（［選択範囲に戻す］・［ブラシで修正］・［マスクを外す／削除］）
  */
 export function ImageMaskPane(
   props:

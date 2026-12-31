@@ -230,7 +230,7 @@ export type SelectionDraft =
 /** オーバーレイ表示の色調（半透明赤 `--mask-overlay` または無彩色暗幕 `--mask-overlay-scrim`）。 */
 export type MaskOverlayTone = 'red' | 'scrim';
 
-/** 確定済みマスク付き操作のキャンバスオーバーレイ表示（M21 段 6。`［キャンバスにオーバーレイを表示］`・`［ブラシで直す］`）。 */
+/** 確定済みマスク付き操作のキャンバスオーバーレイ表示（M21 段 6。`［キャンバスにオーバーレイを表示］`・`［ブラシで修正］`）。 */
 export interface NodeMaskOverlayState {
   /** 対象メインチェーン代表ノード ID（`layer.blend` / `mask.fill` / `mask.erase`）。 */
   node: number;
@@ -242,7 +242,7 @@ export interface NodeMaskOverlayState {
   forViewLevel: number | null;
 }
 
-/** 確定済みマスクのブラシ編集モード（M21 段 6。`［ブラシで直す］`）。 */
+/** 確定済みマスクのブラシ編集モード（M21 段 6。`［ブラシで修正］`）。 */
 export interface MaskPaintModeState {
   /** 対象メインチェーン代表ノード ID（`layer.blend` / `mask.fill` / `mask.erase`）。 */
   node: number;
@@ -579,7 +579,7 @@ export interface ImageEditorState {
   selectionDraft: SelectionDraft | null;
   /** 確定済みマスク付き操作のキャンバスオーバーレイ表示（M21 段 6）。 */
   nodeMaskOverlay: NodeMaskOverlayState | null;
-  /** 確定済みマスクのブラシ編集モード（M21 段 6。`［ブラシで直す］`）。 */
+  /** 確定済みマスクのブラシ編集モード（M21 段 6。`［ブラシで修正］`）。 */
   maskPaintMode: MaskPaintModeState | null;
   /** 選択中レイヤーの代表ノード ID（M22 段 5・段 6。`view.layers` と自動同期）。 */
   selectedLayerId: number | null;

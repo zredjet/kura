@@ -298,7 +298,7 @@ function event(
   };
 }
 
-/** Rust が保存の終わりを見たあとの取り直し（保存のマークが付き、通知「保存しました」）。 */
+/** Rust が保存の終わりを見たあとの取り直し（保存済みのフラグが付き、通知「保存しました」）。 */
 function savedRefresh(notices = ['保存しました']) {
   vi.mocked(viewEdit).mockResolvedValue(
     result({
@@ -404,7 +404,7 @@ afterEach(async () => {
 });
 
 describe('保存（上書き）', () => {
-  it('保存のジョブを投入し、進捗を持ち、終わったら取り直して保存のマーク（Rust の「保存しました」）', async () => {
+  it('保存のジョブを投入し、進捗を持ち、終わったら取り直して保存済みのフラグ（Rust の「保存しました」）', async () => {
     await openDirty();
     requestSave();
     await flush();

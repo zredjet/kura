@@ -324,9 +324,9 @@ tr[data-off] .bn { border-style: dashed; color: var(--text-tertiary); }
     <li><span class="num">1</span><span><b>表示の切り替え</b>（ADR-232）。上部の中央に「波形｜スペクトル｜スペクトログラム」（⌘1・⌘2・⌘3。表示のメニューにも足す）。イコライザを足したとき・波形を見ていてイコライザを選んだときにスペクトルへ替わる。ADR-177 の改訂。左の名前と情報の行は切り替えの左端までで省略し、「未保存」は名前の横のマークにする（画像エディタも揃える）。</span></li>
     <li><span class="num">2</span><span><b>細い波形のストリップ</b>。曲の全体・選択・再生位置を残し、選択はここで行う。切り詰め・フェード・ループのツール（T・F・R）を押すと波形に戻る。止まっているときのアナライザは、この選択の平均。</span></li>
     <li><span class="num">3</span><span><b>アナライザ</b>（docs/editing.md §18.4）。後（塗り）・前（実線）・最大の保持（点線）を線の形で分ける。再生中は鳴っている位置、止まっていれば選択の平均。左の目盛りがイコライザの dB、右がスペクトルの dBFS。</span></li>
-    <li><span class="num">4</span><span><b>曲線</b>。合成の曲線は柿色。選んだバンドだけ細い曲線と効く帯域の塗りを出し、ほかのバンドの曲線はポインタを載せたときだけ。左右の小さなマークのドラッグで Q。オフのバンドは点線の点で、合成に入らない。</span></li>
-    <li><span class="num">5</span><span><b>ピークをつかむ</b>。ポインタの近くのスペクトルのピークにマークを出し、そこからドラッグするとその周波数にベルができる。ホバーで周波数・音名とセント・スペクトルと曲線の dB。</span></li>
-    <li><span class="num">6</span><span><b>右パネルの引数</b>。位相（最小｜直線）・出力・バンドの表（行はボタン。キーと読み上げの経路）・［＋ バンドを追加する］・選んだバンドの欄・［ソロで聞く］。値の欄は右パネルだけ。下に固定のラウドネスと出力の形式を残し、引数の欄はその上でスクロールする。</span></li>
+    <li><span class="num">4</span><span><b>曲線</b>。合成の曲線は柿色。選んだバンドだけ細い曲線と効く帯域の塗りを出し、ほかのバンドの曲線はポインタを載せたときだけ。左右の小さなマーカーのドラッグで Q。オフのバンドは点線の点で、合成に入らない。</span></li>
+    <li><span class="num">5</span><span><b>ピークをつかむ</b>。ポインタの近くのスペクトルのピークにマーカーを出し、そこからドラッグするとその周波数にベルができる。ホバーで周波数・音名とセント・スペクトルと曲線の dB。</span></li>
+    <li><span class="num">6</span><span><b>右パネルの引数</b>。位相（最小｜直線）・出力・バンドの表（行はボタン。キーと読み上げの経路）・［＋ バンドを追加］・選んだバンドの欄・［ソロで聞く］。値の欄は右パネルだけ。下に固定のラウドネスと出力の形式を残し、引数の欄はその上でスクロールする。</span></li>
     <li><span class="num">7</span><span><b>試聴だけの重ね</b>（docs/editing.md §18.7）。聞き比べの隣に「音量を合わせて聞く」（大きいほうを下げる）、カプセルの下の段に「一時的に外して聞く」。どちらも音だけに効き、文書に入らず、取り消しの外。</span></li>
     <li><span class="num">8</span><span><b>キーと色</b>。面にフォーカスがあるとき ←→ で周波数・↑↓ で利得・⇧ で大きく・⌥ で細かく・⌫ でバンドを消す・[ ] で前・次のバンド・Q を押している間ソロ。アクセントは合成の曲線と選んだバンドだけで、バンドごとに色を変えない。</span></li>
   </ol>
@@ -347,7 +347,7 @@ tr[data-off] .bn { border-style: dashed; color: var(--text-tertiary); }
   <h2>3. ダイナミクス：コンプレッサーと圧縮量の重ね（M18）</h2>
   <div class="fit"><div class="win"></div></div>
   <ol class="notes">
-    <li><span class="num">1</span><span><b>圧縮量を曲の全体に重ねる</b>。コンプレッサー・リミッターを選んでいるときだけ、各レーンの上から下へ、波形の後ろに描く（大きな音のピークを隠さない）。見えている範囲で最も深い箇所にマーク。あとから描くので、再生しなくても全体が見える。</span></li>
+    <li><span class="num">1</span><span><b>圧縮量を曲の全体に重ねる</b>。コンプレッサー・リミッターを選んでいるときだけ、各レーンの上から下へ、波形の後ろに描く（大きな音のピークを隠さない）。見えている範囲で最も深い箇所にマーカー。あとから描くので、再生しなくても全体が見える。</span></li>
     <li><span class="num">2</span><span><b>伝達の曲線</b>。しきい値・比・ニーをドラッグで直す。点は再生位置（止まっていればカーソル）の入力のレベル。</span></li>
     <li><span class="num">3</span><span><b>メーター</b>（入力・出力・圧縮量）。ADR-177 で退けたメーターを入れる改訂。</span></li>
     <li><span class="num">4</span><span><b>スタイル</b>（docs/editing.md §18.8：クリーン｜パンチ｜オプト）と引数。パンチ（帰還型）では先読みの欄を出さない。サイドチェーンのフィルタは［スペクトルで直す］でスペクトルの面に移って修正する。</span></li>
@@ -555,7 +555,7 @@ function screen1(win) {
     const isSel = b === sel;
     points += `<g><circle cx="${x}" cy="${y}" r="9.5" style="fill:${isSel ? 'var(--accent)' : 'var(--bg-media)'};stroke:${isSel ? 'var(--accent)' : b.on ? 'var(--text-primary)' : 'var(--text-tertiary)'};stroke-width:1.6;${b.on ? '' : 'stroke-dasharray:2.5 2'}"/><text x="${x}" y="${y + 3.6}" text-anchor="middle" style="font-size:var(--text-2xs);font-weight:700;fill:${isSel ? 'var(--on-accent)' : b.on ? 'var(--text-primary)' : 'var(--text-tertiary)'}">${b.n}</text></g>`;
   }
-  // 選んだバンドの Q の幅のマーク
+  // 選んだバンドの Q の幅のマーカー
   const bw = 1 / sel.q, fl = sel.f / Math.pow(2, bw / 2), fh = sel.f * Math.pow(2, bw / 2), yq = eqY(sel.g / 2);
   const qMarks = [fl, fh].map((f) => `<line x1="${fx(f)}" y1="${yq - 7}" x2="${fx(f)}" y2="${yq + 7}" style="stroke:var(--accent);stroke-width:2;stroke-linecap:round"/>`).join('');
   // ピークをつかむ
@@ -593,7 +593,7 @@ function screen1(win) {
       <div class="phead"><h3>イコライザ</h3><span>5 バンドのうち 4 つが有効</span></div>
       <div class="frow"><span class="grp" style="gap:var(--space-2)">位相<span class="seg"><button aria-pressed="true">最小</button><button aria-pressed="false">直線</button></span></span><span class="grp" style="gap:var(--space-2)">出力<span class="field" style="min-width:72px">0.0 dB</span></span></div>
       <table class="bands"><thead><tr><th></th><th>型</th><th>周波数</th><th>利得</th><th>Q／傾き</th><th>チャンネル</th><th></th></tr></thead><tbody>${bandRows}</tbody></table>
-      <button class="add" style="height:28px">＋ バンドを追加する</button>
+      <button class="add" style="height:28px">＋ バンドを追加</button>
       <div class="box">
         <h4><span class="bn" style="background:var(--accent);border-color:var(--accent);color:var(--on-accent)">3</span>バンド 3</h4>
         <div class="fgrid" style="grid-template-columns:1fr 1fr 1fr">

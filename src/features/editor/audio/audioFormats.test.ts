@@ -21,7 +21,7 @@ function engineRow(id: string): { exts: string[]; body: string } | null {
 }
 
 describe('音声の形式の表', () => {
-  it('拡張子と書けるマークはエンジンの形式の表の音声の行と同じ', () => {
+  it('拡張子と書けるフラグはエンジンの形式の表の音声の行と同じ', () => {
     for (const [id, exts] of Object.entries(AUDIO_FORMAT_EXTS)) {
       const row = engineRow(id);
       expect(row, id).not.toBeNull();

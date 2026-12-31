@@ -319,7 +319,7 @@ export interface EditorViewInfo {
  * 呼ぶ順：作る（`EditorAdapterFactory`）→ `begin`（開き始め。応答の前）→ `initialViewport`（開く要求）→ `opened`
  * （セッションが届いた）→ 結果ごとに `onRejected`（拒否された編集操作があれば）→ `applyView`（表示が出た）か `onFailed`（表示
  * できなかった）→ `settle`（必ず最後。文書の差分を適用したあと）。要求そのものが通らなければ `onFailed` だけ。閉じる・
- * 開き直すと `dispose`。`Tag` は編集操作に付けるマーク（画像は仮のストローク）。
+ * 開き直すと `dispose`。`Tag` は編集操作に付ける識別子（画像は仮のストローク）。
  */
 export interface EditorAdapter<Tag = unknown> {
   /** 開き始め（コアの状態を「開いている途中」にしたあと。仮の表示を置く）。 */

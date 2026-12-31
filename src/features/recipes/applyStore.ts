@@ -33,7 +33,7 @@ interface ApplyState {
   mlInputs: MlInputSlot[];
   /** レシピの事前解析ステップ（`schema: 2`。確認画面バッジ用。M32a）。 */
   preSteps: PreAnalysisStep[];
-  /** 結果のシートの［もう一度適用する］から開いた。 */
+  /** 結果のシートの［失敗・スキップしたものをもう一度…］から開いた。 */
   retry: boolean;
   /** 適用するアイテム（選んだ順。ユニットは中のアイテムに広げたもの）。 */
   items: number[];
@@ -77,7 +77,7 @@ const CLOSED: Omit<ApplyState, never> = {
 
 export const useApplyStore = create<ApplyState>(() => ({ ...CLOSED }));
 
-/** 動いている確認のマーク。 */
+/** 動いている確認の識別子。 */
 let token: string | null = null;
 let serial = 0;
 let listening: Promise<() => void> | null = null;
@@ -99,7 +99,7 @@ const EXPAND_CHUNK = 16;
 
 /**
  * 選んだもの（アイテムとユニット）をアイテムの列に広げる（選んだ順。ユニットは中の並び。重なりは最初のものだけ）。
- * `origins` は広げたアイテムがどの選んだもの（ユニットのマーク）から来たか（一覧の並びで並べ直すときに使う）。
+ * `origins` は広げたアイテムがどの選んだもの（ユニットの ID）から来たか（一覧の並びで並べ直すときに使う）。
  */
 export async function expandEntries(entries: readonly number[]): Promise<{
   items: number[];

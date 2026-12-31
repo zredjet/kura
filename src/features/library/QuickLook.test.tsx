@@ -147,7 +147,7 @@ describe('QuickLook の素材（M11）', () => {
 describe('QuickLook と画像エディタ', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('エディタを開いている間は描かず（エディタが下に隠れない）、閉じたら開いていたマークのまま戻る', () => {
+  it('エディタを開いている間は描かず（エディタが下に隠れない）、閉じたら開いていたフラグのまま戻る', () => {
     const view = show(summary());
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     act(() => useEditorStore.setState({ phase: 'open' }));

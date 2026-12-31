@@ -43,7 +43,7 @@ describe('コンテキストの自己点検', () => {
       const player = { context: ctx, playing: true } as unknown as EditorPlayer;
       const report = contextCheck(player) as { ok: boolean; held: boolean };
       expect(report.held).toBe(held);
-      // マークがなければ、ほかのレートのコンテキストを 3 つ作ると追い出される
+      // フラグがなければ、ほかのレートのコンテキストを 3 つ作ると追い出される
       expect(report.ok).toBe(held);
       release();
       setAudioRuntimeForTest(null);

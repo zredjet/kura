@@ -494,7 +494,7 @@ export function activateSelectionToolGroup(group: SelectionToolGroup, cycle: boo
   else tools.setTool(next);
 }
 
-/** オーバーレイ表示（Q）を切り替える（手動切替なので自動戻しマークは外す）。 */
+/** オーバーレイ表示（Q）を切り替える（手動切替なので自動戻しフラグは外す）。 */
 export function toggleMaskOverlay(): void {
   const s = useImageStore.getState();
   const es = useEditorStore.getState();

@@ -84,7 +84,7 @@ fn set(node: NodeId, key: &'static str, f: impl Fn(usize) -> J + Send + Sync + '
     })
 }
 
-/// 射影 4 隅ハンドルドラッグ 1 操作分の正規化四角形（初期値 `step=0` と一度も交差せず、`step >= 1` が `step % 80 == 0` でも初期値へ折り返さない）。
+/// 射影 4 隅ハンドルドラッグ 1 操作の正規化四角形（初期値 `step=0` と一度も交差せず、`step >= 1` が `step % 80 == 0` でも初期値へ折り返さない）。
 fn free_transform_corners(step: usize) -> [[f64; 2]; 4] {
     let k = if step == 0 {
         0.0

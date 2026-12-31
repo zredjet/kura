@@ -688,7 +688,7 @@ export function runMenuAction(action: MenuAction): void {
       useViewStore.getState().toggleCollapseUnits();
     }
   } else if (action.id === 'settings') {
-    // 設定のシートは LibraryScreen の中にある。初回の画面で開いたマークを立てると、見えないまま残って次に開いた
+    // 設定のシートは LibraryScreen の中にある。初回の画面で開いたフラグを立てると、見えないまま残って次に開いた
     // ライブラリでいきなり出る（M11 の確認 F1）
     if (useLibraryStore.getState().status === 'open') {
       useSettingsStore.getState().show();

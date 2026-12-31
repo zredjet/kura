@@ -13,7 +13,7 @@
 
 import type { EditStepDto, EditStepResultDto, EditViewportDto } from '../../ipc/edit';
 
-/** ためる編集操作（`tag` は呼び出し側のマーク：仮のストロークなど）。 */
+/** ためる編集操作（`tag` は呼び出し側の識別子：仮のストロークなど）。 */
 export interface QueuedStep<T> {
   step: EditStepDto;
   tag?: T;

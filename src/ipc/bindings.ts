@@ -51,7 +51,7 @@ export const commands = {
 	 */
 	libraryCheck: () => typedError<IntegrityDto, AppError>(__TAURI_INVOKE("library_check")),
 	/**
-	 *  選んだもの（一覧の ID。ユニットはマーク付き）を `dest` に書き出すジョブを投入する。
+	 *  選んだもの（一覧の ID。ユニットはフラグ付き）を `dest` に書き出すジョブを投入する。
 	 *  書き出し先はあるフォルダで、ライブラリの中は受け付けない。`options` が null なら M9 と同じ（元の名前・形式はそのまま・
 	 *  JSON を添える）。`options.project` があれば、書き出し先がそのプロジェクトのフォルダの中であることを確認する。
 	 */
@@ -66,12 +66,12 @@ export const commands = {
 } | null) => typedError<number, AppError>(__TAURI_INVOKE("export_start", { dest, entries, options })),
 	/**
 	 *  書き出しで選べる形式（画像・音声。形式の表の順）。
-	 *  `entries`（一覧の ID・ユニットはマーク付き）を渡したとき、その中にレイヤー文書持ちの画像アイテムが
+	 *  `entries`（一覧の ID・ユニットはフラグ付き）を渡したとき、その中にレイヤー文書持ちの画像アイテムが
 	 *  1 件でもあれば画像形式一覧へレイヤー付き PSD（`"psd"`）を追加する（M22 段 4）。
 	 */
 	exportFormats: (entries: number[] | null) => typedError<ExportFormatsDto, AppError>(__TAURI_INVOKE("export_formats", { entries })),
 	/**
-	 *  選んだもの（一覧の ID。ユニットはマーク付き）の書き出す名前と形式の見本。書き出しのジョブと同じ並び・番号・ユニットの
+	 *  選んだもの（一覧の ID。ユニットはフラグ付き）の書き出す名前と形式の見本。書き出しのジョブと同じ並び・番号・ユニットの
 	 *  フォルダ（名前は `フォルダ/名前`）で、先頭の 50 件と件数（M15 段 6 の検証後の修正）。
 	 */
 	exportPreview: (entries: number[], options: ExportOptionsDto) => typedError<ExportPreviewDto, AppError>(__TAURI_INVOKE("export_preview", { entries, options })),

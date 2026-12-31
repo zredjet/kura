@@ -329,7 +329,7 @@ export function SpectrumStage() {
     return { x: e.clientX - (r?.left ?? 0), y: e.clientY - (r?.top ?? 0) };
   };
 
-  /** ポインタを載せた箇所：バンドの曲線・ピークのマーク・吹き出し。 */
+  /** ポインタを載せた箇所：バンドの曲線・ピークのマーカー・吹き出し。 */
   const hoverAt = (x: number, y: number) => {
     const c = spectrumController();
     if (!c) return;

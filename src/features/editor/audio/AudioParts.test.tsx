@@ -622,7 +622,7 @@ describe('イコライザのバンドの表とキー（M17 段 5）', () => {
     useAudioStore.setState({ eqBand: null, eqLocal: null, eqAnnounce: '' });
   });
 
-  it('右パネル：「n バンドのうち m が有効」・行（押すと選ぶ）・オンのスイッチ・バンドを追加する・選んだバンドの欄・位相の欄（M17 段 7）', () => {
+  it('右パネル：「n バンドのうち m が有効」・行（押すと選ぶ）・オンのスイッチ・バンドを追加・選んだバンドの欄・位相の欄（M17 段 7）', () => {
     openState([eqNode([bell(1_000, -5), bell(4_000, 3, false)])]);
     useEditorStore.setState({ selected: 5 });
     render(<Editor />);
@@ -735,7 +735,7 @@ describe('イコライザのバンドの表とキー（M17 段 5）', () => {
     expect(useAudioStore.getState().eqBand).toBe(1);
   });
 
-  it('⌫ はバンドだけを消し、イコライザの操作は消さない。行の ⌫ のあとフォーカスは残りの行（なければ［＋ バンドを追加する］）へ', async () => {
+  it('⌫ はバンドだけを消し、イコライザの操作は消さない。行の ⌫ のあとフォーカスは残りの行（なければ［＋ バンドを追加］）へ', async () => {
     openState([eqNode([bell(1_000, 0), bell(4_000, 0)])]);
     useEditorStore.setState({ selected: 5 });
     useAudioStore.setState({ face: 'spectrum' });

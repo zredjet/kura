@@ -1196,7 +1196,7 @@ fn stage6_confirmed_mask_view_load_paint_and_remove_mask() {
     assert_eq!(reloaded.bounds, Some(IRect::new(10, 10, 40, 30)));
     env.sel(s, SelectionOp::Clear);
 
-    // 3. PaintNodeMask（［ブラシで直す］）：1 本目で mask.paint を挿入、2 本目で既存 mask.paint へ追記
+    // 3. PaintNodeMask（［ブラシで修正］）：1 本目で mask.paint を挿入、2 本目で既存 mask.paint へ追記
     let p1 = env.step(
         s,
         vec![Step::PaintNodeMask {

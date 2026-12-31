@@ -15,7 +15,7 @@ import { editTileUrl } from '../ipc/media';
 const K = 'kura://localhost';
 /** 目録の決まった名前（kura-devtools の selftest::MANIFEST_HASH と同じ）。 */
 export const MANIFEST_HASH = '5e1f7e57'.repeat(8);
-/** SVG のスクリプトが動いたときに親へ送るマーク。 */
+/** SVG のスクリプトが動いたときに親へ送る識別子。 */
 const SVG_SCRIPT_RAN = 'kura-selftest-svg-script-ran';
 
 type Fixture = { hash: string; ext?: string };

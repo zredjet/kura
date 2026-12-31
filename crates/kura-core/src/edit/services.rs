@@ -849,7 +849,7 @@ mod tests {
     }
 
     /// M32a：優先調停キュー `MlArbiter` は `Interactive` を待機中の `Bulk` より先に通し、
-    /// `Bulk` は `Busy` で即失敗せず待機し、中止印が立ったら速やかに `Canceled` を返す。
+    /// `Bulk` は `Busy` で即失敗せず待機し、中止フラグが立ったら速やかに `Canceled` を返す。
     #[test]
     fn ml_arbiter_prioritizes_interactive_and_cancels_waiting_bulk() {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -898,7 +898,7 @@ mod tests {
         }
         std::thread::sleep(Duration::from_millis(20));
 
-        // もう 1 つの Bulk は待機中に中止印を立てると即座に Canceled で抜ける
+        // もう 1 つの Bulk は待機中に中止フラグを立てると即座に Canceled で抜ける
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let a3 = arbiter.clone();
         let cf = cancel_flag.clone();

@@ -1947,7 +1947,7 @@ pub fn ml_remove_background_with_generator_op(
     outcome
 }
 
-/// `ml_remove_background` のグラフ 1 手書き換え本体（成功時は `(created_ids, マスク付きレイヤー ID)` を返す）。
+/// `ml_remove_background` のグラフを 1 操作で書き換える処理の本体（成功時は `(created_ids, マスク付きレイヤー ID)` を返す）。
 fn apply_remove_bg_graph(
     editor: &Editor,
     st: &mut State,

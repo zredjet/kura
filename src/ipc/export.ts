@@ -55,7 +55,7 @@ export function exportFormats(entries?: number[] | null): Promise<ExportFormatsD
 }
 
 /**
- * 選んだもの（一覧の ID。ユニットはマーク付き）の書き出す名前と形式の見本（書き出しのジョブと同じ並び・番号・ユニットの
+ * 選んだもの（一覧の ID。ユニットはフラグ付き）の書き出す名前と形式の見本（書き出しのジョブと同じ並び・番号・ユニットの
  * フォルダ。先頭の 50 件と、書き出す件数）。
  */
 export function previewExportNames(

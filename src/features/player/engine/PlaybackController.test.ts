@@ -632,7 +632,7 @@ describe('シーク（ADR-230）', () => {
     expect(h.last().phase).not.toBe('ended');
   });
 
-  it('ドラッグ中は要素だけ止めて再生中のマークは保ち、離したら続きから鳴らす', async () => {
+  it('ドラッグ中は要素だけ止めて再生中のフラグは保ち、離したら続きから鳴らす', async () => {
     const h = setup([item(1, 'video'), item(2, 'video')]);
     h.controller.start(queueOf([1, 2]));
     await advance(0);

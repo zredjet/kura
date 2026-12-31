@@ -144,7 +144,7 @@ export class PeakTileCache {
     return e;
   }
 
-  /** 使ったマークを付けずに見る（描く前の確認）。 */
+  /** 使用順を更新せずに見る（描く前の確認）。 */
   peek(bin: number, tile: number): PeakTile | undefined {
     return this.entries.get(PeakTileCache.key(bin, tile))?.tile;
   }

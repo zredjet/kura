@@ -397,7 +397,7 @@ impl MlMaskProvider for FakeMlProvider {
         if matches!(*self.mode.lock().unwrap(), FakeMode::AlwaysEmpty) {
             return Ok(MlMaskOutcome::Empty);
         }
-        // 埋め込み先頭 2 バイトからエンコード時の先頭輝度印を取得し、画像変更を再生成テストで反映する
+        // 埋め込み先頭 2 バイトからエンコード時の先頭の輝度の値を取得し、画像変更を再生成テストで反映する
         let emb_head = std::fs::read(req.embedding_dir.join(sam2::IMAGE_EMB_FILE))
             .map_err(|e| MlWorkerError::Failed(e.to_string()))?;
         let shift: i32 = if emb_head.len() >= 2 && (emb_head[0] & 0x3F) >= 32 {
@@ -5039,7 +5039,7 @@ fn ml_sam_select_caches_embedding_and_assets_supports_modes_undo_and_feeds_lama_
         other => panic!("expected Applied for Intersect mode, got {other:?}"),
     };
 
-    // 5. Undo で 1 手前へ戻せる
+    // 5. Undo で 1 つ前へ戻せる
     let undone = match selection_op(&env.env(), &sid, SelectionOp::Undo, &ivp).unwrap() {
         SelectionOpOutcome::Shown(sum) => sum,
         other => panic!("expected Shown on selection undo, got {other:?}"),

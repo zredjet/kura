@@ -56,7 +56,7 @@ Vision／Core ML のテンソル確保は Rust の `ReturningAllocator` の外�
 - **`SelectionExpr::FixedMask { hash: Digest }`**（`crates/kura-core/src/edit/editor/selection.rs`）：
   - `SelectionExpr::PrimaryMask` と同型で、`reads_image_pixels() == false`（露出等の変更で自動再計算しない）。
   - `expand_into` は `InputRole::Fixed { hash }` スロットを解決（既存スロット再利用または新規追加）して `mask.refine(0, 0, false)` を接続する（`mask.paint`／`mask.refine`／`mask.combine`／`image.transform`／`image.warp` へ直結）。
-  - `parse_mask_expr` は `PortRef::Input { id }` が `InputRole::Fixed`（`Gray8`／`Gray16`）のとき `SelectionExpr::FixedMask { hash }` へ逆変換する。これにより、生成した選択範囲・レイヤーマスクのすべてで **4 結合モード（新規／足す `⇧`／引く `⌥`／重なり `⇧⌥`）**・**`［整える ▾］`**・**`［ブラシで直す］`**・**`［選択範囲を変形］`**・**`［選択範囲に戻す］`**・**PSD `-2` ユーザーマスク書き出し** がそのまま動作する。
+  - `parse_mask_expr` は `PortRef::Input { id }` が `InputRole::Fixed`（`Gray8`／`Gray16`）のとき `SelectionExpr::FixedMask { hash }` へ逆変換する。これにより、生成した選択範囲・レイヤーマスクのすべてで **4 結合モード（新規／足す `⇧`／引く `⌥`／重なり `⇧⌥`）**・**`［整える ▾］`**・**`［ブラシで修正］`**・**`［選択範囲を変形］`**・**`［選択範囲に戻す］`**・**PSD `-2` ユーザーマスク書き出し** がそのまま動作する。
 - **被写体選択・人物選択（`edit_ml_select`）**：
   - 出力 0（現キャンバス合成結果、`full_w × full_h`）をセッションロック内で短時間取得（または等倍描画）したのち **セッションロックを解放して** `--kura-ml-worker` を実行する（推論中もキャンセルや UI 応答を妨げない）。完了時に `session` 生存・`rev`・**`selection_gen`**・出力寸法不変を照合し、いずれかが変化していた場合（`Superseded`）または中止された場合（`Canceled`）は **`output.png` を `blobs`/`edit_ml_assets` へ登録せず即破棄** する。一致時のみ Pin-before-commit で台帳登録し、`combine_selection` で選択範囲へ反映する。
 - **非破壊「背景を削除」（`edit_ml_remove_background`）**：

@@ -62,7 +62,7 @@ export const DEFAULT_SAVE_AS_NAME = '{名前} のコピー';
 export const DEFAULT_SHEET_NAME = '{名前} のシート';
 
 /**
- * 事前チェック（描かずに確認する）。`token` は呼び出し側が決めるマークで、進捗のイベントと中止に使う。中止すると code が
+ * 事前チェック（描かずに確認する）。`token` は呼び出し側が決める識別子で、進捗のイベントと中止に使う。中止すると code が
  * `Conflict` の AppError で失敗する（Rust の Canceled。エディタを開く途中の中止と同じ）。
  */
 export function precheckBatch(token: string, request: BatchRequestDto): Promise<BatchPrecheckDto> {

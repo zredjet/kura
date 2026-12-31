@@ -611,7 +611,7 @@ function down(e: KeyboardEvent, key: string): boolean | null {
     if (!e.altKey && nudgeCropRect(key, e.shiftKey)) return true;
   }
   // 押している間だけのツール（メニューが送ったキーでは替えない：離したキーが来ず、戻らなくなる）
-  // 確定済みマスクブラシ編集（［ブラシで直す］）中は ⌥＝減算ブラシを優先するためスポイトにしない
+  // 確定済みマスクブラシ編集（［ブラシで修正］）中は ⌥＝減算ブラシを優先するためスポイトにしない
   // コピースタンプ／修復ブラシ中は ⌥＝ソース指定モード（スポイトへ切り替えない）
   if (key === 'Alt') {
     if (isReplayed(e)) return false;
@@ -659,7 +659,7 @@ function down(e: KeyboardEvent, key: string): boolean | null {
       }
       return null;
     }
-    // 確定済みマスクブラシ編集（［ブラシで直す］）・自由変形／ワープ・遠近の補正中にキャンバス側で ⌫ を押しても操作削除や選択消去へ誤爆させない
+    // 確定済みマスクブラシ編集（［ブラシで修正］）・自由変形／ワープ・遠近の補正中にキャンバス側で ⌫ を押しても操作削除や選択消去へ誤爆させない
     if (s.maskPaintMode || s.freeTransform || s.perspective) return true;
     // M25 段 6：ベクターペン（P）で選択中のアンカー点がある間はレイヤー削除ではなくアンカー点のみ 1 操作削除する
     if (

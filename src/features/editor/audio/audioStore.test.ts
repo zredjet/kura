@@ -546,7 +546,7 @@ describe('音声のアダプタ', () => {
     });
   });
 
-  it('ラウドネス：計測している間（Measuring）は前の値を残して古いマークにし、Ready が届いたら替える', async () => {
+  it('ラウドネス：計測している間（Measuring）は前の値を残して「古い」フラグを付け、Ready が届いたら替える', async () => {
     vi.mocked(measureEdit).mockImplementation(async () => READY(ID));
     await open();
     expect(useAudioStore.getState().loudness).toEqual(READY(ID));
@@ -709,7 +709,7 @@ describe('フェードの曲線', () => {
     expect(overlayOf(useAudioStore.getState()).fade).toMatchObject({ inEnd: 2000, handles: true });
   });
 
-  it('曲線の見かけの始まり・終わりはマークのまま渡す（下流で切られると出力の外・写像できなければ null）。ノードがなければ 0 と出力の長さ', async () => {
+  it('曲線の見かけの始まり・終わりはマーカーのまま渡す（下流で切られると出力の外・写像できなければ null）。ノードがなければ 0 と出力の長さ', async () => {
     await open(
       view({
         nodes: [
@@ -761,7 +761,7 @@ describe('編集中の試聴と排他', () => {
     await flush();
   }
 
-  it('Space：プレーヤーを一時停止・試聴と効果音を止め、出力の PCM を取って鳴らす（コンテキストに使用中のマーク）', async () => {
+  it('Space：プレーヤーを一時停止・試聴と効果音を止め、出力の PCM を取って鳴らす（コンテキストに使用中のフラグ）', async () => {
     await open();
     usePlayerStore.setState({
       active: true,
@@ -1271,7 +1271,7 @@ describe('スペクトルの面の点の編集操作（M17 段 5）', () => {
     expect(useAudioStore.getState().eqLocal).toBeNull();
   });
 
-  it('ドラッグの間は面もツールも替えない。離したら編集操作の番号つきで手元の値を残し、ドラッグのマークを下ろす', async () => {
+  it('ドラッグの間は面もツールも替えない。離したら編集操作の番号つきで手元の値を残し、ドラッグのフラグを下ろす', async () => {
     const c = await openSpectrum(eqDoc([band]));
     const x = c.xOfFreq(1_000);
     const y = c.yOfEqDb(0);

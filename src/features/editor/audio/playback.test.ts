@@ -233,7 +233,7 @@ describe('編集中の試聴の置き方', () => {
     expect(placed[1]?.[0]).toBe(Math.ceil((ctx.currentTime + LEAD_SECONDS) * R));
   });
 
-  it('選択の終わりで止まり、止まった位置を通知してコンテキストのマークを外す', () => {
+  it('選択の終わりで止まり、止まった位置を通知してコンテキストのフラグを外す', () => {
     const t = setup();
     t.player.play({ from: 1000, end: 2000, source: 'edited', info: t.info });
     expect(t.pool.isHeld(R)).toBe(true);

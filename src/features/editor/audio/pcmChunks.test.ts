@@ -137,7 +137,7 @@ describe('PCM から列を埋める', () => {
   });
 });
 
-describe('取れなかったマーク', () => {
+describe('取れなかったフラグ', () => {
   it('期限（1 秒から倍々で 8 秒まで）の前は取らず、過ぎたら取り直してよい。取れたら数え直す', () => {
     let now = 0;
     const marks = new FailureMarks(() => now);

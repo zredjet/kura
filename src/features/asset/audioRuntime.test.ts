@@ -64,7 +64,7 @@ describe('使い終えたコンテキストを閉じる', () => {
   });
 
   // M13：エディタが鳴らしている間は、試聴・効果音を使い終えても閉じない
-  it('holdAudio のマークがある間は閉じず、外してから 15 秒で閉じる（2 回外しても数え違えない）', () => {
+  it('holdAudio のフラグがある間は閉じず、外してから 15 秒で閉じる（2 回外しても数え違えない）', () => {
     const release = holdAudio();
     touchAudio();
     vi.advanceTimersByTime(IDLE_CLOSE_MS * 3);

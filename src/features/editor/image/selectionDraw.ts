@@ -761,7 +761,7 @@ export function drawSelectionOverlay(args: DrawSelectionOverlayArgs): void {
   const overlayCss = maskOverlayTone === 'scrim' ? colors.scrim : colors.overlay;
   const overlayRgba = maskOverlayTone === 'scrim' ? colors.scrimRgba : colors.overlayRgba;
 
-  // 1. オーバーレイ表示（確定済み操作の［キャンバスにオーバーレイを表示］／［ブラシで直す］、または選択範囲の Q オーバーレイ表示）
+  // 1. オーバーレイ表示（確定済み操作の［キャンバスにオーバーレイを表示］／［ブラシで修正］、または選択範囲の Q オーバーレイ表示）
   const drawGridOverlay = (grid: MaskTileGrid | null, gridCache: SelectionTileCache) => {
     ctx.save();
     ctx.beginPath();

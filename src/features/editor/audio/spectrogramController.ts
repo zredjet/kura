@@ -706,7 +706,7 @@ export class SpectrogramController {
         const status =
           err instanceof WaveHttpError ? err.status : (err as { status?: unknown }).status;
         if (status === 404) {
-          // ストアから追い出された：表示を再要求し、その結果の ready で取り直す（マークは付けない）
+          // ストアから追い出された：表示を再要求し、その結果の ready で取り直す（フラグは付けない）
           this.waitingView.add(k);
           this.options.onStale?.();
         } else {

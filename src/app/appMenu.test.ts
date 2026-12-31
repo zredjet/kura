@@ -332,7 +332,7 @@ describe('appMenuItems', () => {
     expect(settings.accelerator).toBe('CmdOrCtrl+,');
     settings.action?.('');
     expect(run).toHaveBeenCalledWith({ kind: 'command', id: 'settings' });
-    // M11 の確認 F1：初回の画面で押すと、見えないまま開いたマークが残り、次に開いたライブラリでいきなり出ていた
+    // M11 の確認 F1：初回の画面で押すと、見えないまま開いたフラグが残り、次に開いたライブラリでいきなり出ていた
     useSettingsStore.setState({ open: false });
     useLibraryStore.setState({ status: 'none' });
     runMenuAction({ kind: 'command', id: 'settings' });
@@ -526,7 +526,7 @@ describe('replayKey', () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]).toMatchObject({ key: 's', code: 'KeyS', metaKey: true, altKey: true });
     expect(seen[0]?.target).toBe(button);
-    // メニューが送ったキーのマーク（エディタの押している間だけのツールは、このキーでは替えない）
+    // メニューが送ったキーのフラグ（エディタの押している間だけのツールは、このキーでは替えない）
     expect(isReplayed(seen[0] as KeyboardEvent)).toBe(true);
   });
 });

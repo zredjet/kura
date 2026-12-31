@@ -111,7 +111,7 @@ export interface ControllerDeps {
   report: (report: SlotReport, sessionId: number | null) => Promise<boolean>;
   /** プロキシを先に作ってもらう。 */
   requestProxies: (ids: number[], force: boolean) => Promise<unknown>;
-  /** 再生用の URL。`attempt` は作り直したプロキシを読み直すためのマーク。 */
+  /** 再生用の URL。`attempt` は作り直したプロキシを読み直すための番号。 */
   playUrl: (hash: string, attempt: number) => string;
   /** 画像を先に decode する。 */
   preloadImage: (url: string) => void;

@@ -786,7 +786,7 @@ pub(in crate::edit::editor) fn apply_selection_crop(
     Ok(created)
 }
 
-// ===== 確定済みマスクへのブラシ加筆（段 6：`［ブラシで直す］`）＆マスク取り外し（段 6：`［マスクを外す］`） =====
+// ===== 確定済みマスクへのブラシ加筆（段 6：`［ブラシで修正］`）＆マスク取り外し（段 6：`［マスクを外す］`） =====
 
 /// グラフ内でノード `id` を参照している箇所（ノード入力＋出力）の総数を数える。
 pub(super) fn consumer_count(snap: &Snapshot, id: NodeId) -> usize {

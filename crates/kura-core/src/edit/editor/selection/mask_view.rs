@@ -521,7 +521,7 @@ fn is_empty_mask_shape(by_id: &BTreeMap<NodeId, &Node>, base_port: PortRef, port
 }
 
 /// 確定済みマスク付き操作（`layer.blend` / `mask.fill` / `mask.erase`）のマスクブランチを評価して公開する（`edit_mask_view` の本体）。
-/// 段 6 の右パネル `24×18px` サムネイルおよび `［ブラシで直す］` オーバーレイ表示のタイルを `/edit/{session}/mask/{key}/{level}/{tx}/{ty}` で配る。
+/// 段 6 の右パネル `24×18px` サムネイルおよび `［ブラシで修正］` オーバーレイ表示のタイルを `/edit/{session}/mask/{key}/{level}/{tx}/{ty}` で配る。
 pub fn mask_view(
     env: &EditorEnv<'_>,
     session: &str,

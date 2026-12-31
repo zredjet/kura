@@ -355,7 +355,7 @@ describe('開いているライブラリから別のライブラリを開く・�
   });
 
   // M11 の確認 F1：設定のシート（LibraryScreen の中）のライブラリのタブから切り替えに失敗すると、初回の画面では
-  // シートごと外れるのに開いたマークが残り、次に開いたライブラリでいきなり設定のシートが出ていた
+  // シートごと外れるのに開いたフラグが残り、次に開いたライブラリでいきなり設定のシートが出ていた
   it('初回の画面に戻ったら、設定のシートも閉じる', async () => {
     useLibraryStore.setState({ status: 'open', info, list });
     useSettingsStore.getState().show('library');

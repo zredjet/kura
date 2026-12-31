@@ -8,7 +8,7 @@
  *   256 未満は PCM で描く：見えている区間をチャンクにそろえてビューポートの `spans` に入れて要求し、結果の `valid` に
  *   入ったチャンクを `/edit/{s}/{rev}/pcm/{a}-{b}` で取る（`kura` チャンクの先頭・長さ・デコーダ `kura-edit/1:{samplesId}`
  *   を確認する）。届くまでは最も細かいレベルで描く。
- * - 取れなかった PCM のチャンクはマークを付け、期限（1 秒から倍々で 8 秒まで）が来たら取り直す（503 の Busy もある）。
+ * - 取れなかった PCM のチャンクはフラグを付け、期限（1 秒から倍々で 8 秒まで）が来たら取り直す（503 の Busy もある）。
  * - 表示の結果を受けたら：`changed` に掛かる PCM のチャンクを捨て、`peaks.changed` に掛かるタイルを捨てる。
  *   `peaks.pending` か `work` が真なら（ラウドネスを計測している間も：`setExtraWork`）、操作が止まって 150 ms たったら
  *   `work: true` で再要求する（同じビューポートでも送る）。そのあと処理が残っている間は、その要求の応答が届いたら次のタスク
@@ -139,7 +139,7 @@ export interface WaveColors {
   overviewFrame: string;
   /** メディアの上の文字（スペクトログラムのレーンの周波数と名前。M17 段 8）。 */
   mediaText: string;
-  /** 圧縮量の重ねの塗り・目盛りの線・最も深い箇所のマークの縁（M18 段 5）。 */
+  /** 圧縮量の重ねの塗り・目盛りの線・最も深い箇所のマーカーの縁（M18 段 5）。 */
   grFill: string;
   grTick: string;
   markerRing: string;
@@ -217,7 +217,7 @@ export interface WaveGr {
   scale: GrScale;
   /** ラベルに添える言葉（どのレーンにも系列の最も深い量を描くとき。チャンネルごとなら null）。 */
   note: 'midSide' | 'channels' | null;
-  /** 見えている範囲の最も深い箇所（マークと吹き出し）。 */
+  /** 見えている範囲の最も深い箇所（マーカーと吹き出し）。 */
   deepest: GrDeepest | null;
 }
 
@@ -1181,7 +1181,7 @@ export class WaveController {
       });
   }
 
-  /** PCM を取れなかった：マークを付け、期限が来たら取り直す（503 の Busy のような一時的な失敗があるため）。 */
+  /** PCM を取れなかった：フラグを付け、期限が来たら取り直す（503 の Busy のような一時的な失敗があるため）。 */
   private pcmFailed(key: string): void {
     this.failedPcm.fail(key);
     this.retryIn(this.failedPcm.waitOf(key) ?? FAIL_RETRY_MS);

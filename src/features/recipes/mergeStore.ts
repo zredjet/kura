@@ -28,7 +28,7 @@ interface MergeState {
   phase: 'closed' | 'preparing' | 'checking' | 'ready' | 'error';
   /** 選んだ順に広げたアイテム。 */
   selected: number[];
-  /** 広げたアイテムがどの選んだもの（ユニットのマーク）から来たか。 */
+  /** 広げたアイテムがどの選んだもの（ユニットの ID）から来たか。 */
   origins: Map<number, number>;
   /** シートの引数を変えたあと、まだ再確認していない（見込みが古い）。 */
   stale: boolean;
@@ -94,7 +94,7 @@ function listen(): void {
 }
 
 /**
- * 一覧の並びに並べ替える（一覧にないものは後ろに選んだ順で）。ユニットから広げたアイテムは、一覧のユニットのマークの位置
+ * 一覧の並びに並べ替える（一覧にないものは後ろに選んだ順で）。ユニットから広げたアイテムは、一覧のユニットの行の位置
  * （`origins`）に並べ、同じユニットの中は広げた順のまま。
  */
 export function inListOrder(

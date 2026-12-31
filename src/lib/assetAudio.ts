@@ -94,8 +94,8 @@ type ContextKey = number | 'device';
  * コンテキストを元のレートごとに 1 つだけ持って使い回す（新しく使ったものを後ろへ）。`max` を超えたら、いちばん長く使っていない
  * ものを閉じる。持ち主（ライブラリの画面）を離れるときに `closeAll` で全部閉じる。
  *
- * 鳴らし続ける利用側（エディタの再生。M13）は `hold` で使用中のマークを立てる。マークのあるコンテキストは追い出さない（マークのないものが
- * なければ上限を超えて作る）。マークはキー（レート）に付くので、作る前に立ててもよい。
+ * 鳴らし続ける利用側（エディタの再生。M13）は `hold` で使用中のフラグを立てる。フラグのあるコンテキストは追い出さない（フラグのないものが
+ * なければ上限を超えて作る）。フラグはキー（レート）に付くので、作る前に立ててもよい。
  */
 export class ContextPool {
   private readonly contexts = new Map<ContextKey, ContextLike>();
@@ -139,7 +139,7 @@ export class ContextPool {
     return ctx;
   }
 
-  /** レート `rate` のコンテキストに使用中のマークを立てる（戻り値で外す。2 回呼んでも 1 回だけ外す）。 */
+  /** レート `rate` のコンテキストに使用中のフラグを立てる（戻り値で外す。2 回呼んでも 1 回だけ外す）。 */
   hold(rate?: number): () => void {
     const key: ContextKey = rate ?? 'device';
     this.holds.set(key, (this.holds.get(key) ?? 0) + 1);
@@ -158,7 +158,7 @@ export class ContextPool {
     return this.contexts.get(rate ?? 'device');
   }
 
-  /** 使用中のマークがあるか。 */
+  /** 使用中のフラグがあるか。 */
   isHeld(rate?: number | 'device'): boolean {
     return (this.holds.get(rate ?? 'device') ?? 0) > 0;
   }
@@ -219,7 +219,7 @@ export type AuditionOutcome =
 
 /** コンテキストを始めてから最初の音までの余裕（秒）。 */
 const LEAD_IN_SECONDS = 0.05;
-/** 取得を待つ間に止めた・次を始めたマーク。 */
+/** 取得を待つ間に止めた・次を始めたことを表す値。 */
 const SUPERSEDED = Symbol('superseded');
 
 /** コンテキストを取る（そのレートのコンテキストを作れない環境では NotSupportedError になるので null）。 */

@@ -275,7 +275,7 @@ async function followFailedSwitch(
     }
   }
   resetForLibrary();
-  // 設定のシートは LibraryScreen の中にあり、初回の画面ではシートごと外れる。開いたマークを残すと、次に開いたライブラリで
+  // 設定のシートは LibraryScreen の中にあり、初回の画面ではシートごと外れる。開いたフラグを残すと、次に開いたライブラリで
   // いきなり出る（M11 の確認 F1。シートのライブラリのタブから切り替えたとき）
   useSettingsStore.getState().close();
   set({

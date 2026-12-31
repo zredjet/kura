@@ -661,7 +661,7 @@ export function updateWarpPoint(index: number, nextNormPt: Vec2, liveBadge?: str
   dispatchFreeTransformPreview(next);
 }
 
-/** ワープの形プリセット（`なし`/`アーチ`/`マーカー`/`膨らみ`/`魚眼`/`波`）を適用する。 */
+/** ワープの形プリセット（`なし`/`アーチ`/`旗`/`膨らみ`/`魚眼`/`波`）を適用する。 */
 export function setFreeTransformWarpPreset(preset: WarpPresetId): void {
   const ft = useImageStore.getState().freeTransform;
   if (!ft || ft.mode !== 'warp') return;

@@ -99,7 +99,7 @@ export function controlOwnsKey(target: EventTarget | null, key: string): boolean
 
 const replayed = new WeakSet<Event>();
 
-/** メニューが送ったキーのマークを付ける。 */
+/** メニューが送ったキーのフラグを付ける。 */
 export function markReplayed(e: Event): void {
   replayed.add(e);
 }

@@ -64,7 +64,7 @@ describe('キーの受け方の判定', () => {
     }
   });
 
-  it('メニューが送ったキーのマーク', () => {
+  it('メニューが送ったキーのフラグ', () => {
     const e = new KeyboardEvent('keydown', { key: ' ' });
     expect(isReplayed(e)).toBe(false);
     markReplayed(e);

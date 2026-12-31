@@ -458,7 +458,7 @@ describe('コンテキストの使い回し（元のレートごとに 1 つ）'
   });
 
   // M13：エディタが鳴らしているコンテキストは、効果音・試聴が別のレートでコンテキストを作っても閉じない
-  it('使用中のマークのあるコンテキストは追い出さず、マークのないものから閉じる（なければ上限を超えて作る）', () => {
+  it('使用中のフラグのあるコンテキストは追い出さず、フラグのないものから閉じる（なければ上限を超えて作る）', () => {
     const { create, contexts } = fakeFactory();
     const pool = new ContextPool(create, 2);
     const release44 = pool.hold(44_100);
@@ -472,7 +472,7 @@ describe('コンテキストの使い回し（元のレートごとに 1 つ）'
     release44(); // 2 回呼んでも 1 回だけ外す
     expect(pool.isHeld(44_100)).toBe(false);
     expect(pool.isHeld(48_000)).toBe(true);
-    pool.get(96_000); // マークのない最も古いもの（44.1k）から閉じる
+    pool.get(96_000); // フラグのない最も古いもの（44.1k）から閉じる
     expect(contexts.map((c) => [c.requested, c.closed])).toEqual([
       [44_100, true],
       [48_000, false],
@@ -483,7 +483,7 @@ describe('コンテキストの使い回し（元のレートごとに 1 つ）'
     expect(pool.isHeld(48_000)).toBe(false);
   });
 
-  it('マークを重ねたら、すべて外すまで使用中', () => {
+  it('フラグを重ねたら、すべて外すまで使用中', () => {
     const pool = new ContextPool(fakeFactory().create);
     const a = pool.hold(48_000);
     const b = pool.hold(48_000);

@@ -1708,7 +1708,7 @@ fn random_edit(r: &mut ChaCha8Rng, g: &Graph, sticky: &mut Option<(NodeId, Strin
     }
 }
 
-/// 1 操作ぶんの結果（照合と、同じ列を 2 回適用したときの照合に使う）。
+/// 1 操作の結果（照合と、同じ列を 2 回適用したときの照合に使う）。
 #[derive(Debug, PartialEq)]
 struct StepTrace {
     /// 何をしたか（`commit:SetParam` など）。

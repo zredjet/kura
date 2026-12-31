@@ -118,12 +118,12 @@ export class DynTileCache {
     return this.entries.size;
   }
 
-  /** 使ったマークを付けずに見る。 */
+  /** 使用順を更新せずに見る。 */
   peek(key: string, bin: number, tile: number): DynTile | undefined {
     return this.entries.get(DynTileCache.id(key, bin, tile))?.tile;
   }
 
-  /** 使ったマークを付けて見る（後ろへ）。 */
+  /** 使用順を更新して見る（後ろへ）。 */
   get(key: string, bin: number, tile: number): DynTile | undefined {
     const k = DynTileCache.id(key, bin, tile);
     const e = this.entries.get(k);
