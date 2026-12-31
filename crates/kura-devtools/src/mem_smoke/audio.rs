@@ -916,12 +916,7 @@ fn verify_loop_crossfade_wav(path: &Path) {
             (8, false) => (f64::from(buf[0]) - 128.0) / 128.0,
             (16, false) => f64::from(i16::from_le_bytes([buf[0], buf[1]])) / 32_768.0,
             (24, false) => {
-                let raw = i32::from_le_bytes([buf[0], buf[1], buf[2], 0]) >> 8;
-                let signed = if raw & 0x80_0000 != 0 {
-                    raw | !0x00ff_ffff
-                } else {
-                    raw
-                };
+                let signed = i32::from_le_bytes([0, buf[0], buf[1], buf[2]]) >> 8;
                 f64::from(signed) / 8_388_608.0
             }
             (32, false) => {

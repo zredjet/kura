@@ -650,7 +650,7 @@ pub fn find_seamless_loop_points(
         },
     }
 
-    let (head_rev, channels, frames, s_lo, s_hi, e_lo, e_hi, r, w, data) = {
+    let (head_rev, eval_channels, frames, s_lo, s_hi, e_lo, e_hi, r, w, data) = {
         let guard = editor.lock_state();
         let st = guard.as_ref().ok_or(EditorError::NoSession)?;
         if st.needs_reopen {
@@ -708,7 +708,7 @@ pub fn find_seamless_loop_points(
         let e_lo = end.saturating_sub(pad);
         let e_hi = end.saturating_add(pad).min(frames);
         let area = Area::span(s_lo, s_hi).union(&Area::span(e_lo, e_hi));
-        let channels = usize::from(channels);
+        let mut eval_channels = usize::from(channels);
 
         // 実効ループ書き手が有効な audio.loop_crossfade で下流が時間恒等のみなら、
         // 既存クロスフェードの合成済み末尾に引っ張られないよう入力ポートを評価する
@@ -727,6 +727,12 @@ pub fn find_seamless_loop_points(
                 return None;
             }
             let pr = st.plan.node_port(target.node, PortSide::Input).ok()?;
+            if let Shape::Audio {
+                channels: in_ch, ..
+            } = target.input
+            {
+                eval_channels = usize::from(in_ch);
+            }
             Some((target.node, pr))
         });
 
@@ -777,7 +783,16 @@ pub fn find_seamless_loop_points(
             }
         };
         (
-            head_rev, channels, frames, s_lo, s_hi, e_lo, e_hi, r, w, data,
+            head_rev,
+            eval_channels,
+            frames,
+            s_lo,
+            s_hi,
+            e_lo,
+            e_hi,
+            r,
+            w,
+            data,
         )
     };
 
@@ -788,7 +803,7 @@ pub fn find_seamless_loop_points(
     let budget = editor.runtime.budget().clone();
     let sample_count = (s_hi - s_lo).saturating_add(e_hi - e_lo);
     let planes_bytes = sample_count
-        .saturating_mul(channels as u64)
+        .saturating_mul(eval_channels as u64)
         .saturating_mul(4);
     let mono_bytes = sample_count.saturating_mul(8);
     let buf_bytes = planes_bytes.saturating_add(mono_bytes);
@@ -818,8 +833,8 @@ pub fn find_seamless_loop_points(
             }
             (
                 lease,
-                read(&value, channels, s_lo, s_hi)?,
-                read(&value, channels, e_lo, e_hi)?,
+                read(&value, eval_channels, s_lo, s_hi)?,
+                read(&value, eval_channels, e_lo, e_hi)?,
             )
         }
         SourceData::Render {
@@ -862,9 +877,9 @@ pub fn find_seamless_loop_points(
                 Some((node, _)) => {
                     let s_len = (s_hi - s_lo) as usize;
                     let e_len = (e_hi - e_lo) as usize;
-                    let mut s_planes = Vec::with_capacity(channels);
-                    let mut e_planes = Vec::with_capacity(channels);
-                    for _ in 0..channels {
+                    let mut s_planes = Vec::with_capacity(eval_channels);
+                    let mut e_planes = Vec::with_capacity(eval_channels);
+                    for _ in 0..eval_channels {
                         s_planes.push(try_vec(s_len, 0.0f32).map_err(|e| {
                             EditorError::from_engine("標本バッファを確保できません", e)
                         })?);
@@ -928,8 +943,8 @@ pub fn find_seamless_loop_points(
                             }
                         })?;
                     (
-                        read(&drawn.value, channels, s_lo, s_hi)?,
-                        read(&drawn.value, channels, e_lo, e_hi)?,
+                        read(&drawn.value, eval_channels, s_lo, s_hi)?,
+                        read(&drawn.value, eval_channels, e_lo, e_hi)?,
                     )
                 }
             };
@@ -1243,6 +1258,70 @@ mod tests {
             (found.end - found.start) % 80,
             0,
             "must snap to true pre-crossfade period: {found:?}"
+        );
+        assert_ne!((found.start, found.end), (1_623, 6_459));
+    }
+
+    #[test]
+    fn editor_find_seamless_loop_points_preserves_input_channels_before_mono() {
+        use super::super::session_tests::*;
+        use crate::edit::editor::Viewport;
+        let env = Env::new();
+        let rate = 8_000u32;
+        let frames = 8_000u64;
+        // L=0, R=200 Hz（周期 40 サンプル）。audio.mono の下流でも入力の 2 チャンネルを読むこと
+        let wav_bytes = {
+            let left = vec![0.0f32; frames as usize];
+            let right: Vec<f32> = (0..frames)
+                .map(|i| {
+                    (0.8 * (2.0 * std::f64::consts::PI * 200.0 * i as f64 / f64::from(rate)).sin())
+                        as f32
+                })
+                .collect();
+            let a = kura_engine::value::Audio::new(
+                rate,
+                vec![std::sync::Arc::new(left), std::sync::Arc::new(right)],
+                kura_engine::value::AudioMeta::default(),
+            )
+            .unwrap();
+            kura_engine::codec::CodecSet::pinned()
+                .encode_bytes(
+                    &kura_engine::Value::Audio(std::sync::Arc::new(a)),
+                    "wav",
+                    &serde_json::json!({ "bits": 16 }),
+                    &kura_engine::NoMonitor,
+                )
+                .unwrap()
+                .0
+        };
+        let id = add_audio(&env.lib, &wav_bytes, "wav");
+        let opened = env.open(id);
+        let s = opened.session.clone();
+        let vp = Viewport::audio_idle();
+        let out = env.step(
+            &s,
+            vec![
+                add(
+                    0,
+                    "audio.loop_crossfade",
+                    serde_json::json!({
+                        "loop": { "start": 1_623, "end": 6_459 },
+                        "fadeMs": 200.0,
+                        "curve": "equalPower",
+                    }),
+                ),
+                add(1, "audio.mono", serde_json::json!({})),
+            ],
+            &vp,
+        );
+        assert!(out.rejected.is_none(), "{:?}", out.rejected);
+        let editor_env = env.env();
+        let found = find_seamless_loop_points(&editor_env, &s, 1_623, 6_459, Some(200)).unwrap();
+        assert!(found.correlation > 0.99, "corr={}", found.correlation);
+        assert_eq!(
+            (found.end - found.start) % 40,
+            0,
+            "must snap to true R-channel period: {found:?}"
         );
         assert_ne!((found.start, found.end), (1_623, 6_459));
     }

@@ -117,7 +117,7 @@ export function reusableLoopCrossfadeNode(
       const start = p && typeof p === 'object' && !Array.isArray(p) ? p.start : undefined;
       const end = p && typeof p === 'object' && !Array.isArray(p) ? p.end : undefined;
       const vn = view?.nodes?.find((n) => n.id === id);
-      const frames = vn?.inFrames ?? view?.frames;
+      const frames = vn?.inFrames;
       const isIdentity = start === 0 && (end === null || (frames !== undefined && end === frames));
       if (!isIdentity) return null;
       continue;
@@ -130,7 +130,7 @@ export function reusableLoopCrossfadeNode(
         const u = doc.nodes[uid];
         return u !== undefined && u.enabled && u.op === 'audio.resample';
       });
-      const inRate = vn?.inRate ?? (hasUpstreamResample ? undefined : (sourceRate ?? view?.rate));
+      const inRate = vn?.inRate ?? (hasUpstreamResample ? undefined : sourceRate);
       const isIdentity = inRate !== undefined && rate === inRate;
       if (!isIdentity) return null;
       continue;

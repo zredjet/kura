@@ -285,6 +285,22 @@ describe('M34b: ループ点探索・シームレスループ作成', () => {
         ],
       }),
     ).toBeNull();
+
+    // view.nodes が欠けている場合は出力 view.frames / view.rate を入力値と誤認せず null を返す
+    expect(
+      reusableLoopCrossfadeNode(docIdentityTrimFrames, {
+        rate: 48_000,
+        frames: 96_000,
+        nodes: [],
+      }),
+    ).toBeNull();
+    expect(
+      reusableLoopCrossfadeNode(docIdentityResample, {
+        rate: 48_000,
+        frames: 96_000,
+        nodes: [],
+      }),
+    ).toBeNull();
   });
 
   it('開始位置が 0・短イントロ・短ループ長の場合に日本語ヒントを表示する', () => {
@@ -388,6 +404,31 @@ describe('M34b: ループ点探索・シームレスループ作成', () => {
       expect(useNoticeStore.getState().message).toBe(ja.editor.audio.loopSnap.unchanged),
     );
     expect(pushEditorStepsMock).not.toHaveBeenCalled();
+  });
+
+  it('loop が null で選択区間が既に最適な場合も loop を作成する', async () => {
+    setupLoopState({ loop: null, selection: { start: 0, end: 48_000 } });
+    findLoopPointsMock.mockResolvedValueOnce({
+      start: 0,
+      end: 48_000,
+      correlation: 1.0,
+      headRev: 3,
+    });
+    render(<AudioCapsule />);
+    fireEvent.click(screen.getByRole('button', { name: ja.editor.audio.loopSnap.button }));
+    await waitFor(() => expect(pushEditorStepsMock).toHaveBeenCalledTimes(1));
+    expect(pushEditorStepsMock).toHaveBeenCalledWith(
+      [
+        {
+          type: 'handle',
+          handle: { type: 'loop', range: { start: 0, end: 48_000 } },
+          node: null,
+          mode: 'step',
+        },
+      ],
+      { selectCreated: true },
+    );
+    await waitFor(() => expect(useNoticeStore.getState().message).toContain('100%'));
   });
 
   it('探索中に選択が変わった場合は応答を破棄し、拒否された手では成功通知を出さない', async () => {

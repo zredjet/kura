@@ -327,7 +327,7 @@ export async function findOptimalLoopPoints(): Promise<boolean> {
     if (got.end <= got.start) return false;
     const corr =
       typeof got.correlation === 'number' && Number.isFinite(got.correlation) ? got.correlation : 0;
-    if (got.start === startSpan.start && got.end === startSpan.end) {
+    if (spanKind === 'loop' && got.start === startSpan.start && got.end === startSpan.end) {
       if (corr >= 0.85) {
         useAudioStore.setState({
           loopCurveHint: { curve: 'linear', seq: ++loopCurveHintSeq },
