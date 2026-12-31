@@ -875,7 +875,6 @@ impl MlModelManager {
         }
         st.last_errors.remove(&id);
         st.verified_generations.remove(&id);
-        st.corrupt_generations.remove(&id);
         st.active.insert(
             id,
             ActiveTask {
@@ -967,7 +966,6 @@ impl MlModelManager {
             }
             st.last_errors.remove(&id);
             st.verified_generations.remove(&id);
-            st.corrupt_generations.remove(&id);
             st.active.insert(
                 id,
                 ActiveTask {
@@ -1076,7 +1074,6 @@ impl MlModelManager {
             }
             st.last_errors.remove(&id);
             st.verified_generations.remove(&id);
-            st.corrupt_generations.remove(&id);
             st.active.insert(
                 id,
                 ActiveTask {
@@ -1205,7 +1202,6 @@ impl MlModelManager {
             }
             st.last_errors.remove(&id);
             st.verified_generations.remove(&id);
-            st.corrupt_generations.remove(&id);
             st.active.insert(
                 id,
                 ActiveTask {
@@ -1258,6 +1254,9 @@ impl MlModelManager {
                 }
             })();
             self.record_terminal_error(id, run_id, ModelActionKind::Delete, &res);
+            if res.is_ok() {
+                self.lock_state().corrupt_generations.remove(&id);
+            }
             let term = match &res {
                 Ok(()) => ModelProgress {
                     run_id,
@@ -1709,6 +1708,7 @@ impl MlModelManager {
             }
         }
         sync_dir_best_effort(&slug_dir);
+        self.lock_state().corrupt_generations.remove(&m.id);
         Ok(receipt)
     }
 
@@ -3464,7 +3464,7 @@ mod tests {
             MlModelStatus::Ready { .. }
         ));
 
-        // 再破損 → verify_installed_deep 失敗でも Corrupt 記憶 → delete で NotInstalled
+        // 再破損 → verify_installed_deep 失敗で Corrupt 記憶 → 予約破棄や失敗した再導入では解除されない
         fs::write(&weight, b"Z").unwrap();
         assert!(matches!(
             mgr.verify_installed_deep(MlModelId::Lama),
@@ -3474,6 +3474,16 @@ mod tests {
             mgr.status(MlModelId::Lama),
             MlModelStatus::Corrupt { .. }
         ));
+        drop(mgr.reserve_download(MlModelId::Lama).unwrap());
+        assert!(
+            matches!(mgr.status(MlModelId::Lama), MlModelStatus::Corrupt { .. }),
+            "ダウンロード予約破棄後に Corrupt が誤解除されないこと"
+        );
+        let _ = mgr.import_local(MlModelId::Lama, dir.path());
+        assert!(
+            matches!(mgr.status(MlModelId::Lama), MlModelStatus::Corrupt { .. }),
+            "失敗したローカル再導入後に Corrupt が誤解除されないこと"
+        );
         mgr.delete(MlModelId::Lama).unwrap();
         assert!(matches!(
             mgr.status(MlModelId::Lama),

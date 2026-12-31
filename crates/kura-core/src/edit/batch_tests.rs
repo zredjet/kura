@@ -8007,4 +8007,103 @@ fn m32b4_tri_review_batch_regressions() {
     let r_none = none_env.rows(job_none.id);
     assert_eq!(r_none[0].1, "skipped");
     assert_eq!(r_none[0].2.as_deref(), Some("ModelUnavailable"));
+
+    // 4) Vision スロットで MlWorkerError::Busy を受けた場合は ModelUnavailable ではなく failed(Busy)
+    struct BusyVisionProvider;
+    impl MlMaskProvider for BusyVisionProvider {
+        fn generate_mask(
+            &self,
+            _req: MlMaskRequest,
+            _mon: &dyn Monitor,
+        ) -> std::result::Result<MlMaskOutcome, MlWorkerError> {
+            Err(MlWorkerError::Busy("worker busy".into()))
+        }
+    }
+    let busy_env = BatchEnv::with_ml(Arc::new(BusyVisionProvider), Hooks::default(), None);
+    let mut vg = Graph::new_single();
+    vg.inputs.push(kura_engine::doc::InputSlot {
+        id: InputId(1),
+        role: kura_engine::doc::InputRole::Fixed {
+            hash: kura_engine::recipe::ml_slot_digest("subject_mask"),
+        },
+        decode: DecodeOptions::default(),
+    });
+    vg.nodes.push(kura_engine::doc::Node {
+        id: NodeId(1),
+        op: "mask.erase".into(),
+        v: 1,
+        params: json!({ "opacity": 1.0 }),
+        inputs: vec![
+            kura_engine::doc::PortRef::Input { id: InputId(0) },
+            kura_engine::doc::PortRef::Input { id: InputId(1) },
+        ],
+        seed: 0,
+        enabled: true,
+        meta: None,
+    });
+    vg.next_id = 2;
+    vg.outputs[0].from = kura_engine::doc::PortRef::Node { id: NodeId(1) };
+    let v_rec = kura_engine::recipe::Recipe {
+        name: "vision-busy".into(),
+        description: String::new(),
+        kind: kura_engine::recipe::RecipeKind::Each,
+        graph: vg,
+        bindings: Vec::new(),
+        ml_inputs: vec![kura_engine::recipe::MlInputSlot {
+            slot: "subject_mask".into(),
+            generator: "vision.foreground/1".into(),
+            params_json: json!({}),
+            decode: DecodeOptions::default(),
+        }],
+        pre_steps: Vec::new(),
+    };
+    let v_rec_id = busy_env
+        .lib
+        .db()
+        .write(move |tx| recipes::insert(tx, &v_rec, 1))
+        .unwrap();
+    let (v_item, _) = busy_env.png(889);
+    let v_job = busy_env.run(v_rec_id, &[v_item], BatchMode::Overwrite);
+    assert_done(&v_job);
+    let v_rows = busy_env.rows(v_job.id);
+    assert_eq!(v_rows[0].1, "failed", "{v_rows:?}");
+    assert_eq!(v_rows[0].2.as_deref(), Some("Busy"), "{v_rows:?}");
+
+    // 5) 全件がメモリ一時不足で Verdict::Unchecked(Busy) でも BiRefNet 未導入なら model_unavailable を返す
+    let budget_lease = none_env
+        .engine
+        .runtime()
+        .unwrap()
+        .budget()
+        .try_acquire(
+            none_env.engine.runtime().unwrap().budget().total(),
+            kura_engine::budget::Class::Interactive,
+        )
+        .unwrap()
+        .unwrap();
+    let pre_unchecked = precheck::precheck(
+        &none_env.lib,
+        &none_env.engine,
+        &BatchRequest {
+            source: RecipeSource::Recipe(none_starter.id),
+            items: vec![none_item],
+            mode: BatchMode::Overwrite,
+            include_drafts: false,
+        },
+        &precheck::PrecheckCx {
+            canceled: &cancel,
+            progress: &|_, _| {},
+        },
+    )
+    .unwrap();
+    drop(budget_lease);
+    assert!(
+        !pre_unchecked.unchecked.is_empty(),
+        "expected Unchecked(Busy): {:?}",
+        pre_unchecked
+    );
+    assert!(
+        pre_unchecked.model_unavailable.is_some(),
+        "全件 Unchecked でも BiRefNet 未導入警告を返すこと"
+    );
 }

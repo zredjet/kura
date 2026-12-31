@@ -589,6 +589,7 @@ fn rewrite_ml_background_cutouts(
                     && rn.inputs.len() == 1
                     && rn.params.is_object()
                     && consumer_counts.get(&id).copied().unwrap_or(0) == 1
+                    && next_keep.contains(&id)
                     && !refine_flips.contains_key(&id)
             }),
             PortRef::Input { .. } => None,

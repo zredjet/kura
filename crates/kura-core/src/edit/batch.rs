@@ -2321,10 +2321,18 @@ impl BatchHandler {
                     drop(ml_slot);
                     return Err(Skip::skipped("Unavailable", m));
                 }
-                Err(MlWorkerError::ModelUnavailable { message, .. })
-                | Err(MlWorkerError::Busy(message)) => {
+                Err(MlWorkerError::ModelUnavailable { message, .. }) => {
                     drop(ml_slot);
                     return Err(Skip::skipped("ModelUnavailable", message));
+                }
+                Err(MlWorkerError::Busy(message)) => {
+                    drop(ml_slot);
+                    if generator == MlGenerator::BiRefNet
+                        && let Some(reason) = birefnet_unavailable_reason(self.engine.as_ref())
+                    {
+                        return Err(Skip::skipped("ModelUnavailable", reason));
+                    }
+                    return Err(Skip::failed(&CoreError::Busy(message)));
                 }
                 Err(err) => {
                     drop(ml_slot);

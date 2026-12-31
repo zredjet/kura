@@ -314,11 +314,16 @@ pub fn precheck(
     )?;
     let mut any_birefnet_uncached = false;
     for verdict in &verdicts {
-        if let Verdict::Apply(a) = verdict
-            && a.birefnet_uncached
-        {
-            any_birefnet_uncached = true;
-            break;
+        match verdict {
+            Verdict::Apply(a) if a.birefnet_uncached => {
+                any_birefnet_uncached = true;
+                break;
+            }
+            Verdict::Unchecked { .. } => {
+                any_birefnet_uncached = true;
+                break;
+            }
+            _ => {}
         }
     }
     let model_unavailable = if any_birefnet_uncached {
