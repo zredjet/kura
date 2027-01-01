@@ -177,12 +177,17 @@ mod tests {
         }
     }
 
-    /// M13 段 2：AudioToolbox で読む音声もストリーミングで読める（`CodecSet::decode_stream`）。読み取りの記録（値のダイジェスト）・
-    /// 受けた窓を連結した値は `decode` と同じ。
+    /// M13 段 2：AudioToolbox で読む音声もストリーミングで読める（`CodecSet::decode_stream`）。記録の値のダイジェストは、受けた窓を
+    /// 連結した値のもの。再現を保証する読み取りでは、記録も値も `decode` と同じ。保証しない読み取り（Platform）は、同じ
+    /// プロセスの中の 2 回の読み取りでも値がわずかに変わることがある（HE-AAC で確認した。docs/editing.md §8.1）ので、`decode` とは
+    /// ダイジェスト以外の記録・長さ・メタデータの一致と、サンプルの差の上限で比べる。経路の違いで値が変わらないことは、値の
+    /// 決まったダミーの backend で確認する（kura-engine の `platform_and_mp3_stream`）。
     #[test]
     fn streamed_platform_audio_equals_decode() {
         use kura_engine::audio::stream::StreamEnd;
-        use kura_engine::codec::{DecodeInfo, DecodeSink};
+        use kura_engine::codec::{DecodeInfo, DecodeSink, DecodeStamp};
+        /// 再現を保証しない読み取りのサンプルの差の上限（実測の最大は約 4.8e-7。16 ビットの 1 段階は約 3.1e-5）。
+        const MAX_DRIFT: f32 = 1e-5;
         #[derive(Default)]
         struct Collect(Vec<Vec<f32>>, Option<StreamEnd>);
         impl DecodeSink for Collect {
@@ -226,12 +231,42 @@ mod tests {
                     &NoMonitor,
                 )
                 .unwrap();
-            assert_eq!(got, stamp, "{name}");
             let a = audio(&v);
-            assert_eq!(sink.0, a.read_planes(0, a.frames()).unwrap(), "{name}");
-            assert_eq!(sink.1.unwrap().meta, a.meta, "{name}");
+            let end = sink.1.unwrap();
+            assert_eq!(end.meta, a.meta, "{name}");
+            assert_eq!(end.frames, a.frames() as u64, "{name}");
+            // 記録のダイジェストは、流した値のもの
+            let planes = sink.0.iter().cloned().map(Arc::new).collect();
+            let streamed = Audio::new(a.rate(), planes, end.meta).unwrap();
+            assert_eq!(
+                got.value_digest,
+                Value::Audio(Arc::new(streamed)).digest().unwrap(),
+                "{name}"
+            );
+            let want = a.read_planes(0, a.frames()).unwrap();
+            if stamp.reproducible {
+                assert_eq!(got, stamp, "{name}");
+                assert_eq!(sink.0, want, "{name}");
+                continue;
+            }
+            let same_value = DecodeStamp {
+                value_digest: stamp.value_digest,
+                ..got
+            };
+            assert_eq!(same_value, stamp, "{name}");
+            assert_eq!(sink.0.len(), want.len(), "{name}");
+            for (ch, (g, w)) in sink.0.iter().zip(&want).enumerate() {
+                assert_eq!(g.len(), w.len(), "{name} ch{ch}");
+                for (i, (g, w)) in g.iter().zip(w).enumerate() {
+                    assert!(
+                        (g - w).abs() <= MAX_DRIFT,
+                        "{name} ch{ch} フレーム {i}: {g} と {w}"
+                    );
+                }
+            }
         }
-        // AudioToolbox の段を直に選んでも（固定の段の読める WAV を、記録の識別子で）
+        // AudioToolbox の段を直に選んでも（固定の段の読める WAV を、記録の識別子で）。PCM は f32 に変換するだけで値が
+        // 変わらないので、完全な一致で比べる
         let wav = engine_fixture("audio-src16.wav");
         let (v, _) = set
             .decode_with(

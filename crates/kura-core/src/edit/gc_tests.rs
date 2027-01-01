@@ -13,7 +13,7 @@ use kura_engine::doc::DecodeOptions;
 use kura_engine::doc_parts::split;
 use kura_engine::testgen::InputGen;
 use kura_engine::value::PixelFormat;
-use kura_engine::{EngineError, Graph, Limits, Monitor, Shape, Value};
+use kura_engine::{EngineError, Graph, Limits, Monitor, NoMonitor, Shape, Value};
 use rusqlite::params;
 use serde_json::{Value as Json, json};
 
@@ -1284,10 +1284,21 @@ fn e91_gc_handler_preserves_pinned_ml_asset_mark_and_sweeps_after_unpin() {
     use super::ml_assets::{NewMlAsset, register_png, unreferenced_asset_count};
 
     let env = Env::new();
-    let png = b"\x89PNG\r\n\x1a\nml-gc-handler-integration-mask";
+    // 登録時に完全なデコードと画素形式の検証があるので、本物の Gray8 の PNG を使う
+    let mask = InputGen::Noise {
+        w: 4,
+        h: 3,
+        fmt: PixelFormat::Gray8,
+        seed: 91,
+    }
+    .generate()
+    .unwrap();
+    let (png, _) = CodecSet::pinned()
+        .encode_bytes(&mask, "png", &json!({}), &NoMonitor)
+        .unwrap();
     let hit = register_png(
         &env.lib,
-        png,
+        &png,
         &NewMlAsset {
             generator: "vision.foreground/1",
             params_json: "{}",
