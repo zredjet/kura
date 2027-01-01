@@ -6,9 +6,10 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use kura_engine::codec::recorded::RecordedInput;
 use kura_engine::codec::{CodecSet, Decoder};
 use kura_engine::doc::{
-    DecodeOptions, InputId, InputRole as DocRole, InputSlot, Node, NodeId, PortRef,
+    DecodeOptions, FormatChoice, InputId, InputRole as DocRole, InputSlot, Node, NodeId, PortRef,
     WorkingColorSpace,
 };
 use kura_engine::imaging::color::{ColorSpace, standard_icc};
@@ -16,7 +17,7 @@ use kura_engine::recipe::{Recipe, RecipeKind};
 use kura_engine::render::InputValue;
 use kura_engine::session::{CommitMode, Edit, SubgraphNode, SubgraphPort, SubgraphSplice};
 use kura_engine::testgen::InputGen;
-use kura_engine::testing::RenamedDecoder;
+use kura_engine::testing::{FakePlatformDecoder, RenamedDecoder};
 use kura_engine::value::{Image, PixelFormat};
 use kura_engine::{Digest, Engine, Graph, NoMonitor, Value};
 use rusqlite::params;
@@ -794,6 +795,93 @@ fn s27_fixed_anchors_retire_invariants_and_toctou() {
             rec2.message
         );
         assert_eq!(versions_of(&env.lib, a).len(), 2); // バージョン 0・1 のまま
+        super::save_tests::assert_consistent(&env.lib);
+    }
+}
+
+/// S27 の (e)：同じ元 × 読み方の入力が複数ある文書（固定の素材が 3 つ・主入力と固定の素材）を、読むたびに値の変わるデコーダで
+/// 保存しても、どの入力の記録も 1 つのアンカーの値と一致し、GC の照合とバージョンの復元が通る。
+#[test]
+fn s27_inputs_with_the_same_source_share_one_read_and_anchor() {
+    for primary_too in [false, true] {
+        // 左上の画素（読むたびに変わる）が不透明の絵にして、値の違いが出力に出るようにする（下の合成の不透明度を変えると、
+        // 丸めで違いが消えることがある）
+        let decoder = Arc::new(
+            FakePlatformDecoder::new(
+                "fake-heic-dec/1",
+                &["heic"],
+                InputGen::Noise {
+                    w: 24,
+                    h: 20,
+                    fmt: PixelFormat::Rgb8,
+                    seed: 71,
+                },
+            )
+            .drifting(),
+        );
+        let shared = heic_codecs(&decoder);
+        let env = Env::with(FakeEngineFactory::with_codecs(shared.clone()), None);
+        let (heic, source) = add_item(&env.lib, b"fake heic bytes", "heic", "写真");
+        let (a, graph, same) = if primary_too {
+            let mut g = blend_doc(&[(source, 0.6, 3, 2)]);
+            g.outputs[0].format = FormatChoice::To {
+                format: "png".into(),
+                options: json!({}),
+            };
+            (heic, g, vec![0, 1])
+        } else {
+            let (a, _, _) = env.png(70);
+            (
+                a,
+                blend_doc(&[
+                    (source, 0.7, 0, 0),
+                    (source, 0.5, 3, 2),
+                    (source, 0.5, 6, 4),
+                ]),
+                vec![1, 2, 3],
+            )
+        };
+        let rec = env.overwrite(a, graph.clone());
+        assert_done(&rec);
+        assert_eq!(result_of(&rec)["anchor"], json!("created"));
+        let reads = decoder.reads();
+        let bytes1 = read_item_bytes(&env.lib, a);
+        let v1 = versions_of(&env.lib, a)
+            .into_iter()
+            .find(|v| v.version == 1)
+            .unwrap();
+        let inputs = inputs_of(&env.lib, v1.id);
+        let anchor_id = inputs[same[0]].anchor_id.expect("アンカーが作られる");
+        assert_eq!(env.count("SELECT COUNT(*) FROM edit_anchors"), 1);
+        let anchor = env
+            .lib
+            .db()
+            .read(|c| anchors::get(c, anchor_id))
+            .unwrap()
+            .unwrap();
+        for input in same.iter().map(|&i: &usize| &inputs[i]) {
+            assert_eq!(input.anchor_id, Some(anchor_id), "アンカーは 1 つ");
+            let recorded: RecordedInput = serde_json::from_str(&input.recorded).unwrap();
+            assert_eq!(
+                recorded.decoded, anchor.decoded,
+                "入力 {} の記録はアンカーの読み取りと同じ（主入力と同じ元：{primary_too}）",
+                input.input
+            );
+            assert_eq!(input.value_digest, anchor.decoded.value_digest);
+        }
+
+        // 2 回目の保存でバージョン 1 を過去にし、デコーダなしで GC の照合とバージョンの復元を行う
+        let mut next = graph;
+        next.nodes[0].params["opacity"] = json!(0.25);
+        assert_done(&env.overwrite(a, next));
+        *shared.lock().unwrap() = CodecSet::pinned();
+        env.engine.reload_codecs();
+        gc_version(&env, a, 1);
+        let rev = env.revert(a, 1);
+        assert_done(&rev);
+        assert_eq!(result_of(&rev)["revert"]["rebuilt"], json!(true));
+        assert_eq!(read_item_bytes(&env.lib, a), bytes1);
+        assert_eq!(decoder.reads(), reads, "以後はデコーダを呼ばない");
         super::save_tests::assert_consistent(&env.lib);
     }
 }
