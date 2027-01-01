@@ -1026,6 +1026,13 @@ struct NewAnchorFile {
     ext: &'static str,
 }
 
+/// 今回作ったアンカーと、その元の読み取り（同じ (元, 読み方) の入力が文書にまだあれば、同じ値と記録を使う）。
+struct CreatedAnchor {
+    file: NewAnchorFile,
+    value: Value,
+    decoded: DecodeStamp,
+}
+
 /// 元の読み方。
 #[derive(Debug, Clone)]
 enum AnchorUse {
@@ -2053,18 +2060,21 @@ impl Saver {
             Flow::Stop(end) => return Ok(Flow::Stop(end)),
         };
 
-        // 3. アンカー（主入力・固定素材とも、再現しないデコーダかつ未作成なら作る。同一 (元, 読み方) は 1 回だけ書く）
+        // 3. アンカー（主入力・固定素材とも、再現しないデコーダかつ未作成なら作る。同一 (元, 読み方) は 1 回だけ書き、あとの
+        // 入力は最初の入力の値・読み取りの記録・アンカーを使う。2 回の読み取りで値が違っても、記録とアンカーを一致させるため）
         let mut staging = Staging::default();
         std::fs::create_dir_all(layout.staging_dir())?;
-        let mut created_anchors: BTreeMap<([u8; 32], [u8; 32]), NewAnchorFile> = BTreeMap::new();
+        let mut created_anchors: BTreeMap<([u8; 32], [u8; 32]), CreatedAnchor> = BTreeMap::new();
         let mut prepared_inputs: Vec<PreparedInput> = Vec::with_capacity(decoded_list.len());
         let mut render_inputs: BTreeMap<InputId, InputValue> = BTreeMap::new();
-        for (dec, meta) in decoded_list.into_iter().zip(&metas) {
+        for (mut dec, meta) in decoded_list.into_iter().zip(&metas) {
             let anchor_use = match dec.anchor {
                 AnchorUse::None if !transient && anchor::needs_anchor(&dec.decoded) => {
                     let key = (meta.source_hash, meta.options_digest);
-                    if let Some(existing) = created_anchors.get(&key) {
-                        AnchorUse::New(existing.clone())
+                    if let Some(first) = created_anchors.get(&key) {
+                        dec.value = first.value.clone();
+                        dec.decoded = first.decoded.clone();
+                        AnchorUse::New(first.file.clone())
                     } else {
                         ctx.progress(0.35, "元の読み取りを残しています");
                         let ext = if matches!(dec.value, Value::Audio(_)) {
@@ -2096,7 +2106,14 @@ impl Saver {
                             size,
                             ext,
                         };
-                        created_anchors.insert(key, file.clone());
+                        created_anchors.insert(
+                            key,
+                            CreatedAnchor {
+                                file: file.clone(),
+                                value: dec.value.clone(),
+                                decoded: dec.decoded.clone(),
+                            },
+                        );
                         AnchorUse::New(file)
                     }
                 }
@@ -2120,6 +2137,8 @@ impl Saver {
                 anchor: anchor_use,
             });
         }
+        // 入力の値は、描き終えて `render_inputs` を手放すときに解放する（見積もりのとおり。ここで持ち続けない）
+        drop(created_anchors);
 
         // 4. 描く
         ctx.progress(0.5, "描いています");
